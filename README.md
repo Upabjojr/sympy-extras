@@ -1,20 +1,56 @@
 # sympy-extras
 
-Extensions to [SymPy](https://www.sympy.org): algorithms built on top of
-SymPy which are not (yet) part of SymPy itself.
+A fully typed computer algebra system in Python. It started as a set of
+extensions to [SymPy](https://www.sympy.org) and is becoming a **standalone
+library**, which does not need SymPy.
 
-SymPy is a large, conservative project: getting a new algorithm merged means
-meeting its review standards, keeping every corner case of a stable public
-API working and waiting for a release cycle. **sympy-extras** is the place
-for algorithms that are useful today but do not fit that process yet: they
-live here, mirror the layout of SymPy's own modules, are tested against
-released SymPy versions, and may move into SymPy proper later.
+It has its own core of expressions, on which the rest is written:
+simplification, polynomials, matrices, sets, logic and assumptions, limits
+and series, sums, integrals, equation and differential equation solvers,
+printing. A large part is ported from SymPy, with corrections; the rest are
+algorithms which SymPy does not have, among them the cylindrical algebraic
+decomposition, regular chains, Karr's summation and the Marichev–Adamchik
+integration. Known bugs of SymPy are checked against this code and fixed
+here.
+
+## Independence from SymPy
+
+- **The native modules do not import SymPy.** They work on the expressions
+  of `sympy_extras.core`, and can be imported and used without SymPy.
+- **SymPy objects are still accepted**, through separate modules: the faces
+  named `*_sympy` (`sympy_extras.assumptions.ask_sympy` is the face of
+  `sympy_extras.assumptions.ask`), and `to_sympy` and `from_sympy` in
+  `sympy_extras.interop`. Many examples below use the faces.
+- **SymPy is still installed as a dependency**, for the faces and the
+  conversions, and because it brings `mpmath`, which the native modules use
+  for numerical evaluation. The tests also use it as one of the oracles.
+  Removing the dependency is the aim; it is not done yet.
+
+The same example on the native modules, with no SymPy object:
+
+```python
+>>> from sympy_extras.core import symbols, oo
+>>> from sympy_extras.functions import exp
+>>> from sympy_extras.assumptions.solve import solve
+>>> from sympy_extras.integrals.definite import definite_integral
+>>> x = symbols('x')
+>>> solve(x**2 - 2, x)
+{-sqrt(2), sqrt(2)}
+>>> definite_integral(exp(-x**2), (x, -oo, oo))
+sqrt(pi)
+
+```
+
+A port to Rust, which mirrors the Python modules one to one, is in progress
+in [crates/](crates/README.md).
 
 ## Policy
 
-- **An extension, not a fork.** `sympy-extras` only depends on SymPy and
-  adds new functionality on top of it. It does not patch or replace anything
-  in SymPy.
+- **Ported code is credited.** Code ported from SymPy is under SymPy's BSD
+  licence ([LICENSE-SymPy](sympy_extras/LICENSE-SymPy)), and every file which
+  contains some says so in a `PORTED FROM SYMPY` notice. The project does not
+  patch an installed SymPy. The bugs of SymPy found on the way are recorded
+  in [issue #25](https://github.com/Upabjojr/sympy-extras/issues/25).
 - **A lax policy on AI-generated algorithms.** Code written with the help of
   AI models (or entirely by them) is welcome here, and a large part of the
   code in this repository was generated that way. What is required is the
@@ -36,7 +72,10 @@ pip install sympy-extras
 
 ```
 
-`sympy-extras` requires Python 3.10 or later and SymPy 1.14 or later.
+`sympy-extras` requires Python 3.10 or later. SymPy 1.14 or later is
+installed with it (see [above](#independence-from-sympy)). The last release,
+0.0.3, is older than the native modules: to use them, install from the
+repository.
 
 To work on the code, clone the repository and install it in editable mode
 with the test dependencies:
@@ -122,14 +161,13 @@ moderate degrees.
 
 ### Assumptions as mathematical statements (`sympy_extras.assumptions`)
 
-An alternative front end to SymPy's assumptions, modelled on Mathematica's
+Assumptions modelled on Mathematica's
 user interface with Python names. Assumptions are written as ordinary
 statements instead of predicates: `x > 0` for `Q.positive(x)`,
 `element(n, S.Integers)` (that is `Contains(n, S.Integers)`) for
 `Q.integer(n)`, intervals and other sets, combined with `&`, `|`, `~`, and
 quantified with `ForAll` and `Exists`. The `ask`, `refine` and `simplify`
-of the typed core (which ask SymPy what they cannot answer) and SymPy's
-SAT solver are the backends, together with the cylindrical algebraic
+of the typed core and a SAT solver are the backends, together with the cylindrical algebraic
 decomposition above for everything polynomial over the reals. `refine` and
 `simplify` decide the signs of the symbols and of the relevant
 subexpressions, hand the algorithms symbols carrying the equivalent
@@ -757,9 +795,9 @@ with `real=True`) and numerically (`numerical_solutions`); `solve` uses
 them for the polynomial systems `nonlinsolve` answers wrongly. See
 [docs/regularchains.md](docs/regularchains.md).
 
-### An experimental core: unevaluating classes, evaluating functions (`sympy_extras.core`)
+### The core: unevaluating classes, evaluating functions (`sympy_extras.core`)
 
-A proposal for a replacement of `sympy.core`, written from scratch: the
+The replacement of `sympy.core`, on which the native modules are written: the
 classes build exactly the node they are asked for (`Add(x, x)` has the
 arguments `(x, x)`), so that their types are honest and the package is
 checked by mypy in strict mode; the evaluation of SymPy's constructors is
@@ -768,10 +806,8 @@ which the operators call and which `doit` applies to a tree. Everything
 else keeps SymPy's names, evaluated forms, assumptions and printing: the
 pattern matching (`Wild`, `match`, `replace`), `Mod`, `Subs`, `Order`,
 the full set of `is_*` predicates, the connectives (`And`, `Or`, `Not`,
-... with `and_`, `or_`, `not_`, ...), `Q` and `ask` (conjunctive
-assumptions answered by the old assumptions, the rest by SymPy's solver),
-`refine`, the methods of `Expr` (the structural ones written here,
-`series`, `simplify`, `integrate`, ... through the conversion to SymPy),
+... with `and_`, `or_`, `not_`, ...), `Q` and `ask`, `refine`, the methods
+of `Expr` (`series`, `simplify`, `integrate`, ... call the native modules),
 `factor_terms`, the order of the arguments of sums and products, the
 context managers, the cache, the traversals and the integer helpers;
 `to_sympy`/`from_sympy` convert in both directions, every object of SymPy
@@ -1254,11 +1290,18 @@ SymPy's printers collected in sympy/sympy#30844 do not occur:
 
 See [docs/printing.md](docs/printing.md).
 
+## Behaviour decisions
+
+Where more than one behaviour is defensible (undefined points, exceptional
+values of the parameters, conventions which differ from SymPy's), the choice,
+its reason and the alternative are in
+[docs/conventions.md](docs/conventions.md).
+
 ## What this adds to SymPy
 
-[docs/comparison.md](docs/comparison.md) puts seventy questions to SymPy
-alone and to sympy-extras on top of it, with the answers of both: 37 which
-SymPy cannot answer at all, 20 it returns unevaluated, 9 it answers
+[docs/comparison.md](docs/comparison.md) puts seventy-nine questions to SymPy
+and to sympy-extras, with the answers of both: 39 which
+SymPy cannot answer at all, 26 it returns unevaluated, 10 it answers
 partially (a truncated power series where there is a closed form, one
 branch of two) and 4 where it is wrong. The examples of sympy-extras
 there are doctests, and
@@ -1267,9 +1310,10 @@ comparison against the installed SymPy.
 
 ## Layout
 
-The package mirrors the layout of SymPy: code extending `sympy.polys` lives
+The package mirrors the layout of SymPy: the counterpart of `sympy.polys` is
 in `sympy_extras/polys`, and so on. Tests live next to the code in `tests`
-subdirectories and use the same conventions as SymPy's tests.
+subdirectories and use the same conventions as SymPy's tests. The modules
+named `*_sympy.py` are the faces for SymPy objects.
 
 ```
 sympy_extras/
@@ -1284,7 +1328,7 @@ sympy_extras/
         solve.py             solve with assumptions and a domain
         limits.py            limit, limit_seq and series with assumptions and case distinctions (native)
         limits_sympy.py      the SymPy face of limits, and SymPy's limit_seq
-    core/                    an experimental core: unevaluating classes, evaluating functions (docs/core.md)
+    core/                    the core: unevaluating classes, evaluating functions (docs/core.md)
     functions/
         elementary/
             exponential.py   Exp, Log, LambertW and exp, log, lambertw on the typed core (ported from SymPy)

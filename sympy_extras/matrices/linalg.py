@@ -859,6 +859,9 @@ def inverse(M: ExprMatrix) -> ExprMatrix:
 def rank(M: ExprMatrix) -> int:
     """The rank (for generic values of the symbols).
 
+    :func:`~sympy_extras.matrices.parametric.parametric_cases` gives the
+    cases of their other values.
+
     >>> from sympy_extras.core import Symbol
     >>> from sympy_extras.matrices import ExprMatrix
     >>> from sympy_extras.matrices.linalg import rank
@@ -877,6 +880,10 @@ def rank(M: ExprMatrix) -> int:
 
 def rref(M: ExprMatrix) -> tuple[ExprMatrix, tuple[int, ...]]:
     """The reduced row echelon form and the pivot columns.
+
+    For generic values of the symbols;
+    :func:`~sympy_extras.matrices.parametric.parametric_cases` gives the
+    cases of the others.
 
     >>> from sympy_extras.core import Symbol
     >>> from sympy_extras.matrices import ExprMatrix
@@ -922,6 +929,10 @@ def nullspace(M: ExprMatrix) -> list[ExprMatrix]:
 def linear_solve(A: ExprMatrix, B: ExprMatrix) -> Optional[LinearSolution]:
     """The solutions of ``A X = B`` (any shape, one system per column of
     ``B``), or ``None`` when there is none.
+
+    For generic values of the symbols;
+    :func:`~sympy_extras.matrices.parametric.parametric_cases` gives the
+    cases of the others.
 
     >>> from sympy_extras.core import Symbol
     >>> from sympy_extras.matrices import ExprMatrix

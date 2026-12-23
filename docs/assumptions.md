@@ -276,6 +276,20 @@ Eq(x, 1)
 
 ```
 
+A relation does not hold where one of its sides is undefined, and neither
+does its negation, as in `solve`: `Ne(1/x, -1)` excludes `x = 0`. (The
+substitution of 0 in `Ne(1/x, -1)` gives `True`, because it compares the
+value `zoo` of `1/0` with -1.)
+
+```python
+>>> from sympy import Ne
+>>> simplify(Ne(1/x, -1))
+Ne(x, -1) & Ne(x, 0)
+>>> simplify(1/x > -1, domain=S.Reals)
+(x > 0) | (x < -1)
+
+```
+
 ### Assuming
 
 ```python

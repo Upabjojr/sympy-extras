@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "sympy-extras"
 dynamic = ["version"]
-description = "Extensions to SymPy: algorithms built on top of SymPy which are not (yet) part of SymPy itself"
+description = "A fully typed computer algebra system with its own symbolic core, interoperable with SymPy"
 readme = "README.md"
 license = {file = "LICENSE"}
 authors = [

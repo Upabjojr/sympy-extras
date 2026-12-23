@@ -1874,6 +1874,10 @@ def gcd(f: PolyLike, g: PolyLike, *gens: ExprLike, extension: Extension = None, 
     adjoins ``I``) or the generators are: the gcd is then the monic gcd
     over the number field (:mod:`~sympy_extras.polys.numberfieldpolys`).
 
+    The gcd with 0 keeps the integer content, SymPy's convention:
+    ``gcd(2*x, 0)`` is ``2*x``, where :meth:`Poly.gcd` over ``QQ`` gives
+    the monic ``x``.
+
     >>> from sympy_extras.core import Symbol, I, sqrt
     >>> x = Symbol('x')
     >>> gcd(x**2 + 1, x - I), gcd(x**2 - 2, x - sqrt(2)), gcd(x**2 - 2, x - sqrt(2), extension=True)

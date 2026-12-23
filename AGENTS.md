@@ -5,10 +5,14 @@ agents as well as for people.
 
 ## What this project is
 
-`sympy-extras` is an **extension to [SymPy](https://www.sympy.org)**: a
-collection of algorithms built on top of SymPy which are not (yet) part of
-SymPy itself. It depends on released SymPy versions and adds functionality;
-it never monkeypatches or replaces anything inside SymPy.
+`sympy-extras` is a **fully typed computer algebra system** with its own
+core of expressions (`sympy_extras.core`). It started as a set of extensions
+to [SymPy](https://www.sympy.org) and is becoming a standalone library: the
+native modules do not import SymPy, and a large part of them is ported from
+it. SymPy objects are accepted through the faces (`*_sympy.py`) and
+`sympy_extras.interop`. SymPy is still an installed dependency, for the
+faces, for `mpmath` and as an oracle of the tests. The package never
+monkeypatches an installed SymPy.
 
 The project has a **lax policy on AI-generated algorithms**: code written
 with AI assistance, or entirely by AI models, is welcome. Much of the code
@@ -29,6 +33,10 @@ authorship:
 - **every bug which is found gets a unit test which fails before the fix
   and passes after it**, in the `tests/` directory next to the code (see
   *Regression tests* below);
+- **every decision between defensible behaviours is written down** (an
+  undefined point, an exceptional parameter value, a departure from SymPy
+  or Mathematica): in the docstring of the function and, with an example,
+  the reason and the alternative, in `docs/conventions.md`;
 - the provenance of the code (which model, which pull request it was ported
   from) is stated in the commit message.
 
@@ -142,10 +150,9 @@ change:
 
 ## Layout
 
-The package mirrors SymPy's layout: code extending `sympy.polys` goes in
-`sympy_extras/polys`, code extending `sympy.solvers` would go in
-`sympy_extras/solvers`, and so on. This makes it straightforward to move a
-module into SymPy later.
+The package mirrors SymPy's layout: the counterpart of `sympy.polys` is in
+`sympy_extras/polys`, that of `sympy.solvers` in `sympy_extras/solvers`, and
+so on, so that a user of SymPy finds the modules where they expect them.
 
 ```
 sympy_extras/

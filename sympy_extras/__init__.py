@@ -1,8 +1,9 @@
-"""sympy-extras: extensions to SymPy.
+"""sympy-extras: a fully typed computer algebra system.
 
-A collection of algorithms built on top of SymPy which are not (yet) part of
-SymPy itself. See the README for the scope and the stability policy of this
-package.
+It has its own core of expressions (:mod:`sympy_extras.core`); the native
+modules do not import SymPy, whose objects are accepted through the modules
+named ``*_sympy`` and :mod:`sympy_extras.interop`. See the README for the
+scope and the stability policy of this package.
 """
 from __future__ import annotations
 
