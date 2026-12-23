@@ -1147,7 +1147,7 @@ impl<'a> Parser<'a> {
     /// The plain callables of `sympy_extras.functions` (`_function_of`), `None`
     /// for another name.
     fn plain(&self, name: &str, args: &[Basic]) -> PolyResult<Option<Basic>> {
-        use crate::functions::elementary::{miscellaneous, piecewise, polar};
+        use crate::functions::elementary::{complexes, miscellaneous, piecewise, polar};
         use crate::functions::special::{delta_functions, polynomials, spherical_harmonics};
         let wrong =
             |low: usize, high: usize| crate::functions::wrong_number_of_arguments(name, (low, high), args.len());
@@ -1192,9 +1192,14 @@ impl<'a> Parser<'a> {
                     name, self.text
                 )))
             }
-            ("transpose" | "adjoint" | "Rem" | "rem" | "real_root", _) => {
-                return Err(crate::error::not_ported(&format!("the function {}", name)))
-            }
+            ("transpose", [x]) => complexes::transpose(x)?,
+            ("adjoint", [x]) => complexes::adjoint(x)?,
+            ("Rem" | "rem", [p, q]) => miscellaneous::rem(p, q)?,
+            ("real_root", [x]) => miscellaneous::real_root(x, None)?,
+            ("real_root", [x, n]) => miscellaneous::real_root(x, Some(n))?,
+            ("transpose" | "adjoint", _) => return Err(wrong(1, 1)),
+            ("Rem" | "rem", _) => return Err(wrong(2, 2)),
+            ("real_root", _) => return Err(wrong(1, 2)),
             _ => return Ok(None),
         }))
     }

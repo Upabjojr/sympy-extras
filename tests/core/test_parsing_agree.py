@@ -3,8 +3,7 @@
 constants, the symbols, the undefined functions, ``Rational``/``Integer``,
 the plain callables ``sqrt``, ``cbrt``, ``root``, ``ln`` and ``log`` with a
 base, and every function head by SymPy's name, with and without
-evaluation; the errors outside the grammar. Decimals are not compared (no
-``Float`` in the Rust core)."""
+evaluation; the errors outside the grammar."""
 
 from __future__ import annotations
 
@@ -22,7 +21,11 @@ TEXTS = ['x**2 + 1', 'sin(x)**2 + cos(x)**2', '(x**2 - 1)/(x - 1)', '2/3 + 1', '
          'sqrt(8)', 'cbrt(27*x)', 'root(16, 4)', 'root(x, 3, 1)', 'ln(E**2)', 'log(x, y)', 'exp(log(x))',
          'g(x, y, z) + g(x, y, z)', '(x + 1)**(1/2)', 'x**(-1/2)', 'Abs(-3) + Max(1, 2, x) + Min(x, 3)',
          'atan2(1, 1)', 'besselj(n, x)', 'gamma(5)/factorial(3)', 'binomial(5, 2)', '  x  +  y  ',
-         'x +', '2 x', 'x @ y', 'Rational(x, 2)', 'f()', '(x', 'x)', '1.5 + x', 'Piecewise((x, x > 0))']
+         'x +', '2 x', 'x @ y', 'Rational(x, 2)', 'f()', '(x', 'x)', '1.5 + x', 'Piecewise((x, x > 0))',
+         # (these had no counterpart in the Rust)
+         'transpose(x)', 'adjoint(x)', 'adjoint(2 + I)', 'Rem(x, 3)', 'Rem(7, 3)', 'rem(-7, 3)', 'rem(x, 3)',
+         'real_root(-8, 3)', 'real_root(x)', 'real_root(x, 3)', 'real_root(1, 2, 3)', 'rem(1)', 'transpose(x, y)',
+         'Transpose(x)', 'Adjoint(x)']
 
 
 def _rust_names() -> list[str]:

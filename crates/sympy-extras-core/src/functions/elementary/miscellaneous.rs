@@ -559,6 +559,13 @@ fn rem_eval(p: &Basic, q: &Basic) -> PolyResult<Option<Basic>> {
     Ok(None)
 }
 
+// PORTED FROM SYMPY: sympy/functions/elementary/miscellaneous.py:IdentityFunction
+/// SymPy's `Id`, the identity `Lambda(_x, _x)` (`identity_function`).
+pub fn identity_function() -> PolyResult<Basic> {
+    let x: Basic = crate::core::symbol::Dummy::new("x", &[]).0;
+    crate::core::lambda::lambda(std::slice::from_ref(&x), &x)
+}
+
 /// The remainder `Rem(p, q) = p - q*trunc(p/q)`, with the sign of `p`
 /// (`Mod` has the sign of `q`), evaluated.
 pub fn rem(p: &Basic, q: &Basic) -> PolyResult<Basic> {
@@ -597,4 +604,13 @@ pub fn rem_facts() -> FactList {
     let mut facts: FactList = FactList::new();
     facts.set(commutative, true);
     facts
+}
+
+#[cfg(test)]
+mod identity_tests {
+    #[test]
+    fn the_identity_is_a_lambda() {
+        let id = super::identity_function().unwrap();
+        assert_eq!(id.to_string(), "Lambda(_x, _x)");
+    }
 }
