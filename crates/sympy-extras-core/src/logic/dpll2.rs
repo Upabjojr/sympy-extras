@@ -8,8 +8,7 @@
 // Copyright (c) 2006-2023 SymPy Development Team. BSD 3-clause license,
 // see sympy_extras/LICENSE-SymPy.
 
-use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::core::basic::Basic;
 
@@ -42,7 +41,12 @@ pub struct SatSolver {
     sentinels: BTreeMap<i64, BTreeSet<usize>>,
     variable_set: Vec<bool>,
     clauses: Vec<Vec<i64>>,
-    lit_heap: BinaryHeap<Reverse<(i64, i64)>>,
+    /// The candidates `(score, literal)`, both literals of every free
+    /// variable among them. A set where the Python has a heap: the least
+    /// free candidate is the same, and the duplicates which every step back
+    /// pushes on the heap are not kept (the bug: gigabytes of them in a
+    /// long search).
+    lit_heap: BTreeSet<(i64, i64)>,
     lit_scores: BTreeMap<i64, i64>,
     levels: Vec<Level>,
 }
@@ -59,7 +63,7 @@ impl SatSolver {
             sentinels: BTreeMap::new(),
             variable_set: vec![false; variables + 1],
             clauses: clauses.to_vec(),
-            lit_heap: BinaryHeap::new(),
+            lit_heap: BTreeSet::new(),
             lit_scores: BTreeMap::new(),
             levels: vec![Level::new(0, false)],
         };
@@ -82,7 +86,7 @@ impl SatSolver {
             for lit in [var, -var] {
                 let score: i64 = -occurrence_count.get(&lit).copied().unwrap_or(0);
                 solver.lit_scores.insert(lit, score);
-                solver.lit_heap.push(Reverse((score, lit)));
+                solver.lit_heap.insert((score, lit));
             }
         }
         solver
@@ -102,6 +106,8 @@ impl SatSolver {
             return models;
         }
         loop {
+            // (a search can be exponential: the time limits interrupt it, as the alarm does in the Python)
+            crate::timeout::check_infallible();
             let lit: i64;
             if flip_var {
                 flip_var = false;
@@ -218,22 +224,18 @@ impl SatSolver {
 
     // PORTED FROM SYMPY: sympy/logic/algorithms/dpll2.py:SATSolver._vsids_calculate
     fn vsids_calculate(&mut self) -> i64 {
-        loop {
-            let Some(Reverse((_, lit))) = self.lit_heap.peek().copied() else {
-                return 0;
-            };
+        while let Some((_, lit)) = self.lit_heap.pop_first() {
             if !self.variable_set[lit.unsigned_abs() as usize] {
-                self.lit_heap.pop();
                 return lit;
             }
-            self.lit_heap.pop();
         }
+        0
     }
 
     fn vsids_lit_unset(&mut self, lit: i64) {
         let var: i64 = lit.abs();
-        self.lit_heap.push(Reverse((self.lit_scores[&var], var)));
-        self.lit_heap.push(Reverse((self.lit_scores[&-var], -var)));
+        self.lit_heap.insert((self.lit_scores[&var], var));
+        self.lit_heap.insert((self.lit_scores[&-var], -var));
     }
 }
 

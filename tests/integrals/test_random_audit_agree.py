@@ -33,6 +33,7 @@ from sympy_extras.integrals.indefinite import indefinite_integral
 from sympy_extras.integrals.integral import Integral, is_unevaluated
 from sympy_extras.integrals.parameterline import parameter_line
 from sympy_extras.integrals.quadraticradicals import quadratic_radical_integral
+from sympy_extras.integrals.radicals import euler_substitution_antiderivative
 from sympy_extras.integrals.regions import _diverges_exponentially
 from ..conftest import load
 
@@ -306,12 +307,12 @@ def test_antiderivative_at_a_degenerate_parameter() -> None:
 
 # -- the memory
 
-_LONG = """
-from sympy_extras.core import Symbol, Tuple, sqrt
+_DEFINITE = """
+from sympy_extras.core import Integer, Symbol, Tuple, sqrt
 from sympy_extras_rs import core
 t, a, b = Symbol('t'), Symbol('a', real=True), Symbol('b', real=True)
 f = 1/((t**2 - a*t + 1)*sqrt(t**2 + b))
-found = core.logic_call('radicals', [Symbol('euler'), f, t, Tuple(b > 0, a > 2)])
+found = core.logic_call('definite', [Symbol('integral'), f, t, Integer(0), Integer(1), Tuple(b > 0, a > 2), Tuple()])
 print(type(found).__name__)
 """
 
@@ -325,20 +326,27 @@ def _resident(pid: int) -> int:
         return 0
 
 
+def test_euler_substitution_with_a_quartic_of_residues() -> None:
+    # (the roots of the quartic of the residues in the parameters are explicit)
+    f = 1/((t**2 - a*t + 1)*sqrt(t**2 + b))
+    assert (_rust('radicals', Symbol('euler'), f, t, Tuple(b > 0, a > 2))
+            == euler_substitution_antiderivative(f, t, [b > 0, a > 2]))
+
+
 @pytest.mark.skipif(not os.path.exists('/proc/self/statm'), reason='the memory of a process is read in /proc')
-def test_the_memory_stays_bounded_with_long_time_limits() -> None:
-    # (the bug: definite_integral of 1/((t**2 - a*t + 1)*sqrt(t**2 + b)) over (0, 1) with long time limits took over
-    # 10 GB, all in the derivative of this antiderivative, the sum of the residues over the roots reduced over EX:
-    # a product of sums expanded to millions of terms, where the Python runs out of time after a few thousand; the
-    # process, which takes a minute and 300 MB, is killed at 1.5 GB)
-    process = subprocess.Popen([sys.executable, '-c', _LONG], stdout=subprocess.PIPE, text=True,
-                               env={**os.environ, 'SYMPY_EXTRAS_TIME_SCALE': '10'})
+def test_the_memory_stays_bounded() -> None:
+    # (the bugs: this integral took over 10 GB, first in the derivative of its antiderivative, a sum over the roots
+    # reduced over EX; then, with the explicit roots, in the search of the SAT solver for the consistency of the
+    # assumptions, which kept duplicates of its candidates and did not look at the time limits. The process, which
+    # takes a minute and 100 MB, is killed at 1 GB)
+    process = subprocess.Popen([sys.executable, '-c', _DEFINITE], stdout=subprocess.PIPE, text=True,
+                               env={**os.environ, 'SYMPY_EXTRAS_TIME_SCALE': '1'})
     largest, started = 0, time.monotonic()
     while process.poll() is None:
         largest = max(largest, _resident(process.pid))
-        if largest > 1500 or time.monotonic() - started > 600:
+        if largest > 1000 or time.monotonic() - started > 600:
             process.kill()
         time.sleep(0.05)
     output = process.communicate()[0].split()
     assert process.returncode == 0, (process.returncode, largest)
-    assert output == ['RootSum'], output
+    assert output == ['Integral'], output
