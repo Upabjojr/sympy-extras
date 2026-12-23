@@ -38,6 +38,7 @@ use crate::core::basic::{Basic, Function, Head, RelOp};
 use crate::core::expr::is;
 use crate::error::{PolyError, PolyResult};
 use crate::integrals::conditions::ConditionalValue;
+use crate::numbers::Rat;
 use crate::random::PyRandom;
 
 type R = PolyResult<Basic>;
@@ -3967,21 +3968,35 @@ fn principal_part(fraction: &Fraction, p: &Pole) -> PolyResult<Vec<Basic>> {
 
 /// `Integral(R(x), (x, a, b))` for a rational function `R` whose
 /// coefficients are numbers, some of them not real, between real numbers
-/// `a` and `b`, by its partial fractions at the poles: a sum of `c_1*log((b
-/// - r)/(a - r))` and of powers, with the principal parts of `R`. `None`
+/// `a` and `b`, by its partial fractions at the poles: a sum of
+/// `c_1*log((b - r)/(a - r))` and of powers, with the principal parts of `R`. `None`
 /// when a real pole lies on the closed range (the integral diverges there
 /// or is a principal value), when the poles cannot all be found, or when
 /// the integrand is not of this form; the coefficients real, the other
-/// methods have the real forms (`finite_rational_integral`).
-pub fn finite_rational_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> OptCV {
+/// methods have the real forms.
+///
+/// Real parameters may be among the coefficients (`I` among them too): the
+/// formula holds at every value of the parameters at which no pole is on
+/// the range, which are found exactly ([`parametric_rational_integral`]);
+/// the isolated values which put a pole on the range get cases computed at
+/// the point, `oo` or `-oo` where the integral diverges to an infinity of
+/// one sign (`finite_rational_integral`).
+pub fn finite_rational_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions: &[Basic]) -> OptCV {
     let symbols: BTreeSet<Basic> = f.free_symbols();
-    if symbols.len() != 1 || !symbols.contains(x) || !a.free_symbols().is_empty() || !b.free_symbols().is_empty() {
+    if !symbols.contains(x) || !a.free_symbols().is_empty() || !b.free_symbols().is_empty() {
         return Ok(None);
     }
     for end in [a, b] {
         if is(end, Predicate::extended_real) != Some(true) || is(end, Predicate::finite) != Some(true) {
             return Ok(None);
         }
+    }
+    let parameters: Vec<Basic> = sorted_symbols(&without(symbols, x));
+    if parameters
+        .iter()
+        .any(|s| is(s, Predicate::extended_real) == Some(false))
+    {
+        return Ok(None);
     }
     let Some(fraction) = rational_function(f, x)? else {
         return Ok(None);
@@ -3993,6 +4008,12 @@ pub fn finite_rational_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> O
             .iter()
             .chain(&fraction.denominator.coefficients)
     };
+    if !parameters.is_empty() {
+        if !coefficients().any(|c| c.has(&i_unit())) {
+            return Ok(None);
+        }
+        return parametric_rational_integral(f, &fraction, x, a, b, &parameters, assumptions);
+    }
     if coefficients().any(|c| !is_number(c)) || coefficients().all(|c| is(c, Predicate::extended_real) == Some(true)) {
         return Ok(None);
     }
@@ -4013,45 +4034,469 @@ pub fn finite_rational_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> O
     if found.iter().any(|p| p.point.preorder().iter().any(of_high_degree)) {
         return Ok(None);
     }
-    let (Some((first, _)), Some((second, _))) = (
-        crate::numeric::reliable_complex(a, 30, &[]),
-        crate::numeric::reliable_complex(b, 30, &[]),
-    ) else {
+    let Some((low, high)) = span(a, b) else {
         return Ok(None);
     };
-    let (low, high): (f64, f64) = (first.min(second), first.max(second));
+    if !poles_off_the_path(&found, low, high) {
+        return Ok(None);
+    }
+    Ok(partial_fractions_value(&fraction, &found, a, b, true)?.map(|v| ConditionalValue::new(v, true_())))
+}
+
+/// `(A, B)` with `q = A + I*B` and `A`, `B` polynomials in `x` with real
+/// coefficients for real values of the parameters; `None` when the
+/// coefficients of `q` are not polynomials in `I` with real parts of that
+/// kind (`_real_and_imaginary_parts`).
+fn real_and_imaginary_parts(q: &Polynomial, parameters: &[Basic]) -> PolyResult<Option<(Basic, Basic)>> {
+    let j: Basic = dummy("j", &[]);
+    let real: HashMap<Basic, Basic> = parameters
+        .iter()
+        .map(|s| (s.clone(), dummy(&symbol_name(s), &[(Predicate::real, true)])))
+        .collect();
+    let mut real_terms: Vec<Basic> = Vec::new();
+    let mut imaginary_terms: Vec<Basic> = Vec::new();
+    let n: i64 = q.degree();
+    for (i, c) in q.coefficients.iter().enumerate() {
+        let Some(found) = coefficients(&replace1(c, &i_unit(), &j)?, &j)? else {
+            return Ok(None);
+        };
+        let mut parts: [Basic; 2] = [Basic::zero(), Basic::zero()];
+        for (d, v) in found {
+            let sign: Basic = int(if d % 4 >= 2 { -1 } else { 1 });
+            parts[d % 2] = add(&[parts[d % 2].clone(), mul(&[sign, v])?])?;
+        }
+        for part in &parts {
+            if part.has(&i_unit())
+                || part.has(&j)
+                || (*part != Basic::zero() && is(&replace(part, &real)?, Predicate::extended_real) != Some(true))
+            {
+                return Ok(None);
+            }
+        }
+        let power: Basic = pow(&q.x, &int(n - i as i64))?;
+        real_terms.push(mul(&[parts[0].clone(), power.clone()])?);
+        imaginary_terms.push(mul(&[parts[1].clone(), power])?);
+    }
+    Ok(Some((add(&real_terms)?, add(&imaginary_terms)?)))
+}
+
+/// Where the poles of a fraction with real parameters can be real:
+/// `values`, the values of the one parameter at which a pole may be real
+/// (isolated), and `conditions`, under which the poles which are real at
+/// every value of the parameters (those of the real factor `x - r`) lie off
+/// the range (`_RealPoles`).
+struct RealPoles {
+    values: Vec<Basic>,
+    conditions: Vec<Basic>,
+}
+
+/// The generators `x`, then the parameters.
+fn generators(x: &Basic, parameters: &[Basic]) -> Vec<Basic> {
+    let mut gens: Vec<Basic> = vec![x.clone()];
+    gens.extend(parameters.iter().cloned());
+    gens
+}
+
+/// (`_resultant`)
+fn resultant(f: &Basic, g: &Basic, x: &Basic, parameters: &[Basic]) -> R2 {
+    let gens: Vec<Basic> = generators(x, parameters);
+    let found: Option<Option<Basic>> = caught(within(budget(), || {
+        crate::polys::polytools::resultant_expr(f, g, &gens)
+    }))?;
+    found.flatten().map(|r| expand(&r)).transpose()
+}
+
+/// The values of the one parameter at which `q` may have a real root,
+/// which the assumptions allow: the real roots of the resultant of the real
+/// and the imaginary parts of `q` (a real root of `q` is a common root of
+/// both). When the two parts have a common factor `x - r` (`x - a` in `(x -
+/// a)*(x - I)`), its root is real at every value of the parameters, and the
+/// condition that it lies off the range is returned, the resultant being
+/// that of the cofactors. The values are empty when the assumptions keep
+/// every other root off the real axis; `None` when this cannot be told (a
+/// common factor of another kind, the roots of the resultant not found,
+/// several parameters with a resultant whose sign the assumptions do not
+/// settle) (`_real_pole_parameters`).
+fn real_pole_parameters(
+    q: &Polynomial,
+    parameters: &[Basic],
+    lower: &Basic,
+    upper: &Basic,
+    assumptions: &[Basic],
+) -> PolyResult<Option<RealPoles>> {
+    let Some((mut real_part, mut imaginary_part)) = real_and_imaginary_parts(q, parameters)? else {
+        return Ok(None);
+    };
+    if imaginary_part == Basic::zero() {
+        return Ok(None);
+    }
+    let x: &Basic = &q.x;
+    let mut conditions: Vec<Basic> = Vec::new();
+    let mut r: Option<Basic> = resultant(&real_part, &imaginary_part, x, parameters)?;
+    if r.as_ref() == Some(&Basic::zero()) {
+        let gens: Vec<Basic> = generators(x, parameters);
+        let Some(common) = within(budget(), || {
+            crate::polys::polytools::gcd_expr(&real_part, &imaginary_part, &gens)
+        })?
+        else {
+            return Ok(None);
+        };
+        let Some(factor) = Polynomial::from_expr(&common, x)? else {
+            return Ok(None);
+        };
+        if factor.degree() != 1 || !is_number(&factor.coefficients[0]) || factor.coefficients[0] == Basic::zero() {
+            return Ok(None);
+        }
+        let root: Basic = mul(&[
+            int(-1),
+            factor.coefficients[1].clone(),
+            inverse(&factor.coefficients[0])?,
+        ])?;
+        let (left, right) = if ask(&lt(lower, upper)?, &[])? == Some(true) {
+            (lower, upper)
+        } else {
+            (upper, lower)
+        };
+        let off: Basic = or_(&[lt(&root, left)?, gt(&root, right)?]);
+        match ask(&off, assumptions)? {
+            Some(false) => return Ok(None),
+            None => conditions.push(off),
+            Some(true) => {}
+        }
+        real_part = cancel(&mul(&[real_part, inverse(&common)?])?)?;
+        imaginary_part = cancel(&mul(&[imaginary_part, inverse(&common)?])?)?;
+        r = resultant(&real_part, &imaginary_part, x, parameters)?;
+    }
+    let Some(r) = r.filter(|r| *r != Basic::zero()) else {
+        return Ok(None);
+    };
+    let none = |conditions: Vec<Basic>| {
+        Ok(Some(RealPoles {
+            values: Vec::new(),
+            conditions,
+        }))
+    };
+    if r.free_symbols().is_empty() {
+        return none(conditions);
+    }
+    if parameters.len() > 1 {
+        return if ask(&ne(&r, &Basic::zero())?, assumptions)? == Some(true) {
+            none(conditions)
+        } else {
+            Ok(None)
+        };
+    }
+    let p: &Basic = &parameters[0];
+    let Some(degrees) = coefficients(&r, p)? else {
+        return Ok(None);
+    };
+    let degree: usize = degrees.iter().map(|(d, _)| *d).max().unwrap_or(0);
+    let zeros = caught(within(budget(), || {
+        crate::polys::polyroots::roots(&r, std::slice::from_ref(p), true, true, None)
+    }))?
+    .flatten();
+    let Some(zeros) = zeros.filter(|z| z.values().sum::<usize>() == degree) else {
+        return Ok(None);
+    };
+    let mut values: Vec<Basic> = Vec::new();
+    for zero in zeros.keys() {
+        if !zero.free_symbols().is_empty() {
+            return Ok(None);
+        }
+        let known: Option<bool> = is(zero, Predicate::extended_real);
+        if known != Some(true) {
+            let Some((_, imaginary)) = crate::numeric::reliable_complex(zero, 30, &[]) else {
+                return Ok(None);
+            };
+            if imaginary != 0.0 || known == Some(false) {
+                continue;
+            }
+        }
+        if ask(&ne(p, zero)?, assumptions)? == Some(true) {
+            continue;
+        }
+        values.push(zero.clone());
+    }
+    values.sort_by_key(crate::core::printing::sstr);
+    Ok(Some(RealPoles { values, conditions }))
+}
+
+/// [`finite_rational_integral`] with real parameters in the coefficients:
+/// the formula holds wherever no pole lies on the range, so at every value
+/// of the parameters except those at which a pole is real
+/// ([`real_pole_parameters`]); at those which put a pole on the range the
+/// integral is computed again at the point, a case of its own (`1/(x - 1/2 -
+/// a*I)` at `a = 0`, where the integral diverges and the formula gives
+/// `I*pi`), the point being left out of the condition when it has no value
+/// (`_parametric_rational_integral`).
+fn parametric_rational_integral(
+    e: &Basic,
+    fraction: &Fraction,
+    x: &Basic,
+    lower: &Basic,
+    upper: &Basic,
+    parameters: &[Basic],
+    assumptions: &[Basic],
+) -> OptCV {
+    let Some(real_poles) = real_pole_parameters(&fraction.denominator, parameters, lower, upper, assumptions)? else {
+        return Ok(None);
+    };
+    let Some((low, high)) = span(lower, upper) else {
+        return Ok(None);
+    };
+    let Some(found) = poles(&fraction.denominator)? else {
+        return Ok(None);
+    };
+    let radicals: bool = found.iter().any(|pole| {
+        atoms_pow(&pole.point)
+            .iter()
+            .any(|node| integer_of(&node.args()[1]).is_none() && !node.free_symbols().is_empty())
+    });
+    let Some(generic) = partial_fractions_value(fraction, &found, lower, upper, !radicals)? else {
+        return Ok(None);
+    };
+    // (sampled where the real poles which move with the parameters are off
+    // the range: x/((x - a)*(x - I)) over (-1, 3) holds for a > 3 only)
+    let mut inside: Vec<Basic> = assumptions.to_vec();
+    inside.extend(real_poles.conditions.iter().cloned());
+    if crate::settings::settings().numerical_checks
+        && !rational_samples_agree(&generic, fraction, parameters, lower, upper, &inside)?
+    {
+        return Ok(None);
+    }
+    let mut cases: Vec<(Basic, Basic)> = Vec::new();
+    let mut parts: Vec<Basic> = real_poles.conditions.clone();
+    for v in &real_poles.values {
+        let p: &Basic = &parameters[0];
+        let mut all_off: bool = true;
+        for pole in &found {
+            let at: Basic = replace1(&pole.point, p, v)?;
+            if !off_the_path(crate::numeric::reliable_complex(&at, 30, &[]), low, high) {
+                all_off = false;
+                break;
+            }
+        }
+        if all_off {
+            continue;
+        }
+        match value_at_point(&replace1(e, p, v)?, x, lower, upper, low, high)? {
+            None => parts.push(ne(p, v)?),
+            Some(value) => cases.push((value, eq(p, v)?)),
+        }
+    }
+    let condition: Basic = and_(&parts);
+    if cases.is_empty() {
+        return Ok(Some(ConditionalValue::new(generic, condition)));
+    }
+    let mut conditions: Vec<Basic> = cases.iter().map(|(_, c)| c.clone()).collect();
+    conditions.push(condition.clone());
+    cases.push((generic, condition));
+    Ok(Some(ConditionalValue::new(
+        crate::functions::elementary::piecewise::piecewise(&cases)?,
+        or_(&conditions),
+    )))
+}
+
+/// Whether `value` agrees with a quadrature of the fraction at two samples
+/// of the parameters, the range cut at the real parts of the poles near it;
+/// `true` also when no sample could be had or evaluated (nothing refutes the
+/// value) (`_rational_samples_agree`).
+fn rational_samples_agree(
+    value: &Basic,
+    fraction: &Fraction,
+    parameters: &[Basic],
+    lower: &Basic,
+    upper: &Basic,
+    assumptions: &[Basic],
+) -> PolyResult<bool> {
+    let whole: Basic = fraction.as_expr()?;
+    let mut rng: PyRandom = PyRandom::from_string(&format!("({}, {}, {})", whole, lower, upper));
+    let Some((low, high)) = span(lower, upper) else {
+        return Ok(true);
+    };
+    for _ in 0..2 {
+        let Some(values) = crate::integrals::conditions::sample_values(parameters, assumptions, &mut rng)? else {
+            return Ok(true);
+        };
+        let rule: HashMap<Basic, Basic> = values.iter().cloned().collect();
+        let mut bottom: Vec<(f64, f64)> = Vec::new();
+        for c in &fraction.denominator.coefficients {
+            if let Some(v) = crate::numeric::reliable_complex(&replace(c, &rule)?, 30, &[]) {
+                bottom.push(v);
+            }
+        }
+        let Some(ours) = crate::numeric::reliable_complex(value, 20, &values) else {
+            continue;
+        };
+        if bottom.len() < fraction.denominator.coefficients.len() || bottom[0] == (0.0, 0.0) {
+            continue;
+        }
+        let Some(roots) = complex_roots(&bottom) else { continue };
+        let mut cuts: Vec<Basic> = Vec::new();
+        for (re_part, _) in roots {
+            if low < re_part && re_part < high {
+                if let Ok(cut) = Rat::try_from(re_part) {
+                    cuts.push(Basic::from_rational(cut));
+                }
+            }
+        }
+        let integrand: Basic = replace(&whole, &rule)?;
+        // (mpmath's quad on the cut range in the Python, a tolerance of 1e-8)
+        let Some(expected) = crate::integrals::definite::quadrature(&integrand, &fraction.x, lower, upper, &cuts)?
+        else {
+            continue;
+        };
+        let distance: f64 = (ours.0 - expected.0).hypot(ours.1 - expected.1);
+        if distance > 1e-8 * (1.0 + expected.0.hypot(expected.1)) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// `Integral(e, (x, lower, upper))` for a rational function `e` with
+/// numbers for coefficients, at a value of the parameters which may put a
+/// pole on the range: `oo` or `-oo` when it diverges to an infinity of one
+/// sign (the poles on the range at an end, or inside with an even order, the
+/// highest coefficients of their principal parts real and the infinities of
+/// one sign), the value when no pole remains on the range (a factor
+/// cancelled there), `None` otherwise (`_value_at_point`).
+fn value_at_point(e: &Basic, x: &Basic, lower: &Basic, upper: &Basic, low: f64, high: f64) -> R2 {
+    let Some(fraction) = rational_function(e, x)? else {
+        return Ok(None);
+    };
+    let Some(found) = poles(&fraction.denominator)? else {
+        return Ok(None);
+    };
+    let mut on: Vec<&Pole> = Vec::new();
+    for pole in &found {
+        if off_the_path(crate::numeric::reliable_complex(&pole.point, 30, &[]), low, high) {
+            continue;
+        }
+        if is(&pole.point, Predicate::extended_real) != Some(true) {
+            return Ok(None);
+        }
+        on.push(pole);
+    }
+    if on.is_empty() {
+        let mut computed: Option<ConditionalValue> = finite_rational_integral(e, x, lower, upper, &[])?;
+        if computed.is_none() {
+            computed = within(budget(), || {
+                crate::integrals::definite::conditional_integral(e, x, lower, upper, &[], false, false, false)
+            })?
+            .flatten();
+        }
+        return Ok(computed
+            .filter(|c| is_true(&c.condition) && !is_bad(&c.value))
+            .map(|c| c.value));
+    }
+    let (_, remainder) = divide(&fraction.numerator, &fraction.denominator)?;
+    let proper: Fraction = Fraction {
+        numerator: remainder,
+        denominator: fraction.denominator.clone(),
+        x: x.clone(),
+    };
+    let Some((lower_value, _)) = crate::numeric::reliable_complex(lower, 30, &[]) else {
+        return Ok(None);
+    };
+    let ordered: bool = lower_value == low;
+    let (left, right) = if ordered { (lower, upper) } else { (upper, lower) };
+    let mut signs: BTreeSet<i32> = BTreeSet::new();
+    for pole in on {
+        let odd: bool = pole.multiplicity % 2 == 1;
+        let part: Vec<Basic> = principal_part(&proper, pole)?;
+        let Some(leading) = part
+            .last()
+            .and_then(|c| crate::numeric::reliable_complex(c, 30, &[]))
+            .filter(|v| v.1 == 0.0 && v.0 != 0.0)
+        else {
+            return Ok(None);
+        };
+        let sign: i32 = if leading.0 > 0.0 { 1 } else { -1 };
+        if sub(&pole.point, left)? == Basic::zero() {
+            signs.insert(sign);
+        } else if sub(&pole.point, right)? == Basic::zero() {
+            signs.insert(if odd { -sign } else { sign });
+        } else if !odd {
+            match crate::numeric::reliable_complex(&pole.point, 30, &[]) {
+                Some((z, _)) if low + 1e-20 < z && z < high - 1e-20 => {}
+                _ => return Ok(None),
+            }
+            signs.insert(sign);
+        } else {
+            return Ok(None);
+        }
+    }
+    if signs.len() != 1 {
+        return Ok(None);
+    }
+    Ok(Some(if signs.contains(&1) == ordered { oo() } else { neg_oo() }))
+}
+
+/// The ends of the range as floats, in increasing order (`_span`).
+fn span(lower: &Basic, upper: &Basic) -> Option<(f64, f64)> {
+    let (first, _) = crate::numeric::reliable_complex(lower, 30, &[])?;
+    let (second, _) = crate::numeric::reliable_complex(upper, 30, &[])?;
+    Some((first.min(second), first.max(second)))
+}
+
+/// Whether a pole of value `z` is clearly off the closed segment `[low,
+/// high]` of the real axis (the margin of the reliable values: a pole at an
+/// end is not separated from it) (`_off_the_path`).
+fn off_the_path(z: Option<(f64, f64)>, low: f64, high: f64) -> bool {
+    z.is_some_and(|(re_part, im_part)| im_part.abs() > 1e-20 || !(low - 1e-20 <= re_part && re_part <= high + 1e-20))
+}
+
+/// Whether every pole, a number, is off the range (`_poles_off_the_path`).
+fn poles_off_the_path(found: &[Pole], low: f64, high: f64) -> bool {
+    found.iter().all(|pole| match pole_is_real(&pole.point) {
+        None => false,
+        Some(false) => true,
+        Some(true) => off_the_path(crate::numeric::reliable_complex(&pole.point, 30, &[]), low, high),
+    })
+}
+
+/// The integral of the fraction over `(lower, upper)` by its partial
+/// fractions at the poles `found`, none of which lies on the range: the
+/// formula of [`finite_rational_integral`]; with `tidy` the numbers
+/// rationalised by [`light`] (with parameters under the radicals of the
+/// poles it spent seconds on each term: the value is left as it is, the
+/// caller tidying it) (`_partial_fractions_value`).
+fn partial_fractions_value(fraction: &Fraction, found: &[Pole], lower: &Basic, upper: &Basic, tidy: bool) -> R2 {
+    let lightened = |e: &Basic| -> R {
+        if tidy {
+            light(e)
+        } else {
+            Ok(e.clone())
+        }
+    };
     let (quotient, remainder) = divide(&fraction.numerator, &fraction.denominator)?;
     let mut terms: Vec<Basic> = Vec::new();
     let n: i64 = quotient.degree();
     for (i, c) in quotient.coefficients.iter().enumerate() {
         let k: Basic = int(n - i as i64 + 1);
-        terms.push(mul(&[c.clone(), inverse(&k)?, sub(&pow(b, &k)?, &pow(a, &k)?)?])?);
+        terms.push(mul(&[
+            c.clone(),
+            inverse(&k)?,
+            sub(&pow(upper, &k)?, &pow(lower, &k)?)?,
+        ])?);
     }
     if !remainder.is_zero() {
         let proper: Fraction = Fraction {
             numerator: remainder,
             denominator: fraction.denominator.clone(),
-            x: x.clone(),
+            x: fraction.x.clone(),
         };
-        for p in &found {
+        for p in found {
             let r: &Basic = &p.point;
-            match pole_is_real(r) {
-                None => return Ok(None),
-                Some(false) => {}
-                // the margin of the reliable values: a pole at an end is not separated from it
-                Some(true) => match crate::numeric::reliable_complex(r, 30, &[]) {
-                    Some((z, _)) if !(low - 1e-20 <= z && z <= high + 1e-20) => {}
-                    _ => return Ok(None),
-                },
-            }
-            let (to_upper, to_lower): (Basic, Basic) = (sub(b, r)?, sub(a, r)?);
+            let (to_upper, to_lower): (Basic, Basic) = (sub(upper, r)?, sub(lower, r)?);
             for (i, raw) in principal_part(&proper, p)?.iter().enumerate() {
-                let c: Basic = light(raw)?;
+                let c: Basic = lightened(raw)?;
                 if c == Basic::zero() {
                     continue;
                 }
                 if i == 0 {
-                    let argument: Basic = light(&mul(&[to_upper.clone(), inverse(&to_lower)?])?)?;
+                    let argument: Basic = lightened(&mul(&[to_upper.clone(), inverse(&to_lower)?])?)?;
                     terms.push(mul(&[c, crate::functions::elementary::exponential::log(&argument)?])?);
                 } else {
                     let power: Basic = int(-(i as i64));
@@ -4064,11 +4509,8 @@ pub fn finite_rational_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> O
             }
         }
     }
-    let value: Basic = light(&add(&terms)?)?;
-    if is_bad(&value) {
-        return Ok(None);
-    }
-    Ok(Some(ConditionalValue::new(value, true_())))
+    let value: Basic = lightened(&add(&terms)?)?;
+    Ok(if is_bad(&value) { None } else { Some(value) })
 }
 
 // ---------------------------------------------------------------------------
@@ -4215,7 +4657,7 @@ pub fn residue_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions:
             crate::core::expr::PolynomialKind::Rational,
         ) == Some(true)
     {
-        return finite_rational_integral(&rest, x, a, b);
+        return finite_rational_integral(&rest, x, a, b, assumptions);
     }
     if is_number(a) && is_number(b) && crate::integrals::definite::periods(a, b)?.is_some() {
         return period_integral(&rest, x, a, b, assumptions);

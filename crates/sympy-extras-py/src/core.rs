@@ -8119,7 +8119,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 "real_line_integral" => value(rs::real_line_integral(&a[1], &a[2], assumptions).map_err(e)?),
                 "fourier_integral" => value(rs::fourier_integral(&a[1], &a[2], assumptions, half).map_err(e)?),
                 "finite_rational_integral" => {
-                    value(rs::finite_rational_integral(&a[1], &a[2], &a[3], &a[4]).map_err(e)?)
+                    value(rs::finite_rational_integral(&a[1], &a[2], &a[3], &a[4], assumptions).map_err(e)?)
                 }
                 "poles" | "algebraic_poles" => {
                     // the poles of f by the general way or by the norm -> Tuple of Tuple(point, multiplicity)
