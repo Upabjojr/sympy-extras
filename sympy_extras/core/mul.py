@@ -36,8 +36,8 @@ from typing import Callable, Iterable, Optional
 from .add import Add, add
 from .basic import Basic
 from .expr import COMMUTING_WITH_ARGS, Expr, ExprLike, to_expr
-from .numbers import (ComplexInfinity, Exp1, Infinity, Integer, NaN, NegativeInfinity, Number, Rational, nan,
-    number_from_fraction)
+from .numbers import (ComplexInfinity, Exp1, Float, Infinity, Integer, NaN, NegativeInfinity, Number, Rational, nan,
+    number_div, number_from_fraction)
 from .operations import AssocOp
 from .parameters import global_parameters
 from .sorting import ClassKey, compare_key
@@ -707,10 +707,17 @@ def div(a: ExprLike, b: ExprLike) -> Expr:
     (x/y, 1/2, 1)
     """
     from .power import pow
-    numerator = to_expr(a)
+    numerator, denominator = to_expr(a), to_expr(b)
     if isinstance(numerator, Rational) and numerator.p == 1 and numerator.q == 1:
-        return pow(b, Integer(-1))
-    return mul(numerator, pow(b, Integer(-1)))
+        return pow(denominator, Integer(-1))
+    if (isinstance(numerator, Float) or isinstance(denominator, Float)) and global_parameters.evaluate \
+            and isinstance(numerator, Number) and isinstance(denominator, Number):
+        # one rounding: the product with the rounded reciprocal had two,
+        # the last bit of 9/Float(2.118883313569249) was not Python's
+        quotient = number_div(numerator, denominator)
+        if quotient is not None:
+            return quotient
+    return mul(numerator, pow(denominator, Integer(-1)))
 
 
 def prod(a: Iterable[ExprLike], start: ExprLike = 1) -> Expr:

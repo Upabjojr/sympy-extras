@@ -29,8 +29,25 @@ class _Clearable(Protocol):
 _caches: list[_Clearable] = []
 
 
+def _first(item: tuple[str, object]) -> str:
+    return item[0]
+
+
+def _typed(value: object) -> object:
+    """``value`` with its type, and those of the elements of a tuple; a
+    ``Float`` with its precision, which its equality does not see."""
+    if isinstance(value, tuple):
+        return (type(value), tuple(_typed(v) for v in value))
+    from .numbers import Float
+    if isinstance(value, Float):
+        return (Float, value._prec, value)
+    return (type(value), value)
+
+
 class Cached(Generic[P, R]):
-    """A memoised callable; the key is the tuple of the arguments."""
+    """A memoised callable; the key is the tuple of the arguments with
+    their types (``1``, ``1.0`` and ``True`` are equal and had one value,
+    the one of the first call)."""
 
     def __init__(self, function: Callable[P, R]) -> None:
         self.function: Final[Callable[P, R]] = function
@@ -39,7 +56,8 @@ class Cached(Generic[P, R]):
         self.__name__ = function.__name__
 
     def __call__(self, *args: P.args, **kwargs: P.kwargs) -> R:
-        key: Hashable = (args, tuple(sorted(kwargs.items())))
+        key: Hashable = (tuple(_typed(a) for a in args),
+                         tuple((k, _typed(v)) for k, v in sorted(kwargs.items(), key=_first)))
         try:
             return self.cache[key]
         except KeyError:

@@ -35,7 +35,7 @@ Union(ConditionSet(x, x > 0, {a}), {2})
 # ---------------------------------------------------------------------
 from __future__ import annotations
 
-from typing import Final, Optional
+from typing import Final, Iterable, Mapping, Optional
 
 from sympy_extras.core.basic import Basic, NodePrinter, NonRealComparison, ReplacementRule
 from sympy_extras.core.containers import Tuple
@@ -98,6 +98,9 @@ class ConditionSet(Set):
             return new
         if old in self.symbols and not isinstance(new, Symbol):
             return self  # a bound symbol is not replaced by a value
+        safe = self._without_capture(old, new)
+        if safe is not self:
+            return safe._subs(old, new)
         # (a condition which is an inequality between numbers which are not real there, b < -sqrt(a) of a
         # cylindrical case at a = -1, holds at no value of the unknown: the substitution raised TypeError)
         try:
@@ -139,6 +142,19 @@ class ConditionSet(Set):
     def symbols(self) -> tuple[Symbol, ...]:
         """The symbols of the unknown."""
         return _unknowns(self._sym)
+
+    @property
+    def bound_symbols(self) -> tuple[Symbol, ...]:
+        return self.symbols
+
+    def _rename_bound(self, rule: Mapping[Basic, Basic]) -> Basic:
+        # (the base set is outside of the scope of the unknown)
+        return self._rebuild((self._sym._xreplace_evaluated(rule), self._condition._xreplace_evaluated(rule),
+                              self._base_set))
+
+    def _scopes(self) -> Iterable[tuple[Basic, frozenset[Symbol]]]:
+        inside = frozenset(self.symbols)
+        return [(self._sym, inside), (self._condition, inside), (self._base_set, frozenset())]
 
     @property
     def condition(self) -> Boolean:

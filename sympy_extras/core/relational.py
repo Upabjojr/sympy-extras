@@ -227,6 +227,9 @@ def _decide_equal(a: Expr, b: Expr) -> Boolean:
             return true if va == vb else false
         return false
     difference = sub(a, b)
+    if share_an_infinity(a, b):
+        # (r + 1 is r at r = oo: the difference 1 says nothing there)
+        return true if difference.is_zero is True else Eq(a, b)
     if isinstance(difference, Number):
         value = difference.exact_value()
         if value is not None:
@@ -265,6 +268,25 @@ def ne(a: ExprLike, b: ExprLike) -> Boolean:
     if result == false:
         return true
     return Ne(to_expr(a), to_expr(b))
+
+
+def share_an_infinity(a: Expr, b: Expr) -> bool:
+    """Whether both sides may be the same infinity through a symbol (or an
+    undefined function) which they share, extended real or infinite and
+    not known to be finite: their difference is then no evidence (``r <
+    r + 1`` was true for an extended real ``r``, and is false at ``oo``).
+    A symbol without assumptions stands for a finite number."""
+    from .function import AppliedUndef
+    from .symbol import Symbol
+
+    def sources(e: Expr) -> set[Basic]:
+        return {n for n in e.atoms(Symbol, AppliedUndef) if isinstance(n, Expr) and n.is_finite is not True
+                and (n.is_extended_real is True or n.is_infinite is True)}
+    if not sources(a) & sources(b) or a.is_finite is True or b.is_finite is True:
+        return False
+    # (infinities of opposite signs are far from each other)
+    return not ((a.is_extended_nonnegative is True and b.is_extended_nonpositive is True)
+                or (a.is_extended_nonpositive is True and b.is_extended_nonnegative is True))
 
 
 def _ge_numbers(a: Expr, b: Expr) -> bool:
@@ -336,6 +358,10 @@ def _compare(a: ExprLike, b: ExprLike, accepted: tuple[int, ...], cls: type[Rela
                 order = 1
             elif difference.is_extended_nonpositive and accepted == (1,):
                 order = -1
+        if order in (-1, 1) and accepted not in {-1: ((-1, 0), (1,)), 1: ((0, 1), (-1,))}[order] \
+                and share_an_infinity(lhs, rhs):
+            # only what holds for two equal infinities too
+            order = 2
     if order == 2:
         return cls(lhs, rhs)
     return true if order in accepted else false

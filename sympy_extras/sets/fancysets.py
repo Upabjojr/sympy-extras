@@ -31,7 +31,7 @@ Examples
 # ---------------------------------------------------------------------
 from __future__ import annotations
 
-from typing import Final, Optional
+from typing import Final, Iterable, Mapping, Optional
 
 from sympy_extras.core.basic import Basic, NodePrinter
 from sympy_extras.core.containers import Tuple
@@ -212,6 +212,20 @@ class ImageSet(Set):
     @property
     def args(self) -> tuple[Basic, ...]:
         return (self._variables, self._image) + self._base_sets
+
+    @property
+    def bound_symbols(self) -> tuple[Symbol, ...]:
+        return self.variables
+
+    def _rename_bound(self, rule: Mapping[Basic, Basic]) -> Basic:
+        # (the base sets are outside of the scope of the variables)
+        variables = Tuple(*[rule.get(v, v) for v in self._variables.args])
+        return self._rebuild((variables, self._image._xreplace_evaluated(rule), *self._base_sets))
+
+    def _scopes(self) -> Iterable[tuple[Basic, frozenset[Symbol]]]:
+        inside = frozenset(self.variables)
+        parts: list[tuple[Basic, frozenset[Symbol]]] = [(self._variables, inside), (self._image, inside)]
+        return parts + [(s, frozenset()) for s in self._base_sets]
 
     def _rebuild(self, args: tuple[Basic, ...]) -> Basic:
         variables, image, base_sets = _image_set_args(args)

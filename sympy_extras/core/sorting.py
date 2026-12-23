@@ -41,8 +41,9 @@ __all__ = ['ClassKey', 'ArgsKey', 'SortKey', 'CompareKey', 'CompareItem', 'Sorta
 #: (group, subgroup, class name): groups order numbers before atoms before
 #: compound expressions, as SymPy's ``class_key``
 ClassKey = tuple[int, int, str]
-#: (number of arguments, their keys), or (1, (name,)) for an atom, (2, (name, index)) for a dummy
-ArgsKey = tuple[int, Union[tuple['SortKey', ...], tuple[str], tuple[str, int]]]
+#: (number of arguments, their keys), or (1, (name,)) for an atom, (1, (name, assumptions)) for a symbol with
+#: assumptions, (2, (name, index)) for a dummy
+ArgsKey = tuple[int, Union[tuple['SortKey', ...], tuple[str], tuple[str, str], tuple[str, int]]]
 #: the key of an exponent: empty for a number
 ExpKey = Union[tuple[()], 'SortKey']
 #: (class key, arguments key, exponent key, coefficient), as SymPy's

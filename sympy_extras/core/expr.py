@@ -317,18 +317,14 @@ class Expr(Basic):
         return mod(other, self)
 
     def __floordiv__(self, other: ExprLike) -> Expr:
-        from sympy_extras.functions.elementary.integers import floor
-        from .mul import div
         if not _is_number_like(other):
             return NotImplemented
-        return floor(div(self, other))
+        return _floor_div(self, to_expr(other))
 
     def __rfloordiv__(self, other: ExprLike) -> Expr:
-        from sympy_extras.functions.elementary.integers import floor
-        from .mul import div
         if not _is_number_like(other):
             return NotImplemented
-        return floor(div(other, self))
+        return _floor_div(to_expr(other), self)
 
     def __neg__(self) -> Expr:
         from .mul import neg
@@ -362,7 +358,21 @@ class Expr(Basic):
         return to_float(self)
 
     def __int__(self) -> int:
-        return int(float(self))
+        # (int(float(self)) rounded to a float first: int(3 - pi/10**20)
+        # was 3, int(pi*10**20) had 16 right digits)
+        from .evalf import to_int
+        return to_int(self)
+
+    def __trunc__(self) -> int:
+        return int(self)
+
+    def __floor__(self) -> int:
+        from .evalf import to_floor
+        return to_floor(self)
+
+    def __ceil__(self) -> int:
+        from .evalf import to_floor
+        return -to_floor(-self)
 
     def __complex__(self) -> complex:
         from .evalf import to_complex
@@ -958,6 +968,9 @@ class Expr(Basic):
             if any(p is None for p in parts):
                 return None
             return add(*[p for p in parts if p is not None])
+        # c*result is self: a noncommutative factor comes out on the left
+        # only ((A*B).extract_multiplicatively(B) was A, and B*A is not A*B)
+        ordered = other.is_commutative is False
         coefficient, rest = self.as_coeff_Mul()
         if isinstance(other, Number):
             if isinstance(coefficient, (Infinity, NegativeInfinity)):
@@ -992,6 +1005,8 @@ class Expr(Basic):
         if isinstance(self, Mul):
             factors = list(self.args)
             for i, f in enumerate(factors):
+                if ordered and any(g.is_commutative is False for g in factors[:i]):
+                    return None
                 if f == other:
                     return mul(*factors[:i], *factors[i + 1:])
                 if isinstance(f, (Pow, Add)) or isinstance(other, Pow):
@@ -1095,11 +1110,11 @@ class Expr(Basic):
     # ------------------------------------------------------------------
     # structural predicates
 
-    def is_polynomial(self, *syms: Symbol) -> Truth:
+    def is_polynomial(self, *syms: Symbol) -> bool:
         """Whether the expression is a polynomial in ``syms`` (all its
         symbols when none is given): sums, products and nonnegative
-        integer powers. As in SymPy, a function of the symbols gives
-        ``None`` by itself and ``False`` inside a sum or a product.
+        integer powers. A function of the symbols gives ``False``, by
+        itself too (SymPy's gives ``None`` there).
 
         Examples
         ========
@@ -1110,16 +1125,16 @@ class Expr(Basic):
         >>> (x**2 + 1).is_polynomial(), (x + 1/y).is_polynomial(x), (x + 1/y).is_polynomial(), sqrt(x).is_polynomial(x)
         (True, True, False, False)
         >>> sympify('sin(x)').is_polynomial(x), sympify('sin(x) + 1').is_polynomial(x)
-        (None, False)
+        (False, False)
         """
         return _is_polynomial_like(self, set(syms) or self.free_symbols, 'polynomial')
 
-    def is_rational_function(self, *syms: Symbol) -> Truth:
+    def is_rational_function(self, *syms: Symbol) -> bool:
         """Whether the expression is a rational function in ``syms``
         (integer powers only)."""
         return _is_polynomial_like(self, set(syms) or self.free_symbols, 'rational')
 
-    def is_algebraic_expr(self, *syms: Symbol) -> Truth:
+    def is_algebraic_expr(self, *syms: Symbol) -> bool:
         """Whether the expression is algebraic in ``syms`` (rational
         powers only)."""
         return _is_polynomial_like(self, set(syms) or self.free_symbols, 'algebraic')
@@ -1280,25 +1295,26 @@ class Expr(Basic):
         >>> Float(2.5).round(), Rational(7, 2).round(), pi.round(3), (Float(2.5) + 3*I).round()
         (2, 4, 3.142, 2 + 3*I)
         """
-        import mpmath
         from .add import add
-        from .evalf import numeric_value
+        from .evalf import _off_the_breaks
         from .mul import mul
         from .numbers import Float, I, Integer, number_from_fraction
-        value = numeric_value(self, 64 + 4 * (abs(n) if n else 0))
-        if value is None:
+        scale = Fraction(10) ** (n or 0)
+        # (the parts on the right side of the ties: 5/2 + pi/10**20 was
+        # rounded to 2, the tie at the working precision)
+        parts = [_off_the_breaks(self, imaginary, scale, Fraction(1, 2)) for imaginary in (False, True)]
+        if parts[0] is None or parts[1] is None:
             raise TypeError("cannot round the symbolic expression %s" % (self,))
 
         def rounded(part: Fraction) -> Expr:
+            value = round(part) / scale
             if n is None or n <= 0:
-                scale = Fraction(10) ** (-(n or 0))
-                return number_from_fraction(round(part / scale) * scale)
-            digits = len(str(abs(int(part)))) + n
+                return number_from_fraction(value)
+            digits = len(str(abs(int(part / scale)))) + n
             from .numbers import dps_to_prec
-            return Float(number_from_fraction(round(part, n)), precision=dps_to_prec(digits))
-        from .evalf import mpf_to_fraction
-        real = rounded(mpf_to_fraction(mpmath.re(value)))
-        imaginary = mpf_to_fraction(mpmath.im(value))
+            return Float(number_from_fraction(value), precision=dps_to_prec(digits))
+        real = rounded(parts[0])
+        imaginary = parts[1]
         if imaginary == 0:
             return real
         return add(real, mul(rounded(imaginary), I)) if real != Integer(0) else mul(rounded(imaginary), I)
@@ -1382,7 +1398,6 @@ class Expr(Basic):
     def _eval_lseries(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Iterator[Expr]:
         """The terms of the series one by one, by series of increasing
         orders."""
-        from .numbers import Integer
         k = 0
         series = self._eval_nseries(x, k, logx, cdir)
         while series.is_Order:
@@ -1398,7 +1413,7 @@ class Expr(Basic):
                 series = self._eval_nseries(x, k, logx, cdir).removeO()
                 if e != series:
                     break
-                if (series - self).cancel() == Integer(0):
+                if _is_the_series(series, self):
                     return
             yield series - e
             e = series
@@ -1610,6 +1625,13 @@ class Expr(Basic):
         >>> x = Symbol('x')
         >>> (1 + x + order(x**2)).getn(), (1 + x).getn(), order(1, x).getn()
         (2, None, 0)
+
+        The logarithms do not count: the order of ``O(log(x)/x)`` is
+        ``-1``, that of ``O(log(x))`` is ``0``.
+
+        >>> from sympy_extras.functions import log
+        >>> order(log(x)/x).getn(), order(1/x).getn(), order(log(x)).getn()
+        (-1, -1, 0)
         """
         from .mul import Mul
         from .numbers import Integer, Rational
@@ -1625,8 +1647,10 @@ class Expr(Basic):
                 return Integer(0)
             if isinstance(oe, _Symbol):
                 return Integer(1)
+            from sympy_extras.functions.elementary.exponential import Log
+            if isinstance(oe, Log):
+                return Integer(0)
             if isinstance(oe, Pow):
-                from sympy_extras.functions.elementary.exponential import Log
                 if isinstance(oe.base, Log):
                     # (a power of log(x) is of order x**0: O(1/log(x)) was of order -1, in SymPy too, and the
                     # Taylor terms of atan(1/log(x)) stopped at the first, 0)
@@ -1643,7 +1667,11 @@ class Expr(Basic):
                             positive = oi.subs(v, Dummy('x', positive=True))
                             if isinstance(positive, Pow) and isinstance(positive.base, _Symbol) \
                                     and isinstance(positive.exp, Rational):
-                                return abs(positive.exp)
+                                # (with its sign: O(log(x)/x) was of order 1,
+                                # and series dropped the terms up to it)
+                                return positive.exp
+                if all(isinstance(oi.as_base_exp()[0], Log) or oi.is_number for oi in oe.args):
+                    return Integer(0)
         raise NotImplementedError('not sure of order of %s' % (o,))
 
     # ------------------------------------------------------------------
@@ -2174,7 +2202,9 @@ class UnevaluatedExpr(Expr):
         return printer.doprint(self._expr)
 
     def _eval_facts(self) -> dict[str, bool]:
-        return {}
+        # (the commutativity was not known, of UnevaluatedExpr(x) too)
+        commutative = self._expr.is_commutative
+        return {} if commutative is None else {'commutative': commutative}
 
 
 # PORTED FROM SYMPY: sympy/core/expr.py:Expr.as_leading_term
@@ -2199,11 +2229,11 @@ def _as_leading_term(e: Expr, symbols: tuple[Symbol, ...], logx: Optional[Expr],
     return powsimp(obj, deep=True, combine='exp')
 
 
-def _is_polynomial_like(e: Expr, syms: set[Symbol], kind: str) -> Truth:
-    """SymPy's three-valued answer: ``None`` for a function of the symbols,
-    ``all`` of the arguments of a sum or a product (``None`` counting as
-    ``False``), and for a power the answer of the base combined with the
-    exponent (``bool`` of it for a polynomial)."""
+def _is_polynomial_like(e: Expr, syms: set[Symbol], kind: str) -> bool:
+    """Whether ``e`` is built from the symbols by sums, products and the
+    powers of ``kind``; ``False`` for a function of the symbols (SymPy's
+    ``None`` for it became ``False`` when the function was multiplied by
+    2: sympy/sympy#31279, E10)."""
     from .add import Add
     from .mul import Mul
     from .numbers import Rational
@@ -2214,20 +2244,34 @@ def _is_polynomial_like(e: Expr, syms: set[Symbol], kind: str) -> Truth:
     if isinstance(e, Symbol):
         return True
     if isinstance(e, (Add, Mul)):
-        return all(_is_polynomial_like(a, syms, kind) is True for a in e.args)
+        return all(_is_polynomial_like(a, syms, kind) for a in e.args)
     if isinstance(e, Pow):
         exponent = e.exp
         if exponent.free_symbols & syms:
             return False
-        base = _is_polynomial_like(e.base, syms, kind)
+        if not _is_polynomial_like(e.base, syms, kind):
+            return False
         if kind == 'polynomial':
-            return bool(base is True and isinstance(exponent, Rational) and exponent.q == 1 and exponent.p >= 0)
-        if base is not True:
-            return base
+            return isinstance(exponent, Rational) and exponent.q == 1 and exponent.p >= 0
         if kind == 'rational':
             return isinstance(exponent, Rational) and exponent.q == 1
         return isinstance(exponent, Rational)
-    return None
+    return False
+
+
+def _floor_div(a: Expr, b: Expr) -> Expr:
+    """``a // b``, the floor of the exact quotient of two numbers (the
+    quotient of floats was rounded first: ``Float(36)//Float(0.1)`` was
+    360, with the remainder ``Float(36) % Float(0.1)`` of 359)."""
+    from sympy_extras.functions.elementary.integers import floor
+    from .mul import div
+    from .numbers import Integer, Number
+    from .parameters import global_parameters
+    if isinstance(a, Number) and isinstance(b, Number) and global_parameters.evaluate:
+        va, vb = a.exact_value(), b.exact_value()
+        if va is not None and vb is not None and vb != 0:
+            return Integer((va / vb).__floor__())
+    return floor(div(a, b))
 
 
 #: the facts a point chosen by _admissible_value respects (a symbol with
@@ -2243,7 +2287,8 @@ def _admissible_value(s: Symbol, i: int, variant: int = 0) -> Optional[Expr]:
     """A value of the symbol respecting its assumptions (an integer for an
     integer symbol, a signed rational for a real one, a complex number
     otherwise); ``variant`` 0, 1, 2 picks other signs, sizes and quadrants
-    where the assumptions allow; ``None`` when a fact is not handled."""
+    where the assumptions allow, 3 and 4 a positive and a negative number;
+    ``None`` when a fact is not handled."""
     from .assumptions import facts_of
     from .numbers import I, Integer, Rational
     facts = facts_of(s)
@@ -2258,9 +2303,9 @@ def _admissible_value(s: Symbol, i: int, variant: int = 0) -> Optional[Expr]:
         or facts.get('extended_positive') is True or facts.get('extended_nonnegative') is True \
         or facts.get('polar') is True
     # the sign is free unless an assumption fixes it
-    sign = -1 if negative else 1 if positive else (1, -1, -1)[variant]
+    sign = -1 if negative else 1 if positive else (1, -1, -1, 1, -1)[variant]
     # the second point is far (an imaginary part beyond pi: log(exp(x)) - x)
-    scale = (1, 9, 1)[variant]
+    scale = (1, 9, 1, 3, 2)[variant]
     if facts.get('integer') is True or facts.get('even') is True or facts.get('odd') is True:
         if facts.get('even') is True:
             return Integer(sign * scale * (4 + 2 * i))
@@ -2270,7 +2315,7 @@ def _admissible_value(s: Symbol, i: int, variant: int = 0) -> Optional[Expr]:
     if facts.get('real') is True or facts.get('extended_real') is True or facts.get('rational') is True \
             or negative or positive or facts.get('hermitian') is True:
         return Integer(sign) * Rational(scale * (7 + 3 * i), 11)
-    quadrant = ((1, 1), (-1, -1), (-1, 1))[variant]
+    quadrant = ((1, 1), (-1, -1), (-1, 1), (1, 0), (-1, 0))[variant]
     return Integer(quadrant[0]) * Rational(scale * (7 + 3 * i), 11) + Integer(quadrant[1]) * Rational(scale * (5 + i), 13) * I
 
 
@@ -2306,7 +2351,7 @@ def _native_polar_zero_test(diff: Expr) -> Optional[bool]:
     from .symbol import Symbol as _Symbol
     if diff.is_zero is True:
         return True
-    if not diff.has(Add, Mod):
+    if not diff.has(Add, Mod) and not _has_unevaluated_operation(diff):
         return False
     factors = diff.as_coeff_mul()[1]
     if len(factors) > 1:
@@ -2340,6 +2385,35 @@ def _polar_values_differ(e: Expr, symbols: list[Symbol]) -> bool:
     return values[1].equals(values[0]) is False
 
 
+def _is_the_series(series: Expr, e: Expr) -> bool:
+    """Whether the partial sum ``series`` is the whole series of ``e``,
+    being equal to it, or for a root ``b**(p/q)`` by ``series**q ==
+    b**p`` (the terms found fix the branch near the point). The identities
+    which ``cancel`` does not see count too: the terms of ``sin(x)**2 +
+    cos(x)**2`` and of ``sqrt(x**2 + 2*x + 1)`` did not end."""
+    from .numbers import Integer, Rational
+    from .power import Pow, pow
+    if (series - e).cancel() == Integer(0):
+        return True
+    if isinstance(e, Pow) and isinstance(e.exp, Rational) and e.exp.q != 1:
+        p, q = Integer(e.exp.p), Integer(e.exp.q)
+        return (pow(series, q) - pow(e.base, p)).equals(0) is True
+    return (series - e).equals(0) is True
+
+
+def _has_unevaluated_operation(e: Expr) -> bool:
+    """Whether ``e`` has a node which stands for a value to compute (a
+    ``Sum``, a ``Product``, an ``Integral``, a ``Limit``, a ``Subs``, a
+    derivative, ...): neither an atom, a sum, a product, a power nor a
+    function of its arguments."""
+    from .function import Application
+    from .mul import Mul
+    from .add import Add
+    from .power import Pow
+    return any(isinstance(node, Expr) and bool(node.args) and not isinstance(
+        node, (Add, Mul, Pow, Application, UnevaluatedExpr)) for node in _preorder(e))
+
+
 # PORTED FROM SYMPY: sympy/core/expr.py:Expr.equals (the steps after the structural ones)
 def _simplified_zero_test(diff: Expr) -> Optional[bool]:
     """SymPy's ``equals(0)`` of a difference by its simplified form:
@@ -2359,8 +2433,10 @@ def _simplified_zero_test(diff: Expr) -> Optional[bool]:
         return True
     if not d.has(Add, Mod):
         # if there is no expanding to be done after simplifying then this
-        # can't be a zero
-        return False
+        # can't be a zero, except that a sum or an integral left as it is
+        # may be one (Sum(x, (x, -2, 2)).equals(0) was False)
+        if not _has_unevaluated_operation(d):
+            return False
     factors = d.as_coeff_mul()[1]
     if len(factors) > 1:
         decided = [f.equals(0) for f in factors]
@@ -2567,7 +2643,9 @@ def _constant_natively(e: Expr, wrt: list[Symbol]) -> Optional[bool]:
         fixed[s] = value
     else:
         values: list[mpmath.mpc] = []
-        for variant in range(3):
+        # (the real points too: atan2(x, x), pi/4 or -3*pi/4 there, has no
+        # value at the others and a zero derivative; it was constant)
+        for variant in range(5):
             point = dict(fixed)
             usable = True
             for i, s in enumerate(wrt):
@@ -2588,6 +2666,7 @@ def _constant_natively(e: Expr, wrt: list[Symbol]) -> Optional[bool]:
     if all((lambda d: isinstance(d, Integer) and d.p == 0)(diff(e, w)) for w in wrt):
         return True
     return None
+
 
 
 def _has_foreign_node(e: Expr) -> bool:

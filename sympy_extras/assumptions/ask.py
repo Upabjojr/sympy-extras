@@ -33,7 +33,7 @@ from sympy_extras.core.logic import (ITE, And, Boolean, BooleanAtom, BooleanFals
 from sympy_extras.core.mul import Mul
 from sympy_extras.core.numbers import E, Rational, number_from_fraction, pi
 from sympy_extras.core.power import Pow
-from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne, Relational, eq, ne
+from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne, Relational, eq, ne, share_an_infinity
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.complexes import Abs, Arg, Atan2, Im, Re
 from sympy_extras.functions.elementary.exponential import Exp, LambertW, Log
@@ -212,6 +212,9 @@ def _decide_atom(atom: Boolean, facts: Facts) -> Truth:
         done = atom.doit()
         if isinstance(done, BooleanAtom):
             return isinstance(done, BooleanTrue)
+    if isinstance(atom, Relational) and share_an_infinity(atom.lhs, atom.rhs):
+        # the rest is about real numbers: simplify(r < r + 1) was true for an extended real r, false at oo
+        return None
     value = _cad_ask(atom, facts)
     if value is None and isinstance(atom, (Eq, Ne)):
         # complex variables: the real and the imaginary parts apart

@@ -114,6 +114,12 @@ class SeqBase(Basic):
     def bound_symbols(self) -> tuple[Symbol, ...]:
         return self.variables
 
+    def _subs(self, old: Basic, new: Basic) -> Basic:
+        # (the value of a bound variable raised TypeError)
+        if old in self.variables and self != old and not isinstance(new, Symbol):
+            return self
+        return Basic._subs(self, old, new)
+
     @property
     def free_symbols(self) -> set[Symbol]:
         result: set[Symbol] = set()

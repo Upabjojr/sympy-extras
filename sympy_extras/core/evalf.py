@@ -177,6 +177,8 @@ def _numeric_value_at(e: Expr, prec: int) -> Optional[mpmath.mpc]:
             if mpmath.re(x) > 0:
                 return mpmath.mpc(0)
             return None
+        if mpmath.re(b) < 0:
+            b = _off_the_noise(e.base, b, prec)
         return mpmath.mpc(mpmath.power(b, x))
     if isinstance(e, DefinedFunction):
         whole = e._numeric_node(prec)
@@ -187,7 +189,7 @@ def _numeric_value_at(e: Expr, prec: int) -> Optional[mpmath.mpc]:
         known = [v for v in values if v is not None]
         if len(known) != len(values) or any(_beyond_reach(v) for v in known):
             return None
-        return e.numeric(known)
+        return e.numeric([_off_the_noise(a, v, prec) for a, v in zip(e.args, known)])
     own = e._numeric_node(prec)
     if own is not None:
         return own
@@ -219,6 +221,44 @@ def _beyond_reach(z: mpmath.mpc) -> bool:
         if part != 0 and mpmath.isfinite(part) and mpmath.mag(part) > _ARGUMENT_EXPONENT_BITS:
             return True
     return False
+
+
+#: the bits above the working precision's last one within which a part of
+#: a number is taken for a rounding error of the other part
+_NOISE_BITS = 24
+
+
+def _is_noise_level(z: mpmath.mpc, part: mpmath.mpf, prec: int) -> bool:
+    """Whether ``part``, a part of ``z`` computed at ``prec`` bits, is not
+    zero and no larger than the rounding error of ``z``."""
+    if part == 0 or not mpmath.isfinite(z):
+        return False
+    return bool(mpmath.fabs(part) <= mpmath.ldexp(abs(z), _NOISE_BITS - prec))
+
+
+def _off_the_noise(e: Expr, value: mpmath.mpc, prec: int) -> mpmath.mpc:
+    """``value``, computed for ``e`` at ``prec`` bits, with a part which is
+    only a rounding error put to zero.
+
+    The cuts of the powers, of the logarithm and of the inverse functions
+    lie on the axes, and the sign of the noise chose the side: the square
+    root of ``-I*I**(-1 + I)``, which is ``-exp(-pi/2)``, was
+    ``-0.4559*I`` (sympy/sympy#31279, P4, P5). A small part which is there
+    (``-1 - I*10**-40``) is the same at twice the precision; a rounding
+    error shrinks with it."""
+    re, im = mpmath.re(value), mpmath.im(value)
+    if not (_is_noise_level(value, re, prec) or _is_noise_level(value, im, prec)):
+        return value
+    finer = 2*prec + 64
+    again = numeric_value(e, finer)
+    if again is None or not mpmath.isfinite(again):
+        return value
+    parts: list[mpmath.mpf] = []
+    for old, new in ((re, mpmath.re(again)), (im, mpmath.im(again))):
+        noise = _is_noise_level(value, old, prec) and _is_noise_level(again, new, finer) \
+            and mpmath.fabs(new - old) > mpmath.fabs(new)/4
+        parts.append(mpmath.mpf(0) if noise else +new)
+    return mpmath.mpc(parts[0], parts[1])
 
 
 def _from_mpc(z: mpmath.mpc, prec: int) -> Expr:
@@ -271,7 +311,7 @@ def _value_to(e: Expr, prec: int) -> Optional[mpmath.mpc]:
         again = _value_of_sums(e, prec + extra + reduction)
         if again is not None:
             if value is not None and _agree(value, again, prec):
-                return again
+                return _without_noise(value, again, prec + extra + reduction)
             previous, value = value, again
         extra *= 2
     if value is not None and previous is not None and _vanishing(previous, value, prec):
@@ -281,6 +321,19 @@ def _value_to(e: Expr, prec: int) -> Optional[mpmath.mpc]:
     # values of a size which never agree: the digits are not found, no
     # value rather than a wrong one
     return None
+
+
+def _without_noise(a: mpmath.mpc, b: mpmath.mpc, prec: int) -> mpmath.mpc:
+    """``b``, computed at ``prec`` bits, with a part put to zero which is
+    below its rounding error and which was another number in ``a``, the
+    value at a lower precision: the imaginary part of a real number
+    written with complex powers (``(-0.2078... - 2.4e-289*I)``)."""
+    parts: list[mpmath.mpf] = []
+    with working_precision(max(prec, 53)):
+        for old, new in ((mpmath.re(a), mpmath.re(b)), (mpmath.im(a), mpmath.im(b))):
+            noise = _is_noise_level(b, new, prec) and mpmath.fabs(new - old) > mpmath.fabs(new)/4
+            parts.append(mpmath.mpf(0) if noise else new)
+        return mpmath.mpc(parts[0], parts[1])
 
 
 #: the most times :func:`_value_to` doubles the precision of a function
@@ -626,6 +679,72 @@ def to_float(e: Expr) -> float:
     if mpmath.im(value) != 0:
         raise TypeError("cannot convert the complex number %s to a float" % (e,))
     return float(mpmath.re(value))
+
+
+#: the most bits below the point at which :func:`_off_the_breaks` looks
+#: for the side of a break on which a number lies
+_BREAK_BITS = 4096
+
+
+def _off_the_breaks(e: Expr, imaginary: bool, scale: Fraction, offset: Fraction) -> Optional[Fraction]:
+    """``scale`` times the real (or the imaginary) part of ``e``, exact
+    enough to tell its side of the numbers ``k + offset`` with an integer
+    ``k``: the precision is raised until the value differs from the
+    nearest of them by more than its error, and a value which never does
+    (a number equal to it) is that number. ``None`` for a value which is
+    not found or not finite."""
+    exact = Fraction(0) if imaginary and isinstance(e, Number) else e.exact_value() if isinstance(e, Number) else None
+    if exact is not None:
+        return exact*scale
+    prec = 64
+    while True:
+        value = _value_to(e, prec)
+        if value is None or not mpmath.isfinite(value):
+            return None
+        part = mpmath.im(value) if imaginary else mpmath.re(value)
+        found = _mpf_to_fraction(part)*scale
+        size = max(_exponent(abs(value)) if value != 0 else 0, 0) + abs(scale.numerator).bit_length() + 2
+        error = Fraction(1, 1 << (prec - size)) if prec > size else Fraction(1)
+        nearest = offset + round(found - offset)
+        if abs(found - nearest) > error:
+            return found
+        if prec > size + _BREAK_BITS:
+            return nearest
+        prec = 2*prec + size
+
+
+def to_floor(e: Expr) -> int:
+    """The largest integer not above a real numerical expression."""
+    if isinstance(e, Number):
+        exact = e.exact_value()
+        return exact.__floor__() if exact is not None else int(float(e))  # (int(nan) raises Python's exceptions)
+    value = _value_to(e, 53)
+    if value is None:
+        raise TypeError("cannot convert %s to an integer" % (e,))
+    if mpmath.im(value) != 0:
+        raise TypeError("cannot convert the complex number %s to an integer" % (e,))
+    found = _off_the_breaks(e, False, Fraction(1), Fraction(0))
+    if found is None:
+        raise TypeError("cannot convert %s to an integer" % (e,))
+    return found.__floor__()
+
+
+def to_int(e: Expr) -> int:
+    """``int(e)`` for a real numerical expression: the integer part,
+    towards zero.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import pi, Integer
+    >>> from sympy_extras.core.evalf import to_int
+    >>> to_int(3 - pi/10**20), to_int(-3 - pi/10**20), to_int(pi/10**20 - 3), to_int(pi*10**20)
+    (2, -3, -2, 314159265358979323846)
+    """
+    below = to_floor(e)
+    if below >= 0:
+        return below
+    return -to_floor(-e)
 
 
 def to_complex(e: Expr) -> complex:
