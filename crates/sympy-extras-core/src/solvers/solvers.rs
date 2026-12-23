@@ -2897,6 +2897,120 @@ fn verified(solution: &Solution, equations: &[Basic]) -> PolyResult<bool> {
     Ok(true)
 }
 
+/// Whether `e` has a denominator with symbols (`_has_denominator`).
+fn has_denominator(e: &Basic) -> PolyResult<bool> {
+    Ok(!fraction_of_together(e)?.1.free_symbols().is_empty())
+}
+
+/// The solutions of a reduced lexicographic Gröbner basis with rational
+/// coefficients in shape position, `[u_1 - p_1(v), ..., u_k - p_k(v), q(v)]`
+/// with `v` the last unknown, when `q` has an irreducible factor of degree
+/// three or more: for each root `r` of each irreducible factor `q_j` of `q`,
+/// `v = r` and `u_i` the remainder of `p_i` by `q_j` at `r`, a polynomial of
+/// degree less than that of `q_j` in `r` (the shape lemma). These are the
+/// solutions, each once, by construction: nothing is substituted back (the
+/// residuals in Cardano's radicals or in `CRootOf` took minutes). `None`
+/// when the basis is not of this form or the roots are not all found
+/// (`_shape_solutions`).
+fn shape_solutions(basis: &[Basic], unknowns: &[Basic]) -> PolyResult<Option<Vec<Solution>>> {
+    use crate::error::PolyError;
+    use crate::polys::polytools::Poly;
+    if unknowns.len() < 2 || basis.len() != unknowns.len() {
+        return Ok(None);
+    }
+    let last: &Basic = &unknowns[unknowns.len() - 1];
+    let mut univariate: Option<Basic> = None;
+    let mut lines: Vec<(Basic, Basic)> = Vec::new();
+    for g in basis {
+        let present: Vec<Basic> = unknowns_in(g, unknowns);
+        if present.len() == 1 && present[0] == *last {
+            if univariate.is_some() {
+                return Ok(None);
+            }
+            univariate = Some(g.clone());
+            continue;
+        }
+        let others: Vec<&Basic> = present.iter().filter(|u| *u != last).collect();
+        let [u] = others.as_slice() else {
+            return Ok(None);
+        };
+        if lines.iter().any(|(k, _)| k == *u) {
+            return Ok(None);
+        }
+        let Some(cs) = coefficients(g, u)? else {
+            return Ok(None);
+        };
+        if cs.iter().map(|(k, _)| *k).max() != Some(1) {
+            return Ok(None);
+        }
+        let get = |k: i64| -> Basic {
+            cs.iter()
+                .find(|(d, _)| *d == k)
+                .map_or_else(Basic::zero, |(_, c)| c.clone())
+        };
+        let lead: Basic = get(1);
+        if !lead.free_symbols().is_empty() {
+            return Ok(None);
+        }
+        lines.push(((*u).clone(), div(&neg(&get(0))?, &lead)?));
+    }
+    let Some(univariate) = univariate else {
+        return Ok(None);
+    };
+    if lines.len() != unknowns.len() - 1 {
+        return Ok(None);
+    }
+    let gens: &[Basic] = std::slice::from_ref(last);
+    let polynomials = || -> PolyResult<(Vec<(Poly, usize)>, Vec<(Basic, Poly)>)> {
+        let (_, factors) = Poly::new(&univariate, gens)?.factor_list()?;
+        let mut tails: Vec<(Basic, Poly)> = Vec::new();
+        for (u, value) in &lines {
+            tails.push((u.clone(), Poly::new(value, gens)?));
+        }
+        Ok((factors, tails))
+    };
+    let (factors, tails) = match polynomials() {
+        Ok(found) => found,
+        Err(PolyError::Polys(..) | PolyError::Type(_) | PolyError::Value(_)) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut largest: i64 = 0;
+    for (f, _) in &factors {
+        largest = largest.max(f.degree(0)?);
+    }
+    if largest < 3 {
+        return Ok(None);
+    }
+    let mut solutions: Vec<Solution> = Vec::new();
+    for (f, _) in &factors {
+        // (lead_cases=False of the Python, e26d7263: the leading coefficient is a number here)
+        let Some(found) = solve_equation(&f.as_expr()?, last)? else {
+            return Ok(None);
+        };
+        if found.len() as i64 != f.degree(0)? {
+            return Ok(None);
+        }
+        let mut remainders: Vec<(Basic, Vec<Basic>)> = Vec::new();
+        for (u, tail) in &tails {
+            remainders.push((u.clone(), tail.div(f)?.1.all_coeffs()?));
+        }
+        for r in &found {
+            let mut solution: Solution = vec![(last.clone(), r.clone())];
+            for (u, cs) in &remainders {
+                let mut terms: Vec<Basic> = Vec::new();
+                for (k, c) in cs.iter().enumerate() {
+                    if *c != Basic::zero() {
+                        terms.push(mul(&[c.clone(), pow(r, &int((cs.len() - 1 - k) as i64))?])?);
+                    }
+                }
+                solution.push((u.clone(), add(&terms)?));
+            }
+            solutions.push(solution);
+        }
+    }
+    Ok(Some(solutions))
+}
+
 fn groebner(equations: &[Basic], unknowns: &[Basic]) -> PolyResult<Option<Vec<Basic>>> {
     use crate::polys::domains::QQ;
     use crate::polys::ideals::Ideal;
@@ -2928,20 +3042,32 @@ fn groebner(equations: &[Basic], unknowns: &[Basic]) -> PolyResult<Option<Vec<Ba
 /// equation cannot be solved (`solve_system`).
 pub fn solve_system(equations: &[Basic], unknowns: &[Basic]) -> PolyResult<Option<Vec<Solution>>> {
     let mut system: Vec<Basic> = numerators(equations)?;
+    let mut shaped: Option<Vec<Solution>> = None;
     if let Some(basis) = groebner(&system, unknowns)? {
         if basis.iter().any(|g| nonzero_constant(g, unknowns)) {
             return Ok(Some(vec![]));
         }
+        shaped = shape_solutions(&basis, unknowns)?;
         system = basis;
     }
+    // the solutions of a basis in shape position are those of the numerators by construction: only a
+    // vanishing denominator is left to check
+    let mut by_construction: bool = shaped.is_some();
+    if by_construction {
+        for e in equations {
+            by_construction = by_construction && !has_denominator(e)?;
+        }
+    }
     let mut out: Vec<Solution> = Vec::new();
-    if !branches(&system, unknowns, 0, &mut out)? {
+    if let Some(shaped) = shaped {
+        out = shaped;
+    } else if !branches(&system, unknowns, 0, &mut out)? {
         return Ok(None);
     }
     let mut result: Vec<Solution> = Vec::new();
     let mut keys: Vec<String> = Vec::new();
     for s in out {
-        if !verified(&s, equations)? {
+        if !by_construction && !verified(&s, equations)? {
             continue;
         }
         let mut pairs: Vec<(String, String)> = s.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();

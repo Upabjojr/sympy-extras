@@ -565,20 +565,28 @@ fn decays_fast(f: &Basic, x: &Basic) -> PolyResult<bool> {
     Ok(decays == Some(zero()))
 }
 
-/// `p - q` for `f = C x**q T(a x**p)` with `T` a sine or a cosine
+/// `p - q` for `f = C x**q T(a x**p)` with `T` a sine or a cosine; a
+/// Bessel function `besselj(nu, a*x**p)` or `bessely(nu, a*x**p)` of a
+/// real order is such a cosine times `x**(-p/2)` (DLMF 10.17.3)
 /// (`_oscillation_order`).
 fn oscillation_order(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
     let mut q: Basic = zero();
     let mut oscillating: Option<Basic> = None;
+    let mut bessel: bool = false;
     for factor in mul_args(f) {
         if !factor.has(x) {
             continue;
         }
-        if factor.is_function(Function::Sin) || factor.is_function(Function::Cos) {
+        let bessel_factor: bool = factor.is_function(Function::BesselJ) || factor.is_function(Function::BesselY);
+        if factor.is_function(Function::Sin) || factor.is_function(Function::Cos) || bessel_factor {
             if oscillating.is_some() {
                 return Ok(None);
             }
-            oscillating = Some(factor.args()[0].clone());
+            bessel = bessel_factor;
+            if bessel && (factor.args()[0].has(x) || !yes(&factor.args()[0], Predicate::extended_real)) {
+                return Ok(None);
+            }
+            oscillating = Some(factor.args()[usize::from(bessel)].clone());
             continue;
         }
         let Some((c, e)) = monomial(&factor, x)? else {
@@ -599,6 +607,9 @@ fn oscillation_order(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
     if !positive_rational || a.has(x) || !yes(&a, Predicate::extended_real) || is(&a, Predicate::zero) != Some(false) {
         return Ok(None);
     }
+    if bessel {
+        return Ok(Some(a2(&s2(&p, &q)?, &d2(&p, &int(2))?)?));
+    }
     Ok(Some(s2(&p, &q)?))
 }
 
@@ -610,7 +621,7 @@ fn fast_or_oscillation(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
 }
 
 /// `e` such that `f ~ C x**(-e)` as `x -> oo` (`_order_at_infinity`).
-fn order_at_infinity(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+pub(crate) fn order_at_infinity(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
     let y: Basic = Dummy::new("y", &[(Predicate::positive, true)]).0;
     let g: Basic = subs(f, x, &d2(&one(), &y)?)?;
     let leading = match attempt(|| remove_o(&series(&g, &y, 1)?)) {
@@ -619,10 +630,31 @@ fn order_at_infinity(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
         Err(e) if is_pole_error(&e) => return fast_or_oscillation(f, x),
         Err(e) => return Err(e),
     };
+    let mut leading: Option<Basic> = leading.filter(|l| *l != zero());
+    if leading.is_none() {
+        // the leading term is beyond the first order: the series to a higher
+        // order, then the leading term itself
+        for k in 2..=4 {
+            match attempt(|| remove_o(&series(&g, &y, k)?)) {
+                Ok(Some(higher)) if higher != zero() && !matches!(higher.head(), Head::Order) => {
+                    leading = Some(higher);
+                    break;
+                }
+                Ok(_) => {}
+                Err(e)
+                    if is_pole_error(&e)
+                        || matches!(e, PolyError::Value(_))
+                        || (matches!(e, PolyError::NotImplemented(_)) && !not_ported(&e)) =>
+                {
+                    break
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
     let leading: Basic = match leading {
-        Some(l) if l != zero() => l,
-        _ => {
-            // the leading term is beyond the first order
+        Some(l) => l,
+        None => {
             let found = match attempt(|| leadterm(&g, &y)) {
                 Ok(v) => v,
                 Err(e)
@@ -901,12 +933,16 @@ pub fn method_of_brackets(
         let Some(mut total) = attempt(|| crate::concrete::summations::summation(&term, &limit))? else {
             continue;
         };
+        let mut cases: Vec<(Basic, Basic)> = Vec::new();
         if matches!(total.head(), Head::Piecewise) {
             // the closed form where the series converges, continued
-            let Some(closed) = closed_branch(&total) else {
+            // analytically to the strip, and the cases of the isolated values
+            // of s which the summation gave before it
+            let Some((closed, isolated_cases)) = closed_branch(&total) else {
                 continue;
             };
             total = closed;
+            cases = isolated_cases;
         }
         if total.preorder().iter().any(|n| matches!(n.head(), Head::Sum)) {
             continue;
@@ -914,16 +950,15 @@ pub fn method_of_brackets(
         if total.preorder().iter().any(|n| matches!(n.head(), Head::Hyper)) && !converges(&total, assumptions)? {
             continue;
         }
-        let summed: Basic = total.clone();
-        let expanded = attempt(|| {
-            crate::simplify::hyperexpand::hyperexpand(
-                &summed,
-                false,
-                crate::simplify::hyperexpand::Rewrite::Default,
-                None,
-            )
-        })?;
-        let value: Basic = gammasimp(&m2(&constant, &expanded.unwrap_or(total))?)?;
+        let mut value: Basic = expanded(&constant, &total)?;
+        if !cases.is_empty() {
+            let mut pairs: Vec<(Basic, Basic)> = Vec::new();
+            for (e, condition) in &cases {
+                pairs.push((expanded(&constant, e)?, condition.clone()));
+            }
+            pairs.push((value, crate::core::logic::true_()));
+            value = crate::functions::elementary::piecewise::piecewise(&pairs)?;
+        }
         if let Some(decay) = order_at_infinity(f, x)? {
             if !decay.has(x) {
                 // the true strip of the product: from its order at 0 and its decay
@@ -945,14 +980,41 @@ pub fn method_of_brackets(
     Ok(None)
 }
 
-/// The first branch of a `Piecewise` without the unevaluated sum
+/// `constant*total` with its hypergeometric functions expanded
+/// (`_expanded`).
+fn expanded(constant: &Basic, total: &Basic) -> R {
+    let found = attempt(|| {
+        crate::simplify::hyperexpand::hyperexpand(total, false, crate::simplify::hyperexpand::Rewrite::Default, None)
+    })?;
+    gammasimp(&m2(constant, &found.unwrap_or_else(|| total.clone()))?)
+}
+
+/// Whether `condition` holds at isolated points only (`_isolated`).
+fn isolated(condition: &Basic) -> bool {
+    match condition.head() {
+        Head::Relational(RelOp::Eq) => true,
+        Head::And => condition.args().iter().any(isolated),
+        Head::Or => condition.args().iter().all(isolated),
+        _ => false,
+    }
+}
+
+/// The closed form of a `Piecewise` returned by the summation: the first
+/// branch without the unevaluated sum which holds on more than isolated
+/// points, with the cases of the isolated points before it
 /// (`_closed_branch`).
-fn closed_branch(total: &Basic) -> Option<Basic> {
+fn closed_branch(total: &Basic) -> Option<(Basic, Vec<(Basic, Basic)>)> {
+    let mut cases: Vec<(Basic, Basic)> = Vec::new();
     for pair in total.args() {
-        let e: &Basic = &pair.args()[0];
-        if !e.preorder().iter().any(|n| matches!(n.head(), Head::Sum)) {
-            return Some(e.clone());
+        let (e, condition) = (&pair.args()[0], &pair.args()[1]);
+        if e.preorder().iter().any(|n| matches!(n.head(), Head::Sum)) {
+            continue;
         }
+        if isolated(condition) {
+            cases.push((e.clone(), condition.clone()));
+            continue;
+        }
+        return Some((e.clone(), cases));
     }
     None
 }

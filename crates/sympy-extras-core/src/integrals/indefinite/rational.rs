@@ -3,8 +3,9 @@
 //! integrated as sums over their poles, the others by `ratint`
 //! (`_split_over_constants`, `_split_over_rationals`, `_by_residues`).
 
-use super::{replaced, Basic, Head, OptR, PolyResult, R};
+use super::{replaced, Basic, Head, PolyResult, R};
 use crate::core::symbol::Dummy;
+use crate::error::PolyError;
 use crate::integrals::ellipticfractions::{coefficients, get, number_field, top, AlgebraicConstants, Constants};
 use crate::integrals::expression::{ex, E};
 use crate::integrals::logarithmic::{expand, mul_args, soft};
@@ -422,23 +423,127 @@ pub(super) fn vanishing_radical_norms(e: &Basic, x: &Basic) -> PolyResult<Vec<Ba
         let [radical] = radicals.as_slice() else {
             continue;
         };
-        if let Some(norm) = radical_norm(base, radical, x)? {
-            if !norms.contains(&norm) {
-                norms.push(norm);
+        let t: Basic = Dummy::new("t", &[]).0;
+        let marked: Basic = base.xreplace(&std::collections::HashMap::from([(radical.clone(), t.clone())]));
+        let radicand: &Basic = &radical.args()[0];
+        let Some((u, v)) = modulo_square(&expand(&marked)?, &t, radicand)? else {
+            continue;
+        };
+        if v == Basic::zero() {
+            continue;
+        }
+        let mut norm: Basic = expand(&(ex(&u).pow(2) - ex(&v).pow(2) * radicand).get()?)?;
+        if norm.has(x) {
+            // a norm (x + 1)**2*(a**2 - 4) (or (2 - a)/x) vanishes identically where the content in x of its
+            // numerator does (the bug: the antiderivative of the derivative of 3*log(x + 1 + sqrt(x**2 + a*x +
+            // 1)) - sqrt(x**2 + a*x + 1)/(x + 1) has the denominator 2*x**2 + (a + 2)*x + a + 2*(x +
+            // 1)*sqrt(x**2 + a*x + 1), which vanishes for x < 1 at a = -2 and for x < -1 at a = 2, and had no
+            // case there)
+            norm = content_in(&crate::simplify::radsimp::fraction(&super::cancel(&norm)?)?.0, x)?;
+        }
+        if !norm.has(x) && !norm.free_symbols().is_empty() && !norms.contains(&norm) {
+            norms.push(norm);
+        }
+        // the base of an Euler substitution, -1 + (sqrt(a*x**2 + 1) - 1)/x, is constant where the radicand
+        // loses its degree in x (the bug: the antiderivative of 2/((x + 1)*sqrt(a*x**2 + 1)) had no case at a =
+        // 0, where it is a constant, log(0))
+        if polynomial_in(radicand, x) {
+            let leading: Basic = match Poly::new(radicand, std::slice::from_ref(x)).and_then(|p| p.LC()) {
+                Ok(leading) => leading,
+                Err(PolyError::Polys(..)) => continue,
+                Err(error) => return Err(error),
+            };
+            if !leading.free_symbols().is_empty() && !norms.contains(&leading) {
+                norms.push(leading);
             }
         }
     }
     Ok(norms)
 }
 
-fn radical_norm(base: &Basic, radical: &Basic, x: &Basic) -> OptR {
-    let t: Basic = Dummy::new("t", &[]).0;
-    let linear: Basic = expand(&base.xreplace(&std::collections::HashMap::from([(radical.clone(), t.clone())])))?;
-    let u: Basic = replaced(&linear, &[(t.clone(), Basic::zero())])?;
-    let v: Basic = super::cancel(&(ex(expand(&(ex(&linear) - &u).get()?)?) / &t).get()?)?;
-    if v.has(&t) || v == Basic::zero() {
-        return Ok(None);
+fn polynomial_in(e: &Basic, x: &Basic) -> bool {
+    crate::core::expr::polynomial_like(
+        e,
+        std::slice::from_ref(x),
+        crate::core::expr::PolynomialKind::Polynomial,
+    ) == Some(true)
+}
+
+/// The leading coefficients with parameters of the polynomials of the
+/// `RootSum` in `e`: at a zero the degree drops, roots (residues) go to
+/// infinity and the sum over the remaining ones is no longer an
+/// antiderivative, though it is defined (the bug: the antiderivative of
+/// `1/(x**3 + a)`, `RootSum(27*_t**3*a**2 - 1, Lambda(_t, _t*log(3*_t*a +
+/// x)))`, had no case at `a = 0`, where the sum over the roots of `-1` is
+/// `0`) (`_vanishing_leading_coefficients`).
+pub(super) fn vanishing_leading_coefficients(e: &Basic, x: &Basic) -> PolyResult<Vec<Basic>> {
+    use crate::polys::rootoftools;
+    let mut leading: Vec<Basic> = Vec::new();
+    for node in e.atoms(Some(&|n: &Basic| matches!(n.head(), Head::RootSum))) {
+        let (f, _, _, t) = rootoftools::parts(&node);
+        let coefficients: Vec<Basic> = rootoftools::polynomial_coefficients(f, t)?;
+        let Some(lc) = coefficients.first() else {
+            continue;
+        };
+        if !lc.has(x) && !lc.free_symbols().is_empty() && !leading.contains(lc) {
+            leading.push(lc.clone());
+        }
     }
-    let norm: Basic = expand(&(ex(&u).pow(2) - ex(&v).pow(2) * &radical.args()[0]).get()?)?;
-    Ok(Some(norm).filter(|norm| !norm.has(x) && !norm.free_symbols().is_empty()))
+    Ok(leading)
+}
+
+/// `(u, v)` with `e == u + v*t` modulo `t**2 == R`, `e` a polynomial in
+/// `t`; `None` when it is not one (`_modulo_square`).
+fn modulo_square(e: &Basic, t: &Basic, r: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
+    let mut u: Vec<Basic> = Vec::new();
+    let mut v: Vec<Basic> = Vec::new();
+    for term in crate::core::expr::terms_of(&expand(e)?) {
+        let (coefficient, power_of_t) = crate::core::expr::as_independent(&term, t, false)?;
+        let power: i64 = if power_of_t == Basic::one() {
+            0
+        } else if power_of_t == *t {
+            1
+        } else if power_of_t.is_pow() && power_of_t.args()[0] == *t {
+            let exponent: Option<i64> = power_of_t.args()[1]
+                .as_rational()
+                .filter(|q| q.is_int())
+                .and_then(|q| i64::try_from(q.numerator()).ok());
+            match exponent {
+                Some(n) if n > 0 => n,
+                _ => return Ok(None),
+            }
+        } else {
+            return Ok(None);
+        };
+        let part: Basic = (ex(&coefficient) * ex(r).pow(power / 2)).get()?;
+        if power % 2 == 0 {
+            u.push(part);
+        } else {
+            v.push(part);
+        }
+    }
+    Ok(Some((
+        expand(&crate::core::add::add(&u)?)?,
+        super::cancel(&expand(&crate::core::add::add(&v)?)?)?,
+    )))
+}
+
+/// The gcd of the coefficients of the polynomial `e` in `x`; `e` itself
+/// when it is not a polynomial in `x` (`_content_in`).
+fn content_in(e: &Basic, x: &Basic) -> R {
+    if !polynomial_in(e, x) {
+        return Ok(e.clone());
+    }
+    let compute = || -> R {
+        let coefficients: Vec<Basic> = Poly::new(e, std::slice::from_ref(x))?.all_coeffs()?;
+        let mut content: Basic = coefficients[0].clone();
+        for coefficient in &coefficients[1..] {
+            content = crate::polys::polytools::gcd_expr(&content, coefficient, &[])?;
+        }
+        Ok(content)
+    };
+    match compute() {
+        Err(PolyError::Polys(..)) => Ok(e.clone()),
+        other => other,
+    }
 }

@@ -139,7 +139,7 @@ fn mul_args(e: &Basic) -> Vec<Basic> {
         vec![e.clone()]
     }
 }
-fn symbol_name(s: &Basic) -> String {
+pub(crate) fn symbol_name(s: &Basic) -> String {
     match s.head() {
         Head::Symbol(d) | Head::Dummy(d, _) => d.name.clone(),
         _ => s.to_string(),
@@ -202,7 +202,10 @@ const ELEMENTARY: [Function; 5] = [
 /// by parts for the shapes with `log(x)` or `erf`, and by the verified
 /// methods of `indefinite` otherwise (`antiderivative`).
 pub fn antiderivative(f: &Basic, x: &Basic, assumptions: &[Basic], late: bool) -> OptR {
-    if let Some(found) = crate::integrals::radicals::quadratic_radical_antiderivative(f, x, &[], true)? {
+    // (the jumps of the antiderivative are placed by the caller: the substitution which avoids them between the
+    // roots of the radicand gave sqrt(x**2 + x)/(x**2 + 1)**2 a form whose values at the ends of (0, 1) were not
+    // found in time)
+    if let Some(found) = crate::integrals::radicals::quadratic_radical_antiderivative(f, x, &[], true, false)? {
         return Ok(Some(found));
     }
     if elementary_polynomial(f, x)? {
@@ -1431,15 +1434,28 @@ fn not_real_number(total: &Basic) -> PolyResult<bool> {
 }
 
 /// `log(u)` written `log(Abs(u))` for the real arguments `u` depending on
-/// `x` (`real_logarithms`).
+/// `x` whose coefficient in `F` does not depend on `x`: the same
+/// antiderivative where `u` keeps its sign, real where `u` is negative. A
+/// logarithm with a coefficient depending on `x` stays: `x*log(Abs(x)) - x`
+/// is no antiderivative of `log(x)` where `x` is negative (the bug: the
+/// integral of `log(x)` over `(0, b)` was `b*log(Abs(b)) - b`, which lacks
+/// `I*pi*b` for `b < 0`) (`real_logarithms`).
 pub fn real_logarithms(big_f: &Basic, x: &Basic) -> R {
     let real: Basic = fresh(&symbol_name(x), &[(Predicate::real, true)]);
+    let constant_coefficient = |node: &Basic| -> bool {
+        let t: Basic = fresh("t", &[]);
+        let replaced: Basic = big_f.xreplace(&HashMap::from([(node.clone(), t.clone())]));
+        match crate::core::function::derivative(&replaced, &t) {
+            Ok(coefficient) => !coefficient.has(x) && !coefficient.has(&t),
+            Err(_) => false,
+        }
+    };
     let query = |node: &Basic| -> bool {
         if !node.is_function(Function::Log) || !node.has(x) || node.args()[0].is_function(Function::Abs) {
             return false;
         }
         match subs(&node.args()[0], x, &real) {
-            Ok(v) => yes(&v, Predicate::extended_real),
+            Ok(v) => yes(&v, Predicate::extended_real) && constant_coefficient(node),
             Err(_) => false,
         }
     };

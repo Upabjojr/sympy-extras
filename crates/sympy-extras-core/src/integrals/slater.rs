@@ -316,7 +316,9 @@ fn logarithmic_case(g: &MeijerG, coincident: &[usize]) -> PolyResult<Option<Basi
 /// `exp_polar(I*pi)*a` of argument `2*pi` for a negative `a`
 /// (`_principal_as_written`).
 fn principal_as_written(z: &Basic) -> bool {
-    if has_head(z, &|n| n.is_function(Function::ExpPolar) || n.is_function(Function::PolarLift)) {
+    if has_head(z, &|n| {
+        n.is_function(Function::ExpPolar) || n.is_function(Function::PolarLift)
+    }) {
         return true;
     }
     let mut unknown: usize = 0;
@@ -384,8 +386,10 @@ fn same_on_both_sides(small: &Basic, large: &Basic, z: &Basic, assumptions: &[Ba
     inside.extend(principal.iter().cloned());
     let mut outside: Vec<Basic> = vec![crate::core::relational::gt(&modulus, &int(1))?];
     outside.extend(principal);
-    Ok(crate::integrals::conditions::numerically_equal(&small, &large, &inside, 3)?
-        && crate::integrals::conditions::numerically_equal(&small, &large, &outside, 3)?)
+    Ok(
+        crate::integrals::conditions::numerically_equal(&small, &large, &inside, 3)?
+            && crate::integrals::conditions::numerically_equal(&small, &large, &outside, 3)?,
+    )
 }
 
 fn hyperexpand_safely(e: &Basic) -> R {
@@ -469,7 +473,11 @@ pub fn expand_meijerg(g: &MeijerG, assumptions: &[Basic]) -> PolyResult<Option<C
         if has_meijerg(&expanded) {
             return Ok(None);
         }
-        Ok(Some(plain(m2(&g.prefactor, &expanded)?)))
+        // a pFq at 1 in the expansion is a value only where its series converges
+        let Some(converges) = unit_argument_condition(&expanded, assumptions)? else {
+            return Ok(None);
+        };
+        Ok(Some(ConditionalValue::new(m2(&g.prefactor, &expanded)?, converges)))
     };
     let series: Option<Basic> = if g.p() < g.q() {
         slater_series(g)?
@@ -577,6 +585,33 @@ fn converges_on_the_circle(h: &Basic, assumptions: &[Basic]) -> PolyResult<bool>
         crate::functions::elementary::complexes::re(&s2(&crate::core::add::add(bq)?, &crate::core::add::add(ap)?)?)?;
     Ok(is(&excess, Predicate::positive) == Some(true)
         || ask(&crate::core::relational::gt(&excess, &int(0))?, assumptions)? == Some(true))
+}
+
+/// The condition under which every hypergeometric function of `e` converges
+/// at its argument: `Re(sum(b) - sum(a)) > 0` for a `pFq` with `p = q + 1` at
+/// 1 (Gauss's condition, DLMF 16.2.2), true for the others
+/// [`converges_on_the_circle`] accepts; `None` for one diverging everywhere
+/// (`p > q + 1`) (`_unit_argument_condition`).
+fn unit_argument_condition(e: &Basic, assumptions: &[Basic]) -> PolyResult<Option<Basic>> {
+    let mut conditions: Vec<Basic> = Vec::new();
+    for h in e.atoms(Some(&|n: &Basic| matches!(n.head(), Head::Hyper))) {
+        if converges_on_the_circle(&h, assumptions)? {
+            continue;
+        }
+        let (ap, bq) = (h.args()[0].args(), h.args()[1].args());
+        if ap.len() != bq.len() + 1 || h.args()[2] != int(1) {
+            return Ok(None);
+        }
+        let excess: Basic = s2(&crate::core::add::add(bq)?, &crate::core::add::add(ap)?)?;
+        let real: Basic = crate::assumptions::facts::element(&excess, &crate::sets::sets::reals())?;
+        let size: Basic = if ask(&real, assumptions)? == Some(true) {
+            excess
+        } else {
+            crate::functions::elementary::complexes::re(&excess)?
+        };
+        conditions.push(crate::core::relational::gt(&size, &int(0))?);
+    }
+    Ok(Some(crate::core::logic::and_(&conditions)))
 }
 
 fn is_function_node(n: &Basic) -> bool {

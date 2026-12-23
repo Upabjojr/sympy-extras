@@ -132,7 +132,41 @@ impl ConditionalValue {
     }
 }
 
-fn conjuncts(condition: &Basic) -> Vec<Basic> {
+/// The conjuncts of the assumptions which concern the `symbols`, or symbols
+/// which other conjuncts relate to them, and those other symbols (sorted by
+/// name); the conjuncts of unrelated symbols are left out
+/// (`_related_statements`).
+fn related_statements(symbols: &[Basic], assumptions: &[Basic]) -> (Vec<Basic>, Vec<Basic>) {
+    let parts: Vec<Basic> = assumptions.iter().flat_map(conjuncts).collect();
+    let mut related: std::collections::BTreeSet<Basic> = symbols.iter().cloned().collect();
+    let mut kept: Vec<bool> = vec![false; parts.len()];
+    let mut changed: bool = true;
+    while changed {
+        changed = false;
+        for (i, part) in parts.iter().enumerate() {
+            if kept[i] {
+                continue;
+            }
+            let free = part.free_symbols();
+            if free.is_empty() || free.iter().any(|s| related.contains(s)) {
+                kept[i] = true;
+                related.extend(free);
+                changed = true;
+            }
+        }
+    }
+    let statements: Vec<Basic> = parts
+        .into_iter()
+        .zip(&kept)
+        .filter(|(_, k)| **k)
+        .map(|(part, _)| part)
+        .collect();
+    let mut linked: Vec<Basic> = related.into_iter().filter(|s| !symbols.contains(s)).collect();
+    linked.sort_by_key(crate::integrals::antiderivative::symbol_name);
+    (statements, linked)
+}
+
+pub(crate) fn conjuncts(condition: &Basic) -> Vec<Basic> {
     if matches!(condition.head(), Head::And) {
         condition.args().to_vec()
     } else {
@@ -571,6 +605,19 @@ pub fn sample_values(symbols: &[Basic], assumptions: &[Basic], rng: &mut PyRando
     if symbols.is_empty() {
         return Ok(Some(vec![]));
     }
+    let (statements, linked) = related_statements(symbols, assumptions);
+    if !linked.is_empty() {
+        // symbols which the statements relate to the wanted ones are sampled with them, and the statements of
+        // other symbols are left out: a statement with a symbol of no value cannot be evaluated at the moved
+        // point, which was never moved off the boundary of the region then (the bug: with element(b, Reals)
+        // among the assumptions, the case a >= 1 of Abs(x - a) over (0, 1) was checked at a = 1 alone, where
+        // the value of 0 < a < 1 agrees, and took it)
+        let mut all: Vec<Basic> = symbols.to_vec();
+        all.extend(linked);
+        let sampled: Option<Values> = sample_values(&all, &statements, rng)?;
+        return Ok(sampled.map(|values| values.into_iter().filter(|(s, _)| symbols.contains(s)).collect()));
+    }
+    let assumptions: &[Basic] = &statements;
     let plain: Vec<(Basic, Basic)> = plain_symbols(symbols);
     let variables: Vec<Basic> = symbols.iter().map(|s| plain_of(&plain, s)).collect();
     let facts: Facts = Facts::new(&with_symbol_facts(assumptions, symbols, &plain)?, None, &variables)?;

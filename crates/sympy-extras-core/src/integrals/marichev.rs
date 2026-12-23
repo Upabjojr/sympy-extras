@@ -466,7 +466,13 @@ fn logarithms_at_roots(value: &Basic) -> bool {
 /// take seconds) (`checked_tidy`).
 pub fn checked_tidy(value: &Basic, assumptions: &[Basic], condition: &Basic, shared: Option<&SharedTime>) -> R {
     let tidied: Basic = tidy(value, assumptions, condition, shared)?;
-    if tidied == *value || !crate::settings::settings().numerical_checks {
+    if tidied == *value {
+        return Ok(tidied);
+    }
+    if new_poles(value, &tidied, assumptions, condition)? {
+        return Ok(value.clone());
+    }
+    if !crate::settings::settings().numerical_checks {
         return Ok(tidied);
     }
     // under a time limit, as the simplifications are: the sampling asks the solver for an instance of the
@@ -479,6 +485,58 @@ pub fn checked_tidy(value: &Basic, assumptions: &[Basic], condition: &Basic, sha
         return Ok(value.clone());
     }
     Ok(tidied)
+}
+
+/// The values `k/2` of one parameter at which a tidied form is compared with
+/// the value, `k` in this range: the half-integers from -2 to 6, where the
+/// reflection formulas of the gamma functions put their poles (`_LATTICE`).
+const LATTICE: std::ops::RangeInclusive<i64> = -4..=12;
+
+/// Whether `tidied` is undefined (`nan` or `zoo`) at a value of one
+/// parameter on the lattice [`LATTICE`] at which `value` is defined, the
+/// value not excluded by the assumptions nor by the condition. The
+/// simplifications write `1/gamma(-a/2)` with `sin(pi*a/2)` by the
+/// reflection formula, an entire function as a quotient with poles: the bug,
+/// the integral of `x**(a - 1)*exp(-x)*cos(b*x)` over `(0, oo)` came out
+/// with `sin(pi*a/2)*cos(pi*a/2)*gamma(1 - a)` in the denominator, `nan` at
+/// every integer `a`, where the value of the Mellin method is defined
+/// (`_new_poles`).
+fn new_poles(value: &Basic, tidied: &Basic, assumptions: &[Basic], condition: &Basic) -> PolyResult<bool> {
+    let undefined = |e: &Basic| -> bool { has_head(e, &|n| matches!(n.head(), Head::NaN | Head::ComplexInfinity)) };
+    let of_value = value.free_symbols();
+    let mut parameters: Vec<Basic> = tidied
+        .free_symbols()
+        .into_iter()
+        .filter(|s| of_value.contains(s))
+        .collect();
+    parameters.sort_by_key(crate::integrals::antiderivative::symbol_name);
+    for p in &parameters {
+        for k in LATTICE {
+            let v: Basic = d2(&int(k), &int(2))?;
+            let rule: [(Basic, Basic); 1] = [(p.clone(), v.clone())];
+            let compare = || -> PolyResult<Option<Basic>> {
+                if !undefined(&replaced(tidied, &rule)?) || undefined(&replaced(value, &rule)?) {
+                    return Ok(None);
+                }
+                replaced(condition, &rule).map(Some)
+            };
+            let held: Basic = match compare() {
+                Ok(Some(held)) => held,
+                Ok(None)
+                | Err(
+                    PolyError::Type(_) | PolyError::Value(_) | PolyError::ZeroDivision(_) | PolyError::Arithmetic(_),
+                ) => continue,
+                Err(error) => return Err(error),
+            };
+            if matches!(held.head(), Head::BooleanFalse)
+                || ask(&crate::core::relational::ne(p, &v)?, assumptions)? == Some(true)
+            {
+                continue;
+            }
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The polylogarithms of an argument written on the Riemann surface of the
@@ -838,9 +896,14 @@ pub fn integrate_product(
         let beta: Basic = crate::core::symbol::Dummy::new("beta", &[(Predicate::positive, true)]).0;
         let mut matches: Vec<Match> = Vec::new();
         let mut parameter: Option<Basic> = None;
+        // the condition of the kernel with its own parameter: the positive symbol of the derivative drops it
+        // (the bug: (1 - t)**(b - 1)*log(1 - t) over (0, 1) was -1/b**2 for every b, also for b <= 0, where the
+        // integral diverges)
+        let mut kernel_condition: Basic = crate::core::logic::true_();
         for m in &product.matches {
             if m.kernel.name == crate::integrals::mellin::BETA_LOWER && parameter.is_none() {
                 parameter = Some(m.kernel.parameters[0].clone());
+                kernel_condition = m.quotient(assumptions)?.condition;
                 matches.push(Match {
                     kernel: crate::integrals::mellin::beta_kernel(&beta)?,
                     beta: m.beta.clone(),
@@ -869,7 +932,10 @@ pub fn integrate_product(
         }
         return Ok(Some(ConditionalValue::new(
             crate::core::subs::subs(&value, &beta, &parameter)?,
-            crate::core::subs::subs(&found.condition, &beta, &parameter)?,
+            crate::core::logic::and_(&[
+                crate::core::subs::subs(&found.condition, &beta, &parameter)?,
+                kernel_condition,
+            ]),
         )));
     }
     if product.log_power > 0 {
@@ -1028,6 +1094,225 @@ pub fn reduce_positive_powers(f: &Basic, x: &Basic) -> R {
 /// The integral of `f` on `(0, oo)` by Marichev's method, or `None`
 /// (`mellin_integrate`).
 pub fn mellin_integrate(
+    f: &Basic,
+    x: &Basic,
+    assumptions: &[Basic],
+    cutoff: Option<&str>,
+    regularize: bool,
+) -> PolyResult<Option<ConditionalValue>> {
+    let g: Basic = distributed(f)?;
+    let mut found: Option<ConditionalValue> = mellin_terms(f, x, assumptions, cutoff, regularize)?;
+    if found.is_none() && g != *f {
+        // x**(a - 1)*(x/(1 + x)**2 - exp(-x)): a product with a sum, distributed over its terms (expand writes
+        // (1 + x)**2 out, which the table does not read; the integral was left unevaluated)
+        found = mellin_terms(&g, x, assumptions, cutoff, regularize)?;
+    }
+    if regularize || found.as_ref().is_some_and(|v| unconditional(&v.condition)) {
+        return Ok(found);
+    }
+    let widened: Option<ConditionalValue> = widened_strip(&g, x, assumptions, cutoff)?;
+    Ok(widened.or(found))
+}
+
+fn unconditional(condition: &Basic) -> bool {
+    matches!(condition.head(), Head::BooleanTrue)
+}
+
+/// A value with a polar number left.
+fn polar(e: &Basic) -> bool {
+    has_fn(e, &[Function::ExpPolar, Function::PolarLift, Function::PrincipalBranch])
+}
+
+/// The products of `f` with a sum among their factors distributed over its
+/// terms, one level deep, the exponentials of each term combined
+/// (`exp(-b*t)*exp(-s*t)` is `exp(-t*(b + s))`, one kernel of the table, not
+/// a product of two) (`_distributed`).
+fn distributed(f: &Basic) -> R {
+    use crate::simplify::powsimp::{powsimp, Combine};
+    if !terms(f)
+        .iter()
+        .any(|term| term.is_mul() && term.args().iter().any(|a| a.is_add()))
+    {
+        return Ok(f.clone());
+    }
+    let parts: Vec<Basic> = terms(&crate::core::function::expand_mul(f, false)?)
+        .iter()
+        .map(|term| powsimp(term, false, Combine::Exp, false, &crate::core::function::count_ops))
+        .collect::<PolyResult<_>>()?;
+    add_all(&parts)
+}
+
+/// The value of `x**alpha * h(x)`, `h` a sum free of the parameters, on the
+/// whole strip of convergence of the integral rather than on the
+/// intersection of the strips of the terms of `h` (the bug: `x**(a -
+/// 1)*(exp(-x) - exp(-2*x))` over `(0, oo)` had the value `gamma(a) -
+/// gamma(a)/2**a` for `a > 0` alone, where each exponential converges, and
+/// neither the values for `-1 < a < 0` nor the isolated value `log(2)` at `a
+/// = 0`). The sum of the Mellin transforms of the terms, continued
+/// analytically, is meromorphic and agrees with the transform of `h` on the
+/// common strip of the terms when there is one, hence on the whole strip of
+/// `h` (the order of `h` at 0 and its decay at infinity), the poles there
+/// cancelling: the points at which the formula is undefined are the isolated
+/// values which the callers give their own cases. When the strips of the
+/// terms have nothing in common (`x**(a - 1)*(log(1 + x) - x)`, whose terms
+/// converge nowhere together but whose sum converges for `-2 < a < -1`), the
+/// same holds on the range `(0, oo)`: the transform of each term, a gamma
+/// quotient, is the sum of the continuations of its integrals over `(0, 1)`
+/// and `(1, oo)`, and these add up to the integrals of `h` on its strip; a
+/// term `c*x**p` has the continuations `c/(s + p)` and `-c/(s + p)`, and adds
+/// nothing. `None` when the integrand is not of that form or the orders are
+/// not found (`_widened_strip`).
+fn widened_strip(
+    f: &Basic,
+    x: &Basic,
+    assumptions: &[Basic],
+    cutoff: Option<&str>,
+) -> PolyResult<Option<ConditionalValue>> {
+    use crate::core::relational::lt;
+    // each term x**alpha_i * h_i, the exponents differing by numbers
+    let mut alpha: Option<Basic> = None;
+    let mut parts: Vec<Basic> = Vec::new();
+    for term in terms(f) {
+        let mut exponents: Vec<Basic> = Vec::new();
+        let mut rest: Vec<Basic> = Vec::new();
+        for factor in factors(&term) {
+            if factor.is_pow() && factor.args()[0] == *x && !factor.args()[1].has(x) {
+                exponents.push(factor.args()[1].clone());
+            } else if factor == *x {
+                exponents.push(int(1));
+            } else {
+                rest.push(factor);
+            }
+        }
+        let exponent: Basic = add_all(&exponents)?;
+        let first: Basic = alpha.get_or_insert_with(|| exponent.clone()).clone();
+        let shift: Basic = crate::core::add::sub(&exponent, &first)?;
+        if !shift.free_symbols().is_empty() {
+            return Ok(None);
+        }
+        rest.insert(0, pw(x, &shift)?);
+        parts.push(mul_all(&rest)?);
+    }
+    let Some(alpha) = alpha else {
+        return Ok(None);
+    };
+    let h: Basic = add_all(&parts)?;
+    let of_h = h.free_symbols();
+    if !alpha.free_symbols().iter().any(|s| s != x) || of_h.len() != 1 || !of_h.contains(x) || terms(&h).len() < 2 {
+        return Ok(None);
+    }
+    let mut generic: Option<ConditionalValue> = mellin_terms(f, x, &[], cutoff, false)?;
+    if generic.is_none() {
+        let expanded: Basic = crate::core::function::expand_default(f)?;
+        if expanded != *f {
+            generic = mellin_terms(&expanded, x, &[], cutoff, false)?;
+        }
+    }
+    let empty: bool = match &generic {
+        None => true,
+        Some(v) => matches!(
+            crate::assumptions::sat::satisfiable(&v.condition, &[], None)?,
+            crate::assumptions::sat::Sat::Unsatisfiable
+        ),
+    };
+    if empty && cutoff.is_none() {
+        // the strips of the terms have no common point: the sum of the continuations of the transforms of the
+        // terms with a kernel
+        generic = continued_terms(f, x)?;
+    } else if generic.as_ref().is_some_and(|v| unconditional(&v.condition)) {
+        return Ok(None);
+    }
+    let Some(generic) = generic.filter(|v| !polar(&v.value)) else {
+        return Ok(None);
+    };
+    let mut strip: Vec<Basic> = Vec::new();
+    // (on the exponent itself, as the strips of the terms are written)
+    let exponent: Basic = a2(&alpha, &int(1))?;
+    if cutoff != Some("upper") {
+        let lead = match attempt(timeout(), || crate::core::series::leadterm(&h, x, None, &int(0))) {
+            Ok(lead) => lead,
+            Err(PolyError::Pole(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let Some((_, order)) = lead.filter(|(_, order)| order.as_rational().is_some()) else {
+            return Ok(None);
+        };
+        strip.push(lt(&neg(&order)?, &exponent)?);
+    }
+    if cutoff != Some("lower") {
+        let Some(decay) = decay(&h, x)? else {
+            return Ok(None);
+        };
+        if !matches!(decay.head(), Head::Infinity) {
+            strip.push(lt(&exponent, &decay)?);
+        }
+    }
+    let Some(condition) = crate::integrals::conditions::decide(&crate::core::logic::and_(&strip), assumptions)?
+        .filter(|c| !matches!(c.head(), Head::BooleanFalse))
+    else {
+        return Ok(None);
+    };
+    let value: Basic = tidy(&generic.value, assumptions, &condition, None)?;
+    if polar(&value) || has_head(&value, &|n| matches!(n.head(), Head::Limit)) {
+        return Ok(None);
+    }
+    Ok(Some(ConditionalValue::new(value, condition)))
+}
+
+/// The sum of the analytic continuations of the Mellin transforms of the
+/// terms of `f` over `(0, oo)`, the terms `c*x**p` left out (their
+/// continuation is 0); `None` when a term is not read by the table or the
+/// sum is only of powers (`_continued_terms`).
+fn continued_terms(f: &Basic, x: &Basic) -> PolyResult<Option<ConditionalValue>> {
+    let all: Vec<Basic> = terms(f);
+    let mut kept: Vec<Basic> = Vec::new();
+    for term in &all {
+        let (_, rest) = crate::core::expr::as_independent(term, x, false)?;
+        let power: bool = factors(&rest)
+            .iter()
+            .all(|a| a == x || (a.is_pow() && a.args()[0] == *x && !a.args()[1].has(x)));
+        if !power {
+            kept.push(term.clone());
+        }
+    }
+    if kept.is_empty() || (kept.len() == all.len() && all.len() == 1) {
+        return Ok(None);
+    }
+    // (a condition on the kernels, which carry no parameter here)
+    Ok(mellin_terms(&add_all(&kept)?, x, &[], None, true)?.filter(|v| unconditional(&v.condition)))
+}
+
+/// The order of decay of `h` at infinity (`h ~ x**(-e)`, or the bound of
+/// convergence of an oscillation, `oo` for an exponential decay) as a number
+/// or `oo`; for a sum whose order is not found as a whole the least order of
+/// its terms, a bound which cancellations between them can only raise.
+/// `None` when an order is not found (`_decay`).
+fn decay(h: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    use crate::integrals::brackets::order_at_infinity;
+    let known = |e: &Basic| -> bool { e.as_rational().is_some() || matches!(e.head(), Head::Infinity) };
+    if let Some(whole) = order_at_infinity(h, x)?.filter(|e| known(e)) {
+        return Ok(Some(whole));
+    }
+    if !h.is_add() {
+        return Ok(None);
+    }
+    let mut least: Basic = Basic::atom(Head::Infinity);
+    for term in h.args() {
+        let Some(order) = order_at_infinity(term, x)?.filter(|e| known(e)) else {
+            return Ok(None);
+        };
+        if let Some(q) = order.as_rational() {
+            if least.as_rational().map_or(true, |l| q < l) {
+                least = order;
+            }
+        }
+    }
+    Ok(Some(least))
+}
+
+/// [`mellin_integrate`] term by term, each term in its own strip
+/// (`_mellin_integrate`).
+fn mellin_terms(
     f: &Basic,
     x: &Basic,
     assumptions: &[Basic],

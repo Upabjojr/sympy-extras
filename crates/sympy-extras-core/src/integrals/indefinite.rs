@@ -354,6 +354,10 @@ fn tested_points(
 ) -> PolyResult<(Option<bool>, Vec<i32>)> {
     let mut tested: usize = 0;
     let mut signs: Vec<i32> = Vec::new();
+    let piecewise_difference: bool = difference
+        .preorder()
+        .iter()
+        .any(|n| matches!(n.head(), Head::Piecewise));
     let integrand: Basic = replaced(f, values)?;
     let conditions: Vec<Basic> = if values.is_empty() {
         facts.to_vec()
@@ -399,10 +403,14 @@ fn tested_points(
             Ok(crate::numeric::reliable_value(difference, 30, &at_both))
         })?
         .flatten();
-        let Some(number) = number else {
-            continue;
-        };
-        let Some((residual, _)) = magnitudes(&number) else {
+        let Some((residual, _)) = number.as_ref().and_then(magnitudes) else {
+            if piecewise_difference {
+                // the branch taken at a point where the integrand is real and its difference has no value is
+                // not tested (the bug: the Meijer G antiderivative of sqrt(Abs(x + 1)), right on its branch for
+                // Abs(x) < 1 and I times the right one beyond, was accepted on the points of the first branch
+                // alone)
+                return Ok((None, signs));
+            }
             continue;
         };
         if residual > size.max(1.0) / 1e15 {
@@ -591,7 +599,7 @@ fn method(name: &str, f: &Basic, x: &Basic, assumptions: &[Basic]) -> OptR {
             attempt(budget(), || rational::antiderivative(f, x))
         }
         "radicals" => Ok(attempt(budget(), || {
-            crate::integrals::radicals::quadratic_radical_antiderivative(f, x, assumptions, true)
+            crate::integrals::radicals::quadratic_radical_antiderivative(f, x, assumptions, true, true)
         })?
         .flatten()),
         "exponential" => {
@@ -829,7 +837,13 @@ fn indefinite(f: &Basic, x: &Basic, assumptions: &[Basic], special_values: bool,
     let mut parameters: Vec<Basic> = f.free_symbols().into_iter().filter(|s| s != x).collect();
     parameters.sort_by_key(symbol_name);
     let at_point = |point: &crate::special_values::Point, at: &[Basic]| -> OptR {
-        Ok(Some(indefinite(&replaced(f, point)?, x, at, true, false)?))
+        Ok(Some(indefinite(
+            &crate::special_values::replaced(f, point)?,
+            x,
+            at,
+            true,
+            false,
+        )?))
     };
     // an error of the test (Python's raises through with_special_values)
     // is kept and raised after it
@@ -838,7 +852,7 @@ fn indefinite(f: &Basic, x: &Basic, assumptions: &[Basic], special_values: bool,
         if failure.borrow().is_some() {
             return false;
         }
-        match replaced(f, point) {
+        match crate::special_values::replaced(f, point) {
             Ok(g) => crate::special_values::defined_problem(&g, std::slice::from_ref(x)),
             Err(e) => {
                 *failure.borrow_mut() = Some(e);
@@ -846,7 +860,7 @@ fn indefinite(f: &Basic, x: &Basic, assumptions: &[Basic], special_values: bool,
             }
         }
     };
-    let value: R = crate::special_values::with_special_values(
+    let value: R = crate::special_values::with_special_values_and_algebraic_points(
         &found.0,
         &parameters,
         assumptions,
@@ -855,9 +869,15 @@ fn indefinite(f: &Basic, x: &Basic, assumptions: &[Basic], special_values: bool,
         sympy_style,
         None,
         false,
-        Some(&|e: &Basic| rational::vanishing_radical_norms(e, x)),
+        Some(&|e: &Basic| {
+            let mut found: Vec<Basic> = rational::vanishing_radical_norms(e, x)?;
+            found.extend(rational::vanishing_leading_coefficients(e, x)?);
+            Ok(found)
+        }),
         false,
         &[],
+        crate::special_values::MAX_POINTS,
+        true,
     );
     if let Some(e) = failure.into_inner() {
         return Err(e);

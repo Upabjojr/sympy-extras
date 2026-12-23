@@ -73,6 +73,7 @@ def _number(e: Expr) -> complex:
 DENOMINATORS: list[Expr] = [
     x**4 + sqrt(2)*x + 3, x**4 + sqrt(3)*x**3 + 1, (x**2 + sqrt(2)*x + 3)*(x**4 + x + 1), (x**2 + sqrt(2)*x + 3)**2,
     (x**4 + sqrt(2)*x + 3)**2, x**3 + x + I, x**4 + 2*I*x + 1, x**2 + 1,
+    x**13 + x + I,
 ]
 
 
@@ -97,6 +98,15 @@ RATIONAL: list[tuple[Expr, Expr, Expr]] = [
     ((x**4 + I*x)/(x**2 + 1 + I), -ONE, ONE), ((x - 2*I)/(x - I)**3, Z, ONE), (1/(x - I), ONE, Z),
     (1/(x - I), Integer(-2), sqrt(2)), (1/(x**2 - 2*I*x - 2), Integer(-3), Integer(3)),
     (1/(x - 1 - I/1000), Z, Integer(2)), (1/((x - Rational(1, 2))*(x - I)), Z, ONE), (1/(x**2 + 1), Z, ONE),
+    # sums over the roots of the factors of degree three and more, over QQ and QQ(I)
+    (1/(x**9 + x + 1), Z, ONE), (1/(x**5 + x + 1), Z, ONE), (1/(x**3 + x + 1), Z, ONE),
+    (x**6/(x**5 + x + 1), Z, Integer(2)), ((x**4 + 3)/((x**3 - 2)**2*(x**2 + 1)*(x - 3)), -ONE, ONE),
+    (1/(x**3 - 2), Integer(-3), Rational(1, 2)), (1/((x**2 - 2)*(x**3 + 3*x + 7)), -ONE, ONE),
+    (1/(x**3 - 2), Rational(1, 2), Integer(-3)), (1/(x**3 - 2), Z, Integer(2)), (1/((x**2 + 1)*(x - 3)), Z, ONE),
+    (1/(x**16 + x + I), Z, ONE), (1/(x**20 + x + I), Z, ONE), (1/(x**13 + x + I), Z, ONE),
+    ((x**7 + 2*I)/((x**5 + x + I)**2*(x - 3)), -ONE, Integer(2)),
+    ((x**12 - I*x)/(x**9 + 3*x + I), Rational(1, 2), Integer(-2)), (1/(x**3 + x + I), Z, ONE),
+    (1/((x**3 + x + 2)*(x - I)), Integer(-2), ONE),
 ]
 
 
@@ -171,6 +181,7 @@ DEFINITE: list[tuple[Expr, Symbol, Expr, Expr, list[Boolean]]] = [
     (1/(x + 3) + sqrt(x**5 + 1), x, -ONE, Integer(3), []),
     # complex coefficients over a finite range
     (1/(x - I), x, Z, ONE, []), (1/((x - 2)*(x - I)), x, Z, ONE, []), (1/((x - Rational(1, 2))*(x - I)), x, Z, ONE, []),
+    (1/(x - a*I), x, Z, ONE, []),
 ]
 
 
@@ -264,7 +275,7 @@ INDEFINITE: list[Expr] = [
     x**5/(x**3 + sqrt(2)*x + 1), x/(x**4 + sqrt(2)*x + 1), (x**2 + 1)/(x**5 + sqrt(2)*x + 1), 1/(x**3 + sqrt(2)),
     1/((x - 1)**3 + sqrt(2)), 1/(x**4 + x + 1), 1/(x**3 - 3*x + 1),
     x**6/((x**3 - 3*x + 1)*(x**4 + x + 1)), 1/(x**3 + x + 1), 1/(x**5 + x + 1), (x**2 + x + 1)/(x**3 + sqrt(2)),
-    1/(x**4 + 4), sqrt(x**2 + p), x**2*sqrt(x**2 + p),
+    1/(x**4 + 4), sqrt(x**2 + p), x**2*sqrt(x**2 + p), (x + 1)/(x**4 + sqrt(2)*x**2 + 1),
 ]
 
 

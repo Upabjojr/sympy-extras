@@ -35,11 +35,14 @@ QUADRATIC: list[tuple[Basic, Basic, list[Basic], bool]] = [
     (x**2/(1 - x**2)**Rational(3, 2), x, [], False), (1/sqrt(x**2 + 2*x + 5), x, [], False),
     ((x**2 + 1)**Rational(-5, 2), x, [], False), (sqrt(2*x + 3), x, [], False), (x**2/sqrt(2*x + 3), x, [], False),
     (sqrt(x**2 - 1), x, [], False), (1/(x*sqrt(x**2 + 1)), x, [], True),
+    # (the arctangent analytic off the real line, for a negative constant term)
+    (1/(x*sqrt(x**2 - 1)), x, [], True), (sqrt(-2*x - 1)/x, x, [], True), (1/(x*sqrt(x**2 + x - 1)), x, [], True),
     (sqrt(a + b*x + c*x**2)/x, x, ABC, True), (1/(x**2*sqrt(a + b*x + c*x**2)), x, ABC, True),
     (sqrt(a + b*x + c*x**2)/x, x, [], True), (2*sqrt(1 - y)*sqrt(y + 1), y, [], True), (sqrt(x**3 + 1), x, [], True),
     (sqrt(1 - x**2)*sqrt(x**2 + 1), x, [], True), (sqrt(-x**2 - 1), x, [], True), (sqrt(1 - x**2)/x, x, [], True),
 ]
 EULER: list[Basic] = [
+    1/((x**2 + 3)*sqrt(x**2 - 1)), sqrt(-2*x - 1)/x, sqrt(x**2 + x - 1)/x**2,
     1/((x + 3)*sqrt(x**2 - 1)), sqrt(x**2 + x)/(x**2 + 1)**2, sqrt(x + 1)/(x**2 + 1), 1/((x + 1)*sqrt(x**3 + 1)),
 ]
 
@@ -58,3 +61,11 @@ def test_euler(i: int) -> None:
     got = outcome(lambda: rc.logic_call('radicals', [Symbol('euler'), f, x, Tuple()]))
     if got != 'SKIP':
         assert got == outcome(lambda: euler_substitution_antiderivative(f, x)), f
+
+
+@pytest.mark.parametrize('i', range(len(EULER)))
+def test_euler_with_jumps(i: int) -> None:
+    f = EULER[i]
+    got = outcome(lambda: rc.logic_call('radicals', [Symbol('euler'), f, x, Tuple(), false]))
+    if got != 'SKIP':
+        assert got == outcome(lambda: euler_substitution_antiderivative(f, x, jump_free=False)), f

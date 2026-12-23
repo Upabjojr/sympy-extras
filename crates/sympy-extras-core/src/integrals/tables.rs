@@ -680,6 +680,96 @@ pub fn table() -> &'static [TableEntry] {
                             vec![
                                 Basic::new(
                                     Head::Add,
+                                    vec![w.b.clone(), Basic::new(Head::Pow, vec![w.x.clone(), int(2)])],
+                                ),
+                                int(-1),
+                            ],
+                        ),
+                        Basic::new(
+                            Head::Function(Function::Sin),
+                            vec![Basic::new(Head::Mul, vec![w.a.clone(), w.x.clone()])],
+                        ),
+                    ],
+                ),
+                lower: int(0),
+                upper: Basic::atom(Head::Infinity),
+                value: Basic::new(
+                    Head::Mul,
+                    vec![
+                        frac(1, 2),
+                        Basic::new(Head::Pow, vec![w.b.clone(), frac(-1, 2)]),
+                        Basic::new(
+                            Head::Add,
+                            vec![
+                                Basic::new(
+                                    Head::Mul,
+                                    vec![
+                                        Basic::new(
+                                            Head::Function(Function::Ei),
+                                            vec![Basic::new(
+                                                Head::Mul,
+                                                vec![w.a.clone(), Basic::new(Head::Pow, vec![w.b.clone(), frac(1, 2)])],
+                                            )],
+                                        ),
+                                        Basic::new(
+                                            Head::Function(Function::Exp),
+                                            vec![Basic::new(
+                                                Head::Mul,
+                                                vec![
+                                                    int(-1),
+                                                    w.a.clone(),
+                                                    Basic::new(Head::Pow, vec![w.b.clone(), frac(1, 2)]),
+                                                ],
+                                            )],
+                                        ),
+                                    ],
+                                ),
+                                Basic::new(
+                                    Head::Mul,
+                                    vec![
+                                        int(-1),
+                                        Basic::new(
+                                            Head::Function(Function::Ei),
+                                            vec![Basic::new(
+                                                Head::Mul,
+                                                vec![
+                                                    int(-1),
+                                                    w.a.clone(),
+                                                    Basic::new(Head::Pow, vec![w.b.clone(), frac(1, 2)]),
+                                                ],
+                                            )],
+                                        ),
+                                        Basic::new(
+                                            Head::Function(Function::Exp),
+                                            vec![Basic::new(
+                                                Head::Mul,
+                                                vec![w.a.clone(), Basic::new(Head::Pow, vec![w.b.clone(), frac(1, 2)])],
+                                            )],
+                                        ),
+                                    ],
+                                ),
+                            ],
+                        ),
+                    ],
+                ),
+                condition: Basic::new(
+                    Head::And,
+                    vec![
+                        Basic::new(Head::Relational(RelOp::Gt), vec![w.a.clone(), int(0)]),
+                        Basic::new(Head::Relational(RelOp::Gt), vec![w.b.clone(), int(0)]),
+                    ],
+                ),
+                reference: "GR 3.723.1",
+            },
+            TableEntry {
+                pattern: Basic::new(
+                    Head::Mul,
+                    vec![
+                        Basic::new(
+                            Head::Pow,
+                            vec![
+                                Basic::new(
+                                    Head::Add,
                                     vec![int(-1), Basic::new(Head::Function(Function::Exp), vec![w.x.clone()])],
                                 ),
                                 int(-1),

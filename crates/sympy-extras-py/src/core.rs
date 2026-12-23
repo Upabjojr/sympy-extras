@@ -5434,15 +5434,21 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 .unwrap_or_else(|| sympy_extras_core::core::symbol::Symbol::new("NONE", &[]).0)
         }
         "radicals" => {
-            // quadratic(f, x, Tuple(assumptions), euler) | euler(f, x, Tuple(assumptions)) -> F or NONE
+            // quadratic(f, x, Tuple(assumptions), euler[, jump_free]) | euler(f, x, Tuple(assumptions)[, jump_free])
+            // -> F or NONE (jump_free True unless given)
             use sympy_extras_core::integrals::radicals as rd;
             let none = || sympy_extras_core::core::symbol::Symbol::new("NONE", &[]).0;
+            let jump_free = |i: usize| a.get(i).map_or(true, |b| b.to_string() == "True");
             let found = match a[0].to_string().as_str() {
-                "quadratic" => {
-                    rd::quadratic_radical_antiderivative(&a[1], &a[2], a[3].args(), a[4].to_string() == "True")
-                        .map_err(e)?
-                }
-                "euler" => rd::euler_substitution_antiderivative(&a[1], &a[2], a[3].args()).map_err(e)?,
+                "quadratic" => rd::quadratic_radical_antiderivative(
+                    &a[1],
+                    &a[2],
+                    a[3].args(),
+                    a[4].to_string() == "True",
+                    jump_free(5),
+                )
+                .map_err(e)?,
+                "euler" => rd::euler_substitution_antiderivative(&a[1], &a[2], a[3].args(), jump_free(4)).map_err(e)?,
                 other => return Err(pyo3::exceptions::PyValueError::new_err(format!("unknown op {}", other))),
             };
             found.unwrap_or_else(none)
