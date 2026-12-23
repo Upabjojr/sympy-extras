@@ -5,6 +5,8 @@
 //! `(f, x, a, b)`); the roots of the derivative first (Rolle's theorem),
 //! the signs certified by interval arithmetic or exact evaluation.
 
+#![allow(clippy::mutable_key_type)]
+
 use crate::assumptions::analysis::{
     between, certified_compare, certified_sign, continuous_on, endpoint_value, finite_zeros, has_discrete_zeros,
     pieces, sign_on, sorted_constants,
@@ -87,6 +89,31 @@ pub fn evaluated(args: &[Basic]) -> R {
         )));
     }
     root(&args[0], &args[1], &rat_of(&args[2]), &rat_of(&args[3]))
+}
+
+/// The root under a rule: the variable is bound, a rule renames it to
+/// another symbol at most (the stand-ins of the solvers mapped back), and a
+/// value for it leaves the root alone (the solutions of `exp(m) < n +
+/// exp(n)/5`, `n > TranscendentalRoot(n + exp(n)/5, n, -1/4, -1/8)`, raised
+/// `TypeError` at `n = 2`) (`_bound_replaced`).
+pub fn bound_replaced(e: &Basic, rule: &std::collections::HashMap<Basic, Basic>) -> Basic {
+    if let Some(value) = rule.get(e) {
+        return value.clone();
+    }
+    let args: &[Basic] = e.args();
+    match rule.get(&args[1]) {
+        Some(renamed) if renamed.is_symbol() && *renamed != args[1] => {
+            let only: std::collections::HashMap<Basic, Basic> =
+                [(args[1].clone(), renamed.clone())].into_iter().collect();
+            e.rebuild(vec![
+                args[0].xreplace(&only),
+                renamed.clone(),
+                args[2].clone(),
+                args[3].clone(),
+            ])
+        }
+        _ => e.clone(),
+    }
 }
 
 /// The facts of a root object (`_eval_facts`).

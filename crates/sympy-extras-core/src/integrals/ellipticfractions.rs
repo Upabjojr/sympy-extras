@@ -498,7 +498,7 @@ thread_local! {
 /// The number field of the constants `atoms`, remembered; `None` when one
 /// of them is not an algebraic number this module knows or the field is
 /// too large (`_number_field`).
-fn number_field(atoms: &[Basic]) -> PolyResult<Option<Rc<NumberField>>> {
+pub(crate) fn number_field(atoms: &[Basic]) -> PolyResult<Option<Rc<NumberField>>> {
     let key: Vec<Basic> = atoms.to_vec();
     if let Some(found) = FIELDS.with(|f| f.borrow().get(&key).cloned()) {
         return Ok(found);
@@ -837,7 +837,7 @@ pub struct AlgebraicConstants {
 }
 
 impl AlgebraicConstants {
-    fn new(field: Rc<NumberField>) -> AlgebraicConstants {
+    pub(crate) fn new(field: Rc<NumberField>) -> AlgebraicConstants {
         AlgebraicConstants {
             number_field: field,
             memo: Memo::new(),

@@ -9,7 +9,11 @@
 //! `x**(alpha*x)` and `exp(beta*x)` of the single gamma functions cancel in
 //! `binomial(2*n, n)/4**n`.
 
+#![allow(clippy::mutable_key_type)]
+
 // PORTED FROM SYMPY: none (original, through sympy_extras/series/stirling.py)
+
+use std::collections::{BTreeMap, HashMap};
 
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function, Head};
@@ -38,7 +42,7 @@ fn pow(a: &Basic, b: &Basic) -> R {
     crate::core::power::pow(a, b)
 }
 fn expand(e: &Basic) -> R {
-    crate::core::function::expand_default(e)
+    crate::core::function::expand_method(e)
 }
 fn subs(e: &Basic, old: &Basic, new: &Basic) -> R {
     crate::core::subs::subs(e, old, new)
@@ -186,6 +190,37 @@ fn power_coefficients(e: &Basic, t: &Basic, n: usize) -> PolyResult<Option<Vec<B
     Ok(Some(result))
 }
 
+/// `(z - 1/2)*log(1 + b*t/a) - b` with `z = a/t + b`, and the terms of
+/// Bernoulli's numbers up to `t**n`: the part of `log(gamma(a/t + b))`
+/// which is analytic at `t = 0`.
+fn bernoulli_terms(a: &Basic, b: &Basic, t: &Basic, n: usize) -> R {
+    let shifted: Basic = sub(b, &half())?;
+    let mut series: Basic = sub(
+        &mul(&[
+            add(&[div(a, t)?, shifted])?,
+            log(&add(&[Basic::one(), div(&mul(&[b.clone(), t.clone()])?, a)?])?)?,
+        ])?,
+        b,
+    )?;
+    for k in 1..(n / 2 + 2) {
+        let number: Rat = crate::functions::special::zeta_functions::bernoulli_number(2 * k);
+        let coefficient: Basic = div(&Basic::from_rational(number), &int((2 * k * (2 * k - 1)) as i64))?;
+        let power: Basic = int(2 * k as i64 - 1);
+        series = add(&[
+            series,
+            mul(&[
+                coefficient,
+                pow(t, &power)?,
+                pow(
+                    &add(&[a.clone(), mul(&[b.clone(), t.clone()])?])?,
+                    &crate::core::mul::neg(&power)?,
+                )?,
+            ])?,
+        ])?;
+    }
+    Ok(series)
+}
+
 /// The expansion of the product `e` with `n` coefficients; `None` when `e`
 /// is not a product of powers (with exponents free of `x`) of gamma
 /// functions of `a*x + b`, `a` a positive number, of which there is one at
@@ -194,7 +229,21 @@ pub fn stirling_expansion(e: &Basic, x: &Basic, n: usize) -> PolyResult<Option<S
     if n < 1 || !has_gamma_functions(e) {
         return Ok(None);
     }
-    let e: Basic = crate::core::rewriting::rewrite(e, &[], "gamma", &crate::core::rewriting::RewriteHints::default())?;
+    Ok(match product_expansion(e, x, n)? {
+        Some((true, expansion)) => Some(expansion),
+        _ => None,
+    })
+}
+
+/// Whether the product `e` has a gamma function of `x`, and its expansion
+/// ([`stirling_expansion`]), of the powers and the exponentials alone when
+/// it has none (`_product_expansion`).
+fn product_expansion(e: &Basic, x: &Basic, n: usize) -> PolyResult<Option<(bool, StirlingExpansion)>> {
+    let e: Basic = if has_gamma_functions(e) {
+        crate::core::rewriting::rewrite(e, &[], "gamma", &crate::core::rewriting::RewriteHints::default())?
+    } else {
+        e.clone()
+    };
     if has_any(&e, &GAMMA_FUNCTIONS[1..]) {
         return Ok(None);
     }
@@ -222,7 +271,7 @@ pub fn stirling_expansion(e: &Basic, x: &Basic, n: usize) -> PolyResult<Option<S
             let Some((a, b)) = linear(&base.args()[0], x)? else {
                 return Ok(None);
             };
-            if !a.free_symbols().is_empty() || is(&a, Predicate::positive) != Some(true) {
+            if is(&a, Predicate::positive) != Some(true) {
                 return Ok(None);
             }
             found = true;
@@ -237,30 +286,7 @@ pub fn stirling_expansion(e: &Basic, x: &Basic, n: usize) -> PolyResult<Option<S
                 &mul(&[pow(&mul(&[int(2), Basic::pi()])?, &half())?, pow(&a, &shifted)?])?,
                 &exponent,
             )?);
-            // (z - 1/2)*log(1 + b/(a*x)) - b, and Bernoulli's terms, with z = a/t + b
-            let mut series: Basic = sub(
-                &mul(&[
-                    add(&[div(&a, &t)?, shifted.clone()])?,
-                    log(&add(&[Basic::one(), div(&mul(&[b.clone(), t.clone()])?, &a)?])?)?,
-                ])?,
-                &b,
-            )?;
-            for k in 1..(n / 2 + 2) {
-                let number: Rat = crate::functions::special::zeta_functions::bernoulli_number(2 * k);
-                let coefficient: Basic = div(&Basic::from_rational(number), &int((2 * k * (2 * k - 1)) as i64))?;
-                let power: Basic = int(2 * k as i64 - 1);
-                series = add(&[
-                    series,
-                    mul(&[
-                        coefficient,
-                        pow(&t, &power)?,
-                        pow(
-                            &add(&[a.clone(), mul(&[b.clone(), t.clone()])?])?,
-                            &crate::core::mul::neg(&power)?,
-                        )?,
-                    ])?,
-                ])?;
-            }
+            let series: Basic = bernoulli_terms(&a, &b, &t, n)?;
             analytic.push(mul(&[exponent, series])?);
             continue;
         }
@@ -295,11 +321,10 @@ pub fn stirling_expansion(e: &Basic, x: &Basic, n: usize) -> PolyResult<Option<S
         }
         rest.push(factor);
     }
-    if !found {
-        return Ok(None);
-    }
-    let mut coefficients: Vec<Basic> = vec![Basic::one()];
-    if n > 1 {
+    let mut coefficients: Vec<Basic> = vec![Basic::zero(); n];
+    coefficients[0] = Basic::one();
+    if n > 1 && found {
+        coefficients.truncate(1);
         let total: Basic = add(&analytic)?;
         let expanded: Basic =
             match crate::core::series::series(&total, Some(&t), &Basic::zero(), n as i64, "+", None, &Basic::one())
@@ -324,14 +349,15 @@ pub fn stirling_expansion(e: &Basic, x: &Basic, n: usize) -> PolyResult<Option<S
             coefficients.push(expand(&div(&add(&parts)?, &int(m as i64))?)?);
         }
     }
-    Ok(Some(StirlingExpansion {
+    let expansion: StirlingExpansion = StirlingExpansion {
         alpha: expand(&alpha)?,
         beta: expand(&beta)?,
         gamma: expand(&gamma)?,
         constant: mul(&constants)?,
         rest: mul(&rest)?,
         coefficients,
-    }))
+    };
+    Ok(Some((found, expansion)))
 }
 
 fn inner_sum(found: &StirlingExpansion, x: &Basic, remainder: &Basic) -> R {
@@ -422,6 +448,11 @@ pub fn stirling_series(e: &Basic, x: &Basic, n: i64) -> PolyResult<Option<Basic>
 /// The limit at `x = +oo` of a product with gamma functions from the first
 /// term of its expansion, `None` when it is not found (`stirling_limit`).
 pub fn stirling_limit(e: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    let e: &Basic = &if has_any(e, &[Function::LogGamma]) {
+        as_gammas(e, x)?
+    } else {
+        e.clone()
+    };
     if e.is_add() || !has_gamma_functions(e) {
         return Ok(None);
     }
@@ -442,10 +473,7 @@ pub fn stirling_limit(e: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
         let unevaluated: bool = value.preorder().iter().any(|n| matches!(n.head(), Head::Limit));
         return Ok(if unevaluated { None } else { Some(value) });
     }
-    if found.rest != Basic::one()
-        || !found.constant.free_symbols().is_empty()
-        || is(&found.gamma, Predicate::real) != Some(true)
-    {
+    if found.rest != Basic::one() || is(&found.gamma, Predicate::real) != Some(true) {
         return Ok(None);
     }
     let sign: i64 = if is(&found.constant, Predicate::positive) == Some(true) {
@@ -465,7 +493,518 @@ pub fn stirling_limit(e: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
         if is(rate, Predicate::negative) == Some(true) {
             return Ok(Some(Basic::zero()));
         }
+        if !rate.free_symbols().is_empty() && is(rate, Predicate::real) == Some(true) {
+            // (gamma(a*x)/gamma(x)**a, a > 0, is (a**a)**x: Gruntz's algorithm did not end)
+            match sign_of(rate) {
+                Ok(_) | Err(Stop::Undetermined) => {}
+                Err(Stop::Error(e)) => return Err(e),
+            }
+        }
         return Ok(None);
     }
     Ok(None)
+}
+
+/// The most terms of Stirling's series written for the limit of a sum.
+const MOST_TERMS: usize = 13;
+
+/// The largest power of a logarithm in a term of a sum.
+const MOST_LOGARITHMS: i64 = 6;
+
+/// A truncated expansion: the coefficients of `x**p*log(x)**j` by `(p, j)`.
+type Expansion = BTreeMap<(i64, i64), Basic>;
+
+/// Why an expansion stops: the engine does not decide the limit
+/// (`_Undetermined`), or an error.
+enum Stop {
+    Undetermined,
+    Error(PolyError),
+}
+
+impl From<PolyError> for Stop {
+    fn from(e: PolyError) -> Stop {
+        Stop::Error(e)
+    }
+}
+
+type Step<T> = Result<T, Stop>;
+
+/// `x**(alpha*x)*exp(beta*x)*x**gamma*(sum of expansion[p, j]*x**p*log(x)**j
+/// + o(x**known))`, the last up to powers of `log(x)` (`_Scale`): the terms
+/// below `x**known` are not all there, the others are.
+struct Scale {
+    alpha: Basic,
+    beta: Basic,
+    gamma: Basic,
+    expansion: Expansion,
+    known: i64,
+}
+
+/// `into[key] += value`.
+fn accumulate(into: &mut Expansion, key: (i64, i64), value: Basic) -> PolyResult<()> {
+    let total: Basic = match into.get(&key) {
+        Some(before) => add(&[before.clone(), value])?,
+        None => value,
+    };
+    into.insert(key, total);
+    Ok(())
+}
+
+/// The product of two expansions, of which the first `depth` powers of `x`
+/// are known (`_product`).
+fn product(first: &Expansion, second: &Expansion, depth: i64) -> PolyResult<Expansion> {
+    let highest = |e: &Expansion| -> Option<i64> { e.keys().map(|(p, _)| *p).max() };
+    let (Some(a), Some(b)) = (highest(first), highest(second)) else {
+        return Ok(Expansion::new());
+    };
+    let mut found: Expansion = Expansion::new();
+    for ((p, j), c) in first {
+        for ((q, k), d) in second {
+            if p + q > a + b - depth {
+                accumulate(&mut found, (p + q, j + k), mul(&[c.clone(), d.clone()])?)?;
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The first `n` Taylor coefficients at `t = 0` (`_taylor`).
+fn taylor(e: &Basic, t: &Basic, n: usize) -> Step<Vec<Basic>> {
+    let expanded: Basic =
+        match crate::core::series::series(e, Some(t), &Basic::zero(), n as i64, "+", None, &Basic::one())
+            .and_then(|s| crate::core::order::remove_o(&s))
+        {
+            Ok(s) => s,
+            Err(err) if expected_failure(&err) => return Err(Stop::Undetermined),
+            Err(err) => return Err(Stop::Error(err)),
+        };
+    power_coefficients(&expanded, t, n)?.ok_or(Stop::Undetermined)
+}
+
+/// `(a, b)` when `e = a*x + b` with `a > 0` (`_positive_line`).
+fn positive_line(e: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
+    Ok(linear(e, x)?.filter(|(a, _)| is(a, Predicate::positive) == Some(true)))
+}
+
+/// `(a, d, r)` when `e` is the polynomial `a*x**d*(1 + r(1/x))` with
+/// `a > 0`, `d > 0` and a polynomial `r`, `r(0) = 0`, written in the
+/// variable `x` itself (`_positive_polynomial`).
+fn positive_polynomial(e: &Basic, x: &Basic) -> PolyResult<Option<(Basic, i64, Basic)>> {
+    use crate::core::expr::{polynomial_like, PolynomialKind};
+    if let Some((a, b)) = positive_line(e, x)? {
+        let r: Basic = mul(&[div(&b, &a)?, x.clone()])?;
+        return Ok(Some((a, 1, r)));
+    }
+    if polynomial_like(e, std::slice::from_ref(x), PolynomialKind::Polynomial) != Some(true) {
+        return Ok(None);
+    }
+    let coefficients: Vec<Basic> = crate::polys::polytools::Poly::new(e, std::slice::from_ref(x))?.all_coeffs()?;
+    let degree: usize = coefficients.len() - 1;
+    if degree == 0 || degree > MOST_TERMS || is(&coefficients[0], Predicate::positive) != Some(true) {
+        return Ok(None);
+    }
+    let mut rest: Vec<Basic> = Vec::new();
+    for (m, c) in coefficients.iter().enumerate().skip(1) {
+        rest.push(mul(&[div(c, &coefficients[0])?, pow(x, &int(m as i64))?])?);
+    }
+    Ok(Some((coefficients[0].clone(), degree as i64, add(&rest)?)))
+}
+
+/// Whether `e` is a sum, or a product with a sum, with a power of a
+/// function of `x` whose exponent is an expression in the parameters or an
+/// irrational number: the order of its terms depends on it
+/// (`has_symbolic_powers`).
+pub fn has_symbolic_powers(e: &Basic, x: &Basic) -> bool {
+    crate::core::expr::factors_of(e).iter().any(|part| {
+        part.is_add()
+            && part.preorder().iter().any(|node| {
+                node.is_pow() && node.args()[0].has(x) && !node.args()[1].has(x) && !node.args()[1].is_rational_class()
+            })
+    })
+}
+
+/// `log(a*x + b)` and `loggamma(a*x + b)`, `a > 0`, to `n` powers of `x`;
+/// `None` for another function (`_logarithm_expansion`).
+fn logarithm_expansion(node: &Basic, x: &Basic, n: usize) -> Step<Option<Expansion>> {
+    let plain: bool = node.is_function(Function::Log);
+    if (!plain && !node.is_function(Function::LogGamma)) || node.args().len() != 1 {
+        return Ok(None);
+    }
+    let Some((a, b)) = positive_line(&node.args()[0], x)? else {
+        return Ok(None);
+    };
+    let t: Basic = positive_dummy("t");
+    let ratio: Basic = log(&add(&[Basic::one(), div(&mul(&[b.clone(), t.clone()])?, &a)?])?)?;
+    let mut found: Expansion = Expansion::new();
+    if plain {
+        found.insert((0, 1), Basic::one());
+        found.insert((0, 0), rational_log(&a)?);
+        for (m, c) in taylor(&ratio, &t, n)?.into_iter().enumerate().skip(1) {
+            if c != Basic::zero() {
+                found.insert((-(m as i64), 0), c);
+            }
+        }
+        return Ok(Some(found));
+    }
+    let shifted: Basic = sub(&b, &half())?;
+    let log_a: Basic = rational_log(&a)?;
+    found.insert((1, 1), a.clone());
+    found.insert((0, 1), shifted.clone());
+    found.insert((1, 0), sub(&mul(&[a.clone(), log_a.clone()])?, &a)?);
+    found.insert(
+        (0, 0),
+        add(&[
+            mul(&[shifted.clone(), log_a])?,
+            mul(&[log(&mul(&[int(2), Basic::pi()])?)?, half()])?,
+        ])?,
+    );
+    let series: Basic = bernoulli_terms(&a, &b, &t, n)?;
+    for (m, c) in taylor(&series, &t, (n - 1).max(1))?.into_iter().enumerate() {
+        if c != Basic::zero() {
+            accumulate(&mut found, (-(m as i64), 0), c)?;
+        }
+    }
+    Ok(Some(found))
+}
+
+/// The expansion of a product of gamma functions and their logarithms, of
+/// logarithms and powers of linear functions and of exponentials, to `n`
+/// powers of `x` (`_scale`).
+fn scale(term: &Basic, x: &Basic, n: usize) -> Step<Scale> {
+    let Some((_, first)) = product_expansion(term, x, n)? else {
+        return Err(Stop::Undetermined);
+    };
+    for rate in [&first.alpha, &first.beta] {
+        if !crate::core::assumptions::is_number(rate) || is(rate, Predicate::real) != Some(true) {
+            return Err(Stop::Undetermined);
+        }
+    }
+    let mut gamma: Basic = first.gamma.clone();
+    let mut expansion: Expansion = Expansion::new();
+    for (m, c) in first.coefficients.iter().enumerate() {
+        expansion.insert((-(m as i64), 0), mul(&[first.constant.clone(), c.clone()])?);
+    }
+    let depth: i64 = n as i64;
+    for factor in crate::core::expr::factors_of(&first.rest) {
+        if factor == Basic::one() {
+            continue;
+        }
+        let (base, exponent) = crate::core::expr::as_base_exp(&factor)?;
+        if let Some(logarithm) = logarithm_expansion(&base, x, n)? {
+            let times: i64 = exponent
+                .as_rational()
+                .filter(|_| exponent.is_integer_value())
+                .and_then(|r| i64::try_from(&numer(r)).ok())
+                .filter(|p| 0 < *p && *p <= MOST_LOGARITHMS)
+                .ok_or(Stop::Undetermined)?;
+            for _ in 0..times {
+                expansion = product(&expansion, &logarithm, depth)?;
+            }
+            continue;
+        }
+        let form: Option<(Basic, i64, Basic)> = positive_polynomial(&base, x)?;
+        let Some((a, degree, rest)) = form.filter(|_| !exponent.has(x)) else {
+            return Err(Stop::Undetermined);
+        };
+        let t: Basic = positive_dummy("t");
+        let logarithm: Basic = log(&add(&[Basic::one(), subs(&rest, x, &t)?])?)?;
+        let powers: Vec<Basic> = taylor(&exp(&mul(&[exponent.clone(), logarithm])?)?, &t, n)?;
+        let mut second: Expansion = Expansion::new();
+        for (m, c) in powers.into_iter().enumerate() {
+            second.insert((-(m as i64), 0), mul(&[pow(&a, &exponent)?, c])?);
+        }
+        expansion = product(&expansion, &second, depth)?;
+        gamma = add(&[gamma, mul(&[int(degree), exponent])?])?;
+    }
+    let top: i64 = expansion.keys().map(|(p, _)| *p).max().unwrap_or(0);
+    Ok(Scale {
+        alpha: first.alpha,
+        beta: first.beta,
+        gamma: expand(&gamma)?,
+        expansion,
+        known: top - depth + 1,
+    })
+}
+
+/// The sign of a real number, or of an expression in the parameters: an
+/// `UnknownSignError` names the one which is not known (`_sign_of`).
+fn sign_of(e: &Basic) -> Step<i64> {
+    if is(e, Predicate::positive) == Some(true) {
+        return Ok(1);
+    }
+    if is(e, Predicate::negative) == Some(true) {
+        return Ok(-1);
+    }
+    if is(e, Predicate::zero) == Some(true) || crate::core::limits::hidden_zero(e)? {
+        return Ok(0);
+    }
+    if e.free_symbols().is_empty() {
+        return Err(Stop::Undetermined);
+    }
+    Err(Stop::Error(crate::error::unknown_sign(format!(
+        "Result depends on the sign of {}",
+        without_positive_factors(e)?
+    ))))
+}
+
+/// An expression of the sign of `e`, without its factors which are known
+/// to be positive (`_without_positive_factors`).
+fn without_positive_factors(e: &Basic) -> R {
+    let factored: Basic = crate::polys::polytools::factor(e, &[], false, false)?;
+    let parts: Vec<Basic> = crate::core::expr::factors_of(&factored)
+        .into_iter()
+        .filter(|part| is(part, Predicate::positive) != Some(true))
+        .collect();
+    mul(&parts)
+}
+
+/// Whether a coefficient is zero (`_vanishes`).
+fn vanishes(e: &Basic) -> PolyResult<bool> {
+    use crate::core::expr::{polynomial_like, PolynomialKind};
+    let total: Basic = expand(e)?;
+    if total == Basic::zero() || crate::core::limits::hidden_zero(&total)? {
+        return Ok(true);
+    }
+    let free: Vec<Basic> = total.free_symbols().into_iter().collect();
+    if free.is_empty()
+        || polynomial_like(&total, &free, PolynomialKind::Polynomial) == Some(true)
+        || is(&total, Predicate::zero) == Some(false)
+    {
+        return Ok(false);
+    }
+    let options = crate::simplify::simplify::Options::default();
+    Ok(crate::simplify::simplify::simplify(&total, &options)? == Basic::zero())
+}
+
+/// `e` with `exp(k*loggamma(a*x + b) + r)`, `a > 0`, written
+/// `gamma(a*x + b)**k*exp(r)` (`_as_gammas`).
+fn as_gammas(e: &Basic, x: &Basic) -> R {
+    let mut rules: HashMap<Basic, Basic> = HashMap::new();
+    for node in e.atoms(Some(&|n: &Basic| n.is_function(Function::Exp))) {
+        if !has_any(&node, &[Function::LogGamma]) {
+            continue;
+        }
+        let mut rest: Vec<Basic> = Vec::new();
+        let mut factors: Vec<Basic> = Vec::new();
+        for term in crate::core::expr::terms_of(&expand(&node.args()[0])?) {
+            let (constant, function) = crate::core::expr::as_independent(&term, x, false)?;
+            if function.is_function(Function::LogGamma) && positive_line(&function.args()[0], x)?.is_some() {
+                let gamma: Basic = crate::functions::special::gamma_functions::gamma(&function.args()[0])?;
+                factors.push(pow(&gamma, &constant)?);
+            } else {
+                rest.push(term);
+            }
+        }
+        if !factors.is_empty() {
+            factors.push(exp(&add(&rest)?)?);
+            rules.insert(node, mul(&factors)?);
+        }
+    }
+    if rules.is_empty() {
+        return Ok(e.clone());
+    }
+    crate::core::function::xreplace_evaluated(e, &rules)
+}
+
+/// The limit at `x = +oo` of a sum of products with gamma functions and
+/// their logarithms, of logarithms and powers of linear functions of `x`,
+/// and of exponentials, from the expansions of the terms with the largest
+/// factor `x**(alpha*x)*exp(beta*x)`: that of the first term
+/// `c*x**r*log(x)**j` whose coefficient does not vanish. `None` when it is
+/// not found; an `UnknownSignError` when it depends on a sign which the
+/// assumptions of the parameters do not decide. The sums of powers alone
+/// are taken when an exponent is not a rational number
+/// ([`has_symbolic_powers`]): `(x + 1)**p - x**p`, of which Gruntz's
+/// algorithm does not order the terms, has the first term `p*x**(p - 1)`
+/// (`stirling_sum_limit`).
+pub fn stirling_sum_limit(e: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    let expanded: Basic = expand(&as_gammas(e, x)?)?;
+    let with_logarithms: bool = has_any(&expanded, &[Function::LogGamma]);
+    if !expanded.is_add() || !(has_gamma_functions(&expanded) || with_logarithms || has_symbolic_powers(&expanded, x)) {
+        return Ok(None);
+    }
+    for node in expanded.atoms(Some(&|n: &Basic| n.is_function(Function::LogGamma))) {
+        if node.args()[0].has(x) && positive_line(&node.args()[0], x)?.is_none() {
+            return Ok(None);
+        }
+    }
+    let mut terms: Vec<Basic> = Vec::new();
+    let mut others: Vec<Basic> = Vec::new();
+    for part in expanded.args() {
+        match scale(part, x, 1) {
+            Ok(_) => terms.push(part.clone()),
+            Err(Stop::Undetermined) => {
+                if has_gamma_functions(part) || has_any(part, &[Function::LogGamma]) {
+                    return Ok(None);
+                }
+                others.push(part.clone());
+            }
+            Err(Stop::Error(err)) => return Err(err),
+        }
+    }
+    let value: Basic = match limit_of_terms(&terms, x)? {
+        Some(value) if !others.is_empty() => value,
+        found => return Ok(found),
+    };
+    let rest: Basic = match crate::core::limits::limit(&add(&others)?, x, &Basic::oo(), "+") {
+        Ok(v) => v,
+        Err(err) if expected_failure(&err) => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    if rest.preorder().iter().any(|n| matches!(n.head(), Head::Limit))
+        || is(&rest, Predicate::finite) != Some(true)
+        || rest.has(x)
+    {
+        return Ok(None);
+    }
+    Ok(Some(add(&[value, rest])?))
+}
+
+/// [`stirling_sum_limit`] of a sum all of whose `terms` have an expansion
+/// (`_limit_of_terms`).
+fn limit_of_terms(terms: &[Basic], x: &Basic) -> PolyResult<Option<Basic>> {
+    if terms.is_empty() {
+        return Ok(None);
+    }
+    let expanded: Basic = add(terms)?;
+    let mut n: usize = 2;
+    while n <= MOST_TERMS {
+        let scales: Step<Vec<Scale>> = terms.iter().map(|term| scale(term, x, n)).collect();
+        match scales.and_then(|scales| sum_limit(&scales)) {
+            Ok(Some(found)) => return Ok(Some(found)),
+            Ok(None) => {}
+            Err(Stop::Undetermined) => return Ok(None),
+            Err(Stop::Error(err)) => return Err(err),
+        }
+        n = if n < MOST_TERMS { (2 * n).min(MOST_TERMS) } else { n + 1 };
+    }
+    if has_any(&expanded, &[Function::LogGamma]) {
+        return Ok(None);
+    }
+    let simplified: Basic = crate::simplify::gammasimp::gammasimp(&expanded)?;
+    Ok((expand(&simplified)? == Basic::zero()).then(Basic::zero))
+}
+
+/// The limit of the sum of the expansions, `None` when the terms which are
+/// known do not decide it (`_sum_limit`).
+fn sum_limit(scales: &[Scale]) -> Step<Option<Basic>> {
+    let difference = |a: &Basic, b: &Basic| -> Step<i64> { sign_of(&sub(a, b)?) };
+    let (mut alpha, mut beta): (&Basic, &Basic) = (&scales[0].alpha, &scales[0].beta);
+    for scale in &scales[1..] {
+        let mut rate: i64 = difference(&scale.alpha, alpha)?;
+        if rate == 0 {
+            rate = difference(&scale.beta, beta)?;
+        }
+        if rate > 0 {
+            alpha = &scale.alpha;
+            beta = &scale.beta;
+        }
+    }
+    let mut growth: i64 = sign_of(alpha)?;
+    if growth == 0 {
+        growth = sign_of(beta)?;
+    }
+    if growth < 0 {
+        return Ok(Some(Basic::zero()));
+    }
+    let mut leading: Vec<&Scale> = Vec::new();
+    for scale in scales {
+        if difference(&scale.alpha, alpha)? == 0 && difference(&scale.beta, beta)? == 0 {
+            leading.push(scale);
+        }
+    }
+    let mut coefficients: Vec<((Basic, i64), Basic)> = Vec::new();
+    for scale in &leading {
+        for ((p, j), c) in scale.expansion.iter().rev() {
+            let key: (Basic, i64) = (expand(&add(&[scale.gamma.clone(), int(*p)])?)?, *j);
+            match coefficients.iter_mut().find(|(k, _)| *k == key) {
+                Some((_, total)) => *total = add(&[total.clone(), c.clone()])?,
+                None => coefficients.push((key, c.clone())),
+            }
+        }
+    }
+    let mut nonzero: Vec<((Basic, i64), Basic)> = Vec::new();
+    for (key, c) in coefficients {
+        if !vanishes(&c)? {
+            nonzero.push((key, c));
+        }
+    }
+    let mut bounds: Vec<Basic> = Vec::new();
+    for scale in &leading {
+        let bound: Basic = expand(&add(&[scale.gamma.clone(), int(scale.known)])?)?;
+        if !bounds.contains(&bound) {
+            bounds.push(bound);
+        }
+    }
+    let all_below_one = |bounds: &[Basic]| -> Step<bool> {
+        for bound in bounds {
+            if difference(bound, &Basic::one())? >= 0 {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    if nonzero.is_empty() {
+        // (a term below x**known is at most x**(known - 1) times powers of the logarithm)
+        return Ok((growth == 0 && all_below_one(&bounds)?).then(Basic::zero));
+    }
+    let mut exponents: Vec<Basic> = Vec::new();
+    for ((exponent, _), _) in &nonzero {
+        if !exponents.contains(exponent) {
+            exponents.push(exponent.clone());
+        }
+    }
+    let top: Basic = largest(&exponents)?;
+    if growth == 0 && is(&top, Predicate::negative) == Some(true) {
+        return Ok(all_below_one(&bounds)?.then(Basic::zero));
+    }
+    for bound in &bounds {
+        if difference(&top, bound)? < 0 {
+            return Ok(None);
+        }
+    }
+    let mut at_top: Vec<(i64, Basic)> = Vec::new();
+    for ((exponent, j), c) in &nonzero {
+        if difference(exponent, &top)? == 0 {
+            at_top.push((*j, c.clone()));
+        }
+    }
+    let power: i64 = at_top.iter().map(|(j, _)| *j).max().unwrap_or(0);
+    let parts: Vec<Basic> = at_top
+        .into_iter()
+        .filter(|(j, _)| *j == power)
+        .map(|(_, c)| c)
+        .collect();
+    let total: Basic = expand(&add(&parts)?)?;
+    if growth == 0 {
+        let order: i64 = sign_of(&top)?;
+        if order < 0 {
+            return Ok(Some(Basic::zero()));
+        }
+        if order == 0 && power == 0 {
+            return Ok(Some(total));
+        }
+    }
+    if is(&total, Predicate::positive) == Some(true) {
+        return Ok(Some(Basic::oo()));
+    }
+    if is(&total, Predicate::negative) == Some(true) {
+        return Ok(Some(Basic::negative_oo()));
+    }
+    if total.free_symbols().is_empty() {
+        return Err(Stop::Undetermined);
+    }
+    let sign: Basic = crate::functions::elementary::complexes::sign(&without_positive_factors(&total)?)?;
+    Ok(Some(mul(&[Basic::oo(), sign])?))
+}
+
+/// The largest of the exponents (`_largest`).
+fn largest(values: &[Basic]) -> Step<Basic> {
+    let mut largest: &Basic = &values[0];
+    for value in &values[1..] {
+        if sign_of(&expand(&sub(value, largest)?)?)? > 0 {
+            largest = value;
+        }
+    }
+    Ok(largest.clone())
 }

@@ -15,6 +15,13 @@
 //!    between the values where a pole crosses the circle) when the
 //!    assumptions leave the place of a pole open.
 //!
+//! Rational functions with complex numbers for coefficients over a finite
+//! range ([`finite_rational_integral`]) are no contour, but have the same
+//! poles and principal parts: `x - r` keeps the sign of its imaginary part
+//! along the real path when `r` is not real, so the principal logarithm is
+//! continuous there and the difference of the two logarithms is the
+//! logarithm of the quotient `(b - r)/(a - r)`.
+//!
 //! The poles are the roots of the denominators (`roots`, the irrational
 //! constants of the coefficients held by placeholders), their place
 //! decided exactly for numbers, by `ask` under the assumptions for
@@ -724,8 +731,11 @@ pub fn poles(q: &Polynomial) -> PolyResult<Option<Vec<Pole>>> {
             }
         }
     }
-    if parametric || !q.coefficients.iter().all(|c| c.as_rational().is_some()) {
+    if parametric {
         return Ok(None);
+    }
+    if !q.coefficients.iter().all(|c| c.as_rational().is_some()) {
+        return algebraic_poles(q);
     }
     let Some(poly) = caught(crate::polys::polytools::Poly::new(
         &q.as_expr()?,
@@ -750,11 +760,7 @@ pub fn poles(q: &Polynomial) -> PolyResult<Option<Vec<Pole>>> {
             result.extend(low.into_iter().map(|(r, m)| pole(r, m * e, false)));
             continue;
         }
-        let ge: Basic = g.as_expr()?;
-        let Some(found_roots) = within(budget(), || {
-            crate::polys::complexrootof::all_roots(&ge, Some(&q.x), true)
-        })?
-        else {
+        let Some(found_roots) = irreducible_roots(&g, &q.x)? else {
             return Ok(None);
         };
         result.extend(found_roots.into_iter().map(|r| pole(r, e, true)));
@@ -763,6 +769,155 @@ pub fn poles(q: &Polynomial) -> PolyResult<Option<Vec<Pole>>> {
         return Ok(None);
     }
     Ok(Some(result))
+}
+
+/// The roots of the irreducible `g` with rational coefficients (the
+/// `CRootOf`, radicals for a binomial), `None` when they are not found
+/// within the budget (`_complex_roots`).
+fn irreducible_roots(g: &crate::polys::polytools::Poly, x: &Basic) -> PolyResult<Option<Vec<Basic>>> {
+    let e: Basic = g.as_expr()?;
+    within(budget(), || crate::polys::complexrootof::all_roots(&e, Some(x), true))
+}
+
+/// The degree of the norm of a polynomial with algebraic coefficients
+/// beyond which its roots are not looked for (`_MAX_NORM_DEGREE`).
+const MAX_NORM_DEGREE: i64 = 24;
+
+/// The roots of `q` whose coefficients are polynomials with rational
+/// coefficients in `I` and in roots `b**(p/k)` of positive rational
+/// numbers, as `CRootOf` of the irreducible factors of its norm over the
+/// rationals (the resultants with `y**k - b**p` for each root `y`, a
+/// multiple of `q`), each kept where `q` vanishes at it, with the
+/// multiplicity the number of the derivatives of `q` which vanish there by
+/// the same test, at most the exponent of the factor in the norm; `None`
+/// when the multiplicities of the roots kept do not add up to the degree
+/// of `q`, or the norm is too large (the bugs: `x/(x**4 + sqrt(2)*x + 3)`
+/// over `(-oo, oo)`, whose roots in radicals are unwieldy, stayed
+/// unevaluated; so did `1/((x**2 + sqrt(2)*x + 3)**2*(x**4 + sqrt(2)*x +
+/// 3))`, whose double roots were refused) (`_algebraic_poles`).
+pub fn algebraic_poles(q: &Polynomial) -> PolyResult<Option<Vec<Pole>>> {
+    use crate::polys::polytools::Poly;
+    let x: &Basic = &q.x;
+    let mut rule: HashMap<Basic, Basic> = HashMap::new();
+    let mut ys: Vec<Basic> = Vec::new();
+    let mut minimal: Vec<Basic> = Vec::new();
+    for c in &q.coefficients {
+        for node in atoms_pow(c) {
+            let (base, exponent) = (&node.args()[0], &node.args()[1]);
+            let Some(exponent) = exponent.as_rational().filter(|r| !r.is_int()) else {
+                continue;
+            };
+            if base.as_rational().is_none() || is(base, Predicate::positive) != Some(true) {
+                return Ok(None);
+            }
+            if rule.contains_key(&node) {
+                continue;
+            }
+            let y: Basic = fresh("y", false);
+            let k: Basic = Basic::integer(crate::numbers::denom(exponent));
+            let p: Basic = Basic::integer(crate::numbers::numer(exponent));
+            minimal.push(sub(&pow(&y, &k)?, &pow(base, &p)?)?);
+            rule.insert(node.clone(), y.clone());
+            ys.push(y);
+        }
+    }
+    // the imaginary unit as a root of y**2 + 1 (the roots of x**3 + x + I in radicals are nested cube roots of
+    // complex numbers)
+    if q.coefficients.iter().any(|c| c.has(&i_unit())) {
+        let unit: Basic = fresh("y", false);
+        rule.insert(i_unit(), unit.clone());
+        minimal.push(add(&[pow(&unit, &int(2))?, Basic::one()])?);
+        ys.push(unit);
+    }
+    if ys.is_empty() {
+        return Ok(None);
+    }
+    let mut norm: Basic = replace(&q.as_expr()?, &rule)?;
+    if norm.free_symbols().iter().any(|s| s != x && !ys.contains(s)) {
+        return Ok(None);
+    }
+    let mut factors_of_norm = || -> PolyResult<Option<Vec<(Poly, usize)>>> {
+        for (y, relation) in ys.iter().zip(&minimal) {
+            let mut gens: Vec<Basic> = vec![y.clone(), x.clone()];
+            gens.extend(ys.iter().filter(|v| *v != y).cloned());
+            norm = crate::polys::polytools::resultant_expr(&norm, relation, &gens)?;
+        }
+        if norm.free_symbols().iter().any(|s| s != x) {
+            return Ok(None);
+        }
+        let polynomial: Poly = Poly::new(&norm, std::slice::from_ref(x))?;
+        let degree: i64 = polynomial.degree(0)?;
+        if !(1..=MAX_NORM_DEGREE).contains(&degree) {
+            return Ok(None);
+        }
+        Ok(Some(polynomial.factor_list()?.1))
+    };
+    let factors: Vec<(Poly, usize)> = match factors_of_norm() {
+        Ok(Some(factors)) => factors,
+        Ok(None) | Err(PolyError::ZeroDivision(_)) => return Ok(None),
+        Err(e) if polynomial_failure(&e) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut derivatives: Vec<Polynomial> = vec![q.clone()];
+    while derivatives[derivatives.len() - 1].degree() > 0 {
+        let next: Polynomial = derivatives[derivatives.len() - 1].diff()?;
+        derivatives.push(next);
+    }
+    let mut result: Vec<Pole> = Vec::new();
+    for (g, power) in factors {
+        if g.degree(0)? <= 0 {
+            continue;
+        }
+        let Some(found_roots) = irreducible_roots(&g, x)? else {
+            return Ok(None);
+        };
+        for r in found_roots {
+            let mut multiplicity: usize = 0;
+            for derivative in derivatives.iter().take(power + 1) {
+                match vanishes_at(derivative, &r)? {
+                    None => return Ok(None),
+                    Some(false) => break,
+                    Some(true) => multiplicity += 1,
+                }
+            }
+            if multiplicity > power {
+                return Ok(None);
+            }
+            if multiplicity > 0 {
+                result.push(pole(r, multiplicity, true));
+            }
+        }
+    }
+    if result.iter().map(|p| p.multiplicity as i64).sum::<i64>() != q.degree() {
+        return Ok(None);
+    }
+    Ok(Some(result))
+}
+
+/// Whether `q` vanishes at the algebraic number `r`: at 60 digits, a value
+/// below `1e-40` of the size of the terms is zero, one above `1e-20` is
+/// not, one between decides nothing (`None`) (`_vanishes_at`).
+fn vanishes_at(q: &Polynomial, r: &Basic) -> PolyResult<Option<bool>> {
+    let abs_ = crate::functions::elementary::complexes::abs_;
+    let prec: usize = crate::numeric::dps_to_prec(60);
+    let at: Basic = replace1(&q.as_expr()?, &q.x, r)?;
+    let sizes: Vec<Basic> = q.coefficients.iter().map(abs_).collect::<PolyResult<_>>()?;
+    let growth: Basic = pow(&add(&[Basic::one(), abs_(r)?])?, &int(q.degree()))?;
+    let terms: Basic = mul(&[add(&sizes)?, growth])?;
+    let modulus = |e: &Basic| -> Option<f64> {
+        let (a, b) = crate::core::evalf::parts(&crate::core::evalf::numeric_value(e, prec)?);
+        Some(a.to_f64().value().hypot(b.to_f64().value()))
+    };
+    let (Some(value), Some(scale)) = (modulus(&at), modulus(&terms)) else {
+        return Ok(None);
+    };
+    Ok(if value < 1e-40 * scale {
+        Some(true)
+    } else if value < 1e-20 * scale {
+        None
+    } else {
+        Some(false)
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1327,6 +1482,23 @@ pub(crate) fn part(e: &Basic, real: bool, assumptions: &[Basic]) -> R2 {
     Ok(Some(replace(&found, &back)?))
 }
 
+/// Whether the coefficients of the numerator and the denominator of
+/// `fraction` are real for the real values of the parameters
+/// (`_real_fraction`).
+fn real_fraction(fraction: &Fraction, assumptions: &[Basic]) -> PolyResult<bool> {
+    for c in fraction
+        .numerator
+        .coefficients
+        .iter()
+        .chain(&fraction.denominator.coefficients)
+    {
+        if is(c, Predicate::extended_real) != Some(true) && part(c, false, assumptions)? != Some(Basic::zero()) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// `Integral(R(x)*exp(I*k*x), (x, -oo, oo))`, and with `cos(k*x)` or
 /// `sin(k*x)`, by Jordan's lemma; with `half` the integral over `(0, oo)`
 /// of an even integrand (`fourier_integral`).
@@ -1390,8 +1562,14 @@ pub fn fourier_integral(f: &Basic, x: &Basic, assumptions: &[Basic], half: bool)
             value = mul(&[int(-2), pi(), i_unit(), lower])?;
         }
     } else {
-        // the real and imaginary parts of E(kappa) for real coefficients
-        match part(&plus, kind == Kind::Cos, assumptions)? {
+        // the real and imaginary parts of E(kappa) when the coefficients are real (the bug: the integral of
+        // (1 + I*x**2)*cos(3*x)/((x**2 + 3)*(x**2 + 4)) over the real line was its real part)
+        let projected: Option<Basic> = if real_fraction(&fraction, assumptions)? {
+            part(&plus, kind == Kind::Cos, assumptions)?
+        } else {
+            None
+        };
+        match projected {
             Some(v) => value = v,
             None => {
                 let Some(lower) = sum_residues(&fraction, &lower_factor, &z, &mut locator, false)? else {
@@ -3710,6 +3888,190 @@ fn simpler_number(root: &Basic) -> R {
 }
 
 // ---------------------------------------------------------------------------
+// 6. Rational functions with complex coefficients over a finite range
+
+/// The degree of the polynomials of the `CRootOf` poles beyond which
+/// [`finite_rational_integral`] gives up (`_MAX_ROOT_DEGREE`).
+const MAX_ROOT_DEGREE: usize = 8;
+
+/// The quotient and the remainder of `p` by `q` (long division, the
+/// coefficients expanded) (`_divide`).
+fn divide(p: &Polynomial, q: &Polynomial) -> PolyResult<(Polynomial, Polynomial)> {
+    let mut remainder: Vec<Basic> = p.coefficients.clone();
+    let mut quotient: Vec<Basic> = Vec::new();
+    let lead: Basic = inverse(&q.coefficients[0])?;
+    let n: usize = q.coefficients.len() - 1;
+    while remainder.len() > n {
+        let c: Basic = expand(&mul(&[remainder[0].clone(), lead.clone()])?)?;
+        for (r, below) in remainder.iter_mut().zip(&q.coefficients) {
+            *r = expand(&sub(r, &mul(&[c.clone(), below.clone()])?)?)?;
+        }
+        quotient.push(c);
+        remainder.remove(0);
+    }
+    Ok((Polynomial::new(quotient, &p.x), Polynomial::new(remainder, &p.x)))
+}
+
+/// Whether a numerical pole is real: exactly when the core says so, by its
+/// reliable value otherwise; `None` when undecided (`_pole_is_real`).
+fn pole_is_real(point: &Basic) -> Option<bool> {
+    if let Some(verdict) = is(point, Predicate::extended_real) {
+        return Some(verdict);
+    }
+    match crate::numeric::reliable_complex(point, 30, &[]) {
+        Some((_, imaginary)) if imaginary != 0.0 => Some(false),
+        _ => None,
+    }
+}
+
+/// A number tidied by `cancel` and `radsimp` (the denominators
+/// rationalised) when that is smaller: `simplify` on the whole value spent
+/// seconds on sums of a few logarithms (`_light`).
+fn light(c: &Basic) -> R {
+    let found: Option<Basic> = within(budget(), || crate::simplify::radsimp::radsimp(&cancel(c)?, true, 4))?;
+    Ok(match found {
+        Some(found) if !is_bad(&found) && size(&found)? <= size(c)? => found,
+        _ => c.clone(),
+    })
+}
+
+/// Whether a root in radicals has a radical of index above 2
+/// (`_cube_or_higher_root`).
+fn cube_or_higher_root(point: &Basic) -> bool {
+    atoms_pow(point).iter().any(|node| {
+        node.args()[1]
+            .as_rational()
+            .is_some_and(|r| crate::numbers::denom(r) > crate::numbers::Int::from(2))
+    })
+}
+
+/// The coefficients `c_1, ..., c_m` of `sum c_j/(x - r)**j`, the principal
+/// part of `fraction` at the pole `r` of multiplicity `m`: `c_j` is the
+/// `(m - j)`-th Taylor coefficient of `(x - r)**m fraction` at `r`
+/// (`_principal_part`).
+fn principal_part(fraction: &Fraction, p: &Pole) -> PolyResult<Vec<Basic>> {
+    let x: &Basic = &fraction.x;
+    let m: usize = p.multiplicity;
+    let quotient: Polynomial = fraction.denominator.quotient_by_root(&p.point, m)?;
+    let mut h: Basic = mul(&[fraction.numerator.as_expr()?, inverse(&quotient.as_expr()?)?])?;
+    let mut found: Vec<Basic> = Vec::new();
+    for k in 0..m {
+        let factorial: Basic = crate::functions::combinatorial::factorials::factorial(&int(k as i64))?;
+        found.push(mul(&[replace1(&h, x, &p.point)?, inverse(&factorial)?])?);
+        h = diff(&h, x)?;
+    }
+    // found[k] is c_{m - k}
+    found.reverse();
+    Ok(found)
+}
+
+/// `Integral(R(x), (x, a, b))` for a rational function `R` whose
+/// coefficients are numbers, some of them not real, between real numbers
+/// `a` and `b`, by its partial fractions at the poles: a sum of `c_1*log((b
+/// - r)/(a - r))` and of powers, with the principal parts of `R`. `None`
+/// when a real pole lies on the closed range (the integral diverges there
+/// or is a principal value), when the poles cannot all be found, or when
+/// the integrand is not of this form; the coefficients real, the other
+/// methods have the real forms (`finite_rational_integral`).
+pub fn finite_rational_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> OptCV {
+    let symbols: BTreeSet<Basic> = f.free_symbols();
+    if symbols.len() != 1 || !symbols.contains(x) || !a.free_symbols().is_empty() || !b.free_symbols().is_empty() {
+        return Ok(None);
+    }
+    for end in [a, b] {
+        if is(end, Predicate::extended_real) != Some(true) || is(end, Predicate::finite) != Some(true) {
+            return Ok(None);
+        }
+    }
+    let Some(fraction) = rational_function(f, x)? else {
+        return Ok(None);
+    };
+    let coefficients = || {
+        fraction
+            .numerator
+            .coefficients
+            .iter()
+            .chain(&fraction.denominator.coefficients)
+    };
+    if coefficients().any(|c| !is_number(c)) || coefficients().all(|c| is(c, Predicate::extended_real) == Some(true)) {
+        return Ok(None);
+    }
+    let Some(mut found) = poles(&fraction.denominator)? else {
+        return Ok(None);
+    };
+    if found.iter().any(|p| cube_or_higher_root(&p.point)) {
+        // Cardano's roots of complex numbers (those of x**3 + x + I) made values of thousands of operations: the
+        // CRootOf of the norm
+        if let Some(better) = algebraic_poles(&fraction.denominator)?.filter(|l| !l.is_empty()) {
+            found = better;
+        }
+    }
+    let of_high_degree = |n: &Basic| match n.head() {
+        Head::ComplexRootOf(data) => data.coefficients.len() > MAX_ROOT_DEGREE + 1,
+        _ => false,
+    };
+    if found.iter().any(|p| p.point.preorder().iter().any(of_high_degree)) {
+        return Ok(None);
+    }
+    let (Some((first, _)), Some((second, _))) = (
+        crate::numeric::reliable_complex(a, 30, &[]),
+        crate::numeric::reliable_complex(b, 30, &[]),
+    ) else {
+        return Ok(None);
+    };
+    let (low, high): (f64, f64) = (first.min(second), first.max(second));
+    let (quotient, remainder) = divide(&fraction.numerator, &fraction.denominator)?;
+    let mut terms: Vec<Basic> = Vec::new();
+    let n: i64 = quotient.degree();
+    for (i, c) in quotient.coefficients.iter().enumerate() {
+        let k: Basic = int(n - i as i64 + 1);
+        terms.push(mul(&[c.clone(), inverse(&k)?, sub(&pow(b, &k)?, &pow(a, &k)?)?])?);
+    }
+    if !remainder.is_zero() {
+        let proper: Fraction = Fraction {
+            numerator: remainder,
+            denominator: fraction.denominator.clone(),
+            x: x.clone(),
+        };
+        for p in &found {
+            let r: &Basic = &p.point;
+            match pole_is_real(r) {
+                None => return Ok(None),
+                Some(false) => {}
+                // the margin of the reliable values: a pole at an end is not separated from it
+                Some(true) => match crate::numeric::reliable_complex(r, 30, &[]) {
+                    Some((z, _)) if !(low - 1e-20 <= z && z <= high + 1e-20) => {}
+                    _ => return Ok(None),
+                },
+            }
+            let (to_upper, to_lower): (Basic, Basic) = (sub(b, r)?, sub(a, r)?);
+            for (i, raw) in principal_part(&proper, p)?.iter().enumerate() {
+                let c: Basic = light(raw)?;
+                if c == Basic::zero() {
+                    continue;
+                }
+                if i == 0 {
+                    let argument: Basic = light(&mul(&[to_upper.clone(), inverse(&to_lower)?])?)?;
+                    terms.push(mul(&[c, crate::functions::elementary::exponential::log(&argument)?])?);
+                } else {
+                    let power: Basic = int(-(i as i64));
+                    terms.push(mul(&[
+                        c,
+                        inverse(&power)?,
+                        sub(&pow(&to_upper, &power)?, &pow(&to_lower, &power)?)?,
+                    ])?);
+                }
+            }
+        }
+    }
+    let value: Basic = light(&add(&terms)?)?;
+    if is_bad(&value) {
+        return Ok(None);
+    }
+    Ok(Some(ConditionalValue::new(value, true_())))
+}
+
+// ---------------------------------------------------------------------------
 // Verification and the entry point
 
 /// `Integral(f, (x, a, b))` of an integrand free of parameters with an
@@ -3842,6 +4204,18 @@ pub fn residue_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions:
             return Ok(None);
         }
         return keyhole_integral(&rest, x, assumptions);
+    }
+    if is_number(a)
+        && is_number(b)
+        && is(a, Predicate::finite) == Some(true)
+        && is(b, Predicate::finite) == Some(true)
+        && crate::core::expr::polynomial_like(
+            &rest,
+            std::slice::from_ref(x),
+            crate::core::expr::PolynomialKind::Rational,
+        ) == Some(true)
+    {
+        return finite_rational_integral(&rest, x, a, b);
     }
     if is_number(a) && is_number(b) && crate::integrals::definite::periods(a, b)?.is_some() {
         return period_integral(&rest, x, a, b, assumptions);

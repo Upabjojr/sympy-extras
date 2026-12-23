@@ -79,7 +79,7 @@ pub(super) fn in_the_exponential(f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> 
         &|n: &Basic| crate::core::rewriting::rewrite(n, &[], "exp", &hints),
     )?;
     let mut exponents: Vec<Basic> = Vec::new();
-    if singular_polynomials(&g, x, Some(&mut exponents)).is_some() {
+    if singular_polynomials(&g, x, Some(&mut exponents), false)?.is_some() {
         return Ok(None);
     }
     let mut slopes: Vec<(Basic, Basic)> = Vec::new();

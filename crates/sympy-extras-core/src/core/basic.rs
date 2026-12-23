@@ -1661,6 +1661,9 @@ impl Basic {
         if matches!(self.0.head, Head::RootSum) {
             return crate::polys::rootoftools::xreplace_plain(self, rules);
         }
+        if matches!(self.0.head, Head::TranscendentalRoot) {
+            return crate::solvers::isolation::bound_replaced(self, rules);
+        }
         let args: Vec<Basic> = self.0.args.iter().map(|a| a.xreplace(rules)).collect();
         if args.iter().zip(&self.0.args).all(|(a, b)| a.ptr_eq(b)) {
             return self.clone();

@@ -107,6 +107,31 @@ fn denominator_factor(f: &Basic) -> PolyResult<bool> {
     Ok(false)
 }
 
+thread_local! {
+    /// The most terms which one product of two sums may have in this
+    /// thread ([`within_expansion_limit`]).
+    static EXPANSION_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+}
+
+/// The payload of the unwinding of an expansion over its limit.
+struct ExpansionUnwind;
+
+/// The value of `f()`, or `None` when it expands a product of two sums to
+/// more than `terms` terms (before like terms are collected). The Python
+/// has no such limit: its time limits stop an expansion after a few
+/// hundred thousand terms, of which this code makes millions in the same
+/// time, and gigabytes of them.
+pub(crate) fn within_expansion_limit<T>(terms: usize, f: impl FnOnce() -> PolyResult<T>) -> PolyResult<Option<T>> {
+    let outer: usize = EXPANSION_LIMIT.with(|l| l.replace(terms.min(l.get())));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    EXPANSION_LIMIT.with(|l| l.set(outer));
+    match result {
+        Ok(value) => value.map(Some),
+        Err(payload) if payload.is::<ExpansionUnwind>() => Ok(None),
+        Err(payload) => std::panic::resume_unwind(payload),
+    }
+}
+
 /// The terms of the product of the sums (`Mul._expandsums`).
 fn expandsums(sums: &[Basic]) -> PolyResult<Vec<Basic>> {
     if sums.len() == 1 {
@@ -114,8 +139,13 @@ fn expandsums(sums: &[Basic]) -> PolyResult<Vec<Basic>> {
     }
     let half: usize = sums.len() / 2;
     let (left, right) = (expandsums(&sums[..half])?, expandsums(&sums[half..])?);
+    if left.len().saturating_mul(right.len()) > EXPANSION_LIMIT.with(|l| l.get()) {
+        // (an error would be taken by the operations of `EX`, which give the unevaluated node instead)
+        std::panic::resume_unwind(Box::new(ExpansionUnwind));
+    }
     let mut products: Vec<Basic> = Vec::new();
     for a in &left {
+        crate::timeout::check()?;
         for b in &right {
             products.push(mul(&[a.clone(), b.clone()])?);
         }
@@ -235,6 +265,9 @@ pub fn xreplace_evaluated(e: &Basic, rule: &std::collections::HashMap<Basic, Bas
     }
     if matches!(e.head(), Head::RootSum) {
         return crate::polys::rootoftools::xreplace_evaluated(e, rule);
+    }
+    if matches!(e.head(), Head::TranscendentalRoot) {
+        return Ok(crate::solvers::isolation::bound_replaced(e, rule));
     }
     if matches!(e.head(), Head::ConditionSet) {
         // the condition first: false gives the empty set, whatever the
@@ -1499,6 +1532,24 @@ mod tests {
     use crate::core::printing::sstr;
     use crate::core::Symbol;
     use std::sync::Arc;
+
+    #[test]
+    fn an_expansion_over_the_limit_gives_none() {
+        let sum = |name: &str| -> Basic {
+            let terms: Vec<Basic> = (0..10).map(|i| Symbol::new(&format!("{name}{i}"), &[]).0).collect();
+            add(&terms).unwrap()
+        };
+        let product: Basic = mul(&[sum("a"), sum("b")]).unwrap();
+        let terms = |limit: usize| {
+            within_expansion_limit(limit, || expand_method(&product))
+                .unwrap()
+                .map(|e| e.args().len())
+        };
+        assert_eq!(terms(100), Some(100));
+        assert_eq!(terms(99), None);
+        // (the limit ends with the call)
+        assert_eq!(expand_method(&product).unwrap().args().len(), 100);
+    }
 
     #[test]
     fn docstring_examples() {

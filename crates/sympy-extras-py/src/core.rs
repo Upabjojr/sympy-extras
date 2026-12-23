@@ -7913,6 +7913,28 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 "contour_integral" => value(ct::contour_integral(&a[1], &a[2], &a[3], &a[4], assumptions).map_err(e)?),
                 "real_line_integral" => value(rs::real_line_integral(&a[1], &a[2], assumptions).map_err(e)?),
                 "fourier_integral" => value(rs::fourier_integral(&a[1], &a[2], assumptions, half).map_err(e)?),
+                "finite_rational_integral" => {
+                    value(rs::finite_rational_integral(&a[1], &a[2], &a[3], &a[4]).map_err(e)?)
+                }
+                "poles" | "algebraic_poles" => {
+                    // the poles of f by the general way or by the norm -> Tuple of Tuple(point, multiplicity)
+                    let fraction = rs::rational_function(&a[1], &a[2]).map_err(e)?;
+                    let by = if a[0].to_string() == "poles" {
+                        rs::poles
+                    } else {
+                        rs::algebraic_poles
+                    };
+                    match fraction.map(|f| by(&f.denominator)).transpose().map_err(e)?.flatten() {
+                        None => none(),
+                        Some(found) => Basic::new(
+                            Head::Tuple,
+                            found
+                                .into_iter()
+                                .map(|p| Basic::new(Head::Tuple, vec![p.point, Basic::int(p.multiplicity as i64)]))
+                                .collect(),
+                        ),
+                    }
+                }
                 "keyhole_integral" => value(rs::keyhole_integral(&a[1], &a[2], assumptions).map_err(e)?),
                 "period_integral" => value(rs::period_integral(&a[1], &a[2], &a[3], &a[4], assumptions).map_err(e)?),
                 "partial_period_integral" => {
@@ -8118,6 +8140,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         )
                     };
                     let n = |x: &Basic| -> i64 { x.to_string().parse().unwrap_or(0) };
+                    let integrator = |facts: &[Basic]| df::Integrator::new(facts, true, false, false, false, true);
                     match a[1].to_string().as_str() {
                         "exponential" => {
                             match df::exponentials::exponential_form(&b[0], &b[1], &b[2], &b[3], &b[4]).map_err(e)? {
@@ -8125,6 +8148,26 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                                 Some(form) => tuple(form),
                             }
                         }
+                        // (f, x, a, b, Tuple(assumptions)) -> the infinity to which the integral diverges
+                        "exponential_divergence" => opt(integrator(b[4].args())
+                            .exponential_divergence(&b[0], &b[1], &b[2], &b[3])
+                            .map_err(e)?
+                            .map(|found| found.value)),
+                        "one_radical_form" => truth(
+                            integrator(b[4].args())
+                                .has_one_radical_form(&b[0], &b[1], &b[2], &b[3])
+                                .map_err(e)?,
+                        ),
+                        // (f, formula, Tuple(names), Tuple(assumptions)) -> bool
+                        "region_diverges" => truth(
+                            sympy_extras_core::integrals::regions::diverges_exponentially(
+                                &b[0],
+                                &b[1],
+                                b[2].args(),
+                                b[3].args(),
+                            )
+                            .map_err(e)?,
+                        ),
                         "tightest" => df::exponentials::tightest(&b[0]).map_err(e)?,
                         "vanishing" => tuple(
                             df::exponentials::vanishing_values(&b[0], &b[1])

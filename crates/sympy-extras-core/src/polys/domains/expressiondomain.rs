@@ -12,7 +12,7 @@
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Head};
 use crate::core::expr::is_true;
-use crate::error::{zero_division, PolyResult};
+use crate::error::{zero_division, PolyError, PolyResult};
 use crate::numbers::*;
 
 use super::domain::Domain;
@@ -67,11 +67,14 @@ impl ExpressionDomain {
         Ok(value)
     }
 
+    /// The normal form of the result, or the unevaluated operation. A time
+    /// limit which expired in the arithmetic goes on to the `attempt` which
+    /// set it, as in Python (the bug: every operation after the expiry gave
+    /// its unevaluated node, the expressions doubled at each step of the
+    /// division algorithm, and the derivative of an antiderivative in
+    /// `RootSum` took more than 10 GB).
     fn normal_or(&self, e: PolyResult<Basic>, raw: impl FnOnce() -> Basic) -> Basic {
-        match e.and_then(|v| self.normal(&v)) {
-            Ok(v) => v,
-            Err(_) => raw(),
-        }
+        infallible(e.and_then(|v| self.normal(&v)), raw)
     }
 
     /// The numerator (`numer`).
@@ -82,6 +85,18 @@ impl ExpressionDomain {
     /// The denominator (`denom`).
     pub fn denom(&self, a: &Basic) -> PolyResult<Basic> {
         Ok(crate::core::expr::as_numer_denom(a)?.1)
+    }
+}
+
+fn infallible(e: PolyResult<Basic>, raw: impl FnOnce() -> Basic) -> Basic {
+    match e {
+        Ok(v) => v,
+        Err(error) => {
+            if matches!(error, PolyError::TimeLimit(_)) {
+                crate::timeout::check_infallible();
+            }
+            raw()
+        }
     }
 }
 
@@ -179,7 +194,7 @@ impl Domain for ExpressionDomain {
         }
         let raw = || crate::core::mul::raw_mul(vec![a.clone(), b.clone()]);
         if a.is_number_class() && b.is_number_class() {
-            return crate::core::mul::mul(&[a.clone(), b.clone()]).unwrap_or_else(|_| raw());
+            return infallible(crate::core::mul::mul(&[a.clone(), b.clone()]), raw);
         }
         self.normal_or(crate::core::mul::mul(&[a.clone(), b.clone()]), raw)
     }
@@ -224,8 +239,9 @@ impl Domain for ExpressionDomain {
 
     /// SymPy's `EX.lcm`: the `lcm` of the expressions.
     fn lcm(&self, a: &Basic, b: &Basic) -> Basic {
-        crate::polys::polytools::lcm_expr(a, b, &[])
-            .unwrap_or_else(|_| crate::core::mul::raw_mul(vec![a.clone(), b.clone()]))
+        infallible(crate::polys::polytools::lcm_expr(a, b, &[]), || {
+            crate::core::mul::raw_mul(vec![a.clone(), b.clone()])
+        })
     }
 
     fn gcdex(&self, a: &Basic, b: &Basic) -> PolyResult<(Basic, Basic, Basic)> {
@@ -250,6 +266,6 @@ impl Domain for ExpressionDomain {
         if self.is_zero(a) {
             return Basic::one();
         }
-        self.invert(a).unwrap_or_else(|_| Basic::one())
+        infallible(self.invert(a), Basic::one)
     }
 }

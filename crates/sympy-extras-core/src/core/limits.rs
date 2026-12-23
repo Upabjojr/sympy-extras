@@ -951,7 +951,7 @@ fn doit_inner(node: &Basic, deep: bool) -> R {
         && e.preorder().iter().any(|n| {
             matches!(
                 n.head(),
-                Head::Function(Function::Gamma | Function::Factorial | Function::Binomial)
+                Head::Function(Function::Gamma | Function::Factorial | Function::Binomial | Function::LogGamma)
             )
         })
     {
@@ -960,6 +960,18 @@ fn doit_inner(node: &Basic, deep: bool) -> R {
         // sqrt(n)*binomial(2*n, n)/4**n
         if let Some(stirling) = crate::series::stirling::stirling_limit(&e, &z)? {
             return Ok(stirling);
+        }
+        if let Some(stirling) = crate::series::stirling::stirling_sum_limit(&e, &z)? {
+            return Ok(stirling);
+        }
+    } else if matches!(z0.head(), Head::Infinity)
+        && !has_any(&e, &is_order)
+        && crate::series::stirling::has_symbolic_powers(&e, &z)
+    {
+        // (x + 1)**p - x**p: the terms are ordered by the signs of the differences of their exponents, which
+        // are asked for; Gruntz's algorithm stopped at "the terms are not ordered"
+        if let Some(by_powers) = crate::series::stirling::stirling_sum_limit(&e, &z)? {
+            return Ok(by_powers);
         }
     }
     if is_order(&e) {
@@ -1144,6 +1156,16 @@ fn doit_inner(node: &Basic, deep: bool) -> R {
                     return Ok(Basic::zoo());
                 }
                 return Err(crate::error::unknown_sign(format!("Not sure of sign of {}", ex)));
+            }
+        }
+    }
+    if yes(&z0, Predicate::finite) && !is_number(&cdir, 0) && crate::series::stirling::has_symbolic_powers(&e, &z) {
+        // (1 + 1/x)**p - x**(-p) at 0 is (u + 1)**p - u**p at infinity
+        let inverse: Basic = Dummy::new("u", &[(Predicate::positive, true)]).0;
+        let moved: Basic = subs(&e, &z, &add2(&z0, &div(&cdir, &inverse)?)?)?;
+        if crate::series::stirling::has_symbolic_powers(&moved, &inverse) {
+            if let Some(by_powers) = crate::series::stirling::stirling_sum_limit(&moved, &inverse)? {
+                return Ok(by_powers);
             }
         }
     }
@@ -3183,7 +3205,83 @@ fn mrv_leadterm(e: &Basic, x: &Basic) -> PolyResult<(Basic, Basic)> {
         }
         Err(err) => return Err(err),
     };
-    Ok((subs(&lt.0, &log(&w)?, &logw)?, lt.1))
+    let c0: Basic = subs(&lt.0, &log(&w)?, &logw)?;
+    if c0.has(&w) {
+        // (-w**(-pi/4) as a coefficient: the limit had the dummy w in it)
+        return Err(PolyError::NotImplemented(format!("{} has no leading term in {}", f, w)));
+    }
+    with_hidden_powers(c0, lt.1, &logw, x, &f, &w)
+}
+
+/// The leading term `c0*w**e0` with the factors `exp(k*log(w))` of `c0`,
+/// `k` a number or an expression in the parameters, in the exponent: they
+/// vary as rapidly as `w`. `NotImplemented` when `c0` has other such
+/// exponentials, or `f`, the function of `w`, a sum with a power `w**k`,
+/// `k` not rational: the terms are not in their order (`5*w**p + (w + 1)**p
+/// - 1` begins with `5*w**p` or with `p*w`). (With `e0 = 0` the algorithm
+/// goes on with `c0`, and orders them.)
+///
+/// (the bug: `x**p` is `exp(p*x)` once `x` is written `exp(x)`, a
+/// coefficient of the powers of `w = exp(-x)`, and `exp(loggamma(x + p) -
+/// loggamma(x)) - x**p` had the leading term `p*(p - 1)/2*exp(p*x)*w` and
+/// the limit 0 for every `p > 0`) (`_with_hidden_powers`)
+fn with_hidden_powers(
+    c0: Basic,
+    e0: Basic,
+    logw: &Basic,
+    x: &Basic,
+    f: &Basic,
+    w: &Basic,
+) -> PolyResult<(Basic, Basic)> {
+    let power = |node: &Basic| -> PolyResult<Option<Basic>> {
+        if !node.is_function(Function::Exp) || !node.has(x) {
+            return Ok(None);
+        }
+        let ratio: Basic = crate::polys::polytools::cancel(&div(&exponent(node)?, logw)?, &[])?;
+        Ok(if ratio.has(x) { None } else { Some(ratio) })
+    };
+    let has_power = |e: &Basic| -> PolyResult<bool> {
+        for node in e.atoms(Some(&|n: &Basic| n.is_function(Function::Exp))) {
+            if power(&node)?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    let is_prefix = |part: &Basic| part.is_pow() && part.args()[0] == *w;
+    let parts: Vec<Basic> = crate::core::expr::factors_of(f);
+    let hidden: bool = has_power(&c0)?;
+    let ordered: bool = is_number(&e0, 0);
+    let symbolic_prefix: bool = parts
+        .iter()
+        .any(|part| is_prefix(part) && !part.args()[1].free_symbols().is_empty());
+    if (!ordered && hidden || !hidden && symbolic_prefix)
+        && parts
+            .iter()
+            .any(|part| !is_prefix(part) && has_any(part, &|n| is_prefix(n) && !n.args()[1].is_rational_class()))
+    {
+        return Err(PolyError::NotImplemented(format!("the terms of {} are not ordered", f)));
+    }
+    if ordered || !hidden {
+        return Ok((c0, e0));
+    }
+    let mut e0: Basic = e0;
+    let mut factors: Vec<Basic> = Vec::new();
+    let together: Basic = crate::core::exprtools::factor_terms(&c0, false, false, false, true)?;
+    for factor in crate::core::expr::factors_of(&together) {
+        match power(&factor)? {
+            None => factors.push(factor),
+            Some(k) => e0 = add2(&e0, &k)?,
+        }
+    }
+    let rest: Basic = crate::core::mul::mul(&factors)?;
+    if has_power(&rest)? {
+        return Err(PolyError::NotImplemented(format!(
+            "the terms of {} are not ordered",
+            c0
+        )));
+    }
+    Ok((rest, e0))
 }
 
 fn heights(omega: &[(Basic, Basic)], rewrites: &SubsSet) -> Vec<(Basic, i64)> {
