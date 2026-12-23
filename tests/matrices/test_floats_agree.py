@@ -17,10 +17,12 @@ import sympy_extras.matrices.normalforms as NF
 import sympy_extras.matrices.pencils as PC
 import sympy_extras.matrices.riccati as RK
 import sympy_extras.matrices.statespace as SS
+import sympy_extras.matrices.steps as ST
 import sympy_extras.matrices.svd as SV
 from sympy_extras.core import Expr, Float, I, Integer, Rational, Symbol, Tuple
 from sympy_extras.core.basic import Basic
 from sympy_extras.matrices.dense import ExprMatrix
+from sympy_extras.matrices.markov import MarkovChain
 
 from ..conftest import load
 from ..numeric_agreement import assert_close
@@ -188,3 +190,71 @@ def test_svd(i: int) -> None:
     diagonal = [sorted(complex(D[k, k].evalf(20)).real for k in range(min(D.rows, D.cols))) for D in (S, S_python)]
     assert len(diagonal[0]) == len(diagonal[1])
     assert all(abs(u - v) < 1e-10 for u, v in zip(*diagonal))
+
+
+def encoded_steps(steps: Sequence[ST.Step]) -> Basic:
+    return Tuple(*[Tuple(Symbol(str(step.operation)), enc(step.matrix)) for step in steps])
+
+
+def determinant(M: ExprMatrix) -> Basic:
+    d = ST.determinant_steps(M)
+    return Tuple(encoded_steps(d.steps), Integer(d.exchanges), Tuple(*d.diagonal), d.value)
+
+
+STEPS: list[tuple[str, Callable[[ExprMatrix], Basic]]] = [
+    ('echelon_steps', lambda M: encoded_steps(ST.echelon_steps(M))),
+    ('rref_steps', lambda M: encoded_steps(ST.rref_steps(M))),
+    ('inverse_steps', lambda M: encoded_steps(ST.inverse_steps(M))),
+    ('determinant_steps', determinant)]
+
+
+@pytest.mark.parametrize('which', range(len(SQUARE)))
+@pytest.mark.parametrize('i', range(len(STEPS)))
+def test_steps(i: int, which: int) -> None:
+    """The row operations with their rounded factors, and the matrices."""
+    name, python = STEPS[i]
+    assert_close(lambda: call('matfunctions', name, SQUARE[which]), lambda: python(SQUARE[which]))
+
+
+def test_solve_steps() -> None:
+    assert_close(lambda: call('matfunctions', 'solve_steps', A, B), lambda: encoded_steps(ST.solve_steps(A, B)))
+
+
+# rows which add to one exactly, as stored; the third chain has two absorbing states
+ERGODIC = F([[0.5, 0.25, 0.25], [0.125, 0.5, 0.375], [0.25, 0.25, 0.5]])
+TWO = F([[0.75, 0.25], [0.5, 0.5]])
+ABSORBING = F([[1.0, 0.0, 0.0], [0.25, 0.5, 0.25], [0.0, 0.0, 1.0]])
+# rows which do not add to one: refused
+WRONG = F([[0.5, 0.25], [0.5, 0.5]])
+MARKOV: list[tuple[str, Callable[[MarkovChain], Basic]]] = [
+    ('new', lambda c: enc(c.P)),
+    ('is_ergodic', lambda c: flag(c.is_ergodic)),
+    ('stationary_distribution', lambda c: enc(c.stationary_distribution())),
+    ('stationary_distributions', lambda c: encs(c.stationary_distributions())),
+    ('fundamental_matrix', lambda c: enc(c.fundamental_matrix())),
+    ('expected_steps', lambda c: enc(c.expected_steps())),
+    ('absorption_probabilities', lambda c: enc(c.absorption_probabilities())),
+    ('limiting_matrix', lambda c: enc(c.limiting_matrix()))]
+
+
+@pytest.mark.parametrize('P', [ERGODIC, TWO, ABSORBING, WRONG], ids=['ergodic', 'two', 'absorbing', 'wrong'])
+@pytest.mark.parametrize('i', range(len(MARKOV)))
+def test_markov(i: int, P: ExprMatrix) -> None:
+    name, python = MARKOV[i]
+
+    def rust() -> Basic:
+        found = rc.logic_call('floats', [Symbol('calculus'), Symbol('markov'), Symbol(name), enc(P)])
+        assert isinstance(found, Basic)
+        return found
+    assert_close(rust, lambda: python(MarkovChain(P)))
+
+
+def test_markov_with_arguments() -> None:
+    chain = MarkovChain(TWO)
+    start = [Float(0.25), Float(0.75)]
+    assert_close(lambda: rc.logic_call('floats', [Symbol('calculus'), Symbol('markov'), Symbol('distribution_after'),
+                                                  enc(TWO), Tuple(*start), Integer(3)]),
+                 lambda: enc(chain.distribution_after(start, 3)))
+    assert_close(lambda: rc.logic_call('floats', [Symbol('calculus'), Symbol('markov'), Symbol('mean_hitting_times'),
+                                                  enc(TWO), Tuple(Integer(0))]),
+                 lambda: enc(chain.mean_hitting_times([0])))

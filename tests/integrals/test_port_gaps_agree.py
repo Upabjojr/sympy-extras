@@ -10,10 +10,12 @@ import pytest
 
 from sympy_extras.core import Expr, Float, Integer, Symbol, Tuple, oo, pi, sqrt
 from sympy_extras.core.basic import Basic
+from sympy_extras.core.logic import false, true
 from sympy_extras.functions import exp, log
 from sympy_extras.integrals import contours
 from sympy_extras.integrals._ellipticfractions import constant_field
 from sympy_extras.integrals.definite import definite_integral
+from sympy_extras.integrals.heurisch import heurisch_antiderivative, heurisch_cases
 from sympy_extras.integrals.recognize import recognize_constant
 from sympy_extras.integrals.risch.risch import risch_integrate
 
@@ -56,8 +58,10 @@ def test_recognize_a_float(value: Expr) -> None:
     assert str(floats('recognize', Symbol('constant'), value, Integer(30))) == str(python())
 
 
-@pytest.mark.parametrize('f', [1/(1 + x**40), x**6/(1 + x**100)])
+@pytest.mark.parametrize('f', [1/(1 + x**40), x**6/(1 + x**100), 1/(1 + x**(10**20)),
+                               x**(3*10**19)/(1 + x**(10**20))])
 def test_sector_with_large_exponents(f: Expr) -> None:
+    """The exponents of the port were machine integers."""
     def python() -> Basic:
         found = contours.sector_integral(f, x, None)
         return NONE if found is None else Tuple(found.value, found.condition)
@@ -83,3 +87,33 @@ def test_three_square_roots(e: Expr) -> None:
 def test_roots_of_numbers_are_not_large() -> None:
     assert_close(lambda: rc.logic_call('residues', [Symbol('sector_integral'), 1/(1 + x**3), x, Integer(0), oo,
                                                     Tuple(), Symbol('full')]).args[0], lambda: 2*sqrt(3)*pi/9)
+
+
+@pytest.mark.parametrize('f', [Float(0.5)*x*exp(x), exp(Float(2.0)*x), Float(0.25)*x])
+def test_heurisch_refuses_floats(f: Expr) -> None:
+    """The method is exact: ``None`` in the Python, no value in the port."""
+    assert heurisch_antiderivative(f, x) is None and heurisch_cases(f, x) is None
+    assert floats('heurisch', Symbol('antiderivative'), f, x, Tuple(), Integer(0), Integer(2)) == NONE
+    assert floats('heurisch', Symbol('cases'), f, x) == NONE
+
+
+@pytest.mark.parametrize('Q', [1/((s - A)*(s - B)*(s - C)), (s + A*B)/((s - C)**2*(s + r)), 1/(A*s - B*C)])
+def test_partial_fractions_over_three_square_roots(Q: Expr) -> None:
+    squares: dict[Symbol, Expr] = {A: r**2 + 1, B: r**2 + 2, C: r**2 + 3}
+    exprs: list[Expr] = [Q, A, B, C]
+    given: list[Basic] = [Tuple(*exprs), Tuple(s), Tuple(*[Tuple(u, v) for u, v in squares.items()]), Tuple()]
+    candidates: list[Expr] = [A, B, C, -r, B*C/A]
+
+    def python() -> Basic:
+        field = constant_field(exprs, [s], squares)
+        field.add_candidates(candidates)
+        parts = field.partial_fractions(Q)
+        failed = true if field.failed else false
+        if parts is None:
+            return Tuple(NONE, failed)
+        polynomial = Tuple(*[Tuple(Integer(j), v) for j, v in sorted(parts.polynomial.items())])
+        poles = Tuple(*[Tuple(alpha, beta, Tuple(*[Tuple(Integer(k), v) for k, v in sorted(powers.items())]))
+                        for alpha, beta, powers in parts.poles])
+        return Tuple(polynomial, poles, failed)
+    _agree(lambda: rc.logic_call('ellipticfractions', [Symbol('partial_fractions'), *given, Tuple(*candidates), Q]),
+           python)

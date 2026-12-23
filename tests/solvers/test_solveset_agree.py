@@ -39,6 +39,9 @@ CASES: list[tuple[Basic, Basic]] = [
     (Eq(x**5 - x - 1, 0), Reals), (x**5 - x - 1 > 0, Reals), (Eq(tan(1)*x - 1, 0), Reals), (Eq(x**2 - pi, 0), Reals),
     (Eq(sin(a*x), 0), Complexes), (Eq((x - 1)*(x - 2)/(x - 1), 0), Reals), (Eq(x**2 + 2*I*x - 1, 0), Complexes),
     (Eq(log(x), 2), Reals),
+    # the reals without the zeros and the poles, which are no solutions either
+    (Ne((x**2 - 1)/(x - 3), 0), Reals), (Ne((x**2 - x)/x, 0), Reals), (Ne(1/(x**2 - 2), 0), Reals),
+    (Ne(x**2 + 1, 0), Reals),
 ]
 
 

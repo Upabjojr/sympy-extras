@@ -6,17 +6,23 @@ regular gcds, Gröbner bases by the modular algorithm, and the value of an
 indexed root over irrational coefficients."""
 from __future__ import annotations
 
+from fractions import Fraction
 from typing import Callable, Sequence
 
 import pytest
 
-from sympy_extras.core import Expr, Integer, Rational, Symbol, Tuple, sqrt
+from sympy_extras.core import Dummy, Expr, Integer, Rational, Symbol, Tuple, sqrt
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.logic import false, true
 from sympy_extras.polys.cad.indexedroot import indexed_root
-from sympy_extras.polys.domains import QQ
+from sympy_extras.polys.cad.samplepoints import real_roots_of, scaled_real
+from sympy_extras.polys.domains import QQ, ZZ
+from sympy_extras.polys.domains.galoisfield import GaloisField
+from sympy_extras.polys.domains.sparsefractionfield import SparseFractionField
+from sympy_extras.polys.domains.sparsepolynomialring import SparsePolynomialRing
 from sympy_extras.polys.modulargroebner import groebner
+from sympy_extras.polys.polyclasses import DensePoly
 from sympy_extras.polys.polyroots import roots
 from sympy_extras.polys.polytools import Poly
 from sympy_extras.polys.polyutils import dict_from_expr
@@ -163,3 +169,94 @@ def test_indexed_root_over_irrational_coefficients(f: Expr, square: int, prec: i
     at = sqrt(square)
     got, expected = rc.subs(rc.indexed_root(f, t, 0), a, at), indexed_root(f, t, 0).subs(a, at)
     assert close(rc.numeric_value(got, prec), numeric_value(expected, prec), prec)
+
+
+def convert(name: str, *args: Basic) -> object:
+    return rc.logic_call('conversions', [Symbol(name), *args])
+
+
+@pytest.mark.parametrize('p, n', [(2, 3), (3, 2), (5, 1), (7, 3)])
+def test_galois_field_conversions(p: int, n: int) -> None:
+    K = GaloisField(p, n)
+    elements = [e for _, e in zip(range(40), K.elements())]
+    for element in elements:
+        assert outcome(lambda: convert('galois', Integer(p), Integer(n), Tuple(*[Integer(c) for c in element]))) == \
+            outcome(lambda: K.to_expr(element)), element
+    # no expression is converted back
+    assert outcome(lambda: convert('galois_from', Integer(p), Integer(n), Integer(1))) == \
+        outcome(lambda: K.from_expr(Integer(1))) == 'ValueError'
+
+
+DENSE: list[tuple[Expr, Symbol]] = [
+    (x**4 - 1, x), (Integer(0), x), (Integer(3), x), ((x + 1)**3 - x, x), (x**2/2 + x/3, x), (x + a, x), (1/x, x),
+    (sqrt(x) + 1, x)]
+
+
+@pytest.mark.parametrize('domain', ['ZZ', 'QQ'])
+@pytest.mark.parametrize('i', range(len(DENSE)))
+def test_dense_poly_conversions(i: int, domain: str) -> None:
+    f, gen = DENSE[i]
+
+    def python() -> object:
+        if domain == 'ZZ':
+            p = DensePoly.from_expr(f, gen, ZZ)
+            return Tuple(Integer(len(p.rep) - 1), p.to_expr())
+        q = DensePoly.from_expr(f, gen, QQ)
+        return Tuple(Integer(len(q.rep) - 1), q.to_expr())
+    assert outcome(lambda: convert('dense', f, gen, Symbol(domain))) == outcome(python)
+
+
+def test_dense_poly_in_a_dummy() -> None:
+    """The ring knows its variable by name: the dummy is given back."""
+    d = Dummy('x')
+    f = d**2 + 3*d
+    assert convert('dense', f, d, Symbol('ZZ')) == Tuple(Integer(2), DensePoly.from_expr(f, d, ZZ).to_expr()) == \
+        Tuple(Integer(2), f)
+
+
+@pytest.mark.parametrize('domain', ['ZZ', 'QQ'])
+@pytest.mark.parametrize('f', [x**2 + y, (x**2 - y**2)/(x - y), x/2 + y, 1/(x + y), x/y, Integer(0), Integer(5)])
+def test_fraction_field_to_ring(f: Expr, domain: str) -> None:
+    def python() -> object:
+        if domain == 'ZZ':
+            F = SparseFractionField(SparsePolynomialRing(ZZ, ['x', 'y']))
+            return F.ring.to_expr(F.to_ring(F.from_expr(f)))
+        G = SparseFractionField(SparsePolynomialRing(QQ, ['x', 'y']))
+        return G.ring.to_expr(G.to_ring(G.from_expr(f)))
+    assert outcome(lambda: convert('to_ring', f, Tuple(x, y), Symbol(domain))) == outcome(python)
+
+
+@pytest.mark.parametrize('c', [Fraction(-3, 2), Fraction(5), Fraction(0), Fraction(1, 7)])
+@pytest.mark.parametrize('f, k', [([1, 0, -2], 1), ([1, 0, -1, -1], 0), ([6, 0, -4, 2, -3], 0), ([2, -1], 0)])
+def test_scaled_real(f: list[int], k: int, c: Fraction) -> None:
+    """The minimal polynomial of the Python, and an interval around the
+    same root (its ends depend on the refinements made before)."""
+    expected = scaled_real(real_roots_of(f)[k], c)
+    found = rc.logic_call('conversions', [Symbol('scaled'), Tuple(*[Integer(v) for v in f]), Integer(k),
+                                          Rational(c.numerator, c.denominator)])
+    assert [int(str(v)) for v in found.args[0].args] == list(expected.minpoly)
+    lower, upper = float(found.args[1]), float(found.args[2])
+    value = complex(expected).real
+    assert lower - 1e-12 <= value <= upper + 1e-12
+
+
+ACCESSORS: list[tuple[Expr, Expr, list[Symbol]]] = [
+    (x**3 - 2*x + 5, x - 1, [x]), (Integer(1), x + 1, [x]), (Integer(0), x, [x]), (x**2/2 + x, 2*x + 1, [x]),
+    (a*x**2 + 1, x + a, [x]), (x*y + y**2 + 3, x + y, [x, y]), (2*x + y, x, [x, y]), (x**2, Integer(0), [x])]
+
+
+@pytest.mark.parametrize('i', range(len(ACCESSORS)))
+def test_accessors_of_poly(i: int) -> None:
+    f_expr, g_expr, gens = ACCESSORS[i]
+
+    def python() -> object:
+        f, g = Poly(f_expr, *gens), Poly(g_expr, *gens)
+        monomial, coefficient = f.LT()
+
+        def tuple_of(m: Sequence[int]) -> Tuple:
+            return Tuple(*[Integer(k) for k in m])
+        flags = [f.is_zero, f.is_one, f.is_ground, f.is_monic, f.is_linear, f.is_quadratic, f.is_univariate,
+                 f.is_multivariate]
+        return Tuple(tuple_of(f.LM()), tuple_of(monomial), coefficient, f.TC(), tuple_of(f.degree_list()),
+                     *[Symbol(str(flag)) for flag in flags], f.quo(g).as_expr(), f.rem(g).as_expr())
+    assert outcome(lambda: convert('accessors', f_expr, g_expr, Tuple(*gens))) == outcome(python)
