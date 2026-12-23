@@ -259,6 +259,9 @@ def dotprodsimp(expr: Expr) -> Expr:
         return expr
     expr = expand(expr, deep=True, power_base=False, power_exp=False, mul=True, log=False, multinomial=True)
     exprops, ratfunc = _count_ops_alg(expr)
+    if expr.is_commutative is False:
+        # (SymPy replaces the noncommutative functions by commutative dummies: their commutators were 0)
+        return expr
     if exprops >= 6:   # SymPy's empirical cutoff for the expensive simplification
         if ratfunc:
             dummies: dict[Basic, Basic] = {}

@@ -99,6 +99,9 @@ def test_operators_and_reduce_order_match_sympy() -> None:
 # root of a product here; hyper([1/3], [4/3]) does not finish
 _KNOWN_DIFFERENT = {('[3/4]', '[3/2, 7/4]', '1'), ('[3/4]', '[3/2, 7/4]', '-1'), ('[1/2, a]', '[3/2, a + 1]', 'z**2/4'), ('[a]', '[a + 1]', 'z**2/4'),
                     ('[1/2, 1/2, 1]', '[3/2, 3/2]', '-1'), ('[1]', '[3/2]', '-1')}
+# the basis function Ei(z) - log(z), wrong in SymPy on the negative real axis
+# (sympy/sympy#31283, H2): checked by its values in test_sympy_issue_31283
+_KNOWN_DIFFERENT |= {('[1, 1]', '[2, 2]', argument) for argument in ('z', '-1', 'z**2/4', '-z')}
 
 
 def test_hyperexpand_of_hypergeometric_functions_matches_sympy() -> None:
