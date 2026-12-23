@@ -5680,6 +5680,19 @@ impl Integrator {
                 Some(r) => Some(r.scaled(&constant)?),
             });
         }
+        if is_parametric_complex_rational(&f, x, a, b)? {
+            // complex coefficients with parameters, first: the partial
+            // fractions with the cases of the parameters at which a pole
+            // meets the range, before the range is cut where the poles may
+            // be (the bug: 1/(x - 1/2 - a*I) over (0, 1) was
+            // -log(-2*I*a - 1) + log(1 - 2*I*a) from the Mellin method, I*pi
+            // at a = 0, where the integral diverges; 1/(x - a*I) spent 6 s
+            // in the other methods, and 1/((x - a)*(x - I)) for a > 0 8 s
+            // in the cases of the pole x = a, unevaluated)
+            if let Some(found) = self.residues(&f, x, a, b, depth)? {
+                return Ok(Some(found));
+            }
+        }
         if let Some(found) = self.split_integer_parts(&f, x, a, b, depth)? {
             return Ok(Some(found));
         }
@@ -7000,6 +7013,30 @@ fn is_complex_rational(f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyResult
     Ok(coefficients.iter().any(|c| !yes(c, Predicate::extended_real)))
 }
 
+/// Whether `f` is a rational function of `x` with parameters and `I` in its
+/// coefficients over a finite range with numerical ends: the integrals which
+/// [`crate::integrals::residues::finite_rational_integral`] tries first, the
+/// other methods following when it has no value
+/// (`_parametric_complex_rational`).
+fn is_parametric_complex_rational(f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyResult<bool> {
+    let i_unit: Basic = Basic::atom(Head::ImaginaryUnit);
+    let free: BTreeSet<Basic> = f.free_symbols();
+    if !f.has(&i_unit)
+        || free.len() < 2
+        || !free.contains(x)
+        || [a, b].iter().any(|end| !is_number(end) || !yes(end, Predicate::finite))
+        || !rational_function(f, std::slice::from_ref(x))
+    {
+        return Ok(false);
+    }
+    let Some(fraction) = crate::integrals::residues::rational_function(f, x)? else {
+        return Ok(false);
+    };
+    let mut coefficients: Vec<Basic> = fraction.numerator.coeffs();
+    coefficients.extend(fraction.denominator.coeffs());
+    Ok(coefficients.iter().any(|c| c.has(&i_unit)))
+}
+
 /// [`conditional_integral`] by the methods on the range as it is given, the
 /// equalities of the assumptions applied (`_conditional_integral`).
 #[allow(clippy::too_many_arguments)]
@@ -7123,6 +7160,13 @@ fn conditional_integral_on_range(
         // ([`Integrator::integrate`]); the last one spent 8 s on the
         // antiderivative of 1/(x**13 + x + I) in RootSum
         return Ok(None);
+    }
+    if found.is_some() && is_parametric_complex_rational(&f, x, &a, &b)? {
+        // the condition is that of the values of the parameters at which a
+        // pole lies on the range and the integral has no value (Ne(a, 0)
+        // for 1/(x - 1/2 - a*I) over (0, 1)): the last method's value there
+        // cannot be checked, and it was I*pi at a = 0
+        return Ok(found);
     }
     let fallback: Option<ConditionalValue> = guarded(integrator.last(&f, x, &a, &b, 0)?, &guard, assumptions)?;
     if let (Some(fb), Some(fd)) = (&fallback, &found) {

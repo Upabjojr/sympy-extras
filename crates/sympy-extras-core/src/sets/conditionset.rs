@@ -8,7 +8,8 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use crate::core::basic::{Basic, Head};
+use crate::core::basic::{Basic, Head, RelOp};
+use crate::core::expr::equals_opt;
 use crate::core::function::xreplace_evaluated;
 use crate::core::logic::{and_, false_, truth};
 use crate::core::subs::subs;
@@ -128,6 +129,46 @@ fn asked_of_numbers(condition: &Basic) -> PolyResult<Basic> {
     xreplace_evaluated(condition, &rule)
 }
 
+/// The condition with its equations and inequations between numbers decided
+/// by `Expr.equals` (exact: a value far from zero, or a minimal
+/// polynomial), which `Eq` never does by itself: the condition of a
+/// solution set at values of its parameters (`Eq(sqrt(x + 3), x)` at
+/// `x = 1/2 + sqrt(13)/2`; `_equations_of_numbers`).
+fn equations_of_numbers(condition: &Basic) -> PolyResult<Basic> {
+    let mut rule: HashMap<Basic, Basic> = HashMap::new();
+    for atom in condition.atoms(Some(&|n: &Basic| {
+        matches!(n.head(), Head::Relational(RelOp::Eq | RelOp::Ne))
+    })) {
+        if !atom.free_symbols().is_empty()
+            || atom
+                .preorder()
+                .iter()
+                .any(|n| matches!(n.head(), Head::NaN | Head::ComplexInfinity))
+        {
+            continue;
+        }
+        let equal: Option<bool> = match equals_opt(&atom.args()[0], &atom.args()[1]) {
+            Ok(t) => t,
+            Err(
+                PolyError::Type(_) | PolyError::Value(_) | PolyError::NotImplemented(_) | PolyError::ZeroDivision(_),
+            ) => None,
+            Err(e) => return Err(e),
+        };
+        if let Some(t) = equal {
+            let holds: bool = if matches!(atom.head(), Head::Relational(RelOp::Eq)) {
+                t
+            } else {
+                !t
+            };
+            rule.insert(atom, crate::core::logic::boolean(holds));
+        }
+    }
+    if rule.is_empty() {
+        return Ok(condition.clone());
+    }
+    xreplace_evaluated(condition, &rule)
+}
+
 /// The set evaluated as SymPy's `ConditionSet` constructor does
 /// (`condition_set`).
 pub fn condition_set(sym: &Basic, condition: &Basic, base_set: &Basic) -> PolyResult<Basic> {
@@ -161,7 +202,10 @@ pub fn condition_set(sym: &Basic, condition: &Basic, base_set: &Basic) -> PolyRe
             // (a relation between numbers which are not both real does not hold, as for the points below:
             // ConditionSet(x, asin(x) <= 1/2, {3*pi/4}) raised)
             let holds: Option<bool> = match subs(&cond, &sym, e) {
-                Ok(holds) => truth(&holds),
+                Ok(holds) => match truth(&holds) {
+                    None if holds.free_symbols().is_empty() => truth(&equations_of_numbers(&holds)?),
+                    known => known,
+                },
                 Err(raised) if is_non_real_comparison(&raised) => Some(false),
                 Err(raised) => return Err(raised),
             };

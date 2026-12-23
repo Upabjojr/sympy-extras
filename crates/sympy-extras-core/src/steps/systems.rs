@@ -11,7 +11,7 @@ use crate::error::{value_error, PolyResult};
 use crate::rules;
 
 use super::core::{Context, Rule, Step, StepSolver};
-use super::equations::{solve_steps, Domain, EquationStep};
+use super::equations::{candidates_of, solve_steps, Domain, EquationStep};
 
 type Equation = (Basic, Basic);
 type Solution = Vec<Basic>;
@@ -66,6 +66,11 @@ pub enum SystemStep {
         remaining: Vec<Basic>,
         cases: Vec<SystemStep>,
         rejected: Vec<Solution>,
+        /// The equation is solved for generic values of the other unknowns:
+        /// where a coefficient of it which depends on them vanishes (`y` in
+        /// `x*y = 0`) its solutions may be others, the systems with that
+        /// coefficient equal to zero added.
+        exceptional: Vec<SystemStep>,
     },
     EliminationRule {
         equations: Vec<Equation>,
@@ -123,8 +128,51 @@ fn completed(
         .collect())
 }
 
+/// The coefficients of the equation in `variable` which depend on the
+/// `others` unknowns and at whose zeros its generic solution may fail: the
+/// leading coefficient of a polynomial, every coefficient of a term with the
+/// unknown otherwise (`x*y = 0` is `x = 0` only where `y` is not zero)
+/// (`_exceptional`).
+fn exceptional_coefficients(equation: &Equation, variable: &Basic, others: &[Basic]) -> PolyResult<Vec<Basic>> {
+    let difference: Basic = expand(&crate::core::add::sub(&equation.0, &equation.1)?)?;
+    let polynomial: bool = crate::core::expr::polynomial_like(
+        &difference,
+        std::slice::from_ref(variable),
+        crate::core::expr::PolynomialKind::Polynomial,
+    ) == Some(true);
+    let coefficients: Vec<Basic> = if polynomial {
+        crate::matrices::eigen::coefficients(&difference, variable)?
+            .into_iter()
+            .take(1)
+            .collect()
+    } else {
+        let terms: Vec<Basic> = if difference.is_add() {
+            difference.args().to_vec()
+        } else {
+            vec![difference.clone()]
+        };
+        terms
+            .iter()
+            .filter(|t| t.has(variable))
+            .map(|t| Ok(crate::core::expr::as_independent(t, variable, t.is_add())?.0))
+            .collect::<PolyResult<_>>()?
+    };
+    let mut found: Vec<Basic> = Vec::new();
+    for coefficient in coefficients {
+        if others.iter().any(|other| coefficient.has(other)) && !found.contains(&coefficient) {
+            found.push(coefficient);
+        }
+    }
+    Ok(found)
+}
+
 fn satisfies(equations: &[Equation], variables: &[Basic], solution: &[Basic], real: bool) -> PolyResult<Option<bool>> {
     let mut undecided: bool = false;
+    if real && solution.iter().any(|value| is(value, Predicate::real) == Some(false)) {
+        // a value which is not real: no solution over the reals, whatever the
+        // sides are (x = I with x**2 + 1 = 0 too)
+        return Ok(Some(false));
+    }
     for (lhs, rhs) in equations {
         let (mut left, mut right) = (lhs.clone(), rhs.clone());
         for (symbol, value) in variables.iter().zip(solution.iter()) {
@@ -225,6 +273,7 @@ impl SystemStep {
                 remaining,
                 cases,
                 rejected,
+                exceptional,
                 ..
             } => {
                 let mut found: Vec<Solution> = Vec::new();
@@ -232,6 +281,13 @@ impl SystemStep {
                     for partial in case.solutions()? {
                         let solution: Solution = completed(variables, remaining, &partial, variable, expression)?;
                         if !found.contains(&solution) && !rejected.contains(&solution) {
+                            found.push(solution);
+                        }
+                    }
+                }
+                for system in exceptional {
+                    for solution in system.solutions()? {
+                        if !found.contains(&solution) {
                             found.push(solution);
                         }
                     }
@@ -254,9 +310,15 @@ impl Step for SystemStep {
     fn substeps(&self) -> Vec<SystemStep> {
         match self {
             S::SingleEquationRule { step, .. } => vec![S::Equation(step.clone())],
-            S::SubstitutionRule { isolation, cases, .. } => {
+            S::SubstitutionRule {
+                isolation,
+                cases,
+                exceptional,
+                ..
+            } => {
                 let mut v: Vec<SystemStep> = vec![S::Equation(isolation.clone())];
                 v.extend(cases.iter().cloned());
+                v.extend(exceptional.iter().cloned());
                 v
             }
             S::EliminationRule { substep, .. } => vec![(**substep).clone()],
@@ -401,7 +463,7 @@ fn trivial(p: &SystemProblem, _: &Context, _: &mut Solver) -> Out {
 
 fn single(p: &SystemProblem, _: &Context, _: &mut Solver) -> Out {
     let (lhs, rhs) = &p.equations[0];
-    let step: EquationStep = solve_steps(lhs, rhs, &p.variables[0], p.domain, false, Some(30));
+    let step: EquationStep = solve_steps(lhs, rhs, &p.variables[0], p.domain, false, Some(30), false);
     if step.contains_dont_know() {
         return None;
     }
@@ -421,7 +483,9 @@ fn substitution(p: &SystemProblem, s: &mut Solver, index: usize, variable: &Basi
     if !expand(&crate::core::add::sub(lhs, rhs).ok()?).ok()?.has(variable) {
         return None;
     }
-    let isolation: EquationStep = solve_steps(lhs, rhs, variable, p.domain, false, Some(30));
+    // (the coefficients which vanish make the cases of the system below, not
+    // of the equation)
+    let isolation: EquationStep = solve_steps(lhs, rhs, variable, p.domain, false, Some(30), false);
     if isolation.contains_dont_know() {
         return None;
     }
@@ -432,10 +496,25 @@ fn substitution(p: &SystemProblem, s: &mut Solver, index: usize, variable: &Basi
             variables: p.variables.clone(),
         });
     }
-    if !matches!(found.head(), Head::FiniteSet) {
+    let found = candidates_of(&found)?;
+    if found.iter().any(|c| c.condition != crate::core::logic::true_()) {
         return None;
     }
-    let expressions: Vec<Basic> = found.args().to_vec();
+    // (over the reals x = sqrt(5 - y**2) is a solution where it is real: the
+    // solutions are checked at the end)
+    let expressions: Vec<Basic> = found.into_iter().map(|c| c.value).collect();
+    let unknowns: Vec<Basic> = p.variables.iter().filter(|v| *v != variable).cloned().collect();
+    let vanishing: Vec<Basic> = exceptional_coefficients(&p.equations[index], variable, &unknowns).ok()?;
+    for (left, right) in &p.equations {
+        let difference: Basic = normal(&crate::core::add::sub(left, right).ok()?).ok()?;
+        for coefficient in &vanishing {
+            if difference == *coefficient || difference == crate::core::mul::neg(coefficient).ok()? {
+                // the system says that a coefficient vanishes: the generic
+                // solution says nothing there
+                return None;
+            }
+        }
+    }
     let remaining: Vec<Basic> = p.variables.iter().filter(|v| *v != variable).cloned().collect();
     let others: Vec<&Equation> = p
         .equations
@@ -459,7 +538,7 @@ fn substitution(p: &SystemProblem, s: &mut Solver, index: usize, variable: &Basi
             domain: p.domain,
         }));
     }
-    let make = |cases: Vec<SystemStep>, rejected: Vec<Solution>| S::SubstitutionRule {
+    let make = |cases: Vec<SystemStep>, rejected: Vec<Solution>, exceptional: Vec<SystemStep>| S::SubstitutionRule {
         equations: p.equations.clone(),
         variables: p.variables.clone(),
         index,
@@ -469,9 +548,25 @@ fn substitution(p: &SystemProblem, s: &mut Solver, index: usize, variable: &Basi
         remaining: remaining.clone(),
         cases,
         rejected,
+        exceptional,
     };
     if cases.iter().any(Step::contains_dont_know) {
-        return Some(make(cases, Vec::new()));
+        return Some(make(cases, Vec::new(), Vec::new()));
+    }
+    let mut exceptional: Vec<SystemStep> = Vec::new();
+    for coefficient in vanishing {
+        // (x*y = 0, x + y = 4 solved for x in the first equation: x = 0 only,
+        // (4, 0) was lost)
+        let mut equations: Vec<Equation> = p.equations.clone();
+        equations.push((coefficient, int(0)));
+        exceptional.push(s.solve(&SystemProblem {
+            equations,
+            variables: p.variables.clone(),
+            domain: p.domain,
+        }));
+    }
+    if exceptional.iter().any(Step::contains_dont_know) {
+        return Some(make(cases, Vec::new(), exceptional));
     }
     let mut rejected: Vec<Solution> = Vec::new();
     for (expression, case) in expressions.iter().zip(cases.iter()) {
@@ -484,7 +579,7 @@ fn substitution(p: &SystemProblem, s: &mut Solver, index: usize, variable: &Basi
             }
         }
     }
-    Some(make(cases, rejected))
+    Some(make(cases, rejected, exceptional))
 }
 
 fn elimination(p: &SystemProblem, s: &mut Solver, first: usize, second: usize, variable: &Basic) -> Out {

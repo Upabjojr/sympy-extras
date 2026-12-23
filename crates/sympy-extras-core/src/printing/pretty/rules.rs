@@ -17,6 +17,7 @@ use crate::core::basic::{Basic, Function, Head};
 use crate::core::expr::is;
 use crate::error::{not_ported, PolyResult};
 use crate::numbers::Int;
+use crate::printing::conventions::exponent_after_name;
 use crate::printing::framework::{Binding, ChildOptions, Position, PrintResult, TreePrinter};
 
 type R = PolyResult<PrettyResult>;
@@ -28,6 +29,21 @@ pub fn negative(magnitude: Picture, stacked: bool) -> PrettyResult {
     r.unsigned = Some(magnitude);
     r.stacked = stacked;
     r
+}
+
+/// The row of the baseline (a negative index counts from the end, as in
+/// Python).
+fn baseline_row(picture: &Picture) -> &str {
+    let rows: i64 = picture.rows.len() as i64;
+    let index: i64 = if picture.baseline < 0 {
+        picture.baseline + rows
+    } else {
+        picture.baseline
+    };
+    usize::try_from(index)
+        .ok()
+        .and_then(|i| picture.rows.get(i))
+        .map_or("", String::as_str)
 }
 
 /// An integer; a negative one is not an atom (`integer_result`).
@@ -147,10 +163,15 @@ pub fn rule(p: &PrettyPrinter, e: &Basic, ctx: &PrettyContext) -> PolyResult<Opt
             let operator: Picture = Picture::of(&format!(" {} ", s.xsym(op.symbol())));
             PrintResult::new(Picture::beside(&[&left, &operator, &right]), Binding::Relation)
         }
+        // the empty connective: its identity (it printed as an empty string)
+        Head::And | Head::Equivalent if e.args().is_empty() => p.rule(&crate::core::logic::true_(), ctx)?,
+        Head::Or | Head::Xor if e.args().is_empty() => p.rule(&crate::core::logic::false_(), ctx)?,
         Head::And => connective(p, &sorted(e.args()), ctx, "And", "And", Binding::And)?,
         Head::Or => connective(p, &sorted(e.args()), ctx, "Or", "Or", Binding::Or)?,
         Head::Xor => connective(p, &sorted(e.args()), ctx, "Xor", "Xor", Binding::Xor)?,
         Head::Implies => negatable(p, e.args(), ctx, "Implies", "Arrow", "NotArrow")?,
+        // Equivalent(a) is true, not a (it printed as its operand)
+        Head::Equivalent if e.args().len() == 1 => p.function("Equivalent", e.args(), ctx)?,
         Head::Equivalent => negatable(p, &sorted(e.args()), ctx, "Equivalent", "Equiv", "NotEquiv")?,
         Head::Not => not_rule(p, e, ctx)?,
         Head::Tuple => {
@@ -231,6 +252,9 @@ fn ordered_factors(p: &PrettyPrinter, factors: &[Basic]) -> Vec<Basic> {
 }
 
 fn add_rule(p: &PrettyPrinter, e: &Basic, ctx: &PrettyContext) -> R {
+    if e.args().is_empty() {
+        return Ok(p.atom("0")); // the empty sum (unevaluated Add(); it printed as an empty string)
+    }
     sum_of(p, &ordered_terms(p, e.args()), ctx)
 }
 
@@ -319,6 +343,9 @@ fn absolute(e: &Basic) -> PolyResult<Basic> {
 }
 
 fn mul_rule(p: &PrettyPrinter, e: &Basic, ctx: &PrettyContext) -> R {
+    if e.args().is_empty() {
+        return Ok(p.atom("1")); // the empty product (unevaluated Mul(); it raised IndexError)
+    }
     let args: Vec<Basic> = ordered_factors(p, e.args());
     let first: &Basic = &args[0];
     let signed: bool = is_negative_number(first);
@@ -360,7 +387,14 @@ fn mul_rule(p: &PrettyPrinter, e: &Basic, ctx: &PrettyContext) -> R {
     if denominator.is_empty() {
         let (picture, open_right) = product(p, &numerator, ctx, None)?;
         if signed {
-            let mut r: PrettyResult = PrintResult::new(picture.ltext("-"), Binding::Negation);
+            // (SymPy's prettyForm.__mul__: a space when the product starts with a '-' on its baseline, a
+            // fraction bar: -(x/y) was printed with the sign glued to the bar, '--', which reads as the bar of x/y)
+            let sign: &str = if baseline_row(&picture).starts_with('-') {
+                "- "
+            } else {
+                "-"
+            };
+            let mut r: PrettyResult = PrintResult::new(picture.ltext(sign), Binding::Negation);
             r.unsigned = Some(picture);
             r.open_ended = open_right;
             return Ok(r);
@@ -395,9 +429,9 @@ fn reciprocal(p: &PrettyPrinter, denominator: &Basic, ctx: &PrettyContext) -> R 
 }
 
 /// `base` with the picture `exponent` raised; a one-row exponent is
-/// offered to the base (`raised`).
-pub fn raised(p: &PrettyPrinter, base: &Basic, exponent: &Picture, ctx: &PrettyContext) -> R {
-    let one_row: bool = exponent.height() == 1;
+/// offered to the base, unless `offered` is false (`raised`).
+pub fn raised(p: &PrettyPrinter, base: &Basic, exponent: &Picture, ctx: &PrettyContext, offered: bool) -> R {
+    let one_row: bool = exponent.height() == 1 && offered;
     let c: PrettyContext = ctx.at(
         Position::Base,
         if one_row { Binding::Power } else { Binding::Application },
@@ -474,7 +508,9 @@ fn pow_rule(p: &PrettyPrinter, e: &Basic, ctx: &PrettyContext) -> R {
         }
     }
     let exponent: Picture = exponent_picture(p, exp, ctx)?;
-    raised(p, base, &exponent, ctx)
+    // a negative exponent is not offered to a function: sin^(-1.0)(x) read as the arc sine
+    let offered: bool = exponent.height() == 1 && exponent_after_name(exp, baseline_row(&exponent));
+    raised(p, base, &exponent, ctx, offered)
 }
 
 fn connective(p: &PrettyPrinter, args: &[Basic], ctx: &PrettyContext, name: &str, atom: &str, binding: Binding) -> R {

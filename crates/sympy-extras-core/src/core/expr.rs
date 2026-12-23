@@ -76,6 +76,8 @@ pub fn factors_of(e: &Basic) -> Vec<Basic> {
 pub fn as_coeff_mul(e: &Basic) -> (Basic, Basic) {
     match e.head() {
         Head::NegativeInfinity => (Basic::negative_one(), Basic::oo()),
+        // (the empty product: it raised IndexError, and the printers with it)
+        Head::Mul if e.args().is_empty() => (Basic::one(), e.clone()),
         _ if e.is_number_node() => (e.clone(), Basic::one()),
         Head::Mul => {
             let first: &Basic = &e.args()[0];

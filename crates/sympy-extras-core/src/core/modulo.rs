@@ -235,14 +235,9 @@ fn reduce_terms(a: &Basic, b: &Basic) -> PolyResult<Option<Basic>> {
         let (c, rest) = as_coeff_mul(a);
         if let Some(vc) = c.as_rational() {
             if denom(vc) == Int::ONE && numer(vc) < Int::ZERO {
-                let reduced: Rat = rat_mod(vc, &vb);
-                if reduced < Rat::ZERO {
-                    // a negative modulus keeps the coefficient negative: Python
-                    // applies this rule again without end
-                    return Err(crate::error::PolyError::Recursion(
-                        "maximum recursion depth exceeded".to_string(),
-                    ));
-                }
+                // (by the absolute value: a negative modulus keeps the coefficient negative)
+                let modulus: Rat = if vb < Rat::ZERO { -vb.clone() } else { vb.clone() };
+                let reduced: Rat = rat_mod(vc, &modulus);
                 return Ok(Some(modulo(&mul(&[number(&reduced)?, rest])?, b)?));
             }
         }

@@ -227,7 +227,9 @@ fn fundamental(f: &Basic, symbol: &Basic, period: &Basic) -> PolyResult<Basic> {
 /// the period verified by substitution. The period found is reduced to the
 /// fundamental one: the quotients by 2, 3, 5 and 7 are taken as long as the
 /// simplification proves them periods (unlike SymPy, whose period of
-/// `sin(x)**2` is `2*pi`) (`periodicity`).
+/// `sin(x)**2` is `2*pi`). A period with parameters which is undefined at
+/// isolated values of them comes with a `Piecewise` case for each, the
+/// period of the function there (`periodicity`).
 pub fn periodicity(f: &Basic, symbol: &Basic, check: bool) -> O {
     let temp: Basic = Dummy::new("x", &[(Predicate::real, true)]).0;
     let g: Basic = match f.head() {
@@ -240,6 +242,7 @@ pub fn periodicity(f: &Basic, symbol: &Basic, check: bool) -> O {
         }
         _ => f.clone(),
     };
+    let original: Basic = g.clone();
     let g: Basic = subs(&g, symbol, &temp)?;
     let Some(mut found) = periodicity_of(&g, &temp, check)? else {
         return Ok(None);
@@ -247,7 +250,59 @@ pub fn periodicity(f: &Basic, symbol: &Basic, check: bool) -> O {
     if found != Basic::zero() {
         found = fundamental(&g, &temp, &found)?;
     }
-    Ok(Some(subs(&found, &temp, symbol)?))
+    let period: Basic = subs(&found, &temp, symbol)?;
+    let mut parameters: Vec<Basic> = period
+        .free_symbols()
+        .into_iter()
+        .filter(|s| s.is_symbol() && s != symbol)
+        .collect();
+    if parameters.is_empty() {
+        return Ok(Some(period));
+    }
+    parameters.sort_by_cached_key(|s| match s.head() {
+        Head::Symbol(d) | Head::Dummy(d, _) => d.name.clone(),
+        _ => s.to_string(),
+    });
+    Ok(Some(with_parameter_cases(
+        &original,
+        symbol,
+        &period,
+        &parameters,
+        check,
+    )?))
+}
+
+/// `period` with a `Piecewise` case for each isolated value of the
+/// `parameters` at which it is undefined while `f` is defined: `2*pi/Abs(a)`
+/// for `sin(a*x)` has the case `a = 0`, where the function is constant and
+/// the period is `0` (the rule of [`crate::special_values`]). A point whose
+/// function has no period found is left out (`_with_parameter_cases`).
+fn with_parameter_cases(
+    f: &Basic,
+    symbol: &Basic,
+    period: &Basic,
+    parameters: &[Basic],
+    check: bool,
+) -> PolyResult<Basic> {
+    use crate::special_values::{defined_problem, with_special_values, Point};
+    let compute =
+        |point: &Point, _: &[Basic]| -> O { periodicity(&crate::core::subs::subs_mapping(f, point)?, symbol, check) };
+    let defined = |point: &Point| -> bool {
+        crate::core::subs::subs_mapping(f, point).is_ok_and(|at| defined_problem(&at, std::slice::from_ref(symbol)))
+    };
+    with_special_values(
+        period,
+        parameters,
+        &[],
+        &compute,
+        Some(&defined),
+        false,
+        None,
+        true,
+        None,
+        false,
+        &[],
+    )
 }
 
 fn periodicity_of(f0: &Basic, symbol: &Basic, check: bool) -> O {
@@ -317,7 +372,8 @@ fn periodicity_of(f0: &Basic, symbol: &Basic, check: bool) -> O {
     } else if f.is_function(Function::Mod) {
         let (a, n) = (f.args()[0].clone(), f.args()[1].clone());
         if a == *symbol {
-            period = Some(n);
+            // Mod(x, -3) repeats every 3: a period is positive (SymPy's is -3)
+            period = Some(abs_(&n)?);
         } else if is_trigonometric(&a) {
             period = periodicity_of(&a, symbol, false)?;
         } else if !n.free_symbols().contains(symbol)

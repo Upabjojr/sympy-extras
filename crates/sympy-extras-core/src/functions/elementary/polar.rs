@@ -364,6 +364,10 @@ pub fn principal_branch(x: &Basic, period: &Basic) -> R {
     if is_oo(period) {
         return Ok(x.clone());
     }
+    if yes(x, Predicate::zero) {
+        // (not SymPy's, which raises TypeError for principal_branch(0, 2*pi): 0 on every branch)
+        return Ok(Basic::zero());
+    }
     let has_periodic = |e: &Basic| e.preorder().iter().any(|n| func(n) == Some(Function::PeriodicArgument));
     let mut whole: Basic = periodic_argument(x, &Basic::oo())?;
     let branch: Basic = periodic_argument(x, period)?;

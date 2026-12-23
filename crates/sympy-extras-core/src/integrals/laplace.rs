@@ -260,9 +260,28 @@ fn periodic_rule(f: &Basic, t: &Basic, s: &Basic, assumptions: &[Basic]) -> OptC
     }
     let found: Option<Option<Basic>> =
         crate::timeout::attempt_within(budget(), || crate::calculus::util::periodicity(f, t, false))?;
-    let Some(found) = found.flatten() else {
+    let Some(mut found) = found.flatten() else {
         return Ok(None);
     };
+    if matches!(found.head(), Head::Piecewise) {
+        // the cases of the parameters (0 at a = 0 for sin(a*t)): the generic
+        // period when the assumptions exclude the others
+        let mut generic: Option<Basic> = None;
+        for pair in found.args() {
+            let (value, condition) = (&pair.args()[0], &pair.args()[1]);
+            if *condition == crate::core::logic::true_() {
+                generic = Some(value.clone());
+                break;
+            }
+            if ask(condition, assumptions)? != Some(false) {
+                return Ok(None);
+            }
+        }
+        found = match generic {
+            Some(value) => value,
+            None => return Ok(None),
+        };
+    }
     if found == Basic::zero() || found.has(t) {
         return Ok(None);
     }

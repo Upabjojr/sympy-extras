@@ -23,7 +23,7 @@
 
 #![allow(clippy::mutable_key_type)]
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::core::add::add;
 use crate::core::assumptions::{is_number, Predicate};
@@ -1049,7 +1049,7 @@ pub fn roots(f: &Basic, gens: &[Basic], cubics: bool, quartics: bool, filter: Ro
         Err(PolyError::Polys(PolysErrorKind::GeneratorsNeeded, _)) => return Ok(RootsResult::new()),
         Err(PolyError::Polys(PolysErrorKind::CoercionFailed, m)) => {
             return match algebraic_roots(f, gens)? {
-                Some(found) => filtered(found, filter),
+                Some(found) => filtered(found, filter, &HashSet::new()),
                 None => Err(polys_error(PolysErrorKind::CoercionFailed, m)),
             }
         }
@@ -1152,22 +1152,143 @@ fn roots_impl(f: &Poly, cubics: bool, quartics: bool, filter: RootFilter, from_l
             }
         }
     }
+    let mut proved: HashSet<Basic> = match filter {
+        Some(name @ ("R" | "I")) => counted_on_axis(&result, &f, name == "I")?,
+        _ => HashSet::new(),
+    };
     if !is_integer_one(&coeff) {
+        let mut moved: HashSet<Basic> = HashSet::new();
+        for r in &proved {
+            moved.insert(mul(&[coeff.clone(), r.clone()])?);
+        }
+        proved = moved;
         let mut scaled: RootsResult = RootsResult::new();
         for (r, m) in result.iter() {
             scaled.insert(mul(&[coeff.clone(), r.clone()])?, *m);
         }
         result = scaled;
     }
-    result = filtered(result, filter)?;
+    result = filtered(result, filter, &proved)?;
+    // the zero roots are filtered too (SymPy adds them after the filter:
+    // roots(x**3 + x, filter='I') had the root 0, which is not imaginary)
+    let zeros: RootsResult = filtered(zeros, filter, &HashSet::new())?;
     for (r, m) in zeros.iter() {
         result.insert(r.clone(), *m);
     }
     Ok(result)
 }
 
-/// The roots kept by `filter` (`_filtered`).
-fn filtered(result: RootsResult, filter: RootFilter) -> PolyResult<RootsResult> {
+fn is_real_root(r: &Basic) -> PolyResult<bool> {
+    let (nn, dd) = crate::core::expr::as_numer_denom(r)?;
+    Ok(is_true(&nn, Predicate::real) && is_true(&dd, Predicate::real))
+}
+
+/// The number of roots, with multiplicities, of the polynomial with the
+/// rational coefficients `dense` (highest degree first, no root 0) on the
+/// real axis, or with `imaginary` on the imaginary axis: the real roots of
+/// `gcd(A, B)` for `f(i y) = A(y) + i B(y)` (`_on_axis_count`).
+fn on_axis_count(dense: &[Rat], imaginary: bool) -> usize {
+    let mut g: Vec<Rat> = dense.to_vec();
+    if imaginary {
+        let n: usize = dense.len() - 1;
+        let mut real_part: Vec<Rat> = Vec::new();
+        let mut imaginary_part: Vec<Rat> = Vec::new();
+        for (i, c) in dense.iter().enumerate() {
+            let k: usize = n - i;
+            // the coefficient times i**k: 1, i, -1, -i
+            let unit: Rat = if k % 4 < 2 { c.clone() } else { -c.clone() };
+            if k % 2 == 0 {
+                real_part.push(unit);
+                imaginary_part.push(Rat::ZERO);
+            } else {
+                real_part.push(Rat::ZERO);
+                imaginary_part.push(unit);
+            }
+        }
+        g = super::euclidtools::dup_qq_gcd(&dup_strip(&real_part, &QQ), &dup_strip(&imaginary_part, &QQ));
+    }
+    if g.len() < 2 {
+        return 0;
+    }
+    super::rootisolation::dup_isolate_real_roots(&g, None)
+        .iter()
+        .map(|(_, k)| *k)
+        .sum()
+}
+
+/// The roots of `result` which the assumptions do not know to be real
+/// (with `imaginary`: imaginary), as the cubic formula in the casus
+/// irreducibilis gives them (radicals of complex numbers), proved so by
+/// counting: when `result` holds all the roots of `f`, which has rational
+/// coefficients, and the roots known to be on the axis with those
+/// numerically on it are as many as the roots of `f` on the axis (Sturm),
+/// the latter are on it, the others being clearly away from it. Empty when
+/// this is not so (SymPy keeps only the roots known to be on the axis:
+/// `roots(x**3 - 3*x + 1, filter='R')` was empty) (`_counted_on_axis`).
+fn counted_on_axis(result: &RootsResult, f: &Poly, imaginary: bool) -> PolyResult<HashSet<Basic>> {
+    use crate::core::evalf::{numeric_value, parts, real_int, real_rat, Real};
+    let mut open_roots: Vec<(Basic, usize)> = Vec::new();
+    let mut known: usize = 0;
+    let mut total: usize = 0;
+    for (r, m) in result.iter() {
+        total += *m;
+        let known_on_axis: bool = if imaginary {
+            is_true(r, Predicate::imaginary)
+        } else {
+            is_real_root(r)?
+        };
+        if known_on_axis {
+            known += *m;
+        } else {
+            open_roots.push((r.clone(), *m));
+        }
+    }
+    if open_roots.is_empty() || total as i64 != f.degree(0)? {
+        return Ok(HashSet::new());
+    }
+    let mut dense: Vec<Rat> = Vec::new();
+    for c in f.all_coeffs()? {
+        match c.as_rational() {
+            Some(v) if c.is_rational_class() => dense.push(v.clone()),
+            _ => return Ok(HashSet::new()),
+        }
+    }
+    if !dense.last().is_some_and(|c| !c.is_zero()) {
+        return Ok(HashSet::new());
+    }
+    let on_axis: usize = on_axis_count(&dense, imaginary);
+    const PREC: usize = 128;
+    let small: Real = real_rat(&rat_from_parts(Int::ONE, Int::from(2).pow(100)), PREC);
+    let large: Real = real_rat(&rat_from_parts(Int::ONE, Int::from(2).pow(40)), PREC);
+    let absolute = |x: &Real| -> Real { (x * x).sqrt() };
+    let mut found: HashSet<Basic> = HashSet::new();
+    let mut count: usize = 0;
+    for (r, m) in open_roots {
+        let Some(value) = numeric_value(&r, PREC) else {
+            return Ok(HashSet::new());
+        };
+        let (a, b) = parts(&value);
+        let distance: Real = absolute(if imaginary { &a } else { &b });
+        let size: Real = (&a * &a + &b * &b).sqrt();
+        let one: Real = real_int(&Int::ONE, PREC);
+        let scale: Real = if size > one { size } else { one };
+        if distance <= &small * &scale {
+            found.insert(r);
+            count += m;
+        } else if distance < &large * &scale {
+            return Ok(HashSet::new());
+        }
+    }
+    Ok(if known + count == on_axis {
+        found
+    } else {
+        HashSet::new()
+    })
+}
+
+/// The roots kept by `filter` (`proved`: roots proved real, or imaginary,
+/// otherwise, kept by the filter `'R'`, or `'I'`) (`_filtered`).
+fn filtered(result: RootsResult, filter: RootFilter, proved: &HashSet<Basic>) -> PolyResult<RootsResult> {
     let Some(name) = filter.filter(|name| *name != "C") else {
         return Ok(result);
     };
@@ -1182,11 +1303,8 @@ fn filtered(result: RootsResult, filter: RootFilter) -> PolyResult<RootsResult> 
                 }
             ),
             "Q" => r.as_rational().is_some(),
-            "R" => {
-                let (nn, dd) = crate::core::expr::as_numer_denom(r)?;
-                is_true(&nn, Predicate::real) && is_true(&dd, Predicate::real)
-            }
-            "I" => is_true(r, Predicate::imaginary),
+            "R" => proved.contains(r) || is_real_root(r)?,
+            "I" => proved.contains(r) || is_true(r, Predicate::imaginary),
             _ => return Err(value_error(format!("Invalid filter: {}", name))),
         };
         if keep {

@@ -576,7 +576,7 @@ fn sign_chart(p: &InequalityProblem, _: &Context, _: &mut Solver) -> Out {
         }
         let roots = factor_roots(&cs, x).ok()?;
         if !roots.is_empty() {
-            root_steps.push(solve_steps(factor, &int(0), x, Domain::Reals, false, Some(30)));
+            root_steps.push(solve_steps(factor, &int(0), x, Domain::Reals, false, Some(30), true));
         }
         for (n, shown) in roots {
             located.push((n, shown, *exponent, in_denominator.contains(factor)));

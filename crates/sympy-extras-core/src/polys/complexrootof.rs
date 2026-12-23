@@ -485,13 +485,67 @@ fn trivial(f: &[Int], index: usize, x: &Basic, radicals: bool) -> PolyResult<Opt
     let nonzero: usize = f.iter().filter(|c| !c.is_zero()).count();
     if f.len() == 3 || (nonzero == 2 && !f[f.len() - 1].is_zero()) {
         let poly: Poly = Poly::new(&factor_expr(f, x)?, std::slice::from_ref(x))?;
-        if let Some(found) = super::roots::trivial_roots(&poly)? {
-            if index < found.len() {
-                return Ok(Some(found[index].clone()));
+        let Some(found) = super::roots::trivial_roots(&poly)? else {
+            return Ok(None);
+        };
+        if found.len() <= 2 || index >= found.len() {
+            // a quadratic: SymPy's formula lists its roots in the order of the indices
+            return Ok(found.get(index).cloned());
+        }
+        // a binomial: the formula lists its roots by their arguments, which is
+        // not the order of the indices (the rectangles of the bisection);
+        // SymPy's _roots_trivial takes found[index], another root
+        // (CRootOf(x**8 + 1, 4, radicals=True) is 0.38 - 0.92*I, the root of
+        // index 4 is 0.92 - 0.38*I)
+        return matching_radical(&found, &irreducible_roots(f)?.1[index]);
+    }
+    Ok(None)
+}
+
+/// The candidate (exact, distinct roots of the polynomial of `z`) whose
+/// value is `z`: the one nearest to `z`, nearer than a third of the smallest
+/// distance between two candidates (`None` when no candidate is so near, or
+/// one cannot be evaluated) (`_matching_radical`).
+fn matching_radical(candidates: &[Basic], z: &Algebraic) -> PolyResult<Option<Basic>> {
+    use crate::core::evalf::{numeric_value, parts, Real};
+    const PREC: usize = 64;
+    let distance = |u: &Complex, v: &Complex| -> Real {
+        let (a, b) = parts(&(u - v));
+        (&a * &a + &b * &b).sqrt()
+    };
+    let target: Complex = complex_value(z, PREC)?;
+    let mut values: Vec<Complex> = Vec::new();
+    for c in candidates {
+        let Some(v) = numeric_value(c, PREC) else {
+            return Ok(None);
+        };
+        values.push(v);
+    }
+    let mut gap: Option<Real> = None;
+    for (i, u) in values.iter().enumerate() {
+        for v in &values[i + 1..] {
+            let d: Real = distance(u, v);
+            if !gap.as_ref().is_some_and(|g| d >= *g) {
+                gap = Some(d);
             }
         }
     }
-    Ok(None)
+    let mut best: Option<(usize, Real)> = None;
+    for (i, v) in values.iter().enumerate() {
+        let d: Real = distance(v, &target);
+        if !best.as_ref().is_some_and(|(_, b)| d >= *b) {
+            best = Some((i, d));
+        }
+    }
+    let (Some(gap), Some((i, d))) = (gap, best) else {
+        return Ok(None);
+    };
+    let three: Real = real_rat(&rat(3, 1), PREC);
+    Ok(if d < gap / three {
+        Some(candidates[i].clone())
+    } else {
+        None
+    })
 }
 
 fn root(address: &Address, x: &Basic, radicals: bool) -> PolyResult<Basic> {
