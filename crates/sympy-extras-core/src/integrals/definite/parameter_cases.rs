@@ -5408,8 +5408,10 @@ mod tests {
     /// time limit in force expires.
     pub(super) fn interrupted(value: &Basic, values: &Values) -> PolyResult<()> {
         let up: bool = INTERRUPTION.with(|i| i.borrow_mut().as_mut().is_some_and(|f| f(value, values)));
-        while up {
-            crate::timeout::check()?;
+        if up {
+            loop {
+                crate::timeout::check()?;
+            }
         }
         Ok(())
     }
