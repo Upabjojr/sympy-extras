@@ -63,8 +63,6 @@ def _binomial_quotient() -> Any:
     return binomial(p, q)/binomial(p - 1, q)/(factorial(n - k + 2)*factorial(k - n - 2))
 
 
-@pytest.mark.xfail(strict=True, reason='a91eb130 (the roots of the denominators after the cases of the binomials) '
-                   'is not mirrored: the Rust result has the cases Eq(p, 0) and True only')
 def test_gammasimp_of_the_binomial_quotient(rust: Any) -> None:
     from sympy_extras.simplify.gammasimp import combsimp, gammasimp
     rc = load("sympy_extras_rs.core")
