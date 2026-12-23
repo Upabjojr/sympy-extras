@@ -3093,6 +3093,17 @@ fn cancel_ex(p: &Basic, q: &Basic, factored: &Basic) -> PolyResult<Basic> {
     }
 }
 
+/// Whether `oo`, `-oo`, `zoo` or `nan` occurs in an expression.
+fn has_infinite_number(c: &Basic) -> bool {
+    use crate::core::basic::Head;
+    c.preorder().iter().any(|e| {
+        matches!(
+            e.head(),
+            Head::Infinity | Head::NegativeInfinity | Head::ComplexInfinity | Head::NaN
+        )
+    })
+}
+
 /// `f/g` over `EX` (`_cancel_ex`, SymPy's `PolyElement.cancel`), `None`
 /// when a division fails (a zero `EX` does not detect, `oo - oo`).
 fn cancel_ex_reps(
@@ -3123,11 +3134,7 @@ fn cancel_ex_reps(
         } else {
             (reduced_other, reduced_term)
         }
-    } else if n == 1
-        && f.values()
-            .chain(g.values())
-            .all(|c| crate::core::expr::is(c, crate::core::assumptions::Predicate::finite) == Some(true))
-    {
+    } else if n == 1 && !f.values().chain(g.values()).any(has_infinite_number) {
         // (with zoo, oo or nan the subresultants need not end: nothing is
         // cancelled, as in several generators)
         let dense = |h: &BTreeMap<Monomial, Basic>| -> Vec<Basic> {

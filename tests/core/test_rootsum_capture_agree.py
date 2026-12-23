@@ -41,7 +41,8 @@ def test_indexed_root_substitution_does_not_capture_its_variable(rust: Any, degr
     x, y = Symbol('x'), Symbol('y')
     node = IndexedRoot(y**degree + x*y - 1, y, 0)
     got = rc.subs(node, x, y)
-    assert got.free_symbols == {y} and got == node.subs(x, y)
-    assert rc.subs(got, y, Integer(1)) == node.subs(x, 1)
+    # (the dummies of the two are different, with the same name)
+    assert got.free_symbols == {y} and str(got) == str(node.subs(x, y))
+    assert str(rc.subs(got, y, Integer(1))) == str(node.subs(x, 1))
     # the variable is bound, an index is no place to substitute in
     assert rc.subs(node, y, Integer(3)) == node

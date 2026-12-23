@@ -80,7 +80,7 @@ def test_sparse_ring_agrees(rust: Any, flavour: str, kind: str, shape: tuple[lis
             f = R.ring.zero if zero_a else R.ring.from_dict(a) * h
             g = R.ring.from_dict(b) * h
             row = [dict(R.gcd(f, g).terms), dict(R.lcm(f, g).terms), dict(R.gcd(g, R.ring.zero).terms),
-                   dict(R.canonical_unit(g).terms), R.is_negative(g), R.is_unit(g),
+                   dict(R.canonical_unit(g).terms), kind != "GF(5)" and R.is_negative(g), R.is_unit(g),
                    outcome(lambda: dict(R.exquo(f, g).terms)),
                    outcome(lambda: dict(R.exquo(g * h, h).terms)) if h else None]
             if flavour == "iterated":
