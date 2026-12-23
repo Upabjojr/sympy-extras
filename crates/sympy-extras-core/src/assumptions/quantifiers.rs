@@ -4,8 +4,7 @@
 //! formula)`, unevaluated like every node), the evaluating [`forall`] and
 //! [`exists`] (the formula itself when it is a truth value or contains none
 //! of the variables, the variables which do not occur in it dropped) and
-//! [`prenex`], the prenex normal form. `Quantifier.simplify` (SymPy's
-//! `simplify` of the formula) is not ported.
+//! [`prenex`], the prenex normal form, and [`quantifier_simplify`].
 
 #![allow(clippy::mutable_key_type)]
 
@@ -111,6 +110,20 @@ pub fn quantifier_free_symbols(e: &Basic) -> BTreeSet<Basic> {
         .into_iter()
         .filter(|s| !bound.contains(s))
         .collect()
+}
+
+/// The formula simplified, then the quantified formula evaluated: the
+/// formula itself when it is a constant or does not contain the quantified
+/// variables, the variables which do not occur in it dropped
+/// (`Quantifier.simplify`).
+pub fn quantifier_simplify(e: &Basic) -> PolyResult<Basic> {
+    let kind: QuantifierKind = if matches!(e.head(), Head::ForAll) {
+        QuantifierKind::ForAll
+    } else {
+        QuantifierKind::Exists
+    };
+    let simplified: Basic = crate::simplify::simplify::simplify_basic(formula(e))?;
+    Ok(quantify(kind, variables(e), &simplified))
 }
 
 fn quantify(kind: QuantifierKind, variables: &[Basic], formula: &Basic) -> Basic {
