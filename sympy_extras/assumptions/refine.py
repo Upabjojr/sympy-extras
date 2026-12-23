@@ -124,7 +124,7 @@ class _Refiner:
 
     def holds(self, statement: BooleanLike) -> Truth:
         """Three-valued truth of a statement under the facts."""
-        formula = normalize(statement)
+        formula = normalize(statement, self.facts.unbounded)
         if formula not in self._cache:
             self._cache[formula] = _evaluate(formula, self.facts)
         return self._cache[formula]
@@ -609,7 +609,7 @@ class _Refiner:
     def refine_boolean(self, formula: Boolean) -> Boolean:
         """Replace the atoms of a Boolean formula which are decided by the
         facts."""
-        formula = normalize(formula)
+        formula = normalize(formula, self.facts.unbounded)
         value = self.holds(formula)
         if value is not None:
             return true if value else false

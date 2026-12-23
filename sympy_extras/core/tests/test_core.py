@@ -946,9 +946,11 @@ def test_refine_matches_sympy() -> None:
     sx, sy = sympy.symbols('x y')
     rng = random.Random(5)
     exprs = [sympy.sqrt(sx**2), sympy.Abs(sx), sympy.Abs(sx*sy), (-1)**(sx + 1), (-1)**(sx + sy + 3), sympy.re(sx),
-             sympy.im(sx), sympy.arg(sx), sympy.sign(sx), sympy.atan2(sy, sx), sympy.exp(sympy.pi*sympy.I*sx),
+             sympy.im(sx), sympy.arg(sx), sympy.atan2(sy, sx),
              sympy.Abs(sx)**2, sx > 0, sympy.Eq(sx, 0), (-sx)**3, (-sx)**sy, sympy.sqrt(sx**2*sy**2),
              (-1)**(2*sx + 1), sympy.Abs(2*sx)]
+    # (sign(x) and exp(I*pi*x) are not here: SymPy asks about them without the assumptions, see
+    # assumptions/tests/test_sympy_issue_31291.py)
     predicates = [(SQ.positive, Q.positive), (SQ.negative, Q.negative), (SQ.real, Q.real), (SQ.even, Q.even),
                   (SQ.odd, Q.odd), (SQ.integer, Q.integer), (SQ.imaginary, Q.imaginary), (SQ.zero, Q.zero),
                   (SQ.nonnegative, Q.nonnegative)]

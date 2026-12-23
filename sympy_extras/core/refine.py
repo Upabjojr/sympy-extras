@@ -87,21 +87,22 @@ def _eval_refine(expr: Basic, assumptions: Boolean) -> Optional[Basic]:
         return expr
     if isinstance(expr, Exp):
         # PORTED FROM SYMPY: sympy/functions/elementary/exponential.py:exp._eval_refine
-        # (SymPy asks without the assumptions: the global ones only)
+        # (SymPy asks without the assumptions: exp(I*pi*n) stayed under
+        # Q.even(n), the same mistake as in refine_sign)
         arg = expr.args[0]
         if arg.is_Mul:
             if arg == I*oo or arg == -(I*oo):
                 return nan
             coeff = arg.as_coefficient(pi*I)
             if coeff is not None and coeff != Integer(0):
-                if _ask(Q.integer(2*coeff)):
-                    if _ask(Q.even(coeff)):
+                if _ask(Q.integer(2*coeff), assumptions):
+                    if _ask(Q.even(coeff), assumptions):
                         return Integer(1)
-                    if _ask(Q.odd(coeff)):
+                    if _ask(Q.odd(coeff), assumptions):
                         return Integer(-1)
-                    if _ask(Q.even(coeff + Rational(1, 2))):
+                    if _ask(Q.even(coeff + Rational(1, 2)), assumptions):
                         return -I
-                    if _ask(Q.odd(coeff + Rational(1, 2))):
+                    if _ask(Q.odd(coeff + Rational(1, 2)), assumptions):
                         return I
         return None
     if isinstance(expr, Pow):
@@ -308,7 +309,9 @@ def refine_arg(expr: Expr, assumptions: Boolean) -> Optional[Basic]:
 # PORTED FROM SYMPY: sympy/assumptions/refine.py:_refine_reim
 def _refine_reim(expr: Expr, assumptions: Boolean) -> Optional[Basic]:
     expanded = expr.expand(complex=True)
-    if expanded != expr:
+    # im(y**x) is im((re(y) + I*im(y))**(re(x) + I*im(x))), which has parts to
+    # expand for ever (RecursionError in SymPy)
+    if expanded != expr and not isinstance(expanded, type(expr)):
         refined = _refine(expanded, assumptions)
         if refined != expanded:
             return refined
@@ -325,13 +328,13 @@ def refine_sign(expr: Expr, assumptions: Boolean) -> Optional[Basic]:
     if _ask(Q.zero(arg), assumptions):
         return Integer(0)
     # (SymPy asks whether the argument is real or imaginary without the
-    # assumptions: the global ones only)
-    if _ask(Q.real(arg)):
+    # assumptions: sign(x) stayed under Q.positive(x), sympy/sympy#31291, A9)
+    if _ask(Q.real(arg), assumptions):
         if _ask(Q.positive(arg), assumptions):
             return Integer(1)
         if _ask(Q.negative(arg), assumptions):
             return Integer(-1)
-    if _ask(Q.imaginary(arg)):
+    if _ask(Q.imaginary(arg), assumptions):
         _, arg_im = arg.as_real_imag()
         if _ask(Q.positive(arg_im), assumptions):
             return I

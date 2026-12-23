@@ -45,9 +45,9 @@ Examples
 """
 from __future__ import annotations
 
-from typing import Callable, Final, Iterable, Optional, Union
+from typing import AbstractSet, Callable, Final, Iterable, Optional, Union
 
-from sympy_extras.core.ask import Q, ask
+from sympy_extras.core.ask import Q, ask, may_be_infinite
 from sympy_extras.core.assume import AppliedPredicate, Predicate
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
@@ -230,7 +230,14 @@ def _cleared_denominator(atom: Relational) -> Optional[Boolean]:
     return None
 
 
-def normalize(formula: Assumption) -> Boolean:
+def at_infinity(atom: Boolean) -> bool:
+    """Whether a normalized atom is ``e < oo`` or ``e > -oo``: ``e`` is
+    extended real and is not that infinity."""
+    return (isinstance(atom, Lt) and isinstance(atom.rhs, Infinity)
+            or isinstance(atom, Gt) and isinstance(atom.rhs, NegativeInfinity))
+
+
+def normalize(formula: Assumption, unbounded: AbstractSet[Symbol] = frozenset()) -> Boolean:
     """Normal form of an assumption or query.
 
     Memberships in intervals, finite sets and combinations of sets are
@@ -238,7 +245,9 @@ def normalize(formula: Assumption) -> Boolean:
     named sets (``Integers``, ``Reals``, ...) and predicates of ``Q`` are
     kept as atoms; relations are put in canonical form, with their
     symbolic denominators cleared. ``True``/``False`` become
-    ``true``/``false``.
+    ``true``/``false``. A bound at infinity holds, except ``e < oo`` and
+    ``e > -oo`` when a symbol of ``e`` may be infinite: it is declared
+    extended real, or it is in ``unbounded`` (sympy/sympy#31291, B4).
 
     Examples
     ========
@@ -263,15 +272,17 @@ def normalize(formula: Assumption) -> Boolean:
             raise TypeError("Contains takes an expression and a set")
         return _normalize_contains(member, domain)
     if isinstance(f, ITE):
-        c, a, b = [normalize(arg) for arg in f.args]
+        c, a, b = [normalize(arg, unbounded) for arg in f.args]
         return or_(and_(c, a), and_(not_(c), b))
     if isinstance(f, _COMPOUND):
-        return _rebuilt(f, [normalize(arg) for arg in f.args])
+        return _rebuilt(f, [normalize(arg, unbounded) for arg in f.args])
     if isinstance(f, Relational):
         cleared = _cleared_denominator(f)
         if cleared is not None:
-            return normalize(cleared)
+            return normalize(cleared, unbounded)
         canonical = f.canonical
+        if at_infinity(canonical) and (may_be_infinite(canonical.lhs) or canonical.lhs.free_symbols & unbounded):
+            return canonical
         # bounds at infinity, as produced by unbounded intervals
         if isinstance(canonical.rhs, Infinity) and isinstance(canonical, (Lt, Le)):
             return true
@@ -341,6 +352,9 @@ def _predicate_of_atom(atom: Boolean) -> Optional[Boolean]:
                 return pred(x)
         return None
     if isinstance(atom, Relational):
+        if at_infinity(atom):
+            infinite = Q.positive_infinite if isinstance(atom, Lt) else Q.negative_infinite
+            return and_(Q.extended_real(atom.lhs), not_(infinite(atom.lhs)))
         if share_an_infinity(atom.lhs, atom.rhs):
             # (r + 1 <= r holds at r = oo, where the difference is not 1)
             return None
@@ -414,7 +428,7 @@ def _consequences(atom: Boolean) -> list[Boolean]:
     predicate: the reality of the variables of an inequality and simple
     sign conditions."""
     result: list[Boolean] = []
-    if not isinstance(atom, Relational):
+    if not isinstance(atom, Relational) or at_infinity(atom):
         return result
     lhs, rhs = atom.lhs, atom.rhs
     if isinstance(atom, (Gt, Lt, Ge, Le)):
@@ -587,6 +601,9 @@ class Facts:
         The variables known to be real.
     integer : set of Symbol
         The variables known to be integers.
+    unbounded : set of Symbol
+        The variables which an assumption says to be extended real or
+        infinite: ``x < oo`` is not taken for granted for them.
     polynomial : Boolean
         The part of the assumptions which is a Boolean combination of
         polynomial relations with rational coefficients between real
@@ -640,6 +657,10 @@ class Facts:
             if _is_atom(c):
                 predicates.extend(_consequences(c))
         self.predicates: Final[Boolean] = and_(*predicates)
+        self.unbounded: Final[set[Symbol]] = {
+            s for p in formula.atoms(AppliedPredicate) if isinstance(p, AppliedPredicate)
+            and (p.function.name.startswith('extended_') or p.function.name.endswith('infinite'))
+            for s in p.free_symbols if isinstance(s, Symbol)}
 
         # variables known to be real or integer
         real: set[Symbol] = set()
@@ -652,7 +673,7 @@ class Facts:
             if s.is_integer or self._known(Q.integer(s)):
                 integer.add(s)
         for c in self.conjuncts:
-            if isinstance(c, (Gt, Lt, Ge, Le)):
+            if isinstance(c, (Gt, Lt, Ge, Le)) and not at_infinity(c):
                 real.update(_real_variables(c))
         self.real: Final[set[Symbol]] = real
         self.integer: Final[set[Symbol]] = integer

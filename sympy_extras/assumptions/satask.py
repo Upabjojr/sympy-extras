@@ -289,7 +289,11 @@ def _mul_facts(expr: Mul) -> list[Boolean]:
     # (sympy-extras#25); here the other factors are nonzero
     args = expr.args
     nonzero = _all_args(_nonzero, args)
-    return [equivalent(Q.zero(expr), _any_arg(Q.zero, args)),
+    # (nor is 0*oo zero: SymPy's Q.zero(expr) is equivalent to a factor
+    # being zero, sympy/sympy#31291, H10)
+    return [implies(Q.zero(expr), _any_arg(Q.zero, args)),
+            implies(and_(_any_arg(Q.zero, args), _all_args(Q.finite, args)), Q.zero(expr)),
+            implies(_any_arg(Q.zero, args), and_(not_(Q.extended_nonzero(expr)), not_(Q.imaginary(expr)))),
             implies(_all_args(Q.positive, args), Q.positive(expr)),
             implies(_all_args(Q.real, args), Q.real(expr)),
             implies(_all_args(Q.rational, args), Q.rational(expr)),

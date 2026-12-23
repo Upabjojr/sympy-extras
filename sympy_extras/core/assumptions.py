@@ -710,6 +710,9 @@ def pow_facts(base: Expr, exp: Expr) -> Facts:
     """The facts of a power from the facts of its base and exponent."""
     facts: Facts = {}
     b, e = facts_of(base), facts_of(exp)
+    if b.get('infinite') and e.get('negative') and b.get('commutative') is True:
+        # PORTED FROM SYMPY: sympy/core/power.py:Pow._eval_is_zero (1/oo is 0: sympy/sympy#31291, A2 and N6)
+        return {'commutative': True, 'zero': True}
     if b.get('commutative') is True and e.get('commutative') is True:
         facts['commutative'] = True
     elif b.get('commutative') is False or e.get('commutative') is False:
@@ -741,7 +744,8 @@ def pow_facts(base: Expr, exp: Expr) -> Facts:
         if b.get('extended_positive') or (b.get('extended_nonnegative') and e.get('extended_nonnegative')) or (
                 e.get('integer') and (b.get('extended_nonzero') or e.get('nonnegative'))):
             facts.setdefault('extended_real', True)
-        elif b.get('extended_negative') and isinstance(exp, Rational):
+        elif b.get('extended_negative') and isinstance(exp, Rational) and (b.get('finite') or exp.p > 0):
+            # (SymPy for a negative exponent too: (-oo)**(-1/2) is 0)
             facts.setdefault('extended_real', False)
     # PORTED FROM SYMPY: sympy/core/power.py:Pow._eval_is_extended_negative
     negative: Truth = None

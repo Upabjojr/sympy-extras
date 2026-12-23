@@ -747,7 +747,7 @@ def test_known_ask_and_refine() -> None:
         'refine(Abs(x), Q.positive(x))', 'refine(sqrt(x**2), Q.real(x))', 'refine(sqrt(x**2), Q.positive(x) & Q.real(y))',
         'refine(Abs(x) + Abs(y), Q.positive(x) & Q.negative(y))', 'refine((-1)**x, Q.even(x))',
         'refine((-1)**x, Q.odd(x))', 'refine(exp(log(x)), Q.real(x))', 'refine(Eq(x, 0), Q.positive(x))',
-        'refine(x > 0, Q.negative(x))', 'refine(sign(x), Q.negative(x))', 'refine(re(x), Q.real(x))',
+        'refine(x > 0, Q.negative(x))', 'refine(re(x), Q.real(x))',
         'refine(im(x), Q.imaginary(x))', 'refine(Abs(x*y), Q.positive(x))', 'refine(sqrt(x**2), Q.nonnegative(x))',
         'refine(sqrt(x**4), Q.real(x))']
 
