@@ -289,6 +289,24 @@ fn call<'py>(py: Python<'py>, name: &str, args: &[Obj<'py>]) -> PyResult<Obj<'py
             let out: Vec<Obj<'py>> = found.iter().map(|s| to_python(py, s)).collect::<PyResult<_>>()?;
             return Ok(PyTuple::new(py, out)?.into_any());
         }
+        "assumptions" | "common_assumptions" => {
+            // (the names to check or None, then the expressions); the pairs (name, value)
+            use rc::assumptions::{assumptions, common_assumptions, Predicate};
+            let names: Option<Vec<String>> = get(0)?.extract()?;
+            let check: Option<Vec<Predicate>> =
+                names.map(|given| given.iter().filter_map(|n| Predicate::from_name(n)).collect());
+            let exprs: Vec<Basic> = args[1..].iter().map(from_python).collect::<PyResult<_>>()?;
+            let out: Vec<(&str, Option<bool>)> = if name == "assumptions" {
+                exprs.first().map_or_else(Vec::new, |e| {
+                    let known = assumptions(e, check.as_deref());
+                    known.into_iter().map(|(p, v)| (p.name(), v)).collect()
+                })
+            } else {
+                let common = common_assumptions(&exprs, check.as_deref());
+                common.into_iter().map(|(p, v)| (p.name(), Some(v))).collect()
+            };
+            return Ok(PyList::new(py, out)?.into_any());
+        }
         "comp" => {
             let tol: Option<f64> = args.get(2).map_or(Ok(None), |o| o.extract())?;
             return Ok(boolean(py, methods::comp(&node(0)?, &node(1)?, tol).map_err(err)?));

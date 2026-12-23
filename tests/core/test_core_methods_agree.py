@@ -246,6 +246,19 @@ def test_symbols_and_comp() -> None:
                 assert outcome(rust('comp', a, b, tol)) == outcome(lambda: comp(a, b, tol)), (a, b, tol)
 
 
+def test_the_known_facts_and_the_common_ones() -> None:
+    from sympy_extras.core.assumptions import assumptions, common_assumptions
+    p, n = Symbol('p', positive=True), Symbol('n', integer=True)
+    exprs: list[Expr] = [Integer(2), p, n, x, pi, n**2 + 1, -p, Integer(0)]
+    for check in (None, ['positive', 'zero', 'integer', 'real']):
+        for e in exprs:
+            assert dict(rc.core_extra_call('assumptions', check, e)) == assumptions(e, check), (e, check)
+            for other in exprs:
+                assert dict(rc.core_extra_call('common_assumptions', check, e, other)) == \
+                    common_assumptions([e, other], check), (e, other, check)
+        assert dict(rc.core_extra_call('common_assumptions', check)) == common_assumptions([], check) == {}
+
+
 VALUES: list[SympifyLike] = [
     3, True, 1.5, float('inf'), float('nan'), 1e-20, 0.1, -2.5, Fraction(2, 6), 'x + 1', '(x, y)', '[1, 2', 'x ==', '1.50',
     '2.5e3*x', 'Eq(x, y)', 'x > 1', [1, 'x'], (x, 2.0), {'x': 1}, {x: [1, 2]}]

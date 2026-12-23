@@ -1878,3 +1878,32 @@ pub fn check_against(expr: &Basic, against: &Basic) -> Option<bool> {
     let assume: Vec<(Predicate, Option<bool>)> = facts_of(against).iter().map(|(p, v)| (*p, Some(*v))).collect();
     check_assumptions(expr, &assume)
 }
+
+/// The facts of `expr` which are known, or the values of the predicates in
+/// `check` (`assumptions`).
+pub fn assumptions(expr: &Basic, check: Option<&[Predicate]>) -> Vec<(Predicate, Option<bool>)> {
+    let facts = facts_of(expr);
+    match check {
+        Some(names) => names.iter().map(|p| (*p, facts.get(p).copied())).collect(),
+        None => facts.iter().map(|(p, v)| (*p, Some(*v))).collect(),
+    }
+}
+
+/// The facts with the same known value on all `exprs`, among those in
+/// `check` when given (`common_assumptions`).
+pub fn common_assumptions(exprs: &[Basic], check: Option<&[Predicate]>) -> Vec<(Predicate, bool)> {
+    let Some((first, others)) = exprs.split_first() else {
+        return Vec::new();
+    };
+    check
+        .unwrap_or(&PREDICATES)
+        .iter()
+        .filter_map(|p| {
+            let value: bool = *facts_of(first).get(p)?;
+            others
+                .iter()
+                .all(|e| facts_of(e).get(p) == Some(&value))
+                .then_some((*p, value))
+        })
+        .collect()
+}
