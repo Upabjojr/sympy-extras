@@ -1822,6 +1822,40 @@ thread_local! {
     static Z0: Basic = dummy("z0");
 }
 
+/// `Ei(w) - logarithm`.
+fn entire_function(w: &Basic, logarithm: &Basic) -> R {
+    s2(
+        &crate::functions::special::error_functions::integral_function(Function::Ei, std::slice::from_ref(w))?,
+        logarithm,
+    )
+}
+
+/// The basis function `Ei(z) - log(z)` on the principal branches: a dummy
+/// and its value (`entire_basis` of `_hyperexpand`). On the negative real
+/// axis `Ei` is real and `log(z)` is not, `(log(z) - log(1/z))/2` is, and is
+/// `log(z)` elsewhere (`hyperexpand(hyper((1, 1), (2, 2), z))` was off by
+/// `I*pi/z` at `z = -7/10`, and by `2*I*pi/z` when expanded there, as in
+/// SymPy).
+fn entire_basis_of(z: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
+    use crate::functions::elementary::exponential::log;
+    let polar = |n: &Basic| matches!(n.head(), Head::Function(Function::ExpPolar | Function::PolarLift));
+    let number: bool = crate::core::assumptions::is_number(z);
+    if z.preorder().iter().any(polar)
+        || yes(z, Predicate::nonnegative)
+        || !(number || !yes(z, Predicate::extended_real))
+    {
+        return Ok(None);
+    }
+    let logarithm: Basic = if yes(z, Predicate::negative) {
+        log(&crate::functions::elementary::complexes::abs_(z)?)?
+    } else if number {
+        log(z)?
+    } else {
+        d2(&s2(&log(z)?, &log(&d2(&int(1), z)?)?)?, &int(2))?
+    };
+    Ok(Some((dummy("entire"), entire_function(z, &logarithm)?)))
+}
+
 fn hyperexpand_hyper(
     func_: &HyperFunction,
     z: &Basic,
@@ -1832,9 +1866,10 @@ fn hyperexpand_hyper(
     rewrite: Rewrite,
 ) -> R {
     let z0: Basic = z0.cloned().unwrap_or_else(|| Z0.with(|d| d.clone()));
-    if yes(z, Predicate::zero) {
+    if yes(z, Predicate::zero) && *premult == int(1) && ops0.is_empty() {
         return Ok(int(1));
     }
+    let entire_basis: Option<(Basic, Basic)> = entire_basis_of(z)?;
     let z: Basic = crate::functions::elementary::polar::polarify(z, false, false)?.0;
     let rewrite: Rewrite = if rewrite == Rewrite::Default {
         Rewrite::NonRepSmall
@@ -1876,6 +1911,14 @@ fn hyperexpand_hyper(
                 .entries
                 .iter()
                 .map(|e| if *e == entire { on_the_line.clone() } else { e.clone() })
+                .collect();
+            b = ExprMatrix::new(b.rows, b.cols, entries)?;
+        } else if let Some((stand_in, _)) = &entire_basis {
+            let entire: Basic = entire_function(&z0, &crate::functions::elementary::exponential::log(&z0)?)?;
+            let entries: Vec<Basic> = b
+                .entries
+                .iter()
+                .map(|e| if *e == entire { stand_in.clone() } else { e.clone() })
                 .collect();
             b = ExprMatrix::new(b.rows, b.cols, entries)?;
         }
@@ -1938,7 +1981,11 @@ fn hyperexpand_hyper(
             return replace_hyper_special(&subs(&denested, &hidden, &size)?);
         }
     }
-    replace_hyper_special(&powdenest_polar(&r)?)
+    let mut r: Basic = powdenest_polar(&r)?;
+    if let Some((stand_in, value)) = &entire_basis {
+        r = subs(&r, stand_in, value)?;
+    }
+    replace_hyper_special(&r)
 }
 
 /// The shifts taking the G-function `fro` to `to` (`devise_plan_meijer`).
@@ -2276,7 +2323,19 @@ fn meijergexpand(func0: &GFunction, z0: &Basic, allow_hyper: bool, rewrite: Rewr
         return powdenest_polar(&subs(&r, &z, z0)?);
     }
     let t: Basic = dummy("t");
-    let (slater1, cond1) = do_slater(&func_.an, &func_.bm, &func_.ap, &func_.bq, &z, z0, &ops, &t)?;
+    // a negative z has the argument pi, and 1/z the argument -pi: as plain
+    // numbers, multiplied by the polar number -1, they had another one, and
+    // the value was the complex conjugate (as in SymPy: hyperexpand(meijerg((),
+    // (), (1/3,), (), -7/10)), which is z**(1/3)*exp(-z))
+    let (mut direct, mut inverse): (Basic, Basic) = (z0.clone(), d2(&int(1), z0)?);
+    if crate::core::assumptions::is_number(z0) && yes(z0, Predicate::negative) {
+        use crate::functions::elementary::polar::exp_polar;
+        let turn: Basic = m2(&Basic::imaginary_unit(), &Basic::pi())?;
+        let size: Basic = neg(z0)?;
+        direct = m2(&exp_polar(&turn)?, &size)?;
+        inverse = d2(&exp_polar(&neg(&turn)?)?, &size)?;
+    }
+    let (slater1, cond1) = do_slater(&func_.an, &func_.bm, &func_.ap, &func_.bq, &z, &direct, &ops, &t)?;
     let tr = |params: &[Basic]| -> PolyResult<Vec<Basic>> { params.iter().map(|x| s2(&int(1), x)).collect() };
     let inverse_t: Basic = d2(&int(1), &t)?;
     let x: Basic = x_();
@@ -2286,19 +2345,18 @@ fn meijergexpand(func0: &GFunction, z0: &Basic, allow_hyper: bool, rewrite: Rewr
         let e: Basic = replaced(&subs(&from_coeffs(&op.coeffs, &x)?, &z, &inverse_t)?, &minus_x)?;
         ops2.push(op_of(&e)?);
     }
-    let inverse_z0: Basic = d2(&int(1), z0)?;
     let (slater2, cond2) = do_slater(
         &tr(&func_.bm)?,
         &tr(&func_.an)?,
         &tr(&func_.bq)?,
         &tr(&func_.ap)?,
         &t,
-        &inverse_z0,
+        &inverse,
         &ops2,
         &t,
     )?;
-    let slater1: Basic = powdenest_polar(&subs(&slater1, &z, z0)?)?;
-    let slater2: Basic = powdenest_polar(&subs(&slater2, &t, &inverse_z0)?)?;
+    let slater1: Basic = powdenest_polar(&subs(&slater1, &z, &direct)?)?;
+    let slater2: Basic = powdenest_polar(&subs(&slater2, &t, &inverse)?)?;
     let mut cond2: Condition = cond2.subs(&t, &d2(&int(1), &z)?)?;
     let mut cond1: Condition = cond1;
     let full_ap: usize = func_.an.len() + func_.ap.len();
@@ -2444,14 +2502,141 @@ fn same_values(u: &Basic, v: &Basic) -> PolyResult<bool> {
     Ok(true)
 }
 
+/// Whether the series of `function`, with one upper parameter more than
+/// lower ones, is known to diverge at `z = 1`: it has infinitely many terms
+/// and the excess of the lower parameters over the upper ones has no positive
+/// real part (`_diverges_at_one`). Gauss's formula, the analytic continuation
+/// in the parameters, is not its value (SymPy: `4/7` for `hyper((1/2, 1),
+/// (1/3,), 1)`, whose terms are positive).
+fn diverges_at_one(function: &HyperFunction, z: &Basic) -> PolyResult<bool> {
+    let (p, q) = function.sizes();
+    if p != q + 1 || unpolarify(z)? != int(1) {
+        return Ok(false);
+    }
+    let parameters = || function.ap.iter().chain(function.bq.iter());
+    if !parameters().all(crate::core::assumptions::is_number)
+        || parameters().any(|p| yes(p, Predicate::integer) && !yes(p, Predicate::positive))
+    {
+        return Ok(false);
+    }
+    let excess: Basic = s2(&add_all(&function.bq)?, &add_all(&function.ap)?)?;
+    Ok(yes(
+        &crate::functions::elementary::complexes::re(&excess)?,
+        Predicate::nonpositive,
+    ))
+}
+
+/// The value of a Meijer G-function with numerical parameters at 0, the
+/// limit from the right of its expansion there; `None` where that is infinite
+/// or not found (`_meijerg_at_zero`). (The hypergeometric series of Slater's
+/// theorem are 1 at 0, but their factors `z**b` are not: SymPy's expansion of
+/// `meijerg((), (), (1,), (), 0)`, which is `z*exp(-z)` at 0, is 1.)
+fn meijerg_at_zero(an: &[Basic], aother: &[Basic], bm: &[Basic], bother: &[Basic]) -> PolyResult<Option<Basic>> {
+    let z: Basic = crate::core::symbol::Dummy::new("z", &[(Predicate::positive, true)]).0;
+    let mut parameters = an.iter().chain(aother).chain(bm).chain(bother);
+    if !parameters.all(crate::core::assumptions::is_number) {
+        return Ok(None);
+    }
+    let function: GFunction = GFunction::new(an, aother, bm, bother)?;
+    let e: Basic = meijergexpand(&function, &z, false, Rewrite::Default, Some(&int(0)))?;
+    if e.preorder()
+        .iter()
+        .any(|n| matches!(n.head(), Head::Hyper | Head::MeijerG))
+    {
+        return Ok(None);
+    }
+    let value: Option<Basic> =
+        crate::timeout::attempt_within(Some(10.0), || crate::core::limits::limit(&e, &z, &int(0), "+"))?;
+    Ok(value.filter(|v| {
+        yes(v, Predicate::finite)
+            && !v.has(&z)
+            && !v
+                .preorder()
+                .iter()
+                .any(|n| matches!(n.head(), Head::Limit | Head::NaN) || crate::core::accumbounds::is_bounds(n))
+    }))
+}
+
+const PARAMETER_FACTS: [Predicate; 9] = [
+    Predicate::integer,
+    Predicate::rational,
+    Predicate::real,
+    Predicate::finite,
+    Predicate::nonnegative,
+    Predicate::positive,
+    Predicate::nonpositive,
+    Predicate::negative,
+    Predicate::zero,
+];
+
+/// Add to `found` a dummy (with the facts of the expression) for each
+/// largest part of the parameter `e` which is not built from rational numbers
+/// and symbols by sums, products and integer powers (`_opaque_parts`).
+fn opaque_parts(e: &Basic, found: &mut HashMap<Basic, Basic>) {
+    if found.contains_key(e) || e.is_rational_class() || e.is_symbol() {
+        return;
+    }
+    if e.is_add() || e.is_mul() || (e.is_pow() && is_integer_node(&e.args()[1])) {
+        for arg in e.args() {
+            opaque_parts(arg, found);
+        }
+        return;
+    }
+    let facts: Vec<(Predicate, bool)> = PARAMETER_FACTS
+        .iter()
+        .filter_map(|p| is(e, *p).map(|known| (*p, known)))
+        .collect();
+    let stand_in: Basic = if crate::core::assumptions::is_consistent(&facts) {
+        crate::core::symbol::Dummy::new("p", &facts).0
+    } else {
+        dummy("p")
+    };
+    found.insert(e.clone(), stand_in);
+}
+
+/// `expand_node(ap, bq, z)`; where the polynomials in the parameters have
+/// coefficients outside the domains of `Poly` (`floor(n)`, `sqrt(2)`, `I`:
+/// `CoercionFailed`, sympy/sympy#31294 C10), the expansion for symbols in
+/// their place, which are put back (`_with_opaque_parameters`).
+fn with_opaque_parameters(expand_node: &dyn Fn(&Basic, &Basic, &Basic) -> R, ap: &Basic, bq: &Basic, z: &Basic) -> R {
+    let failed: PolyError = match expand_node(ap, bq, z) {
+        Err(e @ PolyError::Polys(crate::error::PolysErrorKind::CoercionFailed, _)) => e,
+        other => return other,
+    };
+    let mut opaque: HashMap<Basic, Basic> = HashMap::new();
+    for group in [ap, bq] {
+        for node in group.preorder() {
+            if matches!(node.head(), Head::Tuple) {
+                for parameter in node.args() {
+                    if !matches!(parameter.head(), Head::Tuple) {
+                        opaque_parts(parameter, &mut opaque);
+                    }
+                }
+            }
+        }
+    }
+    if opaque.is_empty() {
+        return Err(failed);
+    }
+    let generic: Basic = expand_node(&ap.xreplace(&opaque), &bq.xreplace(&opaque), z)?;
+    let back: HashMap<Basic, Basic> = opaque.into_iter().map(|(part, d)| (d, part)).collect();
+    let value: Basic = generic.xreplace(&back);
+    if value.preorder().iter().any(|n| matches!(n.head(), Head::NaN)) {
+        return Err(failed);
+    }
+    Ok(value)
+}
+
 /// `hyper` and `meijerg` expanded in named special functions
 /// (`hyperexpand`).
 pub fn hyperexpand(f: &Basic, allow_hyper: bool, rewrite: Rewrite, place: Option<&Basic>) -> R {
-    let e: Basic = crate::core::function::replace_where(f, &|n| matches!(n.head(), Head::Hyper), &|n| {
-        let (ap, bq, z) = hyper_parts(n);
-        let function: HyperFunction = HyperFunction::new(&ap, &bq)?;
-        let expanded: Basic = hyperexpand_hyper(&function, &z, &[], None, &int(1), &int(0), rewrite)?;
-        if branched(&z, &expanded) {
+    let expand_hyper = |ap: &Basic, bq: &Basic, z: &Basic| -> R {
+        let function: HyperFunction = HyperFunction::new(ap.args(), bq.args())?;
+        if diverges_at_one(&function, z)? {
+            return Ok(Basic::zoo());
+        }
+        let expanded: Basic = hyperexpand_hyper(&function, z, &[], None, &int(1), &int(0), rewrite)?;
+        if branched(z, &expanded) {
             // (not SymPy's, which polarifies the symbols of the argument: z = x**2 is polar_lift(x)**2, on the sheet
             // 2*arg(x), and the expansion z**(1 - a)*exp(z)*lowergamma(a - 1, z) of hyper((1,), (a,), z) became x**(2
             // - 2*a)*exp(x**2)*lowergamma(a - 1, x**2), whose power is on another sheet than the incomplete gamma
@@ -2461,18 +2646,23 @@ pub fn hyperexpand(f: &Basic, allow_hyper: bool, rewrite: Rewrite, place: Option
             let whole: Basic = subs(
                 &hyperexpand_hyper(&function, &w, &[], None, &int(1), &int(0), rewrite)?,
                 &w,
-                &z,
+                z,
             )?;
             if !same_values(&expanded, &whole)? {
                 return Ok(whole);
             }
         }
         Ok(expanded)
-    })?;
-    crate::core::function::replace_where(&e, &|n| matches!(n.head(), Head::MeijerG), &|n| {
-        let (ap, bq, z) = (&n.args()[0], &n.args()[1], &n.args()[2]);
+    };
+    let expand_meijer = |ap: &Basic, bq: &Basic, z: &Basic| -> R {
         let (an, aother) = (ap.args()[0].args().to_vec(), ap.args()[1].args().to_vec());
         let (bm, bother) = (bq.args()[0].args().to_vec(), bq.args()[1].args().to_vec());
+        if yes(z, Predicate::zero) {
+            return match meijerg_at_zero(&an, &aother, &bm, &bother)? {
+                Some(value) => Ok(value),
+                None => crate::functions::special::hyper::meijerg(&an, &aother, &bm, &bother, z),
+            };
+        }
         let r: Basic = meijergexpand(
             &GFunction::new(&an, &aother, &bm, &bother)?,
             z,
@@ -2484,5 +2674,11 @@ pub fn hyperexpand(f: &Basic, allow_hyper: bool, rewrite: Rewrite, place: Option
             return Ok(r);
         }
         crate::functions::special::hyper::meijerg(&an, &aother, &bm, &bother, z)
+    };
+    let e: Basic = crate::core::function::replace_where(f, &|n| matches!(n.head(), Head::Hyper), &|n| {
+        with_opaque_parameters(&expand_hyper, &n.args()[0], &n.args()[1], &n.args()[2])
+    })?;
+    crate::core::function::replace_where(&e, &|n| matches!(n.head(), Head::MeijerG), &|n| {
+        with_opaque_parameters(&expand_meijer, &n.args()[0], &n.args()[1], &n.args()[2])
     })
 }

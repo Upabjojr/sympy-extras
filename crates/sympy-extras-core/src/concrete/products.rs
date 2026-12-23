@@ -221,21 +221,113 @@ pub fn eval_product(term: &Basic, limits: &Limit) -> OptR {
             return Ok(Some(pw(base, &s)?));
         }
         if !exponent.has(k) {
-            if let Some(p2) = eval_product(base, limits)? {
-                return Ok(Some(pw(&p2, exponent)?));
+            let p2: Option<Basic> = power_product(base, exponent, limits)?;
+            if p2.is_some() {
+                return Ok(p2);
             }
         }
     } else if matches!(term.head(), Head::Product) {
         let evaluated: Basic = product_doit(term, true)?;
-        return Ok(Some(match eval_product(&evaluated, limits)? {
-            Some(f) => f,
-            None => crate::concrete::expr_with_limits::product_(&evaluated, &[tuple(limits)])?,
-        }));
+        // (a product which stays one: SymPy evaluates it again without end, sympy/sympy#31288 P9)
+        if !matches!(evaluated.head(), Head::Product) {
+            return eval_product(&evaluated, limits);
+        }
     }
     if definite.is_some() {
         return Ok(Some(eval_product_direct(term, limits)?));
     }
     Ok(None)
+}
+
+/// The integers below the range at which a zero or a pole of a base is looked
+/// for (`_ZEROS_BELOW`).
+const ZEROS_BELOW: i64 = 50;
+
+/// The product of `base**exponent`, the exponent free of the index: the power
+/// of the product of the bases for an integer exponent and for bases which are
+/// not negative. A constant factor `c` of a polynomial base is taken out before
+/// (`sqrt(-k)` is `I*sqrt(k)` for `k > 0`); `None` when the signs are not known.
+/// SymPy takes the power of the product always: `sqrt(-4)*sqrt(-3)` as
+/// `sqrt(12)` (sympy/sympy#31288, P1; `_power_product`).
+fn power_product(base: &Basic, exponent: &Basic, limits: &Limit) -> OptR {
+    let (k, a, n) = limits;
+    let raised = |whole: Option<Basic>| -> OptR { whole.map(|w| pw(&w, exponent)).transpose() };
+    if is(exponent, Predicate::integer) == Some(true) {
+        return raised(eval_product(base, limits)?);
+    }
+    if not_negative_over(base, limits)? {
+        return raised(eval_product(base, limits)?);
+    }
+    let p = match crate::concrete::gosper::UPoly::of(base, k) {
+        Ok(p) => p,
+        Err(PolyError::Value(_)) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let constant: Basic = p.lc();
+    let monic: Basic = p.monic()?.as_expr(k)?;
+    if constant == int(1) || !not_negative_over(&monic, limits)? {
+        return Ok(None);
+    }
+    let Some(whole) = eval_product(&monic, limits)? else {
+        return Ok(None);
+    };
+    Ok(Some(m2(
+        &pw(&constant, &m2(exponent, &count_of(n, a)?)?)?,
+        &pw(&whole, exponent)?,
+    )?))
+}
+
+/// Whether the values of `base` in the range are known not to be negative,
+/// those between the bounds of a reversed range as well (Karr's convention)
+/// when the range may be one, up to the first zero or pole below the lower
+/// bound: beyond it the product of the bases is 0 or `zoo` as the one of their
+/// powers (`_not_negative_over`).
+fn not_negative_over(base: &Basic, limits: &Limit) -> PolyResult<bool> {
+    use crate::core::relational::{ge, le};
+    let (k, a, n) = limits;
+    let whole: Basic =
+        crate::core::symbol::Dummy::new(&super::common_zeros::symbol_name(k), &[(Predicate::integer, true)]).0;
+    let seconds: Option<f64> = crate::settings::settings().timeout.map(|t| t / 10.0);
+    let known = |e: &Basic, conditions: &[Basic]| -> PolyResult<bool> {
+        if let Some(decided) = is(e, Predicate::nonnegative) {
+            return Ok(decided);
+        }
+        let found = crate::timeout::attempt_within(seconds, || {
+            crate::assumptions::ask::ask(&ge(e, &int(0))?, conditions, None)
+        })?;
+        Ok(found == Some(Some(true)))
+    };
+    let anywhere: Basic = subs(base, k, &whole)?;
+    if known(&anywhere, &[])? {
+        return Ok(true);
+    }
+    let mut inside: Vec<Basic> = Vec::new();
+    if is(a, Predicate::extended_real) == Some(true) && is(n, Predicate::extended_real) == Some(true) {
+        for bound in [ge(&whole, a)?, le(&whole, n)?] {
+            if bound != crate::core::logic::true_() {
+                inside.push(bound);
+            }
+        }
+    }
+    let offset: Basic =
+        crate::core::symbol::Dummy::new("offset", &[(Predicate::integer, true), (Predicate::nonnegative, true)]).0;
+    if !(known(&subs(base, k, &a2(a, &offset)?)?, &[])? || (!inside.is_empty() && known(&anywhere, &inside)?)) {
+        return Ok(false);
+    }
+    if is(&count_of(n, a)?, Predicate::extended_nonnegative) == Some(true) {
+        return Ok(true);
+    }
+    for step in 1..ZEROS_BELOW {
+        crate::timeout::check()?;
+        let value: Basic = subs(base, k, &s2(a, &int(step))?)?;
+        if is(&value, Predicate::zero) == Some(true) || matches!(value.head(), Head::ComplexInfinity) {
+            return Ok(true);
+        }
+        if is(&value, Predicate::nonnegative) != Some(true) {
+            return Ok(false);
+        }
+    }
+    Ok(false)
 }
 
 fn eval_polynomial_ex(term: &Basic, limits: &Limit) -> OptR {
@@ -673,11 +765,14 @@ pub fn product_doit_with(p: &Basic, deep: bool, special_values: bool) -> R {
     if !reps.is_empty() {
         let forward: std::collections::HashMap<Basic, Basic> = reps.iter().cloned().collect();
         let undo: std::collections::HashMap<Basic, Basic> = reps.iter().map(|(k, v)| (v.clone(), k.clone())).collect();
-        let replaced: Basic = p.xreplace(&forward);
+        // (the bound variables only: SymPy also replaces the free k of Product(k, (k, 1, 3), (j, 1, Abs(k))), which
+        // then is positive, 6**k for 6**Abs(k), sympy/sympy#31288 P3)
+        let replaced: Basic = crate::core::traversal::rename_bound(p, &forward)?;
         return Ok(product_doit_with(&replaced, deep, special_values)?.xreplace(&undo));
     }
     let mut f: Basic = p.args()[0].clone();
     for (index, (i, a, b)) in lims.iter().enumerate() {
+        let given: Basic = f.clone();
         // (the limits evaluated, as in sum_doit)
         let (mut a, mut b) = if deep {
             (crate::core::function::doit(a)?, crate::core::function::doit(b)?)
@@ -702,7 +797,9 @@ pub fn product_doit_with(p: &Basic, deep: bool, special_values: bool) -> R {
             }
             _ => {
                 let rest: Vec<Basic> = lims[index..].iter().map(tuple).collect();
-                return product_(&crate::simplify::powsimp::powsimp_default(&f)?, &rest);
+                // (the factor before it was inverted for the reversed limits, which are not swapped here: SymPy
+                // returns the reciprocal of the product, sympy/sympy#31288 P2)
+                return product_(&crate::simplify::powsimp::powsimp_default(&given)?, &rest);
             }
         }
     }

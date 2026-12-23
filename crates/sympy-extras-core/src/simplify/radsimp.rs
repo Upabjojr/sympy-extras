@@ -203,10 +203,14 @@ pub fn split_surds(expr: &Basic) -> PolyResult<(Basic, Basic, Basic)> {
     let coeff_muls: Vec<(Basic, Basic)> = args.iter().map(crate::core::expr::as_coeff_mul).collect();
     let mut surds: Vec<Basic> = coeff_muls
         .iter()
-        .filter(|(_, x)| x.is_pow())
-        .map(|(_, x)| pow(x, &Basic::int(2)))
-        .collect::<PolyResult<_>>()?;
+        .filter(|(_, x)| x.is_pow() && x.args()[1] == Basic::half())
+        .map(|(_, x)| x.args()[0].clone())
+        .collect();
     surds.sort_by_cached_key(crate::core::sorting::sort_key);
+    if surds.is_empty() {
+        // (an IndexError in SymPy)
+        return Ok((Basic::one(), Basic::zero(), expr.clone()));
+    }
     let (g, b1, mut b2) = split_gcd(&surds)?;
     let mut g2: Basic = g.clone();
     if b2.is_empty() && b1.len() >= 2 {
@@ -239,11 +243,31 @@ pub fn split_surds(expr: &Basic) -> PolyResult<(Basic, Basic, Basic)> {
     Ok((g2, add(&a1v)?, add(&a2v)?))
 }
 
-/// `num/den` with the square roots of the denominator removed
-/// (`rad_rationalize`).
+/// `num/den` with the square roots of the denominator removed, when it is a
+/// sum of square roots of rational numbers (the negative ones included); as
+/// they are otherwise (`rad_rationalize`).
 pub fn rad_rationalize(num: &Basic, den: &Basic) -> PolyResult<(Basic, Basic)> {
     let (mut num, mut den) = (num.clone(), den.clone());
     while den.is_add() {
+        crate::timeout::check()?;
+        if !super::sqrtdenest::is_surd_sum(&den)? {
+            let i_unit: Basic = Basic::imaginary_unit();
+            let (imaginary, rest): (Vec<Basic>, Vec<Basic>) = den.args().iter().cloned().partition(|t| t.has(&i_unit));
+            if imaginary.is_empty() {
+                return Ok((num, den));
+            }
+            let i_part: Basic = mexpand(&mul(&[Basic::negative_one(), i_unit.clone(), add(&imaginary)?])?)?;
+            let real: Basic = add(&rest)?;
+            if !super::sqrtdenest::is_surd_sum(&i_part)?
+                || !(real == Basic::zero() || super::sqrtdenest::is_surd_sum(&real)?)
+            {
+                return Ok((num, den));
+            }
+            let conjugate: Basic = add(&[real.clone(), mul(&[Basic::negative_one(), i_unit, i_part.clone()])?])?;
+            num = mexpand(&mul(&[conjugate, num])?)?;
+            den = mexpand(&add(&[pow(&real, &Basic::int(2))?, pow(&i_part, &Basic::int(2))?])?)?;
+            continue;
+        }
         let (g, a, b) = split_surds(&den)?;
         let a: Basic = mul(&[a, sqrt(&g)?])?;
         let minus_b: Basic = crate::core::mul::neg(&b)?;
@@ -288,15 +312,20 @@ fn ispow2(d: &Basic, symbolic: bool, log2: bool) -> PolyResult<bool> {
     Ok(false)
 }
 
-fn radsimp_numerator(rterms: &[(Basic, Basic)]) -> PolyResult<Basic> {
-    let s = |i: usize| sqrt(&rterms[i].0);
+/// The conjugate factor of SymPy's `_num` for two, three or four radical
+/// terms `(A, a)` meaning `r*a`, `r` the square root of `A` in `roots`: the
+/// radicals as they are in the denominator (SymPy takes `sqrt(A)`, which is
+/// `-sqrt(x)*sqrt(y)` for `A = x*y` and negative `x` and `y`)
+/// (`_radsimp_numerator`).
+fn radsimp_numerator(rterms: &[(Basic, Basic)], roots: &[Basic]) -> PolyResult<Basic> {
+    let s = |i: usize| -> PolyResult<Basic> { Ok(roots[i].clone()) };
     let c = |i: usize| rterms[i].1.clone();
     let big = |i: usize| rterms[i].0.clone();
     let p = |x: &Basic, k: i64| pow(x, &Basic::int(k));
     let m = |v: Vec<Basic>| mul(&v);
     let n = |k: i64| Basic::int(k);
     match rterms.len() {
-        1 => sqrt(&rterms[0].0),
+        1 => s(0),
         2 => add(&[m(vec![s(0)?, c(0)])?, m(vec![n(-1), s(1)?, c(1)])?]),
         3 => {
             let first: Basic = add(&[
@@ -400,7 +429,7 @@ fn conjugate_nonzero(num: &Basic) -> PolyResult<bool> {
 }
 
 fn handle(x: &Basic, symbolic: bool, max_terms: usize, generic: bool) -> PolyResult<Basic> {
-    use super::powsimp::{powdenest, powsimp_default};
+    use super::powsimp::powdenest;
     if x.args().is_empty() {
         return Ok(x.clone());
     }
@@ -517,7 +546,7 @@ fn handle(x: &Basic, symbolic: bool, max_terms: usize, generic: bool) -> PolyRes
             .iter()
             .map(|(k, _)| Basic::new(Head::Tuple, k.clone()))
             .collect();
-        let order: Vec<Basic> = crate::core::sorting::ordered(tuples);
+        let mut order: Vec<Basic> = crate::core::sorting::ordered(tuples);
         let mut rterms: Vec<(Basic, Basic)> = Vec::new();
         for t in &order {
             let (k, v) = collected.iter().find(|(k, _)| k.as_slice() == t.args()).expect("a key");
@@ -533,10 +562,12 @@ fn handle(x: &Basic, symbolic: bool, max_terms: usize, generic: bool) -> PolyRes
             // without end: radsimp(1/(sqrt(-I) - 2)) never returned, as in
             // SymPy)
             let mut kept: Vec<(Basic, Basic)> = Vec::new();
+            let mut kept_order: Vec<Basic> = Vec::new();
             let mut written: Vec<Basic> = Vec::new();
-            for (t, term) in order.iter().zip(rterms) {
+            for (t, term) in order.into_iter().zip(rterms) {
                 if !vanishes(&term.1) {
-                    written.push(mul(&[radicals[t].clone(), term.1.clone()])?);
+                    written.push(mul(&[radicals[&t].clone(), term.1.clone()])?);
+                    kept_order.push(t);
                     kept.push(term);
                 }
             }
@@ -544,6 +575,7 @@ fn handle(x: &Basic, symbolic: bool, max_terms: usize, generic: bool) -> PolyRes
                 return Ok(x.clone());
             }
             d = add(&written)?;
+            order = kept_order;
             rterms = kept;
         }
         let nrad: usize = rterms.len() - usize::from(is_one(&rterms[0].0));
@@ -575,7 +607,10 @@ fn handle(x: &Basic, symbolic: bool, max_terms: usize, generic: bool) -> PolyRes
             }
             break;
         }
-        let num: Basic = powsimp_default(&radsimp_numerator(&rterms)?)?;
+        // (not powsimp of it, which SymPy takes: sqrt(2)*sqrt(2 + I) became
+        // sqrt(4 + 2*I), another radical than those of d)
+        let roots: Vec<Basic> = order.iter().map(|t| radicals[t].clone()).collect();
+        let num: Basic = radsimp_numerator(&rterms, &roots)?;
         let new_d: Basic = powdenest(&mexpand(&mul(&[d, num.clone()])?)?, false, false)?;
         if !generic
             && rterms.len() > 1

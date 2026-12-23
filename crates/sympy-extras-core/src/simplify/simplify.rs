@@ -86,8 +86,11 @@ fn gooda(a: &Basic, force: bool) -> bool {
 }
 
 fn goodlog(l: &Basic, force: bool) -> bool {
+    // (SymPy's test is `is_nonpositive is not False`, which takes the
+    // arguments known to be negative: log(p) + log(q) became log(p*q) for
+    // negative p and q)
     let a: Basic = arg(l);
-    is_true(&a, Predicate::positive) || (force && is(&a, Predicate::nonpositive) != Some(false))
+    is_true(&a, Predicate::positive) || (force && is(&a, Predicate::nonpositive).is_none())
 }
 
 fn combine_node(node: &Basic, force: bool) -> PolyResult<Basic> {
@@ -1025,6 +1028,13 @@ fn sum_add(this: &Basic, other: &Basic, method: usize, o: &Options) -> PolyResul
         let factors: Vec<Basic> = make_args(val, false);
         let sumv: Basic = factors.iter().find(|f| is_sum(f)).expect("a sum").clone();
         let constant: Basic = mul(&factors.iter().filter(|f| **f != sumv).cloned().collect::<Vec<Basic>>())?;
+        let free = constant.free_symbols();
+        if sumv.args()[1..].iter().any(|l| free.contains(&l.args()[0])) {
+            // a factor with a free symbol named as the index would be
+            // captured by the sum: x*Sum(x, (x, 1, m)) became Sum(x**2, (x, 1,
+            // m)) (SymPy's bug)
+            return Ok(val.clone());
+        }
         crate::concrete::expr_with_limits::sum_(&mul(&[constant, sumv.args()[0].clone()])?, &sumv.args()[1..])
     };
     let rself: Basic = if this.is_mul() { refactor(this)? } else { this.clone() };
@@ -1102,13 +1112,15 @@ pub fn product_simplify(s: &Basic, o: &Options) -> PolyResult<Basic> {
             if used[i] {
                 continue;
             }
-            // SymPy's loop keeps the first p_term1 of the pass (it is not
-            // refreshed after a merge, unlike sum_combine)
-            let p_term1: Basic = p_t[i].clone();
+            let mut p_term1: Basic = p_t[i].clone();
             for j in 0..p_t.len() {
                 if !used[j] && i != j {
                     let tmp_prod: Basic = product_mul(&p_term1, &p_t[j], method, o)?;
                     if is_product(&tmp_prod) {
+                        // (the bug, SymPy's: the third product was joined
+                        // with the first one instead of the joined one, and
+                        // the second factor was lost)
+                        p_term1 = tmp_prod.clone();
                         p_t[i] = tmp_prod;
                         used[j] = true;
                     }

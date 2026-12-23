@@ -21,12 +21,12 @@ fn isprime(n: &Bound<'_, PyAny>) -> PyResult<bool> {
 
 #[pyfunction]
 fn is_strong_probable_prime(n: &Bound<'_, PyAny>, base: &Bound<'_, PyAny>) -> PyResult<bool> {
-    Ok(pt::is_strong_probable_prime(&extract_int(n)?, &extract_int(base)?))
+    pt::is_strong_probable_prime(&extract_int(n)?, &extract_int(base)?).map_err(err)
 }
 
 #[pyfunction]
 fn is_strong_lucas_probable_prime(n: &Bound<'_, PyAny>) -> PyResult<bool> {
-    Ok(pt::is_strong_lucas_probable_prime(&extract_int(n)?))
+    pt::is_strong_lucas_probable_prime(&extract_int(n)?).map_err(err)
 }
 
 #[pyfunction]

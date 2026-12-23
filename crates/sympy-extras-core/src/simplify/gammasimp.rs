@@ -740,7 +740,8 @@ pub fn gammasimp_with(expr: &Basic, generic: bool) -> PolyResult<Basic> {
     }
     // a binomial with an upper index which may be a negative integer is
     // not the quotient of gamma functions at every integer point
-    checked_at_integer_points(expr, &found, &negative_upper_binomials(expr), &gammasimp, true)
+    let checked: Basic = checked_at_integer_points(expr, &found, &negative_upper_binomials(expr), &gammasimp, true)?;
+    checked_at_denominator_roots(expr, &found, &checked)
 }
 
 /// `gammasimp` for generic values of the symbols (`_gammasimp_generic`):
@@ -952,8 +953,228 @@ pub fn combsimp_with(expr: &Basic, generic: bool) -> PolyResult<Basic> {
             .into_iter()
             .filter(|b| !risky.contains(b)),
     );
+    if !generic {
+        let Some(factorial_cases) = rising_factorial_cases(expr, &found)? else {
+            if expr.is_add() {
+                let terms: Vec<Basic> = expr.args().iter().map(combsimp).collect::<PolyResult<_>>()?;
+                return add(&terms);
+            }
+            return Ok(expr.clone());
+        };
+        if !factorial_cases.is_empty() {
+            if !checked.is_empty() {
+                // (cases of two kinds: not combined)
+                return Ok(expr.clone());
+            }
+            let rest: Basic = checked_at_denominator_roots(expr, &found, &found)?;
+            return joined_cases(factorial_cases, &rest);
+        }
+    }
     let again = move |term: &Basic| combsimp_with(term, generic);
-    checked_at_integer_points(expr, &found, &checked, &again, !generic)
+    let result: Basic = checked_at_integer_points(expr, &found, &checked, &again, !generic)?;
+    if generic {
+        Ok(result)
+    } else {
+        checked_at_denominator_roots(expr, &found, &result)
+    }
+}
+
+fn boolean_true() -> Basic {
+    Basic::atom(Head::BooleanTrue)
+}
+
+/// Whether the expression has `zoo`, `nan` or `oo` in it.
+fn has_unbounded(e: &Basic) -> bool {
+    e.preorder()
+        .iter()
+        .any(|n| matches!(n.head(), Head::ComplexInfinity | Head::NaN | Head::Infinity))
+}
+
+/// The pairs of a `Piecewise`, `None` for another expression.
+fn piecewise_pairs(e: &Basic) -> Option<Vec<(Basic, Basic)>> {
+    if !matches!(e.head(), Head::Piecewise) {
+        return None;
+    }
+    Some(
+        e.args()
+            .iter()
+            .map(|pair| (pair.args()[0].clone(), pair.args()[1].clone()))
+            .collect(),
+    )
+}
+
+/// `rest` after the cases `Eq(symbol, value)` of one symbol: its own cases
+/// follow them, without those which only hold where the symbol is 0, when
+/// it is nonnegative and 0 is one of the cases (`Eq(k, -m)` for nonnegative
+/// `k` and `m`, after `Eq(m, 0)`) (`_joined_cases`).
+fn joined_cases(cases: Vec<(Basic, Basic)>, rest: &Basic) -> PolyResult<Basic> {
+    use crate::core::basic::RelOp;
+    use crate::functions::elementary::piecewise::piecewise;
+    let mut joined: Vec<(Basic, Basic)> = cases;
+    let Some(pairs) = piecewise_pairs(rest) else {
+        joined.push((rest.clone(), boolean_true()));
+        return piecewise(&joined);
+    };
+    let mut positive: Vec<(Basic, Basic)> = Vec::new();
+    for (_, cond) in &joined {
+        if matches!(cond.head(), Head::Relational(RelOp::Eq))
+            && cond.args()[0].is_symbol()
+            && cond.args()[1] == Basic::zero()
+            && is(&cond.args()[0], Predicate::nonnegative) == Some(true)
+            && !positive.iter().any(|(s, _)| *s == cond.args()[0])
+        {
+            let dummy: Basic =
+                crate::core::Dummy::new("positive", &[(Predicate::integer, true), (Predicate::positive, true)]).0;
+            positive.push((cond.args()[0].clone(), dummy));
+        }
+    }
+    for (value, cond) in pairs {
+        let there: Basic = crate::core::subs::subs_mapping(&cond, &positive)?;
+        if !matches!(there.head(), Head::BooleanFalse) {
+            joined.push((value, cond));
+        }
+    }
+    piecewise(&joined)
+}
+
+/// Whether `found` has the value of `given` at every point with small
+/// integers for its symbols (one or two, integers) where `given` is finite
+/// (`_equal_at_integers`). The arguments of the factorials are linear in
+/// the symbols: the points taken reach every combination of their signs
+/// when their coefficients and constants are small.
+fn equal_at_integers(given: &Basic, found: &Basic) -> PolyResult<bool> {
+    let symbols: Vec<Basic> = ordered(given.free_symbols().into_iter().filter(|s| s.is_symbol()).collect());
+    if !(1..=2).contains(&symbols.len()) || symbols.iter().any(|s| is(s, Predicate::integer) != Some(true)) {
+        return Ok(false);
+    }
+    let mut size: i64 = 0;
+    for node in given.preorder() {
+        if crate::core::expr::is_integer_class(&node) {
+            let Some(c) = to_int(&node).and_then(i64::checked_abs) else {
+                return Ok(false);
+            };
+            size = size.max(c);
+        }
+    }
+    if size > 4 {
+        return Ok(false);
+    }
+    let reach: i64 = 3 + size;
+    // the points, the values of the last symbol varying first
+    let mut points: Vec<Vec<(Basic, Basic)>> = vec![Vec::new()];
+    for s in &symbols {
+        let (low, high) = symbol_bounds(s);
+        let mut longer: Vec<Vec<(Basic, Basic)>> = Vec::new();
+        for point in &points {
+            for v in -reach..=reach {
+                if low.map_or(true, |l| i128::from(v) >= l) && high.map_or(true, |h| i128::from(v) <= h) {
+                    let mut next: Vec<(Basic, Basic)> = point.clone();
+                    next.push((s.clone(), int(v)));
+                    longer.push(next);
+                }
+            }
+        }
+        points = longer;
+    }
+    for point in &points {
+        crate::timeout::check()?;
+        let there: Basic = crate::core::subs::subs_mapping(given, point)?;
+        if has_unbounded(&there) {
+            continue;
+        }
+        if there != crate::core::subs::subs_mapping(found, point)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The cases of `found` at the integer points where a rising or falling
+/// factorial of `given` is no quotient of gamma functions
+/// (`_rising_factorial_cases`): `rf(x, k)` is `gamma(x + k)/gamma(x)` for
+/// `x > 0` and `ff(x, k)` is `gamma(x + 1)/gamma(x - k + 1)` for `x >= 0`, and
+/// both gamma functions may have a pole at another integer `x`, where the
+/// simplified quotient may be another number (SymPy's `combsimp(rf(m, m))`
+/// is `factorial(2*m)/(2*factorial(m))`, 1/2 at `m = 0` instead of 1, and
+/// its `combsimp(ff(m - 1, m))` is 0, 1 there). `None` when these points are
+/// infinitely many, or not found, unless both sides agree at the integers
+/// around 0 (`ff(n, k)/factorial(n)`, 0 for `n < 0`). The factorials of
+/// arguments not known to be integers are not looked at.
+fn rising_factorial_cases(given: &Basic, found: &Basic) -> PolyResult<Option<Vec<(Basic, Basic)>>> {
+    let unless_equal = || -> PolyResult<Option<Vec<(Basic, Basic)>>> {
+        Ok(if equal_at_integers(given, found)? {
+            Some(Vec::new())
+        } else {
+            None
+        })
+    };
+    let mut points: Vec<(Basic, i128)> = Vec::new();
+    let factorials: Vec<Basic> = given.atoms(Some(&|n: &Basic| {
+        n.is_function(Function::RisingFactorial) || n.is_function(Function::FallingFactorial)
+    }));
+    for node in &factorials {
+        let base: &Basic = &node.args()[0];
+        if is(base, Predicate::integer) != Some(true) {
+            continue;
+        }
+        // regular where argument >= 1
+        let argument: Basic = if node.is_function(Function::RisingFactorial) {
+            base.clone()
+        } else {
+            add(&[base.clone(), one()])?
+        };
+        if is(&argument, Predicate::positive) == Some(true) {
+            continue;
+        }
+        let symbols: Vec<Basic> = argument.free_symbols().into_iter().collect();
+        if symbols.len() != 1 || !symbols[0].is_symbol() || is(&symbols[0], Predicate::integer) != Some(true) {
+            return unless_equal();
+        }
+        let symbol: &Basic = &symbols[0];
+        let Some((slope, constant)) = linear(&argument, symbol)? else {
+            return unless_equal();
+        };
+        let zero: Rat = Rat::from(0);
+        if slope == zero {
+            return unless_equal();
+        }
+        let (mut low, mut high) = symbol_bounds(symbol);
+        // slope*symbol + constant <= 0
+        let (p, q) = rat_parts(&(-constant / slope.clone()));
+        if slope > zero {
+            let last: i128 = p.div_euclid(q);
+            high = Some(high.map_or(last, |h| h.min(last)));
+        } else {
+            let last: i128 = -((-p).div_euclid(q));
+            low = Some(low.map_or(last, |l| l.max(last)));
+        }
+        let (Some(low), Some(high)) = (low, high) else {
+            return unless_equal();
+        };
+        if high - low >= 10 {
+            return unless_equal();
+        }
+        for value in low..=high {
+            let point: (Basic, i128) = (symbol.clone(), value);
+            if !points.contains(&point) {
+                points.push(point);
+            }
+        }
+    }
+    if points.iter().any(|(s, _)| *s != points[0].0) {
+        return Ok(None);
+    }
+    points.sort_by_key(|(_, value)| *value);
+    let mut cases: Vec<(Basic, Basic)> = Vec::new();
+    for (symbol, value) in &points {
+        let at: Basic = Basic::integer((*value).into());
+        let there: Basic = crate::core::subs::subs(given, symbol, &at)?;
+        if there == crate::core::subs::subs(found, symbol, &at)? || has_unbounded(&there) {
+            continue;
+        }
+        cases.push((there, crate::core::relational::eq(symbol, &at)?));
+    }
+    Ok(Some(cases))
 }
 
 /// `found`, the simplified form of `given` through gamma functions, where it
@@ -1044,6 +1265,136 @@ fn checked_at_integer_points(
     }
     // term by term: a binomial which stays as it is needs no proof
     term_by_term()
+}
+
+/// `result` when it is neither `found` nor cases with `found` as their last
+/// branch (the expression stays); otherwise `found` (after the cases which
+/// the binomials gave) with cases for the integer points where a polynomial
+/// factor of one of its denominators is 0 and `given` may be finite, `given`
+/// when they are not known (`_checked_at_denominator_roots`).
+///
+/// The simplified form has removable singularities there: `gammasimp(1/(
+/// factorial(n - k + 2)*factorial(k - n - 2)))` was `1/((k - n - 2)*gamma(k -
+/// n)*gamma(n - k + 1))`, `1/(0*zoo)` (`nan`) at `k = n + 2`, where the
+/// expression is 1. On the hyperplane of a root, an equation `s = ...` for a
+/// symbol of coefficient 1 or -1, the case is `given` there, as it stands; a
+/// hyperplane where `given` is not finite has none.
+fn checked_at_denominator_roots(given: &Basic, found: &Basic, result: &Basic) -> PolyResult<Basic> {
+    let mut joined: Vec<(Basic, Basic)> = Vec::new();
+    if result != found {
+        // the cases of the binomials: their last branch is found, with the
+        // same roots
+        let Some(mut pairs) = piecewise_pairs(result) else {
+            return Ok(result.clone());
+        };
+        match pairs.pop() {
+            Some((value, cond)) if value == *found && matches!(cond.head(), Head::BooleanTrue) => {}
+            _ => return Ok(result.clone()),
+        }
+        joined = pairs;
+    }
+    let Some(cases) = denominator_cases(given, found)? else {
+        return Ok(given.clone());
+    };
+    let earlier: usize = joined.len();
+    for (value, condition) in cases {
+        if !joined[..earlier].iter().any(|(_, c)| *c == condition) {
+            joined.push((value, condition));
+        }
+    }
+    if joined.len() == earlier {
+        return Ok(result.clone());
+    }
+    joined.push((found.clone(), boolean_true()));
+    crate::functions::elementary::piecewise::piecewise(&joined)
+}
+
+/// The cases of [`checked_at_denominator_roots`], `None` when a root is not
+/// a value of one symbol in the others (`_denominator_cases`). Only the
+/// factors whose symbols are all integers are looked at (another symbol is
+/// generic, as elsewhere).
+fn denominator_cases(given: &Basic, found: &Basic) -> PolyResult<Option<Vec<(Basic, Basic)>>> {
+    use crate::core::add::sub;
+    use crate::core::expr::{polynomial_like, PolynomialKind};
+    use crate::core::function::expand_default;
+    use crate::core::subs::subs;
+    let mut cases: Vec<(Basic, Basic)> = Vec::new();
+    let mut seen: Vec<Basic> = Vec::new();
+    for term in crate::core::expr::terms_of(found) {
+        for factor in factors_of(&term) {
+            let (base, exponent) = as_base_exp(&factor)?;
+            if is(&exponent, Predicate::negative) != Some(true) || seen.contains(&base) {
+                continue;
+            }
+            if base.is_function(Function::Binomial) || base.is_function(Function::Factorial) || is_gamma(&base) {
+                continue;
+            }
+            let mut symbols: Vec<Basic> = base.free_symbols().into_iter().filter(|x| x.is_symbol()).collect();
+            symbols.sort_by_key(|x| x.to_string());
+            if symbols.is_empty()
+                || symbols.iter().any(|x| is(x, Predicate::integer) != Some(true))
+                || is(&base, Predicate::zero) == Some(false)
+            {
+                continue;
+            }
+            seen.push(base.clone());
+            if polynomial_like(&base, &symbols, PolynomialKind::Polynomial) != Some(true) {
+                return Ok(None);
+            }
+            let mut solved: Option<(Basic, Basic)> = None;
+            let mut rootless: bool = false;
+            for symbol in &symbols {
+                let constant: Basic = subs(&base, symbol, &Basic::zero())?;
+                let slope: Basic = expand_default(&sub(&subs(&base, symbol, &one())?, &constant)?)?;
+                let line: Basic = add(&[mul(&[slope.clone(), symbol.clone()])?, constant.clone()])?;
+                if expand_default(&sub(&base, &line)?)? != Basic::zero() {
+                    continue;
+                }
+                if slope == one() || slope == Basic::negative_one() {
+                    let value: Basic = mul(&[Basic::negative_one(), slope, constant])?;
+                    solved = Some((symbol.clone(), expand_default(&value)?));
+                    break;
+                }
+                if let (1, Some(a), Some(c)) = (symbols.len(), slope.as_rational(), constant.as_rational()) {
+                    if *a != Rat::from(0) {
+                        let root: Basic = Basic::from_rational(-c.clone() / a.clone());
+                        if root.is_integer_value() {
+                            solved = Some((symbol.clone(), root));
+                        } else {
+                            rootless = true;
+                        }
+                        break;
+                    }
+                }
+            }
+            if rootless {
+                continue;
+            }
+            let Some((symbol, value)) = solved else {
+                return Ok(None);
+            };
+            if let (true, Some(v)) = (value.is_integer_value(), value.as_rational()) {
+                let v: Int = crate::numbers::numer(v);
+                let (low, high) = symbol_bounds(&symbol);
+                if low.is_some_and(|l| v < Int::from(l)) || high.is_some_and(|h| v > Int::from(h)) {
+                    continue;
+                }
+            }
+            let at: Basic = subs(given, &symbol, &value)?;
+            if has_unbounded(&at) || is(&at, Predicate::finite) == Some(false) {
+                continue;
+            }
+            if at == subs(found, &symbol, &value)? {
+                continue;
+            }
+            let condition: Basic = crate::core::relational::eq(&symbol, &value)?;
+            if matches!(condition.head(), Head::BooleanFalse) {
+                continue;
+            }
+            cases.push((at, condition));
+        }
+    }
+    Ok(Some(cases))
 }
 
 /// The argument `m` of a factorial (or `m + 1` of a gamma function) of a

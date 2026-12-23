@@ -4,8 +4,9 @@
 //! trigonometric forms), `trigsimp` with the methods `matching` and `fu`
 //! (the others are not ported, as in the Python), and `exptrigsimp`.
 
+use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function, Head};
-use crate::core::expr::{as_coeff_mul, as_powers_dict, factors_of, is_false};
+use crate::core::expr::{as_coeff_mul, as_powers_dict, factors_of, is_false, is_true};
 use crate::error::{not_ported, PolyResult};
 
 use super::fu::{
@@ -288,11 +289,17 @@ fn exp_products(b: &Basic) -> R {
         if crate::core::expr::is_integer_class(&x) && x == Basic::zero() {
             continue;
         }
+        // (a*b)**m is a**m*b**m for an integer m or a positive a: SymPy does
+        // not look, and (exp(x) - 1)**(1/3) became (-1)**(1/3)*(1 -
+        // exp(x))**(1/3), another root for x > 0
+        let integer: bool = is_true(m, Predicate::integer);
         let v: Basic = sub(&get_or_zero(&newd, k), m)?;
         set(&mut newd, k.clone(), v);
         let signed_exp: Basic = mul(&[Basic::int(sign), crate::core::power::pow(&e_const, &x)?])?;
         let one_minus: Basic = sub(&Basic::one(), &signed_exp)?;
-        if ee == mul(&[Basic::negative_one(), x.clone(), m.clone(), half.clone()])? {
+        if (integer || is_true(&x, Predicate::extended_real))
+            && ee == mul(&[Basic::negative_one(), x.clone(), m.clone(), half.clone()])?
+        {
             let v: Basic = sub(&get_or_zero(&newd, &e_const), &ee)?;
             set(&mut newd, e_const.clone(), v);
             ee = Basic::zero();
@@ -304,7 +311,9 @@ fn exp_products(b: &Basic) -> R {
             };
             let v: Basic = crate::core::add::add(&[get_or_zero(&newd, &key), m.clone()])?;
             set(&mut newd, key, v);
-        } else if get_or_zero(&newd, &one_minus) == crate::core::mul::neg(m)? {
+        } else if (integer || is_true(&one_minus, Predicate::positive))
+            && get_or_zero(&newd, &one_minus) == crate::core::mul::neg(m)?
+        {
             newd.retain(|(a, _)| *a != one_minus);
             let hx: Basic = mul(&[x.clone(), half.clone()])?;
             let key: Basic = if sign == 1 {
@@ -318,6 +327,9 @@ fn exp_products(b: &Basic) -> R {
             };
             let v: Basic = crate::core::add::add(&[get_or_zero(&newd, &key), m.clone()])?;
             set(&mut newd, key, v);
+        } else if !(integer || is_true(&c, Predicate::positive)) {
+            let v: Basic = crate::core::add::add(&[get_or_zero(&newd, k), m.clone()])?;
+            set(&mut newd, k.clone(), v);
         } else {
             let key: Basic = crate::core::add::add(&[Basic::one(), signed_exp])?;
             let v: Basic = crate::core::add::add(&[get_or_zero(&newd, &key), m.clone()])?;
