@@ -5,8 +5,7 @@
 //! `partition`: evaluation, derivatives, facts and values (`catalan` by the
 //! gamma function, `fibonacci` and `lucas` by Binet's formula, `harmonic`
 //! by digamma and zeta; mpmath's `bell` of a non-integer is not ported).
-//! The number-theoretic functions of the module are in
-//! [`super::numbertheory`], the `rewrite` rules in [`super::rewrites`].
+//! The number-theoretic functions of the module are not ported yet.
 
 use crate::core::add::{add, sub};
 use crate::core::assumptions::{facts_of, FactList, Predicate};
@@ -51,16 +50,6 @@ fn huge() -> PolyError {
     not_ported("a combinatorial number of a huge index")
 }
 
-/// The index of a number whose loop takes one step an index: the Python
-/// computes these in seconds up to a million (the time limit stops the
-/// loop), further up it fills the memory.
-fn long(k: i64) -> PolyResult<i64> {
-    if k.abs() > 1_000_000 {
-        return Err(huge());
-    }
-    Ok(k)
-}
-
 fn checked(k: i64) -> PolyResult<i64> {
     if k.abs() > 20_000 {
         return Err(huge());
@@ -76,15 +65,14 @@ fn binomial(n: i64, k: i64) -> Int {
     r
 }
 
-fn fibonacci_number(n: i64) -> PolyResult<Int> {
+fn fibonacci_number(n: i64) -> Int {
     let (mut a, mut b) = (Int::ZERO, Int::ONE);
     for _ in 0..n {
-        crate::timeout::check()?;
         let next: Int = &a + &b;
         a = b;
         b = next;
     }
-    Ok(a)
+    a
 }
 
 fn stirling2(n: i64, k: i64) -> Int {
@@ -108,12 +96,11 @@ fn stirling2(n: i64, k: i64) -> Int {
     total / f
 }
 
-fn partitions(n: i64) -> PolyResult<Int> {
+fn partitions(n: i64) -> Int {
     let n: usize = n as usize;
     let mut p: Vec<Int> = vec![Int::ZERO; n + 1];
     p[0] = Int::ONE;
     for m in 1..=n {
-        crate::timeout::check()?;
         let mut total: Int = Int::ZERO;
         let mut k: usize = 1;
         loop {
@@ -137,7 +124,7 @@ fn partitions(n: i64) -> PolyResult<Int> {
         }
         p[m] = total;
     }
-    Ok(p[n].clone())
+    p[n].clone()
 }
 
 fn bernoulli_number(n: usize) -> Rat {
@@ -236,19 +223,18 @@ fn fibonacci_eval(args: &[Basic]) -> PolyResult<Basic> {
     let Some(k) = as_int(n) else {
         return Ok(node(Function::Fibonacci, args.to_vec()));
     };
-    let k: i64 = if args.len() == 1 { long(k)? } else { k };
+    let k: i64 = checked(k)?;
     if args.len() == 1 {
         if k < 0 {
             return mul(&[pow(&Basic::negative_one(), &int(k + 1))?, fibonacci(&int(-k), None)?]);
         }
-        return Ok(big(fibonacci_number(k)?));
+        return Ok(big(fibonacci_number(k)));
     }
     if k < 1 {
         return Err(value_error(
             "Fibonacci polynomials are defined only for positive integer indices.".to_string(),
         ));
     }
-    let k: i64 = checked(k)?;
     let x: &Basic = &args[1];
     let mut previous: Vec<Int> = vec![Int::ONE];
     let mut current: Vec<Int> = vec![Int::ZERO, Int::ONE];
@@ -371,11 +357,10 @@ fn harmonic_eval(args: &[Basic]) -> PolyResult<Basic> {
         return Ok(if m == Basic::one() { Basic::zoo() } else { Basic::nan() });
     }
     if k >= 0 {
-        let k: i64 = long(k)?;
+        let k: i64 = checked(k)?;
         if let Some(order) = order {
             let mut total: Rat = Rat::ZERO;
             for j in 1..=k {
-                crate::timeout::check()?;
                 let mut p: Int = Int::ONE;
                 for _ in 0..order {
                     p *= Int::from(j);
@@ -386,7 +371,6 @@ fn harmonic_eval(args: &[Basic]) -> PolyResult<Basic> {
         }
         let mut terms: Vec<Basic> = Vec::new();
         for j in 1..=k {
-            crate::timeout::check()?;
             terms.push(pow(&int(j), &mul(&[Basic::negative_one(), m.clone()])?)?);
         }
         return add(&terms);
@@ -511,7 +495,7 @@ fn partition_eval(n: &Basic) -> PolyResult<Basic> {
         return Ok(Basic::one());
     }
     if let Some(k) = as_int(n) {
-        return Ok(big(partitions(long(k)?)?));
+        return Ok(big(partitions(checked(k)?)));
     }
     Ok(node(Function::Partition, vec![n.clone()]))
 }
@@ -767,7 +751,7 @@ pub fn number_value(f: Function, values: &[Complex], prec: usize) -> Option<Comp
             if k < 0 {
                 return Some(c_int(0, prec));
             }
-            let v: Int = partitions(long(k).ok()?).ok()?;
+            let v: Int = partitions(k.min(20_000));
             complex_real(real_int(&v, wp), wp)
         }
         _ => return None,

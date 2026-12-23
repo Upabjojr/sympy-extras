@@ -2,7 +2,7 @@
 //! of a node (`_evaluated`) and the expansion with the hints `mul` and
 //! `multinomial` ([`expand_mul`], [`expand_multinomial`]). The other hints
 //! (`power_base`, `power_exp`, `log`, `func`, `trig`, `complex`), the
-//! derivatives and `Subs` are here too.
+//! derivatives, `Lambda` and `Subs` are not ported yet.
 
 use crate::error::PolyResult;
 use crate::numbers::*;

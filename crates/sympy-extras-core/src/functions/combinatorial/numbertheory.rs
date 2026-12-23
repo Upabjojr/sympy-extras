@@ -159,7 +159,7 @@ fn divisor_sigma_eval(args: &[Basic]) -> PolyResult<Basic> {
     }
     if let Some(order) = as_int(&k) {
         let order: u64 = u64::try_from(&order).map_err(|_| not_ported("a huge divisor order"))?;
-        if order > 1_000_000 {
+        if order > 10_000 {
             return Err(not_ported("a huge divisor order"));
         }
         let mut product: Int = Int::ONE;
@@ -419,27 +419,25 @@ fn small(n: &Basic) -> PolyResult<Option<i64>> {
 
 fn tribonacci_eval(args: &[Basic]) -> PolyResult<Basic> {
     let n: &Basic = &args[0];
-    if matches!(n.head(), Head::Infinity) {
-        return Ok(Basic::oo());
-    }
-    let Some(value) = as_int(n) else {
-        return Ok(node(Function::Tribonacci, args.to_vec()));
-    };
-    if value < Int::ZERO {
+    if as_int(n).is_some_and(|k| k < Int::ZERO) {
         return Err(value_error(
             "Tribonacci polynomials are defined only for non-negative integer indices.".to_string(),
         ));
     }
-    // (one step an index for the numbers, a polynomial an index for the polynomials)
-    let bound: i64 = if args.len() == 1 { 1_000_000 } else { 20_000 };
-    let k: i64 = i64::try_from(&value)
-        .ok()
-        .filter(|k| *k <= bound)
-        .ok_or_else(|| not_ported("a huge index"))?;
+    if matches!(n.head(), Head::Infinity) {
+        return Ok(Basic::oo());
+    }
+    let Some(k) = small(n)? else {
+        return Ok(node(Function::Tribonacci, args.to_vec()));
+    };
+    if k < 0 {
+        return Err(value_error(
+            "Tribonacci polynomials are defined only for non-negative integer indices.".to_string(),
+        ));
+    }
     if args.len() == 1 {
         let (mut a, mut b, mut c) = (Int::ZERO, Int::ONE, Int::ONE);
         for _ in 0..k {
-            crate::timeout::check()?;
             let next: Int = &a + &b + &c;
             a = b;
             b = c;
@@ -450,7 +448,6 @@ fn tribonacci_eval(args: &[Basic]) -> PolyResult<Basic> {
     let x: &Basic = &args[1];
     let mut polys: Vec<Vec<Int>> = vec![vec![Int::ZERO], vec![Int::ONE], vec![Int::ZERO, Int::ZERO, Int::ONE]];
     for _ in 3..=k {
-        crate::timeout::check()?;
         let len: usize = polys.len();
         let (p1, p2, p3) = (&polys[len - 1], &polys[len - 2], &polys[len - 3]);
         let size: usize = (p1.len() + 2).max(p2.len() + 1).max(p3.len());
@@ -475,30 +472,23 @@ fn tribonacci_eval(args: &[Basic]) -> PolyResult<Basic> {
     add(&terms)
 }
 
-fn motzkin_number(n: i64) -> PolyResult<Int> {
+fn motzkin_number(n: i64) -> Int {
     let mut values: Vec<Int> = vec![Int::ONE, Int::ONE];
     for k in 2..=n {
-        crate::timeout::check()?;
         let k_u: usize = k as usize;
         let next: Int =
             (Int::from(2 * k + 1) * &values[k_u - 1] + Int::from(3 * k - 3) * &values[k_u - 2]) / Int::from(k + 2);
         values.push(next);
     }
-    Ok(values[n as usize].clone())
+    values[n as usize].clone()
 }
 
 /// The Motzkin number `M_n`, `1, 1, 2, 4, 9, 21, ...` (SymPy's `motzkin(n)` is
 /// the number of `n - 1`).
 fn motzkin_eval(n: &Basic) -> PolyResult<Basic> {
-    match as_int(n) {
-        Some(k) if k >= Int::ZERO => {
-            // (every number is kept: the memory grows as the square of the index)
-            let k: i64 = i64::try_from(&k)
-                .ok()
-                .filter(|k| *k <= 200_000)
-                .ok_or_else(|| not_ported("a huge index"))?;
-            Ok(Basic::integer(motzkin_number(k)?))
-        }
+    let k: Option<i64> = small(n)?;
+    match k {
+        Some(k) if k >= 0 => Ok(Basic::integer(motzkin_number(k))),
         _ => Err(value_error(
             "The provided number must be a positive integer".to_string(),
         )),
@@ -507,6 +497,9 @@ fn motzkin_eval(n: &Basic) -> PolyResult<Basic> {
 
 fn andre_eval(n: &Basic) -> PolyResult<Basic> {
     use crate::functions::special::zeta_functions::zeta;
+    if as_int(n).is_some_and(|k| k < Int::from(-2) && &k % Int::from(2) == Int::ZERO) {
+        return Ok(node(Function::Andre, vec![n.clone()])); // no value at an even negative integer, of any size
+    }
     match n.head() {
         Head::NaN => return Ok(Basic::nan()),
         Head::Infinity => return Ok(Basic::oo()),
@@ -514,9 +507,6 @@ fn andre_eval(n: &Basic) -> PolyResult<Basic> {
     }
     if is_true(n, Predicate::zero) {
         return Ok(Basic::one());
-    }
-    if as_int(n).is_some_and(|k| k < Int::from(-2) && &k % Int::from(2) == Int::ZERO) {
-        return Ok(node(Function::Andre, vec![n.clone()])); // no value at an even negative integer
     }
     let k: Option<i64> = small(n)?;
     if k == Some(-1) {

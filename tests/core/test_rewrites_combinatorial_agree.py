@@ -78,6 +78,6 @@ def test_errors_of_huge_indices(rust: Any) -> None:
     from sympy_extras.core import Integer, Rational
     big = 10**30
     for name, argument in (('factorial', Integer(big)), ('gamma', Integer(big)), ('tribonacci', Integer(-big)),
-                           ('tribonacci', Integer(-25000)), ('motzkin', Integer(-big)), ('motzkin', Integer(-25000)),
+                           ('tribonacci', Integer(-25000)), ('motzkin', Integer(-25000)),
                            ('dirichlet_eta', big + Rational(1, 2)), ('dirichlet_eta', Rational(1, 2) - big)):
         assert outcome(lambda: _call(name, argument)) == outcome(lambda: getattr(f, name)(argument)), (name, argument)

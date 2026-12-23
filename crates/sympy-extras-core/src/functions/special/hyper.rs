@@ -15,9 +15,10 @@
 //! for a moderate argument, `p = q + 1` for `|z| < 3/4`, a terminating
 //! series), `meijerg` by Slater's theorem (mpmath's `meijerg` and
 //! `hypercomb`: the parameters perturbed at poles); mpmath's continuations
-//! and `appellf1` values are not ported (no value). The series are in
-//! `core/series.rs` (`hyper_nseries`, `hyper_leading_term`),
-//! `hyper_at_one.rs` and `hyper_confluence.rs`.
+//! and `appellf1` values are not ported (no value). Not ported either: the series (`nseries`,
+//! `as_leading_term`), `hyperexpand`, and the `simplify` of the
+//! parameter differences (`sub` only: the differences of polynomial
+//! parameters are already canonical).
 
 // PORTED FROM SYMPY: sympy/functions/special/hyper.py (hyper, meijerg, _prep_tuple,
 // TupleParametersBase._eval_derivative, meijerg.nu, delta, get_period, appellf1)
