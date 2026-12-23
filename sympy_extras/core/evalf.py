@@ -20,7 +20,7 @@ import mpmath
 from ._precision import working_precision
 from .basic import Basic, SubsMapping
 from .coreerrors import PrecisionExhausted
-from .expr import Expr, UnevaluatedExpr, as_expr
+from .expr import Expr, as_expr
 from .numbers import mpf_to_fraction as _exact_fraction
 from .numbers import (AlgebraicNumber, CatalanType, EulerGammaType, Exp1, Float, GoldenRatioType,
     ImaginaryUnit, Number, Pi, TribonacciConstantType, dps_to_prec, fraction_to_mpf, number_from_fraction)
@@ -154,8 +154,6 @@ def _numeric_value_at(e: Expr, prec: int) -> Optional[mpmath.mpc]:
         return mpmath.mpc(0, 1)
     if isinstance(e, AlgebraicNumber):
         return _numeric_value_at(e.as_expr(), prec)
-    if isinstance(e, UnevaluatedExpr):
-        return _numeric_value_at(e.expr, prec)
     if isinstance(e, (Add, Mul)):
         parts = [_numeric_value_at(a, prec) for a in e.args]
         if any(p is None for p in parts):

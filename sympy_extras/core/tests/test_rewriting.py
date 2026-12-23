@@ -332,7 +332,7 @@ def test_rewrite_table_of_the_nodes_with_parameters_matches_sympy() -> None:
     theirs: dict[str, type[SympyBasic]] = {
         'Hyper': s.hyper, 'MeijerG': s.meijerg, 'ExprCondPair': SympyExprCondPair, 'IndexedRoot': IndexedRoot,
         'ComplexRootOf': s.CRootOf, 'Integral': s.Integral, 'RootSum': s.RootSum, 'Max': s.Max, 'Min': s.Min,
-        'UnevaluatedExpr': s.UnevaluatedExpr, 'AlgebraicNumber': s.AlgebraicNumber,
+        'AlgebraicNumber': s.AlgebraicNumber,
         'TranscendentalRoot': TranscendentalRoot, 'NonElementaryIntegral': NonElementaryIntegral,
         'ConditionSet': s.ConditionSet, 'ImageSet': s.ImageSet, 'Interval': s.Interval, 'FiniteSet': s.FiniteSet,
         'PointSet': s.FiniteSet, 'Union': s.Union, 'Intersection': s.Intersection, 'Complement': s.Complement,

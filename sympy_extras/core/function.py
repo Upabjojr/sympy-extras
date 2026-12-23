@@ -46,7 +46,7 @@ from .add import Add, add
 from .basic import Basic, NodePrinter, preorder_traversal
 from .containers import Tuple
 from .coreerrors import PoleError
-from .expr import AtomicExpr, Expr, ExprLike, UnevaluatedExpr, as_expr, factors_of, terms_of, to_expr
+from .expr import AtomicExpr, Expr, ExprLike, as_expr, factors_of, terms_of, to_expr
 from .kind import Kind, UndefinedKind
 from .mul import Mul, mul, neg
 from .numbers import Exp1, Float, Integer, Number, NumberSymbol, Rational, nan, oo, zoo
@@ -1829,7 +1829,7 @@ def _expand(e: Expr, deep: bool, distribute: bool, multinomial: bool, power_exp:
 
 def _expand_node(e: Expr, deep: bool, distribute: bool, multinomial: bool, power_exp: bool, log: bool,
                  power_base: bool, force: bool, memo: Optional[dict[Expr, Expr]]) -> Expr:
-    if deep and e.args and not isinstance(e, (Derivative, UnevaluatedExpr)):
+    if deep and e.args and not isinstance(e, Derivative):
         args = tuple(_expand(a, deep, distribute, multinomial, power_exp, log, power_base, force, memo)
                      if isinstance(a, Expr) else a for a in e.args)
         # SymPy's _expand_hint rebuilds a node only when an argument
@@ -2255,7 +2255,7 @@ def _expand_logs(e: Expr, deep: bool, force: bool, factor: bool) -> Expr:
     """The ``log`` hint of SymPy's ``expand``: the arguments first (with
     ``deep``), then the node."""
     from sympy_extras.functions.elementary.exponential import Log
-    if deep and e.args and not isinstance(e, (Derivative, UnevaluatedExpr)):
+    if deep and e.args and not isinstance(e, Derivative):
         args = tuple(_expand_logs(a, deep, force, factor) if isinstance(a, Expr) else a for a in e.args)
         if any(new is not old and new != old for new, old in zip(args, e.args)):
             e = as_expr(e._evaluated(args))
@@ -2501,7 +2501,7 @@ def _count(e: CountOpsArg, counts: dict[str, int]) -> None:
     if isinstance(e, Lambda):
         _count(e.expr, counts)
         return
-    if e.is_Order or e.is_Atom or isinstance(e, (Tuple, UnevaluatedExpr)) or type(e).__name__ == 'Dict':
+    if e.is_Order or e.is_Atom or isinstance(e, Tuple) or type(e).__name__ == 'Dict':
         for child in e.args:
             _count(child, counts)
         return

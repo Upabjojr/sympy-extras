@@ -36,7 +36,7 @@ from sympy.logic.boolalg import Boolean as SymPyBoolean
 from sympy.concrete.expr_with_limits import ExprWithLimits
 from sympy.functions.elementary.piecewise import ExprCondPair as SymPyExprCondPair
 from sympy.polys.polyerrors import GeneratorsNeeded
-from sympy.printing.precedence import precedence_traditional as sympy_precedence
+from sympy.printing.precedence import precedence as sympy_str_precedence, precedence_traditional as sympy_precedence
 from sympy.printing.pretty.pretty import PrettyPrinter as _SymPyPrettyPrinterBase
 from sympy.printing.pretty.pretty_symbology import pretty_use_unicode
 from sympy.printing.pretty.stringpict import prettyForm as SymPyPrettyForm
@@ -47,7 +47,7 @@ from sympy_extras.core.basic import Basic, ForeignPrint, NodePrinter, PrintSetti
 from sympy_extras.core.bridge import Bridge, RewriteTarget, register_bridge
 from sympy_extras.core.containers import Dict, Tuple
 from sympy_extras.core.assumptions import Facts, Truth
-from sympy_extras.core.expr import Expr, ExprLike, UnevaluatedExpr, as_expr, to_expr
+from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.function import (_FUNCTION_RANKS, AppliedUndef, Application, DefinedFunction, Derivative, Function,
     FunctionClass, Lambda, Subs, UndefinedFunction, WildFunction)
 from sympy_extras.core.kind import Kind, UndefinedKind
@@ -266,6 +266,10 @@ class _SymPyNodeMixin:
         if self._sympy_atom is not None:
             return str(sympy.srepr(self._sympy_atom))
         return None
+
+    def _foreign_precedence(self) -> Optional[int]:
+        # (UnevaluatedExpr(x + 1)**2 was printed x + 1**2: SymPy writes the wrapper as its content)
+        return int(sympy_str_precedence(self._sympy()))
 
     def _foreign_latex(self, settings: Mapping[str, PrintSetting]) -> Optional[ForeignPrint]:
         return _latex_by_sympy(self._sympy(), settings)
@@ -733,8 +737,6 @@ def _to_sympy(e: Basic, evaluate: bool) -> SymPyBasic:
         return sympy.Product(args[0], *sympy_limits)
     if isinstance(e, AccumBounds):
         return sympy.AccumBounds(args[0], args[1])
-    if isinstance(e, UnevaluatedExpr):
-        return sympy.UnevaluatedExpr(args[0])
     if isinstance(e, Lambda):
         return sympy.Lambda(tuple(to_sympy(v) for v in e.variables), to_sympy(e.expr, evaluate))
     if isinstance(e, Tuple):
@@ -1027,8 +1029,6 @@ def _from_sympy(e: SymPyBasic) -> Basic:
         return native_class(_expr(e.function), *native_limits)
     if isinstance(e, sympy.AccumBounds):
         return AccumBounds(_expr(e.args[0]), _expr(e.args[1]))
-    if isinstance(e, sympy.UnevaluatedExpr):
-        return UnevaluatedExpr(_expr(e.args[0]))
     if isinstance(e, sympy.Lambda):
         return Lambda(tuple(_symbol(v) for v in e.variables), _expr(e.expr))
     if isinstance(e, sympy.Dict):

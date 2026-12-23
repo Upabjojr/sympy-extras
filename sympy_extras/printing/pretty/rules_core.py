@@ -32,7 +32,7 @@ from ...core.add import Add
 from ...core.assume import AppliedPredicate, Predicate
 from ...core.basic import Basic
 from ...core.containers import Dict, Tuple
-from ...core.expr import Expr, UnevaluatedExpr
+from ...core.expr import Expr
 from ...core.logic import And, BooleanAtom, BooleanFunction, Equivalent, Implies, Not, Or, Xor, false, true
 from ...core.mod import Mod
 from ...core.mul import Mul
@@ -161,11 +161,6 @@ def _wild(p: PrettyPrinter, e: Wild, context: PrettyContext) -> PrettyResult:
 
 def _boolean_atom(p: PrettyPrinter, e: BooleanAtom, context: PrettyContext) -> PrettyResult:
     return p.atom(sstr(e))
-
-
-def _unevaluated(p: PrettyPrinter, e: UnevaluatedExpr, context: PrettyContext) -> PrettyResult:
-    # nothing is printed for the wrapper: the content stands in its place
-    return p.rule(e.expr, context)
 
 
 def _algebraic_number(p: PrettyPrinter, e: AlgebraicNumber, context: PrettyContext) -> PrettyResult:
@@ -502,7 +497,6 @@ CORE_RULES: tuple[RuleEntry, ...] = (
     rule_for(Symbol, _symbol),
     rule_for(Wild, _wild),
     rule_for(BooleanAtom, _boolean_atom),
-    rule_for(UnevaluatedExpr, _unevaluated),
     rule_for(AlgebraicNumber, _algebraic_number),
     rule_for(Add, _add),
     rule_for(Mul, _mul),
