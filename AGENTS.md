@@ -29,6 +29,10 @@ authorship:
 - **every bug which is found gets a unit test which fails before the fix
   and passes after it**, in the `tests/` directory next to the code (see
   *Regression tests* below);
+- **every decision between defensible behaviours is written down** (an
+  undefined point, an exceptional parameter value, a departure from SymPy
+  or Mathematica): in the docstring of the function and, with an example,
+  the reason and the alternative, in `docs/conventions.md`;
 - the provenance of the code (which model, which pull request it was ported
   from) is stated in the commit message.
 

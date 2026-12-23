@@ -967,6 +967,14 @@ def simplify(expr: Union[Basic, bool], assumptions: Assumptions = None, domain: 
     minimised by quantifier elimination
     (:func:`~sympy_extras.assumptions.resolve.resolve`).
 
+    A relation does not hold where one of its sides is undefined:
+    ``Ne(1/x, -1)`` becomes ``Ne(x, -1) & Ne(x, 0)``, although the
+    substitution of 0 gives ``True`` (``zoo != -1``). The relations are
+    read one by one, so a disjunction keeps a point where one alternative
+    is undefined and another holds; ``solve`` drops it by default
+    (``domain_rule``, :mod:`sympy_extras.solvers.domainrule`). See
+    ``docs/conventions.md``.
+
     Examples
     ========
 

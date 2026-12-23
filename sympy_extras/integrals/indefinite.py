@@ -158,6 +158,11 @@ def is_antiderivative(F: ExprLike, f: ExprLike, x: Symbol, assumptions: Assumpti
     there; ``None`` when nothing could be decided (an ``F`` which is not
     an expression in ``x``, an unevaluated ``Integral``).
 
+    The points are real, and those where the integrand is not real are
+    left out: ``True`` says nothing about them
+    (``2*sqrt(x)*log(x) - 4*sqrt(x)`` passes for ``sqrt(1/x)*log(x)`` and
+    is wrong for ``x < 0``).
+
     >>> from sympy_extras.core import symbols
     >>> from sympy_extras.functions import log, sin
     >>> from sympy_extras.integrals.indefinite import is_antiderivative
@@ -983,6 +988,11 @@ def indefinite_integral(f: ExprLike, x: Symbol, assumptions: Assumptions = None,
     result checked before it is returned; the unevaluated
     :class:`~.integral.Integral` when none gives an antiderivative which
     checks.
+
+    The antiderivative may jump at points where the integrand is
+    continuous (``tan(x/2)`` at its poles): it is one on each interval
+    between them, and the definite integral cuts its range there. See
+    ``docs/conventions.md``.
 
     Parameters
     ==========

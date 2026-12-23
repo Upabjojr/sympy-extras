@@ -8,6 +8,16 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Documentation (behaviour decisions, README)
+
+- `docs/conventions.md` lists the decisions between defensible behaviours
+  (undefined points, exceptional parameter values, departures from SymPy) with
+  their reasons and alternatives; the docstrings of `simplify`, `rank`, `rref`,
+  `linear_solve`, `gcd`, `expand`, `indefinite_integral` and
+  `is_antiderivative` state theirs.
+- `README.md` describes the project as it is: a native core and native modules
+  which do not import SymPy, on the way to a standalone fork.
+
 ### Documentation (undefined points)
 
 - `docs/assumptions.md` states the convention of `assumptions.refine.simplify`

@@ -1,0 +1,289 @@
+# Behaviour decisions and conventions
+
+Some questions have more than one defensible answer: a relation at a point
+where one of its sides is undefined, a limit at an exceptional value of a
+parameter, the numbering of a sequence. This page lists the choices made
+here, each with the reason and the way to get the other behaviour when there
+is one. The examples are run by the tests, so the page cannot drift from the
+code. A new decision of this kind is added here and in the docstring of the
+function (see AGENTS.md).
+
+| Question | Choice | The other behaviour |
+| --- | --- | --- |
+| [A disjunction with an undefined part, in `solve`](#a-disjunction-with-an-undefined-part) | the point is no solution | `domain_rule='branch'` |
+| [A single relation with an undefined side](#a-relation-with-an-undefined-side) | it does not hold | substitute the point |
+| [A disjunction with an undefined part, in `simplify`](#simplify-reads-each-relation-on-its-own) | each relation on its own | `solve` |
+| [Isolated values of the parameters](#isolated-values-of-the-parameters) | cases in the answer | `special_values=False` (`indefinite_integral`) |
+| [Parameters in limits](#limits-are-generic) | generic value | `cases=True` |
+| [Parameters in matrices](#matrices-are-generic) | generic value | `parametric_cases` |
+| [First values of a recurrence](#the-first-values-of-a-recurrence) | free | none |
+| [Satisfiable with nothing to assign](#satisfiable-with-nothing-to-assign) | `True` | none |
+| [Sums over reversed ranges](#sums-over-reversed-ranges) | Karr's convention | none |
+| [Divergent integrals](#divergent-integrals) | `oo` or `-oo` when of one sign | none |
+| [Jumps of antiderivatives](#antiderivatives-may-jump) | allowed at poles of `tan` | the definite integral |
+| [Sums of extended real numbers](#sums-of-extended-real-numbers) | `ask` leaves them open | none |
+| [The numbering of `motzkin`](#the-numbering-of-motzkin) | `motzkin(n)` is `M_n` | none |
+| [The gcd with 0](#the-gcd-over-the-rationals) | not made monic | `Poly.gcd` |
+| [`expand` and `Piecewise`](#expand-and-piecewise) | branches left alone | none |
+
+## Undefined points
+
+### A disjunction with an undefined part
+
+Over the reals, a point where any part of the formula is undefined is no
+solution, even if another alternative holds there. This is the rule of
+Mathematica's `Reduce` over the reals: no answer rests on a formula which has
+no meaning at the point. With `domain_rule='branch'` a relation is false
+where it is undefined and the other alternatives still count. Details in
+[solvers.md](solvers.md) and in `sympy_extras.solvers.domainrule`.
+
+```python
+>>> from sympy_extras.core import symbols, Eq, Ne, sqrt, oo
+>>> from sympy_extras.sets import Reals
+>>> from sympy_extras.assumptions.solve import solve
+>>> x, y, a, b, n, k = symbols('x y a b n k')
+>>> solve((sqrt(x) > 1) | (x < 0), x, domain=Reals)
+Interval.open(1, oo)
+>>> solve((sqrt(x) > 1) | (x < 0), x, domain=Reals, domain_rule='branch')
+Union(Interval.open(-oo, 0), Interval.open(1, oo))
+
+```
+
+### A relation with an undefined side
+
+A relation does not hold where one of its sides is undefined, and neither
+does its negation: `Ne(1/x, -1)` excludes `x = 0`, in `solve` and in
+`simplify`. Substituting 0 gives `True` instead, as in SymPy, because the
+substitution compares the value `zoo` of `1/0` with -1.
+
+```python
+>>> from sympy_extras.assumptions.refine import simplify
+>>> simplify(Ne(1/x, -1))
+Ne(x, -1) & Ne(x, 0)
+>>> Ne(1/x, -1).subs(x, 0)
+True
+
+```
+
+### `simplify` reads each relation on its own
+
+`simplify` rewrites the relations of a formula one by one, so in a
+disjunction it keeps a point where one alternative is undefined and another
+holds. That is the rule `'branch'` above, not the default of `solve`: solve
+the original formula, not the simplified one, when such points matter. The
+two were left different because the case is rare, and because the answer of
+`simplify` agrees there with the substitution of the point.
+
+```python
+>>> f = Ne(1/x, -1) | Eq(x, 0)
+>>> simplify(f, domain=Reals)
+(x > -1) | (x < -1)
+>>> f.subs(x, 0)
+True
+>>> solve(f, x, domain=Reals).contains(0)
+False
+
+```
+
+## Parameters
+
+### Isolated values of the parameters
+
+Where a closed form fails at an isolated value of a parameter and the problem
+does not, the value gets a case of its own; it is not left out "by
+convention". This holds for integrals, sums, solutions of differential
+equations and recurrences, and symbolic functions of matrices. The values
+which are found, and those which are not, are described in
+`sympy_extras/_special_values.py`.
+
+```python
+>>> from sympy_extras.functions import cos, exp
+>>> from sympy_extras.integrals.definite import definite_integral
+>>> from sympy_extras.concrete.summations import summation
+>>> definite_integral(cos(a*x), (x, 0, 1))
+Piecewise((1, Eq(a, 0)), (sin(a)/a, True))
+>>> summation(a**k, (k, 0, n))
+Piecewise((n + 1, Eq(a, 1)), ((1 - a**(n + 1))/(1 - a), True))
+
+```
+
+The powers `M**n` of a singular matrix follow the same rule at the small
+values of `n`, which Mathematica leaves out.
+
+The solutions of an equation are generic unless `cases=True` is given:
+
+```python
+>>> solve(a*x - b, x)
+{b/a}
+>>> solve(a*x - b, x, cases=True)
+Union(ConditionSet(x, Eq(a, 0) & Eq(b, 0), Complexes), ConditionSet(x, Ne(a, 0), {b/a}))
+
+```
+
+### Limits are generic
+
+`limit` gives the value for generic parameters, as SymPy and Mathematica do.
+Cases by default would branch most limits with a parameter, and every
+integral, sum and series built on them. `cases=True` adds them
+([assumptions.md](assumptions.md)).
+
+```python
+>>> from sympy_extras.core.limits import limit
+>>> limit(x/(x + b), x, 0), limit(x/(x + b), x, 0, cases=True)
+(0, Piecewise((1, Eq(b, 0)), (0, True)))
+
+```
+
+### Matrices are generic
+
+`rank`, `rref`, `linear_solve`, the decompositions and the eigenvalues give
+the answer which holds where no pivot vanishes. Their return types (an
+integer, a matrix) have no place for cases. `parametric_cases` gives the pairs
+of conditions and answers ([matrices.md](matrices.md)).
+
+```python
+>>> from sympy_extras.matrices import ExprMatrix
+>>> from sympy_extras.matrices.parametric import parametric_cases
+>>> M = ExprMatrix.from_rows([[a, 1], [1, a]])
+>>> M.rank(), parametric_cases(M, 'rank')
+(2, [(Eq(a, -1), 1), (Eq(a, 1), 1), (Ne(a, -1) & Ne(a, 1), 2)])
+
+```
+
+## Recurrences and sums
+
+### The first values of a recurrence
+
+The recurrences of `rsolve_linear` hold for `n >= 0` as they are written.
+`y(n + 1) = 1` says nothing about `y(0)`, which is free: with `y(0) = 5` the
+solution is 5 at `n = 0` and 1 afterwards. The equation is not shifted to
+`y(n) = 1`, which would contradict the initial value.
+
+### Sums over reversed ranges
+
+A sum from `m` to `n` with `n < m - 1` is minus the sum over the terms in
+between (Karr's convention, as in SymPy), so that sums over adjacent ranges
+always add up; for `n = m - 1` it is 0. A numeric upper limit which is no
+integer is taken in the closed form.
+
+```python
+>>> summation(k, (k, 1, 0)), summation(k, (k, 5, 1))
+(0, -9)
+>>> from sympy_extras.core import Rational
+>>> summation(1, (k, 0, Rational(1, 2)))
+3/2
+
+```
+
+## Integrals
+
+### Divergent integrals
+
+An integral which diverges with one sign is `oo` or `-oo`. One with
+infinities of both signs stays unevaluated: the principal value is not taken
+silently.
+
+```python
+>>> definite_integral(1/x**2, (x, -1, 1)), definite_integral(1/x, (x, -1, 1))
+(oo, Integral(1/x, (x, -1, 1)))
+
+```
+
+### Antiderivatives may jump
+
+An antiderivative written with `tan(x/2)` jumps at the poles of the tangent,
+although the integrand is continuous there. It is correct on every interval
+between them. The definite integral cuts the range at the jumps.
+
+```python
+>>> from sympy_extras.core import pi
+>>> from sympy_extras.integrals.indefinite import indefinite_integral
+>>> indefinite_integral(1/(2 + cos(x)), x)
+2*sqrt(3)*atan(sqrt(3)*tan(x/2)/3)/3
+>>> definite_integral(1/(2 + cos(x)), (x, 0, 2*pi))
+2*sqrt(3)*pi/3
+
+```
+
+An antiderivative is checked at points where the integrand is **real**. Where
+the integrand is complex it may be wrong: `2*sqrt(x)*log(x) - 4*sqrt(x)` for
+`sqrt(1/x)*log(x)` is right for `x > 0` only. This is a limit of the check,
+not a convention.
+
+## Logic and assumptions
+
+### Satisfiable with nothing to assign
+
+`satisfiable` answers with a model. For a formula which is always true the
+model is empty, and an empty dictionary counts as false in Python, so `if
+satisfiable(f)` would take the wrong branch. The native function returns
+`True`; the SymPy face returns `{True: True}`, as SymPy does.
+
+```python
+>>> from sympy_extras.core import true
+>>> from sympy_extras.assumptions.sat import satisfiable
+>>> satisfiable(true)
+True
+>>> import sympy
+>>> from sympy_extras.assumptions.sat_sympy import satisfiable as satisfiable_sympy
+>>> satisfiable_sympy(sympy.true)
+{True: True}
+
+```
+
+### Sums of extended real numbers
+
+`oo - oo` is undefined, so `ask` does not say that the sum of two extended
+real numbers is extended real. The attribute `is_extended_real` of the core
+keeps SymPy's answer, `True`.
+
+```python
+>>> from sympy_extras.core import Q, Symbol
+>>> from sympy_extras.assumptions.ask import ask
+>>> print(ask(Q.extended_real(x + y), Q.extended_real(x) & Q.extended_real(y)))
+None
+>>> (Symbol('p', extended_real=True) + Symbol('q', extended_real=True)).is_extended_real
+True
+
+```
+
+## Functions and polynomials
+
+### The numbering of `motzkin`
+
+`motzkin(n)` is the Motzkin number `M_n`, with `M_0 = M_1 = 1`. SymPy's
+`motzkin(n)` is `M_(n - 1)`, against its own `find_first_n_motzkins`.
+
+```python
+>>> from sympy_extras.functions.combinatorial.numbers import motzkin
+>>> [motzkin(i) for i in range(6)]
+[1, 1, 2, 4, 9, 21]
+
+```
+
+### The gcd over the rationals
+
+The function `gcd` keeps SymPy's convention for the gcd with 0: the integer
+content stays, as over the integers. `Poly.gcd` over `QQ` is monic.
+
+```python
+>>> from sympy_extras.polys.polytools import Poly, gcd
+>>> gcd(2*x, 0)
+2*x
+>>> Poly(2*x, x, domain='QQ').gcd(Poly(0, x, domain='QQ')).as_expr()
+x
+
+```
+
+### `expand` and `Piecewise`
+
+`expand` does not go into the branches of a `Piecewise`; SymPy's does. Expand
+the branches before building it.
+
+```python
+>>> from sympy_extras.core import expand
+>>> from sympy_extras.functions import piecewise
+>>> expand(piecewise((x*(x + 1), x > 0), (0, True)))
+Piecewise((x*(x + 1), x > 0), (0, True))
+
+```

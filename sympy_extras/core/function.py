@@ -1604,6 +1604,9 @@ def expand(expr: ExprLike, deep: bool = True, mul: bool = True, multinomial: boo
     (``power_base``, every factor with ``force``); the hints ``log``,
     ``func``, ``trig`` and ``complex`` are SymPy's, in SymPy's order.
 
+    The branches of a ``Piecewise`` are left as they are (SymPy expands
+    them).
+
     Examples
     ========
 
