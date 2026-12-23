@@ -438,6 +438,9 @@ pub enum Function {
     Stieltjes,
     /// `Mod(p, q)` (`core.mod`).
     Mod,
+    Rem,
+    Transpose,
+    Adjoint,
     KroneckerDelta,
     LeviCivita,
     Catalan,
@@ -614,6 +617,9 @@ impl Function {
             Function::RiemannXi => "riemann_xi",
             Function::Stieltjes => "stieltjes",
             Function::Mod => "Mod",
+            Function::Rem => "Rem",
+            Function::Transpose => "transpose",
+            Function::Adjoint => "adjoint",
             Function::KroneckerDelta => "KroneckerDelta",
             Function::LeviCivita => "LeviCivita",
             Function::Catalan => "catalan",
@@ -785,6 +791,9 @@ impl Function {
             Function::LerchPhi => "LerchPhi",
             Function::RiemannXi => "RiemannXi",
             Function::Stieltjes => "Stieltjes",
+            Function::Rem => "Rem",
+            Function::Transpose => "Transpose",
+            Function::Adjoint => "Adjoint",
             Function::Mod => "Mod",
             Function::KroneckerDelta => "KroneckerDeltaNode",
             Function::LeviCivita => "LeviCivitaNode",
@@ -861,6 +870,9 @@ impl Function {
             | Function::RiemannXi
             | Function::Stieltjes
             | Function::Mod
+            | Function::Rem
+            | Function::Transpose
+            | Function::Adjoint
             | Function::KroneckerDelta
             | Function::LeviCivita
             | Function::Catalan

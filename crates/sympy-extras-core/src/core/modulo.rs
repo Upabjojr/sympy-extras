@@ -290,8 +290,8 @@ pub fn proved_zero(e: &Basic) -> bool {
 // PORTED FROM SYMPY: sympy/core/mod.py:Mod.eval (number_eval, by ratio) (SymPy 1.14)
 /// `a - floor(a/b)*b` when the ratio is an integer (`0`) or a real number
 /// whose floor is decided; a ratio too close to an integer is `0` only when
-/// it is proved an integer. Python resolves the hidden zeros of the ratio
-/// first (`_numeric.reliable_form`), not ported: the ratio as it is.
+/// it is proved an integer. The hidden zeros of the ratio are resolved
+/// first ([`crate::numeric::reliable_form`]).
 fn by_ratio(a: &Basic, b: &Basic) -> PolyResult<Option<Basic>> {
     use super::expr::is;
     let r: Basic = super::mul::div(a, b)?;
@@ -304,6 +304,10 @@ fn by_ratio(a: &Basic, b: &Basic) -> PolyResult<Option<Basic>> {
     {
         return Ok(None);
     }
+    let Some(r) = crate::numeric::reliable_form(&r, 20) else {
+        crate::timeout::check()?;
+        return Ok(None);
+    };
     let n: Basic = crate::functions::elementary::integers::floor(&r)?;
     if matches!(
         n.head(),
@@ -474,9 +478,18 @@ pub fn modulo_facts(args: &[Basic]) -> FactList {
     facts
 }
 
-/// The derivative in the argument `argindex` (`DefinedFunction.fdiff`):
-/// `Derivative(Mod(...), x)` for a symbol argument found in no other, else
-/// `Subs(Derivative(Mod(...), xi), xi, a)`.
+/// The derivative in the argument `argindex` (`Application.fdiff`):
+/// `Derivative(Mod(...), x)` for a symbol argument found in no other, a
+/// `Subs` of the derivative in a fresh dummy otherwise.
 pub fn modulo_fdiff(e: &Basic, argindex: usize) -> PolyResult<Basic> {
-    crate::functions::special::hyper::default_fdiff(e, argindex)
+    let args: &[Basic] = e.args();
+    let a: &Basic = &args[argindex - 1];
+    let elsewhere: bool = args
+        .iter()
+        .enumerate()
+        .any(|(i, v)| i != argindex - 1 && v.free_symbols().contains(a));
+    if a.is_symbol() && !elsewhere {
+        return Ok(super::function::derivative_node(e, &[(a.clone(), 1)]));
+    }
+    Ok(super::function::subs_fdiff(e, argindex))
 }

@@ -48,5 +48,4 @@ def test_tensor_functions(rust: Any, seed: int) -> None:
         for n in [Integer(2), Integer(-1), Integer(-2), Rational(1, 2), Symbol('m', positive=True)]:
             assert outcome(lambda: rc.pow(r, n)) == outcome(lambda: pow(e, n)), (e, n)
         g = outcome(lambda: rc.diff(r, (x, 1)))
-        if g != 'SKIP':
-            assert g == outcome(lambda: diff(e, x)), e
+        assert g == outcome(lambda: diff(e, x)), e

@@ -57,6 +57,4 @@ def test_rewrite(rust: Any, seed: int) -> None:
         patterns = [c for c, _ in chosen]
         nodes = [s for _, s in chosen]
         got = outcome(lambda: rc.logic_call('rewrite', [e, Symbol(name), Integer(int(piecewise)), *nodes]))
-        if got == 'SKIP':
-            continue
         assert got == outcome(lambda: e.rewrite(*patterns, cls, piecewise=piecewise)), (e, name, piecewise, patterns)

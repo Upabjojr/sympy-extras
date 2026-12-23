@@ -5,7 +5,8 @@
 //! `partition`: evaluation, derivatives, facts and values (`catalan` by the
 //! gamma function, `fibonacci` and `lucas` by Binet's formula, `harmonic`
 //! by digamma and zeta; mpmath's `bell` of a non-integer is not ported).
-//! The number-theoretic functions of the module are not ported yet.
+//! The number-theoretic functions of the module are in
+//! [`super::numbertheory`], the `rewrite` rules in [`super::rewrites`].
 
 use crate::core::add::{add, sub};
 use crate::core::assumptions::{facts_of, FactList, Predicate};
@@ -107,11 +108,12 @@ fn stirling2(n: i64, k: i64) -> Int {
     total / f
 }
 
-fn partitions(n: i64) -> Int {
+fn partitions(n: i64) -> PolyResult<Int> {
     let n: usize = n as usize;
     let mut p: Vec<Int> = vec![Int::ZERO; n + 1];
     p[0] = Int::ONE;
     for m in 1..=n {
+        crate::timeout::check()?;
         let mut total: Int = Int::ZERO;
         let mut k: usize = 1;
         loop {
@@ -135,7 +137,7 @@ fn partitions(n: i64) -> Int {
         }
         p[m] = total;
     }
-    p[n].clone()
+    Ok(p[n].clone())
 }
 
 fn bernoulli_number(n: usize) -> Rat {
@@ -509,7 +511,7 @@ fn partition_eval(n: &Basic) -> PolyResult<Basic> {
         return Ok(Basic::one());
     }
     if let Some(k) = as_int(n) {
-        return Ok(big(partitions(checked(k)?)));
+        return Ok(big(partitions(long(k)?)?));
     }
     Ok(node(Function::Partition, vec![n.clone()]))
 }
@@ -765,7 +767,7 @@ pub fn number_value(f: Function, values: &[Complex], prec: usize) -> Option<Comp
             if k < 0 {
                 return Some(c_int(0, prec));
             }
-            let v: Int = partitions(k.min(20_000));
+            let v: Int = partitions(long(k).ok()?).ok()?;
             complex_real(real_int(&v, wp), wp)
         }
         _ => return None,

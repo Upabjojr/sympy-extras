@@ -2,10 +2,8 @@
 //! factorial, the binomial coefficient, the rising and falling factorials,
 //! the subfactorial and the double factorial as function heads, with their
 //! evaluation, facts and values (by the gamma function of
-//! [`crate::functions::special::gamma_numeric`]). Not ported until the
-//! gamma functions are: the derivatives (`polygamma`), the gamma form of
-//! `binomial(n, k)` for a non-integer number `k`, the value of the
-//! subfactorial at a non-integer (`gammainc`).
+//! [`crate::functions::special::gamma_numeric`]). The `rewrite` rules are
+//! in [`super::rewrites`].
 
 use crate::core::add::{add, sub};
 use crate::core::assumptions::{facts_of, FactList, Facts, Predicate};
@@ -42,24 +40,40 @@ fn small(n: &Int) -> Option<i64> {
     i64::try_from(n).ok()
 }
 
-fn factorial_int(n: u64) -> Int {
-    let mut result: Int = Int::ONE;
-    for i in 2..=n {
-        result *= Int::from(i);
-    }
-    result
+/// `math.factorial(n)`: the halves of the range apart, as CPython does
+/// (999997!, which `limit(1/gamma(3 - x), x, oo)` meets, took minutes one
+/// factor at a time).
+fn factorial_int(n: u64) -> PolyResult<Int> {
+    product_of_range(1, n)
 }
 
-fn comb(n: u64, k: u64) -> Int {
-    if k > n {
-        return Int::ZERO;
+/// `(low + 1)*...*high`, 1 when empty.
+fn product_of_range(low: u64, high: u64) -> PolyResult<Int> {
+    if high <= low + 32 {
+        let mut result: Int = Int::ONE;
+        for i in low + 1..=high {
+            result *= Int::from(i);
+        }
+        return Ok(result);
     }
-    let k: u64 = k.min(n - k);
+    crate::timeout::check()?;
+    let middle: u64 = low + (high - low) / 2;
+    Ok(product_of_range(low, middle)? * product_of_range(middle, high)?)
+}
+
+/// `math.comb(n, k)` for `0 <= k <= n`.
+fn comb(n: &Int, k: &Int) -> PolyResult<Int> {
+    let other: Int = n - k;
+    let steps: u64 = u64::try_from(if *k < other { k } else { &other })
+        .ok()
+        .filter(|steps| *steps <= 1_000_000)
+        .ok_or_else(huge)?;
     let mut result: Int = Int::ONE;
-    for i in 0..k {
-        result = result * Int::from(n - i) / Int::from(i + 1);
+    for i in 0..steps {
+        crate::timeout::check()?;
+        result = result * (n - Int::from(i)) / Int::from(i + 1);
     }
-    result
+    Ok(result)
 }
 
 fn huge() -> crate::error::PolyError {
@@ -89,7 +103,7 @@ fn factorial_eval(n: &Basic) -> PolyResult<Basic> {
         if v > 1_000_000 {
             return Err(huge());
         }
-        return Ok(Basic::integer(factorial_int(v)));
+        return Ok(Basic::integer(factorial_int(v)?));
     }
     Ok(node(Function::Factorial, vec![n.clone()]))
 }
@@ -102,11 +116,7 @@ fn binomial_numerical(n: &Basic, k: &Basic) -> PolyResult<Option<Basic>> {
             if kk > nn {
                 return Ok(Some(Basic::zero()));
             }
-            let (nn, kk) = (
-                u64::try_from(&nn).map_err(|_| huge())?,
-                u64::try_from(&kk).map_err(|_| huge())?,
-            );
-            return Ok(Some(Basic::integer(comb(nn, kk))));
+            return Ok(Some(Basic::integer(comb(&nn, &kk)?)));
         }
     }
     let kk: u64 = u64::try_from(&kk).map_err(|_| huge())?;
@@ -121,7 +131,7 @@ fn binomial_numerical(n: &Basic, k: &Basic) -> PolyResult<Option<Basic>> {
     }
     Ok(Some(mul(&[
         result,
-        pow(&Basic::integer(factorial_int(kk)), &Basic::negative_one())?,
+        pow(&Basic::integer(factorial_int(kk)?), &Basic::negative_one())?,
     ])?))
 }
 

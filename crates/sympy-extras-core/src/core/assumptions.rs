@@ -1624,6 +1624,10 @@ fn function_facts(e: &Basic, f: super::basic::Function, numeric: bool) -> (FactL
             crate::functions::special::tensor_functions::tensor_facts()
         }
         super::basic::Function::Mod => super::modulo::modulo_facts(e.args()),
+        super::basic::Function::Rem => crate::functions::elementary::miscellaneous::rem_facts(),
+        super::basic::Function::Transpose | super::basic::Function::Adjoint => {
+            crate::functions::elementary::complexes::commutative_like(&e.args()[0])
+        }
         // SymPy's helpers of the Gruntz algorithm: commutative only
         super::basic::Function::Erfs | super::basic::Function::Eis => {
             crate::functions::special::polynomials::orthogonal_facts()

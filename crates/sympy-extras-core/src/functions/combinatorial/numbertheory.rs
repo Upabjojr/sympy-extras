@@ -475,23 +475,30 @@ fn tribonacci_eval(args: &[Basic]) -> PolyResult<Basic> {
     add(&terms)
 }
 
-fn motzkin_number(n: i64) -> Int {
+fn motzkin_number(n: i64) -> PolyResult<Int> {
     let mut values: Vec<Int> = vec![Int::ONE, Int::ONE];
     for k in 2..=n {
+        crate::timeout::check()?;
         let k_u: usize = k as usize;
         let next: Int =
             (Int::from(2 * k + 1) * &values[k_u - 1] + Int::from(3 * k - 3) * &values[k_u - 2]) / Int::from(k + 2);
         values.push(next);
     }
-    values[n as usize].clone()
+    Ok(values[n as usize].clone())
 }
 
 /// The Motzkin number `M_n`, `1, 1, 2, 4, 9, 21, ...` (SymPy's `motzkin(n)` is
 /// the number of `n - 1`).
 fn motzkin_eval(n: &Basic) -> PolyResult<Basic> {
-    let k: Option<i64> = small(n)?;
-    match k {
-        Some(k) if k >= 0 => Ok(Basic::integer(motzkin_number(k))),
+    match as_int(n) {
+        Some(k) if k >= Int::ZERO => {
+            // (every number is kept: the memory grows as the square of the index)
+            let k: i64 = i64::try_from(&k)
+                .ok()
+                .filter(|k| *k <= 200_000)
+                .ok_or_else(|| not_ported("a huge index"))?;
+            Ok(Basic::integer(motzkin_number(k)?))
+        }
         _ => Err(value_error(
             "The provided number must be a positive integer".to_string(),
         )),
@@ -507,6 +514,9 @@ fn andre_eval(n: &Basic) -> PolyResult<Basic> {
     }
     if is_true(n, Predicate::zero) {
         return Ok(Basic::one());
+    }
+    if as_int(n).is_some_and(|k| k < Int::from(-2) && &k % Int::from(2) == Int::ZERO) {
+        return Ok(node(Function::Andre, vec![n.clone()])); // no value at an even negative integer
     }
     let k: Option<i64> = small(n)?;
     if k == Some(-1) {

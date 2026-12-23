@@ -274,6 +274,9 @@ pub fn from_python(ob: &Bound<'_, PyAny>) -> PyResult<Basic> {
         "Re" => Basic::new(Head::Function(Function::Re), args()?),
         "Im" => Basic::new(Head::Function(Function::Im), args()?),
         "Conjugate" => Basic::new(Head::Function(Function::Conjugate), args()?),
+        "Transpose" => Basic::new(Head::Function(Function::Transpose), args()?),
+        "Adjoint" => Basic::new(Head::Function(Function::Adjoint), args()?),
+        "Rem" => Basic::new(Head::Function(Function::Rem), args()?),
         "Sign" => Basic::new(Head::Function(Function::Sign), args()?),
         "Abs" => Basic::new(Head::Function(Function::Abs), args()?),
         "Sin" => Basic::new(Head::Function(Function::Sin), args()?),
@@ -782,7 +785,7 @@ pub fn to_python<'py>(py: Python<'py>, e: &Basic) -> PyResult<Bound<'py, PyAny>>
                 | Function::Sec
                 | Function::Csc
                 | Function::Sinc => "trigonometric",
-                Function::Max | Function::Min => "miscellaneous",
+                Function::Max | Function::Min | Function::Rem => "miscellaneous",
                 Function::Floor | Function::Ceiling | Function::Frac => "integers",
                 Function::Catalan
                 | Function::Fibonacci
@@ -2775,6 +2778,17 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
         "ge" => rl::ge(&a[0], &a[1]).map_err(e)?,
         "max_" => sympy_extras_core::functions::elementary::miscellaneous::max_(&a).map_err(e)?,
         "min_" => sympy_extras_core::functions::elementary::miscellaneous::min_(&a).map_err(e)?,
+        "rem" => sympy_extras_core::functions::elementary::miscellaneous::rem(&a[0], &a[1]).map_err(e)?,
+        "cbrt" => sympy_extras_core::functions::elementary::miscellaneous::cbrt(&a[0]).map_err(e)?,
+        "root" => {
+            let k: Basic = a.get(2).cloned().unwrap_or_else(Basic::zero);
+            sympy_extras_core::functions::elementary::miscellaneous::root(&a[0], &a[1], &k).map_err(e)?
+        }
+        "real_root" => {
+            sympy_extras_core::functions::elementary::miscellaneous::real_root(&a[0], a.get(1)).map_err(e)?
+        }
+        "transpose" => sympy_extras_core::functions::elementary::complexes::transpose(&a[0]).map_err(e)?,
+        "adjoint" => sympy_extras_core::functions::elementary::complexes::adjoint(&a[0]).map_err(e)?,
         "interval" => {
             let flag = |b: &Basic| sympy_extras_core::core::logic::truth(b) == Some(true);
             st::interval(&a[0], &a[1], a.get(2).is_some_and(flag), a.get(3).is_some_and(flag)).map_err(e)?

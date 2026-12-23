@@ -63,8 +63,7 @@ def test_gamma_functions(rust: Any, seed: int) -> None:
         for got_, expected_ in ((lambda: rc.conjugate(r), lambda: conjugate(e)),
                                 (lambda: rc.diff(r, (x, 1)), lambda: diff(e, x))):
             g_ = outcome(got_)
-            if g_ != 'SKIP':
-                assert g_ == outcome(expected_), e
+            assert g_ == outcome(expected_), e
         if not e.free_symbols:
             for prec in (53, 120):
                 ve, vr = finite(numeric_value(e, prec + 200)), rc.numeric_value(r, prec)
@@ -100,8 +99,7 @@ def test_factorials_through_gamma(rust: Any) -> None:
               f.subfactorial(x), f.factorial2(x)]:
         for v in [x, y]:
             g_ = outcome(lambda: rc.diff(e, (v, 1)))
-            if g_ != 'SKIP':
-                assert g_ == outcome(lambda: diff(e, v)), (e, v)
+            assert g_ == outcome(lambda: diff(e, v)), (e, v)
     for n, k in [(Rational(5), Rational(1, 2)), (sqrt(2), Rational(1, 3)), (Rational(-1, 2), sqrt(3))]:
         assert outcome(lambda: rc.logic_call('binomial', [n, k])) == outcome(lambda: f.binomial(n, k)), (n, k)
 

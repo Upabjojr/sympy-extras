@@ -4,7 +4,7 @@
 //! evaluation, derivatives, conjugates, real and imaginary parts, facts and
 //! values (the Taylor series of `erf` with the bits its cancellation takes,
 //! Newton's method for `erfinv`). The exponential, trigonometric and
-//! logarithmic integrals and the Fresnel integrals are not ported yet.
+//! logarithmic integrals and the Fresnel integrals are here too.
 
 use crate::core::add::{add, sub};
 use crate::core::assumptions::{facts_of, FactList, Predicate};

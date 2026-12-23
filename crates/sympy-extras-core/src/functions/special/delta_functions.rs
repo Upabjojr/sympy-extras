@@ -2,8 +2,8 @@
 //! Dirac delta [`Function::DiracDelta`] (`DiracDelta(x)` and its
 //! derivatives `DiracDelta(x, k)`) and the Heaviside step
 //! [`Function::Heaviside`] (`Heaviside(x, H0)`, `H0 = 1/2` by default and
-//! not printed): evaluation, derivatives, facts and values. Not ported, as
-//! in Python: the delta of a polynomial expanded, the rewrites.
+//! not printed): evaluation, derivatives, facts and values. The
+//! `rewrite` rules are in [`crate::functions::rewrites_misc`].
 
 use crate::core::add::add;
 use crate::core::assumptions::{FactList, Predicate};

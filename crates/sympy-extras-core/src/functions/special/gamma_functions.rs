@@ -7,8 +7,8 @@
 //! rationals of denominator up to 6 by Gauss' digamma theorem, the poles,
 //! the infinities, polygamma(-1, z)), the derivatives, the conjugates, the
 //! facts and the values (by [`super::gamma_numeric`]). `polygamma(n, z)`
-//! at the integers and at 1/2 for `n >= 1` needs `zeta` (not ported yet);
-//! lowergamma, uppergamma and multigamma are not ported.
+//! at the integers and at 1/2 for `n >= 1` is a value of `zeta`. The
+//! incomplete gamma functions and `multigamma` are here too.
 
 use crate::core::add::{add, sub};
 use crate::core::assumptions::{facts_of, is_number, FactList, Facts, Predicate};

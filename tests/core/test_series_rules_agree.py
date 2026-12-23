@@ -48,9 +48,9 @@ def test_nseries(rust: Any, n: int) -> None:
     compared = 0
     for f in functions():
         got = outcome(lambda: rc.logic_call('series', [Symbol('nseries'), f, x, Integer(n)]))
+        assert got == outcome(lambda: f.nseries(x, n=n)), (f, n)
         if got == 'SKIP':
             continue
-        assert got == outcome(lambda: f.nseries(x, n=n)), (f, n)
         compared += 1
     assert compared > 50
 
@@ -62,8 +62,8 @@ def test_leading_terms(rust: Any) -> None:
     compared = 0
     for f in functions():
         got = outcome(lambda: rc.logic_call('series', [Symbol('leading'), f, Tuple(x)]))
+        assert got == outcome(lambda: f.as_leading_term(x)), f
         if got == 'SKIP':
             continue
-        assert got == outcome(lambda: f.as_leading_term(x)), f
         compared += 1
     assert compared > 50

@@ -4,8 +4,7 @@
 //! `bessel.py` and `spherical_harmonics.py`), keyed by the head and the
 //! SymPy name of the target. A rule returns `None` where SymPy leaves the
 //! node. The Bessel rules of `functions/special/_rewrites.py` are here
-//! too. Not ported: the rules of `Ynm` into `cos` and `sin` (they need
-//! `simplify`).
+//! too.
 
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function};

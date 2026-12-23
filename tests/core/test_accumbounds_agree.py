@@ -83,8 +83,7 @@ def test_accumbounds(rust: Any, seed: int) -> None:
             cases.append((lambda name=name: getattr(rc, name)(s), lambda f=f: f(s)))
         for got, expected in cases:
             g = outcome(got)
-            if g != 'SKIP':
-                assert g == outcome(expected), (s, t, u)
+            assert g == outcome(expected), (s, t, u)
         if isinstance(s, AccumBounds):
             assert rc.facts(s) == dict(facts_of(s)), s
             if isinstance(t, AccumBounds):

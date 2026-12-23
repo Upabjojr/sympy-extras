@@ -48,9 +48,9 @@ def test_number_theory(rust: Any, seed: int) -> None:
             args.append(rng.choice([Integer(0), Integer(1), Integer(2), Integer(-1), Rational_half(),
                                     Symbol('m', integer=True, positive=True), Symbol('x')]))
         got = outcome(lambda: rc.logic_call(name, args))
+        assert got == outcome(lambda: getattr(nb, name)(*args)), (name, args)
         if got == 'SKIP':
             continue
-        assert got == outcome(lambda: getattr(nb, name)(*args)), (name, args)
         try:
             e = getattr(nb, name)(*args)
         except Exception:

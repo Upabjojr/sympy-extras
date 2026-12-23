@@ -126,3 +126,15 @@ def test_rounding_at_infinity(rust: Any) -> None:
     for e in (ceiling(X), floor(X**2), frac(X), floor(X) + 1/X):
         assert _call('aseries', e, X, Integer(4), Integer(0), Symbol('False')) == outcome(lambda: e.aseries(X, n=4)), e
         assert _call('limit', e/X**2, X, oo, Symbol('+')) == outcome(lambda: limit(e/X**2, X, oo)), e
+
+
+def test_the_variable_of_an_order_term_is_printed(rust: Any) -> None:
+    """``O(1, x)``: read back, ``O(1)`` is another object."""
+    from sympy_extras.core import Integer, Symbol, oo
+    from sympy_extras.core.order import order
+    from sympy_extras.functions import exp, sin
+    rc = load("sympy_extras_rs.core")
+    x, y, b = Symbol('x'), Symbol('y'), Symbol('b')
+    for e in (order(Integer(1), x), order(x), order(x**b, x), order(x**2*y, x), order(x*y), order(1/x, (x, oo)),
+              order(Integer(1), x, y), (x**b*exp(x)).series(x, 0, 3), sin(x).series(x, 0, 0)):
+        assert rc.sstr(e) == str(e), str(e)

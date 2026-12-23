@@ -94,8 +94,7 @@ def test_zeta_functions(rust: Any, seed: int) -> None:
             checks.append((lambda: rc.conjugate(r), lambda: conjugate(e)))
         for got_, expected_ in checks:
             g_ = outcome(got_)
-            if g_ != 'SKIP':
-                assert g_ == outcome(expected_), e
+            assert g_ == outcome(expected_), e
         if not e.free_symbols:
             for prec in (53, 120):
                 vr = rc.numeric_value(r, prec)

@@ -53,8 +53,6 @@ def test_rewrite_tractable(rust: Any, target: str) -> None:
         for given in inputs:
             got = outcome(lambda: rc.logic_call('rewrite', [given, Symbol(target), Integer(0)]))
             expected = outcome(lambda: given.rewrite(target))
-            if got == 'SKIP':
-                continue
             compared += 1
             assert got == expected, (given, target)
     assert compared > 60, compared

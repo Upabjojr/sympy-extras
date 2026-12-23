@@ -23,8 +23,6 @@ def test_subfactorial_as_factorial(rust: Any) -> None:
     for a in [x, n, k, p, x + 1, 2*n, n + 3, Integer(0), Integer(1), Integer(5), Integer(9), Rational(1, 2)]:
         e = subfactorial(a)
         got = outcome(lambda: rc.logic_call('rewrite', [e, Symbol('factorial'), Integer(0)]))
-        if got == 'SKIP':
-            continue
         compared += 1
         assert got == outcome(lambda: e.rewrite('factorial')), a
     assert compared >= 10, compared

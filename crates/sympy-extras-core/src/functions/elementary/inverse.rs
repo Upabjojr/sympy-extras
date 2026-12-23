@@ -7,7 +7,8 @@
 //! imaginary arguments, the inverse of a direct function of a comparable
 //! angle), facts, derivatives and conjugates. The values which are
 //! `AccumBounds` (`atan(zoo)`, `atanh(zoo)`, `asech(zoo)`) are
-//! `NotImplemented`; the series are not ported.
+//! `NotImplemented`; the series are in
+//! [`crate::core::series_inverse`].
 
 // PORTED FROM SYMPY: sympy/functions/elementary/trigonometric.py (asin, acos, atan,
 // acot, asec, acsc, InverseTrigonometricFunction tables),

@@ -41,9 +41,9 @@ def test_beta_functions(rust: Any, seed: int) -> None:
         count = rng.choice([1, 2]) if name == 'beta' else 4
         args = [rng.choice(arguments()) for _ in range(count)]
         got = outcome(lambda: rc.logic_call(name, args))
+        assert got == outcome(lambda: getattr(bf, name)(*args)), (name, args)
         if got == 'SKIP':
             continue
-        assert got == outcome(lambda: getattr(bf, name)(*args)), (name, args)
         try:
             e = getattr(bf, name)(*args)
         except Exception:
@@ -54,8 +54,7 @@ def test_beta_functions(rust: Any, seed: int) -> None:
             assert rc.facts(r) == dict(facts_of(e)), e
             assert outcome(lambda: rc.conjugate(r)) == outcome(lambda: conjugate(e)), e
         g = outcome(lambda: rc.diff(r, (x, 1)))
-        if g != 'SKIP':
-            assert g == outcome(lambda: diff(e, x)), e
+        assert g == outcome(lambda: diff(e, x)), e
         if not e.free_symbols and not partial:
             for prec in (53, 120):
                 vr = rc.numeric_value(r, prec)

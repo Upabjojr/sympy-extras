@@ -69,9 +69,9 @@ def test_polar(rust: Any, seed: int) -> None:
         from sympy_extras.core.logic import false
         rust_args = args + [false] if name == 'polarify' else args
         got = outcome(lambda: rc.logic_call(name, rust_args))
+        assert got == outcome(lambda: functions[name](*args)), (name, args)
         if got == 'SKIP':
             continue
-        assert got == outcome(lambda: functions[name](*args)), (name, args)
         if name == 'polarify':
             continue
         try:
@@ -81,12 +81,10 @@ def test_polar(rust: Any, seed: int) -> None:
         r = rc.logic_call(name, args)
         assert rc.facts(r) == dict(facts_of(e)), e
         g = outcome(lambda: rc.conjugate(r))
-        if g != 'SKIP':
-            assert g == outcome(lambda: conjugate(e)), e
+        assert g == outcome(lambda: conjugate(e)), e
         for v in (Symbol('x'), Symbol('p', positive=True)):
             g = outcome(lambda: rc.diff(r, (v, 1)))
-            if g != 'SKIP':
-                assert g == outcome(lambda: diff(e, v)), (e, v)
+            assert g == outcome(lambda: diff(e, v)), (e, v)
         if not e.free_symbols:
             for prec in (53, 120):
                 vr = rc.numeric_value(r, prec)
@@ -107,9 +105,7 @@ def test_arithmetic(rust: Any, seed: int) -> None:
         for op, rust_op, python_op in (('mul', rc.mul, lambda u, v: u*v), ('add', rc.add, lambda u, v: u + v),
                                        ('pow', rc.pow, lambda u, v: u**v)):
             got = outcome(lambda: rust_op(a, b))
-            if got != 'SKIP':
-                assert got == outcome(lambda: python_op(a, b)), (op, a, b)
+            assert got == outcome(lambda: python_op(a, b)), (op, a, b)
         e = a*b
         got = outcome(lambda: rc.expand(e))
-        if got != 'SKIP':
-            assert got == outcome(lambda: expand(e)), e
+        assert got == outcome(lambda: expand(e)), e
