@@ -200,7 +200,7 @@ def test_chini_parameter_named_as_the_constant() -> None:
 
 def test_lagrange_parameter_named_as_that_of_the_solution() -> None:
     # Eq(x, C1/p**2 - 3*p**2/4) for the coefficient p: a wrong solution
-    p, q = Symbol('p'), Symbol('q')
+    p = Symbol('p')
     found = lagrange_ode(f - 2*x*f.diff(x) - p*f.diff(x)**2, f)
     assert found is not None
     [at_x, at_y] = found
