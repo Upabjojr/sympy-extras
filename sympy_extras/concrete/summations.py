@@ -46,7 +46,7 @@ from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.logic import Boolean, and_, true
 from sympy_extras.core.mul import Mul, mul
-from sympy_extras.core.numbers import ComplexInfinity, Infinity, Integer, NaN, NegativeInfinity, oo
+from sympy_extras.core.numbers import ComplexInfinity, I, Infinity, Integer, NaN, NegativeInfinity, oo, pi
 from sympy_extras.core.symbol import Dummy, Symbol, Wild
 
 from .expr_with_limits import LimitLike, Limits, Sum, sum_
@@ -439,6 +439,9 @@ def eval_sum_symbolic(f: Expr, limits: Limits) -> Optional[Expr]:
     i, a, b = limits
     if not f.has(i):
         return f * (b - a + 1)
+    divergent = _divergent_polynomial(f, limits)
+    if divergent is not None:
+        return divergent
     if isinstance(f, Mul):
         without_i, with_i = f.as_independent(i)
         if without_i != 1:
@@ -490,9 +493,11 @@ def eval_sum_symbolic(f: Expr, limits: Limits) -> Optional[Expr]:
         n = _e(result[nw])
         if isinstance(n, Integer):
             if n.p >= 0:
-                if (isinstance(b, Infinity) and not isinstance(a, NegativeInfinity)) or \
-                        (isinstance(a, NegativeInfinity) and not isinstance(b, Infinity)):
+                if isinstance(b, Infinity) and not isinstance(a, NegativeInfinity):
                     return oo
+                if isinstance(a, NegativeInfinity) and not isinstance(b, Infinity):
+                    # (not SymPy's oo for the odd powers too, sympy/sympy#31288 S2)
+                    return oo if n.p % 2 == 0 else NegativeInfinity()
                 return ((bernoulli(n + 1, b + 1) - bernoulli(n + 1, a)) / (n + 1)).expand()
             if isinstance(a, Integer) and a.p >= 1:
                 if n.p == -1:
@@ -524,6 +529,33 @@ def eval_sum_symbolic(f: Expr, limits: Limits) -> Optional[Expr]:
     factored = factor(f_orig)
     if factored != f_orig:
         return eval_sum_symbolic(factored, (i, a, b))
+    return None
+
+
+def _divergent_polynomial(f: Expr, limits: Limits) -> Optional[Expr]:
+    """The sum of a polynomial in the index with a leading coefficient of
+    known sign over a range with an infinite bound, by the sign of the
+    leading term there (``k**3 + k**2`` from ``-oo`` is ``-oo``, whose two
+    terms diverge to infinities of different signs); ``None`` for another
+    summand and when the two ends of ``(-oo, oo)`` have different signs."""
+    i, a, b = limits
+    left, right = isinstance(a, NegativeInfinity), isinstance(b, Infinity)
+    if not (left or right) or isinstance(a, Infinity) or isinstance(b, NegativeInfinity) \
+            or f.is_polynomial(i) is not True:
+        return None
+    try:
+        p = _UPoly.of(f, i)
+    except ValueError:
+        return None
+    if p.degree() < 1 or not all(c.is_finite is True for c in (p.nth(j) for j in range(p.degree() + 1))):
+        return None
+    odd = p.degree() % 2 == 1
+    if left and right and odd:
+        return None
+    if p.lc().is_positive is True:
+        return NegativeInfinity() if left and odd else oo
+    if p.lc().is_negative is True:
+        return oo if left and odd else NegativeInfinity()
     return None
 
 
@@ -1363,16 +1395,40 @@ def _eval_zeta_function(s: Sum, f: Expr, limits: Limits) -> Optional[Expr]:
     if a.is_comparable and b.is_comparable and _is_true(a > b):
         # Karr's convention, with the sign (see eval_sum)
         a, b, sign = b + ONE, a - ONE, -ONE
-    if not isinstance(b, Infinity):
+    if not isinstance(b, Infinity) or a.is_finite is False:
+        # (not SymPy's: a sum from -oo was zeta(z, -oo), sympy/sympy#31288 S8)
         return None
     w, y, z = Wild('w', exclude=[i]), Wild('y', exclude=[i]), Wild('z', exclude=[i])
     result = f.match((w * i + y)**(-z))
     if not result:
         return None
     rw, ry, rz = _e(result[w]), _e(result[y]), _e(result[z])
-    coeff = 1 / rw**rz
     q = ry / rw + a
+    coeff = _zeta_factor(rw, q, rz)
+    if coeff is None:
+        return None
     return piecewise((sign * coeff * zeta(rz, q), and_(not_(contains(-q, Naturals0)), re(rz) > ONE)), (s, true))
+
+
+def _zeta_factor(w: Expr, q: Expr, z: Expr) -> Optional[Expr]:
+    """The factor ``c`` with ``(w*(j + q))**(-z) = c*(j + q)**(-z)`` for
+    every ``j = 0, 1, ...``: ``w**(-z)`` when the arguments of ``w`` and
+    ``j + q`` add up to one in ``(-pi, pi]``, ``w**(-z)*exp(2*pi*I*z)``
+    for a negative ``w`` and ``q`` in the upper half-plane, where they add
+    up to more; ``None`` when it is not known. SymPy takes ``w**(-z)``
+    always, which has the wrong sign for ``(-k - I)**(-3/2)``
+    (sympy/sympy#31288, S7)."""
+    from sympy_extras.functions.elementary.complexes import im
+    from sympy_extras.functions.elementary.exponential import exp
+    if z.is_integer is True or w.is_positive is True or q.is_positive is True:
+        return 1 / w**z
+    if w.is_negative is True:
+        above = im(q)
+        if above.is_negative is True:
+            return 1 / w**z
+        if above.is_positive is True:
+            return exp(2 * pi * I * z) / w**z
+    return None
 
 
 # PORTED FROM SYMPY: sympy/concrete/summations.py:Sum.doit
@@ -1388,11 +1444,13 @@ def sum_doit(s: Sum, deep: bool = True, special_values: bool = True) -> Expr:
             reps[xab[0]] = d
     if reps:
         undo = {v: k for k, v in reps.items()}
-        replaced = s.xreplace(reps)
+        # (the bound variables only, as in product_doit: Sum(k, (k, 1, 3), (j, 1, Abs(k))) was 6*k)
+        replaced = s._rename_bound(reps)
         assert isinstance(replaced, Sum)
         return _e(sum_doit(replaced, deep, special_values).xreplace(undo))
     for n, limit in enumerate(s.limits):
         i, a, b = limit
+        given = f
         if deep:
             # (the limits evaluated: an unevaluated -1 + 1, from an xreplace of n - 1 at n = 1, was no integer, and
             # the sum stayed unevaluated)
@@ -1425,7 +1483,9 @@ def sum_doit(s: Sum, deep: bool = True, special_values: bool = True) -> Expr:
                     if converging is not None:
                         return converging
                 return s
-            left = sum_(f, *s.limits[n:])
+            # (the summand before its sign was changed for the reversed limits, which are not swapped here,
+            # sympy/sympy#31288 P2)
+            left = sum_(given, *s.limits[n:])
             if n == len(s.limits) - 1 and isinstance(left, Sum):
                 converging = _where_converging(left, f, (i, a, b), special_values)
                 if converging is not None:

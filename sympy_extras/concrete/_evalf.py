@@ -951,6 +951,11 @@ def _value3(e: Expr) -> Optional[mpmath.mpc]:
         return None
 
 
+#: the blocks of the condensed sum of the tail, at most and at least
+_CONDENSED = 20
+_CONDENSED_LEAST = 5
+
+
 def _is_less(e: Expr, eps: mpmath.mpf) -> Optional[bool]:
     """``abs(e.evalf(3)) < eps``: ``None`` when ``e`` has no value (SymPy's
     symbolic relational)."""
@@ -962,20 +967,40 @@ def _is_less(e: Expr, eps: mpmath.mpf) -> Optional[bool]:
     return bool(abs(value) < eps)
 
 
-def _decreasing(f: Expr, i: Symbol, k: Expr, term: Expr) -> bool:
-    """Whether the terms after ``f(k) = term`` get smaller: SymPy stops
-    the direct summation at the first term below ``eps``, which is wrong
-    for terms which grow again (its ``Sum(exp(-i**2), (i, -50,
-    50)).evalf()`` is ``0``, sympy-extras#25); the next term must be
-    smaller, and so must the one ten terms on."""
-    here = _value3(term)
-    if here is None:
-        return False
-    for step in (1, 10):
-        later = _value3(_at(f, i, k + Integer(step)))
-        if later is None or abs(later) > abs(here):
-            return False
-    return True
+def _negligible_tail(f: Expr, i: Symbol, k: Expr, b: Expr, eps: mpmath.mpf) -> Optional[mpmath.mpf]:
+    """A bound below ``eps`` of the sum of the terms from ``f(k)`` on, or
+    ``None``. SymPy stops the direct summation at the first term below
+    ``eps``, whatever the terms after it: its ``Sum(exp(-i**2), (i, -50,
+    50)).evalf()`` is ``0`` (sympy-extras#25), and ``Sum(1/k**2, (k, 1,
+    oo))`` with ``eps = 0.1`` was ``49/36``, 0.28 less than the sum, with
+    the error 1/16 (sympy/sympy#31288, S3).
+
+    For terms which decrease the sum is at most ``2**j*|f(k + 2**j - 1)|``
+    summed over ``j`` (Cauchy's condensation), whose tail is taken as a
+    geometric series; a term which is larger than one before it, at these
+    points, gives ``None``."""
+    total = mpmath.mpf(0)
+    before: Optional[mpmath.mpf] = None
+    block = mpmath.mpf(0)
+    for j in range(_CONDENSED):
+        at = k + Integer(2**j - 1)
+        if j and (b - at).is_extended_negative is True:
+            return total
+        value = _value3(_at(f, i, at))
+        if value is None or not (mpmath.isfinite(mpmath.re(value)) and mpmath.isfinite(mpmath.im(value))):
+            return None
+        size = abs(value)
+        if before is not None and size > before:
+            return None
+        last, block = block, 2**j * size
+        total += block
+        if total >= eps:
+            return None
+        if j >= _CONDENSED_LEAST and block <= last / 2:
+            total += block
+            return total if total < eps else None
+        before = size
+    return None
 
 
 # PORTED FROM SYMPY: sympy/concrete/summations.py:Sum.euler_maclaurin
@@ -985,9 +1010,10 @@ def euler_maclaurin(function: Expr, i: Symbol, a: Expr, b: Expr, m: int = 0, n: 
     eval_integral)``: ``(s, e)``, the Euler-Maclaurin approximation with
     ``m`` leading terms summed directly and ``n`` correction terms of the
     tail, and the estimated error (the magnitude of the first omitted
-    term). With a nonzero ``eps`` the summation ends as soon as a term is
-    below it. ``None`` when a comparison with ``eps`` is not decided (a
-    symbolic term, where SymPy raises).
+    term). With a nonzero ``eps`` the summation ends when the terms left
+    add up to less than ``eps``, their bound being the error, and the
+    corrections end as soon as one is below it; a symbolic term, which is
+    not compared with ``eps``, ends nothing.
 
     Examples
     ========
@@ -1025,19 +1051,12 @@ def euler_maclaurin(function: Expr, i: Symbol, a: Expr, b: Expr, m: int = 0, n: 
         if eps_zero or f.is_polynomial(i) is True:
             s = add(*[_at(f, i, a + Integer(k)) for k in range(m)])
         else:
-            term = _at(f, i, a)
-            if term != 0:
-                test = _is_less(term, eps_mpf)
-                if test is True and _decreasing(f, i, a, term):
-                    return s, abs_(term)
-                if test is None:
-                    # a symbolic relational: no further
-                    return term, Integer(0)
-            s = term
-            for k in range(1, m):
+            for k in range(m):
                 term = _at(f, i, a + Integer(k))
-                if term != 0 and _is_less(term, eps_mpf) is True and _decreasing(f, i, a + Integer(k), term):
-                    return s, abs_(term)
+                if term != 0 and _is_less(term, eps_mpf) is True:
+                    left = _negligible_tail(f, i, a + Integer(k), b, eps_mpf)
+                    if left is not None:
+                        return s, to_expr(float(left)) if left > mpmath.mpf(10)**(-300) else eps_e
                 s = s + term
         if (b - a + 1) == Integer(m):
             return s, Integer(0)

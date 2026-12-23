@@ -172,18 +172,89 @@ def eval_product(term: Expr, limits: Limits) -> Optional[Expr]:
             s = summation(exponent, (k, a, n))
             return base**s
         if not exponent.has(k):
-            p2 = eval_product(base, (k, a, n))
+            p2 = _power_product(base, exponent, limits)
             if p2 is not None:
-                return p2**exponent
+                return p2
     elif isinstance(term, Product):
         evaluated = product_doit(term)
-        f = eval_product(evaluated, limits)
-        if f is None:
-            return product_(evaluated, limits)
-        return f
+        # (a product which stays one: SymPy evaluates it again without end, sympy/sympy#31288 P9)
+        if not isinstance(evaluated, Product):
+            return eval_product(evaluated, limits)
     if definite:
         return _eval_product_direct(term, limits)
     return None
+
+
+#: the integers below the range at which a zero or a pole of a base is looked for
+_ZEROS_BELOW = 50
+
+
+def _power_product(base: Expr, exponent: Expr, limits: Limits) -> Optional[Expr]:
+    """The product of ``base**exponent``, the exponent free of the index:
+    the power of the product of the bases for an integer exponent and for
+    bases which are not negative. A constant factor ``c`` of a polynomial
+    base is taken out before (``sqrt(-k)`` is ``I*sqrt(k)`` for ``k > 0``);
+    ``None`` when the signs are not known. SymPy takes the power of the
+    product always: ``sqrt(-4)*sqrt(-3)`` as ``sqrt(12)``
+    (sympy/sympy#31288, P1)."""
+    k, a, n = limits
+    if exponent.is_integer is True:
+        whole = eval_product(base, limits)
+        return None if whole is None else whole**exponent
+    constant: Expr = ONE
+    if not _not_negative_over(base, limits):
+        try:
+            p = _UPoly.of(base, k)
+        except ValueError:
+            return None
+        constant = p.lc()
+        base = p.monic().as_expr(k)
+        if constant == ONE or not _not_negative_over(base, limits):
+            return None
+    whole = eval_product(base, limits)
+    if whole is None or constant == ONE:
+        return None if whole is None else whole**exponent
+    return constant**(exponent * (n - a + 1)) * whole**exponent
+
+
+def _not_negative_over(base: Expr, limits: Limits) -> bool:
+    """Whether the values of ``base`` in the range are known not to be
+    negative, those between the bounds of a reversed range as well (Karr's
+    convention) when the range may be one, up to the first zero or pole
+    below the lower bound: beyond it the product of the bases is 0 or
+    ``zoo`` as the one of their powers."""
+    from sympy_extras._timeout import attempt
+    from sympy_extras.assumptions.ask import ask
+    from sympy_extras.core.symbol import Dummy
+    from sympy_extras.settings import settings
+    k, a, n = limits
+    whole = Dummy(k.name, integer=True)
+    seconds = None if settings.timeout is None else settings.timeout / 10
+
+    def known(e: Expr, *conditions: Boolean) -> bool:
+        if e.is_nonnegative is True:
+            return True
+        if e.is_nonnegative is False:
+            return False
+        return attempt(lambda: ask(e >= 0, conditions), seconds, native=True) is True
+
+    anywhere = _e(base.subs(k, whole))
+    if known(anywhere):
+        return True
+    inside: list[Boolean] = [bound for bound in (whole >= a, whole <= n) if bound is not true] \
+        if a.is_extended_real is True and n.is_extended_real is True else []
+    offset = Dummy('offset', integer=True, nonnegative=True)
+    if not (known(_e(base.subs(k, a + offset))) or (inside and known(anywhere, *inside))):
+        return False
+    if (n - a + 1).is_extended_nonnegative is True:
+        return True
+    for step in range(1, _ZEROS_BELOW):
+        value = _e(base.subs(k, a - step))
+        if value.is_zero is True or isinstance(value, ComplexInfinity):
+            return True
+        if value.is_nonnegative is not True:
+            return False
+    return False
 
 
 # PORTED FROM SYMPY: sympy/concrete/products.py:Product._eval_product (a polynomial over EX)
@@ -520,12 +591,15 @@ def product_doit(p: Product, deep: bool = True, special_values: bool = True) -> 
             reps[xab[0]] = d
     if reps:
         undo = {v: k for k, v in reps.items()}
-        replaced = p.xreplace(reps)
+        # (the bound variables only: SymPy also replaces the free k of Product(k, (k, 1, 3), (j, 1, Abs(k))), which
+        # then is positive, 6**k for 6**Abs(k), sympy/sympy#31288 P3)
+        replaced = p._rename_bound(reps)
         assert isinstance(replaced, Product)
         return _e(product_doit(replaced, deep, special_values).xreplace(undo))
     f = p.function
     for index, limit in enumerate(p.limits):
         i, a, b = limit
+        given = f
         if deep:
             # (the limits evaluated, as in sum_doit)
             a, b = a.doit(), b.doit()
@@ -535,7 +609,9 @@ def product_doit(p: Product, deep: bool = True, special_values: bool = True) -> 
             f = 1 / f
         g = eval_product(f, (i, a, b))
         if g is None or isinstance(g, NaN):
-            return product_(powsimp(f), *p.limits[index:])
+            # (the factor before it was inverted for the reversed limits, which are not swapped here: SymPy returns
+            # the reciprocal of the product, sympy/sympy#31288 P2)
+            return product_(powsimp(given), *p.limits[index:])
         if special_values:
             g = with_product_special_values(g, f, (i, a, b))
         f = g

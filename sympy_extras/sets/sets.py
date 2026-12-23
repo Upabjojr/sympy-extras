@@ -73,17 +73,21 @@ def _order_of_ends(a: Expr, b: Expr) -> Optional[int]:
     it is not decided."""
     if a == b:
         return 0
-    if _fuzzy_bool(a < b) is True:
+    below, above = _fuzzy_bool(a < b), _fuzzy_bool(a > b)
+    if below is True:
         return -1
-    if _fuzzy_bool(a > b) is True:
+    if above is True:
         return 1
+    if below is False and above is False:
+        return 0   # (0.5 and 1/2, which are not == as written)
     if a.free_symbols or b.free_symbols or a.is_infinite is True or b.is_infinite is True:
         return 0 if (a - b).is_zero is True else None
     from sympy_extras._numeric import reliable_value
     value = reliable_value(a - b, 20)
     if value is None or value.is_real is not True:
         return None
-    return 0 if value == 0 else (1 if value.is_positive is True else -1)
+    # (a zero which is a Float is not == 0: it was taken for a negative value)
+    return 0 if value.is_zero is True else (1 if value.is_positive is True else -1)
 
 
 # PORTED FROM SYMPY: sympy/sets/sets.py:Set
@@ -223,7 +227,8 @@ class Set(Basic):
     def is_proper_subset(self, other: Set) -> Truth:
         if self == other:
             return False
-        return self.is_subset(other)
+        # (not SymPy's, which compares the two sets as written: {1/2} was a proper subset of {0.5})
+        return fuzzy_and([self.is_subset(other), fuzzy_not(other.is_subset(self))])
 
     def _eval_is_subset(self, other: Set) -> Truth:
         return None
@@ -490,7 +495,13 @@ class Interval(Set):
 
     @property
     def is_finite_set(self) -> Truth:
-        return self.measure.is_zero
+        # (an interval of nonzero length may be empty, Interval(0, x) at x = -1: SymPy looks at the length only)
+        if self.measure.is_zero is True:
+            return True
+        is_empty = self.is_empty
+        if is_empty is True:
+            return True
+        return False if is_empty is False and self.measure.is_zero is False else None
 
     def _is_comparable(self, other: Interval) -> bool:
         return all(e.is_comparable for e in (self._start, self._end, other._start, other._end))
@@ -570,12 +581,11 @@ def interval(start: ExprLike, end: ExprLike, left_open: BooleanLike = False, rig
         return EmptySet
     if (b - a).is_negative is True:
         return EmptySet
-    if b == a and (lo or ro):
-        return EmptySet
-    if b == a and not (lo or ro):
-        if isinstance(a, (Infinity, NegativeInfinity)):
+    # (equal ends by their values, not as written: SymPy's Interval(0.5, 1/2) is no finite set, sympy/sympy#31288 A2)
+    if b == a or (_fuzzy_bool(b < a) is False and _fuzzy_bool(a < b) is False):
+        if lo or ro or isinstance(a, (Infinity, NegativeInfinity)):
             return EmptySet
-        return finite_set(b)
+        return finite_set(a if a.has(Float) else b)
     if isinstance(a, NegativeInfinity):
         lo = True
     if isinstance(b, Infinity):
@@ -692,12 +702,13 @@ class FiniteSet(Set):
                     return Complement(other, finite_set(*syms))
                 return other
         elif isinstance(other, FiniteSet):
-            unknown = [i for i in self._elements if other.contains(i) not in (true, false)]
-            unk = finite_set(*unknown)
-            if unk == self:
+            # (not SymPy's, which subtracts only the elements whose membership in other is not decided: {x, 1} - {1}
+            # was {x}, sympy/sympy#31288 A1; an element which is in other may equal an undecided one of other)
+            left = [i for i in other.elements if self.contains(i) is not true]
+            subtracted = [i for i in self._elements if other.contains(i) is not false]
+            if len(left) == len(other.elements) and len(subtracted) == len(self._elements):
                 return None
-            not_true = [i for i in other.elements if self.contains(i) is not true]
-            return complement(finite_set(*not_true), unk)
+            return complement(finite_set(*left), finite_set(*subtracted))
         return Set._complement(self, other)
 
 
@@ -802,7 +813,9 @@ class Union(Set):
         if len(self._sets) == 2 and all(isinstance(s, Interval) for s in self._sets):
             a, b = self._sets
             assert isinstance(a, Interval) and isinstance(b, Interval)
-            if a.sup == b.inf and a.right_open and b.left_open:
+            # (only for two intervals known not to be empty: (0, x) | (x, 2) is (0, 3) at x = 3; SymPy asks for the
+            # common end only, sympy/sympy#31288 A5)
+            if a.sup == b.inf and a.right_open and b.left_open and a.is_empty is False and b.is_empty is False:
                 mincond = x > a.inf if a.left_open else x >= a.inf
                 maxcond = x < b.sup if b.right_open else x <= b.sup
                 return and_(Ne(x, a.sup), mincond, maxcond)
@@ -954,7 +967,6 @@ def _contains_true(s: Set, x: Expr) -> bool:
 def _union_sets(a: Set, b: Set) -> TUnion[None, Set, list[Set]]:
     """The union of two sets when a rule applies (a list of two sets for
     the rules which only change ``a``), ``None`` otherwise."""
-    from sympy_extras.functions.elementary.miscellaneous import max_, min_
     if isinstance(a, EmptySetClass):
         return b
     if isinstance(a, UniversalSetClass):
@@ -962,16 +974,18 @@ def _union_sets(a: Set, b: Set) -> TUnion[None, Set, list[Set]]:
     if isinstance(a, Interval) and isinstance(b, Interval):
         if not a._is_comparable(b):
             return None
-        end = min_(a.end, b.end)
-        start = max_(a.start, b.start)
-        if _fuzzy_bool(end < start) is True or (end == start and not _contains_true(a, end)
-                                                 and not _contains_true(b, end)):
+        # (the ends compared by their values, not as written: SymPy joined [0, 1/2) and (0.5, 1] to [0, 1],
+        # sympy/sympy#31288 A2)
+        first_to_end, second_to_end = _order_of_ends(a.start, b.end), _order_of_ends(b.start, a.end)
+        starts, ends = _order_of_ends(a.start, b.start), _order_of_ends(a.end, b.end)
+        if first_to_end is None or second_to_end is None or starts is None or ends is None:
             return None
-        start = min_(a.start, b.start)
-        end = max_(a.end, b.end)
-        left_open = (a.start != start or a.left_open) and (b.start != start or b.left_open)
-        right_open = (a.end != end or a.right_open) and (b.end != end or b.right_open)
-        return interval(start, end, left_open, right_open)
+        if first_to_end > 0 or second_to_end > 0 or (first_to_end == 0 and a.left_open and b.right_open) \
+                or (second_to_end == 0 and b.left_open and a.right_open):
+            return None
+        left_open = (starts > 0 or a.left_open) and (starts < 0 or b.left_open)
+        right_open = (ends < 0 or a.right_open) and (ends > 0 or b.right_open)
+        return interval(a.start if starts <= 0 else b.start, a.end if ends >= 0 else b.end, left_open, right_open)
     if isinstance(a, Interval) and isinstance(b, UniversalSetClass):
         return UniversalSet
     if isinstance(a, Interval):
@@ -1229,8 +1243,14 @@ def complement(a: Set, b: Set) -> Set:
 
 # PORTED FROM SYMPY: sympy/sets/handlers/issubset.py:is_subset_sets
 def _is_subset_sets(a: Set, b: Set) -> Truth:
-    """The subset rules between intervals and unions of intervals."""
-    if isinstance(a, Interval) and isinstance(b, Interval):
+    """The subset rules between intervals and unions of intervals. They
+    find a point of ``a`` outside of ``b``: ``a`` is known not to be empty,
+    and to have a positive length for the rules which may be wrong at a
+    single point (not SymPy's, for which ``Interval(0, x)`` is no subset of
+    ``Interval(1, 2)``: it is at ``x = -1``, sympy/sympy#31288 A6)."""
+    if not isinstance(a, Interval) or a.is_empty is not False:
+        return None
+    if isinstance(b, Interval):
         if _fuzzy_bool(a.start < b.start) is True:
             return False
         if _fuzzy_bool(a.end > b.end) is True:
@@ -1240,22 +1260,22 @@ def _is_subset_sets(a: Set, b: Set) -> Truth:
         if b.right_open and not a.right_open and _fuzzy_bool(_eq(a.end, b.end)) is True:
             return False
         return None
-    if isinstance(a, Interval) and isinstance(b, FiniteSet):
-        if fuzzy_not(a.measure.is_zero):
-            return False
+    if a.measure.is_zero is not False:
         return None
-    if isinstance(a, Interval) and isinstance(b, Union):
+    if isinstance(b, FiniteSet):
+        return False
+    if isinstance(b, Union):
         if all(isinstance(s, (Interval, FiniteSet)) for s in b.sets):
             intervals = [s for s in b.sets if isinstance(s, Interval)]
             if all(_fuzzy_bool(a.start < s.start) is True for s in intervals):
                 return False
             if all(_fuzzy_bool(a.end > s.end) is True for s in intervals):
                 return False
-            if a.measure.is_nonzero:
-                def no_overlap(s1: Interval, s2: Interval) -> Truth:
-                    return fuzzy_or([_fuzzy_bool(s1.end <= s2.start), _fuzzy_bool(s1.start >= s2.end)])
-                if all(no_overlap(s, a) for s in intervals):
-                    return False
+
+            def no_overlap(s1: Interval, s2: Interval) -> Truth:
+                return fuzzy_or([_fuzzy_bool(s1.end <= s2.start), _fuzzy_bool(s1.start >= s2.end)])
+            if all(no_overlap(s, a) for s in intervals):
+                return False
         return None
     return None
 

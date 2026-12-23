@@ -8,6 +8,29 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (sets, sums and products, against the bug dump sympy/sympy#31288)
+
+- `{x, 1} - {1}` is `Complement({x}, {1})` (was `{x}`, wrong at `x = 1`).
+- The ends of intervals are compared by value: the union of `[0, 1/2)` and
+  `(0.5, 1]` was `[0, 1]`, `interval(0.5, 1/2)` is a finite set.
+- `is_subset` and `is_finite_set` of an interval which may be empty
+  (`Interval(0, x)`) are `None`, not `False`; the relation of `(0, x) | (x, 2)`
+  holds for every `x`; `is_proper_subset` of two equal sets written differently
+  is `False`.
+- Sums of polynomials from `-oo` have the sign of the leading term (`k**3` was
+  `oo`); `zeta(z, -oo)` is no longer a value; `(-k - I)**(-3/2)` had the wrong
+  sign, and the zeta function is not used where the branch is not known.
+- `Sum.euler_maclaurin` with `eps` stops only when all the terms left are small
+  together, their bound being the error (`Sum(1/k**2)` was 0.28 off).
+- The product of `base**x` is the power of the product of the bases only for an
+  integer `x` or bases known not to be negative (`sqrt(k - 5)` from 1 had the
+  wrong sign); it stays unevaluated otherwise.
+- Sums and products with reversed limits which are not evaluated came back
+  negated and inverted; a free symbol named as a bound one took its
+  assumptions; `RecursionError` on products of unevaluated products.
+- Products with two Kronecker deltas forgot the range of the position of one of
+  them; the sum of `KroneckerDelta(a*k, j)` has cases for `a = 0`.
+
 ### Fixed (simplification, against the bug dump sympy/sympy#31283)
 
 - `simplify` of three products over the same limits lost a factor, a factor
