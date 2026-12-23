@@ -320,6 +320,8 @@ def test_cache_tells_equal_numbers_apart() -> None:
     def digits(value: Float) -> int:
         return value._prec
     assert digits(Float('0.5', 15)) < digits(Float('0.5', 40))
+    terms = [(Float('0.5', n)*x + x**2).as_leading_term(x).atoms(Float) for n in (15, 40)]
+    assert [f._prec for found in terms for f in found if isinstance(f, Float)] == [53, 136]
 
 
 def test_substitution_for_infinity_reaches_minus_infinity() -> None:

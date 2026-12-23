@@ -34,13 +34,16 @@ def _first(item: tuple[str, object]) -> str:
 
 
 def _typed(value: object) -> object:
-    """``value`` with its type, and those of the elements of a tuple; a
-    ``Float`` with its precision, which its equality does not see."""
+    """``value`` with its type, and those of the elements of a tuple; an
+    expression with the precisions of its floats, which its equality does
+    not see (the leading term of ``Float('0.5', 40)*x`` was the one of
+    ``Float('0.5', 15)*x`` when that was asked for first)."""
     if isinstance(value, tuple):
         return (type(value), tuple(_typed(v) for v in value))
+    from .basic import Basic, preorder_traversal
     from .numbers import Float
-    if isinstance(value, Float):
-        return (Float, value._prec, value)
+    if isinstance(value, Basic):
+        return (type(value), tuple(node._prec for node in preorder_traversal(value) if isinstance(node, Float)), value)
     return (type(value), value)
 
 
