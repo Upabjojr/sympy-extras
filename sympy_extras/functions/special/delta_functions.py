@@ -161,7 +161,10 @@ class Heaviside(DefinedFunction):
         return mpmath.mpc(1 if mpmath.re(x) > 0 else 0)
 
     def _eval_facts(self) -> dict[str, bool]:
-        return dict(_REAL_FACTS)
+        # (not SymPy's, always real: Heaviside(x, nan) and Heaviside(x, I) have the value H0 at 0)
+        if self.args[0].is_zero is False or self.args[1].is_real is True:
+            return dict(_REAL_FACTS)
+        return {'commutative': True}
 
 
 def dirac_delta(x: ExprLike, k: ExprLike = 0) -> Expr:

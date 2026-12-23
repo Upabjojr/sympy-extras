@@ -63,6 +63,10 @@ def test_polygamma_matches_sympy() -> None:
         ours = str(to_sympy(polygamma(order, a), evaluate=False))
         if order == 0 and a == -oo:
             continue  # sympy/sympy#31275 (V103), see test_digamma_has_no_value_at_minus_infinity
+        if a == oo and order in (-1, n):
+            # not 0 for the orders below 1 (sympy/sympy#31281, G9)
+            assert ours == ('oo' if order == -1 else 'polygamma(n, oo)')
+            continue
         if ours != theirs:
             different.append((str(order), str(a), ours, theirs))
     assert not different, different

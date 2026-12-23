@@ -54,6 +54,7 @@ __all__ = ['rules', 'node_rules']
 ZERO = Integer(0)
 ONE = Integer(1)
 HALF = Rational(1, 2)
+MINUS_ONE = Integer(-1)
 
 
 def _sub(a: Expr, b: Expr) -> Expr:
@@ -305,14 +306,13 @@ def _dirac_piecewise(node: Expr, args: tuple[Expr, ...], hints: RewriteHints) ->
     return None
 
 
-def _single_root(e: Expr, x: Symbol) -> Expr:
-    """SymPy's ``solve(e, x)[0]``."""
-    from sympy_extras.solvers.solvers import solve_equation
-    # (SymPy's solve: the candidate, without a condition on the parameters)
-    roots = solve_equation(e, x, cases=False)
-    if not roots:
-        raise IndexError('list index out of range')
-    return roots[0]
+def _linear_step(e: Expr, x: Symbol) -> Optional[tuple[Expr, Expr]]:
+    """``(c, r)`` for ``e = c*(x - r)`` with a real ``c`` of known sign,
+    ``None`` for the others."""
+    c = e.diff(x)
+    if c.has(x) or not (c.is_positive is True or c.is_negative is True):
+        return None
+    return c, mul(MINUS_ONE, e.subs(x, ZERO), c**MINUS_ONE)
 
 
 def _only_symbol(node: Expr, function: str) -> Symbol:
@@ -326,16 +326,30 @@ def _only_symbol(node: Expr, function: str) -> Symbol:
 
 # PORTED FROM SYMPY: sympy/functions/special/delta_functions.py:DiracDelta._eval_rewrite_as_SingularityFunction
 def _dirac_singularity(node: Expr, args: tuple[Expr, ...], hints: RewriteHints) -> Optional[Expr]:
-    from sympy_extras.functions.special.delta_functions import DiracDelta
+    """``DiracDelta(x - r, k) = <x - r>**(-k - 1)`` for the simple roots
+    ``r`` of the argument with their factors: ``DiracDelta(2*x - 2)`` is
+    ``<x - 1>**(-1)/2`` (SymPy takes one root and no factor), or the
+    singularity function of the whole argument."""
+    from sympy_extras.functions.elementary.complexes import abs_
     from sympy_extras.functions.special.singularity_functions import SingularityFunction
-    if node == DiracDelta(ZERO):
-        return SingularityFunction(ZERO, ZERO, Integer(-1))
-    if node == DiracDelta(ZERO, ONE):
-        return SingularityFunction(ZERO, ZERO, Integer(-2))
+    from sympy_extras.integrals.deltafunctions import simple_real_roots
+    order = args[1] if len(args) > 1 else ZERO
+    exponent = add(neg(order), MINUS_ONE)
+    if add(exponent, Integer(4)).is_negative is True:
+        return None
+    if args[0].is_zero is True:
+        return SingularityFunction(ZERO, ZERO, exponent)
     x = _only_symbol(node, 'DiracDelta')
-    if len(args) == 1:
-        return SingularityFunction(x, _single_root(args[0], x), Integer(-1))
-    return SingularityFunction(x, _single_root(args[0], x), add(neg(args[1]), Integer(-1)))
+    linear = _linear_step(args[0], x)
+    if linear is not None:
+        c, r = linear
+        return mul(SingularityFunction(x, r, exponent), (abs_(c) * c**order)**MINUS_ONE)
+    poly = args[0].as_poly(x) if order == ZERO else None
+    roots = simple_real_roots(poly, x) if poly is not None else None
+    if roots:
+        slope = abs_(args[0].diff(x))
+        return add(*[mul(SingularityFunction(x, r, MINUS_ONE), slope.subs(x, r)**MINUS_ONE) for r in roots])
+    return SingularityFunction(args[0], ZERO, exponent)
 
 
 def _h0(args: tuple[Expr, ...]) -> Expr:
@@ -374,7 +388,14 @@ def _heaviside_singularity(node: Expr, args: tuple[Expr, ...], hints: RewriteHin
     # evaluated (to H0)
     from sympy_extras.functions.special.singularity_functions import SingularityFunction
     x = _only_symbol(node, 'Heaviside')
-    return SingularityFunction(x, _single_root(args[0], x), ZERO)
+    linear = _linear_step(args[0], x)
+    if linear is None:
+        # (not SymPy's, <x - r>**0 for the first root r: Heaviside(x**2 - 1) at 0 was 1)
+        return SingularityFunction(args[0], ZERO, ZERO)
+    c, r = linear
+    if c.is_positive is True:
+        return SingularityFunction(x, r, ZERO)
+    return SingularityFunction(neg(x), neg(r), ZERO)
 
 
 # PORTED FROM SYMPY: sympy/functions/special/singularity_functions.py:SingularityFunction._eval_rewrite_as_Piecewise
@@ -395,19 +416,13 @@ def _singularity_piecewise(node: Expr, args: tuple[Expr, ...], hints: RewriteHin
 # (also _eval_rewrite_as_DiracDelta and _eval_rewrite_as_HeavisideDiracDelta)
 def _singularity_heaviside(node: Expr, args: tuple[Expr, ...], hints: RewriteHints) -> Optional[Expr]:
     from sympy_extras.core.power import pow
-    from sympy_extras.core.sorting import default_sort_key
-    from sympy_extras.functions.special.delta_functions import heaviside
+    from sympy_extras.functions.special.delta_functions import dirac_delta, heaviside
     x, a, n = [t for t in node.args if isinstance(t, Expr)]
     for order in (4, 3, 2, 1):
         if n == Integer(-order):
-            # SymPy differentiates in x.free_symbols.pop() (an arbitrary one
-            # of several): the first in the default order here
-            symbols = sorted(x.free_symbols, key=default_sort_key)
-            if not symbols:
-                raise KeyError('pop from an empty set')
-            v = symbols[0]
-            assert isinstance(v, Symbol)
-            return heaviside(_sub(x, a)).diff(v, order)
+            # (SymPy differentiates Heaviside(x - a) in a symbol of x, with the factor of the chain rule:
+            # <2*x>**(-1) was 2*DiracDelta(2*x), and a KeyError without a symbol)
+            return dirac_delta(_sub(x, a), Integer(order - 1))
     if n.is_nonnegative is True:
         return mul(pow(_sub(x, a), n), heaviside(_sub(x, a), ONE))
     return None

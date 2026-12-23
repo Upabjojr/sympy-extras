@@ -508,15 +508,17 @@ def fraction_to_mpf(value: Fraction) -> mpmath.mpf:
 
 
 def _mpf_to_fraction(x: mpmath.mpf) -> Fraction:
-    """The exact value of an mpmath float (0 for an infinity or a
-    ``nan``, as it always was); ``OverflowError`` for a value whose
-    exact form is above :data:`MAX_EXACT_BITS` (:func:`check_exact_size`:
+    """The exact value of an mpmath float; ``OverflowError`` for an
+    infinity or a ``nan`` (they were 0: ``N(elliptic_f(2, 1))``, which is
+    infinite, printed ``0.0``) and for a value whose exact form is above :data:`MAX_EXACT_BITS` (:func:`check_exact_size`:
     ``exp(10**10)`` evaluated to 15 digits was an integer of 1.8 GB,
     built by squarings which took hours and which no time limit could
     interrupt)."""
     sign, man, exp, _ = x._mpf_
     mantissa, exponent = int(man), int(exp)
     if mantissa == 0:
+        if exponent != 0:
+            raise OverflowError("%s has no exact value" % (x,))
         return Fraction(0)
     check_exact_size(abs(exponent), 'a floating point number with the binary exponent %d' % (exponent,))
     # (by a shift: Fraction(2)**n squares its way up to the power of two)

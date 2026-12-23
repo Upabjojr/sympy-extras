@@ -29,7 +29,7 @@ from sympy_extras.core.symbol import Symbol
 
 __all__ = ['sin_taylor_term', 'cos_taylor_term', 'tan_taylor_term', 'cot_taylor_term', 'sec_taylor_term',
            'csc_taylor_term', 'sinh_taylor_term', 'cosh_taylor_term', 'tanh_taylor_term', 'coth_taylor_term',
-           'sech_taylor_term', 'csch_taylor_term']
+           'sech_taylor_term', 'csch_taylor_term', 'approach_side']
 
 
 def _factorial(n: int) -> Expr:
@@ -279,12 +279,40 @@ def _hyperbolic_arg0(node: Application, x: Symbol, logx: Optional[Expr], cdir: E
     return arg, arg0
 
 
+def _quarter_periods(node: Application, arg0: Expr, x: Symbol, logx: Optional[Expr],
+                     cdir: Expr) -> Optional[tuple[Expr, Expr]]:
+    """``(k, w)`` for an argument with the value ``arg0 = k*I*pi/2`` at 0,
+    ``k`` an integer known to be even or odd, and the leading term ``w`` of
+    the argument less that value; ``None`` for the others. There a
+    hyperbolic function vanishes, has a pole or is 1 up to the sign."""
+    from sympy_extras.core.numbers import I
+    k = _div(arg0, mul(I, _half_pi())).cancel()
+    if k.is_integer is not True or k.is_even is None:
+        return None
+    rest = add(node.args[0], mul(Integer(-1), arg0))
+    if rest.is_zero is True:
+        return None
+    return k, rest.as_leading_term(x, logx=logx, cdir=cdir)
+
+
+def _fourth_root(k: Expr) -> Expr:
+    """``I**k`` with the sign of an even or odd ``k`` taken out."""
+    from sympy_extras.core.numbers import I
+    if k.is_even is True:
+        return pow(Integer(-1), _div(k, Integer(2)))
+    return mul(I, pow(Integer(-1), _div(add(k, Integer(-1)), Integer(2))))
+
+
 # PORTED FROM SYMPY: sympy/functions/elementary/hyperbolic.py:sinh._eval_as_leading_term
 def sinh_leading_term(node: Application, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
     arg, arg0 = _hyperbolic_arg0(node, x, logx, cdir)
     if arg0.is_zero is True:
         return arg
     if arg0.is_finite is True:
+        # (not SymPy's: sinh(log(x - 1)) was sinh(I*pi) = 0 where it is x + ...)
+        found = _quarter_periods(node, arg0, x, logx, cdir)
+        if found is not None and found[0].is_even is True:
+            return mul(_fourth_root(found[0]), found[1])
         return node._rebuilt([arg0])
     return node
 
@@ -295,6 +323,9 @@ def cosh_leading_term(node: Application, x: Symbol, logx: Optional[Expr], cdir: 
     if arg0.is_zero is True:
         return Integer(1)
     if arg0.is_finite is True:
+        found = _quarter_periods(node, arg0, x, logx, cdir)
+        if found is not None and found[0].is_odd is True:
+            return mul(_fourth_root(found[0]), found[1])
         return node._rebuilt([arg0])
     return node
 
@@ -307,7 +338,34 @@ def tanh_coth_leading_term(node: Application, x: Symbol, inverted: bool, cdir: E
     o = order(Integer(1), x)
     if x in arg.free_symbols and isinstance(o, Order) and o.contains(arg):
         return pow(arg, Integer(-1)) if inverted else arg
+    if x not in arg.free_symbols:
+        # tanh(k*I*pi/2 + w) is w + ... for an even k and 1/w + ... for an odd one
+        found = _quarter_periods(node, arg, x, None, cdir)
+        if found is not None:
+            return found[1] if (found[0].is_even is True) != inverted else pow(found[1], Integer(-1))
     return node._rebuilt([arg])
+
+
+def hyperbolic_nseries(node: Application, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
+    """The series of ``tanh``, ``coth``, ``sech``, ``csch``: at a pole
+    ``k*I*pi/2`` other than 0 (the Taylor terms have the one at 0) by the
+    trigonometric function of ``I*arg``, as SymPy does for ``tan``; it
+    raises ``PoleError`` for the hyperbolic ones."""
+    from sympy_extras.core.numbers import I
+    from sympy_extras.functions.elementary.hyperbolic import Coth, Csch, Sech, Tanh, cosh, sinh
+    arg = node.args[0]
+    arg0 = arg.subs(x, Integer(0))
+    if arg0.is_finite is True and arg0.is_zero is not True:
+        k = _div(arg0, mul(I, _half_pi())).cancel()
+        if k.is_even is True and isinstance(node, (Coth, Csch)) or k.is_odd is True and isinstance(node, (Tanh, Sech)):
+            rest = add(arg, mul(Integer(-1), arg0)).expand()
+            # f(k*I*pi/2 + w) by the function of w, with the pole at w = 0
+            if isinstance(node, (Tanh, Coth)):
+                moved: Expr = _div(cosh(rest), sinh(rest))
+            else:
+                moved = _div(pow(_fourth_root(k), Integer(-1)), sinh(rest))
+            return moved._eval_nseries(x, n, logx, cdir)
+    return Application._eval_nseries(node, x, n, logx, cdir)
 
 
 # ---------------------------------------------------------------------
@@ -321,6 +379,112 @@ def _sqrt(e: Expr) -> Expr:
 def _rewrite_log(node: Expr) -> Expr:
     from sympy_extras.functions.elementary.exponential import Log
     return node.rewrite(Log)
+
+
+def approach_side(arg: Expr, x: Symbol, cdir: Expr, part: Callable[[Expr], Expr]) -> Optional[int]:
+    """The sign (``1``, ``0`` or ``-1``) of the part ``part`` (``im`` or
+    ``re``) of ``arg`` near ``x = 0`` from the direction ``cdir``, for an
+    ``arg`` whose value at 0 has none; ``None`` when it is not known.
+
+    SymPy takes the sign from the direction ``arg.dir(x, cdir)`` alone,
+    which is real for an argument tangent to the cut: ``acosh(1/2 + x -
+    I*x**2)`` runs below the cut and was expanded from above."""
+    first = part(_ndir(arg, x, cdir))
+    if first.is_positive is True:
+        return 1
+    if first.is_negative is True:
+        return -1
+    if first.is_zero is not True:
+        return None
+    from sympy_extras.core.symbol import Dummy
+    from sympy_extras.functions.elementary.complexes import Im, Re
+    t = Dummy('t', positive=True)
+    step = Integer(1) if _is_number(cdir, 0) else cdir
+    e = part(arg.subs(x, mul(step, t)).expand()).expand()
+    if e.is_zero is True:
+        return 0
+    if e.has(Re, Im):
+        return None
+    try:
+        c, _ = e.as_leading_term(t).as_coeff_exponent(t)
+    except (NotImplementedError, PoleError, ValueError):
+        return None
+    if c.has(t):
+        return None
+    return 1 if c.is_positive is True else -1 if c.is_negative is True else None
+
+
+def _upper_half(arg: Expr, x: Symbol, cdir: Expr) -> Optional[int]:
+    """``1`` for a vanishing ``arg`` which comes from the upper half plane
+    or along the positive axis, ``-1`` from the lower one or along the
+    negative axis: the two sides of a cut along the real axis through 0,
+    with the values on it (``asec(z) = asech(z)*I`` on the first)."""
+    from sympy_extras.functions.elementary.complexes import im, re
+    side = approach_side(arg, x, cdir, im)
+    return approach_side(arg, x, cdir, re) if side == 0 else side
+
+
+def _right_half(arg: Expr, x: Symbol, cdir: Expr) -> Optional[int]:
+    """``1`` for a vanishing ``arg`` which comes from the right half plane
+    or along the negative imaginary axis, ``-1`` for the others: the two
+    sides of a cut along the imaginary axis through 0, with the values on
+    it (``acsch(z) = log(2/z) + ...`` on the first)."""
+    from sympy_extras.functions.elementary.complexes import im, re
+    side = approach_side(arg, x, cdir, re)
+    if side != 0:
+        return side
+    along = approach_side(arg, x, cdir, im)
+    return None if along is None else -along
+
+
+def _by_asin(arg: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
+    """The series of ``-I*asin(arg)``."""
+    from sympy_extras.core.numbers import I
+    from sympy_extras.functions.elementary.trigonometric import Asin
+    return (-I * asin_acos_nseries(Asin(arg), x, n, logx, cdir, False)).expand()
+
+
+def _asech_node(arg: Expr) -> Application:
+    from sympy_extras.functions.elementary.hyperbolic import Asech
+    return Asech(arg)
+
+
+def _acsch_node(arg: Expr) -> Application:
+    from sympy_extras.functions.elementary.hyperbolic import Acsch
+    return Acsch(arg)
+
+
+def _asec_by_asech(side: int, value: Expr) -> Expr:
+    """``asec(z) = acos(1/z)`` near 0 from the expansion ``value`` of
+    ``asech(z) = acosh(1/z)``: ``I*asech(z)`` in the upper half plane and
+    on the positive axis, ``-I*asech(z)`` on the other ``side`` (SymPy has
+    the first everywhere)."""
+    from sympy_extras.core.numbers import I
+    return (Integer(side) * I * value).expand()
+
+
+def _expanded_series(node: Application, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Optional[Expr]:
+    """The series of the expanded ``node`` when it is another node. The
+    generic expansion goes on with it by itself and finds the values on the
+    side ``cdir`` of the cut; the callers corrected them once more (SymPy:
+    ``atanh(2*(1 + I*x)**2)`` had ``5*I*pi/2`` for ``I*pi/2``)."""
+    expanded = node.expand()
+    if expanded == node:
+        return None
+    return expanded.nseries(x, n=n, logx=logx, cdir=cdir)
+
+
+def _root_sign(u: Expr, f: Expr, x: Symbol, cdir: Expr) -> int:
+    """``sqrt(u)/sqrt(f)`` (``1`` or ``-1``) near ``x = 0`` for the leading
+    term ``f`` of ``u``: ``sqrt(-x**2 - I*x**3)`` is ``-I*x + ...`` where
+    ``sqrt(-x**2)`` is ``I*x``, the root has its cut there."""
+    from sympy_extras.core.symbol import Dummy
+    from sympy_extras.functions.elementary.complexes import im
+    t = Dummy('t', positive=True)
+    step = Integer(1) if _is_number(cdir, 0) else cdir
+    if f.subs(x, mul(step, t)).is_negative is not True:
+        return 1
+    return -1 if approach_side(u, x, cdir, im) == -1 else 1
 
 
 def _ndir(arg: Expr, x: Symbol, cdir: Expr) -> Expr:
@@ -417,6 +581,12 @@ def one_sided_value(arg: Expr, x: Symbol, x0: Expr, cdir: Expr) -> Expr:
     return x0
 
 
+def _signed_root(u: Expr, x: Symbol, cdir: Expr) -> Expr:
+    """The leading term of ``sqrt(u)`` from the direction ``cdir``."""
+    f = u.as_leading_term(x)
+    return mul(Integer(_root_sign(u, f, x, cdir)), _sqrt(f))
+
+
 def _is_number(e: Expr, value: int) -> bool:
     return e.is_Number and e == value
 
@@ -432,20 +602,20 @@ def asin_acos_leading_term(node: Application, x: Symbol, logx: Optional[Expr], c
         return arg.as_leading_term(x)
     # the branch points
     if is_acos and _is_number(x0, 1):
-        return mul(_sqrt(Integer(2)), _sqrt(add(Integer(1), mul(Integer(-1), arg)).as_leading_term(x)))
+        return mul(_sqrt(Integer(2)), _signed_root(add(Integer(1), mul(Integer(-1), arg)), x, cdir))
     branch_points = (Integer(-1), zoo) if is_acos else (Integer(-1), Integer(1), zoo)
     if x0 in branch_points:
         lt = _rewrite_log(node)._eval_as_leading_term(x, logx, cdir)
         return lt if is_acos else lt.expand()
     # the points on the branch cuts (-oo, -1) U (1, oo)
     if add(Integer(1), mul(Integer(-1), pow(x0, Integer(2)))).is_negative is True:
-        ndir = _ndir(arg, x, cdir)
+        side = approach_side(arg, x, cdir, im)
         fx0 = node._rebuilt([x0])
-        if im(ndir).is_negative is True:
+        if side == -1:
             if x0.is_negative is True:
                 return add(mul(Integer(2), pi), mul(Integer(-1), fx0)) if is_acos \
                     else add(mul(Integer(-1), pi), mul(Integer(-1), fx0))
-        elif im(ndir).is_positive is True:
+        elif side == 1:
             if x0.is_positive is True:
                 return mul(Integer(-1), fx0) if is_acos else add(pi, mul(Integer(-1), fx0))
         else:
@@ -488,19 +658,22 @@ def asin_acos_nseries(node: Application, x: Symbol, n: int, logx: Optional[Expr]
                 value = mul(Integer(point), _half_pi())
             return add(value, order(_sqrt(x)))
         res1 = _sqrt(add(Integer(1), g))._eval_nseries(x, n, logx, Integer(0))
-        res = mul(res1.removeO(), _sqrt(f)).expand()
+        res = mul(res1.removeO(), Integer(_root_sign(arg1, f, x, cdir)), _sqrt(f)).expand()
         return add(ser.removeO().subs(t, res).expand().powsimp(), order(pow(x, Integer(n)), x))
+    again = _expanded_series(node, x, n, logx, cdir)
+    if again is not None:
+        return again
     res = Application._eval_nseries(node, x, n, logx, Integer(0))
     if isinstance(arg0, ComplexInfinity):
         return res
     # the points on the branch cuts (-oo, -1) U (1, oo)
     if add(Integer(1), mul(Integer(-1), pow(arg0, Integer(2)))).is_negative is True:
-        ndir = _ndir(node.args[0], x, cdir)
-        if im(ndir).is_negative is True:
+        side = approach_side(node.args[0], x, cdir, im)
+        if side == -1:
             if arg0.is_negative is True:
                 return add(mul(Integer(2), pi), mul(Integer(-1), res)) if is_acos \
                     else add(mul(Integer(-1), pi), mul(Integer(-1), res))
-        elif im(ndir).is_positive is True:
+        elif side == 1:
             if arg0.is_positive is True:
                 return mul(Integer(-1), res) if is_acos else add(pi, mul(Integer(-1), res))
         else:
@@ -525,12 +698,12 @@ def atan_leading_term(node: Application, x: Symbol, logx: Optional[Expr], cdir: 
         return _rewrite_log(node)._eval_as_leading_term(x, logx, cdir).expand()
     # the points on the branch cuts (-I*oo, -I) U (I, I*oo)
     if add(Integer(1), pow(x0, Integer(2))).is_negative is True:
-        ndir = _ndir(arg, x, cdir)
+        side = approach_side(arg, x, cdir, re)
         fx0 = node._rebuilt([x0])
-        if re(ndir).is_negative is True:
+        if side == -1:
             if im(x0).is_positive is True:
                 return add(fx0, mul(Integer(-1), pi))
-        elif re(ndir).is_positive is True:
+        elif side == 1:
             if im(x0).is_negative is True:
                 return add(fx0, pi)
         else:
@@ -547,18 +720,21 @@ def atan_nseries(node: Application, x: Symbol, n: int, logx: Optional[Expr], cdi
     # the branch points
     if arg0 in (I, mul(Integer(-1), I)):
         return _rewrite_log(node)._eval_nseries(x, n, logx, cdir)
+    again = _expanded_series(node, x, n, logx, cdir)
+    if again is not None:
+        return again
     res = Application._eval_nseries(node, x, n, logx, Integer(0))
-    ndir = _ndir(node.args[0], x, cdir)
     if isinstance(arg0, ComplexInfinity):
-        if _less(Integer(0), re(ndir)):
+        if _less(Integer(0), re(_ndir(node.args[0], x, cdir))):
             return add(res, mul(Integer(-1), pi))
         return res
     # the points on the branch cuts (-I*oo, -I) U (I, I*oo)
     if add(Integer(1), pow(arg0, Integer(2))).is_negative is True:
-        if re(ndir).is_negative is True:
+        side = approach_side(node.args[0], x, cdir, re)
+        if side == -1:
             if im(arg0).is_positive is True:
                 return add(res, mul(Integer(-1), pi))
-        elif re(ndir).is_positive is True:
+        elif side == 1:
             if im(arg0).is_negative is True:
                 return add(res, pi)
         else:
@@ -581,12 +757,12 @@ def acot_leading_term(node: Application, x: Symbol, logx: Optional[Expr], cdir: 
         return _rewrite_log(node)._eval_as_leading_term(x, logx, cdir).expand()
     # the points on the branch cut [-I, I]
     if x0.is_imaginary is True and add(Integer(1), pow(x0, Integer(2))).is_positive is True:
-        ndir = _ndir(arg, x, cdir)
+        side = approach_side(arg, x, cdir, re)
         fx0 = node._rebuilt([x0])
-        if re(ndir).is_positive is True:
+        if side == 1:
             if im(x0).is_positive is True:
                 return add(fx0, pi)
-        elif re(ndir).is_negative is True:
+        elif side == -1:
             if im(x0).is_negative is True:
                 return add(fx0, mul(Integer(-1), pi))
         else:
@@ -597,26 +773,28 @@ def acot_leading_term(node: Application, x: Symbol, logx: Optional[Expr], cdir: 
 # PORTED FROM SYMPY: sympy/functions/elementary/trigonometric.py:acot._eval_nseries
 def acot_nseries(node: Application, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
     from sympy_extras.core.numbers import I
-    from sympy_extras.core.series import _less
     from sympy_extras.functions.elementary.complexes import im, re
     arg0 = node.args[0].subs(x, Integer(0))
     # the branch points
     if arg0 in (I, mul(Integer(-1), I)):
         return _rewrite_log(node)._eval_nseries(x, n, logx, cdir)
+    again = _expanded_series(node, x, n, logx, cdir)
+    if again is not None:
+        return again
     res = Application._eval_nseries(node, x, n, logx, Integer(0))
     if isinstance(arg0, ComplexInfinity):
         return res
-    ndir = _ndir(node.args[0], x, cdir)
     if arg0.is_zero is True:
-        if _less(re(ndir), Integer(0)):
+        if _right_half(node.args[0], x, cdir) == -1:
             return add(res, mul(Integer(-1), pi))
         return res
     # the points on the branch cut [-I, I]
     if arg0.is_imaginary is True and add(Integer(1), pow(arg0, Integer(2))).is_positive is True:
-        if re(ndir).is_positive is True:
+        side = approach_side(node.args[0], x, cdir, re)
+        if side == 1:
             if im(arg0).is_positive is True:
                 return add(res, pi)
-        elif re(ndir).is_negative is True:
+        elif side == -1:
             if im(arg0).is_negative is True:
                 return add(res, mul(Integer(-1), pi))
         else:
@@ -638,7 +816,7 @@ def atan_acot_aseries(node: Application, n: int, args0: Sequence[Expr], x: Symbo
 # PORTED FROM SYMPY: sympy/functions/elementary/trigonometric.py:asin._eval_nseries (the branch points,
 # shared by asin, acos, asec, acsc, asech, acsch)
 def branch_point_nseries(node: Application, x: Symbol, n: int, logx: Optional[Expr],
-                         at: Callable[[Expr], Expr], arg1: Expr, not_meromorphic: Optional[Expr]) -> Expr:
+                         cdir: Expr, at: Callable[[Expr], Expr], arg1: Expr, not_meromorphic: Optional[Expr]) -> Expr:
     """The series at a branch point: the series of ``f(at(t))`` rewritten
     with logarithms, in ``t = sqrt(arg1)``. ``not_meromorphic`` is the
     value returned (with ``O(sqrt(x))``) when ``arg1`` has no Laurent
@@ -652,7 +830,7 @@ def branch_point_nseries(node: Application, x: Symbol, n: int, logx: Optional[Ex
     if not_meromorphic is not None and not g.is_meromorphic(x, 0):
         return order(Integer(1)) if n == 0 else not_meromorphic + order(_sqrt(x))
     res1 = _sqrt(Integer(1) + g)._eval_nseries(x, n, logx, Integer(0))
-    res = (res1.removeO() * _sqrt(f)).expand()
+    res = (res1.removeO() * Integer(_root_sign(arg1, f, x, cdir)) * _sqrt(f)).expand()
     return ser.removeO().subs(t, res).expand().powsimp() + order(x**n, x)
 
 
@@ -715,16 +893,20 @@ def asec_leading_term(node: Application, x: Symbol, logx: Optional[Expr], cdir: 
     if isinstance(x0, NaN):
         return node._rebuilt([arg.as_leading_term(x)])
     if _is_number(x0, 1):
-        return _sqrt(Integer(2)) * _sqrt((arg - Integer(1)).as_leading_term(x))
+        return _sqrt(Integer(2)) * _signed_root(arg - Integer(1), x, cdir)
+    if x0.is_zero is True:
+        zero_side = _upper_half(arg, x, cdir)
+        if zero_side is not None:
+            return _asec_by_asech(zero_side, asech_leading_term(_asech_node(arg), x, logx, cdir))
     if x0 in (Integer(-1), Integer(0)):
         return _log_lt(node, x, logx, cdir, False)
     if x0.is_real is True and (Integer(1) - x0**2).is_positive is True:
-        ndir = _ndir(arg, x, cdir)
+        side = approach_side(arg, x, cdir, im)
         fx0 = node._rebuilt([x0])
-        if im(ndir).is_negative is True:
+        if side == -1:
             if x0.is_positive is True:
                 return -fx0
-        elif im(ndir).is_positive is True:
+        elif side == 1:
             if x0.is_negative is True:
                 return Integer(2) * pi - fx0
         else:
@@ -738,18 +920,25 @@ def asec_nseries(node: Application, x: Symbol, n: int, logx: Optional[Expr], cdi
     arg = node.args[0]
     arg0 = arg.subs(x, Integer(0))
     if _is_number(arg0, 1):
-        return branch_point_nseries(node, x, n, logx, lambda t: Integer(1) + t**2, arg - Integer(1), None)
+        return branch_point_nseries(node, x, n, logx, cdir, lambda t: Integer(1) + t**2, arg - Integer(1), None)
     if _is_number(arg0, -1):
-        return branch_point_nseries(node, x, n, logx, lambda t: Integer(-1) - t**2, Integer(-1) - arg, None)
+        return branch_point_nseries(node, x, n, logx, cdir, lambda t: Integer(-1) - t**2, Integer(-1) - arg, None)
+    if arg0.is_zero is True:
+        zero_side = _upper_half(arg, x, cdir)
+        if zero_side is not None:
+            return _asec_by_asech(zero_side, asech_nseries(_asech_node(arg), x, n, logx, cdir))
+    again = _expanded_series(node, x, n, logx, cdir)
+    if again is not None:
+        return again
     res = _generic_ns(node, x, n, logx)
     if isinstance(arg0, ComplexInfinity):
         return res
     if arg0.is_real is True and (Integer(1) - arg0**2).is_positive is True:
-        ndir = _ndir(arg, x, cdir)
-        if im(ndir).is_negative is True:
+        side = approach_side(arg, x, cdir, im)
+        if side == -1:
             if arg0.is_positive is True:
                 return -res
-        elif im(ndir).is_positive is True:
+        elif side == 1:
             if arg0.is_negative is True:
                 return Integer(2) * pi - res
         else:
@@ -764,17 +953,21 @@ def acsc_leading_term(node: Application, x: Symbol, logx: Optional[Expr], cdir: 
     x0 = _value_at_zero(arg, x, cdir)
     if isinstance(x0, NaN):
         return node._rebuilt([arg.as_leading_term(x)])
+    if x0.is_zero is True:
+        zero_side = _upper_half(arg, x, cdir)
+        if zero_side is not None:
+            return _half_pi() - _asec_by_asech(zero_side, asech_leading_term(_asech_node(arg), x, logx, cdir))
     if x0 in (Integer(-1), Integer(1), Integer(0)):
         return _log_lt(node, x, logx, cdir, True)
     if isinstance(x0, ComplexInfinity):
         return (Integer(1) / arg).as_leading_term(x)
     if x0.is_real is True and (Integer(1) - x0**2).is_positive is True:
-        ndir = _ndir(arg, x, cdir)
+        side = approach_side(arg, x, cdir, im)
         fx0 = node._rebuilt([x0])
-        if im(ndir).is_negative is True:
+        if side == -1:
             if x0.is_positive is True:
                 return pi - fx0
-        elif im(ndir).is_positive is True:
+        elif side == 1:
             if x0.is_negative is True:
                 return -pi - fx0
         else:
@@ -788,18 +981,25 @@ def acsc_nseries(node: Application, x: Symbol, n: int, logx: Optional[Expr], cdi
     arg = node.args[0]
     arg0 = arg.subs(x, Integer(0))
     if _is_number(arg0, 1):
-        return branch_point_nseries(node, x, n, logx, lambda t: Integer(1) + t**2, arg - Integer(1), None)
+        return branch_point_nseries(node, x, n, logx, cdir, lambda t: Integer(1) + t**2, arg - Integer(1), None)
     if _is_number(arg0, -1):
-        return branch_point_nseries(node, x, n, logx, lambda t: Integer(-1) - t**2, Integer(-1) - arg, None)
+        return branch_point_nseries(node, x, n, logx, cdir, lambda t: Integer(-1) - t**2, Integer(-1) - arg, None)
+    if arg0.is_zero is True:
+        zero_side = _upper_half(arg, x, cdir)
+        if zero_side is not None:
+            return _half_pi() - _asec_by_asech(zero_side, asech_nseries(_asech_node(arg), x, n, logx, cdir))
+    again = _expanded_series(node, x, n, logx, cdir)
+    if again is not None:
+        return again
     res = _generic_ns(node, x, n, logx)
     if isinstance(arg0, ComplexInfinity):
         return res
     if arg0.is_real is True and (Integer(1) - arg0**2).is_positive is True:
-        ndir = _ndir(arg, x, cdir)
-        if im(ndir).is_negative is True:
+        side = approach_side(arg, x, cdir, im)
+        if side == -1:
             if arg0.is_positive is True:
                 return pi - res
-        elif im(ndir).is_positive is True:
+        elif side == 1:
             if arg0.is_negative is True:
                 return -pi - res
         else:
@@ -891,12 +1091,12 @@ def asinh_leading_term(node: Application, x: Symbol, logx: Optional[Expr], cdir:
     if x0 in (-I, I, zoo):
         return _log_lt(node, x, logx, cdir, False)
     if (Integer(1) + x0**2).is_negative is True:
-        ndir = _ndir(arg, x, cdir)
+        side = approach_side(arg, x, cdir, re)
         fx0 = node._rebuilt([x0])
-        if re(ndir).is_positive is True:
+        if side == 1:
             if im(x0).is_negative is True:
                 return -fx0 - I * pi
-        elif re(ndir).is_negative is True:
+        elif side == -1:
             if im(x0).is_positive is True:
                 return -fx0 + I * pi
         else:
@@ -911,16 +1111,20 @@ def asinh_nseries(node: Application, x: Symbol, n: int, logx: Optional[Expr], cd
     arg = node.args[0]
     arg0 = arg.subs(x, Integer(0))
     if arg0 in (I, -I):
-        return _log_ns(node, x, n, logx, cdir)
+        # asinh(z) = -I*asin(I*z), whose square roots at the branch points keep the side of the cut
+        return _by_asin(I * arg, x, n, logx, cdir)
+    again = _expanded_series(node, x, n, logx, cdir)
+    if again is not None:
+        return again
     res = _generic_ns(node, x, n, logx)
     if isinstance(arg0, ComplexInfinity):
         return res
     if (Integer(1) + arg0**2).is_negative is True:
-        ndir = _ndir(arg, x, cdir)
-        if re(ndir).is_positive is True:
+        side = approach_side(arg, x, cdir, re)
+        if side == 1:
             if im(arg0).is_negative is True:
                 return -res - I * pi
-        elif re(ndir).is_negative is True:
+        elif side == -1:
             if im(arg0).is_positive is True:
                 return -res + I * pi
         else:
@@ -937,19 +1141,24 @@ def acosh_leading_term(node: Application, x: Symbol, logx: Optional[Expr], cdir:
     if _is_number(x0, 1):
         # acosh(1 + u) = sqrt(2*u) + ... (the logarithmic form does not
         # always have a leading term: acosh(sin(x)/x))
-        return _sqrt(Integer(2)) * _sqrt((arg - Integer(1)).as_leading_term(x))
+        return _sqrt(Integer(2)) * _signed_root(arg - Integer(1), x, cdir)
+    if _is_number(x0, -1):
+        # the ends of the cut (-oo, -1): I*pi from above and on it, -I*pi from below
+        side = approach_side(arg, x, cdir, im)
+        if side is not None:
+            return -I * pi if side == -1 else I * pi
     if x0 in (Integer(-1), Integer(0), zoo):
         return _log_lt(node, x, logx, cdir, False)
     if isinstance(x0, NaN):
         return _nan_leading_term(node, x)
     if (x0 - Integer(1)).is_negative is True:
-        ndir = _ndir(arg, x, cdir)
+        side = approach_side(arg, x, cdir, im)
         fx0 = node._rebuilt([x0])
-        if im(ndir).is_negative is True:
+        if side == -1:
             if (x0 + Integer(1)).is_negative is True:
                 return fx0 - Integer(2) * I * pi
             return -fx0
-        elif im(ndir).is_positive is not True:
+        elif side != 1:
             return _log_lt(node, x, logx, cdir, False)
     return node._rebuilt([x0])
 
@@ -960,18 +1169,28 @@ def acosh_nseries(node: Application, x: Symbol, n: int, logx: Optional[Expr], cd
     from sympy_extras.functions.elementary.complexes import im
     arg = node.args[0]
     arg0 = arg.subs(x, Integer(0))
+    if _is_number(arg0, -1):
+        # acosh(z) = I*acos(z) above the real axis and on it to the left of 1, -I*acos(z) below
+        side = approach_side(arg, x, cdir, im)
+        if side is not None:
+            from sympy_extras.functions.elementary.trigonometric import Acos
+            return (Integer(-1 if side == -1 else 1) * I
+                    * asin_acos_nseries(Acos(arg), x, n, logx, cdir, True)).expand()
     if arg0 in (Integer(1), Integer(-1)):
         return _log_ns(node, x, n, logx, cdir)
+    again = _expanded_series(node, x, n, logx, cdir)
+    if again is not None:
+        return again
     res = _generic_ns(node, x, n, logx)
     if isinstance(arg0, ComplexInfinity):
         return res
     if (arg0 - Integer(1)).is_negative is True:
-        ndir = _ndir(arg, x, cdir)
-        if im(ndir).is_negative is True:
+        side = approach_side(arg, x, cdir, im)
+        if side == -1:
             if (arg0 + Integer(1)).is_negative is True:
                 return res - Integer(2) * I * pi
             return -res
-        elif im(ndir).is_positive is not True:
+        elif side != 1:
             return _log_ns(node, x, n, logx, cdir)
     return res
 
@@ -989,12 +1208,12 @@ def atanh_leading_term(node: Application, x: Symbol, logx: Optional[Expr], cdir:
     if x0 in (Integer(-1), Integer(1), zoo):
         return _log_lt(node, x, logx, cdir, False)
     if (Integer(1) - x0**2).is_negative is True:
-        ndir = _ndir(arg, x, cdir)
+        side = approach_side(arg, x, cdir, im)
         fx0 = node._rebuilt([x0])
-        if im(ndir).is_negative is True:
+        if side == -1:
             if x0.is_negative is True:
                 return fx0 - I * pi
-        elif im(ndir).is_positive is True:
+        elif side == 1:
             if x0.is_positive is True:
                 return fx0 + I * pi
         else:
@@ -1010,15 +1229,18 @@ def atanh_nseries(node: Application, x: Symbol, n: int, logx: Optional[Expr], cd
     arg0 = arg.subs(x, Integer(0))
     if arg0 in (Integer(1), Integer(-1)):
         return _log_ns(node, x, n, logx, cdir)
+    again = _expanded_series(node, x, n, logx, cdir)
+    if again is not None:
+        return again
     res = _generic_ns(node, x, n, logx)
     if isinstance(arg0, ComplexInfinity):
         return res
     if (Integer(1) - arg0**2).is_negative is True:
-        ndir = _ndir(arg, x, cdir)
-        if im(ndir).is_negative is True:
+        side = approach_side(arg, x, cdir, im)
+        if side == -1:
             if arg0.is_negative is True:
                 return res - I * pi
-        elif im(ndir).is_positive is True:
+        elif side == 1:
             if arg0.is_positive is True:
                 return res + I * pi
         else:
@@ -1039,12 +1261,12 @@ def acoth_leading_term(node: Application, x: Symbol, logx: Optional[Expr], cdir:
     if x0 in (Integer(-1), Integer(1), Integer(0)):
         return _log_lt(node, x, logx, cdir, False)
     if x0.is_real is True and (Integer(1) - x0**2).is_positive is True:
-        ndir = _ndir(arg, x, cdir)
+        side = approach_side(arg, x, cdir, im)
         fx0 = node._rebuilt([x0])
-        if im(ndir).is_negative is True:
+        if side == -1:
             if x0.is_positive is True:
                 return fx0 + I * pi
-        elif im(ndir).is_positive is True:
+        elif side == 1:
             if x0.is_negative is True:
                 return fx0 - I * pi
         else:
@@ -1060,15 +1282,21 @@ def acoth_nseries(node: Application, x: Symbol, n: int, logx: Optional[Expr], cd
     arg0 = arg.subs(x, Integer(0))
     if arg0 in (Integer(1), Integer(-1)):
         return _log_ns(node, x, n, logx, cdir)
+    again = _expanded_series(node, x, n, logx, cdir)
+    if again is not None:
+        return again
     res = _generic_ns(node, x, n, logx)
     if isinstance(arg0, ComplexInfinity):
         return res
+    if arg0.is_zero is True:
+        # the Taylor series has the value -I*pi/2 of the upper half plane (SymPy has it on both sides)
+        return res if _upper_half(arg, x, cdir) == 1 else res + I * pi
     if arg0.is_real is True and (Integer(1) - arg0**2).is_positive is True:
-        ndir = _ndir(arg, x, cdir)
-        if im(ndir).is_negative is True:
+        side = approach_side(arg, x, cdir, im)
+        if side == -1:
             if arg0.is_positive is True:
                 return res + I * pi
-        elif im(ndir).is_positive is True:
+        elif side == 1:
             if arg0.is_negative is True:
                 return res - I * pi
         else:
@@ -1084,19 +1312,27 @@ def asech_leading_term(node: Application, x: Symbol, logx: Optional[Expr], cdir:
     x0 = _value_at_zero(arg, x, cdir)
     if _is_number(x0, 1):
         # asech(1 - u) = acosh(1 + u + ...) = sqrt(2*u) + ...
-        return _sqrt(Integer(2)) * _sqrt((Integer(1) - arg).as_leading_term(x))
-    if x0 in (Integer(-1), Integer(0), zoo):
+        return _sqrt(Integer(2)) * _signed_root(Integer(1) - arg, x, cdir)
+    if x0.is_zero is True:
+        from sympy_extras.functions.elementary.exponential import log
+        return log(Integer(2) / arg)._eval_as_leading_term(x, logx, cdir)
+    if _is_number(x0, -1):
+        # the end of the cut: -I*pi from above, I*pi from below and on it
+        side = approach_side(arg, x, cdir, im)
+        if side is not None:
+            return -I * pi if side == 1 else I * pi
+    if x0 in (Integer(-1), zoo):
         return _log_lt(node, x, logx, cdir, False)
     if isinstance(x0, NaN):
         return _nan_leading_term(node, x)
     if x0.is_negative is True or (Integer(1) - x0).is_negative is True:
-        ndir = _ndir(arg, x, cdir)
+        side = approach_side(arg, x, cdir, im)
         fx0 = node._rebuilt([x0])
-        if im(ndir).is_positive is True:
+        if side == 1:
             if x0.is_positive is True or (x0 + Integer(1)).is_negative is True:
                 return -fx0
             return fx0 - Integer(2) * I * pi
-        elif im(ndir).is_negative is not True:
+        elif side != -1:
             return _log_lt(node, x, logx, cdir, False)
     return node._rebuilt([x0])
 
@@ -1108,19 +1344,28 @@ def asech_nseries(node: Application, x: Symbol, n: int, logx: Optional[Expr], cd
     arg = node.args[0]
     arg0 = arg.subs(x, Integer(0))
     if _is_number(arg0, 1):
-        return branch_point_nseries(node, x, n, logx, lambda t: Integer(1) - t**2, Integer(1) - arg, Integer(0))
+        return branch_point_nseries(node, x, n, logx, cdir, lambda t: Integer(1) - t**2, Integer(1) - arg, Integer(0))
     if _is_number(arg0, -1):
-        return branch_point_nseries(node, x, n, logx, lambda t: Integer(-1) + t**2, Integer(1) + arg, I * pi)
+        # asech(z) = acosh(1/z) = -I*asec(z) above the real axis, I*asec(z) below it and on it (SymPy
+        # expands along the cut, for t > 0, and has that value on both sides)
+        side = approach_side(arg, x, cdir, im)
+        if side is None:
+            return _log_ns(node, x, n, logx, cdir)
+        from sympy_extras.functions.elementary.trigonometric import Asec
+        return (Integer(-1 if side == 1 else 1) * I * asec_nseries(Asec(arg), x, n, logx, cdir)).expand()
+    again = _expanded_series(node, x, n, logx, cdir)
+    if again is not None:
+        return again
     res = _generic_ns(node, x, n, logx)
     if isinstance(arg0, ComplexInfinity):
         return res
     if arg0.is_negative is True or (Integer(1) - arg0).is_negative is True:
-        ndir = _ndir(arg, x, cdir)
-        if im(ndir).is_positive is True:
+        side = approach_side(arg, x, cdir, im)
+        if side == 1:
             if arg0.is_positive is True or (arg0 + Integer(1)).is_negative is True:
                 return -res
             return res - Integer(2) * I * pi
-        elif im(ndir).is_negative is not True:
+        elif side != -1:
             return _log_ns(node, x, n, logx, cdir)
     return res
 
@@ -1131,6 +1376,13 @@ def acsch_leading_term(node: Application, x: Symbol, logx: Optional[Expr], cdir:
     from sympy_extras.functions.elementary.complexes import im, re
     arg = node.args[0]
     x0 = _value_at_zero(arg, x, cdir)
+    if x0.is_zero is True:
+        # acsch(z) = log(2/z) + ... to the right of its cut, the odd function to the left (SymPy has the
+        # logarithm on both sides)
+        zero_side = _right_half(arg, x, cdir)
+        if zero_side is not None:
+            from sympy_extras.functions.elementary.exponential import log
+            return Integer(zero_side) * log(Integer(2 * zero_side) / arg)._eval_as_leading_term(x, logx, cdir)
     if x0 in (-I, I, Integer(0)):
         return _log_lt(node, x, logx, cdir, False)
     if isinstance(x0, NaN):
@@ -1138,12 +1390,12 @@ def acsch_leading_term(node: Application, x: Symbol, logx: Optional[Expr], cdir:
     if isinstance(x0, ComplexInfinity):
         return (Integer(1) / arg).as_leading_term(x)
     if x0.is_imaginary is True and (Integer(1) + x0**2).is_positive is True:
-        ndir = _ndir(arg, x, cdir)
+        side = approach_side(arg, x, cdir, re)
         fx0 = node._rebuilt([x0])
-        if re(ndir).is_positive is True:
+        if side == 1:
             if im(x0).is_positive is True:
                 return -fx0 - I * pi
-        elif re(ndir).is_negative is True:
+        elif side == -1:
             if im(x0).is_negative is True:
                 return -fx0 + I * pi
         else:
@@ -1157,19 +1409,24 @@ def acsch_nseries(node: Application, x: Symbol, n: int, logx: Optional[Expr], cd
     from sympy_extras.functions.elementary.complexes import im, re
     arg = node.args[0]
     arg0 = arg.subs(x, Integer(0))
-    if arg0 == I:
-        return branch_point_nseries(node, x, n, logx, lambda t: I + t**2, -I + arg, -I * _half_pi())
-    if arg0 == -I:
-        return branch_point_nseries(node, x, n, logx, lambda t: -I + t**2, I + arg, I * _half_pi())
+    if arg0 in (I, -I):
+        # acsch(z) = asinh(1/z) = -I*asin(I/z) (SymPy expands to the right of the cut and has that series on
+        # both sides: acsch(I*exp(-x)) had the wrong sign of the square roots)
+        return _by_asin(I / arg, x, n, logx, cdir)
+    if arg0.is_zero is True and _right_half(arg, x, cdir) == -1:
+        return -acsch_nseries(_acsch_node(-arg), x, n, logx, cdir)
+    again = _expanded_series(node, x, n, logx, cdir)
+    if again is not None:
+        return again
     res = _generic_ns(node, x, n, logx)
     if isinstance(arg0, ComplexInfinity):
         return res
     if arg0.is_imaginary is True and (Integer(1) + arg0**2).is_positive is True:
-        ndir = _ndir(arg, x, cdir)
-        if re(ndir).is_positive is True:
+        side = approach_side(arg, x, cdir, re)
+        if side == 1:
             if im(arg0).is_positive is True:
                 return -res - I * pi
-        elif re(ndir).is_negative is True:
+        elif side == -1:
             if im(arg0).is_negative is True:
                 return -res + I * pi
         else:

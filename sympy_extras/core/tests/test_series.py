@@ -50,6 +50,13 @@ def test_series_matches_sympy() -> None:
                 got = _ours(expr_from_sympy(e).series(X, expr_from_sympy(SPOINTS[point]), n))
             except Exception as error:
                 got = type(error).__name__
+            if (text, point) in (('asinh(x+I)', '0'), ('acsch(x+I)', '0')):
+                # the same coefficients written otherwise (the expansion goes through asin at the branch
+                # point: sympy/sympy#31281, H9)
+                order = s.O(x**n)
+                difference = (_sympy_expr(got) + order).removeO() - (_sympy_expr(want) + order).removeO()
+                assert abs(complex(s.N(difference.subs(x, s.Rational(1, 3)), 30))) < 1e-25
+                continue
             assert got == want, (text, point)
 
 
@@ -527,7 +534,12 @@ def test_is_meromorphic_of_special_functions_matches_sympy() -> None:
                 for a in points:
                     want = e.is_meromorphic(x, a)
                     got = expr_from_sympy(e).is_meromorphic(X, expr_from_sympy(a))
-                    assert want is None or got == want, (e, a, got, want)
+                    if f in (s.bessely, s.besselk, s.hankel1, s.hankel2) and nu.is_integer and not nu.is_zero \
+                            and z.subs(x, a) == 0:
+                        # the logarithm at 0, which SymPy sees at the order 0 only (sympy/sympy#31281, J3)
+                        assert want is True and got is False, (e, a, got, want)
+                    else:
+                        assert want is None or got == want, (e, a, got, want)
                     checked += 1
     assert checked == 12 * 7 * 6 * 3
 

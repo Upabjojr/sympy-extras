@@ -42,6 +42,10 @@ def test_values_match_sympy() -> None:
                 continue  # expint(nu, 0), for which SymPy has no value or nan, see test_expint_at_zero
             if theirs.func == sympy.lowergamma and str(ours) == 'zoo' and snu.is_integer and snu.is_nonpositive:
                 continue  # a pole, which SymPy leaves, see test_lowergamma_at_its_poles
+            if theirs.func != sympy.expint and z == 0 and nu.is_positive is not True and str(theirs) == '0':
+                # sympy/sympy#31281 (G8): 0 for a positive real part of nu only
+                assert str(ours) == 'zoo' or str(ours) == 'lowergamma(%s, 0)' % nu, nu
+                continue
             if str(to_sympy(ours, evaluate=False)) != str(theirs):
                 different.append((str(ours), str(theirs)))
     for z in points():
@@ -137,5 +141,6 @@ def test_lowergamma_at_its_poles() -> None:
     assert isinstance(lowergamma_(Integer_(0), Integer_(1)), ComplexInfinity)
     assert isinstance(lowergamma_(Integer_(-2), Integer_(3)), ComplexInfinity)
     assert Integer_(0)*lowergamma_(Integer_(0), Integer_(1)) == nan_
-    assert lowergamma_(Integer_(0), Integer_(0)) == 0
+    # (0 before sympy/sympy#31281, G8: the first term z**a/a has no finite value at a = 0)
+    assert isinstance(lowergamma_(Integer_(0), Integer_(0)), ComplexInfinity)
     assert not isinstance(lowergamma_(Integer_(0), Symbol_('x')), ComplexInfinity)

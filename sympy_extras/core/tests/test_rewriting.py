@@ -82,7 +82,9 @@ def test_rewrite_gamma_matches_sympy() -> None:
     for e in cases:
         for piecewise in (True, False):
             ours = to_sympy(expr_from_sympy(e).rewrite(Gamma, piecewise=piecewise), evaluate=False)
-            assert str(ours) == str(e.rewrite(s.gamma, piecewise=piecewise)), (e, piecewise)
+            # the condition x > 0 cannot be compared for a complex x (sympy/sympy#31281, K8)
+            assert str(ours).replace('re(x) > 0', 'x > 0') == str(e.rewrite(s.gamma, piecewise=piecewise)), (
+                e, piecewise)
     # the reflected form of a rising factorial holds at the integers k only: for a general y SymPy
     # gives (-1)**(2*y)*gamma(1 - m)**2/gamma(-m - y + 1)**2, wrong (sympy/sympy#31275, V230)
     general = to_sympy(expr_from_sympy(s.rf(m, y)**2).rewrite(Gamma), evaluate=False)

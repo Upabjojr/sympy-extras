@@ -46,6 +46,8 @@ remove public functions. Breaking changes are listed here when they happen.
   `x` bound. The bound variable is renamed to a dummy first.
   `Lambda((x, y), x + 2*y)(y, x)` was `3*x`. `as_dummy`, `dummy_eq`,
   `has_xfree` and `iterfreeargs` know which parts are outside of the scope.
+- `N(elliptic_f(2, 1))` and other infinite values were `0.0`: the expression
+  is left as it is.
 - Numbers: `Float(36)//Float(0.1)` was 360; a quotient with a float is
   rounded once; `int`, `math.floor`, `math.ceil` and `round` of a constant
   within `10**-16` of an integer or of a tie; the side of a cut chosen by the
@@ -74,6 +76,39 @@ remove public functions. Breaking changes are listed here when they happen.
   and `num_digits` raise `TypeError` for what is no integer;
   `Derivative(e, x, f(x), x)` raises `TypeError`; `vectorize()` maps over
   every argument.
+
+### Fixed (findings of sympy/sympy#31281 in the functions)
+
+- Series and leading terms of the inverse trigonometric and hyperbolic
+  functions on their cuts, at their branch points and at 0 and infinity
+  (the correction of the cut twice, or the one of the other side); leading
+  terms of the hyperbolic functions at the multiples of `I*pi/2`; `LambertW`
+  below its cut and on the other branches; `asinh(x).rewrite('atanh')` for
+  `abs(im(x)) > 1`; `sinc(n*pi/2)` for an integer `n`.
+- `Min` and `Max` dropped arguments which can be the extremum.
+- Facts: `LambertW`, `exp` and `log` at infinite arguments, a `Piecewise`
+  whose conditions leave something out, `Heaviside` with a value at 0,
+  `zeta`, `erfi`, the Fresnel integrals, the Airy functions, `polygamma`.
+- `DiracDelta` expanded over the real roots which are no radicals; the
+  rewriting of `DiracDelta`, `Heaviside` and `SingularityFunction` in each
+  other for an argument with a slope or several roots, and their leading
+  terms on either side; `LeviCivita` of indices with gaps.
+- `zeta(oo, a)`, `riemann_xi(-2*n)`, `lerchphi` at `z = 0`, `erfinv` and
+  `erfcinv` next to the ends of their domains, the Fresnel integrals and
+  `erf`, `erfc` and `erfi` at infinite arguments other than `c*x`.
+- Bessel functions: the conjugates of `hn1` and `hn2`, leading terms at a
+  negative integer order, the expansion at `oo` for a symbolic order, the
+  functions of the second kind meromorphic at 0, `yn` on the other sheets,
+  `besseli(nu, oo + oo*I)`.
+- Gauss's formula for `hyper` where the series diverges or ends; the
+  derivative of a `meijerg` in a parameter without partner; the conjugates
+  of `mathieus` and `mathieusprime` on the cut.
+- `lowergamma(a, 0)` for `re(a) <= 0`, `polygamma(n, oo)` for `n < 0`,
+  `polygamma.rewrite('harmonic')`; `assoc_legendre` of a negative order which
+  is no integer, `assoc_laguerre` with a negative integer parameter, `jacobi`
+  at `oo`, the derivatives of the orthogonal polynomials at the degree 0.
+- `rf` and `ff` rewritten as `gamma` have the condition `re(x) > 0` for an
+  `x` not known to be real.
 
 ### Fixed (known leftovers, round k7)
 

@@ -22,7 +22,8 @@ from sympy_extras.core.cache import cacheit
 from sympy_extras.core.limits import Limit
 from sympy_extras.core.relational import Le, Lt
 from sympy_extras.core.traversal import iterfreeargs
-from sympy_extras.functions import atan2, cos, exp, log, sin
+from sympy_extras.core.numbers import mpf_to_fraction
+from sympy_extras.functions import atan2, cos, elliptic_f, exp, hyper, log, sin
 from sympy_extras.functions.elementary.exponential import Log
 from sympy_extras.integrals.integral import Integral
 from sympy_extras.series.sequences import SeqFormula
@@ -380,3 +381,14 @@ def test_the_other_direction_of_the_definitions() -> None:
         with pytest.raises(ValueError):
             Dummy('a', **given)
     assert E.is_irrational is True
+
+
+def test_an_infinite_value_is_not_zero() -> None:
+    # evalf wrote 0.0 for a value which mpmath finds infinite (found with sympy/sympy#31281)
+    for e in (elliptic_f(2, 1), hyper([Rational(1, 2), Integer(1)], [Rational(1, 3)], Integer(1))):
+        assert e.evalf() == e
+        assert (1 + e).evalf() != 1 and (2*e).evalf() != 0
+    for x in (mpmath.inf, -mpmath.inf, mpmath.nan):
+        with pytest.raises(OverflowError):
+            mpf_to_fraction(x)
+    assert mpf_to_fraction(mpmath.mpf(0)) == 0

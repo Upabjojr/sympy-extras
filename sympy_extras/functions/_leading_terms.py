@@ -78,6 +78,32 @@ def _re_negative(cdir: Expr) -> bool:
     return re(cdir).is_negative is True
 
 
+def lambertw_branch(arg: Expr, k: Expr, arg0: Expr, x: Symbol, cdir: Expr) -> Expr:
+    """The branch whose value at ``arg0`` is the limit of
+    ``LambertW(arg, k)`` at ``x = 0`` from the side ``cdir``: ``k``, or for
+    an ``arg0`` on the cut (``(-oo, -1/E)`` for ``k = 0``, ``(-oo, 0)`` for
+    the others) with ``arg`` below it the next one, ``k - 1`` (``-1`` for
+    ``k = 1`` on ``(-1/E, 0)``; Corless et al., On the Lambert W function,
+    1996, section 4)."""
+    from sympy_extras.core.numbers import E
+    from sympy_extras.functions.elementary._series import approach_side
+    from sympy_extras.functions.elementary.complexes import im
+    beyond = (arg0 + 1/E).is_negative
+    if k.is_zero is True:
+        if beyond is not True:
+            return k
+    elif arg0.is_negative is not True:
+        return k
+    side = approach_side(arg, x, cdir, im)
+    if side is None:
+        raise NotImplementedError('the side of the branch cut of LambertW(%s, %s) is not known' % (arg, k))
+    if side >= 0:
+        return k
+    if k == Integer(1) and beyond is not True:
+        return Integer(-1)
+    return k - 1
+
+
 # PORTED FROM SYMPY: sympy/functions/elementary/exponential.py:LambertW._eval_as_leading_term
 def _lambertw(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
     from sympy_extras.polys.polytools import cancel
@@ -103,9 +129,16 @@ def _lambertw(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
             if lim.is_finite is True and not lim.has(NaN, ComplexInfinity):
                 arg0 = lim
         if arg0.is_zero is not True:
-            return _same(f, arg0)
+            # (SymPy has the value from above on the cut for both sides)
+            k = lambertw_branch(arg, Integer(0), arg0, x, cdir)
+            return _same(f, arg0) if k.is_zero is True else _same(f, arg0, k)
         return arg.as_leading_term(x)
-    # SymPy's method returns None here: Expr.as_leading_term raises
+    # (SymPy's method returns None for two arguments: Expr.as_leading_term raises)
+    arg, k = _arg(f), _arg(f, 1)
+    if not k.has(x):
+        arg0 = cancel(_at_zero(arg, x, cdir))
+        if arg0.is_finite is not False and arg0.is_zero is not True and not arg0.has(NaN, ComplexInfinity):
+            return _same(f, arg0, lambertw_branch(arg, k, arg0, x, cdir))
     raise NotImplementedError('as_leading_term(%s, %s)' % (f, x))
 
 
@@ -222,6 +255,11 @@ def _erfc(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
         arg0 = _limit_dir(arg, x, cdir == -1)
     if arg0.is_zero is True:
         return Integer(1)
+    if isinstance(arg0, Infinity):
+        # (DLMF 7.12.1; SymPy has 0, the value at oo)
+        from sympy_extras.core.power import sqrt
+        from sympy_extras.functions.elementary.exponential import exp
+        return exp(-_arg(f)**2) / (sqrt(pi) * arg)
     return _same(f, arg0)
 
 
@@ -454,6 +492,12 @@ def _bessel_ji(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr, modified: b
         return f
     nu, z, lead, c, ex = parts
     if ex.is_positive is True:
+        if nu.is_integer is True and nu.is_negative is not False:
+            # not SymPy's, which has the pole of gamma(nu + 1) there: 0 for nu = -2
+            if nu.is_negative is not True:
+                raise NotImplementedError(f'Cannot proceed without knowing the sign of {nu}.')
+            sign = Integer(1) if modified else Integer(-1)**nu
+            return sign * lead**(-nu) / (2**(-nu) * gamma(1 - nu))
         return lead**nu / (2**nu * gamma(nu + 1))
     if ex.is_negative is True:
         if _large_positive(c, ex, cdir):
@@ -528,20 +572,44 @@ def _bessel_k(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
 # PORTED FROM SYMPY: sympy/functions/special/singularity_functions.py:SingularityFunction._eval_as_leading_term
 def _singularity(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
     z, a, n = _arg(f), _arg(f, 1), _arg(f, 2)
-    shift = _e((z - a).subs(x, Integer(0)))
-    if n.is_negative is True:
+    if n.is_negative is True and n.is_integer is True:
         return Integer(0)
+    if not singularity_positive(f, x, cdir):
+        return Integer(0)
+    return ((z - a)**n).as_leading_term(x, logx=logx, cdir=cdir)
+
+
+def singularity_positive(f: Expr, x: Symbol, cdir: Expr) -> bool:
+    """Whether the singularity function ``<z - a>**n`` is the power near
+    ``x = 0``, and not 0. SymPy looks at the side for ``n = 0`` only, and
+    there at ``cdir`` without the sign of ``z - a`` (the leading term of
+    ``<x + l - l>**1`` is 0 for it), and takes 0 for a shift of unknown
+    sign."""
+    d = _arg(f) - _arg(f, 1)
+    shift = _e(d.subs(x, Integer(0)))
     if shift.is_zero is True:
-        # at the singular point the side decides: <d>**n is d**n where d
-        # is positive and 0 where it is negative (SymPy looks at the side
-        # for n = 0 only, and there at cdir without the sign of d: the
-        # leading term of <x + l - l>**1 is 0 for it)
-        if not singularity_side_positive(z - a, x, cdir):
-            return Integer(0)
-        return Integer(1) if n.is_zero is True else ((z - a)**n).as_leading_term(x, logx=logx, cdir=cdir)
+        return singularity_side_positive(d, x, cdir)
     if shift.is_positive is True:
-        return shift**n
-    return Integer(0)
+        return True
+    if shift.is_negative is True:
+        return False
+    raise NotImplementedError('the sign of %s is not known' % (shift,))
+
+
+# own code: SymPy has no leading term of Heaviside (NotImplementedError)
+def _heaviside(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
+    from sympy_extras.functions.elementary._series import approach_side
+    from sympy_extras.functions.elementary.complexes import re
+    arg = _arg(f)
+    shift = _at_zero(arg, x, cdir)
+    if shift.is_zero is True:
+        side = approach_side(arg, x, cdir, re)
+        if side is None:
+            raise NotImplementedError('as_leading_term(%s, %s)' % (f, x))
+        return _arg(f, 1) if side == 0 else Integer(1) if side == 1 else Integer(0)
+    if shift.is_positive is True or shift.is_negative is True:
+        return Integer(1) if shift.is_positive is True else Integer(0)
+    raise NotImplementedError('as_leading_term(%s, %s)' % (f, x))
 
 
 def singularity_side_positive(d: Expr, x: Symbol, cdir: Expr) -> bool:
@@ -571,4 +639,5 @@ def rules() -> dict[str, Rule]:
         'BesselJ': lambda f, x, logx, cdir: _bessel_ji(f, x, logx, cdir, False),
         'BesselI': lambda f, x, logx, cdir: _bessel_ji(f, x, logx, cdir, True),
         'BesselY': _bessel_y, 'BesselK': _bessel_k, 'SingularityFunctionNode': _singularity,
+        'Heaviside': _heaviside,
     }

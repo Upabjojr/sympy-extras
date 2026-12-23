@@ -158,7 +158,8 @@ class Zeta(DefinedFunction):
         if s == ONE:
             return zoo
         if isinstance(s, Infinity):
-            return ONE
+            # the first term a**(-s) (SymPy has 1 for every a)
+            return ONE if given is None else _power_at_infinity(given)
         if isinstance(given, Infinity) and sub(_real_part(s), ONE).is_positive is True:
             # a**(1 - s)/(s - 1) next to oo (DLMF 25.11.43): SymPy's value is 0 for every s
             return ZERO
@@ -356,8 +357,15 @@ class Zeta(DefinedFunction):
     def _eval_facts(self) -> dict[str, bool]:
         facts: dict[str, bool] = {'commutative': True}
         pole = sub(self.args[0], ONE).is_zero
-        if pole is not None:
-            facts['finite'] = not pole
+        s = self.args[0]
+        a: Expr = self.args[1] if len(self.args) > 1 else ONE
+        if pole:
+            facts['finite'] = False
+        elif pole is False and s.is_infinite is not True and (
+                a.is_positive is True or a.is_integer is False or _real_part(s).is_nonpositive is True):
+            # (not SymPy's, which looks at s = 1 only: zeta(2, a) is infinite at a = 0, -1, ..., and
+            # zeta(-oo) has no value)
+            facts['finite'] = True
         # a sum of positive terms for s > 1 and a > 0 (not in SymPy: the sign of zeta(q + 1)*oo was asked for)
         if sub(self.args[0], ONE).is_positive is True and (len(self.args) == 1 or self.args[1].is_positive is True):
             facts['positive'] = True
@@ -386,6 +394,18 @@ class Zeta(DefinedFunction):
                         facts['real'] = True
                         facts['positive' if k % 2 == 1 else 'negative'] = True
         return facts
+
+
+def _power_at_infinity(a: Expr) -> Optional[Expr]:
+    """The limit of ``a**(-s)`` as ``s`` goes to ``oo``, for ``a`` known to
+    be above 1 or between 0 and 1."""
+    if isinstance(a, NaN):
+        return a
+    if sub(a, ONE).is_positive is True:
+        return ZERO
+    if a.is_positive is True and sub(ONE, a).is_positive is True:
+        return Infinity()
+    return None
 
 
 def _infinite_term(s: Expr, a: Expr) -> bool:
@@ -436,6 +456,8 @@ class DirichletEta(DefinedFunction):
             if _real_part(s).is_positive is True:
                 return ZERO
             return Rational(1, 2) if s.is_zero is True else a if s.is_negative is True else None
+        if isinstance(s, Infinity):
+            return _power_at_infinity(a)
         if _infinite_term(s, a):
             return zoo
         if s == ONE:
@@ -798,6 +820,9 @@ class LerchPhi(DefinedFunction):
     def eval(cls, *args: Expr) -> Optional[Expr]:
         # (not SymPy's: no value)
         z, s, a = args
+        if z.is_zero is True and a.is_zero is False:
+            # the first term of the series sum(z**n/(n + a)**s)
+            return pow(a, mul(Integer(-1), s))
         # (at a = 0 the infinite term is the first one, z**0/0**s, whatever z: lerchphi(x, 1, 0) stayed, and
         # (n + 1)*lerchphi(x, 1, n + 1) was 0 at n = -1, so that the sum of x**k*rf(0, k)/factorial(k) from -2 to
         # n was 1 at n = -1, where its two terms are 0)
@@ -828,13 +853,30 @@ class LerchPhi(DefinedFunction):
             leading = _leading_term_at_one(s, a, z, x, logx, cdir)
             if leading is not None:
                 return leading
+        if self._vanishing_argument(x):
+            return pow(a, mul(Integer(-1), s))
         return DefinedFunction._eval_as_leading_term(self, x, logx, cdir)
+
+    def _vanishing_argument(self, x: Symbol) -> bool:
+        """Whether the argument tends to 0 at ``x = 0`` with fixed
+        parameters, ``a`` not 0."""
+        z, s, a = self._args
+        return z.has(x) and not s.has(x) and not a.has(x) and a.is_zero is not True \
+            and z.subs(x, ZERO).is_zero is True
 
     def _eval_nseries(self, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
         """The generic expansion, but where the argument tends to 1: the
-        one of :func:`lerch_expansion_at_one` there."""
+        one of :func:`lerch_expansion_at_one` there; and where it tends to
+        0 the defining series ``sum(z**k/(k + a)**s)`` (SymPy divides by
+        the argument in the derivative: ``nan``)."""
         from sympy_extras.core.order import order
         z, s, a = self._args
+        if self._vanishing_argument(x):
+            _, exponent = z.leadterm(x, logx=logx, cdir=cdir)
+            if isinstance(exponent, Rational) and exponent > 0:
+                count = -((-max(n, 1)*exponent.q)//exponent.p)
+                terms = _shifted_sum(z, s, a, count, ZERO)
+                return add(terms._eval_nseries(x, n, logx, cdir), order(pow(x, Integer(n)), x))
         if isinstance(s, Expr) and isinstance(z, Expr) and isinstance(a, Expr):
             expansion = _nseries_at_one(s, a, z, x, n, logx, cdir)
             if expansion is not None:
@@ -875,6 +917,9 @@ class RiemannXi(DefinedFunction):
         z = zeta(s)
         if s == ZERO or s == ONE:
             return Rational(1, 2)
+        if s.is_even is True and s.is_negative is True:
+            # xi(s) = xi(1 - s) (DLMF 25.4.4): a pole of gamma(s/2) times a zero of zeta (nan in SymPy)
+            return riemann_xi(sub(ONE, s))
         if not isinstance(z, Zeta):
             return div(mul(mul(s, sub(s, ONE)), gamma(div(s, Integer(2))), z), mul(Integer(2), pow(pi, div(s, Integer(2)))))
         return None
@@ -883,6 +928,8 @@ class RiemannXi(DefinedFunction):
         s = values[0]
         if s in (0, 1):
             return mpmath.mpc(0.5)
+        if mpmath.re(s) < 0:
+            s = 1 - s
         return mpmath.mpc(s * (s - 1) * mpmath.gamma(s / 2) * mpmath.zeta(s) / (2 * mpmath.pi ** (s / 2)))
 
     def _eval_facts(self) -> dict[str, bool]:

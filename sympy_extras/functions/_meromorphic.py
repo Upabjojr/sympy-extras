@@ -8,7 +8,7 @@ and spherical Bessel functions), as a table by class name for
 and the poles of ``gamma(s)``; ``uppergamma`` has the same rule. A Bessel
 function of an order which does not depend on ``x`` is meromorphic at a
 finite point, except at ``z = 0`` for a noninteger order (and for the
-functions of the second kind of order 0) [1]_.
+functions of the second kind, which have a logarithm there) [1]_.
 
 The module is a typed port of the ``_eval_is_meromorphic`` methods of
 SymPy's :mod:`sympy.functions.special.gamma_functions` and
@@ -60,7 +60,7 @@ def _incomplete_gamma(f: Expr, x: Symbol, a: Expr) -> Optional[bool]:
     return fuzzy_and([s0.is_finite, z0.is_finite, fuzzy_not(z0.is_zero)])
 
 
-def _bessel(entire_at_integer_order: bool) -> Rule:
+def _bessel(meromorphic_at_integer_order: bool) -> Rule:
     # PORTED FROM SYMPY: sympy/functions/special/bessel.py:BesselBase._eval_is_meromorphic
     def rule(f: Expr, x: Symbol, a: Expr) -> Optional[bool]:
         nu, z = _arg(f, 0), _arg(f, 1)
@@ -69,9 +69,8 @@ def _bessel(entire_at_integer_order: bool) -> Rule:
         if not z._eval_is_meromorphic(x, a):
             return None
         z0 = z.subs(x, a)
-        if nu.is_integer:
-            if entire_at_integer_order or not nu.is_zero:
-                return fuzzy_not(z0.is_infinite)
+        if nu.is_integer and meromorphic_at_integer_order:
+            return fuzzy_not(z0.is_infinite)
         return fuzzy_not(fuzzy_or([z0.is_zero, z0.is_infinite]))
     return rule
 
@@ -79,7 +78,8 @@ def _bessel(entire_at_integer_order: bool) -> Rule:
 def rules() -> dict[str, Rule]:
     """The rules by class name (besselj, besseli, the spherical functions
     jn, yn, hn1, hn2 have no singularity at ``z = 0`` for an integer
-    order; bessely, besselk, hankel1, hankel2 have one at order 0)."""
+    order; bessely, besselk, hankel1, hankel2 have a logarithm there at
+    every integer order; SymPy excludes the order 0 only)."""
     entire, second_kind = _bessel(True), _bessel(False)
     return {'LowerGamma': _incomplete_gamma, 'UpperGamma': _incomplete_gamma,
             'BesselJ': entire, 'BesselI': entire, 'SphericalJ': entire, 'SphericalY': entire,

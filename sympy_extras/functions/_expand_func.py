@@ -445,6 +445,24 @@ def _bessel(node: Expr, hints: ExpandHints) -> Optional[Expr]:
     return node
 
 
+def _nonpositive_integer(*values: Expr) -> bool:
+    return any(v.is_integer is True and v.is_nonpositive is True for v in values)
+
+
+def _terminating_gauss(a: Expr, b: Expr, c: Expr) -> Optional[Expr]:
+    """``2F1(-n, b; c; 1) = rf(c - b, n)/rf(c, n)`` (Chu and Vandermonde,
+    DLMF 15.4.24) for a number ``n``, or ``None``. The quotient of the
+    gamma functions is ``nan`` where ``c`` is a nonpositive integer."""
+    from sympy_extras.functions.combinatorial.factorials import rf
+    degrees = [(-e.p, other) for e, other in ((a, b), (b, a)) if isinstance(e, Integer) and e.p <= 0]
+    if not degrees:
+        return None
+    n, other = min(degrees, key=lambda d: d[0])
+    if isinstance(c, Integer) and c.p <= 0 and -c.p < n:
+        return None
+    return mul(rf(add(c, neg(other)), Integer(n)), _inv(rf(c, Integer(n))))
+
+
 # PORTED FROM SYMPY: sympy/functions/special/hyper.py:hyper._eval_expand_func
 def _hyper(node: Expr, hints: ExpandHints) -> Optional[Expr]:
     from sympy_extras.functions.special.gamma_functions import gamma
@@ -454,6 +472,15 @@ def _hyper(node: Expr, hints: ExpandHints) -> Optional[Expr]:
     if len(node.ap) == 2 and len(node.bq) == 1 and node.argument == ONE:
         a, b = node.ap
         c = node.bq[0]
+        found = _terminating_gauss(a, b, c)
+        if found is not None:
+            return found
+        if c.is_integer is True and c.is_nonpositive is True:
+            return node
+        from sympy_extras.functions.elementary.complexes import re
+        if re(add(c, neg(a), neg(b))).is_nonpositive is True and not _nonpositive_integer(a, b):
+            # (the series diverges, unless it ends; SymPy: hyper([1/2, 1], [1/3], 1) = 4/7)
+            return node
         return mul(gamma(c), gamma(add(c, neg(a), neg(b))), _inv(gamma(add(c, neg(a)))), _inv(gamma(add(c, neg(b)))))
     return hyperexpand(node)
 

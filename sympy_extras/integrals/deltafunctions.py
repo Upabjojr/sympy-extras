@@ -47,7 +47,7 @@ from __future__ import annotations
 from typing import Optional
 
 from sympy_extras.core.add import Add, add
-from sympy_extras.core.expr import Expr
+from sympy_extras.core.expr import Expr, PolyLike
 from sympy_extras.core.function import expand
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import Integer
@@ -58,7 +58,7 @@ from sympy_extras.functions.elementary.complexes import abs_
 from sympy_extras.functions.special.delta_functions import DiracDelta, dirac_delta, heaviside
 from sympy_extras.polys.polyerrors import BasePolynomialError
 
-__all__ = ['deltaintegrate', 'change_mul', 'is_simple', 'expand_diracdelta']
+__all__ = ['deltaintegrate', 'change_mul', 'is_simple', 'expand_diracdelta', 'simple_real_roots']
 
 
 def _order(d: DiracDelta) -> Expr:
@@ -80,6 +80,34 @@ def is_simple(d: DiracDelta, x: Symbol) -> bool:
     return p is not None and p.degree() == 1
 
 
+def simple_real_roots(poly: PolyLike, x: Symbol) -> Optional[list[Expr]]:
+    """The roots of ``poly`` when they are all found, simple and real (or
+    of unknown reality, with parameters), else ``None``. The roots in
+    radicals first; where they are not all found or their reality is not
+    known, the isolated real ones of a polynomial over the rationals
+    (SymPy goes on with the roots it has: ``DiracDelta((x - 1)*(x**5 - x -
+    1))`` lost the real root of the quintic)."""
+    from sympy_extras.polys.complexrootof import real_roots
+    from sympy_extras.polys.polyroots import roots
+    degree = poly.degree()
+    try:
+        found = roots(poly.as_expr(), x)
+    except (BasePolynomialError, ValueError, TypeError, IndexError, NotImplementedError):
+        found = {}
+    pairs = [(r, m) for r, m in found.items() if isinstance(r, Expr)] if isinstance(found, dict) else []
+    known = sum(m for _, m in pairs) == degree
+    if known and any(r.is_real is False or m != 1 for r, m in pairs):
+        return None
+    if known and all(r.is_real is True or r.free_symbols for r, _ in pairs):
+        return [r for r, _ in pairs]
+    if any(not c.is_rational for c in poly.all_coeffs()):
+        return None
+    isolated = real_roots(poly.as_expr(), x)
+    if len(set(isolated)) != len(isolated):
+        return None
+    return isolated
+
+
 # PORTED FROM SYMPY: sympy/functions/special/delta_functions.py:DiracDelta._eval_expand_diracdelta
 def expand_diracdelta(d: DiracDelta, x: Symbol) -> Expr:
     """``d`` written by the simple real roots of its argument,
@@ -93,21 +121,18 @@ def expand_diracdelta(d: DiracDelta, x: Symbol) -> Expr:
     >>> expand_diracdelta(DiracDelta(3*x**2 - 3*x - 6), x)
     DiracDelta(x - 2)/9 + DiracDelta(x + 1)/9
     """
-    from sympy_extras.polys.polyroots import roots
     g = d.args[0]
     if not g.has(x) or _order(d) != 0:
         return d
-    try:
-        found = roots(g, x)
-    except (BasePolynomialError, ValueError, TypeError):
+    poly = g.as_poly(x)
+    if poly is None:
         return d
-    if not isinstance(found, dict) or not found:
+    simple = simple_real_roots(poly, x)
+    if not simple:
         return d
     derivative = abs_(g.diff(x))
     result: Expr = Integer(0)
-    for r, m in found.items():
-        if not isinstance(r, Expr) or r.is_real is False or m != 1:
-            return d
+    for r in simple:
         result = result + dirac_delta(x - r) / derivative.subs(x, r)
     return result
 
