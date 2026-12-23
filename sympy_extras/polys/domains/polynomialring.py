@@ -140,17 +140,30 @@ class PolynomialRing(Domain[list[T]], Generic[T]):
             return self.one
         return [self.ground.canonical_unit(a[0])]
 
+    def derivations(self, a: list[T]) -> list[list[T]]:
+        K = self.ground
+        columns = [K.derivations(c) for c in a]
+        count = len(K.derivations(K.zero))
+        return [self.diff(a)] + [densebasic.dup_strip([column[j] for column in columns], K) for j in range(count)]
+
+    def pth_root(self, a: list[T]) -> list[T]:
+        return [self.ground.pth_root(c) for c in a[::self.characteristic]]
+
     def from_int(self, n: int) -> list[T]:
         c = self.ground.from_int(n)
         return [] if self.ground.is_zero(c) else [c]
 
     def convert(self, a: U, K: Domain[U]) -> list[T]:
+        from .fractionfield import FracElement, FractionField
         if isinstance(K, PolynomialRing) and K.name == self.name and isinstance(a, list):
             return [self.ground.convert(c, K.ground) for c in a]
         if isinstance(K, PolynomialRing) and K.variable == self.variable and isinstance(a, list):
             return densebasic.dup_strip([self.ground.convert(c, K.ground) for c in a], self.ground)
         if isinstance(K, IntegerRing) and isinstance(a, int):
             return self.from_int(a)
+        if isinstance(K, FractionField) and K.ring.variable == self.variable and isinstance(a, FracElement):
+            # x/2 of ZZ(x) is an element of QQ[x]: divided in this ring
+            return self.exquo(self.convert(a.numer, K.ring), self.convert(a.denom, K.ring))
         # a ground element
         c = self.ground.convert(a, K)
         return [] if self.ground.is_zero(c) else [c]
