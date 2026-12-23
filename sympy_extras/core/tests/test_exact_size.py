@@ -39,14 +39,15 @@ def test_evalf_of_a_value_with_a_huge_exponent_builds_no_exact_number() -> None:
 
 def test_exact_value_of_an_mpmath_float() -> None:
     # (the conversion by a shift is the one by the power of two)
-    for text in ('0', '1', '-1.5', '0.1', '3.25e40', '-7.125e-33', 'inf', 'nan'):
+    for text in ('0', '1', '-1.5', '0.1', '3.25e40', '-7.125e-33'):
         x = mpmath.mpf(text)
         sign, man, exponent, _ = x._mpf_
         expected = Fraction(int(man)) * Fraction(2) ** int(exponent)
         assert mpf_to_fraction(x) == (-expected if sign else expected)
     huge = mpmath.ldexp(mpmath.mpf(3), 10**10)
     tiny = mpmath.ldexp(mpmath.mpf(3), -10**10)
-    for x in (huge, tiny, -huge):
+    # (an infinity and a nan were 0, which evalf printed for an infinite value)
+    for x in (huge, tiny, -huge, mpmath.inf, -mpmath.inf, mpmath.nan):
         with pytest.raises(OverflowError):
             mpf_to_fraction(x)
     allowed = mpmath.ldexp(mpmath.mpf(3), 10**6)
