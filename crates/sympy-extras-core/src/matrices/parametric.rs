@@ -46,7 +46,7 @@ use crate::matrices::linalg::{
     charpoly, conjugate_transpose, det, elimination_pivots, linear_solve, normal, nullspace, rank, rref, LinearSolution,
 };
 use crate::matrices::normalforms::{invariant_factors, matrix_minimal_polynomial};
-use crate::special_values::{point_key, replaced, special_points, undefined_at, Point};
+use crate::special_values::{algebraic_value, point_key, replaced, special_points, undefined_at, Point};
 
 /// The largest number of candidate points looked at for one matrix
 /// (`_MAX_POINTS`).
@@ -239,23 +239,6 @@ fn spectral_parts(m: &ExprMatrix) -> PolyResult<Vec<Basic>> {
     Ok(parts)
 }
 
-/// Whether a polynomial in one parameter has more real roots than the
-/// `listed` ones: those which are not written in radicals. (In Python the
-/// special points include them, as `CRootOf` or by cosines, and
-/// `algebraic_value` tells them; the points of `special_values` do not.)
-fn has_other_real_roots(g: &Basic, p: &Basic, listed: usize) -> PolyResult<bool> {
-    let polynomial = crate::polys::polytools::Poly::new(g, std::slice::from_ref(p))?;
-    let mut dense: Vec<crate::numbers::Rat> = Vec::new();
-    for c in polynomial.all_coeffs()? {
-        let Some(value) = c.as_rational() else {
-            return Ok(true);
-        };
-        dense.push(value.clone());
-    }
-    let real: i64 = crate::polys::rootisolation::dup_count_real_roots(&dense, None, None);
-    Ok(real > listed as i64)
-}
-
 /// The points of the irreducible factors of the `parts`, and the factors
 /// whose zeros are not such points (`_factor_points`).
 fn factor_points(parts: &[Basic], parameters: &[Basic]) -> PolyResult<(Vec<Point>, Vec<Basic>)> {
@@ -283,7 +266,12 @@ fn factor_points(parts: &[Basic], parameters: &[Basic]) -> PolyResult<(Vec<Point
                 continue;
             }
             let found: Vec<Point> = special_points(&crate::core::mul::div(&Basic::one(), &g)?, &symbols, &[], None)?;
-            for point in &found {
+            let listed: usize = found.len();
+            let kept: Vec<Point> = found
+                .into_iter()
+                .filter(|point| !point.iter().any(|(_, v)| algebraic_value(v)))
+                .collect();
+            for point in &kept {
                 if !points.contains(point) {
                     points.push(point.clone());
                 }
@@ -291,12 +279,9 @@ fn factor_points(parts: &[Basic], parameters: &[Basic]) -> PolyResult<(Vec<Point
             let polynomial: bool =
                 crate::core::expr::polynomial_like(&g, &symbols, crate::core::expr::PolynomialKind::Polynomial)
                     == Some(true);
-            let missing: bool = if symbols.len() > 1 || !polynomial {
-                found.is_empty()
-            } else {
-                (found.is_empty() && crate::polys::polytools::degree(&g, &symbols[0])? > 4)
-                    || has_other_real_roots(&g, &symbols[0], found.len())?
-            };
+            let missing: bool = kept.len() < listed
+                || (kept.is_empty()
+                    && (symbols.len() > 1 || !polynomial || crate::polys::polytools::degree(&g, &symbols[0])? > 4));
             if missing {
                 unresolved.push(g);
             }

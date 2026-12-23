@@ -509,6 +509,12 @@ fn lowergamma_eval(a: &Basic, x: &Basic) -> PolyResult<Basic> {
                 lowergamma(a, &bx)?,
             ]);
         }
+        if crate::core::assumptions::is_number(x) && crate::core::expr::is(x, Predicate::zero) == Some(false) {
+            // not SymPy's: a pole, the term x**0/0 of the series (0*lowergamma(0, 1) was 0, the value of E*(a -
+            // 1)*lowergamma(a - 1, 1) in the sum of 1/RisingFactorial(a, k) from 0 to n at a = 1; SymPy leaves
+            // lowergamma(0, 1) and evaluates it to +inf numerically)
+            return Ok(Basic::zoo());
+        }
     } else if n != Basic::zero() {
         let phase: Basic = exp(&mul(&[int(2), Basic::pi(), Basic::imaginary_unit(), n, a.clone()])?)?;
         return mul(&[phase, lowergamma(a, &bx)?]);
