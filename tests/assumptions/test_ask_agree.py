@@ -10,9 +10,9 @@ from typing import Optional
 
 import pytest
 
-from sympy_extras.core import Eq, Q, Symbol, Tuple, pi, sqrt, symbols
+from sympy_extras.core import Eq, Q, Rational, Symbol, Tuple, pi, sqrt, symbols
 from sympy_extras.core.basic import Basic
-from sympy_extras.functions import abs_, atan, exp, floor, log, sin
+from sympy_extras.functions import abs_, atan, exp, floor, log, max_, sin
 from sympy_extras.sets import Integers, Interval, Reals
 from sympy_extras.assumptions.ask import ask
 from sympy_extras.assumptions.facts import element
@@ -42,6 +42,9 @@ def python(query: Basic, assumptions: list[Basic], domain: Optional[Basic]) -> s
 
 
 CASES: list[tuple[Basic, list[Basic], Optional[Basic]]] = [
+    # the maximum of a number which is not real (90361fb2)
+    (max_(x**Rational(1, 3), 1) > x, [x < -1], None), (max_(sqrt(x), 1) > x, [x < -1], None),
+    (max_(log(x), 1) > x, [x < -1], None), (max_(x, 1) > x - 1, [x < -1], None), (sqrt(x) < x + 1, [x > 0], None),
     (x**3 > 0, [x > 0], None), (x**2 - 2*x + 1 >= 0, [x > 0], None), (x > 1, [x > 2], None), (x > 3, [x > 2], None),
     (x*y > 0, [x > 0, y < 0], None), (element(x + 1, Integers), [element(x, Integers)], None),
     (x**2 >= 0, [], None), (x**2 >= 0, [], Reals), (Q.positive(x), [Eq(x, 3)], None),

@@ -761,8 +761,14 @@ fn reciprocal_eval(f: Function, partner: Function, even_function: bool, arg: &Ba
 // ---------------------------------------------------------------------
 // facts, conjugates, parts
 
-/// The facts shared by the trigonometric functions (`_trig_facts`).
-fn trig_facts(arg: &Basic) -> FactList {
+/// The facts shared by the trigonometric functions (`_trig_facts`): a
+/// nonzero rational (algebraic) argument gives an irrational
+/// (transcendental) value, a rational multiple of `pi` an algebraic one,
+/// unless it may be a pole: `pole` is the multiple of `pi` (modulo `pi`)
+/// where the function is infinite, `1/2` for `tan` and `sec`, `0` for `cot`
+/// and `csc` (SymPy says `tan(pi*a)` is algebraic and finite for a rational
+/// `a`, which is `zoo` at `a = 1/2`).
+fn trig_facts(arg: &Basic, pole: Option<Rat>) -> FactList {
     let a = facts_of(arg);
     let mut facts: FactList = FactList::new();
     facts.set(commutative, true);
@@ -775,7 +781,12 @@ fn trig_facts(arg: &Basic) -> FactList {
         }
     }
     if let Ok(Some(c)) = pi_coeff(arg) {
-        if is_true(&c, rational) {
+        let off_pole: bool = match pole {
+            None => true,
+            Some(p) => add(&[c.clone(), Basic::from_rational(-p)])
+                .is_ok_and(|shifted| facts_of(&shifted).get(&integer) == Some(&false)),
+        };
+        if is_true(&c, rational) && off_pole {
             facts.set(algebraic, true);
         }
     }
@@ -811,7 +822,12 @@ pub fn sinc_facts(a: &Basic) -> FactList {
 }
 
 pub fn trigonometric_facts(f: Function, arg: &Basic) -> FactList {
-    let mut facts: FactList = trig_facts(arg);
+    let pole: Option<Rat> = match f {
+        Function::Tan | Function::Sec => Some(rat(1, 2)),
+        Function::Cot | Function::Csc => Some(Rat::from(0)),
+        _ => None,
+    };
+    let mut facts: FactList = trig_facts(arg, pole);
     let a = facts_of(arg);
     let yes = |p: Predicate| a.get(&p) == Some(&true);
     match f {

@@ -4,9 +4,10 @@ Hurwitz), ``dirichlet_eta``, ``polylog``, ``lerchphi``, ``riemann_xi``
 and ``stieltjes`` of random integers, rationals, imaginary numbers and
 symbols, compared by structure (or the error), facts, conjugates and
 derivatives, and the values (Euler-Maclaurin against mpmath at 200 more
-bits). The values of ``polylog`` outside ``|z| < 3/4``, of ``lerchphi``
-and of ``stieltjes`` are not ported: where the Rust core has none, the
-values (and the facts Python takes from them) are not compared; with them
+bits). The values of ``lerchphi`` of an order which is not an integer at large
+``z`` next to the cut and those of ``stieltjes`` are not ported: where the
+Rust core has none, the values (and the facts Python takes from them) are
+not compared; with them
 ``polygamma`` at the integers and at 1/2."""
 
 from __future__ import annotations
@@ -35,7 +36,7 @@ def points() -> list[Any]:
             Symbol('x'), Symbol('a', positive=True), (sqrt(5) - 1)/2]
 
 
-PARTIAL = {'polylog', 'lerchphi', 'stieltjes'}
+PARTIAL = {'lerchphi', 'stieltjes'}
 
 
 def mpmath_pole_value(name: str, args: list[Any]) -> bool:

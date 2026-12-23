@@ -977,7 +977,7 @@ pub fn dsolve_second_order(
                 Ok(dsolve_second_order(at, f, degree, true)?.unwrap_or_default())
             };
             if let Some(cased) = crate::solvers::ode_cases::solution_cases(found, equation, f, &solve)? {
-                return Ok(Some(vec![cased]));
+                return Ok(Some(cased));
             }
         }
     }

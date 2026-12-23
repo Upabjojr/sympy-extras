@@ -8,7 +8,13 @@
 //! of the extension generate a number field `K = QQ(theta)`: one atom is its
 //! own generator, several are combined into a primitive element `theta =
 //! a_1 + c_2 a_2 + ...`, each atom written as a polynomial in `theta`. The
-//! values of the atoms are the principal roots, checked numerically. The
+//! values of the atoms are the principal roots, checked numerically. A
+//! number of the extension which generates a smaller field than its atoms
+//! (`sqrt(3)*I`, `-1/2 + sqrt(3)*I/2`) is a generator itself: the field is
+//! `QQ(sqrt(-3))`, not `QQ(I, sqrt(3))`, and a coefficient whose atoms are
+//! not in it is converted by the linear factors of its minimal polynomial
+//! over the field (its atoms are adjoined only when it is not in the field).
+//! The
 //! polynomials are sparse polynomials over [`AlgebraicField`]: the gcd is
 //! the monic gcd of [`ext_gcd`], the factorisation Trager's algorithm of
 //! [`ext_factor_list`], and the partial fraction decomposition the
@@ -126,9 +132,11 @@ pub fn algebraic_atoms(e: &Basic) -> Vec<Basic> {
     ordered(found)
 }
 
-/// The atoms of the option `extension` (`Value` for a number which is not
-/// built from `I` and radicals of rationals; none for `True`, whose atoms
-/// come from the coefficients).
+/// The generators of the field of the option `extension`: the atoms of each
+/// number, or the number itself when it generates a smaller field than its
+/// atoms (`sqrt(3)*I`, a cube root of unity); `Value` for a number which is
+/// not built from `I` and radicals of rationals; none for `True`, whose atoms
+/// come from the coefficients (`extension_atoms`).
 pub fn extension_atoms(extension: &Extension) -> PolyResult<Vec<Basic>> {
     let Extension::Numbers(items) = extension else {
         return Ok(Vec::new());
@@ -145,6 +153,14 @@ pub fn extension_atoms(extension: &Extension) -> PolyResult<Vec<Basic>> {
                 item
             )));
         }
+        if !atoms.is_empty() && !is_atom(item) && (nested(item) || generates_less(item, &atoms)?) {
+            // sqrt(3)*I, a cube root of unity, 2**(1/4)*(1 + I): QQ(item) is smaller than the field of its
+            // atoms; sqrt(1 + sqrt(2)): it is not in it. The item itself is the generator
+            if !found.contains(item) {
+                found.push(item.clone());
+            }
+            continue;
+        }
         for atom in atoms {
             if !found.contains(&atom) {
                 found.push(atom);
@@ -152,6 +168,82 @@ pub fn extension_atoms(extension: &Extension) -> PolyResult<Vec<Basic>> {
         }
     }
     Ok(ordered(found))
+}
+
+/// Whether `e` has a radical of a number which is not rational (`_nested`).
+fn nested(e: &Basic) -> bool {
+    if e.is_pow() && !e.args()[1].is_integer_value() && !e.args()[0].is_rational_class() {
+        return true;
+    }
+    e.args().iter().any(nested)
+}
+
+/// Whether `QQ(item)` is a proper subfield of the field of its atoms (their
+/// degrees differ) (`_generates_less`).
+fn generates_less(item: &Basic, atoms: &[Basic]) -> PolyResult<bool> {
+    Ok(algebraic_value(item)?.degree() < NumberField::new(atoms)?.field.degree)
+}
+
+/// The exponent as a machine integer.
+fn small(e: &Basic, value: Int) -> PolyResult<i64> {
+    i64::try_from(value).map_err(|_| value_error(format!("{} is too large", e)))
+}
+
+/// `value**n`, the power of the inverse for a negative `n`.
+fn signed_power(value: &Algebraic, n: i64) -> PolyResult<Algebraic> {
+    if n >= 0 {
+        value.pow(n)
+    } else {
+        value.inverse()?.pow(-n)
+    }
+}
+
+/// The algebraic number of an expression built from rationals and algebraic
+/// atoms by sums, products, integer powers and principal radicals (`Value`
+/// for any other expression) (`algebraic_value`).
+pub fn algebraic_value(e: &Basic) -> PolyResult<Algebraic> {
+    if let Some(r) = e.as_rational().filter(|_| e.is_rational_class()) {
+        return Ok(Algebraic::from_rational(r));
+    }
+    if is_atom(e) {
+        return value_of(e);
+    }
+    if e.is_add() {
+        let mut total: Algebraic = Algebraic::from_rational(&Rat::ZERO);
+        for a in e.args() {
+            total = total.add(&algebraic_value(a)?)?;
+        }
+        return Ok(total);
+    }
+    if e.is_mul() {
+        let mut product: Algebraic = Algebraic::from_rational(&Rat::ONE);
+        for a in e.args() {
+            product = product.mul(&algebraic_value(a)?)?;
+        }
+        return Ok(product);
+    }
+    if e.is_pow() {
+        let exponent: &Basic = &e.args()[1];
+        if let Some(r) = exponent.as_rational().filter(|_| exponent.is_rational_class()) {
+            let base: Algebraic = algebraic_value(&e.args()[0])?;
+            let n: i64 = small(exponent, numer(r))?;
+            if r.is_int() {
+                return signed_power(&base, n);
+            }
+            let value: Algebraic = signed_power(&base.nth_root(small(exponent, denom(r))? as usize)?, n)?;
+            let (x, y) = value.to_complex()?;
+            let close: bool = crate::numeric::reliable_complex(e, 30, &[])
+                .is_some_and(|(a, b)| (x - a).hypot(y - b) <= 1e-9 * (1.0 + a.hypot(b)));
+            if !close {
+                return Err(value_error(format!("the value of {} is not its principal root", e)));
+            }
+            return Ok(value);
+        }
+    }
+    Err(value_error(format!(
+        "{} is not built from rationals and algebraic atoms",
+        e
+    )))
 }
 
 /// The value of an atom, checked against its numerical value (`Value`
@@ -199,6 +291,10 @@ pub struct NumberField {
     pub atoms: Vec<Basic>,
     pub field: AlgebraicField,
     pub forms: Vec<(Basic, AlgebraicElement)>,
+    /// the value of the generator of `field`
+    pub theta: Algebraic,
+    /// the numbers looked for in the field by [`NumberField::member`]
+    members: std::cell::RefCell<Vec<(Basic, Option<AlgebraicElement>)>>,
 }
 
 impl NumberField {
@@ -206,11 +302,11 @@ impl NumberField {
         if atoms.is_empty() {
             return Err(value_error("a number field needs at least one generator".to_string()));
         }
-        let values: Vec<Algebraic> = atoms.iter().map(value_of).collect::<PolyResult<_>>()?;
-        let (field, forms) = if atoms.len() == 1 {
+        let values: Vec<Algebraic> = atoms.iter().map(algebraic_value).collect::<PolyResult<_>>()?;
+        let (field, forms, theta) = if atoms.len() == 1 {
             let k: AlgebraicField = AlgebraicField::new(monic_minpoly(&values[0]), atoms[0].clone())?;
             let alpha: AlgebraicElement = k.alpha();
-            (k, vec![(atoms[0].clone(), alpha)])
+            (k, vec![(atoms[0].clone(), alpha)], values[0].clone())
         } else {
             Self::primitive(atoms, &values)?
         };
@@ -218,6 +314,8 @@ impl NumberField {
             atoms: atoms.to_vec(),
             field,
             forms,
+            theta,
+            members: std::cell::RefCell::new(Vec::new()),
         })
     }
 
@@ -226,7 +324,7 @@ impl NumberField {
     fn primitive(
         atoms: &[Basic],
         values: &[Algebraic],
-    ) -> PolyResult<(AlgebraicField, Vec<(Basic, AlgebraicElement)>)> {
+    ) -> PolyResult<(AlgebraicField, Vec<(Basic, AlgebraicElement)>, Algebraic)> {
         let theta: Basic = Symbol::new("_theta", &[]).0;
         let mut gamma: Algebraic = values[0].clone();
         let mut gamma_expr: Basic = atoms[0].clone();
@@ -259,7 +357,7 @@ impl NumberField {
             gamma_expr = add(&[gamma_expr, mul(&[Basic::int(c), atom.clone()])?])?;
         }
         let field: AlgebraicField = AlgebraicField::new(monic_minpoly(&gamma), gamma_expr)?;
-        Ok((field, atoms.iter().cloned().zip(coordinates).collect()))
+        Ok((field, atoms.iter().cloned().zip(coordinates).collect(), gamma))
     }
 
     fn form(&self, e: &Basic) -> Option<&AlgebraicElement> {
@@ -267,8 +365,64 @@ impl NumberField {
     }
 
     /// The number `e` as an element of the field (`Value` when it is not
-    /// built from rationals and the atoms).
+    /// built from rationals and algebraic atoms, or is not in the field)
+    /// (`element`).
     pub fn element(&self, e: &Basic) -> PolyResult<AlgebraicElement> {
+        match self.element_of_atoms(e) {
+            Err(PolyError::Value(_)) => {}
+            other => return other,
+        }
+        // an atom of e is not in the field (sqrt(3) in QQ(sqrt(3)*I)): e may still be
+        let known: Option<Option<AlgebraicElement>> = self
+            .members
+            .borrow()
+            .iter()
+            .find(|(k, _)| k == e)
+            .map(|(_, found)| found.clone());
+        let found: Option<AlgebraicElement> = match known {
+            Some(found) => found,
+            None => {
+                let found: Option<AlgebraicElement> = self.member(e)?;
+                self.members.borrow_mut().push((e.clone(), found.clone()));
+                found
+            }
+        };
+        found.ok_or_else(|| value_error(format!("{} is not an element of {}", e, self.field.name())))
+    }
+
+    /// `e` in the field, by the linear factors of its minimal polynomial over
+    /// the field; `None` when it is not in it (`_member`).
+    fn member(&self, e: &Basic) -> PolyResult<Option<AlgebraicElement>> {
+        let value: Algebraic = algebraic_value(e)?;
+        let k: &AlgebraicField = &self.field;
+        if k.degree % value.degree() != 0 {
+            return Ok(None);
+        }
+        let ring: Arc<PolyRing<AlgebraicField>> =
+            PolyRing::new(k.clone(), vec!["_g0".to_string()], MonomialOrder::Lex)?;
+        let n: usize = value.degree();
+        let mut terms: Terms<AlgebraicElement> = Terms::new();
+        for (i, c) in value.minpoly().iter().enumerate() {
+            if *c != Int::ZERO {
+                terms.insert(vec![(n - i) as u32], k.from_rational(&Rat::from(c.clone())));
+            }
+        }
+        let (_, factors) = ext_factor_list(&ring.from_dict(terms))?;
+        for (g, _) in &factors {
+            if g.degree_in(0) == 1 {
+                let constant: AlgebraicElement = g.terms.get(&vec![0]).cloned().unwrap_or_else(|| k.zero());
+                let r: AlgebraicElement = k.neg(&constant);
+                if self.theta.polynomial_value(&r)?.equals(&value)? {
+                    return Ok(Some(r));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// The number `e` built from rationals and the atoms of the field
+    /// (`_element`).
+    fn element_of_atoms(&self, e: &Basic) -> PolyResult<AlgebraicElement> {
         let k: &AlgebraicField = &self.field;
         if let Some(r) = e.as_rational().filter(|_| e.is_rational_class()) {
             return Ok(k.from_rational(r));
@@ -279,14 +433,14 @@ impl NumberField {
         if e.is_add() {
             let mut total: AlgebraicElement = k.zero();
             for a in e.args() {
-                total = k.add(&total, &self.element(a)?);
+                total = k.add(&total, &self.element_of_atoms(a)?);
             }
             return Ok(total);
         }
         if e.is_mul() {
             let mut product: AlgebraicElement = k.one();
             for a in e.args() {
-                product = k.mul(&product, &self.element(a)?);
+                product = k.mul(&product, &self.element_of_atoms(a)?);
             }
             return Ok(product);
         }
@@ -297,7 +451,7 @@ impl NumberField {
                     .as_rational()
                     .and_then(|r| i64::try_from(numer(r)).ok())
                     .ok_or_else(|| value_error(format!("{} is too large", exponent)))?;
-                return k.pow_signed(&self.element(&e.args()[0])?, n);
+                return k.pow_signed(&self.element_of_atoms(&e.args()[0])?, n);
             }
             if is_atom(e) {
                 if let (Some(form), Some((p, _))) = (self.form(&atom_of(e)), proper_fraction(exponent)) {
@@ -360,23 +514,43 @@ pub fn ext_polys(
 ) -> PolyResult<Option<ExtPolys>> {
     let (generators, terms) = gens_and_terms(exprs, gens)?;
     let mut atoms: Vec<Basic> = extension.to_vec();
+    // an extension generated by a product of atoms (sqrt(3)*I) holds the coefficients which are in its
+    // field, not their atoms
+    let mut given: Option<NumberField> = None;
+    if atoms.iter().any(|a| !is_atom(a)) {
+        given = match NumberField::new(&ordered(atoms.clone())) {
+            Ok(field) => Some(field),
+            Err(PolyError::Value(m) | PolyError::Arithmetic(m) | PolyError::ZeroDivision(m)) => {
+                return Err(coercion_failed(m))
+            }
+            Err(e) => return Err(e),
+        };
+    }
     for t in &terms {
         for c in t.values() {
             if !c.free_symbols().is_empty() {
                 return Err(coercion_failed(format!("the coefficient {} is not a number", c)));
             }
-            for atom in algebraic_atoms(c) {
-                if !atoms.contains(&atom) {
-                    atoms.push(atom);
+            let new: Vec<Basic> = algebraic_atoms(c).into_iter().filter(|a| !atoms.contains(a)).collect();
+            if new.is_empty() {
+                continue;
+            }
+            if let Some(field) = &given {
+                if holds(field, c)? {
+                    continue;
                 }
             }
+            atoms.extend(new);
         }
     }
     if atoms.is_empty() || (!automatic && extension.is_empty()) {
         return Ok(None);
     }
     let build = || -> PolyResult<(NumberField, Vec<ExtPoly>)> {
-        let field: NumberField = NumberField::new(&ordered(atoms))?;
+        let field: NumberField = match given {
+            Some(field) if atoms.len() == extension.len() => field,
+            _ => NumberField::new(&ordered(atoms))?,
+        };
         let names: Vec<String> = (0..generators.len().max(1)).map(|i| format!("_g{}", i)).collect();
         let ring: Arc<PolyRing<AlgebraicField>> = PolyRing::new(field.field.clone(), names, MonomialOrder::Lex)?;
         let mut polys: Vec<ExtPoly> = Vec::new();
@@ -397,6 +571,15 @@ pub fn ext_polys(
             polys,
         })),
         Err(PolyError::Value(m) | PolyError::Arithmetic(m) | PolyError::ZeroDivision(m)) => Err(coercion_failed(m)),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether the number `c` is an element of the field (`_holds`).
+fn holds(field: &NumberField, c: &Basic) -> PolyResult<bool> {
+    match field.element(c) {
+        Ok(_) => Ok(true),
+        Err(PolyError::Value(_) | PolyError::Arithmetic(_) | PolyError::ZeroDivision(_)) => Ok(false),
         Err(e) => Err(e),
     }
 }

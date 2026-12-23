@@ -8,9 +8,15 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
+import mpmath
 import pytest
 
+from sympy_extras.core import I, Integer, Rational
+from sympy_extras.core.evalf import numeric_value
+from sympy_extras.core.expr import Expr
 from ..conftest import load
+
+rc = load("sympy_extras_rs.core")
 
 
 def _cases() -> list[tuple[Any, int, dict[Any, Any]]]:
@@ -145,3 +151,87 @@ def test_series_beyond_the_floats() -> None:
             with mpmath.workprec(precision + 20):
                 number = mpmath.mpf(got[0].numerator) / got[0].denominator
                 assert abs(number - expected.real) <= mpmath.ldexp(abs(expected.real), 20 - precision), (e, precision)
+
+
+# ``PolyLog.numeric`` and ``LerchPhi.numeric`` (mpmath's ``polylog`` and ``lerchphi``) off the unit disc: the bug was
+# that ``polylog(2, -3)`` had no number, and the values of the integrals in dilogarithms were not confirmed
+_POINTS = [Integer(-1), Integer(1), Rational(-3, 4), Rational(4, 5), Rational(-9, 10), Rational(999, 1000), Rational(-999, 1000),
+           Rational(1001, 1000), Rational(-1001, 1000), Rational(6, 5), Rational(-7, 5), Rational(3, 2), Integer(-3), Integer(3),
+           Integer(100), Integer(-1000), Rational(10**12 + 1, 10**12), Rational(10**12 - 1, 10**12)]
+_COMPLEX = [I, -I, 1 + I, 1 - I, 2 + I / 10**6, 2 - I / 10**6, 1 + I / 1000, 1 - I / 1000, Rational(4, 5) + 3 * I / 5,
+            Rational(4, 5) - 3 * I / 5, -2 + I / 10**6, -2 - I / 10**6, 30 + 40 * I, -30 - 40 * I]
+
+
+def _same_number(e: Expr, expected: mpmath.mpc, precision: int) -> None:
+    got = rc.numeric_value(e, precision)
+    if expected is None:
+        assert got is None, e
+        return
+    assert got is not None, e
+    with mpmath.workprec(precision + 20):
+        number = mpmath.mpc(mpmath.mpf(got[0].numerator) / got[0].denominator,
+                            mpmath.mpf(got[1].numerator) / got[1].denominator)
+        assert abs(number - expected) <= mpmath.ldexp(abs(expected), 12 - precision), (e, precision, number, expected)
+
+
+def _mpmath_number(e: Expr) -> mpmath.mpc:
+    found = numeric_value(e, mpmath.mp.prec)
+    assert found is not None
+    return found
+
+
+@pytest.mark.parametrize('order', [Integer(2), Integer(3), Integer(6), Integer(1), Integer(0), Integer(-1), Integer(-2), Integer(-5),
+                                   Rational(1, 2), Rational(-3, 2), Rational(5, 2), 2 + I, Rational(20001, 10000)])
+def test_polylogarithm_on_the_plane(order: Expr) -> None:
+    from sympy_extras.functions.special.zeta_functions import PolyLog
+    for z in _POINTS + _COMPLEX:
+        for precision in (53, 200):
+            with mpmath.workprec(precision + 80):
+                expected: Optional[mpmath.mpc]
+                try:
+                    expected = mpmath.mpc(mpmath.polylog(_mpmath_number(order), _mpmath_number(z)))
+                    if not mpmath.isfinite(expected):
+                        expected = None
+                except (ValueError, ZeroDivisionError):
+                    expected = None
+            _same_number(PolyLog(order, z), expected, precision)
+
+
+def test_polylogarithm_on_the_two_sides_of_its_cut() -> None:
+    from sympy_extras.functions.special.zeta_functions import PolyLog
+    # on the cut (1, oo) the value is the one from below, im(polylog(2, x)) = -pi*log(x)
+    tiny = I / 10**30
+    for order in (Integer(2), Integer(3), Rational(1, 2)):
+        for x in (Rational(11, 10), Rational(3, 2), Integer(5)):
+            on, below, above = (rc.numeric_value(PolyLog(order, z), 80) for z in (x, x - tiny, x + tiny))
+            assert on is not None and below is not None and above is not None
+            assert abs(on[1] - below[1]) < 1e-20 and abs(on[1] + above[1]) < 1e-20, (order, x)
+            assert abs(on[0] - above[0]) < 1e-20 and on[1] < 0, (order, x)
+
+
+def test_lerch_transcendent_on_the_plane() -> None:
+    from sympy_extras.functions.special.zeta_functions import LerchPhi
+    for order in (Integer(1), Integer(2), Integer(3), Integer(0), Integer(-2), Rational(1, 2), I):
+        for z in (Integer(-1), Rational(1, 2), Rational(-4, 5), Rational(9, 10), Rational(-6, 5), Integer(-3), Integer(-50), I,
+                  1 + I, 2 - I, -I / 3, Rational(3, 2), Rational(99, 100)):
+            for shift in (Rational(1, 3), Rational(5, 2), Integer(1), Integer(3), Rational(-7, 3), Rational(1000001, 1000000)):
+                with mpmath.workprec(90):
+                    try:
+                        expected = mpmath.mpc(mpmath.lerchphi(*[_mpmath_number(e) for e in (z, order, shift)]))
+                    except (ValueError, ZeroDivisionError):
+                        continue
+                _same_number(LerchPhi(z, order, shift), expected, 60)
+    # a pole of the terms, and the sums at 0
+    assert rc.numeric_value(LerchPhi(Rational(1, 2), Integer(2), Integer(-1)), 60) is None
+    _same_number(LerchPhi(Integer(0), Integer(2), Integer(3)), mpmath.mpc(1) / 9, 50)
+
+
+def test_hyper_with_a_parameter_above_and_below() -> None:
+    # the bug: hyper((3, 2), (3,), z) had no number for |z| > 4/5 (the terms of its transformations have poles)
+    from sympy_extras.functions import hyper
+    for ap, bq in (((3, 2), (3,)), ((3, Rational(1, 2)), (3,)), ((3, 2, Rational(1, 3)), (3, Rational(1, 3))),
+                   ((2, Rational(1, 2), 3), (3, Rational(7, 2)))):
+        for z in (Integer(-7), Rational(9, 10), Rational(-9, 10), Rational(1, 3), 2 + I, Integer(2)):
+            e = hyper(ap, bq, z)
+            with mpmath.workprec(120):
+                _same_number(e, _mpmath_number(e), 60)

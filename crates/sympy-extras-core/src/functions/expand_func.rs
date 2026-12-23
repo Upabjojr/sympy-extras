@@ -672,6 +672,14 @@ pub(crate) fn lerchphi_rule(node: &Basic) -> PolyResult<Option<Basic>> {
             phase = div(&m2(&phase, &int(pp))?, &int(qq))?;
             let exp_part: Basic = crate::functions::elementary::exponential::exp(&phase)?;
             let shifted: Basic = div(&a2(&int(k), a)?, &int(qq))?;
+            if *s == one() {
+                // (the zeta functions have their pole at the order 1; the
+                // coefficients add up to zero, and the constant terms
+                // -psi of the expansions are left)
+                let digamma: Basic = crate::functions::special::gamma_functions::digamma(&shifted)?;
+                terms.push(m2(&neg(&div(&exp_part, &int(qq))?)?, &digamma)?);
+                continue;
+            }
             terms.push(m2(&div(&exp_part, &pow(&int(qq), s)?)?, &zeta(s, Some(&shifted))?)?);
         }
         return Ok(Some(add(&terms)?));

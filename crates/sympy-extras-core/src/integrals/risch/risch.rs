@@ -1950,6 +1950,7 @@ pub fn integrate_hyperexponential(
     if conds == "piecewise"
         && !qds.free_symbols().contains(&de.x)
         && crate::core::expr::is(&qds, crate::core::assumptions::Predicate::zero) != Some(false)
+        && exponent_vanishes(&qds, &subs_seq(&dtt(de)?.as_expr()?, &s)?)?
     {
         let inner: Basic = subs_seq(&pe.sub(&i0)?.subs(&de.t, &RationalFunction::one())?.as_expr()?, &s)?;
         let x: Basic = de.x.clone();
@@ -1971,6 +1972,41 @@ pub fn integrate_hyperexponential(
         i0.as_expr()?
     };
     Ok((ret, i, b))
+}
+
+/// `Dt/t` for the hyperexponential monomial `t`, in the field below
+/// (`_dtt`).
+fn dtt(de: &DifferentialExtension) -> PolyResult<RationalFunction> {
+    de.d.exquo(&TowerPoly::monomial(&de.t, 1, &RationalFunction::one()))?
+        .as_element()
+}
+
+/// Whether `Dt/t` vanishes wherever the denominator `qds` of the terms of
+/// [`integrate_hyperexponential`] does: each irreducible factor of `qds`
+/// divides the numerator of `Dt/t`. Only then is the exponential `t` (a
+/// constant) taken for `1` where `qds` is zero (`exp(a*x)` at `a = 0`); a
+/// denominator which vanishes for another reason (`exp(x)*exp(-a*x)`, `t =
+/// exp(-a*x)` over `exp(x)`, with the denominator `a - 1`, where `t =
+/// exp(-x)`) gets no case here (the bug: the case `exp(x)` at `a = 1`, where
+/// the antiderivative is `x`) (`_exponent_vanishes`).
+fn exponent_vanishes(qds: &Basic, dtt: &Basic) -> PolyResult<bool> {
+    use crate::polys::polytools::{cancel, factor_list};
+    use crate::simplify::radsimp::fraction;
+    let (numerator, _) = fraction(&cancel(dtt, &[])?)?;
+    if numerator == Basic::zero() {
+        return Ok(true);
+    }
+    let (_, factors) = factor_list(qds, &[])?;
+    for (f, _) in &factors {
+        if f.free_symbols().is_empty() {
+            continue;
+        }
+        let (_, d) = fraction(&cancel(&crate::core::mul::div(&numerator, f)?, &[])?)?;
+        if !d.free_symbols().is_empty() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn t2_plus_1(t: &Basic) -> TowerPoly {

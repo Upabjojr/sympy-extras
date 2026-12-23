@@ -7,7 +7,8 @@
 
 #![allow(clippy::mutable_key_type, clippy::type_complexity, clippy::too_many_arguments)]
 
-use std::collections::{BTreeSet, HashMap};
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use crate::core::assumptions::Predicate;
@@ -181,8 +182,23 @@ fn not_looked_into(node: &Basic) -> bool {
     matches!(node.head(), Head::Sum | Head::Product | Head::Integral)
 }
 
+/// Whether `e` has an unevaluated sum, product or integral. Each different
+/// subexpression is looked at once (an expression in radicals repeats a few
+/// large ones many times) (`_unevaluated`).
 fn unevaluated(e: &Basic) -> bool {
-    has_head(e, &not_looked_into)
+    let mut seen: HashSet<Basic> = HashSet::new();
+    let mut stack: Vec<Basic> = vec![e.clone()];
+    while let Some(node) = stack.pop() {
+        if seen.contains(&node) {
+            continue;
+        }
+        if not_looked_into(&node) {
+            return true;
+        }
+        stack.extend(node.args().iter().cloned());
+        seen.insert(node);
+    }
+    false
 }
 
 /// The special points of the parameters in `value` (`special_points`).
@@ -205,7 +221,8 @@ fn special_points_within(
     points_of(&undefined_parts(value, &wanted)?, parameters, assumptions, deadline)
 }
 
-fn point_key(point: &Point) -> String {
+/// The text by which the points are sorted.
+pub(crate) fn point_key(point: &Point) -> String {
     let mut items: Vec<String> = point.iter().map(|(k, v)| format!("({}, {})", k, v)).collect();
     items.sort();
     format!("[{}]", items.join(", "))
@@ -236,7 +253,18 @@ fn points_of(
 /// The expressions at whose zeros a subexpression of `e` is undefined
 /// (`_undefined_parts`).
 pub(crate) fn undefined_parts(e: &Basic, parameters: &BTreeSet<Basic>) -> PolyResult<Vec<Basic>> {
-    fn walk(node: &Basic, parameters: &BTreeSet<Basic>, parts: &mut Vec<Basic>) -> PolyResult<()> {
+    // (each different subexpression is walked once: the parts which a
+    // repeated one gives are listed at its first occurrence, the order of the
+    // parts is that of the walk of the whole tree)
+    fn walk(
+        node: &Basic,
+        parameters: &BTreeSet<Basic>,
+        parts: &mut Vec<Basic>,
+        seen: &mut HashSet<Basic>,
+    ) -> PolyResult<()> {
+        if !seen.insert(node.clone()) {
+            return Ok(());
+        }
         if not_looked_into(node) {
             return Ok(());
         }
@@ -267,12 +295,12 @@ pub(crate) fn undefined_parts(e: &Basic, parameters: &BTreeSet<Basic>) -> PolyRe
             _ => {}
         }
         for a in node.args() {
-            walk(a, parameters, parts)?;
+            walk(a, parameters, parts, seen)?;
         }
         Ok(())
     }
     let mut parts: Vec<Basic> = Vec::new();
-    walk(e, parameters, &mut parts)?;
+    walk(e, parameters, &mut parts, &mut HashSet::new())?;
     Ok(parts)
 }
 
@@ -297,7 +325,67 @@ fn condition_parts(condition: &Basic, parameters: &BTreeSet<Basic>) -> PolyResul
     Ok(parts)
 }
 
+/// The key of the zeros of a part: the part and the parameters.
+type ZerosKey = (Basic, Vec<Basic>);
+
+thread_local! {
+    /// The zeros found inside [`shared_zeros`], `None` outside.
+    static SHARED_ZEROS: RefCell<Option<HashMap<ZerosKey, Vec<Point>>>> = const { RefCell::new(None) };
+}
+
+/// Inside `compute`, the zeros of each part of the candidates are computed
+/// once for all the calls of [`with_special_values`]: for the entries of a
+/// function of a matrix, whose denominators (the differences of the
+/// eigenvalues, in radicals) are the same in every entry (the bug: the
+/// exponential of `[[0, 1, 1], [2, 1, 0], [-1, 2, 1 - a]]` solved them again
+/// for each of its nine entries). Zeros found when the time was up are not
+/// kept (`shared_zeros`).
+pub fn shared_zeros<T>(compute: impl FnOnce() -> T) -> T {
+    /// Forgets the zeros when the outermost call ends.
+    struct Outermost(bool);
+    impl Drop for Outermost {
+        fn drop(&mut self) {
+            if self.0 {
+                SHARED_ZEROS.with(|memo| *memo.borrow_mut() = None);
+            }
+        }
+    }
+    let outermost: bool = SHARED_ZEROS.with(|memo| {
+        let mut memo = memo.borrow_mut();
+        let first: bool = memo.is_none();
+        if first {
+            *memo = Some(HashMap::new());
+        }
+        first
+    });
+    let _guard = Outermost(outermost);
+    compute()
+}
+
+/// The zeros of `part` in the parameters which are points of the parameters
+/// (`_zeros`). Inside [`shared_zeros`] the zeros of a part are computed once.
 fn zeros(part: &Basic, parameters: &BTreeSet<Basic>, deadline: &Deadline) -> PolyResult<Vec<Point>> {
+    let key: ZerosKey = (part.clone(), parameters.iter().cloned().collect());
+    let (shared, known) = SHARED_ZEROS.with(|memo| match memo.borrow().as_ref() {
+        None => (false, None),
+        Some(memo) => (true, memo.get(&key).cloned()),
+    });
+    if let Some(points) = known {
+        return Ok(points);
+    }
+    let found: Vec<Point> = part_zeros(part, parameters, deadline)?;
+    if shared && !deadline.up() {
+        SHARED_ZEROS.with(|memo| {
+            if let Some(memo) = memo.borrow_mut().as_mut() {
+                memo.insert(key, found.clone());
+            }
+        });
+    }
+    Ok(found)
+}
+
+/// The zeros of [`zeros`], computed (`_part_zeros`).
+fn part_zeros(part: &Basic, parameters: &BTreeSet<Basic>, deadline: &Deadline) -> PolyResult<Vec<Point>> {
     let syms: BTreeSet<Basic> = symbols(part);
     if !syms.iter().any(|s| parameters.contains(s)) {
         return Ok(Vec::new());
@@ -323,14 +411,23 @@ fn zeros(part: &Basic, parameters: &BTreeSet<Basic>, deadline: &Deadline) -> Pol
     let mut points: Vec<Point> = Vec::new();
     for f in factors {
         let mut g: Basic = f;
+        let mut fractional: bool = false;
         while g.is_pow() && is(&g.args()[1], Predicate::positive) == Some(true) {
+            fractional = fractional || !crate::core::expr::is_integer_class(&g.args()[1]);
             g = g.args()[0].clone();
         }
         let g_syms: Vec<Basic> = sorted(&symbols(&g));
         if g_syms.is_empty() || g_syms.iter().any(|s| !parameters.contains(s)) {
             continue;
         }
-        for point in factor_zeros(&g, &g_syms, deadline)? {
+        // the base of a root is not factored by factor (the bug: the Wronskian sqrt(b**2 - 4*k**2) of the
+        // general solution of y'' + b*y' + k**2*y = exp(x/2) gave no case at b = 2*k, b = -2*k)
+        let found: Vec<Point> = if fractional {
+            zeros(&g, parameters, deadline)?
+        } else {
+            factor_zeros(&g, &g_syms, deadline)?
+        };
+        for point in found {
             if real_for_real_parameters(&point[0].1)? && !points.contains(&point) {
                 points.push(point);
             }
@@ -357,13 +454,17 @@ fn factor_zeros(g: &Basic, syms: &[Basic], deadline: &Deadline) -> PolyResult<Ve
                     if !constant || symbols(&c1).is_empty() {
                         let c0: Basic = coefficient(cs, 0).unwrap_or_else(Basic::zero);
                         let value: Basic = crate::core::mul::div(&crate::core::mul::neg(&c0)?, &c1)?;
-                        return Ok(vec![vec![(p.clone(), value)]]);
+                        let mut solved: Vec<Point> = vec![vec![(p.clone(), value)]];
+                        if !constant {
+                            solved.extend(vanishing_coefficient_points(&c1, &c0, syms, deadline)?);
+                        }
+                        return Ok(solved);
                     }
                 }
             }
         }
         if syms.len() != 1 {
-            return Ok(Vec::new());
+            return split_quadratic(&polynomials, deadline);
         }
         let (p, cs) = &polynomials[0];
         let seconds: Option<f64> = deadline.left(Some(CANDIDATE_SECONDS));
@@ -394,6 +495,135 @@ fn factor_zeros(g: &Basic, syms: &[Basic], deadline: &Deadline) -> PolyResult<Ve
         }
     }
     Ok(Vec::new())
+}
+
+/// The zeros of an irreducible polynomial in several parameters which is
+/// of degree two in one of them, `A p**2 + B p + C` with a numerical `A`,
+/// whose discriminant is a positive number times a square: the two
+/// hyperplanes `p = (-B +- sqrt(B**2 - 4 A C))/(2 A)` over a real quadratic
+/// field (the bug: the double characteristic root of `3*y'' + b*y' + k**2*y
+/// = x**3 - 3` at `b**2 = 12*k**2`, `b = 2*sqrt(3)*k` and `b =
+/// -2*sqrt(3)*k`, had no case). No point for another polynomial
+/// (`_split_quadratic`).
+fn split_quadratic(polynomials: &[(Basic, Vec<(i64, Basic)>)], deadline: &Deadline) -> PolyResult<Vec<Point>> {
+    use crate::core::add::{add, sub};
+    use crate::core::function::expand_default;
+    use crate::core::mul::{div, mul, neg};
+    use crate::core::power::pow;
+    for (p, cs) in polynomials {
+        let get = |d: i64| cs.iter().find(|(k, _)| *k == d).map(|(_, c)| c.clone());
+        if cs.iter().map(|(d, _)| *d).max().unwrap_or(0) != 2 {
+            continue;
+        }
+        let a: Basic = get(2).expect("a quadratic coefficient");
+        if !symbols(&a).is_empty() {
+            continue;
+        }
+        let seconds: Option<f64> = deadline.left(Some(CANDIDATE_SECONDS));
+        if seconds.is_some_and(|s| s <= 0.0) {
+            return Ok(Vec::new());
+        }
+        let (b, c) = (get(1).unwrap_or_else(Basic::zero), get(0).unwrap_or_else(Basic::zero));
+        let discriminant: Basic =
+            expand_default(&sub(&pow(&b, &Basic::int(2))?, &mul(&[Basic::int(4), a.clone(), c])?)?)?;
+        let Some(factored) = crate::timeout::attempt_within(seconds, || {
+            crate::polys::polytools::factor(&discriminant, &[], false, true)
+        })?
+        else {
+            continue;
+        };
+        let mut number: Basic = Basic::one();
+        let mut root: Basic = Basic::one();
+        let mut square: bool = true;
+        for f in crate::core::expr::factors_of(&factored) {
+            if symbols(&f).is_empty() {
+                number = mul(&[number, f])?;
+                continue;
+            }
+            match if f.is_pow() { as_int(&f.args()[1]) } else { None } {
+                Some(k) if k % 2 == 0 => {
+                    root = mul(&[root, pow(&f.args()[0], &Basic::int(k / 2))?])?;
+                }
+                _ => square = false,
+            }
+        }
+        if !square || !number.is_rational_class() || is(&number, Predicate::positive) != Some(true) {
+            continue;
+        }
+        let half: Basic = mul(&[pow(&number, &Basic::half())?, root])?;
+        let two_a: Basic = mul(&[Basic::int(2), a])?;
+        let minus_b: Basic = neg(&b)?;
+        return Ok(vec![
+            vec![(
+                p.clone(),
+                expand_default(&div(&add(&[minus_b.clone(), half.clone()])?, &two_a)?)?,
+            )],
+            vec![(p.clone(), expand_default(&div(&sub(&minus_b, &half)?, &two_a)?)?)],
+        ]);
+    }
+    Ok(Vec::new())
+}
+
+/// The zeros of `c1*p + c0` which the solution `p = -c0/c1` misses: those
+/// where `c1` and `c0` both vanish, a point of `c1 = 0` completed by a zero
+/// of `c0` there (the discriminant `b**2 - 4*a*c` is `a = b**2/(4*c)` and
+/// also `b = c = 0`; the bug was that `a*y'' + b*y' + c*y = 0` had no case
+/// at `b = c = 0`, where its general solution `C1*exp(r1*x) + C2*exp(r2*x)`
+/// collapses to `(C1 + C2)`) (`_vanishing_coefficient_points`).
+fn vanishing_coefficient_points(
+    lead: &Basic,
+    rest: &Basic,
+    syms: &[Basic],
+    deadline: &Deadline,
+) -> PolyResult<Vec<Point>> {
+    use crate::core::function::expand_default;
+    let others: BTreeSet<Basic> = syms.iter().cloned().collect();
+    let mut found: Vec<Point> = Vec::new();
+    for point in zeros(lead, &others, deadline)? {
+        if deadline.up() {
+            break;
+        }
+        let remainder: Basic = expand_default(&replaced(rest, &point)?)?;
+        let mut completed: Vec<Point> = Vec::new();
+        if remainder == Basic::zero() {
+            completed.push(point);
+        } else {
+            let mut free: BTreeSet<Basic> = others.clone();
+            for (s, v) in &point {
+                free.remove(s);
+                for t in symbols(v) {
+                    free.remove(&t);
+                }
+            }
+            for zero in zeros(&remainder, &free, deadline)? {
+                let mut merged: Vec<(Basic, Basic)> = Vec::new();
+                for (s, v) in &point {
+                    merged.push((s.clone(), expand_default(&replaced(v, &zero)?)?));
+                }
+                for (s, v) in zero {
+                    match merged.iter_mut().find(|(k, _)| *k == s) {
+                        Some(entry) => entry.1 = v,
+                        None => merged.push((s, v)),
+                    }
+                }
+                completed.push(point_of(merged));
+            }
+        }
+        for merged in completed {
+            if found.contains(&merged) {
+                continue;
+            }
+            let mut real: bool = true;
+            for (_, v) in &merged {
+                real = real && real_for_real_parameters(v)?;
+            }
+            if real {
+                found.push(merged);
+            }
+        }
+    }
+    found.truncate(MAX_POINTS);
+    Ok(found)
 }
 
 fn real_roots(g: &Basic, p: &Basic) -> PolyResult<Vec<Basic>> {
@@ -437,7 +667,16 @@ fn real_for_real_parameters(v: &Basic) -> PolyResult<bool> {
             (s, d)
         })
         .collect();
-    Ok(is(&replaced(v, &replacement)?, Predicate::extended_real) == Some(true))
+    // the numerator and the denominator apart: (1 - 2*k)/(k - 1) is real wherever it is defined (the
+    // bug: it was not known real, k - 1 may vanish, and a*x**2*y'' + 2*k*x*y' - k*y = x**k had no case at
+    // a = (1 - 2*k)/(k - 1), where its particular solution x**k/(k*(a*k - a + 2*k - 1)) divides by zero)
+    let (numerator, denominator) = crate::core::expr::as_numer_denom(v)?;
+    for part in [numerator, denominator] {
+        if is(&replaced(&part, &replacement)?, Predicate::extended_real) != Some(true) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// `And(Eq(p, v), ...)` of a point, by the names of the parameters
@@ -521,7 +760,61 @@ pub fn undefined_at(e: &Basic, point: &Point) -> PolyResult<bool> {
     if nan_or_zoo(&at) {
         return Ok(true);
     }
+    // (and at irrational values: the bug was that the resonance n = -1/2 + sqrt(21)/2 of -x**2*y''/2 +
+    // 3*x*y' - n*(n + 1)*y = x**2, where the particular solution -x**2/(n**2 + n - 5) divides by
+    // (-1/2 + sqrt(21)/2)**2 + sqrt(21)/2 - 11/2, zero but not until expanded, had no case)
+    if point.iter().any(|(_, v)| !v.is_rational_class()) && vanishing_denominator(e, point)? {
+        return Ok(true);
+    }
     Ok(infinite(&at) && !infinite(e))
+}
+
+/// Whether the base of a negative power in `e`, or the argument of a
+/// logarithm, vanishes identically at a point whose values are symbolic:
+/// substituted it is not zero until expanded (the bug: the particular
+/// solution `a*exp(2*x)/(a**2 + a*b - 4*a - 2*b + 4)` was taken for defined
+/// at `a = 2 - b`) (`_vanishing_denominator`).
+fn vanishing_denominator(node: &Basic, point: &Point) -> PolyResult<bool> {
+    if not_looked_into(node) {
+        return Ok(false);
+    }
+    let base: Option<&Basic> = if (node.is_pow() && is(&node.args()[1], Predicate::negative) == Some(true))
+        || node.is_function(Function::Log)
+    {
+        Some(&node.args()[0])
+    } else {
+        None
+    };
+    if let Some(base) = base {
+        let present: BTreeSet<Basic> = symbols(base);
+        if point.iter().any(|(s, _)| present.contains(s)) {
+            let substituted: Basic = crate::core::function::expand_default(&replaced(base, point)?)?;
+            if substituted == Basic::zero() || cancels(&substituted)? {
+                return Ok(true);
+            }
+        }
+    }
+    for argument in node.args() {
+        if vanishing_denominator(argument, point)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether `e`, a rational function of the parameters, is zero in lowest
+/// terms (the bug: the base `a*k - a + 2*k - 1` at `a = (1 - 2*k)/(k - 1)`,
+/// zero, was not found zero by `expand` alone) (`_cancels`).
+fn cancels(e: &Basic) -> PolyResult<bool> {
+    let syms: Vec<Basic> = sorted(&symbols(e));
+    if crate::core::expr::polynomial_like(e, &syms, crate::core::expr::PolynomialKind::Rational) != Some(true) {
+        return Ok(false);
+    }
+    match crate::polys::polytools::cancel(e, &[]) {
+        Ok(c) => Ok(c == Basic::zero()),
+        Err(err) if crate::solvers::kovacic::failure(&err) => Ok(false),
+        Err(err) => Err(err),
+    }
 }
 
 fn branches(value: &Basic) -> Vec<(Basic, Basic)> {
@@ -592,9 +885,52 @@ fn disjuncts(condition: &Basic) -> Vec<Basic> {
     vec![condition.clone()]
 }
 
+/// Whether `condition` is a conjunction with two equations giving a symbol
+/// different numbers (`Eq(b, -3/2) & Eq(b, 1)`) (`_contradictory`).
+fn contradictory(condition: &Basic) -> PolyResult<bool> {
+    use crate::core::assumptions::is_number;
+    let parts: Vec<Basic> = if matches!(condition.head(), Head::And) {
+        condition.args().to_vec()
+    } else {
+        vec![condition.clone()]
+    };
+    let mut values: Vec<(Basic, Basic)> = Vec::new();
+    for part in &parts {
+        if !matches!(part.head(), Head::Relational(RelOp::Eq)) {
+            continue;
+        }
+        let (mut lhs, mut rhs) = (&part.args()[0], &part.args()[1]);
+        if rhs.is_symbol() && is_number(lhs) {
+            std::mem::swap(&mut lhs, &mut rhs);
+        }
+        if !(lhs.is_symbol() && is_number(rhs)) {
+            continue;
+        }
+        match values.iter_mut().find(|(s, _)| s == lhs) {
+            Some(entry) => {
+                if is_false(&crate::core::relational::eq(&entry.1, rhs)?) {
+                    return Ok(true);
+                }
+                entry.1 = rhs.clone();
+            }
+            None => values.push((lhs.clone(), rhs.clone())),
+        }
+    }
+    Ok(false)
+}
+
 pub(crate) fn flattened(special: &Basic, point: &Point) -> PolyResult<Vec<(Basic, Basic, usize)>> {
     let mut cases: Vec<(Basic, Basic, usize)> = Vec::new();
     for (e, condition) in branches(special) {
+        let mut never: bool = true;
+        for c in disjuncts(&condition) {
+            never = never && contradictory(&c)?;
+        }
+        if never {
+            // (a branch which never holds: piecewise_fold of the cases of two components, Eq(b, -3/2) &
+            // Eq(b, 1))
+            continue;
+        }
         let inners: Vec<Option<Point>> = disjuncts(&condition)
             .iter()
             .map(condition_point)
@@ -670,7 +1006,10 @@ pub fn condition_point(condition: &Basic) -> PolyResult<Option<Point>> {
             return Ok(None);
         };
         match point.iter_mut().find(|(k, _)| *k == entry.0) {
-            Some(e) => e.1 = entry.1,
+            // two values for one symbol (the bug: Eq(b, -3/2) & Eq(b, 1), which piecewise_fold makes of two
+            // Piecewise in b, was the point b = 1): no point, or one this does not solve for
+            Some(e) if e.1 != entry.1 => return Ok(None),
+            Some(_) => {}
             None => point.push(entry),
         }
     }
@@ -857,7 +1196,16 @@ pub fn with_special_values_up_to(
             (cases[0].0.clone(), crate::core::logic::true_()),
         ]);
     }
-    let mut pairs: Vec<(Basic, Basic)> = cases.into_iter().map(|(e, c, _)| (e, c)).collect();
+    // consecutive cases with one value are joined here, as a disjunction of points: piecewise would join
+    // them in conjunctive form (SymPy's distribute_and_over_or), Eq(b, -1) & (Eq(b, -1) | Eq(k, -1/2)) &
+    // ... for the two points b = -1, k = -1/2 and b = -1, k = 1/2
+    let mut pairs: Vec<(Basic, Basic)> = Vec::new();
+    for (e, condition, _) in cases {
+        match pairs.last_mut() {
+            Some(last) if last.0 == e => last.1 = crate::core::logic::or_(&[last.1.clone(), condition]),
+            _ => pairs.push((e, condition)),
+        }
+    }
     pairs.extend(bs);
     crate::functions::elementary::piecewise::piecewise(&pairs)
 }

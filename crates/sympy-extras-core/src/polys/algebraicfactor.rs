@@ -344,6 +344,13 @@ fn norm(f: &ExtPoly) -> PolyResult<PolyElement<RationalField>> {
     Ok(target.from_dict(result.terms.iter().map(|(m, c)| (m[1..].to_vec(), c.clone())).collect()))
 }
 
+/// The norm of `f` over `QQ`: the product of its conjugates, the resultant
+/// `Res_y(m(y), f(X, y))` (`m` the minimal polynomial of the generator of the
+/// field) (`ext_norm`).
+pub fn ext_norm(f: &ExtPoly) -> PolyResult<PolyElement<RationalField>> {
+    norm(f)
+}
+
 /// Whether `r` is square-free over `QQ` (`dmp_sqf_p`).
 fn sqf_p(r: &PolyElement<RationalField>) -> bool {
     if r.is_zero() {
@@ -359,12 +366,107 @@ fn sqf_p(r: &PolyElement<RationalField>) -> bool {
     true
 }
 
+/// The candidate shifts of a polynomial with these degrees in its
+/// variables: zero, one variable at a time (those of lowest degree first),
+/// then for `j = 1, 2, ...` the diagonal `(j, ..., j)` and the other shifts
+/// of the variables which occur with `max |s_i| = j` (`norm_shifts`).
+///
+/// SymPy tries the diagonal only, which never terminates when a factor is
+/// invariant along it and another one is not shifted away from `QQ` by the
+/// units: `(x - y)*(x - 1)*(x + 2 + sqrt(5))` over `QQ(sqrt(5))`, whose norm
+/// keeps the square `(x - y)**2` on the diagonal. The shifts with a norm
+/// which is not square-free lie on finitely many proper affine subspaces
+/// (Trager), which cannot cover a whole box, so the enumeration of the boxes
+/// terminates.
+pub struct NormShifts {
+    n: usize,
+    /// the variables which occur
+    order: Vec<usize>,
+    seen: std::collections::HashSet<Vec<i64>>,
+    /// zero and the units, the last one first
+    first: Vec<Vec<i64>>,
+    j: i64,
+    /// the next values of the variables in the box of radius `j`
+    values: Option<Vec<i64>>,
+}
+
+pub fn norm_shifts(degrees: &[i64]) -> NormShifts {
+    let n: usize = degrees.len();
+    let mut by_degree: Vec<(i64, usize)> = degrees
+        .iter()
+        .enumerate()
+        .map(|(i, d)| (*d, i))
+        .filter(|(d, _)| *d > 0)
+        .collect();
+    by_degree.sort();
+    let mut first: Vec<Vec<i64>> = vec![vec![0; n]];
+    for (_, i) in &by_degree {
+        let mut s: Vec<i64> = vec![0; n];
+        s[*i] = 1;
+        first.push(s);
+    }
+    let seen: std::collections::HashSet<Vec<i64>> = first.iter().cloned().collect();
+    first.reverse();
+    let mut order: Vec<usize> = by_degree.into_iter().map(|(_, i)| i).collect();
+    order.sort();
+    NormShifts {
+        n,
+        order,
+        seen,
+        first,
+        j: 0,
+        values: None,
+    }
+}
+
+impl Iterator for NormShifts {
+    type Item = Vec<i64>;
+
+    fn next(&mut self) -> Option<Vec<i64>> {
+        if let Some(s) = self.first.pop() {
+            return Some(s);
+        }
+        loop {
+            let Some(values) = self.values.take() else {
+                self.j += 1;
+                let diagonal: Vec<i64> = vec![self.j; self.n];
+                self.seen.insert(diagonal.clone());
+                self.values = Some(vec![-self.j; self.order.len()]);
+                return Some(diagonal);
+            };
+            // the next values of the box, the last variable first
+            let mut following: Vec<i64> = values.clone();
+            for v in following.iter_mut().rev() {
+                if *v < self.j {
+                    *v += 1;
+                    self.values = Some(Vec::new());
+                    break;
+                }
+                *v = -self.j;
+            }
+            if self.values.is_some() {
+                self.values = Some(following);
+            }
+            if values.iter().map(|v| v.abs()).max() != Some(self.j) {
+                continue;
+            }
+            let mut s: Vec<i64> = vec![0; self.n];
+            for (i, v) in self.order.iter().zip(&values) {
+                s[*i] = *v;
+            }
+            if self.seen.insert(s.clone()) {
+                return Some(s);
+            }
+        }
+    }
+}
+
 /// `(s, g, r)`: `g = f(X - s*alpha)` with the square-free norm `r`, the
-/// shifts in SymPy's order (`dmp_sqf_norm`, `_dmp_sqf_norm_shifts`).
+/// shifts in the order of [`norm_shifts`] (`dmp_sqf_norm`).
 fn sqf_norm(f: &ExtPoly) -> PolyResult<(Vec<i64>, ExtPoly, PolyElement<RationalField>)> {
     let k: &AlgebraicField = &f.ring.domain;
-    let n: usize = f.ring.ngens;
-    let try_shift = |s: &[i64]| -> PolyResult<Option<(ExtPoly, PolyElement<RationalField>)>> {
+    let degrees: Vec<i64> = (0..f.ring.ngens).map(|i| f.degree_in(i)).collect();
+    for s in norm_shifts(&degrees) {
         let g: ExtPoly = if s.iter().any(|si| *si != 0) {
             let a: Vec<AlgebraicElement> = s.iter().map(|si| k.mul(&k.from_int(-si), &k.alpha())).collect();
             shift(f, &a)
@@ -372,29 +474,11 @@ fn sqf_norm(f: &ExtPoly) -> PolyResult<(Vec<i64>, ExtPoly, PolyElement<RationalF
             f.clone()
         };
         let r: PolyElement<RationalField> = norm(&g)?;
-        Ok(if sqf_p(&r) { Some((g, r)) } else { None })
-    };
-    let s0: Vec<i64> = vec![0; n];
-    if let Some((g, r)) = try_shift(&s0)? {
-        return Ok((s0, g, r));
-    }
-    let mut by_degree: Vec<(i64, usize)> = (0..n).map(|i| (f.degree_in(i), i)).filter(|(d, _)| *d > 0).collect();
-    by_degree.sort();
-    for (_, i) in by_degree {
-        let mut s: Vec<i64> = vec![0; n];
-        s[i] = 1;
-        if let Some((g, r)) = try_shift(&s)? {
+        if sqf_p(&r) {
             return Ok((s, g, r));
         }
     }
-    let mut j: i64 = 0;
-    loop {
-        j += 1;
-        let s: Vec<i64> = vec![j; n];
-        if let Some((g, r)) = try_shift(&s)? {
-            return Ok((s, g, r));
-        }
-    }
+    unreachable!("the shifts have no end")
 }
 
 /// The multiplicities of the factors in `f` (`dmp_trial_division`).

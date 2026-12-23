@@ -179,9 +179,55 @@ fn compogen(g_s: &[Basic], symbol: &Basic) -> PolyResult<Basic> {
     subs(&g_s[0], symbol, &inner)
 }
 
+/// The primes tried as divisors of a period found.
+const DIVISORS: [i64; 4] = [2, 3, 5, 7];
+
+/// Whether `f(x + period) - f(x)` is seen to be nonzero at a sample point
+/// (reliable values at 30 digits, above `1e-20`; `false` when nothing is
+/// decided) (`_shift_differs`).
+fn shift_differs(f: &Basic, symbol: &Basic, period: &Basic) -> PolyResult<bool> {
+    let shifted: Basic = subs(f, symbol, &crate::core::add::add(&[symbol.clone(), period.clone()])?)?;
+    let difference: Basic = crate::core::add::sub(&shifted, f)?;
+    for (p, q) in [(3i64, 7i64), (-11, 13)] {
+        let point: Basic = div(&Basic::int(p), &Basic::int(q))?;
+        if crate::numeric::reliable_complex(&difference, 30, &[(symbol.clone(), point)])
+            .is_some_and(|z| z.0.hypot(z.1) > 1e-20)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The smallest period of the form `period/k` (`k` a product of the primes of
+/// [`DIVISORS`]): `f` has the period `period`, the periods of a continuous
+/// periodic function which is not constant are the multiples of its
+/// fundamental period, so `period` is an integer multiple of it; each prime is
+/// divided out as long as the shift by the quotient leaves `f` unchanged,
+/// which is proved by the simplification of the difference ([`checked`]),
+/// after a numerical test at two points which discards most candidates
+/// cheaply. A candidate which is not proved a period is not taken (the period
+/// found is kept) (`_fundamental`).
+fn fundamental(f: &Basic, symbol: &Basic, period: &Basic) -> PolyResult<Basic> {
+    let mut period: Basic = period.clone();
+    for prime in DIVISORS {
+        loop {
+            let candidate: Basic = div(&period, &Basic::int(prime))?;
+            if shift_differs(f, symbol, &candidate)? || checked(f, symbol, &candidate)?.is_none() {
+                break;
+            }
+            period = candidate;
+        }
+    }
+    Ok(period)
+}
+
 /// The period of `f` in `symbol` (`0` when `f` does not depend on it),
 /// `None` when it is not periodic or no period is found; with `check`
-/// the period verified by substitution (`periodicity`).
+/// the period verified by substitution. The period found is reduced to the
+/// fundamental one: the quotients by 2, 3, 5 and 7 are taken as long as the
+/// simplification proves them periods (unlike SymPy, whose period of
+/// `sin(x)**2` is `2*pi`) (`periodicity`).
 pub fn periodicity(f: &Basic, symbol: &Basic, check: bool) -> O {
     let temp: Basic = Dummy::new("x", &[(Predicate::real, true)]).0;
     let g: Basic = match f.head() {
@@ -195,9 +241,12 @@ pub fn periodicity(f: &Basic, symbol: &Basic, check: bool) -> O {
         _ => f.clone(),
     };
     let g: Basic = subs(&g, symbol, &temp)?;
-    let Some(found) = periodicity_of(&g, &temp, check)? else {
+    let Some(mut found) = periodicity_of(&g, &temp, check)? else {
         return Ok(None);
     };
+    if found != Basic::zero() {
+        found = fundamental(&g, &temp, &found)?;
+    }
     Ok(Some(subs(&found, &temp, symbol)?))
 }
 

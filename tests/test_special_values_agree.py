@@ -205,3 +205,40 @@ def test_points_of_inner_sums() -> None:
     for value in [z**n*Sum(z**(-j)/(z - 1), (j, 1, n)), Sum(z**j/(z + j), (j, 1, n)), 1/z]:
         found = rc.logic_call('special_values', [Symbol('inner_sums'), value, Tuple(z)])
         assert str(found) == str(Tuple(*[point_tuple(p) for p in points_of_inner_sums(value, [z])]))
+
+
+_KNOWN = ['test_contradictory_branches_of_the_value_at_a_point', 'test_undefined_at_a_point_with_symbolic_values',
+          'test_undefined_at_an_irrational_point']
+
+
+@pytest.mark.parametrize('name', _KNOWN)
+def test_known(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    from sympy_extras.tests import test_special_values_native as known
+
+    def undefined(e: Expr, point: Point) -> bool:
+        return rc.logic_call('special_values', [Symbol('undefined'), e, point_tuple(point)]) == true
+
+    def condition(c: Boolean) -> Optional[Point]:
+        found = rc.logic_call('special_values', [Symbol('condition'), c])
+        return None if str(found) == 'NONE' else {pair.args[0]: pair.args[1] for pair in found.args}
+    monkeypatch.setattr(known, 'undefined_at', undefined)
+    monkeypatch.setattr(known, 'condition_point', condition)
+    getattr(known, name)()
+
+
+def test_points_of_quadratics_and_of_vanishing_denominators() -> None:
+    # b78feeae: lines where the coefficient of the solved parameter vanishes, solved parameters with a
+    # denominator, quadratics whose discriminant is a square over a real field
+    c, q = Symbol('c'), Symbol('k')
+    for value, parameters in [(1/(b**2 - 4*a*c), [a, b, c]), (1/(q*(a*q - a + 2*q - 1)), [a, q]),
+                              (1/(b**2 - 12*q**2), [b, q]), (1/(a**2 + b**2 - 1), [a, b])]:
+        got = outcome(lambda: rc.logic_call('special_values', [Symbol('points'), value, Tuple(*parameters), Tuple()]))
+        assert got == outcome(lambda: Tuple(*[point_tuple(p) for p in special_points(value, parameters)])), value
+
+
+def test_zeros_of_the_base_of_a_root() -> None:
+    q = Symbol('k')
+    part = sqrt(b**2 - 4*q**2)
+    got = rc.logic_call('special_values', [Symbol('degenerate'), b + q, Tuple(b, q), Integer(2), part])
+    expected = with_special_values(b + q, [b, q], None, lambda p, given: Integer(2), degenerate=lambda e: [part])
+    assert got == expected and isinstance(got, Piecewise) and got.args[0].cond == Eq(b, -2*q) | Eq(b, 2*q)

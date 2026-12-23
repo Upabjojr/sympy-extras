@@ -50,6 +50,10 @@ const MAX_POINTS: usize = 12;
 /// quotients of products in the terms of a sum are cancelled.
 const MAX_SHIFT: i64 = 4;
 
+/// The most values before the index from which the closed form of a general
+/// solution holds which are computed from the recurrence.
+const MAX_HEAD: i64 = 40;
+
 fn int(n: i64) -> Basic {
     Basic::int(n)
 }
@@ -2573,6 +2577,14 @@ pub(crate) fn is_zero(value: &Basic) -> PolyResult<bool> {
 /// The reduced row echelon form of a matrix of expressions and its pivot
 /// columns, the pivots decided by [`is_zero`] (`_row_reduce`).
 pub(crate) fn row_reduce(rows: &[Vec<Basic>]) -> PolyResult<(Vec<Vec<Basic>>, Vec<usize>)> {
+    row_reduce_with_pivots(rows, &mut Vec::new())
+}
+
+/// [`row_reduce`], the pivots divided by appended to `pivot_values`.
+pub(crate) fn row_reduce_with_pivots(
+    rows: &[Vec<Basic>],
+    pivot_values: &mut Vec<Basic>,
+) -> PolyResult<(Vec<Vec<Basic>>, Vec<usize>)> {
     let mut matrix: Vec<Vec<Basic>> = rows
         .iter()
         .map(|row| row.iter().map(normal).collect::<PolyResult<_>>())
@@ -2596,6 +2608,7 @@ pub(crate) fn row_reduce(rows: &[Vec<Basic>]) -> PolyResult<(Vec<Vec<Basic>>, Ve
         };
         matrix.swap(r, p);
         let pivot: Basic = matrix[r][c].clone();
+        pivot_values.push(pivot.clone());
         matrix[r] = matrix[r]
             .iter()
             .enumerate()
@@ -2711,8 +2724,10 @@ fn applications(e: &Basic, y: &Basic) -> Vec<Basic> {
 }
 
 /// `(coefficients, rhs, n)` of a linear recurrence written with
-/// `y(n + i)`, the index shifted so that the least shift is zero
-/// (`_parse`).
+/// `y(n + i)`. The equation holds for `n >= 0` as it is written when its
+/// least shift is not negative: the coefficients of the shifts below the
+/// least one are zero (`y(n + 1) = 1` says nothing about `y(0)`, which stays
+/// free). A negative least shift `-s` moves the index up by `s` (`_parse`).
 fn parse(equation: &Basic, y: &Basic) -> PolyResult<(Vec<Basic>, Basic, Basic)> {
     let argument: Option<&Basic> = if y.args().len() == 1 { Some(&y.args()[0]) } else { None };
     let Some(n) = argument.filter(|a| a.is_symbol()).cloned() else {
@@ -2739,8 +2754,13 @@ fn parse(equation: &Basic, y: &Basic) -> PolyResult<(Vec<Basic>, Basic, Basic)> 
             None => return Err(PolyError::Value(format!("{} is not a shift of {} by an integer", t, y))),
         }
     }
-    let least: i64 = *shifts.iter().min().expect("nonempty");
-    let shifted: Basic = subs(&expr, &n, &sub(&n, &int(least))?)?;
+    // (y(n + 1) = 1 says nothing about y(0), which stays free: the equation is not shifted down)
+    let least: i64 = (*shifts.iter().min().expect("nonempty")).min(0);
+    let shifted: Basic = if least != 0 {
+        subs(&expr, &n, &sub(&n, &int(least))?)?
+    } else {
+        expr
+    };
     let order: i64 = shifts.iter().max().expect("nonempty") - least;
     let together: Basic = crate::polys::rationaltools::together(&shifted, false, true)?;
     let (numerator, _) = crate::core::expr::as_numer_denom(&together)?;
@@ -2830,7 +2850,9 @@ type Points = BTreeMap<i64, Basic>;
 /// right-hand side is not a sum of hypergeometric terms with a
 /// d'Alembertian particular solution. With `init`, the values
 /// `[(y(0), ...), (y(1), ...)]` determine the constants; those which they
-/// leave free stay.
+/// leave free stay. The equation holds for every `n >= 0`: when the least
+/// shift is `y(n + m)`, `m > 0`, the values `y(0), ..., y(m - 1)` are free
+/// (their initial values, or constants).
 ///
 /// With parameters, the isolated values at which the solution is undefined,
 /// or is no longer general (two characteristic roots which meet, the
@@ -2877,6 +2899,10 @@ pub fn rsolve_linear(equation: &Basic, y: &Basic, init: Option<&[(Basic, Basic)]
     } else {
         equation.clone()
     };
+    if coefficients[0] == Basic::zero() {
+        // the least shift is above y(n): the first values are free
+        return free_head(&coefficients, &rhs, &n, points.as_ref(), &problem);
+    }
     solution(&coefficients, &rhs, &n, points.as_ref(), &problem)
 }
 
@@ -2896,8 +2922,24 @@ fn symbol_name(s: &Basic) -> String {
     }
 }
 
-fn piecewise(cases: &[(Basic, Basic)]) -> R {
-    crate::functions::elementary::piecewise::piecewise(cases)
+/// The node of the cases, not evaluated (`Piecewise`): the last branch
+/// stays when it is equal to the one before.
+fn piecewise(cases: &[(Basic, Basic)]) -> Basic {
+    use crate::functions::elementary::piecewise::{expr_cond_pair, piecewise_node};
+    piecewise_node(cases.iter().map(|(e, c)| expr_cond_pair(e, c)).collect())
+}
+
+/// The pairs of a `Piecewise`, `None` for another expression.
+fn pairs_of(e: &Basic) -> Option<Vec<(Basic, Basic)>> {
+    if !matches!(e.head(), Head::Piecewise) {
+        return None;
+    }
+    Some(
+        e.args()
+            .iter()
+            .map(|p| (p.args()[0].clone(), p.args()[1].clone()))
+            .collect(),
+    )
 }
 
 fn at_index(n: &Basic, m: i64) -> R {
@@ -2917,7 +2959,13 @@ fn solution(
     problem: &Basic,
 ) -> PolyResult<Option<Basic>> {
     use crate::special_values::{points_of_inner_sums, undefined_at, with_special_values_up_to, Point};
-    let Some((value, valid, constants)) = generic_solution(coefficients, rhs, n, points)? else {
+    let Some(Generic {
+        value,
+        valid,
+        constants,
+        divisors,
+    }) = generic_solution(coefficients, rhs, n, points)?
+    else {
         return Ok(None);
     };
     let mut free: BTreeSet<Basic> = rhs.free_symbols();
@@ -2944,6 +2992,24 @@ fn solution(
         masks.insert(s.clone(), d.clone());
         unmasks.insert(d, s.clone());
     }
+    let masked: Basic = if masks.is_empty() {
+        value
+    } else {
+        value.xreplace(&masks)
+    };
+    // the cases of the first values, Eq(n, m), are not branches in the
+    // parameters: the special values are those of the last branch and of the
+    // values of the cases (the point is degenerate whichever n)
+    let mut heads: Vec<(Basic, Basic)> = Vec::new();
+    let mut tail: Basic = masked.clone();
+    if let Some(mut pairs) = pairs_of(&masked) {
+        let on_n_only = |c: &Basic| c.free_symbols().iter().all(|s| s == n);
+        let (last, last_condition) = pairs.pop().expect("a branch");
+        if last_condition == crate::core::logic::true_() && pairs.iter().all(|(_, c)| on_n_only(c)) {
+            heads = pairs;
+            tail = last;
+        }
+    }
     let unmasked = |e: &Basic| -> Basic {
         if unmasks.is_empty() {
             e.clone()
@@ -2967,12 +3033,21 @@ fn solution(
         let e: Basic = unmasked(branch);
         let present: Vec<Basic> = constants.iter().filter(|c| e.has(c)).cloned().collect();
         let mut parts: Vec<Basic> = casoratian(&e, n, &present, valid)?;
+        // the pivots of the equations of the first values: where one
+        // vanishes, a value is free or the constants are not determined
+        parts.extend(divisors.iter().filter(|d| on_parameters(d)).cloned());
         for point in points_of_inner_sums(&e, &parameters, None)? {
             if let [(p, v)] = point.as_slice() {
                 parts.push(sub(p, v)?);
             }
         }
-        for node in branch.atoms(Some(&|e: &Basic| e.is_pow())) {
+        let mut powers: Vec<Basic> = branch.atoms(Some(&|e: &Basic| e.is_pow()));
+        for (h, _) in &heads {
+            powers.extend(h.atoms(Some(&|e: &Basic| e.is_pow())));
+        }
+        powers.sort_by_cached_key(|p| p.to_string());
+        powers.dedup();
+        for node in powers {
             let base: &Basic = &node.args()[0];
             if crate::core::expr::is(&node.args()[1], Predicate::negative) == Some(true) && on_parameters(base) {
                 // a denominator: its zeros are candidates whether or not the
@@ -2990,13 +3065,15 @@ fn solution(
         }
         Ok(parts)
     };
-    let masked: Basic = if masks.is_empty() {
-        value
+    // (a marker, so that no case equal to the last branch merges with it: the
+    // cases of the first values go between them)
+    let marked: Basic = if heads.is_empty() {
+        masked.clone()
     } else {
-        value.xreplace(&masks)
+        add(&[tail.clone(), crate::core::symbol::Dummy::new("generic", &[]).0])?
     };
     let cases: Basic = with_special_values_up_to(
-        &masked,
+        &marked,
         &parameters,
         &[],
         &compute,
@@ -3009,7 +3086,30 @@ fn solution(
         &[],
         MAX_POINTS,
     )?;
-    Ok(Some(unmasked(&cases)))
+    if heads.is_empty() {
+        return Ok(Some(unmasked(&cases)));
+    }
+    if cases == marked {
+        return Ok(Some(unmasked(&masked)));
+    }
+    let Some(mut pairs) = pairs_of(&cases) else {
+        return Ok(None);
+    };
+    let (last, last_condition) = pairs.pop().expect("a branch");
+    let marker: BTreeSet<Basic> = marked
+        .free_symbols()
+        .difference(&tail.free_symbols())
+        .cloned()
+        .collect();
+    if last_condition != crate::core::logic::true_()
+        || last != marked
+        || pairs.iter().any(|(e, c)| marker.iter().any(|m| e.has(m) || c.has(m)))
+    {
+        return Ok(None);
+    }
+    pairs.extend(heads);
+    pairs.push((tail, crate::core::logic::true_()));
+    Ok(Some(unmasked(&piecewise(&pairs))))
 }
 
 /// The Casoratian of the solutions multiplying the `constants` in
@@ -3066,32 +3166,52 @@ fn solution_at(
     while at.last().is_some_and(|c| *c == Basic::zero()) {
         at.pop();
     }
+    if at.is_empty() {
+        return Ok(None);
+    }
+    let found: PolyResult<Option<Basic>> = if at[0] != Basic::zero() && at.len() > 1 {
+        solution(&at, &rhs_at, n, points_at.as_ref(), &problem_at)
+    } else {
+        free_head(&at, &rhs_at, n, points_at.as_ref(), &problem_at)
+    };
+    match found {
+        // the initial values contradict the recurrence at the point
+        Err(PolyError::Value(_)) => Ok(None),
+        other => other,
+    }
+}
+
+/// The solution of `sum at[i] y(n + i) = rhs_at` for `n >= 0` when the
+/// trailing coefficients `at[0], ..., at[k - 1]` are zero (or the order is
+/// zero): the values `y(0), ..., y(k - 1)` appear in no equation and are free
+/// (a constant, or their initial value), `y(n + k)` satisfies the recurrence
+/// of the other coefficients. A `Value` error when the initial values
+/// contradict it (`_free_head`).
+fn free_head(
+    at: &[Basic],
+    rhs_at: &Basic,
+    n: &Basic,
+    points_at: Option<&Points>,
+    problem_at: &Basic,
+) -> PolyResult<Option<Basic>> {
     let Some(k) = at.iter().position(|c| *c != Basic::zero()) else {
         return Ok(None);
     };
-    let found: PolyResult<Option<Basic>> = if k == 0 && at.len() > 1 {
-        solution(&at, &rhs_at, n, points_at.as_ref(), &problem_at)
+    let shifted: Option<Points> = points_at.map(|points| {
+        points
+            .iter()
+            .filter(|(m, _)| **m >= k as i64)
+            .map(|(m, v)| (m - k as i64, v.clone()))
+            .collect()
+    });
+    let found: Option<Basic> = if at.len() == k + 1 {
+        order_zero(&at[k], rhs_at, n, shifted.as_ref())?
     } else {
-        let shifted: Option<Points> = points_at.as_ref().map(|points| {
-            points
-                .iter()
-                .filter(|(m, _)| **m >= k as i64)
-                .map(|(m, v)| (m - k as i64, v.clone()))
-                .collect()
-        });
-        if at.len() == k + 1 {
-            order_zero(&at[k], &rhs_at, n, shifted.as_ref())
-        } else {
-            let given: Option<&Points> = shifted.as_ref().filter(|p| !p.is_empty());
-            solution(&at[k..], &rhs_at, n, given, &problem_at)
-        }
+        let given: Option<&Points> = shifted.as_ref().filter(|p| !p.is_empty());
+        solution(&at[k..], rhs_at, n, given, problem_at)?
     };
-    let inner: Basic = match found {
-        Ok(Some(inner)) => inner,
-        Ok(None) => return Ok(None),
-        // the initial values contradict the recurrence at the point
-        Err(PolyError::Value(_)) => return Ok(None),
-        Err(e) => return Err(e),
+    let Some(inner) = found else {
+        return Ok(None);
     };
     if k == 0 {
         return Ok(Some(inner));
@@ -3102,7 +3222,7 @@ fn solution_at(
     let mut cases: Vec<(Basic, Basic)> = Vec::new();
     let mut index: usize = at.len() - 1 - k;
     for m in 0..k as i64 {
-        if let Some(v) = points_at.as_ref().and_then(|p| p.get(&m)) {
+        if let Some(v) = points_at.and_then(|p| p.get(&m)) {
             cases.push((v.clone(), at_index(n, m)?));
             continue;
         }
@@ -3112,47 +3232,90 @@ fn solution_at(
         cases.push((symbol(&format!("C{}", index)), at_index(n, m)?));
         index += 1;
     }
-    cases.push((subs(&inner, n, &sub(n, &int(k as i64))?)?, crate::core::logic::true_()));
-    Ok(Some(piecewise(&cases)?))
+    let moved: Basic = subs(&inner, n, &sub(n, &int(k as i64))?)?;
+    match pairs_of(&moved) {
+        // (the cases of the free values of an equation of order zero)
+        Some(pairs) => cases.extend(pairs),
+        None => cases.push((moved, crate::core::logic::true_())),
+    }
+    Ok(Some(piecewise(&cases)))
 }
 
 fn inconsistent() -> PolyError {
     PolyError::Value("the initial values are inconsistent with the recurrence".to_string())
 }
 
-/// The solution `rhs/p` of `p(n) y(n) = rhs(n)`, `None` when `p` vanishes at
-/// a nonnegative integer; `Value` when an initial value differs from it
-/// (`_order_zero`).
+/// The solution `rhs/p` of `p(n) y(n) = rhs(n)`: at a nonnegative integer
+/// zero `m` of `p` where `rhs` vanishes, `y(m)` is free (a constant, or its
+/// initial value), a case of its own; `None` when `rhs` does not vanish there
+/// (no solution) or the zeros are not found; `Value` when an initial value
+/// differs from it. (The bug: `None` at any such zero, so that
+/// `a*y(n + 1) = n*(n + 2)*y(n) + n` had no case at `a = 0`, where `y(0)` is
+/// free and `y(n) = -1/(n + 2)` after.) (`_order_zero`)
 fn order_zero(p: &Basic, rhs: &Basic, n: &Basic, points: Option<&Points>) -> PolyResult<Option<Basic>> {
     use crate::polys::polyroots::roots;
     let quotient: Basic = normal(&div(rhs, p)?)?;
+    let mut free: Vec<i64> = Vec::new();
     if p.has(n) {
         let zeros = match roots(p, std::slice::from_ref(n), true, true, None) {
             Ok(zeros) => zeros,
             Err(e) if soft_failure(&e) => return Ok(None),
             Err(e) => return Err(e),
         };
-        if zeros.iter().any(|(r, _)| integer_value(r).is_some_and(|v| v >= 0)) {
-            return Ok(None);
+        free = zeros
+            .iter()
+            .filter_map(|(r, _)| integer_value(r))
+            .filter(|v| *v >= 0)
+            .collect();
+        free.sort_unstable();
+        for m in &free {
+            if !is_zero(&value(rhs, n, *m)?)? {
+                return Ok(None);
+            }
+        }
+    }
+    let mut cases: Vec<(Basic, Basic)> = Vec::new();
+    let mut index: usize = 0;
+    for m in &free {
+        if let Some(v) = points.and_then(|p| p.get(m)) {
+            cases.push((v.clone(), at_index(n, *m)?));
+        } else {
+            cases.push((symbol(&format!("C{}", index)), at_index(n, *m)?));
+            index += 1;
         }
     }
     for (m, v) in points.into_iter().flatten() {
-        if !is_zero(&sub(&value(&quotient, n, *m)?, v)?)? {
+        if !free.contains(m) && !is_zero(&sub(&value(&quotient, n, *m)?, v)?)? {
             return Err(inconsistent());
         }
     }
-    Ok(Some(quotient))
+    if cases.is_empty() {
+        return Ok(Some(quotient));
+    }
+    cases.push((quotient, crate::core::logic::true_()));
+    Ok(Some(piecewise(&cases)))
 }
 
-/// The solution of [`rsolve_linear`] for generic values of the parameters,
-/// the index from which it satisfies the recurrence, and the constants of
-/// the general solution (`_generic_solution`).
+/// The solution for generic values of the parameters ([`generic_solution`]).
+struct Generic {
+    value: Basic,
+    /// The index from which it satisfies the recurrence.
+    valid: i64,
+    /// The constants of the general solution.
+    constants: Vec<Basic>,
+    /// The pivots of the equations of its first values ([`head_solved`]),
+    /// whose zeros are special values of the parameters.
+    divisors: Vec<Basic>,
+}
+
+/// The solution of [`rsolve_linear`] for generic values of the parameters
+/// (`_generic_solution`).
 fn generic_solution(
     coefficients: &[Basic],
     rhs: &Basic,
     n: &Basic,
     points: Option<&Points>,
-) -> PolyResult<Option<(Basic, i64, Vec<Basic>)>> {
+) -> PolyResult<Option<Generic>> {
     let mut terms: Vec<Basic> = Vec::new();
     // the terms with a power 0**(n - m) (a parameter base taken at zero:
     // a**n at a = 0) are nonzero at n = m only: the closed form is that of
@@ -3221,22 +3384,65 @@ fn generic_solution(
         parts.push(mul(&[c.clone(), h.clone()])?);
     }
     let general: Basic = context.restored(&add(&parts)?)?;
+    // the closed form is general from `head_end` on, where the leading
+    // coefficient no longer vanishes (before, the values after a zero of it
+    // are free); the values before `head_end` come from the recurrence
+    let Some(head_end) = determined_from(coefficients, n, valid)? else {
+        return Ok(None);
+    };
     let Some(points) = points else {
-        let Some(last) = impulses.iter().max() else {
-            return Ok(Some((general, valid, constants)));
-        };
-        return Ok(backwards(coefficients, rhs, n, &general, last + 1)?.map(|e| (e, valid, constants)));
+        if head_end == 0 {
+            return Ok(Some(Generic {
+                value: general,
+                valid,
+                constants,
+                divisors: Vec::new(),
+            }));
+        }
+        // (the bug: the closed form was returned as it is, its sums from
+        // k = 2 on, so that it did not satisfy the recurrence at n = 0, 1)
+        let head: Option<Headed> = head_solved(coefficients, rhs, n, &general, &constants, head_end)?;
+        return Ok(head.map(|h| Generic {
+            value: h.solution,
+            valid: head_end,
+            constants: h.last,
+            divisors: h.divisors,
+        }));
+    };
+    let without_constants = |value: Basic| Generic {
+        value,
+        valid,
+        constants: Vec::new(),
+        divisors: Vec::new(),
     };
     let first: i64 = match points.keys().next() {
-        Some(first) if *first < valid => *first,
-        _ => return Ok(Some((fitted(&general, n, &constants, points)?, valid, Vec::new()))),
+        Some(first) if head_end != 0 => *first,
+        _ => return Ok(Some(without_constants(fitted(&general, n, &constants, points)?))),
     };
     // the closed form satisfies the recurrence from `valid` on only: the
     // sequence of the initial values is run up to there, the constants
     // fitted on its values from `valid` on, and the points before it at
     // which the closed form differs get cases of their own
-    let Some(mut sequence) = iterated(coefficients, rhs, n, points, valid + order as i64 - 1)? else {
-        return Ok(None);
+    let sequence: Option<Points> = if head_end == valid && first < valid {
+        iterated(coefficients, rhs, n, points, valid + order as i64 - 1)?
+    } else {
+        None
+    };
+    let Some(mut sequence) = sequence else {
+        // the initial values do not determine the values up to `head_end`, or
+        // come after it: the general solution with its first values, fitted
+        // to them (y(n + 1) = n*y(n) + 1 with y(3) = 5 was
+        // (n - 1)!*(1 + Sum(1/k!, (k, 1, n - 1))), undefined at n = 0, where
+        // y(0) is free)
+        let Some(h) = head_solved(coefficients, rhs, n, &general, &constants, head_end)? else {
+            return Ok(None);
+        };
+        return Ok(Some(Generic {
+            value: fitted(&h.solution, n, &h.constants, points)?,
+            valid: head_end,
+            constants: Vec::new(),
+            divisors: h.divisors,
+        }));
     };
     let later: Points = sequence.split_off(&valid);
     let closed: Basic = fitted(&general, n, &constants, &later)?;
@@ -3248,10 +3454,10 @@ fn generic_solution(
         }
     }
     if cases.is_empty() {
-        return Ok(Some((closed, valid, Vec::new())));
+        return Ok(Some(without_constants(closed)));
     }
     cases.push((closed, crate::core::logic::true_()));
-    Ok(Some((piecewise(&cases)?, valid, Vec::new())))
+    Ok(Some(without_constants(piecewise(&cases))))
 }
 
 /// What a term of the right-hand side with a factor `0**e`, whose exponent
@@ -3309,38 +3515,173 @@ fn impulse(term: &Basic, n: &Basic) -> PolyResult<Impulse> {
     Ok(Impulse::At(0))
 }
 
-/// The general solution which is `general` from `start` on, the values
-/// before it computed backwards by the recurrence (`None` when its trailing
-/// coefficient vanishes at one of them) (`_backwards`).
-fn backwards(coefficients: &[Basic], rhs: &Basic, n: &Basic, general: &Basic, start: i64) -> PolyResult<Option<Basic>> {
+/// The least index `start >= valid` after every nonnegative integer zero `m`
+/// of the leading coefficient (`m + 1` at least, so that from `start` on the
+/// values `y(start), ..., y(start + order - 1)` determine the sequence);
+/// `None` when the zeros are not found or lie beyond [`MAX_HEAD`]
+/// (`_determined_from`).
+fn determined_from(coefficients: &[Basic], n: &Basic, valid: i64) -> PolyResult<Option<i64>> {
+    let last: &Basic = coefficients.last().expect("a coefficient");
+    let leading: Basic =
+        crate::core::expr::as_numer_denom(&crate::polys::rationaltools::together(last, false, true)?)?.0;
+    let mut start: i64 = valid;
+    if leading.has(n) {
+        let zeros = match crate::polys::polyroots::roots(&leading, std::slice::from_ref(n), true, true, None) {
+            Ok(zeros) => zeros,
+            Err(e) if soft_failure(&e) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        for (r, _) in zeros.iter() {
+            if let Some(m) = integer_value(r).filter(|m| *m >= start) {
+                start = m + 1;
+            }
+        }
+    }
+    Ok((start <= MAX_HEAD).then_some(start))
+}
+
+/// The general solution with its first values ([`head_solved`]).
+struct Headed {
+    /// The solution.
+    solution: Basic,
+    /// Its constants.
+    constants: Vec<Basic>,
+    /// The constants of its last branch.
+    last: Vec<Basic>,
+    /// The pivots of the equations: their zeros are the values of the
+    /// parameters at which the first values are no longer determined so.
+    divisors: Vec<Basic>,
+}
+
+/// The general solution for every `n >= 0` from `general`, the general
+/// solution from `start` on: the values `y(0), ..., y(start - 1)` and the
+/// constants solve the equations of the recurrence at `n = 0, ..., start - 1`
+/// (with the values of `general` from `start` on), the free unknowns are the
+/// constants of the result (a value `y(m)` which no equation determines, its
+/// trailing coefficient zero, gets a new constant), and the indices before
+/// `start` at which `general` differs get cases of their own. `None` when the
+/// equations have no solution (`_head_solved`).
+fn head_solved(
+    coefficients: &[Basic],
+    rhs: &Basic,
+    n: &Basic,
+    general: &Basic,
+    constants: &[Basic],
+    start: i64,
+) -> PolyResult<Option<Headed>> {
     let order: i64 = coefficients.len() as i64 - 1;
-    let mut values: Points = Points::new();
+    let first: usize = start as usize;
+    let heads: Vec<Basic> = (0..start)
+        .map(|m| crate::core::symbol::Dummy::new(&format!("y{}", m), &[]).0)
+        .collect();
+    let mut unknowns: Vec<Basic> = heads.clone();
+    unknowns.extend(constants.iter().cloned());
+    let mut tail: Points = Points::new();
     for m in start..start + order {
-        values.insert(m, value(general, n, m)?);
+        tail.insert(m, value(general, n, m)?);
     }
+    let zeros: Vec<(Basic, Basic)> = unknowns.iter().map(|u| (u.clone(), Basic::zero())).collect();
+    let mut rows: Vec<Vec<Basic>> = Vec::new();
+    for m in 0..start {
+        let mut parts: Vec<Basic> = Vec::new();
+        for (i, c) in coefficients.iter().enumerate() {
+            let at: i64 = m + i as i64;
+            let y_at: Basic = if at < start {
+                heads[at as usize].clone()
+            } else {
+                tail[&at].clone()
+            };
+            parts.push(mul(&[value(c, n, m)?, y_at])?);
+        }
+        let left: Basic = expand(&add(&parts)?)?;
+        let mut row: Vec<Basic> = unknowns.iter().map(|u| diff(&left, u)).collect::<PolyResult<_>>()?;
+        row.push(sub(
+            &value(rhs, n, m)?,
+            &crate::core::subs::subs_mapping(&left, &zeros)?,
+        )?);
+        rows.push(row);
+    }
+    let mut divisors: Vec<Basic> = Vec::new();
+    let (reduced, pivots) = row_reduce_with_pivots(&rows, &mut divisors)?;
+    let columns: usize = unknowns.len();
+    if pivots.contains(&columns) {
+        return Ok(None);
+    }
+    let free: Vec<usize> = (0..columns).filter(|f| !pivots.contains(f)).collect();
+    // the free values get the names of the constants of `general` which the
+    // equations determine, then those after them
+    let determined_columns: BTreeSet<Basic> = pivots.iter().map(|c| unknowns[*c].clone()).collect();
+    let mut used: BTreeSet<String> = general
+        .free_symbols()
+        .iter()
+        .filter(|s| !determined_columns.contains(s))
+        .map(symbol_name)
+        .collect();
+    let mut names: HashMap<Basic, Basic> = HashMap::new();
+    let mut named: Vec<Basic> = Vec::new();
+    let mut index: usize = 0;
+    for f in free.iter().filter(|f| **f < first) {
+        while used.contains(&format!("C{}", index)) {
+            index += 1;
+        }
+        let constant: Basic = symbol(&format!("C{}", index));
+        used.insert(format!("C{}", index));
+        named.push(constant.clone());
+        names.insert(unknowns[*f].clone(), constant);
+    }
+    let mut found: HashMap<Basic, Basic> = HashMap::new();
+    let mut determined: Vec<(Basic, Basic)> = Vec::new();
+    for (row, column) in pivots.iter().enumerate() {
+        let mut parts: Vec<Basic> = Vec::new();
+        for f in &free {
+            parts.push(mul(&[reduced[row][*f].clone(), unknowns[*f].clone()])?);
+        }
+        let v: Basic = normal(&sub(&reduced[row][columns], &add(&parts)?)?)?.xreplace(&names);
+        if *column >= first {
+            determined.push((unknowns[*column].clone(), v.clone()));
+        }
+        found.insert(unknowns[*column].clone(), v);
+    }
+    let closed: Basic = if determined.is_empty() {
+        general.clone()
+    } else {
+        crate::core::subs::subs_mapping(general, &determined)?
+    };
     let mut cases: Vec<(Basic, Basic)> = Vec::new();
-    for m in (0..start).rev() {
-        let trailing: Basic = normal(&value(&coefficients[0], n, m)?)?;
-        if is_zero(&trailing)? {
-            return Ok(None);
+    for (m, head) in heads.iter().enumerate() {
+        let value_m: Basic = found.get(head).unwrap_or_else(|| &names[head]).clone();
+        let at_m: Basic = value(&closed, n, m as i64)?;
+        if not_finite(&at_m) || has_undefined(&at_m) || !is_zero(&sub(&at_m, &value_m)?)? {
+            cases.push((value_m, at_index(n, m as i64)?));
         }
-        let mut rest: Vec<Basic> = Vec::new();
-        for (i, c) in coefficients.iter().enumerate().skip(1) {
-            rest.push(mul(&[value(c, n, m)?, values[&(m + i as i64)].clone()])?);
-        }
-        let here: Basic = normal(&div(&sub(&value(rhs, n, m)?, &add(&rest)?)?, &trailing)?)?;
-        let at_m: Basic = value(general, n, m)?;
-        if not_finite(&at_m) || !is_zero(&sub(&at_m, &here)?)? {
-            cases.push((here.clone(), at_index(n, m)?));
-        }
-        values.insert(m, here);
     }
-    if cases.is_empty() {
-        return Ok(Some(general.clone()));
-    }
-    cases.reverse();
-    cases.push((general.clone(), crate::core::logic::true_()));
-    Ok(Some(piecewise(&cases)?))
+    let mut every: Vec<Basic> = free
+        .iter()
+        .filter(|f| **f >= first)
+        .map(|f| unknowns[*f].clone())
+        .collect();
+    every.extend(named);
+    every.sort_by_cached_key(symbol_name);
+    let last: Vec<Basic> = every.iter().filter(|s| closed.has(s)).cloned().collect();
+    let solution: Basic = if cases.is_empty() {
+        closed
+    } else {
+        cases.push((closed, crate::core::logic::true_()));
+        piecewise(&cases)
+    };
+    Ok(Some(Headed {
+        solution,
+        constants: every,
+        last,
+        divisors,
+    }))
+}
+
+/// Whether `zoo` or `nan` is in `e`.
+fn has_undefined(e: &Basic) -> bool {
+    e.preorder()
+        .iter()
+        .any(|t| matches!(t.head(), Head::ComplexInfinity | Head::NaN))
 }
 
 /// The general solution with the constants which give it the values `points`

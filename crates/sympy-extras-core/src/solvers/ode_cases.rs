@@ -20,6 +20,15 @@ const PROOF_SECONDS: f64 = 10.0;
 /// The digits of the numerical check of a solution which is not proved
 /// (`_CHECK_DIGITS`).
 const CHECK_DIGITS: usize = 50;
+/// The seconds given to the inversion of an implicit relation
+/// (`_CHECK_SECONDS`).
+const CHECK_SECONDS: f64 = 2.0;
+/// The most points of the parameters which get cases in the solution of a
+/// system (`_MAX_SYSTEM_POINTS`).
+const MAX_SYSTEM_POINTS: usize = 8;
+/// The share of the time limit given to the cases of the solution of a
+/// system (that of a scalar value is a tenth) (`_SYSTEM_BUDGET_SHARE`).
+const SYSTEM_BUDGET_SHARE: f64 = 0.3;
 /// The most equations in a condition which is simplified
 /// (`_MAX_LOGIC_ATOMS`).
 const MAX_LOGIC_ATOMS: usize = 6;
@@ -32,6 +41,13 @@ pub type SolveAt<'a> = &'a dyn Fn(&Basic) -> PolyResult<Option<Basic>>;
 /// The independent solutions of a linear equation (with a point
 /// substituted), or `None` (`BasisAt`).
 pub type BasisAt<'a> = &'a dyn Fn(&Basic) -> PolyResult<Option<Vec<Basic>>>;
+/// The explicit branches of the solution of an equation (with a point
+/// substituted).
+pub type BranchesAt<'a> = &'a dyn Fn(&Basic) -> PolyResult<Vec<Basic>>;
+/// The components of the general solution of a system at a point of the
+/// parameters (with the cases of the parameters left), or `None` when it is
+/// not found or not checked (`VectorAt`).
+pub type VectorAt<'a> = &'a dyn Fn(&Point) -> PolyResult<Option<Vec<Basic>>>;
 
 fn int(n: i64) -> Basic {
     Basic::int(n)
@@ -391,7 +407,7 @@ pub fn solution_jacobian(solution: &Basic, constants: &[Basic], x: &Basic) -> R 
 }
 
 /// The generic branch of a value with cases (`_generic`).
-fn generic(value: &Basic) -> Basic {
+pub(crate) fn generic(value: &Basic) -> Basic {
     if matches!(value.head(), Head::Piecewise) {
         return value.args().last().expect("a branch").args()[0].clone();
     }
@@ -731,10 +747,70 @@ pub fn defined_equation(equation: &Basic, x: &Basic) -> bool {
     true
 }
 
+/// The branch, among the explicit `branches` of the solution at `point`,
+/// nearest to `general` at a point next to it (the parameters moved by
+/// `10**-6`), at a sample of `x` and of the constants; the first branch when
+/// they cannot be told apart, `None` when there is none. The case of `y' =
+/// 2*k*x*y + y**3/x` at `k = 0` is the branch `1/sqrt(...)` of the generic
+/// `1/sqrt(...)`, not `-1/sqrt(...)` (`_nearest_branch`).
+fn nearest_branch(general: &Basic, point: &Point, branches: &[Basic], x: &Basic) -> PolyResult<Option<Basic>> {
+    let Some(first) = branches.first() else {
+        return Ok(None);
+    };
+    if branches.len() == 1 {
+        return Ok(Some(first.clone()));
+    }
+    let near: Point = point
+        .iter()
+        .map(|(p, v)| Ok((p.clone(), add(&[v.clone(), rat(1, 1_000_000)])?)))
+        .collect::<PolyResult<_>>()?;
+    let moved: Basic = replaced(general, &near)?;
+    let mut others: BTreeSet<Basic> = symbols_of(&moved);
+    for branch in branches {
+        others.extend(symbols_of(branch));
+    }
+    others.remove(x);
+    let sample: Point = values(x, &sorted(others), &samples()[0])?;
+    let Some(reference) = crate::numeric::reliable_value(&moved, DIGITS, &sample) else {
+        return Ok(Some(first.clone()));
+    };
+    let exact = |z: &crate::core::evalf::Complex| {
+        let (re_part, im_part) = crate::core::evalf::parts(z);
+        (
+            crate::assumptions::ivarith::real_to_rat(&re_part),
+            crate::assumptions::ivarith::real_to_rat(&im_part),
+        )
+    };
+    let (re_reference, im_reference) = exact(&reference);
+    // (the squares of the distances are compared)
+    let mut best: Option<(crate::numbers::Rat, &Basic)> = None;
+    for branch in branches {
+        let Some(value) = crate::numeric::reliable_value(branch, DIGITS, &sample) else {
+            continue;
+        };
+        let (re_part, im_part) = exact(&value);
+        let (dx, dy) = (re_part - &re_reference, im_part - &im_reference);
+        let gap: crate::numbers::Rat = &dx * &dx + &dy * &dy;
+        if !best.as_ref().is_some_and(|(distance, _)| gap >= *distance) {
+            best = Some((gap, branch));
+        }
+    }
+    Ok(Some(best.map_or(first, |(_, branch)| branch).clone()))
+}
+
 /// `general`, the general solution of `equation = 0` for `f`, with a case
 /// for each isolated value of the parameters at which it is undefined or
-/// not general (`general_solution_cases`).
-pub fn general_solution_cases(general: &Basic, equation: &Basic, f: &Basic, solve_at: SolveAt) -> R {
+/// not general; when `solve_at` finds no single solution at a point,
+/// `branches_at` (if given) gives the explicit branches there, and the one
+/// nearest to `general` next to the point is taken
+/// (`general_solution_cases`).
+pub fn general_solution_cases(
+    general: &Basic,
+    equation: &Basic,
+    f: &Basic,
+    solve_at: SolveAt,
+    branches_at: Option<BranchesAt>,
+) -> R {
     let x: Basic = variable(f)?;
     let mut parameter_set: BTreeSet<Basic> = symbols_of(equation);
     parameter_set.remove(&x);
@@ -753,7 +829,11 @@ pub fn general_solution_cases(general: &Basic, equation: &Basic, f: &Basic, solv
     };
     let compute = |point: &Point, _assumptions: &[Basic]| -> PolyResult<Option<Basic>> {
         let at: Basic = replaced(equation, point)?;
-        let Some(value) = solve_at(&at)? else {
+        let mut value: Option<Basic> = solve_at(&at)?;
+        if let (None, Some(branches_at)) = (&value, branches_at) {
+            value = nearest_branch(general, point, &branches_at(&at)?, &x)?;
+        }
+        let Some(value) = value else {
             return Ok(None);
         };
         let generic_value: Basic = generic(&value);
@@ -817,7 +897,7 @@ pub fn basis_cases(basis: &[Basic], equation: &Basic, f: &Basic, solve_at: Basis
         }
         Ok(Some(combination(&functions)?))
     };
-    let value: Basic = general_solution_cases(&combination(basis)?, equation, f, &combined_at)?;
+    let value: Basic = general_solution_cases(&combination(basis)?, equation, f, &combined_at, None)?;
     if !matches!(value.head(), Head::Piecewise) {
         return Ok(basis.to_vec());
     }
@@ -832,10 +912,158 @@ pub fn basis_cases(basis: &[Basic], equation: &Basic, f: &Basic, solve_at: Basis
     Ok(result)
 }
 
+/// Whether the `residual` of a solution (the solution substituted into its
+/// equation, the derivatives done) vanishes: proved to vanish identically
+/// ([`proved_identically_zero`]), or, where no proof is found, negligible at
+/// every sample point ([`vanishes_numerically`]) (`solves_identically`).
+pub fn solves_identically(residual: &Basic, x: &Basic) -> PolyResult<bool> {
+    if residual.preorder().iter().any(|n| matches!(n.head(), Head::Derivative)) {
+        return Ok(false);
+    }
+    if proved_identically_zero(residual, PROOF_SECONDS)? {
+        return Ok(true);
+    }
+    vanishes_numerically(residual, x)
+}
+
+/// Whether the determinant of the square matrix `rows` (a matrix of
+/// solutions, whose determinant is their Wronskian) is not zero at a sample
+/// point of `x` and of its other symbols (`nonsingular_at_samples`).
+pub fn nonsingular_at_samples(rows: &[Vec<Basic>], x: &Basic) -> PolyResult<bool> {
+    Ok(zero_at_samples(&determinant(rows)?, x)? == Some(false))
+}
+
+/// The subsets of `0..n` with `r` elements, in lexicographic order
+/// (`itertools.combinations`).
+pub(crate) fn combinations(n: usize, r: usize) -> Vec<Vec<usize>> {
+    let mut found: Vec<Vec<usize>> = vec![Vec::new()];
+    for _ in 0..r {
+        found = found
+            .into_iter()
+            .flat_map(|chosen| {
+                let start: usize = chosen.last().map_or(0, |last| last + 1);
+                (start..n).map(move |i| {
+                    let mut longer: Vec<usize> = chosen.clone();
+                    longer.push(i);
+                    longer
+                })
+            })
+            .collect();
+    }
+    found
+}
+
+/// A maximal minor of the `n x r` matrix `rows` (`n >= r`) which is not zero
+/// identically, the rows taken in order; `None` when all are
+/// (`_maximal_minor`).
+fn maximal_minor(rows: &[Vec<Basic>]) -> PolyResult<Option<Basic>> {
+    let Some(first) = rows.first() else {
+        return Ok(None);
+    };
+    for chosen in combinations(rows.len(), first.len()) {
+        let of_rows: Vec<Vec<Basic>> = chosen.iter().map(|i| rows[*i].clone()).collect();
+        let minor: Basic = cancel(&determinant(&of_rows)?)?;
+        if minor != Basic::zero() {
+            return Ok(Some(minor));
+        }
+    }
+    Ok(None)
+}
+
+/// The general solution of a system of differential equations, the components
+/// `solution` in the `constants`, with its cases at the isolated values of
+/// the `parameters` where it is undefined or no longer general: the Jacobian
+/// matrix of the components with respect to the constants loses its rank
+/// there (for a linear system, the fundamental matrix becomes singular:
+/// `[[1, exp(a*x)], [-a, 0]]` at `a = 0`). The components at a point are
+/// `solve_at` of it (which checks them), at the points where `defined`
+/// holds. The result is the list of the branches, the components and their
+/// condition, the cases first and the generic solution last (with the
+/// condition `true`) (`vector_solution_cases`).
+pub fn vector_solution_cases(
+    solution: &[Basic],
+    constants: &[Basic],
+    parameters: &[Basic],
+    solve_at: VectorAt,
+    defined: &dyn Fn(&Point) -> bool,
+) -> PolyResult<Vec<(Vec<Basic>, Basic)>> {
+    let unchanged = || vec![(solution.to_vec(), crate::core::logic::true_())];
+    if parameters.is_empty() {
+        return Ok(unchanged());
+    }
+    let markers: Vec<Basic> = (0..solution.len())
+        .map(|i| crate::core::symbol::Dummy::new(&format!("z{}", i), &[]).0)
+        .collect();
+    let encoded = |components: &[Basic]| -> R {
+        let mut total: Basic = Basic::zero();
+        for (z, e) in markers.iter().zip(components) {
+            total = add(&[total, mul(&[z.clone(), e.clone()])?])?;
+        }
+        crate::functions::elementary::piecewise::piecewise_fold(&total, None)
+    };
+    let degenerate = |branch: &Basic| -> PolyResult<Vec<Basic>> {
+        let present: BTreeSet<Basic> = branch.free_symbols();
+        if constants.is_empty() || constants.iter().any(|c| !present.contains(c)) {
+            return Ok(Vec::new());
+        }
+        let mut rows: Vec<Vec<Basic>> = Vec::new();
+        for z in &markers {
+            let component: Basic = diff(branch, z, 1)?;
+            rows.push(
+                constants
+                    .iter()
+                    .map(|c| diff(&component, c, 1))
+                    .collect::<PolyResult<_>>()?,
+            );
+        }
+        let Some(minor) = maximal_minor(&rows)? else {
+            return Ok(Vec::new());
+        };
+        Ok(vec![crate::simplify::radsimp::fraction(&minor)?.0])
+    };
+    let compute = |point: &Point, _assumptions: &[Basic]| -> PolyResult<Option<Basic>> {
+        match solve_at(point)? {
+            Some(found) if found.len() == solution.len() => Ok(Some(encoded(&found)?)),
+            _ => Ok(None),
+        }
+    };
+    let start: Basic = encoded(solution)?;
+    // (more points than for a scalar value: the zeros of the denominators of the particular solution come
+    // before those of the Wronskian; a larger budget too: the problem at a point is a whole system, with the
+    // cases of the parameters left, which get half of what is left)
+    let budget: Option<f64> = crate::settings::settings().timeout.map(|t| SYSTEM_BUDGET_SHARE * t);
+    let value: Basic = crate::special_values::with_special_values_up_to(
+        &start,
+        parameters,
+        &[],
+        &compute,
+        Some(defined),
+        false,
+        budget,
+        true,
+        Some(&degenerate),
+        false,
+        &[],
+        MAX_SYSTEM_POINTS,
+    )?;
+    if value == start || !matches!(value.head(), Head::Piecewise) {
+        return Ok(unchanged());
+    }
+    let mut branches: Vec<(Vec<Basic>, Basic)> = Vec::new();
+    for pair in value.args() {
+        let components: Vec<Basic> = markers
+            .iter()
+            .map(|z| diff(&pair.args()[0], z, 1))
+            .collect::<PolyResult<_>>()?;
+        branches.push((components, pair.args()[1].clone()));
+    }
+    Ok(branches)
+}
+
 /// The `Piecewise` of the cases of one function, the conditions of
 /// consecutive cases with the same value joined and simplified
 /// (`_function_cases`).
-fn function_cases(cases: Vec<(Basic, Basic)>) -> R {
+pub(crate) fn function_cases(cases: Vec<(Basic, Basic)>) -> R {
     let mut joined: Vec<(Basic, Basic)> = Vec::new();
     for (e, condition) in cases {
         match joined.last_mut() {
@@ -880,21 +1108,250 @@ pub fn explicit_solution(solutions: &[Basic], f: &Basic) -> Option<Basic> {
     None
 }
 
-/// The only solution `Eq(f, rhs)` of `equation` with the cases of
-/// [`general_solution_cases`] (`solution_cases`).
+/// The right-hand sides of the solutions, when there are some and every one
+/// is explicit, `Eq(f, rhs)` with `rhs` free of `f`; `None` otherwise
+/// (`explicit_solutions`).
+pub fn explicit_solutions(solutions: &[Basic], f: &Basic) -> Option<Vec<Basic>> {
+    let mut found: Vec<Basic> = Vec::new();
+    for solution in solutions {
+        if !is_explicit(solution, f) {
+            return None;
+        }
+        found.push(solution.args()[1].clone());
+    }
+    (!found.is_empty()).then_some(found)
+}
+
+/// Whether `solution` is `Eq(f, rhs)` with `rhs` free of `f`.
+fn is_explicit(solution: &Basic, f: &Basic) -> bool {
+    is_equation(solution) && solution.args()[0] == *f && !solution.args()[1].has(f)
+}
+
+/// Whether `solution` is an `Eq` of expressions.
+fn is_equation(solution: &Basic) -> bool {
+    matches!(solution.head(), Head::Relational(RelOp::Eq)) && solution.args().iter().all(is_expr)
+}
+
+fn has_derivative(e: &Basic) -> bool {
+    e.preorder().iter().any(|n| matches!(n.head(), Head::Derivative))
+}
+
+/// The explicit branches `f = g_i` of a solution: its right-hand side when it
+/// is explicit, the inversion of an implicit relation `F = G` by elementary
+/// steps (`x + log(x - y - 1) = C1` is `y = x - 1 - exp(C1 - x)`), none when
+/// it is not inverted so (`_inverted`).
+fn inverted(solution: &Basic, f: &Basic) -> PolyResult<Vec<Basic>> {
+    if !is_equation(solution) {
+        return Ok(Vec::new());
+    }
+    if is_explicit(solution, f) {
+        return Ok(vec![solution.args()[1].clone()]);
+    }
+    let relation: Basic = sub(&solution.args()[0], &solution.args()[1])?;
+    if !relation.has(f) || has_derivative(&relation) {
+        return Ok(Vec::new());
+    }
+    let u: Basic = crate::core::symbol::Dummy::new("y", &[]).0;
+    let value: Basic = replaced(&relation, &[(f.clone(), u.clone())])?;
+    if value.has(f) {
+        return Ok(Vec::new());
+    }
+    let branches: Vec<Basic> = crate::timeout::attempt_within(Some(CHECK_SECONDS), || {
+        crate::solvers::dsolve::invert(&value, &u, &Basic::zero())
+    })?
+    .unwrap_or_default();
+    Ok(branches.into_iter().filter(|b| !b.has(&u)).collect())
+}
+
+/// The explicit solutions `Eq(f, rhs)` of `equation`, each with the cases of
+/// [`general_solution_cases`] (the branches `y = +-sqrt(...)` each get
+/// theirs), the equation at a point solved by `solve`: its only explicit
+/// solution, else the branch of its solutions nearest to the generic one (an
+/// implicit relation there is inverted by elementary steps; with several
+/// branches or an inverted relation, each candidate must be proved by
+/// `check_ode_solution`); an only implicit solution of a first order
+/// equation, `Eq(F, G)`, becomes `[Eq(relation with cases, 0)]`
+/// ([`implicit_solution_cases`]). `None` when the solutions are neither
+/// explicit nor a single implicit one, or nothing changes
+/// (`solution_cases`).
 pub fn solution_cases(
     solutions: &[Basic],
     equation: &Basic,
     f: &Basic,
     solve: &dyn Fn(&Basic) -> PolyResult<Vec<Basic>>,
-) -> PolyResult<Option<Basic>> {
-    let Some(general) = explicit_solution(solutions, f) else {
+) -> PolyResult<Option<Vec<Basic>>> {
+    let Some(generals) = explicit_solutions(solutions, f) else {
+        let Some(relation) = implicit_relation(solutions, f)? else {
+            return Ok(None);
+        };
+        let cased: Basic = implicit_solution_cases(&relation, &as_zero(equation)?, f, solve)?;
+        if cased == relation {
+            return Ok(None);
+        }
+        return Ok(Some(vec![crate::core::relational::rel(
+            RelOp::Eq,
+            &cased,
+            &Basic::zero(),
+        )]));
+    };
+    let found_at: std::cell::RefCell<HashMap<Basic, Vec<Basic>>> = std::cell::RefCell::new(HashMap::new());
+    let branches_found: std::cell::RefCell<HashMap<Basic, Vec<Basic>>> = std::cell::RefCell::new(HashMap::new());
+    let solutions_at = |at: &Basic| -> PolyResult<Vec<Basic>> {
+        if let Some(known) = found_at.borrow().get(at) {
+            return Ok(known.clone());
+        }
+        let found: Vec<Basic> = solve(at)?;
+        found_at.borrow_mut().insert(at.clone(), found.clone());
+        Ok(found)
+    };
+    let proved = |at: &Basic, value: &Basic| -> PolyResult<bool> {
+        let candidate: Basic = crate::core::relational::rel(RelOp::Eq, f, value);
+        Ok(crate::solvers::ode::check_ode_solution(at, &candidate, f, Some(PROOF_SECONDS), true)? == Some(true))
+    };
+    let several: bool = generals.len() > 1;
+    let solve_at = |at: &Basic| -> PolyResult<Option<Basic>> {
+        match explicit_solution(&solutions_at(at)?, f) {
+            // the case of each branch y = +-sqrt(...) is proved
+            Some(value) if several && !proved(at, &value)? => Ok(None),
+            value => Ok(value),
+        }
+    };
+    let branches_at = |at: &Basic| -> PolyResult<Vec<Basic>> {
+        // the explicit branches f = g_i of the solution at the point (the separable y' = y**3/x there has
+        // y = +-1/sqrt(...)), or those of an implicit relation inverted (y' = x - y has x + log(x - y - 1) =
+        // C1 from the first order solvers): the one nearest to the generic solution is the case, each proved
+        // to solve the equation
+        if let Some(known) = branches_found.borrow().get(at) {
+            return Ok(known.clone());
+        }
+        let mut candidates: Vec<Basic> = Vec::new();
+        for solution in solutions_at(at)? {
+            for branch in inverted(&solution, f)? {
+                if !candidates.contains(&branch) {
+                    candidates.push(branch);
+                }
+            }
+        }
+        let mut kept: Vec<Basic> = Vec::new();
+        for b in candidates {
+            if proved(at, &b)? {
+                kept.push(b);
+            }
+        }
+        branches_found.borrow_mut().insert(at.clone(), kept.clone());
+        Ok(kept)
+    };
+    let mut results: Vec<Basic> = Vec::new();
+    let mut changed: bool = false;
+    for general in &generals {
+        let value: Basic = general_solution_cases(general, &as_zero(equation)?, f, &solve_at, Some(&branches_at))?;
+        changed = changed || value != *general;
+        results.push(crate::core::relational::rel(RelOp::Eq, f, &value));
+    }
+    Ok(changed.then_some(results))
+}
+
+/// `F - G` of the only solution, when there is one and it is an implicit
+/// relation `Eq(F, G)` (`f` in it, not solved for `f`); `None` otherwise
+/// (`implicit_relation`).
+pub fn implicit_relation(solutions: &[Basic], f: &Basic) -> PolyResult<Option<Basic>> {
+    let [solution] = solutions else {
         return Ok(None);
     };
-    let solve_at = |at: &Basic| -> PolyResult<Option<Basic>> { Ok(explicit_solution(&solve(at)?, f)) };
-    let value: Basic = general_solution_cases(&general, &as_zero(equation)?, f, &solve_at)?;
-    if value == general {
+    if !is_equation(solution) || is_explicit(solution, f) {
         return Ok(None);
     }
-    Ok(Some(crate::core::relational::rel(RelOp::Eq, f, &value)))
+    let relation: Basic = sub(&solution.args()[0], &solution.args()[1])?;
+    if !relation.has(f) || has_derivative(&relation) {
+        return Ok(None);
+    }
+    Ok(Some(relation))
+}
+
+/// The implicit general solution `relation = 0` of the first order `equation
+/// = 0` (its constants are the symbols not in the equation) with a case,
+/// first, for each isolated value of the parameters of the equation at which
+/// the relation is undefined while the equation is defined and of the same
+/// order (`log(y)/(2*k + 2) + x - C1` of `y' + (2*k + 2)*y = 0` at `k = -1`):
+/// the equation there is solved by `solve`, whose only solution, explicit or
+/// implicit, or whose explicit branches, must carry the same constants and
+/// are checked (`check_ode_solution` proves them); the case is the relation
+/// (`y - C1` for `f = C1`, the product of the `f - g_i` for the branches `f =
+/// g_i`). The relation itself when it has no such point, or at another order
+/// (`implicit_solution_cases`).
+pub fn implicit_solution_cases(
+    relation: &Basic,
+    equation: &Basic,
+    f: &Basic,
+    solve: &dyn Fn(&Basic) -> PolyResult<Vec<Basic>>,
+) -> R {
+    let x: Basic = variable(f)?;
+    let in_equation: BTreeSet<Basic> = symbols_of(equation);
+    let mut parameter_set: BTreeSet<Basic> = in_equation.clone();
+    parameter_set.remove(&x);
+    let parameters: Vec<Basic> = sorted(parameter_set);
+    let order: usize = ode_order(equation, f);
+    if parameters.is_empty() || order != 1 {
+        return Ok(relation.clone());
+    }
+    let constants: BTreeSet<Basic> = symbols_of(relation).difference(&in_equation).cloned().collect();
+    let u: Basic = crate::core::symbol::Dummy::new("y", &[]).0;
+    let to_dummy: [(Basic, Basic); 1] = [(f.clone(), u.clone())];
+    let value: Basic = replaced(relation, &to_dummy)?;
+    if value.has(f) {
+        return Ok(relation.clone());
+    }
+    let defined = |point: &Point| -> bool {
+        match replaced(equation, point) {
+            Ok(at) => defined_equation(&at, &x) && ode_order(&at, f) == order,
+            Err(_) => false,
+        }
+    };
+    let at_point = |point: &Point, _assumptions: &[Basic]| -> PolyResult<Option<Basic>> {
+        let at: Basic = replaced(equation, point)?;
+        let found: Vec<Basic> = solve(&at)?;
+        if found.is_empty() {
+            return Ok(None);
+        }
+        let of_equation: BTreeSet<Basic> = symbols_of(&at);
+        // one solution, or the explicit branches f = g_i (the relation is the product of the f - g_i:
+        // y' = x*y**3 has y = +-1/sqrt(...))
+        let mut product: Basic = Basic::one();
+        for solution in &found {
+            if !is_equation(solution) || (found.len() > 1 && !is_explicit(solution, f)) {
+                return Ok(None);
+            }
+            let local: Basic = sub(&solution.args()[0], &solution.args()[1])?;
+            if !local.has(f)
+                || has_derivative(&local)
+                || local.preorder().iter().any(|n| matches!(n.head(), Head::Piecewise))
+            {
+                return Ok(None);
+            }
+            let carried: BTreeSet<Basic> = symbols_of(&local).difference(&of_equation).cloned().collect();
+            if carried != constants {
+                return Ok(None);
+            }
+            let timeout: Option<f64> = crate::solvers::ode::default_timeout();
+            if crate::solvers::ode::check_ode_solution(&at, solution, f, timeout, true)? != Some(true) {
+                return Ok(None);
+            }
+            product = mul(&[product, local])?;
+        }
+        Ok(Some(replaced(&product, &to_dummy)?))
+    };
+    let cased: Basic = crate::special_values::with_special_values(
+        &value,
+        &parameters,
+        &[],
+        &at_point,
+        Some(&defined),
+        false,
+        None,
+        true,
+        None,
+        false,
+        &[],
+    )?;
+    replaced(&cased, &[(u, f.clone())])
 }

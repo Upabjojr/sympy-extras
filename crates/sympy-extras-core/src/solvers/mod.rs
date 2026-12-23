@@ -5,6 +5,7 @@ pub mod bivariate;
 pub mod charpit;
 pub mod dae;
 pub mod darboux;
+pub mod domainrule;
 pub mod dsolve;
 pub mod elimination;
 pub mod exponential_diophantine;

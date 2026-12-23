@@ -83,6 +83,37 @@ fn sorted_symbols(symbols: impl IntoIterator<Item = Basic>) -> Vec<Basic> {
     v
 }
 
+/// The polynomial bases of the negative integer powers in `e` which do not
+/// divide `denominator`, the denominator of `e` brought together (where
+/// `x**2/x` became `x`) (`_cancelled_denominators`).
+fn cancelled_denominators(e: &Basic, denominator: &Basic) -> PolyResult<Vec<Basic>> {
+    use crate::core::expr::is;
+    let mut found: Vec<Basic> = Vec::new();
+    for p in e.atoms(Some(&|n: &Basic| n.is_pow())) {
+        let mut base: Basic = p.args()[0].clone();
+        let exponent: &Basic = &p.args()[1];
+        if base.free_symbols().is_empty()
+            || is(exponent, Predicate::integer) != Some(true)
+            || is(exponent, Predicate::negative) != Some(true)
+            || !super::bounds::is_polynomial_in(&base, &base.free_symbols())
+        {
+            continue;
+        }
+        if !denominator.free_symbols().is_empty() {
+            // (the part of the base which is not a factor of the denominator)
+            match crate::polys::polytools::cancel(&crate::core::mul::div(&base, denominator)?, &[]) {
+                Ok(quotient) => base = crate::core::expr::as_numer_denom(&quotient)?.0,
+                Err(PolyError::Polys(..)) | Err(PolyError::Value(_)) | Err(PolyError::Type(_)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        if !base.free_symbols().is_empty() && !found.contains(&base) {
+            found.push(base);
+        }
+    }
+    Ok(found)
+}
+
 /// The relation with a symbolic polynomial denominator cleared, with
 /// `den != 0` alongside (`_cleared_denominator`).
 fn cleared_denominator(atom: &Basic) -> PolyResult<Option<Basic>> {
@@ -90,7 +121,8 @@ fn cleared_denominator(atom: &Basic) -> PolyResult<Option<Basic>> {
     let difference: Basic = crate::core::add::sub(&atom.args()[0], &atom.args()[1])?;
     let (numerator, denominator) =
         crate::core::expr::as_numer_denom(&crate::polys::rationaltools::together(&difference, false, true)?)?;
-    if denominator.free_symbols().is_empty() {
+    let cancelled: Vec<Basic> = cancelled_denominators(&difference, &denominator)?;
+    if denominator.free_symbols().is_empty() && cancelled.is_empty() {
         return Ok(None);
     }
     let symbols: BTreeSet<Basic> = denominator
@@ -104,13 +136,27 @@ fn cleared_denominator(atom: &Basic) -> PolyResult<Option<Basic>> {
         return Ok(None);
     }
     let zero: Basic = Basic::zero();
-    let nonzero: Basic = ne(&denominator, &zero)?;
+    // (with the denominators which together cancelled:
+    // 3 + (4*x**4 - 3*x)/(2*x**2 + x) = 0 lost Ne(x, 0), and x = 0 was a
+    // solution where the left-hand side is not defined)
+    let mut factors: Vec<Basic> = vec![ne(&denominator, &zero)?];
+    for b in &cancelled {
+        factors.push(ne(b, &zero)?);
+    }
+    let nonzero: Basic = and_(&factors);
+    let strict = |relation: Basic| {
+        if cancelled.is_empty() {
+            relation
+        } else {
+            and_(&[relation, nonzero.clone()])
+        }
+    };
     let product: Basic = crate::core::mul::mul(&[numerator.clone(), denominator.clone()])?;
     Ok(Some(match op {
+        RelOp::Gt => strict(gt(&product, &zero)?),
+        RelOp::Lt => strict(lt(&product, &zero)?),
         RelOp::Eq => and_(&[eq(&numerator, &zero)?, nonzero]),
         RelOp::Ne => and_(&[ne(&numerator, &zero)?, nonzero]),
-        RelOp::Gt => gt(&product, &zero)?,
-        RelOp::Lt => lt(&product, &zero)?,
         RelOp::Ge => and_(&[ge(&product, &zero)?, nonzero]),
         RelOp::Le => and_(&[le(&product, &zero)?, nonzero]),
     }))

@@ -158,7 +158,14 @@ pub fn condition_set(sym: &Basic, condition: &Basic, base_set: &Basic) -> PolyRe
         let mut kept: Vec<Basic> = Vec::new();
         let mut undecided: Vec<Basic> = Vec::new();
         for e in base.args() {
-            match truth(&subs(&cond, &sym, e)?) {
+            // (a relation between numbers which are not both real does not hold, as for the points below:
+            // ConditionSet(x, asin(x) <= 1/2, {3*pi/4}) raised)
+            let holds: Option<bool> = match subs(&cond, &sym, e) {
+                Ok(holds) => truth(&holds),
+                Err(raised) if is_non_real_comparison(&raised) => Some(false),
+                Err(raised) => return Err(raised),
+            };
+            match holds {
                 Some(true) => kept.push(e.clone()),
                 None => undecided.push(e.clone()),
                 Some(false) => {}
@@ -213,6 +220,11 @@ pub fn condition_set(sym: &Basic, condition: &Basic, base_set: &Basic) -> PolyRe
             cond = and_(&[xreplace_evaluated(&cond, &reps)?, c]);
             base = b;
         }
+    }
+    if truth(&cond) == Some(false) {
+        // (the conditions of nested sets which contradict each other:
+        // Eq(c, 0) under Ne(c, 0))
+        return Ok(know.unwrap_or_else(empty_set));
     }
     if matches!(cond.head(), Head::Contains) && sym == cond.args()[0] {
         let member_of: Basic = cond.args()[1].clone();

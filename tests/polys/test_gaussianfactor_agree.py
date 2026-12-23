@@ -159,3 +159,16 @@ def test_nullspace_agrees(rust: Any, name: str, seed: int) -> None:
             except ValueError:
                 results.append("ValueError")
         assert results[0] == results[1]
+
+
+def test_factor_invariant_along_the_diagonal(impl: str) -> None:
+    # looped for ever: every diagonal shift keeps (x - y)**2 in the norm (6be9e2e7)
+    g, rings, gf = mod(impl, "domains.gaussiandomains"), mod(impl, "rings"), mod(impl, "gaussianfactor")
+    R = rings.PolyRing(g.QQ_I, ['x', 'y'])
+    x, y = R.gens
+    f = (x - y)*(x - R.one)*(x + R.ground(g.GaussianRational(F(2), F(1))))
+    lc, factors = gf.gaussian_ext_factor(f)
+    product = R.ground(lc)
+    for h, k in factors:
+        product = product*h**k
+    assert len(factors) == 3 and product == f

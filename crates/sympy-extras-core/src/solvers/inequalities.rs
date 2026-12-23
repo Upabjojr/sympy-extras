@@ -97,14 +97,29 @@ fn rational_set(ie: &Basic, s: &Basic) -> PolyResult<Option<Basic>> {
             _ => return Ok(None),
         }
     }
-    let mut formula: Basic = relation(
+    // the denominators which together cancelled (x - 1 in (2*x - 2)/(x - 1)) vanish where ie is not defined
+    let mut kept: Vec<Basic> = Vec::new();
+    for d in denominators(&crate::core::add::sub(&l, &r)?)? {
+        if !d.has(s) {
+            continue;
+        }
+        match expanded_terms(&d, s)? {
+            Some(ts) if ts.iter().all(|(c, _)| is(c, Predicate::rational) == Some(true)) => kept.push(d),
+            _ => return Ok(None),
+        }
+    }
+    if denominator.has(s) {
+        kept.push(denominator.clone());
+    }
+    let mut parts: Vec<Basic> = vec![relation(
         op,
         &crate::core::mul::mul(&[numerator.clone(), denominator.clone()])?,
         &Basic::zero(),
-    )?;
-    if denominator.has(s) {
-        formula = crate::core::logic::and_(&[formula, crate::core::relational::ne(&denominator, &Basic::zero())?]);
+    )?];
+    for d in &kept {
+        parts.push(crate::core::relational::ne(d, &Basic::zero())?);
     }
+    let formula: Basic = crate::core::logic::and_(&parts);
     Ok(Some(crate::polys::roots::in_radicals(
         &crate::polys::cad::qe::solution_set(&formula, s, &[], None, true)?,
     )?))
@@ -158,8 +173,9 @@ fn nonlinear(ie: &Basic, s: &Basic) -> R {
     Ok(rv)
 }
 
-/// The factors of the denominators of every subexpression (`denoms`).
-fn denominators(b: &Basic) -> PolyResult<Vec<Basic>> {
+/// The factors of the denominators of every subexpression (`denoms`),
+/// those which a cancellation removes included.
+pub fn denominators(b: &Basic) -> PolyResult<Vec<Basic>> {
     let mut found: Vec<Basic> = Vec::new();
     for p in b.preorder() {
         if matches!(p.head(), Head::Relational(_) | Head::Tuple) || crate::core::logic::is_boolean(&p) {

@@ -100,7 +100,11 @@ _KNOWN = ['test_initial_values_before_the_solutions_start', 'test_isolated_param
           'test_initial_values_which_leave_constants_free', 'test_isolated_values_of_two_parameters',
           'test_vanishing_rising_factorials_of_a_parameter_in_sums', 'test_closed_forms_of_sums_are_bounded',
           'test_the_check_of_a_particular_solution_is_bounded',
-          'test_sums_whose_poles_do_not_cancel_are_not_returned', 'test_rsolve_linear_with_parameters']
+          'test_sums_whose_poles_do_not_cancel_are_not_returned', 'test_rsolve_linear_with_parameters',
+          'test_general_solutions_hold_from_the_first_index',
+          'test_general_solutions_after_a_zero_of_the_leading_coefficient',
+          'test_equations_of_order_zero_with_free_values', 'test_parameter_values_where_first_values_are_free',
+          'test_first_values_free_when_the_least_shift_is_above_n']
 
 
 @pytest.mark.parametrize('name', _KNOWN)

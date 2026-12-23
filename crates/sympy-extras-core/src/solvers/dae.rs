@@ -331,7 +331,9 @@ fn convolution(r: &ExponentialPolynomial, lam: &Basic) -> PolyResult<Exponential
 }
 
 /// `exp(M*x)` for a constant square matrix by Putzer's algorithm
-/// (`matrix_exponential`).
+/// (`matrix_exponential`). With parameters in `M`, an entry which the generic
+/// form leaves undefined where two eigenvalues meet gets a `Piecewise` case
+/// for that value, the exponential computed again there.
 pub fn matrix_exponential(m: &ExprMatrix, x: &Basic) -> M {
     let n: usize = m.rows;
     if m.cols != n {
@@ -343,6 +345,19 @@ pub fn matrix_exponential(m: &ExprMatrix, x: &Basic) -> M {
     if n == 0 {
         return Ok(ExprMatrix::zeros(0, 0));
     }
+    crate::matrices::linalg::with_parameter_cases(
+        m,
+        putzer(m, x)?,
+        std::slice::from_ref(x),
+        &|at| matrix_exponential(at, x),
+        true,
+    )
+}
+
+/// `exp(M*x)` by Putzer's algorithm, for generic values of the parameters of
+/// `M` (`_putzer`).
+pub(crate) fn putzer(m: &ExprMatrix, x: &Basic) -> M {
+    let n: usize = m.rows;
     let values: Vec<Basic> = eigenvalues(m)?;
     let mut r: ExponentialPolynomial = vec![(values[0].clone(), vec![Basic::one()])];
     let mut p: ExprMatrix = ExprMatrix::eye(n);
@@ -488,8 +503,10 @@ fn rewrite(e: &Basic, target: &str) -> R {
     crate::core::rewriting::rewrite(e, &[], target, &crate::core::rewriting::RewriteHints::default())
 }
 
-/// `exp(M*x)` with sines and cosines for a real matrix
-/// (`_real_exponential`).
+/// `exp(M*x)` with sines and cosines for a real matrix (with the cases of
+/// the parameters of `M`, which the solution keeps where its integrals are
+/// found: those [`parameter_cases`] adds are bounded by a budget, and the
+/// exponential is the cheaper place) (`_real_exponential`).
 fn real_exponential(m: &ExprMatrix, x: &Basic) -> M {
     let result: ExprMatrix = matrix_exponential(m, x)?;
     let mut real: bool = true;
@@ -598,10 +615,133 @@ pub fn dsolve_dae(a: &ExprMatrix, b: &ExprMatrix, f: Option<&ExprMatrix>, x: &Ba
     let z: ExprMatrix = vstack(&z1, &z2)?;
     let y: ExprMatrix = t.matmul(&z)?.applyfunc(&simplify)?;
     Ok(DaeSolution {
-        solution: y,
+        solution: parameter_cases(a, b, f, x, y, &cs)?,
         constants: cs,
         index: k,
     })
+}
+
+/// The solution `y` of `A y' + B y = f` with a case for each isolated value
+/// of the parameters of the system at which it is undefined or no longer
+/// general (its Jacobian matrix with respect to the constants losing its
+/// rank), the system solved again there with as many constants (a point
+/// where the regular part shrinks, a singular perturbation such as `a y' + y
+/// = 0` at `a = 0`, gets no case) and its solution checked by substitution
+/// (`_parameter_cases`).
+fn parameter_cases(
+    a: &ExprMatrix,
+    b: &ExprMatrix,
+    f: Option<&ExprMatrix>,
+    x: &Basic,
+    y: ExprMatrix,
+    constants: &[Basic],
+) -> M {
+    use crate::solvers::ode_cases::{
+        combinations, defined_equation, function_cases, generic, nonsingular_at_samples, solves_identically,
+        vector_solution_cases,
+    };
+    use crate::special_values::{replaced as at_values, Point};
+    let entries_of = |a: &ExprMatrix, b: &ExprMatrix, f: Option<&ExprMatrix>| -> Vec<Basic> {
+        let mut entries: Vec<Basic> = a.entries.clone();
+        entries.extend(b.entries.iter().cloned());
+        if let Some(f) = f {
+            entries.extend(f.entries.iter().cloned());
+        }
+        entries
+    };
+    let mut parameters: Vec<Basic> = Vec::new();
+    for e in entries_of(a, b, f) {
+        for s in e.free_symbols() {
+            if s.is_symbol() && s != *x && !parameters.contains(&s) {
+                parameters.push(s);
+            }
+        }
+    }
+    parameters.sort_by_key(|s| s.to_string());
+    if parameters.is_empty() {
+        return Ok(y);
+    }
+    let n: usize = a.rows;
+    let r: usize = constants.len();
+    let at = |point: &Point| -> PolyResult<(ExprMatrix, ExprMatrix, Option<ExprMatrix>)> {
+        Ok((
+            a.applyfunc(&|e| at_values(e, point))?,
+            b.applyfunc(&|e| at_values(e, point))?,
+            match f {
+                Some(f) => Some(f.applyfunc(&|e| at_values(e, point))?),
+                None => None,
+            },
+        ))
+    };
+    let defined = |point: &Point| -> bool {
+        match at(point) {
+            Ok((a_at, b_at, f_at)) => entries_of(&a_at, &b_at, f_at.as_ref())
+                .iter()
+                .all(|e| defined_equation(e, x)),
+            Err(_) => false,
+        }
+    };
+    let solve_at = |point: &Point| -> PolyResult<Option<Vec<Basic>>> {
+        let (a_at, b_at, f_at) = at(point)?;
+        let s: DaeSolution = dsolve_dae(&a_at, &b_at, f_at.as_ref(), x)?;
+        if s.constants.len() != r {
+            return Ok(None);
+        }
+        let rename: Point = s.constants.iter().cloned().zip(constants.iter().cloned()).collect();
+        let solution: Vec<Basic> = s
+            .solution
+            .entries
+            .iter()
+            .map(|e| at_values(e, &rename))
+            .collect::<PolyResult<_>>()?;
+        let of_generic: ExprMatrix = ExprMatrix::column(solution.iter().map(generic).collect());
+        let mut residual: ExprMatrix = a_at.matmul(&of_generic.diff(x)?)?.add(&b_at.matmul(&of_generic)?)?;
+        if let Some(f_at) = &f_at {
+            residual = residual.sub(f_at)?;
+        }
+        for e in &residual.entries {
+            if !solves_identically(&crate::core::function::doit(e)?, x)? {
+                return Ok(None);
+            }
+        }
+        if r > 0 {
+            let mut jacobian: Vec<Vec<Basic>> = Vec::new();
+            for e in &of_generic.entries {
+                jacobian.push(
+                    constants
+                        .iter()
+                        .map(|c| crate::core::function::diff(e, &[(c.clone(), 1)]))
+                        .collect::<PolyResult<_>>()?,
+                );
+            }
+            let mut general: bool = false;
+            for chosen in combinations(n, r) {
+                let rows: Vec<Vec<Basic>> = chosen.iter().map(|i| jacobian[*i].clone()).collect();
+                if nonsingular_at_samples(&rows, x)? {
+                    general = true;
+                    break;
+                }
+            }
+            if !general {
+                return Ok(None);
+            }
+        }
+        Ok(Some(solution))
+    };
+    let cases = vector_solution_cases(&y.entries, constants, &parameters, &solve_at, &defined)?;
+    if cases.len() == 1 {
+        return Ok(y);
+    }
+    let mut entries: Vec<Basic> = Vec::new();
+    for i in 0..n {
+        entries.push(function_cases(
+            cases
+                .iter()
+                .map(|(components, condition)| (components[i].clone(), condition.clone()))
+                .collect(),
+        )?);
+    }
+    Ok(ExprMatrix::column(entries))
 }
 
 fn row(equation: &Basic) -> R {

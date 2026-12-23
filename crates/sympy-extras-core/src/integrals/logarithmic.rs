@@ -47,7 +47,7 @@ const MAX_SERIES_POWER: i64 = 6;
 /// read (`Sample`).
 pub type Sample<'a> = Option<&'a [(Basic, Basic)]>;
 
-fn int(n: i64) -> Basic {
+pub(super) fn int(n: i64) -> Basic {
     Basic::int(n)
 }
 fn add(parts: &[Basic]) -> R {
@@ -74,56 +74,56 @@ fn ng(a: &Basic) -> R {
 fn sqrt(a: &Basic) -> R {
     pw(a, &Basic::half())
 }
-fn log(a: &Basic) -> R {
+pub(super) fn log(a: &Basic) -> R {
     crate::functions::elementary::exponential::log(a)
 }
 fn exp(a: &Basic) -> R {
     crate::functions::elementary::exponential::exp(a)
 }
-fn atan(a: &Basic) -> R {
+pub(super) fn atan(a: &Basic) -> R {
     crate::functions::elementary::inverse::atan(a)
 }
 fn abs_(a: &Basic) -> R {
     crate::functions::elementary::complexes::abs_(a)
 }
-fn cancel(e: &Basic) -> R {
+pub(super) fn cancel(e: &Basic) -> R {
     crate::polys::polytools::cancel(e, &[])
 }
-fn expand(e: &Basic) -> R {
+pub(super) fn expand(e: &Basic) -> R {
     crate::core::function::expand_default(e)
 }
-fn diff(e: &Basic, x: &Basic) -> R {
+pub(super) fn diff(e: &Basic, x: &Basic) -> R {
     crate::core::function::diff(e, &[(x.clone(), 1)])
 }
-fn subs(e: &Basic, old: &Basic, new: &Basic) -> R {
+pub(super) fn subs(e: &Basic, old: &Basic, new: &Basic) -> R {
     crate::core::subs::subs(e, old, new)
 }
-fn rational(p: i64, q: i64) -> Basic {
+pub(super) fn rational(p: i64, q: i64) -> Basic {
     Basic::from_rational(crate::numbers::rat(p, q))
 }
-fn add_args(e: &Basic) -> Vec<Basic> {
+pub(super) fn add_args(e: &Basic) -> Vec<Basic> {
     if e.is_add() {
         e.args().to_vec()
     } else {
         vec![e.clone()]
     }
 }
-fn mul_args(e: &Basic) -> Vec<Basic> {
+pub(super) fn mul_args(e: &Basic) -> Vec<Basic> {
     if e.is_mul() {
         e.args().to_vec()
     } else {
         vec![e.clone()]
     }
 }
-fn is_fn(e: &Basic, f: Function) -> bool {
+pub(super) fn is_fn(e: &Basic, f: Function) -> bool {
     matches!(e.head(), Head::Function(g) if *g == f)
 }
-fn has_fn(e: &Basic, fs: &[Function]) -> bool {
+pub(super) fn has_fn(e: &Basic, fs: &[Function]) -> bool {
     e.preorder()
         .iter()
         .any(|n| matches!(n.head(), Head::Function(g) if fs.contains(g)))
 }
-fn has_infinities(e: &Basic) -> bool {
+pub(super) fn has_infinities(e: &Basic) -> bool {
     e.preorder().iter().any(|n| {
         matches!(
             n.head(),
@@ -131,10 +131,10 @@ fn has_infinities(e: &Basic) -> bool {
         )
     })
 }
-fn is_polynomial(e: &Basic, x: &Basic) -> bool {
+pub(super) fn is_polynomial(e: &Basic, x: &Basic) -> bool {
     polynomial_like(e, std::slice::from_ref(x), PolynomialKind::Polynomial) == Some(true)
 }
-fn is_rational_function(e: &Basic, x: &Basic) -> bool {
+pub(super) fn is_rational_function(e: &Basic, x: &Basic) -> bool {
     polynomial_like(e, std::slice::from_ref(x), PolynomialKind::Rational) == Some(true)
 }
 /// The value of an integer node that fits in an `i64`.
@@ -152,7 +152,7 @@ fn is_zero(e: &Basic) -> bool {
 /// The errors after which the Python gives up (`BasePolynomialError`,
 /// `ValueError`, `TypeError`, `NotImplementedError`, `ZeroDivisionError`):
 /// a time limit and a gap of the port go on.
-fn soft<T>(r: PolyResult<T>) -> PolyResult<Option<T>> {
+pub(super) fn soft<T>(r: PolyResult<T>) -> PolyResult<Option<T>> {
     match r {
         Ok(v) => Ok(Some(v)),
         Err(PolyError::TimeLimit(m)) => Err(PolyError::TimeLimit(m)),
@@ -164,7 +164,7 @@ fn soft<T>(r: PolyResult<T>) -> PolyResult<Option<T>> {
 }
 
 /// `e` at the sample as a complex number at 30 digits, as exact rationals.
-fn sampled_number(e: &Basic, sample: &[(Basic, Basic)]) -> PolyResult<Option<(Rat, Rat)>> {
+pub(super) fn sampled_number(e: &Basic, sample: &[(Basic, Basic)]) -> PolyResult<Option<(Rat, Rat)>> {
     let rule: HashMap<Basic, Basic> = sample.iter().cloned().collect();
     let at: Basic = crate::core::function::xreplace_evaluated(e, &rule)?;
     if !at.free_symbols().is_empty() {
@@ -196,8 +196,8 @@ fn tiny() -> Rat {
 
 /// The sign of the real number `e`: known from its assumptions, or read at
 /// the `sample` of the parameters (the caller's cell, in which the sign is
-/// constant); `None` when it is neither, or `e` is not real there (`_sign`).
-fn sign(e: &Basic, sample: Sample) -> PolyResult<Option<i32>> {
+/// constant); `None` when it is neither, or `e` is not real there (`sign_at`).
+pub fn sign_at(e: &Basic, sample: Sample) -> PolyResult<Option<i32>> {
     if is(e, Predicate::positive) == Some(true) {
         return Ok(Some(1));
     }
@@ -221,7 +221,8 @@ fn sign(e: &Basic, sample: Sample) -> PolyResult<Option<i32>> {
     Ok(Some(if re > Rat::ZERO { 1 } else { -1 }))
 }
 
-fn poly(e: &Basic, x: &Basic) -> PolyResult<Option<Poly>> {
+/// `e` as a polynomial in `x`, `None` when it is not one (`polynomial_in`).
+pub fn polynomial_in(e: &Basic, x: &Basic) -> PolyResult<Option<Poly>> {
     if !is_polynomial(e, x) {
         return Ok(None);
     }
@@ -272,8 +273,8 @@ fn split(term: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Basic, i64)>> {
     Ok(Some((d2(&numerator, &constant)?, base, power)))
 }
 
-/// The partial fractions of the rational function `f` in `x` (`_terms`).
-fn terms(f: &Basic, x: &Basic) -> PolyResult<Option<Vec<(Basic, Basic, i64)>>> {
+/// The partial fractions of the rational function `f` in `x` (`partial_fraction_terms`).
+pub fn partial_fraction_terms(f: &Basic, x: &Basic) -> PolyResult<Option<Vec<(Basic, Basic, i64)>>> {
     let Some(decomposed) = soft(crate::polys::partfrac::apart(f, Some(x), false))? else {
         return Ok(None);
     };
@@ -289,7 +290,7 @@ fn terms(f: &Basic, x: &Basic) -> PolyResult<Option<Vec<(Basic, Basic, i64)>>> {
 
 /// The antiderivative of a polynomial (`_polynomial_primitive`).
 fn polynomial_primitive(numerator: &Basic, x: &Basic) -> OptR {
-    let Some(p) = poly(numerator, x)? else {
+    let Some(p) = polynomial_in(numerator, x)? else {
         return Ok(None);
     };
     let mut total: Basic = Basic::zero();
@@ -312,7 +313,7 @@ fn quadratic(big_b: &Basic, big_c: &Basic, a: &Basic, b: &Basic, c: &Basic, x: &
         return Ok(total);
     }
     let delta: Basic = cancel(&s2(&m2(&m2(&int(4), a)?, c)?, &pw(b, &int(2))?)?)?;
-    if sign(&delta, sample)? == Some(-1) {
+    if sign_at(&delta, sample)? == Some(-1) {
         // two real roots: the logarithms at them
         let r: Basic = sqrt(&ng(&delta)?)?;
         let lower: Basic = log(&a2(x, &d2(&s2(b, &r)?, &two_a)?)?)?;
@@ -336,7 +337,7 @@ fn quadratic(big_b: &Basic, big_c: &Basic, a: &Basic, b: &Basic, c: &Basic, x: &
 /// 1))` over the line had its value or not with the time which was left.)
 /// (`_quadratic_power`)
 fn quadratic_power(numerator: &Basic, big_d: &Basic, k: i64, x: &Basic, logarithms: bool, sample: Sample) -> OptR {
-    let (Some(d), Some(p)) = (poly(big_d, x)?, poly(numerator, x)?) else {
+    let (Some(d), Some(p)) = (polynomial_in(big_d, x)?, polynomial_in(numerator, x)?) else {
         return Ok(None);
     };
     if p.degree(0)? > 1 {
@@ -374,7 +375,7 @@ fn binomial_roots(n: i64, a: &Basic, c: &Basic, sample: Sample) -> PolyResult<Ve
     let q: Basic = cancel(&ng(&d2(c, a)?)?)?;
     let i_pi: Basic = m2(&Basic::imaginary_unit(), &Basic::pi())?;
     let mut found: Vec<Basic> = Vec::new();
-    if sign(&q, sample)? == Some(-1) {
+    if sign_at(&q, sample)? == Some(-1) {
         let rho: Basic = pw(&ng(&q)?, &rational(1, n))?;
         for j in 0..n {
             found.push(m2(&rho, &exp(&m2(&i_pi, &rational(2 * j + 1, n))?)?)?);
@@ -388,10 +389,58 @@ fn binomial_roots(n: i64, a: &Basic, c: &Basic, sample: Sample) -> PolyResult<Ve
     Ok(found)
 }
 
+/// `Integral(p/(a*x**n + c), x)` for a polynomial `p` of a lower degree, in
+/// real logarithms and arctangents, `sign` being that of `-c/a`: the residue
+/// at a root `r` is `-r*p(r)/(n*c)`, and a pair `rho*exp(+-I*theta)` with the
+/// residues `u +- I*v` gives `u*log(x**2 - 2*rho*cos(theta)*x + rho**2) -
+/// 2*v*atan((x - rho*cos(theta))/(rho*sin(theta)))` (Gradshteyn–Ryzhik
+/// 2.14) (`_real_binomial`).
+fn real_binomial(p: &Poly, n: i64, a: &Basic, c: &Basic, x: &Basic, sign: i32) -> R {
+    use crate::functions::elementary::trigonometric::{cos, sin};
+    let q: Basic = cancel(&ng(&d2(c, a)?)?)?;
+    let rho: Basic = pw(&if sign > 0 { q } else { ng(&q)? }, &rational(1, n))?;
+    let nc: Basic = m2(&int(n), c)?;
+    let mut total: Basic = Basic::zero();
+    for j in 0..=n {
+        let top: i64 = if sign > 0 { 2 * j } else { 2 * j + 1 };
+        if top > n {
+            break;
+        }
+        let turn: Basic = rational(top, n);
+        let mut real: Basic = Basic::zero();
+        let mut imaginary: Basic = Basic::zero();
+        for (monomial, coefficient) in p.terms()? {
+            let k: i64 = i64::from(monomial[0]) + 1;
+            let angle: Basic = m2(&m2(&Basic::pi(), &turn)?, &int(k))?;
+            let scaled: Basic = m2(&coefficient, &pw(&rho, &int(k))?)?;
+            real = s2(&real, &d2(&m2(&scaled, &cos(&angle)?)?, &nc)?)?;
+            imaginary = s2(&imaginary, &d2(&m2(&scaled, &sin(&angle)?)?, &nc)?)?;
+        }
+        if top == 0 || top == n {
+            let distance: Basic = if top == 0 { s2(x, &rho)? } else { a2(x, &rho)? };
+            total = a2(&total, &m2(&real, &log(&distance)?)?)?;
+            continue;
+        }
+        let angle: Basic = m2(&Basic::pi(), &turn)?;
+        let across: Basic = m2(&rho, &cos(&angle)?)?;
+        let up: Basic = m2(&rho, &sin(&angle)?)?;
+        let square: Basic = a2(
+            &s2(&pw(x, &int(2))?, &m2(&m2(&int(2), &across)?, x)?)?,
+            &pw(&rho, &int(2))?,
+        )?;
+        let inverse: Basic = atan(&d2(&s2(x, &across)?, &up)?)?;
+        total = s2(
+            &a2(&total, &m2(&real, &log(&square)?)?)?,
+            &m2(&m2(&int(2), &imaginary)?, &inverse)?,
+        )?;
+    }
+    Ok(total)
+}
+
 /// `Integral(N/D, x)` for a polynomial `D` of degree at least one which is
 /// not a power and `N` of a lower degree (`_logarithmic`).
 fn logarithmic(numerator: &Basic, big_d: &Basic, x: &Basic, sample: Sample) -> OptR {
-    let (Some(d), Some(p)) = (poly(big_d, x)?, poly(numerator, x)?) else {
+    let (Some(d), Some(p)) = (polynomial_in(big_d, x)?, polynomial_in(numerator, x)?) else {
         return Ok(None);
     };
     let coefficients: Vec<Basic> = d.all_coeffs()?;
@@ -418,6 +467,16 @@ fn logarithmic(numerator: &Basic, big_d: &Basic, x: &Basic, sample: Sample) -> O
         )?));
     }
     if n <= MAX_BINOMIAL && coefficients[1..coefficients.len() - 1].iter().all(is_zero) {
+        let (a, c) = (&coefficients[0], &coefficients[coefficients.len() - 1]);
+        let known: Option<i32> = match sample {
+            None => None,
+            Some(_) => sign_at(&cancel(&ng(&d2(c, a)?)?)?, sample)?,
+        };
+        if let Some(sign) = known {
+            // (the bug: 1/(t**3 - a) and 1/(t**4 + a) over a range had
+            // logarithms at complex numbers where the integral is real)
+            return Ok(Some(real_binomial(&p, n, a, c, x, sign)?));
+        }
         let derivative: Basic = diff(big_d, x)?;
         let mut total: Basic = Basic::zero();
         for r in binomial_roots(n, &coefficients[0], &coefficients[coefficients.len() - 1], sample)? {
@@ -440,7 +499,7 @@ pub fn rational_antiderivative(f: &Basic, x: &Basic, logarithms: bool, sample: S
     if !is_rational_function(f, x) {
         return Ok(None);
     }
-    let Some(found) = terms(f, x)? else {
+    let Some(found) = partial_fraction_terms(f, x)? else {
         return Ok(None);
     };
     let mut total: Basic = Basic::zero();
@@ -454,7 +513,7 @@ pub fn rational_antiderivative(f: &Basic, x: &Basic, logarithms: bool, sample: S
                 None
             }
         } else {
-            match poly(&big_d, x)? {
+            match polynomial_in(&big_d, x)? {
                 Some(d) if d.degree(0)? == 2 => quadratic_power(&numerator, &big_d, k, x, logarithms, sample)?,
                 Some(d) if d.degree(0)? == 1 && !numerator.has(x) => {
                     let lead: Basic = d.nth(&[1])?;
@@ -585,7 +644,7 @@ fn polylogarithms(big_r: &Basic, n: i64, node: &Basic, alpha: &Basic, beta: &Bas
     if n == 0 {
         return rational_antiderivative(big_r, x, true, None);
     }
-    let Some(found) = terms(big_r, x)? else {
+    let Some(found) = partial_fraction_terms(big_r, x)? else {
         return Ok(None);
     };
     let big_l: Basic = a2(&m2(alpha, x)?, beta)?;
@@ -599,7 +658,7 @@ fn polylogarithms(big_r: &Basic, n: i64, node: &Basic, alpha: &Basic, beta: &Bas
             primitive = a2(&primitive, &piece)?;
             continue;
         }
-        let d: Poly = match poly(&big_d, x)? {
+        let d: Poly = match polynomial_in(&big_d, x)? {
             Some(d) if d.degree(0)? == 1 && !numerator.has(x) => d,
             _ => return Ok(None),
         };
@@ -683,7 +742,7 @@ pub fn logarithm_power_times_rational(f: &Basic, x: &Basic) -> OptR {
         return Ok(None);
     };
     let argument: &Basic = &parts.node.args()[0];
-    let linear: Poly = match poly(argument, x)? {
+    let linear: Poly = match polynomial_in(argument, x)? {
         Some(linear) if linear.degree(0)? == 1 => linear,
         _ => return Ok(None),
     };
@@ -1078,7 +1137,7 @@ fn algebraic_growth(e: &Basic, x: &Basic, sample: Sample) -> PolyResult<Option<(
 /// The sign of `z` when it is known, or is once its square roots are taken
 /// positive (their generic values); `None` otherwise (`_generic_sign`).
 fn generic_sign(z: &Basic, sample: Sample) -> PolyResult<Option<i32>> {
-    let known: Option<i32> = sign(z, sample)?;
+    let known: Option<i32> = sign_at(z, sample)?;
     if known.is_some() || sample.is_some() {
         return Ok(known);
     }
@@ -1141,7 +1200,7 @@ fn log_power(p: &LogPolynomial, n: i64) -> PolyResult<LogPolynomial> {
 /// the same limits at `-oo` and `oo`, and the integral over the line no
 /// value.) (`_turn_at_the_cut`)
 fn turn_at_the_cut(u: &Basic, lead: &Basic, x: &Basic, sample: Sample) -> OptR {
-    if sign(lead, sample)? != Some(-1) {
+    if sign_at(lead, sample)? != Some(-1) {
         return Ok(Some(Basic::zero()));
     }
     let Some(mut found) = coefficients(u, x)? else {

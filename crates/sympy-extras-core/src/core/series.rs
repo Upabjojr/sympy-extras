@@ -1942,7 +1942,8 @@ fn composed_nseries(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &B
 fn taylor_series(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>) -> R {
     let arg: Basic = f.args()[0].clone();
     let mut nterms: i64 = n + 2;
-    let cf: Option<Basic> = getn(&order_at_zero(&lt(&arg, x, None, &Basic::zero())?, x)?)?;
+    let lead: Basic = lt(&arg, x, None, &Basic::zero())?;
+    let cf: Option<Basic> = getn(&order_at_zero(&lead, x)?)?;
     if let Some(cf) = cf {
         if cf != Basic::zero() {
             // (the first term, the pole of coth and csch, whatever the order: coth(x) was O(1) for n = 0, so
@@ -1958,7 +1959,127 @@ fn taylor_series(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>) -> R {
         terms.push(term.clone());
         g = Some(term);
     }
-    add(&[add(&terms)?, order_at_zero(&pow(x, &int(n))?, x)?])
+    add(&[add(&terms)?, taylor_remainder(&lead, nterms, x, n)?])
+}
+
+/// Whether `e` has a logarithm whose argument has `x`
+/// (`_has_logarithm_of` of `core/mul.py`).
+fn has_logarithm_of(e: &Basic, x: &Basic) -> bool {
+    e.preorder().iter().any(|t| is_log_of(t, x))
+}
+
+fn is_log_of(t: &Basic, x: &Basic) -> bool {
+    matches!(t.head(), Head::Function(Function::Log)) && t.has(x)
+}
+
+/// The order term of the Taylor series of `f(a)` in `a` cut after `nterms`
+/// terms, `lead` the leading term of `a`: `O(x**n)`, and `O(lead**nterms)`
+/// when `lead` has logarithms of `x`, which the count of the terms (by the
+/// power of `x` only) ignores (`atan(x*log(x)).series(x, 0, 3)` was
+/// `x*log(x) + O(x**3)`, the error `-x**3*log(x)**3/3`; SymPy has the
+/// same) (`_taylor_remainder`).
+fn taylor_remainder(lead: &Basic, nterms: i64, x: &Basic, n: i64) -> R {
+    let remainder: Basic = order_at_zero(&pow(x, &int(n))?, x)?;
+    if has_logarithm_of(lead, x) {
+        return add(&[remainder, order_at_zero(&pow(lead, &int(nterms))?, x)?]);
+    }
+    Ok(remainder)
+}
+
+/// The series of `f(a)`, `a` the only argument with `x`, when the series of
+/// `a` has a part `b` with `x` only in logarithms (`1/log(x)`,
+/// `2 + 1/log(x)`: of order `x**0`, as the coefficients of the series):
+/// `f(b)` and the derivatives of `f` at `b` times the powers of `a - b`,
+/// which vanishes as a power of `x`. `None` when `a` has no such part. (The
+/// Taylor terms of `f` in `a` dropped the part: `atan(1/log(x))` was
+/// `O(x**4)`, the order of `O(1/log(x))` taken as `-1`; SymPy has the
+/// same.) (`_logarithmic_nseries`)
+fn logarithmic_nseries(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>) -> PolyResult<Option<Basic>> {
+    let moving: Vec<usize> = (0..f.args().len()).filter(|i| f.args()[*i].has(x)).collect();
+    let [moving] = moving.as_slice() else {
+        return Ok(None);
+    };
+    let a: &Basic = &f.args()[*moving];
+    if crate::core::logic::is_boolean(a) || !has_logarithm_of(a, x) {
+        return Ok(None);
+    }
+    let series: Basic = nseries(a, x, n, logx, &Basic::zero())?;
+    let body: Basic = remove_o(&series)?;
+    // (the order of the series of a bounds the error of f(b + distance),
+    // f' bounded near b: O(x**3*log(x)) stays so)
+    let remainder: Basic = match get_o(&series)? {
+        Some(o) if is_order(&o) => o,
+        _ => order_at_zero(&pow(x, &int(n))?, x)?,
+    };
+    let mut logarithmic: Vec<Basic> = Vec::new();
+    let mut rest: Vec<Basic> = Vec::new();
+    for term in terms_of(&expand(&body)?) {
+        // (the logarithms of the term: the series of 1/log(-x) has log(x))
+        let marks: std::collections::HashMap<Basic, Basic> = term
+            .preorder()
+            .iter()
+            .filter(|t| is_log_of(t, x))
+            .map(|t| (t.clone(), Dummy::new("L", &[]).0))
+            .collect();
+        if term.xreplace(&marks).has(x) {
+            rest.push(term);
+        } else {
+            logarithmic.push(term);
+        }
+    }
+    let b: Basic = add(&logarithmic)?;
+    let in_logx: bool = logx.is_some_and(|l| {
+        let free = b.free_symbols();
+        l.free_symbols().iter().any(|s| free.contains(s))
+    });
+    if !b.has(x) && !in_logx {
+        return Ok(None);
+    }
+    let distance: Basic = add(&rest)?;
+    let xi: Basic = uniquely_named_symbol("xi", f);
+    let mut args: Vec<Basic> = f.args().to_vec();
+    args[*moving] = xi.clone();
+    let mut g: Basic = crate::core::function::rebuild_evaluated(f, args)?;
+    if distance == Basic::zero() || !distance.has(x) {
+        let value: Basic = subs(&g, &xi, &add(&[b, distance])?)?;
+        return Ok(Some(add(&[value, remainder])?));
+    }
+    let exponent: Basic = leadterm(&distance, x, logx, &Basic::zero())?.1;
+    let Some(exponent) = exponent
+        .as_rational()
+        .filter(|_| matches!(exponent.head(), Head::Rational { .. }))
+        .cloned()
+    else {
+        return Ok(None);
+    };
+    if exponent <= Rat::ZERO {
+        return Ok(None);
+    }
+    let mut total: Basic = Basic::zero();
+    let mut power: Basic = Basic::one();
+    let mut fact: Int = Int::ONE;
+    let mut k: i64 = 0;
+    while Rat::from(Int::from(k)) * &exponent < Rat::from(Int::from(n)) {
+        let value: Basic = subs(&g, &xi, &b)?;
+        if is(&value, Predicate::finite) == Some(false)
+            || value
+                .preorder()
+                .iter()
+                .any(|t| matches!(t.head(), Head::ComplexInfinity | Head::NaN))
+        {
+            return Ok(None);
+        }
+        let piece: Basic = mul(&[value, power.clone(), Basic::rational(Int::ONE, fact.clone())?])?;
+        total = add(&[total, expand(&piece)?])?;
+        g = crate::core::function::derivative(&g, &xi)?;
+        power = expand(&mul(&[power, distance.clone()])?)?;
+        k += 1;
+        fact *= Int::from(k);
+    }
+    // the first Taylor term left out, of the order of distance**k: with the
+    // logarithms of distance (exp(x*log(x) + 1/log(x)) was given O(x**3)
+    // for an error of the order of x**3*log(x)**3)
+    Ok(Some(add(&[total, order_at_zero(&power, x)?, remainder])?))
 }
 
 /// `_generic_function_nseries`: `None` for an argument going to an
@@ -2024,6 +2145,9 @@ fn generic_function_nseries(
         .collect::<PolyResult<_>>()?;
     if args0.iter().any(|a| is(a, Predicate::finite) == Some(false)) {
         return asymptotic_branch(f, &args, &args0, x, n, logx, side).map(Some);
+    }
+    if let Some(found) = logarithmic_nseries(f, x, n, logx)? {
+        return Ok(Some(found));
     }
     let one_argument: bool = !NOT_ONE_ARGUMENT.contains(&class_name(f).as_str());
     if !one_argument || args0[0] != Basic::zero() {
@@ -2132,6 +2256,9 @@ pub(crate) fn application_nseries(
     if args0.iter().any(|t| is(t, Predicate::finite) == Some(false)) {
         return asymptotic_branch(f, f.args(), &args0, x, n, logx, "+");
     }
+    if let Some(found) = logarithmic_nseries(f, x, n, logx)? {
+        return Ok(found);
+    }
     let more_than_one: bool = !matches!(f.head(), Head::Function(_)) && f.args().len() > 1;
     if one_argument != Some(true) || !is_zero_number(&args0[0]) || more_than_one {
         return derivative_series(f, x, n, logx, None);
@@ -2237,6 +2364,13 @@ fn coeff_exp_in(term: &Basic, x: &Basic) -> PolyResult<(Basic, Basic)> {
             Err(PolyError::Value(_)) => return Ok((term.clone(), Basic::zero())),
             Err(err) => return Err(err),
         };
+        // not SymPy's: the term itself over the power of its leading term,
+        // not the coefficient of the leading term, which dropped the
+        // variation of exp(1/log(x)) (of the order x**0): x*exp(1/log(x))
+        // had the series x + O(x**3)
+        if !lt_.0.has(x) && has_logarithm_of(term, x) {
+            return Ok((mul(&[term.clone(), pow(x, &neg(&lt_.1)?)?])?, lt_.1));
+        }
     }
     Ok(lt_)
 }
@@ -2489,6 +2623,14 @@ fn exp_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, _cdir: &Basic
         .any(|a| matches!(a.head(), Head::Function(Function::Sign)))
     {
         return Ok(e.clone());
+    }
+    // an argument with a part of the order x**0 through logarithms only
+    // (1/log(x)): exp of that part times the Taylor terms of the rest. The
+    // Taylor terms in the whole argument left O((1/log(x))**n), which is not
+    // O(x**n): exp(1/log(x)).series(x, 0, 3) raised ValueError from the
+    // right and hung from the left
+    if let Some(found) = logarithmic_nseries(e, x, n, logx)? {
+        return Ok(found);
     }
     let t: Basic = Dummy::new("t", &[]).0;
     let mut nterms: i64 = n;

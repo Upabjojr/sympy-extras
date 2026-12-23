@@ -18,6 +18,7 @@ use crate::solvers::linear_ode::{
     factor_list, field_failure, has_integral, hyperexponential_search, indicial_at, indicial_at_infinity, inverse, lcm,
     log_derivative, normal, nullspace, resultant, solve_operator, sum, LinearOperator, RationalRows, UPoly,
 };
+use crate::special_values::Point;
 
 type R = PolyResult<Basic>;
 /// The rows of a matrix of rational functions (`Rows`).
@@ -945,11 +946,12 @@ fn is_constant(a: &Rows, x: &Basic) -> bool {
     a.iter().flatten().all(|e| !e.has(x))
 }
 
-/// The columns of `exp(A x)` for a constant matrix
+/// The columns of `exp(A x)` for a constant matrix, for generic values of
+/// the parameters (the cases are those of [`parameter_cases`])
 /// (`_exponential_columns`).
 fn exponential_columns(a: &Rows, x: &Basic) -> PolyResult<Rows> {
     let n: usize = a.len();
-    let phi: ExprMatrix = match crate::solvers::dae::matrix_exponential(&matrix(a)?, x) {
+    let phi: ExprMatrix = match crate::solvers::dae::putzer(&matrix(a)?, x) {
         Ok(phi) => phi,
         Err(e) if is_genuine_not_implemented(&e) => return Ok(Vec::new()),
         Err(e) => return Err(e),
@@ -977,7 +979,7 @@ fn commuting_columns(a: &Rows, x: &Basic) -> PolyResult<Rows> {
         return Ok(Vec::new());
     };
     let s: Basic = crate::core::symbol::Dummy::new("s", &[]).0;
-    let phi: ExprMatrix = match crate::solvers::dae::matrix_exponential(&matrix(&m)?, &s) {
+    let phi: ExprMatrix = match crate::solvers::dae::putzer(&matrix(&m)?, &s) {
         Ok(phi) => phi,
         Err(e) if is_genuine_not_implemented(&e) => return Ok(Vec::new()),
         Err(e) => return Err(e),
@@ -992,6 +994,37 @@ fn commuting_columns(a: &Rows, x: &Basic) -> PolyResult<Rows> {
         }
     }
     Ok(if columns.len() == n { columns } else { Vec::new() })
+}
+
+/// The cases of one entry without those whose point the following cases give
+/// the same value (the entry of a fundamental matrix which is defined at the
+/// point of a case which another entry needs) (`_needed`).
+fn needed(cases: Vec<(Basic, Basic)>) -> PolyResult<Vec<(Basic, Basic)>> {
+    let mut kept: Vec<(Basic, Basic)> = Vec::new();
+    for (value, condition) in cases.into_iter().rev() {
+        let point: Option<Point> = crate::special_values::condition_point(&condition)?;
+        if let Some(point) = point.filter(|p| !p.is_empty()) {
+            if !kept.is_empty() && taken(&kept, &point)?.as_ref() == Some(&value) {
+                continue;
+            }
+        }
+        kept.insert(0, (value, condition));
+    }
+    Ok(kept)
+}
+
+/// The value of the first of the `cases` which holds at the point `rule`,
+/// `None` when a condition is not decided there (`_taken`).
+fn taken(cases: &[(Basic, Basic)], rule: &Point) -> PolyResult<Option<Basic>> {
+    for (value, holds) in cases {
+        let there: Basic = replaced(holds, rule)?;
+        match there.head() {
+            Head::BooleanFalse => continue,
+            Head::BooleanTrue => return Ok(Some(replaced(value, rule)?)),
+            _ => return Ok(None),
+        }
+    }
+    Ok(None)
 }
 
 /// `det Phi` as `C exp(Integral(trace A))` when the ratio is constant
@@ -1096,6 +1129,20 @@ impl LinearSystemSolution {
 /// The solutions of `Y' = A Y + b` with `A` rational in `x`
 /// (`dsolve_system`).
 pub fn dsolve_system(a: &ExprMatrix, x: &Basic, b: Option<&ExprMatrix>) -> PolyResult<LinearSystemSolution> {
+    dsolve_system_with(a, x, b, true, true)
+}
+
+/// [`dsolve_system`], with the cases of the parameters of the fundamental
+/// matrix and of the particular solution when asked (the system solved again
+/// at a point needs only those of the part which was undefined there)
+/// (`_dsolve_system`).
+fn dsolve_system_with(
+    a: &ExprMatrix,
+    x: &Basic,
+    b: Option<&ExprMatrix>,
+    fundamental_cases: bool,
+    particular_cases: bool,
+) -> PolyResult<LinearSystemSolution> {
     let rows: Rows = entries(a, x)?;
     let n: usize = rows.len();
     let mut vector: Option<Vec<Basic>> = None;
@@ -1106,9 +1153,22 @@ pub fn dsolve_system(a: &ExprMatrix, x: &Basic, b: Option<&ExprMatrix>) -> PolyR
         }
     }
     let r: CyclicReduction = reduction(&rows, x)?;
-    let y: Basic = Arc::new(UndefinedFunction::new("y", None, &[])).apply(vec![x.clone()])?;
-    let scalar: Vec<Basic> = solve_operator(&r.operator, &y, true, true, true)?;
-    let mut columns: Vec<ExprMatrix> = scalar.iter().map(|u| r.to_system(u)).collect::<PolyResult<_>>()?;
+    let mut columns: Vec<ExprMatrix> = Vec::new();
+    if is_constant(&rows, x) && r.vector.entries.iter().any(|e| e.has(x)) {
+        // a constant matrix without a constant cyclic vector (its minimal polynomial a proper factor of the
+        // characteristic one, as for [[0, 1, 1], [0, b, 0], [0, 0, b]]): the scalar equation of a polynomial
+        // vector has rational coefficients, slow to solve, and its solutions mapped back carry spurious
+        // denominators (3*b - 8); the exponential is direct
+        columns = exponential_columns(&rows, x)?
+            .into_iter()
+            .map(ExprMatrix::column)
+            .collect();
+    }
+    if columns.len() < n {
+        let y: Basic = Arc::new(UndefinedFunction::new("y", None, &[])).apply(vec![x.clone()])?;
+        let scalar: Vec<Basic> = solve_operator(&r.operator, &y, true, true, true)?;
+        columns = scalar.iter().map(|u| r.to_system(u)).collect::<PolyResult<_>>()?;
+    }
     if columns.len() < n {
         let mut found: Rows = if is_constant(&rows, x) {
             exponential_columns(&rows, x)?
@@ -1122,7 +1182,7 @@ pub fn dsolve_system(a: &ExprMatrix, x: &Basic, b: Option<&ExprMatrix>) -> PolyR
             columns = found.into_iter().map(ExprMatrix::column).collect();
         }
     }
-    let fundamental: ExprMatrix = columns_matrix(&columns, n)?;
+    let mut fundamental: ExprMatrix = columns_matrix(&columns, n)?;
     let mut particular: Option<ExprMatrix> = Some(ExprMatrix::zeros(n, 1));
     if let Some(v) = &vector {
         let rational: Option<Vec<Basic>> = if v.iter().all(|e| is_rational_function(e, x)) {
@@ -1143,12 +1203,177 @@ pub fn dsolve_system(a: &ExprMatrix, x: &Basic, b: Option<&ExprMatrix>) -> PolyR
     } else {
         None
     };
+    if complete == Some(true) {
+        if let Some(p) = &particular {
+            let (with_cases, p) = parameter_cases(a, x, b, fundamental, p, fundamental_cases, particular_cases)?;
+            fundamental = with_cases;
+            particular = Some(p);
+        }
+    }
     Ok(LinearSystemSolution {
         fundamental,
         particular,
         complete,
         reduction: r,
     })
+}
+
+/// (`_parameters`)
+fn parameters(a: &ExprMatrix, b: Option<&ExprMatrix>, x: &Basic) -> Vec<Basic> {
+    let mut found: Vec<Basic> = Vec::new();
+    for e in a.entries.iter().chain(b.iter().flat_map(|b| b.entries.iter())) {
+        for s in e.free_symbols() {
+            if s.is_symbol() && s != *x && !found.contains(&s) {
+                found.push(s);
+            }
+        }
+    }
+    found.sort_by_key(|s| s.to_string());
+    found
+}
+
+/// The fundamental matrix and the particular solution with a case for each
+/// isolated value of the parameters of the system at which they are
+/// undefined, or the fundamental matrix singular (two solutions of the scalar
+/// equation of the cyclic vector, `1` and `exp(a*x)`, become one at `a = 0`,
+/// or the cyclic vector is no longer cyclic): the system is solved again at
+/// the point, and its solutions there are checked (each column, or the
+/// particular solution, substituted into the system, the fundamental matrix
+/// nonsingular at a sample point). The fundamental matrix and the particular
+/// solution get their cases in turn, each within its own budget (the
+/// particular solution at a point costs a variation of constants)
+/// (`_parameter_cases`).
+#[allow(clippy::too_many_arguments)]
+fn parameter_cases(
+    a: &ExprMatrix,
+    x: &Basic,
+    b: Option<&ExprMatrix>,
+    fundamental: ExprMatrix,
+    particular: &ExprMatrix,
+    fundamental_cases: bool,
+    particular_cases: bool,
+) -> PolyResult<(ExprMatrix, ExprMatrix)> {
+    use crate::solvers::ode_cases::{
+        defined_equation, function_cases, generic, nonsingular_at_samples, solves_identically, vector_solution_cases,
+    };
+    let n: usize = fundamental.rows;
+    let at = |point: &Point| -> PolyResult<(ExprMatrix, Option<ExprMatrix>)> {
+        Ok((
+            a.applyfunc(&|e| replaced(e, point))?,
+            match b {
+                Some(b) => Some(b.applyfunc(&|e| replaced(e, point))?),
+                None => None,
+            },
+        ))
+    };
+    let defined = |point: &Point| -> bool {
+        match at(point) {
+            Ok((a_at, b_at)) => a_at
+                .entries
+                .iter()
+                .chain(b_at.iter().flat_map(|b| b.entries.iter()))
+                .all(|e| defined_equation(e, x)),
+            Err(_) => false,
+        }
+    };
+    let solves = |a_at: &ExprMatrix, y: &[Basic], rhs: Option<&ExprMatrix>| -> PolyResult<bool> {
+        for i in 0..n {
+            let terms: Vec<Basic> = (0..n)
+                .map(|k| mul(&[a_at.at(i, k).clone(), y[k].clone()]))
+                .collect::<PolyResult<_>>()?;
+            let mut residual: Basic = sub(&diff(&y[i], x, 1)?, &sum(&terms)?)?;
+            if let Some(rhs) = rhs {
+                residual = sub(&residual, rhs.at(i, 0))?;
+            }
+            if !solves_identically(&residual, x)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    let constants: Vec<Basic> = (0..n)
+        .map(|j| crate::core::symbol::Dummy::new(&format!("C{}", j + 1), &[]).0)
+        .collect();
+    let combination = |f: &ExprMatrix| -> PolyResult<Vec<Basic>> {
+        (0..n)
+            .map(|i| {
+                let terms: Vec<Basic> = (0..n)
+                    .map(|j| mul(&[constants[j].clone(), f.at(i, j).clone()]))
+                    .collect::<PolyResult<_>>()?;
+                sum(&terms)
+            })
+            .collect()
+    };
+    let fundamental_at = |point: &Point| -> PolyResult<Option<Vec<Basic>>> {
+        let (a_at, _) = at(point)?;
+        let s: LinearSystemSolution = dsolve_system_with(&a_at, x, None, true, false)?;
+        if s.complete != Some(true) || s.fundamental.cols != n {
+            return Ok(None);
+        }
+        let rows: Rows = (0..n)
+            .map(|i| s.fundamental.row(i).iter().map(generic).collect())
+            .collect();
+        for j in 0..n {
+            let column: Vec<Basic> = (0..n).map(|i| rows[i][j].clone()).collect();
+            if !solves(&a_at, &column, None)? {
+                return Ok(None);
+            }
+        }
+        if !nonsingular_at_samples(&rows, x)? {
+            return Ok(None);
+        }
+        Ok(Some(combination(&s.fundamental)?))
+    };
+    let particular_at = |point: &Point| -> PolyResult<Option<Vec<Basic>>> {
+        let (a_at, b_at) = at(point)?;
+        let s: LinearSystemSolution = dsolve_system_with(&a_at, x, b_at.as_ref(), false, true)?;
+        if s.complete != Some(true) {
+            return Ok(None);
+        }
+        let Some(p) = s.particular else {
+            return Ok(None);
+        };
+        let of_generic: Vec<Basic> = p.entries.iter().map(generic).collect();
+        if !solves(&a_at, &of_generic, b_at.as_ref())? {
+            return Ok(None);
+        }
+        Ok(Some(p.entries))
+    };
+    let of_matrix: Vec<Basic> = parameters(a, None, x);
+    let mut f: ExprMatrix = fundamental;
+    if fundamental_cases && !of_matrix.is_empty() {
+        let cases = vector_solution_cases(&combination(&f)?, &constants, &of_matrix, &fundamental_at, &defined)?;
+        if cases.len() > 1 {
+            let mut entries: Vec<Basic> = Vec::new();
+            for i in 0..n {
+                for c in &constants {
+                    let mut of_entry: Vec<(Basic, Basic)> = Vec::new();
+                    for (components, condition) in &cases {
+                        of_entry.push((diff(&components[i], c, 1)?, condition.clone()));
+                    }
+                    entries.push(function_cases(needed(of_entry)?)?);
+                }
+            }
+            f = ExprMatrix::new(n, n, entries)?;
+        }
+    }
+    let mut p: ExprMatrix = particular.clone();
+    let of_system: Vec<Basic> = parameters(a, b, x);
+    if particular_cases && b.is_some() && !of_system.is_empty() {
+        let cases = vector_solution_cases(&particular.entries, &[], &of_system, &particular_at, &defined)?;
+        if cases.len() > 1 {
+            let mut entries: Vec<Basic> = Vec::new();
+            for i in 0..n {
+                let of_entry: Vec<(Basic, Basic)> = cases
+                    .iter()
+                    .map(|(components, condition)| (components[i].clone(), condition.clone()))
+                    .collect();
+                entries.push(function_cases(needed(of_entry)?)?);
+            }
+            p = ExprMatrix::column(entries);
+        }
+    }
+    Ok((f, p))
 }
 
 /// Independent solution vectors of `Y' = A Y` (`dsolve_linear_system`).

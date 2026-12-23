@@ -215,7 +215,14 @@ fn refine_pow(expr: &Basic, assumptions: &Basic) -> PolyResult<Option<Basic>> {
                 return Ok(Some(mul(&[sign(base)?, pow(&abs_(base)?, exp)?])?));
             }
         }
-        if exp.as_rational().is_some() && base.is_pow() {
+        if exp.as_rational().is_some()
+            && base.is_pow()
+            && askq("real", &base.args()[1], assumptions)?
+            && askq("nonnegative", base, assumptions)?
+        {
+            // SymPy rewrites any real b**e1 so: (x**3)**(1/3) became Abs(x),
+            // which is wrong at x < 0 (issue #25); the rule holds when b**e1
+            // is nonnegative and e1 real
             let inner: Basic = mul(&[base.args()[1].clone(), exp.clone()])?;
             return Ok(Some(pow(&abs_(&base.args()[0])?, &inner)?));
         }

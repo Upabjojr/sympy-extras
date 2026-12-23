@@ -26,6 +26,7 @@ use crate::core::basic::{Basic, Function, Head};
 use crate::core::logic::{and_, or_};
 use crate::core::relational as rl;
 use crate::error::{PolyError, PolyResult};
+use crate::integrals::expression::{ex, E};
 use crate::numbers::{denom, numer, Int, Rat};
 use crate::polys::polytools::{Poly, PolyOrExpr};
 
@@ -296,6 +297,83 @@ pub fn removable_polynomials(f: &Basic, x: &Basic) -> PolyResult<Vec<Basic>> {
     Ok(found.flatten().unwrap_or_default())
 }
 
+/// For a rational function times half-integer powers whose radicands have a
+/// product `Q` of degree one or two, and each irreducible quadratic `D` of a
+/// denominator, with the zeros `p +- I*q`: polynomials in the parameters
+/// `gens` with the signs of the imaginary part `Q'(p)` (over `q`) and of the
+/// real part of `Q(p + I*q)`. For complex zeros the real form of the
+/// integral takes the square root of this number
+/// ([`crate::integrals::quadraticradicals`]), which is continued round its
+/// zero, not across both of these walls at once; for real ones the second
+/// polynomial is the mean of the values of `Q` at them, whose sign is theirs
+/// where they have the same sign (that of their product is the sign of the
+/// resultant). A pair with a first polynomial which is zero is left out: the
+/// second one is the square root of the resultant of `Q` and `D`
+/// (`pole_pair_polynomials`).
+pub fn pole_pair_polynomials(f: &Basic, x: &Basic, gens: &[Basic]) -> PolyResult<Vec<(Basic, Basic)>> {
+    let powers: Vec<Basic> = f.atoms(Some(&|node| {
+        node.is_pow() && node.args()[1].as_rational().is_some() && node.has(x)
+    }));
+    let polynomial = |e: &Basic| -> bool {
+        use crate::core::expr::{polynomial_like, PolynomialKind};
+        polynomial_like(e, std::slice::from_ref(x), PolynomialKind::Polynomial) == Some(true)
+    };
+    let mut bases: Vec<Basic> = Vec::new();
+    for node in &powers {
+        let half: bool = node.args()[1].as_rational().is_some_and(|q| denom(q) == Int::from(2u8));
+        if half && !bases.contains(&node.args()[0]) {
+            bases.push(node.args()[0].clone());
+        }
+    }
+    if bases.is_empty() || !bases.iter().all(polynomial) {
+        return Ok(Vec::new());
+    }
+    let compute = || -> PolyResult<Vec<(Basic, Basic)>> {
+        let mut found: Vec<(Basic, Basic)> = Vec::new();
+        let mut product: Poly = Poly::new(&bases[0], std::slice::from_ref(x))?;
+        for base in &bases[1..] {
+            product = product.mul(&Poly::new(base, std::slice::from_ref(x))?)?;
+        }
+        if !(1..=2).contains(&product.degree(0)?) {
+            return Ok(found);
+        }
+        let (a, b, c) = (product.nth(&[2])?, product.nth(&[1])?, product.nth(&[0])?);
+        let mut all: Vec<Basic> = vec![x.clone()];
+        all.extend(gens.iter().cloned());
+        for node in &powers {
+            let base: &Basic = &node.args()[0];
+            let below: bool = node.args()[1]
+                .as_rational()
+                .is_some_and(|q| q.is_int() && *q < Rat::ZERO);
+            if !below || !polynomial(base) {
+                continue;
+            }
+            let whole: Poly = Poly::new(base, &all)?;
+            if !rational_domain(&whole) {
+                // (a coefficient outside the rational numbers: CoercionFailed)
+                return Ok(Vec::new());
+            }
+            for (factor, _) in whole.factor_list()?.1 {
+                let d: Poly = Poly::new(&factor.as_expr()?, std::slice::from_ref(x))?;
+                if d.degree(0)? != 2 {
+                    continue;
+                }
+                let (d2, d1, d0) = (d.nth(&[2])?, d.nth(&[1])?, d.nth(&[0])?);
+                let expand = crate::core::function::expand_default;
+                let imaginary: Basic = expand(&(ex(&b) * &d2 - ex(&a) * &d1).get()?)?;
+                let real: E =
+                    ex(&a) * ex(&d1).pow(2) - ex(&b) * &d1 * &d2 + ex(2) * &c * ex(&d2).pow(2) - ex(2) * &a * &d0 * &d2;
+                let pair: (Basic, Basic) = (imaginary, expand(&real.get()?)?);
+                if pair.0 != Basic::zero() && !found.contains(&pair) {
+                    found.push(pair);
+                }
+            }
+        }
+        Ok(found)
+    };
+    Ok(soft(compute())?.unwrap_or_default())
+}
+
 /// Whether the polynomial has rational coefficients (`domain='QQ'`).
 fn rational_domain(poly: &Poly) -> bool {
     poly.domain.params.is_empty() && !poly.domain.fraction
@@ -393,6 +471,12 @@ fn cut_polynomials(
         };
         cuts.push(lead);
     }
+    // (the zero of the imaginary part of the radicand at a complex pole: a
+    // point of its own, the real form of a neighbouring interval holds at it
+    // on one side of the zero of the real part only)
+    for (imaginary, _) in pole_pair_polynomials(f, x, std::slice::from_ref(p))? {
+        cuts.push(imaginary);
+    }
     let mut in_x: Vec<(Basic, Poly)> = Vec::new();
     for e in critical.iter().chain(others.iter()) {
         let is_critical: bool = critical.contains(e);
@@ -434,6 +518,76 @@ fn cut_polynomials(
     }
     let singular_factors: Vec<Basic> = critical.into_iter().filter(|e| e.has(x)).collect();
     Ok(Some((cuts, singular_factors)))
+}
+
+fn is_rational_number(e: &Basic) -> bool {
+    e.is_number_node() && e.as_rational().is_some()
+}
+
+/// Whether an end of the range is `exp(q)` for a rational `q` which is not
+/// 0, a transcendental number (Lindemann), so that a polynomial in the
+/// parameter with such coefficients has no rational factor which its form
+/// does not show (`exponential_end`).
+pub fn exponential_end(end: &Basic) -> bool {
+    match end.head() {
+        Head::Exp1 => true,
+        Head::Function(Function::Exp) => is_rational_number(&end.args()[0]),
+        _ => false,
+    }
+}
+
+/// The real roots in `p` of a polynomial of degree one or two whose
+/// coefficients are rational functions of an exponential of a number;
+/// `None` for another one (`_roots_at_exponential_end`).
+fn roots_at_exponential_end(e: &Basic, p: &Basic) -> PolyResult<Option<Vec<Basic>>> {
+    use crate::core::expr::{as_independent, polynomial_like, PolynomialKind};
+    if e.free_symbols().iter().any(|s| s != p)
+        || polynomial_like(e, std::slice::from_ref(p), PolynomialKind::Polynomial) != Some(true)
+    {
+        return Ok(None);
+    }
+    let cancel = |e: E| -> R { crate::polys::polytools::cancel(&e.get()?, &[]) };
+    let square_of_p: Basic = ex(p).pow(2).get()?;
+    let mut coefficients: [Basic; 3] = [Basic::zero(), Basic::zero(), Basic::zero()];
+    let expanded: Basic = crate::core::function::expand_default(e)?;
+    let terms: Vec<Basic> = if expanded.is_add() {
+        expanded.args().to_vec()
+    } else {
+        vec![expanded]
+    };
+    for term in &terms {
+        let (c, power) = as_independent(term, p, false)?;
+        let n: usize = if power == Basic::one() {
+            0
+        } else if power == *p {
+            1
+        } else if power == square_of_p {
+            2
+        } else {
+            return Ok(None);
+        };
+        coefficients[n] = (ex(&coefficients[n]) + &c).get()?;
+    }
+    let [c0, c1, c2] = &coefficients;
+    let zero: Basic = Basic::zero();
+    if *c2 == zero {
+        return Ok(if *c1 == zero {
+            None
+        } else {
+            Some(vec![cancel(-ex(c0) / c1)?])
+        });
+    }
+    let middle: Basic = cancel(-ex(c1) / (ex(2) * c2))?;
+    let square: Basic = cancel((ex(c1).pow(2) - ex(4) * c0 * c2) / (ex(4) * ex(c2).pow(2)))?;
+    let tiny: Rat = Rat::ONE / Rat::from(Int::from(10u8).pow(20));
+    let Some(number) = float_of(&square).filter(|n| *n >= tiny || *n <= -tiny.clone()) else {
+        return Ok(None);
+    };
+    if number < Rat::ZERO {
+        return Ok(Some(Vec::new()));
+    }
+    let root: Basic = ex(&square).pow(Basic::half()).get()?;
+    Ok(Some(vec![(ex(&middle) - &root).get()?, (ex(&middle) + &root).get()?]))
 }
 
 /// The differences of the sides of the relations on `p` among the
@@ -559,8 +713,8 @@ fn half_line(lower: &Rat) -> Vec<Rat> {
 }
 
 /// The line of the real parameter `p` of `Integral(f, (x, a, b))` cut where
-/// a singularity of `f` enters or leaves the range `(a, b)` (numbers or
-/// infinities), where two of them meet or one goes to infinity, and at the
+/// a singularity of `f` enters or leaves the range `(a, b)` (rational
+/// numbers, exponentials of them or infinities), where two of them meet or one goes to infinity, and at the
 /// bounds of the polynomial `statements` on `p`; `None` when `f` is not
 /// built from polynomials in `x` and `p` with rational coefficients by
 /// rational powers and logarithms, when a statement on `p` is not
@@ -582,7 +736,7 @@ pub fn parameter_line(
         return Ok(None);
     }
     for end in [a, b] {
-        if !infinite(end) && !(end.is_number_node() && end.as_rational().is_some()) {
+        if !infinite(end) && !is_rational_number(end) && !exponential_end(end) {
             return Ok(None);
         }
     }
@@ -592,12 +746,25 @@ pub fn parameter_line(
         return Ok(None);
     };
     let mut product: Option<Poly> = None;
+    let mut at_exponentials: Vec<Basic> = Vec::new();
     for e in cut_expressions.iter().chain(bounds.iter()) {
         if !e.has(p) {
             continue;
         }
         let Some(poly) = univariate(e, p)? else {
-            return Ok(None);
+            let exponential = |n: &Basic| matches!(n.head(), Head::Exp1 | Head::Function(Function::Exp));
+            if !e.preorder().iter().any(exponential) {
+                return Ok(None);
+            }
+            let Some(special) = roots_at_exponential_end(e, p)? else {
+                return Ok(None);
+            };
+            for root in special {
+                if !at_exponentials.contains(&root) {
+                    at_exponentials.push(root);
+                }
+            }
+            continue;
         };
         product = Some(match product {
             None => poly,
@@ -618,6 +785,18 @@ pub fn parameter_line(
                 cuts.push(root);
             }
         }
+    }
+    if !at_exponentials.is_empty() {
+        let mut placed: Vec<(Rat, Basic)> = Vec::new();
+        for c in cuts.into_iter().chain(at_exponentials) {
+            let exact: Option<Rat> = c.as_rational().filter(|_| c.is_number_node()).cloned();
+            let Some(value) = exact.or_else(|| float_of(&c)) else {
+                return Ok(None);
+            };
+            placed.push((value, c));
+        }
+        placed.sort_by(|first, second| first.0.cmp(&second.0));
+        cuts = placed.into_iter().map(|(_, c)| c).collect();
     }
     if cuts.len() > MAX_CUTS {
         return Ok(None);

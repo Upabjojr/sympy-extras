@@ -25,6 +25,7 @@ use crate::integrals::quadrature::{modulus, quad_rule, quad_to_degree, Point, Ru
 use crate::numbers::{Int, Rat};
 use crate::random::PyRandom;
 
+pub mod exponentials;
 mod parameter_cases;
 
 type R = PolyResult<Basic>;
@@ -71,7 +72,7 @@ fn has_nan_or_zoo(e: &Basic) -> bool {
 
 /// `e` with the symbols replaced by values, the rebuilt nodes evaluated
 /// (`_xr`).
-fn xr(e: &Basic, rule: &[(Basic, Basic)]) -> R {
+pub(super) fn xr(e: &Basic, rule: &[(Basic, Basic)]) -> R {
     let map: HashMap<Basic, Basic> = rule.iter().cloned().collect();
     crate::core::function::xreplace_evaluated(e, &map)
 }
@@ -5414,6 +5415,7 @@ impl Integrator {
             MeanValue,
             Elliptic,
             Trigonometric,
+            LogarithmOverPoles,
             Residues,
             Logarithmic,
             ParameterExponentials,
@@ -5447,6 +5449,7 @@ impl Integrator {
             S::MeanValue,
             S::Elliptic,
             S::Trigonometric,
+            S::LogarithmOverPoles,
         ];
         if has_trigonometric(&f) && whole_periods(a, b)? {
             let at: usize = strategies.iter().position(|s| *s == S::MeanValue).expect("mean value");
@@ -5497,6 +5500,7 @@ impl Integrator {
                 S::MeanValue => self.mean_value(&f, x, a, b, depth),
                 S::Elliptic => self.elliptic(&f, x, a, b, depth),
                 S::Trigonometric => self.trigonometric(&f, x, a, b, depth),
+                S::LogarithmOverPoles => logarithm_over_the_poles(&f, x, a, b),
                 S::Residues => self.residues(&f, x, a, b, depth),
                 S::Logarithmic => self.logarithmic_substitution(&f, x, a, b, depth),
                 S::ParameterExponentials => self.parameter_exponentials(&f, x, a, b, depth),
@@ -6355,8 +6359,11 @@ impl NanCheck for Option<&ConditionalValue> {
 }
 
 /// The limit of the branch of `value` taken at the point (one
-/// parameter), when finite and confirmed by the quadrature
-/// (`_checked_limit`).
+/// parameter), when finite and confirmed by the quadrature. The condition of
+/// the branch which is left on the other parameters at the point stays that
+/// of the value (the bug: `(a - 1)/((t - a)*(t - b))` over `(0, 1)` was 0 at
+/// `b = 0` for every `a`, where it diverges, the limit of the branch of `a =
+/// b = 1` or `a = 1` checked at the one sample `a = 1`) (`_checked_limit`).
 fn checked_limit(
     value: &Basic,
     point: &crate::special_values::Point,
@@ -6376,7 +6383,8 @@ fn checked_limit(
         vec![(value.clone(), true_b())]
     };
     for (e, condition) in branches {
-        if is_unevaluated(&e) || is_false_b(&xr(&condition, point)?) {
+        let holds: Basic = xr(&condition, point)?;
+        if is_unevaluated(&e) || is_false_b(&holds) {
             continue;
         }
         let budget: Option<f64> = crate::settings::settings().timeout.map(|t| t / 4.0);
@@ -6388,13 +6396,19 @@ fn checked_limit(
         if is(&found, Predicate::finite) != Some(true) || has_head(&found, &|h| matches!(h, Head::Limit)) {
             return Ok(None);
         }
-        return Ok(
-            if verify_numerically(&found, g, x, a, b, assumptions, 2, &[])? == Some(true) {
-                Some(found)
-            } else {
-                None
-            },
-        );
+        if is_true_b(&holds) {
+            let verdict: Option<bool> = verify_numerically(&found, g, x, a, b, assumptions, 2, &[])?;
+            return Ok((verdict == Some(true)).then_some(found));
+        }
+        let under: Vec<Basic> = with(assumptions, std::slice::from_ref(&holds));
+        if verify_numerically(&found, g, x, a, b, &under, 2, &[])? != Some(true) {
+            return Ok(None);
+        }
+        let unevaluated: Basic = crate::integrals::integral::integral(g, x, Some((a, b)))?;
+        return Ok(Some(parameter_cases::unevaluated_piecewise(&[
+            (found, holds),
+            (unevaluated, true_b()),
+        ])));
     }
     Ok(None)
 }
@@ -6547,6 +6561,7 @@ fn conditional_integral_with_cells(
     }
     if !special {
         found = parameter_cases::with_removable_singularities(found, &f, x, &a, &b, assumptions)?;
+        found = exponentials::with_zero_integrand(found, &f, x, &a, &b, assumptions)?;
     }
     if let Some(value) = &found {
         if !is_true_b(&value.condition)
@@ -6611,6 +6626,9 @@ fn conditional_integral_on_range(
     let special: bool = principal_value || finite_part || regularize;
     if !special {
         if let Some(mapped) = cosine_cases(&f, x, &a, &b, assumptions)? {
+            return Ok(Some(mapped));
+        }
+        if let Some(mapped) = exponentials::exponential_cases(&f, x, &a, &b, assumptions, open_cells)? {
             return Ok(Some(mapped));
         }
     }
@@ -6745,6 +6763,29 @@ fn cosine_cases(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions: &[Basic
         return Ok(None);
     }
     Ok(Some(value))
+}
+
+/// Logarithms of rational functions over simple poles, in real dilogarithms
+/// ([`crate::integrals::dilogarithms::logarithm_over_poles`]), when the
+/// signs the form depends on are known without a sample of the parameters
+/// (the bug: `log(t**2 + 2)/(t + 1)` over `(0, 1)` came back unevaluated
+/// after 24 seconds) (`_Integrator._logarithm_over_poles`).
+fn logarithm_over_the_poles(f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> OptCV {
+    use crate::integrals::dilogarithms::logarithm_over_poles;
+    if has_function(f, &[Function::Log])
+        && crate::integrals::logarithmic::logarithm_power_times_rational(f, x)?.is_some()
+    {
+        // (its antiderivative in polylogarithms has the shorter forms)
+        return Ok(None);
+    }
+    let mut value: Option<Basic> = logarithm_over_poles(f, x, a, b, None)?;
+    if value.is_none() {
+        // (x over a function of exp(x) is a logarithm over the poles in u = exp(x))
+        if let Some((g, u, lower, upper)) = exponentials::in_the_exponential(f, x, a, b)? {
+            value = logarithm_over_poles(&g, &u, &lower, &upper, None)?;
+        }
+    }
+    Ok(value.map(|value| ConditionalValue::new(value, true_b())))
 }
 
 /// The condition on the parameters which keeps out of `[a, b]` the

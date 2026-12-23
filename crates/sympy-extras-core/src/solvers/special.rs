@@ -43,7 +43,15 @@ fn sqrt(e: &Basic) -> R {
 fn exp(e: &Basic) -> R {
     crate::functions::elementary::exponential::exp(e)
 }
+/// `hyper(ap, bq, z)`, `1` when an upper parameter is zero (the series is its
+/// first term for every lower parameter: the node `hyper((0,), (3/2 - k/2,),
+/// z)` became `hyper((), (), z) = exp(z)` at `k = 3`, where the equal
+/// parameters cancel, and the Riccati solution made of it did not solve its
+/// equation there) (`_hyper`).
 fn hyper(ap: &[Basic], bq: &[Basic], z: &Basic) -> R {
+    if ap.contains(&Basic::zero()) {
+        return Ok(Basic::one());
+    }
     crate::functions::special::hyper::hyper(ap, bq, z)
 }
 fn quarter() -> Basic {

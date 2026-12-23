@@ -81,6 +81,10 @@ fn has_order(e: &Basic) -> bool {
     has_head(e, |h| matches!(h, Head::Order))
 }
 
+/// The seconds of the quick proof that a residual is zero, before `simplify`
+/// (`_QUICK_PROOF_SECONDS`).
+const QUICK_PROOF_SECONDS: f64 = 1.0;
+
 /// The time limit of the settings (`_limit` of the default marker).
 pub fn default_timeout() -> Timeout {
     crate::settings::settings().timeout
@@ -546,6 +550,11 @@ fn checkodesol(
     let whole: Basic = sub(&lhs_ode, &rhs_ode)?;
     let order: usize = crate::solvers::ode_cases::ode_order(&whole, func);
     let solved: bool = sol_lhs == *func && !sol_rhs.has(func);
+    if solved {
+        if let Some(verdict) = piecewise_verdict(&whole, &sol_rhs, func, &x, timeout)? {
+            return Ok(Some(verdict));
+        }
+    }
     let relation: Basic = sub(&sol_lhs, &sol_rhs)?;
     if !solved && !has_order(&relation) {
         if let Some(implicit) = derivatives_substituted(&lhs_ode, &rhs_ode, &relation, func, &x, order, timeout)? {
@@ -583,6 +592,22 @@ fn checkodesol(
     // first pass: the solution substituted into the equation
     if sol_lhs == *func {
         let r: Basic = sub_func_doit(&whole, func, &sol_rhs)?;
+        if !has_derivative(&r) {
+            use crate::solvers::ode_cases::proved_identically_zero;
+            // the normal forms first (the bug: the residual of the solution of an Euler equation at a
+            // resonance of its parameters, x**2 times powers of x with symbolic exponents, took simplify 20
+            // seconds, more than the budget of the cases, which were then missing)
+            if proved_identically_zero(&r, QUICK_PROOF_SECONDS)? {
+                return Ok(Some(true));
+            }
+            // and with the symbols positive, as the residual of the derivatives substituted is (the bug: y =
+            // (C1 + exp(3*x/2)/3)**2*exp(-x), the Bernoulli solution of y' + y = sqrt(y)*exp(x) where C1 +
+            // exp(3*x/2)/3 > 0, was not proved, sqrt((C1 + exp(3*x/2)/3)**2*exp(-x)) left as it is, and
+            // solve_ode returned no solution)
+            if proved_identically_zero(&crate::simplify::simplify::posify(&r)?.0, QUICK_PROOF_SECONDS)? {
+                return Ok(Some(true));
+            }
+        }
         let substituted: Basic = crate::simplify::simplify::besselsimp(&r)?;
         let rewritten: Basic = crate::core::rewriting::rewrite(
             &substituted,
@@ -633,6 +658,128 @@ fn checkodesol(
         None => Ok(None),
         Some(r) => nonzero_residual(&r, &x),
     }
+}
+
+/// The verdict on an explicit solution with cases in the parameters (a
+/// `Piecewise` whose conditions are free of `x`), branch by branch. The
+/// branches used on open sets of the parameters (up to the first whose
+/// condition is `True` or made of `Ne` only) must solve the equation
+/// identically; at each point named by a condition (`Eq(k, 3)`, or the `Ne(k,
+/// 3)` which a later branch takes over), the branch whose condition holds
+/// there first is checked against the equation at the point (the `True`
+/// after `Ne(k, 3)` is the value at `k = 3`). `None` when the solution is not
+/// such a set of cases or a branch is not proved (the residual of the whole
+/// is tried then).
+///
+/// The residual of the whole `Piecewise` is not simplified to zero: the
+/// valid `x**(3 - k)*(C1 + Piecewise((x**(k - 3)/(k - 3), Ne(k, 3)), (log(x),
+/// True)))` of `x*y' + (k - 3)*y = 1` was not proved and `solve_ode` returned
+/// an implicit solution undefined at `k = 3` (`_piecewise_verdict`).
+fn piecewise_verdict(
+    equation: &Basic,
+    rhs: &Basic,
+    func: &Basic,
+    x: &Basic,
+    timeout: Timeout,
+) -> PolyResult<Option<bool>> {
+    use crate::special_values::{condition_point, replaced as at_values, Point};
+    if !has_head(rhs, |h| matches!(h, Head::Piecewise)) {
+        return Ok(None);
+    }
+    let folded: Basic = crate::functions::elementary::piecewise::piecewise_fold(rhs, None)?;
+    if !matches!(folded.head(), Head::Piecewise) {
+        return Ok(None);
+    }
+    let pairs: Vec<(Basic, Basic)> = folded
+        .args()
+        .iter()
+        .map(|p| (p.args()[0].clone(), p.args()[1].clone()))
+        .collect();
+    let parts_of = |condition: &Basic, conjunction: bool| -> Vec<Basic> {
+        match condition.head() {
+            Head::And if conjunction => condition.args().to_vec(),
+            Head::Or if !conjunction => condition.args().to_vec(),
+            _ => vec![condition.clone()],
+        }
+    };
+    // (branch, point) to check; the empty point is the equation itself
+    let mut checks: Vec<(Basic, Point)> = Vec::new();
+    let mut points: Vec<Point> = Vec::new();
+    let mut generic_full: bool = false;
+    for (branch, condition) in &pairs {
+        if condition.has(x) || condition.has(func) {
+            return Ok(None);
+        }
+        let disjuncts: Vec<Basic> = parts_of(condition, false);
+        let named: Vec<Option<Point>> = disjuncts.iter().map(condition_point).collect::<PolyResult<_>>()?;
+        if named.iter().all(|p| p.as_ref().is_some_and(|p| !p.is_empty())) {
+            for point in named.into_iter().flatten() {
+                if !points.contains(&point) {
+                    points.push(point);
+                }
+            }
+            continue;
+        }
+        if disjuncts.len() > 1 {
+            return Ok(None);
+        }
+        let mut only_ne: bool = true;
+        for part in parts_of(condition, true) {
+            if matches!(part.head(), Head::Relational(RelOp::Ne)) {
+                let point: Option<Point> = condition_point(&crate::core::logic::not_(&part))?;
+                let Some(point) = point.filter(|p| !p.is_empty()) else {
+                    return Ok(None);
+                };
+                if !points.contains(&point) {
+                    points.push(point);
+                }
+            } else if !matches!(part.head(), Head::BooleanTrue) {
+                only_ne = false;
+            }
+        }
+        if !generic_full {
+            checks.push((branch.clone(), Vec::new()));
+            generic_full = only_ne;
+        }
+    }
+    if !generic_full {
+        // the branches may leave an open set of the parameters out
+        return Ok(None);
+    }
+    for point in points {
+        let mut used: Option<Basic> = None;
+        for (branch, condition) in &pairs {
+            match at_values(condition, &point)?.head() {
+                Head::BooleanTrue => {
+                    used = Some(branch.clone());
+                    break;
+                }
+                Head::BooleanFalse => {}
+                _ => return Ok(None),
+            }
+        }
+        let Some(used) = used else {
+            return Ok(None);
+        };
+        checks.push((used, point));
+    }
+    let undefined = |e: &Basic| has_head(e, |h| matches!(h, Head::NaN | Head::ComplexInfinity));
+    let mut verdicts: Vec<Option<bool>> = Vec::new();
+    for (branch, point) in &checks {
+        let (at, value) = if point.is_empty() {
+            (equation.clone(), branch.clone())
+        } else {
+            (replaced(equation, point)?, replaced(branch, point)?)
+        };
+        if undefined(&at) || undefined(&value) {
+            return Ok(None);
+        }
+        verdicts.push(checkodesol(&at, &eq(func, &value), func, timeout, false)?);
+    }
+    if verdicts.contains(&Some(false)) {
+        return Ok(Some(false));
+    }
+    Ok((!verdicts.is_empty() && verdicts.iter().all(|v| *v == Some(true))).then_some(true))
 }
 
 /// The residual with the derivatives of `func` replaced by those of the
@@ -941,7 +1088,7 @@ pub fn dsolve_lie(
     if special_values && given.is_none() {
         let solve = |at: &Basic| dsolve_lie(at, y, degree, basis, None, check, timeout, true);
         if let Some(cased) = crate::solvers::ode_cases::solution_cases(&solutions, ode, y, &solve)? {
-            return Ok(vec![cased]);
+            return Ok(cased);
         }
     }
     Ok(solutions)
@@ -961,7 +1108,7 @@ pub fn solve_ode(
     if special_values {
         let solve = |at: &Basic| solve_ode(at, y, degree, check, timeout, true);
         if let Some(cased) = crate::solvers::ode_cases::solution_cases(&found, ode, y, &solve)? {
-            return Ok(vec![cased]);
+            return Ok(cased);
         }
     }
     Ok(found)

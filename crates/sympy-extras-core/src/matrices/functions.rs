@@ -3,7 +3,10 @@
 //! characteristic polynomial with multiplicity `m` the projector is a
 //! polynomial in `M` over `K[t]/(g)` (the inverse of the cofactor modulo
 //! `(x - t)**m`), and the components `(M - t)**j P / j!`; `f(M)` is the
-//! sum over the roots of `f^(j)(t)` times the components.
+//! sum over the roots of `f^(j)(t)` times the components. With symbols in
+//! the entries the components divide by the differences of the eigenvalues:
+//! an entry which is undefined where two of them meet gets a `Piecewise`
+//! case, the function of the matrix at that value computed again.
 
 use crate::core::basic::{Basic, Head};
 use crate::error::{PolyError, PolyResult};
@@ -13,7 +16,7 @@ use crate::matrices::eigen::{
     characteristic_factors, coefficients, column, extension, fresh_symbol, roots_in_radicals, shifted, sqrt, Field,
     FunctionEntries, GaussianEntries, RationalEntries,
 };
-use crate::matrices::linalg::{complex_lift, PolynomialLift};
+use crate::matrices::linalg::{complex_lift, with_parameter_cases, PolynomialLift};
 use crate::numbers::Rat;
 use crate::polys::densearith::{dup_div, dup_mul, dup_pow, dup_rem};
 use crate::polys::domains::domain::Domain;
@@ -232,7 +235,14 @@ pub fn matrix_function(m: &ExprMatrix, function: &Basic, x: &Basic) -> PolyResul
         }
         crate::core::subs::subs(&derivatives[j], x, value)
     };
-    spectral_sum(m, &sym, &mut derivative)
+    let generic: ExprMatrix = spectral_sum(m, &sym, &mut derivative)?;
+    with_parameter_cases(
+        m,
+        generic,
+        std::slice::from_ref(x),
+        &|at| matrix_function(at, function, x),
+        true,
+    )
 }
 
 fn real_exponential(group: &MatrixComponents, t: &Basic) -> PolyResult<Option<Vec<Basic>>> {
@@ -318,14 +328,15 @@ pub fn matrix_exp(m: &ExprMatrix, time: &Basic) -> PolyResult<ExprMatrix> {
             }
         }
     }
-    ExprMatrix::new(
+    let generic: ExprMatrix = ExprMatrix::new(
         n,
         n,
-        total
-            .iter()
-            .map(|e| crate::core::add::add(&[crate::core::function::expand_method(e)?]))
+        crate::core::function::expand_all(&total)?
+            .into_iter()
+            .map(|e| crate::core::add::add(&[e]))
             .collect::<PolyResult<_>>()?,
-    )
+    )?;
+    with_parameter_cases(m, generic, std::slice::from_ref(time), &|at| matrix_exp(at, time), true)
 }
 
 /// `M**n`: the product itself for an integer `n` (of the inverse when it
@@ -367,5 +378,12 @@ pub fn matrix_power(m: &ExprMatrix, exponent: &Basic) -> PolyResult<ExprMatrix> 
         }
         m2(&falling, &pw(value, &crate::core::add::sub(exponent, &int(j as i64))?)?)
     };
-    spectral_sum(m, &sym, &mut derivative)
+    let generic: ExprMatrix = spectral_sum(m, &sym, &mut derivative)?;
+    with_parameter_cases(
+        m,
+        generic,
+        std::slice::from_ref(exponent),
+        &|at| matrix_power(at, exponent),
+        true,
+    )
 }

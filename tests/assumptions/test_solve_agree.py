@@ -344,6 +344,31 @@ def _unnumbered(text: str) -> str:
     return re.sub(r'\b(_?n)_?\d*\b', 'n', text)
 
 
+@pytest.mark.parametrize('name', ['test_values_which_the_conditions_exclude_are_cases',
+                                  'test_cancelled_poles_are_not_solutions',
+                                  'test_quartic_roots_of_a_rational_equation_are_checked_numerically',
+                                  'test_exponential_and_logarithmic_equations_over_the_complex_numbers',
+                                  'test_systems_with_a_family_under_a_condition_on_the_parameters'])
+def test_known_cases(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Python tests of the excluded values and of the complex families
+    (6219699d, 90361fb2, ffc94da9), which check by substitution."""
+    from sympy_extras.assumptions.tests import test_solve_native as known
+
+    def listed(given: object) -> list[Basic]:
+        if given is None:
+            return []
+        items = given if isinstance(given, (list, tuple)) else [given]
+        return [item for item in items if isinstance(item, Basic)]
+
+    def port(statements: object, unknowns: object = None, assumptions: object = None,
+             domain: Optional[Basic] = None, cases: bool = False) -> Basic:
+        return rc.logic_call('assume_solve', [
+            Tuple(*listed(statements)), Symbol('NONE') if unknowns is None else Tuple(*listed(unknowns)),
+            Tuple(*listed(assumptions)), Symbol('NONE') if domain is None else domain, true if cases else false])
+    monkeypatch.setattr(known, 'solve', port)
+    getattr(known, name)()
+
+
 @pytest.mark.parametrize('name', ['test_sympy_issue_31275_V276_system_with_transcendental_equations',
                                   'test_systems_by_factors_and_substitution'])
 def test_known_systems(name: str, monkeypatch: pytest.MonkeyPatch) -> None:

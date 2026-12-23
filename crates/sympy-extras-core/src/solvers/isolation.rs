@@ -744,7 +744,29 @@ fn roots_with_bounded_tails(
     if compare(&lo, &hi)? != Some(-1) {
         return Ok(None);
     }
-    roots_between(f, x, &lo, &hi, depth)
+    let Some(inside) = roots_between(f, x, &lo, &hi, depth)? else {
+        return Ok(None);
+    };
+    // a bound which cut a tail is in neither the open tail nor the open
+    // interval searched: a root there was lost ([] for sqrt(x) + sqrt(3*x
+    // - 2) - 2 on [2/3, oo), whose root 1 is the bound of the tail (1, oo))
+    let mut found: Vec<Basic> = Vec::new();
+    if matches!(a.head(), Head::NegativeInfinity) {
+        match certified_sign(&crate::core::subs::subs(f, x, &lo)?)? {
+            None => return Ok(None),
+            Some(0) => found.push(lo.clone()),
+            Some(_) => {}
+        }
+    }
+    found.extend(inside);
+    if matches!(b.head(), Head::Infinity) {
+        match certified_sign(&crate::core::subs::subs(f, x, &hi)?)? {
+            None => return Ok(None),
+            Some(0) => found.push(hi.clone()),
+            Some(_) => {}
+        }
+    }
+    Ok(Some(found))
 }
 
 /// The roots of [`isolate_real_roots`] as a set (`real_roots_of`).
