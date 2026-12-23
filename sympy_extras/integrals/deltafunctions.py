@@ -5,8 +5,10 @@ Ported from SymPy's ``sympy.integrals.deltafunctions``. The integral of
 polynomial argument is first written by its simple roots,
 ``DiracDelta(g(x)) = sum(DiracDelta(x - r)/|g'(r)|)``, and the
 derivatives of the delta are integrated by parts, ``f*DiracDelta(x - a,
-n)`` giving ``(-1)**n f^{(n)}(a) Heaviside(x - a)`` or, when that
-vanishes, the delta of lower order [Gelfand]_ (chapter 1).
+n)`` giving ``(-1)**n f^{(n)}(a) Heaviside(x - a)`` and the deltas of
+lower orders ``sum((-1)**j binomial(n, j) f^{(j)}(a) DiracDelta(x - a, n -
+1 - j), (j, 0, n - 1))`` [Gelfand]_ (chapter 1); ``DiracDelta(c*x + d, n)``
+is ``DiracDelta(x + d/c, n)/(c**n*|c|)``.
 
 The module works on the objects of the core and imports no SymPy; the
 terms without a delta are integrated by the verified methods of
@@ -40,10 +42,13 @@ References
 # see sympy_extras/LICENSE-SymPy.
 # Changes: strict typing on the core; the expansion and the simplicity
 # test are functions; the terms without a delta go to the verified
-# methods of the native indefinite.
+# methods of the native indefinite; the slope of the argument of a
+# derivative of the delta counts, and all the terms of the integrations by
+# parts are kept (sympy/sympy#31287).
 # ---------------------------------------------------------------------
 from __future__ import annotations
 
+from math import comb
 from typing import Optional
 
 from sympy_extras.core.add import Add, add
@@ -272,18 +277,19 @@ def deltaintegrate(f: Expr, x: Symbol) -> Optional[Expr]:
         order = _order(deltaterm)
         if not isinstance(order, Integer):
             return None
-        # the largest hyperreal term left by the integrations by parts:
-        # the integral of y*DiracDelta(x, 1) is y*DiracDelta(x), not 0
-        n, m = order.p, 0
-        while n >= 0:
-            r = Integer(-1)**n * rest.diff((x, n)).subs(x, point) if n else rest.subs(x, point)
-            if r.is_zero:
-                n -= 1
-                m += 1
-            else:
-                if m == 0:
-                    return r * heaviside(x - point)
-                return r * dirac_delta(x - point, m - 1)
-        # every term vanished: the derivative of the delta integrates to 0
-        return Integer(0)
+        n = order.p
+        if n == 0:
+            return rest.subs(x, point) * heaviside(x - point)
+        # rest*DiracDelta(x - p, n) is the sum over j of (-1)**j*binomial(n, j)*rest^(j)(p)*DiracDelta(x - p, n - j)
+        # (SymPy keeps the term of the largest j which is not 0, without the binomial, and takes DiracDelta(c*x + d,
+        # n) for DiracDelta(x + d/c, n): x*DiracDelta(2*x - 1, 1) gave -Heaviside(x - 1/2), not that over 4)
+        slope = deltaterm.args[0].diff(x)
+        parts: list[Expr] = []
+        for j in range(n + 1):
+            derivative = rest.diff((x, j)) if j else rest
+            coefficient = Integer((-1)**j * comb(n, j)) * derivative.subs(x, point)
+            if coefficient.is_zero:
+                continue
+            parts.append(coefficient * (heaviside(x - point) if j == n else dirac_delta(x - point, n - 1 - j)))
+        return add(*parts) / (slope**n * abs_(slope))
     return None

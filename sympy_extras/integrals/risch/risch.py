@@ -997,8 +997,10 @@ class DifferentialExtension:
                     # Example: exp(x + x**2) over QQ(x, exp(x), exp(x**2))
                     self.newf = _xrep(self.newf, {exp(arg): mul(exp(const), *[
                         pow(u_, power) for u_, power in ans])})
-                    self.newf = _xrep(self.newf, {exp(mul(p, exparg)):
-                        mul(exp(mul(const, p)), *[pow(u_, power) for u_, power in ans])
+                    # (exparg is p*arg; SymPy writes exp(p*exparg), and the
+                    # product without the power p)
+                    self.newf = _xrep(self.newf, {exp(exparg):
+                        mul(exp(mul(const, p)), *[pow(u_, mul(power, p)) for u_, power in ans])
                         for exparg, p in others})
                     # TODO: Add something to backsubs to put exp(const*p)
                     # back together.
@@ -1026,9 +1028,12 @@ class DifferentialExtension:
 
                     if const != _ZERO or len(ans) > 1:
                         rad = mul(*[pow(term, mul(power, Rational(1, n))) for term, power in ans])
-                        self.newf = _xrep(self.newf, {exp(mul(p, exparg)):
-                            mul(exp(mul(const, p)), rad) for exparg, p in others})
-                        self.newf = _xrep(self.newf, dict(zip(reversed(self.T),
+                        self.newf = _xrep(self.newf, {exp(exparg):
+                            mul(exp(mul(const, p)), pow(rad, p)) for exparg, p in others})
+                        # (from the top of the tower down, one after the
+                        # other: exp(t0*x) stands for exp(x*log(x)); SymPy
+                        # substitutes them at once and leaves t0)
+                        self.newf = _subs(self.newf, list(zip(reversed(self.T),
                             reversed([f(self.x) for f in self.Tfuncs]))))
                         restart = True
                         break

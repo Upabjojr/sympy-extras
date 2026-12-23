@@ -242,7 +242,7 @@ def weak_normalizer(a: TowerPoly, d: TowerPoly, DE: DifferentialExtension,
 
     a1, b = gcdex_diophantine(d.quo(d1), d1, a)
     zf = RationalFunction.generator(z)
-    r = TowerPoly.from_element_strict((a - derivation(d1, DE).mul_ground(zf)).resultant(d1), z)
+    r = TowerPoly.from_element_strict((a1 - derivation(d1, DE).mul_ground(zf)).resultant(d1), z)
 
     if not r.has(z):
         return (TowerPoly.one(DE.t), (a, d))
@@ -251,12 +251,13 @@ def weak_normalizer(a: TowerPoly, d: TowerPoly, DE: DifferentialExtension,
     N = [i.as_int() for i in _rational_roots(r)]
     N_int = sorted({n for n in N if n is not None and n > 0})
 
-    # Bronstein's WeakNormalizer: q == prod(gcd(a - n*Dd1, d1)**n); SymPy
-    # multiplies each gcd once per root of r counted with multiplicity
-    # instead of n times
+    # Bronstein's WeakNormalizer: q == prod(gcd(a1 - n*Dd1, d1)**n); SymPy
+    # takes a for a1 here and in the resultant (which are the same for a
+    # squarefree d alone), and multiplies each gcd once per root of r
+    # counted with multiplicity instead of n times
     q = TowerPoly.one(DE.t)
     for n in N_int:
-        q = q*(a - derivation(d1, DE).mul_ground(n)).gcd(d1)**n
+        q = q*(a1 - derivation(d1, DE).mul_ground(n)).gcd(d1)**n
 
     dq = derivation(q, DE)
     sn = q*a - d*dq
