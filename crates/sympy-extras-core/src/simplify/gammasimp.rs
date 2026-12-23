@@ -1478,11 +1478,7 @@ fn line_points(given: &Basic, found: &Basic, checked: &[Basic]) -> PolyResult<Op
     let denominator: Basic = crate::simplify::radsimp::fraction(&crate::polys::polytools::cancel(found, &[])?)?.1;
     let mut points: Vec<(Basic, i64)> = Vec::new();
     for (base, _) in crate::polys::polytools::factor_list(&denominator, &[])?.1 {
-        let symbols: Vec<Basic> = base
-            .free_symbols()
-            .into_iter()
-            .filter(|x| matches!(x.head(), Head::Symbol(_)))
-            .collect();
+        let symbols: Vec<Basic> = base.free_symbols().into_iter().filter(|x| x.is_symbol()).collect();
         if symbols.len() != 1 {
             return Ok(None);
         }
@@ -1787,11 +1783,7 @@ fn uncovered_points(
     if !below && !above {
         return Ok(Some(Vec::new()));
     }
-    let symbols: Vec<Basic> = upper
-        .free_symbols()
-        .into_iter()
-        .filter(|x| matches!(x.head(), Head::Symbol(_)))
-        .collect();
+    let symbols: Vec<Basic> = upper.free_symbols().into_iter().filter(|x| x.is_symbol()).collect();
     if symbols.len() != 1 || is(&symbols[0], Predicate::integer) != Some(true) {
         return Ok(None);
     }

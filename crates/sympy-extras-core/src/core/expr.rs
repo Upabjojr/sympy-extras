@@ -705,11 +705,7 @@ fn admissible_value(s: &Basic, i: i64, variant: usize) -> PolyResult<Option<Basi
 /// admissible point: well above the noise and the same at two precisions
 /// (`_nonzero_at_a_point`).
 fn nonzero_at_a_point(e: &Basic) -> PolyResult<bool> {
-    let mut symbols: Vec<Basic> = e
-        .free_symbols()
-        .into_iter()
-        .filter(|s| matches!(s.head(), Head::Symbol(_)))
-        .collect();
+    let mut symbols: Vec<Basic> = e.free_symbols().into_iter().filter(|s| s.is_symbol()).collect();
     symbols.sort_by_key(|s| s.to_string());
     let variants: usize = if symbols.is_empty() { 1 } else { 3 };
     for variant in 0..variants {
@@ -824,11 +820,7 @@ fn factors_decided(d: &Basic) -> PolyResult<Option<bool>> {
 }
 
 fn sorted_symbols(e: &Basic) -> Vec<Basic> {
-    let mut symbols: Vec<Basic> = e
-        .free_symbols()
-        .into_iter()
-        .filter(|s| matches!(s.head(), Head::Symbol(_)))
-        .collect();
+    let mut symbols: Vec<Basic> = e.free_symbols().into_iter().filter(|s| s.is_symbol()).collect();
     symbols.sort_by_key(|s| s.to_string());
     symbols
 }
@@ -1150,7 +1142,7 @@ fn constant_natively(e: &Basic, wrt: &[Basic]) -> PolyResult<Option<bool>> {
     let mut others: Vec<Basic> = e
         .free_symbols()
         .into_iter()
-        .filter(|s| matches!(s.head(), Head::Symbol(_)) && !wrt.contains(s))
+        .filter(|s| s.is_symbol() && !wrt.contains(s))
         .collect();
     others.sort_by_key(|s| s.to_string());
     let mut fixed: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
@@ -1251,10 +1243,7 @@ pub fn is_constant(e: &Basic, wrt: &[Basic]) -> PolyResult<Option<bool>> {
     if free.is_empty() {
         return Ok(Some(true));
     }
-    let mut symbols: Vec<Basic> = free
-        .into_iter()
-        .filter(|s| matches!(s.head(), Head::Symbol(_)))
-        .collect();
+    let mut symbols: Vec<Basic> = free.into_iter().filter(|s| s.is_symbol()).collect();
     symbols.sort_by_key(|s| s.to_string());
     if let Some(native) = constant_natively(e, &symbols)? {
         return Ok(Some(native));

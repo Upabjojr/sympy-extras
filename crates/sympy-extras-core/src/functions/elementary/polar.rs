@@ -608,17 +608,14 @@ pub fn polarify(e: &Basic, subs: bool, lift: bool) -> PolyResult<(Basic, Vec<(Ba
     if !subs {
         return Ok((result, Vec::new()));
     }
-    let mut symbols: Vec<Basic> = result
-        .free_symbols()
-        .into_iter()
-        .filter(|s| matches!(s.head(), Head::Symbol(_)))
-        .collect();
+    let mut symbols: Vec<Basic> = result.free_symbols().into_iter().filter(|s| s.is_symbol()).collect();
     symbols.sort_by_cached_key(crate::core::sorting::sort_key);
     let mut forward: Vec<(Basic, Basic)> = Vec::new();
     let mut back: Vec<(Basic, Basic)> = Vec::new();
     for s in symbols {
         let name: String = match s.head() {
-            Head::Symbol(data) => data.name.clone(),
+            // (a dummy too: sqrt(-z0) stayed as it was beside erfc(I*sqrt(z0)))
+            Head::Symbol(data) | Head::Dummy(data, _) => data.name.clone(),
             _ => continue,
         };
         let d: Basic = crate::core::symbol::Dummy::new(&name, &[(Predicate::polar, true)]).0;

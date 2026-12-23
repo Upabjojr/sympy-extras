@@ -585,8 +585,10 @@ fn combine_exponents(e: &Basic, deep: bool, combine: Combine, recurse: Recurse, 
             {
                 let moved: Basic;
                 if is_true(&ex, Predicate::integer) || is_true(&b, Predicate::negative) {
+                    // (read before b is removed: zoo*r + zoo*r**2 is its own negative)
+                    let kept: Basic = c_powers.get(&nb).expect("present").clone();
                     let popped: Basic = c_powers.pop(&b).expect("present");
-                    let v: Basic = add2(c_powers.get(&nb).expect("present"), &popped)?;
+                    let v: Basic = add2(&kept, &popped)?;
                     c_powers.set(nb, v);
                     moved = ex.clone();
                 } else {

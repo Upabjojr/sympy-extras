@@ -3084,11 +3084,7 @@ fn limit_seq_of(expr: &Basic, n: Option<&Basic>, trials: usize, depth: usize) ->
     if depth > MAX_DEPTH {
         return Ok(None);
     }
-    let free: Vec<Basic> = expr
-        .free_symbols()
-        .into_iter()
-        .filter(|s| matches!(s.head(), Head::Symbol(_)))
-        .collect();
+    let free: Vec<Basic> = expr.free_symbols().into_iter().filter(|s| s.is_symbol()).collect();
     let n: Basic = match n {
         None => {
             if free.len() == 1 {

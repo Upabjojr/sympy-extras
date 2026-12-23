@@ -874,6 +874,12 @@ fn part2_eval(f: Function, args: &[Basic]) -> PolyResult<Basic> {
     match f {
         Function::Expint => {
             let nu: &Basic = &args[0];
+            // (the order exp_polar(0) of a polarified expint(1, z): the
+            // branch factor of z gave 0*zoo)
+            let plain: Basic = crate::core::function::unpolarify(nu)?;
+            if plain != *nu {
+                return integral_function(f, &[plain, args[1].clone()]);
+            }
             let integer: bool = nu.as_rational().is_some_and(|v| crate::numbers::denom(v) == Int::ONE);
             let half_integer: bool = !integer
                 && nu

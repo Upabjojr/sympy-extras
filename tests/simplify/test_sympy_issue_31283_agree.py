@@ -9,15 +9,17 @@ import pytest
 
 from sympy_extras.concrete.expr_with_limits import Product, Sum
 from sympy_extras.concrete.gosper import gosper_sum, hypersimp
-from sympy_extras.core import E, Expr, Float, I, Integer, Rational, Symbol, Tuple, pi
+from sympy_extras.core import Dummy, E, Expr, Float, I, Integer, Mul, Rational, Symbol, Tuple, pi, zoo
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.logic import false, true
-from sympy_extras.functions import cos, exp, ff, hyper, log, meijerg, piecewise, rf, sin, sqrt, tan
+from sympy_extras.functions import cos, exp, exp_polar, expint, ff, hyper, log, meijerg, piecewise, rf, sin, sqrt, tan
 from sympy_extras.functions.combinatorial.factorials import binomial, factorial
+from sympy_extras.functions.elementary.complexes import polarify
 from sympy_extras.functions.special.gamma_functions import gamma
 from sympy_extras.simplify.fu import TR2i, TR5, TR10i, TR11, TR15, TR16
 from sympy_extras.simplify.gammasimp import combsimp, gammasimp
 from sympy_extras.simplify.hyperexpand import hyperexpand
+from sympy_extras.simplify.powsimp import powsimp
 from sympy_extras.simplify.radsimp import rad_rationalize, radsimp, split_surds
 from sympy_extras.simplify.simplify import logcombine, nsimplify, simplify
 from sympy_extras.simplify.sqrtdenest import sqrtdenest
@@ -227,3 +229,37 @@ def test_hyperexpand(f: Expr) -> None:
     ([R(1), R(1, 3)], [R(4, 3)]), ([R(1), R(3, 4)], [R(7, 4)]), ([R(2), R(-1, 4)], [R(11, 4)])])
 def test_hyperexpand_with_roots_of_unity(ap: list[Expr], bq: list[Expr]) -> None:
     agree(lambda: expand(hyper(ap, bq, z)), lambda: hyperexpand(hyper(ap, bq, z)))
+
+
+@pytest.mark.parametrize('argument', [-z, -z/2, z, 2*z])
+def test_hyperexpand_with_an_exponential_integral(argument: Expr) -> None:
+    # nan at -z: expint(exp_polar(0), z*exp_polar(2*I*pi)) of the polarified expint(1, -z)
+    f = hyper([1, 1, R(3, 2)], [2, 2, R(5, 2)], argument)
+    agree(lambda: expand(f), lambda: hyperexpand(f))
+    for point in (R(7, 10), R(-7, 10), R(1, 2) + I/3, R(-1, 2) - I/3):
+        value = complex(expand(f).subs(z, point).evalf())
+        assert abs(value - complex(f.subs(z, point).evalf())) < 1e-9, point
+
+
+def test_expint_of_a_polar_order() -> None:
+    # expint(1, -z) polarified has the order exp_polar(0): nan
+    for order in (1, 2, 3):
+        e = expint(order, -z*exp_polar(I*pi))
+        polar = rc.logic_call('polarify', [e, true, false]).args[0]
+        assert str(polar) == str(polarify(e)[0])
+
+
+def test_polarify_replaces_dummies() -> None:
+    # sqrt(-t) stayed for a dummy t: hyperexpand of a function of 2*z had the wrong sign on a half plane
+    t = Dummy('t')
+    e = sqrt(-t)*exp(t)
+    polar, back = rc.logic_call('polarify', [e, true, false]).args
+    assert str(polar) == str(polarify(e)[0]) and back.args[0].args[1] == t
+
+
+def test_powsimp_of_a_base_which_is_its_own_negative() -> None:
+    n = Symbol('n')
+    # a panic: the exponent of -b was read after b, the same base, had been removed
+    base = zoo*n + zoo*n**2
+    f = Mul(base, exp(z))
+    agree(lambda: rc.logic_call('powsimp', [Symbol('powsimp'), f, false, Symbol('all'), false]), lambda: powsimp(f))

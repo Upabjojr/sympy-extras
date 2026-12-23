@@ -20,8 +20,9 @@ from sympy_extras.core.function import AppliedUndef
 from sympy_extras.core.logic import Boolean, true
 from sympy_extras.core.numbers import number_from_fraction
 from sympy_extras.core.relational import Eq
-from sympy_extras.functions import acos, acosh, acot, asin, asinh, atanh, cot, coth, exp
+from sympy_extras.functions import acos, acosh, acot, asin, asinh, atanh, cot, coth, exp, log
 from sympy_extras.sets import Reals
+from sympy_extras.sets.conditionset import ConditionSet
 from sympy_extras.sets.sets import Set
 from sympy_extras.solvers.charpit import check_complete_integral, complete_integral
 from sympy_extras.solvers.first_order import chini_ode, dsolve_first_order, lagrange_ode
@@ -177,6 +178,16 @@ def test_parameters_named_as_the_constants_of_first_order_equations() -> None:
     for equation in equations:
         found = call('first_order', Symbol('dsolve_first_order'), equation, f, YES)
         same(found, dsolve_first_order(equation, f), equation)
+
+
+def test_a_constant_logarithm_is_no_composition() -> None:
+    # x**2 > log(2 + sqrt(5)) was solved for t = x**2 without end: the stack of the port overflowed
+    bound = log(2 + sqrt(5))
+    for equation in (x**2 > bound, x**2 >= bound, x**4 < exp(2)):
+        found = call('assume_solve', Tuple(equation), Tuple(x), Tuple(), Reals, Symbol('False'), Symbol('formula'))
+        assert isinstance(found, Set) and not isinstance(found, ConditionSet), equation
+        for k in range(-3, 4):
+            assert found.contains(Integer(k)) == equation.subs(x, k), (equation, k)
 
 
 def test_solutions_checked_at_negative_x() -> None:

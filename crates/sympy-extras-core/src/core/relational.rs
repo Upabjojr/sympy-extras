@@ -25,7 +25,7 @@ fn order(a: &Basic, b: &Basic) -> i32 {
         (Head::NegativeInfinity, _) | (_, Head::Infinity) => return -1,
         _ => {}
     }
-    match (a.as_rational(), b.as_rational()) {
+    match (a.exact_value(), b.exact_value()) {
         (Some(va), Some(vb)) => match va.cmp(vb) {
             std::cmp::Ordering::Less => -1,
             std::cmp::Ordering::Equal => 0,
@@ -127,7 +127,7 @@ fn decide_equal(a: &Basic, b: &Basic) -> PolyResult<Option<bool>> {
         if matches!(a.head(), Head::NaN) || matches!(b.head(), Head::NaN) {
             return Ok(Some(false));
         }
-        if let (Some(va), Some(vb)) = (a.as_rational(), b.as_rational()) {
+        if let (Some(va), Some(vb)) = (a.exact_value(), b.exact_value()) {
             return Ok(Some(va == vb));
         }
         return Ok(Some(false));
@@ -142,7 +142,7 @@ fn decide_equal(a: &Basic, b: &Basic) -> PolyResult<Option<bool>> {
         });
     }
     if difference.is_number_class() {
-        if let Some(v) = difference.as_rational() {
+        if let Some(v) = difference.exact_value() {
             return Ok(Some(v.is_zero()));
         }
         if !matches!(difference.head(), Head::NaN) {

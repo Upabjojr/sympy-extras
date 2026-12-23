@@ -269,7 +269,7 @@ pub fn removable_polynomials(f: &Basic, x: &Basic) -> PolyResult<Vec<Basic>> {
     let mut others: Vec<Basic> = f
         .free_symbols()
         .into_iter()
-        .filter(|s| matches!(s.head(), Head::Symbol(_)) && s != x)
+        .filter(|s| s.is_symbol() && s != x)
         .collect();
     others.sort_by_key(|s| s.to_string());
     if others.is_empty() {

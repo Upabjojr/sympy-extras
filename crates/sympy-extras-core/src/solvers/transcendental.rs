@@ -2656,9 +2656,14 @@ fn composed(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Basi
     }
     let mut kernels: Vec<Basic> = formula.atoms(Some(&|a: &Basic| is_function(a, &COMPOSED)));
     kernels.retain(|a| a.has(x));
-    let has_exp_log: bool = !formula
+    // (an exponential or a logarithm of x, not the constant one of x**2 >
+    // log(2 + sqrt(5)): t > log(2 + sqrt(5)) for t = x**2 is that inequality
+    // again, which the solver of the context gives back to this function
+    // without end; the Python goes on to its RecursionError, 15 s later)
+    let has_exp_log: bool = formula
         .atoms(Some(&|a: &Basic| is_function(a, &[Function::Exp, Function::Log])))
-        .is_empty();
+        .iter()
+        .any(|a| a.has(x));
     if has_exp_log {
         kernels.extend(
             formula

@@ -967,7 +967,8 @@ fn real_forms(f: &Basic) -> R {
             rest.push(term.clone());
             continue;
         }
-        let parts = crate::simplify::radsimp::collect_dict(&function.args()[0], std::slice::from_ref(&i), None, None)?;
+        let parts =
+            crate::simplify::radsimp::collect_dict(&function.args()[0], std::slice::from_ref(&i), None, Some(false))?;
         let get = |k: &Basic| {
             parts
                 .iter()
@@ -1939,7 +1940,7 @@ fn solve(
         let mut log_part: Vec<Basic> = Vec::new();
         let mut atan_part: Vec<Basic> = Vec::new();
         for poly in sorted(irreducibles.clone()) {
-            let parts = crate::simplify::radsimp::collect_dict(&poly, std::slice::from_ref(&i), None, None)?;
+            let parts = crate::simplify::radsimp::collect_dict(&poly, std::slice::from_ref(&i), None, Some(false))?;
             let get = |k: &Basic| {
                 parts
                     .iter()

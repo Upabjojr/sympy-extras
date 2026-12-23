@@ -517,7 +517,10 @@ impl SimpleDe {
                 let factored: Basic = crate::polys::polytools::factor(&de, &[], false, true)?;
                 de = dependent_factor_derivative(&factored)?;
                 let first: Basic = crate::core::function::derivative_node(&self.gx, &[(self.x.clone(), 1)]);
-                return Ok(Some((crate::simplify::radsimp::collect(&de, &[first], None, None)?, k)));
+                return Ok(Some((
+                    crate::simplify::radsimp::collect(&de, &[first], None, Some(false))?,
+                    k,
+                )));
             }
         }
         Ok(None)
@@ -620,7 +623,7 @@ pub fn hyper_re(de: &Basic, r: &Arc<UndefinedFunction>, k: &Basic) -> R {
         re = subs(&re, k, &sub(k, &m)?)?;
     }
     let m: Basic = crate::core::symbol::Wild::new("m", Vec::new(), Vec::new(), &[]).0;
-    crate::simplify::radsimp::collect(&re, &[apply(r, &add(&[k.clone(), m])?)?], None, None)
+    crate::simplify::radsimp::collect(&re, &[apply(r, &add(&[k.clone(), m])?)?], None, Some(false))
 }
 
 // -- the hypergeometric algorithm
@@ -1089,7 +1092,7 @@ fn transform_explike_de(de: &Basic, g: &Arc<UndefinedFunction>, x: &Basic, order
             &expand(&div(&coeff, &highest_coeff)?)?,
             std::slice::from_ref(x),
             None,
-            None,
+            Some(false),
         )?;
         eqs.extend(crate::core::expr::terms_of(&collected));
     }
@@ -1114,7 +1117,7 @@ fn transform_explike_de(de: &Basic, g: &Arc<UndefinedFunction>, x: &Basic, order
             de = subs_solution(&de, sol)?;
             de = dependent_factor_derivative(&factor(&de)?)?;
             let first: Basic = crate::core::function::derivative_node(&gx, &[(x.clone(), 1)]);
-            de = crate::simplify::radsimp::collect(&de, &[first], None, None)?;
+            de = crate::simplify::radsimp::collect(&de, &[first], None, Some(false))?;
         }
     }
     Ok(de)
@@ -1139,7 +1142,7 @@ fn transform_de_re(de: &Basic, g: &Arc<UndefinedFunction>, k: &Basic, order: usi
             &numerator(&factor(&re)?)?,
             &[apply(g, &add(&[k.clone(), m])?)?],
             None,
-            None,
+            Some(false),
         )?;
         re = dependent_factor_applied(&re)?;
         for i in 1..order {
@@ -1747,7 +1750,7 @@ impl SeriesBase for FormalPowerSeries {
             }
             term = add(&[term, ind])?;
         }
-        crate::simplify::radsimp::collect(&term, std::slice::from_ref(&self.x), None, None)
+        crate::simplify::radsimp::collect(&term, std::slice::from_ref(&self.x), None, Some(false))
     }
 }
 

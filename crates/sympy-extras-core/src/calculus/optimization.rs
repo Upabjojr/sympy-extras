@@ -22,10 +22,7 @@ fn symbol(name: &str) -> Basic {
     crate::core::symbol::Symbol::new(name, &[]).0
 }
 fn plain_symbols(e: &Basic) -> Vec<Basic> {
-    e.free_symbols()
-        .into_iter()
-        .filter(|s| matches!(s.head(), Head::Symbol(_)))
-        .collect()
+    e.free_symbols().into_iter().filter(|s| s.is_symbol()).collect()
 }
 fn sorted(mut v: Vec<Basic>) -> Vec<Basic> {
     v.sort_by_cached_key(crate::core::sorting::sort_key);
