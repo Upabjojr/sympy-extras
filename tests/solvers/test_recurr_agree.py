@@ -104,7 +104,10 @@ _KNOWN = ['test_initial_values_before_the_solutions_start', 'test_isolated_param
           'test_general_solutions_hold_from_the_first_index',
           'test_general_solutions_after_a_zero_of_the_leading_coefficient',
           'test_equations_of_order_zero_with_free_values', 'test_parameter_values_where_first_values_are_free',
-          'test_first_values_free_when_the_least_shift_is_above_n']
+          'test_first_values_free_when_the_least_shift_is_above_n',
+          'test_poles_of_rising_factorials_at_the_first_values', 'test_solutions_with_a_vanishing_parameter_factor',
+          'test_contradicting_initial_values_do_not_use_up_the_cases',
+          'test_similar_hypergeometric_solutions_in_two_classes_are_dependent']
 
 
 @pytest.mark.parametrize('name', _KNOWN)
@@ -118,5 +121,10 @@ def test_known(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
         found = rc.logic_call('recurr', [Symbol('rsolve_linear'), equation, unknown, given, Integer(0), Integer(0),
                                          Integer(6)])
         return None if str(found) == 'NONE' else found
+    def listed(op: str) -> Any:
+        return lambda coefficients, n: list(rc.logic_call('recurr', [
+            Symbol(op), Tuple(*coefficients), n, Symbol('NONE'), Integer(0), Integer(0), Integer(6)]).args)
     monkeypatch.setattr(known, 'rsolve_linear', solution)
+    monkeypatch.setattr(known, 'rsolve_hypergeometric', listed('rsolve_hypergeometric'))
+    monkeypatch.setattr(known, 'rsolve_dalembertian', listed('rsolve_dalembertian'))
     getattr(known, name)()

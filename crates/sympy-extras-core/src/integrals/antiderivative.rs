@@ -620,7 +620,17 @@ fn real_zeros(u: &Basic, x: &Basic, facts: &[Basic]) -> PolyResult<Option<Vec<Ba
     while u.is_function(Function::Abs) {
         u = u.args()[0].clone();
     }
-    if ask(&gt(&u, &zero())?, facts)? == Some(true) || ask(&lt(&u, &zero())?, facts)? == Some(true) {
+    let sign = || -> PolyResult<bool> {
+        Ok(ask(&gt(&u, &zero())?, facts)? == Some(true) || ask(&lt(&u, &zero())?, facts)? == Some(true))
+    };
+    let signed: bool = match sign() {
+        // a target which is not real (x + I, from the antiderivative log(x + I) of 1/(x + I)) has no sign: its
+        // real zeros are the solver's (the bug: the comparison raised, and the integral of exp(I*x)/(x**2 +
+        // 1)**2 over the real line, whose half-lines tried this antiderivative, came back unevaluated)
+        Err(e) if crate::error::is_non_real_comparison(&e) => false,
+        verdict => verdict?,
+    };
+    if signed {
         return Ok(Some(Vec::new()));
     }
     let r: Basic = reals();

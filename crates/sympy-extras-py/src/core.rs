@@ -3684,6 +3684,32 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 }
                 // (with_rising_factorials | with_regular_gammas, closed, b);
                 // (joined_cases, value, f, i, a, b)
+                // (common_zeros, Tuple(conditions), Tuple(parameters)) -> Tuple of Tuple(condition, Tuple(p, v)...);
+                // (sum_convergence_conditions, term, k, Tuple(parameters)) -> Tuple of them or NONE;
+                // (infinite_rational_product, term, k, m) -> the product or NONE
+                "common_zeros" => tuple(
+                    sympy_extras_core::concrete::common_zeros::common_zeros(a[1].args(), a[2].args())
+                        .map_err(e)?
+                        .into_iter()
+                        .map(|(condition, rule)| {
+                            let mut parts: Vec<Basic> = vec![condition];
+                            parts.extend(rule.into_iter().map(|(p, v)| tuple(vec![p, v])));
+                            tuple(parts)
+                        })
+                        .collect(),
+                ),
+                "sum_convergence_conditions" => {
+                    use sympy_extras_core::concrete::common_zeros::sum_convergence_conditions;
+                    sum_convergence_conditions(&a[1], &a[2], a[3].args())
+                        .map_err(e)?
+                        .map(tuple)
+                        .unwrap_or_else(|| sympy_extras_core::core::symbol::Symbol::new("NONE", &[]).0)
+                }
+                "infinite_rational_product" => {
+                    sympy_extras_core::concrete::products::infinite_rational_product(&a[1], &a[2], &a[3])
+                        .map_err(e)?
+                        .unwrap_or_else(|| sympy_extras_core::core::symbol::Symbol::new("NONE", &[]).0)
+                }
                 "with_rising_factorials" => {
                     sympy_extras_core::concrete::sum_checks::with_rising_factorials(&a[1], &a[2]).map_err(e)?
                 }
@@ -6919,7 +6945,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             let flag = |b: &Basic| *b != Basic::zero();
             let count_of = |b: &Basic| b.as_rational().and_then(|v| usize::try_from(v.numerator()).ok());
             let domain = if flag(&a[3]) { Domain::Reals } else { Domain::Complexes };
-            let step = solve_steps(&a[0], &a[1], &a[2], domain, flag(&a[4]), count_of(&a[7]));
+            let step = solve_steps(&a[0], &a[1], &a[2], domain, flag(&a[4]), count_of(&a[7]), true);
             let text: String = format_steps(&step, count_of(&a[5]), flag(&a[6]), "  ");
             let label = sympy_extras_core::core::Symbol::new(&text, &[]).0;
             let solutions: Basic = if step.contains_dont_know() {
@@ -7099,7 +7125,10 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     let special: bool = !a.get(2).is_some_and(|v| v.to_string() == "nospecial");
                     summations::summation_with(&a[0], &lim(&a[1]), special).map_err(e)?
                 }
-                "product" => products::product(&a[0], &lim(&a[1])).map_err(e)?,
+                "product" => {
+                    let special: bool = !a.get(2).is_some_and(|v| v.to_string() == "nospecial");
+                    products::product_with(&a[0], &lim(&a[1]), special).map_err(e)?
+                }
                 "eval_sum" => opt(summations::eval_sum(&a[0], &lim(&a[1]), true).map_err(e)?),
                 "eval_product" => opt(products::eval_product(&a[0], &lim(&a[1])).map_err(e)?),
                 "deltasummation" => delta::deltasummation(&a[0], &lim(&a[1]), false).map_err(e)?,
@@ -7228,6 +7257,29 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     )
                     .map_err(e)?
                 }
+                // (algebraic, value, Tuple(params), alt): with_special_values(..., algebraic_points=True);
+                // (replaced, e, point): replaced_at_point; (algebraic_value, v)
+                "algebraic" => {
+                    let compute = |p: &sv::Point, _: &[Basic]| sv::replaced(&a[3], p).map(Some);
+                    sv::with_special_values_and_algebraic_points(
+                        &a[1],
+                        a[2].args(),
+                        &[],
+                        &compute,
+                        None,
+                        false,
+                        None,
+                        true,
+                        None,
+                        false,
+                        &[],
+                        4,
+                        true,
+                    )
+                    .map_err(e)?
+                }
+                "replaced" => sv::replaced(&a[1], &from_pt(&a[2])).map_err(e)?,
+                "algebraic_value" => sympy_extras_core::core::logic::boolean(sv::algebraic_value(&a[1])),
                 "up_to" => {
                     let alt: Basic = a[3].clone();
                     let compute = move |p: &sv::Point, _: &[Basic]| sv::replaced(&alt, p).map(Some);
@@ -8066,6 +8118,28 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 "contour_integral" => value(ct::contour_integral(&a[1], &a[2], &a[3], &a[4], assumptions).map_err(e)?),
                 "real_line_integral" => value(rs::real_line_integral(&a[1], &a[2], assumptions).map_err(e)?),
                 "fourier_integral" => value(rs::fourier_integral(&a[1], &a[2], assumptions, half).map_err(e)?),
+                "finite_rational_integral" => {
+                    value(rs::finite_rational_integral(&a[1], &a[2], &a[3], &a[4], assumptions).map_err(e)?)
+                }
+                "poles" | "algebraic_poles" => {
+                    // the poles of f by the general way or by the norm -> Tuple of Tuple(point, multiplicity)
+                    let fraction = rs::rational_function(&a[1], &a[2]).map_err(e)?;
+                    let by = if a[0].to_string() == "poles" {
+                        rs::poles
+                    } else {
+                        rs::algebraic_poles
+                    };
+                    match fraction.map(|f| by(&f.denominator)).transpose().map_err(e)?.flatten() {
+                        None => none(),
+                        Some(found) => Basic::new(
+                            Head::Tuple,
+                            found
+                                .into_iter()
+                                .map(|p| Basic::new(Head::Tuple, vec![p.point, Basic::int(p.multiplicity as i64)]))
+                                .collect(),
+                        ),
+                    }
+                }
                 "keyhole_integral" => value(rs::keyhole_integral(&a[1], &a[2], assumptions).map_err(e)?),
                 "period_integral" => value(rs::period_integral(&a[1], &a[2], &a[3], &a[4], assumptions).map_err(e)?),
                 "partial_period_integral" => {
@@ -8271,6 +8345,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         )
                     };
                     let n = |x: &Basic| -> i64 { x.to_string().parse().unwrap_or(0) };
+                    let integrator = |facts: &[Basic]| df::Integrator::new(facts, true, false, false, false, true);
                     match a[1].to_string().as_str() {
                         "exponential" => {
                             match df::exponentials::exponential_form(&b[0], &b[1], &b[2], &b[3], &b[4]).map_err(e)? {
@@ -8278,6 +8353,26 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                                 Some(form) => tuple(form),
                             }
                         }
+                        // (f, x, a, b, Tuple(assumptions)) -> the infinity to which the integral diverges
+                        "exponential_divergence" => opt(integrator(b[4].args())
+                            .exponential_divergence(&b[0], &b[1], &b[2], &b[3])
+                            .map_err(e)?
+                            .map(|found| found.value)),
+                        "one_radical_form" => truth(
+                            integrator(b[4].args())
+                                .has_one_radical_form(&b[0], &b[1], &b[2], &b[3])
+                                .map_err(e)?,
+                        ),
+                        // (f, formula, Tuple(names), Tuple(assumptions)) -> bool
+                        "region_diverges" => truth(
+                            sympy_extras_core::integrals::regions::diverges_exponentially(
+                                &b[0],
+                                &b[1],
+                                b[2].args(),
+                                b[3].args(),
+                            )
+                            .map_err(e)?,
+                        ),
                         "tightest" => df::exponentials::tightest(&b[0]).map_err(e)?,
                         "vanishing" => tuple(
                             df::exponentials::vanishing_values(&b[0], &b[1])
@@ -8948,7 +9043,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             }
         }
         "rootof" | "all_roots" | "real_roots" | "root_count" | "real_roots_indexed" | "crootof_address"
-        | "complex_root_of" => {
+        | "complex_root_of" | "radical_form" => {
             use sympy_extras_core::polys::complexrootof as cr;
             let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
             let flag = |b: &Basic| sympy_extras_core::core::logic::truth(b) == Some(true);
@@ -8956,6 +9051,10 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             let gen = |b: &Basic| if b.is_symbol() { Some(b.clone()) } else { None };
             let int = |n: usize| Basic::integer((n as i64).into());
             match (name, a.len()) {
+                // the root in radicals, or the symbol NONE
+                ("radical_form", 1) => sympy_extras_core::polys::roots::radical_form(&a[0])
+                    .map_err(e)?
+                    .unwrap_or_else(|| sympy_extras_core::core::symbol::Symbol::new("NONE", &[]).0),
                 ("rootof", 4) => {
                     let k: i64 = a[1]
                         .as_rational()

@@ -378,12 +378,66 @@ pub fn matrix_power(m: &ExprMatrix, exponent: &Basic) -> PolyResult<ExprMatrix> 
         }
         m2(&falling, &pw(value, &crate::core::add::sub(exponent, &int(j as i64))?)?)
     };
-    let generic: ExprMatrix = spectral_sum(m, &sym, &mut derivative)?;
-    with_parameter_cases(
+    let generic: ExprMatrix = with_parameter_cases(
         m,
-        generic,
+        spectral_sum(m, &sym, &mut derivative)?,
         std::slice::from_ref(exponent),
         &|at| matrix_power(at, exponent),
         true,
-    )
+    )?;
+    small_exponent_cases(m, generic, exponent)
+}
+
+/// `generic`, the closed form of `M**n` for a symbol `n`, with a case
+/// `Eq(n, k)` for each exponent `0 <= k < size` at which one of its entries
+/// is undefined. The eigenvalue zero with a Jordan block of size `s`
+/// contributes `n (n - 1) ... (n - j + 1) 0**(n - j)` for `j < s`:
+/// `0**(-1)*0` at `n = 0` where `M**0` is the identity. Below the index of
+/// the eigenvalue zero (at most the size) the power is computed as a product
+/// (`_small_exponent_cases`).
+fn small_exponent_cases(m: &ExprMatrix, generic: ExprMatrix, exponent: &Basic) -> PolyResult<ExprMatrix> {
+    if !exponent.is_symbol() {
+        return Ok(generic);
+    }
+    let mut points: Vec<(i64, ExprMatrix, Vec<bool>)> = Vec::new();
+    for k in 0..m.rows as i64 {
+        let at: ExprMatrix = generic.subs(&[(exponent.clone(), int(k))])?;
+        let undefined: Vec<bool> = at
+            .entries
+            .iter()
+            .map(|e| {
+                e.preorder().iter().any(|a| {
+                    matches!(
+                        a.head(),
+                        Head::NaN | Head::ComplexInfinity | Head::Infinity | Head::NegativeInfinity
+                    )
+                })
+            })
+            .collect();
+        if undefined.iter().any(|u| *u) {
+            points.push((k, matrix_power(m, &int(k))?, undefined));
+        }
+    }
+    if points.is_empty() {
+        return Ok(generic);
+    }
+    let mut entries: Vec<Basic> = Vec::new();
+    for (index, e) in generic.entries.iter().enumerate() {
+        let mut pairs: Vec<(Basic, Basic)> = Vec::new();
+        for (k, value, undefined) in &points {
+            if undefined[index] {
+                pairs.push((
+                    value.entries[index].clone(),
+                    crate::core::relational::rel(crate::core::basic::RelOp::Eq, exponent, &int(*k)),
+                ));
+            }
+        }
+        entries.push(if pairs.is_empty() {
+            e.clone()
+        } else {
+            pairs.push((e.clone(), crate::core::logic::true_()));
+            crate::functions::elementary::piecewise::piecewise(&pairs)?
+        });
+    }
+    ExprMatrix::new(m.rows, m.cols, entries)
 }

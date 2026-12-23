@@ -623,17 +623,48 @@ fn grows_like_a_pole_with(g: &Basic, x: &Basic, point: &Basic, right: bool, comp
             Int::from(if right { 1 } else { -1 }),
             dashu_int::UBig::from(10u8).pow(k as usize),
         ));
-        let Some(value) = numeric_value(&subs(g, x, &a2(point, &h)?)?, prec) else {
+        let at: Basic = subs(g, x, &a2(point, &h)?)?;
+        let Some(value) = numeric_value(&at, prec) else {
+            if with_huge_exponentials(&at, prec) {
+                sizes.push(f64::INFINITY);
+                continue;
+            }
             return Ok(false);
         };
         let (re, im) = parts(&value);
-        if (im != Real::ZERO && !complex_values) || !to_f64(&re).is_finite() || !to_f64(&im).is_finite() {
+        // (a finite value beyond the doubles is an infinite size, as in Python: exp(2/t) at 1/1000)
+        if (im != Real::ZERO && !complex_values) || re.repr().is_infinite() || im.repr().is_infinite() {
             return Ok(false);
         }
         let size: f64 = to_f64(&re).hypot(to_f64(&im));
         sizes.push(size * 10f64.powi(-(k as i32)));
     }
     Ok(sizes[0] > 0.0 && sizes[1] >= 0.9 * sizes[0] && sizes[2] >= 0.9 * sizes[1])
+}
+
+/// Whether a number is a product of exponentials `exp(u)`, `u` larger than
+/// a machine word, and of factors which are finite and not zero: a value
+/// beyond the exponents of the floats of this code (mpmath's have no
+/// bound: `exp(2/h**3)` at `h = 10**(-7)`).
+fn with_huge_exponentials(e: &Basic, prec: usize) -> bool {
+    let mut huge: bool = false;
+    for factor in crate::core::expr::factors_of(e) {
+        let exponential: bool = factor.is_function(Function::Exp);
+        let part: &Basic = if exponential { &factor.args()[0] } else { &factor };
+        let Some(value) = numeric_value(part, prec) else {
+            return false;
+        };
+        let (re, im) = parts(&value);
+        if exponential {
+            if to_f64(&re) < -1e12 {
+                return false;
+            }
+            huge = huge || to_f64(&re) > 1e12;
+        } else if re == Real::ZERO && im == Real::ZERO {
+            return false;
+        }
+    }
+    huge
 }
 
 // -- verification
@@ -2604,6 +2635,51 @@ fn has_infinity(e: &Basic) -> bool {
     })
 }
 
+/// The growth of an integrand `rest*exp(exponent)` at a pole of the
+/// exponent with the leading `coefficient`
+/// ([`Integrator::exponential_growth`]).
+struct Growth {
+    exponent: Basic,
+    coefficient: Basic,
+    rest: Basic,
+}
+
+/// The coefficient and the exponent of the lowest power of `h` in the
+/// polynomial `p` whose coefficient is not identically zero; `None` for a
+/// coefficient not recognised as zero or not zero (`_lowest_term`).
+fn lowest_term(p: &Basic, h: &Basic) -> PolyResult<Option<(Basic, i64)>> {
+    let mut coefficients: std::collections::BTreeMap<i64, Basic> = std::collections::BTreeMap::new();
+    for term in add_args(&expand(p)?) {
+        let (coefficient, power) = crate::core::expr::as_independent(&term, h, false)?;
+        let k: i64 = if power == Basic::one() {
+            0
+        } else {
+            let (base, exponent) = crate::core::expr::as_base_exp(&power)?;
+            match integer_of(&exponent) {
+                Some(k) if base == *h => k,
+                _ => return Ok(None),
+            }
+        };
+        let total: Basic = match coefficients.get(&k) {
+            Some(before) => a2(before, &coefficient)?,
+            None => coefficient,
+        };
+        coefficients.insert(k, total);
+    }
+    for (k, coefficient) in coefficients {
+        let options = crate::simplify::simplify::Options::default();
+        let coefficient: Basic = crate::simplify::simplify::simplify(&coefficient, &options)?;
+        if coefficient == Basic::zero() {
+            continue;
+        }
+        if is_number(&coefficient) && is(&coefficient, Predicate::zero) != Some(false) {
+            return Ok(None);
+        }
+        return Ok(Some((coefficient, k)));
+    }
+    Ok(None)
+}
+
 /// The strategies, sharing the assumptions (`_Integrator`).
 pub struct Integrator {
     pub assumptions: Vec<Basic>,
@@ -3979,13 +4055,115 @@ impl Integrator {
     }
 
     fn radicals(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic, depth: usize) -> OptCV {
-        if a.has(x)
-            || b.has(x)
-            || crate::integrals::radicals::quadratic_radical_antiderivative(f, x, &[], true)?.is_none()
-        {
+        if a.has(x) || b.has(x) {
+            return Ok(None);
+        }
+        if let Some(between) = self.radical_between_ends(f, x, a, b)? {
+            return Ok(Some(between));
+        }
+        if crate::integrals::radicals::quadratic_radical_antiderivative(f, x, &[], true)?.is_none() {
             return Ok(None);
         }
         self.under_budget(|| self.antiderivative_method(f, x, a, b, depth, false, None), 4.0)
+    }
+
+    /// A polynomial with the square root of a quadratic between ends with
+    /// parameters ([`crate::integrals::quadraticradicals`]), when the
+    /// assumptions prove every sign its form depends on
+    /// ([`Self::has_one_radical_form`]): the form is then the one at any
+    /// sample (the bug: `2*sqrt(1 - x**2 - y**2)` for `y` from 0 to `sqrt(1
+    /// - x**2)` and `0 < x < 1` had a value with logarithms at complex
+    /// numbers after the general antiderivative, which is not integrated in
+    /// `x`: a quarter of the unit ball took two minutes)
+    /// (`_radical_between_ends`).
+    fn radical_between_ends(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> OptCV {
+        if !crate::settings::settings().numerical_checks || (a.free_symbols().is_empty() && b.free_symbols().is_empty())
+        {
+            return Ok(None);
+        }
+        if !self.has_one_radical_form(f, x, a, b)? {
+            return Ok(None);
+        }
+        let mut rng: PyRandom = PyRandom::from_string(&format!("({}, {}, {})", f, a, b));
+        let Some(values) = sample(&parameters_of(f, x, a, b), &self.assumptions, &mut rng)? else {
+            return Ok(None);
+        };
+        let value: Option<Basic> = crate::timeout::attempt_within(Some(1.0), || {
+            crate::integrals::quadraticradicals::quadratic_radical_integral(f, x, a, b, Some(&values))
+        })?
+        .flatten();
+        let Some(value) = value else {
+            return Ok(None);
+        };
+        if verify_numerically(&value, f, x, a, b, &self.assumptions, 2, &[])? != Some(true) {
+            return Ok(None);
+        }
+        self.finish(Some(ConditionalValue::new(value, true_b())))
+    }
+
+    /// Whether the signs which the form of a square root of a quadratic
+    /// between the ends reads at a sample are the same for all the
+    /// parameters under the assumptions: `f` is a polynomial times
+    /// half-integer powers of polynomials `u` of degree one, or of degree
+    /// two and concave, nonnegative at both ends and so on the whole range;
+    /// the product of the `u` has a leading coefficient of one sign, and its
+    /// derivative one sign at an end with a root (`_has_one_radical_form`).
+    pub fn has_one_radical_form(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyResult<bool> {
+        use crate::core::expr::{polynomial_like, PolynomialKind};
+        use crate::core::function::derivative;
+        use crate::core::relational as rl;
+        if infinite(a) || infinite(b) || self.holds(rl::le(a, b))? != Some(true) {
+            return Ok(false);
+        }
+        let zero: Basic = Basic::zero();
+        let is_polynomial =
+            |e: &Basic| polynomial_like(e, std::slice::from_ref(x), PolynomialKind::Polynomial) == Some(true);
+        let second = |e: &Basic| -> R { derivative(&derivative(e, x)?, x) };
+        let mut product: Basic = Basic::one();
+        for part in mul_args(f) {
+            if is_polynomial(&part) {
+                continue;
+            }
+            let half: bool = part.is_pow()
+                && part.args()[1]
+                    .as_rational()
+                    .is_some_and(|r| crate::numbers::denom(r) == Int::from(2));
+            if !half {
+                return Ok(false);
+            }
+            let u: Basic = expand(&part.args()[0])?;
+            if !is_polynomial(&u) || derivative(&second(&u)?, x)? != zero {
+                return Ok(false);
+            }
+            let bend: Basic = expand(&second(&u)?)?;
+            if bend != zero && self.holds(rl::lt(&bend, &zero))? != Some(true) {
+                return Ok(false);
+            }
+            for end in [a, b] {
+                if self.holds(rl::ge(&expand(&subs(&u, x, end)?)?, &zero))? != Some(true) {
+                    return Ok(false);
+                }
+            }
+            product = m2(&product, &u)?;
+        }
+        let product: Basic = expand(&product)?;
+        if !product.has(x) || derivative(&second(&product)?, x)? != zero {
+            return Ok(false);
+        }
+        let mut signs: Vec<Basic> = vec![expand(&second(&product)?)?];
+        for end in [a, b] {
+            let symbols: Vec<Basic> = end.free_symbols().into_iter().collect();
+            if !end.is_rational_class() && polynomial_like(end, &symbols, PolynomialKind::Rational) != Some(true) {
+                signs.push(expand(&subs(&derivative(&product, x)?, x, end)?)?);
+            }
+        }
+        for e in &signs {
+            if *e != zero && self.holds(rl::gt(e, &zero))? != Some(true) && self.holds(rl::lt(e, &zero))? != Some(true)
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn arctangent_pairs(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> R {
@@ -4527,6 +4705,138 @@ impl Integrator {
         Ok(Some(ConditionalValue::new(verdicts.remove(0), true_b())))
     }
 
+    /// The infinity of the product of an exponential and an algebraic
+    /// function which keeps one sign on the range, where the exponent tends
+    /// to `oo` at a finite end of it or at a singularity inside, `exp(-c/x)`
+    /// over `(-1, 1)` for `c > 0`. For `c >= 0` the condition is `Ne(c, 0)`
+    /// (the bug: the antiderivative of `exp(-x**2/y)` in exponential
+    /// integrals and its limits spent the time limit on an integral with no
+    /// value) (`_exponential_divergence`).
+    pub fn exponential_divergence(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> OptCV {
+        use crate::assumptions::ask::ask;
+        use crate::core::relational as rl;
+        if self.finite_part || self.regularize || !has_any_function(f, &[Function::Exp]) {
+            return Ok(None);
+        }
+        for (point, side) in self.approaches(f, x, a, b)? {
+            let Some(growth) = self.exponential_growth(f, x, &point, side)? else {
+                continue;
+            };
+            let inside: Vec<Basic> = with(&self.assumptions, &[rl::gt(x, a)?, rl::lt(x, b)?]);
+            let (above, below) = crate::core::expr::as_numer_denom(&growth.exponent)?;
+            for part in [&above, &below] {
+                let real: Basic = crate::assumptions::facts::element(part, &Basic::atom(Head::Reals))?;
+                if ask(&real, &inside, None)? != Some(true) {
+                    return Ok(None);
+                }
+            }
+            for unit in [1i64, -1] {
+                let signed: Basic = m2(&int(unit), &growth.rest)?;
+                if ask(&rl::ge(&signed, &Basic::zero())?, &inside, None)? != Some(true) {
+                    continue;
+                }
+                let infinity: Basic = if unit == 1 { oo() } else { neg_oo() };
+                if self.holds(rl::gt(&growth.coefficient, &Basic::zero()))? == Some(true) {
+                    return Ok(Some(ConditionalValue::new(infinity, true_b())));
+                }
+                // the isolated values of the parameters where c is 0 are
+                // for the special values of the caller
+                self.cases_found.set(true);
+                let condition: Basic = rl::ne(&growth.coefficient, &Basic::zero())?;
+                return Ok(Some(ConditionalValue::new(infinity, condition)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The ends of the range and the singularities of `f` inside, each with
+    /// the sides from which the range reaches them (`_approaches`).
+    fn approaches(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyResult<Vec<(Basic, &'static str)>> {
+        let mut found: Vec<(Basic, &'static str)> = vec![(a.clone(), "+"), (b.clone(), "-")];
+        if let Some((inside, _)) = self.singular_placement(f, x, a, b)? {
+            for point in inside {
+                found.push((point.clone(), "-"));
+                found.push((point, "+"));
+            }
+        }
+        Ok(found)
+    }
+
+    /// For `f = g*exp(u)` with `u` rational in `x` and `g` a product of
+    /// rational powers of polynomials in `x`, `u`, the coefficient `c` of
+    /// its pole `c/h**k` at the finite point `end` (`h` the distance to it
+    /// on the `side`) and `g`, when `c >= 0` is known and `c` is not zero:
+    /// where `c > 0`, `Abs(f)` grows faster than every power of `1/h` and is
+    /// not integrable there. `None` otherwise (`exponential_growth`).
+    fn exponential_growth(&self, f: &Basic, x: &Basic, end: &Basic, side: &str) -> PolyResult<Option<Growth>> {
+        use crate::core::expr::{as_numer_denom, polynomial_like, PolynomialKind};
+        use crate::core::relational as rl;
+        if infinite(end) {
+            return Ok(None);
+        }
+        let of_kind = |e: &Basic, kind: PolynomialKind| polynomial_like(e, std::slice::from_ref(x), kind) == Some(true);
+        let (exponentials, others): (Vec<Basic>, Vec<Basic>) = mul_args(&combined_exponentials(f, Some(x))?)
+            .into_iter()
+            .partition(|e| e.is_function(Function::Exp) && e.has(x));
+        let [exponential] = exponentials.as_slice() else {
+            return Ok(None);
+        };
+        let exponent: &Basic = &exponential.args()[0];
+        if !of_kind(exponent, PolynomialKind::Rational) {
+            return Ok(None);
+        }
+        for part in &others {
+            let base: &Basic = if part.is_pow() && part.args()[1].is_rational_class() {
+                &part.args()[0]
+            } else {
+                part
+            };
+            if !of_kind(base, PolynomialKind::Polynomial) {
+                return Ok(None);
+            }
+        }
+        let together = |e: &Basic| crate::polys::rationaltools::together(e, false, true);
+        let h: Basic = fresh("h", &[(Predicate::positive, true)]);
+        let point: Basic = if side == "+" { a2(end, &h)? } else { s2(end, &h)? };
+        let (numerator, denominator) = as_numer_denom(&together(&subs(exponent, x, &point)?)?)?;
+        let (Some(above), Some(below)) = (lowest_term(&numerator, &h)?, lowest_term(&denominator, &h)?) else {
+            return Ok(None);
+        };
+        if above.1 >= below.1 {
+            return Ok(None);
+        }
+        let coefficient: Basic = d2(&above.0, &below.0)?;
+        if self.holds(rl::ge(&coefficient, &Basic::zero()))? != Some(true)
+            || self.holds(rl::eq(&coefficient, &Basic::zero()))? == Some(true)
+        {
+            return Ok(None);
+        }
+        Ok(Some(Growth {
+            exponent: together(exponent)?,
+            coefficient,
+            rest: mul_all(&others)?,
+        }))
+    }
+
+    /// Whether `f` is not absolutely integrable over `(a, b)` except at
+    /// isolated values of its parameters, since it grows like `exp(c/h**k)`
+    /// at an end of the range or at a singularity inside
+    /// (`diverges_exponentially`).
+    pub(crate) fn diverges_exponentially(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyResult<bool> {
+        if !has_any_function(f, &[Function::Exp]) {
+            return Ok(false);
+        }
+        for (point, side) in self.approaches(f, x, a, b)? {
+            if self.exponential_growth(f, x, &point, side)?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// The signed infinity the integral of `f` diverges to at `end` by its
+    /// leading term there, `None` for an integrable end or an undecided sign
+    /// (`_divergence_at`).
     fn divergence_at(&self, f: &Basic, x: &Basic, end: &Basic, side: &str) -> PolyResult<Option<Basic>> {
         use crate::core::relational as rl;
         let h: Basic = fresh("h", &[(Predicate::positive, true)]);
@@ -4560,13 +4870,70 @@ impl Integrator {
         if exponent == int(-1) && has_any_function(&coefficient, &[Function::Log]) {
             return Ok(None);
         }
-        if self.holds(rl::gt(&coefficient, &Basic::zero()))? == Some(true) {
-            return Ok(Some(oo()));
-        }
-        if self.holds(rl::lt(&coefficient, &Basic::zero()))? == Some(true) {
-            return Ok(Some(neg_oo()));
+        for (relation, infinity) in [
+            (rl::gt(&coefficient, &Basic::zero()), oo()),
+            (rl::lt(&coefficient, &Basic::zero()), neg_oo()),
+        ] {
+            match self.holds(relation) {
+                Ok(Some(true)) => return Ok(Some(infinity)),
+                Ok(_) => {}
+                // a coefficient which is not real has no signed infinity (the
+                // bug: -(2/5 + 4*I/5), at the pole 1/2 of 1/((x - 1/2)*(x -
+                // I)), raised out of the method)
+                Err(e) if crate::error::is_non_real_comparison(&e) => return Ok(None),
+                Err(e) => return Err(e),
+            }
         }
         Ok(None)
+    }
+
+    /// A sum, or a product which expands to one, of binomial differentials
+    /// with non-elementary integrals ([`Self::binomial_differential`]) and a
+    /// rational function, the parts integrated separately, before the range
+    /// is mapped to `(0, 1)`, which hides the binomials: `x + 3 - sqrt(x**4 +
+    /// 2*x)/x` over `(-3, -3/2)` spent the whole time limit on its mapped
+    /// form and stayed unevaluated. The value is kept only when every part is
+    /// finite (`_binomial_terms`).
+    fn binomial_terms(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic, depth: usize) -> OptCV {
+        use crate::integrals::algebraic::{binomial_exponents, chebyshev_elementary};
+        let free: BTreeSet<Basic> = f.free_symbols();
+        if free.len() != 1 || !free.contains(x) {
+            return Ok(None);
+        }
+        let is_rational = |t: &Basic| rational_function(t, std::slice::from_ref(x));
+        let mut terms: Vec<Basic> = add_args(f);
+        for t in &terms {
+            if !is_rational(t) && binomial_exponents(t, x)?.is_none() {
+                terms = add_args(&expand(f)?);
+                break;
+            }
+        }
+        let (rational, binomials): (Vec<Basic>, Vec<Basic>) = terms.iter().cloned().partition(is_rational);
+        if terms.len() < 2 || binomials.is_empty() {
+            return Ok(None);
+        }
+        for t in &binomials {
+            match binomial_exponents(t, x)? {
+                Some(binomial) if !chebyshev_elementary(&binomial) => {}
+                _ => return Ok(None),
+            }
+        }
+        let mut total: Option<ConditionalValue> =
+            self.integrate(&add_all(&rational)?, x, a, b, depth + 1, false, false)?;
+        for t in &binomials {
+            let Some(before) = total.filter(|v| yes(&v.value, Predicate::finite)) else {
+                return Ok(None);
+            };
+            let (constant, rest) = crate::core::expr::as_independent(t, x, false)?;
+            total = match self.binomial_differential(&rest, x, a, b, depth)? {
+                None => None,
+                Some(found) => Some(before.add(&found.scaled(&constant)?)?),
+            };
+        }
+        match total {
+            Some(total) if !has_infinity(&total.value) && !has_bad(&total.value) => self.finish(Some(total)),
+            _ => Ok(None),
+        }
     }
 
     fn binomial_differential(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic, depth: usize) -> OptCV {
@@ -5313,6 +5680,19 @@ impl Integrator {
                 Some(r) => Some(r.scaled(&constant)?),
             });
         }
+        if is_parametric_complex_rational(&f, x, a, b)? {
+            // complex coefficients with parameters, first: the partial
+            // fractions with the cases of the parameters at which a pole
+            // meets the range, before the range is cut where the poles may
+            // be (the bug: 1/(x - 1/2 - a*I) over (0, 1) was
+            // -log(-2*I*a - 1) + log(1 - 2*I*a) from the Mellin method, I*pi
+            // at a = 0, where the integral diverges; 1/(x - a*I) spent 6 s
+            // in the other methods, and 1/((x - a)*(x - I)) for a > 0 8 s
+            // in the cases of the pole x = a, unevaluated)
+            if let Some(found) = self.residues(&f, x, a, b, depth)? {
+                return Ok(Some(found));
+            }
+        }
         if let Some(found) = self.split_integer_parts(&f, x, a, b, depth)? {
             return Ok(Some(found));
         }
@@ -5359,6 +5739,9 @@ impl Integrator {
                     return Ok(Some(found));
                 }
             }
+        }
+        if let Some(found) = self.exponential_divergence(&f, x, a, b)? {
+            return Ok(Some(found));
         }
         let (singular, found) = self.split_singularities(&f, x, a, b, depth)?;
         if singular
@@ -5424,6 +5807,7 @@ impl Integrator {
             Tangent,
             Mapped,
             Inversion,
+            BinomialTerms,
             Contours,
             Algebraic,
             SplitPowers,
@@ -5460,7 +5844,24 @@ impl Integrator {
             strategies.extend([S::RadicalSubstitution, S::CompletedSquare, S::Tangent]);
         }
         let rational: bool = rational_function(&f, std::slice::from_ref(x));
+        // numerical coefficients which are not all real, over a finite range:
+        // partial fractions at the poles, with logarithms continuous along
+        // the real path, and nothing else (1/((x - 2)*(x - I)) over (0, 1)
+        // spent 15 s of the other methods unevaluated; where the poles
+        // cannot be had, 1/(x**13 + x + I), the other methods had nothing
+        // either, in 12 s)
+        let complex_rational: bool = rational && is_complex_rational(&f, x, a, b)?;
         if rational {
+            strategies.push(S::Residues);
+        }
+        if !mapped {
+            strategies.push(S::BinomialTerms);
+        }
+        if !rational && *a == neg_oo() && *b == oo() {
+            // a rational function times exp(I*k*x), cos or sin over the real
+            // line by Jordan's lemma before the line is cut at 0: the halves
+            // of (x + I)*exp(I*x)/(x**2 + 1)**3 spent 15 s of antiderivatives
+            // with complex logarithms where the residues answer at once
             strategies.push(S::Residues);
         }
         strategies.extend([S::Mapped, S::Inversion]);
@@ -5487,6 +5888,9 @@ impl Integrator {
         if depth == 0 {
             strategies.push(S::Late);
         }
+        if complex_rational {
+            strategies = vec![S::Residues];
+        }
         for strategy in strategies {
             let found: PolyResult<Option<ConditionalValue>> = match strategy {
                 S::Table => self.table(&f, x, a, b, depth),
@@ -5509,6 +5913,7 @@ impl Integrator {
                 S::Tangent => self.tangent_substitution(&f, x, a, b, depth),
                 S::Mapped => self.mapped(&f, x, a, b, depth),
                 S::Inversion => self.inversion(&f, x, a, b, depth),
+                S::BinomialTerms => self.binomial_terms(&f, x, a, b, depth),
                 S::Contours => self.contours(&f, x, a, b, depth),
                 S::Algebraic => self.algebraic_method(&f, x, a, b, depth),
                 S::SplitPowers => self.split_powers(&f, x, a, b, depth),
@@ -5537,7 +5942,7 @@ impl Integrator {
                 return Ok(Some(found));
             }
         }
-        if fallback {
+        if fallback && !complex_rational {
             return self.last(&f, x, a, b, depth);
         }
         Ok(None)
@@ -6583,6 +6988,55 @@ fn conditional_integral_with_cells(
     Ok(found)
 }
 
+/// Whether `f` is a rational function of `x` with numbers for coefficients,
+/// `I` among them, over a finite range with numerical ends: the integrals
+/// which [`crate::integrals::residues::finite_rational_integral`] computes
+/// when the poles can be had, and nothing else does when they cannot
+/// (`_complex_rational`).
+fn is_complex_rational(f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyResult<bool> {
+    let free: BTreeSet<Basic> = f.free_symbols();
+    if !f.has(&Basic::atom(Head::ImaginaryUnit))
+        || free.len() != 1
+        || !free.contains(x)
+        || [a, b].iter().any(|end| !is_number(end) || !yes(end, Predicate::finite))
+        || !rational_function(f, std::slice::from_ref(x))
+    {
+        return Ok(false);
+    }
+    let Some(fraction) = crate::integrals::residues::rational_function(f, x)? else {
+        return Ok(false);
+    };
+    // I in a factor whose product is real, 1/((x - I)**2*(x + I)**2), is
+    // not one (the other methods have its real forms)
+    let mut coefficients: Vec<Basic> = fraction.numerator.coeffs();
+    coefficients.extend(fraction.denominator.coeffs());
+    Ok(coefficients.iter().any(|c| !yes(c, Predicate::extended_real)))
+}
+
+/// Whether `f` is a rational function of `x` with parameters and `I` in its
+/// coefficients over a finite range with numerical ends: the integrals which
+/// [`crate::integrals::residues::finite_rational_integral`] tries first, the
+/// other methods following when it has no value
+/// (`_parametric_complex_rational`).
+fn is_parametric_complex_rational(f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyResult<bool> {
+    let i_unit: Basic = Basic::atom(Head::ImaginaryUnit);
+    let free: BTreeSet<Basic> = f.free_symbols();
+    if !f.has(&i_unit)
+        || free.len() < 2
+        || !free.contains(x)
+        || [a, b].iter().any(|end| !is_number(end) || !yes(end, Predicate::finite))
+        || !rational_function(f, std::slice::from_ref(x))
+    {
+        return Ok(false);
+    }
+    let Some(fraction) = crate::integrals::residues::rational_function(f, x)? else {
+        return Ok(false);
+    };
+    let mut coefficients: Vec<Basic> = fraction.numerator.coeffs();
+    coefficients.extend(fraction.denominator.coeffs());
+    Ok(coefficients.iter().any(|c| c.has(&i_unit)))
+}
+
 /// [`conditional_integral`] by the methods on the range as it is given, the
 /// equalities of the assumptions applied (`_conditional_integral`).
 #[allow(clippy::too_many_arguments)]
@@ -6699,6 +7153,19 @@ fn conditional_integral_on_range(
         }
     }
     if parametric || (found.is_some() && integrator.cases_found.get()) {
+        return Ok(found);
+    }
+    if found.is_none() && is_complex_rational(&f, x, &a, &b)? {
+        // the partial fractions at the poles are the whole method there
+        // ([`Integrator::integrate`]); the last one spent 8 s on the
+        // antiderivative of 1/(x**13 + x + I) in RootSum
+        return Ok(None);
+    }
+    if found.is_some() && is_parametric_complex_rational(&f, x, &a, &b)? {
+        // the condition is that of the values of the parameters at which a
+        // pole lies on the range and the integral has no value (Ne(a, 0)
+        // for 1/(x - 1/2 - a*I) over (0, 1)): the last method's value there
+        // cannot be checked, and it was I*pi at a = 0
         return Ok(found);
     }
     let fallback: Option<ConditionalValue> = guarded(integrator.last(&f, x, &a, &b, 0)?, &guard, assumptions)?;

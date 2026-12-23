@@ -67,7 +67,13 @@ pub fn set_rule(p: &PrettyPrinter, e: &Basic, ctx: &PrettyContext) -> PolyResult
             let sets: &[Basic] = e.args();
             if !sets.is_empty() && sets.iter().all(|x| *x == sets[0]) {
                 // the power of a set: the base is bracketed like any base
-                return Ok(Some(raised(p, &sets[0], &Picture::of(&sets.len().to_string()), ctx)?));
+                return Ok(Some(raised(
+                    p,
+                    &sets[0],
+                    &Picture::of(&sets.len().to_string()),
+                    ctx,
+                    true,
+                )?));
             }
             operation(p, sets, ctx, &s.atom("Multiplication", "x"))?
         }

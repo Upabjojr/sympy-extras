@@ -217,7 +217,7 @@ fn step_time(shared: Option<&SharedTime>) -> Option<f64> {
 /// done) (`tidy`).
 pub fn tidy(value: &Basic, assumptions: &[Basic], condition: &Basic, shared: Option<&SharedTime>) -> R {
     use Function as F;
-    if legendre_reduction(value) {
+    if legendre_reduction(value) || logarithms_at_roots(value) {
         return Ok(value.clone());
     }
     if collected_radicals(value) {
@@ -333,7 +333,7 @@ const LEGENDRE_SIZE: i64 = 100;
 /// roots and logarithms, which it leaves nearly as it is. (The cases which take no time get no share of the time
 /// the cases have together, [`SharedTime`]) (`takes_time`).
 pub fn takes_time(value: &Basic) -> bool {
-    !value.args().is_empty() && !legendre_reduction(value) && !collected_radicals(value)
+    !value.args().is_empty() && !legendre_reduction(value) && !collected_radicals(value) && !logarithms_at_roots(value)
 }
 
 /// The size from which a value in square roots, logarithms and inverse
@@ -435,6 +435,22 @@ pub fn collected_radicals(value: &Basic) -> bool {
 pub fn legendre_reduction(value: &Basic) -> bool {
     use Function as F;
     has_fn(value, &[F::EllipticF, F::EllipticPi, F::EllipticE, F::EllipticK]) && size(value) >= LEGENDRE_SIZE
+}
+
+/// Whether `value` is a constant in logarithms at `CRootOf` numbers, as the
+/// partial fractions of a rational function whose roots have no handy
+/// radicals write it. The simplifications have nothing for it and spent
+/// seconds on each `CRootOf` (the bug: the integral of `1/(x**4 + 2*I*x +
+/// 1)` over `(0, 1)`, found in a fraction of a second, was tidied for
+/// sixteen) (`_logarithms_at_roots`).
+fn logarithms_at_roots(value: &Basic) -> bool {
+    use Function as F;
+    value.free_symbols().is_empty()
+        && has_head(value, &|n| matches!(n.head(), Head::ComplexRootOf(_)))
+        && has_fn(value, &[F::Log])
+        && !has_head(value, &|n| {
+            matches!(n.head(), Head::Function(_)) && !matches!(func(n), Some(F::Log | F::Atan | F::Abs))
+        })
 }
 
 /// [`tidy`] with a safety net: the tidied value when it cannot be told
@@ -741,6 +757,13 @@ fn has_complex_unit(e: &Basic) -> bool {
 pub fn real_constant(value: &Basic) -> R {
     if !value.free_symbols().is_empty() || !has_complex_unit(value) {
         return Ok(value.clone());
+    }
+    if let Some((real, imaginary)) = crate::numeric::reliable_complex(value, 15, &[]) {
+        if imaginary.abs() > 1e-6 * real.abs().max(1.0) {
+            // not a real number: no real form to find (the value of 1/(x**2 + I) over (0, 1) spent seconds in the
+            // simplification)
+            return Ok(value.clone());
+        }
     }
     let hints = crate::core::function::Hints {
         mul: false,

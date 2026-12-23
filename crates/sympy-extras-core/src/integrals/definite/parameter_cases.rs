@@ -938,6 +938,57 @@ impl ParameterCases {
         })
     }
 
+    /// Whether an exponential in the integrand has an exponent with a pole in
+    /// `x` (`exp(a/x)`) (`_has_essential_singularity`).
+    fn has_essential_singularity(&self) -> bool {
+        self.f.preorder().iter().any(|node| {
+            node.is_function(Function::Exp)
+                && node.has(&self.x)
+                && !polynomial_in(&node.args()[0], std::slice::from_ref(&self.x))
+        })
+    }
+
+    /// `oo` or `-oo` where the integrand of a cell grows like an exponential
+    /// of a pole and keeps one sign ([`super::Integrator`]'s
+    /// `exponential_divergence`), `None` otherwise (`_exponential_infinity`).
+    fn exponential_infinity(&self, i: usize) -> OptR {
+        let condition: Basic = self.states[i].cell.condition(&self.p)?;
+        let under: Vec<Basic> = with(&self.assumptions, std::slice::from_ref(&condition));
+        let integrator = super::Integrator::new(&under, true, false, false, false, true);
+        let found: Option<ConditionalValue> = integrator.exponential_divergence(&self.f, &self.x, &self.a, &self.b)?;
+        Ok(found
+            .filter(|v| is_true_b(&v.condition) && infinite(&v.value))
+            .map(|v| v.value))
+    }
+
+    /// The value of the methods on the integral under the condition of the
+    /// cell, in the positive symbol of a half-line (the forms of Mellin's
+    /// method and of the incomplete gamma functions need the sign of the
+    /// coefficient of the pole of the exponent) (`_methods_in_cell`).
+    fn methods_in_cell(&self, i: usize) -> OptR {
+        let usable = |found: Option<ConditionalValue>| -> Option<Basic> {
+            let polar = |n: &Basic| n.is_function(Function::ExpPolar);
+            found
+                .filter(|v| is_true_b(&v.condition) && !has_integral(&v.value) && !v.value.preorder().iter().any(polar))
+                .map(|v| v.value)
+        };
+        let cell: &Cell = &self.states[i].cell;
+        if let Some((s, forward, backward)) = self.substitution(cell)? {
+            let g: Basic = xr(&self.f, &[(self.p.clone(), forward)])?;
+            let found: Option<ConditionalValue> =
+                conditional_integral(&g, &self.x, &self.a, &self.b, &self.assumptions, false, false, false)?;
+            return match usable(found) {
+                None => Ok(None),
+                Some(value) => xr(&value, &[(s, backward)]).map(Some),
+            };
+        }
+        let condition: Basic = cell.condition(&self.p)?;
+        let under: Vec<Basic> = with(&self.assumptions, std::slice::from_ref(&condition));
+        Ok(usable(conditional_integral(
+            &self.f, &self.x, &self.a, &self.b, &under, false, false, false,
+        )?))
+    }
+
     /// The antiderivative of `log(P)*R` by parts, or of a rational function
     /// ([`crate::integrals::logarithmic::rational_antiderivative`]), in the
     /// forms of the cell of the `sample`: the signs of the discriminants,
@@ -1314,7 +1365,23 @@ impl ParameterCases {
         };
         if inside.is_some() {
             let shared: Option<Basic> = self.shared_antiderivative()?;
-            self.offer_limit_values(i, shared, &within, inside.as_deref(), None, None)?;
+            if self.offer_limit_values(i, shared, &within, inside.as_deref(), None, None)? {
+                return Ok(());
+            }
+        }
+        if self.has_essential_singularity() {
+            // an exponential whose exponent has a pole: the integral by the
+            // methods in the cell, where the sign of the coefficient of the
+            // pole is known (the bug: x*exp(2*a/x**3) over (0, 2) had no
+            // value for a < 0, which the methods give under a < 0 at once,
+            // the antiderivative having no limit at 0 in its forms)
+            let in_cell: Option<Basic> = {
+                let this: &ParameterCases = self;
+                this.timed.attempt(4.0, || this.methods_in_cell(i))?.flatten()
+            };
+            if let Some(in_cell) = in_cell {
+                self.offer(i, &in_cell)?;
+            }
         }
         Ok(())
     }
@@ -1574,7 +1641,7 @@ impl ParameterCases {
         if has_nan_or_zoo(&g) {
             return Ok(None);
         }
-        let Some(parts_found) = crate::integrals::parameterline::singular_polynomials(&g, &self.x, None) else {
+        let Some(parts_found) = crate::integrals::parameterline::singular_polynomials(&g, &self.x, None, false)? else {
             return Ok(None);
         };
         let mut zeros: Vec<Point> = Vec::new();
@@ -1908,6 +1975,18 @@ impl ParameterCases {
             // a cut at which the integral of a root diverges to a signed infinity (a rational integrand keeps its
             // unevaluated integral there, as before: 1/(t**2 - a) over (0, 1) at a = 1)
             let Some(cut) = self.states[i].cell.point.clone() else {
+                if self.states[i].divergent == Some(true)
+                    && self.states[i].value.is_none()
+                    && self.has_essential_singularity()
+                {
+                    // an interval in which an exponential grows faster than
+                    // every power at a pole of its exponent: the signed
+                    // infinity, as the methods give it under the condition of
+                    // the cell (the bug: exp(-a**2/t) over (-1, 1) lost its
+                    // value oo off a = 0 when the line took the exponentials
+                    // of rational functions)
+                    self.states[i].value = self.exponential_infinity(i)?;
+                }
                 continue;
             };
             if self.states[i].divergent == Some(true) && is_rational_number(&cut) && self.has_half_powers() {

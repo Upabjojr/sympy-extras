@@ -62,6 +62,27 @@ fn fresh(used: &[String]) -> Basic {
     symbol(&name)
 }
 
+/// The conditions `d != 0` for the numerators of the bases `d` of the
+/// negative powers of `objective`: where the function is defined. The normal
+/// form of the objective cancels the common factors of its numerator and
+/// denominator, and with them the points where the function, as written, is
+/// undefined (`(x**2 - 1)/(x - 1)` at `x = 1`), which this restores
+/// (`_defined`).
+fn defined(objective: &Basic) -> PolyResult<Vec<Basic>> {
+    let mut found: Vec<Basic> = Vec::new();
+    for node in objective.preorder() {
+        if node.is_pow()
+            && crate::core::expr::is(&node.args()[1], crate::core::assumptions::Predicate::negative) == Some(true)
+        {
+            let (numerator, _) = crate::simplify::radsimp::fraction(&normal(&node.args()[0])?)?;
+            if !numerator.free_symbols().is_empty() && !found.contains(&numerator) {
+                found.push(numerator);
+            }
+        }
+    }
+    Ok(found.iter().map(|n| rel(RelOp::Ne, n, &int(0))).collect())
+}
+
 struct Problem {
     variables: Vec<Basic>,
     value: Basic,
@@ -100,6 +121,11 @@ impl Problem {
         )];
         if !denominator.free_symbols().is_empty() {
             parts.push(rel(RelOp::Ne, &denominator, &int(0)));
+        }
+        for nonzero in defined(objective)? {
+            if !parts.contains(&nonzero) {
+                parts.push(nonzero);
+            }
         }
         if *condition != boolean(true) {
             parts.push(condition.clone());
@@ -260,12 +286,26 @@ fn parametric(
             "every symbol is a variable or a parameter, and none is both".to_string(),
         ));
     }
-    let (_, denominator) = crate::simplify::radsimp::fraction(&normal(f)?)?;
+    let (numerator, denominator) = crate::simplify::radsimp::fraction(&normal(f)?)?;
     if !denominator.is_rational_class() {
         return Err(PolyError::NotImplemented(
             "a parametric optimum of a rational function: the objective must be a polynomial".to_string(),
         ));
     }
+    // a polynomial written as a quotient: undefined where the cancelled
+    // denominators vanish
+    let mut conditions: Vec<Basic> = Vec::new();
+    if *condition != boolean(true) {
+        conditions.push(condition.clone());
+    }
+    let nonzero: Vec<Basic> = defined(f)?;
+    let restricted: Basic = if nonzero.is_empty() {
+        condition.clone()
+    } else {
+        conditions.extend(nonzero);
+        Basic::new(Head::And, conditions)
+    };
+    let condition: &Basic = &restricted;
     let mut used: Vec<String> = symbols.iter().map(|s| s.to_string()).collect();
     used.extend(chosen.iter().map(|s| s.to_string()));
     used.extend(names.iter().map(|s| s.to_string()));
@@ -273,8 +313,9 @@ fn parametric(
     let inner: Vec<(Quantifier, Basic)> = chosen.iter().map(|v| (Quantifier::Forall, v.clone())).collect();
     let mut beyond: Vec<(Quantifier, Basic)> = vec![(Quantifier::Forall, bound.clone())];
     beyond.extend(chosen.iter().map(|v| (Quantifier::Exists, v.clone())));
-    let mut within: Basic = rel(if lowest { RelOp::Ge } else { RelOp::Le }, f, &bound);
-    let mut outside: Basic = rel(if lowest { RelOp::Lt } else { RelOp::Gt }, f, &bound);
+    let polynomial: Basic = crate::core::mul::div(&numerator, &denominator)?;
+    let mut within: Basic = rel(if lowest { RelOp::Ge } else { RelOp::Le }, &polynomial, &bound);
+    let mut outside: Basic = rel(if lowest { RelOp::Lt } else { RelOp::Gt }, &polynomial, &bound);
     if *condition != boolean(true) {
         within = Basic::new(Head::Implies, vec![condition.clone(), within]);
         outside = Basic::new(Head::And, vec![condition.clone(), outside]);

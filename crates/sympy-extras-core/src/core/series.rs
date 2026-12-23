@@ -577,7 +577,7 @@ pub(crate) fn eval_as_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, c
                     return Ok(found);
                 }
             }
-            generic_leading_term(e, x, logx)
+            generic_leading_term(e, x, logx, cdir)
         }
         Head::Undefined(_) => Ok(e.clone()),
         Head::Subs => {
@@ -1072,24 +1072,80 @@ fn hyper_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basi
 }
 
 /// The value of `arg` at `x = 0`; where the substitution gives `nan`
-/// (`sin(x)/x`) and the leading term is a finite constant, that constant
-/// (`_value_at_zero`).
-pub(crate) fn value_at_zero(arg: &Basic, x: &Basic) -> R {
+/// (`sin(x)/x`) and the leading term is a finite constant, that constant;
+/// where `arg` may jump at `x = 0` (see [`one_sided_value`]), the constant
+/// leading term from the side `cdir` (`_value_at_zero`).
+pub(crate) fn value_at_zero(arg: &Basic, x: &Basic, cdir: &Basic) -> R {
     let x0: Basic = crate::polys::polytools::cancel(&subs(arg, x, &Basic::zero())?, &[])?;
     if matches!(x0.head(), Head::NaN) {
         let leading: Basic = as_leading_term(arg, std::slice::from_ref(x), None, &Basic::zero())?;
         if !leading.has(x) && is(&leading, Predicate::finite) == Some(true) {
             return Ok(leading);
         }
+        return Ok(x0);
     }
-    Ok(x0)
+    one_sided_value(arg, x, &x0, cdir)
 }
 
-pub(crate) fn generic_leading_term_pub(f: &Basic, x: &Basic, logx: Option<&Basic>) -> R {
-    generic_leading_term(f, x, logx)
+/// Whether `arg` has a function of `x` which may jump where its argument
+/// is a real number (`floor`, `ceiling`, `frac`, `sign`, `Heaviside`,
+/// `acot` at 0; `atan` at an infinity is `AccumBounds(-pi/2, pi/2)` by
+/// substitution) (`_may_jump`).
+fn may_jump(arg: &Basic, x: &Basic) -> bool {
+    arg.preorder().iter().any(|node| {
+        matches!(
+            node.head(),
+            Head::Function(
+                Function::Floor
+                    | Function::Ceiling
+                    | Function::Frac
+                    | Function::Sign
+                    | Function::Heaviside
+                    | Function::Acot
+            )
+        ) && node.has(x)
+    })
 }
 
-fn generic_leading_term(f: &Basic, x: &Basic, logx: Option<&Basic>) -> R {
+/// The value `x0` of `arg` at `x = 0` found by substitution, replaced by
+/// the constant leading term of `arg` from the side `cdir` when `arg` has a
+/// function which may jump there (the substitution gives the value at the
+/// point, not the one-sided limit: `acot(x)` is `pi/2` at 0 and tends to
+/// `-pi/2` from the left, `floor(x)` is 0 and tends to `-1`; `sin(acot(x))`
+/// at 0 from the left was 1, SymPy has the same for `exp` and `gamma`)
+/// (`one_sided_value`).
+pub(crate) fn one_sided_value(arg: &Basic, x: &Basic, x0: &Basic, cdir: &Basic) -> R {
+    let bounded: bool = x0.preorder().iter().any(|n| matches!(n.head(), Head::AccumBounds));
+    if !(bounded || may_jump(arg, x)) {
+        return Ok(x0.clone());
+    }
+    let leading: Basic = match as_leading_term(arg, std::slice::from_ref(x), None, cdir) {
+        Ok(leading) => leading,
+        Err(err) if caught(&err, true, true, false, true) => return Ok(x0.clone()),
+        Err(err) => return Err(err),
+    };
+    if !leading.has(x) && is(&leading, Predicate::finite) == Some(true) {
+        return Ok(leading);
+    }
+    let (c, e) = crate::solvers::solvers::as_coeff_exponent(&leading, x)?;
+    if !c.has(x) && is(&e, Predicate::positive) == Some(true) {
+        // (a vanishing argument: atan(cos(atan(x))) at oo was AccumBounds(0, pi/4), the bounds of cos at
+        // AccumBounds(-pi/2, pi/2))
+        return Ok(Basic::zero());
+    }
+    Ok(x0.clone())
+}
+
+pub(crate) fn generic_leading_term_pub(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
+    generic_leading_term(f, x, logx, cdir)
+}
+
+/// The function itself, unless an argument vanishes at `x = 0`: then the
+/// class needs a rule of its own. An argument which jumps at `x = 0`
+/// (`floor(x) + 1/3`) is replaced by its value from the side `cdir` (the
+/// function was taken at the point: `zeta(floor(x) + 13/3)` at 0 from the
+/// left was `zeta(13/3)`, SymPy has the same) (`_generic_leading_term`).
+fn generic_leading_term(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
     let o: Basic = order_at_zero(&Basic::one(), x)?;
     for a in f.args() {
         let l: Basic = lt(a, x, logx, &Basic::zero())?;
@@ -1107,6 +1163,23 @@ fn generic_leading_term(f: &Basic, x: &Basic, logx: Option<&Basic>) -> R {
                 f.class_name()
             )));
         }
+    }
+    let mut sided: Vec<Basic> = Vec::new();
+    let mut moved: bool = false;
+    for a in f.args() {
+        if crate::core::expr::is_expr(a) && a.has(x) {
+            let at: Basic = subs(a, x, &Basic::zero())?;
+            let one: Basic = one_sided_value(a, x, &at, cdir)?;
+            if one != at {
+                moved = true;
+                sided.push(one);
+                continue;
+            }
+        }
+        sided.push(a.clone());
+    }
+    if moved {
+        return crate::core::function::rebuild_evaluated(f, sided);
     }
     Ok(f.clone())
 }
@@ -1370,7 +1443,9 @@ fn pow_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) ->
 }
 
 fn exp_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
-    let arg: Basic = lt(&cancel(&e.args()[0])?, x, logx, &Basic::zero())?;
+    // (the leading term of the argument from the side cdir: exp(acot(x)) and exp(floor(x)) at 0 from the
+    // left were exp(pi/2) and 1, the leading terms of acot(x) and floor(x) from the right; SymPy has the same)
+    let arg: Basic = lt(&cancel(&e.args()[0])?, x, logx, cdir)?;
     let mut arg0: Basic = subs(&arg, x, &Basic::zero())?;
     if matches!(arg.head(), Head::NaN) {
         return Ok(Basic::nan());
@@ -2781,9 +2856,16 @@ fn log_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic)
         Some(v) => v.clone(),
         None => log(x)?,
     };
+    // (a leading coefficient with t in logarithms, 1 + 1/log(t) for log(1 + 1/log(x)), is written in x: the
+    // dummy t was left in the series)
+    let a_x: Basic = if a.has(&t) {
+        subs(&a, &t, &div(x, &cdir)?)?
+    } else {
+        a.clone()
+    };
     if !yes(&d, Predicate::positive) {
         let res: Basic = add(&[
-            log(&a)?,
+            log(&a_x)?,
             neg(&mul(&[b.clone(), log(&cdir)?])?)?,
             mul(&[b.clone(), logx_.clone()])?,
         ])?;
@@ -2822,7 +2904,7 @@ fn log_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic)
         kk += 1;
     }
     let mut res: Basic = add(&[
-        log(&a)?,
+        log(&a_x)?,
         neg(&mul(&[b.clone(), log(&cdir)?])?)?,
         mul(&[b.clone(), logx_])?,
     ])?;

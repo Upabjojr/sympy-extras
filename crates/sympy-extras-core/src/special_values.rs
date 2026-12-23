@@ -21,6 +21,9 @@ type R = PolyResult<Basic>;
 /// A point: the values of some parameters, sorted by the names.
 pub type Point = Vec<(Basic, Basic)>;
 
+/// Closed intervals of the parameters, `a` in `(-1.0, 1.0)`.
+type Windows = Vec<(Basic, (f64, f64))>;
+
 /// The computation of the value at a point under the assumptions there.
 pub type Compute<'a> = &'a dyn Fn(&Point, &[Basic]) -> PolyResult<Option<Basic>>;
 
@@ -29,13 +32,23 @@ const CANDIDATE_SECONDS: f64 = 2.0;
 const BUDGET_SHARE: f64 = 0.1;
 const REMAINING_SHARE: f64 = 0.5;
 const MAX_RADICAL_DEGREE: i64 = 2;
+/// The most operations of a real root in radicals of a polynomial of a
+/// higher degree which is listed (`-3*2**(1/3)/2`, the root of the
+/// discriminant `4*a**3 + 27` of `x**3 + a*x + 1`, has 4; Cardano's forms of
+/// the roots of a general cubic have 15 and more).
+const MAX_RADICAL_OPS: i64 = 8;
+/// The largest degree of an irreducible polynomial whose real roots are
+/// listed as `CRootOf` (or cosines).
+const MAX_ALGEBRAIC_DEGREE: i64 = 6;
 
-struct Deadline {
+/// The end of a budget of seconds (in the units of the settings, like the
+/// time limits), or no end for `None` (`_Deadline`).
+pub(crate) struct Deadline {
     end: Option<Instant>,
 }
 
 impl Deadline {
-    fn new(seconds: Option<f64>) -> Deadline {
+    pub(crate) fn new(seconds: Option<f64>) -> Deadline {
         let scale: f64 = crate::settings::settings().time_scale;
         Deadline {
             end: seconds.map(|s| Instant::now() + Duration::from_secs_f64((s * scale).max(0.0))),
@@ -57,7 +70,7 @@ impl Deadline {
         })
     }
 
-    fn up(&self) -> bool {
+    pub(crate) fn up(&self) -> bool {
         self.left(None).is_some_and(|l| l <= 0.0)
     }
 }
@@ -78,9 +91,150 @@ fn rule(point: &Point) -> HashMap<Basic, Basic> {
     point.iter().cloned().collect()
 }
 
-/// `e` with the parameters replaced by their values (`_replaced`).
+/// `e` with the parameters replaced by their values, evaluated; at an
+/// algebraic value of degree three or more which is no radical
+/// ([`algebraic_value`]) the polynomials in its parameter reduced first by
+/// its minimal polynomial, so that the polynomials which vanish there are 0:
+/// `a**3 - 3*a + 1` at `a = 2*cos(2*pi/9)` is 0 (substituted, it is a sum of
+/// cosines which is not known to vanish) (`_replaced`, `replaced_at_point`).
 pub fn replaced(e: &Basic, point: &Point) -> R {
-    crate::core::function::xreplace_evaluated(e, &rule(point))
+    let mut reduced: Basic = e.clone();
+    for (p, v) in point {
+        if algebraic_value(v) {
+            reduced = reduced_at(&reduced, p, v)?;
+        }
+    }
+    crate::core::function::xreplace_evaluated(&reduced, &rule(point))
+}
+
+/// The condition `b` at the point (`_replaced_boolean`).
+fn replaced_boolean(b: &Basic, point: &Point) -> R {
+    crate::core::function::xreplace_evaluated(b, &rule(point))
+}
+
+/// Whether `v` is a number written with a `CRootOf` or with trigonometric
+/// functions: a point of [`algebraic_real_roots`] (or another number), whose
+/// polynomials do not vanish by themselves (`algebraic_value`).
+pub fn algebraic_value(v: &Basic) -> bool {
+    v.free_symbols().is_empty()
+        && has_head(v, &|n| {
+            matches!(
+                n.head(),
+                Head::ComplexRootOf(_) | Head::Function(Function::Cos | Function::Sin)
+            )
+        })
+}
+
+/// The coefficients of a polynomial in one symbol, by degree.
+type Coefficients = Vec<(i64, Basic)>;
+
+thread_local! {
+    /// The minimal polynomials of the algebraic values, by value.
+    static MINIMAL_POLYNOMIALS: RefCell<HashMap<Basic, Option<Coefficients>>> = RefCell::new(HashMap::new());
+}
+
+/// The coefficients of the minimal polynomial of `v`, by increasing degree;
+/// `None` when `v` is not found algebraic (`_minimal_coefficients`).
+fn minimal_coefficients(v: &Basic) -> PolyResult<Option<Coefficients>> {
+    if let Some(known) = MINIMAL_POLYNOMIALS.with(|m| m.borrow().get(v).cloned()) {
+        return Ok(known);
+    }
+    let found: Option<Coefficients> = match crate::polys::numberfields::minpoly::minimal_polynomial_coeffs(v) {
+        Ok(dense) => {
+            let n: usize = dense.len().saturating_sub(1);
+            let mut by_degree: Coefficients = Vec::new();
+            for (i, c) in dense.into_iter().enumerate() {
+                if !c.is_zero() {
+                    by_degree.push(((n - i) as i64, Basic::integer(c)));
+                }
+            }
+            by_degree.reverse();
+            Some(by_degree)
+        }
+        Err(err) if crate::solvers::kovacic::failure(&err) => None,
+        Err(err) => return Err(err),
+    };
+    MINIMAL_POLYNOMIALS.with(|m| m.borrow_mut().insert(v.clone(), found.clone()));
+    Ok(found)
+}
+
+/// The largest degree of the coefficients, 0 without any.
+fn largest_degree(cs: &[(i64, Basic)]) -> i64 {
+    cs.iter().map(|(d, _)| *d).max().unwrap_or(0)
+}
+
+/// `e` with its polynomials in `p` (the sums, products and powers
+/// polynomial in `p`) written as their remainders by the minimal polynomial
+/// of `v`, collected in `p` (`_reduced_at`).
+fn reduced_at(e: &Basic, p: &Basic, v: &Basic) -> R {
+    let Some(minimal) = minimal_coefficients(v)?.filter(|m| !m.is_empty()) else {
+        return Ok(e.clone());
+    };
+    reduced_node(e, p, &minimal, largest_degree(&minimal))
+}
+
+/// The remainder of the polynomial with the coefficients `cs` in `p` by the
+/// polynomial `minimal` of degree `d`.
+fn remainder_by(cs: Coefficients, p: &Basic, minimal: &[(i64, Basic)], d: i64) -> R {
+    use crate::core::add::{add, sub};
+    use crate::core::mul::{div, mul};
+    let lead: &Basic = &minimal.iter().find(|(k, _)| *k == d).expect("a leading coefficient").1;
+    let mut c: Coefficients = cs;
+    while !c.is_empty() && largest_degree(&c) >= d {
+        let k: i64 = largest_degree(&c);
+        let place: usize = c.iter().position(|(j, _)| *j == k).expect("the leading term");
+        let (_, top) = c.remove(place);
+        for (j, mj) in minimal {
+            if *j == d {
+                continue;
+            }
+            let taken: Basic = div(&mul(&[top.clone(), mj.clone()])?, lead)?;
+            let at: i64 = k - d + j;
+            let old: Basic = c
+                .iter()
+                .find(|(i, _)| *i == at)
+                .map_or_else(Basic::zero, |(_, u)| u.clone());
+            let value: Basic = crate::core::function::expand_default(&sub(&old, &taken)?)?;
+            match c.iter_mut().find(|(i, _)| *i == at) {
+                Some(entry) => entry.1 = value,
+                None => c.push((at, value)),
+            }
+        }
+        c.retain(|(_, u)| *u != Basic::zero());
+    }
+    let mut terms: Vec<Basic> = Vec::new();
+    for (j, cj) in &c {
+        terms.push(mul(&[cj.clone(), crate::core::power::pow(p, &Basic::int(*j))?])?);
+    }
+    add(&terms)
+}
+
+fn reduced_node(node: &Basic, p: &Basic, minimal: &[(i64, Basic)], d: i64) -> R {
+    if !node.free_symbols().contains(p) {
+        // (a CRootOf of a polynomial in p has p bound)
+        return Ok(node.clone());
+    }
+    let mut args: Vec<Basic> = Vec::new();
+    for a in node.args() {
+        args.push(if crate::core::expr::is_expr(a) {
+            reduced_node(a, p, minimal, d)?
+        } else {
+            a.clone()
+        });
+    }
+    let rebuilt: Basic = if args.as_slice() == node.args() {
+        node.clone()
+    } else {
+        crate::core::function::rebuild_evaluated(node, args)?
+    };
+    if (rebuilt.is_add() || rebuilt.is_mul() || rebuilt.is_pow()) && rebuilt.free_symbols().contains(p) {
+        if let Some(cs) = coefficients(&rebuilt, p)? {
+            if rebuilt.is_add() || largest_degree(&cs) >= d {
+                return remainder_by(cs, p, minimal, d);
+            }
+        }
+    }
+    Ok(rebuilt)
 }
 
 fn symbols(e: &Basic) -> BTreeSet<Basic> {
@@ -102,6 +256,13 @@ fn has_head(e: &Basic, p: &dyn Fn(&Basic) -> bool) -> bool {
 
 fn infinite(e: &Basic) -> bool {
     has_head(e, &|n| matches!(n.head(), Head::Infinity | Head::NegativeInfinity))
+}
+
+fn is_an_infinity(e: &Basic) -> bool {
+    matches!(
+        e.head(),
+        Head::Infinity | Head::NegativeInfinity | Head::ComplexInfinity
+    )
 }
 
 fn nan_or_zoo(e: &Basic) -> bool {
@@ -208,7 +369,7 @@ pub fn special_points(
     assumptions: &[Basic],
     seconds: Option<f64>,
 ) -> PolyResult<Vec<Point>> {
-    special_points_within(value, parameters, assumptions, &Deadline::new(seconds))
+    special_points_within(value, parameters, assumptions, &Deadline::new(seconds), &Vec::new())
 }
 
 fn special_points_within(
@@ -216,9 +377,16 @@ fn special_points_within(
     parameters: &[Basic],
     assumptions: &[Basic],
     deadline: &Deadline,
+    windows: &Windows,
 ) -> PolyResult<Vec<Point>> {
     let wanted: BTreeSet<Basic> = parameters.iter().cloned().collect();
-    points_of(&undefined_parts(value, &wanted)?, parameters, assumptions, deadline)
+    points_of(
+        &undefined_parts(value, &wanted)?,
+        parameters,
+        assumptions,
+        deadline,
+        windows,
+    )
 }
 
 /// The text by which the points are sorted.
@@ -233,6 +401,7 @@ fn points_of(
     parameters: &[Basic],
     assumptions: &[Basic],
     deadline: &Deadline,
+    windows: &Windows,
 ) -> PolyResult<Vec<Point>> {
     let wanted: BTreeSet<Basic> = parameters.iter().cloned().collect();
     let mut found: Vec<Point> = Vec::new();
@@ -240,7 +409,7 @@ fn points_of(
         if deadline.up() {
             break;
         }
-        for point in zeros(part, &wanted, deadline)? {
+        for point in zeros(part, &wanted, deadline, windows)? {
             if !found.contains(&point) && point_assumptions_within(&point, assumptions, deadline)?.is_some() {
                 found.push(point);
             }
@@ -291,7 +460,33 @@ pub(crate) fn undefined_parts(e: &Basic, parameters: &BTreeSet<Basic>) -> PolyRe
             // Integral((exp(a*t) - exp(2*a*t))/t, (t, 0, 1)), had no case at a = 0, where it is nan)
             Head::Function(Function::Ei | Function::Ci | Function::Chi) => push(node.args()[0].clone()),
             Head::Function(Function::Expint) if node.args().len() == 2 => push(node.args()[1].clone()),
+            // the first poles, at 0, -1, -2: of the gamma function (the bug: gamma(a) - gamma(a)/2**a, the
+            // integral of x**(a - 1)*(exp(-x) - exp(-2*x)) over (0, oo) for a > -1, had no case at a = 0,
+            // where it is nan and the integral log(2)), and of the incomplete one in its order
+            // (E*(a - 1)*lowergamma(a - 1, 1), in the sum of 1/RisingFactorial(a, k) from 0 to n, had no case
+            // at a = 1)
+            Head::Function(Function::Gamma | Function::LowerGamma) => {
+                for shift in 0..3 {
+                    push(crate::core::add::add(&[node.args()[0].clone(), Basic::int(shift)])?);
+                }
+            }
+            // (the logarithmic singularities at 1 and -1: 4*x*(3/(2*x) + (3*x - 3)*atanh(sqrt(x))/(2*x**(3/2)))/3,
+            // the sum of x**k/(k**2 - 1/4) from 1 for |x| <= 1, had no case at x = 1, where it is nan)
+            Head::Function(Function::Atanh | Function::Acoth) => {
+                push(crate::core::add::sub(&node.args()[0], &Basic::one())?);
+                push(crate::core::add::add(&[node.args()[0].clone(), Basic::one()])?);
+            }
             Head::Function(Function::LogIntegral) => push(crate::core::add::sub(&node.args()[0], &Basic::one())?),
+            // an infinity times factors with parameters: 0*oo at their zeros
+            // (the bug: oo*a, the integral of a*exp(1/x) over (0, 1), was nan
+            // at a = 0, where the integral is 0)
+            Head::Mul if node.args().iter().any(is_an_infinity) => {
+                for f in node.args() {
+                    if !is_an_infinity(f) {
+                        push(f.clone());
+                    }
+                }
+            }
             _ => {}
         }
         for a in node.args() {
@@ -325,8 +520,9 @@ fn condition_parts(condition: &Basic, parameters: &BTreeSet<Basic>) -> PolyResul
     Ok(parts)
 }
 
-/// The key of the zeros of a part: the part and the parameters.
-type ZerosKey = (Basic, Vec<Basic>);
+/// The key of the zeros of a part: the part, the parameters, the windows
+/// (the ends by their bits).
+type ZerosKey = (Basic, Vec<Basic>, Vec<(Basic, u64, u64)>);
 
 thread_local! {
     /// The zeros found inside [`shared_zeros`], `None` outside.
@@ -364,8 +560,13 @@ pub fn shared_zeros<T>(compute: impl FnOnce() -> T) -> T {
 
 /// The zeros of `part` in the parameters which are points of the parameters
 /// (`_zeros`). Inside [`shared_zeros`] the zeros of a part are computed once.
-fn zeros(part: &Basic, parameters: &BTreeSet<Basic>, deadline: &Deadline) -> PolyResult<Vec<Point>> {
-    let key: ZerosKey = (part.clone(), parameters.iter().cloned().collect());
+fn zeros(part: &Basic, parameters: &BTreeSet<Basic>, deadline: &Deadline, windows: &Windows) -> PolyResult<Vec<Point>> {
+    let mut ends: Vec<(Basic, u64, u64)> = windows
+        .iter()
+        .map(|(p, (low, high))| (p.clone(), low.to_bits(), high.to_bits()))
+        .collect();
+    ends.sort_by_cached_key(|(p, ..)| p.to_string());
+    let key: ZerosKey = (part.clone(), parameters.iter().cloned().collect(), ends);
     let (shared, known) = SHARED_ZEROS.with(|memo| match memo.borrow().as_ref() {
         None => (false, None),
         Some(memo) => (true, memo.get(&key).cloned()),
@@ -373,7 +574,7 @@ fn zeros(part: &Basic, parameters: &BTreeSet<Basic>, deadline: &Deadline) -> Pol
     if let Some(points) = known {
         return Ok(points);
     }
-    let found: Vec<Point> = part_zeros(part, parameters, deadline)?;
+    let found: Vec<Point> = part_zeros(part, parameters, deadline, windows)?;
     if shared && !deadline.up() {
         SHARED_ZEROS.with(|memo| {
             if let Some(memo) = memo.borrow_mut().as_mut() {
@@ -385,7 +586,12 @@ fn zeros(part: &Basic, parameters: &BTreeSet<Basic>, deadline: &Deadline) -> Pol
 }
 
 /// The zeros of [`zeros`], computed (`_part_zeros`).
-fn part_zeros(part: &Basic, parameters: &BTreeSet<Basic>, deadline: &Deadline) -> PolyResult<Vec<Point>> {
+fn part_zeros(
+    part: &Basic,
+    parameters: &BTreeSet<Basic>,
+    deadline: &Deadline,
+    windows: &Windows,
+) -> PolyResult<Vec<Point>> {
     let syms: BTreeSet<Basic> = symbols(part);
     if !syms.iter().any(|s| parameters.contains(s)) {
         return Ok(Vec::new());
@@ -420,12 +626,23 @@ fn part_zeros(part: &Basic, parameters: &BTreeSet<Basic>, deadline: &Deadline) -
         if g_syms.is_empty() || g_syms.iter().any(|s| !parameters.contains(s)) {
             continue;
         }
+        if g.is_function(Function::Abs) {
+            // |u| vanishes where u does, whose factors are looked into (the
+            // period 2*pi/Abs(a*b) of sin(a*b*x) had no case at a = 0 nor at
+            // b = 0)
+            for point in part_zeros(&g.args()[0], parameters, deadline, windows)? {
+                if !points.contains(&point) {
+                    points.push(point);
+                }
+            }
+            continue;
+        }
         // the base of a root is not factored by factor (the bug: the Wronskian sqrt(b**2 - 4*k**2) of the
         // general solution of y'' + b*y' + k**2*y = exp(x/2) gave no case at b = 2*k, b = -2*k)
         let found: Vec<Point> = if fractional {
-            zeros(&g, parameters, deadline)?
+            part_zeros(&g, parameters, deadline, windows)?
         } else {
-            factor_zeros(&g, &g_syms, deadline)?
+            factor_zeros(&g, &g_syms, deadline, windows)?
         };
         for point in found {
             if real_for_real_parameters(&point[0].1)? && !points.contains(&point) {
@@ -436,7 +653,10 @@ fn part_zeros(part: &Basic, parameters: &BTreeSet<Basic>, deadline: &Deadline) -
     Ok(points)
 }
 
-fn factor_zeros(g: &Basic, syms: &[Basic], deadline: &Deadline) -> PolyResult<Vec<Point>> {
+/// The zeros of an irreducible factor; of an infinite solution set
+/// (`sin(pi*a)`), the solutions inside the bounded window of the parameter,
+/// when there is one ([`windows_of`]) (`_factor_zeros`).
+fn factor_zeros(g: &Basic, syms: &[Basic], deadline: &Deadline, windows: &Windows) -> PolyResult<Vec<Point>> {
     if polynomial(g, syms) {
         let mut polynomials: Vec<(Basic, Vec<(i64, Basic)>)> = Vec::new();
         for p in syms {
@@ -464,6 +684,11 @@ fn factor_zeros(g: &Basic, syms: &[Basic], deadline: &Deadline) -> PolyResult<Ve
             }
         }
         if syms.len() != 1 {
+            if definite_form(g, syms)? {
+                return Ok(vec![point_of(
+                    syms.iter().map(|p| (p.clone(), Basic::zero())).collect(),
+                )]);
+            }
             return split_quadratic(&polynomials, deadline);
         }
         let (p, cs) = &polynomials[0];
@@ -472,15 +697,28 @@ fn factor_zeros(g: &Basic, syms: &[Basic], deadline: &Deadline) -> PolyResult<Ve
             return Ok(Vec::new());
         }
         let found: Vec<Basic> = crate::timeout::attempt_within(seconds, || real_roots(g, p))?.unwrap_or_default();
-        if found.is_empty() {
-            return Ok(Vec::new());
-        }
         let degree: i64 = degree_of(cs);
-        return Ok(found
-            .into_iter()
-            .filter(|r| degree <= MAX_RADICAL_DEGREE || is(r, Predicate::rational) == Some(true))
-            .map(|r| vec![(p.clone(), r)])
-            .collect());
+        // (a small real radical of a higher degree too: the bug was that 1/(x**3 + a*x + 1) had no case at
+        // the double root of the denominator, a = -3*2**(1/3)/2, where the RootSum of its antiderivative
+        // degenerates, its leading coefficient 4*a**3 + 27 zero)
+        let mut listed: Vec<Point> = Vec::new();
+        for r in found {
+            if degree <= MAX_RADICAL_DEGREE
+                || is(&r, Predicate::rational) == Some(true)
+                || crate::core::function::count_ops(&r)? <= MAX_RADICAL_OPS
+            {
+                listed.push(vec![(p.clone(), r)]);
+            }
+        }
+        if listed.is_empty() && degree > MAX_RADICAL_DEGREE {
+            // the real roots which are no small radicals (those of a**3 - 3*a + 1 are complex radicals,
+            // casus irreducibilis: the integral of exp((a**3 - 3*a + 1)*x) over (0, 1) had no case)
+            listed = algebraic_real_roots(cs, p)?
+                .into_iter()
+                .map(|r| vec![(p.clone(), r)])
+                .collect();
+        }
+        return Ok(listed);
     }
     for p in syms {
         let seconds: Option<f64> = deadline.left(Some(CANDIDATE_SECONDS));
@@ -492,9 +730,288 @@ fn factor_zeros(g: &Basic, syms: &[Basic], deadline: &Deadline) -> PolyResult<Ve
             if matches!(s.head(), Head::FiniteSet) && !s.args().is_empty() && s.args().len() <= MAX_POINTS {
                 return Ok(s.args().iter().map(|v| vec![(p.clone(), v.clone())]).collect());
             }
+            if let Some((_, window)) = windows.iter().find(|(q, _)| q == p) {
+                let inside: Vec<Basic> = solutions_inside(&s, *window)?.unwrap_or_default();
+                if !inside.is_empty() {
+                    return Ok(inside.into_iter().map(|v| vec![(p.clone(), v)]).collect());
+                }
+            }
         }
     }
     Ok(Vec::new())
+}
+
+/// Whether `g`, a polynomial in two or more parameters, is a sum of terms
+/// with numerical coefficients of one sign and even powers of every
+/// parameter, a pure power of each among them, without a constant term
+/// (`a**2 + b**2`, `-a**2 - a**2*b**2 - b**4`): over the reals it vanishes
+/// where all its parameters are 0 only, an isolated point (the sum of
+/// `1/(k*(k + a**2 + b**2))` had no case at `a = b = 0`, where it is
+/// `pi**2/6`) (`_definite_form`).
+pub(crate) fn definite_form(g: &Basic, syms: &[Basic]) -> PolyResult<bool> {
+    let terms: Vec<Basic> = crate::core::expr::terms_of(&crate::core::function::expand_default(g)?);
+    if terms.is_empty() {
+        return Ok(false);
+    }
+    let mut signs: BTreeSet<bool> = BTreeSet::new();
+    let mut pure: BTreeSet<Basic> = BTreeSet::new();
+    for t in &terms {
+        let mut rest: Basic = t.clone();
+        let mut powers: Vec<Basic> = Vec::new();
+        for s in syms {
+            let (c, k) = crate::solvers::solvers::as_coeff_exponent(&rest, s)?;
+            let Some(k) = as_int(&k).filter(|k| *k >= 0 && k % 2 == 0) else {
+                return Ok(false);
+            };
+            if c.has(s) {
+                return Ok(false);
+            }
+            if k != 0 {
+                powers.push(s.clone());
+            }
+            rest = c;
+        }
+        if let [only] = powers.as_slice() {
+            pure.insert(only.clone());
+        }
+        if rest == *t || !rest.is_rational_class() {
+            // (a constant term, or a coefficient which is not a number)
+            return Ok(false);
+        }
+        signs.insert(is(&rest, Predicate::positive) == Some(true));
+    }
+    // (a pure power of each parameter: a**2*b**2 + b**4 is zero on the line b = 0)
+    Ok(signs.len() == 1 && syms.iter().all(|s| pure.contains(s)))
+}
+
+/// The real roots of an irreducible polynomial with rational coefficients
+/// of degree three to [`MAX_ALGEBRAIC_DEGREE`]: those of a cubic with three
+/// real roots by cosines when the angle is a rational multiple of `pi`
+/// (`2*cos(2*pi/9)` for `a**3 - 3*a + 1`, DLMF 1.11.iii), the others as
+/// `CRootOf` (`_algebraic_real_roots`).
+fn algebraic_real_roots(cs: &[(i64, Basic)], p: &Basic) -> PolyResult<Vec<Basic>> {
+    use crate::core::add::{add, sub};
+    use crate::core::mul::{div, mul};
+    use crate::core::power::pow;
+    use crate::numbers::{rat, Rat};
+    let degree: i64 = largest_degree(cs);
+    if degree > MAX_ALGEBRAIC_DEGREE || !cs.iter().all(|(_, c)| c.is_rational_class()) {
+        return Ok(Vec::new());
+    }
+    if degree == 3 {
+        let get = |d: i64| -> Rat {
+            cs.iter()
+                .find(|(k, _)| *k == d)
+                .and_then(|(_, c)| c.as_rational().cloned())
+                .unwrap_or(Rat::ZERO)
+        };
+        let (c3, c2, c1, c0) = (get(3), get(2), get(1), get(0));
+        let n = |k: i64| rat(k, 1);
+        let shift: Rat = &c2 / (n(3) * &c3);
+        let big_p: Rat = (n(3) * &c3 * &c1 - &c2 * &c2) / (n(3) * &c3 * &c3);
+        let big_q: Rat =
+            (n(2) * &c2 * &c2 * &c2 - n(9) * &c3 * &c2 * &c1 + n(27) * &c3 * &c3 * &c0) / (n(27) * &c3 * &c3 * &c3);
+        if n(4) * &big_p * &big_p * &big_p + n(27) * &big_q * &big_q < Rat::ZERO {
+            let root: Basic = pow(&Basic::from_rational(n(-3) / &big_p), &Basic::half())?;
+            let cosine: Basic = mul(&[Basic::from_rational(n(3) * &big_q / (n(2) * &big_p)), root])?;
+            let angle: Basic = crate::functions::elementary::inverse::acos(&cosine)?;
+            if !has_head(&angle, &|m| m.is_function(Function::Acos)) {
+                let scale: Basic = mul(&[
+                    Basic::int(2),
+                    pow(&Basic::from_rational(-(&big_p / n(3))), &Basic::half())?,
+                ])?;
+                let mut found: Vec<Basic> = Vec::new();
+                for k in 0..3 {
+                    let turned: Basic = sub(
+                        &div(&angle, &Basic::int(3))?,
+                        &mul(&[Basic::from_rational(rat(2 * k, 3)), Basic::pi()])?,
+                    )?;
+                    let wave: Basic = crate::functions::elementary::trigonometric::cos(&turned)?;
+                    found.push(sub(
+                        &mul(&[scale.clone(), wave])?,
+                        &Basic::from_rational(shift.clone()),
+                    )?);
+                }
+                let mut valued: Vec<(f64, Basic)> = Vec::new();
+                for r in found {
+                    let Some(value) = to_float(&r) else {
+                        return Err(PolyError::Type(format!("cannot convert {} to a float", r)));
+                    };
+                    valued.push((value, r));
+                }
+                valued.sort_by(|a, b| a.0.total_cmp(&b.0));
+                return Ok(valued.into_iter().map(|(_, r)| r).collect());
+            }
+        }
+    }
+    let mut terms: Vec<Basic> = Vec::new();
+    for (k, c) in cs {
+        terms.push(mul(&[c.clone(), pow(p, &Basic::int(*k))?])?);
+    }
+    crate::polys::complexrootof::real_roots(&add(&terms)?, Some(p), true)
+}
+
+/// `float(e)`, `None` for an expression which is not a finite real number.
+fn to_float(e: &Basic) -> Option<f64> {
+    let (re, im) = crate::core::evalf::parts(&crate::core::evalf::numeric_value(e, 53)?);
+    let value: f64 = re.to_f64().value();
+    (im.to_f64().value() == 0.0 && value.is_finite()).then_some(value)
+}
+
+/// `(c1, c0)` for `e = c1*p + c0` with numbers `c1` and `c0`, `c1` not zero
+/// identically.
+fn numerical_line(e: &Basic, p: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
+    let Some(cs) = coefficients(e, p)? else {
+        return Ok(None);
+    };
+    let of = |d: i64| cs.iter().find(|(k, _)| *k == d).map(|(_, c)| c.clone());
+    if cs.iter().map(|(d, _)| *d).max() != Some(1) || cs.iter().any(|(_, c)| !c.free_symbols().is_empty()) {
+        return Ok(None);
+    }
+    Ok(of(1).map(|c1| (c1, of(0).unwrap_or_else(Basic::zero))))
+}
+
+/// The bounded intervals of the parameters which the conjunctions of
+/// `conditions` state (`(a > -1) & (a < 1)`, `Max(0, a) < Min(1, a + 1)`:
+/// `a` in `[-1, 1]`), closed whatever the relations (the condition at a
+/// point decides); the relations read are those between sides whose
+/// difference is linear in one parameter, with numerical coefficients
+/// (`_windows`).
+fn windows_of(conditions: &[Basic], parameters: &[Basic]) -> PolyResult<Windows> {
+    let mut lower: Vec<(Basic, f64)> = Vec::new();
+    let mut upper: Vec<(Basic, f64)> = Vec::new();
+    let parts_of = |e: &Basic, f: Function| -> Vec<Basic> {
+        if e.is_function(f) {
+            e.args().to_vec()
+        } else {
+            vec![e.clone()]
+        }
+    };
+    for condition in conditions {
+        let conjuncts: Vec<Basic> = if matches!(condition.head(), Head::And) {
+            condition.args().to_vec()
+        } else {
+            vec![condition.clone()]
+        };
+        for c in &conjuncts {
+            // small - big < 0, for each pair of a Max on the small side and a
+            // Min on the big one
+            let (small, big): (&Basic, &Basic) = match c.head() {
+                Head::Relational(RelOp::Gt | RelOp::Ge) => (&c.args()[1], &c.args()[0]),
+                Head::Relational(RelOp::Lt | RelOp::Le) => (&c.args()[0], &c.args()[1]),
+                _ => continue,
+            };
+            for u in parts_of(small, Function::Max) {
+                for v in parts_of(big, Function::Min) {
+                    let difference: Basic = crate::core::function::expand_default(&crate::core::add::sub(&u, &v)?)?;
+                    let syms: Vec<Basic> = sorted(&symbols(&difference));
+                    let [p] = syms.as_slice() else {
+                        continue;
+                    };
+                    if !parameters.contains(p) {
+                        continue;
+                    }
+                    let Some((c1, c0)) = numerical_line(&difference, p)? else {
+                        continue;
+                    };
+                    let (Some(c1), Some(c0)) = (to_float(&c1), to_float(&c0)) else {
+                        continue;
+                    };
+                    let bound: f64 = -c0 / c1;
+                    if !bound.is_finite() {
+                        continue;
+                    }
+                    // c1*p + c0 < 0: p < bound for c1 > 0, p > bound for c1 < 0
+                    let side: &mut Vec<(Basic, f64)> = if c1 > 0.0 { &mut upper } else { &mut lower };
+                    match side.iter_mut().find(|(q, _)| q == p) {
+                        Some((_, known)) => *known = if c1 > 0.0 { known.min(bound) } else { known.max(bound) },
+                        None => side.push((p.clone(), bound)),
+                    }
+                }
+            }
+        }
+    }
+    let mut found: Windows = Vec::new();
+    for (p, low) in lower {
+        if let Some((_, high)) = upper.iter().find(|(q, high)| *q == p && low <= *high) {
+            found.push((p, (low, *high)));
+        }
+    }
+    Ok(found)
+}
+
+/// The elements in the closed `window` of a union of images of the integers
+/// under linear maps `c1*k + c0` (the zeros of `sin(pi*a)`), at most
+/// [`MAX_POINTS`] of them, in increasing order; `None` for a set of another
+/// form (`_solutions_inside`).
+fn solutions_inside(solutions: &Basic, window: (f64, f64)) -> PolyResult<Option<Vec<Basic>>> {
+    let parts: Vec<Basic> = if matches!(solutions.head(), Head::Union) {
+        solutions.args().to_vec()
+    } else {
+        vec![solutions.clone()]
+    };
+    let (lo, hi) = window;
+    let mut found: Vec<(f64, Basic)> = Vec::new();
+    for part in &parts {
+        let members: Vec<Basic> = match part.head() {
+            Head::FiniteSet => part
+                .args()
+                .iter()
+                .filter(|v| crate::core::expr::is_expr(v))
+                .cloned()
+                .collect(),
+            Head::ImageSet => {
+                let (variables, image, bases) = (&part.args()[0], &part.args()[1], &part.args()[2..]);
+                let ([k], [Head::Integers]) = (
+                    variables.args(),
+                    bases.iter().map(Basic::head).cloned().collect::<Vec<Head>>().as_slice(),
+                ) else {
+                    return Ok(None);
+                };
+                if !crate::core::expr::is_expr(image) {
+                    return Ok(None);
+                }
+                let image: Basic = crate::core::function::expand_default(image)?;
+                let Some((c1, c0)) = numerical_line(&image, k)? else {
+                    return Ok(None);
+                };
+                let (Some(c1), Some(c0)) = (to_float(&c1), to_float(&c0)) else {
+                    return Ok(None);
+                };
+                if c1 == 0.0 {
+                    return Ok(None);
+                }
+                let (a, b) = ((lo - c0) / c1, (hi - c0) / c1);
+                let (first, last) = (a.min(b).floor() - 1.0, a.max(b).ceil() + 1.0);
+                if last - first > (4 * MAX_POINTS + 2) as f64 {
+                    return Ok(None);
+                }
+                let mut members: Vec<Basic> = Vec::new();
+                for j in (first as i64)..=(last as i64) {
+                    let at: Basic = crate::core::subs::subs(&image, k, &Basic::int(j))?;
+                    members.push(crate::core::function::expand_default(&at)?);
+                }
+                members
+            }
+            _ => return Ok(None),
+        };
+        for v in members {
+            if !v.free_symbols().is_empty() {
+                return Ok(None);
+            }
+            let Some(value) = to_float(&v) else {
+                return Err(PolyError::Type(format!("cannot convert {} to float", v)));
+            };
+            if lo - 1e-12 <= value && value <= hi + 1e-12 && found.iter().all(|(_, known)| *known != v) {
+                found.push((value, v));
+            }
+        }
+    }
+    if found.len() > MAX_POINTS {
+        return Ok(None);
+    }
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Ok(Some(found.into_iter().map(|(_, v)| v).collect()))
 }
 
 /// The zeros of an irreducible polynomial in several parameters which is
@@ -579,7 +1096,7 @@ fn vanishing_coefficient_points(
     use crate::core::function::expand_default;
     let others: BTreeSet<Basic> = syms.iter().cloned().collect();
     let mut found: Vec<Point> = Vec::new();
-    for point in zeros(lead, &others, deadline)? {
+    for point in zeros(lead, &others, deadline, &Vec::new())? {
         if deadline.up() {
             break;
         }
@@ -595,7 +1112,7 @@ fn vanishing_coefficient_points(
                     free.remove(&t);
                 }
             }
-            for zero in zeros(&remainder, &free, deadline)? {
+            for zero in zeros(&remainder, &free, deadline, &Vec::new())? {
                 let mut merged: Vec<(Basic, Basic)> = Vec::new();
                 for (s, v) in &point {
                     merged.push((s.clone(), expand_default(&replaced(v, &zero)?)?));
@@ -679,6 +1196,23 @@ fn real_for_real_parameters(v: &Basic) -> PolyResult<bool> {
     Ok(true)
 }
 
+/// The operations of the values of a point and their largest magnitude: the
+/// simpler points are tried first (`a = 0` before `a = -1`, the budget of the
+/// cases running out after one or two) (`_point_size`).
+fn point_size(point: &Point) -> PolyResult<(i64, f64)> {
+    let mut operations: i64 = 0;
+    let mut magnitude: f64 = 0.0;
+    for (_, v) in point {
+        operations += crate::core::function::count_ops(v)?;
+        if v.free_symbols().is_empty() {
+            if let Some(value) = to_float(v) {
+                magnitude = magnitude.max(value.abs());
+            }
+        }
+    }
+    Ok((operations, magnitude))
+}
+
 /// `And(Eq(p, v), ...)` of a point, by the names of the parameters
 /// (`point_condition`).
 pub fn point_condition(point: &Point) -> R {
@@ -709,7 +1243,7 @@ fn point_assumptions_within(
     }
     let mut substituted: Vec<Basic> = Vec::new();
     for item in assumptions {
-        let at: Basic = match replaced(item, point) {
+        let at: Basic = match replaced_boolean(item, point) {
             Ok(a) => a,
             Err(PolyError::Type(_)) => {
                 substituted.push(item.clone());
@@ -766,7 +1300,34 @@ pub fn undefined_at(e: &Basic, point: &Point) -> PolyResult<bool> {
     if point.iter().any(|(_, v)| !v.is_rational_class()) && vanishing_denominator(e, point)? {
         return Ok(true);
     }
-    Ok(infinite(&at) && !infinite(e))
+    Ok((infinite(&at) && !infinite(e)) || lower_gamma_pole(e, point)?)
+}
+
+/// Whether the point is a pole `lowergamma(-m, x)`, `m` a nonnegative
+/// integer and `x` not zero, of an incomplete gamma function of `e`: it
+/// stays unevaluated for a symbolic `x`, which may be 0 (where it is 0), and
+/// a factor which vanishes there hides it (the bug: `-x**(-n - 2)*x**(n +
+/// 1)*(n + 2)*exp(x)*lowergamma(n + 2, x)/(n + 2)! + exp(x)/x`, the sum of
+/// `x**k/(k + 1)!` from -2 to `n`, was `exp(x)/x` at `n = -2`, where the sum
+/// is 0) (`lower_gamma_pole`).
+pub(crate) fn lower_gamma_pole(e: &Basic, point: &Point) -> PolyResult<bool> {
+    for node in e.preorder() {
+        if !node.is_function(Function::LowerGamma) {
+            continue;
+        }
+        let present: BTreeSet<Basic> = symbols(&node.args()[0]);
+        if !point.iter().any(|(s, _)| present.contains(s)) {
+            continue;
+        }
+        let order: Basic = replaced(&node.args()[0], point)?;
+        if crate::core::expr::is_integer_class(&order)
+            && is(&order, Predicate::nonpositive) == Some(true)
+            && is(&replaced(&node.args()[1], point)?, Predicate::zero) != Some(true)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether the base of a negative power in `e`, or the argument of a
@@ -835,7 +1396,7 @@ enum Failing {
 }
 
 fn condition_at(condition: &Basic, point: &Point) -> PolyResult<Option<Basic>> {
-    match replaced(condition, point) {
+    match replaced_boolean(condition, point) {
         Ok(a) => Ok(Some(a)),
         Err(PolyError::Type(_)) => Ok(None),
         Err(e) => Err(e),
@@ -855,7 +1416,9 @@ fn taken_undefined(bs: &[(Basic, Basic)], point: &Point) -> PolyResult<Option<Fa
         } else {
             None
         };
-        if failing == Some(Failing::Undefined) && !is_true(&at) {
+        if failing == Some(Failing::Undefined) && !is_true(&at) && !inside_region(condition, &at, point)? {
+            // a branch which may not be taken there: the point may lie on the boundary of its region
+            // (1/(x**2 - 1) over (p, q) at p = 1)
             failing = Some(Failing::Fallback);
         }
         if failing.is_some() || is_true(&at) {
@@ -863,6 +1426,44 @@ fn taken_undefined(bs: &[(Basic, Basic)], point: &Point) -> PolyResult<Option<Fa
         }
     }
     Ok(None)
+}
+
+/// The distance of the neighbours of a point at which [`inside_region`]
+/// evaluates a condition, `1/1000`.
+const NEIGHBOUR_DISTANCE: i64 = 1000;
+
+/// Whether a point of one parameter at a rational value lies inside the
+/// region of `condition` in that parameter, for every value of the other
+/// parameters: the condition there (`at`) no longer has the parameter, and
+/// is the same at both neighbours of the point. The point is then no
+/// boundary of the region, and a branch undefined there under a condition on
+/// the other parameters is undefined at the point (the bug: the case a = 0
+/// of the integral of sin(x)*x**(a - 1)*exp(-b*x) over (0, oo), whose value
+/// for b > 0 and a > -1 has gamma(a), was left to the fallback as a point of
+/// the boundary of b > 0, and was nan) (`_inside_region`).
+fn inside_region(condition: &Basic, at: &Basic, point: &Point) -> PolyResult<bool> {
+    let [(p, v)] = point.as_slice() else {
+        return Ok(false);
+    };
+    let free = at.free_symbols();
+    if !v.is_rational_class() || free.contains(p) || free.is_empty() {
+        return Ok(false);
+    }
+    if free.iter().any(|s| is(s, Predicate::integer) == Some(true)) {
+        // a condition on an integer parameter (m >= 0 of a sum to m + 1): its isolated values are joint
+        // points of their own (the sum of (-1)**k*binomial(m, k)/binomial(a + k, k) from 2 to m + 1 at
+        // a = -1 is 0 at m = 0 alone, which the case a = -1 with the unevaluated sum lost)
+        return Ok(false);
+    }
+    for sign in [-1, 1] {
+        let shift: Basic = Basic::from_rational(crate::numbers::rat(sign, NEIGHBOUR_DISTANCE));
+        let neighbour: Point = vec![(p.clone(), crate::core::add::add(&[v.clone(), shift])?)];
+        match condition_at(condition, &neighbour)? {
+            Some(near) if near == *at => {}
+            _ => return Ok(false),
+        }
+    }
+    Ok(true)
 }
 
 fn taken_branch(bs: &[(Basic, Basic)], point: &Point) -> PolyResult<Option<usize>> {
@@ -998,9 +1599,10 @@ pub fn condition_point(condition: &Basic) -> PolyResult<Option<Point>> {
             return Ok(None);
         }
         let (lhs, rhs) = (&part.args()[0], &part.args()[1]);
-        let entry: (Basic, Basic) = if lhs.is_symbol() && !rhs.has(lhs) {
+        // (by the free symbols: CRootOf(s**3 - 4*s + 1, 0) has s, bound)
+        let entry: (Basic, Basic) = if lhs.is_symbol() && !rhs.free_symbols().contains(lhs) {
             (lhs.clone(), rhs.clone())
-        } else if rhs.is_symbol() && !lhs.has(rhs) {
+        } else if rhs.is_symbol() && !lhs.free_symbols().contains(rhs) {
             (rhs.clone(), lhs.clone())
         } else {
             return Ok(None);
@@ -1049,6 +1651,164 @@ pub fn defined_problem(integrand: &Basic, variables: &[Basic]) -> bool {
     true
 }
 
+/// Whether the numbers `v` and `w` are equal, one written as a `CRootOf` and
+/// the other as cosines or radicals (`CRootOf(a**3 - 3*a + 1, 1)` and
+/// `2*cos(4*pi/9)`): the same minimal polynomial and the same numerical
+/// value (`_same_point_value`).
+fn same_point_value(v: &Basic, w: &Basic) -> PolyResult<bool> {
+    if v == w {
+        return Ok(true);
+    }
+    if !v.free_symbols().is_empty() || !w.free_symbols().is_empty() || !(algebraic_value(v) || algebraic_value(w)) {
+        return Ok(false);
+    }
+    let (Some(mv), Some(mw)) = (minimal_coefficients(v)?, minimal_coefficients(w)?) else {
+        return Ok(false);
+    };
+    if mv != mw {
+        return Ok(false);
+    }
+    Ok(match (to_float(v), to_float(w)) {
+        (Some(a), Some(b)) => (a - b).abs() < 1e-9,
+        _ => false,
+    })
+}
+
+/// The points of one parameter of the cases (`Eq(a, v)`, or a disjunction of
+/// such) (`_covered_values`).
+fn covered_values(cases: &[(Basic, Basic, usize)]) -> PolyResult<Vec<(Basic, Basic)>> {
+    let mut covered: Vec<(Basic, Basic)> = Vec::new();
+    for (_, condition, _) in cases {
+        for c in disjuncts(condition) {
+            if let Some([(symbol, v)]) = condition_point(&c)?.as_deref() {
+                if v.free_symbols().is_empty() {
+                    covered.push((symbol.clone(), v.clone()));
+                }
+            }
+        }
+    }
+    Ok(covered)
+}
+
+/// Whether `condition`, a formula of comparisons of the real `symbol` with
+/// numbers, holds wherever `symbol` is none of the `values` (the condition
+/// `a` is no root of `a**3 - 3*a + 1` written with inequalities with its
+/// CRootOf): it is sampled between and beyond all the numbers it compares
+/// with (`_off_the_points`).
+fn off_the_points(condition: &Basic, symbol: &Basic, values: &[Basic]) -> PolyResult<bool> {
+    if is(symbol, Predicate::extended_real) != Some(true) {
+        return Ok(false);
+    }
+    let mut numbers: Vec<Basic> = values.to_vec();
+    for atom in condition.preorder() {
+        if !matches!(atom.head(), Head::Relational(_)) {
+            continue;
+        }
+        let (lhs, rhs) = (&atom.args()[0], &atom.args()[1]);
+        if !(crate::core::expr::is_expr(lhs) && crate::core::expr::is_expr(rhs)) {
+            return Ok(false);
+        }
+        if lhs == symbol && rhs.free_symbols().is_empty() {
+            numbers.push(rhs.clone());
+        } else if rhs == symbol && lhs.free_symbols().is_empty() {
+            numbers.push(lhs.clone());
+        } else {
+            return Ok(false);
+        }
+    }
+    let free = condition.free_symbols();
+    if free.len() != 1 || !free.contains(symbol) {
+        return Ok(false);
+    }
+    let mut floats: Vec<f64> = Vec::new();
+    for v in &numbers {
+        match to_float(v).filter(|f| f.is_finite()) {
+            Some(f) => floats.push(f),
+            None => return Ok(false),
+        }
+    }
+    floats.sort_by(f64::total_cmp);
+    let (Some(first), Some(last)) = (floats.first(), floats.last()) else {
+        return Ok(false);
+    };
+    let mut samples: Vec<f64> = vec![first - 1.0, last + 1.0];
+    for pair in floats.windows(2) {
+        if pair[1] - pair[0] > 1e-12 {
+            samples.push((pair[0] + pair[1]) / 2.0);
+        }
+    }
+    let mut points: Vec<Basic> = Vec::new();
+    for f in samples {
+        let Ok(exact) = crate::numbers::Rat::try_from(f) else {
+            return Ok(false);
+        };
+        points.push(Basic::from_rational(exact));
+    }
+    for v in &numbers {
+        let mut known: bool = false;
+        for w in values {
+            known = known || same_point_value(v, w)?;
+        }
+        if !known {
+            points.push(v.clone());
+        }
+    }
+    for point in points {
+        if !is_true(&replaced_boolean(condition, &vec![(symbol.clone(), point)])?) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The branches of the value after the cases, without those which the cases
+/// already take: a branch at points of the cases in another form (`Eq(a,
+/// CRootOf(a**3 - 3*a + 1, 0))` after `Eq(a, -2*cos(pi/9))`) is dropped, and
+/// a branch whose condition only excludes the points of the cases holds
+/// wherever it is reached, so that its condition is `True` and the branches
+/// after it are dropped (the bug: the integral of `exp((a**3 - 3*a + 1)*x)`
+/// over `(0, 1)` had a generic branch under four disjunctions of
+/// inequalities with the roots, then three unreachable unevaluated integrals
+/// at them) (`_pruned_branches`).
+fn pruned_branches(bs: Vec<(Basic, Basic)>, cases: &[(Basic, Basic, usize)]) -> PolyResult<Vec<(Basic, Basic)>> {
+    let covered: Vec<(Basic, Basic)> = covered_values(cases)?;
+    if covered.is_empty() {
+        return Ok(bs);
+    }
+    let mut kept: Vec<(Basic, Basic)> = Vec::new();
+    for (e, condition) in bs {
+        if !is_true(&condition) {
+            let mut taken: bool = true;
+            for c in disjuncts(&condition) {
+                let mut inside: bool = false;
+                if let Some([(symbol, value)]) = condition_point(&c)?.as_deref() {
+                    for (s, v) in &covered {
+                        inside = inside || (s == symbol && same_point_value(value, v)?);
+                    }
+                }
+                taken = taken && inside;
+            }
+            if taken {
+                continue;
+            }
+            let free: Vec<Basic> = condition.free_symbols().into_iter().collect();
+            if let [symbol] = free.as_slice() {
+                let values: Vec<Basic> = covered
+                    .iter()
+                    .filter(|(s, _)| s == symbol)
+                    .map(|(_, v)| v.clone())
+                    .collect();
+                if !values.is_empty() && off_the_points(&condition, symbol, &values)? {
+                    kept.push((e, crate::core::logic::true_()));
+                    return Ok(kept);
+                }
+            }
+        }
+        kept.push((e, condition));
+    }
+    Ok(kept)
+}
+
 /// `value` with the cases of the special points of the parameters where
 /// it is undefined (or `degenerate` says it degenerates), each computed by
 /// `compute` under the assumptions there (`with_special_values`).
@@ -1060,7 +1820,13 @@ pub fn defined_problem(integrand: &Basic, variables: &[Basic]) -> bool {
 /// there, and the problem at the point decides.
 ///
 /// At most `max_points` points get cases.
-pub fn with_special_values_up_to(
+///
+/// With `algebraic_points` the real roots of irreducible polynomials of
+/// degree three and more which are no small radicals are candidates too, as
+/// `CRootOf` or cosines ([`replaced`], which the `compute` and `defined` of
+/// the caller must substitute them with: a plain substitution leaves the
+/// polynomials which vanish there unsimplified).
+pub fn with_special_values_and_algebraic_points(
     value: &Basic,
     parameters: &[Basic],
     assumptions: &[Basic],
@@ -1073,6 +1839,7 @@ pub fn with_special_values_up_to(
     condition_points: bool,
     settled: &[Basic],
     max_points: usize,
+    algebraic_points: bool,
 ) -> R {
     if parameters.is_empty() {
         return Ok(value.clone());
@@ -1093,7 +1860,14 @@ pub fn with_special_values_up_to(
         if unevaluated(e) || settled.contains(holds) {
             continue;
         }
-        for point in special_points_within(e, parameters, assumptions, &deadline)? {
+        // the bounded window of a parameter in which the branch holds: the
+        // zeros of a periodic factor inside it are candidates (the bug:
+        // pi*a/sin(pi*a), the integral of x**a/(1 + x)**2 over (0, oo) for
+        // -1 < a < 1, was nan at a = 0, where the integral is 1)
+        let mut conditions: Vec<Basic> = vec![holds.clone()];
+        conditions.extend_from_slice(assumptions);
+        let windows: Windows = windows_of(&conditions, parameters)?;
+        for point in special_points_within(e, parameters, assumptions, &deadline, &windows)? {
             if !points.contains(&point) {
                 points.push(point);
             }
@@ -1105,6 +1879,7 @@ pub fn with_special_values_up_to(
                 parameters,
                 assumptions,
                 &deadline,
+                &Vec::new(),
             )? {
                 if !points.contains(&point) {
                     points.push(point);
@@ -1117,17 +1892,23 @@ pub fn with_special_values_up_to(
             continue;
         }
         let parts: Vec<Basic> = crate::timeout::attempt_within(seconds, || callback(e))?.unwrap_or_default();
-        for point in points_of(&parts, parameters, assumptions, &deadline)? {
+        for point in points_of(&parts, parameters, assumptions, &deadline, &Vec::new())? {
             degenerate_at.push((point.clone(), index));
             if !points.contains(&point) {
                 points.push(point);
             }
         }
     }
-    let mut cases: Vec<(Basic, Basic, usize)> = Vec::new();
-    let mut listed: usize = 0;
-    for point in &points {
-        if listed >= max_points || deadline.up() {
+    if !algebraic_points {
+        points.retain(|point| !point.iter().any(|(_, v)| algebraic_value(v)));
+    }
+    // the points where the branch taken is undefined first, those left to the fallback after them (the bug:
+    // x**(a - 1)*(exp(-x) - 1/(1 + x)) over (0, oo) had no case a = 0, where the formula of -2 < a < 1 is
+    // 0*zoo: its budget went to a = -2, on the boundary of the strip, whose integral diverges); the cases
+    // keep the order of the points, whatever the order they are tried in
+    let mut candidates: Vec<(&Point, Vec<Basic>, Failing, (i64, f64), usize)> = Vec::new();
+    for (index, point) in points.iter().enumerate() {
+        if deadline.up() {
             break;
         }
         let at: Option<Vec<Basic>> = point_assumptions_within(point, assumptions, &deadline)?;
@@ -1144,7 +1925,23 @@ pub fn with_special_values_up_to(
                 }
             }
         }
-        let Some(failing) = failing else { continue };
+        let (Some(failing), Some(at)) = (failing, at) else {
+            continue;
+        };
+        candidates.push((point, at, failing, point_size(point)?, index));
+    }
+    candidates.sort_by(|a, b| {
+        (a.2 != Failing::Undefined)
+            .cmp(&(b.2 != Failing::Undefined))
+            .then(a.3 .0.cmp(&b.3 .0))
+            .then(a.3 .1.total_cmp(&b.3 .1))
+    });
+    let mut placed: Vec<((Basic, Basic, usize), usize)> = Vec::new();
+    let mut listed: usize = 0;
+    for (point, at, failing, _, index) in candidates {
+        if listed >= max_points || deadline.up() {
+            break;
+        }
         if let Some(d) = defined {
             if !d(point) {
                 continue;
@@ -1154,7 +1951,6 @@ pub fn with_special_values_up_to(
         if remaining.is_some_and(|r| r <= 0.0) {
             break;
         }
-        let at: Vec<Basic> = at.unwrap_or_default();
         let special: Option<Basic> = crate::timeout::attempt_within(remaining, || compute(point, &at))?.flatten();
         let Some(special) = special else { continue };
         if nan_or_zoo(&special) {
@@ -1168,16 +1964,17 @@ pub fn with_special_values_up_to(
         }
         listed += 1;
         for case in flattened(&special, point)? {
-            if cases.iter().all(|other| case.1 != other.1) {
-                cases.push(case);
+            if placed.iter().all(|(other, _)| case.1 != other.1) {
+                placed.push((case, index));
             }
         }
     }
-    if cases.is_empty() {
+    if placed.is_empty() {
         return Ok(value.clone());
     }
     // a stable sort, the larger points first
-    cases.sort_by_key(|c| std::cmp::Reverse(c.2));
+    placed.sort_by_key(|(case, place)| (std::cmp::Reverse(case.2), *place));
+    let cases: Vec<(Basic, Basic, usize)> = placed.into_iter().map(|(case, _)| case).collect();
     let single: Option<Point> = if sympy_style && cases.len() == 1 && !matches!(value.head(), Head::Piecewise) {
         condition_point(&cases[0].1)?.filter(|p| !p.is_empty())
     } else {
@@ -1199,6 +1996,7 @@ pub fn with_special_values_up_to(
     // consecutive cases with one value are joined here, as a disjunction of points: piecewise would join
     // them in conjunctive form (SymPy's distribute_and_over_or), Eq(b, -1) & (Eq(b, -1) | Eq(k, -1/2)) &
     // ... for the two points b = -1, k = -1/2 and b = -1, k = 1/2
+    let kept: Vec<(Basic, Basic)> = pruned_branches(bs, &cases)?;
     let mut pairs: Vec<(Basic, Basic)> = Vec::new();
     for (e, condition, _) in cases {
         match pairs.last_mut() {
@@ -1206,8 +2004,40 @@ pub fn with_special_values_up_to(
             _ => pairs.push((e, condition)),
         }
     }
-    pairs.extend(bs);
+    pairs.extend(kept);
     crate::functions::elementary::piecewise::piecewise(&pairs)
+}
+
+/// [`with_special_values_and_algebraic_points`] without the algebraic points.
+pub fn with_special_values_up_to(
+    value: &Basic,
+    parameters: &[Basic],
+    assumptions: &[Basic],
+    compute: Compute,
+    defined: Option<&dyn Fn(&Point) -> bool>,
+    sympy_style: bool,
+    budget: Option<f64>,
+    keep_unevaluated: bool,
+    degenerate: Option<&dyn Fn(&Basic) -> PolyResult<Vec<Basic>>>,
+    condition_points: bool,
+    settled: &[Basic],
+    max_points: usize,
+) -> R {
+    with_special_values_and_algebraic_points(
+        value,
+        parameters,
+        assumptions,
+        compute,
+        defined,
+        sympy_style,
+        budget,
+        keep_unevaluated,
+        degenerate,
+        condition_points,
+        settled,
+        max_points,
+        false,
+    )
 }
 
 /// [`with_special_values_up_to`] with the default number of points
@@ -1296,7 +2126,13 @@ fn inner_points(value: &Basic, parameters: &[Basic], deadline: &Deadline) -> Pol
         let mut wanted: Vec<Basic> = parameters.iter().filter(|p| !bound.contains(p)).cloned().collect();
         wanted.extend(sorted(&bound));
         let wanted_set: BTreeSet<Basic> = wanted.iter().cloned().collect();
-        for point in points_of(&undefined_parts(function, &wanted_set)?, &wanted, &[], deadline)? {
+        for point in points_of(
+            &undefined_parts(function, &wanted_set)?,
+            &wanted,
+            &[],
+            deadline,
+            &Vec::new(),
+        )? {
             if undefined_at(function, &point)? {
                 found.push((point, bound.clone()));
             }

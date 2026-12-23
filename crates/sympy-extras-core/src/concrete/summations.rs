@@ -142,29 +142,130 @@ fn shift_candidates(e: &Basic, m: &Basic) -> PolyResult<Vec<Basic>> {
     }
 }
 
-fn telescopic_direct(l: &Basic, r: &Basic, n: i64, limits: &Limit) -> R {
+/// The sum of `L + R` when `R` is `-L` shifted by `n`; `None` for an infinite
+/// range on which the limit of the term at the infinite end is not shown to be
+/// finite (`telescopic_direct`).
+fn telescopic_direct(l: &Basic, r: &Basic, n: i64, limits: &Limit) -> OptR {
     let (i, a, b) = limits;
-    if is_oo(b) && has_head(&subs(r, i, b)?, &is_oo) {
-        // not SymPy's, which writes the term 1/(c + oo) when nothing is known of c
-        let end: Basic = match crate::core::limits::limit(r, i, b, "+") {
-            Ok(end) => end,
-            Err(e) if is_not_ported(&e) => return Err(e),
-            Err(PolyError::NotImplemented(_) | PolyError::Value(_) | PolyError::Pole(_)) => subs(r, i, b)?,
-            Err(e) => return Err(e),
-        };
-        if yes(&end, Predicate::finite) {
-            let mut terms: Vec<Basic> = Vec::new();
-            for m in 0..n {
-                terms.push(subs(l, i, &a2(a, &int(m))?)?);
-            }
-            return a2(&add_all(&terms)?, &m2(&int(n), &end)?);
-        }
-    }
     let mut terms: Vec<Basic> = Vec::new();
+    if is_oo(b) || is_neg_oo(a) {
+        // not SymPy's, which writes the term 1/(c + oo) when nothing is known of c, and takes the term at oo by
+        // substitution: -x**(oo + 1)/(oo + 1) is 0, so that the sum of x**k/k - x**(k + 1)/(k + 1) from 2 was
+        // x**2/2 for every x, also where |x| > 1 and the sum diverges
+        let mut condition: Basic = true_();
+        let mut parts: Vec<Basic> = Vec::new();
+        if is_neg_oo(a) {
+            let start: Basic = match finite_limit(l, i, a)? {
+                Some(start) => start,
+                None => {
+                    let Some(vanishing) = vanishing_condition(&subs(l, i, &neg(i)?)?, i)? else {
+                        return Ok(None);
+                    };
+                    condition = vanishing;
+                    int(0)
+                }
+            };
+            parts.push(m2(&int(n), &start)?);
+        } else {
+            for m in 0..n {
+                parts.push(subs(l, i, &a2(a, &int(m))?)?);
+            }
+        }
+        let first: Basic = add_all(&parts)?;
+        let mut parts: Vec<Basic> = Vec::new();
+        if is_oo(b) {
+            // (the term at oo vanishes where its geometric part does not grow: -x**(k + 1)/(k + 1) for |x| <= 1, and
+            // the sum of x**k/k - x**(k + 1)/(k + 1) from 2 is x**2/2 there, not the hypergeometric series it was)
+            let end: Basic = match finite_limit(r, i, b)? {
+                Some(end) => end,
+                None => {
+                    let Some(vanishing) = vanishing_condition(r, i)? else {
+                        return Ok(None);
+                    };
+                    condition = crate::core::logic::and_(&[vanishing, condition]);
+                    int(0)
+                }
+            };
+            parts.push(m2(&int(n), &end)?);
+        } else {
+            for m in 0..n {
+                parts.push(subs(r, i, &s2(b, &int(m))?)?);
+            }
+        }
+        let total: Basic = a2(&first, &add_all(&parts)?)?;
+        if is_true(&condition) {
+            return Ok(Some(total));
+        }
+        let left: Basic = crate::concrete::expr_with_limits::sum_(&a2(l, r)?, &[tuple(limits)])?;
+        return Ok(Some(piecewise(&[(total, condition), (left, true_())])?));
+    }
     for m in 0..n {
         terms.push(a2(&subs(l, i, &a2(a, &int(m))?)?, &subs(r, i, &s2(b, &int(m))?)?)?);
     }
-    add_all(&terms)
+    Ok(Some(add_all(&terms)?))
+}
+
+/// The condition on the parameters under which `e`, a product of powers
+/// `c**(p*i + q)` (`c`, `p` and `q` free of `i`), of a rational function of `i`
+/// and of factors free of `i`, tends to 0 as `i` tends to oo: `Abs(r) <= 1`,
+/// `r` the product of the `c**p`, where the rational function tends to 0,
+/// `Abs(r) < 1` otherwise; `None` for another `e` or without powers
+/// (`_vanishing_condition`).
+fn vanishing_condition(e: &Basic, i: &Basic) -> OptR {
+    use crate::core::basic::RelOp;
+    let mut ratio: Basic = int(1);
+    let mut rest: Vec<Basic> = Vec::new();
+    for factor in crate::core::expr::factors_of(e) {
+        if !factor.free_symbols().contains(i) {
+            continue;
+        }
+        if factor.is_pow() && !factor.args()[0].free_symbols().contains(i) {
+            let exponent: Basic = crate::core::function::expand_method(&factor.args()[1])?;
+            let slope: Basic = crate::core::function::derivative(&exponent, i)?;
+            if slope.free_symbols().contains(i) {
+                return Ok(None);
+            }
+            ratio = m2(&ratio, &pw(&factor.args()[0], &slope)?)?;
+        } else {
+            rest.push(factor);
+        }
+    }
+    if ratio == int(1) || ratio.free_symbols().contains(i) {
+        return Ok(None);
+    }
+    let h: Basic = mul_all(&rest)?;
+    if !rational_in(&h, i) {
+        return Ok(None);
+    }
+    let op: RelOp = if finite_limit(&h, i, &Basic::oo())?.is_some_and(|tail| tail == int(0)) {
+        RelOp::Le
+    } else {
+        RelOp::Lt
+    };
+    let size: Basic = Basic::new(Head::Function(Function::Abs), vec![ratio]);
+    Ok(Some(crate::core::relational::rel(op, &size, &int(1))))
+}
+
+/// Whether `e` is a rational function of `i`.
+fn rational_in(e: &Basic, i: &Basic) -> bool {
+    crate::core::expr::polynomial_like(e, std::slice::from_ref(i), crate::core::expr::PolynomialKind::Rational)
+        == Some(true)
+}
+
+/// The limit of `e` at `point` (an infinity) when it is shown to be a finite
+/// number or expression, `None` otherwise (`_finite_limit`).
+fn finite_limit(e: &Basic, i: &Basic, point: &Basic) -> OptR {
+    let found: Basic = match crate::core::limits::limit(e, i, point, "+") {
+        Ok(found) => found,
+        Err(e) if is_not_ported(&e) => return Err(e),
+        Err(PolyError::NotImplemented(_) | PolyError::Value(_) | PolyError::Pole(_)) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let open = |n: &Basic| matches!(n.head(), Head::Limit | Head::AccumBounds | Head::NaN);
+    if !yes(&found, Predicate::finite) || has_head(&found, &open) || found.free_symbols().contains(i) {
+        return Ok(None);
+    }
+    Ok(Some(found))
 }
 
 /// The sum of `L + R` when `R` is `-L` shifted by an integer (`telescopic`).
@@ -207,10 +308,10 @@ pub fn telescopic(l: &Basic, r: &Basic, limits: &Limit) -> OptR {
     }
     let s: i64 = s.expect("a shift");
     if s < 0 {
-        return Ok(Some(telescopic_direct(r, l, -s, limits)?));
+        return telescopic_direct(r, l, -s, limits);
     }
     if s > 0 {
-        return Ok(Some(telescopic_direct(l, r, s, limits)?));
+        return telescopic_direct(l, r, s, limits);
     }
     Ok(None)
 }
@@ -229,6 +330,7 @@ pub fn eval_sum(f: &Basic, limits: &Limit, special_values: bool) -> OptR {
     if a == b {
         return Ok(Some(subs(f, i, a)?));
     }
+    let f: &Basic = &binomials_as_polynomials(f, i)?;
     if a_gt_b(a, b)? {
         // Karr's convention: minus the sum over (i, b + 1, a - 1)
         // (sympy/sympy#31275, V46)
@@ -267,9 +369,14 @@ pub fn eval_sum(f: &Basic, limits: &Limit, special_values: bool) -> OptR {
     if is_piecewise(&f) {
         return Ok(None);
     }
-    if let Some(value) = eval_sum_symbolic(&crate::core::function::expand_default(&f)?, limits)? {
+    let found: Option<Basic> = match summed_whole(&f, limits)? {
+        Some(value) => Some(value),
+        None => eval_sum_symbolic(&crate::core::function::expand_default(&f)?, limits)?,
+    };
+    if let Some(value) = found {
         use crate::concrete::sum_checks::{
-            joined_cases, with_cases_at_zero_powers, with_cases_below_a_bound, with_point_cases, with_pole_cases,
+            joined_cases, with_cases_at_joint_points, with_cases_at_the_ends, with_cases_at_zero_powers,
+            with_cases_below_a_bound, with_cases_on_reversed_ranges, with_point_cases, with_pole_cases,
             with_range_condition,
         };
         // (the sum of z**k*(k + 1)*binomial(n, k) from 2 was the sum of two Piecewise, without a case at z = 0)
@@ -279,7 +386,10 @@ pub fn eval_sum(f: &Basic, limits: &Limit, special_values: bool) -> OptR {
         value = with_point_cases(&value, &f, i, a, b, special_values)?;
         if special_values {
             value = with_cases_at_zero_powers(&value, &f, i, a, b)?;
+            value = with_cases_on_reversed_ranges(&value, &f, i, a, b)?;
+            value = with_cases_at_joint_points(&value, &f, i, a, b)?;
         }
+        value = without_undefined_branches(&with_cases_at_the_ends(&value, &f, i, a, b)?, &f, limits)?;
         // (a pole in the range whatever the parameters: not evaluated)
         let unevaluated: Basic = crate::concrete::expr_with_limits::sum_(&f, &[tuple(limits)])?;
         return Ok(if value == unevaluated { None } else { Some(value) });
@@ -288,6 +398,132 @@ pub fn eval_sum(f: &Basic, limits: &Limit, special_values: bool) -> OptR {
         return eval_sum_direct(&f, limits);
     }
     Ok(None)
+}
+
+/// The largest lower index of a binomial coefficient written as a polynomial
+/// of its upper one (`_POLYNOMIAL_BINOMIALS`).
+const POLYNOMIAL_BINOMIALS: i64 = 8;
+
+/// `f` with each `binomial(u, j)`, `u` with the index `i` and `j` an integer
+/// from 1 to [`POLYNOMIAL_BINOMIALS`], written as the polynomial `u*(u -
+/// 1)*...*(u - j + 1)/j!`, which it is for every `u`. Gosper's algorithm
+/// divided by the zeros of the binomial: the sum of `binomial(k, 3)*x**k` from
+/// 0 to `n` had the factor `binomial(n, 3)/(n*(n - 1)*(n - 2))`, which was
+/// `nan` at `n = 2`, where the sum is 0 (and took a minute)
+/// (`_binomials_as_polynomials`).
+fn binomials_as_polynomials(f: &Basic, i: &Basic) -> R {
+    use crate::core::function::{expand_method, expand_with, Hints};
+    use crate::functions::combinatorial::factorials::{factorial, ff};
+    let hints: Hints = Hints {
+        log: false,
+        func: true,
+        ..Hints::DEFAULT
+    };
+    let mut rules: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
+    for node in f.preorder() {
+        if !node.is_function(Function::Binomial) || rules.contains_key(&node) {
+            continue;
+        }
+        let (u, j): (&Basic, &Basic) = (&node.args()[0], &node.args()[1]);
+        if as_int(j).is_some_and(|j| (1..=POLYNOMIAL_BINOMIALS).contains(&j)) && u.free_symbols().contains(i) {
+            let falling: Basic = expand_with(&ff(u, j)?, true, hints)?;
+            let value: Basic = expand_method(&d2(&falling, &factorial(j)?)?)?;
+            rules.insert(node.clone(), value);
+        }
+    }
+    if rules.is_empty() {
+        return Ok(f.clone());
+    }
+    Ok(f.xreplace(&rules))
+}
+
+/// The sum of `f` before it is expanded into its terms: two terms which
+/// telescope, a hypergeometric term with factorials, binomials, gamma
+/// functions or a sign `(-1)**k` by Gosper's algorithm (over a finite range);
+/// `None` otherwise. Not SymPy's: the expanded terms are summed one by one,
+/// each as a hypergeometric series, and the sum of `-k*rf(a, k)/k! + (k +
+/// 1)*rf(a, k + 1)/(k + 1)!` from 0 to `n` took minutes, that of
+/// `(-1)**k*(2*k + a + 1)/((k + a)*(k + a + 1))` 90 seconds
+/// (`_summed_whole`).
+fn summed_whole(f: &Basic, limits: &Limit) -> OptR {
+    let (i, a, b) = limits;
+    if f.is_add() && f.args().len() == 2 {
+        let (l, r) = two_terms(f)?;
+        if let Some(telescoped) = telescopic(&l, &r, limits)? {
+            return Ok(Some(telescoped));
+        }
+    }
+    if infinite_part(a)
+        || infinite_part(b)
+        || !combinatorial_or_alternating(f, i)?
+        || is_hypergeometric(f, i)? != Some(true)
+    {
+        return Ok(None);
+    }
+    gosper_summed(f, f, limits)
+}
+
+/// Whether `f` has a factorial, binomial, rising or falling factorial or
+/// gamma function of `i`, or a power of a negative number with `i` in the
+/// exponent and a denominator with `i` (`_combinatorial_or_alternating`).
+fn combinatorial_or_alternating(f: &Basic, i: &Basic) -> PolyResult<bool> {
+    for node in f.preorder() {
+        if matches!(
+            node.head(),
+            Head::Function(
+                Function::Binomial
+                    | Function::Factorial
+                    | Function::FallingFactorial
+                    | Function::RisingFactorial
+                    | Function::Gamma
+            )
+        ) && node.has(i)
+        {
+            return Ok(true);
+        }
+        if node.is_pow() && node.args()[1].has(i) && yes(&node.args()[0], Predicate::negative) {
+            // (a rational function times the sign: a power alone, (-1)**(2*k), is a geometric sum)
+            return Ok(crate::core::expr::as_numer_denom(f)?.1.has(i));
+        }
+    }
+    Ok(false)
+}
+
+/// `value` with the unevaluated sum for each of its branches (all of it if it
+/// is no `Piecewise`) which has `zoo` or `nan` among its terms, for upper
+/// limits which are symbols: the sum of `1/(k*(k - 1))` from 1 to `n` was `zoo
+/// - 1/n`, also at `n = 0`, the empty sum; that of `a**k` from -1 to `n` had
+/// the branch `zoo + 0**(n + 1)` at `a = 0`, also at `n = -2`. The infinite
+/// sums are left alone (`_without_undefined_branches`).
+fn without_undefined_branches(value: &Basic, f: &Basic, limits: &Limit) -> R {
+    fn undefined_outside(e: &Basic) -> bool {
+        // (outside the inner Piecewise, whose undefined branches may never be taken)
+        undefined(e) || (!is_piecewise(e) && e.args().iter().any(undefined_outside))
+    }
+    let (_, low, high) = limits;
+    if (as_int(low).is_some() && as_int(high).is_some()) || infinite_part(low) || infinite_part(high) {
+        // (and the infinite sums: nan for the divergent Sum(k, (k, -oo, oo)) as in SymPy)
+        return Ok(value.clone());
+    }
+    let left: Basic = crate::concrete::expr_with_limits::sum_(f, &[tuple(limits)])?;
+    if is_piecewise(value) {
+        let kept: Vec<(Basic, Basic)> = pairs(value)
+            .into_iter()
+            .map(|(e, c)| (if undefined_outside(&e) { left.clone() } else { e }, c))
+            .collect();
+        return piecewise(&kept);
+    }
+    Ok(if undefined_outside(value) { left } else { value.clone() })
+}
+
+/// Whether `e` has an infinity (`_infinite_part`).
+fn infinite_part(e: &Basic) -> bool {
+    has_head(e, &|n| {
+        matches!(
+            n.head(),
+            Head::Infinity | Head::NegativeInfinity | Head::ComplexInfinity
+        )
+    })
 }
 
 /// The sum term by term over a definite range (`eval_sum_direct`).
@@ -404,7 +640,16 @@ pub fn eval_sum_symbolic(f: &Basic, limits: &Limit) -> OptR {
             let rsum = eval_sum_symbolic(&r, limits)?;
             if let (Some(ls), Some(rs)) = (lsum, rsum) {
                 let total: Basic = a2(&ls, &rs)?;
-                if !is_nan(&total) {
+                // (two divergent parts whose infinities do not cancel by numbers: the partial fractions of a
+                // convergent sum, A/(n + 1) - A/(n + 5/2) with a symbolic A, were summed to oo*(10/9 - 4*a/9)
+                // + oo*(8*a/9 - 20/9) + ...; SymPy has the same)
+                let uncancelled: bool = infinite_part(&ls)
+                    && infinite_part(&rs)
+                    && !matches!(
+                        total.head(),
+                        Head::Infinity | Head::NegativeInfinity | Head::ComplexInfinity
+                    );
+                if !is_nan(&total) && !uncancelled {
                     return Ok(Some(total));
                 }
             }
@@ -464,61 +709,8 @@ pub fn eval_sum_symbolic(f: &Basic, limits: &Limit) -> OptR {
                 ])?));
             }
         }
-        let certificate = crate::concrete::gosper::gosper_term(&f, i)?;
-        let gr: Option<Basic> = match &certificate {
-            Some(c) => crate::concrete::gosper::gosper_definite(&f, c, i, a, b)?,
-            None => None,
-        };
-        let cases: Vec<(Basic, Basic)> = match (&certificate, &gr) {
-            (Some(c), Some(g)) => certificate_cases(&f_orig, c, g, limits)?,
-            _ => Vec::new(),
-        };
-        if let Some(g) = &gr {
-            if g.is_mul() || g.is_add() {
-                let bound: std::collections::BTreeSet<Basic> =
-                    a.free_symbols().into_iter().chain(b.free_symbols()).collect();
-                let non_limit: Vec<Basic> = g.free_symbols().into_iter().filter(|s| !bound.contains(s)).collect();
-                let den: Basic =
-                    crate::simplify::radsimp::fraction(&crate::polys::rationaltools::together(g, false, true)?)?.1;
-                let den_free = den.free_symbols();
-                let den_sym: Vec<Basic> =
-                    crate::core::sorting::ordered(non_limit.into_iter().filter(|s| den_free.contains(s)).collect());
-                let mut args: Vec<(Basic, Basic)> = Vec::new();
-                for v in den_sym {
-                    let sols = match crate::concrete::delta::solve(&den, &v) {
-                        Ok(s) => s,
-                        Err(e) if swallowed(&e) => continue,
-                        Err(e) => return Err(e),
-                    };
-                    if let Some(first) = sols.first() {
-                        let cond: Basic = crate::core::relational::eq(&v, first)?;
-                        let inner: Basic =
-                            crate::concrete::expr_with_limits::sum_(&subs(&f_orig, &v, first)?, &[tuple(limits)])?;
-                        let value: Basic = if matches!(inner.head(), Head::Sum) {
-                            sum_doit(&inner, true)?
-                        } else {
-                            inner
-                        };
-                        if !has_head(&value, &undefined) {
-                            // (not SymPy's: a term 1/0 at the point)
-                            args.push((value, cond));
-                        }
-                    }
-                    break;
-                }
-                args.push((g.clone(), true_()));
-                let mut all: Vec<(Basic, Basic)> = cases.clone();
-                all.extend(args);
-                return Ok(Some(piecewise(&all)?));
-            }
-            if !is_nan(g) {
-                if cases.is_empty() {
-                    return Ok(Some(g.clone()));
-                }
-                let mut all: Vec<(Basic, Basic)> = cases.clone();
-                all.push((g.clone(), true_()));
-                return Ok(Some(piecewise(&all)?));
-            }
+        if let Some(gosper) = gosper_summed(&f, &f_orig, limits)? {
+            return Ok(Some(gosper));
         }
     }
     if let Some(h) = eval_sum_hyper(&f_orig, limits)? {
@@ -532,6 +724,62 @@ pub fn eval_sum_symbolic(f: &Basic, limits: &Limit) -> OptR {
         return eval_sum_symbolic(&factored, limits);
     }
     Ok(None)
+}
+
+/// The sum of `f` (the summand `f_orig` before its partial fractions) by
+/// Gosper's algorithm, with the cases of the poles of the certificate and of
+/// the denominator of the value in the parameters; `None` when `f` is not
+/// Gosper-summable (`_gosper_sum`).
+fn gosper_summed(f: &Basic, f_orig: &Basic, limits: &Limit) -> OptR {
+    let (i, a, b) = limits;
+    let Some(certificate) = crate::concrete::gosper::gosper_term(f, i)? else {
+        return Ok(None);
+    };
+    let Some(g) = crate::concrete::gosper::gosper_definite(f, &certificate, i, a, b)? else {
+        return Ok(None);
+    };
+    let mut cases: Vec<(Basic, Basic)> = certificate_cases(f_orig, &certificate, &g, limits)?;
+    if g.is_mul() || g.is_add() {
+        let bound: std::collections::BTreeSet<Basic> = a.free_symbols().into_iter().chain(b.free_symbols()).collect();
+        let non_limit: Vec<Basic> = g.free_symbols().into_iter().filter(|s| !bound.contains(s)).collect();
+        let den: Basic =
+            crate::simplify::radsimp::fraction(&crate::polys::rationaltools::together(&g, false, true)?)?.1;
+        let den_free = den.free_symbols();
+        let den_sym: Vec<Basic> =
+            crate::core::sorting::ordered(non_limit.into_iter().filter(|s| den_free.contains(s)).collect());
+        for v in den_sym {
+            let sols = match crate::concrete::delta::solve(&den, &v) {
+                Ok(s) => s,
+                Err(e) if swallowed(&e) => continue,
+                Err(e) => return Err(e),
+            };
+            // (not SymPy's, which takes the first solution only: k*binomial(a, k)/binomial(n, k) summed from 1
+            // to n has the denominator (a - n - 2)*(a - n - 1), and the value was nan on a = n + 2)
+            for sol in sols {
+                let inner: Basic = crate::concrete::expr_with_limits::sum_(&subs(f_orig, &v, &sol)?, &[tuple(limits)])?;
+                let value: Basic = if matches!(inner.head(), Head::Sum) {
+                    sum_doit(&inner, true)?
+                } else {
+                    inner
+                };
+                if !has_head(&value, &undefined) {
+                    // (not SymPy's: a term 1/0 at the point)
+                    cases.push((value, crate::core::relational::eq(&v, &sol)?));
+                }
+            }
+            break;
+        }
+        cases.push((g, true_()));
+        return Ok(Some(piecewise(&cases)?));
+    }
+    if is_nan(&g) {
+        return Ok(None);
+    }
+    if cases.is_empty() {
+        return Ok(Some(g));
+    }
+    cases.push((g, true_()));
+    Ok(Some(piecewise(&cases)?))
 }
 
 pub(crate) fn allowed_value(v: &Basic, r: &Basic) -> bool {
@@ -665,11 +913,35 @@ fn coeff_mul(e: &Basic, x: &Basic) -> PolyResult<(Basic, Vec<Basic>)> {
     Ok((mul_all(&free)?, e.args().iter().filter(|a| a.has(x)).cloned().collect()))
 }
 
+/// The terms 0 at the start of a series looked at before its term is
+/// simplified (`_LEADING_ZEROS`).
+const LEADING_ZEROS: i64 = 64;
+
+/// The sum of `f` from `a` to `oo` as a hypergeometric function expanded, with
+/// its condition of convergence; `None` when `f` is not a hypergeometric term
+/// of the needed form (`_eval_sum_hyper`).
 fn sum_hyper_at(f: &Basic, i: &Basic, a: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
     if *a != int(0) {
-        return sum_hyper_at(&subs(f, i, &a2(i, a)?)?, i, &int(0));
+        // (a new index which is only nonnegative: the index of the sum from a = 1 is positive, and its assumptions
+        // simplified the ratio of the terms from 0: binomial(2, k + 2)/binomial(2, k + 1) is 0 for k >= 1, and the sum
+        // of x**k*binomial(2, k) from 1 was 2*x instead of 2*x + x**2)
+        let name: String = match i.head() {
+            Head::Symbol(d) | Head::Dummy(d, _) => d.name.clone(),
+            _ => i.to_string(),
+        };
+        let j: Basic =
+            crate::core::symbol::Dummy::new(&name, &[(Predicate::integer, true), (Predicate::nonnegative, true)]).0;
+        return sum_hyper_at(&subs(f, i, &a2(&j, a)?)?, &j, &int(0));
     }
     if subs(f, i, &int(0))? == int(0) {
+        // not SymPy's, which shifts by one and simplifies the term at each step: the first term which is not 0
+        // is looked for at the integers (a term 0 at every one of them, rf(0, k), made the recursion run for
+        // minutes)
+        for first in 1..=LEADING_ZEROS {
+            if subs(f, i, &int(first))? != int(0) {
+                return sum_hyper_at(&subs(f, i, &a2(i, &int(first))?)?, i, &int(0));
+            }
+        }
         let positive: Basic =
             crate::core::symbol::Dummy::new("i", &[(Predicate::integer, true), (Predicate::positive, true)]).0;
         let simplified: Basic = crate::simplify::simplify::simplify(
@@ -679,7 +951,7 @@ fn sum_hyper_at(f: &Basic, i: &Basic, a: &Basic) -> PolyResult<Option<(Basic, Ba
         if simplified == int(0) {
             return Ok(Some((int(0), true_())));
         }
-        return sum_hyper_at(&subs(f, i, &a2(i, &int(1))?)?, i, &int(0));
+        return Ok(None);
     }
     let Some(hs) = crate::concrete::gosper::hypersimp(f, i)? else {
         return Ok(None);
@@ -730,10 +1002,20 @@ fn sum_hyper_at(f: &Basic, i: &Basic, a: &Basic) -> PolyResult<Option<(Basic, Ba
     } else {
         true_()
     };
-    let f: Basic = crate::simplify::gammasimp::combsimp_generic(f)?;
+    let mut head: Basic = subs(&crate::simplify::gammasimp::combsimp_generic(f)?, i, &int(0))?;
+    if head == int(0) {
+        // (not the first term of the summand simplified for a generic index where it is 0 and the term is a number
+        // which is not: binomial(k - 1, k) is 0 for k >= 1, and its sum from 0 was 0 instead of its first term
+        // binomial(-1, 0) = 1; a first term with a parameter, binomial(n, n + 1) in a tail, stays generic, see
+        // under_the_condition)
+        let first: Basic = subs(f, i, &int(0))?;
+        if crate::core::assumptions::is_number(&first) {
+            head = first;
+        }
+    }
     use crate::simplify::hyperexpand::{hyperexpand, Rewrite};
     Ok(Some((
-        m2(&subs(&f, i, &int(0))?, &hyperexpand(&h, false, Rewrite::Default, None)?)?,
+        m2(&head, &hyperexpand(&h, false, Rewrite::Default, None)?)?,
         statement,
     )))
 }
@@ -962,6 +1244,189 @@ fn under_the_condition(
     Ok((s2(head, tail)?, cond))
 }
 
+/// `None` for a `TypeError` (a comparison of a number which is not real).
+fn type_soft(r: R) -> OptR {
+    match r {
+        Ok(v) => Ok(Some(v)),
+        Err(PolyError::Type(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// The polynomial `e` in `i`, `None` when it is not one.
+fn upoly_of(e: &Basic, i: &Basic) -> PolyResult<Option<crate::concrete::gosper::UPoly>> {
+    match crate::concrete::gosper::UPoly::of(e, i) {
+        Ok(p) => Ok(Some(p)),
+        Err(PolyError::Value(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// The condition on the symbols of `start` under which the series of `f` from
+/// `start`, written by the ratio of its consecutive terms from the first one
+/// ([`sum_hyper_at`]), is the sum of its terms: no pole of the ratio `f(i +
+/// 1)/f(i)` at an integer `i >= start`, where a term `0` may be followed by
+/// nonzero ones. The ratio of `binomial(n, k)**2/2**k` has its pole at `k =
+/// -1`: the series from `n`, `binomial(n, n)**2/2**n`, is the sum from `n` for
+/// `n >= -1` only, and the sum from 0 to `n - 1`, `hyper((-n, -n), (1,), 1/2)
+/// - binomial(n, n)**2/2**n`, was `104` at `n = -3` instead of 0 (Karr's
+/// convention, the terms at negative `k` being 0). For a number `start`
+/// `false` when a term from `start` to the pole is not 0 (the leading zeros are
+/// skipped): the series of `(k - 10)/((k - 1)*k*(k + 2))` from 2 ends at its
+/// zero `k = 10`, and the sum to `oo` was `-76/55`, that of the terms from 2 to
+/// 9, instead of `-4/3`. With `parametric` (a finite sum, whose terms beyond a
+/// pole of the term are not in the range) also the condition that a pole which
+/// depends on the parameters is not such an integer: the sum of
+/// `2**k*k**2*binomial(n, k)/RisingFactorial(a + 1, k)` from 0 to `n - 1` was
+/// 1.7293... at `a = -2, n = 1`, where it is 0 (`_tail_from`).
+fn tail_from(f: &Basic, i: &Basic, start: &Basic, parametric: bool) -> R {
+    use crate::core::function::{derivative, expand_method};
+    use crate::core::logic::{and_, false_, not_};
+    use crate::core::relational::{ge, gt};
+    let of_start = start.free_symbols();
+    if !of_start.is_empty() && !of_start.iter().any(|s| yes(s, Predicate::integer)) {
+        return Ok(true_());
+    }
+    let Some(ratio) = crate::concrete::gosper::hypersimp(f, i)? else {
+        return Ok(true_());
+    };
+    let mut holds: Vec<Basic> = Vec::new();
+    let factorial_zeros: Vec<Basic> = if parametric {
+        rising_factorial_zeros(f, i)?
+    } else {
+        Vec::new()
+    };
+    let factored: Basic = crate::polys::polytools::factor(&ratio, &[], false, true)?;
+    let denominator: Basic = crate::simplify::radsimp::fraction(&factored)?.1;
+    for fac in crate::core::expr::factors_of(&denominator) {
+        let fac: Basic = if fac.is_pow() { fac.args()[0].clone() } else { fac };
+        if !fac.has(i) {
+            continue;
+        }
+        let Some(p) = upoly_of(&fac, i)?.filter(|p| p.degree() == 1) else {
+            continue;
+        };
+        let pole: Basic = d2(&neg(&p.nth(0))?, &p.nth(1))?;
+        if parametric && !pole.free_symbols().is_empty() && !pole.has(i) {
+            // (only the zeros of the rising factorials in the denominator: a pole of the term itself, k + z in its
+            // denominator, has the cases of with_pole_cases, and 1/factorial(b + k) is 0 before the pole)
+            let mut of_factorial: bool = false;
+            for r in &factorial_zeros {
+                of_factorial = of_factorial || expand_method(&s2(&pole, r)?)? == int(0);
+            }
+            if of_factorial {
+                if let Some(inside) = type_soft(crate::concrete::sum_checks::integer_in_range(
+                    &pole,
+                    &pole,
+                    start,
+                    &Basic::oo(),
+                ))? {
+                    holds.push(not_(&inside));
+                }
+            }
+            continue;
+        }
+        if !crate::core::expr::is_integer_class(&pole) {
+            continue;
+        }
+        // (the first index past the pole is a start which is no longer reached: start > pole)
+        let length: Basic = expand_method(&s2(start, &pole)?)?;
+        if crate::core::expr::is_integer_class(&length) {
+            if yes(&length, Predicate::positive) {
+                continue;
+            }
+            let Some(back) = as_int(&length).filter(|l| *l >= -60) else {
+                return Ok(false_());
+            };
+            for j in 0..=-back {
+                if !yes(&subs(f, i, &a2(start, &int(j))?)?, Predicate::zero) {
+                    return Ok(false_());
+                }
+            }
+            continue;
+        }
+        let symbols: Vec<Basic> = length.free_symbols().into_iter().filter(|s| s.is_symbol()).collect();
+        if let [s] = symbols.as_slice() {
+            if yes(s, Predicate::integer) && derivative(&length, s)? == int(1) {
+                holds.push(ge(s, &expand_method(&a2(&s2(s, &length)?, &int(1))?)?)?);
+                continue;
+            }
+        }
+        holds.push(gt(&length, &int(0))?);
+    }
+    Ok(and_(&holds))
+}
+
+/// The poles `-c - d` of the ratio of consecutive terms of `f` which come from
+/// a factor `RisingFactorial(c, i + d)` of its denominator (`c` free of `i`):
+/// past them the factor is 0 when `c` is a nonpositive integer
+/// (`_rising_factorial_zeros`).
+fn rising_factorial_zeros(f: &Basic, i: &Basic) -> PolyResult<Vec<Basic>> {
+    let mut zeros: Vec<Basic> = Vec::new();
+    for term in crate::core::expr::terms_of(f) {
+        for factor in crate::core::expr::factors_of(&term) {
+            let (base, exponent) = crate::core::expr::as_base_exp(&factor)?;
+            if !base.is_function(Function::RisingFactorial)
+                || !crate::core::expr::is_integer_class(&exponent)
+                || !yes(&exponent, Predicate::negative)
+            {
+                continue;
+            }
+            let (c, m): (&Basic, &Basic) = (&base.args()[0], &base.args()[1]);
+            if c.has(i) || crate::core::function::derivative(m, i)? != int(1) {
+                continue;
+            }
+            zeros.push(crate::core::function::expand_method(&s2(&neg(c)?, &s2(m, i)?)?)?);
+        }
+    }
+    Ok(zeros)
+}
+
+/// The condition on the parameters under which no zero of a factor linear in
+/// `i` of the numerator of `f` which depends on them is an integer from `a` to
+/// `b`: the series by the ratio of the terms ends there ([`tail_from`]), and a
+/// zero beyond `b` ends the series of the tail too. The sum of `(k*(a - 2) +
+/// 5/4)/((a + k)*(k + 2)*(a + k + 1))` from 0 to `oo` was `10/21` at `a = 3/4`,
+/// where the term is 0 at `k = 1`, instead of 0.2295907547...
+/// (`_no_zero_inside`).
+fn no_zero_inside(f: &Basic, i: &Basic, a: &Basic, b: &Basic) -> R {
+    use crate::core::expr::{as_numer_denom, factors_of, polynomial_like, PolynomialKind};
+    use crate::core::logic::{and_, not_};
+    // (the polynomial factors: (a/2)**k*(a + k*(a - 2) + 2) is 0 at k = 3 for a = 1)
+    let joined: Basic = crate::polys::rationaltools::together(f, false, true)?;
+    let polynomial: Vec<Basic> = factors_of(&as_numer_denom(&joined)?.0)
+        .into_iter()
+        .filter(|g| polynomial_like(g, std::slice::from_ref(i), PolynomialKind::Polynomial) == Some(true))
+        .collect();
+    let numerator: Basic = mul_all(&polynomial)?;
+    if !numerator.has(i) {
+        return Ok(true_());
+    }
+    use crate::error::PolysErrorKind;
+    let factors = match crate::polys::polytools::factor_list(&numerator, std::slice::from_ref(i)) {
+        Ok((_, factors)) => factors,
+        Err(PolyError::Polys(PolysErrorKind::CoercionFailed | PolysErrorKind::PolynomialError, _)) => {
+            return Ok(true_())
+        }
+        Err(e) if swallowed(&e) => return Ok(true_()),
+        Err(e) => return Err(e),
+    };
+    let mut holds: Vec<Basic> = Vec::new();
+    for (fac, _) in factors {
+        let Some(p) = upoly_of(&fac, i)?.filter(|p| p.degree() == 1) else {
+            continue;
+        };
+        let zero: Basic = crate::polys::polytools::cancel(&d2(&neg(&p.nth(0))?, &p.nth(1))?, &[])?;
+        if zero.free_symbols().is_empty() || zero.has(i) {
+            continue;
+        }
+        if let Some(inside) = type_soft(crate::concrete::sum_checks::integer_in_range(&zero, &zero, a, b))? {
+            holds.push(not_(&inside));
+        }
+    }
+    Ok(and_(&holds))
+}
+
 /// An infinite (or symbolic) sum of a hypergeometric term by hyperexpand,
 /// as a `Piecewise` on the condition of convergence (`_hyperexpanded_sum`).
 fn hyperexpanded_sum(f: &Basic, limits: &Limit) -> OptR {
@@ -1003,7 +1468,14 @@ fn hyperexpanded_sum(f: &Basic, limits: &Limit) -> OptR {
             return Ok(None);
         }
         let (closed, cond) = under_the_condition(&r1, &r2, b, &of_head, cond)?;
+        // (the short sums below the range by the terms, then the closed form where its tail is the series)
         let mut pieces: Vec<(Basic, Basic)> = short_sum_cases(f, i, a, b, &closed, &cond)?;
+        let cond: Basic = and_(&[
+            cond,
+            tail_from(f, i, a, true)?,
+            tail_from(f, i, &a2(b, &int(1))?, true)?,
+            no_zero_inside(f, i, a, b)?,
+        ]);
         pieces.push((closed, cond));
         pieces.push((old_sum, true_()));
         return Ok(Some(piecewise(&pieces)?));
@@ -1027,6 +1499,11 @@ fn hyperexpanded_sum(f: &Basic, limits: &Limit) -> OptR {
     let Some((r, c)) = sum_hyper_at(f, i, a)? else {
         return Ok(None);
     };
+    let head: Basic = tail_from(f, i, a, false)?;
+    if head == false_() {
+        return Ok(None);
+    }
+    let c: Basic = and_(&[without_moduli_in_denominators(&c)?, head, no_zero_inside(f, i, a, b)?]);
     if c == false_() {
         if crate::core::assumptions::is_number(&r) {
             let positive: Basic =
@@ -1462,7 +1939,13 @@ pub fn sum_doit_with(s: &Basic, deep: bool, special_values: bool) -> R {
         return Ok(sum_doit_with(&s.xreplace(&forward), deep, special_values)?.xreplace(&undo));
     }
     for (n, (i, a, b)) in lims.iter().enumerate() {
-        let (mut a, mut b) = (a.clone(), b.clone());
+        // (the limits evaluated: an unevaluated -1 + 1, from an xreplace of
+        // n - 1 at n = 1, was no integer, and the sum stayed unevaluated)
+        let (mut a, mut b) = if deep {
+            (crate::core::function::doit(a)?, crate::core::function::doit(b)?)
+        } else {
+            (a.clone(), b.clone())
+        };
         let dif: Basic = s2(&b, &a)?;
         if dif == int(-1) {
             return Ok(int(0));
@@ -1478,6 +1961,21 @@ pub fn sum_doit_with(s: &Basic, deep: bool, special_values: bool) -> R {
             // not SymPy's: the Fourier series of the Bernoulli polynomials, sum(sin(k)/k) = (pi - 1)/2
             found = super::fouriersums::fourier_series_sum(&f, i, &a)?;
         }
+        let limits: Limit = (i.clone(), a.clone(), b.clone());
+        if let Some(newf) = found
+            .as_ref()
+            .filter(|e| lims.len() == 1 && is_oo(&b) && !is_piecewise(e))
+        {
+            let infinite: bool = has_head(newf, &|m| matches!(m.head(), Head::Infinity | Head::NegativeInfinity));
+            if infinite && newf.free_symbols().iter().any(|s| s != i) {
+                // (a divergent sum whose infinity vanishes with its factor: oo*(a + b + 3) for (a + b + 3)/k, nan
+                // at a + b = -3, where the sum is 0)
+                let left: Basic = sum_(&f, &[tuple(&limits)])?;
+                if let Some(converging) = where_converging(&left, &f, &limits, special_values, Some(newf))? {
+                    return Ok(converging);
+                }
+            }
+        }
         match found {
             Some(newf) => f = newf,
             None => {
@@ -1485,10 +1983,21 @@ pub fn sum_doit_with(s: &Basic, deep: bool, special_values: bool) -> R {
                     if let Some(z) = eval_zeta_function(s, &f, &(i.clone(), a, b))? {
                         return Ok(z);
                     }
+                    if lims.len() == 1 {
+                        if let Some(converging) = where_converging(s, &f, &limits, special_values, None)? {
+                            return Ok(converging);
+                        }
+                    }
                     return Ok(s.clone());
                 }
                 let rest: Vec<Basic> = lims[n..].iter().map(tuple).collect();
-                return sum_(&f, &rest);
+                let left: Basic = sum_(&f, &rest)?;
+                if n + 1 == lims.len() && matches!(left.head(), Head::Sum) {
+                    if let Some(converging) = where_converging(&left, &f, &limits, special_values, None)? {
+                        return Ok(converging);
+                    }
+                }
+                return Ok(left);
             }
         }
     }
@@ -1496,6 +2005,59 @@ pub fn sum_doit_with(s: &Basic, deep: bool, special_values: bool) -> R {
         return crate::core::function::doit(&f);
     }
     Ok(f)
+}
+
+/// The sum `s` (unevaluated) of `f`, a rational function of the index, to
+/// infinity, which does not converge for the generic values of its parameters,
+/// with a case for each set of values of one or two of them at which it does
+/// ([`super::common_zeros`]): the sum of `(a*k + b)/(k*(k + 1))` from 1, which
+/// was left unevaluated, is `b` at `a = 0`, that of `((a - b)*k + 1)/(k**2 +
+/// 1)` is `(pi*coth(pi) - 1)/2` on `a = b`; the last case is `otherwise` (the
+/// closed form with an infinity, `oo*(a + b + 3)` for `(a + b + 3)/k`, `nan`
+/// where the sum is 0) when it is given, `s` otherwise. `None` when there are
+/// none (`_where_converging`).
+fn where_converging(s: &Basic, f: &Basic, limits: &Limit, special_values: bool, otherwise: Option<&Basic>) -> OptR {
+    let (i, a, b) = limits;
+    if !is_oo(b) || infinite_part(a) {
+        return Ok(None);
+    }
+    let of_start = a.free_symbols();
+    let mut parameters: Vec<Basic> = f
+        .free_symbols()
+        .into_iter()
+        .filter(|p| p.is_symbol() && p != i && !of_start.contains(p))
+        .collect();
+    parameters.sort_by_key(super::common_zeros::symbol_name);
+    if parameters.is_empty() || parameters.len() > 2 {
+        return Ok(None);
+    }
+    let Some(conditions) = super::common_zeros::sum_convergence_conditions(f, i, &parameters)? else {
+        return Ok(None);
+    };
+    let mut cases: Vec<(Basic, Basic)> = Vec::new();
+    for (condition, rule) in super::common_zeros::common_zeros(&conditions, &parameters)? {
+        let rule: std::collections::HashMap<Basic, Basic> = rule.into_iter().collect();
+        let at: Basic = crate::core::function::xreplace_evaluated(f, &rule)?;
+        let value: Basic = summation_with(&at, limits, special_values)?;
+        let branches: Vec<(Basic, Basic)> = if is_piecewise(&value) {
+            pairs(&value)
+                .into_iter()
+                .map(|(e, c)| (e, crate::core::logic::and_(&[condition.clone(), c])))
+                .collect()
+        } else {
+            vec![(value, condition)]
+        };
+        for (e, holds) in branches {
+            if !has_head(&e, &|n| matches!(n.head(), Head::Sum | Head::NaN)) && !infinite_part(&e) {
+                cases.push((e, holds));
+            }
+        }
+    }
+    if cases.is_empty() {
+        return Ok(None);
+    }
+    cases.push((otherwise.unwrap_or(s).clone(), true_()));
+    Ok(Some(piecewise(&cases)?))
 }
 
 /// `Sum(f, *limits)` evaluated (`summation`).

@@ -353,9 +353,117 @@ fn is_rational_function(e: &Basic, var: &Basic) -> bool {
     ) == Some(true)
 }
 
+/// The sum of `g(r)/(a + b*r)` over the roots `r` of `p`, `a` and `b` with
+/// symbols which `g`, a rational function, and `p` do not have: `g` is
+/// reduced to a polynomial `S` modulo `p`, and `sum S(r)/(y - r) = (S*p' mod
+/// p)(y)/p(y)` (both sides are proper with the same residues) at `y =
+/// -a/b`. The derivative of `sum g(r)*log(x - r)` is of this form; the
+/// inverse of `x - r` modulo `p` has powers of `p(x)` in its denominators,
+/// and took minutes with `sqrt(2)` in the coefficients. `None` for another
+/// function (`_linear_denominator_case`).
+fn linear_denominator_case(p: &Polynomial, var: &Basic, body: &Basic) -> PolyResult<Option<Basic>> {
+    let minus_one: Basic = Basic::negative_one();
+    let mut line: Option<(Basic, Basic)> = None;
+    let mut rest: Vec<Basic> = Vec::new();
+    let parts: Vec<Basic> = if body.is_mul() {
+        body.args().to_vec()
+    } else {
+        vec![body.clone()]
+    };
+    for part in parts {
+        if part.free_symbols().iter().all(|s| s == var) {
+            rest.push(part);
+            continue;
+        }
+        if line.is_some() || !part.is_pow() || part.args()[1] != minus_one {
+            return Ok(None);
+        }
+        let base: &Basic = &part.args()[0];
+        let b: Basic = crate::core::function::diff(base, &[(var.clone(), 1)])?;
+        let a: Basic = crate::core::subs::subs(base, var, &Basic::zero())?;
+        if b.has(var) || b == Basic::zero() || a.has(var) {
+            return Ok(None);
+        }
+        let left: Basic = add(&[
+            base.clone(),
+            neg(&a)?,
+            mul(&[minus_one.clone(), b.clone(), var.clone()])?,
+        ])?;
+        if crate::core::function::expand_method(&left)? != Basic::zero() {
+            return Ok(None);
+        }
+        line = Some((a, b));
+    }
+    let Some((a, b)) = line else {
+        return Ok(None);
+    };
+    if p.coefficients.iter().any(|c| {
+        c.free_symbols()
+            .iter()
+            .any(|s| a.free_symbols().contains(s) || b.free_symbols().contains(s))
+    }) {
+        return Ok(None);
+    }
+    let (numerator, denominator) = crate::core::expr::as_numer_denom(&mul(&rest)?)?;
+    let reduced = || -> PolyResult<(Vec<Basic>, Vec<Basic>)> {
+        use crate::polys::densearith::{dup_mul, dup_rem};
+        use crate::polys::densebasic::dup_strip;
+        let k = EX;
+        let in_ex = |cs: &[Basic]| -> PolyResult<Vec<Basic>> { cs.iter().map(|c| k.from_expr(c)).collect() };
+        let big_n: Vec<Basic> = in_ex(&polynomial_coefficients(&numerator, var)?)?;
+        let big_d: Vec<Basic> = in_ex(&polynomial_coefficients(&denominator, var)?)?;
+        let q: Vec<Basic> = dup_strip(&in_ex(&p.coefficients)?, &k);
+        let derivative: Vec<Basic> = crate::polys::densetools::dup_diff(&q, 1, &k);
+        if dup_strip(&big_d, &k) == derivative {
+            // (g = N/p': the sum is that of Lagrange's interpolation)
+            return Ok((dup_rem(&big_n, &q, &k)?, q));
+        }
+        let inverse: Vec<Basic> = crate::polys::euclidtools::dup_invert(&dup_rem(&big_d, &q, &k)?, &q, &k)?;
+        let s: Vec<Basic> = dup_rem(&dup_mul(&big_n, &inverse, &k), &q, &k)?;
+        Ok((dup_rem(&dup_mul(&s, &derivative, &k), &q, &k)?, q))
+    };
+    let (over, q) = match reduced() {
+        Ok(found) => found,
+        Err(
+            PolyError::Polys(..)
+            | PolyError::HeuristicGCDFailed(_)
+            | PolyError::Value(_)
+            | PolyError::Type(_)
+            | PolyError::ZeroDivision(_),
+        ) => return Ok(None),
+        Err(PolyError::NotImplemented(m)) if !m.starts_with(crate::error::NOT_PORTED_PREFIX) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let inverse: Basic = pow(&b, &minus_one)?;
+    let y: Basic = mul(&[minus_one.clone(), a, inverse.clone()])?;
+    let value: Basic = mul(&[
+        expr_of_coefficients(&over, &y)?,
+        pow(&expr_of_coefficients(&q, &y)?, &minus_one)?,
+    ])?;
+    Ok(Some(mul(&[minus_one, value, inverse])?))
+}
+
 /// The sum of a rational function over the roots of an irreducible `p`:
 /// its trace in `K[t]/(p)` by Newton's sums (`_rational_case`).
 fn rational_case(p: &Polynomial, var: &Basic, body: &Basic) -> PolyResult<Option<Basic>> {
+    // (the bug: the inverse over the coefficients of an antiderivative of 1/((t**2 - a*t + 1)*sqrt(t**2 + b)) went
+    // over 10 GB; the sum over the roots is kept instead)
+    Ok(crate::core::function::within_expansion_limit(MAX_TRACE_TERMS, || trace_case(p, var, body))?.flatten())
+}
+
+/// The terms of a product of two sums from which on [`rational_case`] keeps
+/// the sum over the roots.
+const MAX_TRACE_TERMS: usize = 200_000;
+
+fn trace_case(p: &Polynomial, var: &Basic, body: &Basic) -> PolyResult<Option<Basic>> {
+    if p.coefficients
+        .iter()
+        .any(|c| c.preorder().iter().any(|n| n.is_pow() && is_radical_number(n)))
+    {
+        if let Some(value) = linear_denominator_case(p, var, body)? {
+            return Ok(Some(value));
+        }
+    }
     let n: usize = p.degree();
     let canceled: Basic = crate::polys::polytools::cancel(body, std::slice::from_ref(var))?;
     let (numerator, denominator) = crate::core::expr::as_numer_denom(&canceled)?;

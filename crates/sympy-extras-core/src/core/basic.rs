@@ -234,11 +234,32 @@ impl RelOp {
 
 /// An undefined function (`UndefinedFunction`): its name, numbers of
 /// arguments (any when `None`) and assumptions.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone)]
 pub struct UndefinedFunction {
     pub name: String,
     pub nargs: Option<Vec<usize>>,
+    /// the assumptions as given
     pub assumptions: Vec<(super::assumptions::Predicate, bool)>,
+    /// the assumptions with their consequences, which decide the equality
+    /// as for the symbols (and in SymPy): `Function('g', real=True)` and
+    /// `Function('g', real=True, finite=True)` are one function
+    closed: super::assumptions::Facts,
+}
+
+impl PartialEq for UndefinedFunction {
+    fn eq(&self, other: &UndefinedFunction) -> bool {
+        self.name == other.name && self.closed == other.closed && self.nargs == other.nargs
+    }
+}
+
+impl Eq for UndefinedFunction {}
+
+impl std::hash::Hash for UndefinedFunction {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.name.hash(state);
+        self.closed.hash(state);
+        self.nargs.hash(state);
+    }
 }
 
 impl UndefinedFunction {
@@ -253,6 +274,7 @@ impl UndefinedFunction {
                 n.dedup();
                 n
             }),
+            closed: super::assumptions::closure(&given),
             assumptions: given,
         }
     }
@@ -1660,6 +1682,12 @@ impl Basic {
         }
         if matches!(self.0.head, Head::RootSum) {
             return crate::polys::rootoftools::xreplace_plain(self, rules);
+        }
+        if matches!(self.0.head, Head::TranscendentalRoot) {
+            return crate::solvers::isolation::bound_replaced(self, rules).unwrap_or_else(|_| {
+                crate::timeout::check_infallible();
+                self.clone()
+            });
         }
         let args: Vec<Basic> = self.0.args.iter().map(|a| a.xreplace(rules)).collect();
         if args.iter().zip(&self.0.args).all(|(a, b)| a.ptr_eq(b)) {

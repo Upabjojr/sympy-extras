@@ -151,7 +151,8 @@ fn pi() -> E {
     ex(Basic::pi())
 }
 
-fn is_polynomial_in_all(e: &Basic, kind: PolynomialKind) -> bool {
+/// `e.is_polynomial()` and its kin in all the symbols of `e`.
+pub(super) fn is_polynomial_in_all(e: &Basic, kind: PolynomialKind) -> bool {
     let free: Vec<Basic> = e.free_symbols().into_iter().collect();
     polynomial_like(e, &free, kind) == Some(true)
 }

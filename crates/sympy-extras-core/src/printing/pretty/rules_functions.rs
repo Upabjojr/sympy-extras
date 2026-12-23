@@ -72,7 +72,7 @@ fn defined(p: &PrettyPrinter, f: Function, e: &Basic, ctx: &PrettyContext) -> R 
     let args: &[Basic] = e.args();
     let s = &p.symbology;
     match f {
-        F::Exp => raised(p, &Basic::e(), &exponent_picture(p, &args[0], ctx)?, ctx),
+        F::Exp => raised(p, &Basic::e(), &exponent_picture(p, &args[0], ctx)?, ctx, true),
         F::Factorial => Ok(PrintResult::new(
             p.operand(&args[0], &operand_ctx(ctx))?.rtext("!"),
             Binding::Affix,

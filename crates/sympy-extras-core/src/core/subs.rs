@@ -197,11 +197,6 @@ fn subs_partial(e: &Basic, old: &Basic, new: &Basic) -> PolyResult<Option<Basic>
     }
 }
 
-/// `_diff_wrt`: a symbol or an applied undefined function.
-fn diff_wrt(e: &Basic) -> bool {
-    e.is_symbol() || matches!(e.head(), Head::Undefined(_))
-}
-
 /// `Derivative._subs_partial`: a variable replaced by what is not a symbol,
 /// a captured free symbol, or a renaming onto a symbol of the expression
 /// make a `Subs`.
@@ -209,7 +204,10 @@ fn derivative_subs(e: &Basic, old: &Basic, new: &Basic) -> PolyResult<Option<Bas
     let orders: Vec<(Basic, Basic)> = crate::core::function::derivative_orders(e);
     let wrt: Vec<Basic> = orders.iter().map(|(v, _)| v.clone()).collect();
     let expr: &Basic = &e.args()[0];
-    if old.is_symbol() && wrt.contains(old) && !diff_wrt(new) {
+    // SymPy keeps a derivative with respect to an undefined function
+    // (Derivative(a(f(s)), f(s))); the variables here are symbols, so that
+    // substitution stays a Subs too
+    if old.is_symbol() && wrt.contains(old) && !new.is_symbol() {
         return Ok(Some(subs_node(e, vec![old.clone()], vec![new.clone()])));
     }
     let new_expr: Basic = subs_node_rec(expr, old, new)?;

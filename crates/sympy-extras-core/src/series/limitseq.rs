@@ -2821,6 +2821,54 @@ fn summed(expr: &Basic) -> R {
     }
 }
 
+/// The limit of `closed`, a closed form of sums, with its polygamma functions
+/// of an argument which tends to `-oo` written by [`polygamma_at`]; `None`
+/// when one of them is not (their limit was taken as that of `log`: the closed
+/// form of `Sum(n/((k + n)*(k - n + 1/3)), (k, 1, 2*n))`, with `polygamma(0,
+/// 4/3 - n)`, gave `-log(3)/2` without the term `sqrt(3)*pi/6` of the pole at
+/// `k = n - 1/3`) (`_limit_of_closed_form`).
+fn limit_of_closed_form(closed: &Basic, n: &Basic) -> OptR {
+    let mut rules: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
+    for node in closed.atoms(Some(&|e: &Basic| {
+        matches!(
+            e.head(),
+            Head::Function(Function::PolyGamma | Function::DiGamma | Function::TriGamma)
+        )
+    })) {
+        if !node.has(n) {
+            continue;
+        }
+        let (order, argument): (Basic, &Basic) = match node.head() {
+            Head::Function(Function::PolyGamma) => (node.args()[0].clone(), &node.args()[1]),
+            Head::Function(Function::DiGamma) => (Basic::zero(), &node.args()[0]),
+            _ => (Basic::one(), &node.args()[0]),
+        };
+        if let Some((slope, _)) = real_linear(argument, n)? {
+            if is(&slope, Predicate::positive) == Some(true) {
+                continue;
+            }
+        }
+        let order: Option<i64> = if crate::core::expr::is_integer_class(&order) {
+            order
+                .as_rational()
+                .and_then(|r| i64::try_from(&crate::numbers::numer(r)).ok())
+        } else {
+            None
+        };
+        let Some(order) = order.filter(|m| *m >= 0) else {
+            return Ok(None);
+        };
+        let Some(reflected) = polygamma_at(order, argument, n)? else {
+            return Ok(None);
+        };
+        rules.insert(node.clone(), reflected);
+    }
+    if rules.is_empty() {
+        return limit_inf(closed, n);
+    }
+    limit_inf(&crate::core::function::xreplace_evaluated(closed, &rules)?, n)
+}
+
 fn limit_seq_trials(expr: &Basic, n: &Basic, trials: usize, depth: usize) -> OptR {
     let mut expr: Basic = expr.clone();
     if has_sum(&expr) {
@@ -2839,7 +2887,7 @@ fn limit_seq_trials(expr: &Basic, n: &Basic, trials: usize, depth: usize) -> Opt
         // and the sums with a closed form
         let closed: Basic = summed(&with_trigonometric_sums(&expr)?)?;
         if !has_sum(&closed) {
-            if let Some(result) = limit_inf(&closed, n)? {
+            if let Some(result) = limit_of_closed_form(&closed, n)? {
                 return Ok(Some(result));
             }
         }
@@ -2869,7 +2917,7 @@ fn limit_seq_trials(expr: &Basic, n: &Basic, trials: usize, depth: usize) -> Opt
     for _ in 0..trials {
         crate::timeout::check()?;
         if !has_sum(&expr) {
-            if let Some(result) = limit_inf(&expr, n)? {
+            if let Some(result) = limit_of_closed_form(&expr, n)? {
                 return Ok(if differenced && has_accum_bounds(&result) {
                     None
                 } else {
@@ -2879,7 +2927,7 @@ fn limit_seq_trials(expr: &Basic, n: &Basic, trials: usize, depth: usize) -> Opt
         }
         let (num, den) = crate::core::expr::as_numer_denom(&expr)?;
         if !den.has(n) || !num.has(n) {
-            return limit_inf(&summed(&expr)?, n);
+            return limit_of_closed_form(&summed(&expr)?, n);
         }
         if has_sum(&expr) {
             if !monotone_unbounded(&den, n)? {
@@ -2892,7 +2940,7 @@ fn limit_seq_trials(expr: &Basic, n: &Basic, trials: usize, depth: usize) -> Opt
         let den: Basic = difference_delta(&crate::core::function::expand_method(&den)?, n, &one)?;
         expr = crate::simplify::gammasimp::gammasimp_generic(&d2(&num, &den)?)?;
         if !has_sum(&expr) {
-            if let Some(result) = limit_inf(&expr, n)? {
+            if let Some(result) = limit_of_closed_form(&expr, n)? {
                 return Ok(if differenced && has_accum_bounds(&result) {
                     None
                 } else {

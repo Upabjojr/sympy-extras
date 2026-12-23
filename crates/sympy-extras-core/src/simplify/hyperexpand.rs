@@ -2385,12 +2385,84 @@ fn meijergexpand(func0: &GFunction, z0: &Basic, allow_hyper: bool, rewrite: Rewr
     func0.call(z0)
 }
 
+/// Whether `expanded`, the expansion of a hypergeometric function of `z`
+/// (neither a symbol nor polar), has a power of a symbol of `z` with an
+/// exponent which is not known to be an integer: the symbols of `z` were taken
+/// for polar, and that power may be on the sheet of the arguments of the
+/// symbols, not on that of `z` (`_branched`).
+fn branched(z: &Basic, expanded: &Basic) -> bool {
+    let symbols = z.free_symbols();
+    let polar = |n: &Basic| matches!(n.head(), Head::Function(Function::PolarLift | Function::ExpPolar));
+    if z.is_symbol() || symbols.is_empty() || z.preorder().iter().any(polar) {
+        return false;
+    }
+    expanded.preorder().iter().any(|node| {
+        node.is_pow()
+            && node.args()[0].free_symbols().iter().any(|s| symbols.contains(s))
+            && !yes(&node.args()[1], Predicate::integer)
+    })
+}
+
+/// Whether `u` and `v` have the same reliable numerical values at two sample
+/// points of their symbols, one with negative real parts (`_same_values`).
+fn same_values(u: &Basic, v: &Basic) -> PolyResult<bool> {
+    let mut symbols: std::collections::BTreeSet<Basic> = u.free_symbols().into_iter().collect();
+    symbols.extend(v.free_symbols());
+    let symbols: Vec<Basic> = crate::core::sorting::ordered(symbols.into_iter().collect());
+    for start in [-7_i64, 3] {
+        let mut values: Vec<(Basic, Basic)> = Vec::new();
+        for (index, s) in symbols.iter().enumerate() {
+            if !s.is_symbol() {
+                return Ok(false);
+            }
+            let real: Basic = Basic::from_rational(crate::numbers::rat(start - 2 * index as i64, 5));
+            let value: Basic = if yes(s, Predicate::real) {
+                real
+            } else {
+                let imaginary: Basic = Basic::from_rational(crate::numbers::rat(1 + index as i64, 7));
+                crate::core::add::add(&[real, crate::core::mul::mul(&[Basic::imaginary_unit(), imaginary])?])?
+            };
+            values.push((s.clone(), value));
+        }
+        let (Some(first), Some(second)) = (
+            crate::numeric::reliable_complex(u, 20, &values),
+            crate::numeric::reliable_complex(v, 20, &values),
+        ) else {
+            return Ok(false);
+        };
+        let size = |c: (f64, f64)| c.0.hypot(c.1);
+        let largest: f64 = size(first).max(size(second)).max(1.0);
+        if size((first.0 - second.0, first.1 - second.1)) > 1e-12 * largest {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// `hyper` and `meijerg` expanded in named special functions
 /// (`hyperexpand`).
 pub fn hyperexpand(f: &Basic, allow_hyper: bool, rewrite: Rewrite, place: Option<&Basic>) -> R {
     let e: Basic = crate::core::function::replace_where(f, &|n| matches!(n.head(), Head::Hyper), &|n| {
         let (ap, bq, z) = hyper_parts(n);
-        hyperexpand_hyper(&HyperFunction::new(&ap, &bq)?, &z, &[], None, &int(1), &int(0), rewrite)
+        let function: HyperFunction = HyperFunction::new(&ap, &bq)?;
+        let expanded: Basic = hyperexpand_hyper(&function, &z, &[], None, &int(1), &int(0), rewrite)?;
+        if branched(&z, &expanded) {
+            // (not SymPy's, which polarifies the symbols of the argument: z = x**2 is polar_lift(x)**2, on the sheet
+            // 2*arg(x), and the expansion z**(1 - a)*exp(z)*lowergamma(a - 1, z) of hyper((1,), (a,), z) became x**(2
+            // - 2*a)*exp(x**2)*lowergamma(a - 1, x**2), whose power is on another sheet than the incomplete gamma
+            // function: of the wrong sign at x = -1, a = 1/2. The argument is expanded as a whole, on the principal
+            // sheet, unless the two expansions agree at sample points)
+            let w: Basic = crate::core::symbol::Dummy::new("z", &[]).0;
+            let whole: Basic = subs(
+                &hyperexpand_hyper(&function, &w, &[], None, &int(1), &int(0), rewrite)?,
+                &w,
+                &z,
+            )?;
+            if !same_values(&expanded, &whole)? {
+                return Ok(whole);
+            }
+        }
+        Ok(expanded)
     })?;
     crate::core::function::replace_where(&e, &|n| matches!(n.head(), Head::MeijerG), &|n| {
         let (ap, bq, z) = (&n.args()[0], &n.args()[1], &n.args()[2]);

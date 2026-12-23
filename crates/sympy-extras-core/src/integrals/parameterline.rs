@@ -126,82 +126,107 @@ pub struct ParameterLine {
 /// arguments of the logarithms) and the others; `None` when `f` is built
 /// otherwise. With a list `exponents` the exponentials of polynomials
 /// outside the denominators, the roots and the logarithms are taken too,
-/// they have no singularity, and their arguments are added to the list
+/// they have no singularity, and their arguments are added to the list.
+/// With `rational_exponents` the exponentials of rational functions are
+/// taken as well: their arguments go to the list and their denominators are
+/// singular (the exponential has an essential singularity at their zeros)
 /// (`singular_polynomials`).
 pub fn singular_polynomials(
     f: &Basic,
     x: &Basic,
-    mut exponents: Option<&mut Vec<Basic>>,
-) -> Option<(Vec<Basic>, Vec<Basic>)> {
-    fn walk(
-        e: &Basic,
-        x: &Basic,
-        critical: bool,
-        singular: &mut Vec<Basic>,
-        regular: &mut Vec<Basic>,
-        exponents: &mut Option<&mut Vec<Basic>>,
-    ) -> bool {
-        if !e.has(x) {
-            return true;
+    exponents: Option<&mut Vec<Basic>>,
+    rational_exponents: bool,
+) -> PolyResult<Option<(Vec<Basic>, Vec<Basic>)>> {
+    use crate::core::expr::{polynomial_like, PolynomialKind};
+    struct Walk<'a> {
+        x: &'a Basic,
+        singular: Vec<Basic>,
+        regular: Vec<Basic>,
+        exponents: Option<&'a mut Vec<Basic>>,
+        rational_exponents: bool,
+    }
+    impl Walk<'_> {
+        fn of_kind(&self, e: &Basic, kind: PolynomialKind) -> bool {
+            polynomial_like(e, std::slice::from_ref(self.x), kind) == Some(true)
         }
-        let polynomial: bool = crate::core::expr::polynomial_like(
-            e,
-            std::slice::from_ref(x),
-            crate::core::expr::PolynomialKind::Polynomial,
-        ) == Some(true);
-        if polynomial {
-            let target: &mut Vec<Basic> = if critical { singular } else { regular };
-            if !target.contains(e) {
-                target.push(e.clone());
+
+        fn walk(&mut self, e: &Basic, critical: bool) -> PolyResult<bool> {
+            if !e.has(self.x) {
+                return Ok(true);
             }
-            return true;
-        }
-        match e.head() {
-            Head::Add | Head::Mul => e
-                .args()
-                .iter()
-                .all(|part| walk(part, x, critical, singular, regular, exponents)),
-            Head::Pow => {
-                let exponent: &Basic = &e.args()[1];
-                let Some(value) = exponent.as_rational().filter(|_| exponent.is_number_node()) else {
-                    return false;
+            if self.of_kind(e, PolynomialKind::Polynomial) {
+                let target: &mut Vec<Basic> = if critical {
+                    &mut self.singular
+                } else {
+                    &mut self.regular
                 };
-                let positive_integer: bool = denom(value) == Int::ONE && numer(value) > Int::ZERO;
-                walk(
-                    &e.args()[0],
-                    x,
-                    critical || !positive_integer,
-                    singular,
-                    regular,
-                    exponents,
-                )
-            }
-            _ if e.is_function(Function::Log) => walk(&e.args()[0], x, true, singular, regular, exponents),
-            _ if e.is_function(Function::Exp) && !critical => {
-                let Some(list) = exponents.as_deref_mut() else {
-                    return false;
-                };
-                let argument: &Basic = &e.args()[0];
-                let polynomial: bool = crate::core::expr::polynomial_like(
-                    argument,
-                    std::slice::from_ref(x),
-                    crate::core::expr::PolynomialKind::Polynomial,
-                ) == Some(true);
-                if polynomial && !list.contains(argument) {
-                    list.push(argument.clone());
+                if !target.contains(e) {
+                    target.push(e.clone());
                 }
-                polynomial
+                return Ok(true);
             }
-            _ => false,
+            match e.head() {
+                Head::Add | Head::Mul => {
+                    for part in e.args() {
+                        if !self.walk(part, critical)? {
+                            return Ok(false);
+                        }
+                    }
+                    Ok(true)
+                }
+                Head::Pow => {
+                    let exponent: &Basic = &e.args()[1];
+                    let Some(value) = exponent.as_rational().filter(|_| exponent.is_number_node()) else {
+                        return Ok(false);
+                    };
+                    let positive_integer: bool = denom(value) == Int::ONE && numer(value) > Int::ZERO;
+                    self.walk(&e.args()[0], critical || !positive_integer)
+                }
+                _ if e.is_function(Function::Log) => self.walk(&e.args()[0], true),
+                _ if e.is_function(Function::Exp) && !critical => {
+                    let argument: &Basic = &e.args()[0];
+                    let polynomial: bool = self.of_kind(argument, PolynomialKind::Polynomial);
+                    let rational: bool =
+                        polynomial || self.rational_exponents && self.of_kind(argument, PolynomialKind::Rational);
+                    if !rational || self.exponents.is_none() {
+                        return Ok(false);
+                    }
+                    let mut pole: Option<Basic> = None;
+                    if !polynomial {
+                        let together: Basic = crate::polys::rationaltools::together(argument, false, true)?;
+                        let denominator: Basic = crate::core::expr::as_numer_denom(&together)?.1;
+                        if !self.of_kind(&denominator, PolynomialKind::Polynomial) {
+                            return Ok(false);
+                        }
+                        pole = Some(denominator);
+                    }
+                    if let Some(list) = self.exponents.as_deref_mut() {
+                        if !list.contains(argument) {
+                            list.push(argument.clone());
+                        }
+                    }
+                    match pole {
+                        None => Ok(true),
+                        Some(denominator) => self.walk(&denominator, true),
+                    }
+                }
+                _ => Ok(false),
+            }
         }
     }
-    let mut singular: Vec<Basic> = Vec::new();
-    let mut regular: Vec<Basic> = Vec::new();
-    if !walk(f, x, false, &mut singular, &mut regular, &mut exponents) {
-        return None;
+    let mut found: Walk = Walk {
+        x,
+        singular: Vec::new(),
+        regular: Vec::new(),
+        exponents,
+        rational_exponents,
+    };
+    if !found.walk(f, false)? {
+        return Ok(None);
     }
+    let Walk { singular, regular, .. } = found;
     let others: Vec<Basic> = regular.into_iter().filter(|u| !singular.contains(u)).collect();
-    Some((singular, others))
+    Ok(Some((singular, others)))
 }
 
 /// The irreducible polynomials in the parameters of `f = c * log(P)**k *
@@ -236,7 +261,7 @@ pub fn removable_polynomials(f: &Basic, x: &Basic) -> PolyResult<Vec<Basic>> {
     let parts: Option<(Vec<Basic>, Vec<Basic>)> = if arguments.is_empty() {
         None
     } else {
-        singular_polynomials(f, x, None)
+        singular_polynomials(f, x, None, false)?
     };
     let Some(parts) = parts else {
         return Ok(Vec::new());
@@ -441,7 +466,7 @@ fn cut_polynomials(
     p: &Basic,
 ) -> PolyResult<Option<(Vec<Basic>, Vec<Basic>)>> {
     let mut exponents: Vec<Basic> = Vec::new();
-    let Some((singular, regular)) = singular_polynomials(f, x, Some(&mut exponents)) else {
+    let Some((singular, regular)) = singular_polynomials(f, x, Some(&mut exponents), true)? else {
         return Ok(None);
     };
     let unbounded: bool = infinite(a) || infinite(b);
@@ -466,10 +491,31 @@ fn cut_polynomials(
         // where the leading coefficient of the exponent changes its sign an exponential decays on one side and
         // grows on the other, and on a finite range an error function is a real one on one side and an imaginary
         // one on the other
-        let Some(lead) = soft(Poly::new(exponent, std::slice::from_ref(x)).and_then(|poly| poly.LC()))? else {
+        // (an exponential of a rational function N/D: at a pole of the exponent its principal part changes its
+        // sign where N vanishes there too, at the zeros of the resultant of N and D, and at an infinite end where
+        // the leading coefficient of N/D does, when the exponent is unbounded there; the bug: exp(a/t) over (0,
+        // 1) came back unevaluated for every real a, the line being refused)
+        let of_exponent = || -> PolyResult<Vec<Basic>> {
+            let gens: &[Basic] = std::slice::from_ref(x);
+            if crate::core::expr::polynomial_like(exponent, gens, crate::core::expr::PolynomialKind::Polynomial)
+                == Some(true)
+            {
+                return Ok(vec![Poly::new(exponent, gens)?.LC()?]);
+            }
+            let together: Basic = crate::polys::rationaltools::together(exponent, false, true)?;
+            let (top, bottom) = crate::core::expr::as_numer_denom(&together)?;
+            let (above, below): (Poly, Poly) = (Poly::new(&top, gens)?, Poly::new(&bottom, gens)?);
+            let mut found: Vec<Basic> = vec![expression(above.resultant(&below)?)?];
+            if unbounded && above.degree(0)? > below.degree(0)? {
+                found.push(above.LC()?);
+                found.push(below.LC()?);
+            }
+            Ok(found)
+        };
+        let Some(found) = soft(of_exponent())? else {
             return Ok(None);
         };
-        cuts.push(lead);
+        cuts.extend(found);
     }
     // (the zero of the imaginary part of the radicand at a complex pole: a
     // point of its own, the real form of a neighbouring interval holds at it

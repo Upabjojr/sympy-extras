@@ -37,6 +37,7 @@ use crate::core::expr::{is, is_expr};
 use crate::core::logic::{and_, not_, or_};
 use crate::core::relational::{ge, gt, le, lt, ne};
 use crate::error::{value_error, PolyError, PolyResult};
+use crate::sets::sets::contains;
 
 /// How a Boolean combination is read where one of its relations is
 /// undefined (see the module).
@@ -48,6 +49,31 @@ pub enum DomainRule {
 
 /// The most conjunctions a disjunctive normal form is written with.
 const MAX_PIECES: usize = 64;
+
+/// The longest finite sum or product whose terms get their conditions one by
+/// one.
+const MAX_TERMS: i64 = 32;
+
+/// Whether the outermost function of `e` has poles (or cases, or bound
+/// variables) of its own, whose conditions are written beside the relations
+/// with it (`_POLES`).
+fn has_own_poles(e: &Basic) -> bool {
+    matches!(
+        e.head(),
+        Head::Piecewise
+            | Head::Sum
+            | Head::Product
+            | Head::Integral
+            | Head::Function(
+                Function::Gamma
+                    | Function::LogGamma
+                    | Function::PolyGamma
+                    | Function::Zeta
+                    | Function::Beta
+                    | Function::Atan2
+            )
+    )
+}
 
 /// The domain rule of a name, `ValueError` for another one
 /// (`check_domain_rule`).
@@ -98,7 +124,50 @@ fn own_conditions(e: &Basic) -> PolyResult<Vec<Basic>> {
             crate::core::power::pow(&Basic::e(), &Basic::negative_one())?,
         ])
     };
+    let integers: Basic = Basic::atom(Head::Integers);
+    let second: Option<&Basic> = e.args().get(1).filter(|v| is_expr(v));
     Ok(match f {
+        Function::Gamma => vec![not_a_pole(u)?],
+        // (log(gamma(u)) on the principal branch is real for u > 0 only: loggamma(-1/2) is 1.27 - pi*I)
+        Function::LogGamma => vec![gt(u, &zero)?],
+        Function::PolyGamma => match second {
+            Some(v) if crate::core::expr::is_integer_class(u) && is(u, Predicate::nonnegative) == Some(true) => {
+                vec![not_a_pole(v)?]
+            }
+            _ => Vec::new(),
+        },
+        Function::Zeta => match second {
+            None => vec![ne(u, &one)?],
+            // (Hurwitz's zeta: a polynomial in a at an integer s <= 0; real at a < 0 for an integer s only)
+            Some(a) => vec![
+                ne(u, &one)?,
+                or_(&[
+                    gt(a, &zero)?,
+                    and_(&[
+                        contains(&integers, u)?,
+                        or_(&[le(u, &zero)?, not_(&contains(&integers, a)?)]),
+                    ]),
+                ]),
+            ],
+        },
+        Function::Beta => {
+            let b: &Basic = second.unwrap_or(u);
+            // (gamma(a)*gamma(b)/gamma(a + b): at a pole a = -m, finite for an integer b > 0 with a + b <= 0 only,
+            // beta(-1, 1) = -1, beta(-1, 2) = zoo)
+            let mut found: Vec<Basic> = Vec::new();
+            for (p, q) in [(u, b), (b, u)] {
+                let total: Basic = crate::core::add::add(&[p.clone(), q.clone()])?;
+                found.push(or_(&[
+                    not_a_pole(p)?,
+                    and_(&[contains(&integers, q)?, gt(q, &zero)?, le(&total, &zero)?]),
+                ]));
+            }
+            found
+        }
+        Function::Atan2 => match second {
+            Some(v) => vec![or_(&[ne(u, &zero)?, ne(v, &zero)?])],
+            None => Vec::new(),
+        },
         Function::Log => vec![gt(u, &zero)?],
         Function::Tan | Function::Sec => vec![ne(&cos(u)?, &zero)?],
         Function::Cot | Function::Csc => vec![ne(&sin(u)?, &zero)?],
@@ -129,15 +198,144 @@ fn push_new(found: &mut Vec<Basic>, c: Basic) {
     }
 }
 
+/// `u` is no pole of the gamma function: not an integer `<= 0` (written so
+/// that the solvers over the reals take it apart: `u > 0 | ~Contains(u,
+/// Integers)`) (`_not_a_pole`).
+fn not_a_pole(u: &Basic) -> PolyResult<Basic> {
+    let integers: Basic = Basic::atom(Head::Integers);
+    Ok(or_(&[gt(u, &Basic::zero())?, not_(&contains(&integers, u)?)]))
+}
+
+/// The conditions which are not `true`, once each (`_add`).
+fn add_conditions(found: &mut Vec<Basic>, conditions: impl IntoIterator<Item = Basic>) {
+    for c in conditions {
+        if !matches!(c.head(), Head::BooleanTrue) {
+            push_new(found, c);
+        }
+    }
+}
+
+/// The conditions under which a piecewise expression is defined: the
+/// conditions of the first pair defined, those of each later one where the
+/// earlier ones are false, the expression of each pair defined where it is the
+/// value, and a condition which holds (a piecewise expression with no pair for
+/// a point is undefined there, `nan`) (`_piecewise_conditions`).
+fn piecewise_conditions(e: &Basic, real: &BTreeSet<Basic>) -> PolyResult<Vec<Basic>> {
+    let mut found: Vec<Basic> = Vec::new();
+    let mut earlier: Vec<Basic> = Vec::new();
+    for pair in e.args() {
+        let (value, condition): (&Basic, &Basic) = (&pair.args()[0], &pair.args()[1]);
+        let reached: Basic = and_(&earlier);
+        let mut of_condition: Vec<Basic> = Vec::new();
+        literals(&nnf(condition)?, &mut of_condition);
+        let mut own: Vec<Basic> = Vec::new();
+        for literal in &of_condition {
+            add_conditions(&mut own, atom_conditions(literal, real)?);
+        }
+        if !own.is_empty() {
+            add_conditions(&mut found, [or_(&[not_(&reached), and_(&own)])]);
+        }
+        let chosen: Basic = and_(&[reached, condition.clone()]);
+        let of_value: Vec<Basic> = defined_where(value, real)?;
+        if !of_value.is_empty() && !matches!(chosen.head(), Head::BooleanFalse) {
+            add_conditions(&mut found, [or_(&[not_(&chosen), and_(&of_value)])]);
+        }
+        earlier.push(not_(condition));
+    }
+    add_conditions(&mut found, [not_(&and_(&earlier))]);
+    Ok(found)
+}
+
+/// The conditions under which a sum, a product or an integral is defined, as
+/// far as they are written: its bounds defined, the parts of its function free
+/// of the bound variables defined (`1/x` in `Integral(t/x, (t, 0, 1))`), and
+/// the terms of a finite sum or product with numeric bounds of at most 32 terms
+/// defined. Convergence is not examined: an infinite sum, a product or an
+/// improper integral is taken as convergent (`_bound_conditions`).
+fn bound_conditions(e: &Basic, real: &BTreeSet<Basic>) -> PolyResult<Vec<Basic>> {
+    let mut found: Vec<Basic> = Vec::new();
+    let function: &Basic = &e.args()[0];
+    let mut bound: BTreeSet<Basic> = BTreeSet::new();
+    let mut bounds: Vec<Basic> = Vec::new();
+    let mut terms: Vec<Basic> = Vec::new();
+    if matches!(e.head(), Head::Integral) {
+        let (_, variable, limits) = crate::integrals::integral::parts(e);
+        bound.insert(variable.clone());
+        if let Some((a, b)) = limits {
+            bounds.extend([a.clone(), b.clone()]);
+        }
+    } else {
+        let limits = crate::concrete::expr_with_limits::limits(e);
+        for (v, lo, hi) in &limits {
+            bound.insert(v.clone());
+            bounds.extend([lo.clone(), hi.clone()]);
+        }
+        if let [(v, lo, hi)] = limits.as_slice() {
+            if let (Some(lo), Some(hi)) = (integer(lo), integer(hi)) {
+                if hi.saturating_sub(lo) < MAX_TERMS {
+                    for k in lo..=hi {
+                        let rule: std::collections::HashMap<Basic, Basic> =
+                            [(v.clone(), Basic::int(k))].into_iter().collect();
+                        let term: Basic = crate::core::function::xreplace_evaluated(function, &rule)?;
+                        if is_expr(&term) {
+                            terms.push(term);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for b in &bounds {
+        add_conditions(&mut found, defined_where(b, real)?);
+    }
+    let outside: BTreeSet<Basic> = real.difference(&bound).cloned().collect();
+    let mut inner: Vec<Basic> = Vec::new();
+    collect(function, &outside, &mut inner)?;
+    inner.retain(|c| !c.free_symbols().iter().any(|s| bound.contains(s)));
+    add_conditions(&mut found, inner);
+    for t in &terms {
+        add_conditions(&mut found, defined_where(t, real)?);
+    }
+    Ok(found)
+}
+
+fn integer(e: &Basic) -> Option<i64> {
+    if !crate::core::expr::is_integer_class(e) {
+        return None;
+    }
+    i64::try_from(&crate::numbers::numer(e.as_rational()?)).ok()
+}
+
 fn collect(e: &Basic, real: &BTreeSet<Basic>, found: &mut Vec<Basic>) -> PolyResult<()> {
     if !is_expr(e) {
+        return Ok(());
+    }
+    if matches!(e.head(), Head::Piecewise | Head::Integral | Head::Sum | Head::Product) {
+        if e.free_symbols().iter().all(|s| real.contains(s)) {
+            let conditions: Vec<Basic> = if matches!(e.head(), Head::Piecewise) {
+                piecewise_conditions(e, real)?
+            } else {
+                bound_conditions(e, real)?
+            };
+            add_conditions(found, conditions);
+        }
+        return Ok(());
+    }
+    if e.is_pow()
+        && e.args()[0].is_function(Function::Gamma)
+        && is(&e.args()[1], Predicate::integer) == Some(true)
+        && is(&e.args()[1], Predicate::negative) == Some(true)
+    {
+        // (1/gamma(u) is an entire function, 0 at the poles of gamma(u), as the core evaluates it)
+        for a in e.args()[0].args() {
+            collect(a, real, found)?;
+        }
         return Ok(());
     }
     if !matches!(
         e.head(),
         Head::Add | Head::Mul | Head::Pow | Head::Function(_) | Head::Undefined(_) | Head::Hyper | Head::MeijerG
     ) {
-        // (sums, integrals, piecewise functions, ...: taken as defined)
         return Ok(());
     }
     for a in e.args() {
@@ -147,9 +345,7 @@ fn collect(e: &Basic, real: &BTreeSet<Basic>, found: &mut Vec<Basic>) -> PolyRes
         // (a parameter which may be complex: no real condition is written for it)
         return Ok(());
     }
-    for c in own_conditions(e)? {
-        push_new(found, c);
-    }
+    add_conditions(found, own_conditions(e)?);
     Ok(())
 }
 
@@ -161,14 +357,18 @@ fn collect(e: &Basic, real: &BTreeSet<Basic>, found: &mut Vec<Basic>) -> PolyRes
 /// tangent, secant, cotangent or cosecant, the arguments of the inverse
 /// trigonometric and hyperbolic functions in their real domains, the
 /// argument of Lambert's function at least `-1/e` (and negative on the
-/// branch `-1`). The other functions (`exp`, `sin`, `Abs`, ...) are defined
-/// on the real line; those with poles of their own (`gamma`) are taken as
-/// defined. A subexpression with a symbol outside `real` gets no condition
-/// (`defined_where`).
+/// branch `-1`), no pole of `gamma`, `digamma` and `polygamma` (an integer `<=
+/// 0`), the argument of `loggamma` positive, `zeta(s)` at `s != 1` (and
+/// Hurwitz's `zeta(s, a)` real), `beta` finite, `atan2` not at `(0, 0)`, a
+/// piecewise expression with a pair for the point and that pair defined, the
+/// bounds of a sum, a product or an integral and the parts of its function free
+/// of the bound variables defined (the terms of a short finite sum with numeric
+/// bounds each; convergence is not examined). The other functions (`exp`,
+/// `sin`, `Abs`, ...) are taken as defined on the real line. A subexpression
+/// with a symbol outside `real` gets no condition (`defined_where`).
 pub fn defined_where(e: &Basic, real: &BTreeSet<Basic>) -> PolyResult<Vec<Basic>> {
     let mut found: Vec<Basic> = Vec::new();
     collect(e, real, &mut found)?;
-    found.retain(|c| !matches!(c.head(), Head::BooleanTrue));
     Ok(found)
 }
 
@@ -253,35 +453,71 @@ fn literals(formula: &Basic, found: &mut Vec<Basic>) {
     }
 }
 
-fn has_or(formula: &Basic) -> bool {
-    match formula.head() {
-        Head::Or => true,
-        Head::And => formula.args().iter().any(has_or),
-        _ => false,
+/// `Implies`, `Xor`, `Equivalent` and `ITE` written with `And`, `Or` and
+/// `Not`, none of them evaluated: no pair of complementary relations is taken
+/// for `True` (`(log(x) <= 0) ^ (log(x) > 0)` was read as `True`, true at `x =
+/// -1`, where neither relation is defined) (`_expanded`).
+fn expanded(formula: &Basic) -> PolyResult<Basic> {
+    let node = |head: Head, args: Vec<Basic>| Basic::new(head, args);
+    let not = |a: &Basic| Basic::new(Head::Not, vec![a.clone()]);
+    if !matches!(
+        formula.head(),
+        Head::And | Head::Or | Head::Not | Head::Implies | Head::Xor | Head::Equivalent | Head::Ite
+    ) {
+        return Ok(formula.clone());
     }
+    let args: Vec<Basic> = mapped(formula.args(), expanded)?;
+    Ok(match formula.head() {
+        Head::Implies => node(Head::Or, vec![not(&args[0]), args[1].clone()]),
+        Head::Xor => {
+            let mut result: Basic = args[0].clone();
+            for a in &args[1..] {
+                result = node(
+                    Head::Or,
+                    vec![
+                        node(Head::And, vec![result.clone(), not(a)]),
+                        node(Head::And, vec![not(&result), a.clone()]),
+                    ],
+                );
+            }
+            result
+        }
+        Head::Equivalent => {
+            let negations: Vec<Basic> = args.iter().map(not).collect();
+            node(Head::Or, vec![node(Head::And, args), node(Head::And, negations)])
+        }
+        Head::Ite => node(
+            Head::Or,
+            vec![
+                node(Head::And, vec![args[0].clone(), args[1].clone()]),
+                node(Head::And, vec![not(&args[0]), args[2].clone()]),
+            ],
+        ),
+        head => node(head.clone(), args),
+    })
 }
 
-/// The conjunctions of literals of the disjunctive normal form of a formula
-/// in negation normal form; `None` past [`MAX_PIECES`] (`_dnf`).
-fn dnf(formula: &Basic) -> Option<Vec<Vec<Basic>>> {
+/// The conjunctions of literals of the disjunctive normal form of an expanded
+/// formula ([`expanded`]), negated when `positive` is false, with no
+/// simplification across literals; `None` past [`MAX_PIECES`] (`_polar_dnf`).
+fn polar_dnf(formula: &Basic, positive: bool) -> Option<Vec<Vec<Basic>>> {
+    let disjunction: bool = matches!(formula.head(), Head::Or) == positive;
     match formula.head() {
-        Head::Or => {
-            let mut terms: Vec<Vec<Basic>> = Vec::new();
+        Head::Not => polar_dnf(&formula.args()[0], !positive),
+        Head::And | Head::Or => {
+            let mut inner: Vec<Vec<Vec<Basic>>> = Vec::new();
             for a in formula.args() {
-                terms.extend(dnf(a)?);
-                if terms.len() > MAX_PIECES {
-                    return None;
-                }
+                inner.push(polar_dnf(a, positive)?);
             }
-            Some(terms)
-        }
-        Head::And => {
+            if disjunction {
+                let terms: Vec<Vec<Basic>> = inner.into_iter().flatten().collect();
+                return if terms.len() <= MAX_PIECES { Some(terms) } else { None };
+            }
             let mut product: Vec<Vec<Basic>> = vec![Vec::new()];
-            for a in formula.args() {
-                let inner: Vec<Vec<Basic>> = dnf(a)?;
+            for part in &inner {
                 let mut next: Vec<Vec<Basic>> = Vec::new();
                 for left in &product {
-                    for right in &inner {
+                    for right in part {
                         let mut term: Vec<Basic> = left.clone();
                         term.extend(right.iter().filter(|c| !left.contains(c)).cloned());
                         next.push(term);
@@ -294,9 +530,48 @@ fn dnf(formula: &Basic) -> Option<Vec<Vec<Basic>>> {
             }
             Some(product)
         }
-        Head::BooleanTrue => Some(vec![Vec::new()]),
-        Head::BooleanFalse => Some(Vec::new()),
-        _ => Some(vec![vec![formula.clone()]]),
+        Head::BooleanTrue | Head::BooleanFalse => Some(if matches!(formula.head(), Head::BooleanTrue) == positive {
+            vec![Vec::new()]
+        } else {
+            Vec::new()
+        }),
+        _ => Some(vec![vec![literal_of(formula, positive)]]),
+    }
+}
+
+fn literal_of(atom: &Basic, positive: bool) -> Basic {
+    if positive {
+        atom.clone()
+    } else {
+        not_(atom)
+    }
+}
+
+/// The literals of the negation normal form of an expanded formula, with no
+/// simplification across them (`_polar_literals`).
+fn polar_literals(formula: &Basic, positive: bool, found: &mut Vec<Basic>) {
+    match formula.head() {
+        Head::Not => polar_literals(&formula.args()[0], !positive, found),
+        Head::And | Head::Or => {
+            for a in formula.args() {
+                polar_literals(a, positive, found);
+            }
+        }
+        Head::BooleanTrue | Head::BooleanFalse => {}
+        _ => push_new(found, literal_of(formula, positive)),
+    }
+}
+
+/// Whether the negation normal form of an expanded formula has a disjunction
+/// (`_polar_has_or`).
+fn polar_has_or(formula: &Basic, positive: bool) -> bool {
+    match formula.head() {
+        Head::Not => polar_has_or(&formula.args()[0], !positive),
+        Head::And | Head::Or => {
+            (matches!(formula.head(), Head::Or) == positive && formula.args().len() > 1)
+                || formula.args().iter().any(|a| polar_has_or(a, positive))
+        }
+        _ => false,
     }
 }
 
@@ -342,8 +617,9 @@ pub fn pieces_by_domain_rule(
     } else {
         Some(vec![normal.clone()])
     };
+    let expanded: Basic = expanded(formula)?;
     let mut all: Vec<Basic> = Vec::new();
-    literals(&normal, &mut all);
+    polar_literals(&expanded, true, &mut all);
     let mut conditions: Conditions = Vec::new();
     for literal in &all {
         conditions.push((literal.clone(), atom_conditions(literal, real)?));
@@ -351,8 +627,25 @@ pub fn pieces_by_domain_rule(
     let same: bool = conditions
         .iter()
         .all(|(_, c)| c.len() == conditions[0].1.len() && c.iter().all(|one| conditions[0].1.contains(one)));
-    if !has_or(&normal) || same {
+    let mut every: Vec<Basic> = Vec::new();
+    for (_, own) in &conditions {
+        add_conditions(&mut every, own.iter().cloned());
+    }
+    let mut kept: Vec<Basic> = Vec::new();
+    literals(&normal, &mut kept);
+    // (relations whose conditions the negation normal form lost, a pair of complementary ones taken for True or
+    // False)
+    let lost: bool = conditions.iter().any(|(l, own)| !own.is_empty() && !kept.contains(l));
+    if !polar_has_or(&expanded, true) || same {
         let inequations: Vec<Basic> = inequation_conditions(&all, &conditions);
+        if lost {
+            // (the relations are defined on the same set, or the formula is a conjunction: it is undefined where one
+            // of them is, by either rule)
+            let mut parts: Vec<Basic> = vec![normal];
+            parts.extend(every);
+            parts.extend(inequations);
+            return Ok(Some(vec![and_(&parts)]));
+        }
         // (the relations are defined on the same set, which the conditions of an inequation are)
         if inequations.is_empty() {
             return Ok(as_it_is);
@@ -361,13 +654,7 @@ pub fn pieces_by_domain_rule(
         parts.extend(inequations);
         return Ok(Some(vec![and_(&parts)]));
     }
-    let mut every: Vec<Basic> = Vec::new();
-    for (_, own) in &conditions {
-        for c in own {
-            push_new(&mut every, c.clone());
-        }
-    }
-    let Some(terms) = dnf(&normal) else {
+    let Some(terms) = polar_dnf(&expanded, true) else {
         return Ok(match rule {
             DomainRule::Formula => {
                 let mut parts: Vec<Basic> = vec![normal];
@@ -396,12 +683,15 @@ pub fn pieces_by_domain_rule(
 /// The conditions of definition of the inequations among the literals,
 /// written beside them: the solving paths take an inequation for true where
 /// its sides are not real numbers (`Ne(asin(x), 0)` at `x = 4`, where
-/// `asin(4)` is not real: `Ne(asin(x), 0) & Eq(sqrt(x), 2)` was `{4}`)
+/// `asin(4)` is not real: `Ne(asin(x), 0) & Eq(sqrt(x), 2)` was `{4}`), and
+/// those of the relations with a function with poles or cases of its own
+/// ([`has_own_poles`]), which the core evaluates at a pole (`loggamma(0)` is
+/// `oo`, `gamma(-1)` is `zoo`): `(loggamma(x) >= 0) | (sqrt(x) <= 1)` had `0`
 /// (`_inequation_conditions`).
 fn inequation_conditions(literals: &[Basic], conditions: &Conditions) -> Vec<Basic> {
     let mut found: Vec<Basic> = Vec::new();
     for literal in literals {
-        if matches!(literal.head(), Head::Relational(RelOp::Ne)) {
+        if matches!(literal.head(), Head::Relational(RelOp::Ne)) || literal.preorder().iter().any(has_own_poles) {
             for c in conditions_of(conditions, literal) {
                 push_new(&mut found, c.clone());
             }

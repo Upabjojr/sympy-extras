@@ -535,6 +535,7 @@ fn rule(p: &LatexPrinter, e: &Basic, ctx: &Ctx) -> R {
         ))),
         Head::BooleanTrue => Ok(atom(r"\text{True}")),
         Head::BooleanFalse => Ok(atom(r"\text{False}")),
+        Head::Add if e.args().is_empty() => Ok(atom("0")), // the empty sum (it printed as an empty string)
         Head::Add => add_rule(p, e, ctx),
         Head::Mul => mul_rule(p, e, ctx),
         Head::Pow => pow_rule(p, e, ctx),
@@ -550,6 +551,9 @@ fn rule(p: &LatexPrinter, e: &Basic, ctx: &Ctx) -> R {
             r.open_ended = rhs.open_ended;
             Ok(r)
         }
+        // the empty connective: its identity (it printed as an empty string)
+        Head::And | Head::Equivalent if e.args().is_empty() => p.rule(&crate::core::logic::true_(), ctx),
+        Head::Or | Head::Xor if e.args().is_empty() => p.rule(&crate::core::logic::false_(), ctx),
         Head::And => connective(p, &sorted_args(e), r"\wedge", Binding::And, ctx, false),
         Head::Or => connective(p, &sorted_args(e), r"\vee", Binding::Or, ctx, false),
         Head::Xor => connective(p, &sorted_args(e), r"\veebar", Binding::Implication, ctx, false),
@@ -559,6 +563,11 @@ fn rule(p: &LatexPrinter, e: &Basic, ctx: &Ctx) -> R {
             }
             connective(p, e.args(), r"\Rightarrow", Binding::Implication, ctx, false)
         }
+        // Equivalent(a) is true, not a (it printed as its operand)
+        Head::Equivalent if e.args().len() == 1 => Ok(applied(format!(
+            r"\operatorname{{Equivalent}}{{\left({} \right)}}",
+            p.join(e.args(), ctx, None)?
+        ))),
         Head::Equivalent => {
             let operands: Vec<Basic> = sorted_args(e);
             if ctx.negation_offered {
@@ -838,7 +847,10 @@ fn pow_rule(p: &LatexPrinter, e: &Basic, ctx: &Ctx) -> R {
         }
     }
     let exponent: String = p.print(exp, &ctx.exponent())?.output;
-    let printed: Res = p.print(base, &ctx.base(Some(exponent.clone())))?;
+    // a negative exponent is not offered to a function: \sin^{-1.0}{\left(x \right)} read as the arc sine
+    let offered: Option<String> =
+        crate::printing::conventions::exponent_after_name(exp, &exponent).then(|| exponent.clone());
+    let printed: Res = p.print(base, &ctx.base(offered))?;
     if printed.absorbed {
         // the base rendered the exponent: what it printed is this power
         let mut r: Res = printed;

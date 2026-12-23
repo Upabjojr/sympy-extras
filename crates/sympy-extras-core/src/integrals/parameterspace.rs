@@ -373,7 +373,7 @@ fn cut_polynomials(
     refine: bool,
 ) -> PolyResult<Option<(Vec<Basic>, Vec<Basic>)>> {
     let mut exponents: Vec<Basic> = Vec::new();
-    let Some((singular, regular)) = singular_polynomials(f, x, Some(&mut exponents)) else {
+    let Some((singular, regular)) = singular_polynomials(f, x, Some(&mut exponents), false)? else {
         return Ok(None);
     };
     let mut gens: Vec<Basic> = vec![x.clone()];

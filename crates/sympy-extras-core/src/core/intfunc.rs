@@ -4,7 +4,7 @@
 
 use dashu_base::{Abs, Gcd};
 
-use crate::error::{value_error, PolyResult};
+use crate::error::{value_error, PolyError, PolyResult};
 use crate::numbers::{bits, div_floor, is_negative, isqrt, mod_floor, Int};
 
 /// The nonnegative greatest common divisor of integers (`igcd`).
@@ -57,21 +57,19 @@ pub fn igcdex(a: &Int, b: &Int) -> (Int, Int, Int) {
     (sign_a * x0, sign_b * y0, a)
 }
 
-/// The inverse of `a` modulo `m`, in `[1, m)` for a positive `m`; a
-/// `ValueError` when `a` and `m` are not coprime (`mod_inverse`).
+/// The inverse of `a` modulo `m`, in `[1, m)` for a positive `m` and in
+/// `(m, -1]` for a negative one (SymPy's convention); a `ValueError` when
+/// `a` and `m` are not coprime (`mod_inverse`).
 pub fn mod_inverse(a: &Int, m: &Int) -> PolyResult<Int> {
     let (x, _, g) = igcdex(a, m);
     if !g.is_one() {
         return Err(value_error(format!("inverse of {} (mod {}) does not exist", a, m)));
     }
-    if *m > Int::ONE {
-        return Ok(mod_floor(&x, m));
+    if m.is_zero() {
+        // (Python's x % 0)
+        return Err(PolyError::ZeroDivision("integer modulo by zero".to_string()));
     }
-    if *m < Int::NEG_ONE {
-        let negated: Int = -m.clone();
-        return Ok(-mod_floor(&x, &negated));
-    }
-    Ok(x)
+    Ok(mod_floor(&x, m))
 }
 
 /// The integer part of the `n`-th root of `y >= 0` and whether the root is

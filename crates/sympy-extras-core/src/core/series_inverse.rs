@@ -110,8 +110,8 @@ fn log_ns(node: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -
 fn generic_ns(node: &Basic, x: &Basic, n: i64, logx: Option<&Basic>) -> R {
     application_nseries(node, x, n, logx, &Basic::zero(), Some(true))
 }
-fn x0_of(arg: &Basic, x: &Basic) -> R {
-    crate::core::series::value_at_zero(arg, x)
+fn x0_of(arg: &Basic, x: &Basic, cdir: &Basic) -> R {
+    crate::core::series::value_at_zero(arg, x, cdir)
 }
 
 /// Whether the class is one of this module's.
@@ -622,7 +622,7 @@ fn nan_leading_term(node: &Basic, f: F, x: &Basic) -> R {
 /// The leading terms (`_eval_as_leading_term`).
 pub fn leading_term(node: &Basic, f: F, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
     let arg: Basic = node.args()[0].clone();
-    let x0: Basic = x0_of(&arg, x)?;
+    let x0: Basic = x0_of(&arg, x, cdir)?;
     let nan: bool = matches!(x0.head(), Head::NaN);
     let zoo: bool = matches!(x0.head(), Head::ComplexInfinity);
     let fx0 = || rebuilt(f, &x0);
@@ -680,7 +680,11 @@ pub fn leading_term(node: &Basic, f: F, x: &Basic, logx: Option<&Basic>, cdir: &
             if yes(&x0, Predicate::zero) {
                 return lt(&arg, x);
             }
-            if in_(&[mul(&m1, &i())?, i(), Basic::zoo()]) {
+            // the branch points; an argument which is infinite with a factor
+            // whose sign is not known (zoo/a for 1/(a*x), a real: atan(zoo/a)
+            // was the limit of atan(1/(a*x)) at 0, and is SymPy's) goes the
+            // way of zoo
+            if in_(&[mul(&m1, &i())?, i(), Basic::zoo()]) || x0.has(&Basic::zoo()) {
                 return log_lt(node, x, logx, cdir, true);
             }
             if yes(&add(&one, &pow(&x0, &int(2))?)?, Predicate::negative) {

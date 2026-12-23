@@ -373,7 +373,13 @@ fn jacobi_eval(m: &Basic, n: &Basic) -> PolyResult<Basic> {
     if is_one(m) || is_one(n) {
         return Ok(Basic::one());
     }
-    if mod_is_zero(m, n)? {
+    // SymPy's rule m = 0 (mod n) -> 0 forgets (m/1) = 1: jacobi_symbol(m, m)
+    // is 0 there, wrong at m = 1; only a modulus proved above 1 gives 0
+    if mod_is_zero(m, n)?
+        && (is_true(n, Predicate::prime)
+            || is_true(n, Predicate::composite)
+            || is_true(&sub(n, &Basic::one())?, Predicate::positive))
+    {
         return Ok(Basic::zero());
     }
     if let (Some(mm), Some(nn)) = (as_int(m), as_int(n)) {

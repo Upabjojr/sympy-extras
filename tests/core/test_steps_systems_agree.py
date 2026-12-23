@@ -77,6 +77,12 @@ CASES: list[Any] = [
     [[['Abs(x)', 'y'], ['y', '2']], ['x', 'y'], True, True, 20],
     [[['y + Abs(x)', 'y + 2'], ['y', '2']], ['x', 'y'], True, False, 20],
     [[['Abs(x)', 'y'], ['y', '2']], ['x', 'y'], False, False, 20],
+    # an unknown real only for some values of the others, a coefficient vanishing with another unknown (af9b3d5b)
+    [[['x**2 + y**2', '1'], ['y', '2']], ['x', 'y'], True, False, 20],
+    [[['x**2', 'y'], ['y', '4']], ['x', 'y'], True, False, 20],
+    [[['x*y', '0'], ['x + y', '4']], ['x', 'y'], True, True, 20],
+    [[['x*y', '0'], ['x + y', '4']], ['x', 'y'], False, True, 20],
+    [[['x*y', 'y'], ['x + y', '3']], ['x', 'y'], False, True, 20],
 ]
 
 
