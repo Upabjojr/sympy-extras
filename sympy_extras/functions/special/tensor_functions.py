@@ -34,14 +34,12 @@ Examples
 
 from __future__ import annotations
 
-from fractions import Fraction
-from math import factorial
 from typing import Optional
 
 from sympy_extras.core.add import sub
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import DefinedFunction
-from sympy_extras.core.numbers import Integer, Rational, number_from_fraction
+from sympy_extras.core.numbers import Integer, Rational
 from sympy_extras.core.sorting import default_sort_key
 
 __all__ = ['KroneckerDeltaNode', 'LeviCivitaNode', 'KroneckerDelta', 'LeviCivita', 'Eijk', 'eval_levicivita']
@@ -90,15 +88,18 @@ class KroneckerDeltaNode(DefinedFunction):
 
 # PORTED FROM SYMPY: sympy/functions/special/tensor_functions.py:eval_levicivita
 def eval_levicivita(*args: int) -> Expr:
-    """The Levi-Civita symbol of integers:
-    ``prod(prod(a_j - a_i, j > i)/i!)``."""
-    value = Fraction(1)
-    for i in range(len(args)):
-        inner = 1
-        for j in range(i + 1, len(args)):
-            inner *= args[j] - args[i]
-        value *= Fraction(inner, factorial(i))
-    return number_from_fraction(value)
+    """The Levi-Civita symbol of integers: the sign of the permutation
+    which sorts them, 0 when two are equal. (SymPy has the product of the
+    differences over the product of the factorials, equal to the sign for
+    consecutive integers only: ``LeviCivita(1, 2, 4)`` was 3.)"""
+    value = 1
+    for i, a in enumerate(args):
+        for b in args[i + 1:]:
+            if a == b:
+                return Integer(0)
+            if b < a:
+                value = -value
+    return Integer(value)
 
 
 # PORTED FROM SYMPY: sympy/functions/special/tensor_functions.py:LeviCivita
