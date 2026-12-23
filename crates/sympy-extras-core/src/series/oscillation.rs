@@ -138,6 +138,10 @@ fn oscillating(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> PolyResult<Option
                 return Ok(None);
             }
             if is_oo(&at) || is_moo(&at) {
+                if crate::core::limits::leaves_the_real_axis(&node.args()[0], z, z0, dir)? {
+                    // (cos(log(x)) at 0 from the left is cos(log(-x) + I*pi), not within AccumBounds(-1, 1))
+                    return Ok(None);
+                }
                 found.push(node);
             } else if !yes(&at, Predicate::finite) {
                 return Ok(None);

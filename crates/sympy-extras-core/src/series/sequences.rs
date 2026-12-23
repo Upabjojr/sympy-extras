@@ -21,6 +21,7 @@ use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Head};
 use crate::core::expr::is_true;
 use crate::error::{value_error, PolyError, PolyResult};
+use crate::series::series_class::{from_the_end, slice_indices};
 
 type R = PolyResult<Basic>;
 
@@ -449,46 +450,33 @@ impl Seq {
         add(&[start, int(i)])
     }
 
-    /// The terms `[start, stop)` by index (`seq[start:stop:step]`); `stop`
-    /// `None` for the whole of a finite sequence.
-    pub fn slice(&self, start: i64, stop: Option<i64>, step: i64) -> PolyResult<Vec<Basic>> {
-        let stop: i64 = match stop {
-            Some(s) => s,
-            None => match as_integer(&self.length()?) {
-                Some(n) => n,
-                None => {
-                    return Err(value_error(
-                        "an infinite sequence needs the end of the slice".to_string(),
-                    ))
-                }
-            },
-        };
-        let mut terms: Vec<Basic> = Vec::new();
-        let mut i: i64 = start;
-        while (step > 0 && i < stop) || (step < 0 && i > stop) {
-            terms.push(self.coeff(&self.ith_point(i)?)?);
-            i += step;
-        }
-        Ok(terms)
+    /// The terms by index (`seq[start:stop:step]`), the negative bounds
+    /// counted from the end; `stop` `None` for the whole of a finite
+    /// sequence.
+    pub fn slice(&self, start: Option<i64>, stop: Option<i64>, step: Option<i64>) -> PolyResult<Vec<Basic>> {
+        slice_indices(start, stop, step, &self.length()?)?
+            .map(|i| self.coeff(&self.ith_point(i)?))
+            .collect()
     }
 
-    /// The term of index `i` (`seq[i]`).
+    /// The term of index `i`, a negative one counted from the end (`seq[i]`).
     pub fn get(&self, i: i64) -> R {
-        self.coeff(&self.ith_point(i)?)
+        self.coeff(&self.ith_point(from_the_end(i, &self.length()?)?)?)
     }
 
     /// The termwise sum when `self` knows how to add `other` (`_add`).
     fn add_known(&self, other: &Seq) -> PolyResult<Option<Seq>> {
         match (self, other) {
             (Seq::Formula(a), Seq::Formula(b)) => {
-                let formula: Basic = add(&[a.formula.clone(), subs(&b.formula, &b.variable, &a.variable)?])?;
+                let v: Basic = common_variable(&a.variable, &b.variable, std::slice::from_ref(&b.formula));
+                let formula: Basic = add(&[subs(&a.formula, &a.variable, &v)?, subs(&b.formula, &b.variable, &v)?])?;
                 let (start, stop) = (max2(&a.start, &b.start)?, min2(&a.stop, &b.stop)?);
                 Ok(Some(Seq::Formula(SeqFormula::new(
                     &formula,
-                    Some(&SeqLimits::Variable(a.variable.clone(), start, stop)),
+                    Some(&SeqLimits::Variable(v, start, stop)),
                 )?)))
             }
-            (Seq::Per(a), Seq::Per(b)) => Ok(Some(Seq::Per(combine(a, b, false)?))),
+            (Seq::Per(a), Seq::Per(b)) => Ok(combine(a, b, false)?.map(Seq::Per)),
             _ => Ok(None),
         }
     }
@@ -498,14 +486,15 @@ impl Seq {
     fn mul_known(&self, other: &Seq) -> PolyResult<Option<Seq>> {
         match (self, other) {
             (Seq::Formula(a), Seq::Formula(b)) => {
-                let formula: Basic = mul(&[a.formula.clone(), subs(&b.formula, &b.variable, &a.variable)?])?;
+                let v: Basic = common_variable(&a.variable, &b.variable, std::slice::from_ref(&b.formula));
+                let formula: Basic = mul(&[subs(&a.formula, &a.variable, &v)?, subs(&b.formula, &b.variable, &v)?])?;
                 let (start, stop) = (max2(&a.start, &b.start)?, min2(&a.stop, &b.stop)?);
                 Ok(Some(Seq::Formula(SeqFormula::new(
                     &formula,
-                    Some(&SeqLimits::Variable(a.variable.clone(), start, stop)),
+                    Some(&SeqLimits::Variable(v, start, stop)),
                 )?)))
             }
-            (Seq::Per(a), Seq::Per(b)) => Ok(Some(Seq::Per(combine(a, b, true)?))),
+            (Seq::Per(a), Seq::Per(b)) => Ok(combine(a, b, true)?.map(Seq::Per)),
             _ => Ok(None),
         }
     }
@@ -526,7 +515,13 @@ impl Seq {
                     .collect::<PolyResult<_>>()?;
                 Ok(Seq::Per(SeqPer::new(&elements, Some(&p.limits()))?))
             }
-            Seq::Recursive(_) => Err(PolyError::NotImplemented(format!("({}).coeff_mul", self))),
+            Seq::Recursive(r) => {
+                // (the product with a constant sequence; no multiple of the recurrence, which need not be linear)
+                let k: Basic = crate::core::symbol::Dummy::new("k", &[]).0;
+                let constant: SeqFormula =
+                    SeqFormula::new(c, Some(&SeqLimits::Variable(k, r.start.clone(), Basic::oo())))?;
+                seq_mul(&[self.clone(), Seq::Formula(constant)])
+            }
             Seq::Add(s) => seq_add(&s.iter().map(|t| t.coeff_mul(c)).collect::<PolyResult<Vec<Seq>>>()?),
             Seq::Mul(s) => {
                 let mut items: Vec<Seq> = vec![s[0].coeff_mul(c)?];
@@ -569,7 +564,7 @@ impl Seq {
     ) -> PolyResult<(Vec<Basic>, Option<Basic>)> {
         use crate::matrices::dense::ExprMatrix;
         let x: Vec<Basic> = self
-            .slice(0, Some(n), 1)?
+            .slice(Some(0), Some(n), None)?
             .iter()
             .map(|t| simplify(&expand(t)?))
             .collect::<PolyResult<_>>()?;
@@ -637,16 +632,57 @@ impl Seq {
     }
 }
 
-fn combine(a: &SeqPer, b: &SeqPer, product: bool) -> PolyResult<SeqPer> {
+/// A variable for both sequences, which is no parameter of the second (the
+/// free symbols of its `formulas`): the variable `a` of the first, or a new
+/// one. SymPy takes the variable of the first, and `SeqFormula(n, (n, 0, oo))
+/// + SeqFormula(n*m, (m, 0, oo))` had the terms `0, 2, 6`
+/// (`_common_variable`).
+fn common_variable(a: &Basic, b: &Basic, formulas: &[Basic]) -> Basic {
+    if a != b && formulas.iter().any(|f| f.free_symbols().contains(a)) {
+        let name: String = match a.head() {
+            Head::Symbol(d) | Head::Dummy(d, _) => d.name.clone(),
+            _ => a.to_string(),
+        };
+        return crate::core::symbol::Dummy::new(&name, &[]).0;
+    }
+    a.clone()
+}
+
+/// The termwise sum or product of two periodic sequences, `None` when one
+/// goes back from its stop and the other does not, or when they are not
+/// known to meet at integer distances (`_combine`).
+fn combine(a: &SeqPer, b: &SeqPer, product: bool) -> PolyResult<Option<SeqPer>> {
     let (p, q) = (a.period(), b.period());
     let n: usize = p / gcd(p, q) * q;
+    let (start, stop) = (max2(&a.start, &b.start)?, min2(&a.stop, &b.stop)?);
+    // not SymPy's, which takes the first elements of both at the first common point: the sum of (1, 2) from 0 and
+    // (1, 2) from 1 had the terms 2, 4, 2, ... and has 3, 3, 3
+    let backwards: bool = matches!(a.start.head(), Head::NegativeInfinity);
+    if backwards != matches!(b.start.head(), Head::NegativeInfinity) {
+        return Ok(None);
+    }
+    let offset = |s: &SeqPer| -> PolyResult<Option<i64>> {
+        Ok(as_integer(&if backwards {
+            sub(&s.stop, &stop)?
+        } else {
+            sub(&start, &s.start)?
+        }))
+    };
+    let (Some(first), Some(second)) = (offset(a)?, offset(b)?) else {
+        return Ok(None);
+    };
+    let (first, second): (usize, usize) = (
+        first.rem_euclid(p as i64) as usize,
+        second.rem_euclid(q as i64) as usize,
+    );
+    let v: Basic = common_variable(&a.variable, &b.variable, &b.periodical);
     let mut new: Vec<Basic> = Vec::new();
     for i in 0..n {
-        let (x, y) = (a.periodical[i % p].clone(), b.periodical[i % q].clone());
+        let x: Basic = subs(&a.periodical[(i + first) % p], &a.variable, &v)?;
+        let y: Basic = subs(&b.periodical[(i + second) % q], &b.variable, &v)?;
         new.push(if product { mul(&[x, y])? } else { add(&[x, y])? });
     }
-    let (start, stop) = (max2(&a.start, &b.start)?, min2(&a.stop, &b.stop)?);
-    SeqPer::new(&new, Some(&SeqLimits::Variable(a.variable.clone(), start, stop)))
+    SeqPer::new(&new, Some(&SeqLimits::Variable(v, start, stop))).map(Some)
 }
 
 fn gcd(a: usize, b: usize) -> usize {

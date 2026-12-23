@@ -4429,7 +4429,18 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     };
                     match a[2].to_string().as_str() {
                         "str" => label(s.to_string()),
-                        "terms" => tuple(s.slice(0, Some(number(&a[3])?), 1).map_err(e)?),
+                        "terms" => tuple(s.slice(Some(0), Some(number(&a[3])?), None).map_err(e)?),
+                        "item" => s.get(number(&a[3])?).map_err(e)?,
+                        "slice" => {
+                            // (seq, spec, slice, start | NONE, stop | NONE, step | NONE)
+                            let bound = |b: &Basic| -> PyResult<Option<i64>> {
+                                if b.to_string() == "NONE" {
+                                    return Ok(None);
+                                }
+                                number(b).map(Some)
+                            };
+                            tuple(s.slice(bound(&a[3])?, bound(&a[4])?, bound(&a[5])?).map_err(e)?)
+                        }
                         "coeff" => s.coeff(&a[3]).map_err(e)?,
                         "length" => s.length().map_err(e)?,
                         "interval" => tuple(vec![s.start().map_err(e)?, s.stop().map_err(e)?]),
@@ -4471,6 +4482,13 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         None => none(),
                         Some((a, b, c)) => tuple(vec![a, b, c]),
                     };
+                    // a series by its truncation at the order 6, (expr, v) for an expression
+                    let shown = |r: fm::Fps| -> PyResult<Basic> {
+                        Ok(match r {
+                            fm::Fps::Series(r) => r.truncate(6).map_err(e)?,
+                            fm::Fps::Expr(v) => tuple(vec![label("expr"), v]),
+                        })
+                    };
                     let k = || label("k");
                     let xs = || label("x");
                     use sympy_extras_core::series::series_class::SeriesBase;
@@ -4494,16 +4512,35 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                             let j: usize = a[3].to_string().parse().unwrap_or(0);
                             fm::bell_incomplete(n, j, a[4].args()).map_err(e)?
                         }
+                        "at" => {
+                            // (formal, at, spec, action, n): spec a nested Tuple (see formal_from); action
+                            // truncate | polynomial | item | function
+                            let n: i64 = a[4]
+                                .to_string()
+                                .parse()
+                                .map_err(|_| pyo3::exceptions::PyValueError::new_err("an integer"))?;
+                            let order = usize::try_from(n)
+                                .map_err(|_| pyo3::exceptions::PyValueError::new_err("a nonnegative order"));
+                            match (formal_from(&a[2]).map_err(e)?, a[3].to_string().as_str()) {
+                                (Formal::Expr(v), _) => tuple(vec![label("expr"), v]),
+                                (Formal::Series(s), "truncate") => s.truncate(n).map_err(e)?,
+                                (Formal::Series(s), "polynomial") => s.polynomial(n).map_err(e)?,
+                                (Formal::Series(s), "item") => s.item(n).map_err(e)?,
+                                (Formal::Series(s), "function") => s.function.clone(),
+                                (Formal::Finite(s), "truncate") => s.truncate(order?).map_err(e)?,
+                                (Formal::Finite(s), "polynomial") => s.polynomial(order?).map_err(e)?,
+                                (_, other) => {
+                                    return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                                        "unknown action {}",
+                                        other
+                                    )))
+                                }
+                            }
+                        }
                         op @ ("add" | "sub" | "product" | "compose") => {
                             let (s, t) = (series_of(&a[2])?, series_of(&a[3])?);
                             match op {
-                                "add" | "sub" => {
-                                    let r = if op == "add" { s.plus(&t) } else { s.minus(&t) }.map_err(e)?;
-                                    match r {
-                                        fm::Fps::Series(r) => r.truncate(6).map_err(e)?,
-                                        fm::Fps::Expr(v) => tuple(vec![label("expr"), v]),
-                                    }
-                                }
+                                "add" | "sub" => shown(if op == "add" { s.plus(&t) } else { s.minus(&t) }.map_err(e)?)?,
                                 "product" => s.product(&t).map_err(e)?.truncate(6).map_err(e)?,
                                 _ => s.compose(&t).map_err(e)?.truncate(6).map_err(e)?,
                             }
@@ -4525,8 +4562,13 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                                 fm::Fps::Series(s) => match op {
                                     "truncate" => s.truncate(if symbolic { 8 } else { 6 }).map_err(e)?,
                                     "polynomial" => s.polynomial(5).map_err(e)?,
-                                    "derivative" => s.derivative(&s.x.clone()).map_err(e)?.truncate(6).map_err(e)?,
-                                    "integrate" => s.integrate(&s.x.clone()).map_err(e)?.truncate(6).map_err(e)?,
+                                    "derivative" => shown(s.derivative(&s.x.clone()).map_err(e)?)?,
+                                    "integrate" => shown(s.integrate(&s.x.clone()).map_err(e)?)?,
+                                    "derivative_b" => shown(s.derivative(&label("b")).map_err(e)?)?,
+                                    "integrate_b" => shown(s.integrate(&label("b")).map_err(e)?)?,
+                                    "leading" => s.leading_term(&s.x.clone(), None, &Basic::zero()).map_err(e)?,
+                                    "truncate1" => s.truncate(1).map_err(e)?,
+                                    "truncate3" => s.truncate(3).map_err(e)?,
                                     "integrate01" => s
                                         .integrate_definite(&s.x.clone(), &Basic::zero(), &Basic::one())
                                         .map_err(e)?,
@@ -4628,6 +4670,11 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                             .map(Some)
                             .map_err(|_| pyo3::exceptions::PyValueError::new_err("a count"))
                     };
+                    let index = |b: &Basic| -> PyResult<i64> {
+                        b.to_string()
+                            .parse::<i64>()
+                            .map_err(|_| pyo3::exceptions::PyValueError::new_err("an index"))
+                    };
                     let f: Fourier = fourier_from(&a[1]).map_err(e)?;
                     let query: String = a[2].to_string();
                     match (&f, query.as_str()) {
@@ -4646,6 +4693,17 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         (Fourier::Series(s), "sigma") => {
                             s.sigma_approximation(count(&a[3])?.unwrap_or(3)).map_err(e)?
                         }
+                        (Fourier::Finite(s), "sigma") => {
+                            s.sigma_approximation(count(&a[3])?.unwrap_or(3)).map_err(e)?
+                        }
+                        (Fourier::Series(s), "limits") => {
+                            tuple(vec![s.limits.x.clone(), s.limits.start.clone(), s.limits.stop.clone()])
+                        }
+                        (Fourier::Finite(s), "limits") => {
+                            tuple(vec![s.limits.x.clone(), s.limits.start.clone(), s.limits.stop.clone()])
+                        }
+                        (Fourier::Series(s), "item") => s.item(index(&a[3])?).map_err(e)?,
+                        (Fourier::Finite(s), "item") => s.item(index(&a[3])?).map_err(e)?,
                         (Fourier::Series(s), "a0") => s.a0.clone(),
                         (Fourier::Finite(s), "a0") => s.a0.clone(),
                         (Fourier::Finite(s), "coefficients") => tuple(vec![pairs(&s.an), pairs(&s.bn)]),
@@ -8726,7 +8784,8 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     .unwrap_or_else(none),
                 "real_candidates" => ad::real_candidates(&a[1], &a[2]).map(tuple).unwrap_or_else(none),
                 "at_fixed_parameters" => b(ad::at_fixed_parameters(&a[1], &a[2])),
-                "singularities" => ad::singularities(&a[1], &a[2], &[], None)
+                // (singularities, f, x[, assumption])
+                "singularities" => ad::singularities(&a[1], &a[2], &a[3..], None)
                     .map_err(e)?
                     .map(tuple)
                     .unwrap_or_else(none),
@@ -9677,6 +9736,42 @@ fn seq_from(spec: &Basic) -> sympy_extras_core::error::PolyResult<sympy_extras_c
     }
 }
 
+/// What [`formal_from`] gives.
+enum Formal {
+    Series(sympy_extras_core::series::formal::FormalPowerSeries),
+    Finite(sympy_extras_core::series::formal::FiniteFps),
+    Expr(Basic),
+}
+
+/// A formal power series from its encoding for the agree tests: `(fps, f,
+/// x, x0, dir)`, `(diff|integrate, s, v)`, `(product|compose, s, t)`,
+/// `(inverse, s)`.
+fn formal_from(spec: &Basic) -> sympy_extras_core::error::PolyResult<Formal> {
+    use sympy_extras_core::error::value_error;
+    use sympy_extras_core::series::formal::{self as fm, Fps};
+    let a: &[Basic] = spec.args();
+    let of = |found: Fps| match found {
+        Fps::Series(s) => Formal::Series(s),
+        Fps::Expr(v) => Formal::Expr(v),
+    };
+    let series = |b: &Basic| match formal_from(b)? {
+        Formal::Series(s) => Ok(s),
+        _ => Err(value_error("no formal power series".to_string())),
+    };
+    Ok(match a[0].to_string().as_str() {
+        "fps" => {
+            let dir: i64 = if a[4] == Basic::int(-1) { -1 } else { 1 };
+            of(fm::fps(&a[1], Some(&a[2]), &a[3], dir, true, 4, true, false)?)
+        }
+        "diff" => of(series(&a[1])?.derivative(&a[2])?),
+        "integrate" => of(series(&a[1])?.integrate(&a[2])?),
+        "product" => Formal::Finite(series(&a[1])?.product(&series(&a[2])?)?),
+        "compose" => Formal::Finite(series(&a[1])?.compose(&series(&a[2])?)?),
+        "inverse" => Formal::Finite(series(&a[1])?.inverse()?),
+        other => return Err(value_error(format!("unknown formal power series {}", other))),
+    })
+}
+
 /// A Fourier series from its encoding for the agree tests: `(series, f,
 /// limits, finite)` with `limits` an empty Tuple, `(a, b)` or `(x, a, b)`
 /// and `finite` `True` or `False`; `(shift|shiftx|scale|scalex, s, c)`,
@@ -9715,17 +9810,12 @@ fn fourier_from(spec: &Basic) -> sympy_extras_core::error::PolyResult<sympy_extr
         "add" | "sub" => {
             let mut other: Fourier = fourier_from(&a[2])?;
             if kind == "sub" {
-                other = match other {
-                    Fourier::Series(s) => Fourier::Series(s.neg()?),
-                    Fourier::Finite(s) => Fourier::Finite(s.neg()?),
-                    Fourier::Expr(x) => Fourier::Expr(sympy_extras_core::core::mul::neg(&x)?),
-                };
+                other = other.neg()?;
             }
-            match (&inner, &other) {
-                (Fourier::Series(s), Fourier::Series(t)) => s.plus(t),
-                (Fourier::Finite(s), t) => s.plus(t),
-                // FourierSeries + FiniteFourierSeries is an unevaluated Add in Python
-                _ => Err(sympy_extras_core::error::not_ported(
+            match &inner {
+                Fourier::Series(s) => s.plus(&other),
+                Fourier::Finite(s) => s.plus(&other),
+                Fourier::Expr(_) => Err(sympy_extras_core::error::not_ported(
                     "the sum of a Fourier series and an expression",
                 )),
             }

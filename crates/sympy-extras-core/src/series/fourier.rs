@@ -14,6 +14,7 @@
 // integer index; FiniteFourierSeries split from FourierSeries and from its
 // conversion (finite_fourier_series).
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::core::assumptions::Predicate;
@@ -296,6 +297,65 @@ pub trait FourierBase: SeriesBase {
         Ok(s.clone())
     }
 
+    /// The free symbols of the function and of the interval
+    /// (`free_symbols`; those of the terms are among them).
+    #[allow(clippy::mutable_key_type)]
+    fn free_symbols(&self) -> BTreeSet<Basic> {
+        let mut free: BTreeSet<Basic> = self.function().free_symbols();
+        free.extend(self.limits().start.free_symbols());
+        free.extend(self.limits().stop.free_symbols());
+        free.insert(self.limits().x.clone());
+        free.extend(self.a0().free_symbols());
+        free
+    }
+
+    /// The interval of `f(s x)` (`_scaled_limits`).
+    fn scaled_limits(&self, s: &Basic) -> PolyResult<FourierLimits> {
+        let FourierLimits { x, start: a, stop: b } = self.limits();
+        if is(s, Predicate::zero) == Some(true) {
+            return Err(value_error(format!("the factor of {} is 0", x)));
+        }
+        let (a, b) = if is(s, Predicate::negative) == Some(true) {
+            (b, a)
+        } else {
+            (a, b)
+        };
+        Ok(FourierLimits {
+            x: x.clone(),
+            start: div(a, s)?,
+            stop: div(b, s)?,
+        })
+    }
+
+    /// The series in the variable `x` (`_renamed`).
+    fn renamed(&self, x: &Basic) -> PolyResult<Self>
+    where
+        Self: Sized;
+
+    /// `other` in the variable of this series, when both have the same
+    /// interval; `None` when they have the same period on other intervals,
+    /// or `other` has the variable as a parameter (`_addend`).
+    fn addend<S: FourierBase + Clone>(&self, other: &S) -> PolyResult<Option<S>>
+    where
+        Self: Sized,
+    {
+        if self.period() != other.period() {
+            let difference: Basic = sub(&self.half_period()?, &other.half_period()?)?;
+            if crate::core::function::expand_method(&difference)? == Basic::zero() {
+                return Ok(None);
+            }
+            return Err(value_error("Both the series should have same periods".to_string()));
+        }
+        let x: &Basic = self.x();
+        if x == other.x() {
+            return Ok(Some(other.clone()));
+        }
+        if other.free_symbols().contains(x) {
+            return Ok(None);
+        }
+        other.renamed(x).map(Some)
+    }
+
     /// The sum of the first `n` nonzero terms; all the terms of a finite
     /// series for `n` `None` (`truncate(oo)`).
     fn truncate(&self, n: Option<usize>) -> R {
@@ -375,6 +435,17 @@ impl SeriesBase for FourierSeries {
 }
 
 impl FourierBase for FourierSeries {
+    fn renamed(&self, x: &Basic) -> PolyResult<FourierSeries> {
+        // (the terms too: SymPy renames the variable in the function only)
+        self.on(
+            x,
+            FourierLimits {
+                x: x.clone(),
+                start: self.limits.start.clone(),
+                stop: self.limits.stop.clone(),
+            },
+        )
+    }
     fn limits(&self) -> &FourierLimits {
         &self.limits
     }
@@ -408,20 +479,30 @@ impl FourierSeries {
         ))
     }
 
-    fn substituted(&self, new: &Basic) -> PolyResult<FourierSeries> {
+    /// The series with `new` for its variable, on the interval `limits`.
+    fn on(&self, new: &Basic, limits: FourierLimits) -> PolyResult<FourierSeries> {
         let x: &Basic = &self.limits.x;
-        Ok(self.make(
-            subs(&self.function, x, new)?,
-            self.a0.clone(),
-            seq_subs(&self.an, x, new)?,
-            seq_subs(&self.bn, x, new)?,
-        ))
+        Ok(FourierSeries {
+            function: subs(&self.function, x, new)?,
+            limits,
+            a0: self.a0.clone(),
+            an: seq_subs(&self.an, x, new)?,
+            bn: seq_subs(&self.bn, x, new)?,
+        })
     }
 
     /// The series of `f(x + s)`, `s` free of `x` (`shiftx`).
     pub fn shiftx(&self, s: &Basic) -> PolyResult<FourierSeries> {
         let e: Basic = self.check_free(s)?;
-        self.substituted(&add(&[self.limits.x.clone(), e])?)
+        // (on the interval moved with the function: SymPy keeps the interval, for which the series of f(x + s) is
+        // another, and s.shiftx(1) - s.shift(1) was 0 for the series of x)
+        let FourierLimits { x, start: a, stop: b } = &self.limits;
+        let moved: FourierLimits = FourierLimits {
+            x: x.clone(),
+            start: sub(a, &e)?,
+            stop: sub(b, &e)?,
+        };
+        self.on(&add(&[x.clone(), e])?, moved)
     }
 
     /// The series of `s f(x)`, `s` free of `x` (`scale`).
@@ -440,7 +521,7 @@ impl FourierSeries {
     /// The series of `f(s x)`, `s` free of `x` (`scalex`).
     pub fn scalex(&self, s: &Basic) -> PolyResult<FourierSeries> {
         let e: Basic = self.check_free(s)?;
-        self.substituted(&mul(&[self.limits.x.clone(), e])?)
+        self.on(&mul(&[self.limits.x.clone(), e.clone()])?, self.scaled_limits(&e)?)
     }
 
     /// `-self`.
@@ -448,29 +529,55 @@ impl FourierSeries {
         self.scale(&int(-1))
     }
 
-    /// The sum with another series of the same period (`__add__`).
-    pub fn plus(&self, other: &FourierSeries) -> PolyResult<Fourier> {
-        if self.period() != other.period() {
-            return Err(value_error("Both the series should have same periods".to_string()));
-        }
-        let x: &Basic = &self.limits.x;
-        let function: Basic = add(&[self.function.clone(), subs(&other.function, &other.limits.x, x)?])?;
-        if !function.free_symbols().contains(x) {
+    /// The sum with a series on the same interval, a finite one as an
+    /// infinite one (`__add__`); the sum which Python leaves as an
+    /// expression in the two series is not ported.
+    pub fn plus(&self, other: &Fourier) -> PolyResult<Fourier> {
+        let added: Option<FourierSeries> = match other {
+            Fourier::Series(o) => self.addend(o)?,
+            Fourier::Finite(o) => match self.addend(o)? {
+                Some(o) => Some(o.as_infinite()?),
+                None => None,
+            },
+            Fourier::Expr(_) => return Err(unevaluated_sum()),
+        };
+        let Some(added) = added else {
+            return Err(unevaluated_sum());
+        };
+        let function: Basic = add(&[self.function.clone(), added.function.clone()])?;
+        if !function.free_symbols().contains(&self.limits.x) {
             return Ok(Fourier::Expr(function));
         }
-        let an: SeqFormula = as_formula(Seq::Formula(self.an.clone()).plus(&Seq::Formula(other.an.clone()))?)?;
-        let bn: SeqFormula = as_formula(Seq::Formula(self.bn.clone()).plus(&Seq::Formula(other.bn.clone()))?)?;
+        let an: SeqFormula = as_formula(Seq::Formula(self.an.clone()).plus(&Seq::Formula(added.an))?)?;
+        let bn: SeqFormula = as_formula(Seq::Formula(self.bn.clone()).plus(&Seq::Formula(added.bn))?)?;
         Ok(Fourier::Series(self.make(
             function,
-            add(&[self.a0.clone(), other.a0.clone()])?,
+            add(&[self.a0.clone(), added.a0])?,
             an,
             bn,
         )))
     }
 
     /// `self - other`.
-    pub fn minus(&self, other: &FourierSeries) -> PolyResult<Fourier> {
+    pub fn minus(&self, other: &Fourier) -> PolyResult<Fourier> {
         self.plus(&other.neg()?)
+    }
+}
+
+/// The error of a sum which Python leaves unevaluated, an expression with
+/// the series as terms: the series are no expressions here.
+fn unevaluated_sum() -> PolyError {
+    not_ported("the sum of a Fourier series and an expression")
+}
+
+impl Fourier {
+    /// `-self`.
+    pub fn neg(&self) -> PolyResult<Fourier> {
+        Ok(match self {
+            Fourier::Expr(e) => Fourier::Expr(crate::core::mul::neg(e)?),
+            Fourier::Series(s) => Fourier::Series(s.neg()?),
+            Fourier::Finite(s) => Fourier::Finite(s.neg()?),
+        })
     }
 }
 
@@ -520,19 +627,24 @@ impl SeriesBase for FiniteFourierSeries {
         if *pt == Basic::zero() {
             return Ok(self.a0.clone());
         }
-        let angle: Basic = mul(&[
-            pt.clone(),
-            div(&Basic::pi(), &self.half_period()?)?,
-            self.limits.x.clone(),
-        ])?;
-        add(&[
-            mul(&[get(&self.an, pt), cos(&angle)?])?,
-            mul(&[get(&self.bn, pt), sin(&angle)?])?,
-        ])
+        add(&[self.eval_part(pt, &self.an, &cos)?, self.eval_part(pt, &self.bn, &sin)?])
     }
 }
 
 impl FourierBase for FiniteFourierSeries {
+    fn renamed(&self, x: &Basic) -> PolyResult<FiniteFourierSeries> {
+        Ok(FiniteFourierSeries {
+            function: subs(&self.function, &self.limits.x, x)?,
+            limits: FourierLimits {
+                x: x.clone(),
+                start: self.limits.start.clone(),
+                stop: self.limits.stop.clone(),
+            },
+            a0: self.a0.clone(),
+            an: self.an.clone(),
+            bn: self.bn.clone(),
+        })
+    }
     fn limits(&self) -> &FourierLimits {
         &self.limits
     }
@@ -545,6 +657,41 @@ impl FourierBase for FiniteFourierSeries {
 }
 
 impl FiniteFourierSeries {
+    /// The term of index `k` of the cosines (`keys` the coefficients `an`,
+    /// `wave` the cosine) or of the sines (`_eval_part`).
+    fn eval_part(&self, k: &Basic, keys: &[(Basic, Basic)], wave: &dyn Fn(&Basic) -> R) -> R {
+        let angle: Basic = mul(&[
+            k.clone(),
+            div(&Basic::pi(), &self.half_period()?)?,
+            self.limits.x.clone(),
+        ])?;
+        mul(&[get(keys, k), wave(&angle)?])
+    }
+
+    /// The same series with sequences of terms, `0` past the last
+    /// (`as_infinite`).
+    pub fn as_infinite(&self) -> PolyResult<FourierSeries> {
+        let n: Basic = index();
+        let terms = |keys: &[(Basic, Basic)], wave: &dyn Fn(&Basic) -> R| -> PolyResult<SeqFormula> {
+            if keys.is_empty() {
+                return formula_seq(&Basic::zero(), &n);
+            }
+            let mut pairs: Vec<(Basic, Basic)> = Vec::new();
+            for (k, _) in keys {
+                pairs.push((self.eval_part(k, keys, wave)?, crate::core::relational::eq(&n, k)?));
+            }
+            pairs.push((Basic::zero(), crate::core::logic::true_()));
+            formula_seq(&crate::functions::elementary::piecewise::piecewise(&pairs)?, &n)
+        };
+        Ok(FourierSeries {
+            function: self.function.clone(),
+            limits: self.limits.clone(),
+            a0: self.a0.clone(),
+            an: terms(&self.an, &cos)?,
+            bn: terms(&self.bn, &sin)?,
+        })
+    }
+
     /// The series of `f(x) + s`, `s` free of `x` (`shift`).
     pub fn shift(&self, s: &Basic) -> PolyResult<FiniteFourierSeries> {
         let e: Basic = self.check_free(s)?;
@@ -583,10 +730,15 @@ impl FiniteFourierSeries {
     pub fn scalex(&self, s: &Basic) -> PolyResult<FiniteFourierSeries> {
         let e: Basic = self.check_free(s)?;
         let x: &Basic = &self.limits.x;
+        let limits: FourierLimits = if is_integer_class(&e) && !is_zero(&e) {
+            self.limits.clone()
+        } else {
+            self.scaled_limits(&e)?
+        };
         let new: Basic = mul(&[x.clone(), e])?;
         finite_fourier_series(
             &subs(&self.function, x, &new)?,
-            &self.limits,
+            &limits,
             &subs(&self.truncate(None)?, x, &new)?,
         )
     }
@@ -596,27 +748,24 @@ impl FiniteFourierSeries {
         self.scale(&int(-1))
     }
 
-    /// The sum with a series of the same period (`__add__`): with an
+    /// The sum with a series on the same interval (`__add__`): with an
     /// infinite one the infinite series of the sum, with a finite one the
-    /// series of the sum.
+    /// series of the sum; the sum which Python leaves as an expression in the
+    /// two series is not ported.
     pub fn plus(&self, other: &Fourier) -> PolyResult<Fourier> {
         match other {
-            Fourier::Series(o) => match fourier_series(&self.function, &limits_given(&self.limits), false)? {
-                Fourier::Series(mine) => o.plus(&mine),
-                _ => Err(value_error("the series of a function of x".to_string())),
-            },
+            Fourier::Series(_) => self.as_infinite()?.plus(other),
             Fourier::Finite(o) => {
-                if self.period() != o.period() {
-                    return Err(value_error("Both the series should have same periods".to_string()));
-                }
-                let x: &Basic = &self.limits.x;
-                let function: Basic = add(&[self.function.clone(), subs(&o.function, &o.limits.x, x)?])?;
-                if !function.free_symbols().contains(x) {
+                let Some(added) = self.addend(o)? else {
+                    return Err(unevaluated_sum());
+                };
+                let function: Basic = add(&[self.function.clone(), added.function])?;
+                if !function.free_symbols().contains(&self.limits.x) {
                     return Ok(Fourier::Expr(function));
                 }
                 fourier_series(&function, &limits_given(&self.limits), true)
             }
-            Fourier::Expr(_) => Err(not_ported("the sum of a Fourier series and an expression")),
+            Fourier::Expr(_) => Err(unevaluated_sum()),
         }
     }
 }

@@ -520,11 +520,18 @@ pub fn ab_abs(s: &Basic) -> PolyResult<Basic> {
     if yes(hi, Predicate::extended_negative) {
         return ab_neg(s);
     }
-    if yes(lo, Predicate::extended_negative) {
+    if yes(lo, Predicate::extended_negative) && yes(hi, Predicate::extended_nonnegative) {
         let a: Basic = crate::functions::elementary::complexes::abs_(lo)?;
         return accum_bounds(&Basic::zero(), &max2(&[a, hi.clone()])?);
     }
-    Ok(s.clone())
+    if yes(lo, Predicate::extended_nonnegative) {
+        return Ok(s.clone());
+    }
+    // (bounds of unknown signs: SymPy gives the bounds themselves, and Abs of (x, x + 1) was (-5, -4) at x = -5)
+    accum_bounds(
+        &max2(&[Basic::zero(), lo.clone(), neg(hi)?])?,
+        &max2(&[neg(lo)?, hi.clone()])?,
+    )
 }
 
 /// Whether `o` is in the bounds (`__contains__`; a `TypeError` when

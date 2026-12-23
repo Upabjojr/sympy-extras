@@ -731,6 +731,44 @@ pub fn real_candidates(zeros: &Basic, x: &Basic) -> Option<Vec<Basic>> {
     }
 }
 
+/// The real points where `u` is an integer, at most `last` when it is given;
+/// `None` when the range of `x` under the facts gives no bounds of `u` up to
+/// 64, or the points are not found (`_integer_values`).
+fn integer_values(u: &Basic, x: &Basic, facts: &[Basic], last: Option<i64>) -> PolyResult<Option<Vec<Basic>>> {
+    // an integer k with v > -k
+    let least = |v: &Basic| -> PolyResult<Option<i64>> {
+        for k in [0i64, 1, 2, 4, 8, 16, 32, 64] {
+            match gt(v, &int(-k)).and_then(|above| ask(&above, facts)) {
+                Ok(Some(true)) => return Ok(Some(k)),
+                Ok(_) => {}
+                Err(e) if crate::error::is_non_real_comparison(&e) => return Ok(None),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(None)
+    };
+    let below: Option<i64> = least(u)?;
+    let above: Option<i64> = match last {
+        Some(last) => Some(last),
+        None => least(&ng(u)?)?,
+    };
+    let (Some(below), Some(above)) = (below, above) else {
+        return Ok(None);
+    };
+    let mut points: Vec<Basic> = Vec::new();
+    for value in 1 - below..=above {
+        let Some(found) = real_zeros(&s2(u, &int(value))?, x, facts)? else {
+            return Ok(None);
+        };
+        for p in found {
+            if !points.contains(&p) {
+                points.push(p);
+            }
+        }
+    }
+    Ok(Some(points))
+}
+
 /// The real zeros of a target found first by a cheaper rule.
 pub type Zeros<'a> = &'a dyn Fn(&Basic) -> PolyResult<Option<Vec<Basic>>>;
 
@@ -773,7 +811,60 @@ pub fn singularities(
         targets.push(s2(&node.args()[0], &one())?);
         targets.push(a2(&node.args()[0], &one())?);
     }
+    // not SymPy's, which finds no singularity of gamma, zeta, li or Ei: the logarithmic points of the integral
+    // functions, the pole of zeta and those of the functions of the family of gamma
+    let last_argument = |n: &Basic| -> Basic { n.args().last().cloned().unwrap_or_else(zero) };
+    for node in atoms_where(f, &|n| {
+        is_fn(
+            n,
+            &[
+                Function::Ei,
+                Function::Ci,
+                Function::Chi,
+                Function::LogIntegral,
+                Function::OffsetLogIntegral,
+                Function::Expint,
+                Function::BesselY,
+                Function::BesselK,
+            ],
+        )
+    }) {
+        targets.push(last_argument(&node));
+    }
+    for node in atoms_where(f, &|n| {
+        is_fn(n, &[Function::LogIntegral, Function::OffsetLogIntegral, Function::Zeta])
+    }) {
+        targets.push(s2(&node.args()[0], &one())?);
+    }
     let mut points: Vec<Basic> = Vec::new();
+    for node in atoms_where(f, &|n| {
+        is_fn(
+            n,
+            &[
+                Function::Gamma,
+                Function::LogGamma,
+                Function::PolyGamma,
+                Function::DiGamma,
+                Function::TriGamma,
+                Function::Factorial,
+            ],
+        )
+    }) {
+        let mut u: Basic = last_argument(&node);
+        if u.has(x) {
+            if node.is_function(Function::Factorial) {
+                u = a2(&u, &one())?;
+            }
+            let Some(poles) = integer_values(&u, x, assumptions, Some(0))? else {
+                return Ok(None);
+            };
+            for p in poles {
+                if !points.contains(&p) {
+                    points.push(p);
+                }
+            }
+        }
+    }
     for u in &targets {
         if !u.has(x) {
             continue;
@@ -798,7 +889,10 @@ pub fn singularities(
 }
 
 /// The points of `(a, b)` where the antiderivative `F` may be
-/// discontinuous (`discontinuities`).
+/// discontinuous: its singularities, the poles of the arguments of `atan`
+/// and `acot` and the zeros of those of `acot`, the kinks of `Abs`, `sign`,
+/// `Heaviside` and `Piecewise` and the jumps of `floor`, `ceiling` and
+/// `frac` (`discontinuities`).
 pub fn discontinuities(
     big_f: &Basic,
     x: &Basic,
@@ -816,6 +910,9 @@ pub fn discontinuities(
             let (_, denominator) = crate::core::expr::as_numer_denom(&node.args()[0])?;
             if denominator.has(x) {
                 arguments.push(denominator);
+            }
+            if node.is_function(Function::Acot) {
+                arguments.push(node.args()[0].clone()); // (acot(x) jumps by pi at 0)
             }
         }
     }
@@ -842,6 +939,16 @@ pub fn discontinuities(
                     arguments.push(difference);
                 }
             }
+        }
+    }
+    for node in atoms_where(big_f, &|n| {
+        is_fn(n, &[Function::Floor, Function::Ceiling, Function::Frac])
+    }) {
+        if node.has(x) {
+            let Some(jumps) = integer_values(&node.args()[0], x, &bounded, None)? else {
+                return Ok(None);
+            };
+            candidates.extend(jumps);
         }
     }
     for u in &arguments {
