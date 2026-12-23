@@ -472,10 +472,12 @@ fn motzkin_number(n: i64) -> Int {
     values[n as usize].clone()
 }
 
+/// The Motzkin number `M_n`, `1, 1, 2, 4, 9, 21, ...` (SymPy's `motzkin(n)` is
+/// the number of `n - 1`).
 fn motzkin_eval(n: &Basic) -> PolyResult<Basic> {
     let k: Option<i64> = small(n)?;
     match k {
-        Some(k) if k >= 0 => Ok(Basic::integer(motzkin_number((k - 1).max(0)))),
+        Some(k) if k >= 0 => Ok(Basic::integer(motzkin_number(k))),
         _ => Err(value_error(
             "The provided number must be a positive integer".to_string(),
         )),

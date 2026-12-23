@@ -2,7 +2,8 @@
 //! `sympy_extras.functions.special.spherical_harmonics`: `Ynm(n, m, theta,
 //! phi)` with the minus signs of `m`, `theta` and `phi` taken out, the
 //! derivatives in `theta` and `phi`, the conjugate `(-1)**m*Ynm(n, -m,
-//! theta, phi)`, the real harmonics `Znm` (into `Ynm` for a known sign of
+//! theta, phi)` (for integer `n` and `m` and real angles only, unlike SymPy),
+//! the real harmonics `Znm` (into `Ynm` for a known sign of
 //! `m`) and the values of `Ynm` (mpmath's `spherharm` for an integer
 //! degree and order: a terminating hypergeometric sum).
 //!
@@ -139,6 +140,15 @@ pub fn spherical_fdiff(f: Function, e: &Basic, argindex: usize) -> PolyResult<Ba
 pub fn spherical_conjugate(e: &Basic) -> PolyResult<Option<Basic>> {
     let args: &[Basic] = e.args();
     let (n, m, theta, phi) = (&args[0], &args[1], &args[2], &args[3]);
+    // conjugate(exp(I*m*phi)) is exp(-I*m*phi) for real angles only, and P(n, -m) the multiple of P(n, m) for integer
+    // orders (SymPy's for any arguments: the conjugate of Ynm(2, 1, 1/3, 1/5 + I) was off by a factor exp(2))
+    if !(is_true(n, Predicate::integer)
+        && is_true(m, Predicate::integer)
+        && is_true(theta, Predicate::extended_real)
+        && is_true(phi, Predicate::extended_real))
+    {
+        return Ok(None);
+    }
     Ok(Some(mul(&[
         pow(&Basic::negative_one(), m)?,
         ynm(n, &neg(m)?, theta, phi)?,

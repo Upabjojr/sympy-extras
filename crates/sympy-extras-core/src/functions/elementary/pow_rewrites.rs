@@ -371,6 +371,36 @@ fn exp_pow(_: &Basic, args: &[Basic], _: &RewriteHints) -> Out {
     Ok(None)
 }
 
+/// `fibonacci(n)` (`sign = -1`) or `lucas(n)` (`sign = 1`) at any `n`:
+/// `(phi**n - cos(pi*n)*phi**-n)/sqrt(5)` and `phi**n + cos(pi*n)*phi**-n`, the
+/// values of the nodes (mpmath's); Binet's `((1 - sqrt(5))/2)**n` is not real
+/// between the integers (`fibonacci(x).rewrite(sqrt)` at `x = 3/2` was `0.92 +
+/// 0.22*I`, the value of `fibonacci(3/2)` is `0.92`) (`_fibonacci_of_any`).
+fn fibonacci_of_any(m: &Basic, phi: X, five: X, sign: i64) -> X {
+    let k: X = X::of(m);
+    let cosine: X =
+        (X::of(&Basic::pi()) * k.clone()).unary(crate::functions::elementary::trigonometric::cos);
+    let other: X = cosine * pwx(phi.clone(), -k.clone());
+    if sign < 0 {
+        (pwx(phi, k) - other) / five
+    } else {
+        pwx(phi, k) + other
+    }
+}
+
+/// `fibonacci(n)` in terms of the golden ratio
+/// (`_fibonacci_as_golden_ratio`).
+// PORTED FROM SYMPY: sympy/functions/combinatorial/numbers.py:fibonacci._eval_rewrite_as_GoldenRatio
+pub(crate) fn fibonacci_golden_ratio(k: &Basic) -> crate::error::PolyResult<Basic> {
+    let phi: X = X::of(&Basic::golden_ratio());
+    let root: X = n(2) * phi.clone() - 1;
+    if crate::core::expr::is(k, crate::core::assumptions::Predicate::integer) != Some(true) {
+        return fibonacci_of_any(k, phi, root, -1).0;
+    }
+    let m: X = X::of(k);
+    ((pwx(phi.clone(), m.clone()) - n(1) / pwx(-phi, m)) / root).0
+}
+
 // PORTED FROM SYMPY: sympy/functions/combinatorial/numbers.py:fibonacci._eval_rewrite_as_sqrt
 fn fibonacci_sqrt(_: &Basic, args: &[Basic], _: &RewriteHints) -> Out {
     if args.len() != 1 {
@@ -378,6 +408,10 @@ fn fibonacci_sqrt(_: &Basic, args: &[Basic], _: &RewriteHints) -> Out {
     }
     let m: X = X::of(&args[0]);
     let five: X = sqrt(n(5));
+    if crate::core::expr::is(&args[0], crate::core::assumptions::Predicate::integer) != Some(true) {
+        let phi: X = (n(1) + five.clone()) / 2;
+        return fibonacci_of_any(&args[0], phi, five, -1).done();
+    }
     let difference = pwx(n(1) + five.clone(), m.clone()) - pwx(-five.clone() + 1, m.clone());
     (pwx(n(2), -m) * five * difference / 5).done()
 }
@@ -386,6 +420,10 @@ fn fibonacci_sqrt(_: &Basic, args: &[Basic], _: &RewriteHints) -> Out {
 fn lucas_sqrt(_: &Basic, args: &[Basic], _: &RewriteHints) -> Out {
     let m: X = X::of(&args[0]);
     let five: X = sqrt(n(5));
+    if crate::core::expr::is(&args[0], crate::core::assumptions::Predicate::integer) != Some(true) {
+        let phi: X = (n(1) + five.clone()) / 2;
+        return fibonacci_of_any(&args[0], phi, five, 1).done();
+    }
     (pwx(n(2), -m.clone()) * (pwx(n(1) + five.clone(), m.clone()) + pwx(-five + 1, m))).done()
 }
 

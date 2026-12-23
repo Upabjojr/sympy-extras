@@ -495,15 +495,34 @@ fn off_cut(n: &Basic, x: &Basic) -> PolyResult<bool> {
 }
 
 /// The conjugate (`_eval_conjugate`): `f(n, conjugate(x))`, the
-/// parameters after `n` conjugated too (`assoc_laguerre(n,
-/// conjugate(alpha), conjugate(x))`, `jacobi(n, conjugate(a),
-/// conjugate(b), conjugate(x))`, ...).
+/// parameters after `n` conjugated too (`jacobi(n, conjugate(a),
+/// conjugate(b), conjugate(x))`, ...), the degree of the associated functions
+/// also.
 pub fn orthogonal_conjugate(f: Function, e: &Basic) -> PolyResult<Option<Basic>> {
     use crate::functions::elementary::complexes::conjugate;
     let args: &[Basic] = e.args();
-    if !matches!(f, Function::AssocLaguerre | Function::AssocLegendre)
-        && !off_cut(&args[0], args.last().expect("an argument"))?
-    {
+    if f == Function::AssocLaguerre {
+        // binomial(n + alpha, n)*hyper([-n], [alpha + 1], x) has no cut: every argument conjugated (SymPy keeps the
+        // degree, assoc_laguerre(1 + I, 2, 1/3) was conjugated to assoc_laguerre(1 + I, 2, 1/3) itself)
+        let new: Vec<Basic> = args.iter().map(conjugate).collect::<PolyResult<_>>()?;
+        return Ok(Some(orthogonal(f, &new)?));
+    }
+    if f == Function::AssocLegendre {
+        // (1 - x**2)**(m/2) and the hypergeometric function in (1 - x)/2 have their cuts on the real axis out of
+        // [-1, 1]: conjugate values at conjugate arguments off them, or for a polynomial (SymPy conjugates for any x
+        // and keeps the degree: conjugate(assoc_legendre(1, 1, 2)), I*sqrt(3), was assoc_legendre(1, 1, 2) =
+        // -I*sqrt(3))
+        let (n, m, x) = (&args[0], &args[1], &args[2]);
+        let polynomial: bool =
+            is_true(n, Predicate::integer) && is_true(n, Predicate::nonnegative) && is_true(m, Predicate::even);
+        let inside: bool = is_true(&sub(&Basic::one(), &pow(x, &int(2))?)?, Predicate::extended_nonnegative);
+        if !(polynomial || inside || is(x, Predicate::extended_real) == Some(false)) {
+            return Ok(None);
+        }
+        let new: Vec<Basic> = args.iter().map(conjugate).collect::<PolyResult<_>>()?;
+        return Ok(Some(orthogonal(f, &new)?));
+    }
+    if !off_cut(&args[0], args.last().expect("an argument"))? {
         return Ok(None);
     }
     let mut new: Vec<Basic> = vec![args[0].clone()];
@@ -651,10 +670,15 @@ fn jacobi_eval(args: &[Basic]) -> PolyResult<Option<Basic>> {
             let bottom: Basic = factorial(&add(&[n.clone(), one])?)?;
             return Ok(Some(lmul(&[div(&top, &bottom)?, chebyshevu(n, x)?])?));
         }
-        let top: Basic = rf(&add(&[a.clone(), one.clone()])?, n)?;
-        let bottom: Basic = rf(&add(&[mul(&[int(2), a.clone()])?, one])?, n)?;
-        let inner: Basic = gegenbauer(n, &add(&[a.clone(), half])?, x)?;
-        return Ok(Some(lmul(&[div(&top, &bottom)?, inner])?));
+        let twice: Basic = add(&[mul(&[int(2), a.clone()])?, one.clone()])?;
+        if !(is_true(&twice, Predicate::integer) && is_true(&twice, Predicate::nonpositive)) {
+            // (rf(2*a + 1, n) is 0 for 2*a + 1 = 0, -1, ... and n > -2*a - 1: jacobi(3, -1, -1, 11) was nan, the
+            // polynomial is 660; SymPy too)
+            let top: Basic = rf(&add(&[a.clone(), one.clone()])?, n)?;
+            let bottom: Basic = rf(&twice, n)?;
+            let inner: Basic = gegenbauer(n, &add(&[a.clone(), half])?, x)?;
+            return Ok(Some(lmul(&[div(&top, &bottom)?, inner])?));
+        }
     }
     let numbers: bool = crate::core::assumptions::is_number(n) && crate::core::assumptions::is_number(x);
     if *b == neg(a)? && !n.is_integer_value() && !(numbers && !between_cuts(x)?) {
@@ -1029,9 +1053,13 @@ pub fn orthogonal_value(
         }
         Function::Jacobi => {
             let (a, b, x) = (&values[1], &values[2], &values[3]);
-            let k: Complex = binomial(&(n + a), n)?;
-            let h: Complex = hyper_value(&[mn, &(&(n + a) + b) + &one], &[a + &one], &half_one_minus(x), prec)?;
-            Some(&k * &h)
+            let value: Option<Complex> = binomial(&(n + a), n).and_then(|k| {
+                let h: Complex = hyper_value(&[mn, &(&(n + a) + b) + &one], &[a + &one], &half_one_minus(x), prec)?;
+                Some(&k * &h)
+            });
+            // the quotients of gamma functions at their poles: no value for the polynomial jacobi(7, -7, -12, -7) =
+            // 5406720, which its sum gives, as the evaluated function does
+            value.or_else(|| jacobi_sum_value(values, prec))
         }
         Function::Hermite => hermite_value(n, &values[1], prec),
         Function::HermiteProb => {
@@ -1064,6 +1092,48 @@ pub fn orthogonal_value(
         }
         _ => None,
     }
+}
+
+/// The value of a Jacobi polynomial by the sum of `binomial(n + a, n -
+/// k)*binomial(n + b, k)*((x - 1)/2)**k*((x + 1)/2)**(n - k)`, `None` for a
+/// degree which is not a nonnegative integer.
+fn jacobi_sum_value(values: &[crate::core::evalf::Complex], prec: usize) -> Option<crate::core::evalf::Complex> {
+    use crate::core::evalf::{complex_real, parts, real_int, Complex, Real};
+    let (re, im) = parts(&values[0]);
+    if im != Real::ZERO || re < Real::ZERO || re.clone() != re.floor() {
+        return None;
+    }
+    let degree: i64 = re.to_int().value().try_into().ok()?;
+    let wp: usize = prec + 2 * usize::try_from(degree).ok()? + 40;
+    let c = |k: i64| -> Complex { complex_real(real_int(&Int::from(k), wp), wp) };
+    // the binomial coefficients binomial(top, k), k = 0, ..., degree
+    let binomials = |top: &Complex| -> Vec<Complex> {
+        let mut row: Vec<Complex> = vec![c(1)];
+        for k in 1..=degree {
+            let factor: Complex = &(top - &c(k - 1)) / &c(k);
+            let next: Complex = &row[(k - 1) as usize] * &factor;
+            row.push(next);
+        }
+        row
+    };
+    let powers = |base: &Complex| -> Vec<Complex> {
+        let mut row: Vec<Complex> = vec![c(1)];
+        for k in 1..=degree {
+            let next: Complex = &row[(k - 1) as usize] * base;
+            row.push(next);
+        }
+        row
+    };
+    let first: Vec<Complex> = binomials(&(&c(degree) + &values[1]));
+    let second: Vec<Complex> = binomials(&(&c(degree) + &values[2]));
+    let below: Vec<Complex> = powers(&(&(&values[3] - &c(1)) / &c(2)));
+    let above: Vec<Complex> = powers(&(&(&values[3] + &c(1)) / &c(2)));
+    let mut total: Complex = c(0);
+    for k in 0..=(degree as usize) {
+        let rest: usize = degree as usize - k;
+        total = &total + &(&(&first[rest] * &second[k]) * &(&below[k] * &above[rest]));
+    }
+    Some(total)
 }
 
 /// The value of Hermite's function `hermite(n, z)` of any degree (mpmath's

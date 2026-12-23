@@ -1028,10 +1028,12 @@ pub fn inverse_fdiff(f: Function, x: &Basic) -> PolyResult<Basic> {
         Function::Asinh => inverse(sqrt(&add(&[square.clone(), one.clone()])?)?),
         Function::Acosh => inverse(mul(&[sqrt(&sub(x, &one)?)?, sqrt(&add(&[x.clone(), one.clone()])?)?])?),
         Function::Atanh | Function::Acoth => inverse(sub(&one, &square)?),
-        // the cut x < -1: SymPy's form below has the other sign there
+        // the cut x < -1, of a real x or of a complex one: SymPy's form below has the other sign there
+        // (asech(x).diff(x) at x = -3/2 was -0.596*I, mpmath's derivative is 0.596*I); this form holds for every x
         Function::Asech
-            if crate::core::expr::is(x, Predicate::extended_real) == Some(true)
-                && crate::core::expr::is(x, Predicate::nonnegative) != Some(true) =>
+            if crate::core::expr::is(x, Predicate::extended_real) != Some(false)
+                && crate::core::expr::is(x, Predicate::nonnegative) != Some(true)
+                && !principal_root(x) =>
         {
             let root: Basic = sqrt(&crate::core::mul::div(
                 &sub(&one, x)?,
@@ -1043,6 +1045,19 @@ pub fn inverse_fdiff(f: Function, x: &Basic) -> PolyResult<Basic> {
         Function::Acsch => neg(&inverse(reciprocal_root(1)?)?),
         _ => unreachable!("not an inverse function"),
     }
+}
+
+/// Whether `x` is a principal power `b**e` with `-1 < e < 1`, whose argument is
+/// at most `|e|*pi` in size: never a negative number (`sqrt(z)` for a complex
+/// `z`) (`_principal_root`).
+fn principal_root(x: &Basic) -> bool {
+    if !x.is_pow() {
+        return false;
+    }
+    x.args()[1].as_rational().is_some_and(|e| {
+        let p: Int = crate::numbers::abs(&crate::numbers::numer(e));
+        !p.is_zero() && p < crate::numbers::denom(e)
+    })
 }
 
 /// The facts of the node (`_eval_facts`: commutative; the arcsine and

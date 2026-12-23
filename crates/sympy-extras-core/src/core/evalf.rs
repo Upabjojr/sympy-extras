@@ -1,7 +1,8 @@
 //! Port of the numerical evaluation of `sympy_extras/core/evalf.py` used by
 //! the assumptions: `numeric_value`, the value of a numerical expression as
 //! a complex number at a working precision (bits), Python's `mpmath.mpc`
-//! under `workprec`.
+//! under `workprec`, and [`evalf`], [`value_to`]: the values right to the
+//! digits asked, confirmed at higher precisions.
 //!
 //! The numbers are `dashu-cmplx` complex numbers of `dashu-float` binary
 //! floats. As in `mpmath`, the results are computed at the working
@@ -27,9 +28,13 @@ use dashu_cmplx::CBig;
 use dashu_float::round::mode::HalfEven;
 use dashu_float::FBig;
 
+use std::cell::Cell;
+use std::collections::HashMap;
+
+use crate::error::PolyResult;
 use crate::numbers::*;
 
-use super::basic::{Basic, Head};
+use super::basic::{Basic, Function, Head};
 
 /// A binary float.
 pub type Real = FBig<HalfEven, 2>;
@@ -251,9 +256,16 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
         Head::ImaginaryUnit => Some(complex(real_zero(wp), real_int(&Int::ONE, wp))),
         Head::Add | Head::Mul => {
             let mut result: Complex = complex_real(real_int(&Int::from(u8::from(e.is_mul())), wp), wp);
+            let mut known: Vec<Complex> = Vec::new();
             for a in e.args() {
                 let value: Complex = numeric_value(a, prec)?;
                 result = if e.is_add() { &result + &value } else { &result * &value };
+                if e.is_add() {
+                    known.push(value);
+                }
+            }
+            if e.is_add() {
+                record_cancellation(&known, &result, prec);
             }
             Some(result)
         }
@@ -282,14 +294,14 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
         Head::Function(super::basic::Function::LambertW) => {
             let mut values: Vec<Complex> = Vec::new();
             for a in e.args() {
-                values.push(numeric_value(a, prec)?);
+                values.push(argument_value(a, prec)?);
             }
             crate::functions::elementary::exponential::lambertw_value(&values, wp)
         }
         Head::Function(g @ (super::basic::Function::Arg | super::basic::Function::Atan2)) => {
             let mut values: Vec<Complex> = Vec::new();
             for a in e.args() {
-                values.push(numeric_value(a, prec)?);
+                values.push(argument_value(a, prec)?);
             }
             crate::functions::elementary::argument::argument_value(*g, &values, wp)
         }
@@ -300,7 +312,7 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
         ) => {
             let mut values: Vec<Complex> = Vec::new();
             for a in e.args() {
-                values.push(numeric_value(a, prec + 40)?);
+                values.push(argument_value(a, prec + 40)?);
             }
             crate::functions::special::gamma_functions::incomplete_value(*g, &values, prec)
         }
@@ -312,21 +324,21 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
         ) => {
             let mut values: Vec<Complex> = Vec::new();
             for a in e.args() {
-                values.push(numeric_value(a, prec + 40)?);
+                values.push(argument_value(a, prec + 40)?);
             }
             crate::functions::special::elliptic_integrals::elliptic_value(*g, &values, prec)
         }
         Head::Function(g @ (super::basic::Function::Ynm | super::basic::Function::Znm)) => {
             let mut values: Vec<Complex> = Vec::new();
             for a in e.args() {
-                values.push(numeric_value(a, prec + 40)?);
+                values.push(argument_value(a, prec + 40)?);
             }
             crate::functions::special::spherical_harmonics::spherical_value(*g, &values, prec)
         }
         Head::Function(super::basic::Function::SingularityFunction) => {
             let mut values: Vec<Complex> = Vec::new();
             for a in e.args() {
-                values.push(numeric_value(a, prec + 40)?);
+                values.push(argument_value(a, prec + 40)?);
             }
             crate::functions::special::singularity_functions::singularity_value(&values, prec)
         }
@@ -339,7 +351,7 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
         ) => {
             let mut values: Vec<Complex> = Vec::new();
             for a in e.args() {
-                values.push(numeric_value(a, prec + 40)?);
+                values.push(argument_value(a, prec + 40)?);
             }
             crate::functions::special::gamma_functions::gamma_value(*g, &values, prec)
         }
@@ -357,7 +369,7 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
         ) => {
             let mut values: Vec<Complex> = Vec::new();
             for a in e.args() {
-                values.push(numeric_value(a, prec + 40)?);
+                values.push(argument_value(a, prec + 40)?);
             }
             crate::functions::special::error_functions::integral_value(*g, &values, prec)
         }
@@ -372,7 +384,7 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
         ) => {
             let mut values: Vec<Complex> = Vec::new();
             for a in e.args() {
-                values.push(numeric_value(a, prec + 40)?);
+                values.push(argument_value(a, prec + 40)?);
             }
             crate::functions::special::error_functions::error_value(*g, &values, prec)
         }
@@ -383,7 +395,7 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
         ) => {
             let mut values: Vec<Complex> = Vec::new();
             for a in e.args() {
-                values.push(numeric_value(a, prec + 40)?);
+                values.push(argument_value(a, prec + 40)?);
             }
             crate::functions::special::beta_functions::beta_value(*g, &values, prec)
         }
@@ -400,7 +412,7 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
         ) => {
             let mut values: Vec<Complex> = Vec::new();
             for a in e.args() {
-                values.push(numeric_value(a, prec + 40)?);
+                values.push(argument_value(a, prec + 40)?);
             }
             crate::functions::combinatorial::numbers::number_value(*g, &values, prec)
         }
@@ -411,7 +423,7 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
             | super::basic::Function::AiryAiPrime
             | super::basic::Function::AiryBiPrime),
         ) => {
-            let v: Complex = numeric_value(&e.args()[0], prec + 40)?;
+            let v: Complex = argument_value(&e.args()[0], prec + 40)?;
             crate::functions::special::bessel::airy_value(*g, &[v], prec)
         }
         Head::Function(
@@ -430,14 +442,14 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
         ) => {
             let mut values: Vec<Complex> = Vec::new();
             for a in e.args() {
-                values.push(numeric_value(a, prec + 40)?);
+                values.push(argument_value(a, prec + 40)?);
             }
             crate::functions::special::bessel::bessel_value(*g, &values, prec)
         }
         Head::Function(super::basic::Function::AppellF1) if e.args().len() == 6 => {
             let mut values: Vec<Complex> = Vec::new();
             for a in e.args() {
-                values.push(numeric_value(a, prec + 40)?);
+                values.push(argument_value(a, prec + 40)?);
             }
             crate::functions::special::hyper::appellf1_value(&values, prec)
         }
@@ -456,7 +468,7 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
             // mpmath's hypergeometric definitions (a non-integer order)
             let mut values: Vec<Complex> = Vec::new();
             for a in e.args() {
-                values.push(numeric_value(a, prec + 40)?);
+                values.push(argument_value(a, prec + 40)?);
             }
             crate::functions::special::polynomials::orthogonal_value(*g, &values, prec)
         }
@@ -470,7 +482,7 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
         ) => {
             let mut values: Vec<Complex> = Vec::new();
             for a in e.args() {
-                values.push(numeric_value(a, prec + 40)?);
+                values.push(argument_value(a, prec + 40)?);
             }
             crate::functions::special::zeta_functions::zeta_value(*g, &values, prec)
         }
@@ -484,21 +496,21 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
         ) => {
             let mut values: Vec<Complex> = Vec::new();
             for a in e.args() {
-                values.push(numeric_value(a, prec + 40)?);
+                values.push(argument_value(a, prec + 40)?);
             }
             crate::functions::combinatorial::factorials::combinatorial_value(*g, &values, prec)
         }
         Head::Function(g @ (super::basic::Function::DiracDelta | super::basic::Function::Heaviside)) => {
             let mut values: Vec<Complex> = Vec::new();
             for a in e.args() {
-                values.push(numeric_value(a, prec)?);
+                values.push(argument_value(a, prec)?);
             }
             crate::functions::special::delta_functions::delta_value(*g, &values)
         }
         Head::Function(g @ (super::basic::Function::Max | super::basic::Function::Min)) => {
             let mut values: Vec<Complex> = Vec::new();
             for a in e.args() {
-                values.push(numeric_value(a, prec)?);
+                values.push(argument_value(a, prec)?);
             }
             crate::functions::elementary::miscellaneous::minmax_value(*g, &values)
         }
@@ -518,6 +530,9 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
         }
         Head::Function(f) => {
             let v: Complex = numeric_value(&e.args()[0], prec)?;
+            if !matches!(f, super::basic::Function::Exp) && beyond_reach(&v) {
+                return None;
+            }
             let value: Complex = match f {
                 super::basic::Function::Exp => {
                     // beyond the exponents of dashu's floats (mpmath's are unbounded)
@@ -527,6 +542,10 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
                         if parts(&v).0 < Real::ZERO && crate::integrals::evalf::binding_active(&e.args()[0]) {
                             return Some(complex_real(real_zero(wp), wp));
                         }
+                        return None;
+                    }
+                    // (after the underflow above: the nodes of a quadrature)
+                    if beyond_reach(&v) {
                         return None;
                     }
                     v.exp()
@@ -813,6 +832,598 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
         }
         _ => None,
     }
+}
+
+/// The most bits which the size of the terms of a cancelling sum adds to the
+/// largest working precision of [`value_to`].
+const TOP_BITS: i64 = 8192;
+
+thread_local! {
+    /// The largest number of leading bits which a sum has lost by
+    /// cancellation since [`value_to`] reset it (the working precision itself
+    /// for a sum which is exactly zero), and the binary exponent of the
+    /// largest term of that sum: a sum of terms near `2**top` which cancels
+    /// to a number near 1 needs `top` bits more than one of terms near 1
+    /// (`_EvaluationState`).
+    static STATE: Cell<(i64, i64)> = const { Cell::new((0, 0)) };
+}
+
+/// The binary exponent of a nonzero number: `2**(m - 1) <= |x| < 2**m`
+/// (mpmath's `mag`, `frexp`).
+pub(crate) fn exponent_of(x: &Real) -> i64 {
+    x.repr().exponent() as i64 + bits(x.repr().significand()) as i64
+}
+
+fn is_null(x: &Real) -> bool {
+    x.repr().is_finite() && x.repr().significand().is_zero()
+}
+
+/// Record the bits which the sum `total` of `terms` has lost, in its real and
+/// in its imaginary part (also for a sum inside the numerical rule of a
+/// function: `erf2` is `erfc(x) - erfc(y)`), for [`evalf`] to raise the
+/// working precision (`record_cancellation`).
+pub(crate) fn record_cancellation(terms: &[Complex], total: &Complex, prec: usize) {
+    let split: Vec<(Real, Real)> = terms.iter().map(parts).collect();
+    let whole: (Real, Real) = parts(total);
+    for real in [true, false] {
+        let exponents: Vec<i64> = split
+            .iter()
+            .map(|(a, b)| if real { a } else { b })
+            .filter(|t| !is_null(t) && t.repr().is_finite())
+            .map(exponent_of)
+            .collect();
+        let value: &Real = if real { &whole.0 } else { &whole.1 };
+        if exponents.len() < 2 || !value.repr().is_finite() {
+            continue;
+        }
+        let top: i64 = exponents.into_iter().max().expect("two terms at least");
+        let lost: i64 = if is_null(value) {
+            prec as i64
+        } else {
+            top - exponent_of(value)
+        };
+        if lost > STATE.get().0 {
+            STATE.set((lost, top));
+        }
+    }
+}
+
+/// The most bits of the exponent of an argument of a function which
+/// [`numeric_value`] evaluates: the reduction of `sin(x)` modulo `pi` (of
+/// `exp(x)` modulo `log(2)`) needs as many bits of `pi` as `x` has before its
+/// point (`_ARGUMENT_EXPONENT_BITS`).
+const ARGUMENT_EXPONENT_BITS: i64 = 1 << 18;
+
+/// Whether a part of `z` is larger than `2**2**18`, an argument whose
+/// function [`numeric_value`] gives no value: `csc(sinh(10**17*pi))` hung in
+/// its reduction modulo `pi` (`_beyond_reach`).
+fn beyond_reach(z: &Complex) -> bool {
+    let (a, b) = parts(z);
+    [a, b]
+        .iter()
+        .any(|part| part.repr().is_finite() && !is_null(part) && exponent_of(part) > ARGUMENT_EXPONENT_BITS)
+}
+
+/// The value of an argument of a function, `None` when it is beyond reach.
+fn argument_value(a: &Basic, prec: usize) -> Option<Complex> {
+    numeric_value(a, prec).filter(|v| !beyond_reach(v))
+}
+
+/// The value as an expression of floats of `prec` bits, `OverflowError` when
+/// it is too large or too small to be written exactly (`_from_mpc`).
+fn from_complex(z: &Complex, prec: usize) -> PolyResult<Basic> {
+    let (re, im) = parts(z);
+    let real: Basic = Basic::float(&real_to_fraction(&re)?, prec as u32);
+    let imag: Rat = real_to_fraction(&im)?;
+    if imag.is_zero() {
+        return Ok(real);
+    }
+    let imaginary: Basic = super::mul::mul(&[Basic::float(&imag, prec as u32), Basic::imaginary_unit()])?;
+    if real.exact_value().is_some_and(|v| v.is_zero()) {
+        return Ok(imaginary);
+    }
+    super::add::add(&[real, imaginary])
+}
+
+/// The exact value of a binary float; `OverflowError` when it is too large or
+/// too small to be written exactly (`mpf_to_fraction`).
+pub fn real_to_fraction(x: &Real) -> PolyResult<Rat> {
+    if !x.repr().is_finite() || is_null(x) {
+        return Ok(Rat::ZERO);
+    }
+    let exponent: isize = x.repr().exponent();
+    crate::error::check_exact_size(
+        &Int::from(exponent.unsigned_abs()),
+        &format!("a floating point number with the binary exponent {}", exponent),
+    )?;
+    Ok(crate::assumptions::ivarith::real_to_rat(x))
+}
+
+/// The most times [`value_to`] doubles the precision of a function or a power
+/// to confirm the bits asked (`_DOUBLINGS`).
+const DOUBLINGS: usize = 3;
+
+/// The value of a numerical expression right to `prec` bits, `None` as
+/// [`numeric_value`] (`_value_to`).
+///
+/// The value of a sum is right by [`value_of_sums`]. A function or a power can
+/// lose more bits than the guard bits without any sum: of a large argument
+/// (`sin(E*10**30)` had no right digit), of an argument near a point where the
+/// function is flat or steep (`acos(1 - 10**-40)`, `log(1 + 10**-50)` were
+/// `0.0`: the argument rounds to 1). Such an expression is evaluated again at
+/// the largest precision of the sums plus the bits before the point of the
+/// arguments of its functions, then with twice as many bits more above those
+/// of the arguments, until two evaluations agree on the bits asked, in the
+/// real and in the imaginary part, at most [`DOUBLINGS`] times. When they
+/// never agree the value is `None` ([`evalf`] leaves the expression), except a
+/// value which shrinks with the precision (a hidden zero), the last one. An
+/// evaluation with no value (the argument rounded onto a pole:
+/// `atanh(1 - 10**-53)`) is passed over.
+pub fn value_to(e: &Basic, prec: usize) -> Option<Complex> {
+    let mut value: Option<Complex> = value_of_sums(e, prec);
+    if !may_lose_bits(e) || (value.is_none() && !super::assumptions::is_number(e)) {
+        return value;
+    }
+    // the bits before the point of the arguments of the functions: an
+    // argument near 2**k is needed to k bits more for its reduction
+    // (sin(exp(10**5)), 144270 bits)
+    let mut extra: usize = (4 * prec).max(256);
+    let reduction: i64 = argument_bits(e);
+    if reduction >= ARGUMENT_EXPONENT_BITS {
+        // (a function of an argument beyond reach, no value at any precision)
+        return value;
+    }
+    let mut previous: Option<Complex> = None;
+    for _ in 0..DOUBLINGS {
+        if let Some(again) = value_of_sums(e, prec + extra + reduction as usize) {
+            if value.as_ref().is_some_and(|v| agree(v, &again, prec)) {
+                return Some(again);
+            }
+            previous = value;
+            value = Some(again);
+        }
+        extra *= 2;
+    }
+    match (&previous, &value) {
+        // a number which shrinks as the precision grows, a sum which is
+        // exactly zero: its last value, below any digit asked
+        (Some(p), Some(v)) if vanishing(p, v, prec) => value,
+        // values of a size which never agree: the digits are not found, no
+        // value rather than a wrong one
+        _ => None,
+    }
+}
+
+/// Whether `f` is an elementary function, whose numerical value at a few
+/// hundred bits more costs little: [`evalf`] evaluates an expression of them
+/// again at a higher precision to confirm its digits (a special function is
+/// evaluated once) (`DefinedFunction.elementary_numeric`).
+pub fn elementary_numeric(f: Function) -> bool {
+    matches!(
+        f,
+        Function::Re
+            | Function::Im
+            | Function::Sign
+            | Function::Abs
+            | Function::Arg
+            | Function::Conjugate
+            | Function::Atan2
+            | Function::Exp
+            | Function::Log
+            | Function::LambertW
+            | Function::Sinh
+            | Function::Cosh
+            | Function::Tanh
+            | Function::Coth
+            | Function::Sech
+            | Function::Csch
+            | Function::Asinh
+            | Function::Acosh
+            | Function::Atanh
+            | Function::Acoth
+            | Function::Asech
+            | Function::Acsch
+            | Function::Floor
+            | Function::Ceiling
+            | Function::Frac
+            | Function::Sin
+            | Function::Cos
+            | Function::Tan
+            | Function::Cot
+            | Function::Sec
+            | Function::Csc
+            | Function::Asin
+            | Function::Acos
+            | Function::Atan
+            | Function::Acot
+            | Function::Asec
+            | Function::Acsc
+            | Function::Sinc
+    )
+}
+
+/// Whether `e` is made of numbers, constants, sums, products, powers and
+/// elementary functions ([`elementary_numeric`]), with one power or function
+/// at least, whose value can lose more bits than its argument. A node of
+/// another kind (a special function, a sum or an integral evaluated
+/// numerically) is not evaluated again: its value at a higher precision costs
+/// a computation of its own (`_may_lose_bits`).
+fn may_lose_bits(e: &Basic) -> bool {
+    bits_lost_by(e) == Some(true)
+}
+
+/// `true` when `e` has a power or a function, `false` when it has neither,
+/// `None` when it has a node of another kind (`_bits_lost_by`).
+fn bits_lost_by(e: &Basic) -> Option<bool> {
+    if e.args().is_empty() || e.is_number_class() {
+        return Some(false);
+    }
+    // (a power with a rational exponent of moderate size multiplies the
+    // relative error of its base by the exponent: the radicals of the roots of
+    // a quartic need no second evaluation)
+    let mut lost: bool = match e.head() {
+        Head::Add | Head::Mul => false,
+        Head::Pow => !moderate_exponent(&e.args()[1]),
+        Head::Function(f) if elementary_numeric(*f) => true,
+        _ => return None,
+    };
+    for a in e.args() {
+        lost = bits_lost_by(a)? || lost;
+    }
+    Some(lost)
+}
+
+/// The largest binary exponent, at most [`ARGUMENT_EXPONENT_BITS`], of the
+/// real and imaginary parts of the arguments of the functions in `e`, 0 when
+/// they are below 1 (evaluated at 53 bits) (`_argument_bits`).
+fn argument_bits(e: &Basic) -> i64 {
+    let mut found: i64 = 0;
+    for a in e.args() {
+        if matches!(e.head(), Head::Function(_)) {
+            if let Some(v) = numeric_value(a, 53) {
+                let (re, im) = parts(&v);
+                for part in [re, im] {
+                    if part.repr().is_finite() && !is_null(&part) {
+                        found = found.max(exponent_of(&part).min(ARGUMENT_EXPONENT_BITS));
+                    }
+                }
+            }
+        }
+        found = found.max(argument_bits(a));
+    }
+    found
+}
+
+/// `x*2**n` (`mpmath.ldexp`).
+fn ldexp(x: &Real, n: i64) -> Real {
+    if is_null(x) || !x.repr().is_finite() {
+        return x.clone();
+    }
+    Real::from_parts(x.repr().significand().clone(), x.repr().exponent() + n as isize)
+}
+
+fn modulus(z: &Complex) -> Real {
+    let (a, b) = parts(z);
+    (&a * &a + &b * &b).sqrt()
+}
+
+/// Whether `b` is below `2**-prec` times `a`: the rounding error of a hidden
+/// zero, which shrinks as the precision grows (`_vanishing`).
+fn vanishing(a: &Complex, b: &Complex, prec: usize) -> bool {
+    modulus_or_zero(b) <= ldexp(&modulus_or_zero(a), -(prec as i64))
+}
+
+fn modulus_or_zero(z: &Complex) -> Real {
+    if is_zero(z) {
+        return Real::ZERO;
+    }
+    modulus(z)
+}
+
+/// Whether `x` is a rational number of absolute value at most 64
+/// (`_moderate_exponent`).
+fn moderate_exponent(x: &Basic) -> bool {
+    x.as_rational()
+        .is_some_and(|r| abs(&numer(r)) <= Int::from(64u8) * denom(r))
+}
+
+/// Whether the real parts and the imaginary parts of `a` and `b` agree to
+/// `prec` bits relative to the part of `b`; a part below `2**-prec` times the
+/// modulus of `b` needs to agree only to `2**(-2*prec)` times the modulus (the
+/// rounding error of a part which is exactly zero changes with the precision
+/// and never agrees) (`_agree`).
+fn agree(a: &Complex, b: &Complex, prec: usize) -> bool {
+    let shift: i64 = -(prec as i64);
+    let size: Real = ldexp(&modulus_or_zero(b), shift);
+    let (x, y) = (parts(a), parts(b));
+    for (u, v) in [(x.0, y.0), (x.1, y.1)] {
+        if u == v {
+            continue;
+        }
+        if !(u.repr().is_finite() && v.repr().is_finite()) {
+            return false;
+        }
+        let largest: Real = abs_of(&v).max(size.clone());
+        if abs_of(&(&u - &v)) > ldexp(&largest, shift) {
+            return false;
+        }
+    }
+    true
+}
+
+/// The counts of the sums which an evaluation in progress keeps, put back
+/// when it is left, by the unwinding of a time limit too: the bits of the last
+/// evaluation, whole or not, when they are more (they only make the outer
+/// evaluation more careful).
+struct OuterCounts((i64, i64));
+
+impl Drop for OuterCounts {
+    fn drop(&mut self) {
+        if STATE.get().0 < self.0 .0 {
+            STATE.set(self.0);
+        }
+    }
+}
+
+/// The value of a numerical expression whose sums are right to `prec` bits,
+/// `None` as [`numeric_value`] (`_value_of_sums`).
+///
+/// A sum which cancels has lost its leading bits: the working precision is
+/// raised by the bits lost until the bits asked are there, as SymPy's
+/// `evalf_add` does (`lowergamma(77/2, 6)`, a difference of two numbers of 41
+/// digits, had no right digit). A sum which is zero at every precision (a
+/// hidden zero) stops at `max(4*prec, 256)` bits more: its value is the
+/// rounding error at that precision, below any digit asked.
+fn value_of_sums(e: &Basic, prec: usize) -> Option<Complex> {
+    let _outer = OuterCounts(STATE.get());
+    let mut working: usize = prec + GUARD;
+    let base: usize = working + (4 * prec).max(256);
+    let mut limit: usize = base;
+    let mut value: Option<Complex> = None;
+    for _ in 0..4 {
+        STATE.set((0, 0));
+        value = numeric_value(e, working);
+        let (lost, top) = STATE.get();
+        if value.is_none() || lost <= (working - prec) as i64 - (GUARD / 2) as i64 || working >= limit {
+            break;
+        }
+        // terms of a size 2**top which cancel: the result may be of a size 1
+        // under them, the bits above 1 come on top of the usual limit
+        // (erf(x).rewrite(fresnels) at 24 + 9*I/5, terms of 10**248 and the
+        // value 1, was 0.0, airyai(x).rewrite(hyper) at 40 was 7.3e-40 for
+        // 6.4e-75)
+        limit = limit.max(base + top.clamp(0, TOP_BITS) as usize);
+        working = if lost >= working as i64 {
+            limit
+        } else {
+            limit.min(working + lost as usize)
+        };
+    }
+    value
+}
+
+/// `e` with each float of fewer than `prec` bits given `prec` bits: the same
+/// exact binary number, whose arithmetic (in a substitution, which evaluates)
+/// is then rounded to `prec` bits and not to the precision the float was
+/// written with (`floats_at`).
+#[allow(clippy::mutable_key_type)]
+pub fn floats_at(e: &Basic, prec: usize) -> Basic {
+    let mut rule: HashMap<Basic, Basic> = HashMap::new();
+    for f in e.preorder() {
+        if let Head::Float { value, prec: own } = f.head() {
+            if (*own as usize) < prec {
+                rule.insert(f.clone(), Basic::float(value, prec as u32));
+            }
+        }
+    }
+    if rule.is_empty() {
+        e.clone()
+    } else {
+        e.xreplace(&rule)
+    }
+}
+
+/// Whether a value of a substitution contains a float (`has_float_value`).
+pub fn has_float_value(values: &[(Basic, Basic)]) -> bool {
+    values.iter().any(|(_, v)| v.preorder().iter().any(|n| n.is_float()))
+}
+
+/// The doublings of the precision of the floats substituted by [`evalf`]
+/// until two values agree (`_FLOAT_DOUBLINGS`).
+const FLOAT_DOUBLINGS: usize = 3;
+
+/// The value to `prec` bits of `e` at the values `rules` which contain
+/// floats, `None` when a symbol is left or the value is beyond the floats of
+/// the core (`_value_at_floats`).
+///
+/// A float denotes an exact binary number, as in SymPy's `evalf` with `subs`;
+/// but the substitution evaluates, and the arithmetic of the floats (`x**20`
+/// at `x = 1.001`) was done at their own precision before any value was
+/// computed, where no cancellation is counted: `expand((x - 1)**20)` at
+/// `Float('1.001', 30)` was `-7.75e-26` for `1.0e-60`. The floats are
+/// substituted at doubling precisions until two values agree (the last value
+/// when they never do; a substitution without a value, the rounding of the
+/// floats onto a pole, is passed over; two zeros, which the arithmetic of
+/// floats gives when it cancels, do not agree).
+#[allow(clippy::mutable_key_type)]
+fn value_at_floats(e: &Basic, rules: &[(Basic, Basic)], prec: usize) -> PolyResult<Option<Basic>> {
+    let mut work: usize = prec + GUARD;
+    let mut previous: Option<Complex> = None;
+    let mut last: Option<Basic> = None;
+    for _ in 0..=FLOAT_DOUBLINGS {
+        let raised: HashMap<Basic, Basic> = rules.iter().map(|(k, v)| (k.clone(), floats_at(v, work))).collect();
+        let substituted: Basic = super::function::doit(&e.xreplace(&raised))?;
+        work *= 2;
+        if !substituted.free_symbols().is_empty() {
+            return Ok(None);
+        }
+        let value: Option<Complex> = value_to(&substituted, prec);
+        last = Some(substituted);
+        let Some(value) = value else {
+            previous = None;
+            continue;
+        };
+        let settled: bool = previous
+            .as_ref()
+            .is_some_and(|p| !is_zero(p) && !is_zero(&value) && agree(p, &value, prec));
+        previous = Some(value);
+        if settled {
+            break;
+        }
+    }
+    if let Some(l) = last {
+        if l.exact_value().is_some_and(|v| v.is_zero()) {
+            return Ok(Some(l)); // zero at every precision: SymPy keeps an exact zero
+        }
+    }
+    let Some(value) = previous else {
+        return Ok(None);
+    };
+    match from_complex(&value, prec) {
+        Ok(found) => Ok(Some(found)),
+        Err(raised) if crate::error::is_overflow(&raised) => Ok(None),
+        Err(raised) => Err(raised),
+    }
+}
+
+/// `e` evaluated numerically to `n` digits, at the values `subs` of its
+/// symbols (`evalf`).
+#[allow(clippy::mutable_key_type)]
+pub fn evalf(e: &Basic, n: usize, subs: &[(Basic, Basic)]) -> PolyResult<Basic> {
+    let prec: usize = super::float::dps_to_prec(n as i64) as usize;
+    let mut e: Basic = e.clone();
+    if !subs.is_empty() {
+        if has_float_value(subs) {
+            if let Some(found) = value_at_floats(&e, subs, prec)? {
+                return Ok(found);
+            }
+        }
+        let rule: HashMap<Basic, Basic> = subs.iter().cloned().collect();
+        e = super::function::doit(&e.xreplace(&rule))?;
+    }
+    if e.exact_value().is_some_and(|v| v.is_zero()) {
+        return Ok(e); // SymPy keeps an exact zero
+    }
+    if let Some(value) = value_to(&e, prec) {
+        return match from_complex(&value, prec) {
+            // a value which is no float of the core, an exact number: its
+            // exponent is beyond the size allowed (exp(10**10)). The
+            // expression is left as it is, numeric_value has its value
+            Err(raised) if crate::error::is_overflow(&raised) => Ok(e),
+            other => other,
+        };
+    }
+    evalf_inside(&e, n)
+}
+
+/// The numerical evaluation of what a symbolic node contains, with SymPy's
+/// conventions: the numerical factors of a product are evaluated as one number
+/// (a coefficient `-1` is kept), the terms of a sum one by one (`I` is kept),
+/// an integer exponent is kept, a function of a symbolic argument is left as
+/// it is (`log(3*z/8 - 3*pi/8)`) (`_evalf_inside`).
+fn evalf_inside(e: &Basic, n: usize) -> PolyResult<Basic> {
+    use super::assumptions::is_number;
+    use super::function::rebuild_evaluated;
+    use super::mul::mul;
+    if matches!(e.head(), Head::ImaginaryUnit) || e.args().is_empty() {
+        return match e.as_rational() {
+            Some(r) if !r.is_zero() => evalf(e, n, &[]),
+            _ => Ok(e.clone()),
+        };
+    }
+    match e.head() {
+        Head::Add => {
+            let mut terms: Vec<Basic> = Vec::new();
+            for t in e.args() {
+                terms.push(evalf_term(t, n)?);
+            }
+            super::add::add(&terms)
+        }
+        Head::Mul => {
+            let mut numeric: Vec<Basic> = Vec::new();
+            let mut symbolic: Vec<Basic> = Vec::new();
+            for f in e.args() {
+                if is_number(f) {
+                    numeric.push(f.clone());
+                } else {
+                    symbolic.push(evalf_inside(f, n)?);
+                }
+            }
+            let with_symbolic = |mut factors: Vec<Basic>| -> PolyResult<Basic> {
+                factors.extend(symbolic.iter().cloned());
+                mul(&factors)
+            };
+            if numeric.is_empty() {
+                return mul(&symbolic);
+            }
+            if numeric.iter().all(is_unit) {
+                return with_symbolic(numeric); // -I*x stays
+            }
+            let minus_one = |f: &Basic| -> bool { *f == Basic::negative_one() };
+            if numeric.len() == 2 && minus_one(&numeric[0]) && numeric[1].is_add() {
+                // SymPy: -(3.33 + I)/(p - 4.0), the sum factor term by term
+                let _guard = super::parameters::distribute_guard(false);
+                return with_symbolic(vec![Basic::negative_one(), evalf_inside(&numeric[1], n)?]);
+            }
+            let coefficient: Basic = mul(&numeric)?;
+            if coefficient.is_add() {
+                return with_symbolic(vec![evalf_inside(&coefficient, n)?]);
+            }
+            if coefficient == *e {
+                // a product of numbers with no value (-atan(AccumBounds(0,
+                // oo))): its factors one by one, the coefficient -1 kept
+                let mut factors: Vec<Basic> = Vec::new();
+                for f in e.args() {
+                    factors.push(if minus_one(f) { f.clone() } else { evalf_term(f, n)? });
+                }
+                return mul(&factors);
+            }
+            with_symbolic(vec![evalf(&coefficient, n, &[])?])
+        }
+        Head::Pow => {
+            let exponent: &Basic = &e.args()[1];
+            let exponent: Basic = if exponent.is_integer_value() {
+                exponent.clone()
+            } else {
+                evalf_term(exponent, n)?
+            };
+            rebuild_evaluated(e, vec![evalf_term(&e.args()[0], n)?, exponent])
+        }
+        // (an Application)
+        Head::Function(_) | Head::Undefined(_) | Head::Piecewise | Head::Hyper | Head::MeijerG => Ok(e.clone()),
+        _ => {
+            let mut args: Vec<Basic> = Vec::new();
+            for a in e.args() {
+                args.push(if super::expr::is_expr(a) {
+                    evalf_term(a, n)?
+                } else {
+                    a.clone()
+                });
+            }
+            rebuild_evaluated(e, args)
+        }
+    }
+}
+
+/// A term or a base: as a number when it is one, else from inside; `I`, `-I`
+/// and `I**e` keep the imaginary unit, as in SymPy (`_evalf_term`).
+fn evalf_term(e: &Basic, n: usize) -> PolyResult<Basic> {
+    let imaginary = |f: &Basic| -> bool { matches!(f.head(), Head::ImaginaryUnit) };
+    if imaginary(e) || (e.is_mul() && e.args().iter().all(is_unit)) {
+        return Ok(e.clone());
+    }
+    if e.is_pow() && imaginary(&e.args()[0]) {
+        return super::function::rebuild_evaluated(e, vec![e.args()[0].clone(), evalf_term(&e.args()[1], n)?]);
+    }
+    if super::assumptions::is_number(e) {
+        return evalf(e, n, &[]);
+    }
+    evalf_inside(e, n)
+}
+
+/// Whether `f` is `1`, `-1` or `I` (`_is_unit`).
+fn is_unit(f: &Basic) -> bool {
+    matches!(f.head(), Head::ImaginaryUnit) || *f == Basic::one() || *f == Basic::negative_one()
 }
 
 #[cfg(test)]

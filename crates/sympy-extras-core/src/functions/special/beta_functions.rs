@@ -190,10 +190,36 @@ pub fn beta_facts(f: Function, args: &[Basic]) -> FactList {
         } else if real[0] == Some(false) || (real[0] == Some(true) && real[real.len() - 1] == Some(false)) {
             facts.set(Predicate::real, false);
         }
-    } else if real.iter().all(|v| *v == Some(true)) {
+    } else if incomplete_beta_is_real(f, args) {
         facts.set(Predicate::real, true);
     }
     facts
+}
+
+/// Whether the incomplete beta function is known to be a real number: the
+/// integral of `t**(a - 1)*(1 - t)**(b - 1)` is real on `[0, 1]` only, and
+/// finite at 0 for `a > 0` and at 1 for `b > 0` (SymPy's real for any real
+/// arguments: `betainc(12, -11, 0, 7)` is `-4.16 + 3.14*I`, `betainc(48/5, -4,
+/// 1, -7)` infinite).
+fn incomplete_beta_is_real(f: Function, args: &[Basic]) -> bool {
+    let yes = |e: &Basic, p: Predicate| -> bool { is(e, p) == Some(true) };
+    let (a, b) = (&args[0], &args[1]);
+    if !yes(a, Predicate::real) || !yes(b, Predicate::real) {
+        return false;
+    }
+    if f == Function::BetaIncRegularized && !(yes(a, Predicate::positive) && yes(b, Predicate::positive)) {
+        // (1/beta(a, b) has poles where a + b is a nonpositive integer)
+        return false;
+    }
+    args[2..].iter().all(|x| {
+        let Ok(rest) = crate::core::add::sub(&Basic::one(), x) else {
+            return false;
+        };
+        yes(x, Predicate::extended_nonnegative)
+            && yes(&rest, Predicate::extended_nonnegative)
+            && (yes(x, Predicate::positive) || yes(a, Predicate::positive))
+            && (yes(&rest, Predicate::positive) || yes(b, Predicate::positive))
+    })
 }
 
 /// The value (`numeric`): `beta` by the gamma function; none for the

@@ -2947,11 +2947,7 @@ fn fibonacci_as_golden_ratio(e: &Basic) -> R {
     let mut rules: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
     for node in e.preorder() {
         if matches!(node.head(), Head::Function(Function::Fibonacci)) && node.args().len() == 1 {
-            let k: &Basic = &node.args()[0];
-            let phi: Basic = Basic::atom(Head::GoldenRatio);
-            let first: Basic = pw(&phi, k)?;
-            let second: Basic = d2(&Basic::one(), &pw(&crate::core::mul::neg(&phi)?, k)?)?;
-            let value: Basic = d2(&s2(&first, &second)?, &s2(&m2(&Basic::int(2), &phi)?, &Basic::one())?)?;
+            let value: Basic = crate::functions::elementary::pow_rewrites::fibonacci_golden_ratio(&node.args()[0])?;
             rules.insert(node.clone(), value);
         }
     }

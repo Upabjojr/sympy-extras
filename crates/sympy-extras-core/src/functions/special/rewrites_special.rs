@@ -493,6 +493,16 @@ fn any_sign(z: &Basic) -> bool {
         && !crate::functions::elementary::polar::has_polar_factor(z)
 }
 
+/// Whether `z` may be a negative real number, not a polar one: a real number
+/// of unknown sign, or a complex one of which no fact puts it off the negative
+/// axis (`Ei(x)` of a complex `x` is `Ei(-2)` at `x = -2`, where `Ei` has the
+/// mean of its values on both sides of its cut) (`_may_be_negative`).
+fn may_be_negative(z: &Basic) -> bool {
+    crate::core::expr::is(z, Predicate::extended_real) != Some(false)
+        && !yes(z, Predicate::extended_nonnegative)
+        && !crate::functions::elementary::polar::has_polar_factor(z)
+}
+
 /// `log(-z) - log(z)/2 + log(1/z)/2`: `Ei` is real on the negative axis, where
 /// SymPy's form (of a polar number) has an imaginary part `pi`.
 fn real_form_logarithms(z: &Basic) -> R {
@@ -507,7 +517,7 @@ fn ei_expint(_e: &Basic, a: &[Basic], _h: &RewriteHints) -> O {
     if negative(&a[0]) {
         return Ok(Some(neg(&expint(&one(), &neg(&a[0])?)?)?));
     }
-    if any_sign(&a[0]) {
+    if may_be_negative(&a[0]) {
         let first: Basic = neg(&expint(&one(), &neg(&a[0])?)?)?;
         return Ok(Some(sub(&first, &real_form_logarithms(&a[0])?)?));
     }
@@ -520,9 +530,9 @@ fn ei_si(_e: &Basic, a: &[Basic], _h: &RewriteHints) -> O {
     if negative(z) {
         return Ok(Some(sub(&s, &mul(&[imag(), pi()])?)?));
     }
-    if any_sign(z) {
-        // a real number of either sign: -I*pi on the negative axis only (SymPy's value has the imaginary part pi
-        // there)
+    if may_be_negative(z) {
+        // a real number of either sign, or a complex one: -I*pi on the negative axis only (SymPy's value has the
+        // imaginary part pi there), log(z) + log(1/z) is 0 off it
         let logs: Basic = add(&[log(z)?, log(&div(&one(), z)?)?])?;
         return Ok(Some(sub(&s, &mul(&[half(), logs])?)?));
     }
@@ -538,7 +548,7 @@ fn ei_uppergamma(_e: &Basic, a: &[Basic], _h: &RewriteHints) -> O {
     if negative(&a[0]) {
         return Ok(Some(neg(&uppergamma(&zero(), &neg(&a[0])?)?)?));
     }
-    if any_sign(&a[0]) {
+    if may_be_negative(&a[0]) {
         let first: Basic = neg(&uppergamma(&zero(), &neg(&a[0])?)?)?;
         return Ok(Some(sub(&first, &real_form_logarithms(&a[0])?)?));
     }
@@ -653,10 +663,18 @@ fn expint_form(e: &Basic, z: &Basic) -> R {
     }
 }
 fn trig_expint(e: &Basic, a: &[Basic], _h: &RewriteHints) -> O {
+    if yes(&a[0], Predicate::zero) {
+        // (at z = 0 the two infinite exponential integrals of Si and Shi cancelled as equal nodes: Si(0) as expint was
+        // pi/2)
+        return Ok(None);
+    }
     Ok(Some(expint_form(e, &a[0])?))
 }
 fn trig_ei(e: &Basic, a: &[Basic], h: &RewriteHints) -> O {
     let z: &Basic = &a[0];
+    if yes(z, Predicate::zero) {
+        return Ok(None);
+    }
     if any_sign(z) && matches!(e.head(), Head::Function(Function::Shi | Function::Chi)) {
         // (Ei has its real value on the negative axis: the form in Ei(z*exp_polar(I*pi)) is off by I*pi/2 there)
         let (first, second) = (one_arg(Function::Ei, z)?, one_arg(Function::Ei, &neg(z)?)?);
@@ -666,9 +684,28 @@ fn trig_ei(e: &Basic, a: &[Basic], h: &RewriteHints) -> O {
         let total: Basic = add(&[first, second, log(z)?, log(&div(&one(), z)?)?])?;
         return Ok(Some(div(&total, &int(2))?));
     }
+    if may_be_negative(z) && matches!(e.head(), Head::Function(Function::Shi | Function::Chi)) {
+        // a complex number which may be on the negative axis, where the form in Ei(z*exp_polar(I*pi)) is off by I*pi/2:
+        // the logarithms of Ei(z) = EulerGamma + (log(z) - log(1/z))/2 + sum(z**k/(k*k!)) and of Chi(z) = EulerGamma +
+        // log(z) + ... taken out, which hold for every z
+        let (first, second) = (one_arg(Function::Ei, z)?, one_arg(Function::Ei, &neg(z)?)?);
+        let quarter: Basic = mul(&[half(), half()])?;
+        let principal: Basic = sub(&log(z)?, &log(&div(&one(), z)?)?)?;
+        let (minus, inverse) = (log(&neg(z)?)?, log(&div(&int(-1), z)?)?);
+        if matches!(e.head(), Head::Function(Function::Shi)) {
+            let odd: Basic = mul(&[quarter, add(&[sub(&principal, &minus)?, inverse])?])?;
+            return Ok(Some(sub(&div(&sub(&first, &second)?, &int(2))?, &odd)?));
+        }
+        let even: Basic = mul(&[quarter, sub(&add(&[principal, minus])?, &inverse)?])?;
+        let mean: Basic = div(&add(&[first, second])?, &int(2))?;
+        return Ok(Some(sub(&add(&[mean, log(z)?])?, &even)?));
+    }
     Ok(Some(rw(&expint_form(e, &a[0])?, "Ei", h)?))
 }
 fn trig_uppergamma(e: &Basic, a: &[Basic], h: &RewriteHints) -> O {
+    if yes(&a[0], Predicate::zero) {
+        return Ok(None);
+    }
     Ok(Some(rw(&expint_form(e, &a[0])?, "uppergamma", h)?))
 }
 fn si_integral(_e: &Basic, a: &[Basic], _h: &RewriteHints) -> O {
@@ -700,6 +737,11 @@ fn lower_expint(e: &Basic, a: &[Basic], h: &RewriteHints) -> O {
     Ok(Some(rw(&rw(e, "uppergamma", h)?, "expint", h)?))
 }
 fn upper_lower(_e: &Basic, a: &[Basic], _h: &RewriteHints) -> O {
+    if yes(&a[0], Predicate::integer) && yes(&a[0], Predicate::nonpositive) {
+        // (not SymPy's: at a nonpositive integer s both gamma(s) and lowergamma(s, x) have a pole, and uppergamma(0,
+        // 3/2) became nan)
+        return Ok(None);
+    }
     Ok(Some(sub(&gamma(&a[0])?, &lowergamma(&a[0], &a[1])?)?))
 }
 fn upper_expint(_e: &Basic, a: &[Basic], _h: &RewriteHints) -> O {

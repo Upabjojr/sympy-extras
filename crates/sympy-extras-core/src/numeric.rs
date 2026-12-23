@@ -4,7 +4,12 @@
 //! whose value hangs on a rounding (a sum without a significant digit
 //! which is not proved zero, an argument on a cut on the side the rounding
 //! chooses); [`reliable_value`] evaluates the others at doubling
-//! precisions until two evaluations agree.
+//! precisions until two evaluations agree. An algebraic number whose
+//! imaginary part alone is a rounding error is real when its minimal
+//! polynomial has one root only in a small square about its value,
+//! symmetric about the real axis (the roots of a real cubic with three real
+//! roots by Cardano's formula: a root which is not real would have its
+//! conjugate in the square too); it is then written as its real part.
 //!
 //! The values are those of [`numeric_value`] (dashu floats; mpmath in the
 //! Python), the sizes and thresholds Python floats as `f64`; the value is
@@ -20,10 +25,10 @@ use std::collections::{HashMap, HashSet};
 
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function, Head};
-use crate::core::evalf::{numeric_value, parts, Complex, Real};
+use crate::core::evalf::{floats_at, has_float_value, numeric_value, parts, real_to_fraction, Complex, Real};
 use crate::core::expr::{is, is_true};
-use crate::error::{PolyError, PolyResult};
-use crate::numbers::Int;
+use crate::error::{PolyError, PolyResult, PolysErrorKind};
+use crate::numbers::{Int, Rat};
 
 /// The additional digits of the evaluations of a part which looks like a
 /// rounding error.
@@ -32,6 +37,12 @@ const MORE_DIGITS: [usize; 3] = [15, 30, 60];
 const GUARD_BITS: usize = 20;
 /// The doublings of the precision allowed for the final value.
 const DOUBLINGS: usize = 2;
+/// The doublings of the precision of the floats of the values
+/// ([`value_at_floats`]): their arithmetic in the substitution may cancel, 216
+/// bits for `expand((x - 1)**20)` at `x = 1.001`.
+const FLOAT_DOUBLINGS: usize = 3;
+/// The seconds of a proof.
+const PROOF_SECONDS: f64 = 2.0;
 
 /// mpmath's bits for `dps` decimal digits (`dps_to_prec`).
 pub fn dps_to_prec(dps: usize) -> usize {
@@ -141,6 +152,52 @@ pub fn proved_zero(part: &Basic) -> bool {
     }
 }
 
+/// The algebraic number `node`, whose value has the real part `real_part` and
+/// an imaginary part which is a rounding error, as a real number when it is
+/// one: the rational number of a minimal polynomial of degree one, otherwise
+/// its real part `Re(node)` when its minimal polynomial (irreducible, so
+/// square-free, with rational coefficients, so its roots closed under
+/// conjugation) has exactly one root in the open square of half side
+/// `10**(-digits/2)` times the size of the value about `real_part`, counted
+/// exactly; `node`, a root within the error of its value, is that root, which
+/// is its own conjugate. `None` when it cannot be told (functions in it, no
+/// minimal polynomial, a root on the boundary) (`_proved_real`).
+fn proved_real(node: &Basic, real_part: &Real, digits: usize) -> PolyResult<Option<Basic>> {
+    use crate::polys::complexroots::{dup_count_complex_roots, Rectangle};
+    if !node.free_symbols().is_empty() || has_function(node) {
+        return Ok(None);
+    }
+    let coefficients: Vec<Int> = match crate::polys::numberfields::minpoly::minimal_polynomial_coeffs(node) {
+        Ok(c) => c,
+        Err(PolyError::NotImplemented(_) | PolyError::Polys(PolysErrorKind::NotAlgebraic, _)) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if coefficients.len() == 2 {
+        let root: Rat = Rat::from(-coefficients[1].clone()) / Rat::from(coefficients[0].clone());
+        return Ok(Some(Basic::from_rational(root)));
+    }
+    let centre: Rat = real_to_fraction(real_part)?;
+    let size: Rat = if crate::numbers::rat_is_negative(&centre) {
+        -centre.clone()
+    } else {
+        centre.clone()
+    };
+    let one: Rat = Rat::from(Int::ONE);
+    let half: Rat = (if size > one { size } else { one }) / Rat::from(Int::from(10u8).pow((digits / 2).max(5)));
+    let square: Rectangle = Rectangle::new(
+        centre.clone() - half.clone(),
+        centre + half.clone(),
+        -half.clone(),
+        half,
+    )?;
+    let polynomial: Vec<Rat> = coefficients.into_iter().map(Rat::from).collect();
+    match dup_count_complex_roots(&polynomial, &square) {
+        Ok(1) => Ok(Some(Basic::new(Head::Function(Function::Re), vec![node.clone()]))),
+        Ok(_) | Err(PolyError::Value(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// Whether some term has a real part and an imaginary part which are not
 /// exactly zero, and the size of the largest term (`_structural`).
 fn structural(terms: &[Basic], digits: usize) -> Option<((bool, bool), f64)> {
@@ -166,7 +223,16 @@ fn resolved_sum(node: &Basic, digits: usize) -> Result<Basic, Undecided> {
     let exact: (Basic, Basic) = if is_zero_real(&values.1) && is_true(node, Predicate::extended_real) {
         (node.clone(), Basic::zero())
     } else {
-        match crate::timeout::attempt_within(Some(2.0), || {
+        if noisy == (false, true) {
+            // (a real algebraic number written with complex radicals, Cardano's root of a cubic with three real roots:
+            // its real part, whose value has no imaginary noise, or its rational value)
+            if let Ok(Some(Some(real))) =
+                crate::timeout::attempt_within(Some(PROOF_SECONDS), || proved_real(node, &values.0, digits))
+            {
+                return Ok(real);
+            }
+        }
+        match crate::timeout::attempt_within(Some(PROOF_SECONDS), || {
             crate::functions::elementary::complexes::as_real_imag(node, true, None)
         }) {
             Ok(Some(Some(split))) => split,
@@ -342,6 +408,21 @@ fn abs_complex(z: &Complex) -> Real {
     (&a * &a + &b * &b).sqrt()
 }
 
+/// Whether two evaluations agree to `target` bits but four.
+fn close(again: &Complex, value: &Complex, target: usize) -> bool {
+    let difference: Real = abs_complex(&(again - value));
+    let bound: Real = {
+        let magnitude: Real = abs_complex(again);
+        let shift: isize = 4 - target as isize;
+        if shift >= 0 {
+            magnitude * Real::from(1u64 << shift)
+        } else {
+            magnitude / Real::from(Int::ONE << (-shift) as usize)
+        }
+    };
+    difference <= bound
+}
+
 /// The value to `digits` digits at doubling precisions until two
 /// evaluations agree (`_accurate`).
 fn accurate(e: &Basic, digits: usize) -> Option<Complex> {
@@ -351,17 +432,7 @@ fn accurate(e: &Basic, digits: usize) -> Option<Complex> {
     for _ in 0..DOUBLINGS {
         prec *= 2;
         let again: Complex = number(e, prec)?;
-        let difference: Real = abs_complex(&(&again - &value));
-        let bound: Real = {
-            let magnitude: Real = abs_complex(&again);
-            let shift: isize = 4 - target as isize;
-            if shift >= 0 {
-                magnitude * Real::from(1u64 << shift)
-            } else {
-                magnitude / Real::from(Int::ONE << (-shift) as usize)
-            }
-        };
-        if difference <= bound {
+        if close(&again, &value, target) {
             return Some(again);
         }
         value = again;
@@ -430,6 +501,13 @@ pub fn substituted(e: &Basic, rule: &HashMap<Basic, Basic>, done: &mut HashMap<B
 /// (`reliable_value`; a complex number at the precision of the digits).
 pub fn reliable_value(e: &Basic, digits: usize, values: &[(Basic, Basic)]) -> Option<Complex> {
     let mut form: Option<Basic> = reliable_form(e, digits);
+    if form.is_some() && has_float_value(values) {
+        // a float denotes an exact binary number, but the substitution evaluates, at the precision of the floats: the
+        // cancellation of their arithmetic was invisible to the doublings of the precision (expand((x - 1)**20) at
+        // Float('1.001', 30) was -7.75e-26 for 1.0e-60)
+        let z: Complex = value_at_floats(&form?, values, digits)?;
+        return Some(rounded(&z, dps_to_prec(digits)));
+    }
     if let (Some(f), false) = (&form, values.is_empty()) {
         let rule: HashMap<Basic, Basic> = values.iter().cloned().collect();
         let moved: Basic = substituted(f, &rule, &mut HashMap::new()).ok()?;
@@ -444,6 +522,46 @@ pub fn reliable_value(e: &Basic, digits: usize, values: &[(Basic, Basic)]) -> Op
     }
     let z: Complex = accurate(&form, digits)?;
     Some(rounded(&z, dps_to_prec(digits)))
+}
+
+/// The value to `digits` digits of `symbolic` at the `values`, which contain
+/// floats: substituted with their floats at the working precision, doubled
+/// until two values agree (as [`accurate`], with [`FLOAT_DOUBLINGS`]
+/// doublings). A float denotes an exact binary number, but the substitution
+/// evaluates, and its arithmetic at a precision too low (`x**20` at `x =
+/// 1.001`, whose sum cancels) gives values of no significant digit, zero or on
+/// a pole: a pass without a value is passed over, two zeros do not agree.
+/// `None` when the last substitution has a constant on a cut
+/// ([`reliable_form`]) or no value (`_value_at_floats`).
+#[allow(clippy::mutable_key_type)]
+fn value_at_floats(symbolic: &Basic, values: &[(Basic, Basic)], digits: usize) -> Option<Complex> {
+    let target: usize = dps_to_prec(digits);
+    let mut prec: usize = target + GUARD_BITS;
+    let mut value: Option<Complex> = None;
+    let mut last: Option<Basic> = None;
+    for _ in 0..=FLOAT_DOUBLINGS {
+        let rule: HashMap<Basic, Basic> = values.iter().map(|(s, v)| (s.clone(), floats_at(v, prec))).collect();
+        let moved: Basic = substituted(symbolic, &rule, &mut HashMap::new()).ok()?;
+        if !is_expr(&moved) || !moved.free_symbols().is_empty() {
+            return None;
+        }
+        let again: Option<Complex> = number(&moved, prec);
+        last = Some(moved);
+        prec *= 2;
+        let Some(again) = again else {
+            value = None;
+            continue;
+        };
+        let settled: bool = value
+            .as_ref()
+            .is_some_and(|v| !v.is_zero() && !again.is_zero() && close(&again, v, target));
+        value = Some(again);
+        if settled {
+            break;
+        }
+    }
+    reliable_form(&last?, digits)?;
+    value
 }
 
 /// [`reliable_value`] as a pair of floats, `None` when it is not reliable

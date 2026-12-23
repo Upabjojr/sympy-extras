@@ -414,18 +414,18 @@ pub fn combinatorial_facts(f: Function, args: &[Basic]) -> FactList {
                     // a negative n and an odd positive k give (-1)**k*binomial(k - n - 1, k) < 0
                     facts.set(P::nonnegative, false);
                 }
-            } else if known(k, P::integer) == Some(false) {
-                facts.set(P::integer, false);
             }
+            // (not SymPy's integer False for a noninteger k: binomial(k, k) is 1, binomial(-49/2, 59/2) is 0, which
+            // is_zero False denied)
         }
         Function::RisingFactorial | Function::FallingFactorial => {
             let k: &Facts = facts_of(&args[1]);
             let values: [Option<bool>; 3] = [known(a, P::integer), known(k, P::integer), known(k, P::nonnegative)];
             if values.iter().all(|v| *v == Some(true)) {
                 facts.set(P::integer, true);
-            } else if values.contains(&Some(false)) {
-                facts.set(P::integer, false);
             }
+            // (not SymPy's False when one of them fails: rf(x, 0) is 1 for any x, rf(-26, -19/3) is 0, x*(x + 1) is 1
+            // at the noninteger (sqrt(5) - 1)/2; integer False made is_zero False too)
         }
         Function::Subfactorial => {
             if yes(P::odd) && yes(P::nonnegative) {

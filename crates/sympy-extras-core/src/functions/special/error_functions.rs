@@ -538,6 +538,14 @@ fn erfinv_real(x: &Real, prec: usize) -> Option<Real> {
     Some(current.with_precision(prec).value())
 }
 
+/// `erfc(z)`, `1 - erf(z)`: `erf(z)` is 1 but for `exp(-z**2)` on the right,
+/// the bits which the difference cancels beside the others.
+fn erfc_series(z: &Complex, wp: usize) -> Option<Complex> {
+    let re: f64 = parts(z).0.to_f64().value().clamp(0.0, 60.0);
+    let wide: usize = wp + (re * re * 1.443) as usize + 20;
+    Some(&c_int(1, wide) - &erf_series(z, wide)?)
+}
+
 /// The value (`numeric`).
 pub fn error_value(f: Function, values: &[Complex], prec: usize) -> Option<Complex> {
     let wp: usize = prec + 20;
@@ -546,12 +554,7 @@ pub fn error_value(f: Function, values: &[Complex], prec: usize) -> Option<Compl
     let i: Complex = complex(real_int(&Int::ZERO, wp), real_int(&Int::ONE, wp));
     let value: Complex = match f {
         Function::Erf => erf_series(z, wp)?,
-        Function::Erfc => {
-            // (erf(z) is 1 but for exp(-z**2) on the right: the bits which the difference cancels beside the others)
-            let re: f64 = parts(z).0.to_f64().value().clamp(0.0, 60.0);
-            let wide: usize = wp + (re * re * 1.443) as usize + 20;
-            &c_int(1, wide) - &erf_series(z, wide)?
-        }
+        Function::Erfc => erfc_series(z, wp)?,
         Function::Erfi => &(-&i) * &erf_series(&(&i * z), wp)?,
         Function::Erfinv | Function::Erfcinv => {
             let (re, im) = parts(z);
@@ -570,9 +573,23 @@ pub fn error_value(f: Function, values: &[Complex], prec: usize) -> Option<Compl
             return Some(complex(y, real_int(&Int::ZERO, prec)));
         }
         Function::Erf2 => {
-            let real2: bool = real && parts(&values[1]).1 == Real::ZERO;
-            let v: Complex = &erf_series(&values[1], wp)? - &erf_series(z, wp)?;
-            return Some(finish(&v, prec, real2));
+            // erf(y) - erf(x) as a difference of complementary error functions on the side where both are near 1 or
+            // -1 (erf2(55/2, 12), -1.4e-64, was 0.0: erf(12) and erf(55/2) are 1 to 64 digits); the bits which the
+            // difference loses are recorded as a sum's, for evalf to raise the working precision (of the arguments
+            // too)
+            let (x, y): (&Complex, &Complex) = (z, &values[1]);
+            let real2: bool = real && parts(y).1 == Real::ZERO;
+            let (a, b): (Real, Real) = (parts(x).0, parts(y).0);
+            let (first, second): (Complex, Complex) = if a >= Real::ZERO && b >= Real::ZERO {
+                (erfc_series(x, wp)?, erfc_series(y, wp)?)
+            } else if a <= Real::ZERO && b <= Real::ZERO {
+                (erfc_series(&-y.clone(), wp)?, erfc_series(&-x.clone(), wp)?)
+            } else {
+                (erf_series(y, wp)?, erf_series(x, wp)?)
+            };
+            let difference: Complex = &first - &second;
+            crate::core::evalf::record_cancellation(&[first, -second], &difference, prec);
+            return Some(finish(&difference, prec, real2));
         }
         _ => return None,
     };

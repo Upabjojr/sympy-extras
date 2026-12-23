@@ -178,6 +178,11 @@ fn rising_as_gamma(_: &Basic, a: &[Basic], hints: &RewriteHints) -> PolyResult<O
         // the reflected form holds at the integers k only (sympy/sympy#31275, V230)
         return Ok(Some(positive));
     }
+    if is(x, Predicate::extended_real) == Some(false) {
+        // no pole of gamma(x) off the real axis, and no comparison of a complex x with 0 (SymPy's Piecewise raised the
+        // TypeError of x > 0, the numerical value of hyper([], [3 - 3*I], z).rewrite(Sum) too)
+        return Ok(Some(positive));
+    }
     if !hints.piecewise {
         return Ok(Some(if le(x, &Basic::zero())? == true_() {
             other
@@ -204,6 +209,10 @@ fn falling_as_gamma(_: &Basic, a: &[Basic], hints: &RewriteHints) -> PolyResult<
     ])?;
     if is(k, Predicate::integer) != Some(true) {
         // as for the rising factorial: the reflected form at the integers k only
+        return Ok(Some(nonnegative));
+    }
+    if is(x, Predicate::extended_real) == Some(false) {
+        // as for the rising factorial: gamma(x + 1) has no pole off the real axis
         return Ok(Some(nonnegative));
     }
     if !hints.piecewise {
@@ -426,6 +435,20 @@ pub fn rewrite(e: &Basic, patterns: &[Function], target: &str, hints: &RewriteHi
     rewrite_rec(e, &kept, target, hints)
 }
 
+/// Whether the rule's form of `e`, a node of numbers, is undefined (`nan` or
+/// `zoo` in it, not in `e`): the identity of the rule fails at the arguments
+/// of `e`, `atan(0)` as `asin` is `nan` (not SymPy's, whose nodes evaluate
+/// first); the node is kept, evaluated. (A form in symbols may have `nan` in a
+/// case of a `Piecewise`.) (`_undefined_form`)
+fn undefined_form(e: &Basic, rewritten: &Basic) -> bool {
+    if !crate::core::expr::is_expr(e) || !e.free_symbols().is_empty() {
+        return false;
+    }
+    [Basic::nan(), Basic::zoo()]
+        .iter()
+        .any(|undefined| rewritten.has(undefined) && !e.has(undefined))
+}
+
 fn rewrite_rec(e: &Basic, patterns: &[Function], target: &str, hints: &RewriteHints) -> PolyResult<Basic> {
     let mut args: Vec<Basic> = Vec::with_capacity(e.args().len());
     for a in e.args() {
@@ -453,7 +476,9 @@ fn rewrite_rec(e: &Basic, patterns: &[Function], target: &str, hints: &RewriteHi
         });
         if let Some(rule) = rule {
             if let Some(rewritten) = rule(e, &args, hints)? {
-                return Ok(rewritten);
+                if !undefined_form(e, &rewritten) {
+                    return Ok(rewritten);
+                }
             }
         }
     }
