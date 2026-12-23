@@ -186,9 +186,33 @@ def _contains_generator(factor: Expr, g: Expr) -> bool:
     return g in factor.free_symbols if isinstance(g, Symbol) else factor.has(g)
 
 
-# PORTED FROM SYMPY: sympy/polys/polyutils.py:_parallel_dict_from_expr_if_gens
+def _rational_power(e: Expr) -> tuple[Expr, Fraction]:
+    """``(b, r)`` with ``e = b**r``, ``r`` the rational exponent."""
+    if isinstance(e, Pow) and isinstance(e.exp, Rational):
+        return e.base, Fraction(e.exp.p, e.exp.q)
+    return e, Fraction(1)
+
+
+def _power_generators(gens: Sequence[Expr]) -> dict[Expr, tuple[int, Fraction]]:
+    """The generators ``b**r``, ``r`` a positive rational number: ``b ->
+    (index, r)``. The other powers of ``b`` are powers of the generator
+    (``x**4`` of ``x**2``) or no polynomials in it, never coefficients."""
+    result: dict[Expr, tuple[int, Fraction]] = {}
+    shared: set[Expr] = set()
+    for i, g in enumerate(gens):
+        base, r = _rational_power(g)
+        if isinstance(g, Pow) and r > 0 and not base.is_number and base not in gens:
+            if base in result:
+                shared.add(base)
+            result[base] = (i, r)
+    # sqrt(x) and x**(1/3) together are not independent: left alone
+    return {base: found for base, found in result.items() if base not in shared}
+
+
+# PORTED FROM SYMPY: sympy/polys/polyutils.py:_parallel_dict_from_expr_if_gens (a generator x**2 added)
 def _decompose_with_gens(e: Expr, gens: Sequence[Expr]) -> Decomposed:
     index = {g: i for i, g in enumerate(gens)}
+    powers = _power_generators(gens)
     result: Decomposed = {}
     for term in _terms_of(_expanded(e)):
         coefficient: list[Expr] = []
@@ -202,6 +226,14 @@ def _decompose_with_gens(e: Expr, gens: Sequence[Expr]) -> Decomposed:
                 exponent, base = -exponent, pow(base, Integer(-1))
             if base in index:
                 monomial[index[base]] = exponent
+                continue
+            root, power = _rational_power(factor)
+            if root in powers:
+                position, unit = powers[root]
+                quotient = power / unit
+                if quotient.denominator != 1 or quotient < 0:
+                    raise PolynomialError('%s is not a power of the generator %s' % (factor, gens[position]))
+                monomial[position] += int(quotient)
             elif not any(_contains_generator(factor, g) for g in gens):
                 coefficient.append(factor)
             else:
@@ -988,7 +1020,8 @@ class Poly:
         f, g = a._rep.exquo_ground(Fraction(fc)), b._rep.exquo_ground(Fraction(gc))
         c = Fraction(fc * gc // integer_gcd(fc, gc))
         h = (f * g).exquo(a._same_ring(f).gcd(a._same_ring(g))._rep)
-        if len(a._gens) == 1 and h.LC < 0:
+        if h.LC < 0:
+            # SymPy normalises the sign for one generator only
             c = -c
         return a._same_ring(h.mul_ground(c))
 
@@ -1332,10 +1365,12 @@ class Poly:
                 raise ExactQuotientFailed('%s does not divide %s' % (b, a))
             return a._fraction(quotient * b.den, a.den * content, a._domain)
         try:
-            return a._same_ring(a._rep.exquo(b._rep))
+            quotient = a._rep.exquo(b._rep)
         except ValueError:
             from .polyerrors import ExactQuotientFailed
             raise ExactQuotientFailed('%s does not divide %s' % (b, a))
+        # x/2 is a polynomial over QQ (SymPy's exquo(auto=True))
+        return a._same_ring(quotient, a._domain.integral and all(c.denominator == 1 for c in quotient.terms.values()))
 
     def resultant(self, other: PolyLike) -> Union[Poly, Expr]:
         """The resultant in the first generator: an expression for a
@@ -2747,7 +2782,12 @@ def cancel(f: ExprLike, *gens: Expr, extension: Extension = None, gaussian: bool
     factored = factor_terms(e, radical=True)
     p, q = factored.as_numer_denom()
     if gens:
-        return _cancel_with_gens(_expanded(p), _expanded(q), e, factored, gens)
+        try:
+            return _cancel_with_gens(_expanded(p), _expanded(q), e, factored, gens)
+        except PolynomialError:
+            if not _power_generators(gens):
+                raise
+            # x**3 + x is no polynomial in the generator x**2: in lowest terms in x
     return _cancel_expanded(_expanded(p), _expanded(q), e, factored)
 
 
