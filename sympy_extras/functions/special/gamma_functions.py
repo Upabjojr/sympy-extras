@@ -315,7 +315,11 @@ class PolyGamma(DefinedFunction):
         if isinstance(n, NaN) or isinstance(z, NaN):
             return nan
         if isinstance(z, Infinity):
-            return oo if n.is_zero else ZERO
+            # the derivatives of digamma go to 0, digamma and its integrals to oo (SymPy: 0 for every n but
+            # 0; polygamma(-1, z) is loggamma(z) - log(2*pi)/2)
+            if n.is_zero or (n.is_integer and n.is_nonpositive):
+                return z
+            return ZERO if n.is_positive else None
         if isinstance(z, Rational) and z.q == 1 and z.p <= 0:
             return zoo
         if n == -1:
@@ -358,13 +362,13 @@ class PolyGamma(DefinedFunction):
         if n.get('positive') and z.get('positive'):
             facts['real'] = True
         # SymPy: fuzzy_and([z.is_complex, fuzzy_not(fuzzy_and([z.is_negative, z.is_integer]))])
-        negative_integer = _fuzzy_and([z.get('negative'), z.get('integer')])
-        not_negative_integer = None if negative_integer is None else not negative_integer
-        complex_ = _fuzzy_and([z.get('complex'), not_negative_integer])
+        # (nonpositive: 0 is a pole as well)
+        pole = _fuzzy_and([z.get('nonpositive'), z.get('integer')])
+        complex_ = _fuzzy_and([z.get('complex'), None if pole is None else not pole])
         if complex_ is not None:
             facts['complex'] = complex_
         if n.get('positive'):
-            if n.get('odd') and z.get('real'):
+            if n.get('odd') and z.get('real') and pole is False:  # (SymPy: at the poles too)
                 facts.update(positive=True, negative=False)
             elif n.get('even') and z.get('positive'):
                 facts.update(positive=False, negative=True)
@@ -458,6 +462,24 @@ def _range_to(e: Expr) -> int:
     raise ValueError("an integer is expected, not %s" % (e,))
 
 
+def _real_part_sign(a: Expr) -> Optional[int]:
+    """``1`` or ``-1`` for a positive or negative real part of ``a``,
+    ``0`` for none, ``None`` when it is not known."""
+    from sympy_extras.functions.elementary.complexes import re
+    part = re(a)
+    return 1 if part.is_positive is True else -1 if part.is_negative is True else 0 if part.is_zero is True else None
+
+
+def _lower_at_zero(a: Expr) -> Optional[Expr]:
+    """``lowergamma(a, 0)``: ``z**a/a + ...`` at ``z = 0`` is 0 for
+    ``re(a) > 0`` and infinite for ``re(a) < 0`` and at ``a = 0`` (SymPy
+    has 0 for every ``a``: ``lowergamma(-1/2, 0)``)."""
+    side = _real_part_sign(a)
+    if side == 1:
+        return ZERO
+    return zoo if side == -1 or a.is_zero is True else None
+
+
 # PORTED FROM SYMPY: sympy/functions/special/gamma_functions.py:lowergamma
 class LowerGamma(DefinedFunction):
     """The lower incomplete gamma ``lowergamma(a, x)``, unevaluated
@@ -473,8 +495,8 @@ class LowerGamma(DefinedFunction):
     def eval(cls, *args: Expr) -> Optional[Expr]:
         from sympy_extras.functions.special.error_functions import erf
         a, x = args
-        if isinstance(x, Rational) and x.p == 0:
-            return ZERO
+        if x.is_zero:
+            return _lower_at_zero(a)
         from sympy_extras.functions.elementary.complexes import unpolarify
         nx, n = x.extract_branch_factor()
         if a.is_integer is True and a.is_positive is True:
@@ -512,8 +534,6 @@ class LowerGamma(DefinedFunction):
                                   for k in range(1, _range_to(sub(Rational(3, 2), a)))])
                     return add(div(mul(pow(Integer(-1), sub(half, a)), pi, erf(sqrt(x))), gamma(sub(ONE, a))),
                                mul(exp(mul(Integer(-1), x)), terms))
-        if x.is_zero:
-            return ZERO
         return None
 
     def fdiff(self, argindex: int) -> Expr:
@@ -575,7 +595,7 @@ class LowerGamma(DefinedFunction):
 
     def _eval_facts(self) -> dict[str, bool]:
         facts: dict[str, bool] = {'commutative': True}
-        if facts_of(self.args[1]).get('zero'):
+        if facts_of(self.args[1]).get('zero') and _real_part_sign(self.args[0]) == 1:
             facts['zero'] = True
         return facts
 
