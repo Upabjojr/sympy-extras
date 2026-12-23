@@ -4,8 +4,8 @@
 //! unevaluated, with SymPy's constructors `sum_` and `product_` (nested
 //! nodes of the same kind merged, the `Piecewise` depending on the
 //! variables folded); the bound variables (`free_symbols`, substitution)
-//! and the printing. `doit` needs `concrete/summations.py` and
-//! `products.py` (not ported).
+//! and the printing. `doit` is in [`super::summations`] and
+//! [`super::products`].
 
 #![allow(clippy::mutable_key_type)]
 

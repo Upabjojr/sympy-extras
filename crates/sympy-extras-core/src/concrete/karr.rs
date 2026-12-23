@@ -5,8 +5,7 @@
 //! telescoping equation `g(k + 1) - g(k) = f(k)` is solved there. The
 //! isolated values of the parameters at which the closed form is undefined
 //! get cases of their own ([`crate::special_values`]). The last resort of
-//! [`summation`], creative telescoping (`concrete/creative`), is not
-//! ported and raises not ported when it is reached.
+//! [`summation`] is creative telescoping ([`crate::concrete::creative`]).
 
 #![allow(clippy::mutable_key_type)]
 

@@ -2,12 +2,12 @@
 //! SymPy's `sympy.simplify.trigsimp`): `futrig`, the greedy tree of the
 //! `fu` rules bottom up (the hyperbolic functions through their
 //! trigonometric forms), `trigsimp` with the methods `matching` and `fu`
-//! (the others are not ported, as in the Python), and `exptrigsimp`.
+//! (the others raise, as in the Python), and `exptrigsimp`.
 
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function, Head};
 use crate::core::expr::{as_coeff_mul, as_powers_dict, factors_of, is_false, is_true};
-use crate::error::{not_ported, PolyResult};
+use crate::error::{PolyError, PolyResult};
 
 use super::fu::{
     apply_greedy, first_min, fu, fu_measure, has_function, hyper_as_trig, l_count, rule, tr1, tr10, tr10i, tr11, tr111,
@@ -21,7 +21,7 @@ fn mul(v: &[Basic]) -> R {
 }
 
 fn is_non_expr(e: &Basic) -> bool {
-    matches!(e.head(), Head::Tuple) || crate::core::logic::is_boolean(e)
+    matches!(e.head(), Head::Tuple) || crate::core::logic::is_boolean(e) || crate::series::nodes::is_basic_only(e)
 }
 
 /// Whether the tree is made of expressions (`_is_Expr`).
@@ -196,12 +196,23 @@ pub enum Method {
 }
 
 /// The expression simplified with trigonometric identities (`trigsimp`):
-/// `Matching` is [`futrig`], `Fu` is [`fu`]; the others are not ported.
+/// `Matching` is [`futrig`], `Fu` is [`fu`]; the others raise as in the
+/// Python, which does not have them.
 pub fn trigsimp(e: &Basic, method: Method) -> R {
     match method {
         Method::Matching => futrig(e, true),
         Method::Fu => fu(e, fu_measure),
-        other => Err(not_ported(&format!("trigsimp with method={:?}", other))),
+        other => {
+            let name: &str = match other {
+                Method::Groebner => "groebner",
+                Method::Combined => "combined",
+                _ => "old",
+            };
+            Err(PolyError::NotImplemented(format!(
+                "trigsimp with method='{}' is not ported yet",
+                name
+            )))
+        }
     }
 }
 

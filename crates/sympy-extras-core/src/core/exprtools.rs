@@ -2,11 +2,9 @@
 //! `coeff * numer / denom` ([`Factors`], [`Term`], SymPy's), [`gcd_terms`]
 //! (a sum over a common denominator with the common factors taken out),
 //! [`factor_terms`] (the same in every node), [`decompose_power`] and the
-//! `as_content_primitive` of the classes of the core.
-//!
-//! `factor_nc`, the `Factors` with symbolic exponents of `fu`
-//! (`ExprFactors`) and the sums
-//! of `concrete` are not ported yet.
+//! `as_content_primitive` of the classes of the core, the `Factors` with
+//! symbolic exponents of `fu` ([`ExprFactors`]) and [`factor_nc`], the
+//! common factors of a noncommutative sum.
 
 use std::collections::HashMap;
 
@@ -1063,4 +1061,327 @@ impl ExprFactors {
         }
         Ok(ExprFactors::new(result))
     }
+}
+
+// PORTED FROM SYMPY: sympy/core/exprtools.py:_mask_nc
+/// `eq` with its noncommutative objects replaced by dummies: a single
+/// noncommutative symbol or object by a commutative dummy (it then factors
+/// as usual), the other objects by noncommutative dummies; with the mapping
+/// back and the noncommutative symbols (`_mask_nc`).
+#[allow(clippy::type_complexity)]
+fn mask_nc(eq: &Basic) -> PolyResult<(Basic, Vec<(Basic, Basic)>, Vec<Basic>)> {
+    let mut counter: usize = 0;
+    let mut dummy = |assumptions: &[(Predicate, bool)]| -> Basic {
+        let d: Basic = Dummy::new(&format!("mask{}", counter), assumptions).0;
+        counter += 1;
+        d
+    };
+    if !is_false(eq, Predicate::commutative) {
+        return Ok((eq.clone(), Vec::new(), Vec::new()));
+    }
+    let mut nc_obj: Vec<Basic> = Vec::new();
+    let mut nc_syms: Vec<Basic> = Vec::new();
+    // SymPy's preorder_traversal(keys=default_sort_key) with skip
+    let mut stack: Vec<Basic> = vec![eq.clone()];
+    while let Some(a) = stack.pop() {
+        if is_false(&a, Predicate::commutative) {
+            if a.is_symbol() {
+                if !nc_syms.contains(&a) {
+                    nc_syms.push(a);
+                }
+                continue;
+            }
+            if !(a.is_add() || a.is_mul() || a.is_pow()) {
+                if !nc_obj.contains(&a) {
+                    nc_obj.push(a);
+                }
+                continue;
+            }
+        }
+        stack.extend(a.args().iter().cloned());
+    }
+    let mut rep: Vec<(Basic, Basic)> = Vec::new();
+    // a single noncommutative symbol or object factors as usual (polys
+    // would complain): a commutative dummy
+    if nc_obj.len() == 1 && nc_syms.is_empty() {
+        rep.push((nc_obj.remove(0), dummy(&[])));
+    } else if nc_syms.len() == 1 && nc_obj.is_empty() {
+        rep.push((nc_syms.remove(0), dummy(&[])));
+    }
+    // the other noncommutative objects: noncommutative dummies
+    nc_obj.sort_by_cached_key(super::sorting::sort_key);
+    for n in nc_obj {
+        let nc: Basic = dummy(&[(Predicate::commutative, false)]);
+        rep.push((n, nc.clone()));
+        nc_syms.push(nc);
+    }
+    let masked: Basic = super::subs::subs_pairs(eq, &rep)?;
+    nc_syms.sort_by_cached_key(super::sorting::sort_key);
+    Ok((masked, rep.into_iter().map(|(k, v)| (v, k)).collect(), nc_syms))
+}
+
+/// The expansion with the given hints only, the subexpressions too.
+fn expanded(e: &Basic, mul: bool, multinomial: bool) -> PolyResult<Basic> {
+    let hints = super::function::Hints {
+        mul,
+        multinomial,
+        power_base: false,
+        power_exp: true,
+        log: false,
+        force: false,
+        complex: false,
+        trig: false,
+        func: false,
+    };
+    super::function::expand_with(e, true, hints)
+}
+
+/// SymPy's `args_cnc`: the commutative prefix of the factors (a negative
+/// number other than `-1` split as `-1` and its opposite), the rest.
+fn args_cnc(t: &Basic) -> PolyResult<(Vec<Basic>, Vec<Basic>)> {
+    let factors: Vec<Basic> = factors_of(t);
+    let k: usize = factors
+        .iter()
+        .position(|f| super::expr::is(f, Predicate::commutative) != Some(true))
+        .unwrap_or(factors.len());
+    let mut c_part: Vec<Basic> = factors[..k].to_vec();
+    if let Some(first) = c_part.first().cloned() {
+        if first.is_number_class()
+            && super::expr::is_true(&first, Predicate::extended_negative)
+            && first != Basic::negative_one()
+        {
+            c_part.splice(..1, [Basic::negative_one(), super::mul::neg(&first)?]);
+        }
+    }
+    Ok((c_part, factors[k..].to_vec()))
+}
+
+/// `Mul._from_args`: the product as it is.
+fn product_as_is(factors: &[Basic]) -> Basic {
+    match factors {
+        [] => Basic::one(),
+        [one] => one.clone(),
+        _ => super::mul::raw_mul(factors.to_vec()),
+    }
+}
+
+/// A power of the first (or last) factors `ends` of the terms which can be
+/// taken out: the base and the least of the integer exponents, `None` when
+/// a term does not have the base.
+fn common_power(ends: &[Option<&Basic>]) -> PolyResult<Option<(Basic, Int)>> {
+    let integer = |e: &Basic| -> Option<Int> { e.as_rational().filter(|v| v.is_int()).map(numer) };
+    let mut found: Option<(Basic, Int)> = None;
+    for end in ends {
+        let Some(end) = end else {
+            return Ok(None);
+        };
+        let (b, ex) = as_base_exp(end)?;
+        let Some(ex) = integer(&ex) else {
+            return Ok(None);
+        };
+        found = match found {
+            None => Some((b, ex)),
+            Some((base, least)) if base == b => Some((base, least.min(ex))),
+            Some(_) => return Ok(None),
+        };
+    }
+    Ok(found)
+}
+
+/// The next permutation of the indices in the lexicographic order, `false`
+/// after the last one (`itertools.permutations`).
+fn next_permutation(p: &mut [usize]) -> bool {
+    let Some(i) = (1..p.len()).rev().find(|i| p[i - 1] < p[*i]) else {
+        return false;
+    };
+    let Some(j) = (i..p.len()).rev().find(|j| p[*j] > p[i - 1]) else {
+        return false;
+    };
+    p.swap(i - 1, j);
+    p[i..].reverse();
+    true
+}
+
+// PORTED FROM SYMPY: sympy/core/exprtools.py:factor_nc
+/// The common factors of a noncommutative sum taken out: the commutative
+/// gcd, the common noncommutative prefix and suffix (or common powers), the
+/// rest factored as a commutative polynomial whose factors are put back in
+/// an order which gives the sum (`factor_nc`).
+pub fn factor_nc(expr: &Basic) -> PolyResult<Basic> {
+    use crate::polys::polytools::{factor, gcd_expr};
+    use crate::simplify::powsimp::powsimp_default;
+    let one: Basic = Basic::one();
+    let inverse = |b: &Basic| -> PolyResult<Basic> { pow(b, &Basic::negative_one()) };
+    if expr.args().is_empty() {
+        return Ok(expr.clone());
+    }
+    if !expr.is_add() {
+        let mut new: Vec<Basic> = Vec::new();
+        for a in expr.args() {
+            let plain: bool = super::logic::is_boolean(a)
+                || crate::sets::sets::is_set(a)
+                || matches!(a.head(), Head::Tuple | Head::ExprCondPair);
+            new.push(if plain { a.clone() } else { factor_nc(a)? });
+        }
+        return rebuild_evaluated(expr, new);
+    }
+    let powers: Vec<Basic> = expr
+        .args()
+        .iter()
+        .map(|a| expanded(a, false, false))
+        .collect::<PolyResult<_>>()?;
+    let e: Basic = add(&powers)?;
+    let (masked, rep, nc_symbols) = mask_nc(&e)?;
+    if !rep.is_empty() {
+        return super::subs::subs_mapping(&factor(&masked, &[], false, true)?, &rep);
+    }
+    let mut args: Vec<(Vec<Basic>, Vec<Basic>)> = super::expr::terms_of(&masked)
+        .iter()
+        .map(args_cnc)
+        .collect::<PolyResult<_>>()?;
+    let (mut c, mut g, mut lft, mut rgt): (Basic, Basic, Basic, Basic) =
+        (one.clone(), one.clone(), one.clone(), one.clone());
+    let mut hit: bool = false;
+    // a commutative gcd
+    for (i, a) in args.iter().enumerate() {
+        if i == 0 {
+            c = product_as_is(&a.0);
+        } else if !a.0.is_empty() {
+            c = gcd_expr(&c, &product_as_is(&a.0), &[])?;
+        } else {
+            c = one.clone();
+        }
+    }
+    if c != one {
+        hit = true;
+        (c, g) = as_coeff_mul(&c);
+        if g != one {
+            for a in args.iter_mut() {
+                a.0 = factors_of(&mul(&[product_as_is(&a.0), inverse(&g)?])?);
+            }
+        }
+        for a in args.iter_mut() {
+            if a.0.is_empty() {
+                a.0 = vec![inverse(&c)?];
+            } else {
+                a.0[0] = mul(&[a.0[0].clone(), inverse(&c)?])?;
+            }
+        }
+    }
+    // a common noncommutative prefix
+    let mut n: usize = args.first().map_or(0, |a| a.1.len());
+    for a in args.iter().skip(1) {
+        n = n.min(args[0].1.iter().zip(&a.1).take_while(|(x, y)| x == y).count());
+    }
+    if n == 0 {
+        // a power which can be extracted
+        let ends: Vec<Option<&Basic>> = args.iter().map(|a| a.1.first()).collect();
+        if let Some((b, least)) = common_power(&ends)? {
+            hit = true;
+            lft = pow(&b, &Basic::integer(least.clone()))?;
+            let il: Basic = pow(&b, &Basic::integer(-least))?;
+            for a in args.iter_mut() {
+                a.1[0] = mul(&[il.clone(), a.1[0].clone()])?;
+            }
+        }
+    } else {
+        hit = true;
+        lft = mul(&args[0].1[..n])?;
+        for a in args.iter_mut() {
+            a.1.drain(..n);
+        }
+    }
+    // a common noncommutative suffix
+    let mut n: usize = args.first().map_or(0, |a| a.1.len());
+    for a in args.iter().skip(1) {
+        n = n.min(
+            args[0]
+                .1
+                .iter()
+                .rev()
+                .zip(a.1.iter().rev())
+                .take_while(|(x, y)| x == y)
+                .count(),
+        );
+    }
+    if n == 0 {
+        let ends: Vec<Option<&Basic>> = args.iter().map(|a| a.1.last()).collect();
+        if let Some((b, least)) = common_power(&ends)? {
+            hit = true;
+            rgt = pow(&b, &Basic::integer(least.clone()))?;
+            let il: Basic = pow(&b, &Basic::integer(-least))?;
+            for a in args.iter_mut() {
+                if let Some(last) = a.1.last_mut() {
+                    *last = mul(&[last.clone(), il.clone()])?;
+                }
+            }
+        }
+    } else {
+        hit = true;
+        rgt = mul(&args[0].1[args[0].1.len() - n..])?;
+        for a in args.iter_mut() {
+            a.1.truncate(a.1.len() - n);
+        }
+    }
+    let mid: Basic = if hit {
+        let terms: Vec<Basic> = args
+            .iter()
+            .map(|(cc, nc)| mul(&[mul(cc)?, mul(nc)?]))
+            .collect::<PolyResult<_>>()?;
+        add(&terms)?
+    } else {
+        masked
+    };
+    // the symbols sorted so that the dummies come in the order of the
+    // symbols (no factor -1 introduced: A**2 - B**2)
+    let rep1: Vec<(Basic, Basic)> = nc_symbols
+        .iter()
+        .map(|s| (s.clone(), Dummy::new("Dummy", &[]).0))
+        .collect();
+    let unrep1: Vec<(Basic, Basic)> = rep1.iter().rev().map(|(k, v)| (v.clone(), k.clone())).collect();
+    let (new_mid, r2, _) = mask_nc(&super::subs::subs_pairs(&mid, &rep1)?)?;
+    let new_mid: Basic = powsimp_default(&factor(&new_mid, &[], false, true)?)?;
+    let new_mid: Basic = super::subs::subs_pairs(&super::subs::subs_mapping(&new_mid, &r2)?, &unrep1)?;
+    if new_mid.is_pow() {
+        return keep_coeff(&c, &mul(&[g, lft, new_mid, rgt])?);
+    }
+    if new_mid.is_mul() {
+        let mut cfac: Vec<Basic> = Vec::new();
+        let mut ncfac: Vec<Basic> = Vec::new();
+        for f in new_mid.args() {
+            if !is_false(f, Predicate::commutative) {
+                cfac.push(f.clone());
+                continue;
+            }
+            let (b, ex) = as_base_exp(f)?;
+            match ex.as_rational().filter(|v| v.is_int() && **v > Rat::ZERO) {
+                Some(v) => {
+                    let k: usize =
+                        usize::try_from(small(&numer(v))?).map_err(|_| not_ported("a huge exponent in factor_nc"))?;
+                    for _ in 0..k {
+                        crate::timeout::check()?;
+                        ncfac.push(b.clone());
+                    }
+                }
+                None => ncfac.push(f.clone()),
+            }
+        }
+        let pre_mid: Basic = mul(&[g.clone(), mul(&cfac)?, lft.clone()])?;
+        // the minimal hints to check the result
+        let target: Basic = expanded(&mul(&[e, inverse(&c)?])?, true, true)?;
+        let mut order: Vec<usize> = (0..ncfac.len()).collect();
+        loop {
+            crate::timeout::check()?;
+            let permuted: Vec<Basic> = order.iter().map(|i| ncfac[*i].clone()).collect();
+            let ok_expr: Basic = mul(&[pre_mid.clone(), mul(&permuted)?, rgt.clone()])?;
+            if expanded(&ok_expr, true, true)? == target {
+                return keep_coeff(&c, &ok_expr);
+            }
+            if !next_permutation(&mut order) {
+                break;
+            }
+        }
+    }
+    // mid was a sum which did not factor
+    keep_coeff(&c, &mul(&[g, lft, mid, rgt])?)
 }
