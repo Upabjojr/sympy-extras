@@ -52,7 +52,7 @@ def all_targets() -> list[tuple[str, Any]]:
 def test_rewrite_elementary(rust: Any, seed: int) -> None:
     from sympy_extras.core import Integer, Symbol
     from sympy_extras.functions import cos, cosh, exp, sin, tan
-    from sympy_extras.functions.elementary.exponential import Exp, Log
+    from sympy_extras.functions.elementary.exponential import Exp
     from sympy_extras.functions.elementary.hyperbolic import Cosh
     from sympy_extras.functions.elementary.trigonometric import Cos, Sin, Tan
     rc = load("sympy_extras_rs.core")
