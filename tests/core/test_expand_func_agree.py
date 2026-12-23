@@ -95,3 +95,18 @@ def test_expand_func(rust: Any, seed: int) -> None:
             assert shape(got) == shape(expected) and rc.sstr(got) == str(expected), (e, hints)
             compared += 1
     assert compared >= 8
+
+
+def test_lerchphi_of_order_one_at_roots_of_unity() -> None:
+    # the Python work of f77ef281: digamma for zeta(1, a), whose sum was nan
+    from sympy_extras.core import I, Integer, Rational, Symbol, pi
+    from sympy_extras.core.function import expand
+    from sympy_extras.functions import exp, lerchphi
+    rc = load("sympy_extras_rs.core")
+    a = Symbol('a')
+    for z in (Integer(-1), I, -I, exp(2*I*pi/3), exp(I*pi/3)):
+        for s in (Integer(1), Integer(2)):
+            for shift in (a, 1 - a, Rational(1, 3), Integer(2)):
+                e = lerchphi(z, s, shift)
+                got = rc.expand(e, func=True)
+                assert rc.sstr(got) == str(expand(e, func=True)) and 'nan' not in rc.sstr(got), e

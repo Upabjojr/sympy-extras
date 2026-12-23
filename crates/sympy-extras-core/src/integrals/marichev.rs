@@ -135,8 +135,18 @@ pub fn evaluate_quotient(quotient: &GammaQuotient, point: &Basic) -> PolyResult<
     }
 }
 
+/// The relations of a condition beyond which it is not given to the solvers
+/// (`_FACT_RELATIONS`).
+const FACT_RELATIONS: usize = 8;
+
+/// The condition and the assumptions as a list of statements. A condition of
+/// more than [`FACT_RELATIONS`] relations, the union of many regions of the
+/// parameters, settles no sign and is left out (the bug: the cases of
+/// `t*sqrt((a + t)*(t + 1))/(b + t)` over `(1, 2)` ran out of memory in the
+/// normal form of one) (`_facts`).
 fn facts_of(assumptions: &[Basic], condition: &Basic) -> Vec<Basic> {
-    let mut facts: Vec<Basic> = if *condition == crate::core::logic::true_() {
+    let relations: Vec<Basic> = condition.atoms(Some(&|n| matches!(n.head(), Head::Relational(_))));
+    let mut facts: Vec<Basic> = if *condition == crate::core::logic::true_() || relations.len() > FACT_RELATIONS {
         Vec::new()
     } else {
         vec![condition.clone()]
@@ -209,6 +219,9 @@ pub fn tidy(value: &Basic, assumptions: &[Basic], condition: &Basic, shared: Opt
     use Function as F;
     if legendre_reduction(value) {
         return Ok(value.clone());
+    }
+    if collected_radicals(value) {
+        return with_factored_arguments(value);
     }
     // a quarter of the budget for each simplification: `trigsimp` of a sine of a complex argument factors over
     // Q(i) for half a minute
@@ -283,7 +296,10 @@ pub fn tidy(value: &Basic, assumptions: &[Basic], condition: &Basic, shared: Opt
     }
     let facts: Vec<Basic> = facts_of(assumptions, condition);
     if has_fn(&result, &[F::Log]) {
-        result = real_logarithms(&result, &facts)?;
+        let current: Basic = result.clone();
+        if let Some(real) = within(&|| real_logarithms(&current, &facts))? {
+            result = real;
+        }
     }
     if has_i(&result) {
         result = right_half_plane_powers(&result, &facts)?;
@@ -313,11 +329,97 @@ pub fn tidy(value: &Basic, assumptions: &[Basic], condition: &Basic, shared: Opt
 const LEGENDRE_SIZE: i64 = 100;
 
 /// Whether [`tidy`] runs its simplifications on `value`: not on a number
-/// or a symbol, nor on a large value of Legendre's reduction, which it
-/// leaves as it is. (The cases which take no time get no share of the time
+/// or a symbol, nor on a large value of Legendre's reduction or in square
+/// roots and logarithms, which it leaves nearly as it is. (The cases which take no time get no share of the time
 /// the cases have together, [`SharedTime`]) (`takes_time`).
 pub fn takes_time(value: &Basic) -> bool {
-    !value.args().is_empty() && !legendre_reduction(value)
+    !value.args().is_empty() && !legendre_reduction(value) && !collected_radicals(value)
+}
+
+/// The size from which a value in square roots, logarithms and inverse
+/// trigonometric functions is not given to the simplifications
+/// (`_RADICALS_SIZE`).
+const RADICALS_SIZE: i64 = 40;
+
+/// `value` with the common factors of the arguments of its functions, and
+/// of its terms, taken out (the numbers of those of the logarithms as
+/// logarithms of their own): `atan((a + 2)/sqrt(a))` for `atan((2*a +
+/// 4)/(2*sqrt(a)))`, in no time (`_with_factored_arguments`).
+pub fn with_factored_arguments(value: &Basic) -> R {
+    use crate::functions::elementary::exponential::log;
+    use crate::functions::elementary::inverse::{asin, atan};
+    let factor_terms = |e: &Basic| crate::core::exprtools::factor_terms(e, false, false, false, true);
+    let mut rule: HashMap<Basic, Basic> = HashMap::new();
+    for node in value.atoms(Some(&|n| {
+        matches!(func(n), Some(Function::Atan | Function::Asin | Function::Log))
+    })) {
+        let argument: Basic = factor_terms(&node.args()[0])?;
+        if func(&node) == Some(Function::Log) {
+            // (log(2*u) - log(u) is a number)
+            let (content, rest) = crate::core::expr::as_coeff_mul(&argument);
+            let positive: bool = content.as_rational().is_some_and(|q| *q > crate::numbers::Rat::ZERO);
+            if positive && content != Basic::one() {
+                rule.insert(node.clone(), a2(&log(&content)?, &log(&rest)?)?);
+            }
+            continue;
+        }
+        if argument != node.args()[0] {
+            let rebuilt: Basic = if func(&node) == Some(Function::Atan) {
+                atan(&argument)?
+            } else {
+                asin(&argument)?
+            };
+            rule.insert(node.clone(), rebuilt);
+        }
+    }
+    let changed: Basic = if rule.is_empty() {
+        value.clone()
+    } else {
+        value.xreplace(&rule)
+    };
+    let factored: Basic = factor_terms(&changed)?;
+    let mut smallest: Basic = value.clone();
+    for candidate in [changed, factored] {
+        if size(&candidate) < size(&smallest) {
+            smallest = candidate;
+        }
+    }
+    Ok(smallest)
+}
+
+/// Whether `value` is a large sum of logarithms and inverse trigonometric
+/// functions with square roots of the parameters, as the reduction of the
+/// square root of a quadratic writes it
+/// ([`crate::integrals::quadraticradicals`]), one coefficient in lowest
+/// terms for each. The simplifications have little for it and took what was
+/// left of the time limit, whatever it was (the bug: the cases of
+/// `t*sqrt((a + t)*(t + 1))/(b + t)` over `(1, 2)`, found in seven seconds,
+/// were tidied for twenty-three, the large ones without any change)
+/// (`_collected_radicals`).
+pub fn collected_radicals(value: &Basic) -> bool {
+    use Function as F;
+    if !has_fn(value, &[F::Log, F::Atan, F::Asin]) || size(value) < RADICALS_SIZE {
+        return false;
+    }
+    let nodes: Vec<Basic> = value.preorder();
+    if nodes
+        .iter()
+        .any(|n| matches!(func(n), Some(f) if !matches!(f, F::Log | F::Atan | F::Asin | F::Abs)))
+    {
+        return false;
+    }
+    let mut with_parameters: bool = false;
+    for node in nodes.iter().filter(|n| n.is_pow()) {
+        let exponent: Option<&crate::numbers::Rat> = node.args()[1].as_rational();
+        if exponent.is_some_and(|q| q.is_int()) {
+            continue;
+        }
+        if exponent.map_or(true, |q| crate::numbers::denom(q) != crate::numbers::Int::from(2u8)) {
+            return false;
+        }
+        with_parameters = with_parameters || !node.free_symbols().is_empty();
+    }
+    with_parameters
 }
 
 /// Whether `value` is a large value in Legendre's elliptic integrals, as

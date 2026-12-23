@@ -6864,6 +6864,8 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     }
                 }
                 "tidy" => mr::tidy(&a[1], a[2].args(), &a[3], shared().as_ref()).map_err(e)?,
+                "collected_radicals" => sympy_extras_core::core::logic::boolean(mr::collected_radicals(&a[1])),
+                "factored_arguments" => mr::with_factored_arguments(&a[1]).map_err(e)?,
                 "takes_time" => sympy_extras_core::core::logic::boolean(mr::takes_time(&a[1])),
                 "legendre_reduction" => sympy_extras_core::core::logic::boolean(mr::legendre_reduction(&a[1])),
                 "principal_polylogarithms" => mr::principal_polylogarithms(&a[1]).map_err(e)?,
@@ -7921,8 +7923,8 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
         }
         "logarithmic" => {
             // (by_parts, f, x, Tuple(sample)) | (rational, f, x, logarithms, Tuple(sample)) | (infinity, F, x,
-            // Tuple(sample)) | (point, F, x, point, direction, Tuple(sample)) | (power, f, x) -> the expression or
-            // NONE; a sample is a Tuple of Tuple(symbol, value) pairs, NONE for none
+            // Tuple(sample)) | (point, F, x, point, direction, Tuple(sample)) | (power, f, x) | (over_poles, f, x,
+            // lower, upper, Tuple(sample)) | (quadratic_radical, ...) -> the expression or NONE; a sample is a Tuple of Tuple(symbol, value) pairs, NONE for none
             use sympy_extras_core::integrals::logarithmic as lg;
             let none = || sympy_extras_core::core::Symbol::new("NONE", &[]).0;
             let is_none = |b: &Basic| b.to_string() == "NONE";
@@ -7948,6 +7950,15 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     lg::rational_antiderivative(&a[1], &a[2], logarithms, s.as_deref()).map_err(e)?
                 }
                 "power" => lg::logarithm_power_times_rational(&a[1], &a[2]).map_err(e)?,
+                "over_poles" | "quadratic_radical" => {
+                    let s = sample(&a[5]);
+                    let integral = if a[0].to_string() == "over_poles" {
+                        sympy_extras_core::integrals::dilogarithms::logarithm_over_poles
+                    } else {
+                        sympy_extras_core::integrals::quadraticradicals::quadratic_radical_integral
+                    };
+                    integral(&a[1], &a[2], &a[3], &a[4], s.as_deref()).map_err(e)?
+                }
                 "infinity" => {
                     let s = sample(&a[3]);
                     lg::limit_at_infinity(&a[1], &a[2], s.as_deref()).map_err(e)?
@@ -7964,6 +7975,51 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 }
             };
             found.unwrap_or_else(none)
+        }
+        "parameterspace" => {
+            // (pole_pairs, f, x, Tuple(gens)) -> Tuple of Tuple(imaginary, real); (exponential_end, end) -> bool;
+            // (cuts, f, x, a, b, p) -> Tuple of the cuts of the line, or NONE; (space, f, x, a, b, Tuple(parameters),
+            // Tuple(statements)) -> Tuple(Tuple(factors), Tuple of Tuple(Tuple(signs), Tuple(samples), cells)), a
+            // sample being the values in the order of the names of the parameters, or NONE
+            use sympy_extras_core::integrals::{parameterline as pl, parameterspace as ps};
+            let none = || sympy_extras_core::core::Symbol::new("NONE", &[]).0;
+            let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
+            match a[0].to_string().as_str() {
+                "pole_pairs" => tuple(
+                    pl::pole_pair_polynomials(&a[1], &a[2], a[3].args())
+                        .map_err(e)?
+                        .into_iter()
+                        .map(|(imaginary, real)| tuple(vec![imaginary, real]))
+                        .collect(),
+                ),
+                "exponential_end" => sympy_extras_core::core::logic::boolean(pl::exponential_end(&a[1])),
+                "cuts" => match pl::parameter_line(&a[1], &a[2], &a[3], &a[4], &a[5], &[]).map_err(e)? {
+                    None => none(),
+                    Some(line) => tuple(line.cuts),
+                },
+                _ => {
+                    match ps::parameter_space(&a[1], &a[2], &a[3], &a[4], a[5].args(), a[6].args(), false).map_err(e)? {
+                        None => none(),
+                        Some(space) => {
+                            let mut regions: Vec<Basic> = Vec::new();
+                            for region in &space.regions {
+                                regions.push(tuple(vec![
+                                    tuple(region.signs.iter().map(|sign| Basic::int(i64::from(*sign))).collect()),
+                                    tuple(
+                                        region
+                                            .samples
+                                            .iter()
+                                            .map(|at| tuple(at.iter().map(|(_, v)| v.clone()).collect()))
+                                            .collect(),
+                                    ),
+                                    Basic::int(region.cells as i64),
+                                ]));
+                            }
+                            tuple(vec![tuple(space.factors.clone()), tuple(regions)])
+                        }
+                    }
+                }
+            }
         }
         "elliptickernels" => {
             // (antiderivative, f, x) | (integral, f, x, a, b) | (beta, f, x, a, b) -> the expression or NONE
@@ -8063,6 +8119,20 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     };
                     let n = |x: &Basic| -> i64 { x.to_string().parse().unwrap_or(0) };
                     match a[1].to_string().as_str() {
+                        "exponential" => {
+                            match df::exponentials::exponential_form(&b[0], &b[1], &b[2], &b[3], &b[4]).map_err(e)? {
+                                None => none(),
+                                Some(form) => tuple(form),
+                            }
+                        }
+                        "tightest" => df::exponentials::tightest(&b[0]).map_err(e)?,
+                        "vanishing" => tuple(
+                            df::exponentials::vanishing_values(&b[0], &b[1])
+                                .map_err(e)?
+                                .into_iter()
+                                .map(|(p, v)| tuple(vec![p, v]))
+                                .collect(),
+                        ),
                         "positions" => ints(df::positions(&b[0], &b[1], &b[2], truth_of(&b[3])).map_err(e)?),
                         "merged" => df::merged_disjunction(&b[0]).map_err(e)?,
                         "strict" => df::strict_where_undefined(&b[0], &b[1]).map_err(e)?,

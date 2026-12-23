@@ -1101,6 +1101,41 @@ pub fn hyper_value(ap: &[Complex], bq: &[Complex], z: &Complex, prec: usize) -> 
     if bq.iter().any(|b| nonpositive_integer(b).is_some()) {
         return None; // poles (or mpmath's cancellations with a terminating ap)
     }
+    // mpmath's hyper: the parameters which are above and below cancel (the
+    // terms of the transformations of 2F1(2, 3; 3; z) have poles), and
+    // _hyp1f0 is (1 - z)**(-a)
+    let mut upper: Vec<Complex> = ap.to_vec();
+    let mut lower: Vec<Complex> = Vec::new();
+    for b in bq {
+        match upper.iter().position(|a| a == b) {
+            Some(i) => {
+                upper.remove(i);
+            }
+            None => lower.push(b.clone()),
+        }
+    }
+    if let ([a], []) = (upper.as_slice(), lower.as_slice()) {
+        if nonpositive_integer(a).is_none() {
+            let wp: usize = prec + 20;
+            let base: Complex = &c_int(1, wp) - &raise_to(z, wp);
+            if base == c_int(0, wp) {
+                return None;
+            }
+            let real: bool = parts(a).1 == Real::ZERO && parts(&base).1 == Real::ZERO && parts(&base).0 > Real::ZERO;
+            let power: Complex = if real {
+                complex_real((parts(&base).0.ln() * -parts(&raise_to(a, wp)).0).exp(), wp)
+            } else {
+                match integer_value(a) {
+                    Some(n) if n > 0 => &c_int(1, wp) / &base.powi(Int::from(n)),
+                    _ => (&base.ln() * &(&c_int(0, wp) - &raise_to(a, wp))).exp(),
+                }
+            };
+            return Some(raise_to(&power, prec));
+        }
+    }
+    if lower.len() < bq.len() {
+        return hyper_value(&upper, &lower, z, prec);
+    }
     let terms: Option<i64> = ap.iter().filter_map(nonpositive_integer).max().map(|m| -m + 1);
     let size: f64 = modulus(z);
     let one_f_one: bool = ap.len() == 1 && bq.len() == 1;
