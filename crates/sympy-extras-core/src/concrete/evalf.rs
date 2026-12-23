@@ -1327,22 +1327,70 @@ fn is_less(e: &Basic, eps: &Real) -> Option<bool> {
     Some(modulus(&value) < *eps)
 }
 
-fn decreasing(f: &Basic, i: &Basic, k: &Basic, term: &Basic) -> bool {
-    let Some(here) = value3(term) else { return false };
-    for step in [1, 10] {
-        let Ok(next) = plus(k, step) else { return false };
-        let Ok(at_next) = subs(f, i, &next) else { return false };
-        match value3(&at_next) {
-            Some(later) if modulus(&later) <= modulus(&here) => {}
-            _ => return false,
+/// The blocks of the condensed sum of the tail, at most and at least
+/// (`_CONDENSED`, `_CONDENSED_LEAST`).
+const CONDENSED: u32 = 20;
+const CONDENSED_LEAST: u32 = 5;
+
+/// A bound below `eps` of the sum of the terms from `f(k)` on, or `None`.
+/// SymPy stops the direct summation at the first term below `eps`, whatever the
+/// terms after it: its `Sum(exp(-i**2), (i, -50, 50)).evalf()` is `0`
+/// (sympy-extras#25), and `Sum(1/k**2, (k, 1, oo))` with `eps = 0.1` was
+/// `49/36`, 0.28 less than the sum, with the error 1/16 (sympy/sympy#31288,
+/// S3).
+///
+/// For terms which decrease the sum is at most `2**j*|f(k + 2**j - 1)|` summed
+/// over `j` (Cauchy's condensation), whose tail is taken as a geometric series;
+/// a term which is larger than one before it, at these points, gives `None`
+/// (`_negligible_tail`).
+fn negligible_tail(f: &Basic, i: &Basic, k: &Basic, b: &Basic, eps: &Real) -> PolyResult<Option<Real>> {
+    let p: usize = 80;
+    let mut total: Real = real(0, p);
+    let mut before: Option<Real> = None;
+    let mut block: Real = real(0, p);
+    for j in 0..CONDENSED {
+        crate::timeout::check()?;
+        let weight: i64 = 1i64 << j;
+        let point: Basic = plus(k, weight - 1)?;
+        if j > 0 && is(&crate::core::add::sub(b, &point)?, Predicate::extended_negative) == Some(true) {
+            return Ok(Some(total));
         }
+        let Some(value) = value3(&subs(f, i, &point)?).filter(finite) else {
+            return Ok(None);
+        };
+        let size: Real = at(&modulus(&value), p);
+        if before.as_ref().is_some_and(|earlier| size > *earlier) {
+            return Ok(None);
+        }
+        let last: Real = std::mem::replace(&mut block, real(weight, p) * &size);
+        total += &block;
+        if total >= *eps {
+            return Ok(None);
+        }
+        if j >= CONDENSED_LEAST && block <= last / real(2, p) {
+            total += &block;
+            return Ok(if total < *eps { Some(total) } else { None });
+        }
+        before = Some(size);
     }
-    true
+    Ok(None)
+}
+
+/// The bound of the terms left as a float, `eps` for one out of its range.
+fn tail_error(left: &Real, eps: &Basic) -> PolyResult<Basic> {
+    let least: Real = real(1, 80) / rint(&Int::from(10).pow(300), 80);
+    if *left <= least {
+        return Ok(eps.clone());
+    }
+    Ok(Basic::float(&crate::core::evalf::real_to_fraction(left)?, 53))
 }
 
 /// `Sum(function, (i, a, b)).euler_maclaurin(m, n, eps, eval_integral)`:
-/// `(s, e)`, the approximation and the estimated error; `None` when a
-/// comparison with `eps` is not decided (`euler_maclaurin`).
+/// `(s, e)`, the approximation and the estimated error. With a nonzero `eps`
+/// the summation ends when the terms left add up to less than `eps`, their
+/// bound being the error, and the corrections end as soon as one is below it; a
+/// symbolic term, which is not compared with `eps`, ends nothing
+/// (`euler_maclaurin`).
 #[allow(clippy::too_many_arguments)]
 pub fn euler_maclaurin(
     function: &Basic,
@@ -1391,25 +1439,16 @@ pub fn euler_maclaurin(
             }
             s = add(&terms)?;
         } else {
-            let mut term: Basic = at_(&f, &a)?;
-            if term != Basic::zero() {
-                let test: Option<bool> = is_less(&term, &eps_mpf);
-                if test == Some(true) && decreasing(&f, i, &a, &term) {
-                    return Ok(Some((s, crate::functions::elementary::complexes::abs_(&term)?)));
-                }
-                if test.is_none() {
-                    return Ok(Some((term, Basic::zero())));
-                }
-            }
-            s = term;
-            for k in 1..m {
+            for k in 0..m {
                 crate::timeout::check()?;
                 let point: Basic = plus(&a, k)?;
-                term = at_(&f, &point)?;
-                if term != Basic::zero() && is_less(&term, &eps_mpf) == Some(true) && decreasing(&f, i, &point, &term) {
-                    return Ok(Some((s, crate::functions::elementary::complexes::abs_(&term)?)));
+                let term: Basic = at_(&f, &point)?;
+                if term != Basic::zero() && is_less(&term, &eps_mpf) == Some(true) {
+                    if let Some(left) = negligible_tail(&f, i, &point, &b, &eps_mpf)? {
+                        return Ok(Some((s, tail_error(&left, eps)?)));
+                    }
                 }
-                s = add(&[s, term.clone()])?;
+                s = add(&[s, term])?;
             }
         }
         if plus(&sub(&b, &a)?, 1)? == Basic::int(m) {

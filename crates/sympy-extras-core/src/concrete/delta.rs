@@ -259,7 +259,9 @@ pub fn deltaproduct(f: &Basic, limit: &Limit) -> R {
         let left: Basic = deltaproduct(&newexpr, &(i.clone(), a.clone(), s2(&k, &int(1))?))?;
         let right: Basic = deltaproduct(&newexpr, &(i.clone(), a2(&k, &int(1))?, b.clone()))?;
         let inner: Basic = m2(&m2(&left, &subs(&found, i, &k)?)?, &right)?;
-        let summed: Basic = deltasummation(&inner, &(k, a.clone(), b.clone()), has_simple_delta(&newexpr, i)?)?;
+        // (the position of the delta is a term only when it lies in the range: SymPy leaves the condition out when
+        // the other terms have a delta too, sympy/sympy#31288 G1)
+        let summed: Basic = deltasummation(&inner, &(k, a.clone(), b.clone()), false)?;
         let result: Basic = a2(&deltaproduct(&newexpr, limit)?, &summed)?;
         return remove_multiple_delta(&result);
     }
@@ -334,8 +336,26 @@ pub fn deltasummation(f: &Basic, limit: &Limit, no_piecewise: bool) -> R {
             crate::sets::sets::contains(&Basic::atom(Head::Integers), &offset)?,
         ]);
     }
-    crate::functions::elementary::piecewise::piecewise(&[
-        (subs(&expr, x, value)?, condition),
-        (int(0), crate::core::logic::true_()),
-    ])
+    let mut cases: Vec<(Basic, Basic)> = Vec::new();
+    // a coefficient of the index which may be zero: the delta is the same for every term there
+    let difference = crate::concrete::gosper::UPoly::of(&s2(&found.args()[0], &found.args()[1])?, x)?;
+    let (slope, rest) = (difference.lc(), difference.nth(0));
+    if crate::core::expr::is(&slope, crate::core::assumptions::Predicate::zero).is_none() {
+        #[allow(clippy::mutable_key_type)]
+        let mut at_zero: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
+        if slope.is_symbol() {
+            at_zero.insert(slope.clone(), int(0));
+        }
+        let whole: Basic = crate::concrete::summations::summation(
+            &crate::core::function::xreplace_evaluated(&expr, &at_zero)?,
+            limit,
+        )?;
+        let no_slope: Basic = crate::core::relational::eq(&slope, &int(0))?;
+        let no_rest: Basic = crate::core::relational::eq(&rest, &int(0))?;
+        cases.push((whole, crate::core::logic::and_(&[no_slope.clone(), no_rest])));
+        cases.push((int(0), no_slope));
+    }
+    cases.push((subs(&expr, x, value)?, condition));
+    cases.push((int(0), crate::core::logic::true_()));
+    crate::functions::elementary::piecewise::piecewise(&cases)
 }

@@ -93,7 +93,24 @@ fn split_twos(m: &Int) -> (Int, u64) {
 }
 
 /// Whether the odd `n > 2` is a strong probable prime to `base`.
-pub fn is_strong_probable_prime(n: &Int, base: &Int) -> bool {
+pub fn is_strong_probable_prime(n: &Int, base: &Int) -> PolyResult<bool> {
+    if even_or_below_three(n) {
+        return Err(value_error(format!(
+            "the strong probable prime test needs an odd number above 2, got {}",
+            n
+        )));
+    }
+    Ok(strong_probable_prime(n, base))
+}
+
+/// Whether the strong tests do not apply to `n`: they ask for an odd number
+/// above 2.
+fn even_or_below_three(n: &Int) -> bool {
+    *n < Int::from(3u8) || (n % Int::from(2u8)).is_zero()
+}
+
+/// The test of [`is_strong_probable_prime`] for an odd `n > 2`.
+fn strong_probable_prime(n: &Int, base: &Int) -> bool {
     let n_minus_one: Int = n - Int::ONE;
     let (d, s) = split_twos(&n_minus_one);
     let mut x: Int = powmod(base, &d, n);
@@ -111,7 +128,18 @@ pub fn is_strong_probable_prime(n: &Int, base: &Int) -> bool {
 
 /// The strong Lucas test with Selfridge's parameters, for odd `n` which is
 /// not a perfect square.
-pub fn is_strong_lucas_probable_prime(n: &Int) -> bool {
+pub fn is_strong_lucas_probable_prime(n: &Int) -> PolyResult<bool> {
+    if even_or_below_three(n) {
+        return Err(value_error(format!(
+            "the strong Lucas test needs an odd number above 2, got {}",
+            n
+        )));
+    }
+    Ok(strong_lucas_probable_prime(n))
+}
+
+/// The test of [`is_strong_lucas_probable_prime`] for an odd `n > 2`.
+fn strong_lucas_probable_prime(n: &Int) -> bool {
     let mut d_param: Int = Int::from(5u8);
     loop {
         let j: i32 = jacobi_symbol(&d_param, n).expect("an odd positive modulus");
@@ -179,14 +207,14 @@ pub fn isprime(n: &Int) -> bool {
     if *n < Int::from(1_000_000u32) {
         return true;
     }
-    if !is_strong_probable_prime(n, &Int::from(2u8)) {
+    if !strong_probable_prime(n, &Int::from(2u8)) {
         return false;
     }
     let root: Int = isqrt(n);
     if &root * &root == *n {
         return false;
     }
-    is_strong_lucas_probable_prime(n)
+    strong_lucas_probable_prime(n)
 }
 
 #[cfg(test)]
@@ -201,7 +229,9 @@ mod tests {
         assert!(isprime(&m61));
         assert!(!isprime(&(&m61 + Int::from(2u8))));
         assert!(!isprime(&int(3215031751)));
-        assert!(is_strong_probable_prime(&int(3215031751), &int(2)));
+        assert!(is_strong_probable_prime(&int(3215031751), &int(2)).unwrap());
+        assert!(is_strong_probable_prime(&int(1), &int(2)).is_err());
+        assert!(is_strong_lucas_probable_prime(&int(1)).is_err());
         assert_eq!(jacobi_symbol(&int(5), &int(21)).unwrap(), 1);
         assert!(jacobi_symbol(&int(5), &int(20)).is_err());
         assert_eq!(powmod(&int(3), &int(100), &int(7)), int(4));

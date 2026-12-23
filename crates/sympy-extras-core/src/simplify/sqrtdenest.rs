@@ -94,6 +94,18 @@ pub fn is_sqrt(e: &Basic) -> bool {
             .is_some_and(|v| denom(v) == Int::from(2) && abs(&numer(v)).is_one())
 }
 
+/// Whether `e` is a sum of rational multiples of square roots of positive
+/// rational numbers (and of rational numbers) (`is_surd_sum`).
+pub fn is_surd_sum(e: &Basic) -> PolyResult<bool> {
+    for t in crate::core::expr::terms_of(e) {
+        let square: Basic = sq(&t)?;
+        if !(is_rational(&square) && square.as_rational().is_some_and(|v| *v > Rat::ZERO)) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// The depth of nesting of square roots, `I` counting as one
 /// (`sqrt_depth`).
 pub fn sqrt_depth(p: &Basic) -> usize {
@@ -332,6 +344,11 @@ fn sqrtdenest_rec(e: &Basic) -> PolyResult<Option<Basic>> {
         let Some(d_1) = sqrtdenest_rec(&sqrt(&add(&[a1, c_1])?)?)? else {
             return Ok(None);
         };
+        if d_1.is_add() && !is_surd_sum(&d_1)? {
+            // fourth roots, which rad_rationalize does not remove (IndexError
+            // in SymPy)
+            return Ok(None);
+        }
         let (num, den) = rad_rationalize(&b1, &d_1)?;
         mexpand(&add(&[
             mul(&[d_1, inv(&sqrt2()?)?])?,
@@ -349,6 +366,9 @@ fn sqrtdenest_rec(e: &Basic) -> PolyResult<Option<Basic>> {
     }
     let d: Basic = sqrtdenest(&sqrt(&ac)?, 3)?;
     if sqrt_depth(&d) > 1 {
+        return Ok(None);
+    }
+    if d.is_add() && !is_surd_sum(&d)? {
         return Ok(None);
     }
     let (num, den) = rad_rationalize(&b, &d)?;
@@ -496,6 +516,11 @@ pub fn sqrt_biquadratic_denest(e: &Basic, a: &Basic, b: &Basic, r: &Basic, d2: &
     if !e.is_pow() {
         return Ok(None);
     }
+    if ![a, b, r, d2].iter().all(|t| is_true(t, Predicate::extended_real)) {
+        // the comparisons below are of real numbers (TypeError in SymPy for
+        // sqrt(2*sqrt(1 - sqrt(2)) + sqrt(3 + sqrt(2)) + 1))
+        return Ok(None);
+    }
     let zero: Basic = Basic::zero();
     if le0(r, &zero)? || lt0(d2, &zero)? || is_zero(b) || sqrt_depth(&e.args()[0]) < 2 {
         return Ok(None);
@@ -527,6 +552,9 @@ pub fn sqrt_biquadratic_denest(e: &Basic, a: &Basic, b: &Basic, r: &Basic, d2: &
         let (bn, bd) = rad_rationalize(b, &mexpand(&mul(&[Basic::int(2), big_a.clone()])?)?)?;
         let big_b: Basic = mul(&[bn, inv(&bd)?])?;
         let mut z: Basic = add(&[big_a, mul(&[big_b, sqrt(r)?])?])?;
+        if !is_true(&z, Predicate::extended_real) {
+            return Ok(None);
+        }
         if lt0(&z, &zero)? {
             z = neg(&z)?;
         }
@@ -675,6 +703,12 @@ fn sqrt_ratcomb(mut cs: Vec<Basic>, mut args: Vec<Basic>) -> PolyResult<Basic> {
             for j in i + 1..args.len() {
                 let (ai, aj) = (&args[i], &args[j]);
                 if !(ai.is_pow() && aj.is_pow()) {
+                    continue;
+                }
+                if ai.args()[1] != Basic::half() || aj.args()[1] != Basic::half() {
+                    // (is_sqrt takes 1/sqrt(b) too, which SymPy counts as
+                    // sqrt(b): sqrt(1 + sqrt(3)) + 1/sqrt(3 + 3*sqrt(3)) was
+                    // (1 + sqrt(3))**(3/2))
                     continue;
                 }
                 let nonnegative = |e: &Basic| {

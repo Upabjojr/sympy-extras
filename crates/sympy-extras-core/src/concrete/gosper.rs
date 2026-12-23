@@ -332,6 +332,9 @@ pub fn gosper_normal(f: &Basic, g: &Basic, n: &Basic) -> PolyResult<(UPoly, UPol
 /// the powers combined, when it is a rational function of `k`
 /// (`consecutive_ratio`).
 pub fn consecutive_ratio(f: &Basic, k: &Basic) -> PolyResult<Option<Basic>> {
+    if has_piecewise(f) {
+        return piecewise_ratio(f, k);
+    }
     let shifted: Basic = crate::core::subs::subs(f, k, &add(k, &Basic::one())?)?;
     let mut g: Basic = div(&shifted, f)?;
     g = crate::core::rewriting::rewrite(&g, &[], "gamma", &crate::core::rewriting::RewriteHints::default())?;
@@ -366,6 +369,46 @@ pub fn consecutive_ratio(f: &Basic, k: &Basic) -> PolyResult<Option<Basic>> {
         crate::core::expr::polynomial_like(&g, std::slice::from_ref(k), crate::core::expr::PolynomialKind::Rational)
             == Some(true);
     Ok(if rational { Some(g) } else { None })
+}
+
+fn has_piecewise(e: &Basic) -> bool {
+    e.preorder().iter().any(|n| matches!(n.head(), Head::Piecewise))
+}
+
+/// The consecutive ratio of a term with cases: the ratio of the pieces when it
+/// is the same in all of them and no condition depends on `k`, `None`
+/// otherwise. SymPy takes the last piece: the ratio of `Piecewise((2**k, k <
+/// 5), (3**k, True))` was 3, and the sum from 0 to `n` by Gosper's algorithm
+/// `23/2` at `n = 3`, where it is 15 (`_piecewise_ratio`).
+fn piecewise_ratio(e: &Basic, k: &Basic) -> PolyResult<Option<Basic>> {
+    let folded: Basic = crate::functions::elementary::piecewise::piecewise_fold(e, None)?;
+    if !matches!(folded.head(), Head::Piecewise) {
+        return if has_piecewise(&folded) {
+            Ok(None)
+        } else {
+            consecutive_ratio(&folded, k)
+        };
+    }
+    let mut first: Option<Basic> = None;
+    for pair in folded.args() {
+        let (expr, cond) = (&pair.args()[0], &pair.args()[1]);
+        if cond.has(k) || has_piecewise(expr) {
+            return Ok(None);
+        }
+        let Some(ratio) = consecutive_ratio(expr, k)? else {
+            return Ok(None);
+        };
+        match &first {
+            None => first = Some(ratio),
+            Some(known) => {
+                let difference: Basic = crate::simplify::simplify::simplify(&sub(&ratio, known)?, &Default::default())?;
+                if difference != Basic::zero() {
+                    return Ok(None);
+                }
+            }
+        }
+    }
+    Ok(first)
 }
 
 /// `consecutive_ratio` simplified (`hypersimp`).
@@ -486,14 +529,76 @@ pub fn gosper_term(f: &Basic, n: &Basic) -> PolyResult<Option<Basic>> {
     Ok(Some(div(&mul(&big_b.as_expr(n)?, &xe)?, &big_c.as_expr(n)?)?))
 }
 
+/// `upper` at the bound `b` minus `lower` at the bound `a` of the range of
+/// `var`, by substitution, at an infinite bound by a limit where the
+/// substitution leaves an infinity or `nan`. `None` when such a limit is not
+/// found, or for two infinities which do not add up. (The substitution of `oo`
+/// alone left `2 - oo*beta(oo, 3/2)` for the divergent sum of `k*beta(k, 3/2)`,
+/// the mean of a Yule-Simon distribution, sympy/sympy#31294 D1, and `nan` for
+/// the sum of `k**2/2**k`; `difference_at_bounds`.)
+pub fn difference_at_bounds(
+    upper: &Basic,
+    lower: &Basic,
+    var: &Basic,
+    a: &Basic,
+    b: &Basic,
+) -> PolyResult<Option<Basic>> {
+    let infinite = |n: &Basic| {
+        matches!(
+            n.head(),
+            Head::NaN | Head::Infinity | Head::NegativeInfinity | Head::ComplexInfinity
+        ) || crate::core::accumbounds::is_bounds(n)
+    };
+    let mut values: Vec<Basic> = Vec::with_capacity(2);
+    let mut at_infinity: bool = false;
+    for (expr, point) in [(upper, b), (lower, a)] {
+        let mut value: Basic = crate::core::subs::subs(expr, var, point)?;
+        if matches!(point.head(), Head::Infinity | Head::NegativeInfinity) {
+            at_infinity = true;
+            if value.preorder().iter().any(infinite) {
+                let Some(found) = limit_at(expr, var, point)? else {
+                    return Ok(None);
+                };
+                value = found;
+            }
+        }
+        values.push(value);
+    }
+    let result: Basic = sub(&values[0], &values[1])?;
+    let undefined: bool = result.preorder().iter().any(|n| matches!(n.head(), Head::NaN));
+    Ok(if at_infinity && undefined { None } else { Some(result) })
+}
+
+/// The limit of `e`, finite or infinite; `None` when it is not found or there
+/// is none (`_limit_at`).
+fn limit_at(e: &Basic, var: &Basic, point: &Basic) -> PolyResult<Option<Basic>> {
+    let found: Basic = match crate::core::limits::limit(e, var, point, "+") {
+        Ok(v) => v,
+        Err(PolyError::NotImplemented(m)) if !m.starts_with(crate::error::NOT_PORTED_PREFIX) => return Ok(None),
+        // (the polynomial errors are no ValueErrors)
+        Err(PolyError::Value(_) | PolyError::Pole(_)) => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    let nodes = found.preorder();
+    let none: bool = nodes.iter().any(|n| {
+        matches!(n.head(), Head::Limit | Head::NaN | Head::ComplexInfinity) || crate::core::accumbounds::is_bounds(n)
+    });
+    if none || found.free_symbols().contains(var) {
+        return Ok(None);
+    }
+    let infinity = |n: &Basic| matches!(n.head(), Head::Infinity | Head::NegativeInfinity);
+    if nodes.iter().any(infinity) && !infinity(&found) {
+        return Ok(None);
+    }
+    Ok(Some(found))
+}
+
 /// The definite sum of `e` over `(var, a, b)` from its certificate `g`
 /// (`gosper_definite`).
 pub fn gosper_definite(e: &Basic, g: &Basic, var: &Basic, a: &Basic, b: &Basic) -> PolyResult<Option<Basic>> {
     let upper_e: Basic = mul(e, &add(g, &Basic::one())?)?;
     let lower_e: Basic = mul(e, g)?;
-    let upper: Basic = crate::core::subs::subs(&upper_e, var, b)?;
-    let lower: Basic = crate::core::subs::subs(&lower_e, var, a)?;
-    let mut result: Option<Basic> = Some(sub(&upper, &lower)?);
+    let mut result: Option<Basic> = difference_at_bounds(&upper_e, &lower_e, var, a, b)?;
     if result.as_ref().is_some_and(|r| matches!(r.head(), Head::NaN)) {
         let lim = (|| -> R {
             sub(

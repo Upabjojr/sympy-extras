@@ -2740,6 +2740,14 @@ fn logic_call<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny>>) ->
     if floats {
         return with_floats(|| logic_call_inner(py, name, args));
     }
+    if name == "floats" {
+        // the call named by the first argument, on arguments with floats
+        let wanted: String = match args.first() {
+            Some(op) => op.str()?.to_str()?.to_string(),
+            None => return Err(pyo3::exceptions::PyValueError::new_err("the name of a call")),
+        };
+        return with_floats(|| logic_call_inner(py, &wanted, args[1..].to_vec()));
+    }
     logic_call_inner(py, name, args)
 }
 
@@ -2780,9 +2788,10 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
         "as_relational" => st::as_relational(&a[0], &a[1]).map_err(e)?,
         "inf" => st::inf(&a[0]).map_err(e)?,
         "sup" => st::sup(&a[0]).map_err(e)?,
-        "is_subset" | "is_empty" | "is_finite_set" => {
+        "is_subset" | "is_proper_subset" | "is_empty" | "is_finite_set" => {
             let v: Option<bool> = match name {
                 "is_subset" => st::is_subset(&a[0], &a[1]),
+                "is_proper_subset" => st::is_proper_subset(&a[0], &a[1]),
                 "is_empty" => st::is_empty(&a[0]),
                 _ => st::is_finite_set(&a[0]),
             }
@@ -5808,6 +5817,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 }
                 "collect_abs" => sm::collect_abs(&a[1]).map_err(e)?,
                 "inversecombine" => sm::inversecombine(&a[1]).map_err(e)?,
+                "dotprodsimp" => sympy_extras_core::solvers::ode_cases::dotprodsimp(&a[1]).map_err(e)?,
                 "kroneckersimp" => sm::kroneckersimp(&a[1]).map_err(e)?,
                 "equals" => match sympy_extras_core::core::expr::equals_opt(&a[1], &a[2]).map_err(e)? {
                     Some(v) => sympy_extras_core::core::logic::boolean(v),
@@ -5815,17 +5825,20 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 },
                 "simplest_root" => sympy_extras_core::integrals::definite::simplest_root(&a[1]).map_err(e)?,
                 "nsimplify" => {
-                    // e, constants, tolerance (0 for none), full
+                    // e, constants, tolerance (0 for none), full, rational (left out for None)
                     let constants: Vec<Basic> = a[2].args().to_vec();
                     let tolerance: Option<f64> = match a[3].head() {
                         Head::Float { value, .. } => {
                             Some(sympy_extras_core::core::evalf::real_rat(value, 64).to_f64().value())
                         }
-                        _ => None,
+                        _ => a[3]
+                            .as_rational()
+                            .map(|v| sympy_extras_core::core::evalf::real_rat(v, 64).to_f64().value()),
                     };
                     let full: bool = matches!(a[4].head(), Head::BooleanTrue);
+                    let rational: Option<bool> = a.get(5).map(|b| matches!(b.head(), Head::BooleanTrue));
                     sympy_extras_core::simplify::nsimplify::nsimplify(
-                        &a[1], &constants, tolerance, full, None, "base10",
+                        &a[1], &constants, tolerance, full, rational, "base10",
                     )
                     .map_err(e)?
                 }
@@ -5917,6 +5930,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 "TR3" => f::tr3(x).map_err(e)?,
                 "TR4" => f::tr4(x).map_err(e)?,
                 "TR5" => f::tr5(x, 4, false).map_err(e)?,
+                "TR5_pow" => f::tr5(x, 40, true).map_err(e)?,
                 "TR6" => f::tr6(x, 4, false).map_err(e)?,
                 "TR6_pow" => f::tr6(x, 6, true).map_err(e)?,
                 "TR7" => f::tr7(x).map_err(e)?,
@@ -8878,6 +8892,36 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
         }
         "sum_doit" => sympy_extras_core::concrete::summations::sum_doit(&a[0], true).map_err(e)?,
         "product_doit" => sympy_extras_core::concrete::products::product_doit(&a[0], true).map_err(e)?,
+        "euler_maclaurin" => {
+            // (f, Tuple(i, a, b), m, n, eps) -> Tuple(s, error), or NONE
+            use sympy_extras_core::concrete::evalf as ev;
+            let count = |b: &Basic| {
+                b.as_rational()
+                    .and_then(|v| i64::try_from(v.numerator()).ok())
+                    .unwrap_or(0)
+            };
+            let limit = a[1].args();
+            match ev::euler_maclaurin(
+                &a[0],
+                &limit[0],
+                &limit[1],
+                &limit[2],
+                count(&a[2]),
+                count(&a[3]),
+                &a[4],
+                true,
+            )
+            .map_err(e)?
+            {
+                Some((s, error)) => Basic::new(Head::Tuple, vec![s, error]),
+                None => sympy_extras_core::core::symbol::Symbol::new("NONE", &[]).0,
+            }
+        }
+        "expand_log" => {
+            // (e, deep, force, factor)
+            let flag = |b: &Basic| matches!(b.head(), Head::BooleanTrue);
+            sympy_extras_core::core::function::expand_log(&a[0], flag(&a[1]), flag(&a[2]), flag(&a[3])).map_err(e)?
+        }
         "hyperexpand" => {
             // (f, allow_hyper, rewrite: default | nonrepsmall | nonrep | None, place | NONE)
             use sympy_extras_core::simplify::hyperexpand as hx;

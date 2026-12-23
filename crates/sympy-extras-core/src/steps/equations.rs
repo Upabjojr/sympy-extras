@@ -1934,29 +1934,23 @@ fn combine_logarithms(p: &EquationProblem, _: &Context, s: &mut Solver) -> Out {
     })
 }
 
-fn primitive_root(n: i64) -> (i64, u32) {
-    let bits: u32 = 64 - (n as u64).leading_zeros();
-    for k in (2..=bits).rev() {
-        let r: i64 = (n as f64).powf(1.0 / k as f64).round() as i64;
-        for candidate in [r - 1, r, r + 1] {
-            if candidate >= 2 && (candidate as i128).checked_pow(k).is_some_and(|v| v == n as i128) {
-                return (candidate, k);
-            }
-        }
-    }
-    (n, 1)
+/// `(r, k)` with `n == r**k` and `k` as large as possible (`n >= 2`). (By
+/// integer roots: the roots of floating point numbers missed the square of
+/// `10**20 + 39` and overflowed for `10**400`; `_primitive_root`.)
+fn primitive_root(n: &crate::numbers::Int) -> (crate::numbers::Int, u64) {
+    crate::ntheory::factor_::perfect_power(n).unwrap_or_else(|| (n.clone(), 1))
 }
 
 fn common_base(difference: &Basic, x: &Basic, u: &Basic) -> Option<(Basic, Basic)> {
     let mut nodes: Vec<Basic> = difference.atoms(Some(&|n: &Basic| n.is_pow()));
     nodes.sort_by_key(|n| n.to_string());
-    let mut powers: Vec<(Basic, i64)> = Vec::new();
+    let mut powers: Vec<(Basic, crate::numbers::Int)> = Vec::new();
     for node in nodes {
         if node.args()[1].has(x) {
             let base: &Basic = &node.args()[0];
             if base.is_integer_value() {
-                let b: i64 = i64::try_from(&crate::numbers::numer(base.as_rational()?)).ok()?;
-                if b >= 2 {
+                let b: crate::numbers::Int = crate::numbers::numer(base.as_rational()?);
+                if b > crate::numbers::Int::ONE {
                     powers.push((node.clone(), b));
                 }
             }
@@ -1969,18 +1963,21 @@ fn common_base(difference: &Basic, x: &Basic, u: &Basic) -> Option<(Basic, Basic
     if powers.iter().any(|(n, _)| n.args()[1] != first_exponent) {
         return None;
     }
-    let roots: Vec<(i64, u32)> = powers.iter().map(|(_, b)| primitive_root(*b)).collect();
+    let roots: Vec<(crate::numbers::Int, u64)> = powers.iter().map(|(_, b)| primitive_root(b)).collect();
     if roots.iter().any(|(r, _)| *r != roots[0].0) {
         return None;
     }
-    let root_value: i64 = roots[0].0;
+    let root_value: Basic = Basic::integer(roots[0].0.clone());
     let mut rule: HashMap<Basic, Basic> = HashMap::new();
     for ((node, _), (_, k)) in powers.iter().zip(roots.iter()) {
-        rule.insert(node.clone(), pw(u, &int(i64::from(*k))).ok()?);
+        rule.insert(
+            node.clone(),
+            pw(u, &Basic::integer(crate::numbers::Int::from(*k))).ok()?,
+        );
     }
     Some((
         crate::core::function::xreplace_evaluated(difference, &rule).ok()?,
-        pw(&int(root_value), &first_exponent).ok()?,
+        pw(&root_value, &first_exponent).ok()?,
     ))
 }
 

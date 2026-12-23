@@ -619,7 +619,12 @@ fn handle_log_quotient(x: &Basic, deep: bool, force: bool) -> PolyResult<Basic> 
         let (nl, dl) = (&ns[0], &ds[0]);
         let (na, da) = (nl.args()[0].as_rational().cloned(), dl.args()[0].as_rational().cloned());
         if let (Some(na), Some(da)) = (na, da) {
-            let m: i64 = crate::simplify::powsimp::multiplicity(&da, &na)?;
+            // (not SymPy's, for a base above 1 only: log(-8)/log(-2), unevaluated, was 3)
+            let m: i64 = if da > crate::numbers::Rat::ONE {
+                crate::simplify::powsimp::multiplicity(&da, &na)?
+            } else {
+                0
+            };
             if m != 0 {
                 let (nai, dai) = (crate::numbers::numer(&na), crate::numbers::numer(&da));
                 let quotient: crate::numbers::Int = &nai / &dai.pow(m as usize);
@@ -703,7 +708,8 @@ pub fn expand_log_node(node: &Basic, force: bool, factor: bool) -> PolyResult<Ba
                 logarg = Some(log(&Basic::integer(base.clone()))?);
             }
         }
-        if factor {
+        // (a node log(-2) was expanded to an empty sum, 0)
+        if factor && base > Int::ZERO {
             let primes = if base > Int::ONE {
                 crate::ntheory::factor_::factorint(&base, None)
             } else {

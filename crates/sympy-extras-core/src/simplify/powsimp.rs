@@ -142,34 +142,31 @@ fn int_remove(n: &Int, p: &Int) -> i64 {
     m
 }
 
-/// The greatest `m` with `p**m` dividing `n`, for rationals
-/// (`multiplicity`).
+/// The greatest `m` with `p**m` dividing `n` (rationals: the multiplicities of
+/// numerators and denominators combined), so that `multiplicity(1/p, n) =
+/// multiplicity(p, 1/n)`; 0 for `p` in `-1, 0, 1`, a `ValueError` for `n = 0`.
+/// SymPy forgets the numerator of `n` for `p = 1/q` (`multiplicity(1/7, 7)` is
+/// 0 there, sympy/sympy#31296 F6; `multiplicity`).
 pub fn multiplicity(p: &Rat, n: &Rat) -> PolyResult<i64> {
-    let (pp, pq, np, nq) = (numer(p), denom(p), numer(n), denom(n));
+    let (np, nq) = (abs(&numer(n)), denom(n));
+    if np.is_zero() {
+        return Err(crate::error::value_error(
+            "no such integer exists: multiplicity of 0 is not defined".to_string(),
+        ));
+    }
+    let (numerator, denominator) = (abs(&numer(p)), denom(p));
     let one: Int = Int::ONE;
-    if pq == one && nq == one {
-        if np.is_zero() {
-            return Err(crate::error::value_error(
-                "no such integer exists: multiplicity of 0 is not defined".to_string(),
-            ));
-        }
-        return Ok(if abs(&pp) > one {
-            int_remove(&abs(&np), &abs(&pp))
-        } else {
-            0
-        });
+    if denominator == one && numerator <= one {
+        return Ok(0);
     }
-    if pq == one {
-        if np == one {
-            return Ok(-int_remove(&nq, &pp));
-        }
-        return Ok(int_remove(&abs(&np), &pp) - int_remove(&nq, &pp));
+    if denominator == one {
+        return Ok(int_remove(&np, &numerator) - int_remove(&nq, &numerator));
     }
-    if pp == one {
-        return Ok(int_remove(&nq, &pq));
+    if numerator == one {
+        return Ok(int_remove(&nq, &denominator) - int_remove(&np, &denominator));
     }
-    let like: i64 = int_remove(&abs(&np), &pp).min(int_remove(&nq, &pq));
-    let cross: i64 = int_remove(&abs(&np), &pq).min(int_remove(&nq, &pp));
+    let like: i64 = int_remove(&np, &numerator).min(int_remove(&nq, &denominator));
+    let cross: i64 = int_remove(&np, &denominator).min(int_remove(&nq, &numerator));
     Ok(like - cross)
 }
 

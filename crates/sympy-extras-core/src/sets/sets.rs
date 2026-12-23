@@ -58,11 +58,15 @@ fn order_of_ends(a: &Basic, b: &Basic) -> PolyResult<Option<std::cmp::Ordering>>
     if a == b {
         return Ok(Some(Ordering::Equal));
     }
-    if fuzzy_bool(&lt(a, b)?) == Some(true) {
+    let (below, above) = (fuzzy_bool(&lt(a, b)?), fuzzy_bool(&crate::core::relational::gt(a, b)?));
+    if below == Some(true) {
         return Ok(Some(Ordering::Less));
     }
-    if fuzzy_bool(&crate::core::relational::gt(a, b)?) == Some(true) {
+    if above == Some(true) {
         return Ok(Some(Ordering::Greater));
+    }
+    if below == Some(false) && above == Some(false) {
+        return Ok(Some(Ordering::Equal)); // (0.5 and 1/2, which are not == as written)
     }
     let difference: Basic = sub(a, b)?;
     if !a.free_symbols().is_empty()
@@ -418,7 +422,9 @@ pub fn as_relational(s: &Basic, x: &Basic) -> PolyResult<Basic> {
                 let (a, b) = (&parts_[0], &parts_[1]);
                 let (a_start, a_end, a_lo, a_ro) = interval_parts(a);
                 let (b_start, b_end, b_lo, b_ro) = interval_parts(b);
-                if a_end == b_start && a_ro && b_lo {
+                // (only for two intervals known not to be empty: (0, x) | (x, 2) is (0, 3) at x = 3; SymPy asks for
+                // the common end only, sympy/sympy#31288 A5)
+                if a_end == b_start && a_ro && b_lo && is_empty(a)? == Some(false) && is_empty(b)? == Some(false) {
                     let mincond: Basic = if a_lo {
                         crate::core::relational::gt(x, &a_start)?
                     } else {
@@ -533,7 +539,19 @@ pub fn is_finite_set(s: &Basic) -> PolyResult<Truth> {
         Head::EmptySet | Head::FiniteSet | Head::PointSet | Head::SetOfSets => Some(true),
         _ if super::fancysets::is_named_set(s) => Some(false),
         Head::UniversalSet => Some(false),
-        Head::Interval | Head::Reals => is(&measure(s)?, Predicate::zero),
+        Head::Interval | Head::Reals => {
+            // (an interval of nonzero length may be empty, Interval(0, x) at x = -1: SymPy looks at the length only)
+            let degenerate: Truth = is(&measure(s)?, Predicate::zero);
+            if degenerate == Some(true) {
+                Some(true)
+            } else {
+                match is_empty(s)? {
+                    Some(true) => Some(true),
+                    Some(false) if degenerate == Some(false) => Some(false),
+                    _ => None,
+                }
+            }
+        }
         Head::Union => {
             let mut values: Vec<Truth> = Vec::new();
             for t in sets_of(s) {
@@ -578,6 +596,16 @@ fn is_comparable_intervals(a: &Basic, b: &Basic) -> bool {
     let (a0, a1, _, _) = interval_parts(a);
     let (b0, b1, _, _) = interval_parts(b);
     [a0, a1, b0, b1].iter().all(is_comparable)
+}
+
+/// Whether `a` is a proper subset of `b` (not SymPy's, which compares the two
+/// sets as written: `{1/2}` was a proper subset of `{0.5}`;
+/// `is_proper_subset`).
+pub fn is_proper_subset(a: &Basic, b: &Basic) -> PolyResult<Truth> {
+    if a == b {
+        return Ok(Some(false));
+    }
+    Ok(fuzzy_and([is_subset(a, b)?, fuzzy_not(is_subset(b, a)?)]))
 }
 
 /// Whether `a` is a subset of `b` (`is_subset`).
@@ -664,10 +692,13 @@ fn eval_is_subset(a: &Basic, b: &Basic) -> PolyResult<Truth> {
     }
 }
 
-/// The subset rules between intervals and unions of intervals
-/// (`_is_subset_sets`).
+/// The subset rules between intervals and unions of intervals. They find a
+/// point of `a` outside of `b`: `a` is known not to be empty, and to have a
+/// positive length for the rules which may be wrong at a single point (not
+/// SymPy's, for which `Interval(0, x)` is no subset of `Interval(1, 2)`: it is
+/// at `x = -1`, sympy/sympy#31288 A6; `_is_subset_sets`).
 fn is_subset_sets(a: &Basic, b: &Basic) -> PolyResult<Truth> {
-    if !is_interval(a) {
+    if !is_interval(a) || is_empty(a)? != Some(false) {
         return Ok(None);
     }
     let (a_start, a_end, a_lo, a_ro) = interval_parts(a);
@@ -687,11 +718,11 @@ fn is_subset_sets(a: &Basic, b: &Basic) -> PolyResult<Truth> {
         }
         return Ok(None);
     }
-    if matches!(b.head(), Head::FiniteSet) {
-        if fuzzy_not(is(&measure(a)?, Predicate::zero)) == Some(true) {
-            return Ok(Some(false));
-        }
+    if is(&measure(a)?, Predicate::zero) != Some(false) {
         return Ok(None);
+    }
+    if matches!(b.head(), Head::FiniteSet) {
+        return Ok(Some(false));
     }
     if matches!(b.head(), Head::Union) {
         let members: Vec<Basic> = sets_of(b);
@@ -717,19 +748,16 @@ fn is_subset_sets(a: &Basic, b: &Basic) -> PolyResult<Truth> {
             if all_after {
                 return Ok(Some(false));
             }
-            if is_true(&measure(a)?, Predicate::nonzero) {
-                let mut all_apart: bool = true;
-                for s in &intervals {
-                    let (s_start, s_end, _, _) = interval_parts(s);
-                    let apart: Truth =
-                        fuzzy_or([fuzzy_bool(&le(&s_end, &a_start)?), fuzzy_bool(&ge(&s_start, &a_end)?)]);
-                    if apart != Some(true) {
-                        all_apart = false;
-                    }
+            let mut all_apart: bool = true;
+            for s in &intervals {
+                let (s_start, s_end, _, _) = interval_parts(s);
+                let apart: Truth = fuzzy_or([fuzzy_bool(&le(&s_end, &a_start)?), fuzzy_bool(&ge(&s_start, &a_end)?)]);
+                if apart != Some(true) {
+                    all_apart = false;
                 }
-                if all_apart {
-                    return Ok(Some(false));
-                }
+            }
+            if all_apart {
+                return Ok(Some(false));
             }
         }
         return Ok(None);
@@ -792,23 +820,25 @@ fn complement_rule(s: &Basic, other: &Basic) -> PolyResult<Option<Basic>> {
                     return Ok(Some(other.clone()));
                 }
             } else if matches!(other.head(), Head::FiniteSet) {
-                let mut unknown: Vec<Basic> = Vec::new();
-                for i in s.args() {
-                    if truth(&contains(other, i)?).is_none() {
-                        unknown.push(i.clone());
-                    }
-                }
-                let unk: Basic = finite_set(&unknown);
-                if unk == *s {
-                    return Ok(None);
-                }
-                let mut not_true: Vec<Basic> = Vec::new();
+                // (not SymPy's, which subtracts only the elements whose membership in other is not decided: {x, 1} -
+                // {1} was {x}, sympy/sympy#31288 A1; an element which is in other may equal an undecided one of
+                // other)
+                let mut left: Vec<Basic> = Vec::new();
                 for i in other.args() {
                     if truth(&contains(s, i)?) != Some(true) {
-                        not_true.push(i.clone());
+                        left.push(i.clone());
                     }
                 }
-                return Ok(Some(complement(&finite_set(&not_true), &unk)?));
+                let mut subtracted: Vec<Basic> = Vec::new();
+                for i in s.args() {
+                    if truth(&contains(other, i)?) != Some(false) {
+                        subtracted.push(i.clone());
+                    }
+                }
+                if left.len() == other.args().len() && subtracted.len() == s.args().len() {
+                    return Ok(None);
+                }
+                return Ok(Some(complement(&finite_set(&left), &finite_set(&subtracted))?));
             }
         }
         _ => {}
@@ -914,14 +944,13 @@ pub fn interval(a: &Basic, b: &Basic, left_open: bool, right_open: bool) -> Poly
     if is_true(&difference, Predicate::negative) {
         return Ok(empty_set());
     }
-    if b == a && (lo || ro) {
-        return Ok(empty_set());
-    }
-    if b == a {
-        if matches!(a.head(), Head::Infinity | Head::NegativeInfinity) {
+    // (equal ends by their values, not as written: SymPy's Interval(0.5, 1/2) is no finite set, sympy/sympy#31288 A2)
+    if b == a || (fuzzy_bool(&lt(b, a)?) == Some(false) && fuzzy_bool(&lt(a, b)?) == Some(false)) {
+        if lo || ro || matches!(a.head(), Head::Infinity | Head::NegativeInfinity) {
             return Ok(empty_set());
         }
-        return Ok(finite_set(std::slice::from_ref(b)));
+        let point: &Basic = if has_float(a) { a } else { b };
+        return Ok(finite_set(std::slice::from_ref(point)));
     }
     if matches!(a.head(), Head::NegativeInfinity) {
         lo = true;
@@ -967,18 +996,30 @@ fn union_sets(a: &Basic, b: &Basic) -> PolyResult<Option<Unioned>> {
         }
         let (a_start, a_end, a_lo, a_ro) = interval_parts(a);
         let (b_start, b_end, b_lo, b_ro) = interval_parts(b);
-        let end: Basic = min_(&[a_end.clone(), b_end.clone()])?;
-        let start: Basic = max_(&[a_start.clone(), b_start.clone()])?;
-        if fuzzy_bool(&lt(&end, &start)?) == Some(true)
-            || (end == start && !contains_true(a, &end)? && !contains_true(b, &end)?)
+        // (the ends compared by their values, not as written: SymPy joined [0, 1/2) and (0.5, 1] to [0, 1],
+        // sympy/sympy#31288 A2)
+        let first_to_end = order_of_ends(&a_start, &b_end)?;
+        let second_to_end = order_of_ends(&b_start, &a_end)?;
+        let (Some(first_to_end), Some(second_to_end), Some(starts), Some(ends)) = (
+            first_to_end,
+            second_to_end,
+            order_of_ends(&a_start, &b_start)?,
+            order_of_ends(&a_end, &b_end)?,
+        ) else {
+            return Ok(None);
+        };
+        if first_to_end.is_gt()
+            || second_to_end.is_gt()
+            || (first_to_end.is_eq() && a_lo && b_ro)
+            || (second_to_end.is_eq() && b_lo && a_ro)
         {
             return Ok(None);
         }
-        let start: Basic = min_(&[a_start.clone(), b_start.clone()])?;
-        let end: Basic = max_(&[a_end.clone(), b_end.clone()])?;
-        let left_open: bool = (a_start != start || a_lo) && (b_start != start || b_lo);
-        let right_open: bool = (a_end != end || a_ro) && (b_end != end || b_ro);
-        return Ok(Some(Unioned::One(interval(&start, &end, left_open, right_open)?)));
+        let left_open: bool = (starts.is_gt() || a_lo) && (starts.is_lt() || b_lo);
+        let right_open: bool = (ends.is_lt() || a_ro) && (ends.is_gt() || b_ro);
+        let start: &Basic = if starts.is_le() { &a_start } else { &b_start };
+        let end: &Basic = if ends.is_ge() { &a_end } else { &b_end };
+        return Ok(Some(Unioned::One(interval(start, end, left_open, right_open)?)));
     }
     if is_interval(a) && matches!(b.head(), Head::UniversalSet) {
         return Ok(Some(Unioned::One(universal_set())));
@@ -1087,9 +1128,7 @@ pub fn union(sets: &[Basic]) -> PolyResult<Basic> {
 }
 
 fn has_float(e: &Basic) -> bool {
-    // the core has no Float yet
-    let _ = e;
-    false
+    e.preorder().iter().any(Basic::is_float)
 }
 
 /// The intersection of two sets when a rule applies (`intersection_sets`).

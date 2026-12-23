@@ -254,12 +254,14 @@ fn tr2i_ok(k: &Basic, e: &Basic, half_: bool) -> bool {
 }
 
 fn tr2i_factorize(d: &mut Vec<(Basic, Basic)>, ddone: &mut Vec<(Basic, Basic)>, half_: bool) -> PolyResult<()> {
+    // (the powers kept: SymPy drops the exponent, and (2*cos(x) + 2)**2
+    // counted as 2*(cos(x) + 1))
     let mut newk: Vec<(Basic, Basic)> = Vec::new();
-    for (k, _) in d.iter() {
+    for (k, exponent) in d.iter() {
         if k.is_add() && k.args().len() > 1 {
             let knew: Basic = if half_ { factor(k)? } else { factor_terms(k)? };
             if knew != *k {
-                newk.push((k.clone(), knew));
+                newk.push((k.clone(), pow(&knew, exponent)?));
             }
         }
     }
@@ -404,6 +406,7 @@ pub fn tr3(rv: &Basic) -> R {
 
 // -- TR5 to TR9
 
+/// `pow_`: only the even exponents which are powers of 2.
 fn tr56(rv: &Basic, f: Function, g: fn(&Basic) -> R, h: &dyn Fn(&Basic) -> R, max: i64, pow_: bool) -> R {
     bottom(rv, &|e: &Basic| -> R {
         if !(e.is_pow() && is_f(&e.args()[0], f)) {
@@ -435,7 +438,8 @@ fn tr56(rv: &Basic, f: Function, g: fn(&Basic) -> R, h: &dyn Fn(&Basic) -> R, ma
         } else if !pow_ {
             p.div_euclid(2)
         } else {
-            if crate::ntheory::factor_::perfect_power(&Int::from(p)).is_none() {
+            // (SymPy asks for a perfect power: 36 passed)
+            if p & (p - 1) != 0 {
                 return Ok(e.clone());
             }
             p.div_euclid(2)
@@ -1106,7 +1110,7 @@ pub fn tr10i(rv: &Basic) -> R {
             let mut args: Vec<Basic> = Vec::new();
             let keys: Vec<Basic> = byrad.iter().map(|(k, _)| k.clone()).collect();
             for a in &keys {
-                for b in [mul2(&root3()?, a)?, inv_root3()?] {
+                for b in [mul2(&root3()?, a)?] {
                     let Some(bi) = byrad.iter().position(|(k, _)| *k == b) else {
                         continue;
                     };
@@ -1157,7 +1161,9 @@ pub fn tr11(rv: &Basic, base: Option<&Basic>) -> R {
                 co = number;
                 t = rest;
             }
-            if !is_sin_or_cos(&t) {
+            if !is_f(&t, f) {
+                // sin(pi/2 + 2*x) is cos(2*x): no double angle formula for
+                // sin(2*x) (SymPy gives cos(2*x) there)
                 return Ok(e.clone());
             }
             if arg(e) == arg(&t) {
@@ -1697,15 +1703,15 @@ pub fn tr15(rv: &Basic, max: i64, pow_: bool) -> R {
     })
 }
 
-/// Negative even powers of `cos` through `1 + tan**2` (`TR16`; an odd
-/// power goes through `TR15`, as in SymPy).
+/// Negative even powers of `cos` through `1 + tan**2` (`TR16`).
 pub fn tr16(rv: &Basic, max: i64, pow_: bool) -> R {
     bottom(rv, &|e: &Basic| -> R {
         if !(e.is_pow() && is_f(&e.args()[0], Function::Cos)) {
             return Ok(e.clone());
         }
         if let Some(p) = integer_value(&e.args()[1]).filter(|p| p.rem_euclid(2) == 1) {
-            return mul2(&tr15(&pow(&e.args()[0], &int(p + 1))?, max, pow_)?, &inv(&e.args()[0])?);
+            // (TR15 in SymPy, which does nothing on a power of cos)
+            return mul2(&tr16(&pow(&e.args()[0], &int(p + 1))?, max, pow_)?, &inv(&e.args()[0])?);
         }
         let ia: Basic = inv(e)?;
         let a: Basic = tr56(&ia, Function::Cos, tan, &one_plus, max, pow_)?;

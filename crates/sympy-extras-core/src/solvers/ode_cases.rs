@@ -192,6 +192,11 @@ pub fn dotprodsimp(expr: &Basic) -> R {
     };
     let mut expr: Basic = crate::core::function::expand_with(expr, true, hints)?;
     let (exprops, ratfunc) = count_ops_alg(&expr)?;
+    if crate::core::expr::is_false(&expr, crate::core::assumptions::Predicate::commutative) {
+        // (SymPy replaces the noncommutative functions by commutative
+        // dummies: their commutators were 0)
+        return Ok(expr);
+    }
     if exprops >= 6 {
         // SymPy's empirical cutoff for the expensive simplification
         if ratfunc {

@@ -593,6 +593,10 @@ pub fn eval_sum_symbolic(f: &Basic, limits: &Limit) -> OptR {
     if !f.has(i) {
         return Ok(Some(m2(f, &a2(&s2(b, a)?, &int(1))?)?));
     }
+    let divergent = divergent_polynomial(f, limits)?;
+    if divergent.is_some() {
+        return Ok(divergent);
+    }
     if f.is_mul() {
         let (without_i, with_i) = crate::core::expr::as_independent(f, i, false)?;
         if without_i != int(1) {
@@ -659,8 +663,12 @@ pub fn eval_sum_symbolic(f: &Basic, limits: &Limit) -> OptR {
     if let Some(result) = matched(&f, &pw(i, &nw)?)? {
         if let Some(n) = get(&result, &nw).as_ref().and_then(as_int) {
             if n >= 0 {
-                if (is_oo(b) && !is_neg_oo(a)) || (is_neg_oo(a) && !is_oo(b)) {
+                if is_oo(b) && !is_neg_oo(a) {
                     return Ok(Some(Basic::oo()));
+                }
+                if is_neg_oo(a) && !is_oo(b) {
+                    // (not SymPy's oo for the odd powers too, sympy/sympy#31288 S2)
+                    return Ok(Some(signed_infinity(n % 2 != 0)));
                 }
                 let bern = |x: &Basic| crate::functions::combinatorial::numbers::bernoulli(&int(n + 1), Some(x));
                 let value: Basic = d2(&s2(&bern(&a2(b, &int(1))?)?, &bern(a)?)?, &int(n + 1))?;
@@ -722,6 +730,52 @@ pub fn eval_sum_symbolic(f: &Basic, limits: &Limit) -> OptR {
     let factored: Basic = crate::polys::polytools::factor(&f_orig, &[], false, true)?;
     if factored != f_orig {
         return eval_sum_symbolic(&factored, limits);
+    }
+    Ok(None)
+}
+
+fn signed_infinity(negative: bool) -> Basic {
+    if negative {
+        Basic::atom(Head::NegativeInfinity)
+    } else {
+        Basic::oo()
+    }
+}
+
+/// The sum of a polynomial in the index with a leading coefficient of known
+/// sign over a range with an infinite bound, by the sign of the leading term
+/// there (`k**3 + k**2` from `-oo` is `-oo`, whose two terms diverge to
+/// infinities of different signs); `None` for another summand and when the two
+/// ends of `(-oo, oo)` have different signs (`_divergent_polynomial`).
+fn divergent_polynomial(f: &Basic, limits: &Limit) -> OptR {
+    let (i, a, b) = limits;
+    let (left, right) = (is_neg_oo(a), is_oo(b));
+    let polynomial = || {
+        crate::core::expr::polynomial_like(
+            f,
+            std::slice::from_ref(i),
+            crate::core::expr::PolynomialKind::Polynomial,
+        ) == Some(true)
+    };
+    if !(left || right) || is_oo(a) || is_neg_oo(b) || !polynomial() {
+        return Ok(None);
+    }
+    let Some(p) = upoly_of(f, i)? else {
+        return Ok(None);
+    };
+    if p.degree() < 1 || !(0..=p.degree()).all(|j| yes(&p.nth(j), Predicate::finite)) {
+        return Ok(None);
+    }
+    let odd: bool = p.degree() % 2 == 1;
+    if left && right && odd {
+        return Ok(None);
+    }
+    let lc: Basic = p.lc();
+    if yes(&lc, Predicate::positive) {
+        return Ok(Some(signed_infinity(left && odd)));
+    }
+    if yes(&lc, Predicate::negative) {
+        return Ok(Some(signed_infinity(!(left && odd))));
     }
     Ok(None)
 }
@@ -1886,7 +1940,8 @@ fn eval_zeta_function(s: &Basic, f: &Basic, limits: &Limit) -> OptR {
         (a, b, sign) = (a2(b0, &int(1))?, s2(a0, &int(1))?, int(-1));
     }
     let (a, b) = (&a, &b);
-    if !is_oo(b) {
+    if !is_oo(b) || crate::core::expr::is(a, Predicate::finite) == Some(false) {
+        // (not SymPy's: a sum from -oo was zeta(z, -oo), sympy/sympy#31288 S8)
         return Ok(None);
     }
     let excl = std::slice::from_ref(i);
@@ -1901,8 +1956,10 @@ fn eval_zeta_function(s: &Basic, f: &Basic, limits: &Limit) -> OptR {
     let (Some(rw), Some(ry), Some(rz)) = (get(&result, &w), get(&result, &y), get(&result, &z)) else {
         return Ok(None);
     };
-    let coeff: Basic = d2(&int(1), &pw(&rw, &rz)?)?;
     let q: Basic = a2(&d2(&ry, &rw)?, a)?;
+    let Some(coeff) = zeta_factor(&rw, &q, &rz)? else {
+        return Ok(None);
+    };
     let zeta: Basic = crate::functions::special::zeta_functions::zeta(&rz, Some(&q))?;
     let naturals0: Basic = Basic::atom(Head::Naturals0);
     let condition: Basic = crate::core::logic::and_(&[
@@ -1915,6 +1972,64 @@ fn eval_zeta_function(s: &Basic, f: &Basic, limits: &Limit) -> OptR {
     ])?))
 }
 
+/// The factor `c` with `(w*(j + q))**(-z) = c*(j + q)**(-z)` for every `j = 0,
+/// 1, ...`: `w**(-z)` when the arguments of `w` and `j + q` add up to one in
+/// `(-pi, pi]`, `w**(-z)*exp(2*pi*I*z)` for a negative `w` and `q` in the upper
+/// half-plane, where they add up to more; `None` when it is not known. SymPy
+/// takes `w**(-z)` always, which has the wrong sign for `(-k - I)**(-3/2)`
+/// (sympy/sympy#31288, S7; `_zeta_factor`).
+fn zeta_factor(w: &Basic, q: &Basic, z: &Basic) -> OptR {
+    let plain = || d2(&int(1), &pw(w, z)?);
+    if yes(z, Predicate::integer) || yes(w, Predicate::positive) || yes(q, Predicate::positive) {
+        return Ok(Some(plain()?));
+    }
+    if yes(w, Predicate::negative) {
+        let above: Basic = crate::functions::elementary::complexes::im(q)?;
+        if yes(&above, Predicate::negative) {
+            return Ok(Some(plain()?));
+        }
+        if yes(&above, Predicate::positive) {
+            let turn: Basic = mul_all(&[int(2), Basic::pi(), Basic::imaginary_unit(), z.clone()])?;
+            let factor: Basic = crate::functions::elementary::exponential::exp(&turn)?;
+            return Ok(Some(d2(&factor, &pw(w, z)?)?));
+        }
+    }
+    Ok(None)
+}
+
+/// An integer dummy for each largest `floor` or `ceiling` in the limits of the
+/// sum (of an expression free of the indices). The methods treat an integer
+/// parameter `n` and check their closed forms at its values; the limit
+/// `floor(z)` was a coefficient outside the domains of the polynomials, and the
+/// sum of `(z - k)*binomial(3, k)` up to it raised `CoercionFailed`
+/// (sympy/sympy#31294 C10; `_rounded_parts`).
+fn rounded_parts(lims: &[Limit]) -> Vec<(Basic, Basic)> {
+    fn collect(e: &Basic, lims: &[Limit], parts: &mut Vec<(Basic, Basic)>) {
+        if matches!(e.head(), Head::Function(Function::Floor | Function::Ceiling)) {
+            let free = e.free_symbols();
+            if !free.is_empty() && !lims.iter().any(|(i, _, _)| free.contains(i)) {
+                if !parts.iter().any(|(part, _)| part == e) {
+                    let mut facts: Vec<(Predicate, bool)> = vec![(Predicate::integer, true)];
+                    if yes(e, Predicate::nonnegative) {
+                        facts.push((Predicate::nonnegative, true));
+                    }
+                    parts.push((e.clone(), crate::core::symbol::Dummy::new("n", &facts).0));
+                }
+                return;
+            }
+        }
+        for arg in e.args() {
+            collect(arg, lims, parts);
+        }
+    }
+    let mut parts: Vec<(Basic, Basic)> = Vec::new();
+    for (_, a, b) in lims {
+        collect(a, lims, &mut parts);
+        collect(b, lims, &mut parts);
+    }
+    parts
+}
+
 /// The sum evaluated over its limits in turn (`sum_doit`).
 pub fn sum_doit(s: &Basic, deep: bool) -> R {
     sum_doit_with(s, deep, true)
@@ -1924,12 +2039,18 @@ pub fn sum_doit(s: &Basic, deep: bool) -> R {
 /// parameters at which they are undefined when `special_values`.
 pub fn sum_doit_with(s: &Basic, deep: bool, special_values: bool) -> R {
     use crate::concrete::expr_with_limits::{limits, sum_};
+    let lims: Vec<Limit> = limits(s);
+    let rounded: Vec<(Basic, Basic)> = rounded_parts(&lims);
+    if !rounded.is_empty() {
+        let forward: std::collections::HashMap<Basic, Basic> = rounded.iter().cloned().collect();
+        let undo: std::collections::HashMap<Basic, Basic> = rounded.into_iter().map(|(part, n)| (n, part)).collect();
+        return Ok(sum_doit_with(&s.xreplace(&forward), deep, special_values)?.xreplace(&undo));
+    }
     let mut f: Basic = if deep {
         crate::core::function::doit(&s.args()[0])?
     } else {
         s.args()[0].clone()
     };
-    let lims: Vec<Limit> = limits(s);
     let mut reps: Vec<(Basic, Basic)> = Vec::new();
     for xab in &lims {
         if let Some(d) = dummy_with_inherited_properties(xab) {
@@ -1939,9 +2060,12 @@ pub fn sum_doit_with(s: &Basic, deep: bool, special_values: bool) -> R {
     if !reps.is_empty() {
         let forward: std::collections::HashMap<Basic, Basic> = reps.iter().cloned().collect();
         let undo: std::collections::HashMap<Basic, Basic> = reps.iter().map(|(k, v)| (v.clone(), k.clone())).collect();
-        return Ok(sum_doit_with(&s.xreplace(&forward), deep, special_values)?.xreplace(&undo));
+        // (the bound variables only, as in product_doit: Sum(k, (k, 1, 3), (j, 1, Abs(k))) was 6*k)
+        let renamed: Basic = crate::core::traversal::rename_bound(s, &forward)?;
+        return Ok(sum_doit_with(&renamed, deep, special_values)?.xreplace(&undo));
     }
     for (n, (i, a, b)) in lims.iter().enumerate() {
+        let given: Basic = f.clone();
         // (the limits evaluated: an unevaluated -1 + 1, from an xreplace of
         // n - 1 at n = 1, was no integer, and the sum stayed unevaluated)
         let (mut a, mut b) = if deep {
@@ -1994,7 +2118,9 @@ pub fn sum_doit_with(s: &Basic, deep: bool, special_values: bool) -> R {
                     return Ok(s.clone());
                 }
                 let rest: Vec<Basic> = lims[n..].iter().map(tuple).collect();
-                let left: Basic = sum_(&f, &rest)?;
+                // (the summand before its sign was changed for the reversed limits, which are not swapped here,
+                // sympy/sympy#31288 P2)
+                let left: Basic = sum_(&given, &rest)?;
                 if n + 1 == lims.len() && matches!(left.head(), Head::Sum) {
                     if let Some(converging) = where_converging(&left, &f, &limits, special_values, None)? {
                         return Ok(converging);

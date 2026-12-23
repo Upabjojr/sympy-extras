@@ -307,10 +307,33 @@ fn to_mpf(x: &Basic, bprec: usize) -> Option<Real> {
     Some(re.with_precision(bprec).value())
 }
 
+fn magnitude(v: &Rat) -> Rat {
+    if rat_is_negative(v) {
+        -v.clone()
+    } else {
+        v.clone()
+    }
+}
+
+/// Whether `size`, the absolute value of `e` at `prec_dps` digits, is a
+/// rounding error: it is another one with more digits (`_is_noise`).
+fn is_noise(e: &Basic, size: &Rat, prec_dps: usize) -> bool {
+    let Some(value) = crate::core::evalf::numeric_value(e, crate::numeric::dps_to_prec(3 * prec_dps)) else {
+        return true;
+    };
+    let (re, im) = parts(&value);
+    let exact = |v: &Real| -> Rat { magnitude(&crate::assumptions::ivarith::real_to_rat(v)) };
+    let again: Rat = exact(&re).max(exact(&im));
+    magnitude(&(again - size)) > size / Rat::from(1000)
+}
+
 /// A simple exact expression whose value is `expr` (`nsimplify`): a
 /// rational, or a combination of radicals and the `constants` found by
 /// mpmath's `identify` at 30 digits; the floats of a symbolic expression
-/// made rational.
+/// made rational. The value of the result differs from that of `expr` by at
+/// most `tolerance`, relative to it (by default by the last of the 15 digits
+/// of a float, `tolerance=0` too, and by nothing visible at 25 digits when
+/// `expr` has no float).
 pub fn nsimplify(
     expr: &Basic,
     constants: &[Basic],
@@ -319,6 +342,13 @@ pub fn nsimplify(
     rational: Option<bool>,
     rational_conversion: &str,
 ) -> R {
+    if let Some(t) = tolerance.filter(|t| *t < 0.0) {
+        return Err(PolyError::Value(format!(
+            "the tolerance must be nonnegative, got {}",
+            t
+        )));
+    }
+    let tolerance: Option<f64> = tolerance.filter(|t| *t != 0.0);
     let e: &Basic = expr;
     if e.as_rational().is_some_and(|v| denom(v) == Int::ONE) && !e.is_float() {
         return Ok(e.clone());
@@ -341,6 +371,16 @@ pub fn nsimplify(
             10f64.powf(-(*dps.iter().min().expect("15") as f64))
         }
     };
+    // the relative error allowed: a float of n digits has an error of up to a
+    // unit of its last digit, 10**(1 - n) relative to a number which begins
+    // with 1
+    let allowed: Rat = f64_to_rat(if tolerance.is_some() {
+        tol
+    } else if !float_atoms(e).is_empty() {
+        10.0 * tol
+    } else {
+        1e-25
+    })?;
     let prec_dps: usize = 30;
     let bprec: usize = (prec_dps as f64 * 3.33) as usize;
     let mut names: HashMap<String, Basic> = HashMap::new();
@@ -361,26 +401,45 @@ pub fn nsimplify(
         return Ok(e.clone());
     };
     let (re_v, im_v) = parts(&value);
+    let exact_part =
+        |v: &Real| -> Rat { crate::assumptions::ivarith::real_to_rat(&v.clone().with_precision(wp).value()) };
+    let size: Rat = magnitude(&exact_part(&re_v)).max(magnitude(&exact_part(&im_v)));
     let chop_bound: Rat = rat_from_parts(Int::ONE, Int::from(10u8).pow(prec_dps));
+    if size < chop_bound
+        && !e.is_float()
+        && (size.is_zero() || crate::numeric::proved_zero(e) || is_noise(e, &size, prec_dps))
+    {
+        // a zero written in another way, whose value is a rounding error
+        // (every number below 10**(-30) was 0, exp(-100) among them: SymPy's
+        // evalf(chop=True))
+        return Ok(Basic::zero());
+    }
+    // a part is 0 when it is below 10**-prec relative to size (`_chop`)
+    let least: Rat = &size * &chop_bound;
     let as_part = |v: &Real| -> Basic {
-        let exact: Rat = crate::assumptions::ivarith::real_to_rat(&v.clone().with_precision(wp).value());
-        let magnitude: Rat = if rat_is_negative(&exact) {
-            -exact.clone()
-        } else {
-            exact.clone()
-        };
-        if exact.is_zero() || magnitude < chop_bound {
+        let exact: Rat = exact_part(v);
+        if exact.is_zero() || magnitude(&exact) < least {
             Basic::zero()
         } else {
             Basic::float(&exact, wp as u32)
         }
     };
     let (re, im) = (as_part(&re_v), as_part(&im_v));
+    // whether `found` is within the relative error allowed; `None` when it is
+    // no real number (the ValueError of `_to_mpf`)
+    let close = |found: &Basic, xv: &Rat| -> Option<bool> {
+        let v: Rat = crate::assumptions::ivarith::real_to_rat(&to_mpf(found, bprec)?);
+        Some(magnitude(&(v - xv)) <= &allowed * &magnitude(xv))
+    };
+    // (what mpmath finds is checked: its relations are quadratic, and (t -
+    // 1)**2 = 0 holds to 1e-20 at t = 1 + 1e-10, so that 1.0000000001 was 1
+    // for every tolerance, as in SymPy)
     let nsimplify_real = |x: &Basic| -> PolyResult<Result<Basic, Unidentified>> {
         let Some(xv) = to_mpf(x, bprec) else {
             return Ok(Err(Unidentified));
         };
-        if !(tolerance.is_some_and(|t| t != 0.0) || full) {
+        let exact: Rat = crate::assumptions::ivarith::real_to_rat(&xv);
+        if !(tolerance.is_some() || full) {
             let one: Real = crate::core::evalf::real_int(&Int::ONE, 53);
             // (a relation 0*x + 1 = 0 at 15 digits, for a number beyond
             // 10**15, is no fraction: Rational(-1, 0) raised
@@ -389,29 +448,34 @@ pub fn nsimplify(
             if let Some(rat) = crate::identification::pslq(&[xv.clone(), one], 53, 1000, 100).filter(|rat| rat[0] != 0)
             {
                 let (a, b) = (rat[0], rat[1]);
-                return Ok(Ok(if a != 1 && a != -1 {
+                let fraction: Basic = if a != 1 && a != -1 {
                     Basic::from_rational(rat_from_parts(Int::from(-b), Int::from(a)))
                 } else {
                     Basic::int(-b * a)
-                }));
+                };
+                if close(&fraction, &exact) == Some(true) {
+                    return Ok(Ok(fraction));
+                }
             }
         }
         let t: Real = Real::try_from(tol).map_err(|_| PolyError::Value("a finite tolerance".to_string()))?;
         let found: Vec<String> = crate::identification::identify(&xv, &constants_dict, Some(&t), 1000, full, wp);
-        let Some(text) = found.first() else {
-            return Ok(Err(Unidentified));
-        };
-        let result: Basic = match FormulaParser::new(text, &names).parse()? {
-            Ok(r) => r,
-            Err(u) => return Ok(Err(u)),
-        };
-        if !is_zero_number(x) && is_zero_number(&result) {
-            return Ok(Err(Unidentified));
+        for text in &found {
+            let result: Basic = match FormulaParser::new(text, &names).parse()? {
+                Ok(r) => r,
+                Err(u) => return Ok(Err(u)),
+            };
+            if crate::core::expr::is(&result, crate::core::assumptions::Predicate::finite) == Some(false) {
+                continue;
+            }
+            match close(&result, &exact) {
+                Some(true) => return Ok(Ok(result)),
+                Some(false) => {}
+                None => return Ok(Err(Unidentified)),
+            }
         }
-        if crate::core::expr::is(&result, crate::core::assumptions::Predicate::finite) == Some(false) {
-            return Ok(Err(Unidentified));
-        }
-        Ok(Ok(result))
+        // (nothing identified, or not within the tolerance)
+        Ok(Err(Unidentified))
     };
     let mut parts_found: Vec<Basic> = vec![re.clone(), im.clone()];
     for part in parts_found.iter_mut() {

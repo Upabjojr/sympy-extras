@@ -624,15 +624,10 @@ pub fn karr_sum(
         return Ok(None);
     };
     // g(b + 1) is sigma(g) at b, which keeps the generators unshifted
-    let upper: Basic = subs(&found.shifted, index, b)?;
-    let lower: Basic = subs(&found.g, index, a)?;
-    let closed: Basic = crate::core::exprtools::factor_terms(
-        &cancel(&sub(&doit(&upper)?, &doit(&lower)?)?)?,
-        false,
-        false,
-        true,
-        false,
-    )?;
+    let Some(difference) = crate::concrete::gosper::difference_at_bounds(&found.shifted, &found.g, index, a, b)? else {
+        return Ok(None);
+    };
+    let closed: Basic = crate::core::exprtools::factor_terms(&cancel(&doit(&difference)?)?, false, false, true, false)?;
     let repaired: Basic = repaired_at_poles(&closed, &found.g, f, index, a, b)?;
     if !special_values {
         return Ok(Some(repaired));
