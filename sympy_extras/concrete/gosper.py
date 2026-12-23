@@ -34,9 +34,10 @@ from __future__ import annotations
 
 from typing import Optional, Sequence, Union
 
+from sympy_extras.core.accumbounds import AccumBounds
 from sympy_extras.core.add import Add, add
-from sympy_extras.core.expr import Expr, ExprLike, to_expr
-from sympy_extras.core.numbers import Integer, NaN
+from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
+from sympy_extras.core.numbers import ComplexInfinity, Infinity, Integer, NaN, NegativeInfinity
 from sympy_extras.core.power import Pow
 from sympy_extras.core.symbol import Dummy, Symbol
 
@@ -447,21 +448,61 @@ def gosper_sum(f: ExprLike, k: Union[Symbol, tuple[Symbol, Expr, Expr]]) -> Opti
     return gosper_definite(e, g, (var, a, b))
 
 
+def difference_at_bounds(upper: Expr, lower: Expr, limits: tuple[Symbol, Expr, Expr]) -> Optional[Expr]:
+    """``upper`` at the bound ``b`` minus ``lower`` at the bound ``a`` of
+    ``limits = (var, a, b)``, by substitution, at an infinite bound by a
+    limit where the substitution leaves an infinity or ``nan``. ``None``
+    when such a limit is not found, or for two infinities which do not
+    add up. (The substitution of ``oo`` alone left ``2 - oo*beta(oo,
+    3/2)`` for the divergent sum of ``k*beta(k, 3/2)``, the mean of a
+    Yule-Simon distribution, sympy/sympy#31294 D1, and ``nan`` for the
+    sum of ``k**2/2**k``.)"""
+    var, a, b = limits
+    values: list[Expr] = []
+    at_infinity = False
+    for expr, point in ((upper, b), (lower, a)):
+        value = as_expr(expr.subs(var, point))
+        if isinstance(point, (Infinity, NegativeInfinity)):
+            at_infinity = True
+            if value.has(NaN, Infinity, NegativeInfinity, ComplexInfinity, AccumBounds):
+                found = _limit_at(expr, var, point)
+                if found is None:
+                    return None
+                value = found
+        values.append(value)
+    result = values[0] - values[1]
+    return None if at_infinity and result.has(NaN) else result
+
+
+def _limit_at(e: Expr, var: Symbol, point: Expr) -> Optional[Expr]:
+    """The limit of ``e``, finite or infinite; ``None`` when it is not
+    found or there is none."""
+    from sympy_extras.core.coreerrors import PoleError
+    from sympy_extras.core.limits import Limit, limit
+    try:
+        found = limit(e, var, point)
+    except (NotImplementedError, ValueError, PoleError):
+        return None
+    if found.has(Limit, AccumBounds, NaN, ComplexInfinity) or var in found.free_symbols:
+        return None
+    if found.has(Infinity, NegativeInfinity) and not isinstance(found, (Infinity, NegativeInfinity)):
+        return None
+    return found
+
+
 # PORTED FROM SYMPY: sympy/concrete/gosper.py:gosper_sum (its definite part)
 def gosper_definite(e: Expr, g: Expr, limits: tuple[Symbol, Expr, Expr]) -> Optional[Expr]:
     """The definite sum of ``e`` over ``(var, a, b)`` from its Gosper
     certificate ``g`` (:func:`gosper_term`): ``G(b + 1) - G(a)`` with
-    ``G = g*e``, by limits where a substitution gives ``nan``; ``None``
-    when the limits fail. Valid for the values of the parameters at which
-    ``g`` has no pole (``eval_sum_symbolic`` adds the cases of the others)."""
+    ``G = g*e``, by limits at infinity and where a substitution gives
+    ``nan``; ``None`` when the limits fail. Valid for the values of the
+    parameters at which ``g`` has no pole (``eval_sum_symbolic`` adds the
+    cases of the others)."""
     from sympy_extras.functions.combinatorial.factorials import Factorial, RisingFactorial
     from sympy_extras.functions.special.gamma_functions import Gamma
     from sympy_extras.polys.polytools import factor
     var, a, b = limits
-    upper = (e * (g + 1)).subs(var, b)
-    lower = (e * g).subs(var, a)
-    assert isinstance(upper, Expr) and isinstance(lower, Expr)
-    result: Optional[Expr] = upper - lower
+    result = difference_at_bounds(e * (g + 1), e * g, limits)
     if isinstance(result, NaN):
         from sympy_extras.core.limits import limit
         try:

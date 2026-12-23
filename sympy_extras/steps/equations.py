@@ -146,6 +146,7 @@ from sympy_extras.functions import acos, asin, atan, cos, exp, log, sin
 from sympy_extras.functions.elementary.complexes import Abs, abs_, sign
 from sympy_extras.functions.elementary.exponential import Exp, Log
 from sympy_extras.functions.elementary.trigonometric import Cos, Sin, Tan
+from sympy_extras.ntheory.factor_ import perfect_power
 from sympy_extras.sets.fancysets import Complexes, Integers, image_set
 from sympy_extras.sets.conditionset import ConditionSet, condition_set
 from sympy_extras.sets.sets import (Contains, EmptySet, FiniteSet, Intersection, Reals, Set, Union, finite_set, intersection,
@@ -1366,13 +1367,10 @@ def _fresh(name: str, problem: EquationProblem, integer: bool = False) -> Symbol
 
 def _primitive_root(n: int) -> tuple[int, int]:
     """``(r, k)`` with ``n == r**k`` and ``k`` as large as possible
-    (``n >= 2``)."""
-    for k in range(n.bit_length(), 1, -1):
-        r = round(n**(1.0/k))
-        for candidate in (r - 1, r, r + 1):
-            if candidate >= 2 and candidate**k == n:
-                return candidate, k
-    return n, 1
+    (``n >= 2``). (By integer roots: the roots of floating point numbers
+    missed the square of ``10**20 + 39`` and overflowed for ``10**400``.)"""
+    power = perfect_power(n)
+    return (n, 1) if power is None else power
 
 
 def _common_base(difference: Expr, x: Symbol, u: Symbol) -> Optional[tuple[Expr, Expr]]:

@@ -8,6 +8,29 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (against the bug dumps sympy/sympy#31294 and sympy/sympy#31296)
+
+- `karr_sum`, `gosper_sum` and `summation` to infinity take the limits of the
+  antidifference instead of substituting `oo`: the sum of `k*beta(k, 3/2)`
+  (the infinite mean of a Yule-Simon distribution) is `oo` (was
+  `2 - oo*beta(oo, 3/2)`), `karr_sum` of `k**2/2**k` is 6 and of
+  `harmonic(k)/(k*(k + 1))` is `pi**2/6` (were `nan`). `karr_sum` returns `None`
+  where the limit is not known (`w**k`: was `(w**oo - w)/(w - 1)`).
+- Sums up to `floor(z)` or `ceiling(z)` are evaluated as sums up to an integer
+  parameter: `(-1)**k*binomial(2, k)*(z - k)**2` (the distribution function of a
+  sum of uniform variables) raised `CoercionFailed`; it stays unevaluated.
+- `hyperexpand` with parameters such as `sqrt(2)`, `pi` or `floor(z)` raised
+  `CoercionFailed`.
+- `multiplicity(1/7, 7)` is -1 (was 0); it did not end for `p = 1` and a fraction,
+  for `p = -1/7`, nor for `n = 0`, which is a `ValueError`.
+- `is_strong_probable_prime` and `is_strong_lucas_probable_prime` raise
+  `ValueError` for even numbers and numbers below 3 (they did not end for 1).
+- `expand_log` of the unevaluated `log(-8)/log(-2)` was 3, and of `log(-2)` with
+  `factor=True` 0.
+- Step-by-step equations in powers of large integers with a common root
+  (`(b**2)**x` and `b**x` for `b = 10**20 + 39`) were not solved, or raised
+  `OverflowError`.
+
 ### Fixed (sets, sums and products, against the bug dump sympy/sympy#31288)
 
 - `{x, 1} - {1}` is `Complement({x}, {1})` (was `{x}`, wrong at `x = 1`).

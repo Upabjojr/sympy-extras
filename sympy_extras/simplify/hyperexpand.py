@@ -2228,6 +2228,56 @@ def _meijerg_at_zero(an: Sequence[Expr], aother: Sequence[Expr], bm: Sequence[Ex
     return value
 
 
+_PARAMETER_FACTS = ('integer', 'rational', 'real', 'finite', 'nonnegative', 'positive', 'nonpositive', 'negative', 'zero')
+
+
+def _opaque_parts(e: Expr, found: dict[Basic, Basic]) -> None:
+    """Add to ``found`` a dummy (with the facts of the expression) for each
+    largest part of the parameter ``e`` which is not built from rational
+    numbers and symbols by sums, products and integer powers."""
+    from sympy_extras.core.add import Add
+    from sympy_extras.core.assumptions import facts_of, is_consistent
+    from sympy_extras.core.mul import Mul
+    from sympy_extras.core.power import Pow
+    if e in found or isinstance(e, (Rational, Symbol)):
+        return
+    if isinstance(e, (Add, Mul)) or (isinstance(e, Pow) and isinstance(e.args[1], Integer)):
+        for arg in e.args:
+            _opaque_parts(_expr(arg), found)
+        return
+    known = facts_of(e)
+    facts = {name: known[name] is True for name in _PARAMETER_FACTS if known.get(name) is not None}
+    found[e] = Dummy('p', **facts) if is_consistent(facts) else Dummy('p')
+
+
+def _with_opaque_parameters(expand_node: Callable[[Basic, Basic, Expr], Expr], ap: Basic, bq: Basic, z: Expr) -> Expr:
+    """``expand_node(ap, bq, z)``; where the polynomials in the parameters
+    have coefficients outside the domains of :class:`Poly` (``floor(n)``,
+    ``sqrt(2)``, ``I``: ``CoercionFailed``, sympy/sympy#31294 C10), the
+    expansion for symbols in their place, which are put back."""
+    from sympy_extras.core.basic import preorder_traversal
+    from sympy_extras.core.containers import Tuple
+    from sympy_extras.core.numbers import nan
+    from sympy_extras.polys.polyerrors import CoercionFailed
+    try:
+        return expand_node(ap, bq, z)
+    except CoercionFailed:
+        opaque: dict[Basic, Basic] = {}
+        for group in (ap, bq):
+            for node in preorder_traversal(group):
+                if isinstance(node, Tuple):
+                    for parameter in node.args:
+                        if isinstance(parameter, Expr):
+                            _opaque_parts(parameter, opaque)
+        if not opaque:
+            raise
+        generic = expand_node(ap.xreplace(opaque), bq.xreplace(opaque), z)
+        value = _expr(generic.xreplace({dummy: part for part, dummy in opaque.items()}))
+        if value.has(nan):
+            raise
+        return value
+
+
 # PORTED FROM SYMPY: sympy/simplify/hyperexpand.py:hyperexpand
 def hyperexpand(f: ExprLike, allow_hyper: bool = False, rewrite: Rewrite = 'default',
                 place: Optional[Expr] = None) -> Expr:
@@ -2258,34 +2308,40 @@ def hyperexpand(f: ExprLike, allow_hyper: bool = False, rewrite: Rewrite = 'defa
         assert isinstance(b, Tuple)
         return [_expr(x) for x in b.args]
 
-    def do_replace(*args: Basic) -> Basic:
-        ap, bq, z = args
+    def expand_hyper(ap: Basic, bq: Basic, z: Expr) -> Expr:
         func = HyperFunction(tup(ap), tup(bq))
-        if _diverges_at_one(func, _expr(z)):
+        if _diverges_at_one(func, z):
             return zoo
-        expanded = _hyperexpand(func, _expr(z), rewrite=rewrite)
-        if _branched(_expr(z), expanded):
+        expanded = _hyperexpand(func, z, rewrite=rewrite)
+        if _branched(z, expanded):
             # (not SymPy's, which polarifies the symbols of the argument: z = x**2 is polar_lift(x)**2, on the sheet
             # 2*arg(x), and the expansion z**(1 - a)*exp(z)*lowergamma(a - 1, z) of hyper((1,), (a,), z) became
             # x**(2 - 2*a)*exp(x**2)*lowergamma(a - 1, x**2), whose power is on another sheet than the
             # incomplete gamma function: of the wrong sign at x = -1, a = 1/2. The argument is expanded as a
             # whole, on the principal sheet, unless the two expansions agree at sample points)
             w = Dummy('z')
-            whole = _expr(_hyperexpand(func, w, rewrite=rewrite).subs(w, _expr(z)))
+            whole = _expr(_hyperexpand(func, w, rewrite=rewrite).subs(w, z))
             if not _same_values(expanded, whole):
                 return whole
         return expanded
 
-    def do_meijer(*args: Basic) -> Basic:
-        ap, bq, z = args
+    def expand_meijer(ap: Basic, bq: Basic, z: Expr) -> Expr:
         assert isinstance(ap, Tuple) and isinstance(bq, Tuple)
         an, aother, bm, bother = tup(ap.args[0]), tup(ap.args[1]), tup(bq.args[0]), tup(bq.args[1])
-        if _expr(z).is_zero is True:
+        if z.is_zero is True:
             at_zero = _meijerg_at_zero(an, aother, bm, bother)
-            return meijerg(an, aother, bm, bother, _expr(z)) if at_zero is None else at_zero
-        r = _meijergexpand(GFunction(an, aother, bm, bother), _expr(z), allow_hyper, rewrite=rewrite, place=place)
+            return meijerg(an, aother, bm, bother, z) if at_zero is None else at_zero
+        r = _meijergexpand(GFunction(an, aother, bm, bother), z, allow_hyper, rewrite=rewrite, place=place)
         if not (r.has(nan) or r.has(zoo) or r.has(oo) or r.has(-oo)):
             return r
-        return meijerg(an, aother, bm, bother, _expr(z))   # SymPy's None: the node stays
+        return meijerg(an, aother, bm, bother, z)   # SymPy's None: the node stays
+
+    def do_replace(*args: Basic) -> Basic:
+        ap, bq, z = args
+        return _with_opaque_parameters(expand_hyper, ap, bq, _expr(z))
+
+    def do_meijer(*args: Basic) -> Basic:
+        ap, bq, z = args
+        return _with_opaque_parameters(expand_meijer, ap, bq, _expr(z))
 
     return _expr(_expr(e.replace(Hyper, do_replace)).replace(MeijerG, do_meijer))

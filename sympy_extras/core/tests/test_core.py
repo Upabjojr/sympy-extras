@@ -1616,3 +1616,15 @@ def test_srepr_of_bounded_dummy_keeps_the_bounds() -> None:
     assert atom == d
     assert isinstance(atom, BoundedDummy) and (atom.low, atom.high) == (0, Fraction(1, 2))
     assert atom.dummy_index == d.dummy_index and atom.is_positive and (2*atom - 1).is_negative
+
+
+def test_expand_log_of_nodes_with_negative_integers() -> None:
+    # unevaluated nodes: log(-8)/log(-2) was 3, and log(-2) with its factors 0
+    import mpmath
+    from sympy_extras.core import Integer, Mul, Pow, expand_log
+    from sympy_extras.functions.elementary.exponential import Log
+    for a, b in ((8, -2), (-8, -2), (9, -3), (-8, 2)):
+        quotient = Mul(Log(Integer(a)), Pow(Log(Integer(b)), Integer(-1)))
+        value = complex(mpmath.log(a)/mpmath.log(b))
+        assert abs(complex(expand_log(quotient).evalf()) - value) < 1e-12
+    assert abs(complex(expand_log(Log(Integer(-2)), factor=True).evalf()) - complex(mpmath.log(-2))) < 1e-12
