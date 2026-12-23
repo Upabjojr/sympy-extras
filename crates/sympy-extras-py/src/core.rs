@@ -3684,6 +3684,32 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 }
                 // (with_rising_factorials | with_regular_gammas, closed, b);
                 // (joined_cases, value, f, i, a, b)
+                // (common_zeros, Tuple(conditions), Tuple(parameters)) -> Tuple of Tuple(condition, Tuple(p, v)...);
+                // (sum_convergence_conditions, term, k, Tuple(parameters)) -> Tuple of them or NONE;
+                // (infinite_rational_product, term, k, m) -> the product or NONE
+                "common_zeros" => tuple(
+                    sympy_extras_core::concrete::common_zeros::common_zeros(a[1].args(), a[2].args())
+                        .map_err(e)?
+                        .into_iter()
+                        .map(|(condition, rule)| {
+                            let mut parts: Vec<Basic> = vec![condition];
+                            parts.extend(rule.into_iter().map(|(p, v)| tuple(vec![p, v])));
+                            tuple(parts)
+                        })
+                        .collect(),
+                ),
+                "sum_convergence_conditions" => {
+                    use sympy_extras_core::concrete::common_zeros::sum_convergence_conditions;
+                    sum_convergence_conditions(&a[1], &a[2], a[3].args())
+                        .map_err(e)?
+                        .map(tuple)
+                        .unwrap_or_else(|| sympy_extras_core::core::symbol::Symbol::new("NONE", &[]).0)
+                }
+                "infinite_rational_product" => {
+                    sympy_extras_core::concrete::products::infinite_rational_product(&a[1], &a[2], &a[3])
+                        .map_err(e)?
+                        .unwrap_or_else(|| sympy_extras_core::core::symbol::Symbol::new("NONE", &[]).0)
+                }
                 "with_rising_factorials" => {
                     sympy_extras_core::concrete::sum_checks::with_rising_factorials(&a[1], &a[2]).map_err(e)?
                 }
@@ -7099,7 +7125,10 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     let special: bool = !a.get(2).is_some_and(|v| v.to_string() == "nospecial");
                     summations::summation_with(&a[0], &lim(&a[1]), special).map_err(e)?
                 }
-                "product" => products::product(&a[0], &lim(&a[1])).map_err(e)?,
+                "product" => {
+                    let special: bool = !a.get(2).is_some_and(|v| v.to_string() == "nospecial");
+                    products::product_with(&a[0], &lim(&a[1]), special).map_err(e)?
+                }
                 "eval_sum" => opt(summations::eval_sum(&a[0], &lim(&a[1]), true).map_err(e)?),
                 "eval_product" => opt(products::eval_product(&a[0], &lim(&a[1])).map_err(e)?),
                 "deltasummation" => delta::deltasummation(&a[0], &lim(&a[1]), false).map_err(e)?,
@@ -7228,6 +7257,29 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     )
                     .map_err(e)?
                 }
+                // (algebraic, value, Tuple(params), alt): with_special_values(..., algebraic_points=True);
+                // (replaced, e, point): replaced_at_point; (algebraic_value, v)
+                "algebraic" => {
+                    let compute = |p: &sv::Point, _: &[Basic]| sv::replaced(&a[3], p).map(Some);
+                    sv::with_special_values_and_algebraic_points(
+                        &a[1],
+                        a[2].args(),
+                        &[],
+                        &compute,
+                        None,
+                        false,
+                        None,
+                        true,
+                        None,
+                        false,
+                        &[],
+                        4,
+                        true,
+                    )
+                    .map_err(e)?
+                }
+                "replaced" => sv::replaced(&a[1], &from_pt(&a[2])).map_err(e)?,
+                "algebraic_value" => sympy_extras_core::core::logic::boolean(sv::algebraic_value(&a[1])),
                 "up_to" => {
                     let alt: Basic = a[3].clone();
                     let compute = move |p: &sv::Point, _: &[Basic]| sv::replaced(&alt, p).map(Some);

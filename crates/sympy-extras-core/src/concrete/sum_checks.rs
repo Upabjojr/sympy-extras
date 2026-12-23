@@ -171,7 +171,7 @@ pub fn checked_closed_form(f: &Basic, i: &Basic, a: &Basic, b: &Basic, closed: O
     let mut closed: Option<Basic> = closed;
     if let Some(c) = &closed {
         if has(c, &is_polar) && !has(f, &is_polar) {
-            closed = Some(unpolarify(&ordinary_terms(c)?)?);
+            closed = Some(principal_polars(&unpolarify(&ordinary_terms(c)?)?)?);
         }
     }
     let usable: Option<Basic> = closed.filter(|c| !undefined_in(c));
@@ -190,7 +190,7 @@ pub fn checked_closed_form(f: &Basic, i: &Basic, a: &Basic, b: &Basic, closed: O
         }
     }
     let Some(c) = usable else { return Ok(None) };
-    let closed: Basic = powers_combined(&factors_cancelled(&c)?)?;
+    let closed: Basic = powers_combined(&factors_cancelled(&divergent_lerchphis_cancelled(&c)?)?)?;
     if matches!(b.head(), Head::Infinity) {
         return Ok(Some(closed));
     }
@@ -203,6 +203,143 @@ pub fn checked_closed_form(f: &Basic, i: &Basic, a: &Basic, b: &Basic, closed: O
         }
     }
     Ok(None)
+}
+
+/// `e` with each `exp_polar(I*t)` which is a number of the principal sheet
+/// where it stands made `exp(I*t)`: anywhere for `-pi < t <= pi`, where the
+/// functions with a branch cut take their principal value, and as a factor
+/// or a term, or in the argument of an entire function, for any real `t`.
+/// `exp(-I*pi*a)*lowergamma(a, exp_polar(I*pi))`, the sum of `1/((a +
+/// k)*factorial(k))` from 0 to `oo`, is `exp(-I*pi*a)*lowergamma(a, -1)`
+/// (`principal_polars`).
+pub fn principal_polars(e: &Basic) -> R {
+    fn principal(node: &Basic) -> PolyResult<bool> {
+        let turn: Basic = mul(&[Basic::imaginary_unit(), Basic::pi()])?;
+        let ratio: Basic = expand_method(&div(&node.args()[0], &turn)?)?;
+        Ok(ratio
+            .as_rational()
+            .is_some_and(|r| *r > crate::numbers::rat(-1, 1) && *r <= crate::numbers::rat(1, 1)))
+    }
+    fn walk(node: &Basic, sheet: Sheet, safe: &mut HashMap<Basic, bool>) -> PolyResult<()> {
+        if node.is_function(Function::ExpPolar) {
+            let ok: bool = sheet == Sheet::Any || (sheet == Sheet::Principal && principal(node)?);
+            let known: bool = safe.get(node).copied().unwrap_or(true);
+            safe.insert(node.clone(), known && ok);
+            return Ok(());
+        }
+        for (argument, inside) in sheets_of_the_arguments(node, sheet) {
+            walk(&argument, inside, safe)?;
+        }
+        Ok(())
+    }
+    let mut safe: HashMap<Basic, bool> = HashMap::new();
+    walk(e, Sheet::Any, &mut safe)?;
+    let mut rules: HashMap<Basic, Basic> = HashMap::new();
+    for (node, ok) in safe {
+        if ok {
+            let value: Basic = crate::functions::elementary::exponential::exp(&node.args()[0])?;
+            rules.insert(node, value);
+        }
+    }
+    if rules.is_empty() {
+        return Ok(e.clone());
+    }
+    xreplace_evaluated(e, &rules)
+}
+
+/// How a polar number is taken: as its value, on the principal sheet of a
+/// function with a branch cut, or on another one (`_ANY_SHEET`,
+/// `_PRINCIPAL_SHEET`, `_OTHER_SHEET`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sheet {
+    Any,
+    Principal,
+    Other,
+}
+
+/// The arguments of `node` with how a polar number there is taken: on the
+/// principal sheet in the argument of a function with a branch cut and in
+/// the base of a power with a noninteger exponent; in a product as the
+/// product is when the other factors are positive numbers, else on a sheet
+/// which is not known (`_sheets_of_the_arguments`).
+fn sheets_of_the_arguments(node: &Basic, sheet: Sheet) -> Vec<(Basic, Sheet)> {
+    let all = |s: Sheet| -> Vec<(Basic, Sheet)> { node.args().iter().map(|a| (a.clone(), s)).collect() };
+    if sheet == Sheet::Other {
+        return all(Sheet::Other);
+    }
+    if node.is_add() || (node.is_mul() && sheet == Sheet::Any) {
+        return all(Sheet::Any);
+    }
+    if node.is_mul() {
+        let others: Vec<&Basic> = node
+            .args()
+            .iter()
+            .filter(|a| !has(a, &|n| n.is_function(Function::ExpPolar)))
+            .collect();
+        let positive: bool =
+            others.len() + 1 == node.args().len() && others.iter().all(|o| yes(o, Predicate::positive));
+        return all(if positive { Sheet::Principal } else { Sheet::Other });
+    }
+    if node.is_pow() {
+        let of_base: Sheet = if crate::core::expr::is_integer_class(&node.args()[1]) {
+            Sheet::Any
+        } else {
+            Sheet::Principal
+        };
+        return vec![(node.args()[0].clone(), of_base), (node.args()[1].clone(), Sheet::Any)];
+    }
+    match node.head() {
+        Head::Function(
+            Function::Exp
+            | Function::Sin
+            | Function::Cos
+            | Function::Sinh
+            | Function::Cosh
+            | Function::Erf
+            | Function::Erfc
+            | Function::Erfi,
+        ) => all(Sheet::Any),
+        Head::Function(Function::LowerGamma | Function::UpperGamma) => vec![
+            (node.args()[0].clone(), Sheet::Any),
+            (node.args()[1].clone(), Sheet::Principal),
+        ],
+        _ => all(Sheet::Principal),
+    }
+}
+
+/// `closed` with its divergent series `lerchphi(1, 1, z) = sum(1/(k + z))`
+/// written `-digamma(z)` when their coefficients add up to 0, so that the
+/// divergent parts cancel: the sum of `1/(k**2 - a**2)` from 1 to `oo` was
+/// `(lerchphi(1, 1, 1 - a) - lerchphi(1, 1, a + 1))/(2*a)`, which has no
+/// value (`oo - oo`) at any `a` (`_divergent_lerchphis_cancelled`).
+fn divergent_lerchphis_cancelled(closed: &Basic) -> R {
+    let one: Basic = int(1);
+    let divergent: Vec<Basic> = closed.atoms(Some(&|n: &Basic| {
+        n.is_function(Function::LerchPhi) && n.args()[0] == one && n.args()[1] == one
+    }));
+    if divergent.is_empty() {
+        return Ok(closed.clone());
+    }
+    let expanded: Basic = expand_method(closed)?;
+    let mut coefficients: Vec<Basic> = Vec::new();
+    let mut parts: Vec<Basic> = Vec::new();
+    for node in &divergent {
+        let c: Basic = crate::core::expr::coeff(&expanded, node)?;
+        parts.push(mul(&[c.clone(), node.clone()])?);
+        coefficients.push(c);
+    }
+    let rest: Basic = expand_method(&sub(&expanded, &add(&parts)?)?)?;
+    if divergent.iter().any(|node| rest.has(node))
+        || crate::polys::polytools::cancel(&add(&coefficients)?, &[])? != Basic::zero()
+    {
+        return Ok(closed.clone());
+    }
+    let mut rules: HashMap<Basic, Basic> = HashMap::new();
+    for node in divergent {
+        let value: Basic = neg(&crate::functions::special::gamma_functions::digamma(&node.args()[2])?)?;
+        rules.insert(node, value);
+    }
+    xreplace_evaluated(closed, &rules)
 }
 
 /// `sum(f, (i, low, high))` term by term.
@@ -685,7 +822,28 @@ fn point_of_choice(symbols: &[Basic], choice: &[i64]) -> Option<Rule> {
 /// was `gamma(n + 1)*gamma(z + 1)/(z*gamma(n + z + 1))`, undefined at `z =
 /// -4`, `n = 3`, where the sum is `1/4` (`with_rising_factorials`).
 pub fn with_rising_factorials(closed: &Basic, b: &Basic) -> R {
+    // (the nodes inside a replaced one in the next pass: gamma(n + 1)/gamma(n) outside, gamma(z + 1)/gamma(n + z +
+    // 1) inside)
+    let mut closed: Basic = closed.clone();
+    for _ in 0..4 {
+        let replaced: Basic = rising_factorials_once(&closed, b)?;
+        if replaced == closed {
+            break;
+        }
+        closed = replaced;
+    }
+    Ok(closed)
+}
+
+/// One pass of [`with_rising_factorials`] (`_rising_factorials_once`).
+fn rising_factorials_once(closed: &Basic, b: &Basic) -> R {
+    use crate::core::function::{expand_with, Hints};
     use crate::functions::combinatorial::factorials::rf;
+    let hints: Hints = Hints {
+        log: false,
+        func: true,
+        ..Hints::DEFAULT
+    };
     let ends: BTreeSet<Basic> = symbols_of(b);
     let mut rules: Rule = Rule::new();
     for node in closed.atoms(Some(&|n: &Basic| n.is_mul())) {
@@ -698,6 +856,24 @@ pub fn with_rising_factorials(closed: &Basic, b: &Basic) -> R {
                 let v: &Basic = &v_node.args()[0].args()[0];
                 let mut m: Basic = expand_method(&sub(v, &u)?)?;
                 let mut inverse: bool = false;
+                if let Some(shift) = as_int(&m).filter(|shift| *shift != 0 && shift.abs() <= 8) {
+                    if !u.free_symbols().is_empty()
+                        && !yes(&u, Predicate::positive)
+                        && is(&u, Predicate::integer) != Some(false)
+                        && factors.contains(u_node)
+                        && factors.contains(v_node)
+                    {
+                        // (an integer shift: gamma(a + 1)/gamma(a - 1), in the sum of binomial(a, k)/2**k from 2 to
+                        // oo, was undefined at every integer a < 0, where it is a*(a - 1))
+                        factors.retain(|a| a != *u_node && a != *v_node);
+                        factors.push(if shift < 0 {
+                            expand_with(&rf(v, &int(-shift))?, true, hints)?
+                        } else {
+                            div(&int(1), &expand_with(&rf(&u, &m)?, true, hints)?)?
+                        });
+                        continue;
+                    }
+                }
                 let symbols = m.free_symbols();
                 if symbols.is_empty() || !symbols.is_subset(&ends) {
                     continue;
@@ -1327,6 +1503,30 @@ fn bad_at_the_empty_sum(closed: &Basic, rule: &Rule, end: &(Basic, Basic)) -> Po
     Ok(false)
 }
 
+/// Whether `closed` at the parameters `rule` and the `end` of the range, the
+/// substitutions made in one order or in the other, is a number other than
+/// the sum `direct` (`_other_at_the_end`).
+fn other_at_the_end(closed: &Basic, rule: &Rule, end: &(Basic, Basic), direct: &Basic) -> PolyResult<bool> {
+    let at_end: Rule = Rule::from([end.clone()]);
+    for (first, second) in [(rule, &at_end), (&at_end, rule)] {
+        let at: Basic = at_both_in_order(closed, first, second)?;
+        if at.free_symbols().is_empty() && !undefined_in(&at) && expand_method(&sub(&at, direct)?)? != Basic::zero() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// `closed` with the substitution `first`, then `second` (whose values take
+/// `first` too).
+fn at_both_in_order(closed: &Basic, first: &Rule, second: &Rule) -> R {
+    let mut then: Rule = Rule::new();
+    for (s, e) in second {
+        then.insert(s.clone(), xreplace_evaluated(e, first)?);
+    }
+    xreplace_evaluated(&xreplace_evaluated(closed, first)?, &then)
+}
+
 /// Whether `value` is a number other than the sum of `f` for an upper limit
 /// `b = a - 1` (0), `a - 2` or `a - 3` (`-(f(b + 1) + ... + f(a - 1))`,
 /// Karr's convention), the other symbols at sample values, or at 0, -1 or 1
@@ -1647,15 +1847,17 @@ pub fn with_cases_at_zero_powers(value: &Basic, f: &Basic, i: &Basic, a: &Basic,
                     let mut both: Rule = rule.clone();
                     both.insert(end.0.clone(), end.1.clone());
                     let at_both: Basic = and_(&[eq(&end.0, &end.1)?, eq(&s, &zero)?]);
-                    if known.contains(&at_both)
-                        || !bad_at_the_empty_sum(closed, &rule, end)?
-                        || !may_be_taken(&branches, position, &both)?
-                    {
+                    if known.contains(&at_both) || !may_be_taken(&branches, position, &both)? {
                         continue;
                     }
+                    // (also a number other than the sum: (1 - a**(-n - 1))/(1 - 1/a), the sum of a**(-k) from 0 to
+                    // n, was 0 at a = 0, n = 0, the parameter substituted first, where the sum is 1)
+                    let bad: bool = bad_at_the_empty_sum(closed, &rule, end)?;
                     if let Some(direct) = sum_at(f, i, a, b, &both)? {
-                        known.push(at_both.clone());
-                        cases.push((direct, at_both));
+                        if bad || other_at_the_end(closed, &rule, end, &direct)? {
+                            known.push(at_both.clone());
+                            cases.push((direct, at_both));
+                        }
                     }
                 }
                 break;
@@ -1667,6 +1869,441 @@ pub fn with_cases_at_zero_powers(value: &Basic, f: &Basic, i: &Basic, a: &Basic,
     }
     cases.extend(branches);
     piecewise(&cases)
+}
+
+/// Whether `e` has an infinity (`_infinite`).
+fn infinite(e: &Basic) -> bool {
+    has(e, &|n| {
+        matches!(
+            n.head(),
+            Head::Infinity | Head::NegativeInfinity | Head::ComplexInfinity
+        )
+    })
+}
+
+/// `value`, a closed form of the sum of `f` from `a` (an integer) to `b`
+/// (linear in one symbol), with a case for the value of a parameter at which
+/// the base of a power `base**(c*i + d)` of `f` vanishes, over the whole
+/// half-line of the symbol of `b` where the range is reversed (`b < a - 1`):
+/// by Karr's convention the sum is `-(f(b + 1) + ... + f(a - 1))` there,
+/// whose powers of `0` are defined when the summed ones are not. The case is
+/// given when that sum is found ([`sum_of_zero_powers`], the index
+/// reflected), agrees with the terms added up at a few values of the limit,
+/// and `value` is not that number six terms below the empty range.
+///
+/// The sum of `-5/(2*a**k)` from 1 to `n - 1` has a pole at `a = 0` for every
+/// `n >= 2`, and is `-(-5/2*0**0) = 5/2` there for every `n <= 0`: the cases
+/// at isolated values of `n` stopped at `n = -3`
+/// (`with_cases_on_reversed_ranges`).
+pub fn with_cases_on_reversed_ranges(value: &Basic, f: &Basic, i: &Basic, a: &Basic, b: &Basic) -> R {
+    use crate::core::relational::{eq, lt};
+    if !crate::core::expr::is_integer_class(a) || infinite(b) {
+        return Ok(value.clone());
+    }
+    let mut excluded = b.free_symbols();
+    excluded.insert(i.clone());
+    let parameters: Vec<Basic> = by_name(symbols_of(f).into_iter().filter(|s| !excluded.contains(s)).collect());
+    if parameters.is_empty() {
+        return Ok(value.clone());
+    }
+    let Some(farthest) = last_of_the_sum(a, b, -6)? else {
+        return Ok(value.clone());
+    };
+    let reflected: Basic = xreplace_evaluated(f, &Rule::from([(i.clone(), neg(i)?)]))?;
+    let reversed_range: Basic = lt(b, &sub(a, &int(1))?)?;
+    let mut cases: Branches = Vec::new();
+    let mut points: Vec<(Basic, Basic)> = Vec::new();
+    let mut powers: Vec<Basic> = f.atoms(Some(&|n: &Basic| n.is_pow() && n.args()[1].has(i)));
+    powers.sort_by_cached_key(|p| p.to_string());
+    for power in powers {
+        let base: &Basic = &power.args()[0];
+        let free = base.free_symbols();
+        let symbols: Vec<&Basic> = parameters.iter().filter(|s| free.contains(*s)).collect();
+        let [p] = symbols.as_slice() else { continue };
+        let p: &Basic = p;
+        if free.len() != 1 {
+            continue;
+        }
+        let slope: Basic = derivative(base, p)?;
+        if !slope.is_rational_class() || slope == Basic::zero() {
+            continue;
+        }
+        let zero: Basic = expand_method(&sub(p, &div(base, &slope)?)?)?;
+        let point: (Basic, Basic) = (p.clone(), zero.clone());
+        if !zero.is_rational_class() || !allowed_value(p, &zero) || points.contains(&point) {
+            continue;
+        }
+        points.push(point.clone());
+        let rule: Rule = Rule::from([point]);
+        let term: Basic = xreplace_evaluated(&reflected, &rule)?;
+        if zero_powers(&term, i).is_empty() {
+            continue;
+        }
+        let (first, last): (Basic, Basic) = (sub(&int(1), a)?, sub(&neg(b)?, &int(1))?);
+        let found: Option<Basic> =
+            crate::timeout::attempt_within(Some(POINT_SECONDS), || sum_of_zero_powers(&term, i, &first, &last))?
+                .flatten();
+        let Some(found) = found.filter(|v| !undefined_in(v) && !v.has(i)) else {
+            continue;
+        };
+        let reversed_value: Basic = neg(&found)?;
+        let mut at_farthest: Rule = rule.clone();
+        at_farthest.insert(farthest.0.clone(), farthest.1.clone());
+        let before: Basic = xreplace_evaluated(value, &at_farthest)?;
+        if !undefined_in(&before)
+            && expand_method(&sub(&before, &xreplace_evaluated(&reversed_value, &at_farthest)?)?)? == Basic::zero()
+        {
+            continue;
+        }
+        let mut agrees: bool = true;
+        for terms in [-1, -2, -4, -6] {
+            let direct: Option<(Basic, Rule)> = match last_of_the_sum(a, b, terms)? {
+                None => None,
+                Some(end) => {
+                    let mut both: Rule = rule.clone();
+                    both.insert(end.0.clone(), end.1.clone());
+                    sum_at(f, i, a, b, &both)?.map(|direct| (direct, Rule::from([end])))
+                }
+            };
+            agrees = match direct {
+                None => false,
+                Some((direct, at_end)) => {
+                    expand_method(&sub(&direct, &xreplace_evaluated(&reversed_value, &at_end)?)?)? == Basic::zero()
+                }
+            };
+            if !agrees {
+                break;
+            }
+        }
+        if agrees {
+            cases.push((reversed_value, and_(&[eq(p, &zero)?, reversed_range.clone()])));
+        }
+    }
+    if cases.is_empty() {
+        return Ok(value.clone());
+    }
+    cases.extend(branches_of(value));
+    piecewise(&cases)
+}
+
+/// The numbers of terms of the ranges at which the closed forms are compared
+/// with the sums at the joint points (`_JOINT_TERMS`).
+const JOINT_TERMS: [i64; 10] = [0, 1, 2, 3, 4, 5, -1, -2, -3, -4];
+/// The values around 0 of the arguments of the gamma functions at which the
+/// joint points are looked for (`_JOINT_WINDOW`).
+const JOINT_WINDOW: std::ops::Range<i64> = -3..4;
+/// The numbers of terms at which a value of a parameter is seen to be wrong
+/// for every n, not at a point (`_FARTHER_TERMS`).
+const FARTHER_TERMS: [i64; 2] = [7, 8];
+
+/// The values of the limit found for each value of a parameter.
+type LimitsByValue = Vec<(Basic, Vec<Basic>)>;
+/// The parameter and the symbol of the limit, with [`LimitsByValue`].
+type BySymbols = Vec<((Basic, Basic), LimitsByValue)>;
+
+/// The entry of `key` in an insertion-ordered dict, made when missing.
+fn entry_of<K: PartialEq, V: Default>(dict: &mut Vec<(K, V)>, key: K) -> &mut V {
+    let place: usize = match dict.iter().position(|(k, _)| *k == key) {
+        Some(place) => place,
+        None => {
+            dict.push((key, V::default()));
+            dict.len() - 1
+        }
+    };
+    &mut dict[place].1
+}
+
+/// `value`, a closed form of the sum of `f` from `a` to `b`, with a case for
+/// each isolated point made of a value of a parameter of `f` and one of a
+/// symbol of `b` at which the range has -4 to 5 terms (the negative ones by
+/// Karr's convention), at which the closed form is undefined, or another
+/// number, the substitutions made in one order or in the other, while the
+/// terms of the range are defined. The candidates are the zeros of the
+/// denominators of `value` and the small integer values of the arguments of
+/// its gamma functions, rising factorials and hypergeometric parameters,
+/// there. A value of a parameter at which the closed form is wrong at 7 and 8
+/// terms too gets a case of its own, the sum computed again there.
+///
+/// The sum of `(-1)**k*binomial(n, k)/binomial(a + k, k)` from 0 to `n` is
+/// `a/(a + n)`, which was 0 at `a = 0`, `n = 0`, where the sum is 1: neither
+/// value is special alone (`with_cases_at_joint_points`).
+pub fn with_cases_at_joint_points(value: &Basic, f: &Basic, i: &Basic, a: &Basic, b: &Basic) -> R {
+    use crate::core::relational::eq;
+    if infinite(a) || infinite(b) {
+        return Ok(value.clone());
+    }
+    let mut excluded = a.free_symbols();
+    excluded.extend(b.free_symbols());
+    excluded.insert(i.clone());
+    let parameters: Vec<Basic> = by_name(symbols_of(f).into_iter().filter(|s| !excluded.contains(s)).collect());
+    if parameters.is_empty() {
+        return Ok(value.clone());
+    }
+    let branches: Branches = branches_of(value);
+    let mut ends: Vec<(Basic, Basic)> = Vec::new();
+    for terms in JOINT_TERMS {
+        ends.extend(last_of_the_sum(a, b, terms)?);
+    }
+    let mut farther: Vec<(Basic, Basic)> = Vec::new();
+    for terms in FARTHER_TERMS {
+        farther.extend(last_of_the_sum(a, b, terms)?);
+    }
+    let deadline = crate::special_values::Deadline::new(Some(POINT_SECONDS));
+    // (the value, then the parameter and the symbol of the limit, then the value of the parameter: those of the
+    // limit)
+    let mut found: Vec<(Basic, BySymbols)> = Vec::new();
+    let mut known: Vec<Basic> = Vec::new();
+    // (the values of a parameter at which the closed form is wrong farther from the start too: a case of their own)
+    let mut alone: Vec<(Basic, Basic)> = Vec::new();
+    let mut looked: Vec<(Basic, Basic)> = Vec::new();
+    let mut cases: Branches = Vec::new();
+    for (position, (closed, _)) in branches.iter().enumerate() {
+        let free = closed.free_symbols();
+        if !parameters.iter().any(|p| free.contains(p)) || deadline.up() {
+            continue;
+        }
+        for end in &ends {
+            for point in joint_candidates(closed, &parameters, end)? {
+                if deadline.up() {
+                    break;
+                }
+                if alone.contains(&point) {
+                    continue;
+                }
+                let rule: Rule = Rule::from([point.clone()]);
+                let mut both: Rule = rule.clone();
+                both.insert(end.0.clone(), end.1.clone());
+                let at_both: Basic = and_(&[eq(&end.0, &end.1)?, eq(&point.0, &point.1)?]);
+                if known.contains(&at_both) || !may_be_taken(&branches, position, &both)? {
+                    continue;
+                }
+                let Some(direct) = sum_at(f, i, a, b, &both)?.filter(|d| d.free_symbols().is_empty()) else {
+                    continue;
+                };
+                if !wrong_at_the_point(closed, &rule, end, &direct)? {
+                    continue;
+                }
+                if !looked.contains(&point) {
+                    looked.push(point.clone());
+                    let mut everywhere: bool = !farther.is_empty();
+                    for other in &farther {
+                        everywhere = everywhere && wrong_at_the_end(f, i, a, b, closed, &rule, other)?;
+                    }
+                    if everywhere {
+                        // (the sum of (-1)**k*binomial(a, k)/((k + 1)*RisingFactorial(a, k)) from 1 to n was -1 at
+                        // a = 1 for n >= 4, where it is -1/2)
+                        alone.push(point.clone());
+                        let term: Basic = xreplace_evaluated(f, &rule)?;
+                        cases.extend(cases_at(&term, i, a, b, &vec![point])?);
+                        continue;
+                    }
+                }
+                known.push(at_both);
+                let (p, v) = point;
+                let by_symbols: &mut BySymbols = entry_of(&mut found, direct);
+                let by_value: &mut LimitsByValue = entry_of(by_symbols, (p, end.0.clone()));
+                entry_of(by_value, v).push(end.1.clone());
+            }
+        }
+    }
+    for (direct, by_symbols) in found {
+        // (the values of the parameter with the same values of the limit together: a grid is a conjunction)
+        let mut conditions: Vec<Basic> = Vec::new();
+        for ((p, m), by_value) in by_symbols {
+            let mut grouped: Vec<(Vec<Basic>, Vec<Basic>)> = Vec::new();
+            for (v, limits) in by_value {
+                if alone.contains(&(p.clone(), v.clone())) {
+                    continue;
+                }
+                match grouped.iter_mut().find(|(_, same)| *same == limits) {
+                    Some((values, _)) => values.push(v),
+                    None => grouped.push((vec![v], limits)),
+                }
+            }
+            for (values, limits) in grouped {
+                let of_parameter: Vec<Basic> = values.iter().map(|v| eq(&p, v)).collect::<PolyResult<_>>()?;
+                let of_limit: Vec<Basic> = limits.iter().map(|w| eq(&m, w)).collect::<PolyResult<_>>()?;
+                conditions.push(and_(&[or_(&of_parameter), or_(&of_limit)]));
+            }
+        }
+        if !conditions.is_empty() {
+            cases.push((direct, or_(&conditions)));
+        }
+    }
+    if cases.is_empty() {
+        return Ok(value.clone());
+    }
+    // (the neighbouring cases of the same value as one, which piecewise would join in a conjunctive form)
+    let mut joined: Branches = Vec::new();
+    for (e, c) in cases.into_iter().chain(branches) {
+        match joined.last_mut() {
+            Some(last) if last.0 == e && !is_true(&c) => last.1 = or_(&[last.1.clone(), c]),
+            _ => joined.push((e, c)),
+        }
+    }
+    piecewise(&joined)
+}
+
+/// Whether `closed` at the parameters `rule` and the `end` is undefined or
+/// another number than the sum there (defined) (`_wrong_at_the_end`).
+fn wrong_at_the_end(
+    f: &Basic,
+    i: &Basic,
+    low: &Basic,
+    high: &Basic,
+    closed: &Basic,
+    rule: &Rule,
+    end: &(Basic, Basic),
+) -> PolyResult<bool> {
+    let mut both: Rule = rule.clone();
+    both.insert(end.0.clone(), end.1.clone());
+    match sum_at(f, i, low, high, &both)? {
+        Some(direct) if direct.free_symbols().is_empty() => wrong_at_the_point(closed, rule, end, &direct),
+        _ => Ok(false),
+    }
+}
+
+/// Whether `closed` at the parameters `rule` and the `end` of the range, the
+/// substitutions made in one order or in the other, is undefined or a number
+/// other than the sum `direct`, numerically where the difference is no
+/// rational number (an unevaluated `hyper((0,), (1,), 1)` is 1); the sums
+/// left in it computed (undecided when they stay) (`_wrong_at_the_point`).
+fn wrong_at_the_point(closed: &Basic, rule: &Rule, end: &(Basic, Basic), direct: &Basic) -> PolyResult<bool> {
+    let summed = |e: &Basic| has(e, &|n| matches!(n.head(), Head::Sum | Head::Product));
+    let at_end: Rule = Rule::from([end.clone()]);
+    for (first, second) in [(rule, &at_end), (&at_end, rule)] {
+        let mut at: Basic = at_both_in_order(closed, first, second)?;
+        if summed(&at) {
+            at = crate::core::function::doit(&at)?;
+            if summed(&at) {
+                continue;
+            }
+        }
+        if undefined_in(&at) {
+            return Ok(true);
+        }
+        if !at.free_symbols().is_empty() || at == *direct {
+            continue;
+        }
+        let difference: Basic = expand_method(&sub(&at, direct)?)?;
+        if (difference.is_rational_class() && difference != Basic::zero())
+            || crate::concrete::summations::numerically_different(&at, direct)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The values of one parameter at which, with the `end` substituted, a
+/// denominator of `closed` vanishes or the argument of a gamma function, a
+/// rising or falling factorial, a factorial, a binomial or a parameter of a
+/// hypergeometric function is a small integer: the arguments linear in one
+/// parameter only, with rational coefficients (`_joint_candidates`).
+fn joint_candidates(closed: &Basic, parameters: &[Basic], end: &(Basic, Basic)) -> PolyResult<Vec<(Basic, Basic)>> {
+    let at_end: Rule = Rule::from([end.clone()]);
+    let mut parts: Vec<(Basic, bool)> = Vec::new();
+    for node in closed.preorder() {
+        match node.head() {
+            // (also a power whose exponent is negative at the end: (1 - a)**(n - 2) at n = 1)
+            Head::Pow => {
+                if yes(&xreplace_evaluated(&node.args()[1], &at_end)?, Predicate::negative) {
+                    parts.push((node.args()[0].clone(), false));
+                }
+            }
+            Head::Function(
+                Function::Gamma
+                | Function::RisingFactorial
+                | Function::FallingFactorial
+                | Function::Factorial
+                | Function::Binomial,
+            ) => parts.extend(node.args().iter().map(|argument| (argument.clone(), true))),
+            Head::Hyper => {
+                for list in &node.args()[..2] {
+                    parts.extend(list.args().iter().map(|p| (p.clone(), true)));
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut points: Vec<(Basic, Basic)> = Vec::new();
+    let mut seen: BTreeSet<(Basic, bool)> = BTreeSet::new();
+    for (part, window) in parts {
+        if !seen.insert((part.clone(), window)) {
+            continue;
+        }
+        let at: Basic = expand_method(&xreplace_evaluated(&part, &at_end)?)?;
+        let free = at.free_symbols();
+        let symbols: Vec<&Basic> = parameters.iter().filter(|s| free.contains(*s)).collect();
+        let [p] = symbols.as_slice() else { continue };
+        let p: &Basic = p;
+        if free.len() != 1 {
+            continue;
+        }
+        let slope: Basic = derivative(&at, p)?;
+        if !slope.is_rational_class() || slope == Basic::zero() {
+            continue;
+        }
+        let constant: Basic = xreplace_evaluated(&at, &Rule::from([(p.clone(), Basic::zero())]))?;
+        if !constant.is_rational_class() {
+            continue;
+        }
+        let window: std::ops::Range<i64> = if window { JOINT_WINDOW } else { 0..1 };
+        for j in window {
+            let point: (Basic, Basic) = (p.clone(), div(&sub(&int(j), &constant)?, &slope)?);
+            if !points.contains(&point) && allowed_value(p, &point.1) {
+                points.push(point);
+            }
+        }
+    }
+    Ok(points)
+}
+
+/// `value`, a closed form of the sum of `f` from `a` to `b`, with a case for
+/// each value of a symbol of `b` at which the range has -2 to 2 terms (the
+/// negative ones by Karr's convention) and `value` is undefined while the
+/// terms are not: the telescoped Gosper certificate may have a pole at the
+/// end of the range. The sum of `(-1)**k*binomial(n, k)/(k + 2)` from 0 to `n
+/// - 1` had the denominator `n*(n + 1)*(n + 2)` and was `nan` at `n = 0`, the
+/// empty sum
+/// (`with_cases_at_the_ends`).
+pub fn with_cases_at_the_ends(value: &Basic, f: &Basic, i: &Basic, a: &Basic, b: &Basic) -> R {
+    if is_infinity(b) || matches!(a.head(), Head::NegativeInfinity) {
+        return Ok(value.clone());
+    }
+    let mut cases: Branches = Vec::new();
+    for terms in [0, 1, 2, -1, -2] {
+        let Some(end) = last_of_the_sum(a, b, terms)? else {
+            continue;
+        };
+        let rule: Rule = Rule::from([end.clone()]);
+        if !undefined_in(&xreplace_evaluated(value, &rule)?)
+            && !crate::special_values::lower_gamma_pole(value, &vec![end.clone()])?
+        {
+            // (also at a pole of an incomplete gamma function times a factor which vanishes there: see
+            // lower_gamma_pole)
+            continue;
+        }
+        if let Some(direct) = sum_at(f, i, a, b, &rule)? {
+            cases.push((direct, crate::core::relational::eq(&end.0, &end.1)?));
+        }
+    }
+    if cases.is_empty() {
+        return Ok(value.clone());
+    }
+    cases.extend(branches_of(value));
+    piecewise(&cases)
+}
+
+/// Whether `base` is one of the `parameters` or an integer power of one
+/// (`x`, `x**2`) (`_power_of_a_parameter`).
+fn power_of_a_parameter(base: &Basic, parameters: &[Basic]) -> bool {
+    let base: &Basic = if base.is_pow() && crate::core::expr::is_integer_class(&base.args()[1]) {
+        &base.args()[0]
+    } else {
+        base
+    };
+    parameters.contains(base)
 }
 
 /// `value`, a closed form of the sum of `f` from `a` to `b`, with a case for
@@ -1697,7 +2334,18 @@ pub fn with_point_cases(value: &Basic, f: &Basic, i: &Basic, a: &Basic, b: &Basi
     let end: Option<(Basic, Basic)> = if undefined { last_of_the_sum(a, b, 0)? } else { None };
     let mut empty: Vec<Basic> = Vec::new();
     for (position, (closed, _)) in branches.iter().enumerate() {
-        let powers: Vec<Basic> = closed.atoms(Some(&|n: &Basic| n.is_pow() && yes(&n.args()[1], Predicate::negative)));
+        // (also the powers of a parameter, or of its square, whose exponent has another one: the sum of
+        // x**k/factorial(k + a) from 1 is x*x**(-a - 1)*(1 - uppergamma(a + 1, x)/gamma(a + 1))*exp(x), which was
+        // nan at x = 0, where the sum is 0; not (1 - x)**(-a), the sum of rf(a, k)*x**k/k!, which is 0 at x = 1 for
+        // re(a) < 0, as the sum)
+        let powers: Vec<Basic> = closed.atoms(Some(&|n: &Basic| {
+            n.is_pow()
+                && (yes(&n.args()[1], Predicate::negative)
+                    || (power_of_a_parameter(&n.args()[0], &parameters)
+                        && !yes(&n.args()[1], Predicate::nonnegative)
+                        && !is_number(&n.args()[1])
+                        && n.args()[1].free_symbols().is_disjoint(&excluded)))
+        }));
         if powers.is_empty() || has_sum(closed) {
             continue;
         }

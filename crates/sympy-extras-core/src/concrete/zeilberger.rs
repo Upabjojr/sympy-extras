@@ -572,7 +572,7 @@ pub fn zeilberger_sum(term: &Basic, limits: &[Basic], n: Option<&Basic>, max_ord
         let rule: HashMap<Basic, Basic> = point.iter().cloned().collect();
         sum_at_point(&f.xreplace(&rule), &k, &lo, &hi, &n, max_order)
     };
-    Ok(Some(crate::concrete::karr::with_special_values_sum(
+    let found: Basic = crate::concrete::karr::with_special_values_sum(
         &solution,
         &f,
         &[k.clone(), n.clone()],
@@ -580,6 +580,10 @@ pub fn zeilberger_sum(term: &Basic, limits: &[Basic], n: Option<&Basic>, max_ord
         &at_point,
         true,
         None,
+    )?;
+    // (a/(a + n), the sum of (-1)**k*binomial(n, k)/binomial(a + k, k) from 0 to n, was 0 at a = 0, n = 0)
+    Ok(Some(crate::concrete::sum_checks::with_cases_at_joint_points(
+        &found, &f, &k, &lo, &hi,
     )?))
 }
 
@@ -696,7 +700,13 @@ fn zeilberger_sum_cases_free(f: &Basic, k: &Basic, lo: &Basic, hi: &Basic, n: &B
     let Some(solution) = solution else {
         return Ok(recurrence_equation(&recurrence));
     };
-    let solution: Basic = nicer(&solution, n)?;
+    let mut solution: Basic = nicer(&solution, n)?;
+    if !infinite {
+        // gamma(n - a + 1)/gamma(1 - a) as RisingFactorial(1 - a, n), defined at the integers a > 0: the sum of
+        // (-1)**k*RisingFactorial(a, k)*binomial(n, k)/factorial(k) from 1 to n was -1 at a = 1, n = 0 (an empty
+        // sum)
+        solution = crate::concrete::sum_checks::with_rising_factorials(&solution, n)?;
+    }
     // the closed form is checked at a few values
     for v in n0..n0 + order as i64 + 3 {
         let at: Basic = int(v);
@@ -714,7 +724,65 @@ fn zeilberger_sum_cases_free(f: &Basic, k: &Basic, lo: &Basic, hi: &Basic, n: &B
             });
         }
     }
-    Ok(Some(solution))
+    if infinite {
+        return Ok(Some(solution));
+    }
+    // the cases at the zero of the base of a power in n: (-1)**n*a*n*(a - 1)**(n - 1), the sum of
+    // k*(-a)**k*binomial(n, k) from 0 to n, is undefined at a = 1, n = 0, an empty sum
+    let below: Basic = below_the_start(&solution, f, k, lo, hi, n, n0)?;
+    Ok(Some(crate::concrete::sum_checks::with_cases_at_zero_powers(
+        &below, f, k, lo, hi,
+    )?))
+}
+
+/// The values of `n` below the start of the recurrence at which a closed form
+/// is compared with the sum (`_BELOW`).
+const BELOW: i64 = 6;
+
+/// `solution`, the sum of `F` from `lo` to `hi(n)` for `n >= n0`, compared
+/// with the sums below `n0` (the empty sum, and those of Karr's convention);
+/// on the condition `n >= m` when it is shown wrong at `m - 1`, the
+/// unevaluated sum below. The sum of `(-1)**k*binomial(n, k)*binomial(n + k,
+/// k)` from 0 to `n` was `(-1)**n`, also at `n = -1`, where the sum is empty;
+/// that of `a**k*k*binomial(n, k)` from 0 to `n + 1` was `a*n*(a + 1)**(n -
+/// 1)` at `n = -2` (`_below_the_start`).
+fn below_the_start(solution: &Basic, f: &Basic, k: &Basic, lo: &Basic, hi: &Basic, n: &Basic, n0: i64) -> R {
+    let nonnegative: bool = is_true(n, Predicate::nonnegative);
+    if nonnegative && n0 <= 0 {
+        return Ok(solution.clone());
+    }
+    let mut lowest: i64 = n0;
+    let mut wrong: bool = false;
+    for v in (n0 - BELOW..n0).rev() {
+        if nonnegative && v < 0 {
+            return Ok(solution.clone());
+        }
+        let point: Basic = int(v);
+        let direct: Basic = direct_sum(&subs(f, n, &point)?, k, lo, &subs(hi, n, &point)?)?;
+        if matches!(direct.head(), Head::Sum) {
+            wrong = true;
+            break;
+        }
+        if has_nan_or_zoo(&direct) {
+            // (no sum there: any value will do)
+            continue;
+        }
+        let at: Basic = subs(solution, n, &point)?;
+        if has_nan_or_zoo(&at) || simplify(&sub(&direct, &at)?)? != Basic::zero() {
+            wrong = true;
+            break;
+        }
+        lowest = v;
+    }
+    if !wrong {
+        return Ok(solution.clone());
+    }
+    let holds: Basic = crate::core::relational::ge(n, &int(lowest))?;
+    let left: Basic = crate::concrete::expr_with_limits::node(Head::Sum, f, &[(k.clone(), lo.clone(), hi.clone())])?;
+    crate::functions::elementary::piecewise::piecewise(&[
+        (solution.clone(), holds),
+        (left, crate::core::logic::true_()),
+    ])
 }
 
 fn ops(e: &Basic) -> PolyResult<i64> {

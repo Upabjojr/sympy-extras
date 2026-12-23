@@ -663,7 +663,7 @@ fn sample(i: usize) -> R {
 
 /// Whether `term` has a pole at an integer of the range
 /// (`_pole_in_range`).
-fn pole_in_range(term: &Basic, k: &Basic, lower: &Basic, upper: &Basic) -> PolyResult<bool> {
+pub(crate) fn pole_in_range(term: &Basic, k: &Basic, lower: &Basic, upper: &Basic) -> PolyResult<bool> {
     let Some(low) = integer_of(lower) else {
         return Ok(false);
     };
@@ -1006,7 +1006,9 @@ pub fn summation(f: &Basic, limits: &[Limit], extensions: &[Basic], auto: bool, 
     } else {
         s
     };
-    if has_sum(&result) {
+    // (the native summation has its cases at the joint points of a parameter and the limit already)
+    let native: bool = !has_sum(&result);
+    if !native {
         result = karr_on_sums(&result, extensions, auto)?;
         if let (true, [(k, a, b)]) = (special_values, limits) {
             // (n*z*(z + 1)**(n - 1), the sum of k*binomial(n, k)*z**k from 1 to n, was nan at n = 0, z = -1)
@@ -1026,7 +1028,12 @@ pub fn summation(f: &Basic, limits: &[Limit], extensions: &[Basic], auto: bool, 
             .collect();
         Ok(Some(summation(&f.xreplace(&rule), &at_limits, extensions, auto, true)?))
     };
-    with_special_values_sum(&result, f, &indices, &bounds, &at_point, true, None)
+    let found: Basic = with_special_values_sum(&result, f, &indices, &bounds, &at_point, true, None)?;
+    match limits {
+        // (after the cases of the values of the parameters alone, which come first)
+        [(k, a, b)] if !native => crate::concrete::sum_checks::with_cases_at_joint_points(&found, f, k, a, b),
+        _ => Ok(found),
+    }
 }
 
 /// The sums of `expr` with one limit evaluated by Karr's algorithm

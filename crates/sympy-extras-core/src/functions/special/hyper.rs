@@ -99,7 +99,11 @@ pub fn hyper_bq(e: &Basic) -> &[Basic] {
 }
 
 /// `hyper(ap, bq, z)` as SymPy builds it: the parameters common to `ap`
-/// and `bq` cancelled, both lists ordered.
+/// and `bq` cancelled, both lists ordered. Not a nonpositive integer, which
+/// SymPy cancels too: the series ends there, the terms beyond being 0/0, and
+/// `hyper((0,), (0,), z)` is 1, not `exp(z)`, the value of the sum of
+/// `(-1)**k*binomial(n, k)/RisingFactorial(a, k)` at `a = 0, n = 0`, where it
+/// was `e`.
 pub fn hyper(ap: &[Basic], bq: &[Basic], z: &Basic) -> PolyResult<Basic> {
     if !evaluate() {
         return Ok(hyper_node(ordered(ap.to_vec()), ordered(bq.to_vec()), z.clone()));
@@ -107,7 +111,8 @@ pub fn hyper(ap: &[Basic], bq: &[Basic], z: &Basic) -> PolyResult<Basic> {
     let mut top: Vec<Basic> = ap.to_vec();
     let mut bottom: Vec<Basic> = Vec::new();
     for b in bq {
-        if let Some(k) = top.iter().position(|a| a == b) {
+        let common: Option<usize> = top.iter().position(|a| a == b);
+        if let Some(k) = common.filter(|_| !nonpositive_integer_node(b)) {
             top.remove(k);
         } else {
             bottom.push(b.clone());
@@ -558,42 +563,24 @@ pub fn radius_of_convergence(e: &Basic) -> PolyResult<Basic> {
 }
 
 /// The radius of the series of the parameters `ap`, `bq`
-/// (`_radius_of_convergence`): equal parameters cancel; a nonpositive
-/// integer numerator ends the series, a nonpositive integer denominator
-/// divides by zero unless some a > b ended it before.
+/// (`_radius_of_convergence`): a nonpositive integer numerator ends the
+/// series, a nonpositive integer denominator divides by zero unless some a >=
+/// b ended it before (equal parameters which are nonpositive integers are not
+/// cancelled by [`hyper`]: the series ends there; the others do not change
+/// the radius).
 fn radius_of(ap: &[Basic], bq: &[Basic]) -> PolyResult<Basic> {
     use crate::core::logic::{and_, false_, not_, or_, true_};
-    use crate::core::relational::{eq, gt, le};
+    use crate::core::relational::{ge, gt, le};
     let may_be_nonpositive_integer =
         |a: &Basic| is_true(a, Predicate::integer) && crate::core::expr::is(a, Predicate::positive) != Some(true);
-    let without = |parameters: &[Basic], parameter: &Basic| -> Vec<Basic> {
-        let mut rest: Vec<Basic> = parameters.to_vec();
-        if let Some(i) = rest.iter().position(|p| p == parameter) {
-            rest.remove(i);
-        }
-        rest
-    };
     let tops: Vec<Basic> = ap.iter().filter(|a| may_be_nonpositive_integer(a)).cloned().collect();
     let bottoms: Vec<Basic> = bq.iter().filter(|b| may_be_nonpositive_integer(b)).cloned().collect();
-    // the pairs which are, or may be, equal: cancelled, in a case of their own
-    let mut cancelled: Vec<(Basic, Basic)> = Vec::new();
-    for a in &tops {
-        for b in &bottoms {
-            let equal: Basic = eq(a, b)?;
-            if equal == true_() {
-                return radius_of(&without(ap, a), &without(bq, b));
-            }
-            if equal != false_() && cancelled.len() < 2 {
-                cancelled.push((radius_of(&without(ap, a), &without(bq, b))?, equal));
-            }
-        }
-    }
     let zero: Basic = Basic::zero();
     let mut defined_parts: Vec<Basic> = Vec::new();
     for b in &bottoms {
         let mut options: Vec<Basic> = vec![gt(b, &zero)?];
         for a in &tops {
-            options.push(and_(&[le(a, &zero)?, gt(a, b)?]));
+            options.push(and_(&[le(a, &zero)?, ge(a, b)?]));
         }
         defined_parts.push(or_(&options));
     }
@@ -606,7 +593,7 @@ fn radius_of(ap: &[Basic], bq: &[Basic]) -> PolyResult<Basic> {
     } else {
         zero.clone()
     };
-    let mut cases: Vec<(Basic, Basic)> = cancelled;
+    let mut cases: Vec<(Basic, Basic)> = Vec::new();
     if defined == false_() {
         cases.push((zero.clone(), true_()));
     } else {
@@ -3421,12 +3408,15 @@ fn reciprocal_gamma(e: &Basic) -> PolyResult<Basic> {
     div(&Basic::one(), &gamma(e)?)
 }
 
-/// The parameters without those common to the two lists (`_cancelled`).
+/// The parameters without those common to the two lists (but for the
+/// nonpositive integers, at which the series ends, as in [`hyper`])
+/// (`_cancelled`).
 fn cancelled(ap: &[Basic], bq: &[Basic]) -> (Vec<Basic>, Vec<Basic>) {
     let mut upper: Vec<Basic> = ap.to_vec();
     let mut lower: Vec<Basic> = Vec::new();
     for b in bq {
-        if let Some(k) = upper.iter().position(|a| a == b) {
+        let common: Option<usize> = upper.iter().position(|a| a == b);
+        if let Some(k) = common.filter(|_| !nonpositive_integer_node(b)) {
             upper.remove(k);
         } else {
             lower.push(b.clone());

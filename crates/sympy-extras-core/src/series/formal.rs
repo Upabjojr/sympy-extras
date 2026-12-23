@@ -1469,7 +1469,9 @@ pub fn coeff_eval(p: &Basic, x: &Basic, n: &Basic) -> R {
         if nv == 0 {
             return constant_term(p, x);
         }
-        return crate::core::expr::coeff(p, &pow(x, &int(nv))?);
+        // (of the expanded polynomial: the coefficients of (x + 1/3)*(x + 1) were 0, and its formal power
+        // series 1/3 + O(x**6); SymPy has the same, with 0 for the constant term too)
+        return crate::core::expr::coeff(&crate::core::function::expand_default(p)?, &pow(x, &int(nv))?);
     }
     Ok(coeff_node(p, x, n))
 }

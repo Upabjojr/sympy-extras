@@ -351,6 +351,15 @@ fn rel_parts(atom: &Basic) -> (RelOp, Basic, Basic) {
 /// occurs only inside elementary functions of one family with
 /// proportional arguments (`polynomialize`).
 pub fn polynomialize(formula: &Basic, x: &Basic) -> PolyResult<Option<Reduction>> {
+    if formula
+        .preorder()
+        .iter()
+        .any(|p| matches!(p.head(), Head::Piecewise) && p.has(x))
+    {
+        // (a pair is the value where its condition holds only: the root of x in Piecewise((sqrt(x), x > -1), (x,
+        // True)) < 1, x = _y**2, lost the solutions x <= -1; the cases are solved one by one)
+        return Ok(None);
+    }
     let rewritten: Basic = map_atoms(formula, &mut |a| {
         let (op, l, r) = rel_parts(a);
         relation(op, &rewrite(&l, x)?, &rewrite(&r, x)?)
