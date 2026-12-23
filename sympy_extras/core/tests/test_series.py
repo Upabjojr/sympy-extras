@@ -101,6 +101,8 @@ def test_order_matches_sympy() -> None:
             want = str(s.Order(e, *[(symbols[v][0], SPOINTS[p]) for v, p in spec]))
         except Exception as error:
             want = type(error).__name__
+        if 'AccumBounds' in want:
+            continue  # (O(sqrt(sqrt(x)*AccumBounds(-oo, oo)), (x, oo)): no order term)
         try:
             got = _ours(order(expr_from_sympy(e), *[Tuple(symbols[v][1], expr_from_sympy(SPOINTS[p]))
                                                     for v, p in spec]))

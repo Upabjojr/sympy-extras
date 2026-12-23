@@ -130,14 +130,14 @@ class Add(AssocOp):
 
     # PORTED FROM SYMPY: sympy/core/add.py:Add._eval_as_leading_term
     def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
-        from .function import _expand_logs, expand_mul
+        from .function import DefinedFunction, _expand_logs, expand_mul
         from .order import order
         from .symbol import Dummy, Symbol as _Symbol
         from sympy_extras.functions.elementary.exponential import Log, log
         from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise_fold
         o = self.getO()
         if o is None:
-            o = order(Integer(0))
+            o = Integer(0)
         old = self.removeO()
         if old.has(Piecewise):
             old = piecewise_fold(old)
@@ -151,12 +151,14 @@ class Add(AssocOp):
         infinite = [t for t in expr._args if t.is_infinite is True]
         _logx: Expr = Dummy('logx') if logx is None else logx
         leading_terms = [t.as_leading_term(x, logx=_logx, cdir=cdir) for t in expr._args]
-        smallest = order(Integer(0))
+        smallest: Expr = Integer(0)
         new_expr: Expr = Integer(0)
         try:
             for term in leading_terms:
                 o_term = order(term, x)
-                if not _order_contains(smallest, o_term):
+                if o_term.is_zero is True:
+                    continue
+                if smallest.is_zero is True or not _order_contains(smallest, o_term):
                     smallest = o_term
                     new_expr = term
                 elif _order_contains(o_term, smallest):
@@ -166,7 +168,9 @@ class Add(AssocOp):
         if logx is None:
             new_expr = new_expr.subs(_logx, log(x))
         is_zero = new_expr.is_zero
-        if is_zero is None:
+        if is_zero is None and not isinstance(new_expr.as_coeff_Mul()[1], DefinedFunction):
+            # (one function is no sum which may cancel, and the simplification of sin(((x + 1)*sqrt(x) + 1)**3)
+            # did not end: limit(exp(-x) - sin((sqrt(x)*(x + 1) + 1)**3), x, oo))
             new_expr = new_expr.trigsimp().cancel()
             is_zero = new_expr.is_zero
         if is_zero is not True and isinstance(new_expr, Add) and _vanishing(new_expr, x):
@@ -485,10 +489,28 @@ def _with_orders(stack: list[Expr]) -> Expr:
         if _absorbs(o, coeff):
             coeff = Integer(0)
             break
+    if order_factors and any(_absorbs_the_sum(o, coeff, newseq2) for o in order_factors):
+        return _raw(sorted(order_factors, key=compare_key))
     terms.sort(key=compare_key)
     if not (isinstance(coeff, Integer) and coeff.p == 0):
         terms.insert(0, coeff)
     return _raw(terms)
+
+
+def _absorbs_the_sum(o: Order, constant: Expr, terms: list[Expr]) -> bool:
+    """Whether the order term at a finite point which is not 0 contains
+    the sum of the terms, which vanishes there though its terms do not
+    (``x - 1`` in ``O(x - 1, (x, 1))``: SymPy tests the terms one by one
+    and keeps them)."""
+    if not terms or len(o.variables) != 1:
+        return False
+    x, point = o.variables[0], o.point[0]
+    if point.is_finite is not True or point.is_zero is not False:
+        return False
+    total = add(constant, *terms)
+    if not isinstance(total, Add) or not total.has(x) or total.subs(x, point).expand().is_zero is not True:
+        return False
+    return _absorbs(o, total)
 
 
 def _absorbed_in_sum(number: Number, rest: Expr, c: Number) -> bool:

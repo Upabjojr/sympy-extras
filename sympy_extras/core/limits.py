@@ -123,6 +123,7 @@ def heuristics(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
     from .power import Pow
     from sympy_extras.functions.elementary._bounds import function_of_bounds
     from sympy_extras.functions.elementary.exponential import Exp, exp
+    from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, Sin, Tan
     rv: Optional[Expr] = None
     if isinstance(z0, Infinity):
         found = limit(e.subs(z, 1 / z), z, Integer(0), "+")
@@ -136,6 +137,12 @@ def heuristics(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
             if not isinstance(a, Expr):
                 return None
             lim = limit(a, z, z0, dir)
+            if isinstance(lim, (Infinity, NegativeInfinity)) and isinstance(e, (Sin, Cos, Tan, Cot, Sec, Csc)) \
+                    and leaves_the_real_axis(a, z, z0, dir):
+                # (cos(log(x)) at 0 from the left: the values cos(log(-x) + I*pi); a bound of the modulus, for the
+                # products with a function which vanishes)
+                bound = wave_bound(e, z, z0, dir)
+                return None if bound is None else AccumBounds(-bound, bound)
             if isinstance(lim, AccumBounds) and isinstance(e, DefinedFunction):
                 # (bounds with an infinite end too: atan(x*sin(x)) accumulates on atan(AccumBounds(-oo, oo)))
                 over = function_of_bounds(type(e), (lim,)) if len(e.args) == 1 else None
@@ -178,6 +185,8 @@ def heuristics(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
         if r:
             rebuilt = e._evaluated(tuple(r))
             rv = as_expr(rebuilt)
+            if _function_at_infinity(rv):
+                return None  # (zeta(-oo) is no value: limit(zeta(1/x), x, 0, '+-') raised "does not exist" with it)
             if isinstance(e, DefinedFunction) and isinstance(rv, type(e)):
                 if any(isinstance(b, AccumBounds) for b in r):
                     return None  # (besselj(0, AccumBounds(-1, 1)))
@@ -357,6 +366,7 @@ class Limit(Expr):
                 return self._doit_with_rules(deep)
             finally:
                 _RULES.depth = 0
+        from .accumbounds import AccumBounds
         # (the value is restored, not decremented: a time limit may end the computation between any two steps)
         outside = _NESTING.depth
         try:
@@ -399,6 +409,9 @@ class Limit(Expr):
                     or not found.free_symbols <= self._expr.free_symbols | self._z0.free_symbols
                     or (found.has(oo, -oo, zoo) and _no_factor(_finite_part(found)))):
                 return self  # (gamma(-oo), uppergamma(-oo, 1) and oo*0: no value)
+            if _NESTING.depth == 1 and self._dir != '+-' and found.has(oo, -oo, AccumBounds) \
+                    and _complex_waves(self._expr, self._z, self._z0, self._dir):
+                return self  # (the bounds of cos(x + I) are those of its modulus)
             if _NESTING.depth == 1 and self._dir != '+-' and not isinstance(found, Limit):
                 from sympy_extras.series.branchcuts import contradicted
                 if contradicted(self._expr, found, self._z, self._z0, self._dir):
@@ -658,9 +671,10 @@ class Limit(Expr):
         if dir == '+-':
             r = limit(e, z, z0, dir='+')
             left = limit(e, z, z0, dir='-')
-            if isinstance(r, Limit) and isinstance(left, Limit):
-                if r.expr == left.expr:
-                    return self
+            if isinstance(r, Limit) or isinstance(left, Limit):
+                # (one side not found is no proof that the sides differ: limit(x*loggamma(1/x), x, 0, '+-') raised
+                # "The limit does not exist" with the unevaluated limit from the left in the message; SymPy too)
+                return self
             if r == left:
                 return left
             if r.is_infinite is True and left.is_infinite is True:
@@ -672,7 +686,14 @@ class Limit(Expr):
         if z0.is_infinite is True:
             cdir_inf = sign(z0)
             cdir_inf = cdir_inf / abs_(cdir_inf)
-            e = e.subs(z, cdir_inf * z)
+            if _has_sign(z) and (cdir_inf == -1 or z.is_positive is not True):
+                # not SymPy's: the variable which goes to +oo is positive, and a negative z kept its assumption
+                # (the limit of m + sqrt(m**2 + 1) at -oo was -oo for a negative m, and is 0)
+                ahead = Dummy('z', positive=True, integer=True) if z.is_integer is True else Dummy('z', positive=True)
+                e = e.subs(z, cdir_inf * ahead)
+                z = ahead
+            else:
+                e = e.subs(z, cdir_inf * z)
             dir = "-"
             z0 = oo
         if deep:
@@ -789,7 +810,15 @@ class Limit(Expr):
             try:
                 coeff = newe.as_leading_term(newz, cdir=cdir)
                 if coeff != newe and (coeff.has(Exp) or coeff.has(Exp1)):
-                    return gruntz(coeff, newz, Integer(0), "-" if re(cdir).is_negative is True else "+")
+                    side = "-" if re(cdir).is_negative is True else "+"
+                    if not _sum_with(coeff, newz):
+                        return gruntz(coeff, newz, Integer(0), side)
+                    # not SymPy's: a sum with a term which has no leading term of the form c*x**e is no leading
+                    # term, the other terms are cut and what they cancel is lost: sqrt(y*exp(-1/y) + y + 1) - 1
+                    # for that expression minus sqrt(y + 1). The function itself, then
+                    through = gruntz(newe, newz, Integer(0), side)
+                    if not isinstance(through, NaN) and not through.has(newz):
+                        return _signed_infinity(through)
                 if _is_number(cdir, -1) and coeff.has(newz) and not isinstance(z0, Infinity):
                     # not SymPy's: from the left the leading term c*(-z)**ex of an exponent with
                     # parameters is no c*z**ex (leadterm refused it, and the limit of
@@ -881,12 +910,13 @@ def _rounded_parts(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[tuple[Opt
     ``None`` without such functions. Their
     rules have the direction of a real argument: the limit of
     ``floor(sqrt(x))`` at 0 from the left was -1."""
-    from sympy_extras.functions.elementary.complexes import Im, Re, Sign
+    from sympy_extras.functions.elementary.complexes import Abs, Arg, Im, Re, Sign
     from sympy_extras.functions.elementary.integers import Ceiling, Floor, Frac
+    from sympy_extras.functions.elementary.trigonometric import atan
     from .evalf import numeric_value
     if z0.is_real is not True or z0.has(z):
         return None
-    kinds = (Floor, Ceiling, Frac, Sign)
+    kinds = (Floor, Ceiling, Frac, Sign, Abs, Arg)
     nodes = [node for node in e.atoms(*kinds) if isinstance(node, kinds) and node.has(z)]
     t = Dummy('t', positive=True)
     rules: dict[Basic, Basic] = {}
@@ -899,6 +929,8 @@ def _rounded_parts(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[tuple[Opt
         if imaginary == 0:
             continue
         if real.has(Re, Im) or imaginary.has(Re, Im):
+            if isinstance(node, (Abs, Arg)):
+                continue
             near = numeric_value(as_expr(moved.subs(t, Rational(1, 10**6))), 100) if moved.free_symbols == {t} else None
             if near is not None and near.imag != 0:
                 return None, t  # (floor(asin(x + 1)): 1 - I, not 1)
@@ -906,6 +938,15 @@ def _rounded_parts(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[tuple[Opt
         if isinstance(node, Sign):
             # (constant in the series: the limit of (sign(x + I) - I)/x at 0 was 0)
             rules[node] = (real + I*imaginary)/(real**2 + imaginary**2)**Rational(1, 2)
+            continue
+        if isinstance(node, Abs):
+            # (the argument itself where its limit is real: the limit of (Abs(-1 + I*x) - 1)/x at 0 was -I)
+            rules[node] = (real**2 + imaginary**2)**Rational(1, 2)
+            continue
+        if isinstance(node, Arg):
+            # (0 where the argument has a positive limit: the limit of arg(x + I*x**2)/x at 0 was 0)
+            if imaginary.is_nonzero is True or real.is_positive is True:
+                rules[node] = 2*atan(imaginary/((real**2 + imaginary**2)**Rational(1, 2) + real))
             continue
         rules[node] = as_expr(node._evaluated((real,))) + I*as_expr(node._evaluated((imaginary,)))
     if not rules:
@@ -1737,6 +1778,102 @@ def _finite_on_the_way(e: Expr, z: Symbol, z0: Expr, dir: str, nonzero: bool) ->
     return coeff.is_zero is False and not coeff.has(nan, zoo)
 
 
+def _has_sign(z: Symbol) -> bool:
+    """Whether the assumptions of ``z`` say something of its sign."""
+    return any(v is not None for v in (z.is_positive, z.is_negative, z.is_nonnegative, z.is_nonpositive))
+
+
+def _sum_with(e: Expr, z: Symbol) -> bool:
+    """Whether a sum with ``z`` occurs in ``e``."""
+    from .add import Add
+    return any(node.has(z) for node in e.atoms(Add))
+
+
+def imaginary_part_on_the_way(a: Expr, z: Symbol, z0: Expr, dir: str) -> tuple[Optional[Expr], Symbol, Expr]:
+    """``(im, t, p)``: the imaginary part of ``a`` on the way of ``z`` to
+    ``z0`` in a positive variable ``t`` which goes to ``p`` (0 or ``oo``);
+    ``im`` is ``None`` when it is not known."""
+    from sympy_extras.functions.elementary.complexes import Im, Re
+    t = Dummy('t', positive=True)
+    way: Expr
+    point: Expr = Integer(0)
+    if isinstance(z0, (Infinity, NegativeInfinity)):
+        way, point = (t if isinstance(z0, Infinity) else -t), oo
+    else:
+        way = z0 - t if dir == '-' else z0 + t
+    moved = as_expr(a.subs(z, way))
+    if moved.is_extended_real is True:
+        return Integer(0), t, point
+    _, imaginary = moved.as_real_imag()
+    return (None if imaginary.has(Re, Im) else imaginary), t, point
+
+
+def leaves_the_real_axis(a: Expr, z: Symbol, z0: Expr, dir: str) -> bool:
+    """Whether the imaginary part of ``a`` is known not to tend to 0 as
+    ``z`` tends to ``z0``."""
+    if a.is_extended_real is True:
+        return False
+    imaginary, t, point = imaginary_part_on_the_way(a, z, z0, dir)
+    if imaginary is None or imaginary.is_zero is True:
+        return False
+    try:
+        end = limit(imaginary, t, point, '+')
+    except (NotImplementedError, ValueError, PoleError):
+        return True
+    return end.is_zero is not True and not (end.free_symbols and end.is_zero is None)
+
+
+def wave_bound(node: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
+    """A bound of the modulus of the sine or cosine ``node`` whose argument
+    goes to an infinity with a bounded imaginary part: ``cosh(c)`` for the
+    limit ``c`` of this; ``None`` for the other functions and arguments."""
+    from sympy_extras.functions.elementary.hyperbolic import cosh
+    from sympy_extras.functions.elementary.trigonometric import Cos, Sin
+    if not isinstance(node, (Sin, Cos)):
+        return None
+    imaginary, t, point = imaginary_part_on_the_way(node.args[0], z, z0, dir)
+    if imaginary is None:
+        return None
+    try:
+        end = limit(imaginary, t, point, '+')
+    except (NotImplementedError, ValueError, PoleError):
+        return None
+    return cosh(end) if end.is_number and end.is_finite is True and not end.has(Limit) else None
+
+
+def _complex_waves(e: Expr, z: Symbol, z0: Expr, dir: str) -> bool:
+    """Whether ``e`` has a trigonometric function whose argument goes to
+    an infinity off the real axis."""
+    from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, Sin, Tan
+    for node in e.atoms(Sin, Cos, Tan, Cot, Sec, Csc):
+        a = node.args[0]
+        if isinstance(a, Expr) and a.has(z) and a.is_extended_real is not True:
+            try:
+                end = limit(a, z, z0, dir)
+            except (NotImplementedError, ValueError, PoleError):
+                continue
+            if isinstance(end, (Infinity, NegativeInfinity)) and leaves_the_real_axis(a, z, z0, dir):
+                return True
+    return False
+
+
+def _known_not_real(a: Expr, z: Symbol, z0: Expr, dir: str) -> bool:
+    """Whether ``a`` is known to have an imaginary part at a point near
+    ``z0`` on the side ``dir``."""
+    from .evalf import numeric_value
+    if a.free_symbols != {z} or a.is_extended_real is True:
+        return False
+    imaginary, t, point = imaginary_part_on_the_way(a, z, z0, dir)
+    if imaginary == 0:
+        return False
+    near = Rational(1, 10**6)
+    way = z0 - near if dir == '-' else z0 + near
+    if point == oo:
+        way = Integer(10**6 if isinstance(z0, Infinity) else -10**6)
+    value = numeric_value(as_expr(a.subs(z, way)), 100)
+    return value is not None and abs(value.imag) > abs(value)*mpmath.mpf(2)**(-80)
+
+
 def _shifted_variable(z: Symbol, z0: Expr, dir: str) -> Symbol:
     """The variable ``h`` of ``z = z0 + h``, which goes to ``0`` from
     ``dir``: ``z`` itself when its assumptions say nothing of its sign,
@@ -1745,7 +1882,7 @@ def _shifted_variable(z: Symbol, z0: Expr, dir: str) -> Symbol:
     ``z`` positive went to ``1`` from the right whatever the direction,
     and ``limit(atanh(u) + log(1 - u)/2, u, 1, '-')`` was ``-log(2)/2``,
     sympy-extras#25)."""
-    if all(v is None for v in (z.is_positive, z.is_negative, z.is_nonnegative, z.is_nonpositive)):
+    if not _has_sign(z):
         return z
     if z.is_extended_real is True and z0.is_extended_real is True and dir in ('+', '-'):
         return Dummy('h', positive=True) if dir == '+' else Dummy('h', negative=True)
@@ -1790,6 +1927,10 @@ def _set_signs(expr: Expr, z: Symbol, z0: Expr, dir: str) -> Expr:
             if sig.is_zero is True:
                 sig = limit(1 / inner, z, z0, dir)
         except NotImplementedError:
+            return expr
+        if sig.is_extended_real is True and sig.is_extended_nonzero is True and _known_not_real(inner, z, z0, dir):
+            # not SymPy's: of a limit which is real the function is not (-1 + I*x at 0): Abs(-1 + I*x) is not
+            # 1 - I*x, and arg(x + I*x**2) is not 0
             return expr
         if sig.is_extended_real is True:
             if sig.is_extended_negative is True:

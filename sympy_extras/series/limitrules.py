@@ -46,7 +46,7 @@ from sympy_extras.core.logic import BooleanFalse, BooleanTrue, true
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import (ComplexInfinity, EulerGamma, I, Infinity, Integer, NaN, NegativeInfinity, Rational, oo, pi,
                                        zoo)
-from sympy_extras.core.power import sqrt
+from sympy_extras.core.power import Pow, sqrt
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras._timeout import attempt
 from sympy_extras.settings import settings
@@ -288,9 +288,9 @@ def _on_the_way(e: Expr, z: Symbol, z0: Expr, dir: str) -> tuple[Expr, Symbol, E
     return as_expr(e.subs(z, z0 - t if dir == '-' else z0 + t)), t, Integer(0)
 
 
-def _modulus(term: Expr) -> Optional[tuple[Expr, bool]]:
+def _modulus(term: Expr, t: Symbol) -> Optional[tuple[Expr, bool]]:
     """The modulus of the product ``term``, and whether it has a factor
-    ``exp(w)`` with ``w`` not real; ``None`` when it is not found."""
+    ``exp(w)`` with ``w`` not real, or such a power; ``None`` when it is not found."""
     from sympy_extras.functions.elementary.complexes import Im, Re, abs_
     from sympy_extras.functions.elementary.exponential import Exp, exp
     factors: list[Expr] = []
@@ -309,6 +309,8 @@ def _modulus(term: Expr) -> Optional[tuple[Expr, bool]]:
             real, imaginary = base.as_real_imag()
             if exponent.is_real is not True or real.has(Re, Im) or imaginary.has(Re, Im):
                 return None
+            # (a power of a negative base with a moving exponent, (-t)**(-1/t), turns as exp(-I*pi/t) does)
+            turns = turns or exponent.has(t)
             factors.append((real**2 + imaginary**2)**(exponent/2))
     return mul(*factors), turns
 
@@ -330,7 +332,9 @@ def modulus_limit(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
     """
     from sympy_extras.functions.elementary.exponential import Exp
     moved, t, point = _on_the_way(e, z, z0, dir)
-    if not any(as_expr(node.args[0]).is_extended_real is not True for node in moved.atoms(Exp) if node.has(t)):
+    if not any(as_expr(node.args[0]).is_extended_real is not True for node in moved.atoms(Exp) if node.has(t)) \
+            and not any(node.exp.has(t) and node.is_extended_real is not True for node in moved.atoms(Pow)
+                        if isinstance(node, Pow)):
         return None
     value = _modulus_limit(Add.make_args(moved), t, point)
     expanded = moved.expand()
@@ -345,7 +349,7 @@ def _modulus_limit(terms: tuple[Expr, ...], t: Symbol, point: Expr) -> Optional[
         if not term.has(t):
             total.append(term)
             continue
-        split = _modulus(term)
+        split = _modulus(term, t)
         if split is None:
             return None
         moduli.append((term, split[0], split[1]))
