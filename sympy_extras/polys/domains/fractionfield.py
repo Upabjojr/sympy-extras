@@ -26,7 +26,7 @@ from typing import Generic, TypeVar
 from sympy_extras.core.add import Add
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.mul import Mul, mul
-from sympy_extras.core.numbers import Integer
+from sympy_extras.core.numbers import Integer, Rational
 from sympy_extras.core.power import Pow, pow
 from sympy_extras.core.symbol import Symbol
 
@@ -162,6 +162,17 @@ class FractionField(Domain[FracElement[T]], Generic[T]):
     def canonical_unit(self, a: FracElement[T]) -> FracElement[T]:
         return self.one if not a.numer else self.invert(a)
 
+    def derivations(self, a: FracElement[T]) -> list[FracElement[T]]:
+        R = self.ring
+        square = R.mul(a.denom, a.denom)
+        return [self.new(R.sub(R.mul(dn, a.denom), R.mul(a.numer, dd)), square)
+                for dn, dd in zip(R.derivations(a.numer), R.derivations(a.denom))]
+
+    def pth_root(self, a: FracElement[T]) -> FracElement[T]:
+        # n/d = n d**(p - 1)/d**p
+        R = self.ring
+        return self.new(R.pth_root(R.mul(a.numer, R.pow(a.denom, self.characteristic - 1))), a.denom)
+
     def numer(self, a: FracElement[T]) -> list[T]:
         return a.numer
 
@@ -178,6 +189,7 @@ class FractionField(Domain[FracElement[T]], Generic[T]):
         if isinstance(K, FractionField) and isinstance(a, FracElement):
             if K == self:
                 return a
+            self._check_characteristic(K)
             return self.from_expr(K.to_expr(a))
         return self.from_ring(self.ring.convert(a, K))
 
@@ -195,6 +207,9 @@ class FractionField(Domain[FracElement[T]], Generic[T]):
         if isinstance(e, Symbol) and e.name == name:
             return self.from_ring([self.ground.one, self.ground.zero])
         if not any(isinstance(s, Symbol) and s.name == name for s in e.free_symbols):
+            if isinstance(e, Rational) and e.q != 1 and not self.ground.is_field:
+                # 1/2 is an element of ZZ(x)
+                return self.new(self.ring.from_int(e.p), self.ring.from_int(e.q))
             c = self.ground.from_expr(e)
             return self.from_ring([] if self.ground.is_zero(c) else [c])
         if isinstance(e, Add):

@@ -207,7 +207,8 @@ def dup_integrate(f: list[T], m: int, K: Domain[T]) -> list[T]:
         if not result:
             continue
         n = len(result)
-        result = [K.exquo(c, K.from_int(n - i)) for i, c in enumerate(result)] + [K.zero]
+        # a zero coefficient stays zero, also where n - i vanishes in the characteristic p
+        result = [c if K.is_zero(c) else K.exquo(c, K.from_int(n - i)) for i, c in enumerate(result)] + [K.zero]
     return dup_strip(result, K)
 
 

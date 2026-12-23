@@ -185,6 +185,9 @@ class GaloisField(Domain[list[int]]):
         """``a**p``."""
         return self.pow(a, self.p)
 
+    def derivations(self, a: list[int]) -> list[list[int]]:
+        return []
+
     def pth_root(self, a: list[int]) -> list[int]:
         """The element whose ``p``-th power is ``a``: ``a**(q/p)``."""
         return self.pow(a, self.order//self.p)
@@ -209,6 +212,7 @@ class GaloisField(Domain[list[int]]):
         if isinstance(K, GaloisField) and isinstance(a, list) and K.modulus == self.modulus and K.p == self.p:
             return [c for c in a if isinstance(c, int)]
         if isinstance(K, (FiniteField, IntegerRing)) and isinstance(a, int):
+            self._check_characteristic(K)
             return self.from_int(a)
         raise ValueError('no conversion from %s to %s' % (K, self.name))
 

@@ -3,10 +3,12 @@
 Over a domain of characteristic zero, Yun's algorithm: with ``g = gcd(f,
 f')``, ``w = f/g`` and ``y = f'/g``, the factor of multiplicity ``i`` is
 ``gcd(w, y - w')`` at step ``i``, with ``w`` and ``y`` replaced by their
-quotients. Over ``GF(p)`` the derivative may vanish (``f`` is then a
-polynomial in ``x**p``, whose ``p``-th root is taken by dropping the
-exponents), so the factors of multiplicities divisible by ``p`` are found
-recursively.
+quotients. In characteristic ``p`` the derivative may vanish (``f`` is then
+a polynomial ``g(x**p)``), so the factors of multiplicities divisible by
+``p`` are found recursively, from the ``p``-th root when the coefficients
+have one, and otherwise (``x**3 + y`` over ``GF(3)(y)``, square-free
+although its derivative vanishes) from the decomposition of ``g``. The
+product of the result is ``f``: over a ring the units go into the content.
 
 Examples
 ========
@@ -35,9 +37,9 @@ from __future__ import annotations
 from typing import TypeVar
 
 from .densearith import dup_exquo, dup_mul, dup_mul_ground, dup_sub
-from .densebasic import dup_LC, dup_degree
+from .densebasic import dup_LC, dup_degree, dup_strip
 from .densetools import dup_decompose_content, dup_diff, dup_monic, dup_primitive
-from .euclidtools import dup_gcd
+from .euclidtools import _canonical, dup_gcd
 
 from .domains.domain import Domain
 
@@ -66,9 +68,16 @@ def dup_sqf_list(f: list[T], K: Domain[T]) -> tuple[T, list[tuple[list[T], int]]
     content, part = dup_sqf_norm_content(f, K)
     if dup_degree(part) <= 0:
         return content, []
-    if K.characteristic == 0:
-        return content, _yun(part, K)
-    return content, _sqf_list_positive_characteristic(part, K, K.characteristic)
+    factors = _yun(part, K) if K.characteristic == 0 else _sqf_list_positive_characteristic(part, K, K.characteristic)
+    if K.is_field:
+        return content, factors
+    # the factors are canonical, so that a unit of the primitive part
+    # (-1 or I in ZZ_I, a rational number in QQ[y]) goes into the content
+    factors = [(_canonical(g, K), i) for g, i in factors]
+    leading = K.one
+    for g, i in factors:
+        leading = K.mul(leading, K.pow(dup_LC(g, K), i))
+    return K.mul(content, K.exquo(dup_LC(part, K), leading)), factors
 
 
 def _yun(f: list[T], K: Domain[T]) -> list[tuple[list[T], int]]:
@@ -93,43 +102,86 @@ def _yun(f: list[T], K: Domain[T]) -> list[tuple[list[T], int]]:
     return factors
 
 
-def _pth_root(f: list[T], p: int, K: Domain[T]) -> list[T]:
-    """``g`` with ``g(x)**p = f(x)`` for ``f`` a polynomial in ``x**p``
-    over a prime field (the coefficients are their own ``p``-th roots)."""
+def _has_pth_root(f: list[T], p: int, K: Domain[T]) -> bool:
+    """Whether ``f`` (primitive, or monic over a field) is a unit times a
+    ``p``-th power."""
     n = dup_degree(f)
-    if n % p:
-        raise ValueError('%s is not a polynomial in x**%d' % (f, p))
-    return [f[i] for i in range(0, n + 1, p)]
+    return (all(K.is_zero(c) or (n - i) % p == 0 for i, c in enumerate(f))
+            and all(K.is_zero(d) for c in f for d in K.derivations(c)))
+
+
+def _pth_root(f: list[T], p: int, K: Domain[T]) -> list[T]:
+    """``g`` with ``g(x)**p = f(x)``: the coefficients of the powers of
+    ``x**p`` replaced by their ``p``-th roots."""
+    return [K.pth_root(f[i]) for i in range(0, dup_degree(f) + 1, p)]
+
+
+def _pth_power_part(f: list[T], K: Domain[T]) -> list[T]:
+    """The product of the irreducible factors of the square-free ``f``
+    (primitive, or monic over a field) whose coefficients are ``p``-th
+    powers up to a common factor: a factor ``q`` divides ``D(f)``, ``D`` a
+    derivation of the coefficients, exactly when it divides ``D(q)``, of
+    lower degree in the variables of the coefficients: when ``D(q) = 0``."""
+    result = f
+    for j in range(len(K.derivations(K.one))):
+        image = dup_strip([K.derivations(c)[j] for c in f], K)
+        if image:
+            result = dup_gcd(result, image, K)
+    return result
 
 
 def _sqf_list_positive_characteristic(f: list[T], K: Domain[T], p: int) -> list[tuple[list[T], int]]:
+    """The square-free decomposition in the characteristic ``p``, of a
+    primitive ``f`` (monic over a field). An irreducible factor ``h`` with
+    ``h' = 0`` exists when ``K`` is not perfect (``x**3 + y`` over
+    ``GF(3)(y)``): it is found through ``f = g(x**p)``, where a factor
+    ``q`` of ``g`` gives an irreducible ``q(x**p)``, or a ``p``-th power
+    when the coefficients of ``q`` are ``p``-th powers."""
+    f = _canonical(f, K)
+    if dup_degree(f) <= 0:
+        return []
     derivative = dup_diff(f, 1, K)
-    factors: list[tuple[list[T], int]] = []
-    if not derivative:
-        # f = g(x**p) = g(x)**p over GF(p)
-        root = _pth_root(f, p, K)
-        for h, i in _sqf_list_positive_characteristic(root, K, p):
-            factors.append((h, i*p))
-        return factors
-    g = dup_gcd(f, derivative, K)
-    w = dup_exquo(f, g, K)
-    # w is the product of the factors with multiplicity prime to p, each once
-    i = 1
-    while dup_degree(w) > 0:
-        g_w = dup_gcd(g, w, K)
-        h = dup_exquo(w, g_w, K)
+    found: dict[int, list[T]] = {}
+
+    def record(h: list[T], i: int) -> None:
         if dup_degree(h) > 0:
-            factors.append((h, i))
-        w = g_w
-        g = dup_exquo(g, g_w, K)
-        i += 1
+            found[i] = dup_mul(found[i], h, K) if i in found else h
+
+    if derivative:
+        g = dup_gcd(f, derivative, K)
+        w = dup_exquo(f, g, K)
+        # w is the product of the separable factors with multiplicity prime to p, each once
+        i = 1
+        while dup_degree(w) > 0:
+            g_w = dup_gcd(g, w, K)
+            record(dup_exquo(w, g_w, K), i)
+            w = g_w
+            g = dup_exquo(g, g_w, K)
+            i += 1
+        g = _canonical(g, K)
+    else:
+        g = f
     if dup_degree(g) > 0:
-        # the remaining factors have multiplicities divisible by p
-        root = _pth_root(g, p, K)
-        for h, j in _sqf_list_positive_characteristic(root, K, p):
-            factors.append((h, j*p))
-    factors.sort(key=lambda item: item[1])
-    return factors
+        # what remains is a polynomial in x**p
+        if _has_pth_root(g, p, K):
+            for h, j in _sqf_list_positive_characteristic(_pth_root(g, p, K), K, p):
+                record(h, j*p)
+        else:
+            for h, j in _sqf_list_positive_characteristic(g[::p], K, p):
+                powers = _canonical(_pth_power_part(h, K), K)
+                record(_inflate(dup_exquo(h, powers, K), p, K), j)
+                if dup_degree(powers) > 0:
+                    record(_canonical(_pth_root(_inflate(powers, p, K), p, K), K), j*p)
+    return [(_canonical(found[i], K), i) for i in sorted(found)]
+
+
+def _inflate(f: list[T], p: int, K: Domain[T]) -> list[T]:
+    """``f(x**p)``."""
+    result: list[T] = []
+    for c in f[:-1]:
+        result.append(c)
+        result.extend(K.zero for _ in range(p - 1))
+    return result + f[-1:]
 
 
 def dup_sqf_part(f: list[T], K: Domain[T]) -> list[T]:
@@ -153,4 +205,9 @@ def dup_sqf_p(f: list[T], K: Domain[T]) -> bool:
         return False
     if dup_degree(f) <= 0:
         return True
-    return dup_degree(dup_gcd(f, dup_diff(f, 1, K), K)) <= 0
+    if dup_degree(dup_gcd(f, dup_diff(f, 1, K), K)) <= 0:
+        return True
+    if K.characteristic == 0 or not K.derivations(K.one):
+        return False
+    # over a field which is not perfect f' vanishes for the irreducible x**p - y too
+    return all(i == 1 for _, i in dup_sqf_list(f, K)[1])

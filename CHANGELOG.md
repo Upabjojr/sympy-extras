@@ -8,6 +8,35 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (polynomials, against the bug dump sympy/sympy#31289)
+
+- Square-free decomposition (`dup_sqf_list`, `DensePoly.sqf_list`): the unit
+  of the primitive part was lost over `ZZ_I` and `QQ[y]` (`-(x + 1)**2` gave
+  the content 1), and over domains of characteristic `p` other than `GF(p)`
+  the coefficients were taken for their own `p`-th roots (`x**3 + y` over
+  `GF(3)(y)`, irreducible, was the cube of `x + y`; `x**3 + a` over `GF(9)`).
+- `dup_discriminant` in a characteristic dividing the degree missed a power
+  of the leading coefficient.
+- The domain `EX` took a coefficient which vanishes only when expanded for a
+  pivot (`nan` in `DomainMatrix.rref`): `EX.from_expr` returns `0` for it.
+- `AlgebraicField.convert` identified the generators `sqrt(2)` and
+  `-sqrt(2)` of two fields with the same minimal polynomial; elements of
+  another characteristic were converted to `GF(p)` and `GF(p**n)`. Both raise
+  `ValueError`.
+- `lcm` of polynomials in several variables has a positive leading
+  coefficient (`lcm(-x - y, x)` is `x**2 + x*y`; SymPy keeps the sign of the
+  product). `Poly(x).exquo(Poly(2, x))` has the domain `QQ`.
+- `Poly(e, x**2)`: a generator which is a power takes the other powers of its
+  base (`Poly(x**4, x**2)` has degree 2, `x` is the square of `sqrt(x)`);
+  `x**3` raises `PolynomialError`.
+- The gcd of sparse polynomials in several variables over `GF(p)` and number
+  fields, conversions such as `x/2` from `ZZ(x)` to `QQ[x]`, `ZZ_I.lcm(0, 0)`
+  and the integral over `GF(p)` of a polynomial with a zero coefficient
+  raised.
+- **Breaking:** `GF(n)` for a composite `n`, a `PolyRing` with a monomial
+  order below `1` (local orders, whose divisions do not end) and
+  `dup_zz_cyclotomic_poly(0)` raise `ValueError`.
+
 ### Fixed (known leftovers, round k7)
 
 - Linear ODEs with constant coefficients had no case at a double

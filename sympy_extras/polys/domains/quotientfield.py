@@ -39,6 +39,7 @@ from typing import Generic, TypeVar
 
 from .. import densearith, densebasic, euclidtools
 from .domain import Domain
+from .finitefield import FiniteField
 
 __all__ = ['QuotientField']
 
@@ -147,6 +148,17 @@ class QuotientField(Domain[list[T]], Generic[T]):
 
     def gcd(self, a: list[T], b: list[T]) -> list[T]:
         return [] if not a and not b else self.one
+
+    def derivations(self, a: list[T]) -> list[list[T]]:
+        if isinstance(self.ground, FiniteField):
+            return []
+        raise NotImplementedError('the p-th powers of %s' % self)
+
+    def pth_root(self, a: list[T]) -> list[T]:
+        if isinstance(self.ground, FiniteField):
+            # the finite field with p**degree elements
+            return self.pow(a, self.characteristic**(self.degree - 1))
+        raise NotImplementedError('p-th roots in %s' % self)
 
     def from_int(self, n: int) -> list[T]:
         return densebasic.dup_strip([self.ground.from_int(n)], self.ground)

@@ -271,7 +271,7 @@ class AlgebraicField(Domain[list[Fraction]]):
 
     def convert(self, a: U, K: Domain[U]) -> list[Fraction]:
         if isinstance(K, AlgebraicField) and isinstance(a, list):
-            if K.minpoly == self.minpoly:
+            if K.minpoly == self.minpoly and K.alpha_expr == self.alpha_expr:
                 return [c for c in a if isinstance(c, Fraction)]
             return self.from_expr(K.to_expr(a))
         if isinstance(K, RationalField) and isinstance(a, Fraction):

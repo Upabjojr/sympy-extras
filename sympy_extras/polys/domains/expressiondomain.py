@@ -2,7 +2,7 @@
 elements are expressions (:class:`~sympy_extras.core.expr.Expr`).
 
 Ported from SymPy's ``sympy.polys.domains.expressiondomain``: an element
-is kept as it is given, and the result of an arithmetic operation is put
+is kept as it is given (``0`` when its normal form is zero), and the result of an arithmetic operation is put
 in the normal form ``cancel(e)`` expanded over products only
 (``expand(deep=False, mul=True, multinomial=False, power_base=False,
 power_exp=False, log=False)``), so that a rational function of the atoms
@@ -170,12 +170,17 @@ class ExpressionDomain(Domain[Expr]):
         return Integer(n)
 
     def convert(self, a: U, K: Domain[U]) -> Expr:
-        return K.to_expr(a)
+        return self.from_expr(K.to_expr(a))
 
     def to_expr(self, a: Expr) -> Expr:
         return a
 
     def from_expr(self, e: Expr) -> Expr:
+        """``e`` itself, or ``0`` when its normal form is zero:
+        ``(a + 1)**2 - a**2 - 2*a - 1`` would be taken for a nonzero
+        element (a pivot, a leading coefficient) otherwise."""
+        if e.args and self.is_zero(self.normal(e)):
+            return _ZERO
         return e
 
 
