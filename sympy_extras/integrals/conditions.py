@@ -59,15 +59,18 @@ from sympy_extras.core.numbers import (ComplexInfinity, I, Infinity, Integer, Na
                                        number_from_fraction, pi)
 from sympy_extras.core.power import Pow
 from sympy_extras.core.relational import Ge, Gt, Le, Lt, Relational, ge, gt, le, lt, ne
+from sympy_extras.core.sorting import default_sort_key
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.complexes import Abs, Arg, Im, Re, abs_, arg, re
+from sympy_extras.functions.elementary.integers import floor
 from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
+from sympy_extras.functions.special.hyper import Hyper
 from sympy_extras.sets.fancysets import Integers
 from sympy_extras.sets.sets import Reals
 
 __all__ = ['ConditionalValue', 'decide', 'combine', 'real_form', 'numerically_equal', 'numerical_verdict',
            'positive', 'canonical', 'symbol_facts', 'with_symbol_facts', 'plain_symbols', 'sample_values',
-           'satisfiable_region', 'without_reciprocals', 'Cases']
+           'satisfiable_region', 'without_reciprocals', 'lower_parameters_defined', 'Cases']
 
 #: the ``(value, condition)`` pairs of a value which is a Piecewise of cases
 Cases = list[tuple[Expr, Boolean]]
@@ -156,6 +159,46 @@ class ConditionalValue:
         if branches is None:
             return ConditionalValue(function(self.value, self.condition), self.condition)
         return ConditionalValue(Piecewise(*[(function(v, c), c) for v, c in branches]), self.condition)
+
+    def restricted(self, function: Callable[[Expr, Boolean], Boolean]) -> ConditionalValue:
+        """The value under ``function(value, condition)`` as well, case by
+        case for a value which is a ``Piecewise`` of cases."""
+        branches = self.cases()
+        if branches is None:
+            return self.with_condition(function(self.value, self.condition))
+        kept = [(v, and_(c, function(v, c))) for v, c in branches]
+        return ConditionalValue(Piecewise(*kept), or_(*[c for _, c in kept]))
+
+
+def lower_parameters_defined(value: Expr) -> list[Boolean]:
+    """The conditions that no lower parameter of a hypergeometric function
+    of ``value`` is 0, -1, -2, ...: the function is not defined there, and
+    a factor ``1/gamma(nu + 1)``, zero, hides it (the bug: the integral of
+    ``x**s*exp(-a*x)*besselj(nu, b*x)`` over ``(0, oo)`` was 0 at ``nu =
+    -2``, ``s = 5/2``; sympy/sympy#31287).
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.functions import gamma, hyper
+    >>> from sympy_extras.integrals.conditions import lower_parameters_defined
+    >>> n, z = symbols('n z')
+    >>> lower_parameters_defined(hyper([1], [n + 1], z)/gamma(n + 1))
+    [Ne(n, floor(n)) | (re(n) + 1 > 0)]
+    """
+    conditions: list[Boolean] = []
+    for node in sorted(value.atoms(Hyper), key=default_sort_key):
+        if not isinstance(node, Hyper):
+            continue
+        for q in node.bq:
+            # (a parameter of the value, not the bound variable of a Subs)
+            if not q.free_symbols or not q.free_symbols <= value.free_symbols or q.is_integer is False \
+                    or re(q).is_positive is True:
+                continue
+            # (q = nu + 1 is an integer when nu is)
+            shifted = add(*[t for t in Add.make_args(q) if not isinstance(t, Integer)])
+            statement = or_(gt(re(q), 0), ne(shifted, floor(shifted)))
+            if statement is not true and statement not in conditions:
+                conditions.append(statement)
+    return conditions
 
 
 def _conjuncts(condition: Boolean) -> tuple[Boolean, ...]:

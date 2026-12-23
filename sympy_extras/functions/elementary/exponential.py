@@ -468,6 +468,15 @@ class Log(DefinedFunction):
             if arg.min.is_zero is True:
                 return accum_bounds(-oo, cls.apply(arg.max))
             return nan
+        if isinstance(arg, Mul) and arg.is_number and any(isinstance(a, ExpPolar) for a in arg.args):
+            # not in SymPy, whose log(2*exp_polar(I*pi)) is log(-2*exp_polar(I*pi)) + I*pi (the rule of the
+            # negative numbers), 2*I*pi too much: the angle of a polar number is that of its exponent
+            from sympy_extras.functions.elementary.complexes import unpolarify
+            modulus = mul(*[a for a in arg.args if not isinstance(a, ExpPolar)])
+            if modulus.is_positive:
+                return add(cls.apply(modulus), *[unpolarify(_expr_of(a.args[0])) for a in arg.args
+                                                 if isinstance(a, ExpPolar)])
+            return None
         if arg.is_number:
             if arg.is_negative:
                 return add(mul(pi, I), cls.apply(mul(Integer(-1), arg)))
