@@ -8,6 +8,12 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Documentation (undefined points)
+
+- `docs/assumptions.md` states the convention of `assumptions.refine.simplify`
+  where a side of a relation is undefined: `Ne(1/x, -1)` excludes `x = 0`, as in
+  `solve`. The behaviour is unchanged.
+
 ### Fixed (time limits)
 
 - A time limit is no longer lost when its timer fires while the limits are

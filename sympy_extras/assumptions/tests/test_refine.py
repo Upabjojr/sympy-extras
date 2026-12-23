@@ -3,12 +3,13 @@ from __future__ import annotations
 from sympy import (S, Q, Eq, Ne, And, Or, Abs, sign, Max, Min, floor, ceiling,
     frac, Piecewise, sqrt, re, im, conjugate, arg, Symbol, Dummy, Rational,
     sin, cos, exp, log, true, false, nan, atan, atan2, Integer, I, pi, gamma,
-    factorial, Integral)
+    factorial, Integral, FiniteSet)
 from sympy.abc import x, y, z, n
 
 from sympy_extras.assumptions.refine_sympy import refine, simplify
 from sympy_extras.assumptions.facts_sympy import element
 from sympy_extras.assumptions.quantifiers_sympy import ForAll, Exists
+from sympy_extras.assumptions.solve_sympy import solve
 
 
 def test_refine_abs() -> None:
@@ -431,3 +432,17 @@ def test_relation_with_the_maximum_of_a_number_which_is_not_real() -> None:
     # where the sides are real the relation is still decided
     assert native_ask(NativeMax(w, 1) > w - 1, w < -1) is True
     assert native_ask(native_sqrt(w) < w + 1, w > 0) is True
+
+
+def test_a_relation_does_not_hold_where_a_side_is_undefined() -> None:
+    # the convention of solve (and of Reduce over the reals), although the substitution gives zoo != -1
+    assert Ne(1/x, -1).subs(x, 0) is true
+    for relation in (Ne(1/x, -1), ~Eq(1/x, -1), Ne(1/x, 0), Ne(1/x**2, 1), 1/x > -1):
+        for domain in (None, S.Reals):
+            found = simplify(relation, domain=domain)
+            assert found.subs(x, 0) is false
+            for value in (-2, -1, Rational(-1, 2), Rational(1, 2), 1, 2):
+                assert found.subs(x, value) == relation.subs(x, value)
+    assert simplify(Ne(1/x, -1)) == And(Ne(x, -1), Ne(x, 0))
+    for relation in (Ne(1/x, -1), ~Eq(1/x, -1)):
+        assert solve(relation, x, domain=S.Reals) == S.Reals - FiniteSet(-1, 0)
