@@ -29,7 +29,8 @@ def _rust_names() -> list[str]:
     import re
     from pathlib import Path
     source = (Path(__file__).parents[2] / 'crates/sympy-extras-core/src/core/parsing.rs').read_text()
-    return re.findall(r'\(Function::\w+, "([^"]+)"\)', source)
+    # (the HyperRep_ names are read in the tables of hyperexpand only: the parser of the Python does not know them)
+    return [name for name in re.findall(r'\(Function::\w+, "([^"]+)"\)', source) if not name.startswith('HyperRep_')]
 
 
 def _normalized(r: Any) -> Any:
@@ -65,3 +66,11 @@ def test_function_names(rust: Any, evaluate: bool) -> None:
             if got == 'SKIP' and expected != 'SKIP':
                 continue
             assert got == expected, (text, evaluate)
+
+
+def test_a_wrong_number_of_arguments_does_not_panic(rust: Any) -> None:
+    from sympy_extras.core import Symbol, true
+    rc = load("sympy_extras_rs.core")
+    for text in ('HyperRep_power1(x)', 'HyperRep_power2(x)', 'HyperRep_atanh(x, 2)', 'airyai(x, 2)', 'marcumq(x)'):
+        with pytest.raises((TypeError, ValueError)):
+            rc.logic_call('parse', [Symbol(text), true])

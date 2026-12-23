@@ -177,7 +177,7 @@ def test_the_value_of_another_case_keeps_its_condition() -> None:
         found = value.subs(at)
         assert found.has(Integral) or found in (oo, -oo), (at, found)
     for u, v in ((-0.5, -2.0), (0.25, 3.0)):
-        found = value.subs({p: Rational(u), q: Rational(v)})
+        found = value.subs({p: Rational(int(4*u), 4), q: Integer(int(v))})
         if not found.has(Integral):
             assert abs(_number(found) - complex(mpmath.quad(lambda w: w**u/(w + v), [0, 1]))) < 1e-9, (u, v)
 

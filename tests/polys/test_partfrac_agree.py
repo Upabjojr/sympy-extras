@@ -70,4 +70,14 @@ def test_full(rust: Any, text: str) -> None:
     rc = load("sympy_extras_rs.core")
     e = parse(text)
     assert isinstance(e, Expr)
-    assert compare(rc, "apart_full", lambda: apart(e, Symbol('x'), full=True), [e], [Symbol('x')])
+    from sympy_extras.core.add import Add
+    try:
+        expected = apart(e, Symbol('x'), full=True)
+    except NotImplementedError as error:
+        with pytest.raises(NotImplementedError) as raised:
+            rc.polytools_call("apart_full", [e], [Symbol('x')])
+        assert str(raised.value) == str(error)
+        return
+    # (as sets of terms: the order in which two RootSums are printed is that of the numbers of their dummies)
+    found = rc.polytools_call("apart_full", [e], [Symbol('x')])
+    assert sorted(str(t) for t in Add.make_args(found)) == sorted(str(t) for t in Add.make_args(expected))

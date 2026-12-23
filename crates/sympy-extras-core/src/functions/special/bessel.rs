@@ -474,6 +474,19 @@ fn raise_to(v: &Complex, wp: usize) -> Complex {
     complex(re.with_precision(wp).value(), im.with_precision(wp).value())
 }
 
+/// The square of the modulus, beyond the range of the `f64`.
+fn modulus_squared(z: &Complex) -> Real {
+    let (re, im) = parts(z);
+    &re * &re + &im * &im
+}
+
+/// `2**(-2*wp)`: the square of the relative size at which an asymptotic
+/// series stops (as an `f64` it stopped every sum at `2**(-1000)`, and the
+/// values at 4000 bits had 1000 right ones).
+fn squared_tolerance(wp: usize) -> Real {
+    real_int(&Int::ONE, wp) >> (2 * wp as isize)
+}
+
 /// The modulus beyond which the asymptotic series of `besselk` reaches
 /// `prec` bits: its smallest term is about `exp(-2|z|)`.
 fn asymptotic_threshold(prec: usize) -> f64 {
@@ -481,7 +494,7 @@ fn asymptotic_threshold(prec: usize) -> f64 {
 }
 
 /// `sqrt(pi/(2z))*exp(-z)*2F0(nu + 1/2, 1/2 - nu; ; -1/(2z))`, the
-/// asymptotic series summed to its smallest term (`Re(z) > 0`).
+/// asymptotic series summed to its smallest term.
 fn besselk_asymptotic(nu: &Complex, z: &Complex, wp: usize) -> Option<Complex> {
     let pi: Complex = numeric_value(&Basic::pi(), wp)?;
     let one: Complex = c_int(1, wp);
@@ -490,23 +503,25 @@ fn besselk_asymptotic(nu: &Complex, z: &Complex, wp: usize) -> Option<Complex> {
     let w: Complex = &(-&one) / &(&c_int(2, wp) * z);
     let mut term: Complex = one.clone();
     let mut total: Complex = one.clone();
-    let mut previous: f64 = f64::INFINITY;
-    let tolerance: f64 = 2f64.powi(-(wp as i32).min(1000));
+    let mut previous: Option<Real> = None;
+    let tolerance: Real = squared_tolerance(wp);
     for k in 0..(4 * wp) {
         let kk: Complex = c_int(k as i64, wp);
         term = &(&(&(&term * &(&a + &kk)) * &(&b + &kk)) * &w) / &(&kk + &one);
-        let size: f64 = modulus_f64(&term);
-        if size > previous {
+        let size: Real = modulus_squared(&term);
+        if previous.as_ref().is_some_and(|p| size > *p) {
             // the series diverges from here: the sum to the smallest term
             break;
         }
         total = &total + &term;
-        previous = size;
-        if size <= tolerance * modulus_f64(&total) {
+        previous = Some(size.clone());
+        if size <= &tolerance * modulus_squared(&total) {
             break;
         }
     }
-    let root: Complex = crate::core::evalf::complex_sqrt(&(&pi / &(&c_int(2, wp) * z)), wp);
+    // (the root of z itself: on the negative axis that of 1/z is on the other side of the cut)
+    let root: Complex =
+        &crate::core::evalf::complex_sqrt(&(&pi / &c_int(2, wp)), wp) / &crate::core::evalf::complex_sqrt(z, wp);
     Some(&(&root * &(-z).exp()) * &total)
 }
 
@@ -518,8 +533,8 @@ fn hankel_terms(nu: &Complex, w: &Complex, alternating: bool, wp: usize) -> Vec<
     let mu: Complex = &c_int(4, wp) * &(nu * nu);
     let mut terms: Vec<Complex> = vec![one.clone()];
     let mut term: Complex = one.clone();
-    let mut previous: f64 = f64::INFINITY;
-    let tolerance: f64 = 2f64.powi(-(wp as i32).min(1000));
+    let mut previous: Option<Real> = None;
+    let tolerance: Real = squared_tolerance(wp);
     let inverse: Complex = &one / w;
     for k in 1..(4 * wp as i64) {
         let odd: Complex = c_int((2 * k - 1) * (2 * k - 1), wp);
@@ -528,12 +543,12 @@ fn hankel_terms(nu: &Complex, w: &Complex, alternating: bool, wp: usize) -> Vec<
         if alternating {
             term = -&term;
         }
-        let size: f64 = modulus_f64(&term);
-        if size > previous {
+        let size: Real = modulus_squared(&term);
+        if previous.as_ref().is_some_and(|p| size > *p) {
             break;
         }
         terms.push(term.clone());
-        previous = size;
+        previous = Some(size.clone());
         if size <= tolerance {
             break;
         }
@@ -606,7 +621,7 @@ pub fn bessel_value(f: Function, values: &[Complex], prec: usize) -> Option<Comp
         }
         Function::BesselJ => Some(finish(&regular(&nu, &z, -1, wp)?, prec, real_regular)),
         Function::BesselI => Some(finish(&regular(&nu, &z, 1, wp)?, prec, real_regular)),
-        Function::BesselK if parts(&z).0 > Real::ZERO && modulus_f64(&z) > asymptotic_threshold(prec) => {
+        Function::BesselK if modulus_f64(&z) > asymptotic_threshold(prec) => {
             // mpmath's 2F0 form for a large argument: the difference of the
             // regular functions cancels exponentially large terms
             Some(finish(
@@ -915,6 +930,9 @@ pub fn airy_value(f: Function, values: &[Complex], prec: usize) -> Option<Comple
     use crate::functions::special::gamma_numeric::gamma;
     use crate::functions::special::hyper::hyper_value;
     let real: bool = is_real(&values[0]);
+    if let Some(found) = airy_large(f, &values[0], prec) {
+        return Some(finish(&found, prec, real));
+    }
     let mut wp: usize = prec + 60;
     for _ in 0..4 {
         let raise = |v: &Complex| {
@@ -959,6 +977,155 @@ pub fn airy_value(f: Function, values: &[Complex], prec: usize) -> Option<Comple
         } else {
             wp * 2
         };
+    }
+    None
+}
+
+/// `Ai(z)` (or `Ai'(z)` with `derivative`) for `|arg(z)| <= 2*pi/3` by the
+/// asymptotic series in `zeta = 2/3*z**(3/2)`: `exp(-zeta)/(2*sqrt(pi)*z**(1/4))
+/// *sum((-1)**k*u_k/zeta**k)` and `-z**(1/4)*exp(-zeta)/(2*sqrt(pi))
+/// *sum((-1)**k*v_k/zeta**k)`, `u_k = (6k - 5)(6k - 3)(6k - 1)/(216k(2k - 1))
+/// *u_{k-1}`, `v_k = -(6k + 1)/(6k - 1)*u_k` (DLMF 9.7).
+fn airy_series_at_infinity(derivative: bool, z: &Complex, wp: usize) -> Option<Complex> {
+    use crate::core::evalf::complex_sqrt;
+    let root: Complex = complex_sqrt(z, wp);
+    let zeta: Complex = &(&(&c_int(2, wp) * z) * &root) / &c_int(3, wp);
+    if parts(&zeta).0.to_f64().value().abs() > LARGEST_EXPONENT {
+        return None;
+    }
+    let inverse: Complex = &c_int(-1, wp) / &zeta;
+    let tolerance: Real = squared_tolerance(wp);
+    let mut u: Complex = c_int(1, wp);
+    let mut total: Complex = c_int(1, wp);
+    let mut previous: Option<Real> = None;
+    for k in 1..(4 * wp as i64) {
+        let scale: Real = real_int(&Int::from((6 * k - 5) * (6 * k - 3) * (6 * k - 1)), wp)
+            / real_int(&Int::from(216 * k * (2 * k - 1)), wp);
+        u = &(&u * &inverse) * &complex_real_of(scale, wp);
+        let term: Complex = if derivative {
+            let ratio: Real = real_int(&Int::from(-(6 * k + 1)), wp) / real_int(&Int::from(6 * k - 1), wp);
+            &u * &complex_real_of(ratio, wp)
+        } else {
+            u.clone()
+        };
+        let size: Real = modulus_squared(&term);
+        if previous.as_ref().is_some_and(|p| size > *p) {
+            break;
+        }
+        total = &total + &term;
+        previous = Some(size.clone());
+        if size <= tolerance {
+            break;
+        }
+    }
+    let quarter: Complex = complex_sqrt(&root, wp);
+    let pi: Complex = numeric_value(&Basic::pi(), wp)?;
+    let scale: Complex = &c_int(2, wp) * &complex_sqrt(&pi, wp);
+    let decay: Complex = (-&zeta).exp();
+    Some(if derivative {
+        &(&(-&(&quarter * &decay)) / &scale) * &total
+    } else {
+        &(&decay / &(&scale * &quarter)) * &total
+    })
+}
+
+/// The largest exponent of `e` in an Airy value: beyond it the binary
+/// exponents of dashu's floats overflow (mpmath's are unbounded).
+const LARGEST_EXPONENT: f64 = 1e18;
+
+/// `exp(i*pi*k/6)`.
+fn twelfth_root(k: i64, wp: usize) -> Option<Complex> {
+    let pi: Complex = numeric_value(&Basic::pi(), wp)?;
+    let i: Complex = complex(real_int(&Int::ZERO, wp), real_int(&Int::ONE, wp));
+    Some((&(&(&pi * &c_int(k, wp)) / &c_int(6, wp)) * &i).exp())
+}
+
+/// The value of an Airy function of a large argument, `None` where the
+/// asymptotic series does not reach the precision (its smallest term is
+/// about `exp(-2|zeta|)`). Beyond `|arg(z)| = 2*pi/3` the functions are
+/// combinations of `Ai` in the other sectors (DLMF 9.2.10-9.2.14; the
+/// lower half-plane by conjugation): `Ai(z) = -w*Ai(z*w) - conj(w)*Ai(z*
+/// conj(w))` and `Bi(z) = exp(-I*pi/6)*Ai(z*w) + exp(I*pi/6)*Ai(z*conj(w))`
+/// with `w = exp(-2*I*pi/3)`, `Bi(z) = 2*exp(-I*pi/6)*Ai(z*w) + I*Ai(z)`
+/// for `0 <= arg(z) <= 2*pi/3`. (The `0F1` series lose `2|zeta|` bits:
+/// `airyai(30)` took 0.3 s, `airyai(101)` had no value, and the quadrature
+/// of `airyai(x)**2` over `(0, oo)` a minute.)
+fn airy_large(f: Function, z: &Complex, prec: usize) -> Option<Complex> {
+    let size: f64 = modulus_f64(z);
+    let zeta: f64 = 2.0 / 3.0 * size * size.sqrt();
+    let reached: f64 = 2.0 * zeta / std::f64::consts::LN_2 - 10.0;
+    if !zeta.is_finite() || reached < (prec + 20) as f64 {
+        return None;
+    }
+    let (re, im) = parts(z);
+    let lower: bool = im < Real::ZERO;
+    let derivative: bool = matches!(f, Function::AiryAiPrime | Function::AiryBiPrime);
+    let first_kind: bool = matches!(f, Function::AiryAi | Function::AiryAiPrime);
+    // the bits of the phase and of the exponent, and those lost near a zero
+    let mut wp: usize = prec + 40 + zeta.log2().max(0.0).ceil() as usize;
+    for _ in 0..4 {
+        let point: Complex = raise_to(
+            &if lower {
+                complex(re.clone(), -im.clone())
+            } else {
+                z.clone()
+            },
+            wp,
+        );
+        let (x, y) = parts(&point);
+        let inner: bool = y.to_f64().value().atan2(x.to_f64().value()) <= 2.0 * std::f64::consts::FRAC_PI_3;
+        let ai = |k: i64| airy_series_at_infinity(derivative, &(&point * &twelfth_root(k, wp)?), wp);
+        // the derivative of Ai(z*exp(I*pi*k/6)) has the factor exp(I*pi*k/6)
+        let factor = |own: i64, k: i64| twelfth_root(own + if derivative { k } else { 0 }, wp);
+        let terms: Vec<Complex> = if first_kind && inner {
+            vec![airy_series_at_infinity(derivative, &point, wp)?]
+        } else if first_kind {
+            vec![-&(&factor(-4, -4)? * &ai(-4)?), -&(&factor(4, 4)? * &ai(4)?)]
+        } else if inner {
+            let i: Complex = twelfth_root(3, wp)?;
+            vec![
+                &(&c_int(2, wp) * &factor(-1, -4)?) * &ai(-4)?,
+                &i * &airy_series_at_infinity(derivative, &point, wp)?,
+            ]
+        } else {
+            vec![&factor(-1, -4)? * &ai(-4)?, &factor(1, 4)? * &ai(4)?]
+        };
+        let mut value: Complex = c_int(0, wp);
+        for t in &terms {
+            value = &value + t;
+        }
+        // (of a real argument the imaginary parts cancel: the real part is the value)
+        let kept: Real = if is_real(z) {
+            let a: Real = parts(&value).0;
+            &a * &a
+        } else {
+            modulus_squared(&value)
+        };
+        let mut largest: Real = modulus_squared(&terms[0]);
+        for t in &terms[1..] {
+            let s: Real = modulus_squared(t);
+            if s > largest {
+                largest = s;
+            }
+        }
+        let share: f64 = if largest == Real::ZERO {
+            1.0
+        } else {
+            (kept / largest).to_f64().value()
+        };
+        let lost: f64 = if share > 0.0 {
+            (-share.log2() / 2.0).max(0.0)
+        } else {
+            600.0
+        };
+        if lost + (prec + 20) as f64 > reached {
+            return None;
+        }
+        if lost + ((prec + 20) as f64) + zeta.log2().max(0.0) < wp as f64 {
+            let (a, b) = parts(&value);
+            return Some(if lower { complex(a, -b) } else { value });
+        }
+        wp += lost.ceil() as usize + 20;
     }
     None
 }

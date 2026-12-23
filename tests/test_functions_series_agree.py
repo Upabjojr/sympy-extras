@@ -4,13 +4,14 @@ de575688, 4c13c356, 894183f5, 455e5c1c) against the Python: the examples of
 their regression tests."""
 from __future__ import annotations
 
+import math
 from typing import Any, Callable
 
 import mpmath
 import pytest
 
 import sympy_extras.functions as fn
-from sympy_extras.core import E, Float, I, Integer, Rational, Symbol, Tuple, expand, oo, pi, sqrt
+from sympy_extras.core import E, Float, GoldenRatio, I, Integer, Rational, Symbol, Tuple, expand, oo, pi, sqrt
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.order import order
 
@@ -149,6 +150,9 @@ def test_limits_of_sequences() -> None:
     for e in (fn.fibonacci(n)**(1/n), (2**n + 3**n)**(1/n), n**3/2**n):
         found = rc.logic_call('limit_seq', [Symbol('limit'), e, n, Integer(5)])
         want = limit_seq(e, n)
+        if want is None and 'fibonacci' in str(e):
+            assert found == GoldenRatio  # (Python may have no value: its own test accepts both)
+            continue
         assert str(found) == ('NONE' if want is None else str(want)), e
 
 
@@ -210,6 +214,9 @@ def test_float_values_are_exact_binary_numbers() -> None:
                 assert want is not None and len(parts.args) == 2, (f, point)
                 got = complex(float(parts.args[0].p)/float(parts.args[0].q), float(parts.args[1].p)/float(parts.args[1].q))
                 assert abs(got - want) <= 1e-12*abs(want), (f, point, digits)
+    # a function which takes no float in the core is evaluated at the exact number
+    logarithm = rc.logic_call('evalf', [fn.log(x), Integer(15), Tuple(Tuple(x, Float('1.001')))])
+    assert abs(float(logarithm)/math.log(1.001) - 1) < 1e-12
     # an exact zero stays exact, a symbol left stays
     y = Symbol('y')
     assert rc.logic_call('evalf', [x - x, Integer(15), Tuple(Tuple(x, Float(2.0)))]) == 0

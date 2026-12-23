@@ -496,16 +496,69 @@ fn lower_series(a: &Complex, x: &Complex, wp: usize) -> Complex {
     total
 }
 
+/// `sum((a - 1)(a - 2)...(a - k)/x**k)`, the asymptotic series of
+/// `uppergamma(a, x)*exp(x)*x**(1 - a)` at a large `x`; `None` where its
+/// terms grow before they are below `2**(-wp)`.
+pub(super) fn upper_tail(a: &Complex, x: &Complex, wp: usize) -> Option<Complex> {
+    if modulus(x) * 1.443 < wp as f64 {
+        // (the smallest term is about exp(-|x|))
+        return None;
+    }
+    let mut term: Complex = c_int(1, wp);
+    let mut total: Complex = c_int(1, wp);
+    let mut previous: f64 = 0.0;
+    for k in 1..400_000i64 {
+        term = &(&term * &(a - &c_int(k, wp))) / x;
+        // (the logarithm: the terms are below the range of the f64)
+        let size: f64 = crate::integrals::quadrature::log2_size(&parts(&term));
+        if size < -((wp + 5) as f64) {
+            return Some(&total + &term);
+        }
+        if size > previous {
+            return None;
+        }
+        total = &total + &term;
+        previous = size;
+    }
+    None
+}
+
+/// The largest exponent of `e` in a value: dashu's exponents are machine
+/// words, mpmath's are unbounded.
+pub(super) const LARGEST_EXPONENT: f64 = 1e15;
+
+/// `uppergamma(a, x) = x**(a - 1)*exp(-x)*(1 + (a - 1)/x + ...)` of a large
+/// `x` with `re(x) >= 0` (the bug: no value beyond 2000, three seconds at
+/// 1500).
+fn upper_gamma_large(a: &Complex, x: &Complex, prec: usize) -> Option<Complex> {
+    let (re, _) = parts(x);
+    if re < Real::ZERO || re.to_f64().value() > LARGEST_EXPONENT {
+        return None;
+    }
+    let wp: usize = prec + 40 + (modulus(a) + 2.0).log2() as usize + modulus(x).log2().max(0.0) as usize;
+    let (a, x) = (raise_to(a, wp), raise_to(x, wp));
+    let tail: Complex = upper_tail(&a, &x, wp)?;
+    let scale: Complex = (&(&(&a - &c_int(1, wp)) * &x.ln()) - &x).exp();
+    Some(&scale * &tail)
+}
+
 /// mpmath's `gammainc(a, 0, x)`, the lower incomplete gamma; `None` at a
 /// pole of `gamma(a)`.
 pub fn lower_gamma(a: &Complex, x: &Complex, prec: usize) -> Option<Complex> {
     if is_zero_complex(x) {
         return Some(complex(real_int(&Int::ZERO, prec), real_int(&Int::ZERO, prec)));
     }
-    if is_pole(a) || modulus(x) > 2000.0 {
+    if is_pole(a) {
         return None;
     }
     let real: bool = parts(a).1 == Real::ZERO && parts(x).1 == Real::ZERO && parts(x).0 > Real::ZERO;
+    if let Some(upper) = upper_gamma_large(a, x, prec) {
+        let wp: usize = prec + 40;
+        return Some(finish(&(&gamma(&raise_to(a, wp), wp)? - &upper), prec, real));
+    }
+    if modulus(x) > 2000.0 {
+        return None;
+    }
     let wp: usize = prec + 40 + (modulus(x) * 1.443) as usize;
     let (a, x) = (raise_to(a, wp), raise_to(x, wp));
     let power: Complex = (&a * &x.ln()).exp();
@@ -524,10 +577,13 @@ pub fn upper_gamma(a: &Complex, x: &Complex, prec: usize) -> Option<Complex> {
         }
         return None;
     }
+    let real: bool = ai == Real::ZERO && parts(x).1 == Real::ZERO && parts(x).0 > Real::ZERO;
+    if let Some(value) = upper_gamma_large(a, x, prec) {
+        return Some(finish(&value, prec, real));
+    }
     if modulus(x) > 2000.0 {
         return None;
     }
-    let real: bool = ai == Real::ZERO && parts(x).1 == Real::ZERO && parts(x).0 > Real::ZERO;
     let wp: usize = prec + 40 + (modulus(x) * 1.443) as usize * 2;
     let (aa, xx) = (raise_to(a, wp), raise_to(x, wp));
     let value: Complex = if is_pole(a) {

@@ -370,6 +370,16 @@ pub fn quadrature_with(
     crate::timeout::check()?;
     let ends: Vec<f64> = finer.iter().filter_map(point_value).map(to_f64).collect();
     let bounded: bool = lo.is_finite() && hi.is_finite();
+    if !singular.is_empty() {
+        if let (Point::Finite(l), Point::Finite(h)) = (&lo, &hi) {
+            if l == h {
+                // every node of an empty range is its singular point, where mpmath's integrand raises
+                // ZeroDivisionError: nothing is checked (the bug: 1/sqrt((x - a)*(b - x)) at the sample a = b
+                // gave 0, against which the value of the integral has no number)
+                return Ok(None);
+            }
+        }
+    }
     for u in &singular {
         let u: f64 = to_f64(u);
         if !ends.iter().any(|p| (u - p).abs() < 1e-10 * (1.0 + p.abs())) && !(u.abs() > 1e10 && !bounded) {

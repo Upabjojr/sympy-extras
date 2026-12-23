@@ -7,7 +7,9 @@
 //! numerically, the precision doubled until one factor is far smaller than
 //! the others. The atoms: the rationals, `I`, the golden ratio, the
 //! tribonacci constant, and `cos`, `sin`, `tan`, `exp(I*pi*c)` at rational
-//! multiples `c` of `pi`. Only numbers (no `AlgebraicNumber` in the core).
+//! multiples `c` of `pi`; the root objects (`CRootOf`, `IndexedRoot`) have
+//! their irreducible polynomial. Only numbers (no `AlgebraicNumber` in the
+//! core).
 
 // PORTED FROM SYMPY: sympy/polys/numberfields/minpoly.py (_minpoly_tan and
 // the composition by resultants) (SymPy 1.14), through sympy_extras; BSD
@@ -82,6 +84,9 @@ fn minpoly(e: &Basic) -> PolyResult<Vec<Int>> {
     if let Some(v) = e.as_rational() {
         return Ok(vec![denom(v), -numer(v)]);
     }
+    if let Some(found) = root_object(e)? {
+        return Ok(found);
+    }
     match e.head() {
         Head::ImaginaryUnit => return Ok(ints(&[1, 0, 1])),
         Head::GoldenRatio => return Ok(ints(&[1, -1, -1])),
@@ -119,6 +124,17 @@ fn minpoly(e: &Basic) -> PolyResult<Vec<Int>> {
         return choose_factor(&f, e);
     }
     Err(not_algebraic(e))
+}
+
+/// The minimal polynomial of a root object (the native `CRootOf`, an
+/// `IndexedRoot` with rational coefficients): its irreducible polynomial;
+/// `None` for any other expression (`_root_object`).
+fn root_object(e: &Basic) -> PolyResult<Option<Vec<Int>>> {
+    match e.head() {
+        Head::ComplexRootOf(_) => Ok(Some(crate::polys::complexrootof::address(e)?.0)),
+        Head::IndexedRoot => Ok(crate::polys::cad::indexedroot::algebraic_of(e)?.map(|a| a.minpoly())),
+        _ => Ok(None),
+    }
 }
 
 /// `(p, q)` with the argument `p/q*pi` (`p/q*I*pi` when `imaginary`).

@@ -366,6 +366,8 @@ pub fn regular_form(e: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
 /// The evaluating function of a function head (`cls.apply`).
 /// `args` are the arguments of the node (two for `atan2`, one otherwise).
 pub fn apply_function(f: Function, args: &[Basic]) -> PolyResult<Basic> {
+    use crate::error::PolyError;
+    let wrong_number = |f: Function, n: usize| PolyError::Type(format!("{} does not take {} arguments", f.name(), n));
     if f == Function::LambertW {
         return elementary::exponential::lambertw(&args[0], args.get(1));
     }
@@ -502,7 +504,7 @@ pub fn apply_function(f: Function, args: &[Basic]) -> PolyResult<Basic> {
         | Function::Erfinv
         | Function::Erfcinv
         | Function::Erf2
-        | Function::Erf2inv => unreachable!("evaluated above with all their arguments"),
+        | Function::Erf2inv => Err(wrong_number(f, args.len())),
         Function::Expint
         | Function::Ei
         | Function::Si
@@ -512,24 +514,20 @@ pub fn apply_function(f: Function, args: &[Basic]) -> PolyResult<Basic> {
         | Function::LogIntegral
         | Function::OffsetLogIntegral
         | Function::FresnelS
-        | Function::FresnelC => unreachable!("evaluated above with all their arguments"),
-        Function::Beta | Function::BetaInc | Function::BetaIncRegularized => {
-            unreachable!("evaluated above with all their arguments")
-        }
+        | Function::FresnelC => Err(wrong_number(f, args.len())),
+        Function::Beta | Function::BetaInc | Function::BetaIncRegularized => Err(wrong_number(f, args.len())),
         Function::Atan2
         | Function::Max
         | Function::Min
         | Function::DiracDelta
         | Function::Heaviside
-        | Function::LambertW => {
-            unreachable!("evaluated above with all their arguments")
-        }
+        | Function::LambertW => Err(wrong_number(f, args.len())),
         Function::Factorial
         | Function::Binomial
         | Function::RisingFactorial
         | Function::FallingFactorial
         | Function::Subfactorial
-        | Function::Factorial2 => unreachable!("evaluated above with all their arguments"),
+        | Function::Factorial2 => Err(wrong_number(f, args.len())),
         Function::Zeta
         | Function::DirichletEta
         | Function::PolyLog
@@ -538,7 +536,7 @@ pub fn apply_function(f: Function, args: &[Basic]) -> PolyResult<Basic> {
         | Function::Stieltjes
         | Function::Mod
         | Function::KroneckerDelta
-        | Function::LeviCivita => unreachable!("evaluated above with all their arguments"),
+        | Function::LeviCivita => Err(wrong_number(f, args.len())),
         Function::Catalan
         | Function::Fibonacci
         | Function::Lucas
@@ -561,14 +559,12 @@ pub fn apply_function(f: Function, args: &[Basic]) -> PolyResult<Basic> {
         | Function::KroneckerSymbol
         | Function::Tribonacci
         | Function::Motzkin
-        | Function::Andre => unreachable!("evaluated above with all their arguments"),
+        | Function::Andre => Err(wrong_number(f, args.len())),
         Function::Gamma | Function::LogGamma | Function::PolyGamma | Function::DiGamma | Function::TriGamma => {
-            unreachable!("evaluated above with all their arguments")
+            Err(wrong_number(f, args.len()))
         }
-        Function::SingularityFunction => unreachable!("evaluated above with all their arguments"),
-        Function::AppellF1 | Function::QPochhammer | Function::Coeff => {
-            unreachable!("evaluated above with all their arguments")
-        }
+        Function::SingularityFunction => Err(wrong_number(f, args.len())),
+        Function::AppellF1 | Function::QPochhammer | Function::Coeff => Err(wrong_number(f, args.len())),
         Function::BesselJ
         | Function::BesselY
         | Function::BesselI
@@ -596,8 +592,8 @@ pub fn apply_function(f: Function, args: &[Basic]) -> PolyResult<Basic> {
         | Function::HyperRepSqrts2
         | Function::HyperRepLog2
         | Function::HyperRepCosasin
-        | Function::HyperRepSinasin => unreachable!("evaluated above with all their arguments"),
-        Function::Ynm | Function::Znm => unreachable!("evaluated above with all their arguments"),
+        | Function::HyperRepSinasin => Err(wrong_number(f, args.len())),
+        Function::Ynm | Function::Znm => Err(wrong_number(f, args.len())),
         Function::Legendre
         | Function::ChebyshevT
         | Function::ChebyshevU
@@ -607,15 +603,13 @@ pub fn apply_function(f: Function, args: &[Basic]) -> PolyResult<Basic> {
         | Function::Jacobi
         | Function::Gegenbauer
         | Function::AssocLegendre
-        | Function::HermiteProb => unreachable!("evaluated above with all their arguments"),
+        | Function::HermiteProb => Err(wrong_number(f, args.len())),
         Function::EllipticK | Function::EllipticF | Function::EllipticE | Function::EllipticPi => {
-            unreachable!("evaluated above with all their arguments")
+            Err(wrong_number(f, args.len()))
         }
         Function::MathieuS | Function::MathieuC | Function::MathieuSPrime | Function::MathieuCPrime => {
-            unreachable!("evaluated above with all their arguments")
+            Err(wrong_number(f, args.len()))
         }
-        Function::LowerGamma | Function::UpperGamma | Function::MultiGamma => {
-            unreachable!("evaluated above with all their arguments")
-        }
+        Function::LowerGamma | Function::UpperGamma | Function::MultiGamma => Err(wrong_number(f, args.len())),
     }
 }

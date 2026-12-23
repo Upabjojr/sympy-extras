@@ -65,3 +65,15 @@ def test_edge_cases(rust: Any) -> None:
               cos(pi/7), exp(2*I*pi/5), pi, E, log(2), cos(1), sqrt(2)**Rational(1, 2), 1/(sqrt(2) - 1), y + 1,
               Integer(0)**-1, (sqrt(2) + sqrt(3))**Rational(-2, 3)]:
         compare(rc, "minimal_polynomial", lambda: minimal_polynomial(e, x), [e], [x])
+
+
+def test_root_objects(rust: Any) -> None:
+    from sympy_extras.core import Integer, Symbol, sqrt
+    from sympy_extras.polys.complexrootof import CRootOf
+    from sympy_extras.polys.numberfields.minpoly import minimal_polynomial
+    rc = load("sympy_extras_rs.core")
+    x, s = Symbol('x'), Symbol('s')
+    root = CRootOf(s**3 - 4*s + 1, 0)
+    for e in [root, CRootOf(s**5 - s - 1, 0), CRootOf(s**5 - s - 1, 3), root + 1, 2*root, root**2, root*sqrt(2),
+              root**3 - 4*root + 1, root/Integer(3)]:
+        assert compare(rc, "minimal_polynomial", lambda: minimal_polynomial(e, x), [e], [x])

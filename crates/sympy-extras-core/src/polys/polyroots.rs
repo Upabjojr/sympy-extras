@@ -636,7 +636,9 @@ fn cleared_primitive(f: &Poly) -> PolyResult<Basic> {
         .rep
         .ring
         .from_dict(scaled.into_iter().map(|(m, c)| (m, c / &divisor)).collect());
-    let p: Poly = Poly::new_rep(rep, f.gens.clone(), f.domain.clone(), f.den.clone());
+    // (without the common denominator in the parameters: with it a*x**4 + x**2 + 1 kept 1/a in its monic form, no
+    // polynomial in x and a)
+    let p: Poly = Poly::new_rep(rep, f.gens.clone(), f.domain.clone(), None);
     let mut content: Basic = Basic::one();
     if !f.domain.params.is_empty() {
         content = parameter_content(&p)?;
@@ -1187,9 +1189,21 @@ pub fn roots_quartic(f: &Poly) -> PolyResult<Vec<Basic>> {
     if is_false(&p, Predicate::zero) {
         return answers(&y2);
     }
-    Err(not_ported(
-        "Piecewise (the roots of a quartic whose resolvent may vanish)",
-    ))
+    use crate::functions::elementary::piecewise::{expr_cond_pair, piecewise_node};
+    let vanishing: Basic = Basic::new(
+        Head::Relational(crate::core::basic::RelOp::Eq),
+        vec![p.clone(), Basic::zero()],
+    );
+    Ok(answers(&y1)?
+        .iter()
+        .zip(&answers(&y2)?)
+        .map(|(a1, b2)| {
+            piecewise_node(vec![
+                expr_cond_pair(a1, &vanishing),
+                expr_cond_pair(b2, &crate::core::logic::true_()),
+            ])
+        })
+        .collect())
 }
 
 /// The roots of `f` in its generators `gens` with their multiplicities

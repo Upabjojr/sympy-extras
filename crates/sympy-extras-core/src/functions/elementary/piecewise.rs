@@ -72,9 +72,14 @@ fn is_expression(e: &Basic) -> bool {
         || matches!(e.head(), Head::Tuple | Head::ExprCondPair | Head::Contains))
 }
 
+/// Whether `e` is a condition: a formula, or a symbol, a Boolean variable.
+fn is_condition(e: &Basic) -> bool {
+    e.is_symbol() || is_boolean(e)
+}
+
 /// `ExprCondPair(expr, cond)` with its arguments checked (`_evaluated`).
 pub fn checked_pair(expr: &Basic, cond: &Basic) -> PolyResult<Basic> {
-    if !is_expression(expr) || !is_boolean(cond) {
+    if !is_expression(expr) || !is_condition(cond) {
         return Err(type_error("ExprCondPair takes an expression and a condition"));
     }
     Ok(expr_cond_pair(expr, cond))
@@ -549,7 +554,7 @@ pub fn reachable(pw: &Basic, f: &dyn Fn(&Basic) -> PolyResult<Basic>, shortcut: 
     let given: &[Basic] = pw.args();
     for (position, pair) in given.iter().enumerate() {
         let cond: Basic = f(pair_cond(pair))?;
-        if !is_boolean(&cond) {
+        if !is_condition(&cond) {
             return Err(type_error("ExprCondPair takes an expression and a condition"));
         }
         if matches!(cond.head(), Head::BooleanFalse) {

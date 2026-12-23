@@ -314,6 +314,9 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
             for a in e.args() {
                 values.push(argument_value(a, prec + 40)?);
             }
+            if vanishes_at_a_node(*g, e, &values) {
+                return Some(complex_real(real_zero(prec), prec));
+            }
             crate::functions::special::gamma_functions::incomplete_value(*g, &values, prec)
         }
         Head::Function(
@@ -371,6 +374,9 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
             for a in e.args() {
                 values.push(argument_value(a, prec + 40)?);
             }
+            if vanishes_at_a_node(*g, e, &values) {
+                return Some(complex_real(real_zero(prec), prec));
+            }
             crate::functions::special::error_functions::integral_value(*g, &values, prec)
         }
         Head::Function(
@@ -385,6 +391,9 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
             let mut values: Vec<Complex> = Vec::new();
             for a in e.args() {
                 values.push(argument_value(a, prec + 40)?);
+            }
+            if vanishes_at_a_node(*g, e, &values) {
+                return Some(complex_real(real_zero(prec), prec));
             }
             crate::functions::special::error_functions::error_value(*g, &values, prec)
         }
@@ -424,6 +433,9 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
             | super::basic::Function::AiryBiPrime),
         ) => {
             let v: Complex = argument_value(&e.args()[0], prec + 40)?;
+            if vanishes_at_a_node(*g, e, std::slice::from_ref(&v)) {
+                return Some(complex_real(real_zero(prec), prec));
+            }
             crate::functions::special::bessel::airy_value(*g, &[v], prec)
         }
         Head::Function(
@@ -904,6 +916,22 @@ fn beyond_reach(z: &Complex) -> bool {
         .any(|part| part.repr().is_finite() && !is_null(part) && exponent_of(part) > ARGUMENT_EXPONENT_BITS)
 }
 
+/// Whether `e`, a function `g` of `values` which decreases as an
+/// exponential, is below the exponents of dashu's floats at a node of a
+/// quadrature: it counts as zero there, as `exp` does (mpmath's exponents
+/// are unbounded).
+fn vanishes_at_a_node(g: super::basic::Function, e: &Basic, values: &[Complex]) -> bool {
+    use super::basic::Function as F;
+    let bound: f64 = match g {
+        F::Erfc => 3e7,
+        F::Expint | F::UpperGamma => 1e15,
+        F::AiryAi | F::AiryAiPrime => 1e12,
+        _ => return false,
+    };
+    let (re, im) = parts(values.last().expect("an argument"));
+    im == Real::ZERO && re.to_f64().value() > bound && crate::integrals::evalf::binding_active(e)
+}
+
 /// The value of an argument of a function, `None` when it is beyond reach.
 fn argument_value(a: &Basic, prec: usize) -> Option<Complex> {
     numeric_value(a, prec).filter(|v| !beyond_reach(v))
@@ -1223,6 +1251,18 @@ pub fn floats_at(e: &Basic, prec: usize) -> Basic {
     }
 }
 
+/// `e` with each float replaced by the exact binary number it denotes.
+#[allow(clippy::mutable_key_type)]
+pub fn floats_as_rationals(e: &Basic) -> Basic {
+    let mut rule: HashMap<Basic, Basic> = HashMap::new();
+    for f in e.preorder() {
+        if let Head::Float { value, .. } = f.head() {
+            rule.insert(f.clone(), Basic::from_rational(value.clone()));
+        }
+    }
+    e.xreplace(&rule)
+}
+
 /// Whether a value of a substitution contains a float (`has_float_value`).
 pub fn has_float_value(values: &[(Basic, Basic)]) -> bool {
     values.iter().any(|(_, v)| v.preorder().iter().any(|n| n.is_float()))
@@ -1252,7 +1292,15 @@ fn value_at_floats(e: &Basic, rules: &[(Basic, Basic)], prec: usize) -> PolyResu
     let mut last: Option<Basic> = None;
     for _ in 0..=FLOAT_DOUBLINGS {
         let raised: HashMap<Basic, Basic> = rules.iter().map(|(k, v)| (k.clone(), floats_at(v, work))).collect();
-        let substituted: Basic = super::function::doit(&e.xreplace(&raised))?;
+        let substituted: Basic = match super::function::doit(&e.xreplace(&raised)) {
+            Ok(substituted) => substituted,
+            // the functions which take no float here (log(1.001)): the exact number which it denotes
+            Err(_) => {
+                let exact: HashMap<Basic, Basic> =
+                    rules.iter().map(|(k, v)| (k.clone(), floats_as_rationals(v))).collect();
+                super::function::doit(&e.xreplace(&exact))?
+            }
+        };
         work *= 2;
         if !substituted.free_symbols().is_empty() {
             return Ok(None);

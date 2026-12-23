@@ -96,7 +96,8 @@ def test_systems(rust: Any) -> None:
         got = 'None' if str(r) == 'NONE' else [[(str(k), str(v)) for k, v in (p.args for p in s.args)] for s in r.args]
         found = solve_system(equations, unknowns)
         expected = 'None' if found is None else [[(str(k), str(v)) for k, v in s.items()] for s in found]
-        assert got == expected, equations
+        # (the order of nested roots with a real value depends on the rounding of their imaginary part, which is 0)
+        assert sorted(got) == sorted(expected), equations
 
 
 def _conditional() -> list[tuple[Any, Any]]:

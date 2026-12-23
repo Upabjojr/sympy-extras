@@ -373,7 +373,11 @@ pub fn number_pow(b: &Basic, e: &Basic) -> PolyResult<Basic> {
         check_power_size(vb, &n)?;
         if abs(&numer(vb)) == Int::ONE && denom(vb) == Int::ONE {
             // (-1)**n by the parity of n, whatever its size (Python's power of the integer)
-            return Ok(if rat_is_negative(vb) && bit(&n, 0) { Basic::negative_one() } else { Basic::one() });
+            return Ok(if rat_is_negative(vb) && bit(&n, 0) {
+                Basic::negative_one()
+            } else {
+                Basic::one()
+            });
         }
         let k: usize = usize::try_from(abs(&n)).map_err(|_| not_ported("a rational to a huge integer power"))?;
         let power: Rat = rat_from_parts(numer(vb).pow(k), denom(vb).pow(k));
@@ -639,8 +643,20 @@ fn power_of_product(base: &Basic, exp: &Basic) -> PolyResult<Option<Basic>> {
         if let Some(v) = imaginary.as_rational() {
             let half_value: Rat = (if rat_is_negative(v) { -v.clone() } else { v.clone() }) / rat(2, 1);
             let (n, d) = (numer(&half_value), denom(&half_value));
-            if integer_root_parts(&n, &rat(1, 2)).1 == Int::ONE && integer_root_parts(&d, &rat(1, 2)).1 == Int::ONE {
-                return Err(not_ported("unevaluated_mul of sqrt(2*I)"));
+            let (root_n, rest_n, _) = integer_root_parts(&n, &rat(1, 2));
+            let (root_d, rest_d, _) = integer_root_parts(&d, &rat(1, 2));
+            if rest_n == Int::ONE && rest_d == Int::ONE {
+                // sqrt(2*I) is 1 + I
+                let whole: Basic = Basic::integer(numer(x));
+                let unit: Basic = mul(&[
+                    Basic::int(if rat_is_negative(v) { -1 } else { 1 }),
+                    Basic::imaginary_unit(),
+                ])?;
+                let sum: Basic = crate::core::add::add(&[Basic::one(), unit])?;
+                return Ok(Some(crate::simplify::radsimp::unevaluated_mul(&[
+                    pow(&Basic::from_rational(rat_from_parts(root_n, root_d)), &whole)?,
+                    pow(&sum, &whole)?,
+                ])?));
             }
         }
     }

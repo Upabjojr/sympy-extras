@@ -120,7 +120,7 @@ def test_sums_with_a_parameter(i: int) -> None:
 
 def _cases(text: str) -> list[str]:
     import re
-    return sorted(part.strip('()') for part in re.split(r'\), \(| [&|] ', text.replace('Piecewise((', '')))
+    return sorted(part.strip('()') for part in re.split(r'\), \(| [&|] |, (?=\(\()', text.replace('Piecewise((', '')))
 
 
 def _without_numbers(text: str) -> str:

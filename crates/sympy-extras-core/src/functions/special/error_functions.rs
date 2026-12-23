@@ -538,12 +538,65 @@ fn erfinv_real(x: &Real, prec: usize) -> Option<Real> {
     Some(current.with_precision(prec).value())
 }
 
+/// `erfc(z) = exp(-z**2)/(z*sqrt(pi))*(1 - 1/(2*z**2) + ...)` of a large `z`
+/// with `re(z) >= 0`, `None` where the series does not reach `wp` bits (the
+/// bug: the Taylor series alone gave no value beyond 60, and the quadrature
+/// of `erfc(2*t)` over `(0, oo)` none after seconds).
+fn erfc_large(z: &Complex, wp: usize) -> Option<Complex> {
+    use super::gamma_numeric::{upper_tail, LARGEST_EXPONENT};
+    let size: f64 = modulus(z);
+    if size * size * 1.443 < wp as f64 {
+        return None;
+    }
+    // (the bits of the phase and of the exponent)
+    let wp: usize = wp + 20 + (2.0 * size.log2()).max(0.0) as usize;
+    let z: Complex = raise(z, wp);
+    let square: Complex = &z * &z;
+    if parts(&square).0.to_f64().value().abs() > LARGEST_EXPONENT {
+        return None;
+    }
+    let tail: Complex = upper_tail(&(&c_int(1, wp) / &c_int(2, wp)), &square, wp)?;
+    let scale: Complex = &z * &complex_real(Real::pi(wp).sqrt(), wp);
+    Some(&(&(-&square).exp() * &tail) / &scale)
+}
+
+/// `erf(z)`: the Taylor series, or `1 - erfc(z)` of a large argument.
+fn erf_number(z: &Complex, wp: usize) -> Option<Complex> {
+    let (re, im) = parts(z);
+    if re < Real::ZERO {
+        return Some(-&erf_number(&-z, wp)?);
+    }
+    let (a, b) = (re.to_f64().value(), im.to_f64().value());
+    if (a - b) * (a + b) > super::gamma_numeric::LARGEST_EXPONENT {
+        // (exp(-z**2) is nothing beside 1)
+        return Some(c_int(1, wp));
+    }
+    let Some(rest) = erfc_large(z, wp) else {
+        return erf_series(z, wp);
+    };
+    let (x, y) = parts(&(&c_int(1, wp) - &rest));
+    // (erf of an imaginary argument is imaginary)
+    Some(complex(if re == Real::ZERO { real_int(&Int::ZERO, wp) } else { x }, y))
+}
+
 /// `erfc(z)`, `1 - erf(z)`: `erf(z)` is 1 but for `exp(-z**2)` on the right,
 /// the bits which the difference cancels beside the others.
-fn erfc_series(z: &Complex, wp: usize) -> Option<Complex> {
+fn erfc_number(z: &Complex, wp: usize) -> Option<Complex> {
+    let positive: bool = parts(z).0 > Real::ZERO;
+    if positive {
+        if let Some(value) = erfc_large(z, wp) {
+            return Some(value);
+        }
+    }
     let re: f64 = parts(z).0.to_f64().value().clamp(0.0, 60.0);
     let wide: usize = wp + (re * re * 1.443) as usize + 20;
-    Some(&c_int(1, wide) - &erf_series(z, wide)?)
+    let erf: Complex = if positive {
+        // (as an f64 the difference is 0 beyond 2**(-wp): the series at the wide precision)
+        erf_series(z, wide)?
+    } else {
+        erf_number(z, wide)?
+    };
+    Some(&c_int(1, wide) - &erf)
 }
 
 /// The value (`numeric`).
@@ -553,9 +606,9 @@ pub fn error_value(f: Function, values: &[Complex], prec: usize) -> Option<Compl
     let real: bool = parts(z).1 == Real::ZERO;
     let i: Complex = complex(real_int(&Int::ZERO, wp), real_int(&Int::ONE, wp));
     let value: Complex = match f {
-        Function::Erf => erf_series(z, wp)?,
-        Function::Erfc => erfc_series(z, wp)?,
-        Function::Erfi => &(-&i) * &erf_series(&(&i * z), wp)?,
+        Function::Erf => erf_number(z, wp)?,
+        Function::Erfc => erfc_number(z, wp)?,
+        Function::Erfi => &(-&i) * &erf_number(&(&i * z), wp)?,
         Function::Erfinv | Function::Erfcinv => {
             let (re, im) = parts(z);
             if im != Real::ZERO {
@@ -581,11 +634,11 @@ pub fn error_value(f: Function, values: &[Complex], prec: usize) -> Option<Compl
             let real2: bool = real && parts(y).1 == Real::ZERO;
             let (a, b): (Real, Real) = (parts(x).0, parts(y).0);
             let (first, second): (Complex, Complex) = if a >= Real::ZERO && b >= Real::ZERO {
-                (erfc_series(x, wp)?, erfc_series(y, wp)?)
+                (erfc_number(x, wp)?, erfc_number(y, wp)?)
             } else if a <= Real::ZERO && b <= Real::ZERO {
-                (erfc_series(&-y.clone(), wp)?, erfc_series(&-x.clone(), wp)?)
+                (erfc_number(&-y.clone(), wp)?, erfc_number(&-x.clone(), wp)?)
             } else {
-                (erf_series(y, wp)?, erf_series(x, wp)?)
+                (erf_number(y, wp)?, erf_number(x, wp)?)
             };
             let difference: Complex = &first - &second;
             crate::core::evalf::record_cancellation(&[first, -second], &difference, prec);
@@ -1145,6 +1198,29 @@ fn expint_value(n: i64, z: &Complex, wp: usize) -> Option<Complex> {
     Some(value)
 }
 
+/// The Fresnel integrals of a large argument by the error function:
+/// `C(z) + I*S(z) = (1 + I)/2*erf(sqrt(pi)/2*(1 - I)*z)` and `C(z) - I*S(z)
+/// = (1 - I)/2*erf(sqrt(pi)/2*(1 + I)*z)`.
+fn fresnel_large(sine: bool, z: &Complex, wp: usize) -> Option<Complex> {
+    let size: f64 = modulus(z);
+    if size * size * std::f64::consts::FRAC_PI_2 * 1.443 < (wp + 30) as f64 {
+        return None;
+    }
+    let w: usize = wp + 40 + (2.0 * size.log2()).max(0.0) as usize;
+    let one: Real = real_int(&Int::ONE, w);
+    let plus: Complex = complex(one.clone(), one.clone());
+    let minus: Complex = complex(one.clone(), -one);
+    let scaled: Complex = &raise(z, w) * &(&complex_real(Real::pi(w).sqrt(), w) / &c_int(2, w));
+    let first: Complex = &plus * &erf_number(&(&scaled * &minus), wp + 10)?;
+    let second: Complex = &minus * &erf_number(&(&scaled * &plus), wp + 10)?;
+    let four: Complex = c_int(4, w);
+    Some(if sine {
+        &(&first - &second) / &(&four * &complex(real_int(&Int::ZERO, w), real_int(&Int::ONE, w)))
+    } else {
+        &(&first + &second) / &four
+    })
+}
+
 /// The value (`numeric`) of part 2.
 pub fn integral_value(f: Function, values: &[Complex], prec: usize) -> Option<Complex> {
     let wp: usize = prec + 20;
@@ -1225,6 +1301,9 @@ pub fn integral_value(f: Function, values: &[Complex], prec: usize) -> Option<Co
             // fresnels: sum (-1)**n (pi/2)**(2n+1) z**(4n+3)/((2n+1)!(4n+3))
             // fresnelc: sum (-1)**n (pi/2)**(2n) z**(4n+1)/((2n)!(4n+1))
             let size: f64 = modulus(z);
+            if let Some(v) = fresnel_large(f == Function::FresnelS, z, wp) {
+                return Some(finish(&v, prec, real));
+            }
             if size > 60.0 {
                 return None;
             }

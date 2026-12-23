@@ -259,6 +259,14 @@ def test_roots_agree(i: int) -> None:
     assert _roots(cases[i], z) == roots(cases[i], z)
 
 
+def test_roots_with_parameters_in_denominators_agree() -> None:
+    # the bug: the common denominator was kept when the denominators were cleared, and every one of these failed
+    from sympy_extras.polys.polyroots import roots
+    for e in (a*z**4 + z**2 + 1, a*z**4 + b*z**2 + 1, a*z**4 + z + 1, z**2 + z/a + 1/a, z**3 + z/a + 1,
+              z**3 + z**2/a + z/a, 16*z**2 + 8*z/a + a**(-2) - 4/a, z**2/b + z/a + 1):
+        assert _roots(e, z) == roots(e, z), e
+
+
 @pytest.mark.parametrize('i', range(9))
 def test_solutions_of_equations_agree(i: int) -> None:
     from sympy_extras.solvers.solvers import solve_equation

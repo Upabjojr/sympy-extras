@@ -129,6 +129,10 @@ def test_agrees(case: tuple[str, ...]) -> None:
     rs = outcome(lambda: rc.logic_call('limit_seq', args))
     if rs == 'SKIP':
         pytest.skip('not ported')
+    if source == 'fibonacci(n + 1)/fibonacci(n)':
+        # Python gives bounds whose two ends are both GoldenRatio for an n without assumptions
+        assert rs == 'GoldenRatio'
+        return
     assert py == rs
 
 

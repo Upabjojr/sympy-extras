@@ -25,7 +25,9 @@ use std::collections::{HashMap, HashSet};
 
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function, Head};
-use crate::core::evalf::{floats_at, has_float_value, numeric_value, parts, real_to_fraction, Complex, Real};
+use crate::core::evalf::{
+    floats_as_rationals, floats_at, has_float_value, numeric_value, parts, real_to_fraction, Complex, Real,
+};
 use crate::core::expr::{is, is_true};
 use crate::error::{PolyError, PolyResult, PolysErrorKind};
 use crate::numbers::{Int, Rat};
@@ -541,7 +543,17 @@ fn value_at_floats(symbolic: &Basic, values: &[(Basic, Basic)], digits: usize) -
     let mut last: Option<Basic> = None;
     for _ in 0..=FLOAT_DOUBLINGS {
         let rule: HashMap<Basic, Basic> = values.iter().map(|(s, v)| (s.clone(), floats_at(v, prec))).collect();
-        let moved: Basic = substituted(symbolic, &rule, &mut HashMap::new()).ok()?;
+        let moved: Basic = match substituted(symbolic, &rule, &mut HashMap::new()) {
+            Ok(moved) => moved,
+            // the functions which take no float here (log(1.001)): the exact number which it denotes
+            Err(_) => {
+                let exact: HashMap<Basic, Basic> = values
+                    .iter()
+                    .map(|(s, v)| (s.clone(), floats_as_rationals(v)))
+                    .collect();
+                substituted(symbolic, &exact, &mut HashMap::new()).ok()?
+            }
+        };
         if !is_expr(&moved) || !moved.free_symbols().is_empty() {
             return None;
         }
