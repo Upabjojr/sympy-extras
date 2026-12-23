@@ -636,9 +636,10 @@ class RecursiveSeq(SeqBase):
         """The index."""
         return self._n
 
-    @property
-    def variables(self) -> tuple[Symbol, ...]:
-        return (self._n,)
+    def _subs(self, old: Basic, new: Basic) -> Basic:
+        if old == self._n and not isinstance(new, Symbol):
+            return self  # (the index is bound)
+        return SeqBase._subs(self, old, new)
 
     def coeff_mul(self, c: ExprLike) -> SeqBase:
         # (the product with a constant sequence; no multiple of the recurrence, which need not be linear)
