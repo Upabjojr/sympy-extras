@@ -581,6 +581,7 @@ pub(crate) fn eval_as_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, c
             }
             function_leading_term(e, x, logx, cdir)
         }
+        Head::Series(_) => crate::series::nodes::leading_term(e, x, logx, cdir),
         Head::Undefined(_) => Ok(e.clone()),
         Head::Subs => {
             // (the substitution first: the term was left in the bound variable,

@@ -1,17 +1,17 @@
 //! Port of `sympy_extras/printing/_latex_objects.py` and of the calculus
 //! rules of `latex.py` which are not functions: piecewise expressions,
 //! sums, products and integrals, sets, quantifiers, limits, order terms,
-//! accumulation bounds, the roots of polynomials. Not ported yet: the
-//! sequences and the series (not nodes of the core).
+//! accumulation bounds, the roots of polynomials, the sequences and the
+//! series.
 
 // PORTED FROM SYMPY: sympy/printing/latex.py:LatexPrinter._print_Piecewise, _print_Sum, _print_Product,
 // _print_Integral, _print_ProductSet, _print_Interval, _print_ImageSet, _print_ConditionSet,
-// _print_Contains, _print_Limit, _print_Order (SymPy 1.14, BSD license; through
+// _print_Contains, _print_Limit, _print_Order, _print_SeqFormula, _print_FourierSeries, _print_FormalPowerSeries (SymPy 1.14, BSD license; through
 // sympy_extras/printing/_latex_objects.py and latex.py)
 
 use super::framework::{Binding, PrintResult, TreePrinter};
 use super::latex::LatexPrinter;
-use crate::core::basic::{Basic, Head};
+use crate::core::basic::{Basic, Head, SeriesClass};
 use crate::error::PolyResult;
 
 type Ctx = super::framework::Context<String>;
@@ -134,6 +134,7 @@ pub(crate) fn object_rule(p: &LatexPrinter, e: &Basic, ctx: &Ctx) -> Option<R> {
                 fun
             )))
         })(),
+        Head::Series(class) => series(p, e, *class, ctx),
         Head::IndexedRoot => (|| {
             let (f, t, k) = crate::polys::cad::indexedroot::shown_parts(e);
             Ok(applied_atom(format!(
@@ -155,6 +156,104 @@ pub(crate) fn object_rule(p: &LatexPrinter, e: &Basic, ctx: &Ctx) -> Option<R> {
         })(),
         _ => return None,
     })
+}
+
+/// A sequence, a series or a `Dict` (`_sequence`, `_empty_sequence`,
+/// `_recursive_sequence`, `_fourier_series`, `_finite_fourier_series`,
+/// `_formal_power_series`, `_finite_formal_power_series`, `_dict_node`).
+fn series(p: &LatexPrinter, e: &Basic, class: SeriesClass, ctx: &Ctx) -> R {
+    use crate::series::formal::{FiniteFps, FormalPowerSeries};
+    use crate::series::fourier::{FiniteFourierSeries, FourierBase, FourierSeries};
+    use crate::series::sequences::Seq;
+    let zero = |f: &Basic| crate::core::expr::is_true(f, crate::core::assumptions::Predicate::zero);
+    let separator: String = format!("{} ", p.comma());
+    match class {
+        SeriesClass::Dict => {
+            let mut pairs: Vec<(Basic, Basic)> = crate::series::nodes::pairs_of(e)?;
+            pairs.sort_by_cached_key(|(k, _)| crate::core::sorting::sort_key(k));
+            let items: Vec<String> = pairs
+                .iter()
+                .map(|(k, v)| Ok(format!("{} : {}", p.inside(k, ctx)?, p.inside(v, ctx)?)))
+                .collect::<PolyResult<_>>()?;
+            Ok(atom(format!(
+                r"\left\{{ {}\right\}}",
+                items.join(&format!(r"{} \  ", p.comma()))
+            )))
+        }
+        SeriesClass::EmptySequence => Ok(atom(r"\left[\right]".to_string())),
+        SeriesClass::RecursiveSeq => {
+            let Seq::Recursive(r) = Seq::from_basic(e)? else {
+                return Ok(atom(e.to_string()));
+            };
+            let mut conditions: Vec<String> = vec![p.inside(&r.equation()?, ctx)?];
+            for c in &r.initial {
+                conditions.push(p.inside(c, ctx)?);
+            }
+            Ok(atom(format!(
+                r"\left\{{{}\; \middle|\; {}\right\}}",
+                p.inside(&r.yn, ctx)?,
+                conditions.join(&separator)
+            )))
+        }
+        SeriesClass::SeqFormula | SeriesClass::SeqPer | SeriesClass::SeqAdd | SeriesClass::SeqMul => {
+            let s: Seq = Seq::from_basic(e)?;
+            let (start, stop) = (s.start()?, s.stop()?);
+            if let Seq::Formula(f) = &s {
+                if !start.free_symbols().is_empty() || !stop.free_symbols().is_empty() {
+                    let mut r: Res = atom(format!(
+                        r"\left\{{{}\right\}}_{{{}={}}}^{{{}}}",
+                        p.inside(&f.formula, ctx)?,
+                        p.print(&f.variable, &ctx.subscript())?.output,
+                        p.print(&start, &ctx.subscript())?.output,
+                        p.print(&stop, &ctx.superscript())?.output
+                    ));
+                    r.scripted = true;
+                    return Ok(r);
+                }
+            }
+            let dots: String = r"\ldots".to_string();
+            let mut shown: Vec<String> = Vec::new();
+            if matches!(start.head(), Head::NegativeInfinity) {
+                shown.push(dots);
+                for k in [3, 2, 1, 0] {
+                    let point: Basic = crate::core::add::sub(&stop, &Basic::int(k))?;
+                    shown.push(p.inside(&s.coeff(&point)?, ctx)?);
+                }
+            } else {
+                // (the terms of a finite sequence of at most four terms)
+                let count: Option<i64> = s
+                    .length()?
+                    .as_rational()
+                    .filter(|v| v.is_int())
+                    .and_then(|v| i64::try_from(&crate::numbers::numer(v)).ok())
+                    .filter(|n| *n <= 4 && !matches!(stop.head(), Head::Infinity));
+                for t in s.slice(Some(0), Some(count.unwrap_or(4)), None)? {
+                    shown.push(p.inside(&t, ctx)?);
+                }
+                if count.is_none() {
+                    shown.push(dots);
+                }
+            }
+            Ok(atom(format!(r"\left[{}\right]", shown.join(&separator))))
+        }
+        SeriesClass::FourierSeries => {
+            let s: FourierSeries = FourierSeries::from_basic(e)?;
+            if zero(&s.an.formula) && zero(&s.bn.formula) {
+                return p.rule(&s.a0, &ctx.same());
+            }
+            Ok(PrintResult::new(
+                format!(r"{} + \ldots", p.rule(&s.truncate(Some(3))?, &ctx.delimited())?.output),
+                Binding::Sum,
+            ))
+        }
+        SeriesClass::FiniteFourierSeries => {
+            p.rule(&FiniteFourierSeries::from_basic(e)?.truncate(Some(3))?, &ctx.same())
+        }
+        SeriesClass::FormalPowerSeries => p.rule(&FormalPowerSeries::from_basic(e)?.infinite()?, &ctx.same()),
+        SeriesClass::FormalPowerSeriesProduct
+        | SeriesClass::FormalPowerSeriesCompose
+        | SeriesClass::FormalPowerSeriesInverse => p.rule(&FiniteFps::from_basic(e)?.infinite()?, &ctx.same()),
+    }
 }
 
 /// A notation applied to bracketed arguments (`Binding.APPLICATION`, `applies`).

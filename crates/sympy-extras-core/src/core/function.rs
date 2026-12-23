@@ -33,6 +33,7 @@ pub fn rebuild_evaluated(e: &Basic, args: Vec<Basic>) -> PolyResult<Basic> {
             diff(&args[0], &counts)
         }
         Head::RootSum => crate::polys::rootoftools::evaluated(&args),
+        Head::Series(class) => crate::series::nodes::evaluated(*class, &args),
         Head::Order => crate::core::order::evaluated(&args),
         Head::Limit => crate::core::limits::evaluated(&args),
         Head::Sum | Head::Product => crate::concrete::expr_with_limits::evaluated(e.head().clone(), &args),
@@ -1410,6 +1411,10 @@ pub fn derivative(e: &Basic, s: &Basic) -> PolyResult<Basic> {
             }
             add(&terms)
         }
+        Head::Series(_) => match crate::series::nodes::derivative(e, s)? {
+            Some(d) => Ok(d),
+            None => Ok(derivative_node(e, &[(s.clone(), 1)])),
+        },
         _ => Ok(derivative_node(e, &[(s.clone(), 1)])),
     }
 }
@@ -1637,6 +1642,36 @@ pub fn count_ops_visual(e: &Basic) -> PolyResult<Basic> {
         terms.push(mul(&[Basic::integer(n.into()), super::Symbol::new(&name, &[]).0])?);
     }
     add(&terms)
+}
+
+/// The numbers of the expression turned into floats of `n` digits, the
+/// exponents of powers too when `exponent` is set (`nfloat`).
+pub fn nfloat(e: &Basic, n: usize, exponent: bool) -> PolyResult<Basic> {
+    use super::basic::Head;
+    if e.is_number_class() {
+        return Ok(match (e.as_rational(), e.is_float()) {
+            (Some(v), false) => Basic::float(v, super::float::dps_to_prec(n as i64)),
+            _ => e.clone(),
+        });
+    }
+    if matches!(
+        e.head(),
+        Head::Pi | Head::Exp1 | Head::EulerGamma | Head::Catalan | Head::GoldenRatio | Head::TribonacciConstant
+    ) {
+        return super::evalf::evalf(e, n, &[]);
+    }
+    if e.is_pow() && !exponent {
+        return super::power::pow(&nfloat(&e.args()[0], n, exponent)?, &e.args()[1]);
+    }
+    if e.args().is_empty() {
+        return Ok(e.clone());
+    }
+    let args: Vec<Basic> = e
+        .args()
+        .iter()
+        .map(|a| nfloat(a, n, exponent))
+        .collect::<PolyResult<_>>()?;
+    rebuild_evaluated(e, args)
 }
 
 #[cfg(test)]

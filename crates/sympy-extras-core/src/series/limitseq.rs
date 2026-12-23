@@ -2811,7 +2811,7 @@ fn fourier_series(expr: &Basic, n: &Basic) -> OptR {
 }
 
 /// `expr.doit()`, or `expr` when the summation meets a domain of
-/// polynomials which is not ported (a term with `sqrt(2)` in a shift:
+/// polynomials without the operation it needs (a term with `sqrt(2)` in a shift:
 /// `CoercionFailed` came out of `limit_seq`) (`_summed`).
 fn summed(expr: &Basic) -> R {
     match crate::core::function::doit(expr) {

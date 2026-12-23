@@ -120,6 +120,9 @@ pub enum Head {
     /// a predicate applied to arguments: `(predicate, *arguments)`
     /// (`core.assume.AppliedPredicate`)
     AppliedPredicate,
+    /// A sequence, a series or a `Dict` (the classes of
+    /// `sympy_extras.series`, see [`crate::series::nodes`])
+    Series(SeriesClass),
     /// a finite set of sets and the power set of a set (`sets.sets`,
     /// `sets.powerset`)
     SetOfSets,
@@ -1027,6 +1030,93 @@ impl WildFunctionData {
     }
 }
 
+/// The classes of `sympy_extras.series` which are nodes of the core, and
+/// the `Dict` of the coefficients of a finite Fourier series; the rules of
+/// these nodes are in [`crate::series::nodes`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum SeriesClass {
+    /// `Dict(*pairs)`: the pairs `Tuple(key, value)`.
+    Dict,
+    /// The sequence without terms.
+    EmptySequence,
+    /// `SeqFormula(formula, (variable, start, stop))`.
+    SeqFormula,
+    /// `SeqPer(periodical, (variable, start, stop))`.
+    SeqPer,
+    /// `RecursiveSeq(recurrence, y(n), n, initial, start)`.
+    RecursiveSeq,
+    SeqAdd,
+    SeqMul,
+    /// `FourierSeries(function, limits, (a0, an, bn))`.
+    FourierSeries,
+    FiniteFourierSeries,
+    /// `FormalPowerSeries(function, x, x0, dir, (ak, xk, ind))`.
+    FormalPowerSeries,
+    FormalPowerSeriesProduct,
+    FormalPowerSeriesCompose,
+    FormalPowerSeriesInverse,
+}
+
+impl SeriesClass {
+    /// The name of the Python class.
+    pub fn name(self) -> &'static str {
+        match self {
+            SeriesClass::Dict => "Dict",
+            SeriesClass::EmptySequence => "EmptySequence",
+            SeriesClass::SeqFormula => "SeqFormula",
+            SeriesClass::SeqPer => "SeqPer",
+            SeriesClass::RecursiveSeq => "RecursiveSeq",
+            SeriesClass::SeqAdd => "SeqAdd",
+            SeriesClass::SeqMul => "SeqMul",
+            SeriesClass::FourierSeries => "FourierSeries",
+            SeriesClass::FiniteFourierSeries => "FiniteFourierSeries",
+            SeriesClass::FormalPowerSeries => "FormalPowerSeries",
+            SeriesClass::FormalPowerSeriesProduct => "FormalPowerSeriesProduct",
+            SeriesClass::FormalPowerSeriesCompose => "FormalPowerSeriesCompose",
+            SeriesClass::FormalPowerSeriesInverse => "FormalPowerSeriesInverse",
+        }
+    }
+
+    /// The class of a name.
+    pub fn from_name(name: &str) -> Option<SeriesClass> {
+        [
+            SeriesClass::Dict,
+            SeriesClass::EmptySequence,
+            SeriesClass::SeqFormula,
+            SeriesClass::SeqPer,
+            SeriesClass::RecursiveSeq,
+            SeriesClass::SeqAdd,
+            SeriesClass::SeqMul,
+            SeriesClass::FourierSeries,
+            SeriesClass::FiniteFourierSeries,
+            SeriesClass::FormalPowerSeries,
+            SeriesClass::FormalPowerSeriesProduct,
+            SeriesClass::FormalPowerSeriesCompose,
+            SeriesClass::FormalPowerSeriesInverse,
+        ]
+        .into_iter()
+        .find(|c| c.name() == name)
+    }
+
+    /// Whether it is a sequence (`SeqBase`).
+    pub fn is_sequence(self) -> bool {
+        matches!(
+            self,
+            SeriesClass::EmptySequence
+                | SeriesClass::SeqFormula
+                | SeriesClass::SeqPer
+                | SeriesClass::RecursiveSeq
+                | SeriesClass::SeqAdd
+                | SeriesClass::SeqMul
+        )
+    }
+
+    /// Whether it is an expression (`SeriesBase`, an `Expr`).
+    pub fn is_expr(self) -> bool {
+        !(self.is_sequence() || matches!(self, SeriesClass::Dict))
+    }
+}
+
 impl Head {
     /// The name of the Python class (`type(e).__name__`).
     pub fn class_name(&self) -> &'static str {
@@ -1111,6 +1201,7 @@ impl Head {
             Head::Exists => "Exists",
             Head::Predicate(_) => "Predicate",
             Head::AppliedPredicate => "AppliedPredicate",
+            Head::Series(c) => c.name(),
         }
     }
 
@@ -1200,6 +1291,7 @@ impl Head {
                 | Head::Exists
                 | Head::SetOfSets
                 | Head::PowerSet
+                | Head::Series(_)
                 | Head::AppliedPredicate
                 | Head::ComplexRootOf(_)
                 | Head::ImageSet
@@ -1230,6 +1322,7 @@ impl Head {
             (Head::Wild(a), Head::Wild(b)) => a.same(b),
             (Head::WildFunction(a), Head::WildFunction(b)) => a == b,
             (Head::Function(a), Head::Function(b)) => a == b,
+            (Head::Series(a), Head::Series(b)) => a == b,
             (Head::Undefined(a), Head::Undefined(b)) => a == b,
             (Head::Relational(a), Head::Relational(b)) => a == b,
             (Head::Predicate(a), Head::Predicate(b)) => a == b,
@@ -1260,6 +1353,7 @@ impl Head {
                 w.symbol.assumptions.hash(state);
             }
             Head::Function(f) => f.hash(state),
+            Head::Series(c) => c.hash(state),
             Head::Undefined(u) => u.hash(state),
             _ => {}
         }
@@ -1678,6 +1772,7 @@ impl Basic {
             Head::IntegralByRanges => crate::integrals::regions::free_symbols(self),
             Head::TranscendentalRoot => BTreeSet::new(),
             Head::RootSum => crate::polys::rootoftools::free_symbols(self),
+            Head::Series(_) => crate::series::nodes::free_symbols(self),
             Head::Subs => {
                 // the variables are bound
                 let variables: BTreeSet<Basic> = self.0.args[1].args().iter().cloned().collect();

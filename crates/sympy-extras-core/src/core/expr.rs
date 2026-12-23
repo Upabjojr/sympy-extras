@@ -560,6 +560,7 @@ pub enum PolynomialKind {
 pub fn is_expr(e: &Basic) -> bool {
     !(crate::core::logic::is_boolean(e)
         || crate::sets::sets::is_set(e)
+        || crate::series::nodes::is_basic_only(e)
         || matches!(e.head(), Head::Tuple | Head::ExprCondPair))
 }
 

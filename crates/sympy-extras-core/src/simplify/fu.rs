@@ -87,7 +87,7 @@ fn integer_value(e: &Basic) -> Option<i64> {
     e.as_rational().and_then(|v| i64::try_from(&numer(v)).ok())
 }
 fn is_non_expr(e: &Basic) -> bool {
-    matches!(e.head(), Head::Tuple) || crate::core::logic::is_boolean(e)
+    matches!(e.head(), Head::Tuple) || crate::core::logic::is_boolean(e) || crate::series::nodes::is_basic_only(e)
 }
 
 fn function_of(e: &Basic) -> Option<Function> {

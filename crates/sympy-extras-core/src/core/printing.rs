@@ -485,6 +485,7 @@ impl StrPrinter {
                 let (f, t, k) = crate::polys::cad::indexedroot::shown_parts(e);
                 format!("IndexedRoot({}, {}, {})", self.doprint(&f), self.doprint(&t), k)
             }
+            Head::Series(_) => crate::series::nodes::print(e, &|a: &Basic| self.doprint(a)),
             Head::RootSum => crate::polys::rootoftools::print(e, &|a: &Basic| self.doprint(a)),
             Head::Order => crate::core::order::print(e, &|a: &Basic| self.doprint(a)),
             Head::Limit => crate::core::limits::print(e, &|a: &Basic| self.doprint(a)),

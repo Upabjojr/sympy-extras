@@ -28,6 +28,7 @@ pub fn bound_symbols(e: &Basic) -> Vec<Basic> {
         Head::Limit => vec![e.args()[1].clone()],
         Head::ConditionSet => crate::sets::conditionset::unknowns(&e.args()[0]).unwrap_or_default(),
         Head::ImageSet => e.args()[0].args().to_vec(),
+        Head::Series(_) => crate::series::nodes::bound_symbols(e),
         Head::RootSum => {
             let (_, var, _, t) = crate::polys::rootoftools::parts(e);
             if var == t {
