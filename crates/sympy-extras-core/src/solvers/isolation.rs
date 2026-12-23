@@ -147,12 +147,41 @@ pub fn print(e: &Basic, doprint: &dyn Fn(&Basic) -> String) -> String {
 /// The sign of `f` at a rational point (`_sign_at`).
 fn sign_at(f: &Basic, x: &Basic, point: &Rat) -> PolyResult<Option<i32>> {
     let value: Basic = number(point);
-    if let Some(enclosure) = evaluate(f, &[(x.clone(), (value.clone(), value.clone()))]) {
-        if let Some(s) = interval_sign(&enclosure) {
-            return Ok(Some(s));
+    let enclosure = evaluate(f, &[(x.clone(), (value.clone(), value.clone()))]);
+    if let Some(s) = enclosure.as_ref().and_then(interval_sign) {
+        return Ok(Some(s));
+    }
+    let at: Basic = crate::core::subs::subs(f, x, &value)?;
+    let s: Option<i32> = certified_sign(&at)?;
+    if s.is_some() || enclosure.is_some() || !crate::settings::settings().numerical_checks {
+        return Ok(s);
+    }
+    // a function without interval arithmetic next to its root, narrower than
+    // the digits of certified_sign tell from zero (the evalf of a root of
+    // LambertW(x) + x**2 - 2 raised ValueError): digits for the denominator
+    let size: usize = bits(&Int::from(denom(point))) as usize;
+    for digits in [size / 2 + 30, size + 60] {
+        let Some(approximation) = crate::core::evalf::value_to(&at, crate::numeric::dps_to_prec(digits)) else {
+            return Ok(None);
+        };
+        let (re, im) = crate::core::evalf::parts(&approximation);
+        // (a value too large to be written exactly is no Float in the Python)
+        let (Ok(exact), Ok(imaginary)) = (
+            crate::core::evalf::real_to_fraction(&re),
+            crate::core::evalf::real_to_fraction(&im),
+        ) else {
+            return Ok(None);
+        };
+        if !imaginary.is_zero() {
+            return Ok(None);
+        }
+        let threshold: Rat = Rat::from_parts(Int::ONE, dashu_int::UBig::from(10u8).pow(digits - 15));
+        let negative: bool = rat_is_negative(&exact);
+        if (if negative { -exact } else { exact }) > threshold {
+            return Ok(Some(if negative { -1 } else { 1 }));
         }
     }
-    certified_sign(&crate::core::subs::subs(f, x, &value)?)
+    Ok(None)
 }
 
 /// Halve a bracketing interval; `(m, m)` when the midpoint is a root

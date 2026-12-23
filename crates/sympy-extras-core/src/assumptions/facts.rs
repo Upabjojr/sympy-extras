@@ -12,7 +12,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::core::ask::{ask, q_applied};
+use crate::core::ask::{ask, may_be_infinite, q_applied};
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Head, RelOp};
 use crate::core::expr::is_true;
@@ -166,8 +166,25 @@ fn cleared_denominator(atom: &Basic) -> PolyResult<Option<Basic>> {
     }))
 }
 
+/// Whether a normalized atom is `e < oo` or `e > -oo`: `e` is extended real
+/// and is not that infinity (`at_infinity`).
+pub fn at_infinity(atom: &Basic) -> bool {
+    match rel_op(atom) {
+        Some(RelOp::Lt) => matches!(atom.args()[1].head(), Head::Infinity),
+        Some(RelOp::Gt) => matches!(atom.args()[1].head(), Head::NegativeInfinity),
+        _ => false,
+    }
+}
+
 /// The normal form of an assumption or query (`normalize`).
 pub fn normalize(f: &Basic) -> PolyResult<Basic> {
+    normalize_unbounded(f, &BTreeSet::new())
+}
+
+/// [`normalize`]; a bound at infinity holds, except `e < oo` and `e > -oo`
+/// when a symbol of `e` may be infinite: it is declared extended real, or it
+/// is in `unbounded` (sympy/sympy#31291, B4).
+pub fn normalize_unbounded(f: &Basic, unbounded: &BTreeSet<Basic>) -> PolyResult<Basic> {
     if is_truth(f) {
         return Ok(f.clone());
     }
@@ -180,21 +197,32 @@ pub fn normalize(f: &Basic) -> PolyResult<Basic> {
     }
     if matches!(f.head(), Head::Ite) {
         let (c, a, b) = (
-            normalize(&f.args()[0])?,
-            normalize(&f.args()[1])?,
-            normalize(&f.args()[2])?,
+            normalize_unbounded(&f.args()[0], unbounded)?,
+            normalize_unbounded(&f.args()[1], unbounded)?,
+            normalize_unbounded(&f.args()[2], unbounded)?,
         );
         return Ok(or_(&[and_(&[c.clone(), a]), and_(&[not_(&c), b])]));
     }
     if is_compound(f) {
-        let args: Vec<Basic> = f.args().iter().map(normalize).collect::<PolyResult<_>>()?;
+        let args: Vec<Basic> = f
+            .args()
+            .iter()
+            .map(|arg| normalize_unbounded(arg, unbounded))
+            .collect::<PolyResult<_>>()?;
         return rebuilt(f, args);
     }
     if rel_op(f).is_some() {
         if let Some(cleared) = cleared_denominator(f)? {
-            return normalize(&cleared);
+            return normalize_unbounded(&cleared, unbounded);
         }
         let canonical: Basic = crate::core::relational::canonical(f)?;
+        if at_infinity(&canonical) {
+            let bounded: &Basic = &canonical.args()[0];
+            if may_be_infinite(bounded) || bounded.free_symbols().iter().any(|s| unbounded.contains(s)) {
+                return Ok(canonical);
+            }
+        }
+        // bounds at infinity, as produced by unbounded intervals
         if let Some(op) = rel_op(&canonical) {
             let rhs: &Basic = &canonical.args()[1];
             if matches!(rhs.head(), Head::Infinity) && matches!(op, RelOp::Lt | RelOp::Le) {
@@ -288,6 +316,15 @@ pub(crate) fn predicate_of_atom(atom: &Basic) -> PolyResult<Option<Basic>> {
         return set_predicate(x, domain);
     }
     if let Some(op) = rel_op(atom) {
+        if at_infinity(atom) {
+            let infinite: &str = if op == RelOp::Lt {
+                "positive_infinite"
+            } else {
+                "negative_infinite"
+            };
+            let lhs: &Basic = &atom.args()[0];
+            return Ok(Some(and_(&[q1("extended_real", lhs)?, not_(&q1(infinite, lhs)?)])));
+        }
         if crate::core::relational::share_an_infinity(&atom.args()[0], &atom.args()[1]) {
             // (r + 1 <= r holds at r = oo, where the difference is not 1)
             return Ok(None);
@@ -367,6 +404,9 @@ pub(crate) fn real_variables(atom: &Basic) -> Vec<Basic> {
 pub(crate) fn consequences(atom: &Basic) -> PolyResult<Vec<Basic>> {
     let mut result: Vec<Basic> = Vec::new();
     let Some(mut op) = rel_op(atom) else { return Ok(result) };
+    if at_infinity(atom) {
+        return Ok(result);
+    }
     let (mut lhs, mut rhs) = (atom.args()[0].clone(), atom.args()[1].clone());
     if matches!(op, RelOp::Gt | RelOp::Lt | RelOp::Ge | RelOp::Le) {
         for s in real_variables(atom) {
@@ -531,6 +571,9 @@ pub struct Facts {
     pub real: Vec<Basic>,
     /// The variables known to be integers, sorted by name.
     pub integer: Vec<Basic>,
+    /// The variables which an assumption says to be extended real or
+    /// infinite: `x < oo` is not taken for granted for them.
+    pub unbounded: BTreeSet<Basic>,
     pub polynomial: Basic,
 }
 
@@ -568,6 +611,14 @@ impl Facts {
             }
         }
         let predicates: Basic = and_(&predicates);
+        let mut unbounded: BTreeSet<Basic> = BTreeSet::new();
+        for p in formula.atoms(Some(&|n: &Basic| matches!(n.head(), Head::AppliedPredicate))) {
+            if let Head::Predicate(d) = p.args()[0].head() {
+                if d.name.starts_with("extended_") || d.name.ends_with("infinite") {
+                    unbounded.extend(p.free_symbols().into_iter().filter(|s| s.is_symbol()));
+                }
+            }
+        }
         let known = |p: &Basic| -> bool { matches!(ask(p, &predicates, None), Ok(Some(true))) };
         let mut real: BTreeSet<Basic> = BTreeSet::new();
         let mut integer: BTreeSet<Basic> = BTreeSet::new();
@@ -586,7 +637,7 @@ impl Facts {
             }
         }
         for c in &conjuncts_ {
-            if matches!(rel_op(c), Some(RelOp::Gt | RelOp::Lt | RelOp::Ge | RelOp::Le)) {
+            if matches!(rel_op(c), Some(RelOp::Gt | RelOp::Lt | RelOp::Ge | RelOp::Le)) && !at_infinity(c) {
                 real.extend(real_variables(c));
             }
         }
@@ -607,6 +658,7 @@ impl Facts {
             predicates,
             real,
             integer,
+            unbounded,
             polynomial: and_(&polynomial),
         })
     }

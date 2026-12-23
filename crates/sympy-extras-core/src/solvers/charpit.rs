@@ -9,6 +9,7 @@
 use crate::core::basic::{Basic, Head, RelOp};
 use crate::error::{PolyError, PolyResult};
 use crate::numbers::Rat;
+use crate::solvers::names::{free_name, name_of, names_in};
 
 type R = PolyResult<Basic>;
 
@@ -419,7 +420,8 @@ fn separable(f: &Basic, e: &Equation) -> PolyResult<Option<(Basic, Basic)>> {
     Ok(Some((add(&a_terms)?, add(&b_terms)?)))
 }
 
-/// A complete integral `Eq(f, phi(x, y, a, b))` (`complete_integral`).
+/// A complete integral `Eq(f, phi(x, y, a, b))`; a constant whose name occurs
+/// in the equation gets another one (`complete_integral`).
 pub fn complete_integral(
     equation: &Basic,
     f: &Basic,
@@ -429,5 +431,18 @@ pub fn complete_integral(
     let default_a: Basic = crate::core::symbol::Symbol::new("a", &[]).0;
     let default_b: Basic = crate::core::symbol::Symbol::new("b", &[]).0;
     let (a, b) = constants.unwrap_or((&default_a, &default_b));
-    Ok(first_integral(&e, a, b)?.map(|solution| eq(f, &solution)))
+    // (a symbol of the equation is no constant of the solution: a*u_x + u_y
+    // = 0 has a parameter a)
+    let mut taken = names_in(&[equation.clone(), f.clone()]);
+    let free = |c: &Basic, taken: &std::collections::BTreeSet<String>| -> Basic {
+        if taken.contains(name_of(c)) {
+            crate::core::symbol::Symbol::new(&free_name(name_of(c), taken), &[]).0
+        } else {
+            c.clone()
+        }
+    };
+    let first: Basic = free(a, &taken);
+    taken.insert(name_of(&first).to_string());
+    let second: Basic = free(b, &taken);
+    Ok(first_integral(&e, &first, &second)?.map(|solution| eq(f, &solution)))
 }

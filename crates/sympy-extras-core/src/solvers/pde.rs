@@ -10,6 +10,7 @@ use std::sync::Arc;
 use crate::core::basic::{Basic, Head, RelOp, UndefinedFunction};
 use crate::error::{PolyError, PolyResult};
 use crate::solvers::lie::{Jet, JetSpace, Symmetry};
+use crate::solvers::names::{free_name, names_in, Aside};
 use crate::solvers::undefinedpartials::UndefinedPartials;
 
 type R = PolyResult<Basic>;
@@ -44,6 +45,9 @@ fn simplify(e: &Basic) -> R {
 }
 fn symbol(name: &str) -> Basic {
     crate::core::symbol::Symbol::new(name, &[]).0
+}
+fn dummy(name: &str) -> Basic {
+    crate::core::symbol::Dummy::new(name, &[]).0
 }
 fn eq(a: &Basic, b: &Basic) -> Basic {
     crate::core::relational::rel(RelOp::Eq, a, b)
@@ -144,13 +148,7 @@ fn solve(e: &Basic, v: &Basic, timeout: Timeout) -> PolyResult<Vec<Basic>> {
 
 /// The integration constants `C1, C2, ...` (`_constants`).
 fn constants(e: &Basic) -> Vec<Basic> {
-    let mut found: Vec<Basic> = e
-        .free_symbols()
-        .into_iter()
-        .filter(|c| c.to_string().starts_with('C'))
-        .collect();
-    found.sort_by_key(|c| c.to_string());
-    found
+    crate::solvers::names::constants_in(e)
 }
 
 /// An invariant `z(x)` of the flow on the two independent variables and
@@ -170,7 +168,8 @@ fn invariant_of_flow(xi: &[Basic], x: &[Basic], timeout: Timeout) -> PolyResult<
         .min_by_key(|k| (!crate::core::assumptions::is_number(&xi[**k]), xi[**k].to_string()))
         .expect("a nonzero infinitesimal");
     let j: usize = 1 - i;
-    let big_x: Basic = undefined("X").apply(vec![x[i].clone()])?;
+    let expressions: Vec<Basic> = xi.iter().chain(x).cloned().collect();
+    let big_x: Basic = undefined(&free_name("X", &names_in(&expressions))).apply(vec![x[i].clone()])?;
     let rhs: Basic = subs(&div(&xi[j], &xi[i])?, &x[j], &big_x)?;
     let Some(sols) = dsolve(&eq(&diff(&big_x, &x[i])?, &rhs), &big_x, timeout)? else {
         return Ok(None);
@@ -224,15 +223,21 @@ pub fn similarity_reduction(pde: &Basic, u: &Basic, symmetry: &Symmetry, timeout
         )));
     };
     let j: usize = 1 - i;
-    let zsym: Basic = symbol("z");
-    let f_function: Arc<UndefinedFunction> = undefined("F");
+    // (names which the equation does not use: with a variable z the invariant
+    // and the variable were one symbol)
+    let mut expressions: Vec<Basic> = vec![as_zero(pde)?, u.clone(), z.clone()];
+    expressions.extend(xi.iter().cloned());
+    expressions.push(eta.clone());
+    let taken = names_in(&expressions);
+    let zsym: Basic = symbol(&free_name("z", &taken));
+    let f_function: Arc<UndefinedFunction> = undefined(&free_name("F", &taken));
     let fz: Basic = f_function.clone().apply(vec![zsym.clone()])?;
     // the invariant involving u: du/dx_i = eta/xi^i along the characteristics
     let fzx: Basic = f_function.clone().apply(vec![z.clone()])?;
     let phi: Basic = if *eta == Basic::zero() {
         fzx.clone()
     } else {
-        let big_u: Basic = undefined("U").apply(vec![x[i].clone()])?;
+        let big_u: Basic = undefined(&free_name("U", &taken)).apply(vec![x[i].clone()])?;
         if xi[i] == Basic::zero() {
             return Err(not_implemented(
                 "the characteristic direction has a vanishing infinitesimal".to_string(),
@@ -290,7 +295,7 @@ pub fn similarity_reduction(pde: &Basic, u: &Basic, symmetry: &Symmetry, timeout
     // u = phi(x, F(z(x))) substituted, with F_k the derivatives of F
     let equation: Basic = jets.to_jet(&as_zero(pde)?)?;
     let order: usize = jets.order(&equation) as usize;
-    let fk: Vec<Basic> = (0..=order).map(|k| symbol(&format!("F_{}", k))).collect();
+    let fk: Vec<Basic> = (0..=order).map(|k| dummy(&format!("F_{}", k))).collect();
     let ansatz: Basic = subs(&phi, &fzx, &fk[0])?;
     let dz: Vec<Basic> = x.iter().map(|v| diff(&z, v)).collect::<PolyResult<_>>()?;
     let total = |e: &Basic, m: usize| -> R {
@@ -472,6 +477,19 @@ pub fn pdsolve_lie(
     check: bool,
     timeout: Timeout,
 ) -> PolyResult<Vec<Basic>> {
+    if given.is_none() {
+        let aside = Aside::new(&[pde.clone(), u.clone()], &[], 1);
+        if aside.clashing() {
+            return aside.back(&pdsolve_lie(
+                &aside.out(pde)?,
+                &aside.out(u)?,
+                None,
+                degree,
+                check,
+                timeout,
+            )?);
+        }
+    }
     let syms: Vec<Symmetry> = match given {
         Some(s) => s.to_vec(),
         None => pde_symmetries(pde, u, degree, &[], false)?,

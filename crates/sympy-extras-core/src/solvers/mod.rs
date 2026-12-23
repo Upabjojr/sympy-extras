@@ -20,6 +20,7 @@ pub mod lie;
 pub mod linear_ode;
 pub mod linear_systems;
 pub mod linsolve;
+pub mod names;
 pub mod ode;
 pub mod ode_cases;
 pub mod parametric;

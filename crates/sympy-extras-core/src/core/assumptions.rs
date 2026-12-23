@@ -1266,6 +1266,11 @@ pub fn mul_facts(args: &[Basic]) -> FactList {
 pub fn pow_facts(base: &Basic, exp: &Basic) -> FactList {
     let mut facts: FactList = FactList::new();
     let (b, e) = (facts_of(base), facts_of(exp));
+    if yes(b, infinite) && yes(e, negative) && yes(b, commutative) {
+        // SymPy's Pow._eval_is_zero (1/oo is 0: sympy/sympy#31291, A2 and N6)
+        facts.update(&[(commutative, true), (zero, true)]);
+        return facts;
+    }
     if yes(b, commutative) && yes(e, commutative) {
         facts.set(commutative, true);
     } else if no(b, commutative) || no(e, commutative) {
@@ -1312,7 +1317,8 @@ pub fn pow_facts(base: &Basic, exp: &Basic) -> FactList {
             || (yes(e, integer) && (yes(b, extended_nonzero) || yes(e, nonnegative)))
         {
             facts.set_default(extended_real, true);
-        } else if yes(b, extended_negative) && exp_rational.is_some() {
+        } else if yes(b, extended_negative) && exp_rational.is_some_and(|r| yes(b, finite) || *r > Rat::ZERO) {
+            // (SymPy for a negative exponent too: (-oo)**(-1/2) is 0)
             facts.set_default(extended_real, false);
         }
     }

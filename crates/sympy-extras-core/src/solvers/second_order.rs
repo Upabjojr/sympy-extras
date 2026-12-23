@@ -13,6 +13,7 @@ use crate::error::{PolyError, PolyResult};
 use crate::solvers::kovacic::{failure, replaced};
 use crate::solvers::lie::{JetSpace, Symmetry};
 use crate::solvers::linear_ode::normal;
+use crate::solvers::names::{constants_in, names_in, Aside};
 
 type R = PolyResult<Basic>;
 
@@ -128,13 +129,23 @@ impl FirstIntegral {
             &replaced(&self.integral, &[(self.p.clone(), derivative)])?,
             &[(self.y.clone(), f.clone()), (self.x.clone(), x)],
         )?;
-        Ok(eq(&big_r, &symbol("C1")))
+        let constant: Basic = first_constant(&names_in(std::slice::from_ref(&big_r)));
+        Ok(eq(&big_r, &constant))
     }
 
     /// `FirstIntegral(factor, integral)` (`__repr__`).
     pub fn repr(&self) -> String {
         format!("FirstIntegral({}, {})", self.factor, self.integral)
     }
+}
+
+/// The first of `C1, C2, ...` whose name is not taken (`_first_constant`).
+fn first_constant(taken: &std::collections::BTreeSet<String>) -> Basic {
+    let mut k: usize = 1;
+    while taken.contains(&format!("C{}", k)) {
+        k += 1;
+    }
+    symbol(&format!("C{}", k))
 }
 
 /// A point transformation `t = phi(x, y)`, `u = psi(x, y)` to
@@ -218,23 +229,13 @@ fn solve(e: &Basic, v: &Basic) -> PolyResult<Vec<Basic>> {
         .unwrap_or_default())
 }
 
-fn constants_of(e: &Basic) -> Vec<Basic> {
-    let mut constants: Vec<Basic> = e
-        .free_symbols()
-        .into_iter()
-        .filter(|s| s.to_string().starts_with('C'))
-        .collect();
-    constants.sort_by_key(|s| s.to_string());
-    constants
-}
-
 /// A nonzero particular solution from a general one (`_particular`).
 fn particular(solution: &Basic) -> PolyResult<Option<Basic>> {
     if !is_eq(solution) {
         return Ok(None);
     }
     let rhs: Basic = solution.args()[1].clone();
-    let constants: Vec<Basic> = constants_of(&rhs);
+    let constants: Vec<Basic> = constants_in(&rhs);
     if constants.is_empty() {
         return Ok(Some(rhs));
     }
@@ -970,6 +971,13 @@ pub fn dsolve_second_order(
     degree: u32,
     special_values: bool,
 ) -> PolyResult<Option<Vec<Basic>>> {
+    let aside = Aside::new(&[equation.clone(), f.clone()], &[], 1);
+    if aside.clashing() {
+        return match dsolve_second_order(&aside.out(equation)?, &aside.out(f)?, degree, special_values)? {
+            None => Ok(None),
+            Some(solved_apart) => Ok(Some(aside.back(&solved_apart)?)),
+        };
+    }
     let found: Option<Vec<Basic>> = dsolve_second_order_inner(equation, f, degree)?;
     if special_values {
         if let Some(found) = found.as_ref().filter(|v| !v.is_empty()) {

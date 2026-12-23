@@ -14,6 +14,7 @@ use crate::error::{PolyError, PolyResult};
 use crate::solvers::kovacic::{failure, replaced};
 use crate::solvers::lie::{JetSpace, Symmetry};
 use crate::solvers::linear_ode::{has_integral, normal};
+use crate::solvers::names::{free_name, is_constant_name, name_of, names_in, Aside};
 use crate::solvers::second_order::ode_symmetries;
 use crate::solvers::undefinedpartials::UndefinedPartials;
 
@@ -206,7 +207,7 @@ fn first_integral(
         let found: Vec<Basic> = candidate
             .free_symbols()
             .into_iter()
-            .filter(|c| c.to_string().starts_with('C'))
+            .filter(|c| is_constant_name(name_of(c)))
             .collect();
         if found.len() != 1 || !is_eq(&candidate) {
             continue;
@@ -237,7 +238,7 @@ pub fn canonical_coordinates(symmetry: &Symmetry, timeout: Timeout) -> PolyResul
     } else if is_zero(eta) {
         (Some(ysym.clone()), integral(&pow(xi, &int(-1))?, &x, timeout)?)
     } else {
-        let big_y: Basic = function_of("Y", &x)?;
+        let big_y: Basic = function_of(&free_name("Y", &names_in(&[xi.clone(), eta.clone()])), &x)?;
         let Some(r) = first_integral(&subs(&div(eta, xi)?, &ysym, &big_y)?, &big_y, &x, &ysym, timeout)? else {
             return Ok(None);
         };
@@ -278,7 +279,7 @@ fn transversal(
     ysym: &Basic,
     timeout: Timeout,
 ) -> PolyResult<Option<Basic>> {
-    let rsym: Basic = symbol("r");
+    let rsym: Basic = dummy("r");
     for (solved, other, coefficient) in [(ysym, x, xi), (x, ysym, eta)] {
         for value in solve(&sub(r, &rsym)?, solved, timeout)? {
             let integrand: Basic = normal(&subs(&pow(coefficient, &int(-1))?, solved, &value)?)?;
@@ -351,8 +352,12 @@ pub fn reduce_order(ode: &Basic, y: &Basic, symmetry: &Symmetry, timeout: Timeou
         let last: Basic = s_k.last().expect("nonempty").clone();
         s_k.push(normal(&div(&jets.total_derivative(&last, 0)?, &d_r)?)?);
     }
-    let rsym: Basic = symbol("r");
-    let v_k: Vec<Basic> = (0..n).map(|k| symbol(&format!("v_{}", k))).collect();
+    // (names which the equation does not use: y' = r*y + x with a
+    // parameter r mixed it with the canonical coordinate)
+    let taken = names_in(&[as_zero(ode)?, y.clone(), r.clone(), s.clone()]);
+    let rsym: Basic = symbol(&free_name("r", &taken));
+    // v_k stands for s^{(k+1)}
+    let v_k: Vec<Basic> = (0..n).map(|k| dummy(&format!("v_{}", k))).collect();
     let mut substitutions: Vec<(Basic, Basic)> = Vec::new();
     let mut eliminated: Option<Basic> = None;
     for candidate in [&ysym, &x] {
@@ -390,7 +395,7 @@ pub fn reduce_order(ode: &Basic, y: &Basic, symmetry: &Symmetry, timeout: Timeou
     let Some(mut g) = free_of(&top, &remaining, timeout)? else {
         return Ok(None);
     };
-    let v: Basic = function_of("v", &rsym)?;
+    let v: Basic = function_of(&free_name("v", &taken), &rsym)?;
     let reduced: Basic = if n == 1 {
         sub(&v, &g)?
     } else {
@@ -489,8 +494,10 @@ fn linear_solution(e: &Basic, target: &Basic) -> PolyResult<Option<Vec<Basic>>> 
     Ok(Some(vec![normal(&neg(&div(&b, &a)?)?)?]))
 }
 
-/// Whether `solution` solves the equation, as SymPy's `checkodesol`
-/// proves it (`check_ode_solution`).
+/// Whether `solution` solves the equation, as SymPy's `checkodesol` proves
+/// it; `None` when it is not shown, or when the residual vanishes for the
+/// positive `x` only (`y = x**2/2` for `y' = sqrt(x**2)`)
+/// (`check_ode_solution`).
 pub fn check_ode_solution(
     ode: &Basic,
     solution: &Basic,
@@ -498,7 +505,113 @@ pub fn check_ode_solution(
     timeout: Timeout,
     solve_for_func: bool,
 ) -> PolyResult<Option<bool>> {
+    let found: Option<bool> = check_ode_solution_locally(ode, solution, f, timeout, solve_for_func)?;
+    if found == Some(true) && attempt(timeout, || fails_for_negative(ode, solution, f))? == Some(true) {
+        return Ok(None);
+    }
+    Ok(found)
+}
+
+/// [`check_ode_solution`] on the positive independent variables: the proofs
+/// take the symbols positive (`sqrt(x**2)` for `x`), and `true` is not
+/// withdrawn when the residual is nonzero at a negative one. This is what the
+/// solvers ask of their candidates, whose roots and logarithms choose a
+/// branch (`check_ode_solution_locally`).
+pub fn check_ode_solution_locally(
+    ode: &Basic,
+    solution: &Basic,
+    f: &Basic,
+    timeout: Timeout,
+    solve_for_func: bool,
+) -> PolyResult<Option<bool>> {
     Ok(attempt(timeout, || checkodesol(ode, solution, f, timeout, solve_for_func))?.flatten())
+}
+
+/// Whether the residual of a solution proved for `x > 0` has a reliable
+/// nonzero value at a negative `x` (the other symbols positive). (The bug:
+/// `y = x**2/2` was said to solve `y' = sqrt(x**2)`, which it does for `x >=
+/// 0` only.) (`_fails_for_negative`)
+fn fails_for_negative(ode: &Basic, solution: &Basic, func: &Basic) -> PolyResult<bool> {
+    if !crate::settings::settings().numerical_checks {
+        return Ok(false);
+    }
+    let equation: Basic = as_zero(ode)?;
+    let x: Basic = match func.args().first() {
+        Some(x) if x.is_symbol() => x.clone(),
+        _ => return Ok(false),
+    };
+    if crate::core::expr::is(&x, crate::core::assumptions::Predicate::nonnegative) == Some(true) {
+        return Ok(false);
+    }
+    let value: Basic = if !is_eq(solution) {
+        solution.clone()
+    } else {
+        let (lhs, rhs) = (&solution.args()[0], &solution.args()[1]);
+        if lhs == func && !rhs.has(func) {
+            rhs.clone()
+        } else if rhs == func && !lhs.has(func) {
+            lhs.clone()
+        } else {
+            let relation: Basic = sub(lhs, rhs)?;
+            if has_order(&relation) {
+                return Ok(false);
+            }
+            let order: usize = crate::solvers::ode_cases::ode_order(&equation, func);
+            let implicit: Option<Basic> =
+                derivatives_substituted(&equation, &Basic::zero(), &relation, func, &x, order, None)?;
+            return match implicit {
+                None => Ok(false),
+                Some(implicit) => Ok(off_the_relation(&implicit, &relation, func, &x, true)? == Some(false)),
+            };
+        }
+    };
+    if has_order(&value) {
+        return Ok(false);
+    }
+    let residual: Basic = sub_func_doit(&equation, func, &value)?;
+    if has_derivative(&residual) || has_head(&residual, |h| matches!(h, Head::Undefined(_))) {
+        return Ok(false);
+    }
+    let terms: Vec<Basic> = if residual.is_add() {
+        residual.args().to_vec()
+    } else {
+        vec![residual.clone()]
+    };
+    let symbols: Vec<Basic> = sorted_by_name(residual.free_symbols().into_iter().filter(|s| s.is_symbol()));
+    let mut rng = crate::random::PyRandom::from_string(&residual.to_string());
+    for _ in 0..RELATION_SAMPLES {
+        let point: Vec<(Basic, Basic)> = sample_point(&symbols, &mut rng, Some(&x))?;
+        let value_at = |e: &Basic| crate::numeric::reliable_complex(e, 30, &point);
+        let Some(r) = value_at(&residual) else { continue };
+        let Some(sizes) = terms.iter().map(value_at).collect::<Option<Vec<(f64, f64)>>>() else {
+            continue;
+        };
+        let scale: f64 = sizes.iter().fold(1.0, |m, z| z.0.hypot(z.1).max(m));
+        if r.0.hypot(r.1) > 1e-12 * scale {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// A random point for the symbols, multiples of `1/4` between `3/4` and
+/// `19/4`, that of `negative` with the other sign.
+fn sample_point(
+    symbols: &[Basic],
+    rng: &mut crate::random::PyRandom,
+    negative: Option<&Basic>,
+) -> PolyResult<Vec<(Basic, Basic)>> {
+    symbols
+        .iter()
+        .map(|s| {
+            let sign: i64 = if negative == Some(s) { -1 } else { 1 };
+            let p: i64 = rng.randint(3, 19) * sign;
+            Ok((
+                s.clone(),
+                Basic::rational(crate::numbers::Int::from(p), crate::numbers::Int::from(4))?,
+            ))
+        })
+        .collect()
 }
 
 fn check_failure(e: &PolyError) -> bool {
@@ -558,7 +671,7 @@ fn checkodesol(
     let relation: Basic = sub(&sol_lhs, &sol_rhs)?;
     if !solved && !has_order(&relation) {
         if let Some(implicit) = derivatives_substituted(&lhs_ode, &rhs_ode, &relation, func, &x, order, timeout)? {
-            if off_the_relation(&implicit, &relation, func, &x)? == Some(false) {
+            if off_the_relation(&implicit, &relation, func, &x, false)? == Some(false) {
                 return Ok(Some(false));
             }
             if zero_residual(&implicit, func)? {
@@ -918,8 +1031,15 @@ fn modulo_relation(
 const RELATION_SAMPLES: usize = 4;
 
 /// `False` when the residual of an implicit solution has a reliable
-/// nonzero value at a point of the relation (`_off_the_relation`).
-fn off_the_relation(residual: &Basic, relation: &Basic, func: &Basic, x: &Basic) -> PolyResult<Option<bool>> {
+/// nonzero value at a point of the relation (`x` is negative there instead
+/// of positive with `negative`) (`_off_the_relation`).
+fn off_the_relation(
+    residual: &Basic,
+    relation: &Basic,
+    func: &Basic,
+    x: &Basic,
+    negative: bool,
+) -> PolyResult<Option<bool>> {
     if !crate::settings::settings().numerical_checks || has_derivative(residual) || has_derivative(relation) {
         return Ok(None);
     }
@@ -946,21 +1066,13 @@ fn off_the_relation(residual: &Basic, relation: &Basic, func: &Basic, x: &Basic)
     let mut rng = crate::random::PyRandom::from_string(&format!("({}, {})", residual, relation));
     let positive_variable: bool = v == *x || v == y;
     for _ in 0..RELATION_SAMPLES {
-        let point: Vec<(Basic, Basic)> = symbols
-            .iter()
-            .map(|s| {
-                let p: i64 = rng.randint(3, 19);
-                (
-                    s.clone(),
-                    Basic::rational(crate::numbers::Int::from(p), crate::numbers::Int::from(4)).expect("4"),
-                )
-            })
-            .collect();
+        let point: Vec<(Basic, Basic)> = sample_point(&symbols, &mut rng, negative.then_some(x))?;
         let value_at = |e: &Basic| crate::numeric::reliable_complex(e, 30, &point);
         let Some(v0) = value_at(&value) else {
             continue;
         };
-        if v0.1 != 0.0 || (positive_variable && v0.0 <= 0.0) {
+        let towards: f64 = if negative && v == *x { -v0.0 } else { v0.0 };
+        if v0.1 != 0.0 || (positive_variable && towards <= 0.0) {
             continue;
         }
         let d = value_at(&slope);
@@ -990,7 +1102,7 @@ fn off_the_relation(residual: &Basic, relation: &Basic, func: &Basic, x: &Basic)
 }
 
 fn verified(ode: &Basic, candidate: &Basic, y: &Basic, timeout: Timeout) -> PolyResult<bool> {
-    Ok(check_ode_solution(ode, candidate, y, timeout, true)? == Some(true))
+    Ok(check_ode_solution_locally(ode, candidate, y, timeout, true)? == Some(true))
 }
 
 // ---------------------------------------------------------------------------
@@ -1057,6 +1169,24 @@ pub fn dsolve_lie(
     timeout: Timeout,
     special_values: bool,
 ) -> PolyResult<Vec<Basic>> {
+    if given.is_none() {
+        let mut expressions: Vec<Basic> = vec![ode.clone(), y.clone()];
+        expressions.extend(basis.iter().cloned());
+        let aside: Aside = Aside::new(&expressions, &[], 1);
+        if aside.clashing() {
+            let basis: Vec<Basic> = basis.iter().map(|b| aside.out(b)).collect::<PolyResult<_>>()?;
+            return aside.back(&dsolve_lie(
+                &aside.out(ode)?,
+                &aside.out(y)?,
+                degree,
+                &basis,
+                None,
+                check,
+                timeout,
+                special_values,
+            )?);
+        }
+    }
     let syms: Vec<Symmetry> = match given {
         Some(given) => given.to_vec(),
         None => {
@@ -1104,6 +1234,19 @@ pub fn solve_ode(
     timeout: Timeout,
     special_values: bool,
 ) -> PolyResult<Vec<Basic>> {
+    // (the bug: y' = C1*y + x lost its case C1 = 0, a symbol C1 being taken
+    // for a constant of the solution)
+    let aside: Aside = Aside::new(&[ode.clone(), y.clone()], &[], 1);
+    if aside.clashing() {
+        return aside.back(&solve_ode(
+            &aside.out(ode)?,
+            &aside.out(y)?,
+            degree,
+            check,
+            timeout,
+            special_values,
+        )?);
+    }
     let found: Vec<Basic> = solve_ode_inner(ode, y, degree, check, timeout)?;
     if special_values {
         let solve = |at: &Basic| solve_ode(at, y, degree, check, timeout, true);

@@ -1384,7 +1384,7 @@ fn inverted(solution: &Basic, f: &Basic) -> PolyResult<Vec<Basic>> {
 /// solution, else the branch of its solutions nearest to the generic one (an
 /// implicit relation there is inverted by elementary steps; with several
 /// branches or an inverted relation, each candidate must be proved by
-/// `check_ode_solution`); an only implicit solution of a first order
+/// `check_ode_solution_locally`); an only implicit solution of a first order
 /// equation, `Eq(F, G)`, becomes `[Eq(relation with cases, 0)]`
 /// ([`implicit_solution_cases`]). `None` when the solutions are neither
 /// explicit nor a single implicit one, or nothing changes
@@ -1421,7 +1421,10 @@ pub fn solution_cases(
     };
     let proved = |at: &Basic, value: &Basic| -> PolyResult<bool> {
         let candidate: Basic = crate::core::relational::rel(RelOp::Eq, f, value);
-        Ok(crate::solvers::ode::check_ode_solution(at, &candidate, f, Some(PROOF_SECONDS), true)? == Some(true))
+        Ok(
+            crate::solvers::ode::check_ode_solution_locally(at, &candidate, f, Some(PROOF_SECONDS), true)?
+                == Some(true),
+        )
     };
     let several: bool = generals.len() > 1;
     let solve_at = |at: &Basic| -> PolyResult<Option<Basic>> {
@@ -1492,7 +1495,7 @@ pub fn implicit_relation(solutions: &[Basic], f: &Basic) -> PolyResult<Option<Ba
 /// order (`log(y)/(2*k + 2) + x - C1` of `y' + (2*k + 2)*y = 0` at `k = -1`):
 /// the equation there is solved by `solve`, whose only solution, explicit or
 /// implicit, or whose explicit branches, must carry the same constants and
-/// are checked (`check_ode_solution` proves them); the case is the relation
+/// are checked (`check_ode_solution_locally` proves them); the case is the relation
 /// (`y - C1` for `f = C1`, the product of the `f - g_i` for the branches `f =
 /// g_i`). The relation itself when it has no such point, or at another order
 /// (`implicit_solution_cases`).
@@ -1550,7 +1553,7 @@ pub fn implicit_solution_cases(
                 return Ok(None);
             }
             let timeout: Option<f64> = crate::solvers::ode::default_timeout();
-            if crate::solvers::ode::check_ode_solution(&at, solution, f, timeout, true)? != Some(true) {
+            if crate::solvers::ode::check_ode_solution_locally(&at, solution, f, timeout, true)? != Some(true) {
                 return Ok(None);
             }
             product = mul(&[product, local])?;

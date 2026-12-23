@@ -26,11 +26,6 @@ fn askq(name: &str, e: &Basic, assumptions: &Basic) -> PolyResult<bool> {
     Ok(ask_in(&qa(name, e)?, assumptions)? == Some(true))
 }
 
-/// `ask` without the local assumptions (the global ones only).
-fn askg(name: &str, e: &Basic) -> PolyResult<bool> {
-    Ok(ask_in(&qa(name, e)?, &boolean(true))? == Some(true))
-}
-
 fn both(a: &str, x: &Basic, b: &str, y: &Basic, assumptions: &Basic) -> PolyResult<bool> {
     Ok(ask_in(&and_(&[qa(a, x)?, qa(b, y)?]), assumptions)? == Some(true))
 }
@@ -99,19 +94,21 @@ fn eval_refine(expr: &Basic, assumptions: &Basic) -> PolyResult<Option<Basic>> {
                 return Ok(Some(Basic::nan()));
             }
             let pi_i: Basic = mul(&[Basic::pi(), Basic::imaginary_unit()])?;
+            // (SymPy asks without the assumptions: exp(I*pi*n) stayed
+            // under Q.even(n), the same mistake as in refine_sign)
             if let Some(coeff) = crate::core::expr::as_coefficient(arg, &pi_i)? {
-                if coeff != Basic::zero() && askg("integer", &mul(&[Basic::int(2), coeff.clone()])?)? {
-                    if askg("even", &coeff)? {
+                if coeff != Basic::zero() && askq("integer", &mul(&[Basic::int(2), coeff.clone()])?, assumptions)? {
+                    if askq("even", &coeff, assumptions)? {
                         return Ok(Some(Basic::one()));
                     }
-                    if askg("odd", &coeff)? {
+                    if askq("odd", &coeff, assumptions)? {
                         return Ok(Some(Basic::negative_one()));
                     }
                     let shifted: Basic = add(&[coeff.clone(), Basic::half()])?;
-                    if askg("even", &shifted)? {
+                    if askq("even", &shifted, assumptions)? {
                         return Ok(Some(neg(&Basic::imaginary_unit())?));
                     }
-                    if askg("odd", &shifted)? {
+                    if askq("odd", &shifted, assumptions)? {
                         return Ok(Some(Basic::imaginary_unit()));
                     }
                 }
@@ -332,7 +329,9 @@ fn refine_atan2(expr: &Basic, assumptions: &Basic) -> PolyResult<Option<Basic>> 
 fn refine_reim(expr: &Basic, assumptions: &Basic) -> PolyResult<Option<Basic>> {
     let expanded: Basic =
         crate::core::function::expand_with_hints(expr, Some(&crate::core::function::Hints::DEFAULT), Some(true))?;
-    if expanded != *expr {
+    // im(y**x) is im((re(y) + I*im(y))**(re(x) + I*im(x))), which has parts to
+    // expand for ever (RecursionError in SymPy)
+    if expanded != *expr && func(&expanded) != func(expr) {
         let refined: Basic = refine_inner(&expanded, assumptions)?;
         if refined != expanded {
             return Ok(Some(refined));
@@ -391,7 +390,9 @@ fn refine_sign(expr: &Basic, assumptions: &Basic) -> PolyResult<Option<Basic>> {
     if askq("zero", arg, assumptions)? {
         return Ok(Some(Basic::zero()));
     }
-    if askg("real", arg)? {
+    // (SymPy asks whether the argument is real or imaginary without the
+    // assumptions: sign(x) stayed under Q.positive(x), sympy/sympy#31291, A9)
+    if askq("real", arg, assumptions)? {
         if askq("positive", arg, assumptions)? {
             return Ok(Some(Basic::one()));
         }
@@ -399,7 +400,7 @@ fn refine_sign(expr: &Basic, assumptions: &Basic) -> PolyResult<Option<Basic>> {
             return Ok(Some(Basic::negative_one()));
         }
     }
-    if askg("imaginary", arg)? {
+    if askq("imaginary", arg, assumptions)? {
         if let Some((_, arg_im)) = crate::functions::elementary::complexes::as_real_imag(arg, true, None)? {
             if askq("positive", &arg_im, assumptions)? {
                 return Ok(Some(Basic::imaginary_unit()));

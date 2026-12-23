@@ -359,7 +359,10 @@ pub fn exp_facts(arg: &Basic) -> FactList {
     // exp is zero only at -oo; not decided for an extended real argument which may be -oo (SymPy has False,
     // and exp(e) > 0, for it). A symbol without assumptions counts as finite here
     let above: bool = yes(finite) || yes(extended_nonnegative);
-    if minus_oo || above || !yes(extended_real) {
+    if yes(infinite) && yes(extended_negative) {
+        facts.update(&[(zero, true), (real, true), (finite, true)]);
+    } else if minus_oo || above || !(yes(extended_real) || yes(infinite)) {
+        // (an infinite argument may be -oo: sympy/sympy#31291, N7)
         facts.set(zero, minus_oo);
     }
     if yes(extended_real) {
@@ -426,9 +429,14 @@ pub fn log_facts(arg: &Basic) -> FactList {
         return facts;
     };
     let shifted = facts_of(&shifted_node);
+    // (an extended real argument may be -oo, and log(-oo) is oo)
+    let above: bool =
+        get(finite) == Some(true) || get(extended_nonnegative) == Some(true) || get(extended_real) != Some(true);
     for p in [extended_positive, zero, extended_nonnegative] {
         if let Some(v) = shifted.get(&p) {
-            facts.set(p, *v);
+            if *v || above || p == zero {
+                facts.set(p, *v);
+            }
         }
     }
     match shifted.get(&zero) {

@@ -301,8 +301,19 @@ fn mul_facts(expr: &Basic) -> Vec<Basic> {
     // integer forget a zero factor (I*0 is 0); here the other factors are
     // nonzero
     let nonzero: Basic = all_args(&|e: &Basic| not_(&q1("zero", e)), args);
+    // (nor is 0*oo zero: SymPy's Q.zero(expr) is equivalent to a factor being
+    // zero, sympy/sympy#31291, H10)
+    let any_zero: Basic = any_arg(&q("zero"), args);
     vec![
-        equivalent(&[q1("zero", expr), any_arg(&q("zero"), args)]),
+        implies(&q1("zero", expr), &any_zero),
+        implies(
+            &and_(&[any_zero.clone(), all_args(&q("finite"), args)]),
+            &q1("zero", expr),
+        ),
+        implies(
+            &any_zero,
+            &and_(&[not_(&q1("extended_nonzero", expr)), not_(&q1("imaginary", expr))]),
+        ),
         implies(&all_args(&q("positive"), args), &q1("positive", expr)),
         implies(&all_args(&q("real"), args), &q1("real", expr)),
         implies(&all_args(&q("rational"), args), &q1("rational", expr)),

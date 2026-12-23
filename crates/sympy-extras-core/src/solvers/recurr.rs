@@ -2783,8 +2783,24 @@ fn parse(equation: &Basic, y: &Basic) -> PolyResult<(Vec<Basic>, Basic, Basic)> 
     };
     if !coefficients.iter().all(rational) {
         // the denominator of the right-hand side is no polynomial in n
-        // (factorials): the equation is not multiplied by it
+        // (factorials): the equation is multiplied by the common denominator
+        // of the coefficients only, both sides of it (the bug: the operator
+        // cleared the denominators of the coefficients alone, so that
+        // y(n + 1) = y(n)/(n + 1) + 2**(-n) was solved as (n + 1)*y(n + 1)
+        // = y(n) + 2**(-n))
         (coefficients, rhs) = linear_parts(&shifted, y, &n, order)?;
+        let mut terms: Vec<Basic> = Vec::new();
+        for (i, c) in coefficients.iter().enumerate() {
+            let unknown: Basic = crate::core::symbol::Dummy::new(&format!("y{}", i), &[]).0;
+            terms.push(mul(&[c.clone(), unknown])?);
+        }
+        let common: Basic = denom_of(&crate::polys::rationaltools::together(&add(&terms)?, false, true)?)?;
+        if common.has(&n) {
+            for c in coefficients.iter_mut() {
+                *c = crate::polys::polytools::cancel(&mul(&[c.clone(), common.clone()])?, &[])?;
+            }
+            rhs = expand(&mul(&[rhs, common])?)?;
+        }
     }
     Ok((coefficients, rhs, n))
 }
@@ -2877,6 +2893,32 @@ type Points = BTreeMap<i64, Basic>;
 /// so that the solution is right at them or undefined, never another value
 /// (`rsolve_linear`).
 pub fn rsolve_linear(equation: &Basic, y: &Basic, init: Option<&[(Basic, Basic)]>) -> PolyResult<Option<Basic>> {
+    // (the bug: y(n + 1) = C0*y(n) gave C0*C0**n, and with y(0) = 5 the
+    // parameter was solved for, 5*5**n)
+    let mut expressions: Vec<Basic> = vec![equation.clone(), y.clone()];
+    expressions.extend(init.unwrap_or_default().iter().map(|(_, v)| v.clone()));
+    let aside = crate::solvers::names::Aside::new(&expressions, &[], 0);
+    if !aside.clashing() {
+        return rsolve_linear_apart(equation, y, init);
+    }
+    let values: Option<Vec<(Basic, Basic)>> = match init {
+        None => None,
+        Some(init) => Some(
+            init.iter()
+                .map(|(k, v)| Ok((k.clone(), aside.out(v)?)))
+                .collect::<PolyResult<_>>()?,
+        ),
+    };
+    aside.solve(rsolve_linear_apart(
+        &aside.out(equation)?,
+        &aside.out(y)?,
+        values.as_deref(),
+    )?)
+}
+
+/// [`rsolve_linear`] for an equation without symbols named as the constants
+/// of the solution (`_rsolve_linear`).
+fn rsolve_linear_apart(equation: &Basic, y: &Basic, init: Option<&[(Basic, Basic)]>) -> PolyResult<Option<Basic>> {
     let (coefficients, rhs, n) = parse(equation, y)?;
     let mut points: Option<Points> = None;
     if let Some(init) = init {

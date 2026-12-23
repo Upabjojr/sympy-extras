@@ -107,10 +107,18 @@ pub fn evaluate_at(expr: &Basic, b: &[(Basic, (Basic, Basic))], p: usize) -> Opt
                     | Function::Sin
                     | Function::Cos
                     | Function::Tan
+                    | Function::Cot
+                    | Function::Asin
+                    | Function::Acos
                     | Function::Atan
+                    | Function::Acot
                     | Function::Sinh
                     | Function::Cosh
                     | Function::Tanh
+                    | Function::Coth
+                    | Function::Asinh
+                    | Function::Acosh
+                    | Function::Atanh
                     | Function::Abs
             ) {
                 return None;
@@ -185,9 +193,102 @@ fn function(f: Function, v: &Iv, p: usize) -> Option<Iv> {
             let w: Iv = two.mul(v, p).exp(p);
             Some(w.sub(&one, p).div(&w.add(&one, p), p))
         }
+        Function::Cot => {
+            let (cosine, sine) = v.cos_sin(p);
+            if contains_zero(&sine) {
+                return None;
+            }
+            Some(cosine.div(&sine, p))
+        }
+        Function::Coth => {
+            let w: Iv = two.mul(v, p).exp(p);
+            let below: Iv = w.sub(&one, p);
+            if contains_zero(v) || contains_zero(&below) {
+                return None;
+            }
+            Some(w.add(&one, p).div(&below, p))
+        }
+        Function::Acot => {
+            if contains_zero(v) {
+                return None;
+            }
+            Some(one.div(v, p).atan(p))
+        }
+        Function::Asin => {
+            if v.a >= E::int(-1) && v.b <= E::one() {
+                increasing(asin_at, v, p)
+            } else {
+                None
+            }
+        }
+        Function::Acos => {
+            if v.a >= E::int(-1) && v.b <= E::one() {
+                Some(Iv::pi(p).div(&two, p).sub(&increasing(asin_at, v, p)?, p))
+            } else {
+                None
+            }
+        }
+        Function::Asinh => increasing(asinh_at, v, p),
+        Function::Acosh => {
+            if v.a >= E::one() {
+                increasing(acosh_at, v, p)
+            } else {
+                None
+            }
+        }
+        Function::Atanh => {
+            if v.a > E::int(-1) && v.b < E::one() {
+                increasing(atanh_at, v, p)
+            } else {
+                None
+            }
+        }
         Function::Abs => Some(v.abs(p)),
         _ => None,
     }
+}
+
+fn contains_zero(v: &Iv) -> bool {
+    !(v.a > E::zero() || v.b < E::zero())
+}
+
+/// The range of an increasing function on `v` from its enclosures at the two
+/// ends (`_increasing`).
+fn increasing(f: fn(&Iv, usize) -> Option<Iv>, v: &Iv, p: usize) -> Option<Iv> {
+    Some(Iv::new(
+        f(&Iv::point(v.a.clone()), p)?.a,
+        f(&Iv::point(v.b.clone()), p)?.b,
+    ))
+}
+
+fn asin_at(t: &Iv, p: usize) -> Option<Iv> {
+    let one: Iv = Iv::point(E::one());
+    if *t == one || *t == one.neg() {
+        return Some(t.mul(&Iv::pi(p), p).div(&Iv::from_int(&Int::from(2u8), p), p));
+    }
+    let cosine: Iv = one.sub(t, p).mul(&one.add(t, p), p).sqrt(p)?;
+    Some(t.atan2_right(&cosine, p))
+}
+
+fn asinh_at(t: &Iv, p: usize) -> Option<Iv> {
+    // (the odd continuation: t + sqrt(t**2 + 1) cancels for t < 0)
+    let root: Iv = t.mul(t, p).add(&Iv::point(E::one()), p).sqrt(p)?;
+    if t.b < E::zero() {
+        Some(root.sub(t, p).log(p)?.neg())
+    } else {
+        t.add(&root, p).log(p)
+    }
+}
+
+fn acosh_at(t: &Iv, p: usize) -> Option<Iv> {
+    let one: Iv = Iv::point(E::one());
+    t.add(&t.sub(&one, p).mul(&t.add(&one, p), p).sqrt(p)?, p).log(p)
+}
+
+fn atanh_at(t: &Iv, p: usize) -> Option<Iv> {
+    let one: Iv = Iv::point(E::one());
+    let two: Iv = Iv::from_int(&Int::from(2u8), p);
+    Some(one.add(t, p).div(&one.sub(t, p), p).log(p)?.div(&two, p))
 }
 
 /// The sign of every number of the enclosure, `None` when it contains

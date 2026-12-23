@@ -17,9 +17,10 @@ use crate::core::assumptions::{
     closed_consistently, closure, facts_of, is_consistent, minimal_generators, Facts, Predicate,
 };
 use crate::core::basic::{Basic, Head};
+use crate::core::expr::is;
 use crate::core::logic::{and_, boolean, not_, or_};
 use crate::core::symbol::Dummy;
-use crate::error::{PolyError, PolyResult};
+use crate::error::{is_non_real_comparison, PolyError, PolyResult};
 
 /// A three-valued answer.
 pub type Truth = Option<bool>;
@@ -344,11 +345,12 @@ impl FactsOf {
             },
             Head::AppliedPredicate => self.predicate(prop)?,
             Head::Relational(_) => {
-                let rebuilt: Basic = crate::core::function::rebuild_evaluated(
+                // x > 0 for an x assumed imaginary is not decided
+                comparable(crate::core::function::rebuild_evaluated(
                     prop,
                     vec![self.substituted(&args[0]), self.substituted(&args[1])],
-                )?;
-                truth(&rebuilt)
+                ))?
+                .and_then(|rebuilt| truth(&rebuilt))
             }
             _ => None,
         })
@@ -372,7 +374,8 @@ impl FactsOf {
         if args.len() == 2 {
             if let (true, true) = (is_expr(&args[0]), is_expr(&args[1])) {
                 if let Some(result) = relation(name, &self.substituted(&args[0]), &self.substituted(&args[1])) {
-                    return Ok(truth(&result?));
+                    // Q.gt(1 + I, 0) can be written (sympy/sympy#31291, A5)
+                    return Ok(comparable(result)?.and_then(|r| truth(&r)));
                 }
             }
             if relation(name, &args[0], &args[1]).is_some() {
@@ -386,7 +389,12 @@ impl FactsOf {
         let subject: Basic = self.substituted(arg);
         let facts: &Facts = facts_of(&subject);
         if let Some(pred) = Predicate::from_name(name) {
-            return Ok(facts.get(&pred).copied());
+            let value: Truth = facts.get(&pred).copied();
+            if value == Some(true) && name != "commutative" && may_be_undefined(&subject)? {
+                // oo - oo and 0*oo are nan (sympy/sympy#31291, H10)
+                return Ok(None);
+            }
+            return Ok(value);
         }
         if name == "positive_infinite" || name == "negative_infinite" {
             let sign: Predicate = if name == "positive_infinite" {
@@ -406,6 +414,73 @@ impl FactsOf {
     }
 }
 
+/// The result of a comparison, `None` for one between numbers which are not
+/// real (`NonRealComparison`).
+fn comparable(result: PolyResult<Basic>) -> PolyResult<Option<Basic>> {
+    match result {
+        Ok(b) => Ok(Some(b)),
+        Err(raised) if is_non_real_comparison(&raised) => Ok(None),
+        Err(raised) => Err(raised),
+    }
+}
+
+/// Whether `e` may be infinite because of a symbol which is said to be
+/// extended real, or infinite: a symbol about which nothing is said counts as
+/// finite, as in the old assumptions (`may_be_infinite`).
+pub fn may_be_infinite(e: &Basic) -> bool {
+    has_unbounded_symbol(e) && is(e, Predicate::finite) != Some(true)
+}
+
+/// (`_has_unbounded_symbol`)
+fn has_unbounded_symbol(e: &Basic) -> bool {
+    e.free_symbols().iter().any(|s| {
+        s.is_symbol()
+            && is(s, Predicate::finite) != Some(true)
+            && (is(s, Predicate::extended_real) == Some(true) || is(s, Predicate::infinite) == Some(true))
+    })
+}
+
+/// Whether `e` holds a sum, a product or a power which may be `oo - oo`,
+/// `0*oo` or `1**oo`. The old assumptions of these nodes (SymPy's too) take
+/// the extended reals for closed under the operations (`_may_be_undefined`).
+fn may_be_undefined(e: &Basic) -> PolyResult<bool> {
+    if !has_unbounded_symbol(e) {
+        return Ok(false);
+    }
+    let args: Vec<&Basic> = e.args().iter().filter(|a| is_expr(a)).collect();
+    if e.is_add() || e.is_mul() {
+        let infinite: Vec<usize> = (0..args.len())
+            .filter(|i| may_be_infinite(args[*i]) || is(args[*i], Predicate::infinite) == Some(true))
+            .collect();
+        if e.is_add() {
+            let one_sign = |sign: Predicate| infinite.iter().all(|i| is(args[*i], sign) == Some(true));
+            if infinite.len() > 1
+                && !(one_sign(Predicate::extended_nonnegative) || one_sign(Predicate::extended_nonpositive))
+            {
+                return Ok(true);
+            }
+        } else if infinite
+            .iter()
+            .any(|i| (0..args.len()).any(|k| k != *i && is(args[k], Predicate::zero) != Some(false)))
+        {
+            return Ok(true);
+        }
+    } else if e.is_pow() && may_be_infinite(&e.args()[1]) {
+        let shifted: Basic = crate::core::add::sub(&e.args()[0], &Basic::one())?;
+        if is(&shifted, Predicate::zero) != Some(false) {
+            return Ok(true);
+        }
+    }
+    for a in args {
+        if may_be_undefined(a)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// `Q.gt(x, y)` as `x > y` (and the other comparisons, negated or not), so
+/// that both forms of a literal are recognised (`_relational_form`).
 fn relational_form(b: &Basic) -> PolyResult<Basic> {
     if matches!(b.head(), Head::Not) && crate::core::logic::is_boolean(&b.args()[0]) {
         return Ok(not_(&relational_form(&b.args()[0])?));
@@ -414,7 +489,7 @@ fn relational_form(b: &Basic) -> PolyResult<Basic> {
         if let Some(name) = defined_name(p) {
             if args.len() == 2 && is_expr(&args[0]) && is_expr(&args[1]) {
                 if let Some(result) = relation(name, &args[0], &args[1]) {
-                    return result;
+                    return Ok(comparable(result)?.unwrap_or_else(|| b.clone()));
                 }
             }
         }

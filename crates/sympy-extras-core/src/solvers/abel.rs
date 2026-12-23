@@ -1066,12 +1066,7 @@ pub fn air_solution(c: &Coefficients, x: &Basic, f: &Basic, q: Option<&Basic>) -
     let difference: Basic = sub(&solved.args()[0], &solved.args()[1])?;
     let mut relation: Basic = replaced(&replaced(&difference, &[(big_x, x.clone())])?, &[(z, z_value)])?;
     let c1: Basic = symbol("C1");
-    let mut constants: Vec<Basic> = relation
-        .free_symbols()
-        .into_iter()
-        .filter(|s| s.to_string().starts_with('C'))
-        .collect();
-    constants.sort_by_key(|s| s.to_string());
+    let constants: Vec<Basic> = crate::solvers::names::constants_in(&relation);
     if constants.len() == 1 && constants[0] != c1 {
         relation = replaced(&relation, &[(constants[0].clone(), c1.clone())])?;
     }
@@ -1148,6 +1143,10 @@ fn representative_solution(representative: &Coefficients, u: &Basic) -> PolyResu
 /// An implicit solution of an Abel equation of the first kind with a
 /// non-constant invariant (`abel_by_invariants`).
 pub fn abel_by_invariants(equation: &Basic, f: &Basic) -> PolyResult<Option<Basic>> {
+    let aside = crate::solvers::names::Aside::new(&[equation.clone(), f.clone()], &[], 1);
+    if aside.clashing() {
+        return aside.solve(abel_by_invariants(&aside.out(equation)?, &aside.out(f)?)?);
+    }
     let (coefficients, x) = abel_coefficients(equation, f)?;
     if let Some(direct) = attempt(|| air_solution(&coefficients, &x, f, None))?.flatten() {
         return Ok(Some(direct));
