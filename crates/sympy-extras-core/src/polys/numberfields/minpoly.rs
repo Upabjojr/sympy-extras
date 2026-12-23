@@ -20,7 +20,7 @@ use crate::core::basic::{Basic, Function, Head};
 use crate::core::evalf::{complex_real, numeric_value, parts, real_int, Complex, Real};
 use crate::core::mul::mul;
 use crate::core::power::pow;
-use crate::error::{not_ported, polys_error, zero_division, PolyResult, PolysErrorKind};
+use crate::error::{not_ported, polys_error, zero_division, PolyError, PolyResult, PolysErrorKind};
 use crate::numbers::*;
 
 use super::super::densearith::{dup_mul, dup_sub};
@@ -62,7 +62,10 @@ pub fn minimal_polynomial(e: &Basic, x: &Basic) -> PolyResult<Basic> {
 /// The coefficients of [`minimal_polynomial`], highest degree first.
 pub fn minimal_polynomial_coeffs(e: &Basic) -> PolyResult<Vec<Int>> {
     if !e.free_symbols().is_empty() {
-        return Err(not_ported("minimal polynomials with symbolic coefficients"));
+        return Err(PolyError::NotImplemented(format!(
+            "minimal polynomials with symbolic coefficients are not ported: {}",
+            e
+        )));
     }
     Ok(normalised(&minpoly(e)?))
 }
@@ -302,5 +305,8 @@ fn choose_factor(f: &[Int], v: &Basic) -> PolyResult<Vec<Int>> {
         }
         precision *= 2;
     }
-    Err(not_ported("multiple candidates for the minimal polynomial"))
+    Err(PolyError::NotImplemented(format!(
+        "multiple candidates for the minimal polynomial of {}",
+        v
+    )))
 }

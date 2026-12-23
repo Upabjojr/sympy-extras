@@ -15,6 +15,7 @@ pub mod quotientfield;
 pub mod rationalfield;
 pub mod sparsefractionfield;
 pub mod sparsepolynomialring;
+pub mod towerfield;
 
 pub use algebraicfield::{AlgebraicElement, AlgebraicField};
 pub use bigfinitefield::BigFiniteField;

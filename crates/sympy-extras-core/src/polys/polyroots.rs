@@ -42,7 +42,7 @@ use crate::core::mul::mul;
 use crate::core::power::pow;
 use crate::core::sorting::ordered;
 use crate::core::Dummy;
-use crate::error::{arithmetic_error, not_ported, polys_error, value_error, PolyError, PolyResult, PolysErrorKind};
+use crate::error::{arithmetic_error, polys_error, value_error, PolyError, PolyResult, PolysErrorKind};
 use crate::numbers::*;
 use crate::orderedmap::OrderedMap;
 
@@ -61,6 +61,9 @@ pub type RootsResult = OrderedMap<Basic, usize>;
 
 /// The filter of the roots: `'Z'`, `'Q'`, `'R'`, `'I'` or `'C'`.
 pub type RootFilter<'a> = Option<&'a str>;
+
+/// The predicate of the roots: only those for which it holds are kept.
+pub type RootPredicate<'a> = Option<&'a dyn Fn(&Basic) -> PolyResult<bool>>;
 
 fn int(n: i64) -> Basic {
     Basic::int(n)
@@ -793,7 +796,7 @@ fn roots_of_coefficients(coefficients: &[Basic], cubics: bool) -> PolyResult<Vec
         terms.push(mul(&[c.clone(), pow(&x, &int((n - i) as i64))?])?);
     }
     let f: Poly = Poly::new(&add(&terms)?, std::slice::from_ref(&x))?;
-    let result: RootsResult = roots_impl(&f, cubics, true, None, true)?;
+    let result: RootsResult = roots_impl(&f, cubics, true, None, None, true)?;
     Ok(listed(&result))
 }
 
@@ -1033,7 +1036,14 @@ fn roots_quartic_euler(p: &Basic, qq: &Basic, r: &Basic, a: &Basic) -> PolyResul
         ])?,
         mul(&[int(-1), pow(qq, &int(2))?])?,
     ])?;
-    let found: RootsResult = roots_impl(&Poly::new(&eq, std::slice::from_ref(&x))?, false, true, None, false)?;
+    let found: RootsResult = roots_impl(
+        &Poly::new(&eq, std::slice::from_ref(&x))?,
+        false,
+        true,
+        None,
+        None,
+        false,
+    )?;
     let candidates: Vec<Basic> = found
         .keys()
         .filter(|s| is_true(s, Predicate::rational) && is_true(s, Predicate::nonzero))
@@ -1216,12 +1226,25 @@ pub fn roots_quartic(f: &Poly) -> PolyResult<Vec<Basic>> {
 /// The roots of `f` in its generators `gens` with their multiplicities
 /// (`roots`; `multiple` lists each root as many times, see [`roots_list`]).
 pub fn roots(f: &Basic, gens: &[Basic], cubics: bool, quartics: bool, filter: RootFilter) -> PolyResult<RootsResult> {
+    roots_with(f, gens, cubics, quartics, filter, None)
+}
+
+/// [`roots`] with a `predicate`: only the roots for which it holds, after the
+/// `filter`.
+pub fn roots_with(
+    f: &Basic,
+    gens: &[Basic],
+    cubics: bool,
+    quartics: bool,
+    filter: RootFilter,
+    predicate: RootPredicate,
+) -> PolyResult<RootsResult> {
     let p: Poly = match Poly::new(f, gens) {
         Ok(p) => p,
         Err(PolyError::Polys(PolysErrorKind::GeneratorsNeeded, _)) => return Ok(RootsResult::new()),
         Err(PolyError::Polys(PolysErrorKind::CoercionFailed, m)) => {
             return match algebraic_roots(f, gens)? {
-                Some(found) => filtered(found, filter, &HashSet::new()),
+                Some(found) => filtered(found, filter, predicate, &HashSet::new()),
                 None => Err(polys_error(PolysErrorKind::CoercionFailed, m)),
             }
         }
@@ -1233,7 +1256,7 @@ pub fn roots(f: &Basic, gens: &[Basic], cubics: bool, quartics: bool, filter: Ro
             "generator must be a Symbol".to_string(),
         ));
     }
-    roots_impl(&p, cubics, quartics, filter, false)
+    roots_impl(&p, cubics, quartics, filter, predicate, false)
 }
 
 /// A case of [`roots_cases`]: the roots, with their multiplicities, for the
@@ -1410,7 +1433,7 @@ fn loci(delta: &Basic, kind: FormulaKind) -> PolyResult<Vec<Locus>> {
                 break;
             }
             if degree == 2 && parameters.len() == 1 {
-                let listed: RootsResult = roots_impl(&polynomial, true, true, None, false)?;
+                let listed: RootsResult = roots_impl(&polynomial, true, true, None, None, false)?;
                 if listed.values().sum::<usize>() == 2 {
                     points = listed.keys().map(|r| (p.clone(), r.clone())).collect();
                 }
@@ -1578,10 +1601,17 @@ pub fn roots_list(
     Ok(listed(&roots(f, gens, cubics, quartics, filter)?))
 }
 
-fn roots_impl(f: &Poly, cubics: bool, quartics: bool, filter: RootFilter, from_list: bool) -> PolyResult<RootsResult> {
+fn roots_impl(
+    f: &Poly,
+    cubics: bool,
+    quartics: bool,
+    filter: RootFilter,
+    predicate: RootPredicate,
+    from_list: bool,
+) -> PolyResult<RootsResult> {
     let n: i64 = f.degree(0)?;
     if !from_list && f.length() == 2 && n > 2 {
-        if let Some(rescaled) = rescaled_binomial(f, cubics, quartics, filter)? {
+        if let Some(rescaled) = rescaled_binomial(f, cubics, quartics, filter, predicate)? {
             return Ok(rescaled);
         }
     }
@@ -1679,10 +1709,10 @@ fn roots_impl(f: &Poly, cubics: bool, quartics: bool, filter: RootFilter, from_l
         }
         result = scaled;
     }
-    result = filtered(result, filter, &proved)?;
+    result = filtered(result, filter, predicate, &proved)?;
     // the zero roots are filtered too (SymPy adds them after the filter:
     // roots(x**3 + x, filter='I') had the root 0, which is not imaginary)
-    let zeros: RootsResult = filtered(zeros, filter, &HashSet::new())?;
+    let zeros: RootsResult = filtered(zeros, filter, predicate, &HashSet::new())?;
     for (r, m) in zeros.iter() {
         result.insert(r.clone(), *m);
     }
@@ -1797,9 +1827,29 @@ fn counted_on_axis(result: &RootsResult, f: &Poly, imaginary: bool) -> PolyResul
     })
 }
 
-/// The roots kept by `filter` (`proved`: roots proved real, or imaginary,
-/// otherwise, kept by the filter `'R'`, or `'I'`) (`_filtered`).
-fn filtered(result: RootsResult, filter: RootFilter, proved: &HashSet<Basic>) -> PolyResult<RootsResult> {
+/// The roots kept by `filter` and `predicate` (`proved`: roots proved real,
+/// or imaginary, otherwise, kept by the filter `'R'`, or `'I'`)
+/// (`_filtered`).
+fn filtered(
+    result: RootsResult,
+    filter: RootFilter,
+    predicate: RootPredicate,
+    proved: &HashSet<Basic>,
+) -> PolyResult<RootsResult> {
+    let kept: RootsResult = kept_by_filter(result, filter, proved)?;
+    let Some(holds) = predicate else {
+        return Ok(kept);
+    };
+    let mut chosen: RootsResult = RootsResult::new();
+    for (r, m) in kept.iter() {
+        if holds(r)? {
+            chosen.insert(r.clone(), *m);
+        }
+    }
+    Ok(chosen)
+}
+
+fn kept_by_filter(result: RootsResult, filter: RootFilter, proved: &HashSet<Basic>) -> PolyResult<RootsResult> {
     let Some(name) = filter.filter(|name| *name != "C") else {
         return Ok(result);
     };
@@ -2208,9 +2258,16 @@ fn evaluable_roots(field: &NumberField, g: &[AlgebraicElement], found: &[Basic])
 
 /// SymPy's check for `c*gen**m - foo**n`: the integer powers of sums in
 /// the constant replaced by positive dummies (`_rescaled_binomial`).
-fn rescaled_binomial(f: &Poly, cubics: bool, quartics: bool, filter: RootFilter) -> PolyResult<Option<RootsResult>> {
+fn rescaled_binomial(
+    f: &Poly,
+    cubics: bool,
+    quartics: bool,
+    filter: RootFilter,
+    predicate: RootPredicate,
+) -> PolyResult<Option<RootsResult>> {
     if f.gens.len() != 1 {
-        return Err(not_ported("roots of a binomial in several generators"));
+        // (the caller, or the call for the replaced polynomial, refuses several generators)
+        return Ok(None);
     }
     let (con, dep) = as_independent(&f.as_expr()?, &f.gens[0], true)?;
     let fcon: Basic = neg(&factor(&neg(&con)?, &[], false, true)?)?;
@@ -2243,7 +2300,14 @@ fn rescaled_binomial(f: &Poly, cubics: bool, quartics: bool, filter: RootFilter)
     }
     let rule: HashMap<Basic, Basic> = bases.iter().cloned().collect();
     let replaced: Basic = xreplace_evaluated(&add(&[dep, fcon])?, &rule)?;
-    let inner: RootsResult = roots_impl(&Poly::new(&replaced, &f.gens)?, cubics, quartics, filter, false)?;
+    let inner: RootsResult = roots_impl(
+        &Poly::new(&replaced, &f.gens)?,
+        cubics,
+        quartics,
+        filter,
+        predicate,
+        false,
+    )?;
     let back: HashMap<Basic, Basic> = bases.into_iter().map(|(b, d)| (d, b)).collect();
     let mut out: RootsResult = RootsResult::new();
     for (r, m) in inner.iter() {
@@ -2473,7 +2537,10 @@ fn ex_formulas(mut c: Vec<Basic>) -> PolyResult<Vec<Basic>> {
         return Ok(result);
     }
     if n != 2 {
-        return Err(not_ported(&format!("the formulas of degree {} over EX", n)));
+        return Err(PolyError::NotImplemented(format!(
+            "the formulas of degree {} over EX are not ported",
+            n
+        )));
     }
     let (a, b, cc) = (c[0].clone(), c[1].clone(), c[2].clone());
     let (mut r0, mut r1): (Basic, Basic);

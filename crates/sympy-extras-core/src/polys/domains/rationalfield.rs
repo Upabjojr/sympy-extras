@@ -179,6 +179,7 @@ impl Domain for RationalField {
             pivots.iter().map(|(c, p)| (*c, primitive_integer_row(p))).collect();
         let mut result: Vec<SparseRow<Rat>> = Vec::new();
         for row in rows {
+            crate::timeout::check_infallible();
             let reduced: SparseRow<Int> = integer_reduce(primitive_integer_row(row), &integer_pivots);
             if !reduced.is_empty() {
                 result.push(monic_rational_row(&reduced));
@@ -192,6 +193,7 @@ impl Domain for RationalField {
     fn sparse_echelon(&self, rows: &[SparseRow<Rat>]) -> Vec<SparseRow<Rat>> {
         let mut pivots: BTreeMap<usize, SparseRow<Int>> = BTreeMap::new();
         for row in rows {
+            crate::timeout::check_infallible();
             let reduced: SparseRow<Int> = integer_reduce(primitive_integer_row(row), &pivots);
             if let Some(lead) = reduced.keys().next().copied() {
                 pivots.insert(lead, reduced);
@@ -199,6 +201,7 @@ impl Domain for RationalField {
         }
         let leads: Vec<usize> = pivots.keys().rev().copied().collect();
         for &c in &leads {
+            crate::timeout::check_infallible();
             let pivot: SparseRow<Int> = pivots[&c].clone();
             let lead_value: Int = pivot[&c].clone();
             for &other in &leads {
@@ -210,6 +213,18 @@ impl Domain for RationalField {
             }
         }
         pivots.values().map(monic_rational_row).collect()
+    }
+
+    fn has_modular_groebner(&self) -> bool {
+        true
+    }
+
+    fn modular_groebner(
+        &self,
+        polys: &[crate::polys::rings::PolyElement<Self>],
+        ring: &std::sync::Arc<crate::polys::rings::PolyRing<Self>>,
+    ) -> PolyResult<Vec<crate::polys::rings::PolyElement<Self>>> {
+        crate::polys::modulargroebner::modular_groebner(polys, ring, None, None)
     }
 
     fn factor_dense(&self, f: &[Rat]) -> PolyResult<(Rat, Vec<(Vec<Rat>, usize)>)> {

@@ -55,15 +55,22 @@ pub trait Domain: Clone + PartialEq + Debug {
 
     // -- conversions with the core expressions
 
-    /// The element as an expression of the core (`to_expr`).
+    /// The element as an expression of the core (`to_expr`); `NotImplemented`
+    /// for the domains without one, as in the Python.
     fn to_expr(&self, _a: &Self::Elem) -> crate::error::PolyResult<crate::core::Basic> {
-        Err(crate::error::not_ported(&format!("to_expr of {}", self.name())))
+        Err(crate::error::PolyError::NotImplemented(format!(
+            "to_expr of {}",
+            self.name()
+        )))
     }
 
     /// A core expression which is an element of the domain, as an element
     /// (`from_expr`); `Value` when it is not one.
     fn from_expr(&self, _e: &crate::core::Basic) -> crate::error::PolyResult<Self::Elem> {
-        Err(crate::error::not_ported(&format!("from_expr of {}", self.name())))
+        Err(crate::error::PolyError::NotImplemented(format!(
+            "from_expr of {}",
+            self.name()
+        )))
     }
 
     fn is_zero(&self, a: &Self::Elem) -> bool {
@@ -241,6 +248,7 @@ pub trait Domain: Clone + PartialEq + Debug {
     ) -> Vec<SparseRow<Self::Elem>> {
         let mut result: Vec<SparseRow<Self::Elem>> = Vec::new();
         for original in rows {
+            crate::timeout::check_infallible();
             let mut row: SparseRow<Self::Elem> = original.clone();
             let mut current: Option<usize> = row.keys().next().copied();
             while let Some(c) = current {
@@ -255,6 +263,25 @@ pub trait Domain: Clone + PartialEq + Debug {
             }
         }
         result
+    }
+
+    /// Whether the modular algorithm for Gröbner bases exists over the
+    /// domain (`QQ` and `ZZ`).
+    fn has_modular_groebner(&self) -> bool {
+        false
+    }
+
+    /// The reduced Gröbner basis by the modular algorithm (`Value` for the
+    /// domains without one).
+    fn modular_groebner(
+        &self,
+        _polys: &[crate::polys::rings::PolyElement<Self>],
+        _ring: &std::sync::Arc<crate::polys::rings::PolyRing<Self>>,
+    ) -> PolyResult<Vec<crate::polys::rings::PolyElement<Self>>> {
+        Err(crate::error::value_error(format!(
+            "no modular Gröbner bases over {}",
+            self.name()
+        )))
     }
 
     /// The reduced row echelon form: rows with distinct leading (smallest)

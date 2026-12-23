@@ -71,11 +71,8 @@ pub fn radical_form(root: &Basic) -> PolyResult<Option<Basic>> {
     }
     let listed = match roots(&poly.as_expr()?, std::slice::from_ref(&poly.gens[0]), true, true, None) {
         Ok(r) => r,
-        Err(PolyError::NotImplemented(_)) => {
-            return Err(crate::error::not_ported(
-                "roots over EX in radical_form (SymPy's roots)",
-            ))
-        }
+        // (the formulas over EX of a cubic or a quartic)
+        Err(PolyError::NotImplemented(_)) => return Ok(None),
         Err(e) => return Err(e),
     };
     let mut candidates: Vec<Basic> = Vec::new();

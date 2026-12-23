@@ -209,6 +209,7 @@ pub fn buchberger<K: Domain>(polys: &[PolyElement<K>], ring: &Arc<PolyRing<K>>) 
     let mut pairs: BTreeSet<Pair> = BTreeSet::new();
     // algorithm GROEBNERNEWS2 in [BW] page 232
     while !pending.is_empty() {
+        crate::timeout::check()?;
         // the polynomial with the smallest leading monomial
         let ih: usize = *pending
             .iter()
@@ -218,6 +219,7 @@ pub fn buchberger<K: Domain>(polys: &[PolyElement<K>], ring: &Arc<PolyRing<K>>) 
         (g_set, pairs) = state.update(g_set, pairs, ih);
     }
     while !pairs.is_empty() {
+        crate::timeout::check()?;
         // normal selection strategy: the pair with the smallest lcm
         let pair: Pair = *pairs
             .iter()

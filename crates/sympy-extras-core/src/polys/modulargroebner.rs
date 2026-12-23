@@ -19,10 +19,9 @@
 //!
 //! [`direct_groebner`] is the direct computation of the Python module, by
 //! the algorithm given as an argument ([`GroebnerAlgorithm`]) instead of
-//! `settings.groebner_algorithm` (the images use its default, F4). The
-//! Python `groebner`, which gives the direct computation a time limit
-//! before the modular algorithm (`_timeout.attempt`), is not ported: it
-//! needs an interruptible F4.
+//! `settings.groebner_algorithm` (the images use its default, F4).
+//! [`groebner`] gives the direct computation a time limit before the
+//! modular algorithm, as the Python does.
 //!
 //! References
 //! ==========
@@ -203,6 +202,7 @@ fn normal_form(f: &IntPoly, basis: &[Led], order: &MonomialOrder, full: bool) ->
     let mut f: IntPoly = f.clone();
     let mut rest: IntPoly = IntPoly::new();
     while !f.is_empty() {
+        crate::timeout::check_infallible();
         let m: Monomial = leading_monomial(&f, order);
         let c: Int = f[&m].clone();
         let Some((lm, g)) = basis.iter().find(|(lm, _)| monomial_divides(lm, &m)) else {
@@ -593,16 +593,7 @@ fn integer_poly(f: &PolyElement<RationalField>) -> IntPoly {
     primitive(g, None)
 }
 
-/// The direct computation of a Gröbner basis (`settings.groebner_algorithm`
-/// of the Python module).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum GroebnerAlgorithm {
-    /// [`f4`], the default.
-    #[default]
-    F4,
-    /// [`buchberger`].
-    Buchberger,
-}
+pub use crate::settings::GroebnerAlgorithm;
 
 /// The reduced Gröbner basis over a field by the direct computation of
 /// `algorithm` (the zero polynomials dropped).
@@ -678,6 +669,7 @@ fn modular_basis(
     let mut rejected: Option<Vec<RatPoly>> = None;
     let mut proven: Option<Vec<IntPoly>> = None;
     for p in primes {
+        crate::timeout::check()?;
         if leading_coefficients.iter().any(|c| mod_floor(c, &p).is_zero()) {
             trace.skipped.push(p);
             continue;
@@ -795,6 +787,45 @@ pub fn modular_groebner_zz(
     };
     let basis: Vec<Led> = modular_basis(integer, &ring.names, &ring.order, primes, trace)?;
     Ok(basis.into_iter().map(|(_, g)| ring.from_dict(g)).collect())
+}
+
+/// How many times longer the direct computation is given for a graded order.
+pub const GRADED_FACTOR: f64 = 20.0;
+
+/// The reduced Gröbner basis of `polys` in `ring`, by the direct
+/// computation or by the modular algorithm, whichever is expected to be
+/// faster (`groebner`). Over `QQ` the direct computation is given
+/// `settings.groebner_direct_time` seconds ([`GRADED_FACTOR`] times as long
+/// for `grevlex` and `grlex`); if it has not finished, the modular algorithm
+/// computes the basis. With `settings.modular_groebner` off, and over other
+/// fields, only the direct computation is used; over `ZZ` only the modular
+/// algorithm.
+pub fn groebner<K: Domain>(polys: &[PolyElement<K>], ring: &Arc<PolyRing<K>>) -> PolyResult<Vec<PolyElement<K>>> {
+    let nonzero: Vec<PolyElement<K>> = polys.iter().filter(|f| !f.is_zero()).cloned().collect();
+    if nonzero.is_empty() {
+        return Ok(Vec::new());
+    }
+    let settings = crate::settings::settings();
+    let modular: bool = ring.domain.has_modular_groebner();
+    if modular && !ring.domain.is_field() {
+        return ring.domain.modular_groebner(&nonzero, ring);
+    }
+    if !settings.modular_groebner || !modular {
+        return direct_groebner(&nonzero, ring, settings.groebner_algorithm);
+    }
+    let mut seconds: f64 = settings.groebner_direct_time;
+    if matches!(ring.order, MonomialOrder::Grevlex | MonomialOrder::Grlex) {
+        seconds *= GRADED_FACTOR;
+    }
+    if seconds > 0.0 {
+        let direct = crate::timeout::attempt_within(Some(seconds), || {
+            direct_groebner(&nonzero, ring, settings.groebner_algorithm)
+        })?;
+        if let Some(direct) = direct {
+            return Ok(direct);
+        }
+    }
+    ring.domain.modular_groebner(&nonzero, ring)
 }
 
 #[cfg(test)]
