@@ -13,6 +13,11 @@ remove public functions. Breaking changes are listed here when they happen.
 - A time limit is no longer lost when its timer fires while the limits are
   being updated: on a loaded machine the computation then ran for hours.
 
+### Fixed (limits of an integer variable)
+
+- The terms with `1/gamma(a)`, `a` an integer which tends to `-oo`, are 0: the
+  limit of `1/gamma(3 - k)` at infinity stayed unevaluated.
+
 ### Fixed (against the bug dumps sympy/sympy#31294 and sympy/sympy#31296)
 
 - `karr_sum`, `gosper_sum` and `summation` to infinity take the limits of the

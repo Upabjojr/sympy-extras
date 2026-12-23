@@ -376,6 +376,10 @@ class Limit(Expr):
                 on_cut = limit_on_cut(self._expr, self._z, self._z0, self._dir)
                 if on_cut is not None:
                     return on_cut
+                if self._z.is_integer is True:
+                    kept = _without_reciprocal_gammas(self._expr, self._z, self._z0)
+                    if kept != self._expr:
+                        return limit(kept, self._z, self._z0, self._dir)
                 parts = _rounded_parts(self._expr, self._z, self._z0, self._dir)
                 if parts is not None:
                     if parts[0] is None:
@@ -1776,6 +1780,50 @@ def _finite_on_the_way(e: Expr, z: Symbol, z0: Expr, dir: str, nonzero: bool) ->
     except (ValueError, NotImplementedError, PoleError):
         return False
     return coeff.is_zero is False and not coeff.has(nan, zoo)
+
+
+def _without_reciprocal_gammas(e: Expr, z: Symbol, z0: Expr) -> Expr:
+    """``e`` without its terms which are exactly 0 for every large value of
+    the integer variable ``z``: the products with ``1/gamma(a)``, ``a`` an
+    integer which tends to ``-oo``, and other factors which are finite (the
+    limit of ``gamma(n + 1)/(gamma(k)*gamma(n - k + 2))``, the
+    antidifference of a sum of binomials)."""
+    from sympy_extras.functions.elementary.exponential import Exp, Log
+    from sympy_extras.functions.special.gamma_functions import Gamma
+    from .add import Add, add
+    from .function import Application
+    from .mul import Mul
+    from .power import Pow
+    if not isinstance(z0, (Infinity, NegativeInfinity)):
+        return e
+
+    def end(a: Expr) -> Expr:
+        # of an argument linear in the variable, whose limit is the sign of its slope
+        slope = a.diff(z)
+        if slope.has(z) or slope.is_extended_real is not True:
+            return nan
+        ahead = slope if isinstance(z0, Infinity) else -slope
+        return oo if ahead.is_positive is True else -oo if ahead.is_negative is True else nan
+
+    def zero(f: Expr) -> bool:
+        return isinstance(f, Pow) and isinstance(f.base, Gamma) and f.exp.is_negative is True and not f.exp.has(z) \
+            and as_expr(f.base.args[0]).is_integer is True and end(as_expr(f.base.args[0])) == -oo
+
+    def finite(f: Expr) -> bool:
+        for node in f.atoms(Application):
+            if not node.has(z) or isinstance(node, Exp):
+                continue
+            if not isinstance(node, (Gamma, Log)) or end(as_expr(node.args[0])) != oo:
+                return False
+        return not f.has(nan, zoo, oo, -oo)
+
+    terms: list[Expr] = []
+    for term in Add.make_args(e):
+        factors = Mul.make_args(term)
+        vanishing = [f for f in factors if zero(f)]
+        if not vanishing or not all(finite(f) for f in factors if f not in vanishing):
+            terms.append(term)
+    return add(*terms)
 
 
 def _has_sign(z: Symbol) -> bool:

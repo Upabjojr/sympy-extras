@@ -491,3 +491,17 @@ def test_expanded_lerch_transcendent_has_a_value(s: int, a: Rational) -> None:
     for z in (Rational(1, 2), Rational(-1, 2), Rational(1, 4) + I/3, Rational(-3)):
         exact = mpmath.lerchphi(mpmath.mpmathify(complex(z.evalf())), s, mpmath.mpf(a.p)/a.q)
         assert abs(value(expanded, z) - complex(exact)) < 1e-10
+
+
+def test_reciprocal_gammas_of_an_integer_variable() -> None:
+    # exactly 0 from an index on, whatever the other factors; it came from the product 0*gamma(-oo), and with this
+    # refused the limit stayed unevaluated, and zeilberger_sum(binomial(n, k), (k, 0, oo)) was None
+    n, k = Symbol('n', integer=True, nonnegative=True), Symbol('k', integer=True, nonnegative=True)
+    assert limit(-gamma(n + 1)/(gamma(k)*gamma(n + 2 - k)), k, oo) == 0
+    assert limit(1/gamma(3 - k), k, oo) == 0
+    assert limit(5**k*gamma(k)/gamma(3 - k)**2 + 1/k + 2, k, oo) == 2
+    assert limit(1/(gamma(x)*gamma(3 - x)), x, oo) == 0
+    # no zero: a real variable, an argument which is no integer, a pole above
+    assert limit(1/gamma(3 - x), x, oo) != 0
+    assert limit(1/gamma(Rational(7, 2) - k), k, oo) != 0
+    assert limit(gamma(2 - k)/gamma(3 - k), k, oo) != 1
