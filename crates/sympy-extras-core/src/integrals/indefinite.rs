@@ -11,8 +11,7 @@
 //! or vanishes at sample points where `f` is real ([`is_antiderivative`]).
 //!
 //! Python's `evalf(30)` of the integrand at a point followed by its
-//! 128-bit value is the value at the precision of 30 digits (the Rust core
-//! has no `Float`).
+//! 128-bit value is the value at the precision of 30 digits.
 
 #![allow(clippy::mutable_key_type)]
 

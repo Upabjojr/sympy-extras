@@ -7,7 +7,10 @@ use crate::core::basic::Basic;
 use crate::error::{value_error, PolyError, PolyResult};
 use crate::matrices::dense::ExprMatrix;
 use crate::matrices::eigen::{Field, FunctionEntries, GaussianEntries, RationalEntries};
-use crate::matrices::linalg::{complex_lift, kernels as kernels_of, normal, square, PolynomialLift};
+use crate::matrices::linalg::{
+    approximate, approximate_matrix, complex_lift, exact_matrix, float_precision, kernels as kernels_of, normal,
+    square, PolynomialLift,
+};
 use crate::polys::domains::domain::Domain;
 
 fn int(n: i64) -> Basic {
@@ -194,7 +197,37 @@ fn steps_with<F: Field>(field: &F, m: &ExprMatrix, reduced: bool, columns: usize
     Ok(found)
 }
 
+/// The steps of an exact elimination with their numbers as floats
+/// (`_as_floats`).
+fn as_floats(steps: &[Step], digits: usize) -> PolyResult<Vec<Step>> {
+    steps
+        .iter()
+        .map(|step| {
+            Ok(Step {
+                operation: RowOperation {
+                    kind: step.operation.kind,
+                    target: step.operation.target,
+                    source: step.operation.source,
+                    factor: approximate(&step.operation.factor, digits)?,
+                },
+                matrix: approximate_matrix(&step.matrix, digits)?,
+            })
+        })
+        .collect()
+}
+
+/// `_presented`.
+fn presented(m: &ExprMatrix, steps: Vec<Step>) -> PolyResult<Vec<Step>> {
+    match float_precision(&[m]) {
+        None => Ok(steps),
+        Some(digits) => as_floats(&steps, digits),
+    }
+}
+
+/// The exact steps for the matrix, whose floats are the rational numbers
+/// they store (`_steps`).
 fn steps(m: &ExprMatrix, reduced: bool, columns: usize) -> PolyResult<Vec<Step>> {
+    let m: &ExprMatrix = &exact_matrix(m);
     let kernels: Vec<Basic> = kernels_of(&[m]);
     if let Some(g) = complex_lift(&kernels)? {
         return steps_with(&GaussianEntries::new(g), m, reduced, columns);
@@ -214,12 +247,12 @@ fn steps(m: &ExprMatrix, reduced: bool, columns: usize) -> PolyResult<Vec<Step>>
 
 /// The steps of Gaussian elimination to an echelon form (`echelon_steps`).
 pub fn echelon_steps(m: &ExprMatrix) -> PolyResult<Vec<Step>> {
-    steps(m, false, m.cols)
+    presented(m, steps(m, false, m.cols)?)
 }
 
 /// The steps of Gauss–Jordan elimination (`rref_steps`).
 pub fn rref_steps(m: &ExprMatrix) -> PolyResult<Vec<Step>> {
-    steps(m, true, m.cols)
+    presented(m, steps(m, true, m.cols)?)
 }
 
 /// The steps reducing `[M | I]` to `[I | M**-1]` (`inverse_steps`).
@@ -227,7 +260,8 @@ pub fn inverse_steps(m: &ExprMatrix) -> PolyResult<Vec<Step>> {
     let n: usize = square(m)?;
     let augmented: ExprMatrix = m.col_insert(n, &ExprMatrix::eye(n))?;
     let found: Vec<Step> = steps(&augmented, true, n)?;
-    let last: &ExprMatrix = found.last().map(|s| &s.matrix).unwrap_or(&augmented);
+    let start: ExprMatrix = exact_matrix(&augmented);
+    let last: &ExprMatrix = found.last().map(|s| &s.matrix).unwrap_or(&start);
     for i in 0..n {
         for j in 0..n {
             if *last.at(i, j) != int(if i == j { 1 } else { 0 }) {
@@ -235,7 +269,7 @@ pub fn inverse_steps(m: &ExprMatrix) -> PolyResult<Vec<Step>> {
             }
         }
     }
-    Ok(found)
+    presented(m, found)
 }
 
 /// The steps reducing `[A | B]` (`solve_steps`).
@@ -247,19 +281,34 @@ pub fn solve_steps(a: &ExprMatrix, b: &ExprMatrix) -> PolyResult<Vec<Step>> {
         )));
     }
     let augmented: ExprMatrix = a.col_insert(a.cols, b)?;
-    steps(&augmented, true, a.cols)
+    presented(&augmented, steps(&augmented, true, a.cols)?)
 }
 
 /// The determinant by elimination with its steps (`determinant_steps`).
 pub fn determinant_steps(m: &ExprMatrix) -> PolyResult<DeterminantSteps> {
     let n: usize = square(m)?;
-    let found: Vec<Step> = echelon_steps(m)?;
-    let last: ExprMatrix = found.last().map(|s| s.matrix.clone()).unwrap_or_else(|| m.clone());
+    let found: Vec<Step> = steps(m, false, m.cols)?;
+    let last: ExprMatrix = found
+        .last()
+        .map(|s| s.matrix.clone())
+        .unwrap_or_else(|| exact_matrix(m));
     let exchanges: usize = found.iter().filter(|s| s.operation.kind == Kind::Swap).count();
     let diagonal: Vec<Basic> = (0..n).map(|i| last.at(i, i).clone()).collect();
     let mut factors: Vec<Basic> = vec![int(if exchanges % 2 == 1 { -1 } else { 1 })];
     factors.extend(diagonal.iter().cloned());
     let value: Basic = normal(&crate::core::mul::mul(&factors)?)?;
+    if let Some(digits) = float_precision(&[m]) {
+        // the value is the exact determinant correctly rounded, not the product of the rounded diagonal
+        return Ok(DeterminantSteps {
+            steps: as_floats(&found, digits)?,
+            exchanges,
+            diagonal: diagonal
+                .iter()
+                .map(|d| approximate(d, digits))
+                .collect::<PolyResult<_>>()?,
+            value: approximate(&value, digits)?,
+        });
+    }
     Ok(DeterminantSteps {
         steps: found,
         exchanges,

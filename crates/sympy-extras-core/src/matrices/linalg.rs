@@ -845,6 +845,63 @@ pub(crate) fn complex_lift(kernels: &[Basic]) -> PolyResult<Option<ComplexLift>>
     Ok(Some(ComplexLift::new(&parameters, &radicals)?))
 }
 
+/// The largest precision, in decimal digits, of the floats in the entries of
+/// the matrices, or `None` when there is none (`float_precision`).
+pub fn float_precision(matrices: &[&ExprMatrix]) -> Option<usize> {
+    let mut digits: Option<usize> = None;
+    for m in matrices {
+        for e in &m.entries {
+            for atom in e.preorder() {
+                if let Some(prec) = atom.float_precision() {
+                    let dps: usize = usize::try_from(crate::core::float::prec_to_dps(prec)).unwrap_or(1);
+                    if digits.map_or(true, |d| dps > d) {
+                        digits = Some(dps);
+                    }
+                }
+            }
+        }
+    }
+    digits
+}
+
+/// The matrix with every float replaced by the rational number it stores
+/// (`exact_matrix`).
+pub fn exact_matrix(m: &ExprMatrix) -> ExprMatrix {
+    if float_precision(&[m]).is_none() {
+        return m.clone();
+    }
+    ExprMatrix {
+        rows: m.rows,
+        cols: m.cols,
+        entries: m.entries.iter().map(crate::core::evalf::floats_as_rationals).collect(),
+    }
+}
+
+/// The expression with its numbers as floats of `digits` decimal digits (an
+/// exact zero stays `0`): the form of the results for a matrix with floats
+/// (`approximate`).
+pub fn approximate(e: &Basic, digits: usize) -> R {
+    crate::core::evalf::evalf(e, digits, &[])
+}
+
+/// [`approximate`] on every entry (`approximate_matrix`).
+pub fn approximate_matrix(m: &ExprMatrix, digits: usize) -> PolyResult<ExprMatrix> {
+    m.applyfunc(&|e| approximate(e, digits))
+}
+
+/// [`approximate_matrix`] on every matrix of a list.
+pub(crate) fn approximate_all(ms: &[ExprMatrix], digits: usize) -> PolyResult<Vec<ExprMatrix>> {
+    ms.iter().map(|m| approximate_matrix(m, digits)).collect()
+}
+
+/// [`approximate_matrix`] on a pair of matrices.
+pub(crate) fn approximate_pair(pair: &(ExprMatrix, ExprMatrix), digits: usize) -> PolyResult<(ExprMatrix, ExprMatrix)> {
+    Ok((
+        approximate_matrix(&pair.0, digits)?,
+        approximate_matrix(&pair.1, digits)?,
+    ))
+}
+
 /// `e` as a quotient of expanded polynomials in its kernels (`normal`).
 pub fn normal(e: &Basic) -> R {
     let mut found: Vec<Basic> = Vec::new();
@@ -860,6 +917,9 @@ pub fn normal(e: &Basic) -> R {
 
 /// The determinant (`det`).
 pub fn det(m: &ExprMatrix) -> R {
+    if let Some(digits) = float_precision(&[m]) {
+        return approximate(&det(&exact_matrix(m))?, digits);
+    }
     square(m)?;
     let ks: Vec<Basic> = kernels(&[m]);
     if let Some(g) = complex_lift(&ks)? {
@@ -875,6 +935,12 @@ pub fn det(m: &ExprMatrix) -> R {
 /// The coefficients of `det(x*I - M)`, the leading one first
 /// (`charpoly_coefficients`).
 pub fn charpoly_coefficients(m: &ExprMatrix) -> PolyResult<Vec<Basic>> {
+    if let Some(digits) = float_precision(&[m]) {
+        return charpoly_coefficients(&exact_matrix(m))?
+            .iter()
+            .map(|c| approximate(c, digits))
+            .collect();
+    }
     square(m)?;
     let ks: Vec<Basic> = kernels(&[m]);
     if let Some(g) = complex_lift(&ks)? {
@@ -900,6 +966,9 @@ pub fn charpoly(m: &ExprMatrix, x: &Basic) -> R {
 
 /// The adjugate (`adjugate`).
 pub fn adjugate(m: &ExprMatrix) -> PolyResult<ExprMatrix> {
+    if let Some(digits) = float_precision(&[m]) {
+        return approximate_matrix(&adjugate(&exact_matrix(m))?, digits);
+    }
     square(m)?;
     let ks: Vec<Basic> = kernels(&[m]);
     if let Some(g) = complex_lift(&ks)? {
@@ -914,6 +983,9 @@ pub fn adjugate(m: &ExprMatrix) -> PolyResult<ExprMatrix> {
 
 /// The inverse (`inverse`); `ValueError` for a singular matrix.
 pub fn inverse(m: &ExprMatrix) -> PolyResult<ExprMatrix> {
+    if let Some(digits) = float_precision(&[m]) {
+        return approximate_matrix(&inverse(&exact_matrix(m))?, digits);
+    }
     square(m)?;
     let ks: Vec<Basic> = kernels(&[m]);
     if let Some(g) = complex_lift(&ks)? {
@@ -928,6 +1000,9 @@ pub fn inverse(m: &ExprMatrix) -> PolyResult<ExprMatrix> {
 
 /// The rank (`rank`).
 pub fn rank(m: &ExprMatrix) -> PolyResult<usize> {
+    if float_precision(&[m]).is_some() {
+        return rank(&exact_matrix(m));
+    }
     let ks: Vec<Basic> = kernels(&[m]);
     if let Some(g) = complex_lift(&ks)? {
         return g.matrix(m)?.rank();
@@ -946,6 +1021,9 @@ pub fn rank(m: &ExprMatrix) -> PolyResult<usize> {
 /// defined) are the generic ones substituted. `None` when an entry has
 /// kernels other than symbols (`elimination_pivots`).
 pub fn elimination_pivots(m: &ExprMatrix) -> PolyResult<Option<Vec<Basic>>> {
+    if float_precision(&[m]).is_some() {
+        return elimination_pivots(&exact_matrix(m));
+    }
     let ks: Vec<Basic> = kernels(&[m]);
     if !ks.iter().all(|k| k.is_symbol()) {
         return Ok(None);
@@ -961,6 +1039,10 @@ pub fn elimination_pivots(m: &ExprMatrix) -> PolyResult<Option<Vec<Basic>>> {
 
 /// The reduced row echelon form and its pivot columns (`rref`).
 pub fn rref(m: &ExprMatrix) -> PolyResult<(ExprMatrix, Vec<usize>)> {
+    if let Some(digits) = float_precision(&[m]) {
+        let (exact, pivots) = rref(&exact_matrix(m))?;
+        return Ok((approximate_matrix(&exact, digits)?, pivots));
+    }
     let ks: Vec<Basic> = kernels(&[m]);
     if let Some(g) = complex_lift(&ks)? {
         let (echelon, columns) = g.matrix(m)?.rref()?;
@@ -975,6 +1057,9 @@ pub fn rref(m: &ExprMatrix) -> PolyResult<(ExprMatrix, Vec<usize>)> {
 
 /// A basis of the kernel (`nullspace`).
 pub fn nullspace(m: &ExprMatrix) -> PolyResult<Vec<ExprMatrix>> {
+    if let Some(digits) = float_precision(&[m]) {
+        return approximate_all(&nullspace(&exact_matrix(m))?, digits);
+    }
     let ks: Vec<Basic> = kernels(&[m]);
     if let Some(g) = complex_lift(&ks)? {
         let (echelon, columns) = g.matrix(m)?.rref()?;
@@ -989,6 +1074,15 @@ pub fn nullspace(m: &ExprMatrix) -> PolyResult<Vec<ExprMatrix>> {
 
 /// The solutions of `A*X = B` (`linear_solve`); `None` when there is none.
 pub fn linear_solve(a: &ExprMatrix, b: &ExprMatrix) -> PolyResult<Option<LinearSolution>> {
+    if let Some(digits) = float_precision(&[a, b]) {
+        let Some(exact) = linear_solve(&exact_matrix(a), &exact_matrix(b))? else {
+            return Ok(None);
+        };
+        return Ok(Some(LinearSolution {
+            particular: approximate_matrix(&exact.particular, digits)?,
+            nullspace: approximate_all(&exact.nullspace, digits)?,
+        }));
+    }
     if a.rows != b.rows {
         return Err(value_error(format!(
             "{} equations and {} right-hand sides",
@@ -1139,6 +1233,9 @@ pub(crate) fn with_parameter_cases(
 /// entry is undefined gets a `Piecewise` case, the pseudoinverse of the matrix
 /// at that value (in every entry which it changes) (`pseudoinverse`).
 pub fn pseudoinverse(m: &ExprMatrix) -> PolyResult<ExprMatrix> {
+    if let Some(digits) = float_precision(&[m]) {
+        return approximate_matrix(&pseudoinverse(&exact_matrix(m))?, digits);
+    }
     let (reduced, pivots) = rref(m)?;
     let r: usize = pivots.len();
     if r == 0 {

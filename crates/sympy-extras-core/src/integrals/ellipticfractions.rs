@@ -52,7 +52,8 @@
 //! The fields are generic over the type of their elements, as in Python;
 //! the square roots adjoined in turn (Python's recursion on the type of
 //! the field) are spelled out for one and two of them, all the reduction
-//! makes (`A` and `B` of the cosine map).
+//! makes (`A` and `B` of the cosine map); more of them are the levels of
+//! one [`TowerConstants`].
 //!
 //! References
 //! ==========
@@ -73,7 +74,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Head};
 use crate::core::evalf::{numeric_value, parts};
-use crate::error::{not_ported, value_error, zero_division, PolyError, PolyResult, NOT_PORTED_PREFIX};
+use crate::error::{value_error, zero_division, PolyError, PolyResult, NOT_PORTED_PREFIX};
 use crate::numbers::{denom, numer, Int, Rat};
 use crate::polys::densearith::{dup_add, dup_div, dup_mul, dup_mul_ground, dup_pow, dup_sub};
 use crate::polys::densebasic::{dup_degree, dup_strip};
@@ -86,6 +87,7 @@ use crate::polys::domains::quotientfield::QuotientField;
 use crate::polys::domains::rationalfield::{RationalField, QQ};
 use crate::polys::domains::sparsefractionfield::{SparseFracElement, SparseFractionField};
 use crate::polys::domains::sparsepolynomialring::SparsePolynomialRing;
+use crate::polys::domains::towerfield::{TowerElement, TowerField};
 use crate::polys::euclidtools::dup_gcd;
 use crate::polys::factortools::{dup_ext_factor, dup_qq_factor};
 use crate::polys::numberfields::qqbar::{primitive_element, Algebraic};
@@ -1239,6 +1241,119 @@ impl<C: Constants> Constants for RadicalConstants<C> {
     }
 }
 
+/// The level of a [`TowerConstants`]: the field at the bottom, or a square
+/// root over the tower below.
+enum Level<C: Constants> {
+    Base(C),
+    Radical(Box<RadicalConstants<TowerConstants<C>>>),
+}
+
+/// A field with any number of square roots adjoined in turn: in Python
+/// `RadicalConstants` over `RadicalConstants` over ..., whose types grow
+/// with their number.
+pub struct TowerConstants<C: Constants> {
+    level: Level<C>,
+    field: TowerField<C::D>,
+    memo: Memo<TowerElement<El<C>>>,
+}
+
+impl<C: Constants> TowerConstants<C> {
+    fn base(base: C) -> TowerConstants<C> {
+        TowerConstants {
+            field: TowerField::Ground(base.domain().clone()),
+            level: Level::Base(base),
+            memo: Memo::new(),
+        }
+    }
+
+    fn radical(above: RadicalConstants<TowerConstants<C>>) -> TowerConstants<C> {
+        TowerConstants {
+            field: TowerField::Extension(Box::new(above.field.clone())),
+            level: Level::Radical(Box::new(above)),
+            memo: Memo::new(),
+        }
+    }
+}
+
+impl<C: Constants> Constants for TowerConstants<C> {
+    type D = TowerField<C::D>;
+
+    fn domain(&self) -> &TowerField<C::D> {
+        &self.field
+    }
+
+    fn memo(&self) -> &Memo<TowerElement<El<C>>> {
+        &self.memo
+    }
+
+    fn rational(&self, q: &Rat) -> TowerElement<El<C>> {
+        match &self.level {
+            Level::Base(c) => TowerElement::Ground(c.rational(q)),
+            Level::Radical(c) => TowerElement::Extension(c.rational(q)),
+        }
+    }
+
+    fn convert_(&self, e: &Basic) -> PolyResult<TowerElement<El<C>>> {
+        match &self.level {
+            Level::Base(c) => Ok(TowerElement::Ground(c.convert(e)?)),
+            Level::Radical(c) => Ok(TowerElement::Extension(c.convert(e)?)),
+        }
+    }
+
+    fn expression_(&self, a: &TowerElement<El<C>>) -> R {
+        match (&self.level, a) {
+            (Level::Base(c), TowerElement::Ground(a)) => c.expression(a),
+            (Level::Radical(c), TowerElement::Extension(a)) => c.expression(a),
+            _ => Err(value_error("an element of another level of the tower".to_string())),
+        }
+    }
+
+    fn integral_forms(&self) -> bool {
+        match &self.level {
+            Level::Base(c) => c.integral_forms(),
+            Level::Radical(c) => c.integral_forms(),
+        }
+    }
+
+    fn compact(&self) -> bool {
+        match &self.level {
+            Level::Base(c) => c.compact(),
+            Level::Radical(c) => c.compact(),
+        }
+    }
+
+    fn related(&self) -> bool {
+        match &self.level {
+            Level::Base(c) => c.related(),
+            Level::Radical(c) => c.related(),
+        }
+    }
+
+    fn number(&self, a: &TowerElement<El<C>>) -> Option<Rat> {
+        match (&self.level, a) {
+            (Level::Base(c), TowerElement::Ground(a)) => c.number(a),
+            (Level::Radical(c), TowerElement::Extension(a)) => c.number(a),
+            _ => None,
+        }
+    }
+
+    fn fraction(&self, a: &TowerElement<El<C>>) -> Option<RationalFraction> {
+        match (&self.level, a) {
+            (Level::Base(c), TowerElement::Ground(a)) => c.fraction(a),
+            (Level::Radical(c), TowerElement::Extension(a)) => c.fraction(a),
+            _ => None,
+        }
+    }
+
+    fn critical(&self, a: &TowerElement<El<C>>) -> PolyResult<Option<Vec<Vec<Rat>>>> {
+        match (&self.level, a) {
+            (Level::Base(c), TowerElement::Ground(a)) => c.critical(a),
+            (Level::Radical(c), TowerElement::Extension(a)) => c.critical(a),
+            _ => Ok(None),
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Partial fractions
 
@@ -2222,9 +2337,17 @@ fn adjoin<C: Constants>(base: C, radical: &(Basic, Basic)) -> PolyResult<Option<
     Ok(Some(RadicalConstants::new(base, symbol, below)?))
 }
 
-/// The radicals adjoined in turn beyond those the port spells out.
-fn too_many_radicals() -> PolyError {
-    not_ported("more than two square roots adjoined to the field of the constants")
+/// The field `base` with all the square roots `radicals` adjoined in turn,
+/// `None` when a square is not an element of the field below it.
+fn tower<C: Constants>(base: C, radicals: &[(Basic, Basic)]) -> PolyResult<Option<TowerConstants<C>>> {
+    let mut field: TowerConstants<C> = TowerConstants::base(base);
+    for radical in radicals {
+        let Some(above) = adjoin(field, radical)? else {
+            return Ok(None);
+        };
+        field = TowerConstants::radical(above);
+    }
+    Ok(Some(field))
 }
 
 /// Whether `e` is zero in the field `base` with the square roots `radicals`
@@ -2232,21 +2355,24 @@ fn too_many_radicals() -> PolyError {
 /// ([`Constants::critical`]); `None` when it is not an element or the
 /// field does not give them (`_critical_of`).
 fn critical_of<C: Constants>(base: C, radicals: &[(Basic, Basic)], e: &Basic) -> PolyResult<Option<Critical>> {
+    if radicals.len() > 2 {
+        return match tower(base, radicals)? {
+            None => Ok(None),
+            Some(field) => critical_in(&field, e),
+        };
+    }
     let Some((first, rest)) = radicals.split_first() else {
         return critical_in(&base, e);
     };
     let Some(one) = adjoin(base, first)? else {
         return Ok(None);
     };
-    let Some((second, rest)) = rest.split_first() else {
+    let Some(second) = rest.first() else {
         return critical_in(&one, e);
     };
     let Some(two) = adjoin(one, second)? else {
         return Ok(None);
     };
-    if !rest.is_empty() {
-        return Err(too_many_radicals());
-    }
     critical_in(&two, e)
 }
 
@@ -2670,21 +2796,24 @@ fn with_radicals<C: Constants + 'static>(
     radicals: &[(Basic, Basic)],
     s: &Basic,
 ) -> PolyResult<Option<Box<dyn Fractions>>> {
+    if radicals.len() > 2 {
+        return Ok(match tower(base, radicals)? {
+            None => None,
+            Some(field) => Some(Box::new(TypedFractions::new(field, s))),
+        });
+    }
     let Some((first, rest)) = radicals.split_first() else {
         return Ok(Some(Box::new(TypedFractions::new(base, s))));
     };
     let Some(one) = adjoin(base, first)? else {
         return Ok(None);
     };
-    let Some((second, rest)) = rest.split_first() else {
+    let Some(second) = rest.first() else {
         return Ok(Some(Box::new(TypedFractions::new(one, s))));
     };
     let Some(two) = adjoin(one, second)? else {
         return Ok(None);
     };
-    if !rest.is_empty() {
-        return Err(too_many_radicals());
-    }
     Ok(Some(Box::new(TypedFractions::new(two, s))))
 }
 

@@ -12,9 +12,9 @@
 //! dimension, minimal and associated primes, primary decompositions) are
 //! reached over the rationals by downcasting (`NotImplemented` over the
 //! other fields, as in the Python), and so is the rational univariate
-//! representation of `rur`. The Gröbner bases are computed by F4 directly (the
-//! Python falls back on the modular algorithm after a time limit; the
-//! reduced basis is the same).
+//! representation of `rur`. The Gröbner bases are those of
+//! [`super::modulargroebner::groebner`]: directly, then by the modular
+//! algorithm after a time limit.
 
 #![allow(clippy::mutable_key_type)]
 
@@ -102,11 +102,7 @@ pub fn separating_forms(variables: &[Basic], points: usize) -> PolyResult<Vec<Ba
 /// The reduced Gröbner basis of `polys` in `ring` (over a field), sorted by
 /// decreasing leading monomial (`groebner`).
 pub fn groebner<K: Domain>(polys: &[PolyElement<K>], ring: &Arc<PolyRing<K>>) -> PolyResult<Vec<PolyElement<K>>> {
-    let nonzero: Vec<PolyElement<K>> = polys.iter().filter(|f| !f.is_zero()).cloned().collect();
-    if nonzero.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut basis: Vec<PolyElement<K>> = super::f4::f4(&nonzero, ring)?;
+    let mut basis: Vec<PolyElement<K>> = super::modulargroebner::groebner(polys, ring)?;
     basis.retain(|g| !g.is_zero());
     let order: MonomialOrder = ring.order.clone();
     basis.sort_by(|a, b| order.cmp(&b.LM(), &a.LM()));

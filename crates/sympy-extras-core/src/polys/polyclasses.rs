@@ -4,13 +4,17 @@
 //!
 //! A polynomial in several variables is a `DensePoly` over a
 //! [`PolynomialRing`](super::domains::PolynomialRing) domain. The
-//! conversions `from_expr`/`to_expr` wait for the evaluating functions of
-//! the core (`add`, `mul`, `pow`). The binary operations return
+//! binary operations return
 //! `Err(Value)` for polynomials over different domains or in different
 //! variables, where Python raises `ValueError`.
 
+#![allow(clippy::mutable_key_type)]
+
+use std::collections::HashMap;
 use std::fmt;
 
+use crate::core::basic::{Basic, Head};
+use crate::core::function::xreplace_evaluated;
 use crate::core::symbol::Symbol;
 use crate::error::{value_error, PolyResult};
 use crate::numbers::*;
@@ -18,7 +22,7 @@ use crate::numbers::*;
 use super::densearith as da;
 use super::densebasic as db;
 use super::densetools as dt;
-use super::domains::{ConvertFrom, Domain};
+use super::domains::{ConvertFrom, Domain, PolynomialRing};
 use super::euclidtools as et;
 use super::sqfreetools as sq;
 
@@ -34,6 +38,14 @@ pub struct DensePoly<K: Domain> {
 /// A factorisation: the leading constant and the factors with their
 /// multiplicities.
 pub type DenseFactors<K> = (<K as Domain>::Elem, Vec<(DensePoly<K>, usize)>);
+
+/// The name of a generator, a symbol or a dummy.
+fn variable_of(gen: &Symbol) -> String {
+    match gen.0.head() {
+        Head::Symbol(d) | Head::Dummy(d, _) => d.name.clone(),
+        _ => gen.0.to_string(),
+    }
+}
 
 impl<K: Domain> PartialEq for DensePoly<K> {
     fn eq(&self, other: &Self) -> bool {
@@ -68,6 +80,33 @@ impl<K: Domain> DensePoly<K> {
     pub fn from_list(coefficients: &[Int], gen: Symbol, domain: K) -> DensePoly<K> {
         let rep: Vec<K::Elem> = db::dup_from_list(coefficients, &domain);
         DensePoly { rep, domain, gen }
+    }
+
+    /// The polynomial of a core expression in `gen` whose coefficients
+    /// belong to `domain` (`Value` otherwise) (`from_expr`).
+    pub fn from_expr(expr: &Basic, gen: Symbol, domain: K) -> PolyResult<DensePoly<K>> {
+        let ring: PolynomialRing<K> = PolynomialRing::new(domain.clone(), &variable_of(&gen));
+        let plain: Basic = Symbol::new(&ring.variable, &[]).0;
+        // the ring knows its variable by name: a Dummy generator is renamed
+        let named: Basic = if plain == gen.0 {
+            expr.clone()
+        } else {
+            xreplace_evaluated(expr, &HashMap::from([(gen.0.clone(), plain)]))?
+        };
+        Ok(DensePoly::new(&ring.from_expr(&named)?, domain, gen))
+    }
+
+    /// The polynomial as a core expression (`to_expr`).
+    pub fn to_expr(&self) -> PolyResult<Basic> {
+        let ring: PolynomialRing<K> = PolynomialRing::new(self.domain.clone(), &variable_of(&self.gen));
+        let e: Basic = ring.to_expr(&self.rep)?;
+        let plain: Basic = Symbol::new(&ring.variable, &[]).0;
+        // the ring writes its variable by name: give a Dummy generator back
+        if plain == self.gen.0 {
+            Ok(e)
+        } else {
+            xreplace_evaluated(&e, &HashMap::from([(plain, self.gen.0.clone())]))
+        }
     }
 
     /// The same polynomial over another domain.

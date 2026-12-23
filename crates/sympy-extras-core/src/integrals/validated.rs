@@ -22,10 +22,8 @@
 //! dyadic rationals (rounded up to 53 bits) instead of mpmath floats, the
 //! final enclosure is widened by outward rounding instead of mpmath's
 //! nearest rounding, the nodes of the Gauss rule come from Newton's method
-//! in exact rationals instead of `findroot`, and the result is the exact
-//! midpoint and radius of the enclosure instead of `Float`s (the core has
-//! none). The enclosures are therefore rigorous but not identical, bit for
-//! bit, to Python's.
+//! in exact rationals instead of `findroot`. The enclosures are therefore
+//! rigorous but not identical, bit for bit, to Python's.
 
 #![allow(clippy::mutable_key_type)]
 
@@ -1749,13 +1747,31 @@ pub fn validated_enclosure(
 
 /// `(value, error)` with `|Integral(f, (x, a, b)) - value| <= error`
 /// proved by interval arithmetic, the error aimed at `10**(-digits)`
-/// (`validated_integral`): the exact midpoint of the enclosure and its
-/// radius rounded up to 20 bits.
-pub fn validated_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, digits: usize) -> PolyResult<Option<(Rat, Rat)>> {
+/// (`validated_integral`): the midpoint and the radius of the enclosure as
+/// floats of `digits + 3` and of 5 digits (`_pair`).
+pub fn validated_integral(
+    f: &Basic,
+    x: &Basic,
+    a: &Basic,
+    b: &Basic,
+    digits: usize,
+) -> PolyResult<Option<(Basic, Basic)>> {
     let Some((lo, hi)) = validated_enclosure(f, x, a, b, digits)? else {
         return Ok(None);
     };
+    if a == b {
+        let zero: Basic = Basic::float(&Rat::ZERO, crate::core::float::dps_to_prec(digits as i64));
+        return Ok(Some((zero.clone(), zero)));
+    }
     let mid: Rat = (&lo + &hi) / Rat::from(2);
-    let radius: Rat = round(&((&hi - &lo) / Rat::from(2)), 20, Rnd::Ceil);
-    Ok(Some((mid, radius)))
+    let radius: Rat = (&hi - &lo) / Rat::from(2);
+    // the rounding of the value to digits + 3 places, and a margin for the
+    // five places of the error itself, are added to the radius
+    let magnitude: Rat = if mid < Rat::ZERO { -mid.clone() } else { mid.clone() };
+    let rounding: Rat = magnitude * Rat::from_parts(Int::ONE, dashu_int::UBig::from(10u8).pow(digits + 2));
+    let total: Rat = (radius + rounding) * crate::numbers::rat(1002, 1000);
+    Ok(Some((
+        crate::integrals::recognize::decimal_float(&mid, digits + 3, digits + 3),
+        crate::integrals::recognize::decimal_float(&total, 5, 5),
+    )))
 }

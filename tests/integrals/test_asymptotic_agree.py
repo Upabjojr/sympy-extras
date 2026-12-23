@@ -81,6 +81,11 @@ CASES: list[tuple[str, tuple[Basic, ...]]] = [
     ('exponential_part', (exp(t*(log(x) - x) - x), x, t)),
     ('exponential_part', (exp(-t**2*x), x, t)),
     ('exponential_part', (x**t*exp(-t*x)/(1 + x), x, t)),
+    # powers with t in the exponent, of a constant, of a sum, with a part free of t, and nested
+    ('exponential_part', (2**(-t*x)*x, x, t)),
+    ('exponential_part', ((x**2 + 1)**(2*t + 1), x, t)),
+    ('exponential_part', ((1 + x**t)**2, x, t)),
+    ('exponential_part', (x**(t**2), x, t)),
     ('oscillatory_part', (exp(I*t*x**2)*x, x, t)),
     ('oscillatory_part', (cos(t*x + 1), x, t)),
     ('oscillatory_part', (cos(t*sin(x))/pi, x, t)),

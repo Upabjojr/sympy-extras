@@ -48,14 +48,31 @@ fn fresh(a: &ExprMatrix, b: &ExprMatrix) -> Basic {
 /// The numerator of `det(A - x*B)` (`pencil_polynomial`).
 pub fn pencil_polynomial(a: &ExprMatrix, b: &ExprMatrix, x: &Basic) -> PolyResult<Basic> {
     let n: usize = check(a, b)?;
+    let digits: Option<usize> = crate::matrices::linalg::float_precision(&[a, b]);
     let unknown: Basic = fresh(a, b);
+    let (a, b): (&ExprMatrix, &ExprMatrix) = (
+        &crate::matrices::linalg::exact_matrix(a),
+        &crate::matrices::linalg::exact_matrix(b),
+    );
     let determinant: Basic = if n > 0 {
         det(&a.sub(&b.scale(&unknown)?)?.applyfunc(&normal)?)?
     } else {
         Basic::int(1)
     };
     let together: Basic = crate::polys::rationaltools::together(&normal(&determinant)?, false, true)?;
-    let numerator: Basic = crate::core::function::expand_default(&crate::core::expr::as_numer_denom(&together)?.0)?;
+    let (numerator, denominator) = crate::core::expr::as_numer_denom(&together)?;
+    if let Some(digits) = digits {
+        // the determinant of the matrices as stored; a denominator which is a number (of the dyadic fractions)
+        // is not cleared
+        let scaled: Basic = if denominator.is_rational_class() {
+            crate::core::function::expand_default(&crate::core::mul::div(&numerator, &denominator)?)?
+        } else {
+            crate::core::function::expand_default(&numerator)?
+        };
+        let approximated: Basic = crate::matrices::linalg::approximate(&scaled, digits)?;
+        return crate::core::subs::subs(&approximated, &unknown, x);
+    }
+    let numerator: Basic = crate::core::function::expand_default(&numerator)?;
     crate::core::subs::subs(&numerator, &unknown, x)
 }
 
@@ -127,6 +144,10 @@ fn factors_of(a: &ExprMatrix, b: &ExprMatrix, unknown: &Basic) -> PolyResult<(Ve
 /// The generalised eigenspaces of `A v = x B v` (`generalized_eigenspaces`).
 pub fn generalized_eigenspaces(a: &ExprMatrix, b: &ExprMatrix, x: &Basic) -> PolyResult<Vec<Eigenspace>> {
     check(a, b)?;
+    let (a, b): (&ExprMatrix, &ExprMatrix) = (
+        &crate::matrices::linalg::exact_matrix(a),
+        &crate::matrices::linalg::exact_matrix(b),
+    );
     let unknown: Basic = fresh(a, b);
     let (kernels, factors, _) = factors_of(a, b, &unknown)?;
     if !kernels.is_empty() {
@@ -142,10 +163,18 @@ pub fn generalized_eigenspaces(a: &ExprMatrix, b: &ExprMatrix, x: &Basic) -> Pol
     spaces(&RationalEntries::new(), a, b, &factors, &unknown, x)
 }
 
-fn explicit(a: &ExprMatrix, b: &ExprMatrix) -> PolyResult<Vec<(Basic, Eigenspace)>> {
+/// The finite eigenvalues with their spaces; with `numerical` (the exact
+/// matrices of matrices with floats) as exact numbers to be evaluated, in
+/// numerical order (`_explicit`).
+fn explicit(a: &ExprMatrix, b: &ExprMatrix, numerical: bool) -> PolyResult<Vec<(Basic, Eigenspace)>> {
     let mut pairs: Vec<(Basic, Eigenspace)> = Vec::new();
     for space in generalized_eigenspaces(a, b, &fresh(a, b))? {
-        let Some(values) = roots_in_radicals(&space.factor, &space.symbol)? else {
+        let values: Option<Vec<Basic>> = if numerical {
+            space.isolated_values()?
+        } else {
+            roots_in_radicals(&space.factor, &space.symbol)?
+        };
+        let Some(values) = values else {
             return Err(PolyError::NotImplemented(format!(
                 "the roots of {} are not expressed in radicals: see generalized_eigenspaces",
                 space.factor
@@ -155,22 +184,36 @@ fn explicit(a: &ExprMatrix, b: &ExprMatrix) -> PolyResult<Vec<(Basic, Eigenspace
             pairs.push((value, space.clone()));
         }
     }
-    pairs.sort_by_cached_key(|p| crate::core::sorting::sort_key(&p.0));
-    Ok(pairs)
+    crate::matrices::eigen::sorted_pairs(pairs, numerical)
 }
 
 /// The generalised eigenvalues with their multiplicities, `oo` for the
 /// infinite ones (`generalized_eigenvalues`).
 pub fn generalized_eigenvalues(a: &ExprMatrix, b: &ExprMatrix) -> PolyResult<Vec<(Basic, usize)>> {
     let n: usize = check(a, b)?;
-    let (_, _, degree) = factors_of(a, b, &fresh(a, b))?;
+    let digits: Option<usize> = crate::matrices::linalg::float_precision(&[a, b]);
+    let (a, b): (&ExprMatrix, &ExprMatrix) = (
+        &crate::matrices::linalg::exact_matrix(a),
+        &crate::matrices::linalg::exact_matrix(b),
+    );
     let mut result: Vec<(Basic, usize)> = Vec::new();
-    for (value, space) in explicit(a, b)? {
-        match result.iter_mut().find(|(v, _)| *v == value) {
-            Some(entry) => entry.1 = space.multiplicity,
-            None => result.push((value, space.multiplicity)),
+    if let Some(digits) = digits {
+        for (value, space) in explicit(a, b, true)? {
+            let key: Basic = crate::matrices::linalg::approximate(&value, digits)?;
+            match result.iter_mut().find(|(v, _)| *v == key) {
+                Some(entry) => entry.1 += space.multiplicity,
+                None => result.push((key, space.multiplicity)),
+            }
+        }
+    } else {
+        for (value, space) in explicit(a, b, false)? {
+            match result.iter_mut().find(|(v, _)| *v == value) {
+                Some(entry) => entry.1 = space.multiplicity,
+                None => result.push((value, space.multiplicity)),
+            }
         }
     }
+    let (_, _, degree) = factors_of(a, b, &fresh(a, b))?;
     if degree < n {
         let oo: Basic = Basic::oo();
         match result.iter_mut().find(|(v, _)| *v == oo) {
@@ -184,7 +227,20 @@ pub fn generalized_eigenvalues(a: &ExprMatrix, b: &ExprMatrix) -> PolyResult<Vec
 /// `(value, multiplicity, eigenvectors)` (`generalized_eigenvectors`).
 #[allow(clippy::type_complexity)]
 pub fn generalized_eigenvectors(a: &ExprMatrix, b: &ExprMatrix) -> PolyResult<Vec<(Basic, usize, Vec<ExprMatrix>)>> {
-    explicit(a, b)?
+    if let Some(digits) = crate::matrices::linalg::float_precision(&[a, b]) {
+        use crate::matrices::linalg::{approximate, approximate_all, exact_matrix};
+        return explicit(&exact_matrix(a), &exact_matrix(b), true)?
+            .into_iter()
+            .map(|(v, s)| {
+                Ok((
+                    approximate(&v, digits)?,
+                    s.multiplicity,
+                    approximate_all(&s.vectors(&v)?, digits)?,
+                ))
+            })
+            .collect();
+    }
+    explicit(a, b, false)?
         .into_iter()
         .map(|(v, s)| Ok((v.clone(), s.multiplicity, s.vectors(&v)?)))
         .collect()

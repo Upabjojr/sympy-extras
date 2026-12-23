@@ -2,8 +2,7 @@
 //! rational functions in several variables `K(y1, ..., yk)` on the sparse
 //! polynomials of [`SparsePolynomialRing`]; the elements are pairs
 //! `(numer, denom)` in lowest terms, the leading coefficient of the
-//! denominator nonnegative (SymPy's `FracField`). The conversions from and
-//! to expressions wait for the core.
+//! denominator nonnegative (SymPy's `FracField`).
 
 // ---------------------------------------------------------------------
 // PORTED FROM SYMPY (through sympy_extras/polys/domains/
@@ -57,6 +56,28 @@ impl<K: SparseGround> SparseFractionField<K> {
         self.ring.ring.gens().iter().map(|g| self.from_ring(g)).collect()
     }
 
+    /// `a` as an element of the polynomial ring: `CoercionFailed` when its
+    /// denominator is not a unit of the ground domain (`to_ring`).
+    pub fn to_ring(&self, a: &SparseFracElement<K>) -> PolyResult<PolyElement<K>> {
+        let k: &K = &self.ring.ground;
+        if a.denom.terms.len() == 1 {
+            if let Some((m, c)) = a.denom.terms.iter().next() {
+                if m.iter().all(|e| *e == 0) {
+                    if k.is_one(c) {
+                        return Ok(a.numer.clone());
+                    }
+                    if k.is_field() {
+                        return Ok(a.numer.mul_ground(&k.invert(c)?));
+                    }
+                }
+            }
+        }
+        Err(crate::error::polys_error(
+            crate::error::PolysErrorKind::CoercionFailed,
+            format!("{} is not an element of {}", self.to_expr(a)?, self.ring.name()),
+        ))
+    }
+
     pub fn from_ring(&self, a: &PolyElement<K>) -> SparseFracElement<K> {
         SparseFracElement {
             numer: a.clone(),
@@ -86,12 +107,10 @@ impl<K: SparseGround> Domain for SparseFractionField<K> {
         ])
     }
 
-    /// A rational function of the variables. Python takes the numerator and
-    /// the denominator of `cancel(e)` (`polytools`, not ported); those of
-    /// `e` give the same element, which `new_element` reduces to lowest
-    /// terms.
+    /// A rational function of the variables: the numerator and the
+    /// denominator of `cancel(e)`, converted by the ring.
     fn from_expr(&self, e: &crate::core::Basic) -> PolyResult<SparseFracElement<K>> {
-        let (numer, denom) = crate::core::expr::as_numer_denom(e)?;
+        let (numer, denom) = crate::core::expr::as_numer_denom(&crate::polys::polytools::cancel(e, &[])?)?;
         self.new_element(&self.ring.from_expr(&numer)?, &self.ring.from_expr(&denom)?)
     }
 

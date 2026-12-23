@@ -3176,10 +3176,40 @@ fn groebner(equations: &[Basic], unknowns: &[Basic]) -> PolyResult<Option<Vec<Ba
     })
 }
 
+/// The largest precision, in decimal digits, of the floats of the
+/// equations, `None` without floats (`_float_digits`).
+fn float_digits(equations: &[Basic]) -> Option<usize> {
+    equations
+        .iter()
+        .flat_map(|e| e.preorder())
+        .filter_map(|node| node.float_precision())
+        .max()
+        .map(|prec| crate::core::float::prec_to_dps(prec).max(1) as usize)
+}
+
 /// The solutions of the equations (each `= 0`) for the unknowns, as
 /// SymPy's `solve(equations, unknowns, dict=True)`; `None` when an
 /// equation cannot be solved (`solve_system`).
 pub fn solve_system(equations: &[Basic], unknowns: &[Basic]) -> PolyResult<Option<Vec<Solution>>> {
+    if let Some(digits) = float_digits(equations) {
+        // a float is the rational number it stores (the policy of the matrices): the exact system is
+        // solved and checked, the solutions are written with floats. A float root substituted into the
+        // equations leaves a rounding error, and every solution of [y**2 - 2.0, x] was refuted
+        // (sympy/sympy#31275 V254)
+        let rationals: Vec<Basic> = equations.iter().map(crate::core::evalf::floats_as_rationals).collect();
+        let Some(exact) = solve_system(&rationals, unknowns)? else {
+            return Ok(None);
+        };
+        return exact
+            .into_iter()
+            .map(|s| {
+                s.into_iter()
+                    .map(|(u, v)| Ok((u, crate::core::evalf::evalf(&v, digits, &[])?)))
+                    .collect::<PolyResult<Solution>>()
+            })
+            .collect::<PolyResult<Vec<Solution>>>()
+            .map(Some);
+    }
     let mut system: Vec<Basic> = numerators(equations)?;
     let mut shaped: Option<Vec<Solution>> = None;
     if let Some(basis) = groebner(&system, unknowns)? {

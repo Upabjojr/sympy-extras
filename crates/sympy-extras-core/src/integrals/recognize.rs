@@ -5,10 +5,9 @@
 //! Gauss-Legendre, [`crate::integrals::quadrature`]). A recognised closed
 //! form is a conjecture, checked at a higher precision.
 //!
-//! The Rust core has no `Float`: `recognize_integral`'s
-//! `Float(mpmath.nstr(value, digits), digits)` is the value rounded to
-//! `digits` significant decimal digits, handed to [`recognize_value`]
-//! with the digits its string shows (all of them).
+//! `recognize_integral`'s `Float(mpmath.nstr(value, digits), digits)` is the
+//! value rounded to `digits` significant decimal digits, handed to
+//! [`recognize_value`] with the digits its string shows (all of them).
 
 #![allow(clippy::mutable_key_type)]
 
@@ -106,9 +105,10 @@ fn to_mpf(value: &Basic, digits: usize) -> Option<Real> {
     Some(real(&a, prec_of(digits)))
 }
 
-/// A closed form of the exact `value` as a rational combination of 1 and
-/// at most two of the `constants`, found by PSLQ at `digits` digits and
-/// checked at `digits + 15`; `None` when no relation with small integer
+/// A closed form of `value` as a rational combination of 1 and at most two
+/// of the `constants`, found by PSLQ at `digits` digits and checked at
+/// `digits + 15` for an exact value (a float carries no more digits than it
+/// shows, and the relation is all the evidence); `None` when no relation with small integer
 /// coefficients exists, or when numerical checks are off
 /// (`recognize_constant`).
 pub fn recognize_constant(value: &Basic, constants: &[Basic], digits: usize) -> OptR {
@@ -120,6 +120,14 @@ pub fn recognize_constant(value: &Basic, constants: &[Basic], digits: usize) -> 
     }
     if value.as_rational().is_some() {
         return Ok(Some(value.clone()));
+    }
+    if let (Some(exact), Some(prec)) = (value.exact_value(), value.float_precision()) {
+        // the digits the value actually carries
+        let text: String = crate::core::float::float_str(exact, prec);
+        let mantissa: &str = text.split('e').next().unwrap_or_default();
+        let shown: String = mantissa.chars().filter(|c| c.is_ascii_digit()).collect();
+        let shown: usize = shown.trim_start_matches('0').len();
+        return recognize_value(&real_rat(exact, prec_of(digits)), shown, constants, digits);
     }
     let Some(target) = to_mpf(value, digits) else {
         return Ok(None);
@@ -276,12 +284,24 @@ fn quadrature_values(
 /// `digits` significant digits, as the exact rational it shows, and the
 /// number of digits its string shows (all of them).
 fn shown_digits(value: &Real, digits: usize) -> (Rat, usize) {
-    let r: Rat = crate::integrals::evalf::exact(value);
+    decimal_digits(&crate::integrals::evalf::exact(value), digits)
+}
+
+/// `Float(mpmath.nstr(value, digits), dps)`.
+pub(crate) fn decimal_float(value: &Rat, digits: usize, dps: usize) -> Basic {
+    let (shown, _) = decimal_digits(value, digits);
+    Basic::float(&shown, crate::core::float::dps_to_prec(dps as i64))
+}
+
+/// `value` rounded to `digits` significant digits, as the exact rational it
+/// shows, and the number of the digits.
+pub(crate) fn decimal_digits(value: &Rat, digits: usize) -> (Rat, usize) {
+    let r: Rat = value.clone();
     if r == Rat::from(Int::ZERO) {
         return (r, 1);
     }
-    let magnitude: f64 = value.to_f64().value().abs();
-    let mut k: i64 = magnitude.log10().floor() as i64;
+    let length = |n: &Int| -> i64 { n.to_string().trim_start_matches('-').len() as i64 };
+    let mut k: i64 = length(&crate::numbers::numer(&r)) - length(&crate::numbers::denom(&r));
     let ten = |e: i64| -> Rat {
         let mut v: Rat = Rat::from(Int::ONE);
         for _ in 0..e.abs() {

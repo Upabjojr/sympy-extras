@@ -9,7 +9,7 @@ use crate::core::basic::Basic;
 use crate::error::{value_error, PolyError, PolyResult};
 use crate::matrices::dense::ExprMatrix;
 use crate::matrices::eigen::coefficients;
-use crate::matrices::linalg::{inverse, normal, rank, rref, square};
+use crate::matrices::linalg::{approximate_matrix, exact_matrix, float_precision, inverse, normal, rank, rref, square};
 
 type R = PolyResult<Basic>;
 
@@ -43,6 +43,10 @@ pub fn controllability_matrix(a: &ExprMatrix, b: &ExprMatrix) -> PolyResult<Expr
             b.rows, n
         )));
     }
+    if let Some(digits) = float_precision(&[a, b]) {
+        // the powers of the matrix as stored, not rounded one by one
+        return approximate_matrix(&controllability_matrix(&exact_matrix(a), &exact_matrix(b))?, digits);
+    }
     let mut blocks: Vec<ExprMatrix> = vec![b.clone()];
     for _ in 0..n.saturating_sub(1) {
         let next: ExprMatrix = a.matmul(&blocks[blocks.len() - 1])?.applyfunc(&normal)?;
@@ -68,11 +72,11 @@ pub fn observability_matrix(a: &ExprMatrix, c: &ExprMatrix) -> PolyResult<ExprMa
 }
 
 pub fn is_controllable(a: &ExprMatrix, b: &ExprMatrix) -> PolyResult<bool> {
-    Ok(rank(&controllability_matrix(a, b)?)? == a.rows)
+    Ok(rank(&controllability_matrix(&exact_matrix(a), &exact_matrix(b))?)? == a.rows)
 }
 
 pub fn is_observable(a: &ExprMatrix, c: &ExprMatrix) -> PolyResult<bool> {
-    Ok(rank(&observability_matrix(a, c)?)? == a.rows)
+    Ok(rank(&observability_matrix(&exact_matrix(a), &exact_matrix(c))?)? == a.rows)
 }
 
 /// `C (s I - A)**-1 B + D` (`transfer_function`).
@@ -94,6 +98,19 @@ pub fn transfer_function(
     }
     if [a, b, c].iter().any(|m| m.entries.iter().any(|e| e.has(s))) {
         return Err(value_error(format!("{} occurs in the matrices of the system", s)));
+    }
+    let mut given: Vec<&ExprMatrix> = vec![a, b, c];
+    given.extend(d);
+    if let Some(digits) = float_precision(&given) {
+        let exact_d: Option<ExprMatrix> = d.map(exact_matrix);
+        let exact: ExprMatrix = transfer_function(
+            &exact_matrix(a),
+            &exact_matrix(b),
+            &exact_matrix(c),
+            s,
+            exact_d.as_ref(),
+        )?;
+        return approximate_matrix(&exact, digits);
     }
     let mut result: ExprMatrix = if n == 0 {
         ExprMatrix::zeros(c.rows, b.cols)
@@ -131,6 +148,21 @@ pub fn pole_placement(a: &ExprMatrix, b: &ExprMatrix, target: &Target) -> PolyRe
             "pole placement by the formula of Ackermann is for one input: B has the shape {}",
             shape(b)
         )));
+    }
+    let wanted: ExprMatrix = match target {
+        Target::Polynomial(p, _) => ExprMatrix::new(1, 1, vec![p.clone()])?,
+        Target::Poles(poles) => ExprMatrix::new(1, poles.len(), poles.clone())?,
+    };
+    if let Some(digits) = float_precision(&[a, b, &wanted]) {
+        let exact: ExprMatrix = exact_matrix(&wanted);
+        let exact_target: Target = match target {
+            Target::Polynomial(_, s) => Target::Polynomial(exact.at(0, 0).clone(), s.clone()),
+            Target::Poles(_) => Target::Poles(exact.entries),
+        };
+        return approximate_matrix(
+            &pole_placement(&exact_matrix(a), &exact_matrix(b), &exact_target)?,
+            digits,
+        );
     }
     let mut cs: Vec<Basic> = match target {
         Target::Polynomial(p, s) => {
@@ -194,6 +226,16 @@ pub fn pole_placement(a: &ExprMatrix, b: &ExprMatrix, target: &Target) -> PolyRe
 /// The controllable canonical realisation of a proper scalar transfer
 /// function (`realization`).
 pub fn realization(g: &Basic, s: &Basic) -> PolyResult<(ExprMatrix, ExprMatrix, ExprMatrix, ExprMatrix)> {
+    let given: ExprMatrix = ExprMatrix::new(1, 1, vec![g.clone()])?;
+    if let Some(digits) = float_precision(&[&given]) {
+        let (a0, b0, c0, d0) = realization(exact_matrix(&given).at(0, 0), s)?;
+        return Ok((
+            approximate_matrix(&a0, digits)?,
+            b0,
+            approximate_matrix(&c0, digits)?,
+            approximate_matrix(&d0, digits)?,
+        ));
+    }
     let (numerator, denominator) = crate::simplify::radsimp::fraction(&normal(g)?)?;
     let expanded: Basic = expand(&numerator)?;
     let top: Vec<Basic> = if expanded == int(0) {
@@ -273,6 +315,15 @@ pub fn controllable_decomposition(
     a: &ExprMatrix,
     b: &ExprMatrix,
 ) -> PolyResult<(ExprMatrix, ExprMatrix, ExprMatrix, usize)> {
+    if let Some(digits) = float_precision(&[a, b]) {
+        let (t0, a0, x0, r0) = controllable_decomposition(&exact_matrix(a), &exact_matrix(b))?;
+        return Ok((
+            approximate_matrix(&t0, digits)?,
+            approximate_matrix(&a0, digits)?,
+            approximate_matrix(&x0, digits)?,
+            r0,
+        ));
+    }
     let (t, r) = completed_basis(&controllability_matrix(a, b)?)?;
     let inverted: ExprMatrix = inverse(&t)?;
     let at: ExprMatrix = inverted.matmul(a)?.matmul(&t)?.applyfunc(&normal)?;
@@ -285,6 +336,15 @@ pub fn observable_decomposition(
     a: &ExprMatrix,
     c: &ExprMatrix,
 ) -> PolyResult<(ExprMatrix, ExprMatrix, ExprMatrix, usize)> {
+    if let Some(digits) = float_precision(&[a, c]) {
+        let (t0, a0, x0, r0) = observable_decomposition(&exact_matrix(a), &exact_matrix(c))?;
+        return Ok((
+            approximate_matrix(&t0, digits)?,
+            approximate_matrix(&a0, digits)?,
+            approximate_matrix(&x0, digits)?,
+            r0,
+        ));
+    }
     let (s, _, _, r) = controllable_decomposition(&a.transpose(), &c.transpose())?;
     let t: ExprMatrix = inverse(&s.transpose())?;
     let at: ExprMatrix = s.transpose().matmul(a)?.matmul(&t)?.applyfunc(&normal)?;
@@ -308,6 +368,14 @@ pub fn minimal_realization(
     b: &ExprMatrix,
     c: &ExprMatrix,
 ) -> PolyResult<(ExprMatrix, ExprMatrix, ExprMatrix)> {
+    if let Some(digits) = float_precision(&[a, b, c]) {
+        let (am, bm, cm) = minimal_realization(&exact_matrix(a), &exact_matrix(b), &exact_matrix(c))?;
+        return Ok((
+            approximate_matrix(&am, digits)?,
+            approximate_matrix(&bm, digits)?,
+            approximate_matrix(&cm, digits)?,
+        ));
+    }
     if c.cols != a.rows {
         return Err(value_error(format!(
             "C has {} columns for a state of dimension {}",
