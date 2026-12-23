@@ -320,6 +320,34 @@ fn hermite_value(n: &Complex, z: &Complex, prec: usize) -> Option<Complex> {
     let z: Complex = raise_to(z, wp);
     let (re, im) = parts(&z);
     let polynomial: bool = nonpositive_integer(&-&n).is_some();
+    let real: bool = is_real(&n) && is_real(&z);
+    if re == Real::ZERO && !polynomial {
+        // 2F0 is on its cut: the 1F1 form (http://functions.wolfram.com/HypergeometricFunctions/HermiteHGeneral/26/01/02/0001/)
+        let square: Complex = &z * &z;
+        let h = |_: &[Complex]| -> Vec<HyperTerm> {
+            vec![
+                term(
+                    vec![two.clone(), pi_c(wp)],
+                    vec![n.clone(), half.clone()],
+                    vec![],
+                    vec![second.clone()],
+                    vec![first.clone()],
+                    vec![half.clone()],
+                    square.clone(),
+                ),
+                term(
+                    vec![two.clone(), pi_c(wp), -&z],
+                    vec![&n + &one, half.clone(), one.clone()],
+                    vec![],
+                    vec![first.clone()],
+                    vec![second.clone()],
+                    vec![c_rat(3, 2, wp)],
+                    square.clone(),
+                ),
+            ]
+        };
+        return hypercomb_or_zero(&h, &[], prec);
+    }
     let square: Complex = &z * &z;
     let reciprocal: Complex = -&(&one / &square);
     let direct: bool = polynomial || re > Real::ZERO || (re == Real::ZERO && im > Real::ZERO);
@@ -347,7 +375,12 @@ fn hermite_value(n: &Complex, z: &Complex, prec: usize) -> Option<Complex> {
         }
         terms
     };
-    hypercomb_or_zero(&h, &[], prec)
+    let value: Complex = hypercomb_or_zero(&h, &[], prec)?;
+    Some(if real {
+        complex_real(parts(&value).0, prec)
+    } else {
+        value
+    })
 }
 
 /// The value of a spherical harmonic whose degree is not a nonnegative
@@ -499,6 +532,10 @@ pub fn betainc_value(values: &[Complex], regularized: bool, prec: usize) -> Opti
     };
     value = &value / &a;
     if regularized {
+        if nonpositive_integer(b).is_some() && nonpositive_integer(&(&a + b)).is_none() {
+            // the beta function is infinite
+            return Some(c_int(0, prec));
+        }
         let whole: Complex = beta(&a, wp)?;
         if is_zero_value(&whole) {
             return None;

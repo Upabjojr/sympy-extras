@@ -1199,7 +1199,9 @@ pub fn hyper_value(ap: &[Complex], bq: &[Complex], z: &Complex, prec: usize) -> 
             // precision to cancellation is measured below; mpmath's
             // asymptotic expansions for a large argument fall
             // back to it when they do not converge)
-            (ap.len() <= bq.len() && (one_f_one || size <= 1.0e4))
+            // (about 2*size**(1/(q - p + 1)) terms, as many bits lost)
+            (ap.len() <= bq.len()
+                && (one_f_one || size.powf(1.0 / (bq.len() + 1 - ap.len()) as f64) <= 1.0e4))
                 || (ap.len() == bq.len() + 1 && (size < 0.75 || (two_f_one && size <= 0.8)));
         if !fits {
             return None;
@@ -1298,33 +1300,39 @@ fn hyp2f0(a: &Complex, b: &Complex, z: &Complex, prec: usize) -> Option<Complex>
         let one: Complex = c_int(1, wp);
         let b: Complex = &(&one + a) - d;
         let i: Complex = complex(Real::ZERO.with_precision(wp).value(), real_int(&Int::ONE, wp));
-        let turn: Complex = &(&i * &pi_c(wp)) * &b;
-        let w: Complex = &(&turn.exp() - &(-&turn).exp()) / &(&i * &c_int(2, wp)); // sin(pi*b)
+        let turn: Complex = &(&i * &pi_c(wp)) * d;
+        let w: Complex = &(&turn.exp() - &(-&turn).exp()) / &(&i * &c_int(2, wp)); // sin(pi*d)
         let rz: Complex = -&(&one / &raise_to(z, wp));
-        let two_less_b: Complex = &c_int(2, wp) - &b;
+        let two_less_d: Complex = &c_int(2, wp) - d;
         vec![
             term(
                 vec![pi_c(wp), w.clone(), rz.clone()],
                 vec![one.clone(), -&one, a.clone()],
                 vec![],
-                vec![d.clone(), b.clone()],
+                vec![b.clone(), d.clone()],
                 vec![a.clone()],
-                vec![b.clone()],
+                vec![d.clone()],
                 rz.clone(),
             ),
             term(
                 vec![-&pi_c(wp), w, rz.clone()],
-                vec![one.clone(), -&one, d.clone()],
+                vec![one.clone(), -&one, b.clone()],
                 vec![],
-                vec![a.clone(), two_less_b.clone()],
-                vec![d.clone()],
-                vec![two_less_b],
+                vec![a.clone(), two_less_d.clone()],
+                vec![b],
+                vec![two_less_d],
                 rz,
             ),
         ]
     };
     let difference: Complex = &(&c_int(1, wp) + &lift(a)) - &lift(b);
-    hypercomb(&h, &[lift(a), difference], prec)
+    let value: Complex = hypercomb(&h, &[lift(a), difference], prec)?;
+    let real: bool = [a, b, z].iter().all(|v| parts(v).1 == Real::ZERO) && parts(z).0 < Real::ZERO;
+    Some(if real {
+        complex(parts(&value).0, real_int(&Int::ZERO, prec))
+    } else {
+        value
+    })
 }
 
 /// `2F1(a, b; c; z)` outside the disc `|z| <= 0.8` (mpmath's `_hyp2f1`):
@@ -2011,6 +2019,22 @@ pub(crate) fn hypercomb_or_zero(
         .or_else(|| hypercomb_with(function, params, prec, Some((8 * prec).max(1000))))
 }
 
+/// Whether the hypergeometric series of a term, inside its disc, is smaller
+/// than `2**(-zero_bits)` (mpmath's option `zeroprec` of `hypsum`).
+fn vanishing_series(term: &HyperTerm, prec: usize, zero_bits: usize) -> bool {
+    if term.upper.len() > term.lower.len() + 1 || modulus(&term.argument) > 0.8 {
+        return false;
+    }
+    let wp: usize = prec + 40 + zero_bits;
+    let lift = |v: &Complex| raise_to(v, wp);
+    let (a, b): (Vec<Complex>, Vec<Complex>) = (
+        term.upper.iter().map(lift).collect(),
+        term.lower.iter().map(lift).collect(),
+    );
+    series(&a, &b, &lift(&term.argument), None, wp, 200_000)
+        .is_some_and(|(total, _)| log2_size(&total) < -(zero_bits as f64))
+}
+
 fn hypercomb_with(
     function: &dyn Fn(&[Complex]) -> Vec<HyperTerm>,
     params: &[Complex],
@@ -2056,7 +2080,11 @@ fn hypercomb_with(
         }
         let mut evaluated: Vec<Complex> = Vec::new();
         for term in &terms {
-            evaluated.push(term_value(term, wp)?);
+            evaluated.push(match term_value(term, wp) {
+                Some(value) => value,
+                None if zeroprec.is_some_and(|zero_bits| vanishing_series(term, wp, zero_bits)) => c_int(0, wp),
+                None => return None,
+            });
         }
         if evaluated.len() == 1 && !perturb {
             return Some(raise_to(&evaluated[0], prec));

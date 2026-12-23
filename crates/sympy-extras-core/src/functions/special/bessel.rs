@@ -504,8 +504,10 @@ fn asymptotic_threshold(prec: usize) -> f64 {
 }
 
 /// `sqrt(pi/(2z))*exp(-z)*2F0(nu + 1/2, 1/2 - nu; ; -1/(2z))`, the
-/// asymptotic series summed to its smallest term.
-fn besselk_asymptotic(nu: &Complex, z: &Complex, wp: usize) -> Option<Complex> {
+/// asymptotic series summed to its smallest term; `None` when this is not
+/// below `prec` bits (an order which is large next to the argument).
+fn besselk_asymptotic(nu: &Complex, z: &Complex, prec: usize, wp: usize) -> Option<Complex> {
+    use crate::functions::special::hyper::log2_size;
     let pi: Complex = numeric_value(&Basic::pi(), wp)?;
     let one: Complex = c_int(1, wp);
     let half: Complex = &one / &c_int(2, wp);
@@ -515,19 +517,25 @@ fn besselk_asymptotic(nu: &Complex, z: &Complex, wp: usize) -> Option<Complex> {
     let mut total: Complex = one.clone();
     let mut previous: Option<Real> = None;
     let tolerance: Real = squared_tolerance(wp);
+    let turning: f64 = modulus_f64(nu) + 1.0;
+    let mut largest: f64 = 0.0;
     for k in 0..(4 * wp) {
         let kk: Complex = c_int(k as i64, wp);
         term = &(&(&(&term * &(&a + &kk)) * &(&b + &kk)) * &w) / &(&kk + &one);
         let size: Real = modulus_squared(&term);
-        if previous.as_ref().is_some_and(|p| size > *p) {
+        if k as f64 > turning && previous.as_ref().is_some_and(|p| size > *p) {
             // the series diverges from here: the sum to the smallest term
             break;
         }
         total = &total + &term;
+        largest = largest.max(log2_size(&term));
         previous = Some(size.clone());
         if size <= &tolerance * modulus_squared(&total) {
             break;
         }
+    }
+    if !settled(&previous, largest, log2_size(&total), prec, wp) {
+        return None;
     }
     // (the root of z itself: on the negative axis that of 1/z is on the other side of the cut)
     let root: Complex =
@@ -535,16 +543,31 @@ fn besselk_asymptotic(nu: &Complex, z: &Complex, wp: usize) -> Option<Complex> {
     Some(&(&root * &(-z).exp()) * &total)
 }
 
+/// Whether the last term of an asymptotic series (its squared size) is
+/// below `prec` bits of the sum, and the sum did not lose the bits of `wp`
+/// above them to its largest term.
+fn settled(last: &Option<Real>, largest: f64, total: f64, prec: usize, wp: usize) -> bool {
+    let last: f64 = match last {
+        Some(size) if !size.repr().significand().is_zero() => crate::core::evalf::exponent_of(size) as f64 / 2.0,
+        _ => f64::NEG_INFINITY,
+    };
+    last < total - (prec + 10) as f64 && largest - total < (wp - prec) as f64 - 10.0
+}
+
 /// The terms `a_k(nu)/w**k`, `a_k = prod((4nu**2 - (2j - 1)**2), j <= k)/(k!*8**k)`,
 /// up to the smallest (the asymptotic series of the Bessel functions);
-/// `signs` alternates them.
-fn hankel_terms(nu: &Complex, w: &Complex, alternating: bool, wp: usize) -> Vec<Complex> {
+/// `alternating` changes the signs of the odd ones. `None` when the series does
+/// not reach `prec` bits.
+fn hankel_terms(nu: &Complex, w: &Complex, alternating: bool, prec: usize, wp: usize) -> Option<Vec<Complex>> {
+    use crate::functions::special::hyper::log2_size;
     let one: Complex = c_int(1, wp);
     let mu: Complex = &c_int(4, wp) * &(nu * nu);
     let mut terms: Vec<Complex> = vec![one.clone()];
     let mut term: Complex = one.clone();
     let mut previous: Option<Real> = None;
     let tolerance: Real = squared_tolerance(wp);
+    let turning: f64 = modulus_f64(nu) + 1.0;
+    let mut largest: f64 = 0.0;
     let inverse: Complex = &one / w;
     for k in 1..(4 * wp as i64) {
         let odd: Complex = c_int((2 * k - 1) * (2 * k - 1), wp);
@@ -554,25 +577,26 @@ fn hankel_terms(nu: &Complex, w: &Complex, alternating: bool, wp: usize) -> Vec<
             term = -&term;
         }
         let size: Real = modulus_squared(&term);
-        if previous.as_ref().is_some_and(|p| size > *p) {
+        if k as f64 > turning && previous.as_ref().is_some_and(|p| size > *p) {
             break;
         }
         terms.push(term.clone());
+        largest = largest.max(log2_size(&term));
         previous = Some(size.clone());
         if size <= tolerance {
             break;
         }
     }
-    terms
+    settled(&previous, largest, 0.0, prec, wp).then_some(terms)
 }
 
 /// `besselj`, `bessely` and `besseli` of a large argument (`Re(z) > 0`)
 /// by their asymptotic expansions.
-fn bessel_asymptotic(f: Function, nu: &Complex, z: &Complex, wp: usize) -> Option<Complex> {
+fn bessel_asymptotic(f: Function, nu: &Complex, z: &Complex, prec: usize, wp: usize) -> Option<Complex> {
     let pi: Complex = numeric_value(&Basic::pi(), wp)?;
     let two: Complex = c_int(2, wp);
     if f == Function::BesselI {
-        let terms: Vec<Complex> = hankel_terms(nu, z, true, wp);
+        let terms: Vec<Complex> = hankel_terms(nu, z, true, prec, wp)?;
         let mut total: Complex = c_int(0, wp);
         for t in &terms {
             total = &total + t;
@@ -581,7 +605,7 @@ fn bessel_asymptotic(f: Function, nu: &Complex, z: &Complex, wp: usize) -> Optio
         return Some(&(&z.exp() / &root) * &total);
     }
     // P = sum((-1)**k a_{2k}/z**{2k}), Q = sum((-1)**k a_{2k+1}/z**{2k+1})
-    let terms: Vec<Complex> = hankel_terms(nu, z, false, wp);
+    let terms: Vec<Complex> = hankel_terms(nu, z, false, prec, wp)?;
     let (mut p, mut q) = (c_int(0, wp), c_int(0, wp));
     for (k, t) in terms.iter().enumerate() {
         let sign: bool = (k / 2) % 2 == 1;
@@ -624,28 +648,25 @@ pub fn bessel_value(f: Function, values: &[Complex], prec: usize) -> Option<Comp
     }
     let positive_real: bool = is_real(&z) && parts(&z).0 > Real::ZERO;
     let real_regular: bool = is_real(&nu) && is_real(&z) && (positive_real || is_integer_value(&nu));
-    match f {
-        Function::BesselJ | Function::BesselY | Function::BesselI
-            if parts(&z).0 > Real::ZERO && modulus_f64(&z) > asymptotic_threshold(prec) =>
-        {
-            // the Hankel expansions for a large argument (mpmath's
-            // hypercomb of 2F0 forms): the series of the regular functions
-            // cancels or grows exponentially there
-            let value: Complex = bessel_asymptotic(f, &nu, &z, wp)?;
-            let real: bool = real_regular && positive_real;
-            Some(finish(&value, prec, real))
+    let far: bool = modulus_f64(&z) > asymptotic_threshold(prec);
+    if far && matches!(f, Function::BesselJ | Function::BesselY | Function::BesselI) && parts(&z).0 > Real::ZERO {
+        // the Hankel expansions for a large argument (mpmath's
+        // hypercomb of 2F0 forms): the series of the regular functions
+        // cancels or grows exponentially there
+        if let Some(value) = bessel_asymptotic(f, &nu, &z, prec, wp) {
+            return Some(finish(&value, prec, real_regular && positive_real));
         }
+    }
+    if far && f == Function::BesselK {
+        // mpmath's 2F0 form for a large argument: the difference of the
+        // regular functions cancels exponentially large terms
+        if let Some(value) = besselk_asymptotic(&nu, &z, prec, wp) {
+            return Some(finish(&value, prec, real_regular && positive_real));
+        }
+    }
+    match f {
         Function::BesselJ => Some(finish(&regular(&nu, &z, -1, wp)?, prec, real_regular)),
         Function::BesselI => Some(finish(&regular(&nu, &z, 1, wp)?, prec, real_regular)),
-        Function::BesselK if modulus_f64(&z) > asymptotic_threshold(prec) => {
-            // mpmath's 2F0 form for a large argument: the difference of the
-            // regular functions cancels exponentially large terms
-            Some(finish(
-                &besselk_asymptotic(&nu, &z, wp)?,
-                prec,
-                real_regular && positive_real,
-            ))
-        }
         Function::BesselY | Function::BesselK | Function::Hankel1 | Function::Hankel2 => {
             if is_integer_value(&nu) {
                 // the limit in the order at an integer, as mpmath's

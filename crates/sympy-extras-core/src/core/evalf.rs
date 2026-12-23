@@ -223,6 +223,31 @@ pub(crate) fn power(z: &Complex, w: &Basic, wz: &Complex, prec: usize) -> Option
     Some((wz * &z.ln()).exp())
 }
 
+/// `tan(x + I*y) = (sin(2*x) + I*sinh(2*y))/(cos(2*x) + cosh(2*y))` and
+/// `cot(x + I*y) = (sin(2*x) - I*sinh(2*y))/(cosh(2*y) - cos(2*x))`: the
+/// small part of the value far from the real axis has its bits too, which
+/// the quotient of the exponentials rounds away. `None` for a real or an
+/// imaginary argument.
+fn tangent_by_parts(z: &Complex, inverse: bool, wp: usize) -> Option<Complex> {
+    let (x, y) = parts(z);
+    if is_null(&x) || is_null(&y) {
+        return None;
+    }
+    let zero: Real = real_zero(wp);
+    let two: Real = real_int(&Int::from(2u8), wp);
+    let wave: Complex = complex(zero.clone(), &two * &x).exp();
+    let (cos, sin) = parts(&wave);
+    let up: Real = parts(&complex(&two * &y, zero.clone()).exp()).0;
+    let down: Real = parts(&complex(-(&two * &y), zero.clone()).exp()).0;
+    let (cosh, sinh): (Real, Real) = ((&up + &down) / &two, (&up - &down) / &two);
+    let denominator: Real = if inverse { &cosh - &cos } else { &cosh + &cos };
+    if is_null(&denominator) {
+        return None;
+    }
+    let sinh: Real = if inverse { -sinh } else { sinh };
+    Some(complex(sin / &denominator, sinh / &denominator))
+}
+
 /// The value of a numerical expression at the working precision `prec`
 /// (bits), `None` when `e` contains a symbol or something not evaluable (an
 /// infinity, `nan`; the function classes until they are ported).
@@ -589,6 +614,11 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
                     if parts(&v).1.repr().exponent() > 40 {
                         return None;
                     }
+                    if matches!(f, F::Tan | F::Cot) {
+                        if let Some(value) = tangent_by_parts(&v, matches!(f, F::Cot), wp) {
+                            return Some(value);
+                        }
+                    }
                     // sin z = (e^(iz) - e^(-iz))/(2i), cos z = (e^(iz) + e^(-iz))/2
                     let i: Complex = complex(real_zero(wp), real_int(&Int::ONE, wp));
                     let iz: Complex = &i * &v;
@@ -638,6 +668,19 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
                     use super::basic::Function as F;
                     if parts(&v).0.repr().exponent() > 40 {
                         return None;
+                    }
+                    if matches!(f, F::Tanh | F::Coth) {
+                        // tanh(z) = -I*tan(I*z), coth(z) = I*cot(I*z)
+                        let (x, y) = parts(&v);
+                        let turned: Complex = complex(-y, x);
+                        if let Some(value) = tangent_by_parts(&turned, matches!(f, F::Coth), wp) {
+                            let (re, im) = parts(&value);
+                            return Some(if matches!(f, F::Coth) {
+                                complex(-im, re)
+                            } else {
+                                complex(im, -re)
+                            });
+                        }
                     }
                     let (a, b) = (v.exp(), (-&v).exp());
                     let two: Complex = complex_real(real_int(&Int::from(2u8), wp), wp);

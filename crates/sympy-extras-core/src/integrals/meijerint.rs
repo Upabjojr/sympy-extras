@@ -2856,14 +2856,6 @@ fn rewrite_mellin(f: &Basic, x: &Basic) -> PolyResult<Option<Rewriting>> {
         let represented =
             crate::numeric::reliable_complex(&subs(&m2(&m2(&coeff, &p2(x, &power)?)?, &g)?, x, &point)?, 15, &[]);
         let (Some(v), Some(r)) = (value, represented) else {
-            if value.is_some() {
-                // the G-function has no Rust value where mpmath continues its
-                // hypergeometric terms (2F1 outside the unit disc, the
-                // asymptotic expansions)
-                return Err(crate::error::not_ported(
-                    "the numeric value of this Meijer G-function (mpmath's continuations of hyper)",
-                ));
-            }
             return Ok(None);
         };
         let diff: f64 = ((v.0 - r.0).powi(2) + (v.1 - r.1).powi(2)).sqrt();

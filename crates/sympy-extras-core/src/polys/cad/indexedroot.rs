@@ -315,7 +315,22 @@ pub fn indexed_root_value(e: &Basic, prec: usize) -> Option<Complex> {
 /// The coefficients of `f` as a polynomial in `t`, the leading one first;
 /// `None` when `f` is not a polynomial in `t` (`_coefficients`).
 fn coefficients(f: &Basic, t: &Basic) -> Option<Vec<Basic>> {
-    Poly::new(f, std::slice::from_ref(t)).ok()?.all_coeffs().ok()
+    let mut by_degree: std::collections::BTreeMap<u32, Basic> = std::collections::BTreeMap::new();
+    for (m, cs) in crate::polys::polytools::decompose_with_gens(f, std::slice::from_ref(t)).ok()? {
+        let c: Basic = crate::core::add::add(&cs).ok()?;
+        if !c.as_rational().is_some_and(|v| v.is_zero()) {
+            by_degree.insert(m[0], c);
+        }
+    }
+    let n: u32 = match by_degree.keys().next_back() {
+        Some(n) => *n,
+        None => return Some(Vec::new()),
+    };
+    Some(
+        (0..=n)
+            .map(|i| by_degree.get(&(n - i)).cloned().unwrap_or_else(Basic::zero))
+            .collect(),
+    )
 }
 
 /// The `index`-th distinct real root of a polynomial with numerical

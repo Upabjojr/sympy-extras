@@ -3,9 +3,8 @@ those of the Python core: the round trip, the string form, the compare
 order, the facts, the arithmetic of ``add``, ``mul``, ``pow``, ``sub``,
 ``div``, ``neg`` and ``number_pow`` on random operands with floats of
 several precisions, and the LaTeX and pretty forms with the settings of
-the floats. The powers which go through mpmath in Python (a float
-exponent, a fractional power of a float) raise ``NotImplementedError`` in
-Rust and are counted, not compared."""
+the floats. The powers of floats are in ``test_float_functions_agree.py``
+too."""
 
 from __future__ import annotations
 
@@ -70,7 +69,7 @@ def test_float_arithmetic_agrees(rust: Any, seed: int) -> None:
     rc = load("sympy_extras_rs.core")
     rng = random.Random(stable_seed("float arithmetic", seed))
     pool = atoms() + [random_float(rng) for _ in range(8)]
-    compared = skipped = 0
+    compared = 0
     for _ in range(40):
         name, arity = rng.choice(operations())
         args = [rng.choice(pool) for _ in range(arity)]
@@ -82,17 +81,13 @@ def test_float_arithmetic_agrees(rust: Any, seed: int) -> None:
             expected = python_function(name)(*args)
         except (ZeroDivisionError, ValueError, TypeError, ArithmeticError, NotImplementedError):
             continue
-        try:
-            got = getattr(rc, name)(*args)
-        except NotImplementedError:
-            skipped += 1
-            continue
+        got = getattr(rc, name)(*args)
         compared += 1
         assert shape(got) == shape(expected) and str(got) == str(expected), (name, args, got, expected)
         assert rc.sstr(expected) == str(expected), expected
         if expected.count_ops() < 30:
             pool.append(expected)
-    assert compared >= 15, (compared, skipped)
+    assert compared >= 15, compared
 
 
 def test_float_number_pow_agrees(rust: Any) -> None:
@@ -112,10 +107,7 @@ def test_float_number_pow_agrees(rust: Any) -> None:
             expected = number_pow(b, e)
         except ZeroDivisionError:
             continue
-        try:
-            got = rc.number_pow(b, e)
-        except NotImplementedError:
-            continue
+        got = rc.number_pow(b, e)
         compared += 1
         assert shape(got) == shape(expected), (b, e, got, expected)
     assert compared > 200
@@ -195,10 +187,7 @@ def test_float_expand_diff_subs_agree(rust: Any, seed: int) -> None:
             (lambda: rc.subs(e, y, Integer(2)), lambda: e.subs(y, Integer(2)))]
         for got_f, expected_f in checks:
             expected = expected_f()
-            try:
-                got = got_f()
-            except NotImplementedError:
-                continue
+            got = got_f()
             compared += 1
             assert shape(got) == shape(expected) and str(got) == str(expected), (e, got, expected)
     assert compared >= 20, compared
@@ -209,8 +198,7 @@ def test_float_exact_functions_agree(rust: Any, seed: int) -> None:
     """as_numer_denom, fraction, as_real_imag, together, factor_terms,
     gcd_terms, as_content_primitive, re, im, conjugate, sign, Abs, floor,
     ceiling and frac of random expressions with floats, against the
-    Python core; the functions Python evaluates numerically (sign of a
-    complex float) raise NotImplementedError in Rust."""
+    Python core."""
     from sympy_extras.core.exprtools import factor_terms, gcd_terms
     from sympy_extras.functions import ceiling, conjugate, floor, frac, im, re, sign
     from sympy_extras.functions.elementary.complexes import abs_
@@ -251,10 +239,7 @@ def test_float_exact_functions_agree(rust: Any, seed: int) -> None:
             checks.append((lambda name=name: getattr(rc, name)(e), lambda f=f: f(e)))
         for got_f, expected_f in checks:
             expected = expected_f()
-            try:
-                got = got_f()
-            except NotImplementedError:
-                continue
+            got = got_f()
             compared += 1
             assert same(got, expected), (e, got, expected)
     assert compared >= 50, compared
