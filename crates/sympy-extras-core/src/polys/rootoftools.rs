@@ -474,6 +474,16 @@ fn trace_case(p: &Polynomial, var: &Basic, body: &Basic) -> PolyResult<Option<Ba
         return Ok(None);
     };
     let k = EX;
+    let elements = |coefficients: Vec<Basic>| -> PolyResult<Option<Vec<Basic>>> {
+        match coefficients.iter().map(|c| k.from_expr(c)).collect() {
+            Ok(elements) => Ok(Some(elements)),
+            Err(PolyError::Value(_)) => Ok(None),
+            Err(e) => Err(e),
+        }
+    };
+    let (Some(big_n), Some(big_d)) = (elements(big_n)?, elements(big_d)?) else {
+        return Ok(None);
+    };
     let lc: Basic = p.coefficients[0].clone();
     let q: Vec<Basic> = crate::polys::densebasic::dup_strip(
         &p.coefficients
@@ -612,12 +622,43 @@ fn replaced(e: &Basic, f: Basic, body: Basic, evaluated: bool) -> R {
     }
 }
 
-/// `subs`: the bound variables left alone, the result evaluated.
+/// A dummy for the bound variable `var` of the `scope` when a substitution
+/// of `new` for `old` in it would capture the free `var` of `new`; `None`
+/// when nothing is to be renamed (`Basic._without_capture`).
+pub(crate) fn captured(scope: &[Basic], var: &Basic, old: &Basic, new: &Basic) -> Option<Basic> {
+    if old == var
+        || !new.free_symbols().contains(var)
+        || old.free_symbols().contains(var)
+        || !scope.iter().any(|part| part.preorder().contains(old))
+    {
+        return None;
+    }
+    let (Head::Symbol(data) | Head::Dummy(data, _)) = var.head() else {
+        return None;
+    };
+    Some(Dummy::new(&data.name, &data.given).0)
+}
+
+/// `subs`: the bound variables left alone, and renamed where `new`
+/// contains them; the result evaluated.
 pub fn subs(e: &Basic, old: &Basic, new: &Basic) -> R {
     if e == old {
         return Ok(new.clone());
     }
     let (f, var, body, t) = parts(e);
+    let safe_t: Option<Basic> = captured(std::slice::from_ref(f), t, old, new);
+    let safe_var: Option<Basic> = captured(std::slice::from_ref(body), var, old, new);
+    if safe_t.is_some() || safe_var.is_some() {
+        let (f1, t1) = match safe_t {
+            Some(d) => (xreplace(f, &HashMap::from([(t.clone(), d.clone())]))?, d),
+            None => (f.clone(), t.clone()),
+        };
+        let (body1, var1) = match safe_var {
+            Some(d) => (xreplace(body, &HashMap::from([(var.clone(), d.clone())]))?, d),
+            None => (body.clone(), var.clone()),
+        };
+        return subs(&node(&f1, &var1, &body1, &t1), old, new);
+    }
     let f2: Basic = if old == t {
         f.clone()
     } else {

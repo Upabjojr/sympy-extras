@@ -49,14 +49,14 @@ degrees and indices are `usize` (the characteristic of a domain is an `Int`), da
 | `polys/domains/domain.py` | done | trait `Domain` with `factor_dense` and `nullspace` (`try_sparse_echelon` gives the `ValueError` of a non-unit pivot over a ring); `to_expr`/`from_expr` and the root isolation hooks wait for the ported modules |
 | `polys/domains/integerring.py` | done | |
 | `polys/domains/rationalfield.py` | done | with the fraction-free sparse echelon form |
-| `polys/domains/algebraicfield.py` | done | elements `Vec<Rat>`; `alpha_expr` a core node (the bindings take any object and name the root by its `str`); `to_expr`/`from_expr` and the conversion between different fields wait for the core; a separate Python class in the bindings, not a `DomainKind`; products and inverses over the integers with a common denominator |
+| `polys/domains/algebraicfield.py` | done | elements `Vec<Rat>`; `alpha_expr` a core node (the bindings take any object and name the root by its `str`); the conversion between different fields goes through the expressions; a separate Python class in the bindings, not a `DomainKind`; products and inverses over the integers with a common denominator |
 | `polys/domains/gaussiandomains.py` | done | `ZZ_I`, `QQ_I` with the elements `GaussianInteger`/`GaussianRational`; kinds of `Domain` in the bindings, so every dense binding runs over them; `to_expr`/`from_expr` wait for the core |
 | `polys/domains/finitefield.py` | done | elements `u64`, products in `u128` (any modulus below `2**64`) |
 | `polys/densebasic.py` | done | |
 | `polys/densearith.py` | done | |
 | `polys/densetools.py` | done | |
 | `polys/euclidtools.py` | done | |
-| `polys/sqfreetools.py` | done | |
+| `polys/sqfreetools.py` | done | `try_dup_sqf_list`, `try_dup_sqf_part`, `try_dup_sqf_p` return the `NotImplementedError` of a domain whose `p`-th powers are not known, a panic in the functions of the Python names |
 | Python's `random.Random` (for the ports which must reproduce its choices) | `PyRandom` in `random.rs`: MT19937, CPython's `init_by_array` seeding by integers and (version 2) by strings with a hand-written SHA-512, `getrandbits`, `_randbelow`, `randint` | equal to Python's sequences on string and integer seeds (`tests/core/test_pyrandom_agree.py`); the older SplitMix64 `Rng` stays where the results do not depend on the choices |
 | `polys/galoistools.py` | done | the random choices from a seeded SplitMix64 (`random.rs`); the factorisations are sorted, so equal to Python's |
 | `polys/factortools.py` | done | with Trager's algorithm over number fields (`dup_ext_norm`, `dup_ext_sqf_norm`, `dup_ext_factor`) and van Hoeij's knapsack recombination (`dup_zz_van_hoeij`, from ten modular factors on) |
@@ -64,9 +64,9 @@ degrees and indices are `usize` (the characteristic of a domain is an `Int`), da
 | `polys/rings.py` | done | orders as the enum `MonomialOrder` (lex, grlex, grevlex, and the weight, block and homogeneous orders, now in `rings.py` too); `as_order`, `WeightOrder`, `BlockOrder`, `elimination_order` in the bindings (the two classes as functions returning a `MonomialOrder`); `MonomialOrder::is_graded` is the test of `f4.is_graded` (nothing reads the `is_graded` attribute of the Python orders); `from_expr`/`to_expr` wait for the core |
 | `polys/heuristicgcd.py` | done | |
 | `polys/polyerrors.py` | `HeuristicGCDFailed` | the others as they are needed |
-| `polys/domains/sparsepolynomialring.py` | done | the Integer/Rational flavours as `SparsePolynomialRing::sympy` with `SparseGround` hooks; `IteratedPolynomialRing` one recursive type; over `ZZ`/`QQ` (the gcd needs an ordered ground, in Python too) |
+| `polys/domains/sparsepolynomialring.py` | done | the Integer/Rational flavours as `SparsePolynomialRing::sympy` with `SparseGround` hooks; `IteratedPolynomialRing` one recursive type; over `ZZ`, `QQ`, `GF(p)` (over a ground without an order the gcd has the canonical unit of its leading coefficient) |
 | `polys/domains/polynomialring.py` | done | the tower depth is a type (`PolynomialRing<PolynomialRing<K>>`); the bindings offer `K[y]` over `ZZ`, `QQ`, `GF(p)`, on which every dense binding runs |
-| `polys/domains/fractionfield.py` | done | conversions between different fields of fractions wait for the core (they go through expressions) |
+| `polys/domains/fractionfield.py` | done | conversions between different fields of fractions go through the expressions of the core |
 | `polys/domains/sparsefractionfield.py` | done | over the sparse rings of `ZZ` and `QQ` (with `cancel`, and `RationalPolynomialRing.cancel` as a `SparseGround` hook); `to_expr`/`from_expr` wait for the core |
 | `polys/rootisolation.py` | done | with the `isolate_real_roots_dense`/`count_real_roots_dense` hooks of `ZZ` and `QQ` |
 | `polys/f4.py` | done | Katsura-4: the same bases, 2.5x (lex over `QQ`) to 7x (`GF(32003)`) faster than Python, untuned |

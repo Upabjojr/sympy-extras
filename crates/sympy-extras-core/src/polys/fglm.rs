@@ -84,7 +84,7 @@ pub fn fglm<K: Domain>(
     order: &MonomialOrder,
 ) -> PolyResult<Vec<PolyElement<K>>> {
     let k: &K = &ring.domain;
-    let target: Arc<PolyRing<K>> = ring.with_order(order.clone());
+    let target: Arc<PolyRing<K>> = ring.with_order(order.clone())?;
     let generators: Vec<PolyElement<K>> = basis.iter().filter(|g| !g.is_zero()).cloned().collect();
     if !is_zero_dimensional(&generators, ring) {
         return Err(value_error("the ideal is not zero-dimensional".to_string()));
@@ -169,7 +169,7 @@ pub fn groebner_by_fglm<K: Domain>(
     polys: &[PolyElement<K>],
     ring: &Arc<PolyRing<K>>,
 ) -> PolyResult<Vec<PolyElement<K>>> {
-    let graded: Arc<PolyRing<K>> = ring.with_order(MonomialOrder::Grevlex);
+    let graded: Arc<PolyRing<K>> = ring.with_order(MonomialOrder::Grevlex)?;
     let converted: Vec<PolyElement<K>> = polys.iter().map(|f| graded.from_dict(f.terms.clone())).collect();
     fglm(&f4(&converted, &graded)?, &graded, &ring.order)
 }

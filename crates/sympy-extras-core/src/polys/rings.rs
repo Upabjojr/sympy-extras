@@ -159,7 +159,8 @@ impl MonomialOrder {
             MonomialOrder::Block(blocks) => {
                 let mut start: usize = 0;
                 for (order, size) in blocks {
-                    let end: usize = start + size;
+                    // (the slices of Python end at the last variable)
+                    let end: usize = a.len().min(start + size);
                     match order.cmp(&a[start..end], &b[start..end]) {
                         Ordering::Equal => start = end,
                         other => return other,
@@ -171,6 +172,26 @@ impl MonomialOrder {
                 .cmp(&total_degree(b))
                 .then_with(|| base.cmp(&a[..*nvars], &b[..*nvars])),
         }
+    }
+
+    /// `ValueError` unless every one of the `ngens` variables is above `1`
+    /// (the check of the constructor of Python's `PolyRing`).
+    fn check_well_order(&self, ngens: usize) -> PolyResult<()> {
+        if matches!(self, MonomialOrder::Lex | MonomialOrder::Grlex | MonomialOrder::Grevlex) {
+            return Ok(());
+        }
+        let one: Monomial = vec![0; ngens];
+        for i in 0..ngens {
+            let mut variable: Monomial = one.clone();
+            variable[i] = 1;
+            if self.cmp(&variable, &one) != Ordering::Greater {
+                return Err(value_error(format!(
+                    "{} is not a well-order: every variable must be above 1",
+                    self
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Whether the squares of the variables are above the variables (the
@@ -222,12 +243,15 @@ pub struct PolyRing<K: Domain> {
 }
 
 impl<K: Domain> PolyRing<K> {
-    /// `Value` for a ring without variables.
+    /// `Value` for a ring without variables, and for an order in which a
+    /// variable is not above `1` (a block order of fewer variables): the
+    /// division with remainder would not end.
     pub fn new(domain: K, names: Vec<String>, order: MonomialOrder) -> PolyResult<Arc<PolyRing<K>>> {
         if names.is_empty() {
             return Err(value_error("a polynomial ring needs at least one variable".to_string()));
         }
         let ngens: usize = names.len();
+        order.check_well_order(ngens)?;
         Ok(Arc::new(PolyRing {
             domain,
             names,
@@ -290,8 +314,10 @@ impl<K: Domain> PolyRing<K> {
         }
     }
 
-    pub fn with_order(&self, order: MonomialOrder) -> Arc<PolyRing<K>> {
-        Arc::new(PolyRing { order, ..self.clone() })
+    /// The ring with another order (`Value` as in [`PolyRing::new`]).
+    pub fn with_order(&self, order: MonomialOrder) -> PolyResult<Arc<PolyRing<K>>> {
+        order.check_well_order(self.ngens)?;
+        Ok(Arc::new(PolyRing { order, ..self.clone() }))
     }
 }
 

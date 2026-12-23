@@ -19,8 +19,9 @@ use super::super::densearith::{
 use super::super::densebasic::{dup_convert, dup_strip_vec};
 use super::super::densetools::dup_diff;
 use super::super::euclidtools::{dup_gcd, dup_gcdex, dup_lcm};
-use super::domain::{ConvertFrom, Domain};
+use super::domain::{word_characteristic, ConvertFrom, Domain};
 use super::finitefield::FiniteField;
+use super::fractionfield::{FracElement, FractionField};
 use super::integerring::IntegerRing;
 use super::rationalfield::RationalField;
 
@@ -203,6 +204,25 @@ impl<K: Domain> Domain for PolynomialRing<K> {
         }
     }
 
+    fn derivations(&self, a: &Vec<K::Elem>) -> PolyResult<Vec<Vec<K::Elem>>> {
+        let k: &K = &self.ground;
+        let columns: Vec<Vec<K::Elem>> = a.iter().map(|c| k.derivations(c)).collect::<PolyResult<_>>()?;
+        let count: usize = k.derivations(&k.zero())?.len();
+        let mut result: Vec<Vec<K::Elem>> = vec![self.diff(a)];
+        for j in 0..count {
+            result.push(dup_strip_vec(
+                columns.iter().map(|column| column[j].clone()).collect(),
+                k,
+            ));
+        }
+        Ok(result)
+    }
+
+    fn pth_root(&self, a: &Vec<K::Elem>) -> PolyResult<Vec<K::Elem>> {
+        let p: usize = word_characteristic(self)? as usize;
+        a.iter().step_by(p).map(|c| self.ground.pth_root(c)).collect()
+    }
+
     fn from_int(&self, n: i64) -> Vec<K::Elem> {
         let c: K::Elem = self.ground.from_int(n);
         if self.ground.is_zero(&c) {
@@ -237,6 +257,15 @@ impl<K0: Domain, K1: ConvertFrom<K0>> ConvertFrom<PolynomialRing<K0>> for Polyno
     }
 }
 
+/// A fraction over `K0` in the same variable, divided in this ring: `x/2`
+/// of `ZZ(x)` is an element of `QQ[x]` (`Value` when the denominator does
+/// not divide the numerator).
+impl<K0: Domain, K1: ConvertFrom<K0>> ConvertFrom<FractionField<K0>> for PolynomialRing<K1> {
+    fn convert(&self, a: &FracElement<K0::Elem>, k0: &FractionField<K0>) -> PolyResult<Vec<K1::Elem>> {
+        self.exquo(&self.convert(&a.numer, &k0.ring)?, &self.convert(&a.denom, &k0.ring)?)
+    }
+}
+
 /// A ground element as a constant polynomial.
 macro_rules! convert_ground {
     ($source:ty) => {
@@ -257,7 +286,7 @@ convert_ground!(FiniteField);
 mod tests {
     use super::*;
     use crate::polys::densebasic::testing::zz;
-    use crate::polys::domains::ZZ;
+    use crate::polys::domains::{QQ, ZZ};
 
     #[test]
     fn doctests() {
@@ -277,5 +306,12 @@ mod tests {
         );
         assert!(s.exquo(&f, &vec![zz(&[2]), zz(&[1, 0])]).is_err());
         assert_eq!(r.convert(&int(5), &ZZ).unwrap(), zz(&[5]));
+        // x/2 of ZZ(y) in QQ[y], not in ZZ[y]; 1/y in neither
+        let f: FractionField<IntegerRing> = FractionField::new(r.clone());
+        let half = f.new_element(zz(&[1, 0]), zz(&[2])).unwrap();
+        let rational: PolynomialRing<RationalField> = PolynomialRing::new(QQ, "y");
+        assert_eq!(rational.convert(&half, &f).unwrap(), vec![rat(1, 2), rat(0, 1)]);
+        assert!(r.convert(&half, &f).is_err());
+        assert!(rational.convert(&f.invert(&half).unwrap(), &f).is_err());
     }
 }

@@ -274,6 +274,14 @@ impl Domain for GaloisField {
         }
     }
 
+    fn derivations(&self, _a: &GaloisElement) -> PolyResult<Vec<GaloisElement>> {
+        Ok(Vec::new())
+    }
+
+    fn pth_root(&self, a: &GaloisElement) -> PolyResult<GaloisElement> {
+        Ok(GaloisField::pth_root(self, a))
+    }
+
     fn from_int(&self, n: i64) -> GaloisElement {
         self.from_integer(&Int::from(n))
     }
@@ -350,7 +358,8 @@ impl ConvertFrom<GaloisField> for GaloisField {
 }
 
 impl ConvertFrom<FiniteField> for GaloisField {
-    fn convert(&self, a: &u64, _k0: &FiniteField) -> PolyResult<GaloisElement> {
+    fn convert(&self, a: &u64, k0: &FiniteField) -> PolyResult<GaloisElement> {
+        self.check_characteristic(k0)?;
         Ok(self.from_integer(&Int::from(*a)))
     }
 }
@@ -383,5 +392,9 @@ mod tests {
         assert_eq!(f.pow(&f.generator(), 2), vec![2]);
         assert_eq!(f.to_str(&vec![2, 1]), "2*a + 1");
         assert!(GaloisField::new(2, 2, Some(&[int(1), int(0), int(1)])).is_err());
+        // (2 of GF(3) was 2 in GF(25))
+        let k25 = GaloisField::new(5, 2, None).unwrap();
+        assert!(k25.convert(&2, &FiniteField::new(3).unwrap()).is_err());
+        assert_eq!(k25.convert(&2, &FiniteField::new(5).unwrap()).unwrap(), vec![2]);
     }
 }

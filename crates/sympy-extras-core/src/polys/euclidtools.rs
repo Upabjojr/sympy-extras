@@ -157,7 +157,7 @@ pub fn dup_qq_gcd(f: &[Rat], g: &[Rat]) -> Vec<Rat> {
 }
 
 /// `f` times the canonical unit of its leading coefficient.
-fn canonical<K: Domain>(f: &[K::Elem], k: &K) -> Vec<K::Elem> {
+pub(crate) fn canonical<K: Domain>(f: &[K::Elem], k: &K) -> Vec<K::Elem> {
     if f.is_empty() {
         return Vec::new();
     }
@@ -343,7 +343,17 @@ pub fn dup_discriminant<K: Domain>(f: &[K::Elem], k: &K) -> K::Elem {
     if m <= 0 {
         return k.zero();
     }
-    let mut value: K::Elem = dup_resultant(f, &dup_diff(f, 1, k), k);
+    let derivative: Vec<K::Elem> = dup_diff(f, 1, k);
+    if derivative.is_empty() {
+        return k.zero();
+    }
+    let mut value: K::Elem = dup_resultant(f, &derivative, k);
+    let drop: isize = m - 1 - dup_degree(&derivative);
+    if drop > 0 {
+        // the characteristic divides m: the Sylvester matrix is that of f'
+        // in the degree m - 1
+        value = k.mul(&value, &k.pow(&f[0], drop as u64));
+    }
     if (m * (m - 1) / 2) % 2 == 1 {
         value = k.neg(&value);
     }
@@ -386,6 +396,25 @@ mod tests {
             Int::from(1773)
         );
         assert!(dup_gcdex(&zz(&[1]), &zz(&[1]), &ZZ).is_err());
+    }
+
+    #[test]
+    fn discriminants_when_the_characteristic_divides_the_degree() {
+        // (f' has a lower degree, the resultant missed a power of the leading coefficient)
+        for (p, f) in [
+            (3, zz(&[2, 1, 2, 1])),
+            (2, zz(&[3, 1, 1])),
+            (2, zz(&[1, 1, 0, 1, 1])),
+            (3, zz(&[2, 1, 1, 1])),
+            (3, zz(&[2, 0, 1, 1, 1, 0, 2])),
+            (5, zz(&[3, 0, 1, 1, 2, 1])),
+        ] {
+            let field = GF(p).unwrap();
+            let g: Vec<u64> = f.iter().map(|c| field.from_integer(c)).collect();
+            let expected: u64 = field.from_integer(&dup_discriminant(&f, &ZZ));
+            assert_eq!(dup_discriminant(&g, &field), expected, "{:?} modulo {}", f, p);
+        }
+        assert_eq!(dup_discriminant(&[1, 0, 0, 1], &GF(3).unwrap()), 0);
     }
 
     #[test]

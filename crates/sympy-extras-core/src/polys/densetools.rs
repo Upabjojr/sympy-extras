@@ -208,7 +208,13 @@ pub fn dup_integrate<K: Domain>(f: &[K::Elem], m: usize, k: &K) -> PolyResult<Ve
         let n: usize = result.len();
         let mut integrated: Vec<K::Elem> = Vec::with_capacity(n + 1);
         for (i, c) in result.iter().enumerate() {
-            integrated.push(k.exquo(c, &k.from_int((n - i) as i64))?);
+            // a zero coefficient stays zero, also where n - i vanishes in
+            // the characteristic p
+            integrated.push(if k.is_zero(c) {
+                c.clone()
+            } else {
+                k.exquo(c, &k.from_int((n - i) as i64))?
+            });
         }
         integrated.push(k.zero());
         result = integrated;

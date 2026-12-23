@@ -13,17 +13,16 @@ use crate::numbers::*;
 use super::domain::{ConvertFrom, Domain};
 use super::integerring::IntegerRing;
 
-/// The field of integers modulo the prime `p` (the primality is not
-/// checked, as in Python).
+/// The field of integers modulo the prime `p`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct BigFiniteField {
     p: Int,
 }
 
 impl BigFiniteField {
-    /// `Value` for a modulus below 2.
+    /// `Value` for a modulus which is not a prime.
     pub fn new(p: Int) -> PolyResult<BigFiniteField> {
-        if p < Int::from(2u8) {
+        if !super::finitefield::is_prime(&p) {
             return Err(value_error(format!("the modulus must be a prime, got {}", p)));
         }
         Ok(BigFiniteField { p })
@@ -152,6 +151,18 @@ impl Domain for BigFiniteField {
         }
     }
 
+    fn is_prime_field(&self) -> bool {
+        true
+    }
+
+    fn derivations(&self, _a: &Int) -> PolyResult<Vec<Int>> {
+        Ok(Vec::new())
+    }
+
+    fn pth_root(&self, a: &Int) -> PolyResult<Int> {
+        Ok(a.clone())
+    }
+
     fn from_int(&self, n: i64) -> Int {
         self.reduce(&Int::from(n))
     }
@@ -198,5 +209,6 @@ mod tests {
         let huge: BigFiniteField = BigFiniteField::new(Int::from(2u8).pow(127) - Int::ONE).unwrap();
         let a: Int = Int::from(2u8).pow(100);
         assert!(huge.is_one(&huge.mul(&a, &huge.invert(&a).unwrap())));
+        assert!(BigFiniteField::new(Int::from(2u8).pow(127) + Int::ONE).is_err());
     }
 }

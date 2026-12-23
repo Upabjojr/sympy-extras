@@ -224,6 +224,13 @@ impl PyGaloisField {
         out_element(py, &self.inner.pth_root(&element(a)?))
     }
 
+    /// `sqfreetools.dup_sqf_list(f, self)`.
+    fn dup_sqf_list<'py>(&self, py: Python<'py>, f: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+        let (content, factors) =
+            sympy_extras_core::polys::sqfreetools::try_dup_sqf_list(&poly(f)?, &self.inner).map_err(err)?;
+        tuple(py, vec![out_element(py, &content)?, out_factors(py, &factors)?])
+    }
+
     fn trace(&self, a: &Bound<'_, PyAny>) -> PyResult<u64> {
         Ok(self.inner.trace(&element(a)?))
     }

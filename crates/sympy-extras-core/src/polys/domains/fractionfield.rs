@@ -3,9 +3,8 @@
 //! denominator)` of polynomials over `K`, reduced (coprime, the denominator
 //! in canonical form).
 //!
-//! The conversions to and from expressions (`to_expr`, `from_expr`, and the
-//! conversion between different fraction fields, which goes through them)
-//! wait for the typed core.
+//! The conversion between different fraction fields goes through the
+//! expressions of the core.
 
 use crate::error::{value_error, zero_division, PolyResult};
 use crate::numbers::*;
@@ -13,7 +12,7 @@ use crate::numbers::*;
 use super::super::densearith::{dup_exquo, dup_exquo_ground};
 use super::super::densebasic::dup_is_one;
 use super::super::euclidtools::dup_gcd;
-use super::domain::{ConvertFrom, Domain};
+use super::domain::{word_characteristic, ConvertFrom, Domain};
 use super::finitefield::FiniteField;
 use super::integerring::IntegerRing;
 use super::polynomialring::PolynomialRing;
@@ -122,6 +121,12 @@ impl<K: Domain> Domain for FractionField<K> {
             return Ok(self.from_ring(&[self.ring.ground.one(), self.ring.ground.zero()]));
         }
         if !e.free_symbols().iter().any(is_variable) {
+            if let Some(v) = e.as_rational() {
+                if !v.is_int() && !self.ring.ground.is_field() {
+                    // 1/2 is an element of ZZ(x)
+                    return self.new_element(self.ring.from_integer(&numer(v)), self.ring.from_integer(&denom(v)));
+                }
+            }
             let c = self.ring.ground.from_expr(e)?;
             return Ok(self.from_ring(&if self.ring.ground.is_zero(&c) {
                 Vec::new()
@@ -295,6 +300,23 @@ impl<K: Domain> Domain for FractionField<K> {
         }
     }
 
+    fn derivations(&self, a: &FracElement<K::Elem>) -> PolyResult<Vec<FracElement<K::Elem>>> {
+        let r: &PolynomialRing<K> = &self.ring;
+        let square: Vec<K::Elem> = r.mul(&a.denom, &a.denom);
+        r.derivations(&a.numer)?
+            .iter()
+            .zip(&r.derivations(&a.denom)?)
+            .map(|(dn, dd)| self.new_element(r.sub(&r.mul(dn, &a.denom), &r.mul(&a.numer, dd)), square.clone()))
+            .collect()
+    }
+
+    fn pth_root(&self, a: &FracElement<K::Elem>) -> PolyResult<FracElement<K::Elem>> {
+        // n/d = n d**(p - 1)/d**p
+        let r: &PolynomialRing<K> = &self.ring;
+        let p: u64 = word_characteristic(self)?;
+        self.new_element(r.pth_root(&r.mul(&a.numer, &r.pow(&a.denom, p - 1)))?, a.denom.clone())
+    }
+
     fn from_int(&self, n: i64) -> FracElement<K::Elem> {
         FracElement {
             numer: self.ring.from_int(n),
@@ -311,17 +333,14 @@ impl<K: Domain> Domain for FractionField<K> {
 }
 
 impl<K: Domain> ConvertFrom<FractionField<K>> for FractionField<K> {
-    /// The identity on this field; another field of fractions needs the
-    /// conversion through expressions, not ported yet (`Value`).
+    /// The identity on this field; from another field of fractions through
+    /// the expressions, when its characteristic is `0` or that of this one.
     fn convert(&self, a: &FracElement<K::Elem>, k0: &FractionField<K>) -> PolyResult<FracElement<K::Elem>> {
         if k0 == self {
             return Ok(a.clone());
         }
-        Err(value_error(format!(
-            "no conversion from {} to {}",
-            k0.name(),
-            self.name()
-        )))
+        self.check_characteristic(k0)?;
+        self.from_expr(&k0.to_expr(a)?)
     }
 }
 
@@ -418,5 +437,21 @@ mod tests {
         assert!(f.is_one(&one));
         assert!(f.is_zero(&f.sub(&e, &e)));
         assert_eq!(f.convert(&int(4), &ZZ).unwrap(), f.from_int(4));
+        // 1/2 is an element of ZZ(x)
+        let half = f.from_expr(&crate::core::Basic::half()).unwrap();
+        assert_eq!((half.numer, half.denom), (zz(&[1]), zz(&[2])));
+    }
+
+    #[test]
+    fn conversions_between_characteristics() {
+        // (2 of GF(3)(y) was 2 in GF(5)(y))
+        let field = |p: u64| -> FractionField<FiniteField> {
+            FractionField::new(PolynomialRing::new(FiniteField::new(p).unwrap(), "y"))
+        };
+        assert!(field(5).convert(&field(3).from_int(2), &field(3)).is_err());
+        assert_eq!(
+            field(5).convert(&field(5).from_int(2), &field(5)).unwrap(),
+            field(5).from_int(2)
+        );
     }
 }

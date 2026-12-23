@@ -228,7 +228,7 @@ pub fn solve_zero_dimensional(polys: &[Poly], ring: &Ring) -> PolyResult<Vec<Vec
     if n == 0 {
         return Err(value_error("a ring without variables".to_string()));
     }
-    let graded: Ring = ring.with_order(MonomialOrder::Grevlex);
+    let graded: Ring = ring.with_order(MonomialOrder::Grevlex)?;
     let mut system: Vec<Poly> = polys
         .iter()
         .filter(|f| !f.is_zero())

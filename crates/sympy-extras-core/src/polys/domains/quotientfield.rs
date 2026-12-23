@@ -9,7 +9,7 @@
 // Reference: K. O. Geddes, S. R. Czapor, G. Labahn, Algorithms for Computer Algebra,
 // Kluwer, 1992, Section 8.8 (algebraic extensions).
 
-use super::domain::Domain;
+use super::domain::{word_characteristic, Domain};
 use crate::error::{value_error, zero_division, PolyError, PolyResult};
 use crate::numbers::Int;
 use crate::polys::densearith::{dup_add, dup_mul, dup_neg, dup_rem, dup_sub};
@@ -184,6 +184,26 @@ impl<K: Domain> Domain for QuotientField<K> {
     fn gcdex(&self, _a: &Vec<K::Elem>, _b: &Vec<K::Elem>) -> PolyResult<(Vec<K::Elem>, Vec<K::Elem>, Vec<K::Elem>)> {
         // the Python class inherits Domain.gcdex, which raises
         Err(PolyError::NotImplemented(format!("gcdex in {}", self.name)))
+    }
+
+    fn derivations(&self, _a: &Vec<K::Elem>) -> PolyResult<Vec<Vec<K::Elem>>> {
+        if self.ground.is_prime_field() {
+            return Ok(Vec::new());
+        }
+        Err(PolyError::NotImplemented(format!("the p-th powers of {}", self.name)))
+    }
+
+    fn pth_root(&self, a: &Vec<K::Elem>) -> PolyResult<Vec<K::Elem>> {
+        if !self.ground.is_prime_field() {
+            return Err(PolyError::NotImplemented(format!("p-th roots in {}", self.name)));
+        }
+        // the finite field with p**degree elements: a**(p**(degree - 1))
+        let p: u64 = word_characteristic(self)?;
+        let mut root: Vec<K::Elem> = a.clone();
+        for _ in 1..self.degree {
+            root = self.pow(&root, p);
+        }
+        Ok(root)
     }
 
     fn size(&self, a: &Vec<K::Elem>) -> u64 {

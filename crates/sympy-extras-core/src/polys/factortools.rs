@@ -227,14 +227,25 @@ fn good_prime(f: &[Int]) -> PolyResult<(u64, Vec<Vec<Int>>)> {
 }
 
 /// The `n`-th cyclotomic polynomial: `x**n - 1` divided by the cyclotomic
-/// polynomials of the proper divisors of `n`.
-pub fn dup_zz_cyclotomic_poly(n: usize) -> Vec<Int> {
+/// polynomials of the proper divisors of `n` (`Value` for `n < 1`).
+pub fn dup_zz_cyclotomic_poly(n: i64) -> PolyResult<Vec<Int>> {
+    match usize::try_from(n) {
+        Ok(index) if index >= 1 => Ok(cyclotomic_poly(index)),
+        _ => Err(value_error(format!(
+            "the index of a cyclotomic polynomial must be positive, got {}",
+            n
+        ))),
+    }
+}
+
+/// [`dup_zz_cyclotomic_poly`] for a positive index.
+fn cyclotomic_poly(n: usize) -> Vec<Int> {
     let mut result: Vec<Int> = vec![Int::ZERO; n + 1];
     result[0] = Int::ONE;
     result[n] = -Int::ONE;
     for d in 1..n {
         if n % d == 0 {
-            result = div_monic(&result, &dup_zz_cyclotomic_poly(d)).0;
+            result = div_monic(&result, &cyclotomic_poly(d)).0;
         }
     }
     result
@@ -258,7 +269,7 @@ pub fn dup_zz_cyclotomic_factor(f: &[Int]) -> Option<Vec<Vec<Int>>> {
     } else {
         (1..2 * n + 1).filter(|d| (2 * n) % d == 0 && n % d != 0).collect()
     };
-    let mut factors: Vec<Vec<Int>> = divisors.into_iter().map(dup_zz_cyclotomic_poly).collect();
+    let mut factors: Vec<Vec<Int>> = divisors.into_iter().map(cyclotomic_poly).collect();
     factors.sort_by(by_degree_then_coefficients);
     Some(factors)
 }

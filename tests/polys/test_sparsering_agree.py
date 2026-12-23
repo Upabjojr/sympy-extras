@@ -56,9 +56,8 @@ def outcome(call: Any) -> Any:
         return ("raises", type(e).__name__)
 
 
-# the gcd needs an ordered ground domain (signs of the leading coefficients):
-# GF(p) is not supported, in Python either
-CASES = [("plain", "ZZ"), ("plain", "QQ"), ("sympy", "ZZ"), ("sympy", "QQ"),
+# over GF(5) the canonical unit is the inverse of the leading coefficient
+CASES = [("plain", "ZZ"), ("plain", "QQ"), ("plain", "GF(5)"), ("sympy", "ZZ"), ("sympy", "QQ"),
          ("iterated", "ZZ"), ("iterated", "QQ")]
 
 

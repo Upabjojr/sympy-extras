@@ -5,6 +5,9 @@
 //! product taken in `u128`, so any modulus below `2**64` works (the
 //! modular algorithms of the package use word-sized primes).
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use crate::error::{value_error, zero_division, PolyResult};
 use crate::numbers::*;
 
@@ -12,17 +15,40 @@ use super::domain::{ConvertFrom, Domain};
 use super::integerring::IntegerRing;
 use super::rationalfield::RationalField;
 
-/// The field of integers modulo the prime `p` (the primality is not
-/// checked, as in Python).
+/// How many answers [`is_prime`] keeps (Python's `lru_cache(4096)`).
+const PRIMES_KEPT: usize = 4096;
+
+thread_local! {
+    static PRIMES: RefCell<HashMap<Int, bool>> = RefCell::new(HashMap::new());
+}
+
+/// Whether the modulus `p` is a prime (`_is_prime`), the answers kept: the
+/// modular algorithms build the same field many times.
+pub(crate) fn is_prime(p: &Int) -> bool {
+    if let Some(known) = PRIMES.with(|kept| kept.borrow().get(p).copied()) {
+        return known;
+    }
+    let answer: bool = crate::ntheory::primetest::isprime(p);
+    PRIMES.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        if kept.len() >= PRIMES_KEPT {
+            kept.clear();
+        }
+        kept.insert(p.clone(), answer);
+    });
+    answer
+}
+
+/// The field of integers modulo the prime `p`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FiniteField {
     p: u64,
 }
 
 impl FiniteField {
-    /// `Value` for a modulus below 2.
+    /// `Value` for a modulus which is not a prime.
     pub fn new(p: u64) -> PolyResult<FiniteField> {
-        if p < 2 {
+        if !is_prime(&Int::from(p)) {
             return Err(value_error(format!("the modulus must be a prime, got {}", p)));
         }
         Ok(FiniteField { p })
@@ -193,6 +219,18 @@ impl Domain for FiniteField {
         }
     }
 
+    fn is_prime_field(&self) -> bool {
+        true
+    }
+
+    fn derivations(&self, _a: &u64) -> PolyResult<Vec<u64>> {
+        Ok(Vec::new())
+    }
+
+    fn pth_root(&self, a: &u64) -> PolyResult<u64> {
+        Ok(*a)
+    }
+
     fn has_dense_kernels(&self) -> bool {
         true
     }
@@ -312,7 +350,10 @@ mod tests {
         assert_eq!(f.pow(&3, 100), 4);
         assert_eq!(f.from_int(-1), 6);
         assert_eq!(GF(3).unwrap().elements().collect::<Vec<u64>>(), vec![0, 1, 2]);
-        assert!(GF(1).is_err());
+        // (GF(9) was a "field" with the zero divisor 3 a unit)
+        for n in [0, 1, 4, 9, 15, 561] {
+            assert!(GF(n).is_err());
+        }
     }
 
     #[test]

@@ -508,17 +508,15 @@ impl Domain for AlgebraicField {
 }
 
 impl ConvertFrom<AlgebraicField> for AlgebraicField {
-    /// The same element when the minimal polynomials agree; `Value`
-    /// otherwise (Python converts through the expressions of the core).
+    /// The same element when the minimal polynomials and the generators
+    /// agree (`sqrt(2)` and `-sqrt(2)` have the same minimal polynomial);
+    /// otherwise through the expressions of the core, `Value` when the
+    /// element is not one of this field.
     fn convert(&self, a: &AlgebraicElement, k0: &AlgebraicField) -> PolyResult<AlgebraicElement> {
-        if k0.minpoly == self.minpoly {
+        if k0.minpoly == self.minpoly && k0.alpha_expr == self.alpha_expr {
             return Ok(a.clone());
         }
-        Err(value_error(format!(
-            "the conversion from {} to {} goes through the core",
-            k0.name(),
-            self.name()
-        )))
+        self.from_expr(&k0.to_expr(a)?)
     }
 }
 
@@ -542,6 +540,20 @@ mod tests {
     pub(crate) fn sqrt2() -> AlgebraicField {
         let alpha: Basic = Basic::new(Head::Pow, vec![Basic::int(2), Basic::half()]);
         AlgebraicField::new(vec![rat(1, 1), rat(0, 1), rat(-2, 1)], alpha).unwrap()
+    }
+
+    /// (the bug: `sqrt(2)` and `-sqrt(2)`, of the same minimal polynomial,
+    /// were identified)
+    #[test]
+    fn the_conversion_knows_the_generators() {
+        let k = sqrt2();
+        let minus: Basic = crate::core::mul::neg(&k.alpha_expr).unwrap();
+        let k_minus = AlgebraicField::new(k.minpoly.clone(), minus).unwrap();
+        assert_eq!(k.convert(&k.alpha(), &sqrt2()).unwrap(), k.alpha());
+        match k.convert(&k_minus.alpha(), &k_minus) {
+            Ok(value) => assert_eq!(value, k.neg(&k.alpha())),
+            Err(error) => assert!(matches!(error, crate::error::PolyError::Value(_))),
+        }
     }
 
     /// Computed over the integers: against the arithmetic of the
