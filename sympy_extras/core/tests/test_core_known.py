@@ -593,7 +593,7 @@ def test_known_printing_and_round_trips_of_the_new_objects() -> None:
                  'Subs(Derivative(f(x), x), x, y)', 'Subs(x, x, 2)', 'Integral(x**2, (x, 0, 1))', 'Sum(x, (x, 1, 10))',
                  'Mod(7, 3)', 'Order(x + x**2)', 'UnevaluatedExpr(x)**2']:
         assert str(from_sympy(parse(text)).doit()) == str(parse(text).doit()), text
-    for text in ['f(2*x)', 'f(x**2)', 'f(x, 2*x)', 'Subs(f(x), x, y)', 'Mod(x, 3)', 'UnevaluatedExpr(x)']:
+    for text in ['f(2*x)', 'f(x**2)', 'f(x, 2*x)', 'Subs(f(x), x, y)', 'Mod(x, 3)']:
         assert str(_cv(text).diff(cx)) == str(parse(text).diff(sx)), text
     # the same order, printed with the variable which its expression has not (SymPy prints O(1),
     # which reads back as the order without variables: sympy/sympy#30844)
@@ -782,7 +782,7 @@ def test_known_order_of_arguments() -> None:
         C.AlgebraicNumber(C.sqrt(2), [1, 1]), C.Q.positive(cx), cx & cy, C.true, C.false, C.Catalan, C.zoo,
         C.Dict({cx: 1}), C.equivalent(cx, cy), C.EulerGamma, C.GoldenRatio, C.ite(cx, cy, cx), C.implies(cx, cy),
         C.Mod(cx, 2), ~cx, cx | cy, _cv('Piecewise((x, x > 0), (0, True))'), C.Subs(_cv('f(x)'), cx, 1),
-        _cv('Sum(x, (x, 1, 2))'), C.TribonacciConstant, C.Tuple(cx), C.UnevaluatedExpr(cx), cx ^ cy,
+        _cv('Sum(x, (x, 1, 2))'), C.TribonacciConstant, C.Tuple(cx), cx ^ cy,
         _cv('ceiling(x)'), _cv('exp(x)'), _cv('f(x)'), _cv('floor(x)'), _cv('log(x)'), _cv('sin(x)')]
     ours = sorted(items, key=compare_key)
     theirs = sorted([to_sympy(i) for i in items], key=cmp_to_key(sympy.Basic.compare))

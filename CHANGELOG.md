@@ -8,6 +8,12 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Removed (`UnevaluatedExpr`)
+
+- `sympy_extras.core.UnevaluatedExpr`. The classes of the core do not evaluate:
+  `Mul(x, x)` is the product which SymPy writes `x*UnevaluatedExpr(x)`. An
+  `UnevaluatedExpr` of SymPy is kept as a node of SymPy, which `doit` evaluates.
+
 ### Documentation (behaviour decisions, README)
 
 - `docs/conventions.md` lists the decisions between defensible behaviours

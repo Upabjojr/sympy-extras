@@ -9,14 +9,14 @@ from __future__ import annotations
 import sympy
 
 from sympy_extras.core import (And, Derivative, Float, Function, Integer, Mod, Mul, Not, Or, Pow, Rational, Subs,
-    Symbol, UnevaluatedExpr, sqrt)
+    Symbol, sqrt)
 from sympy_extras.core.limits import Limit
 from sympy_extras.core.numbers import AlgebraicNumber
 from sympy_extras.concrete.expr_with_limits import Product, Sum
 from sympy_extras.functions.combinatorial.numbers import (DivisorSigma, JacobiSymbol, UDivisorSigma, divisor_sigma,
     udivisor_sigma)
 from sympy_extras.functions.elementary.complexes import Adjoint, atan2
-from sympy_extras.functions.elementary.exponential import ExpPolar, exp
+from sympy_extras.functions.elementary.exponential import ExpPolar
 from sympy_extras.functions.elementary.hyperbolic import asinh
 from sympy_extras.functions.elementary.miscellaneous import Max
 from sympy_extras.functions.elementary.piecewise import Piecewise
@@ -94,12 +94,11 @@ def test_any_base_can_be_raised_to_a_power() -> None:
 
 def test_no_double_superscripts() -> None:
     # Limit point a**2 (above); adjoint(Symbol('A^a')) -> A^{a}^{\dagger}; udivisor_sigma(n)**2 ->
-    # \sigma^*^{2}; UnevaluatedExpr(exp(z))**2 -> e^{z}^{2}
+    # \sigma^*^{2}
     A = Symbol('A^a', commutative=False)
     assert latex(Adjoint(A)) == r'\left(A^{a}\right)^{\dagger}'
     assert latex(Pow(UDivisorSigma(n), 2)) == r'\left(\sigma^*\left(n\right)\right)^{2}'
     assert latex(udivisor_sigma(n, k)) == r'\sigma^*_{k}\left(n\right)'
-    assert latex(Pow(UnevaluatedExpr(exp(z)), 2)) == r'\left(e^{z}\right)^{2}'
     assert latex(Symbol('x^i')**2) == r'\left(x^{i}\right)^{2}'
     assert latex(Symbol('x^i')**2, parenthesize_super=False) == r'{x^{i}}^{2}'
 

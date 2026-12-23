@@ -34,7 +34,7 @@ from functools import cmp_to_key
 from typing import Final, Optional, Sequence
 
 from .basic import Basic
-from .expr import Expr, UnevaluatedExpr
+from .expr import Expr
 from .numbers import (AlgebraicNumber, Float, ImaginaryUnit, Integer, NegativeInfinity, Number, NumberSymbol, Rational,
     number_from_fraction)
 from .sorting import SortKey, compare_key, default_sort_key, ordered
@@ -99,14 +99,11 @@ def precedence(e: Basic) -> int:
         return PREC_ADD if e.as_fraction() < 0 else PREC_ATOM
     if isinstance(e, NegativeInfinity):
         return PREC_ADD
-    if isinstance(e, UnevaluatedExpr):
-        # printed as its content, and binding as it does: x*(y + z), (x + y)**2, 2*(-x) (these lost their
-        # parentheses: the wrapper had the precedence of an atom; sympy/sympy#30844 lists this for the LaTeX printer)
-        return precedence(e.args[0])
     if isinstance(e, AlgebraicNumber):
         # printed as its expression: x*(sqrt(2) + 2) (sympy/sympy#30844)
         return precedence(e.as_expr())
-    return PREC_ATOM
+    foreign = e._foreign_precedence()
+    return PREC_ATOM if foreign is None else foreign
 
 
 def _printed_as_quotient(e: Pow) -> bool:
@@ -352,9 +349,8 @@ def _monomial_key(term: Expr, gens: list[Expr], values: NumericValues) -> tuple[
     exponents: dict[Expr, Fraction] = {}
     _, rest = term.as_coeff_Mul()
     factors = rest.args if rest.is_Mul else (rest,)
-    from .expr import UnevaluatedExpr
     for f in factors:
-        if not isinstance(f, Expr) or isinstance(f, (ImaginaryUnit, NumberSymbol, UnevaluatedExpr)) or _is_numeric(f, values):
+        if not isinstance(f, Expr) or isinstance(f, (ImaginaryUnit, NumberSymbol)) or _is_numeric(f, values):
             continue
         b, n = _decompose_power(f)
         if isinstance(b, NumberSymbol):
@@ -395,9 +391,8 @@ def _generators(term: Expr, values: NumericValues) -> list[Expr]:
     _, rest = term.as_coeff_Mul()
     factors = rest.args if rest.is_Mul else (rest,)
     gens: list[Expr] = []
-    from .expr import UnevaluatedExpr
     for f in factors:
-        if not isinstance(f, Expr) or isinstance(f, (Number, ImaginaryUnit, NumberSymbol, UnevaluatedExpr)) or _is_numeric(f, values):
+        if not isinstance(f, Expr) or isinstance(f, (Number, ImaginaryUnit, NumberSymbol)) or _is_numeric(f, values):
             continue
         if f.is_commutative is not True:
             # SymPy's as_terms: the factors which are not known to commute
@@ -636,18 +631,15 @@ def printed_factors(factors: Sequence[Expr], order: Optional[str] = None) -> lis
     return _printing_order(factors)
 
 
-#: (UnevaluatedExpr last, (has an imaginary part, its value), (real part, imaginary part))
-CoefficientRank = tuple[int, tuple[bool, float], tuple[float, float]]
+#: ((has an imaginary part, its value), (real part, imaginary part))
+CoefficientRank = tuple[tuple[bool, float], tuple[float, float]]
 
 
 def _coefficient_rank(term: Expr, values: NumericValues) -> CoefficientRank:
     """Among the terms with the same monomial, SymPy's order: by the
     increasing numerical coefficient (``-3*pi*x - x``, ``x + sqrt(2)*x``,
     ``1 + sqrt(2) + E + pi``), the terms with an imaginary coefficient
-    after the others (``x + I*x``), the ``UnevaluatedExpr`` terms last."""
-    from .expr import UnevaluatedExpr
-    if isinstance(term, UnevaluatedExpr) or any(isinstance(f, UnevaluatedExpr) for f in term.args):
-        return (1, (False, 0.0), (0.0, 0.0))
+    after the others (``x + I*x``)."""
     from .expr import factors_of
     value = complex(1.0)
     for f in factors_of(term):
@@ -658,8 +650,8 @@ def _coefficient_rank(term: Expr, values: NumericValues) -> CoefficientRank:
                 try:
                     value *= found
                 except OverflowError:
-                    return (0, (False, 0.0), (0.0, 0.0))
-    return (0, (value.imag != 0, value.imag), (value.real, value.imag))
+                    return ((False, 0.0), (0.0, 0.0))
+    return ((value.imag != 0, value.imag), (value.real, value.imag))
 
 
 def _noncommutative_key(term: Expr) -> tuple[SortKey, ...]:

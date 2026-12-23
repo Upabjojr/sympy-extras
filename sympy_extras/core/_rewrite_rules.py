@@ -232,7 +232,6 @@ REWRITE_TARGETS: dict[str, frozenset[str]] = {
     'Tribonacci': frozenset({'TribonacciConstant', 'sqrt'}),
     'Tuple': frozenset(),
     'UDivisorSigma': frozenset(),
-    'UnevaluatedExpr': frozenset(),
     'Union': frozenset(),
     'UpperGamma': frozenset({'expint', 'lowergamma', 'tractable'}),
     'Xor': frozenset({'And', 'Or'}),
