@@ -323,6 +323,14 @@ fn frac_eval(arg: &Basic) -> PolyResult<Basic> {
             real = add(&[real, t.clone()])?;
         }
     }
+    if !is_true(&imaginary, Predicate::integer) && !is_true(&real, Predicate::extended_real) {
+        // the imaginary parts cannot be taken apart: frac(z + I/2) was frac(z) + I/2, of which the imaginary part
+        // can exceed 1
+        if is_number(arg) {
+            return part(arg);
+        }
+        return Ok(node(Function::Frac, arg));
+    }
     let (real_part, imaginary_part) = (part(&real)?, part(&imaginary)?);
     add(&[real_part, mul(&[i, imaginary_part])?])
 }
@@ -374,28 +382,29 @@ pub fn rounding_facts(f: Function, arg: &Basic) -> FactList {
     if f == Function::Frac {
         facts.set(P::finite, true);
         facts.set(P::negative, false);
-        if let Some(v) = known(a, P::extended_real) {
-            facts.set(P::real, v);
-        }
-        if let Some(v) = known(a, P::imaginary) {
-            facts.set(P::imaginary, v);
-        }
-        if let Some(v) = known(a, P::integer) {
-            facts.set(P::integer, v);
-        }
-        if known(a, P::zero) == Some(true) || known(a, P::integer) == Some(true) {
+        // of a real argument only: frac(1/2 + 3*I) is real, frac(2 + I/2) imaginary and frac(3*I) zero
+        if known(a, P::integer) == Some(true) {
             facts.set(P::zero, true);
-        } else if known(a, P::zero) == Some(false) && known(a, P::integer) == Some(false) {
-            facts.set(P::zero, false);
+            facts.set(P::integer, true);
+        } else if known(a, P::extended_real) == Some(true) {
+            facts.set(P::real, true);
+            if known(a, P::integer) == Some(false) {
+                facts.set(P::zero, false);
+                facts.set(P::integer, false);
+            }
         }
         return facts;
     }
     if let Some(v) = known(a, P::finite) {
         facts.set(P::finite, v);
     }
-    if let Some(v) = known(a, P::real) {
-        facts.set(P::real, v);
-        facts.set(P::integer, v);
+    if known(a, P::real) == Some(true) {
+        // (of an argument which is not real nothing follows: floor(I/2) is 0)
+        facts.set(P::real, true);
+        facts.set(P::integer, true);
+    }
+    if known(a, P::extended_real) != Some(true) {
+        return facts;
     }
     let kept: [Predicate; 2] = if f == Function::Floor {
         [P::negative, P::nonnegative]

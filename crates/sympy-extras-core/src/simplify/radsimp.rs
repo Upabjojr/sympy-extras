@@ -364,7 +364,41 @@ fn rational_equal_to(d: &Basic) -> PolyResult<Option<Basic>> {
     Ok(None)
 }
 
-fn handle(x: &Basic, symbolic: bool, max_terms: usize) -> PolyResult<Basic> {
+/// True when the conjugate factor `num` is proved nonzero wherever it is
+/// defined: a sum of principal square roots (whose real parts are
+/// nonnegative) times positive numbers and of positive numbers, at least one
+/// of them, has a positive real part (or the negation of such a sum);
+/// otherwise the core's assumptions decide (`_conjugate_nonzero`).
+fn conjugate_nonzero(num: &Basic) -> PolyResult<bool> {
+    // 1 or -1: e is that sign times (a positive number times a principal
+    // square root); 2 or -2: a rational number of that sign; 0: neither
+    let sign_of = |e: &Basic| -> i64 {
+        let (coeff, rest) = crate::core::expr::as_coeff_mul(e);
+        let Some(c) = coeff.as_rational() else { return 0 };
+        if *c == crate::numbers::Rat::ZERO {
+            return 0;
+        }
+        let sgn: i64 = if *c > crate::numbers::Rat::ZERO { 1 } else { -1 };
+        if is_one(&rest) {
+            return 2 * sgn;
+        }
+        if rest.is_pow() && rest.args()[1] == Basic::half() {
+            return sgn;
+        }
+        0
+    };
+    let signs: Vec<i64> = if num.is_add() {
+        num.args().iter().map(sign_of).collect()
+    } else {
+        vec![sign_of(num)]
+    };
+    if (signs.iter().all(|v| *v > 0) && signs.contains(&2)) || (signs.iter().all(|v| *v < 0) && signs.contains(&-2)) {
+        return Ok(true);
+    }
+    Ok(crate::core::expr::is_false(num, Predicate::zero))
+}
+
+fn handle(x: &Basic, symbolic: bool, max_terms: usize, generic: bool) -> PolyResult<Basic> {
     use super::powsimp::{powdenest, powsimp_default};
     if x.args().is_empty() {
         return Ok(x.clone());
@@ -377,19 +411,19 @@ fn handle(x: &Basic, symbolic: bool, max_terms: usize) -> PolyResult<Basic> {
         let args: Vec<Basic> = n
             .args()
             .iter()
-            .map(|a| handle(a, symbolic, max_terms))
+            .map(|a| handle(a, symbolic, max_terms, generic))
             .collect::<PolyResult<_>>()?;
         let rebuilt: Basic = crate::core::function::rebuild_evaluated(&n, args)?;
-        return unevaluated_mul(&[rebuilt, handle(&inverse(&d)?, symbolic, max_terms)?]);
+        return unevaluated_mul(&[rebuilt, handle(&inverse(&d)?, symbolic, max_terms, generic)?]);
     }
     if !is_one(&n) {
-        return unevaluated_mul(&[n, handle(&inverse(&d)?, symbolic, max_terms)?]);
+        return unevaluated_mul(&[n, handle(&inverse(&d)?, symbolic, max_terms, generic)?]);
     }
     if d.is_mul() {
         let parts: Vec<Basic> = d
             .args()
             .iter()
-            .map(|f| handle(&inverse(f)?, symbolic, max_terms))
+            .map(|f| handle(&inverse(f)?, symbolic, max_terms, generic))
             .collect::<PolyResult<_>>()?;
         return unevaluated_mul(&parts);
     }
@@ -402,16 +436,19 @@ fn handle(x: &Basic, symbolic: bool, max_terms: usize) -> PolyResult<Basic> {
             &numer_of(&d.args()[1])?,
         )?;
         if d2 != d {
-            return handle(&inverse(&d2)?, symbolic, max_terms);
+            return handle(&inverse(&d2)?, symbolic, max_terms, generic);
         }
     } else if d.is_pow() && (is_true(&d.args()[1], Predicate::integer) || is_true(&d.args()[0], Predicate::positive)) {
-        return pow(&handle(&inverse(&d.args()[0])?, symbolic, max_terms)?, &d.args()[1]);
+        return pow(
+            &handle(&inverse(&d.args()[0])?, symbolic, max_terms, generic)?,
+            &d.args()[1],
+        );
     }
     if !(d.is_add() || ispow2(&d, symbolic, false)?) {
         let args: Vec<Basic> = d
             .args()
             .iter()
-            .map(|a| handle(a, symbolic, max_terms))
+            .map(|a| handle(a, symbolic, max_terms, generic))
             .collect::<PolyResult<_>>()?;
         return inverse(&crate::core::function::rebuild_evaluated(&d, args)?);
     }
@@ -506,9 +543,19 @@ fn handle(x: &Basic, symbolic: bool, max_terms: usize) -> PolyResult<Basic> {
             break;
         }
         let num: Basic = powsimp_default(&radsimp_numerator(&rterms)?)?;
-        n = mul(&[n, num.clone()])?;
-        d = mul(&[d, num])?;
-        d = powdenest(&mexpand(&d)?, symbolic, false)?;
+        let new_d: Basic = powdenest(&mexpand(&mul(&[d, num.clone()])?)?, false, false)?;
+        if !generic
+            && rterms.len() > 1
+            && !num.free_symbols().is_empty()
+            && !conjugate_nonzero(&num)?
+            && !crate::core::expr::is_false(&new_d, Predicate::zero)
+        {
+            // the conjugate may vanish where the input is defined: the result would be 0/0 there
+            // (1/(sqrt(Abs(r)) + sqrt(2)) at r = 2); a single radical term vanishes with d
+            return Ok(x.clone());
+        }
+        n = mul(&[n, num])?;
+        d = new_d;
         let degenerate: bool = d.preorder().iter().any(|t| {
             matches!(t.head(), Head::NaN | Head::ComplexInfinity) || (is_integer_class(t) && is_rational_value(t, 0))
         });
@@ -544,7 +591,19 @@ fn count(e: &Basic) -> PolyResult<i64> {
 /// The denominator rationalized: the square roots (and roots of index a
 /// power of two) removed from a denominator with at most `max_terms`
 /// radical terms; `symbolic` allows symbolic radicands (`radsimp`).
+///
+/// Rationalizing multiplies the numerator and the denominator by a conjugate
+/// factor, which can vanish where the input is defined when the radicands are
+/// symbolic (`sqrt(x) - 1` at `x = 1` for `1/(1 + sqrt(x))`): such a
+/// denominator is rationalized only when the conjugate (or the new
+/// denominator) is proved nonzero.
 pub fn radsimp(e: &Basic, symbolic: bool, max_terms: usize) -> PolyResult<Basic> {
+    radsimp_with(e, symbolic, max_terms, false)
+}
+
+/// `radsimp`; `generic` gives SymPy's result, equal to the input at generic
+/// values of the symbols only.
+pub fn radsimp_with(e: &Basic, symbolic: bool, max_terms: usize, generic: bool) -> PolyResult<Basic> {
     use super::signsimp::signsimp;
     if matches!(e.head(), Head::Tuple) || crate::core::logic::is_boolean(e) {
         return Ok(e.clone());
@@ -552,7 +611,7 @@ pub fn radsimp(e: &Basic, symbolic: bool, max_terms: usize) -> PolyResult<Basic>
     let (coeff, rest) = crate::core::expr::as_coeff_add(e);
     let rest: Basic = normal(&rest)?;
     let old: (Basic, Basic) = fraction(&rest)?;
-    let (mut n, mut d) = fraction(&handle(&rest, symbolic, max_terms)?)?;
+    let (mut n, mut d) = fraction(&handle(&rest, symbolic, max_terms, generic)?)?;
     if old != (n.clone(), d.clone()) {
         if !d.args().is_empty() {
             let was: (Basic, Basic) = (n.clone(), d.clone());

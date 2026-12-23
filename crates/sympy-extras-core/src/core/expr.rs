@@ -437,7 +437,11 @@ pub fn as_numer_denom(e: &Basic) -> PolyResult<(Basic, Basic)> {
         Head::Pow => pow_numer_denom(e),
         Head::Function(super::basic::Function::Exp) => {
             let arg: &Basic = &e.args()[0];
-            if is_true(arg, Predicate::negative) || super::printing::could_extract_minus_sign(arg) {
+            // (not the sign of a positive argument: for a negative symbol g, exp(g) was 1/exp(-g) and exp(-g)
+            // was 1/exp(g) again, and abs_(exp(g)) never ended)
+            if is_true(arg, Predicate::negative)
+                || (!is_true(arg, Predicate::positive) && super::printing::could_extract_minus_sign(arg))
+            {
                 let inverse: Basic =
                     crate::functions::elementary::exponential::exp(&mul(&[Basic::negative_one(), arg.clone()])?)?;
                 return Ok((Basic::one(), inverse));

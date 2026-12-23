@@ -205,6 +205,9 @@ thread_local! {
     /// How many quotients simplified by the heuristics are being examined
     /// inside one another (`_SIMPLIFIED`).
     static SIMPLIFIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Whether the rules of [`crate::series::limitrules`] are being applied
+    /// to the limit asked for (`_RULES`).
+    static RULES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The depth of limits inside one another at which Python's recursion ends
@@ -245,8 +248,90 @@ impl Drop for Simplified {
     }
 }
 
+/// The flag [`RULES`] while the rules are applied, cleared as the depth of
+/// [`Nested`] is restored.
+struct WithRules;
+
+impl WithRules {
+    fn enter() -> WithRules {
+        RULES.with(|r| r.set(true));
+        WithRules
+    }
+}
+
+impl Drop for WithRules {
+    fn drop(&mut self) {
+        RULES.with(|r| r.set(false));
+    }
+}
+
+/// The limit with the cases of the poles of the gamma functions in the
+/// parameters, and by the asymptotic forms and the moduli of
+/// [`crate::series::limitrules`] when the algorithms below do not find it
+/// (`Limit._doit_with_rules`).
+fn doit_with_rules(node: &Basic, deep: bool) -> R {
+    use crate::series::limitrules::{
+        equivalent_limit, limit_by_gammas, modulus_limit, with_cases_at_poles, without_catalan,
+    };
+    let (expr, z, z0, dir) = parts(node);
+    if matches!(z0.head(), Head::ComplexInfinity) || !expr.has(&z) {
+        return doit(node, deep);
+    }
+    let e: Basic = without_catalan(&expr, &z, &z0)?;
+    if let Some(cases) = with_cases_at_poles(&e, &z, &z0, &dir)? {
+        return Ok(cases);
+    }
+    if dir != "+-" {
+        let mut unbounded: bool = false;
+        for double in e.atoms(Some(&|n: &Basic| n.is_function(Function::Factorial2))) {
+            unbounded = unbounded || (double.has(&z) && !yes(&subs(&double.args()[0], &z, &z0)?, Predicate::finite));
+        }
+        if unbounded {
+            // (the limits of the factors, oo and 0, gave 0 for factorial2(x)*factorial2(x - 1)/factorial(x),
+            // which is 1 at the integers)
+            return Ok(equivalent_limit(&e, &z, &z0, &dir)?.unwrap_or_else(|| node.clone()));
+        }
+    }
+    let same: bool = e == expr;
+    let searched: Basic = if same {
+        node.clone()
+    } else {
+        limit_node(&e, &z, &z0, &dir)?
+    };
+    let mut refused: Option<PolyError> = None;
+    let found: Basic = match doit(&searched, deep) {
+        Ok(found) => found,
+        Err(err) if refusal(&err) => {
+            refused = Some(err);
+            node.clone()
+        }
+        Err(err) => return Err(err),
+    };
+    if !is_limit(&found) {
+        return Ok(found);
+    }
+    if dir != "+-" {
+        for rule in [modulus_limit, equivalent_limit, limit_by_gammas] {
+            match rule(&e, &z, &z0, &dir) {
+                Ok(Some(value)) => return Ok(value),
+                Ok(None) | Err(PolyError::Type(_)) => {}
+                Err(err) if caught(&err, true, true, true) => {}
+                Err(err) => return Err(err),
+            }
+        }
+    }
+    match refused {
+        Some(err) => Err(err),
+        None => Ok(if same { found } else { node.clone() }),
+    }
+}
+
 /// `Limit.doit`: the limit, the node itself when it is not found.
 pub fn doit(node: &Basic, deep: bool) -> R {
+    if NESTING.with(|n| n.get()) == 0 && !RULES.with(|r| r.get()) {
+        let _rules: WithRules = WithRules::enter();
+        return doit_with_rules(node, deep);
+    }
     let (_nested, depth) = Nested::enter();
     if depth > DEEPEST {
         return Err(PolyError::Recursion("maximum recursion depth exceeded".to_string()));
@@ -959,6 +1044,9 @@ fn doit_inner(node: &Basic, deep: bool) -> R {
         // series: Gruntz's algorithm on exp(loggamma) took 12 s for
         // sqrt(n)*binomial(2*n, n)/4**n
         if let Some(stirling) = crate::series::stirling::stirling_limit(&e, &z)? {
+            return Ok(stirling);
+        }
+        if let Some(stirling) = crate::series::stirling::stirling_sum_limit(&e, &z)? {
             return Ok(stirling);
         }
     }

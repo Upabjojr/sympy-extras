@@ -241,7 +241,8 @@ fn catalan_as_gamma(_: &Basic, a: &[Basic], _: &RewriteHints) -> PolyResult<Opti
 
 fn beta_as_gamma(node: &Basic, _: &[Basic], _: &RewriteHints) -> PolyResult<Option<Basic>> {
     // SymPy's beta._eval_expand_func, on the arguments of the node itself
-    let (x, y) = (&node.args()[0], &node.args()[1]);
+    // (beta(x) is beta(x, x))
+    let (x, y) = (&node.args()[0], &node.args()[node.args().len() - 1]);
     Ok(Some(mul(&[
         gamma(x)?,
         gamma(y)?,

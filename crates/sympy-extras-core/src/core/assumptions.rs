@@ -782,7 +782,21 @@ pub fn add_facts(args: &[Basic]) -> FactList {
             if sub.iter().all(|s| yes(s, finite)) {
                 facts.set(finite, true);
             }
-            if sub.iter().any(|s| yes(s, real) && no(s, zero)) {
+            let reals: Vec<Basic> = args
+                .iter()
+                .zip(&sub)
+                .filter(|(_, s)| yes(s, real))
+                .map(|(a, _)| a.clone())
+                .collect();
+            let real_part: bool = if reals.len() == 1 {
+                no(facts_of(&reals[0]), zero)
+            } else if sub.iter().any(|s| yes(s, real) && no(s, zero)) && reals.iter().all(is_number) {
+                // (the real numbers may cancel: sqrt(2) + sqrt(3) - sqrt(5 + 2*sqrt(6)) + I is I)
+                crate::core::add::add(&reals).is_ok_and(|total| no(facts_of(&total), zero))
+            } else {
+                false
+            };
+            if real_part {
                 facts.set(imaginary, false);
             }
         }

@@ -675,6 +675,14 @@ fn sqrt_ratcomb(mut cs: Vec<Basic>, mut args: Vec<Basic>) -> PolyResult<Basic> {
                 if !(ai.is_pow() && aj.is_pow()) {
                     continue;
                 }
+                let nonnegative = |e: &Basic| {
+                    crate::core::expr::is(&e.args()[0], crate::core::assumptions::Predicate::nonnegative) == Some(true)
+                };
+                if !nonnegative(ai) && !nonnegative(aj) {
+                    // sqrt(a)*sqrt(b) is -sqrt(a*b) for two negative numbers (SymPy's
+                    // sqrtdenest(sqrt(g) + sqrt(g - 1/2)) has the other sign for g < 0)
+                    continue;
+                }
                 let p: Basic = mexpand(&mul(&[ai.args()[0].clone(), aj.args()[0].clone()])?)?;
                 let s: Basic = sqrtdenest(&sqrt(&p)?, 3)?;
                 if s != sqrt(&p)? {

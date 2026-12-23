@@ -146,7 +146,9 @@ fn binomial_eval(n: &Basic, k: &Basic) -> PolyResult<Basic> {
         }
         return Ok(node(Function::Binomial, vec![n.clone(), k.clone()]));
     }
-    if n_nonnegative == Some(false) && n_integer == Some(true) {
+    if n_nonnegative == Some(false) && n_integer == Some(true) && is(k, Predicate::integer) == Some(false) {
+        // (only for a k which is no integer: binomial(-4, k) is (-1)**k*binomial(k + 3, 3), finite, at every
+        // integer k >= 0; SymPy 1.14 gives zoo for a symbol k)
         return Ok(Basic::zoo());
     }
     if crate::core::assumptions::is_number(k) {
@@ -492,6 +494,15 @@ pub fn combinatorial_value(f: Function, values: &[Complex], prec: usize) -> Opti
         Function::Factorial => gamma(&c_add(&values[0], 1, prec), prec),
         Function::Binomial => {
             let (n, k) = (&values[0], &values[1]);
+            let (kr, ki) = crate::core::evalf::parts(k);
+            let zero: crate::core::evalf::Real = crate::core::evalf::Real::ZERO;
+            if ki == zero && kr < zero && kr.clone() == kr.floor() {
+                // the convention of the evaluation (binomial(-1, -1) is 0)
+                return Some(crate::core::evalf::complex_real(
+                    crate::core::evalf::real_int(&Int::ZERO, prec),
+                    prec,
+                ));
+            }
             gamma_product(
                 &[c_add(n, 1, prec)],
                 &[c_add(k, 1, prec), c_add(&(n - k), 1, prec)],

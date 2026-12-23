@@ -874,7 +874,21 @@ fn limit_under(
         if depth <= MAX_DEPTH {
             if let Some(decided) = decide_sign(u, facts)? {
                 let sign: Basic = Basic::new(Head::Function(Function::Sign), vec![u.clone()]);
-                let rule: HashMap<Basic, Basic> = [(sign, decided.clone())].into_iter().collect();
+                let mut rule: HashMap<Basic, Basic> = [(sign, decided.clone())].into_iter().collect();
+                // (oo**(c - b), the limit of x**(c - b) times a constant, too: it stayed, and the limit of
+                // gamma(x + c)/gamma(x + b) at oo was not found)
+                let power: Basic = if decided == Basic::one() {
+                    Basic::oo()
+                } else if decided == zero() {
+                    Basic::one()
+                } else {
+                    zero()
+                };
+                for atom in result.atoms(Some(&|n: &Basic| n.is_pow())) {
+                    if matches!(atom.args()[0].head(), Head::Infinity) && atom.args()[1] == *u {
+                        rule.insert(atom, power.clone());
+                    }
+                }
                 result = replaced(&result, &rule)?;
                 if decided == zero() && has_head(&result, &|n| matches!(n.head(), Head::NaN)) {
                     // oo*sign(u) where u vanishes says nothing: the leading term the engine found is not there

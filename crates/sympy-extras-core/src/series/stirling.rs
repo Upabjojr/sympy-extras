@@ -15,7 +15,7 @@ use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function, Head};
 use crate::core::expr::is;
 use crate::error::{PolyError, PolyResult};
-use crate::numbers::{denom, numer, Int, Rat};
+use crate::numbers::{denom, numer, rat, Int, Rat};
 
 type R = PolyResult<Basic>;
 
@@ -468,4 +468,158 @@ pub fn stirling_limit(e: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
         return Ok(None);
     }
     Ok(None)
+}
+
+/// `(c, r)` when `e = c*x**r` with `c` free of `x` (`_power_term`).
+fn power_term(e: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Rat)>> {
+    let (constant, power) = crate::core::expr::as_independent(e, x, false)?;
+    if power == Basic::one() {
+        return Ok(Some((constant, Rat::ZERO)));
+    }
+    let (base, exponent) = crate::core::expr::as_base_exp(&power)?;
+    Ok(match exponent.as_rational() {
+        Some(r) if base == *x => Some((constant, r.clone())),
+        _ => None,
+    })
+}
+
+/// The coefficient of a power of `x` in a sum, added to the known ones.
+fn add_coefficient(coefficients: &mut Vec<(Rat, Vec<Basic>)>, exponent: Rat, value: Basic) {
+    match coefficients.iter_mut().find(|(r, _)| *r == exponent) {
+        Some((_, values)) => values.push(value),
+        None => coefficients.push((exponent, vec![value])),
+    }
+}
+
+/// The limit at `x = +oo` of a sum of products with gamma functions and of
+/// powers of `x` from their expansions down to `x**0`, of the terms with the
+/// largest factor `x**(alpha*x)*exp(beta*x)`; `None` when it is not found.
+/// Gruntz's algorithm took 7 s for `gamma(x + 1/2)/gamma(x) - sqrt(x)`
+/// (`stirling_sum_limit`).
+pub fn stirling_sum_limit(e: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    let expanded: Basic = crate::core::function::expand_method(e)?;
+    if !expanded.is_add() || !has_gamma_functions(&expanded) {
+        return Ok(None);
+    }
+    for node in expanded.preorder() {
+        if matches!(node.head(), Head::Function(f) if GAMMA_FUNCTIONS.contains(f))
+            && !crate::core::assumptions::is_number(&subs(&node, x, &Basic::zero())?)
+        {
+            return Ok(None); // (with parameters: the generic algorithms)
+        }
+    }
+    // the powers, and the products with gamma functions with their expansions and exponents
+    let mut powers: Vec<(Basic, Rat)> = Vec::new();
+    let mut products: Vec<(Basic, StirlingExpansion, Rat)> = Vec::new();
+    for term in expanded.args() {
+        if let Some(power) = power_term(term, x)? {
+            powers.push(power);
+            continue;
+        }
+        let Some(first) = stirling_expansion(term, x, 1)? else {
+            return Ok(None);
+        };
+        let Some(exponent) = first.gamma.as_rational().cloned() else {
+            return Ok(None);
+        };
+        if first.rest != Basic::one()
+            || !crate::core::assumptions::is_number(&first.alpha)
+            || !crate::core::assumptions::is_number(&first.beta)
+        {
+            return Ok(None);
+        }
+        products.push((term.clone(), first, exponent));
+    }
+    if products.is_empty() {
+        return Ok(None);
+    }
+    let zero: Basic = Basic::zero();
+    let (mut alpha, mut beta): (Basic, Basic) = (zero.clone(), zero.clone());
+    let mut largest: bool = powers.is_empty();
+    for (_, first, _) in &products {
+        for difference in [sub(&first.alpha, &alpha)?, sub(&first.beta, &beta)?] {
+            if difference == zero {
+                continue;
+            }
+            let positive: bool = is(&difference, Predicate::positive) == Some(true);
+            if !positive && is(&difference, Predicate::negative) != Some(true) {
+                return Ok(None);
+            }
+            if positive || largest {
+                alpha = first.alpha.clone();
+                beta = first.beta.clone();
+            }
+            break;
+        }
+        largest = false;
+    }
+    let negative = |e: &Basic| is(e, Predicate::negative) == Some(true);
+    if negative(&alpha) || (alpha == zero && negative(&beta)) {
+        return Ok(Some(zero));
+    }
+    let plain: bool = alpha == zero && beta == zero;
+    let leading: Vec<&(Basic, StirlingExpansion, Rat)> = products
+        .iter()
+        .filter(|(_, first, _)| first.alpha == alpha && first.beta == beta)
+        .collect();
+    let Some(top) = leading.iter().map(|(_, _, exponent)| exponent.clone()).max() else {
+        return Ok(None);
+    };
+    if plain && top >= rat(12, 1) {
+        return Ok(None);
+    }
+    let count: i64 = if plain {
+        i64::try_from(&crate::numbers::rat_floor(&top)).map_or(1, |f| (f + 1).max(1))
+    } else {
+        4
+    };
+    let mut coefficients: Vec<(Rat, Vec<Basic>)> = Vec::new();
+    if plain {
+        for (constant, exponent) in powers {
+            add_coefficient(&mut coefficients, exponent, constant);
+        }
+    }
+    for (term, _, exponent) in leading {
+        let Some(found) = stirling_expansion(term, x, count as usize)? else {
+            return Ok(None);
+        };
+        for (m, coefficient) in found.coefficients.iter().enumerate() {
+            add_coefficient(
+                &mut coefficients,
+                exponent - &rat(m as i64, 1),
+                mul(&[found.constant.clone(), coefficient.clone()])?,
+            );
+        }
+    }
+    // the terms below are not all known
+    let known: Rat = top - rat(count, 1);
+    coefficients.sort_by(|a, b| b.0.cmp(&a.0));
+    for (exponent, values) in coefficients {
+        if exponent <= known || (plain && exponent < Rat::ZERO) {
+            break;
+        }
+        let total: Basic = crate::core::function::expand_method(&add(&values)?)?;
+        if total == zero || crate::core::limits::hidden_zero(&total)? {
+            continue;
+        }
+        if plain && exponent == Rat::ZERO {
+            return Ok(Some(total));
+        }
+        return Ok(if is(&total, Predicate::positive) == Some(true) {
+            Some(Basic::oo())
+        } else if negative(&total) {
+            Some(Basic::negative_oo())
+        } else {
+            None
+        });
+    }
+    if plain {
+        return Ok(Some(zero));
+    }
+    let simplified: Basic = crate::simplify::gammasimp::gammasimp(&expanded)?;
+    Ok(if crate::core::function::expand_method(&simplified)? == zero {
+        Some(zero)
+    } else {
+        None
+    })
 }

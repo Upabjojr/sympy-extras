@@ -592,7 +592,7 @@ fn disjuncts(condition: &Basic) -> Vec<Basic> {
     vec![condition.clone()]
 }
 
-fn flattened(special: &Basic, point: &Point) -> PolyResult<Vec<(Basic, Basic, usize)>> {
+pub(crate) fn flattened(special: &Basic, point: &Point) -> PolyResult<Vec<(Basic, Basic, usize)>> {
     let mut cases: Vec<(Basic, Basic, usize)> = Vec::new();
     for (e, condition) in branches(special) {
         let inners: Vec<Option<Point>> = disjuncts(&condition)
@@ -898,27 +898,61 @@ pub fn with_special_values(
 /// [`special_points`] does not look into them, and a factor which vanishes
 /// at the point hides the undefined terms (`points_of_inner_sums`).
 pub fn points_of_inner_sums(value: &Basic, parameters: &[Basic], seconds: Option<f64>) -> PolyResult<Vec<Point>> {
-    let deadline: Deadline = Deadline::new(seconds);
+    let mut points: Vec<Point> = Vec::new();
+    for (point, bound) in inner_points(value, parameters, &Deadline::new(seconds))? {
+        if !points.contains(&point) && symbols_of_point(&point).is_disjoint(&bound) {
+            points.push(point);
+        }
+    }
+    Ok(points)
+}
+
+/// Whether the terms of an unevaluated sum or product in `value` are
+/// undefined at values of the `parameters` which depend on the index: no
+/// finite number of cases describes them (`Sum(1/(j*z - 1), (j, 1, n))` at
+/// `z = 1/j`) (`poles_moving_with_the_index`).
+pub fn poles_moving_with_the_index(value: &Basic, parameters: &[Basic], seconds: Option<f64>) -> PolyResult<bool> {
+    let found: Vec<InnerPoint> = inner_points(value, parameters, &Deadline::new(seconds))?;
+    Ok(found.iter().any(|(point, bound)| {
+        let named: BTreeSet<Basic> = symbols_of_point(point);
+        !named.is_disjoint(bound) && !named.is_subset(bound)
+    }))
+}
+
+/// The symbols of the equations of a point (`_symbols_of_point`).
+fn symbols_of_point(point: &Point) -> BTreeSet<Basic> {
+    let mut found: BTreeSet<Basic> = BTreeSet::new();
+    for (p, v) in point {
+        found.insert(p.clone());
+        found.extend(symbols(v));
+    }
+    found
+}
+
+/// A point at which the terms of an unevaluated sum are undefined, with the
+/// indices of the sum.
+type InnerPoint = (Point, BTreeSet<Basic>);
+
+/// The points at which the terms of an unevaluated sum or product in `value`
+/// are undefined, with the indices of that sum, which count as parameters
+/// here (`{z: 1/j}` for `1/(j*z - 1)`) (`_inner_points`).
+fn inner_points(value: &Basic, parameters: &[Basic], deadline: &Deadline) -> PolyResult<Vec<InnerPoint>> {
     let mut inner_sums: Vec<Basic> = value.atoms(Some(&|n: &Basic| matches!(n.head(), Head::Sum | Head::Product)));
     inner_sums.sort_by_cached_key(|s| s.to_string());
-    let mut points: Vec<Point> = Vec::new();
+    let mut found: Vec<InnerPoint> = Vec::new();
     for inner in inner_sums {
         let function: &Basic = &inner.args()[0];
-        // the indices count as parameters here ({z: 1/j} for 1/(j*z - 1))
         let bound: BTreeSet<Basic> = crate::concrete::expr_with_limits::bound_symbols(&inner)
             .into_iter()
             .collect();
         let mut wanted: Vec<Basic> = parameters.iter().filter(|p| !bound.contains(p)).cloned().collect();
         wanted.extend(sorted(&bound));
         let wanted_set: BTreeSet<Basic> = wanted.iter().cloned().collect();
-        for point in points_of(&undefined_parts(function, &wanted_set)?, &wanted, &[], &deadline)? {
-            let with_index: bool = point
-                .iter()
-                .any(|(p, v)| bound.contains(p) || symbols(v).iter().any(|s| bound.contains(s)));
-            if !with_index && !points.contains(&point) && undefined_at(function, &point)? {
-                points.push(point);
+        for point in points_of(&undefined_parts(function, &wanted_set)?, &wanted, &[], deadline)? {
+            if undefined_at(function, &point)? {
+                found.push((point, bound.clone()));
             }
         }
     }
-    Ok(points)
+    Ok(found)
 }

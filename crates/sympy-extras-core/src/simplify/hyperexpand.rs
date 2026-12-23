@@ -1924,6 +1924,20 @@ fn hyperexpand_hyper(
     };
     ops.extend(devise_plan(&func_, &formula.func, &z0)?);
     let r: Basic = a2(&carryout_plan(&formula, &ops)?, &p)?;
+    // (log(-m) of a negative symbol m, from log(abs(z)) above, is a real number: not the polar
+    // log(m*exp_polar(I*pi)), on the sheet of 2*pi)
+    let known = |p: crate::core::assumptions::Predicate| crate::core::expr::is(&z, p) == Some(true);
+    if known(crate::core::assumptions::Predicate::extended_real)
+        && !known(crate::core::assumptions::Predicate::nonnegative)
+    {
+        let size: Basic =
+            crate::functions::elementary::exponential::log(&crate::functions::elementary::complexes::abs_(&z)?)?;
+        if r.has(&size) {
+            let hidden: Basic = crate::core::symbol::Dummy::new("log", &[]).0;
+            let denested: Basic = powdenest_polar(&subs(&r, &size, &hidden)?)?;
+            return replace_hyper_special(&subs(&denested, &hidden, &size)?);
+        }
+    }
     replace_hyper_special(&powdenest_polar(&r)?)
 }
 

@@ -14,7 +14,7 @@ use crate::error::{value_error, PolyError, PolyResult};
 use crate::matrices::dense::ExprMatrix;
 use crate::matrices::eigen::{sqrt, Field, FunctionEntries, GaussianEntries, RationalEntries};
 use crate::matrices::linalg::{complex_lift, det, kernels as kernels_of, rref, square, PolynomialLift};
-use crate::numbers::{numer, Int};
+
 use crate::polys::domains::domain::Domain;
 
 fn int(n: i64) -> Basic {
@@ -429,13 +429,12 @@ pub fn cholesky(m: &ExprMatrix) -> PolyResult<ExprMatrix> {
     let mut roots: Vec<Basic> = Vec::new();
     for kk in 0..n {
         let pivot: &Basic = d.at(kk, kk);
-        if let Some(r) = pivot.as_rational() {
-            if numer(r) <= Int::from(0) {
-                return Err(value_error(format!(
-                    "the matrix is not positive definite: the pivot {}",
-                    pivot
-                )));
-            }
+        if crate::core::expr::is(pivot, crate::core::assumptions::Predicate::extended_nonpositive) == Some(true) {
+            // (sqrt of the pivot is imaginary: C*C^* was not the matrix with the pivot -3/2 - sqrt(2)/2)
+            return Err(value_error(format!(
+                "the matrix is not positive definite: the pivot {}",
+                pivot
+            )));
         }
         roots.push(sqrt(pivot)?);
     }

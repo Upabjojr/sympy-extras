@@ -50,6 +50,42 @@ pub fn fuzzy_or(values: impl IntoIterator<Item = Truth>) -> Truth {
     fuzzy_not(fuzzy_and(values.into_iter().map(fuzzy_not)))
 }
 
+/// The order of two ends of intervals, by the core, then by the reliable
+/// value of the difference of two numbers; `None` when it is not decided
+/// (`_order_of_ends`).
+fn order_of_ends(a: &Basic, b: &Basic) -> PolyResult<Option<std::cmp::Ordering>> {
+    use std::cmp::Ordering;
+    if a == b {
+        return Ok(Some(Ordering::Equal));
+    }
+    if fuzzy_bool(&lt(a, b)?) == Some(true) {
+        return Ok(Some(Ordering::Less));
+    }
+    if fuzzy_bool(&crate::core::relational::gt(a, b)?) == Some(true) {
+        return Ok(Some(Ordering::Greater));
+    }
+    let difference: Basic = sub(a, b)?;
+    if !a.free_symbols().is_empty()
+        || !b.free_symbols().is_empty()
+        || is_true(a, Predicate::infinite)
+        || is_true(b, Predicate::infinite)
+    {
+        return Ok(if is_true(&difference, Predicate::zero) {
+            Some(Ordering::Equal)
+        } else {
+            None
+        });
+    }
+    let Some(value) = crate::numeric::reliable_value(&difference, 20, &[]) else {
+        return Ok(None);
+    };
+    let (real, imaginary) = crate::core::evalf::parts(&value);
+    if !imaginary.repr().significand().is_zero() {
+        return Ok(None);
+    }
+    Ok(Some(real.cmp(&crate::core::evalf::Real::ZERO)))
+}
+
 /// `_fuzzy_bool` of a condition.
 fn fuzzy_bool(b: &Basic) -> Truth {
     truth(b)
@@ -1071,10 +1107,20 @@ fn intersection_sets(a: &Basic, b: &Basic) -> PolyResult<Option<Basic>> {
         if !is_comparable_intervals(a, b) {
             return Ok(None);
         }
-        if fuzzy_bool(&le(&a_start, &b_end)?) == Some(true) && fuzzy_bool(&le(&b_start, &a_end)?) == Some(true) {
-            let (start, left_open): (Basic, bool) = if fuzzy_bool(&lt(&a_start, &b_start)?) == Some(true) {
+        // (not SymPy's, where the comparison of two numbers is decided: the first of the ends was taken for the
+        // greater one, Interval(LambertW(1), oo) & Interval.open(0, oo) was Interval.open(0, oo))
+        let (Some(first_to_end), Some(second_to_end), Some(starts), Some(ends)) = (
+            order_of_ends(&a_start, &b_end)?,
+            order_of_ends(&b_start, &a_end)?,
+            order_of_ends(&a_start, &b_start)?,
+            order_of_ends(&a_end, &b_end)?,
+        ) else {
+            return Ok(None);
+        };
+        if first_to_end.is_le() && second_to_end.is_le() {
+            let (start, left_open): (Basic, bool) = if starts.is_lt() {
                 (b_start.clone(), b_lo)
-            } else if fuzzy_bool(&crate::core::relational::gt(&a_start, &b_start)?) == Some(true) {
+            } else if starts.is_gt() {
                 (a_start.clone(), a_lo)
             } else {
                 let mut start: Basic = a_start.clone();
@@ -1088,9 +1134,9 @@ fn intersection_sets(a: &Basic, b: &Basic) -> PolyResult<Option<Basic>> {
                 }
                 (start, a_lo || b_lo)
             };
-            let (end, right_open): (Basic, bool) = if fuzzy_bool(&lt(&a_end, &b_end)?) == Some(true) {
+            let (end, right_open): (Basic, bool) = if ends.is_lt() {
                 (a_end.clone(), a_ro)
-            } else if fuzzy_bool(&crate::core::relational::gt(&a_end, &b_end)?) == Some(true) {
+            } else if ends.is_gt() {
                 (b_end.clone(), b_ro)
             } else {
                 let mut end: Basic = a_end.clone();

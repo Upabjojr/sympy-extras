@@ -320,7 +320,8 @@ fn trigamma_rule(node: &Basic) -> PolyResult<Option<Basic>> {
 // PORTED FROM SYMPY: sympy/functions/special/beta_functions.py:beta._eval_expand_func
 fn beta_rule(node: &Basic) -> PolyResult<Option<Basic>> {
     let a: Vec<Basic> = expr_args(node);
-    let (x, y) = (&a[0], &a[1]);
+    // beta(x) is beta(x, x)
+    let (x, y) = (&a[0], &a[a.len() - 1]);
     let g = |v: &Basic| call(Function::Gamma, std::slice::from_ref(v));
     Ok(Some(mul(&[g(x)?, g(y)?, inv(&g(&add(&[x.clone(), y.clone()])?)?)?])?))
 }

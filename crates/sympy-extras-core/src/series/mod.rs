@@ -5,6 +5,7 @@ pub mod branchcuts;
 pub mod formal;
 pub mod fourier;
 pub mod fouriercoefficients;
+pub mod limitrules;
 pub mod limitseq;
 pub mod oscillation;
 pub mod reflection;

@@ -67,7 +67,7 @@ pub fn spherical_harmonic(f: Function, args: &[Basic]) -> PolyResult<Basic> {
     let i: Basic = Basic::imaginary_unit();
     match f {
         Function::Ynm => {
-            if could_extract_minus_sign(m) {
+            if could_extract_minus_sign(m) && !crate::core::expr::is_false(m, Predicate::integer) {
                 let m: Basic = neg(m)?;
                 let factor: Basic = mul(&[
                     pow(&Basic::negative_one(), &m)?,

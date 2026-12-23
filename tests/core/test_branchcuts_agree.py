@@ -228,5 +228,5 @@ def test_a_series_which_asks_for_its_own_limit() -> None:
     for e in (besselj(0, sin(x)), erf(sin(x)), erf(sin(x))/x, besselj(0, sin(x))*erf(sin(x))):
         same_limit(e, oo, '-')
     for e in (catalan(x - 2), catalan(sin(x) - 2), sin(catalan(x - 2)), gamma(catalan(x - 2) + 1)):
-        rs = outcome(lambda: rc.logic_call('series', [Symbol('limit'), e, x, Integer(0), Symbol('+')]))
-        assert rs == 'RecursionError' or rs.startswith('Limit('), (e, rs)
+        # (f4ef9dd2: the Catalan numbers by gamma functions)
+        same_limit(e, Integer(0), '+')

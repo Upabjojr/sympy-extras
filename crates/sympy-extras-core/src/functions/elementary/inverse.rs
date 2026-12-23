@@ -1028,6 +1028,17 @@ pub fn inverse_fdiff(f: Function, x: &Basic) -> PolyResult<Basic> {
         Function::Asinh => inverse(sqrt(&add(&[square.clone(), one.clone()])?)?),
         Function::Acosh => inverse(mul(&[sqrt(&sub(x, &one)?)?, sqrt(&add(&[x.clone(), one.clone()])?)?])?),
         Function::Atanh | Function::Acoth => inverse(sub(&one, &square)?),
+        // the cut x < -1: SymPy's form below has the other sign there
+        Function::Asech
+            if crate::core::expr::is(x, Predicate::extended_real) == Some(true)
+                && crate::core::expr::is(x, Predicate::nonnegative) != Some(true) =>
+        {
+            let root: Basic = sqrt(&crate::core::mul::div(
+                &sub(&one, x)?,
+                &add(&[one.clone(), x.clone()])?,
+            )?)?;
+            crate::core::mul::div(&root, &mul(&[x.clone(), sub(x, &one)?])?)
+        }
         Function::Asech => neg(&inverse(mul(&[x.clone(), sqrt(&sub(&one, &square)?)?])?)?),
         Function::Acsch => neg(&inverse(reciprocal_root(1)?)?),
         _ => unreachable!("not an inverse function"),

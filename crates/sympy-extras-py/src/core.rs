@@ -3635,6 +3635,47 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         .map_err(e)?
                         .unwrap_or_else(|| tuple(vec![]))
                 }
+                // (name, e, z, z0[, dir]) -> the expression or Tuple()
+                "without_catalan" => {
+                    sympy_extras_core::series::limitrules::without_catalan(&a[1], &a[2], &a[3]).map_err(e)?
+                }
+                "limit_by_gammas" | "with_cases_at_poles" | "modulus_limit" | "equivalent_limit" => {
+                    use sympy_extras_core::series::limitrules as lr;
+                    let rule = match a[0].to_string().as_str() {
+                        "limit_by_gammas" => lr::limit_by_gammas,
+                        "with_cases_at_poles" => lr::with_cases_at_poles,
+                        "modulus_limit" => lr::modulus_limit,
+                        _ => lr::equivalent_limit,
+                    };
+                    rule(&a[1], &a[2], &a[3], &a[4].to_string())
+                        .map_err(e)?
+                        .unwrap_or_else(|| tuple(vec![]))
+                }
+                // (with_rising_factorials | with_regular_gammas, closed, b);
+                // (joined_cases, value, f, i, a, b)
+                "with_rising_factorials" => {
+                    sympy_extras_core::concrete::sum_checks::with_rising_factorials(&a[1], &a[2]).map_err(e)?
+                }
+                "with_regular_gammas" => {
+                    sympy_extras_core::concrete::sum_checks::with_regular_gammas(&a[1], &a[2]).map_err(e)?
+                }
+                "joined_cases" => {
+                    sympy_extras_core::concrete::sum_checks::joined_cases(&a[1], &a[2], &a[3], &a[4], &a[5])
+                        .map_err(e)?
+                }
+                // (polar_sheet, z) -> Tuple(re, im, n) of the value and the sheet, or Tuple()
+                "polar_sheet" => match sympy_extras_core::functions::elementary::polar::polar_sheet(&a[1], 60) {
+                    None => tuple(vec![]),
+                    Some((w, n)) => {
+                        let (re, im) = sympy_extras_core::core::evalf::parts(&w);
+                        let near = |x: f64| Basic::int((x * 1e9).round() as i64);
+                        tuple(vec![
+                            near(re.to_f64().value()),
+                            near(im.to_f64().value()),
+                            Basic::int(n),
+                        ])
+                    }
+                },
                 // (lerch_expansion_at_one, s, a, w, terms) -> the expansion or Tuple()
                 "lerch_expansion_at_one" => {
                     sympy_extras_core::functions::special::zeta_functions::lerch_expansion_at_one(
@@ -5785,7 +5826,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             }
         }
         "radsimp" => {
-            // op: radsimp(e, symbolic, max_terms), sqrtdenest(e, max_iter), split_surds(e),
+            // op: radsimp(e, symbolic, max_terms[, generic]), sqrtdenest(e, max_iter), split_surds(e),
             // rad_rationalize(num, den), unevaluated_mul(*args), sqrt_depth(e), is_algebraic(e)
             use sympy_extras_core::simplify::{radsimp as rs, sqrtdenest as sd};
             let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
@@ -5796,7 +5837,10 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     .unwrap_or(4)
             };
             match a[0].to_string().as_str() {
-                "radsimp" => rs::radsimp(&a[1], flag(&a[2]), small(&a[3])).map_err(e)?,
+                "radsimp" => {
+                    let generic: bool = a.get(4).is_some_and(flag);
+                    rs::radsimp_with(&a[1], flag(&a[2]), small(&a[3]), generic).map_err(e)?
+                }
                 "sqrtdenest" => sd::sqrtdenest(&a[1], small(&a[2])).map_err(e)?,
                 "split_surds" => {
                     let (g, x, y) = rs::split_surds(&a[1]).map_err(e)?;
@@ -6922,9 +6966,13 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             let opt =
                 |o: Option<Basic>| o.unwrap_or_else(|| sympy_extras_core::core::symbol::Symbol::new("NONE", &[]).0);
             match name {
-                "summation" => summations::summation(&a[0], &lim(&a[1])).map_err(e)?,
+                "summation" => {
+                    // (the third argument nospecial: special_values=False)
+                    let special: bool = !a.get(2).is_some_and(|v| v.to_string() == "nospecial");
+                    summations::summation_with(&a[0], &lim(&a[1]), special).map_err(e)?
+                }
                 "product" => products::product(&a[0], &lim(&a[1])).map_err(e)?,
-                "eval_sum" => opt(summations::eval_sum(&a[0], &lim(&a[1])).map_err(e)?),
+                "eval_sum" => opt(summations::eval_sum(&a[0], &lim(&a[1]), true).map_err(e)?),
                 "eval_product" => opt(products::eval_product(&a[0], &lim(&a[1])).map_err(e)?),
                 "deltasummation" => delta::deltasummation(&a[0], &lim(&a[1]), false).map_err(e)?,
                 "deltaproduct" => delta::deltaproduct(&a[0], &lim(&a[1])).map_err(e)?,

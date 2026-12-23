@@ -1380,6 +1380,17 @@ pub fn definite_sum(
         return Ok(None);
     };
     let closed: Basic = subs_mapping(&mul(&[u, result])?, &[(big_n, n.clone()), (big_k, k.clone())])?;
+    let mut others: Vec<Basic> = f.free_symbols().into_iter().filter(|s| s != k && *s != n).collect();
+    others.sort_by_cached_key(|s| s.to_string());
+    if crate::special_values::poles_moving_with_the_index(&closed, &others, Some(STEP_SECONDS))? {
+        let whole: Basic = crate::concrete::expr_with_limits::node(Head::Sum, f, &[(k.clone(), a.clone(), b.clone())])?;
+        if !crate::special_values::poles_moving_with_the_index(&whole, &others, Some(STEP_SECONDS))? {
+            // the certificate has poles which the summand does not have: the sum of k*binomial(n, k)*factorial(k)*z**k
+            // had Sum(1/(z**j*(j*z - 1)*(j*z + z - 1)*factorial(j)), (j, 0, n - 1)) times n - 1/z, undefined at
+            // z = 1/j and 0 at z = 1/n, where the sum is neither
+            return Ok(None);
+        }
+    }
     if !special_values {
         return Ok(Some(closed));
     }

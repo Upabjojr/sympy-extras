@@ -261,7 +261,7 @@ pub fn rational_sum(f: &Basic, k: &Basic, lo: &Basic, hi: &Basic, special_values
     if *h != Basic::zero() {
         total = add(&[
             total,
-            crate::concrete::summations::summation(h, &(k.clone(), lo.clone(), hi.clone()))?,
+            crate::concrete::summations::summation_with(h, &(k.clone(), lo.clone(), hi.clone()), false)?,
         ])?;
     }
     let symbols: Vec<Basic> = total.free_symbols().into_iter().collect();

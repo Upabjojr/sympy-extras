@@ -999,7 +999,12 @@ fn filter_finite(elements: &[Basic], x: &Basic, condition: &Basic, facts: &Facts
         if !is_true(formula) && !(polynomial_equation && !e.free_symbols().is_empty()) {
             let rule: HashMap<Basic, Basic> = [(x.clone(), e.clone())].into_iter().collect();
             if let Some(at_point) = instance(formula, &rule, None)? {
-                if evaluate(&at_point, facts)? == Some(false) || numeric_root(&at_point)? == Some(false) {
+                // (log(a) < I*pi, sqrt(x) - log(a) > 0 at x = -pi**2, is an error of ask: it holds for -1 < a < 0)
+                let unreal: bool = at_point.preorder().iter().any(|c| {
+                    matches!(rel(c), Some(RelOp::Gt | RelOp::Lt | RelOp::Ge | RelOp::Le))
+                        && c.has(&Basic::imaginary_unit())
+                });
+                if !unreal && (evaluate(&at_point, facts)? == Some(false) || numeric_root(&at_point)? == Some(false)) {
                     continue;
                 }
             }
@@ -2292,6 +2297,438 @@ fn tuple(v: &[Basic]) -> Basic {
     Basic::new(Head::Tuple, v.to_vec())
 }
 
+/// Where an expression is a real number, the unknowns replaced by real
+/// symbols by `real`: everywhere, or where the argument of its only logarithm
+/// or square root is positive (nonnegative). The kernel must occur linearly
+/// with a numeric coefficient: `log(m)**2` is real also at `m = -1`, and `(m +
+/// 3)*log(m)` at `m = -3`. `None` when it is not decided
+/// (`_real_where_defined`).
+fn real_where_defined(e: &Basic, real: &HashMap<Basic, Basic>) -> PolyResult<Option<Basic>> {
+    let is_real =
+        |e: &Basic| -> PolyResult<bool> { Ok(is(&xreplace_evaluated(e, real)?, Predicate::real) == Some(true)) };
+    if is_real(e)? {
+        return Ok(Some(true_()));
+    }
+    let mut kernels: Vec<Basic> = Vec::new();
+    for k in e.atoms(Some(&|n: &Basic| {
+        n.is_function(Function::Log)
+            || (n.is_pow()
+                && n.args()[1]
+                    .as_rational()
+                    .is_some_and(|q| crate::numbers::denom(q) == Int::from(2)))
+    })) {
+        if !is_real(&k)? {
+            kernels.push(k);
+        }
+    }
+    let [kernel] = kernels.as_slice() else {
+        return Ok(None);
+    };
+    let argument: &Basic = &kernel.args()[0];
+    let stand_in: Basic = crate::core::symbol::Dummy::new("kernel", &[(Predicate::real, true)]).0;
+    let abstracted: Basic = e.xreplace(&HashMap::from([(kernel.clone(), stand_in.clone())]));
+    let coefficient: Basic = crate::core::function::derivative(&abstracted, &stand_in)?;
+    if !crate::core::assumptions::is_number(&coefficient)
+        || is(&coefficient, Predicate::zero) != Some(false)
+        || is(&coefficient, Predicate::real) != Some(true)
+        || !is_real(argument)?
+        || !is_real(&abstracted)?
+    {
+        return Ok(None);
+    }
+    if kernel.is_pow() && is(&kernel.args()[1], Predicate::negative) != Some(true) {
+        return Ok(Some(crate::core::relational::ge(argument, &int(0))?));
+    }
+    Ok(Some(crate::core::relational::gt(argument, &int(0))?))
+}
+
+/// The inequalities in one unknown solved over the reals, as a condition on
+/// it (`m < log(10)` for `exp(m) < 10`), or as they are when their solutions
+/// are not an interval or several, or have a root without a closed form
+/// (which does not shorten the statement) (`_statement_on_one_unknown`).
+fn statement_on_one_unknown(statements: &[Basic], x: &Basic) -> R {
+    let together: Basic = and_(statements);
+    let symbols: BTreeSet<Basic> = together.free_symbols();
+    if symbols.len() != 1 || !symbols.contains(x) {
+        return Ok(together);
+    }
+    let found: Basic = match solve(
+        std::slice::from_ref(&together),
+        Some(std::slice::from_ref(x)),
+        &[],
+        Some(&reals()),
+        false,
+    ) {
+        Ok(found) => found,
+        Err(e) if refused(&e) || crate::error::is_non_real_comparison(&e) => return Ok(together),
+        Err(e) => return Err(e),
+    };
+    match found.head() {
+        Head::EmptySet => return Ok(boolean(false)),
+        Head::Reals => return Ok(true_()),
+        _ => {}
+    }
+    if found
+        .preorder()
+        .iter()
+        .any(|n| matches!(n.head(), Head::TranscendentalRoot))
+    {
+        return Ok(together);
+    }
+    let parts: Vec<Basic> = if matches!(found.head(), Head::Union) {
+        found.args().to_vec()
+    } else {
+        vec![found]
+    };
+    let mut regions: Vec<Basic> = Vec::new();
+    for part in parts {
+        match part.head() {
+            Head::Interval => {
+                // (without the statements -oo < x and x < oo, which are true of every real number)
+                let bounds: Vec<Basic> = conjuncts(&st::as_relational(&part, x)?)
+                    .into_iter()
+                    .filter(|c| {
+                        !c.preorder()
+                            .iter()
+                            .any(|n| matches!(n.head(), Head::Infinity | Head::NegativeInfinity))
+                    })
+                    .collect();
+                regions.push(and_(&bounds));
+            }
+            Head::FiniteSet | Head::PointSet => regions.push(st::as_relational(&part, x)?),
+            _ => return Ok(together),
+        }
+    }
+    Ok(crate::core::logic::or_(&regions))
+}
+
+/// A `NotImplementedError` of the Python, not a gap of the port.
+fn refused(e: &PolyError) -> bool {
+    matches!(e, PolyError::NotImplemented(m) if !m.starts_with(crate::error::NOT_PORTED_PREFIX))
+}
+
+/// An inequality or `!=`.
+fn order_or_unequal(c: &Basic) -> bool {
+    rel(c).is_some_and(|op| op != RelOp::Eq)
+}
+
+fn dummy_named(s: &Basic, flags_: &[(Predicate, bool)]) -> Basic {
+    let name: String = match s.head() {
+        Head::Symbol(d) | Head::Dummy(d, _) => d.name.clone(),
+        _ => s.to_string(),
+    };
+    crate::core::symbol::Dummy::new(&name, flags_).0
+}
+
+/// The real solutions of a system of inequalities which are not polynomial,
+/// when the unknowns but one are bounded by functions of the unknowns before
+/// them: each of the inequalities in such an unknown is linear in it with a
+/// numeric coefficient, and the rest is real. `exp(m) < n` and `n < 10` are
+/// `exp(m) < n < 10` for `m < log(10)`: every lower bound is below every upper
+/// one, which is a condition on the unknowns left. `None` for any other
+/// system (`_by_bounds`).
+fn by_bounds(conditions: &[Basic], symbols: &[Basic], facts: &Facts) -> PolyResult<Option<Basic>> {
+    let wanted: Vec<Basic> = conditions.iter().filter(|c| informative(c)).cloned().collect();
+    let numbers: Numbers = Numbers::new(symbols, &wanted, facts)?;
+    let mut left: Vec<Basic> = conjuncts(&numbers.relations);
+    if !numbers.known || !left.iter().all(order_or_unequal) {
+        return Ok(None);
+    }
+    // (the parameters are real numbers, as in a polynomial system)
+    let mut real: HashMap<Basic, Basic> = HashMap::new();
+    for s in sorted_symbols(&numbers.relations.free_symbols()) {
+        if !numbers.names.contains(&s) && is(&s, Predicate::real) != Some(true) {
+            let stand_in: Basic = dummy_named(&s, &[(Predicate::real, true)]);
+            real.insert(s, stand_in);
+        }
+    }
+    for ((name, unknown), region) in numbers.names.iter().zip(symbols).zip(&numbers.sets) {
+        let stand_in: Basic = if is(unknown, Predicate::real) == Some(true) {
+            unknown.clone()
+        } else if is_set_of_numbers(region) && st::is_subset(region, &Basic::atom(Head::Integers))? == Some(true) {
+            dummy_named(name, &[(Predicate::integer, true)])
+        } else {
+            dummy_named(name, &[(Predicate::real, true)])
+        };
+        real.insert(name.clone(), stand_in);
+    }
+    let mut found: Vec<Basic> = Vec::new();
+    let mut unknowns: Vec<Basic> = numbers.names.clone();
+    while unknowns.len() > 1 {
+        let mut bounded: Option<(usize, Bounds)> = None;
+        for (index, y) in unknowns.iter().enumerate().rev() {
+            if let Some(bounds) = bounds_of(y, &left, &real)? {
+                bounded = Some((index, bounds));
+                break;
+            }
+        }
+        let Some((index, (mut bounds, implied))) = bounded else {
+            return Ok(None);
+        };
+        let y: Basic = unknowns.remove(index);
+        bounds.extend(found);
+        found = bounds;
+        left.retain(|c| !c.free_symbols().contains(&y));
+        left.extend(implied);
+        if left.iter().any(is_false) {
+            return Ok(Some(empty()));
+        }
+    }
+    let on_first: Basic = statement_on_one_unknown(&left, &unknowns[0])?;
+    if is_false(&on_first) {
+        return Ok(Some(empty()));
+    }
+    let mut all: Vec<Basic> = vec![on_first];
+    all.extend(found);
+    let space: Basic = st::product_set(&vec![reals(); symbols.len()])?;
+    let solutions: Basic = condition_set(&tuple(&numbers.names), &and_(&all), &space)?;
+    Ok(Some(numbers.met_with(&solutions)?))
+}
+
+/// A univariate solution set in `y` with parameters as pieces `(condition on
+/// the parameters, set of y)`; `None` for a set which is not a union of
+/// condition sets of sets free of `y` (`_solution_pieces`).
+fn solution_pieces(solutions: &Basic, y: &Basic) -> Option<Vec<(Basic, Basic)>> {
+    match solutions.head() {
+        Head::EmptySet => Some(Vec::new()),
+        Head::Union => {
+            let mut found: Vec<(Basic, Basic)> = Vec::new();
+            for part in solutions.args() {
+                found.extend(solution_pieces(part, y)?);
+            }
+            Some(found)
+        }
+        Head::ConditionSet => {
+            let (sym, condition, base) = (&solutions.args()[0], &solutions.args()[1], &solutions.args()[2]);
+            if sym != y || condition.free_symbols().contains(y) {
+                return None;
+            }
+            let inner: Vec<(Basic, Basic)> = solution_pieces(base, y)?;
+            Some(
+                inner
+                    .into_iter()
+                    .map(|(c, part)| (and_(&[condition.clone(), c]), part))
+                    .collect(),
+            )
+        }
+        _ if solutions.free_symbols().contains(y) => None,
+        _ => Some(vec![(true_(), solutions.clone())]),
+    }
+}
+
+/// `y` in `region`, made of intervals and finite sets of real numbers by
+/// unions and intersections, as relations; `None` for another set
+/// (`_membership_relations`).
+fn membership_relations(y: &Basic, region: &Basic) -> PolyResult<Option<Basic>> {
+    use crate::core::logic::or_;
+    use crate::core::relational::{eq, ge, gt, le, lt};
+    Ok(match region.head() {
+        Head::EmptySet => Some(boolean(false)),
+        Head::Reals => Some(true_()),
+        Head::Union | Head::Intersection => {
+            let mut parts: Vec<Basic> = Vec::new();
+            for part in region.args() {
+                let Some(member) = membership_relations(y, part)? else {
+                    return Ok(None);
+                };
+                parts.push(member);
+            }
+            Some(if matches!(region.head(), Head::Union) {
+                or_(&parts)
+            } else {
+                and_(&parts)
+            })
+        }
+        Head::FiniteSet => {
+            let equal: Vec<Basic> = region.args().iter().map(|e| eq(y, e)).collect::<PolyResult<_>>()?;
+            Some(or_(&equal))
+        }
+        Head::Interval => {
+            let (start, end, left_open, right_open) = st::interval_parts(region);
+            let mut found: Vec<Basic> = Vec::new();
+            if !matches!(start.head(), Head::NegativeInfinity) {
+                found.push(if left_open { gt(y, &start)? } else { ge(y, &start)? });
+            }
+            if !matches!(end.head(), Head::Infinity) {
+                found.push(if right_open { lt(y, &end)? } else { le(y, &end)? });
+            }
+            Some(and_(&found))
+        }
+        _ => None,
+    })
+}
+
+/// `formula`, a statement on the real `unknowns`, as a disjunction of
+/// cylinders: each a conjunction of the condition on the unknowns but the
+/// last and of the membership of the last one in the set which the univariate
+/// solver gives for it there (its cases on the others). `None` when the
+/// univariate solver refuses or gives another set (`_cylinders`).
+fn cylinders(formula: &Basic, unknowns: &[Basic]) -> PolyResult<Option<Vec<Basic>>> {
+    if is_false(formula) {
+        return Ok(Some(Vec::new()));
+    }
+    let Some((y, others)) = unknowns.split_last() else {
+        return Ok(None);
+    };
+    if !formula.free_symbols().contains(y) {
+        if others.is_empty() {
+            return Ok(if is_true(formula) { Some(vec![true_()]) } else { None });
+        }
+        return cylinders(formula, others);
+    }
+    let solutions: Basic = solve(
+        std::slice::from_ref(formula),
+        Some(std::slice::from_ref(y)),
+        &[],
+        Some(&reals()),
+        false,
+    )?;
+    let Some(pieces) = solution_pieces(&solutions, y) else {
+        return Ok(None);
+    };
+    let mut found: Vec<Basic> = Vec::new();
+    for (condition, region) in pieces {
+        let Some(member) = membership_relations(y, &region)? else {
+            return Ok(None);
+        };
+        if is_false(&member) || is_false(&condition) {
+            continue;
+        }
+        if others.is_empty() {
+            if !is_true(&condition) {
+                return Ok(None);
+            }
+            found.push(member);
+            continue;
+        }
+        if condition.free_symbols().contains(y) {
+            return Ok(None);
+        }
+        let Some(outer) = cylinders(&condition, others)? else {
+            return Ok(None);
+        };
+        found.extend(outer.into_iter().map(|c| and_(&[c, member.clone()])));
+    }
+    Ok(Some(found))
+}
+
+/// The real solutions of a system of inequalities which are not polynomial,
+/// one unknown solved after the other by the univariate solver with the
+/// unknowns before it as real parameters, and the cases on them solved in
+/// turn: `exp(m) + exp(n) < 30` is `m < log(30)` and `n < log(30 - exp(m))`.
+/// The sets of numbers of the unknowns (the integers) are met afterwards, as
+/// for [`by_bounds`]. `None` when a step is refused or gives a set which is no
+/// union of cases (`_by_elimination`).
+fn by_elimination(conditions: &[Basic], symbols: &[Basic], facts: &Facts) -> PolyResult<Option<Basic>> {
+    let wanted: Vec<Basic> = conditions.iter().filter(|c| informative(c)).cloned().collect();
+    let numbers: Numbers = Numbers::new(symbols, &wanted, facts)?;
+    if !numbers.known || is_true(&numbers.relations) {
+        return Ok(None);
+    }
+    let names: &[Basic] = &numbers.names;
+    if sorted_symbols(&numbers.relations.free_symbols())
+        .iter()
+        .any(|s| !names.contains(s))
+    {
+        // (parameters: their cases are not discussed here)
+        return Ok(None);
+    }
+    let stand_ins: Vec<Basic> = names
+        .iter()
+        .map(|name| dummy_named(name, &[(Predicate::real, true)]))
+        .collect();
+    let real: HashMap<Basic, Basic> = names.iter().cloned().zip(stand_ins.iter().cloned()).collect();
+    let back: HashMap<Basic, Basic> = stand_ins.iter().cloned().zip(names.iter().cloned()).collect();
+    let formula: Basic = xreplace_evaluated(&numbers.relations, &real)?;
+    let found: Vec<Basic> = match cylinders(&formula, &stand_ins) {
+        Ok(Some(found)) => found,
+        Ok(None) => return Ok(None),
+        Err(e) if refused(&e) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if found.is_empty() {
+        return Ok(Some(empty()));
+    }
+    let space: Basic = st::product_set(&vec![reals(); symbols.len()])?;
+    let mut parts: Vec<Basic> = Vec::new();
+    for c in found {
+        parts.push(condition_set(&tuple(names), &xreplace_evaluated(&c, &back)?, &space)?);
+    }
+    Ok(Some(numbers.met_with(&st::union(&parts)?)?))
+}
+
+/// The bounds of an unknown, and the conditions on the others.
+type Bounds = (Vec<Basic>, Vec<Basic>);
+
+/// The inequalities in `y` as bounds `y > e`, and the conditions on the other
+/// unknowns for the bounds to be real and to leave a number between them.
+/// `None` when an inequality does not bound `y` (`_bounds_of`).
+fn bounds_of(y: &Basic, statements: &[Basic], real: &HashMap<Basic, Basic>) -> PolyResult<Option<Bounds>> {
+    use crate::core::add::add;
+    use crate::core::function::expand_default as expand;
+    use crate::core::mul::{div, mul, neg};
+    use crate::core::relational::{ge, gt, le, lt, ne};
+    let mut bounds: Vec<Basic> = Vec::new();
+    let mut implied: Vec<Basic> = Vec::new();
+    let mut lower: Vec<(Basic, bool)> = Vec::new();
+    let mut upper: Vec<(Basic, bool)> = Vec::new();
+    for c in statements {
+        if !c.free_symbols().contains(y) {
+            continue;
+        }
+        let Some(op) = rel(c).filter(|op| *op != RelOp::Eq) else {
+            return Ok(None);
+        };
+        let difference: Basic = expand(&sub(&c.args()[0], &c.args()[1])?)?;
+        let slope: Basic = crate::core::expr::coeff(&difference, y)?;
+        let rest: Basic = expand(&add(&[difference, neg(&mul(&[slope.clone(), y.clone()])?)?])?)?;
+        if rest.free_symbols().contains(y)
+            || !crate::core::assumptions::is_number(&slope)
+            || is(&slope, Predicate::real) != Some(true)
+        {
+            return Ok(None);
+        }
+        let Some(positive) = is(&slope, Predicate::positive) else {
+            return Ok(None);
+        };
+        if is(&slope, Predicate::zero) != Some(false) {
+            return Ok(None);
+        }
+        let bound: Basic = expand(&div(&neg(&rest)?, &slope)?)?;
+        let Some(where_) = real_where_defined(&bound, real)? else {
+            return Ok(None);
+        };
+        if op == RelOp::Ne {
+            if !is_true(&where_) {
+                // (a number which is not real is another number)
+                return Ok(None);
+            }
+            bounds.push(ne(y, &bound)?);
+            continue;
+        }
+        implied.extend(conjuncts(&where_));
+        let strict: bool = matches!(op, RelOp::Gt | RelOp::Lt);
+        if matches!(op, RelOp::Gt | RelOp::Ge) == positive {
+            bounds.push(if strict { gt(y, &bound)? } else { ge(y, &bound)? });
+            lower.push((bound, strict));
+        } else {
+            bounds.push(if strict { lt(y, &bound)? } else { le(y, &bound)? });
+            upper.push((bound, strict));
+        }
+    }
+    for (below, strict_below) in &lower {
+        for (above, strict_above) in &upper {
+            implied.push(if *strict_below || *strict_above {
+                lt(below, above)?
+            } else {
+                le(below, above)?
+            });
+        }
+    }
+    implied.retain(|c| !is_true(c));
+    Ok(Some((bounds, implied)))
+}
+
 fn multivariate(statements: &[Basic], symbols: &[Basic], facts: &Facts, domain: Option<&Basic>) -> R {
     let mut equations: Vec<Basic> = Vec::new();
     let mut conditions: Vec<Basic> = Vec::new();
@@ -2318,14 +2755,22 @@ fn multivariate(statements: &[Basic], symbols: &[Basic], facts: &Facts, domain: 
     let real: bool = is_subset_reals(&dom)?;
     let is_reals: bool = matches!(dom.head(), Head::Reals);
     if equations.is_empty() {
-        let region: Option<Basic> = if is_reals || is_set_of_numbers(&dom) {
-            cylindrical(&equations, &conditions, symbols, facts)?
-        } else {
-            None
-        };
+        let mut region: Option<Basic> = None;
+        if is_reals || is_set_of_numbers(&dom) {
+            region = cylindrical(&equations, &conditions, symbols, facts)?;
+            if region.is_none() {
+                region =
+                    crate::timeout::attempt_within(timeout(), || by_bounds(&conditions, symbols, facts))?.flatten();
+            }
+            if region.is_none() {
+                // (exp(m) + exp(n) < 30, which bounds no unknown linearly)
+                region = crate::timeout::attempt_within(timeout(), || by_elimination(&conditions, symbols, facts))?
+                    .flatten();
+            }
+        }
         return region.ok_or_else(|| {
             PolyError::NotImplemented(
-                "systems of inequalities in several unknowns are solved over the reals (domain=S.Reals, or real unknowns), for polynomial relations with rational coefficients, within the time limit"
+                "systems of inequalities in several unknowns are solved over the reals (domain=S.Reals, or real unknowns), for polynomial relations with rational coefficients, or relations which bound one unknown by the others, within the time limit"
                     .to_string(),
             )
         });

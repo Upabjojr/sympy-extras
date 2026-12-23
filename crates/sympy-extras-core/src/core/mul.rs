@@ -337,6 +337,21 @@ fn mul_pass(args: &[Basic]) -> PolyResult<(Basic, Option<Vec<Basic>>)> {
         {
             return Ok((Basic::nan(), None));
         }
+        // 0*(x + zoo*y) is nan beside other factors as well, as SymPy's 0*(x + oo) (the sum
+        // (x - gamma(n + 1)*y)/gamma(n + 1) was 0 at n = -1)
+        let infinite = |f: &Basic| {
+            matches!(
+                f.head(),
+                Head::Infinity | Head::NegativeInfinity | Head::ComplexInfinity
+            )
+        };
+        if others.iter().filter(|sum| sum.is_add()).any(|sum| {
+            sum.args()
+                .iter()
+                .any(|t| infinite(t) || (t.is_mul() && t.args().iter().any(infinite)))
+        }) {
+            return Ok((Basic::nan(), None));
+        }
         return Ok((Basic::zero(), None));
     }
     let one: bool = is_one(&coefficient);
