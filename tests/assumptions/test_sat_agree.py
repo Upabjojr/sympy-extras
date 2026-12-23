@@ -8,9 +8,9 @@ from typing import Callable, Optional
 
 import pytest
 
-from sympy_extras.core import Eq, Integer, Symbol, Tuple, symbols
+from sympy_extras.core import Eq, Integer, Q, Symbol, Tuple, symbols
 from sympy_extras.core.basic import Basic
-from sympy_extras.core.logic import BooleanFalse, BooleanTrue
+from sympy_extras.core.logic import BooleanFalse, BooleanTrue, and_, false, or_, true
 from sympy_extras.sets import Integers, Reals
 from sympy_extras.assumptions.sat import find_instance, satisfiable, tautology
 
@@ -43,6 +43,9 @@ SATISFIABLE: list[tuple[Basic, Optional[Basic]]] = [
     (p & ~q, None), (p & ~p, None), ((x**2 + y**2 < 1) & (x + y > 1), None),
     ((p | (x > 1)) & (~p | (x < 0)) & (x > 0), None), (Eq(x**2, 2), Integers), ((x > 1) & (x < 3), Integers),
     (Eq(x**2, -1), Reals), (Eq(x**2, -1), None), ((x > 0) & (x < 1) & (y > x), None), (Eq(x**3, 8), Reals),
+    # nothing to assign: True, not an empty model
+    (true, None), (false, None), (Eq(Integer(1), Integer(1)), None), (or_(Q.even(x), ~Q.even(x)), None),
+    (and_(Q.prime(x), Q.even(x)), None), (Q.even(x), None),
 ]
 
 TAUTOLOGY: list[tuple[Basic, Optional[Basic]]] = [

@@ -15,7 +15,7 @@ import sympy_extras.functions as fn
 from sympy_extras.core import (Add, And, Eq, Float, Function, I, Integer, Lt, Mul, Ne, Or, Pow, Rational, Symbol, Tuple, Xor,
                                oo, sqrt, sstr)
 from sympy_extras.core.expr import Expr
-from sympy_extras.core.logic import BooleanFalse, Equivalent, false, true
+from sympy_extras.core.logic import BooleanFalse, BooleanTrue, Equivalent, false, true
 from sympy_extras.matrices import ExprMatrix
 
 from .conftest import load
@@ -68,7 +68,9 @@ def _sat(op: str, formula: Any, assumptions: Any = (), variables: Any = (), doma
 
 def _satisfiable(formula: Any, assumptions: Any = (), domain: Any = None) -> Any:
     found = _sat('satisfiable', formula, assumptions, domain=domain)
-    return False if isinstance(found, BooleanFalse) else None if found is None else {k: v for k, v in found.args}
+    if found is None or isinstance(found, (BooleanFalse, BooleanTrue)):
+        return None if found is None else bool(found)
+    return {k: v for k, v in found.args}
 
 
 def _tautology(formula: Any, assumptions: Any = (), domain: Any = None) -> Any:

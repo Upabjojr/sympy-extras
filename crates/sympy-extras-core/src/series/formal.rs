@@ -8,7 +8,9 @@
 // Copyright (c) 2006-2023 SymPy Development Team. BSD 3-clause license,
 // see sympy_extras/LICENSE-SymPy.
 // Changes: strict typing; the helpers of the Python port (its linsolve,
-// full partial fractions, the rsolve with initial values).
+// full partial fractions in place of the RootSum of SymPy's
+// apart(full=True), the terms being needed one by one, the rsolve with
+// initial values).
 
 use std::sync::Arc;
 
@@ -959,6 +961,35 @@ fn initial_values(
     Ok(init)
 }
 
+/// The number of initial values of the recurrence: its order (the spread of
+/// the shifts of `g`), not only its number of terms (SymPy's, two for `g(k +
+/// 4) + g(k)`; not SymPy's: the constants left free stayed in the formula,
+/// and the coefficient of `x**3` in the series of `1/(1 + x**2 + x**4)` had a
+/// `C3`) (`_initial_count`).
+fn initial_count(re: &Basic, g: &Arc<UndefinedFunction>, k: &Basic) -> PolyResult<usize> {
+    let mut shifts: Vec<i64> = Vec::new();
+    for a in function_terms(re, g) {
+        if let Some(shift) = integer_class(&sub(&a.args()[0], k)?) {
+            shifts.push(shift);
+        }
+    }
+    let spread: i64 = match (shifts.iter().max(), shifts.iter().min()) {
+        (Some(largest), Some(smallest)) => largest - smallest,
+        _ => 0,
+    };
+    Ok(crate::core::expr::terms_of(re)
+        .len()
+        .max(usize::try_from(spread).unwrap_or(0)))
+}
+
+/// Whether the solution of the recurrence has no constant left free by the
+/// initial values (no symbol which is not of `f` or `k`) (`_determined`).
+fn determined(sol: &Basic, f: &Basic, k: &Basic) -> bool {
+    #[allow(clippy::mutable_key_type)]
+    let known = f.free_symbols();
+    sol.free_symbols().iter().all(|s| s == k || known.contains(s))
+}
+
 /// Solves a differential equation with constant coefficients
 /// (`_solve_explike_DE`).
 fn solve_explike_de(
@@ -977,9 +1008,11 @@ fn solve_explike_de(
         }
     }
     let re: Basic = exp_re(de, g, k)?;
-    let init: Vec<(Basic, Basic)> = initial_values(f, x, g, crate::core::expr::terms_of(&re).len(), false)?;
+    let init: Vec<(Basic, Basic)> = initial_values(f, x, g, initial_count(&re, g, k)?, false)?;
     match rsolve(&re, &apply(g, k)?, &init)? {
-        Some(sol) if sol != Basic::zero() => Ok(Some((div(&sol, &factorial(k)?)?, Basic::zero(), Basic::zero()))),
+        Some(sol) if sol != Basic::zero() && determined(&sol, f, k) => {
+            Ok(Some((div(&sol, &factorial(k)?)?, Basic::zero(), Basic::zero())))
+        }
         _ => Ok(None),
     }
 }
@@ -994,9 +1027,9 @@ fn solve_simple(
     k: &Basic,
 ) -> PolyResult<Option<Formula>> {
     let re: Basic = hyper_re(de, g, k)?;
-    let init: Vec<(Basic, Basic)> = initial_values(f, x, g, crate::core::expr::terms_of(&re).len(), true)?;
+    let init: Vec<(Basic, Basic)> = initial_values(f, x, g, initial_count(&re, g, k)?, true)?;
     match rsolve(&re, &apply(g, k)?, &init)? {
-        Some(sol) if sol != Basic::zero() => Ok(Some((sol, Basic::zero(), Basic::zero()))),
+        Some(sol) if sol != Basic::zero() && determined(&sol, f, k) => Ok(Some((sol, Basic::zero(), Basic::zero()))),
         _ => Ok(None),
     }
 }

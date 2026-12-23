@@ -723,8 +723,13 @@ fn asec_eval(arg: &Basic) -> PolyResult<Option<Basic>> {
         return Ok(Some(acos_angle(&angle, minus)?));
     }
     if function_of(&inner, Function::Csc).is_some() {
-        // SymPy computes pi/2 + acsc(node) for the negated case and
-        // discards it: pi/2 - acsc(node) in both cases
+        // asec(y) = pi/2 - acsc(y) and acsc is odd: pi/2 + acsc(node) for
+        // y = -node (SymPy computes it and discards it, returning pi/2 -
+        // acsc(node) in both cases: asec(-csc(2*pi/17)) was 13*pi/34 for
+        // 21*pi/34)
+        if minus {
+            return Ok(Some(add(&[half_pi()?, acsc(&inner)?])?));
+        }
         return Ok(Some(sub(&half_pi()?, &acsc(&inner)?)?));
     }
     Ok(None)

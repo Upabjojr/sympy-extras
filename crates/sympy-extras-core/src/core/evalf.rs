@@ -1048,7 +1048,7 @@ pub fn elementary_numeric(f: Function) -> bool {
 /// another kind (a special function, a sum or an integral evaluated
 /// numerically) is not evaluated again: its value at a higher precision costs
 /// a computation of its own (`_may_lose_bits`).
-fn may_lose_bits(e: &Basic) -> bool {
+pub fn may_lose_bits(e: &Basic) -> bool {
     bits_lost_by(e) == Some(true)
 }
 

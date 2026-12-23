@@ -2389,17 +2389,22 @@ fn meijergexpand(func0: &GFunction, z0: &Basic, allow_hyper: bool, rewrite: Rewr
 /// (neither a symbol nor polar), has a power of a symbol of `z` with an
 /// exponent which is not known to be an integer: the symbols of `z` were taken
 /// for polar, and that power may be on the sheet of the arguments of the
-/// symbols, not on that of `z` (`_branched`).
+/// symbols, not on that of `z`; or an absolute value, a sign or an argument
+/// of them: `sqrt(x**2)` of a real `x` is `Abs(x)`, on the principal sheet,
+/// while the powers next to it were taken on that of `x` (`_branched`).
 fn branched(z: &Basic, expanded: &Basic) -> bool {
     let symbols = z.free_symbols();
     let polar = |n: &Basic| matches!(n.head(), Head::Function(Function::PolarLift | Function::ExpPolar));
     if z.is_symbol() || symbols.is_empty() || z.preorder().iter().any(polar) {
         return false;
     }
+    let of_z = |e: &Basic| e.free_symbols().iter().any(|s| symbols.contains(s));
     expanded.preorder().iter().any(|node| {
-        node.is_pow()
-            && node.args()[0].free_symbols().iter().any(|s| symbols.contains(s))
-            && !yes(&node.args()[1], Predicate::integer)
+        (node.is_pow() && of_z(&node.args()[0]) && !yes(&node.args()[1], Predicate::integer))
+            || (matches!(
+                node.head(),
+                Head::Function(Function::Abs | Function::Sign | Function::Arg)
+            ) && of_z(node))
     })
 }
 

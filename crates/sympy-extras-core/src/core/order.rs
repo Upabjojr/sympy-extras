@@ -486,6 +486,26 @@ fn limit_fallback(ratio: &Basic, s: &Basic, point: &Basic) -> PolyResult<Option<
     if matches!(value.head(), Head::Limit) {
         return Ok(None);
     }
+    if matches!(value.head(), Head::AccumBounds) {
+        // the ratio oscillates: the order term contains the expression when the ratio stays away from 0 (not
+        // SymPy's, for which any limit but 0 meant True: O(exp(-3*x), (x, oo)) contained sin(exp(x)), whose
+        // ratio accumulates on AccumBounds(-oo, oo), and the aseries of Ci(x) was O(x**(-3), (x, oo)))
+        if yes(&value.args()[0], Predicate::extended_positive) || yes(&value.args()[1], Predicate::extended_negative) {
+            return Ok(Some(true));
+        }
+        // or when the inverse ratio is bounded (exp(-4*x)*sin(exp(x)) in O(exp(-3*x), (x, oo)))
+        let reciprocal: Basic = pow(ratio, &Basic::negative_one())?;
+        let inverse: Basic =
+            crate::core::limits::doit(&crate::core::limits::limit_node(&reciprocal, s, point, "+")?, true)?;
+        let bounded: bool = match inverse.head() {
+            Head::AccumBounds => {
+                yes(&inverse.args()[0], Predicate::finite) && yes(&inverse.args()[1], Predicate::finite)
+            }
+            Head::Limit => false,
+            _ => yes(&inverse, Predicate::finite),
+        };
+        return Ok(if bounded { Some(true) } else { None });
+    }
     Ok(Some(!is_zero_number(&value)))
 }
 

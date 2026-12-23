@@ -2713,9 +2713,10 @@ fn indexed_root<'py>(
 }
 
 /// The functions of `core.logic` and `core.relational` by name. Floats
-/// pass only into `nsimplify` (`simplify`, the op `nsimplify`) and the
+/// pass only into `nsimplify` (`simplify`, the op `nsimplify`), the
 /// core's `limit` (`series`, the op `limit`, which makes them rational
-/// by `nsimplify`), which take them as the Python does.
+/// by `nsimplify`), `evalf` and the reliable values (`reliable`), which take
+/// them as the Python does.
 #[pyfunction]
 fn logic_call<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny>>) -> PyResult<Bound<'py, PyAny>> {
     let op = |wanted: &str| {
@@ -2723,7 +2724,10 @@ fn logic_call<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny>>) ->
             .and_then(|o| o.str().ok())
             .is_some_and(|s| s.to_str().is_ok_and(|v| v == wanted))
     };
-    let floats: bool = (name == "simplify" && op("nsimplify")) || (name == "series" && op("limit"));
+    let floats: bool = (name == "simplify" && op("nsimplify"))
+        || (name == "series" && op("limit"))
+        || name == "evalf"
+        || name == "reliable";
     if floats {
         return with_floats(|| logic_call_inner(py, name, args));
     }
@@ -3629,6 +3633,11 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     sr::aseries(&a[1], &a[2], n, bound, a[5].to_string() == "True").map_err(e)?
                 }
                 "limit" => sympy_extras_core::core::limits::limit(&a[1], &a[2], &a[3], &a[4].to_string()).map_err(e)?,
+                // (limit_with_cases, e, z, z0, dir): limit(e, z, z0, dir, cases=True)
+                "limit_with_cases" => {
+                    sympy_extras_core::core::limits::limit_with_cases(&a[1], &a[2], &a[3], &a[4].to_string())
+                        .map_err(e)?
+                }
                 // (vanishes_on_the_way, e, z, z0, dir) -> true | false
                 "vanishes_on_the_way" => {
                     if sympy_extras_core::core::limits::vanishes_on_the_way(&a[1], &a[2], &a[3], &a[4].to_string())
@@ -5564,6 +5573,8 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             let witness = |w: st::Witness| Basic::new(Head::Tuple, w.into_iter().map(|(k, v)| pair(&k, v)).collect());
             match a[0].to_string().as_str() {
                 "satisfiable" => match st::satisfiable(&a[1], a[2].args(), domain).map_err(e)? {
+                    // (True, not an empty model, which is falsy)
+                    st::Sat::Model(m) if m.is_empty() => sympy_extras_core::core::logic::boolean(true),
                     st::Sat::Model(m) => model(m),
                     st::Sat::Unsatisfiable => sympy_extras_core::core::logic::boolean(false),
                     st::Sat::Unknown => none(),
@@ -6162,6 +6173,22 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 Some(v) => sympy_extras_core::core::logic::boolean(v),
                 None => Basic::new(Head::Tuple, Vec::new()),
             }
+        }
+        "evalf" => {
+            // (e, digits, Tuple of Tuple(symbol, value)): e.evalf(digits, subs=values)
+            let digits: usize = a[1]
+                .to_string()
+                .parse()
+                .map_err(|_| pyo3::exceptions::PyValueError::new_err("a number of digits"))?;
+            let values: Vec<(Basic, Basic)> = a[2]
+                .args()
+                .iter()
+                .map(|p| (p.args()[0].clone(), p.args()[1].clone()))
+                .collect();
+            sympy_extras_core::core::evalf::evalf(&a[0], digits, &values).map_err(e)?
+        }
+        "may_lose_bits" => {
+            sympy_extras_core::core::logic::boolean(sympy_extras_core::core::evalf::may_lose_bits(&a[0]))
         }
         "reliable" => {
             // op (form, value, complex, proved_zero, substituted), e, digits, Tuple of Tuple(symbol, value) ->
@@ -7365,6 +7392,9 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             use sympy_extras_core::assumptions::limits as al;
             match a[0].to_string().as_str() {
                 "limit" => al::limit(&a[1], &a[2], &a[3], &a[4].to_string(), a[5].args(), None).map_err(e)?,
+                "limit_with_cases" => {
+                    al::limit_with_cases(&a[1], &a[2], &a[3], &a[4].to_string(), a[5].args(), None).map_err(e)?
+                }
                 "limit_seq" => al::limit_seq(&a[1], &a[2], a[3].args(), None).map_err(e)?,
                 // (strict_bounds, a, Tuple(assumptions)) -> Tuple(low | NONE, high | NONE); (decide_sign |
                 // bounded_sign, e, Tuple(assumptions)) -> the sign or NONE

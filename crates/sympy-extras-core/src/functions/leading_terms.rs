@@ -109,10 +109,35 @@ fn arg_of(f: &Basic, i: usize) -> Basic {
     f.args()[i].clone()
 }
 
-fn lambertw(f: &Basic, x: &Basic, cdir: &Basic) -> R {
+fn lambertw(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
     if f.args().len() == 1 {
         let arg: Basic = arg_of(f, 0);
-        let arg0: Basic = crate::polys::polytools::cancel(&at_zero(&arg, x, cdir)?, &[])?;
+        let mut arg0: Basic = crate::polys::polytools::cancel(&at_zero(&arg, x, cdir)?, &[])?;
+        let undefined = |e: &Basic| {
+            e.preorder()
+                .iter()
+                .any(|t| matches!(t.head(), Head::NaN | Head::ComplexInfinity))
+        };
+        if !yes(&arg0, Predicate::finite) || undefined(&arg0) {
+            // not SymPy's, which gave LambertW(zoo) for LambertW(1/x) and LambertW(nan) for LambertW(exp(1/x)):
+            // at an infinite argument LambertW(z) = log(z) - log(log(z)) + o(1), whose leading term is that of
+            // log(z) when it is a power of x. When it is a logarithm (LambertW(1/x)), log(log(z)) is no smaller
+            // for the leading terms, which cannot tell them apart: -log(x) - (-log(x)) + log(-log(x)) made the
+            // limit of LambertW(x) - log(x) + log(log(x)) at oo oo, for 0
+            let negative: bool = yes(&crate::functions::elementary::complexes::re(cdir)?, Predicate::negative);
+            let lim: Basic = crate::core::limits::limit(&arg, x, &int(0), if negative { "-" } else { "+" })?;
+            if yes(&lim, Predicate::infinite) {
+                let first: Basic = lead(&crate::functions::elementary::exponential::log(&arg)?, x, logx, cdir)?;
+                let (coeff, exponent) = crate::solvers::solvers::as_coeff_exponent(&first, x)?;
+                if is(&exponent, Predicate::zero) == Some(false) && !coeff.has(x) {
+                    return Ok(first);
+                }
+                return Err(crate::error::pole_error(&format!("Cannot expand {} around 0", f)));
+            }
+            if yes(&lim, Predicate::finite) && !undefined(&lim) {
+                arg0 = lim;
+            }
+        }
         if is(&arg0, Predicate::zero) != Some(true) {
             return same(f, vec![arg0]);
         }
@@ -668,7 +693,7 @@ pub(crate) fn singularity_side_positive(d: &Basic, x: &Basic, cdir: &Basic) -> P
 pub fn leading_term_rule(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> PolyResult<Option<Basic>> {
     let name: &str = f.class_name();
     let found: Basic = match name {
-        "LambertW" => lambertw(f, x, cdir)?,
+        "LambertW" => lambertw(f, x, logx, cdir)?,
         "Factorial" => factorial(f, x, logx, cdir)?,
         "Binomial" => {
             let rewritten: Basic =

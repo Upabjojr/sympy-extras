@@ -265,8 +265,20 @@ fn branch_point_nseries(
     not_meromorphic: Option<Basic>,
 ) -> R {
     let t: Basic = crate::core::symbol::Dummy::new("t", &[(Predicate::positive, true)]).0;
-    let ser: Basic = nseries(&rewrite_log(&rebuilt(f, &at(&t)?)?)?, &t, 2 * n, None, &Basic::zero())?;
     let fl: Basic = lt(arg1, x)?;
+    let mut terms: i64 = 2 * n;
+    if matches!(f, F::Asin | F::Acos) {
+        // t = sqrt(arg1) is of order x**(m/2): the series in t to t**(2*n/m) (not SymPy's, which goes to
+        // t**(2*n), enough for m >= 1 only: asin(1 - x**(1/3)).series(x, 0, 3) stopped at x**(5/6))
+        let m: Basic = crate::solvers::solvers::as_coeff_exponent(&fl, x)?.1;
+        if matches!(m.head(), Head::Rational { .. })
+            && yes(&m, Predicate::positive)
+            && yes(&sub(&m, &Basic::one())?, Predicate::negative)
+        {
+            terms = crate::core::series::ceiling_int(&div(&int(2 * n), &m)?)?;
+        }
+    }
+    let ser: Basic = nseries(&rewrite_log(&rebuilt(f, &at(&t)?)?)?, &t, terms, None, &Basic::zero())?;
     let g: Basic = div(&sub(arg1, &fl)?, &fl)?;
     if let Some(value) = not_meromorphic {
         if crate::core::meromorphic::is_meromorphic(&g, x, &Basic::zero())? != Some(true) {

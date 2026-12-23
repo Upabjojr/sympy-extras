@@ -378,8 +378,7 @@ fn exp_pow(_: &Basic, args: &[Basic], _: &RewriteHints) -> Out {
 /// 0.22*I`, the value of `fibonacci(3/2)` is `0.92`) (`_fibonacci_of_any`).
 fn fibonacci_of_any(m: &Basic, phi: X, five: X, sign: i64) -> X {
     let k: X = X::of(m);
-    let cosine: X =
-        (X::of(&Basic::pi()) * k.clone()).unary(crate::functions::elementary::trigonometric::cos);
+    let cosine: X = call(F::Cos, X::of(&Basic::pi()) * k.clone());
     let other: X = cosine * pwx(phi.clone(), -k.clone());
     if sign < 0 {
         (pwx(phi, k) - other) / five

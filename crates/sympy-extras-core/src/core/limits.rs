@@ -164,6 +164,62 @@ pub fn limit(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> R {
     doit(&limit_node(e, z, z0, dir)?, false)
 }
 
+/// [`limit`] with the cases of the isolated values of the parameters at
+/// which the limit is another one, before the generic value
+/// (`limit(..., cases=True)`, `crate::series::limitcases`): `limit(x/(x +
+/// b), x, 0)` is `Piecewise((1, Eq(b, 0)), (0, True))`.
+pub fn limit_with_cases(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> R {
+    doit_with_cases(&limit_node(e, z, z0, dir)?, false)
+}
+
+/// `Limit.doit(deep, cases=True)` (`Limit._doit_with_cases`).
+pub fn doit_with_cases(node: &Basic, deep: bool) -> R {
+    let (e, z, z0, dir) = parts(node);
+    let generic: Basic = match doit(node, deep) {
+        Ok(found) => found,
+        Err(err @ PolyError::NotImplemented(_)) if caught(&err, false, true, false) => {
+            // the limit depends on the sign of a parameter (UnknownSignError, "Result depends on the sign of
+            // sign(a)"): split by the signs (the conditions are those of real parameters, so the unevaluated limit
+            // stays for the others); the error stays when they do not decide it either
+            let split: Basic = crate::assumptions::limits::limit(&e, &z, &z0, &dir, &[], None)?;
+            if is_limit(&split) {
+                return Err(err);
+            }
+            let mut parameters: BTreeSet<Basic> = e.free_symbols();
+            parameters.extend(z0.free_symbols());
+            parameters.remove(&z);
+            if matches!(split.head(), Head::Piecewise) && !parameters.iter().all(|s| yes(s, Predicate::extended_real)) {
+                let mut pairs: Vec<(Basic, Basic)> = split
+                    .args()
+                    .iter()
+                    .map(|pair| (pair.args()[0].clone(), pair.args()[1].clone()))
+                    .collect();
+                pairs.push((limit_node(&e, &z, &z0, &dir)?, crate::core::logic::boolean(true)));
+                crate::functions::elementary::piecewise::piecewise(&pairs)?
+            } else {
+                split
+            }
+        }
+        Err(err) => return Err(err),
+    };
+    let at = |point: &crate::special_values::Point| -> PolyResult<Option<Basic>> {
+        let rule: HashMap<Basic, Basic> = point.iter().cloned().collect();
+        let found: R = (|| {
+            limit_with_cases(
+                &crate::core::function::xreplace_evaluated(&e, &rule)?,
+                &z,
+                &crate::core::function::xreplace_evaluated(&z0, &rule)?,
+                &dir,
+            )
+        })();
+        match found {
+            Err(PolyError::Type(_) | PolyError::ZeroDivision(_)) => Ok(None),
+            found => soft(found),
+        }
+    };
+    crate::series::limitcases::limit_cases(&generic, &e, &z, &z0, &at, &[])
+}
+
 fn int_of(e: &Basic) -> PolyResult<Int> {
     match e.as_rational() {
         Some(r) => {
@@ -2388,6 +2444,17 @@ pub fn heuristics(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> PolyResult<Opt
                 return Ok(None);
             }
             r.push(lim);
+        }
+        if e.is_pow()
+            && r.len() == 2
+            && is(&r[1], Predicate::zero) == Some(true)
+            && (is(&r[0], Predicate::zero) == Some(true)
+                || is(&r[0], Predicate::infinite) == Some(true)
+                || has_any(&r[0], &|n| matches!(n.head(), Head::Infinity)))
+        {
+            // not SymPy's: oo**0 and 0**0 are 1 by evaluation, no limit: lucas(1/z)**z at 0, and so the limit of
+            // lucas(n)**(1/n) at oo, was 1 for GoldenRatio (SymPy has the same)
+            return Ok(None);
         }
         if !r.is_empty() {
             let mut value: Basic = crate::core::function::rebuild_evaluated(e, r.clone())?;

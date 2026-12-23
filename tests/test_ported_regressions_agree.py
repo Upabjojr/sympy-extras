@@ -12,8 +12,8 @@ from typing import Any, Callable, Optional
 import pytest
 
 from sympy_extras.core import Integer, Symbol, Tuple
-from sympy_extras.core.expr import Expr
-from sympy_extras.core.logic import BooleanFalse, false, true
+from sympy_extras.core.expr import Expr, to_expr
+from sympy_extras.core.logic import BooleanFalse, BooleanTrue, false, true
 from sympy_extras.matrices import ExprMatrix
 from sympy_extras.matrices.linalg import LinearSolution
 
@@ -63,9 +63,21 @@ def _satisfiable(formula: Any, assumptions: Any = None, domain: Any = None) -> A
     found = _call('sat', Symbol('satisfiable'), formula, Tuple(*_items(assumptions)), _or_none(domain))
     if found is None:
         return None
-    if isinstance(found, BooleanFalse):
-        return False
+    if isinstance(found, (BooleanFalse, BooleanTrue)):
+        return bool(found)
     return {k: v for k, v in found.args}
+
+
+def _limit(e: Any, z: Any, z0: Any, dir: str = '+', cases: bool = False) -> Any:
+    op = Symbol('limit_with_cases' if cases else 'limit')
+    return rc.logic_call('series', [op, e, z, to_expr(z0), Symbol(dir)])
+
+
+def _limit_under(e: Any, x: Any, x0: Any, direction: str = '+', assumptions: Any = None, domain: Any = None,
+                 cases: bool = False) -> Any:
+    assert domain is None
+    op = Symbol('limit_with_cases' if cases else 'limit')
+    return rc.logic_call('assumption_limits', [op, e, x, to_expr(x0), Symbol(direction), Tuple(*_items(assumptions))])
 
 
 def _certified_sign(e: Any) -> Any:
@@ -267,6 +279,11 @@ CASES: list[_Case] = (
     _all('assumptions.tests.test_ask_native', {'ask': _ask}, 'an_inequality_whose_difference_is_a_number_needs_real_sides')
     + _all('assumptions.tests.test_sat_native', {'satisfiable': _satisfiable},
            'a_model_satisfies_the_predicates_and_the_assumptions')
+    + _all('assumptions.tests.test_limits_native', {'limit': _limit_under}, 'limit_cases_under_assumptions')
+    + _all('series.tests.test_limitcases', {'limit': _limit},
+           'limit_stays_generic_by_default limit_cases_of_an_expression_undefined_at_the_point '
+           'limit_cases_of_the_signs_of_an_exponent limit_cases_cascade limit_cases_at_a_nonzero_value '
+           'limit_without_special_values_has_no_cases')
     + _all('assumptions.tests.test_analysis_native', {'certified_sign': _certified_sign},
            'certified_sign_with_a_hidden_zero_under_a_root')
     + _all('assumptions.tests.test_solve_native', _SOLVE, 'radical_inequality_keeps_the_ends_of_its_domain')

@@ -91,8 +91,69 @@ pub fn aseries_rule(f: &Basic, n: i64, args0: &[Basic], x: &Basic, logx: Option<
         Function::BesselI | Function::BesselK | Function::BesselIs | Function::BesselKs => {
             bessel_aseries(f, *g, n, args0, x)?
         }
+        Function::AiryAi | Function::AiryBi => airy_aseries(f, *g == Function::AiryAi, n, args0, x)?,
         _ => return Ok(None),
     }))
+}
+
+/// The asymptotic series of `airyai` (`ai`) or `airybi` at an argument `z`
+/// going to `oo` or `-oo` (DLMF 9.7.5, 9.7.7, 9.7.9, 9.7.11; SymPy has
+/// none): with `zeta = 2/3*w**(3/2)`, `w = |z|` and `u_k = gamma(3k +
+/// 1/2)/(54**k k! gamma(k + 1/2))`, `airyai(z) ~ exp(-zeta)/(2 sqrt(pi)
+/// z**(1/4)) sum (-1)**k u_k/zeta**k` and `airybi(z) ~ exp(zeta)/(sqrt(pi)
+/// z**(1/4)) sum u_k/zeta**k` at `oo`; at `-oo` the oscillating forms of the
+/// even and odd terms (`_airy_asymptotic`, `AiryAi._eval_aseries`,
+/// `AiryBi._eval_aseries`).
+fn airy_aseries(f: &Basic, ai: bool, n: i64, args0: &[Basic], x: &Basic) -> R {
+    use crate::functions::elementary::trigonometric::{cos, sin};
+    use crate::functions::special::gamma_functions::gamma;
+    let z: &Basic = &f.args()[0];
+    let at_oo: bool = is_oo(&args0[0]);
+    let w: Basic = if at_oo {
+        z.clone()
+    } else if matches!(args0[0].head(), Head::NegativeInfinity) {
+        m2(&int(-1), z)?
+    } else {
+        return Err(default(f, args0));
+    };
+    let zeta: Basic = m2(&rational(2, 3)?, &pw(&w, &rational(3, 2)?)?)?;
+    let count: i64 = n.max(1);
+    // the terms sign_k*u_k/zeta**k for the k from first by step
+    let terms = |first: usize, step: usize, sign: &dyn Fn(i64) -> i64| -> R {
+        let mut found: Vec<Basic> = Vec::new();
+        for k in (first as i64..count).step_by(step) {
+            let divisor: Basic = crate::core::mul::mul(&[
+                pw(&int(54), &int(k))?,
+                factorial_of(k)?,
+                gamma(&rational(2 * k + 1, 2)?)?,
+            ])?;
+            let u: Basic = d2(&gamma(&rational(6 * k + 1, 2)?)?, &divisor)?;
+            found.push(crate::core::mul::mul(&[int(sign(k)), u, pw(&zeta, &int(-k))?])?);
+        }
+        crate::core::add::add(&found)
+    };
+    let alternating = |k: i64| if k % 2 == 0 { 1 } else { -1 };
+    let halves = |k: i64| if (k / 2) % 2 == 0 { 1 } else { -1 };
+    let o: Basic = order_in(&pw(&zeta, &int(-count))?, x)?;
+    let root: Basic = m2(&pw(&Basic::pi(), &Basic::half())?, &pw(&w, &rational(1, 4)?)?)?;
+    if at_oo {
+        return if ai {
+            let front: Basic = d2(&exp(&m2(&int(-1), &zeta)?)?, &m2(&int(2), &root)?)?;
+            m2(&front, &a2(&terms(0, 1, &alternating)?, &o)?)
+        } else {
+            m2(&d2(&exp(&zeta)?, &root)?, &a2(&terms(0, 1, &|_| 1)?, &o)?)
+        };
+    }
+    let even: Basic = terms(0, 2, &halves)?;
+    let odd: Basic = terms(1, 2, &halves)?;
+    let phase: Basic = s2(&zeta, &d2(&Basic::pi(), &int(4))?)?;
+    let body: Basic = if ai {
+        a2(&m2(&cos(&phase)?, &even)?, &m2(&sin(&phase)?, &odd)?)?
+    } else {
+        let first: Basic = crate::core::mul::mul(&[int(-1), sin(&phase)?, even])?;
+        a2(&first, &m2(&cos(&phase)?, &odd)?)?
+    };
+    m2(&d2(&int(1), &root)?, &a2(&body, &o)?)
 }
 
 /// The asymptotic series of `Si(z)` at `+oo` and of `Ci(z)` at `+oo` and

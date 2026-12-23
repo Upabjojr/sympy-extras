@@ -382,7 +382,12 @@ pub fn nsimplify(
         };
         if !(tolerance.is_some_and(|t| t != 0.0) || full) {
             let one: Real = crate::core::evalf::real_int(&Int::ONE, 53);
-            if let Some(rat) = crate::identification::pslq(&[xv.clone(), one], 53, 1000, 100) {
+            // (a relation 0*x + 1 = 0 at 15 digits, for a number beyond
+            // 10**15, is no fraction: Rational(-1, 0) raised
+            // ZeroDivisionError on nsimplify(exp(300)), where SymPy keeps the
+            // number)
+            if let Some(rat) = crate::identification::pslq(&[xv.clone(), one], 53, 1000, 100).filter(|rat| rat[0] != 0)
+            {
                 let (a, b) = (rat[0], rat[1]);
                 return Ok(Ok(if a != 1 && a != -1 {
                     Basic::from_rational(rat_from_parts(Int::from(-b), Int::from(a)))

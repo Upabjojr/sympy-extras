@@ -34,7 +34,9 @@ pub type Model = Vec<(Basic, Value)>;
 /// A witness point.
 pub type Witness = Vec<(Basic, Basic)>;
 
-/// The answer of [`satisfiable`].
+/// The answer of [`satisfiable`]. The empty model, of a formula which is
+/// satisfiable with nothing to assign, is Python's `True` (an empty dict
+/// would be falsy); `all_models` has it as an empty model in both.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Sat {
     Model(Model),

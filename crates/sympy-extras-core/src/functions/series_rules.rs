@@ -139,6 +139,12 @@ fn log(e: &Basic) -> R {
 fn accum(lo: i64, hi: i64) -> R {
     crate::core::accumbounds::accum_bounds(&int(lo), &int(hi))
 }
+fn positive_rational(e: &Basic) -> Option<crate::numbers::Rat> {
+    if !matches!(e.head(), Head::Rational { .. }) {
+        return None;
+    }
+    e.as_rational().filter(|r| **r > crate::numbers::Rat::ZERO).cloned()
+}
 fn is_not_ported(e: &PolyError) -> bool {
     matches!(e, PolyError::NotImplemented(m) if m.starts_with(crate::error::NOT_PORTED_PREFIX))
 }
@@ -172,7 +178,13 @@ fn lambertw(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) ->
     }
     let a: Basic = crate::core::series::nseries(&arg(f, 0), x, n, logx, &int(0))?;
     let lt: Basic = crate::core::series::as_leading_term(&a, std::slice::from_ref(x), logx, &int(0))?;
-    let lte: Basic = if lt.is_pow() { lt.args()[1].clone() } else { int(1) };
+    // not SymPy's, which takes the exponent of a power only: the leading term I*sqrt(x) (a product) counted as
+    // of order 1, and LambertW(I*sqrt(x)) was I*sqrt(x) + x + O(x**3) without the terms of x**(3/2), x**2 and
+    // x**(5/2)
+    let mut lte: Basic = crate::solvers::solvers::as_coeff_exponent(&lt, x)?.1;
+    if positive_rational(&lte).is_none() {
+        lte = if lt.is_pow() { lt.args()[1].clone() } else { int(1) };
+    }
     let top: Basic = ceiling(&d2(&int(n), &lte)?)?;
     let top: i64 = int_of(&top)?;
     let mut s: Basic = int(0);
@@ -404,8 +416,48 @@ fn expint_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic)
             )?;
             return Ok(Some(ns0(&a2(&first, &second)?, x, n, logx)?));
         }
+        if !is_integer_node(&nu) {
+            return expint_symbolic_order(&nu, &z, x, n, logx, cdir).map(Some);
+        }
     }
     generic(f, x, n, logx, cdir)
+}
+
+/// `expint(nu, z)` at `z` tending to 0 for an order which is not an integer
+/// (DLMF 8.19.10, `expint(nu, z) = gamma(1 - nu)*z**(nu - 1) -
+/// sum((-z)**k/(k!*(1 - nu + k)))`). SymPy's generic expansion gave
+/// `expint(nu, 0) - z*expint(nu - 1, 0) + ...` (for `nu = 1/3` too), which
+/// lacks the term `gamma(1 - nu)*z**(nu - 1)` and is infinite for `re(nu) <
+/// 1`. At an integer order the expansion has a logarithm at the power `nu -
+/// 1`: an order not known to be no integer raises PoleError
+/// (`_expint_symbolic_order`).
+fn expint_symbolic_order(nu: &Basic, z: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> R {
+    use crate::error::pole_error;
+    if is(nu, Predicate::integer) != Some(false) {
+        return Err(pole_error(&format!(
+            "Cannot expand expint({}, {}) around 0: an integer order has a logarithmic term",
+            nu, z
+        )));
+    }
+    let exponent: Option<crate::numbers::Rat> = leadterm_or_none(z, x)?.and_then(|(_, ex)| positive_rational(&ex));
+    let Some(ex) = exponent else {
+        return Err(pole_error(&format!("Cannot expand expint({}, {}) around 0", nu, z)));
+    };
+    let lead: Basic = crate::core::series::as_leading_term(z, std::slice::from_ref(x), logx, cdir)?;
+    let count: i64 = int_of(&ceiling(&d2(&int(n), &Basic::from_rational(ex))?)?)? + 1;
+    let one_minus_nu: Basic = s2(&int(1), nu)?;
+    let mut regular: Vec<Basic> = Vec::new();
+    for k in 0..count {
+        let divisor: Basic = m2(&factorial(&int(k))?, &a2(&one_minus_nu, &int(k))?)?;
+        regular.push(d2(&neg(&pw(&neg(z)?, &int(k))?)?, &divisor)?);
+    }
+    let nu1: Basic = s2(nu, &int(1))?;
+    let singular: Basic = crate::core::mul::mul(&[
+        gamma(&one_minus_nu)?,
+        pw(&lead, &nu1)?,
+        ns(&pw(&d2(z, &lead)?, &nu1)?, x, n, logx, cdir)?,
+    ])?;
+    a2(&singular, &ns(&add_all(&regular)?, x, n, logx, cdir)?)
 }
 
 fn ei_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> OptR {
@@ -415,9 +467,12 @@ fn ei_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> 
             .preorder()
             .iter()
             .any(|m| matches!(m.head(), Head::Function(Function::ExpPolar | Function::PolarLift)));
-        let negative: bool = yes(&z, Predicate::negative) && !polar;
         let leading: Basic = crate::core::series::as_leading_term(&z, std::slice::from_ref(x), None, cdir)?;
         let c: Basic = crate::solvers::solvers::as_coeff_exponent(&leading, x)?.0;
+        // (not SymPy's: a real argument with a negative leading coefficient is negative near 0 too, where Ei is
+        // real; Ei(sin(x)) from the left, -sin(x) on the positive dummy, had I*pi + EulerGamma + log(-x) + ...)
+        let negative: bool = !polar
+            && (yes(&z, Predicate::negative) || (yes(&z, Predicate::extended_real) && yes(&c, Predicate::negative)));
         if !negative
             && !polar
             && yes(&c, Predicate::extended_real)
@@ -481,12 +536,33 @@ fn li_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> 
     let z: Basic = arg(f, 0);
     let z0: Basic = crate::core::limits::limit(&z, x, &int(0), "+")?;
     if z0 == int(1) {
+        // not SymPy's: as many terms as log(z) ~ x**m needs to reach x**n, and the order term of the first one
+        // left out (SymPy takes n terms whatever m is: li(1 + x**(2/3)) had the term -x**2/24 of log(z)**2 and
+        // lacked x**2/18 of log(z)**3, with O(x**3))
+        let log_z: Basic = log(&z)?;
+        let Some(m) = leadterm_or_none(&log_z, x)?.and_then(|(_, m)| positive_rational(&m)) else {
+            return Ok(Some(f.clone()));
+        };
+        let needed: Basic = d2(&int(n), &Basic::from_rational(m))?;
+        let terms: i64 = n.max(crate::core::series::ceiling_int(&needed)?);
         let mut s: Vec<Basic> = Vec::new();
-        for k in 1..n {
-            s.push(d2(&pw(&log(&z)?, &int(k))?, &m2(&factorial(&int(k))?, &int(k))?)?);
+        for k in 1..terms {
+            s.push(d2(&pw(&log_z, &int(k))?, &m2(&factorial(&int(k))?, &int(k))?)?);
         }
-        let whole: Basic = a2(&a2(&euler_gamma(), &log(&log(&z)?)?)?, &add_all(&s)?)?;
-        return Ok(Some(ns(&whole, x, n, logx, cdir)?));
+        // li(z) = Ei(log(z)) is real on (0, 1), where log(z) < 0: log(-log(z)) there (not SymPy's, which had
+        // li(1 - x) = I*pi + EulerGamma + log(x) + ...); log(x) < 0 near 0 in the coefficient (li(1 +
+        // x*log(x)))
+        let mut loglog: Basic = log(&log_z)?;
+        let minus_log: Basic = crate::core::symbol::Dummy::new("L", &[(Predicate::positive, true)]).0;
+        let leading: Basic = crate::core::series::as_leading_term(&log_z, std::slice::from_ref(x), None, cdir)?;
+        let marked: Basic = crate::core::subs::subs(&leading, &log(x)?, &neg(&minus_log)?)?;
+        let c: Basic = crate::solvers::solvers::as_coeff_exponent(&marked, x)?.0;
+        if yes(&z, Predicate::extended_real) && yes(&c, Predicate::negative) {
+            loglog = log(&neg(&log_z)?)?;
+        }
+        let whole: Basic = a2(&a2(&euler_gamma(), &loglog)?, &add_all(&s)?)?;
+        let remainder: Basic = crate::core::order::order_at_zero(&pw(&log_z, &int(terms))?, x)?;
+        return Ok(Some(a2(&ns(&whole, x, n, logx, cdir)?, &remainder)?));
     }
     if yes(&z0, Predicate::zero) || crate::core::expr::is(&z0, Predicate::finite) != Some(true) {
         return Ok(Some(f.clone()));
@@ -852,6 +928,82 @@ fn bessel_k(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) ->
 
 /// The ported rule of the class of `f` (`rules()[type(f).__name__]`):
 /// `None` when it has none or it falls back.
+/// Whether the second argument `z` of `f(a, z)` tends to 0, `a` free of `x`.
+fn vanishing_argument(a: &Basic, z: &Basic, x: &Basic, cdir: &Basic) -> PolyResult<bool> {
+    if a.has(x) {
+        return Ok(false);
+    }
+    let mut z0: Basic = subs0(z, x)?;
+    if matches!(z0.head(), Head::NaN) {
+        z0 = limit_dir(z, x, cdir)?;
+    }
+    Ok(yes(&z0, Predicate::zero))
+}
+
+/// `lowergamma(a, z)` at an argument `z` tending to 0, `a` free of `x` and
+/// not a pole (DLMF 8.7.1, `z**a*sum((-z)**k/(k!*(a + k)))`; SymPy's generic
+/// expansion by derivatives gave `0**(a - 1)*x`, and PoleError for a number
+/// `a`) (`_lowergamma`).
+fn lowergamma_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> OptR {
+    let (a, z) = (arg(f, 0), arg(f, 1));
+    if !vanishing_argument(&a, &z, x, cdir)? {
+        return Ok(None);
+    }
+    if yes(&a, Predicate::integer) && yes(&a, Predicate::nonpositive) {
+        return Ok(None);
+    }
+    let Some(ex) = leadterm_or_none(&z, x)?.and_then(|(_, ex)| positive_rational(&ex)) else {
+        return Ok(None);
+    };
+    let ex: Basic = Basic::from_rational(ex);
+    // z**a = lead**a*(z/lead)**a, the second factor a power series; the series of the rest to the order of the
+    // whole (for a rational a)
+    let lead: Basic = crate::core::series::as_leading_term(&z, std::slice::from_ref(x), logx, cdir)?;
+    let rational: bool = matches!(a.head(), Head::Rational { .. });
+    let mut shifted: i64 = n;
+    if rational {
+        shifted = int_of(&ceiling(&s2(&int(n), &m2(&ex, &a)?)?)?)?.max(1);
+    }
+    let count: i64 = int_of(&ceiling(&d2(&int(shifted), &ex)?)?)? + 1;
+    let mut terms: Vec<Basic> = Vec::new();
+    for k in 0..count {
+        let divisor: Basic = m2(&factorial(&int(k))?, &a2(&a, &int(k))?)?;
+        terms.push(d2(&pw(&neg(&z)?, &int(k))?, &divisor)?);
+    }
+    let rest: Basic = m2(&pw(&d2(&z, &lead)?, &a)?, &add_all(&terms)?)?;
+    let series: Basic = m2(&pw(&lead, &a)?, &ns(&rest, x, shifted, logx, cdir)?)?;
+    if rational {
+        // (the order distributed and cut at x**n: the series of gamma(a) - lowergamma(a, x) lost its terms after
+        // the first with the order inside the product)
+        return Ok(Some(a2(
+            &crate::core::function::expand_mul(&series, true)?,
+            &order_xn(x, n)?,
+        )?));
+    }
+    Ok(Some(series))
+}
+
+/// `uppergamma(a, z)` at an argument `z` tending to 0, `a` free of `x`
+/// (PoleError before), by DLMF 8.2.3 and 8.4.13, `uppergamma(a, z) =
+/// gamma(a) - lowergamma(a, z)`, `uppergamma(-m, z) = z**(-m)*expint(m + 1,
+/// z)`; `None` for an `a` which may be a pole of `gamma` without being known
+/// to be one (`_uppergamma`).
+fn uppergamma_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> OptR {
+    let (a, z) = (arg(f, 0), arg(f, 1));
+    if !vanishing_argument(&a, &z, x, cdir)? {
+        return Ok(None);
+    }
+    if is_integer_node(&a) && !yes(&a, Predicate::positive) {
+        let integral: Basic = apply(Function::Expint, &[s2(&int(1), &a)?, z.clone()])?;
+        return Ok(Some(ns(&m2(&pw(&z, &a)?, &integral)?, x, n, logx, cdir)?));
+    }
+    if !(is(&a, Predicate::integer) == Some(false) || yes(&a, Predicate::positive)) {
+        return Ok(None);
+    }
+    let lower: Basic = apply(Function::LowerGamma, &[a.clone(), z])?;
+    Ok(Some(ns(&s2(&gamma(&a)?, &lower)?, x, n, logx, cdir)?))
+}
+
 pub fn series_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> OptR {
     match f.class_name() {
         "LambertW" => lambertw(f, x, n, logx, cdir),
@@ -870,6 +1022,8 @@ pub fn series_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Ba
         "Gamma" => gamma_rule(f, x, n, logx, cdir),
         "LogGamma" => loggamma_rule(f, x, n, logx, cdir),
         "Expint" => expint_rule(f, x, n, logx, cdir),
+        "LowerGamma" => lowergamma_rule(f, x, n, logx, cdir),
+        "UpperGamma" => uppergamma_rule(f, x, n, logx, cdir),
         "EiNode" => ei_rule(f, x, n, logx, cdir),
         "Eis" => {
             // PORTED FROM SYMPY: sympy/functions/special/error_functions.py:_eis._eval_nseries

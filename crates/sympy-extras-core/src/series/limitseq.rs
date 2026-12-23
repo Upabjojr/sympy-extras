@@ -2934,6 +2934,14 @@ fn limit_seq_trials(expr: &Basic, n: &Basic, trials: usize, depth: usize) -> Opt
                 return Ok(None);
             }
             differenced = true;
+        } else if limit_inf(&den, n)?
+            .is_some_and(|bound| crate::core::expr::is(&bound, Predicate::finite) == Some(true))
+        {
+            // not SymPy's: nor without sums when the denominator is bounded: fibonacci(n)**(1/n) has the
+            // numerator (GoldenRatio**(2*n) + 1)**(1/n) and the denominator ((2*GoldenRatio - 1)*
+            // GoldenRatio**n)**(1/n), which tends to GoldenRatio, and its limit was 0, that of the quotient of
+            // the differences (SymPy has the same)
+            return Ok(None);
         }
         let one: Basic = Basic::one();
         let num: Basic = difference_delta(&crate::core::function::expand_method(&num)?, n, &one)?;

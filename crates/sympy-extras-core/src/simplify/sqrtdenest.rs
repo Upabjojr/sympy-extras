@@ -252,16 +252,11 @@ fn sqrtdenest0(e: &Basic) -> PolyResult<Basic> {
             let mut e: Basic = e.clone();
             if n.is_pow() && n.args()[0].is_add() {
                 let args: Vec<Basic> = sorted_args(&n.args()[0]);
-                let mut all_integer: bool = args.len() > 2;
-                if all_integer {
-                    for x in &args {
-                        if !is_integer_class(&sq(x)?) {
-                            all_integer = false;
-                            break;
-                        }
-                    }
-                }
-                if all_integer {
+                let squares: Vec<Basic> = args.iter().map(sq).collect::<PolyResult<_>>()?;
+                // Landau's recursion compares the terms: real surds only (a
+                // term 2*I, square -4, raised TypeError on sqrt(1 + sqrt(5) +
+                // 2*I))
+                if args.len() > 2 && squares.iter().all(positive_integer) {
                     if let Some(r) = sqrtdenest_rec(&n)? {
                         return Ok(r);
                     }
@@ -375,6 +370,13 @@ fn sqrtdenest1(e: &Basic, denester: bool) -> PolyResult<Basic> {
     }
     let (a, b, r) = (val[0].clone(), val[1].clone(), val[2].clone());
     let d2: Basic = mexpand(&add(&[sq(&a)?, neg(&mul(&[sq(&b)?, r.clone()])?)?])?)?;
+    if is_rational(&d2) && ![&a, &b, &r].iter().all(|t| is_true(t, Predicate::extended_real)) {
+        // the numerical denestings take sqrt(a + b*sqrt(r)) for real a, b and
+        // r (sqrt(r) is I*sqrt(-r) for a negative r): sqrt(sqrt(I)*(-1 -
+        // I)), a = 0, b = -1 - I, r = I, was 2**(3/4)*(1 + I*sign(-1 -
+        // I))/2, another number
+        return Ok(e.clone());
+    }
     if is_rational(&d2) {
         if is_true(&d2, Predicate::positive) {
             if let Some(z) = sqrt_numeric_denest(&a, &b, &r, &d2)? {

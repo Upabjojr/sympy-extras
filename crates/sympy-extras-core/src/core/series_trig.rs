@@ -217,7 +217,16 @@ pub fn nseries(e: &Basic, f: Function, x: &Basic, n: i64, logx: Option<&Basic>, 
                 .iter()
                 .any(|n| matches!(n.head(), Head::NaN | Head::ComplexInfinity))
             {
-                return Err(pole_error(&format!("Cannot expand {} around 0", e)));
+                // not SymPy's: an argument written as 1/(x*(1 + x**(-2))) is nan at 0 and goes to 0 there
+                // (cos(x/(x**2 + 1)) at oo was a PoleError, and the series went to aseries)
+                let negative: bool = yes(&crate::functions::elementary::complexes::re(cdir)?, Predicate::negative);
+                let side: &str = if negative { "-" } else { "+" };
+                if !yes(
+                    &crate::core::limits::limit(&a, x, &Basic::zero(), side)?,
+                    Predicate::finite,
+                ) {
+                    return Err(pole_error(&format!("Cannot expand {} around 0", e)));
+                }
             }
             application_nseries(e, x, n, logx, cdir, Some(true))
         }

@@ -63,6 +63,9 @@ FPS: list[tuple[str, str, dict[str, Any]]] = [
     ('truncate', 'x/(1 - x - x**2)', {'full': True}),
     ('truncate', '1/(x**2 + 2*x + 2)', {'full': True}),
     ('truncate', '1/(x**2 + x + 1)', {}),
+    # as many initial values as the order of the recurrence
+    ('truncate', '1/(1 + x**2 + x**4)', {}),
+    ('truncate', '1/(1 - x**2 + x**4)', {}),
     ('truncate', '1/(x**2 + x + 1)', {'full': True}),
     ('truncate', 'log(1 + x)', {'x0': 2}),
     ('truncate', 'log(1 + x)', {'x0': 2, 'dir': -1}),

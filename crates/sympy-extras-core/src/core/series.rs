@@ -317,6 +317,8 @@ const OWN_NSERIES: &[&str] = &[
     "LiNode",
     "LogGamma",
     "OffsetLiNode",
+    "LowerGamma",
+    "UpperGamma",
     "PolyGamma",
     "PolyLog",
     "ShiNode",
@@ -552,6 +554,16 @@ pub(crate) fn eval_as_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, c
         Head::Function(f) if super::series_inverse::is_inverse(*f) => {
             super::series_inverse::leading_term(e, *f, x, logx, cdir)
         }
+        Head::Function(Function::Sinc) => {
+            // the leading term of sin(arg)/arg (none before here nor in SymPy: limit(sinc(x), x, 0)
+            // raised NotImplementedError)
+            let arg: &Basic = &e.args()[0];
+            if is(&subs(arg, x, &Basic::zero())?, Predicate::zero) != Some(false) {
+                let quotient: Basic = div(&crate::functions::elementary::trigonometric::sin(arg)?, arg)?;
+                return lt(&quotient, x, logx, cdir);
+            }
+            Ok(e.clone())
+        }
         Head::Function(_) => {
             // the class methods _eval_as_leading_term of LerchPhi and PolyLog (that of PolyLog is its arm of
             // leading_term_rule; Zeta, whose SymPy class has a method, goes there below)
@@ -567,17 +579,7 @@ pub(crate) fn eval_as_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, c
                     return Ok(found);
                 }
             }
-            if let Some(regular) = crate::functions::regular_form(e, x)? {
-                return lt(&regular, x, logx, cdir);
-            }
-            let name: String = class_name(e);
-            if OWN_LEADING_TERM.contains(&name.as_str()) {
-                // the ported rules of the classes without a method of their own
-                if let Some(found) = crate::functions::leading_terms::leading_term_rule(e, x, logx, cdir)? {
-                    return Ok(found);
-                }
-            }
-            generic_leading_term(e, x, logx, cdir)
+            function_leading_term(e, x, logx, cdir)
         }
         Head::Undefined(_) => Ok(e.clone()),
         Head::Subs => {
@@ -623,6 +625,44 @@ pub(crate) fn eval_as_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, c
         _ if e.is_atom() => Ok(e.clone()),
         _ => Err(not_ported(&format!("the leading term of {}", e.class_name()))),
     }
+}
+
+/// `DefinedFunction._eval_as_leading_term`: the rule of the class, or the
+/// value at the limits of the arguments when they tend to them faster than
+/// any power of `x`.
+fn function_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
+    let found: Basic = match dispatched_leading_term(e, x, logx, cdir) {
+        Ok(found) => found,
+        Err(err @ PolyError::Pole(_)) => {
+            return match flat_leading_term(e, x, logx, cdir)? {
+                Some(flat) => Ok(flat),
+                None => Err(err),
+            };
+        }
+        Err(err) => return Err(err),
+    };
+    if matches!(found.head(), Head::NaN) && e.has(x) {
+        // (the leading term of gamma(1 + exp(-1/x)) was nan)
+        if let Some(flat) = flat_leading_term(e, x, logx, cdir)? {
+            return Ok(flat);
+        }
+    }
+    Ok(found)
+}
+
+/// `DefinedFunction._dispatched_leading_term`.
+fn dispatched_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
+    if let Some(regular) = crate::functions::regular_form(e, x)? {
+        return lt(&regular, x, logx, cdir);
+    }
+    let name: String = class_name(e);
+    if OWN_LEADING_TERM.contains(&name.as_str()) {
+        // the ported rules of the classes without a method of their own
+        if let Some(found) = crate::functions::leading_terms::leading_term_rule(e, x, logx, cdir)? {
+            return Ok(found);
+        }
+    }
+    generic_leading_term(e, x, logx, cdir)
 }
 
 /// The verdicts of [`equation_near_zero`].
@@ -868,7 +908,14 @@ fn node_generic_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir
     if is(&z0, Predicate::finite) == Some(false) {
         return Ok(None);
     }
-    Ok(Some(derivative_series(e, x, n, logx, Some(cdir))?))
+    Ok(Some(derivative_series(
+        e,
+        x,
+        n,
+        logx,
+        cdir,
+        Some(std::slice::from_ref(&z0)),
+    )?))
 }
 
 /// The side of the limits of the arguments in the generic expansion: `-`
@@ -1147,21 +1194,37 @@ pub(crate) fn generic_leading_term_pub(f: &Basic, x: &Basic, logx: Option<&Basic
 /// left was `zeta(13/3)`, SymPy has the same) (`_generic_leading_term`).
 fn generic_leading_term(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
     let o: Basic = order_at_zero(&Basic::one(), x)?;
+    let mut leads: Vec<Basic> = Vec::new();
     for a in f.args() {
-        let l: Basic = lt(a, x, logx, &Basic::zero())?;
-        if l.free_symbols().contains(x) && crate::core::order::contains(&o, &l)? == Some(true) {
+        if crate::core::expr::is_expr(a) {
+            leads.push(lt(a, x, logx, &Basic::zero())?);
+        }
+    }
+    for l in &leads {
+        if l.free_symbols().contains(x) && crate::core::order::contains(&o, l)? == Some(true) {
+            if let Some(found) = leading_term_by_series(f, x, logx, cdir)? {
+                return Ok(found);
+            }
             return Err(not_implemented(&format!(
                 "{} has no _eval_as_leading_term routine",
                 f.class_name()
             )));
         }
     }
-    if let Some(value) = value_at(f, x, &Basic::zero())? {
-        if unknown_value(f, x, &value)? {
+    let value: Option<Basic> = value_at(f, x, &Basic::zero())?;
+    if let Some(value) = &value {
+        if unknown_value(f, x, value)? {
             return Err(not_implemented(&format!(
                 "{} has no value at this point",
                 f.class_name()
             )));
+        }
+    }
+    let singular: bool = value.as_ref().is_some_and(|v| is(v, Predicate::finite) == Some(false));
+    if !f.free_symbols().is_empty() && (singular || infinite_argument(f, x, &leads)?) {
+        // a singularity at the point (elliptic_k(1 - x), loggamma(1/x)): the node was its own leading term
+        if let Some(found) = leading_term_by_series(f, x, logx, cdir)? {
+            return Ok(found);
         }
     }
     let mut sided: Vec<Basic> = Vec::new();
@@ -1182,6 +1245,324 @@ fn generic_leading_term(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic
         return crate::core::function::rebuild_evaluated(f, sided);
     }
     Ok(f.clone())
+}
+
+thread_local! {
+    /// The depth of the leading terms being found from series, bounded (a
+    /// series which asks for the leading term of the function again does not
+    /// recurse without end) (`_LEADING_BY_SERIES`).
+    static LEADING_BY_SERIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+const MAX_LEADING_BY_SERIES: usize = 3;
+
+/// The depth put back at the end of the scope, a panic of a time limit
+/// included.
+struct LeadingBySeries(usize);
+
+impl LeadingBySeries {
+    fn deeper() -> LeadingBySeries {
+        let depth: usize = LEADING_BY_SERIES.with(|d| d.get());
+        LEADING_BY_SERIES.with(|d| d.set(depth + 1));
+        LeadingBySeries(depth)
+    }
+}
+
+impl Drop for LeadingBySeries {
+    fn drop(&mut self) {
+        LEADING_BY_SERIES.with(|d| d.set(self.0));
+    }
+}
+
+/// The functions whose leading term at an argument going to an infinity is
+/// that of their asymptotic series (the others, and the helpers of the
+/// Gruntz algorithm, `_besseli`, `_erfs`, ..., stay their own leading terms)
+/// (`_LEADING_BY_ASERIES`).
+const LEADING_BY_ASERIES: &[&str] = &["LogGamma", "Expint", "AiryAi", "AiryBi"];
+
+/// Whether an argument of `f` goes to an infinity at `x = 0` where `f` has
+/// an asymptotic series of its own whose leading term is taken
+/// (`_infinite_argument`).
+fn infinite_argument(f: &Basic, x: &Basic, leads: &[Basic]) -> PolyResult<bool> {
+    if !LEADING_BY_ASERIES.contains(&class_name(f).as_str()) {
+        return Ok(false);
+    }
+    let o: Basic = order_at_zero(&Basic::one(), x)?;
+    for a in leads {
+        if a.free_symbols().contains(x) && crate::core::order::contains(&o, a)? != Some(true) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The variable `x` on the side `cdir` of 0: negative or positive.
+fn side_dummy(cdir: &Basic) -> Basic {
+    if side_of(cdir) == "-" {
+        Dummy::new("x", &[(Predicate::negative, true)]).0
+    } else {
+        positive_dummy("x")
+    }
+}
+
+fn replaced(e: &Basic, old: &Basic, new: &Basic) -> R {
+    let rule: std::collections::HashMap<Basic, Basic> = [(old.clone(), new.clone())].into_iter().collect();
+    crate::core::function::xreplace_evaluated(e, &rule)
+}
+
+/// The leading term of `f` at `x = 0` as that of its series, for the
+/// functions without a rule of their own (the leading term of `polylog(2,
+/// x)`, `loggamma(x)`, `elliptic_k(x)` at 0 raised NotImplementedError, that
+/// of `elliptic_k(1 - x)` was the node); `None` when no series is found (an
+/// oscillation, `sin(1/x)`) or its terms do not start before the fourth
+/// order (`_leading_term_by_series`).
+fn leading_term_by_series(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> PolyResult<Option<Basic>> {
+    if LEADING_BY_SERIES.with(|d| d.get()) >= MAX_LEADING_BY_SERIES {
+        return Ok(None);
+    }
+    // on the side of cdir, as series does (li(1 - x) for a symbol x of no sign has I*pi + log(x) + ...)
+    let side: Basic = side_dummy(cdir);
+    let _depth: LeadingBySeries = LeadingBySeries::deeper();
+    let found: Option<Basic> = leading_term_on_side(&replaced(f, x, &side)?, &side, logx, cdir, &class_name(f))?;
+    found.map(|t| replaced(&t, &side, x)).transpose()
+}
+
+/// [`leading_term_by_series`] on a variable of a sign
+/// (`_leading_term_on_side`).
+fn leading_term_on_side(
+    f: &Basic,
+    x: &Basic,
+    logx: Option<&Basic>,
+    cdir: &Basic,
+    cls: &str,
+) -> PolyResult<Option<Basic>> {
+    for n in [1, 2, 4] {
+        let series: Basic = match eval_nseries(f, x, n, logx, cdir) {
+            Ok(series) => series,
+            Err(PolyError::ZeroDivision(_)) => return Ok(None),
+            Err(err) if caught(&err, true, true, true, true) => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        if series == *f || has_any(&series, &|t| matches!(t.head(), Head::Subs | Head::Derivative)) {
+            return Ok(None);
+        }
+        let terms: Basic = without_orders(&series)?;
+        if yes(&terms, Predicate::zero) || terms == Basic::zero() {
+            continue;
+        }
+        let lead: Basic = match lt(&terms, x, logx, cdir) {
+            Ok(lead) => lead,
+            Err(PolyError::Pole(_)) => {
+                // an exponential with an essential singularity (airyai(1/x)): a single term is its own
+                if terms.is_add() {
+                    return Ok(None);
+                }
+                terms
+            }
+            // (the terms not ordered: gamma(1 - n)*x**(n - 1) - 1/(1 - n) for a symbolic n)
+            Err(err) if caught(&err, true, true, true, false) => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        if has_any(&lead, &|t| {
+            crate::core::accumbounds::is_bounds(t) || (matches!(t.head(), Head::Function(_)) && class_name(t) == cls)
+        }) {
+            // (an oscillation, airyai(-1/x): its bounds are no leading term; the function at the point
+            // itself, where the generic series put its value at a pole: lowergamma(h, z) at h = 0 had the
+            // leading term lowergamma(0, z), and the Laplace transform of b/(t + a) was -oo)
+            return Ok(None);
+        }
+        return Ok(Some(lead));
+    }
+    Ok(None)
+}
+
+/// `e` with its order terms dropped, inside products and powers too
+/// (`(1 + O(x))*exp(-1/x)*x` is `x*exp(-1/x)`) (`_without_orders`).
+fn without_orders(e: &Basic) -> R {
+    if is_order(e) {
+        return Ok(Basic::zero());
+    }
+    if !has_any(e, &is_order) {
+        return Ok(e.clone());
+    }
+    let parts = || -> PolyResult<Vec<Basic>> { e.args().iter().map(without_orders).collect() };
+    match e.head() {
+        Head::Add => add(&parts()?),
+        Head::Mul => mul(&parts()?),
+        Head::Pow => pow(&without_orders(&e.args()[0])?, &without_orders(&e.args()[1])?),
+        _ => Ok(e.clone()),
+    }
+}
+
+fn has_nan_or_zoo(e: &Basic) -> bool {
+    has_any(e, &|t| matches!(t.head(), Head::NaN | Head::ComplexInfinity))
+}
+
+/// `f` at the limits `args0` of its arguments plus `O(x**n)` when every
+/// argument tends to its limit faster than any power of `x` (its series is
+/// an order term, as that of `exp(-1/x)`); `None` otherwise
+/// (`_flat_arguments_nseries`). `args0` has one entry for every argument
+/// which is an expression.
+fn flat_arguments_nseries(
+    f: &Basic,
+    x: &Basic,
+    n: i64,
+    logx: Option<&Basic>,
+    cdir: &Basic,
+    args0: &[Basic],
+) -> PolyResult<Option<Basic>> {
+    let mut values: Vec<Basic> = Vec::new();
+    let mut i: usize = 0;
+    for a in f.args() {
+        if !crate::core::expr::is_expr(a) {
+            values.push(a.clone());
+            continue;
+        }
+        let limit_value: &Basic = &args0[i];
+        i += 1;
+        if !a.has(x) {
+            values.push(a.clone());
+            continue;
+        }
+        let s: Basic = match nseries(a, x, n, logx, cdir) {
+            Ok(s) => remove_o(&s)?,
+            Err(err) if caught(&err, true, true, true, true) => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        if s.has(x) || limit_value.has(x) || !yes(limit_value, Predicate::finite) {
+            return Ok(None);
+        }
+        if !yes(&sub(&s, limit_value)?, Predicate::zero) {
+            return Ok(None);
+        }
+        values.push(limit_value.clone());
+    }
+    let value: Basic = crate::core::function::rebuild_evaluated(f, values)?;
+    if !crate::core::expr::is_expr(&value) || is(&value, Predicate::finite) == Some(false) || has_nan_or_zoo(&value) {
+        return Ok(None);
+    }
+    Ok(Some(add(&[value, order_at_zero(&pow(x, &int(n))?, x)?])?))
+}
+
+/// The finite limits of the arguments of `f` at `x = 0` from the side
+/// `cdir`, `None` when one is infinite or not found (`_flat_limits`).
+fn flat_limits(f: &Basic, x: &Basic, cdir: &Basic) -> PolyResult<Option<Vec<Basic>>> {
+    let mut limits: Vec<Basic> = Vec::new();
+    for a in f.args() {
+        if !crate::core::expr::is_expr(a) {
+            continue;
+        }
+        let value: Basic = if a.has(x) {
+            match crate::core::limits::limit(a, x, &Basic::zero(), side_of(cdir)) {
+                Ok(value) => value,
+                Err(err) if caught(&err, true, true, true, true) => return Ok(None),
+                Err(err) => return Err(err),
+            }
+        } else {
+            a.clone()
+        };
+        if !yes(&value, Predicate::finite) || value.has(x) {
+            return Ok(None);
+        }
+        limits.push(value);
+    }
+    Ok(Some(limits))
+}
+
+/// [`flat_arguments_nseries`] at the limits of the arguments
+/// (`_flat_limits_nseries`).
+fn flat_limits_nseries(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> PolyResult<Option<Basic>> {
+    let Some(limits) = flat_limits(f, x, cdir)? else {
+        return Ok(None);
+    };
+    flat_arguments_nseries(f, x, n, logx, cdir, &limits)
+}
+
+/// The leading term of `f` whose arguments tend to their limits faster than
+/// any power of `x` (`exp(-1/x)`): the value at the limits when it is not 0,
+/// else, for one such argument, the leading term of `f` in it with the
+/// argument put back (`besselj(1, exp(-1/x))` is `exp(-1/x)/2`)
+/// (`_flat_leading_term`).
+fn flat_leading_term(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> PolyResult<Option<Basic>> {
+    let Some(flat) = flat_limits_nseries(f, x, 1, logx, cdir)? else {
+        return Ok(None);
+    };
+    let value: Basic = remove_o(&flat)?;
+    if !(yes(&value, Predicate::zero) || value == Basic::zero()) {
+        return Ok(Some(value));
+    }
+    let moving: Vec<usize> = (0..f.args().len())
+        .filter(|i| crate::core::expr::is_expr(&f.args()[*i]) && f.args()[*i].has(x))
+        .collect();
+    let [i] = moving.as_slice() else {
+        return Ok(None);
+    };
+    let Some(limits) = flat_limits(f, x, cdir)? else {
+        return Ok(None);
+    };
+    let mut at: Vec<Basic> = f.args().to_vec();
+    let argument: Basic = at[*i].clone();
+    // (the limits are those of the arguments which are expressions, as in Python, indexed by the argument)
+    let Some(end) = limits.get(*i).cloned() else {
+        return Ok(None);
+    };
+    // the side from which the argument reaches its limit (frac(2 - exp(-1/x)) tends to 1, from below 2)
+    let offset: Basic = replaced(&sub(&argument, &end)?, x, &side_dummy(cdir))?;
+    if !yes(&offset, Predicate::extended_real) || is(&offset, Predicate::zero) != Some(false) {
+        return Ok(None);
+    }
+    let direction: Basic = if yes(&offset, Predicate::positive) {
+        Basic::one()
+    } else if yes(&offset, Predicate::negative) {
+        Basic::negative_one()
+    } else {
+        return Ok(None);
+    };
+    let u: Basic = positive_dummy("u");
+    at[*i] = add(&[end.clone(), mul(&[direction.clone(), u.clone()])?])?;
+    let lead: Basic =
+        match crate::core::function::rebuild_evaluated(f, at).and_then(|g| lt(&g, &u, None, &Basic::zero())) {
+            Ok(lead) => lead,
+            Err(err) if caught(&err, true, true, true, true) => return Ok(None),
+            Err(err) => return Err(err),
+        };
+    let cls: String = class_name(f);
+    if has_nan_or_zoo(&lead)
+        || has_any(&lead, &|t| {
+            matches!(t.head(), Head::Function(_)) && class_name(t) == cls
+        })
+    {
+        return Ok(None);
+    }
+    Ok(Some(subs(&lead, &u, &mul(&[direction, sub(&argument, &end)?])?)?))
+}
+
+/// Whether an argument of `f` has a series at `x = 0` with a fractional
+/// power of `x` or a logarithm of `x` below `x**n` (`_not_power_series`).
+fn not_power_series(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> PolyResult<bool> {
+    for a in f.args() {
+        if !(crate::core::expr::is_expr(a) && a.has(x)) {
+            continue;
+        }
+        let body: Basic = match nseries(a, x, n, logx, cdir) {
+            Ok(s) => remove_o(&s)?,
+            Err(err) if caught(&err, true, true, true, true) => return Ok(false),
+            Err(err) => return Err(err),
+        };
+        for t in terms_of(&expand(&body)?) {
+            let (coeff, exponent) = crate::solvers::solvers::as_coeff_exponent(&t, x)?;
+            let whole: bool = matches!(
+                exponent.head(),
+                Head::Rational {
+                    integer_class: true,
+                    ..
+                }
+            );
+            if !whole || coeff.has(x) || has_logarithm_of(&t, x) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Whether the `value` of `f` at `x = 0` is a node without a number, while
@@ -1300,6 +1681,28 @@ fn add_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) ->
     }
     if is_zero != Some(true) && new_expr.is_add() && vanishing(&new_expr, x)? {
         is_zero = Some(true);
+    }
+    if is_zero.is_none()
+        && new_expr.has(x)
+        && is(x, Predicate::positive).is_none()
+        && is(x, Predicate::negative).is_none()
+        && (yes(cdir, Predicate::zero) || yes(cdir, Predicate::extended_real))
+    {
+        // not SymPy's: the terms cancel on the side of the expansion only (x**(-1/3) - (1/x)**(1/3) is 0 for
+        // x > 0): the leading term of (1/x + 1)**(1/3) - (1/x)**(1/3) was (x**(1/3)*(1/x)**(1/3) - 1)/x**(1/3),
+        // which is 0 for x > 0 and does not tend to 0 for x < 0 (SymPy has the same)
+        let side: Basic = side_dummy(cdir);
+        let mut on_side: Basic = subs(&new_expr, x, &side)?;
+        if is(&on_side, Predicate::zero).is_none() {
+            on_side = cancel(&crate::simplify::trigsimp::trigsimp(
+                &on_side,
+                crate::simplify::trigsimp::Method::Matching,
+            )?)?;
+        }
+        if yes(&on_side, Predicate::zero) {
+            // the leading term of the sum on that side, in x again
+            return subs(&lt(&subs(&old, x, &side)?, &side, logx, cdir)?, &side, x);
+        }
     }
     if is_zero == Some(true) {
         // the terms cancelled: the leading term of the series
@@ -1462,11 +1865,41 @@ fn exp_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) ->
     }
     if matches!(arg0.head(), Head::NaN) {
         arg0 = limit_lite(&arg, x, &Basic::zero())?;
+    } else if unresolved_leading_term(&arg, x)? {
+        // not SymPy's: a leading term which is not c*x**e (that of x*log(catalan(1/x)) is itself) has no value
+        // by substitution: 0*log(catalan(zoo)) is 0, and the limit of catalan(n)**(1/n) at oo was 1 for 4
+        // (SymPy has the same)
+        let re_cdir: Basic = crate::functions::elementary::complexes::re(cdir)?;
+        let side: &str = if yes(&re_cdir, Predicate::negative) { "-" } else { "+" };
+        let found: Basic = crate::core::limits::limit(&arg, x, &Basic::zero(), side)?;
+        if !yes(&found, Predicate::finite) || found.has(x) {
+            return Err(pole_error(&format!("Cannot expand {} around 0", e)));
+        }
+        arg0 = found;
     }
     if is(&arg0, Predicate::infinite) == Some(false) {
         return exp(&arg0);
     }
     Err(pole_error(&format!("Cannot expand {} around 0", e)))
+}
+
+/// Whether the leading term `lead` has a term which is not
+/// `c*x**e*log(x)**k` with `c` free of `x` (`_unresolved_leading_term`).
+fn unresolved_leading_term(lead: &Basic, x: &Basic) -> PolyResult<bool> {
+    for t in terms_of(lead) {
+        let (coeff, _) = crate::solvers::solvers::as_coeff_exponent(&t, x)?;
+        for factor in factors_of(&coeff) {
+            let base: Basic = if factor.is_pow() {
+                factor.args()[0].clone()
+            } else {
+                factor.clone()
+            };
+            if base.has(x) && !(is_log_of(&base, x) && base.args()[0] == *x) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn positive_dummy(name: &str) -> Basic {
@@ -1807,32 +2240,14 @@ pub fn eval_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &B
             if let Some(found) = crate::functions::special::polynomials::hermite_nseries(e, x, n, logx, cdir)? {
                 return Ok(found);
             }
-            if let Some(regular) = crate::functions::regular_form(e, x)? {
-                return eval_nseries(&regular, x, n, logx, cdir);
+            match dispatched_nseries(e, x, n, logx, cdir) {
+                Err(err @ PolyError::Pole(_)) => {
+                    // an argument tending to its limit faster than any power (besselj(0, exp(-1/x)) raised
+                    // PoleError)
+                    flat_limits_nseries(e, x, n, logx, cdir)?.ok_or(err)
+                }
+                found => found,
             }
-            let name: String = class_name(e);
-            if OWN_NSERIES.contains(&name.as_str()) {
-                if let Some(found) = crate::functions::series_rules::series_rule(e, x, n, logx, cdir)? {
-                    return Ok(found);
-                }
-                if name == "Max" || name == "Min" {
-                    // Expr._eval_nseries: no routine in the Python either
-                    return Err(PolyError::NotImplemented(format!(
-                        "The _eval_nseries method should be added to {} to give terms up to O(x**n) at x=0 from the \
-                         positive direction so it is available when limits are needed",
-                        name
-                    )));
-                }
-                if !SERIES_RULES.contains(&name.as_str()) {
-                    return Err(not_ported(&format!("the series of {}", name)));
-                }
-            }
-            if GENERIC_NSERIES.contains(&name.as_str()) {
-                if let Some(found) = generic_function_nseries(e, x, n, logx, cdir)? {
-                    return Ok(found);
-                }
-            }
-            application_nseries(e, x, n, logx, cdir, Some(!NOT_ONE_ARGUMENT.contains(&name.as_str())))
         }
         Head::Undefined(u) => {
             let one: Option<bool> = u.nargs.as_ref().map(|v| v.len() == 1 && v[0] == 1);
@@ -1888,6 +2303,36 @@ pub fn eval_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &B
     }
 }
 
+/// `DefinedFunction._dispatched_nseries`.
+fn dispatched_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> R {
+    if let Some(regular) = crate::functions::regular_form(e, x)? {
+        return eval_nseries(&regular, x, n, logx, cdir);
+    }
+    let name: String = class_name(e);
+    if OWN_NSERIES.contains(&name.as_str()) {
+        if let Some(found) = crate::functions::series_rules::series_rule(e, x, n, logx, cdir)? {
+            return Ok(found);
+        }
+        if name == "Max" || name == "Min" {
+            // Expr._eval_nseries: no routine in the Python either
+            return Err(PolyError::NotImplemented(format!(
+                "The _eval_nseries method should be added to {} to give terms up to O(x**n) at x=0 from the \
+                 positive direction so it is available when limits are needed",
+                name
+            )));
+        }
+        if !SERIES_RULES.contains(&name.as_str()) {
+            return Err(not_ported(&format!("the series of {}", name)));
+        }
+    }
+    if GENERIC_NSERIES.contains(&name.as_str()) {
+        if let Some(found) = generic_function_nseries(e, x, n, logx, cdir)? {
+            return Ok(found);
+        }
+    }
+    application_nseries(e, x, n, logx, cdir, Some(!NOT_ONE_ARGUMENT.contains(&name.as_str())))
+}
+
 fn uniquely_named_symbol(name: &str, e: &Basic) -> Basic {
     let names: Vec<String> = e
         .atoms(Some(&|n: &Basic| n.is_symbol()))
@@ -1905,11 +2350,12 @@ fn uniquely_named_symbol(name: &str, e: &Basic) -> Basic {
 }
 
 /// The series of a function by its derivatives at zero (the general
-/// algorithm, `sin(x + 1)`, `f(x)`). With the direction `generic` the
+/// algorithm, `sin(x + 1)`, `f(x)`). With the limits `generic` of the
+/// arguments the
 /// expansion of [`generic_function_nseries`], which refuses the values which
 /// are not known and composes the series where a derivative is infinite;
 /// without it that of an application.
-fn derivative_series(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, generic: Option<&Basic>) -> R {
+fn derivative_series(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic, generic: Option<&[Basic]>) -> R {
     let expanded: Basic = expand(f)?;
     if *f != expanded {
         return nseries(&expanded, x, n, logx, &Basic::zero());
@@ -1919,11 +2365,27 @@ fn derivative_series(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, generic
         e = crate::core::function::rebuild_evaluated(&e, vec![cancel(&e.args()[0])?])?;
     }
     let term: Basic = subs(&e, x, &Basic::zero())?;
+    if let Some(args0) = generic {
+        if has_nan_or_zoo(&term) && !matches!(term.head(), Head::NaN | Head::ComplexInfinity) {
+            // not SymPy's: an argument with no value at 0 (exp(-1/x)), whose limit is finite; the series of
+            // elliptic_k(exp(-1/x)) was elliptic_k(polar_lift(nan)) + O(x**2)
+            return flat_arguments_nseries(f, x, n, logx, cdir, args0)?
+                .ok_or_else(|| pole_error(&format!("Cannot expand {} around 0", f)));
+        }
+    }
     if is(&term, Predicate::finite) == Some(false)
         || matches!(term.head(), Head::NaN)
         || (generic.is_some() && unknown_value(f, x, &term)?)
     {
         return Err(pole_error(&format!("Cannot expand {} around 0", f)));
+    }
+    if not_power_series(f, x, n, logx, cdir)? {
+        // not SymPy's: the Taylor series in x needs an argument with a power series in x; with zeta(2 +
+        // x**(3/2)) to O(x**2) the first derivative was 0 at 0, the second (infinite) was not reached, and the
+        // series was pi**2/6 + O(x**2) (SymPy has the same); sin(1 + x**(3/2)) was sin(1) + O(x**2)
+        if let Some(composed) = composed_nseries(f, x, n, logx, cdir)? {
+            return Ok(composed);
+        }
     }
     let mut result: Basic = term;
     let mut fact: Int = Int::ONE;
@@ -1936,7 +2398,7 @@ fn derivative_series(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, generic
         if matches!(value.head(), Head::NaN) {
             value = limit_lite(&e, &xi, &Basic::zero())?;
         }
-        if let Some(cdir) = generic {
+        if generic.is_some() {
             if is(&value, Predicate::finite) == Some(false)
                 || value
                     .preorder()
@@ -2193,6 +2655,8 @@ const SERIES_RULES: &[&str] = &[
     "CiNode",
     "ShiNode",
     "ChiNode",
+    "LowerGamma",
+    "UpperGamma",
 ];
 
 pub(crate) fn generic_function_nseries_pub(
@@ -2226,7 +2690,7 @@ fn generic_function_nseries(
     }
     let one_argument: bool = !NOT_ONE_ARGUMENT.contains(&class_name(f).as_str());
     if !one_argument || args0[0] != Basic::zero() {
-        return Ok(Some(derivative_series(f, x, n, logx, Some(cdir))?));
+        return Ok(Some(derivative_series(f, x, n, logx, cdir, Some(&args0))?));
     }
     let at_zero: Basic = crate::core::function::rebuild_evaluated(f, vec![Basic::zero()])?;
     if at_zero
@@ -2320,7 +2784,7 @@ pub(crate) fn application_nseries(
     x: &Basic,
     n: i64,
     logx: Option<&Basic>,
-    _cdir: &Basic,
+    cdir: &Basic,
     one_argument: Option<bool>,
 ) -> R {
     let args0: Vec<Basic> = f
@@ -2336,7 +2800,7 @@ pub(crate) fn application_nseries(
     }
     let more_than_one: bool = !matches!(f.head(), Head::Function(_)) && f.args().len() > 1;
     if one_argument != Some(true) || !is_zero_number(&args0[0]) || more_than_one {
-        return derivative_series(f, x, n, logx, None);
+        return derivative_series(f, x, n, logx, cdir, None);
     }
     taylor_series(f, x, n, logx)
 }
@@ -2500,7 +2964,16 @@ fn mul_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic)
                 Basic::zero()
             };
             let n1: i64 = ceiling_int(&add(&[nn.clone(), neg(&n0)?, m_])?)?;
-            let series: Basic = nseries(t, x, n1, logx, cdir)?;
+            let mut series: Basic = nseries(t, x, n1, logx, cdir)?;
+            if terms_of(&series)
+                .iter()
+                .any(|term| term.is_mul() && term.args().iter().any(|f| f.is_add() && f.has(x)))
+            {
+                // not SymPy's: a series written as a product with a sum (the asymptotic series of _besseli,
+                // sqrt(2)*(sqrt(w) - 3*w**(3/2)/8)/(2*sqrt(pi)) + O(w**(5/2))) distributed, the terms below being
+                // read one by one (only its leading term was kept)
+                series = expand_mul(&series)?;
+            }
             if let Some(ns) = getn(&series)? {
                 if less(&ns, &int(n1))? {
                     nn = sub(&nn, &sub(&int(n1), &ns)?)?;
@@ -3121,7 +3594,29 @@ fn pow_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic)
             }
         }
     }
-    let gpoly: Basic = remove_o(&eval_nseries(&g, x, ceiling_int(&maxpow)?, logx, cdir)?)?;
+    let mut gseries: Basic = eval_nseries(&g, x, ceiling_int(&maxpow)?, logx, cdir)?;
+    // not SymPy's: an nseries may stop short of the order asked for (the series of Shi(sqrt(x)) to O(x**4) is
+    // sqrt(x) + x**(3/2)/18 + O(x**2)); the order of g is asked for until it reaches maxpow, and the expansion
+    // is known to that of g only when it does not. Its order term was dropped: 1/Shi(sqrt(x)) was 1/sqrt(x) -
+    // sqrt(x)/18 + x**(3/2)/324 + ... + O(x**3), the geometric series of 1/(sqrt(x) + x**(3/2)/18)
+    let falls_short = |got: &Option<Basic>| -> PolyResult<bool> {
+        match got {
+            Some(v) if crate::core::assumptions::is_number(v) => less(v, &maxpow),
+            _ => Ok(false),
+        }
+    };
+    let mut gotn: Option<Basic> = getn(&gseries)?;
+    let mut more: i64 = 1;
+    while falls_short(&gotn)? && more <= 8 {
+        gseries = eval_nseries(&g, x, ceiling_int(&maxpow)? + more, logx, cdir)?;
+        gotn = getn(&gseries)?;
+        more += 1;
+    }
+    let short: bool = falls_short(&gotn)?;
+    if let (true, Some(reached)) = (short, gotn) {
+        maxpow = reached;
+    }
+    let gpoly: Basic = remove_o(&gseries)?;
     let mut gterms: Vec<(Basic, Basic)> = Vec::new();
     for term in terms_of(&gpoly) {
         let (co1, e1) = coeff_exp_by_factors(&term, x)?;
@@ -3182,7 +3677,16 @@ fn pow_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic)
         && yes(&sub(&mul(&[ex.clone(), d.clone()])?, &int(n))?, Predicate::nonpositive)
         && res == mexpand(&me)?;
     if !exact {
-        match order_at_zero(&pow(x, &int(n))?, x).and_then(|o| add(&[res.clone(), o])) {
+        let with_order = || -> R {
+            let reached: Basic = add(&[maxpow.clone(), mul(&[m.clone(), ex.clone()])?])?;
+            let end: Basic = if short && less(&reached, &int(n))? {
+                reached
+            } else {
+                int(n)
+            };
+            add(&[res.clone(), order_at_zero(&pow(x, &end)?, x)?])
+        };
+        match with_order() {
             Ok(v) => res = v,
             Err(err) if caught(&err, false, true, false, false) => {
                 return eval_nseries(&exp(&mul(&[ex.clone(), log(&b)?])?)?, x, n, logx, cdir);

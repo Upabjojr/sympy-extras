@@ -919,6 +919,50 @@ pub fn limit(expr: &Basic, x: &Basic, x0: &Basic, direction: &str, assumptions: 
     limit_under(expr, x, x0, direction, &facts, assumptions, 0, None)
 }
 
+/// [`limit`] with a case, before the generic value, for every isolated
+/// value of the parameters at which the limit differs from the generic one
+/// (`limit(..., cases=True)`, `crate::series::limitcases`): `x/(x - b)` at `1`
+/// has the case `b = 1`.
+pub fn limit_with_cases(
+    expr: &Basic,
+    x: &Basic,
+    x0: &Basic,
+    direction: &str,
+    assumptions: &[Basic],
+    domain: Option<&Basic>,
+) -> R {
+    let result: Basic = limit(expr, x, x0, direction, assumptions, domain)?;
+    let at = |point: &crate::special_values::Point| -> PolyResult<Option<Basic>> {
+        let Some(under) = crate::special_values::point_assumptions(point, assumptions)? else {
+            return Ok(None);
+        };
+        let rule: HashMap<Basic, Basic> = point.iter().cloned().collect();
+        let found: R = (|| {
+            limit_with_cases(
+                &replaced(expr, &rule)?,
+                x,
+                &replaced(x0, &rule)?,
+                direction,
+                &under,
+                domain,
+            )
+        })();
+        match found {
+            Ok(value) => Ok(Some(value)),
+            Err(e) if not_ported(&e) => Err(e),
+            Err(
+                PolyError::NotImplemented(_)
+                | PolyError::Value(_)
+                | PolyError::Type(_)
+                | PolyError::Pole(_)
+                | PolyError::ZeroDivision(_),
+            ) => Ok(None),
+            Err(e) => Err(e),
+        }
+    };
+    crate::series::limitcases::limit_cases(&result, expr, x, x0, &at, assumptions)
+}
+
 fn continuous(e: &Basic, x: &Basic, x0: &Basic, direction: &str) -> R {
     crate::core::limits::limit(e, x, x0, direction)
 }
