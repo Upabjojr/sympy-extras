@@ -4,11 +4,7 @@ Hurwitz), ``dirichlet_eta``, ``polylog``, ``lerchphi``, ``riemann_xi``
 and ``stieltjes`` of random integers, rationals, imaginary numbers and
 symbols, compared by structure (or the error), facts, conjugates and
 derivatives, and the values (Euler-Maclaurin against mpmath at 200 more
-bits). The values of ``lerchphi`` of an order which is not an integer at large
-``z`` next to the cut and those of ``stieltjes`` are not ported: where the
-Rust core has none, the values (and the facts Python takes from them) are
-not compared; with them
-``polygamma`` at the integers and at 1/2."""
+bits); with them ``polygamma`` at the integers and at 1/2."""
 
 from __future__ import annotations
 
@@ -36,9 +32,6 @@ def points() -> list[Any]:
             Symbol('x'), Symbol('a', positive=True), (sqrt(5) - 1)/2]
 
 
-PARTIAL = {'lerchphi', 'stieltjes'}
-
-
 def mpmath_pole_value(name: str, args: list[Any]) -> bool:
     """A Hurwitz zeta at a nonpositive integer ``a`` with ``re(s) > 0``: a
     pole, where mpmath's complex path gives a number (``zeta(mpc(5/3),
@@ -52,6 +45,18 @@ def mpmath_pole_value(name: str, args: list[Any]) -> bool:
     candidates = [a] if name == 'zeta' else [a, (a + 1)/Integer(2)]
     poles = [c for c in candidates if isinstance(c, Rational) and c.q == 1 and c.p <= 0]
     return bool(poles) and re(s).is_positive is True
+
+
+def mpmath_fails(e: Any) -> bool:
+    """Whether the value of the node (which its facts need too) is one of
+    those mpmath has not: ``stieltjes(n, a)`` does not end for a negative
+    ``a`` and is wrong for a complex one, ``lerchphi`` is wrong for a complex
+    ``a`` (the values of the Rust core there are in
+    ``test_special_values_agree.py``)."""
+    from sympy_extras.functions.special.zeta_functions import LerchPhi, Stieltjes
+    if isinstance(e, LerchPhi):
+        return e.args[2].is_extended_real is not True
+    return isinstance(e, Stieltjes) and len(e.args) == 2 and e.args[1].is_positive is not True
 
 
 @pytest.mark.parametrize("seed", range(40))
@@ -83,9 +88,11 @@ def test_zeta_functions(rust: Any, seed: int) -> None:
         if isinstance(expected, str):
             continue
         e = getattr(zf, name)(*args)
+        if not e.free_symbols and mpmath_fails(e):
+            continue
         r = rc.logic_call(name, args)
         vr = rc.numeric_value(r, 53) if not e.free_symbols else None
-        partial = vr is None and (name in PARTIAL or mpmath_pole_value(name, args)) and not e.free_symbols
+        partial = vr is None and mpmath_pole_value(name, args) and not e.free_symbols
         if not partial:
             assert rc.facts(r) == dict(facts_of(e)), e
         checks: list[tuple[Any, Any]] = [(lambda: rc.diff(r, (x, 1)), lambda: diff(e, x))]
@@ -98,7 +105,7 @@ def test_zeta_functions(rust: Any, seed: int) -> None:
         if not e.free_symbols:
             for prec in (53, 120):
                 vr = rc.numeric_value(r, prec)
-                if vr is None and (name in PARTIAL or mpmath_pole_value(name, args)):
+                if vr is None and mpmath_pole_value(name, args):
                     continue
                 ve = finite(numeric_value(e, prec + 200))
                 assert (ve is None) == (vr is None), (e, prec)

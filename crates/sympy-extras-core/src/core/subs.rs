@@ -71,6 +71,10 @@ fn subs_node_rec(e: &Basic, old: &Basic, new: &Basic) -> PolyResult<Basic> {
     if e.args().is_empty() {
         return Ok(e.clone());
     }
+    if matches!(e.head(), Head::AlgebraicNumber) {
+        // (its rebuild is its value, and Python's arguments are new objects)
+        return subs_node_rec(&super::algebraic_number::as_expr(e, None)?, old, new);
+    }
     if matches!(e.head(), Head::RootSum) {
         return crate::polys::rootoftools::subs(e, old, new);
     }
