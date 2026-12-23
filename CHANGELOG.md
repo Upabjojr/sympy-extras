@@ -8,6 +8,29 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (the solvers, against the bug dump sympy/sympy#31286)
+
+- `solve` over the reals: `(-2)**x = 1/4` and the other powers of a negative
+  base had no solution, `(-1)**x = 1` only `x = 0`.
+- `solve` over the reals returned some of the roots as all of them: an
+  equation in `sin(x)` with a logarithm (`sin(x) + log(sin(x)) = 0`) lost the
+  periods, `sinh(x**2) = 2`, `(x - 1)**4*exp((x - 1)**4) = 1` and similar
+  equations the roots of the other sign.
+- The value of an isolated root (`TranscendentalRoot.evalf`) raised
+  `ValueError` for equations with `asin`, `asinh`, `LambertW`, ...; the
+  interval arithmetic covers the inverse circular and hyperbolic functions,
+  `cot` and `coth`.
+- `rsolve_linear` solved another equation when a coefficient had a
+  denominator and the right-hand side is not rational (`y(n + 1) = y(n)/(n +
+  1) + 2**(-n)`).
+- A parameter named as a constant of the solution (`C0`, `C1`, `p` in
+  `lagrange_ode`, `a` in `complete_integral`, `z` in `pdsolve_lie`) was
+  confused with it, in the recurrences and in the first and second order,
+  Abel, Prelle-Singer, Lie and partial differential equations; the special
+  cases of such a parameter were missing from `solve_ode`.
+- `check_ode_solution` returned `True` for solutions which hold for positive
+  `x` only (`y = x**2/2` for `y' = sqrt(x**2)`): `None` now.
+
 ### Fixed (polynomials, against the bug dump sympy/sympy#31289)
 
 - Square-free decomposition (`dup_sqf_list`, `DensePoly.sqf_list`): the unit
