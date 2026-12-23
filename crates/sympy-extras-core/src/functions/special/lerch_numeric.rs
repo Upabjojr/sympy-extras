@@ -649,6 +649,22 @@ pub fn lerchphi_value(z: &Complex, s: &Complex, a: &Complex, prec: usize) -> Opt
         return None;
     }
     let order: Option<i64> = integer_of(s);
+    if let Some(n) = order.filter(|n| *n >= 1 && *z == c_int(-1, prec)) {
+        // (the alternating series by the Hurwitz zeta function, by the digamma function for s = 1)
+        return settled(prec, real_a, f64::NEG_INFINITY, &|wp| {
+            let two: Complex = c_int(2, wp);
+            let a: Complex = raise_to(a, wp);
+            let (even, odd): (Complex, Complex) = (&a / &two, &(&a + &c_int(1, wp)) / &two);
+            let (first, second): (Complex, Complex) = if n == 1 {
+                (polygamma(0, &odd, wp)?, polygamma(0, &even, wp)?)
+            } else {
+                let s: Complex = c_int(n, wp);
+                (hurwitz_zeta(&s, &even, wp)?, hurwitz_zeta(&s, &odd, wp)?)
+            };
+            let size: f64 = log2_size(&first).max(log2_size(&second));
+            Some((&(&first - &second) / &power(&two, n, wp), size - n as f64))
+        });
+    }
     let size: f64 = modulus(z);
     let positive: bool = parts(a).0 > Real::ZERO;
     let real: bool = is_real(s) && real_a && (positive || order.is_some()) && on_the_real_line_below_one(z);

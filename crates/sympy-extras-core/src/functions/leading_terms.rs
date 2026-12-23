@@ -95,17 +95,24 @@ fn not_implemented(message: String) -> PolyError {
 fn is_not_ported(e: &PolyError) -> bool {
     matches!(e, PolyError::NotImplemented(m) if m.starts_with(crate::error::NOT_PORTED_PREFIX))
 }
-fn generic(f: &Basic, x: &Basic, logx: Option<&Basic>) -> R {
-    crate::core::series::generic_leading_term_pub(f, x, logx)
+fn generic(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
+    crate::core::series::generic_leading_term_pub(f, x, logx, cdir)
+}
+/// The value of `arg` at `x = 0`, from the side `cdir` where `arg` may jump
+/// there (`acot(x)`, `floor(x)`: the substitution gave the value at the
+/// point, `gamma(acot(x))` at 0 from the left was `gamma(pi/2)`, in SymPy
+/// too) (`_at_zero`).
+fn at_zero(arg: &Basic, x: &Basic, cdir: &Basic) -> R {
+    crate::core::series::one_sided_value(arg, x, &subs0(arg, x)?, cdir)
 }
 fn arg_of(f: &Basic, i: usize) -> Basic {
     f.args()[i].clone()
 }
 
-fn lambertw(f: &Basic, x: &Basic) -> R {
+fn lambertw(f: &Basic, x: &Basic, cdir: &Basic) -> R {
     if f.args().len() == 1 {
         let arg: Basic = arg_of(f, 0);
-        let arg0: Basic = crate::polys::polytools::cancel(&subs0(&arg, x)?, &[])?;
+        let arg0: Basic = crate::polys::polytools::cancel(&at_zero(&arg, x, cdir)?, &[])?;
         if is(&arg0, Predicate::zero) != Some(true) {
             return same(f, vec![arg0]);
         }
@@ -115,7 +122,7 @@ fn lambertw(f: &Basic, x: &Basic) -> R {
 }
 
 fn factorial(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
-    let arg: Basic = lead0(&arg_of(f, 0), x)?;
+    let arg: Basic = lead(&arg_of(f, 0), x, None, cdir)?;
     let arg0: Basic = subs0(&arg, x)?;
     if yes(&arg0, Predicate::zero) {
         return Ok(int(1));
@@ -136,9 +143,9 @@ fn factorial(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
     Err(crate::error::pole_error(&format!("Cannot expand {} around 0", f)))
 }
 
-fn gamma(f: &Basic, x: &Basic) -> R {
+fn gamma(f: &Basic, x: &Basic, cdir: &Basic) -> R {
     let arg: Basic = arg_of(f, 0);
-    let x0: Basic = subs0(&arg, x)?;
+    let x0: Basic = at_zero(&arg, x, cdir)?;
     if yes(&x0, Predicate::integer) && yes(&x0, Predicate::nonpositive) {
         let n: Basic = neg(&x0)?;
         let res: Basic = d2(&pw(&int(-1), &n)?, &same(f, vec![a2(&n, &int(1))?])?)?;
@@ -150,8 +157,8 @@ fn gamma(f: &Basic, x: &Basic) -> R {
     Err(crate::error::pole_error(""))
 }
 
-fn polygamma(f: &Basic, x: &Basic, logx: Option<&Basic>) -> R {
-    let (n, z) = (lead0(&arg_of(f, 0), x)?, lead0(&arg_of(f, 1), x)?);
+fn polygamma(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
+    let (n, z) = (lead(&arg_of(f, 0), x, None, cdir)?, lead(&arg_of(f, 1), x, None, cdir)?);
     let o: Basic = crate::core::order::order_at_zero(&z, x)?;
     if n == int(0)
         && crate::core::order::is_order_at_zero(&o)
@@ -172,7 +179,7 @@ fn polygamma(f: &Basic, x: &Basic, logx: Option<&Basic>) -> R {
         }
         return m2(&n_o, &lx);
     }
-    let at: Basic = subs0(&arg_of(f, 1), x)?;
+    let at: Basic = at_zero(&arg_of(f, 1), x, cdir)?;
     let small = |e: &Basic, sign: i64| -> bool {
         e.as_rational()
             .is_some_and(|r| r.is_int() && crate::numbers::rat(sign, 1) * r >= crate::numbers::Rat::ZERO)
@@ -191,14 +198,16 @@ fn polygamma(f: &Basic, x: &Basic, logx: Option<&Basic>) -> R {
     same(f, vec![n, z])
 }
 
-fn digamma(f: &Basic, x: &Basic, k: i64) -> R {
-    lead0(
+fn digamma(f: &Basic, x: &Basic, k: i64, cdir: &Basic) -> R {
+    lead(
         &crate::functions::special::gamma_functions::polygamma(&int(k), &arg_of(f, 0))?,
         x,
+        None,
+        cdir,
     )
 }
 
-fn zeta(f: &Basic, x: &Basic, logx: Option<&Basic>) -> R {
+fn zeta(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
     let s: Basic = arg_of(f, 0);
     let a: Basic = if f.args().len() == 2 { arg_of(f, 1) } else { int(1) };
     let ex: Basic = match crate::core::series::leadterm(&a, x, None, &int(0)) {
@@ -209,7 +218,7 @@ fn zeta(f: &Basic, x: &Basic, logx: Option<&Basic>) -> R {
     if yes(&ex, Predicate::negative) && is(&s, Predicate::positive) != Some(true) {
         return Err(not_implemented(String::new()));
     }
-    generic(f, x, logx)
+    generic(f, x, logx, cdir)
 }
 
 fn erf_like(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic, kind: Function) -> R {
@@ -306,7 +315,7 @@ fn ei(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
         };
         return s2(&term, &shift);
     }
-    generic(f, x, logx)
+    generic(f, x, logx, cdir)
 }
 
 fn odd_integral(f: &Basic, x: &Basic, cdir: &Basic, own_arg: Basic) -> R {
@@ -389,7 +398,7 @@ fn abs_rule(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
         )
     });
     if coefficient.free_symbols().contains(x) || unbounded {
-        return generic(f, x, logx);
+        return generic(f, x, logx, cdir);
     }
     let on_ray: Basic = crate::core::subs::subs(&leading, x, &m2(&d, &t)?)?;
     let size: Basic = crate::functions::elementary::complexes::abs_(&on_ray)?;
@@ -400,6 +409,12 @@ fn rounding(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic, up: bool) 
     let arg: Basic = arg_of(f, 0);
     let mut arg0: Basic = subs0(&arg, x)?;
     let mut r: Basic = subs0(f, x)?;
+    let one_sided: Basic = at_zero(&arg, x, cdir)?;
+    if one_sided != arg0 && !matches!(arg0.head(), Head::NaN | Head::AccumBounds) {
+        // (floor(acot(x)) at 0 from the left was floor(pi/2) = 1)
+        r = same(f, vec![one_sided.clone()])?;
+        arg0 = one_sided;
+    }
     if matches!(arg0.head(), Head::NaN | Head::AccumBounds) {
         arg0 = limit_dir(&arg, x, re_negative(cdir)?)?;
         r = same(f, vec![arg0.clone()])?;
@@ -422,8 +437,14 @@ fn rounding(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic, up: bool) 
 
 fn frac(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
     let arg: Basic = arg_of(f, 0);
-    let arg0: Basic = subs0(&arg, x)?;
-    let r: Basic = subs0(f, x)?;
+    let mut arg0: Basic = subs0(&arg, x)?;
+    let mut r: Basic = subs0(f, x)?;
+    let one_sided: Basic = at_zero(&arg, x, cdir)?;
+    if one_sided != arg0 && !matches!(arg0.head(), Head::NaN | Head::AccumBounds) {
+        // (frac(acot(x)) at 0 from the left was frac(pi/2))
+        r = crate::functions::elementary::integers::frac(&one_sided)?;
+        arg0 = one_sided;
+    }
     if yes(&arg0, Predicate::finite) {
         if yes(&r, Predicate::zero) {
             // (frac(2 - x) + exp(-1/x) had the limit 0 at 0: no direction is the positive one)
@@ -492,7 +513,7 @@ fn bessel_ji(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic, modified:
         }
         return Ok(f.clone());
     }
-    generic(f, x, logx)
+    generic(f, x, logx, cdir)
 }
 
 fn bessel_y(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
@@ -565,7 +586,7 @@ fn bessel_y(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
         }
         return Ok(f.clone());
     }
-    generic(f, x, logx)
+    generic(f, x, logx, cdir)
 }
 
 fn bessel_k(f: &Basic, x: &Basic, logx: Option<&Basic>) -> R {
@@ -647,22 +668,22 @@ pub(crate) fn singularity_side_positive(d: &Basic, x: &Basic, cdir: &Basic) -> P
 pub fn leading_term_rule(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> PolyResult<Option<Basic>> {
     let name: &str = f.class_name();
     let found: Basic = match name {
-        "LambertW" => lambertw(f, x)?,
+        "LambertW" => lambertw(f, x, cdir)?,
         "Factorial" => factorial(f, x, logx, cdir)?,
         "Binomial" => {
             let rewritten: Basic =
                 crate::core::rewriting::rewrite(f, &[], "gamma", &crate::core::rewriting::RewriteHints::default())?;
             crate::core::series::eval_as_leading_term(&rewritten, x, logx, cdir)?
         }
-        "Gamma" => gamma(f, x)?,
-        "PolyGamma" => polygamma(f, x, logx)?,
-        "DiGamma" => digamma(f, x, 0)?,
-        "TriGamma" => digamma(f, x, 1)?,
+        "Gamma" => gamma(f, x, cdir)?,
+        "PolyGamma" => polygamma(f, x, logx, cdir)?,
+        "DiGamma" => digamma(f, x, 0, cdir)?,
+        "TriGamma" => digamma(f, x, 1, cdir)?,
         "Zeta" => {
             // Zeta._eval_as_leading_term: at the pole s = 1 the leading term of 1/(s - 1), else SymPy's rule
             match crate::functions::special::zeta_functions::zeta_leading_term_at_pole(f, x, logx, cdir)? {
                 Some(found) => found,
-                None => zeta(f, x, logx)?,
+                None => zeta(f, x, logx, cdir)?,
             }
         }
         "Erf" => erf_like(f, x, logx, cdir, Function::Erf)?,
@@ -670,7 +691,7 @@ pub fn leading_term_rule(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basi
         "Erfi" => erf_like(f, x, logx, cdir, Function::Erfi)?,
         "EiNode" => ei(f, x, logx, cdir)?,
         "SiNode" => odd_integral(f, x, cdir, lead(&arg_of(f, 0), x, logx, cdir)?)?,
-        "ShiNode" => odd_integral(f, x, cdir, lead0(&arg_of(f, 0), x)?)?,
+        "ShiNode" => odd_integral(f, x, cdir, lead(&arg_of(f, 0), x, logx, cdir)?)?,
         "CiNode" | "ChiNode" => even_integral(f, x, logx, cdir)?,
         "FresnelS" => fresnel(f, x, logx, cdir, true)?,
         "FresnelC" => fresnel(f, x, logx, cdir, false)?,

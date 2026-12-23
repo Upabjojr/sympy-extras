@@ -878,6 +878,11 @@ pub fn getn(e: &Basic) -> PolyResult<Option<Basic>> {
             return Ok(Some(Basic::one()));
         }
         if oe.is_pow() {
+            if matches!(oe.args()[0].head(), Head::Function(crate::core::basic::Function::Log)) {
+                // (a power of log(x) is of order x**0: O(1/log(x)) was of order -1, in SymPy too, and the
+                // Taylor terms of atan(1/log(x)) stopped at the first, 0)
+                return Ok(Some(Basic::zero()));
+            }
             return Ok(Some(oe.args()[1].clone()));
         }
         if oe.is_mul() {

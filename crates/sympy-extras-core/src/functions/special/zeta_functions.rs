@@ -506,8 +506,13 @@ pub fn zeta_function(f: Function, args: &[Basic]) -> PolyResult<Basic> {
         Function::PolyLog => polylog_eval(&args[0], &args[1]),
         Function::RiemannXi => xi_eval(&args[0]),
         Function::Stieltjes => stieltjes_eval(args),
-        // (not SymPy's: no value)
-        Function::LerchPhi if is(&args[0], Predicate::zero) == Some(false) && infinite_term(&args[1], &args[2])? => {
+        // (not SymPy's: no value; at a = 0 the infinite term is the first one, z**0/0**s, whatever z: lerchphi(x, 1,
+        // 0) stayed, and (n + 1)*lerchphi(x, 1, n + 1) was 0 at n = -1, so that the sum of x**k*rf(0,
+        // k)/factorial(k) from -2 to n was 1 at n = -1, where its two terms are 0)
+        Function::LerchPhi
+            if (is(&args[0], Predicate::zero) == Some(false) || is(&args[2], Predicate::zero) == Some(true))
+                && infinite_term(&args[1], &args[2])? =>
+        {
             Ok(Basic::zoo())
         }
         _ => Ok(node(f, args.to_vec())),

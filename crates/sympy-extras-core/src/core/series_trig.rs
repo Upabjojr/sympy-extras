@@ -329,7 +329,8 @@ pub fn leading_term(e: &Basic, f: Function, x: &Basic, logx: Option<&Basic>, cdi
             Ok(e.clone())
         }
         Function::Tanh | Function::Coth => {
-            let a: Basic = as_leading_term(arg, std::slice::from_ref(x), None, &Basic::zero())?;
+            // (from the side cdir: tanh(acot(x)) at 0 from the left was tanh(pi/2))
+            let a: Basic = as_leading_term(arg, std::slice::from_ref(x), None, cdir)?;
             let o: Basic = crate::core::order::order_at_zero(&Basic::one(), x)?;
             if a.free_symbols().contains(x) && crate::core::order::contains(&o, &a)? == Some(true) {
                 return if f == Function::Coth {
@@ -356,9 +357,10 @@ pub fn leading_term(e: &Basic, f: Function, x: &Basic, logx: Option<&Basic>, cdi
     }
 }
 
-/// `arg.subs(x, 0).cancel()`.
-fn subs0(arg: &Basic, x: &Basic) -> R {
-    crate::core::series::value_at_zero(arg, x)
+/// The value of the argument at `x = 0`, from the side `cdir` where it may
+/// jump there.
+fn subs0(arg: &Basic, x: &Basic, cdir: &Basic) -> R {
+    crate::core::series::value_at_zero(arg, x, cdir)
 }
 
 /// `trig_leading_term`: `k` the multiple of the period at the value of
@@ -374,7 +376,7 @@ fn trig_leading_term(
     at_multiple: &dyn Fn(&Basic, &Basic) -> R,
 ) -> R {
     let arg: &Basic = &e.args()[0];
-    let mut x0: Basic = subs0(arg, x)?;
+    let mut x0: Basic = subs0(arg, x, cdir)?;
     let bounded: bool = x0.preorder().iter().any(|n| matches!(n.head(), Head::AccumBounds));
     if matches!(x0.head(), Head::ComplexInfinity) || bounded {
         // not SymPy's for the bounds: atan(1/x) is AccumBounds(-pi/2, pi/2) at x = 0 by substitution, and
@@ -393,7 +395,7 @@ fn trig_leading_term(
             &crate::core::add::sub(arg, &shift(k)?)?,
             std::slice::from_ref(x),
             None,
-            &Basic::zero(),
+            cdir,
         )?;
         return at_multiple(k, &l);
     }

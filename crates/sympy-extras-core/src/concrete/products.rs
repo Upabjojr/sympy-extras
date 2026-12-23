@@ -83,6 +83,16 @@ pub fn eval_product(term: &Basic, limits: &Limit) -> OptR {
         }
         return Ok(Some(pw(term, &count_of(n, a)?)?));
     }
+    let rational: bool = is_rational_in(term, k);
+    if matches!(n.head(), Head::Infinity) && !matches!(a.head(), Head::NegativeInfinity) && rational {
+        return infinite_rational_product(term, k, a);
+    }
+    if matches!(a.head(), Head::NegativeInfinity) && !matches!(n.head(), Head::Infinity) && rational {
+        let minus: std::collections::HashMap<Basic, Basic> =
+            [(k.clone(), crate::core::mul::neg(k)?)].into_iter().collect();
+        let mirrored: Basic = crate::core::function::xreplace_evaluated(term, &minus)?;
+        return infinite_rational_product(&mirrored, k, &crate::core::mul::neg(n)?);
+    }
     if a == n {
         return Ok(Some(subs(term, k, a)?));
     }
@@ -228,8 +238,348 @@ fn eval_polynomial_ex(term: &Basic, limits: &Limit) -> OptR {
     Ok(Some(m2(&pw(&poly.lc(), &count_of(n, a)?)?, &big_a)?))
 }
 
-/// The product evaluated over its limits in turn (`product_doit`).
+const CANCEL_SECONDS: Option<f64> = Some(5.0);
+const GAMMASIMP_SECONDS: Option<f64> = Some(5.0);
+const MAX_POINTS: usize = 8;
+
+fn is_rational_in(term: &Basic, k: &Basic) -> bool {
+    crate::core::expr::polynomial_like(
+        term,
+        std::slice::from_ref(k),
+        crate::core::expr::PolynomialKind::Rational,
+    ) == Some(true)
+}
+
+fn undefined(e: &Basic) -> bool {
+    e.preorder()
+        .iter()
+        .any(|n| matches!(n.head(), Head::NaN | Head::ComplexInfinity))
+}
+
+/// The roots of `p` with their multiplicities (rational numbers, radicals or
+/// `CRootOf` for rational coefficients, else the closed forms of `roots` or
+/// `ex_roots`), `None` when not all are found (`_roots_of`).
+fn roots_of(p: &crate::concrete::gosper::UPoly, k: &Basic) -> PolyResult<Option<Vec<Basic>>> {
+    use crate::error::{PolysErrorKind, NOT_PORTED_PREFIX};
+    let d: i64 = p.degree();
+    if d <= 0 {
+        return Ok(Some(Vec::new()));
+    }
+    let e: Basic = p.as_expr(k)?;
+    if p.c.iter().all(Basic::is_rational_class) {
+        return Ok(Some(crate::polys::complexrootof::all_roots(&e, Some(k), true)?));
+    }
+    let missing = |m: &str| m.starts_with(NOT_PORTED_PREFIX);
+    let counted = crate::polys::polytools::Poly::new(&e, std::slice::from_ref(k))
+        .and_then(|_| crate::polys::polyroots::roots(&e, std::slice::from_ref(k), true, true, None));
+    let mut found: Vec<Basic> = Vec::new();
+    match counted {
+        Ok(counted) => {
+            for (r, multiplicity) in counted.iter() {
+                found.extend(std::iter::repeat(r.clone()).take(*multiplicity));
+            }
+        }
+        Err(PolyError::NotImplemented(m)) if missing(&m) => return Err(PolyError::NotImplemented(m)),
+        Err(
+            PolyError::NotImplemented(_)
+            | PolyError::Polys(PolysErrorKind::CoercionFailed | PolysErrorKind::PolynomialError, _),
+        ) => match crate::polys::polyroots::ex_roots(&e, k) {
+            Ok(roots) => found = roots,
+            Err(PolyError::NotImplemented(m)) if !missing(&m) => return Ok(None),
+            Err(error) => return Err(error),
+        },
+        Err(error) => return Err(error),
+    }
+    Ok(if found.len() as i64 == d { Some(found) } else { None })
+}
+
+/// The product of `term`, a rational function of `k`, from `m` to infinity,
+/// the limit of the partial products; `None` when it is not found or does not
+/// exist.
+///
+/// With `term = c*prod(k - alpha_i)/prod(k - beta_j)` (`alpha_i`, `beta_j` the
+/// roots of the numerator and the denominator in lowest terms) the partial
+/// product up to `N` is `c**(N - m + 1)*prod(Gamma(N + 1 - alpha_i)/Gamma(m -
+/// alpha_i))*prod(Gamma(m - beta_j)/Gamma(N + 1 - beta_j))`, whose limit is
+/// `prod(Gamma(m - beta_j))/prod(Gamma(m - alpha_i))` when the degrees are
+/// equal, `c = 1` and `sum(alpha_i) = sum(beta_j)` (otherwise it is `0`,
+/// infinite or does not exist: `None`). A root of the denominator at an
+/// integer of the range is a factor which is undefined (`None`); a root of the
+/// numerator there, a factor zero: the product is `0` (the partial products are
+/// zero from that factor on). The quotient of gamma functions is simplified by
+/// `gammasimp`. E. T. Whittaker, G. N. Watson, A Course of Modern Analysis,
+/// section 12.13 (`infinite_rational_product`).
+pub fn infinite_rational_product(term: &Basic, k: &Basic, m: &Basic) -> OptR {
+    use crate::concrete::gosper::UPoly;
+    use crate::core::expr::as_numer_denom;
+    use crate::polys::polytools::cancel;
+    let (numerator, denominator) = as_numer_denom(term)?;
+    let first: Option<crate::numbers::Rat> = if crate::core::expr::is_integer_class(m) {
+        m.as_rational().cloned()
+    } else {
+        None
+    };
+    let in_range = |r: &Basic| first.as_ref().is_some_and(|m| r.as_rational().is_some_and(|r| r >= m));
+    if first.is_some() {
+        let poles: Vec<Basic> = integer_roots(&denominator, k)?
+            .into_iter()
+            .filter(|r| in_range(r))
+            .collect();
+        if !poles.is_empty() {
+            // a factor undefined, 0/0 too (cancel would remove it); the values of the parameter which cancel the
+            // factor are cases
+            let mut conditions: Vec<Basic> = Vec::new();
+            for r in poles {
+                let rule: std::collections::HashMap<Basic, Basic> = [(k.clone(), r)].into_iter().collect();
+                conditions.push(crate::core::function::xreplace_evaluated(&numerator, &rule)?);
+            }
+            return isolated_points(term, k, m, &conditions);
+        }
+    }
+    let Some(reduced) = crate::timeout::attempt_within(CANCEL_SECONDS, || cancel(term, &[]))? else {
+        return Ok(None);
+    };
+    if !reduced.free_symbols().contains(k) {
+        return Ok(if reduced == int(1) { Some(int(1)) } else { None });
+    }
+    let (numerator, denominator) = as_numer_denom(&reduced)?;
+    let (p, q): (UPoly, UPoly) = match (UPoly::of(&numerator, k), UPoly::of(&denominator, k)) {
+        (Ok(p), Ok(q)) => (p, q),
+        (Err(PolyError::Value(_)), _) | (_, Err(PolyError::Value(_))) => return Ok(None),
+        (Err(e), _) | (_, Err(e)) => return Err(e),
+    };
+    if first.is_some() && integer_roots(&numerator, k)?.iter().any(in_range) {
+        // the partial products are 0 from that factor on
+        return Ok(Some(int(0)));
+    }
+    let d: i64 = p.degree().max(q.degree());
+    let mut conditions: Vec<Basic> = Vec::new();
+    for j in [d, d - 1] {
+        let difference: Basic = s2(&m2(&p.nth(j), &q.lc())?, &m2(&q.nth(j), &p.lc())?)?;
+        conditions.push(cancel(&difference, &[])?);
+    }
+    conditions.push(cancel(&s2(&p.lc(), &q.lc())?, &[])?);
+    if p.degree() != q.degree() || conditions.iter().any(|c| *c != int(0)) {
+        return isolated_points(term, k, m, &conditions);
+    }
+    gamma_quotient(&p, &q, k, m)
+}
+
+/// The integer roots of `polynomial` in `k` (those of its linear factors),
+/// whatever its other coefficients (`_integer_roots`).
+fn integer_roots(polynomial: &Basic, k: &Basic) -> PolyResult<Vec<Basic>> {
+    use crate::polys::polytools::{cancel, factor_list, Poly};
+    if !polynomial.has(k) {
+        return Ok(Vec::new());
+    }
+    let factored = crate::timeout::attempt_within(CANCEL_SECONDS, || factor_list(polynomial, std::slice::from_ref(k)))?;
+    let Some((_, factors)) = factored else {
+        return Ok(Vec::new());
+    };
+    let mut found: Vec<Basic> = Vec::new();
+    for (factor, _) in factors {
+        let p = Poly::new(&factor, std::slice::from_ref(k))?;
+        if p.degree(0)? != 1 {
+            continue;
+        }
+        let root: Basic = cancel(&d2(&crate::core::mul::neg(&p.nth(&[0])?)?, &p.LC()?)?, &[])?;
+        if crate::core::expr::is_integer_class(&root) {
+            found.push(root);
+        }
+    }
+    Ok(found)
+}
+
+/// The symbols of `term` other than `excluded`, by name.
+fn parameters_of(term: &Basic, excluded: &std::collections::BTreeSet<Basic>) -> Vec<Basic> {
+    let mut parameters: Vec<Basic> = term
+        .free_symbols()
+        .into_iter()
+        .filter(|s| s.is_symbol() && !excluded.contains(s))
+        .collect();
+    parameters.sort_by_key(super::common_zeros::symbol_name);
+    parameters
+}
+
+/// The product of `term` from `m` to infinity, which does not converge or has
+/// an undefined factor for the generic values of its parameters, at the real
+/// points where the `conditions` (expressions whose numerators vanish there:
+/// the conditions of convergence, the numerator at a pole) hold, as
+/// `Piecewise` cases before the unevaluated product
+/// ([`super::common_zeros::common_zeros`]: isolated values of one parameter,
+/// and for two parameters the points and the curves, `Eq(a + b, 1)` for `(k +
+/// a)*(k + b)/(k*(k + 1))`, which had none); `None` when there are none
+/// (`_isolated_points`).
+fn isolated_points(term: &Basic, k: &Basic, m: &Basic, conditions: &[Basic]) -> OptR {
+    use crate::concrete::expr_with_limits::product_;
+    let mut excluded: std::collections::BTreeSet<Basic> = m.free_symbols().into_iter().collect();
+    excluded.insert(k.clone());
+    let parameters: Vec<Basic> = parameters_of(term, &excluded);
+    if parameters.is_empty() || parameters.len() > 2 {
+        return Ok(None);
+    }
+    let limits: Limit = (k.clone(), m.clone(), Basic::oo());
+    let mut pairs: Vec<(Basic, Basic)> = Vec::new();
+    let zeros = super::common_zeros::common_zeros(conditions, &parameters)?;
+    for (condition, rule) in zeros.into_iter().take(MAX_POINTS) {
+        let rule: std::collections::HashMap<Basic, Basic> = rule.into_iter().collect();
+        let at: Basic = crate::core::function::xreplace_evaluated(term, &rule)?;
+        let mut value: Option<Basic> = if at == int(1) { Some(int(1)) } else { None };
+        if at.has(k) {
+            // (with the special values of the parameters left: the product of (k**2 + a*k + b)/(k**2 + 1) at a = 0,
+            // sin(pi*sqrt(-b))/(sqrt(-b)*sinh(pi)), at b = 0 too)
+            let inner: Basic = product_(&at, &[tuple(&limits)])?;
+            let evaluated: Basic = if matches!(inner.head(), Head::Product) {
+                product_doit(&inner, false)?
+            } else {
+                inner
+            };
+            value = if matches!(evaluated.head(), Head::Product) {
+                None
+            } else {
+                Some(evaluated)
+            };
+        }
+        let Some(value) = value.filter(|v| !undefined(v)) else {
+            continue;
+        };
+        if matches!(value.head(), Head::Piecewise) {
+            // (the cases of the product on the curve, with the condition of the curve)
+            for pair in value.args() {
+                let (e, c): (&Basic, &Basic) = (&pair.args()[0], &pair.args()[1]);
+                if !matches!(e.head(), Head::Product) {
+                    pairs.push((e.clone(), crate::core::logic::and_(&[condition.clone(), c.clone()])));
+                }
+            }
+        } else {
+            pairs.push((value, condition));
+        }
+    }
+    if pairs.is_empty() {
+        return Ok(None);
+    }
+    pairs.push((product_(term, &[tuple(&limits)])?, crate::core::logic::true_()));
+    Ok(Some(crate::functions::elementary::piecewise::piecewise(&pairs)?))
+}
+
+/// `prod(Gamma(m - beta))/prod(Gamma(m - alpha))` over the roots of `Q` and
+/// `P`, simplified by `gammasimp` when no root is a `CRootOf`
+/// (`_gamma_quotient`).
+fn gamma_quotient(
+    p: &crate::concrete::gosper::UPoly,
+    q: &crate::concrete::gosper::UPoly,
+    k: &Basic,
+    m: &Basic,
+) -> OptR {
+    use crate::functions::special::gamma_functions::gamma;
+    let (Some(alphas), Some(mut betas)) = (roots_of(p, k)?, roots_of(q, k)?) else {
+        return Ok(None);
+    };
+    // (without the factors which cancel left, coefficients it does not take)
+    let mut kept: Vec<Basic> = Vec::new();
+    for r in alphas {
+        match betas.iter().position(|b| *b == r) {
+            Some(index) => {
+                betas.remove(index);
+            }
+            None => kept.push(r),
+        }
+    }
+    let gammas = |roots: &[Basic]| -> R {
+        let factors: Vec<Basic> = roots.iter().map(|r| gamma(&s2(m, r)?)).collect::<PolyResult<_>>()?;
+        mul_all(&factors)
+    };
+    let value: Basic = d2(&gammas(&betas)?, &gammas(&kept)?)?;
+    if undefined(&value) {
+        return Ok(None);
+    }
+    if value
+        .preorder()
+        .iter()
+        .any(|n| matches!(n.head(), Head::ComplexRootOf(_)))
+    {
+        return Ok(Some(value));
+    }
+    let simplified =
+        crate::timeout::attempt_within(GAMMASIMP_SECONDS, || crate::simplify::gammasimp::gammasimp(&value))?;
+    let Some(simplified) = simplified else {
+        return Ok(Some(value));
+    };
+    if undefined(&simplified) || periodic_poles(&simplified) {
+        return Ok(Some(value));
+    }
+    if !simplified.free_symbols().is_empty() && simplified.preorder().len() > value.preorder().len() {
+        // (gammasimp's pi/sin(pi*x) with the polynomial factors of the shifts: their zeros, removable, would each
+        // need a case)
+        return Ok(Some(value));
+    }
+    if simplified.is_mul() {
+        // (1 - I)*(1 + I)*sinh(pi)/(2*pi): the constant factors expanded
+        let (free, constant): (Vec<Basic>, Vec<Basic>) = simplified
+            .args()
+            .iter()
+            .cloned()
+            .partition(|f| !f.free_symbols().is_empty());
+        let constant: Basic = mul_all(&constant)?;
+        let expanded =
+            crate::timeout::attempt_within(GAMMASIMP_SECONDS, || crate::core::function::expand_default(&constant))?;
+        if let Some(expanded) = expanded {
+            let mut factors: Vec<Basic> = vec![expanded];
+            factors.extend(free);
+            return Ok(Some(mul_all(&factors)?));
+        }
+    }
+    Ok(Some(simplified))
+}
+
+/// Whether `e` divides by a trigonometric or hyperbolic function of its
+/// parameters: `gammasimp` writes `gamma(x)*gamma(1 - x)` as `pi/sin(pi*x)`,
+/// undefined at every integer `x` where the product of the gamma functions in
+/// a quotient may be finite (the product of `(a + k**2 + 4*k + 11)/(k**2 + 4*k
+/// + 6)` from 3 at `a = -8`): infinitely many isolated values which cannot all
+/// get cases (`_periodic_poles`).
+fn periodic_poles(e: &Basic) -> bool {
+    let entire = |n: &Basic| {
+        matches!(
+            n.head(),
+            Head::Function(Function::Sin | Function::Cos | Function::Sinh | Function::Cosh)
+        )
+    };
+    e.preorder().iter().any(|node| {
+        if node.free_symbols().is_empty() {
+            return false;
+        }
+        if matches!(
+            node.head(),
+            Head::Function(
+                Function::Tan
+                    | Function::Cot
+                    | Function::Sec
+                    | Function::Csc
+                    | Function::Tanh
+                    | Function::Coth
+                    | Function::Sech
+                    | Function::Csch
+            )
+        ) {
+            return true;
+        }
+        node.is_pow()
+            && is(&node.args()[1], Predicate::negative) == Some(true)
+            && node.args()[0].preorder().iter().any(entire)
+    })
+}
+
+/// The product evaluated over its limits in turn, with the cases of the
+/// special values of the parameters (`product_doit`).
 pub fn product_doit(p: &Basic, deep: bool) -> R {
+    product_doit_with(p, deep, true)
+}
+
+/// [`product_doit`]; with `special_values` a case for the isolated values of
+/// the parameters at which the closed form is undefined
+/// ([`with_product_special_values`]).
+pub fn product_doit_with(p: &Basic, deep: bool, special_values: bool) -> R {
     use crate::concrete::expr_with_limits::{limits, product_};
     let lims: Vec<Limit> = limits(p);
     let mut reps: Vec<(Basic, Basic)> = Vec::new();
@@ -242,7 +592,7 @@ pub fn product_doit(p: &Basic, deep: bool) -> R {
         let forward: std::collections::HashMap<Basic, Basic> = reps.iter().cloned().collect();
         let undo: std::collections::HashMap<Basic, Basic> = reps.iter().map(|(k, v)| (v.clone(), k.clone())).collect();
         let replaced: Basic = p.xreplace(&forward);
-        return Ok(product_doit(&replaced, deep)?.xreplace(&undo));
+        return Ok(product_doit_with(&replaced, deep, special_values)?.xreplace(&undo));
     }
     let mut f: Basic = p.args()[0].clone();
     for (index, (i, a, b)) in lims.iter().enumerate() {
@@ -254,25 +604,91 @@ pub fn product_doit(p: &Basic, deep: bool) -> R {
             b = nb;
             f = d2(&int(1), &f)?;
         }
-        match eval_product(&f, &(i.clone(), a, b))? {
-            Some(g) if !matches!(g.head(), Head::NaN) => f = g,
+        let limit: Limit = (i.clone(), a, b);
+        match eval_product(&f, &limit)? {
+            Some(g) if !matches!(g.head(), Head::NaN) => {
+                f = if special_values {
+                    with_product_special_values(&g, &f, &limit)?
+                } else {
+                    g
+                };
+            }
             _ => {
                 let rest: Vec<Basic> = lims[index..].iter().map(tuple).collect();
                 return product_(&crate::simplify::powsimp::powsimp_default(&f)?, &rest);
             }
         }
     }
-    if deep {
+    if deep && !matches!(f.head(), Head::Piecewise) {
+        // (a Piecewise with the unevaluated product as its last case: Product((k**2 + a*k)/(k**2 + 1), (k, 1,
+        // oo)).doit() evaluated it again and again, a Piecewise nested 200 deep)
         return crate::core::function::doit(&f);
     }
     crate::simplify::powsimp::powsimp_default(&f)
 }
 
-/// `Product(f, *limits)` evaluated (`product`).
+/// `Product(f, *limits)` evaluated, with a case for the isolated values of the
+/// parameters at which the closed form is undefined (`product`).
 pub fn product(f: &Basic, limit: &Limit) -> R {
+    product_with(f, limit, true)
+}
+
+/// [`product`], without the cases when `special_values` is `false`.
+pub fn product_with(f: &Basic, limit: &Limit, special_values: bool) -> R {
     let p: Basic = crate::concrete::expr_with_limits::product_(f, &[tuple(limit)])?;
     if !matches!(p.head(), Head::Product) {
         return Ok(p);
     }
-    product_doit(&p, false)
+    product_doit_with(&p, false, special_values)
+}
+
+/// `value`, the product of `term` over `limits` (bounds which are not both
+/// integers), with a case for each isolated value of the parameters of `term`
+/// at which it is undefined and the factors are defined, the product computed
+/// again there ([`crate::special_values::with_special_values`]): the product of
+/// `a*k + 1` from 0 to `n`, `a**(n + 1)*RisingFactorial(1/a, n + 1)`, was
+/// undefined at `a = 0`, where it is 1 (`with_product_special_values`).
+pub fn with_product_special_values(value: &Basic, term: &Basic, limits: &Limit) -> R {
+    use crate::special_values::Point;
+    let (k, a, n) = limits;
+    if crate::core::expr::is_integer_class(a) && crate::core::expr::is_integer_class(n) {
+        return Ok(value.clone());
+    }
+    let mut excluded: std::collections::BTreeSet<Basic> = a.free_symbols().into_iter().collect();
+    excluded.extend(n.free_symbols());
+    excluded.insert(k.clone());
+    let parameters: Vec<Basic> = parameters_of(term, &excluded);
+    if parameters.is_empty() {
+        return Ok(value.clone());
+    }
+    let at = |point: &Point| -> R {
+        let rule: std::collections::HashMap<Basic, Basic> = point.iter().cloned().collect();
+        crate::core::function::xreplace_evaluated(term, &rule)
+    };
+    let defined = |point: &Point| -> bool {
+        let Ok(factor) = at(point) else {
+            return false;
+        };
+        !undefined(&factor) && !crate::concrete::karr::pole_in_range(&factor, k, a, n).unwrap_or(false)
+    };
+    let compute = |point: &Point, _assumptions: &[Basic]| -> OptR {
+        let factor: Basic = at(point)?;
+        Ok(Some(match eval_product(&factor, limits)? {
+            Some(found) => found,
+            None => crate::concrete::expr_with_limits::product_(&factor, &[tuple(limits)])?,
+        }))
+    };
+    crate::special_values::with_special_values(
+        value,
+        &parameters,
+        &[],
+        &compute,
+        Some(&defined),
+        false,
+        None,
+        true,
+        None,
+        false,
+        &[],
+    )
 }

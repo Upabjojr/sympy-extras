@@ -89,12 +89,16 @@ fn sorted_symbols(symbols: impl IntoIterator<Item = Basic>) -> Vec<Basic> {
 fn cancelled_denominators(e: &Basic, denominator: &Basic) -> PolyResult<Vec<Basic>> {
     use crate::core::expr::is;
     let mut found: Vec<Basic> = Vec::new();
+    let free = e.free_symbols();
     for p in e.atoms(Some(&|n: &Basic| n.is_pow())) {
         let mut base: Basic = p.args()[0].clone();
         let exponent: &Basic = &p.args()[1];
         if base.free_symbols().is_empty()
             || is(exponent, Predicate::integer) != Some(true)
             || is(exponent, Predicate::negative) != Some(true)
+            // (a power under a sum or an integral, in its bound variable: x - k in Sum(1/(x - k), (k, 1, 3)) > 0 was
+            // cleared as Ne(x - k, 0) beside the relation, again and again, without end)
+            || !base.free_symbols().iter().all(|s| free.contains(s))
             || !super::bounds::is_polynomial_in(&base, &base.free_symbols())
         {
             continue;
