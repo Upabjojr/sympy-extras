@@ -266,7 +266,7 @@ fn eta_eval(args: &[Basic]) -> PolyResult<Basic> {
         return dirichlet_eta(s, None);
     }
     let one: Basic = Basic::one();
-    let two_power: Basic = pow(&int(2), &sub(&one, s)?)?;
+    let two_power = || -> PolyResult<Basic> { pow(&int(2), &sub(&one, s)?) };
     match a {
         None => {
             if *s == one {
@@ -274,7 +274,7 @@ fn eta_eval(args: &[Basic]) -> PolyResult<Basic> {
             }
             let z: Basic = zeta(s, None)?;
             if !has_zeta(&z) {
-                return mul(&[sub(&one, &two_power)?, z]);
+                return mul(&[sub(&one, &two_power()?)?, z]);
             }
             Ok(node(Function::DirichletEta, args.to_vec()))
         }
@@ -308,7 +308,7 @@ fn eta_eval(args: &[Basic]) -> PolyResult<Basic> {
             }
             let (z1, z2) = (zeta(s, Some(a))?, zeta(s, Some(&half))?);
             if !has_zeta(&z1) && !has_zeta(&z2) {
-                return sub(&z1, &mul(&[two_power, z2])?);
+                return sub(&z1, &mul(&[two_power()?, z2])?);
             }
             Ok(node(Function::DirichletEta, args.to_vec()))
         }
@@ -460,6 +460,12 @@ fn xi_eval(s: &Basic) -> PolyResult<Basic> {
     Ok(node(Function::RiemannXi, vec![s.clone()]))
 }
 
+/// The integer `e`, of any size.
+fn integer_of(e: &Basic) -> Option<Int> {
+    let v: &Rat = e.as_rational()?;
+    (denom(v) == Int::ONE).then(|| numer(v))
+}
+
 /// `Stieltjes.eval`.
 fn stieltjes_eval(args: &[Basic]) -> PolyResult<Basic> {
     let n: &Basic = &args[0];
@@ -468,7 +474,7 @@ fn stieltjes_eval(args: &[Basic]) -> PolyResult<Basic> {
         if matches!(a.head(), Head::NaN) {
             return Ok(Basic::nan());
         }
-        if as_int(a).is_some_and(|k| k <= 0) {
+        if integer_of(a).is_some_and(|k| k <= Int::ZERO) {
             return Ok(Basic::zoo());
         }
     }
@@ -480,7 +486,7 @@ fn stieltjes_eval(args: &[Basic]) -> PolyResult<Basic> {
         if is_true(n, Predicate::negative) {
             return Ok(Basic::zoo());
         }
-        if as_int(n).is_none() {
+        if integer_of(n).is_none() {
             return Ok(Basic::zoo());
         }
         if is_true(n, Predicate::zero) && default_a {

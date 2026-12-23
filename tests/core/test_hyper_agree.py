@@ -66,12 +66,10 @@ def check(rc: Any, e: Any, r: Any, variables: tuple[Any, ...]) -> None:
     from sympy_extras.functions.elementary.complexes import conjugate
     assert rc.facts(r) == dict(facts_of(e)), e
     g = outcome(lambda: rc.conjugate(r))
-    if g != 'SKIP':
-        assert g == outcome(lambda: conjugate(e)), e
+    assert g == outcome(lambda: conjugate(e)), e
     for v in variables:
         g = outcome(lambda: rc.diff(r, (v, 1)))
-        if g != 'SKIP':
-            assert g == outcome(lambda: diff(e, v)), (e, v)
+        assert g == outcome(lambda: diff(e, v)), (e, v)
     if not e.free_symbols:
         for prec in (53, 120):
             vr = rc.numeric_value(r, prec)
@@ -95,9 +93,9 @@ def test_hyper(rust: Any, seed: int) -> None:
             bq.append(rng.choice(ap))  # a common parameter, cancelled
         args = [Tuple(*ap), Tuple(*bq), argument(rng)]
         got = outcome(lambda: rc.logic_call('hyper', args))
+        assert got == outcome(lambda: hy.hyper(*args)), args
         if got == 'SKIP':
             continue
-        assert got == outcome(lambda: hy.hyper(*args)), args
         try:
             e = hy.hyper(*args)
         except Exception:
@@ -125,9 +123,9 @@ def test_meijerg(rust: Any, seed: int) -> None:
             lists[2].append(lists[1][0] + rng.randint(-2, 0))
         args = [Tuple(*p) for p in lists] + [argument(rng)]
         got = outcome(lambda: rc.logic_call('meijerg', args))
+        assert got == outcome(lambda: hy.meijerg(*args)), args
         if got == 'SKIP':
             continue
-        assert got == outcome(lambda: hy.meijerg(*args)), args
         try:
             e = hy.meijerg(*args)
         except Exception:
@@ -149,9 +147,9 @@ def test_appellf1(rust: Any, seed: int) -> None:
     for _ in range(10):
         args = parameters(rng, 4) + [argument(rng), argument(rng)]
         got = outcome(lambda: rc.logic_call('appellf1', args))
+        assert got == outcome(lambda: hy.appellf1(*args)), args
         if got == 'SKIP':
             continue
-        assert got == outcome(lambda: hy.appellf1(*args)), args
         e = hy.appellf1(*args)
         r = rc.logic_call('appellf1', args)
         if e.free_symbols or not e.has(hy.AppellF1):

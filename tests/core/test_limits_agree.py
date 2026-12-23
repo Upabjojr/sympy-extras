@@ -56,15 +56,13 @@ def test_limit(i: int) -> None:
     e, p = CASES[i]
     for d in (['+', '-'] if p == 0 else ['+']):
         r = outcome(lambda: rc.logic_call('series', [Symbol('limit'), e, x, p, Symbol(d)]))
-        if r != 'SKIP':
-            assert r == outcome(lambda: limit(e, x, p, d)), (e, p, d)
+        assert r == outcome(lambda: limit(e, x, p, d)), (e, p, d)
 
 
 def test_two_sided() -> None:
     for e in [1/x, x**2, 1/x**2, sin(x)/x, exp(1/x)]:
         r = outcome(lambda: rc.logic_call('series', [Symbol('limit'), e, x, Integer(0), Symbol('+-')]))
-        if r != 'SKIP':
-            assert r == outcome(lambda: limit(e, x, 0, '+-'))
+        assert r == outcome(lambda: limit(e, x, 0, '+-'))
 
 
 # the Python work merged from integration22: products of gamma functions at
@@ -85,8 +83,7 @@ LATER_CASES: list[tuple[Basic, Basic]] = [
 def test_later_limit(i: int) -> None:
     e, p = LATER_CASES[i]
     r = outcome(lambda: rc.logic_call('series', [Symbol('limit'), e, x, p, Symbol('+')]))
-    if r != 'SKIP':
-        assert r == outcome(lambda: limit(e, x, p, '+')), (e, p)
+    assert r == outcome(lambda: limit(e, x, p, '+')), (e, p)
 
 
 # the Python work of cc0379ef and 4241d260: hypergeometric functions at the

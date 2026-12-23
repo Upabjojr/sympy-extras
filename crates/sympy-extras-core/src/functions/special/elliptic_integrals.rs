@@ -6,12 +6,9 @@
 //! conjugates off the cut `m > 1` and the values (mpmath's: `K` by the
 //! complex AGM with principal square roots, the complete `E` by mpmath's
 //! finite difference of `K`, the incomplete `F` and `E` by Carlson's `RF`
-//! and `RD`, `elliptic_pi` by `RF` and `RJ` as `third_kind_value`).
-//!
-//! Not ported: the values of `elliptic_pi` where Python takes mpmath's
-//! `RJ` integrated around the singularities first (arguments outside the
-//! region where Carlson's duplication is proved or which mpmath's
-//! conditions admit: no numerical quadrature here).
+//! and `RD`, `elliptic_pi` by `RF` and `RJ` as `third_kind_value`, `RJ`
+//! integrated around its singularities where Carlson's duplication is not
+//! proved).
 
 // PORTED FROM SYMPY: sympy/functions/special/elliptic_integrals.py (SymPy 1.14)
 // Copyright (c) 2006-2023 SymPy Development Team. BSD 3-clause license,
@@ -1129,6 +1126,9 @@ pub fn elliptic_value(f: Function, values: &[Complex], prec: usize) -> Option<Co
     let value: Complex = match (f, values.len()) {
         (Function::EllipticK, _) => ellipk(&values[0], wp)?,
         (Function::EllipticE, 1) => ellipe(&values[0], wp)?,
+        // (F(z, 1) diverges for a real |z| > pi/2 and mpmath's value is an
+        // infinity: no value here, as every infinite value, since dashu's
+        // floats have no arithmetic with infinities)
         (Function::EllipticF, _) => ellipf(&values[0], &values[1], wp)?,
         (Function::EllipticE, _) => ellipe_incomplete(&values[0], &values[1], wp)?,
         (Function::EllipticPi, 3) => third_kind_value(&values[0], Some(&values[1]), &values[2], wp)?,

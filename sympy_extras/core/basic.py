@@ -415,6 +415,12 @@ class Basic:
         atom of a foreign system."""
         return None
 
+    def _foreign_precedence(self) -> Optional[int]:
+        """The precedence of the string of a wrapped foreign object by its
+        own system; ``None`` for a node of the core (see
+        :func:`~sympy_extras.core.printing.precedence`)."""
+        return None
+
     def _foreign_latex(self, settings: Mapping[str, PrintSetting]) -> Optional[ForeignPrint]:
         """The LaTeX of a wrapped foreign object by its own system, with
         the settings of the printer which that system knows; ``None``

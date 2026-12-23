@@ -55,9 +55,9 @@ def test_bessel(rust: Any, seed: int) -> None:
         name = rng.choice(NAMES)
         args = [orders(rng), arguments(rng)]
         got = outcome(lambda: rc.logic_call(name, args))
+        assert got == outcome(lambda: getattr(bs, name)(*args)), (name, args)
         if got == 'SKIP':
             continue
-        assert got == outcome(lambda: getattr(bs, name)(*args)), (name, args)
         try:
             e = getattr(bs, name)(*args)
         except Exception:
@@ -67,12 +67,10 @@ def test_bessel(rust: Any, seed: int) -> None:
         if not numeric or rc.numeric_value(r, 53) is not None:
             assert rc.facts(r) == dict(facts_of(e)), e
         g = outcome(lambda: rc.conjugate(r))
-        if g != 'SKIP':
-            assert g == outcome(lambda: conjugate(e)), e
+        assert g == outcome(lambda: conjugate(e)), e
         for v in (Symbol('x'), Symbol('nu'), Symbol('n', integer=True), Symbol('r', real=True)):
             g = outcome(lambda: rc.diff(r, (v, 1)))
-            if g != 'SKIP':
-                assert g == outcome(lambda: diff(e, v)), (e, v)
+            assert g == outcome(lambda: diff(e, v)), (e, v)
         if not e.free_symbols:
             for prec in (53, 120):
                 vr = rc.numeric_value(r, prec)

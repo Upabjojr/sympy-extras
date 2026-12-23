@@ -632,10 +632,11 @@ pub fn lambertw(x: &Basic, k: Option<&Basic>) -> PolyResult<Basic> {
     evaluated_floats(lambertw_eval(&args)?.unwrap_or_else(|| lambertw_node(args)))
 }
 
-/// `LambertW.fdiff(1)`: `W/(x (1 + W))`.
+/// `LambertW.fdiff`: `W/(x (1 + W))` in the argument, the unevaluated
+/// derivative in the branch (`DefinedFunction.fdiff`).
 pub fn lambertw_fdiff(e: &Basic, argindex: usize) -> PolyResult<Basic> {
     if argindex != 1 {
-        return Err(crate::error::not_ported("the derivative of LambertW in its branch"));
+        return crate::functions::special::hyper::default_fdiff(e, argindex);
     }
     let w: Basic = e.clone();
     mul(&[

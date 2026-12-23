@@ -71,6 +71,7 @@ pub fn f4<K: Domain>(polys: &[PolyElement<K>], ring: &Arc<PolyRing<K>>) -> PolyR
     let order: &MonomialOrder = &ring.order;
     let graded: bool = is_graded(ring);
     while !pairs.is_empty() {
+        crate::timeout::check()?;
         let selected: Vec<Pair> = select(&mut pairs, order, graded);
         let rows: Vec<Row> = symbolic_preprocessing(&selected, &basis, order);
         for h in reduce_rows(&rows, &basis, ring) {
@@ -268,6 +269,7 @@ pub fn reduced_basis<K: Domain>(basis: &[PolyElement<K>], ring: &Arc<PolyRing<K>
     }
     let mut result: Vec<PolyElement<K>> = Vec::new();
     for i in 0..minimal.len() {
+        crate::timeout::check_infallible();
         let others: Vec<PolyElement<K>> = minimal
             .iter()
             .enumerate()

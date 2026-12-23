@@ -47,9 +47,9 @@ def test_error_functions(rust: Any, seed: int) -> None:
         name = rng.choice(ONE + TWO)
         args = [rng.choice(arguments()) for _ in range(2 if name in TWO else 1)]
         got = outcome(lambda: rc.logic_call(name, args))
+        assert got == outcome(lambda: getattr(ef, name)(*args)), (name, args)
         if got == 'SKIP':
             continue
-        assert got == outcome(lambda: getattr(ef, name)(*args)), (name, args)
         try:
             e = getattr(ef, name)(*args)
         except Exception:
@@ -60,8 +60,7 @@ def test_error_functions(rust: Any, seed: int) -> None:
                                 (lambda: rc.diff(r, (x, 1)), lambda: diff(e, x)),
                                 (lambda: rc.as_real_imag(r), lambda: e.as_real_imag())):
             g = outcome(got_)
-            if g != 'SKIP':
-                assert g == outcome(expected_), e
+            assert g == outcome(expected_), e
         if not e.free_symbols:
             for prec in (53, 120):
                 vr = rc.numeric_value(r, prec)

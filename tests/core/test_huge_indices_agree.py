@@ -96,3 +96,15 @@ def _factorial(n: int) -> Any:
     import math
     from sympy_extras.core.numbers import Integer
     return Integer(math.factorial(n))
+
+
+def test_limit_without_a_huge_factorial(rust: Any) -> None:
+    """``1/gamma(3 - x)`` at infinity, which took a factorial of about
+    ``10**6``."""
+    from sympy_extras.core import Integer, Symbol, oo
+    from sympy_extras.core.limits import limit
+    from sympy_extras.functions import gamma
+    rc = load("sympy_extras_rs.core")
+    x = Symbol('x')
+    f = 1/gamma(Integer(3) - x)
+    assert rc.logic_call('series', [Symbol('limit'), f, x, oo, Symbol('+')]) == limit(f, x, oo)

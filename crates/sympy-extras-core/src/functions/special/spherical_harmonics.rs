@@ -4,11 +4,10 @@
 //! derivatives in `theta` and `phi`, the conjugate `(-1)**m*Ynm(n, -m,
 //! theta, phi)` (for integer `n` and `m` and real angles only, unlike SymPy),
 //! the real harmonics `Znm` (into `Ynm` for a known sign of
-//! `m`) and the values of `Ynm` (mpmath's `spherharm` for an integer
-//! degree and order: a terminating hypergeometric sum).
+//! `m`) and the values of `Ynm` (mpmath's `spherharm`).
 //!
-//! Not ported: the values of a non-integer degree or order, the expansion
-//! into trigonometric polynomials, the rewrites, `as_real_imag`.
+//! The expansion into trigonometric polynomials, the rewrites and
+//! `as_real_imag` are not in the Python either.
 
 // PORTED FROM SYMPY: sympy/functions/special/spherical_harmonics.py (SymPy 1.14)
 // Copyright (c) 2006-2023 SymPy Development Team. BSD 3-clause license,

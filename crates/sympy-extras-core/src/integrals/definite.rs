@@ -8,7 +8,7 @@
 //! cuts of a complex segment, the check of a claimed divergence, and
 //! `verify_numerically` at samples of the parameters, every branch of a
 //! `Piecewise` value in its own region and the isolated values of the
-//! parameters. The integrator follows.
+//! parameters.
 
 #![allow(clippy::mutable_key_type)]
 #![allow(clippy::too_many_arguments)]
@@ -6673,7 +6673,7 @@ pub fn definite_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions
         }
     }
     if missing(&found) && options.numeric {
-        if let Some((value, _)) = crate::integrals::validated::validated_floats(f, x, a, b, options.digits)? {
+        if let Some((value, _)) = crate::integrals::validated::validated_integral(f, x, a, b, options.digits)? {
             return Ok(value);
         }
     }

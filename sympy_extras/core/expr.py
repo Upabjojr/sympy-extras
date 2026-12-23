@@ -38,12 +38,12 @@ import mpmath
 from sympy_extras._typing import Truth
 
 from ._precision import working_precision
-from .basic import Atom, Basic, NodePrinter, RefineArg, ReplacementRule, SubsArg, SubsMapping
+from .basic import Atom, Basic, RefineArg, ReplacementRule, SubsArg, SubsMapping
 from .cache import cacheit
 from .kind import Kind, NumberKind, UndefinedKind
 from .sorting import ArgsKey, ClassKey, SortKey
 
-__all__ = ['Expr', 'AtomicExpr', 'ExprLike', 'UnevaluatedExpr', 'as_expr', 'to_expr', 'terms_of',
+__all__ = ['Expr', 'AtomicExpr', 'ExprLike', 'as_expr', 'to_expr', 'terms_of',
     'factors_of', 'IntegrationSpec', 'TermInfo', 'PolyLike']
 
 #: what the operators and the evaluating functions accept besides ``Expr``
@@ -2160,55 +2160,6 @@ class AtomicExpr(Atom, Expr):
         return self
 
 
-class UnevaluatedExpr(Expr):
-    """A wrapper which keeps its content out of the evaluation: the
-    evaluating functions treat it as an opaque factor, ``doit`` removes it.
-
-    Examples
-    ========
-
-    >>> from sympy_extras.core import Symbol, UnevaluatedExpr, srepr
-    >>> x = Symbol('x')
-    >>> e = x*UnevaluatedExpr(x)
-    >>> e, e.doit()
-    (x*x, x**2)
-    >>> srepr(e)
-    Mul(Symbol('x'), UnevaluatedExpr(Symbol('x')))
-    """
-
-    __slots__ = ('_expr',)
-
-    def __init__(self, expr: ExprLike) -> None:
-        self._expr: Final[Expr] = to_expr(expr)
-        Basic.__init__(self)
-
-    @property
-    def args(self) -> tuple[Expr, ...]:
-        return (self._expr,)
-
-    @property
-    def expr(self) -> Expr:
-        return self._expr
-
-    def _evaluated(self, args: tuple[Basic, ...]) -> Basic:
-        return UnevaluatedExpr(as_expr(args[0]))
-
-    def doit(self) -> Expr:
-        return self._expr.doit()
-
-    @property
-    def is_number(self) -> bool:
-        return self._expr.is_number
-
-    def _sympystr(self, printer: NodePrinter) -> str:
-        return printer.doprint(self._expr)
-
-    def _eval_facts(self) -> dict[str, bool]:
-        # (the commutativity was not known, of UnevaluatedExpr(x) too)
-        commutative = self._expr.is_commutative
-        return {} if commutative is None else {'commutative': commutative}
-
-
 # PORTED FROM SYMPY: sympy/core/expr.py:Expr.as_leading_term
 @cacheit
 def _as_leading_term(e: Expr, symbols: tuple[Symbol, ...], logx: Optional[Expr], cdir: Expr) -> Expr:
@@ -2434,7 +2385,7 @@ def _has_unevaluated_operation(e: Expr) -> bool:
     from .add import Add
     from .power import Pow
     return any(isinstance(node, Expr) and bool(node.args) and not isinstance(
-        node, (Add, Mul, Pow, Application, UnevaluatedExpr)) for node in _preorder(e))
+        node, (Add, Mul, Pow, Application)) for node in _preorder(e))
 
 
 # PORTED FROM SYMPY: sympy/core/expr.py:Expr.equals (the steps after the structural ones)

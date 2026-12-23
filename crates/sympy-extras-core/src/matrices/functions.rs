@@ -222,6 +222,13 @@ fn spectral_sum(
 
 /// `f(M)` for an expression `f` in `x` (`matrix_function`).
 pub fn matrix_function(m: &ExprMatrix, function: &Basic, x: &Basic) -> PolyResult<ExprMatrix> {
+    if let Some(digits) = crate::matrices::linalg::float_precision(&[m]) {
+        // exactly, for the rational numbers the floats store (see linalg)
+        return crate::matrices::linalg::approximate_matrix(
+            &matrix_function(&crate::matrices::linalg::exact_matrix(m), function, x)?,
+            digits,
+        );
+    }
     let mut sym: Basic = fresh_symbol(m);
     let used: Vec<String> = symbol_names(function);
     while used.contains(&sym.to_string()) {
@@ -297,6 +304,13 @@ fn real_exponential(group: &MatrixComponents, t: &Basic) -> PolyResult<Option<Ve
 
 /// `exp(M*t)` (`matrix_exp`).
 pub fn matrix_exp(m: &ExprMatrix, time: &Basic) -> PolyResult<ExprMatrix> {
+    if let Some(digits) = crate::matrices::linalg::float_precision(&[m]) {
+        // exactly, for the rational numbers the floats store (see linalg)
+        return crate::matrices::linalg::approximate_matrix(
+            &matrix_exp(&crate::matrices::linalg::exact_matrix(m), time)?,
+            digits,
+        );
+    }
     let n: usize = m.rows;
     let mut sym: Basic = fresh_symbol(m);
     let used: Vec<String> = symbol_names(time);
@@ -342,6 +356,13 @@ pub fn matrix_exp(m: &ExprMatrix, time: &Basic) -> PolyResult<ExprMatrix> {
 /// `M**n`: the product itself for an integer `n` (of the inverse when it
 /// is negative), else a closed form in `n` (`matrix_power`).
 pub fn matrix_power(m: &ExprMatrix, exponent: &Basic) -> PolyResult<ExprMatrix> {
+    if let Some(digits) = crate::matrices::linalg::float_precision(&[m]) {
+        // exactly, for the rational numbers the floats store (see linalg)
+        return crate::matrices::linalg::approximate_matrix(
+            &matrix_power(&crate::matrices::linalg::exact_matrix(m), exponent)?,
+            digits,
+        );
+    }
     let size: usize = crate::matrices::linalg::square(m)?;
     if let Some(k) = exponent.as_rational().filter(|r| r.is_int()) {
         let mut k: crate::numbers::Int = crate::numbers::numer(k);

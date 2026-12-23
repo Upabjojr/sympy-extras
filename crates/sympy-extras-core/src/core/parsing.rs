@@ -10,12 +10,12 @@
 //! the calls `And`, `Or`, `Not`, `Xor`, `Implies`, `Equivalent`, `ITE`, `Eq`,
 //! `Ne`, `Lt`, `Le`, `Gt`, `Ge`; the conditions of a `Piecewise` too.
 //!
-//! Decimal numbers need `Float`, which the Rust core does not have
-//! (`NotImplemented`); the plain callables of `sympy_extras.functions`
-//! which are no function head (`meijerg`, `piecewise_fold`, ...) are
-//! `NotImplemented` too, except `sqrt`, `cbrt`, `root`, `ln` and the
-//! two-argument `log`. Outside the grammar: `ParseUnsupported`, a `Value`
-//! error.
+//! `Integral`, `Sum`, `Product`, `Limit` and `Derivative` take SymPy's
+//! argument forms (tuples and lists of limits, the direction of a limit).
+//!
+//! `transpose`, `adjoint`, `Rem`, `rem` and `real_root`, which have no node in
+//! the Rust core, are `NotImplemented`. Outside the grammar:
+//! `ParseUnsupported`, a `Value` error.
 
 use std::sync::Arc;
 
@@ -202,12 +202,55 @@ fn unsupported(message: String) -> PolyError {
     PolyError::Value(format!("ParseUnsupported: {}", message))
 }
 
+/// The errors of an order of differentiation which is not a nonnegative
+/// integer (`_check_order`).
+fn check_order(n: &Basic) -> PolyResult<()> {
+    use crate::core::assumptions::Predicate;
+    if n.is_number_class() {
+        if !crate::core::expr::is_integer_class(n) {
+            return Err(PolyError::Type(format!(
+                "the order of differentiation {} is not an integer",
+                n
+            )));
+        }
+        if crate::core::expr::is_true(n, Predicate::negative) {
+            return Err(PolyError::Value(
+                "order of differentiation must be nonnegative".to_string(),
+            ));
+        }
+        return Ok(());
+    }
+    if crate::core::expr::is_false(n, Predicate::integer)
+        || crate::core::expr::is_true(n, Predicate::negative)
+        || n.free_symbols().is_empty()
+    {
+        return Err(PolyError::Value(format!(
+            "order of differentiation must be a nonnegative integer, got {}",
+            n
+        )));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Token {
     Number(String),
     Name(String),
+    /// the text between the quotes
+    Str(String),
     Op(String),
     End,
+}
+
+/// The place of the closing quote of the string which starts at `i` (no
+/// backslash in it), if one does.
+fn quoted(chars: &[char], i: usize) -> Option<usize> {
+    let quote: char = chars[i];
+    if quote != '\'' && quote != '"' {
+        return None;
+    }
+    let end: usize = (i + 1..chars.len()).find(|k| chars[*k] == quote || chars[*k] == '\\')?;
+    (chars[end] == quote).then_some(end)
 }
 
 fn tokens(text: &str) -> PolyResult<Vec<Token>> {
@@ -261,13 +304,16 @@ fn tokens(text: &str) -> PolyResult<Vec<Token>> {
                 i += 1;
             }
             out.push(Token::Name(chars[start..i].iter().collect()));
+        } else if let Some(end) = quoted(&chars, i) {
+            out.push(Token::Str(chars[i + 1..end].iter().collect()));
+            i = end + 1;
         } else if c == '*' && i + 1 < chars.len() && chars[i + 1] == '*' {
             out.push(Token::Op("**".to_string()));
             i += 2;
         } else if (c == '<' || c == '>') && i + 1 < chars.len() && chars[i + 1] == '=' {
             out.push(Token::Op(chars[i..i + 2].iter().collect()));
             i += 2;
-        } else if "-+*/(),<>&|^~".contains(c) {
+        } else if "-+*/(),=[]<>&|^~".contains(c) {
             out.push(Token::Op(c.to_string()));
             i += 1;
         } else {
@@ -333,6 +379,28 @@ fn relation_named(name: &str) -> Option<RelOp> {
 /// variable too (`isinstance(e, Boolean)`).
 fn is_formula(e: &Basic) -> bool {
     e.is_symbol() || is_boolean(e)
+}
+
+/// The unevaluated nodes read with SymPy's argument forms (`_NODE_NAMES`).
+const NODE_NAMES: &[&str] = &["Integral", "Sum", "Product", "Limit", "Derivative"];
+
+/// An argument of `Integral`, `Sum`, `Product`, `Limit` or `Derivative`: an
+/// expression (one item), a tuple or a list of expressions (`grouped`), or a
+/// string (the direction of a `Limit`), with the name of its keyword if it
+/// has one (`_Argument`).
+#[derive(Debug, Clone)]
+struct Argument {
+    items: Vec<Basic>,
+    grouped: bool,
+    string: Option<String>,
+    keyword: Option<String>,
+}
+
+impl Argument {
+    /// A single expression without a keyword.
+    fn plain(&self) -> bool {
+        !self.grouped && self.string.is_none() && self.keyword.is_none()
+    }
 }
 
 struct Parser<'a> {
@@ -451,6 +519,27 @@ impl<'a> Parser<'a> {
                 if name == "Piecewise" && *self.peek() == op("(") {
                     return self.piecewise();
                 }
+                if *self.peek() == op("(") && NODE_NAMES.contains(&name.as_str()) {
+                    self.take();
+                    let mut arguments: Vec<Argument> = Vec::new();
+                    if *self.peek() != op(")") {
+                        arguments.push(self.argument()?);
+                        while *self.peek() == op(",") {
+                            self.take();
+                            arguments.push(self.argument()?);
+                        }
+                    }
+                    self.expect(")")?;
+                    // what the constructors refuse (a limit at a point depending on
+                    // the variable, a negative order, ...)
+                    return match self.node(&name, &arguments) {
+                        Err(error) if is_unsupported(&error) => Err(error),
+                        Err(PolyError::NotImplemented(m)) if !m.starts_with("not ported") => {
+                            Err(unsupported(format!("{} in {:?}", m, self.text)))
+                        }
+                        other => self.refused(other),
+                    };
+                }
                 if *self.peek() == op("(") {
                     self.take();
                     let mut args: Vec<Basic> = Vec::new();
@@ -472,6 +561,244 @@ impl<'a> Parser<'a> {
             }
             other => Err(unsupported(format!("unexpected {:?} in {:?}", other, self.text))),
         }
+    }
+
+    // -- the arguments of Integral, Sum, Product, Limit and Derivative
+
+    fn argument(&mut self) -> PolyResult<Argument> {
+        let mut keyword: Option<String> = None;
+        if let Token::Name(name) = self.peek().clone() {
+            if self.tokens.get(self.position + 1) == Some(&op("=")) {
+                keyword = Some(name);
+                self.take();
+                self.take();
+            }
+        }
+        if let Token::Str(text) = self.peek().clone() {
+            self.take();
+            return Ok(Argument {
+                items: Vec::new(),
+                grouped: false,
+                string: Some(text),
+                keyword,
+            });
+        }
+        if *self.peek() == op("(") || *self.peek() == op("[") {
+            if let Some(items) = self.group()? {
+                return Ok(Argument {
+                    items,
+                    grouped: true,
+                    string: None,
+                    keyword,
+                });
+            }
+        }
+        Ok(Argument {
+            items: vec![self.sum()?],
+            grouped: false,
+            string: None,
+            keyword,
+        })
+    }
+
+    /// The items of a tuple or of a list which is a whole argument; `None`,
+    /// with nothing consumed, for a parenthesised expression (`group`).
+    fn group(&mut self) -> PolyResult<Option<Vec<Basic>>> {
+        let start: usize = self.position;
+        let list: bool = self.take() == op("[");
+        let close: &str = if list { "]" } else { ")" };
+        let mut items: Vec<Basic> = Vec::new();
+        let mut commas: usize = 0;
+        while *self.peek() != op(close) {
+            items.push(self.sum()?);
+            if *self.peek() != op(",") {
+                break;
+            }
+            self.take();
+            commas += 1;
+        }
+        self.expect(close)?;
+        let whole: bool = *self.peek() == op(",") || *self.peek() == op(")");
+        if whole && (commas > 0 || list) {
+            return Ok(Some(items));
+        }
+        self.position = start;
+        Ok(None)
+    }
+
+    fn node(&self, name: &str, arguments: &[Argument]) -> PolyResult<Basic> {
+        let (expr, rest): (&Basic, &[Argument]) = match arguments.split_first() {
+            Some((first, rest)) if first.plain() => (&first.items[0], rest),
+            _ => return Err(unsupported(format!("{}(...) in {:?}", name, self.text))),
+        };
+        if name == "Limit" {
+            return self.limit_node(expr, rest);
+        }
+        if rest.iter().any(|a| a.string.is_some() || a.keyword.is_some()) {
+            return Err(unsupported(format!("{}(...) in {:?}", name, self.text)));
+        }
+        match name {
+            "Integral" => self.integral_node(expr, rest),
+            "Derivative" => self.derivative_node(expr, rest),
+            _ => self.sum_node(name, expr, rest),
+        }
+    }
+
+    fn the_symbol(&self, e: &Basic) -> PolyResult<Basic> {
+        if !e.is_symbol() {
+            return Err(unsupported(format!("{} is not a symbol in {:?}", e, self.text)));
+        }
+        Ok(e.clone())
+    }
+
+    /// SymPy's: without variables, the only free symbol of the expression.
+    fn the_free_symbol(&self, e: &Basic) -> PolyResult<Basic> {
+        let mut free = e.free_symbols().into_iter();
+        match (free.next(), free.next()) {
+            (Some(x), None) => Ok(x),
+            _ => Err(unsupported(format!(
+                "the variable of {} is not given in {:?}",
+                e, self.text
+            ))),
+        }
+    }
+
+    fn limit_node(&self, expr: &Basic, rest: &[Argument]) -> PolyResult<Basic> {
+        let mut direction: &str = "+";
+        let mut given: &[Argument] = rest;
+        if let [_, _, last] = rest {
+            if let Some(text) = &last.string {
+                if matches!(last.keyword.as_deref(), None | Some("dir")) {
+                    direction = text;
+                    given = &rest[..2];
+                }
+            }
+        }
+        match given {
+            [variable, point] if variable.plain() && point.plain() => {
+                crate::core::limits::limit_node(expr, &self.the_symbol(&variable.items[0])?, &point.items[0], direction)
+            }
+            _ => Err(unsupported(format!("Limit(...) in {:?}", self.text))),
+        }
+    }
+
+    fn integral_node(&self, expr: &Basic, rest: &[Argument]) -> PolyResult<Basic> {
+        use crate::integrals::integral::integral;
+        if rest.is_empty() {
+            return integral(expr, &self.the_free_symbol(expr)?, None);
+        }
+        let mut result: Basic = expr.clone();
+        for a in rest {
+            // SymPy's Integral(f, x, y) integrates over x first: the nested
+            // integrals (the native node has one variable)
+            result = match a.items.as_slice() {
+                [x] => integral(&result, &self.the_symbol(x)?, None)?,
+                [x, low, high] => integral(&result, &self.the_symbol(x)?, Some((low, high)))?,
+                [x, point] => {
+                    // (x, a), the antiderivative at a: the substitution in the
+                    // indefinite integral (the native node has not this form)
+                    let variable: Basic = self.the_symbol(x)?;
+                    let inner: Basic = integral(&result, &variable, None)?;
+                    crate::core::function::subs_node(&inner, vec![variable], vec![point.clone()])
+                }
+                items => {
+                    return Err(unsupported(format!(
+                        "the limit {} of an integral in {:?}",
+                        crate::core::function::tuple(items.to_vec()),
+                        self.text
+                    )))
+                }
+            };
+        }
+        Ok(result)
+    }
+
+    fn sum_node(&self, name: &str, expr: &Basic, rest: &[Argument]) -> PolyResult<Basic> {
+        use crate::concrete::expr_with_limits::{node, product_, sum_};
+        let mut triples: Vec<(Basic, Basic, Basic)> = Vec::new();
+        for a in rest {
+            match a.items.as_slice() {
+                [k, low, high] if a.grouped => triples.push((self.the_symbol(k)?, low.clone(), high.clone())),
+                _ => {
+                    return Err(unsupported(format!(
+                        "{} requires values for lower and upper bounds in {:?}",
+                        name, self.text
+                    )))
+                }
+            }
+        }
+        if triples.is_empty() {
+            return Err(unsupported(format!("{} requires limits in {:?}", name, self.text)));
+        }
+        let head: Head = if name == "Sum" { Head::Sum } else { Head::Product };
+        if !self.evaluate {
+            return node(head, expr, &triples);
+        }
+        let limits: Vec<Basic> = triples
+            .into_iter()
+            .map(|(k, a, b)| crate::core::function::tuple(vec![k, a, b]))
+            .collect();
+        if name == "Sum" {
+            sum_(expr, &limits)
+        } else {
+            product_(expr, &limits)
+        }
+    }
+
+    fn derivative_node(&self, expr: &Basic, rest: &[Argument]) -> PolyResult<Basic> {
+        let mut counts: Vec<(Basic, Basic)> = Vec::new();
+        let mut after_symbol: bool = false;
+        for a in rest {
+            if a.grouped {
+                let [x, order] = a.items.as_slice() else {
+                    return Err(unsupported(format!(
+                        "the variable {} of a derivative in {:?}",
+                        crate::core::function::tuple(a.items.clone()),
+                        self.text
+                    )));
+                };
+                // (x, 2), or a symbolic order (x, n)
+                counts.push((self.the_symbol(x)?, order.clone()));
+                after_symbol = false;
+            } else if crate::core::expr::is_integer_class(&a.items[0]) {
+                match counts.last_mut() {
+                    Some(last) if after_symbol => last.1 = a.items[0].clone(),
+                    _ => {
+                        return Err(unsupported(format!(
+                            "the order {} must follow a variable in {:?}",
+                            a.items[0], self.text
+                        )))
+                    }
+                }
+                after_symbol = false;
+            } else {
+                counts.push((self.the_symbol(&a.items[0])?, Basic::one()));
+                after_symbol = true;
+            }
+        }
+        if rest.is_empty() {
+            counts.push((self.the_free_symbol(expr)?, Basic::one()));
+        }
+        for (_, order) in &counts {
+            check_order(order).map_err(|e| unsupported(e.to_string()))?;
+        }
+        let mut inner: Basic = expr.clone();
+        if self.evaluate {
+            // SymPy's constructor: the orders 0 dropped, the derivative of a
+            // derivative merged
+            counts.retain(|(_, n)| *n != Basic::zero());
+            if matches!(expr.head(), Head::Derivative) {
+                let mut orders: Vec<(Basic, Basic)> = crate::core::function::derivative_orders(expr);
+                orders.append(&mut counts);
+                counts = orders;
+                inner = expr.args()[0].clone();
+            }
+            if counts.is_empty() {
+                return Ok(inner);
+            }
+        }
+        // (an order which is not a nonnegative integer is refused)
+        self.refused(crate::core::function::derivative_node_orders(&inner, &counts))
     }
 
     // -- Piecewise: pairs of an expression and a Boolean formula
@@ -806,11 +1133,8 @@ impl<'a> Parser<'a> {
         if let Some(f) = function_named(name) {
             return crate::functions::apply_function(f, &args);
         }
-        if PLAIN.contains(&name) {
-            return Err(PolyError::NotImplemented(format!(
-                "the function {} in the Rust parser",
-                name
-            )));
+        if let Some(result) = self.plain(name, &args)? {
+            return Ok(result);
         }
         if crate::core::foreign_names::is_sympy_callable(name) {
             // Eq(x, y), Derivative(f(x), x), O(x), S(1): a class or a function
@@ -818,6 +1142,75 @@ impl<'a> Parser<'a> {
             return Err(unsupported(format!("{}(...) in {:?}", name, self.text)));
         }
         Arc::new(UndefinedFunction::new(name, None, &[])).apply(args)
+    }
+
+    /// The plain callables of `sympy_extras.functions` (`_function_of`), `None`
+    /// for another name.
+    fn plain(&self, name: &str, args: &[Basic]) -> PolyResult<Option<Basic>> {
+        use crate::functions::elementary::{complexes, miscellaneous, piecewise, polar};
+        use crate::functions::special::{delta_functions, polynomials, spherical_harmonics};
+        let wrong =
+            |low: usize, high: usize| crate::functions::wrong_number_of_arguments(name, (low, high), args.len());
+        let of = |f: Function| crate::functions::apply_function(f, args);
+        Ok(Some(match (name, args) {
+            ("abs_", _) => of(Function::Abs)?,
+            ("lambertw", _) => of(Function::LambertW)?,
+            ("heaviside", _) => of(Function::Heaviside)?,
+            ("Eijk", _) => of(Function::LeviCivita)?,
+            ("max_", _) => miscellaneous::max_(args)?,
+            ("min_", _) => miscellaneous::min_(args)?,
+            ("ff", [x, k]) => crate::functions::combinatorial::factorials::ff(x, k)?,
+            ("rf", [x, k]) => crate::functions::combinatorial::factorials::rf(x, k)?,
+            ("E1", [z]) => crate::functions::apply_function(Function::Expint, &[Basic::one(), z.clone()])?,
+            ("dirac_delta", [x]) => delta_functions::dirac_delta(x, None)?,
+            ("dirac_delta", [x, k]) => delta_functions::dirac_delta(x, Some(k))?,
+            ("Id", [x]) => x.clone(),
+            ("Ynm_c", [n, m, theta, phi]) => spherical_harmonics::ynm_c(n, m, theta, phi)?,
+            ("chebyshevt_root", [n, k]) => polynomials::chebyshevt_root(n, k)?,
+            ("chebyshevu_root", [n, k]) => polynomials::chebyshevu_root(n, k)?,
+            ("jacobi_normalized", [n, a, b, x]) => polynomials::jacobi_normalized(n, a, b, x)?,
+            ("piecewise_fold", [e]) => piecewise::piecewise_fold(e, None)?,
+            ("unbranched_argument", [z]) => polar::unbranched_argument(z)?,
+            ("unpolarify", [e]) => polar::unpolarify(e, false)?,
+            // (the pair of polarify is no expression)
+            ("polarify", [_]) => return Err(unsupported(format!("{:?} is not an expression", self.text))),
+            ("E1" | "Id" | "piecewise_fold" | "polarify" | "unbranched_argument" | "unpolarify", _) => {
+                return Err(wrong(1, 1))
+            }
+            ("ff" | "rf" | "chebyshevt_root" | "chebyshevu_root", _) => return Err(wrong(2, 2)),
+            ("dirac_delta", _) => return Err(wrong(1, 2)),
+            ("Ynm_c" | "jacobi_normalized", _) => return Err(wrong(4, 4)),
+            // these take sequences or give no expression: the call of
+            // expressions is a TypeError
+            (
+                "hyper" | "Hyper" | "meijerg" | "MeijerG" | "Piecewise" | "piecewise" | "ExprCondPair"
+                | "bspline_basis" | "bspline_basis_set" | "jn_zeros" | "identity_function",
+                _,
+            ) => {
+                return Err(PolyError::Type(format!(
+                    "{} does not take the expressions of {:?}",
+                    name, self.text
+                )))
+            }
+            ("transpose", [x]) if !self.evaluate => {
+                Basic::new(Head::Function(super::basic::Function::Transpose), vec![x.clone()])
+            }
+            ("adjoint", [x]) if !self.evaluate => {
+                Basic::new(Head::Function(super::basic::Function::Adjoint), vec![x.clone()])
+            }
+            ("Rem", [p, q]) if !self.evaluate => {
+                Basic::new(Head::Function(super::basic::Function::Rem), vec![p.clone(), q.clone()])
+            }
+            ("transpose", [x]) => complexes::transpose(x)?,
+            ("adjoint", [x]) => complexes::adjoint(x)?,
+            ("Rem" | "rem", [p, q]) => miscellaneous::rem(p, q)?,
+            ("real_root", [x]) => miscellaneous::real_root(x, None)?,
+            ("real_root", [x, n]) => miscellaneous::real_root(x, Some(n))?,
+            ("transpose" | "adjoint", _) => return Err(wrong(1, 1)),
+            ("Rem" | "rem", _) => return Err(wrong(2, 2)),
+            ("real_root", _) => return Err(wrong(1, 2)),
+            _ => return Ok(None),
+        }))
     }
 
     fn add(&self, a: &Basic, b: &Basic) -> PolyResult<Basic> {
@@ -852,205 +1245,13 @@ impl<'a> Parser<'a> {
     }
 }
 
-/// The names of `sympy_extras.functions` (plain callables and function
-/// classes) without a function head in the Rust core (not ported in the
-/// parser).
-const PLAIN: &[&str] = &[
-    "Acos",
-    "Acosh",
-    "Acot",
-    "Acoth",
-    "Acsc",
-    "Acsch",
-    "Adjoint",
-    "AiryAi",
-    "AiryAiPrime",
-    "AiryBi",
-    "AiryBiPrime",
-    "Andre",
-    "AppellF1",
-    "Arg",
-    "Asec",
-    "Asech",
-    "Asin",
-    "Asinh",
-    "AssocLaguerre",
-    "AssocLegendre",
-    "Atan",
-    "Atan2",
-    "Atanh",
-    "Bell",
-    "Bernoulli",
-    "BesselI",
-    "BesselJ",
-    "BesselK",
-    "BesselY",
-    "Beta",
-    "BetaInc",
-    "BetaIncRegularized",
-    "Binomial",
-    "Catalan",
-    "Ceiling",
-    "ChebyshevT",
-    "ChebyshevU",
-    "ChiNode",
-    "CiNode",
-    "Conjugate",
-    "Cos",
-    "Cosh",
-    "Cot",
-    "Coth",
-    "Csc",
-    "Csch",
-    "DiGamma",
-    "DirichletEta",
-    "DivisorSigma",
-    "E1",
-    "EiNode",
-    "Eijk",
-    "EllipticE",
-    "EllipticF",
-    "EllipticK",
-    "EllipticPi",
-    "Erf",
-    "Erf2",
-    "Erf2inv",
-    "Erfc",
-    "Erfcinv",
-    "Erfi",
-    "Erfinv",
-    "Euler",
-    "Exp",
-    "ExpPolar",
-    "Expint",
-    "ExprCondPair",
-    "Factorial",
-    "Factorial2",
-    "Fibonacci",
-    "Floor",
-    "Frac",
-    "FresnelC",
-    "FresnelS",
-    "Gamma",
-    "Gegenbauer",
-    "Genocchi",
-    "Hankel1",
-    "Hankel2",
-    "Harmonic",
-    "Hermite",
-    "HermiteProb",
-    "Hyper",
-    "Id",
-    "Im",
-    "Jacobi",
-    "JacobiSymbol",
-    "KroneckerDeltaNode",
-    "KroneckerSymbol",
-    "Laguerre",
-    "LambertW",
-    "Legendre",
-    "LegendreSymbol",
-    "LerchPhi",
-    "LeviCivitaNode",
-    "LiNode",
-    "Log",
-    "LogGamma",
-    "LowerGamma",
-    "Lucas",
-    "MarcumQ",
-    "MathieuC",
-    "MathieuCPrime",
-    "MathieuS",
-    "MathieuSPrime",
-    "MeijerG",
-    "Mobius",
-    "Motzkin",
-    "MultiGamma",
-    "OffsetLiNode",
-    "Partition",
-    "PeriodicArgument",
-    "Piecewise",
-    "PolarLift",
-    "PolyGamma",
-    "PolyLog",
-    "PrimeNu",
-    "PrimeOmega",
-    "PrimePi",
-    "PrincipalBranch",
-    "Re",
-    "ReducedTotient",
-    "Rem",
-    "RiemannXi",
-    "Sec",
-    "Sech",
-    "ShiNode",
-    "SiNode",
-    "Sign",
-    "Sin",
-    "Sinc",
-    "SingularityFunctionNode",
-    "Sinh",
-    "SphericalHankel1",
-    "SphericalHankel2",
-    "SphericalJ",
-    "SphericalY",
-    "Stieltjes",
-    "Subfactorial",
-    "Tan",
-    "Tanh",
-    "Totient",
-    "Transpose",
-    "TriGamma",
-    "Tribonacci",
-    "UDivisorSigma",
-    "UpperGamma",
-    "YnmNode",
-    "Ynm_c",
-    "Zeta",
-    "ZnmNode",
-    "abs_",
-    "adjoint",
-    "bspline_basis",
-    "bspline_basis_set",
-    "chebyshevt_root",
-    "chebyshevu_root",
-    "dirac_delta",
-    "exp_polar",
-    "ff",
-    "heaviside",
-    "hyper",
-    "identity_function",
-    "jacobi_normalized",
-    "jn_zeros",
-    "lambertw",
-    "max_",
-    "meijerg",
-    "min_",
-    "periodic_argument",
-    "piecewise",
-    "piecewise_fold",
-    "polar_lift",
-    "polarify",
-    "principal_branch",
-    "real_root",
-    "rem",
-    "rf",
-    "sinc",
-    "transpose",
-    "unbranched_argument",
-    "unpolarify",
-];
-
 fn number(text: &str) -> PolyResult<Basic> {
     if text.chars().all(|c| c.is_ascii_digit()) {
         return Ok(Basic::integer(
             text.parse::<Int>().map_err(|_| unsupported(text.to_string()))?,
         ));
     }
-    Err(PolyError::NotImplemented(format!(
-        "the Float {} (no Float in the Rust core)",
-        text
-    )))
+    crate::core::sympify::float_from_str(text)
 }
 
 fn is_native_constant(text: &str) -> bool {
@@ -1079,13 +1280,18 @@ fn named(text: &str) -> Basic {
 /// The expression of `text` (`parse`): `ParseUnsupported` (a `Value`
 /// error) outside the grammar.
 pub fn parse(text: &str, evaluate: bool) -> PolyResult<Basic> {
-    Parser {
+    let e: Basic = Parser {
         tokens: tokens(text)?,
         position: 0,
         evaluate,
         text,
     }
-    .parse()
+    .parse()?;
+    if matches!(e.head(), Head::Tuple) {
+        // (the tuples are read as the parameters of a printed hyper only)
+        return Err(unsupported(format!("expected ')' in {:?}", text)));
+    }
+    Ok(e)
 }
 
 /// The Boolean formula of `text` (`parse_boolean`): the connectives `~`, `&`,
@@ -1134,6 +1340,18 @@ mod tests {
         let e = parse_boolean("ITE(x > 0, y > 1, y < 0)", true).unwrap();
         assert!(matches!(e.head(), Head::Ite));
         assert_eq!(parse_boolean(&sstr(&e), true).unwrap(), e);
+        // the nodes with limits, and the decimal numbers
+        let shown = |text: &str| parse(text, true).unwrap().to_string();
+        assert_eq!(shown("Integral(x**2, (x, 0, 1))"), "Integral(x**2, (x, 0, 1))");
+        assert_eq!(
+            shown("Integral(x*y, x, (y, 0, 1))"),
+            "Integral(Integral(x*y, x), (y, 0, 1))"
+        );
+        assert_eq!(shown("Derivative(f(x), x, 2)"), "Derivative(f(x), (x, 2))");
+        assert_eq!(shown("Limit(1/x, x, 0, dir='-')"), "Limit(1/x, x, 0, dir='-')");
+        assert!(is_unsupported(&parse("Sum(x, x)", true).unwrap_err()));
+        assert_eq!(shown("2/3 + 0.5"), "1.16666666666667");
+        assert_eq!(shown("Acos(x)"), "Acos(x)");
         // a parenthesised expression is no tuple
         assert_eq!(parse("(x + 1)*2", true).unwrap(), parse("2*x + 2", true).unwrap());
     }

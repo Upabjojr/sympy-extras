@@ -1054,8 +1054,7 @@ pub fn heurisch_antiderivative(
 ) -> PolyResult<Option<Basic>> {
     let mut refused: Vec<Function> = REFUSED.to_vec();
     refused.push(Function::Arg);
-    // the core has no floats (`f.has(Float)`)
-    if has_any(f, &refused) {
+    if has_any(f, &refused) || f.preorder().iter().any(|node| node.is_float()) {
         return Ok(None);
     }
     if !f.has(x) {

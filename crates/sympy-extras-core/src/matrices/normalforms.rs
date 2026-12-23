@@ -608,12 +608,27 @@ fn polynomial_rows(m: &ExprMatrix, x: &Basic) -> PolyResult<(PolynomialRows, Vec
 
 /// The Smith normal form with `S = U M V` (`smith_normal_form`).
 pub fn smith_normal_form(m: &ExprMatrix, x: &Basic) -> PolyResult<SmithDecomposition> {
+    if let Some(digits) = crate::matrices::linalg::float_precision(&[m]) {
+        use crate::matrices::linalg::{approximate_matrix, exact_matrix};
+        let exact: SmithDecomposition = smith_normal_form(&exact_matrix(m), x)?;
+        return Ok(SmithDecomposition {
+            s: approximate_matrix(&exact.s, digits)?,
+            u: approximate_matrix(&exact.u, digits)?,
+            v: approximate_matrix(&exact.v, digits)?,
+        });
+    }
     let (rows, flat) = polynomial_rows(m, x)?;
     each!(forms(&flat)?, |w| w.smith(&rows, m.cols, x))
 }
 
 /// The Hermite normal form `H = U M` (`hermite_normal_form`).
 pub fn hermite_normal_form(m: &ExprMatrix, x: &Basic) -> PolyResult<(ExprMatrix, ExprMatrix)> {
+    if let Some(digits) = crate::matrices::linalg::float_precision(&[m]) {
+        return crate::matrices::linalg::approximate_pair(
+            &hermite_normal_form(&crate::matrices::linalg::exact_matrix(m), x)?,
+            digits,
+        );
+    }
     let (rows, flat) = polynomial_rows(m, x)?;
     let (h, u, _) = each!(forms(&flat)?, |w| w.hermite(&rows, m.cols, x))?;
     Ok((h, u))
@@ -621,12 +636,19 @@ pub fn hermite_normal_form(m: &ExprMatrix, x: &Basic) -> PolyResult<(ExprMatrix,
 
 /// The Popov form `P = U M` (`popov_form`).
 pub fn popov_form(m: &ExprMatrix, x: &Basic) -> PolyResult<(ExprMatrix, ExprMatrix)> {
+    if let Some(digits) = crate::matrices::linalg::float_precision(&[m]) {
+        return crate::matrices::linalg::approximate_pair(
+            &popov_form(&crate::matrices::linalg::exact_matrix(m), x)?,
+            digits,
+        );
+    }
     let (rows, flat) = polynomial_rows(m, x)?;
     each!(forms(&flat)?, |w| w.popov(&rows, m.cols, x))
 }
 
 /// The rank over the rational functions (`polynomial_matrix_rank`).
 pub fn polynomial_matrix_rank(m: &ExprMatrix, x: &Basic) -> PolyResult<usize> {
+    let m: &ExprMatrix = &crate::matrices::linalg::exact_matrix(m);
     let (rows, flat) = polynomial_rows(m, x)?;
     Ok(each!(forms(&flat)?, |w| w.hermite(&rows, m.cols, x))?.2.len())
 }
@@ -634,11 +656,17 @@ pub fn polynomial_matrix_rank(m: &ExprMatrix, x: &Basic) -> PolyResult<usize> {
 /// Whether `M` is unimodular (`is_unimodular`).
 pub fn is_unimodular(m: &ExprMatrix, x: &Basic) -> PolyResult<bool> {
     let n: usize = square(m)?;
-    Ok(hermite_normal_form(m, x)?.0 == ExprMatrix::eye(n))
+    Ok(hermite_normal_form(&crate::matrices::linalg::exact_matrix(m), x)?.0 == ExprMatrix::eye(n))
 }
 
 /// The invariant factors of `x I - A` (`invariant_factors`).
 pub fn invariant_factors(a: &ExprMatrix, x: &Basic) -> PolyResult<Vec<Basic>> {
+    if let Some(digits) = crate::matrices::linalg::float_precision(&[a]) {
+        return invariant_factors(&crate::matrices::linalg::exact_matrix(a), x)?
+            .iter()
+            .map(|f| crate::matrices::linalg::approximate(f, digits))
+            .collect();
+    }
     square(a)?;
     let found: Vec<Coefficients> = each!(forms(&a.entries)?, |w| w.invariants(a))?;
     found.iter().map(|f| polynomial_expr(f, x)).collect()
@@ -676,12 +704,34 @@ pub fn companion_matrix(p: &Basic, x: &Basic) -> PolyResult<ExprMatrix> {
 
 /// `(P, F)` with `F = P**-1 A P` the Frobenius form (`frobenius_form`).
 pub fn frobenius_form(a: &ExprMatrix) -> PolyResult<(ExprMatrix, ExprMatrix)> {
+    if let Some(digits) = crate::matrices::linalg::float_precision(&[a]) {
+        return crate::matrices::linalg::approximate_pair(
+            &frobenius_form(&crate::matrices::linalg::exact_matrix(a))?,
+            digits,
+        );
+    }
     square(a)?;
     each!(forms(&a.entries)?, |w| w.frobenius(a))
 }
 
 /// The elementary divisors `(factor, exponent)` (`elementary_divisors`).
 pub fn elementary_divisors(a: &ExprMatrix, x: &Basic) -> PolyResult<Vec<(Basic, usize)>> {
+    if let Some(digits) = crate::matrices::linalg::float_precision(&[a]) {
+        // monic: the integer coefficients of the exact factors mean nothing for floats
+        let mut monic: Vec<(Basic, usize)> = Vec::new();
+        for (f, k) in elementary_divisors(&crate::matrices::linalg::exact_matrix(a), x)? {
+            let cs: Vec<Basic> = coefficients_of(&f, x)?;
+            let scaled: Vec<Basic> = cs
+                .iter()
+                .map(|c| crate::core::mul::div(c, &cs[0]))
+                .collect::<PolyResult<_>>()?;
+            monic.push((
+                crate::matrices::linalg::approximate(&polynomial_expr(&scaled, x)?, digits)?,
+                k,
+            ));
+        }
+        return Ok(monic);
+    }
     square(a)?;
     let unknown: Basic = fresh_symbol_pub(a);
     let (_, factors) = characteristic_factors(a, &unknown)?;
@@ -703,6 +753,10 @@ pub fn is_similar(a: &ExprMatrix, b: &ExprMatrix) -> PolyResult<bool> {
     if square(a)? != square(b)? {
         return Ok(false);
     }
+    let (a, b): (&ExprMatrix, &ExprMatrix) = (
+        &crate::matrices::linalg::exact_matrix(a),
+        &crate::matrices::linalg::exact_matrix(b),
+    );
     let mut all: Vec<Basic> = a.entries.clone();
     all.extend(b.entries.iter().cloned());
     let f = forms(&all)?;

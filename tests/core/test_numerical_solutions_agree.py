@@ -61,7 +61,7 @@ def test_numerical_solutions(rust: Any, index: int) -> None:
     t = Symbol('t')
     representation = rur(polys, *gens, t=t)
     for digits in (6, 15, 40):
-        got = rc.logic_call('rur_values', [Symbol('numerical'), Tuple(*polys), Tuple(*gens), t, Integer(digits)])
+        got = rc.logic_call('rur_points', [Tuple(*polys), Tuple(*gens), t, Integer(digits), Symbol('numerical')])
         expected = representation.numerical_solutions(digits)
         assert len(got.args) == len(expected)
         for a, b in zip(got.args, expected):
@@ -81,7 +81,7 @@ def test_coordinates(rust: Any) -> None:
     x, y, t = Symbol('x'), Symbol('y'), Symbol('t')
     polys = [x**2 - 2, y - x - 1]
     for root in (sqrt(2), -sqrt(2)):
-        got = rc.logic_call('rur_values', [Symbol('coordinates'), Tuple(*polys), Tuple(x, y), t, root])
+        got = rc.logic_call('rur_points', [Tuple(*polys), Tuple(x, y), t, root, Symbol('coordinates')])
         assert list(got.args) == rur(polys, x, y, t=t).coordinates(root)
 
 

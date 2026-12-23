@@ -6,9 +6,8 @@
 //! sums, products and powers (`Add.flatten`, `Mul.flatten`,
 //! `Order._eval_power`).
 //!
-//! The limits of `contains` are taken by [`crate::core::series::limit_lite`]
-//! until `core/limits.py` is ported: a ratio which is not `c*x**k` there
-//! is `NotImplemented`.
+//! The limits of `contains` are read off a ratio `c*x**k*log(x)**m` and
+//! taken by [`crate::core::limits`] otherwise.
 
 use super::basic::{Basic, Head, RelOp};
 use super::series::{as_leading_term, is_order};
@@ -75,7 +74,11 @@ pub fn parts(e: &Basic) -> (Basic, Vec<(Basic, Basic)>) {
 pub fn print(e: &Basic, doprint: &dyn Fn(&Basic) -> String) -> String {
     let (expr, limits) = parts(e);
     if limits.iter().all(|(_, p)| is_zero_number(p)) {
-        if limits.len() <= 1 {
+        // O(expr) is read back with the free symbols of expr as its variables: a variable which expr has not is
+        // printed, O(1, x)
+        let free: std::collections::BTreeSet<Basic> = expr.free_symbols().into_iter().collect();
+        let variables: std::collections::BTreeSet<Basic> = limits.iter().map(|(s, _)| s.clone()).collect();
+        if limits.len() <= 1 && variables == free {
             return format!("O({})", doprint(&expr));
         }
         let vars: Vec<String> = limits.iter().map(|(s, _)| doprint(s)).collect();
@@ -452,8 +455,8 @@ pub fn extract_leading_order(e: &Basic, symbols: &[Basic], point: Option<&[Basic
 
 // -- contains
 
-/// `Limit(ratio, s, point) != 0` for the ratios `c*s**k` (the others wait
-/// for the limits: `NotImplemented`).
+/// `Limit(ratio, s, point) != 0` for the ratios `c*s**k` (the others by
+/// their limit).
 fn limit_is_nonzero(ratio: &Basic, s: &Basic, point: &Basic) -> PolyResult<Option<bool>> {
     if !ratio.has(s) {
         return Ok(Some(!is_zero_number(ratio)));

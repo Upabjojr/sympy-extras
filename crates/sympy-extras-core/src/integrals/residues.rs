@@ -4866,8 +4866,9 @@ fn quadrature(f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyResult<Option<(
     else {
         return Ok(None);
     };
-    let center: f64 = value.to_f64().value();
-    let bound: f64 = error.to_f64().value().abs();
+    let double = |v: &Basic| -> f64 { v.exact_value().map_or(f64::NAN, |v| v.to_f64().value()) };
+    let center: f64 = double(&value);
+    let bound: f64 = double(&error).abs();
     Ok(Some(((center, 0.0), bound)))
 }
 

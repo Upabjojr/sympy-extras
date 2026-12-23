@@ -8,6 +8,7 @@ pub mod fouriercoefficients;
 pub mod limitcases;
 pub mod limitrules;
 pub mod limitseq;
+pub mod nodes;
 pub mod oscillation;
 pub mod reflection;
 pub mod residues;

@@ -51,16 +51,13 @@ def check(rc: Any, e: Any, r: Any, classes: tuple[Any, ...], airy: bool) -> None
     if not numeric or rc.numeric_value(r, 53) is not None:
         assert rc.facts(r) == dict(facts_of(e)), e
     g = outcome(lambda: rc.conjugate(r))
-    if g != 'SKIP':
-        assert g == outcome(lambda: conjugate(e)), e
+    assert g == outcome(lambda: conjugate(e)), e
     if airy:
         g = outcome(lambda: rc.as_real_imag(r))
-        if g != 'SKIP':
-            assert g == outcome(lambda: e.as_real_imag()), e
+        assert g == outcome(lambda: e.as_real_imag()), e
     for v in (Symbol('x'), Symbol('x', real=True), Symbol('nu'), Symbol('a'), Symbol('b'), Symbol('m')):
         g = outcome(lambda: rc.diff(r, (v, 1)))
-        if g != 'SKIP':
-            assert g == outcome(lambda: diff(e, v)), (e, v)
+        assert g == outcome(lambda: diff(e, v)), (e, v)
     if not e.free_symbols:
         for prec in (53, 120):
             vr = rc.numeric_value(r, prec)
@@ -87,9 +84,9 @@ def test_bessel_part2(rust: Any, seed: int) -> None:
             name = 'marcumq'
             args = marcumq_arguments(rng)
         got = outcome(lambda: rc.logic_call(name, args))
+        assert got == outcome(lambda: getattr(bs, name)(*args)), (name, args)
         if got == 'SKIP':
             continue
-        assert got == outcome(lambda: getattr(bs, name)(*args)), (name, args)
         try:
             e = getattr(bs, name)(*args)
         except Exception:

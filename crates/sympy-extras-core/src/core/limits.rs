@@ -21,7 +21,7 @@ use super::series::{as_leading_term, eval_nseries, is_order, leadterm};
 use crate::core::assumptions::Predicate;
 use crate::core::expr::{factors_of, is};
 use crate::core::symbol::{Dummy, Symbol};
-use crate::error::{not_ported, pole_error, value_error, PolyError, PolyResult};
+use crate::error::{pole_error, value_error, PolyError, PolyResult};
 use crate::numbers::*;
 
 type R = PolyResult<Basic>;
@@ -3181,14 +3181,11 @@ pub(crate) fn mrv(e: &Basic, x: &Basic) -> PolyResult<(SubsSet, Basic)> {
             "MRV set computation for derivatives not implemented yet.".to_string(),
         ));
     }
-    if matches!(e.head(), Head::Sum | Head::Product | Head::Integral) {
-        // neither an Application nor a Function in Python: SymPy's last case
-        return Err(PolyError::NotImplemented(format!(
-            "Don't know how to calculate the mrv of '{}'",
-            e
-        )));
-    }
-    Err(not_ported(&format!("the mrv of {}", e)))
+    // neither an Application nor a Function in Python: SymPy's last case
+    Err(PolyError::NotImplemented(format!(
+        "Don't know how to calculate the mrv of '{}'",
+        e
+    )))
 }
 
 fn mrv_max3(

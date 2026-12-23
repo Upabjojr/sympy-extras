@@ -54,8 +54,7 @@ def test_hyperrep(rust: Any, seed: int) -> None:
         assert outcome(lambda: rc.conjugate(r)) == outcome(lambda: conjugate(e)), e
         for v in (Symbol('z'), Symbol('a')):
             g = outcome(lambda: rc.diff(r, (v, 1)))
-            if g != 'SKIP':
-                assert g == outcome(lambda: diff(e, v)), (e, v)
+            assert g == outcome(lambda: diff(e, v)), (e, v)
         wrapped = (1 + Symbol('x')*e, 1 + Symbol('x')*r)
         for pe, pr in ((e, r), wrapped):
             assert outcome(lambda: rc.logic_call('rewrite_nonrepsmall', [pr])) == \

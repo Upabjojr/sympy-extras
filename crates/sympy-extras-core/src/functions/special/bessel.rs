@@ -920,10 +920,11 @@ pub fn jn_zeros(n: i64, k: i64, dps: i64) -> PolyResult<Vec<Basic>> {
         }
         let order: Rat = crate::numbers::rat_from_parts(Int::from(2 * n + 1), Int::from(2));
         let zero: Real = besselj_zero(&order, index, prec as usize)?;
-        zeros.push(crate::core::float::rounded_float(
+        zeros.push(crate::integrals::recognize::decimal_float(
             &crate::core::evalf::real_to_fraction(&zero)?,
-            dps,
-        )?);
+            dps.max(1) as usize,
+            dps.max(1) as usize,
+        ));
     }
     Ok(zeros)
 }

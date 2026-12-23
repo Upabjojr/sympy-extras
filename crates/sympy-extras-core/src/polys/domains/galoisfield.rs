@@ -10,8 +10,8 @@
 //! as a number in base `p`). The prime is a machine word, as in
 //! [`FiniteField`].
 //!
-//! The Python conversion to expressions waits for the core; [`Domain::to_str`]
-//! prints the same string (`2*a + 1`), the generator by its name.
+//! [`Domain::to_expr`] writes an element in the symbol of the generator's
+//! name, and [`Domain::to_str`] prints the same string (`2*a + 1`).
 
 use crate::error::{value_error, zero_division, PolyResult};
 use crate::numbers::*;
@@ -161,6 +161,33 @@ impl GaloisField {
 
 impl Domain for GaloisField {
     type Elem = GaloisElement;
+
+    /// The element as a polynomial in the symbol of the generator
+    /// (`to_expr`).
+    fn to_expr(&self, a: &GaloisElement) -> PolyResult<crate::core::Basic> {
+        let generator: crate::core::Basic = crate::core::Symbol::new(&self.generator_name, &[]).0;
+        let n: usize = a.len().saturating_sub(1);
+        let mut parts: Vec<crate::core::Basic> = Vec::new();
+        for (i, c) in a.iter().enumerate() {
+            if *c == 0 {
+                continue;
+            }
+            let k: usize = n - i;
+            let coefficient: crate::core::Basic = crate::core::Basic::integer(Int::from(*c));
+            parts.push(if k == 0 {
+                coefficient
+            } else {
+                let power = crate::core::power::pow(&generator, &crate::core::Basic::int(k as i64))?;
+                crate::core::mul::mul(&[coefficient, power])?
+            });
+        }
+        crate::core::add::add(&parts)
+    }
+
+    /// `ValueError`, as in the Python: an expression is not converted.
+    fn from_expr(&self, e: &crate::core::Basic) -> PolyResult<GaloisElement> {
+        Err(value_error(format!("{} is not converted to {}", e, self.name())))
+    }
 
     fn name(&self) -> String {
         if self.degree > 1 {

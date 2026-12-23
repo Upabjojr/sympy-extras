@@ -651,7 +651,7 @@ pub fn is_number(e: &Basic) -> bool {
     if e.is_symbol()
         || matches!(
             e.head(),
-            Head::Undefined(_) | Head::WildFunction(_) | Head::Derivative | Head::Tuple
+            Head::Undefined(_) | Head::WildFunction(_) | Head::Derivative | Head::Tuple | Head::Dict | Head::Lambda
         )
         || crate::sets::sets::is_set(e)
         || matches!(
@@ -673,7 +673,7 @@ pub fn is_number(e: &Basic) -> bool {
         // _is_number_node: a number (its variable is bound)
         return true;
     }
-    if matches!(e.head(), Head::TranscendentalRoot) {
+    if matches!(e.head(), Head::TranscendentalRoot | Head::AlgebraicNumber) {
         return true;
     }
     if matches!(e.head(), Head::Integral) {
@@ -1457,7 +1457,8 @@ fn eval_facts(e: &Basic) -> FactList {
             }
             facts
         }
-        Head::Tuple | Head::Limit => FactList::new(),
+        Head::Tuple | Head::Limit | Head::Dict | Head::Lambda => FactList::new(),
+        Head::AlgebraicNumber => super::algebraic_number::facts(e),
         Head::Sum | Head::Product => crate::concrete::expr_with_limits::facts(e),
         Head::Integral => crate::integrals::integral::facts(e),
         Head::IndexedRoot => crate::polys::cad::indexedroot::indexed_root_facts(e),
@@ -1467,6 +1468,14 @@ fn eval_facts(e: &Basic) -> FactList {
         Head::AccumBounds => super::accumbounds::bounds_facts(e),
         Head::Piecewise => crate::functions::elementary::piecewise::piecewise_facts(e),
         Head::ExprCondPair => FactList::new(),
+        Head::Series(c) => {
+            // SeriesBase._eval_facts; a sequence is not an expression
+            let mut facts: FactList = FactList::new();
+            if c.is_expr() {
+                facts.set(commutative, true);
+            }
+            facts
+        }
         Head::Hyper | Head::MeijerG => crate::functions::special::hyper::hyper_facts(e),
         _ if super::logic::is_boolean(e) || crate::sets::sets::is_set(e) => FactList::new(),
         _ => constant_facts(e),
@@ -1624,6 +1633,10 @@ fn function_facts(e: &Basic, f: super::basic::Function, numeric: bool) -> (FactL
             crate::functions::special::tensor_functions::tensor_facts()
         }
         super::basic::Function::Mod => super::modulo::modulo_facts(e.args()),
+        super::basic::Function::Rem => crate::functions::elementary::miscellaneous::rem_facts(),
+        super::basic::Function::Transpose | super::basic::Function::Adjoint => {
+            crate::functions::elementary::complexes::commutative_like(&e.args()[0])
+        }
         // SymPy's helpers of the Gruntz algorithm: commutative only
         super::basic::Function::Erfs | super::basic::Function::Eis => {
             crate::functions::special::polynomials::orthogonal_facts()

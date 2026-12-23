@@ -65,8 +65,6 @@ def test_rewrite_elementary(rust: Any, seed: int) -> None:
         name, cls = rng.choice(targets)
         chosen = rng.sample(samples, rng.randint(1, 2)) if rng.random() < 0.3 else []
         got = outcome(lambda: rc.logic_call('rewrite', [e, Symbol(name), Integer(1), *[s for _, s in chosen]]))
-        if got == 'SKIP':
-            continue
         assert got == outcome(lambda: e.rewrite(*[c for c, _ in chosen], cls)), (e, name, chosen)
 
 
@@ -92,6 +90,4 @@ def test_rewrite_sqrt_pow(rust: Any, seed: int) -> None:
         e = special(rng)
         name = rng.choice(['sqrt', 'pow', 'Pow'])
         got = outcome(lambda: rc.logic_call('rewrite', [e, Symbol(name), Integer(1)]))
-        if got == 'SKIP':
-            continue
         assert got == outcome(lambda: e.rewrite(name)), (e, name)

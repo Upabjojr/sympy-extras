@@ -17,7 +17,7 @@ use crate::core::expr::{is, is_comparable, is_true};
 use crate::core::logic::{and_, boolean, false_, not_, or_, true_, truth};
 use crate::core::relational::{eq, ge, le, lt, rel};
 use crate::core::sorting::{ordered, sort_key, total_key, CompareKey, SortKey};
-use crate::error::{not_ported, value_error, PolyError, PolyResult};
+use crate::error::{value_error, PolyError, PolyResult};
 use crate::functions::elementary::miscellaneous::{max_, min_};
 
 /// A fuzzy truth value.
@@ -324,7 +324,7 @@ fn contains_rule(s: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
         // an expression is not a set
         Head::PowerSet => None,
         _ if super::fancysets::is_named_set(s) => super::fancysets::named_contains(s, x),
-        // SymPy solves the equation of the image: not ported
+        // SymPy solves the equation of the image: undecided, as in the Python
         Head::ImageSet => None,
         // Set._contains: the Python raises it too
         _ => return Err(PolyError::NotImplemented(format!("{}._contains", s.class_name()))),
@@ -488,7 +488,8 @@ pub fn sup(s: &Basic) -> PolyResult<Basic> {
     }
 }
 
-/// The measure of an interval or a finite set (`measure`).
+/// The measure of an interval or a finite set; the other classes of the
+/// Python have no such property (`measure`).
 pub fn measure(s: &Basic) -> PolyResult<Basic> {
     match s.head() {
         Head::Interval | Head::Reals => {
@@ -496,7 +497,10 @@ pub fn measure(s: &Basic) -> PolyResult<Basic> {
             sub(&end, &start)
         }
         Head::FiniteSet => Ok(Basic::zero()),
-        _ => Err(not_ported("the measure of this set")),
+        _ => Err(PolyError::Type(format!(
+            "'{}' object has no attribute 'measure'",
+            s.class_name()
+        ))),
     }
 }
 
@@ -1510,7 +1514,7 @@ pub fn finite_elements(s: &Basic) -> Option<Vec<Basic>> {
 }
 
 /// The finite set of `elements`, of their kind (`_finite_of`).
-fn finite_of(elements: &[Basic]) -> PolyResult<Basic> {
+pub(crate) fn finite_of(elements: &[Basic]) -> PolyResult<Basic> {
     if elements.is_empty() {
         return Ok(empty_set());
     }
@@ -1524,7 +1528,7 @@ fn finite_of(elements: &[Basic]) -> PolyResult<Basic> {
 }
 
 /// The `k`-element subsets in `itertools.combinations` order.
-fn subsets_of_size(items: &[Basic], k: usize) -> Vec<Vec<Basic>> {
+pub(crate) fn subsets_of_size(items: &[Basic], k: usize) -> Vec<Vec<Basic>> {
     fn go(items: &[Basic], k: usize, start: usize, current: &mut Vec<Basic>, out: &mut Vec<Vec<Basic>>) {
         if current.len() == k {
             out.push(current.clone());

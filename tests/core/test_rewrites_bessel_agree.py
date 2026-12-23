@@ -3,7 +3,7 @@ functions and of ``Ynm``
 (``sympy_extras.functions.special._rewrites_bessel``) against their Rust
 port: every head with several orders and arguments, rewritten to every
 target; the outcomes compared as trees (``NotImplementedError`` on both
-sides is a skip; the rules of ``NOT_PORTED`` are a skip on the Rust side)."""
+sides agrees)."""
 
 from __future__ import annotations
 
@@ -55,18 +55,7 @@ def test_rewrite(rust: Any, index: int) -> None:
     for name, target in _targets():
         got = outcome(lambda: rc.logic_call('rewrite', [e, Symbol(name), Integer(1)]))
         expected = outcome(lambda: e.rewrite(target))
-        if got == 'SKIP' and expected != 'SKIP' and _not_ported(e, name):
-            continue
         assert got == expected, (e, name, got, expected)
-
-
-#: the rules the Rust port does not have (Ynm into cos and sin is ported)
-NOT_PORTED: set[tuple[str, str]] = set()
-
-
-def _not_ported(e: Any, target: str) -> bool:
-    from sympy_extras.core.basic import preorder_traversal
-    return any((type(node).__name__, target) in NOT_PORTED for node in preorder_traversal(e))
 
 
 @pytest.mark.parametrize("order", [1, 2])

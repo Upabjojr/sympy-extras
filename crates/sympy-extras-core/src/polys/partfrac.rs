@@ -20,7 +20,7 @@ use crate::core::add::add;
 use crate::core::basic::Basic;
 use crate::core::mul::mul;
 use crate::core::power::pow;
-use crate::error::{not_ported, polys_error, value_error, PolyError, PolyResult, PolysErrorKind};
+use crate::error::{polys_error, value_error, PolyError, PolyResult, PolysErrorKind};
 use crate::numbers::Rat;
 
 use super::densearith::{dup_add, dup_div, dup_mul, dup_pow, dup_quo, dup_rem, dup_sub};
@@ -453,7 +453,9 @@ pub fn apart(e: &Basic, x: Option<&Basic>, full: bool) -> PolyResult<Basic> {
         return Ok(e.clone());
     }
     if crate::core::expr::is_false(e, crate::core::assumptions::Predicate::commutative) {
-        return Err(not_ported("apart of noncommutative expressions"));
+        return Err(PolyError::NotImplemented(
+            "apart of noncommutative expressions is not ported yet".to_string(),
+        ));
     }
     if full {
         return apart_full(e, x);

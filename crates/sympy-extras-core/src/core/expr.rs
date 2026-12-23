@@ -384,33 +384,41 @@ pub fn as_coefficient(e: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
 }
 
 /// The part free of `pattern` and the part containing it, of a sum
-/// (`as_add`) or of a product (`as_independent` with a non-symbol pattern:
-/// the dependence is `has`).
+/// (`as_add`) or of a product (`as_independent`).
 pub fn as_independent(e: &Basic, pattern: &Basic, as_add: bool) -> PolyResult<(Basic, Basic)> {
+    // SymPy's has(): a symbol by the free symbols (a bound variable of a Subs
+    // or a Sum is not a dependence), another pattern by has
+    let depends = |a: &Basic| {
+        if pattern.is_symbol() {
+            a.free_symbols().contains(pattern)
+        } else {
+            a.has(pattern)
+        }
+    };
     if e.is_number_class() && is_zero_number(e) {
         return Ok((e.clone(), e.clone()));
     }
     if as_add {
         if !e.is_add() {
-            return Ok(if !e.has(pattern) {
+            return Ok(if !depends(e) {
                 (e.clone(), Basic::zero())
             } else {
                 (Basic::zero(), e.clone())
             });
         }
-        let free: Vec<Basic> = e.args().iter().filter(|a| !a.has(pattern)).cloned().collect();
-        let dependent: Vec<Basic> = e.args().iter().filter(|a| a.has(pattern)).cloned().collect();
+        let free: Vec<Basic> = e.args().iter().filter(|a| !depends(a)).cloned().collect();
+        let dependent: Vec<Basic> = e.args().iter().filter(|a| depends(a)).cloned().collect();
         return Ok((add(&free)?, add(&dependent)?));
     }
     if !e.is_mul() {
-        return Ok(if !e.has(pattern) {
+        return Ok(if !depends(e) {
             (e.clone(), Basic::one())
         } else {
             (Basic::one(), e.clone())
         });
     }
-    let free: Vec<Basic> = e.args().iter().filter(|a| !a.has(pattern)).cloned().collect();
-    let dependent: Vec<Basic> = e.args().iter().filter(|a| a.has(pattern)).cloned().collect();
+    let free: Vec<Basic> = e.args().iter().filter(|a| !depends(a)).cloned().collect();
+    let dependent: Vec<Basic> = e.args().iter().filter(|a| depends(a)).cloned().collect();
     Ok((mul(&free)?, mul(&dependent)?))
 }
 
@@ -560,6 +568,7 @@ pub enum PolynomialKind {
 pub fn is_expr(e: &Basic) -> bool {
     !(crate::core::logic::is_boolean(e)
         || crate::sets::sets::is_set(e)
+        || crate::series::nodes::is_basic_only(e)
         || matches!(e.head(), Head::Tuple | Head::ExprCondPair))
 }
 
@@ -1212,7 +1221,10 @@ fn constant_by_simplified_derivatives(e: &Basic, wrt: &[Basic]) -> PolyResult<Op
     }
     let mut zeros: Vec<Option<bool>> = Vec::new();
     for node in e.preorder() {
-        if crate::core::logic::is_boolean(&node) || matches!(node.head(), Head::Tuple) {
+        if crate::core::logic::is_boolean(&node)
+            || crate::series::nodes::is_basic_only(&node)
+            || matches!(node.head(), Head::Tuple)
+        {
             continue;
         }
         let den: Basic = crate::simplify::radsimp::denom_of(&node)?;

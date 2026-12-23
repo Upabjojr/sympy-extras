@@ -262,45 +262,6 @@ pub fn evaluated_floats(e: Basic) -> PolyResult<Basic> {
     super::evalf::evalf(&e, prec_to_dps(largest) as usize, &[])
 }
 
-/// The number of a decimal literal `[-]digits[.digits][e[+-]digits]`.
-pub fn decimal(literal: &str) -> Option<Rat> {
-    let (negative, rest): (bool, &str) = match literal.as_bytes().first()? {
-        b'-' => (true, &literal[1..]),
-        b'+' => (false, &literal[1..]),
-        _ => (false, literal),
-    };
-    let (mantissa, exponent): (&str, i64) = match rest.find(['e', 'E']) {
-        Some(at) => (&rest[..at], rest[at + 1..].parse().ok()?),
-        None => (rest, 0),
-    };
-    let (whole, fraction): (&str, &str) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-    let digits: String = format!("{}{}", whole, fraction);
-    if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    let exponent: i64 = exponent.checked_sub(fraction.len() as i64)?;
-    if exponent.unsigned_abs() > 100_000_000 {
-        return None;
-    }
-    let power: Int = Int::from(10u8).pow(exponent.unsigned_abs() as usize);
-    let value: Int = digits.parse::<Int>().ok()?;
-    let value: Int = if negative { -value } else { value };
-    Some(if exponent >= 0 {
-        rat_from_int(&(value * power))
-    } else {
-        rat_from_parts(value, power)
-    })
-}
-
-/// The float of `dps` digits of `value` written with `dps` digits, and with
-/// its exponent (`Float(mpmath.nstr(value, dps), dps)`).
-pub fn rounded_float(value: &Rat, dps: i64) -> PolyResult<Basic> {
-    let prec: u32 = dps_to_prec(dps);
-    let shown: String = to_str(&round_to_prec(value, prec.max(53) + 40), dps, true, None, None)?;
-    let shown: Rat = decimal(&shown).ok_or_else(|| crate::error::value_error(format!("no number: {}", shown)))?;
-    Ok(Basic::float(&shown, prec))
-}
-
 /// The string form of a float: its decimal digits at its precision
 /// (`str(Float)`); the exact value when its exponent is out of reach.
 pub fn float_str(value: &Rat, prec: u32) -> String {

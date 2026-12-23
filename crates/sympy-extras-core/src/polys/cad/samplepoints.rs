@@ -244,6 +244,38 @@ pub fn rational_real_roots(f: &Poly) -> PolyResult<Vec<(Real, usize)>> {
     dense_real_roots(&univariate(f)?)
 }
 
+/// `c a` for a rational `c` and a real algebraic `a`: the minimal
+/// polynomial and the isolating interval scaled (`scaled_real`).
+pub fn scaled_real(a: &Real, c: &Rat) -> PolyResult<Real> {
+    if a.is_rational() {
+        return Ok(rational(&(c * a.rational_value()?)));
+    }
+    if c.is_zero() {
+        return Ok(rational(&Rat::ZERO));
+    }
+    let m: Vec<Int> = a.minpoly();
+    let d: usize = m.len() - 1;
+    // m(x/c) c**d with c = p/q, times q**d: sum m_i p**i q**(d-i) x**(d-i)
+    let (p, q): (Int, Int) = (numer(c), denom(c));
+    let mut scaled: Vec<Int> = m
+        .iter()
+        .enumerate()
+        .map(|(i, coefficient)| coefficient * p.pow(i) * q.pow(d - i))
+        .collect();
+    let content: Int = scaled.iter().fold(Int::ZERO, |g, v| gcd(&g, v));
+    let negative: bool = scaled[0] < Int::ZERO;
+    for v in scaled.iter_mut() {
+        *v = if negative { -(&*v / &content) } else { &*v / &content };
+    }
+    let (lo, hi) = a.real_interval()?;
+    let bounds: (Rat, Rat) = if *c > Rat::ZERO {
+        (c * lo, c * hi)
+    } else {
+        (c * hi, c * lo)
+    };
+    Ok(Arc::new(Algebraic::real(scaled, bounds)))
+}
+
 fn floor_rat(q: &Rat) -> Int {
     div_floor(&numer(q), &denom(q))
 }

@@ -15,7 +15,7 @@ from sympy_extras.assumptions.quantifiers import Exists, ForAll
 from sympy_extras.assumptions.refine import simplify as simplify_under
 from sympy_extras.concrete.expr_with_limits import Sum
 from sympy_extras.core import (AlgebraicNumber, Derivative, Dummy, E, Eq, Expr, Float, Function, I, Integer, Lambda, Mod,
-    Ne, O, Pow, Rational, S, Subs, Symbol, Tuple, UnevaluatedExpr, Wild, add, as_expr, eq, ge, gt, igcdex, integer_log,
+    Ne, O, Pow, Rational, S, Subs, Symbol, Tuple, Wild, add, as_expr, eq, ge, gt, igcdex, integer_log,
     integer_nthroot, le, lt, mod, mod_inverse, ne, num_digits, oo, ordered, pi, sqrt, true, vectorize)
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.cache import cacheit
@@ -186,11 +186,6 @@ def test_finite_lseries_end() -> None:
     for e, terms in ((sin(x)**2 + cos(x)**2, [1]), (sqrt(x**2 + 2*x + 1), [1, x]),
                      (x + sin(x)*cos(x) - sin(2*x)/2, [x]), ((1 + x)**2, [1, 2*x, x**2])):
         assert list(itertools.islice(e.lseries(x), 6)) == terms
-
-
-def test_unevaluated_expr_is_commutative() -> None:
-    # E9: the commutativity of UnevaluatedExpr(x) was not known
-    assert UnevaluatedExpr(x).is_commutative is True and UnevaluatedExpr(A).is_commutative is False
 
 
 def test_is_polynomial_of_a_function_is_false() -> None:

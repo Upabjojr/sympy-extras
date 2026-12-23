@@ -5,6 +5,7 @@ pub mod combinatorial;
 pub mod elementary;
 pub mod expand_func;
 pub mod leading_terms;
+pub mod rewrites_misc;
 pub mod series_rules;
 pub mod special;
 
@@ -109,9 +110,12 @@ pub fn fdiff(f: Function, e: &Basic, argindex: usize) -> PolyResult<Basic> {
         | Function::Tribonacci
         | Function::Motzkin
         | Function::Andre) => combinatorial::numbers::number_fdiff(g, e, argindex),
-        Function::Mod | Function::KroneckerDelta | Function::LeviCivita => {
-            crate::core::modulo::modulo_fdiff(e, argindex)
-        }
+        Function::Mod
+        | Function::Rem
+        | Function::Transpose
+        | Function::Adjoint
+        | Function::KroneckerDelta
+        | Function::LeviCivita => crate::core::modulo::modulo_fdiff(e, argindex),
         Function::SingularityFunction => special::singularity_functions::singularity_fdiff(e, argindex),
         g @ (Function::Erfs | Function::Eis) => special::error_functions::helper_fdiff(g, e),
         Function::AppellF1 => special::hyper::appellf1_fdiff(e, argindex),
@@ -298,6 +302,9 @@ pub fn package_of(f: Function) -> Package {
         | Function::Re
         | Function::Im
         | Function::Conjugate
+        | Function::Transpose
+        | Function::Adjoint
+        | Function::Rem
         | Function::Sign
         | Function::Abs
         | Function::Max
@@ -397,6 +404,7 @@ pub fn arity(f: Function) -> Option<(usize, usize)> {
         F::EllipticPi => (2, 3),
         F::Atan2
         | F::Mod
+        | F::Rem
         | F::PeriodicArgument
         | F::PrincipalBranch
         | F::Binomial
@@ -566,6 +574,12 @@ pub fn apply_function(f: Function, args: &[Basic]) -> PolyResult<Basic> {
     if f == Function::Mod {
         return crate::core::modulo::modulo(&args[0], &args[1]);
     }
+    if f == Function::Rem {
+        return match args {
+            [p, q] => elementary::miscellaneous::rem(p, q),
+            _ => Err(wrong_number(f, args.len())),
+        };
+    }
     if special::zeta_functions::is_zeta_function(f) {
         return special::zeta_functions::zeta_function(f, args);
     }
@@ -622,6 +636,8 @@ pub fn apply_function(f: Function, args: &[Basic]) -> PolyResult<Basic> {
         Function::Re => c::re(x),
         Function::Im => c::im(x),
         Function::Conjugate => c::conjugate(x),
+        Function::Transpose => c::transpose(x),
+        Function::Adjoint => c::adjoint(x),
         Function::Sign => c::sign(x),
         Function::Abs => c::abs_(x),
         Function::Sin => t::sin(x),
@@ -693,6 +709,7 @@ pub fn apply_function(f: Function, args: &[Basic]) -> PolyResult<Basic> {
         | Function::RiemannXi
         | Function::Stieltjes
         | Function::Mod
+        | Function::Rem
         | Function::KroneckerDelta
         | Function::LeviCivita => Err(wrong_number(f, args.len())),
         Function::Catalan

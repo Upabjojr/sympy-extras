@@ -415,6 +415,11 @@ fn small(n: &Basic, largest: i64) -> PolyResult<Option<i64>> {
 
 fn tribonacci_eval(args: &[Basic]) -> PolyResult<Basic> {
     let n: &Basic = &args[0];
+    if as_int(n).is_some_and(|k| k < Int::ZERO) {
+        return Err(value_error(
+            "Tribonacci polynomials are defined only for non-negative integer indices.".to_string(),
+        ));
+    }
     if matches!(n.head(), Head::Infinity) {
         return Ok(Basic::oo());
     }
@@ -496,6 +501,9 @@ fn motzkin_eval(n: &Basic) -> PolyResult<Basic> {
 
 fn andre_eval(n: &Basic) -> PolyResult<Basic> {
     use crate::functions::special::zeta_functions::zeta;
+    if as_int(n).is_some_and(|k| k < Int::from(-2) && &k % Int::from(2) == Int::ZERO) {
+        return Ok(node(Function::Andre, vec![n.clone()])); // no value at an even negative integer, of any size
+    }
     match n.head() {
         Head::NaN => return Ok(Basic::nan()),
         Head::Infinity => return Ok(Basic::oo()),

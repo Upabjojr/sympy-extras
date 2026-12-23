@@ -71,8 +71,6 @@ def test_factorials(rust: Any, seed: int) -> None:
         name = rng.choice(list(NAMES))
         args = [rng.choice(arguments()) for _ in range(NAMES[name])]
         got = outcome(lambda: rc.logic_call(name, args))
-        if got == 'SKIP':
-            continue
         expected = outcome(lambda: getattr(factorials, name)(*args))
         assert got == expected, (name, args)
         if isinstance(expected, str):

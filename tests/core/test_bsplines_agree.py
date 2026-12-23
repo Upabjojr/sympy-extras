@@ -43,9 +43,9 @@ def test_bsplines(rust: Any, seed: int) -> None:
         n = rng.randint(0, max(0, len(knots) - d - 2))
         args = [Integer(d), Tuple(*knots), Integer(n), x]
         got = outcome(lambda: rc.logic_call('bspline_basis', args))
+        assert got == outcome(lambda: bspline_basis(d, knots, n, x)), (d, knots, n)
         if got == 'SKIP':
             continue
-        assert got == outcome(lambda: bspline_basis(d, knots, n, x)), (d, knots, n)
         try:
             e = bspline_basis(d, knots, n, x)
         except Exception:
@@ -54,5 +54,4 @@ def test_bsplines(rust: Any, seed: int) -> None:
     knots = _knots(rng)
     d = rng.randint(0, 2)
     got = outcome(lambda: rc.logic_call('bspline_basis_set', [Integer(d), Tuple(*knots), x]))
-    if got != 'SKIP':
-        assert got == outcome(lambda: Tuple(*bspline_basis_set(d, knots, x))), (d, knots)
+    assert got == outcome(lambda: Tuple(*bspline_basis_set(d, knots, x))), (d, knots)

@@ -3722,15 +3722,10 @@ fn numeric_factors(p: &Basic, x: &Basic) -> PolyResult<Option<Numeric>> {
         .iter()
         .map(|c| numer(&(c.clone() * Rat::from(common.clone()))))
         .collect();
-    let Some(numerical) = crate::identification::polyroots(&integers, PRECISION, 200) else {
+    let Some(numerical) = crate::identification::polyroots(&integers, PRECISION, 200, 2 * PRECISION) else {
         return Ok(None);
     };
-    // mpmath's cleanup: the imaginary parts of the real roots are rounding noise
-    let noise: Real = real_rat(
-        &Rat::from_parts(Int::from(1), dashu_int::UBig::ONE << (PRECISION - 20)),
-        PRECISION,
-    );
-    let mut upper: Vec<Complex> = numerical.into_iter().filter(|r| parts(r).1 > noise).collect();
+    let mut upper: Vec<Complex> = numerical.into_iter().filter(|r| parts(r).1 > Real::ZERO).collect();
     upper.sort_by(|a, b| {
         parts(a)
             .0

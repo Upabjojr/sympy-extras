@@ -18,6 +18,18 @@ pub const ZZ: IntegerRing = IntegerRing;
 impl Domain for IntegerRing {
     type Elem = Int;
 
+    fn has_modular_groebner(&self) -> bool {
+        true
+    }
+
+    fn modular_groebner(
+        &self,
+        polys: &[crate::polys::rings::PolyElement<Self>],
+        ring: &std::sync::Arc<crate::polys::rings::PolyRing<Self>>,
+    ) -> crate::error::PolyResult<Vec<crate::polys::rings::PolyElement<Self>>> {
+        crate::polys::modulargroebner::modular_groebner_zz(polys, ring, None, None)
+    }
+
     fn to_expr(&self, a: &Int) -> crate::error::PolyResult<crate::core::Basic> {
         Ok(crate::core::Basic::integer(a.clone()))
     }

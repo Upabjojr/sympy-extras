@@ -31,7 +31,7 @@ from .cache import cacheit, clear_cache
 from .containers import Dict, Tuple
 from .coreerrors import BaseCoreError, NonCommutativeExpression, PoleError, PrecisionExhausted
 from .evalf import N, evalf
-from .expr import AtomicExpr, Expr, ExprLike, UnevaluatedExpr, as_expr
+from .expr import AtomicExpr, Expr, ExprLike, as_expr
 from .exprtools import factor_nc, factor_terms, gcd_terms
 from .function import (AppliedUndef, Application, Derivative, Function, FunctionClass,
     Lambda, Subs, UndefinedFunction, WildFunction, arity, count_ops, diff, expand,
@@ -64,7 +64,7 @@ from .traversal import bottom_up, iterargs, iterfreeargs, postorder_traversal, u
 
 __all__ = [
     'Basic', 'Atom', 'preorder_traversal', 'postorder_traversal', 'bottom_up', 'use', 'iterargs',
-    'iterfreeargs', 'Expr', 'AtomicExpr', 'ExprLike', 'UnevaluatedExpr', 'as_expr', 'Truth',
+    'iterfreeargs', 'Expr', 'AtomicExpr', 'ExprLike', 'as_expr', 'Truth',
     'Symbol', 'Dummy', 'Wild', 'symbols', 'var',
     'Number', 'Integer', 'Rational', 'Float', 'RealNumber', 'NumberSymbol', 'Infinity', 'NegativeInfinity',
     'ComplexInfinity', 'NaN', 'ImaginaryUnit', 'AlgebraicNumber', 'pi', 'E', 'EulerGamma', 'Catalan',

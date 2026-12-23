@@ -233,10 +233,9 @@ baseline) for the pretty printer. Both are a `TreePrinter`.
    default: a rule must say it): `- x` and `-2` bind as a negation
    whatever their class, `\frac{1}{x}` (the power `x**-1`) as a product,
    `x / 2` as a quotient, `\sin^{2}{\left(x \right)}` and `sin²(x)` as a
-   power, an `AlgebraicNumber` or an `UnevaluatedExpr` as what its content
-   printed. A few flags complete it: `unsigned`, the output without its
-   leading minus sign (a sum writes `a - b`); `open_ended`, a construct on
-   the right whose body extends to the right (a sum, a limit, a
+   power, an `AlgebraicNumber` as what its content printed. A few flags
+   complete it: `unsigned`, the output without its leading minus sign (a sum
+   writes `a - b`); `open_ended`, a construct on the right whose body extends to the right (a sum, a limit, a
    derivative, an integral); `scripted`, a script at the end; `absorbed`,
    the rule rendered the operator its parent offered; `applies`, a
    function application outside any brackets (for `\sin {x}`); `stacked`,

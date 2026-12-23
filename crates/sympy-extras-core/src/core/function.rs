@@ -1,8 +1,7 @@
-//! Port of parts of `sympy_extras/core/function.py`: the evaluated rebuild
-//! of a node (`_evaluated`) and the expansion with the hints `mul` and
-//! `multinomial` ([`expand_mul`], [`expand_multinomial`]). The other hints
-//! (`power_base`, `power_exp`, `log`, `func`, `trig`, `complex`), the
-//! derivatives, `Lambda` and `Subs` are not ported yet.
+//! Port of `sympy_extras/core/function.py`: the evaluated rebuild of a node
+//! (`_evaluated`), the expansion and its hints ([`expand_with`]), the
+//! derivatives and `Subs`, `doit`, `count_ops`, [`nfloat`]. `Lambda` is in
+//! [`super::lambda`].
 
 use crate::error::PolyResult;
 use crate::numbers::*;
@@ -33,6 +32,11 @@ pub fn rebuild_evaluated(e: &Basic, args: Vec<Basic>) -> PolyResult<Basic> {
             diff(&args[0], &counts)
         }
         Head::RootSum => crate::polys::rootoftools::evaluated(&args),
+        Head::Dict => super::containers::rebuild_dict(&args),
+        Head::Lambda => super::lambda::rebuild_lambda(&args),
+        // (AlgebraicNumber._evaluated: the value of the number)
+        Head::AlgebraicNumber => super::algebraic_number::as_expr(e, None),
+        Head::Series(class) => crate::series::nodes::evaluated(*class, &args),
         Head::Order => crate::core::order::evaluated(&args),
         Head::Limit => crate::core::limits::evaluated(&args),
         Head::Sum | Head::Product => crate::concrete::expr_with_limits::evaluated(e.head().clone(), &args),
@@ -1132,6 +1136,10 @@ fn expand_complex(e: &Basic, deep: bool, hints: &Hints) -> PolyResult<Basic> {
             e = rebuild_evaluated(&e, args)?;
         }
     }
+    if !crate::core::expr::is_expr(&e) || crate::core::logic::is_boolean(&e) {
+        // the parameter tuples of a hypergeometric function, the conditions of a Piecewise: their arguments only
+        return Ok(e);
+    }
     use crate::functions::elementary::complexes::{as_real_imag_with, im, re};
     let (real, imaginary) = match as_real_imag_with(&e, true, None, Some(hints))? {
         Some(parts) => parts,
@@ -1216,7 +1224,6 @@ pub fn derivative_counts(e: &Basic) -> Vec<(Basic, u64)> {
         .collect()
 }
 
-/// The unevaluated `Subs(expr, variables, point)`.
 /// The derivative in the argument number `argindex` (from 1) of a
 /// function without its own rule, when that argument is not a symbol
 /// found in no other argument: `Subs(Derivative(f(xi), xi), (xi,), (a,))`
@@ -1230,6 +1237,7 @@ pub fn subs_fdiff(e: &Basic, argindex: usize) -> Basic {
     subs_node(&derivative_node(&rebuilt, &[(xi.clone(), 1)]), vec![xi], vec![a])
 }
 
+/// The unevaluated `Subs(expr, variables, point)`.
 pub fn subs_node(expr: &Basic, variables: Vec<Basic>, point: Vec<Basic>) -> Basic {
     Basic::new(Head::Subs, vec![expr.clone(), tuple(variables), tuple(point)])
 }
@@ -1335,6 +1343,8 @@ pub fn derivative(e: &Basic, s: &Basic) -> PolyResult<Basic> {
             let second: Basic = mul(&[ex.clone(), derivative(b, s)?, pow(b, &Basic::negative_one())?])?;
             mul(&[e.clone(), add(&[first, second])?])
         }
+        // (an Application of the core without a rule: Mod is no DefinedFunction)
+        Head::Function(super::basic::Function::Mod) => Ok(derivative_node(e, &[(s.clone(), 1)])),
         Head::Function(f) => {
             if let Some(own) = crate::functions::eval_derivative(*f, e, s)? {
                 return Ok(own);
@@ -1410,6 +1420,10 @@ pub fn derivative(e: &Basic, s: &Basic) -> PolyResult<Basic> {
             }
             add(&terms)
         }
+        Head::Series(_) => match crate::series::nodes::derivative(e, s)? {
+            Some(d) => Ok(d),
+            None => Ok(derivative_node(e, &[(s.clone(), 1)])),
+        },
         _ => Ok(derivative_node(e, &[(s.clone(), 1)])),
     }
 }
@@ -1434,6 +1448,9 @@ pub fn doit(e: &Basic) -> PolyResult<Basic> {
     if matches!(e.head(), Head::RootSum) {
         // RootSum.doit: with the roots, its arguments left alone
         return crate::polys::rootoftools::doit(e);
+    }
+    if matches!(e.head(), Head::AlgebraicNumber) {
+        return super::algebraic_number::as_expr(e, None);
     }
     if matches!(e.head(), Head::Limit) {
         return crate::core::limits::doit(e, true);
@@ -1595,7 +1612,9 @@ fn count_into(e: &Basic, counts: &mut std::collections::BTreeMap<String, i64>) -
             return count_into(&e.args()[0], counts);
         }
         Head::Subs => return count_into(&e.args()[0], counts),
-        Head::Tuple => {
+        Head::Lambda => return count_into(super::lambda::body(e), counts),
+        // (the arguments without a name of the node)
+        Head::Tuple | Head::Dict | Head::Order => {
             for a in e.args() {
                 count_into(a, counts)?;
             }
@@ -1637,6 +1656,31 @@ pub fn count_ops_visual(e: &Basic) -> PolyResult<Basic> {
         terms.push(mul(&[Basic::integer(n.into()), super::Symbol::new(&name, &[]).0])?);
     }
     add(&terms)
+}
+
+/// The numbers of the expression turned into floats of `n` digits, the
+/// exponents of the powers too when `exponent` is set (`nfloat`).
+pub fn nfloat(e: &Basic, n: usize, exponent: bool) -> PolyResult<Basic> {
+    if e.is_number_class() {
+        return Ok(match e.as_rational() {
+            Some(value) => Basic::float(value, super::float::dps_to_prec(n as i64)),
+            None => e.clone(),
+        });
+    }
+    if super::printing::is_number_symbol(e) {
+        return super::evalf::evalf(e, n, &[]);
+    }
+    if e.is_pow() && !exponent {
+        return super::power::pow(&nfloat(&e.args()[0], n, exponent)?, &e.args()[1]);
+    }
+    if e.args().is_empty() {
+        return Ok(e.clone());
+    }
+    let mut args: Vec<Basic> = Vec::with_capacity(e.args().len());
+    for a in e.args() {
+        args.push(nfloat(a, n, exponent)?);
+    }
+    rebuild_evaluated(e, args)
 }
 
 #[cfg(test)]

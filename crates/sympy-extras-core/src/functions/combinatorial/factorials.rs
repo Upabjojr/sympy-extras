@@ -2,10 +2,7 @@
 //! factorial, the binomial coefficient, the rising and falling factorials,
 //! the subfactorial and the double factorial as function heads, with their
 //! evaluation, facts and values (by the gamma function of
-//! [`crate::functions::special::gamma_numeric`]). Not ported until the
-//! gamma functions are: the derivatives (`polygamma`), the gamma form of
-//! `binomial(n, k)` for a non-integer number `k`, the value of the
-//! subfactorial at a non-integer (`gammainc`).
+//! [`crate::functions::special::gamma_numeric`]).
 
 use crate::core::add::{add, sub};
 use crate::core::assumptions::{facts_of, FactList, Facts, Predicate};

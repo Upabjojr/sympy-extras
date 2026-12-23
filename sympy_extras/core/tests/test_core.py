@@ -437,8 +437,8 @@ def test_coeff_matches_sympy() -> None:
             assert to_sympy(ours) == se.coeff(sc, power, right=right), (e, c, power, right)
 
 
-def test_order_subs_unevaluated_dict_algebraic() -> None:
-    from sympy_extras.core import AlgebraicNumber, Dict, Order, Subs, UnevaluatedExpr, order
+def test_order_subs_dict_algebraic() -> None:
+    from sympy_extras.core import AlgebraicNumber, Dict, Order, Subs, order
     assert Order(x).args == (x, Tuple(x, 0)) and Order(x + x**2).args[0] == x + x**2 and order(x + x**2) == Order(x)
     assert x + Order(x**2) + x**2 == x + Order(x**2) and (x + Order(x**2)).removeO() == x
     assert (x + Order(x**2)).getO() == Order(x**2) and (x + Order(x**2)).getn() == 2
@@ -451,9 +451,6 @@ def test_order_subs_unevaluated_dict_algebraic() -> None:
     assert Subs(f(x).diff(x), x, y).doit() == Derivative(f(y), y)
     assert str(f(2*x).diff(x)) == '2*Subs(Derivative(f(_xi_1), _xi_1), _xi_1, 2*x)'
     assert Subs(f(x), x, y).diff(y) == Derivative(f(y), y)
-    u = UnevaluatedExpr(x)
-    assert (x*u).args == (x, u) and (x*u).doit() == x**2 and str(x*u) == 'x*x' and u + u == 2*u
-    assert (x*u).subs(x, 2) == 2*UnevaluatedExpr(2) and (x*u).subs(x, 2).doit() == 4
     d = Dict({x: 1, y: 2})
     assert d[x] == 1 and d.get(z) is None and len(d) == 2 and x in d and list(d) == [x, y]
     assert d.args == (Tuple(x, 1), Tuple(y, 2)) and d.subs(x, y) == Dict({y: 2}) and str(d) == '{x: 1, y: 2}'
@@ -1446,27 +1443,26 @@ def test_wrapped_atoms_of_sympy_keep_their_data() -> None:
     assert to_sympy(immutable) == sympy.ImmutableMatrix([[1, sympy.Symbol('x')]])
 
 
-def test_sstr_brackets_unevaluated_and_algebraic_operands() -> None:
-    # sympy/sympy#30844 (the UnevaluatedExpr and AlgebraicNumber items, listed there for the LaTeX printer): sstr
-    # gave both the precedence of an atom, so that x*UnevaluatedExpr(y + z) was printed 'x*y + z', the square of
-    # UnevaluatedExpr(x + y) 'x + y**2', of UnevaluatedExpr(-x) '-x**2', of UnevaluatedExpr(1/2) '1/2**2', and
-    # x*AlgebraicNumber(sqrt(2), [1, 2]) 'x*sqrt(2) + 2' (SymPy's str has the last one too)
-    from sympy_extras.core import AlgebraicNumber, UnevaluatedExpr, sstr
-    x, y, z = Symbol('x'), Symbol('y'), Symbol('z')
-    U = UnevaluatedExpr
-    assert sstr(Mul(x, U(y + z))) == 'x*(y + z)' and sstr(Pow(U(x + y), 2)) == '(x + y)**2'
-    assert sstr(Mul(2, U(-x))) == '2*(-x)' and sstr(Pow(U(-x), 2)) == '(-x)**2'
-    assert sstr(Pow(U(Rational(1, 2)), 2)) == '(1/2)**2' and sstr(Pow(U(x**2), 3)) == '(x**2)**3'
-    assert sstr(Pow(2, U(x + y))) == '2**(x + y)' and sstr(Mul(-1, U(x + y))) == '-(x + y)'
-    assert sstr(U(x)*U(y)) == 'x*y' and sstr(Add(x, U(-y))) == 'x - y'
-    # the value of the printed form is the value of the tree
-    values = {'x': 1.3, 'y': 0.7, 'z': 2.1}
-    for e, expected in ((Mul(x, U(y + z)), 1.3*(0.7 + 2.1)), (Pow(U(x + y), 2), (1.3 + 0.7)**2), (Pow(U(-x), 2), 1.3**2),
-                        (Pow(U(Rational(1, 2)), 2), 0.25)):
-        assert abs(eval(sstr(e), dict(values)) - expected) < 1e-12
+def test_sstr_brackets_algebraic_operands() -> None:
+    # sympy/sympy#30844 (listed there for the LaTeX printer): sstr gave an AlgebraicNumber the precedence of an atom,
+    # so that x*AlgebraicNumber(sqrt(2), [1, 2]) was printed 'x*sqrt(2) + 2' (SymPy's str too)
+    from sympy_extras.core import AlgebraicNumber, sstr
+    x = Symbol('x')
     number = AlgebraicNumber(sqrt(Integer(2)), [1, 2])
     assert sstr(Mul(x, number)) == 'x*(sqrt(2) + 2)' and sstr(Pow(number, 2)) == '(sqrt(2) + 2)**2'
     assert sstr(Pow(2, number)) == '2**(sqrt(2) + 2)' and sstr(Add(x, number)) == 'x + sqrt(2) + 2'
+
+
+def test_an_unevaluated_expr_of_sympy() -> None:
+    # the core has no UnevaluatedExpr: the one of SymPy is kept as a node of SymPy, which doit evaluates, and is
+    # bracketed as SymPy does (the node had the precedence of an atom: 'x + 1**2')
+    import sympy
+    from sympy_extras import core
+    assert not hasattr(core, 'UnevaluatedExpr')
+    x, y, U = sympy.Symbol('x'), sympy.Symbol('y'), sympy.UnevaluatedExpr
+    for s in (x*U(x), U(x + 1)**2, x*U(x + y), U(-x)**2, U(sympy.Rational(1, 2))**2, 2**U(x + y), U(x**2)**3):
+        tree = from_sympy(s)
+        assert to_sympy(tree) == s and str(tree) == str(s) and to_sympy(tree.doit()) == s.doit(), s
 
 
 def test_limit_is_rebuilt_from_its_arguments() -> None:

@@ -2615,6 +2615,32 @@ pub fn risch_integrate(
     add(&[result, i])
 }
 
+/// `e` with its floats replaced by their decimal values (`_rationalized`).
+fn rationalized(e: &Basic) -> R {
+    let mut rule: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
+    for node in e.preorder() {
+        if let (Some(value), Some(prec)) = (node.exact_value(), node.float_precision()) {
+            let digits: usize = crate::core::float::prec_to_dps(prec).max(1) as usize;
+            let (decimal, _) = crate::integrals::recognize::decimal_digits(value, digits);
+            rule.insert(node.clone(), Basic::from_rational(decimal));
+        }
+    }
+    crate::core::function::xreplace_evaluated(e, &rule)
+}
+
+/// The numeric coefficients of the terms of `e` as floats (`_floated`).
+fn floated(e: &Basic) -> R {
+    let mut terms: Vec<Basic> = Vec::new();
+    for term in crate::core::expr::terms_of(e) {
+        let (c, rest) = crate::core::expr::as_coeff_mul(&term);
+        terms.push(match c.as_rational() {
+            Some(value) => crate::core::mul::mul(&[Basic::float(value, 53), rest])?,
+            None => term.clone(),
+        });
+    }
+    add(&terms)
+}
+
 /// `risch_integrate_separate`: `(result, i)`, the elementary part and the
 /// part proved not elementary.
 pub fn risch_integrate_separate(
@@ -2625,6 +2651,21 @@ pub fn risch_integrate_separate(
     rewrite_complex: Option<bool>,
     conds: &str,
 ) -> PolyResult<(Basic, Basic)> {
+    if extension.is_none() && f.preorder().iter().any(|node| node.is_float()) {
+        // SymPy's domain RR: the floats as their decimal rationals, the
+        // coefficients of the answer as floats again
+        let (exact, mut rest) =
+            risch_integrate_separate(&rationalized(f)?, x, None, handle_first, rewrite_complex, conds)?;
+        if matches!(rest.head(), Head::NonElementaryIntegral) {
+            let function: Basic = if exact == Basic::zero() {
+                f.clone()
+            } else {
+                floated(&rest.args()[0])?
+            };
+            rest = non_elementary_integral(&function, x)?;
+        }
+        return Ok((floated(&exact)?, rest));
+    }
     let mut de: DifferentialExtension = match extension {
         Some(e) => e,
         None => DifferentialExtension::new(f, x, handle_first, true, rewrite_complex)?,

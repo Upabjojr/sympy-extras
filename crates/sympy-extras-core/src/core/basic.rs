@@ -66,6 +66,15 @@ pub enum Head {
     Undefined(Arc<UndefinedFunction>),
     /// `Tuple(a, b, ...)` (a container, not an expression).
     Tuple,
+    /// `Dict({k: v, ...})`: the arguments are the pairs `Tuple(k, v)`
+    /// (`core/containers.rs`).
+    Dict,
+    /// `Lambda(x, expr)`: the arguments `(Tuple(variables), expr)`
+    /// (`core/lambda.rs`).
+    Lambda,
+    /// `AlgebraicNumber(root, coefficients[, alias])`: the arguments `(root,
+    /// Tuple(coefficients)[, alias])` (`core/algebraic_number.rs`).
+    AlgebraicNumber,
     /// `Derivative(expr, Tuple(x, n), ...)`, unevaluated.
     Derivative,
     /// `Subs(expr, Tuple(variables), Tuple(points))`, unevaluated.
@@ -120,6 +129,9 @@ pub enum Head {
     /// a predicate applied to arguments: `(predicate, *arguments)`
     /// (`core.assume.AppliedPredicate`)
     AppliedPredicate,
+    /// A sequence or a series (the classes of
+    /// `sympy_extras.series`, see [`crate::series::nodes`])
+    Series(SeriesClass),
     /// a finite set of sets and the power set of a set (`sets.sets`,
     /// `sets.powerset`)
     SetOfSets,
@@ -438,6 +450,9 @@ pub enum Function {
     Stieltjes,
     /// `Mod(p, q)` (`core.mod`).
     Mod,
+    Rem,
+    Transpose,
+    Adjoint,
     KroneckerDelta,
     LeviCivita,
     Catalan,
@@ -614,6 +629,9 @@ impl Function {
             Function::RiemannXi => "riemann_xi",
             Function::Stieltjes => "stieltjes",
             Function::Mod => "Mod",
+            Function::Rem => "Rem",
+            Function::Transpose => "transpose",
+            Function::Adjoint => "adjoint",
             Function::KroneckerDelta => "KroneckerDelta",
             Function::LeviCivita => "LeviCivita",
             Function::Catalan => "catalan",
@@ -785,6 +803,9 @@ impl Function {
             Function::LerchPhi => "LerchPhi",
             Function::RiemannXi => "RiemannXi",
             Function::Stieltjes => "Stieltjes",
+            Function::Rem => "Rem",
+            Function::Transpose => "Transpose",
+            Function::Adjoint => "Adjoint",
             Function::Mod => "Mod",
             Function::KroneckerDelta => "KroneckerDeltaNode",
             Function::LeviCivita => "LeviCivitaNode",
@@ -861,6 +882,9 @@ impl Function {
             | Function::RiemannXi
             | Function::Stieltjes
             | Function::Mod
+            | Function::Rem
+            | Function::Transpose
+            | Function::Adjoint
             | Function::KroneckerDelta
             | Function::LeviCivita
             | Function::Catalan
@@ -1027,6 +1051,88 @@ impl WildFunctionData {
     }
 }
 
+/// The classes of `sympy_extras.series` which are nodes of the core; the
+/// rules of these nodes are in [`crate::series::nodes`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum SeriesClass {
+    /// The sequence without terms.
+    EmptySequence,
+    /// `SeqFormula(formula, (variable, start, stop))`.
+    SeqFormula,
+    /// `SeqPer(periodical, (variable, start, stop))`.
+    SeqPer,
+    /// `RecursiveSeq(recurrence, y(n), n, initial, start)`.
+    RecursiveSeq,
+    SeqAdd,
+    SeqMul,
+    /// `FourierSeries(function, limits, (a0, an, bn))`.
+    FourierSeries,
+    FiniteFourierSeries,
+    /// `FormalPowerSeries(function, x, x0, dir, (ak, xk, ind))`.
+    FormalPowerSeries,
+    FormalPowerSeriesProduct,
+    FormalPowerSeriesCompose,
+    FormalPowerSeriesInverse,
+}
+
+impl SeriesClass {
+    /// The name of the Python class.
+    pub fn name(self) -> &'static str {
+        match self {
+            SeriesClass::EmptySequence => "EmptySequence",
+            SeriesClass::SeqFormula => "SeqFormula",
+            SeriesClass::SeqPer => "SeqPer",
+            SeriesClass::RecursiveSeq => "RecursiveSeq",
+            SeriesClass::SeqAdd => "SeqAdd",
+            SeriesClass::SeqMul => "SeqMul",
+            SeriesClass::FourierSeries => "FourierSeries",
+            SeriesClass::FiniteFourierSeries => "FiniteFourierSeries",
+            SeriesClass::FormalPowerSeries => "FormalPowerSeries",
+            SeriesClass::FormalPowerSeriesProduct => "FormalPowerSeriesProduct",
+            SeriesClass::FormalPowerSeriesCompose => "FormalPowerSeriesCompose",
+            SeriesClass::FormalPowerSeriesInverse => "FormalPowerSeriesInverse",
+        }
+    }
+
+    /// The class of a name.
+    pub fn from_name(name: &str) -> Option<SeriesClass> {
+        [
+            SeriesClass::EmptySequence,
+            SeriesClass::SeqFormula,
+            SeriesClass::SeqPer,
+            SeriesClass::RecursiveSeq,
+            SeriesClass::SeqAdd,
+            SeriesClass::SeqMul,
+            SeriesClass::FourierSeries,
+            SeriesClass::FiniteFourierSeries,
+            SeriesClass::FormalPowerSeries,
+            SeriesClass::FormalPowerSeriesProduct,
+            SeriesClass::FormalPowerSeriesCompose,
+            SeriesClass::FormalPowerSeriesInverse,
+        ]
+        .into_iter()
+        .find(|c| c.name() == name)
+    }
+
+    /// Whether it is a sequence (`SeqBase`).
+    pub fn is_sequence(self) -> bool {
+        matches!(
+            self,
+            SeriesClass::EmptySequence
+                | SeriesClass::SeqFormula
+                | SeriesClass::SeqPer
+                | SeriesClass::RecursiveSeq
+                | SeriesClass::SeqAdd
+                | SeriesClass::SeqMul
+        )
+    }
+
+    /// Whether it is an expression (`SeriesBase`, an `Expr`).
+    pub fn is_expr(self) -> bool {
+        !self.is_sequence()
+    }
+}
+
 impl Head {
     /// The name of the Python class (`type(e).__name__`).
     pub fn class_name(&self) -> &'static str {
@@ -1059,6 +1165,9 @@ impl Head {
             Head::Function(f) => f.class_name(),
             Head::Undefined(_) => "AppliedUndef",
             Head::Tuple => "Tuple",
+            Head::Dict => "Dict",
+            Head::Lambda => "Lambda",
+            Head::AlgebraicNumber => "AlgebraicNumber",
             Head::Derivative => "Derivative",
             Head::Subs => "Subs",
             Head::IndexedRoot => "IndexedRoot",
@@ -1111,6 +1220,7 @@ impl Head {
             Head::Exists => "Exists",
             Head::Predicate(_) => "Predicate",
             Head::AppliedPredicate => "AppliedPredicate",
+            Head::Series(c) => c.name(),
         }
     }
 
@@ -1162,6 +1272,9 @@ impl Head {
                 | Head::Function(_)
                 | Head::Undefined(_)
                 | Head::Tuple
+                | Head::Dict
+                | Head::Lambda
+                | Head::AlgebraicNumber
                 | Head::Derivative
                 | Head::Subs
                 | Head::IndexedRoot
@@ -1200,6 +1313,7 @@ impl Head {
                 | Head::Exists
                 | Head::SetOfSets
                 | Head::PowerSet
+                | Head::Series(_)
                 | Head::AppliedPredicate
                 | Head::ComplexRootOf(_)
                 | Head::ImageSet
@@ -1230,6 +1344,7 @@ impl Head {
             (Head::Wild(a), Head::Wild(b)) => a.same(b),
             (Head::WildFunction(a), Head::WildFunction(b)) => a == b,
             (Head::Function(a), Head::Function(b)) => a == b,
+            (Head::Series(a), Head::Series(b)) => a == b,
             (Head::Undefined(a), Head::Undefined(b)) => a == b,
             (Head::Relational(a), Head::Relational(b)) => a == b,
             (Head::Predicate(a), Head::Predicate(b)) => a == b,
@@ -1260,6 +1375,7 @@ impl Head {
                 w.symbol.assumptions.hash(state);
             }
             Head::Function(f) => f.hash(state),
+            Head::Series(c) => c.hash(state),
             Head::Undefined(u) => u.hash(state),
             _ => {}
         }
@@ -1676,8 +1792,10 @@ impl Basic {
             Head::Sum | Head::Product => crate::concrete::expr_with_limits::free_symbols(self),
             Head::Integral | Head::NonElementaryIntegral => crate::integrals::integral::free_symbols(self),
             Head::IntegralByRanges => crate::integrals::regions::free_symbols(self),
-            Head::TranscendentalRoot => BTreeSet::new(),
+            Head::TranscendentalRoot | Head::AlgebraicNumber => BTreeSet::new(),
+            Head::Lambda => crate::core::lambda::free_symbols(self),
             Head::RootSum => crate::polys::rootoftools::free_symbols(self),
+            Head::Series(_) => crate::series::nodes::free_symbols(self),
             Head::Subs => {
                 // the variables are bound
                 let variables: BTreeSet<Basic> = self.0.args[1].args().iter().cloned().collect();
@@ -1739,7 +1857,15 @@ impl Basic {
         if args.iter().zip(&self.0.args).all(|(a, b)| a.ptr_eq(b)) {
             return self.clone();
         }
-        self.rebuild(args)
+        match self.0.head {
+            // the constructors which bring their arguments to one form
+            Head::Dict => super::containers::rebuild_dict(&args).unwrap_or_else(|_| self.rebuild(args)),
+            Head::AlgebraicNumber => super::algebraic_number::of_args(&args).unwrap_or_else(|_| {
+                crate::timeout::check_infallible();
+                self.rebuild(args)
+            }),
+            _ => self.rebuild(args),
+        }
     }
 }
 

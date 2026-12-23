@@ -80,7 +80,5 @@ def test_rewrite(rust: Any, index: int) -> None:
     e = _nodes()[index]
     for name, target in _targets():
         got = _renumbered(outcome(lambda: rc.logic_call('rewrite', [e, Symbol(name), Integer(1)])))
-        if got == 'SKIP':
-            continue
         expected = _renumbered(outcome(lambda: e.rewrite(target)))
         assert got == expected, (e, name, got, expected)

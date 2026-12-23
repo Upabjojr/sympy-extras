@@ -6,8 +6,9 @@
 //! What needs the trigonometric functions (the real and imaginary parts of
 //! `exp(z)`, of a non-integer power, of `log(z)` through `arg`), the full
 //! `expand` (`as_real_imag` of a symbolic power) or `unevaluated_mul` is
-//! the error `NotImplemented`. `arg`, `atan2`, the polar functions,
-//! `transpose` and `adjoint` are not ported yet.
+//! the error `NotImplemented`. `transpose` and `adjoint` are here too; `arg`
+//! and `atan2` are in [`super::argument`], the polar functions in
+//! [`super::polar`].
 
 // PORTED FROM SYMPY: sympy/functions/elementary/complexes.py (SymPy 1.14),
 // through sympy_extras; BSD 3-clause license, see sympy_extras/LICENSE-SymPy.
@@ -107,6 +108,8 @@ fn function_conjugate(e: &Basic, f: Function) -> PolyResult<Option<Basic>> {
         Function::Re | Function::Im | Function::Abs => Ok(Some(e.clone())),
         Function::Sign => Ok(Some(sign(&conjugate(arg)?)?)),
         Function::Conjugate => Ok(Some(arg.clone())),
+        Function::Transpose => Ok(Some(adjoint(arg)?)),
+        Function::Adjoint => Ok(Some(transpose(arg)?)),
         Function::Sin | Function::Cos | Function::Tan | Function::Cot | Function::Sec | Function::Csc => {
             Ok(Some(super::trigonometric::trigonometric_conjugate(f, arg)?))
         }
@@ -228,6 +231,7 @@ fn function_conjugate(e: &Basic, f: Function) -> PolyResult<Option<Basic>> {
         | Function::RiemannXi
         | Function::Stieltjes
         | Function::Mod
+        | Function::Rem
         | Function::Erfs
         | Function::Eis
         | Function::KroneckerDelta
@@ -315,6 +319,134 @@ pub fn conjugate_of(e: &Basic) -> PolyResult<Option<Basic>> {
         return Ok(Some(mul(&[minus_one(), e.clone()])?));
     }
     Ok(None)
+}
+
+// ---------------------------------------------------------------------
+// transpose and adjoint
+
+// PORTED FROM SYMPY: sympy/core/expr.py:Expr._eval_transpose (and transpose, adjoint)
+/// The commutativity of a node taken from its argument
+/// (`_commutative_like`).
+pub fn commutative_like(arg: &Basic) -> FactList {
+    let mut facts: FactList = FactList::new();
+    if let Some(v) = facts_of(arg).get(&commutative) {
+        facts.set(commutative, *v);
+    }
+    facts
+}
+
+/// The transpose or adjoint by a rule of the class of `e`
+/// (`_eval_transpose_node`, `_eval_adjoint_node`): the exponentials and
+/// the piecewise functions.
+fn by_the_class(e: &Basic, f: &dyn Fn(&Basic) -> PolyResult<Basic>) -> PolyResult<Option<Basic>> {
+    Ok(Some(match e.head() {
+        Head::Function(Function::Exp) => exp(&f(&e.args()[0])?)?,
+        Head::Function(Function::ExpPolar) => super::polar::exp_polar(&f(&e.args()[0])?)?,
+        Head::Piecewise => super::piecewise::map_expressions(e, f)?,
+        _ => return Ok(None),
+    }))
+}
+
+/// The transpose by the rules of the class of `e` (SymPy's
+/// `_eval_transpose`): `e` when commutative, the reversed product of the
+/// transposes for a product, the sum of the transposes, the power of the
+/// transpose for an integer power, its conjugate when hermitian, minus it
+/// when antihermitian; `None` when unknown.
+pub fn transpose_of(e: &Basic) -> PolyResult<Option<Basic>> {
+    match e.head() {
+        Head::Function(Function::Transpose) => return Ok(Some(e.args()[0].clone())),
+        Head::Function(Function::Adjoint) => return Ok(Some(conjugate(&e.args()[0])?)),
+        Head::Function(Function::Conjugate) => return Ok(Some(adjoint(&e.args()[0])?)),
+        _ => {}
+    }
+    if let Some(own) = by_the_class(e, &transpose)? {
+        return Ok(Some(own));
+    }
+    if is_true(e, commutative) {
+        return Ok(Some(e.clone()));
+    }
+    if e.is_mul() {
+        let parts: Vec<Basic> = e.args().iter().rev().map(transpose).collect::<PolyResult<_>>()?;
+        return Ok(Some(mul(&parts)?));
+    }
+    if e.is_add() {
+        let parts: Vec<Basic> = e.args().iter().map(transpose).collect::<PolyResult<_>>()?;
+        return Ok(Some(add(&parts)?));
+    }
+    if e.is_pow() && is_true(&e.args()[1], integer) {
+        return Ok(Some(pow(&transpose(&e.args()[0])?, &e.args()[1])?));
+    }
+    if is_true(e, hermitian) {
+        return Ok(Some(conjugate(e)?));
+    }
+    if is_true(e, antihermitian) {
+        return Ok(Some(mul(&[minus_one(), conjugate(e)?])?));
+    }
+    Ok(None)
+}
+
+// PORTED FROM SYMPY: sympy/core/expr.py:Expr._eval_adjoint
+/// The adjoint by the rules of the class of `e` (SymPy's
+/// `_eval_adjoint`).
+pub fn adjoint_of(e: &Basic) -> PolyResult<Option<Basic>> {
+    match e.head() {
+        Head::Function(Function::Adjoint) => return Ok(Some(e.args()[0].clone())),
+        Head::Function(Function::Transpose) => return Ok(Some(conjugate(&e.args()[0])?)),
+        Head::Function(Function::Conjugate) => return Ok(Some(transpose(&e.args()[0])?)),
+        _ => {}
+    }
+    if let Some(own) = by_the_class(e, &adjoint)? {
+        return Ok(Some(own));
+    }
+    if !is_true(e, commutative) {
+        if e.is_mul() {
+            let parts: Vec<Basic> = e.args().iter().rev().map(adjoint).collect::<PolyResult<_>>()?;
+            return Ok(Some(mul(&parts)?));
+        }
+        if e.is_add() {
+            let parts: Vec<Basic> = e.args().iter().map(adjoint).collect::<PolyResult<_>>()?;
+            return Ok(Some(add(&parts)?));
+        }
+        if e.is_pow() && is_true(&e.args()[1], integer) {
+            return Ok(Some(pow(&adjoint(&e.args()[0])?, &e.args()[1])?));
+        }
+    }
+    if is_true(e, hermitian) {
+        return Ok(Some(e.clone()));
+    }
+    if is_true(e, antihermitian) {
+        return Ok(Some(mul(&[minus_one(), e.clone()])?));
+    }
+    if let Some(conjugated) = conjugate_of(e)? {
+        return Ok(Some(transpose(&conjugated)?));
+    }
+    if let Some(transposed) = transpose_of(e)? {
+        return Ok(Some(conjugate(&transposed)?));
+    }
+    Ok(None)
+}
+
+/// `Adjoint.eval`.
+fn adjoint_eval(e: &Basic) -> PolyResult<Option<Basic>> {
+    if let Some(own) = adjoint_of(e)? {
+        return Ok(Some(own));
+    }
+    match transpose_of(e)? {
+        Some(transposed) => Ok(Some(conjugate(&transposed)?)),
+        None => Ok(None),
+    }
+}
+
+// PORTED FROM SYMPY: sympy/functions/elementary/complexes.py:transpose
+/// The transpose of `x`, evaluated.
+pub fn transpose(x: &Basic) -> PolyResult<Basic> {
+    apply(Function::Transpose, x, transpose_of)
+}
+
+// PORTED FROM SYMPY: sympy/functions/elementary/complexes.py:adjoint
+/// The adjoint (conjugate transpose) of `x`, evaluated.
+pub fn adjoint(x: &Basic) -> PolyResult<Basic> {
+    apply(Function::Adjoint, x, adjoint_eval)
 }
 
 // ---------------------------------------------------------------------
@@ -680,6 +812,7 @@ fn function_real_imag(
         | Function::RiemannXi
         | Function::Stieltjes
         | Function::Mod
+        | Function::Rem
         | Function::Erfs
         | Function::Eis
         | Function::KroneckerDelta
@@ -725,6 +858,8 @@ fn function_real_imag(
         | Function::BetaInc
         | Function::BetaIncRegularized
         | Function::Sign
+        | Function::Transpose
+        | Function::Adjoint
         | Function::Conjugate => {
             if ignore == Some(e) {
                 return Ok(None);

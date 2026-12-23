@@ -4,8 +4,9 @@
 //! (the coefficients as formulas in a positive integer index) or, for a
 //! trigonometric polynomial of the period, as a [`FiniteFourierSeries`]
 //! (its coefficients read off, [`finite_check`] and
-//! [`finite_fourier_series`]). The series are no expressions here: adding
-//! one to an expression which is not a series is not ported.
+//! [`finite_fourier_series`]). The sum of a series and an expression which
+//! is not a series of the same interval stays an `Add`, with the series as
+//! a node ([`super::nodes`]).
 
 // PORTED FROM SYMPY: sympy/series/fourier.py (SymPy 1.14)
 // Copyright (c) 2006-2023 SymPy Development Team. BSD 3-clause license,
@@ -20,7 +21,7 @@ use std::sync::Arc;
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Head};
 use crate::core::expr::is;
-use crate::error::{not_ported, value_error, PolyError, PolyResult};
+use crate::error::{value_error, PolyError, PolyResult};
 use crate::series::sequences::{Seq, SeqFormula, SeqLimits};
 use crate::series::series_class::SeriesBase;
 
@@ -215,15 +216,7 @@ pub fn finite_check(f: &Basic, x: &Basic, l: &Basic) -> PolyResult<(bool, Basic)
 /// The substitution `old -> new` in a formula sequence; the bound variable
 /// stays (`SeqFormula._subs`).
 fn seq_subs(s: &SeqFormula, old: &Basic, new: &Basic) -> PolyResult<SeqFormula> {
-    if *old == s.variable {
-        return Ok(s.clone());
-    }
-    Ok(SeqFormula {
-        formula: subs(&s.formula, old, new)?,
-        variable: s.variable.clone(),
-        start: subs(&s.start, old, new)?,
-        stop: subs(&s.stop, old, new)?,
-    })
+    as_formula(Seq::Formula(s.clone()).subs(old, new)?)
 }
 
 fn as_formula(s: Seq) -> PolyResult<SeqFormula> {
@@ -530,8 +523,8 @@ impl FourierSeries {
     }
 
     /// The sum with a series on the same interval, a finite one as an
-    /// infinite one (`__add__`); the sum which Python leaves as an
-    /// expression in the two series is not ported.
+    /// infinite one, the unevaluated sum with any other expression
+    /// (`__add__`).
     pub fn plus(&self, other: &Fourier) -> PolyResult<Fourier> {
         let added: Option<FourierSeries> = match other {
             Fourier::Series(o) => self.addend(o)?,
@@ -539,10 +532,10 @@ impl FourierSeries {
                 Some(o) => Some(o.as_infinite()?),
                 None => None,
             },
-            Fourier::Expr(_) => return Err(unevaluated_sum()),
+            Fourier::Expr(_) => None,
         };
         let Some(added) = added else {
-            return Err(unevaluated_sum());
+            return add(&[self.as_basic(), other.as_basic()]).map(Fourier::Expr);
         };
         let function: Basic = add(&[self.function.clone(), added.function.clone()])?;
         if !function.free_symbols().contains(&self.limits.x) {
@@ -562,12 +555,6 @@ impl FourierSeries {
     pub fn minus(&self, other: &Fourier) -> PolyResult<Fourier> {
         self.plus(&other.neg()?)
     }
-}
-
-/// The error of a sum which Python leaves unevaluated, an expression with
-/// the series as terms: the series are no expressions here.
-fn unevaluated_sum() -> PolyError {
-    not_ported("the sum of a Fourier series and an expression")
 }
 
 impl Fourier {
@@ -750,14 +737,13 @@ impl FiniteFourierSeries {
 
     /// The sum with a series on the same interval (`__add__`): with an
     /// infinite one the infinite series of the sum, with a finite one the
-    /// series of the sum; the sum which Python leaves as an expression in the
-    /// two series is not ported.
+    /// series of the sum, the unevaluated sum with any other expression.
     pub fn plus(&self, other: &Fourier) -> PolyResult<Fourier> {
         match other {
             Fourier::Series(_) => self.as_infinite()?.plus(other),
             Fourier::Finite(o) => {
                 let Some(added) = self.addend(o)? else {
-                    return Err(unevaluated_sum());
+                    return add(&[self.as_basic(), other.as_basic()]).map(Fourier::Expr);
                 };
                 let function: Basic = add(&[self.function.clone(), added.function])?;
                 if !function.free_symbols().contains(&self.limits.x) {
@@ -765,7 +751,7 @@ impl FiniteFourierSeries {
                 }
                 fourier_series(&function, &limits_given(&self.limits), true)
             }
-            Fourier::Expr(_) => Err(unevaluated_sum()),
+            Fourier::Expr(o) => add(&[self.as_basic(), o.clone()]).map(Fourier::Expr),
         }
     }
 }

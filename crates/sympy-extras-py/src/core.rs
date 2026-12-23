@@ -45,7 +45,7 @@ thread_local! {
 }
 
 /// `f` with the Python floats converted.
-fn with_floats<T>(f: impl FnOnce() -> T) -> T {
+pub(crate) fn with_floats<T>(f: impl FnOnce() -> T) -> T {
     let before: bool = FLOATS.with(|c| c.replace(true));
     let result: T = f();
     FLOATS.with(|c| c.set(before));
@@ -221,6 +221,40 @@ pub fn from_python(ob: &Bound<'_, PyAny>) -> PyResult<Basic> {
             Basic::new(Head::Undefined(u), args()?)
         }
         "Tuple" => Basic::new(Head::Tuple, args()?),
+        "Dict" => sympy_extras_core::core::containers::rebuild_dict(&args()?).map_err(crate::convert::err)?,
+        "Lambda" => sympy_extras_core::core::lambda::rebuild_lambda(&args()?).map_err(crate::convert::err)?,
+        "AlgebraicNumber" => {
+            use sympy_extras_core::core::algebraic_number as an;
+            let root: Basic = from_python(&ob.getattr("root")?)?;
+            let mut coeffs: Vec<Basic> = Vec::new();
+            for c in ob.call_method0("coeffs")?.try_iter()? {
+                coeffs.push(from_python(&c?)?);
+            }
+            let given = ob.getattr("alias")?;
+            let alias: Option<Basic> = if given.is_none() {
+                None
+            } else {
+                Some(from_python(&given)?)
+            };
+            an::algebraic_number(&root, Some(&coeffs), alias.as_ref()).map_err(crate::convert::err)?
+        }
+        "EmptySequence"
+        | "SeqFormula"
+        | "SeqPer"
+        | "RecursiveSeq"
+        | "SeqAdd"
+        | "SeqMul"
+        | "FourierSeries"
+        | "FiniteFourierSeries"
+        | "FormalPowerSeries"
+        | "FormalPowerSeriesProduct"
+        | "FormalPowerSeriesCompose"
+        | "FormalPowerSeriesInverse" => {
+            let Some(head) = sympy_extras_core::core::basic::SeriesClass::from_name(class.as_str()) else {
+                return Err(PyTypeError::new_err(format!("unknown class {}", class)));
+            };
+            Basic::new(Head::Series(head), args()?)
+        }
         "Derivative" => Basic::new(Head::Derivative, args()?),
         "Subs" => Basic::new(Head::Subs, args()?),
         "IndexedRoot" => Basic::new(Head::IndexedRoot, args()?),
@@ -274,6 +308,9 @@ pub fn from_python(ob: &Bound<'_, PyAny>) -> PyResult<Basic> {
         "Re" => Basic::new(Head::Function(Function::Re), args()?),
         "Im" => Basic::new(Head::Function(Function::Im), args()?),
         "Conjugate" => Basic::new(Head::Function(Function::Conjugate), args()?),
+        "Transpose" => Basic::new(Head::Function(Function::Transpose), args()?),
+        "Adjoint" => Basic::new(Head::Function(Function::Adjoint), args()?),
+        "Rem" => Basic::new(Head::Function(Function::Rem), args()?),
         "Sign" => Basic::new(Head::Function(Function::Sign), args()?),
         "Abs" => Basic::new(Head::Function(Function::Abs), args()?),
         "Sin" => Basic::new(Head::Function(Function::Sin), args()?),
@@ -561,6 +598,52 @@ pub fn to_python<'py>(py: Python<'py>, e: &Basic) -> PyResult<Bound<'py, PyAny>>
             let items: Vec<Bound<'py, PyAny>> = e.args().iter().map(|a| to_python(py, a)).collect::<PyResult<_>>()?;
             class("containers", "Tuple")?.call1(PyTuple::new(py, items)?)?
         }
+        Head::Dict => {
+            let d: Bound<'py, PyDict> = PyDict::new(py);
+            for (k, v) in sympy_extras_core::core::containers::items(e) {
+                d.set_item(to_python(py, &k)?, to_python(py, &v)?)?;
+            }
+            class("containers", "Dict")?.call1((d,))?
+        }
+        Head::Lambda => {
+            use sympy_extras_core::core::lambda as lm;
+            let names: Vec<Bound<'py, PyAny>> = lm::variables(e)
+                .iter()
+                .map(|a| to_python(py, a))
+                .collect::<PyResult<_>>()?;
+            class("function", "Lambda")?.call1((PyTuple::new(py, names)?, to_python(py, lm::body(e))?))?
+        }
+        Head::AlgebraicNumber => {
+            use sympy_extras_core::core::algebraic_number as an;
+            let coeffs: Vec<Bound<'py, PyAny>> = an::coeffs(e)
+                .iter()
+                .map(|a| to_python(py, a))
+                .collect::<PyResult<_>>()?;
+            let alias: Bound<'py, PyAny> = match an::alias(e) {
+                Some(a) => to_python(py, a)?,
+                None => py.None().into_bound(py),
+            };
+            numbers
+                .getattr("AlgebraicNumber")?
+                .call1((to_python(py, an::root(e))?, coeffs, alias))?
+        }
+        Head::Series(c) => {
+            use sympy_extras_core::core::basic::SeriesClass;
+            let mut items: Vec<Bound<'py, PyAny>> =
+                e.args().iter().map(|a| to_python(py, a)).collect::<PyResult<_>>()?;
+            let module: &str = if c.is_sequence() {
+                "sympy_extras.series.sequences"
+            } else if matches!(c, SeriesClass::FourierSeries | SeriesClass::FiniteFourierSeries) {
+                "sympy_extras.series.fourier"
+            } else {
+                "sympy_extras.series.formal"
+            };
+            if *c == SeriesClass::RecursiveSeq {
+                // the initial values are a sequence of expressions
+                items[3] = items[3].getattr("args")?;
+            }
+            py.import(module)?.getattr(c.name())?.call1(PyTuple::new(py, items)?)?
+        }
         Head::Derivative => rebuilt("Derivative", "function")?,
         Head::Subs => rebuilt("Subs", "function")?,
         Head::BooleanTrue => class("logic", "true")?,
@@ -782,7 +865,7 @@ pub fn to_python<'py>(py: Python<'py>, e: &Basic) -> PyResult<Bound<'py, PyAny>>
                 | Function::Sec
                 | Function::Csc
                 | Function::Sinc => "trigonometric",
-                Function::Max | Function::Min => "miscellaneous",
+                Function::Max | Function::Min | Function::Rem => "miscellaneous",
                 Function::Floor | Function::Ceiling | Function::Frac => "integers",
                 Function::Catalan
                 | Function::Fibonacci
@@ -1107,6 +1190,13 @@ fn latex(e: &Bound<'_, PyAny>, settings: Option<&Bound<'_, pyo3::types::PyDict>>
                 "full_prec" => s.full_prec = v.extract()?,
                 "min" => s.min = if v.is_none() { None } else { Some(v.extract()?) },
                 "max" => s.max = if v.is_none() { None } else { Some(v.extract()?) },
+                "mat_delim" => s.mat_delim = text(&v)?,
+                "mat_str" => s.mat_str = text(&v)?,
+                "symbol_names" => {
+                    for (symbol, name) in v.downcast::<PyDict>()?.iter() {
+                        s.symbol_names.insert(from_python(&symbol)?, name.extract()?);
+                    }
+                }
                 other => {
                     return Err(pyo3::exceptions::PyNotImplementedError::new_err(format!(
                         "not ported: the LaTeX setting {}",
@@ -1116,8 +1206,8 @@ fn latex(e: &Bound<'_, PyAny>, settings: Option<&Bound<'_, pyo3::types::PyDict>>
             }
         }
     }
-    let node: Basic = with_floats(|| from_python(e))?;
-    sympy_extras_core::printing::latex::latex(&node, s).map_err(crate::convert::err)
+    let value = with_floats(|| crate::core_extra::printable(e))?;
+    sympy_extras_core::printing::values::latex_value(&value, s).map_err(crate::convert::err)
 }
 
 /// `pretty(e, **settings)` printed by the Rust core (the settings as a
@@ -1148,8 +1238,8 @@ fn pretty(e: &Bound<'_, PyAny>, settings: Option<&Bound<'_, pyo3::types::PyDict>
             }
         }
     }
-    let node: Basic = with_floats(|| from_python(e))?;
-    sympy_extras_core::printing::pretty::pretty(&node, s).map_err(crate::convert::err)
+    let value = with_floats(|| crate::core_extra::printable(e))?;
+    sympy_extras_core::printing::values::pretty_value(&value, s).map_err(crate::convert::err)
 }
 
 #[pyfunction]
@@ -2774,6 +2864,17 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
         "ge" => rl::ge(&a[0], &a[1]).map_err(e)?,
         "max_" => sympy_extras_core::functions::elementary::miscellaneous::max_(&a).map_err(e)?,
         "min_" => sympy_extras_core::functions::elementary::miscellaneous::min_(&a).map_err(e)?,
+        "rem" => sympy_extras_core::functions::elementary::miscellaneous::rem(&a[0], &a[1]).map_err(e)?,
+        "cbrt" => sympy_extras_core::functions::elementary::miscellaneous::cbrt(&a[0]).map_err(e)?,
+        "root" => {
+            let k: Basic = a.get(2).cloned().unwrap_or_else(Basic::zero);
+            sympy_extras_core::functions::elementary::miscellaneous::root(&a[0], &a[1], &k).map_err(e)?
+        }
+        "real_root" => {
+            sympy_extras_core::functions::elementary::miscellaneous::real_root(&a[0], a.get(1)).map_err(e)?
+        }
+        "transpose" => sympy_extras_core::functions::elementary::complexes::transpose(&a[0]).map_err(e)?,
+        "adjoint" => sympy_extras_core::functions::elementary::complexes::adjoint(&a[0]).map_err(e)?,
         "interval" => {
             let flag = |b: &Basic| sympy_extras_core::core::logic::truth(b) == Some(true);
             st::interval(&a[0], &a[1], a.get(2).is_some_and(flag), a.get(3).is_some_and(flag)).map_err(e)?
@@ -2787,6 +2888,10 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
         "as_relational" => st::as_relational(&a[0], &a[1]).map_err(e)?,
         "inf" => st::inf(&a[0]).map_err(e)?,
         "sup" => st::sup(&a[0]).map_err(e)?,
+        "measure" => st::measure(&a[0]).map_err(e)?,
+        "leading_term" => {
+            sympy_extras_core::core::series::as_leading_term(&a[0], &a[1..2], None, &Basic::zero()).map_err(e)?
+        }
         "is_subset" | "is_proper_subset" | "is_empty" | "is_finite_set" => {
             let v: Option<bool> = match name {
                 "is_subset" => st::is_subset(&a[0], &a[1]),
@@ -3643,6 +3748,8 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     tuple(vec![c, ex])
                 }
                 "nseries" => sr::nseries(&a[1], &a[2], small(&a[3])?, None, &Basic::zero()).map_err(e)?,
+                // (nseries_logx, e, x, n, logx)
+                "nseries_logx" => sr::nseries(&a[1], &a[2], small(&a[3])?, Some(&a[4]), &Basic::zero()).map_err(e)?,
                 "series" => sr::series(
                     &a[1],
                     Some(&a[2]),
@@ -4437,6 +4544,13 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     };
                     match a[2].to_string().as_str() {
                         "str" => label(s.to_string()),
+                        "node" => s.as_basic(),
+                        "subs" => s.subs(&a[3], &a[4]).map_err(e)?.as_basic(),
+                        "free" => {
+                            let mut free: Vec<Basic> = s.free_symbols().into_iter().collect();
+                            free.sort_by_key(|x| x.to_string());
+                            tuple(free)
+                        }
                         "terms" => tuple(s.slice(Some(0), Some(number(&a[3])?), None).map_err(e)?),
                         "item" => s.get(number(&a[3])?).map_err(e)?,
                         "slice" => {
@@ -4531,6 +4645,13 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                                 .map_err(|_| pyo3::exceptions::PyValueError::new_err("a nonnegative order"));
                             match (formal_from(&a[2]).map_err(e)?, a[3].to_string().as_str()) {
                                 (Formal::Expr(v), _) => tuple(vec![label("expr"), v]),
+                                (Formal::Series(s), "node") => s.as_basic(),
+                                (Formal::Finite(s), "node") => s.as_basic(),
+                                (Formal::Finite(s), "infinite") => s.infinite().map_err(e)?,
+                                (Formal::Finite(s), "coefficients") => {
+                                    let (f, g) = s.both_coefficients().map_err(e)?;
+                                    tuple(vec![f.as_basic(), g.as_basic()])
+                                }
                                 (Formal::Series(s), "truncate") => s.truncate(n).map_err(e)?,
                                 (Formal::Series(s), "polynomial") => s.polynomial(n).map_err(e)?,
                                 (Formal::Series(s), "item") => s.item(n).map_err(e)?,
@@ -4581,8 +4702,8 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                                         .integrate_definite(&s.x.clone(), &Basic::zero(), &Basic::one())
                                         .map_err(e)?,
                                     "neg" => s.neg().map_err(e)?.truncate(6).map_err(e)?,
-                                    "scale" => s.scale(&label("c")).map_err(e)?.truncate(6).map_err(e)?,
-                                    "plus_const" => s.plus_expr(&label("c")).map_err(e)?.truncate(6).map_err(e)?,
+                                    "scale" => shown(s.scale(&label("c")).map_err(e)?)?,
+                                    "plus_const" => shown(s.plus_expr(&label("c")).map_err(e)?)?,
                                     "inverse" => s.inverse().map_err(e)?.truncate(8).map_err(e)?,
                                     "terms" => tuple(s.first_terms(6).map_err(e)?),
                                     "infinite" => s.infinite().map_err(e)?,
@@ -4687,6 +4808,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     let query: String = a[2].to_string();
                     match (&f, query.as_str()) {
                         (Fourier::Expr(x), _) => tuple(vec![label("expr"), x.clone()]),
+                        (_, "node") => f.as_basic(),
                         (_, "kind") => label(if matches!(f, Fourier::Series(_)) {
                             "series"
                         } else {
@@ -5868,9 +5990,29 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         ratio,
                         inverse: flag(3, false),
                         doit: flag(4, true),
+                        // (NONE for the default of the Python, None)
+                        rational: match a.get(5).map(|b| b.to_string()).as_deref() {
+                            Some("True") => Some(true),
+                            Some("NONE") => None,
+                            _ => sm::Options::default().rational,
+                        },
                         ..sm::Options::default()
                     };
                     sm::simplify(&a[1], &o).map_err(e)?
+                }
+                "node" => sm::simplify_basic(&a[1]).map_err(e)?,
+                "nc_simplify" => {
+                    let deep: bool = !matches!(a.get(2).map(|b| b.head()), Some(Head::BooleanFalse));
+                    sm::nc_simplify(&a[1], deep).map_err(e)?
+                }
+                "factor_nc" => sympy_extras_core::core::exprtools::factor_nc(&a[1]).map_err(e)?,
+                "nfloat" => {
+                    let digits: usize = a[2]
+                        .to_string()
+                        .parse::<usize>()
+                        .map_err(|_| pyo3::exceptions::PyValueError::new_err("the digits"))?;
+                    let exponent: bool = matches!(a.get(3).map(|b| b.head()), Some(Head::BooleanTrue));
+                    sympy_extras_core::core::function::nfloat(&a[1], digits, exponent).map_err(e)?
                 }
                 "collect_abs" => sm::collect_abs(&a[1]).map_err(e)?,
                 "inversecombine" => sm::inversecombine(&a[1]).map_err(e)?,
@@ -7081,6 +7223,233 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         .collect())
                 }
             }
+        }
+        "poly_over" => {
+            // expression, Tuple(gens), the name of a domain (a symbol) -> str(Poly(..., domain=...)) (a symbol)
+            let domain: String = match a[2].head() {
+                Head::Symbol(d) => d.name.clone(),
+                _ => a[2].to_string(),
+            };
+            let f = sympy_extras_core::polys::polytools::Poly::with_domain(&a[0], a[1].args(), &domain).map_err(e)?;
+            sympy_extras_core::core::Symbol::new(&f.to_str().map_err(e)?, &[]).0
+        }
+        "rur_points" => {
+            // Tuple(polys), Tuple(gens), t, a root or digits, "coordinates" or "numerical" ->
+            // Tuple(coordinates) or the numerical solutions, a Tuple of Tuples of values
+            use sympy_extras_core::polys::hermite::System;
+            let r =
+                sympy_extras_core::polys::rur::rur(&System::Polys(a[0].args(), a[1].args()), a.get(2)).map_err(e)?;
+            let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
+            if a[4].to_string() == "coordinates" {
+                tuple(r.coordinates(&a[3]).map_err(e)?)
+            } else {
+                let digits: usize = a[3].to_string().parse().unwrap_or(15);
+                tuple(
+                    r.numerical_solutions(digits)
+                        .map_err(e)?
+                        .into_iter()
+                        .map(|p| tuple(p.into_iter().map(|(_, v)| v).collect()))
+                        .collect(),
+                )
+            }
+        }
+        "chain_numerical" => {
+            // Tuple(polys of a chain), Tuple(symbols), digits -> Tuple of Tuple(Tuple(variable, value))
+            let chain =
+                sympy_extras_core::polys::regularchains::regularchain::RegularChain::new(a[0].args(), a[1].args())
+                    .map_err(e)?;
+            let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
+            let digits: usize = a[2].to_string().parse().unwrap_or(15);
+            tuple(
+                chain
+                    .numerical_solutions(digits)
+                    .map_err(e)?
+                    .into_iter()
+                    .map(|p| tuple(p.into_iter().map(|(s, v)| tuple(vec![s, v])).collect()))
+                    .collect(),
+            )
+        }
+        "chain_regular_gcd" => {
+            // p, q, x, Tuple(polys of a chain), Tuple(symbols) -> Tuple of Tuple(gcd, Tuple(polys))
+            use sympy_extras_core::polys::regularchains::regularchain as rgc;
+            let chain = rgc::RegularChain::new(a[3].args(), a[4].args()).map_err(e)?;
+            let mut out: Vec<Basic> = Vec::new();
+            for (g, part) in rgc::regular_gcd(&a[0], &a[1], &a[2], &chain).map_err(e)? {
+                let polys: Basic = Basic::new(Head::Tuple, part.polys().map_err(e)?);
+                out.push(Basic::new(Head::Tuple, vec![g, polys]));
+            }
+            Basic::new(Head::Tuple, out)
+        }
+        "conversions" => {
+            // the conversions of the domains and the accessors of Poly:
+            // ("galois", p, n, Tuple(coefficients)) -> the expression of the element;
+            // ("galois_from", p, n, e) -> the error of from_expr;
+            // ("dense", e, gen, ZZ|QQ) -> Tuple(degree, the expression of the polynomial);
+            // ("to_ring", e, Tuple(gens), ZZ|QQ) -> the expression of the element of the ring;
+            // ("scaled", Tuple(coefficients), k, c) -> Tuple(minimal polynomial, the bounds);
+            // ("accessors", f, g, Tuple(gens)) -> Tuple
+            use sympy_extras_core::polys::domains::domain::Domain;
+            use sympy_extras_core::polys::domains::sparsefractionfield::SparseFractionField;
+            use sympy_extras_core::polys::domains::sparsepolynomialring::{SparseGround, SparsePolynomialRing};
+            use sympy_extras_core::polys::domains::{galoisfield::GaloisField, QQ, ZZ};
+            use sympy_extras_core::polys::polyclasses::DensePoly;
+            use sympy_extras_core::polys::polytools::Poly;
+            use sympy_extras_core::{error::PolyResult, numbers::Int};
+            let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
+            let small = |b: &Basic| -> PyResult<u64> {
+                b.to_string()
+                    .parse::<u64>()
+                    .map_err(|_| pyo3::exceptions::PyValueError::new_err("a natural number"))
+            };
+            fn dense<K: Domain>(expr: &Basic, gen: &Basic, domain: K) -> PolyResult<Basic> {
+                let symbol = sympy_extras_core::core::symbol::Symbol(gen.clone());
+                let f = DensePoly::from_expr(expr, symbol, domain)?;
+                Ok(Basic::new(
+                    Head::Tuple,
+                    vec![Basic::int(f.rep.len() as i64 - 1), f.to_expr()?],
+                ))
+            }
+            fn ring_element<K: SparseGround>(expr: &Basic, names: Vec<String>, domain: K) -> PolyResult<Basic> {
+                let field = SparseFractionField::new(SparsePolynomialRing::sympy(domain, names));
+                field.ring.to_expr(&field.to_ring(&field.from_expr(expr)?)?)
+            }
+            let over_integers: bool = a.last().is_some_and(|d| d.to_string() == "ZZ");
+            match a[0].to_string().as_str() {
+                "galois" => {
+                    let k = GaloisField::new(small(&a[1])?, small(&a[2])? as usize, None).map_err(e)?;
+                    let element: Vec<u64> = a[3].args().iter().map(small).collect::<PyResult<_>>()?;
+                    k.to_expr(&element).map_err(e)?
+                }
+                "galois_from" => {
+                    let k = GaloisField::new(small(&a[1])?, small(&a[2])? as usize, None).map_err(e)?;
+                    let element = k.from_expr(&a[3]).map_err(e)?;
+                    k.to_expr(&element).map_err(e)?
+                }
+                "dense" if over_integers => dense(&a[1], &a[2], ZZ).map_err(e)?,
+                "dense" => dense(&a[1], &a[2], QQ).map_err(e)?,
+                "to_ring" => {
+                    let names: Vec<String> = a[2].args().iter().map(|g| g.to_string()).collect();
+                    if over_integers {
+                        ring_element(&a[1], names, ZZ).map_err(e)?
+                    } else {
+                        ring_element(&a[1], names, QQ).map_err(e)?
+                    }
+                }
+                "scaled" => {
+                    use sympy_extras_core::polys::cad::samplepoints as sp;
+                    let rational = |b: &Basic| -> PyResult<Rat> {
+                        b.as_rational()
+                            .cloned()
+                            .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("a rational number"))
+                    };
+                    let coefficients: Vec<Rat> = a[1].args().iter().map(rational).collect::<PyResult<_>>()?;
+                    let roots = sp::real_roots_of(&coefficients).map_err(e)?;
+                    let Some(root) = roots.get(small(&a[2])? as usize) else {
+                        return Err(pyo3::exceptions::PyIndexError::new_err("no such root"));
+                    };
+                    let scaled = sp::scaled_real(root, &rational(&a[3])?).map_err(e)?;
+                    let (lo, hi) = scaled.real_interval().map_err(e)?;
+                    let minimal: Vec<Int> = scaled.minpoly();
+                    tuple(vec![
+                        tuple(minimal.into_iter().map(Basic::integer).collect()),
+                        Basic::from_rational(lo),
+                        Basic::from_rational(hi),
+                    ])
+                }
+                "accessors" => {
+                    let (f, g) = (
+                        Poly::new(&a[1], a[3].args()).map_err(e)?,
+                        Poly::new(&a[2], a[3].args()).map_err(e)?,
+                    );
+                    let monomial = |m: &[u32]| tuple(m.iter().map(|k| Basic::int(*k as i64)).collect());
+                    let flag =
+                        |b: bool| sympy_extras_core::core::symbol::Symbol::new(if b { "True" } else { "False" }, &[]).0;
+                    let (leading, coefficient) = f.LT().map_err(e)?;
+                    tuple(vec![
+                        monomial(&f.LM().map_err(e)?),
+                        monomial(&leading),
+                        coefficient,
+                        f.TC().map_err(e)?,
+                        tuple(f.degree_list().map_err(e)?.into_iter().map(Basic::int).collect()),
+                        flag(f.is_zero()),
+                        flag(f.is_one()),
+                        flag(f.is_ground()),
+                        flag(f.is_monic().map_err(e)?),
+                        flag(f.is_linear()),
+                        flag(f.is_quadratic()),
+                        flag(f.is_univariate()),
+                        flag(f.is_multivariate()),
+                        f.quo(&g).map_err(e)?.as_expr().map_err(e)?,
+                        f.rem(&g).map_err(e)?.as_expr().map_err(e)?,
+                    ])
+                }
+                other => return Err(pyo3::exceptions::PyValueError::new_err(format!("unknown op {}", other))),
+            }
+        }
+        "groebner_settings" => {
+            // Tuple(polys), Tuple(gens), modular_groebner, the direct time (a symbol) -> Tuple(basis for lex)
+            use sympy_extras_core::polys::ideals as id;
+            use sympy_extras_core::settings as st;
+            let changes = st::Changes {
+                modular_groebner: Some(matches!(a[2].head(), Head::BooleanTrue)),
+                groebner_direct_time: a[3].to_string().parse().ok(),
+                ..st::Changes::default()
+            };
+            let _guard = st::configure(&changes).map_err(e)?;
+            let ring = sympy_extras_core::polys::rings::PolyRing::new(
+                sympy_extras_core::polys::domains::QQ,
+                a[1].args().iter().map(|g| g.to_string()).collect(),
+                sympy_extras_core::polys::rings::MonomialOrder::Lex,
+            )
+            .map_err(e)?;
+            let names: Vec<String> = a[1].args().iter().map(|g| g.to_string()).collect();
+            let mut polys = Vec::new();
+            for p in a[0].args() {
+                polys.push(
+                    ring.from_dict(
+                        sympy_extras_core::polys::polyutils::dict_from_expr(
+                            p,
+                            &names,
+                            &sympy_extras_core::polys::domains::QQ,
+                        )
+                        .map_err(e)?,
+                    ),
+                );
+            }
+            let basis = id::groebner(&polys, &ring).map_err(e)?;
+            Basic::new(
+                Head::Tuple,
+                basis
+                    .iter()
+                    .map(|g| sympy_extras_core::core::Symbol::new(&g.to_string(), &[]).0)
+                    .collect(),
+            )
+        }
+        "roots_predicate" => {
+            // f, x, the name of an assumption -> Tuple of Tuple(root, multiplicity)
+            use sympy_extras_core::core::assumptions::Predicate;
+            let Some(p) = Predicate::from_name(&a[2].to_string()) else {
+                return Err(pyo3::exceptions::PyValueError::new_err("not an assumption"));
+            };
+            let kept = |r: &Basic| -> Result<bool, sympy_extras_core::error::PolyError> {
+                Ok(sympy_extras_core::core::expr::is(r, p) == Some(true))
+            };
+            let found = sympy_extras_core::polys::polyroots::roots_with(
+                &a[0],
+                std::slice::from_ref(&a[1]),
+                true,
+                true,
+                None,
+                Some(&kept),
+            )
+            .map_err(e)?;
+            Basic::new(
+                Head::Tuple,
+                found
+                    .iter()
+                    .map(|(r, m)| Basic::new(Head::Tuple, vec![r.clone(), Basic::int(*m as i64)]))
+                    .collect(),
+            )
         }
         "triangularize" | "parametric_cases" => {
             // triangularize: Tuple(equations), Tuple(symbols), Tuple(inequations), kalkbrener (0/1)
@@ -8576,6 +8945,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         finite_part: has("finite_part"),
                         regularize: has("regularize"),
                         special_values: !has("no_special_values"),
+                        numeric: has("numeric"),
                         summability: a[6]
                             .args()
                             .iter()
@@ -8755,16 +9125,17 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             let digits: usize = a[4].to_string().parse().unwrap_or(15);
             match vd::validated_integral(&a[0], &a[1], &a[2], &a[3], digits).map_err(e)? {
                 None => none(),
-                Some((mid, radius)) => Basic::new(
-                    Head::Tuple,
-                    vec![Basic::from_rational(mid), Basic::from_rational(radius)],
-                ),
+                Some((mid, radius)) => {
+                    // the exact values of the two floats
+                    let exact = |v: Basic| v.exact_value().cloned().map_or(v, Basic::from_rational);
+                    Basic::new(Head::Tuple, vec![exact(mid), exact(radius)])
+                }
             }
         }
         "validated_floats" => {
             // (f, x, a, b, digits) -> Tuple(value, error) as floats, or NONE (validated_integral)
             let digits: usize = a[4].to_string().parse().unwrap_or(15);
-            match sympy_extras_core::integrals::validated::validated_floats(&a[0], &a[1], &a[2], &a[3], digits)
+            match sympy_extras_core::integrals::validated::validated_integral(&a[0], &a[1], &a[2], &a[3], digits)
                 .map_err(e)?
             {
                 None => sympy_extras_core::core::Symbol::new("NONE", &[]).0,
@@ -8792,26 +9163,6 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             let zeros =
                 sympy_extras_core::functions::special::bessel::jn_zeros(small(&a[0])?, small(&a[1])?, small(&a[2])?);
             Basic::new(Head::Tuple, zeros.map_err(e)?)
-        }
-        "rur_values" => {
-            // (coordinates, Tuple(polys), Tuple(gens), t, root) -> Tuple; (numerical, Tuple(polys), Tuple(gens), t,
-            // digits) -> Tuple of the Tuples of the values
-            use sympy_extras_core::polys::hermite::System;
-            let r =
-                sympy_extras_core::polys::rur::rur(&System::Polys(a[1].args(), a[2].args()), a.get(3)).map_err(e)?;
-            let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
-            if a[0].to_string() == "coordinates" {
-                tuple(r.coordinates(&a[4]).map_err(e)?)
-            } else {
-                let digits: usize = a[4].to_string().parse().unwrap_or(15);
-                let points = r.numerical_solutions(digits).map_err(e)?;
-                tuple(
-                    points
-                        .into_iter()
-                        .map(|p| tuple(p.into_iter().map(|(_, v)| v).collect()))
-                        .collect(),
-                )
-            }
         }
         "chain_numerical_solutions" => {
             // (Tuple(equations), Tuple(symbols), digits) -> for each chain the Tuple of its points, each a Tuple of
@@ -9766,6 +10117,7 @@ fn number_pow<'py>(py: Python<'py>, b: &Bound<'py, PyAny>, e: &Bound<'py, PyAny>
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(roundtrip, m)?)?;
+    m.add_function(wrap_pyfunction!(crate::core_extra::core_extra_call, m)?)?;
     m.add_function(wrap_pyfunction!(facts, m)?)?;
     m.add_function(wrap_pyfunction!(is_number_py, m)?)?;
     m.add_function(wrap_pyfunction!(numeric_value_py, m)?)?;
@@ -9907,9 +10259,20 @@ enum Formal {
     Expr(Basic),
 }
 
+impl Formal {
+    /// The expression: the node of a series.
+    fn into_basic(self) -> Basic {
+        match self {
+            Formal::Series(s) => s.as_basic(),
+            Formal::Finite(s) => s.as_basic(),
+            Formal::Expr(e) => e,
+        }
+    }
+}
+
 /// A formal power series from its encoding for the agree tests: `(fps, f,
 /// x, x0, dir)`, `(diff|integrate, s, v)`, `(product|compose, s, t)`,
-/// `(inverse, s)`.
+/// `(inverse, s)`, `(plus|times, s, t)`, `(expr, e)`.
 fn formal_from(spec: &Basic) -> sympy_extras_core::error::PolyResult<Formal> {
     use sympy_extras_core::error::value_error;
     use sympy_extras_core::series::formal::{self as fm, Fps};
@@ -9932,6 +10295,9 @@ fn formal_from(spec: &Basic) -> sympy_extras_core::error::PolyResult<Formal> {
         "product" => Formal::Finite(series(&a[1])?.product(&series(&a[2])?)?),
         "compose" => Formal::Finite(series(&a[1])?.compose(&series(&a[2])?)?),
         "inverse" => Formal::Finite(series(&a[1])?.inverse()?),
+        "plus" => of(series(&a[1])?.plus_expr(&formal_from(&a[2])?.into_basic())?),
+        "times" => of(series(&a[1])?.scale(&formal_from(&a[2])?.into_basic())?),
+        "expr" => Formal::Expr(a[1].clone()),
         other => return Err(value_error(format!("unknown formal power series {}", other))),
     })
 }
@@ -9939,7 +10305,7 @@ fn formal_from(spec: &Basic) -> sympy_extras_core::error::PolyResult<Formal> {
 /// A Fourier series from its encoding for the agree tests: `(series, f,
 /// limits, finite)` with `limits` an empty Tuple, `(a, b)` or `(x, a, b)`
 /// and `finite` `True` or `False`; `(shift|shiftx|scale|scalex, s, c)`,
-/// `(neg, s)`, `(add|sub, s, t)`.
+/// `(neg, s)`, `(add|sub, s, t)`, `(expr, e)`.
 fn fourier_from(spec: &Basic) -> sympy_extras_core::error::PolyResult<sympy_extras_core::series::fourier::Fourier> {
     use sympy_extras_core::error::value_error;
     use sympy_extras_core::series::fourier::{self as fs, Fourier};
@@ -9953,6 +10319,9 @@ fn fourier_from(spec: &Basic) -> sympy_extras_core::error::PolyResult<sympy_extr
             _ => fs::GivenLimits::Variable(l[0].clone(), l[1].clone(), l[2].clone()),
         };
         return fs::fourier_series(&a[1], &limits, a[3].to_string() == "True");
+    }
+    if kind == "expr" {
+        return Ok(Fourier::Expr(a[1].clone()));
     }
     let inner: Fourier = fourier_from(&a[1])?;
     let unary = |s: &Fourier| -> sympy_extras_core::error::PolyResult<Fourier> {
@@ -9979,9 +10348,9 @@ fn fourier_from(spec: &Basic) -> sympy_extras_core::error::PolyResult<sympy_extr
             match &inner {
                 Fourier::Series(s) => s.plus(&other),
                 Fourier::Finite(s) => s.plus(&other),
-                Fourier::Expr(_) => Err(sympy_extras_core::error::not_ported(
-                    "the sum of a Fourier series and an expression",
-                )),
+                Fourier::Expr(x) => {
+                    sympy_extras_core::core::add::add(&[x.clone(), other.as_basic()]).map(Fourier::Expr)
+                }
             }
         }
         _ => unary(&inner),

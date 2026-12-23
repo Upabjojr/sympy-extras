@@ -13,7 +13,7 @@
 
 use crate::core::basic::{Basic, Head};
 use crate::core::evalf::Real;
-use crate::error::{not_ported, PolyError, PolyResult};
+use crate::error::{PolyError, PolyResult};
 use crate::numbers::*;
 use crate::polys::complexrootof::{algebraic, algebraic_number, complex_value, polynomial_roots, real_roots_indexed};
 use crate::polys::domains::QQ;
@@ -261,31 +261,6 @@ pub(crate) fn numerical_roots(numeric: &[C], prec: usize) -> PolyResult<Option<V
     Ok(None)
 }
 
-/// `z` to `n` digits, its real or imaginary part dropped when it is below
-/// the precision (`_number`).
-pub(crate) fn float_number(z: &C, n: usize) -> PolyResult<Basic> {
-    let prec: u32 = crate::core::float::dps_to_prec(n as i64);
-    let part = |r: &Real| -> PolyResult<Rat> {
-        let value: Rat = crate::core::evalf::real_to_fraction(r)?;
-        let least: Rat = rat_from_parts(Int::ONE, Int::ONE << prec as usize);
-        let magnitude: Rat = if rat_is_negative(&value) {
-            -value.clone()
-        } else {
-            value.clone()
-        };
-        Ok(if magnitude < least { Rat::ZERO } else { value })
-    };
-    let (re, im) = (part(&z.re)?, part(&z.im)?);
-    if im.is_zero() {
-        return Ok(Basic::float(&re, prec));
-    }
-    let imaginary: Basic = crate::core::mul::mul(&[Basic::float(&im, prec), Basic::imaginary_unit()])?;
-    if re.is_zero() {
-        return Ok(imaginary);
-    }
-    crate::core::add::add(&[Basic::float(&re, prec), imaginary])
-}
-
 /// A root of a polynomial with rational coefficients (`_Root`).
 #[derive(Clone)]
 struct Root {
@@ -408,7 +383,7 @@ fn roots_of(coefficients: &[Rat], v: &Basic, prec: usize) -> PolyResult<Vec<Root
             .collect();
         if nodes.is_empty() {
             let Some(a) = algebraic_number(&root)? else {
-                return Err(not_ported(&format!("no value for the root {}", root)));
+                return Err(PolyError::NotImplemented(format!("no value for the root {}", root)));
             };
             let numeric: C = C::from_complex(&complex_value(&a, prec)?, prec);
             found.push(Root {
@@ -430,7 +405,10 @@ fn roots_of(coefficients: &[Rat], v: &Basic, prec: usize) -> PolyResult<Vec<Root
             .filter(|v| scale.is_rational_class() && v.is_int())
             .cloned()
         else {
-            return Err(not_ported(&format!("unexpected form of the root {}", root)));
+            return Err(PolyError::NotImplemented(format!(
+                "unexpected form of the root {}",
+                root
+            )));
         };
         let base: C = C::from_complex(&complex_value(&a, prec)?, prec);
         let numeric: C = base.mul(&C {
@@ -627,7 +605,10 @@ pub fn exact_solutions(
                         }
                     }
                     let Some(e) = e else {
-                        return Err(not_ported(&format!("no polynomial in {} alone was found", v)));
+                        return Err(PolyError::NotImplemented(format!(
+                            "no polynomial in {} alone was found",
+                            v
+                        )));
                     };
                     candidates = Some(roots_of(&e, v, prec)?);
                 }
@@ -635,7 +616,7 @@ pub fn exact_solutions(
             };
             let Some(found) = found else {
                 let shown: Vec<String> = point.exact.iter().map(|(k, v)| format!("{}: {}", k, v)).collect();
-                return Err(not_ported(&format!(
+                return Err(PolyError::NotImplemented(format!(
                     "the roots of {} at {{{}}} were not told apart with {} digits",
                     p,
                     shown.join(", "),
@@ -656,6 +637,60 @@ pub fn exact_solutions(
         .collect())
 }
 
+/// The numerical roots of a polynomial, as SymPy's
+/// `Poly.nroots(n=digits, maxsteps=200)`: real ones first (`_nroots` of
+/// `regularchain.py`).
+pub(crate) fn nroots(
+    coefficients: &[crate::core::evalf::Complex],
+    digits: usize,
+) -> PolyResult<Vec<crate::core::evalf::Complex>> {
+    if coefficients.len() <= 1 {
+        return Ok(Vec::new());
+    }
+    crate::timeout::check()?;
+    let prec: usize = crate::numeric::dps_to_prec(digits);
+    let cs: Vec<C> = coefficients.iter().map(|z| C::from_complex(z, prec)).collect();
+    if cs[0].is_zero() {
+        return Err(crate::error::zero_division("a zero leading coefficient"));
+    }
+    match numerical_roots(&cs, prec)? {
+        Some(found) => Ok(found
+            .into_iter()
+            .map(|c| crate::core::evalf::complex(c.re, c.im))
+            .collect()),
+        None => Err(crate::error::arithmetic_error(
+            "Didn't converge in maxsteps=200 steps.".to_string(),
+        )),
+    }
+}
+
+/// `z` to `n` digits, its real or imaginary part dropped when it is below
+/// the precision, as SymPy's `evalf(n, chop=True)` does (`_number` of
+/// `regularchain.py`).
+pub(crate) fn number(z: &crate::core::evalf::Complex, n: usize) -> PolyResult<Basic> {
+    let prec: u32 = crate::core::float::dps_to_prec(n as i64);
+    let small: Rat = rat_from_parts(Int::ONE, Int::ONE << (prec as usize));
+    let chopped = |x: &Real| -> PolyResult<Rat> {
+        let value: Rat = crate::core::evalf::real_to_fraction(x)?;
+        let magnitude: Rat = if rat_is_negative(&value) {
+            -value.clone()
+        } else {
+            value.clone()
+        };
+        Ok(if magnitude < small { Rat::ZERO } else { value })
+    };
+    let (re, im) = crate::core::evalf::parts(z);
+    let (re, im): (Rat, Rat) = (chopped(&re)?, chopped(&im)?);
+    if im.is_zero() {
+        return Ok(Basic::float(&re, prec));
+    }
+    let imaginary: Basic = crate::core::mul::mul(&[Basic::float(&im, prec), Basic::atom(Head::ImaginaryUnit)])?;
+    if re.is_zero() {
+        return Ok(imaginary);
+    }
+    crate::core::add::add(&[Basic::float(&re, prec), imaginary])
+}
+
 /// mpmath's `polyroots` (with its cleanup) on complex coefficients at
 /// `prec` bits; `None` without convergence or with a zero leading
 /// coefficient.
@@ -665,7 +700,7 @@ pub(crate) fn polyroots_complex(
     extraprec: usize,
     prec: usize,
 ) -> Option<Vec<crate::core::evalf::Complex>> {
-    let cs: Vec<C> = coeffs.iter().map(|z| C::from_complex(z, prec)).collect();
+    let cs: Vec<C> = coeffs.iter().map(|z| C::from_complex(z, prec + extraprec)).collect();
     let found: Vec<C> = polyroots(&cs, maxsteps, extraprec, prec).ok()??;
     Some(
         found

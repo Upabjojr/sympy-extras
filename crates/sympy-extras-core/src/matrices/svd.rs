@@ -76,6 +76,28 @@ fn size(e: &Basic) -> PolyResult<f64> {
 /// The singular values, decreasing when they are numbers
 /// (`singular_values`).
 pub fn singular_values(m: &ExprMatrix) -> PolyResult<Vec<Basic>> {
+    use crate::matrices::linalg::{approximate, exact_matrix, float_precision};
+    if let Some(digits) = float_precision(&[m]) {
+        return singular_values_of(&exact_matrix(m), true)?
+            .iter()
+            .map(|v| approximate(v, digits))
+            .collect();
+    }
+    singular_values_of(m, false)
+}
+
+/// The roots of an irreducible factor of the characteristic polynomial of a
+/// symmetric matrix of rational numbers: isolated with `numerical`, else in
+/// the forms of [`real_roots`].
+fn factor_roots(factor: &Basic, unknown: &Basic, numerical: bool) -> PolyResult<Vec<Basic>> {
+    if numerical {
+        return crate::polys::complexrootof::all_roots(factor, Some(unknown), false);
+    }
+    real_roots(factor, unknown)
+}
+
+/// `_singular_values`.
+fn singular_values_of(m: &ExprMatrix, numerical: bool) -> PolyResult<Vec<Basic>> {
     let mut values: Vec<Basic> = Vec::new();
     // the smaller Gram matrix: min(rows, columns) singular values (A^* A
     // and A A^* have the same nonzero eigenvalues)
@@ -88,7 +110,7 @@ pub fn singular_values(m: &ExprMatrix) -> PolyResult<Vec<Basic>> {
         // the real forms of the roots (a cubic with three real roots)
         let unknown: Basic = crate::matrices::eigen::fresh_symbol(&g);
         for (factor, multiplicity) in crate::matrices::eigen::characteristic_factors(&g, &unknown)?.1 {
-            for root in real_roots(&factor, &unknown)? {
+            for root in factor_roots(&factor, &unknown, numerical)? {
                 let value: Basic = sqrt(&root)?;
                 for _ in 0..multiplicity {
                     values.push(value.clone());
@@ -114,12 +136,22 @@ pub fn singular_values(m: &ExprMatrix) -> PolyResult<Vec<Basic>> {
     Ok(values)
 }
 
-fn orthogonal<F: Field>(f: &Ext<F>, vectors: Vec<Vec<ExtElem<F>>>) -> PolyResult<Vec<(Vec<ExtElem<F>>, ExtElem<F>)>> {
+/// Gram–Schmidt without normalisation over the extension: the orthogonal
+/// vectors with their squared norms, for the Hermitian product
+/// `sum(conjugate(u_i)*v_i)`: the generator, an eigenvalue of a Hermitian
+/// matrix, is real, so that the conjugate of an element is the polynomial of
+/// the conjugate coefficients (`_orthogonal`).
+fn orthogonal<F: Field>(
+    field: &F,
+    f: &Ext<F>,
+    vectors: Vec<Vec<ExtElem<F>>>,
+) -> PolyResult<Vec<(Vec<ExtElem<F>>, ExtElem<F>)>> {
     let dot = |u: &[ExtElem<F>], v: &[ExtElem<F>]| -> ExtElem<F> {
         let mut total = f.zero();
         for (a, b) in u.iter().zip(v.iter()) {
             if !a.is_empty() && !b.is_empty() {
-                total = f.add(&total, &f.mul(a, b));
+                let conjugated: ExtElem<F> = f.reduce(a.iter().map(|c| field.conjugate(c)).collect());
+                total = f.add(&total, &f.mul(&conjugated, b));
             }
         }
         total
@@ -128,7 +160,7 @@ fn orthogonal<F: Field>(f: &Ext<F>, vectors: Vec<Vec<ExtElem<F>>>) -> PolyResult
     for vector in vectors {
         let mut current = vector;
         for (other, norm) in &done {
-            let factor = f.mul(&dot(&current, other), &f.invert(norm)?);
+            let factor = f.mul(&dot(other, &current), &f.invert(norm)?);
             if !factor.is_empty() {
                 current = current
                     .iter()
@@ -181,15 +213,13 @@ fn real_roots(factor: &Basic, unknown: &Basic) -> PolyResult<Vec<Basic>> {
     let found = crate::polys::polyroots::roots(factor, std::slice::from_ref(unknown), true, true, None)?;
     let total: usize = found.iter().map(|(_, k)| *k).sum();
     if total as i64 != degree {
-        return Err(PolyError::NotImplemented(format!(
-            "the roots of {} are not expressed in radicals",
-            factor
-        )));
+        // no radical form (an unsolvable quintic): the isolated roots, as eigenvalues gives them
+        return crate::polys::complexrootof::all_roots(factor, Some(unknown), false);
     }
     Ok(found.iter().map(|(r, _)| r.clone()).collect())
 }
 
-fn singular_vectors<F: Field>(field: &F, g: &ExprMatrix) -> PolyResult<Vec<(Basic, ExprMatrix)>> {
+fn singular_vectors<F: Field>(field: &F, g: &ExprMatrix, numerical: bool) -> PolyResult<Vec<(Basic, ExprMatrix)>> {
     let unknown: Basic = fresh_symbol(g);
     let (_, factors) = characteristic_factors(g, &unknown)?;
     let mut pairs: Vec<(Basic, ExprMatrix)> = Vec::new();
@@ -198,8 +228,8 @@ fn singular_vectors<F: Field>(field: &F, g: &ExprMatrix) -> PolyResult<Vec<(Basi
             continue;
         }
         let f = extension(field, factor, &unknown)?;
-        let basis = orthogonal::<F>(&f, field_nullspace(&shifted(field, &f, g)?)?)?;
-        for value in real_roots(factor, &unknown)? {
+        let basis = orthogonal(field, &f, field_nullspace(&shifted(field, &f, g)?)?)?;
+        for value in factor_roots(factor, &unknown, numerical)? {
             for (vector, norm) in &basis {
                 let col: ExprMatrix = column(field, vector, &unknown)?.subs(&[(unknown.clone(), value.clone())])?;
                 let length: Basic = sqrt(&crate::core::subs::subs(
@@ -218,12 +248,16 @@ fn singular_vectors<F: Field>(field: &F, g: &ExprMatrix) -> PolyResult<Vec<(Basi
 /// real algebraic number, or a matrix with symbols taken to be real
 /// (`svd`).
 pub fn svd(m: &ExprMatrix) -> PolyResult<(ExprMatrix, ExprMatrix, ExprMatrix)> {
-    if m.entries.iter().any(|e| e.preorder().iter().any(|n| n.is_float())) {
-        return Err(crate::error::not_ported(
-            "the singular value decomposition of a matrix of floats",
+    use crate::matrices::linalg::{approximate_matrix, exact_matrix, float_precision};
+    if let Some(digits) = float_precision(&[m]) {
+        let (u, s, v) = svd_of(&exact_matrix(m), true)?;
+        return Ok((
+            approximate_matrix(&u, digits)?,
+            approximate_matrix(&s, digits)?,
+            approximate_matrix(&v, digits)?,
         ));
     }
-    exact_svd(m)
+    svd_of(m, false)
 }
 
 /// Whether `e` is `a + b*I` with rational numbers (`_is_gaussian`).
@@ -237,11 +271,10 @@ fn is_gaussian(e: &Basic) -> PolyResult<bool> {
     }
 }
 
-/// The decomposition of a matrix without floats (`_svd` with
-/// `numerical=False`).
-fn exact_svd(m: &ExprMatrix) -> PolyResult<Triple> {
+/// The decomposition of a matrix without floats (`_svd`).
+fn svd_of(m: &ExprMatrix, numerical: bool) -> PolyResult<Triple> {
     let pairs: Vec<(Basic, ExprMatrix)> = if m.entries.iter().all(|e| e.is_rational_class()) {
-        singular_vectors(&RationalEntries::new(), &gram(m)?)?
+        singular_vectors(&RationalEntries::new(), &gram(m)?, numerical)?
     } else if m
         .entries
         .iter()
@@ -250,9 +283,20 @@ fn exact_svd(m: &ExprMatrix) -> PolyResult<Triple> {
         .iter()
         .all(|g| *g)
     {
-        return Err(crate::error::not_ported(
-            "the singular value decomposition of a matrix of Gaussian rationals",
-        ));
+        // the eigenvectors of the Hermitian matrix M^* M over QQ(I)[t]/(f): its characteristic polynomial
+        // has rational coefficients and real roots, and a factor irreducible over QQ is irreducible over QQ(I)
+        let unit: Basic = Basic::atom(crate::core::basic::Head::ImaginaryUnit);
+        let Some(lift) = crate::matrices::linalg::complex_lift(&[unit])? else {
+            return Err(PolyError::NotImplemented(format!(
+                "the singular value decomposition of {}",
+                m.repr()
+            )));
+        };
+        singular_vectors(
+            &crate::matrices::eigen::GaussianEntries::new(lift),
+            &gram(m)?,
+            numerical,
+        )?
     } else if m.entries.iter().any(|e| !e.free_symbols().is_empty()) {
         return symbolic_svd(m);
     } else {
@@ -1919,7 +1963,7 @@ fn generic_block(m: &ExprMatrix, cache: &mut Cache) -> PolyResult<Generic> {
 /// (`_generic_svd`).
 fn generic_svd(m: &ExprMatrix, cache: &mut Cache) -> PolyResult<Generic> {
     if m.entries.iter().all(|e| e.free_symbols().is_empty()) {
-        let (u, s, v) = exact_svd(m)?;
+        let (u, s, v) = svd_of(m, false)?;
         return Ok(Generic {
             left: columns_of(&u),
             sigma: (0..s.rows).map(|i| s.at(i, i).clone()).collect(),

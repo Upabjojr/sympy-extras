@@ -69,8 +69,6 @@ def test_limit(i: int) -> None:
     e, p = LIMITS[i]
     py = outcome(lambda: limit(e, x, p))
     rs = outcome(lambda: rc.logic_call('series', [Symbol('limit'), e, x, p, Symbol('+')]))
-    if rs == 'SKIP':
-        pytest.skip('not ported')
     assert py == rs
 
 
@@ -80,8 +78,6 @@ def test_series(i: int) -> None:
     py = outcome(lambda: e.series(x, oo, k))
     args: list[Basic] = [Symbol('series'), e, x, oo, Integer(k), Symbol('+')]
     rs = outcome(lambda: rc.logic_call('series', args))
-    if rs == 'SKIP':
-        pytest.skip('not ported')
     assert py == rs
 
 
@@ -102,8 +98,6 @@ def test_aseries(i: int) -> None:
     py = outcome(lambda: e.aseries(x, k, bound, hir))
     rs = outcome(lambda: rc.logic_call('series', [Symbol('aseries'), e, x, Integer(k), Integer(bound),
                                                   Symbol(str(hir))]))
-    if rs == 'SKIP':
-        pytest.skip('not ported')
     assert py == rs, e
 
 
@@ -119,8 +113,6 @@ def test_pole_series(i: int) -> None:
     e, k = POLE_SERIES[i]
     py = outcome(lambda: e.series(x, oo, k))
     rs = outcome(lambda: rc.logic_call('series', [Symbol('series'), e, x, oo, Integer(k), Symbol('+')]))
-    if rs == 'SKIP':
-        pytest.skip('not ported')
     assert py == rs, e
 
 
@@ -138,8 +130,6 @@ def test_special_function_series(i: int) -> None:
     e, point, k = _special_series()[i]
     py = outcome(lambda: e.series(x, point, k))
     rs = outcome(lambda: rc.logic_call('series', [Symbol('series'), e, x, point, Integer(k), Symbol('+')]))
-    if rs == 'SKIP':
-        pytest.skip('not ported')
     assert py == rs, e
 
 

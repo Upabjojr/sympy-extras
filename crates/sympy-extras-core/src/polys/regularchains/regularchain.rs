@@ -1,8 +1,10 @@
 //! Regular chains of polynomials with rational coefficients on the
 //! expressions of the core, ported from
 //! `sympy_extras.polys.regularchains.regularchain`: the expression face of
-//! the chains of [`super::operations`] over the integers, and
-//! `triangularize`.
+//! the chains of [`super::operations`] over the integers,
+//! `triangularize` and `regular_gcd`; the exact solutions are those of
+//! [`super::solutions`], the numerical ones come from the roots of mpmath's
+//! `polyroots` (ported there).
 
 #![allow(clippy::mutable_key_type)]
 
@@ -12,45 +14,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::core::basic::{Basic, Head};
+use crate::core::evalf::{complex_real, real_int, Complex};
 use crate::error::{value_error, PolyError, PolyResult};
 use crate::numbers::{Int, Rat};
 use crate::polys::domains::{IntegerRing, ZZ};
 use crate::polys::rings::{MonomialOrder, PolyRing, Terms};
 
 use super::operations::{Chain, Decomposer};
-use super::recursive::{degree, initial, main_variable, normalize, ZPoly};
-
-/// The coefficients of `p` in the variable `i` (highest degree first) at
-/// the values of the smaller variables (`_coefficients`).
-fn numeric_coefficients(
-    p: &ZPoly,
-    i: usize,
-    values: &[(usize, super::solutions::C)],
-    prec: usize,
-) -> PolyResult<Vec<super::solutions::C>> {
-    use super::solutions::{rat_real, C};
-    let d: usize = usize::try_from(degree(p, i)).map_err(|_| value_error("a zero polynomial".to_string()))?;
-    let mut result: Vec<C> = vec![C::zero(prec); d + 1];
-    for (m, c) in p.terms.iter() {
-        let mut term: C = C::zero(prec);
-        term.re = rat_real(&Rat::from(c.clone()), prec);
-        for (j, e) in m.iter().enumerate() {
-            if *e == 0 || j == i {
-                continue;
-            }
-            let (_, value) = values
-                .iter()
-                .find(|(k, _)| *k == j)
-                .ok_or_else(|| value_error("a chain with a free variable".to_string()))?;
-            for _ in 0..*e {
-                term = term.mul(value);
-            }
-        }
-        let k: usize = d - m[i] as usize;
-        result[k] = result[k].add(&term);
-    }
-    Ok(result)
-}
+use super::recursive::{degree, initial, main_variable, max_norm, normalize, ZPoly};
 
 /// An equation: an expression which vanishes, or an equality (`_as_expr`).
 fn as_expr(equation: &Basic) -> PolyResult<Basic> {
@@ -380,52 +351,33 @@ impl RegularChain {
         crate::core::add::add(&terms)
     }
 
-    /// The points of a chain without free variables, exactly
-    /// (`solutions`): see `solutions::exact_solutions`.
-    pub fn solutions(&self, real: bool) -> PolyResult<Vec<super::solutions::Point>> {
-        if self.dimension() > 0 {
-            return Err(value_error(format!(
-                "the chain has the free variables {:?}: its solutions are not isolated",
-                self.free_variables()
-                    .iter()
-                    .map(|v| v.to_string())
-                    .collect::<Vec<String>>()
-            )));
-        }
-        let fallback = |v: &Basic| self.univariate(v);
-        super::solutions::exact_solutions(&self.polys()?, &self.main_variables(), real, Some(&fallback))
+    fn not_isolated(&self) -> PolyError {
+        let shown: Vec<String> = self.free_variables().iter().map(|v| v.to_string()).collect();
+        value_error(format!(
+            "the chain has the free variables [{}]: its solutions are not isolated",
+            shown.join(", ")
+        ))
     }
 
-    /// The points of a chain without free variables, numerically, to `n`
-    /// digits: the triangular system solved from the bottom
-    /// (`numerical_solutions`).
+    /// The points of a chain without free variables, numerically to `n`
+    /// digits (`numerical_solutions`): the triangular system is solved from
+    /// the bottom, the roots of the first polynomial, then for each of them
+    /// the roots of the second one, and so on. The chain being squarefree,
+    /// all these roots are simple, and no initial vanishes on the way.
     pub fn numerical_solutions(&self, n: usize) -> PolyResult<Vec<super::solutions::Point>> {
-        use super::recursive::max_norm;
-        use super::solutions::{float_number, numerical_roots, C};
         if self.dimension() > 0 {
-            return Err(value_error(format!(
-                "the chain has the free variables {:?}: its solutions are not isolated",
-                self.free_variables()
-                    .iter()
-                    .map(|v| v.to_string())
-                    .collect::<Vec<String>>()
-            )));
+            return Err(self.not_isolated());
         }
         let elements: Vec<ZPoly> = self.chain.elements();
         // the coefficients of a chain are large, and as many digits cancel
         let digits: usize = 2 * n + 10 + elements.iter().map(|p| max_norm(p).to_string().len()).sum::<usize>();
-        let prec: usize = crate::numeric::dps_to_prec(digits);
-        let mut solutions: Vec<Vec<(usize, C)>> = vec![Vec::new()];
+        let mut solutions: Vec<Vec<(usize, Complex)>> = vec![Vec::new()];
         for p in &elements {
             let i: usize = main_variable(p);
-            let mut following: Vec<Vec<(usize, C)>> = Vec::new();
+            let mut following: Vec<Vec<(usize, Complex)>> = Vec::new();
             for solution in &solutions {
-                let numeric: Vec<C> = numeric_coefficients(p, i, solution, prec)?;
-                let roots: Vec<C> = numerical_roots(&numeric, prec)?.ok_or_else(|| {
-                    PolyError::NotImplemented("the numerical roots of a chain did not converge".to_string())
-                })?;
-                for root in roots {
-                    let mut extended: Vec<(usize, C)> = solution.clone();
+                for root in super::solutions::nroots(&coefficients_at(p, i, solution, digits), digits)? {
+                    let mut extended: Vec<(usize, Complex)> = solution.clone();
                     extended.push((i, root));
                     following.push(extended);
                 }
@@ -437,10 +389,20 @@ impl RegularChain {
             .map(|solution| {
                 solution
                     .iter()
-                    .map(|(i, value)| Ok((self.symbols[*i].clone(), float_number(value, n)?)))
+                    .map(|(i, z)| Ok((self.symbols[*i].clone(), super::solutions::number(z, n)?)))
                     .collect()
             })
             .collect()
+    }
+
+    /// The points of a chain without free variables, exactly
+    /// (`solutions`): see `solutions::exact_solutions`.
+    pub fn solutions(&self, real: bool) -> PolyResult<Vec<super::solutions::Point>> {
+        if self.dimension() > 0 {
+            return Err(self.not_isolated());
+        }
+        let fallback = |v: &Basic| self.univariate(v);
+        super::solutions::exact_solutions(&self.polys()?, &self.main_variables(), real, Some(&fallback))
     }
 
     /// The product of the degrees in the main variables.
@@ -499,6 +461,72 @@ impl RegularChain {
         drop(d);
         Ok(chains.into_iter().map(|c| self.wrap(c)).collect())
     }
+}
+
+/// The coefficients of `p` in the variable `i` (highest degree first) at
+/// the values of the smaller variables, at `digits` digits
+/// (`_coefficients`).
+fn coefficients_at(p: &ZPoly, i: usize, values: &[(usize, Complex)], digits: usize) -> Vec<Complex> {
+    let prec: usize = crate::numeric::dps_to_prec(digits);
+    let d: usize = degree(p, i).max(0) as usize;
+    let mut result: Vec<Complex> = vec![complex_real(real_int(&Int::ZERO, prec), prec); d + 1];
+    for (m, c) in &p.terms {
+        let mut term: Complex = complex_real(real_int(c, prec), prec);
+        for (j, z) in values {
+            for _ in 0..m[*j] {
+                term = &term * z;
+            }
+        }
+        let position: usize = d - m[i] as usize;
+        result[position] = &result[position] + &term;
+    }
+    result
+}
+
+/// Regular greatest common divisors of `p` and `q`, of main variable `x`
+/// with initials regular modulo the chain, modulo the chain
+/// (`regular_gcd`): chains whose quasi-components cover the one of the
+/// chain, each with a regular gcd modulo its saturated ideal, or `0` on the
+/// chains of smaller dimension where nothing is known.
+pub fn regular_gcd(p: &Basic, q: &Basic, x: &Basic, chain: &RegularChain) -> PolyResult<Vec<(Basic, RegularChain)>> {
+    let Some(level) = chain.symbols.iter().position(|s| s == x) else {
+        return Err(value_error(format!("{} is not a variable of the chain", x)));
+    };
+    let (first, second): (ZPoly, ZPoly) = (chain.element(p)?, chain.element(q)?);
+    if first.is_ground() || second.is_ground() || main_variable(&first) != level || main_variable(&second) != level {
+        return Err(value_error(format!(
+            "the main variable of the polynomials must be {}",
+            x
+        )));
+    }
+    if chain.chain.polys[..=level].iter().any(|t| t.is_some()) {
+        return Err(value_error(format!(
+            "{} must be greater than the main variables of the chain",
+            x
+        )));
+    }
+    for f in [&first, &second] {
+        let leading: ZPoly = initial(f);
+        if !chain.decomposer.borrow_mut().is_regular(&leading, &chain.chain)? {
+            return Err(value_error(format!(
+                "the initial {} is not regular modulo the chain",
+                chain.expr(&leading)?
+            )));
+        }
+    }
+    let parts = chain
+        .decomposer
+        .borrow_mut()
+        .regular_gcd(&first, &second, level, &chain.chain)?;
+    let mut result: Vec<(Basic, RegularChain)> = Vec::new();
+    for (g, part, _) in parts {
+        let shown: Basic = match &g {
+            None => Basic::zero(),
+            Some(g) => chain.expr(g)?,
+        };
+        result.push((shown, chain.wrap(part)));
+    }
+    Ok(result)
 }
 
 /// A triangular decomposition of the zeros of polynomial equations

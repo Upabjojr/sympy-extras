@@ -304,10 +304,11 @@ fn by_ratio(a: &Basic, b: &Basic) -> PolyResult<Option<Basic>> {
     {
         return Ok(None);
     }
-    let Some(form) = crate::numeric::reliable_form(&r, 20) else {
+    let Some(r) = crate::numeric::reliable_form(&r, 20) else {
+        crate::timeout::check()?;
         return Ok(None);
     };
-    let n: Basic = crate::functions::elementary::integers::floor(&form)?;
+    let n: Basic = crate::functions::elementary::integers::floor(&r)?;
     if matches!(
         n.head(),
         Head::Rational {
@@ -321,7 +322,7 @@ fn by_ratio(a: &Basic, b: &Basic) -> PolyResult<Option<Basic>> {
         ])?));
     }
     // too close to an integer to tell numerically: an integer only if proved
-    let Some(value) = super::evalf::numeric_value(&form, 340) else {
+    let Some(value) = super::evalf::numeric_value(&r, 340) else {
         return Ok(None);
     };
     let real: super::evalf::Real = super::evalf::parts(&value).0;
@@ -329,7 +330,7 @@ fn by_ratio(a: &Basic, b: &Basic) -> PolyResult<Option<Basic>> {
         return Ok(None);
     }
     let nearest: Basic = Basic::integer(real.round().to_int().value());
-    if proved_zero(&super::add::add(&[form, mul(&[Basic::negative_one(), nearest])?])?) {
+    if proved_zero(&super::add::add(&[r, mul(&[Basic::negative_one(), nearest])?])?) {
         return Ok(Some(Basic::zero()));
     }
     Ok(None)
@@ -478,7 +479,8 @@ pub fn modulo_facts(args: &[Basic]) -> FactList {
 }
 
 /// The derivative in the argument `argindex` (`Application.fdiff`):
-/// `Derivative(Mod(...), x)` for a symbol argument found in no other.
+/// `Derivative(Mod(...), x)` for a symbol argument found in no other, a
+/// `Subs` of the derivative in a fresh dummy otherwise.
 pub fn modulo_fdiff(e: &Basic, argindex: usize) -> PolyResult<Basic> {
     let args: &[Basic] = e.args();
     let a: &Basic = &args[argindex - 1];
@@ -489,5 +491,5 @@ pub fn modulo_fdiff(e: &Basic, argindex: usize) -> PolyResult<Basic> {
     if a.is_symbol() && !elsewhere {
         return Ok(super::function::derivative_node(e, &[(a.clone(), 1)]));
     }
-    Err(crate::error::not_ported("a derivative of Mod as a Subs"))
+    Ok(super::function::subs_fdiff(e, argindex))
 }

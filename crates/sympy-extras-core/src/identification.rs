@@ -264,76 +264,18 @@ pub fn pslq_tol(
 }
 
 /// The complex roots of a polynomial with integer coefficients (highest
-/// degree first) by the Durand–Kerner iteration of mpmath's `polyroots`, at
-/// `prec` bits; `None` when it does not converge in `maxsteps`.
-pub fn polyroots(coefficients: &[crate::numbers::Int], prec: usize, maxsteps: usize) -> Option<Vec<Complex>> {
-    use crate::core::evalf::{complex, real_rat};
-    use crate::numbers::Rat;
-    let deg: usize = coefficients.len().checked_sub(1)?;
-    if deg == 0 {
-        return Some(vec![]);
-    }
-    let wp: usize = prec + 20;
-    let lead: Rat = Rat::from(coefficients[0].clone());
-    let monic: Vec<Complex> = coefficients
-        .iter()
-        .map(|c| complex(real_rat(&(Rat::from(c.clone()) / &lead), wp), real_rat(&Rat::ZERO, wp)))
-        .collect();
-    let eval = |z: &Complex| -> Complex {
-        let mut r: Complex = monic[0].clone();
-        for c in &monic[1..] {
-            r = &r * z + c;
-        }
-        r
-    };
-    let seed: Complex = complex(
-        real_rat(
-            &Rat::from_parts(crate::numbers::Int::from(4), dashu_int::UBig::from(10u8)),
-            wp,
-        ),
-        real_rat(
-            &Rat::from_parts(crate::numbers::Int::from(9), dashu_int::UBig::from(10u8)),
-            wp,
-        ),
-    );
-    let mut roots: Vec<Complex> = Vec::new();
-    let mut power: Complex = complex(real_rat(&Rat::ONE, wp), real_rat(&Rat::ZERO, wp));
-    for _ in 0..deg {
-        roots.push(power.clone());
-        power = &power * &seed;
-    }
-    let tiny: Real = real_rat(
-        &Rat::from_parts(crate::numbers::Int::ONE, dashu_int::UBig::ONE << prec),
-        wp,
-    );
-    let size = |z: &Complex| -> Real {
-        let (a, b) = crate::core::evalf::parts(z);
-        (&a * &a + &b * &b).sqrt()
-    };
-    for _ in 0..maxsteps {
-        let mut moved: Real = real_rat(&Rat::ZERO, wp);
-        for i in 0..deg {
-            let mut denominator: Complex = complex(real_rat(&Rat::ONE, wp), real_rat(&Rat::ZERO, wp));
-            for j in 0..deg {
-                if i != j {
-                    denominator = &denominator * &(&roots[i] - &roots[j]);
-                }
-            }
-            if size(&denominator) == real_rat(&Rat::ZERO, wp) {
-                return None;
-            }
-            let step: Complex = eval(&roots[i]) / &denominator;
-            let s: Real = size(&step);
-            if s > moved {
-                moved = s;
-            }
-            roots[i] = &roots[i] - &step;
-        }
-        if moved < tiny {
-            return Some(roots);
-        }
-    }
-    None
+/// degree first) by mpmath's `polyroots` at `prec` bits, with its cleanup
+/// and its order; `None` when it does not converge in `maxsteps`.
+pub fn polyroots(
+    coefficients: &[crate::numbers::Int],
+    prec: usize,
+    maxsteps: usize,
+    extraprec: usize,
+) -> Option<Vec<Complex>> {
+    use crate::core::evalf::{complex_real, real_int};
+    let wp: usize = prec + extraprec;
+    let values: Vec<Complex> = coefficients.iter().map(|c| complex_real(real_int(c, wp), wp)).collect();
+    crate::polys::regularchains::solutions::polyroots_complex(&values, maxsteps, extraprec, prec)
 }
 
 // PORTED FROM mpmath: mpmath/identification.py (findpoly, fracgcd, pslqstring, prodstring,
@@ -731,7 +673,7 @@ mod tests {
     #[test]
     fn durand_kerner() {
         use crate::numbers::Int;
-        let roots = polyroots(&[Int::from(1), Int::from(0), Int::from(-2)], 100, 200).expect("converges");
+        let roots = polyroots(&[Int::from(1), Int::from(0), Int::from(-2)], 100, 200, 10).expect("converges");
         assert_eq!(roots.len(), 2);
     }
 }

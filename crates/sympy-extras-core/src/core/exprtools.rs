@@ -4,9 +4,8 @@
 //! [`factor_terms`] (the same in every node), [`decompose_power`] and the
 //! `as_content_primitive` of the classes of the core.
 //!
-//! `factor_nc`, the `Factors` with symbolic exponents of `fu`
-//! (`ExprFactors`) and the sums
-//! of `concrete` are not ported yet.
+//! [`factor_nc`] factors the sums which do not commute, [`ExprFactors`] are
+//! the `Factors` with symbolic exponents of `fu`.
 
 use std::collections::HashMap;
 
@@ -25,33 +24,40 @@ use super::mul::{keep_coeff, keep_coeff_with, mul};
 use super::power::pow;
 use super::Dummy;
 
+/// An exponent for the polynomials, whose degrees are machine integers.
 fn small(n: &Int) -> PolyResult<i64> {
     i64::try_from(n).map_err(|_| not_ported("a huge exponent in exprtools"))
 }
 
 /// `(base, n)` with `e = base**n`, `n` an integer (`decompose_power`).
-pub fn decompose_power(e: &Basic) -> PolyResult<(Basic, i64)> {
+pub fn decompose_power_int(e: &Basic) -> PolyResult<(Basic, Int)> {
     let (mut base, exponent) = as_base_exp(e)?;
     if exponent.is_number_class() {
         if let Some(x) = exponent.as_rational() {
             if denom(x) != Int::ONE {
                 base = pow(&base, &Basic::from_rational(rat_from_parts(Int::ONE, denom(x))))?;
             }
-            return Ok((base, small(&numer(x))?));
+            return Ok((base, numer(x)));
         }
-        return Ok((e.clone(), 1));
+        return Ok((e.clone(), Int::ONE));
     }
     let (c, tail) = as_coeff_mul(&exponent);
     if let Some(v) = c.as_rational() {
         if *v == -Rat::ONE {
-            return Ok((pow(&base, &tail)?, -1));
+            return Ok((pow(&base, &tail)?, -Int::ONE));
         }
         if *v != Rat::ONE {
             let root: Basic = keep_coeff(&Basic::from_rational(rat_from_parts(Int::ONE, denom(v))), &tail)?;
-            return Ok((pow(&base, &root)?, small(&numer(v))?));
+            return Ok((pow(&base, &root)?, numer(v)));
         }
     }
-    Ok((e.clone(), 1))
+    Ok((e.clone(), Int::ONE))
+}
+
+/// [`decompose_power_int`] with a machine integer.
+pub fn decompose_power(e: &Basic) -> PolyResult<(Basic, i64)> {
+    let (base, n) = decompose_power_int(e)?;
+    Ok((base, small(&n)?))
 }
 
 fn lcm(a: &Int, b: &Int) -> Int {
@@ -101,52 +107,54 @@ fn as_number(e: Basic) -> Basic {
 /// folded into `-1`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Factors {
-    pub factors: Vec<(Basic, i64)>,
+    pub factors: Vec<(Basic, Int)>,
 }
 
-fn position(map: &[(Basic, i64)], key: &Basic) -> Option<usize> {
+fn position(map: &[(Basic, Int)], key: &Basic) -> Option<usize> {
     map.iter().position(|(k, _)| k == key)
 }
 
-fn get(map: &[(Basic, i64)], key: &Basic) -> Option<i64> {
-    position(map, key).map(|i| map[i].1)
+fn get(map: &[(Basic, Int)], key: &Basic) -> Option<Int> {
+    position(map, key).map(|i| map[i].1.clone())
 }
 
-fn set(map: &mut Vec<(Basic, i64)>, key: Basic, value: i64) {
+fn set(map: &mut Vec<(Basic, Int)>, key: Basic, value: Int) {
     match position(map, &key) {
         Some(i) => map[i].1 = value,
         None => map.push((key, value)),
     }
 }
 
-fn remove(map: &mut Vec<(Basic, i64)>, key: &Basic) {
+fn remove(map: &mut Vec<(Basic, Int)>, key: &Basic) {
     if let Some(i) = position(map, key) {
         map.remove(i);
     }
 }
 
 impl Factors {
-    pub fn new(factors: Vec<(Basic, i64)>) -> Factors {
-        let mut result: Vec<(Basic, i64)> = Vec::new();
+    pub fn new(factors: Vec<(Basic, Int)>) -> Factors {
+        let mut result: Vec<(Basic, Int)> = Vec::new();
         for (base, n) in factors {
-            if n != 0 {
+            if n != Int::ZERO {
                 set(&mut result, base, n);
             }
         }
         let i: Basic = Basic::imaginary_unit();
-        let unit: i64 = get(&result, &i).unwrap_or(0).rem_euclid(4);
+        let exponent: Int = get(&result, &i).unwrap_or(Int::ZERO);
+        let four: Int = Int::from(4);
+        let unit: Int = (exponent % &four + &four) % &four;
         remove(&mut result, &i);
         let minus: Basic = Basic::negative_one();
-        if unit == 2 || unit == 3 {
-            let count: i64 = get(&result, &minus).unwrap_or(0) + 1;
+        if unit >= Int::from(2) {
+            let count: Int = get(&result, &minus).unwrap_or(Int::ZERO) + Int::ONE;
             set(&mut result, minus.clone(), count);
         }
-        if unit == 1 || unit == 3 {
-            set(&mut result, i, 1);
+        if unit == Int::ONE || unit == Int::from(3) {
+            set(&mut result, i, Int::ONE);
         }
         match get(&result, &minus) {
-            Some(count) if count % 2 == 0 => remove(&mut result, &minus),
-            Some(_) => set(&mut result, minus, 1),
+            Some(count) if (&count % Int::from(2)) == Int::ZERO => remove(&mut result, &minus),
+            Some(_) => set(&mut result, minus, Int::ONE),
             None => {}
         }
         Factors { factors: result }
@@ -159,9 +167,9 @@ impl Factors {
     pub fn as_expr(&self) -> PolyResult<Basic> {
         let mut args: Vec<Basic> = Vec::new();
         for (factor, n) in &self.factors {
-            if *n != 1 {
+            if *n != Int::ONE {
                 let (b, e) = as_base_exp(factor)?;
-                args.push(pow(&b, &keep_coeff(&Basic::int(*n), &e)?)?);
+                args.push(pow(&b, &keep_coeff(&Basic::integer(n.clone()), &e)?)?);
             } else {
                 args.push(factor.clone());
             }
@@ -170,9 +178,9 @@ impl Factors {
     }
 
     pub fn mul(&self, other: &Factors) -> Factors {
-        let mut factors: Vec<(Basic, i64)> = self.factors.clone();
+        let mut factors: Vec<(Basic, Int)> = self.factors.clone();
         for (factor, n) in &other.factors {
-            let total: i64 = get(&factors, factor).unwrap_or(0) + n;
+            let total: Int = get(&factors, factor).unwrap_or(Int::ZERO) + n;
             set(&mut factors, factor.clone(), total);
         }
         Factors::new(factors)
@@ -185,13 +193,13 @@ impl Factors {
             let Some(m) = get(&other.factors, factor) else {
                 continue;
             };
-            let d: i64 = n - m;
-            if d > 0 {
+            let d: Int = n - m;
+            if d > Int::ZERO {
                 set(&mut mine, factor.clone(), d);
                 remove(&mut theirs, factor);
             } else {
                 remove(&mut mine, factor);
-                if d != 0 {
+                if d != Int::ZERO {
                     set(&mut theirs, factor.clone(), -d);
                 } else {
                     remove(&mut theirs, factor);
@@ -202,11 +210,11 @@ impl Factors {
     }
 
     pub fn quo(&self, other: &Factors) -> Factors {
-        let mut quotient: Vec<(Basic, i64)> = self.factors.clone();
+        let mut quotient: Vec<(Basic, Int)> = self.factors.clone();
         for (factor, n) in &other.factors {
             if let Some(q) = get(&quotient, factor) {
-                let d: i64 = q - n;
-                if d <= 0 {
+                let d: Int = q - n;
+                if d <= Int::ZERO {
                     remove(&mut quotient, factor);
                 } else {
                     set(&mut quotient, factor.clone(), d);
@@ -220,17 +228,21 @@ impl Factors {
         Factors::new(
             self.factors
                 .iter()
-                .filter_map(|(f, n)| get(&other.factors, f).map(|m| (f.clone(), (*n).min(m))))
+                .filter_map(|(f, n)| get(&other.factors, f).map(|m| (f.clone(), n.clone().min(m))))
                 .collect(),
         )
     }
 
+    pub fn pow(&self, n: &Int) -> Factors {
+        Factors::new(self.factors.iter().map(|(f, e)| (f.clone(), e * n)).collect())
+    }
+
     pub fn lcm(&self, other: &Factors) -> Factors {
-        let mut factors: Vec<(Basic, i64)> = self.factors.clone();
+        let mut factors: Vec<(Basic, Int)> = self.factors.clone();
         for (factor, n) in &other.factors {
-            let value: i64 = match get(&factors, factor) {
-                Some(m) => (*n).max(m),
-                None => *n,
+            let value: Int = match get(&factors, factor) {
+                Some(m) => n.clone().max(m),
+                None => n.clone(),
             };
             set(&mut factors, factor.clone(), value);
         }
@@ -252,23 +264,23 @@ impl Term {
             return Err(PolyError::Value("commutative expression expected".to_string()));
         }
         let (mut coeff, factors) = as_coeff_mul_tuple(term);
-        let mut numer: Vec<(Basic, i64)> = Vec::new();
-        let mut denominator: Vec<(Basic, i64)> = Vec::new();
+        let mut numer: Vec<(Basic, Int)> = Vec::new();
+        let mut denominator: Vec<(Basic, Int)> = Vec::new();
         for factor in factors {
-            let (mut base, n) = decompose_power(&factor)?;
+            let (mut base, n) = decompose_power_int(&factor)?;
             if base.is_add() {
                 let (content, rest) = primitive(&base)?;
                 base = rest;
-                let scaled: Basic = mul(&[coeff.clone(), pow(&content, &Basic::int(n))?])?;
+                let scaled: Basic = mul(&[coeff.clone(), pow(&content, &Basic::integer(n.clone()))?])?;
                 if scaled.is_number_class() {
                     coeff = scaled;
                 }
             }
-            if n > 0 {
-                let total: i64 = get(&numer, &base).unwrap_or(0) + n;
+            if n > Int::ZERO {
+                let total: Int = get(&numer, &base).unwrap_or(Int::ZERO) + n;
                 set(&mut numer, base, total);
             } else {
-                let total: i64 = get(&denominator, &base).unwrap_or(0) - n;
+                let total: Int = get(&denominator, &base).unwrap_or(Int::ZERO) - n;
                 set(&mut denominator, base, total);
             }
         }
@@ -696,7 +708,8 @@ pub fn factor_terms(e: &Basic, radical: bool, clear: bool, fraction: bool, sign:
     if e.args().is_empty() {
         return Ok(e.clone());
     }
-    let not_expr: bool = crate::core::logic::is_boolean(e) || crate::sets::sets::is_set(e);
+    let not_expr: bool =
+        crate::core::logic::is_boolean(e) || crate::sets::sets::is_set(e) || crate::series::nodes::is_basic_only(e);
     if e.is_pow() || matches!(e.head(), Head::Function(_) | Head::Undefined(_) | Head::Tuple) || not_expr {
         let mut new: Vec<Basic> = Vec::new();
         for a in e.args() {
@@ -767,6 +780,38 @@ mod tests {
     use super::*;
     use crate::core::printing::sstr;
     use crate::core::Symbol;
+
+    #[test]
+    fn noncommutative_sums() {
+        let x: Basic = Symbol::new("x", &[]).0;
+        let nc = |name: &str| Symbol::new(name, &[(Predicate::commutative, false)]).0;
+        let (a, b): (Basic, Basic) = (nc("A"), nc("B"));
+        let m = |fs: &[&Basic]| mul(&fs.iter().map(|f| (*f).clone()).collect::<Vec<Basic>>()).unwrap();
+        let show = |terms: &[Basic]| sstr(&factor_nc(&add(terms).unwrap()).unwrap());
+        assert_eq!(show(&[m(&[&x, &a]), m(&[&x, &b])]), "x*(A + B)");
+        let two: Basic = Basic::int(2);
+        let (a2, b2): (Basic, Basic) = (pow(&a, &two).unwrap(), pow(&b, &two).unwrap());
+        assert_eq!(
+            show(&[
+                a2,
+                m(&[&Basic::negative_one(), &a, &b]),
+                m(&[&Basic::negative_one(), &b, &a]),
+                b2
+            ]),
+            "(A - B)**2"
+        );
+        assert_eq!(show(&[m(&[&a, &b, &x]), m(&[&a, &x])]), "x*A*(1 + B)");
+    }
+
+    #[test]
+    fn huge_exponents() {
+        // the exponents were machine integers
+        let x: Basic = Symbol::new("x", &[]).0;
+        let n: Basic = Basic::integer(Int::from(10).pow(30));
+        let e: Basic = add(&[pow(&x, &n).unwrap(), x.clone()]).unwrap();
+        let expected: String = format!("x*(x**{} + 1)", Int::from(10).pow(30) - Int::ONE);
+        assert_eq!(sstr(&factor_terms(&e, false, false, false, true).unwrap()), expected);
+    }
 
     #[test]
     fn docstring_examples() {
@@ -1063,4 +1108,346 @@ impl ExprFactors {
         }
         Ok(ExprFactors::new(result))
     }
+}
+
+// ---------------------------------------------------------------------
+// factor_nc
+
+// PORTED FROM SYMPY: sympy/core/exprtools.py:_mask_nc (SymPy 1.14, BSD license; through
+// sympy_extras/core/exprtools.py)
+/// `eq` with its noncommutative objects replaced by dummies: a single
+/// noncommutative symbol or object by a commutative dummy (it then factors
+/// as usual), the other objects by noncommutative dummies; with the mapping
+/// back and the noncommutative symbols (`_mask_nc`).
+#[allow(clippy::type_complexity)]
+fn mask_nc(eq: &Basic) -> PolyResult<(Basic, Vec<(Basic, Basic)>, Vec<Basic>)> {
+    let mut counter: usize = 0;
+    let mut dummy = |given: &[(Predicate, bool)]| -> Basic {
+        let d: Basic = Dummy::new(&format!("mask{}", counter), given).0;
+        counter += 1;
+        d
+    };
+    if !is_false(eq, Predicate::commutative) {
+        return Ok((eq.clone(), Vec::new(), Vec::new()));
+    }
+    let mut objects: Vec<Basic> = Vec::new();
+    let mut symbols: Vec<Basic> = Vec::new();
+    // (the nodes under a noncommutative symbol or object are skipped)
+    let mut stack: Vec<Basic> = vec![eq.clone()];
+    while let Some(a) = stack.pop() {
+        if super::expr::is_expr(&a) && is_false(&a, Predicate::commutative) {
+            if a.is_symbol() {
+                if !symbols.contains(&a) {
+                    symbols.push(a);
+                }
+                continue;
+            }
+            if !(a.is_add() || a.is_mul() || a.is_pow()) {
+                if !objects.contains(&a) {
+                    objects.push(a);
+                }
+                continue;
+            }
+        }
+        stack.extend(a.args().iter().cloned());
+    }
+    let mut rep: Vec<(Basic, Basic)> = Vec::new();
+    // a single noncommutative symbol or object factors as usual (polys would
+    // complain): a commutative dummy
+    if objects.len() == 1 && symbols.is_empty() {
+        rep.extend(objects.pop().map(|o| (o, dummy(&[]))));
+    } else if symbols.len() == 1 && objects.is_empty() {
+        rep.extend(symbols.pop().map(|s| (s, dummy(&[]))));
+    }
+    // the other noncommutative objects: noncommutative dummies
+    objects.sort_by_cached_key(super::sorting::sort_key);
+    for n in objects {
+        let nc: Basic = dummy(&[(Predicate::commutative, false)]);
+        rep.push((n, nc.clone()));
+        symbols.push(nc);
+    }
+    let masked: Basic = super::subs::subs_pairs(eq, &rep)?;
+    symbols.sort_by_cached_key(super::sorting::sort_key);
+    let back: Vec<(Basic, Basic)> = rep.into_iter().map(|(k, v)| (v, k)).collect();
+    Ok((masked, back, symbols))
+}
+
+/// `Mul._from_args`: the product as it is.
+fn product_as_is(factors: &[Basic]) -> Basic {
+    match factors {
+        [] => Basic::one(),
+        [f] => f.clone(),
+        _ => Basic::new(Head::Mul, factors.to_vec()),
+    }
+}
+
+/// SymPy's `args_cnc`: the commutative prefix of the factors, its negative
+/// number as `-1` and its opposite, and the rest.
+fn commutative_prefix(t: &Basic) -> PolyResult<(Vec<Basic>, Vec<Basic>)> {
+    let factors: Vec<Basic> = factors_of(t);
+    let k: usize = factors
+        .iter()
+        .position(|f| !super::expr::is_true(f, Predicate::commutative))
+        .unwrap_or(factors.len());
+    let mut commutative: Vec<Basic> = factors[..k].to_vec();
+    if let Some(first) = commutative.first().cloned() {
+        if first.is_number_class()
+            && super::expr::is_true(&first, Predicate::extended_negative)
+            && first != Basic::negative_one()
+        {
+            commutative.splice(..1, [Basic::negative_one(), super::mul::neg(&first)?]);
+        }
+    }
+    Ok((commutative, factors[k..].to_vec()))
+}
+
+/// The least exponent of the base of the first (or last) factors of the
+/// noncommutative parts, when they are integer powers of the same base.
+fn common_power(args: &[(Vec<Basic>, Vec<Basic>)], last: bool) -> PolyResult<Option<(Basic, Int)>> {
+    let end = |nc: &[Basic]| if last { nc.last().cloned() } else { nc.first().cloned() };
+    let mut found: Option<(Basic, Int)> = None;
+    for (_, nc) in args {
+        let Some(factor) = end(nc) else {
+            return Ok(None);
+        };
+        let (b, e) = as_base_exp(&factor)?;
+        if !is_integer_class(&e) {
+            return Ok(None);
+        }
+        let Some(n) = e.as_rational().map(numer) else {
+            return Ok(None);
+        };
+        found = Some(match found {
+            None => (b, n),
+            Some((base, least)) if base == b => (base, least.min(n)),
+            Some(_) => return Ok(None),
+        });
+    }
+    Ok(found)
+}
+
+/// The next permutation of the places in the lexicographic order, `false`
+/// after the last one.
+fn next_permutation(places: &mut [usize]) -> bool {
+    let Some(i) = (1..places.len()).rev().find(|i| places[i - 1] < places[*i]) else {
+        return false;
+    };
+    let pivot: usize = places[i - 1];
+    if let Some(j) = (i..places.len()).rev().find(|j| places[*j] > pivot) {
+        places.swap(i - 1, j);
+    }
+    places[i..].reverse();
+    true
+}
+
+// PORTED FROM SYMPY: sympy/core/exprtools.py:factor_nc (SymPy 1.14, BSD license; through
+// sympy_extras/core/exprtools.py)
+/// The common factors of a noncommutative sum taken out: the commutative
+/// gcd, the common noncommutative prefix and suffix (or common powers), the
+/// rest factored as a commutative polynomial whose factors are put back in
+/// an order which gives the sum (`factor_nc`).
+pub fn factor_nc(expr: &Basic) -> PolyResult<Basic> {
+    use super::function::{expand_with, Hints};
+    use super::subs::{subs_mapping, subs_pairs};
+    use crate::polys::polytools::{factor, gcd_expr};
+    if expr.args().is_empty() {
+        return Ok(expr.clone());
+    }
+    if !expr.is_add() {
+        let mut args: Vec<Basic> = Vec::new();
+        for a in expr.args() {
+            args.push(if super::expr::is_expr(a) {
+                factor_nc(a)?
+            } else {
+                a.clone()
+            });
+        }
+        return rebuild_evaluated(expr, args);
+    }
+    let none: Hints = Hints {
+        mul: false,
+        multinomial: false,
+        power_base: false,
+        power_exp: false,
+        log: false,
+        ..Hints::DEFAULT
+    };
+    let mut expanded: Vec<Basic> = Vec::new();
+    for a in expr.args() {
+        expanded.push(expand_with(
+            a,
+            true,
+            Hints {
+                power_exp: true,
+                ..none
+            },
+        )?);
+    }
+    let e: Basic = add(&expanded)?;
+    let (masked, rep, nc_symbols) = mask_nc(&e)?;
+    if !rep.is_empty() {
+        return subs_mapping(&factor(&masked, &[], false, false)?, &rep);
+    }
+    // the commutative and the noncommutative factors of the terms
+    let mut args: Vec<(Vec<Basic>, Vec<Basic>)> = Vec::new();
+    let terms: Vec<Basic> = if masked.is_add() {
+        masked.args().to_vec()
+    } else {
+        vec![masked.clone()]
+    };
+    for t in &terms {
+        args.push(commutative_prefix(t)?);
+    }
+    let one: Basic = Basic::one();
+    let (mut c, mut g): (Basic, Basic) = (one.clone(), one.clone());
+    let (mut left, mut right): (Basic, Basic) = (one.clone(), one.clone());
+    let mut hit: bool = false;
+    // a commutative gcd
+    for (i, (commutative, _)) in args.iter().enumerate() {
+        c = if i == 0 {
+            product_as_is(commutative)
+        } else if !commutative.is_empty() {
+            gcd_expr(&c, &product_as_is(commutative), &[])?
+        } else {
+            one.clone()
+        };
+    }
+    if c != one {
+        hit = true;
+        (c, g) = as_coeff_mul(&c);
+        if g != one {
+            for (commutative, _) in &mut args {
+                let q: Basic = super::mul::div(&product_as_is(commutative), &g)?;
+                *commutative = if q.is_mul() { q.args().to_vec() } else { vec![q] };
+            }
+        }
+        for (commutative, _) in &mut args {
+            match commutative.first_mut() {
+                Some(first) => *first = super::mul::div(first, &c)?,
+                None => commutative.push(super::mul::div(&one, &c)?),
+            }
+        }
+    }
+    // a common noncommutative prefix
+    let mut common: Vec<Basic> = args.first().map(|(_, nc)| nc.clone()).unwrap_or_default();
+    for (_, nc) in &args[1..] {
+        let k: usize = common.iter().zip(nc).take_while(|(a, b)| a == b).count();
+        common.truncate(k);
+    }
+    if !common.is_empty() {
+        hit = true;
+        left = mul(&common)?;
+        for (_, nc) in &mut args {
+            nc.drain(..common.len());
+        }
+    } else if let Some((b, least)) = common_power(&args, false)? {
+        // a power which can be extracted
+        hit = true;
+        left = pow(&b, &Basic::integer(least.clone()))?;
+        let inverse: Basic = pow(&b, &Basic::integer(-least))?;
+        for (_, nc) in &mut args {
+            nc[0] = mul(&[inverse.clone(), nc[0].clone()])?;
+        }
+    }
+    // a common noncommutative suffix
+    let mut common: Vec<Basic> = args.first().map(|(_, nc)| nc.clone()).unwrap_or_default();
+    for (_, nc) in &args[1..] {
+        let k: usize = common
+            .iter()
+            .rev()
+            .zip(nc.iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        common.drain(..common.len() - k);
+    }
+    if !common.is_empty() {
+        hit = true;
+        right = mul(&common)?;
+        for (_, nc) in &mut args {
+            nc.truncate(nc.len() - common.len());
+        }
+    } else if let Some((b, least)) = common_power(&args, true)? {
+        hit = true;
+        right = pow(&b, &Basic::integer(least.clone()))?;
+        let inverse: Basic = pow(&b, &Basic::integer(-least))?;
+        for (_, nc) in &mut args {
+            if let Some(last) = nc.last_mut() {
+                *last = mul(&[last.clone(), inverse.clone()])?;
+            }
+        }
+    }
+    let mid: Basic = if hit {
+        let mut sums: Vec<Basic> = Vec::new();
+        for (commutative, nc) in &args {
+            sums.push(mul(&[mul(commutative)?, mul(nc)?])?);
+        }
+        add(&sums)?
+    } else {
+        masked
+    };
+    // the symbols sorted so that the dummies come in the order of the
+    // symbols (no factor -1 introduced: A**2 - B**2)
+    let to_dummies: Vec<(Basic, Basic)> = nc_symbols
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.clone(), Dummy::new(&format!("nc_{:06}", i), &[]).0))
+        .collect();
+    let back: Vec<(Basic, Basic)> = to_dummies.iter().rev().map(|(s, d)| (d.clone(), s.clone())).collect();
+    let (commuting, unmask, _) = mask_nc(&subs_pairs(&mid, &to_dummies)?)?;
+    let factored: Basic = crate::simplify::powsimp::powsimp_default(&factor(&commuting, &[], false, false)?)?;
+    let new_mid: Basic = subs_pairs(&subs_mapping(&factored, &unmask)?, &back)?;
+    if new_mid.is_pow() {
+        return keep_coeff(&c, &mul(&[mul(&[mul(&[g, left])?, new_mid])?, right])?);
+    }
+    if new_mid.is_mul() {
+        // the minimal hints to check the result
+        let expand = |t: &Basic| {
+            expand_with(
+                t,
+                true,
+                Hints {
+                    mul: true,
+                    power_exp: true,
+                    multinomial: true,
+                    ..none
+                },
+            )
+        };
+        let mut commutative: Vec<Basic> = Vec::new();
+        let mut noncommutative: Vec<Basic> = Vec::new();
+        for f in new_mid.args() {
+            if !is_false(f, Predicate::commutative) {
+                commutative.push(f.clone());
+                continue;
+            }
+            let (b, n) = as_base_exp(f)?;
+            match n.as_rational().filter(|v| v.is_int() && **v > Rat::ZERO) {
+                Some(v) => {
+                    let count: usize =
+                        usize::try_from(&numer(v)).map_err(|_| not_ported("a huge power in factor_nc"))?;
+                    for _ in 0..count {
+                        crate::timeout::check()?;
+                        noncommutative.push(b.clone());
+                    }
+                }
+                None => noncommutative.push(f.clone()),
+            }
+        }
+        let before: Basic = mul(&[mul(&[g.clone(), mul(&commutative)?])?, left.clone()])?;
+        let target: Basic = expand(&super::mul::div(&e, &c)?)?;
+        let mut places: Vec<usize> = (0..noncommutative.len()).collect();
+        loop {
+            crate::timeout::check()?;
+            let ordered: Vec<Basic> = places.iter().map(|i| noncommutative[*i].clone()).collect();
+            let candidate: Basic = mul(&[mul(&[before.clone(), mul(&ordered)?])?, right.clone()])?;
+            if expand(&candidate)? == target {
+                return keep_coeff(&c, &candidate);
+            }
+            if !next_permutation(&mut places) {
+                break;
+            }
+        }
+    }
+    // mid was a sum which did not factor
+    keep_coeff(&c, &mul(&[mul(&[mul(&[g, left])?, mid])?, right])?)
 }

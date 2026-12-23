@@ -672,7 +672,8 @@ fn round_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic, 
                 &crate::core::order::order(&int(1), &[(x.clone(), int(0))])?,
             )?));
         }
-        return Ok(Some(a2(&s, &if up { accum(0, 1)? } else { accum(-1, 0)? })?));
+        let bounds: Basic = if up { accum(0, 1)? } else { accum(-1, 0)? };
+        return Ok(Some(crate::core::accumbounds::ab_add(&bounds, &s)?));
     }
     if arg0 == r {
         let ndir: Basic = crate::core::series::dir(&a, x, &if *cdir != int(0) { cdir.clone() } else { int(1) })?;
@@ -696,7 +697,7 @@ fn frac_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -
             return Ok(Some(crate::core::order::order(&int(1), &[(x.clone(), int(0))])?));
         }
         let o: Basic = crate::core::order::order(&pw(x, &int(n))?, &[(x.clone(), int(0))])?;
-        return Ok(Some(a2(&accum(0, 1)?, &o)?));
+        return Ok(Some(crate::core::accumbounds::ab_add(&accum(0, 1)?, &o)?));
     }
     let res: Basic = ns(&s2(&a, &arg0)?, x, n, logx, cdir)?;
     if yes(&r, Predicate::zero) {

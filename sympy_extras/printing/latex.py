@@ -59,7 +59,7 @@ from sympy_extras.core.assume import AppliedPredicate, Predicate
 from sympy_extras.core.basic import Basic, ForeignPrint, PrintSetting
 from sympy_extras.core.sympify import sympify
 from sympy_extras.core.containers import Dict, Tuple
-from sympy_extras.core.expr import Expr, UnevaluatedExpr
+from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import Application, AppliedUndef, Derivative, Lambda, Subs, WildFunction
 from sympy_extras.core.limits import Limit
 from sympy_extras.core.logic import ITE, And, BooleanAtom, Equivalent, Implies, Not, Or, Xor, false, true
@@ -508,11 +508,6 @@ def _imaginary_unit(p: LatexPrinter, e: ImaginaryUnit, ctx: Ctx) -> Res:
 def _algebraic_number(p: LatexPrinter, e: AlgebraicNumber, ctx: Ctx) -> Res:
     # printed as its expression, bracketed as what that prints (SymPy: an atom)
     return p.rule(e.as_expr(), ctx.same())
-
-
-@RULES.of(UnevaluatedExpr)
-def _unevaluated(p: LatexPrinter, e: UnevaluatedExpr, ctx: Ctx) -> Res:
-    return p.rule(e.args[0], ctx.same())
 
 
 @RULES.of(Symbol)

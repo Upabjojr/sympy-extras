@@ -2316,7 +2316,7 @@ fn approximation(n: &Algebraic, digits: usize, prec: usize) -> PolyResult<crate:
 /// Whether the roots of the minimal polynomial have different moduli
 /// (`_moduli_differ`, the roots of mpmath's `polyroots` at 30 digits).
 fn moduli_differ(minimal: &[Int]) -> bool {
-    let Some(roots) = crate::identification::polyroots(minimal, crate::numeric::dps_to_prec(30) + 60, 200) else {
+    let Some(roots) = crate::identification::polyroots(minimal, crate::numeric::dps_to_prec(30), 200, 60) else {
         return false;
     };
     let mut moduli: Vec<f64> = roots
