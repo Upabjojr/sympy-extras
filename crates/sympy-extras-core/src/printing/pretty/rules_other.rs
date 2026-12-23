@@ -1,14 +1,14 @@
 //! Port of the parts of `sympy_extras/printing/pretty/rules_other.py` on
 //! the nodes of the core: the quantifiers, the non-elementary integrals,
-//! the roots of polynomials. Not ported yet: the sequences and the series.
+//! the roots of polynomials, the sequences and the series.
 
 // PORTED FROM SYMPY: sympy/printing/pretty/pretty.py:PrettyPrinter._print_ComplexRootOf, _print_RootSum,
-// _print_Lambda (SymPy 1.14, BSD license; through sympy_extras/printing/pretty/rules_other.py; the
+// _print_Lambda, _print_SeqFormula, _print_FourierSeries, _print_FormalPowerSeries (SymPy 1.14, BSD license; through sympy_extras/printing/pretty/rules_other.py; the
 // quantifiers are original)
 
 use super::engine::PrettyPrinter;
 use super::layout::{Picture, PrettyContext, PrettyResult};
-use crate::core::basic::{Basic, Head};
+use crate::core::basic::{Basic, Head, SeriesClass};
 use crate::error::PolyResult;
 use crate::printing::framework::{Binding, ChildOptions, Position, PrintResult, TreePrinter};
 
@@ -45,6 +45,7 @@ pub fn other_rule(p: &PrettyPrinter, e: &Basic, ctx: &PrettyContext) -> PolyResu
             let inside: Picture = p.join(&[p.operand(f, &ctx.delimited())?, fun], ", ");
             p.applied(&Picture::of("RootSum"), &inside, ctx)
         }
+        Head::Series(class) => series(p, e, *class, ctx)?,
         Head::IndexedRoot => {
             let (f, t, k) = crate::polys::cad::indexedroot::shown_parts(e);
             let inside: Picture = p.join(
@@ -61,6 +62,78 @@ pub fn other_rule(p: &PrettyPrinter, e: &Basic, ctx: &PrettyContext) -> PolyResu
         Head::TranscendentalRoot => p.generic(e),
         _ => return Ok(None),
     }))
+}
+
+/// A sequence or a series (`_sequence`, `_empty_sequence`,
+/// `_formal_power_series`, `_finite_formal_power_series`,
+/// `_finite_fourier_series`, `_fourier_series`).
+fn series(p: &PrettyPrinter, e: &Basic, class: SeriesClass, ctx: &PrettyContext) -> PolyResult<PrettyResult> {
+    use crate::series::formal::{FiniteFps, FormalPowerSeries};
+    use crate::series::fourier::{FiniteFourierSeries, FourierBase, FourierSeries};
+    use crate::series::sequences::Seq;
+    let dots: String = p.symbology.atom("Dots", "...");
+    let listed = |pictures: &[Picture], left: &str, right: &str| {
+        PrintResult::new(p.parens(&p.join(pictures, ", "), left, right, true), Binding::Atom)
+    };
+    Ok(match class {
+        SeriesClass::EmptySequence => p.atom("EmptySequence"),
+        SeriesClass::RecursiveSeq => p.generic(e),
+        SeriesClass::SeqFormula | SeriesClass::SeqPer | SeriesClass::SeqAdd | SeriesClass::SeqMul => {
+            let s: Seq = Seq::from_basic(e)?;
+            let (start, stop) = (s.start()?, s.stop()?);
+            let infinite: bool = matches!(stop.head(), Head::Infinity);
+            let backwards: bool = matches!(start.head(), Head::NegativeInfinity);
+            if !start.free_symbols().is_empty() || !stop.free_symbols().is_empty() || (backwards && infinite) {
+                // (SymPy raises NotImplementedError for symbolic bounds)
+                return Ok(p.generic(e));
+            }
+            let (items, trailing): (Vec<Basic>, bool) = if backwards {
+                let mut last: Vec<Basic> = Vec::new();
+                for k in [3, 2, 1, 0] {
+                    last.push(s.coeff(&crate::core::add::sub(&stop, &Basic::int(k))?)?);
+                }
+                (last, false)
+            } else {
+                let long: bool = s
+                    .length()?
+                    .as_rational()
+                    .is_some_and(|v| v.is_int() && *v > crate::numbers::rat(4, 1));
+                if infinite || long {
+                    (s.slice(Some(0), Some(4), None)?, true)
+                } else {
+                    (s.slice(None, None, None)?, false)
+                }
+            };
+            let mut pictures: Vec<Picture> = Vec::new();
+            if backwards {
+                pictures.push(Picture::of(&dots));
+            }
+            for item in &items {
+                pictures.push(p.operand(item, &ctx.delimited())?);
+            }
+            if trailing {
+                pictures.push(Picture::of(&dots));
+            }
+            listed(&pictures, "[", "]")
+        }
+        SeriesClass::FourierSeries => {
+            let s: FourierSeries = FourierSeries::from_basic(e)?;
+            let is_zero_number = |f: &Basic| f.is_number_class() && *f == Basic::zero();
+            if is_zero_number(&s.an.formula) && is_zero_number(&s.bn.formula) {
+                return p.rule(&s.a0, ctx);
+            }
+            let c: PrettyContext = ctx.at(Position::Term, Binding::Sum, ChildOptions::default());
+            let partial: PrettyResult = p.enclose(p.rule(&s.truncate(Some(3))?, &c)?, &c);
+            PrintResult::new(partial.output.rtext(&format!(" + {}", dots)), Binding::Sum)
+        }
+        SeriesClass::FiniteFourierSeries => p.rule(&FiniteFourierSeries::from_basic(e)?.truncate(None)?, ctx)?,
+        SeriesClass::FormalPowerSeries => p.rule(&FormalPowerSeries::from_basic(e)?.infinite()?, ctx)?,
+        // a product, a composition or an inverse of series has no closed
+        // form: its first terms with the order term
+        SeriesClass::FormalPowerSeriesProduct
+        | SeriesClass::FormalPowerSeriesCompose
+        | SeriesClass::FormalPowerSeriesInverse => p.rule(&FiniteFps::from_basic(e)?.truncate(6)?, ctx)?,
+    })
 }
 
 fn quantifier(p: &PrettyPrinter, e: &Basic, ctx: &PrettyContext) -> PolyResult<PrettyResult> {

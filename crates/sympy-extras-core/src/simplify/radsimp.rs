@@ -1,6 +1,6 @@
 //! Port of `sympy_extras/simplify/radsimp.py`: [`fraction`], [`numer`],
-//! [`denom`], [`unevaluated_mul`], [`split_surds`], [`rad_rationalize`]
-//! and [`radsimp`]; `collect` is not ported yet.
+//! [`denom`], [`unevaluated_mul`], [`split_surds`], [`rad_rationalize`],
+//! [`radsimp`], [`collect`] and [`collect_dict`].
 
 #![allow(clippy::mutable_key_type, clippy::needless_range_loop)]
 
@@ -944,7 +944,7 @@ fn expand_power_base(e: &Basic) -> PolyResult<Basic> {
 
 /// `has_free`: a pattern whose symbols are free in `e` and whose
 /// substitution changes `e`.
-fn has_free(e: &Basic, patterns: &[Basic]) -> PolyResult<bool> {
+pub fn has_free(e: &Basic, patterns: &[Basic]) -> PolyResult<bool> {
     let free = e.free_symbols();
     for pattern in patterns {
         let symbols = pattern.free_symbols();
@@ -1192,7 +1192,7 @@ fn collect_inner(
 }
 
 fn is_non_expr(e: &Basic) -> bool {
-    matches!(e.head(), Head::Tuple) || crate::core::logic::is_boolean(e)
+    matches!(e.head(), Head::Tuple) || crate::core::logic::is_boolean(e) || crate::series::nodes::is_basic_only(e)
 }
 
 /// The terms of a sum grouped by the powers of `syms` (`collect`, the

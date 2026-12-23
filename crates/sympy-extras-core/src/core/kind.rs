@@ -58,6 +58,9 @@ fn is_boolean_head(h: &Head) -> bool {
 /// The nodes of the Python classes which are no `Expr` (sets and the
 /// pairs of `Piecewise`): `Basic.kind`, `UndefinedKind`.
 fn is_basic_only(h: &Head) -> bool {
+    if let Head::Series(c) = h {
+        return !c.is_expr();
+    }
     matches!(
         h,
         Head::EmptySet
@@ -72,6 +75,8 @@ fn is_basic_only(h: &Head) -> bool {
             | Head::PointSet
             | Head::ConditionSet
             | Head::ExprCondPair
+            | Head::Dict
+            | Head::Lambda
             | Head::SetOfSets
             | Head::PowerSet
             | Head::Naturals

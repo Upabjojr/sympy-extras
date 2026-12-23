@@ -1251,15 +1251,7 @@ fn as_formula_seq(s: Seq) -> PolyResult<SeqFormula> {
 
 /// `SeqFormula.subs(old, new)`: the bound variable stays.
 fn seq_subs(s: &SeqFormula, old: &Basic, new: &Basic) -> PolyResult<SeqFormula> {
-    if *old == s.variable {
-        return Ok(s.clone());
-    }
-    Ok(SeqFormula {
-        formula: subs(&s.formula, old, new)?,
-        variable: s.variable.clone(),
-        start: subs(&s.start, old, new)?,
-        stop: subs(&s.stop, old, new)?,
-    })
+    as_formula_seq(Seq::Formula(s.clone()).subs(old, new)?)
 }
 
 fn formula_from(formula: &Basic, k: &Basic, start: &Basic, stop: &Basic) -> PolyResult<SeqFormula> {
@@ -2239,12 +2231,8 @@ impl FormalPowerSeries {
         let shift: i64 = match shift {
             Some(s) if s >= 0 => s,
             Some(_) if y == x => return o.plus(self),
-            // an unevaluated Add of the two series in Python
-            _ => {
-                return Err(crate::error::not_ported(
-                    "the sum of two formal power series on other powers",
-                ))
-            }
+            // an unevaluated Add of the two series
+            _ => return add(&[self.as_basic(), o.as_basic()]).map(Fps::Expr),
         };
         let other_ak: SeqFormula = shifted(&o.ak, shift)?;
         let ak: Seq = Seq::Formula(self.ak.clone()).plus(&Seq::Formula(other_ak.clone()))?;
@@ -2269,19 +2257,21 @@ impl FormalPowerSeries {
         Ok(Fps::Series(self.with(f, as_formula_seq(ak)?, self.xk.clone(), ind)))
     }
 
-    /// The sum with an expression free of `x` (`__add__`).
-    pub fn plus_expr(&self, o: &Basic) -> PolyResult<FormalPowerSeries> {
-        if o.has(&self.x) {
-            return Err(crate::error::not_ported(
-                "the sum of a formal power series and a function of x",
-            ));
+    /// The sum with an expression (`__add__`): a series when it is free of
+    /// `x` or a series itself, the unevaluated sum otherwise.
+    pub fn plus_expr(&self, o: &Basic) -> PolyResult<Fps> {
+        if let Fps::Series(o) = Fps::from_basic(o)? {
+            return self.plus(&o);
         }
-        Ok(self.with(
+        if o.has(&self.x) {
+            return add(&[self.as_basic(), o.clone()]).map(Fps::Expr);
+        }
+        Ok(Fps::Series(self.with(
             add(&[self.function.clone(), o.clone()])?,
             self.ak.clone(),
             self.xk.clone(),
             add(&[self.ind.clone(), o.clone()])?,
-        ))
+        )))
     }
 
     /// `-self` (`__neg__`).
@@ -2295,20 +2285,19 @@ impl FormalPowerSeries {
         self.plus(&o.neg()?)
     }
 
-    /// The series multiplied by an expression free of `x` (`__mul__`).
-    pub fn scale(&self, o: &Basic) -> PolyResult<FormalPowerSeries> {
+    /// The series multiplied by an expression (`__mul__`): the unevaluated
+    /// product when it has the variable `x`.
+    pub fn scale(&self, o: &Basic) -> PolyResult<Fps> {
         if o.has(&self.x) {
-            return Err(crate::error::not_ported(
-                "the product of a formal power series and a function of x",
-            ));
+            return mul(&[self.as_basic(), o.clone()]).map(Fps::Expr);
         }
         let ak: SeqFormula = as_formula_seq(Seq::Formula(self.ak.clone()).coeff_mul(o)?)?;
-        Ok(self.with(
+        Ok(Fps::Series(self.with(
             mul(&[self.function.clone(), o.clone()])?,
             ak,
             self.xk.clone(),
             mul(&[self.ind.clone(), o.clone()])?,
-        ))
+        )))
     }
 
     fn check_compatible(&self, b: &FormalPowerSeries) -> PolyResult<()> {
@@ -2399,6 +2388,29 @@ impl FiniteFps {
         match self {
             FiniteFps::Product(f, _) | FiniteFps::Compose(f, _) | FiniteFps::Inverse(f) => f,
         }
+    }
+
+    /// The second series; an inverse has none (`gfps`).
+    pub fn gfps(&self) -> PolyResult<&FormalPowerSeries> {
+        match self {
+            FiniteFps::Product(_, g) | FiniteFps::Compose(_, g) => Ok(g),
+            FiniteFps::Inverse(_) => Err(PolyError::Value(
+                "Only one function is considered while performing inverse of a formal power series.".to_string(),
+            )),
+        }
+    }
+
+    /// The coefficients of the two series from 0 on (`coeff1`, `coeff2`).
+    pub fn both_coefficients(&self) -> PolyResult<(SeqFormula, SeqFormula)> {
+        let from_zero = |s: &FormalPowerSeries| formula_from(&s.ak.formula, s.k(), &int(0), &Basic::oo());
+        Ok((from_zero(self.ffps())?, from_zero(self.gfps()?)?))
+    }
+
+    /// There is no infinite form (`infinite`).
+    pub fn infinite(&self) -> R {
+        Err(PolyError::NotImplemented(
+            "No infinite version for an object of FiniteFormalPowerSeries class.".to_string(),
+        ))
     }
 
     /// The function of the series (`function`).

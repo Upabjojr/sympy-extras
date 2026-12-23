@@ -11,7 +11,8 @@
 use super::layout::{Picture, PrettyContext, PrettyResult};
 use super::symbology::Symbology;
 use crate::core::basic::Basic;
-use crate::error::{not_ported, PolyResult};
+use crate::core::printing::PrintOrder;
+use crate::error::PolyResult;
 use crate::printing::framework::{Binding, PrintResult, TreePrinter};
 
 /// The settings of a pretty printer (`PrettySettings`).
@@ -20,7 +21,7 @@ pub struct PrettySettings {
     pub use_unicode: bool,
     pub wrap_line: bool,
     pub num_columns: Option<usize>,
-    /// `None` (the printing order) or `"none"`; the monomial orders are not ported
+    /// the order of the terms of the sums ([`PrintOrder::parse`])
     pub order: Option<String>,
     pub root_notation: bool,
     pub use_unicode_sqrt_char: bool,
@@ -53,11 +54,7 @@ impl PrettySettings {
                 self.imaginary_unit
             )));
         }
-        if let Some(order) = &self.order {
-            if order != "none" {
-                return Err(not_ported(&format!("the pretty printing order {:?}", order)));
-            }
-        }
+        PrintOrder::parse(self.order.as_deref())?;
         Ok(())
     }
 }
@@ -66,6 +63,8 @@ impl PrettySettings {
 pub struct PrettyPrinter {
     pub settings: PrettySettings,
     pub symbology: Symbology,
+    /// the setting `order`
+    pub order: PrintOrder,
 }
 
 impl PrettyPrinter {
@@ -75,7 +74,12 @@ impl PrettyPrinter {
             unicode: settings.use_unicode,
             imaginary_unit: settings.imaginary_unit.clone(),
         };
-        Ok(PrettyPrinter { settings, symbology })
+        let order: PrintOrder = PrintOrder::parse(settings.order.as_deref())?;
+        Ok(PrettyPrinter {
+            settings,
+            symbology,
+            order,
+        })
     }
 
     pub fn unicode(&self) -> bool {

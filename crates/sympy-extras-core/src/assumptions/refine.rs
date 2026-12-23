@@ -5,8 +5,8 @@
 //! assumptions of the core, so that its evaluation and its `refine` apply;
 //! relations, absolute values, signs, maxima and minima, `atan2`, powers
 //! and logarithms of polynomials with factors of known sign and the
-//! conditions of `Piecewise` are rewritten here. `simplify` (with the
-//! Boolean simplification) is not ported yet.
+//! conditions of `Piecewise` are rewritten here; [`simplify`] with the
+//! Boolean simplification.
 
 #![allow(clippy::mutable_key_type)]
 
@@ -26,6 +26,16 @@ use crate::error::{PolyError, PolyResult};
 type R = PolyResult<Basic>;
 
 const MAX_PASSES: usize = 4;
+
+/// The functions with poles on the real line (`_POLES`).
+const POLES: [Function; 6] = [
+    Function::Tan,
+    Function::Cot,
+    Function::Sec,
+    Function::Csc,
+    Function::Coth,
+    Function::Csch,
+];
 
 /// The functions whose arguments are abstracted (`_ARGUMENTS`).
 const ARGUMENTS: &[Function] = &[
@@ -73,7 +83,10 @@ fn int(n: i64) -> Basic {
 }
 
 fn is_expr(e: &Basic) -> bool {
-    !(is_boolean(e) || crate::sets::sets::is_set(e) || matches!(e.head(), Head::Tuple | Head::ExprCondPair))
+    !(is_boolean(e)
+        || crate::sets::sets::is_set(e)
+        || matches!(e.head(), Head::Tuple | Head::ExprCondPair)
+        || crate::series::nodes::is_basic_only(e))
 }
 
 /// Whether the error is one the Python catches as `ValueError`,
@@ -738,8 +751,8 @@ impl Refiner {
         Ok(e)
     }
 
-    /// A non-Boolean expression refined to a fixpoint (`refine_expr`).
-    pub fn refine_expr(&self, expr: &Basic) -> R {
+    /// The passes of the handlers and of the core to a fixpoint (`_passes`).
+    fn passes(&self, expr: &Basic) -> R {
         let mut e: Basic = expr.clone();
         for _ in 0..MAX_PASSES {
             let mut new: Basic = self.handlers_pass(&e)?;
@@ -750,6 +763,93 @@ impl Refiner {
             e = new;
         }
         Ok(e)
+    }
+
+    /// A non-Boolean expression refined to a fixpoint (`refine_expr`).
+    ///
+    /// A result which has lost a pole of the expression is not taken
+    /// ([`Refiner::lost_pole`]): a sum is then refined term by term, and
+    /// another expression stays as it is.
+    pub fn refine_expr(&self, expr: &Basic) -> R {
+        let result: Basic = self.passes(expr)?;
+        if result == *expr || !is_expr(expr) || !is_expr(&result) {
+            return Ok(result);
+        }
+        if !self.lost_pole(expr, &result)? {
+            return Ok(result);
+        }
+        if expr.is_add() {
+            let terms: Vec<Basic> = expr
+                .args()
+                .iter()
+                .map(|t| self.refine_expr(t))
+                .collect::<PolyResult<_>>()?;
+            return crate::core::add::add(&terms);
+        }
+        Ok(expr.clone())
+    }
+
+    /// The factors of the denominators of `e` (the bases of its negative
+    /// powers; refined first unless `refined`) which are not known to be
+    /// nonzero under the facts, and the functions with poles on the real
+    /// line (`_pole_factors`).
+    fn pole_factors(&self, e: &Basic, refined: bool) -> PolyResult<Vec<Basic>> {
+        let mut found: Vec<Basic> = Vec::new();
+        for node in e.preorder() {
+            if func(&node).is_some_and(|f| POLES.contains(&f)) && !symbols(&node).is_empty() {
+                let at: Basic = if refined { node.clone() } else { self.passes(&node)? };
+                if !found.contains(&at) {
+                    found.push(at);
+                }
+            }
+            if !node.is_pow() {
+                continue;
+            }
+            let (base, exponent) = (&node.args()[0], &node.args()[1]);
+            if is(exponent, Predicate::negative) != Some(true) || symbols(base).is_empty() {
+                continue;
+            }
+            let base: Basic = if refined { base.clone() } else { self.passes(base)? };
+            let factors: Vec<Basic> = match self.polynomial_factors(&base)? {
+                None => vec![base],
+                Some((_, factors)) => factors.into_iter().map(|(g, _)| g).collect(),
+            };
+            for factor in factors {
+                if symbols(&factor).is_empty()
+                    || found.contains(&factor)
+                    || found.contains(&crate::core::mul::neg(&factor)?)
+                {
+                    continue;
+                }
+                if refined || !self.true_(&rl::ne(&factor, &int(0))?)? {
+                    found.push(factor);
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// Whether a denominator of `expr` which may vanish under the facts, or
+    /// a function with poles, is no longer in `result` (`_lost_pole`).
+    ///
+    /// The abstraction evaluates with symbols which are real, where the core
+    /// takes `0*x**(-2)` for 0: `im(1/x)`, which the core writes
+    /// `-im(x)/(re(x)**2 + im(x)**2)`, was refined to 0 for a real `x`, and
+    /// `1/x` is not real at `x = 0` (sympy-extras#74, finding 5).
+    fn lost_pole(&self, expr: &Basic, result: &Basic) -> PolyResult<bool> {
+        let before: Vec<Basic> = self.pole_factors(expr, false)?;
+        if before.is_empty() {
+            return Ok(false);
+        }
+        let kept: Vec<Basic> = self.pole_factors(result, true)?;
+        // (a factor inside a denominator of the result is kept: 1/Abs(x) for sqrt(x**(-2)))
+        for factor in &before {
+            let opposite: Basic = crate::core::mul::neg(factor)?;
+            if !kept.iter().any(|k| k == factor || *k == opposite || k.has(factor)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The atoms of a Boolean formula decided by the facts replaced

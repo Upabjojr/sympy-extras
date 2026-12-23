@@ -405,7 +405,7 @@ pub fn powdenest(eq: &Basic, force: bool, polar: bool) -> PolyResult<Basic> {
 }
 
 fn is_non_expr(w: &Basic) -> bool {
-    matches!(w.head(), Head::Tuple) || crate::core::logic::is_boolean(w)
+    matches!(w.head(), Head::Tuple) || crate::core::logic::is_boolean(w) || crate::series::nodes::is_basic_only(w)
 }
 
 /// Powers with equal bases or exponents combined (`powsimp`).

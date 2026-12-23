@@ -1,9 +1,8 @@
 //! Port of `sympy_extras/printing/pretty/rules_core.py`: the
 //! pretty-printing rules of the core (numbers, symbols, sums, products,
 //! powers, relations, logic, containers), as a `match` on the head; the
-//! functions are in [`super::rules_functions`]. The rules of
-//! `rules_calculus.py`, `rules_sets.py` and `rules_other.py` are not ported
-//! yet: their nodes raise "not ported".
+//! functions are in [`super::rules_functions`], the other nodes in the
+//! modules beside it. A node without a rule prints as its string form.
 
 // PORTED FROM SYMPY: sympy/printing/pretty/pretty.py (_print_Add, _print_Mul, _print_Pow,
 // _print_Rational, _print_Relational, the boolean connectives, the containers),
@@ -15,7 +14,8 @@ use super::layout::{Picture, PrettyContext, PrettyResult};
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function, Head};
 use crate::core::expr::is;
-use crate::error::{not_ported, PolyResult};
+use crate::core::printing::{printed_factors, printed_terms};
+use crate::error::PolyResult;
 use crate::numbers::Int;
 use crate::printing::conventions::exponent_after_name;
 use crate::printing::framework::{Binding, ChildOptions, Position, PrintResult, TreePrinter};
@@ -125,6 +125,12 @@ pub fn rule(p: &PrettyPrinter, e: &Basic, ctx: &PrettyContext) -> PolyResult<Opt
         Head::Wild(w) => p.atom(&format!("{}_", s.symbol(&w.symbol.name))),
         Head::WildFunction(w) => p.atom(&format!("{}_", w.name)),
         Head::BooleanTrue | Head::BooleanFalse => p.atom(&crate::core::printing::sstr(e)),
+        Head::AlgebraicNumber => p.rule(&crate::core::function::doit(e)?, ctx)?,
+        Head::Predicate(_) => p.opaque(&crate::core::printing::sstr(e)),
+        Head::AppliedPredicate => {
+            let head: Picture = Picture::of(&crate::core::printing::sstr(&e.args()[0]));
+            p.applied(&head, &p.arguments(&e.args()[1..], ctx, ", ")?, ctx)
+        }
         Head::Add => add_rule(p, e, ctx)?,
         Head::Mul => mul_rule(p, e, ctx)?,
         Head::Pow => pow_rule(p, e, ctx)?,
@@ -182,6 +188,19 @@ pub fn rule(p: &PrettyPrinter, e: &Basic, ctx: &PrettyContext) -> PolyResult<Opt
                 p.sequence(e.args(), ctx, "(", ")", ", ")?
             }
         }
+        Head::Dict => {
+            let mut pairs: Vec<(Basic, Basic)> = crate::core::containers::items(e);
+            pairs.sort_by_cached_key(|(k, _)| crate::core::sorting::sort_key(k));
+            let mut items: Vec<Picture> = Vec::new();
+            for (k, v) in &pairs {
+                items.push(Picture::beside(&[
+                    &p.operand(k, &ctx.delimited())?,
+                    &Picture::of(": "),
+                    &p.operand(v, &ctx.delimited())?,
+                ]));
+            }
+            PrintResult::new(p.parens(&p.join(&items, ", "), "{", "}", true), Binding::Atom)
+        }
         Head::AccumBounds => p.sequence(e.args(), ctx, "<", ">", ", ")?,
         _ => {
             if let Some(r) = super::rules_functions::function_rule(p, e, ctx)? {
@@ -193,7 +212,7 @@ pub fn rule(p: &PrettyPrinter, e: &Basic, ctx: &PrettyContext) -> PolyResult<Opt
             } else if let Some(r) = super::rules_other::other_rule(p, e, ctx)? {
                 r
             } else {
-                return Err(not_ported(&format!("the pretty printing of {}", e.class_name())));
+                return Ok(None);
             }
         }
     }))
@@ -237,25 +256,11 @@ fn rational(p: &PrettyPrinter, e: &Basic, ctx: &PrettyContext) -> PrettyResult {
     PrintResult::new(magnitude, Binding::Quotient)
 }
 
-fn ordered_terms(p: &PrettyPrinter, terms: &[Basic]) -> Vec<Basic> {
-    if p.settings.order.as_deref() == Some("none") || !crate::core::printing::in_compare_order(terms) {
-        return terms.to_vec();
-    }
-    crate::core::printing::ordered_terms(terms)
-}
-
-fn ordered_factors(p: &PrettyPrinter, factors: &[Basic]) -> Vec<Basic> {
-    if p.settings.order.as_deref() == Some("none") {
-        return factors.to_vec();
-    }
-    crate::core::printing::printing_order(factors)
-}
-
 fn add_rule(p: &PrettyPrinter, e: &Basic, ctx: &PrettyContext) -> R {
     if e.args().is_empty() {
         return Ok(p.atom("0")); // the empty sum (unevaluated Add(); it printed as an empty string)
     }
-    sum_of(p, &ordered_terms(p, e.args()), ctx)
+    sum_of(p, &printed_terms(e.args(), p.order), ctx)
 }
 
 /// The terms in a row, joined by `+`; a negated term is subtracted; a
@@ -346,7 +351,7 @@ fn mul_rule(p: &PrettyPrinter, e: &Basic, ctx: &PrettyContext) -> R {
     if e.args().is_empty() {
         return Ok(p.atom("1")); // the empty product (unevaluated Mul(); it raised IndexError)
     }
-    let args: Vec<Basic> = ordered_factors(p, e.args());
+    let args: Vec<Basic> = printed_factors(e.args(), p.order);
     let first: &Basic = &args[0];
     let signed: bool = is_negative_number(first);
     // an unevaluated product is printed factor by factor
@@ -366,7 +371,7 @@ fn mul_rule(p: &PrettyPrinter, e: &Basic, ctx: &PrettyContext) -> R {
                 denominator.push(if minus == Basic::one() {
                     item.args()[0].clone()
                 } else {
-                    crate::core::power::pow(&item.args()[0], &minus)?
+                    Basic::new(Head::Pow, vec![item.args()[0].clone(), minus])
                 });
             } else if let Some((n, q)) = rational_parts(item) {
                 let magnitude: Int = if n < Int::ZERO { -n.clone() } else { n.clone() };
@@ -504,7 +509,7 @@ fn pow_rule(p: &PrettyPrinter, e: &Basic, ctx: &PrettyContext) -> R {
         }
         if rational_parts(exp).is_some_and(|(n, _)| n < Int::ZERO) {
             let positive: Basic = crate::core::mul::neg(exp)?;
-            return reciprocal(p, &crate::core::power::pow(base, &positive)?, ctx);
+            return reciprocal(p, &Basic::new(Head::Pow, vec![base.clone(), positive]), ctx);
         }
     }
     let exponent: Picture = exponent_picture(p, exp, ctx)?;

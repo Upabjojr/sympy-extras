@@ -4599,6 +4599,58 @@ pub fn solve(
     solve_by_rule(items, symbols, assumptions, domain, cases, Some(DomainRule::Formula))
 }
 
+/// The floats of an expression.
+fn floats_of(b: &Basic) -> BTreeSet<Basic> {
+    b.atoms(Some(&|e: &Basic| e.is_float())).into_iter().collect()
+}
+
+/// The largest precision, in decimal digits, of the floats of the
+/// statements, `None` without floats (`_float_digits`).
+fn float_digits(statements: &[Basic]) -> Option<usize> {
+    statements
+        .iter()
+        .flat_map(floats_of)
+        .filter_map(|atom| match atom.head() {
+            Head::Float { prec, .. } => usize::try_from(crate::core::float::prec_to_dps(*prec)).ok(),
+            _ => None,
+        })
+        .max()
+}
+
+/// The node with every float replaced by the rational number it stores
+/// (`_without_floats`).
+fn without_floats(b: &Basic) -> R {
+    let rule: std::collections::HashMap<Basic, Basic> = floats_of(b)
+        .into_iter()
+        .filter_map(|atom| match atom.head() {
+            Head::Float { value, .. } => Some((atom.clone(), Basic::from_rational(value.clone()))),
+            _ => None,
+        })
+        .collect();
+    if rule.is_empty() {
+        return Ok(b.clone());
+    }
+    crate::core::function::xreplace_evaluated(b, &rule)
+}
+
+/// The node with the numbers of its expressions as floats of `digits`
+/// decimal digits (an exact zero and the exponents stay)
+/// (`_with_floats`).
+fn with_floats(b: &Basic, digits: usize) -> R {
+    if crate::core::expr::is_expr(b) {
+        return crate::core::evalf::evalf(b, digits, &[]);
+    }
+    if b.args().is_empty() {
+        return Ok(b.clone());
+    }
+    let args: Vec<Basic> = b
+        .args()
+        .iter()
+        .map(|a| with_floats(a, digits))
+        .collect::<PolyResult<_>>()?;
+    Ok(Basic::new(b.head().clone(), args))
+}
+
 /// [`solve`] with a domain rule: where a Boolean combination over the reals (a
 /// domain in the reals, real unknowns or an inequality in an unknown) holds
 /// when one of its relations is undefined ([`crate::solvers::domainrule`]).
@@ -4623,6 +4675,15 @@ pub fn solve_by_rule(
     };
     if unknowns.is_empty() {
         return Err(crate::error::value_error("no unknown to solve for".to_string()));
+    }
+    if let Some(digits) = float_digits(&statements) {
+        // a float is the rational number it stores (the policy of the matrices): the exact statements
+        // are solved, the numbers of the solutions are written as floats. The float roots were refuted
+        // by the rounding error they leave in the equation: y**2 = 2.0 had no solution
+        // (sympy/sympy#31275 V254)
+        let exact: Vec<Basic> = statements.iter().map(without_floats).collect::<PolyResult<_>>()?;
+        let solutions: Basic = solve_by_rule(&exact, Some(&unknowns), assumptions, domain, cases, domain_rule)?;
+        return with_floats(&solutions, digits);
     }
     let mut given: BTreeSet<Basic> = all_symbols.clone();
     given.extend(unknowns.iter().cloned());

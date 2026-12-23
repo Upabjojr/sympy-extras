@@ -88,6 +88,7 @@ fn minpoly(e: &Basic) -> PolyResult<Vec<Int>> {
         return Ok(found);
     }
     match e.head() {
+        Head::AlgebraicNumber => return minpoly(&crate::core::algebraic_number::as_expr(e, None)?),
         Head::ImaginaryUnit => return Ok(ints(&[1, 0, 1])),
         Head::GoldenRatio => return Ok(ints(&[1, -1, -1])),
         Head::TribonacciConstant => return Ok(ints(&[1, -1, -1, -1])),

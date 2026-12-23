@@ -51,7 +51,10 @@ fn has_wild(pattern: &Basic) -> bool {
 }
 
 fn is_expr(b: &Basic) -> bool {
-    !crate::core::logic::is_boolean(b) && !crate::sets::sets::is_set(b) && !matches!(b.head(), Head::Tuple)
+    !crate::core::logic::is_boolean(b)
+        && !crate::sets::sets::is_set(b)
+        && !crate::series::nodes::is_basic_only(b)
+        && !matches!(b.head(), Head::Tuple)
 }
 
 fn is_one_number(e: &Basic) -> bool {

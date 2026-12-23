@@ -250,6 +250,7 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
         Head::IndexedRoot => crate::polys::cad::indexedroot::indexed_root_value(e, wp),
         Head::TranscendentalRoot => crate::solvers::isolation::numeric_value(e, wp),
         Head::RootSum => crate::polys::rootoftools::numeric_value(e, wp),
+        Head::AlgebraicNumber => numeric_value(&crate::core::algebraic_number::as_expr(e, None).ok()?, prec),
         Head::ComplexRootOf(_) => crate::polys::complexrootof::root_value(e, prec),
         Head::Pi => real(Real::pi(wp)),
         Head::Exp1 => real(Real::e(wp)),
@@ -1174,6 +1175,8 @@ fn bits_lost_by(e: &Basic) -> Option<bool> {
     // a quartic need no second evaluation)
     let mut lost: bool = match e.head() {
         Head::Add | Head::Mul => false,
+        // (its numerical value is that of its own polynomial)
+        Head::AlgebraicNumber => return Some(false),
         Head::Pow => !moderate_exponent(&e.args()[1]),
         Head::Function(f) if elementary_numeric(*f) => true,
         _ => return None,
