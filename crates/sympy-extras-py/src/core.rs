@@ -3416,6 +3416,14 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 None => sympy_extras_core::core::logic::false_(),
             }
         }
+        "apply_function" => {
+            // Symbol(the name of SymPy), the arguments: the evaluating function at them, whatever their number
+            let name: String = a.first().map(|n| n.to_string()).unwrap_or_default();
+            let Some(f) = sympy_extras_core::core::parsing::function_named(&name) else {
+                return Err(pyo3::exceptions::PyValueError::new_err(format!("no function {}", name)));
+            };
+            sympy_extras_core::functions::apply_function(f, &a[1..]).map_err(e)?
+        }
         "is_meromorphic" => {
             // True, False or Integer(0) for None
             match sympy_extras_core::core::meromorphic::is_meromorphic(&a[0], &a[1], &a[2]).map_err(e)? {

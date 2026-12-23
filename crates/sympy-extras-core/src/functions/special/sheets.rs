@@ -62,6 +62,41 @@ fn integer_power(z: &Complex, k: i64, wp: usize) -> Complex {
     }
 }
 
+/// `exp(2*pi*I*n*nu)`.
+fn turned(nu: &Complex, n: i64, wp: usize) -> Complex {
+    (&turns(n, wp) * nu).exp()
+}
+
+/// `sin(2*pi*n*nu)/sin(pi*nu)`, and its limit at an integer order.
+fn sine_ratio(nu: &Complex, n: i64, wp: usize) -> Option<Complex> {
+    if let Some(k) = as_integer(nu) {
+        return Some(number(2 * n * sign_of_power(k), wp));
+    }
+    let (above, _) = sin_cos_pi(&(&number(2 * n, wp) * nu), wp)?;
+    let (below, _) = sin_cos_pi(nu, wp)?;
+    Some(&above / &below)
+}
+
+/// `bessely(nu, w*exp_polar(2*pi*I*n))` (DLMF 10.11.2).
+fn bessel_y_on_sheet(nu: &Complex, w: &Complex, n: i64, wp: usize) -> Option<Complex> {
+    let at = |f: Function| bessel_value(f, &[nu.clone(), w.clone()], wp);
+    let (_, cosine) = sin_cos_pi(nu, wp)?;
+    let two_i: Complex = complex(real_int(&Int::ZERO, wp), real_int(&Int::from(2), wp));
+    let jump: Complex = &(&(&two_i * &cosine) * &sine_ratio(nu, n, wp)?) * &at(Function::BesselJ)?;
+    Some(&(&at(Function::BesselY)? * &turned(nu, -n, wp)) + &jump)
+}
+
+/// `yn(nu, w*exp_polar(2*pi*I*n))`: `bessely` of the order `nu + 1/2` there
+/// times `sqrt(pi/2)/sqrt(z)`, whose root changes its sign with every turn
+/// (`_spherical_y_on_sheet`).
+fn spherical_y_on_sheet(nu: &Complex, w: &Complex, n: i64, wp: usize) -> Option<Complex> {
+    let order: Complex = nu + &(&number(1, wp) / &number(2, wp));
+    let y: Complex = bessel_y_on_sheet(&order, w, n, wp)?;
+    let half_pi: Real = Real::pi(wp) / real_int(&Int::from(2), wp);
+    let root: Complex = (&(&complex_real(half_pi, wp).ln() - &w.ln()) / &number(2, wp)).exp();
+    Some(&(&number(sign_of_power(n), wp) * &root) * &y)
+}
+
 /// The value of the node `e` whose last argument is written with polar
 /// factors, on the sheet of the Riemann surface of the logarithm where it is;
 /// `None` for another argument or a function without a rule.
@@ -148,28 +183,20 @@ pub fn sheet_value(e: &Basic, prec: usize) -> Option<Complex> {
                 return at(f);
             }
             // DLMF 10.11.1, 10.34.1, 10.11.2, 10.34.2
-            let turn = |n: i64| (&turns(n, wp) * &nu).exp();
-            // sin(2*pi*n*nu)/sin(pi*nu), and its limit at an integer order
-            let ratio = || -> Option<Complex> {
-                if let Some(k) = as_integer(&nu) {
-                    return Some(number(2 * n * sign_of_power(k), wp));
-                }
-                let (above, _) = sin_cos_pi(&(&number(2 * n, wp) * &nu), wp)?;
-                let (below, _) = sin_cos_pi(&nu, wp)?;
-                Some(&above / &below)
-            };
             match f {
-                Function::BesselJ | Function::BesselI | Function::SphericalJ => Some(&at(f)? * &turn(n)),
-                Function::BesselY => {
-                    let (_, cosine) = sin_cos_pi(&nu, wp)?;
-                    let two_i: Complex = complex(real_int(&Int::ZERO, wp), real_int(&Int::from(2), wp));
-                    let jump: Complex = &(&(&two_i * &cosine) * &ratio()?) * &at(Function::BesselJ)?;
-                    Some(&(&at(f)? * &turn(-n)) + &jump)
-                }
+                Function::BesselJ | Function::BesselI | Function::SphericalJ => Some(&at(f)? * &turned(&nu, n, wp)),
+                Function::BesselY => bessel_y_on_sheet(&nu, &w, n, wp),
                 Function::BesselK => {
                     let pi_i: Complex = complex(real_int(&Int::ZERO, wp), Real::pi(wp));
-                    let jump: Complex = &(&pi_i * &ratio()?) * &at(Function::BesselI)?;
-                    Some(&(&at(f)? * &turn(-n)) - &jump)
+                    let jump: Complex = &(&pi_i * &sine_ratio(&nu, n, wp)?) * &at(Function::BesselI)?;
+                    Some(&(&at(f)? * &turned(&nu, -n, wp)) - &jump)
+                }
+                Function::SphericalY => spherical_y_on_sheet(&nu, &w, n, wp),
+                Function::SphericalHankel1 | Function::SphericalHankel2 => {
+                    let j: Complex = &at(Function::SphericalJ)? * &turned(&nu, n, wp);
+                    let sign: i64 = if f == Function::SphericalHankel1 { 1 } else { -1 };
+                    let i: Complex = complex(real_int(&Int::ZERO, wp), real_int(&Int::from(sign), wp));
+                    Some(&j + &(&i * &spherical_y_on_sheet(&nu, &w, n, wp)?))
                 }
                 _ => None,
             }

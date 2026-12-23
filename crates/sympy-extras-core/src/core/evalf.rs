@@ -232,6 +232,10 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
     if let Some(value) = crate::functions::special::sheets::sheet_value(e, prec) {
         return Some(value);
     }
+    // erfinv and erfcinv next to an end of their interval
+    if let Some(value) = crate::functions::special::error_functions::inverse_next_to_an_end(e, prec) {
+        return Some(value);
+    }
     match e.head() {
         // a variable bound by an enclosing quadrature (integrals/evalf.rs)
         Head::Symbol(_) | Head::Dummy(..) => crate::integrals::evalf::bound_value(e),
@@ -954,9 +958,15 @@ fn from_complex(z: &Complex, prec: usize) -> PolyResult<Basic> {
 }
 
 /// The exact value of a binary float; `OverflowError` when it is too large or
-/// too small to be written exactly (`mpf_to_fraction`).
+/// too small to be written exactly, and for an infinity (it was 0: an infinite
+/// value printed `0.0`) (`mpf_to_fraction`).
 pub fn real_to_fraction(x: &Real) -> PolyResult<Rat> {
-    if !x.repr().is_finite() || is_null(x) {
+    if !x.repr().is_finite() {
+        return Err(crate::error::overflow(
+            "an infinite value has no exact value".to_string(),
+        ));
+    }
+    if is_null(x) {
         return Ok(Rat::ZERO);
     }
     let exponent: isize = x.repr().exponent();

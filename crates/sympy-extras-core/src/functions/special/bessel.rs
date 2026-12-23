@@ -274,13 +274,14 @@ fn bessely_eval(nu: &Basic, z: &Basic) -> PolyResult<Option<Basic>> {
 }
 
 fn besseli_eval(nu: &Basic, z: &Basic) -> PolyResult<Option<Basic>> {
-    use crate::functions::elementary::complexes::im;
+    use crate::functions::elementary::complexes::{im, re};
     if is_true(z, Predicate::zero) {
         if let Some(v) = at_zero_regular(nu)? {
             return Ok(Some(v));
         }
     }
-    if is_infinity(&im(z)?) {
+    if is_infinity(&im(z)?) && is_true(&re(z)?, Predicate::finite) {
+        // (next to the imaginary axis only: SymPy has 0 for besseli(0, oo + oo*I) too, unbounded)
         return Ok(Some(Basic::zero()));
     }
     if matches!(z.head(), Head::Infinity) {
@@ -372,6 +373,9 @@ pub fn bessel_conjugate(f: Function, e: &Basic) -> PolyResult<Option<Basic>> {
     let target: Function = match f {
         Function::Hankel1 => Function::Hankel2,
         Function::Hankel2 => Function::Hankel1,
+        // (not SymPy's, which conjugates to the function itself: jn and yn are real on the positive axis)
+        Function::SphericalHankel1 => Function::SphericalHankel2,
+        Function::SphericalHankel2 => Function::SphericalHankel1,
         g => g,
     };
     Ok(Some(bessel(target, &[conjugate(nu)?, conjugate(z)?])?))
@@ -912,12 +916,14 @@ pub fn airy_real_imag(f: Function, e: &Basic) -> PolyResult<(Basic, Basic)> {
     ))
 }
 
-/// The facts: extended real as the argument.
+/// The facts: extended real for an extended real argument. (SymPy also has
+/// `False` for an argument which is not real: `airyai(3.2515...*I)` is
+/// `-3.3722...`.)
 pub fn airy_facts(args: &[Basic]) -> FactList {
     let mut facts: FactList = FactList::new();
     facts.set(Predicate::commutative, true);
-    if let Some(real) = crate::core::assumptions::facts_of(&args[0]).get(&Predicate::extended_real) {
-        facts.set(Predicate::extended_real, *real);
+    if crate::core::assumptions::facts_of(&args[0]).get(&Predicate::extended_real) == Some(&true) {
+        facts.set(Predicate::extended_real, true);
     }
     facts
 }

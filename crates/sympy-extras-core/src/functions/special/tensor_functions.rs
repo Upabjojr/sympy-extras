@@ -2,8 +2,8 @@
 //! Kronecker delta [`Function::KroneckerDelta`] and the Levi-Civita symbol
 //! [`Function::LeviCivita`]: evaluation (the delta decided by the
 //! difference of its indices, ordered by the canonical key; the symbol of
-//! integers by `prod(prod(a_j - a_i, j > i)/i!)`, zero for a repeated
-//! index), the facts of an integer, the powers of a delta.
+//! integers by the sign of the permutation which sorts them, zero for a
+//! repeated index), the facts of an integer, the powers of a delta.
 
 use crate::core::add::sub;
 use crate::core::assumptions::{FactList, Predicate};
@@ -12,7 +12,7 @@ use crate::core::expr::{is, is_true};
 use crate::core::parameters::evaluate;
 use crate::core::sorting::sort_key;
 use crate::error::PolyResult;
-use crate::numbers::{denom, numer, Int, Rat};
+use crate::numbers::{denom, numer, Int};
 
 fn node(f: Function, args: Vec<Basic>) -> Basic {
     Basic::new(Head::Function(f), args)
@@ -31,24 +31,23 @@ fn kronecker_eval(i: &Basic, j: &Basic) -> PolyResult<Basic> {
     Ok(node(Function::KroneckerDelta, vec![i.clone(), j.clone()]))
 }
 
-/// The Levi-Civita symbol of integers (`eval_levicivita`).
-pub fn eval_levicivita(args: &[Int]) -> PolyResult<Basic> {
-    let mut value: Rat = Rat::ONE;
-    let mut factorial: Int = Int::ONE;
-    for i in 0..args.len() {
-        if i > 0 {
-            factorial *= Int::from(i);
+/// The Levi-Civita symbol of integers: the sign of the permutation which
+/// sorts them, 0 when two are equal (`eval_levicivita`). (SymPy has the
+/// product of the differences over the product of the factorials, equal to the
+/// sign for consecutive integers only: `LeviCivita(1, 2, 4)` was 3.)
+pub fn eval_levicivita(args: &[Int]) -> Basic {
+    let mut value: i64 = 1;
+    for (i, a) in args.iter().enumerate() {
+        for b in &args[i + 1..] {
+            if a == b {
+                return Basic::zero();
+            }
+            if b < a {
+                value = -value;
+            }
         }
-        let mut inner: Int = Int::ONE;
-        for j in i + 1..args.len() {
-            inner *= &args[j] - &args[i];
-        }
-        value *= Rat::from(inner) / Rat::from(factorial.clone());
     }
-    if denom(&value) == Int::ONE {
-        return Ok(Basic::integer(numer(&value)));
-    }
-    Basic::rational(numer(&value), denom(&value))
+    Basic::int(value)
 }
 
 fn levicivita_eval(args: &[Basic]) -> PolyResult<Basic> {
@@ -57,7 +56,7 @@ fn levicivita_eval(args: &[Basic]) -> PolyResult<Basic> {
         .filter_map(|a| a.as_rational().filter(|v| denom(v) == Int::ONE).map(numer))
         .collect();
     if integers.len() == args.len() {
-        return eval_levicivita(&integers);
+        return Ok(eval_levicivita(&integers));
     }
     let mut distinct: Vec<&Basic> = Vec::new();
     for a in args {

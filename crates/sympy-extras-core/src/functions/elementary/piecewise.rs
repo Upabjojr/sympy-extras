@@ -612,6 +612,14 @@ pub fn piecewise_power(base: &Basic, exp: &Basic) -> PolyResult<Basic> {
     map_expressions(base, &|e: &Basic| crate::core::power::pow(e, exp))
 }
 
+/// Whether one of the conditions of `pw` is known to hold everywhere
+/// (`_covers_everything`).
+fn covers_everything(pw: &Basic) -> bool {
+    let conditions: Vec<Basic> = pw.args().iter().map(|p| pair_cond(p).clone()).collect();
+    let is_true = |c: &Basic| matches!(c.head(), Head::BooleanTrue);
+    conditions.iter().any(is_true) || is_true(&crate::core::logic::or_(&conditions))
+}
+
 /// The facts all the expressions agree on (`_eval_facts`).
 pub fn piecewise_facts(e: &Basic) -> FactList {
     use Predicate as P;
@@ -639,8 +647,14 @@ pub fn piecewise_facts(e: &Basic) -> FactList {
         P::zero,
         P::commutative,
     ];
-    let sub_facts: Vec<_> = e.args().iter().map(|p| facts_of(pair_expr(p))).collect();
     let mut facts: FactList = FactList::new();
+    if !covers_everything(e) {
+        // nan where no condition holds (not SymPy's: Piecewise((0, x < -3)).is_zero was True, and simplify
+        // replaced it by 0)
+        facts.set(P::commutative, true);
+        return facts;
+    }
+    let sub_facts: Vec<_> = e.args().iter().map(|p| facts_of(pair_expr(p))).collect();
     for name in AGREEING {
         let values: Vec<Option<bool>> = sub_facts.iter().map(|s| s.get(&name).copied()).collect();
         if values.iter().all(|v| *v == Some(true)) {

@@ -199,7 +199,9 @@ pub fn eval_derivative(f: Function, e: &Basic, s: &Basic) -> PolyResult<Option<B
     use crate::core::mul::mul;
     use crate::core::power::pow;
     use elementary::complexes as c;
-    let a: &Basic = &e.args()[0];
+    let Some(a) = e.args().first() else {
+        return Ok(None); // (LeviCivita(), Max())
+    };
     let i: Basic = Basic::imaginary_unit();
     let unevaluated = || derivative_node(e, &[(s.clone(), 1)]);
     Ok(Some(match f {
@@ -363,11 +365,167 @@ pub fn regular_form(e: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
     }
 }
 
-/// The evaluating function of a function head (`cls.apply`).
-/// `args` are the arguments of the node (two for `atan2`, one otherwise).
+/// The least and the greatest number of arguments of the evaluating function
+/// of the head `f`; `None` for any number (`Max`, `Min`, `LeviCivita`).
+pub fn arity(f: Function) -> Option<(usize, usize)> {
+    use Function as F;
+    if special::hyperrep::is_hyperrep(f) {
+        let n: usize = special::hyperrep::hyperrep_arity(f);
+        return Some((n, n));
+    }
+    Some(match f {
+        F::Max | F::Min | F::LeviCivita => return None,
+        // log(x, b) = log(x)/log(b)
+        F::Log
+        | F::LambertW
+        | F::DiracDelta
+        | F::Heaviside
+        | F::EllipticE
+        | F::Zeta
+        | F::DirichletEta
+        | F::Stieltjes
+        | F::Fibonacci
+        | F::Harmonic
+        | F::Bernoulli
+        | F::Euler
+        | F::Bell
+        | F::Genocchi
+        | F::DivisorSigma
+        | F::UDivisorSigma
+        | F::Tribonacci
+        | F::Beta => (1, 2),
+        F::EllipticPi => (2, 3),
+        F::Atan2
+        | F::Mod
+        | F::PeriodicArgument
+        | F::PrincipalBranch
+        | F::Binomial
+        | F::RisingFactorial
+        | F::FallingFactorial
+        | F::PolyGamma
+        | F::Legendre
+        | F::ChebyshevT
+        | F::ChebyshevU
+        | F::Hermite
+        | F::Laguerre
+        | F::HermiteProb
+        | F::BesselJ
+        | F::BesselY
+        | F::BesselI
+        | F::BesselK
+        | F::Hankel1
+        | F::Hankel2
+        | F::BesselIs
+        | F::BesselKs
+        | F::SphericalJ
+        | F::SphericalY
+        | F::SphericalHankel1
+        | F::SphericalHankel2
+        | F::EllipticF
+        | F::LowerGamma
+        | F::UpperGamma
+        | F::MultiGamma
+        | F::PolyLog
+        | F::KroneckerDelta
+        | F::LegendreSymbol
+        | F::JacobiSymbol
+        | F::KroneckerSymbol
+        | F::Erf2
+        | F::Erf2inv
+        | F::Expint => (2, 2),
+        F::SingularityFunction
+        | F::AssocLaguerre
+        | F::Gegenbauer
+        | F::AssocLegendre
+        | F::MarcumQ
+        | F::MathieuS
+        | F::MathieuC
+        | F::MathieuSPrime
+        | F::MathieuCPrime
+        | F::LerchPhi
+        | F::Coeff
+        | F::QPochhammer => (3, 3),
+        F::Ynm | F::Znm | F::Jacobi | F::BetaInc | F::BetaIncRegularized => (4, 4),
+        F::AppellF1 => (6, 6),
+        _ => (1, 1),
+    })
+}
+
+/// Whether the class of the head `f` has nodes of `n` arguments
+/// (`cls.variadic or n in cls.nargs`).
+pub fn is_node_arity(f: Function, n: usize) -> bool {
+    match f {
+        Function::Log => n == 1,
+        Function::Heaviside => n == 2,
+        _ => arity(f).map_or(true, |(least, most)| least <= n && n <= most),
+    }
+}
+
+/// The error of a call of the function `name`, which takes from `least` to
+/// `most` arguments, with `given` ones: Python's `TypeError`.
+pub fn wrong_number_of_arguments(name: &str, bounds: (usize, usize), given: usize) -> crate::error::PolyError {
+    let plural = |n: usize| if n == 1 { "" } else { "s" };
+    let (least, most) = bounds;
+    crate::error::PolyError::Type(if given < least {
+        let missing: usize = least - given;
+        format!(
+            "{}() missing {} required positional argument{}",
+            name,
+            missing,
+            plural(missing)
+        )
+    } else {
+        let accepted: String = if least == most {
+            format!("{} positional argument{}", most, plural(most))
+        } else {
+            format!("from {} to {} positional arguments", least, most)
+        };
+        let were: &str = if given == 1 { "was" } else { "were" };
+        format!("{}() takes {} but {} {} given", name, accepted, given, were)
+    })
+}
+
+/// The error of `f` applied to `args`, a number of them which it does not
+/// take: a `TypeError`, or the `ValueError` of the classes whose `eval`
+/// unpacks its arguments first.
+fn arity_error(f: Function, args: &[Basic], bounds: (usize, usize)) -> crate::error::PolyError {
+    match f {
+        Function::Abs | Function::RisingFactorial | Function::FallingFactorial | Function::Erfs => {
+            crate::error::value_error(if args.len() > bounds.1 {
+                format!("too many values to unpack (expected {})", bounds.1)
+            } else {
+                format!(
+                    "not enough values to unpack (expected {}, got {})",
+                    bounds.0,
+                    args.len()
+                )
+            })
+        }
+        _ => {
+            if f == Function::DiracDelta && args.len() > bounds.1 {
+                // the order is looked at before the number of the arguments
+                if let Err(e) = special::delta_functions::delta_function(f, &args[..bounds.1]) {
+                    return e;
+                }
+            }
+            wrong_number_of_arguments(f.name(), bounds, args.len())
+        }
+    }
+}
+
+/// The evaluating function of a function head (`cls.apply`) at the arguments
+/// `args`; a wrong number of them is an error (see [`arity`]).
 pub fn apply_function(f: Function, args: &[Basic]) -> PolyResult<Basic> {
     use crate::error::PolyError;
+    if let Some((least, most)) = arity(f) {
+        if args.len() < least || args.len() > most {
+            return Err(arity_error(f, args, (least, most)));
+        }
+    }
     let wrong_number = |f: Function, n: usize| PolyError::Type(format!("{} does not take {} arguments", f.name(), n));
+    if f == Function::Log && args.len() == 2 {
+        return elementary::exponential::log_base(&args[0], &args[1]);
+    }
     if f == Function::LambertW {
         return elementary::exponential::lambertw(&args[0], args.get(1));
     }

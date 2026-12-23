@@ -768,6 +768,10 @@ fn polygamma_harmonic(_e: &Basic, a: &[Basic], _h: &RewriteHints) -> O {
         if yes(n, Predicate::zero) {
             return Ok(Some(sub(&harmonic(&zm, None)?, &Basic::euler_gamma())?));
         }
+        if !yes(n, Predicate::positive) {
+            // (SymPy goes on: the factorial has a pole at -2, and zeta(n + 1) one at n = 0)
+            return Ok(None);
+        }
         let n1: Basic = add(&[n.clone(), one()])?;
         let d: Basic = sub(&zeta(&n1, None)?, &harmonic(&zm, Some(&n1))?)?;
         return Ok(Some(mul(&[pow(&int(-1), &n1)?, factorial(n)?, d])?));

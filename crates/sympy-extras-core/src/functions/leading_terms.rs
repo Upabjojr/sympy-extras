@@ -109,15 +109,47 @@ fn arg_of(f: &Basic, i: usize) -> Basic {
     f.args()[i].clone()
 }
 
+/// The branch whose value at `arg0` is the limit of `LambertW(arg, k)` at
+/// `x = 0` from the side `cdir`: `k`, or for an `arg0` on the cut (`(-oo,
+/// -1/E)` for `k = 0`, `(-oo, 0)` for the others) with `arg` below it the
+/// next one, `k - 1` (`-1` for `k = 1` on `(-1/E, 0)`; Corless et al., On the
+/// Lambert W function, 1996, section 4) (`lambertw_branch`).
+pub(crate) fn lambertw_branch(arg: &Basic, k: &Basic, arg0: &Basic, x: &Basic, cdir: &Basic) -> R {
+    let shifted: Basic = a2(arg0, &d2(&int(1), &Basic::e())?)?;
+    let beyond: bool = yes(&shifted, Predicate::negative);
+    if yes(k, Predicate::zero) {
+        if !beyond {
+            return Ok(k.clone());
+        }
+    } else if !yes(arg0, Predicate::negative) {
+        return Ok(k.clone());
+    }
+    let Some(side) =
+        crate::core::series_inverse::approach_side(arg, x, cdir, crate::functions::elementary::complexes::im)?
+    else {
+        return Err(not_implemented(format!(
+            "the side of the branch cut of LambertW({}, {}) is not known",
+            arg, k
+        )));
+    };
+    if side >= 0 {
+        return Ok(k.clone());
+    }
+    if *k == int(1) && !beyond {
+        return Ok(int(-1));
+    }
+    s2(k, &int(1))
+}
+
 fn lambertw(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
+    let undefined = |e: &Basic| {
+        e.preorder()
+            .iter()
+            .any(|t| matches!(t.head(), Head::NaN | Head::ComplexInfinity))
+    };
     if f.args().len() == 1 {
         let arg: Basic = arg_of(f, 0);
         let mut arg0: Basic = crate::polys::polytools::cancel(&at_zero(&arg, x, cdir)?, &[])?;
-        let undefined = |e: &Basic| {
-            e.preorder()
-                .iter()
-                .any(|t| matches!(t.head(), Head::NaN | Head::ComplexInfinity))
-        };
         if !yes(&arg0, Predicate::finite) || undefined(&arg0) {
             // not SymPy's, which gave LambertW(zoo) for LambertW(1/x) and LambertW(nan) for LambertW(exp(1/x)):
             // at an infinite argument LambertW(z) = log(z) - log(log(z)) + o(1), whose leading term is that of
@@ -139,9 +171,24 @@ fn lambertw(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
             }
         }
         if is(&arg0, Predicate::zero) != Some(true) {
-            return same(f, vec![arg0]);
+            // (SymPy has the value from above on the cut for both sides)
+            let k: Basic = lambertw_branch(&arg, &int(0), &arg0, x, cdir)?;
+            return if yes(&k, Predicate::zero) {
+                same(f, vec![arg0])
+            } else {
+                same(f, vec![arg0, k])
+            };
         }
         return lead0(&arg, x);
+    }
+    // (SymPy's method returns None for two arguments: Expr.as_leading_term raises)
+    let (arg, k) = (arg_of(f, 0), arg_of(f, 1));
+    if !k.has(x) {
+        let arg0: Basic = crate::polys::polytools::cancel(&at_zero(&arg, x, cdir)?, &[])?;
+        if is(&arg0, Predicate::finite) != Some(false) && !yes(&arg0, Predicate::zero) && !undefined(&arg0) {
+            let branch: Basic = lambertw_branch(&arg, &k, &arg0, x, cdir)?;
+            return same(f, vec![arg0, branch]);
+        }
     }
     Err(not_implemented(format!("as_leading_term({}, {})", f, x)))
 }
@@ -262,6 +309,13 @@ fn erf_like(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic, kind: Func
         Function::Erfc => {
             if yes(&arg0, Predicate::zero) {
                 return Ok(int(1));
+            }
+            if matches!(arg0.head(), Head::Infinity) {
+                // (DLMF 7.12.1; SymPy has 0, the value at oo)
+                return d2(
+                    &crate::functions::elementary::exponential::exp(&neg(&pw(&arg_of(f, 0), &int(2))?)?)?,
+                    &m2(&sqrt(&pi())?, &arg)?,
+                );
             }
             same(f, vec![arg0])
         }
@@ -515,6 +569,22 @@ fn bessel_ji(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic, modified:
         return Ok(f.clone());
     };
     if yes(&ex, Predicate::positive) {
+        if yes(&nu, Predicate::integer) && is(&nu, Predicate::negative) != Some(false) {
+            // not SymPy's, which has the pole of gamma(nu + 1) there: 0 for nu = -2
+            if !yes(&nu, Predicate::negative) {
+                return Err(not_implemented(format!(
+                    "Cannot proceed without knowing the sign of {}.",
+                    nu
+                )));
+            }
+            let sign: Basic = if modified { int(1) } else { pw(&int(-1), &nu)? };
+            let opposite: Basic = neg(&nu)?;
+            let denominator: Basic = m2(
+                &pw(&int(2), &opposite)?,
+                &crate::functions::special::gamma_functions::gamma(&s2(&int(1), &nu)?)?,
+            )?;
+            return d2(&m2(&sign, &pw(&lead_, &opposite)?)?, &denominator);
+        }
         let denominator: Basic = m2(
             &pw(&int(2), &nu)?,
             &crate::functions::special::gamma_functions::gamma(&a2(&nu, &int(1))?)?,
@@ -650,26 +720,57 @@ fn bessel_k(f: &Basic, x: &Basic, logx: Option<&Basic>) -> R {
 
 fn singularity(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
     let (z, a, n) = (arg_of(f, 0), arg_of(f, 1), arg_of(f, 2));
-    let shift: Basic = subs0(&s2(&z, &a)?, x)?;
-    if yes(&n, Predicate::negative) {
+    if yes(&n, Predicate::negative) && yes(&n, Predicate::integer) {
         return Ok(int(0));
     }
+    if !singularity_positive(f, x, cdir)? {
+        return Ok(int(0));
+    }
+    lead(&pw(&s2(&z, &a)?, &n)?, x, logx, cdir)
+}
+
+/// Whether the singularity function `<z - a>**n` is the power near `x = 0`,
+/// and not 0. SymPy looks at the side for `n = 0` only, and there at `cdir`
+/// without the sign of `z - a` (the leading term of `<x + l - l>**1` is 0 for
+/// it), and takes 0 for a shift of unknown sign (`singularity_positive`).
+pub(crate) fn singularity_positive(f: &Basic, x: &Basic, cdir: &Basic) -> PolyResult<bool> {
+    let d: Basic = s2(&arg_of(f, 0), &arg_of(f, 1))?;
+    let shift: Basic = subs0(&d, x)?;
     if yes(&shift, Predicate::zero) {
-        // at the singular point the side decides: <d>**n is d**n where d
-        // is positive and 0 where it is negative
-        let d: Basic = s2(&z, &a)?;
-        if !singularity_side_positive(&d, x, cdir)? {
-            return Ok(int(0));
-        }
-        if yes(&n, Predicate::zero) {
-            return Ok(int(1));
-        }
-        return crate::core::series::as_leading_term(&pw(&d, &n)?, std::slice::from_ref(x), logx, cdir);
+        return singularity_side_positive(&d, x, cdir);
     }
     if yes(&shift, Predicate::positive) {
-        return pw(&shift, &n);
+        return Ok(true);
     }
-    Ok(int(0))
+    if yes(&shift, Predicate::negative) {
+        return Ok(false);
+    }
+    Err(not_implemented(format!("the sign of {} is not known", shift)))
+}
+
+/// The leading term of `Heaviside` (own code: SymPy has none,
+/// `NotImplementedError`) (`_heaviside`).
+fn heaviside(f: &Basic, x: &Basic, cdir: &Basic) -> R {
+    let arg: Basic = arg_of(f, 0);
+    let shift: Basic = at_zero(&arg, x, cdir)?;
+    let unknown = || not_implemented(format!("as_leading_term({}, {})", f, x));
+    if yes(&shift, Predicate::zero) {
+        let side: Option<i64> =
+            crate::core::series_inverse::approach_side(&arg, x, cdir, crate::functions::elementary::complexes::re)?;
+        return match side {
+            None => Err(unknown()),
+            Some(0) => Ok(arg_of(f, 1)),
+            Some(1) => Ok(int(1)),
+            Some(_) => Ok(int(0)),
+        };
+    }
+    if yes(&shift, Predicate::positive) {
+        return Ok(int(1));
+    }
+    if yes(&shift, Predicate::negative) {
+        return Ok(int(0));
+    }
+    Err(unknown())
 }
 
 /// Whether `d`, which vanishes at `x = 0`, is positive on the side of
@@ -730,6 +831,9 @@ pub fn leading_term_rule(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basi
         "BesselY" => bessel_y(f, x, logx, cdir)?,
         "BesselK" => bessel_k(f, x, logx)?,
         "SingularityFunctionNode" => singularity(f, x, logx, cdir)?,
+        // (in the table of the Python as well, whose _SYMPY_OWN_LEADING_TERM has no Heaviside: the generic
+        // rule answers there and here)
+        "Heaviside" => heaviside(f, x, cdir)?,
         "PolyLog" => {
             // SymPy's rule of functions, but where the argument is infinite: the function is not bounded
             // there (polylog(s, -t) grows like -log(t)**s/gamma(s + 1)) and was its own leading term; the

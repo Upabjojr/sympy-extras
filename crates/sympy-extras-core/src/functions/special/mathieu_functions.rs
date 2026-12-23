@@ -96,9 +96,17 @@ pub fn mathieu_fdiff(f: Function, e: &Basic, argindex: usize) -> PolyResult<Basi
     Ok(crate::core::function::subs_fdiff(e, argindex))
 }
 
-/// The conjugate (`MathieuBase._eval_conjugate`): of every argument.
+/// The conjugate (`MathieuBase._eval_conjugate`): of every argument; `None`
+/// for the functions which are not even in `sqrt(a)` where `a` may be on the
+/// cut of the root: `mathieus(a, 0, z)` is `sin(sqrt(a)*z)` (SymPy conjugates
+/// `mathieus(-1, q, z)` to itself, and it is imaginary for a real `z`).
 pub fn mathieu_conjugate(f: Function, e: &Basic) -> PolyResult<Option<Basic>> {
     use crate::functions::elementary::complexes::conjugate;
+    if matches!(f, Function::MathieuS | Function::MathieuSPrime)
+        && !crate::core::expr::is_false(&e.args()[0], Predicate::extended_negative)
+    {
+        return Ok(None);
+    }
     let mut args: Vec<Basic> = Vec::new();
     for a in e.args() {
         args.push(conjugate(a)?);

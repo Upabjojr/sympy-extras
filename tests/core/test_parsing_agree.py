@@ -61,7 +61,7 @@ def test_function_names(rust: Any, evaluate: bool) -> None:
             text = '%s(%s)' % (name, args)
             expected = _normalized(outcome(lambda: parse(text, evaluate)))
             if expected.startswith('ERROR') if isinstance(expected, str) else False:
-                continue  # a wrong number of arguments: the Rust heads do not check it
+                continue  # a wrong number of arguments: test_function_arity_agree.py
             got = outcome(lambda: rc.logic_call('parse', [Symbol(text), true if evaluate else false]))
             if got == 'SKIP' and expected != 'SKIP':
                 continue

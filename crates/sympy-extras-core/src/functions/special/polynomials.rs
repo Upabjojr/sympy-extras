@@ -363,7 +363,9 @@ fn eval(f: Function, args: &[Basic]) -> PolyResult<Option<Basic>> {
             _ => {
                 let alpha: &Basic = &args[1];
                 if is_zero {
-                    Some(binomial(&add(&[n.clone(), alpha.clone()])?, alpha)?)
+                    // (SymPy has binomial(n + alpha, alpha), 0 for a negative integer alpha: the value at n = 1,
+                    // alpha = -2 is -1)
+                    Some(binomial(&add(&[n.clone(), alpha.clone()])?, n)?)
                 } else if infinity && is_true(n, Predicate::positive) {
                     Some(mul(&[pow(&Basic::negative_one(), n)?, Basic::oo()])?)
                 } else if matches!(x.head(), Head::NegativeInfinity) && is_true(n, Predicate::positive) {
@@ -374,7 +376,6 @@ fn eval(f: Function, args: &[Basic]) -> PolyResult<Option<Basic>> {
             }
         });
     };
-    let refuse = || value_error(format!("The index n must be nonnegative integer (got {})", n));
     Ok(Some(match f {
         Function::Legendre => {
             let order: i64 = if order < 0 { -order - 1 } else { order };
@@ -396,7 +397,9 @@ fn eval(f: Function, args: &[Basic]) -> PolyResult<Option<Basic>> {
         }
         Function::Hermite => {
             if order < 0 {
-                return Err(refuse());
+                // Hermite's function, not a polynomial (SymPy raises a ValueError: the derivative
+                // 2*n*hermite(n - 1, x) could not be taken at n = 0)
+                return Ok(None);
             }
             as_expr(&hermite_coefficients(order)?, x)?
         }
@@ -409,7 +412,9 @@ fn eval(f: Function, args: &[Basic]) -> PolyResult<Option<Basic>> {
         }
         _ => {
             if order < 0 {
-                return Err(refuse());
+                // the value of gamma(n + alpha + 1)/(gamma(n + 1)*gamma(alpha + 1))*1F1(-n; alpha + 1; x) (SymPy
+                // raises a ValueError: the derivative -assoc_laguerre(n - 1, alpha + 1, x) could not be taken at n = 0)
+                return Ok(vanishing_degree(&add(&[args[1].clone(), n.clone(), one])?));
             }
             as_expr(&laguerre_coefficients(order, &args[1])?, x)?
         }
@@ -652,6 +657,17 @@ fn derivative_coefficients(coefficients: &Coefficients, order: i64) -> PolyResul
     Ok(result)
 }
 
+/// `gamma(top)/gamma(n + 1)` at a negative integer `n`: 0, but where
+/// `gamma(top)` may have a pole as well (`laguerre(-1, x)` is `exp(x)`):
+/// `None` there (`_vanishing_degree`).
+fn vanishing_degree(top: &Basic) -> Option<Basic> {
+    if is_true(top, Predicate::positive) || crate::core::expr::is_false(top, Predicate::integer) {
+        Some(Basic::zero())
+    } else {
+        None
+    }
+}
+
 fn jacobi_eval(args: &[Basic]) -> PolyResult<Option<Basic>> {
     use crate::functions::combinatorial::factorials::{factorial, rf};
     use crate::functions::special::gamma_functions::gamma;
@@ -681,9 +697,16 @@ fn jacobi_eval(args: &[Basic]) -> PolyResult<Option<Basic>> {
         }
     }
     let numbers: bool = crate::core::assumptions::is_number(n) && crate::core::assumptions::is_number(x);
-    if *b == neg(a)? && !n.is_integer_value() && !(numbers && !between_cuts(x)?) {
+    if *b == neg(a)?
+        && !n.is_integer_value()
+        && *x != one
+        && *x != Basic::negative_one()
+        && !is_true(x, Predicate::infinite)
+        && !(numbers && !between_cuts(x)?)
+    {
         // (Ferrers' function is the one between -1 and 1, infinite at the ends: in SymPy jacobi(4, 3/2, -3/2, -1) is
-        // 0, not -5/128, and jacobi(0, 1, -1, x) an error. The polynomial, below, for a degree which is a number)
+        // 0, not -5/128, jacobi(n, a, -a, 1) a product of zoo**a, and jacobi(0, 1, -1, x) an error. The polynomial,
+        // below, for a degree which is a number)
         let half_a: Basic = div(a, &int(2))?;
         let ratio: Basic = div(
             &gamma(&add(&[n.clone(), a.clone(), one.clone()])?)?,
@@ -720,12 +743,16 @@ fn jacobi_eval(args: &[Basic]) -> PolyResult<Option<Basic>> {
             return Ok(Some(div(&rf(&add(&[a.clone(), one])?, n)?, &factorial(n)?)?));
         }
         if matches!(x.head(), Head::Infinity) && is_true(n, Predicate::positive) {
-            let total: Basic = add(&[a.clone(), b.clone(), mul(&[int(2), n.clone()])?])?;
-            if is_true(&total, Predicate::integer) {
-                return Err(value_error("Error. a + b + 2*n should not be an integer.".to_string()));
+            // the leading coefficient is rf(a + b + n + 1, n)/(2**n*n!), which vanishes when a + b is a negative
+            // integer above -2*n - 1 (SymPy raises a ValueError for every integer a + b + 2*n)
+            let total: Basic = add(&[a.clone(), b.clone(), n.clone(), one])?;
+            if is_true(&total, Predicate::positive) {
+                return Ok(Some(Basic::oo()));
             }
-            let top: Basic = rf(&add(&[a.clone(), b.clone(), n.clone(), one])?, n)?;
-            return Ok(Some(mul(&[top, Basic::oo()])?));
+            if is_true(&add(&[a.clone(), b.clone()])?, Predicate::integer) {
+                return Ok(None);
+            }
+            return Ok(Some(mul(&[rf(&total, n)?, Basic::oo()])?));
         }
         return Ok(None);
     }
@@ -733,10 +760,8 @@ fn jacobi_eval(args: &[Basic]) -> PolyResult<Option<Basic>> {
         return Ok(None);
     };
     if order < 0 {
-        return Err(value_error(format!(
-            "Cannot generate Jacobi polynomial of degree {}",
-            n
-        )));
+        // (as assoc_laguerre; SymPy raises a ValueError)
+        return Ok(vanishing_degree(&add(&[a.clone(), n.clone(), one])?));
     }
     Ok(Some(as_expr(&jacobi_coefficients(order, a, b)?, x)?))
 }
@@ -850,15 +875,58 @@ fn between_cuts(x: &Basic) -> PolyResult<bool> {
     Ok(is_true(&sub(&Basic::one(), &pow(x, &int(2))?)?, Predicate::positive))
 }
 
+/// `assoc_legendre(n, -m, x)` for `0 <= n < m`, not a multiple of the
+/// function of the order `m` (which is 0): `((1 - x)/(1 + x))**(m/2)/m!*2F1(-n,
+/// n + 1; m + 1; (1 - x)/2)` (DLMF 14.3.1), a finite sum. SymPy raises a
+/// `ValueError`, also for the derivative of `assoc_legendre(n, -1, x)` at `n =
+/// 1`. The power is written `(1 - x**2)**(m/2)/(1 + x)**m`, as in the other
+/// functions (`_legendre_below_the_degree`).
+fn legendre_below_the_degree(n: i64, m: i64, x: &Basic) -> PolyResult<Option<Basic>> {
+    use crate::functions::combinatorial::factorials::{factorial, rf};
+    if *x == Basic::negative_one() {
+        return Ok(Some(Basic::zoo()));
+    }
+    if matches!(x.head(), Head::NaN) {
+        return Ok(Some(Basic::nan()));
+    }
+    if crate::core::expr::is_false(x, Predicate::finite) {
+        return Ok(None);
+    }
+    let one: Basic = Basic::one();
+    let half: Basic = div(&sub(&one, x)?, &int(2))?;
+    let mut terms: Vec<Basic> = Vec::new();
+    for k in 0..=n {
+        crate::timeout::check()?;
+        let bottom: Basic = mul(&[rf(&int(m + 1), &int(k))?, factorial(&int(k))?])?;
+        terms.push(mul(&[
+            rf(&int(-n), &int(k))?,
+            rf(&int(n + 1), &int(k))?,
+            pow(&half, &int(k))?,
+            div(&one, &bottom)?,
+        ])?);
+    }
+    Ok(Some(mul(&[
+        pow(&sub(&one, &pow(x, &int(2))?)?, &rational(m, 2)?)?,
+        pow(&add(&[one.clone(), x.clone()])?, &int(-m))?,
+        div(&one, &factorial(&int(m))?)?,
+        add(&terms)?,
+    ])?))
+}
+
 fn assoc_legendre_eval(args: &[Basic]) -> PolyResult<Option<Basic>> {
     use crate::core::symbol::Dummy;
     use crate::functions::combinatorial::factorials::factorial;
     use crate::functions::special::gamma_functions::gamma;
     let one: Basic = Basic::one();
     let (n, m, x) = (&args[0], &args[1], &args[2]);
-    if could_extract_minus_sign(m) && !crate::core::expr::is_false(m, Predicate::integer) {
+    if let (Some(degree), Some(negated)) = (integer(n)?, integer(&neg(m)?)?) {
+        if degree >= 0 && negated > degree {
+            return legendre_below_the_degree(degree, negated, x);
+        }
+    }
+    if could_extract_minus_sign(m) && is_true(m, Predicate::integer) {
         // (an integer order: DLMF 14.9.3 has a term in the function of the second kind for another one, where SymPy's
-        // value was wrong, or zoo at a pole of the factorials)
+        // value was wrong, or zoo at a pole of the factorials; an order of unknown integrality is left)
         let minus_m: Basic = neg(m)?;
         let ratio: Basic = div(&factorial(&add(&[m.clone(), n.clone()])?)?, &factorial(&sub(n, m)?)?)?;
         return Ok(Some(lmul(&[
@@ -880,16 +948,12 @@ fn assoc_legendre_eval(args: &[Basic]) -> PolyResult<Option<Basic>> {
         return Ok(None);
     };
     if nn < 0 {
-        return Err(value_error(format!(
-            "assoc_legendre : 1st index must be nonnegative integer (got {})",
-            n
-        )));
+        // DLMF 14.9.5 (SymPy raises a ValueError, and the derivative in x could not be taken at n = 0)
+        return Ok(Some(assoc_legendre(&int(-nn - 1), m, x)?));
     }
-    if mm.abs() > nn {
-        return Err(value_error(format!(
-            "assoc_legendre : abs('2nd index') must be <= '1st index' (got {}, {})",
-            n, m
-        )));
+    if mm > nn {
+        // the derivative of the order m of a polynomial of the degree n
+        return Ok(Some(Basic::zero()));
     }
     // SymPy builds the function in a dummy and substitutes x
     let order: i64 = mm.abs();
@@ -925,7 +989,7 @@ fn hermite_prob_eval(args: &[Basic]) -> PolyResult<Option<Basic>> {
         return Ok(None);
     };
     if order < 0 {
-        return Ok(None); // SymPy builds a ValueError without raising it: the node stays
+        return Ok(None); // (as for hermite; SymPy builds a ValueError without raising it)
     }
     Ok(Some(as_expr(&hermite_prob_coefficients(order)?, x)?))
 }

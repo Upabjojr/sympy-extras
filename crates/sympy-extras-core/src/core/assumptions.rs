@@ -1618,8 +1618,8 @@ fn function_facts(e: &Basic, f: super::basic::Function, numeric: bool) -> (FactL
         | super::basic::Function::LerchPhi
         | super::basic::Function::RiemannXi
         | super::basic::Function::Stieltjes) => crate::functions::special::zeta_functions::zeta_facts(g, e.args()),
-        super::basic::Function::DiracDelta | super::basic::Function::Heaviside => {
-            crate::functions::special::delta_functions::delta_facts()
+        g @ (super::basic::Function::DiracDelta | super::basic::Function::Heaviside) => {
+            crate::functions::special::delta_functions::delta_facts(g, e.args())
         }
         g @ (super::basic::Function::Max | super::basic::Function::Min) => {
             crate::functions::elementary::miscellaneous::minmax_facts(g, e.args())

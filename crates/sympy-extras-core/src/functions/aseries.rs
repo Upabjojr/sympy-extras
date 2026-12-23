@@ -212,8 +212,11 @@ fn fresnel_aseries(f: &Basic, is_s: bool, n: i64, args0: &[Basic], x: &Basic) ->
     if !matches!(point.head(), Head::Infinity | Head::NegativeInfinity) {
         return Err(default(f, args0));
     }
-    let z: &Basic = &f.args()[0];
     let two: Basic = int(2);
+    let scale: Basic = pw(&d2(&two, &Basic::pi())?, &Basic::half())?;
+    // (S1 at z/scale: SymPy puts scale*x for x in the series instead, right for a multiple of 1/x only, and
+    // fresnels(x + 1) had another phase)
+    let z: &Basic = &d2(&f.args()[0], &scale)?;
     let mut p: Vec<Basic> = Vec::new();
     for k in 0..n {
         if 4 * k + 3 >= n {
@@ -242,7 +245,6 @@ fn fresnel_aseries(f: &Basic, is_s: bool, n: i64, args0: &[Basic], x: &Basic) ->
         ])?;
         q.push(d2(&top, &bottom)?);
     }
-    let scale: Basic = pw(&d2(&two, &Basic::pi())?, &Basic::half())?;
     let sign: i64 = if is_s { -1 } else { 1 };
     let p: Vec<Basic> = p
         .iter()
@@ -263,10 +265,9 @@ fn fresnel_aseries(f: &Basic, is_s: bool, n: i64, args0: &[Basic], x: &Basic) ->
         &m2(&cointegrand, &crate::core::add::add(&q)?)?,
     )?;
     let s_value: Basic = if is_oo(point) { int(1) } else { int(-1) };
-    let moved: Basic = crate::core::subs::subs(&series, x, &m2(&scale, x)?)?;
     crate::core::add::add(&[
         m2(&s_value, &Basic::half())?,
-        moved,
+        series,
         order_in(&pw(&pw(z, &int(n))?, &int(-1))?, x)?,
     ])
 }
@@ -386,9 +387,11 @@ fn erf_aseries(f: &Basic, n: i64, args0: &[Basic], x: &Basic) -> R {
 
 // PORTED FROM SYMPY: sympy/functions/special/error_functions.py:erfi._eval_aseries
 fn erfi_aseries(f: &Basic, n: i64, args0: &[Basic], x: &Basic) -> R {
-    if !is_oo(&args0[0]) {
+    if !matches!(args0[0].head(), Head::Infinity | Head::NegativeInfinity) {
         return Err(default(f, args0));
     }
+    // (the function is odd; SymPy has the expansion at oo only)
+    let sign: i64 = if is_oo(&args0[0]) { -1 } else { 1 };
     let z: &Basic = &f.args()[0];
     let mut terms: Vec<Basic> = Vec::new();
     for k in 0..n {
@@ -403,7 +406,7 @@ fn erfi_aseries(f: &Basic, n: i64, args0: &[Basic], x: &Basic) -> R {
         &pw(&Basic::pi(), &Basic::half())?,
     )?;
     a2(
-        &m2(&int(-1), &Basic::atom(Head::ImaginaryUnit))?,
+        &m2(&int(sign), &Basic::atom(Head::ImaginaryUnit))?,
         &m2(&gauss, &crate::core::add::add(&terms)?)?,
     )
 }
@@ -567,15 +570,10 @@ fn lowergamma_aseries(f: &Basic, n: i64, args0: &[Basic], x: &Basic) -> R {
 // PORTED FROM SYMPY: sympy/functions/special/bessel.py:besseli._eval_aseries (the sum)
 fn bessel_terms(nu: &Basic, z: &Basic, n: i64, x: &Basic, base: i64) -> PolyResult<(Vec<Basic>, Basic)> {
     use crate::functions::combinatorial::factorials::{factorial, rf};
-    let half = |numerator: &Basic| -> R {
-        if !matches!(numerator.head(), Head::Rational { .. }) {
-            return Err(PolyError::Type(format!("invalid input: {}", numerator)));
-        }
-        d2(numerator, &int(2))
-    };
-    // (1/2 - nu)_k (DLMF 10.40.1-2; SymPy has (nu - 1/2)_k)
-    let lower: Basic = half(&s2(&Basic::one(), &m2(&int(2), nu)?)?)?;
-    let upper: Basic = half(&a2(&m2(&int(2), nu)?, &Basic::one())?)?;
+    // (1/2 - nu)_k (DLMF 10.40.1-2; SymPy has (nu - 1/2)_k, and Rational(2*nu - 1, 2), a TypeError for a symbolic
+    // order)
+    let lower: Basic = s2(&Basic::half(), nu)?;
+    let upper: Basic = a2(&Basic::half(), nu)?;
     let mut s: Vec<Basic> = Vec::new();
     for k in 0..n {
         let top: Basic = m2(&rf(&lower, &int(k))?, &rf(&upper, &int(k))?)?;

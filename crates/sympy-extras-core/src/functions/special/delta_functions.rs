@@ -142,9 +142,18 @@ pub fn delta_fdiff(f: Function, e: &Basic) -> PolyResult<Basic> {
     }
 }
 
-/// The facts: real and finite (`_REAL_FACTS`).
-pub fn delta_facts() -> FactList {
+/// The facts: real and finite (`_REAL_FACTS`); of `Heaviside(x, H0)` when `x`
+/// is not 0 or `H0` is real (not SymPy's, always real: `Heaviside(x, nan)` and
+/// `Heaviside(x, I)` have the value `H0` at 0).
+pub fn delta_facts(f: Function, args: &[Basic]) -> FactList {
     let mut facts: FactList = FactList::new();
+    if f == Function::Heaviside
+        && is(&args[0], Predicate::zero) != Some(false)
+        && args.get(1).is_some_and(|h0| !is_true(h0, Predicate::real))
+    {
+        facts.set(Predicate::commutative, true);
+        return facts;
+    }
     for (p, v) in [
         (Predicate::commutative, true),
         (Predicate::real, true),

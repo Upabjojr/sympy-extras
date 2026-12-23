@@ -29,9 +29,9 @@ use crate::functions::apply_function;
 pub(super) struct X(pub(super) PolyResult<Basic>);
 
 impl X {
-    /// Whether the expression is known to be imaginary.
-    fn is_imaginary(&self) -> bool {
-        let known = |e: &Basic| crate::core::expr::is(e, crate::core::assumptions::Predicate::imaginary);
+    /// Whether the expression is known to be real or infinite.
+    fn is_extended_real(&self) -> bool {
+        let known = |e: &Basic| crate::core::expr::is(e, crate::core::assumptions::Predicate::extended_real);
         self.0.as_ref().is_ok_and(|e| known(e) == Some(true))
     }
 
@@ -237,9 +237,10 @@ fn inverse(f: Function, target: &str, x: X) -> Option<X> {
         (F::Acsc, "atan") => sx2x(&c()) * (p2() - atan(sqrt(c().pw(2) - 1))),
         (F::Acsc, "acot") => sx2x(&c()) * (p2() - acot(n(1) / sqrt(c().pw(2) - 1))),
         (F::Acsc, "asec") => p2() - asec(c()),
-        // not on the cuts abs(x) > 1, where SymPy's form is the value on their other side
-        (F::Asinh, "atanh") if c().is_imaginary() => raw(F::Asinh, c()),
-        (F::Asinh, "atanh") => atanh(c() / sqrt(n(1) + c().pw(2))),
+        (F::Asinh, "atanh") if c().is_extended_real() => atanh(c() / sqrt(n(1) + c().pw(2))),
+        // tanh(w/2) = sinh(w)/(1 + cosh(w)), which stays off the cut of atanh (not SymPy's form for real x: on
+        // the cut of asinh, at 2*I, it has the conjugate value)
+        (F::Asinh, "atanh") => n(2) * atanh(c() / (n(1) + sqrt(n(1) + c().pw(2)))),
         (F::Asinh, "acosh") => {
             let ix = i() * c();
             i() * (sqrt(n(1) - ix.clone()) / sqrt(ix.clone() - 1) * acosh(ix) - p2())

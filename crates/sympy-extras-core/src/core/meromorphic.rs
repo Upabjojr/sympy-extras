@@ -92,7 +92,7 @@ fn incomplete_gamma(e: &Basic, x: &Basic, a: &Basic) -> PolyResult<Option<bool>>
 }
 
 // PORTED FROM SYMPY: sympy/functions/special/bessel.py:BesselBase._eval_is_meromorphic
-fn bessel(e: &Basic, x: &Basic, a: &Basic, entire_at_integer_order: bool) -> PolyResult<Option<bool>> {
+fn bessel(e: &Basic, x: &Basic, a: &Basic, meromorphic_at_integer_order: bool) -> PolyResult<Option<bool>> {
     let (nu, z) = (&e.args()[0], &e.args()[1]);
     if nu.has(x) {
         return Ok(Some(false));
@@ -101,7 +101,9 @@ fn bessel(e: &Basic, x: &Basic, a: &Basic, entire_at_integer_order: bool) -> Pol
         return Ok(None);
     }
     let z0: Basic = subs(z, x, a)?;
-    if truth(is(nu, Predicate::integer)) && (entire_at_integer_order || !truth(is(nu, Predicate::zero))) {
+    // (bessely, besselk, hankel1, hankel2 have a logarithm at z = 0 at every integer order; SymPy excludes the
+    // order 0 only)
+    if truth(is(nu, Predicate::integer)) && meromorphic_at_integer_order {
         return Ok(fuzzy_not(is(&z0, Predicate::infinite)));
     }
     Ok(fuzzy_not(fuzzy_or([

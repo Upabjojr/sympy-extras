@@ -106,7 +106,10 @@ fn sinc_eval(arg: &Basic) -> PolyResult<Option<Basic>> {
             if is(arg, Predicate::zero) == Some(false) {
                 return Ok(Some(Basic::zero()));
             }
-        } else if is(&mul(&[Basic::int(2), coefficient.clone()])?, Predicate::integer) == Some(true) {
+        } else if is(&coefficient, Predicate::integer) == Some(false)
+            && is(&mul(&[Basic::int(2), coefficient.clone()])?, Predicate::integer) == Some(true)
+        {
+            // (SymPy does not check the first: sinc(n*pi/2), n an integer, was I/pi for n = 2)
             let exponent: Basic = crate::core::add::sub(&coefficient, &Basic::half())?;
             return Ok(Some(mul(&[
                 crate::core::power::pow(&Basic::negative_one(), &exponent)?,
