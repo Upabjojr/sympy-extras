@@ -53,7 +53,7 @@ from sympy_extras.core.add import add, sub
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import DefinedFunction, expand
 from sympy_extras.core.mul import div, mul
-from sympy_extras.core.numbers import Infinity, Integer, NegativeInfinity, Rational, oo, pi
+from sympy_extras.core.numbers import Infinity, Integer, NaN, NegativeInfinity, Rational, nan, oo, pi, zoo
 from sympy_extras.core.power import pow, sqrt
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.functions._numeric_zeros import value_or_zero
@@ -650,10 +650,11 @@ class Jacobi(DefinedFunction):
                 # (rf(2*a + 1, n) is 0 for 2*a + 1 = 0, -1, ... and n > -2*a - 1:
                 # jacobi(3, -1, -1, 11) was nan, the polynomial is 660; SymPy too)
                 return _lmul(div(rf(add(a, ONE), n), rf(twice, n)), gegenbauer(n, add(a, HALF), x))
-        if (b == mul(MINUS_ONE, a) and not isinstance(n, Integer)
+        if (b == mul(MINUS_ONE, a) and not isinstance(n, Integer) and x != ONE and x != MINUS_ONE
+                and x.is_infinite is not True
                 and not (n.is_number and x.is_number and not _between_cuts(x))):
             # (Ferrers' function is the one between -1 and 1, infinite at the ends: in SymPy jacobi(4, 3/2,
-            # -3/2, -1) is 0, not -5/128, and jacobi(0, 1, -1, x) an error. The polynomial, below, for a degree
+            # -3/2, -1) is 0, not -5/128, jacobi(n, a, -a, 1) a product of zoo**a, and jacobi(0, 1, -1, x) an error. The polynomial, below, for a degree
             # which is a number)
             half_a = div(a, Integer(2))
             return _lmul(div(gamma(add(n, a, ONE)), gamma(add(n, ONE))), pow(add(ONE, x), half_a),
@@ -809,6 +810,25 @@ class Gegenbauer(DefinedFunction):
         return {'commutative': True}
 
 
+def _legendre_below_the_degree(n: int, m: int, x: Expr) -> Optional[Expr]:
+    """``assoc_legendre(n, -m, x)`` for ``0 <= n < m``, not a multiple of the
+    function of the order ``m`` (which is 0): ``((1 - x)/(1 + x))**(m/2)/m!*
+    2F1(-n, n + 1; m + 1; (1 - x)/2)`` (DLMF 14.3.1), a finite sum. SymPy
+    raises a ``ValueError``, also for the derivative of
+    ``assoc_legendre(n, -1, x)`` at ``n = 1``. The power is written ``(1 -
+    x**2)**(m/2)/(1 + x)**m``, as in the other functions."""
+    from sympy_extras.functions.combinatorial.factorials import factorial, rf
+    if x == MINUS_ONE:
+        return zoo
+    if x.is_finite is False or isinstance(x, NaN):
+        return nan if isinstance(x, NaN) else None
+    half = div(sub(ONE, x), Integer(2))
+    terms = [mul(rf(Integer(-n), Integer(k)), rf(Integer(n + 1), Integer(k)), pow(half, Integer(k)),
+                 div(ONE, mul(rf(Integer(m + 1), Integer(k)), factorial(Integer(k))))) for k in range(n + 1)]
+    return mul(pow(sub(ONE, pow(x, Integer(2))), Rational(m, 2)), pow(add(ONE, x), Integer(-m)),
+               div(ONE, factorial(Integer(m))), add(*terms))
+
+
 # PORTED FROM SYMPY: sympy/functions/special/polynomials.py:assoc_legendre
 class AssocLegendre(DefinedFunction):
     """The associated Legendre function ``assoc_legendre(n, m, x)``,
@@ -824,6 +844,9 @@ class AssocLegendre(DefinedFunction):
         from sympy_extras.functions.combinatorial.factorials import factorial
         from .gamma_functions import gamma
         n, m, x = args
+        degree, negated = _integer(n), _integer(mul(MINUS_ONE, m))
+        if degree is not None and negated is not None and degree >= 0 and negated > degree:
+            return _legendre_below_the_degree(degree, negated, x)
         if m.could_extract_minus_sign() and m.is_integer is True:
             # (an integer order: DLMF 14.9.3 has a term in the function of the second kind for another one,
             # where SymPy's value was wrong, or zoo at a pole of the factorials; an order of unknown
@@ -843,8 +866,6 @@ class AssocLegendre(DefinedFunction):
                 return assoc_legendre(Integer(-nn - 1), m, x)
             if mm > nn:
                 return ZERO  # the derivative of the order m of a polynomial of the degree n
-            if abs(mm) > nn:
-                raise ValueError("assoc_legendre : abs('2nd index') must be <= '1st index' (got %r, %r)" % (n, m))
             # SymPy builds the function in a dummy and substitutes x
             from sympy_extras.core.symbol import Dummy
             order = abs(mm)

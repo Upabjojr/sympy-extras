@@ -399,6 +399,8 @@ class Zeta(DefinedFunction):
 def _power_at_infinity(a: Expr) -> Optional[Expr]:
     """The limit of ``a**(-s)`` as ``s`` goes to ``oo``, for ``a`` known to
     be above 1 or between 0 and 1."""
+    if isinstance(a, NaN):
+        return a
     if sub(a, ONE).is_positive is True:
         return ZERO
     if a.is_positive is True and sub(ONE, a).is_positive is True:

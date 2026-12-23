@@ -342,6 +342,24 @@ def test_assoc_legendre_of_other_orders() -> None:
     assert abs(value - complex(mpmath.legenp(1, -0.5, mpmath.mpf(3)/7))) < 1e-12
 
 
+def test_assoc_legendre_with_an_order_beyond_the_degree() -> None:
+    """G19: a ValueError, which the derivative met at the lowest degree."""
+    for degree in range(4):
+        for order in range(1, 4):
+            for point in (Rational(3, 7), Rational(-1, 3)):
+                t = mpmath.mpf(point.p)/point.q
+                reference = ((1 - t)/(1 + t))**(mpmath.mpf(order)/2)*mpmath.hyp2f1(
+                    -degree, degree + 1, 1 + order, (1 - t)/2)/mpmath.factorial(order)
+                assert _close(assoc_legendre(degree, -order, point), reference), (degree, order, point)
+                if order > degree:
+                    assert assoc_legendre(degree, order, point) == 0
+        if degree == 0:
+            continue  # (the reflection for a symbolic degree has the factor 1/n)
+        assert _close(assoc_legendre(n, -1, x).diff(x).subs(n, degree).subs(x, Rational(3, 7)),
+                      to_complex(assoc_legendre(degree, -1, x).diff(x).subs(x, Rational(3, 7))))
+    assert assoc_legendre(0, -3, 1) == 0 and assoc_legendre(0, -3, -1) == zoo
+
+
 def test_assoc_laguerre_with_a_negative_integer_parameter() -> None:
     """G6, G13."""
     for alpha in (-3, -2, -1, 0, 2):
@@ -351,6 +369,30 @@ def test_assoc_laguerre_with_a_negative_integer_parameter() -> None:
             assert at_zero.subs(n, degree) == direct.subs(x, 0), (alpha, degree)
             total = assoc_laguerre(n, alpha, x).rewrite('Sum').subs(n, degree).doit()
             assert (total - direct).expand() == 0, (alpha, degree)
+
+
+def _jacobi(degree: int, first: float, second: float, point: float) -> mpmath.mpf:
+    """DLMF 18.5.8 (mpmath's series does not converge to a value 0)."""
+    return mpmath.fsum(mpmath.binomial(degree + first, degree - j)*mpmath.binomial(degree + second, j)
+                       * mpmath.mpf((point - 1)/2)**j*mpmath.mpf((point + 1)/2)**(degree - j)
+                       for j in range(degree + 1))
+
+
+def test_jacobi_of_opposite_symbolic_parameters() -> None:
+    """G1: the values which go through assoc_legendre, and the ends 1 and
+    -1, where they were 0 or infinite."""
+    for sign, point in product((1, -1), (Integer(0), one, -one, Rational(2, 7), Rational(-3, 5))):
+        value = jacobi(n, sign*a, -sign*a, point)
+        for degree, parameter in product(range(4), (Rational(1, 3), Rational(-3, 4), Rational(9, 4))):
+            number = sign*to_float(parameter)
+            assert _close(value.subs(n, degree).subs(a, parameter),
+                          _jacobi(degree, number, -number, to_float(point))), (sign, point, degree, parameter)
+        for degree, parameter in product(range(4), (one, Rational(1, 2))):
+            number = sign*to_float(parameter)
+            if degree == 0 and parameter == 1:
+                continue  # (assoc_legendre(n, 1, x) over n)
+            assert _close(jacobi(n, sign*parameter, -sign*parameter, point).subs(n, degree),
+                          _jacobi(degree, number, -number, to_float(point))), (sign, point, degree, parameter)
 
 
 def test_jacobi_at_infinity() -> None:

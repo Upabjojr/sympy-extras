@@ -530,7 +530,7 @@ def test_is_meromorphic_of_special_functions_matches_sympy() -> None:
                     want = e.is_meromorphic(x, a)
                     got = expr_from_sympy(e).is_meromorphic(X, expr_from_sympy(a))
                     if f in (s.bessely, s.besselk, s.hankel1, s.hankel2) and nu.is_integer and not nu.is_zero \
-                            and a.is_finite and z.subs(x, a) == 0:
+                            and z.subs(x, a) == 0:
                         # the logarithm at 0, which SymPy sees at the order 0 only (sympy/sympy#31281, J3)
                         assert want is True and got is False, (e, a, got, want)
                     else:

@@ -43,6 +43,10 @@ def test_mathieu_match_sympy() -> None:
     sa, sq, sz = sympy.symbols('a q z')
     for f, g in MATHIEU:
         assert same(f(a, q, z**2).diff(z), g(sa, sq, sz**2).diff(sz)), f
+        if g in (sympy.mathieus, sympy.mathieusprime):
+            # the cut of sqrt(a) (sympy/sympy#31281, J19)
+            assert str(conjugate(f(a, q, z))) == 'conjugate(%s(a, q, z))' % g.__name__
+            continue
         assert same(conjugate(f(a, q, z)), sympy.conjugate(g(sa, sq, sz))), f
 
 
