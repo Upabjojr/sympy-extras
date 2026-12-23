@@ -6,7 +6,8 @@
 //! and `find_linear_recurrence`. The Python classes are the variants of one
 //! enum; the nodes never evaluate, the functions combine two formulas into
 //! one formula on the intersection of their intervals as SymPy's `SeqAdd`
-//! and `SeqMul` do. The sequences are no expressions (as in SymPy).
+//! and `SeqMul` do. The sequences are no expressions (as in SymPy); their
+//! nodes, free symbols and substitution are in [`super::nodes`].
 
 // PORTED FROM SYMPY: sympy/series/sequences.py (SymPy 1.14)
 // Copyright (c) 2006-2023 SymPy Development Team. BSD 3-clause license,
@@ -314,6 +315,21 @@ impl RecursiveSeq {
     /// The equation `y(n) = f(...)` of the recurrence (`recurrence`).
     pub fn equation(&self) -> R {
         crate::core::relational::eq(&self.yn, &self.recurrence)
+    }
+
+    /// `(start, oo)` (`interval`).
+    pub fn interval(&self) -> (Basic, Basic) {
+        (self.start.clone(), Basic::oo())
+    }
+
+    /// The terms computed so far, keyed by `y(start + k)` (`cache`).
+    pub fn cache(&self) -> PolyResult<Vec<(Basic, Basic)>> {
+        let terms: Vec<Basic> = self.terms.borrow().clone();
+        terms
+            .into_iter()
+            .enumerate()
+            .map(|(k, t)| Ok((self.apply(&add(&[self.start.clone(), int(k as i64)])?), t)))
+            .collect()
     }
 
     fn apply(&self, argument: &Basic) -> Basic {

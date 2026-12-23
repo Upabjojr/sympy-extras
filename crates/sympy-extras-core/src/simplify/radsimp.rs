@@ -1,6 +1,6 @@
 //! Port of `sympy_extras/simplify/radsimp.py`: [`fraction`], [`numer`],
-//! [`denom`], [`unevaluated_mul`], [`split_surds`], [`rad_rationalize`]
-//! and [`radsimp`]; `collect` is not ported yet.
+//! [`denom`], [`unevaluated_mul`], [`split_surds`], [`rad_rationalize`],
+//! [`radsimp`], [`collect`] and [`collect_dict`].
 
 #![allow(clippy::mutable_key_type, clippy::needless_range_loop)]
 
@@ -1192,7 +1192,7 @@ fn collect_inner(
 }
 
 fn is_non_expr(e: &Basic) -> bool {
-    matches!(e.head(), Head::Tuple) || crate::core::logic::is_boolean(e)
+    matches!(e.head(), Head::Tuple) || crate::core::logic::is_boolean(e) || crate::series::nodes::is_basic_only(e)
 }
 
 /// The terms of a sum grouped by the powers of `syms` (`collect`, the

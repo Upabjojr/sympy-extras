@@ -2,7 +2,7 @@
 //! parser and of the printers on Python values: one function
 //! `core_extra_call(name, *args)`.
 
-use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyFrozenSet, PyInt, PyList, PySet, PyString, PyTuple};
 
@@ -14,7 +14,7 @@ use sympy_extras_core::numbers::{rat_from_parts, Int, Rat};
 use sympy_extras_core::printing::values::Printable;
 
 use crate::convert::{err, extract_int, out_int};
-use crate::core::{from_python, to_python, with_floats, Formal};
+use crate::core::{from_python, to_python, with_floats};
 
 type Obj<'py> = Bound<'py, PyAny>;
 
@@ -29,9 +29,7 @@ fn fraction(ob: &Obj<'_>) -> PyResult<Rat> {
 }
 
 /// What the printers accept: a node, a matrix, a polynomial, a Python
-/// value, a container of them; a series as a dict `{'series': (kind, spec)}`
-/// with the kind `sequence`, `formal` or `fourier` and the encodings of the
-/// tests of the series.
+/// value, a container of them.
 pub(crate) fn printable(ob: &Obj<'_>) -> PyResult<Printable> {
     let items = |o: &Obj<'_>| -> PyResult<Vec<Printable>> { o.try_iter()?.map(|a| printable(&a?)).collect() };
     if ob.is_none() {
@@ -62,9 +60,6 @@ pub(crate) fn printable(ob: &Obj<'_>) -> PyResult<Printable> {
         });
     }
     if let Ok(d) = ob.downcast::<PyDict>() {
-        if let Some(series) = d.get_item("series")? {
-            return printed_series(&series);
-        }
         let mut pairs: Vec<(Printable, Printable)> = Vec::new();
         for (k, v) in d.iter() {
             pairs.push((printable(&k)?, printable(&v)?));
@@ -97,26 +92,6 @@ pub(crate) fn printable(ob: &Obj<'_>) -> PyResult<Printable> {
         }
         _ => Ok(Printable::Node(from_python(ob)?)),
     }
-}
-
-fn printed_series(ob: &Obj<'_>) -> PyResult<Printable> {
-    use sympy_extras_core::series::fourier::Fourier;
-    let (kind, spec): (String, Obj<'_>) = ob.extract()?;
-    let spec: Basic = from_python(&spec)?;
-    Ok(match kind.as_str() {
-        "sequence" => Printable::Sequence(crate::core::seq_from(&spec).map_err(err)?),
-        "formal" => match crate::core::formal_from(&spec).map_err(err)? {
-            Formal::Series(s) => Printable::FormalSeries(s),
-            Formal::Finite(s) => Printable::FiniteFormalSeries(s),
-            Formal::Expr(e) => Printable::Node(e),
-        },
-        "fourier" => match crate::core::fourier_from(&spec).map_err(err)? {
-            Fourier::Series(s) => Printable::Fourier(s),
-            Fourier::Finite(s) => Printable::FiniteFourier(s),
-            Fourier::Expr(e) => Printable::Node(e),
-        },
-        other => return Err(PyValueError::new_err(format!("unknown series {}", other))),
-    })
 }
 
 fn sympifiable(ob: &Obj<'_>) -> PyResult<Sympifiable> {
@@ -257,8 +232,7 @@ fn call<'py>(py: Python<'py>, name: &str, args: &[Obj<'py>]) -> PyResult<Obj<'py
         }
         "find" => return list(py, &methods::find(&node(0)?, &node(1)?).map_err(err)?),
         "replace" => {
-            let (result, mapping) =
-                methods::replace_pattern(&node(0)?, &node(1)?, &node(2)?, flag(3)?).map_err(err)?;
+            let (result, mapping) = methods::replace_pattern(&node(0)?, &node(1)?, &node(2)?, flag(3)?).map_err(err)?;
             return Ok(PyTuple::new(py, [to_python(py, &result)?, pairs(py, &mapping)?])?.into_any());
         }
         "as_two_terms" => {
@@ -276,9 +250,12 @@ fn call<'py>(py: Python<'py>, name: &str, args: &[Obj<'py>]) -> PyResult<Obj<'py
             let (terms, gens) = methods::as_terms(&node(0)?).map_err(err)?;
             let mut rows: Vec<Obj<'py>> = Vec::new();
             for t in &terms {
-                let monomial: Vec<Obj<'py>> =
-                    t.monomial.iter().map(|n| out_int(py, n)).collect::<PyResult<_>>()?;
-                let nc: Vec<Obj<'py>> = t.noncommutative.iter().map(|f| to_python(py, f)).collect::<PyResult<_>>()?;
+                let monomial: Vec<Obj<'py>> = t.monomial.iter().map(|n| out_int(py, n)).collect::<PyResult<_>>()?;
+                let nc: Vec<Obj<'py>> = t
+                    .noncommutative
+                    .iter()
+                    .map(|f| to_python(py, f))
+                    .collect::<PyResult<_>>()?;
                 let info = (t.coefficient, PyTuple::new(py, monomial)?, PyTuple::new(py, nc)?);
                 rows.push((to_python(py, &t.term)?, info).into_pyobject(py)?.into_any());
             }

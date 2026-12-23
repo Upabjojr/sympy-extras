@@ -8,8 +8,8 @@
 //!
 //! The relations of a formula are replaced by dummies (a relation and its
 //! negation by one dummy and its negation) in SymPy's `ordered` order, so
-//! that the result does not depend on hashes; SymPy's `deep=True` (the
-//! relations simplified) is not ported.
+//! that the result does not depend on hashes. As in the Python there is no
+//! `deep`: [`super::boolsimp`] simplifies the relations.
 
 // PORTED FROM SYMPY: sympy/logic/boolalg.py (is_literal, _is_form, is_cnf, is_dnf,
 // _find_predicates, _check_pair, _convert_to_varsSOP, _convert_to_varsPOS,

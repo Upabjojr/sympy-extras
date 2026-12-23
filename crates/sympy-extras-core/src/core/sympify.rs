@@ -91,9 +91,10 @@ pub fn float_from_str(text: &str) -> PolyResult<Basic> {
     let digits: String = format!("{}{}", whole, decimals);
     let value: Int = digits.parse::<Int>().map_err(|_| malformed())?;
     let scale: i64 = exponent - decimals.len() as i64;
-    if scale.unsigned_abs() > 100_000 {
-        return Err(crate::error::not_ported("a decimal exponent beyond 100000"));
-    }
+    crate::error::check_exact_size(
+        &(Int::from(exponent.unsigned_abs()) * Int::from(10) / Int::from(3)),
+        &format!("the float {}", text.chars().take(40).collect::<String>()),
+    )?;
     let power: Int = Int::from(10).pow(scale.unsigned_abs() as usize);
     let exact: Rat = if scale >= 0 {
         crate::numbers::rat_from_int(&(value * power))

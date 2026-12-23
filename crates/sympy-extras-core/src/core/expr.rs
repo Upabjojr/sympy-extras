@@ -388,7 +388,13 @@ pub fn as_coefficient(e: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
 pub fn as_independent(e: &Basic, pattern: &Basic, as_add: bool) -> PolyResult<(Basic, Basic)> {
     // SymPy's has(): a symbol by the free symbols (a bound variable of a Subs
     // or a Sum is not a dependence), another pattern by has
-    let depends = |a: &Basic| if pattern.is_symbol() { a.free_symbols().contains(pattern) } else { a.has(pattern) };
+    let depends = |a: &Basic| {
+        if pattern.is_symbol() {
+            a.free_symbols().contains(pattern)
+        } else {
+            a.has(pattern)
+        }
+    };
     if e.is_number_class() && is_zero_number(e) {
         return Ok((e.clone(), e.clone()));
     }
@@ -562,7 +568,8 @@ pub enum PolynomialKind {
 pub fn is_expr(e: &Basic) -> bool {
     !(crate::core::logic::is_boolean(e)
         || crate::sets::sets::is_set(e)
-        || matches!(e.head(), Head::Tuple | Head::ExprCondPair | Head::Dict | Head::Lambda))
+        || crate::series::nodes::is_basic_only(e)
+        || matches!(e.head(), Head::Tuple | Head::ExprCondPair))
 }
 
 /// Whether `e` is built from the symbols by sums, products and the powers of
@@ -1214,7 +1221,10 @@ fn constant_by_simplified_derivatives(e: &Basic, wrt: &[Basic]) -> PolyResult<Op
     }
     let mut zeros: Vec<Option<bool>> = Vec::new();
     for node in e.preorder() {
-        if crate::core::logic::is_boolean(&node) || matches!(node.head(), Head::Tuple | Head::Dict | Head::Lambda) {
+        if crate::core::logic::is_boolean(&node)
+            || crate::series::nodes::is_basic_only(&node)
+            || matches!(node.head(), Head::Tuple)
+        {
             continue;
         }
         let den: Basic = crate::simplify::radsimp::denom_of(&node)?;

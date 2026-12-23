@@ -1,8 +1,7 @@
-//! Port of parts of `sympy_extras/core/function.py`: the evaluated rebuild
-//! of a node (`_evaluated`) and the expansion with the hints `mul` and
-//! `multinomial` ([`expand_mul`], [`expand_multinomial`]). The other hints
-//! (`power_base`, `power_exp`, `log`, `func`, `trig`, `complex`), the
-//! derivatives, `Lambda` and `Subs` are not ported yet.
+//! Port of `sympy_extras/core/function.py`: the evaluated rebuild of a node
+//! (`_evaluated`), the expansion and its hints ([`expand_with`]), the
+//! derivatives and `Subs`, `doit`, `count_ops`, [`nfloat`]. `Lambda` is in
+//! [`super::lambda`].
 
 use crate::error::PolyResult;
 use crate::numbers::*;
@@ -37,6 +36,7 @@ pub fn rebuild_evaluated(e: &Basic, args: Vec<Basic>) -> PolyResult<Basic> {
         Head::Lambda => super::lambda::rebuild_lambda(&args),
         // (AlgebraicNumber._evaluated: the value of the number)
         Head::AlgebraicNumber => super::algebraic_number::as_expr(e, None),
+        Head::Series(class) => crate::series::nodes::evaluated(*class, &args),
         Head::Order => crate::core::order::evaluated(&args),
         Head::Limit => crate::core::limits::evaluated(&args),
         Head::Sum | Head::Product => crate::concrete::expr_with_limits::evaluated(e.head().clone(), &args),
@@ -1414,6 +1414,10 @@ pub fn derivative(e: &Basic, s: &Basic) -> PolyResult<Basic> {
             }
             add(&terms)
         }
+        Head::Series(_) => match crate::series::nodes::derivative(e, s)? {
+            Some(d) => Ok(d),
+            None => Ok(derivative_node(e, &[(s.clone(), 1)])),
+        },
         _ => Ok(derivative_node(e, &[(s.clone(), 1)])),
     }
 }

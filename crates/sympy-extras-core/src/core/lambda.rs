@@ -151,7 +151,11 @@ mod tests {
     fn docstring_examples() {
         let x: Basic = Symbol::new("x", &[]).0;
         let y: Basic = Symbol::new("y", &[]).0;
-        let square: Basic = lambda(std::slice::from_ref(&x), &crate::core::power::pow(&x, &Basic::int(2)).unwrap()).unwrap();
+        let square: Basic = lambda(
+            std::slice::from_ref(&x),
+            &crate::core::power::pow(&x, &Basic::int(2)).unwrap(),
+        )
+        .unwrap();
         assert_eq!(call(&square, &[Basic::int(3)]).unwrap(), Basic::int(9));
         assert_eq!(square.to_string(), "Lambda(x, x**2)");
         // the values at once

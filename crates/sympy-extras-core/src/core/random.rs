@@ -53,13 +53,17 @@ pub fn random_complex_number(
     let denominator: crate::numbers::Int = crate::numbers::Int::from(10).pow(tolerance_digits(tolerance));
     let nearest = |v: f64| -> PolyResult<Basic> {
         // (x*denominator is a product of floats in Python, rounded to even)
-        let scaled: Basic = from_f64((v * denominator.to_f64().value()).round_ties_even())?;
+        let product: f64 = v * denominator.to_f64().value();
+        let rounded: f64 = if product.fract().abs() == 0.5 {
+            2.0 * (product / 2.0).round()
+        } else {
+            product.round()
+        };
+        let scaled: Basic = from_f64(rounded)?;
         let Some(value) = scaled.exact_value() else {
             return Err(PolyError::Value("cannot convert float NaN to integer".to_string()));
         };
-        Ok(Basic::from_rational(
-            value / crate::numbers::rat_from_int(&denominator),
-        ))
+        Ok(Basic::from_rational(value / crate::numbers::rat_from_int(&denominator)))
     };
     add(&[nearest(x)?, mul(&[nearest(y)?, Basic::imaginary_unit()])?])
 }
@@ -136,7 +140,10 @@ pub fn derivative_agrees_numerically(
     };
     let forward: (f64, f64) = at(centre.0 + h)?;
     let backward: (f64, f64) = at(centre.0 - h)?;
-    let numeric: (f64, f64) = ((forward.0 - backward.0) / (2.0 * h), (forward.1 - backward.1) / (2.0 * h));
+    let numeric: (f64, f64) = (
+        (forward.0 - backward.0) / (2.0 * h),
+        (forward.1 - backward.1) / (2.0 * h),
+    );
     let error: f64 = (symbolic.0 - numeric.0).hypot(symbolic.1 - numeric.1);
     Ok(error < tol * symbolic.0.hypot(symbolic.1).max(1.0))
 }

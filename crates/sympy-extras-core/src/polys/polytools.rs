@@ -3064,15 +3064,17 @@ pub fn cancel_fraction(p: &Basic, q: &Basic) -> PolyResult<(Basic, Basic)> {
     Ok((expr_of(&big_p, &gens)?, expr_of(&big_q, &gens)?))
 }
 
-/// The cancellation over `EX` (`_cancel_complex_or_ex`; the core has no
-/// floats, so `RR` and `CC` do not arise).
-fn cancel_ex(p: &Basic, q: &Basic, factored: &Basic) -> PolyResult<Basic> {
-    use crate::polys::domains::domain::Domain;
+type ExTerms = BTreeMap<Monomial, Basic>;
+
+/// `_joint_rings` over SymPy's `EX`: the coefficients are the numbers which
+/// no other domain takes (`zoo`, `oo`, `nan` among rationals, floats and
+/// `I`), kept as expressions (`_joint_rings_ex`).
+pub(crate) fn joint_rings_ex(exprs: &[Basic]) -> PolyResult<(Vec<Basic>, Vec<ExTerms>)> {
     use crate::polys::domains::expressiondomain::EX;
-    let (decomposed, gens) = decompose_without_gens_many(&[p.clone(), q.clone()], true)?;
-    let mut reps: Vec<BTreeMap<Monomial, Basic>> = Vec::new();
+    let (decomposed, gens) = decompose_without_gens_many(exprs, true)?;
+    let mut reps: Vec<ExTerms> = Vec::new();
     for terms in decomposed {
-        let mut rep: BTreeMap<Monomial, Basic> = BTreeMap::new();
+        let mut rep: ExTerms = ExTerms::new();
         for (m, cs) in terms {
             let c: Basic = core_add(&cs)?;
             if !EX.is_zero(&c) {
@@ -3081,6 +3083,13 @@ fn cancel_ex(p: &Basic, q: &Basic, factored: &Basic) -> PolyResult<Basic> {
         }
         reps.push(rep);
     }
+    Ok((gens, reps))
+}
+
+/// The cancellation over `EX` (`_cancel_complex_or_ex` after `RR` and
+/// `CC`).
+fn cancel_ex(p: &Basic, q: &Basic, factored: &Basic) -> PolyResult<Basic> {
+    let (gens, reps) = joint_rings_ex(&[p.clone(), q.clone()])?;
     if gens.is_empty() {
         return expand_default(factored);
     }
@@ -3764,8 +3773,8 @@ fn symbolic_factor(e: &Basic, gens: &[Basic], fraction: bool, method: FactorMeth
 }
 
 /// The expression as a product of irreducible factors over `ZZ`/`QQ`
-/// (`factor`); with `deep` the subexpressions too; the noncommutative
-/// expressions by `factor_nc`.
+/// (`factor`); with `deep` the subexpressions too; a noncommutative
+/// expression by [`crate::core::exprtools::factor_nc`].
 pub fn factor(e: &Basic, gens: &[Basic], deep: bool, fraction: bool) -> PolyResult<Basic> {
     if deep {
         let attempt = |b: &Basic| -> PolyResult<Basic> {
@@ -3977,7 +3986,7 @@ type GaussianTerms = BTreeMap<Monomial, GaussianRational>;
 
 /// `_joint_rings` with Gaussian coefficients `a + b*I`
 /// (`_joint_rings_gaussian`); `CoercionFailed` for other coefficients.
-fn joint_rings_gaussian(exprs: &[Basic], expand: bool) -> PolyResult<(Vec<Basic>, Vec<GaussianTerms>)> {
+pub(crate) fn joint_rings_gaussian(exprs: &[Basic], expand: bool) -> PolyResult<(Vec<Basic>, Vec<GaussianTerms>)> {
     let (decomposed, gens) = decompose_without_gens_many(exprs, expand)?;
     if gens.is_empty() {
         return Ok((gens, exprs.iter().map(|_| GaussianTerms::new()).collect()));

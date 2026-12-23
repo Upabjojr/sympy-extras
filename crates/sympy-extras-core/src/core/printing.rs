@@ -145,7 +145,11 @@ fn decompose_power(f: &Basic) -> (Basic, Rat) {
         if *v != Rat::ONE {
             // exp(-2*z/3) is (exp(z/3), -2)
             let root: Basic = Basic::from_rational(rat_from_parts(Int::ONE, denom(v)));
-            let exponent = if v.is_int() { Ok(rest.clone()) } else { mul(&[root, rest.clone()]) };
+            let exponent = if v.is_int() {
+                Ok(rest.clone())
+            } else {
+                mul(&[root, rest.clone()])
+            };
             if let Ok(r) = exponent.and_then(|x| pow(&b, &x)) {
                 return (r, rat_from_int(&numer(v)));
             }
@@ -717,6 +721,7 @@ impl StrPrinter {
                 let (f, t, k) = crate::polys::cad::indexedroot::shown_parts(e);
                 format!("IndexedRoot({}, {}, {})", self.doprint(&f), self.doprint(&t), k)
             }
+            Head::Series(_) => crate::series::nodes::print(e, &|a: &Basic| self.doprint(a)),
             Head::RootSum => crate::polys::rootoftools::print(e, &|a: &Basic| self.doprint(a)),
             Head::Order => crate::core::order::print(e, &|a: &Basic| self.doprint(a)),
             Head::Limit => crate::core::limits::print(e, &|a: &Basic| self.doprint(a)),
@@ -968,7 +973,11 @@ pub fn srepr(e: &Basic) -> String {
             if w.exclude.is_empty() {
                 format!("Wild({})", python_repr(&w.symbol.name))
             } else {
-                format!("Wild({}, exclude=[{}])", python_repr(&w.symbol.name), joined(&w.exclude))
+                format!(
+                    "Wild({}, exclude=[{}])",
+                    python_repr(&w.symbol.name),
+                    joined(&w.exclude)
+                )
             }
         }
         Head::WildFunction(w) => format!("WildFunction({})", python_repr(&w.name)),
@@ -1098,8 +1107,13 @@ mod tests {
         assert_eq!(show("grlex"), "y**3 + x**2 + x*y");
         assert_eq!(show("rev-lex"), "y**3 + x*y + x**2");
         assert!(PrintOrder::parse(Some("degrevlex")).is_err());
-        let q = add(&[x.clone(), pow(&y, &Basic::int(2)).unwrap(), mul(&[x.clone(), y.clone()]).unwrap(), Basic::one()])
-            .unwrap();
+        let q = add(&[
+            x.clone(),
+            pow(&y, &Basic::int(2)).unwrap(),
+            mul(&[x.clone(), y.clone()]).unwrap(),
+            Basic::one(),
+        ])
+        .unwrap();
         assert_eq!(sstr_ordered(&q, PrintOrder::Old), "1 + x + x*y + y**2");
     }
 

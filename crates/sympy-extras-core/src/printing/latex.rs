@@ -553,7 +553,10 @@ fn rule(p: &LatexPrinter, e: &Basic, ctx: &Ctx) -> R {
         }
         Head::Symbol(d) | Head::Dummy(d, _) => Ok(symbol(&d.name)),
         Head::Wild(w) => Ok(symbol(&w.symbol.name)),
-        Head::Predicate(d) => Ok(atom(&format!(r"\operatorname{{Q}}_{{\text{{{}}}}}", escape_text(&d.name)))),
+        Head::Predicate(d) => Ok(atom(&format!(
+            r"\operatorname{{Q}}_{{\text{{{}}}}}",
+            escape_text(&d.name)
+        ))),
         Head::AppliedPredicate => {
             let head: String = p.inside(&e.args()[0], ctx)?;
             Ok(applied(format!(

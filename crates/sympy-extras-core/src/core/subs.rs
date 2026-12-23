@@ -74,6 +74,9 @@ fn subs_node_rec(e: &Basic, old: &Basic, new: &Basic) -> PolyResult<Basic> {
     if matches!(e.head(), Head::RootSum) {
         return crate::polys::rootoftools::subs(e, old, new);
     }
+    if matches!(e.head(), Head::Series(_)) && crate::series::nodes::is_left_alone(e, old, new) {
+        return Ok(e.clone());
+    }
     if matches!(e.head(), Head::Order) {
         if let Some(r) = crate::core::order::subs(e, old, new)? {
             return Ok(r);

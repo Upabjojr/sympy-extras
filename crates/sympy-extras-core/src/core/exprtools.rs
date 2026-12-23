@@ -708,8 +708,9 @@ pub fn factor_terms(e: &Basic, radical: bool, clear: bool, fraction: bool, sign:
     if e.args().is_empty() {
         return Ok(e.clone());
     }
-    let not_expr: bool = crate::core::logic::is_boolean(e) || crate::sets::sets::is_set(e);
-    if e.is_pow() || matches!(e.head(), Head::Function(_) | Head::Undefined(_) | Head::Tuple | Head::Dict | Head::Lambda) || not_expr {
+    let not_expr: bool =
+        crate::core::logic::is_boolean(e) || crate::sets::sets::is_set(e) || crate::series::nodes::is_basic_only(e);
+    if e.is_pow() || matches!(e.head(), Head::Function(_) | Head::Undefined(_) | Head::Tuple) || not_expr {
         let mut new: Vec<Basic> = Vec::new();
         for a in e.args() {
             new.push(factor_terms(a, radical, clear, fraction, sign)?);
@@ -791,7 +792,12 @@ mod tests {
         let two: Basic = Basic::int(2);
         let (a2, b2): (Basic, Basic) = (pow(&a, &two).unwrap(), pow(&b, &two).unwrap());
         assert_eq!(
-            show(&[a2, m(&[&Basic::negative_one(), &a, &b]), m(&[&Basic::negative_one(), &b, &a]), b2]),
+            show(&[
+                a2,
+                m(&[&Basic::negative_one(), &a, &b]),
+                m(&[&Basic::negative_one(), &b, &a]),
+                b2
+            ]),
             "(A - B)**2"
         );
         assert_eq!(show(&[m(&[&a, &b, &x]), m(&[&a, &x])]), "x*A*(1 + B)");
@@ -1250,7 +1256,11 @@ pub fn factor_nc(expr: &Basic) -> PolyResult<Basic> {
     if !expr.is_add() {
         let mut args: Vec<Basic> = Vec::new();
         for a in expr.args() {
-            args.push(if super::expr::is_expr(a) { factor_nc(a)? } else { a.clone() });
+            args.push(if super::expr::is_expr(a) {
+                factor_nc(a)?
+            } else {
+                a.clone()
+            });
         }
         return rebuild_evaluated(expr, args);
     }
@@ -1264,7 +1274,14 @@ pub fn factor_nc(expr: &Basic) -> PolyResult<Basic> {
     };
     let mut expanded: Vec<Basic> = Vec::new();
     for a in expr.args() {
-        expanded.push(expand_with(a, true, Hints { power_exp: true, ..none })?);
+        expanded.push(expand_with(
+            a,
+            true,
+            Hints {
+                power_exp: true,
+                ..none
+            },
+        )?);
     }
     let e: Basic = add(&expanded)?;
     let (masked, rep, nc_symbols) = mask_nc(&e)?;
@@ -1335,7 +1352,12 @@ pub fn factor_nc(expr: &Basic) -> PolyResult<Basic> {
     // a common noncommutative suffix
     let mut common: Vec<Basic> = args.first().map(|(_, nc)| nc.clone()).unwrap_or_default();
     for (_, nc) in &args[1..] {
-        let k: usize = common.iter().rev().zip(nc.iter().rev()).take_while(|(a, b)| a == b).count();
+        let k: usize = common
+            .iter()
+            .rev()
+            .zip(nc.iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
         common.drain(..common.len() - k);
     }
     if !common.is_empty() {
@@ -1401,7 +1423,8 @@ pub fn factor_nc(expr: &Basic) -> PolyResult<Basic> {
             let (b, n) = as_base_exp(f)?;
             match n.as_rational().filter(|v| v.is_int() && **v > Rat::ZERO) {
                 Some(v) => {
-                    let count: usize = usize::try_from(&numer(v)).map_err(|_| not_ported("a huge power in factor_nc"))?;
+                    let count: usize =
+                        usize::try_from(&numer(v)).map_err(|_| not_ported("a huge power in factor_nc"))?;
                     for _ in 0..count {
                         crate::timeout::check()?;
                         noncommutative.push(b.clone());

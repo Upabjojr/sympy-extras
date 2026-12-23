@@ -214,7 +214,9 @@ fn check_order(n: &Basic) -> PolyResult<()> {
             )));
         }
         if crate::core::expr::is_true(n, Predicate::negative) {
-            return Err(PolyError::Value("order of differentiation must be nonnegative".to_string()));
+            return Err(PolyError::Value(
+                "order of differentiation must be nonnegative".to_string(),
+            ));
         }
         return Ok(());
     }
@@ -673,12 +675,9 @@ impl<'a> Parser<'a> {
             }
         }
         match given {
-            [variable, point] if variable.plain() && point.plain() => crate::core::limits::limit_node(
-                expr,
-                &self.the_symbol(&variable.items[0])?,
-                &point.items[0],
-                direction,
-            ),
+            [variable, point] if variable.plain() && point.plain() => {
+                crate::core::limits::limit_node(expr, &self.the_symbol(&variable.items[0])?, &point.items[0], direction)
+            }
             _ => Err(unsupported(format!("Limit(...) in {:?}", self.text))),
         }
     }
@@ -1150,7 +1149,8 @@ impl<'a> Parser<'a> {
     fn plain(&self, name: &str, args: &[Basic]) -> PolyResult<Option<Basic>> {
         use crate::functions::elementary::{miscellaneous, piecewise, polar};
         use crate::functions::special::{delta_functions, polynomials, spherical_harmonics};
-        let wrong = |low: usize, high: usize| crate::functions::wrong_number_of_arguments(name, (low, high), args.len());
+        let wrong =
+            |low: usize, high: usize| crate::functions::wrong_number_of_arguments(name, (low, high), args.len());
         let of = |f: Function| crate::functions::apply_function(f, args);
         Ok(Some(match (name, args) {
             ("abs_", _) => of(Function::Abs)?,
@@ -1183,8 +1183,8 @@ impl<'a> Parser<'a> {
             // these take sequences or give no expression: the call of
             // expressions is a TypeError
             (
-                "hyper" | "Hyper" | "meijerg" | "MeijerG" | "Piecewise" | "piecewise" | "ExprCondPair" | "bspline_basis"
-                | "bspline_basis_set" | "jn_zeros" | "identity_function",
+                "hyper" | "Hyper" | "meijerg" | "MeijerG" | "Piecewise" | "piecewise" | "ExprCondPair"
+                | "bspline_basis" | "bspline_basis_set" | "jn_zeros" | "identity_function",
                 _,
             ) => {
                 return Err(PolyError::Type(format!(
@@ -1324,7 +1324,10 @@ mod tests {
         // the nodes with limits, and the decimal numbers
         let shown = |text: &str| parse(text, true).unwrap().to_string();
         assert_eq!(shown("Integral(x**2, (x, 0, 1))"), "Integral(x**2, (x, 0, 1))");
-        assert_eq!(shown("Integral(x*y, x, (y, 0, 1))"), "Integral(Integral(x*y, x), (y, 0, 1))");
+        assert_eq!(
+            shown("Integral(x*y, x, (y, 0, 1))"),
+            "Integral(Integral(x*y, x), (y, 0, 1))"
+        );
         assert_eq!(shown("Derivative(f(x), x, 2)"), "Derivative(f(x), (x, 2))");
         assert_eq!(shown("Limit(1/x, x, 0, dir='-')"), "Limit(1/x, x, 0, dir='-')");
         assert!(is_unsupported(&parse("Sum(x, x)", true).unwrap_err()));

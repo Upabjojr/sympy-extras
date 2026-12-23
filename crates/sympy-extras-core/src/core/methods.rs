@@ -633,11 +633,19 @@ fn integrate_terms(e: &Basic, spec: &IntegrationSpec) -> PolyResult<Option<Basic
     let expanded: Basic = super::function::expand_default(e)?;
     let mut pieces: Vec<Basic> = Vec::new();
     let mut logarithmic: bool = false;
-    let terms: Vec<Basic> = if expanded.is_add() { expanded.args().to_vec() } else { vec![expanded] };
+    let terms: Vec<Basic> = if expanded.is_add() {
+        expanded.args().to_vec()
+    } else {
+        vec![expanded]
+    };
     for term in terms {
         let (c, dependent) = super::expr::as_independent(&term, x, false)?;
         let mut n: Rat = Rat::ZERO;
-        let factors: Vec<Basic> = if dependent.is_mul() { dependent.args().to_vec() } else { vec![dependent] };
+        let factors: Vec<Basic> = if dependent.is_mul() {
+            dependent.args().to_vec()
+        } else {
+            vec![dependent]
+        };
         for f in &factors {
             let exponent: Option<&Rat> = if f.is_pow() && f.args()[0] == *x {
                 f.args()[1].as_rational()
@@ -718,7 +726,10 @@ const RANGE_LIMIT: u64 = 10_000_000;
 /// The names of `'x y'`, `'x:3'`, `'a1:3'` (`_expand_names`).
 fn expand_names(text: &str) -> PolyResult<Vec<String>> {
     let mut names: Vec<String> = Vec::new();
-    for part in text.split(|c: char| c.is_whitespace() || c == ',').filter(|p| !p.is_empty()) {
+    for part in text
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|p| !p.is_empty())
+    {
         // ^(?P<name>[^:]*?)(?P<start>\d*):(?P<end>\d+)$
         let range: Option<(&str, &str)> = part
             .split_once(':')
@@ -730,7 +741,11 @@ fn expand_names(text: &str) -> PolyResult<Vec<String>> {
         let name: &str = head.trim_end_matches(|c: char| c.is_ascii_digit());
         let digits: &str = &head[name.len()..];
         let huge = |_| not_ported("a huge range of symbols");
-        let start: u64 = if digits.is_empty() { 0 } else { digits.parse().map_err(huge)? };
+        let start: u64 = if digits.is_empty() {
+            0
+        } else {
+            digits.parse().map_err(huge)?
+        };
         let end: u64 = end.parse().map_err(huge)?;
         if end.saturating_sub(start) > RANGE_LIMIT {
             return Err(not_ported("a huge range of symbols"));
@@ -744,8 +759,10 @@ fn expand_names(text: &str) -> PolyResult<Vec<String>> {
 /// gives a single symbol instead of a tuple.
 pub fn symbols(names: &str, assumptions: &[(Predicate, bool)]) -> PolyResult<(Vec<Basic>, bool)> {
     let expanded: Vec<String> = expand_names(names)?;
-    let single: bool =
-        expanded.len() == 1 && !names.trim().contains(|c: char| c.is_whitespace() || c == ',' || c == ':');
+    let single: bool = expanded.len() == 1
+        && !names
+            .trim()
+            .contains(|c: char| c.is_whitespace() || c == ',' || c == ':');
     let result: Vec<Basic> = expanded.iter().map(|n| Symbol::new(n, assumptions).0).collect();
     Ok((result, single))
 }
@@ -814,7 +831,11 @@ mod tests {
         .unwrap();
         let right: Basic = add(&[mul(&[x.clone(), m]).unwrap(), mul(&[Basic::int(2), x.clone()]).unwrap()]).unwrap();
         assert_eq!(coeff_of_power(&e, &n, 1, true).unwrap(), right);
-        let p: Basic = add(&[mul(&[Basic::int(2), pow(&x, &Basic::int(2)).unwrap()]).unwrap(), Basic::int(3)]).unwrap();
+        let p: Basic = add(&[
+            mul(&[Basic::int(2), pow(&x, &Basic::int(2)).unwrap()]).unwrap(),
+            Basic::int(3),
+        ])
+        .unwrap();
         assert_eq!(coeff_of_power(&p, &x, 2, false).unwrap(), Basic::int(2));
         assert_eq!(coeff_of_power(&p, &x, 0, false).unwrap(), Basic::int(3));
     }

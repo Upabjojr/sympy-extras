@@ -38,7 +38,10 @@ fn func(e: &Basic) -> Option<Function> {
 }
 
 fn is_expr(e: &Basic) -> bool {
-    !(crate::core::logic::is_boolean(e) || crate::sets::sets::is_set(e) || matches!(e.head(), Head::Tuple | Head::Dict | Head::Lambda))
+    !(crate::core::logic::is_boolean(e)
+        || crate::sets::sets::is_set(e)
+        || crate::series::nodes::is_basic_only(e)
+        || matches!(e.head(), Head::Tuple))
 }
 
 /// `expr` simplified under the assumptions and the global ones (`refine`).

@@ -1,34 +1,26 @@
 //! What the LaTeX and the pretty printer take beside the nodes of the core
 //! (`LatexInput` of `latex.py`, `Printable` of `pretty.py`): the Python
-//! values (numbers, strings, containers), the matrices, the polynomials,
-//! and the sequences and the series, which are no nodes in the Rust core.
+//! values (numbers, strings, containers), the matrices and the polynomials.
 //! The rules of these values: `_python_value`, `_tuple`, `_matrix` and
-//! `_poly` of `latex.py`, the sequences and the series of
-//! `_latex_objects.py`; `_printable` of `pretty.py` and the sequences and
-//! the series of `rules_other.py`.
+//! `_poly` of `latex.py`; `_printable` of `pretty.py`.
 //!
 //! The elements of a set are written in the order of their sort keys; the
 //! Python sorts the texts of the keys, an order which has no meaning here.
 
-// PORTED FROM SYMPY: sympy/printing/latex.py:LatexPrinter._print_MatrixBase, _print_Poly, _print_tuple,
-// _print_SeqFormula, _print_FourierSeries, _print_FormalPowerSeries; sympy/printing/pretty/pretty.py:
-// PrettyPrinter._print_matrix_contents, _print_Poly, _print_SeqFormula, _print_FourierSeries (SymPy 1.14,
-// BSD license; through sympy_extras/printing/latex.py, _latex_objects.py, pretty/pretty.py and
-// pretty/rules_other.py)
+// PORTED FROM SYMPY: sympy/printing/latex.py:LatexPrinter._print_MatrixBase, _print_Poly, _print_tuple;
+// sympy/printing/pretty/pretty.py:PrettyPrinter._print_matrix_contents, _print_Poly (SymPy 1.14, BSD license;
+// through sympy_extras/printing/latex.py and pretty/pretty.py)
 
-use super::framework::{Binding, ChildOptions, Context, Position, PrintResult, TreePrinter};
+use super::framework::{Binding, Context, PrintResult, TreePrinter};
 use super::latex::{LatexPrinter, LatexSettings};
 use super::latex_names::{name_latex, text};
 use super::pretty::engine::{PrettyPrinter, PrettySettings};
 use super::pretty::layout::{Picture, PrettyContext, PrettyResult};
 use crate::core::basic::{Basic, Head};
-use crate::error::{PolyError, PolyResult};
+use crate::error::PolyResult;
 use crate::matrices::dense::ExprMatrix;
 use crate::numbers::{Int, Rat};
 use crate::polys::polytools::Poly;
-use crate::series::formal::{FiniteFps, FormalPowerSeries};
-use crate::series::fourier::{FiniteFourierSeries, FourierBase, FourierSeries};
-use crate::series::sequences::Seq;
 
 /// A value which the printers take.
 #[derive(Debug, Clone)]
@@ -36,11 +28,6 @@ pub enum Printable {
     Node(Basic),
     Matrix(ExprMatrix),
     Poly(Poly),
-    Sequence(Seq),
-    Fourier(FourierSeries),
-    FiniteFourier(FiniteFourierSeries),
-    FormalSeries(FormalPowerSeries),
-    FiniteFormalSeries(FiniteFps),
     None,
     Bool(bool),
     Integer(Int),
@@ -174,24 +161,6 @@ fn latex_rule(p: &LatexPrinter, value: &Printable, ctx: &Ctx) -> R {
         Printable::Str(s) => atom(text(s)),
         Printable::Matrix(m) => latex_matrix(p, m, ctx)?,
         Printable::Poly(f) => latex_poly(p, f, ctx)?,
-        Printable::Sequence(s) => latex_sequence(p, s, ctx)?,
-        Printable::Fourier(s) => {
-            let zero = |e: &Basic| {
-                crate::core::expr::is_true(e, crate::core::assumptions::Predicate::zero)
-            };
-            if zero(&s.an.formula) && zero(&s.bn.formula) {
-                return p.rule(&s.a0, &ctx.same());
-            }
-            let partial: Res = p.rule(&s.truncate(Some(3))?, &ctx.delimited())?;
-            PrintResult::new(format!(r"{} + \ldots", partial.output), Binding::Sum)
-        }
-        Printable::FiniteFourier(s) => p.rule(&s.truncate(Some(3))?, &ctx.same())?,
-        Printable::FormalSeries(s) => p.rule(&s.infinite()?, &ctx.same())?,
-        Printable::FiniteFormalSeries(_) => {
-            return Err(PolyError::NotImplemented(
-                "No infinite version for an object of FiniteFormalPowerSeries class.".to_string(),
-            ))
-        }
         Printable::Mapping(pairs) => {
             let mut items: Vec<String> = Vec::new();
             for (k, v) in sorted_pairs(pairs) {
@@ -350,79 +319,6 @@ fn latex_poly(p: &LatexPrinter, poly: &Poly, ctx: &Ctx) -> R {
     Ok(r)
 }
 
-/// The first terms of a sequence; a formula with symbolic bounds with its
-/// bounds (`_sequence`, `_empty_sequence`, `_recursive_sequence`).
-fn latex_sequence(p: &LatexPrinter, s: &Seq, ctx: &Ctx) -> R {
-    let separator: String = format!("{} ", p.comma());
-    if matches!(s, Seq::Empty) {
-        return Ok(atom(r"\left[\right]".to_string()));
-    }
-    if let Seq::Recursive(r) = s {
-        let mut conditions: Vec<String> = vec![p.inside(&r.recurrence, ctx)?];
-        for c in &r.initial {
-            conditions.push(p.inside(c, ctx)?);
-        }
-        return Ok(atom(format!(
-            r"\left\{{{}\; \middle|\; {}\right\}}",
-            p.inside(&r.yn, ctx)?,
-            conditions.join(&separator)
-        )));
-    }
-    let (start, stop) = (s.start()?, s.stop()?);
-    if let Seq::Formula(f) = s {
-        if !start.free_symbols().is_empty() || !stop.free_symbols().is_empty() {
-            let mut r: Res = atom(format!(
-                r"\left\{{{}\right\}}_{{{}={}}}^{{{}}}",
-                p.inside(&f.formula, ctx)?,
-                p.print(&f.variable, &ctx.subscript())?.output,
-                p.print(&start, &ctx.subscript())?.output,
-                p.print(&stop, &ctx.superscript())?.output
-            ));
-            r.scripted = true;
-            return Ok(r);
-        }
-    }
-    let dots: String = r"\ldots".to_string();
-    let mut shown: Vec<String> = Vec::new();
-    if matches!(start.head(), Head::NegativeInfinity) {
-        shown.push(dots);
-        for e in last_terms(s, &stop)? {
-            shown.push(p.inside(&e, ctx)?);
-        }
-    } else {
-        let length: Basic = s.length()?;
-        let long: bool = matches!(stop.head(), Head::Infinity)
-            || !crate::core::assumptions::is_number(&length)
-            || decided_greater(&length, 4)?;
-        let terms: Vec<Basic> = s.slice(None, if long { Some(4) } else { None }, None)?;
-        for e in &terms {
-            shown.push(p.inside(e, ctx)?);
-        }
-        if long {
-            shown.push(dots);
-        }
-    }
-    Ok(atom(format!(r"\left[{}\right]", shown.join(&separator))))
-}
-
-/// The terms at `stop - 3`, ..., `stop`.
-fn last_terms(s: &Seq, stop: &Basic) -> PolyResult<Vec<Basic>> {
-    (0..4)
-        .rev()
-        .map(|k| s.coeff(&crate::core::add::sub(stop, &Basic::int(k))?))
-        .collect()
-}
-
-/// `length > n` for a number.
-fn decided_greater(length: &Basic, n: i64) -> PolyResult<bool> {
-    let relation: Basic = crate::core::relational::gt(length, &Basic::int(n))?;
-    match relation.head() {
-        Head::BooleanTrue => Ok(true),
-        Head::BooleanFalse => Ok(false),
-        _ => Err(PolyError::Type("cannot determine truth value of Relational".to_string())),
-    }
-}
-
 // ----------------------------------------------------------------------
 // the pretty printer
 
@@ -479,17 +375,15 @@ fn closed(p: &PrettyPrinter, value: &Printable, ctx: &PrettyContext) -> PolyResu
 }
 
 fn closed_row(p: &PrettyPrinter, values: &[Printable], ctx: &PrettyContext) -> PolyResult<Picture> {
-    let pictures: Vec<Picture> = values
-        .iter()
-        .map(|v| closed(p, v, ctx))
-        .collect::<PolyResult<_>>()?;
+    let pictures: Vec<Picture> = values.iter().map(|v| closed(p, v, ctx)).collect::<PolyResult<_>>()?;
     Ok(p.join(&pictures, ", "))
 }
 
 /// The rule of a value (`_printable`).
 fn printable(p: &PrettyPrinter, value: &Printable, ctx: &PrettyContext) -> PolyResult<PrettyResult> {
-    let bracketed =
-        |inside: &Picture, left: &str, right: &str| PrintResult::new(p.parens(inside, left, right, true), Binding::Atom);
+    let bracketed = |inside: &Picture, left: &str, right: &str| {
+        PrintResult::new(p.parens(inside, left, right, true), Binding::Atom)
+    };
     Ok(match value {
         Printable::Node(e) => p.rule(e, ctx)?,
         Printable::Matrix(m) => {
@@ -516,22 +410,6 @@ fn printable(p: &PrettyPrinter, value: &Printable, ctx: &PrettyContext) -> PolyR
             parts.push(Picture::of(&format!("domain='{}'", f.domain.name())));
             p.applied(&Picture::of("Poly"), &p.join(&parts, ", "), ctx)
         }
-        Printable::Sequence(s) => pretty_sequence(p, s, ctx)?,
-        Printable::Fourier(s) => {
-            let zero: Basic = Basic::zero();
-            if s.an.formula == zero && s.bn.formula == zero {
-                return p.rule(&s.a0, ctx);
-            }
-            let c: PrettyContext = ctx.at(Position::Term, Binding::Sum, ChildOptions::default());
-            let partial: Picture = p.enclose(p.rule(&s.truncate(Some(3))?, &c)?, &c).output;
-            let dots: String = p.symbology.atom("Dots", "...");
-            PrintResult::new(partial.rtext(&format!(" + {}", dots)), Binding::Sum)
-        }
-        Printable::FiniteFourier(s) => p.rule(&s.truncate(None)?, ctx)?,
-        Printable::FormalSeries(s) => p.rule(&s.infinite()?, ctx)?,
-        // a product, a composition or an inverse of series has no closed
-        // form: its first terms with the order term
-        Printable::FiniteFormalSeries(s) => p.rule(&s.truncate(6)?, ctx)?,
         Printable::None => p.atom("None"),
         Printable::Bool(v) => p.atom(if *v { "True" } else { "False" }),
         Printable::Integer(n) => super::pretty::rules::integer_result(n),
@@ -574,46 +452,6 @@ fn printable(p: &PrettyPrinter, value: &Printable, ctx: &PrettyContext) -> PolyR
         Printable::Tuple(items) => bracketed(&closed_row(p, items, ctx)?, "(", ")"),
         Printable::List(items) => bracketed(&closed_row(p, items, ctx)?, "[", "]"),
     })
-}
-
-/// The first terms of a sequence, its constructor form for a recurrence and
-/// for symbolic or no bounds (`_sequence`, `_empty_sequence`).
-fn pretty_sequence(p: &PrettyPrinter, s: &Seq, ctx: &PrettyContext) -> PolyResult<PrettyResult> {
-    if matches!(s, Seq::Empty) {
-        return Ok(p.atom("EmptySequence"));
-    }
-    let (start, stop) = (s.start()?, s.stop()?);
-    if matches!(s, Seq::Recursive(_)) || !start.free_symbols().is_empty() || !stop.free_symbols().is_empty() {
-        // (SymPy raises NotImplementedError for symbolic bounds)
-        return Ok(p.opaque(&s.to_string()));
-    }
-    let from_minus_infinity: bool = matches!(start.head(), Head::NegativeInfinity);
-    let to_infinity: bool = matches!(stop.head(), Head::Infinity);
-    if from_minus_infinity && to_infinity {
-        return Ok(p.opaque(&s.to_string()));
-    }
-    let dots: Picture = Picture::of(&p.symbology.atom("Dots", "..."));
-    let trailing: bool =
-        !from_minus_infinity && (to_infinity || s.length()?.as_rational().is_some_and(|n| n.is_int() && *n > Rat::from(4)));
-    let items: Vec<Basic> = if from_minus_infinity {
-        last_terms(s, &stop)?
-    } else {
-        s.slice(None, if trailing { Some(4) } else { None }, None)?
-    };
-    let mut pictures: Vec<Picture> = Vec::new();
-    if from_minus_infinity {
-        pictures.push(dots.clone());
-    }
-    for item in &items {
-        pictures.push(p.operand(item, &ctx.delimited())?);
-    }
-    if trailing {
-        pictures.push(dots);
-    }
-    Ok(PrintResult::new(
-        p.parens(&p.join(&pictures, ", "), "[", "]", true),
-        Binding::Atom,
-    ))
 }
 
 #[cfg(test)]

@@ -1,8 +1,8 @@
 //! Port of `sympy_extras/simplify/simplify.py`: [`simplify`],
 //! [`logcombine`], [`posify`], [`collect_abs`], [`inversecombine`] and
-//! [`kroneckersimp`] (`nsimplify` is in `simplify::nsimplify`);
-//! `nc_simplify` and the simplification of sums and products are not
-//! ported; [`besselsimp`] is.
+//! [`kroneckersimp`] (`nsimplify` is in `simplify::nsimplify`),
+//! [`nc_simplify`], [`besselsimp`] and the simplification of sums and
+//! products.
 
 #![allow(clippy::mutable_key_type)]
 
@@ -214,7 +214,7 @@ pub fn posify(eq: &Basic) -> PolyResult<(Basic, HashMap<Basic, Basic>)> {
 // -- collect_abs, inversecombine, kroneckersimp
 
 fn is_non_expr(e: &Basic) -> bool {
-    matches!(e.head(), Head::Tuple) || crate::core::logic::is_boolean(e)
+    matches!(e.head(), Head::Tuple) || crate::core::logic::is_boolean(e) || crate::series::nodes::is_basic_only(e)
 }
 
 /// `replace` with a predicate and a callable, bottom up; a replaced
@@ -519,6 +519,9 @@ pub type Measure = fn(&Basic) -> PolyResult<i64>;
 pub struct Options {
     pub ratio: f64,
     pub measure: Measure,
+    /// The floats made rational before the rules, and turned back into
+    /// floats at the end when `None`; kept with `Some(false)`.
+    pub rational: Option<bool>,
     pub inverse: bool,
     pub doit: bool,
 }
@@ -528,6 +531,7 @@ impl Default for Options {
         Options {
             ratio: 1.7,
             measure: ops,
+            rational: Some(false),
             inverse: false,
             doit: true,
         }
@@ -625,6 +629,11 @@ fn eval_simplify(e: &Basic, o: &Options) -> PolyResult<Option<Basic>> {
     Ok(None)
 }
 
+/// `e.simplify()` of any node (`Basic.simplify`).
+pub fn simplify_basic(e: &Basic) -> PolyResult<Basic> {
+    simplified_arg(e, &Options::default())
+}
+
 fn simplified_arg(a: &Basic, o: &Options) -> PolyResult<Basic> {
     if matches!(a.head(), Head::Tuple) {
         let args: Vec<Basic> = a
@@ -633,6 +642,9 @@ fn simplified_arg(a: &Basic, o: &Options) -> PolyResult<Basic> {
             .map(|x| simplified_arg(x, o))
             .collect::<PolyResult<_>>()?;
         return Ok(Basic::new(Head::Tuple, args));
+    }
+    if crate::assumptions::quantifiers::is_quantifier(a) {
+        return crate::assumptions::quantifiers::quantifier_simplify(a);
     }
     if crate::core::logic::is_boolean(a) {
         // Basic.simplify of a Boolean: the native simplify_boolean, the
@@ -653,6 +665,15 @@ fn simplified_arg(a: &Basic, o: &Options) -> PolyResult<Basic> {
         if args.iter().zip(a.args()).all(|(new, old)| new == old) {
             return Ok(a.clone());
         }
+        return crate::core::function::rebuild_evaluated(a, args);
+    }
+    if crate::series::nodes::is_basic_only(a) {
+        // Basic.simplify: the node rebuilt with its arguments simplified
+        let args: Vec<Basic> = a
+            .args()
+            .iter()
+            .map(|x| simplified_arg(x, &Options::default()))
+            .collect::<PolyResult<_>>()?;
         return crate::core::function::rebuild_evaluated(a, args);
     }
     if matches!(a.head(), Head::ExprCondPair) {
@@ -700,8 +721,7 @@ fn zero_case_at_a_pole(e: &Basic, rewritten: &Basic) -> PolyResult<bool> {
 
 /// The expression simplified: the shortest of SymPy's heuristics by the
 /// measure, the input when every result is more than `ratio` times longer
-/// (`simplify`). Not ported: noncommutative products (`nc_simplify`); the
-/// core has no `Float`.
+/// (`simplify`).
 pub fn simplify(expr: &Basic, o: &Options) -> PolyResult<Basic> {
     use crate::core::function::expand_mul;
     let measure: Measure = o.measure;
@@ -747,9 +767,12 @@ pub fn simplify(expr: &Basic, o: &Options) -> PolyResult<Basic> {
         return done(&e);
     }
     if crate::core::expr::is_false(&e, Predicate::commutative) {
-        return Err(crate::error::not_ported(
-            "simplify of a noncommutative product (nc_simplify)",
-        ));
+        e = nc_simplify(&e, true)?;
+    }
+    let mut floats: bool = false;
+    if o.rational != Some(false) && has_head(&e, &|n| n.is_float()) {
+        floats = true;
+        e = super::nsimplify::nsimplify(&e, &[], None, false, Some(true), "base10")?;
     }
     e = crate::core::traversal::bottom_up(
         &e,
@@ -902,6 +925,9 @@ pub fn simplify(expr: &Basic, o: &Options) -> PolyResult<Basic> {
     }
     if (measure(&e)? as f64) > o.ratio * (measure(&original)? as f64) {
         e = original;
+    }
+    if floats && o.rational.is_none() {
+        e = crate::core::function::nfloat(&e, 15, false)?;
     }
     done(&e)
 }
@@ -1328,4 +1354,313 @@ pub fn besselsimp(expr: &Basic) -> PolyResult<Basic> {
         e = crate::polys::polytools::factor(&e, &[], false, true)?;
     }
     Ok(e)
+}
+
+/// Whether `e` is the integer 0 (`_is_zero_number`).
+fn is_zero_number(e: &Basic) -> bool {
+    *e == Basic::zero() && !e.is_float()
+}
+
+/// Whether `e` is an even integer (`_is_even_number`).
+fn is_even_number(e: &Basic) -> bool {
+    !e.is_float()
+        && e.as_rational()
+            .is_some_and(|v| v.is_int() && (v / crate::numbers::rat(2, 1)).is_int())
+}
+
+/// `m[i][j]`: the lengths of the overlaps of `args[:i+1]` with
+/// `args[i+1+j:]` (the suffixes of the prefix which are prefixes of the
+/// suffix), the longest first and 0 last (`_overlaps`).
+fn overlaps(args: &[Basic]) -> PolyResult<Vec<Vec<Vec<usize>>>> {
+    let mut m: Vec<Vec<Vec<usize>>> = vec![args[1..]
+        .iter()
+        .map(|a| if *a == args[0] { vec![1, 0] } else { vec![0] })
+        .collect()];
+    for i in 1..args.len() {
+        crate::timeout::check()?;
+        let mut row: Vec<Vec<usize>> = Vec::new();
+        for j in 0..args.len() - i - 1 {
+            let mut overlap: Vec<usize> = Vec::new();
+            for v in &m[i - 1][j + 1] {
+                if j + i + 1 + v < args.len() && args[i] == args[j + i + 1 + v] {
+                    overlap.push(v + 1);
+                }
+            }
+            overlap.push(0);
+            row.push(overlap);
+        }
+        m.push(row);
+    }
+    Ok(m)
+}
+
+/// Consecutive negative powers made the inverse of a product of positive
+/// powers (`a**-1*b**-1*c` is `(b*a)**-1*c`), with the number of inverses
+/// (`_reduce_inverses`).
+fn reduce_inverses(args: &[Basic]) -> PolyResult<(usize, Vec<Basic>)> {
+    let minus_one: Basic = Basic::negative_one();
+    let mut total: usize = 0;
+    let mut inverses: Vec<Basic> = Vec::new();
+    let mut out: Vec<Basic> = Vec::new();
+    for arg in args {
+        if arg.is_pow() && is_true(&arg.args()[1], Predicate::extended_negative) {
+            inverses.insert(0, pow(arg, &minus_one)?);
+            total += 1;
+        } else {
+            if inverses.len() == 1 {
+                out.push(pow(&inverses[0], &minus_one)?);
+            } else if inverses.len() > 1 {
+                out.push(pow(&mul(&inverses)?, &minus_one)?);
+                total -= inverses.len() - 1;
+            }
+            inverses.clear();
+            out.push(arg.clone());
+        }
+    }
+    if !inverses.is_empty() {
+        out.push(pow(&mul(&inverses)?, &minus_one)?);
+        total -= inverses.len() - 1;
+    }
+    Ok((total, out))
+}
+
+/// The number of arguments, nested ones included, the exponents not
+/// (`get_score`).
+fn nc_score(s: &Basic) -> usize {
+    if s.is_pow() {
+        return nc_score(&s.args()[0]);
+    }
+    if s.is_add() || s.is_mul() {
+        return s.args().iter().map(nc_score).sum();
+    }
+    1
+}
+
+// PORTED FROM SYMPY: sympy/simplify/simplify.py:nc_simplify
+/// A noncommutative product with its repeated subwords grouped into powers,
+/// the grouping which leaves the fewest arguments first
+/// (`a*b*a*b*c*a*b*c` is `a*b*(a*b*c)**2`); a sum term by term; the nested
+/// subexpressions too with `deep` (`nc_simplify`).
+pub fn nc_simplify(e: &Basic, deep: bool) -> PolyResult<Basic> {
+    use crate::core::add::{add, sub};
+    crate::timeout::check()?;
+    let (zero, one, minus_one): (Basic, Basic, Basic) = (Basic::zero(), Basic::one(), Basic::negative_one());
+    if !(e.is_add() || e.is_mul() || e.is_pow()) || !crate::core::expr::is_false(e, Predicate::commutative) {
+        return Ok(e.clone());
+    }
+    if e.is_pow() {
+        if deep {
+            return pow(&nc_simplify(&e.args()[0], true)?, &e.args()[1]);
+        }
+        return Ok(e.clone());
+    }
+    if e.is_add() {
+        let terms: Vec<Basic> = e
+            .args()
+            .iter()
+            .map(|a| nc_simplify(a, deep))
+            .collect::<PolyResult<_>>()?;
+        return add(&terms);
+    }
+    // the commutative part (SymPy's args_cnc: the commutative prefix)
+    let factors: &[Basic] = e.args();
+    let split: usize = factors
+        .iter()
+        .position(|f| is(f, Predicate::commutative) != Some(true))
+        .unwrap_or(factors.len());
+    let com_coeff: Basic = mul(&factors[..split])?;
+    if com_coeff != one {
+        let rest: Basic = mul(&[e.clone(), pow(&com_coeff, &minus_one)?])?;
+        return mul(&[com_coeff, nc_simplify(&rest, deep)?]);
+    }
+    let (inv_tot, mut args) = reduce_inverses(&factors[split..])?;
+    // with mostly negative powers the inverse is simplified
+    // (a**-1*b*a**-1*c**-1 is (c*a*b**-1*a)**-1)
+    let mut invert: bool = false;
+    if 2 * inv_tot > args.len() {
+        invert = true;
+        args = args
+            .iter()
+            .rev()
+            .map(|a| pow(a, &minus_one))
+            .collect::<PolyResult<_>>()?;
+    }
+    if deep {
+        args = args.iter().map(|a| nc_simplify(a, true)).collect::<PolyResult<_>>()?;
+    }
+    let len: usize = args.len();
+    let m: Vec<Vec<Vec<usize>>> = overlaps(&args)?;
+    // {subterm: end}: the end of a sequence of repetitions of the subterm
+    let mut simps: HashMap<Vec<Basic>, usize> = HashMap::new();
+    let (mut post, mut pre): (Basic, Basic) = (one.clone(), one.clone());
+    // the number of arguments a contraction removes (a*b*a*b to (a*b)**2
+    // removes 3): the largest one is chosen
+    let mut max_simp_coeff: i64 = 0;
+    let mut simp_found: Option<(usize, Basic, Basic, usize)> = None;
+    let plus_one = |p: &Basic| -> PolyResult<Basic> { add(&[p.clone(), Basic::one()]) };
+    // the base and the exponent of a power, (e, 1) otherwise
+    let base_and_exp = |x: &Basic| -> (Basic, Basic) {
+        if x.is_pow() {
+            (x.args()[0].clone(), x.args()[1].clone())
+        } else {
+            (x.clone(), Basic::one())
+        }
+    };
+    for i in 1..len {
+        crate::timeout::check()?;
+        let l: usize;
+        let mut p: Basic = zero.clone();
+        let mut start: usize = i;
+        let mut end: usize = i + 1;
+        let mut subterm: Vec<Basic>;
+        let longest: usize = if i == len - 1 { 0 } else { m[i][0][0] };
+        if longest == 0 {
+            // no repeated subterm in the arguments, maybe with the powers
+            let arg_i: &Basic = &args[i];
+            if !(arg_i.is_pow() && arg_i.args()[0].is_mul()) {
+                continue;
+            }
+            subterm = arg_i.args()[0].args().to_vec();
+            l = subterm.len();
+            if i >= l && args[i - l..i] == subterm[..] {
+                // a*b in a*b*(a*b)**2
+                p = plus_one(&p)?;
+                start -= l;
+            }
+            if i + 1 + l <= len && args[i + 1..i + 1 + l] == subterm[..] {
+                // a*b in (a*b)**2*a*b
+                p = plus_one(&p)?;
+                end += l;
+            }
+            if is_zero_number(&p) {
+                continue;
+            }
+            p = add(&[p, arg_i.args()[1].clone()])?;
+        } else {
+            l = longest; // the longest repeated subterm here
+            start -= l - 1;
+            subterm = args[start..end].to_vec();
+            p = Basic::int(2);
+            end += l;
+        }
+        if simps.get(&subterm).is_some_and(|known| *known >= start) {
+            // part of a sequence already considered
+            continue;
+        }
+        // the number of repetitions
+        while end < len {
+            if m[end - 1][0].contains(&l) {
+                p = plus_one(&p)?;
+                end += l;
+            } else {
+                let at: &Basic = &args[end];
+                // (a power of a product only: the arguments of a + b are those of a*b, and
+                // a*b*a*b*(a + b)**2 became (a*b)**4, as in SymPy)
+                if at.is_pow() && at.args()[0].is_mul() && at.args()[0].args() == &subterm[..] {
+                    // a*b*a*b*(a*b)**2*a*b
+                    p = add(&[p, at.args()[1].clone()])?;
+                    end += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+        // another match: b*a**2 in b*a**2*b*a**3, a*b in a**2*b*a*b
+        let (mut pre_exp, mut pre_arg, mut exp): (Basic, Basic, Basic) = (zero.clone(), one.clone(), one.clone());
+        if start >= l && args[start - l + 1..start] == subterm[1..] {
+            (pre_arg, exp) = base_and_exp(&subterm[0]);
+            let before: &Basic = &args[start - l];
+            if before.is_pow() && before.args()[0] == pre_arg {
+                pre_exp = sub(&before.args()[1], &exp)?;
+                start -= l;
+                p = plus_one(&p)?;
+            } else if *before == pre_arg {
+                pre_exp = sub(&one, &exp)?;
+                start -= l;
+                p = plus_one(&p)?;
+            }
+        }
+        let (mut post_exp, mut post_arg): (Basic, Basic) = (zero.clone(), one.clone());
+        if end + l - 1 < len && args[end..end + l - 1] == subterm[..subterm.len() - 1] {
+            (post_arg, exp) = base_and_exp(&subterm[subterm.len() - 1]);
+            let after: &Basic = &args[end + l - 1];
+            if after.is_pow() && after.args()[0] == post_arg {
+                post_exp = sub(&after.args()[1], &exp)?;
+                end += l;
+                p = plus_one(&p)?;
+            } else if *after == post_arg {
+                post_exp = sub(&one, &exp)?;
+                end += l;
+                p = plus_one(&p)?;
+            }
+        }
+        // in a*b*a**2*b*a**2*b*a both b*a**2 and a*b*a repeat: (a*b*a)**3
+        // is simpler than a*(b*a**2)**3*a**-1
+        if !is_zero_number(&post_exp) && is_even_number(&exp) && start > 0 {
+            exp = mul(&[exp, Basic::half()])?;
+            let (mut new_pre, mut new_post): (Basic, Basic) = (one.clone(), one.clone());
+            let before: &Basic = &args[start - 1];
+            if before.is_pow() && before.args()[0] == post_arg {
+                new_post = add(&[post_exp.clone(), exp.clone()])?;
+                new_pre = sub(&before.args()[1], &exp)?;
+            } else if *before == post_arg {
+                new_post = add(&[post_exp.clone(), exp.clone()])?;
+                new_pre = sub(&one, &exp)?;
+            }
+            if is_zero_number(&new_pre) || is_zero_number(&new_post) {
+                if is_zero_number(&pre_exp) {
+                    start -= 1;
+                }
+                post_exp = new_post;
+                pre_exp = new_pre;
+                pre_arg = post_arg.clone();
+                let half: Basic = pow(&post_arg, &exp)?;
+                let mut new: Vec<Basic> = vec![half.clone()];
+                new.extend(subterm[..subterm.len() - 1].iter().cloned());
+                new.push(half);
+                subterm = new;
+            }
+        }
+        let mut simp_coeff: i64 = (end - start) as i64;
+        if !is_zero_number(&post_exp) {
+            simp_coeff -= 1;
+        }
+        if !is_zero_number(&pre_exp) {
+            simp_coeff -= 1;
+        }
+        let product: Basic = mul(&subterm)?;
+        simps.insert(subterm, end);
+        if simp_coeff > max_simp_coeff {
+            max_simp_coeff = simp_coeff;
+            simp_found = Some((start, product, p, end));
+            pre = pow(&pre_arg, &pre_exp)?;
+            post = pow(&post_arg, &post_exp)?;
+        }
+    }
+    let mut result: Basic;
+    if let Some((start, term, power, end)) = simp_found {
+        let powered: Basic = pow(&nc_simplify(&term, deep)?, &power)?;
+        pre = nc_simplify(&mul(&[mul(&args[..start])?, pre])?, deep)?;
+        post = mul(&[post, nc_simplify(&mul(&args[end..])?, deep)?])?;
+        let more: bool = pre != one || post != one;
+        result = mul(&[pre, powered, post])?;
+        if more {
+            // maybe new simplifications, without the arguments again
+            result = nc_simplify(&result, false)?;
+        }
+    } else {
+        result = mul(&args)?;
+    }
+    if invert {
+        result = pow(&result, &minus_one)?;
+    }
+    // factor_nc may give a better simplification
+    let f_expr: Basic = crate::core::exprtools::factor_nc(e)?;
+    if f_expr != *e {
+        let alt: Basic = nc_simplify(&f_expr, deep)?;
+        if result != alt && nc_score(&alt) < nc_score(&result) {
+            result = alt;
+        }
+    }
+    Ok(result)
 }
