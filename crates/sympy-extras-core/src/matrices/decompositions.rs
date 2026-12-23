@@ -13,7 +13,10 @@ use crate::core::expr::is;
 use crate::error::{value_error, PolyError, PolyResult};
 use crate::matrices::dense::ExprMatrix;
 use crate::matrices::eigen::{sqrt, Field, FunctionEntries, GaussianEntries, RationalEntries};
-use crate::matrices::linalg::{complex_lift, det, kernels as kernels_of, pivot_message, rref, square, PolynomialLift};
+use crate::matrices::linalg::{
+    approximate_all, approximate_matrix, approximate_pair, complex_lift, det, exact_matrix, float_precision,
+    kernels as kernels_of, pivot_message, rref, square, PolynomialLift,
+};
 
 use crate::polys::domains::domain::Domain;
 
@@ -408,22 +411,39 @@ macro_rules! dispatch {
 
 /// `P*M = L*U` with row pivoting (`lu`).
 pub fn lu(m: &ExprMatrix) -> PolyResult<LUDecomposition> {
+    if let Some(digits) = float_precision(&[m]) {
+        let exact: LUDecomposition = lu(&exact_matrix(m))?;
+        return Ok(LUDecomposition {
+            l: approximate_matrix(&exact.l, digits)?,
+            u: approximate_matrix(&exact.u, digits)?,
+            ..exact
+        });
+    }
     dispatch!(&[m], |w| w.lu(m))
 }
 
 /// Whether `M` is Hermitian (`is_hermitian`).
 pub fn is_hermitian(m: &ExprMatrix) -> PolyResult<bool> {
+    if float_precision(&[m]).is_some() {
+        return is_hermitian(&exact_matrix(m));
+    }
     dispatch!(&[m], |w| w.is_hermitian(m))
 }
 
 /// `M = L*D*L^H` (`ldl`).
 pub fn ldl(m: &ExprMatrix) -> PolyResult<(ExprMatrix, ExprMatrix)> {
+    if let Some(digits) = float_precision(&[m]) {
+        return approximate_pair(&ldl(&exact_matrix(m))?, digits);
+    }
     square(m)?;
     dispatch!(&[m], |w| w.ldl(m))
 }
 
 /// `M = L*L^H` (`cholesky`).
 pub fn cholesky(m: &ExprMatrix) -> PolyResult<ExprMatrix> {
+    if let Some(digits) = float_precision(&[m]) {
+        return approximate_matrix(&cholesky(&exact_matrix(m))?, digits);
+    }
     let (l, d) = ldl(m)?;
     let n: usize = m.rows;
     let mut roots: Vec<Basic> = Vec::new();
@@ -453,6 +473,10 @@ pub fn cholesky(m: &ExprMatrix) -> PolyResult<ExprMatrix> {
 
 /// Gram–Schmidt (`gram_schmidt`).
 pub fn gram_schmidt(vectors: &[ExprMatrix], normalize: bool) -> PolyResult<Vec<ExprMatrix>> {
+    if let Some(digits) = float_precision(&vectors.iter().collect::<Vec<&ExprMatrix>>()) {
+        let exact: Vec<ExprMatrix> = vectors.iter().map(exact_matrix).collect();
+        return approximate_all(&gram_schmidt(&exact, normalize)?, digits);
+    }
     if vectors.is_empty() {
         return Ok(Vec::new());
     }
@@ -477,6 +501,9 @@ pub fn gram_schmidt(vectors: &[ExprMatrix], normalize: bool) -> PolyResult<Vec<E
 
 /// `M = Q*R` (`qr`).
 pub fn qr(m: &ExprMatrix) -> PolyResult<(ExprMatrix, ExprMatrix)> {
+    if let Some(digits) = float_precision(&[m]) {
+        return approximate_pair(&qr(&exact_matrix(m))?, digits);
+    }
     let (q, r, _) = dispatch!(&[m], |w| w.qr(m, true))?;
     Ok((q, r))
 }
@@ -502,12 +529,18 @@ pub fn rank_factorization(m: &ExprMatrix) -> PolyResult<(ExprMatrix, ExprMatrix)
 
 /// `(P, D)` with `P^H*M*P = D` diagonal (`congruence_diagonalize`).
 pub fn congruence_diagonalize(m: &ExprMatrix) -> PolyResult<(ExprMatrix, ExprMatrix)> {
+    if let Some(digits) = float_precision(&[m]) {
+        return approximate_pair(&congruence_diagonalize(&exact_matrix(m))?, digits);
+    }
     square(m)?;
     dispatch!(&[m], |w| w.congruence(m))
 }
 
 /// `(positive, negative, zero)` of a Hermitian matrix (`inertia`).
 pub fn inertia(m: &ExprMatrix) -> PolyResult<(usize, usize, usize)> {
+    if float_precision(&[m]).is_some() {
+        return inertia(&exact_matrix(m));
+    }
     let (_, d) = congruence_diagonalize(m)?;
     let (mut positive, mut negative, mut zero) = (0, 0, 0);
     for kk in 0..d.rows {

@@ -7,7 +7,9 @@
 use crate::core::basic::Basic;
 use crate::error::{value_error, PolyError, PolyResult};
 use crate::matrices::dense::ExprMatrix;
-use crate::matrices::linalg::{linear_solve, square};
+use crate::matrices::linalg::{
+    approximate_all, approximate_matrix, exact_matrix, float_precision, linear_solve, square,
+};
 
 /// A particular solution and a basis of the homogeneous solutions
 /// (`MatrixSolution`).
@@ -81,6 +83,22 @@ pub fn linear_matrix_equation(
         if a.cols != rows || b.rows != cols || a.rows != c.rows || b.cols != c.cols {
             return Err(value_error("the shapes of the terms do not agree".to_string()));
         }
+    }
+    let mut given: Vec<&ExprMatrix> = vec![c];
+    for (a, b) in terms {
+        given.push(a);
+        given.push(b);
+    }
+    if let Some(digits) = float_precision(&given) {
+        let exact_terms: Vec<(ExprMatrix, ExprMatrix)> =
+            terms.iter().map(|(a, b)| (exact_matrix(a), exact_matrix(b))).collect();
+        let Some(exact) = linear_matrix_equation(&exact_terms, &exact_matrix(c))? else {
+            return Ok(None);
+        };
+        return Ok(Some(MatrixSolution {
+            particular: approximate_matrix(&exact.particular, digits)?,
+            homogeneous: approximate_all(&exact.homogeneous, digits)?,
+        }));
     }
     let mut system: ExprMatrix = kronecker_product(&terms[0].1.transpose(), &terms[0].0)?;
     for (a, b) in &terms[1..] {

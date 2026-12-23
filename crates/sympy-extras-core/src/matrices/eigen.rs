@@ -13,8 +13,8 @@ use crate::error::{value_error, PolyError, PolyResult, PolysErrorKind};
 use crate::matrices::dense::ExprMatrix;
 use crate::matrices::domainmatrix::DomainMatrix;
 use crate::matrices::linalg::{
-    charpoly, complex_lift, is_radical, kernels as kernels_of, square, ComplexLift, Ground, IntegerLift, Lift,
-    PolynomialLift, Radical,
+    approximate, approximate_all, approximate_pair, charpoly, complex_lift, exact_matrix, float_precision, is_radical,
+    kernels as kernels_of, square, ComplexLift, Ground, IntegerLift, Lift, PolynomialLift, Radical,
 };
 use crate::numbers::{numer, Rat};
 use crate::polys::domains::domain::Domain;
@@ -956,6 +956,9 @@ pub(crate) fn characteristic_factors(m: &ExprMatrix, unknown: &Basic) -> PolyRes
 /// The eigenspaces, one per irreducible factor of the characteristic
 /// polynomial, in the symbol `x` of its root (`eigenspaces`).
 pub fn eigenspaces(m: &ExprMatrix, x: &Basic) -> PolyResult<Vec<Eigenspace>> {
+    if float_precision(&[m]).is_some() {
+        return eigenspaces(&exact_matrix(m), x);
+    }
     let unknown: Basic = fresh_symbol(m);
     let (kernels, factors) = characteristic_factors(m, &unknown)?;
     if let Some(g) = complex_lift(&kernels)? {
@@ -975,6 +978,9 @@ pub fn eigenspaces(m: &ExprMatrix, x: &Basic) -> PolyResult<Vec<Eigenspace>> {
 
 /// The Jordan chains, one group per irreducible factor (`jordan_chains`).
 pub fn jordan_chains(m: &ExprMatrix, x: &Basic) -> PolyResult<Vec<JordanChains>> {
+    if float_precision(&[m]).is_some() {
+        return jordan_chains(&exact_matrix(m), x);
+    }
     let unknown: Basic = fresh_symbol(m);
     let (kernels, factors) = characteristic_factors(m, &unknown)?;
     if let Some(g) = complex_lift(&kernels)? {
@@ -992,12 +998,62 @@ pub fn jordan_chains(m: &ExprMatrix, x: &Basic) -> PolyResult<Vec<JordanChains>>
     jordan_chains_with(&RationalEntries::new(), m, &factors, &unknown, x)
 }
 
-/// `(P, J)` with `M = P*J*P**-1`, `J` the Jordan form (`jordan_form`).
+/// The key of the numerical order of the numbers: the real, then the
+/// imaginary part (`_numerical_order`).
+pub(crate) fn numerical_order(value: &Basic) -> PolyResult<(f64, f64)> {
+    let Some(z) = crate::core::evalf::numeric_value(value, 53) else {
+        return Err(PolyError::Type(format!(
+            "Cannot convert expression to complex: {}",
+            value
+        )));
+    };
+    let (re, im) = crate::core::evalf::parts(&z);
+    Ok((re.to_f64().value(), im.to_f64().value()))
+}
+
+/// The comparison of two such keys.
+pub(crate) fn compare_numbers(a: &(f64, f64), b: &(f64, f64)) -> std::cmp::Ordering {
+    a.0.partial_cmp(&b.0)
+        .unwrap_or(std::cmp::Ordering::Equal)
+        .then(a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+}
+
+/// The pairs in numerical order when every value is a number and `numerical`
+/// is asked for, by the sort key of the expressions otherwise.
+pub(crate) fn sorted_pairs<T>(pairs: Vec<(Basic, T)>, numerical: bool) -> PolyResult<Vec<(Basic, T)>> {
+    let mut pairs: Vec<(Basic, T)> = pairs;
+    if numerical && pairs.iter().all(|(v, _)| v.free_symbols().is_empty()) {
+        let mut keyed: Vec<((f64, f64), (Basic, T))> = pairs
+            .into_iter()
+            .map(|p| Ok((numerical_order(&p.0)?, p)))
+            .collect::<PolyResult<_>>()?;
+        keyed.sort_by(|a, b| compare_numbers(&a.0, &b.0));
+        return Ok(keyed.into_iter().map(|(_, p)| p).collect());
+    }
+    pairs.sort_by_cached_key(|p| crate::core::sorting::sort_key(&p.0));
+    Ok(pairs)
+}
+
+/// `(P, J)` with `M = P*J*P**-1`, `J` the Jordan form (`jordan_form`). With
+/// floats in the entries the structure is the exact one of the numbers
+/// stored, and `P` and `J` are written with floats.
 pub fn jordan_form(m: &ExprMatrix) -> PolyResult<(ExprMatrix, ExprMatrix)> {
+    if let Some(digits) = float_precision(&[m]) {
+        return approximate_pair(&jordan_form_of(&exact_matrix(m), true)?, digits);
+    }
+    jordan_form_of(m, false)
+}
+
+/// `_jordan_form`.
+fn jordan_form_of(m: &ExprMatrix, numerical: bool) -> PolyResult<(ExprMatrix, ExprMatrix)> {
     let n: usize = square(m)?;
     let mut blocks: Vec<(Basic, Vec<ExprMatrix>)> = Vec::new();
     for group in jordan_chains(m, &fresh_symbol(m))? {
-        let mut found: Option<Vec<Basic>> = roots_in_radicals(&group.factor, &group.symbol)?;
+        let mut found: Option<Vec<Basic>> = if numerical {
+            isolated_roots(&group.factor, &group.symbol)?
+        } else {
+            roots_in_radicals(&group.factor, &group.symbol)?
+        };
         if found.is_none() && group.factor.free_symbols().iter().all(|s| *s == group.symbol) {
             found = isolated_roots(&group.factor, &group.symbol)?;
         }
@@ -1017,7 +1073,13 @@ pub fn jordan_form(m: &ExprMatrix) -> PolyResult<(ExprMatrix, ExprMatrix)> {
             }
         }
     }
-    blocks.sort_by_cached_key(|b| (crate::core::sorting::sort_key(&b.0), std::cmp::Reverse(b.1.len())));
+    if numerical {
+        // (the longer blocks first: the order by the values is stable)
+        blocks.sort_by_key(|b| std::cmp::Reverse(b.1.len()));
+        blocks = sorted_pairs(blocks, true)?;
+    } else {
+        blocks.sort_by_cached_key(|b| (crate::core::sorting::sort_key(&b.0), std::cmp::Reverse(b.1.len())));
+    }
     let mut columns: Vec<ExprMatrix> = Vec::new();
     let mut j: Vec<Vec<Basic>> = vec![vec![int(0); n]; n];
     for (value, block) in &blocks {
@@ -1042,10 +1104,17 @@ pub fn jordan_form(m: &ExprMatrix) -> PolyResult<(ExprMatrix, ExprMatrix)> {
     ))
 }
 
-fn explicit(m: &ExprMatrix) -> PolyResult<Vec<(Basic, Eigenspace)>> {
+/// The eigenvalues with their spaces; with `numerical` (the exact matrix of a
+/// matrix with floats) as exact numbers to be evaluated, in numerical order
+/// (`_explicit`).
+fn explicit(m: &ExprMatrix, numerical: bool) -> PolyResult<Vec<(Basic, Eigenspace)>> {
     let mut pairs: Vec<(Basic, Eigenspace)> = Vec::new();
     for space in eigenspaces(m, &fresh_symbol(m))? {
-        let mut values: Option<Vec<Basic>> = space.values()?;
+        let mut values: Option<Vec<Basic>> = if numerical {
+            space.isolated_values()?
+        } else {
+            space.values()?
+        };
         if values.is_none() && space.factor.free_symbols().iter().all(|s| *s == space.symbol) {
             // a factor of numbers which is not solved in radicals: its isolated roots
             values = space.isolated_values()?;
@@ -1060,19 +1129,47 @@ fn explicit(m: &ExprMatrix) -> PolyResult<Vec<(Basic, Eigenspace)>> {
             pairs.push((value, space.clone()));
         }
     }
-    pairs.sort_by_cached_key(|p| crate::core::sorting::sort_key(&p.0));
-    Ok(pairs)
+    sorted_pairs(pairs, numerical)
 }
 
-/// The eigenvalues with their algebraic multiplicities (`eigenvalues`).
+/// The eigenvalues with their algebraic multiplicities (`eigenvalues`). With
+/// floats in the entries, the roots of the exact characteristic polynomial as
+/// floats; those which differ by less than the precision are one key, with
+/// the sum of the multiplicities.
 pub fn eigenvalues(m: &ExprMatrix) -> PolyResult<Vec<(Basic, usize)>> {
-    Ok(explicit(m)?.into_iter().map(|(v, s)| (v, s.multiplicity)).collect())
+    if let Some(digits) = float_precision(&[m]) {
+        let mut counted: Vec<(Basic, usize)> = Vec::new();
+        for (value, space) in explicit(&exact_matrix(m), true)? {
+            let key: Basic = approximate(&value, digits)?;
+            match counted.iter_mut().find(|(v, _)| *v == key) {
+                Some(entry) => entry.1 += space.multiplicity,
+                None => counted.push((key, space.multiplicity)),
+            }
+        }
+        return Ok(counted);
+    }
+    Ok(explicit(m, false)?
+        .into_iter()
+        .map(|(v, s)| (v, s.multiplicity))
+        .collect())
 }
 
 /// `(eigenvalue, multiplicity, eigenvectors)` (`eigenvectors`).
 #[allow(clippy::type_complexity)]
 pub fn eigenvectors(m: &ExprMatrix) -> PolyResult<Vec<(Basic, usize, Vec<ExprMatrix>)>> {
-    explicit(m)?
+    if let Some(digits) = float_precision(&[m]) {
+        return explicit(&exact_matrix(m), true)?
+            .into_iter()
+            .map(|(v, s)| {
+                Ok((
+                    approximate(&v, digits)?,
+                    s.multiplicity,
+                    approximate_all(&s.vectors(&v)?, digits)?,
+                ))
+            })
+            .collect();
+    }
+    explicit(m, false)?
         .into_iter()
         .map(|(v, s)| Ok((v.clone(), s.multiplicity, s.vectors(&v)?)))
         .collect()
@@ -1084,12 +1181,25 @@ pub fn is_diagonalizable(m: &ExprMatrix) -> PolyResult<bool> {
         .all(|s| s.geometric_multiplicity() == s.multiplicity))
 }
 
-/// `(P, D)` with `M = P*D*P**-1`, or `None` (`diagonalize`).
+/// `(P, D)` with `M = P*D*P**-1`, or `None` (`diagonalize`). With floats in
+/// the entries, whether the matrix is diagonalisable is decided exactly for
+/// the numbers stored.
 pub fn diagonalize(m: &ExprMatrix) -> PolyResult<Option<(ExprMatrix, ExprMatrix)>> {
+    if let Some(digits) = float_precision(&[m]) {
+        return match diagonalize_of(&exact_matrix(m), true)? {
+            None => Ok(None),
+            Some(exact) => Ok(Some(approximate_pair(&exact, digits)?)),
+        };
+    }
+    diagonalize_of(m, false)
+}
+
+/// `_diagonalize`.
+fn diagonalize_of(m: &ExprMatrix, numerical: bool) -> PolyResult<Option<(ExprMatrix, ExprMatrix)>> {
     let n: usize = square(m)?;
     let mut columns: Vec<ExprMatrix> = Vec::new();
     let mut diagonal: Vec<Basic> = Vec::new();
-    for (value, space) in explicit(m)? {
+    for (value, space) in explicit(m, numerical)? {
         if space.geometric_multiplicity() != space.multiplicity {
             return Ok(None);
         }

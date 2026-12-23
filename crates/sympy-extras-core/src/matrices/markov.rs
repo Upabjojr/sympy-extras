@@ -9,7 +9,9 @@
 use crate::core::basic::Basic;
 use crate::error::{value_error, PolyError, PolyResult};
 use crate::matrices::dense::ExprMatrix;
-use crate::matrices::linalg::{inverse, linear_solve, normal, nullspace, square};
+use crate::matrices::linalg::{
+    approximate, approximate_matrix, exact_matrix, float_precision, inverse, linear_solve, normal, nullspace, square,
+};
 
 type R = PolyResult<Basic>;
 
@@ -128,11 +130,21 @@ fn period(states: &[usize], successors: &[Vec<usize>]) -> u64 {
     result
 }
 
-/// A finite Markov chain (`MarkovChain`).
+/// `_is_one`.
+fn is_one(e: &Basic) -> bool {
+    e.is_float() && e.exact_value().is_some_and(|v| *v == crate::numbers::Rat::ONE)
+}
+
+/// A finite Markov chain (`MarkovChain`). With floats in `P` every float is
+/// the rational number it stores; a row whose sum is 1 at the precision of the
+/// floats is divided by its exact sum, and the chain is computed exactly for
+/// these probabilities, with results written as floats.
 #[derive(Debug, Clone)]
 pub struct MarkovChain {
     pub p: ExprMatrix,
     pub size: usize,
+    exact: ExprMatrix,
+    digits: Option<usize>,
     successors: Vec<Vec<usize>>,
     classes: Vec<CommunicatingClass>,
 }
@@ -140,17 +152,30 @@ pub struct MarkovChain {
 impl MarkovChain {
     pub fn new(p: &ExprMatrix) -> PolyResult<MarkovChain> {
         let n: usize = square(p)?;
-        let matrix: ExprMatrix = p.applyfunc(&normal)?;
+        let digits: Option<usize> = float_precision(&[p]);
+        let matrix: ExprMatrix = exact_matrix(p).applyfunc(&normal)?;
+        let mut entries: Vec<Basic> = Vec::new();
         for i in 0..n {
-            let total: Basic = sum(matrix.row(i))?;
-            if normal(&crate::core::add::sub(&total, &int(1))?)? != int(0) {
+            let total: Basic = normal(&sum(matrix.row(i))?)?;
+            let shown: Basic = match digits {
+                None => total.clone(),
+                Some(digits) => approximate(&total, digits)?,
+            };
+            if total == int(1) {
+                entries.extend(matrix.row(i).iter().cloned());
+            } else if is_one(&shown) {
+                // floats: the sum is 1 at their precision, and the row is the stored numbers divided by their sum
+                for e in matrix.row(i) {
+                    entries.push(normal(&crate::core::mul::div(e, &total)?)?);
+                }
+            } else {
                 return Err(value_error(format!(
                     "the row {} of the transition matrix has the sum {}, not 1",
-                    i,
-                    normal(&total)?
+                    i, shown
                 )));
             }
         }
+        let matrix: ExprMatrix = ExprMatrix::new(n, n, entries)?;
         let successors: Vec<Vec<usize>> = (0..n)
             .map(|i| (0..n).filter(|j| *matrix.at(i, *j) != int(0)).collect())
             .collect();
@@ -168,11 +193,22 @@ impl MarkovChain {
         }
         found.sort_by(|a, b| (!a.recurrent, &a.states).cmp(&(!b.recurrent, &b.states)));
         Ok(MarkovChain {
-            p: matrix,
+            p: if digits.is_none() { matrix.clone() } else { p.clone() },
             size: n,
+            exact: matrix,
+            digits,
             successors,
             classes: found,
         })
+    }
+
+    /// The result with its numbers as floats for a chain given with floats
+    /// (`_shown`).
+    fn shown(&self, m: ExprMatrix) -> PolyResult<ExprMatrix> {
+        match self.digits {
+            None => Ok(m),
+            Some(digits) => approximate_matrix(&m, digits),
+        }
     }
 
     pub fn classes(&self) -> Vec<CommunicatingClass> {
@@ -234,7 +270,7 @@ impl MarkovChain {
         let mut entries: Vec<Basic> = Vec::new();
         for i in states {
             for j in states {
-                entries.push(self.p.at(*i, *j).clone());
+                entries.push(self.exact.at(*i, *j).clone());
             }
         }
         let block: ExprMatrix = ExprMatrix::new(k, k, entries)?;
@@ -259,7 +295,7 @@ impl MarkovChain {
     pub fn stationary_distributions(&self) -> PolyResult<Vec<ExprMatrix>> {
         self.recurrent_classes()
             .iter()
-            .map(|c| ExprMatrix::new(1, self.size, self.class_distribution(c)?))
+            .map(|c| self.shown(ExprMatrix::new(1, self.size, self.class_distribution(c)?)?))
             .collect()
     }
 
@@ -275,6 +311,10 @@ impl MarkovChain {
     }
 
     pub fn fundamental_matrix(&self) -> PolyResult<ExprMatrix> {
+        self.shown(self.fundamental()?)
+    }
+
+    fn fundamental(&self) -> PolyResult<ExprMatrix> {
         let transient: Vec<usize> = self.transient_states();
         let k: usize = transient.len();
         if k == 0 {
@@ -283,7 +323,7 @@ impl MarkovChain {
         let mut entries: Vec<Basic> = Vec::new();
         for i in &transient {
             for j in &transient {
-                entries.push(self.p.at(*i, *j).clone());
+                entries.push(self.exact.at(*i, *j).clone());
             }
         }
         let q: ExprMatrix = ExprMatrix::new(k, k, entries)?;
@@ -291,8 +331,8 @@ impl MarkovChain {
     }
 
     pub fn expected_steps(&self) -> PolyResult<ExprMatrix> {
-        let n: ExprMatrix = self.fundamental_matrix()?;
-        Ok(ExprMatrix::column(
+        let n: ExprMatrix = self.fundamental()?;
+        self.shown(ExprMatrix::column(
             (0..n.rows)
                 .map(|i| normal(&sum(n.row(i))?))
                 .collect::<PolyResult<_>>()?,
@@ -300,9 +340,13 @@ impl MarkovChain {
     }
 
     pub fn absorption_probabilities(&self) -> PolyResult<ExprMatrix> {
+        self.shown(self.absorption()?)
+    }
+
+    fn absorption(&self) -> PolyResult<ExprMatrix> {
         let transient: Vec<usize> = self.transient_states();
         let recurrent: Vec<CommunicatingClass> = self.recurrent_classes();
-        let n: ExprMatrix = self.fundamental_matrix()?;
+        let n: ExprMatrix = self.fundamental()?;
         let mut entries: Vec<Basic> = Vec::new();
         for row in 0..transient.len() {
             for target in &recurrent {
@@ -311,7 +355,7 @@ impl MarkovChain {
                     let step: Basic = sum(&target
                         .states
                         .iter()
-                        .map(|j| self.p.at(*state, *j).clone())
+                        .map(|j| self.exact.at(*state, *j).clone())
                         .collect::<Vec<Basic>>())?;
                     if step != int(0) && *n.at(row, position) != int(0) {
                         total.push(crate::core::mul::mul(&[n.at(row, position).clone(), step])?);
@@ -361,7 +405,7 @@ impl MarkovChain {
             for j in states {
                 entries.push(crate::core::add::sub(
                     &int(if i == j { 1 } else { 0 }),
-                    self.p.at(*i, *j),
+                    self.exact.at(*i, *j),
                 )?);
             }
         }
@@ -369,8 +413,11 @@ impl MarkovChain {
     }
 
     pub fn hitting_probabilities(&self, targets: &[i64]) -> PolyResult<ExprMatrix> {
-        let chosen: Vec<usize> = self.targets(targets)?;
-        let able: Vec<usize> = self.can_reach(&chosen);
+        self.shown(self.hitting(&self.targets(targets)?)?)
+    }
+
+    fn hitting(&self, chosen: &[usize]) -> PolyResult<ExprMatrix> {
+        let able: Vec<usize> = self.can_reach(chosen);
         let unknown: Vec<usize> = (0..self.size)
             .filter(|s| able.contains(s) && !chosen.contains(s))
             .collect();
@@ -381,7 +428,12 @@ impl MarkovChain {
             let a: ExprMatrix = self.unit_minus(&unknown)?;
             let rhs: Vec<Basic> = unknown
                 .iter()
-                .map(|i| sum(&chosen.iter().map(|j| self.p.at(*i, *j).clone()).collect::<Vec<Basic>>()))
+                .map(|i| {
+                    sum(&chosen
+                        .iter()
+                        .map(|j| self.exact.at(*i, *j).clone())
+                        .collect::<Vec<Basic>>())
+                })
                 .collect::<PolyResult<_>>()?;
             let solution = linear_solve(&a.applyfunc(&normal)?, &ExprMatrix::column(rhs).applyfunc(&normal)?)?;
             let solution = match solution {
@@ -401,8 +453,7 @@ impl MarkovChain {
 
     pub fn mean_hitting_times(&self, targets: &[i64]) -> PolyResult<ExprMatrix> {
         let chosen: Vec<usize> = self.targets(targets)?;
-        let chosen_i: Vec<i64> = chosen.iter().map(|s| *s as i64).collect();
-        let probabilities: ExprMatrix = self.hitting_probabilities(&chosen_i)?;
+        let probabilities: ExprMatrix = self.hitting(&chosen)?;
         let mut certain: Vec<usize> = Vec::new();
         for state in 0..self.size {
             if !chosen.contains(&state)
@@ -429,14 +480,18 @@ impl MarkovChain {
                 result[*state] = solution.particular.at(position, 0).clone();
             }
         }
-        Ok(ExprMatrix::column(result))
+        self.shown(ExprMatrix::column(result))
     }
 
     pub fn mean_return_time(&self, state: i64) -> R {
         for recurrent in self.recurrent_classes() {
             if state >= 0 && recurrent.states.contains(&(state as usize)) {
                 let d: Vec<Basic> = self.class_distribution(&recurrent)?;
-                return normal(&crate::core::mul::div(&int(1), &d[state as usize])?);
+                let time: Basic = normal(&crate::core::mul::div(&int(1), &d[state as usize])?)?;
+                return match self.digits {
+                    None => Ok(time),
+                    Some(digits) => approximate(&time, digits),
+                };
             }
         }
         if !(0 <= state && state < self.size as i64) {
@@ -452,7 +507,7 @@ impl MarkovChain {
             .map(|c| self.class_distribution(c))
             .collect::<PolyResult<_>>()?;
         let transient: Vec<usize> = self.transient_states();
-        let absorption: ExprMatrix = self.absorption_probabilities()?;
+        let absorption: ExprMatrix = self.absorption()?;
         let mut rows: Vec<Vec<Basic>> = vec![vec![int(0); self.size]; self.size];
         for (distribution, group) in distributions.iter().zip(recurrent.iter()) {
             for state in &group.states {
@@ -469,7 +524,11 @@ impl MarkovChain {
             }
             rows[*state] = row;
         }
-        ExprMatrix::new(self.size, self.size, rows.into_iter().flatten().collect())
+        self.shown(ExprMatrix::new(
+            self.size,
+            self.size,
+            rows.into_iter().flatten().collect(),
+        )?)
     }
 
     pub fn distribution_after(&self, initial: &[Basic], steps: i64) -> PolyResult<ExprMatrix> {
@@ -479,10 +538,15 @@ impl MarkovChain {
                 self.size
             )));
         }
-        let mut current: ExprMatrix = ExprMatrix::new(1, self.size, initial.to_vec())?;
+        let given: ExprMatrix = ExprMatrix::new(1, self.size, initial.to_vec())?;
+        let digits: Option<usize> = float_precision(&[&self.p, &given]);
+        let mut current: ExprMatrix = exact_matrix(&given);
         for _ in 0..steps {
-            current = current.matmul(&self.p)?.applyfunc(&normal)?;
+            current = current.matmul(&self.exact)?.applyfunc(&normal)?;
         }
-        Ok(current)
+        match digits {
+            None => Ok(current),
+            Some(digits) => approximate_matrix(&current, digits),
+        }
     }
 }

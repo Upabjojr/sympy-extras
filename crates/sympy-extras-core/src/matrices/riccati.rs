@@ -479,6 +479,19 @@ fn matrix(x: &AMatrix) -> PolyResult<ExprMatrix> {
     ExprMatrix::new(n, n, x.iter().flatten().map(expression).collect::<PolyResult<_>>()?)
 }
 
+/// The matrices of a problem with floats, each float the rational number it
+/// stores: the equation is solved exactly for them and the solutions are
+/// written as floats (`_exact`).
+fn exact(
+    a: &ExprMatrix,
+    b: &ExprMatrix,
+    qm: &ExprMatrix,
+    r: &ExprMatrix,
+) -> (ExprMatrix, ExprMatrix, ExprMatrix, ExprMatrix) {
+    use crate::matrices::linalg::exact_matrix;
+    (exact_matrix(a), exact_matrix(b), exact_matrix(qm), exact_matrix(r))
+}
+
 /// The real symmetric solutions of `A^T X + X A - X B R^-1 B^T X + Q = 0`
 /// (`riccati_solutions`).
 pub fn riccati_solutions(
@@ -487,11 +500,22 @@ pub fn riccati_solutions(
     qm: &ExprMatrix,
     r: &ExprMatrix,
 ) -> PolyResult<Vec<ExprMatrix>> {
+    if let Some(digits) = crate::matrices::linalg::float_precision(&[a, b, qm, r]) {
+        let (a, b, qm, r) = exact(a, b, qm, r);
+        return crate::matrices::linalg::approximate_all(&riccati_solutions(&a, &b, &qm, &r)?, digits);
+    }
     Problem::new(a, b, qm, r)?.solutions()?.iter().map(matrix).collect()
 }
 
 /// The stabilising solution, or `None` (`care_solve`).
 pub fn care_solve(a: &ExprMatrix, b: &ExprMatrix, qm: &ExprMatrix, r: &ExprMatrix) -> PolyResult<Option<ExprMatrix>> {
+    if let Some(digits) = crate::matrices::linalg::float_precision(&[a, b, qm, r]) {
+        let (a, b, qm, r) = exact(a, b, qm, r);
+        let found: Option<ExprMatrix> = care_solve(&a, &b, &qm, &r)?;
+        return found
+            .map(|x| crate::matrices::linalg::approximate_matrix(&x, digits))
+            .transpose();
+    }
     let problem: Problem = Problem::new(a, b, qm, r)?;
     for x in problem.solutions()? {
         if stabilising(&problem, &x)? {
@@ -504,6 +528,10 @@ pub fn care_solve(a: &ExprMatrix, b: &ExprMatrix, qm: &ExprMatrix, r: &ExprMatri
 /// `(K, X)`: the optimal gain `R^-1 B^T X` and the stabilising solution
 /// (`lqr`).
 pub fn lqr(a: &ExprMatrix, b: &ExprMatrix, qm: &ExprMatrix, r: &ExprMatrix) -> PolyResult<(ExprMatrix, ExprMatrix)> {
+    if let Some(digits) = crate::matrices::linalg::float_precision(&[a, b, qm, r]) {
+        let (a, b, qm, r) = exact(a, b, qm, r);
+        return crate::matrices::linalg::approximate_pair(&lqr(&a, &b, &qm, &r)?, digits);
+    }
     let problem: Problem = Problem::new(a, b, qm, r)?;
     for x in problem.solutions()? {
         if stabilising(&problem, &x)? {
@@ -530,7 +558,15 @@ pub fn lqr(a: &ExprMatrix, b: &ExprMatrix, qm: &ExprMatrix, r: &ExprMatrix) -> P
 
 /// Whether `A - B K` is Hurwitz (`closed_loop_is_stable`).
 pub fn closed_loop_is_stable(a: &ExprMatrix, b: &ExprMatrix, k: &ExprMatrix) -> PolyResult<bool> {
-    let (ar, br, kr) = (rational_rows(a, "A")?, rational_rows(b, "B")?, rational_rows(k, "K")?);
+    let (a, b, k): (ExprMatrix, ExprMatrix, ExprMatrix) = {
+        use crate::matrices::linalg::exact_matrix;
+        (exact_matrix(a), exact_matrix(b), exact_matrix(k))
+    };
+    let (ar, br, kr) = (
+        rational_rows(&a, "A")?,
+        rational_rows(&b, "B")?,
+        rational_rows(&k, "K")?,
+    );
     let bk: Rows = product(&br, &kr);
     let closed: AMatrix = ar
         .iter()
@@ -727,6 +763,10 @@ pub fn discrete_riccati_solutions(
     qm: &ExprMatrix,
     r: &ExprMatrix,
 ) -> PolyResult<Vec<ExprMatrix>> {
+    if let Some(digits) = crate::matrices::linalg::float_precision(&[a, b, qm, r]) {
+        let (a, b, qm, r) = exact(a, b, qm, r);
+        return crate::matrices::linalg::approximate_all(&discrete_riccati_solutions(&a, &b, &qm, &r)?, digits);
+    }
     DiscreteProblem::new(a, b, qm, r)?
         .solutions()?
         .iter()
@@ -737,6 +777,13 @@ pub fn discrete_riccati_solutions(
 /// The stabilising solution of the discrete equation, or `None`
 /// (`dare_solve`).
 pub fn dare_solve(a: &ExprMatrix, b: &ExprMatrix, qm: &ExprMatrix, r: &ExprMatrix) -> PolyResult<Option<ExprMatrix>> {
+    if let Some(digits) = crate::matrices::linalg::float_precision(&[a, b, qm, r]) {
+        let (a, b, qm, r) = exact(a, b, qm, r);
+        let found: Option<ExprMatrix> = dare_solve(&a, &b, &qm, &r)?;
+        return found
+            .map(|x| crate::matrices::linalg::approximate_matrix(&x, digits))
+            .transpose();
+    }
     let problem: DiscreteProblem = DiscreteProblem::new(a, b, qm, r)?;
     for (x, k) in problem.solutions()? {
         if problem.stabilising(&k)? {
@@ -748,6 +795,10 @@ pub fn dare_solve(a: &ExprMatrix, b: &ExprMatrix, qm: &ExprMatrix, r: &ExprMatri
 
 /// `(K, X)` of the discrete LQR (`dlqr`).
 pub fn dlqr(a: &ExprMatrix, b: &ExprMatrix, qm: &ExprMatrix, r: &ExprMatrix) -> PolyResult<(ExprMatrix, ExprMatrix)> {
+    if let Some(digits) = crate::matrices::linalg::float_precision(&[a, b, qm, r]) {
+        let (a, b, qm, r) = exact(a, b, qm, r);
+        return crate::matrices::linalg::approximate_pair(&dlqr(&a, &b, &qm, &r)?, digits);
+    }
     let problem: DiscreteProblem = DiscreteProblem::new(a, b, qm, r)?;
     for (x, k) in problem.solutions()? {
         if problem.stabilising(&k)? {
