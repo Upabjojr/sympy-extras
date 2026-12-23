@@ -267,7 +267,9 @@ fn characteristic_roots(p: &[Basic]) -> PolyResult<Option<Roots>> {
         parts.push(mul(&[c.clone(), pow(&m, &int(i as i64))?])?);
     }
     let polynomial: Basic = sum(&parts)?;
-    let found = match crate::polys::polyroots::roots(&polynomial, std::slice::from_ref(&m), true, true, None) {
+    // (roots, but for a cubic whose depressed coefficient is zero without being written 0, which Cardano's
+    // formula made nan for every value of the parameters)
+    let found = match crate::polys::polyroots::generic_roots(&polynomial, std::slice::from_ref(&m), true, true) {
         Ok(found) => found,
         Err(e) if failure(&e) => return Ok(None),
         Err(e) => return Err(e),
@@ -394,7 +396,7 @@ pub fn linear_basis(coefficients: &[Basic], x: &Basic, general: bool) -> PolyRes
         let m: Basic = dummy("m");
         let indicial: Basic = indicial_polynomial(&scaled, &m)?;
         let found: Roots = match cleared_polynomial(&indicial, &m)
-            .and_then(|poly| crate::polys::polyroots::roots(&poly, std::slice::from_ref(&m), true, true, None))
+            .and_then(|poly| crate::polys::polyroots::generic_roots(&poly, std::slice::from_ref(&m), true, true))
         {
             Ok(found) => found
                 .iter()
@@ -1141,7 +1143,17 @@ fn bernoulli(r: &Basic, x: &Basic, u: &Basic, f: &Basic, c: &Basic) -> PolyResul
         return Ok(None);
     };
     let v: Basic = div(&add(&[quadrature, c.clone()])?, &mu)?;
-    Ok(Some(vec![eq(f, &pow(&v, &pow(&k, &int(-1))?)?)]))
+    // every real branch of y**k = v (y' = y**3/x + 2*k*x*y gave y = 1/sqrt(v) alone, without y = -1/sqrt(v)
+    // and its cases)
+    let branches: Vec<Basic> = if crate::core::expr::is_integer_class(&k) {
+        invert(&pow(u, &k)?, u, &v)?
+    } else {
+        Vec::new()
+    };
+    if branches.is_empty() {
+        return Ok(Some(vec![eq(f, &pow(&v, &pow(&k, &int(-1))?)?)]));
+    }
+    Ok(Some(branches.iter().map(|w| eq(f, w)).collect()))
 }
 
 /// `M + N y' = 0` with `M_y = N_x` (`_exact`).

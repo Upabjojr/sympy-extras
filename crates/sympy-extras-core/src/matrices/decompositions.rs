@@ -13,7 +13,7 @@ use crate::core::expr::is;
 use crate::error::{value_error, PolyError, PolyResult};
 use crate::matrices::dense::ExprMatrix;
 use crate::matrices::eigen::{sqrt, Field, FunctionEntries, GaussianEntries, RationalEntries};
-use crate::matrices::linalg::{complex_lift, det, kernels as kernels_of, rref, square, PolynomialLift};
+use crate::matrices::linalg::{complex_lift, det, kernels as kernels_of, pivot_message, rref, square, PolynomialLift};
 
 use crate::polys::domains::domain::Domain;
 
@@ -91,9 +91,9 @@ impl<F: Field> Worker<F> {
             let e: Basic = self.field.expr(&a)?;
             let nonzero_rational: bool = e.is_rational_class() && e != int(0);
             if !nonzero_rational && crate::simplify::structure::is_zero(&e, &[])? != Some(false) {
-                return Err(PolyError::NotImplemented(format!(
-                    "the pivot {} is not proved nonzero: simplify the entries of the matrix first",
-                    e
+                return Err(PolyError::NotImplemented(pivot_message(
+                    &self.field.expr_unevaluated(&a)?,
+                    &e,
                 )));
             }
         }

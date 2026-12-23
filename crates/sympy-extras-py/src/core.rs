@@ -2555,7 +2555,10 @@ fn cylindrical_call<'py>(
             py,
             &cy::cylindrical_formula(&formula, &gens, &prefix, method, partial).map_err(e)?,
         )?,
-        "cylindrical_set" => to_python(py, &cy::cylindrical_set(&formula, &gens, method, partial).map_err(e)?)?,
+        "cylindrical_set" => to_python(
+            py,
+            &cy::cylindrical_set_quantified(&formula, &gens, method, partial, &prefix).map_err(e)?,
+        )?,
         "cylindrical_cases" => {
             let cases = cy::cylindrical_cases(&formula, &gens, &unknowns, method, partial).map_err(e)?;
             let out = pyo3::types::PyList::empty(py);
@@ -3164,7 +3167,8 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
         }
         "multiquadratic" => {
             // [radicands Tuple, operation symbol, element, (element | index)];
-            // an element over QQ: a Tuple of (mask, coefficient) pairs
+            // an element over QQ: a Tuple of (mask, coefficient) pairs; a
+            // radicand (d, n) is the root d**(1/n)
             use sympy_extras_core::polys::domains::multiquadratic::{MultiquadraticElement, MultiquadraticField};
             use sympy_extras_core::polys::domains::{Domain, QQ};
             let wrong = || pyo3::exceptions::PyTypeError::new_err("wrong arguments");
@@ -3177,8 +3181,18 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     .and_then(|v| i64::try_from(v.numerator()).ok())
                     .ok_or_else(wrong)
             };
-            let radicands: Vec<i64> = a[0].args().iter().map(small).collect::<PyResult<_>>()?;
-            let field = MultiquadraticField::new(QQ, radicands).map_err(e)?;
+            let mut radicands: Vec<i64> = Vec::new();
+            let mut indices: Vec<u64> = Vec::new();
+            for d in a[0].args() {
+                if let [radicand, index] = d.args() {
+                    radicands.push(small(radicand)?);
+                    indices.push(u64::try_from(small(index)?).map_err(|_| wrong())?);
+                } else {
+                    radicands.push(small(d)?);
+                    indices.push(2);
+                }
+            }
+            let field = MultiquadraticField::with_indices(QQ, radicands, indices).map_err(e)?;
             let element = |b: &Basic| -> PyResult<MultiquadraticElement<sympy_extras_core::numbers::Rat>> {
                 let mut m = std::collections::BTreeMap::new();
                 for pair in b.args() {
@@ -3212,7 +3226,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 ("sub", 4) => encode(&field.sub(&x, &element(&a[3])?)),
                 ("mul", 4) => encode(&field.mul(&x, &element(&a[3])?)),
                 ("exquo", 4) => encode(&field.exquo(&x, &element(&a[3])?).map_err(e)?),
-                ("conjugate", 4) => encode(&field.conjugate(&x, small(&a[3])? as usize)),
+                ("conjugate", 4) => encode(&field.conjugate(&x, small(&a[3])? as usize).map_err(e)?),
                 _ => return Err(wrong()),
             }
         }
@@ -3455,6 +3469,11 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     .map(tuple)
                     .unwrap_or_else(none),
                 "candidates" => sv::solve_equation_cases(&a[1], &a[2], false)
+                    .map_err(e)?
+                    .map(tuple)
+                    .unwrap_or_else(none),
+                // the generic roots alone: solve_equation(f, x, lead_cases=False)
+                "generic" => sv::solve_equation_with(&a[1], &a[2], true, false)
                     .map_err(e)?
                     .map(tuple)
                     .unwrap_or_else(none),
@@ -6262,8 +6281,47 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             ))),
             vec![],
         ),
-        "parse" => {
-            // the text as the name of a symbol, evaluate (a boolean) -> the expression
+        "polyroots" => {
+            // (op, f, Tuple(gens)): generic_roots -> Tuple of Tuple(root, multiplicity);
+            // formula_degeneracies -> Tuple; roots_cases -> Tuple of Tuple(condition, the roots,
+            // Tuple(p, v) or NONE); (formula_degeneracies_in, e) -> Tuple of Tuple(condition, kind)
+            use sympy_extras_core::polys::polyroots as pr;
+            let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
+            let sym = |s: &str| sympy_extras_core::core::symbol::Symbol::new(s, &[]).0;
+            let listed = |found: &pr::RootsResult| {
+                tuple(
+                    found
+                        .iter()
+                        .map(|(r, m)| tuple(vec![r.clone(), Basic::int(*m as i64)]))
+                        .collect(),
+                )
+            };
+            match a[0].to_string().as_str() {
+                "generic_roots" => listed(&pr::generic_roots(&a[1], a[2].args(), true, true).map_err(e)?),
+                "formula_degeneracies" => tuple(pr::formula_degeneracies(&a[1], a[2].args(), true, true).map_err(e)?),
+                "roots_cases" => tuple(
+                    pr::roots_cases(&a[1], a[2].args(), true, true)
+                        .map_err(e)?
+                        .into_iter()
+                        .map(|case| {
+                            let roots: Basic = listed(&case.roots);
+                            let point: Basic = case.point.map_or_else(|| sym("NONE"), |(p, v)| tuple(vec![p, v]));
+                            tuple(vec![case.condition, roots, point])
+                        })
+                        .collect(),
+                ),
+                "formula_degeneracies_in" => tuple(
+                    pr::formula_degeneracies_in(&a[1])
+                        .map_err(e)?
+                        .into_iter()
+                        .map(|(p, kind)| tuple(vec![p, sym(kind.name())]))
+                        .collect(),
+                ),
+                other => return Err(pyo3::exceptions::PyValueError::new_err(format!("unknown op {}", other))),
+            }
+        }
+        "parse" | "parse_boolean" => {
+            // the text as the name of a symbol, evaluate (a boolean) -> the expression (the formula)
             let text: String = match a[0].head() {
                 Head::Symbol(d) => d.name.clone(),
                 _ => a[0].to_string(),
@@ -6271,7 +6329,11 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             let evaluate: bool = a
                 .get(1)
                 .map_or(true, |b| sympy_extras_core::core::logic::truth(b) == Some(true));
-            sympy_extras_core::core::parsing::parse(&text, evaluate).map_err(e)?
+            if name == "parse_boolean" {
+                sympy_extras_core::core::parsing::parse_boolean(&text, evaluate).map_err(e)?
+            } else {
+                sympy_extras_core::core::parsing::parse(&text, evaluate).map_err(e)?
+            }
         }
         "rosenfeld" => {
             // Tuple(equations), Tuple(functions), Tuple(variables) (empty: the default),
@@ -7241,7 +7303,8 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             // with (value, Tuple(params), Tuple(assumptions), alt, sympy_style, keep_unevaluated):
             // compute substitutes the point into alt. A point is a Tuple of Tuple(p, v);
             // up_to (value, Tuple(params), alt, max_points); degenerate (value, Tuple(params), alt, part), with
-            // the zeros of part as further candidates; inner_sums (value, Tuple(params)) -> points.
+            // the zeros of part as further candidates; inner_sums (value, Tuple(params)) -> points;
+            // factor_zeros (g, Tuple(params)) -> points.
             use sympy_extras_core::special_values as sv;
             let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
             let none = || sympy_extras_core::core::symbol::Symbol::new("NONE", &[]).0;
@@ -7256,6 +7319,13 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             match a[0].to_string().as_str() {
                 "points" => tuple(
                     sv::special_points(&a[1], a[2].args(), a[3].args(), None)
+                        .map_err(e)?
+                        .iter()
+                        .map(pt)
+                        .collect(),
+                ),
+                "factor_zeros" => tuple(
+                    sv::zeros_of_factor(&a[1], a[2].args())
                         .map_err(e)?
                         .iter()
                         .map(pt)

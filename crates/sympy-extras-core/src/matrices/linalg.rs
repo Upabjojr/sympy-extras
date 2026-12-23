@@ -1,21 +1,22 @@
 //! Port of `sympy_extras/matrices/linalg.py`: exact linear algebra of
 //! matrices of expressions. The entries are lifted to fractions over
 //! `ZZ` or over `ZZ[k_1, ..., k_n]` in their kernels (the non-rational
-//! atoms), or, with `I` and square roots of rationals among the kernels,
-//! to a multiquadratic field over `QQ(parameters)`; the computation is
+//! atoms), or, with `I` and real roots of positive rationals (of any index)
+//! among the kernels, to the field which they generate over
+//! `QQ(parameters)` (`polys::domains::multiquadratic`); the computation is
 //! fraction-free in the domain (`DomainMatrix`) and the pivots are
 //! certified nonzero by the structure theorem when the kernels are not
 //! all symbols.
 
 #![allow(clippy::mutable_key_type)]
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::core::basic::{Basic, Head};
 use crate::error::{value_error, zero_division, PolyError, PolyResult};
 use crate::matrices::dense::ExprMatrix;
 use crate::matrices::domainmatrix::DomainMatrix;
-use crate::numbers::{denom, numer, Int, Rat};
+use crate::numbers::{denom, div_mod_floor, numer, Int, Rat};
 use crate::polys::domains::domain::Domain;
 use crate::polys::domains::integerring::{IntegerRing, ZZ};
 use crate::polys::domains::multiquadratic::{MultiquadraticElement, MultiquadraticField};
@@ -75,6 +76,11 @@ pub(crate) trait Lift {
     fn exact(&self) -> bool;
     fn atom(&self, e: &Basic) -> PolyResult<<Self::K as Domain>::Elem>;
     fn expr(&self, a: &<Self::K as Domain>::Elem) -> R;
+    /// `expr` with sums and products which are not evaluated (for the error
+    /// messages).
+    fn expr_unevaluated(&self, a: &<Self::K as Domain>::Elem) -> R {
+        self.expr(a)
+    }
     fn cancel(
         &self,
         n: &<Self::K as Domain>::Elem,
@@ -243,6 +249,32 @@ impl Lift for PolynomialLift {
             add_all(&parts)
         }
     }
+    fn expr_unevaluated(&self, a: &ZPoly) -> R {
+        let mut parts: Vec<Basic> = Vec::new();
+        for (monomial, coefficient) in &a.terms {
+            let mut factors: Vec<Basic> = Vec::new();
+            if *coefficient != Int::from(1) {
+                factors.push(integer(coefficient));
+            }
+            for (kernel, exponent) in self.kernels.iter().zip(monomial) {
+                if *exponent == 1 {
+                    factors.push(kernel.clone());
+                } else if *exponent != 0 {
+                    factors.push(Basic::new(Head::Pow, vec![kernel.clone(), int(i64::from(*exponent))]));
+                }
+            }
+            parts.push(match factors.len() {
+                0 => int(1),
+                1 => factors[0].clone(),
+                _ => Basic::new(Head::Mul, factors),
+            });
+        }
+        Ok(match parts.len() {
+            0 => int(0),
+            1 => parts[0].clone(),
+            _ => Basic::new(Head::Add, parts),
+        })
+    }
     fn cancel(&self, n: &ZPoly, d: &ZPoly) -> PolyResult<(ZPoly, ZPoly)> {
         Ok(self.ring.cancel(n, d))
     }
@@ -301,6 +333,24 @@ fn scaled<L: Lift>(lift: &L, m: &ExprMatrix, common: bool) -> PolyResult<Scaled<
     Ok((DomainMatrix::new(rows, k.clone(), Some(m.cols))?, dens))
 }
 
+/// The error for a pivot which is not proved nonzero: its form in the
+/// kernels as well when it evaluates to 0 (a relation between the kernels
+/// which the elimination did not know; the message said "the pivot 0")
+/// (`_pivot_message`).
+pub(crate) fn pivot_message(pivot: &Basic, value: &Basic) -> String {
+    if *value == int(0) {
+        return format!(
+            "the pivot {} of the elimination is zero by a relation between the kernels of the entries: \
+             simplify the entries of the matrix first",
+            pivot
+        );
+    }
+    format!(
+        "the pivot {} is not proved nonzero: simplify the entries of the matrix first",
+        value
+    )
+}
+
 fn certify<L: Lift>(lift: &L, pivots: &[<L::K as Domain>::Elem]) -> PolyResult<()> {
     if lift.exact() {
         return Ok(());
@@ -311,9 +361,9 @@ fn certify<L: Lift>(lift: &L, pivots: &[<L::K as Domain>::Elem]) -> PolyResult<(
             continue;
         }
         if crate::simplify::structure::is_zero(&e, &[])? != Some(false) {
-            return Err(PolyError::NotImplemented(format!(
-                "the pivot {} is not proved nonzero: simplify the entries of the matrix first",
-                e
+            return Err(PolyError::NotImplemented(pivot_message(
+                &lift.expr_unevaluated(value)?,
+                &e,
             )));
         }
     }
@@ -501,6 +551,42 @@ pub(crate) fn is_radical(e: &Basic) -> bool {
     matches!(e.head(), Head::ImaginaryUnit) || radicand(e).is_some()
 }
 
+/// `(r, q)` when `e` is `r**q` for a positive rational `r` and a rational
+/// `q` which is not an integer (the real positive root) (`_root`).
+fn real_root(e: &Basic) -> Option<(Rat, Rat)> {
+    if e.is_pow() {
+        let (base, exponent) = (&e.args()[0], &e.args()[1]);
+        if let (Some(b), Some(x)) = (base.as_rational(), exponent.as_rational()) {
+            if numer(b) > Int::from(0) && denom(x) != Int::from(1) {
+                return Some((b.clone(), x.clone()));
+            }
+        }
+    }
+    None
+}
+
+/// `_is_root`.
+fn is_root(e: &Basic) -> bool {
+    matches!(e.head(), Head::ImaginaryUnit) || real_root(e).is_some()
+}
+
+/// `r**q` as the product of the `p**e` for the primes `p`, in increasing
+/// order (`_prime_exponents`).
+fn prime_exponents(r: &Rat, q: &Rat) -> Vec<(Int, Rat)> {
+    let mut exponents: BTreeMap<Int, Rat> = BTreeMap::new();
+    for (part, sign) in [(numer(r), 1), (denom(r), -1)] {
+        for (prime, k) in crate::ntheory::factor_::factorint(&part, None) {
+            let known: Rat = exponents.get(&prime).cloned().unwrap_or(Rat::ZERO);
+            exponents.insert(prime, known + Rat::from(Int::from(k) * Int::from(sign)) * q.clone());
+        }
+    }
+    exponents.into_iter().collect()
+}
+
+fn small_radicand(p: &Int) -> PolyResult<i64> {
+    i64::try_from(p).map_err(|_| value_error(format!("the radicand {} is too large", p)))
+}
+
 fn squarefree(r: &Rat) -> (Rat, Vec<Int>) {
     let mut outside: Rat = Rat::from(Int::from(1)) / Rat::from(denom(r));
     let mut primes: Vec<Int> = Vec::new();
@@ -520,12 +606,16 @@ fn squarefree(r: &Rat) -> (Rat, Vec<Int>) {
 pub(crate) type Ground = SparseFractionField<IntegerRing>;
 pub(crate) type Radical = MultiquadraticElement<SparseFracElement<IntegerRing>>;
 
-/// The lifting to `QQ(parameters)(I, sqrt(p), ...)` (`_ComplexLift`).
+/// The lifting to `QQ(parameters)(I, sqrt(p), ...)`, or more generally to
+/// `QQ(parameters)(I, p**(1/n), ...)` with real positive roots of primes
+/// (`_ComplexLift`).
 pub(crate) struct ComplexLift {
     pub(crate) lift: PolynomialLift,
     pub(crate) ground: Ground,
     pub(crate) field: MultiquadraticField<Ground>,
     pub(crate) position: Vec<(i64, usize)>,
+    /// The index of the root of each radicand.
+    pub(crate) indices: BTreeMap<i64, u64>,
 }
 
 impl ComplexLift {
@@ -533,28 +623,34 @@ impl ComplexLift {
         let spare: Vec<Basic> = vec![crate::core::symbol::Symbol::new("_spare", &[]).0];
         let lift: PolynomialLift = PolynomialLift::new(if parameters.is_empty() { &spare } else { parameters });
         let ground: Ground = SparseFractionField::new(lift.ring.clone());
-        let mut radicands: Vec<i64> = Vec::new();
+        // the index of the root of each prime: the lcm of the denominators of its exponents (2 for I)
+        let mut indices: BTreeMap<i64, u64> = BTreeMap::new();
         for kernel in radicals {
-            match radicand(kernel) {
-                None => radicands.push(-1),
-                Some(r) => {
-                    for p in squarefree(&r).1 {
-                        radicands.push(
-                            i64::try_from(&p).map_err(|_| value_error(format!("the radicand {} is too large", p)))?,
-                        );
-                    }
+            let Some((r, q)) = real_root(kernel) else {
+                indices.insert(-1, 2);
+                continue;
+            };
+            for (prime, exponent) in prime_exponents(&r, &q) {
+                if denom(&exponent) > Int::from(1) {
+                    let p: i64 = small_radicand(&prime)?;
+                    let known: Int = Int::from(indices.get(&p).copied().unwrap_or(1));
+                    let index: Int = crate::numbers::lcm(&known, &denom(&exponent));
+                    let index: u64 = u64::try_from(&index)
+                        .map_err(|_| value_error(format!("the index of the root {} is too large", kernel)))?;
+                    indices.insert(p, index);
                 }
             }
         }
-        radicands.sort();
-        radicands.dedup();
-        let field = MultiquadraticField::new(ground.clone(), radicands.clone())?;
+        let radicands: Vec<i64> = indices.keys().copied().collect();
+        let roots: Vec<u64> = indices.values().copied().collect();
+        let field = MultiquadraticField::with_indices(ground.clone(), radicands.clone(), roots)?;
         let position: Vec<(i64, usize)> = radicands.iter().enumerate().map(|(i, d)| (*d, i)).collect();
         Ok(ComplexLift {
             lift,
             ground,
             field,
             position,
+            indices,
         })
     }
 
@@ -566,18 +662,57 @@ impl ComplexLift {
             .1
     }
 
+    /// A rational number as an element of the field (`_rational`).
+    fn rational(&self, c: &Rat) -> PolyResult<Radical> {
+        let ring = &self.lift.ring;
+        let element = self
+            .ground
+            .new_element(&ring.from_integer(&numer(c)), &ring.from_integer(&denom(c)))?;
+        Ok(self.field.from_ground(element))
+    }
+
+    /// A root of a positive rational of any index: `p**(m/n) = p**k *
+    /// (p**(1/n))**j` with `m = k*n + j` for each prime.
+    fn root_element(&self, e: &Basic, r: &Rat, q: &Rat) -> PolyResult<Radical> {
+        let f = &self.field;
+        let mut outside: Rat = Rat::from(Int::from(1));
+        let mut value: Radical = f.one();
+        for (prime, exponent) in prime_exponents(r, q) {
+            let known: Option<(usize, u64)> = i64::try_from(&prime)
+                .ok()
+                .and_then(|p| self.indices.get(&p).map(|n| (self.index(p), *n)));
+            let index: Int = Int::from(known.map_or(1, |(_, n)| n));
+            let m: Int = numer(&exponent) * (index.clone() / denom(&exponent));
+            let (k, j) = div_mod_floor(&m, &index);
+            let size: usize = usize::try_from(&crate::numbers::abs(&k))
+                .map_err(|_| value_error(format!("the exponent of {} is too large", e)))?;
+            let power: Rat = Rat::from(prime.pow(size));
+            if k < Int::from(0) {
+                outside /= power;
+            } else {
+                outside *= power;
+            }
+            if let (Some((i, _)), true) = (known, j != Int::from(0)) {
+                let j: u64 = u64::try_from(&j).expect("smaller than the index");
+                value = f.mul(&value, &f.pow(&f.generator(i), j));
+            }
+        }
+        Ok(f.mul(&self.rational(&outside)?, &value))
+    }
+
     pub(crate) fn element(&self, e: &Basic) -> PolyResult<Radical> {
         let f = &self.field;
         if matches!(e.head(), Head::ImaginaryUnit) {
             return Ok(f.generator(self.index(-1)));
         }
+        if let Some((r, q)) = real_root(e) {
+            if !f.quadratic || radicand(e).is_none() {
+                return self.root_element(e, &r, &q);
+            }
+        }
         if let Some(r) = radicand(e) {
             let (outside, primes) = squarefree(&r);
-            let ring = &self.lift.ring;
-            let mut value: Radical = f.from_ground(self.ground.new_element(
-                &ring.from_integer(&numer(&outside)),
-                &ring.from_integer(&denom(&outside)),
-            )?);
+            let mut value: Radical = self.rational(&outside)?;
             for prime in primes {
                 let p: i64 = i64::try_from(&prime).expect("a small prime");
                 value = f.mul(&value, &f.generator(self.index(p)));
@@ -607,13 +742,29 @@ impl ComplexLift {
             return f.pow_signed(&self.element(&e.args()[0])?, k);
         }
         Err(value_error(format!(
-            "{} is not a rational function of symbols, I and square roots of rationals",
+            "{} is not a rational function of symbols, I and roots of positive rationals",
             e
         )))
     }
 
     pub(crate) fn expr(&self, a: &Radical) -> R {
         let mut terms: Vec<Basic> = Vec::new();
+        if !self.field.quadratic {
+            for (key, c) in a {
+                let mut parts: Vec<Basic> = vec![self.lift.ratio(&c.numer, &c.denom)?];
+                let digits: Vec<u64> = self.field.digits(*key);
+                for ((d, e), n) in self.field.radicands.iter().zip(digits).zip(self.field.indices.iter()) {
+                    if e != 0 && *d == -1 {
+                        parts.push(Basic::atom(Head::ImaginaryUnit));
+                    } else if e != 0 {
+                        let exponent: Rat = Rat::from(Int::from(e)) / Rat::from(Int::from(*n));
+                        parts.push(pw(&int(*d), &Basic::from_rational(exponent))?);
+                    }
+                }
+                terms.push(mul_all(&parts)?);
+            }
+            return if terms.is_empty() { Ok(int(0)) } else { add_all(&terms) };
+        }
         for (mask, c) in a {
             let coefficient: Basic = self.lift.ratio(&c.numer, &c.denom)?;
             let mut factors: Vec<Basic> = vec![coefficient];
@@ -683,11 +834,11 @@ impl ComplexLift {
 }
 
 pub(crate) fn complex_lift(kernels: &[Basic]) -> PolyResult<Option<ComplexLift>> {
-    let radicals: Vec<Basic> = kernels.iter().filter(|k| is_radical(k)).cloned().collect();
+    let radicals: Vec<Basic> = kernels.iter().filter(|k| is_root(k)).cloned().collect();
     if radicals.is_empty() {
         return Ok(None);
     }
-    let parameters: Vec<Basic> = kernels.iter().filter(|k| !is_radical(k)).cloned().collect();
+    let parameters: Vec<Basic> = kernels.iter().filter(|k| !is_root(k)).cloned().collect();
     if !parameters.iter().all(|k| k.is_symbol()) {
         return Ok(None);
     }

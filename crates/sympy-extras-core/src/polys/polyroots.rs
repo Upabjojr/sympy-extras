@@ -13,6 +13,13 @@
 //! generator given) by the formulas of [`ex_roots`], the factorisation over
 //! the number field of algebraic coefficients when they fail; when some
 //! roots are still missing, `CoercionFailed`.
+//!
+//! With parameters, Cardano's and Ferrari's formulas are `0/0` on the zeros
+//! of the coefficient of degree one of the depressed cubic or quartic (for
+//! one branch of their square roots), where the polynomial itself is like
+//! any other: [`roots`] keeps SymPy's generic formulas, and [`roots_cases`]
+//! gives the roots by cases, with the form of the formulas on those zeros
+//! ([`formula_degeneracies`] gives the polynomials of the cases).
 
 // PORTED FROM SYMPY: sympy/polys/polyroots.py (roots, roots_linear, roots_quadratic,
 // roots_binomial, roots_cubic, roots_quartic, _roots_quartic_euler, roots_cyclotomic,
@@ -23,6 +30,7 @@
 
 #![allow(clippy::mutable_key_type)]
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::core::add::add;
@@ -785,6 +793,122 @@ fn mexpand(e: &Basic) -> PolyResult<Basic> {
     crate::core::function::expand_mul(&crate::core::function::expand_multinomial(e, true)?, true)
 }
 
+/// The formula which gave some roots (`'cubic'` or `'quartic'`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FormulaKind {
+    Cubic,
+    Quartic,
+}
+
+impl FormulaKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            FormulaKind::Cubic => "cubic",
+            FormulaKind::Quartic => "quartic",
+        }
+    }
+}
+
+/// What the formulas of Cardano and Ferrari met during one computation of
+/// [`roots_cases`]: the expressions in the parameters whose zeros make the
+/// generic formula fail (`met`), and those on whose zeros the formulas are
+/// asked for their degenerate form (`forced`) (`_FormulaRecord`).
+struct FormulaRecord {
+    forced: Vec<Basic>,
+    met: Vec<(Basic, FormulaKind)>,
+    /// The generic roots given by the cubic formula for each expression met.
+    generic: HashMap<Basic, Vec<Basic>>,
+    /// Inside the resolvent of Euler's method, whose roots are not roots of
+    /// the polynomial.
+    paused: usize,
+}
+
+/// The most nodes of the generic formulas which are remembered.
+const MAX_DEGENERATE_NODES: usize = 4096;
+
+/// The nodes of the generic formulas which vanish on their degenerate values,
+/// with the coefficient whose zeros those values are and the formula.
+type DegenerateNodes = OrderedMap<Basic, (Basic, FormulaKind)>;
+
+thread_local! {
+    /// The records of the computations of [`roots_cases`] under way, the
+    /// innermost last (`_formula_records`).
+    static FORMULA_RECORDS: RefCell<Vec<FormulaRecord>> = const { RefCell::new(Vec::new()) };
+
+    /// The nodes of the generic formulas which vanish on their degenerate
+    /// values (Cardano's cube root, Ferrari's square root `sqrt(e + 2*y)`)
+    /// in the roots computed so far; the oldest are forgotten past
+    /// [`MAX_DEGENERATE_NODES`] (`_degenerate_nodes`).
+    static DEGENERATE_NODES: RefCell<DegenerateNodes> = RefCell::new(DegenerateNodes::new());
+}
+
+/// Applies `change` to the innermost record, if any.
+fn on_record<T>(change: impl FnOnce(&mut FormulaRecord) -> T) -> Option<T> {
+    FORMULA_RECORDS.with(|records| records.borrow_mut().last_mut().map(change))
+}
+
+/// The pause of the innermost record while it lives.
+struct Paused;
+
+impl Paused {
+    fn new() -> Paused {
+        on_record(|record| record.paused += 1);
+        Paused
+    }
+}
+
+impl Drop for Paused {
+    fn drop(&mut self) {
+        on_record(|record| record.paused -= 1);
+    }
+}
+
+fn register_degenerate(node: &Basic, delta: &Basic, kind: FormulaKind) {
+    if delta.free_symbols().is_empty() {
+        return;
+    }
+    DEGENERATE_NODES.with(|nodes| {
+        let mut nodes = nodes.borrow_mut();
+        if nodes.contains_key(node) {
+            return;
+        }
+        if nodes.len() >= MAX_DEGENERATE_NODES {
+            let oldest: Option<Basic> = nodes.keys().next().cloned();
+            if let Some(oldest) = oldest {
+                nodes.remove(&oldest);
+            }
+        }
+        nodes.insert(node.clone(), (delta.clone(), kind));
+    });
+}
+
+/// Whether a formula is asked for its form on the zeros of `delta` (a
+/// coefficient in the parameters at whose zeros its generic form may be
+/// `0/0`); `delta` is recorded otherwise. Outside [`roots_cases`] the generic
+/// form is always taken (`_degenerate`).
+fn degenerate(delta: &Basic, kind: FormulaKind) -> PolyResult<bool> {
+    let forced: Option<bool> =
+        on_record(|record| (record.paused == 0).then(|| record.forced.contains(delta))).flatten();
+    let Some(forced) = forced.filter(|_| !delta.free_symbols().is_empty()) else {
+        return Ok(false);
+    };
+    if forced {
+        return Ok(true);
+    }
+    if cancel(delta, &[])? == Basic::zero() {
+        // zero, but not written 0 (SymPy's formula is nan wherever the square root cancels D1: the roots
+        // of (x - a - 1)**3 - 2 were nan for every real a, the coefficient of x**2 being -3*a - 3 and that of
+        // x 3*a**2 + 6*a + 3, whose p = 3*a**2 + 6*a + 3 - (-3*a - 3)**2/3 is not expanded)
+        return Ok(true);
+    }
+    on_record(|record| {
+        if record.met.iter().all(|(d, _)| d != delta) {
+            record.met.push((delta.clone(), kind));
+        }
+    });
+    Ok(false)
+}
+
 /// The roots of a cubic by Cardano's formula (`roots_cubic`, `trig=False`).
 pub fn roots_cubic(f: &Poly) -> PolyResult<Vec<Basic>> {
     let coefficients: Vec<Basic> = f.monic()?.all_coeffs()?;
@@ -834,6 +958,18 @@ pub fn roots_cubic(f: &Poly) -> PolyResult<Vec<Basic>> {
             add(&[q(-1, 2), coeff.clone()])?,
             add(&[q(-1, 2), neg(&coeff)?])?,
         ];
+        if degenerate(&p, FormulaKind::Cubic)? {
+            // p = 0: the depressed cubic is t**3 + q, whose roots are the three cube roots of -q (Cardano's
+            // form is 0/0 where its cube root C vanishes, at p = 0 for one branch of its square root: the
+            // roots of x**3 + (2 - a - b)*x + 5 - 3*a + 2*b were nan at a = 4, b = -2, where they are those
+            // of x**3 - 11)
+            let t: Basic = root(&neg(&qq)?, 3)?;
+            let minus_aon3: Basic = neg(&aon3)?;
+            return units
+                .iter()
+                .map(|uk| add(&[mul(&[uk.clone(), t.clone()])?, minus_aon3.clone()]))
+                .collect();
+        }
         let (bb, cc, dd) = (a, b, c);
         let d0: Basic = add(&[pow(bb, &int(2))?, mul(&[int(-3), cc.clone()])?])?;
         let d1: Basic = add(&[
@@ -843,6 +979,7 @@ pub fn roots_cubic(f: &Poly) -> PolyResult<Vec<Basic>> {
         ])?;
         let discriminant: Basic = sqrt(&add(&[pow(&d1, &int(2))?, mul(&[int(-4), pow(&d0, &int(3))?])?])?)?;
         let big_c: Basic = root(&mul(&[add(&[d1.clone(), discriminant])?, q(1, 2)])?, 3)?;
+        register_degenerate(&big_c, &p, FormulaKind::Cubic);
         let mut out: Vec<Basic> = Vec::new();
         for uk in units {
             let sum: Basic = add(&[
@@ -851,6 +988,9 @@ pub fn roots_cubic(f: &Poly) -> PolyResult<Vec<Basic>> {
                 mul(&[d0.clone(), inverse(&big_c)?, inverse(&uk)?])?,
             ])?;
             out.push(mul(&[int(-1), sum, q(1, 3)])?);
+        }
+        if !p.free_symbols().is_empty() {
+            on_record(|record| record.generic.entry(p.clone()).or_default().extend(out.iter().cloned()));
         }
         return Ok(out);
     };
@@ -988,10 +1128,20 @@ pub fn roots_quartic(f: &Poly) -> PolyResult<Vec<Basic>> {
         ys.extend(roots_of_coefficients(&[int(1), int(0), e.clone(), ff.clone()], true)?);
         return shifted(ys);
     }
-    if let Some(solutions) = roots_quartic_euler(&e, &ff, &g, &aon4)? {
-        if !solutions.is_empty() {
-            return Ok(solutions);
-        }
+    let euler: Option<Vec<Basic>> = {
+        let _paused = Paused::new();
+        roots_quartic_euler(&e, &ff, &g, &aon4)?
+    };
+    if let Some(solutions) = euler.filter(|s| !s.is_empty()) {
+        return Ok(solutions);
+    }
+    if degenerate(&ff, FormulaKind::Quartic)? {
+        // ff = 0: the depressed quartic is biquadratic (Ferrari's form divides 0 by the square root
+        // sqrt(e + 2*y), which vanishes there for one root y of the resolvent: the roots of x**4 + 2*a*x - 3
+        // were nan at a = 0)
+        let found: Vec<Basic> = roots_of_coefficients(&[int(1), e.clone(), g.clone()], true)?;
+        let (y1, y2) = (sqrt(&found[0])?, sqrt(&found[1])?);
+        return shifted(vec![neg(&y1)?, neg(&y2)?, y1, y2]);
     }
     let p: Basic = add(&[mul(&[int(-1), pow(&e, &int(2))?, q(1, 12)])?, neg(&g)?])?;
     let qq: Basic = add(&[
@@ -1002,6 +1152,7 @@ pub fn roots_quartic(f: &Poly) -> PolyResult<Vec<Basic>> {
     let third: Basic = q(1, 3);
     let answers = |y: &Basic| -> PolyResult<Vec<Basic>> {
         let w: Basic = sqrt(&add(&[e.clone(), mul(&[int(2), y.clone()])?])?)?;
+        register_degenerate(&w, &ff, FormulaKind::Quartic);
         let arg1: Basic = add(&[mul(&[int(3), e.clone()])?, mul(&[int(2), y.clone()])?])?;
         let arg2: Basic = mul(&[int(2), ff.clone(), inverse(&w)?])?;
         let mut result: Vec<Basic> = Vec::new();
@@ -1062,6 +1213,336 @@ pub fn roots(f: &Basic, gens: &[Basic], cubics: bool, quartics: bool, filter: Ro
         ));
     }
     roots_impl(&p, cubics, quartics, filter, false)
+}
+
+/// A case of [`roots_cases`]: the roots, with their multiplicities, for the
+/// values of the parameters where `condition` holds, and the value it fixes
+/// (`(a, 0)` for `Eq(a, 0)`; `None` for a condition which fixes none,
+/// `Eq(a**2 - 3*b, 0)`, and for the generic case) (`RootsCase`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RootsCase {
+    pub condition: Basic,
+    pub roots: RootsResult,
+    pub point: Option<(Basic, Basic)>,
+}
+
+/// The record of one computation while it lives, popped on every exit.
+struct Recording;
+
+impl Recording {
+    fn new(forced: Vec<Basic>) -> Recording {
+        FORMULA_RECORDS.with(|records| {
+            records.borrow_mut().push(FormulaRecord {
+                forced,
+                met: Vec::new(),
+                generic: HashMap::new(),
+                paused: 0,
+            })
+        });
+        Recording
+    }
+}
+
+impl Drop for Recording {
+    fn drop(&mut self) {
+        FORMULA_RECORDS.with(|records| records.borrow_mut().pop());
+    }
+}
+
+type MetFormulas = (Vec<(Basic, FormulaKind)>, HashMap<Basic, Vec<Basic>>);
+
+/// The roots of `f`, the formulas taking their degenerate form on the zeros
+/// of `forced`, the expressions which they met and the generic roots of the
+/// cubics (`_recorded`).
+fn recorded(
+    f: &Basic,
+    gens: &[Basic],
+    cubics: bool,
+    quartics: bool,
+    forced: Vec<Basic>,
+) -> PolyResult<(RootsResult, MetFormulas)> {
+    let recording = Recording::new(forced);
+    let result: RootsResult = roots(f, gens, cubics, quartics, None)?;
+    let met: MetFormulas = on_record(|record| (std::mem::take(&mut record.met), std::mem::take(&mut record.generic)))
+        .expect("the record of this computation");
+    drop(recording);
+    Ok((result, met))
+}
+
+/// The irreducible factors in the parameters of the numerator of `delta`
+/// (`_degeneracy_factors`).
+fn degeneracy_factors(delta: &Basic) -> PolyResult<Vec<Basic>> {
+    let numerator: Basic = crate::core::expr::as_numer_denom(&cancel(delta, &[])?)?.0;
+    let mut found: Vec<Basic> = Vec::new();
+    for mut g in crate::core::expr::factors_of(&factor(&numerator, &[], false, true)?) {
+        while g.is_pow()
+            && crate::core::expr::is_integer_class(&g.args()[1])
+            && g.args()[1].as_rational().is_some_and(|v| *v > Rat::ZERO)
+        {
+            g = g.args()[0].clone();
+        }
+        if crate::core::printing::could_extract_minus_sign(&g) {
+            g = neg(&g)?;
+        }
+        if !g.free_symbols().is_empty() && !found.contains(&g) {
+            found.push(g);
+        }
+    }
+    Ok(found)
+}
+
+/// The roots of `f` as [`roots`] gives them, but for a cubic or a quartic
+/// factor whose coefficient of degree one, once depressed, is zero without
+/// being written `0`, which takes the form of the formulas for a zero
+/// coefficient: SymPy's `roots` takes the generic form there, `0/0` for every
+/// value of the parameters (the roots of `(x - a - 1)**3 - 2`). The generic
+/// case of [`roots_cases`] (`generic_roots`).
+pub fn generic_roots(f: &Basic, gens: &[Basic], cubics: bool, quartics: bool) -> PolyResult<RootsResult> {
+    Ok(recorded(f, gens, cubics, quartics, Vec::new())?.0)
+}
+
+/// The polynomials in the parameters on whose zeros the formulas of Cardano
+/// and Ferrari which [`roots`] uses for `f` take the form `0/0` (for one
+/// branch of their square roots), where `f` itself is a polynomial like any
+/// other: the coefficient `p` of the depressed cubic `t**3 + p*t + q`, the
+/// coefficient of degree one of the depressed quartic. Their irreducible
+/// factors, none when the roots need no such formula
+/// (`formula_degeneracies`).
+pub fn formula_degeneracies(f: &Basic, gens: &[Basic], cubics: bool, quartics: bool) -> PolyResult<Vec<Basic>> {
+    let (_, (met, _)) = recorded(f, gens, cubics, quartics, Vec::new())?;
+    let mut found: Vec<Basic> = Vec::new();
+    for (delta, _) in &met {
+        for g in degeneracy_factors(delta)? {
+            if !found.contains(&g) {
+                found.push(g);
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The polynomials in the parameters on whose zeros the roots by the formulas
+/// of Cardano and Ferrari which occur in `e` (computed by [`roots`] in this
+/// thread: their cube or square root which may vanish is recognised) may be
+/// `0/0`, as [`formula_degeneracies`] gives them, each with its formula: on
+/// the zeros of a cubic's the formula is `nan` wherever it fails at a value
+/// of all the parameters, on those of a quartic's it may give finite wrong
+/// values (its `0/0` hidden in radicals which are not simplified). The
+/// callers which give the isolated values of the parameters their cases
+/// (`special_values`) take them as candidates (`formula_degeneracies_in`).
+pub fn formula_degeneracies_in(e: &Basic) -> PolyResult<Vec<(Basic, FormulaKind)>> {
+    let mut found: Vec<(Basic, FormulaKind)> = Vec::new();
+    if DEGENERATE_NODES.with(|nodes| nodes.borrow().is_empty()) {
+        return Ok(found);
+    }
+    for node in e.preorder() {
+        if !node.is_pow() {
+            continue;
+        }
+        let entry: Option<(Basic, FormulaKind)> = DEGENERATE_NODES.with(|nodes| nodes.borrow().get(&node).cloned());
+        let Some((delta, kind)) = entry else {
+            continue;
+        };
+        for g in degeneracy_factors(&delta)? {
+            let item: (Basic, FormulaKind) = (g, kind);
+            if !found.contains(&item) {
+                found.push(item);
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// One irreducible factor of a degenerate coefficient `delta`: the condition
+/// that it vanishes, its negation, and the value of the parameter which the
+/// condition fixes (`_Locus`).
+struct Locus {
+    delta: Basic,
+    kind: FormulaKind,
+    condition: Basic,
+    excluded: Basic,
+    point: Option<(Basic, Basic)>,
+}
+
+/// The zeros of `delta` factor by factor: `p = v` for a factor linear in a
+/// parameter `p` with a numerical coefficient, the roots of a factor of
+/// degree two in its only parameter, `Eq(g, 0)` for another factor `g`
+/// (`_loci`).
+fn loci(delta: &Basic, kind: FormulaKind) -> PolyResult<Vec<Locus>> {
+    use crate::core::relational::{eq, ne};
+    let mut found: Vec<Locus> = Vec::new();
+    for g in degeneracy_factors(delta)? {
+        let mut parameters: Vec<Basic> = g.free_symbols().into_iter().filter(|s| s.is_symbol()).collect();
+        parameters.sort_by_key(crate::concrete::common_zeros::symbol_name);
+        let mut points: Vec<(Basic, Basic)> = Vec::new();
+        for p in &parameters {
+            let polynomial: Poly = match Poly::new(&g, std::slice::from_ref(p)) {
+                Ok(polynomial) => polynomial,
+                Err(PolyError::Polys(PolysErrorKind::PolynomialError | PolysErrorKind::CoercionFailed, _)) => continue,
+                Err(error) => return Err(error),
+            };
+            let coefficients: Vec<Basic> = polynomial.all_coeffs()?;
+            let degree: i64 = polynomial.degree(0)?;
+            if degree == 1 && coefficients[0].free_symbols().is_empty() {
+                let value: Basic = mul(&[int(-1), coefficients[1].clone(), inverse(&coefficients[0])?])?;
+                points = vec![(p.clone(), cancel(&value, &[])?)];
+                break;
+            }
+            if degree == 2 && parameters.len() == 1 {
+                let listed: RootsResult = roots_impl(&polynomial, true, true, None, false)?;
+                if listed.values().sum::<usize>() == 2 {
+                    points = listed.keys().map(|r| (p.clone(), r.clone())).collect();
+                }
+            }
+        }
+        if points.is_empty() {
+            found.push(Locus {
+                delta: delta.clone(),
+                kind,
+                condition: eq(&g, &Basic::zero())?,
+                excluded: ne(&g, &Basic::zero())?,
+                point: None,
+            });
+            continue;
+        }
+        for (p, v) in points {
+            let condition: Basic = eq(&p, &v)?;
+            if !matches!(condition.head(), Head::BooleanFalse) {
+                found.push(Locus {
+                    delta: delta.clone(),
+                    kind,
+                    condition,
+                    excluded: ne(&p, &v)?,
+                    point: Some((p, v)),
+                });
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn at_value(r: &Basic, point: &(Basic, Basic)) -> PolyResult<Basic> {
+    let rule: HashMap<Basic, Basic> = [point.clone()].into_iter().collect();
+    xreplace_evaluated(r, &rule)
+}
+
+/// `_at_point`.
+fn at_point(result: &RootsResult, point: &(Basic, Basic)) -> PolyResult<RootsResult> {
+    let mut at: RootsResult = RootsResult::new();
+    for (r, m) in result.iter() {
+        let v: Basic = at_value(r, point)?;
+        let total: usize = at.get(&v).copied().unwrap_or(0) + *m;
+        at.insert(v, total);
+    }
+    Ok(at)
+}
+
+/// Whether the generic roots `result` of a cubic are `nan` or infinite at a
+/// rational point which fixes all their parameters; `true` when this is not
+/// sure (a point which leaves parameters, an irrational value: the nan of
+/// Cardano's `0/0` shows only where its square root is evaluated)
+/// (`_fails_at`).
+fn fails_at(result: &[Basic], point: &(Basic, Basic)) -> PolyResult<bool> {
+    if result.is_empty() || !point.1.is_rational_class() {
+        return Ok(true);
+    }
+    let at: Vec<Basic> = result.iter().map(|r| at_value(r, point)).collect::<PolyResult<_>>()?;
+    if at.iter().any(|r| !r.free_symbols().is_empty()) {
+        return Ok(true);
+    }
+    Ok(at.iter().any(|r| {
+        r.preorder()
+            .iter()
+            .any(|n| matches!(n.head(), Head::NaN | Head::ComplexInfinity))
+    }))
+}
+
+/// The most combinations of degenerate loci of several factors which get a
+/// case.
+const MAX_COMBINED: usize = 15;
+
+/// The roots of `f` (as [`roots`]) by cases of the parameters, where the
+/// formulas of Cardano and Ferrari fail at values of the parameters at which
+/// `f` is a polynomial like any other ([`formula_degeneracies`]): on the
+/// zeros of the coefficient `p` of the depressed cubic `t**3 + p*t + q`
+/// Cardano's cube root may vanish (`0/0`), and the roots are the cube roots of
+/// `-q`; on those of the coefficient of degree one of the depressed quartic,
+/// Ferrari's square root may vanish, and the quartic is biquadratic. Each case
+/// ([`RootsCase`]) holds on the whole of its condition, `Eq(a, v)` for a
+/// factor linear in a parameter, `Eq(g, 0)` for another factor `g`; the cases
+/// with more equations come first, and the generic one, which is [`roots`]
+/// under the inequations of all the others, last. A value of all the
+/// parameters at which the generic form is not `0/0` (a cubic whose cube root
+/// is not zero there) gets no case. One case, the generic one with the
+/// condition `True`, when no formula can fail (`roots_cases`).
+pub fn roots_cases(f: &Basic, gens: &[Basic], cubics: bool, quartics: bool) -> PolyResult<Vec<RootsCase>> {
+    use crate::core::logic::{and_, true_};
+    let (generic, (met, formulas)) = recorded(f, gens, cubics, quartics, Vec::new())?;
+    if met.is_empty() {
+        return Ok(vec![RootsCase {
+            condition: true_(),
+            roots: generic,
+            point: None,
+        }]);
+    }
+    let mut groups: Vec<Vec<Locus>> = Vec::new();
+    for (delta, kind) in &met {
+        let formula: &[Basic] = formulas.get(delta).map_or(&[], Vec::as_slice);
+        let mut kept: Vec<Locus> = Vec::new();
+        for locus in loci(delta, *kind)? {
+            if let (FormulaKind::Cubic, Some(point)) = (locus.kind, &locus.point) {
+                if !fails_at(formula, point)? {
+                    continue;
+                }
+            }
+            kept.push(locus);
+        }
+        if !kept.is_empty() {
+            groups.push(kept);
+        }
+    }
+    let mut combinations: Vec<Vec<&Locus>> = vec![Vec::new()];
+    for group in &groups {
+        let mut extended: Vec<Vec<&Locus>> = Vec::new();
+        for c in &combinations {
+            for locus in group {
+                let mut longer: Vec<&Locus> = c.clone();
+                longer.push(locus);
+                extended.push(longer);
+            }
+        }
+        combinations.extend(extended);
+    }
+    let mut chosen: Vec<Vec<&Locus>> = combinations.into_iter().filter(|c| !c.is_empty()).collect();
+    if chosen.len() > MAX_COMBINED {
+        chosen = groups.iter().flatten().map(|locus| vec![locus]).collect();
+    }
+    chosen.sort_by_key(|c| std::cmp::Reverse(c.len()));
+    let mut cases: Vec<RootsCase> = Vec::new();
+    for combination in &chosen {
+        let forced: Vec<Basic> = combination.iter().map(|locus| locus.delta.clone()).collect();
+        let (mut found, _) = recorded(f, gens, cubics, quartics, forced)?;
+        let point: Option<(Basic, Basic)> = match combination.as_slice() {
+            [locus] => locus.point.clone(),
+            _ => None,
+        };
+        if let Some(point) = &point {
+            found = at_point(&found, point)?;
+        }
+        let conditions: Vec<Basic> = combination.iter().map(|locus| locus.condition.clone()).collect();
+        cases.push(RootsCase {
+            condition: and_(&conditions),
+            roots: found,
+            point,
+        });
+    }
+    let excluded: Vec<Basic> = groups.iter().flatten().map(|locus| locus.excluded.clone()).collect();
+    cases.push(RootsCase {
+        condition: and_(&excluded),
+        roots: generic,
+        point: None,
+    });
+    Ok(cases)
 }
 
 /// `roots(..., multiple=True)`: each root repeated by its multiplicity, in
@@ -1145,7 +1626,16 @@ fn roots_impl(f: &Poly, cubics: bool, quartics: bool, filter: RootFilter, from_l
                 }
             } else {
                 for (g, m) in factors {
-                    for r in try_heuristics(&Poly::new(&g.as_expr()?, gens)?, cubics, quartics)? {
+                    // a factor of degree five or more is decomposed, as a single one is (the bug:
+                    // roots(expand((x**6 + 6*x**4 + 9*x**2 + 1)*(x**2 - 2))) had only the roots of x**2 - 2)
+                    let gx: Poly = Poly::new(&g.as_expr()?, gens)?;
+                    let decomposed: bool = gx.degree(0)? > 4 && gx.length() > 2 && !is_cyclotomic(&gx)?;
+                    let factor_roots: Vec<Basic> = if decomposed {
+                        try_decompose(&gx, cubics, quartics)?
+                    } else {
+                        try_heuristics(&gx, cubics, quartics)?
+                    };
+                    for r in factor_roots {
                         update(r, m, &mut zeros);
                     }
                 }
@@ -1747,7 +2237,16 @@ fn rescaled_binomial(f: &Poly, cubics: bool, quartics: bool, filter: RootFilter)
 
 fn try_decompose(f: &Poly, cubics: bool, quartics: bool) -> PolyResult<Vec<Basic>> {
     let parts: Vec<Poly> = decompose(f)?;
-    let mut found: Vec<Basic> = try_heuristics(&parts[0], cubics, quartics)?;
+    let trigonometric: Option<Vec<Basic>> = if parts.len() > 1 && cubics {
+        trigonometric_cubic(&parts[0])?
+    } else {
+        None
+    };
+    let mut found: Vec<Basic> = match trigonometric {
+        Some(found) => found,
+        None => try_heuristics(&parts[0], cubics, quartics)?,
+    };
+    let outer_degree: i64 = parts[0].degree(0)?;
     for g in &parts[1..] {
         let previous: Vec<Basic> = std::mem::take(&mut found);
         for r in previous {
@@ -1755,6 +2254,19 @@ fn try_decompose(f: &Poly, cubics: bool, quartics: bool) -> PolyResult<Vec<Basic
             match Poly::new(&shifted, std::slice::from_ref(&f.gens[0])) {
                 Ok(h) => found.extend(try_heuristics(&h, cubics, quartics)?),
                 Err(PolyError::Polys(PolysErrorKind::CoercionFailed, _)) => {
+                    // a root of a cubic with I (Cardano's complex roots) or a cosine (the casus irreducibilis)
+                    // under a binomial: its n-th roots directly (the roots of a quadratic keep the path
+                    // below, which denests sqrt(1/2 + sqrt(3)*I/2) for x**4 - x**2 + 1)
+                    let cubic_root: bool = outer_degree >= 3
+                        && r.preorder().iter().any(|n| {
+                            matches!(n.head(), Head::ImaginaryUnit) || n.is_function(crate::core::basic::Function::Cos)
+                        });
+                    if cubic_root {
+                        if let Some(direct) = binomial_shifted(g, &r)? {
+                            found.extend(direct);
+                            continue;
+                        }
+                    }
                     // an irrational or complex root r of the outer part: the
                     // roots of h - r over the number field of r (the bug: a
                     // NotImplementedError for a cubic h, x**6 + 2*x**4 + 2*x**3 +
@@ -1779,6 +2291,86 @@ fn try_decompose(f: &Poly, cubics: bool, quartics: bool) -> PolyResult<Vec<Basic
         }
     }
     Ok(found)
+}
+
+/// The roots of a cubic with rational coefficients and three distinct real
+/// roots (the casus irreducibilis) as cosines,
+/// `2*sqrt(-P/3)*cos(acos(3*Q/(2*P)*sqrt(-3/P))/3 - 2*pi*k/3) - b/(3*a)` for
+/// the depressed cubic `t**3 + P*t + Q`: real expressions, whose radicals keep
+/// reliable values (Cardano's complex cube roots, real only up to a rounding
+/// error, put the square root of a negative root on its cut); `None` for
+/// another cubic (`_trigonometric_cubic`).
+fn trigonometric_cubic(f: &Poly) -> PolyResult<Option<Vec<Basic>>> {
+    use crate::functions::elementary::inverse::acos;
+    use crate::functions::elementary::trigonometric::cos;
+    if f.degree(0)? != 3 || !f.domain.params.is_empty() {
+        return Ok(None);
+    }
+    let listed: Vec<Basic> = f.all_coeffs()?;
+    let Some(values) = listed
+        .iter()
+        .map(|c| c.as_rational().cloned())
+        .collect::<Option<Vec<Rat>>>()
+    else {
+        return Ok(None);
+    };
+    let n = |k: i64| rat(k, 1);
+    let (a, b, c, d) = (&values[0], &values[1], &values[2], &values[3]);
+    let big_p: Rat = (n(3) * a * c - b * b) / (n(3) * a * a);
+    let big_q: Rat = (n(2) * b * b * b - n(9) * a * b * c + n(27) * a * a * d) / (n(27) * a * a * a);
+    if n(4) * &big_p * &big_p * &big_p + n(27) * &big_q * &big_q >= Rat::ZERO {
+        return Ok(None);
+    }
+    let rho: Basic = mul(&[int(2), sqrt(&Basic::from_rational(&big_p / n(-3)))?])?;
+    let angle: Basic = acos(&mul(&[
+        Basic::from_rational(n(3) * &big_q / (n(2) * &big_p)),
+        sqrt(&Basic::from_rational(n(-3) / &big_p))?,
+    ])?)?;
+    let shift: Basic = Basic::from_rational(b / (n(-3) * a));
+    let mut out: Vec<Basic> = Vec::new();
+    for k in 0..3i64 {
+        let turned: Basic = add(&[
+            mul(&[q(1, 3), angle.clone()])?,
+            mul(&[Basic::from_rational(rat(-2 * k, 3)), Basic::pi()])?,
+        ])?;
+        out.push(add(&[mul(&[rho.clone(), cos(&turned)?])?, shift.clone()])?);
+    }
+    Ok(Some(out))
+}
+
+/// The roots of `g - r` for a binomial `g = a x**n + c` and a root `r` of the
+/// outer part of a decomposition which is not rational: the principal `n`-th
+/// root of `(r - c)/a` times the `n`-th roots of unity, without the expansion
+/// of that root in real and imaginary parts of [`binomial`]
+/// (`roots(x**6 + 6*x**4 + 9*x**2 + 1)` took 25 s for the real and imaginary
+/// parts of the square roots of the roots of its cubic in `x**2`); `None` for
+/// another `g` or a rational `r` (`_binomial_shifted`).
+fn binomial_shifted(g: &Poly, r: &Basic) -> PolyResult<Option<Vec<Basic>>> {
+    use crate::functions::elementary::exponential::exp;
+    let n: i64 = g.degree(0)?;
+    if r.is_rational_class() || n < 2 || g.monoms()?.iter().any(|m| m[0] != 0 && i64::from(m[0]) != n) {
+        return Ok(None);
+    }
+    let radicand: Basic = mul(&[add(&[r.clone(), neg(&g.nth(&[0])?)?])?, inverse(&g.nth(&[n as u32])?)?])?;
+    // a negative real radicand (the trigonometric roots of a cubic) is not put on the cut of the root:
+    // |radicand|**(1/n) times the n-th roots of -1
+    let negative: bool = is_true(&radicand, Predicate::extended_real)
+        && crate::numeric::reliable_complex(&radicand, 30, &[]).is_some_and(|(re, _)| re < 0.0);
+    let alpha: Basic = root(&if negative { neg(&radicand)? } else { radicand }, n)?;
+    let mut result: Vec<Basic> = Vec::new();
+    for k in 0..n {
+        let turns: i64 = if negative { 2 * k + 1 } else { 2 * k };
+        let zeta: Basic = expand_complex(&exp(&mul(&[
+            int(turns),
+            Basic::imaginary_unit(),
+            Basic::pi(),
+            q(1, n),
+        ])?)?)?;
+        // the radicand is not expanded: an expanded copy of a real radicand written with complex cube roots
+        // evaluated with an imaginary part of the other sign, and its square root on the other branch
+        result.push(mul(&[alpha.clone(), zeta])?);
+    }
+    Ok(Some(result))
 }
 
 /// `_try_heuristics` over `EX` for monomials and binomials (`_ex_heuristics`).

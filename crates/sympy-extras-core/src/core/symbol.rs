@@ -160,6 +160,12 @@ impl BoundedDummy {
     /// `BoundedDummy(name, low, high)`; a `ValueError` for an empty
     /// interval.
     pub fn new(name: &str, low: &Rat, high: &Rat) -> PolyResult<BoundedDummy> {
+        BoundedDummy::with_index(name, low, high, None)
+    }
+
+    /// The dummy with an explicit index (which rebuilds it, as `srepr`
+    /// prints it), a new one without.
+    pub fn with_index(name: &str, low: &Rat, high: &Rat, dummy_index: Option<u64>) -> PolyResult<BoundedDummy> {
         if low >= high {
             return Err(value_error(format!("an empty interval: ({}, {})", low, high)));
         }
@@ -174,7 +180,7 @@ impl BoundedDummy {
         }
         let mut data: SymbolData = SymbolData::new(name, &assumptions);
         data.interval = Some((low.clone(), high.clone()));
-        let index: u64 = DUMMY_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let index: u64 = dummy_index.unwrap_or_else(|| DUMMY_COUNTER.fetch_add(1, Ordering::Relaxed));
         Ok(BoundedDummy(Basic::atom(Head::Dummy(Arc::new(data), index))))
     }
 }

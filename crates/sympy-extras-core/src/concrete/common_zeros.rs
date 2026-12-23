@@ -20,8 +20,8 @@
 use std::collections::{BTreeMap, HashMap};
 
 use crate::core::assumptions::{is_number, Predicate};
-use crate::core::basic::{Basic, Head};
-use crate::core::expr::{as_numer_denom, is, polynomial_like, terms_of, PolynomialKind};
+use crate::core::basic::{Basic, Function, Head};
+use crate::core::expr::{as_numer_denom, factors_of, is, polynomial_like, terms_of, PolynomialKind};
 use crate::core::function::{expand_default, xreplace_evaluated};
 use crate::core::logic::and_;
 use crate::core::relational::eq;
@@ -277,8 +277,16 @@ pub fn common_zeros(conditions: &[Basic], parameters: &[Basic]) -> PolyResult<Ve
 /// `O(1/k**2)`). `None` when the term is not such a function with a
 /// denominator whose leading coefficient is a nonzero number (its degree the
 /// same for every value of the parameters), or when no coefficient depends on
-/// the parameters (`sum_convergence_conditions`).
+/// the parameters. A sum of such functions times powers `r**k` of numbers
+/// (`exp(k)` too) converges where the coefficients of each part with `|r| >
+/// 1` vanish, those of the numerator in the degrees from that of the
+/// denominator on for `|r| = 1`, `r != 1`, and the conditions above for `r =
+/// 1` (the sum of `(a - b)*2**k` diverged for every value, 0 at `a = b` was
+/// missing) (`sum_convergence_conditions`).
 pub fn sum_convergence_conditions(term: &Basic, k: &Basic, parameters: &[Basic]) -> PolyResult<Option<Vec<Basic>>> {
+    if term.has(k) && !is_rational_in(term, k) {
+        return exponential_conditions(term, k, parameters);
+    }
     let Some(reduced) = attempt_within(SECONDS, || cancel(term, &[]))? else {
         return Ok(None);
     };
@@ -309,4 +317,127 @@ pub fn sum_convergence_conditions(term: &Basic, k: &Basic, parameters: &[Basic])
         return Ok(None);
     }
     Ok(Some(conditions))
+}
+
+fn is_rational_in(e: &Basic, k: &Basic) -> bool {
+    polynomial_like(e, std::slice::from_ref(k), PolynomialKind::Rational) == Some(true)
+}
+
+/// `term` as the sum of `r**k*R_r(k)` for numbers `r` (bases of powers and
+/// exponentials whose exponents are linear in `k`, with numerical slopes)
+/// and rational functions `R_r`, by `r`; `None` when it is not so written
+/// (`_geometric_parts`).
+fn geometric_parts(term: &Basic, k: &Basic) -> PolyResult<Option<Vec<(Basic, Basic)>>> {
+    let mut parts: Vec<(Basic, Vec<Basic>)> = Vec::new();
+    for t in terms_of(&expand_default(term)?) {
+        let mut ratio: Basic = Basic::one();
+        let mut rest: Vec<Basic> = Vec::new();
+        for factor in factors_of(&t) {
+            let power: Option<(Basic, Basic)> = if factor.is_function(Function::Exp) && factor.args()[0].has(k) {
+                Some((Basic::atom(Head::Exp1), factor.args()[0].clone()))
+            } else if factor.is_pow() && factor.args()[1].has(k) {
+                Some((factor.args()[0].clone(), factor.args()[1].clone()))
+            } else {
+                None
+            };
+            let Some((base, exponent)) = power else {
+                if !is_rational_in(&factor, k) {
+                    return Ok(None);
+                }
+                rest.push(factor);
+                continue;
+            };
+            let Some(slope) = degree_in(&exponent, k)? else {
+                return Ok(None);
+            };
+            if !is_number(&base) || slope.keys().any(|d| *d != 0 && *d != 1) {
+                return Ok(None);
+            }
+            let Some(lead) = slope.get(&1).filter(|c| is_number(c)) else {
+                return Ok(None);
+            };
+            ratio = crate::core::mul::mul(&[ratio, crate::core::power::pow(&base, lead)?])?;
+            let constant: Basic = slope.get(&0).cloned().unwrap_or_else(Basic::zero);
+            rest.push(crate::core::power::pow(&base, &constant)?);
+        }
+        let value: Basic = crate::core::mul::mul(&rest)?;
+        match parts.iter_mut().find(|(r, _)| *r == ratio) {
+            Some((_, values)) => values.push(value),
+            None => parts.push((ratio, vec![value])),
+        }
+    }
+    parts
+        .into_iter()
+        .map(|(r, ts)| Ok((r, crate::core::add::add(&ts)?)))
+        .collect::<PolyResult<_>>()
+        .map(Some)
+}
+
+/// [`sum_convergence_conditions`] for a sum of rational functions of `k`
+/// times powers of numbers (`_exponential_conditions`).
+fn exponential_conditions(term: &Basic, k: &Basic, parameters: &[Basic]) -> PolyResult<Option<Vec<Basic>>> {
+    let Some(parts) = geometric_parts(term, k)? else {
+        return Ok(None);
+    };
+    let mut conditions: Vec<Basic> = Vec::new();
+    for (r, rational) in &parts {
+        let shift: Option<i64> = if *r == Basic::one() {
+            Some(1)
+        } else {
+            let Some((re, im)) = crate::numeric::reliable_complex(r, 30, &[]) else {
+                return Ok(None);
+            };
+            let modulus: f64 = re.hypot(im);
+            if (modulus - 1.0).abs() < 1e-12 {
+                if crate::functions::elementary::complexes::abs_(r)? != Basic::one() {
+                    return Ok(None);
+                }
+                Some(0)
+            } else if modulus > 1.0 {
+                None
+            } else {
+                continue;
+            }
+        };
+        let Some(reduced) = attempt_within(SECONDS, || cancel(rational, &[]))? else {
+            return Ok(None);
+        };
+        let Some(found) = rational_conditions(&reduced, k, shift)? else {
+            return Ok(None);
+        };
+        conditions.extend(found);
+    }
+    if conditions.is_empty() || conditions.iter().any(is_number) {
+        return Ok(None);
+    }
+    if conditions
+        .iter()
+        .any(|c| !c.free_symbols().iter().any(|s| parameters.contains(s)))
+    {
+        return Ok(None);
+    }
+    Ok(Some(conditions))
+}
+
+/// The coefficients of the numerator of `rational` (in lowest terms) in the
+/// degrees from that of the denominator less `shift` on, all of them for
+/// `shift` `None` (`_rational_conditions`).
+fn rational_conditions(rational: &Basic, k: &Basic, shift: Option<i64>) -> PolyResult<Option<Vec<Basic>>> {
+    let (numerator, denominator) = as_numer_denom(rational)?;
+    let (Some(top), Some(bottom)) = (degree_in(&numerator, k)?, degree_in(&denominator, k)?) else {
+        return Ok(None);
+    };
+    let Some((degree, lead)) = bottom.last_key_value() else {
+        return Ok(None);
+    };
+    if !is_number(lead) || *lead == Basic::zero() {
+        return Ok(None);
+    }
+    Ok(Some(
+        top.iter()
+            .rev()
+            .filter(|(d, _)| shift.map_or(true, |s| **d >= degree - s))
+            .map(|(_, c)| c.clone())
+            .collect(),
+    ))
 }

@@ -181,31 +181,34 @@ fn remainder(f: &[Rat], h: &[Rat]) -> Vec<Rat> {
     r
 }
 
-/// The directions of `itertools.product(range(-b, b + 1), repeat=k)` for
-/// `b = 1, 2, 3` after the zero one, without repetitions.
+/// The first [`DIRECTIONS`] changes of coordinates: zero, then the vectors of
+/// `k` integers of absolute value at most 1, 2, 3 in the order of
+/// `itertools.product` (generated only as far as needed: with seven unknowns
+/// the whole list of the `7**6` vectors, each looked up in a list, took 100 s)
+/// (`_directions`).
 fn directions(k: usize) -> Vec<Vec<i64>> {
-    let mut result: Vec<Vec<i64>> = vec![vec![0; k]];
+    let mut found: Vec<Vec<i64>> = vec![vec![0; k]];
     for bound in 1..=3i64 {
-        let values: Vec<i64> = (-bound..=bound).collect();
-        let mut current: Vec<Vec<i64>> = vec![Vec::new()];
-        for _ in 0..k {
-            let mut next: Vec<Vec<i64>> = Vec::new();
-            for prefix in &current {
-                for v in &values {
-                    let mut d: Vec<i64> = prefix.clone();
-                    d.push(*v);
-                    next.push(d);
-                }
+        let mut direction: Vec<i64> = vec![-bound; k];
+        loop {
+            if found.len() >= DIRECTIONS {
+                return found;
             }
-            current = next;
-        }
-        for d in current {
-            if !result.contains(&d) {
-                result.push(d);
+            // (the vectors of the smaller bounds are in the list already: at most DIRECTIONS vectors)
+            if !found.contains(&direction) {
+                found.push(direction.clone());
+            }
+            // the next vector, the last coordinate fastest
+            let Some(i) = (0..k).rev().find(|i| direction[*i] < bound) else {
+                break;
+            };
+            direction[i] += 1;
+            for value in &mut direction[i + 1..] {
+                *value = -bound;
             }
         }
     }
-    result
+    found
 }
 
 fn common_denominator(f: &[Rat]) -> Int {
@@ -243,7 +246,7 @@ pub fn solve_zero_dimensional(polys: &[Poly], ring: &Ring) -> PolyResult<Vec<Vec
         let univariate: Vec<Rat> = univariate_in_ideal(&basis, &graded, i)?;
         system.push(univariate_element(&dup_sqf_part(&univariate, &QQ), &graded, i));
     }
-    for direction in directions(n - 1).into_iter().take(DIRECTIONS) {
+    for direction in directions(n - 1) {
         let sheared: Vec<Poly> = system.iter().map(|f| shear(f, &direction)).collect();
         let Some((images, last)) = shape(&fglm(&f4(&sheared, &graded)?, &graded, &MonomialOrder::Lex)?, n) else {
             continue;

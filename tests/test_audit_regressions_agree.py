@@ -148,7 +148,7 @@ def test_normal_forms_of_exponentials_of_sums() -> None:
     from sympy_extras.simplify.normalform import normal_form
     exp = fn.exp
     for e in (exp(x + 1)*exp(-x - 1), exp(-x*y - Rational(2, 3))*exp(x*y + Rational(2, 3)), exp(2*x + 2) - exp(x + 1)**2,
-              exp(x/2 + y/3)*exp(-3*x - 2*y), exp(2*x + 2), exp(-x - 1)):
+              exp(x/2 + y/3)*exp(-3*x - 2*y), exp(2*x + 2), exp(-x - 1), exp(x + 1)*exp(-x), exp(x + 1) - exp(x + 2)):
         assert rc.logic_call('calculus', [Symbol('normal_form'), e]) == normal_form(e), e
 
 

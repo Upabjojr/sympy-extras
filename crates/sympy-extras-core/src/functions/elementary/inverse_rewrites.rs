@@ -344,11 +344,32 @@ fn minmax_abs(node: &Basic, args: &[Basic], hints: &RewriteHints) -> Out {
     Ok(Some(rewrite(&result, &[], "Abs", hints)?))
 }
 
+/// `x*sqrt(1/x**2)` is undefined at `x = 0`, where `acot` is `pi/2`; when it
+/// simplifies to a number (-1 for `x = -y**2` with `y` real), the rewrite had
+/// a wrong value there (`acot(-y**2).rewrite(acos)` at `y = 0` was `-pi/2`):
+/// the zero of the argument is then a case of its own (`acot_rule`).
+fn acot_case(x: &Basic, result: Basic) -> PolyResult<Basic> {
+    use crate::core::assumptions::Predicate;
+    let zero: Option<bool> = crate::core::expr::is(x, Predicate::zero);
+    if zero == Some(false) || !xs1x2(&X::of(x)).0?.is_number_class() {
+        return Ok(result);
+    }
+    let half_pi: Basic = p2().0?;
+    if zero == Some(true) {
+        return Ok(half_pi);
+    }
+    crate::functions::elementary::piecewise::piecewise(&[
+        (half_pi, crate::core::relational::eq(x, &Basic::zero())?),
+        (result, crate::core::logic::true_()),
+    ])
+}
+
 macro_rules! inverse_rules {
     ($($name:ident: $f:ident => $target:literal),* $(,)?) => {
         $(
             fn $name(_: &Basic, args: &[Basic], _: &RewriteHints) -> Out {
                 match inverse(F::$f, $target, X::of(&args[0])) {
+                    Some(x) if F::$f == F::Acot && $target != "atan" => acot_case(&args[0], x.0?).map(Some),
                     Some(x) => x.done(),
                     None => Ok(None),
                 }

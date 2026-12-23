@@ -297,9 +297,10 @@ fn xi_candidates(
         candidates.push(normal(&neg(&div(&coefficients[1], &coefficients[0])?)?)?);
     } else {
         let polynomial: Basic = common.as_expr()?;
-        let found: Vec<Basic> = attempt(|| crate::solvers::solvers::solve_equation(&polynomial, &xi_symbol))?
-            .flatten()
-            .unwrap_or_default();
+        let found: Vec<Basic> =
+            attempt(|| crate::solvers::solvers::solve_equation_with(&polynomial, &xi_symbol, true, false))?
+                .flatten()
+                .unwrap_or_default();
         for c in found {
             if c.free_symbols().iter().all(|s| s == x) {
                 candidates.push(c);

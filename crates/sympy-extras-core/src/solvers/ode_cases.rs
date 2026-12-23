@@ -798,6 +798,9 @@ fn nearest_branch(general: &Basic, point: &Point, branches: &[Basic], x: &Basic)
     Ok(Some(best.map_or(first, |(_, branch)| branch).clone()))
 }
 
+/// For the equation at each point, the branch given to each general solution.
+pub type TakenBranches = std::cell::RefCell<HashMap<Basic, Vec<(Basic, Basic)>>>;
+
 /// The errors after which a characteristic polynomial is given up.
 fn algebra_failure(error: &PolyError) -> bool {
     matches!(
@@ -973,14 +976,17 @@ pub fn constant_coefficient_basis_at(equation: &Basic, f: &Basic, point: &Point)
 /// for each isolated value of the parameters at which it is undefined or
 /// not general; when `solve_at` finds no single solution at a point,
 /// `branches_at` (if given) gives the explicit branches there, and the one
-/// nearest to `general` next to the point is taken
-/// (`general_solution_cases`).
+/// nearest to `general` next to the point is taken; `taken` (shared by the
+/// branches of one solution) records, for the equation at each point, the
+/// branch given to each general solution, so that another general solution
+/// takes another branch when there is one left (`general_solution_cases`).
 pub fn general_solution_cases(
     general: &Basic,
     equation: &Basic,
     f: &Basic,
     solve_at: SolveAt,
     branches_at: Option<BranchesAt>,
+    taken: Option<&TakenBranches>,
 ) -> R {
     let x: Basic = variable(f)?;
     let mut parameter_set: BTreeSet<Basic> = symbols_of(equation);
@@ -1018,7 +1024,24 @@ pub fn general_solution_cases(
         }
         let mut value: Option<Basic> = solve_at(&at)?;
         if let (None, Some(branches_at)) = (&value, branches_at) {
-            value = nearest_branch(general, point, &branches_at(&at)?, &x)?;
+            let candidates: Vec<Basic> = branches_at(&at)?;
+            let given: Vec<(Basic, Basic)> =
+                taken.map_or_else(Vec::new, |t| t.borrow().get(&at).cloned().unwrap_or_default());
+            value = given.iter().find(|(g, _)| g == general).map(|(_, v)| v.clone());
+            if value.is_none() {
+                // (the branches -1/sqrt(v) and 1/sqrt(v) of y' = y**3/x + 2*k*x*y both had the case 1/sqrt(...)
+                // at k = 0, at the same distance from them: the branch -1/sqrt(...) was missing there)
+                let left: Vec<Basic> = candidates
+                    .iter()
+                    .filter(|b| !given.iter().any(|(g, v)| g != general && v == *b))
+                    .cloned()
+                    .collect();
+                value = nearest_branch(general, point, if left.is_empty() { &candidates } else { &left }, &x)?;
+                if let (Some(value), Some(taken)) = (&value, taken) {
+                    let entry: (Basic, Basic) = (general.clone(), value.clone());
+                    taken.borrow_mut().entry(at.clone()).or_default().push(entry);
+                }
+            }
         }
         let Some(value) = value else {
             return Ok(None);
@@ -1089,7 +1112,7 @@ pub fn basis_cases(basis: &[Basic], equation: &Basic, f: &Basic, solve_at: Basis
         }
         Ok(Some(combination(&functions)?))
     };
-    let value: Basic = general_solution_cases(&combination(basis)?, equation, f, &combined_at, None)?;
+    let value: Basic = general_solution_cases(&combination(basis)?, equation, f, &combined_at, None, None)?;
     if !matches!(value.head(), Head::Piecewise) {
         return Ok(basis.to_vec());
     }
@@ -1435,8 +1458,10 @@ pub fn solution_cases(
     };
     let mut results: Vec<Basic> = Vec::new();
     let mut changed: bool = false;
+    let taken: TakenBranches = TakenBranches::default();
     for general in &generals {
-        let value: Basic = general_solution_cases(general, &as_zero(equation)?, f, &solve_at, Some(&branches_at))?;
+        let zero: Basic = as_zero(equation)?;
+        let value: Basic = general_solution_cases(general, &zero, f, &solve_at, Some(&branches_at), Some(&taken))?;
         changed = changed || value != *general;
         results.push(crate::core::relational::rel(RelOp::Eq, f, &value));
     }

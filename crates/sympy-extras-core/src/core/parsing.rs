@@ -3,18 +3,25 @@
 //! as SymPy's `parse_expr` reads them with its standard transformations
 //! (integers, the constants, the functions by SymPy's names, symbols and
 //! undefined functions; `+ - * / **` with `**` right associative and
-//! binding tighter than a unary sign; parentheses and calls).
+//! binding tighter than a unary sign; parentheses and calls), and
+//! `Piecewise((e1, c1), (e2, c2), ...)`. [`parse_boolean`] reads the Boolean
+//! formulas: the connectives `~`, `&`, `^`, `|` as the printers write them,
+//! one comparison `<`, `<=`, `>`, `>=`, the constants `true` and `false` and
+//! the calls `And`, `Or`, `Not`, `Xor`, `Implies`, `Equivalent`, `ITE`, `Eq`,
+//! `Ne`, `Lt`, `Le`, `Gt`, `Ge`; the conditions of a `Piecewise` too.
 //!
 //! Decimal numbers need `Float`, which the Rust core does not have
 //! (`NotImplemented`); the plain callables of `sympy_extras.functions`
-//! which are no function head (`Piecewise`, `hyper`, `meijerg`, ...) are
+//! which are no function head (`meijerg`, `piecewise_fold`, ...) are
 //! `NotImplemented` too, except `sqrt`, `cbrt`, `root`, `ln` and the
 //! two-argument `log`. Outside the grammar: `ParseUnsupported`, a `Value`
 //! error.
 
 use std::sync::Arc;
 
-use crate::core::basic::{Basic, Function, Head, UndefinedFunction};
+use crate::core::basic::{Basic, Function, Head, RelOp, UndefinedFunction};
+use crate::core::expr::is_expr;
+use crate::core::logic::{self, is_boolean};
 use crate::core::symbol::Symbol;
 use crate::error::{PolyError, PolyResult};
 use crate::numbers::Int;
@@ -257,7 +264,10 @@ fn tokens(text: &str) -> PolyResult<Vec<Token>> {
         } else if c == '*' && i + 1 < chars.len() && chars[i + 1] == '*' {
             out.push(Token::Op("**".to_string()));
             i += 2;
-        } else if "-+*/(),".contains(c) {
+        } else if (c == '<' || c == '>') && i + 1 < chars.len() && chars[i + 1] == '=' {
+            out.push(Token::Op(chars[i..i + 2].iter().collect()));
+            i += 2;
+        } else if "-+*/(),<>&|^~".contains(c) {
             out.push(Token::Op(c.to_string()));
             i += 1;
         } else {
@@ -266,6 +276,63 @@ fn tokens(text: &str) -> PolyResult<Vec<Token>> {
     }
     out.push(Token::End);
     Ok(out)
+}
+
+fn is_unsupported(error: &PolyError) -> bool {
+    matches!(error, PolyError::Value(message) if message.starts_with("ParseUnsupported"))
+}
+
+/// The constants of the Boolean formulas (`_TRUTH_NAMES`).
+const TRUTH_NAMES: &[&str] = &["true", "True", "false", "False"];
+
+/// The calls of the Boolean formulas (`_BOOLEAN_CALLS`).
+const BOOLEAN_CALLS: &[&str] = &[
+    "And",
+    "Or",
+    "Not",
+    "Xor",
+    "Implies",
+    "Equivalent",
+    "ITE",
+    "Eq",
+    "Ne",
+    "Lt",
+    "Le",
+    "Gt",
+    "Ge",
+];
+
+/// The relation of a comparison operator (`_COMPARISONS`).
+fn comparison_of(token: &Token) -> Option<RelOp> {
+    match token {
+        Token::Op(o) => match o.as_str() {
+            "<" => Some(RelOp::Lt),
+            "<=" => Some(RelOp::Le),
+            ">" => Some(RelOp::Gt),
+            ">=" => Some(RelOp::Ge),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The relation of the call of that name.
+fn relation_named(name: &str) -> Option<RelOp> {
+    Some(match name {
+        "Eq" => RelOp::Eq,
+        "Ne" => RelOp::Ne,
+        "Lt" => RelOp::Lt,
+        "Le" => RelOp::Le,
+        "Gt" => RelOp::Gt,
+        "Ge" => RelOp::Ge,
+        _ => return None,
+    })
+}
+
+/// Whether the node is a formula: a Boolean, or a symbol, which is a Boolean
+/// variable too (`isinstance(e, Boolean)`).
+fn is_formula(e: &Basic) -> bool {
+    e.is_symbol() || is_boolean(e)
 }
 
 struct Parser<'a> {
@@ -381,6 +448,9 @@ impl<'a> Parser<'a> {
                 Ok(Basic::new(Head::Tuple, items))
             }
             Token::Name(name) => {
+                if name == "Piecewise" && *self.peek() == op("(") {
+                    return self.piecewise();
+                }
                 if *self.peek() == op("(") {
                     self.take();
                     let mut args: Vec<Basic> = Vec::new();
@@ -401,6 +471,236 @@ impl<'a> Parser<'a> {
                 Ok(named(&name))
             }
             other => Err(unsupported(format!("unexpected {:?} in {:?}", other, self.text))),
+        }
+    }
+
+    // -- Piecewise: pairs of an expression and a Boolean formula
+
+    /// `to_boolean(e)`: `ParseUnsupported` for what is no formula.
+    fn to_boolean(&self, e: Basic) -> PolyResult<Basic> {
+        if is_formula(&e) {
+            Ok(e)
+        } else {
+            Err(unsupported(format!(
+                "expecting bool or Boolean, not `{}`. in {:?}",
+                e, self.text
+            )))
+        }
+    }
+
+    /// `Piecewise((e1, c1), (e2, c2), ...)` as `str` prints it
+    /// (`piecewise_node`).
+    fn piecewise(&mut self) -> PolyResult<Basic> {
+        use crate::functions::elementary::piecewise::{expr_cond_pair, piecewise, piecewise_node};
+        self.expect("(")?;
+        let mut pairs: Vec<(Basic, Basic)> = Vec::new();
+        loop {
+            self.expect("(")?;
+            let e: Basic = self.sum()?;
+            self.expect(",")?;
+            let found: Basic = self.comparison()?;
+            pairs.push((e, self.to_boolean(found)?));
+            self.expect(")")?;
+            if *self.peek() != op(",") {
+                break;
+            }
+            self.take();
+        }
+        self.expect(")")?;
+        if !self.evaluate {
+            return Ok(piecewise_node(
+                pairs.iter().map(|(e, c)| expr_cond_pair(e, c)).collect(),
+            ));
+        }
+        self.refused(piecewise(&pairs))
+    }
+
+    /// The result, a type or value error as `ParseUnsupported`.
+    fn refused(&self, result: PolyResult<Basic>) -> PolyResult<Basic> {
+        match result {
+            Err(PolyError::Type(m) | PolyError::Value(m)) => Err(unsupported(format!("{} in {:?}", m, self.text))),
+            other => other,
+        }
+    }
+
+    // -- the Boolean formulas (`_BooleanParser`)
+
+    /// The Boolean formulas above the expressions, with Python's precedence of
+    /// the operators: one comparison `<`, `<=`, `>`, `>=` of two expressions,
+    /// then `|`, then `^`, then `&`, then `~`; a formula in parentheses, the
+    /// constants and the calls of the connectives and of the relations are
+    /// operands. A symbol is a Boolean variable where an operator asks for one.
+    fn formula(&mut self) -> PolyResult<Basic> {
+        let found: Basic = self.comparison()?;
+        if *self.peek() != Token::End {
+            return Err(unsupported(format!("unexpected {:?} in {:?}", self.peek(), self.text)));
+        }
+        if !is_formula(&found) {
+            // an expression alone is read by the parser of the expressions
+            return Err(unsupported(format!("no Boolean formula in {:?}", self.text)));
+        }
+        Ok(found)
+    }
+
+    fn connective(&self, name: &str, items: Vec<Basic>) -> PolyResult<Basic> {
+        // (what is no Boolean: 2 ^ 3, which SymPy refuses too)
+        let operands: Vec<Basic> = items
+            .into_iter()
+            .map(|e| self.to_boolean(e))
+            .collect::<PolyResult<_>>()?;
+        if !self.evaluate {
+            let head: Head = match name {
+                "Not" => Head::Not,
+                "And" => Head::And,
+                "Or" => Head::Or,
+                _ => Head::Xor,
+            };
+            return Ok(Basic::new(head, operands));
+        }
+        Ok(match name {
+            "Not" => logic::not_(&operands[0]),
+            "And" => logic::and_(&operands),
+            "Or" => logic::or_(&operands),
+            _ => logic::xor(&operands),
+        })
+    }
+
+    fn chain(
+        &mut self,
+        operator: &str,
+        name: &str,
+        operand: fn(&mut Parser<'a>) -> PolyResult<Basic>,
+    ) -> PolyResult<Basic> {
+        let mut items: Vec<Basic> = vec![operand(self)?];
+        while *self.peek() == op(operator) {
+            self.take();
+            items.push(operand(self)?);
+        }
+        if items.len() == 1 {
+            Ok(items.remove(0))
+        } else {
+            self.connective(name, items)
+        }
+    }
+
+    fn disjunction(&mut self) -> PolyResult<Basic> {
+        self.chain("|", "Or", Parser::exclusive)
+    }
+
+    fn exclusive(&mut self) -> PolyResult<Basic> {
+        self.chain("^", "Xor", Parser::conjunction)
+    }
+
+    fn conjunction(&mut self) -> PolyResult<Basic> {
+        self.chain("&", "And", Parser::negation)
+    }
+
+    fn negation(&mut self) -> PolyResult<Basic> {
+        if *self.peek() == op("~") {
+            self.take();
+            let inner: Basic = self.negation()?;
+            return self.connective("Not", vec![inner]);
+        }
+        self.operand()
+    }
+
+    /// A formula, or the comparison of two expressions: the comparisons bind
+    /// less than the connectives in Python (`x < y & z` compares `x` with
+    /// `y & z`, which SymPy refuses too), so that a relation under a connective
+    /// is in parentheses, as it is printed.
+    fn comparison(&mut self) -> PolyResult<Basic> {
+        let left: Basic = self.disjunction()?;
+        let Some(relation) = comparison_of(self.peek()) else {
+            return Ok(left);
+        };
+        self.take();
+        let right: Basic = self.disjunction()?;
+        if !is_expr(&left) || !is_expr(&right) || comparison_of(self.peek()).is_some() {
+            // a formula compared, or a chain of comparisons
+            return Err(unsupported(format!("a comparison in {:?}", self.text)));
+        }
+        self.relation(relation, &left, &right)
+    }
+
+    fn relation(&self, relation: RelOp, left: &Basic, right: &Basic) -> PolyResult<Basic> {
+        use crate::core::relational as r;
+        if !self.evaluate {
+            return Ok(r::rel(relation, left, right));
+        }
+        // (an order of numbers which are not real: I < 1)
+        self.refused(match relation {
+            RelOp::Eq => r::eq(left, right),
+            RelOp::Ne => r::ne(left, right),
+            RelOp::Lt => r::lt(left, right),
+            RelOp::Le => r::le(left, right),
+            RelOp::Gt => r::gt(left, right),
+            RelOp::Ge => r::ge(left, right),
+        })
+    }
+
+    fn operand(&mut self) -> PolyResult<Basic> {
+        let called: bool = self.tokens.get(self.position + 1) == Some(&op("("));
+        if let Token::Name(name) = self.peek().clone() {
+            if TRUTH_NAMES.contains(&name.as_str()) && !called {
+                self.take();
+                return Ok(logic::boolean(name == "true" || name == "True"));
+            }
+            if BOOLEAN_CALLS.contains(&name.as_str()) && called {
+                self.take();
+                self.take();
+                let mut arguments: Vec<Basic> = Vec::new();
+                if *self.peek() != op(")") {
+                    arguments.push(self.comparison()?);
+                    while *self.peek() == op(",") {
+                        self.take();
+                        arguments.push(self.comparison()?);
+                    }
+                }
+                self.expect(")")?;
+                return self.called(&name, arguments);
+            }
+        }
+        if *self.peek() == op("(") {
+            // a formula in parentheses; an expression in parentheses is a factor of a larger one
+            let start: usize = self.position;
+            self.take();
+            let inner: Option<Basic> = match self.comparison().and_then(|e| self.expect(")").map(|()| e)) {
+                Ok(e) => Some(e),
+                Err(error) if is_unsupported(&error) => None,
+                Err(error) => return Err(error),
+            };
+            if let Some(inner) = inner.filter(is_formula) {
+                if ["+", "-", "*", "/", "**"].iter().any(|o| *self.peek() == op(o)) {
+                    return Err(unsupported(format!("arithmetic on a formula in {:?}", self.text)));
+                }
+                return Ok(inner);
+            }
+            self.position = start;
+        }
+        self.sum()
+    }
+
+    fn called(&self, name: &str, arguments: Vec<Basic>) -> PolyResult<Basic> {
+        if matches!(name, "And" | "Or" | "Xor") || (name == "Not" && arguments.len() == 1) {
+            return self.connective(name, arguments);
+        }
+        if let (Some(relation), [left, right]) = (relation_named(name), arguments.as_slice()) {
+            if is_expr(left) && is_expr(right) {
+                return self.relation(relation, left, right);
+            }
+        }
+        let operands: Vec<Basic> = arguments
+            .into_iter()
+            .map(|e| self.to_boolean(e))
+            .collect::<PolyResult<_>>()?;
+        match (name, operands.as_slice()) {
+            ("Implies", [a, b]) if self.evaluate => Ok(logic::implies(a, b)),
+            ("Implies", [_, _]) => Ok(Basic::new(Head::Implies, operands)),
+            ("ITE", [c, a, b]) if self.evaluate => Ok(logic::ite(c, a, b)),
+            ("ITE", [_, _, _]) => Ok(Basic::new(Head::Ite, operands)),
+            ("Equivalent", [_, ..]) if self.evaluate => Ok(logic::equivalent(&operands)),
+            ("Equivalent", [_, ..]) => Ok(Basic::new(Head::Equivalent, operands)),
+            _ => Err(unsupported(format!("{}(...) in {:?}", name, self.text))),
         }
     }
 
@@ -503,7 +803,11 @@ impl<'a> Parser<'a> {
             // hyper(ap, bq, z), as sstr prints it
             let (ap, bq) = (args[0].args(), args[1].args());
             if !self.evaluate {
-                return Ok(crate::functions::special::hyper::hyper_node(ap.to_vec(), bq.to_vec(), args[2].clone()));
+                return Ok(crate::functions::special::hyper::hyper_node(
+                    ap.to_vec(),
+                    bq.to_vec(),
+                    args[2].clone(),
+                ));
             }
             return crate::functions::special::hyper::hyper(ap, bq, &args[2]);
         }
@@ -795,6 +1099,21 @@ pub fn parse(text: &str, evaluate: bool) -> PolyResult<Basic> {
     .parse()
 }
 
+/// The Boolean formula of `text` (`parse_boolean`): the connectives `~`, `&`,
+/// `^`, `|` as the printers write them, comparisons, the constants and the
+/// calls of the connectives and of the relations (`ParseUnsupported` outside
+/// the grammar, and for an expression which is no formula). `^` is the
+/// exclusive or, as SymPy's `parse_expr` reads it.
+pub fn parse_boolean(text: &str, evaluate: bool) -> PolyResult<Basic> {
+    Parser {
+        tokens: tokens(text)?,
+        position: 0,
+        evaluate,
+        text,
+    }
+    .formula()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -814,6 +1133,18 @@ mod tests {
             assert_eq!(parse(&sstr(&e), true).unwrap(), e, "{text}");
             assert!(e.preorder().iter().any(|n| matches!(n.head(), Head::Hyper)), "{text}");
         }
+        // a piecewise expression and an ITE as they are printed
+        for text in [
+            "Piecewise((x, x > 0), (-x, True))",
+            "Piecewise((1, (x < 1) & (x > 0)), (y, y >= x))",
+        ] {
+            let e = parse(text, true).unwrap();
+            assert!(matches!(e.head(), Head::Piecewise), "{text}");
+            assert_eq!(parse(&sstr(&e), true).unwrap(), e, "{text}");
+        }
+        let e = parse_boolean("ITE(x > 0, y > 1, y < 0)", true).unwrap();
+        assert!(matches!(e.head(), Head::Ite));
+        assert_eq!(parse_boolean(&sstr(&e), true).unwrap(), e);
         // a parenthesised expression is no tuple
         assert_eq!(parse("(x + 1)*2", true).unwrap(), parse("2*x + 2", true).unwrap());
     }

@@ -77,3 +77,46 @@ def test_invalid_radicands(rust: Any) -> None:
         got = result(lambda: rc.logic_call('multiquadratic', [Tuple(*map(Integer, radicands)), Symbol('name'),
                                                             Tuple()]))
         assert got == result(lambda: MultiquadraticField(QQ, radicands)), radicands
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_roots_of_other_indices(rust: Any, seed: int) -> None:
+    """The fields of the roots ``d**(1/n)`` (ed74592f): the radicand
+    ``(d, n)`` of the binding."""
+    from sympy_extras.core import Integer, Symbol
+    from sympy_extras.core.containers import Tuple
+    from sympy_extras.polys.domains import QQ
+    from sympy_extras.polys.domains.multiquadratic import MultiquadraticField
+    rc = load("sympy_extras_rs.core")
+    rng = random.Random(stable_seed("multiquadratic_indices", seed))
+    radicands = rng.sample([-1, 2, 3, 5], rng.randint(1, 2))
+    indices = [2 if d == -1 else rng.choice([2, 3, 4]) for d in radicands]
+    given = Tuple(*[Tuple(Integer(d), Integer(n)) for d, n in zip(radicands, indices)])
+    try:
+        F = MultiquadraticField(QQ, radicands, indices)
+    except ValueError as exc:
+        got = result(lambda: rc.logic_call('multiquadratic', [given, Symbol('name'), Tuple()]))
+        assert got == 'ERROR ' + type(exc).__name__, (radicands, indices)
+        return
+
+    def element() -> Any:
+        total = F.zero
+        for _ in range(3):
+            term = F.from_int(rng.randint(-3, 3))
+            for g in generators:
+                for _ in range(rng.randrange(3)):
+                    term = F.mul(term, g)
+            total = F.add(total, term)
+        return total
+
+    def rust(op: str, *args: Any) -> str:
+        return result(lambda: rc.logic_call('multiquadratic', [given, Symbol(op), *args]))
+
+    generators = [F.generator(i) for i in range(len(radicands))]
+    for _ in range(4):
+        u, v = element(), element()
+        assert rust('name', to_core(u)) == result(lambda: Symbol(F.name))
+        assert rust('to_str', to_core(u)) == result(lambda: Symbol(F.to_str(u))), u
+        assert rust('invert', to_core(u)) == result(lambda: to_core(F.invert(u))), u
+        for op in ('add', 'mul', 'exquo'):
+            assert rust(op, to_core(u), to_core(v)) == result(lambda: to_core(getattr(F, op)(u, v))), (op, u, v)

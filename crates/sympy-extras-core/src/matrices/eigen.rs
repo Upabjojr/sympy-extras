@@ -263,7 +263,9 @@ pub fn roots_in_radicals(factor: &Basic, x: &Basic) -> PolyResult<Option<Vec<Bas
         let second: Basic = d2(&a2(&neg(b)?, &root)?, &two_a)?;
         return Ok(Some(sorted_by_key(vec![first, second])));
     }
-    let found = match crate::polys::polyroots::roots(factor, std::slice::from_ref(x), true, true, None) {
+    // (roots, but for a cubic whose depressed coefficient is zero without being written 0, which Cardano's
+    // formula made nan for every value of the parameters)
+    let found = match crate::polys::polyroots::generic_roots(factor, std::slice::from_ref(x), true, true) {
         Ok(f) => f,
         Err(e) if is_polynomial_error(&e) => return Ok(None),
         Err(PolyError::Polys(PolysErrorKind::CoercionFailed, _)) => return Ok(None),
@@ -571,6 +573,11 @@ pub(crate) trait Field {
     fn domain(&self) -> &Self::D;
     fn element(&self, e: &Basic) -> PolyResult<<Self::D as Domain>::Elem>;
     fn expr(&self, a: &<Self::D as Domain>::Elem) -> R;
+    /// `expr` with sums and products which are not evaluated (for the error
+    /// messages).
+    fn expr_unevaluated(&self, a: &<Self::D as Domain>::Elem) -> R {
+        self.expr(a)
+    }
     fn conjugate(&self, a: &<Self::D as Domain>::Elem) -> <Self::D as Domain>::Elem {
         a.clone()
     }
@@ -626,6 +633,14 @@ impl Field for FunctionEntries {
     fn expr(&self, a: &SparseFracElement<IntegerRing>) -> R {
         self.lift.ratio(&a.numer, &a.denom)
     }
+    fn expr_unevaluated(&self, a: &SparseFracElement<IntegerRing>) -> R {
+        let numerator: Basic = self.lift.expr_unevaluated(&a.numer)?;
+        if self.lift.ring.is_one(&a.denom) {
+            return Ok(numerator);
+        }
+        let denominator: Basic = Basic::new(Head::Pow, vec![self.lift.expr_unevaluated(&a.denom)?, Basic::int(-1)]);
+        Ok(Basic::new(Head::Mul, vec![numerator, denominator]))
+    }
 }
 
 pub(crate) struct GaussianEntries {
@@ -652,7 +667,11 @@ impl Field for GaussianEntries {
     fn conjugate(&self, a: &Radical) -> Radical {
         match self.lift.position.iter().find(|(d, _)| *d == -1) {
             None => a.clone(),
-            Some((_, i)) => self.lift.field.conjugate(a, *i),
+            Some((_, i)) => self
+                .lift
+                .field
+                .conjugate(a, *i)
+                .expect("the imaginary unit has the index 2"),
         }
     }
 }

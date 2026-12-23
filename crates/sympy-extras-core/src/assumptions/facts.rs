@@ -429,7 +429,7 @@ pub(crate) fn consequences(atom: &Basic) -> PolyResult<Vec<Basic>> {
 
 /// Whether `expr` is a polynomial with rational coefficients in `symbols`
 /// (`_is_polynomial`).
-fn is_rational_polynomial(expr: &Basic, symbols: &[Basic]) -> bool {
+pub(crate) fn is_rational_polynomial(expr: &Basic, symbols: &[Basic]) -> bool {
     let free = expr.free_symbols();
     if !free.iter().all(|s| symbols.contains(s)) {
         return false;

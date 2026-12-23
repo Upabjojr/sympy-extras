@@ -2595,7 +2595,7 @@ fn lambert(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Basic
         return Ok(None);
     }
     let found: Option<Vec<Basic>> = crate::timeout::attempt_within(crate::settings::settings().timeout, || {
-        super::solvers::solve_equation(&e, x)
+        super::solvers::solve_equation_with(&e, x, true, false)
     })?
     .flatten();
     let Some(found) = found.filter(|f| !f.is_empty()) else {

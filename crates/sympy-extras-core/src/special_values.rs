@@ -653,6 +653,12 @@ fn part_zeros(
     Ok(points)
 }
 
+/// [`factor_zeros`] with no time limit and no windows (for the tests of the
+/// port).
+pub fn zeros_of_factor(g: &Basic, syms: &[Basic]) -> PolyResult<Vec<Point>> {
+    factor_zeros(g, syms, &Deadline::new(None), &Vec::new())
+}
+
 /// The zeros of an irreducible factor; of an infinite solution set
 /// (`sin(pi*a)`), the solutions inside the bounded window of the parameter,
 /// when there is one ([`windows_of`]) (`_factor_zeros`).
@@ -701,15 +707,11 @@ fn factor_zeros(g: &Basic, syms: &[Basic], deadline: &Deadline, windows: &Window
         // (a small real radical of a higher degree too: the bug was that 1/(x**3 + a*x + 1) had no case at
         // the double root of the denominator, a = -3*2**(1/3)/2, where the RootSum of its antiderivative
         // degenerates, its leading coefficient 4*a**3 + 27 zero)
-        let mut listed: Vec<Point> = Vec::new();
-        for r in found {
-            if degree <= MAX_RADICAL_DEGREE
-                || is(&r, Predicate::rational) == Some(true)
-                || crate::core::function::count_ops(&r)? <= MAX_RADICAL_OPS
-            {
-                listed.push(vec![(p.clone(), r)]);
-            }
-        }
+        let all: usize = found.len();
+        let mut listed: Vec<Point> = small_roots(found, degree)?
+            .into_iter()
+            .map(|r| vec![(p.clone(), r)])
+            .collect();
         if listed.is_empty() && degree > MAX_RADICAL_DEGREE {
             // the real roots which are no small radicals (those of a**3 - 3*a + 1 are complex radicals,
             // casus irreducibilis: the integral of exp((a**3 - 3*a + 1)*x) over (0, 1) had no case)
@@ -717,6 +719,11 @@ fn factor_zeros(g: &Basic, syms: &[Basic], deadline: &Deadline, windows: &Window
                 .into_iter()
                 .map(|r| vec![(p.clone(), r)])
                 .collect();
+        } else if listed.len() < all && degree > MAX_RADICAL_DEGREE {
+            // some roots small, the others not: a reducible polynomial (its factorisation not reached in time, or
+            // not asked for), each irreducible factor by itself (the bug: those of (a - 2)*(a**3 - 3*a + 1) were
+            // the point a = 2 alone, its casus irreducibilis factor gave none)
+            listed = real_roots_by_factors(g, p, deadline)?;
         }
         return Ok(listed);
     }
@@ -739,6 +746,56 @@ fn factor_zeros(g: &Basic, syms: &[Basic], deadline: &Deadline, windows: &Window
         }
     }
     Ok(Vec::new())
+}
+
+/// The roots of a polynomial of degree `degree` which are small radicals.
+fn small_roots(found: Vec<Basic>, degree: i64) -> PolyResult<Vec<Basic>> {
+    let mut small: Vec<Basic> = Vec::new();
+    for r in found {
+        if degree <= MAX_RADICAL_DEGREE
+            || is(&r, Predicate::rational) == Some(true)
+            || crate::core::function::count_ops(&r)? <= MAX_RADICAL_OPS
+        {
+            small.push(r);
+        }
+    }
+    Ok(small)
+}
+
+/// The real roots of a polynomial `g` in one parameter `p`, as points, factor
+/// by factor: the small radicals of [`real_roots`] when all those of the
+/// factor are, otherwise those of [`algebraic_real_roots`]
+/// (`_real_roots_by_factors`).
+fn real_roots_by_factors(g: &Basic, p: &Basic, deadline: &Deadline) -> PolyResult<Vec<Point>> {
+    let seconds: Option<f64> = deadline.left(Some(CANDIDATE_SECONDS));
+    if seconds.is_some_and(|s| s <= 0.0) {
+        return Ok(Vec::new());
+    }
+    let factored = crate::timeout::attempt_within(seconds, || crate::polys::polytools::factor_list(g, &[]))?;
+    let Some((_, factors)) = factored else {
+        return Ok(Vec::new());
+    };
+    let mut listed: Vec<Point> = Vec::new();
+    for (h, _) in factors {
+        let Some(cs) = coefficients(&h, p)? else {
+            continue;
+        };
+        let found: Vec<Basic> = real_roots(&h, p)?;
+        let all: usize = found.len();
+        let small: Vec<Basic> = small_roots(found, largest_degree(&cs))?;
+        let values: Vec<Basic> = if small.len() == all {
+            small
+        } else {
+            algebraic_real_roots(&cs, p)?
+        };
+        for v in values {
+            let point: Point = vec![(p.clone(), v)];
+            if !listed.contains(&point) {
+                listed.push(point);
+            }
+        }
+    }
+    Ok(listed)
 }
 
 /// Whether `g`, a polynomial in two or more parameters, is a sum of terms
@@ -1809,6 +1866,15 @@ fn pruned_branches(bs: Vec<(Basic, Basic)>, cases: &[(Basic, Basic, usize)]) -> 
     Ok(kept)
 }
 
+/// Whether `point` gives rational values to all the parameters of `e`
+/// (`_fixes_all`).
+fn fixes_all(e: &Basic, point: &Point, parameters: &[Basic]) -> bool {
+    point.iter().all(|(_, v)| v.is_rational_class())
+        && symbols(e)
+            .iter()
+            .all(|s| !parameters.contains(s) || point.iter().any(|(p, _)| p == s))
+}
+
 /// `value` with the cases of the special points of the parameters where
 /// it is undefined (or `degenerate` says it degenerates), each computed by
 /// `compute` under the assumptions there (`with_special_values`).
@@ -1881,6 +1947,21 @@ pub fn with_special_values_and_algebraic_points(
                 &deadline,
                 &Vec::new(),
             )? {
+                if !points.contains(&point) {
+                    points.push(point);
+                }
+            }
+        }
+        // the zeros of the coefficients on which the roots by the formulas of Cardano and Ferrari in the branch
+        // may be 0/0 (the bug: the general solution of y(4) + 2*a*y(1) - 3*y = 0 by the Ferrari roots of its
+        // characteristic polynomial was nan at a = 0, with no case); kept as degenerate points (the problem
+        // is solved there) unless the nan of the branch shows at the point: a rational point of a cubic which
+        // fixes all the parameters
+        for (g, kind) in crate::polys::polyroots::formula_degeneracies_in(e)? {
+            for point in points_of(&[g], parameters, assumptions, &deadline, &Vec::new())? {
+                if kind == crate::polys::polyroots::FormulaKind::Quartic || !fixes_all(e, &point, parameters) {
+                    degenerate_at.push((point.clone(), index));
+                }
                 if !points.contains(&point) {
                     points.push(point);
                 }

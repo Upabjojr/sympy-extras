@@ -657,11 +657,25 @@ impl Order {
         Some(coordinates)
     }
 
-    /// The inverse of a unit.
+    /// The inverse of a unit, exactly: the solution of `u x = 1` in the
+    /// coordinates (from the conjugates, a unit with conjugates of `1e-28` and
+    /// `1e25` lost its digits at sixty).
     pub fn inverse_unit(&self, u: &[Int]) -> PolyResult<OrderElement> {
-        let one: Complex = self.mp.c(self.mp.one());
-        let inverted: Vec<Complex> = self.conjugates(u).iter().map(|c| &one / c).collect();
-        self.from_conjugates(&inverted)
+        let n: usize = self.n;
+        // the matrix of the multiplication by u: column j holds the coordinates of u*alpha**j
+        let mut rows: Vec<Vec<Rat>> = vec![Vec::new(); n];
+        let mut column: OrderElement = u.to_vec();
+        for _ in 0..n {
+            for (row, v) in rows.iter_mut().zip(&column) {
+                row.push(Rat::from(v.clone()));
+            }
+            column = self.times_alpha(&column);
+        }
+        let first: Vec<Rat> = (0..n).map(|i| if i == 0 { Rat::ONE } else { Rat::ZERO }).collect();
+        let solution: Option<Vec<Rat>> = solve_rational(&rows, &first);
+        solution
+            .filter(|s| s.iter().all(|v| v.is_int()))
+            .map(|s| s.iter().map(crate::numbers::numer).collect())
             .ok_or_else(|| value_error(format!("{:?} is not a unit", u)))
     }
 
@@ -776,35 +790,43 @@ fn small_units(order: &Order, bound: i64, limit: usize) -> Vec<OrderElement> {
 
 /// All the integer combinations `c` of the row vectors with `||sum c_i
 /// rows_i|| <= radius` (Fincke–Pohst enumeration on the Gram–Schmidt
-/// orthogonalisation, in floats); a nonzero `budget` bounds the number of
+/// orthogonalisation, exact: in floating point the cancellations of an
+/// ill-conditioned basis, entries of 1e28 for a radius of 1e25, left norms
+/// which were rounding errors, and the enumeration ran over billions of
+/// coefficients); a nonzero `budget` bounds the number of
 /// vectors (`NotImplementedError` beyond it).
 pub fn short_vectors(rows: &[Vec<Int>], radius: f64, budget: i64) -> PolyResult<Vec<Vec<i64>>> {
     let m: usize = rows.len();
-    let b: Vec<Vec<f64>> = rows.iter().map(|r| r.iter().map(int_f64).collect()).collect();
-    let mut star: Vec<Vec<f64>> = Vec::new();
+    let b: Vec<Vec<Rat>> = rows
+        .iter()
+        .map(|r| r.iter().map(|v| Rat::from(v.clone())).collect())
+        .collect();
+    let mut star: Vec<Vec<Rat>> = Vec::new();
     let mut mu: Vec<Vec<f64>> = vec![vec![0.0; m]; m];
-    let mut norms: Vec<f64> = Vec::new();
+    let mut exact_norms: Vec<Rat> = Vec::new();
     for i in 0..m {
-        let mut v: Vec<f64> = b[i].clone();
+        let mut v: Vec<Rat> = b[i].clone();
         for j in 0..i {
-            mu[i][j] = if norms[j] != 0.0 {
-                let mut s: f64 = 0.0;
+            let exact: Rat = if exact_norms[j] == Rat::ZERO {
+                Rat::ZERO
+            } else {
+                let mut s: Rat = Rat::ZERO;
                 for (a, c) in b[i].iter().zip(&star[j]) {
                     s += a * c;
                 }
-                s / norms[j]
-            } else {
-                0.0
+                s / &exact_norms[j]
             };
-            v = v.iter().zip(&star[j]).map(|(a, c)| a - mu[i][j] * c).collect();
+            v = v.iter().zip(&star[j]).map(|(a, c)| a - &exact * c).collect();
+            mu[i][j] = exact.to_f64().value();
         }
-        let mut s: f64 = 0.0;
+        let mut s: Rat = Rat::ZERO;
         for a in &v {
             s += a * a;
         }
         star.push(v);
-        norms.push(s);
+        exact_norms.push(s);
     }
+    let norms: Vec<f64> = exact_norms.iter().map(|v| v.to_f64().value()).collect();
     struct Search<'a> {
         m: usize,
         mu: &'a [Vec<f64>],
@@ -878,8 +900,9 @@ fn minkowski_rows(order: &Order) -> Vec<Vec<Real>> {
 }
 
 /// The largest number of lattice points examined when looking for the
-/// elements of a given norm.
-const ENUMERATION_BUDGET: i64 = 400000;
+/// elements of a given norm (about a minute of work in Python: the points are
+/// filtered in floating point).
+const ENUMERATION_BUDGET: i64 = 2000000;
 
 /// An LLL reduced basis of the lattice spanned by the integer row vectors
 /// (`lll`, `delta = 3/4`).
@@ -919,7 +942,7 @@ fn elements_by_lattice(order: &Order, norm: &Int, limits: &[f64]) -> PolyResult<
     let abs_norm: Int = abs_int(norm);
     let size: Real = (mp.int(&abs_norm).lnp() / mp.small(n as i64)).expp();
     let mut found: BTreeSet<OrderElement> = BTreeSet::new();
-    let scale: Int = Int::from(10u8).pow(12);
+    let target: f64 = int_f64(&abs_norm);
     let (budget, mut examined) = (ENUMERATION_BUDGET, 0i64);
     let ranges: Vec<(i64, i64)> = limits[..free]
         .iter()
@@ -945,6 +968,17 @@ fn elements_by_lattice(order: &Order, norm: &Int, limits: &[f64]) -> PolyResult<
             factors.push(v.clone());
             factors.push(v);
         }
+        // the scale keeps twelve digits of the smallest factor: with a fixed one the factors e**-32 of the
+        // search for units rounded the lattice to a degenerate one, whose enumeration did not end
+        // (thue(3*x**3 - 2*x**2*y - 4*x*y**2 - 3*y**3, 5))
+        let mut least: Real = factors[0].clone();
+        for w in &factors[1..] {
+            if *w < least {
+                least = w.clone();
+            }
+        }
+        let digits: Int = (mp.one() / least).ceil().to_int().value();
+        let scale: Int = Int::from(10u8).pow(12) * digits.max(Int::ONE);
         let scale_real: Real = mp.int(&scale);
         let rows: Vec<Vec<Int>> = embedding
             .iter()
@@ -955,27 +989,23 @@ fn elements_by_lattice(order: &Order, norm: &Int, limits: &[f64]) -> PolyResult<
                     .collect()
             })
             .collect();
+        // the identity of weight one tracks the coordinates without taking part in the reduction: the basis is
+        // reduced for the norm which the enumeration uses (with the weight of the scale, the Minkowski parts of
+        // the basis were far from orthogonal, and the enumeration examined millions of partial combinations)
         let augmented: Vec<Vec<Int>> = rows
             .iter()
             .enumerate()
             .map(|(i, row)| {
                 row.iter()
                     .cloned()
-                    .chain((0..n).map(|j| if i == j { scale.clone() } else { Int::ZERO }))
+                    .chain((0..n).map(|j| if i == j { Int::ONE } else { Int::ZERO }))
                     .collect()
             })
             .collect();
         let reduced: Vec<Vec<Int>> = lll(&augmented)?;
-        let coordinates_of: Vec<Vec<Int>> = reduced
-            .iter()
-            .map(|row| {
-                row[row.len() - n..]
-                    .iter()
-                    .map(|v| crate::numbers::div_floor(v, &scale))
-                    .collect()
-            })
-            .collect();
-        let radius: f64 = (n as f64).sqrtp() * 1.5f64.expp() * 1e12;
+        let coordinates_of: Vec<Vec<Int>> = reduced.iter().map(|row| row[row.len() - n..].to_vec()).collect();
+        let denominators: Vec<f64> = factors.iter().map(|w| f(&(w * &scale_real))).collect();
+        let radius: f64 = (n as f64).sqrtp() * 1.5f64.expp() * int_f64(&scale);
         let lattice: Vec<Vec<Int>> = reduced.iter().map(|row| row[..row.len() - n].to_vec()).collect();
         let vectors: Vec<Vec<i64>> = short_vectors(&lattice, radius, budget - examined)?;
         examined += vectors.len() as i64;
@@ -991,12 +1021,27 @@ fn elements_by_lattice(order: &Order, norm: &Int, limits: &[f64]) -> PolyResult<
             if coordinates.iter().all(|v| v.is_zero()) || found.contains(&coordinates) {
                 continue;
             }
-            let mut product: Real = mp.one();
-            for c in order.conjugates(&coordinates) {
-                product *= cabs(&c);
+            // the norm from the scaled Minkowski vector of the candidate, an integer combination of the reduced
+            // rows (its conjugates without cancellation: from the coordinates, those of the million candidates of
+            // a quartic order lost their digits in floating point, and mpmath took minutes), exactly for the
+            // candidates which pass
+            let mut vector: Vec<Int> = vec![Int::ZERO; factors.len()];
+            for (c, row) in combination.iter().zip(&lattice) {
+                if *c != 0 {
+                    for (total, v) in vector.iter_mut().zip(row) {
+                        *total += Int::from(*c) * v;
+                    }
+                }
             }
-            let target: f64 = int_f64(&abs_norm);
-            if f(&rabs(&(product - mp.int(&abs_norm)))) > 1e-6 * target {
+            let mut product: f64 = 1.0;
+            for i in 0..order.r1 {
+                product *= int_f64(&vector[i]).abs() / denominators[i];
+            }
+            for k in 0..order.r2 {
+                let i: usize = order.r1 + 2 * k;
+                product *= (int_f64(&vector[i]).powi(2) + int_f64(&vector[i + 1]).powi(2)) / denominators[i].powi(2);
+            }
+            if (product - target).abs() > 1e-6 * target {
                 continue;
             }
             let exact: Int = order.norm(&coordinates);
@@ -1075,6 +1120,74 @@ fn independent_system(order: &Order, units: &[OrderElement]) -> Option<Vec<Order
         }
     }
     None
+}
+
+/// A basis (modulo the roots of unity) of the group generated by the
+/// independent `system` and all the `units`, adding one unit at a time: an LLL
+/// reduction of the `rank + 1` logarithmic vectors with the identity appended
+/// has one row with a vanishing logarithmic part, the relation `a_1 e_1 + ...
+/// + a_r e_r + a u = 0`, and when `|a| > 1` the other rows are the exponents
+/// of a basis of the larger group. Its index in the unit group is much smaller
+/// than that of `rank` units of small height (the saturation, which searches
+/// the p-th roots for every prime up to the index bound, took minutes on the
+/// quartic order of `thue(-4*x**4 - x**3*y + x**2*y**2 + 3*y**4, 3)`). Several
+/// units at once do not work: with many generators the reduction prefers
+/// approximate relations with large exponents (`_generated_basis`).
+fn generated_basis(order: &Order, system: Vec<OrderElement>, units: &[OrderElement]) -> PolyResult<Vec<OrderElement>> {
+    let indices: Vec<usize> = independent_indices(order);
+    let size: usize = indices.len();
+    let rank: usize = order.rank;
+    let mut basis: Vec<OrderElement> = system;
+    let scale: Real = order.mp.int(&Int::from(10u8).pow(20));
+    let threshold: Int = Int::from(10u8).pow(12);
+    for u in units {
+        if order.log_vector(u, &indices).iter().all(|v| f(&rabs(v)) < 1e-12) {
+            continue;
+        }
+        let mut current: Vec<OrderElement> = basis.clone();
+        current.push(u.clone());
+        let rows: Vec<Vec<Int>> = current
+            .iter()
+            .enumerate()
+            .map(|(i, w)| {
+                order
+                    .log_vector(w, &indices)
+                    .iter()
+                    .map(|v| nint(&(v * &scale)))
+                    .chain((0..=rank).map(|j| if i == j { Int::ONE } else { Int::ZERO }))
+                    .collect()
+            })
+            .collect();
+        let reduced: Vec<Vec<Int>> = lll(&rows)?;
+        let (relations, others): (Vec<&Vec<Int>>, Vec<&Vec<Int>>) = reduced
+            .iter()
+            .partition(|row| row[..size].iter().all(|v| abs_int(v) <= threshold));
+        if relations.len() != 1 || others.len() != rank || abs_int(&relations[0][size + rank]) <= Int::ONE {
+            continue;
+        }
+        let enlarged = || -> PolyResult<Vec<OrderElement>> {
+            let mut result: Vec<OrderElement> = Vec::new();
+            for row in &others {
+                let mut element: OrderElement = order.one();
+                for (w, e) in current.iter().zip(&row[size..]) {
+                    if !e.is_zero() {
+                        element = order.multiply(&element, &order.power(w, small_int(e))?);
+                    }
+                }
+                result.push(element);
+            }
+            Ok(result)
+        };
+        let enlarged: Vec<OrderElement> = match enlarged() {
+            Ok(found) => found,
+            Err(PolyError::Value(_)) => continue,
+            Err(error) => return Err(error),
+        };
+        if enlarged.iter().all(|w| abs_int(&order.norm(w)) == Int::ONE) {
+            basis = reduce_system(order, &enlarged)?;
+        }
+    }
+    Ok(basis)
 }
 
 fn reduce_system(order: &Order, units: &[OrderElement]) -> PolyResult<Vec<OrderElement>> {
@@ -1161,52 +1274,188 @@ fn pth_root(order: &Order, u: &[Int], p: u64) -> PolyResult<Option<OrderElement>
     Ok(None)
 }
 
+/// The value of the polynomial `f` (coefficients from the leading one) at `a`
+/// modulo `q` (`_evaluate_mod`).
+fn evaluate_mod(f: &[u64], a: u64, q: u64) -> u64 {
+    f.iter().fold(0, |value, c| (value * a + c) % q)
+}
+
+/// `base**exponent` modulo `q < 2**32`.
+fn power_mod(base: u64, exponent: u64, q: u64) -> u64 {
+    let (mut result, mut base, mut e) = (1 % q, base % q, exponent);
+    while e > 0 {
+        if e & 1 == 1 {
+            result = result * base % q;
+        }
+        base = base * base % q;
+        e >>= 1;
+    }
+    result
+}
+
+/// `v` modulo `q`.
+fn residue_mod(v: &Int, q: u64) -> u64 {
+    u64::try_from(&crate::numbers::mod_floor(v, &Int::from(q))).expect("a residue")
+}
+
+/// The simple roots of the monic `g` modulo the prime `q` (`_roots_mod`).
+fn roots_mod(g: &[Int], q: u64) -> PolyResult<Vec<u64>> {
+    let k = crate::polys::domains::finitefield::GF(q)?;
+    let f: Vec<u64> = dup_strip(&g.iter().map(|c| residue_mod(c, q)).collect::<Vec<u64>>(), &k);
+    let last: usize = f.len() - 1;
+    let derivative: Vec<u64> = f[..last]
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (last - i) as u64 % q * c % q)
+        .collect();
+    let (_, factors) = crate::polys::galoistools::gf_factor_sqf(&f, &k);
+    let mut roots: Vec<u64> = Vec::new();
+    for h in factors {
+        if let [_, constant] = h.as_slice() {
+            let a: u64 = (q - constant) % q;
+            if evaluate_mod(&derivative, a, q) != 0 && evaluate_mod(&f, a, q) == 0 {
+                roots.push(a);
+            }
+        }
+    }
+    Ok(roots)
+}
+
+/// A basis of the vectors `v` modulo the prime `p` with `row . v = 0` for every
+/// row (`_kernel_mod`).
+fn kernel_mod(rows: &[Vec<u64>], columns: usize, p: u64) -> Vec<Vec<u64>> {
+    let mut matrix: Vec<Vec<u64>> = rows.to_vec();
+    let mut pivots: Vec<usize> = Vec::new();
+    for column in 0..columns {
+        let rank: usize = pivots.len();
+        let Some(found) = (rank..matrix.len()).find(|i| matrix[*i][column] % p != 0) else {
+            continue;
+        };
+        matrix.swap(rank, found);
+        let inverse: u64 = power_mod(matrix[rank][column], p - 2, p);
+        let pivot: Vec<u64> = matrix[rank].iter().map(|v| v * inverse % p).collect();
+        matrix[rank].clone_from(&pivot);
+        for (i, row) in matrix.iter_mut().enumerate() {
+            let factor: u64 = row[column] % p;
+            if i != rank && factor != 0 {
+                for (v, w) in row.iter_mut().zip(&pivot) {
+                    *v = (*v + (p - factor) * w) % p;
+                }
+            }
+        }
+        pivots.push(column);
+    }
+    let mut basis: Vec<Vec<u64>> = Vec::new();
+    for free in (0..columns).filter(|c| !pivots.contains(c)) {
+        let mut vector: Vec<u64> = vec![0; columns];
+        vector[free] = 1;
+        for (i, column) in pivots.iter().enumerate() {
+            vector[*column] = (p - matrix[i][free] % p) % p;
+        }
+        basis.push(vector);
+    }
+    basis
+}
+
+/// The largest prime taken for a character.
+const MAX_CHARACTER_PRIME: u64 = 10_000_000;
+
+/// The exponent vectors modulo `p` of the products of the `generators` which
+/// may be `p`-th powers: the kernel of characters `Z[alpha] -> F_q^* ->
+/// F_q^*/(F_q^*)**p` (`alpha` sent to a simple root of `g` modulo a prime `q =
+/// 1 (mod p)`), each of which takes the value 0 on a `p`-th power. Characters
+/// are added until the kernel has not shrunk for eight of them in a row (a
+/// vector outside the group of the p-th powers stays in the kernel of a random
+/// character with probability `1/p`) (`_power_candidates`).
+fn power_candidates(order: &Order, generators: &[OrderElement], p: u64) -> PolyResult<Vec<Vec<u64>>> {
+    let k: usize = generators.len();
+    let mut rows: Vec<Vec<u64>> = Vec::new();
+    let mut kernel: Vec<Vec<u64>> = kernel_mod(&rows, k, p);
+    let mut unchanged: usize = 0;
+    let mut q: u64 = 1;
+    while !kernel.is_empty() && unchanged < 8 && q < MAX_CHARACTER_PRIME {
+        q += p;
+        if !crate::ntheory::primetest::isprime(&Int::from(q)) {
+            continue;
+        }
+        let roots: Vec<u64> = roots_mod(&order.g, q)?;
+        if roots.is_empty() {
+            continue;
+        }
+        let exponent: u64 = (q - 1) / p;
+        let generator: u64 = (2..q)
+            .map(|z| power_mod(z, exponent, q))
+            .find(|h| *h != 1)
+            .expect("an element which is no p-th power");
+        let mut logarithm: HashMap<u64, u64> = HashMap::new();
+        let mut power: u64 = 1;
+        for i in 0..p {
+            logarithm.insert(power, i);
+            power = power * generator % q;
+        }
+        for a in roots {
+            let row: Vec<u64> = generators
+                .iter()
+                .map(|w| {
+                    let reversed: Vec<u64> = w.iter().rev().map(|c| residue_mod(c, q)).collect();
+                    match evaluate_mod(&reversed, a, q) {
+                        0 => 0,
+                        value => logarithm.get(&power_mod(value, exponent, q)).copied().unwrap_or(0),
+                    }
+                })
+                .collect();
+            rows.push(row);
+            let smaller: Vec<Vec<u64>> = kernel_mod(&rows, k, p);
+            unchanged = if smaller.len() == kernel.len() {
+                unchanged + 1
+            } else {
+                0
+            };
+            kernel = smaller;
+        }
+    }
+    Ok(kernel)
+}
+
+/// Enlarge the system until its index in the unit group is 1: for every prime
+/// up to `R'/0.2052` (Friedman's bound) the p-th roots of the products of the
+/// units (and roots of unity) are searched, among the products which characters
+/// modulo primes do not rule out ([`power_candidates`]; all the `p**rank`
+/// products were tried before, minutes for an index bound in the thousands)
+/// (`_saturate`).
 fn saturate(order: &Order, units: Vec<OrderElement>, torsion: &[OrderElement]) -> PolyResult<Vec<OrderElement>> {
     let mut units: Vec<OrderElement> = units;
     let friedman: Real = order.mp.rat(&rat_from_parts(Int::from(2052), Int::from(10000)));
-    loop {
+    let r: usize = units.len();
+    let one: OrderElement = order.one();
+    'enlarge: loop {
         let index_bound: Int = (regulator(order, &units) / &friedman).floor().to_int().value();
-        let mut enlarged: bool = false;
         for p in crate::ntheory::generate::primerange(&Int::from(2), &(index_bound + Int::ONE)) {
             let p: u64 = u64::try_from(&p).expect("a small prime");
-            if (p as f64).powi(units.len() as i32) > 2000000.0 {
-                return Err(not_implemented(format!(
-                    "the saturation of the unit group needs the prime {}",
-                    p
-                )));
-            }
-            let ranges: Vec<(i64, i64)> = vec![(0, p as i64 - 1); units.len()];
-            for exponents in cartesian(&ranges) {
-                let Some(first) = exponents.iter().position(|e| *e != 0) else {
+            let mut generators: Vec<OrderElement> = units.clone();
+            generators.extend(torsion.iter().filter(|zeta| **zeta != one).cloned());
+            for vector in power_candidates(order, &generators, p)? {
+                let Some(k) = vector[..r].iter().position(|e| *e != 0) else {
                     continue;
                 };
-                if exponents[first] != 1 {
-                    continue;
-                }
-                let mut base: OrderElement = order.one();
-                for (u, e) in units.iter().zip(&exponents) {
-                    if *e != 0 {
-                        base = order.multiply(&base, &order.power(u, *e)?);
+                // (Fermat; the inverse of 1 is 1 modulo 2)
+                let inverse: u64 = power_mod(vector[k], p - 2, p);
+                let mut base: OrderElement = one.clone();
+                for (w, e) in generators.iter().zip(&vector) {
+                    let e: u64 = e * inverse % p;
+                    if e != 0 {
+                        base = order.multiply(&base, &order.power(w, e as i64)?);
                     }
                 }
                 for zeta in torsion {
                     if let Some(root) = pth_root(order, &order.multiply(&base, zeta), p)? {
-                        units[first] = root;
-                        enlarged = true;
-                        break;
+                        units[k] = root;
+                        continue 'enlarge;
                     }
                 }
-                if enlarged {
-                    break;
-                }
-            }
-            if enlarged {
-                break;
             }
         }
-        if !enlarged {
-            return reduce_system(order, &units);
-        }
+        return reduce_system(order, &units);
     }
 }
 
@@ -1244,6 +1493,7 @@ fn units_of(order: &Order, bound: i64) -> PolyResult<(Vec<OrderElement>, Vec<Ord
             order.rank, bound
         )));
     };
+    let system: Vec<OrderElement> = generated_basis(order, reduce_system(order, &system)?, &candidates)?;
     let reduced: Vec<OrderElement> = reduce_system(order, &system)?;
     let units: Vec<OrderElement> = saturate(order, reduced, &roots_of_unity)?
         .iter()

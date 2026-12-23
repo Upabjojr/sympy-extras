@@ -292,12 +292,17 @@ fn logarithms_split(expression: &Basic) -> R {
     xreplace(expression, &rule)
 }
 
+/// The hyperbolic functions of `c*w + d` written with exponentials when the
+/// expression has an exponential `exp(r*w + e)` with the same `w` (`c` and `r`
+/// rational, `d` and `e` numbers): the two families are then related
+/// (`_hyperbolic_as_exponentials`).
 fn hyperbolic_as_exponentials(expression: &Basic) -> R {
     let mut bases: Vec<Basic> = Vec::new();
     for node in of_function(expression, &[Function::Exp]) {
-        let (coefficient, rest) = crate::core::expr::as_coeff_mul(&node.args()[0]);
-        if coefficient.is_rational_class() && !bases.contains(&rest) {
-            bases.push(rest);
+        if let Some((_, rest, _)) = exponent_parts(&node.args()[0])? {
+            if !bases.contains(&rest) {
+                bases.push(rest);
+            }
         }
     }
     if bases.is_empty() {
@@ -314,8 +319,7 @@ fn hyperbolic_as_exponentials(expression: &Basic) -> R {
     ];
     for node in of_function(expression, &hyper) {
         let argument: &Basic = &node.args()[0];
-        let (coefficient, rest) = crate::core::expr::as_coeff_mul(argument);
-        if !coefficient.is_rational_class() || !bases.contains(&rest) {
+        if !exponent_parts(argument)?.is_some_and(|(_, rest, _)| bases.contains(&rest)) {
             continue;
         }
         let up: Basic = crate::functions::elementary::exponential::exp(argument)?;
@@ -338,32 +342,121 @@ fn gcd(a: &Int, b: &Int) -> Int {
 }
 const ZZ_GCD: IntegerRing = crate::polys::domains::integerring::ZZ;
 
+/// `(r, w, c)` with `argument = r*w + c`: `c` the sum of the terms which are
+/// numbers (none when the whole argument is a number), `r` rational and `w`
+/// with its rational content out and its sign normalised (`1` when the
+/// argument is a rational number); `None` for a coefficient which is not
+/// rational (`_exponent_parts`).
+fn exponent_parts(argument: &Basic) -> PolyResult<Option<(Rat, Basic, Basic)>> {
+    let (numbers, variables): (Vec<Basic>, Vec<Basic>) = crate::core::expr::terms_of(argument)
+        .into_iter()
+        .partition(|t| t.free_symbols().is_empty());
+    let mut constant: Basic = crate::core::add::add(&numbers)?;
+    let mut variable: Basic = crate::core::add::add(&variables)?;
+    if variable == Basic::zero() {
+        if let Some(r) = constant.as_rational() {
+            return Ok(Some((r.clone(), Basic::one(), Basic::zero())));
+        }
+        // exp(sqrt(2)) and exp(-sqrt(2)): powers of one kernel
+        variable = constant;
+        constant = Basic::zero();
+    }
+    let (coefficient, mut rest) = crate::core::expr::as_coeff_mul(&variable);
+    let Some(mut r) = coefficient.as_rational().cloned() else {
+        return Ok(None);
+    };
+    if rest.is_add() {
+        // exp(x + 1), exp(-x - 1) and exp(2*x + 2) are powers of one kernel: the sum is
+        // taken with its rational content out and its sign normalised
+        let (content, primitive) = crate::core::expr::primitive(&rest)?;
+        if let Some(v) = content.as_rational() {
+            r = &r * v;
+            rest = primitive;
+        }
+    }
+    if crate::core::printing::could_extract_minus_sign(&rest) {
+        r = -r;
+        rest = crate::core::mul::neg(&rest)?;
+    }
+    Ok(Some((r, rest, constant)))
+}
+
+/// `c/r`.
+fn shift_of(c: &Basic, r: &Rat) -> R {
+    d2(c, &Basic::from_rational(r.clone()))
+}
+
+/// `exp(r*w + c)` written as `exp(r*w)*exp(c)` (an identity) when the
+/// exponentials of `w` do not all have the constant `c = r*k` of one `k`:
+/// `exp(x + 1)` and `exp(x)` are then `E*exp(x)` and `exp(x)`, which the
+/// kernels relate; `exp(x + 1)` alone, or with `exp(-x - 1)`, stays one kernel
+/// (`_constants_split`).
+fn constants_split(expression: &Basic) -> R {
+    use crate::functions::elementary::exponential::exp;
+    let mut groups: Vec<(Basic, Vec<(Basic, Rat, Basic)>)> = Vec::new();
+    for node in of_function(expression, &[Function::Exp]) {
+        let Some((r, w, c)) = exponent_parts(&node.args()[0])? else {
+            continue;
+        };
+        if w == Basic::one() {
+            continue;
+        }
+        match groups.iter_mut().find(|(known, _)| *known == w) {
+            Some(entry) => entry.1.push((node, r, c)),
+            None => groups.push((w, vec![(node, r, c)])),
+        }
+    }
+    let mut rule: Vec<(Basic, Basic)> = Vec::new();
+    for (w, nodes) in &groups {
+        let mut shifts: Vec<Basic> = Vec::new();
+        for (_, r, c) in nodes {
+            let shift: Basic = shift_of(c, r)?;
+            if !shifts.contains(&shift) {
+                shifts.push(shift);
+            }
+        }
+        if shifts.len() < 2 {
+            continue;
+        }
+        for (node, r, c) in nodes {
+            if *c != Basic::zero() {
+                let kernel: Basic = exp(&m2(&Basic::from_rational(r.clone()), w)?)?;
+                insert(&mut rule, node.clone(), m2(&kernel, &exp(c)?)?);
+            }
+        }
+    }
+    if rule.is_empty() {
+        return Ok(expression.clone());
+    }
+    xreplace(expression, &rule)
+}
+
 /// The exponentials of the expressions of one argument as powers of one
 /// placeholder each, grouped over all the expressions; a sum in the
-/// argument is taken with its rational content out and its sign normalised
-/// (`_exponentials`).
+/// argument is taken with its rational content out and its sign normalised.
+/// The constant `E` and the exponentials of rational numbers are powers of one
+/// kernel too, and the constant terms of the exponents are split off where
+/// they differ ([`constants_split`]) (`_exponentials`).
 pub(crate) fn exponentials_of(expressions: &[Basic], back: &mut Vec<(Basic, Basic)>) -> PolyResult<Vec<Basic>> {
+    let split: Vec<Basic> = expressions.iter().map(constants_split).collect::<PolyResult<_>>()?;
+    let expressions: &[Basic] = &split;
     let mut groups: Vec<(Basic, Vec<(Basic, Rat)>)> = Vec::new();
     for node in expressions.iter().flat_map(|e| of_function(e, &[Function::Exp])) {
-        let (coefficient, rest) = crate::core::expr::as_coeff_mul(&node.args()[0]);
-        let Some(c) = coefficient.as_rational() else { continue };
-        let (mut r, mut rest): (Rat, Basic) = (c.clone(), rest);
-        if rest.is_add() {
-            // exp(x + 1), exp(-x - 1) and exp(2*x + 2) are powers of one kernel: the sum is
-            // taken with its rational content out and its sign normalised
-            let (content, primitive) = crate::core::expr::primitive(&rest)?;
-            if let Some(v) = content.as_rational() {
-                r = &r * v;
-                rest = primitive;
-            }
-            if crate::core::printing::could_extract_minus_sign(&rest) {
-                r = -r;
-                rest = crate::core::mul::neg(&rest)?;
-            }
+        let Some((r, mut rest, c)) = exponent_parts(&node.args()[0])? else {
+            continue;
+        };
+        if c != Basic::zero() {
+            // exp(x + 1) is the kernel exp(x + 1), a power of exp(g*(x + 1))
+            rest = a2(&rest, &shift_of(&c, &r)?)?;
         }
         match groups.iter_mut().find(|(known, _)| *known == rest) {
             Some(entry) => entry.1.push((node.clone(), r)),
             None => groups.push((rest, vec![(node.clone(), r)])),
+        }
+    }
+    if expressions.iter().any(|e| e.has(&Basic::e())) {
+        if let Some((_, nodes)) = groups.iter_mut().find(|(known, _)| *known == Basic::one()) {
+            nodes.push((Basic::e(), Rat::ONE));
         }
     }
     let mut rule: Vec<(Basic, Basic)> = Vec::new();

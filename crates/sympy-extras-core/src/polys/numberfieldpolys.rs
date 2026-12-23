@@ -453,7 +453,7 @@ impl NumberField {
                     .ok_or_else(|| value_error(format!("{} is too large", exponent)))?;
                 return k.pow_signed(&self.element_of_atoms(&e.args()[0])?, n);
             }
-            if is_atom(e) {
+            if is_atom(e) || !e.args()[0].is_rational_class() {
                 if let (Some(form), Some((p, _))) = (self.form(&atom_of(e)), proper_fraction(exponent)) {
                     return k.pow_signed(form, p);
                 }
@@ -531,7 +531,11 @@ pub fn ext_polys(
             if !c.free_symbols().is_empty() {
                 return Err(coercion_failed(format!("the coefficient {} is not a number", c)));
             }
-            let new: Vec<Basic> = algebraic_atoms(c).into_iter().filter(|a| !atoms.contains(a)).collect();
+            let new: Vec<Basic> = algebraic_atoms(c)
+                .into_iter()
+                .chain(nested_radicals(c))
+                .filter(|a| !atoms.contains(a))
+                .collect();
             if new.is_empty() {
                 continue;
             }
@@ -573,6 +577,30 @@ pub fn ext_polys(
         Err(PolyError::Value(m) | PolyError::Arithmetic(m) | PolyError::ZeroDivision(m)) => Err(coercion_failed(m)),
         Err(e) => Err(e),
     }
+}
+
+/// The radicals `b**(1/q)` of the numbers `b` which are not rational in `c`
+/// (`sqrt(2 + sqrt(2))`): generators of the field themselves, as for the
+/// extension; their bases are in the field which they generate
+/// (`_nested_radicals`).
+fn nested_radicals(c: &Basic) -> Vec<Basic> {
+    let mut found: Vec<Basic> = Vec::new();
+    let mut stack: Vec<Basic> = vec![c.clone()];
+    while let Some(node) = stack.pop() {
+        if node.is_pow()
+            && proper_fraction(&node.args()[1]).is_some()
+            && !node.args()[0].is_rational_class()
+            && node.args()[0].free_symbols().is_empty()
+        {
+            let atom: Basic = atom_of(&node);
+            if !found.contains(&atom) {
+                found.push(atom);
+            }
+            continue;
+        }
+        stack.extend(node.args().iter().cloned());
+    }
+    found
 }
 
 /// Whether the number `c` is an element of the field (`_holds`).

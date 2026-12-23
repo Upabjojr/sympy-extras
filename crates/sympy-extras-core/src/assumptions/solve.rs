@@ -1752,6 +1752,9 @@ fn by_decomposition(formula: &Basic, on_x: &Basic, x: &Basic, facts: &Facts) -> 
     if cases.is_none() {
         cases = with_statements_at_the_roots(formula, on_x, x, facts, limit)?;
     }
+    if cases.is_none() {
+        cases = by_root_classification(formula, on_x, x, facts, limit)?;
+    }
     let Some(cases) = cases else {
         return Ok(None);
     };
@@ -1837,6 +1840,348 @@ fn with_statements_at_the_roots(
         }
     }
     Ok(Some(cases))
+}
+
+/// The cases of a polynomial equation in `x` with parameters and no
+/// statements on the unknown by the number of its distinct real roots
+/// ([`crate::solvers::rootclassification::real_root_classification`],
+/// conditions which are signs of polynomials in the parameters), the roots as
+/// indexed real roots, where the cylindrical decomposition takes too long.
+/// (The real roots of Ferrari's formula came under the conditions `Eq(im(r),
+/// 0)`, true for some of them only, on huge nested radicals which SymPy took
+/// minutes to evaluate, or crashed on, once numbers were substituted for the
+/// parameters: `b + x**4 + x**3*(3*b - 2) + x**2*(a - 2) + 4*x - 4` at `a =
+/// 0, b = -5`.) `None` for another formula, or where this takes more than
+/// `limit` (`_by_root_classification`).
+fn by_root_classification(
+    formula: &Basic,
+    on_x: &Basic,
+    x: &Basic,
+    facts: &Facts,
+    limit: Option<f64>,
+) -> PolyResult<Option<Vec<ConditionedSet>>> {
+    if rel(formula) != Some(RelOp::Eq) || !is_true(on_x) {
+        return Ok(None);
+    }
+    let Some(alone) = to_polynomial(formula, &real_with(facts, x))?.filter(|b| rel(b) == Some(RelOp::Eq)) else {
+        return Ok(None);
+    };
+    let f: Basic = sub(&alone.args()[0], &alone.args()[1])?;
+    let free: BTreeSet<Basic> = f.free_symbols();
+    if !free.contains(x) || free.len() < 2 {
+        return Ok(None);
+    }
+    let found = crate::timeout::attempt_within(limit, || {
+        crate::solvers::rootclassification::real_root_classification(&f, x, 6)
+    })?;
+    let Some(found) = found else {
+        return Ok(None);
+    };
+    let mut cases: Vec<ConditionedSet> = Vec::new();
+    for (condition, count) in found {
+        match count {
+            None => cases.push((condition, reals())),
+            Some(count) if count > 0 => {
+                let roots: Vec<Basic> = (0..count as usize)
+                    .map(|k| crate::polys::cad::indexedroot::indexed_root(&f, x, k))
+                    .collect::<PolyResult<_>>()?;
+                cases.push((condition, st::finite_set(&roots)));
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(Some(cases))
+}
+
+/// The most roots of a formula which are eliminated as new variables
+/// ([`roots_eliminated`]).
+const MAX_ROOT_VARIABLES: usize = 4;
+
+/// A variable which stands for a real root of a formula, with the statement
+/// which defines it: `Eq(u**q, base) & (u >= 0)` for the principal root
+/// `base**(1/q)` (real where `base >= 0` only), and the variables met in its
+/// base (one entry of `_RootVariables`).
+struct RootVariable {
+    variable: Basic,
+    base: Basic,
+    order: Int,
+    definition: Basic,
+    /// The indices of the variables which its base uses.
+    depends: Vec<usize>,
+}
+
+/// The indices of the variables among `symbols` with those their bases use,
+/// in the order of their creation (`_RootVariables.closure`).
+fn root_closure(roots: &[RootVariable], symbols: &BTreeSet<Basic>) -> Vec<usize> {
+    let mut found: BTreeSet<usize> = (0..roots.len())
+        .filter(|i| symbols.contains(&roots[*i].variable))
+        .collect();
+    let mut pending: Vec<usize> = found.iter().copied().collect();
+    while let Some(i) = pending.pop() {
+        for d in &roots[i].depends {
+            if found.insert(*d) {
+                pending.push(*d);
+            }
+        }
+    }
+    found.into_iter().collect()
+}
+
+/// A power with an exponent which is a fraction (not an integer), whose base
+/// is an expression in the `unknowns` or a positive rational number.
+fn is_root_of(n: &Basic, unknowns: &BTreeSet<Basic>) -> bool {
+    if !n.is_pow() {
+        return false;
+    }
+    let (base, exponent) = (&n.args()[0], &n.args()[1]);
+    exponent.is_rational_class()
+        && !crate::core::expr::is_integer_class(exponent)
+        && (base.free_symbols().iter().any(|s| unknowns.contains(s))
+            || base.as_rational().is_some_and(|v| *v > Rat::ZERO))
+}
+
+/// A power of `e` with an exponent which is a fraction (not an integer) and
+/// with no such power in its base, whose base is a polynomial in the
+/// `unknowns` or a positive rational number (`sqrt(2)` in
+/// `sqrt(2)*sqrt(-x)`) (`_innermost_root`).
+fn innermost_root(e: &Basic, unknowns: &BTreeSet<Basic>) -> Option<Basic> {
+    e.preorder()
+        .into_iter()
+        .find(|node| is_root_of(node, unknowns) && !node.args()[0].preorder().iter().any(|n| is_root_of(n, unknowns)))
+}
+
+/// A relation between rational functions written with polynomials with
+/// rational coefficients in the variables `real`: `N*D op 0` with `Ne(D, 0)`
+/// for `N/D op 0` (false at a pole), `None` when the relation is not of this
+/// kind (`_cleared_relation`).
+fn cleared_relation(relation: &Basic, real: &[Basic]) -> PolyResult<Option<Basic>> {
+    use crate::assumptions::facts::is_rational_polynomial;
+    use crate::core::function::expand_default;
+    use crate::core::relational as r;
+    let Some(op) = rel(relation) else {
+        return Ok(None);
+    };
+    let difference: Basic = sub(&relation.args()[0], &relation.args()[1])?;
+    let (numerator, denominator) =
+        crate::simplify::radsimp::fraction(&crate::polys::rationaltools::together(&difference, false, true)?)?;
+    if !is_rational_polynomial(&numerator, real) || !is_rational_polynomial(&denominator, real) {
+        return Ok(None);
+    }
+    let zero: Basic = int(0);
+    let made = |e: &Basic| -> R {
+        match op {
+            RelOp::Eq => r::eq(e, &zero),
+            RelOp::Ne => r::ne(e, &zero),
+            RelOp::Lt => r::lt(e, &zero),
+            RelOp::Le => r::le(e, &zero),
+            RelOp::Gt => r::gt(e, &zero),
+            RelOp::Ge => r::ge(e, &zero),
+        }
+    };
+    let product: Basic = crate::core::mul::mul(&[numerator.clone(), denominator.clone()])?;
+    if denominator.free_symbols().is_empty() {
+        if denominator == zero {
+            return Ok(None);
+        }
+        return Ok(Some(made(&expand_default(&product)?)?));
+    }
+    let pole: Basic = r::ne(&denominator, &zero)?;
+    let cleared: Basic = if matches!(op, RelOp::Eq | RelOp::Ne) {
+        made(&numerator)?
+    } else {
+        made(&expand_default(&product)?)?
+    };
+    Ok(Some(and_(&[cleared, pole])))
+}
+
+/// The negation normal form of a formula, each relation cleared of its
+/// denominators with the statements of the roots it uses (`convert` in
+/// `_roots_eliminated`).
+fn with_root_statements(
+    b: &Basic,
+    positive: bool,
+    roots: &[RootVariable],
+    real: &[Basic],
+) -> PolyResult<Option<Basic>> {
+    if is_true(b) || is_false(b) {
+        return Ok(Some(boolean(is_true(b) == positive)));
+    }
+    match b.head() {
+        Head::Not => with_root_statements(&b.args()[0], !positive, roots, real),
+        Head::And | Head::Or => {
+            let mut parts: Vec<Basic> = Vec::new();
+            for arg in b.args() {
+                let Some(part) = with_root_statements(arg, positive, roots, real)? else {
+                    return Ok(None);
+                };
+                parts.push(part);
+            }
+            Ok(Some(if matches!(b.head(), Head::And) == positive {
+                and_(&parts)
+            } else {
+                crate::core::logic::or_(&parts)
+            }))
+        }
+        Head::Relational(_) => {
+            let relation: Basic = if positive {
+                b.clone()
+            } else {
+                crate::core::relational::negated(b)
+            };
+            let Some(cleared) = cleared_relation(&relation, real)? else {
+                return Ok(None);
+            };
+            let mut parts: Vec<Basic> = root_closure(roots, &relation.free_symbols())
+                .into_iter()
+                .map(|i| roots[i].definition.clone())
+                .collect();
+            parts.push(cleared);
+            Ok(Some(and_(&parts)))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// A formula with real roots of polynomials in the real `unknowns`
+/// (`sqrt(2*x - 2) - sqrt(3*x + 4) - 2 <= 0`, roots of roots, roots in
+/// denominators) written as a polynomial formula with rational coefficients
+/// in the unknowns and new variables, one for each root (`u = (2*x -
+/// 2)**(1/2)` stated as `Eq(u**2, 2*x - 2) & (u >= 0)`), which holds for some
+/// values of the new variables exactly where the formula does: each relation
+/// in the negation normal form with the statements of the roots it uses, so
+/// that it is false where they are not real numbers (a relation at a point
+/// where it is undefined is false, its negation too: the domain rule
+/// `'branch'`, which the pieces of the rule `'formula'` read the same way).
+/// The new variables are to be eliminated by an existential quantifier: each
+/// is determined by the unknowns, so that a conjunction of relations which
+/// state the same root is that root stated once. `None` when the formula has
+/// another function, a parameter, no root, or more than
+/// [`MAX_ROOT_VARIABLES`] roots (`_roots_eliminated`).
+fn roots_eliminated(formula: &Basic, unknowns: &[Basic]) -> PolyResult<Option<(Basic, Vec<Basic>)>> {
+    use crate::core::power::pow;
+    let known: BTreeSet<Basic> = unknowns.iter().cloned().collect();
+    let free: BTreeSet<Basic> = formula.free_symbols();
+    if free.is_empty() || !free.is_subset(&known) {
+        return Ok(None);
+    }
+    let mut roots: Vec<RootVariable> = Vec::new();
+    let mut replaced: Basic = formula.clone();
+    while let Some(node) = innermost_root(&replaced, &known) {
+        if roots.len() >= MAX_ROOT_VARIABLES {
+            return Ok(None);
+        }
+        let base: Basic = node.args()[0].clone();
+        let exponent: &Rat = node.args()[1].as_rational().expect("a rational exponent");
+        let (p, q): (Int, Int) = (crate::numbers::numer(exponent), crate::numbers::denom(exponent));
+        let found: Option<Basic> = roots
+            .iter()
+            .find(|r| r.base == base && r.order == q)
+            .map(|r| r.variable.clone());
+        let u: Basic = match found {
+            Some(u) => u,
+            None => {
+                let name: String = format!("u{}", roots.len());
+                let u: Basic = crate::core::symbol::Dummy::new(&name, &[(Predicate::real, true)]).0;
+                let free: BTreeSet<Basic> = base.free_symbols();
+                let depends: Vec<usize> = (0..roots.len())
+                    .filter(|i| free.contains(&roots[*i].variable))
+                    .collect();
+                let difference: Basic = sub(&pow(&u, &Basic::integer(q.clone()))?, &base)?;
+                roots.push(RootVariable {
+                    variable: u.clone(),
+                    base,
+                    order: q,
+                    definition: and_(&[
+                        crate::core::relational::eq(&difference, &int(0))?,
+                        crate::core::relational::ge(&u, &int(0))?,
+                    ]),
+                    depends,
+                });
+                u
+            }
+        };
+        let rule: HashMap<Basic, Basic> = [(node.clone(), pow(&u, &Basic::integer(p))?)].into_iter().collect();
+        replaced = xreplace_evaluated(&replaced, &rule)?;
+    }
+    if roots.is_empty() {
+        return Ok(None);
+    }
+    let variables: Vec<Basic> = roots.iter().map(|r| r.variable.clone()).collect();
+    let mut real: Vec<Basic> = unknowns.to_vec();
+    real.extend(variables.iter().cloned());
+    Ok(with_root_statements(&replaced, true, &roots, &real)?.map(|polynomial| (polynomial, variables)))
+}
+
+/// The variables bound by existential quantifiers.
+fn existential(variables: &[Basic]) -> crate::polys::cad::qe::QuantifierPrefix {
+    variables
+        .iter()
+        .map(|u| (crate::polys::cad::qe::Quantifier::Exists, u.clone()))
+        .collect()
+}
+
+/// The real solutions of a formula with real roots of polynomials in `x` and
+/// no parameter ([`roots_eliminated`]), from a decomposition of the unknown
+/// and the roots, which are then projected away
+/// ([`crate::polys::cad::qe::solution_set`]): the radicals isolated and
+/// squared under the conditions of their signs, as by hand. `sqrt(2*x - 2) -
+/// sqrt(3*x + 4) - 2 <= 0` was left as a `ConditionSet`; it is `Interval(1,
+/// oo)`. `None` for another formula, or where this takes more than a part of
+/// the time limit (`_by_eliminated_roots`).
+fn by_eliminated_roots(formula: &Basic, on_x: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    if on_x.free_symbols().iter().any(|s| s != x) {
+        return Ok(None);
+    }
+    let together: Basic = and_(&[formula.clone(), on_x.clone()]);
+    let Some((polynomial, variables)) = roots_eliminated(&together, std::slice::from_ref(x))? else {
+        return Ok(None);
+    };
+    let prefix = existential(&variables);
+    let found = crate::timeout::attempt_within(decomposition_limit(), || {
+        crate::polys::cad::qe::solution_set(&polynomial, x, &prefix, None, true)
+    })?;
+    found.map(|s| radicals(&s)).transpose()
+}
+
+/// The real solutions of a system with real roots of polynomials in several
+/// real unknowns and no parameter ([`roots_eliminated`]), described
+/// cylindrically after the roots are projected away
+/// ([`crate::polys::cad::cylindrical::cylindrical_set_quantified`] with an
+/// existential quantifier over them). `sqrt(x*y - 1) - 3*x - 1 < 0` raised
+/// `NotImplementedError`. `None` for another system, or where the
+/// decomposition takes more than the time limit. The unknowns which are
+/// integers, positive, ... by their flags or by a statement are so in the
+/// solutions ([`Numbers`]) (`_multivariate_eliminated_roots`).
+fn multivariate_eliminated_roots(
+    statements: &[Basic],
+    conditions: &[Basic],
+    symbols: &[Basic],
+    facts: &Facts,
+) -> PolyResult<Option<Basic>> {
+    let mut parts: Vec<Basic> = statements.to_vec();
+    parts.extend_from_slice(conditions);
+    let formula: Basic = and_(&parts);
+    let fractional = |p: &Basic| {
+        p.is_pow()
+            && p.args()[1].is_rational_class()
+            && !crate::core::expr::is_integer_class(&p.args()[1])
+            && p.free_symbols().iter().any(|s| symbols.contains(s))
+    };
+    if !formula.preorder().iter().any(fractional) {
+        return Ok(None);
+    }
+    let numbers: Numbers = Numbers::new(symbols, &conjuncts(&formula), facts)?;
+    if !numbers.known {
+        return Ok(None);
+    }
+    let Some((polynomial, variables)) = roots_eliminated(&numbers.relations, &numbers.names)? else {
+        return Ok(None);
+    };
+    let prefix = existential(&variables);
+    let found = crate::timeout::attempt_within(timeout(), || {
+        crate::polys::cad::cylindrical::cylindrical_set_quantified(&polynomial, &numbers.names, None, true, &prefix)
+    })?;
+    found.map(|s| numbers.met_with(&s)).transpose()
 }
 
 fn univariate(formula: &Basic, x: &Basic, facts: &Facts, domain: Option<&Basic>) -> R {
@@ -2012,6 +2357,12 @@ fn univariate(formula: &Basic, x: &Basic, facts: &Facts, domain: Option<&Basic>)
                 crate::solvers::transcendental::restricted_to(&unrestricted, &regions, x, Some(&solver), Some(&decide))
             })?
             .flatten();
+        }
+        if transcendental.as_ref().map_or(true, has_condition_set) && parameters.is_empty() && bounds.is_empty() {
+            // (roots of several bases: the roots isolated and squared under their signs)
+            if let Some(eliminated) = by_eliminated_roots(formula, &on_x, x)? {
+                return Ok(eliminated);
+            }
         }
         if let Some(t) = transcendental {
             let t: Basic = xreplace_evaluated(&t, &plain_symbols)?;
@@ -3301,6 +3652,11 @@ fn multivariate(statements: &[Basic], symbols: &[Basic], facts: &Facts, domain: 
     let dom: Basic = domain_set(facts, symbols, domain)?;
     let real: bool = is_subset_reals(&dom)?;
     let is_reals: bool = matches!(dom.head(), Head::Reals);
+    if is_reals {
+        if let Some(by_roots) = multivariate_eliminated_roots(statements, &conditions, symbols, facts)? {
+            return Ok(by_roots);
+        }
+    }
     if equations.is_empty() {
         let mut region: Option<Basic> = None;
         if is_reals || is_set_of_numbers(&dom) {
@@ -4367,12 +4723,80 @@ pub fn solve_by_rule(
                 return st::union(&parts);
             }
         }
-        let generic: Basic = univariate(&formula, x, &facts, domain)?;
+        let mut generic: Basic = univariate(&formula, x, &facts, domain)?;
+        if matches!(domain_set(&facts, std::slice::from_ref(x), domain)?.head(), Head::Reals) {
+            generic = narrowed_to_domain(&generic, x)?;
+        }
         let found: Basic = with_pinned_cases(&formula, x, &facts, domain, generic)?;
         return respecting_flags(&found, &unknowns, &facts);
     }
     let found: Basic = multivariate(&statements, &unknowns, &facts, domain)?;
     respecting_flags(&found, &unknowns, &facts)
+}
+
+/// A set of real numbers outside which `condition` is undefined, so false
+/// ([`crate::solvers::domainrule::defined_where`]): the intersection of the
+/// sets of the members of a conjunction, the union of those of a disjunction,
+/// for a relation the real numbers at which the conditions in `x` alone and
+/// polynomial hold (the others are not used: the set may be larger than the
+/// domain) (`_defined_set`).
+fn defined_set(condition: &Basic, x: &Basic) -> R {
+    match condition.head() {
+        Head::Not => defined_set(&condition.args()[0], x),
+        Head::And | Head::Or => {
+            let parts: Vec<Basic> = condition
+                .args()
+                .iter()
+                .map(|arg| defined_set(arg, x))
+                .collect::<PolyResult<_>>()?;
+            if matches!(condition.head(), Head::And) {
+                st::intersection(&parts)
+            } else {
+                st::union(&parts)
+            }
+        }
+        Head::Relational(_) => {
+            let only: BTreeSet<Basic> = [x.clone()].into_iter().collect();
+            let mut found: Basic = reals();
+            for side in condition.args() {
+                for c in crate::solvers::domainrule::defined_where(side, &only)? {
+                    if c.free_symbols() != only {
+                        continue;
+                    }
+                    if let Some(polynomial) = to_polynomial(&c, std::slice::from_ref(x))? {
+                        found = st::intersection(&[found, solution_set(&polynomial, x)?])?;
+                    }
+                }
+            }
+            Ok(found)
+        }
+        _ => Ok(reals()),
+    }
+}
+
+/// The condition sets of a set of real solutions with their base sets met
+/// with the real numbers at which their conditions are defined
+/// ([`defined_set`]): a relation is false where it is undefined, by either
+/// domain rule. `ConditionSet(x, -sqrt(x + 2) + ... < 0, Interval.open(-oo,
+/// -3))` stood where `sqrt(x + 2)` is not real (`_narrowed_to_domain`).
+fn narrowed_to_domain(result: &Basic, x: &Basic) -> R {
+    if matches!(result.head(), Head::Union) {
+        let parts: Vec<Basic> = result
+            .args()
+            .iter()
+            .map(|part| narrowed_to_domain(part, x))
+            .collect::<PolyResult<_>>()?;
+        return st::union(&parts);
+    }
+    if !matches!(result.head(), Head::ConditionSet) || result.args()[0] != *x {
+        return Ok(result.clone());
+    }
+    let (condition, base) = (&result.args()[1], &result.args()[2]);
+    let defined = crate::timeout::attempt_within(timeout(), || defined_set(condition, x))?;
+    match defined.filter(|d| !matches!(d.head(), Head::Reals)) {
+        None => Ok(result.clone()),
+        Some(defined) => condition_set(x, condition, &st::intersection(&[base.clone(), defined])?),
+    }
 }
 
 /// The conjunctions to solve one by one for the domain rule

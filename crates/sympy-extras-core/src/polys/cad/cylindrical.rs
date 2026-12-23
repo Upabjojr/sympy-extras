@@ -532,7 +532,19 @@ fn tuple(items: &[Basic]) -> Basic {
 /// The set of the real points at which the formula holds
 /// (`cylindrical_set`).
 pub fn cylindrical_set(formula: &Basic, gens: &[Basic], method: Option<Method>, partial: bool) -> PolyResult<Basic> {
-    let (free, d) = description_of(formula, gens, &[], method, partial)?;
+    cylindrical_set_quantified(formula, gens, method, partial, &[])
+}
+
+/// [`cylindrical_set`] with quantifiers over the other variables of the
+/// formula, as in [`cylindrical_formula`].
+pub fn cylindrical_set_quantified(
+    formula: &Basic,
+    gens: &[Basic],
+    method: Option<Method>,
+    partial: bool,
+    quantifiers: &[(Quantifier, Basic)],
+) -> PolyResult<Basic> {
+    let (free, d) = description_of(formula, gens, quantifiers, method, partial)?;
     let whole: Basic = space(free.len())?;
     if d == Description::All(true) {
         return Ok(whole);

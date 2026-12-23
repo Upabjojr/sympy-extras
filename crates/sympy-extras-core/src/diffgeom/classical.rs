@@ -186,13 +186,28 @@ impl Curve {
         root(&dot(&velocity, &velocity)?)
     }
 
+    /// `|r'|**2`, a `ValueError` when it vanishes identically (a constant
+    /// curve, whose tangent and curvature are not defined)
+    /// (`_regular_speed2`).
+    fn regular_speed2(&self) -> R {
+        let velocity: Vector = self.derivative(1)?;
+        let speed2: Basic = normal_form(&dot(&velocity, &velocity)?)?;
+        if speed2 == int(0) {
+            return Err(value_error(
+                "the curve is degenerate (constant): its tangent and curvature are not defined".to_string(),
+            ));
+        }
+        Ok(speed2)
+    }
+
     pub fn tangent(&self) -> PolyResult<Vector> {
         let velocity: Vector = self.derivative(1)?;
-        let speed2: Basic = dot(&velocity, &velocity)?;
+        let speed2: Basic = self.regular_speed2()?;
         velocity.iter().map(|c| over_sqrt(c, &speed2, 1)).collect()
     }
 
     pub fn curvature(&self) -> R {
+        self.regular_speed2()?;
         let (first, second) = (self.space(1)?, self.space(2)?);
         let product: Vector = cross(&first, &second)?;
         root(&d2(&dot(&product, &product)?, &pw(&dot(&first, &first)?, &int(3))?)?)
@@ -202,6 +217,7 @@ impl Curve {
         if self.dimension != 2 {
             return Err(value_error("the signed curvature is that of a plane curve".to_string()));
         }
+        self.regular_speed2()?;
         let (d1, d2_) = (self.derivative(1)?, self.derivative(2)?);
         let (x1, y1, x2, y2) = (&d1[0], &d1[1], &d2_[0], &d2_[1]);
         over_sqrt(

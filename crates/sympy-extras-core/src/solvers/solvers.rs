@@ -247,7 +247,9 @@ fn distinct(values: Vec<Basic>) -> Vec<Basic> {
 }
 
 pub(crate) fn polynomial_roots(e: &Basic, x: &Basic, degree: usize) -> O {
-    let found = match crate::polys::polyroots::roots(e, std::slice::from_ref(x), true, true, None) {
+    // (roots, but for a cubic whose depressed coefficient is zero without being written 0, which Cardano's
+    // formula made nan for every value of the parameters)
+    let found = match crate::polys::polyroots::generic_roots(e, std::slice::from_ref(x), true, true) {
         Ok(f) => Some(f),
         // the Gaussian domain ZZ_I, which the typed Poly does not have (the
         // Python one neither, CoercionFailed): the roots of ex_roots below,
@@ -1018,6 +1020,15 @@ pub fn solve_equation(f: &Basic, x: &Basic) -> O {
 /// it (a candidate, for a caller which verifies what it makes of the roots
 /// or wants every branch).
 pub fn solve_equation_cases(f: &Basic, x: &Basic, cases: bool) -> O {
+    solve_equation_with(f, x, cases, true)
+}
+
+/// `solve_equation(f, x, cases, lead_cases)`: the roots of a polynomial whose
+/// leading coefficient vanishes for some values of the parameters come with
+/// the cases of those values, where the degree drops and the roots are those
+/// of the polynomial of lower degree; without `lead_cases`, for the callers
+/// which take the generic roots only, they are left out.
+pub fn solve_equation_with(f: &Basic, x: &Basic, cases: bool, lead_cases: bool) -> O {
     let Some(solved) = solve_inner(f, x, 0)? else {
         return Ok(None);
     };
@@ -1062,9 +1073,138 @@ pub fn solve_equation_cases(f: &Basic, x: &Basic, cases: bool) -> O {
                 }
             }
         }
+        if lead_cases {
+            kept = with_degree_cases(f, x, kept, false)?;
+        }
     }
     kept.sort_by_cached_key(sort_key);
     Ok(Some(kept))
+}
+
+/// The pairs of a root under `condition`: those of a root by cases (without
+/// its `nan`), each with `condition` added (`_case_pairs`).
+fn case_pairs(v: &Basic, condition: &Basic) -> Vec<Basic> {
+    use crate::functions::elementary::piecewise::expr_cond_pair;
+    if !matches!(v.head(), Head::Piecewise) {
+        return vec![expr_cond_pair(v, condition)];
+    }
+    let mut pairs: Vec<Basic> = Vec::new();
+    for pair in v.args() {
+        let (value, holds) = (&pair.args()[0], &pair.args()[1]);
+        if matches!(value.head(), Head::NaN) {
+            continue;
+        }
+        let both: Basic = and2(condition.clone(), holds.clone());
+        if !is_false_node(&both) {
+            pairs.push(expr_cond_pair(value, &both));
+        }
+    }
+    pairs
+}
+
+/// The roots `found` of `f = 0` with the cases of the values of the
+/// parameters at which the leading coefficient of its numerator, a polynomial
+/// in `x`, vanishes: the degree drops there and the roots are those of the
+/// polynomial of lower degree, solved with the value of a parameter
+/// substituted where the coefficient is linear in it with a numerical root
+/// (`Eq(a, 0)`), under `Eq(lead, 0)` otherwise. The `k`-th root is
+/// `Piecewise((k-th root of lower degree, Eq(lead, 0)), (k-th generic root,
+/// Ne(lead, 0)), (nan, True))`. (The bug: the roots of `a*x**2 + b*x + c` were
+/// `(-b +- sqrt(b**2 - 4*a*c))/(2*a)`, `nan` at `a = 0`, where `-c/b` is one;
+/// those of `a*x**3 + x + 1`, Cardano's, `nan` or infinite at `a = 0`, where
+/// `-1` is one.) The solveset port does the same (`with_vanishing_lead`). The
+/// roots are left alone where the polynomial of lower degree has none (they
+/// are no numbers there either), but for the roots of a polynomial of lower
+/// degree (`inner`), which take the cases of their own leading coefficient
+/// (`_with_degree_cases`).
+fn with_degree_cases(f: &Basic, x: &Basic, found: Vec<Basic>, inner: bool) -> PolyResult<Vec<Basic>> {
+    use crate::core::relational::{eq, ne};
+    use crate::functions::elementary::piecewise::{expr_cond_pair, piecewise_node};
+    let at = |e: &Basic, p: &Basic, v: &Basic| -> R {
+        let rule: HashMap<Basic, Basic> = [(p.clone(), v.clone())].into_iter().collect();
+        crate::core::function::xreplace_evaluated(e, &rule)
+    };
+    let (numerator, mut denominator) =
+        crate::simplify::radsimp::fraction(&crate::polys::rationaltools::together(f, false, true)?)?;
+    let Some(cs) = coefficients(&numerator, x)? else {
+        return Ok(found);
+    };
+    let Some((degree, lead)) = cs.iter().max_by_key(|(k, _)| *k).cloned() else {
+        return Ok(found);
+    };
+    if cs.iter().any(|(_, c)| c.has(x))
+        || degree < 1
+        || lead.free_symbols().is_empty()
+        || is(&lead, Predicate::zero) == Some(false)
+    {
+        return Ok(found);
+    }
+    let mut lower: Basic = expand(&sub(&numerator, &mul(&[lead.clone(), pow(x, &int(degree))?])?)?)?;
+    let parameters: Vec<Basic> = lead
+        .free_symbols()
+        .into_iter()
+        .filter(|s| s.is_symbol() && s != x)
+        .collect();
+    // the value of the one parameter in which the leading coefficient is linear, a number
+    let mut substitution: Option<(Basic, Basic)> = None;
+    if let [p] = parameters.as_slice() {
+        if let Some(linear) = coefficients(&lead, p)? {
+            if linear.iter().map(|(k, _)| *k).max() == Some(1) {
+                let get = |k: i64| linear.iter().find(|(d, _)| *d == k).map(|(_, c)| c.clone());
+                let value: Basic = mul(&[
+                    int(-1),
+                    get(0).unwrap_or_else(Basic::zero),
+                    pow(&get(1).expect("a linear coefficient"), &int(-1))?,
+                ])?;
+                if value.free_symbols().is_empty() {
+                    substitution = Some((p.clone(), value));
+                }
+            }
+        }
+    }
+    let vanishing: Basic = crate::core::expr::as_coeff_mul(&crate::core::expr::primitive(&lead)?.1).1;
+    let case: Basic = match &substitution {
+        Some((p, value)) => {
+            lower = at(&lower, p, value)?;
+            denominator = at(&denominator, p, value)?;
+            eq(p, value)?
+        }
+        None => eq(&vanishing, &zero())?,
+    };
+    if is_false_node(&case) || denominator == zero() {
+        return Ok(found);
+    }
+    let reduced: Basic = mul(&[lower, pow(&denominator, &int(-1))?])?;
+    let lower_roots: Vec<Basic> = if reduced.has(x) {
+        match solve_equation_with(&reduced, x, true, false)? {
+            Some(roots) => roots,
+            None => return Ok(found),
+        }
+    } else {
+        Vec::new()
+    };
+    let lower_roots: Vec<Basic> = with_degree_cases(&reduced, x, lower_roots, true)?;
+    if lower_roots.is_empty() && !inner {
+        // (no root of lower degree: the generic roots, a division by the leading coefficient, are no
+        // numbers there either, as SymPy's solve has them: -v*y**3/(v*y + 1) for -p/(p*y + y**3) - v)
+        return Ok(found);
+    }
+    let nonzero: Basic = ne(&vanishing, &zero())?;
+    let mut result: Vec<Basic> = Vec::new();
+    for k in 0..found.len().max(lower_roots.len()) {
+        let mut pairs: Vec<Basic> = Vec::new();
+        if let Some(r) = lower_roots.get(k) {
+            pairs.extend(case_pairs(r, &case));
+        }
+        if let Some(r) = found.get(k) {
+            pairs.extend(case_pairs(r, &nonzero));
+        }
+        if !pairs.is_empty() {
+            pairs.push(expr_cond_pair(&Basic::atom(Head::NaN), &true_()));
+            result.push(piecewise_node(pairs));
+        }
+    }
+    Ok(result)
 }
 
 /// The inverse trigonometric and hyperbolic functions, each with the
@@ -2787,7 +2927,7 @@ fn solve_low(cs: &[(i64, Basic)], u: &Basic) -> O {
         let offset: Basic = div(&d, &two_a)?;
         return Ok(Some(distinct(vec![sub(&centre, &offset)?, add(&[centre, offset])?])));
     }
-    solve_equation(&polynomial_of(cs, u)?, u)
+    solve_equation_with(&polynomial_of(cs, u)?, u, true, false)
 }
 
 fn branches(equations: &[Basic], unknowns: &[Basic], depth: usize, out: &mut Vec<Solution>) -> PolyResult<bool> {
@@ -2831,7 +2971,7 @@ fn branches(equations: &[Basic], unknowns: &[Basic], depth: usize, out: &mut Vec
         .clone();
     let remaining: Vec<Basic> = unknowns.iter().filter(|v| **v != u).cloned().collect();
     let values: Option<Vec<Basic>> = if degree > 2 || has_application(&lead) {
-        solve_equation(&e, &u)?
+        solve_equation_with(&e, &u, true, false)?
     } else {
         solve_low(&cs, &u)?
     };
@@ -2983,8 +3123,7 @@ fn shape_solutions(basis: &[Basic], unknowns: &[Basic]) -> PolyResult<Option<Vec
     }
     let mut solutions: Vec<Solution> = Vec::new();
     for (f, _) in &factors {
-        // (lead_cases=False of the Python, e26d7263: the leading coefficient is a number here)
-        let Some(found) = solve_equation(&f.as_expr()?, last)? else {
+        let Some(found) = solve_equation_with(&f.as_expr()?, last, true, false)? else {
             return Ok(None);
         };
         if found.len() as i64 != f.degree(0)? {

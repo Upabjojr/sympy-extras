@@ -91,11 +91,6 @@ fn put(e: &Basic, old: &Basic, new: &Basic) -> R {
 fn cancel(e: &Basic) -> R {
     crate::polys::polytools::cancel(e, &[])
 }
-fn has_undefined(e: &Basic) -> bool {
-    e.preorder()
-        .iter()
-        .any(|t| matches!(t.head(), Head::ComplexInfinity | Head::NaN))
-}
 fn finite_or_empty(elements: &[Basic]) -> Basic {
     if elements.is_empty() {
         empty_set()
@@ -433,10 +428,11 @@ fn with_vanishing_lead(
     generic: Basic,
     lower_solutions: LowerSolutions,
     domain: &Basic,
+    denominator: &Basic,
 ) -> R {
     let degree: i64 = max_degree(cs);
     let lead: Basic = coefficient(cs, degree);
-    let generic: Basic = with_degenerate_cubic(numerator, x, cs, generic, lower_solutions, domain)?;
+    let generic: Basic = with_degenerate_formulas(numerator, x, cs, generic, domain, denominator)?;
     if lead.free_symbols().is_empty() || is(&lead, Predicate::zero) == Some(false) {
         return Ok(generic);
     }
@@ -471,94 +467,78 @@ fn with_vanishing_lead(
     union(&[condition_set(x, &nonzero, &generic)?, condition_set(x, &case, &found)?])
 }
 
-/// The elements of the finite sets inside a set built from them
-/// (`_elements`).
-fn elements(s: &Basic) -> Vec<Basic> {
-    if matches!(s.head(), Head::FiniteSet) {
-        return s.args().to_vec();
-    }
-    s.args()
-        .iter()
-        .filter(|a| crate::sets::sets::is_set(a))
-        .flat_map(elements)
-        .collect()
-}
-
-/// The roots of a cubic in one real parameter `p` with Cardano's formula,
-/// with a case of its own for each value of `p` at which the formula is
-/// `0/0`: Cardano's cube root vanishes where the depressed cubic has no term
-/// of degree one and the branch of the square root cancels the constant
-/// term, so the candidates are the real zeros of `3*c3*c1 - c2**2` (the bug:
-/// the roots of `(1 - a)*x**3 + 3*x**2 + 3*x - a - 1` were `nan` at `a = 0`,
-/// where the real root is `2**(1/3) - 1`). The equation at such a point is
-/// solved with `p` substituted (`point_solutions`) (`_with_degenerate_cubic`).
-fn with_degenerate_cubic(
+/// The roots of a cubic or a quartic factor with parameters by the formulas
+/// of Cardano and Ferrari, with a case of its own for each set of values of
+/// the parameters on which the formula may be `0/0`
+/// ([`crate::polys::polyroots::roots_cases`]): the zeros of the coefficient of
+/// degree one of the depressed cubic, where Cardano's cube root vanishes for
+/// one branch of its square root, and of the depressed quartic, where
+/// Ferrari's square root does (the bugs: the roots of
+/// `(1 - a)*x**3 + 3*x**2 + 3*x - a - 1` were `nan` at `a = 0`, where the real
+/// root is `2**(1/3) - 1`, those of `x**3 + (2 - a - b)*x + 5 - 3*a + 2*b` at
+/// `a = 4, b = -2`, those of `x**4 + 2*a*x - 3` at `a = 0`). The solutions of
+/// a case are the roots of the formula on its zeros (with the values of a
+/// case `p = v` substituted), the real ones over the reals, under the
+/// condition that they are no pole of `denominator`
+/// (`_with_degenerate_formulas`).
+fn with_degenerate_formulas(
     numerator: &Basic,
     x: &Basic,
     cs: &[(i64, Basic)],
     generic: Basic,
-    point_solutions: LowerSolutions,
     domain: &Basic,
+    denominator: &Basic,
 ) -> R {
-    if max_degree(cs) != 3 {
-        return Ok(generic);
-    }
-    let parameters: Vec<Basic> = numerator.free_symbols().into_iter().filter(|s| s != x).collect();
-    let [p] = parameters.as_slice() else {
-        return Ok(generic);
-    };
-    if !yes(p, Predicate::real) && matches!(domain.head(), Head::Reals) {
-        return Ok(generic);
-    }
-    let (c3, c2, c1) = (coefficient(cs, 3), coefficient(cs, 2), coefficient(cs, 1));
-    let depressed: Basic = crate::core::function::expand_default(&sub(
-        &crate::core::mul::mul(&[int(3), c3, c1])?,
-        &crate::core::power::pow(&c2, &int(2))?,
-    )?)?;
-    if !depressed.has(p) {
+    use crate::polys::polyroots::{roots_cases, RootsCase};
+    if max_degree(cs) < 3 || !numerator.free_symbols().iter().any(|s| s != x) {
         return Ok(generic);
     }
     let found = crate::timeout::attempt_within(crate::settings::settings().timeout, || {
-        crate::polys::polyroots::roots(&depressed, std::slice::from_ref(p), true, true, Some("R"))
+        roots_cases(numerator, std::slice::from_ref(x), true, true)
     });
-    let found = match found {
-        Ok(Some(found)) => found,
-        Ok(None) | Err(PolyError::Value(_)) | Err(PolyError::Type(_)) => return Ok(generic),
+    let cases: Vec<RootsCase> = match found {
+        Ok(Some(cases)) => cases,
+        Ok(None) | Err(PolyError::Polys(..) | PolyError::Value(_) | PolyError::Type(_)) => return Ok(generic),
         Err(PolyError::NotImplemented(m)) if !m.starts_with(NOT_PORTED_PREFIX) => return Ok(generic),
         Err(e) => return Err(e),
     };
-    let mut values: Vec<Basic> = found
-        .iter()
-        .map(|(r, _)| r.clone())
-        .filter(|r| r.free_symbols().is_empty())
-        .collect();
-    values.sort_by_cached_key(|v| v.to_string());
-    let mut cases: Vec<Basic> = Vec::new();
-    let mut excluded: Vec<Basic> = Vec::new();
-    for v in values {
-        let mut fails: bool = false;
-        for e in elements(&generic) {
-            if has_undefined(&put(&e, p, &v)?) {
-                fails = true;
-                break;
-            }
-        }
-        if !fails {
-            continue;
-        }
-        let at: Basic = put(numerator, p, &v)?;
-        let solved: Basic = match point_solutions(&at, Some((p, &v)))? {
-            Some(solved) => solved,
-            None => condition_set(x, &is_zero_relation(&at)?, domain)?,
-        };
-        cases.push(condition_set(x, &crate::core::relational::eq(p, &v)?, &solved)?);
-        excluded.push(crate::core::relational::ne(p, &v)?);
-    }
-    if cases.is_empty() {
+    let Some((last, special)) = cases.split_last().filter(|(_, special)| !special.is_empty()) else {
         return Ok(generic);
+    };
+    let mut sets: Vec<Basic> = Vec::new();
+    for case in special {
+        // (the roots of the formulas on the zeros, the point substituted: the equation solved again at a
+        // point which leaves parameters was nan again, the coefficient of its depressed cubic zero but not
+        // written 0, (-3*a - 1)**2 - 9*a**2 - 6*a - 1 for x**3 - (3*a + 1)*x**2 - (3*b + 3)*x - 1 at
+        // b = -a**2 - 2*a/3 - 10/9)
+        let values: Vec<Basic> = case.roots.keys().cloned().collect();
+        let mut solved: Basic = if matches!(domain.head(), Head::Reals) {
+            let kept: Vec<Basic> = values.iter().filter(|r| yes(r, Predicate::real)).cloned().collect();
+            let undecided: Vec<Basic> = values
+                .iter()
+                .filter(|r| is(r, Predicate::real).is_none())
+                .cloned()
+                .collect();
+            let real: Basic = finite_or_empty(&kept);
+            if undecided.is_empty() {
+                real
+            } else {
+                union(&[real, intersection(&[finite_set(&undecided), reals()])?])?
+            }
+        } else {
+            finite_or_empty(&values)
+        };
+        if denominator.has(x) {
+            let at: Basic = match &case.point {
+                None => denominator.clone(),
+                Some((p, v)) => put(denominator, p, v)?,
+            };
+            solved = condition_set(x, &ne_node(&at, &Basic::zero()), &solved)?;
+        }
+        sets.push(condition_set(x, &case.condition, &solved)?);
     }
-    cases.push(condition_set(x, &crate::core::logic::and_(&excluded), &generic)?);
-    union(&cases)
+    sets.push(condition_set(x, &last.condition, &generic)?);
+    union(&sets)
 }
 
 fn parametric_real(f: &Basic, x: &Basic, op: RelOp, generic: bool) -> PolyResult<Option<Basic>> {
@@ -607,7 +587,16 @@ fn parametric_real(f: &Basic, x: &Basic, op: RelOp, generic: bool) -> PolyResult
             result = union(&[result, intersection(&[finite_set(&undecided), reals()])?])?;
         }
         if generic {
-            return Ok(Some(result));
+            // (the generic solutions keep the cases of the formulas, which fail where the equation is of the
+            // same degree, not those of a vanishing leading coefficient)
+            return Ok(Some(with_degenerate_formulas(
+                &numerator,
+                x,
+                &cs,
+                result,
+                &reals(),
+                &denominator,
+            )?));
         }
         let lower_solutions = |g: &Basic, _: Option<(&Basic, &Basic)>| -> PolyResult<Option<Basic>> {
             if *g == Basic::zero() {
@@ -627,6 +616,7 @@ fn parametric_real(f: &Basic, x: &Basic, op: RelOp, generic: bool) -> PolyResult
             result,
             &lower_solutions,
             &reals(),
+            &Basic::one(),
         )?));
     }
     if cs.iter().any(|(_, c)| !yes(c, Predicate::real)) {
@@ -705,7 +695,7 @@ fn is_case(v: &Basic) -> bool {
 
 fn candidates_real(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
     let found: Option<Vec<Basic>> = crate::timeout::attempt_within(crate::settings::settings().timeout, || {
-        super::solvers::solve_equation(f, x)
+        super::solvers::solve_equation_with(f, x, true, false)
     })?
     .flatten();
     // (a root under a condition on the parameters, a case of solve_equation: the equation is left unsolved
@@ -1839,7 +1829,7 @@ fn defined_set(f: &Basic, x: &Basic, denominator: &Basic) -> PolyResult<Option<B
 }
 
 fn solve_complex(f: &Basic, x: &Basic, generic_only: bool) -> PolyResult<Option<Basic>> {
-    use super::solvers::{checksol, coefficients, polynomial_roots, solve_equation};
+    use super::solvers::{checksol, coefficients, polynomial_roots, solve_equation_with};
     let (numerator, denominator) = fraction(f)?;
     let cs = coefficients(&numerator, x)?;
     if let Some(cs) = cs.filter(|c| !c.iter().any(|(_, v)| v.has(x))) {
@@ -1864,7 +1854,7 @@ fn solve_complex(f: &Basic, x: &Basic, generic_only: bool) -> PolyResult<Option<
             let mut found: Option<Vec<Basic>> = polynomial_roots(&numerator, x, degree as usize)?;
             if found.is_none() {
                 found = crate::timeout::attempt_within(crate::settings::settings().timeout, || {
-                    solve_equation(&numerator, x)
+                    solve_equation_with(&numerator, x, true, false)
                 })?
                 .flatten();
             }
@@ -1900,7 +1890,16 @@ fn solve_complex(f: &Basic, x: &Basic, generic_only: bool) -> PolyResult<Option<
                 ])?;
             }
             if generic_only {
-                return Ok(Some(generic));
+                // (the generic solutions keep the cases of the formulas, which fail where the equation is of
+                // the same degree, not those of a vanishing leading coefficient)
+                return Ok(Some(with_degenerate_formulas(
+                    &numerator,
+                    x,
+                    &cs,
+                    generic,
+                    &complexes(),
+                    &denominator,
+                )?));
             }
             let lower_solutions = |g: &Basic, substitution: Option<(&Basic, &Basic)>| -> PolyResult<Option<Basic>> {
                 let at = |e: &Basic| match substitution {
@@ -1922,6 +1921,7 @@ fn solve_complex(f: &Basic, x: &Basic, generic_only: bool) -> PolyResult<Option<
                 generic,
                 &lower_solutions,
                 &complexes(),
+                &denominator,
             )?));
         }
     }
@@ -1949,7 +1949,10 @@ fn solve_complex(f: &Basic, x: &Basic, generic_only: bool) -> PolyResult<Option<
     }
     if algebraic(f, x) {
         let candidates: Option<Vec<Basic>> =
-            crate::timeout::attempt_within(crate::settings::settings().timeout, || solve_equation(f, x))?.flatten();
+            crate::timeout::attempt_within(crate::settings::settings().timeout, || {
+                solve_equation_with(f, x, true, false)
+            })?
+            .flatten();
         // (a root under a condition on the parameters: unsolved)
         let Some(candidates) = candidates.filter(|c| !c.iter().any(is_case)) else {
             return Ok(None);

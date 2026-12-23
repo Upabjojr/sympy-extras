@@ -81,11 +81,47 @@ pub fn eval_product(term: &Basic, limits: &Limit) -> OptR {
         if is(&s2(term, &int(1))?, Predicate::zero) == Some(true) {
             return Ok(Some(int(1)));
         }
-        return Ok(Some(pw(term, &count_of(n, a)?)?));
+        let power: Basic = pw(term, &count_of(n, a)?)?;
+        if matches!(n.head(), Head::Infinity) && !matches!(a.head(), Head::NegativeInfinity) {
+            // (the product of a constant to infinity converges where it is 1: (2**(a - b))**oo had no case a = b)
+            if let Some(conditions) = unit_conditions(term)? {
+                let cases: Option<Basic> = isolated_points(term, k, a, &conditions)?;
+                if let Some(cases) = cases.filter(|c| matches!(c.head(), Head::Piecewise)) {
+                    let known: usize = cases.args().len() - 1;
+                    let mut pairs: Vec<(Basic, Basic)> = cases.args()[..known]
+                        .iter()
+                        .map(|pair| (pair.args()[0].clone(), pair.args()[1].clone()))
+                        .collect();
+                    pairs.push((power, crate::core::logic::true_()));
+                    return Ok(Some(crate::functions::elementary::piecewise::piecewise(&pairs)?));
+                }
+            }
+        }
+        return Ok(Some(power));
     }
     let rational: bool = is_rational_in(term, k);
     if matches!(n.head(), Head::Infinity) && !matches!(a.head(), Head::NegativeInfinity) && rational {
         return infinite_rational_product(term, k, a);
+    }
+    if matches!(n.head(), Head::Infinity) && !matches!(a.head(), Head::NegativeInfinity) {
+        if let Some(exponent) = exponent_of(term, k)? {
+            // exp(h(k)) or c**h(k): the product converges with the sum of h, at isolated values of the
+            // parameters for a sum which diverges for the others (exp((a - b)/k) at a = b)
+            let mut excluded: std::collections::BTreeSet<Basic> = a.free_symbols().into_iter().collect();
+            excluded.insert(k.clone());
+            let parameters: Vec<Basic> = parameters_of(&exponent, &excluded);
+            let conditions: Option<Vec<Basic>> = if parameters.is_empty() {
+                None
+            } else {
+                super::common_zeros::sum_convergence_conditions(&exponent, k, &parameters)?
+            };
+            if let Some(conditions) = conditions {
+                let isolated: Option<Basic> = isolated_points(term, k, a, &conditions)?;
+                if isolated.is_some() {
+                    return Ok(isolated);
+                }
+            }
+        }
     }
     if matches!(a.head(), Head::NegativeInfinity) && !matches!(n.head(), Head::Infinity) && rational {
         let minus: std::collections::HashMap<Basic, Basic> =
@@ -363,6 +399,52 @@ pub fn infinite_rational_product(term: &Basic, k: &Basic, m: &Basic) -> OptR {
         return isolated_points(term, k, m, &conditions);
     }
     gamma_quotient(&p, &q, k, m)
+}
+
+/// Whether `term` is a power of a positive number other than 1
+/// (`_unit_conditions` and `_exponent_of` take its exponent).
+fn is_power_of_a_positive_number(term: &Basic) -> PolyResult<bool> {
+    if !term.is_pow() {
+        return Ok(false);
+    }
+    let base: &Basic = &term.args()[0];
+    Ok(crate::core::assumptions::is_number(base)
+        && is(base, Predicate::positive) == Some(true)
+        && is(&s2(base, &int(1))?, Predicate::zero) == Some(false))
+}
+
+/// Expressions whose common zeros are the values of the parameters at which
+/// `term` (free of the index) is 1: the exponent of a power of a positive
+/// number other than 1 or of an exponential, `term - 1` for a rational
+/// function of the parameters; `None` otherwise (`_unit_conditions`).
+fn unit_conditions(term: &Basic) -> PolyResult<Option<Vec<Basic>>> {
+    if term.is_function(Function::Exp) {
+        return Ok(Some(vec![term.args()[0].clone()]));
+    }
+    if is_power_of_a_positive_number(term)? {
+        return Ok(Some(vec![term.args()[1].clone()]));
+    }
+    let symbols: Vec<Basic> = term.free_symbols().into_iter().filter(|s| s.is_symbol()).collect();
+    let rational: bool =
+        crate::core::expr::polynomial_like(term, &symbols, crate::core::expr::PolynomialKind::Rational) == Some(true);
+    if !symbols.is_empty() && rational {
+        return Ok(Some(vec![s2(term, &int(1))?]));
+    }
+    Ok(None)
+}
+
+/// `h` when `term` is `exp(h)` or `c**h` for a positive number `c` other
+/// than 1, `h` a rational function of `k` (times the logarithm of `c`, which
+/// does not change where the sum of `h` converges) (`_exponent_of`).
+fn exponent_of(term: &Basic, k: &Basic) -> OptR {
+    let h: Basic = if term.is_function(Function::Exp) {
+        term.args()[0].clone()
+    } else if is_power_of_a_positive_number(term)? {
+        term.args()[1].clone()
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(h).filter(|h| h.has(k) && is_rational_in(h, k)))
 }
 
 /// The integer roots of `polynomial` in `k` (those of its linear factors),

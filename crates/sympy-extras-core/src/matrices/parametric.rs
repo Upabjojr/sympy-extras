@@ -236,6 +236,14 @@ fn spectral_parts(m: &ExprMatrix) -> PolyResult<Vec<Basic>> {
     if degree(&squarefree, &x)? > 1 {
         parts.push(discriminant_expr(&squarefree, std::slice::from_ref(&x))?);
     }
+    // the zeros of the coefficient of degree one of a depressed cubic or quartic factor, where the formulas of
+    // Cardano and Ferrari may be 0/0 (the bug: the eigenvalues of the companion matrix of x**4 + 2*a*x - 3 were
+    // nan at a = 0, with no case)
+    match crate::polys::polyroots::formula_degeneracies(&p, std::slice::from_ref(&x), true, true) {
+        Ok(found) => parts.extend(found),
+        Err(PolyError::Polys(..) | PolyError::NotImplemented(_) | PolyError::Value(_) | PolyError::Type(_)) => {}
+        Err(e) => return Err(e),
+    }
     Ok(parts)
 }
 
