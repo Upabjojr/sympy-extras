@@ -46,7 +46,7 @@ import mpmath
 from sympy_extras.core.basic import Basic, NodePrinter
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.numbers import Integer
-from sympy_extras.core.symbol import Symbol
+from sympy_extras.core.symbol import Dummy, Symbol
 
 __all__ = ['Integral', 'is_unevaluated']
 
@@ -221,6 +221,20 @@ class Integral(Expr):
     def _eval_nseries(self, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
         return integral_nseries(self._function, self._variable, self._bounds, x, n, logx)
 
+    def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
+        # (SymPy leaves the integral as it is: Integral(sin(t), (t, 0, x)) was its own leading term)
+        from sympy_extras.core.order import Order
+        for n in (1, 2, 4, 8):
+            series = self._eval_nseries(x, n, logx, cdir)
+            if is_unevaluated(series):
+                return self
+            known = series.removeO() if series.has(Order) else series
+            if known != 0:
+                return known.as_leading_term(x, logx=logx, cdir=cdir)
+            if not series.has(Order):
+                return known
+        return self
+
     def _sympystr(self, printer: NodePrinter) -> str:
         if self._bounds is None:
             return 'Integral(%s, %s)' % (printer.doprint(self._function), printer.doprint(self._variable))
@@ -233,11 +247,38 @@ def integral_nseries(function: Expr, variable: Symbol, bounds: Optional[tuple[Ex
                      logx: Optional[Expr]) -> Expr:
     """The series of an integral: the series of the integrand (in the
     variable of integration when ``x`` is a bound) integrated term by term,
-    its order term multiplied by ``x``."""
+    its order term multiplied by ``x``.
+
+    That series in the variable of integration holds near 0 alone: with
+    ``x`` for a bound and ``c`` for the other one, ``Integral(f, (t, 0,
+    c))`` is a constant of its own, the terms of ``f`` which are singular
+    at 0 integrated to ``c`` apart (SymPy integrates the truncated series
+    up to ``c``: ``Integral(exp(t), (t, x, 1))`` has the constant term
+    ``5/3`` for ``E - 1``; sympy/sympy#31287).
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.functions import exp
+    >>> from sympy_extras.integrals.integral import Integral
+    >>> t, x = symbols('t x')
+    >>> Integral(exp(t), t, x, 1).series(x, 0, 3)
+    E - 1 - x - x**2/2 + O(x**3)
+    """
+    if bounds is not None and any(x in bound.free_symbols for bound in bounds) \
+            and not (x in bounds and (x == bounds[0] or bounds[0] == 0) and (x == bounds[1] or bounds[1] == 0)):
+        return _series_in_a_bound(function, variable, bounds, x, n, logx)
+    from sympy_extras.core.function import expand_mul
+    symb = variable if bounds is not None and x in bounds else x
+    terms, orders = _integrated_series(function, symb, x, n, logx)
+    integral = Integral(terms, variable) if bounds is None else Integral(terms, variable, bounds[0], bounds[1])
+    return expand_mul(integral.doit()) + orders * x
+
+
+def _integrated_series(function: Expr, symb: Symbol, x: Symbol, n: int, logx: Optional[Expr]) -> tuple[Expr, Expr]:
+    """The terms of the series of ``function`` in ``symb`` at 0 and its
+    order terms, written in ``x``."""
     from sympy_extras.core.add import add
     from sympy_extras.core.expr import terms_of
     from sympy_extras.core.order import Order
-    symb = variable if bounds is not None and x in bounds else x
     series = function.nseries(symb, n=n, logx=logx)
     terms = add(*[t for t in terms_of(series) if not t.has(Order)])
     orders: list[Expr] = []
@@ -246,8 +287,50 @@ def integral_nseries(function: Expr, variable: Symbol, bounds: Optional[tuple[Ex
             moved = o.subs(symb, x)
             assert isinstance(moved, Expr)
             orders.append(moved)
-    integral = Integral(terms, variable) if bounds is None else Integral(terms, variable, bounds[0], bounds[1])
-    return integral.doit() + add(*orders) * x
+    return terms, add(*orders)
+
+
+def _series_in_a_bound(function: Expr, variable: Symbol, bounds: tuple[Expr, Expr], x: Symbol, n: int,
+                       logx: Optional[Expr]) -> Expr:
+    """The series of ``Integral(function, (variable, a, b))`` with ``x`` in
+    a bound and not both of them 0 or ``x``. One bound which is ``x``: the
+    integral from ``x`` to ``c`` is that of the singular terms ``s`` of the
+    series from ``x`` to ``c``, and that of ``function - s`` from 0 to
+    ``c`` less the one from 0 to ``x``. Other bounds: the value at ``x =
+    0`` and the integral of the series of the derivative by Leibniz's rule,
+    when both are regular there. The integral itself when it depends on
+    ``x`` otherwise too, or a constant is not found."""
+    from sympy_extras.core.add import Add, add
+    from sympy_extras.core.function import expand_mul
+    from sympy_extras.core.numbers import nan, oo, zoo
+    unexpanded = Integral(function, variable, bounds[0], bounds[1])
+    if x in function.free_symbols:
+        return unexpanded
+    lower, upper = bounds
+    if x in bounds and not (x in lower.free_symbols and x in upper.free_symbols):
+        sign, other = (-1, upper) if lower == x else (1, lower)
+        terms, orders = _integrated_series(function, variable, x, n, logx)
+        singular = add(*[t for t in Add.make_args(terms)
+                         if variable in t.free_symbols and t.subs(variable, 0).has(nan, oo, -oo, zoo)])
+        constant = Integral(function - singular, variable, Integer(0), other).doit()
+        near = expand_mul(Integral(terms - singular, variable, Integer(0), x).doit())
+        # (the expansion is that for x > 0)
+        positive = Dummy('x', positive=True)
+        apart: Expr = Integer(0) if singular == 0 \
+            else Integral(singular, variable, positive, other).doit().subs(positive, x)
+        if constant.has(nan, oo, -oo, zoo) or is_unevaluated(near) or is_unevaluated(apart):
+            return unexpanded
+        # the integral from c to x: that of s, less the constant, plus the one from 0 to x
+        return sign * (near - constant - apart) + orders * x
+    derivative = unexpanded.diff(x)
+    terms, orders = _integrated_series(derivative, x, x, n, logx)
+    start = [bound.subs(x, 0) for bound in bounds]
+    if any(e.has(nan, oo, -oo, zoo) for e in start) or terms.subs(x, 0).has(nan, oo, -oo, zoo):
+        return unexpanded
+    constant = Integral(function, variable, start[0], start[1]).doit()
+    if constant.has(nan, oo, -oo, zoo):
+        return unexpanded
+    return constant + expand_mul(Integral(terms.subs(x, variable), variable, Integer(0), x).doit()) + orders * x
 
 
 def is_unevaluated(e: Basic) -> bool:

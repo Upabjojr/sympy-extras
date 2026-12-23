@@ -123,6 +123,8 @@ from sympy_extras.simplify.hyperexpand import hyperexpand
 from sympy_extras.simplify.powsimp import powdenest, powsimp
 from sympy_extras.simplify.radsimp import collect
 
+from .conditions import lower_parameters_defined
+
 __all__ = ['meijerint_indefinite', 'meijerint_definite', 'meijerint_inversion', 'meijer_antiderivative',
            'rewrite_single', 'lookup_table', 'TableEntry', 'GTerm', 'Rewriting', 'ConditionalExpr']
 
@@ -301,8 +303,8 @@ def _create_lookup_table(table: Table) -> None:
         table.setdefault(_mytype(formula, z), []).append(
             TableEntry(formula, _fixed([(to_expr(fac), _g(an, ap, bm, bq, arg))]), to_boolean(cond), hint))
 
-    def addi(formula: Expr, terms: TermsBuilder, cond: BooleanLike = true) -> None:
-        table.setdefault(_mytype(formula, z), []).append(TableEntry(formula, terms, to_boolean(cond), _always))
+    def addi(formula: Expr, terms: TermsBuilder, cond: BooleanLike = true, hint: Hint = _always) -> None:
+        table.setdefault(_mytype(formula, z), []).append(TableEntry(formula, terms, to_boolean(cond), hint))
 
     def constant(c: Expr) -> list[tuple[Expr, MeijerG]]:
         return [(c, _g([1], [], [], [0], z)), (c, _g([], [1], [0], [], z))]
@@ -323,7 +325,7 @@ def _create_lookup_table(table: Table) -> None:
         gt(b, 0))
     add((b + t)**(-a), [1 - a], [], [0], [], t / b, b**(-a) / gamma(a), hint=not_nonpositive_integer)
     add(abs_(b - t)**(-a), [1 - a], [(1 - a) / 2], [0], [(1 - a) / 2], t / b,
-        2 * sin(pi * a / 2) * gamma(1 - a) * abs_(b)**(-a), lt(re(a), 1))
+        2 * sin(pi * a / 2) * gamma(1 - a) * abs_(b)**(-a), and_(lt(re(a), 1), gt(p * b, 0)))
     add((t**a - b**a) / (t - b), [0, a], [], [0, a], [], t / b, b**(a - 1) * sin(a * pi) / pi)
 
     # 12
@@ -334,7 +336,9 @@ def _create_lookup_table(table: Table) -> None:
         add((sqrt(a**2 + t) + sgn * a)**b / (a**2 + t)**r,
             [(1 + b) / 2, 1 - 2 * r + b / 2], [],
             [(b - sgn * b) / 2], [(b + sgn * b) / 2], t / a**2,
-            a**(b - 2 * r) * A1(r, sgn, b))
+            # sqrt(a**2) is a: not in SymPy, where sqrt(x + 4) - 2 was
+            # taken for the case a = -2 (sympy/sympy#30685)
+            a**(b - 2 * r) * A1(r, sgn, b), cond=gt(a, 0))
     tmpadd12(ZERO, 1)
     tmpadd12(ZERO, -1)
     tmpadd12(HALF, 1)
@@ -387,10 +391,22 @@ def _create_lookup_table(table: Table) -> None:
     addi(log(t)**n * heaviside(t - 1), make_log2)
     addi(log(t)**n, make_log3)
     addi(log(t + a), _fixed(constant(log(a)) + [(ONE, _g([1, 1], [], [1], [0], t / a))]))
-    addi(log(abs_(t - a)), _fixed(constant(log(abs_(a))) + [(pi, _g([1, 1], [HALF], [1], [0, HALF], t / a))]))
+    # (p*a > 0, not in SymPy: the G-function is not log(Abs(t + 3)) for a = -3)
+    addi(log(abs_(t - a)), _fixed(constant(log(abs_(a))) + [(pi, _g([1, 1], [HALF], [1], [0, HALF], t / a))]),
+         gt(p * a, 0))
 
     # Section 8.4.11
-    addi(Ei(t), _fixed(constant(-I * pi) + [(Integer(-1), _g([], [1], [0, 0], [], t * polar_lift(-1)))]))
+    # Ei(-y) = -E1(y) for y > 0; elsewhere the analytic continuation, with
+    # the constant -I*pi. SymPy has the second formula alone, which for a
+    # negative t gives the value above the cut, Ei(t) + I*pi
+    def negative(subs: MatchDict) -> bool:
+        return unpolarify(_expr(p.subs(subs))).is_extended_negative is True
+
+    def not_negative(subs: MatchDict) -> bool:
+        return not negative(subs)
+    add(Ei(t), [], [1], [0, 0], [], t * exp_polar(-I * pi), -ONE, hint=negative)
+    addi(Ei(t), _fixed(constant(-I * pi) + [(Integer(-1), _g([], [1], [0, 0], [], t * polar_lift(-1)))]),
+         lt(abs_(arg_(p)), pi), not_negative)
 
     # Section 8.4.12
     add(Si(t), [1], [], [HALF], [0, 0], t**2 / 4, sqrt(pi) / 2)
@@ -705,7 +721,10 @@ def _condsimp_rules() -> list[tuple[Boolean, Boolean]]:
         (And(Lt(abs_(2 * arg_(p) + pi), pi), Le(abs_(2 * arg_(p) - pi), pi)), false),  # 3
         (And(Le(abs_(arg_(p) - pi / 2), pi / 2), Le(abs_(arg_(p) + pi / 2), pi / 2)), eq(arg_(p), 0)),  # 4
         (And(Le(abs_(arg_(p) - pi / 2), pi / 2), Lt(abs_(arg_(p) + pi / 2), pi / 2)), false),  # 5
-        (And(Lt(abs_(arg_(p**2 / 2 + 1)), pi), Ne(abs_(arg_(p**2 / 2 + 1)), pi)), true),  # 6
+        # (SymPy's rule 6 gives true, its rules 12, 13 and 14 the half
+        # plane re(p) > c as abs(p) > c and p**2 > 1, which hold at p = -3:
+        # divergent integrals got a value)
+        (And(Lt(abs_(arg_(p)), pi), Ne(abs_(arg_(p)), pi)), lt(abs_(arg_(p)), pi)),  # 6
         (Or(Lt(abs_(arg_(p**2 / 2 + 1)), pi), Ne(1 / (p**2 / 2 + 1), 0)), true),  # 7
         (And(Le(abs_(unbranched_argument(p)), pi),
              Le(abs_(unbranched_argument(exp_polar(-2 * pi * I) * p)), pi)),
@@ -714,9 +733,9 @@ def _condsimp_rules() -> list[tuple[Boolean, Boolean]]:
              Le(abs_(unbranched_argument(exp_polar(-pi * I) * p)), pi / 2)),
          eq(unbranched_argument(exp_polar(-I * pi / 2) * p), 0)),  # 9
         (And(Ne(p**2, 1), Gt(p**2, 1)), gt(p**2, 1)),  # 11
-        (And(Ne(1 / p, 1), Gt(cos(abs_(arg_(p))) * abs_(p), 1)), gt(abs_(p), 1)),  # 12
-        (And(Ne(p, 2), Gt(cos(abs_(arg_(p))) * abs_(p), 2)), gt(abs_(p), 2)),  # 13
-        (And(Lt(abs_(arg_(p)), pi / 2), Gt(cos(abs_(arg_(p))) * sqrt(abs_(p**2)), 1)), gt(p**2, 1)),  # 14
+        (And(Ne(1 / p, 1), Gt(cos(abs_(arg_(p))) * abs_(p), 1)), gt(re(p), 1)),  # 12
+        (And(Ne(p, 2), Gt(cos(abs_(arg_(p))) * abs_(p), 2)), gt(re(p), 2)),  # 13
+        (And(Lt(abs_(arg_(p)), pi / 2), Gt(cos(abs_(arg_(p))) * sqrt(abs_(p**2)), 1)), gt(re(p), 1)),  # 14
     ])
     # rule 10 of SymPy, Or(p <= q, And(p < q, r)) -> p <= q, has a boolean
     # wild, which the matcher of the core does not take: left out
@@ -868,8 +887,12 @@ def _check_antecedents_1(g: MeijerG, x: Symbol, helper: bool = False) -> Boolean
     eta, _ = _get_coeff_exp(g.argument, x)
     m, n, p, q = len(g.bm), len(g.an), len(g.ap), len(g.bq)
     if p > q:
+        # the integral of G(eta*x) is that of x**(-2)*G'(x/eta), G' the
+        # flipped function, and x**(-2) lowers its parameters by 2 (SymPy
+        # leaves the factor out: exp(-1/x)/sqrt(x) had the integral
+        # -2*sqrt(pi) over (0, oo), where it diverges)
         def tr(params: Sequence[Expr]) -> list[Expr]:
-            return [1 - c for c in params]
+            return [-1 - c for c in params]
         return _check_antecedents_1(_g(tr(g.bm), tr(g.bother), tr(g.an), tr(g.aother), x / eta), x)
 
     tmp: list[Boolean] = [lt(-re(b), 1) for b in g.bm] + [lt(1, 1 - re(a)) for a in g.an]
@@ -1222,7 +1245,11 @@ def _rewrite_table(f: Expr, x: Symbol) -> Optional[Rewriting]:
                 continue
         except TypeError:
             continue
-        cond = _unpolarify_boolean(to_boolean(entry.cond.subs(subs)))
+        try:
+            cond = _unpolarify_boolean(to_boolean(entry.cond.subs(subs)))
+        except TypeError:
+            # a condition b > 0 of a number which is not real
+            continue
         if _is_false(_eval_cond(cond)):
             continue
         res: list[GTerm] = []
@@ -1847,6 +1874,17 @@ def meijerint_indefinite(f: ExprLike, x: Symbol) -> Optional[ConditionalExpr]:
     (x*besselj(1, x), True)
     """
     e = to_expr(f)
+    flipped, back = _positive_parameters(e, x)
+    if back:
+        return _with_parameters(meijerint_indefinite(flipped, x), back)
+    if x.is_extended_real and (x.is_extended_positive or x.is_extended_negative):
+        # the shifts below do not keep the sign of x, which hyperexpand
+        # uses (the bug: the antiderivative of sqrt(n + 1)*(n + 2), n < 0,
+        # had the derivative -sqrt(n + 1)*(n + 2) on (-1, 0))
+        plain = Dummy(x.name, real=True) if _find_splitting_points(e, x) - {ZERO} else None
+        if plain is not None:
+            found = meijerint_indefinite(e.subs(x, plain), plain)
+            return None if found is None else (_expr(found[0].subs(plain, x)), to_boolean(found[1].subs(plain, x)))
     results: list[ConditionalExpr] = []
     for a in sorted(_find_splitting_points(e, x) | {ZERO}, key=default_sort_key):
         found = _meijerint_indefinite_1(e.subs(x, x + a), x)
@@ -2045,6 +2083,26 @@ def _minus(value: Optional[ConditionalExpr]) -> Optional[ConditionalExpr]:
     return None if value is None else (-value[0], value[1])
 
 
+def _positive_parameters(f: Expr, x: Symbol) -> tuple[Expr, dict[Symbol, Symbol]]:
+    """``f`` with its negative symbols ``s`` other than ``x`` written
+    ``-t``, ``t`` positive, and the symbols ``{t: s}``. The polar lift of a
+    negative symbol has the argument ``pi`` beside that of its coefficient,
+    and their sum may be a turn off the principal argument: the integral of
+    ``exp(-2*I*pi*k*x)/(x**2 + 1)`` for ``k < 0`` had the value for ``k >
+    0``, with the condition ``True``."""
+    negative = sorted((s for s in f.free_symbols if s != x and s.is_extended_negative), key=lambda s: s.name)
+    back: dict[Symbol, Symbol] = {Dummy(s.name, positive=True): s for s in negative}
+    forward: dict[Basic, Basic] = {s: -t for t, s in back.items()}
+    return (_expr(f.subs(forward)) if back else f), back
+
+
+def _with_parameters(found: Optional[ConditionalExpr], back: dict[Symbol, Symbol]) -> Optional[ConditionalExpr]:
+    if found is None:
+        return None
+    rule: dict[Basic, Basic] = {t: -s for t, s in back.items()}
+    return _expr(found[0].subs(rule)), to_boolean(found[1].subs(rule))
+
+
 # PORTED FROM SYMPY: sympy/integrals/meijerint.py:meijerint_definite
 def meijerint_definite(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike) -> Optional[ConditionalExpr]:
     """The integral of ``f`` over ``[a, b]`` by rewriting it as a product
@@ -2072,6 +2130,11 @@ def meijerint_definite(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike) -> Opti
     e, lower, upper = to_expr(f), to_expr(a), to_expr(b)
     if e.has(DiracDelta) or e.has(SingularityFunctionNode):
         return None
+    flipped, back = _positive_parameters(e, x)
+    if back:
+        forward: dict[Basic, Basic] = {s: -t for t, s in back.items()}
+        found = meijerint_definite(flipped, x, lower.subs(forward), upper.subs(forward))
+        return _with_parameters(found, back)
     e_, x_, a_, b_ = e, x, lower, upper
     # a dummy in case a bound has x
     d = Dummy('x')
@@ -2176,7 +2239,8 @@ def _meijerint_definite_2(f: Expr, x: Symbol) -> Optional[ConditionalExpr]:
     for g in _guess_expansion(f, x):
         res = _meijerint_definite_3(g, x)
         if res is not None:
-            return res
+            # (not in SymPy: its value for a Bessel function of a negative integer order is 0)
+            return res[0], and_(res[1], *lower_parameters_defined(res[0]))
     return None
 
 

@@ -122,7 +122,7 @@ from sympy_extras.core._precision import ambient_precision, working_digits
 from sympy_extras._numeric import reliable_value
 from sympy_extras._special_values import (Point, condition_point, defined_problem, equality_points,
                                           point_assumptions, point_condition, replaced_at_point, undefined_at,
-                                          with_special_values)
+                                          with_kernel_values, with_special_values)
 from sympy_extras._timeout import attempt, clock, remaining_time
 from sympy_extras.assumptions.ask import Assumptions, ask
 from sympy_extras.assumptions.facts import element
@@ -178,8 +178,8 @@ from sympy_extras.simplify.simplify import nsimplify, simplify
 from sympy_extras.simplify.trigsimp import trigsimp
 
 from .antiderivative import at_fixed_parameters, real_candidates, singularities
-from .conditions import (ConditionalValue, _conjuncts, _items, decide, plain_symbols, sample_values,
-                         satisfiable_region, with_symbol_facts, without_reciprocals)
+from .conditions import (ConditionalValue, _conjuncts, _items, decide, lower_parameters_defined, plain_symbols,
+                         sample_values, satisfiable_region, with_symbol_facts, without_reciprocals)
 from .integral import Integral, is_unevaluated
 from .marichev import SharedTime, checked_tidy, mellin_integrate, takes_time, tidy
 from .mellin import mellin_transform, monomial
@@ -428,6 +428,8 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
         return checked_tidy(value, assumptions, condition, shared)
 
     found = found.mapped(tidied)
+    if conds != 'none':
+        found = found.restricted(lambda value, condition: _hypergeometric_condition(value, condition, assumptions))
     result = found.value if conds == 'none' \
         else without_reciprocals(found.as_piecewise(Integral(f_, x, a, b)), assumptions)
     if not special_values:
@@ -469,10 +471,28 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
         return (defined_problem(replaced_at_point(f_, point), [x])
                 and not any(replaced_at_point(e, point).has(nan, zoo) for e in (a, b)))
 
-    return _with_open_cases(_exhausted_by_points(with_special_values(result, parameters, assumptions, at_point,
-                                                                     defined, condition_points=True,
-                                                                     settled=settled, algebraic_points=True),
-                                                 assumptions), open_cells)
+    def at_kernel(at: Sequence[Expr], statements: Assumptions) -> Optional[Expr]:
+        return definite_integral(at[0], (x, at[1], at[2]), statements, conds, recognize, principal_value, finite_part,
+                                 numeric, digits, regularize, summability)
+
+    result = with_special_values(result, parameters, assumptions, at_point, defined, condition_points=True,
+                                 settled=settled, algebraic_points=True)
+    # (and at the zeros of functions of the parameters: exp(x*sin(a)) over (0, 1) at sin(a) = 0)
+    result = with_kernel_values(result, [f_, a, b], parameters, assumptions, at_kernel,
+                                lambda at: defined_problem(at[0], [x]) and not any(e.has(nan, zoo) for e in at[1:]))
+    return _with_open_cases(_exhausted_by_points(result, assumptions), open_cells)
+
+
+def _hypergeometric_condition(value: Expr, condition: Boolean, assumptions: Assumptions) -> Boolean:
+    """The statements of :func:`.conditions.lower_parameters_defined` for
+    ``value`` which the ``condition`` and the assumptions leave open."""
+    conditions: list[Boolean] = []
+    for statement in lower_parameters_defined(value):
+        open_statement = statement
+        verdict = attempt(lambda: ask(open_statement, _with(assumptions, [condition])), 2.0, native=True)
+        if verdict is not True:
+            conditions.append(statement)
+    return and_(*conditions)
 
 
 def _listed_assumptions(assumptions: Assumptions) -> Assumptions:

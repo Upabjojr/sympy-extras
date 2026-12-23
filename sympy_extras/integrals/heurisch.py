@@ -112,7 +112,8 @@ from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.evalf import evalf
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
-from sympy_extras.core.function import Application, Derivative, count_ops, diff, expand, expand_mul, expand_power_exp
+from sympy_extras.core.function import (Application, DefinedFunction, Derivative, count_ops, diff, expand, expand_mul,
+                                        expand_power_exp)
 from sympy_extras.core.logic import Boolean, and_, or_, true
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import Float, I, Integer, Rational, pi
@@ -1494,10 +1495,24 @@ def heurisch_cases(f: ExprLike, x: Symbol) -> Optional[Expr]:
     if generic is None:
         return None
     cases: list[dict[Symbol, Expr]] = []
+    kernels: list[Expr] = []
     for d in _sorted(_denominators(generic)):
         found = attempt(lambda: _solutions(d, x), settings.timeout, native=True)
         if found:
             cases.extend(found)
+        elif not d.has_free(x):
+            kernels.extend(g for g in d.atoms(DefinedFunction)
+                           if isinstance(g, Expr) and g.free_symbols and g not in kernels)
+    if kernels:
+        # a denominator sin(a) + 1, not solved for a: its functions are parameters of their own (SymPy, which solves
+        # sin(a) + 1 = 0 for a = -pi/2 alone or gives up, has no case at a = 7*pi/2; sympy/sympy#31287)
+        kernels = [g for g in kernels if not any(g is not h and h.has(g) for h in kernels)]
+        forth: dict[Basic, Basic] = {g: Dummy('w', real=True) if g.is_extended_real is True else Dummy('w')
+                                     for g in kernels}
+        with_symbols = heurisch_cases(as_expr(f_._xreplace_evaluated(forth)), x)
+        if with_symbols is not None:
+            back: dict[Basic, Basic] = {w: g for g, w in forth.items()}
+            return as_expr(with_symbols._xreplace_evaluated(back))
     if not cases:
         return generic
     cases = _unique(cases)

@@ -99,7 +99,7 @@ from sympy_extras.core.power import Pow, sqrt
 from sympy_extras.core.relational import Eq, eq, gt, lt, ne
 from sympy_extras.core.singleton import S
 from sympy_extras.core.symbol import Dummy, Symbol
-from sympy_extras.functions.elementary.complexes import abs_
+from sympy_extras.functions.combinatorial.factorials import rf
 from sympy_extras.functions.elementary.exponential import Exp, Log, exp, log
 from sympy_extras.functions.elementary.hyperbolic import (Cosh, Coth, Csch, Sech, Sinh, Tanh, asinh, cosh, sinh,
                                                           tanh)
@@ -110,7 +110,8 @@ from sympy_extras.functions.elementary.trigonometric import (Acos, Acot, Acsc, A
 from sympy_extras.functions.special.delta_functions import DiracDelta, Heaviside, dirac_delta, heaviside
 from sympy_extras.functions.special.elliptic_integrals import elliptic_e, elliptic_f
 from sympy_extras.functions.special.error_functions import Chi, Ci, Ei, Shi, Si, erf, erfi, fresnelc, fresnels, li
-from sympy_extras.functions.special.gamma_functions import uppergamma
+from sympy_extras.functions.special.gamma_functions import gamma, uppergamma
+from sympy_extras.functions.special.hyper import hyper
 from sympy_extras.functions.special.polynomials import (AssocLaguerre, ChebyshevT, ChebyshevU, Gegenbauer, Hermite,
                                                         Jacobi, Laguerre, Legendre, assoc_laguerre, chebyshevt,
                                                         gegenbauer, hermite, jacobi, laguerre, legendre)
@@ -255,6 +256,20 @@ class AddRule(Rule):
         return any(substep.contains_dont_know() for substep in self.substeps)
 
 
+def _reciprocal_logarithm(e: Expr, u: Symbol, base: Expr) -> Expr:
+    """``e`` with ``log(u)``, ``u = 1/base``, written ``-log(base)`` where
+    ``log(u)`` is a term with a constant coefficient: the two differ by
+    ``2*pi*I`` for a negative ``base``, a constant of integration there and
+    in no other place (the bug: the antiderivative of ``log(1/x)/x`` was
+    ``-log(x)**2/2``, wrong for ``x < 0``)."""
+    logarithm = log(u)
+    terms = Add.make_args(e)
+    if base.is_positive is True:
+        return e.subs(logarithm, -log(base))
+    return add(*(term.subs(logarithm, -log(base))
+                 if not (term / logarithm).has_free(u) else term for term in terms))
+
+
 @dataclass(frozen=True)
 class URule(Rule):
     """integrate(f(g(x))*g'(x), x) -> integrate(f(u), u), u = g(x)"""
@@ -268,7 +283,7 @@ class URule(Rule):
             base, exp_ = self.u_func.as_base_exp()
             if exp_ == -1:
                 # avoid needless -log(1/x) from substitution
-                result = result.subs(log(self.u_var), -log(base))
+                result = _reciprocal_logarithm(result, self.u_var, base)
         return result.subs(self.u_var, self.u_func)
 
     def contains_dont_know(self) -> bool:
@@ -415,7 +430,7 @@ class ArcsinRule(AtomicRule):
 
 @dataclass(frozen=True)
 class ArcsinhRule(AtomicRule):
-    """integrate(1/sqrt(1+x**2), x) -> asin(x)"""
+    """integrate(1/sqrt(1+x**2), x) -> asinh(x)"""
 
     def eval(self) -> Expr:
         return asinh(self.variable)
@@ -704,7 +719,10 @@ class JacobiRule(OrthogonalPolyRule):
         return piecewise(
             (2*jacobi(n + 1, a - 1, b - 1, x)/(n + a + b), ne(n + a + b, 0)),
             (x, eq(n, 0)),
-            ((a + b + 2)*x**2/4 + (a - b)*x/2, eq(n, 1)))
+            ((a + b + 2)*x**2/4 + (a - b)*x/2, eq(n, 1)),
+            # n + a + b = 0: P_n = (a + 1)_n/n! * 2F1(-n, 1; a + 1; (1 - x)/2), term by term
+            # (SymPy has no branch for n >= 2)
+            ((x - 1)*rf(a + 1, n)*hyper((-n, S.One, S.One), (a + 1, Integer(2)), (1 - x)/2)/gamma(n + 1), true))
 
 
 @dataclass(frozen=True)
@@ -724,7 +742,9 @@ class ChebyshevTRule(OrthogonalPolyRule):
     def eval(self) -> Expr:
         n, x = self.n, self.variable
         return piecewise(
-            ((chebyshevt(n + 1, x)/(n + 1) - chebyshevt(n - 1, x)/(n - 1))/2, ne(abs_(n), 1)),
+            ((chebyshevt(n + 1, x)/(n + 1) - chebyshevt(n - 1, x)/(n - 1))/2,
+             # not Ne(Abs(n), 1), which fails for a complex n (n = I)
+             and_(ne(n, 1), ne(n, -1))),
             (x**2/2, true))
 
 
@@ -880,7 +900,13 @@ class EllipticFRule(AtomicRule):
     d: Expr
 
     def eval(self) -> Expr:
-        return elliptic_f(self.variable, self.d/self.a)/sqrt(self.a)
+        a, d, x = self.a, self.d, self.variable
+        if a.is_positive is True:
+            return elliptic_f(x, d/a)/sqrt(a)
+        # sqrt(a - d*sin(x)**2) is sqrt(a)*sqrt(1 - d/a*sin(x)**2) or its opposite: their
+        # quotient, constant between the zeros of the radicand, has the sign
+        # (1/sqrt(3*sin(x)**2 - 1) had -I*elliptic_f(x, 3), of derivative -f)
+        return elliptic_f(x, d/a)*sqrt(1 - d/a*sin(x)**2)/sqrt(a - d*sin(x)**2)
 
 
 @dataclass(frozen=True)
@@ -889,7 +915,10 @@ class EllipticERule(AtomicRule):
     d: Expr
 
     def eval(self) -> Expr:
-        return elliptic_e(self.variable, self.d/self.a)*sqrt(self.a)
+        a, d, x = self.a, self.d, self.variable
+        if a.is_positive is True:
+            return elliptic_e(x, d/a)*sqrt(a)
+        return elliptic_e(x, d/a)*sqrt(a - d*sin(x)**2)/sqrt(1 - d/a*sin(x)**2)
 
 
 @dataclass(frozen=True)
@@ -1571,10 +1600,13 @@ def _inverse_trig(integral: IntegralInfo, degenerate: bool) -> Generator[Integra
                     rules.append((_make_inverse_trig(integrand, symbol, arcsin, k, 1, c_, sign_c, h), cond))
             if rules:
                 if not k.is_positive:  # conditions are not thorough, need fall back rule
-                    rules.append((generic_step, true))
+                    if square_step is None:
+                        rules.append((generic_step, true))
+                    else:
+                        # the square k = 0, which SymPy loses here: the logarithm
+                        # is log(2*x + 2*sqrt(x**2)), log(0) for x < 0
+                        rules += [(generic_step, non_square_cond), (square_step, true)]
                 step = PiecewiseRule(integrand, symbol, tuple(rules))
-            else:
-                step = generic_step
         return _add_degenerate_step(generic_cond, step, degenerate_step)
     if exp_ == S.Half:
         sqrt_step = SqrtQuadraticRule(integrand, symbol, a, b, c)
@@ -2350,7 +2382,12 @@ def _heaviside_rule(integral: IntegralInfo, solver: IntegralSolver) -> Steps:
             return None
         # f = Heaviside(m*x + b)*g
         substep = yield from _steps(g, symbol)
-        return HeavisideRule(integrand, symbol, m*symbol + b, -b/m, substep)
+        generic_step = HeavisideRule(integrand, symbol, m*symbol + b, -b/m, substep)
+        if m.is_zero is False:
+            return generic_step
+        step_value = heaviside(b)
+        return _add_degenerate_step(ne(m, 0), generic_step,
+                                    ConstantTimesRule(step_value*g, symbol, step_value, g, substep))
     return None
 
 
@@ -2471,7 +2508,62 @@ def _trig_expanded(integrand: Expr, symbol: Symbol) -> Expr:
     return expand(integrand, trig=True)
 
 
-_partial_fractions_rule: Final[Strategy] = _rewriter(_is_rational, _apart)
+def _vanishing_leading_coefficients(integrand: Expr, symbol: Symbol) -> list[tuple[Expr, Symbol, Expr]]:
+    """``(factor, parameter, value)`` for the factors of the leading
+    coefficient in ``symbol`` of the denominator of ``integrand`` which
+    vanish at a value of a parameter in which they are linear."""
+    _, denominator = integrand.as_numer_denom()
+    leading: Expr = S.One
+    for factor in Mul.make_args(denominator):
+        base, _ = factor.as_base_exp()
+        coefficients = _coefficients(base, symbol)
+        if coefficients is not None and len(coefficients) > 1:
+            leading = leading * coefficients[-1]
+    found: list[tuple[Expr, Symbol, Expr]] = []
+    for factor in Mul.make_args(leading):
+        base, _ = factor.as_base_exp()
+        if base.is_zero is False:
+            continue
+        for parameter in sorted(base.free_symbols - {symbol}, key=lambda s: s.name):
+            linear = _linear(base, parameter)
+            if linear is not None and linear[1].is_number:
+                value = -linear[0]/linear[1]
+                if (base, parameter, value) not in found:
+                    found.append((base, parameter, value))
+                break
+    return found
+
+
+def _partial_fractions_rule(integral: IntegralInfo, solver: IntegralSolver) -> Steps:
+    """The partial fractions of a rational integrand, with a case for each
+    value of a parameter at which the leading coefficient of the
+    denominator vanishes: the division by it is not defined there (the bug:
+    ``x**3/(b*x + 1)`` had ``x**3/(3*b)`` beside a ``Piecewise`` with a case
+    for ``b = 0``)."""
+    integrand, symbol = integral.integrand, integral.symbol
+    if not _is_rational(integrand, symbol):
+        return None
+    rewritten = _apart(integrand, symbol)
+    if rewritten == integrand:
+        return None
+    substep = yield from _steps(rewritten, symbol)
+    if isinstance(substep, DontKnowRule):
+        return None
+    generic = RewriteRule(integrand, symbol, rewritten, substep)
+    pieces: list[Piece] = []
+    for factor, parameter, value in _vanishing_leading_coefficients(integrand, symbol):
+        special = integrand.subs(parameter, value)
+        if special.has(S.NaN, S.ComplexInfinity) or not special.has(symbol):
+            continue
+        degenerate = yield from _steps(special, symbol)
+        if degenerate.contains_dont_know():
+            continue
+        pieces.append((degenerate, eq(factor, 0)))
+    if not pieces:
+        return generic
+    return PiecewiseRule(integrand, symbol, (*pieces, (generic, true)))
+
+
 _cancel_rule: Final[Strategy] = _rewriter(_always, _cancel)
 _distribute_expand_rule: Final[Strategy] = _rewriter(_expandable, _expanded)
 # If there are trig functions with different arguments, expand them

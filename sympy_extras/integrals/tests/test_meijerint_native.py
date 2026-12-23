@@ -23,6 +23,7 @@ from sympy_extras.functions import (Chi, Ci, Shi, Si, besseli, besselj, cos, cos
                                     log, meijerg, polygamma, sin, sinc, sqrt)
 from sympy_extras.functions.elementary.complexes import abs_
 from sympy_extras.functions.elementary.exponential import exp_polar
+from sympy_extras.functions.special.error_functions import EiNode
 from sympy_extras.functions.special.hyper import MeijerG
 from sympy_extras.integrals.indefinite import is_antiderivative
 from sympy_extras.integrals.meijerint import (_check_antecedents, _condsimp, _g, _get_coeff_exp, _inflate_g,
@@ -328,6 +329,11 @@ def test_lookup_table() -> None:
                 values[w] = Integer(3) if _has_properties(w) else Rational(17, 10)
             values[z_dummy] = Rational(17, 10)
             bindings: MatchDict = {k: v for k, v in values.items()}
+            if not entry.hint(bindings) and entry.formula.has(EiNode):
+                # the entry of Ei for a negative coefficient
+                values = {k: -v if str(k) == 'p_' else v for k, v in values.items()}
+                bindings = {k: v for k, v in values.items()}
+                assert entry.hint(bindings)
             terms = entry.terms(bindings)
             expanded: Expr = ZERO
             for fac, g in terms:
