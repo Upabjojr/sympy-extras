@@ -94,6 +94,11 @@ class PolyRing(Generic[T]):
         self.order: MonomialOrder = order
         self.ngens: int = len(symbols)
         self.zero_monom: Monomial = tuple(0 for _ in symbols)
+        if order is not lex and order is not grlex and order is not grevlex:
+            one = order(self.zero_monom)
+            if any(order(tuple(1 if j == i else 0 for j in range(self.ngens))) <= one for i in range(self.ngens)):
+                # a local order: the division with remainder would not end
+                raise ValueError('%s is not a well-order: every variable must be above 1' % order)
 
     def __repr__(self) -> str:
         return '%s[%s]' % (self.domain, ','.join(self.names))

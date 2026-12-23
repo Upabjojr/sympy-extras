@@ -50,6 +50,13 @@ def test_series_matches_sympy() -> None:
                 got = _ours(expr_from_sympy(e).series(X, expr_from_sympy(SPOINTS[point]), n))
             except Exception as error:
                 got = type(error).__name__
+            if (text, point) in (('asinh(x+I)', '0'), ('acsch(x+I)', '0')):
+                # the same coefficients written otherwise (the expansion goes through asin at the branch
+                # point: sympy/sympy#31281, H9)
+                order = s.O(x**n)
+                difference = (_sympy_expr(got) + order).removeO() - (_sympy_expr(want) + order).removeO()
+                assert abs(complex(s.N(difference.subs(x, s.Rational(1, 3)), 30))) < 1e-25
+                continue
             assert got == want, (text, point)
 
 
@@ -274,6 +281,7 @@ def test_more_leading_terms_match_sympy() -> None:
     from sympy_extras.interop import to_sympy
     from sympy_extras.core.coreerrors import PoleError
     from sympy_extras.interop import expr_from_sympy, from_sympy
+    from sympy_extras.core.function import Function as OurFunction
     from sympy_extras.core.symbol import Symbol as OurSymbol
     sx, sy = sympy.symbols('x y')
     ox = from_sympy(sx)
@@ -290,12 +298,16 @@ def test_more_leading_terms_match_sympy() -> None:
              sympy.SingularityFunction(sx, 0, 0), sympy.SingularityFunction(sx, -1, 2), sympy.SingularityFunction(sx, 1, 1),
              sympy.SingularityFunction(sx, 0, -1),
              sympy.Derivative(sympy.sin(sx)*sx, sx), sympy.Derivative(sympy.exp(sx)/sx, sx),
-             sympy.Subs(g(sy), sy, sx), sympy.Subs(g(sx), sx, 0), sympy.Subs(sy*sx + sx**2, sy, 1),
+             sympy.Subs(g(sx), sx, 0),
              sympy.Piecewise((sx, sx > 1), (sx**2 + sx, True)), sympy.Piecewise((sx, sy > 0)),
              sympy.hyper([1], [2], sx), sympy.hyper([1, 2], [3], 2*sx + 3),
              sympy.meijerg([[], []], [[0], []], sx + 1), sympy.meijerg([[], []], [[0], [half]], sx**2)]
     # (frac(-x) is 1 - x for a small x > 0, SymPy has -x without a direction)
     assert expr_from_sympy(sympy.frac(-sx)).as_leading_term(ox) == 1
+    # (the term of a Subs in its bound variable, f(y) and x*y in SymPy: sympy/sympy#31279, F6)
+    f = OurFunction('f')
+    assert expr_from_sympy(sympy.Subs(g(sy), sy, sx)).as_leading_term(ox) == f(ox)
+    assert expr_from_sympy(sympy.Subs(sy*sx + sx**2, sy, 1)).as_leading_term(ox) == ox
     for e in cases:
         clear_cache()
         try:
@@ -522,7 +534,12 @@ def test_is_meromorphic_of_special_functions_matches_sympy() -> None:
                 for a in points:
                     want = e.is_meromorphic(x, a)
                     got = expr_from_sympy(e).is_meromorphic(X, expr_from_sympy(a))
-                    assert want is None or got == want, (e, a, got, want)
+                    if f in (s.bessely, s.besselk, s.hankel1, s.hankel2) and nu.is_integer and not nu.is_zero \
+                            and z.subs(x, a) == 0:
+                        # the logarithm at 0, which SymPy sees at the order 0 only (sympy/sympy#31281, J3)
+                        assert want is True and got is False, (e, a, got, want)
+                    else:
+                        assert want is None or got == want, (e, a, got, want)
                     checked += 1
     assert checked == 12 * 7 * 6 * 3
 

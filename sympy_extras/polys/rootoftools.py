@@ -53,6 +53,7 @@ log(x + 1) + (-1/2 - sqrt(3)*I/2)*log(x - 1/2 - sqrt(3)*I/2) + (-1/2 + sqrt(3)*I
 # ---------------------------------------------------------------------
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from typing import Final, Optional
 
 import mpmath
@@ -548,10 +549,27 @@ class RootSum(Expr):
         fun = Lambda(self._function.variables[0], body)
         return root_sum(f, fun, self._variable) if evaluated else RootSum(f, fun, self._variable)
 
+    def _scopes(self) -> Iterable[tuple[Basic, frozenset[Symbol]]]:
+        # the function binds its own variable
+        return [(self._polynomial, frozenset((self._variable,)))]
+
+    def _rename_bound(self, rule: Mapping[Basic, Basic]) -> Basic:
+        f, t = self._polynomial._xreplace_evaluated(rule), rule.get(self._variable, self._variable)
+        if not (isinstance(f, Expr) and isinstance(t, Symbol)):
+            raise TypeError("invalid names %s of the variable of %s" % (rule, self))
+        return RootSum(f, self._function, t)
+
     def _subs(self, old: Basic, new: Basic) -> Basic:
-        # the variables are bound: a substitution of them leaves them alone
+        # the variables are bound: a substitution of them leaves them alone,
+        # and they are renamed where new contains them
         if self == old:
             return new
+        safe = self._without_capture(old, new)
+        fun = self._function._without_capture(old, new)
+        if safe is not self or fun is not self._function:
+            if not (isinstance(safe, RootSum) and isinstance(fun, Lambda)):
+                raise TypeError("the variables of %s cannot be renamed" % (self,))
+            return RootSum(safe.expr, fun, safe.variable)._subs(old, new)
         f: Basic = self._polynomial if old == self._variable else self._polynomial._subs(old, new)
         body: Basic = self._function.expr
         if old != self._function.variables[0]:

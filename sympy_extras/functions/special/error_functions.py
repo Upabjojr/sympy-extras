@@ -41,6 +41,7 @@ from typing import Optional, Sequence
 
 import mpmath
 
+from sympy_extras.core._precision import working_precision
 from sympy_extras.core.add import add, sub
 from sympy_extras.core.assumptions import facts_of
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
@@ -257,10 +258,11 @@ class Erfi(_ErrorFunction):
     def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
         from sympy_extras.core.order import order
         from sympy_extras.functions.combinatorial.factorials import factorial2
-        if isinstance(args0[0], Infinity):
+        if isinstance(args0[0], (Infinity, NegativeInfinity)):
+            # (the function is odd; SymPy has the expansion at oo only)
             z = self._args[0]
             s = [factorial2(Integer(2 * k - 1)) / (Integer(2)**k * z**(2 * k + 1)) for k in range(n)]
-            return -I + (exp(z**2) / sqrt(pi)) * add(*s, order(1 / z**n, x))
+            return (-I if isinstance(args0[0], Infinity) else I) + (exp(z**2) / sqrt(pi)) * add(*s, order(1 / z**n, x))
         return DefinedFunction._eval_aseries(self, n, args0, x, logx)
 
     def fdiff(self, argindex: int) -> Expr:
@@ -274,9 +276,50 @@ class Erfi(_ErrorFunction):
         facts: dict[str, bool] = {'commutative': True}
         if a.get('extended_real'):
             facts['extended_real'] = True
-        if a.get('zero') is not None:
+        # (no False for an argument which may not be real: 1.8809... - 1.4506...*I is a zero)
+        if a.get('zero') or (a.get('zero') is False and a.get('extended_real')):
             facts['zero'] = a['zero']
         return facts
+
+
+def _erfc_inverse(y: mpmath.mpf) -> mpmath.mpf:
+    """The solution ``w >= 0`` of ``erfc(w) = y`` for ``0 < y <= 1``: Newton's
+    steps from the asymptotic value, on the logarithms."""
+    if y > mpmath.mpf(1)/16:
+        return mpmath.erfinv(1 - y)
+    target = mpmath.log(y)
+    w = mpmath.sqrt(-target)
+    w = mpmath.sqrt(-target - mpmath.log(w*mpmath.sqrt(mpmath.pi)))
+    for _ in range(100):
+        value = mpmath.erfc(w)
+        step = value*(mpmath.log(value) - target)*mpmath.sqrt(mpmath.pi)*mpmath.exp(w*w)/2
+        w += step
+        if abs(step) <= abs(w)*mpmath.ldexp(1, 2 - mpmath.mp.prec):
+            break
+    return w
+
+
+def _erf_inverse(z: mpmath.mpf) -> mpmath.mpf:
+    if abs(z) < mpmath.mpf(15)/16:
+        return mpmath.erfinv(z)
+    return _erfc_inverse(1 - z) if z > 0 else -_erfc_inverse(1 + z)
+
+
+def _inverse_next_to_an_end(node: DefinedFunction, prec: int, low: Expr, low_sign: Expr, high: Expr,
+                            high_sign: Expr) -> Optional[mpmath.mpc]:
+    """``low_sign*w`` with ``erfc(w) = low`` where the distance ``low`` to
+    one end of the interval is small, ``high_sign*w`` for the other end,
+    else ``None`` (the evaluation at the rounded argument)."""
+    from sympy_extras.core.evalf import numeric_value
+    for distance, sign in ((low, low_sign), (high, high_sign)):
+        value = numeric_value(distance, prec)
+        if value is None or mpmath.im(value) != 0:
+            return None
+        if 0 < mpmath.re(value) < mpmath.mpf(1)/16:
+            with working_precision(prec + 10):
+                w = _erfc_inverse(mpmath.re(value))
+            return mpmath.mpc(-w if sign == MINUS_ONE else w)
+    return None
 
 
 # PORTED FROM SYMPY: sympy/functions/special/error_functions.py:erfinv
@@ -312,7 +355,12 @@ class Erfinv(DefinedFunction):
         z = values[0]
         if mpmath.im(z) != 0 or not -1 < mpmath.re(z) < 1:
             return None
-        return mpmath.mpc(mpmath.erfinv(mpmath.re(z)))
+        return mpmath.mpc(_erf_inverse(mpmath.re(z)))
+
+    def _numeric_node(self, prec: int) -> Optional[mpmath.mpc]:
+        """The value from the distance to the end 1 or -1 next to it, taken
+        before the rounding: ``erfinv(1 - 10**(-20))``."""
+        return _inverse_next_to_an_end(self, prec, self.args[0] + ONE, MINUS_ONE, ONE - self.args[0], ONE)
 
     def _eval_facts(self) -> dict[str, bool]:
         a = facts_of(self.args[0])
@@ -350,7 +398,13 @@ class Erfcinv(DefinedFunction):
         z = values[0]
         if mpmath.im(z) != 0 or not 0 < mpmath.re(z) < 2:
             return None
-        return mpmath.mpc(mpmath.erfinv(1 - mpmath.re(z)))
+        z = mpmath.re(z)
+        return mpmath.mpc(_erfc_inverse(z) if z < 1 else -_erfc_inverse(2 - z))
+
+    def _numeric_node(self, prec: int) -> Optional[mpmath.mpc]:
+        """As for ``erfinv``, next to 0 and 2 (SymPy evaluates ``erfinv(1 -
+        z)``: ``oo`` for ``z = 10**(-20)``)."""
+        return _inverse_next_to_an_end(self, prec, self.args[0], ONE, Integer(2) - self.args[0], MINUS_ONE)
 
     def _eval_facts(self) -> dict[str, bool]:
         facts: dict[str, bool] = {'commutative': True}
@@ -956,7 +1010,10 @@ class FresnelIntegral(DefinedFunction):
         point = args0[0]
         if not isinstance(point, (Infinity, NegativeInfinity)):
             return DefinedFunction._eval_aseries(self, n, args0, x, logx)
-        z = self.args[0]
+        scale = sqrt(Integer(2) / pi)
+        # (S1 at z/scale: SymPy puts scale*x for x in the series instead, right for a multiple of 1/x only,
+        # and fresnels(x + 1) had another phase)
+        z = self.args[0] / scale
         two = Integer(2)
         p = [Integer((-1)**k * factorial(4 * k + 1)) / (two**(2 * k + 2) * z**(4 * k + 3) * two**(2 * k)
                                                       * Integer(factorial(2 * k)))
@@ -964,12 +1021,11 @@ class FresnelIntegral(DefinedFunction):
         q = [ONE / (two * z)] + [Integer((-1)**k * factorial(4 * k - 1))
                                  / (two**(2 * k + 1) * z**(4 * k + 1) * two**(2 * k - 1) * Integer(factorial(2 * k - 1)))
                                  for k in range(1, n) if 4 * k + 1 < n]
-        scale = sqrt(two / pi)
         p = [-scale * t for t in p]
         q = [Integer(type(self).sign) * scale * t for t in q]
         s = ONE if isinstance(point, Infinity) else MINUS_ONE
         series = add(mul(self.integrand(z**2), add(*p)), mul(self.cointegrand(z**2), add(*q)))
-        return s * HALF + series.subs(x, scale * x) + order(ONE / z**n, x)
+        return s * HALF + series + order(ONE / z**n, x)
 
     @classmethod
     def eval(cls, *args: Expr) -> Optional[Expr]:
@@ -1001,9 +1057,12 @@ class FresnelIntegral(DefinedFunction):
     def _eval_facts(self) -> dict[str, bool]:
         a = facts_of(self.args[0])
         facts: dict[str, bool] = {'commutative': True}
-        for name in ('extended_real', 'zero'):
-            if a.get(name) is not None:
-                facts[name] = a[name]
+        # (no False for an argument which may not be real: the functions have zeros there, fresnels at
+        # 0.28854... + 2.00925...*I; SymPy has the facts of the argument)
+        if a.get('extended_real'):
+            facts['extended_real'] = True
+        if a.get('zero') or (a.get('zero') is False and a.get('extended_real')):
+            facts['zero'] = a['zero']
         return facts
 
 

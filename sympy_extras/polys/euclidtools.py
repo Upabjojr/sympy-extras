@@ -310,7 +310,14 @@ def dup_discriminant(f: list[T], K: Domain[T]) -> T:
     m = dup_degree(f)
     if m <= 0:
         return K.zero
-    value = dup_resultant(f, dup_diff(f, 1, K), K)
+    derivative = dup_diff(f, 1, K)
+    if not derivative:
+        return K.zero
+    value = dup_resultant(f, derivative, K)
+    drop = m - 1 - dup_degree(derivative)
+    if drop:
+        # the characteristic divides m: the Sylvester matrix is that of f' in the degree m - 1
+        value = K.mul(value, K.pow(f[0], drop))
     if (m*(m - 1)//2) % 2:
         value = K.neg(value)
     return K.exquo(value, f[0])

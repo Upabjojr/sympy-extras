@@ -190,6 +190,8 @@ def _good_prime(f: list[int]) -> tuple[int, list[list[int]]]:
 def dup_zz_cyclotomic_poly(n: int) -> list[int]:
     """The ``n``-th cyclotomic polynomial: ``x**n - 1`` divided by the
     cyclotomic polynomials of the proper divisors of ``n``."""
+    if n < 1:
+        raise ValueError('the index of a cyclotomic polynomial must be positive, got %d' % n)
     result = [1] + [0]*(n - 1) + [-1]
     for d in range(1, n):
         if n % d == 0:

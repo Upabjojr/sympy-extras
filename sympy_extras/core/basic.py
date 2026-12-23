@@ -35,7 +35,7 @@ from typing import (Callable, Final, Iterable, Iterator, Literal, Mapping, Optio
     Union, overload)
 
 from .kind import Kind, UndefinedKind
-from .sorting import ArgsKey, ClassKey, CompareItem, CompareKey, SortKey, class_rank
+from .sorting import ArgsKey, ClassKey, CompareItem, CompareKey, SortKey, class_rank, total_key
 
 __all__ = ['Basic', 'Atom', 'preorder_traversal', 'SubsValue', 'SubsMapping', 'SubsRules',
     'SubsArg', 'ReplacementRule', 'NodePrinter', 'TextSink', 'MatchDict', 'Query', 'Replacement',
@@ -518,6 +518,33 @@ class Basic:
         or a ``Subs``); empty for the other nodes."""
         return ()
 
+    def _rename_bound(self, rule: Mapping[Basic, Basic]) -> Basic:
+        """The node with its bound symbols, the keys of ``rule``, renamed.
+        Overridden where a part of the node (the bounds of an integral,
+        the point of a ``Subs``) lies outside of their scope."""
+        return self._xreplace_evaluated(rule)
+
+    def _scopes(self) -> Iterable[tuple[Basic, frozenset[Symbol]]]:
+        """The parts of the node with the symbols which it binds in each
+        of them."""
+        bound = frozenset(self.bound_symbols)
+        return [(a, bound) for a in self.args]
+
+    def _without_capture(self, old: Basic, new: Basic) -> Basic:
+        """The node to substitute in: the bound symbols which ``new``
+        contains are renamed to dummies when ``old`` occurs in their scope
+        (``Lambda(x, x*y).subs(y, x)`` was ``Lambda(x, x**2)``, with the
+        free ``x`` captured: sympy/sympy#31279, F7)."""
+        bound = self.bound_symbols
+        if not bound or old in bound:
+            return self
+        captured = {s for s in new.free_symbols if s in bound and s not in old.free_symbols}
+        if not captured or not any(inside & captured and any(node == old for node in preorder_traversal(part))
+                                   for part, inside in self._scopes()):
+            return self
+        from .symbol import Dummy
+        return self._rename_bound({s: Dummy(s.name, **dict(s._given)) for s in captured})
+
     @property
     def canonical_variables(self) -> dict[Symbol, Dummy]:
         """The bound symbols of the node mapped to canonical dummies
@@ -546,17 +573,20 @@ class Basic:
         Lambda(_0, _0 + y)
         """
         from .symbol import Dummy
-        return self._as_dummy(lambda i: Dummy(str(i)))
+        return self._as_dummy(lambda i: Dummy(str(i)), 0)
 
-    def _as_dummy(self, make: Callable[[int], Symbol]) -> Basic:
+    def _as_dummy(self, make: Callable[[int], Symbol], outer: int) -> Basic:
+        """:meth:`as_dummy` with the symbols ``make(i)``, ``outer`` of them
+        taken by the nodes around (the names of an inner node were those
+        of the outer one, and ``dummy_eq`` confused their variables)."""
         node: Basic = self
         bound = node.bound_symbols
         if bound:
-            rule: dict[Basic, Basic] = {s: make(i) for i, s in enumerate(bound)}
-            node = node._xreplace_evaluated(rule)  # rebuilt canonically, as SymPy's xreplace does
+            rule: dict[Basic, Basic] = {s: make(outer + i) for i, s in enumerate(bound)}
+            node = node._rename_bound(rule)  # rebuilt canonically, as SymPy's xreplace does
         if not node.args:
             return node
-        args = tuple(a._as_dummy(make) for a in node.args)
+        args = tuple(a._as_dummy(make, outer + len(bound)) for a in node.args)
         if all(a is b for a, b in zip(args, node.args)):
             return node
         return node._rebuild(args)
@@ -578,7 +608,7 @@ class Basic:
 
         def make(i: int) -> Symbol:
             return placeholders[i] if i < len(placeholders) else Symbol('_dummy_eq_%d' % i)
-        a, b = self._as_dummy(make), other._as_dummy(make)
+        a, b = self._as_dummy(make, 0), other._as_dummy(make, 0)
         if symbol is not None:
             for s in other.free_symbols:
                 if a == b._xreplace({s: symbol}):
@@ -839,7 +869,7 @@ class Basic:
                     pairs.append((sympify(k), sympify(v)))
                 # SymPy's order for an unordered mapping: the keys with more
                 # nodes first, then by sort key (f(x) < f(y) < x < y)
-                pairs.sort(key=lambda pair: (-_node_count(pair[0]), pair[0].sort_key()))
+                pairs.sort(key=lambda pair: (-_node_count(pair[0]), *total_key(pair[0])))
             elif isinstance(rules, Iterable) and not isinstance(rules, (Basic, int, float, Fraction)):
                 for k, v in rules:
                     pairs.append((sympify(k), sympify(v)))
@@ -857,6 +887,9 @@ class Basic:
             return new
         if not self.args:
             return self
+        safe = self._without_capture(old, new)
+        if safe is not self:
+            return safe._subs(old, new)
         replaced = self._subs_partial(old, new)
         if replaced is not None:
             return replaced
@@ -1037,9 +1070,8 @@ def preorder_traversal(node: Basic) -> Iterator[Basic]:
 def _scoped_traversal(node: Basic, scope: frozenset[Symbol]) -> Iterator[tuple[Basic, frozenset[Symbol]]]:
     """The nodes of the tree with the symbols bound around each of them."""
     yield (node, scope)
-    inner = scope | frozenset(node.bound_symbols)
-    for a in node.args:
-        yield from _scoped_traversal(a, inner)
+    for a, bound in node._scopes():
+        yield from _scoped_traversal(a, scope | bound)
 
 
 def _as_rule(rule: Union[ReplacementRule, SubsMapping]) -> ReplacementRule:

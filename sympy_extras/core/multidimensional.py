@@ -13,7 +13,7 @@ Vectorized = Union[T, Sequence[T]]
 
 class vectorize:
     """Apply a function to each element of a list given in one of the
-    positions ``argnums`` (nested lists are mapped recursively, several
+    positions ``argnums``, of all the arguments when no position is given (nested lists are mapped recursively, several
     vectorised arguments give a nested result).
 
     Examples
@@ -30,6 +30,11 @@ class vectorize:
     ...     return a + b
     >>> add([1, 2], [10, 20])
     [[11, 21], [12, 22]]
+    >>> @vectorize()
+    ... def double(a: int) -> int:
+    ...     return 2*a
+    >>> double([1, 2])
+    [2, 4]
     """
 
     def __init__(self, *argnums: int) -> None:
@@ -43,7 +48,7 @@ class vectorize:
         return wrapped
 
     def _apply(self, f: Callable[..., object], args: list[object], position: int) -> object:
-        for i in self.argnums[position:]:
+        for i in (self.argnums or tuple(range(len(args))))[position:]:
             value = args[i] if i < len(args) else None
             if isinstance(value, (list, tuple)):
                 results: list[object] = []

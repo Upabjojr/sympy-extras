@@ -60,9 +60,15 @@ class MathieuBase(DefinedFunction):
 
     nargs = frozenset({3})
     call_nargs = frozenset({3})
+    #: whether the function is even in sqrt(a), and so without a cut in a
+    even_in_root: bool = True
 
     def _eval_conjugate(self) -> Optional[Expr]:
         from sympy_extras.functions.elementary.complexes import conjugate
+        if not self.even_in_root and self.args[0].is_extended_negative is not False:
+            # (mathieus(a, 0, z) is sin(sqrt(a)*z), with the cut of the square root: SymPy conjugates
+            # mathieus(-1, q, z) to itself, and it is imaginary for a real z)
+            return None
         return type(self).apply(*[conjugate(x) for x in self.args])
 
     def _eval_facts(self) -> dict[str, bool]:
@@ -82,6 +88,7 @@ class MathieuS(MathieuBase):
     unbranched = True
 
     function_name = 'mathieus'
+    even_in_root = False
     generic_nseries = True
 
     @classmethod
@@ -132,6 +139,7 @@ class MathieuSPrime(MathieuBase):
     unbranched = True
 
     function_name = 'mathieusprime'
+    even_in_root = False
     generic_nseries = True
 
     @classmethod

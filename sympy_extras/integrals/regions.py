@@ -463,7 +463,7 @@ class IntegralByRanges(Expr):
         return {}
 
     def _subs(self, old: Basic, new: Basic) -> Basic:
-        # a bound variable is not substituted
+        # a bound variable is not substituted (Expr._subs renames the ones which new contains)
         if self == old:
             return new
         if old in self._variables:

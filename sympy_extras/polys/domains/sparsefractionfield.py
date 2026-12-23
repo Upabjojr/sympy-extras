@@ -198,6 +198,14 @@ class SparseFractionField(Domain[SparseFracElement[T]], Generic[T]):
         """The derivative in the ``i``-th variable."""
         return self.new(a.numer.diff(i) * a.denom - a.numer * a.denom.diff(i), a.denom**2)
 
+    def derivations(self, a: SparseFracElement[T]) -> list[SparseFracElement[T]]:
+        return [self.new(dn * a.denom - a.numer * dd, a.denom**2)
+                for dn, dd in zip(self.ring.derivations(a.numer), self.ring.derivations(a.denom))]
+
+    def pth_root(self, a: SparseFracElement[T]) -> SparseFracElement[T]:
+        # n/d = n d**(p - 1)/d**p
+        return self.new(self.ring.pth_root(a.numer * a.denom**(self.characteristic - 1)), a.denom)
+
     def numer(self, a: SparseFracElement[T]) -> PolyElement[T]:
         return a.numer
 
@@ -219,6 +227,7 @@ class SparseFractionField(Domain[SparseFracElement[T]], Generic[T]):
         if isinstance(K, SparseFractionField) and isinstance(a, SparseFracElement):
             if K == self:
                 return self.new(self.ring.convert(a.numer, K.ring), self.ring.convert(a.denom, K.ring))
+            self._check_characteristic(K)
             return self.from_expr(K.to_expr(a))
         if isinstance(K, RationalField) and isinstance(a, Fraction) and a.denominator != 1:
             return self.new(self.ring.from_int(a.numerator), self.ring.from_int(a.denominator))

@@ -311,13 +311,14 @@ class BesselI(BesselBase):
 
     @classmethod
     def eval(cls, *args: Expr) -> Optional[Expr]:
-        from sympy_extras.functions.elementary.complexes import im
+        from sympy_extras.functions.elementary.complexes import im, re
         nu, z = args
         if z.is_zero:
             value = _at_zero_regular(nu, ONE)
             if value is not None:
                 return value
-        if isinstance(im(z), (Infinity, NegativeInfinity)):
+        if isinstance(im(z), (Infinity, NegativeInfinity)) and re(z).is_finite is True:
+            # (next to the imaginary axis only: SymPy has 0 for besseli(0, oo + oo*I) too, unbounded)
             return Integer(0)
         if isinstance(z, Infinity):
             return oo
@@ -393,16 +394,6 @@ class BesselK(BesselBase):
         return value_or_zero(lambda options: mpmath.besselk(values[0], values[1], **options))
 
 
-def _half(numerator: Expr) -> Rational:
-    """SymPy's ``Rational(numerator, 2)``, which raises ``TypeError`` for
-    a numerator which is not a rational number (a symbolic order)."""
-    if not isinstance(numerator, Rational):
-        raise TypeError('invalid input: %s' % (numerator,))
-    half = numerator / 2
-    assert isinstance(half, Rational)
-    return half
-
-
 # PORTED FROM SYMPY: sympy/functions/special/bessel.py:besseli._eval_aseries (the sum)
 def _bessel_asymptotic_terms(nu: Expr, z: Expr, n: int, x: Symbol, base: Integer) -> tuple[list[Expr], Expr]:
     """``sum((1 - 2nu)/2)_k ((1 + 2nu)/2)_k/(base**k z**((2k + 1)/2) k!) +
@@ -414,7 +405,8 @@ def _bessel_asymptotic_terms(nu: Expr, z: Expr, n: int, x: Symbol, base: Integer
     wrong sign there and the others are wrong from ``k = 2`` on."""
     from sympy_extras.core.order import order
     from sympy_extras.functions.combinatorial.factorials import factorial, rf
-    lower, upper = _half(1 - 2 * nu), _half(2 * nu + 1)
+    # (SymPy takes Rational(2*nu - 1, 2), a TypeError for a symbolic order)
+    lower, upper = HALF - nu, HALF + nu
     s = [div(rf(lower, Integer(k)) * rf(upper, Integer(k)),
              pow(base, Integer(k)) * pow(z, Rational(2 * k + 1, 2)) * factorial(Integer(k))) for k in range(n)]
     return s, order(div(ONE, pow(z, Rational(2 * n + 1, 2))), x)
@@ -649,6 +641,15 @@ class SphericalJ(SphericalBesselBase):
         return _spherical('j', values[0], values[1])
 
 
+def _spherical_y_on_sheet(nu: mpmath.mpc, w: mpmath.mpc, n: int) -> Optional[mpmath.mpc]:
+    """``yn(nu, w*exp_polar(2*pi*I*n))``: ``bessely`` of the order ``nu +
+    1/2`` there times ``sqrt(pi/2)/sqrt(z)``, whose root changes its sign
+    with every turn."""
+    order = nu + mpmath.mpf(1)/2
+    y = BesselY(ONE, ONE)._on_sheet(order, w, n)
+    return None if y is None else mpmath.mpc((-1)**n * mpmath.sqrt(mpmath.pi/2) / mpmath.sqrt(w) * y)
+
+
 # PORTED FROM SYMPY: sympy/functions/special/bessel.py:yn
 class SphericalY(SphericalBesselBase):
     """The spherical Bessel function of the second kind ``yn(nu, z)``,
@@ -675,6 +676,9 @@ class SphericalY(SphericalBesselBase):
         if isinstance(nu, Integer) and abs(nu.p) <= 64:
             return _spherical_by_waves(nu.p, z, (0, 1))
         return mul(_spherical_factor(z), bessely(add(nu, HALF), z))
+
+    def _on_sheet(self, nu: mpmath.mpc, w: mpmath.mpc, n: int) -> Optional[mpmath.mpc]:
+        return _spherical_y_on_sheet(nu, w, n)
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         return _spherical('y', values[0], values[1])
@@ -741,9 +745,9 @@ class AiryBase(DefinedFunction):
 
     def _eval_facts(self) -> dict[str, bool]:
         facts: dict[str, bool] = {'commutative': True}
-        real = facts_of(self.args[0]).get('extended_real')
-        if real is not None:
-            facts['extended_real'] = real
+        # (SymPy also has False for an argument which is not real: airyai(3.2515...*I) is -3.3722...)
+        if facts_of(self.args[0]).get('extended_real'):
+            facts['extended_real'] = True
         return facts
 
 
@@ -982,6 +986,16 @@ class SphericalHankel1(SphericalBesselBase):
         order = add(nu, HALF)
         return mul(_spherical_factor(z), add(besselj(order, z), mul(I, bessely(order, z))))
 
+    # (not SymPy's, which conjugates to the function itself: jn and yn are real on the positive axis)
+    def _eval_conjugate(self) -> Optional[Expr]:
+        from sympy_extras.functions.elementary.complexes import conjugate
+        nu, z = self.args
+        return hn2(conjugate(nu), conjugate(z)) if z.is_extended_negative is False else None
+
+    def _on_sheet(self, nu: mpmath.mpc, w: mpmath.mpc, n: int) -> Optional[mpmath.mpc]:
+        j, y = SphericalJ(ONE, ONE)._on_sheet(nu, w, n), _spherical_y_on_sheet(nu, w, n)
+        return None if j is None or y is None else mpmath.mpc(j + 1j * y)
+
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         j, y = _spherical('j', values[0], values[1]), _spherical('y', values[0], values[1])
         return None if j is None or y is None else mpmath.mpc(j + 1j * y)
@@ -1008,6 +1022,16 @@ class SphericalHankel2(SphericalBesselBase):
             return _spherical_by_waves(nu.p, z, (1, mul(MINUS_ONE, I)))
         order = add(nu, HALF)
         return mul(_spherical_factor(z), add(besselj(order, z), mul(MINUS_ONE, I, bessely(order, z))))
+
+    # (not SymPy's, which conjugates to the function itself: jn and yn are real on the positive axis)
+    def _eval_conjugate(self) -> Optional[Expr]:
+        from sympy_extras.functions.elementary.complexes import conjugate
+        nu, z = self.args
+        return hn1(conjugate(nu), conjugate(z)) if z.is_extended_negative is False else None
+
+    def _on_sheet(self, nu: mpmath.mpc, w: mpmath.mpc, n: int) -> Optional[mpmath.mpc]:
+        j, y = SphericalJ(ONE, ONE)._on_sheet(nu, w, n), _spherical_y_on_sheet(nu, w, n)
+        return None if j is None or y is None else mpmath.mpc(j + -1j * y)
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         j, y = _spherical('j', values[0], values[1]), _spherical('y', values[0], values[1])

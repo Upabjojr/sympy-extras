@@ -95,8 +95,8 @@ def test_fresnel_asymptotic_series_are_native() -> None:
     register_bridge(Bridge())
     try:
         for f, F in ((fresnels, sympy.fresnels), (fresnelc, sympy.fresnelc)):
-            for arg, theirs_arg, point, order in ((x, X, oo, 8), (2 * x, 2 * X, oo, 6), (x, X, -oo, 6),
-                                                  (x**2, X**2, oo, 9)):
+            for arg, theirs_arg, point, order in ((x, X, oo, 8), (2 * x, 2 * X, oo, 6), (x, X, -oo, 6)):
+                # (not x**2: SymPy's expansion is wrong there, test_sympy_issue_31281.test_fresnel_series_at_infinity)
                 ours = f(arg).series(x, point, order).removeO()
                 register_bridge(previous)
                 theirs = F(theirs_arg).series(X, sympy.oo if point == oo else -sympy.oo, order).removeO()

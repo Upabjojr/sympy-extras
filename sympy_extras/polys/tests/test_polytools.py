@@ -44,6 +44,15 @@ def random_polynomial(rng: random.Random, variables: list[sympy.Symbol], deg: in
                        for _ in range(rng.randint(1, 4))])
 
 
+def _positive(p: sympy.Poly) -> sympy.Poly:
+    """SymPy's multivariate ``lcm`` over a ring has the sign of the product
+    (sympy#31289, E10), ours a positive leading coefficient."""
+    leading = sympy_expr(p.as_expr() if p.is_zero else p.LC())
+    while leading.free_symbols:
+        leading = sympy.Poly(leading, *[g for g in p.domain.symbols]).LC()
+    return -p if leading < 0 else p
+
+
 @pytest.mark.parametrize('seed', [1, 2, 3])
 def test_random_polynomials_match_sympy(seed: int) -> None:
     rng = random.Random(seed)
@@ -67,7 +76,7 @@ def test_random_polynomials_match_sympy(seed: int) -> None:
             ('monoms', lambda: p.monoms(), lambda: P.monoms()), ('add', lambda: p + q, lambda: P + Q),
             ('mul', lambda: p * q, lambda: P * Q), ('sub', lambda: p - q, lambda: P - Q),
             ('diff', lambda: p.diff(), lambda: P.diff(P.gens[0])), ('gcd', lambda: p.gcd(q), lambda: P.gcd(Q)),
-            ('lcm', lambda: p.lcm(q), lambda: P.lcm(Q))]
+            ('lcm', lambda: p.lcm(q), lambda: _positive(P.lcm(Q)))]
         if len(P.gens) == 1 and P.domain in (sympy.ZZ, sympy.QQ) and P.degree() > 0:
             checks += [('factor_list', lambda: p.factor_list(), lambda: P.factor_list()),
                        ('sqf_list', lambda: p.sqf_list(), lambda: P.sqf_list()),

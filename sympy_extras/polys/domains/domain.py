@@ -153,6 +153,26 @@ class Domain(Generic[T]):
         otherwise); ``1`` for ``a = 0``."""
         return self.one
 
+    # -- characteristic p
+
+    def _check_characteristic(self, K: Domain[U]) -> None:
+        """``ValueError`` when ``K`` has a positive characteristic which
+        is not that of this domain: there is no homomorphism from ``K``."""
+        if K.characteristic and K.characteristic != self.characteristic:
+            raise ValueError('no conversion from %s to %s' % (K, self))
+
+    def derivations(self, a: T) -> list[T]:
+        """In characteristic ``p``: the values at ``a`` of derivations of
+        the domain which vanish together exactly on the ``p``-th powers of
+        its field of fractions (none for a finite field, the partial
+        derivatives for polynomials and rational functions over one)."""
+        raise NotImplementedError('the p-th powers of %s' % self)
+
+    def pth_root(self, a: T) -> T:
+        """In characteristic ``p``: the element whose ``p``-th power is
+        ``a``, on which the :meth:`derivations` vanish."""
+        raise NotImplementedError('p-th roots in %s' % self)
+
     def size(self, a: T) -> int:
         """A measure of the size of an element (the number of bits of the
         numbers it is made of; ``1`` for domains without a better one),

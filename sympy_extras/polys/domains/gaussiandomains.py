@@ -220,6 +220,8 @@ class GaussianIntegerRing(Domain[GaussianInteger]):
 
     # PORTED FROM SYMPY: GaussianIntegerRing.lcm
     def lcm(self, a: GaussianInteger, b: GaussianInteger) -> GaussianInteger:
+        if not a or not b:
+            return self.zero
         return self.quo(self.mul(a, b), self.gcd(a, b))
 
     # PORTED FROM SYMPY: GaussianIntegerRing.gcdex

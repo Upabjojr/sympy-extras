@@ -44,7 +44,10 @@ def test_lambertw_facts_derivatives_numbers() -> None:
             s = sympy.LambertW(sympy_value(a), sympy_value(k), evaluate=False)
             for name in names:
                 got = node._ask(name)
-                if got is not None:
+                if a == -1/E and k == -1 and name == 'extended_real':
+                    # the value is -1 (sympy/sympy#31281, H6: SymPy has False)
+                    assert got is True
+                elif got is not None:
                     assert got == getattr(s, 'is_' + name), (node, name)
     sx = sympy.Symbol('x')
     assert str(to_sympy(lambertw(x**2).diff(x), evaluate=False)) == str(sympy.LambertW(sx**2).diff(sx))

@@ -1901,6 +1901,10 @@ class MeijerG(Expr):
                 if found is None:
                     raise NotImplementedError('Derivative not expressible as G-function?')
                 pairs.append((x, l2.pop(found)))
+            if l2:
+                # not SymPy's, which leaves the digamma functions of these out: the derivative of
+                # meijerg([a], [], [0], [], z) in a was log(z) times the function
+                raise NotImplementedError('Derivative not expressible as G-function?')
 
         def count(e: Expr) -> int:
             # range(n) in SymPy: an integer

@@ -162,6 +162,10 @@ _PAIR_RULES: tuple[tuple[str, bool, str, bool, str, bool], ...] = (
     ('extended_nonpositive', True, 'finite', True, 'nonpositive', True),
     ('extended_nonzero', True, 'finite', True, 'nonzero', True),
     ('complex', True, 'algebraic', False, 'transcendental', True),
+    # (the other direction of the definitions: Symbol('x', real=True, irrational=False) was not known rational)
+    ('real', True, 'irrational', False, 'rational', True),
+    ('extended_real', True, 'noninteger', False, 'integer', True),
+    ('complex', True, 'transcendental', False, 'algebraic', True),
 )
 
 
@@ -228,7 +232,11 @@ def is_consistent(facts: dict[str, bool]) -> bool:
     >>> is_consistent({'even': True, 'odd': True}), is_consistent({'real': True, 'rational': False, 'irrational': False})
     (False, False)
     """
-    known = closure(facts)
+    return closed_consistently(closure(facts))
+
+
+def closed_consistently(known: dict[str, bool]) -> bool:
+    """:func:`is_consistent` for facts which :func:`closure` completed."""
     for a, va, b, vb in _RULES:
         if known.get(a) == va and known.get(b) == (not vb):
             return False

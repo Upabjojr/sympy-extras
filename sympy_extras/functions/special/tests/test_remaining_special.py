@@ -82,7 +82,10 @@ def test_riemann_xi_stieltjes_multigamma_match_sympy() -> None:
     different = []
     for value in [Integer(k) for k in range(-4, 7)] + [s, Rational(1, 2), nan]:
         sv = sympy_value(value)
-        if not same(riemann_xi(value), sympy.riemann_xi(sv)):
+        if value.is_negative and value.is_even:
+            # nan in SymPy (sympy/sympy#31281, Z2)
+            assert riemann_xi(value) == riemann_xi(1 - value)
+        elif not same(riemann_xi(value), sympy.riemann_xi(sv)):
             different.append(('xi', str(riemann_xi(value)), str(sympy.riemann_xi(sv))))
         for second in [None, Integer(1), Integer(2), Integer(0), Integer(-1), nan, a]:
             ours = stieltjes(value) if second is None else stieltjes(value, second)

@@ -15,6 +15,7 @@ Examples
 """
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import Iterator
 
 from sympy_extras.core.expr import Expr
@@ -26,6 +27,12 @@ from .integerring import IntegerRing
 __all__ = ['FiniteField', 'GF']
 
 
+@lru_cache(maxsize=4096)
+def _is_prime(p: int) -> bool:
+    from sympy_extras.ntheory.primetest import isprime
+    return isprime(p)
+
+
 class FiniteField(Domain[int]):
     """The field of integers modulo the prime ``p``."""
 
@@ -33,7 +40,7 @@ class FiniteField(Domain[int]):
     is_ordered = False
 
     def __init__(self, p: int) -> None:
-        if p < 2:
+        if not _is_prime(p):
             raise ValueError('the modulus must be a prime, got %d' % p)
         self.p: int = p
         self.name: str = 'GF(%d)' % p
@@ -105,6 +112,12 @@ class FiniteField(Domain[int]):
     def canonical_unit(self, a: int) -> int:
         return self.one if a == 0 else self.invert(a)
 
+    def derivations(self, a: int) -> list[int]:
+        return []
+
+    def pth_root(self, a: int) -> int:
+        return a
+
     has_dense_kernels = True
 
     def dense_mul(self, f: list[int], g: list[int]) -> list[int]:
@@ -148,9 +161,9 @@ class FiniteField(Domain[int]):
         if isinstance(K, FiniteField) and isinstance(a, int):
             if K.p == self.p:
                 return a
-            raise ValueError('no conversion from %s to %s' % (K.name, self.name))
         if isinstance(K, IntegerRing) and isinstance(a, int):
             return a % self.p
+        self._check_characteristic(K)
         return self.from_expr(K.to_expr(a))
 
     def to_expr(self, a: int) -> Expr:

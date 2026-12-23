@@ -53,7 +53,7 @@ from sympy_extras.core.add import add, sub
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import DefinedFunction, expand
 from sympy_extras.core.mul import div, mul
-from sympy_extras.core.numbers import Infinity, Integer, NegativeInfinity, Rational, oo, pi
+from sympy_extras.core.numbers import Infinity, Integer, NaN, NegativeInfinity, Rational, nan, oo, pi, zoo
 from sympy_extras.core.power import pow, sqrt
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.functions._numeric_zeros import value_or_zero
@@ -381,7 +381,9 @@ class Hermite(OrthogonalPolynomial):
                 return oo
             return None
         if order < 0:
-            raise ValueError("The index n must be nonnegative integer (got %r)" % (n,))
+            # Hermite's function, not a polynomial (SymPy raises a ValueError: the derivative
+            # 2*n*hermite(n - 1, x) could not be taken at n = 0)
+            return None
         return _as_expr(_hermite(order), x)
 
     def fdiff(self, argindex: int) -> Expr:
@@ -479,14 +481,19 @@ class AssocLaguerre(DefinedFunction):
             if n.is_Number:
                 return None
             if x.is_zero:
-                return binomial(add(n, alpha), alpha)
+                # (SymPy has binomial(n + alpha, alpha), 0 for a negative integer alpha: the value at n = 1,
+                # alpha = -2 is -1)
+                return binomial(add(n, alpha), n)
             if isinstance(x, Infinity) and n.is_positive:
                 return mul(pow(MINUS_ONE, n), oo)
             if isinstance(x, NegativeInfinity) and n.is_positive:
                 return oo
             return None
         if order < 0:
-            raise ValueError("The index n must be nonnegative integer (got %r)" % (n,))
+            # the value of gamma(n + alpha + 1)/(gamma(n + 1)*gamma(alpha + 1))*1F1(-n; alpha + 1; x) (SymPy
+            # raises a ValueError: the derivative -assoc_laguerre(n - 1, alpha + 1, x) could not be taken at
+            # n = 0)
+            return _vanishing_degree(add(alpha, n, ONE))
         return _as_expr(_laguerre(order, alpha), x)
 
     def fdiff(self, argindex: int) -> Expr:
@@ -609,6 +616,13 @@ def _between_cuts(x: Expr) -> bool:
     return sub(ONE, pow(x, Integer(2))).is_positive is True
 
 
+def _vanishing_degree(top: Expr) -> Optional[Expr]:
+    """``gamma(top)/gamma(n + 1)`` at a negative integer ``n``: 0, but where
+    ``gamma(top)`` may have a pole as well (``laguerre(-1, x)`` is
+    ``exp(x)``): ``None`` there."""
+    return ZERO if top.is_positive is True or top.is_integer is False else None
+
+
 # PORTED FROM SYMPY: sympy/functions/special/polynomials.py:jacobi
 class Jacobi(DefinedFunction):
     """The Jacobi polynomial ``jacobi(n, a, b, x)``, unevaluated
@@ -636,10 +650,11 @@ class Jacobi(DefinedFunction):
                 # (rf(2*a + 1, n) is 0 for 2*a + 1 = 0, -1, ... and n > -2*a - 1:
                 # jacobi(3, -1, -1, 11) was nan, the polynomial is 660; SymPy too)
                 return _lmul(div(rf(add(a, ONE), n), rf(twice, n)), gegenbauer(n, add(a, HALF), x))
-        if (b == mul(MINUS_ONE, a) and not isinstance(n, Integer)
+        if (b == mul(MINUS_ONE, a) and not isinstance(n, Integer) and x != ONE and x != MINUS_ONE
+                and x.is_infinite is not True
                 and not (n.is_number and x.is_number and not _between_cuts(x))):
             # (Ferrers' function is the one between -1 and 1, infinite at the ends: in SymPy jacobi(4, 3/2,
-            # -3/2, -1) is 0, not -5/128, and jacobi(0, 1, -1, x) an error. The polynomial, below, for a degree
+            # -3/2, -1) is 0, not -5/128, jacobi(n, a, -a, 1) a product of zoo**a, and jacobi(0, 1, -1, x) an error. The polynomial, below, for a degree
             # which is a number)
             half_a = div(a, Integer(2))
             return _lmul(div(gamma(add(n, a, ONE)), gamma(add(n, ONE))), pow(add(ONE, x), half_a),
@@ -656,15 +671,19 @@ class Jacobi(DefinedFunction):
             if x == ONE:
                 return div(rf(add(a, ONE), n), factorial(n))
             if isinstance(x, Infinity) and n.is_positive:
-                if add(a, b, mul(Integer(2), n)).is_integer:
-                    raise ValueError("Error. a + b + 2*n should not be an integer.")
-                return mul(rf(add(a, b, n, ONE), n), oo)
+                # the leading coefficient is rf(a + b + n + 1, n)/(2**n*n!), which vanishes when a + b is a
+                # negative integer above -2*n - 1 (SymPy raises a ValueError for every integer a + b + 2*n)
+                total = add(a, b, n, ONE)
+                if total.is_positive is not True and add(a, b).is_integer is True:
+                    return None
+                return oo if total.is_positive is True else mul(rf(total, n), oo)
             return None
         order = _integer(n)
         if order is None:
             return None
         if order < 0:
-            raise ValueError("Cannot generate Jacobi polynomial of degree %s" % (n,))
+            # (as assoc_laguerre; SymPy raises a ValueError)
+            return _vanishing_degree(add(a, n, ONE))
         return _as_expr(_jacobi(order, a, b), x)
 
     def fdiff(self, argindex: int) -> Expr:
@@ -791,6 +810,25 @@ class Gegenbauer(DefinedFunction):
         return {'commutative': True}
 
 
+def _legendre_below_the_degree(n: int, m: int, x: Expr) -> Optional[Expr]:
+    """``assoc_legendre(n, -m, x)`` for ``0 <= n < m``, not a multiple of the
+    function of the order ``m`` (which is 0): ``((1 - x)/(1 + x))**(m/2)/m!*
+    2F1(-n, n + 1; m + 1; (1 - x)/2)`` (DLMF 14.3.1), a finite sum. SymPy
+    raises a ``ValueError``, also for the derivative of
+    ``assoc_legendre(n, -1, x)`` at ``n = 1``. The power is written ``(1 -
+    x**2)**(m/2)/(1 + x)**m``, as in the other functions."""
+    from sympy_extras.functions.combinatorial.factorials import factorial, rf
+    if x == MINUS_ONE:
+        return zoo
+    if x.is_finite is False or isinstance(x, NaN):
+        return nan if isinstance(x, NaN) else None
+    half = div(sub(ONE, x), Integer(2))
+    terms = [mul(rf(Integer(-n), Integer(k)), rf(Integer(n + 1), Integer(k)), pow(half, Integer(k)),
+                 div(ONE, mul(rf(Integer(m + 1), Integer(k)), factorial(Integer(k))))) for k in range(n + 1)]
+    return mul(pow(sub(ONE, pow(x, Integer(2))), Rational(m, 2)), pow(add(ONE, x), Integer(-m)),
+               div(ONE, factorial(Integer(m))), add(*terms))
+
+
 # PORTED FROM SYMPY: sympy/functions/special/polynomials.py:assoc_legendre
 class AssocLegendre(DefinedFunction):
     """The associated Legendre function ``assoc_legendre(n, m, x)``,
@@ -806,9 +844,13 @@ class AssocLegendre(DefinedFunction):
         from sympy_extras.functions.combinatorial.factorials import factorial
         from .gamma_functions import gamma
         n, m, x = args
-        if m.could_extract_minus_sign() and m.is_integer is not False:
+        degree, negated = _integer(n), _integer(mul(MINUS_ONE, m))
+        if degree is not None and negated is not None and degree >= 0 and negated > degree:
+            return _legendre_below_the_degree(degree, negated, x)
+        if m.could_extract_minus_sign() and m.is_integer is True:
             # (an integer order: DLMF 14.9.3 has a term in the function of the second kind for another one,
-            # where SymPy's value was wrong, or zoo at a pole of the factorials)
+            # where SymPy's value was wrong, or zoo at a pole of the factorials; an order of unknown
+            # integrality is left)
             minus_m = mul(MINUS_ONE, m)
             return _lmul(pow(MINUS_ONE, minus_m), div(factorial(add(m, n)), factorial(sub(n, m))),
                          assoc_legendre(n, minus_m, x))
@@ -820,9 +862,10 @@ class AssocLegendre(DefinedFunction):
         nn, mm = _integer(n), _integer(m)
         if nn is not None and mm is not None:
             if nn < 0:
-                raise ValueError("assoc_legendre : 1st index must be nonnegative integer (got %r)" % (n,))
-            if abs(mm) > nn:
-                raise ValueError("assoc_legendre : abs('2nd index') must be <= '1st index' (got %r, %r)" % (n, m))
+                # DLMF 14.9.5 (SymPy raises a ValueError, and the derivative in x could not be taken at n = 0)
+                return assoc_legendre(Integer(-nn - 1), m, x)
+            if mm > nn:
+                return ZERO  # the derivative of the order m of a polynomial of the degree n
             # SymPy builds the function in a dummy and substitutes x
             from sympy_extras.core.symbol import Dummy
             order = abs(mm)
@@ -895,7 +938,7 @@ class HermiteProb(OrthogonalPolynomial):
                 return oo
             return None
         if order < 0:
-            return None  # SymPy builds a ValueError without raising it: the node stays
+            return None  # (as for hermite; SymPy builds a ValueError without raising it)
         return _as_expr(_hermite_prob(order), x)
 
     def fdiff(self, argindex: int) -> Expr:

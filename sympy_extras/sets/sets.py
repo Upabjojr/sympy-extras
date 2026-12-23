@@ -48,7 +48,7 @@ from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.fuzzy import fuzzy_and, fuzzy_not, fuzzy_or
 from sympy_extras.core.logic import Boolean, BooleanLike, and_, false, not_, or_, to_boolean, true
 from sympy_extras.core.numbers import ComplexInfinity, Float, Infinity, NaN, NegativeInfinity, oo
-from sympy_extras.core.sorting import ClassKey, default_sort_key, ordered
+from sympy_extras.core.sorting import ClassKey, default_sort_key, ordered, total_key
 
 __all__ = ['Set', 'EmptySetClass', 'UniversalSetClass', 'Interval', 'RealsClass', 'FiniteSet', 'Union',
            'Intersection', 'Complement', 'Contains', 'EmptySet', 'UniversalSet', 'Reals', 'interval', 'finite_set',
@@ -286,7 +286,7 @@ def _infimum_key(s: Basic) -> tuple[float, object]:
                 z = numeric_value(infimum, 53)
                 if z is not None:
                     value = float(z.real)
-    return (value, default_sort_key(s))
+    return (value, total_key(s))
 
 
 # PORTED FROM SYMPY: sympy/sets/sets.py:EmptySet
@@ -613,7 +613,7 @@ class FiniteSet(Set):
 
     # PORTED FROM SYMPY: sympy/printing/str.py:StrPrinter._print_FiniteSet
     def _sympystr(self, printer: NodePrinter) -> str:
-        items = sorted(self._elements, key=default_sort_key)
+        items = sorted(self._elements, key=total_key)
         return '{' + ', '.join(printer.doprint(e) for e in items) + '}'
 
     def __iter__(self) -> Iterator[Expr]:
@@ -1346,7 +1346,7 @@ class PointSet(Set):
 
     # PORTED FROM SYMPY: sympy/printing/str.py:StrPrinter._print_FiniteSet
     def _sympystr(self, printer: NodePrinter) -> str:
-        items = sorted(self._points, key=default_sort_key)
+        items = sorted(self._points, key=total_key)
         return '{' + ', '.join(printer.doprint(p) for p in items) + '}'
 
     def __iter__(self) -> Iterator[Tuple]:
@@ -1452,7 +1452,7 @@ class SetOfSets(Set):
 
     # PORTED FROM SYMPY: sympy/printing/str.py:StrPrinter._print_FiniteSet
     def _sympystr(self, printer: NodePrinter) -> str:
-        items = sorted(self._elements, key=default_sort_key)
+        items = sorted(self._elements, key=total_key)
         body = ', '.join(printer.doprint(e) for e in items)
         if any(e.has(FiniteSet, PointSet, SetOfSets) for e in items):
             return 'FiniteSet(%s)' % body

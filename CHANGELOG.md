@@ -8,6 +8,108 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (polynomials, against the bug dump sympy/sympy#31289)
+
+- Square-free decomposition (`dup_sqf_list`, `DensePoly.sqf_list`): the unit
+  of the primitive part was lost over `ZZ_I` and `QQ[y]` (`-(x + 1)**2` gave
+  the content 1), and over domains of characteristic `p` other than `GF(p)`
+  the coefficients were taken for their own `p`-th roots (`x**3 + y` over
+  `GF(3)(y)`, irreducible, was the cube of `x + y`; `x**3 + a` over `GF(9)`).
+- `dup_discriminant` in a characteristic dividing the degree missed a power
+  of the leading coefficient.
+- The domain `EX` took a coefficient which vanishes only when expanded for a
+  pivot (`nan` in `DomainMatrix.rref`): `EX.from_expr` returns `0` for it.
+- `AlgebraicField.convert` identified the generators `sqrt(2)` and
+  `-sqrt(2)` of two fields with the same minimal polynomial; elements of
+  another characteristic were converted to `GF(p)` and `GF(p**n)`. Both raise
+  `ValueError`.
+- `lcm` of polynomials in several variables has a positive leading
+  coefficient (`lcm(-x - y, x)` is `x**2 + x*y`; SymPy keeps the sign of the
+  product). `Poly(x).exquo(Poly(2, x))` has the domain `QQ`.
+- `Poly(e, x**2)`: a generator which is a power takes the other powers of its
+  base (`Poly(x**4, x**2)` has degree 2, `x` is the square of `sqrt(x)`);
+  `x**3` raises `PolynomialError`.
+- The gcd of sparse polynomials in several variables over `GF(p)` and number
+  fields, conversions such as `x/2` from `ZZ(x)` to `QQ[x]`, `ZZ_I.lcm(0, 0)`
+  and the integral over `GF(p)` of a polynomial with a zero coefficient
+  raised.
+- **Breaking:** `GF(n)` for a composite `n`, a `PolyRing` with a monomial
+  order below `1` (local orders, whose divisions do not end) and
+  `dup_zz_cyclotomic_poly(0)` raise `ValueError`.
+
+### Fixed (the bugs of sympy/sympy#31279 in the core)
+
+- A substitution captured bound variables: `Lambda(x, x*y).subs(y, x)`,
+  `Integral(x*y, x, 0, 1).subs(y, x)` and the same of `Sum`, `Product`,
+  `Limit`, `ForAll`, `ConditionSet`, `ImageSet`, `SeqFormula`, `RootSum`,
+  `IndexedRoot` had the free
+  `x` bound. The bound variable is renamed to a dummy first.
+  `Lambda((x, y), x + 2*y)(y, x)` was `3*x`. `as_dummy`, `dummy_eq`,
+  `has_xfree` and `iterfreeargs` know which parts are outside of the scope.
+- `N(elliptic_f(2, 1))` and other infinite values were `0.0`: the expression
+  is left as it is.
+- Numbers: `Float(36)//Float(0.1)` was 360; a quotient with a float is
+  rounded once; `int`, `math.floor`, `math.ceil` and `round` of a constant
+  within `10**-16` of an integer or of a tie; the side of a cut chosen by the
+  rounding error of a part which is 0 (`sqrt(-I*I**(-1 + I))`); sums whose
+  terms cancel (`Sum((-100)**n/factorial(n), (n, 0, oo)).evalf()`).
+- `lt(r, r + 1)` was true and `eq(r, r + 1)` false for an extended real `r`
+  (`r` may be `oo`), in `ask`, `refine` and `simplify` too; `Mod(I, 2)` was
+  real; `(f(oo) - oo).subs(oo, y)` was `f(y) - oo`.
+- `O(log(x)/x).getn()` was 1 and series with logarithms lost terms;
+  `lseries` of `sin(x)**2 + cos(x)**2` did not end; `equals` said that a sum
+  or an integral which is 0 is not; `atan2(x, x).is_constant()` was true;
+  the leading term of a `Subs` was in its bound variable.
+- Sums and products whose arguments differ only in the assumptions of a
+  function or in the exclusions of a `Wild` depended on the order.
+
+### Changed
+
+- `Subs` puts its points in at once (`Subs(x, (x, y), (y, z)).doit()` is
+  `y`), as its derivative and its equality have it; SymPy's is sequential,
+  and the conversion renames the variables.
+- `Symbol` and `Dummy` refuse contradictory assumptions with a `ValueError`,
+  as in SymPy; a real number which is not irrational is rational.
+- `is_polynomial`, `is_rational_function` and `is_algebraic_expr` return
+  `False` instead of `None` for a function; `AlgebraicNumber` reduces its
+  coefficients; `igcdex`, `mod_inverse`, `integer_nthroot`, `integer_log`
+  and `num_digits` raise `TypeError` for what is no integer;
+  `Derivative(e, x, f(x), x)` raises `TypeError`; `vectorize()` maps over
+  every argument.
+
+### Fixed (findings of sympy/sympy#31281 in the functions)
+
+- Series and leading terms of the inverse trigonometric and hyperbolic
+  functions on their cuts, at their branch points and at 0 and infinity
+  (the correction of the cut twice, or the one of the other side); leading
+  terms of the hyperbolic functions at the multiples of `I*pi/2`; `LambertW`
+  below its cut and on the other branches; `asinh(x).rewrite('atanh')` for
+  `abs(im(x)) > 1`; `sinc(n*pi/2)` for an integer `n`.
+- `Min` and `Max` dropped arguments which can be the extremum.
+- Facts: `LambertW`, `exp` and `log` at infinite arguments, a `Piecewise`
+  whose conditions leave something out, `Heaviside` with a value at 0,
+  `zeta`, `erfi`, the Fresnel integrals, the Airy functions, `polygamma`.
+- `DiracDelta` expanded over the real roots which are no radicals; the
+  rewriting of `DiracDelta`, `Heaviside` and `SingularityFunction` in each
+  other for an argument with a slope or several roots, and their leading
+  terms on either side; `LeviCivita` of indices with gaps.
+- `zeta(oo, a)`, `riemann_xi(-2*n)`, `lerchphi` at `z = 0`, `erfinv` and
+  `erfcinv` next to the ends of their domains, the Fresnel integrals and
+  `erf`, `erfc` and `erfi` at infinite arguments other than `c*x`.
+- Bessel functions: the conjugates of `hn1` and `hn2`, leading terms at a
+  negative integer order, the expansion at `oo` for a symbolic order, the
+  functions of the second kind meromorphic at 0, `yn` on the other sheets,
+  `besseli(nu, oo + oo*I)`.
+- Gauss's formula for `hyper` where the series diverges or ends; the
+  derivative of a `meijerg` in a parameter without partner; the conjugates
+  of `mathieus` and `mathieusprime` on the cut.
+- `lowergamma(a, 0)` for `re(a) <= 0`, `polygamma(n, oo)` for `n < 0`,
+  `polygamma.rewrite('harmonic')`; `assoc_legendre` of a negative order which
+  is no integer, `assoc_laguerre` with a negative integer parameter, `jacobi`
+  at `oo`, the derivatives of the orthogonal polynomials at the degree 0.
+- `rf` and `ff` rewritten as `gamma` have the condition `re(x) > 0` for an
+  `x` not known to be real.
+
 ### Fixed (known leftovers, round k7)
 
 - Linear ODEs with constant coefficients had no case at a double

@@ -59,8 +59,8 @@ def test_values_match_sympy() -> None:
             try:
                 theirs = g(so, sz)
             except ValueError:
-                with pytest.raises(ValueError):
-                    f(order, z)
+                # hermite of a negative degree is left (sympy/sympy#31281, G19 and G20)
+                assert f is hermite and str(f(order, z)) == 'hermite(%s, %s)' % (order, z), (f, order, z)
                 continue
             if z in (oo, -oo) and kept_at_infinity(f(order, z), theirs):
                 assert order.is_positive is not True, (f.__name__, order, z)
@@ -79,7 +79,10 @@ def test_values_match_sympy() -> None:
                     different.append(('assoc_laguerre', str(k), str((alpha, z)), str(ours), str(theirs)))
     for z in [Integer(0), oo, -oo, x]:
         ours, theirs = assoc_laguerre(m, a, z), sympy.assoc_laguerre(sympy_value(m), sympy_value(a), sympy_value(z))
-        if not same(ours, theirs):
+        if z == 0:
+            # equal but for a negative integer a (sympy/sympy#31281, G6: SymPy has binomial(a + m, a))
+            assert str(ours) == 'binomial(a + m, m)'
+        elif not same(ours, theirs):
             different.append(('assoc_laguerre', 'm', str(z), str(ours), str(theirs)))
     assert not different, different[:20]
 
@@ -188,13 +191,22 @@ def test_jacobi_gegenbauer_assoc_legendre_hermite_prob_match_sympy() -> None:
     def check(name: str, ours: Callable[[], Expr], theirs: Callable[[], sympy.Basic]) -> None:
         try:
             expected = theirs()
-        except ValueError:
+        except ValueError as error:
+            if name == 'jacobi' and 'a + b + 2*n' in str(error):
+                # sympy/sympy#31281 (G16): oo, or the node where the leading coefficient may vanish
+                assert ours() == oo or 'jacobi(' in str(ours()) or not ours().has(oo), str(ours())
+                return
+            if name == 'assoc_legendre' and "'2nd index'" in str(error):
+                # G19, see test_sympy_issue_31281.test_assoc_legendre_with_an_order_beyond_the_degree
+                return
             with pytest.raises(ValueError):
                 ours()
             return
         value = ours()
-        if kept_at_infinity(value, expected):
+        if kept_at_infinity(value, expected) or value == oo and str(expected).startswith('oo*RisingFactorial('):
             return
+        if name == 'assoc_legendre' and expected is sympy.nan:
+            return  # see test_sympy_issue_31281.test_assoc_legendre_with_an_order_beyond_the_degree
         if 'zoo' in str(expected) and ('gegenbauer(' in str(value) or '(-1)**' in str(value)) and value != zoo:
             return  # sympy/sympy#31275 (V107), see test_gegenbauer_at_minus_one
         if name == 'hermite_prob' and 'sqrt(pi)/gamma' in str(expected) and '2**' in str(value):
@@ -219,8 +231,11 @@ def test_jacobi_gegenbauer_assoc_legendre_hermite_prob_match_sympy() -> None:
                 # SymPy's rf(0, n)/rf(-1, n)*gegenbauer(...) is nan: the polynomial here, see
                 # test_jacobi_with_parameters_at_the_poles_of_the_gamma_functions
                 continue
-            if beta == -alpha and alpha != 0 and (order.is_Number or not alpha.is_integer and alpha.is_number):
-                continue  # SymPy's form in assoc_legendre, see test_jacobi_of_opposite_parameters
+            if beta == -alpha and alpha != 0:
+                # SymPy's form in assoc_legendre, reflected also for an order which may be no integer (G1 of
+                # sympy/sympy#31281); see test_jacobi_of_opposite_parameters and
+                # test_sympy_issue_31281.test_jacobi_of_opposite_symbolic_parameters
+                continue
             check('jacobi', lambda: jacobi(order, alpha, beta, z), lambda: sympy.jacobi(so, sa, sbeta, sz))
     for degree, order2, z in itertools.product(orders, [Integer(k) for k in range(-3, 4)] + [m, -m, p], points):
         sd, so2, sz = sympy_value(degree), sympy_value(order2), sympy_value(z)

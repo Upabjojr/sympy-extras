@@ -598,6 +598,9 @@ def _gamma_zeta_rules() -> dict[RuleKey, Rule]:
         if n.is_integer:
             if n.is_zero:
                 return harmonic(z - 1) - EulerGamma
+            if not n.is_positive:
+                # (SymPy goes on: the factorial has a pole at -2, and zeta(n + 1) one at n = 0)
+                return None
             return minus_one**(n + 1) * factorial(n) * (zeta(n + 1) - harmonic(z - 1, n + 1))
         return None
 

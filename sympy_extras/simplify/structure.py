@@ -126,6 +126,7 @@ from sympy_extras._timeout import attempt
 from sympy_extras.assumptions.ask import Assumptions, ask
 from sympy_extras.assumptions.facts import element as member
 from sympy_extras.core.add import Add, add
+from sympy_extras.core.assumptions import is_consistent
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.logic import And, Boolean, BooleanTrue, or_, to_boolean
@@ -1390,7 +1391,8 @@ class ElementaryTower:
         reals: dict[Basic, Basic] = {}
         back: dict[Basic, Basic] = {}
         for symbol in symbols:
-            dummy = Dummy(symbol.name, **{**symbol.assumptions0, 'real': True})
+            known = {**symbol.assumptions0, 'real': True}
+            dummy = Dummy(symbol.name, **known if is_consistent(known) else {'real': True})
             reals[symbol] = dummy
             back[dummy] = symbol
 

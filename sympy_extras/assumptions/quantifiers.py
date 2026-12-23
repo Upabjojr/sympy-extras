@@ -27,7 +27,7 @@ Examples
 """
 from __future__ import annotations
 
-from typing import Final, Iterable, Union
+from typing import Final, Iterable, Mapping, Union
 
 from sympy_extras.core.basic import Basic, NodePrinter
 from sympy_extras.core.containers import Tuple
@@ -138,6 +138,10 @@ class Quantifier(Boolean):
             "(%s)" % ", ".join(printer.doprint(x) for x in variables)
         return "%s(%s, %s)" % (type(self).__name__, v, printer.doprint(self._formula))
 
+    def _rename_bound(self, rule: Mapping[Basic, Basic]) -> Basic:
+        variables = Tuple(*[rule.get(v, v) for v in self._variables])
+        return self._rebuild((variables, self._formula._xreplace_evaluated(rule)))
+
     def _rebuild(self, args: tuple[Basic, ...]) -> Basic:
         variables, formula = args
         if not isinstance(variables, Tuple):
@@ -155,6 +159,10 @@ class Quantifier(Boolean):
             return new
         if old in self._variables:
             return self
+        # (Exists(x, x > y) at y = x + 1 is Exists(_x, _x > x + 1), true)
+        safe = self._without_capture(old, new)
+        if safe is not self:
+            return safe._subs(old, new)
         return type(self)(self._variables, to_boolean(self._formula._subs(old, new)))
 
     def simplify(self) -> Basic:

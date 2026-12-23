@@ -36,7 +36,8 @@ def iterargs(node: Basic) -> Iterator[Basic]:
 
 def iterfreeargs(node: Basic) -> Iterator[Basic]:
     """The nodes of the tree in breadth first order, skipping the
-    arguments which contain a symbol bound by their parent.
+    arguments which contain a symbol bound by their parent (the bounds of
+    an integral are not in the scope of its variable).
 
     Examples
     ========
@@ -51,8 +52,7 @@ def iterfreeargs(node: Basic) -> Iterator[Basic]:
     while queue:
         current = queue.pop(0)
         yield current
-        bound = set(current.bound_symbols)
-        for a in current.args:
+        for a, bound in current._scopes():
             if bound and (a.free_symbols & bound or any(s in a.atoms() for s in bound)):
                 continue
             queue.append(a)

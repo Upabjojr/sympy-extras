@@ -69,7 +69,7 @@ class Symbol(AtomicExpr, Boolean):
         return self
 
     def __init__(self, name: str, **assumptions: bool) -> None:
-        from .assumptions import PREDICATES, closure
+        from .assumptions import PREDICATES, closed_consistently, closure
         if not isinstance(name, str):
             raise TypeError("the name of a symbol is a string, got %r" % (name,))
         for k in assumptions:
@@ -78,6 +78,11 @@ class Symbol(AtomicExpr, Boolean):
         self.name: Final[str] = name
         self._given: Final[Assumptions] = tuple(sorted((k, bool(v)) for k, v in assumptions.items()))
         closed = closure(dict(self._given))
+        if len(self._given) > 1 and not closed_consistently(closed):
+            # (as SymPy's InconsistentAssumptions, a ValueError: the
+            # symbol was built, positive and negative)
+            raise ValueError("inconsistent assumptions of %s: %s" % (
+                name, ', '.join('%s=%s' % a for a in self._given)))
         closed.setdefault('commutative', True)
         self._assumptions: Final[Assumptions] = tuple(sorted(closed.items()))
         Basic.__init__(self)
@@ -270,14 +275,19 @@ class Wild(Symbol):
 
     is_Wild = True
 
-    def __init__(self, name: str, exclude: Iterable[Basic] = (), properties: Iterable[WildProperty] = (),
+    def __init__(self, name: str, exclude: Iterable[Union[Basic, int, float, Fraction]] = (), properties: Iterable[WildProperty] = (),
                  **assumptions: bool) -> None:
-        self.exclude: Final[tuple[Basic, ...]] = tuple(exclude)
+        from .sympify import sympify
+        self.exclude: Final[tuple[Basic, ...]] = tuple(sympify(e) for e in exclude)
         self.properties: Final[tuple[WildProperty, ...]] = tuple(properties)
         Symbol.__init__(self, name, **assumptions)
 
     def _compare_content(self) -> tuple[CompareItem, ...]:
-        return Symbol._compare_content(self) + (0, 0)  # SymPy adds the exclusions and the properties
+        from .printing import srepr
+        # SymPy adds the exclusions and the properties: two wilds which are
+        # not equal are not tied (their sum depended on the order)
+        return Symbol._compare_content(self) + (
+            '\0'.join(srepr(e) for e in self.exclude), '\0'.join('%r %d' % (p, id(p)) for p in self.properties))
 
     def __hash__(self) -> int:
         return hash((self.name, self.exclude, self.properties, self._assumptions))

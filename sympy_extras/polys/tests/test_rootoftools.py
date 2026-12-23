@@ -7,6 +7,7 @@ from sympy_extras.core import I, Lambda, Rational, sqrt
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.functions import log
+from sympy_extras.polys.cad.indexedroot import IndexedRoot
 from sympy_extras.polys.domains.expressiondomain import EX
 from sympy_extras.polys.rootoftools import RootSum, root_sum
 
@@ -98,3 +99,28 @@ def test_function_with_a_linear_denominator() -> None:
                      (1/((x - t)*(x + t)), lambda r: 1/(mpmath.mpf(25)/49 - r**2))):
         value = numeric_value(root_sum(q, Lambda(t, g), t).subs(x, Rational(5, 7)), 53)
         assert value is not None and abs(complex(value) - complex(sum(exact(r) for r in roots))) < 1e-10, g
+
+
+def test_substitution_does_not_capture_the_bound_variables() -> None:
+    # RootSum(x**3 + x + 3, Lambda(x, x*y), x).subs(y, x) was -2, the sum of the squares of the roots
+    # (sympy/sympy#31279, F7): the sum of the roots times the free x is 0
+    f, x, y = t**3 + 2*t**2 + t + 3, Symbol('x'), Symbol('y')
+    s = RootSum(f, Lambda(t, t*y), t)
+    assert s.subs(y, t) == s.subs(y, x).subs(x, t) == -2*t
+    # the variable of the function, other than the one of the polynomial
+    assert RootSum(f, Lambda(x, x*y), t).subs(y, x) == -2*x
+    # a coefficient of the polynomial
+    p = RootSum(t**3 + y*t**2 + 1, Lambda(t, log(1 + t**2)), t)
+    q = p.subs(y, t)
+    assert q.free_symbols == {t}
+    left, right = numeric_value(q.subs(t, 2), 53), numeric_value(p.subs(y, 2), 53)
+    assert left is not None and right is not None and abs(left - right) < 1e-12
+    # the bound variable itself is left alone
+    assert p.subs(t, 5) == p
+
+
+def test_indexed_root_substitution_does_not_capture_its_variable() -> None:
+    x, y = Symbol('x'), Symbol('y')
+    r = IndexedRoot(y**3 + x*y - 1, y, 0).subs(x, y)
+    assert r.free_symbols == {y}
+    assert r.subs(y, 1) == IndexedRoot(y**3 + x*y - 1, y, 0).subs(x, 1)

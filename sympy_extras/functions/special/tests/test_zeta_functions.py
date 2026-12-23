@@ -42,6 +42,8 @@ def test_zeta_and_eta_match_sympy() -> None:
         for b in points():
             if b == oo and a != oo and a != nan:
                 continue  # (0 for every order in SymPy: test_hurwitz_zeta_at_infinity)
+            if a == oo and b != 1 and b != nan:
+                continue  # (1 for every b in SymPy: sympy/sympy#31281, Z1)
             sb = sympy_value(b)
             cases.append((zeta(a, b), sympy.zeta(sa, sb)))
             if a.is_positive and b.is_integer and b.is_nonpositive:

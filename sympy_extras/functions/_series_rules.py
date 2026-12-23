@@ -79,14 +79,14 @@ def _lambertw(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> O
     from sympy_extras.functions.elementary.exponential import exp
     from sympy_extras.functions.elementary.integers import ceiling
     if len(f.args) != 1:
-        return _generic(f, x, n, logx, cdir)
+        return _lambertw_on_cut(f, _arg(f, 1), x, n, logx, cdir)
     at = _limit0(_arg(f), x)
     if at.is_zero is not True:
         # not SymPy's, which takes the series in powers of the argument here too: LambertW(x + 1) had the
         # constant term 97/24, and LambertW(x - exp(-1)) + 1 the limit 1 at 0
         if (at + exp(Integer(-1))).is_zero is True:
             return _lambertw_at_branch_point(_arg(f), x, n, logx, cdir)
-        return _generic(f, x, n, logx, cdir)
+        return _lambertw_on_cut(f, ZERO, x, n, logx, cdir)
     arg = _arg(f).nseries(x, n=n, logx=logx)
     lt = arg.as_leading_term(x, logx=logx)
     # not SymPy's, which takes the exponent of a power only: the leading term I*sqrt(x) (a product) counted
@@ -112,6 +112,24 @@ def _factorial(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> 
     if at.is_integer is True and at.is_negative is True:
         return _ns(gamma(_arg(f) + 1), x, n, logx, cdir)
     return _generic(f, x, n, logx, cdir)
+
+
+def _lambertw_on_cut(f: Expr, k: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Optional[Expr]:
+    """The Taylor series at a regular point, of the branch which continues
+    ``LambertW(a, k)`` from the side ``cdir`` when ``a`` starts on the cut
+    (SymPy: of the branch ``k`` from both sides)."""
+    from sympy_extras.functions._leading_terms import lambertw_branch
+    from sympy_extras.functions.elementary.exponential import LambertW
+    expanded = f.expand()
+    if expanded != f:
+        return _ns(expanded, x, n, logx, cdir)
+    arg0 = _e(_arg(f).subs(x, ZERO))
+    if k.has(x) or arg0.is_finite is False:
+        return _generic(f, x, n, logx, cdir)
+    branch = lambertw_branch(_arg(f), k, arg0, x, cdir)
+    if branch == k:
+        return _generic(f, x, n, logx, cdir)
+    return _generic(LambertW(_arg(f), branch) if branch.is_zero is not True else LambertW(_arg(f)), x, n, logx, cdir)
 
 
 def _lambertw_at_branch_point(a: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Optional[Expr]:
@@ -406,20 +424,14 @@ def _offset_li(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> 
 
 # PORTED FROM SYMPY: sympy/functions/special/singularity_functions.py:SingularityFunction._eval_nseries
 def _singularity(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Optional[Expr]:
+    from sympy_extras.functions._leading_terms import singularity_positive
     z, a, p = _arg(f), _arg(f, 1), _arg(f, 2)
-    shift = _e((z - a).subs(x, ZERO))
-    if p.is_negative is True:
+    if p.is_negative is True and p.is_integer is True:
         return ZERO
-    if shift.is_zero is True:
-        # at the singular point the side decides (see the leading term)
-        from sympy_extras.functions._leading_terms import singularity_side_positive
-        if not singularity_side_positive(z - a, x, cdir):
-            return ZERO
-        return Integer(1) if p.is_zero is True else _ns((z - a)**p, x, n, logx, cdir)
-    if shift.is_positive is True:
-        # SymPy passes the exponent as the order (its n is rebound): fixed
-        return _ns((z - a)**p, x, n, logx, cdir)
-    return ZERO
+    if not singularity_positive(f, x, cdir):
+        return ZERO
+    # (SymPy passes the exponent as the order, its n is rebound)
+    return Integer(1) if p.is_zero is True else _ns((z - a)**p, x, n, logx, cdir)
 
 
 # PORTED FROM SYMPY: sympy/functions/special/elliptic_integrals.py:elliptic_k._eval_nseries and elliptic_e._eval_nseries

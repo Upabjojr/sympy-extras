@@ -387,12 +387,18 @@ class Exp(DefinedFunction):
     def _eval_facts(self) -> dict[str, bool]:
         arg = facts_of(self.args[0])
         facts: dict[str, bool] = {'commutative': True}
-        # exp is zero only at -oo (SymPy's _eval_is_zero)
-        facts['zero'] = isinstance(self.args[0], NegativeInfinity)
+        # exp is zero only at -oo; not decided for an extended real argument which may be -oo (SymPy has
+        # False, and exp(e) > 0, for it). A symbol without assumptions counts as finite here
+        at_infinity = isinstance(self.args[0], NegativeInfinity)
+        above = bool(arg.get('finite')) or bool(arg.get('extended_nonnegative'))
+        if at_infinity or above or not arg.get('extended_real'):
+            facts['zero'] = at_infinity
         if arg.get('extended_real'):
             facts['extended_real'] = True
-            if not isinstance(self.args[0], NegativeInfinity):
+            if above:
                 facts['extended_positive'] = True
+            else:
+                facts['extended_nonnegative'] = True
         if arg.get('real'):
             facts.update(real=True, positive=True)
         if arg.get('finite'):
@@ -691,7 +697,8 @@ class Log(DefinedFunction):
         facts: dict[str, bool] = {'commutative': True}
         if a.get('extended_positive') is True:
             facts['extended_real'] = True
-        elif a.get('extended_positive') is False:
+        elif a.get('extended_positive') is False and (a.get('finite') or a.get('extended_real') is False):
+            # (not SymPy's, for every argument which is not positive: log(-oo) is oo)
             facts['extended_real'] = False
         if a.get('positive') and a.get('finite'):
             facts['real'] = True
@@ -911,7 +918,7 @@ class LambertW(DefinedFunction):
         if k.is_zero:
             if shifted.is_positive:
                 real = True
-            elif shifted.is_nonpositive:
+            elif shifted.is_negative:  # (not at -1/E, where the value is -1)
                 real = False
             # (not SymPy's, which decides LambertW(1) > 0 by a numerical value)
             if x.is_positive:
@@ -919,18 +926,26 @@ class LambertW(DefinedFunction):
             elif real and x.is_negative:
                 facts['extended_negative'] = True
         elif add(k, Integer(1)).is_zero:
-            if x.is_negative and shifted.is_positive:
+            # real on [-1/E, 0) and -oo at 0 (SymPy's conditions are the opposite ones, False for every
+            # negative x)
+            if x.is_negative and shifted.is_nonnegative:
                 real = True
-            elif x.is_nonpositive or shifted.is_nonnegative:
+            elif x.is_positive or shifted.is_negative:
                 real = False
         elif _fuzzy_not(k.is_zero) and _fuzzy_not(add(k, Integer(1)).is_zero):
             if x.is_extended_real:
-                real = False
+                if x.is_zero is False:
+                    real = False
+                else:
+                    facts['real'] = False  # (-oo at 0)
         if real is not None:
             facts['extended_real'] = real
         a = facts_of(x)
-        if a.get('finite') is not None:
-            facts['finite'] = a['finite']
+        if k.is_zero or a.get('zero') is False:
+            if a.get('finite') is not None:
+                facts['finite'] = a['finite']
+        elif a.get('zero') and _fuzzy_not(k.is_zero):
+            facts['finite'] = False
         if len(self.args) == 1:
             if a.get('zero') is not None:
                 facts['zero'] = a['zero']

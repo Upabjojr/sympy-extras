@@ -39,7 +39,7 @@ port of SymPy's ``evalf_integral``).
 from __future__ import annotations
 
 from fractions import Fraction
-from typing import Final, Optional
+from typing import Final, Iterable, Mapping, Optional
 
 import mpmath
 
@@ -102,6 +102,24 @@ class Integral(Expr):
         lower, upper = self._bounds
         return (self._function.free_symbols - {self._variable}) | lower.free_symbols | upper.free_symbols
 
+    @property
+    def bound_symbols(self) -> tuple[Symbol, ...]:
+        """The variable of a definite integral (an indefinite one is a
+        function of its variable)."""
+        return () if self._bounds is None else (self._variable,)
+
+    def _rename_bound(self, rule: Mapping[Basic, Basic]) -> Basic:
+        # (the bounds are outside of the scope of the variable)
+        if self._bounds is None:
+            return self
+        f, v = self._function._xreplace_evaluated(rule), rule.get(self._variable, self._variable)
+        return Integral._rebuild(self, (f, v, *self._bounds))
+
+    def _scopes(self) -> Iterable[tuple[Basic, frozenset[Symbol]]]:
+        inside, outside = frozenset(self.bound_symbols), frozenset[Symbol]()
+        parts: list[tuple[Basic, frozenset[Symbol]]] = [(self._function, inside), (self._variable, inside)]
+        return parts + [(bound, outside) for bound in self._bounds or ()]
+
     @staticmethod
     def _checked(args: tuple[Basic, ...]) -> tuple[Expr, Symbol, Optional[Expr], Optional[Expr]]:
         if len(args) == 2:
@@ -144,6 +162,9 @@ class Integral(Expr):
         # x).subs(x, y) is Integral(f, (x, y)), which is not kept here)
         if self == old:
             return new
+        safe = self._without_capture(old, new)
+        if safe is not self:
+            return safe._subs(old, new)
         f: Basic = self._function if old == self._variable else self._function._subs(old, new)
         if self._bounds is None:
             if old == self._variable or f is self._function:

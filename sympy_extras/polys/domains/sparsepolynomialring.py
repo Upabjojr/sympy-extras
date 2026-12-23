@@ -129,10 +129,28 @@ class SparsePolynomialRing(Domain[PolyElement[T]], Generic[T]):
     def canonical_unit(self, a: PolyElement[T]) -> PolyElement[T]:
         """``-1`` when the leading coefficient is negative, ``1`` otherwise
         (SymPy's ``Domain.canonical_unit`` of the leading coefficient, over
-        ``QQ`` too)."""
-        if a.terms and self.ground.is_negative(a.LC):
-            return -self.one
-        return self.one
+        ``QQ`` too); over a domain without an order the canonical unit of
+        the leading coefficient (its inverse over ``GF(p)``)."""
+        if not a.terms:
+            return self.one
+        if self.ground.is_ordered:
+            return -self.one if self.ground.is_negative(a.LC) else self.one
+        return self.ring.ground(self.ground.canonical_unit(a.LC))
+
+    def _canonical(self, a: PolyElement[T]) -> PolyElement[T]:
+        unit = self.canonical_unit(a)
+        return a if self.is_one(unit) else a * unit
+
+    def derivations(self, a: PolyElement[T]) -> list[PolyElement[T]]:
+        K = self.ground
+        columns = {m: K.derivations(c) for m, c in a.terms.items()}
+        count = len(K.derivations(K.zero))
+        return [a.diff(i) for i in range(len(self.names))] + [
+            self.ring.from_dict({m: column[j] for m, column in columns.items()}) for j in range(count)]
+
+    def pth_root(self, a: PolyElement[T]) -> PolyElement[T]:
+        p = self.characteristic
+        return self.ring.from_dict({tuple(e//p for e in m): self.ground.pth_root(c) for m, c in a.terms.items()})
 
     # -- dense views
 
@@ -191,9 +209,9 @@ class SparsePolynomialRing(Domain[PolyElement[T]], Generic[T]):
         if not a.terms and not b.terms:
             return self.zero
         if not a.terms:
-            return b if self.is_nonnegative(b) else -b
+            return self._canonical(b)
         if not b.terms:
-            return a if self.is_nonnegative(a) else -a
+            return self._canonical(a)
         if len(a.terms) == 1:
             return self._gcd_monomial(a, b)
         if len(b.terms) == 1:
@@ -222,13 +240,15 @@ class SparsePolynomialRing(Domain[PolyElement[T]], Generic[T]):
     # PORTED FROM SYMPY: sympy/polys/rings.py:PolyElement.lcm
     def lcm(self, a: PolyElement[T], b: PolyElement[T]) -> PolyElement[T]:
         """SymPy's ``PolyElement.lcm``: ``f g / gcd(f, g)`` of the
-        primitive parts times the lcm of the contents."""
+        primitive parts times the lcm of the contents, with the canonical
+        unit (a positive leading coefficient over ``ZZ``; SymPy's has the
+        sign of the product)."""
         if not a.terms or not b.terms:
             return self.zero
         ca, pa = self.primitive(a)
         cb, pb = self.primitive(b)
         c = self._ground_lcm(ca, cb)
-        return (pa * pb).exquo(self.gcd(pa, pb)).mul_ground(c)
+        return self._canonical((pa * pb).exquo(self.gcd(pa, pb)).mul_ground(c))
 
     # PORTED FROM SYMPY: sympy/polys/rings.py:PolyElement.cancel (a ground domain without an associated ring)
     def cancel(self, f: PolyElement[T], g: PolyElement[T]) -> tuple[PolyElement[T], PolyElement[T]]:
@@ -242,18 +262,21 @@ class SparsePolynomialRing(Domain[PolyElement[T]], Generic[T]):
 
     def _canonical_denominator(self, p: PolyElement[T], q: PolyElement[T]) -> tuple[PolyElement[T], PolyElement[T]]:
         # SymPy multiplies by the canonical unit of q: -1 for a negative leading coefficient
-        if q.terms and self.ground.is_negative(q.LC):
-            return -p, -q
-        return p, q
+        unit = self.canonical_unit(q)
+        return (p, q) if self.is_one(unit) else (p * unit, q * unit)
 
     def from_int(self, n: int) -> PolyElement[T]:
         return self.ring.from_int(n)
 
     def convert(self, a: U, K: Domain[U]) -> PolyElement[T]:
-        if isinstance(K, SparsePolynomialRing) and K == self and isinstance(a, PolyElement):
+        from .sparsefractionfield import SparseFracElement, SparseFractionField
+        if isinstance(K, SparsePolynomialRing) and K.names == self.names and isinstance(a, PolyElement):
             return self.ring.from_dict({m: self.ground.convert(c, K.ground) for m, c in a.terms.items()})
         if isinstance(K, IntegerRing) and isinstance(a, int):
             return self.from_int(a)
+        if isinstance(K, SparseFractionField) and K.names == self.names and isinstance(a, SparseFracElement):
+            # x/2 of ZZ(x) is an element of QQ[x]: divided in this ring
+            return self.exquo(self.convert(a.numer, K.ring), self.convert(a.denom, K.ring))
         return self.ring.ground(self.ground.convert(a, K))
 
     def to_expr(self, a: PolyElement[T]) -> Expr:
@@ -514,6 +537,6 @@ class IteratedPolynomialRing(SparsePolynomialRing[T]):
         g = b if K.is_one(gc) else b.exquo(self._embed_params(gc))
         c = K.lcm(fc, gc)
         h = (f * g).exquo(self.gcd(f, g))
-        if self.n_gens == 1:
-            c = c * K.canonical_unit(self.ground_LC(h))
+        # SymPy normalises the sign for one variable only
+        c = c * K.canonical_unit(self.ground_LC(h) * c)
         return h * self._embed_params(c)

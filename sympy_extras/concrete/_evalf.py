@@ -69,6 +69,14 @@ _DIRECT_TERMS = 2
 _MOST_DIRECT = 4000
 
 
+#: the most times a hypergeometric sum is summed again with more bits
+#: because its terms cancel (one repetition is enough unless the sum is 0)
+_CANCELLATIONS = 6
+#: the bits by which the error counted for such a sum may exceed the last
+#: one asked for (:func:`evalf_sum` asks for ten more than it needs)
+_GUARD = 8
+
+
 def _integer_coefficients(e: Expr, n: Symbol) -> Optional[list[int]]:
     """The coefficients of the polynomial ``e`` in ``n``, highest degree
     first, when they are integers."""
@@ -107,32 +115,50 @@ def _factorial_rate_sum(expr: Expr, num: Expr, den: Expr, n: Symbol, prec: int) 
     has numerical coefficients and a denominator of higher degree (a
     convergence like a power of ``1/n!``), term by term at ``prec`` bits;
     ``None`` otherwise."""
-    from sympy_extras.core.evalf import numeric_value
     p, q = _degree(num, n), _degree(den, n)
     if p is None or q is None or q <= p:
         return None
     first = expr.subs(n, Integer(0))
     if not isinstance(first, Expr):
         return None
-    with working_precision(prec + 20):
-        term = numeric_value(first, prec + 20)
+    work = prec + 20
+    total: Optional[mpmath.mpf] = None
+    for _ in range(_CANCELLATIONS):
+        total, lost = _factorial_rate_value(first, num, den, n, work)
+        if total is None or lost <= work - prec - 10:
+            break
+        # the terms cancel: summed again with the bits they lose
+        work = prec + 20 + lost
+    return total
+
+
+def _factorial_rate_value(first: Expr, num: Expr, den: Expr, n: Symbol, prec: int
+                          ) -> tuple[Optional[mpmath.mpf], int]:
+    """The sum of :func:`_factorial_rate_sum` at ``prec`` bits and the
+    number of leading bits lost by the cancellation of its terms."""
+    from sympy_extras.core.evalf import numeric_value
+    with working_precision(prec):
+        term = numeric_value(first, prec)
         if term is None or mpmath.im(term) != 0 or term == 0:
-            return None
+            return None, 0
         total = mpmath.mpf(mpmath.re(term))
         current = total
+        largest = abs(total)
         bound = mpmath.mpf(5) * mpmath.mpf(2) ** (-prec)
         k = 1
-        while abs(current) > bound:
+        while abs(current) > bound*max(abs(total), mpmath.ldexp(largest, -prec)):
             a, b = num.subs(n, Integer(k - 1)), den.subs(n, Integer(k - 1))
             if not (isinstance(a, Expr) and isinstance(b, Expr)):
-                return None
-            va, vb = numeric_value(a, prec + 20), numeric_value(b, prec + 20)
+                return None, 0
+            va, vb = numeric_value(a, prec), numeric_value(b, prec)
             if va is None or vb is None or vb == 0 or mpmath.im(va) != 0 or mpmath.im(vb) != 0:
-                return None
+                return None, 0
             current = current * mpmath.re(va) / mpmath.re(vb)
             total += current
+            largest = max(largest, abs(current))
             k += 1
-        return +total
+        lost = max(int(mpmath.mag(largest)) - int(mpmath.mag(total)), 0) if total != 0 else prec
+        return +total, lost
 
 
 def _horner(coeffs: list[int], k: int) -> int:
@@ -206,16 +232,31 @@ def hypsum(expr: Expr, n: Symbol, start: int, prec: int) -> Optional[mpmath.mpf]
         return None
     tp, tq = eterm.p, eterm.q
     if h > 0 or (g is not None and abs(g) > 1):
-        # direct summation if geometric or faster (fixed point, as SymPy)
-        term = (tp << prec) // tq
-        s = term
-        k = 1
-        while abs(term) > 5:
-            term *= _horner(numer, k - 1)
-            term //= _horner(denom, k - 1)
-            s += term
-            k += 1
-        return mpmath.mpf(s) * mpmath.mpf(2) ** (-prec)
+        # direct summation if geometric or faster (fixed point, as SymPy);
+        # the error of the sum is counted, and the summation repeated with
+        # the bits which the terms have lost by cancelling: the sum of
+        # (-100)**n/n! was -9.9e-44, exp(-100) is 3.7e-44
+        tail = 5 if g is None else int(5 / (1 - 1/abs(g))) + 5
+        work = prec
+        for _ in range(_CANCELLATIONS):
+            term = (tp << work) // tq
+            s = term
+            error = 1
+            total_error = error + tail
+            k = 1
+            while abs(term) > 5:
+                a, b = _horner(numer, k - 1), _horner(denom, k - 1)
+                term *= a
+                term //= b
+                s += term
+                error = error*abs(a)//abs(b) + 2
+                total_error += error
+                k += 1
+            missing = total_error.bit_length() + prec - abs(s).bit_length()
+            if missing <= _GUARD:
+                break
+            work += missing
+        return mpmath.mpf(s) * mpmath.mpf(2) ** (-work)
     assert g is not None
     alt = g < 0
     if abs(g) < 1:
@@ -754,7 +795,7 @@ def evalf_sum(function: Expr, i: Symbol, a: Expr, b: Expr, prec: int) -> Optiona
     ...
     ValueError: Sum diverges like n^0
     """
-    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.core.evalf import numeric_value, record_cancellation
     if function.is_zero:
         return mpmath.mpc(0)
     if isinstance(b, Infinity) and isinstance(a, Integer):
@@ -779,6 +820,7 @@ def evalf_sum(function: Expr, i: Symbol, a: Expr, b: Expr, prec: int) -> Optiona
     elif isinstance(a, Integer) and isinstance(b, Integer) and 0 <= b.p - a.p < max(_DIRECT_TERMS * prec, _MOST_DIRECT):
         # the terms which the Euler-Maclaurin summation adds one by one
         total = mpmath.mpc(0)
+        values: list[mpmath.mpc] = []
         for k in range(a.p, b.p + 1):
             term = function.subs(i, Integer(k))
             if not isinstance(term, Expr):
@@ -787,7 +829,14 @@ def evalf_sum(function: Expr, i: Symbol, a: Expr, b: Expr, prec: int) -> Optiona
             if value is None:
                 return None
             total += value
+            values.append(value)
+        # (the terms (-40)**n/n! cancel: the precision is raised by evalf)
+        record_cancellation(values, total, prec)
         return total
+    if a.is_extended_real is False or b.is_extended_real is False:
+        # (no summation runs to a complex bound: Sum(x, (x, 0, y)).equals(0)
+        # tried 17/16 + I/2 for y and did not return)
+        return None
     # not SymPy's: within the time limit of the settings (the derivatives of a quotient of gamma functions
     # grow at every order: Sum(gamma(i + 1/2)/(gamma(i + 1)*i**2), (i, 1, oo)).evalf() did not return)
     deadline: Optional[Deadline] = None

@@ -35,7 +35,7 @@ Examples
 # ---------------------------------------------------------------------
 from __future__ import annotations
 
-from typing import Final, Optional, Sequence, Union
+from typing import Final, Iterable, Mapping, Optional, Sequence, Union
 
 import mpmath
 
@@ -102,6 +102,24 @@ class ExprWithLimits(Expr):
     @property
     def bound_symbols(self) -> tuple[Symbol, ...]:
         return tuple(lim[0] for lim in self._limits)
+
+    def _rename_bound(self, rule: Mapping[Basic, Basic]) -> Basic:
+        # (the bounds of a limit are in the scope of the variables of the
+        # limits after it, outside of the one of its own: the canonical
+        # form of Sum(x, (x, 0, x)) had the bound 0 to _0)
+        limits: list[Tuple] = []
+        for i, (v, a, b) in enumerate(self._limits):
+            outer: dict[Basic, Basic] = {w: rule[w] for w, _, _ in self._limits[i + 1:] if w in rule}
+            limits.append(Tuple(rule.get(v, v), a._xreplace_evaluated(outer), b._xreplace_evaluated(outer)))
+        return self._evaluated((self._function._xreplace_evaluated(rule), *limits))
+
+    def _scopes(self) -> Iterable[tuple[Basic, frozenset[Symbol]]]:
+        yield (self._function, frozenset(self.bound_symbols))
+        for i, (v, a, b) in enumerate(self._limits):
+            yield (v, frozenset((v,)))
+            outer = frozenset(self.bound_symbols[i + 1:])
+            yield (a, outer)
+            yield (b, outer)
 
     @classmethod
     def class_key(cls) -> ClassKey:

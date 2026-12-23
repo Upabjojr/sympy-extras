@@ -85,6 +85,13 @@ def _factorial2(node: Expr, args: tuple[Expr, ...], hints: RewriteHints) -> Opti
                piecewise((ONE, eq(parity, Integer(0))), (sqrt(mul(Integer(2), _inv(pi))), eq(parity, ONE))))
 
 
+def _comparable(x: Expr) -> Expr:
+    """``x``, or its real part when ``x`` is not known to be real: the
+    condition ``x > 0`` raises for a complex value put in afterwards."""
+    from sympy_extras.functions.elementary.complexes import re
+    return x if x.is_extended_real is True else re(x)
+
+
 def _rising(node: Expr, args: tuple[Expr, ...], hints: RewriteHints) -> Optional[Expr]:
     from sympy_extras.core.relational import gt, le
     from sympy_extras.functions import gamma
@@ -103,7 +110,7 @@ def _rising(node: Expr, args: tuple[Expr, ...], hints: RewriteHints) -> Optional
         return positive
     if not hints.piecewise:
         return other if le(x, Integer(0)) == true else positive
-    return piecewise((positive, gt(x, Integer(0))), (other, true))
+    return piecewise((positive, gt(_comparable(x), Integer(0))), (other, true))
 
 
 def _falling(node: Expr, args: tuple[Expr, ...], hints: RewriteHints) -> Optional[Expr]:
@@ -121,7 +128,7 @@ def _falling(node: Expr, args: tuple[Expr, ...], hints: RewriteHints) -> Optiona
         return nonnegative
     if not hints.piecewise:
         return other if lt(x, Integer(0)) == true else nonnegative
-    return piecewise((nonnegative, ge(x, Integer(0))), (other, true))
+    return piecewise((nonnegative, ge(_comparable(x), Integer(0))), (other, true))
 
 
 def _binomial(node: Expr, args: tuple[Expr, ...], hints: RewriteHints) -> Optional[Expr]:
@@ -516,6 +523,8 @@ def _andre_as_zeta(node: Expr, args: tuple[Expr, ...], hints: RewriteHints) -> O
     from sympy_extras.functions.special.gamma_functions import gamma
     from sympy_extras.functions.special.zeta_functions import zeta
     s = args[0]
+    if s.is_integer is True and s.is_negative is True:
+        return None  # (a pole of gamma(s + 1) times a zero; nan in SymPy)
     return (2 * gamma(s + 1) / (2 * pi)**(s + 1)
             * (zeta(s + 1, Rational(1, 4)) - cos(pi * s) * zeta(s + 1, Rational(3, 4))))
 

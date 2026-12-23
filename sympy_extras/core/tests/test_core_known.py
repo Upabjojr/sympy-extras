@@ -388,9 +388,11 @@ def test_known_mod() -> None:
         core = _cv(text).doit() if text.startswith('Mod(') else _cv(text)
         assert agrees(core, s) and str(core) == str(s), (text, core, s)
         assert to_sympy(unevaluated) == s
-    for text, name in [('Mod(x, 3)', 'integer'), ('Mod(n, 3)', 'integer'), ('Mod(x, 3)', 'nonnegative'),
-                       ('Mod(x, -3)', 'nonpositive'), ('Mod(x, 3)', 'real'), ('Mod(n, 3)', 'finite')]:
+    for text, name in [('Mod(x, 3)', 'integer'), ('Mod(n, 3)', 'integer'), ('Mod(n, 3)', 'nonnegative'),
+                       ('Mod(n, -3)', 'nonpositive'), ('Mod(n, 3)', 'real'), ('Mod(n, 3)', 'finite')]:
         assert _cv(text)._ask(name) == getattr_(parse(text), name), (text, name)
+    # (real for any x in SymPy, for I too: sympy/sympy#31279, P15)
+    assert _cv('Mod(x, 3)')._ask('real') is None and _cv('Mod(x, 3)')._ask('nonnegative') is None
 
 
 def test_known_count_ops() -> None:
@@ -843,9 +845,10 @@ def test_known_native_algorithms() -> None:
         answers = (cp_.is_polynomial(), cp_.is_polynomial(cx), cp_.is_rational_function(cx),
                    cp_.is_algebraic_expr(cx), cp_.is_polynomial(cy), cp_.is_rational_function(cy),
                    cp_.is_algebraic_expr(cy))
-        sympy_answers = (sp_.is_polynomial(), sp_.is_polynomial(sx), sp_.is_rational_function(sx),
-                         sp_.is_algebraic_expr(sx), sp_.is_polynomial(sy), sp_.is_rational_function(sy),
-                         sp_.is_algebraic_expr(sy))
+        # (None for a function by itself in SymPy, False for twice the function: sympy/sympy#31279, E10)
+        sympy_answers = tuple(a is True for a in (
+            sp_.is_polynomial(), sp_.is_polynomial(sx), sp_.is_rational_function(sx), sp_.is_algebraic_expr(sx),
+            sp_.is_polynomial(sy), sp_.is_rational_function(sy), sp_.is_algebraic_expr(sy)))
         assert answers == sympy_answers, (text, answers, sympy_answers)
 
 
@@ -951,8 +954,8 @@ def test_known_methods_on_random_expressions() -> None:
         ('is_comparable', lambda s: s.is_comparable, lambda c: c.is_comparable),
         ('compare', lambda s: s.compare(sx), lambda c: c.compare(cx)),
         ('sort_key', lambda s: s.sort_key(), lambda c: c.sort_key()),
-        ('is_polynomial', lambda s: s.is_polynomial(), lambda c: c.is_polynomial()),
-        ('is_rational_function', lambda s: s.is_rational_function(), lambda c: c.is_rational_function()),
+        ('is_polynomial', lambda s: s.is_polynomial() is True, lambda c: c.is_polynomial()),
+        ('is_rational_function', lambda s: s.is_rational_function() is True, lambda c: c.is_rational_function()),
     ]
     checked = 0
     for _ in range(60):

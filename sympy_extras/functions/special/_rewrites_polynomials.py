@@ -177,6 +177,9 @@ def _assoc_laguerre_sum(node: Expr, args: tuple[Expr, ...], hints: RewriteHints)
     n, alpha, x = args
     _check_nonnegative_integer(n)
     k = Dummy('k')
+    if alpha.is_integer is True and (alpha + 1).is_positive is not True:
+        # not SymPy's: gamma(k + alpha + 1) has poles among the terms
+        return sum_(rf(-n, k) * rf(k + alpha + 1, n - k) / factorial(k) * x**k, (k, ZERO, n)) / factorial(n)
     kern = rf(-n, k) / (gamma(k + alpha + 1) * factorial(k)) * x**k
     return gamma(n + alpha + 1) / factorial(n) * sum_(kern, (k, ZERO, n))
 

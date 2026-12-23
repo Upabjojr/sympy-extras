@@ -377,7 +377,8 @@ def test_mod() -> None:
     assert mod(Mod(x, 6), 3) == Mod(x, 3) and mod(Mod(x, 3), 6) == Mod(x, 3) and mod(n**2, n) == 0
     assert mod(5, oo) == nan and mod(1 + 2*n, 2) == 1 and mod(4*n + 6, 4) == 2
     raises(ZeroDivisionError, lambda: mod(x, 0))
-    assert Mod(x, 3).is_nonnegative and Mod(n, 3).is_integer and Mod(x, 3).is_integer is None
+    # (Mod(I, 3) is not real: sympy/sympy#31279, P15)
+    assert Mod(x, 3).is_nonnegative is None and Mod(Symbol('r', real=True), 3).is_nonnegative and Mod(n, 3).is_integer and Mod(x, 3).is_integer is None
     assert str(2*Mod(x, 3)) == '2*(Mod(x, 3))' and str(-Mod(x, 3)) == '-Mod(x, 3)' and str(Mod(x, 3)**2) == '(Mod(x, 3))**2'
 
 

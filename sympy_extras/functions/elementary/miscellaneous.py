@@ -147,22 +147,11 @@ class MinMaxBase(DefinedFunction):
         args = sorted(given, key=default_sort_key)
         other = cls.opposite()
         if args[0].is_number:
-            mins: list[MinMaxBase] = []
-            maxs: list[MinMaxBase] = []
-            for a in args:
-                for node in _walk(a):
-                    if to_expr(node.args[0]).is_comparable:
-                        (maxs if isinstance(node, Max) else mins).append(node)
+            # the least (greatest) number among the arguments of Min (Max). SymPy looks for it in the
+            # nested nodes as well, which bound nothing: Max(1, Min(x, Max(5, y)), Min(3, z)) lost
+            # Min(3, z) for the 5
             small: Expr = Min.identity()
-            for v in mins:
-                first = to_expr(v.args[0])
-                if first.is_number and _ge(first, small) is False:
-                    small = first
             big: Expr = Max.identity()
-            for v in maxs:
-                first = to_expr(v.args[0])
-                if first.is_number and _ge(big, first) is False:
-                    big = first
             for a in args:
                 if not a.is_number:
                     break
@@ -178,7 +167,7 @@ class MinMaxBase(DefinedFunction):
                 other, threshold = Min, big
             if threshold is not None:
                 for i, a in enumerate(args):
-                    if isinstance(a, other):
+                    if isinstance(a, other) and not a.is_number:
                         first = to_expr(a.args[0])
                         beyond = _ge(threshold, first) is False if other is Max else _ge(first, threshold) is False
                         if beyond:
@@ -325,15 +314,6 @@ class MinMaxBase(DefinedFunction):
 
 def _unique(args: Iterable[Expr]) -> list[Expr]:
     return list(dict.fromkeys(args))
-
-
-def _walk(e: Basic) -> Iterator[MinMaxBase]:
-    """The ``Min`` and ``Max`` nodes reached from ``e`` through ``Min`` and
-    ``Max`` nodes only (SymPy's ``walk(e, Min, Max)``)."""
-    if isinstance(e, MinMaxBase):
-        yield e
-        for a in e.args:
-            yield from _walk(a)
 
 
 # PORTED FROM SYMPY: sympy/functions/elementary/miscellaneous.py:Max

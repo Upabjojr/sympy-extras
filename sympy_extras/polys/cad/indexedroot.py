@@ -49,6 +49,7 @@ References
 from __future__ import annotations
 
 from collections import OrderedDict
+from collections.abc import Mapping
 from fractions import Fraction
 from typing import Final, Optional, Union
 
@@ -160,12 +161,21 @@ class IndexedRoot(Expr):
             raise TypeError("invalid arguments of an IndexedRoot: %s" % (args,))
         return indexed_root(f, t, k.p)
 
+    def _rename_bound(self, rule: Mapping[Basic, Basic]) -> Basic:
+        f, t = self._polynomial._xreplace_evaluated(rule), rule.get(self._variable, self._variable)
+        if not (isinstance(f, Expr) and isinstance(t, Symbol)):
+            raise TypeError("invalid names %s of the variable of %s" % (rule, self))
+        return IndexedRoot(f, t, self._index)
+
     def _subs(self, old: Basic, new: Basic) -> Basic:
         # the variable is bound: a substitution of it leaves the root alone
         if self == old:
             return new
         if old == self._variable:
             return self
+        safe = self._without_capture(old, new)
+        if safe is not self:
+            return safe._subs(old, new)
         f = self._polynomial._subs(old, new)
         if f is self._polynomial:
             return self
