@@ -29,6 +29,12 @@ use crate::functions::apply_function;
 pub(super) struct X(pub(super) PolyResult<Basic>);
 
 impl X {
+    /// Whether the expression is known to be imaginary.
+    fn is_imaginary(&self) -> bool {
+        let known = |e: &Basic| crate::core::expr::is(e, crate::core::assumptions::Predicate::imaginary);
+        self.0.as_ref().is_ok_and(|e| known(e) == Some(true))
+    }
+
     pub(super) fn of(b: &Basic) -> X {
         X(Ok(b.clone()))
     }
@@ -231,6 +237,8 @@ fn inverse(f: Function, target: &str, x: X) -> Option<X> {
         (F::Acsc, "atan") => sx2x(&c()) * (p2() - atan(sqrt(c().pw(2) - 1))),
         (F::Acsc, "acot") => sx2x(&c()) * (p2() - acot(n(1) / sqrt(c().pw(2) - 1))),
         (F::Acsc, "asec") => p2() - asec(c()),
+        // not on the cuts abs(x) > 1, where SymPy's form is the value on their other side
+        (F::Asinh, "atanh") if c().is_imaginary() => raw(F::Asinh, c()),
         (F::Asinh, "atanh") => atanh(c() / sqrt(n(1) + c().pw(2))),
         (F::Asinh, "acosh") => {
             let ix = i() * c();

@@ -12,7 +12,7 @@ from sympy_extras.assumptions.solve import solve
 from sympy_extras.core import And, Ge, Gt, Integer, Le, Lt, Ne, Or, Rational, Symbol, Tuple, pi, sqrt
 from sympy_extras.core.logic import Boolean, and_, false, to_boolean
 from sympy_extras.functions import cos, cot, csc, exp, log, sec, sin, tan
-from sympy_extras.sets import ConditionSet
+from sympy_extras.sets import ConditionSet, Integers
 from sympy_extras.solvers.isolation import TranscendentalRoot
 
 from ..conftest import load
@@ -74,3 +74,11 @@ def test_the_variable_of_a_root_is_bound() -> None:
     for rule in ((x, Integer(2)), (x, t)):
         found = rc.logic_call('xreplace_evaluated', [r, Tuple(Tuple(*rule))])
         assert found == r._xreplace_evaluated({rule[0]: rule[1]})
+
+
+def test_the_unknowns_in_another_order() -> None:
+    # (the bug: NotImplementedError, the inequality is not solved for n; it is solved for m)
+    m, n = Symbol('m'), Symbol('n')
+    for formula in (exp(m) < n + exp(n)/5, exp(n) < m + exp(m)/5):
+        rs = outcome(lambda: rc.logic_call('assume_solve', [Tuple(formula), Tuple(m, n), Tuple(), Integers, false]))
+        assert 'log' in rs and rs == outcome(lambda: solve([formula], [m, n], domain=Integers)), formula

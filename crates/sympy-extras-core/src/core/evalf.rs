@@ -223,6 +223,10 @@ pub(crate) fn power(z: &Complex, w: &Basic, wz: &Complex, prec: usize) -> Option
 pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
     let wp: usize = prec + GUARD;
     let real = |x: Real| -> Option<Complex> { Some(complex_real(x, wp)) };
+    // a polar argument, beyond the principal sheet of the logarithm
+    if let Some(value) = crate::functions::special::sheets::sheet_value(e, prec) {
+        return Some(value);
+    }
     match e.head() {
         // a variable bound by an enclosing quadrature (integrals/evalf.rs)
         Head::Symbol(_) | Head::Dummy(..) => crate::integrals::evalf::bound_value(e),

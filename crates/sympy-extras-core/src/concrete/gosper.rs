@@ -4,7 +4,7 @@
 //! dense lists of expressions (the constant first), each coefficient
 //! cancelled; the Python operators are mirrored one at a time.
 
-use crate::core::basic::{Basic, Head};
+use crate::core::basic::{Basic, Function, Head};
 use crate::core::symbol::Dummy;
 use crate::error::{PolyError, PolyResult};
 use crate::numbers::*;
@@ -507,10 +507,31 @@ pub fn gosper_definite(e: &Basic, g: &Basic, var: &Basic, a: &Basic, b: &Basic) 
             Err(err) => return Err(err),
         };
     }
-    match result {
-        Some(r) => Ok(Some(factor(&r)?)),
-        None => Ok(None),
+    let Some(result) = result else { return Ok(None) };
+    let factored: Basic = factor(&result)?;
+    if result.is_add() {
+        #[allow(clippy::mutable_key_type)]
+        let mut bounds = a.free_symbols();
+        bounds.extend(b.free_symbols());
+        let gammas = |n: &Basic| {
+            matches!(
+                n.head(),
+                Head::Function(Function::Gamma | Function::RisingFactorial | Function::Factorial)
+            )
+        };
+        let divided: bool = factored.atoms(Some(&|n: &Basic| n.is_pow())).iter().any(|node| {
+            crate::core::expr::is(&node.args()[1], crate::core::assumptions::Predicate::negative) == Some(true)
+                && node.preorder().iter().any(gammas)
+                && !node.free_symbols().is_subset(&bounds)
+        });
+        if divided {
+            // the two terms apart: over a common denominator the sum of gamma(b + k)/gamma(c + k) from 1 to n
+            // has the factor gamma(c + 1) in both parts, undefined at c = -1, where the sum is not
+            let terms: Vec<Basic> = result.args().iter().map(factor).collect::<PolyResult<_>>()?;
+            return Ok(Some(crate::core::add::add(&terms)?));
+        }
     }
+    Ok(Some(factored))
 }
 
 /// The sum of the hypergeometric term `f` by Gosper's algorithm:

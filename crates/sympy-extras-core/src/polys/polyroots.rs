@@ -7,8 +7,9 @@
 //! Euler's resolvent), or after a functional decomposition. The quartic
 //! whose resolvent sign is undecided (a `Piecewise` in the Python) is
 //! `NotImplemented`. Gaussian coefficients (SymPy's `ZZ_I`) are factored
-//! over `QQ(I)` and the factors of degree one or two and the binomials
-//! solved; other coefficients (SymPy's `EX`: `sqrt(2)`, `pi`, with the
+//! over `QQ(I)` and the factors of degree one to four and the binomials
+//! solved (the cubics and quartics by the formulas computed in the number
+//! field); other coefficients (SymPy's `EX`: `sqrt(2)`, `pi`, with the
 //! generator given) by the formulas of [`ex_roots`], the factorisation over
 //! the number field of algebraic coefficients when they fail; when some
 //! roots are still missing, `CoercionFailed`.
@@ -40,9 +41,10 @@ use crate::orderedmap::OrderedMap;
 use super::densearith::{dup_div, dup_mul, dup_neg, dup_sub};
 use super::densebasic::dup_strip;
 use super::densetools::dup_mirror;
+use super::domains::algebraicfield::AlgebraicElement;
 use super::domains::{IntegerRing, RationalField, SparsePolynomialRing, QQ, ZZ};
 use super::factortools::{dup_zz_cyclotomic_poly, dup_zz_factor};
-use super::numberfieldpolys::{algebraic_atoms, outside_number_field};
+use super::numberfieldpolys::{algebraic_atoms, outside_number_field, NumberField};
 use super::polytools::{cancel, decompose_with_gens, factor, Poly, PolyOrExpr};
 use super::sqfreetools::dup_sqf_part;
 
@@ -1263,7 +1265,7 @@ fn ex_roots_counted(e: &Basic, x: &Basic) -> PolyResult<Option<RootsResult>> {
 }
 
 /// The roots from the factorisation over the number field of the algebraic
-/// coefficients: the factors of degree one or two by the formulas, the
+/// coefficients: the factors of degree one to four by the formulas, the
 /// binomials by [`binomial`], none from the other factors; `None` when a
 /// coefficient is not an algebraic number (`_number_field_roots`).
 fn number_field_roots(e: &Basic, x: &Basic) -> PolyResult<Option<RootsResult>> {
@@ -1288,6 +1290,10 @@ fn number_field_roots(e: &Basic, x: &Basic) -> PolyResult<Option<RootsResult>> {
             let minus_half_b: Basic = mul(&[q(-1, 2), field.expr(b)?])?;
             let root: Basic = mul(&[Basic::half(), sqrt_taken(&field.expr(&d)?)?])?;
             vec![add(&[minus_half_b.clone(), neg(&root)?])?, add(&[minus_half_b, root])?]
+        } else if n == 3 {
+            field_cubic(&field, g)?
+        } else if n == 4 {
+            field_quartic(&field, g)?
         } else {
             Vec::new()
         };
@@ -1297,6 +1303,278 @@ fn number_field_roots(e: &Basic, x: &Basic) -> PolyResult<Option<RootsResult>> {
         }
     }
     Ok(Some(result))
+}
+
+/// The roots of the monic cubic `g = x**3 + b x**2 + c x + d` over the
+/// number field (an irreducible factor with `I` or radicals in its
+/// coefficients, which [`roots_cubic`] does not take: its `Poly` has no such
+/// domain) by Cardano's formula `-(b + u C + D0/(u C))/3`, `D0 = b**2 - 3 c`,
+/// `D1 = 2 b**3 - 9 b c + 27 d`, `C` a cube root of
+/// `(D1 + sqrt(D1**2 - 4 D0**3))/2` and `u` the cube roots of 1. `D0` and
+/// `D1` are computed in the field, so that their zero tests are exact; the
+/// formula holds for every choice of the square root and of the cube root as
+/// long as `C` is not 0, which it is only for `D0 = 0` (`C` is then a cube
+/// root of `D1`) (`_field_cubic`).
+fn field_cubic(field: &NumberField, g: &[AlgebraicElement]) -> PolyResult<Vec<Basic>> {
+    use super::domains::domain::Domain;
+    let k = &field.field;
+    let (b, c, d) = (&g[1], &g[2], &g[3]);
+    let bb = k.mul(b, b);
+    let d0 = k.sub(&bb, &k.mul(&k.from_int(3), c));
+    let d1 = k.add(
+        &k.sub(
+            &k.mul(&k.from_int(2), &k.mul(&bb, b)),
+            &k.mul(&k.from_int(9), &k.mul(b, c)),
+        ),
+        &k.mul(&k.from_int(27), d),
+    );
+    let b_expr: Basic = field.expr(b)?;
+    let minus_third: Basic = q(-1, 3);
+    let big_c: Basic = if k.is_zero(&d0) {
+        if k.is_zero(&d1) {
+            return Ok(vec![mul(&[minus_third, b_expr])?; 3]);
+        }
+        root(&field.expr(&d1)?, 3)?
+    } else {
+        let discriminant = k.sub(&k.mul(&d1, &d1), &k.mul(&k.from_int(4), &k.mul(&d0, &k.mul(&d0, &d0))));
+        let sum: Basic = add(&[field.expr(&d1)?, sqrt(&field.expr(&discriminant)?)?])?;
+        root(&mul(&[Basic::half(), sum])?, 3)?
+    };
+    let d0_expr: Basic = field.expr(&d0)?;
+    let turn: Basic = mul(&[Basic::half(), sqrt(&int(3))?, Basic::imaginary_unit()])?;
+    let units: [Basic; 3] = [int(1), add(&[q(-1, 2), turn.clone()])?, add(&[q(-1, 2), neg(&turn)?])?];
+    let mut found: Vec<Basic> = Vec::new();
+    for u in &units {
+        let uc: Basic = mul(&[u.clone(), big_c.clone()])?;
+        let last: Basic = mul(&[d0_expr.clone(), inverse(&uc)?])?;
+        found.push(mul(&[minus_third.clone(), add(&[b_expr.clone(), uc, last])?])?);
+    }
+    Ok(found)
+}
+
+/// The roots of the monic quartic `g = x**4 + b x**3 + c x**2 + d x + e` over
+/// the number field (see [`field_cubic`]) by Ferrari's method: with
+/// `x = y - b/4` it is `y**4 + p y**2 + q y + r`; for `q = 0` a quadratic in
+/// `y**2`, otherwise, for a root `m` of the resolvent
+/// `m**3 + p m**2 + (p**2/4 - r) m - q**2/8` (not 0: their product is
+/// `q**2/8`) and `s = sqrt(2 m)`, the product of
+/// `y**2 - s y + p/2 + m + q/(2 s)` and `y**2 + s y + p/2 + m - q/(2 s)`.
+/// Every choice of `m` and of the square roots gives the four roots; `m` is
+/// the first whose roots have reliable numerical values among the positive
+/// roots of the resolvent written with real radicals when the field is real
+/// ([`real_resolvent_roots`]), then its roots by [`roots`], the simplest
+/// first (one in the field when it has one), or by Cardano's formula when
+/// that fails (`_field_quartic`).
+fn field_quartic(field: &NumberField, g: &[AlgebraicElement]) -> PolyResult<Vec<Basic>> {
+    use super::domains::domain::Domain;
+    let k = &field.field;
+    let (b, c, d, e) = (&g[1], &g[2], &g[3], &g[4]);
+    let scaled = |n: i64, m: i64, a: &AlgebraicElement| k.mul(&k.from_rational(&rat(n, m)), a);
+    let bb = k.mul(b, b);
+    let p = k.sub(c, &scaled(3, 8, &bb));
+    let qq = k.add(&k.sub(d, &scaled(1, 2, &k.mul(b, c))), &scaled(1, 8, &k.mul(&bb, b)));
+    let r = k.sub(
+        &k.add(&k.sub(e, &scaled(1, 4, &k.mul(b, d))), &scaled(1, 16, &k.mul(&bb, c))),
+        &scaled(3, 256, &k.mul(&bb, &bb)),
+    );
+    let shift: Basic = mul(&[q(-1, 4), field.expr(b)?])?;
+    let p_expr: Basic = field.expr(&p)?;
+    if k.is_zero(&qq) {
+        let inner: Basic = sqrt(&field.expr(&k.sub(&k.mul(&p, &p), &k.mul(&k.from_int(4), &r)))?)?;
+        let minus_p: Basic = neg(&p_expr)?;
+        let mut found: Vec<Basic> = Vec::new();
+        for z in [add(&[minus_p.clone(), inner.clone()])?, add(&[minus_p, neg(&inner)?])?] {
+            let y: Basic = sqrt(&mul(&[Basic::half(), z])?)?;
+            found.push(add(&[y.clone(), shift.clone()])?);
+            found.push(add(&[neg(&y)?, shift.clone()])?);
+        }
+        return Ok(found);
+    }
+    let resolvent: Vec<AlgebraicElement> = vec![
+        k.one(),
+        p.clone(),
+        k.sub(&scaled(1, 4, &k.mul(&p, &p)), &r),
+        k.neg(&scaled(1, 8, &k.mul(&qq, &qq))),
+    ];
+    let z: Basic = Dummy::new("z", &[]).0;
+    let mut terms: Vec<Basic> = Vec::new();
+    for (i, coefficient) in resolvent.iter().enumerate() {
+        terms.push(mul(&[field.expr(coefficient)?, pow(&z, &int(3 - i as i64))?])?);
+    }
+    let mut candidates: Vec<Basic> = Vec::new();
+    match roots(&add(&terms)?, std::slice::from_ref(&z), true, true, None) {
+        Ok(found) => {
+            if found.values().sum::<usize>() == 3 {
+                let mut simplest: Vec<(usize, Basic)> = found
+                    .iter()
+                    .map(|(u, _)| (u.to_string().chars().count(), u.clone()))
+                    .collect();
+                simplest.sort();
+                candidates = simplest.into_iter().map(|(_, u)| u).collect();
+            }
+        }
+        Err(PolyError::NotImplemented(m)) if !m.starts_with(crate::error::NOT_PORTED_PREFIX) => {}
+        Err(error) if outside_number_field(&error) => {}
+        Err(error) => return Err(error),
+    }
+    if candidates.is_empty() {
+        candidates = field_cubic(field, &resolvent)?;
+    }
+    let mut all: Vec<Basic> = real_resolvent_roots(field, &resolvent)?;
+    all.append(&mut candidates);
+    let q_expr: Basic = field.expr(&qq)?;
+    let half: Basic = Basic::half();
+    let ferrari = |m: &Basic| -> PolyResult<Vec<Basic>> {
+        let s: Basic = sqrt(&mul(&[int(2), m.clone()])?)?;
+        let base: Basic = add(&[mul(&[int(-2), m.clone()])?, mul(&[int(-2), p_expr.clone()])?])?;
+        let twisted: Basic = mul(&[int(2), q_expr.clone(), inverse(&s)?])?;
+        let plus: Basic = sqrt(&add(&[base.clone(), neg(&twisted)?])?)?;
+        let minus: Basic = sqrt(&add(&[base, twisted])?)?;
+        let minus_s: Basic = neg(&s)?;
+        let mut found: Vec<Basic> = Vec::new();
+        for pair in [
+            [s.clone(), plus.clone()],
+            [s, neg(&plus)?],
+            [minus_s.clone(), minus.clone()],
+            [minus_s, neg(&minus)?],
+        ] {
+            found.push(add(&[mul(&[half.clone(), add(&pair)?])?, shift.clone()])?);
+        }
+        Ok(found)
+    };
+    // every root m gives the roots exactly; the first whose roots have a
+    // reliable numerical value (a root m with a rounding error in the
+    // imaginary part of a real value puts the square roots of the formula
+    // on their cut when the coefficients are real: x**4 + (3 - sqrt(2))*x**3
+    // + (3 - 2*sqrt(2))*x - sqrt(3) + 3)
+    for m in &all {
+        let found: Vec<Basic> = ferrari(m)?;
+        if evaluable_roots(field, g, &found)? {
+            return Ok(found);
+        }
+    }
+    ferrari(&all[0])
+}
+
+/// The positive roots of a monic cubic over a real number field (the
+/// resolvent of [`field_quartic`], which has one) written with real radicals,
+/// without the rounding errors in the imaginary part that Cardano's formula
+/// leaves in a real root: with `m = t - a/3` the cubic is `t**3 + P t + Q`;
+/// for `Q**2/4 + P**3/27 < 0` (three real roots)
+/// `t = 2 sqrt(-P/3) cos(acos(3 Q/(2 P) sqrt(-3/P))/3 - 2 pi k/3)`, otherwise
+/// `t = u + v` with the real cube roots `u, v` of
+/// `-Q/2 +- sqrt(Q**2/4 + P**3/27)`. Nothing for a field which is not real
+/// (`_real_resolvent_roots`).
+fn real_resolvent_roots(field: &NumberField, cubic: &[AlgebraicElement]) -> PolyResult<Vec<Basic>> {
+    use super::domains::domain::Domain;
+    use crate::functions::elementary::inverse::acos;
+    use crate::functions::elementary::trigonometric::cos;
+    use crate::numeric::reliable_complex;
+    if field.atoms.iter().any(|atom| !is_true(atom, Predicate::extended_real)) {
+        return Ok(Vec::new());
+    }
+    let k = &field.field;
+    let (a, b, c) = (&cubic[1], &cubic[2], &cubic[3]);
+    let aa = k.mul(a, a);
+    let third = k.from_rational(&rat(1, 3));
+    let p = k.sub(b, &k.mul(&third, &aa));
+    let qq = k.add(
+        &k.sub(
+            &k.mul(&k.from_rational(&rat(2, 27)), &k.mul(&aa, a)),
+            &k.mul(&third, &k.mul(a, b)),
+        ),
+        c,
+    );
+    let delta = k.add(
+        &k.mul(&k.from_rational(&rat(1, 4)), &k.mul(&qq, &qq)),
+        &k.mul(&k.from_rational(&rat(1, 27)), &k.mul(&p, &k.mul(&p, &p))),
+    );
+    let Some((sign, _)) = reliable_complex(&field.expr(&delta)?, 30, &[]) else {
+        return Ok(Vec::new());
+    };
+    let (p_expr, q_expr) = (field.expr(&p)?, field.expr(&qq)?);
+    let mut ts: Vec<Basic> = Vec::new();
+    if !k.is_zero(&delta) && sign < 0.0 {
+        // (P < 0 then)
+        let rho: Basic = mul(&[int(2), sqrt(&mul(&[q(-1, 3), p_expr.clone()])?)?])?;
+        let angle: Basic = acos(&mul(&[
+            q(3, 2),
+            q_expr,
+            inverse(&p_expr)?,
+            sqrt(&mul(&[int(-3), inverse(&p_expr)?])?)?,
+        ])?)?;
+        for j in 0..3i64 {
+            let turned: Basic = add(&[mul(&[q(1, 3), angle.clone()])?, mul(&[q(-2 * j, 3), Basic::pi()])?])?;
+            ts.push(mul(&[rho.clone(), cos(&turned)?])?);
+        }
+    } else {
+        let root_delta: Basic = sqrt(&field.expr(&delta)?)?;
+        let half_q: Basic = mul(&[q(-1, 2), q_expr])?;
+        let mut t: Basic = int(0);
+        for v in [
+            add(&[half_q.clone(), root_delta.clone()])?,
+            add(&[half_q, neg(&root_delta)?])?,
+        ] {
+            let Some((value, _)) = reliable_complex(&v, 30, &[]) else {
+                return Ok(Vec::new());
+            };
+            if value > 0.0 {
+                t = add(&[t, root(&v, 3)?])?;
+            } else if value < 0.0 {
+                t = add(&[t, neg(&root(&neg(&v)?, 3)?)?])?;
+            }
+        }
+        ts.push(t);
+    }
+    let shift: Basic = mul(&[q(-1, 3), field.expr(a)?])?;
+    let mut found: Vec<Basic> = Vec::new();
+    for t in ts {
+        let m: Basic = add(&[t, shift.clone()])?;
+        if reliable_complex(&m, 30, &[]).is_some_and(|(re, _)| re > 0.0) {
+            found.push(m);
+        }
+    }
+    Ok(found)
+}
+
+/// Whether the roots `found` of `g` (over the number field) have reliable
+/// numerical values (30 digits) which are roots of `g` and are different from
+/// each other (`_evaluable_roots`).
+fn evaluable_roots(field: &NumberField, g: &[AlgebraicElement], found: &[Basic]) -> PolyResult<bool> {
+    use crate::numeric::reliable_complex;
+    let size_of = |z: &(f64, f64)| z.0.hypot(z.1);
+    let mut coefficients: Vec<(f64, f64)> = Vec::new();
+    for element in g {
+        let Some(number) = reliable_complex(&field.expr(element)?, 30, &[]) else {
+            return Ok(false);
+        };
+        coefficients.push(number);
+    }
+    let scale: f64 = coefficients.iter().map(size_of).fold(1.0, f64::max);
+    let mut values: Vec<(f64, f64)> = Vec::new();
+    for r in found {
+        let Some(value) = reliable_complex(r, 30, &[]) else {
+            return Ok(false);
+        };
+        let mut residual: (f64, f64) = (0.0, 0.0);
+        for c in &coefficients {
+            residual = (
+                residual.0 * value.0 - residual.1 * value.1 + c.0,
+                residual.0 * value.1 + residual.1 * value.0 + c.1,
+            );
+        }
+        let bound: f64 = 1e-9 * scale * size_of(&value).max(1.0).powi(coefficients.len() as i32 - 1);
+        if size_of(&residual) > bound {
+            return Ok(false);
+        }
+        values.push(value);
+    }
+    let size: f64 = values.iter().map(size_of).fold(1.0, f64::max);
+    Ok(values.iter().enumerate().all(|(i, u)| {
+        values[i + 1..]
+            .iter()
+            .all(|v| size_of(&(u.0 - v.0, u.1 - v.1)) > 1e-9 * size)
+    }))
 }
 
 /// SymPy's check for `c*gen**m - foo**n`: the integer powers of sums in
@@ -1359,7 +1637,24 @@ fn try_decompose(f: &Poly, cubics: bool, quartics: bool) -> PolyResult<Vec<Basic
             match Poly::new(&shifted, std::slice::from_ref(&f.gens[0])) {
                 Ok(h) => found.extend(try_heuristics(&h, cubics, quartics)?),
                 Err(PolyError::Polys(PolysErrorKind::CoercionFailed, _)) => {
-                    found.extend(ex_heuristics(&shifted, &f.gens[0])?)
+                    // an irrational or complex root r of the outer part: the
+                    // roots of h - r over the number field of r (the bug: a
+                    // NotImplementedError for a cubic h, x**6 + 2*x**4 + 2*x**3 +
+                    // x**2 + 2*x - 1 = (x**3 + x + 1)**2 - 2), the formulas over
+                    // EX when r is not an algebraic number
+                    let algebraic: Option<RootsResult> = if f.gens[0].is_symbol() {
+                        algebraic_roots(&shifted, std::slice::from_ref(&f.gens[0]))?
+                    } else {
+                        None
+                    };
+                    match algebraic {
+                        Some(algebraic) => {
+                            for (r2, k) in algebraic.iter() {
+                                found.extend(std::iter::repeat(r2.clone()).take(*k));
+                            }
+                        }
+                        None => found.extend(ex_heuristics(&shifted, &f.gens[0])?),
+                    }
                 }
                 Err(e) => return Err(e),
             }

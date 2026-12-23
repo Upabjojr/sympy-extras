@@ -267,7 +267,7 @@ pub fn xreplace_evaluated(e: &Basic, rule: &std::collections::HashMap<Basic, Bas
         return crate::polys::rootoftools::xreplace_evaluated(e, rule);
     }
     if matches!(e.head(), Head::TranscendentalRoot) {
-        return Ok(crate::solvers::isolation::bound_replaced(e, rule));
+        return crate::solvers::isolation::bound_replaced(e, rule);
     }
     if matches!(e.head(), Head::ConditionSet) {
         // the condition first: false gives the empty set, whatever the
@@ -764,13 +764,69 @@ pub fn expand_log_node(node: &Basic, force: bool, factor: bool) -> PolyResult<Ba
     log(arg)
 }
 
-/// One pass of the expansion with the hints (`_expand`).
-fn expand_pass(e: &Basic, deep: bool, hints: Hints) -> PolyResult<Basic> {
+/// The subexpressions already expanded in a pass, `None` without a memo.
+type ExpandMemo = Option<std::collections::HashMap<Basic, Basic>>;
+
+/// The subexpressions already expanded by the passes of [`expand_passes`],
+/// one table for each set of hints (see [`expand_pass`]), shared by the
+/// expansions of [`expand_all`] (`_ExpandMemos`).
+#[derive(Default)]
+struct ExpandMemos {
+    log: ExpandMemo,
+    first: ExpandMemo,
+    again: ExpandMemo,
+}
+
+impl ExpandMemos {
+    fn new() -> ExpandMemos {
+        ExpandMemos {
+            log: Some(Default::default()),
+            first: Some(Default::default()),
+            again: Some(Default::default()),
+        }
+    }
+}
+
+/// Whether `e` has a float (each different subexpression looked at once)
+/// (`_has_float`).
+fn has_float(e: &Basic, seen: &mut std::collections::HashSet<Basic>) -> bool {
+    if matches!(e.head(), Head::Float { .. }) {
+        return true;
+    }
+    if e.args().is_empty() || !seen.insert(e.clone()) {
+        return false;
+    }
+    e.args().iter().any(|a| has_float(a, seen))
+}
+
+/// One pass of the expansion with the hints (`_expand`). `memo` holds the
+/// subexpressions already expanded in this pass with the same hints: an
+/// expression in radicals is a tree with a few large subexpressions repeated
+/// many times (the eigenvalues of a cubic with a parameter in the matrix
+/// exponential), each expanded once; without it (an expression with floats,
+/// see [`expand_passes`]) every occurrence is expanded.
+fn expand_pass(e: &Basic, deep: bool, hints: Hints, memo: &mut ExpandMemo) -> PolyResult<Basic> {
+    if !deep || e.args().is_empty() {
+        return expand_node(e, deep, hints, memo);
+    }
+    if let Some(found) = memo.as_ref().and_then(|known| known.get(e)) {
+        return Ok(found.clone());
+    }
+    let found: Basic = expand_node(e, deep, hints, memo)?;
+    if let Some(known) = memo.as_mut() {
+        known.insert(e.clone(), found.clone());
+    }
+    Ok(found)
+}
+
+/// The rules of one pass on a node, its arguments first when `deep`
+/// (`_expand_node`).
+fn expand_node(e: &Basic, deep: bool, hints: Hints, memo: &mut ExpandMemo) -> PolyResult<Basic> {
     let mut e: Basic = e.clone();
     if deep && !e.args().is_empty() && !matches!(e.head(), Head::Derivative) {
         let mut args: Vec<Basic> = Vec::new();
         for a in e.args() {
-            args.push(expand_pass(a, deep, hints)?);
+            args.push(expand_pass(a, deep, hints, memo)?);
         }
         if args.iter().zip(e.args()).any(|(new, old)| new != old) {
             e = rebuild_evaluated(&e, args)?;
@@ -815,7 +871,7 @@ fn expand_pass(e: &Basic, deep: bool, hints: Hints) -> PolyResult<Basic> {
                         force: hints.force,
                         ..Hints::NONE
                     };
-                    return expand_pass(&split, true, again);
+                    return expand_pass(&split, true, again, &mut None);
                 }
                 return Ok(split);
             }
@@ -899,7 +955,7 @@ pub fn expand_with(e: &Basic, deep: bool, hints: Hints) -> PolyResult<Basic> {
                 trig: false,
                 ..hints
             };
-            e = expand_pass(&e, deep, before)?;
+            e = expand_pass(&e, deep, before, &mut None)?;
         }
         let trig_hints = Hints {
             complex: false,
@@ -913,6 +969,21 @@ pub fn expand_with(e: &Basic, deep: bool, hints: Hints) -> PolyResult<Basic> {
             return Ok(e);
         }
     }
+    expand_passes(&e, deep, hints, &mut ExpandMemos::new())
+}
+
+/// The passes of [`expand_with`] after the hints `complex`, `func` and
+/// `trig` (`_expand_passes`).
+fn expand_passes(e: &Basic, deep: bool, hints: Hints, memos: &mut ExpandMemos) -> PolyResult<Basic> {
+    let mut e: Basic = e.clone();
+    // (no memo with floats: a float of 15 digits equals the same float of
+    // 50, the expansion of one would stand for the other)
+    let mut without: ExpandMemos = ExpandMemos::default();
+    let memos: &mut ExpandMemos = if has_float(&e, &mut Default::default()) {
+        &mut without
+    } else {
+        memos
+    };
     if hints.log && (hints.mul || hints.multinomial) {
         e = expand_pass(
             &e,
@@ -922,9 +993,10 @@ pub fn expand_with(e: &Basic, deep: bool, hints: Hints) -> PolyResult<Basic> {
                 force: hints.force,
                 ..Hints::NONE
             },
+            &mut memos.log,
         )?;
     }
-    let mut result: Basic = expand_pass(&e, deep, hints)?;
+    let mut result: Basic = expand_pass(&e, deep, hints, &mut memos.first)?;
     if hints.mul || hints.multinomial || hints.log {
         let repeated = Hints {
             power_exp: false,
@@ -933,7 +1005,7 @@ pub fn expand_with(e: &Basic, deep: bool, hints: Hints) -> PolyResult<Basic> {
         };
         loop {
             let was: Basic = result.clone();
-            result = expand_pass(&result, deep, repeated)?;
+            result = expand_pass(&result, deep, repeated, &mut memos.again)?;
             if result == was {
                 break;
             }
@@ -982,6 +1054,21 @@ pub fn expand_method(e: &Basic) -> PolyResult<Basic> {
             ..Hints::DEFAULT
         },
     )
+}
+
+/// `e.expand()` of each expression ([`expand_method`]), each subexpression
+/// which they share expanded once (the entries of a matrix function, with
+/// the same eigenvalues in radicals in all of them) (`expand_all`).
+pub fn expand_all(exprs: &[Basic]) -> PolyResult<Vec<Basic>> {
+    let mut memos: ExpandMemos = ExpandMemos::new();
+    let hints = Hints {
+        log: false,
+        ..Hints::DEFAULT
+    };
+    exprs
+        .iter()
+        .map(|e| expand_passes(e, true, hints, &mut memos))
+        .collect()
 }
 
 /// `e.expand(deep, **hints)` inside `as_real_imag` (`expand_with_hints`):

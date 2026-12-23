@@ -990,6 +990,20 @@ fn equal(a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>) -> PyResult<bool> {
     with_floats(|| Ok(from_python(a)? == from_python(b)?))
 }
 
+/// The domain rule named by a symbol: `formula` (the default), `branch`, or
+/// `NONE` for no rule.
+fn domain_rule(
+    name: Option<&Basic>,
+) -> Result<Option<sympy_extras_core::solvers::domainrule::DomainRule>, sympy_extras_core::error::PolyError> {
+    let name: Option<String> = name.map(|b| b.to_string());
+    let rule: Option<&str> = match name.as_deref() {
+        None => Some("formula"),
+        Some("NONE") => None,
+        Some(other) => Some(other),
+    };
+    sympy_extras_core::solvers::domainrule::check_domain_rule(rule)
+}
+
 fn nodes(args: &Bound<'_, PyTuple>) -> PyResult<Vec<Basic>> {
     let mut result: Vec<Basic> = Vec::new();
     for a in args.iter() {
@@ -3652,6 +3666,47 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         .map_err(e)?
                         .unwrap_or_else(|| tuple(vec![]))
                 }
+                // (name, e, z, z0[, dir]) -> the expression or Tuple()
+                "without_catalan" => {
+                    sympy_extras_core::series::limitrules::without_catalan(&a[1], &a[2], &a[3]).map_err(e)?
+                }
+                "limit_by_gammas" | "with_cases_at_poles" | "modulus_limit" | "equivalent_limit" => {
+                    use sympy_extras_core::series::limitrules as lr;
+                    let rule = match a[0].to_string().as_str() {
+                        "limit_by_gammas" => lr::limit_by_gammas,
+                        "with_cases_at_poles" => lr::with_cases_at_poles,
+                        "modulus_limit" => lr::modulus_limit,
+                        _ => lr::equivalent_limit,
+                    };
+                    rule(&a[1], &a[2], &a[3], &a[4].to_string())
+                        .map_err(e)?
+                        .unwrap_or_else(|| tuple(vec![]))
+                }
+                // (with_rising_factorials | with_regular_gammas, closed, b);
+                // (joined_cases, value, f, i, a, b)
+                "with_rising_factorials" => {
+                    sympy_extras_core::concrete::sum_checks::with_rising_factorials(&a[1], &a[2]).map_err(e)?
+                }
+                "with_regular_gammas" => {
+                    sympy_extras_core::concrete::sum_checks::with_regular_gammas(&a[1], &a[2]).map_err(e)?
+                }
+                "joined_cases" => {
+                    sympy_extras_core::concrete::sum_checks::joined_cases(&a[1], &a[2], &a[3], &a[4], &a[5])
+                        .map_err(e)?
+                }
+                // (polar_sheet, z) -> Tuple(re, im, n) of the value and the sheet, or Tuple()
+                "polar_sheet" => match sympy_extras_core::functions::elementary::polar::polar_sheet(&a[1], 60) {
+                    None => tuple(vec![]),
+                    Some((w, n)) => {
+                        let (re, im) = sympy_extras_core::core::evalf::parts(&w);
+                        let near = |x: f64| Basic::int((x * 1e9).round() as i64);
+                        tuple(vec![
+                            near(re.to_f64().value()),
+                            near(im.to_f64().value()),
+                            Basic::int(n),
+                        ])
+                    }
+                },
                 // (lerch_expansion_at_one, s, a, w, terms) -> the expansion or Tuple()
                 "lerch_expansion_at_one" => {
                     sympy_extras_core::functions::special::zeta_functions::lerch_expansion_at_one(
@@ -3872,7 +3927,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             }
         }
         "transcendental" => {
-            // op: solve(formula, x, lambert) -> set or NONE; polynomialize(formula, x) -> Tuple(formula,
+            // op: solve(formula, x, lambert, domain_rule) -> set or NONE; polynomialize(formula, x) -> Tuple(formula,
             // variable, argument, Symbol(family), order, special) or NONE; linear(relation, x);
             // interval_cases(set) -> Tuple of Tuple(condition, set)
             use sympy_extras_core::solvers::transcendental as tr;
@@ -3881,9 +3936,16 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             match a[0].to_string().as_str() {
                 "solve" => {
                     let lambert = !matches!(a.get(3).map(|b| b.head()), Some(Head::BooleanFalse));
-                    tr::solve_transcendental(&a[1], &a[2], None, None, lambert)
-                        .map_err(e)?
-                        .unwrap_or_else(none)
+                    tr::solve_transcendental_by_rule(
+                        &a[1],
+                        &a[2],
+                        None,
+                        None,
+                        lambert,
+                        domain_rule(a.get(4)).map_err(e)?,
+                    )
+                    .map_err(e)?
+                    .unwrap_or_else(none)
                 }
                 "polynomialize" => match tr::polynomialize(&a[1], &a[2]).map_err(e)? {
                     Some(r) => {
@@ -3966,21 +4028,43 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             }
         }
         "assume_solve" => {
-            // Tuple(items), Tuple(symbols) | NONE, Tuple(assumptions), domain | NONE, cases
+            // Tuple(items), Tuple(symbols) | NONE, Tuple(assumptions), domain | NONE, cases,
+            // the domain rule (formula by default)
             let symbols: Option<&[Basic]> = if a[1].to_string() == "NONE" {
                 None
             } else {
                 Some(a[1].args())
             };
             let domain: Option<&Basic> = if a[3].to_string() == "NONE" { None } else { Some(&a[3]) };
-            sympy_extras_core::assumptions::solve::solve(
+            sympy_extras_core::assumptions::solve::solve_by_rule(
                 a[0].args(),
                 symbols,
                 a[2].args(),
                 domain,
                 a[4].to_string() == "True",
+                domain_rule(a.get(5)).map_err(e)?,
             )
             .map_err(e)?
+        }
+        "expand_all" => Basic::new(
+            Head::Tuple,
+            sympy_extras_core::core::function::expand_all(&a).map_err(e)?,
+        ),
+        "domainrule" => {
+            // op: defined_where(e, Tuple(real)) -> Tuple; pieces(formula, rule, Tuple(real)) -> Tuple or NONE
+            use sympy_extras_core::solvers::domainrule as dr;
+            let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
+            let real = |b: &Basic| b.args().iter().cloned().collect();
+            match a[0].to_string().as_str() {
+                "defined_where" => tuple(dr::defined_where(&a[1], &real(&a[2])).map_err(e)?),
+                "pieces" => match dr::pieces_by_domain_rule(&a[1], domain_rule(Some(&a[2])).map_err(e)?, &real(&a[3]))
+                    .map_err(e)?
+                {
+                    Some(pieces) => tuple(pieces),
+                    None => sympy_extras_core::core::symbol::Symbol::new("NONE", &[]).0,
+                },
+                other => return Err(pyo3::exceptions::PyValueError::new_err(format!("unknown op {}", other))),
+            }
         }
         "calculus" => {
             // interpolation and optimization; points as Tuple(Tuple(x, y)...), booleans as the symbols True/False
@@ -4219,6 +4303,11 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         let c =
                             OrthogonalCoordinates::from_transformation(a[2].args(), a[3].args(), None).map_err(e)?;
                         tuple(vec![tuple(c.coordinates), tuple(c.scale_factors)])
+                    } else if method == "transformed_curl" {
+                        // the orientation and the curl of the components a[4] in the coordinates of a transformation
+                        let c =
+                            OrthogonalCoordinates::from_transformation(a[2].args(), a[3].args(), None).map_err(e)?;
+                        tuple(vec![c.orientation.clone(), tuple(c.curl(a[4].args()).map_err(e)?)])
                     } else {
                         let c = OrthogonalCoordinates::new(a[2].args(), a[3].args(), None).map_err(e)?;
                         match method.as_str() {
@@ -4783,6 +4872,59 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         .map(|(v, k, vs)| tuple(vec![v, n(k), list(&vs)]))
                         .collect(),
                 ),
+                "parametric_cases" => {
+                    // operation, matrix, then B or x -> Tuple(Tuple(condition, answer), ...)
+                    use sympy_extras_core::matrices::parametric::{self as pm, MatrixCases, MatrixOperation};
+                    let operation = match a[1].to_string().as_str() {
+                        "rank" => MatrixOperation::Rank,
+                        "rref" => MatrixOperation::Rref,
+                        "nullspace" => MatrixOperation::Nullspace,
+                        "linear_solve" => MatrixOperation::LinearSolve(m(&a[3])?),
+                        "lu" => MatrixOperation::Lu,
+                        "ldl" => MatrixOperation::Ldl,
+                        "qr" => MatrixOperation::Qr,
+                        "eigenvalues" => MatrixOperation::Eigenvalues,
+                        "eigenvectors" => MatrixOperation::Eigenvectors,
+                        "jordan_form" => MatrixOperation::JordanForm,
+                        "minimal_polynomial" => MatrixOperation::MinimalPolynomial(a[3].clone()),
+                        "invariant_factors" => MatrixOperation::InvariantFactors(a[3].clone()),
+                        other => return Err(pyo3::exceptions::PyValueError::new_err(format!("unknown op {}", other))),
+                    };
+                    let numbers = |v: &[usize]| tuple(v.iter().map(|k| n(*k)).collect());
+                    fn rows<T>(cases: Vec<(Basic, T)>, f: impl Fn(T) -> Basic) -> Basic {
+                        let made: Vec<Basic> = cases
+                            .into_iter()
+                            .map(|(c, answer)| Basic::new(Head::Tuple, vec![c, f(answer)]))
+                            .collect();
+                        Basic::new(Head::Tuple, made)
+                    }
+                    match pm::parametric_cases(&m(&a[2])?, &operation).map_err(e)? {
+                        MatrixCases::Rank(c) => rows(c, n),
+                        MatrixCases::Rref(c) => rows(c, |(r, p)| tuple(vec![r.as_tuple(), numbers(&p)])),
+                        MatrixCases::Nullspace(c) => rows(c, |v| list(&v)),
+                        MatrixCases::LinearSolve(c) => rows(c, |s| match s {
+                            Some(s) => tuple(vec![s.particular.as_tuple(), list(&s.nullspace)]),
+                            None => sym("NONE"),
+                        }),
+                        MatrixCases::Lu(c) => rows(c, |d| {
+                            tuple(vec![d.l.as_tuple(), d.u.as_tuple(), numbers(&d.permutation), n(d.rank)])
+                        }),
+                        MatrixCases::Ldl(c) => rows(c, |p| p.map(pair).unwrap_or_else(|| sym("NONE"))),
+                        MatrixCases::Pairs(c) => rows(c, pair),
+                        MatrixCases::Eigenvalues(c) => {
+                            rows(c, |v| tuple(v.into_iter().map(|(w, k)| tuple(vec![w, n(k)])).collect()))
+                        }
+                        MatrixCases::Eigenvectors(c) => rows(c, |v| {
+                            tuple(
+                                v.into_iter()
+                                    .map(|(w, k, vs)| tuple(vec![w, n(k), list(&vs)]))
+                                    .collect(),
+                            )
+                        }),
+                        MatrixCases::MinimalPolynomial(c) => rows(c, |p| p),
+                        MatrixCases::InvariantFactors(c) => rows(c, tuple),
+                    }
+                }
                 "is_diagonalizable" => flag(eg::is_diagonalizable(&m(&a[1])?).map_err(e)?),
                 "diagonalize" => match eg::diagonalize(&m(&a[1])?).map_err(e)? {
                     Some(p) => pair(p),
@@ -5177,6 +5319,10 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 "nullspace" => list(la::nullspace(&m(&a[1])?).map_err(e)?),
                 "linear_solve" => match la::linear_solve(&m(&a[1])?, &m(&a[2])?).map_err(e)? {
                     Some(s) => tuple(vec![s.particular.as_tuple(), list(s.nullspace)]),
+                    None => none(),
+                },
+                "elimination_pivots" => match la::elimination_pivots(&m(&a[1])?).map_err(e)? {
+                    Some(found) => tuple(found),
                     None => none(),
                 },
                 "pseudoinverse" => la::pseudoinverse(&m(&a[1])?).map_err(e)?.as_tuple(),
@@ -5806,7 +5952,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             }
         }
         "radsimp" => {
-            // op: radsimp(e, symbolic, max_terms), sqrtdenest(e, max_iter), split_surds(e),
+            // op: radsimp(e, symbolic, max_terms[, generic]), sqrtdenest(e, max_iter), split_surds(e),
             // rad_rationalize(num, den), unevaluated_mul(*args), sqrt_depth(e), is_algebraic(e)
             use sympy_extras_core::simplify::{radsimp as rs, sqrtdenest as sd};
             let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
@@ -5817,7 +5963,10 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     .unwrap_or(4)
             };
             match a[0].to_string().as_str() {
-                "radsimp" => rs::radsimp(&a[1], flag(&a[2]), small(&a[3])).map_err(e)?,
+                "radsimp" => {
+                    let generic: bool = a.get(4).is_some_and(flag);
+                    rs::radsimp_with(&a[1], flag(&a[2]), small(&a[3]), generic).map_err(e)?
+                }
                 "sqrtdenest" => sd::sqrtdenest(&a[1], small(&a[2])).map_err(e)?,
                 "split_surds" => {
                     let (g, x, y) = rs::split_surds(&a[1]).map_err(e)?;
@@ -6945,9 +7094,13 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             let opt =
                 |o: Option<Basic>| o.unwrap_or_else(|| sympy_extras_core::core::symbol::Symbol::new("NONE", &[]).0);
             match name {
-                "summation" => summations::summation(&a[0], &lim(&a[1])).map_err(e)?,
+                "summation" => {
+                    // (the third argument nospecial: special_values=False)
+                    let special: bool = !a.get(2).is_some_and(|v| v.to_string() == "nospecial");
+                    summations::summation_with(&a[0], &lim(&a[1]), special).map_err(e)?
+                }
                 "product" => products::product(&a[0], &lim(&a[1])).map_err(e)?,
-                "eval_sum" => opt(summations::eval_sum(&a[0], &lim(&a[1])).map_err(e)?),
+                "eval_sum" => opt(summations::eval_sum(&a[0], &lim(&a[1]), true).map_err(e)?),
                 "eval_product" => opt(products::eval_product(&a[0], &lim(&a[1])).map_err(e)?),
                 "deltasummation" => delta::deltasummation(&a[0], &lim(&a[1]), false).map_err(e)?,
                 "deltaproduct" => delta::deltaproduct(&a[0], &lim(&a[1])).map_err(e)?,

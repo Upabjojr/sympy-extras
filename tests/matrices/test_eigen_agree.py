@@ -76,6 +76,10 @@ CASES: list[tuple[str, str, list[object]]] = [
     ('decompositions', 'cholesky', [[3, 3, ['9/4', '1', '-1', '1', '5/4', '-1', '-1', '-1', '5']]]),
     ('decompositions', 'cholesky', [[3, 3, ['37/4', '-1', '0', '-1', '4', '0', '0', '0', '1/4']]]),
     ('decompositions', 'cholesky', [[2, 2, ['10', '1', '1', '1']]]),
+    # 9d0a9bb7: an irrational negative pivot
+    ('decompositions', 'cholesky', [[2, 2, ['6 + 2*sqrt(2)', '3 + sqrt(2)', '3 + sqrt(2)', '0']]]),
+    ('decompositions', 'cholesky', [[2, 2, ['2', '1', '1', 'sqrt(2)']]]),
+    ('decompositions', 'cholesky', [[2, 2, ['x', '1', '1', '2']]]),
     ('decompositions', 'congruence_diagonalize', [[3, 3, ['-2', '1/2', '0', '1/2', '0', '1/2', '0', '1/2', '3']]]),
     ('decompositions', 'congruence_diagonalize', [[5, 5, ['0', '1/2', '1/2', '1', '-2', '1/2', '3', '3', '1/2', '-2', '1/2', '3', '0', '1', '1', '1', '1/2', '1', '0', '1', '-2', '-2', '1', '1', '1']]]),
     ('decompositions', 'congruence_diagonalize', [[2, 2, ['3', '-2', '-2', '1/2']]]),

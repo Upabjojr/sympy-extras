@@ -345,9 +345,13 @@ pub fn matrix_exponential(m: &ExprMatrix, x: &Basic) -> M {
     if n == 0 {
         return Ok(ExprMatrix::zeros(0, 0));
     }
-    crate::matrices::functions::with_parameter_cases(m, putzer(m, x)?, std::slice::from_ref(x), &|at| {
-        matrix_exponential(at, x)
-    })
+    crate::matrices::linalg::with_parameter_cases(
+        m,
+        putzer(m, x)?,
+        std::slice::from_ref(x),
+        &|at| matrix_exponential(at, x),
+        true,
+    )
 }
 
 /// `exp(M*x)` by Putzer's algorithm, for generic values of the parameters of

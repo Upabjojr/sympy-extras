@@ -17,7 +17,7 @@ from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.logic import Boolean, and_, false, or_, true
 from sympy_extras.core.relational import Ge, Gt, Le, Lt, Ne, eq
-from sympy_extras.functions import exp, log, sin
+from sympy_extras.functions import cos, exp, log, sin, tan
 from sympy_extras.sets import Integers, Naturals, Reals
 from sympy_extras.sets.conditionset import condition_set
 from sympy_extras.sets.sets import Contains, EmptySet, Set, finite_set, intersection, interval, union
@@ -130,6 +130,14 @@ def _kernels() -> list[Case]:
         ([exp(x) > a], [x], [a < 0], Reals, False), ([sqrt(x) > a], [x], [a < 0], Reals, False),
         ([log(x) < log(a)], [x], [a > 0], Reals, False), ([log(x) < log(a)], [x], [a < 0], Reals, False),
         ([sqrt(x) > log(a)], [x], [a > 1], Reals, False)]
+    # 3d21dea4: terms beside the unknown which are not always real, sine, cosine and tangent with a parameter
+    beside: list[Boolean] = [
+        sqrt(x) - log(a) > 0, sqrt(x) - log(a) >= 0, sqrt(x) - log(a) < 0, log(x) - log(a) <= 0, log(x) - sqrt(a) >= 0,
+        exp(x) - sqrt(a) > 0, sqrt(x) + log(a) + sqrt(a) > 0, sqrt(x) > log(a) + sqrt(a), sqrt(x) <= log(a) + sqrt(a),
+        log(x) > log(a) + sqrt(a), sqrt(x) > 1/sqrt(a) - a,
+        sin(x) > sqrt(a), sin(x) >= sqrt(a), sin(x) < sqrt(a), sin(x) <= a, cos(x) > a, cos(1 - 2*x) >= log(a),
+        tan(x) > a, sin(x) + log(a) < sqrt(a)]
+    more += [([formula], [x], [], Reals, False) for formula in beside]
     return cases + more
 
 
@@ -147,7 +155,23 @@ def _systems() -> list[Case]:
         ([x + y < 4], [x, y], [], Naturals, False),
         ([Eq(m**2 + n**2, 5)], [m, n], [], None, False), ([Eq(m*n, 3)], [m, n], [], None, False),
         ([Eq(p + q, 2)], [p, q], [], None, False), ([Eq(k + e, 3)], [k, e], [], None, False),
-        ([m + n < other, m > 0, n > 0], [m, n], [], Reals, False)]
+        ([m + n < other, m > 0, n > 0], [m, n], [], Reals, False),
+        # 3d21dea4: one unknown bounded by functions of the other
+        ([exp(m) < n], [m, n], [], None, False), ([exp(m) < n], [n, m], [], None, False),
+        ([exp(m) < n, n < 3], [m, n], [], None, False), ([n >= 2**m, n + m <= 4], [m, n], [], None, False),
+        ([exp(m) >= n, m**2 < 5], [m, n], [], None, False), ([Ne(exp(m), n), n > 0], [m, n], [], None, False),
+        ([2*n > sin(m), n < 2], [m, n], [], None, False), ([exp(x) < y], [x, y], [], Reals, False),
+        ([exp(x) < y], [x, y], [], Naturals, False), ([exp(m) < n, n < 0], [m, n], [], None, False),
+        ([exp(m) < n, n < 10], [m, n], [], None, False), ([log(m) < n], [m, n], [], None, False),
+        ([sqrt(m) <= n], [m, n], [], None, False), ([sqrt(2 - m) > n, m > -3], [m, n], [], None, False),
+        ([(m + 3)*log(m) < n], [m, n], [], None, False), ([Ne(log(m), n)], [m, n], [], None, False),
+        ([exp(m) + n < c, n > -3], [m, n], real, None, False),
+        # 0093e2db: solved one after the other
+        ([log(m)**2 < n], [m, n], [], None, False), ([exp(m*n) < 3], [m, n], [], None, False)]
+    for where in (Integers, Reals):
+        for statements in ([exp(x) + exp(y) < 30], [exp(x*y) < 3], [exp(x) - exp(y) > 2], [exp(x)*exp(y) > 5, x < 2, y < 2],
+                           [exp(x**2) + exp(y) < 100]):
+            cases.append((list(statements), [x, y], [], where, False))
     for by_cases in (False, True):
         cases += [
             ([p + q < c], [p, q], [c > -10], Reals, by_cases),
@@ -223,6 +247,16 @@ def test_the_alternatives_at_values_of_the_parameters(i: int) -> None:
             for t in [Fraction(j, 2) for j in range(-8, 9)]:
                 inside = rc.logic_call('contains', [_rational(t), at_value])
                 assert inside == (true if holds(t, u, v) else false), (found, u, v, t)
+
+
+def test_a_root_beside_two_functions_of_the_parameter() -> None:
+    # (3d21dea4; the two sets are equal, a condition is written as -sqrt(a) + log(a) < 0 here)
+    formula = 2*sqrt(1 - x) + log(a) < sqrt(a)
+    found, expected = _solve([formula], [x], [], Reals), solve([formula], x, [], Reals)
+    for value in (Rational(-2), Rational(0), Rational(1, 9), Rational(1, 2), Rational(1), Rational(5), Rational(40)):
+        first, second = rc.subs(found, {a: value}), expected.subs(a, value)
+        for point in [Rational(i, 4) for i in range(-24, 9)]:
+            assert str(rc.logic_call('contains', [point, first])) == str(second.contains(point)), (value, point)
 
 
 def test_two_logarithms_at_values_of_the_parameter() -> None:

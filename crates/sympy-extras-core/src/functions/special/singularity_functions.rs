@@ -145,5 +145,13 @@ pub fn singularity_value(values: &[Complex], prec: usize) -> Option<Complex> {
     if sr == Real::ZERO {
         return None;
     }
+    if nr.clone() != nr.floor() {
+        // the impulses are 0 beside the point, a power as (x - a)**(-1/2) (the derivative of the power 1/2) is not
+        let value: Real = (&nr * &sr.ln()).exp();
+        return Some(complex(
+            value.with_precision(prec).value(),
+            Real::ZERO.with_precision(prec).value(),
+        ));
+    }
     Some(zero())
 }

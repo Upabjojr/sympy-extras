@@ -578,6 +578,10 @@ fn uppergamma_eval(a: &Basic, z: &Basic) -> PolyResult<Basic> {
     let half: Basic = Basic::half();
     let minus_z: Basic = neg(z)?;
     let ei = |w: &Basic| integral_function(Function::Ei, std::slice::from_ref(w));
+    let polar: bool = z
+        .preorder()
+        .iter()
+        .any(|n| n.is_function(Function::ExpPolar) || n.is_function(Function::PolarLift));
     match z.head() {
         Head::NaN => return Ok(Basic::nan()),
         Head::Infinity => return Ok(Basic::zero()),
@@ -622,7 +626,7 @@ fn uppergamma_eval(a: &Basic, z: &Basic) -> PolyResult<Basic> {
     }
     if let Some(r) = a.as_rational() {
         let (p, q) = (numer(r), denom(r));
-        if p == Int::ZERO && is_true(z, Predicate::positive) {
+        if p == Int::ZERO && is_true(z, Predicate::positive) && !polar {
             return neg(&ei(&minus_z)?);
         }
         if *a == one {
@@ -684,7 +688,7 @@ fn uppergamma_eval(a: &Basic, z: &Basic) -> PolyResult<Basic> {
             }
         }
     }
-    if is_true(a, Predicate::zero) && is_true(z, Predicate::positive) {
+    if is_true(a, Predicate::zero) && is_true(z, Predicate::positive) && !polar {
         return neg(&ei(&minus_z)?);
     }
     if is_true(z, Predicate::zero) && is_true(&re(a)?, Predicate::positive) {

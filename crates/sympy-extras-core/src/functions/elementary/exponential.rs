@@ -638,6 +638,12 @@ pub fn lambertw_facts(args: &[Basic]) -> FactList {
         } else if ask(&shifted, nonpositive) == Some(true) {
             is_real = Some(false);
         }
+        // (not SymPy's, which decides LambertW(1) > 0 by a numerical value)
+        if ask(x, positive) == Some(true) {
+            facts.set(extended_positive, true);
+        } else if is_real == Some(true) && ask(x, negative) == Some(true) {
+            facts.set(extended_negative, true);
+        }
     } else if ask(&k1, zero) == Some(true) {
         if ask(x, negative) == Some(true) && ask(&shifted, positive) == Some(true) {
             is_real = Some(true);

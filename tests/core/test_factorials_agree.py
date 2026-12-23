@@ -104,3 +104,14 @@ def test_gamma_values(rust: Any) -> None:
                 assert (ve is None) == (vr is None), (e, prec)
                 if ve is not None:
                     assert close(vr, ve, prec), (e, prec)
+
+
+def test_binomial_of_a_negative_integer_and_a_symbol(rust: Any) -> None:
+    # 0093e2db: binomial(-4, k) was zoo for a symbol k, although it is (-1)**k*binomial(k + 3, 3) at the integers
+    from sympy_extras.core import Integer, Rational, Symbol, zoo
+    from sympy_extras.functions import binomial
+    rc = load("sympy_extras_rs.core")
+    for top in (Integer(-1), Integer(-4), Symbol('t', integer=True, negative=True)):
+        for low in (Symbol('j'), Symbol('j', integer=False), Symbol('j', integer=True), Rational(1, 2), Integer(3)):
+            assert str(rc.logic_call('binomial', [top, low])) == str(binomial(top, low)), (top, low)
+    assert rc.logic_call('binomial', [Integer(-4), Symbol('j', integer=False)]) == zoo

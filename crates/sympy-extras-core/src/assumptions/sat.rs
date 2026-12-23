@@ -17,7 +17,7 @@ use crate::core::basic::{Basic, Head, RelOp};
 use crate::core::expr::is;
 use crate::core::function::xreplace_evaluated;
 use crate::core::logic::{and_, boolean, not_};
-use crate::error::{value_error, PolyError, PolyResult};
+use crate::error::{is_non_real_comparison, value_error, PolyError, PolyResult};
 use crate::numbers::{Int, Rat};
 use crate::polys::cad::samplepoints::{compare_real, floor_scaled, Real};
 use crate::polys::numberfields::qqbar::Algebraic;
@@ -210,12 +210,16 @@ fn subs_all(e: &Basic, pairs: &[(Basic, Basic)]) -> PolyResult<Basic> {
 }
 
 /// `Some(Some(point))`, `Some(None)` when there is none, `None` when
-/// undecided (`_integer_witness`).
+/// undecided (`_integer_witness`). The point must satisfy the literals
+/// `residual` the formula leaves out (`Q.even(n)`) as well; the
+/// neighbourhood of the sample points is searched when the integer of the
+/// projection does not.
 fn integer_witness(
     formula: &Basic,
     points: &[Witness],
     integer: &BTreeSet<Basic>,
     gens: &[Basic],
+    residual: &[Basic],
 ) -> PolyResult<Option<Option<Witness>>> {
     use crate::polys::cad::qe::{sample_points, solution_set, Quantifier};
     let integer_gens: Vec<&Basic> = gens.iter().filter(|g| integer.contains(*g)).collect();
@@ -240,7 +244,9 @@ fn integer_witness(
                 };
                 witness.extend(first);
             }
-            return Ok(Some(Some(witness)));
+            if satisfies(residual, &witness)? {
+                return Ok(Some(Some(witness)));
+            }
         }
     }
     for point in points {
@@ -267,7 +273,7 @@ fn integer_witness(
                 rest /= choices[j].len();
             }
             let candidate: Witness = gens.iter().cloned().zip(combo).collect();
-            if is_true(&subs_all(formula, &candidate)?) {
+            if is_true(&subs_all(formula, &candidate)?) && satisfies(residual, &candidate)? {
                 return Ok(Some(Some(candidate)));
             }
         }
@@ -328,6 +334,13 @@ fn theory_check(lits: &[Basic], facts: &Facts) -> PolyResult<Check> {
                 }
             }
         }
+        if matches!(lit.head(), Head::AppliedPredicate) && INTEGER_PREDICATES.contains(&predicate_name(lit)) {
+            let x: &Basic = &lit.args()[1];
+            if x.is_symbol() {
+                real.insert(x.clone());
+                integer.insert(x.clone());
+            }
+        }
     }
     let mut candidates: BTreeSet<Basic> = real.clone();
     for lit in lits {
@@ -368,6 +381,21 @@ fn theory_check(lits: &[Basic], facts: &Facts) -> PolyResult<Check> {
     if !is_true(&facts.polynomial) {
         polynomial.push(facts.polynomial.clone());
     }
+    // the literals and assumptions the polynomial formula leaves out: the
+    // consistency of their predicates does not prove that they hold together
+    // with the polynomial ones, so the witness must satisfy them
+    let mut residual: Vec<Basic> = Vec::new();
+    for lit in lits {
+        if to_polynomial(lit, &candidates)?.is_none() {
+            residual.push(lit.clone());
+        }
+    }
+    for c in &facts.conjuncts {
+        if to_polynomial(c, &facts.real)?.is_none() {
+            residual.push(c.clone());
+        }
+    }
+
     let mut witness: Witness = Vec::new();
     if !polynomial.is_empty() {
         let formula: Basic = and_(&polynomial);
@@ -383,14 +411,19 @@ fn theory_check(lits: &[Basic], facts: &Facts) -> PolyResult<Check> {
         let integer_gens: Vec<&Basic> = gens.iter().filter(|g| integer.contains(*g)).collect();
         if !integer_gens.is_empty() {
             let value = |p: &Witness, g: &Basic| p.iter().find(|(s, _)| s == g).map(|(_, v)| v.clone());
-            let exact: Option<&Witness> = points.iter().find(|p| {
-                integer_gens
+            let mut exact: Option<Witness> = None;
+            for p in &points {
+                let integral: bool = integer_gens
                     .iter()
-                    .all(|g| value(p, g).is_some_and(|v| is(&v, Predicate::integer) == Some(true)))
-            });
+                    .all(|g| value(p, g).is_some_and(|v| is(&v, Predicate::integer) == Some(true)));
+                if integral && satisfies(&residual, p)? {
+                    exact = Some(p.clone());
+                    break;
+                }
+            }
             match exact {
-                Some(p) => witness = p.clone(),
-                None => match integer_witness(&formula, &points, &integer, &gens)? {
+                Some(p) => witness = p,
+                None => match integer_witness(&formula, &points, &integer, &gens, &residual)? {
                     None => return Ok(Check::Unknown),
                     Some(None) => return Ok(Check::Unsatisfiable),
                     Some(Some(w)) => witness = w,
@@ -398,12 +431,82 @@ fn theory_check(lits: &[Basic], facts: &Facts) -> PolyResult<Check> {
             }
         } else {
             witness = points[0].clone();
+            for p in &points {
+                if satisfies(&residual, p)? {
+                    witness = p.clone();
+                    break;
+                }
+            }
         }
     }
     if unknown {
         return Ok(Check::Unknown);
     }
+    if !satisfies(&residual, &witness)? {
+        return Ok(Check::Unknown);
+    }
     Ok(Check::Witness(witness))
+}
+
+/// The predicates which make their argument an integer.
+const INTEGER_PREDICATES: [&str; 5] = ["integer", "even", "odd", "prime", "composite"];
+
+/// The name of the predicate of an applied one.
+fn predicate_name(applied: &Basic) -> &str {
+    match applied.args()[0].head() {
+        Head::Predicate(p) => &p.name,
+        _ => "",
+    }
+}
+
+/// The symbol of a predicate or a membership of a plain symbol, or of its
+/// negation (`Q.even(x)`, `~Contains(x, Integers)`) (`_on_free_symbol`).
+fn on_free_symbol(lit: &Basic) -> Option<&Basic> {
+    let atom: &Basic = if matches!(lit.head(), Head::Not) {
+        &lit.args()[0]
+    } else {
+        lit
+    };
+    match atom.head() {
+        Head::AppliedPredicate if atom.args().len() == 2 && atom.args()[1].is_symbol() => Some(&atom.args()[1]),
+        Head::Contains if atom.args()[0].is_symbol() => Some(&atom.args()[0]),
+        _ => None,
+    }
+}
+
+/// Whether the literals and assumptions left out of the polynomial formula
+/// hold at the witness (`_satisfies`). A predicate or a membership of a
+/// symbol the witness does not fix is left to the consistency check of the
+/// predicates (the known facts about the predicates of one number); any
+/// other one must be proved true at the witness, by the core's `ask` on the
+/// substituted formula: before, `satisfiable(Q.even(x) & (x > 0))` was
+/// `{x: 1}` and `satisfiable(Q.positive(atan(z)) & Q.negative(z))` was `{}`.
+fn satisfies(residual: &[Basic], witness: &[(Basic, Basic)]) -> PolyResult<bool> {
+    for lit in residual {
+        let fixed = |s: &Basic| witness.iter().any(|(v, _)| v == s);
+        if on_free_symbol(lit).is_some_and(|s| !fixed(s)) {
+            continue;
+        }
+        if !lit.free_symbols().iter().all(fixed) {
+            return Ok(false);
+        }
+        let value: Basic = match subs_all(lit, witness) {
+            Ok(v) => v,
+            // an inequality between numbers which are not both real is false
+            Err(e) if is_non_real_comparison(&e) => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        if !crate::core::logic::is_boolean(&value) {
+            return Ok(false);
+        }
+        if is_true(&value) {
+            continue;
+        }
+        if is_false(&value) || crate::core::ask::ask_simple(&value)? != Some(true) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn prepared(formula: &Basic, assumptions: &[Basic], domain: Option<&Basic>) -> PolyResult<(Basic, Facts)> {

@@ -66,27 +66,102 @@ fn has_any(e: &Basic, symbols: &[Basic]) -> bool {
     symbols.iter().any(|s| e.has(s))
 }
 
-/// The inequations in the parameters, and those in the unknowns which the
-/// chain and the others do not imply (`_kept_inequations`).
+/// The inequations to write in the case of a chain, and the polynomials in
+/// the parameters at whose zeros the case is split (`_kept_inequations`).
+///
+/// An inequation in the parameters stays even when it is implied: the chain
+/// `(a + 1)*y - 1, (a + 1)*x - 1` has no zero with `a = -1`, but its solution
+/// `1/(a + 1)` is only written for the other values. One in the unknowns is
+/// dropped when it is implied, kept otherwise, but for one which vanishes at
+/// some values of the parameters only: the case is then split at them (the
+/// polynomials returned), and the inequation holds in the generic case.
+///
+/// Each inequation comes with the number of polynomials of the chain, from
+/// the smallest, which must imply it: a factor of the initial of the `k`-th
+/// polynomial divides the formula of its main variable, which is written at
+/// every zero of the `k` polynomials below it, also at those where no zero of
+/// the chain lies above. The whole chain implied `y != 0` for
+/// `(3*a + 6)*x*y - 1` above `3*a**2*y**2 + ... - 2*a - 1` (with `y = 0` the
+/// first is `-1`), but at `a = -1/2` the second has the root `y = 0`, at
+/// which the formula of `x` divided by zero. The implication is decided with
+/// the inequations in the parameters only: two inequations in the unknowns
+/// may not each be dropped because of the other.
 fn kept_inequations(
     chain: &RegularChain,
-    inequations: &[Basic],
+    inequations: &[(Basic, usize)],
     symbols: &[Basic],
     unknowns: &[Basic],
-) -> PolyResult<Vec<Basic>> {
-    let mut kept: Vec<Basic> = inequations.to_vec();
-    for h in inequations {
+) -> PolyResult<(Vec<Basic>, Vec<Basic>)> {
+    let in_parameters: Vec<Basic> = inequations
+        .iter()
+        .filter(|(h, _)| !has_any(h, unknowns))
+        .map(|(h, _)| h.clone())
+        .collect();
+    let polys: Vec<Basic> = chain.polys()?;
+    let case: Vec<&Basic> = polys
+        .iter()
+        .zip(chain.main_variables())
+        .filter(|(_, v)| !unknowns.contains(v))
+        .map(|(p, _)| p)
+        .collect();
+    let mut kept: Vec<Basic> = in_parameters.clone();
+    let mut splits: Vec<Basic> = Vec::new();
+    for (h, below) in inequations {
         if !has_any(h, unknowns) {
             continue;
         }
-        let others: Vec<Basic> = kept.iter().filter(|o| *o != h).cloned().collect();
-        let mut system: Vec<Basic> = chain.polys()?;
+        let mut system: Vec<Basic> = polys[..*below].to_vec();
         system.push(h.clone());
-        if triangularize(&system, symbols, &others, false)?.is_empty() {
-            kept = others;
+        let meets: Vec<RegularChain> = triangularize(&system, symbols, &in_parameters, false)?;
+        if meets.is_empty() {
+            continue;
+        }
+        // where h vanishes at a zero of the polynomials below, in the parameters: a polynomial in the
+        // parameters of each chain which is not one of the case already (y != 0 for x*y - 1 with
+        // 3*a - 1 below: the chain 3*a - 1, y restricts no parameter, y is free)
+        let mut bad: Vec<Basic> = Vec::new();
+        for c in &meets {
+            let mut new: Option<Basic> = None;
+            for (p, v) in c.polys()?.into_iter().zip(c.main_variables()) {
+                if unknowns.contains(&v) {
+                    continue;
+                }
+                let mut known: bool = false;
+                for q in &case {
+                    if proportional(&p, q)? {
+                        known = true;
+                        break;
+                    }
+                }
+                if !known {
+                    new = Some(p);
+                    break;
+                }
+            }
+            match new {
+                Some(p) => bad.push(p),
+                None => {
+                    bad.clear();
+                    break;
+                }
+            }
+        }
+        if bad.is_empty() {
+            kept.push(h.clone());
+        } else {
+            for g in bad {
+                if !splits.contains(&g) {
+                    splits.push(g);
+                }
+            }
         }
     }
-    Ok(kept)
+    Ok((kept, splits))
+}
+
+/// Whether two polynomials differ by a constant factor (`_proportional`).
+fn proportional(p: &Basic, q: &Basic) -> PolyResult<bool> {
+    Ok(cancel(&div(p, q)?, &[])?.free_symbols().is_empty())
 }
 
 /// The complex solutions of polynomial `equations` with rational
@@ -116,37 +191,75 @@ pub fn parametric_cases(
     symbols.extend(parameters.iter().filter(|p| !names.contains(p)).cloned());
     let mut cases: Vec<ParametricCase> = Vec::new();
     for chain in triangularize(equations, &symbols, inequations, false)? {
-        let mut nonzero: Vec<Basic> = Vec::new();
-        let mut sources: Vec<Basic> = chain.initials()?;
-        sources.extend(inequations.iter().cloned());
-        for h in &sources {
-            for factor in factors(h)? {
-                if !factor.free_symbols().is_empty() && !nonzero.contains(&factor) {
-                    nonzero.push(factor);
-                }
-            }
-        }
-        let nonzero: Vec<Basic> = kept_inequations(&chain, &nonzero, &symbols, &names)?;
-        let mut conditions: Vec<Basic> = Vec::new();
-        let mut in_unknowns: Vec<(Basic, Basic)> = Vec::new();
-        for (p, v) in chain.polys()?.into_iter().zip(chain.main_variables()) {
-            if names.contains(&v) {
-                in_unknowns.push((p, v));
-            } else {
-                conditions.push(solved_parameter(&p, &v)?);
-            }
-        }
-        for h in &nonzero {
-            conditions.push(ne(h, &Basic::zero())?);
-        }
-        let solutions: Option<Basic> = families(&in_unknowns, &names)?;
-        cases.push(ParametricCase {
-            condition: crate::core::logic::and_(&conditions),
-            solutions,
-            equations: in_unknowns.into_iter().map(|(p, _)| p).collect(),
-        });
+        chain_cases(&chain, &names, &symbols, inequations, &mut cases, 0)?;
     }
     Ok(cases)
+}
+
+/// Append the cases of a chain: the generic one, and those of the values of
+/// the parameters at which the formulas of its unknowns fail (a division by
+/// zero at a root of the polynomials below), from the chain with their
+/// equation added (`_chain_cases`).
+fn chain_cases(
+    chain: &RegularChain,
+    names: &[Basic],
+    symbols: &[Basic],
+    excluded: &[Basic],
+    cases: &mut Vec<ParametricCase>,
+    depth: usize,
+) -> PolyResult<()> {
+    // each factor with the number of polynomials of the chain below the first whose initial it divides
+    // (the whole chain for the inequations of the system)
+    let mut found: Vec<(Basic, usize)> = Vec::new();
+    let polys: Vec<Basic> = chain.polys()?;
+    let mut sources: Vec<(usize, Basic)> = chain.initials()?.into_iter().enumerate().collect();
+    sources.extend(excluded.iter().map(|h| (polys.len(), h.clone())));
+    for (k, h) in &sources {
+        for factor in factors(h)? {
+            if !factor.free_symbols().is_empty() && !found.iter().any(|(f, _)| *f == factor) {
+                found.push((factor, *k));
+            }
+        }
+    }
+    let (mut nonzero, mut splits) = kept_inequations(chain, &found, symbols, names)?;
+    if !splits.is_empty() && depth > symbols.len() {
+        // (no more splitting: the inequations are written)
+        for (f, _) in &found {
+            if has_any(f, names) && !nonzero.contains(f) {
+                nonzero.push(f.clone());
+            }
+        }
+        splits.clear();
+    }
+    let mut conditions: Vec<Basic> = Vec::new();
+    let mut in_unknowns: Vec<(Basic, Basic)> = Vec::new();
+    for (p, v) in polys.iter().cloned().zip(chain.main_variables()) {
+        if names.contains(&v) {
+            in_unknowns.push((p, v));
+        } else {
+            conditions.push(solved_parameter(&p, &v)?);
+        }
+    }
+    for h in nonzero.iter().chain(&splits) {
+        conditions.push(ne(h, &Basic::zero())?);
+    }
+    let solutions: Option<Basic> = families(&in_unknowns, names)?;
+    cases.push(ParametricCase {
+        condition: crate::core::logic::and_(&conditions),
+        solutions,
+        equations: in_unknowns.into_iter().map(|(p, _)| p).collect(),
+    });
+    // the zeros of the chain at the values of the splits: those of the chain with the equation added
+    // where its initials and the inequations of the system do not vanish
+    let nonvanishing: Vec<Basic> = found.into_iter().map(|(f, _)| f).collect();
+    for g in splits {
+        let mut system: Vec<Basic> = polys.clone();
+        system.push(g);
+        for special in triangularize(&system, symbols, &nonvanishing, false)? {
+            chain_cases(&special, names, symbols, excluded, cases, depth + 1)?;
+        }
+    }
+    Ok(())
 }
 
 /// The equation of a case, solved for its main variable when that one

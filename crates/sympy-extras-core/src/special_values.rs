@@ -7,7 +7,8 @@
 
 #![allow(clippy::mutable_key_type, clippy::type_complexity, clippy::too_many_arguments)]
 
-use std::collections::{BTreeSet, HashMap};
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use crate::core::assumptions::Predicate;
@@ -191,8 +192,23 @@ fn not_looked_into(node: &Basic) -> bool {
     matches!(node.head(), Head::Sum | Head::Product | Head::Integral)
 }
 
+/// Whether `e` has an unevaluated sum, product or integral. Each different
+/// subexpression is looked at once (an expression in radicals repeats a few
+/// large ones many times) (`_unevaluated`).
 fn unevaluated(e: &Basic) -> bool {
-    has_head(e, &not_looked_into)
+    let mut seen: HashSet<Basic> = HashSet::new();
+    let mut stack: Vec<Basic> = vec![e.clone()];
+    while let Some(node) = stack.pop() {
+        if seen.contains(&node) {
+            continue;
+        }
+        if not_looked_into(&node) {
+            return true;
+        }
+        stack.extend(node.args().iter().cloned());
+        seen.insert(node);
+    }
+    false
 }
 
 /// The special points of the parameters in `value` (`special_points`).
@@ -222,7 +238,8 @@ fn special_points_within(
     )
 }
 
-fn point_key(point: &Point) -> String {
+/// The text by which the points are sorted.
+pub(crate) fn point_key(point: &Point) -> String {
     let mut items: Vec<String> = point.iter().map(|(k, v)| format!("({}, {})", k, v)).collect();
     items.sort();
     format!("[{}]", items.join(", "))
@@ -254,7 +271,18 @@ fn points_of(
 /// The expressions at whose zeros a subexpression of `e` is undefined
 /// (`_undefined_parts`).
 pub(crate) fn undefined_parts(e: &Basic, parameters: &BTreeSet<Basic>) -> PolyResult<Vec<Basic>> {
-    fn walk(node: &Basic, parameters: &BTreeSet<Basic>, parts: &mut Vec<Basic>) -> PolyResult<()> {
+    // (each different subexpression is walked once: the parts which a
+    // repeated one gives are listed at its first occurrence, the order of the
+    // parts is that of the walk of the whole tree)
+    fn walk(
+        node: &Basic,
+        parameters: &BTreeSet<Basic>,
+        parts: &mut Vec<Basic>,
+        seen: &mut HashSet<Basic>,
+    ) -> PolyResult<()> {
+        if !seen.insert(node.clone()) {
+            return Ok(());
+        }
         if not_looked_into(node) {
             return Ok(());
         }
@@ -295,12 +323,12 @@ pub(crate) fn undefined_parts(e: &Basic, parameters: &BTreeSet<Basic>) -> PolyRe
             _ => {}
         }
         for a in node.args() {
-            walk(a, parameters, parts)?;
+            walk(a, parameters, parts, seen)?;
         }
         Ok(())
     }
     let mut parts: Vec<Basic> = Vec::new();
-    walk(e, parameters, &mut parts)?;
+    walk(e, parameters, &mut parts, &mut HashSet::new())?;
     Ok(parts)
 }
 
@@ -325,9 +353,78 @@ fn condition_parts(condition: &Basic, parameters: &BTreeSet<Basic>) -> PolyResul
     Ok(parts)
 }
 
-/// The zeros of `part` in the parameters which are points, factor by factor
-/// (`_zeros`).
+/// The key of the zeros of a part: the part, the parameters, the windows
+/// (the ends by their bits).
+type ZerosKey = (Basic, Vec<Basic>, Vec<(Basic, u64, u64)>);
+
+thread_local! {
+    /// The zeros found inside [`shared_zeros`], `None` outside.
+    static SHARED_ZEROS: RefCell<Option<HashMap<ZerosKey, Vec<Point>>>> = const { RefCell::new(None) };
+}
+
+/// Inside `compute`, the zeros of each part of the candidates are computed
+/// once for all the calls of [`with_special_values`]: for the entries of a
+/// function of a matrix, whose denominators (the differences of the
+/// eigenvalues, in radicals) are the same in every entry (the bug: the
+/// exponential of `[[0, 1, 1], [2, 1, 0], [-1, 2, 1 - a]]` solved them again
+/// for each of its nine entries). Zeros found when the time was up are not
+/// kept (`shared_zeros`).
+pub fn shared_zeros<T>(compute: impl FnOnce() -> T) -> T {
+    /// Forgets the zeros when the outermost call ends.
+    struct Outermost(bool);
+    impl Drop for Outermost {
+        fn drop(&mut self) {
+            if self.0 {
+                SHARED_ZEROS.with(|memo| *memo.borrow_mut() = None);
+            }
+        }
+    }
+    let outermost: bool = SHARED_ZEROS.with(|memo| {
+        let mut memo = memo.borrow_mut();
+        let first: bool = memo.is_none();
+        if first {
+            *memo = Some(HashMap::new());
+        }
+        first
+    });
+    let _guard = Outermost(outermost);
+    compute()
+}
+
+/// The zeros of `part` in the parameters which are points of the parameters
+/// (`_zeros`). Inside [`shared_zeros`] the zeros of a part are computed once.
 fn zeros(part: &Basic, parameters: &BTreeSet<Basic>, deadline: &Deadline, windows: &Windows) -> PolyResult<Vec<Point>> {
+    let mut ends: Vec<(Basic, u64, u64)> = windows
+        .iter()
+        .map(|(p, (low, high))| (p.clone(), low.to_bits(), high.to_bits()))
+        .collect();
+    ends.sort_by_cached_key(|(p, ..)| p.to_string());
+    let key: ZerosKey = (part.clone(), parameters.iter().cloned().collect(), ends);
+    let (shared, known) = SHARED_ZEROS.with(|memo| match memo.borrow().as_ref() {
+        None => (false, None),
+        Some(memo) => (true, memo.get(&key).cloned()),
+    });
+    if let Some(points) = known {
+        return Ok(points);
+    }
+    let found: Vec<Point> = part_zeros(part, parameters, deadline, windows)?;
+    if shared && !deadline.up() {
+        SHARED_ZEROS.with(|memo| {
+            if let Some(memo) = memo.borrow_mut().as_mut() {
+                memo.insert(key, found.clone());
+            }
+        });
+    }
+    Ok(found)
+}
+
+/// The zeros of [`zeros`], computed (`_part_zeros`).
+fn part_zeros(
+    part: &Basic,
+    parameters: &BTreeSet<Basic>,
+    deadline: &Deadline,
+    windows: &Windows,
+) -> PolyResult<Vec<Point>> {
     let syms: BTreeSet<Basic> = symbols(part);
     if !syms.iter().any(|s| parameters.contains(s)) {
         return Ok(Vec::new());
@@ -365,7 +462,7 @@ fn zeros(part: &Basic, parameters: &BTreeSet<Basic>, deadline: &Deadline, window
         // the base of a root is not factored by factor (the bug: the Wronskian sqrt(b**2 - 4*k**2) of the
         // general solution of y'' + b*y' + k**2*y = exp(x/2) gave no case at b = 2*k, b = -2*k)
         let found: Vec<Point> = if fractional {
-            zeros(&g, parameters, deadline, windows)?
+            part_zeros(&g, parameters, deadline, windows)?
         } else {
             factor_zeros(&g, &g_syms, deadline, windows)?
         };
@@ -1033,7 +1130,7 @@ fn contradictory(condition: &Basic) -> PolyResult<bool> {
     Ok(false)
 }
 
-fn flattened(special: &Basic, point: &Point) -> PolyResult<Vec<(Basic, Basic, usize)>> {
+pub(crate) fn flattened(special: &Basic, point: &Point) -> PolyResult<Vec<(Basic, Basic, usize)>> {
     let mut cases: Vec<(Basic, Basic, usize)> = Vec::new();
     for (e, condition) in branches(special) {
         let mut never: bool = true;
@@ -1368,13 +1465,50 @@ pub fn with_special_values(
 /// [`special_points`] does not look into them, and a factor which vanishes
 /// at the point hides the undefined terms (`points_of_inner_sums`).
 pub fn points_of_inner_sums(value: &Basic, parameters: &[Basic], seconds: Option<f64>) -> PolyResult<Vec<Point>> {
-    let deadline: Deadline = Deadline::new(seconds);
+    let mut points: Vec<Point> = Vec::new();
+    for (point, bound) in inner_points(value, parameters, &Deadline::new(seconds))? {
+        if !points.contains(&point) && symbols_of_point(&point).is_disjoint(&bound) {
+            points.push(point);
+        }
+    }
+    Ok(points)
+}
+
+/// Whether the terms of an unevaluated sum or product in `value` are
+/// undefined at values of the `parameters` which depend on the index: no
+/// finite number of cases describes them (`Sum(1/(j*z - 1), (j, 1, n))` at
+/// `z = 1/j`) (`poles_moving_with_the_index`).
+pub fn poles_moving_with_the_index(value: &Basic, parameters: &[Basic], seconds: Option<f64>) -> PolyResult<bool> {
+    let found: Vec<InnerPoint> = inner_points(value, parameters, &Deadline::new(seconds))?;
+    Ok(found.iter().any(|(point, bound)| {
+        let named: BTreeSet<Basic> = symbols_of_point(point);
+        !named.is_disjoint(bound) && !named.is_subset(bound)
+    }))
+}
+
+/// The symbols of the equations of a point (`_symbols_of_point`).
+fn symbols_of_point(point: &Point) -> BTreeSet<Basic> {
+    let mut found: BTreeSet<Basic> = BTreeSet::new();
+    for (p, v) in point {
+        found.insert(p.clone());
+        found.extend(symbols(v));
+    }
+    found
+}
+
+/// A point at which the terms of an unevaluated sum are undefined, with the
+/// indices of the sum.
+type InnerPoint = (Point, BTreeSet<Basic>);
+
+/// The points at which the terms of an unevaluated sum or product in `value`
+/// are undefined, with the indices of that sum, which count as parameters
+/// here (`{z: 1/j}` for `1/(j*z - 1)`) (`_inner_points`).
+fn inner_points(value: &Basic, parameters: &[Basic], deadline: &Deadline) -> PolyResult<Vec<InnerPoint>> {
     let mut inner_sums: Vec<Basic> = value.atoms(Some(&|n: &Basic| matches!(n.head(), Head::Sum | Head::Product)));
     inner_sums.sort_by_cached_key(|s| s.to_string());
-    let mut points: Vec<Point> = Vec::new();
+    let mut found: Vec<InnerPoint> = Vec::new();
     for inner in inner_sums {
         let function: &Basic = &inner.args()[0];
-        // the indices count as parameters here ({z: 1/j} for 1/(j*z - 1))
         let bound: BTreeSet<Basic> = crate::concrete::expr_with_limits::bound_symbols(&inner)
             .into_iter()
             .collect();
@@ -1385,16 +1519,13 @@ pub fn points_of_inner_sums(value: &Basic, parameters: &[Basic], seconds: Option
             &undefined_parts(function, &wanted_set)?,
             &wanted,
             &[],
-            &deadline,
+            deadline,
             &Vec::new(),
         )? {
-            let with_index: bool = point
-                .iter()
-                .any(|(p, v)| bound.contains(p) || symbols(v).iter().any(|s| bound.contains(s)));
-            if !with_index && !points.contains(&point) && undefined_at(function, &point)? {
-                points.push(point);
+            if undefined_at(function, &point)? {
+                found.push((point, bound.clone()));
             }
         }
     }
-    Ok(points)
+    Ok(found)
 }

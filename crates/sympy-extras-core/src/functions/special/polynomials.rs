@@ -656,7 +656,10 @@ fn jacobi_eval(args: &[Basic]) -> PolyResult<Option<Basic>> {
         let inner: Basic = gegenbauer(n, &add(&[a.clone(), half])?, x)?;
         return Ok(Some(lmul(&[div(&top, &bottom)?, inner])?));
     }
-    if *b == neg(a)? {
+    let numbers: bool = crate::core::assumptions::is_number(n) && crate::core::assumptions::is_number(x);
+    if *b == neg(a)? && !n.is_integer_value() && !(numbers && !between_cuts(x)?) {
+        // (Ferrers' function is the one between -1 and 1, infinite at the ends: in SymPy jacobi(4, 3/2, -3/2, -1) is
+        // 0, not -5/128, and jacobi(0, 1, -1, x) an error. The polynomial, below, for a degree which is a number)
         let half_a: Basic = div(a, &int(2))?;
         let ratio: Basic = div(
             &gamma(&add(&[n.clone(), a.clone(), one.clone()])?)?,
@@ -814,13 +817,24 @@ fn gegenbauer_eval(args: &[Basic]) -> PolyResult<Option<Basic>> {
     Ok(Some(as_expr(&gegenbauer_coefficients(order, a)?, x)?))
 }
 
+/// Whether the number `x` is not on the cuts `(-oo, -1]` and `[1, oo)`
+/// (`_between_cuts`).
+fn between_cuts(x: &Basic) -> PolyResult<bool> {
+    if crate::core::expr::is_false(x, Predicate::extended_real) {
+        return Ok(true);
+    }
+    Ok(is_true(&sub(&Basic::one(), &pow(x, &int(2))?)?, Predicate::positive))
+}
+
 fn assoc_legendre_eval(args: &[Basic]) -> PolyResult<Option<Basic>> {
     use crate::core::symbol::Dummy;
     use crate::functions::combinatorial::factorials::factorial;
     use crate::functions::special::gamma_functions::gamma;
     let one: Basic = Basic::one();
     let (n, m, x) = (&args[0], &args[1], &args[2]);
-    if could_extract_minus_sign(m) {
+    if could_extract_minus_sign(m) && !crate::core::expr::is_false(m, Predicate::integer) {
+        // (an integer order: DLMF 14.9.3 has a term in the function of the second kind for another one, where SymPy's
+        // value was wrong, or zoo at a pole of the factorials)
         let minus_m: Basic = neg(m)?;
         let ratio: Basic = div(&factorial(&add(&[m.clone(), n.clone()])?)?, &factorial(&sub(n, m)?)?)?;
         return Ok(Some(lmul(&[
@@ -1027,7 +1041,21 @@ pub fn orthogonal_value(
             let scale: Complex = (&(&mn / &c(2, 1)) * &c(2, 1).ln()).exp();
             Some(&scale * &h)
         }
-        Function::Laguerre => hyper_value(&[mn], std::slice::from_ref(&one), &values[1], prec),
+        Function::Laguerre => {
+            let x: &Complex = &values[1];
+            let (nr, ni) = crate::core::evalf::parts(n);
+            let zero: crate::core::evalf::Real = crate::core::evalf::Real::ZERO;
+            if ni == zero && nr < zero && nr.clone() == nr.floor() {
+                // Kummer's relation, as in the evaluation (a pole of gamma over another)
+                let order: Complex = &mn - &one;
+                let value: Complex = hyper_value(&[-&order], std::slice::from_ref(&one), &-x, prec)?;
+                return Some(&x.exp() * &value);
+            }
+            hyper_value(&[mn], std::slice::from_ref(&one), x, prec)
+        }
+        Function::AssocLaguerre if values[1].is_zero() => {
+            orthogonal_value(Function::Laguerre, &[n.clone(), values[2].clone()], prec)
+        }
         Function::AssocLaguerre => {
             let (a, z) = (&values[1], &values[2]);
             let k: Complex = binomial(&(n + a), n)?;
@@ -1042,8 +1070,8 @@ pub fn orthogonal_value(
 /// `hermite`), by its two Kummer functions (DLMF 12.7.2, 12.4.1 through
 /// `H_n(z) = 2**(n/2)*U(-n - 1/2, sqrt(2)*z)`): `2**n*sqrt(pi)*(M(-n/2, 1/2,
 /// z**2)/gamma((1 - n)/2) - 2*z*M((1 - n)/2, 3/2, z**2)/gamma(-n/2))`;
-/// `None` at the poles of the gamma functions (an integer degree is a
-/// polynomial) or where the series is not ported.
+/// one of the terms is 0 for an integer degree (a polynomial); `None` where
+/// the series is not ported.
 fn hermite_value(
     n: &crate::core::evalf::Complex,
     z: &crate::core::evalf::Complex,
@@ -1060,12 +1088,19 @@ fn hermite_value(
     let second_top: Complex = &c(1, 2) - &half_n;
     let first: Complex = hyper_value(std::slice::from_ref(&first_top), &[c(1, 2)], &square, prec)?;
     let second: Complex = hyper_value(std::slice::from_ref(&second_top), &[c(3, 2)], &square, prec)?;
-    let g_first: Complex = gamma(&second_top, wp)?;
-    let g_second: Complex = gamma(&first_top, wp)?;
-    if g_first.is_zero() || g_second.is_zero() {
-        return None;
-    }
-    let bracket: Complex = &(&first / &g_first) - &(&(&(&c(2, 1) * z) * &second) / &g_second);
+    // 1/gamma, 0 at the poles of gamma (one of the two terms, for an integer degree)
+    let over_gamma = |value: &Complex, top: &Complex| -> Option<Complex> {
+        match gamma(top, wp) {
+            Some(g) if g.is_zero() => None,
+            Some(g) => Some(value / &g),
+            None => {
+                let (re, im) = crate::core::evalf::parts(top);
+                let pole: bool = im == Real::ZERO && re <= Real::ZERO && re.clone() == re.floor();
+                pole.then(|| c(0, 1))
+            }
+        }
+    };
+    let bracket: Complex = &over_gamma(&first, &second_top)? - &(&(&c(2, 1) * z) * &over_gamma(&second, &first_top)?);
     let root_pi: Complex = crate::core::evalf::complex_sqrt(&complex_real(Real::pi(wp), wp), wp);
     let power: Complex = (n * &c(2, 1).ln()).exp();
     Some(&(&power * &root_pi) * &bracket)

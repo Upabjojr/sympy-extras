@@ -460,10 +460,14 @@ fn all_points(description: &Description) -> bool {
     }
 }
 
-/// The points of a description whose runs are all points (`_points`).
+/// The points of a description whose runs are all points: a coordinate is a
+/// function of the ones before, whose values are put in it. A description
+/// `True` before the last variable leaves the variables after it free: they
+/// stand for themselves (`x = 0` then `True` of `(x, y)` is `(0, y)`, not the
+/// point `(0,)`) (`_points`).
 fn points(description: &Description, gens: &[Basic]) -> PolyResult<Vec<Vec<Basic>>> {
     let runs: &[Run] = match description {
-        Description::All(_) => return Ok(vec![Vec::new()]),
+        Description::All(_) => return Ok(vec![gens.to_vec()]),
         Description::Runs(r) => r,
     };
     let mut found: Vec<Vec<Basic>> = Vec::new();

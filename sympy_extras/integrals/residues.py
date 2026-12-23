@@ -129,6 +129,7 @@ from __future__ import annotations
 
 import itertools
 import random
+from fractions import Fraction
 from typing import Callable, Final, Iterable, Optional, Sequence
 
 import mpmath
@@ -161,6 +162,7 @@ from sympy_extras.functions.elementary.piecewise import piecewise
 from sympy_extras.functions.elementary.integers import ceiling, floor
 from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, Sin, Tan, atan, cos, sin, tan
 from sympy_extras.polys.complexrootof import ComplexRootOf, all_roots
+from sympy_extras.polys.domains.algebraicfield import AlgebraicField
 from sympy_extras.polys.partfrac import apart
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polyroots import roots
@@ -2890,6 +2892,9 @@ def finite_rational_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
         return _root_sum_rational_integral(e, x, lower, upper, assumptions)
     if any(not c.is_number for c in coefficients) or all(c.is_extended_real is True for c in coefficients):
         return None
+    gaussian = _gaussian_root_sum_integral(fraction, x, lower, upper, assumptions)
+    if gaussian is not None:
+        return gaussian
     found = poles(fraction.denominator)
     if found is not None and any(_cube_or_higher_root(pole.point) for pole in found):
         # Cardano's roots of complex numbers (those of x**3 + x + I) made
@@ -2931,7 +2936,6 @@ def _root_sum_rational_integral(e: Expr, x: Symbol, lower: Expr, upper: Expr,
     in :func:`finite_rational_integral`. ``None`` when a pole lies on the
     closed range, when no factor has degree three or more, or when the
     value is not confirmed by a quadrature."""
-    from fractions import Fraction
     from sympy_extras.core.function import Lambda
     from sympy_extras.polys.densearith import dup_mul, dup_quo, dup_rem
     from sympy_extras.polys.densetools import dup_diff, dup_eval
@@ -3003,6 +3007,136 @@ def _root_sum_rational_integral(e: Expr, x: Symbol, lower: Expr, upper: Expr,
     if _is_bad(value) or not _confirmed(value, e, x, lower, upper, assumptions):
         return None
     return ConditionalValue(value)
+
+
+def _gaussian_root_sum_integral(fraction: _Fraction, x: Symbol, lower: Expr, upper: Expr,
+                                assumptions: Assumptions) -> Optional[ConditionalValue]:
+    """:func:`finite_rational_integral` for coefficients in ``QQ(I)``,
+    not all real, and rational ends when the denominator has an
+    irreducible factor of degree three or more over ``QQ(I)``: the full
+    partial fraction decomposition over ``QQ(I)``
+    (:func:`~sympy_extras.polys.partfrac.full_decomposition`), each term
+    ``c(r)/(x - r)**k`` integrated over the range and summed over the
+    roots ``r`` of its factor (a :class:`~sympy_extras.polys.rootoftools.RootSum`),
+    ``c(r)*log((b - r)/(a - r))`` for ``k = 1``, the principal logarithm
+    being continuous along the range as in :func:`finite_rational_integral`.
+    The poles are not isolated: the integral of ``1/(x**16 + x + I)``
+    spent ten seconds isolating the complex roots of the norm of degree
+    32 of its denominator. ``None`` when a pole lies on the closed range
+    (the real roots of the gcd of the real and the imaginary parts of the
+    denominator), when no factor has degree three or more, or when the
+    value is not confirmed by a quadrature."""
+    from sympy_extras.polys.densearith import dup_div, dup_quo
+    from sympy_extras.polys.densebasic import dup_degree, dup_strip
+    from sympy_extras.core.function import Lambda
+    from sympy_extras.polys.densetools import dup_diff, dup_eval, dup_monic
+    from sympy_extras.polys.domains.rationalfield import QQ
+    from sympy_extras.polys.euclidtools import dup_gcd
+    from sympy_extras.polys.partfrac import full_decomposition
+    from sympy_extras.polys.rootoftools import root_sum
+    from sympy_extras.polys.rootisolation import dup_count_real_roots
+    if not (isinstance(lower, Rational) and isinstance(upper, Rational)) or lower == upper:
+        return None
+    low, high = (lower, upper) if lower < upper else (upper, lower)
+    K = AlgebraicField([Fraction(1), Fraction(0), Fraction(1)], I)
+    try:
+        P = dup_strip([K.from_expr(c) for c in fraction.numerator.coefficients], K)
+        Q = dup_strip([K.from_expr(c) for c in fraction.denominator.coefficients], K)
+        if not Q or dup_degree(Q) < 3:
+            return None
+        # a pole on the closed range: a common real root of the real and the imaginary parts of Q
+        real = dup_strip([c[-1] if c else Fraction(0) for c in Q], QQ)
+        imaginary = dup_strip([c[0] if len(c) == 2 else Fraction(0) for c in Q], QQ)
+        common = dup_gcd(real, imaginary, QQ)
+        lo, hi = low.as_fraction(), high.as_fraction()
+        if dup_degree(common) >= 1 and (dup_eval(common, lo, QQ) == 0 or dup_eval(common, hi, QQ) == 0
+                                        or dup_count_real_roots(common, lo, hi) > 0):
+            return None
+        _, factors = K.factor_dense(Q)
+        if all(dup_degree(g) < 3 for g, _ in factors):
+            return None
+        h = dup_gcd(P, Q, K)
+        P, Q = dup_quo(P, h, K), dup_quo(Q, h, K)
+        polynomial, P = dup_div(P, Q, K)
+        lead = Q[0]
+        P = [K.quo(c, lead) for c in P]
+        Q = dup_monic(Q, K)
+        terms: list[Expr] = []
+        n = len(polynomial) - 1
+        for i, c in enumerate(polynomial):
+            k = Integer(n - i + 1)
+            terms.append(mul(K.to_expr(c), pow(k, Integer(-1)), add(pow(upper, k), mul(Integer(-1), pow(lower, k)))))
+
+        def integrated(c: Expr, r: Expr, k: int) -> Expr:
+            to_upper = add(upper, mul(Integer(-1), r))
+            to_lower = add(lower, mul(Integer(-1), r))
+            if k == 1:
+                return mul(c, log(mul(to_upper, pow(to_lower, Integer(-1)))))
+            power = Integer(1 - k)
+            return mul(c, pow(power, Integer(-1)), add(pow(to_upper, power), mul(Integer(-1), pow(to_lower, power))))
+
+        if P:
+            if all(k == 1 for _, k in factors):
+                # (simple poles: the residue P(r)/Q'(r), not reduced modulo Q, whose coefficients have hundreds
+                # of digits for 1/(x**16 + x + I))
+                r = _fresh('r')
+                derivative = dup_diff(Q, 1, K)
+                residue = mul(_dense_expr(P, r, K), pow(_dense_expr(derivative, r, K), Integer(-1)))
+                terms.append(root_sum(_dense_expr(Q, r, K), Lambda(r, integrated(residue, r, 1)), r))
+            else:
+                terms.append(full_decomposition(P, Q, x, K, K.to_expr, integrated))
+        value = add(*terms)
+        expected = _gaussian_quadrature(fraction, K, lower, upper)
+    except (BasePolynomialError, NotImplementedError, ValueError, TypeError, ZeroDivisionError):
+        return None
+    if _is_bad(value):
+        return None
+    if expected is not None:
+        ours = reliable_complex(value, 20)
+        if ours is None or abs(ours - expected) > 1e-9 * (1 + abs(expected)):
+            return None
+    elif not _confirmed(value, fraction.as_expr(), x, lower, upper, assumptions):
+        return None
+    return ConditionalValue(value)
+
+
+def _dense_expr(f: list[list[Fraction]], v: Expr, K: AlgebraicField) -> Expr:
+    n = len(f) - 1
+    return add(*[mul(K.to_expr(c), pow(v, Integer(n - i))) for i, c in enumerate(f) if c])
+
+
+def _gaussian_quadrature(fraction: _Fraction, K: AlgebraicField, lower: Rational,
+                         upper: Rational) -> Optional[complex]:
+    """The integral of a rational function with coefficients in ``K =
+    QQ(I)`` over a finite range by mpmath's tanh-sinh and Gauss-Legendre
+    rules at 20 digits, the integrand evaluated by Horner's scheme in
+    mpmath; ``None`` when the two rules differ by more than ``10**-12``."""
+    def coefficients(p: _Polynomial) -> list[mpmath.mpc]:
+        found: list[mpmath.mpc] = []
+        for c in p.coefficients:
+            e = K.from_expr(c)
+            real = e[-1] if e else Fraction(0)
+            imaginary = e[0] if len(e) == 2 else Fraction(0)
+            found.append(mpmath.mpc(mpmath.mpf(real.numerator)/real.denominator,
+                                    mpmath.mpf(imaginary.numerator)/imaginary.denominator))
+        return found
+
+    with working_digits(20):
+        numerator = coefficients(fraction.numerator)
+        denominator = coefficients(fraction.denominator)
+
+        def g(t: mpmath.mpf) -> mpmath.mpc:
+            return mpmath.polyval(numerator, t)/mpmath.polyval(denominator, t)
+
+        ends = [mpmath.mpf(lower.p)/lower.q, mpmath.mpf(upper.p)/upper.q]
+        try:
+            first = mpmath.quad(g, ends, method='tanh-sinh')
+            second = mpmath.quad(g, ends, method='gauss-legendre')
+        except (ValueError, TypeError, ZeroDivisionError, OverflowError):
+            return None
+        if abs(first - second) > mpmath.mpf(10)**-12 * (1 + abs(first)):
+            return None
+        return complex(first)
 
 
 def _real_and_imaginary_parts(q: _Polynomial, parameters: Sequence[Symbol]) -> Optional[tuple[Expr, Expr]]:

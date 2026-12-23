@@ -3,7 +3,10 @@
 //! characteristic polynomial with multiplicity `m` the projector is a
 //! polynomial in `M` over `K[t]/(g)` (the inverse of the cofactor modulo
 //! `(x - t)**m`), and the components `(M - t)**j P / j!`; `f(M)` is the
-//! sum over the roots of `f^(j)(t)` times the components.
+//! sum over the roots of `f^(j)(t)` times the components. With symbols in
+//! the entries the components divide by the differences of the eigenvalues:
+//! an entry which is undefined where two of them meet gets a `Piecewise`
+//! case, the function of the matrix at that value computed again.
 
 use crate::core::basic::{Basic, Head};
 use crate::error::{PolyError, PolyResult};
@@ -13,7 +16,7 @@ use crate::matrices::eigen::{
     characteristic_factors, coefficients, column, extension, fresh_symbol, roots_in_radicals, shifted, sqrt, Field,
     FunctionEntries, GaussianEntries, RationalEntries,
 };
-use crate::matrices::linalg::{complex_lift, PolynomialLift};
+use crate::matrices::linalg::{complex_lift, with_parameter_cases, PolynomialLift};
 use crate::numbers::Rat;
 use crate::polys::densearith::{dup_div, dup_mul, dup_pow, dup_rem};
 use crate::polys::domains::domain::Domain;
@@ -149,71 +152,6 @@ pub fn matrix_components(m: &ExprMatrix, x: &Basic) -> PolyResult<Vec<MatrixComp
     components_with(&RationalEntries::new(), m, &factors, &unknown, x)
 }
 
-/// The symbols of the entries of `M` which are not in `others` (the
-/// variable of the exponential, the exponent of the power) (`_parameters`).
-fn parameters(m: &ExprMatrix, others: &[Basic]) -> Vec<Basic> {
-    let excluded: Vec<Basic> = others.iter().flat_map(|e| e.free_symbols()).collect();
-    let mut result: Vec<Basic> = Vec::new();
-    for e in &m.entries {
-        for s in e.free_symbols() {
-            if s.is_symbol() && !excluded.contains(&s) && !result.contains(&s) {
-                result.push(s);
-            }
-        }
-    }
-    result.sort_by_key(|s| s.to_string());
-    result
-}
-
-/// `result`, the generic value of a function of `M`, with a case for each
-/// isolated value of the parameters of `M` at which one of its entries is
-/// undefined: the components divide by the differences of the eigenvalues,
-/// which vanish where two of them meet (`exp(t*M)` for `M = [[a, 1], [0, 0]]`
-/// has the entry `(exp(a*t) - 1)/a`, `t` at `a = 0`). The value at such a
-/// point is `compute` of the matrix there, so that it gets the cases of the
-/// parameters left in turn. An entry which is defined at the point is the
-/// value there, the function of the matrix being continuous in the parameters
-/// (`_with_parameter_cases`).
-pub(crate) fn with_parameter_cases(
-    m: &ExprMatrix,
-    result: ExprMatrix,
-    others: &[Basic],
-    compute: &dyn Fn(&ExprMatrix) -> PolyResult<ExprMatrix>,
-) -> PolyResult<ExprMatrix> {
-    use crate::special_values::Point;
-    let parameters: Vec<Basic> = parameters(m, others);
-    if parameters.is_empty() {
-        return Ok(result);
-    }
-    let computed: std::cell::RefCell<Vec<(Point, ExprMatrix)>> = std::cell::RefCell::new(Vec::new());
-    let entry_at = |point: &Point, index: usize| -> PolyResult<Basic> {
-        if let Some((_, known)) = computed.borrow().iter().find(|(p, _)| p == point) {
-            return Ok(known.entries[index].clone());
-        }
-        let value: ExprMatrix = compute(&m.applyfunc(&|e| crate::special_values::replaced(e, point))?)?;
-        let entry: Basic = value.entries[index].clone();
-        computed.borrow_mut().push((point.clone(), value));
-        Ok(entry)
-    };
-    let mut entries: Vec<Basic> = Vec::new();
-    for (index, e) in result.entries.iter().enumerate() {
-        entries.push(crate::special_values::with_special_values(
-            e,
-            &parameters,
-            &[],
-            &|point, _| Ok(Some(entry_at(point, index)?)),
-            None,
-            false,
-            None,
-            true,
-            None,
-            false,
-            &[],
-        )?);
-    }
-    ExprMatrix::new(result.rows, result.cols, entries)
-}
-
 fn explicit_values(group: &MatrixComponents) -> PolyResult<Vec<Basic>> {
     match group.values()? {
         Some(v) => Ok(v),
@@ -297,7 +235,14 @@ pub fn matrix_function(m: &ExprMatrix, function: &Basic, x: &Basic) -> PolyResul
         }
         crate::core::subs::subs(&derivatives[j], x, value)
     };
-    spectral_sum(m, &sym, &mut derivative)
+    let generic: ExprMatrix = spectral_sum(m, &sym, &mut derivative)?;
+    with_parameter_cases(
+        m,
+        generic,
+        std::slice::from_ref(x),
+        &|at| matrix_function(at, function, x),
+        true,
+    )
 }
 
 fn real_exponential(group: &MatrixComponents, t: &Basic) -> PolyResult<Option<Vec<Basic>>> {
@@ -383,14 +328,15 @@ pub fn matrix_exp(m: &ExprMatrix, time: &Basic) -> PolyResult<ExprMatrix> {
             }
         }
     }
-    ExprMatrix::new(
+    let generic: ExprMatrix = ExprMatrix::new(
         n,
         n,
-        total
-            .iter()
-            .map(|e| crate::core::add::add(&[crate::core::function::expand_method(e)?]))
+        crate::core::function::expand_all(&total)?
+            .into_iter()
+            .map(|e| crate::core::add::add(&[e]))
             .collect::<PolyResult<_>>()?,
-    )
+    )?;
+    with_parameter_cases(m, generic, std::slice::from_ref(time), &|at| matrix_exp(at, time), true)
 }
 
 /// `M**n`: the product itself for an integer `n` (of the inverse when it
@@ -432,5 +378,12 @@ pub fn matrix_power(m: &ExprMatrix, exponent: &Basic) -> PolyResult<ExprMatrix> 
         }
         m2(&falling, &pw(value, &crate::core::add::sub(exponent, &int(j as i64))?)?)
     };
-    spectral_sum(m, &sym, &mut derivative)
+    let generic: ExprMatrix = spectral_sum(m, &sym, &mut derivative)?;
+    with_parameter_cases(
+        m,
+        generic,
+        std::slice::from_ref(exponent),
+        &|at| matrix_power(at, exponent),
+        true,
+    )
 }

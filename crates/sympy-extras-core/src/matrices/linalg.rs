@@ -454,7 +454,8 @@ impl LinearSolution {
     }
 }
 
-fn augmented(a: &ExprMatrix, b: &ExprMatrix) -> PolyResult<ExprMatrix> {
+/// The augmented matrix `[A | B]`.
+pub(crate) fn augmented(a: &ExprMatrix, b: &ExprMatrix) -> PolyResult<ExprMatrix> {
     let mut result: ExprMatrix = a.clone();
     for j in 0..b.cols {
         let column: Vec<Basic> = (0..b.rows).map(|i| b.at(i, j).clone()).collect();
@@ -787,6 +788,26 @@ pub fn rank(m: &ExprMatrix) -> PolyResult<usize> {
     }
 }
 
+/// The pivots of the fraction-free elimination of `M` (its rows cleared of
+/// denominators), minors of the matrix, as polynomials in its symbols: the
+/// rank, the row echelon form, the null space and the solutions of systems at
+/// values of the symbols at which none of them vanishes (and the entries are
+/// defined) are the generic ones substituted. `None` when an entry has
+/// kernels other than symbols (`elimination_pivots`).
+pub fn elimination_pivots(m: &ExprMatrix) -> PolyResult<Option<Vec<Basic>>> {
+    let ks: Vec<Basic> = kernels(&[m]);
+    if !ks.iter().all(|k| k.is_symbol()) {
+        return Ok(None);
+    }
+    if ks.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    let lift: PolynomialLift = PolynomialLift::new(&ks);
+    let (s, _) = scaled(&lift, m, false)?;
+    let (_, _, _, values) = s.elimination()?;
+    values.iter().map(|v| lift.expr(v)).collect::<PolyResult<_>>().map(Some)
+}
+
 /// The reduced row echelon form and its pivot columns (`rref`).
 pub fn rref(m: &ExprMatrix) -> PolyResult<(ExprMatrix, Vec<usize>)> {
     let ks: Vec<Basic> = kernels(&[m]);
@@ -849,8 +870,6 @@ pub fn linear_solve(a: &ExprMatrix, b: &ExprMatrix) -> PolyResult<Option<LinearS
     }
 }
 
-/// The Moore–Penrose pseudoinverse by a full-rank factorisation
-/// (`pseudoinverse`).
 /// The conjugate transpose, the symbols being real: the transpose for a
 /// matrix without `I` (`conjugate_transpose`).
 pub fn conjugate_transpose(m: &ExprMatrix) -> PolyResult<ExprMatrix> {
@@ -863,6 +882,111 @@ pub fn conjugate_transpose(m: &ExprMatrix) -> PolyResult<ExprMatrix> {
     transposed.xreplace(&rule).applyfunc(&normal)
 }
 
+/// The symbols of the entries of `M` which are not in `others` (the
+/// variable of the exponential, the exponent of the power) (`_parameters`).
+fn parameters(m: &ExprMatrix, others: &[Basic]) -> Vec<Basic> {
+    let excluded: Vec<Basic> = others.iter().flat_map(|e| e.free_symbols()).collect();
+    let mut result: Vec<Basic> = Vec::new();
+    for e in &m.entries {
+        for s in e.free_symbols() {
+            if s.is_symbol() && !excluded.contains(&s) && !result.contains(&s) {
+                result.push(s);
+            }
+        }
+    }
+    result.sort_by_key(|s| s.to_string());
+    result
+}
+
+/// `result`, the generic value of a function of `M`, with a case for each
+/// isolated value of the parameters of `M` at which one of its entries is
+/// undefined: the components of a function of a matrix divide by the
+/// differences of the eigenvalues, which vanish where two of them meet
+/// (`exp(t*M)` for `M = [[a, 1], [0, 0]]` has the entry `(exp(a*t) - 1)/a`,
+/// `t` at `a = 0`). The value at such a point is `compute` of the matrix
+/// there, so that it gets the cases of the parameters left in turn.
+///
+/// When the function is `continuous` in the parameters (the functions of a
+/// matrix), an entry which is defined at the point is the value there.
+/// Otherwise (the pseudoinverse, whose generic form assumes the generic rank)
+/// every entry gets the case of each point where one of them is undefined: an
+/// entry may be defined there and still not be the value
+/// (`_with_parameter_cases`).
+pub(crate) fn with_parameter_cases(
+    m: &ExprMatrix,
+    result: ExprMatrix,
+    others: &[Basic],
+    compute: &dyn Fn(&ExprMatrix) -> PolyResult<ExprMatrix>,
+    continuous: bool,
+) -> PolyResult<ExprMatrix> {
+    use crate::special_values::{replaced, undefined_at, Point};
+    let parameters: Vec<Basic> = parameters(m, others);
+    if parameters.is_empty() {
+        return Ok(result);
+    }
+    let computed: std::cell::RefCell<Vec<(Point, ExprMatrix)>> = std::cell::RefCell::new(Vec::new());
+    let entry_at = |point: &Point, index: usize| -> PolyResult<Basic> {
+        if let Some((_, known)) = computed.borrow().iter().find(|(p, _)| p == point) {
+            return Ok(known.entries[index].clone());
+        }
+        let value: ExprMatrix = compute(&m.applyfunc(&|e| replaced(e, point))?)?;
+        let entry: Basic = value.entries[index].clone();
+        computed.borrow_mut().push((point.clone(), value));
+        Ok(entry)
+    };
+    let mut denominators: Vec<Basic> = Vec::new();
+    if !continuous {
+        for e in &result.entries {
+            let (_, d) = crate::core::expr::as_numer_denom(e)?;
+            if !d.free_symbols().is_empty() {
+                denominators.push(d);
+            }
+        }
+    }
+    let degenerate = |_: &Basic| -> PolyResult<Vec<Basic>> { Ok(denominators.clone()) };
+    // (the entries have the same denominators: their zeros are found once)
+    let entries: Vec<Basic> = crate::special_values::shared_zeros(|| {
+        result
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(index, e)| {
+                let entry = |point: &Point, _: &[Basic]| -> PolyResult<Option<Basic>> {
+                    let value: Basic = entry_at(point, index)?;
+                    if !continuous
+                        && !undefined_at(e, point)?
+                        && normal(&crate::core::add::sub(&replaced(e, point)?, &value)?)? == Basic::zero()
+                    {
+                        // (no case: the generic entry is the value there)
+                        return Ok(None);
+                    }
+                    Ok(Some(value))
+                };
+                crate::special_values::with_special_values(
+                    e,
+                    &parameters,
+                    &[],
+                    &entry,
+                    None,
+                    false,
+                    None,
+                    true,
+                    if continuous { None } else { Some(&degenerate) },
+                    false,
+                    &[],
+                )
+            })
+            .collect::<PolyResult<_>>()
+    })?;
+    ExprMatrix::new(result.rows, result.cols, entries)
+}
+
+/// The Moore–Penrose pseudoinverse (symbols taken to be real) by a full rank
+/// factorisation. With symbols the factorisation is that of the generic rank;
+/// the pseudoinverse is not continuous where the rank drops, and the generic
+/// form is undefined there: each isolated value of the symbols at which an
+/// entry is undefined gets a `Piecewise` case, the pseudoinverse of the matrix
+/// at that value (in every entry which it changes) (`pseudoinverse`).
 pub fn pseudoinverse(m: &ExprMatrix) -> PolyResult<ExprMatrix> {
     let (reduced, pivots) = rref(m)?;
     let r: usize = pivots.len();
@@ -888,5 +1012,6 @@ pub fn pseudoinverse(m: &ExprMatrix) -> PolyResult<ExprMatrix> {
         .matmul(&inverse(&c.matmul(&ct)?)?)?
         .matmul(&inverse(&bt.matmul(&b)?)?)?
         .matmul(&bt)?;
-    product.applyfunc(&normal)
+    // the generic rank: where it drops, the pseudoinverse of the matrix at that value
+    with_parameter_cases(m, product.applyfunc(&normal)?, &[], &pseudoinverse, false)
 }

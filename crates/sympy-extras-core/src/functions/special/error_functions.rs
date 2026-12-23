@@ -723,6 +723,11 @@ fn part2_eval(f: Function, args: &[Basic]) -> PolyResult<Basic> {
                 && nu
                     .as_rational()
                     .is_some_and(|v| crate::numbers::denom(v) == Int::from(2));
+            let less: Basic = sub(nu, &Basic::one())?;
+            if is_true(&args[1], Predicate::zero) && is_true(&less, Predicate::positive) {
+                // the integral of t**(-nu) over (1, oo) (SymPy's value is nan at nu = 3/2)
+                return div(&Basic::one(), &less);
+            }
             if (integer && is_true(nu, Predicate::nonpositive)) || half_integer {
                 use crate::core::function::{expand_mul, unpolarify};
                 use crate::functions::special::gamma_functions::uppergamma;

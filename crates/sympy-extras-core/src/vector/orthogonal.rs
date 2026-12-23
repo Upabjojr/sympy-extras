@@ -36,13 +36,28 @@ pub struct OrthogonalCoordinates {
     pub scale_factors: Vec<Basic>,
     pub dimension: usize,
     pub simplifier: Simplifier,
+    /// `1` for a right-handed system, `-1` for a left-handed one, or an
+    /// expression in the coordinates with these values (the sign of the
+    /// Jacobian determinant): the curl is multiplied by it.
+    pub orientation: Basic,
 }
 
 impl OrthogonalCoordinates {
+    /// A right-handed system.
     pub fn new(
         coordinates: &[Basic],
         scale_factors: &[Basic],
         simplifier: Option<Simplifier>,
+    ) -> PolyResult<OrthogonalCoordinates> {
+        OrthogonalCoordinates::oriented(coordinates, scale_factors, simplifier, int(1))
+    }
+
+    /// A system with an orientation.
+    pub fn oriented(
+        coordinates: &[Basic],
+        scale_factors: &[Basic],
+        simplifier: Option<Simplifier>,
+        orientation: Basic,
     ) -> PolyResult<OrthogonalCoordinates> {
         if coordinates.len() != scale_factors.len() {
             return Err(value_error(format!(
@@ -61,11 +76,13 @@ impl OrthogonalCoordinates {
             scale_factors: scale_factors.to_vec(),
             dimension: coordinates.len(),
             simplifier: simplifier.unwrap_or(default_simplifier),
+            orientation,
         })
     }
 
     /// The coordinates of `x = f(q)`, checked orthogonal
-    /// (`from_transformation`).
+    /// (`from_transformation`). In three dimensions the orientation is the
+    /// Jacobian determinant divided by the product of the scale factors.
     pub fn from_transformation(
         coordinates: &[Basic],
         cartesian_coordinates: &[Basic],
@@ -102,7 +119,15 @@ impl OrthogonalCoordinates {
             let squares: Vec<Basic> = tangent.iter().map(|a| m2(a, a)).collect::<PolyResult<_>>()?;
             factors.push(crate::matrices::eigen::sqrt(&tidy(&crate::core::add::add(&squares)?)?)?);
         }
-        OrthogonalCoordinates::new(coordinates, &factors, simplifier)
+        // the curl formula is that of a right-handed system: the sign of the Jacobian decides
+        let orientation: Basic = if n == 3 {
+            let jacobian: Basic =
+                crate::matrices::linalg::det(&crate::matrices::dense::ExprMatrix::from_rows(&tangents)?)?;
+            tidy(&d2(&jacobian, &crate::core::mul::mul(&factors)?)?)?
+        } else {
+            int(1)
+        };
+        OrthogonalCoordinates::oriented(coordinates, &factors, simplifier, orientation)
     }
 
     pub fn repr(&self) -> String {
@@ -155,6 +180,8 @@ impl OrthogonalCoordinates {
         (self.simplifier)(&d2(&crate::core::add::add(&terms)?, &volume)?)
     }
 
+    /// The curl, in three dimensions (times the `orientation`: its sign
+    /// changes in a left-handed system).
     pub fn curl(&self, field: &[Basic]) -> PolyResult<Vec<Basic>> {
         if self.dimension != 3 {
             return Err(value_error("the curl is defined in dimension three".to_string()));
@@ -166,7 +193,10 @@ impl OrthogonalCoordinates {
             let (j, k) = ((i + 1) % 3, (i + 2) % 3);
             let difference: Basic =
                 crate::core::add::sub(&diff(&m2(&h[k], &f[k])?, &q[j])?, &diff(&m2(&h[j], &f[j])?, &q[k])?)?;
-            result.push((self.simplifier)(&d2(&difference, &m2(&h[j], &h[k])?)?)?);
+            result.push((self.simplifier)(&d2(
+                &m2(&self.orientation, &difference)?,
+                &m2(&h[j], &h[k])?,
+            )?)?);
         }
         Ok(result)
     }

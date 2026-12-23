@@ -104,6 +104,22 @@ fn two_z_over_pi_integer(z: &Basic) -> PolyResult<Option<Basic>> {
     Ok(if is_true(&k, Predicate::integer) { Some(k) } else { None })
 }
 
+/// The integer nearest to `re(z)/pi` for a number `z`, `None` for another
+/// argument or halfway between two (`_periods`).
+fn periods(z: &Basic) -> Option<i64> {
+    if !crate::core::assumptions::is_number(z) {
+        return None;
+    }
+    let value: Complex = crate::core::evalf::numeric_value(z, CHECK_PRECISION)?;
+    let turns: f64 = parts(&value).0.to_f64().value() / std::f64::consts::PI;
+    let nearest: f64 = turns.round();
+    if nearest.abs() < 1e15 && (turns - nearest).abs() < 0.5 - 2f64.powi(-(CHECK_TOLERANCE_BITS as i32)) {
+        Some(nearest as i64)
+    } else {
+        None
+    }
+}
+
 /// The product evaluated left to right (`_lmul`).
 fn lmul(factors: &[Basic]) -> PolyResult<Basic> {
     let mut result: Basic = factors[0].clone();
@@ -229,9 +245,15 @@ fn eval(f: Function, args: &[Basic]) -> PolyResult<Option<Basic>> {
                 add(&[elliptic_f(z, m)?, div(&inner, &sub(&one, m)?)?])?
             } else if let Some(k) = two_z_over_pi_integer(z)? {
                 mul(&[k, elliptic_pi2(n, m)?])?
-            } else if is_true(m, Predicate::zero) {
+            } else if let Some(k) = if is_true(m, Predicate::zero) { periods(z) } else { None } {
+                // (for z between -pi/2 and pi/2 and the periods apart: SymPy has the first for any z, and
+                // elliptic_pi(1/3, 2, 0) was -1.298..., 2.549... less a period)
+                let inner: Basic = sub(z, &mul(&[int(k), pi])?)?;
                 let root: Basic = sqrt(&sub(n, &one)?)?;
-                div(&atanh(&mul(&[root.clone(), tan(z)?])?)?, &root)?
+                add(&[
+                    mul(&[int(2 * k), elliptic_pi2(n, m)?])?,
+                    div(&atanh(&mul(&[root.clone(), tan(&inner)?])?)?, &root)?,
+                ])?
             } else if n == m {
                 add(&[
                     sub(&elliptic_f(z, n)?, &elliptic_pi3(&one, z, n)?)?,

@@ -2724,8 +2724,10 @@ fn applications(e: &Basic, y: &Basic) -> Vec<Basic> {
 }
 
 /// `(coefficients, rhs, n)` of a linear recurrence written with
-/// `y(n + i)`, the index shifted so that the least shift is zero
-/// (`_parse`).
+/// `y(n + i)`. The equation holds for `n >= 0` as it is written when its
+/// least shift is not negative: the coefficients of the shifts below the
+/// least one are zero (`y(n + 1) = 1` says nothing about `y(0)`, which stays
+/// free). A negative least shift `-s` moves the index up by `s` (`_parse`).
 fn parse(equation: &Basic, y: &Basic) -> PolyResult<(Vec<Basic>, Basic, Basic)> {
     let argument: Option<&Basic> = if y.args().len() == 1 { Some(&y.args()[0]) } else { None };
     let Some(n) = argument.filter(|a| a.is_symbol()).cloned() else {
@@ -2752,8 +2754,13 @@ fn parse(equation: &Basic, y: &Basic) -> PolyResult<(Vec<Basic>, Basic, Basic)> 
             None => return Err(PolyError::Value(format!("{} is not a shift of {} by an integer", t, y))),
         }
     }
-    let least: i64 = *shifts.iter().min().expect("nonempty");
-    let shifted: Basic = subs(&expr, &n, &sub(&n, &int(least))?)?;
+    // (y(n + 1) = 1 says nothing about y(0), which stays free: the equation is not shifted down)
+    let least: i64 = (*shifts.iter().min().expect("nonempty")).min(0);
+    let shifted: Basic = if least != 0 {
+        subs(&expr, &n, &sub(&n, &int(least))?)?
+    } else {
+        expr
+    };
     let order: i64 = shifts.iter().max().expect("nonempty") - least;
     let together: Basic = crate::polys::rationaltools::together(&shifted, false, true)?;
     let (numerator, _) = crate::core::expr::as_numer_denom(&together)?;
@@ -2843,7 +2850,9 @@ type Points = BTreeMap<i64, Basic>;
 /// right-hand side is not a sum of hypergeometric terms with a
 /// d'Alembertian particular solution. With `init`, the values
 /// `[(y(0), ...), (y(1), ...)]` determine the constants; those which they
-/// leave free stay.
+/// leave free stay. The equation holds for every `n >= 0`: when the least
+/// shift is `y(n + m)`, `m > 0`, the values `y(0), ..., y(m - 1)` are free
+/// (their initial values, or constants).
 ///
 /// With parameters, the isolated values at which the solution is undefined,
 /// or is no longer general (two characteristic roots which meet, the
@@ -2890,6 +2899,10 @@ pub fn rsolve_linear(equation: &Basic, y: &Basic, init: Option<&[(Basic, Basic)]
     } else {
         equation.clone()
     };
+    if coefficients[0] == Basic::zero() {
+        // the least shift is above y(n): the first values are free
+        return free_head(&coefficients, &rhs, &n, points.as_ref(), &problem);
+    }
     solution(&coefficients, &rhs, &n, points.as_ref(), &problem)
 }
 
@@ -3153,32 +3166,52 @@ fn solution_at(
     while at.last().is_some_and(|c| *c == Basic::zero()) {
         at.pop();
     }
+    if at.is_empty() {
+        return Ok(None);
+    }
+    let found: PolyResult<Option<Basic>> = if at[0] != Basic::zero() && at.len() > 1 {
+        solution(&at, &rhs_at, n, points_at.as_ref(), &problem_at)
+    } else {
+        free_head(&at, &rhs_at, n, points_at.as_ref(), &problem_at)
+    };
+    match found {
+        // the initial values contradict the recurrence at the point
+        Err(PolyError::Value(_)) => Ok(None),
+        other => other,
+    }
+}
+
+/// The solution of `sum at[i] y(n + i) = rhs_at` for `n >= 0` when the
+/// trailing coefficients `at[0], ..., at[k - 1]` are zero (or the order is
+/// zero): the values `y(0), ..., y(k - 1)` appear in no equation and are free
+/// (a constant, or their initial value), `y(n + k)` satisfies the recurrence
+/// of the other coefficients. A `Value` error when the initial values
+/// contradict it (`_free_head`).
+fn free_head(
+    at: &[Basic],
+    rhs_at: &Basic,
+    n: &Basic,
+    points_at: Option<&Points>,
+    problem_at: &Basic,
+) -> PolyResult<Option<Basic>> {
     let Some(k) = at.iter().position(|c| *c != Basic::zero()) else {
         return Ok(None);
     };
-    let found: PolyResult<Option<Basic>> = if k == 0 && at.len() > 1 {
-        solution(&at, &rhs_at, n, points_at.as_ref(), &problem_at)
+    let shifted: Option<Points> = points_at.map(|points| {
+        points
+            .iter()
+            .filter(|(m, _)| **m >= k as i64)
+            .map(|(m, v)| (m - k as i64, v.clone()))
+            .collect()
+    });
+    let found: Option<Basic> = if at.len() == k + 1 {
+        order_zero(&at[k], rhs_at, n, shifted.as_ref())?
     } else {
-        let shifted: Option<Points> = points_at.as_ref().map(|points| {
-            points
-                .iter()
-                .filter(|(m, _)| **m >= k as i64)
-                .map(|(m, v)| (m - k as i64, v.clone()))
-                .collect()
-        });
-        if at.len() == k + 1 {
-            order_zero(&at[k], &rhs_at, n, shifted.as_ref())
-        } else {
-            let given: Option<&Points> = shifted.as_ref().filter(|p| !p.is_empty());
-            solution(&at[k..], &rhs_at, n, given, &problem_at)
-        }
+        let given: Option<&Points> = shifted.as_ref().filter(|p| !p.is_empty());
+        solution(&at[k..], rhs_at, n, given, problem_at)?
     };
-    let inner: Basic = match found {
-        Ok(Some(inner)) => inner,
-        Ok(None) => return Ok(None),
-        // the initial values contradict the recurrence at the point
-        Err(PolyError::Value(_)) => return Ok(None),
-        Err(e) => return Err(e),
+    let Some(inner) = found else {
+        return Ok(None);
     };
     if k == 0 {
         return Ok(Some(inner));
@@ -3189,7 +3222,7 @@ fn solution_at(
     let mut cases: Vec<(Basic, Basic)> = Vec::new();
     let mut index: usize = at.len() - 1 - k;
     for m in 0..k as i64 {
-        if let Some(v) = points_at.as_ref().and_then(|p| p.get(&m)) {
+        if let Some(v) = points_at.and_then(|p| p.get(&m)) {
             cases.push((v.clone(), at_index(n, m)?));
             continue;
         }

@@ -8,6 +8,31 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (known leftovers, round k7)
+
+- Linear ODEs with constant coefficients had no case at a double
+  characteristic root at an irrational value of a parameter: `y''' + (a -
+  1)*y' + y = 0` at `a = 1 - 3*2**(1/3)/2` (the Jacobian of the Cardano
+  roots, which found the point, took longer than the budget of the
+  candidates), and `y''' + a*y'' + y' + y = 0` at the real root of `4*a**3 -
+  a**2 - 18*a + 31` (a `CRootOf`, left out of the cases of ODEs). The
+  points are now the zeros of the discriminant of the characteristic
+  polynomial (`solvers._special_values.characteristic_discriminant`), and at
+  a `CRootOf` point the fundamental system comes from the factors of the
+  characteristic polynomial over the number field of the point
+  (`constant_coefficient_basis_at`), exact.
+- `apart(f, x, full=True)` with parameters (over `QQ(a, b, ...)`, generic in
+  them as SymPy's) or algebraic coefficients (over their number field)
+  raised `NotImplementedError`; both together still do.
+- Definite integrals of rational functions with coefficients in `QQ(I)`
+  over ranges with rational ends whose denominator has an irreducible
+  factor of degree three or more over `QQ(I)`: the sum over the roots `r`
+  of `P(r)/Q'(r)*log((b - r)/(a - r))` (a `RootSum`; Bronstein's full
+  partial fractions for repeated factors), checked by mpmath's quadrature.
+  `1/(x**16 + x + I)` over `(0, 1)` took 10 s and `1/(x**20 + x + I)` 29 s
+  (the complex roots of norms of degree 32 and 40 isolated) and take
+  0.2-0.5 s; the cubic `1/(x**3 + x + I)` is now a `RootSum` too.
+
 ### Fixed (known leftovers, round k6)
 
 - `polys.partfrac.apart(f, x, full=True)` raised `NotImplementedError`: it is

@@ -113,3 +113,26 @@ def test_helpers(rust: Any) -> None:
             _outcome(lambda: tuple(str(t) for t in rad_rationalize(num, den))), (num, den)
     for args in [(Integer(2), x, s2), (x + 1, Integer(3), x), (Integer(1), Integer(1)), (s3, 2*x, Integer(-1))]:
         assert str(_call('unevaluated_mul', *args)) == str(unevaluated_mul(*args)), args
+
+
+def test_conjugates_which_may_vanish(rust: Any) -> None:
+    # 0093e2db: 1/(sqrt(Abs(r)) + sqrt(2)) was (sqrt(Abs(r)) - sqrt(2))/(Abs(r) - 2), 0/0 at r = 2; 9d0a9bb7:
+    # 1/sqrt(Abs(r)) was sqrt(Abs(r))/r, and sqrt(g) + sqrt(g - 1/2) the difference of the roots for g < 0
+    from sympy_extras.core import Integer, Rational, Symbol
+    from sympy_extras.core.logic import false, true
+    from sympy_extras.functions import abs_, sqrt
+    from sympy_extras.simplify.radsimp import radsimp
+    from sympy_extras.simplify.sqrtdenest import sqrtdenest
+    r, x, p, g = Symbol('r', real=True), Symbol('x'), Symbol('p', positive=True), Symbol('g', negative=True)
+    s2, s3 = sqrt(Integer(2)), sqrt(Integer(3))
+    cases = [1/(sqrt(abs_(r)) + s2), 1/(sqrt(x) + 1), 1/(sqrt(p) + 3), r/(sqrt(r) + 2), 1/(sqrt(r**2 + 1) + 2),
+             1/(sqrt(r) + s2 + s3), 1/(sqrt(r) + sqrt(r + 1) + 1), 1/(sqrt(r) + sqrt(2*r) + 1), 1/(sqrt(r) - 1),
+             1/(r + sqrt(r**2 + 1)), 1/(s2 + s3 + sqrt(Integer(5))), 1/sqrt(abs_(r)), 1/sqrt(abs_(x)),
+             1/sqrt(x**2*abs_(x)), 1/(2 - sqrt(r**2)), 1/(2 - sqrt(x**2)), 1/(-sqrt(x) - 1)]
+    for e in cases:
+        for generic in (False, True):
+            got = _outcome(lambda: _call('radsimp', e, true, Integer(4), true if generic else false))
+            assert got == _outcome(lambda: radsimp(e, generic=generic)), (e, generic)
+    for s in (g, x, p):
+        for e in (sqrt(s) + sqrt(s - Rational(1, 2)), sqrt(s) + sqrt(2*s), 2*sqrt(s - 1) - sqrt(3*s - 2)):
+            assert _outcome(lambda: _call('sqrtdenest', e, Integer(3))) == _outcome(lambda: sqrtdenest(e)), e

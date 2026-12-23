@@ -99,7 +99,7 @@ from sympy_extras.polys.polytools import cancel
 from sympy_extras.polys.rationaltools import together
 from sympy_extras.simplify.radsimp import fraction
 from sympy_extras.simplify.simplify import simplify
-from sympy_extras._special_values import with_special_values
+from sympy_extras._special_values import algebraic_value, replaced_at_point, with_special_values
 from sympy_extras._timeout import attempt
 from sympy_extras.settings import settings
 from sympy_extras.assumptions.ask import Assumptions
@@ -427,15 +427,155 @@ def solution_jacobian(solution: Expr, constants: Sequence[Symbol], x: Symbol) ->
     return determinant(rows)
 
 
-def _degenerate_parts(constants: Sequence[Symbol], x: Symbol) -> Callable[[Expr], list[Expr]]:
+def characteristic_discriminant(equation: Expr, f: AppliedUndef) -> Optional[Expr]:
+    """The discriminant of the characteristic polynomial of a linear
+    ``equation = 0`` of order two or more with coefficients free of the
+    variable (polynomial in the parameters), ``None`` for another
+    equation: its zeros are the points where two characteristic roots
+    coincide, those where the Wronskian of the fundamental system
+    ``exp(r x)`` vanishes, found without that determinant (of the
+    Cardano roots of ``y''' + (a - 1)*y' + y = 0`` it took longer than
+    the budget of the candidates, and the double root at ``a = 1 -
+    3*2**(1/3)/2`` had no case).
+
+    >>> from sympy_extras.core import Function, symbols
+    >>> from sympy_extras.solvers._special_values import characteristic_discriminant
+    >>> x, a = symbols('x a')
+    >>> y = Function('y')(x)
+    >>> characteristic_discriminant(y.diff(x, 3) + (a - 1)*y.diff(x) + y, y)
+    -4*a**3 + 12*a**2 - 12*a - 23
+    """
+    from .dsolve import linear_coefficients
+    x = _variable(f)
+    found = linear_coefficients(equation, f)
+    if found is None:
+        return None
+    coefficients, _ = found
+    if len(coefficients) < 3 or any(x in _symbols(c) for c in coefficients):
+        return None
+    m = Dummy('m')
+    total: Expr = Integer(0)
+    for i, c in enumerate(coefficients):
+        total = total + c*m**i
+    numerator, _ = fraction(together(total))
+    from sympy_extras.polys.polytools import discriminant
+    from sympy_extras.polys.polyerrors import BasePolynomialError
+    try:
+        return expand(discriminant(expand(numerator), m))
+    except (BasePolynomialError, NotImplementedError, ValueError, TypeError, ArithmeticError):
+        return None
+
+
+def constant_coefficient_basis_at(equation: Expr, f: AppliedUndef, point: Point) -> Optional[list[Expr]]:
+    """The fundamental system ``x**j*exp(r*x)`` of a homogeneous linear
+    ``equation = 0`` with coefficients free of the variable at a
+    ``point`` of its parameters which fixes them all, one of its values
+    an algebraic number written with a ``CRootOf`` or cosines (an
+    :func:`~sympy_extras._special_values.algebraic_value`): the
+    characteristic polynomial is factored over the number field of that
+    value (``QQ(alpha)``), each factor of degree one or two giving its
+    roots (a conjugate pair as ``exp(u*x)*cos(w*x)``, ``exp(u*x)*sin(w*x)``),
+    a factor of multiplicity ``k`` the powers ``x**j`` below ``k``.
+    ``None`` when the point is of another form or a factor is of a
+    higher degree.
+
+    >>> from sympy_extras.core import Function, symbols
+    >>> from sympy_extras.polys.complexrootof import CRootOf
+    >>> from sympy_extras.solvers._special_values import constant_coefficient_basis_at
+    >>> x, a = symbols('x a')
+    >>> y = Function('y')(x)
+    >>> constant_coefficient_basis_at(y.diff(x, 2) + a*y.diff(x) + y, y, {a: CRootOf(a**3 - 3*a - 3, 0)})
+    [exp(x*(-CRootOf(a**3 - 3*a - 3, 0)/2 - sqrt(-4 + CRootOf(a**3 - 3*a - 3, 0)**2)/2)), exp(x*(-CRootOf(a**3 - 3*a - 3, 0)/2 + sqrt(-4 + CRootOf(a**3 - 3*a - 3, 0)**2)/2))]
+    """
+    from fractions import Fraction
+    from sympy_extras._special_values import _minimal_coefficients
+    from sympy_extras._numeric import reliable_value
+    from sympy_extras.core.power import sqrt
+    from sympy_extras.functions.elementary.exponential import exp
+    from sympy_extras.functions.elementary.trigonometric import cos, sin
+    from sympy_extras.polys.densearith import dup_mul, dup_pow
+    from sympy_extras.polys.densetools import dup_monic
+    from sympy_extras.polys.domains.algebraicfield import AlgebraicField
+    from sympy_extras.polys.polyerrors import BasePolynomialError
+    from .dsolve import linear_coefficients
+    x = _variable(f)
+    algebraic = [(p, v) for p, v in point.items() if algebraic_value(v)]
+    if len(algebraic) != 1:
+        return None
+    p, v = algebraic[0]
+    plain: dict[Basic, Basic] = {s: w for s, w in point.items() if s != p}
+    found = linear_coefficients(_replaced(equation, plain), f)
+    if found is None or found[1] != 0:
+        return None
+    coefficients = found[0]
+    if any(_symbols(c) - {p} for c in coefficients):
+        return None
+    minimal = _minimal_coefficients(v, p)
+    if minimal is None or not all(isinstance(c, Rational) for c in minimal.values()):
+        return None
+    degree = max(minimal)
+    lead = minimal[degree]
+    monic: list[Fraction] = []
+    for k in range(degree, -1, -1):
+        c = minimal.get(k, Integer(0))/lead
+        if not isinstance(c, Rational):
+            return None
+        monic.append(Fraction(int(c.p), int(c.q)))
+    try:
+        K = AlgebraicField(monic, p)
+        polynomial = [K.from_expr(expand(c)) for c in reversed(coefficients)]
+        _, factors = K.factor_dense(polynomial)
+        # (the factorisation checked exactly: the product of the factors is the monic polynomial)
+        product: list[list[Fraction]] = [K.one]
+        for g, k in factors:
+            product = dup_mul(product, dup_pow(g, k, K), K)
+        if product != dup_monic(polynomial, K):
+            return None
+    except (BasePolynomialError, NotImplementedError, ValueError, TypeError, ArithmeticError, ZeroDivisionError):
+        return None
+
+    def element(e: list[Fraction]) -> Expr:
+        return replaced_at_point(K.to_expr(e), {p: v})
+
+    basis: list[Expr] = []
+    for g, k in factors:
+        functions: list[Expr]
+        if len(g) == 2:
+            functions = [exp(-element(g[1])*x)]
+        elif len(g) == 3:
+            half = -element(g[1])/2
+            d = element(K.sub(K.mul(g[1], g[1]), K.mul(K.from_int(4), g[2])))
+            sign = reliable_value(d, _CHECK_DIGITS)
+            if sign is None or not isinstance(sign, (Float, Rational)) or sign == 0:
+                return None
+            if sign.is_negative:
+                w = sqrt(-d)/2
+                functions = [exp(half*x)*cos(w*x), exp(half*x)*sin(w*x)]
+            else:
+                w = sqrt(d)/2
+                functions = [exp((half - w)*x), exp((half + w)*x)]
+        else:
+            return None
+        for j in range(k):
+            basis.extend([x**j*u if j else u for u in functions])
+    if len(basis) != len(coefficients) - 1:
+        return None
+    return basis
+
+
+def _degenerate_parts(constants: Sequence[Symbol], x: Symbol,
+                      characteristic: Optional[Expr] = None) -> Callable[[Expr], list[Expr]]:
     """The expressions whose zeros are the points where a branch of a
     general solution is not general: the numerator of its Jacobian
     determinant (the denominator only makes it undefined, and its zeros
-    are found as such)."""
+    are found as such); for an equation with constant coefficients, the
+    discriminant of its ``characteristic`` polynomial instead."""
     def parts(branch: Expr) -> list[Expr]:
         present = [c for c in constants if branch.has(c)]
         if len(present) != len(constants) or not constants:
             return []
+        if characteristic is not None:
+            return [characteristic]
         numerator, _ = fraction(cancel(solution_jacobian(branch, constants, x)))
         return [numerator]
     return parts
@@ -774,13 +914,30 @@ def general_solution_cases(general: Expr, equation: Expr, f: AppliedUndef, solve
     constants = _sorted(_symbols(general) - _symbols(equation))
     order = ode_order(equation, f)
 
+    characteristic = characteristic_discriminant(equation, f)
+    if characteristic is not None and not _symbols(characteristic) & set(parameters):
+        characteristic = None
+
     def defined(point: Point) -> bool:
-        at = _replaced(equation, {s: v for s, v in point.items()})
+        at = replaced_at_point(equation, point)
         return defined_equation(at, x) and ode_order(at, f) == order
 
     def compute(point: Point) -> Optional[Expr]:
-        at = _replaced(equation, {s: v for s, v in point.items()})
-        value = solve_at(at)
+        at = replaced_at_point(equation, point)
+        value: Optional[Expr] = None
+        if characteristic is not None and any(algebraic_value(v) for v in point.values()):
+            # (the roots at a point written with a CRootOf, over its number field: the solvers would get the
+            # CRootOf in the coefficients; the system is exact, and the numerical check of its residual took
+            # longer than the budget)
+            basis = constant_coefficient_basis_at(equation, f, point)
+            if basis is None or len(basis) != len(constants):
+                return None
+            total: Expr = Integer(0)
+            for c, g in zip(constants, basis):
+                total = total + c*g
+            return total
+        else:
+            value = solve_at(at)
         if value is None and branches_at is not None:
             candidates = branches_at(at)
             given = taken.setdefault(at, {}) if taken is not None else {}
@@ -805,7 +962,9 @@ def general_solution_cases(general: Expr, equation: Expr, f: AppliedUndef, solve
     def at_point(point: Point, assumptions: Assumptions) -> Optional[Expr]:
         return compute(point)
 
-    return with_special_values(general, parameters, None, at_point, defined, degenerate=_degenerate_parts(constants, x))
+    return with_special_values(general, parameters, None, at_point, defined,
+                               degenerate=_degenerate_parts(constants, x, characteristic),
+                               algebraic_points=characteristic is not None)
 
 
 def basis_cases(basis: list[Expr], equation: Expr, f: AppliedUndef, solve_at: BasisAt) -> list[Expr]:

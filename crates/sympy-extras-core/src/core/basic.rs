@@ -1662,7 +1662,10 @@ impl Basic {
             return crate::polys::rootoftools::xreplace_plain(self, rules);
         }
         if matches!(self.0.head, Head::TranscendentalRoot) {
-            return crate::solvers::isolation::bound_replaced(self, rules);
+            return crate::solvers::isolation::bound_replaced(self, rules).unwrap_or_else(|_| {
+                crate::timeout::check_infallible();
+                self.clone()
+            });
         }
         let args: Vec<Basic> = self.0.args.iter().map(|a| a.xreplace(rules)).collect();
         if args.iter().zip(&self.0.args).all(|(a, b)| a.ptr_eq(b)) {

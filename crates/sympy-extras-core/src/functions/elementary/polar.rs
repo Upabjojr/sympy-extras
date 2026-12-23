@@ -124,7 +124,16 @@ pub fn polar_lift(z: &Basic) -> R {
 /// (`_unbranched`).
 fn unbranched(z: &Basic) -> PolyResult<Option<Basic>> {
     let mut total: Basic = int(0);
-    for a in factors_of(z) {
+    let mut factors: Vec<Basic> = factors_of(z);
+    let plain = |a: &Basic| is_number(a) && !yes(a, Predicate::polar);
+    let numbers: Vec<Basic> = factors.iter().filter(|a| plain(a)).cloned().collect();
+    if numbers.len() > 1 {
+        // one number, with its principal argument (not the sum of the
+        // arguments of its factors: that of -3*I was 3*pi/2, as in SymPy)
+        total = arg(&mul_all(&numbers)?)?;
+        factors.retain(|a| !plain(a));
+    }
+    for a in factors {
         if !yes(&a, Predicate::polar) {
             total = a2(&total, &arg(&a)?)?;
         } else if func(&a) == Some(Function::ExpPolar) {
@@ -199,6 +208,135 @@ pub fn periodic_argument(z: &Basic, period: &Basic) -> R {
 /// `periodic_argument(z, oo)`.
 pub fn unbranched_argument(z: &Basic) -> R {
     periodic_argument(z, &Basic::oo())
+}
+
+/// Whether a factor (or a term) of `z` is `exp_polar` or `polar_lift`: not
+/// inside another function, whose value is an ordinary number
+/// (`has_polar_factor`).
+pub fn has_polar_factor(z: &Basic) -> bool {
+    if matches!(func(z), Some(Function::ExpPolar | Function::PolarLift)) {
+        return true;
+    }
+    if z.is_pow() {
+        return has_polar_factor(&z.args()[0]);
+    }
+    (z.is_add() || z.is_mul()) && z.args().iter().any(has_polar_factor)
+}
+
+/// `2**(-bits)`.
+fn two_to_minus(bits: usize, wp: usize) -> Real {
+    let one: Real = pi_at(wp) / pi_at(wp);
+    one / crate::core::evalf::real_int(&(crate::numbers::Int::ONE << bits), wp)
+}
+
+/// `(w, n)` for a number `z` written with polar factors, on the Riemann
+/// surface of the logarithm: `z` is `w*exp_polar(2*pi*I*n)` with `w` of
+/// argument in `(-pi, pi]`. `None` for a number without polar factors, or
+/// whose argument is not known.
+///
+/// The value of `-2*exp_polar(I*pi)` is 2, on the sheet 1: a function with a
+/// branch point at 0 has another value there than at 2 (`polar_sheet`).
+pub fn polar_sheet(z: &Basic, prec: usize) -> Option<(Complex, i64)> {
+    use crate::core::evalf::{real_int, real_rat};
+    use crate::numbers::{rat, Int};
+    if !has_polar_factor(z) {
+        return None;
+    }
+    let wp: usize = prec + 10;
+    let (modulus, angle) = modulus_and_angle(z, wp)?;
+    if modulus == Real::ZERO {
+        return None;
+    }
+    let two_pi: Real = pi_at(wp + 10) * real_int(&Int::from(2), wp + 10);
+    let turns: Real = &angle / &two_pi;
+    let size: Real = if turns < Real::ZERO {
+        -turns.clone()
+    } else {
+        turns.clone()
+    };
+    let half: Real = real_rat(&rat(1, 2), wp);
+    // (an argument pi up to the rounding is on the cut: its lower end)
+    let noise: Real = (real_int(&Int::ONE, wp) + size) * two_to_minus(prec.saturating_sub(8), wp);
+    let n: Int = (&turns - &half - &noise).ceil().to_int().value();
+    let rest: Real = &turns - &real_int(&n, wp + 64);
+    let n: i64 = i64::try_from(&n).ok()?;
+    let from_cut: Real = &rest - &half;
+    if from_cut <= noise && from_cut >= -noise.clone() {
+        return Some((complex(-modulus, Real::ZERO), n));
+    }
+    if rest == Real::ZERO {
+        return Some((complex(modulus, Real::ZERO), n));
+    }
+    let unit: Complex = complex(real_int(&Int::ZERO, wp), rest * two_pi).exp();
+    let (re, im) = parts(&unit);
+    Some((complex(re * &modulus, im * &modulus), n))
+}
+
+/// The absolute value and the argument, not reduced, of a number with polar
+/// factors: the arguments of the polar factors plus the principal one of the
+/// product of the others (`_modulus_and_angle`).
+fn modulus_and_angle(z: &Basic, prec: usize) -> Option<(Real, Real)> {
+    if func(z) == Some(Function::ExpPolar) {
+        let (re, im) = parts(&numeric_value(&z.args()[0], prec)?);
+        return Some((re.exp(), im));
+    }
+    if z.is_pow() && !z.args()[0].is_add() && has_polar_factor(z) {
+        let (size, angle) = modulus_and_angle(&z.args()[0], prec)?;
+        let (power, im) = parts(&numeric_value(&z.args()[1], prec)?);
+        if im != Real::ZERO || size == Real::ZERO {
+            return None;
+        }
+        return Some(((size.ln() * &power).exp(), angle * &power));
+    }
+    if z.is_add() {
+        // (a*exp_polar(I*pi) + b*exp_polar(I*pi), a product expanded)
+        let is_polar = |f: &Basic| func(f) == Some(Function::ExpPolar);
+        let mut common: Vec<Basic> = factors_of(&z.args()[0]).into_iter().filter(is_polar).collect();
+        for t in &z.args()[1..] {
+            let factors: Vec<Basic> = factors_of(t);
+            common.retain(|f| factors.contains(f));
+        }
+        if !common.is_empty() {
+            let mut rest: Vec<Basic> = Vec::new();
+            for t in z.args() {
+                let kept: Vec<Basic> = factors_of(t).into_iter().filter(|f| !common.contains(f)).collect();
+                rest.push(mul_all(&kept).ok()?);
+            }
+            common.push(crate::core::add::add(&rest).ok()?);
+            return modulus_and_angle(&Basic::new(Head::Mul, common), prec);
+        }
+    }
+    if z.is_mul() {
+        let (polar, others): (Vec<Basic>, Vec<Basic>) = z
+            .args()
+            .iter()
+            .cloned()
+            .partition(|a| !a.is_add() && has_polar_factor(a));
+        if let Some((first, more)) = polar.split_first() {
+            let (mut modulus, mut angle) = modulus_and_angle(first, prec)?;
+            let mut rest: Vec<Basic> = more.to_vec();
+            if !others.is_empty() {
+                rest.push(mul_all(&others).ok()?);
+            }
+            for part in rest {
+                let (size, turn) = modulus_and_angle(&part, prec)?;
+                modulus *= size;
+                angle += turn;
+            }
+            return Some((modulus, angle));
+        }
+    }
+    let value: Complex = numeric_value(z, prec)?;
+    let (re, im) = parts(&value);
+    let size: Real = (&re * &re + &im * &im).sqrt();
+    let imaginary: Real = if im < Real::ZERO { -im.clone() } else { im };
+    if imaginary <= &size * &two_to_minus(prec.saturating_sub(12), prec) {
+        // (a real number up to the rounding: the argument is 0 or pi)
+        let angle: Real = if re < Real::ZERO { pi_at(prec) } else { Real::ZERO };
+        return Some((size, angle));
+    }
+    let (_, angle) = parts(&value.ln());
+    Some((size, angle))
 }
 
 fn replace_polar_lifts(e: &Basic) -> R {

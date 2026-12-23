@@ -117,3 +117,18 @@ def test_base_set_errors(rust: Any) -> None:
         rc.logic_call('as_relational', [p, x])
     assert 'not ported' not in str(got.value), got.value
     assert str(expected.value) in str(got.value), (expected.value, got.value)
+
+
+def test_ends_compared_by_their_values() -> None:
+    # 3d21dea4: Interval(LambertW(1), oo) & Interval.open(0, oo) was the second one
+    from sympy_extras.core import Integer, Symbol, oo
+    from sympy_extras.functions import LambertW, exp, log
+    from sympy_extras.sets import sets as s
+    rc = load("sympy_extras_rs.core")
+    w, below = LambertW(1), log(Integer(3)) - exp(Integer(-1))
+    a, b = Symbol('a', real=True), Symbol('b', real=True)
+    for first, second in [(s.interval(w, oo), s.interval(0, oo, True, True)), (s.interval(-w, w), s.interval(0, 1)),
+                          (s.interval(0, w), s.interval(w, 1)), (s.interval(0, below), s.interval(w, 1)),
+                          (s.interval(a, oo), s.interval(b, oo))]:
+        for args in ([first, second], [second, first]):
+            assert outcome(lambda: rc.logic_call('intersection', args)) == outcome(lambda: s.intersection(*args)), args

@@ -47,7 +47,7 @@ UNDER_ASSUMPTIONS: list[tuple[Expr, Expr, Optional[Boolean]]] = [
     (POWERS, oo, None), (POWERS, oo, u > 0), (3*POWERS + 2, oo, None), (3*POWERS + 2, oo, u > 0),
     (POWERS, oo, u > 1), (POWERS, oo, and_(u > 0, u < 1)), (POWERS, oo, to_boolean(Eq(u, 1))),
     ((x + d)**u - (x + e)**u, oo, u > 0), (x**d*POWERS, oo, None), ((x**2 + d*x + 1)**u - x**(2*u), oo, None),
-    ((1 + 1/x)**u - x**(-u), Integer(0), u > 0),
+    ((1 + 1/x)**u - x**(-u), Integer(0), u > 1), ((1 + 1/x)**u - x**(-u), Integer(0), and_(u > 0, u < 1)),
     (gamma(x + d)/gamma(x) - x**d - x**e, oo, d - e > 1), (gamma(x + d)/gamma(x) - x**d - x**e, oo, None),
 ]
 

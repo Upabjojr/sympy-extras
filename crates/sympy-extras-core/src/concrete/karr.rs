@@ -13,9 +13,10 @@
 use std::collections::{BTreeSet, HashMap};
 
 use crate::concrete::pisigma::{Constants, Kind, PiSigmaElement, PiSigmaField};
-use crate::core::assumptions::Predicate;
+use crate::concrete::sum_checks::{
+    sum_of_zero_powers, with_cases_at_zero_powers, with_pole_cases, with_range_condition, zero_powers,
+};
 use crate::core::basic::{Basic, Function, Head};
-use crate::core::expr::is;
 use crate::error::{PolyError, PolyResult};
 
 type R = PolyResult<Basic>;
@@ -660,56 +661,6 @@ fn sample(i: usize) -> R {
     add(&[Basic::rational(p.into(), q.into())?, int((i / 4) as i64)])
 }
 
-/// The powers of `0` with an exponent in `k` (`_zero_powers`).
-fn zero_powers(term: &Basic, k: &Basic) -> Vec<Basic> {
-    term.preorder()
-        .into_iter()
-        .filter(|node| node.is_pow() && is(&node.args()[0], Predicate::zero) == Some(true) && node.args()[1].has(k))
-        .collect()
-}
-
-/// The sum of `term` with its powers `0**(c*k + d)` written by their
-/// values (`_sum_of_zero_powers`).
-fn sum_of_zero_powers(term: &Basic, k: &Basic, lower: &Basic, upper: &Basic) -> R2 {
-    if integer_of(lower).is_none() {
-        return Ok(None);
-    }
-    let mut zeroed: Vec<(Basic, Basic)> = Vec::new();
-    let mut at_lower: bool = false;
-    for power in zero_powers(term, k) {
-        let exponent: &Basic = &power.args()[1];
-        if !is_polynomial_in(exponent, k) {
-            return Ok(None);
-        }
-        let polynomial = crate::polys::polytools::Poly::new(exponent, std::slice::from_ref(k))?;
-        if polynomial.degree(0)? != 1 {
-            return Ok(None);
-        }
-        let coefficients: Vec<Basic> = polynomial.all_coeffs()?;
-        let (c, d) = (coefficients[0].clone(), coefficients[1].clone());
-        if !integer_of(&c).is_some_and(|c| c > 0) || d.as_rational().is_none() {
-            return Ok(None);
-        }
-        let vanishing: Basic = div(&crate::core::mul::neg(&d)?, &c)?;
-        if crate::core::relational::gt(&vanishing, lower)? == crate::core::logic::true_() {
-            // 0 to a negative power inside the range
-            return Ok(None);
-        }
-        at_lower = at_lower || vanishing == *lower;
-        zeroed.push((power.clone(), Basic::zero()));
-    }
-    let rest: Basic = replaced(term, &zeroed)?;
-    let mut value: Basic = if rest.has(k) {
-        crate::concrete::summations::summation(&rest, &(k.clone(), lower.clone(), upper.clone()))?
-    } else {
-        mul(&[rest.clone(), add(&[sub(upper, lower)?, int(1)])?])?
-    };
-    if at_lower {
-        value = add(&[value, sub(&subs(term, k, lower)?, &subs(&rest, k, lower)?)?])?;
-    }
-    Ok(Some(value))
-}
-
 /// Whether `term` has a pole at an integer of the range
 /// (`_pole_in_range`).
 fn pole_in_range(term: &Basic, k: &Basic, lower: &Basic, upper: &Basic) -> PolyResult<bool> {
@@ -839,7 +790,8 @@ fn disagrees(
 type SumCompute<'a> = &'a dyn Fn(&SumPoint) -> R2;
 
 /// The value of a sum of `f` with a case for each isolated value of the
-/// parameters of the summand at which it is undefined
+/// parameters of the summand at which it is undefined; a case which is not
+/// found, or is refuted, is the unevaluated sum at the point
 /// (`_sum_special_values_native`).
 fn sum_special_values_native(
     value: &Basic,
@@ -881,22 +833,34 @@ fn sum_special_values_native(
     };
     let checked = |point: &crate::special_values::Point, _at: &[Basic]| -> R2 {
         let term: Basic = replaced(f, point)?;
-        let special: Option<Basic> = match bounds {
-            Some((lo, hi)) if !zero_powers(&term, index).is_empty() => sum_of_zero_powers(&term, index, lo, hi)?,
+        let mut special: Option<Basic> = match bounds {
+            Some((lo, hi)) if !zero_powers(&term, index).is_empty() => {
+                match sum_of_zero_powers(&term, index, lo, hi)? {
+                    // (the sum of binomial(n, k)*z**k/(k + 1) from 0 to n was 1 at z = 0 for every n, also for n = -1)
+                    Some(value) => Some(with_range_condition(&value, &term, index, lo, hi, false)?),
+                    None => None,
+                }
+            }
             _ => compute(point)?,
         };
-        let Some(special) = special else {
-            return Ok(None);
-        };
-        if !crate::settings::settings().numerical_checks {
-            return Ok(Some(special));
+        if let Some(value) = &special {
+            if crate::settings::settings().numerical_checks && disagrees(value, &term, index, bounds, indefinite)? {
+                special = None;
+            }
         }
-        if disagrees(&special, &term, index, bounds, indefinite)? {
-            return Ok(None);
+        if special.as_ref().map_or(true, has_nan_or_zoo) && indices.len() == 1 {
+            if let Some((lo, hi)) = bounds {
+                // the case stays, unevaluated
+                return if keep_unevaluated {
+                    Ok(Some(unevaluated_sum(&term, index, lo, hi)?))
+                } else {
+                    Ok(None)
+                };
+            }
         }
-        Ok(Some(special))
+        Ok(special)
     };
-    crate::special_values::with_special_values(
+    let found: Basic = crate::special_values::with_special_values(
         value,
         &parameters,
         &[],
@@ -908,7 +872,53 @@ fn sum_special_values_native(
         None,
         false,
         &[],
-    )
+    )?;
+    // the terms of an unevaluated sum in the value may be undefined at a point where a factor hides them:
+    // z**n*(1 + Sum(1/(z**j*factorial(j)), (j, 1, n)))*factorial(n), the sum of binomial(n, k)*factorial(k)*z**k,
+    // was 0 at z = 0, where the sum is 1 (creative telescoping divides by the homogeneous solution
+    // z**n*factorial(n))
+    let known: Vec<SumPoint> = crate::special_values::equality_points(&found, &parameters)?;
+    let mut cases: Vec<(Basic, Basic)> = Vec::new();
+    for point in crate::special_values::points_of_inner_sums(&found, &parameters, Some(POLE_SECONDS))? {
+        if known.contains(&point) || !defined_at(&point) {
+            continue;
+        }
+        let mut special: Option<Basic> =
+            crate::timeout::attempt_within(crate::settings::settings().timeout, || checked(&point, &[]))?.flatten();
+        if let (None, Some((lo, hi))) = (&special, bounds) {
+            if indices.len() == 1 && keep_unevaluated {
+                // (no answer in time: the sum at the point stays)
+                special = Some(unevaluated_sum(&replaced(f, &point)?, index, lo, hi)?);
+            }
+        }
+        if let Some(special) = special.filter(|s| !has_nan_or_zoo(s)) {
+            for (e, condition, _) in crate::special_values::flattened(&special, &point)? {
+                cases.push((e, condition));
+            }
+        }
+    }
+    if cases.is_empty() {
+        return Ok(found);
+    }
+    cases.extend(branches_of(&found));
+    crate::functions::elementary::piecewise::piecewise(&cases)
+}
+
+/// `Sum(term, (k, a, b))`, not evaluated.
+fn unevaluated_sum(term: &Basic, k: &Basic, a: &Basic, b: &Basic) -> R {
+    crate::concrete::expr_with_limits::node(Head::Sum, term, &[(k.clone(), a.clone(), b.clone())])
+}
+
+/// The branches of a `Piecewise`, the value itself under `true` otherwise.
+fn branches_of(value: &Basic) -> Vec<(Basic, Basic)> {
+    if matches!(value.head(), Head::Piecewise) {
+        return value
+            .args()
+            .iter()
+            .map(|pair| (pair.args()[0].clone(), pair.args()[1].clone()))
+            .collect();
+    }
+    vec![(value.clone(), crate::core::logic::true_())]
 }
 
 /// `with_sum_special_values` for core expressions (`_with_special_values`).
@@ -992,12 +1002,16 @@ pub fn summation(f: &Basic, limits: &[Limit], extensions: &[Basic], auto: bool, 
         .collect();
     let s: Basic = crate::concrete::expr_with_limits::sum_(f, &tuples)?;
     let mut result: Basic = if matches!(s.head(), Head::Sum) {
-        crate::concrete::summations::sum_doit(&s, false)?
+        crate::concrete::summations::sum_doit_with(&s, false, special_values)?
     } else {
         s
     };
     if has_sum(&result) {
         result = karr_on_sums(&result, extensions, auto)?;
+        if let (true, [(k, a, b)]) = (special_values, limits) {
+            // (n*z*(z + 1)**(n - 1), the sum of k*binomial(n, k)*z**k from 1 to n, was nan at n = 0, z = -1)
+            result = with_cases_at_zero_powers(&result, f, k, a, b)?;
+        }
     }
     if !special_values {
         return Ok(result);
@@ -1018,12 +1032,90 @@ pub fn summation(f: &Basic, limits: &[Limit], extensions: &[Basic], auto: bool, 
 /// The sums of `expr` with one limit evaluated by Karr's algorithm
 /// (`_karr_on_sums`).
 fn karr_on_sums(expr: &Basic, extensions: &[Basic], auto: bool) -> R {
+    if !matches!(expr.head(), Head::Piecewise) {
+        return karr_evaluated(expr, extensions, auto, false);
+    }
+    let mut branches: Vec<(Basic, Basic)> = Vec::new();
+    for (value, condition) in branches_of(expr) {
+        branches.push((karr_evaluated(&value, extensions, auto, true)?, condition));
+    }
+    side_by_side(&branches)
+}
+
+/// The `Piecewise` of the branches, the cases of a branch which is one
+/// itself beside the others, without those under a condition which one of the
+/// cases before covers (`_side_by_side`).
+fn side_by_side(branches: &[(Basic, Basic)]) -> R {
+    use crate::core::basic::RelOp;
+    let mut found: Vec<(Basic, Basic)> = Vec::new();
+    for (value, condition) in branches {
+        let mut inner: Vec<(Basic, Basic)> = vec![(value.clone(), condition.clone())];
+        if matches!(value.head(), Head::Piecewise) {
+            let cases: Vec<(Basic, Basic)> = branches_of(value);
+            if cases
+                .last()
+                .is_some_and(|(_, last)| matches!(last.head(), Head::BooleanTrue))
+            {
+                inner = cases
+                    .into_iter()
+                    .map(|(e, c)| (e, crate::core::logic::and_(&[condition.clone(), c])))
+                    .collect();
+            }
+        }
+        for (e, c) in inner {
+            if found.iter().any(|(_, before)| covers(before, &c)) {
+                continue;
+            }
+            if matches!(c.head(), Head::Relational(RelOp::Ge)) {
+                // (the same value on the range of the sum: (z + 1)**n for re(n) >= 0, and not also for Abs(z) <= 1)
+                found.retain(|(before, _)| *before != e);
+            }
+            found.push((e, c));
+        }
+    }
+    crate::functions::elementary::piecewise::piecewise(&found)
+}
+
+/// Whether each conjunct of `weaker` is one of `stronger` or a smaller lower
+/// bound of the same expression (`re(n) > -1` for `re(n) >= 0`)
+/// (`_covers`).
+fn covers(weaker: &Basic, stronger: &Basic) -> bool {
+    use crate::core::basic::RelOp;
+    let conjuncts = |c: &Basic| -> Vec<Basic> {
+        if matches!(c.head(), Head::And) {
+            c.args().to_vec()
+        } else {
+            vec![c.clone()]
+        }
+    };
+    // (expression, bound) of a lower bound
+    let lower = |c: &Basic| -> Option<(Basic, crate::numbers::Rat)> {
+        if !matches!(c.head(), Head::Relational(RelOp::Ge | RelOp::Gt)) {
+            return None;
+        }
+        Some((c.args()[0].clone(), c.args()[1].as_rational()?.clone()))
+    };
+    let given: Vec<Basic> = conjuncts(stronger);
+    conjuncts(weaker).iter().all(|c| {
+        given.contains(c)
+            || lower(c).is_some_and(|(e, bound)| {
+                given
+                    .iter()
+                    .filter_map(lower)
+                    .any(|(other, larger)| other == e && larger > bound)
+            })
+    })
+}
+
+/// The sums inside `expr` evaluated; `by_cases` when it is a branch of a
+/// value by cases.
+fn karr_evaluated(expr: &Basic, extensions: &[Basic], auto: bool, by_cases: bool) -> R {
     if expr.args().is_empty() || expr.is_atom() {
         return Ok(expr.clone());
     }
     let mut args: Vec<Basic> = Vec::new();
     for a in expr.args() {
-        args.push(karr_on_sums(a, extensions, auto)?);
+        args.push(karr_evaluated(a, extensions, auto, by_cases)?);
     }
     let rebuilt: Basic = if args.iter().zip(expr.args()).any(|(new, old)| new != old) {
         crate::core::function::rebuild_evaluated(expr, args)?
@@ -1039,7 +1131,7 @@ fn karr_on_sums(expr: &Basic, extensions: &[Basic], auto: bool) -> R {
     }
     let (k, a, b) = &lims[0];
     let function: Basic = sum_function(&rebuilt);
-    let value: Option<Basic> = match karr_sum(&function, k, Some((a, b)), extensions, auto, false) {
+    let mut value: Option<Basic> = match karr_sum(&function, k, Some((a, b)), extensions, auto, false) {
         Ok(v) => v,
         Err(PolyError::Value(_)) => None,
         Err(e) => return Err(e),
@@ -1052,12 +1144,19 @@ fn karr_on_sums(expr: &Basic, extensions: &[Basic], auto: bool) -> R {
             // the summand depends on a limit: creative telescoping, within
             // the time limit of the settings
             let limits: [Basic; 3] = [k.clone(), a.clone(), b.clone()];
-            let found: Option<Basic> = crate::timeout::attempt_within(crate::settings::settings().timeout, || {
+            value = crate::timeout::attempt_within(crate::settings::settings().timeout, || {
                 crate::concrete::creative::definite_sum(&function, &limits, None, 4, extensions, false)
             })?
             .flatten();
-            return Ok(found.unwrap_or(rebuilt));
         }
     }
-    Ok(value.unwrap_or(rebuilt))
+    let Some(value) = value.filter(|v| !has_nan_or_zoo(v)) else {
+        // (zoo: 1/((k - 1)*(k + 1)) from 0 has a term 1/0 whatever the limit n >= 1)
+        return Ok(rebuilt);
+    };
+    // (the sum in the case of a pole in the range stays: its closed form is no value of it; the closed form of a sum
+    // up to n >= 0 was given for every n)
+    // (beside a closed form on the range the sum may stay for the limits below it)
+    let conditioned: Basic = with_range_condition(&value, &function, k, a, b, by_cases)?;
+    with_pole_cases(&conditioned, &function, k, a, b, true)
 }

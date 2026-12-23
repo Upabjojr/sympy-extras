@@ -451,7 +451,7 @@ fn regular(nu: &Complex, z: &Complex, sign: i64, wp: usize) -> Option<Complex> {
 }
 
 /// `sin(pi*nu)` and `cos(pi*nu)`.
-fn sin_cos_pi(nu: &Complex, wp: usize) -> Option<(Complex, Complex)> {
+pub(super) fn sin_cos_pi(nu: &Complex, wp: usize) -> Option<(Complex, Complex)> {
     let pi: Complex = numeric_value(&Basic::pi(), wp)?;
     let i: Complex = complex(real_int(&Int::ZERO, wp), real_int(&Int::ONE, wp));
     let w: Complex = &(&pi * nu) * &i;

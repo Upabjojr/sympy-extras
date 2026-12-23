@@ -237,7 +237,9 @@ fn zeta_eval(args: &[Basic]) -> PolyResult<Basic> {
             return sub(&zeta(s, None)?, &number(&harmonic_number(k - 1, n))?);
         }
     }
+    // (not for re(s) < 0, where the series has no infinite term: SymPy has nan for zeta(-1/2, -1) = zeta(-1/2) + I)
     if k.is_some_and(|k| k <= 0)
+        && !is_true(&real_part(s)?, Predicate::negative)
         && (crate::core::expr::is_false(s, Predicate::integer)
             || crate::core::expr::is_false(s, Predicate::nonpositive))
     {
@@ -672,11 +674,21 @@ fn is_value(z: &Complex, n: i64) -> bool {
 }
 
 /// The value (`numeric`).
+/// Whether the series at the numbers `s` and `a` has an infinite term
+/// (`zeta(3/2, 0)`) (`_infinite_at`).
+fn infinite_at(s: &Complex, a: &Complex) -> bool {
+    let (re, im) = parts(a);
+    im == Real::ZERO && re <= Real::ZERO && re.clone() == re.floor() && parts(s).0 > Real::ZERO
+}
+
 pub fn zeta_value(f: Function, values: &[Complex], prec: usize) -> Option<Complex> {
     let wp: usize = prec + 40;
     match f {
         Function::Zeta => {
             let a: Complex = values.get(1).cloned().unwrap_or_else(|| c_int(1, wp));
+            if infinite_at(&values[0], &a) {
+                return None;
+            }
             hurwitz_zeta(&values[0], &a, prec)
         }
         Function::DirichletEta => {
@@ -700,7 +712,15 @@ pub fn zeta_value(f: Function, values: &[Complex], prec: usize) -> Option<Comple
                     ))
                 }
                 Some(a) => {
+                    if infinite_at(s, a) {
+                        return None;
+                    }
                     let half: Complex = &(a + &one) / &c_int(2, wp);
+                    if is_value(s, 1) {
+                        // the poles cancel
+                        let psi = |v: &Complex| super::gamma_numeric::polygamma(0, v, wp);
+                        return Some(&(&c_int(2, wp).ln() - &psi(a)?) + &psi(&half)?);
+                    }
                     let value: Complex =
                         &hurwitz_zeta(s, a, prec + 20)? - &(&two_power * &hurwitz_zeta(s, &half, prec + 20)?);
                     let (re, im) = parts(&value);

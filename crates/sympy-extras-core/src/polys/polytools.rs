@@ -413,16 +413,40 @@ fn unify_domains(a: &PolyDomain, b: &PolyDomain) -> PolyDomain {
 
 type ParamTerms = BTreeMap<Monomial, Rat>;
 
+/// [`crate::polys::polyutils::dict_from_expr`] in the parameters, which may
+/// have the same name: `x + p - q` was the polynomial `x` in `x` for two
+/// dummies named `s` (`_terms_in`).
+fn terms_in(e: &Basic, params: &[Basic]) -> PolyResult<Terms<Rat>> {
+    let names: Vec<String> = params.iter().map(symbol_name).collect();
+    let distinct: std::collections::BTreeSet<&String> = names.iter().collect();
+    if distinct.len() == names.len() {
+        return Ok(crate::polys::polyutils::dict_from_expr(e, &names, &QQ)?
+            .into_iter()
+            .collect());
+    }
+    let names: Vec<String> = (0..params.len()).map(|i| format!("_p{}", i)).collect();
+    let rule: std::collections::HashMap<Basic, Basic> = params
+        .iter()
+        .cloned()
+        .zip(names.iter().map(|name| crate::core::symbol::Symbol::new(name, &[]).0))
+        .collect();
+    Ok(
+        crate::polys::polyutils::dict_from_expr(&e.xreplace(&rule), &names, &QQ)?
+            .into_iter()
+            .collect(),
+    )
+}
+
 /// The numerator and the denominator of a coefficient as polynomials in
-/// the parameters named `names` (`as_numer_denom`), `None` when they are
-/// not polynomials (`_coefficient_dicts`).
-fn coefficient_dicts(c: &Basic, names: &[String]) -> PolyResult<Option<(ParamTerms, ParamTerms)>> {
+/// the parameters `params` (`as_numer_denom`), `None` when they are not
+/// polynomials (`_coefficient_dicts`).
+fn coefficient_dicts(c: &Basic, params: &[Basic]) -> PolyResult<Option<(ParamTerms, ParamTerms)>> {
     let (n, d) = crate::core::expr::as_numer_denom(c)?;
-    let numer = match crate::polys::polyutils::dict_from_expr(&expand_default(&n)?, names, &QQ) {
+    let numer = match terms_in(&expand_default(&n)?, params) {
         Ok(t) => t,
         Err(_) => return Ok(None),
     };
-    let denom = match crate::polys::polyutils::dict_from_expr(&expand_default(&d)?, names, &QQ) {
+    let denom = match terms_in(&expand_default(&d)?, params) {
         Ok(t) => t,
         Err(_) => return Ok(None),
     };
@@ -506,14 +530,13 @@ fn fraction_from_coefficients(
     gens: &[Basic],
     domain: &PolyDomain,
 ) -> PolyResult<(PolyElement<RationalField>, PolyElement<RationalField>)> {
-    let names: Vec<String> = domain.params.iter().map(symbol_name).collect();
-    let n: usize = gens.len();
-    let ring = rational_ring(internal_names(n, names.len()));
-    let z = integer_ring(internal_names(0, names.len()));
+    let (n, n_params): (usize, usize) = (gens.len(), domain.params.len());
+    let ring = rational_ring(internal_names(n, n_params));
+    let z = integer_ring(internal_names(0, n_params));
     let mut parts: Vec<(Monomial, PolyElement<IntegerRing>, PolyElement<IntegerRing>)> = Vec::new();
     let mut common: PolyElement<IntegerRing> = z.ring.one();
     for (m, c) in coefficients {
-        let Some((numer_terms, denom_terms)) = coefficient_dicts(c, &names)? else {
+        let Some((numer_terms, denom_terms)) = coefficient_dicts(c, &domain.params)? else {
             return Err(polys_error(
                 PolysErrorKind::CoercionFailed,
                 format!("cannot convert {} into {}", c, domain.name()),
@@ -576,16 +599,15 @@ fn construct_domain(coefficients: &[Basic]) -> PolyResult<PolyDomain> {
         }
     }
     let params: Vec<Basic> = sort_gens(&symbols).into_iter().filter(|p| p.is_symbol()).collect();
-    let names: Vec<String> = params.iter().map(symbol_name).collect();
     let mut integral: bool = true;
     let mut polynomial_values: Vec<Rat> = Vec::new();
     let mut fraction: bool = false;
     for c in coefficients {
-        if !names.is_empty() {
-            match crate::polys::polyutils::dict_from_expr(c, &names, &QQ) {
+        if !params.is_empty() {
+            match terms_in(c, &params) {
                 Ok(terms) => polynomial_values.extend(terms.into_values()),
                 Err(_) => {
-                    if coefficient_dicts(c, &names)?.is_none() {
+                    if coefficient_dicts(c, &params)?.is_none() {
                         return Err(polys_error(
                             PolysErrorKind::CoercionFailed,
                             format!("the domain of {} (EX) is not ported yet", c),
@@ -610,7 +632,7 @@ fn construct_domain(coefficients: &[Basic]) -> PolyResult<PolyDomain> {
         // SymPy's _construct_composite: the coefficients of every numerator
         // and denominator decide between ZZ(params) and QQ(params)
         for c in coefficients {
-            let Some((n, d)) = coefficient_dicts(c, &names)? else {
+            let Some((n, d)) = coefficient_dicts(c, &params)? else {
                 return Err(polys_error(
                     PolysErrorKind::CoercionFailed,
                     format!("the domain of {} (EX) is not ported yet", c),
@@ -643,12 +665,11 @@ fn rep_from_coefficients(
     gens: &[Basic],
     domain: &PolyDomain,
 ) -> PolyResult<PolyElement<RationalField>> {
-    let names: Vec<String> = domain.params.iter().map(symbol_name).collect();
     let ring = rational_ring(internal_names(gens.len(), domain.params.len()));
     let mut terms: Terms<Rat> = Terms::new();
     for (m, c) in coefficients {
-        if !names.is_empty() {
-            for (pm, value) in crate::polys::polyutils::dict_from_expr(c, &names, &QQ)? {
+        if !domain.params.is_empty() {
+            for (pm, value) in terms_in(c, &domain.params)? {
                 if !value.is_zero() {
                     let mut key: Monomial = m.clone();
                     key.extend(pm);
@@ -904,8 +925,7 @@ impl Poly {
     /// A rational function of the parameters in lowest terms, as SymPy
     /// writes the element of the fraction field (`_domain_element_expr`).
     fn domain_element_expr(&self, e: &Basic) -> PolyResult<Basic> {
-        let names: Vec<String> = self.domain.params.iter().map(symbol_name).collect();
-        match coefficient_dicts(e, &names)? {
+        match coefficient_dicts(e, &self.domain.params)? {
             Some((n, d)) => self.fraction_expr(&n, &d),
             None => Ok(e.clone()),
         }
@@ -2311,8 +2331,7 @@ impl Poly {
             let (c, numerator_factors) = self.numerator().factor_list()?;
             // the constant c (a polynomial in the parameters) over the
             // denominator: SymPy's coeff/denom of dmp_factor_list
-            let names: Vec<String> = self.domain.params.iter().map(symbol_name).collect();
-            let parts = coefficient_dicts(&c, &names)?;
+            let parts = coefficient_dicts(&c, &self.domain.params)?;
             let Some((numer_terms, denom_terms)) =
                 parts.filter(|(_, d)| d.len() == 1 && d.keys().next().expect("a term").iter().all(|e| *e == 0))
             else {

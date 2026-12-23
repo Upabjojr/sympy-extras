@@ -35,7 +35,7 @@ use crate::core::mul::{div, mul};
 use crate::core::parameters::evaluate;
 use crate::core::sorting::sort_key;
 use crate::error::{value_error, PolyError, PolyResult};
-use crate::numbers::{denom, lcm, numer, Int};
+use crate::numbers::{denom, lcm, numer, Int, Rat};
 
 fn int(n: i64) -> Basic {
     Basic::integer(n.into())
@@ -1256,6 +1256,19 @@ fn defining_series_value(
             wp = prec + 40 + lost.ceil() as usize;
         }
     }
+    if terms.is_some() {
+        // a sum which cancels to the last digit is 0 (`value_or_zero`, mpmath's option zeroprec): chebyshevu(2, 1/2)
+        let zero_bits: usize = (8 * prec).max(1000);
+        let wp: usize = prec + 40 + zero_bits;
+        let lift = |v: &Complex| raise_to(v, wp);
+        let (a, b): (Vec<Complex>, Vec<Complex>) = (ap.iter().map(lift).collect(), bq.iter().map(lift).collect());
+        let (total, _) = series(&a, &b, &lift(z), terms, wp, maxterms)?;
+        let bound: Real = real_int(&Int::ONE, wp) / real_int(&(Int::ONE << zero_bits), wp);
+        let (re, im) = parts(&total);
+        if re < bound && -&re < bound && im < bound && -&im < bound {
+            return Some(c_int(0, prec));
+        }
+    }
     None
 }
 
@@ -1636,9 +1649,66 @@ fn hyp1f1_asymptotic(a: &Complex, b: &Complex, z: &Complex, prec: usize) -> Opti
     Some(complex(re.with_precision(prec).value(), im))
 }
 
+/// The degree up to which a terminating series is summed exactly
+/// (`_EXACT_DEGREE`).
+const EXACT_DEGREE: i64 = 1000;
+
+/// The polynomial `hyper(ap, bq, z)` with rational parameters, an upper one
+/// `-m` (the least such `m`, up to a bound), and a rational argument; `None`
+/// for others, and when a lower parameter is an integer from `-m + 1` to 0,
+/// where a term is `1/0` (for one below, every term up to `z**m` is defined).
+///
+/// The sum in floating point has no value where the terms cancel: `hyper((-3,
+/// -3/2), (-1/2,), -1)` is exactly 0 (`_exact_terminating_value`).
+fn exact_terminating_value(ap: &[Basic], bq: &[Basic], z: &Basic) -> Option<Rat> {
+    let upper: Vec<Rat> = ap.iter().map(|a| a.as_rational().cloned()).collect::<Option<_>>()?;
+    let lower: Vec<Rat> = bq.iter().map(|b| b.as_rational().cloned()).collect::<Option<_>>()?;
+    let x: Rat = z.as_rational()?.clone();
+    let integer = |q: &Rat| -> Option<Int> {
+        if crate::numbers::denom(q) == Int::ONE {
+            Some(crate::numbers::numer(q))
+        } else {
+            None
+        }
+    };
+    let least: Int = upper.iter().filter_map(integer).filter(|a| *a <= Int::ZERO).max()?;
+    let degree: i64 = i64::try_from(&-least).ok().filter(|m| *m <= EXACT_DEGREE)?;
+    if lower
+        .iter()
+        .filter_map(integer)
+        .any(|b| b > Int::from(-degree) && b <= Int::ZERO)
+    {
+        return None;
+    }
+    let (mut numerator, mut denominator): (Int, Int) = (Int::ONE, Int::ONE);
+    for k in (0..degree).rev() {
+        // 1 + t_0*(1 + t_1*(1 + ...)), t_k the quotient of the terms k + 1 and k
+        let k_: Int = Int::from(k);
+        let mut p: Int = crate::numbers::numer(&x);
+        let mut q: Int = crate::numbers::denom(&x) * Int::from(k + 1);
+        for a in &upper {
+            let d: Int = crate::numbers::denom(a);
+            p *= crate::numbers::numer(a) + &k_ * &d;
+            q *= d;
+        }
+        for b in &lower {
+            let d: Int = crate::numbers::denom(b);
+            q *= crate::numbers::numer(b) + &k_ * &d;
+            p *= d;
+        }
+        let below: Int = &denominator * &q;
+        numerator = &below + p * &numerator;
+        denominator = below;
+    }
+    Some(crate::numbers::rat_from_parts(numerator, denominator))
+}
+
 /// The value of a `Hyper` node.
 pub fn hyper_node_value(e: &Basic, prec: usize) -> Option<Complex> {
     use crate::core::evalf::numeric_value;
+    if let Some(exact) = exact_terminating_value(hyper_ap(e), hyper_bq(e), &e.args()[2]) {
+        return Some(complex_real(real_rat(&exact, prec), prec));
+    }
     let wp: usize = prec + 40;
     let ap: Vec<Complex> = hyper_ap(e)
         .iter()

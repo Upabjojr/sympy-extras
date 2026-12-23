@@ -173,3 +173,17 @@ def test_fraction_fields(rust: Any, seed: int) -> None:
         other = rng.choice([mul(random_fraction_polynomial(rng, variables, params), common),
                             random_polynomial(rng, variables, params)])
         check(rc, e, other, variables)
+
+
+def test_parameters_with_the_same_name(rust: Any) -> None:
+    # 3d21dea4: Poly(x + p - q, x) was the polynomial x for two dummies with one name
+    from sympy_extras.core.symbol import Dummy, Symbol
+    from sympy_extras.polys.polytools import Poly
+    rc = load("sympy_extras_rs.core")
+    z = Symbol('x')
+    p, q = Dummy('s', real=True), Dummy('s', real=True)
+    for e in (z + p - q, z + p/q, (p - q)*z**2 + p*q, z/(p - q) + p):
+        found = rc.poly_report(rc.roundtrip(e), rc.roundtrip(z), [z])
+        # (the order of two dummies with one name is not the same: their numbers differ)
+        assert str(found['as_expr']).count('_s') == str(Poly(e, z).as_expr()).count('_s') >= 2, e
+        assert found['degrees'] == [Poly(e, z).degree(z)], e
