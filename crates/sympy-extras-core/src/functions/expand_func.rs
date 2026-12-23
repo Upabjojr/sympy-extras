@@ -829,15 +829,57 @@ fn airy_rule(node: &Basic) -> PolyResult<Option<Basic>> {
     Ok(Some(result))
 }
 
+fn is_nonpositive_integer(e: &Basic) -> bool {
+    is(e, Predicate::integer) == Some(true) && is(e, Predicate::nonpositive) == Some(true)
+}
+
+/// `2F1(-n, b; c; 1) = rf(c - b, n)/rf(c, n)` (Chu and Vandermonde, DLMF
+/// 15.4.24) for a number `n`, or `None`. The quotient of the gamma functions
+/// is `nan` where `c` is a nonpositive integer (`_terminating_gauss`).
+fn terminating_gauss(a: &Basic, b: &Basic, c: &Basic) -> PolyResult<Option<Basic>> {
+    use crate::numbers::{numer, Int};
+    let degree = |e: &Basic| -> Option<Int> {
+        e.as_rational()
+            .filter(|r| r.is_int())
+            .map(numer)
+            .filter(|n| *n <= Int::ZERO)
+            .map(|n| -n)
+    };
+    let (n, other): (Int, &Basic) = match (degree(a), degree(b)) {
+        (Some(p), Some(r)) if r < p => (r, a),
+        (Some(p), _) => (p, b),
+        (None, Some(r)) => (r, a),
+        (None, None) => return Ok(None),
+    };
+    if degree(c).is_some_and(|m| m < n) {
+        return Ok(None);
+    }
+    let count: Basic = Basic::integer(n);
+    let rf = |x: Basic| call(Function::RisingFactorial, &[x, count.clone()]);
+    Ok(Some(mul(&[rf(sub(c, other)?)?, inv(&rf(c.clone())?)?])?))
+}
+
 // PORTED FROM SYMPY: sympy/functions/special/hyper.py:hyper._eval_expand_func
 fn hyper_rule(node: &Basic) -> PolyResult<Option<Basic>> {
     let (ap, bq, z) = (node.args()[0].args(), node.args()[1].args(), &node.args()[2]);
     if ap.len() == 2 && bq.len() == 1 && *z == one() {
         let (a, b, c) = (&ap[0], &ap[1], &bq[0]);
+        if let Some(found) = terminating_gauss(a, b, c)? {
+            return Ok(Some(found));
+        }
+        if is_nonpositive_integer(c) {
+            return Ok(Some(node.clone()));
+        }
+        let excess: Basic = add(&[c.clone(), neg(a)?, neg(b)?])?;
+        let part: Basic = crate::functions::elementary::complexes::re(&excess)?;
+        if is(&part, Predicate::nonpositive) == Some(true) && !is_nonpositive_integer(a) && !is_nonpositive_integer(b) {
+            // (the series diverges, unless it ends; SymPy: hyper([1/2, 1], [1/3], 1) = 4/7)
+            return Ok(Some(node.clone()));
+        }
         let g = |v: Basic| call(Function::Gamma, &[v]);
         return Ok(Some(mul(&[
             g(c.clone())?,
-            g(add(&[c.clone(), neg(a)?, neg(b)?])?)?,
+            g(excess)?,
             inv(&g(add(&[c.clone(), neg(a)?])?)?)?,
             inv(&g(add(&[c.clone(), neg(b)?])?)?)?,
         ])?));

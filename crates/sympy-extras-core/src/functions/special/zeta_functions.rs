@@ -188,7 +188,11 @@ fn zeta_eval(args: &[Basic]) -> PolyResult<Basic> {
         return Ok(Basic::zoo());
     }
     if matches!(s.head(), Head::Infinity) {
-        return Ok(Basic::one());
+        // the first term a**(-s) (SymPy has 1 for every a)
+        return Ok(match given {
+            None => Basic::one(),
+            Some(a) => power_at_infinity(a)?.unwrap_or_else(|| node(Function::Zeta, args.to_vec())),
+        });
     }
     if given.is_some_and(|g| matches!(g.head(), Head::Infinity)) {
         if is_true(&sub(&real_part(s)?, &Basic::one())?, Predicate::positive) {
@@ -248,6 +252,22 @@ fn zeta_eval(args: &[Basic]) -> PolyResult<Basic> {
     Ok(unevaluated())
 }
 
+/// The limit of `a**(-s)` as `s` goes to `oo`, for `a` known to be above 1 or
+/// between 0 and 1 (`_power_at_infinity`).
+fn power_at_infinity(a: &Basic) -> PolyResult<Option<Basic>> {
+    if matches!(a.head(), Head::NaN) {
+        return Ok(Some(a.clone()));
+    }
+    let one: Basic = Basic::one();
+    if yes(&sub(a, &one)?, Predicate::positive) {
+        return Ok(Some(Basic::zero()));
+    }
+    if yes(a, Predicate::positive) && yes(&sub(&one, a)?, Predicate::positive) {
+        return Ok(Some(Basic::oo()));
+    }
+    Ok(None)
+}
+
 /// `DirichletEta.eval`.
 fn eta_eval(args: &[Basic]) -> PolyResult<Basic> {
     let s: &Basic = &args[0];
@@ -284,6 +304,9 @@ fn eta_eval(args: &[Basic]) -> PolyResult<Basic> {
                     return Ok(a.clone());
                 }
                 return Ok(node(Function::DirichletEta, args.to_vec()));
+            }
+            if matches!(s.head(), Head::Infinity) {
+                return Ok(power_at_infinity(a)?.unwrap_or_else(|| node(Function::DirichletEta, args.to_vec())));
             }
             if infinite_term(s, a)? {
                 return Ok(Basic::zoo());
@@ -435,6 +458,10 @@ fn xi_eval(s: &Basic) -> PolyResult<Basic> {
     if *s == Basic::zero() || *s == Basic::one() {
         return Ok(Basic::half());
     }
+    if yes(s, Predicate::even) && yes(s, Predicate::negative) {
+        // xi(s) = xi(1 - s) (DLMF 25.4.4): a pole of gamma(s/2) times a zero of zeta (nan in SymPy)
+        return riemann_xi(&sub(&Basic::one(), s)?);
+    }
     if !matches!(z.head(), Head::Function(Function::Zeta)) {
         let half_s: Basic = div(s, &int(2))?;
         let top: Basic = mul(&[mul(&[s.clone(), sub(s, &Basic::one())?])?, gamma(&half_s)?, z])?;
@@ -506,6 +533,12 @@ pub fn zeta_function(f: Function, args: &[Basic]) -> PolyResult<Basic> {
         Function::PolyLog => polylog_eval(&args[0], &args[1]),
         Function::RiemannXi => xi_eval(&args[0]),
         Function::Stieltjes => stieltjes_eval(args),
+        // the first term of the series sum(z**n/(n + a)**s)
+        Function::LerchPhi
+            if is(&args[0], Predicate::zero) == Some(true) && is(&args[2], Predicate::zero) == Some(false) =>
+        {
+            pow(&args[2], &minus(&args[1])?)
+        }
         // (not SymPy's: no value; at a = 0 the infinite term is the first one, z**0/0**s, whatever z: lerchphi(x, 1,
         // 0) stayed, and (n + 1)*lerchphi(x, 1, n + 1) was 0 at n = -1, so that the sum of x**k*rf(0,
         // k)/factorial(k) from -2 to n was 1 at n = -1, where its two terms are 0)
@@ -613,8 +646,20 @@ pub fn zeta_facts(f: Function, args: &[Basic]) -> FactList {
     match f {
         Function::Zeta => {
             let excess: Option<Basic> = sub(&args[0], &Basic::one()).ok();
-            if let Some(pole) = excess.as_ref().and_then(|d| is(d, Predicate::zero)) {
-                facts.set(Predicate::finite, !pole);
+            match excess.as_ref().and_then(|d| is(d, Predicate::zero)) {
+                Some(true) => facts.set(Predicate::finite, false),
+                Some(false)
+                    if !yes(&args[0], Predicate::infinite)
+                        && (args.len() == 1
+                            || yes(&args[1], Predicate::positive)
+                            || is(&args[1], Predicate::integer) == Some(false)
+                            || real_part(&args[0]).is_ok_and(|r| yes(&r, Predicate::nonpositive))) =>
+                {
+                    // (not SymPy's, which looks at s = 1 only: zeta(2, a) is infinite at a = 0, -1, ..., and
+                    // zeta(-oo) has no value)
+                    facts.set(Predicate::finite, true);
+                }
+                _ => {}
             }
             // a sum of positive terms for s > 1 and a > 0 (not in SymPy: the sign of zeta(q + 1)*oo was asked for)
             if excess.as_ref().is_some_and(|d| yes(d, Predicate::positive))
@@ -747,6 +792,8 @@ pub fn zeta_value(f: Function, values: &[Complex], prec: usize) -> Option<Comple
                 ));
             }
             let one: Complex = c_int(1, wp);
+            let reflected: Complex = &one - s;
+            let s: &Complex = if parts(s).0 < Real::ZERO { &reflected } else { s };
             let half_s: Complex = s / &c_int(2, wp);
             let pi: Complex = complex_real(Real::pi(wp), wp);
             let top: Complex =
@@ -1267,6 +1314,16 @@ fn nseries_at_one(
     Ok(Some(expansion))
 }
 
+/// Whether the argument of `lerchphi(z, s, a)` tends to 0 at `x = 0` with
+/// fixed parameters, `a` not 0 (`LerchPhi._vanishing_argument`).
+fn lerch_vanishing_argument(z: &Basic, s: &Basic, a: &Basic, x: &Basic) -> PolyResult<bool> {
+    Ok(z.has(x)
+        && !s.has(x)
+        && !a.has(x)
+        && !yes(a, Predicate::zero)
+        && yes(&crate::core::subs::subs(z, x, &int(0))?, Predicate::zero))
+}
+
 /// The class methods `_eval_as_leading_term` of `PolyLog` (its part at the
 /// argument 1: at the argument 1 the function is `zeta(s)` for `re(s) > 1`
 /// only; `polylog(1/2, x)` had the limit `zeta(1/2) = -1.46` at 1 from
@@ -1284,7 +1341,13 @@ pub fn leading_term_at_the_argument_one(
         Head::Function(Function::PolyLog) => leading_term_at_one(&f.args()[0], &int(1), &f.args()[1], x, logx, cdir),
         Head::Function(Function::LerchPhi) => {
             let (z, s, a) = (&f.args()[0], &f.args()[1], &f.args()[2]);
-            leading_term_at_one(s, a, z, x, logx, cdir)
+            if let Some(leading) = leading_term_at_one(s, a, z, x, logx, cdir)? {
+                return Ok(Some(leading));
+            }
+            if lerch_vanishing_argument(z, s, a, x)? {
+                return Ok(Some(pow(a, &minus(s)?)?));
+            }
+            Ok(None)
         }
         _ => Ok(None),
     }
@@ -1294,7 +1357,9 @@ pub fn leading_term_at_the_argument_one(
 /// pole), `PolyLog` (SymPy's expansion, but where the argument tends to 1:
 /// the one of [`lerch_expansion_at_one`] there; the expansion by the
 /// derivatives took `zeta(s)` for the value and `zeta(s - 1)` for the
-/// derivative, whatever `s`) and `LerchPhi` (the same); `None` where the
+/// derivative, whatever `s`) and `LerchPhi` (the same, and where the argument
+/// tends to 0 the defining series `sum(z**k/(k + a)**s)`: SymPy divides by the
+/// argument in the derivative, `nan`); `None` where the
 /// expansion of `DefinedFunction` follows.
 pub fn zeta_class_nseries(
     f: &Basic,
@@ -1315,6 +1380,17 @@ pub fn zeta_class_nseries(
         }
         Head::Function(Function::LerchPhi) => {
             let (z, s, a) = (&f.args()[0], &f.args()[1], &f.args()[2]);
+            if lerch_vanishing_argument(z, s, a, x)? {
+                let (_, exponent) = crate::core::series::leadterm(z, x, logx, cdir)?;
+                if let Some(ratio) = exponent.as_rational().filter(|r| **r > Rat::ZERO) {
+                    let count: i64 = super::polynomials::terms_for(n, ratio)
+                        .ok_or_else(|| not_implemented("no series for this argument"))?
+                        - 1;
+                    let terms: Basic = shifted_sum(z, s, a, count, &int(0))?;
+                    let expanded: Basic = crate::core::series::eval_nseries(&terms, x, n, logx, cdir)?;
+                    return Ok(Some(add(&[expanded, order_term(x, n)?])?));
+                }
+            }
             let Some(expansion) = nseries_at_one(s, a, z, x, n, logx, cdir)? else {
                 return Ok(None);
             };

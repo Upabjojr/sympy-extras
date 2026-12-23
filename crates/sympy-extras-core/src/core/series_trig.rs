@@ -258,8 +258,79 @@ pub fn nseries(e: &Basic, f: Function, x: &Basic, n: i64, logx: Option<&Basic>, 
             logx,
             &Basic::zero(),
         ),
+        Function::Tanh | Function::Coth | Function::Sech | Function::Csch => hyperbolic_nseries(e, f, x, n, logx, cdir),
         _ => application_nseries(e, x, n, logx, cdir, Some(true)),
     }
+}
+
+/// `k` for the value `arg0 = k*I*pi/2` of an argument.
+fn quarter_period(arg0: &Basic) -> R {
+    let quarter: Basic = mul(&[Basic::imaginary_unit(), half_pi()?])?;
+    crate::polys::polytools::cancel(&div(arg0, &quarter)?, &[])
+}
+
+/// `(k, w)` for an argument with the value `arg0 = k*I*pi/2` at 0, `k` an
+/// integer known to be even or odd, and the leading term `w` of the argument
+/// less that value; `None` for the others. There a hyperbolic function
+/// vanishes, has a pole or is 1 up to the sign (`_quarter_periods`).
+fn quarter_periods(
+    e: &Basic,
+    arg0: &Basic,
+    x: &Basic,
+    logx: Option<&Basic>,
+    cdir: &Basic,
+) -> PolyResult<Option<(Basic, Basic)>> {
+    let k: Basic = quarter_period(arg0)?;
+    if !yes(&k, Predicate::integer) || is(&k, Predicate::even).is_none() {
+        return Ok(None);
+    }
+    let rest: Basic = add(&[e.args()[0].clone(), mul(&[Basic::negative_one(), arg0.clone()])?])?;
+    if yes(&rest, Predicate::zero) {
+        return Ok(None);
+    }
+    let leading: Basic = as_leading_term(&rest, std::slice::from_ref(x), logx, cdir)?;
+    Ok(Some((k, leading)))
+}
+
+/// `I**k` with the sign of an even or odd `k` taken out (`_fourth_root`).
+fn fourth_root(k: &Basic) -> R {
+    if yes(k, Predicate::even) {
+        return pow(&Basic::negative_one(), &div(k, &int(2))?);
+    }
+    let half: Basic = div(&add(&[k.clone(), Basic::negative_one()])?, &int(2))?;
+    mul(&[Basic::imaginary_unit(), pow(&Basic::negative_one(), &half)?])
+}
+
+/// The series of `tanh`, `coth`, `sech`, `csch`: at a pole `k*I*pi/2` other
+/// than 0 (the Taylor terms have the one at 0) by the trigonometric function
+/// of `I*arg`, as SymPy does for `tan`; it raises `PoleError` for the
+/// hyperbolic ones (`hyperbolic_nseries`).
+fn hyperbolic_nseries(e: &Basic, f: Function, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> R {
+    let arg: &Basic = &e.args()[0];
+    let arg0: Basic = subs(arg, x, &Basic::zero())?;
+    if yes(&arg0, Predicate::finite) && !yes(&arg0, Predicate::zero) {
+        let k: Basic = quarter_period(&arg0)?;
+        let pole: bool = if matches!(f, Function::Coth | Function::Csch) {
+            yes(&k, Predicate::even)
+        } else {
+            yes(&k, Predicate::odd)
+        };
+        if pole {
+            let rest: Basic = crate::core::function::expand_method(&add(&[
+                arg.clone(),
+                mul(&[Basic::negative_one(), arg0.clone()])?,
+            ])?)?;
+            // f(k*I*pi/2 + w) by the function of w, with the pole at w = 0
+            let sinh: Basic = rebuilt(Function::Sinh, &rest)?;
+            let moved: Basic = if matches!(f, Function::Tanh | Function::Coth) {
+                div(&rebuilt(Function::Cosh, &rest)?, &sinh)?
+            } else {
+                div(&pow(&fourth_root(&k)?, &Basic::negative_one())?, &sinh)?
+            };
+            return eval_nseries(&moved, x, n, logx, cdir);
+        }
+    }
+    application_nseries(e, x, n, logx, cdir, Some(true))
 }
 
 fn half_pi() -> R {
@@ -333,6 +404,17 @@ pub fn leading_term(e: &Basic, f: Function, x: &Basic, logx: Option<&Basic>, cdi
                 return Ok(if f == Function::Sinh { a } else { Basic::one() });
             }
             if yes(&a0, Predicate::finite) {
+                // (not SymPy's: sinh(log(x - 1)) was sinh(I*pi) = 0 where it is x + ...)
+                if let Some((k, w)) = quarter_periods(e, &a0, x, logx, cdir)? {
+                    let vanishing: Predicate = if f == Function::Sinh {
+                        Predicate::even
+                    } else {
+                        Predicate::odd
+                    };
+                    if yes(&k, vanishing) {
+                        return mul(&[fourth_root(&k)?, w]);
+                    }
+                }
                 return rebuilt(f, &a0);
             }
             Ok(e.clone())
@@ -347,6 +429,16 @@ pub fn leading_term(e: &Basic, f: Function, x: &Basic, logx: Option<&Basic>, cdi
                 } else {
                     Ok(a)
                 };
+            }
+            if !a.free_symbols().contains(x) {
+                // tanh(k*I*pi/2 + w) is w + ... for an even k and 1/w + ... for an odd one
+                if let Some((k, w)) = quarter_periods(e, &a, x, None, cdir)? {
+                    return if yes(&k, Predicate::even) != (f == Function::Coth) {
+                        Ok(w)
+                    } else {
+                        pow(&w, &Basic::negative_one())
+                    };
+                }
             }
             rebuilt(f, &a)
         }

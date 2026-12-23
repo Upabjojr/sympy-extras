@@ -341,11 +341,18 @@ pub fn exp_facts(arg: &Basic) -> FactList {
     let mut facts: FactList = FactList::new();
     facts.set(commutative, true);
     let minus_oo: bool = matches!(arg.head(), Head::NegativeInfinity);
-    facts.set(zero, minus_oo);
+    // exp is zero only at -oo; not decided for an extended real argument which may be -oo (SymPy has False,
+    // and exp(e) > 0, for it). A symbol without assumptions counts as finite here
+    let above: bool = yes(finite) || yes(extended_nonnegative);
+    if minus_oo || above || !yes(extended_real) {
+        facts.set(zero, minus_oo);
+    }
     if yes(extended_real) {
         facts.set(extended_real, true);
-        if !minus_oo {
+        if above {
             facts.set(extended_positive, true);
+        } else {
+            facts.set(extended_nonnegative, true);
         }
     }
     if yes(real) {
@@ -383,8 +390,11 @@ pub fn log_facts(arg: &Basic) -> FactList {
     facts.set(commutative, true);
     match get(extended_positive) {
         Some(true) => facts.set(extended_real, true),
-        Some(false) => facts.set(extended_real, false),
-        None => {}
+        // (not SymPy's, for every argument which is not positive: log(-oo) is oo)
+        Some(false) if get(finite) == Some(true) || get(extended_real) == Some(false) => {
+            facts.set(extended_real, false);
+        }
+        _ => {}
     }
     if get(positive) == Some(true) && get(finite) == Some(true) {
         facts.set(real, true);
@@ -635,7 +645,8 @@ pub fn lambertw_facts(args: &[Basic]) -> FactList {
     if ask(&k, zero) == Some(true) {
         if ask(&shifted, positive) == Some(true) {
             is_real = Some(true);
-        } else if ask(&shifted, nonpositive) == Some(true) {
+        } else if ask(&shifted, negative) == Some(true) {
+            // (not at -1/E, where the value is -1)
             is_real = Some(false);
         }
         // (not SymPy's, which decides LambertW(1) > 0 by a numerical value)
@@ -645,20 +656,29 @@ pub fn lambertw_facts(args: &[Basic]) -> FactList {
             facts.set(extended_negative, true);
         }
     } else if ask(&k1, zero) == Some(true) {
-        if ask(x, negative) == Some(true) && ask(&shifted, positive) == Some(true) {
+        // real on [-1/E, 0) and -oo at 0 (SymPy's conditions are the opposite ones, False for every negative x)
+        if ask(x, negative) == Some(true) && ask(&shifted, nonnegative) == Some(true) {
             is_real = Some(true);
-        } else if ask(x, nonpositive) == Some(true) || ask(&shifted, nonnegative) == Some(true) {
+        } else if ask(x, positive) == Some(true) || ask(&shifted, negative) == Some(true) {
             is_real = Some(false);
         }
     } else if ask(&k, zero) == Some(false) && ask(&k1, zero) == Some(false) && ask(x, extended_real) == Some(true) {
-        is_real = Some(false);
+        if ask(x, zero) == Some(false) {
+            is_real = Some(false);
+        } else {
+            facts.set(real, false); // (-oo at 0)
+        }
     }
     if let Some(v) = is_real {
         facts.set(extended_real, v);
     }
     let a = facts_of(x);
-    if let Some(v) = a.get(&finite) {
-        facts.set(finite, *v);
+    if ask(&k, zero) == Some(true) || a.get(&zero) == Some(&false) {
+        if let Some(v) = a.get(&finite) {
+            facts.set(finite, *v);
+        }
+    } else if a.get(&zero) == Some(&true) && ask(&k, zero) == Some(false) {
+        facts.set(finite, false);
     }
     if args.len() == 1 {
         if let Some(v) = a.get(&zero) {

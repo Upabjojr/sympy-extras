@@ -721,12 +721,7 @@ impl<'a> Parser<'a> {
             if args.len() == n {
                 Ok(())
             } else {
-                Err(PolyError::Value(format!(
-                    "{}() takes {} arguments ({} given)",
-                    name,
-                    n,
-                    args.len()
-                )))
+                Err(crate::functions::wrong_number_of_arguments(name, (n, n), args.len()))
             }
         };
         if name == "Mod" && args.len() == 2 {
@@ -757,7 +752,7 @@ impl<'a> Parser<'a> {
         // callables (also without evaluation), then the class's `apply`
         if !self.evaluate && !(name == "log" && args.len() == 2) {
             if let Some(f) = function_named(name) {
-                if !args.is_empty() {
+                if crate::functions::is_node_arity(f, args.len()) {
                     return Ok(Basic::new(Head::Function(f), args));
                 }
             }
@@ -774,10 +769,7 @@ impl<'a> Parser<'a> {
                 }
                 "root" => {
                     if args.len() != 2 && args.len() != 3 {
-                        return Err(PolyError::Value(format!(
-                            "root() takes 2 or 3 arguments ({} given)",
-                            args.len()
-                        )));
+                        return Err(crate::functions::wrong_number_of_arguments(name, (2, 3), args.len()));
                     }
                     let exponent: Basic = crate::core::mul::div(&Basic::one(), &args[1])?;
                     let principal: Basic = crate::core::power::pow(&args[0], &exponent)?;
@@ -812,9 +804,6 @@ impl<'a> Parser<'a> {
             return crate::functions::special::hyper::hyper(ap, bq, &args[2]);
         }
         if let Some(f) = function_named(name) {
-            if args.is_empty() {
-                return Err(PolyError::Value(format!("{}() takes arguments", name)));
-            }
             return crate::functions::apply_function(f, &args);
         }
         if PLAIN.contains(&name) {

@@ -164,7 +164,7 @@ fn leadterm_or_none(z: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Basic)>> 
 
 fn lambertw(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> OptR {
     if f.args().len() != 1 {
-        return generic(f, x, n, logx, cdir);
+        return lambertw_on_cut(f, &arg(f, 1), x, n, logx, cdir);
     }
     let at: Basic = limit0(&arg(f, 0), x)?;
     if !yes(&at, Predicate::zero) {
@@ -174,7 +174,7 @@ fn lambertw(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) ->
         if yes(&branch_point, Predicate::zero) {
             return lambertw_at_branch_point(&arg(f, 0), x, n, logx, cdir);
         }
-        return generic(f, x, n, logx, cdir);
+        return lambertw_on_cut(f, &int(0), x, n, logx, cdir);
     }
     let a: Basic = crate::core::series::nseries(&arg(f, 0), x, n, logx, &int(0))?;
     let lt: Basic = crate::core::series::as_leading_term(&a, std::slice::from_ref(x), logx, &int(0))?;
@@ -209,6 +209,37 @@ fn factorial_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Bas
         return Ok(Some(ns(&gamma(&a2(&arg(f, 0), &int(1))?)?, x, n, logx, cdir)?));
     }
     generic(f, x, n, logx, cdir)
+}
+
+/// The Taylor series at a regular point, of the branch which continues
+/// `LambertW(a, k)` from the side `cdir` when `a` starts on the cut (SymPy: of
+/// the branch `k` from both sides) (`_lambertw_on_cut`).
+fn lambertw_on_cut(f: &Basic, k: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> OptR {
+    let expanded: Basic = crate::core::function::expand_method(f)?;
+    if expanded != *f {
+        return Ok(Some(ns(&expanded, x, n, logx, cdir)?));
+    }
+    let a: Basic = arg(f, 0);
+    let arg0: Basic = subs0(&a, x)?;
+    if k.has(x) || is(&arg0, Predicate::finite) == Some(false) {
+        return generic(f, x, n, logx, cdir);
+    }
+    let branch: Basic = crate::functions::leading_terms::lambertw_branch(&a, k, &arg0, x, cdir)?;
+    if branch == *k {
+        return generic(f, x, n, logx, cdir);
+    }
+    let args: Vec<Basic> = if yes(&branch, Predicate::zero) {
+        vec![a]
+    } else {
+        vec![a, branch]
+    };
+    generic(
+        &crate::functions::elementary::exponential::lambertw_node(args),
+        x,
+        n,
+        logx,
+        cdir,
+    )
 }
 
 /// The series of `LambertW(a)` where `a` tends to `-exp(-1)`:
@@ -577,25 +608,17 @@ fn offset_li_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>) -> OptR {
 
 fn singularity_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> OptR {
     let (z, a, p) = (arg(f, 0), arg(f, 1), arg(f, 2));
-    let shift: Basic = subs0(&s2(&z, &a)?, x)?;
-    if yes(&p, Predicate::negative) {
+    if yes(&p, Predicate::negative) && yes(&p, Predicate::integer) {
         return Ok(Some(int(0)));
     }
-    if yes(&shift, Predicate::zero) {
-        // at the singular point the side decides (see the leading term)
-        let d: Basic = s2(&z, &a)?;
-        if !crate::functions::leading_terms::singularity_side_positive(&d, x, cdir)? {
-            return Ok(Some(int(0)));
-        }
-        if yes(&p, Predicate::zero) {
-            return Ok(Some(int(1)));
-        }
-        return Ok(Some(ns(&pw(&d, &p)?, x, n, logx, cdir)?));
+    if !crate::functions::leading_terms::singularity_positive(f, x, cdir)? {
+        return Ok(Some(int(0)));
     }
-    if yes(&shift, Predicate::positive) {
-        return Ok(Some(ns(&pw(&s2(&z, &a)?, &p)?, x, n, logx, cdir)?));
+    // (SymPy passes the exponent as the order, its n is rebound)
+    if yes(&p, Predicate::zero) {
+        return Ok(Some(int(1)));
     }
-    Ok(Some(int(0)))
+    Ok(Some(ns(&pw(&s2(&z, &a)?, &p)?, x, n, logx, cdir)?))
 }
 
 fn elliptic_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic, first: Basic) -> OptR {

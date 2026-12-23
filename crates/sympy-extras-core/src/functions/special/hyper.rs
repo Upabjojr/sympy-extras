@@ -856,6 +856,13 @@ fn diff_wrt_parameter(e: &Basic, idx: usize) -> PolyResult<Basic> {
             };
             pairs.push((x, l2.remove(i)));
         }
+        if !l2.is_empty() {
+            // not SymPy's, which leaves the digamma functions of these out: the derivative of
+            // meijerg([a], [], [0], [], z) in a was log(z) times the function
+            return Err(PolyError::NotImplemented(
+                "Derivative not expressible as G-function?".to_string(),
+            ));
+        }
     }
     let count = |d: &Basic| -> PolyResult<i64> {
         integer_of(d)

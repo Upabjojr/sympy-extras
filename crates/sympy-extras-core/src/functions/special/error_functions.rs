@@ -388,8 +388,11 @@ pub fn error_facts(f: Function, args: &[Basic]) -> FactList {
             if get(P::extended_real) == Some(true) {
                 facts.set(P::extended_real, true);
             }
-            if let Some(v) = get(P::zero) {
-                facts.set(P::zero, v);
+            // (no False for an argument which may not be real: 1.8809... - 1.4506...*I is a zero)
+            if get(P::zero) == Some(true) {
+                facts.set(P::zero, true);
+            } else if get(P::zero) == Some(false) && get(P::extended_real) == Some(true) {
+                facts.set(P::zero, false);
             }
         }
         Function::Erfinv => {
@@ -538,6 +541,81 @@ fn erfinv_real(x: &Real, prec: usize) -> Option<Real> {
     Some(current.with_precision(prec).value())
 }
 
+/// `a/b` as a float.
+fn ratio(a: u64, b: u64, wp: usize) -> Real {
+    crate::core::evalf::real_rat(&crate::numbers::rat(a as i64, b as i64), wp)
+}
+
+/// The solution `w >= 0` of `erfc(w) = y` for `0 < y <= 1`: Newton's steps
+/// from the asymptotic value, on the logarithms (`_erfc_inverse`).
+fn erfc_inverse(y: &Real, prec: usize) -> Option<Real> {
+    let wp: usize = prec + 40;
+    let y: Real = y.clone().with_precision(wp).value();
+    if y > ratio(1, 16, wp) {
+        return erfinv_real(&(real_int(&Int::ONE, wp) - y), prec);
+    }
+    let target: Real = y.ln();
+    let root_pi: Real = Real::pi(wp).sqrt();
+    let two: Real = real_int(&Int::from(2), wp);
+    let mut w: Real = (-target.clone()).sqrt();
+    w = (-target.clone() - (w * root_pi.clone()).ln()).sqrt();
+    for _ in 0..100 {
+        let value: Real = parts(&erfc_number(&complex_real(w.clone(), wp), wp)?).0;
+        let value: Real = value.with_precision(wp).value();
+        if value <= Real::ZERO {
+            return None;
+        }
+        let slope: Real = root_pi.clone() * (w.clone() * w.clone()).exp() / two.clone();
+        let step: Real = value.clone() * (value.ln() - target.clone()) * slope;
+        w += step.clone();
+        let size: f64 = crate::integrals::quadrature::log2_size(&(step, Real::ZERO));
+        let scale: f64 = crate::integrals::quadrature::log2_size(&(w.clone(), Real::ZERO));
+        if size <= scale + 10.0 - wp as f64 {
+            break;
+        }
+    }
+    Some(w.with_precision(prec).value())
+}
+
+/// `erfinv(z)` for `-1 < z < 1` (`_erf_inverse`).
+fn erf_inverse(z: &Real, prec: usize) -> Option<Real> {
+    let wp: usize = prec + 40;
+    let bound: Real = ratio(15, 16, wp);
+    if *z < bound && *z > -bound {
+        return erfinv_real(z, prec);
+    }
+    let one: Real = real_int(&Int::ONE, wp.max(z.precision()));
+    if *z > Real::ZERO {
+        erfc_inverse(&(one - z.clone()), prec)
+    } else {
+        Some(-erfc_inverse(&(one + z.clone()), prec)?)
+    }
+}
+
+/// The value of `erfinv(z)` or `erfcinv(z)` from the distance of `z` to the
+/// end of the interval next to it, taken before the rounding: `erfinv(1 -
+/// 10**(-20))`; `None` where neither distance is small (the evaluation at the
+/// rounded argument) (`_inverse_next_to_an_end`).
+pub fn inverse_next_to_an_end(e: &Basic, prec: usize) -> Option<Complex> {
+    let one: Basic = Basic::one();
+    let ends: [(PolyResult<Basic>, bool); 2] = match (e.head(), e.args()) {
+        (Head::Function(Function::Erfinv), [z]) => [(add(&[z.clone(), one.clone()]), true), (sub(&one, z), false)],
+        (Head::Function(Function::Erfcinv), [z]) => [(Ok(z.clone()), false), (sub(&int(2), z), true)],
+        _ => return None,
+    };
+    for (distance, negative) in ends {
+        let (re, im) = parts(&crate::core::evalf::numeric_value(&distance.ok()?, prec)?);
+        if im != Real::ZERO {
+            return None;
+        }
+        if re > Real::ZERO && re < ratio(1, 16, prec) {
+            let w: Real = erfc_inverse(&re, prec + 10)?;
+            return Some(complex_real(if negative { -w } else { w }, prec + 10));
+        }
+    }
+    None
+}
+
 /// `erfc(z) = exp(-z**2)/(z*sqrt(pi))*(1 - 1/(2*z**2) + ...)` of a large `z`
 /// with `re(z) >= 0`, `None` where the series does not reach `wp` bits (the
 /// bug: the Taylor series alone gave no value beyond 60, and the quadrature
@@ -614,15 +692,23 @@ pub fn error_value(f: Function, values: &[Complex], prec: usize) -> Option<Compl
             if im != Real::ZERO {
                 return None;
             }
-            let x: Real = if f == Function::Erfinv {
-                re
+            let one = || real_int(&Int::ONE, wp);
+            let y: Real = if f == Function::Erfinv {
+                if !(re > -one() && re < one()) {
+                    return None;
+                }
+                erf_inverse(&re, prec)?
             } else {
-                real_int(&Int::ONE, wp) - re
+                let two: Real = real_int(&Int::from(2), wp);
+                if !(re > Real::ZERO && re < two) {
+                    return None;
+                }
+                if re < one() {
+                    erfc_inverse(&re, prec)?
+                } else {
+                    -erfc_inverse(&(two - re), prec)?
+                }
             };
-            if !(x > -real_int(&Int::ONE, wp) && x < real_int(&Int::ONE, wp)) {
-                return None;
-            }
-            let y: Real = erfinv_real(&x, prec)?;
             return Some(complex(y, real_int(&Int::ZERO, prec)));
         }
         Function::Erf2 => {
@@ -984,10 +1070,16 @@ pub fn integral_facts(f: Function, args: &[Basic]) -> FactList {
         }
         Function::FresnelS | Function::FresnelC => {
             let a = facts_of(z);
-            for p in [P::extended_real, P::zero] {
-                if let Some(v) = a.get(&p) {
-                    facts.set(p, *v);
-                }
+            // (no False for an argument which may not be real: the functions have zeros there, fresnels at 0.28854...
+            // + 2.00925...*I; SymPy has the facts of the argument)
+            let real: bool = a.get(&P::extended_real) == Some(&true);
+            if real {
+                facts.set(P::extended_real, true);
+            }
+            match a.get(&P::zero) {
+                Some(true) => facts.set(P::zero, true),
+                Some(false) if real => facts.set(P::zero, false),
+                _ => {}
             }
         }
         _ => {}

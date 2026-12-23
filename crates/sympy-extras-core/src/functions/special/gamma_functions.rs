@@ -200,11 +200,15 @@ fn polygamma_eval(n: &Basic, z: &Basic) -> PolyResult<Basic> {
         return Ok(Basic::nan());
     }
     if matches!(z.head(), Head::Infinity) {
-        return Ok(if is_true(n, Predicate::zero) {
-            Basic::oo()
-        } else {
-            Basic::zero()
-        });
+        // the derivatives of digamma go to 0, digamma and its integrals to oo (SymPy: 0 for every n but 0;
+        // polygamma(-1, z) is loggamma(z) - log(2*pi)/2)
+        if is_true(n, Predicate::zero) || (is_true(n, Predicate::integer) && is_true(n, Predicate::nonpositive)) {
+            return Ok(z.clone());
+        }
+        if is_true(n, Predicate::positive) {
+            return Ok(Basic::zero());
+        }
+        return Ok(node(Function::PolyGamma, vec![n.clone(), z.clone()]));
     }
     if integer_value(z).is_some_and(|v| v <= Int::ZERO) {
         return Ok(Basic::zoo());
@@ -364,13 +368,15 @@ fn polygamma_facts(n: &Basic, z: &Basic) -> FactList {
     if known(a, P::positive) == Some(true) && known(b, P::positive) == Some(true) {
         facts.set(P::real, true);
     }
-    let negative_integer: Option<bool> = fuzzy_and(&[known(b, P::negative), known(b, P::integer)]);
-    let complex: Option<bool> = fuzzy_and(&[known(b, P::complex), negative_integer.map(|v| !v)]);
+    // (nonpositive: 0 is a pole as well)
+    let pole: Option<bool> = fuzzy_and(&[known(b, P::nonpositive), known(b, P::integer)]);
+    let complex: Option<bool> = fuzzy_and(&[known(b, P::complex), pole.map(|v| !v)]);
     if let Some(v) = complex {
         facts.set(P::complex, v);
     }
     if known(a, P::positive) == Some(true) {
-        if known(a, P::odd) == Some(true) && known(b, P::real) == Some(true) {
+        if known(a, P::odd) == Some(true) && known(b, P::real) == Some(true) && pole == Some(false) {
+            // (SymPy: at the poles too)
             facts.set(P::positive, true);
             facts.set(P::negative, false);
         } else if known(a, P::even) == Some(true) && known(b, P::positive) == Some(true) {
@@ -480,13 +486,43 @@ fn div2(a: &Basic, b: &Basic) -> PolyResult<Basic> {
     mul(&[a.clone(), pow(b, &Basic::negative_one())?])
 }
 
+/// `1` or `-1` for a positive or negative real part of `a`, `0` for none,
+/// `None` when it is not known (`_real_part_sign`).
+fn real_part_sign(a: &Basic) -> PolyResult<Option<i8>> {
+    let part: Basic = crate::functions::elementary::complexes::re(a)?;
+    Ok(if is_true(&part, Predicate::positive) {
+        Some(1)
+    } else if is_true(&part, Predicate::negative) {
+        Some(-1)
+    } else if is_true(&part, Predicate::zero) {
+        Some(0)
+    } else {
+        None
+    })
+}
+
+/// `lowergamma(a, 0)`: `z**a/a + ...` at `z = 0` is 0 for `re(a) > 0` and
+/// infinite for `re(a) < 0` and at `a = 0` (SymPy has 0 for every `a`:
+/// `lowergamma(-1/2, 0)`) (`_lower_at_zero`).
+fn lower_at_zero(a: &Basic) -> PolyResult<Option<Basic>> {
+    let side: Option<i8> = real_part_sign(a)?;
+    if side == Some(1) {
+        return Ok(Some(Basic::zero()));
+    }
+    Ok(if side == Some(-1) || is_true(a, Predicate::zero) {
+        Some(Basic::zoo())
+    } else {
+        None
+    })
+}
+
 fn lowergamma_eval(a: &Basic, x: &Basic) -> PolyResult<Basic> {
     use crate::functions::elementary::exponential::exp;
     use crate::functions::special::error_functions::erf;
     let one: Basic = Basic::one();
     let half: Basic = Basic::half();
-    if x.as_rational().is_some_and(|v| v.is_zero()) {
-        return Ok(Basic::zero());
+    if is_true(x, Predicate::zero) {
+        return Ok(lower_at_zero(a)?.unwrap_or_else(|| node(Function::LowerGamma, vec![a.clone(), x.clone()])));
     }
     let (bx, n) = crate::functions::elementary::polar::extract_branch_factor(x, false)?;
     if is_true(a, Predicate::integer) && is_true(a, Predicate::positive) {
@@ -569,9 +605,6 @@ fn lowergamma_eval(a: &Basic, x: &Basic) -> PolyResult<Basic> {
                 return add(&[first, mul(&[exp(&neg(x)?)?, add(&terms)?])?]);
             }
         }
-    }
-    if is_true(x, Predicate::zero) {
-        return Ok(Basic::zero());
     }
     Ok(node(Function::LowerGamma, vec![a.clone(), x.clone()]))
 }
@@ -820,7 +853,9 @@ pub fn incomplete_facts(f: Function, args: &[Basic]) -> FactList {
     facts.set(Predicate::commutative, true);
     match f {
         Function::LowerGamma => {
-            if facts_of(&args[1]).get(&Predicate::zero) == Some(&true) {
+            if facts_of(&args[1]).get(&Predicate::zero) == Some(&true)
+                && real_part_sign(&args[0]).is_ok_and(|side| side == Some(1))
+            {
                 facts.set(Predicate::zero, true);
             }
         }

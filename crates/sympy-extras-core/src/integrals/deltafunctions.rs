@@ -55,6 +55,10 @@ fn is_polynomial_error(e: &PolyError) -> bool {
     matches!(e, PolyError::Polys(..) | PolyError::HeuristicGCDFailed(_))
 }
 
+fn is_not_ported(e: &PolyError) -> bool {
+    matches!(e, PolyError::NotImplemented(m) if m.starts_with(crate::error::NOT_PORTED_PREFIX))
+}
+
 /// `e.as_poly(x)`: `None` when it is not a polynomial in `x`.
 fn as_poly(e: &Basic, x: &Basic) -> PolyResult<Option<crate::polys::polytools::Poly>> {
     use crate::error::PolysErrorKind;
@@ -77,6 +81,60 @@ pub fn is_simple(d: &Basic, x: &Basic) -> PolyResult<bool> {
     })
 }
 
+/// The roots of `poly` when they are all found, simple and real (or of
+/// unknown reality, with parameters), else `None`. The roots in radicals
+/// first; where they are not all found or their reality is not known, the
+/// isolated real ones of a polynomial over the rationals (SymPy goes on with
+/// the roots it has: `DiracDelta((x - 1)*(x**5 - x - 1))` lost the real root of
+/// the quintic) (`simple_real_roots`).
+pub fn simple_real_roots(poly: &crate::polys::polytools::Poly, x: &Basic) -> PolyResult<Option<Vec<Basic>>> {
+    let degree: i64 = poly.degree(0)?;
+    let expr: Basic = poly.as_expr()?;
+    let pairs: Vec<(Basic, usize)> =
+        match crate::polys::polyroots::roots(&expr, std::slice::from_ref(x), true, true, None) {
+            Ok(found) => found.iter().map(|(r, m)| (r.clone(), *m)).collect(),
+            Err(e) if is_not_ported(&e) => return Err(e),
+            Err(e)
+                if is_polynomial_error(&e)
+                    || matches!(
+                        e,
+                        PolyError::Value(_) | PolyError::Type(_) | PolyError::Index(_) | PolyError::NotImplemented(_)
+                    ) =>
+            {
+                Vec::new()
+            }
+            Err(e) => return Err(e),
+        };
+    let known: bool = pairs.iter().map(|(_, m)| *m as i64).sum::<i64>() == degree;
+    if known
+        && pairs
+            .iter()
+            .any(|(r, m)| is(r, Predicate::real) == Some(false) || *m != 1)
+    {
+        return Ok(None);
+    }
+    if known
+        && pairs
+            .iter()
+            .all(|(r, _)| is(r, Predicate::real) == Some(true) || !r.free_symbols().is_empty())
+    {
+        return Ok(Some(pairs.into_iter().map(|(r, _)| r).collect()));
+    }
+    if poly
+        .all_coeffs()?
+        .iter()
+        .any(|c| is(c, Predicate::rational) != Some(true))
+    {
+        return Ok(None);
+    }
+    // (increasing: equal roots are neighbours)
+    let isolated: Vec<Basic> = crate::polys::complexrootof::real_roots(&expr, Some(x), true)?;
+    if isolated.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Ok(None);
+    }
+    Ok(Some(isolated))
+}
+
 /// `d` written by the simple real roots of its argument,
 /// `sum(DiracDelta(x - r)/|g'(r)|)`; `d` itself when its argument has no
 /// `x`, a complex or multiple root, or `d` is a derivative
@@ -86,23 +144,17 @@ pub fn expand_diracdelta(d: &Basic, x: &Basic) -> R {
     if !g.has(x) || order(d) != Basic::zero() {
         return Ok(d.clone());
     }
-    let found = match crate::polys::polyroots::roots(g, std::slice::from_ref(x), true, true, None) {
-        Ok(v) => v,
-        Err(e) if is_polynomial_error(&e) || matches!(e, PolyError::Value(_) | PolyError::Type(_)) => {
-            return Ok(d.clone())
-        }
-        Err(e) => return Err(e),
+    let Some(poly) = as_poly(g, x)? else {
+        return Ok(d.clone());
     };
-    if found.is_empty() {
+    let simple: Vec<Basic> = simple_real_roots(&poly, x)?.unwrap_or_default();
+    if simple.is_empty() {
         return Ok(d.clone());
     }
     let derivative: Basic =
         crate::functions::elementary::complexes::abs_(&crate::core::function::diff(g, &[(x.clone(), 1)])?)?;
     let mut result: Basic = Basic::zero();
-    for (r, m) in found.iter() {
-        if is(r, Predicate::real) == Some(false) || *m != 1 {
-            return Ok(d.clone());
-        }
+    for r in &simple {
         let term: Basic = d2(
             &dirac_delta(&s2(x, r)?, None)?,
             &crate::core::subs::subs(&derivative, x, r)?,

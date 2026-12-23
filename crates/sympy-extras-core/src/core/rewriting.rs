@@ -166,6 +166,15 @@ fn for_nonnegative(formula: Basic, n: &Basic, node: &Basic) -> PolyResult<Basic>
     ])
 }
 
+/// `x`, or its real part when `x` is not known to be real: the condition `x >
+/// 0` raises for a complex value put in afterwards (`_comparable`).
+fn comparable(x: &Basic) -> PolyResult<Basic> {
+    if is(x, Predicate::extended_real) == Some(true) {
+        return Ok(x.clone());
+    }
+    crate::functions::elementary::complexes::re(x)
+}
+
 fn rising_as_gamma(_: &Basic, a: &[Basic], hints: &RewriteHints) -> PolyResult<Option<Basic>> {
     use crate::core::relational::{gt, le};
     let (x, k) = (&a[0], &a[1]);
@@ -191,7 +200,7 @@ fn rising_as_gamma(_: &Basic, a: &[Basic], hints: &RewriteHints) -> PolyResult<O
         }));
     }
     Ok(Some(piecewise(&[
-        (positive, gt(x, &Basic::zero())?),
+        (positive, gt(&comparable(x)?, &Basic::zero())?),
         (other, true_()),
     ])?))
 }
@@ -223,7 +232,7 @@ fn falling_as_gamma(_: &Basic, a: &[Basic], hints: &RewriteHints) -> PolyResult<
         }));
     }
     Ok(Some(piecewise(&[
-        (nonnegative, ge(x, &Basic::zero())?),
+        (nonnegative, ge(&comparable(x)?, &Basic::zero())?),
         (other, true_()),
     ])?))
 }

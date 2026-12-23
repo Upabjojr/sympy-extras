@@ -232,6 +232,10 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
     if let Some(value) = crate::functions::special::sheets::sheet_value(e, prec) {
         return Some(value);
     }
+    // erfinv and erfcinv next to an end of their interval
+    if let Some(value) = crate::functions::special::error_functions::inverse_next_to_an_end(e, prec) {
+        return Some(value);
+    }
     match e.head() {
         // a variable bound by an enclosing quadrature (integrals/evalf.rs)
         Head::Symbol(_) | Head::Dummy(..) => crate::integrals::evalf::bound_value(e),

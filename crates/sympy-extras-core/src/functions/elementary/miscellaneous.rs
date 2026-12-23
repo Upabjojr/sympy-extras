@@ -110,16 +110,6 @@ fn filtered(f: Function, args: &[Basic]) -> PolyResult<Option<Vec<Basic>>> {
     Ok(Some(out))
 }
 
-/// The `Min` and `Max` nodes reached through `Min` and `Max` nodes (`_walk`).
-fn walk(e: &Basic, out: &mut Vec<Basic>) {
-    if function_of(e).is_some() {
-        out.push(e.clone());
-        for a in e.args() {
-            walk(a, out);
-        }
-    }
-}
-
 fn collapse(f: Function, given: Vec<Basic>) -> PolyResult<Vec<Basic>> {
     if given.is_empty() {
         return Ok(Vec::new());
@@ -128,35 +118,10 @@ fn collapse(f: Function, given: Vec<Basic>) -> PolyResult<Vec<Basic>> {
     args.sort_by_cached_key(sort_key);
     let mut other: Function = opposite(f);
     if is_number(&args[0]) {
-        let mut mins: Vec<Basic> = Vec::new();
-        let mut maxs: Vec<Basic> = Vec::new();
-        for a in &args {
-            let mut nodes: Vec<Basic> = Vec::new();
-            walk(a, &mut nodes);
-            for n in nodes {
-                if is_comparable(&n.args()[0]) {
-                    if function_of(&n) == Some(Function::Max) {
-                        maxs.push(n);
-                    } else {
-                        mins.push(n);
-                    }
-                }
-            }
-        }
+        // the least (greatest) number among the arguments of Min (Max). SymPy looks for it in the nested nodes
+        // as well, which bound nothing: Max(1, Min(x, Max(5, y)), Min(3, z)) lost Min(3, z) for the 5
         let mut small: Basic = identity(Function::Min);
-        for v in &mins {
-            let first: &Basic = &v.args()[0];
-            if is_number(first) && ge(first, &small)? == Some(false) {
-                small = first.clone();
-            }
-        }
         let mut big: Basic = identity(Function::Max);
-        for v in &maxs {
-            let first: &Basic = &v.args()[0];
-            if is_number(first) && ge(&big, first)? == Some(false) {
-                big = first.clone();
-            }
-        }
         for a in &args {
             if !is_number(a) {
                 break;
@@ -179,7 +144,7 @@ fn collapse(f: Function, given: Vec<Basic>) -> PolyResult<Vec<Basic>> {
         }
         if let Some(t) = threshold {
             for slot in args.iter_mut() {
-                if function_of(slot) == Some(other) {
+                if function_of(slot) == Some(other) && !is_number(slot) {
                     let first: Basic = slot.args()[0].clone();
                     let beyond: bool = if other == Function::Max {
                         ge(&t, &first)? == Some(false)

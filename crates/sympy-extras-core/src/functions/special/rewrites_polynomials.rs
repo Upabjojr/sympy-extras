@@ -247,6 +247,20 @@ fn assoc_laguerre_sum(_: &Basic, args: &[Basic], _: &RewriteHints) -> OptR {
     let (n, alpha, x) = (&args[0], &args[1], &args[2]);
     check_nonnegative_integer(n)?;
     let k: Basic = dummy();
+    if is(alpha, Predicate::integer) == Some(true)
+        && is(&add(&[alpha.clone(), int(1)])?, Predicate::positive) != Some(true)
+    {
+        // not SymPy's: gamma(k + alpha + 1) has poles among the terms
+        let rising: Basic = rf(
+            &add(&[k.clone(), alpha.clone(), int(1)])?,
+            &add(&[n.clone(), crate::core::mul::neg(&k)?])?,
+        )?;
+        let term: Basic = mul(&[
+            div(&mul(&[rf(&crate::core::mul::neg(n)?, &k)?, rising])?, &factorial(&k)?)?,
+            pow(x, &k)?,
+        ])?;
+        return Ok(Some(div(&sum(&term, &k, n)?, &factorial(n)?)?));
+    }
     let kern: Basic = mul(&[
         div(
             &rf(&crate::core::mul::neg(n)?, &k)?,
