@@ -944,7 +944,7 @@ fn expand_power_base(e: &Basic) -> PolyResult<Basic> {
 
 /// `has_free`: a pattern whose symbols are free in `e` and whose
 /// substitution changes `e`.
-fn has_free(e: &Basic, patterns: &[Basic]) -> PolyResult<bool> {
+pub fn has_free(e: &Basic, patterns: &[Basic]) -> PolyResult<bool> {
     let free = e.free_symbols();
     for pattern in patterns {
         let symbols = pattern.free_symbols();

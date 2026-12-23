@@ -1,6 +1,7 @@
 //! Port of the parts of `sympy_extras/printing/pretty/rules_other.py` on
 //! the nodes of the core: the quantifiers, the non-elementary integrals,
-//! the roots of polynomials. Not ported yet: the sequences and the series.
+//! the roots of polynomials. The sequences and the series, no nodes of the
+//! core, are in [`crate::printing::values`].
 
 // PORTED FROM SYMPY: sympy/printing/pretty/pretty.py:PrettyPrinter._print_ComplexRootOf, _print_RootSum,
 // _print_Lambda (SymPy 1.14, BSD license; through sympy_extras/printing/pretty/rules_other.py; the

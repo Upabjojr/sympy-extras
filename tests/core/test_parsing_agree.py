@@ -45,9 +45,6 @@ def test_parse(rust: Any, evaluate: bool) -> None:
     for text in TEXTS:
         got = outcome(lambda: rc.logic_call('parse', [Symbol(text), true if evaluate else false]))
         expected = _normalized(outcome(lambda: parse(text, evaluate)))
-        if text.startswith('1.5'):
-            assert got == 'SKIP', text
-            continue
         assert got == expected, (text, evaluate)
 
 

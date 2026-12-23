@@ -66,6 +66,15 @@ pub enum Head {
     Undefined(Arc<UndefinedFunction>),
     /// `Tuple(a, b, ...)` (a container, not an expression).
     Tuple,
+    /// `Dict({k: v, ...})`: the arguments are the pairs `Tuple(k, v)`
+    /// (`core/containers.rs`).
+    Dict,
+    /// `Lambda(x, expr)`: the arguments `(Tuple(variables), expr)`
+    /// (`core/lambda.rs`).
+    Lambda,
+    /// `AlgebraicNumber(root, coefficients[, alias])`: the arguments `(root,
+    /// Tuple(coefficients)[, alias])` (`core/algebraic_number.rs`).
+    AlgebraicNumber,
     /// `Derivative(expr, Tuple(x, n), ...)`, unevaluated.
     Derivative,
     /// `Subs(expr, Tuple(variables), Tuple(points))`, unevaluated.
@@ -1059,6 +1068,9 @@ impl Head {
             Head::Function(f) => f.class_name(),
             Head::Undefined(_) => "AppliedUndef",
             Head::Tuple => "Tuple",
+            Head::Dict => "Dict",
+            Head::Lambda => "Lambda",
+            Head::AlgebraicNumber => "AlgebraicNumber",
             Head::Derivative => "Derivative",
             Head::Subs => "Subs",
             Head::IndexedRoot => "IndexedRoot",
@@ -1162,6 +1174,9 @@ impl Head {
                 | Head::Function(_)
                 | Head::Undefined(_)
                 | Head::Tuple
+                | Head::Dict
+                | Head::Lambda
+                | Head::AlgebraicNumber
                 | Head::Derivative
                 | Head::Subs
                 | Head::IndexedRoot
@@ -1676,7 +1691,8 @@ impl Basic {
             Head::Sum | Head::Product => crate::concrete::expr_with_limits::free_symbols(self),
             Head::Integral | Head::NonElementaryIntegral => crate::integrals::integral::free_symbols(self),
             Head::IntegralByRanges => crate::integrals::regions::free_symbols(self),
-            Head::TranscendentalRoot => BTreeSet::new(),
+            Head::TranscendentalRoot | Head::AlgebraicNumber => BTreeSet::new(),
+            Head::Lambda => crate::core::lambda::free_symbols(self),
             Head::RootSum => crate::polys::rootoftools::free_symbols(self),
             Head::Subs => {
                 // the variables are bound
@@ -1739,7 +1755,15 @@ impl Basic {
         if args.iter().zip(&self.0.args).all(|(a, b)| a.ptr_eq(b)) {
             return self.clone();
         }
-        self.rebuild(args)
+        match self.0.head {
+            // the constructors which bring their arguments to one form
+            Head::Dict => super::containers::rebuild_dict(&args).unwrap_or_else(|_| self.rebuild(args)),
+            Head::AlgebraicNumber => super::algebraic_number::of_args(&args).unwrap_or_else(|_| {
+                crate::timeout::check_infallible();
+                self.rebuild(args)
+            }),
+            _ => self.rebuild(args),
+        }
     }
 }
 

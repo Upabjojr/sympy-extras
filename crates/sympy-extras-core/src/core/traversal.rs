@@ -27,7 +27,7 @@ pub fn bound_symbols(e: &Basic) -> Vec<Basic> {
         Head::IntegralByRanges => e.args()[2].args().to_vec(),
         Head::Limit => vec![e.args()[1].clone()],
         Head::ConditionSet => crate::sets::conditionset::unknowns(&e.args()[0]).unwrap_or_default(),
-        Head::ImageSet => e.args()[0].args().to_vec(),
+        Head::ImageSet | Head::Lambda => e.args()[0].args().to_vec(),
         Head::RootSum => {
             let (_, var, _, t) = crate::polys::rootoftools::parts(e);
             if var == t {
@@ -257,6 +257,9 @@ pub fn use_at(expr: &Basic, func: &dyn Fn(&Basic) -> PolyResult<Basic>, level: u
     let recomputed: bool = matches!(
         expr.head(),
         Head::Subs
+            | Head::Dict
+            | Head::Lambda
+            | Head::AlgebraicNumber
             | Head::Derivative
             | Head::ForAll
             | Head::Exists

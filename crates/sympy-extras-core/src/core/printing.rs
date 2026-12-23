@@ -1,10 +1,9 @@
 //! Port of `sympy_extras/core/printing.py` for the classes of the Rust
 //! core: [`sstr`], the string form in SymPy's notation (`str(e)`), and the
 //! printing order of the terms of a sum, [`ordered_terms`], which is also
-//! the order of the arguments in the sort key of a sum.
-//!
-//! `Float`, `Mod`, the order terms, the relationals and the logical
-//! operators are not in the Rust core, so their branches are absent.
+//! the order of the arguments in the sort key of a sum; the orders of the
+//! printers ([`PrintOrder`], [`printed_terms`], [`printed_factors`],
+//! [`sstr_ordered`]); the tree as constructor calls, [`srepr`].
 
 use std::cmp::Ordering;
 
@@ -16,7 +15,8 @@ use super::evalf::{numeric_value, parts};
 use super::expr::{as_base_exp, as_coeff_mul, factors_of, is_false, is_rational_value, is_true};
 use super::mul::{mul, neg};
 use super::power::pow;
-use super::sorting::{sort_key, SortKey};
+use super::sorting::{ordered, sort_key, SortKey};
+use crate::error::{value_error, PolyResult};
 
 pub const PREC_ADD: i32 = 40;
 pub const PREC_MUL: i32 = 50;
@@ -35,7 +35,7 @@ pub const PREC_XOR_ARGS: i32 = 37;
 pub const PREC_AND_ARGS: i32 = 38;
 
 /// Python's `NumberSymbol`: the named constants.
-fn is_number_symbol(e: &Basic) -> bool {
+pub(crate) fn is_number_symbol(e: &Basic) -> bool {
     matches!(
         e.head(),
         Head::Pi | Head::Exp1 | Head::EulerGamma | Head::Catalan | Head::GoldenRatio | Head::TribonacciConstant
@@ -44,6 +44,12 @@ fn is_number_symbol(e: &Basic) -> bool {
 
 fn is_commutative_maybe(e: &Basic) -> bool {
     !is_false(e, Predicate::commutative)
+}
+
+/// Whether the factor is known to commute (SymPy's `args_cnc`: a `Limit`,
+/// whose commutativity is unknown, is among the others).
+fn commutes(e: &Basic) -> bool {
+    is_true(e, Predicate::commutative)
 }
 
 /// Whether the expression is printed with a leading minus
@@ -83,7 +89,7 @@ pub fn precedence(e: &Basic) -> i32 {
             let quotient: bool = e.args()[1].as_rational().is_some_and(|r| {
                 crate::numbers::numer(r) == crate::numbers::Int::from(-1)
                     && [crate::numbers::Int::from(1), crate::numbers::Int::from(2)].contains(&crate::numbers::denom(r))
-            });
+            }) && is_commutative_maybe(&e.args()[0]);
             if quotient {
                 PREC_MUL
             } else {
@@ -113,6 +119,8 @@ pub fn precedence(e: &Basic) -> i32 {
         }
         Head::Float { value, .. } if rat_is_negative(value) => PREC_ADD,
         Head::NegativeInfinity => PREC_ADD,
+        // printed as its expression: x*(sqrt(2) + 2) (sympy/sympy#30844)
+        Head::AlgebraicNumber => precedence(&super::algebraic_number::value_or_node(e)),
         _ => PREC_ATOM,
     }
 }
@@ -134,10 +142,14 @@ fn decompose_power(f: &Basic) -> (Basic, Rat) {
     }
     let (c, rest) = as_coeff_mul(&e);
     if let Some(v) = c.as_rational() {
-        if v.is_int() && *v != Rat::ONE {
-            if let Ok(r) = pow(&b, &rest) {
-                return (r, v.clone());
+        if *v != Rat::ONE {
+            // exp(-2*z/3) is (exp(z/3), -2)
+            let root: Basic = Basic::from_rational(rat_from_parts(Int::ONE, denom(v)));
+            let exponent = if v.is_int() { Ok(rest.clone()) } else { mul(&[root, rest.clone()]) };
+            if let Ok(r) = exponent.and_then(|x| pow(&b, &x)) {
+                return (r, rat_from_int(&numer(v)));
             }
+            return (f.clone(), Rat::ONE);
         }
     }
     if negative_float(&c) {
@@ -257,13 +269,15 @@ pub fn in_compare_order(args: &[Basic]) -> bool {
 
 /// The factors of a product in the printing order (`_printing_order`).
 pub(crate) fn printing_order(factors: &[Basic]) -> Vec<Basic> {
-    let commutative: Vec<Basic> = factors.iter().filter(|f| is_commutative_maybe(f)).cloned().collect();
+    // (SymPy's args_cnc: the factors which are not known to commute, a
+    // Limit among them, follow the commutative ones in their order)
+    let commutative: Vec<Basic> = factors.iter().filter(|f| commutes(f)).cloned().collect();
     if !in_compare_order(&commutative) {
         return factors.to_vec();
     }
     let mut ordered: Vec<Basic> = commutative;
     ordered.sort_by_cached_key(sort_key);
-    ordered.extend(factors.iter().filter(|f| !is_commutative_maybe(f)).cloned());
+    ordered.extend(factors.iter().filter(|f| !commutes(f)).cloned());
     ordered
 }
 
@@ -327,12 +341,120 @@ fn leads_a_difference(number: &Basic, term: &Basic) -> bool {
     negative_float(&c) && !rest.is_number_node()
 }
 
-/// The terms of a sum in the printing order: decreasing degrees in the
-/// generators (lexicographically), numbers last (`ordered_terms`).
-pub fn ordered_terms(terms: &[Basic]) -> Vec<Basic> {
-    if terms.len() == 2 && leads_a_difference(&terms[0], &terms[1]) {
-        return terms.to_vec();
+/// The monomial orders of the terms of a printed sum (SymPy's
+/// `monomial_key`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MonomialOrder {
+    Lex,
+    GrLex,
+    GrevLex,
+    ILex,
+    IGrLex,
+    IGrevLex,
+}
+
+/// The values of the setting `order` of the printers (`PRINT_ORDERS`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrintOrder {
+    /// `None`: the printing order, `'lex'` with the special case `1 - x`
+    Printing,
+    /// a monomial order, or with `reverse` (`'rev-lex'`, ...) the same key,
+    /// decreasing
+    Monomial { order: MonomialOrder, reverse: bool },
+    /// `'old'`: SymPy's order before 0.7, by the exponent of the last power
+    /// of a term, then the compare order
+    Old,
+    /// `'none'`: the arguments as they are stored
+    Stored,
+}
+
+impl PrintOrder {
+    /// The order of its name, a `ValueError` for another one
+    /// (`check_print_order`).
+    pub fn parse(order: Option<&str>) -> PolyResult<PrintOrder> {
+        let Some(given) = order else {
+            return Ok(PrintOrder::Printing);
+        };
+        match given {
+            "old" => return Ok(PrintOrder::Old),
+            "none" => return Ok(PrintOrder::Stored),
+            _ => {}
+        }
+        let (name, reverse): (&str, bool) = match given.strip_prefix("rev-") {
+            Some(name) => (name, true),
+            None => (given, false),
+        };
+        let order: MonomialOrder = match name {
+            "lex" => MonomialOrder::Lex,
+            "grlex" => MonomialOrder::GrLex,
+            "grevlex" => MonomialOrder::GrevLex,
+            "ilex" => MonomialOrder::ILex,
+            "igrlex" => MonomialOrder::IGrLex,
+            "igrevlex" => MonomialOrder::IGrevLex,
+            _ => {
+                return Err(value_error(format!(
+                    "'order' must be None, 'lex', 'grlex', 'grevlex', 'ilex', 'igrlex', 'igrevlex', one of these \
+                     after 'rev-', 'old' or 'none', not {}",
+                    python_repr(given)
+                )))
+            }
+        };
+        Ok(PrintOrder::Monomial { order, reverse })
     }
+}
+
+// PORTED FROM SYMPY: sympy/polys/orderings.py:monomial_key, sympy/core/expr.py:Expr._parse_order (SymPy
+// 1.14, BSD license; through sympy_extras/core/printing.py)
+/// The key of a monomial under the order, smallest first in the sum:
+/// SymPy's `neg(monomial_key(name)(m))`, flattened, for the exponents `m`
+/// given negated (`_ordered_monomial`).
+fn ordered_monomial(negated: Vec<Rat>, order: MonomialOrder) -> Vec<Rat> {
+    let total = |values: &[Rat]| values.iter().fold(Rat::ZERO, |acc, v| acc + v);
+    let opposite = |values: &[Rat]| values.iter().map(|v| -v.clone()).collect::<Vec<Rat>>();
+    let mut key: Vec<Rat> = Vec::with_capacity(negated.len() + 1);
+    match order {
+        MonomialOrder::Lex => return negated,
+        MonomialOrder::GrLex => {
+            key.push(total(&negated));
+            key.extend(negated);
+        }
+        MonomialOrder::GrevLex => {
+            key.push(total(&negated));
+            key.extend(opposite(&negated).into_iter().rev());
+        }
+        MonomialOrder::ILex => return opposite(&negated),
+        MonomialOrder::IGrLex => {
+            let exponents: Vec<Rat> = opposite(&negated);
+            key.push(total(&exponents));
+            key.extend(exponents);
+        }
+        MonomialOrder::IGrevLex => {
+            key.push(total(&opposite(&negated)));
+            key.extend(negated.into_iter().rev());
+        }
+    }
+    key
+}
+
+/// The key of a term in a printed sum: its monomial, the factors which are
+/// not known to commute, its numerical coefficient, its sort key.
+type TermKey = (Vec<Rat>, Vec<SortKey>, CoefficientRank, SortKey);
+
+fn compare_term_keys(a: &TermKey, b: &TermKey) -> Ordering {
+    a.0.cmp(&b.0)
+        .then_with(|| a.1.cmp(&b.1))
+        .then_with(|| a.2.cmp(&b.2))
+        .then_with(|| a.3.cmp(&b.3))
+}
+
+// PORTED FROM SYMPY: sympy/core/expr.py:Expr.as_ordered_terms (SymPy 1.14, BSD license; through
+// sympy_extras/core/printing.py)
+/// The terms by the monomial order of their generators, then the factors
+/// which do not commute, then the numerical coefficients; in the
+/// decreasing order of these keys with `reverse`. With order terms the
+/// others are always in decreasing order (a series is printed by
+/// increasing powers) and the order terms last (`_monomial_ordered`).
+fn monomial_ordered(terms: &[Basic], order: MonomialOrder, reverse: bool) -> Vec<Basic> {
     let mut gens: Vec<Basic> = Vec::new();
     for t in terms {
         for g in generators(t) {
@@ -342,42 +464,149 @@ pub fn ordered_terms(terms: &[Basic]) -> Vec<Basic> {
         }
     }
     gens.sort_by_cached_key(sort_key);
-    type Key = (Vec<Rat>, Vec<SortKey>, CoefficientRank, SortKey);
-    let keyed: Vec<(Key, Basic)> = terms
+    let (mut orders, mut plain): (Vec<(TermKey, Basic)>, Vec<(TermKey, Basic)>) = terms
         .iter()
         .map(|t| {
-            let noncommutative: Vec<SortKey> = factors_of(t)
-                .iter()
-                .filter(|f| is_false(f, Predicate::commutative))
-                .map(sort_key)
-                .collect();
-            (
-                (monomial_key(t, &gens), noncommutative, coefficient_rank(t), sort_key(t)),
-                t.clone(),
-            )
+            // (A*B before B*A; a term with such a factor after the ones without)
+            let noncommutative: Vec<SortKey> = factors_of(t).iter().filter(|f| !commutes(f)).map(sort_key).collect();
+            let monomial: Vec<Rat> = ordered_monomial(monomial_key(t, &gens), order);
+            ((monomial, noncommutative, coefficient_rank(t), sort_key(t)), t.clone())
         })
-        .collect();
-    let mut keyed = keyed;
-    keyed.sort_by(|(a, _), (b, _)| {
-        a.0.cmp(&b.0)
-            .then(a.1.cmp(&b.1))
-            .then(a.2.cmp(&b.2))
-            .then(a.3.cmp(&b.3))
-    });
-    let (mut plain, orders): (Vec<Basic>, Vec<Basic>) = keyed
-        .into_iter()
-        .map(|(_, t)| t)
-        .partition(|t| !matches!(t.head(), Head::Order));
-    if !orders.is_empty() {
-        // a series is printed in increasing order: x - x**3/6 + O(x**5)
-        plain.reverse();
+        .partition(|(_, t)| matches!(t.head(), Head::Order));
+    orders.sort_by(|(a, _), (b, _)| compare_term_keys(a, b));
+    if reverse || !orders.is_empty() {
+        // x - x**3/6 + O(x**5)
+        plain.sort_by(|(a, _), (b, _)| compare_term_keys(b, a));
+    } else {
+        plain.sort_by(|(a, _), (b, _)| compare_term_keys(a, b));
     }
-    plain.extend(orders);
-    plain
+    plain.into_iter().chain(orders).map(|(_, t)| t).collect()
+}
+
+/// The terms of a sum in the printing order: decreasing degrees in the
+/// generators (lexicographically), numbers last (`ordered_terms`).
+pub fn ordered_terms(terms: &[Basic]) -> Vec<Basic> {
+    if terms.len() == 2 && leads_a_difference(&terms[0], &terms[1]) {
+        return terms.to_vec();
+    }
+    monomial_ordered(terms, MonomialOrder::Lex, false)
+}
+
+/// The exponent `p3` with which SymPy's pattern `p1 * p2**p3` (three wilds)
+/// matches a term: the exponent of the last of its factors in the order of
+/// `ordered`; `0` for the term 1; `None` for a term which is not known to
+/// commute (`_old_exponent`).
+fn old_exponent(term: &Basic) -> Option<Basic> {
+    if !commutes(term) {
+        return None;
+    }
+    if *term == Basic::one() {
+        return Some(Basic::zero());
+    }
+    let last: Basic = ordered(factors_of(term)).pop()?;
+    Some(as_base_exp(&last).map_or_else(|_| Basic::one(), |(_, e)| e))
+}
+
+// PORTED FROM SYMPY: sympy/printing/printer.py:Printer._compare_pretty (SymPy 1.14, BSD license; through
+// sympy_extras/core/printing.py)
+/// SymPy's comparison of two terms under the order `'old'`: the order terms
+/// last, the rational numbers by value, then by the exponent of a power
+/// which the term is a multiple of, then the compare order (`_compare_old`).
+fn compare_old(a: &Basic, b: &Basic) -> i32 {
+    match (matches!(a.head(), Head::Order), matches!(b.head(), Head::Order)) {
+        (true, false) => return 1,
+        (false, true) => return -1,
+        _ => {}
+    }
+    if let (Some(x), Some(y)) = (a.as_rational(), b.as_rational()) {
+        return match x.cmp(y) {
+            Ordering::Less => -1,
+            Ordering::Equal => 0,
+            Ordering::Greater => 1,
+        };
+    }
+    if let (Some(x), Some(y)) = (old_exponent(a), old_exponent(b)) {
+        let c: i32 = x.compare(&y);
+        if c != 0 {
+            return c;
+        }
+    }
+    a.compare(b)
+}
+
+/// The terms sorted by [`compare_old`], which is not transitive when some
+/// terms do not commute: Python's sort of a short list written out (the
+/// first run, reversed when it is decreasing, then a binary insertion),
+/// since the sorts of Rust may panic on such a comparison.
+fn sorted_old(terms: &[Basic]) -> Vec<Basic> {
+    let mut items: Vec<Basic> = terms.to_vec();
+    if items.len() < 2 {
+        return items;
+    }
+    let mut run: usize = 2;
+    if compare_old(&items[1], &items[0]) < 0 {
+        while run < items.len() && compare_old(&items[run], &items[run - 1]) < 0 {
+            run += 1;
+        }
+        items[..run].reverse();
+    } else {
+        while run < items.len() && compare_old(&items[run], &items[run - 1]) >= 0 {
+            run += 1;
+        }
+    }
+    for start in run..items.len() {
+        let pivot: Basic = items.remove(start);
+        let (mut left, mut right): (usize, usize) = (0, start);
+        while left < right {
+            let middle: usize = (left + right) / 2;
+            if compare_old(&pivot, &items[middle]) < 0 {
+                right = middle;
+            } else {
+                left = middle + 1;
+            }
+        }
+        items.insert(left, pivot);
+    }
+    items
+}
+
+/// The terms of a sum in the order in which the printers ([`sstr`], the
+/// LaTeX and the pretty printer) write them, as SymPy's printers do under
+/// their setting `order`: the terms of an unevaluated sum, and all terms
+/// under [`PrintOrder::Stored`], as they are given; the terms of an
+/// evaluated sum (a number first, then the compare order) in the printing
+/// order of [`ordered_terms`], by a monomial order of their generators, by
+/// the same keys in decreasing order, or in SymPy's old order
+/// (`printed_terms`).
+pub fn printed_terms(terms: &[Basic], order: PrintOrder) -> Vec<Basic> {
+    if order == PrintOrder::Stored || !in_compare_order(terms) {
+        return terms.to_vec();
+    }
+    match order {
+        PrintOrder::Printing => ordered_terms(terms),
+        PrintOrder::Old => sorted_old(terms),
+        PrintOrder::Monomial { order, reverse } => monomial_ordered(terms, order, reverse),
+        PrintOrder::Stored => terms.to_vec(),
+    }
+}
+
+/// The factors of a product in the order in which the printers write them:
+/// the factors of an unevaluated product, and all factors under the orders
+/// `'none'` and `'old'`, as they are given; the commutative factors of an
+/// evaluated product by the sort key, the others after them
+/// (`printed_factors`).
+pub fn printed_factors(factors: &[Basic], order: PrintOrder) -> Vec<Basic> {
+    if matches!(order, PrintOrder::Stored | PrintOrder::Old) {
+        return factors.to_vec();
+    }
+    printing_order(factors)
 }
 
 /// The printer of [`sstr`].
-struct StrPrinter;
+struct StrPrinter {
+    /// the order of the terms of the sums
+    order: PrintOrder,
+}
 
 impl StrPrinter {
     fn doprint(&self, e: &Basic) -> String {
@@ -403,6 +632,9 @@ impl StrPrinter {
                     format!("({})", args.join(", "))
                 }
             }
+            Head::Dict => super::containers::print(e, &|a: &Basic| self.doprint(a)),
+            Head::Lambda => super::lambda::print(e, &|a: &Basic| self.doprint(a)),
+            Head::AlgebraicNumber => self.doprint(&super::algebraic_number::value_or_node(e)),
             Head::Derivative => {
                 let mut parts: Vec<String> = vec![self.doprint(&e.args()[0])];
                 for pair in &e.args()[1..] {
@@ -410,7 +642,7 @@ impl StrPrinter {
                     if is_rational_value(n, 1) {
                         parts.push(self.doprint(s));
                     } else {
-                        parts.push(format!("({}, {})", self.doprint(s), n));
+                        parts.push(format!("({}, {})", self.doprint(s), self.doprint(n)));
                     }
                 }
                 format!("Derivative({})", parts.join(", "))
@@ -526,11 +758,7 @@ impl StrPrinter {
         if terms.is_empty() {
             return "0".to_string(); // the empty sum (unevaluated Add(); it printed as an empty string)
         }
-        let ordered: Vec<Basic> = if in_compare_order(terms) {
-            ordered_terms(terms)
-        } else {
-            terms.to_vec()
-        };
+        let ordered: Vec<Basic> = printed_terms(terms, self.order);
         let mut out: String = String::new();
         for (i, term) in ordered.iter().enumerate() {
             let s: String = self.parenthesize(term, PREC_ADD, false);
@@ -548,7 +776,7 @@ impl StrPrinter {
     }
 
     fn print_mul(&self, factors: &[Basic]) -> String {
-        let factors: Vec<Basic> = printing_order(factors);
+        let factors: Vec<Basic> = printed_factors(factors, self.order);
         let mut sign: &str = "";
         let mut numerator: Vec<String> = Vec::new();
         let mut denominator: Vec<String> = Vec::new();
@@ -632,11 +860,198 @@ impl StrPrinter {
 
 /// The string form of `e` in SymPy's notation (`str(e)`).
 pub fn sstr(e: &Basic) -> String {
+    sstr_ordered(e, PrintOrder::Printing)
+}
+
+/// The string form of `e`, the terms of its sums in the order `order`
+/// (`sstr(e, order)`).
+pub fn sstr_ordered(e: &Basic, order: PrintOrder) -> String {
     // a float alone shows its trailing zeros, inside an expression it does not
     if let Head::Float { value, prec } = e.head() {
         return crate::core::float::float_str(value, *prec);
     }
-    StrPrinter.doprint(e)
+    StrPrinter { order }.doprint(e)
+}
+
+/// `repr(text)` of Python: in single quotes, in double quotes when the text
+/// has single quotes only, the backslash and the control characters escaped.
+fn python_repr(text: &str) -> String {
+    let quote: char = if text.contains('\'') && !text.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut out: String = String::from(quote);
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c == quote => {
+                out.push('\\');
+                out.push(c);
+            }
+            c if (c as u32) < 0x20 || (0x7f..0xa0).contains(&(c as u32)) => {
+                out.push_str(&format!("\\x{:02x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push(quote);
+    out
+}
+
+/// `, name=True` for each of the assumptions.
+fn assumption_arguments(given: &[(Predicate, bool)]) -> String {
+    given
+        .iter()
+        .map(|(p, v)| format!(", {}={}", p.name(), if *v { "True" } else { "False" }))
+        .collect()
+}
+
+/// Whether `e` is a float, or a complex number `a + b*I` with one float at
+/// least (`_float_precision(e) > 0`).
+fn has_float_precision(e: &Basic) -> bool {
+    if e.is_float() {
+        return true;
+    }
+    if !e.is_add() {
+        return false;
+    }
+    let mut real: Option<Basic> = None;
+    let mut imaginary: Option<Basic> = None;
+    for term in e.args() {
+        if term.is_number_class() && real.is_none() {
+            real = Some(term.clone());
+        } else if matches!(term.head(), Head::ImaginaryUnit) && imaginary.is_none() {
+            imaginary = Some(Basic::one());
+        } else if imaginary.is_none()
+            && term.is_mul()
+            && term.args().len() == 2
+            && term.args()[0].is_number_class()
+            && matches!(term.args()[1].head(), Head::ImaginaryUnit)
+        {
+            imaginary = Some(term.args()[0].clone());
+        } else {
+            return false;
+        }
+    }
+    match (real, imaginary) {
+        (Some(a), Some(b)) => a.is_float() || b.is_float(),
+        _ => false,
+    }
+}
+
+/// Whether the evaluating function returns this node for its arguments:
+/// `Sin(x)` is, `Sin(0)` and `Sin(0.5)` are not
+/// (`DefinedFunction.is_evaluated`).
+fn is_evaluated(f: super::basic::Function, e: &Basic) -> bool {
+    if !e.args().iter().all(super::expr::is_expr) {
+        return false;
+    }
+    match crate::functions::apply_function(f, e.args()) {
+        Ok(value) => value == *e && (e.args().is_empty() || !e.args().iter().all(has_float_precision)),
+        Err(_) => {
+            crate::timeout::check_infallible();
+            false
+        }
+    }
+}
+
+/// The tree of `e` as constructor calls (`srepr`).
+pub fn srepr(e: &Basic) -> String {
+    let joined = |args: &[Basic]| args.iter().map(srepr).collect::<Vec<String>>().join(", ");
+    match e.head() {
+        Head::Wild(w) => {
+            // (the exclusions are part of the wild; the predicates cannot be printed)
+            if w.exclude.is_empty() {
+                format!("Wild({})", python_repr(&w.symbol.name))
+            } else {
+                format!("Wild({}, exclude=[{}])", python_repr(&w.symbol.name), joined(&w.exclude))
+            }
+        }
+        Head::WildFunction(w) => format!("WildFunction({})", python_repr(&w.name)),
+        Head::Dummy(d, index) => match &d.interval {
+            // (with its interval: it was printed as a plain Dummy, which lost the bounds)
+            Some((low, high)) => {
+                let fraction = |v: &Rat| format!("Fraction({}, {})", numer(v), denom(v));
+                format!(
+                    "BoundedDummy({}, {}, {}, dummy_index={})",
+                    python_repr(&d.name),
+                    fraction(low),
+                    fraction(high),
+                    index
+                )
+            }
+            None => format!(
+                "Dummy({}, dummy_index={}{})",
+                python_repr(&d.name),
+                index,
+                assumption_arguments(&d.given)
+            ),
+        },
+        Head::AlgebraicNumber => {
+            // (the alias takes part in the equality: without it the printed tree was another number)
+            let alias: String = super::algebraic_number::alias(e)
+                .map(|a| format!(", alias={}", srepr(a)))
+                .unwrap_or_default();
+            format!(
+                "AlgebraicNumber({}, [{}]{})",
+                srepr(super::algebraic_number::root(e)),
+                joined(super::algebraic_number::coeffs(e)),
+                alias
+            )
+        }
+        Head::Symbol(s) => format!("Symbol({}{})", python_repr(&s.name), assumption_arguments(&s.given)),
+        Head::Rational { value, .. } => {
+            if value.is_int() {
+                format!("Integer({})", numer(value))
+            } else {
+                format!("Rational({}, {})", numer(value), denom(value))
+            }
+        }
+        Head::Float { value, prec } => format!(
+            "Float({}, precision={})",
+            python_repr(&crate::core::float::float_repr_str(value, *prec)),
+            prec
+        ),
+        Head::Undefined(u) => {
+            // (with the assumptions of the function, as for a Symbol: f real is not f)
+            let mut given: Vec<(Predicate, bool)> = u.assumptions.clone();
+            given.sort_by_key(|(p, _)| p.name());
+            format!(
+                "Function({}{})({})",
+                python_repr(&u.name),
+                assumption_arguments(&given),
+                joined(e.args())
+            )
+        }
+        Head::Function(f) => {
+            // the evaluating function (SymPy's name) for a node it returns, the
+            // class for a node it would evaluate: sin(Symbol('x')), Sin(Integer(0))
+            // (Mod is no DefinedFunction: its class)
+            let evaluated: bool = *f != super::basic::Function::Mod && is_evaluated(*f, e);
+            let head: &str = if evaluated { f.name() } else { f.class_name() };
+            format!("{}({})", head, joined(e.args()))
+        }
+        Head::RootSum => {
+            let (f, var, body, t) = crate::polys::rootoftools::parts(e);
+            format!(
+                "RootSum({}, Lambda(Tuple({}), {}), {})",
+                srepr(f),
+                srepr(var),
+                srepr(body),
+                srepr(t)
+            )
+        }
+        _ if e.args().is_empty() => e.to_string(),
+        Head::Add if in_compare_order(e.args()) => format!("Add({})", joined(&ordered_terms(e.args()))),
+        Head::Mul if in_compare_order(e.args()) => {
+            format!("Mul({})", joined(&super::sorting::as_ordered_factors(e)))
+        }
+        _ => format!("{}({})", e.class_name(), joined(e.args())),
+    }
 }
 
 #[cfg(test)]
@@ -667,5 +1082,34 @@ mod tests {
         assert_eq!(sstr(&pow(&x, &Basic::int(-2)).unwrap()), "x**(-2)");
         assert_eq!(sstr(&add(&[Basic::one(), neg(&x).unwrap()]).unwrap()), "1 - x");
         assert_eq!(sstr(&pow(&Basic::int(12), &Basic::half()).unwrap()), "2*sqrt(3)");
+    }
+
+    #[test]
+    fn printed_orders() {
+        let x: Basic = Symbol::new("x", &[]).0;
+        let y: Basic = Symbol::new("y", &[]).0;
+        let p = add(&[
+            pow(&x, &Basic::int(2)).unwrap(),
+            mul(&[x.clone(), y.clone()]).unwrap(),
+            pow(&y, &Basic::int(3)).unwrap(),
+        ])
+        .unwrap();
+        let show = |order: &str| sstr_ordered(&p, PrintOrder::parse(Some(order)).unwrap());
+        assert_eq!(show("grlex"), "y**3 + x**2 + x*y");
+        assert_eq!(show("rev-lex"), "y**3 + x*y + x**2");
+        assert!(PrintOrder::parse(Some("degrevlex")).is_err());
+        let q = add(&[x.clone(), pow(&y, &Basic::int(2)).unwrap(), mul(&[x.clone(), y.clone()]).unwrap(), Basic::one()])
+            .unwrap();
+        assert_eq!(sstr_ordered(&q, PrintOrder::Old), "1 + x + x*y + y**2");
+    }
+
+    #[test]
+    fn trees() {
+        let x: Basic = Symbol::new("x", &[]).0;
+        let e = add(&[mul(&[Basic::int(2), x.clone()]).unwrap(), Basic::one()]).unwrap();
+        assert_eq!(srepr(&e), "Add(Mul(Integer(2), Symbol('x')), Integer(1))");
+        let m = mul(&[Basic::from_rational(rat(-3, 8)), x.clone()]).unwrap();
+        assert_eq!(srepr(&m), "Mul(Integer(-1), Rational(3, 8), Symbol('x'))");
+        assert_eq!(python_repr("it's"), "\"it's\"");
     }
 }

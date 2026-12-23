@@ -37,11 +37,11 @@ pub fn subs_pairs(e: &Basic, pairs: &[(Basic, Basic)]) -> PolyResult<Basic> {
 }
 
 /// The substitutions of a mapping, in SymPy's order: the keys with more
-/// nodes first, then by the sort key, its ties by the order of `compare`
+/// nodes first (a float counts for a half, `_node_count`), then by the sort key, its ties by the order of `compare`
 /// (`e.subs({old: new, ...})`).
 pub fn subs_mapping(e: &Basic, pairs: &[(Basic, Basic)]) -> PolyResult<Basic> {
     let mut ordered: Vec<(Basic, Basic)> = pairs.to_vec();
-    ordered.sort_by_cached_key(|(old, _)| (std::cmp::Reverse(old.count_nodes()), total_key(old)));
+    ordered.sort_by_cached_key(|(old, _)| (std::cmp::Reverse(super::sorting::half_nodes(old)), total_key(old)));
     subs_pairs(e, &ordered)
 }
 
@@ -193,6 +193,7 @@ fn subs_partial(e: &Basic, old: &Basic, new: &Basic) -> PolyResult<Option<Basic>
         }
         Head::Derivative => derivative_subs(e, old, new),
         Head::Subs => subs_subs(e, old, new),
+        Head::Lambda => Ok(super::lambda::subs_partial(e, old, new)),
         // the conditions first (Piecewise._subs_partial); under
         // evaluate(False) the rebuild of a Piecewise does not evaluate:
         // the substitution in every pair

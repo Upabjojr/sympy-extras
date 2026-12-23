@@ -1,8 +1,8 @@
 //! Port of `sympy_extras/printing/pretty/rules_calculus.py`: derivatives,
-//! integrals, sums, products, limits, substitutions and order terms.
-//! `Lambda` (not a node of the core) is not ported.
+//! integrals, sums, products, limits, substitutions, order terms and the
+//! functions `Lambda`.
 
-// PORTED FROM SYMPY: sympy/printing/pretty/pretty.py (_print_Derivative, _print_Integral, _print_Sum,
+// PORTED FROM SYMPY: sympy/printing/pretty/pretty.py (_print_Lambda, _print_Derivative, _print_Integral, _print_Sum,
 // _print_Product, _print_Limit, _print_Subs, _print_Order), sympy/printing/conventions.py
 // (requires_partial) (SymPy 1.14, BSD license; through sympy_extras/printing/pretty/rules_calculus.py)
 
@@ -26,6 +26,24 @@ pub fn calculus_rule(p: &PrettyPrinter, e: &Basic, ctx: &PrettyContext) -> PolyR
         Head::Limit => limit(p, e, ctx)?,
         Head::Subs => subs(p, e, ctx)?,
         Head::Order => order(p, e, ctx)?,
+        Head::Lambda => {
+            let arrow: String = format!(" {} ", p.symbology.atom("ArrowFromBar", "->"));
+            let signature: &[Basic] = crate::core::lambda::variables(e);
+            let variables: Picture = if signature.len() == 1 {
+                p.operand(&signature[0], &ctx.delimited())?
+            } else {
+                p.sequence(signature, ctx, "(", ")", ", ")?.output
+            };
+            // nothing closes the body: the result is open
+            let inner: Picture = p.operand(
+                crate::core::lambda::body(e),
+                &ctx.at(Position::Body, Binding::Lowest, ChildOptions::default()),
+            )?;
+            PrintResult::new(
+                Picture::beside(&[&variables, &Picture::of(&arrow), &inner]),
+                Binding::Lowest,
+            )
+        }
         _ => return Ok(None),
     }))
 }

@@ -246,8 +246,8 @@ pub fn sort_key(e: &Basic) -> SortKey {
             coefficient: sort_value(e),
         };
     }
-    if matches!(e.head(), Head::Tuple) {
-        // Basic._compute_sort_key (a Tuple is not an expression)
+    if matches!(e.head(), Head::Tuple | Head::Dict | Head::Lambda) {
+        // Basic._compute_sort_key (a Tuple, a Dict, a Lambda is not an expression)
         return SortKey {
             class: class_key(e),
             args: (e.args().len(), ArgsItems::Keys(e.args().iter().map(sort_key).collect())),
@@ -333,8 +333,8 @@ fn nodes(e: &Basic) -> usize {
     half_nodes(e)
 }
 
-/// Twice `_node_count`.
-fn half_nodes(e: &Basic) -> usize {
+/// Twice the number of nodes, a float counting for a half (`_node_count`).
+pub fn half_nodes(e: &Basic) -> usize {
     if e.is_float() {
         return 1;
     }

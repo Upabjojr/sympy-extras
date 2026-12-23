@@ -115,7 +115,7 @@ fn applied_parts(e: &Basic) -> Option<(&Basic, &[Basic])> {
 }
 
 fn is_expr(e: &Basic) -> bool {
-    !(crate::core::logic::is_boolean(e) || crate::sets::sets::is_set(e) || matches!(e.head(), Head::Tuple))
+    !(crate::core::logic::is_boolean(e) || crate::sets::sets::is_set(e) || matches!(e.head(), Head::Tuple | Head::Dict | Head::Lambda))
 }
 
 fn relation(name: &str, a: &Basic, b: &Basic) -> Option<PolyResult<Basic>> {

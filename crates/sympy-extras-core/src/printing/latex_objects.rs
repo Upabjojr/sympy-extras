@@ -1,8 +1,8 @@
 //! Port of `sympy_extras/printing/_latex_objects.py` and of the calculus
 //! rules of `latex.py` which are not functions: piecewise expressions,
 //! sums, products and integrals, sets, quantifiers, limits, order terms,
-//! accumulation bounds, the roots of polynomials. Not ported yet: the
-//! sequences and the series (not nodes of the core).
+//! accumulation bounds, the roots of polynomials. The sequences and the
+//! series, no nodes of the core, are in [`super::values`].
 
 // PORTED FROM SYMPY: sympy/printing/latex.py:LatexPrinter._print_Piecewise, _print_Sum, _print_Product,
 // _print_Integral, _print_ProductSet, _print_Interval, _print_ImageSet, _print_ConditionSet,

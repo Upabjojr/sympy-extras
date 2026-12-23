@@ -45,7 +45,7 @@ thread_local! {
 }
 
 /// `f` with the Python floats converted.
-fn with_floats<T>(f: impl FnOnce() -> T) -> T {
+pub(crate) fn with_floats<T>(f: impl FnOnce() -> T) -> T {
     let before: bool = FLOATS.with(|c| c.replace(true));
     let result: T = f();
     FLOATS.with(|c| c.set(before));
@@ -221,6 +221,19 @@ pub fn from_python(ob: &Bound<'_, PyAny>) -> PyResult<Basic> {
             Basic::new(Head::Undefined(u), args()?)
         }
         "Tuple" => Basic::new(Head::Tuple, args()?),
+        "Dict" => sympy_extras_core::core::containers::rebuild_dict(&args()?).map_err(crate::convert::err)?,
+        "Lambda" => sympy_extras_core::core::lambda::rebuild_lambda(&args()?).map_err(crate::convert::err)?,
+        "AlgebraicNumber" => {
+            use sympy_extras_core::core::algebraic_number as an;
+            let root: Basic = from_python(&ob.getattr("root")?)?;
+            let mut coeffs: Vec<Basic> = Vec::new();
+            for c in ob.getattr("coeffs")?.try_iter()? {
+                coeffs.push(from_python(&c?)?);
+            }
+            let given = ob.getattr("alias")?;
+            let alias: Option<Basic> = if given.is_none() { None } else { Some(from_python(&given)?) };
+            an::algebraic_number(&root, Some(&coeffs), alias.as_ref()).map_err(crate::convert::err)?
+        }
         "Derivative" => Basic::new(Head::Derivative, args()?),
         "Subs" => Basic::new(Head::Subs, args()?),
         "IndexedRoot" => Basic::new(Head::IndexedRoot, args()?),
@@ -560,6 +573,31 @@ pub fn to_python<'py>(py: Python<'py>, e: &Basic) -> PyResult<Bound<'py, PyAny>>
         Head::Tuple => {
             let items: Vec<Bound<'py, PyAny>> = e.args().iter().map(|a| to_python(py, a)).collect::<PyResult<_>>()?;
             class("containers", "Tuple")?.call1(PyTuple::new(py, items)?)?
+        }
+        Head::Dict => {
+            let d: Bound<'py, PyDict> = PyDict::new(py);
+            for (k, v) in sympy_extras_core::core::containers::items(e) {
+                d.set_item(to_python(py, &k)?, to_python(py, &v)?)?;
+            }
+            class("containers", "Dict")?.call1((d,))?
+        }
+        Head::Lambda => {
+            use sympy_extras_core::core::lambda as lm;
+            let names: Vec<Bound<'py, PyAny>> =
+                lm::variables(e).iter().map(|a| to_python(py, a)).collect::<PyResult<_>>()?;
+            class("function", "Lambda")?.call1((PyTuple::new(py, names)?, to_python(py, lm::body(e))?))?
+        }
+        Head::AlgebraicNumber => {
+            use sympy_extras_core::core::algebraic_number as an;
+            let coeffs: Vec<Bound<'py, PyAny>> =
+                an::coeffs(e).iter().map(|a| to_python(py, a)).collect::<PyResult<_>>()?;
+            let alias: Bound<'py, PyAny> = match an::alias(e) {
+                Some(a) => to_python(py, a)?,
+                None => py.None().into_bound(py),
+            };
+            numbers
+                .getattr("AlgebraicNumber")?
+                .call1((to_python(py, an::root(e))?, coeffs, alias))?
         }
         Head::Derivative => rebuilt("Derivative", "function")?,
         Head::Subs => rebuilt("Subs", "function")?,
@@ -1107,6 +1145,13 @@ fn latex(e: &Bound<'_, PyAny>, settings: Option<&Bound<'_, pyo3::types::PyDict>>
                 "full_prec" => s.full_prec = v.extract()?,
                 "min" => s.min = if v.is_none() { None } else { Some(v.extract()?) },
                 "max" => s.max = if v.is_none() { None } else { Some(v.extract()?) },
+                "mat_delim" => s.mat_delim = text(&v)?,
+                "mat_str" => s.mat_str = text(&v)?,
+                "symbol_names" => {
+                    for (symbol, name) in v.downcast::<PyDict>()?.iter() {
+                        s.symbol_names.insert(from_python(&symbol)?, name.extract()?);
+                    }
+                }
                 other => {
                     return Err(pyo3::exceptions::PyNotImplementedError::new_err(format!(
                         "not ported: the LaTeX setting {}",
@@ -1116,8 +1161,8 @@ fn latex(e: &Bound<'_, PyAny>, settings: Option<&Bound<'_, pyo3::types::PyDict>>
             }
         }
     }
-    let node: Basic = with_floats(|| from_python(e))?;
-    sympy_extras_core::printing::latex::latex(&node, s).map_err(crate::convert::err)
+    let value = with_floats(|| crate::core_extra::printable(e))?;
+    sympy_extras_core::printing::values::latex_value(&value, s).map_err(crate::convert::err)
 }
 
 /// `pretty(e, **settings)` printed by the Rust core (the settings as a
@@ -1148,8 +1193,8 @@ fn pretty(e: &Bound<'_, PyAny>, settings: Option<&Bound<'_, pyo3::types::PyDict>
             }
         }
     }
-    let node: Basic = with_floats(|| from_python(e))?;
-    sympy_extras_core::printing::pretty::pretty(&node, s).map_err(crate::convert::err)
+    let value = with_floats(|| crate::core_extra::printable(e))?;
+    sympy_extras_core::printing::values::pretty_value(&value, s).map_err(crate::convert::err)
 }
 
 #[pyfunction]
@@ -9691,6 +9736,7 @@ fn number_pow<'py>(py: Python<'py>, b: &Bound<'py, PyAny>, e: &Bound<'py, PyAny>
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(roundtrip, m)?)?;
+    m.add_function(wrap_pyfunction!(crate::core_extra::core_extra_call, m)?)?;
     m.add_function(wrap_pyfunction!(facts, m)?)?;
     m.add_function(wrap_pyfunction!(is_number_py, m)?)?;
     m.add_function(wrap_pyfunction!(numeric_value_py, m)?)?;
@@ -9792,7 +9838,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 /// `(per, Tuple(elements), limits)`, `(rec, f, y(n), n, Tuple(initial),
 /// start)`, `(add|mul, s, t)`, `(neg, s)`, `(coeff_mul, s, c)`; `limits` an
 /// empty Tuple, `(a, b)` or `(v, a, b)`.
-fn seq_from(spec: &Basic) -> sympy_extras_core::error::PolyResult<sympy_extras_core::series::sequences::Seq> {
+pub(crate) fn seq_from(spec: &Basic) -> sympy_extras_core::error::PolyResult<sympy_extras_core::series::sequences::Seq> {
     use sympy_extras_core::series::sequences as sq;
     let a: &[Basic] = spec.args();
     let limits = |l: &Basic| -> Option<sq::SeqLimits> {
@@ -9826,7 +9872,7 @@ fn seq_from(spec: &Basic) -> sympy_extras_core::error::PolyResult<sympy_extras_c
 }
 
 /// What [`formal_from`] gives.
-enum Formal {
+pub(crate) enum Formal {
     Series(sympy_extras_core::series::formal::FormalPowerSeries),
     Finite(sympy_extras_core::series::formal::FiniteFps),
     Expr(Basic),
@@ -9835,7 +9881,7 @@ enum Formal {
 /// A formal power series from its encoding for the agree tests: `(fps, f,
 /// x, x0, dir)`, `(diff|integrate, s, v)`, `(product|compose, s, t)`,
 /// `(inverse, s)`.
-fn formal_from(spec: &Basic) -> sympy_extras_core::error::PolyResult<Formal> {
+pub(crate) fn formal_from(spec: &Basic) -> sympy_extras_core::error::PolyResult<Formal> {
     use sympy_extras_core::error::value_error;
     use sympy_extras_core::series::formal::{self as fm, Fps};
     let a: &[Basic] = spec.args();
@@ -9865,7 +9911,7 @@ fn formal_from(spec: &Basic) -> sympy_extras_core::error::PolyResult<Formal> {
 /// limits, finite)` with `limits` an empty Tuple, `(a, b)` or `(x, a, b)`
 /// and `finite` `True` or `False`; `(shift|shiftx|scale|scalex, s, c)`,
 /// `(neg, s)`, `(add|sub, s, t)`.
-fn fourier_from(spec: &Basic) -> sympy_extras_core::error::PolyResult<sympy_extras_core::series::fourier::Fourier> {
+pub(crate) fn fourier_from(spec: &Basic) -> sympy_extras_core::error::PolyResult<sympy_extras_core::series::fourier::Fourier> {
     use sympy_extras_core::error::value_error;
     use sympy_extras_core::series::fourier::{self as fs, Fourier};
     let a: &[Basic] = spec.args();

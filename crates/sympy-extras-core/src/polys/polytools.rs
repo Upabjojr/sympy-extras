@@ -3764,8 +3764,8 @@ fn symbolic_factor(e: &Basic, gens: &[Basic], fraction: bool, method: FactorMeth
 }
 
 /// The expression as a product of irreducible factors over `ZZ`/`QQ`
-/// (`factor`); with `deep` the subexpressions too. `EX`, `ZZ_I`, `RR` and
-/// non-commutative expressions are `NotImplemented`.
+/// (`factor`); with `deep` the subexpressions too; the noncommutative
+/// expressions by `factor_nc`.
 pub fn factor(e: &Basic, gens: &[Basic], deep: bool, fraction: bool) -> PolyResult<Basic> {
     if deep {
         let attempt = |b: &Basic| -> PolyResult<Basic> {
@@ -3790,7 +3790,7 @@ pub fn factor(e: &Basic, gens: &[Basic], deep: bool, fraction: bool) -> PolyResu
         return crate::core::function::xreplace_evaluated(&result, &partials);
     }
     if crate::core::expr::is_false(e, crate::core::assumptions::Predicate::commutative) {
-        return Err(crate::error::not_ported("factor_nc"));
+        return crate::core::exprtools::factor_nc(e);
     }
     symbolic_factor(e, gens, fraction, FactorMethod::Factor)
 }

@@ -3,10 +3,9 @@
 //! [`super::framework`] (a rule returns the LaTeX and the binding of what
 //! it printed, a parent passes each child its context, the brackets are
 //! decided in [`needs_brackets`]). The rules are a `match` on the head of
-//! the node. Not ported yet (a "not ported" error): `Float`, the matrices
-//! and polynomials, `Lambda`, `Limit`, `Order`, `AccumBounds` and the nodes
-//! of `_latex_objects.py` (`Piecewise`, sums, integrals, sets, sequences,
-//! series, roots).
+//! the node; a node without a rule prints as its class applied to its
+//! arguments. The Python values, the matrices and the polynomials are in
+//! [`super::values`].
 
 // PORTED FROM SYMPY: sympy/printing/latex.py (SymPy 1.14, BSD license; through
 // sympy_extras/printing/latex.py and _latex_functions.py: rules by class, typed results and contexts,
@@ -17,7 +16,8 @@ use super::latex_names::{escape_name, escape_text, name_latex, operator_name, tr
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function, Head, RelOp};
 use crate::core::expr::is;
-use crate::error::{not_ported, PolyResult};
+use crate::core::printing::{printed_factors, printed_terms, PrintOrder};
+use crate::error::PolyResult;
 
 type Ctx = Context<String>;
 type Res = PrintResult<String>;
@@ -35,9 +35,14 @@ pub struct LatexSettings {
     pub ln_notation: bool,
     pub long_frac_ratio: Option<f64>,
     pub mul_symbol: Option<String>,
-    /// `None` (the printing order) or `"none"` (the stored arguments); the
-    /// monomial orders are not ported
+    /// the delimiter of the matrices: `[`, `(`, or none (`None`, `""`)
+    pub mat_delim: Option<String>,
+    /// the environment of the matrices
+    pub mat_str: Option<String>,
+    /// the order of the terms of the sums ([`PrintOrder::parse`])
     pub order: Option<String>,
+    /// the LaTeX of some symbols
+    pub symbol_names: std::collections::HashMap<Basic, String>,
     pub root_notation: bool,
     pub imaginary_unit: String,
     pub gothic_re_im: bool,
@@ -64,7 +69,10 @@ impl Default for LatexSettings {
             ln_notation: false,
             long_frac_ratio: None,
             mul_symbol: None,
+            mat_delim: Some("[".to_string()),
+            mat_str: None,
             order: None,
+            symbol_names: std::collections::HashMap::new(),
             root_notation: true,
             imaginary_unit: "i".to_string(),
             gothic_re_im: false,
@@ -98,6 +106,7 @@ fn named_mul_symbol(symbol: Option<&str>) -> Option<&'static str> {
 pub struct LatexPrinter {
     pub settings: LatexSettings,
     fold_short_frac: bool,
+    order: PrintOrder,
     /// between two factors
     separator: String,
     /// between two numbers
@@ -121,10 +130,9 @@ impl LatexPrinter {
         if !["abbreviated", "full", "power"].contains(&s.inv_trig_style.as_str()) {
             return Err(value_error("'inv_trig_style' must be 'abbreviated', 'full' or 'power'"));
         }
-        if let Some(order) = &s.order {
-            if order != "none" {
-                return Err(not_ported(&format!("the LaTeX printing order {:?}", order)));
-            }
+        let order: PrintOrder = PrintOrder::parse(s.order.as_deref())?;
+        if !matches!(s.mat_delim.as_deref(), None | Some("" | "[" | "(")) {
+            return Err(value_error("'mat_delim' must be '[', '(' or ''"));
         }
         let fold_short_frac: bool = s.fold_short_frac.unwrap_or(s.mode == "inline");
         let separator: String = match named_mul_symbol(s.mul_symbol.as_deref()) {
@@ -164,6 +172,7 @@ impl LatexPrinter {
         Ok(LatexPrinter {
             settings: s,
             fold_short_frac,
+            order,
             separator,
             number_separator,
             imaginary_unit,
@@ -174,19 +183,28 @@ impl LatexPrinter {
 
     /// The LaTeX of `expr` in the mode of the settings (`doprint`).
     pub fn doprint(&self, expr: &Basic) -> PolyResult<String> {
-        let s = &self.settings;
-        let top: Ctx = if s.mode == "inline" {
+        let tex: String = self.print(expr, &self.top())?.output;
+        Ok(self.in_mode(&tex))
+    }
+
+    /// The context of a whole expression.
+    pub(crate) fn top(&self) -> Ctx {
+        if self.settings.mode == "inline" {
             Context::inline_top()
         } else {
             Context::default()
-        };
-        let tex: String = self.print(expr, &top)?.output;
-        Ok(match s.mode.as_str() {
-            "plain" => tex,
+        }
+    }
+
+    /// The LaTeX of a whole expression in the mode of the settings.
+    pub(crate) fn in_mode(&self, tex: &str) -> String {
+        let s = &self.settings;
+        match s.mode.as_str() {
+            "plain" => tex.to_string(),
             "inline" => format!("${}$", tex),
             _ if s.itex => format!("$${}$$", tex),
             mode => format!(r"\begin{{{}}}{}\end{{{}}}", mode, tex, mode),
-        })
+        }
     }
 
     /// A result which was not printed by `print` put in a position (`place`).
@@ -212,7 +230,7 @@ impl LatexPrinter {
 
     /// The factors side by side, a number separated from the number before
     /// it; a single factor is printed in the context `sole` (`product`).
-    fn product(&self, factors: &[Basic], context: &Ctx, sole: &Ctx) -> R {
+    pub(crate) fn product(&self, factors: &[Basic], context: &Ctx, sole: &Ctx) -> R {
         if factors.is_empty() {
             return Ok(PrintResult::new("1".to_string(), Binding::Atom));
         }
@@ -317,18 +335,12 @@ impl LatexPrinter {
 
     /// The terms of a sum in the order of the settings (`ordered`).
     fn ordered(&self, terms: &[Basic]) -> Vec<Basic> {
-        if self.settings.order.as_deref() == Some("none") || !crate::core::printing::in_compare_order(terms) {
-            return terms.to_vec();
-        }
-        crate::core::printing::ordered_terms(terms)
+        printed_terms(terms, self.order)
     }
 
     /// The factors of a product in the printing order (`printed_factors`).
     fn ordered_factors(&self, factors: &[Basic]) -> Vec<Basic> {
-        if self.settings.order.as_deref() == Some("none") {
-            return factors.to_vec();
-        }
-        crate::core::printing::printing_order(factors)
+        printed_factors(factors, self.order)
     }
 
     /// The separator of the elements (`comma`).
@@ -437,6 +449,9 @@ fn negative_number(e: &Basic) -> bool {
     if let Some((p, _)) = rational_parts(e) {
         return p < crate::numbers::Int::ZERO;
     }
+    if let Head::Float { value, .. } = e.head() {
+        return crate::numbers::rat_is_negative(value);
+    }
     crate::core::assumptions::is_number(e) && is(e, Predicate::negative) == Some(true) && e.free_symbols().is_empty()
 }
 
@@ -477,12 +492,13 @@ fn split_fraction(factors: &[Basic]) -> PolyResult<(bool, Vec<Basic>, Vec<Basic>
             denominator.push(if is_one(&exponent) {
                 f.args()[0].clone()
             } else {
-                crate::core::power::pow(&f.args()[0], &exponent)?
+                Basic::new(Head::Pow, vec![f.args()[0].clone(), exponent])
             });
         } else if f.is_function(Function::Exp) && negative_number(&f.args()[0]) {
-            denominator.push(crate::functions::elementary::exponential::exp(&crate::core::mul::neg(
-                &f.args()[0],
-            )?)?);
+            denominator.push(Basic::new(
+                Head::Function(Function::Exp),
+                vec![crate::core::mul::neg(&f.args()[0])?],
+            ));
         } else {
             numerator.push(f.clone());
         }
@@ -527,8 +543,25 @@ fn rule(p: &LatexPrinter, e: &Basic, ctx: &Ctx) -> R {
         Head::Catalan => Ok(atom("G")),
         Head::TribonacciConstant => Ok(atom(r"\text{TribonacciConstant}")),
         Head::ImaginaryUnit => Ok(atom(&p.imaginary_unit)),
+        // printed as its expression, bracketed as what that prints (SymPy: an atom)
+        Head::AlgebraicNumber => p.rule(&crate::core::algebraic_number::as_expr(e, None)?, &ctx.same()),
+        Head::Symbol(_) | Head::Dummy(..) | Head::Wild(_) if p.settings.symbol_names.contains_key(e) => {
+            let given: &str = &p.settings.symbol_names[e];
+            let mut r: Res = atom(given);
+            r.scripted = given.contains('^');
+            Ok(r)
+        }
         Head::Symbol(d) | Head::Dummy(d, _) => Ok(symbol(&d.name)),
         Head::Wild(w) => Ok(symbol(&w.symbol.name)),
+        Head::Predicate(d) => Ok(atom(&format!(r"\operatorname{{Q}}_{{\text{{{}}}}}", escape_text(&d.name)))),
+        Head::AppliedPredicate => {
+            let head: String = p.inside(&e.args()[0], ctx)?;
+            Ok(applied(format!(
+                r"{}\left({}\right)",
+                head,
+                p.join(&e.args()[1..], ctx, None)?
+            )))
+        }
         Head::WildFunction(w) => Ok(atom(&format!(
             r"\operatorname{{{}\_}}",
             crate::printing::latex_names::escape_text(&w.name)
@@ -612,6 +645,47 @@ fn rule(p: &LatexPrinter, e: &Basic, ctx: &Ctx) -> R {
             Ok(r)
         }
         Head::Tuple => tuple(p, e.args(), ctx),
+        Head::Lambda => {
+            use crate::core::lambda::{body, variables};
+            let names: &[Basic] = variables(e);
+            let symbols: String = if names.len() == 1 {
+                p.inside(&names[0], ctx)?
+            } else {
+                tuple(p, names, ctx)?.output
+            };
+            Ok(atom(&format!(
+                r"\left( {} \mapsto {} \right)",
+                symbols,
+                p.inside(body(e), ctx)?
+            )))
+        }
+        Head::Dict => {
+            let mut pairs: Vec<(Basic, Basic)> = crate::core::containers::items(e);
+            pairs.sort_by_cached_key(|(k, _)| crate::core::sorting::sort_key(k));
+            let mut items: Vec<String> = Vec::new();
+            for (k, v) in &pairs {
+                items.push(format!("{} : {}", p.inside(k, ctx)?, p.inside(v, ctx)?));
+            }
+            Ok(atom(&format!(
+                r"\left\{{ {}\right\}}",
+                items.join(&format!(r"{} \  ", p.comma))
+            )))
+        }
+        Head::MeijerG => {
+            let [an, aother, bm, bother] = crate::functions::special::hyper::meijerg_lists(e);
+            Ok(delimited(format!(
+                r"{{G_{{{}, {}}}^{{{}, {}}}\left(\begin{{matrix}} {} & {} \\{} & {} \end{{matrix}} \middle| {{{}}} \right)}}",
+                an.len() + aother.len(),
+                bm.len() + bother.len(),
+                bm.len(),
+                an.len(),
+                p.join(an, ctx, None)?,
+                p.join(aother, ctx, None)?,
+                p.join(bm, ctx, None)?,
+                p.join(bother, ctx, None)?,
+                p.inside(&e.args()[2], ctx)?
+            )))
+        }
         Head::Hyper => {
             use crate::functions::special::hyper::{hyper_ap, hyper_bq};
             let (ap, bq) = (hyper_ap(e), hyper_bq(e));
@@ -626,7 +700,18 @@ fn rule(p: &LatexPrinter, e: &Basic, ctx: &Ctx) -> R {
         }
         _ => match super::latex_objects::object_rule(p, e, ctx) {
             Some(r) => r,
-            None => Err(not_ported(&format!("the LaTeX of {}", e.class_name()))),
+            // PORTED FROM SYMPY: sympy/printing/latex.py:LatexPrinter._print_Basic
+            None => {
+                let name: String = escape_text(e.class_name());
+                if e.args().is_empty() {
+                    return Ok(atom(&format!(r"\text{{{}}}", name)));
+                }
+                Ok(applied(format!(
+                    r"\operatorname{{{}}}\left({}\right)",
+                    name,
+                    p.join(e.args(), ctx, None)?
+                )))
+            }
         },
     }
 }
@@ -840,7 +925,7 @@ fn pow_rule(p: &LatexPrinter, e: &Basic, ctx: &Ctx) -> R {
             let inverse_node: Basic = if is_one(&positive) {
                 base.clone()
             } else {
-                crate::core::power::pow(base, &positive)?
+                Basic::new(Head::Pow, vec![base.clone(), positive])
             };
             let inverse: Res = p.rule(&inverse_node, &ctx.denominator(false))?;
             return Ok(reciprocal(p, inverse, ctx));

@@ -72,6 +72,8 @@ fn is_basic_only(h: &Head) -> bool {
             | Head::PointSet
             | Head::ConditionSet
             | Head::ExprCondPair
+            | Head::Dict
+            | Head::Lambda
             | Head::SetOfSets
             | Head::PowerSet
             | Head::Naturals

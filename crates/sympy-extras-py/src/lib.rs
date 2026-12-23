@@ -19,6 +19,7 @@ mod algorithms;
 mod complexroots;
 mod convert;
 mod core;
+mod core_extra;
 mod dense;
 mod domains;
 mod expdioph;
