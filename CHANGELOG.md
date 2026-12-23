@@ -41,7 +41,8 @@ remove public functions. Breaking changes are listed here when they happen.
 
 - A substitution captured bound variables: `Lambda(x, x*y).subs(y, x)`,
   `Integral(x*y, x, 0, 1).subs(y, x)` and the same of `Sum`, `Product`,
-  `Limit`, `ForAll`, `ConditionSet`, `ImageSet`, `SeqFormula` had the free
+  `Limit`, `ForAll`, `ConditionSet`, `ImageSet`, `SeqFormula`, `RootSum`,
+  `IndexedRoot` had the free
   `x` bound. The bound variable is renamed to a dummy first.
   `Lambda((x, y), x + 2*y)(y, x)` was `3*x`. `as_dummy`, `dummy_eq`,
   `has_xfree` and `iterfreeargs` know which parts are outside of the scope.
