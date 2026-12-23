@@ -8,6 +8,27 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (integration, against the bug dump sympy/sympy#31287)
+
+- `manualintegrate`: elliptic integrals of `sqrt(d*sin(x)**2 - c)`, `1/sqrt(a*x**2
+  + b)` at `b = 0`, `log(1/x)/x`, `chebyshevt(n, x)` at `n = -1`, `jacobi(n, a,
+  -n - a, x)`, and the cases where a leading coefficient vanishes.
+- `meijerint_*`: `Ei` of a negative multiple, negative parameters, conditions
+  that held too widely (`cosh(x)*exp(-s*x)` at `s = -2`), one value for a
+  divergent integral, antiderivatives left of a negative splitting point.
+- The integral of `x**s*exp(-a*x)*besselj(nu, b*x)` over `(0, oo)` was 0 at
+  negative integer `nu`; the value now has the condition that excludes them.
+- `Integral(f, (t, x, 1)).series(x)` had a wrong constant term, and
+  `as_leading_term` returned the integral itself.
+- Integrals of derivatives of `DiracDelta(c*x + d)` count the slope and keep all
+  the terms of lower order.
+- Parameters inside functions get their cases: `exp(x)*exp(x*sin(a))` at
+  `sin(a) = -1`, for antiderivatives and definite integrals.
+- `risch_integrate` left a tower symbol in some answers; the weak normalizer
+  missed residues of denominators with repeated factors; `ratint` writes the
+  arguments of its logarithms in lowest terms (no `nan` at spurious poles).
+- `log(2*exp_polar(I*pi))` is `log(2) + I*pi`.
+
 ### Fixed (simplification, against the bug dump sympy/sympy#31283)
 
 - `simplify` of three products over the same limits lost a factor, a factor
