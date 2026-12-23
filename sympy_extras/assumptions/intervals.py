@@ -53,8 +53,8 @@ from sympy_extras.core.power import Pow
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.complexes import Abs, abs_
 from sympy_extras.functions.elementary.exponential import Exp, Log
-from sympy_extras.functions.elementary.hyperbolic import Cosh, Sinh, Tanh
-from sympy_extras.functions.elementary.trigonometric import Atan, Cos, Sin, Tan
+from sympy_extras.functions.elementary.hyperbolic import Acosh, Asinh, Atanh, Cosh, Coth, Sinh, Tanh
+from sympy_extras.functions.elementary.trigonometric import Acos, Acot, Asin, Atan, Cos, Cot, Sin, Tan
 from sympy_extras.sets.sets import Interval, Set, interval
 from sympy_extras._timeout import attempt
 from sympy_extras.settings import settings
@@ -180,7 +180,8 @@ def _evaluate(expr: Expr, box: Mapping[Symbol, tuple[Expr, Expr]]) -> Optional[i
         return product
     if isinstance(expr, Pow):
         return _power(expr.base, expr.exp, box)
-    if isinstance(expr, (Exp, Log, Sin, Cos, Tan, Atan, Sinh, Cosh, Tanh, Abs)):
+    if isinstance(expr, (Exp, Log, Sin, Cos, Tan, Cot, Asin, Acos, Atan, Acot, Sinh, Cosh, Tanh, Coth, Asinh, Acosh,
+                         Atanh, Abs)):
         v = _evaluate(as_expr(expr.args[0]), box)
         if v is None:
             return None
@@ -236,11 +237,58 @@ def _function(f: Expr, v: ivmpf) -> Optional[ivmpf]:
         if isinstance(f, Tanh):
             w = _iv.exp(2*v)
             return (w - 1)/(w + 1)
+        if isinstance(f, Cot):
+            sine = _iv.sin(v)
+            return None if _contains_zero(sine) else _iv.cos(v)/sine
+        if isinstance(f, Coth):
+            w = _iv.exp(2*v)
+            return None if _contains_zero(v) or _contains_zero(w - 1) else (w + 1)/(w - 1)
+        if isinstance(f, Acot):
+            return None if _contains_zero(v) else _iv.atan2(1/v, _iv.mpf(1))
+        if isinstance(f, Asin):
+            return _increasing(_asin_at, v) if v.a >= -1 and v.b <= 1 else None
+        if isinstance(f, Acos):
+            return _iv.pi/2 - _increasing(_asin_at, v) if v.a >= -1 and v.b <= 1 else None
+        if isinstance(f, Asinh):
+            return _increasing(_asinh_at, v)
+        if isinstance(f, Acosh):
+            return _increasing(_acosh_at, v) if v.a >= 1 else None
+        if isinstance(f, Atanh):
+            return _increasing(_atanh_at, v) if v.a > -1 and v.b < 1 else None
         if isinstance(f, Abs):
             return abs(v)
     except (ValueError, ZeroDivisionError, TypeError, mpmath.libmp.libmpf.ComplexResult):
         return None
     return None
+
+
+def _contains_zero(v: ivmpf) -> bool:
+    return not (v.a > 0 or v.b < 0)
+
+
+def _increasing(f: Callable[[ivmpf], ivmpf], v: ivmpf) -> ivmpf:
+    """The range of an increasing function on ``v`` from its enclosures
+    at the two ends."""
+    return _iv.mpf([f(_iv.mpf(v.a)).a, f(_iv.mpf(v.b)).b])
+
+
+def _asin_at(t: ivmpf) -> ivmpf:
+    if t == 1 or t == -1:
+        return t*_iv.pi/2
+    return _iv.atan2(t, _iv.sqrt((1 - t)*(1 + t)))
+
+
+def _asinh_at(t: ivmpf) -> ivmpf:
+    # (the odd continuation: t + sqrt(t**2 + 1) cancels for t < 0)
+    return -_iv.log(_iv.sqrt(t*t + 1) - t) if t.b < 0 else _iv.log(t + _iv.sqrt(t*t + 1))
+
+
+def _acosh_at(t: ivmpf) -> ivmpf:
+    return _iv.log(t + _iv.sqrt((t - 1)*(t + 1)))
+
+
+def _atanh_at(t: ivmpf) -> ivmpf:
+    return _iv.log((1 + t)/(1 - t))/2
 
 
 def interval_sign(v: ivmpf) -> Optional[Sign]:
