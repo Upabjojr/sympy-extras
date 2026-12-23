@@ -943,14 +943,25 @@ fn nonzero(e: &Basic, a: &Basic) -> R {
         return Ok(if all_negative { Some(true) } else { None });
     }
     if e.is_mul() {
+        let mut all_nonzero: bool = true;
         for arg in e.args() {
-            let result: Truth = askq("nonzero", arg, a)?;
-            if is_yes(result) {
-                continue;
+            if !is_yes(askq("nonzero", arg, a)?) {
+                all_nonzero = false;
+                break;
             }
-            return Ok(result);
         }
-        return Ok(Some(true));
+        if all_nonzero {
+            return Ok(Some(true));
+        }
+        // a factor which is not Q.nonzero is zero or not real, and two
+        // imaginary factors make a real product: SymPy's Mul handler answers
+        // False for sqrt(x - 3)*sqrt(x), real and negative at x < 0 (SymPy's
+        // ask gets True by its other steps)
+        return match zero_factor(e.args(), a)? {
+            Some(true) => Ok(Some(false)),
+            Some(false) => askq("real", e, a),
+            None => Ok(None),
+        };
     }
     if e.is_pow() {
         // Q.nonzero is real and not zero: SymPy answers with the base alone
@@ -971,7 +982,21 @@ fn nonzero(e: &Basic, a: &Basic) -> R {
     }
     if is_number(e) {
         let Some(z) = value(e) else { return Ok(None) };
-        return Ok(fnot(fand(&[is_zero_part(z.0, z), is_zero_part(z.1, z)])));
+        // Q.nonzero is real and not zero: the value was only tested for 0
+        // (True for asin(pi), where SymPy's ask answers False)
+        let real: Truth = is_zero_part(z.1, z);
+        if real == Some(false) {
+            return Ok(Some(false));
+        }
+        let zero_real_part: Truth = is_zero_part(z.0, z);
+        if zero_real_part == Some(true) {
+            // 0 or an imaginary number
+            return Ok(Some(false));
+        }
+        if real == Some(true) {
+            return Ok(fnot(zero_real_part));
+        }
+        return Ok(None);
     }
     Ok(None)
 }
@@ -982,6 +1007,11 @@ fn zero(e: &Basic, a: &Basic) -> R {
     }
     if e.is_mul() {
         return f_or_lazy(e.args().iter().map(|arg| askq("zero", arg, a)));
+    }
+    if is_number(e)
+        && value(e).is_some_and(|z| is_zero_part(z.0, z) == Some(false) || is_zero_part(z.1, z) == Some(false))
+    {
+        return Ok(Some(false));
     }
     Ok(fand(&[fnot(askq("nonzero", e, a)?), askq("real", e, a)?]))
 }
@@ -1254,7 +1284,9 @@ fn even(e: &Basic, a: &Basic) -> R {
             acc = arg.clone();
         }
         if irrational_ {
-            return Ok(Some(false));
+            // an integer times an irrational number is not an integer, but 0
+            // (even) when the integer is: SymPy answers False (issue #25)
+            return zero_factor(e.args(), a);
         }
         if even_ {
             return Ok(Some(true));
@@ -1280,7 +1312,13 @@ fn even(e: &Basic, a: &Basic) -> R {
         let (base, exp) = (&e.args()[0], &e.args()[1]);
         if is_yes(askq("integer", exp, a)?) {
             if is_yes(askq("positive", exp, a)?) {
-                return askq("even", base, a);
+                let even_base: Truth = askq("even", base, a)?;
+                if even_base == Some(false) && !is_yes(askq("integer", base, a)?) {
+                    // (sqrt(2)*x)**2 is even at x = 2 although sqrt(2)*x is
+                    // not: SymPy answers False (issue #25)
+                    return Ok(None);
+                }
+                return Ok(even_base);
             }
             if is_yes(ask_in(&and_(&[not_(&qa("negative", exp)?), qa("odd", base)?]), a)?) {
                 return Ok(Some(false));

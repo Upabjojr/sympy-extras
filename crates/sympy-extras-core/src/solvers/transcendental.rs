@@ -16,6 +16,7 @@ use crate::core::symbol::Dummy;
 use crate::error::{PolyError, PolyResult};
 use crate::numbers::*;
 use crate::sets::sets::{empty_set, finite_elements, finite_set, intersection, interval, interval_parts, union};
+use crate::solvers::domainrule::{pieces_by_domain_rule, DomainRule};
 
 type R = PolyResult<Basic>;
 
@@ -2629,18 +2630,48 @@ fn without_abs(formula: &Basic, x: &Basic) -> R {
         formula = or_(&[
             and_(&[
                 rl::ge(&inner, &Basic::zero())?,
-                xreplace(&formula, &rule(&[(a.clone(), inner.clone())]))?,
+                replaced_where_defined(&formula, a, &inner, x)?,
             ]),
             and_(&[
                 rl::lt(&inner, &Basic::zero())?,
-                xreplace(&formula, &rule(&[(a.clone(), neg(&inner)?)]))?,
+                replaced_where_defined(&formula, a, &neg(&inner)?, x)?,
             ]),
         ]);
     }
 }
 
+/// `formula` with `value` for `atom`, each relation with the inequations of
+/// its denominators in `x` which the replacement cancels: the relation is
+/// not defined where they vanish (`x/Abs(x)` is `1` with `x` for `Abs(x)`,
+/// `Abs(x - 1)/(x - 1)` is `1` with `x - 1`), and the other relations of a
+/// disjunction still hold there (`_replaced_where_defined`).
+fn replaced_where_defined(formula: &Basic, atom: &Basic, value: &Basic, x: &Basic) -> R {
+    use crate::solvers::inequalities::denominators;
+    let replacement: HashMap<Basic, Basic> = rule(&[(atom.clone(), value.clone())]);
+    map_atoms(formula, &mut |rel| {
+        let result: Basic = xreplace(rel, &replacement)?;
+        if !rel.has(atom) {
+            return Ok(result);
+        }
+        let after: Vec<Basic> = denominators(&result)?;
+        let mut parts: Vec<Basic> = Vec::new();
+        for d in denominators(rel)? {
+            if !d.has(x) {
+                continue;
+            }
+            let there: Basic = xreplace(&d, &replacement)?;
+            if there.has(x) && !after.contains(&there) {
+                parts.push(crate::core::relational::ne(&there, &Basic::zero())?);
+            }
+        }
+        parts.push(result);
+        Ok(crate::core::logic::and_(&parts))
+    })
+}
+
 /// The real solutions of a transcendental formula in `x`, `None` when it
-/// is not reducible to a polynomial one (`solve_transcendental`).
+/// is not reducible to a polynomial one (`solve_transcendental` with its
+/// default domain rule, `'formula'`).
 pub fn solve_transcendental(
     formula: &Basic,
     x: &Basic,
@@ -2648,6 +2679,39 @@ pub fn solve_transcendental(
     decide: Option<Decider>,
     lambert: bool,
 ) -> PolyResult<Option<Basic>> {
+    solve_transcendental_by_rule(formula, x, solver, decide, lambert, Some(DomainRule::Formula))
+}
+
+/// [`solve_transcendental`] with a domain rule: where a Boolean combination
+/// holds when one of its relations is undefined
+/// ([`crate::solvers::domainrule`]; the parameters are taken for real numbers
+/// where their flags say so); `None` takes the formula as it is
+/// (`solve_transcendental`).
+pub fn solve_transcendental_by_rule(
+    formula: &Basic,
+    x: &Basic,
+    solver: Option<Solver>,
+    decide: Option<Decider>,
+    lambert: bool,
+    domain_rule: Option<DomainRule>,
+) -> PolyResult<Option<Basic>> {
+    let mut real: std::collections::BTreeSet<Basic> = formula
+        .free_symbols()
+        .into_iter()
+        .filter(|s| s.is_symbol() && yes(s, Predicate::extended_real))
+        .collect();
+    real.insert(x.clone());
+    if let Some(pieces) = pieces_by_domain_rule(formula, domain_rule, &real)? {
+        // (the alternatives one by one, each read the same way by every path)
+        let mut parts: Vec<Basic> = Vec::new();
+        for piece in &pieces {
+            match solve_transcendental_by_rule(piece, x, solver, decide, lambert, None)? {
+                Some(part) => parts.push(part),
+                None => return Ok(None),
+            }
+        }
+        return Ok(Some(union(&parts)?));
+    }
     let ctx = Context {
         solver,
         decide,
@@ -2767,18 +2831,33 @@ fn cleared(formula: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
     let mut rep: HashMap<Basic, Basic> = HashMap::new();
     for atom in atoms(formula) {
         let (op, l, r) = rel_parts(&atom);
+        let difference: Basic = sub(&l, &r)?;
         let (numerator, denominator) =
-            crate::core::expr::as_numer_denom(&crate::polys::rationaltools::together(&sub(&l, &r)?, false, true)?)?;
+            crate::core::expr::as_numer_denom(&crate::polys::rationaltools::together(&difference, false, true)?)?;
         if !rational(&numerator)? || !rational(&denominator)? {
             return Ok(None);
         }
-        let rel: Basic = relation(op, &expand(&mul2(&numerator, &denominator)?)?, &Basic::zero())?;
-        let value: Basic = if denominator.has(x) {
-            crate::core::logic::and_(&[rel, crate::core::relational::ne(&denominator, &Basic::zero())?])
-        } else {
-            rel
-        };
-        rep.insert(atom, value);
+        let mut parts: Vec<Basic> = vec![relation(
+            op,
+            &expand(&mul2(&numerator, &denominator)?)?,
+            &Basic::zero(),
+        )?];
+        // the denominators which together cancelled (x - 1 in
+        // (2*x - 2)/(x - 1)) vanish where the relation is not defined, and
+        // so does the one left
+        for d in crate::solvers::inequalities::denominators(&difference)? {
+            if !d.has(x) {
+                continue;
+            }
+            if !rational(&d)? {
+                return Ok(None);
+            }
+            parts.push(crate::core::relational::ne(&d, &Basic::zero())?);
+        }
+        if denominator.has(x) {
+            parts.push(crate::core::relational::ne(&denominator, &Basic::zero())?);
+        }
+        rep.insert(atom, crate::core::logic::and_(&parts));
     }
     Ok(Some(xreplace(formula, &rep)?))
 }
@@ -3877,7 +3956,7 @@ fn leaves(formula: &Basic, x: &Basic) -> PolyResult<Option<Vec<Leaf>>> {
             if empty_region(&inside, x)? {
                 continue;
             }
-            let mut there: Basic = xreplace(&current, &rule(&[(atom.clone(), value)]))?;
+            let mut there: Basic = replaced_where_defined(&current, &atom, &value, x)?;
             there = map_atoms(&there, &mut |a| {
                 let (op, l, r) = rel_parts(a);
                 relation(op, &l, &r)

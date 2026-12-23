@@ -406,7 +406,10 @@ pub fn combinatorial_facts(f: Function, args: &[Basic]) -> FactList {
                 facts.set(P::integer, true);
                 if yes(P::nonnegative) || known(k, P::negative) == Some(true) || known(k, P::even) == Some(true) {
                     facts.set(P::nonnegative, true);
-                } else if known(k, P::even) == Some(false) {
+                } else if known(k, P::even) == Some(false) && known(k, P::nonnegative) == Some(true) && yes(P::negative)
+                {
+                    // not SymPy's rule (an odd k, whatever n): binomial(1, 3) = 0 and binomial(n, -1) = 0;
+                    // a negative n and an odd positive k give (-1)**k*binomial(k - n - 1, k) < 0
                     facts.set(P::nonnegative, false);
                 }
             } else if known(k, P::integer) == Some(false) {

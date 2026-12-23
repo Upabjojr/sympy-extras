@@ -2795,8 +2795,14 @@ fn branches(equations: &[Basic], unknowns: &[Basic], depth: usize, out: &mut Vec
         return Ok(false);
     }
     let equations: Vec<Basic> = numerators(equations)?;
-    if equations.iter().any(|e| nonzero_constant(e, unknowns)) {
-        return Ok(true);
+    // an equation left without unknowns is a number which no expansion may write 0 (a cube root of a
+    // radical substituted into the remaining equation of a triangular system); the zero test decides:
+    // refuted, the branch is inconsistent, otherwise the equation holds or is left to the final check.
+    // One with parameters holds for some values of them only: inconsistent for generic ones
+    for e in &equations {
+        if nonzero_constant(e, unknowns) && (!crate::core::assumptions::is_number(e) || zero_truth(e)? == Some(false)) {
+            return Ok(true); // inconsistent
+        }
     }
     let equations: Vec<Basic> = equations
         .into_iter()
@@ -2868,12 +2874,23 @@ fn branches(equations: &[Basic], unknowns: &[Basic], depth: usize, out: &mut Vec
     Ok(complete)
 }
 
+/// Whether a solution is not refuted by substitution into the equations
+/// (`_verified`).
 fn verified(solution: &Solution, equations: &[Basic]) -> PolyResult<bool> {
     let rule: HashMap<Basic, Basic> = solution.iter().cloned().collect();
+    let pairs: Vec<(Basic, Basic)> = rule.into_iter().collect();
     for e in equations {
-        let value: Basic =
-            crate::core::subs::subs_mapping(e, &rule.iter().map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>())?;
+        let value: Basic = crate::core::subs::subs_mapping(e, &pairs)?;
         if zero_truth(&value)? == Some(false) {
+            return Ok(false);
+        }
+        // a point where a denominator vanishes is no solution, even when the numerator does too
+        // ((2, -2) of (-2*x*y - 4*x)/(x - 2) = 0)
+        let (_, denominator) =
+            crate::simplify::radsimp::fraction(&crate::polys::rationaltools::together(e, false, true)?)?;
+        if !denominator.free_symbols().is_empty()
+            && zero_truth(&crate::core::subs::subs_mapping(&denominator, &pairs)?)? == Some(true)
+        {
             return Ok(false);
         }
     }

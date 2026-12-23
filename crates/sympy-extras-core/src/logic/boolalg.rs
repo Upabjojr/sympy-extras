@@ -434,6 +434,12 @@ fn get_truthtable(variables: &[Basic], expr: &Basic, constants: &[u8]) -> PolyRe
     }
     let mut res: Vec<Term> = Vec::new();
     for (e, bits) in rows {
+        // the unevaluated parts without variables (Not(True)) evaluated
+        let e: Basic = if is_atom_value(&e) {
+            e
+        } else {
+            crate::core::function::doit(&e)?
+        };
         if !is_atom_value(&e) {
             return Err(PolyError::Type(format!(
                 "the formula {} is not decided by its atoms",
@@ -555,12 +561,17 @@ pub fn simplify_logic(expr: &Basic, form: Option<Form>, force: bool, dontcare: O
 // the normal forms
 // ---------------------------------------------------------------------
 
+/// An unevaluated `~~a` or `~True` (SymPy's `Not` evaluates them).
+fn is_unevaluated_not(e: &Basic) -> bool {
+    matches!(e.head(), Head::Not) && (matches!(e.args()[0].head(), Head::Not) || is_atom_value(&e.args()[0]))
+}
+
 /// SymPy's `And._to_nnf` and `Or._to_nnf`.
 fn lattice_nnf(conjunction: bool, args: &[Basic], simplify: bool) -> PolyResult<Basic> {
     let mut kept: Vec<Basic> = Vec::new();
     let mut seen: HashSet<Basic> = HashSet::new();
     for arg in args {
-        let arg: Basic = if is_literal(arg) {
+        let arg: Basic = if is_literal(arg) && !is_unevaluated_not(arg) {
             arg.clone()
         } else {
             nnf(arg, simplify)?
@@ -586,33 +597,38 @@ fn lattice_nnf(conjunction: bool, args: &[Basic], simplify: bool) -> PolyResult<
     Ok(if conjunction { and_(&kept) } else { or_(&kept) })
 }
 
-/// The `k`-element subsets of `args`, in `itertools.combinations` order.
-fn combinations(args: &[Basic], k: usize) -> Vec<Vec<Basic>> {
-    fn go(args: &[Basic], k: usize, start: usize, current: &mut Vec<Basic>, out: &mut Vec<Vec<Basic>>) {
+/// The `k`-element subsets of `0..n`, in `itertools.combinations` order.
+fn combinations(n: usize, k: usize) -> Vec<Vec<usize>> {
+    fn go(n: usize, k: usize, start: usize, current: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
         if current.len() == k {
             out.push(current.clone());
             return;
         }
-        for i in start..args.len() {
-            current.push(args[i].clone());
-            go(args, k, i + 1, current, out);
+        for i in start..n {
+            current.push(i);
+            go(n, k, i + 1, current, out);
             current.pop();
         }
     }
-    let mut out: Vec<Vec<Basic>> = Vec::new();
-    go(args, k, 0, &mut Vec::new(), &mut out);
+    let mut out: Vec<Vec<usize>> = Vec::new();
+    go(n, k, 0, &mut Vec::new(), &mut out);
     out
 }
 
-/// The clauses of `Xor` (`first = 0`) or of its negation (`first = 1`).
+/// The clauses of `Xor` (`first = 0`) or of its negation (`first = 1`): one
+/// for each choice of an even (odd) number of negated arguments. The choices
+/// are of positions: SymPy chooses arguments and tests membership, which is
+/// wrong for an unevaluated `Xor` with a repeated argument (`Xor(a, a, a)`
+/// became `False`).
 fn xor_clauses(args: &[Basic], first: usize) -> Vec<Basic> {
     let mut clauses: Vec<Basic> = Vec::new();
     let mut i: usize = first;
     while i <= args.len() {
-        for negated in combinations(args, i) {
+        for negated in combinations(args.len(), i) {
             let parts: Vec<Basic> = args
                 .iter()
-                .map(|a| if negated.contains(a) { not_(a) } else { a.clone() })
+                .enumerate()
+                .map(|(k, a)| if negated.contains(&k) { not_(a) } else { a.clone() })
                 .collect();
             clauses.push(or_(&parts));
         }
@@ -628,6 +644,14 @@ fn nnf(expr: &Basic, simplify: bool) -> PolyResult<Basic> {
         Head::And => lattice_nnf(true, args, simplify),
         Head::Or => lattice_nnf(false, args, simplify),
         Head::Not => {
+            if is_unevaluated_not(expr) {
+                let evaluated: Basic = not_(&args[0]);
+                return if is_atom_value(&evaluated) {
+                    Ok(evaluated)
+                } else {
+                    nnf(&evaluated, simplify)
+                };
+            }
             if is_literal(expr) {
                 return Ok(expr.clone());
             }

@@ -7,7 +7,8 @@
 
 #![allow(clippy::mutable_key_type, clippy::type_complexity, clippy::too_many_arguments)]
 
-use std::collections::{BTreeSet, HashMap};
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use crate::core::assumptions::Predicate;
@@ -181,8 +182,23 @@ fn not_looked_into(node: &Basic) -> bool {
     matches!(node.head(), Head::Sum | Head::Product | Head::Integral)
 }
 
+/// Whether `e` has an unevaluated sum, product or integral. Each different
+/// subexpression is looked at once (an expression in radicals repeats a few
+/// large ones many times) (`_unevaluated`).
 fn unevaluated(e: &Basic) -> bool {
-    has_head(e, &not_looked_into)
+    let mut seen: HashSet<Basic> = HashSet::new();
+    let mut stack: Vec<Basic> = vec![e.clone()];
+    while let Some(node) = stack.pop() {
+        if seen.contains(&node) {
+            continue;
+        }
+        if not_looked_into(&node) {
+            return true;
+        }
+        stack.extend(node.args().iter().cloned());
+        seen.insert(node);
+    }
+    false
 }
 
 /// The special points of the parameters in `value` (`special_points`).
@@ -205,7 +221,8 @@ fn special_points_within(
     points_of(&undefined_parts(value, &wanted)?, parameters, assumptions, deadline)
 }
 
-fn point_key(point: &Point) -> String {
+/// The text by which the points are sorted.
+pub(crate) fn point_key(point: &Point) -> String {
     let mut items: Vec<String> = point.iter().map(|(k, v)| format!("({}, {})", k, v)).collect();
     items.sort();
     format!("[{}]", items.join(", "))
@@ -236,7 +253,18 @@ fn points_of(
 /// The expressions at whose zeros a subexpression of `e` is undefined
 /// (`_undefined_parts`).
 pub(crate) fn undefined_parts(e: &Basic, parameters: &BTreeSet<Basic>) -> PolyResult<Vec<Basic>> {
-    fn walk(node: &Basic, parameters: &BTreeSet<Basic>, parts: &mut Vec<Basic>) -> PolyResult<()> {
+    // (each different subexpression is walked once: the parts which a
+    // repeated one gives are listed at its first occurrence, the order of the
+    // parts is that of the walk of the whole tree)
+    fn walk(
+        node: &Basic,
+        parameters: &BTreeSet<Basic>,
+        parts: &mut Vec<Basic>,
+        seen: &mut HashSet<Basic>,
+    ) -> PolyResult<()> {
+        if !seen.insert(node.clone()) {
+            return Ok(());
+        }
         if not_looked_into(node) {
             return Ok(());
         }
@@ -267,12 +295,12 @@ pub(crate) fn undefined_parts(e: &Basic, parameters: &BTreeSet<Basic>) -> PolyRe
             _ => {}
         }
         for a in node.args() {
-            walk(a, parameters, parts)?;
+            walk(a, parameters, parts, seen)?;
         }
         Ok(())
     }
     let mut parts: Vec<Basic> = Vec::new();
-    walk(e, parameters, &mut parts)?;
+    walk(e, parameters, &mut parts, &mut HashSet::new())?;
     Ok(parts)
 }
 
@@ -297,7 +325,67 @@ fn condition_parts(condition: &Basic, parameters: &BTreeSet<Basic>) -> PolyResul
     Ok(parts)
 }
 
+/// The key of the zeros of a part: the part and the parameters.
+type ZerosKey = (Basic, Vec<Basic>);
+
+thread_local! {
+    /// The zeros found inside [`shared_zeros`], `None` outside.
+    static SHARED_ZEROS: RefCell<Option<HashMap<ZerosKey, Vec<Point>>>> = const { RefCell::new(None) };
+}
+
+/// Inside `compute`, the zeros of each part of the candidates are computed
+/// once for all the calls of [`with_special_values`]: for the entries of a
+/// function of a matrix, whose denominators (the differences of the
+/// eigenvalues, in radicals) are the same in every entry (the bug: the
+/// exponential of `[[0, 1, 1], [2, 1, 0], [-1, 2, 1 - a]]` solved them again
+/// for each of its nine entries). Zeros found when the time was up are not
+/// kept (`shared_zeros`).
+pub fn shared_zeros<T>(compute: impl FnOnce() -> T) -> T {
+    /// Forgets the zeros when the outermost call ends.
+    struct Outermost(bool);
+    impl Drop for Outermost {
+        fn drop(&mut self) {
+            if self.0 {
+                SHARED_ZEROS.with(|memo| *memo.borrow_mut() = None);
+            }
+        }
+    }
+    let outermost: bool = SHARED_ZEROS.with(|memo| {
+        let mut memo = memo.borrow_mut();
+        let first: bool = memo.is_none();
+        if first {
+            *memo = Some(HashMap::new());
+        }
+        first
+    });
+    let _guard = Outermost(outermost);
+    compute()
+}
+
+/// The zeros of `part` in the parameters which are points of the parameters
+/// (`_zeros`). Inside [`shared_zeros`] the zeros of a part are computed once.
 fn zeros(part: &Basic, parameters: &BTreeSet<Basic>, deadline: &Deadline) -> PolyResult<Vec<Point>> {
+    let key: ZerosKey = (part.clone(), parameters.iter().cloned().collect());
+    let (shared, known) = SHARED_ZEROS.with(|memo| match memo.borrow().as_ref() {
+        None => (false, None),
+        Some(memo) => (true, memo.get(&key).cloned()),
+    });
+    if let Some(points) = known {
+        return Ok(points);
+    }
+    let found: Vec<Point> = part_zeros(part, parameters, deadline)?;
+    if shared && !deadline.up() {
+        SHARED_ZEROS.with(|memo| {
+            if let Some(memo) = memo.borrow_mut().as_mut() {
+                memo.insert(key, found.clone());
+            }
+        });
+    }
+    Ok(found)
+}
+
+/// The zeros of [`zeros`], computed (`_part_zeros`).
+fn part_zeros(part: &Basic, parameters: &BTreeSet<Basic>, deadline: &Deadline) -> PolyResult<Vec<Point>> {
     let syms: BTreeSet<Basic> = symbols(part);
     if !syms.iter().any(|s| parameters.contains(s)) {
         return Ok(Vec::new());

@@ -344,6 +344,13 @@ fn norm(f: &ExtPoly) -> PolyResult<PolyElement<RationalField>> {
     Ok(target.from_dict(result.terms.iter().map(|(m, c)| (m[1..].to_vec(), c.clone())).collect()))
 }
 
+/// The norm of `f` over `QQ`: the product of its conjugates, the resultant
+/// `Res_y(m(y), f(X, y))` (`m` the minimal polynomial of the generator of the
+/// field) (`ext_norm`).
+pub fn ext_norm(f: &ExtPoly) -> PolyResult<PolyElement<RationalField>> {
+    norm(f)
+}
+
 /// Whether `r` is square-free over `QQ` (`dmp_sqf_p`).
 fn sqf_p(r: &PolyElement<RationalField>) -> bool {
     if r.is_zero() {

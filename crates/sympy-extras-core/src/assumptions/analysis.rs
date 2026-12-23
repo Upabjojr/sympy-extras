@@ -101,12 +101,12 @@ pub fn certified_sign(value: &Basic) -> PolyResult<Option<i32>> {
         }
         // a value computed with a margin over its precision
         let Some(approximation) = crate::core::evalf::numeric_value(value, crate::numeric::dps_to_prec(digits)) else {
-            return Ok(None);
+            break;
         };
         let (re, im) = crate::core::evalf::parts(&approximation);
         let re_r: Rat = super::ivarith::real_to_rat(&re);
         if !super::ivarith::real_to_rat(&im).is_zero() {
-            return Ok(None);
+            break;
         }
         let threshold: Rat = Rat::from_parts(Int::ONE, UBig::from(10u8).pow(digits / 2));
         let magnitude: Rat = if rat_is_negative(&re_r) {
@@ -116,6 +116,15 @@ pub fn certified_sign(value: &Basic) -> PolyResult<Option<i32>> {
         };
         if magnitude > threshold {
             return Ok(Some(if rat_is_negative(&re_r) { -1 } else { 1 }));
+        }
+    }
+    // a hidden zero under a root or a function, which the rounding makes a
+    // small negative or complex number (sqrt((-sqrt(17)/2 - 3/2)**2 -
+    // 13/2 - 3*sqrt(17)/2) + 13/2 + sqrt(17)/2 was undecided): the value
+    // with the zero written 0
+    if let Some(resolved) = crate::numeric::reliable_form(value, p) {
+        if resolved != *value {
+            return certified_sign(&resolved);
         }
     }
     Ok(None)
