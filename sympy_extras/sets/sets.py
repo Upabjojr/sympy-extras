@@ -48,7 +48,7 @@ from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.fuzzy import fuzzy_and, fuzzy_not, fuzzy_or
 from sympy_extras.core.logic import Boolean, BooleanLike, and_, false, not_, or_, to_boolean, true
 from sympy_extras.core.numbers import ComplexInfinity, Float, Infinity, NaN, NegativeInfinity, oo
-from sympy_extras.core.sorting import ClassKey, ordered, total_key
+from sympy_extras.core.sorting import ClassKey, default_sort_key, ordered, total_key
 
 __all__ = ['Set', 'EmptySetClass', 'UniversalSetClass', 'Interval', 'RealsClass', 'FiniteSet', 'Union',
            'Intersection', 'Complement', 'Contains', 'EmptySet', 'UniversalSet', 'Reals', 'interval', 'finite_set',
@@ -765,7 +765,7 @@ class Union(Set):
 
     # PORTED FROM SYMPY: sympy/printing/str.py:StrPrinter._print_LatticeOp
     def _sympystr(self, printer: NodePrinter) -> str:
-        return 'Union(%s)' % ', '.join(printer.doprint(s) for s in sorted(self._sets, key=total_key))
+        return 'Union(%s)' % ', '.join(printer.doprint(s) for s in sorted(self._sets, key=default_sort_key))
 
     @property
     def is_empty(self) -> Truth:
@@ -839,7 +839,7 @@ class Intersection(Set):
 
     # PORTED FROM SYMPY: sympy/printing/str.py:StrPrinter._print_LatticeOp
     def _sympystr(self, printer: NodePrinter) -> str:
-        return 'Intersection(%s)' % ', '.join(printer.doprint(s) for s in sorted(self._sets, key=total_key))
+        return 'Intersection(%s)' % ', '.join(printer.doprint(s) for s in sorted(self._sets, key=default_sort_key))
 
     @property
     def is_finite_set(self) -> Truth:
