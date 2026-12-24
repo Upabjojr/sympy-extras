@@ -261,7 +261,7 @@ fn quadrature_values(
     let mut g = |t: &Real| -> Option<crate::integrals::quadrature::Value> {
         let z = crate::core::evalf::complex(t.clone(), Real::ZERO);
         let found = crate::integrals::evalf::value_at(f, x, z, prec);
-        if found.is_none() && abs_real(t) > far {
+        if found.is_none() && abs_real(t) > far && !crate::integrals::evalf::diverges_at(f, x, t, prec) {
             // an exponential beyond the range of dashu's exponents
             *far_failure = true;
         }

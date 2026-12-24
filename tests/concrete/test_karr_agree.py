@@ -78,3 +78,21 @@ def test_karr(case: int) -> None:
     else:
         expected = _outcome(lambda: karr.karr_sum(f, spec, auto=auto, special_values=special_values))
     assert found == expected
+
+
+def test_build_pisigma_field() -> None:
+    from sympy_extras.functions import factorial, harmonic, sin, sqrt
+    k, j, a = Symbol('k'), Symbol('j'), Symbol('a')
+    cases: list[tuple[Any, list[Any]]] = [
+        (harmonic(k + 1)*factorial(k), []), (Sum(1/j, (j, 1, k)) + harmonic(k), []),
+        (factorial(k + 1) + factorial(k), []), (harmonic(k + 2) - harmonic(k), []), (2**k + 4**k, []),
+        (1/(k + a), []), (a**k*k, []), (1/k, [harmonic(k)]), (k*harmonic(k), [harmonic(k, 2)]), (k**2 + 1, []),
+        (sin(k), []), (sqrt(k), [])]
+    for f, extensions in cases:
+        def expected() -> Any:
+            field, element = karr.build_pisigma_field(f, k, extensions)
+            rules = {e.symbol: e.expr for e in field.extensions}
+            return core.Tuple(field.to_expr(element), *[
+                core.Tuple(Symbol(e.kind), e.expr, e.value.xreplace(rules)) for e in field.extensions])
+        got = _outcome(lambda: rc.logic_call('build_pisigma_field', [f, k] + extensions))
+        assert got == _outcome(expected), (f, extensions)

@@ -1907,7 +1907,9 @@ class MeijerG(Expr):
                 raise NotImplementedError('Derivative not expressible as G-function?')
 
         def count(e: Expr) -> int:
-            # range(n) in SymPy: an integer
+            # range(n) in SymPy: an integer (not SymPy's, which simplifies the difference for the pairs
+            # only: the parameters sin(a)**2 and -cos(a)**2 raised TypeError)
+            e = simplify(e)
             if not isinstance(e, Integer):
                 raise TypeError('%s cannot be interpreted as an integer' % (e,))
             return int(e)

@@ -22,6 +22,8 @@ remove public functions. Breaking changes are listed here when they happen.
   (`TypeError`); `gegenbauer(n, a, x)` at a pole and `floor` or `ceiling` of an
   infinite value stay unevaluated (`ValueError`).
 - `ratsimp` of an expression with `zoo` did not end.
+- The derivative of `meijerg` in a parameter raised `TypeError` when two others differ
+  by an integer only after `simplify` (`sin(a)**2` and `-cos(a)**2`).
 
 ### Removed (`UnevaluatedExpr`)
 

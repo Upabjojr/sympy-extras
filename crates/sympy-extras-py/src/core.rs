@@ -7065,6 +7065,40 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 (0..count).map(|_| Basic::integer(rng.randint(lo, hi).into())).collect(),
             )
         }
+        "pyrandom_sequences" => {
+            // seed, n, k -> Tuple(shuffle(0..n), sample(0..n, k), choice(0..n), uniform(-1, 3))
+            use sympy_extras_core::random::PyRandom;
+            let seed = a[0]
+                .as_rational()
+                .ok_or_else(|| pyo3::exceptions::PyTypeError::new_err("a seed"))?;
+            let mut rng: PyRandom = PyRandom::from_int(seed.numerator());
+            let size = |b: &Basic| {
+                b.as_rational()
+                    .and_then(|v| i64::try_from(v.numerator()).ok())
+                    .unwrap_or(0)
+            };
+            let list = |v: &[i64]| Basic::new(Head::Tuple, v.iter().map(|i| Basic::int(*i)).collect());
+            let mut items: Vec<i64> = (0..size(&a[1])).collect();
+            rng.shuffle(&mut items);
+            let sampled: Vec<i64> = rng.sample(&items, size(&a[2]) as usize).ok_or_else(|| {
+                pyo3::exceptions::PyValueError::new_err("Sample larger than population or is negative")
+            })?;
+            let chosen: i64 = *rng
+                .choice(&items)
+                .ok_or_else(|| pyo3::exceptions::PyIndexError::new_err("Cannot choose from an empty sequence"))?;
+            let u: f64 = rng.uniform(-1.0, 3.0);
+            let exact = sympy_extras_core::numbers::Rat::try_from(u)
+                .map_err(|_| pyo3::exceptions::PyValueError::new_err("a finite float"))?;
+            Basic::new(
+                Head::Tuple,
+                vec![
+                    list(&items),
+                    list(&sampled),
+                    Basic::int(chosen),
+                    Basic::from_rational(exact),
+                ],
+            )
+        }
         "puiseux_expansions" => {
             // F, x, y, point, order, Tuple(domain minpoly), domain alpha -> Tuple(Tuple(ramification,
             // conjugates, series as expr, Tuple(field minpoly), field alpha, order or false, Tuple(scale)))
@@ -8178,6 +8212,36 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     .map_err(e)?
                     .unwrap_or_else(none),
             }
+        }
+        "build_pisigma_field" => {
+            // f, k, extensions... -> Tuple(element, Tuple(kind, sequence, value), ...), the generators
+            // written as their sequences
+            use sympy_extras_core::concrete::karr::{build_pisigma_field, BuiltField};
+            use sympy_extras_core::concrete::pisigma::{Extension, Kind};
+            let (shown, extensions): (Basic, Vec<Extension>) =
+                match build_pisigma_field(&a[0], &a[1], &a[2..]).map_err(e)? {
+                    BuiltField::Rational(field, g) => (field.to_expr(&g, true, false).map_err(e)?, field.extensions),
+                    BuiltField::Parametric(field, g) => (field.to_expr(&g, true, false).map_err(e)?, field.extensions),
+                };
+            #[allow(clippy::mutable_key_type)]
+            let rules: std::collections::HashMap<Basic, Basic> =
+                extensions.iter().map(|x| (x.symbol.clone(), x.expr.clone())).collect();
+            let mut out: Vec<Basic> = vec![shown];
+            for x in &extensions {
+                let kind: &str = match x.kind {
+                    Kind::Pi => "pi",
+                    Kind::Sigma => "sigma",
+                };
+                out.push(Basic::new(
+                    Head::Tuple,
+                    vec![
+                        sympy_extras_core::core::Symbol::new(kind, &[]).0,
+                        x.expr.clone(),
+                        x.value.xreplace(&rules),
+                    ],
+                ));
+            }
+            Basic::new(Head::Tuple, out)
         }
         "rational" => {
             // (abramov_decomposition, f, k) -> Tuple(g, h); (rational_sum, f, k, a, b, special | nospecial);

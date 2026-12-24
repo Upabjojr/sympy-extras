@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use crate::concrete::pisigma::{Constants, Kind, PiSigmaElement, PiSigmaField};
+use crate::concrete::pisigma::{Constants, Kind, ParametricConstants, PiSigmaElement, PiSigmaField, RationalConstants};
 use crate::concrete::sum_checks::{
     sum_of_zero_powers, with_cases_at_zero_powers, with_pole_cases, with_range_condition, zero_powers,
 };
@@ -507,6 +507,53 @@ pub(crate) fn with_field<W: WithField>(k: &Basic, params: &[Basic], w: &W) -> Po
             known: Vec::new(),
         })
     }
+}
+
+/// A field built for an expression and the element equal to it, over the
+/// rationals or over the rational functions of the parameters.
+pub enum BuiltField {
+    Rational(PiSigmaField<RationalConstants>, PiSigmaElement),
+    Parametric(PiSigmaField<ParametricConstants>, PiSigmaElement),
+}
+
+fn built<Cs: Constants>(
+    mut builder: Builder<Cs>,
+    f: &Basic,
+    extensions: &[Basic],
+) -> PolyResult<(PiSigmaField<Cs>, PiSigmaElement)> {
+    for e in extensions {
+        builder.convert(e)?;
+    }
+    let element: PiSigmaElement = builder.convert(f)?;
+    Ok((builder.field, element))
+}
+
+/// A ΠΣ-field containing `f` and the `extensions`, and the element of the
+/// field equal to `f`; the symbols other than `k` are parameters
+/// (`build_pisigma_field`).
+pub fn build_pisigma_field(f: &Basic, k: &Basic, extensions: &[Basic]) -> PolyResult<BuiltField> {
+    if !k.is_symbol() {
+        return Err(PolyError::Type(format!("{} is not a symbol", k)));
+    }
+    let params: Vec<Basic> = parameters_of(f, k, extensions);
+    if params.is_empty() {
+        let field = crate::concrete::pisigma::rational_pisigma_field(k)?;
+        let builder = Builder {
+            k: k.clone(),
+            field,
+            known: Vec::new(),
+        };
+        let (field, element) = built(builder, f, extensions)?;
+        return Ok(BuiltField::Rational(field, element));
+    }
+    let field = crate::concrete::pisigma::parametric_pisigma_field(k, &params)?;
+    let builder = Builder {
+        k: k.clone(),
+        field,
+        known: Vec::new(),
+    };
+    let (field, element) = built(builder, f, extensions)?;
+    Ok(BuiltField::Parametric(field, element))
 }
 
 fn parameters_of(f: &Basic, k: &Basic, extensions: &[Basic]) -> Vec<Basic> {

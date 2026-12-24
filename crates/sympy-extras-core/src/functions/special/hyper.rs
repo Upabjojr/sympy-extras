@@ -15,9 +15,7 @@
 //! for a moderate argument, `p = q + 1` for `|z| < 3/4`, a terminating
 //! series), `meijerg` by Slater's theorem (mpmath's `meijerg` and
 //! `hypercomb`: the parameters perturbed at poles); mpmath's continuations
-//! elsewhere. Not here: `hyperexpand`, and the `simplify` of the
-//! parameter differences (`sub` only: the differences of polynomial
-//! parameters are already canonical).
+//! elsewhere.
 
 // PORTED FROM SYMPY: sympy/functions/special/hyper.py (hyper, meijerg, _prep_tuple,
 // TupleParametersBase._eval_derivative, meijerg.nu, delta, get_period, appellf1)
@@ -859,6 +857,10 @@ pub fn meijerg_derivative_in_argument(e: &Basic) -> PolyResult<Basic> {
     Ok(Basic::zero())
 }
 
+fn simplified(e: &Basic) -> PolyResult<Basic> {
+    crate::simplify::simplify::simplify(e, &crate::simplify::simplify::Options::default())
+}
+
 /// The derivative in the parameter `idx` (over `an`, `aother`, `bm`,
 /// `bother`), when the other parameters pair up by integer differences;
 /// `NotImplemented` otherwise.
@@ -888,7 +890,7 @@ fn diff_wrt_parameter(e: &Basic, idx: usize) -> PolyResult<Basic> {
         while let Some(x) = l1.pop() {
             let mut found: Option<usize> = None;
             for (i, y) in l2.iter().enumerate() {
-                let r: Basic = modulo(&sub(&x, y)?, &Basic::one())?;
+                let r: Basic = modulo(&simplified(&sub(&x, y)?)?, &Basic::one())?;
                 if r.is_number_class() && r == Basic::zero() {
                     found = Some(i);
                     break;
@@ -910,6 +912,7 @@ fn diff_wrt_parameter(e: &Basic, idx: usize) -> PolyResult<Basic> {
         }
     }
     let count = |d: &Basic| -> PolyResult<i64> {
+        let d: &Basic = &simplified(d)?;
         integer_of(d)
             .filter(|_| is_integer_node(d))
             .and_then(|v| i64::try_from(&v).ok())

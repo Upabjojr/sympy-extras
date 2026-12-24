@@ -34,12 +34,280 @@ pub fn binding_active(e: &Basic) -> bool {
     })
 }
 
-/// `e` at `x = z` (`_numeric_function(e, x)(z)`).
+/// `e` at `x = z` (`_numeric_function(e, x)(z)`). At a real node where an
+/// exponential would leave the exponents of dashu's floats (its infinity
+/// panics in the next operation) the value is found through logarithms.
 pub fn value_at(e: &Basic, x: &Basic, z: Complex, prec: usize) -> Option<Complex> {
+    let (t, im) = parts(&z);
+    // (below 8 only an exponential of an exponential or of a high power is too large)
+    if !is_zero(&im) || fastlog(&t) <= 3 || exponentials_fit(e, x, &t) {
+        return plain_value_at(e, x, z, prec);
+    }
+    match far_value(e, x, &t, prec) {
+        Some(Far::Plain(v)) => Some(complex(v, Real::ZERO)),
+        _ => None,
+    }
+}
+
+fn plain_value_at(e: &Basic, x: &Basic, z: Complex, prec: usize) -> Option<Complex> {
     BINDINGS.with(|b| b.borrow_mut().push((x.clone(), z)));
     let found: Option<Complex> = numeric_value(e, prec);
     BINDINGS.with(|b| b.borrow_mut().pop());
     found
+}
+
+/// The bits of an argument whose exponential dashu can hold (its
+/// exponents have 63 bits).
+const EXPONENT_BITS: i64 = 55;
+
+/// Whether the exponential, hyperbolic and trigonometric functions of `e`
+/// have arguments at `x = t` whose exponentials are floats.
+fn exponentials_fit(e: &Basic, x: &Basic, t: &Real) -> bool {
+    if e.args().is_empty() {
+        return true;
+    }
+    // the inner ones first: an argument is evaluated when its own exponentials fit
+    e.args().iter().all(|a| !a.has(x) || exponentials_fit(a, x, t)) && {
+        let Some((argument, real_part)) = exponent_of(e) else {
+            return true;
+        };
+        if !argument.has(x) {
+            return true;
+        }
+        match plain_value_at(argument, x, complex(t.clone(), Real::ZERO), 64) {
+            None => true,
+            Some(v) => {
+                let (re, im) = parts(&v);
+                let size: &Real = if real_part { &re } else { &im };
+                size.repr().is_finite() && fastlog(size) < EXPONENT_BITS
+            }
+        }
+    }
+}
+
+/// The argument whose real part (`true`) or imaginary part is an exponent
+/// of the value of the node `e`.
+fn exponent_of(e: &Basic) -> Option<(&Basic, bool)> {
+    match e.head() {
+        Head::Pow if matches!(e.args()[0].head(), Head::Exp1) => Some((&e.args()[1], true)),
+        Head::Function(
+            Function::Exp
+            | Function::Sinh
+            | Function::Cosh
+            | Function::Tanh
+            | Function::Coth
+            | Function::Sech
+            | Function::Csch,
+        ) => Some((&e.args()[0], true)),
+        Head::Function(
+            Function::Sin | Function::Cos | Function::Tan | Function::Cot | Function::Sec | Function::Csc,
+        ) => Some((&e.args()[0], false)),
+        _ => None,
+    }
+}
+
+/// A value, the exponent of its float possibly beyond a machine word
+/// (mpmath's are unbounded): `exp(2**70)` is kept by its logarithm.
+enum Far {
+    Plain(Real),
+    /// A value of modulus `exp(log)`: positive, negative or (`None`) not
+    /// real, its argument not kept.
+    Scaled {
+        negative: Option<bool>,
+        log: Real,
+    },
+}
+
+/// Whether the value of `e` at `x = t` is known to be beyond every float:
+/// the integrand does not decrease, and no quadrature is trusted (the
+/// Python has huge values there which do not agree).
+pub fn diverges_at(e: &Basic, x: &Basic, t: &Real, prec: usize) -> bool {
+    matches!(far_value(e, x, t, prec), Some(Far::Scaled { log, .. }) if log > real(1 << 20, prec))
+}
+
+/// `e` at `x = t`: a value below `exp(-2**20)/t**4` is 0 next to every
+/// weight of the rules.
+fn far_value(e: &Basic, x: &Basic, t: &Real, prec: usize) -> Option<Far> {
+    let found: Far = far(e, x, t, prec)?;
+    if let Far::Scaled { log, .. } = &found {
+        let size: Real = abs(t) + real(1, prec);
+        if *log < -(real(1 << 20, prec) + real(4, prec) * size.ln()) {
+            return Some(Far::Plain(Real::ZERO));
+        }
+    }
+    Some(found)
+}
+
+fn abs(r: &Real) -> Real {
+    if *r < Real::ZERO {
+        -r.clone()
+    } else {
+        r.clone()
+    }
+}
+
+/// The sign and the logarithm of the absolute value, `None` for 0.
+fn sign_and_log(v: &Far, prec: usize) -> Option<(Option<bool>, Real)> {
+    match v {
+        Far::Plain(r) if is_zero(r) => None,
+        Far::Plain(r) => Some((Some(*r < Real::ZERO), abs(r).with_precision(prec).value().ln())),
+        Far::Scaled { negative, log } => Some((*negative, log.clone())),
+    }
+}
+
+fn plain_far(e: &Basic, x: &Basic, t: &Real, prec: usize) -> Option<Far> {
+    let (re, im) = parts(&plain_value_at(e, x, complex(t.clone(), Real::ZERO), prec)?);
+    if !re.repr().is_finite() || !im.repr().is_finite() {
+        return None;
+    }
+    if is_zero(&im) {
+        return Some(Far::Plain(re));
+    }
+    let square: Real = (&re * &re + &im * &im).with_precision(prec).value();
+    Some(Far::Scaled {
+        negative: None,
+        log: square.ln() / real(2, prec),
+    })
+}
+
+fn far(e: &Basic, x: &Basic, t: &Real, prec: usize) -> Option<Far> {
+    if exponentials_fit(e, x, t) {
+        return plain_far(e, x, t, prec);
+    }
+    let args: &[Basic] = e.args();
+    match e.head() {
+        Head::Mul => {
+            let mut sign: Option<bool> = Some(false);
+            let mut log: Real = real(0, prec);
+            let mut vanishes: bool = false;
+            for a in args {
+                match sign_and_log(&far(a, x, t, prec)?, prec) {
+                    None => vanishes = true,
+                    Some((s, l)) => {
+                        sign = sign.zip(s).map(|(a, b)| a ^ b);
+                        log += l;
+                    }
+                }
+            }
+            Some(if vanishes {
+                Far::Plain(Real::ZERO)
+            } else {
+                Far::Scaled { negative: sign, log }
+            })
+        }
+        Head::Add => {
+            // the largest term, the others below its last bit
+            let mut terms: Vec<(Option<bool>, Real)> = Vec::new();
+            for a in args {
+                terms.extend(sign_and_log(&far(a, x, t, prec)?, prec));
+            }
+            let mut at: usize = 0;
+            for (i, (_, l)) in terms.iter().enumerate() {
+                if *l > terms[at].1 {
+                    at = i;
+                }
+            }
+            let (negative, log) = terms.get(at)?.clone();
+            let below: Real = &log - real(prec as i64 + 64, prec);
+            if terms.iter().enumerate().any(|(i, (_, l))| i != at && *l > below) {
+                return None;
+            }
+            Some(Far::Scaled { negative, log })
+        }
+        Head::Pow if matches!(args[0].head(), Head::Exp1) => far_exp(&args[1], x, t, prec),
+        Head::Function(Function::Exp) => far_exp(&args[0], x, t, prec),
+        Head::Pow => {
+            let n: &Rat = args[1].as_rational()?;
+            let Some((negative, log)) = sign_and_log(&far(&args[0], x, t, prec)?, prec) else {
+                // a base which vanishes: 0**n, infinite for a negative n
+                return (*n > Rat::ZERO).then_some(Far::Plain(Real::ZERO));
+            };
+            let whole: bool = n.is_int();
+            let odd: bool = whole && (n.numerator() % Int::from(2)) != Int::ZERO;
+            Some(Far::Scaled {
+                negative: negative.and_then(|below| match below {
+                    true if !whole => None,
+                    below => Some(below && odd),
+                }),
+                log: log * crate::core::evalf::real_rat(n, prec),
+            })
+        }
+        Head::Function(Function::Log) if args.len() == 1 => match far(&args[0], x, t, prec)? {
+            Far::Scaled {
+                negative: Some(false),
+                log,
+            } => Some(Far::Plain(log)),
+            Far::Plain(v) => far_function(e, &v, prec),
+            Far::Scaled { .. } => None,
+        },
+        Head::Function(f) if args.len() == 1 => {
+            let v: Real = match far(&args[0], x, t, prec)? {
+                Far::Plain(v) => v,
+                Far::Scaled { .. } => return None,
+            };
+            let hyperbolic: bool = matches!(
+                f,
+                Function::Sinh | Function::Cosh | Function::Tanh | Function::Coth | Function::Sech | Function::Csch
+            );
+            if !hyperbolic || fastlog(&v) < EXPONENT_BITS {
+                return far_function(e, &v, prec);
+            }
+            // the exponential of the absolute value alone
+            let below: bool = v < Real::ZERO;
+            let log: Real = abs(&v) - real(2, prec).ln();
+            Some(match f {
+                Function::Cosh => Far::Scaled {
+                    negative: Some(false),
+                    log,
+                },
+                Function::Sinh => Far::Scaled {
+                    negative: Some(below),
+                    log,
+                },
+                Function::Sech => Far::Scaled {
+                    negative: Some(false),
+                    log: -log,
+                },
+                Function::Csch => Far::Scaled {
+                    negative: Some(below),
+                    log: -log,
+                },
+                _ => Far::Plain(real(if below { -1 } else { 1 }, prec)),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// The function of one argument `e` at the value `v` of its argument.
+fn far_function(e: &Basic, v: &Real, prec: usize) -> Option<Far> {
+    let u: Basic = crate::core::symbol::Dummy::new("u", &[]).0;
+    plain_far(&Basic::new(e.head().clone(), vec![u.clone()]), &u, v, prec)
+}
+
+/// `exp(argument)` at `x = t`.
+fn far_exp(argument: &Basic, x: &Basic, t: &Real, prec: usize) -> Option<Far> {
+    if exponentials_fit(argument, x, t) {
+        let (re, im) = parts(&plain_value_at(argument, x, complex(t.clone(), Real::ZERO), prec)?);
+        return (re.repr().is_finite() && im.repr().is_finite()).then(|| Far::Scaled {
+            negative: is_zero(&im).then_some(false),
+            log: re,
+        });
+    }
+    match far(argument, x, t, prec)? {
+        Far::Plain(log) => Some(Far::Scaled {
+            negative: Some(false),
+            log,
+        }),
+        // exp(-exp(L)) for a large L
+        Far::Scaled {
+            negative: Some(true),
+            log,
+        } if log > real(40, prec) => Some(Far::Plain(Real::ZERO)),
+        // exp(+-exp(-L)): 1 to the last bit
+        Far::Scaled { log, .. } if log < real(-(prec as i64) - 64, prec) => Some(Far::Plain(real(1, prec))),
+        Far::Scaled { .. } => None,
+    }
 }
 
 const MINUS_INF: i64 = -1_000_000_000;

@@ -332,6 +332,65 @@ impl PyRandom {
     pub fn randint(&mut self, a: i64, b: i64) -> i64 {
         a + self.randbelow((b - a + 1) as u64) as i64
     }
+
+    /// `uniform(a, b)`.
+    pub fn uniform(&mut self, a: f64, b: f64) -> f64 {
+        a + (b - a) * self.random()
+    }
+
+    /// `choice(items)`, `None` of no item (Python's `IndexError`).
+    pub fn choice<'a, T>(&mut self, items: &'a [T]) -> Option<&'a T> {
+        if items.is_empty() {
+            return None;
+        }
+        Some(&items[self.randbelow(items.len() as u64) as usize])
+    }
+
+    /// `shuffle(items)`, in place.
+    pub fn shuffle<T>(&mut self, items: &mut [T]) {
+        for i in (1..items.len()).rev() {
+            let j: usize = self.randbelow(i as u64 + 1) as usize;
+            items.swap(i, j);
+        }
+    }
+
+    /// `sample(items, k)`: `k` of the items without repetition, `None` when
+    /// there are fewer (Python's `ValueError`).
+    pub fn sample<T: Clone>(&mut self, items: &[T], k: usize) -> Option<Vec<T>> {
+        let n: usize = items.len();
+        if k > n {
+            return None;
+        }
+        // Python keeps a pool of the items below the size of a set of k
+        let mut set_size: usize = 21;
+        if k > 5 {
+            let mut table: usize = 1;
+            while table < 3 * k {
+                table *= 4;
+            }
+            set_size += table;
+        }
+        let mut result: Vec<T> = Vec::with_capacity(k);
+        if n <= set_size {
+            let mut pool: Vec<T> = items.to_vec();
+            for i in 0..k {
+                let j: usize = self.randbelow((n - i) as u64) as usize;
+                result.push(pool[j].clone());
+                pool[j] = pool[n - i - 1].clone();
+            }
+            return Some(result);
+        }
+        let mut selected: std::collections::HashSet<usize> = std::collections::HashSet::new();
+        for _ in 0..k {
+            let mut j: usize = self.randbelow(n as u64) as usize;
+            while selected.contains(&j) {
+                j = self.randbelow(n as u64) as usize;
+            }
+            selected.insert(j);
+            result.push(items[j].clone());
+        }
+        Some(result)
+    }
 }
 
 #[cfg(test)]

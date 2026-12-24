@@ -51,6 +51,16 @@ def test_integral(case: tuple[str, str, str]) -> None:
     assert rust == outcome(lambda: recognize_integral(f, (x, a, b)))
 
 
+def test_far_nodes_of_an_infinite_range() -> None:
+    # exp(t) at the far nodes is beyond the exponents of Rust's floats: these were refused, or panicked
+    for text in ('x/(exp(x) - 1)', 'x**2/(exp(x) + 1)', 'x**3/(exp(x) - 1)', 'exp(-x)/(1 + exp(-2*x))',
+                 'x*exp(x)/(exp(x) + 1)**2', 'exp(x)', '1/cosh(x)', 'tanh(x)*exp(-x)',
+                 'exp(x)/(exp(2*x) + 1)', 'log(1 + exp(-x))'):
+        args = [Symbol('integral'), parse(text), x, Integer(0), parse('oo'), Integer(30)]
+        expected = outcome(lambda: recognize_integral(parse(text), (x, Integer(0), parse('oo'))))
+        assert outcome(lambda: rc.logic_call('recognize', args)) == expected, text
+
+
 @pytest.mark.parametrize('case', CONSTANTS)
 def test_constant(case: str) -> None:
     e = parse(case)

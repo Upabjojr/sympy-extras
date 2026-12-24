@@ -405,3 +405,22 @@ def test_constants_of_integer_excess_agree() -> None:
             continue
         py = str(_excess_zero_constant(ap, bq)).replace('None', 'NONE')
         assert str(rc.logic_call('hyper_excess_zero_constant', [Tuple(*ap), Tuple(*bq)])) == py, (ap, bq)
+
+
+def test_derivative_in_a_parameter_with_simplified_differences(rust: Any) -> None:
+    from sympy_extras.core import Integer, Rational, symbols
+    from sympy_extras.functions import cos, sin
+    from sympy_extras.functions.special import hyper as hy
+    rc = load("sympy_extras_rs.core")
+    a, x, z = symbols('a x z')
+    s, c = sin(a)**2, cos(a)**2
+    for args in [([x], [s], [-c], []), ([x], [1 - c], [s], []), ([x], [s + c + 1], [Integer(0)], []),
+                 ([x], [s], [c], [])]:
+        e = hy.meijerg(*args, z)
+        assert outcome(lambda: rc.diff(e, (x, 1))) == outcome(lambda: e.diff(x)), e
+    # the same function with the parameters written plainly
+    point = {a: Integer(1), x: Rational(1, 3), z: Rational(1, 5)}
+    found = hy.meijerg([x], [s], [-c], [], z).diff(x)
+    plain = hy.meijerg([x], [1 - c], [-c], [], z).diff(x)
+    difference = (found - plain).subs(point).evalf(20)
+    assert abs(complex(difference)) < 1e-12

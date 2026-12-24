@@ -4,7 +4,7 @@ from __future__ import annotations
 import mpmath
 import pytest
 
-from sympy_extras.core import I, Integer, Rational
+from sympy_extras.core import I, Integer, Rational, Symbol
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr
 from sympy_extras.functions import assoc_legendre, gegenbauer
@@ -61,3 +61,16 @@ def test_orthogonal_functions() -> None:
     for n, a in ((Rational(-1, 2), Rational(-41, 4)), (Rational(1, 3), Rational(-5, 3))):
         e = gegenbauer(n, a, Rational(-1, 2))
         assert numeric_value(e, 80) is None and e.evalf() == e
+
+
+def test_derivative_of_meijerg_with_simplified_differences() -> None:
+    # sin(a)**2 - (-cos(a)**2) is 1 after simplify only: TypeError
+    from sympy_extras.functions import cos, log, sin
+    from sympy_extras.functions.special.hyper import meijerg
+    a, x, z = Symbol('a'), Symbol('x'), Symbol('z')
+    s, c = sin(a)**2, -cos(a)**2
+    e = meijerg([x], [s], [c], [], z)
+    assert e.diff(x) == log(z)*e + meijerg([x], [s, c + 1], [c, c], [], z)
+    # the finite differences of mpmath.meijerg at a = 1, x = 1/3, z = 1/5
+    value = e.diff(x).subs({a: Integer(1), x: Rational(1, 3), z: Rational(1, 5)}).evalf(15)
+    assert abs(complex(value) - 10.465173948396) < 1e-10
