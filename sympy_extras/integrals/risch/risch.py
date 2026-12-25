@@ -3100,6 +3100,32 @@ def risch_integrate(f: Expr, x: Symbol, extension: Optional[DifferentialExtensio
     return add(result, i)
 
 
+def _joined_exponentials(f: Expr, x: Symbol) -> Expr:
+    """``f`` with the exponentials and the powers ``b**u`` of a positive
+    number ``b`` of each product joined into one exponential:
+    ``2**x*exp(x)`` is ``exp(x*(1 + log(2)))``, one monomial, where the
+    exponents ``x*log(2)`` and ``x`` are two whose ratio is not rational
+    (not implemented)."""
+    terms: list[Expr] = []
+    for term in Add.make_args(expand(f)):
+        exponents: list[Expr] = []
+        others: list[Expr] = []
+        for factor in Mul.make_args(term):
+            if isinstance(factor, Exp) and factor.has(x):
+                exponents.append(as_expr(factor.args[0]))
+            elif isinstance(factor, Pow) and factor.exp.has(x) and factor.base.is_number \
+                    and factor.base.is_positive is True:
+                exponents.append(factor.exp*log(factor.base))
+            else:
+                others.append(as_expr(factor))
+        if len(exponents) < 2:
+            terms.append(as_expr(term))
+            continue
+        by_power = add(*exponents).expand().collect(x)
+        terms.append(mul(*others, exp(as_expr(by_power))))
+    return add(*terms)
+
+
 def risch_integrate_separate(f: Expr, x: Symbol, extension: Optional[DifferentialExtension] = None,
         handle_first: str = 'log', rewrite_complex: Optional[bool] = None,
         conds: str = 'piecewise') -> tuple[Expr, Expr]:
@@ -3122,8 +3148,14 @@ def risch_integrate_separate(f: Expr, x: Symbol, extension: Optional[Differentia
             rest = NonElementaryIntegral(f, x) if exact == _ZERO else \
                 NonElementaryIntegral(_floated(rest.function), x)
         return (_floated(exact), rest)
-    DE = extension or DifferentialExtension(f, x, handle_first=handle_first,
-            dummy=True, rewrite_complex=rewrite_complex)
+    try:
+        DE = extension or DifferentialExtension(f, x, handle_first=handle_first,
+                dummy=True, rewrite_complex=rewrite_complex)
+    except NotImplementedError:
+        joined = _joined_exponentials(f, x)
+        if joined == f:
+            raise
+        return risch_integrate_separate(joined, x, extension, handle_first, rewrite_complex, conds)
     fa, fd = DE.fa, DE.fd
 
     result: Expr = _ZERO

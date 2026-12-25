@@ -8,6 +8,20 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (integrals and partial fractions: #75 and #77)
+
+- The integral of a pole of even order with symbols in the range has all its
+  cases: `1/x**2` over `(a, b)` was unevaluated for `a < 0 < b`, where it is `oo`.
+- A divergent integral over `(0, b)` has the sign of the orientation: `1/x**2`
+  over `(0, b)` was `oo` for every real `b`, and is `-oo` for `b < 0` and 0 for
+  `b = 0`.
+- `1/((x - a)*(x - b))` over `(0, 1)` was `nan` at `a = b = 2`: it has a case
+  `Eq(a, b)`.
+- `risch_integrate` joins `2**x*exp(x)*exp(x/2 + 1)` into one exponential
+  (`NotImplementedError`).
+- `apart`, also with `full=True`, of fractions with parameters and algebraic
+  numbers together: `1/((x**2 + a)*(x - I))`.
+
 ### Fixed (equations left unsolved, from the lists reported to SymPy)
 
 - `solveset` solves equations of two exponentials with different bases

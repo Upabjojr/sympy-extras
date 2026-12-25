@@ -153,7 +153,7 @@ from sympy_extras.functions.elementary.hyperbolic import (Acosh, Acoth, Acsch, A
                                                           Sech, Sinh, Tanh)
 from sympy_extras.functions.elementary.integers import Ceiling, Floor, Frac, floor
 from sympy_extras.functions.elementary.miscellaneous import Max, Min
-from sympy_extras.functions.elementary.piecewise import ExprCondPair, Piecewise, piecewise_fold
+from sympy_extras.functions.elementary.piecewise import ExprCondPair, Piecewise, piecewise, piecewise_fold
 from sympy_extras.functions.elementary.trigonometric import (Asin, Atan, Cos, Cot, Csc, Sec, Sin, Tan, asin, cos,
                                                              sin, tan)
 from sympy_extras.functions.special.delta_functions import DiracDelta, Heaviside
@@ -382,6 +382,16 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
     x, a, b = limits[0], to_expr(limits[1]), to_expr(limits[2])
     f_ = to_expr(f)
     assumptions = _listed_assumptions(assumptions)
+    plain = not (principal_value or finite_part or regularize) and summability is None and conds == 'piecewise'
+    if plain:
+        pole = _even_pole(f_, x, a, b, assumptions)
+        if pole is not None:
+            return pole
+        oriented = _divergent_by_orientation(f_, x, a, b, assumptions, lambda statements: definite_integral(
+            f, limits, statements, conds, recognize, principal_value, finite_part, numeric, digits, regularize,
+            summability, special_values))
+        if oriented is not None:
+            return oriented
     started = clock()
     open_cells: list[Boolean] = []
     settled: list[Boolean] = []
@@ -481,6 +491,87 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
     result = with_kernel_values(result, [f_, a, b], parameters, assumptions, at_kernel,
                                 lambda at: defined_problem(at[0], [x]) and not any(e.has(nan, zoo) for e in at[1:]))
     return _with_open_cases(_exhausted_by_points(result, assumptions), open_cells)
+
+
+def _even_pole(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions) -> Optional[Expr]:
+    """The integral of ``k*(x - c)**(-2*m)`` over ``(a, b)`` with symbols
+    in ``a``, ``b`` or ``c``, with all its cases: the antiderivative where
+    the pole is outside, ``oo`` (for ``k > 0``) where it is in the range,
+    the opposite over a reversed range (the bug: ``1/x**2`` over ``(a, b)``
+    was unevaluated for ``a < 0 < b``, and ``oo`` over ``(0, b)`` for ``b <
+    0`` too). ``None`` for another integrand, a ``k`` whose sign is not
+    that of a number, or symbols which are not real."""
+    k, power = f.as_independent(x, as_Add=False)
+    if not isinstance(power, Pow) or not isinstance(power.exp, Integer) or power.exp.p >= 0 or power.exp.p % 2 \
+            or not k.is_number or k.is_real is not True or k == S.Zero:
+        return None
+    slope = power.base.diff(x)
+    if not slope.is_number or slope.is_real is not True or slope == S.Zero:
+        return None
+    if a in (oo, -oo) or b in (oo, -oo):
+        return None
+    c = expand(-_subs(power.base, x, S.Zero) / slope)
+    if not (a.free_symbols | b.free_symbols | c.free_symbols) or any(e.has(I, nan, zoo) for e in (a, b, c)):
+        return None
+    symbols = sorted(a.free_symbols | b.free_symbols | c.free_symbols, key=lambda s: s.name)
+    if any(isinstance(s, Symbol) and s.is_extended_real is False for s in symbols):
+        return None
+    value = f * (x - c) / (power.exp + 1)
+    outside = _subs(value, x, b) - _subs(value, x, a)
+    infinity = oo if _is(k > 0) else -oo
+    cases = [(S.Zero, eq(a, b)),
+             (together(outside), or_(and_(lt(c, a), lt(c, b)), and_(gt(c, a), gt(c, b)))),
+             (infinity, and_(lt(a, b), le(a, c), le(c, b))),
+             (-infinity, and_(lt(b, a), le(b, c), le(c, a)))]
+    kept: list[tuple[Expr, Boolean]] = []
+    for value_, condition in cases:
+        if condition is false:
+            continue
+        statement = condition
+        verdict = attempt(lambda: ask(statement, assumptions), 2.0, native=True)
+        if verdict is True:
+            kept.append((value_, true))
+            break
+        if verdict is None:
+            kept.append((value_, condition))
+    if not kept:
+        return None
+    if kept[-1][1] is not true:
+        real = [element(s, Reals) for s in symbols]
+        if all(ask(statement, assumptions) is True for statement in real):
+            # (the cases are all there are for real symbols)
+            kept[-1] = (kept[-1][0], true)
+        else:
+            kept.append((Integral(f, x, a, b), true))
+    return piecewise(*kept)
+
+
+def _divergent_by_orientation(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions,
+                              compute: Callable[[Assumptions], Expr]) -> Optional[Expr]:
+    """The integral which diverges at a finite end which is a number, the
+    other end ``p`` having symbols which may be on either side of it: the
+    infinity for each side, and 0 for the range of length 0 (the bug:
+    ``exp(x)/x**2`` over ``(0, b)`` was ``oo`` for every real ``b``, and it
+    is ``-oo`` for ``b < 0``). ``None`` when nothing diverges there or the
+    order of the ends is known."""
+    if a.is_number == b.is_number or a in (oo, -oo) or b in (oo, -oo):
+        return None
+    end = a if a.is_number else b
+    if _finite_at(f, x, end) or any(_ask_quickly(statement, assumptions) is not None for statement in (a < b, b < a)):
+        return None
+    integrator = _Integrator(assumptions)
+    if not any(integrator._divergence_at(f, x, end, side) is not None for side in ('+', '-')):
+        return None
+    before, after = compute(_with(assumptions, [a < b])), compute(_with(assumptions, [b < a]))
+    if before not in (oo, -oo) or after not in (oo, -oo):
+        return None
+    if before == after:
+        return piecewise((S.Zero, eq(a, b)), (before, true))
+    return piecewise((S.Zero, eq(a, b)), (before, lt(a, b)), (after, true))
+
+
+def _ask_quickly(statement: Boolean, assumptions: Assumptions) -> Optional[bool]:
+    return attempt(lambda: ask(statement, assumptions), 2.0, native=True)
 
 
 def _hypergeometric_condition(value: Expr, condition: Boolean, assumptions: Assumptions) -> Boolean:

@@ -1269,9 +1269,9 @@ def _branches(value: Expr) -> list[tuple[Expr, Boolean]]:
 def _taken_undefined(branches: Sequence[tuple[Expr, Boolean]], point: Point) -> Optional[str]:
     """How the branch taken at the point fails there: ``'undefined'``
     when its value is undefined at the point and its condition holds
-    there, ``'fallback'`` when it is the unevaluated fallback of the
-    caller or an undefined branch whose condition the point leaves
-    undecided, ``None`` when it is defined.
+    there, ``'undecided'`` for an undefined branch whose condition the
+    point leaves undecided, ``'fallback'`` when it is the unevaluated
+    fallback of the caller, ``None`` when it is defined.
     The conditions are evaluated at the point in turn, a branch whose
     condition is false is skipped, and the first whose condition may
     hold decides (one whose condition is undecided and whose value is
@@ -1287,7 +1287,7 @@ def _taken_undefined(branches: Sequence[tuple[Expr, Boolean]], point: Point) -> 
         if failing == 'undefined' and not isinstance(at, BooleanTrue) and not _inside_region(condition, at, point):
             # a branch which may not be taken there: the point may lie on
             # the boundary of its region (1/(x**2 - 1) over (p, q) at p = 1)
-            failing = 'fallback'
+            failing = 'undecided'
         if failing is not None or isinstance(at, BooleanTrue):
             return failing
     return None
@@ -1764,7 +1764,13 @@ def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: 
             # (the problem at the point has no value either: the sum of
             # 1/((k + a)*(k + a + 1)) from k = 0 has the term 1/0 at a = 0)
             continue
-        if failing == 'fallback' and (_unevaluated(special) or _infinite(special)):
+        if failing == 'undecided' and isinstance(special, Piecewise) and _unevaluated(special):
+            # the cases with a value of an undefined branch whose region the point may meet (the bug:
+            # 1/((x - a)*(x - b)) over (0, 1) was nan at a = b = 2, with no case Eq(a, b))
+            valued = [(e, condition) for e, condition in _branches(special) if not _unevaluated(e) and not _infinite(e)]
+            if valued:
+                special = Piecewise(*valued)
+        if failing != 'undefined' and (_unevaluated(special) or _infinite(special)):
             # a point where the value was left to the fallback, and which
             # the problem at the point does not settle either, or where it
             # diverges: on the boundary of a region of divergence (1/x over

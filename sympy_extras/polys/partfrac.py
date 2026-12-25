@@ -77,7 +77,7 @@ from typing import Callable, Optional, TypeVar
 
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
-from sympy_extras.core.function import Lambda
+from sympy_extras.core.function import Lambda, expand
 from sympy_extras.core.mul import mul
 from sympy_extras.core.numbers import Integer, Number, Rational
 from sympy_extras.core.power import pow
@@ -283,6 +283,9 @@ def _full_apart(numer: Expr, denom: Expr, x: Symbol) -> Expr:
         if parameters:
             # (over QQ(I)(a) the fractions are not reduced well: the decomposition of (x + I*a)/((x**2 +
             # a)*(x**3 + x + I)) had coefficients of hundreds of digits, and its gcds ran for minutes)
+            found = _parametric_ext_apart(mul(numer, pow(denom, Integer(-1))), x, True)
+            if found is not None:
+                return found
             raise NotImplementedError('the full partial fraction decomposition with algebraic coefficients '
                                       'and parameters together is not ported yet')
         A = _algebraic(_NumberField(numbers))
@@ -290,6 +293,75 @@ def _full_apart(numer: Expr, denom: Expr, x: Symbol) -> Expr:
     except (ArithmeticError, ValueError, CoercionFailed, PolynomialError) as error:
         raise NotImplementedError('the full partial fraction decomposition over the coefficients of %s: %s'
                                   % (denom, error)) from None
+
+
+def _parametric_ext_apart(e: Expr, x: Symbol, full: bool = False) -> Optional[Expr]:
+    """The decomposition of ``e`` whose coefficients have parameters and
+    algebraic numbers together (``1/((x**2 + a)*(x - I))``, sympy-extras
+    issue 77): the denominator factored over the number field in all the
+    symbols, and the numerators from a linear system; generic in the
+    parameters. With ``full`` the terms of a factor of degree two and more
+    are sums over its roots. ``None`` when it does not apply."""
+    from sympy_extras.integrals.trager import _powers_of
+    from sympy_extras.matrices import ExprMatrix
+    from sympy_extras.matrices.linalg import linear_solve
+    from .numberfieldpolys import ext_factor_list_expr
+    from .rootoftools import root_sum
+    parameters = sorted((s for s in e.free_symbols if isinstance(s, Symbol) and s != x), key=lambda s: s.name)
+    if not parameters:
+        return None
+    numer, denom = e.as_numer_denom()
+    try:
+        lead, factors = ext_factor_list_expr(expand(denom), [x] + parameters, [])
+        top = _powers_of(expand(numer), x)
+        parts = [(g, k, max(_powers_of(g, x))) for g, k in factors if g.has(x)]
+        for g, k in factors:
+            if not g.has(x):
+                lead = mul(lead, pow(g, Integer(k)))
+        size = sum(k*d for _, k, d in parts)
+        if size == 0:
+            return None
+        whole = mul(*[pow(g, Integer(k)) for g, k, _ in parts])
+        # the unknowns: the quotient, and for each power of a factor a numerator of lower degree
+        extra = max(max(top, default=0) - size + 1, 0)
+        columns: list[Expr] = [mul(pow(x, Integer(i)), whole) for i in range(extra)]
+        places: list[tuple[int, int, int]] = []
+        for index, (g, k, d) in enumerate(parts):
+            others = mul(*[pow(h, Integer(m)) for j, (h, m, _) in enumerate(parts) if j != index])
+            for power in range(1, k + 1):
+                for i in range(d):
+                    columns.append(mul(pow(x, Integer(i)), others, pow(g, Integer(k - power))))
+                    places.append((index, power, i))
+        rows = size + extra
+        zero: Expr = Integer(0)
+        entries = [_powers_of(expand(c), x) for c in columns]
+        A = ExprMatrix.from_rows([[c.get(i, zero) for c in entries] for i in range(rows)])
+        solved = linear_solve(A, ExprMatrix.column([top.get(i, zero) for i in range(rows)]))
+    except (CoercionFailed, PolynomialError, NotImplementedError, ValueError):
+        return None
+    if solved is None or not solved.is_unique:
+        return None
+    values = [solved.particular[i, 0] for i in range(len(columns))]
+    result = add(*[mul(values[i], pow(x, Integer(i))) for i in range(extra)])
+    numerators: dict[tuple[int, int], Expr] = {}
+    for value, (index, power, i) in zip(values[extra:], places):
+        numerators[index, power] = add(numerators.get((index, power), zero), mul(value, pow(x, Integer(i))))
+    for (index, power), numerator in numerators.items():
+        if numerator == zero:
+            continue
+        g, _, d = parts[index]
+        if full and d > 1:
+            if power > 1:
+                return None
+            a = Dummy('a')
+            residue = mul(numerator, pow(g.diff(x), Integer(-1)))
+            fun = Lambda(a, mul(to_expr(residue.subs(x, a)), pow(add(x, mul(Integer(-1), a)), Integer(-1))))
+            term = root_sum(to_expr(g.subs(x, a)), fun, a, auto=False)
+        else:
+            term = mul(numerator, pow(g, Integer(-power)))
+        result = add(result, term)
+    return mul(pow(lead, Integer(-1)), result) if lead == Integer(1) or not isinstance(result, Add) else \
+        add(*[mul(pow(lead, Integer(-1)), to_expr(t)) for t in result.args])
 
 
 def _ext_apart(e: Expr, x: Optional[ExprLike], atoms: list[Expr]) -> Optional[Expr]:
@@ -364,6 +436,8 @@ def apart(f: ExprLike, x: Optional[ExprLike] = None, full: bool = False, extensi
         common, P, Q = Poly(numer, *gens).cancel(Poly(denom, *gens))
     except CoercionFailed:
         found = _ext_apart(e, x, [])
+        if found is None and isinstance(gens[0], Symbol):
+            found = _parametric_ext_apart(e, gens[0])
         if found is None:
             raise
         return found
