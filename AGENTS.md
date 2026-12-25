@@ -518,6 +518,8 @@ sympy_extras/
                              solvers/bivariate)
         inequalities.py      solve_inequality: a relational solved for one variable (native, the rational case by
                              the CAD, the others by the native transcendental solver), PORTED FROM SYMPY
+        conics.py            cone_point, cone_families: integer zeros of ternary quadratic forms (Legendre, Holzer), as
+                             families k*(X(p, q), Y(p, q), Z(p, q)) (native)
         integers.py          linear Diophantine systems (Hermite), Contejean-Devie, Cooper's algorithm (native, the
                              results simplified by logic.boolalg)
         integers_sympy.py    the SymPy face of integers

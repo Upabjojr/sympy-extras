@@ -8,6 +8,15 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Added
+
+- `solve` over the integers writes the solutions of a homogeneous quadratic
+  equation in three unknowns, `2*x**2 + y**2 = 2*z**2`, as families
+  `k*(X(p, q), Y(p, q), Z(p, q))` (`solvers.conics`); it was left as a condition.
+- The docstring of `solve` and docs/conventions.md say that only exact
+  solutions are returned, and that a problem may stay unsolved even when it
+  has numerical solutions.
+
 ### Fixed (integrals and partial fractions: #75 and #77)
 
 - The integral of a pole of even order with symbols in the range has all its

@@ -62,7 +62,7 @@ from sympy_extras.core.logic import (ITE, And, Boolean, BooleanFalse, BooleanLik
 from sympy_extras.core.mod import Mod
 from sympy_extras.core.numbers import (Float, I, Infinity, Integer, NegativeInfinity, Rational, number_from_fraction,
     pi)
-from sympy_extras.core.mul import Mul
+from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.power import Pow, sqrt
 from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne, Relational, eq, ne
 from sympy_extras.core.symbol import Dummy, Symbol
@@ -3340,6 +3340,21 @@ def solve(equations: Union[Statement, Sequence[Statement]],
     ProductSet(Integers, Integers))`` for ``m + n < 4`` with positive
     integers.
 
+    Only exact solutions are returned: ``solve`` never gives a decimal
+    approximation of a root, and it may leave a problem unsolved (an
+    exception, an unevaluated set) even when numerical solutions exist. The
+    system ``2**x + 2**y = 3``, ``4**x + 9**y = 5`` has the exact solution
+    ``(1, 0)`` and a second real one near ``(0.86599, 0.23561)`` with no
+    known closed form, so it is not solved. Numerical roots are found with
+    SymPy's ``nsolve`` or mpmath's ``findroot``
+    (docs/conventions.md, "Only exact solutions").
+
+    The integer solutions of a homogeneous quadratic equation in three
+    unknowns (``2*x**2 + y**2 = 2*z**2``) are infinitely many unless 0 is
+    the only one: they are written as a union of families ``k*(X(p, q),
+    Y(p, q), Z(p, q))`` over every integers ``k, p, q``
+    (:func:`~sympy_extras.solvers.conics.cone_families`).
+
     Examples
     ========
 
@@ -3371,6 +3386,10 @@ def solve(equations: Union[Statement, Sequence[Statement]],
     Interval.open(-1, 1)
     >>> solve((sqrt(x) > 1) | (x < 0), x, domain=Reals, domain_rule='branch')
     Union(Interval.open(-oo, 0), Interval.open(1, oo))
+    >>> z = symbols('z')
+    >>> solve(Eq(2*x**2 + y**2, 2*z**2), [x, y, z], domain=Integers)  # doctest: +NORMALIZE_WHITESPACE
+    Union(ImageSet(Lambda((k, p, q), (k*(-p**2 + 2*q**2), 4*k*p*q, k*(p**2 + 2*q**2))), Integers, Integers, Integers),
+          ImageSet(Lambda((k, p, q), (k*(p**2 - 2*q**2), 4*k*p*q, k*(p**2 + 2*q**2))), Integers, Integers, Integers))
     """
     items: list[Statement] = [equations] if isinstance(equations, (Basic, bool)) else list(equations)
     statements = [_as_statement(item) for item in items]
@@ -3398,6 +3417,8 @@ def solve(equations: Union[Statement, Sequence[Statement]],
     except ValueError:
         return EmptySet
     listed = _integer_points_of_ellipse(statements, unknowns, domain, assumptions)
+    if listed is None:
+        listed = _integer_points_of_cone(statements, unknowns, domain, assumptions)
     if listed is not None:
         return _respecting_flags(listed, unknowns, facts)
     pieces = _pieces_by_domain_rule(statements, unknowns, facts, domain, domain_rule)
@@ -3520,6 +3541,57 @@ def _integer_points_of_ellipse(statements: Sequence[Boolean], unknowns: Sequence
             if numerator % (2*c) == 0:
                 points.append(Tuple(Integer(u), Integer(numerator//(2*c))))
     return point_set(*points) if points else EmptySet
+
+
+def _integer_points_of_cone(statements: Sequence[Boolean], unknowns: Sequence[Symbol], domain: Optional[Set],
+                            assumptions: Assumptions) -> Optional[Set]:
+    """The integer solutions of a homogeneous quadratic equation in three
+    unknowns with rational coefficients, ``2*x**2 + y**2 = 2*z**2``
+    (sympy/sympy#31275 V236, left as a condition), as a union of
+    parametrised families ``k*(X(p, q), Y(p, q), Z(p, q))`` over every
+    integers ``k, p, q`` (:func:`~sympy_extras.solvers.conics.cone_families`):
+    ``{(0, 0, 0)}`` when it is the only one. ``None`` for another problem."""
+    if len(statements) != 1 or len(unknowns) != 3 or assumptions is not None:
+        return None
+    from sympy_extras.polys.polyerrors import BasePolynomialError
+    from sympy_extras.polys.polytools import Poly
+    from sympy_extras.solvers.conics import cone_families
+    [equation] = statements
+    if not isinstance(equation, Eq) or not equation.free_symbols <= set(unknowns):
+        return None
+    if domain is None:
+        if any(u.is_integer is not True for u in unknowns):
+            return None
+    elif domain != Integers:
+        return None
+    try:
+        p = Poly(equation.lhs - equation.rhs, *unknowns)
+    except (BasePolynomialError, NotImplementedError, ValueError, TypeError):
+        return None
+    values: dict[tuple[int, ...], Fraction] = {}
+    for monomial, coefficient in p.terms():
+        if sum(monomial) != 2 or not isinstance(coefficient, Rational):
+            return None
+        values[tuple(monomial)] = coefficient.as_fraction()
+    if not values:
+        return None
+    scale = math.lcm(*[v.denominator for v in values.values()])
+    a, b, c, d, e, f = (int(values.get(m, Fraction(0))*scale) for m in
+                        ((2, 0, 0), (0, 2, 0), (0, 0, 2), (1, 1, 0), (1, 0, 1), (0, 1, 1)))
+    families = cone_families((a, b, c, d, e, f))
+    if families is None:
+        return None
+    if not families:
+        return point_set(Tuple(Integer(0), Integer(0), Integer(0)))
+    taken = {u.name for u in unknowns}
+    names = ('k', 'p', 'q') if not taken & {'k', 'p', 'q'} else ('t0', 't1', 't2')
+    k, P, Q = (Symbol(name, integer=True) for name in names)
+
+    def written(g: tuple[int, int, int]) -> Expr:
+        return add(mul(Integer(g[0]), P**2), mul(Integer(g[1]), P, Q), mul(Integer(g[2]), Q**2))
+
+    return union(*[image_set(Tuple(k, P, Q), Tuple(*[mul(k, written(g)) for g in family]), Integers, Integers,
+                             Integers) for family in families])
 
 
 def _defined_set(condition: Boolean, x: Symbol) -> Set:

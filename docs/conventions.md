@@ -28,6 +28,8 @@ function (see AGENTS.md).
 | [The gamma form of `binomial`](#the-gamma-form-of-binomial) | generic, `nan` at its poles | evaluate `binomial` first |
 | [Symbols and points](#symbols-and-points) | a symbol is no point | none |
 | [The order in `srepr`](#the-order-in-srepr) | the printing order | none |
+| [Only exact solutions](#only-exact-solutions) | `solve` returns no decimals | SymPy's `nsolve`, mpmath's `findroot` |
+| [Infinitely many integer solutions](#infinitely-many-integer-solutions) | families in `k, p, q` | none |
 | [The gcd with 0](#the-gcd-over-the-rationals) | not made monic | `Poly.gcd` |
 | [`expand` and `Piecewise`](#expand-and-piecewise) | branches left alone | none |
 
@@ -360,5 +362,46 @@ the branches before building it.
 >>> from sympy_extras.functions import piecewise
 >>> expand(piecewise((x*(x + 1), x > 0), (0, True)))
 Piecewise((x*(x + 1), x > 0), (0, True))
+
+```
+
+### Only exact solutions
+
+`solve` returns exact solutions only. When a solution has no known closed
+form it gives no decimal approximation in its place, and it may leave the
+whole problem unsolved even though numerical solutions exist: returning the
+exact solutions alone would hide the others. The system `2**x + 2**y = 3`,
+`4**x + 9**y = 5` has the solution `(1, 0)` and a second real one near
+`(0.86599, 0.23561)`; it stays unsolved. Numerical roots are the job of a
+numerical solver: SymPy's `nsolve`, or mpmath's `findroot`.
+
+```python
+>>> import mpmath
+>>> root = mpmath.findroot([lambda u, v: 2**u + 2**v - 3, lambda u, v: 4**u + 9**v - 5], (0.9, 0.2))
+>>> print(mpmath.nstr(root[0], 6), mpmath.nstr(root[1], 6))
+0.865993 0.235613
+
+```
+
+### Infinitely many integer solutions
+
+The integer solutions of a homogeneous quadratic equation in three unknowns
+are written as families `k*(X(p, q), Y(p, q), Z(p, q))` over every integers
+`k`, `p`, `q`: each family gives solutions only, and every solution is in
+one of them. Several families may be needed, because a single one can miss
+the solutions where the three values share a factor. When 0 is the only
+solution the answer is `{(0, 0, 0)}`.
+
+```python
+>>> from sympy_extras.core import Eq, symbols
+>>> from sympy_extras.sets import Integers
+>>> from sympy_extras.assumptions.solve import solve
+>>> x, y, z = symbols('x y z')
+>>> for family in solve(Eq(2*x**2 + y**2, 2*z**2), [x, y, z], domain=Integers).args:
+...     print(family)
+ImageSet(Lambda((k, p, q), (k*(-p**2 + 2*q**2), 4*k*p*q, k*(p**2 + 2*q**2))), Integers, Integers, Integers)
+ImageSet(Lambda((k, p, q), (k*(p**2 - 2*q**2), 4*k*p*q, k*(p**2 + 2*q**2))), Integers, Integers, Integers)
+>>> solve(Eq(x**2 + y**2, 3*z**2), [x, y, z], domain=Integers)
+{(0, 0, 0)}
 
 ```

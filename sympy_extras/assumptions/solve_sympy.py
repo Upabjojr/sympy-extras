@@ -175,6 +175,21 @@ def solve(equations: Union[Statement, Sequence[Statement]],
     beyond). The parameters of the system are bounded before the unknowns,
     within what the assumptions say of them.
 
+    Only exact solutions are returned: ``solve`` never gives a decimal
+    approximation of a root, and it may leave a problem unsolved (an
+    exception, an unevaluated set) even when numerical solutions exist. The
+    system ``2**x + 2**y = 3``, ``4**x + 9**y = 5`` has the exact solution
+    ``(1, 0)`` and a second real one near ``(0.86599, 0.23561)`` with no
+    known closed form, so it is not solved. Numerical roots are found with
+    SymPy's ``nsolve`` or mpmath's ``findroot``
+    (docs/conventions.md, "Only exact solutions").
+
+    The integer solutions of a homogeneous quadratic equation in three
+    unknowns (``2*x**2 + y**2 = 2*z**2``) are infinitely many unless 0 is
+    the only one: they are written as a union of families ``k*(X(p, q),
+    Y(p, q), Z(p, q))`` over every integers ``k, p, q``
+    (:func:`~sympy_extras.solvers.conics.cone_families`).
+
     Examples
     ========
 
