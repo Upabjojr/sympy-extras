@@ -45,6 +45,7 @@ import mpmath
 
 from sympy_extras.core.basic import Basic, NodePrinter
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
+from sympy_extras.core.function import Subs
 from sympy_extras.core.numbers import Integer
 from sympy_extras.core.symbol import Dummy, Symbol
 
@@ -171,6 +172,16 @@ class Integral(Expr):
                 return self
             if not isinstance(f, Expr):
                 raise TypeError("the substitution made %s a non-expression" % (self,))
+            if self._variable in new.free_symbols and self._variable not in old.free_symbols and isinstance(new, Expr):
+                # what the integration holds constant becomes a function of its variable: the substitution
+                # comes after the integration (Integral(cos(x + y), x) at y = x was Integral(cos(2*x), x))
+                if isinstance(old, Symbol):
+                    return Subs(self, old, new)
+                constant = Dummy('c')
+                g = self._function._subs(old, constant)
+                if not isinstance(g, Expr):
+                    raise TypeError("the substitution made %s a non-expression" % (self,))
+                return Subs(Integral(g, self._variable), constant, new)
             return Integral(f, self._variable)
         a, b = self._bounds[0]._subs(old, new), self._bounds[1]._subs(old, new)
         if f is self._function and a is self._bounds[0] and b is self._bounds[1]:

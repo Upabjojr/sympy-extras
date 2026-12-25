@@ -21,8 +21,13 @@ function (see AGENTS.md).
 | [Sums over reversed ranges](#sums-over-reversed-ranges) | Karr's convention | none |
 | [Divergent integrals](#divergent-integrals) | `oo` or `-oo` when of one sign | none |
 | [Jumps of antiderivatives](#antiderivatives-may-jump) | allowed at poles of `tan` | the definite integral |
+| [A delta at an end of the range](#a-delta-at-an-end-of-the-range) | half of it counts | move the end |
+| [The derivative with respect to `f(x)`](#the-derivative-with-respect-to-a-function) | `f(x)` is independent | none |
 | [Sums of extended real numbers](#sums-of-extended-real-numbers) | `ask` leaves them open | none |
 | [The numbering of `motzkin`](#the-numbering-of-motzkin) | `motzkin(n)` is `M_n` | none |
+| [The gamma form of `binomial`](#the-gamma-form-of-binomial) | generic, `nan` at its poles | evaluate `binomial` first |
+| [Symbols and points](#symbols-and-points) | a symbol is no point | none |
+| [The order in `srepr`](#the-order-in-srepr) | the printing order | none |
 | [The gcd with 0](#the-gcd-over-the-rationals) | not made monic | `Poly.gcd` |
 | [`expand` and `Piecewise`](#expand-and-piecewise) | branches left alone | none |
 
@@ -210,6 +215,36 @@ the integrand is complex it may be wrong: `2*sqrt(x)*log(x) - 4*sqrt(x)` for
 `sqrt(1/x)*log(x)` is right for `x > 0` only. This is a limit of the check,
 not a convention.
 
+### A delta at an end of the range
+
+Half of a `DiracDelta` at an end of the range counts, as `Heaviside(0)` is
+`1/2`. So the Laplace integral of `DiracDelta(t)` is `1/2`, where the tables
+of Laplace transforms, which start the range at `0-`, have 1. Move the end to
+get the whole of it.
+
+```python
+>>> from sympy_extras.functions import dirac_delta
+>>> from sympy_extras.integrals.definite import definite_integral
+>>> definite_integral(dirac_delta(x), (x, 0, oo)), definite_integral(dirac_delta(x), (x, -1, oo))
+(1/2, 1)
+
+```
+
+### The derivative with respect to a function
+
+`diff(e, f(x))` takes `f(x)` as an independent variable, as in the calculus
+of variations: `f(x).diff(x)` does not depend on it. The derivative of an
+integral or a sum over `x` which contains `f(x)` is a functional derivative,
+and is refused.
+
+```python
+>>> from sympy_extras.core import Function
+>>> f = Function('f')
+>>> (a*f(x)**2 + f(x).diff(x)).diff(f(x))
+2*a*f(x)
+
+```
+
 ## Logic and assumptions
 
 ### Satisfiable with nothing to assign
@@ -258,6 +293,47 @@ True
 >>> from sympy_extras.functions.combinatorial.numbers import motzkin
 >>> [motzkin(i) for i in range(6)]
 [1, 1, 2, 4, 9, 21]
+
+```
+
+### The gamma form of `binomial`
+
+`binomial(n, k).rewrite(Gamma)` is the formula with three gamma functions,
+without cases: the code which works with products of gamma functions needs
+one product. It is `nan` at a negative integer `n`, where the binomial is
+finite. Substitute in `binomial` for the value.
+
+```python
+>>> from sympy_extras.functions import Gamma, binomial
+>>> binomial(n, k).rewrite(Gamma).subs({n: -3, k: 2}), binomial(n, k).subs({n: -3, k: 2})
+(nan, 6)
+
+```
+
+### Symbols and points
+
+A symbol stands for a number, never for a tuple, so a set of points does not
+contain it: the answer is `False`. SymPy leaves the question open.
+
+```python
+>>> from sympy_extras.sets import point_set
+>>> from sympy_extras.core import Tuple
+>>> point_set(Tuple(1, 2), Tuple(3, 4)).contains(x)
+False
+
+```
+
+### The order in `srepr`
+
+`srepr` lists the terms and the factors in the order in which they are
+printed, as SymPy does. The constructors of the classes keep the order they
+are given, so `eval(srepr(e))` may be a tree in another order than `e`: equal
+to it after `doit`, not before.
+
+```python
+>>> from sympy_extras.core import srepr
+>>> print(srepr(x + 1))
+Add(Symbol('x'), Integer(1))
 
 ```
 

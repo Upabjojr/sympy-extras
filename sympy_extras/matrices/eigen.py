@@ -110,10 +110,10 @@ from fractions import Fraction
 from typing import Final, Generic, Optional, Sequence, TypeVar
 
 from sympy_extras.core.add import Add, add
-from sympy_extras.core.expr import Expr
+from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.function import expand
-from sympy_extras.core.numbers import Float, ImaginaryUnit, Integer, Rational, number_from_fraction
+from sympy_extras.core.numbers import Float, I, ImaginaryUnit, Integer, Rational, number_from_fraction
 from sympy_extras.core.power import Pow, pow, sqrt
 from sympy_extras.core.sorting import default_sort_key
 from sympy_extras.core.symbol import Symbol
@@ -550,6 +550,18 @@ class _FunctionField(_Field[SparseFracElement[int]]):
 
     def expr(self, a: SparseFracElement[int]) -> Expr:
         return self.lift.ratio(a.numer, a.denom)
+
+    def conjugate(self, a: SparseFracElement[int]) -> SparseFracElement[int]:
+        # I is a kernel beside sin(x): it was its own conjugate, and [[1, I*sin(x)], [I*sin(x), 1]] was Hermitian
+        if not any(kernel.has(I) for kernel in self.lift.kernels):
+            return a
+        e = self.expr(a)
+        if not e.has(I):
+            return a
+        try:
+            return self.element(as_expr(e._xreplace_evaluated({I: -I})))
+        except KeyError:
+            raise NotImplementedError('the conjugate of %s is not in the field of the entries' % (e,)) from None
 
     def expr_unevaluated(self, a: SparseFracElement[int]) -> Expr:
         numerator = self.lift.expr_unevaluated(a.numer)

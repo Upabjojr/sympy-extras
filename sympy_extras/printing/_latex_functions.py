@@ -302,7 +302,7 @@ def _betainc_regularized(p: LatexPrinter, e: BetaIncRegularized, ctx: Ctx) -> Re
 
 def _incomplete_beta(p: LatexPrinter, letter: str, args: Sequence[Expr], ctx: Ctx) -> Res:
     below = ctx.subscript()
-    bounds = '(%s, %s)' % (p.print(args[2], below).output, p.print(args[3], below).output)
+    bounds = '(%s%s %s)' % (p.print(args[2], below).output, p.comma, p.print(args[3], below).output)
     return p.attach(r'\operatorname{%s}_{%s}' % (letter, bounds), _round(p, args[:2], ctx), ctx)
 
 
@@ -389,7 +389,7 @@ def _polynomial(p: LatexPrinter, e: Application, ctx: Ctx) -> Res:
     tex = '%s_{%s}' % (letter, p.print(e.args[0], ctx.subscript()).output)
     if parameters:
         above = ctx.superscript()
-        tex += r'^{\left(%s\right)}' % ','.join(p.print(a, above).output for a in e.args[1:1 + parameters])
+        tex += r'^{\left(%s\right)}' % p.comma.join(p.print(a, above).output for a in e.args[1:1 + parameters])
     return _applied(tex + _round(p, e.args[1 + parameters:], ctx))
 
 
@@ -401,7 +401,7 @@ def _spherical_harmonic(p: LatexPrinter, e: Application, ctx: Ctx) -> Res:
     n, m, theta, phi = e.args
     letter = 'Y' if isinstance(e, YnmNode) else 'Z'
     tex = '%s_{%s}^{%s}' % (letter, p.print(n, ctx.subscript()).output, p.print(m, ctx.superscript()).output)
-    return _applied(r'%s\left(%s,%s\right)' % (tex, p.inside(theta, ctx), p.inside(phi, ctx)))
+    return _applied(r'%s\left(%s%s%s\right)' % (tex, p.inside(theta, ctx), p.comma, p.inside(phi, ctx)))
 
 
 _NUMBERS: tuple[tuple[type[Application], str], ...] = (
@@ -469,14 +469,14 @@ def _heaviside(p: LatexPrinter, e: Heaviside, ctx: Ctx) -> Res:
 @RULES.of(KroneckerDeltaNode)
 def _kronecker_delta(p: LatexPrinter, e: KroneckerDeltaNode, ctx: Ctx) -> Res:
     below = ctx.subscript()
-    separator = ' ' if all(a.is_Atom for a in e.args[:2]) else ', '
+    separator = ' ' if all(a.is_Atom for a in e.args[:2]) else p.comma + ' '
     return Result(r'\delta_{%s}' % separator.join(p.print(a, below).output for a in e.args[:2]), Binding.ATOM)
 
 
 @RULES.of(LeviCivitaNode)
 def _levi_civita(p: LatexPrinter, e: LeviCivitaNode, ctx: Ctx) -> Res:
     below = ctx.subscript()
-    separator = ' ' if all(a.is_Atom for a in e.args) else ', '
+    separator = ' ' if all(a.is_Atom for a in e.args) else p.comma + ' '
     return Result(r'\varepsilon_{%s}' % separator.join(p.print(a, below).output for a in e.args), Binding.ATOM)
 
 

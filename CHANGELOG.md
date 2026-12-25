@@ -8,6 +8,28 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (known bugs: #77 and the lists reported to SymPy)
+
+- `is_hermitian`, and with it `ldl`, `cholesky`, `inertia` and
+  `congruence_diagonalize`, compare the entries as quantities: a matrix with
+  `cos(x)**2 + sin(x)**2 - 1` against 0 was "not symmetric".
+- `diff` puts the variables of a derivative in the canonical order, as SymPy's:
+  `f(x, y).diff(x, y) - f(x, y).diff(y, x)` is 0. **A visible change**:
+  `f(x, y).diff(y, x)` is `Derivative(f(x, y), x, y)`.
+- `diff` with respect to an undefined function, `(a*f(x)).diff(f(x))`
+  (`TypeError`).
+- `order(1/sin(x), (x, oo))` was `O(1)`; an unbounded oscillation keeps its form.
+- `Integral(cos(x + y), x).subs(y, x)` was `Integral(cos(2*x), x)`; it is a
+  `Subs`, whose `doit` is `sin(2*x)`.
+- The antiderivatives of `sqrt(1/x)*log(x)` and `x**a*log(x) + log(1/x)/x` were
+  wrong for `x < 0`.
+- `srepr` keeps the `nargs` of a function; the `repr` of a `DomainMatrix` over
+  `QQ` has `Fraction(1, 2)`, not `1/2`; LaTeX with a decimal comma separates the
+  parameters of `jacobi`, `Ynm`, `Znm` and `betainc` by `;`.
+- `docs/conventions.md` has five more decisions (a delta at an end of the range,
+  the derivative with respect to a function, the gamma form of `binomial`,
+  symbols and points, the order in `srepr`).
+
 ### Fixed (limits, rounding functions, numerical values)
 
 - The limit of `x*Subs(Derivative(f(x), x), x, 0)` at `oo` had the wrong sign,

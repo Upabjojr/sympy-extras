@@ -161,7 +161,8 @@ def is_antiderivative(F: ExprLike, f: ExprLike, x: Symbol, assumptions: Assumpti
     The points are real, and those where the integrand is not real are
     left out: ``True`` says nothing about them
     (``2*sqrt(x)*log(x) - 4*sqrt(x)`` passes for ``sqrt(1/x)*log(x)`` and
-    is wrong for ``x < 0``).
+    is wrong for ``x < 0``; :func:`indefinite_integral` gives
+    ``2*x*sqrt(1/x)*log(x) - 4*x*sqrt(1/x)``, right on both sides).
 
     >>> from sympy_extras.core import symbols
     >>> from sympy_extras.functions import log, sin
@@ -858,7 +859,7 @@ def _rewriting(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
             continue
         F = _substituted(f, x, substitution, inner)
         if F is not None:
-            return F
+            return F if not _wrong_for_negative(F, f, x, assumptions) else _right_for_negative(f, x, assumptions) or F
     # hyperbolic functions (without inverse ones) are the exception: the
     # heuristic on their exponentials answers, where on the integrand as
     # given it spends both of its budgets and fails (the bug:
@@ -882,6 +883,45 @@ def _rewriting(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
         pieces.append((F, and_(*substitution.facts)))
     if pieces:
         return piecewise(*pieces[:-1], (pieces[-1][0], true))
+    return None
+
+
+def _wrong_for_negative(F: Expr, f: Expr, x: Symbol, assumptions: Assumptions) -> bool:
+    """Whether ``F' - f`` is seen not to vanish at a point ``x < 0``
+    where ``f`` is complex, which :func:`is_antiderivative` leaves out: the
+    substitution ``x = exp(t)`` holds for ``x > 0``."""
+    difference = F.diff(x) - f
+    parameters = sorted((s for s in difference.free_symbols if s != x), key=lambda s: s.name)
+    values: dict[Symbol, Expr] = {}
+    if parameters:
+        found = sample_values(parameters, assumptions, random.Random(str(difference)))
+        if found is None:
+            return False
+        values = found
+    for point in (Rational(-7, 5), Rational(-3, 11)):
+        rule: dict[Basic, Basic] = {s: v for s, v in values.items()}
+        rule[x] = point
+        size = numeric_value(_replaced(f, rule), 64)
+        error = numeric_value(_replaced(difference, rule), 64)
+        if size is None or error is None or mpmath.im(size) == 0:
+            continue
+        if abs(error) > 1e-9*(1 + abs(size)):
+            return True
+    return False
+
+
+def _right_for_negative(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
+    """An antiderivative of ``f`` which holds for ``x < 0`` too, term by
+    term or by the heuristic; ``None`` when neither gives one."""
+    if isinstance(f, Add):
+        parts = [verified_antiderivative(as_expr(term), x, assumptions) for term in f.args]
+        if all(part is not None for part in parts):
+            total = add(*[part[0] for part in parts if part is not None])
+            if not _wrong_for_negative(total, f, x, assumptions):
+                return total
+    found = verified_antiderivative(f, x, assumptions, methods=['heurisch'])
+    if found is not None and not _wrong_for_negative(found[0], f, x, assumptions):
+        return found[0]
     return None
 
 

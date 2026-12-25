@@ -60,6 +60,7 @@ References
 """
 from __future__ import annotations
 
+from fractions import Fraction
 from typing import Generic, Optional, Sequence, TypeVar
 
 from sympy_extras.core.basic import TextSink
@@ -114,8 +115,10 @@ class DomainMatrix(Generic[T]):
         return hash((self.nrows, self.ncols, self.domain))
 
     def __repr__(self) -> str:
+        # (Fraction(1, 2), not 1/2, which Python reads as 0.5: sympy/sympy#30844)
         K = self.domain
-        body = ', '.join('[' + ', '.join(K.to_str(a) for a in row) + ']' for row in self.rows)
+        body = ', '.join('[' + ', '.join(repr(a) if isinstance(a, Fraction) else K.to_str(a) for a in row) + ']'
+                         for row in self.rows)
         return 'DomainMatrix([%s], %s)' % (body, K.name)
 
     def _repr_latex_(self) -> Optional[str]:

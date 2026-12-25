@@ -223,6 +223,12 @@ def order(expr: ExprLike, *variables: OrderSpec) -> Expr:
     >>> x, y = symbols('x y')
     >>> order(x**2 + x), order(2*x), order(1), order(x**2 + x, (x, oo)), order(x*(x + y), x, y)
     (O(x), O(x), O(1), O(x**2, (x, oo)), O(x**2 + x*y, x, y))
+
+    A function without a bound near the point has no simpler form.
+
+    >>> from sympy_extras.functions import sin
+    >>> order(sin(x), (x, oo)), order(1/sin(x), (x, oo))
+    (O(1, (x, oo)), O(1/sin(x), (x, oo)))
     """
     return _order(to_expr(expr), tuple(_limits_of(variables)), bool(variables))
 
@@ -309,6 +315,7 @@ def _order(expr: Expr, given: tuple[tuple[Symbol, Expr], ...], explicit: bool) -
             # wrong order term
             expr = expr.expand()
         old_expr: Optional[Expr] = None
+        given_expr = expr
         while old_expr != expr:
             old_expr = expr
             if isinstance(expr, Add):
@@ -345,6 +352,10 @@ def _order(expr: Expr, given: tuple[tuple[Symbol, Expr], ...], explicit: bool) -
                             expr = mul(*[_order_expr(a) for a in orders])
                         elif isinstance(expr, Pow):
                             expr = exp(mul(expr.exp, log(expr.base)))
+                if _unbounded_oscillation(expr):
+                    # 1/sin(x) at oo is not O(1), and x*tan(x) is not O(x) (they were)
+                    expr = given_expr
+                    break
                 # a symbol with zero=True
                 if expr.is_zero is True:
                     expr = Integer(0)
@@ -373,6 +384,15 @@ def _order(expr: Expr, given: tuple[tuple[Symbol, Expr], ...], explicit: bool) -
     if not variables:
         return Order(expr)
     return Order(expr, *[Tuple(v, vp[v]) for v in variables])
+
+
+def _unbounded_oscillation(e: Expr) -> bool:
+    """Whether ``e``, a leading term, has accumulation bounds with an
+    infinite end: the function has no bound near the point."""
+    from .accumbounds import AccumBounds
+    from .numbers import Infinity, NegativeInfinity
+    return any(isinstance(b, AccumBounds) and (isinstance(b.max, Infinity) or isinstance(b.min, NegativeInfinity))
+               for b in e.atoms(AccumBounds))
 
 
 def _is_infinity_times_i(p: Expr, infinity: type) -> bool:

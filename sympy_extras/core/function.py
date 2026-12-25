@@ -61,7 +61,7 @@ __all__ = ['FunctionClass', 'Application', 'UndefinedFunction', 'AppliedUndef', 
     'nfloat', 'arity', 'PoleError', 'DiffSpec', 'CountOpsArg']
 
 #: what ``diff`` accepts after the expression: symbols, counts, pairs (the count of a pair may be symbolic)
-DiffSpec = Union[Symbol, int, tuple[Symbol, int], tuple[Symbol, Expr]]
+DiffSpec = Union[Symbol, int, tuple[Symbol, int], tuple[Symbol, Expr], 'AppliedUndef', tuple['AppliedUndef', int]]
 #: a set of numbers of arguments, ``None`` for any number
 NargsSpec = Union[int, Iterable[int], None]
 
@@ -1236,6 +1236,16 @@ def _check_order(n: Expr) -> None:
         raise ValueError("order of differentiation must be a nonnegative integer, got %s" % (n,))
 
 
+def _canonical_derivative(e: Expr, orders: Sequence[VariableOrder]) -> Derivative:
+    """The derivative with its variables in the canonical order, as
+    SymPy's ``diff`` gives it (``Derivative._sort_variable_count``; the
+    constructor keeps the order given): the mixed derivatives of a smooth
+    function are equal (``f(x, y).diff(x, y) - f(x, y).diff(y, x)`` did not
+    cancel: sympy/sympy#31275, V61)."""
+    from .sorting import default_sort_key
+    return Derivative(e, *sorted(orders, key=lambda order: default_sort_key(order[0])))
+
+
 def _merge_orders(orders: list[VariableOrder]) -> tuple[VariableOrder, ...]:
     merged: list[VariableOrder] = []
     for s, n in orders:
@@ -1494,11 +1504,18 @@ def diff(expr: ExprLike, *symbols: DiffSpec) -> Expr:
     x*Derivative(f(x), x) + f(x)
     >>> diff(2**x, x)
     2**x*log(2)
+
+    The variable may be an undefined function of symbols, ``f(x)``, which is
+    then an independent variable, as in the calculus of variations: its own
+    derivatives do not depend on it.
+
+    >>> diff(x*f(x)**2, f(x)), diff(f(x).diff(x)**2 + f(x), f(x))
+    (2*x*f(x), 1)
     """
     result = to_expr(expr)
-    orders: list[VariableOrder] = []
+    orders: list[tuple[Union[Symbol, AppliedUndef], Expr]] = []
     for s in symbols:
-        if isinstance(s, Symbol):
+        if isinstance(s, (Symbol, AppliedUndef)):
             orders.append((s, Integer(1)))
         elif isinstance(s, int):
             if not orders:
@@ -1509,15 +1526,42 @@ def diff(expr: ExprLike, *symbols: DiffSpec) -> Expr:
             orders.append((s[0], to_expr(s[1])))
             _check_order(orders[-1][1])
     for s, n in orders:
-        if isinstance(n, Integer):
+        if isinstance(s, AppliedUndef):
+            if not isinstance(n, Integer):
+                raise TypeError("the derivative of symbolic order with respect to %s is not supported" % (s,))
+            for _ in range(n.p):
+                result = _derivative_in_function(result, s)
+        elif isinstance(n, Integer):
             for _ in range(n.p):
                 result = _derivative(result, s)
         else:
             # of symbolic order: not evaluated (the derivative of order 0 is the expression itself, so that
             # not even an expression free of the variable has the derivative 0)
-            result = Derivative(result.expr, *result.variable_orders, (s, n)) if isinstance(result, Derivative) \
+            result = _canonical_derivative(result.expr, (*result.variable_orders, (s, n))) if isinstance(result, Derivative) \
                 else Derivative(result, (s, n))
     return result
+
+
+def _derivative_in_function(e: Expr, f: AppliedUndef) -> Expr:
+    """The derivative of ``e`` with respect to ``f(x)`` as an independent
+    variable: the derivatives of ``f(x)`` are constants. A node which binds
+    a variable of ``f(x)`` around it (an integral over ``x``) is refused:
+    its derivative is a functional one."""
+    from sympy_extras.integrals.integral import Integral
+    from .basic import preorder_traversal
+    hidden: dict[Basic, Basic] = {}
+    for node in preorder_traversal(e):
+        if not node.has(f):
+            continue
+        if isinstance(node, Derivative):
+            hidden.setdefault(node, Dummy('d'))
+        elif isinstance(node, Integral) or set(node.bound_symbols) & f.free_symbols:
+            if not any(node in outer.atoms(type(node)) for outer in hidden):
+                raise NotImplementedError("the derivative of %s with respect to %s" % (node, f))
+    d = Dummy('f')
+    inner = as_expr(e._xreplace_evaluated({**hidden, f: d}))
+    shown: dict[Basic, Basic] = {v: k for k, v in hidden.items()}
+    return as_expr(_derivative(inner, d).subs(d, f)._xreplace_evaluated(shown))
 
 
 def _derivative(e: Expr, s: Symbol) -> Expr:
@@ -1570,7 +1614,7 @@ def _derivative(e: Expr, s: Symbol) -> Expr:
             terms.append(mul(_substituted(Derivative(inner, xi), (xi,), (a,)), _derivative(a, s)))
         return add(*terms)
     if isinstance(e, Derivative):
-        return Derivative(e.expr, *e.variable_orders, (s, Integer(1)))
+        return _canonical_derivative(e.expr, (*e.variable_orders, (s, Integer(1))))
     from sympy_extras.functions.elementary.piecewise import Piecewise
     if isinstance(e, Piecewise):
         return e.map_expressions(lambda a: _derivative(a, s))

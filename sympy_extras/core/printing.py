@@ -296,7 +296,11 @@ def srepr(e: Basic) -> str:
         return "Float(%r, precision=%d)" % (e.repr_str(), e.precision)
     if isinstance(e, AppliedUndef):
         # (with the assumptions of the function, as for a Symbol: f real is not f)
+        # (and its numbers of arguments: f of two arguments is not f)
         given = ''.join(', %s=%r' % kv for kv in sorted(e.function.assumptions.items()))
+        if e.function.nargs is not None:
+            counts = sorted(e.function.nargs)
+            given = ', nargs=%r%s' % (counts[0] if len(counts) == 1 else tuple(counts), given)
         return "Function(%r%s)(%s)" % (e.name, given, ', '.join(srepr(a) for a in e.args))
     if isinstance(e, DefinedFunction):
         # the evaluating function (SymPy's name) for a node it returns, the

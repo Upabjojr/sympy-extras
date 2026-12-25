@@ -76,7 +76,7 @@ References
 """
 from __future__ import annotations
 
-from typing import Final, Generic, Sequence, TypeVar
+from typing import Final, Generic, Optional, Sequence, TypeVar
 
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.numbers import Integer, Rational
@@ -181,8 +181,29 @@ class _Worker(_Algorithms, Generic[T]):
         return total
 
     def _hermitian(self, rows: Sequence[Sequence[T]]) -> bool:
-        n = len(rows)
-        return all(rows[i][j] == self.field.conjugate(rows[j][i]) for i in range(n) for j in range(i, n))
+        """Whether the entries are those of the conjugate transpose, as
+        quantities: ``cos(x)**2 + sin(x)**2 - 1`` is 0 though it is no zero
+        of the field (sympy/sympy#30900, M1-25: the answer was ``False``)."""
+        K, n = self.field.domain, len(rows)
+        undecided: Optional[Expr] = None
+        for i in range(n):
+            for j in range(i, n):
+                a, b = rows[i][j], self.field.conjugate(rows[j][i])
+                if a == b:
+                    continue
+                if self.exact:
+                    return False
+                from sympy_extras.simplify.structure import is_zero
+                difference = self.field.expr(K.sub(a, b))
+                verdict = is_zero(difference)
+                if verdict is False:
+                    return False
+                if verdict is None and undecided is None:
+                    undecided = difference
+        if undecided is not None:
+            raise NotImplementedError('whether the matrix is Hermitian is not decided: is %s zero? Simplify the entries '
+                                      'first' % (undecided,))
+        return True
 
     # -- LU
 
@@ -381,7 +402,9 @@ def lu(M: ExprMatrix) -> LUDecomposition:
 
 def is_hermitian(M: ExprMatrix) -> bool:
     """Whether the matrix equals its conjugate transpose, the symbols
-    being real: symmetric, for a matrix without ``I``.
+    being real: symmetric, for a matrix without ``I``. The entries are
+    compared as quantities (``sin(2*x)`` equals ``2*sin(x)*cos(x)``);
+    ``NotImplementedError`` when that is not decided.
 
     >>> from sympy_extras.core import I
     >>> from sympy_extras.matrices import ExprMatrix
