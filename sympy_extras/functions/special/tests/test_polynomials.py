@@ -344,3 +344,18 @@ def binomial_of_integers(n: int, k: int) -> Expr:
     for j in range(k):
         value = value*(n - j)/(j + 1)
     return value
+
+
+def test_aseries_with_the_degree_going_to_zero_of_issue_78() -> None:
+    # the order term of a factor free of x was 0: TypeError
+    from sympy_extras.core.order import Order
+    for f, reference in [(chebyshevt, mpmath.chebyt), (chebyshevu, mpmath.chebyu)]:
+        e = f(1/x, a).aseries(x)
+        assert isinstance(e.getO(), Order)
+        series = e.removeO()
+        assert series.coeff(x, 0) == 1
+        # the coefficients are the derivatives in the degree at 0
+        g: Callable[[mpmath.mpf], mpmath.mpf] = lambda n: reference(n, 3)
+        h = mpmath.mpf('0.1')
+        value = sum(mpmath.diff(g, 0, k)/mpmath.factorial(k)*h**k for k in range(6))
+        assert abs(value - g(h)) < 1e-7

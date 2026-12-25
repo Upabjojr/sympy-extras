@@ -112,3 +112,15 @@ def test_harmonic_at_infinity_of_a_negative_order_is_infinite() -> None:
     assert harmonic(oo, Integer(2)) == pi**2/6
     # an order of unknown sign stays
     assert harmonic(oo, Symbol('m')).has(Symbol('m'))
+
+
+def test_partition_of_a_huge_integer_of_issue_78() -> None:
+    # partition(10**12) ran out of memory, partition(10**30) raised
+    # OverflowError: they stay unevaluated, as in the Rust port
+    from sympy_extras.functions.combinatorial.numbers import Partition, _partitions_fit, partition
+    assert partition(Integer(100)) == 190569292
+    for n in [10**7, 10**12, 10**30]:
+        e = partition(Integer(n))
+        assert isinstance(e, Partition)
+        assert e.evalf() == e
+    assert _partitions_fit(850000) and not _partitions_fit(860000)

@@ -181,3 +181,22 @@ def test_numerical_lerchphi_of_the_alternating_series() -> None:
         for j in range(300):
             node.numeric([mpmath.mpc(-1), mpmath.mpc(1), mpmath.mpf(j)/7 + 1])
         assert clock() - start < 2*settings.time_scale
+
+
+def test_hurwitz_zeta_at_nonpositive_integers_of_issue_78() -> None:
+    # mpmath.zeta(s, a) is nan at an integer a <= 0 for re(s) < 0: the terms
+    # before 0 (principal powers) and zeta(s), 0**(-s) being 0; the values
+    # are the limits from the right in a
+    import mpmath
+    s0 = mpmath.mpc(-1, 1)
+    eps = mpmath.mpf('1e-30')
+    for a in [0, -1, -2]:
+        with mpmath.workdps(40):
+            reference = mpmath.zeta(s0, a + eps)
+            eta = reference - 2**(1 - s0)*mpmath.zeta(s0, (a + eps + 1)/2)
+        for e, ref in [(zeta(-1 + I, a), reference), (dirichlet_eta(-1 + I, a), eta)]:
+            value = complex(e.evalf(20))
+            assert abs(value - complex(ref)) < 1e-12, (e, value, ref)
+    assert abs(complex(dirichlet_eta(-1 + I, 0).evalf()) - (-0.256715263691222 - 0.280230771876496j)) < 1e-12
+    assert abs(float(dirichlet_eta(Rational(-3, 2), 0).evalf()) + 0.118680870719840) < 1e-12
+    assert isinstance(zeta(2, 0).evalf(), Expr)  # a pole term: unchanged

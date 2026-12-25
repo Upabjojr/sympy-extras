@@ -758,6 +758,10 @@ class MultiGamma(DefinedFunction):
         x, p = self.args
         y = mul(Integer(2), x)
         facts: dict[str, bool] = {'commutative': True}
+        if y.is_extended_real is False or sub(p, ONE).is_extended_real is False:
+            # no comparison with zoo or a non-real order (issue #78: the
+            # limits of multigamma(1/X, a) at X = 0)
+            return facts
         if (y.is_integer or _integer_valued(y) is not None) and le(y, sub(p, ONE)) == true:
             facts['real'] = False
         elif gt(y, sub(p, ONE)) == true or y.is_noninteger:

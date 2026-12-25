@@ -118,6 +118,17 @@ def _infinite_at(s: mpmath.mpc, a: mpmath.mpc) -> bool:
     return bool(mpmath.isint(a) and a.real <= 0 and s.real > 0)
 
 
+def _mp_hurwitz(s: mpmath.mpc, a: mpmath.mpc) -> mpmath.mpc:
+    """``mpmath.zeta(s, a)``, also at an integer ``a <= 0`` with ``re(s) < 0``,
+    where mpmath gives ``nan``: the terms ``(a + k)**(-s)`` before ``k = -a``
+    (principal powers) and ``zeta(s, 1)``, the term ``0**(-s)`` being 0
+    (issue #78: ``zeta(-1 + I, 0)`` is ``zeta(-1 + I)``)."""
+    if mpmath.isint(a) and a.real <= 0 and s.real < 0:
+        m = -int(a.real)
+        return mpmath.mpc(mpmath.zeta(s, 1) + mpmath.fsum((a + k)**(-s) for k in range(m)))
+    return mpmath.mpc(mpmath.zeta(s, a))
+
+
 def _has_zeta(e: Basic) -> bool:
     stack: list[Basic] = [e]
     while stack:
@@ -141,7 +152,12 @@ def _residue_modulo_four(e: Expr) -> Optional[int]:
 
 class Zeta(DefinedFunction):
     """The Riemann zeta ``zeta(s)`` and the Hurwitz zeta ``zeta(s, a)``,
-    unevaluated (``zeta`` evaluates)."""
+    unevaluated (``zeta`` evaluates).
+
+    At an integer ``a <= 0`` with ``re(s) < 0`` the numerical value is the
+    limit from the right in ``a``: the terms ``(a + k)**(-s)`` before
+    ``k = -a`` (principal powers) and ``zeta(s)``, ``0**(-s)`` being 0
+    (docs/conventions.md)."""
 
     function_name = 'zeta'
     generic_nseries = True
@@ -351,7 +367,7 @@ class Zeta(DefinedFunction):
         if s == 1 or _infinite_at(s, a):
             return None
         try:
-            return mpmath.mpc(mpmath.zeta(s, a))
+            return _mp_hurwitz(s, a)
         except (ValueError, ZeroDivisionError):
             return None
 
@@ -488,7 +504,7 @@ class DirichletEta(DefinedFunction):
         if s == 1:  # the poles cancel (mpmath has 0 for the difference)
             return mpmath.mpc(mpmath.log(2) - mpmath.digamma(a) + mpmath.digamma((a + 1)/2))
         try:
-            return mpmath.mpc(mpmath.zeta(s, a) - 2**(1 - s)*mpmath.zeta(s, (a + 1)/2))
+            return mpmath.mpc(_mp_hurwitz(s, a) - 2**(1 - s)*_mp_hurwitz(s, (a + 1)/2))
         except (ValueError, ZeroDivisionError):
             return None
 

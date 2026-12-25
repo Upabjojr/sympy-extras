@@ -57,7 +57,7 @@ Examples
 from __future__ import annotations
 
 from fractions import Fraction
-from typing import Optional, Sequence
+from typing import Final, Optional, Sequence
 
 import mpmath
 
@@ -398,6 +398,20 @@ def _stirling2(n: int, k: int) -> int:
     return sum((-1)**i * comb(k, i) * (k - i)**n for i in range(k + 1)) // integer_factorial(k)
 
 
+# The most bits of the table of :func:`_partitions` (that of the Rust port:
+# 256 MB); ``partition(n)`` above it stays unevaluated (issue #78:
+# ``partition(10**12)`` ran out of memory, ``partition(10**30)`` raised
+# ``OverflowError``).
+_LARGEST_PARTITION_TABLE: Final[float] = 2147483648.0
+
+
+def _partitions_fit(n: int) -> bool:
+    """Whether the table of the partition numbers up to ``n`` (``n``
+    numbers of about ``3.7*sqrt(n)`` bits, by the Rust port's estimate)
+    fits :data:`_LARGEST_PARTITION_TABLE`."""
+    return 2.5*float(n)**1.5 + 200.0*n <= _LARGEST_PARTITION_TABLE
+
+
 def _partitions(n: int) -> int:
     """The number of partitions of ``n`` by Euler's pentagonal recurrence."""
     p = [1] + [0] * n
@@ -588,13 +602,13 @@ class Partition(DefinedFunction):
         if n.is_zero is True or n == Integer(1):
             return Integer(1)
         k = _integer(n)
-        if k is not None:
+        if k is not None and _partitions_fit(k):
             return Integer(_partitions(k))
         return None
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         n = values[0]
-        if mpmath.im(n) != 0 or mpmath.re(n) != int(mpmath.re(n)):
+        if mpmath.im(n) != 0 or mpmath.re(n) != int(mpmath.re(n)) or not _partitions_fit(int(mpmath.re(n))):
             return None
         return mpmath.mpc(_partitions(int(mpmath.re(n))) if mpmath.re(n) >= 0 else 0)
 

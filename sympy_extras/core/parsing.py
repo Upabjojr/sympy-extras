@@ -48,6 +48,7 @@ x + x
 from __future__ import annotations
 
 import importlib
+import inspect
 import re
 from dataclasses import dataclass
 from typing import Callable, Optional, Union
@@ -444,6 +445,14 @@ class _Parser:
                 # function of that name
                 raise ParseUnsupported('%s(...) in %r' % (text, self.text))
             return as_expr_checked(Function(text)(*args), self.text)
+        try:
+            inspect.signature(f).bind(*args)
+        except TypeError:
+            # sin(x, 2), identity_function(x): a wrong number of arguments
+            # (issue #78; a TypeError raised inside f is not caught)
+            raise ParseUnsupported('%s with %d arguments in %r' % (text, len(args), self.text)) from None
+        except ValueError:
+            pass  # no signature to check
         return as_expr_checked(f(*args), self.text)
 
     def add(self, a: Expr, b: Expr) -> Expr:

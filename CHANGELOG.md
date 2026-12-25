@@ -17,6 +17,22 @@ remove public functions. Breaking changes are listed here when they happen.
   solutions are returned, and that a problem may stay unsolved even when it
   has numerical solutions.
 
+### Fixed (errors found by the Rust port: #78)
+
+- `chebyshevt(1/x, a).aseries(x)` and the same for `chebyshevu` raised
+  `TypeError`: a factor free of the variable has the order term `O(1)` (its
+  own order term could be 0).
+- `multigamma(1/X, a).limit(X, 0)` and `multigamma(X, a).limit(X, oo)` raised
+  `NonRealComparison`; they stay unevaluated.
+- `zeta(s, a)` and `dirichlet_eta(s, a)` have numerical values at an integer
+  `a <= 0` with `re(s) < 0`, where mpmath gives `nan`: `zeta(-1 + I, 0)` is
+  `zeta(-1 + I)`, and `zeta(s, -1)` adds `(-1)**(-s)` (the limits from the
+  right in `a`).
+- `partition(n)` stays unevaluated above n = 855000 (the bound of the Rust
+  port), instead of `MemoryError` or `OverflowError`.
+- `parse` raises `ParseUnsupported` for a known function with a wrong number of
+  arguments (`sin(x, 2)`), and `jn_zeros` accepts the integers of the core.
+
 ### Fixed (performance: #79)
 
 - `lie.symmetries` of the radial gas dynamics equations (three PDEs) ran out

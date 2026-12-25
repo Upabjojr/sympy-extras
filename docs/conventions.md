@@ -25,6 +25,7 @@ function (see AGENTS.md).
 | [The derivative with respect to `f(x)`](#the-derivative-with-respect-to-a-function) | `f(x)` is independent | none |
 | [Sums of extended real numbers](#sums-of-extended-real-numbers) | `ask` leaves them open | none |
 | [The numbering of `motzkin`](#the-numbering-of-motzkin) | `motzkin(n)` is `M_n` | none |
+| [The Hurwitz zeta at `a = 0, -1, ...`](#the-hurwitz-zeta-at-nonpositive-integers) | the limit from the right in `a` | none |
 | [The gamma form of `binomial`](#the-gamma-form-of-binomial) | generic, `nan` at its poles | evaluate `binomial` first |
 | [Symbols and points](#symbols-and-points) | a symbol is no point | none |
 | [The order in `srepr`](#the-order-in-srepr) | the printing order | none |
@@ -294,6 +295,24 @@ True
 >>> from sympy_extras.functions.combinatorial.numbers import motzkin
 >>> [motzkin(i) for i in range(6)]
 [1, 1, 2, 4, 9, 21]
+
+```
+
+### The Hurwitz zeta at nonpositive integers
+
+At an integer `a <= 0` and `re(s) < 0`, `zeta(s, a)` is the sum of its terms
+`(a + k)**(-s)` before `k = -a`, with principal powers, and `zeta(s)`: the
+term `0**(-s)` is 0. This is its limit as `a` tends to the integer from the
+right. mpmath gives `nan` there, and so did `evalf` before. `dirichlet_eta`
+follows, and at `re(s) > 0` the term `0**(-s)` is infinite, as before.
+
+```python
+>>> from sympy_extras.core import I
+>>> from sympy_extras.functions import zeta
+>>> zeta(-1 + I, 0).evalf(), zeta(-1 + I).evalf()
+(0.0168761517881749 - 0.114156480432385*I, 0.0168761517881749 - 0.114156480432385*I)
+>>> zeta(-1 + I, -1).evalf()
+-23.1238164809911 - 0.114156480432385*I
 
 ```
 

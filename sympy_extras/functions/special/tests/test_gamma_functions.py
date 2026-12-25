@@ -124,3 +124,13 @@ def test_asymptotic_series_of_digamma_trigamma_lowergamma_are_native() -> None:
         assert isinstance(got, sympy.Expr)
         assert str(got.getO()) == str(expected.getO()), ours
         assert sympy.simplify(got.removeO() - expected.removeO()) == 0, ours
+
+
+def test_limits_of_multigamma_with_a_symbolic_order_of_issue_78() -> None:
+    # the facts of multigamma(zoo, a) compared zoo: NonRealComparison
+    from sympy_extras.core.limits import Limit
+    from sympy_extras.functions.special.gamma_functions import multigamma
+    a, X = Symbol('a'), Symbol('X', positive=True)
+    assert isinstance(multigamma(1/X, a).limit(X, 0), Limit)
+    assert isinstance(multigamma(X, a).limit(X, oo), Limit)
+    assert multigamma(1/X, 2).limit(X, 0) == oo

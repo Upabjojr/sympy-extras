@@ -1114,6 +1114,7 @@ def jn_zeros(n: int, k: int, dps: int = 15) -> list[Expr]:
     prec = dps_to_prec(dps)
     zeros: list[Expr] = []
     with working_precision(prec):
-        for index in range(1, k + 1):
-            zeros.append(Float(str(mpmath.besseljzero(mpmath.mpf(n) + mpmath.mpf(0.5), index)), dps=dps))
+        # int(): the integers of the core too (issue #78: parse('jn_zeros(1, 2)'))
+        for index in range(1, int(k) + 1):
+            zeros.append(Float(str(mpmath.besseljzero(mpmath.mpf(int(n)) + mpmath.mpf(0.5), index)), dps=dps))
     return zeros

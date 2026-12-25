@@ -370,3 +370,12 @@ def test_piecewise_and_ite_are_read_natively() -> None:
     for _ in range(200):
         g = formula(rng.randrange(1, 4))
         assert sstr(parse_boolean(sstr(g), evaluate=False)) == sstr(g), sstr(g)
+
+
+def test_wrong_number_of_arguments_of_issue_78() -> None:
+    # a TypeError escaped
+    for text in ['sin(x, 2)', 'identity_function(x)', 'jn_zeros(1, 2)', 'exp()']:
+        with pytest.raises(ParseUnsupported):
+            parse(text)
+    # jn_zeros(1, 2) is a list, not an expression; it raised TypeError on the
+    # integers of the core before

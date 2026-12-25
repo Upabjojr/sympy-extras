@@ -339,7 +339,13 @@ def _order(expr: Expr, given: tuple[tuple[Symbol, Expr], ...], explicit: bool) -
                                 lt = a.as_leading_term(*args)
                             except PoleError:
                                 lt = a
-                            if lt not in args:
+                            if not any(v in lt.free_symbols for v in args):
+                                # a factor free of the variables is O(1): an
+                                # order term in its own symbols may be 0
+                                # (Subs(Derivative(chebyshevt(xi, a), xi), xi, 0)
+                                # at a = 0, issue #78)
+                                orders.append(order(Integer(1), *pts))
+                            elif lt not in args:
                                 orders.append(order(lt))
                             else:
                                 orders.append(order(lt, *pts))
