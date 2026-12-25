@@ -3,6 +3,7 @@
 pub mod abel;
 pub mod bivariate;
 pub mod charpit;
+pub mod conics;
 pub mod dae;
 pub mod darboux;
 pub mod domainrule;

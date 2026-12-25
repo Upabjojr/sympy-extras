@@ -4589,6 +4589,14 @@ fn integer_linear_system(
 
 /// Equations and inequalities solved under assumptions (`solve` with its
 /// default domain rule, `'formula'`).
+///
+/// Only exact solutions are returned: never a decimal approximation of a
+/// root, and a problem may stay unsolved (an error, an unevaluated set) even
+/// when numerical solutions exist. The integer solutions of a homogeneous
+/// quadratic equation in three unknowns (`2*x**2 + y**2 = 2*z**2`) are
+/// infinitely many unless 0 is the only one: they are written as a union of
+/// families `k*(X(p, q), Y(p, q), Z(p, q))` over every integers `k, p, q`
+/// ([`crate::solvers::conics::cone_families`]).
 pub fn solve(
     items: &[Basic],
     symbols: Option<&[Basic]>,
@@ -4693,6 +4701,9 @@ pub fn solve_by_rule(
         Err(e) => return Err(e),
     };
     if let Some(listed) = integer_points_of_ellipse(&statements, &unknowns, domain, assumptions)? {
+        return respecting_flags(&listed, &unknowns, &facts);
+    }
+    if let Some(listed) = integer_points_of_cone(&statements, &unknowns, domain, assumptions)? {
         return respecting_flags(&listed, &unknowns, &facts);
     }
     if let Some(pieces) = by_domain_rule(&statements, &unknowns, &facts, domain, domain_rule)? {
@@ -4973,6 +4984,108 @@ fn integer_points_of_ellipse(
         return Ok(Some(empty()));
     }
     st::point_set(&points).map(Some)
+}
+
+/// The integer solutions of a homogeneous quadratic equation in three unknowns
+/// with rational coefficients, `2*x**2 + y**2 = 2*z**2` (sympy/sympy#31275
+/// V236, left as a condition), as a union of parametrised families `k*(X(p, q),
+/// Y(p, q), Z(p, q))` over every integers `k, p, q`
+/// ([`crate::solvers::conics::cone_families`]): `{(0, 0, 0)}` when it is the
+/// only one. `None` for another problem (`_integer_points_of_cone`).
+fn integer_points_of_cone(
+    statements: &[Basic],
+    unknowns: &[Basic],
+    domain: Option<&Basic>,
+    assumptions: &[Basic],
+) -> PolyResult<Option<Basic>> {
+    use crate::core::add::add;
+    use crate::core::mul::mul;
+    use crate::core::power::pow;
+    use crate::numbers::{denom, lcm, numer};
+    use crate::solvers::conics::{cone_families, BinaryForm, TernaryForm};
+    let ([equation], [_, _, _]) = (statements, unknowns) else {
+        return Ok(None);
+    };
+    if !assumptions.is_empty() || rel(equation) != Some(RelOp::Eq) {
+        return Ok(None);
+    }
+    if !equation.free_symbols().iter().all(|s| unknowns.contains(s)) {
+        return Ok(None);
+    }
+    match domain {
+        None => {
+            if unknowns.iter().any(|u| is(u, Predicate::integer) != Some(true)) {
+                return Ok(None);
+            }
+        }
+        Some(d) => {
+            if !matches!(d.head(), Head::Integers) {
+                return Ok(None);
+            }
+        }
+    }
+    let difference: Basic = sub(&equation.args()[0], &equation.args()[1])?;
+    let terms = match crate::polys::polytools::Poly::new(&difference, unknowns).and_then(|p| p.terms()) {
+        Ok(terms) => terms,
+        Err(PolyError::Polys(..) | PolyError::NotImplemented(_) | PolyError::Value(_) | PolyError::Type(_)) => {
+            return Ok(None)
+        }
+        Err(e) => return Err(e),
+    };
+    let mut values: Vec<(Vec<u32>, Rat)> = Vec::new();
+    let mut scale: Int = Int::ONE;
+    for (monomial, coefficient) in &terms {
+        let Some(value) = coefficient.as_rational().filter(|_| monomial.iter().sum::<u32>() == 2) else {
+            return Ok(None);
+        };
+        scale = lcm(&scale, &denom(value));
+        values.push((monomial.to_vec(), value.clone()));
+    }
+    if values.is_empty() {
+        return Ok(None);
+    }
+    let monomials: [[u32; 3]; 6] = [[2, 0, 0], [0, 2, 0], [0, 0, 2], [1, 1, 0], [1, 0, 1], [0, 1, 1]];
+    let form: TernaryForm = monomials.map(|m| {
+        values
+            .iter()
+            .find(|(monomial, _)| *monomial == m)
+            .map_or(Int::ZERO, |(_, v)| numer(v) * (&scale / denom(v)))
+    });
+    let Some(families) = cone_families(&form) else {
+        return Ok(None);
+    };
+    if families.is_empty() {
+        return st::point_set(&[tuple(&[int(0), int(0), int(0)])]).map(Some);
+    }
+    let taken: Vec<String> = unknowns.iter().map(symbol_name).collect();
+    let names: [&str; 3] = if taken.iter().any(|n| ["k", "p", "q"].contains(&n.as_str())) {
+        ["t0", "t1", "t2"]
+    } else {
+        ["k", "p", "q"]
+    };
+    let [k, p, q] = names.map(|name| crate::core::symbol::Symbol::new(name, &[(Predicate::integer, true)]).0);
+    let written = |g: &BinaryForm| -> R {
+        add(&[
+            mul(&[Basic::integer(g[0].clone()), pow(&p, &int(2))?])?,
+            mul(&[Basic::integer(g[1].clone()), p.clone(), q.clone()])?,
+            mul(&[Basic::integer(g[2].clone()), pow(&q, &int(2))?])?,
+        ])
+    };
+    let parameters: Basic = tuple(&[k.clone(), p.clone(), q.clone()]);
+    let integers = || Basic::atom(Head::Integers);
+    let mut images: Vec<Basic> = Vec::new();
+    for family in &families {
+        let point: Vec<Basic> = family
+            .iter()
+            .map(|g| mul(&[k.clone(), written(g)?]))
+            .collect::<PolyResult<_>>()?;
+        images.push(crate::sets::fancysets::image_set(
+            &parameters,
+            &tuple(&point),
+            &[integers(), integers(), integers()],
+        )?);
+    }
+    st::union(&images).map(Some)
 }
 
 /// The conjunctions to solve one by one for the domain rule

@@ -17,6 +17,7 @@ use pyo3::types::PyModule;
 mod algebraic;
 mod algorithms;
 mod complexroots;
+mod conics;
 mod convert;
 mod core;
 mod core_extra;
@@ -64,6 +65,7 @@ fn sympy_extras_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "exponential_diophantine",
         "sympy_extras_rs.solvers.exponential_diophantine",
     )?)?;
+    conics::register(&submodule(&solvers, "conics", "sympy_extras_rs.solvers.conics")?)?;
     core::register(&submodule(m, "core", "sympy_extras_rs.core")?)?;
     let polys: Bound<'_, PyModule> = submodule(m, "polys", "sympy_extras_rs.polys")?;
     let domains_module: Bound<'_, PyModule> = submodule(&polys, "domains", "sympy_extras_rs.polys.domains")?;
