@@ -1096,10 +1096,55 @@ fn eliminated(jets: &JetSpace, e: &Basic, leading: &[(Basic, Basic)]) -> R {
     let rational: bool =
         crate::core::expr::polynomial_like(&c, &base, crate::core::expr::PolynomialKind::Rational) == Some(true);
     if rational {
-        numer(&crate::simplify::ratsimp::ratsimp(&c)?)
+        reduced_numerator(&c)
     } else {
         numer(&crate::polys::rationaltools::together(&c, false, true)?)
     }
+}
+
+/// The numerator of the rational function `e` in lowest terms, up to a
+/// constant factor (that of `numer(ratsimp(e))`; `_reduced_numerator`).
+///
+/// The common factors of the numerator and the denominator are among the
+/// irreducible factors of the denominator, which is small: they are divided
+/// out one at a time. A gcd of the whole numerator and the denominator would
+/// do the same, but the heuristic gcd of polynomials in many jet variables and
+/// constants runs out of memory (issue #79: the gas dynamics equations, after
+/// their leading derivatives are solved for together).
+fn reduced_numerator(e: &Basic) -> R {
+    let (n, d) = crate::simplify::radsimp::fraction(&together(e)?)?;
+    let n: Basic = expand(&n)?;
+    if n == Basic::zero() || d.free_symbols().is_empty() {
+        return Ok(n);
+    }
+    match without_factors_of(&n, &d) {
+        Err(PolyError::Polys(..)) => numer(&crate::simplify::ratsimp::ratsimp(e)?),
+        found => found,
+    }
+}
+
+/// The polynomial `n` divided by its common factors with `d`.
+fn without_factors_of(n: &Basic, d: &Basic) -> R {
+    use crate::polys::polytools::Poly;
+    let mut gens: Vec<Basic> = Poly::new(n, &[])?.gens;
+    for g in Poly::new(d, &[])?.gens {
+        if !gens.contains(&g) {
+            gens.push(g);
+        }
+    }
+    gens.sort_by_cached_key(crate::core::sorting::sort_key);
+    let mut reduced: Poly = Poly::new(n, &gens)?;
+    let (_, factors) = Poly::new(d, &gens)?.factor_list()?;
+    for (divisor, k) in &factors {
+        for _ in 0..*k {
+            let (quotient, remainder) = reduced.div(divisor)?;
+            if !remainder.is_zero() {
+                break;
+            }
+            reduced = quotient;
+        }
+    }
+    reduced.as_expr()
 }
 
 /// The pseudo-remainder of `g` by the polynomial in `s` whose coefficients

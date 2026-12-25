@@ -8,9 +8,9 @@ from typing import Any, Optional
 
 import pytest
 
-from sympy_extras.core import Expr, Integer, Symbol, Tuple, diff, expand
+from sympy_extras.core import Expr, Function, Integer, Symbol, Tuple, diff, expand
 from sympy_extras.core.basic import Basic
-from sympy_extras.solvers.lie import JetSpace, Symmetry, leading_derivatives
+from sympy_extras.solvers.lie import JetSpace, Symmetry, infinitesimal_condition, leading_derivatives, symmetries
 from sympy_extras.solvers.tests import test_lie_known as known
 from ..conftest import load
 
@@ -106,3 +106,21 @@ def test_leading_derivatives_agree() -> None:
         found, expected = _leading(jets, given), leading_derivatives(jets, given)
         assert list(found) == list(expected)
         assert all(expand(found[s] - expected[s]) == 0 for s in found)
+
+
+def test_radial_gas_dynamics_of_issue_79() -> None:
+    # the heuristic gcd of the eliminated conditions ran out of memory in the Python
+    r, g, p0, t = Symbol('r'), Symbol('g'), Symbol('p0'), known.t
+    rho, v, p = (Function(name)(r, t) for name in ('rho', 'u', 'p'))
+    eqs: list[Expr] = [rho.diff(t) + v*rho.diff(r) + rho*(v.diff(r) + 2*v/r),
+                       v.diff(t) + v*v.diff(r) + p0*p.diff(r)/rho,
+                       p.diff(t) + v*p.diff(r) + g*p*(v.diff(r) + 2*v/r)]
+    expected = symmetries(eqs, [rho, v, p])
+    assert len(expected) == 4
+    assert [s.generator() for s in _symmetries(eqs, [rho, v, p])] == [s.generator() for s in expected]
+    for field in expected:
+        assert _check_symmetry(eqs, [rho, v, p], field)
+    other = Symmetry(expected[0].jets, [r, Integer(0)], [Integer(0)]*3)
+    assert not _check_symmetry(eqs, [rho, v, p], other)
+    found, wanted = _condition(eqs, [rho, v, p], other), infinitesimal_condition(eqs, [rho, v, p], other)
+    assert [str(c) for c in found] == [str(c) for c in wanted]
