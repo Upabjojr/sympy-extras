@@ -107,7 +107,7 @@ from sympy_extras.core.logic import And, Boolean, BooleanFalse, BooleanTrue, Or,
 from sympy_extras.core.mul import Mul
 from sympy_extras.core.numbers import I, Integer, NegativeInfinity, Rational, oo, pi
 from sympy_extras.core.power import Pow
-from sympy_extras.core.relational import Ne, Relational
+from sympy_extras.core.relational import Eq, Ne, Relational
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import Exp, log
 from sympy_extras.functions.elementary.piecewise import Piecewise
@@ -740,11 +740,148 @@ def _solve_real(relation: Relational, x: Symbol, generic: bool = False) -> Optio
     if op == '==' and _has_periodic_power(f, x):
         complex_solutions = _solve_complex(f, x)
         return None if complex_solutions is None else _real_members(complex_solutions, f, x)
-    if op == '==' and _without_periodic(f, x):
+    if op != '==':
+        return None
+    if _positive_real_part(f, x):
+        return EmptySet
+    for method in (_logarithm_sum, _in_one_kernel, _real_identity):
+        special = method(f, x)
+        if special is not None:
+            return special
+    if _without_periodic(f, x):
         return _candidates_real(f, x)
-    if op == '==':
-        return _periodic_real(f, x, generic)
-    return None
+    return _periodic_real(f, x, generic)
+
+
+def _positive_real_part(f: Expr, x: Symbol) -> bool:
+    """Whether ``f`` is a sum of positive numbers and of principal powers
+    ``u**r``, ``Abs(r) <= 1/2``, with positive coefficients, one term at
+    least a number: ``arg(u**r)`` is between ``-pi/2`` and ``pi/2``, so
+    that ``re(f) > 0`` and ``f = 0`` has no solution
+    (``root(x + 1, 3) + root(x**2 - 2, 5) + 1``, sympy/sympy#31275, V258)."""
+    number = False
+    for term in Add.make_args(f):
+        coefficient, rest = _expr(term).as_independent(x, as_Add=False)
+        if coefficient.is_positive is not True:
+            return False
+        if rest == _ONE:
+            number = True
+        elif not (isinstance(rest, Pow) and isinstance(rest.exp, Rational) and abs(2*rest.exp.p) <= rest.exp.q):
+            return False
+    return number
+
+
+def _logarithm_sum(f: Expr, x: Symbol) -> Optional[Set]:
+    """The real solutions of ``c_1 log(u_1) + ... + c_n log(u_n) + r = 0``
+    with integers ``c_i``, rational functions ``u_i`` of ``x`` and a real
+    number ``r``: the roots of ``u_1**c_1 ... u_n**c_n = exp(-r)`` at which
+    every ``u_i`` is positive (``log(x - 3) + log(x + 3) = 0`` was
+    unsolved: sympy/sympy#31275, V271)."""
+    from sympy_extras.core.mul import mul
+    from sympy_extras.core.power import pow
+    from sympy_extras.functions.elementary.exponential import Log, exp
+    from sympy_extras.sets.sets import FiniteSet
+    if f.free_symbols != {x}:
+        return None
+    product: Expr = _ONE
+    rest: Expr = _ZERO
+    for term in Add.make_args(f):
+        if not term.has(x):
+            rest = rest + _expr(term)
+            continue
+        coefficient, logarithm = _expr(term).as_independent(x, as_Add=False)
+        if not (isinstance(logarithm, Log) and isinstance(coefficient, Integer)):
+            return None
+        u = _expr(logarithm.args[0])
+        if not u.is_rational_function(x):
+            return None
+        product = mul(product, pow(u, coefficient))
+    if rest.is_real is not True:
+        return None
+    solved = _solve_real(Eq(product - exp(-rest), _ZERO), x)
+    if solved is None or solved == EmptySet:
+        return solved
+    if not isinstance(solved, FiniteSet):
+        return None
+    kept: list[Expr] = []
+    for v in solved.args:
+        verdict = _real_functions_at(f, x, _expr(v))
+        if verdict is None:
+            return None
+        if verdict:
+            kept.append(_expr(v))
+    return finite_set(*kept) if kept else EmptySet
+
+
+def _in_one_kernel(f: Expr, x: Symbol) -> Optional[Set]:
+    """The real solutions of ``g(h(x)) = 0``, ``h`` the sine or the cosine
+    of ``x`` in every place where ``x`` occurs and ``g`` not a polynomial:
+    those of ``h(x) = v`` for the roots ``v`` of ``g`` in ``[-1, 1]``
+    (``3**cos(x) = cos(x)**3`` has none: sympy/sympy#31275, V263)."""
+    from sympy_extras.assumptions.analysis import certified_sign
+    from sympy_extras.functions.elementary.trigonometric import Cos, Sin
+    from sympy_extras.sets.sets import FiniteSet
+    kernels = [k for k in f.atoms(Sin, Cos) if k.has(x)]
+    if len(kernels) != 1 or f.free_symbols != {x}:
+        return None
+    kernel = _expr(kernels[0])
+    u = Dummy('u', real=True)
+    g = _expr(f.xreplace({kernel: u}))
+    if g.has(x) or g.is_polynomial(u):
+        return None
+    solved = _solve_real(Eq(g, _ZERO), u)
+    if solved is None or solved == EmptySet:
+        return solved
+    if not isinstance(solved, FiniteSet):
+        return None
+    pieces: list[Set] = []
+    for r in solved.args:
+        v = _expr(r)
+        outside = certified_sign(v**Integer(2) - 1)
+        if outside is None:
+            return None
+        if outside > 0:
+            continue
+        piece = _periodic_real(kernel - v, x)
+        if piece is None:
+            return None
+        pieces.append(piece)
+    return union(*pieces) if pieces else EmptySet
+
+
+def _real_identity(f: Expr, x: Symbol) -> Optional[Set]:
+    """The real line when ``f`` is zero on it: its derivative is zero, it
+    is zero at a point, and it is made of functions defined and continuous
+    on the whole line, logarithms of positive functions among them
+    (``log(exp(2*x) + 1) + log(1 - tanh(x)) = log(2)``, sympy/sympy#31275,
+    V273)."""
+    from sympy_extras.functions.elementary.exponential import Log
+    from sympy_extras.functions.elementary.hyperbolic import Cosh, Sinh, Tanh
+    from sympy_extras.functions.elementary.trigonometric import Cos, Sin
+    from sympy_extras.simplify.structure import is_zero
+    if f.free_symbols != {x}:
+        return None
+    for node in f.atoms(Application, Pow):
+        if not node.has(x):
+            continue
+        if isinstance(node, Pow):
+            entire = isinstance(node.exp, Integer) and node.exp.p >= 0 or node.base.is_positive is True
+        else:
+            entire = isinstance(node, (Log, Exp, Sin, Cos, Sinh, Cosh, Tanh))
+        if not entire:
+            return None
+    value = _numeric(_expr(f.subs(x, Rational(1, 3))))
+    if value is None or abs(value) > 1e-9 or is_zero(_expr(f.subs(x, _ZERO))) is not True \
+            or is_zero(diff(f, x)) is not True:
+        return None
+    for node in f.atoms(Log):
+        if not node.has(x):
+            continue
+        positive = _expr(node.args[0]) > 0
+        if not (isinstance(positive, BooleanTrue) or
+                isinstance(positive, Relational) and _solve_real(positive, x) == Reals):
+            return None
+    return Reals
 
 
 # ---------------------------------------------------------------------------
@@ -876,10 +1013,22 @@ def _periodic(f: Expr, x: Symbol, cases: bool = True) -> Optional[Set]:
     divided by may vanish too (:func:`_with_vanishing_divisors`)."""
     from sympy_extras.polys.polytools import cancel
     g, r, divisors = _peel_divisors(f, x)
-    if not isinstance(g, Application) or len(g.args) != 1 or r.has(x):
+    if r.has(x):
         return None
-    u = _expr(g.args[0])
-    branches = _complex_branches(g, r)
+    branches: Optional[Branches]
+    # b**u(x) = r for a number b: exp(log(b)*u) (2**exp(y) = -2 was unsolved: sympy/sympy#31275, V268)
+    number_power = isinstance(g, Pow) and not g.base.has(x) and g.base.is_number and g.base.is_zero is False \
+        and _pole_truth(log(g.base)) is False
+    if isinstance(g, Pow) and number_power:
+        u = g.exp
+        if not diff(u, x).has(x):
+            return None    # (linear: by _exponential_polynomial, _two_exponentials)
+        branches = [] if r == _ZERO else [(log(r)/log(g.base), 2*pi*I/log(g.base))]
+    elif isinstance(g, Application) and len(g.args) == 1:
+        u = _expr(g.args[0])
+        branches = _complex_branches(g, r)
+    else:
+        return None
     if branches is None:
         return None
     n = Dummy('n', integer=True)
@@ -896,7 +1045,7 @@ def _periodic(f: Expr, x: Symbol, cases: bool = True) -> Optional[Set]:
     # exp(u) = r has no solution where r = 0: the inverse images are under
     # Ne(r, 0) when r may vanish (exp(x) = a gave log(a) + 2*I*pi*n at a = 0)
     nonzero: Optional[Boolean] = None
-    if isinstance(g, Exp) and r.free_symbols:
+    if (isinstance(g, Exp) or number_power) and r.free_symbols:
         verdict = _pole_truth(r)
         if verdict is True:
             return finish(EmptySet)
@@ -1232,7 +1381,7 @@ def _with_degenerate_divisor(f: Expr, x: Symbol, d: Expr, generic: Set) -> Set:
     from sympy_extras.core.logic import to_boolean
     from sympy_extras.core.mul import mul
     from sympy_extras.core.power import pow
-    from sympy_extras.core.relational import Eq, eq, ne
+    from sympy_extras.core.relational import eq, ne
     from .solvers import _coefficients
     if not d.free_symbols or _pole_truth(d) is False:
         return generic
@@ -1356,6 +1505,67 @@ def _exponential_polynomial(f: Expr, x: Symbol) -> Optional[Set]:
             where = condition if verdict is False else and_(condition, Ne(root, _ZERO))
             images.append(image if isinstance(where, BooleanTrue) else condition_set(x, where, image))
     return union(*images) if images else EmptySet
+
+
+def _exponential_term(term: Expr, x: Symbol) -> Optional[tuple[Expr, Expr, Expr, list[Expr]]]:
+    """``(k, s, d, bases)`` with ``term = k*exp(s*x + d)``, a product of
+    exponentials and of powers ``b**(c*x + e)``: the bases with symbols,
+    which are not zero there, are listed; ``None`` for another form."""
+    k: Expr = _ONE
+    slope: Expr = _ZERO
+    offset: Expr = _ZERO
+    bases: list[Expr] = []
+    for factor in Mul.make_args(term):
+        if not factor.has(x):
+            k = k*_expr(factor)
+            continue
+        if isinstance(factor, Exp):
+            exponent, scale = _expr(factor.args[0]), _expr(_ONE)
+        elif isinstance(factor, Pow) and not factor.base.has(x) and factor.base.is_zero is not True:
+            exponent, scale = factor.exp, log(factor.base)
+            if _pole_truth(factor.base) is not False and factor.base not in bases:
+                bases.append(factor.base)
+        else:
+            return None
+        c = diff(exponent, x)
+        if c.has(x):
+            return None
+        slope = slope + c*scale
+        offset = offset + _expr(exponent.subs(x, _ZERO))*scale
+    return k, slope, offset, bases
+
+
+def _two_exponentials(f: Expr, x: Symbol, generic_only: bool) -> Optional[Set]:
+    """``k_1*exp(s_1*x + d_1) + k_2*exp(s_2*x + d_2) = 0`` with numbers
+    ``k_i`` which are not zero: ``x = (log(-k_2/k_1) + d_2 - d_1 +
+    2*I*pi*n)/(s_1 - s_2)`` (``a**x = b**x`` and ``x**z*y**z = 2`` for ``z``
+    were unsolved: sympy/sympy#31275, V267, V269). A slope ``s_1 - s_2``
+    which may vanish gets its case, and the solutions are under the
+    condition that the bases are not zero; the equation at a zero of a
+    base is left as it is."""
+    from sympy_extras.core.relational import eq, ne
+    terms = Add.make_args(f)
+    if len(terms) != 2:
+        return None
+    first, second = (_exponential_term(_expr(t), x) for t in terms)
+    if first is None or second is None:
+        return None
+    if any(_pole_truth(k) is not False for k in (first[0], second[0])):
+        return None
+    slope = first[1] - second[1]
+    if _pole_truth(slope) is True:
+        return None
+    n = Dummy('n', integer=True)
+    root = (log(-second[0]/first[0]) + second[2] - first[2] + 2*I*pi*n)/slope
+    found: Set = image_set(Tuple(n), root, Integers)
+    if generic_only:
+        return found
+    found = _with_vanishing_slope(f, x, slope, found, Complexes)
+    bases = first[3] + [b for b in second[3] if b not in first[3]]
+    if bases:
+        found = union(condition_set(x, and_(*[ne(b, _ZERO) for b in bases]), found),
+                      *[condition_set(x, and_(eq(b, _ZERO), Eq(f, _ZERO)), Complexes) for b in bases])
+    return found
 
 
 def _logarithmic(f: Expr, x: Symbol) -> Optional[Set]:
@@ -1499,6 +1709,9 @@ def _solve_complex(f: Expr, x: Symbol, generic_only: bool = False) -> Optional[S
     exponential = _exponential_polynomial(f, x)
     if exponential is not None:
         return exponential
+    two = _two_exponentials(numerator, x, generic_only) if not denominator.has(x) else None
+    if two is not None:
+        return two
     logarithmic = _logarithmic(f, x)
     if logarithmic is not None:
         return logarithmic
@@ -1508,6 +1721,8 @@ def _solve_complex(f: Expr, x: Symbol, generic_only: bool = False) -> Optional[S
         (_lambert(f, x) if _exponentials_only(denominator, x) else None)
     if family is not None:
         return family
+    if _positive_real_part(f, x):
+        return EmptySet
     if _algebraic(f, x):
         candidates = attempt(lambda: solve_equation(f, x, lead_cases=False), settings.timeout, native=True)
         if candidates is None or any(isinstance(v, Piecewise) for v in candidates):

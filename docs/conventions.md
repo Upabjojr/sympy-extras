@@ -211,9 +211,8 @@ between them. The definite integral cuts the range at the jumps.
 ```
 
 An antiderivative is checked at points where the integrand is **real**. Where
-the integrand is complex it may be wrong: `2*sqrt(x)*log(x) - 4*sqrt(x)` for
-`sqrt(1/x)*log(x)` is right for `x > 0` only. This is a limit of the check,
-not a convention.
+the integrand is complex it may be wrong on one side of a branch cut. This is a
+limit of the check, not a convention.
 
 ### A delta at an end of the range
 

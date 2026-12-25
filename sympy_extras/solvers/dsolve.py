@@ -84,7 +84,7 @@ from typing import Final, Optional, Sequence
 
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic, preorder_traversal
-from sympy_extras.core.expr import Expr
+from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.function import AppliedUndef, Derivative, diff, expand
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import I, Integer, Number, Rational, nan, zoo
@@ -92,6 +92,7 @@ from sympy_extras.core.power import Pow, sqrt
 from sympy_extras.core.relational import Eq
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import Exp, Log, exp, log
+from sympy_extras.functions.elementary.hyperbolic import Asinh, sinh
 from sympy_extras.functions.elementary.trigonometric import cos, sin
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polytools import cancel, factor
@@ -786,6 +787,8 @@ def _invert(g: Expr, y: Symbol, value: Expr) -> list[Expr]:
         return _invert(argument, y, log(value))
     elif isinstance(g, Log):
         return _invert(g.args[0], y, exp(value))
+    elif isinstance(g, Asinh):
+        return _invert(as_expr(g.args[0]), y, sinh(value))
     # a polynomial of degree two in y
     from .kovacic import _coefficients
     try:
@@ -905,14 +908,28 @@ def _homogeneous(R: Expr, x: Symbol, u: Symbol, f: AppliedUndef, C: Symbol) -> O
     separable."""
     w = Dummy('w')
     scaled = _normal(_replaced(R, {u: x*w}))
+    side: Optional[Symbol] = None
     if scaled.has(x):
-        return None
+        # sqrt(x**2 + y**2) is x*sqrt(1 + w**2) for x > 0 and its opposite for x < 0: the sign of x is a constant s
+        # on either side, sqrt(x**2)/x (sympy/sympy#31017, C7)
+        X, side = Dummy('X', positive=True), Dummy('s')
+        right = _normal(_replaced(R, {x: X, u: X*w}))
+        left_side = _normal(_replaced(R, {x: -X, u: -X*w}))
+        if right.has(X) or left_side.has(X):
+            return None
+        scaled = (right + left_side)/2 + side*(right - left_side)/2
     denominator = _normal(scaled - w)
     if denominator == _ZERO:
         return None
     left = _closed_integral(_normal(1/denominator), w)
     if left is None:
         return None
+    if side is not None:
+        sign = sqrt(x**2)/x
+        values = _invert(left, w, C + log(x))
+        if values:
+            return [Eq(f, x*_replaced(v, {side: sign})) for v in values]
+        left = _replaced(left, {side: sign})
     relation = _replaced(left, {w: u/x}) - log(x)
     return _implicit_or_explicit(relation, C, u, f)
 

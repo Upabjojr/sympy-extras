@@ -110,13 +110,17 @@ from fractions import Fraction
 from typing import Final, Generic, Optional, Sequence, TypeVar
 
 from sympy_extras.core.add import Add, add
+from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.mul import Mul, mul
-from sympy_extras.core.function import expand
+from sympy_extras.core.function import AppliedUndef, expand
 from sympy_extras.core.numbers import Float, I, ImaginaryUnit, Integer, Rational, number_from_fraction
 from sympy_extras.core.power import Pow, pow, sqrt
 from sympy_extras.core.sorting import default_sort_key
 from sympy_extras.core.symbol import Symbol
+from sympy_extras.functions.elementary.exponential import Exp, Log
+from sympy_extras.functions.elementary.hyperbolic import Cosh, Sinh, Tanh
+from sympy_extras.functions.elementary.trigonometric import Cos, Sin, Tan
 from sympy_extras.polys.domains import QQ
 from sympy_extras.polys.domains.domain import Domain
 from sympy_extras.polys.domains.quotientfield import QuotientField
@@ -707,6 +711,60 @@ def _jordan_chains(field: _Field[T], M: ExprMatrix, factors: Sequence[tuple[Expr
     return result
 
 
+def _with_independent_symbols(M: ExprMatrix) -> Optional[tuple[ExprMatrix, dict[Basic, Basic]]]:
+    """The matrix with the functions in its entries replaced by new
+    symbols, with the rule back, when they are algebraically independent
+    over the rational functions of the symbols, so that the structure is
+    that of a matrix of symbols: undefined functions, and one elementary
+    function of a rational argument which is not a number
+    (``diag(sin(x)**2, 1 - cos(x)**2)`` was refused: sympy/sympy#30900,
+    M3-1, M3-2). The even powers of the cosine (or of the sine) beside
+    the other function of the same argument are written with it. ``None``
+    when there is no function, or more of them."""
+    def functions(matrix: ExprMatrix) -> list[Expr]:
+        return [k for k in _kernels([matrix]) if not isinstance(k, Symbol) and not _is_radical(k)]
+
+    found = functions(M)
+    if not found:
+        return None
+    elementary = [k for k in found if not isinstance(k, AppliedUndef)]
+    if len(elementary) == 2 and elementary[0].args == elementary[1].args \
+            and {type(k) for k in elementary} == {Sin, Cos}:
+        # (the cosine first: sin(x)**2, not 1 - cos(x)**2)
+        elementary.sort(key=lambda k: isinstance(k, Sin))
+        for removed, kept in (elementary, elementary[::-1]):
+            def reduced(e: Expr) -> Expr:
+                rule: dict[Basic, Basic] = {}
+                for power in e.atoms(Pow):
+                    if isinstance(power, Pow) and power.base == removed and isinstance(power.exp, Integer) \
+                            and power.exp.p % 2 == 0:
+                        rule[power] = pow(1 - kept**2, Integer(power.exp.p//2))
+                return expand(as_expr(e.xreplace(rule)))
+            candidate = M.applyfunc(reduced)
+            if removed not in _kernels([candidate]):
+                M, found = candidate, functions(candidate)
+                elementary = [k for k in found if not isinstance(k, AppliedUndef)]
+                break
+    if len(elementary) > 1:
+        return None
+    for k in elementary:
+        argument = k.args[0]
+        if not isinstance(k, (Sin, Cos, Tan, Exp, Log, Sinh, Cosh, Tanh)) or not isinstance(argument, Expr) \
+                or not argument.free_symbols or not argument.is_rational_function(*argument.free_symbols):
+            return None
+    names = {s.name for e in M.entries for s in e.free_symbols}
+    forth: dict[Basic, Basic] = {}
+    for i, k in enumerate(found):
+        name = '_f%d' % i
+        while name in names:
+            name = '_' + name
+        forth[k] = Symbol(name)
+    replaced = M.applyfunc(lambda e: as_expr(e.xreplace(forth)))
+    if functions(replaced):
+        return None
+    return replaced, {symbol: k for k, symbol in forth.items()}
+
+
 def _characteristic_factors(M: ExprMatrix, unknown: Symbol) -> tuple[list[Expr], list[tuple[Expr, int]]]:
     """The kernels and the irreducible factors (in ``unknown``) of the
     characteristic polynomial with their multiplicities."""
@@ -770,6 +828,11 @@ def eigenspaces(M: ExprMatrix, x: Symbol) -> list[Eigenspace]:
     """
     if float_precision([M]) is not None:
         return eigenspaces(exact_matrix(M), x)
+    independent = _with_independent_symbols(M)
+    if independent is not None:
+        replaced, back = independent
+        return [Eigenspace(as_expr(s.factor.subs(back)), s.symbol, s.multiplicity, [v.subs(back) for v in s.basis])
+                for s in eigenspaces(replaced, x)]
     unknown = _fresh_symbol(M)
     kernels, factors = _characteristic_factors(M, unknown)
     gaussian = _complex_lift(kernels)
@@ -800,6 +863,11 @@ def jordan_chains(M: ExprMatrix, x: Symbol) -> list[JordanChains]:
     """
     if float_precision([M]) is not None:
         return jordan_chains(exact_matrix(M), x)
+    independent = _with_independent_symbols(M)
+    if independent is not None:
+        replaced, back = independent
+        return [JordanChains(as_expr(s.factor.subs(back)), s.symbol, s.multiplicity,
+                             [[v.subs(back) for v in chain] for chain in s.chains]) for s in jordan_chains(replaced, x)]
     unknown = _fresh_symbol(M)
     kernels, factors = _characteristic_factors(M, unknown)
     gaussian = _complex_lift(kernels)

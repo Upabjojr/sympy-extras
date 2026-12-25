@@ -25,7 +25,7 @@ from __future__ import annotations
 from typing import Optional
 
 from sympy_extras.core.add import Add
-from sympy_extras.core.expr import Expr, ExprLike, to_expr
+from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import Integer
 from sympy_extras.core.order import Order
@@ -88,6 +88,37 @@ def _essential_residue(e: Expr, x: Symbol) -> Optional[Expr]:
     return expansion.coeff(w, 1 - least)
 
 
+def _residue_of_symbolic_order(e: Expr, x: Symbol) -> Optional[Expr]:
+    """The residue at 0 of ``k*exp(c*x + d)*x**(-n)`` for a positive integer
+    ``n`` with symbols, ``k*exp(d)*c**(n - 1)/factorial(n - 1)``: the series
+    has no term ``1/x`` to be read (sympy/sympy#31275, V217)."""
+    from sympy_extras.functions.combinatorial.factorials import factorial
+    from sympy_extras.functions.elementary.exponential import exp
+    order: Expr = Integer(0)
+    exponent: Expr = Integer(0)
+    k: Expr = Integer(1)
+    for factor in Mul.make_args(e):
+        if not isinstance(factor, Expr):
+            return None
+        if not factor.has(x):
+            k = k*factor
+        elif isinstance(factor, Exp):
+            exponent = exponent + as_expr(factor.args[0])
+        elif isinstance(factor, Pow) and factor.base == x and not factor.exp.has(x):
+            order = order - factor.exp
+        elif factor == x:
+            order = order - 1
+        else:
+            return None
+    if not order.free_symbols or order.is_integer is not True or order.is_positive is not True:
+        return None
+    c = exponent.diff(x)
+    if c.has(x):
+        return None
+    d = as_expr(exponent.subs(x, Integer(0)))
+    return k*exp(d)*c**(order - 1)/factorial(order - 1)
+
+
 # PORTED FROM SYMPY: sympy/series/residues.py:residue
 def residue(expr: ExprLike, x: Symbol, x0: ExprLike) -> Expr:
     """The residue of ``expr`` at ``x = x0``: the coefficient of
@@ -102,6 +133,9 @@ def residue(expr: ExprLike, x: Symbol, x0: ExprLike) -> Expr:
     essential = _essential_residue(e, x)
     if essential is not None:
         return essential
+    symbolic = _residue_of_symbolic_order(e, x)
+    if symbolic is not None:
+        return symbolic
     s = e
     for n in (0, 1, 2, 4, 8, 16, 32):
         s = e.nseries(x, n=n)

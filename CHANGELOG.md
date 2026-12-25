@@ -8,6 +8,22 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (equations left unsolved, from the lists reported to SymPy)
+
+- `solveset` solves equations of two exponentials with different bases
+  (`5**x = 7**x`, `a**x = b**x`, `x**z*y**z = 2` for `z`), with the cases where
+  the bases or the difference of the exponents vanish, and `b**u(x) = c`.
+- Over the reals, `solveset` solves sums of logarithms (`log(x - 3) + log(x + 3)
+  = 0`), equations in `sin(x)` or `cos(x)` alone (`3**cos(x) = cos(x)**3` has no
+  solution) and identities (`log(exp(2*x) + 1) + log(1 - tanh(x)) = log(2)`).
+- An equation whose left side has a positive real part, as
+  `root(x + 1, 3) + root(x**2 - 2, 5) + 1 = 0`, has no solution.
+- `residue` at a pole of symbolic order: `exp(z)/(z - c)**n`.
+- `dsolve` solves homogeneous equations with `sqrt(x**2 + y**2)`, and gives
+  solutions with `asinh` explicitly.
+- Eigenvalues and Jordan forms of matrices with undefined functions, or with one
+  elementary function of the symbols, in the entries.
+
 ### Fixed (known bugs: #77 and the lists reported to SymPy)
 
 - `is_hermitian`, and with it `ldl`, `cholesky`, `inertia` and

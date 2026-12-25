@@ -104,7 +104,8 @@ def test_parameters() -> None:
     assert is_diagonalizable(ExprMatrix.from_rows([[a, 1], [0, b]]))
     with pytest.raises(NotImplementedError):
         from sympy_extras.functions import sin
-        eigenspaces(ExprMatrix.from_rows([[sin(a), 1], [1, 0]]), x)
+        # (one function of a symbol counts as a new symbol; sin(a) and sin(2*a) are not independent)
+        eigenspaces(ExprMatrix.from_rows([[sin(a), 1], [1, sin(2*a)]]), x)
 
 
 def test_diagonalize() -> None:
