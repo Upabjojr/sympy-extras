@@ -261,3 +261,24 @@ def test_symmetries_of_equations_with_an_undefined_function_of_a_compound_argume
     # no symmetries
     assert not check_symmetry(f.diff(x) - F(f/x), f, Symmetry(jets, [x], [U**2]))
     assert not check_symmetry(f.diff(x) + tan(F(x**2 + f**2) + atan(x/f)), f, Symmetry(jets, [U], [x]))
+
+
+def test_symmetries_of_the_radial_gas_dynamics_equations_of_issue_79() -> None:
+    # the numerators of the invariance conditions ran out of memory (the
+    # heuristic gcd of polynomials in many variables) once the leading
+    # derivatives of a system were solved for together; 0.1 GB again
+    r, g, p0 = Symbol('r'), Symbol('g'), Symbol('p0')
+    rho, v, p = (Function(n)(r, t) for n in ('rho', 'u', 'p'))
+    eqs: list[Expr] = [
+        rho.diff(t) + v*rho.diff(r) + rho*(v.diff(r) + 2*v/r),
+        v.diff(t) + v*v.diff(r) + p0*p.diff(r)/rho,
+        p.diff(t) + v*p.diff(r) + g*p*(v.diff(r) + 2*v/r)]
+    syms = symmetries(eqs, [rho, v, p])
+    assert len(syms) == 4
+    jets = syms[0].jets
+    R, U, P = jets.u
+    assert all(check_symmetry(eqs, [rho, v, p], s) for s in syms)
+    expected: list[tuple[list[Expr], list[Expr]]] = [
+        ([r, Integer(0)], [Integer(0), U, 2*P]), ([Integer(0), Integer(1)], [Integer(0)]*3),
+        ([Integer(0), t], [Integer(0), -U, -2*P]), ([Integer(0)]*2, [R, Integer(0), P])]
+    assert {str(s) for s in syms} == {str(Symmetry(jets, xi, eta)) for xi, eta in expected}

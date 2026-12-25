@@ -70,7 +70,7 @@ from sympy_extras.polys.domains.sparsefractionfield import SparseFractionField
 from sympy_extras.polys.domains.sparsepolynomialring import RationalPolynomialRing
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polyroots import roots_quadratic
-from sympy_extras.polys.polytools import Poly
+from sympy_extras.polys.polytools import Poly, factor_list
 from sympy_extras.polys.rings import Monomial
 from sympy_extras.simplify.radsimp import fraction, numer
 from sympy_extras.simplify.ratsimp import ratsimp
@@ -949,8 +949,39 @@ def _eliminated(jets: JetSpace, e: Expr, leading: dict[Basic, Basic]) -> Expr:
         e = new
     e = expand_power_exp(e)
     if e.is_rational_function(*jets.x, *jets.u):
-        return numer(ratsimp(e))
+        return _reduced_numerator(e)
     return numer(e.together())
+
+
+def _reduced_numerator(e: Expr) -> Expr:
+    """The numerator of the rational function ``e`` in lowest terms, up to
+    a constant factor (that of ``numer(ratsimp(e))``).
+
+    The common factors of the numerator and the denominator are among the
+    irreducible factors of the denominator, which is small: they are
+    divided out one at a time. A gcd of the whole numerator and the
+    denominator would do the same, but the heuristic gcd of polynomials in
+    many jet variables and constants runs out of memory (issue #79: the
+    gas dynamics equations, after their leading derivatives are solved for
+    together)."""
+    n, d = fraction(e.together())
+    n = expand(n)
+    if n == 0 or not d.free_symbols:
+        return n
+    try:
+        gens = sorted(set(Poly(n).gens) | set(Poly(d).gens), key=default_sort_key)
+        reduced = Poly(n, *gens)
+        _, factors = factor_list(Poly(d, *gens))
+        for q, k in factors:
+            divisor = Poly(q, *gens)
+            for _ in range(int(k)):
+                quotient, remainder = reduced.div(divisor)
+                if not remainder.is_zero:
+                    break
+                reduced = quotient
+    except BasePolynomialError:
+        return numer(ratsimp(e))
+    return reduced.as_expr()
 
 
 def _pseudo_remainder(g: Expr, f: dict[int, Expr], s: Symbol) -> Optional[Expr]:

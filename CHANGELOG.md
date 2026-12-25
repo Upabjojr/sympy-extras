@@ -17,6 +17,15 @@ remove public functions. Breaking changes are listed here when they happen.
   solutions are returned, and that a problem may stay unsolved even when it
   has numerical solutions.
 
+### Fixed (performance: #79)
+
+- `lie.symmetries` of the radial gas dynamics equations (three PDEs) ran out
+  of 4 GB of memory since 45d048f4, which solves the leading derivatives of a
+  system together: the invariance conditions are brought to lowest terms by
+  dividing out the irreducible factors of their small denominators, not by a
+  heuristic gcd of polynomials in many variables. The 4 symmetries take 8 s
+  and 0.1 GB again.
+
 ### Fixed (integrals and partial fractions: #75 and #77)
 
 - The integral of a pole of even order with symbols in the range has all its
