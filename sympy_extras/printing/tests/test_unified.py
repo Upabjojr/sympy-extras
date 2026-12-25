@@ -253,7 +253,7 @@ def test_domain_matrix_in_a_notebook() -> None:
     assert empty._repr_latex_() is None
     sink = _Sink()
     m._repr_pretty_(sink, False)
-    assert sink.written == ['DomainMatrix([[1, 1/2], [3, 4]], QQ)']
+    assert sink.written == ['DomainMatrix([[1, Fraction(1, 2)], [3, 4]], QQ)']
     try:
         init_printing(display_hook=False, use_unicode=False)
         sink = _Sink()

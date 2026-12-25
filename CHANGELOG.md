@@ -22,6 +22,16 @@ remove public functions. Breaking changes are listed here when they happen.
 - `apart`, also with `full=True`, of fractions with parameters and algebraic
   numbers together: `1/((x**2 + a)*(x - I))`.
 
+### Fixed (integrals and printers, from the lists reported to SymPy)
+
+- Antiderivatives of sines, cosines and hyperbolic functions over a linear
+  denominator, `cos(2*x)/(3*x + 2)`, in `Ci`, `Si`, `Chi` and `Shi`.
+- Finite sums are integrated term by term.
+- `mellin_transform` of a sum of terms, and of a power cut by a step
+  (`(1 - x)**(b - 1)*Heaviside(1 - x)`).
+- `latex` and `pretty` of the elements of a polynomial ring print the polynomial,
+  not the list of its terms; `srepr` of a `Poly`.
+
 ### Fixed (equations left unsolved, from the lists reported to SymPy)
 
 - `solveset` solves equations of two exponentials with different bases

@@ -81,11 +81,11 @@ from typing import Final, Optional, Sequence
 
 from sympy_extras.assumptions.ask import Assumptions, ask
 from sympy_extras.assumptions.facts import element
-from sympy_extras.core.add import Add
+from sympy_extras.core.add import Add, add
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.exprtools import factor_terms
 from sympy_extras.core.function import DefinedFunction, expand
-from sympy_extras.core.logic import Boolean, BooleanLike, BooleanTrue, and_, to_boolean, true
+from sympy_extras.core.logic import Boolean, BooleanFalse, BooleanLike, BooleanTrue, and_, to_boolean, true
 from sympy_extras.core.mul import Mul
 from sympy_extras.core.numbers import Integer, Rational, oo, pi
 from sympy_extras.core.power import Pow, sqrt
@@ -1065,7 +1065,31 @@ def mellin_transform(f: ExprLike, x: Symbol, s: Symbol) -> Optional[MellinTransf
     >>> mellin_transform(exp(-x)*log(x), x, s)
     MellinTransform(gamma(s)*polygamma(0, s), (0, oo))
     """
-    product = decompose_integrand(to_expr(f), x)
+    f_ = to_expr(f)
+    # a step at 1 beside a kernel cut there: (1 - x)**(b - 1)*Heaviside(1 - x)
+    constant, dependent = f_.as_independent(x, as_Add=False)
+    factors = [as_expr(factor) for factor in Mul.make_args(dependent)]
+    for side, cutoff in ((1 - x, 'lower'), (x - 1, 'upper')):
+        steps = [factor for factor in factors if isinstance(factor, Heaviside) and factor.args[0] == side]
+        if len(steps) == 1 and len(factors) == 2:
+            [kernel] = [factor for factor in factors if factor != steps[0]]
+            match = mellin_kernel(kernel, x, cutoff=cutoff)
+            if match is not None:
+                cut = match.quotient()
+                return MellinTransform(constant*cut.as_expr(s), cut.strip, cut.condition)
+    product = decompose_integrand(f_, x)
+    if product is None and isinstance(f_, Add):
+        # (a function given by pieces, with steps: the sum of the transforms on the common strip, sympy/sympy#31275
+        # V138)
+        parts = [mellin_transform(as_expr(term), x, s) for term in f_.args]
+        found = [part for part in parts if part is not None]
+        if len(found) < len(parts):
+            return None
+        strip = Max(*[part.strip[0] for part in found]), Min(*[part.strip[1] for part in found])
+        if isinstance(to_boolean(strip[0] < strip[1]), BooleanFalse):
+            return None
+        return MellinTransform(add(*[part.transform for part in found]), strip,
+                               and_(*[part.condition for part in found]))
     if product is None or product.one_minus_power:
         return None
     quotient = product.quotient()

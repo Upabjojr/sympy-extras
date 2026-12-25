@@ -117,7 +117,8 @@ class DomainMatrix(Generic[T]):
     def __repr__(self) -> str:
         # (Fraction(1, 2), not 1/2, which Python reads as 0.5: sympy/sympy#30844)
         K = self.domain
-        body = ', '.join('[' + ', '.join(repr(a) if isinstance(a, Fraction) else K.to_str(a) for a in row) + ']'
+        body = ', '.join('[' + ', '.join(repr(a) if isinstance(a, Fraction) and a.denominator != 1 else
+                                         K.to_str(a) for a in row) + ']'
                          for row in self.rows)
         return 'DomainMatrix([%s], %s)' % (body, K.name)
 

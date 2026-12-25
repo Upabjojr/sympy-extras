@@ -35,6 +35,7 @@ from ...core.sorting import default_sort_key
 from ...core.sympify import sympify
 from ...matrices.dense import ExprMatrix
 from ...polys.polytools import Poly
+from ...polys.rings import PolyElement
 from .engine import PrettyPrinter, PrettyRules, PrettySettings, rule_table
 from ..framework import Binding
 from .layout import TOP, Picture, PrettyContext, PrettyResult
@@ -53,7 +54,7 @@ RULES: PrettyRules = rule_table(CORE_RULES + CALCULUS_RULES + FUNCTION_RULES + S
 
 #: what can be pretty printed: a node, a matrix, a polynomial, and the
 #: Python numbers, strings and containers of them
-Printable = Union[Basic, ExprMatrix, Poly, bool, int, float, Fraction, str, None, Sequence['Printable'],
+Printable = Union[Basic, ExprMatrix, Poly, PolyElement[int], PolyElement[Fraction], bool, int, float, Fraction, str, None, Sequence['Printable'],
                   Mapping['Printable', 'Printable'], AbstractSet['Printable']]
 
 
@@ -140,6 +141,9 @@ def _printable(p: PrettyPrinter, obj: Printable, context: PrettyContext) -> Pret
         parts.extend(p.operand(g, context.delimited()) for g in obj.gens)
         parts.append(Picture.text("domain='%s'" % obj.domain))
         return p.applied(Picture.text('Poly'), p.join(parts, ', '), context)
+    if isinstance(obj, PolyElement):
+        # (an element of a ring, which is iterable: it was a list of monomials and coefficients)
+        return p.rule(obj.to_expr(), context)
     if obj is None or isinstance(obj, bool):
         return p.atom(str(obj))
     if isinstance(obj, int):

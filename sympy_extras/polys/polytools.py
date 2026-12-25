@@ -764,6 +764,12 @@ class Poly:
         repr_pretty(self, p, cycle)
 
     # PORTED FROM SYMPY: sympy/printing/str.py:StrPrinter._print_Poly
+    def _srepr_atom(self) -> str:
+        """The constructor call which :func:`~sympy_extras.core.srepr` gives."""
+        from sympy_extras.core.printing import srepr
+        return 'Poly(%s, %s, domain=%r)' % (srepr(self.as_expr()), ', '.join(srepr(g) for g in self.gens),
+                                            str(self.domain))
+
     def __str__(self) -> str:
         def atom(e: Expr) -> str:
             text = str(e)

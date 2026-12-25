@@ -31,7 +31,7 @@ from __future__ import annotations
 
 from fractions import Fraction
 from functools import cmp_to_key
-from typing import Final, Optional, Sequence
+from typing import Final, Optional, Protocol, Sequence, Union
 
 from .basic import Basic
 from .expr import Expr
@@ -252,7 +252,15 @@ def sstr(e: Basic, order: Optional[str] = None) -> str:
     return StrPrinter(order).doprint(e)
 
 
-def srepr(e: Basic) -> str:
+class SreprAtom(Protocol):
+    """An object which is no node and has a printed form of its own for
+    :func:`srepr` (a :class:`~sympy_extras.polys.polytools.Poly`)."""
+
+    def _srepr_atom(self) -> Optional[str]:
+        ...
+
+
+def srepr(e: Union[Basic, SreprAtom]) -> str:
     """The tree of ``e`` as constructor calls.
 
     Examples
@@ -266,6 +274,11 @@ def srepr(e: Basic) -> str:
     from .function import AppliedUndef, DefinedFunction, WildFunction
     from .numbers import Float
     from .symbol import BoundedDummy, Dummy, Symbol, Wild
+    if not isinstance(e, Basic):
+        form = e._srepr_atom()
+        if form is None:
+            raise TypeError('srepr of an object which is no expression: %s' % type(e).__name__)
+        return form
     if isinstance(e, Wild):
         # (the exclusions are part of the wild; the predicates cannot be printed)
         if e.exclude:

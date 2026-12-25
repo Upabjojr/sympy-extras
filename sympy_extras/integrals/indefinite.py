@@ -103,13 +103,14 @@ from sympy_extras.functions.elementary.exponential import ExpPolar, Log, log
 from sympy_extras.functions.elementary.hyperbolic import (Acosh, Acoth, Acsch, Asech, Asinh, Atanh, Cosh, Coth, Csch,
                                                           Sech, Sinh, Tanh)
 from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
-from sympy_extras.functions.elementary.trigonometric import atan
+from sympy_extras.functions.elementary.trigonometric import Cos, Sin, atan
 from sympy_extras.functions.special.delta_functions import DiracDelta
 from sympy_extras.functions.special.zeta_functions import PolyLog
 from sympy_extras.polys.domains.domain import Domain
 from sympy_extras.polys.partfrac import apart
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polytools import Poly, cancel, gcd
+from sympy_extras.simplify.fu import TR8
 from sympy_extras.simplify.radsimp import fraction
 from sympy_extras.settings import settings
 from sympy_extras.simplify.simplify import logcombine, simplify
@@ -968,6 +969,58 @@ def _manual(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
     return None if found is None or found.has(Integral) else found
 
 
+def _shifted(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
+    """Sines, cosines and hyperbolic functions over a linear ``c*x + d``
+    (``cos(2*x)/(3*x + 2)``): with ``u = c*x + d`` the denominator is the
+    variable, and the products of the functions are sums of functions of
+    one argument, whose integrals are ``Ci``, ``Si``, ``Chi`` and
+    ``Shi`` (sympy/sympy#31275, V120)."""
+    from .manualintegrate import manualintegrate
+    if not f.has(Sin, Cos, Sinh, Cosh):
+        return None
+    constant, dependent = f.as_independent(x, as_Add=False)
+    for factor in Mul.make_args(dependent):
+        if not (isinstance(factor, Pow) and factor.exp == -1):
+            continue
+        slope = factor.base.diff(x)
+        if slope.has(x) or slope == 0:
+            continue
+        offset = as_expr(factor.base.subs(x, 0))
+        rest = as_expr(dependent*factor.base)
+        if offset == 0 and not isinstance(rest, (Mul, Pow)):
+            continue
+        u = _fresh('u')
+        moved = as_expr(rest.subs(x, (u - offset)/slope))
+        # (each function of an expanded argument, the products as sums)
+        moved = expand(TR8(as_expr(moved.replace(
+            lambda node: isinstance(node, (Sin, Cos, Sinh, Cosh)),
+            lambda node: node.func(expand(as_expr(node.args[0])))))))
+        found = attempt(lambda: manualintegrate(expand(moved/u), u), _long_budget(), native=True)
+        if found is None or found.has(Integral):
+            continue
+        return as_expr(constant*found.subs(u, factor.base)/slope)
+    return None
+
+
+def _term_by_term(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
+    """A constant times a finite sum over limits free of ``x``: the sum of
+    the antiderivatives of its terms, under the assumption that the
+    index is in its range (``Sum(sin(n*x), (n, 1, N))``, sympy/sympy#31275,
+    V121)."""
+    from sympy_extras.concrete.expr_with_limits import Sum
+    constant, dependent = f.as_independent(x, as_Add=False)
+    if not isinstance(dependent, Sum) or len(dependent.limits) != 1:
+        return None
+    n, lower, upper = dependent.limits[0]
+    if upper in (oo, NegativeInfinity) or lower in (oo, NegativeInfinity) or (lower.has(x) or upper.has(x)):
+        return None
+    index = _fresh(n.name, integer=True, positive=True) if lower.is_positive is True else _fresh(n.name, integer=True)
+    term = _indefinite(as_expr(dependent.function.subs(n, index)), x, assumptions, True, True)
+    if is_unevaluated(term):
+        return None
+    return constant*Sum(as_expr(term.subs(index, n)), (n, lower, upper))
+
+
 def _meijer(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
     from .meijerint import meijer_antiderivative
     return attempt(lambda: meijer_antiderivative(f, x), _long_budget(), native=True)
@@ -976,6 +1029,7 @@ def _meijer(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
 #: the methods in the order they are tried
 METHODS: list[tuple[str, Method]] = [
     ('rational', _rational), ('radicals', _radicals), ('exponential', _exponential), ('trigonometric', _trigonometric),
+    ('shifted', _shifted),
     ('risch', _risch), ('polylogarithms', _polylogarithms), ('trager', _trager), ('binomial', _binomial),
     ('rewriting', _rewriting), ('heurisch', _heurisch), ('rewritten heurisch', _rewritten_heurisch),
     ('manual', _manual), ('meijer', _meijer)]
@@ -1105,6 +1159,9 @@ def _indefinite(f: Expr, x: Symbol, assumptions: Assumptions, special_values: bo
     SymPy's form with ``sympy_style``, and each under its equations
     otherwise (inside the case of another value, where the cases are
     flattened into the outer ``Piecewise``)."""
+    termwise = _term_by_term(f, x, assumptions)
+    if termwise is not None:
+        return termwise
     found = verified_antiderivative(f, x, assumptions)
     if found is None:
         return Integral(f, x)

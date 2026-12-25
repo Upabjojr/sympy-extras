@@ -77,6 +77,7 @@ from sympy_extras.core.symbol import Symbol
 from sympy_extras.functions.elementary.exponential import Exp
 from sympy_extras.matrices.dense import ExprMatrix
 from sympy_extras.polys.polytools import Poly
+from sympy_extras.polys.rings import PolyElement
 
 from ._latex_names import escape_name, escape_text, name_latex, operator_name, split_super_sub, text, translate
 from .conventions import exponent_after_name
@@ -89,7 +90,7 @@ Ctx = Context[str]
 Res = Result[str]
 
 #: what :func:`latex` prints
-LatexInput = Union[Basic, ExprMatrix, Poly, bool, int, float, Fraction, str, None, Sequence['LatexInput'],
+LatexInput = Union[Basic, ExprMatrix, Poly, PolyElement[int], PolyElement[Fraction], bool, int, float, Fraction, str, None, Sequence['LatexInput'],
                    AbstractSet['LatexInput'], Mapping[Basic, 'LatexInput']]
 
 _MODES = ('plain', 'inline', 'equation', 'equation*')
@@ -372,6 +373,9 @@ def _python_value(p: LatexPrinter, e: LatexInput, ctx: Ctx) -> Res:
         return _matrix(p, e, ctx)
     if isinstance(e, Poly):
         return _poly(p, e, ctx)
+    if isinstance(e, PolyElement):
+        # (an element of a ring, which is iterable: it was a list of monomials and coefficients)
+        return p.rule(e.to_expr(), ctx)
     if isinstance(e, Basic):
         return p.rule(e, ctx)
     if isinstance(e, Mapping):
