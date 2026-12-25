@@ -101,12 +101,14 @@ change:
   commit message names the SymPy modules and version. Files with
   original code only carry no notice. `sympy_extras/LICENSE-SymPy` is
   the license text and must not be removed while any port remains.
-- **Algorithms that need no change stay in SymPy.** SymPy is a dependency:
-  call it (`solveset`, `dsolve`, `groebner`, `roots`, `gosper_sum`,
-  `limit`, ...) and only add what is missing or must be rewritten
-  (assumptions as statements, the CAD, decision procedures). The tables
-  in `docs/reduce.md` say for each algorithm of Mathematica's
-  implementation notes whether it lives in SymPy, here, or nowhere yet.
+- **Native modules do not call SymPy.** The library is becoming
+  standalone: a module `X.py` runs on `sympy_extras.core` and imports
+  nothing from `sympy`. An algorithm which is missing is ported (typed,
+  with the PORTED FROM SYMPY notice above) or written here; only the
+  SymPy faces `X_sympy.py`, `sympy_extras.interop` and the tests, which
+  compare with SymPy, import it. The tables in `docs/reduce.md` compare
+  SymPy with what this library added beyond it, for each algorithm of
+  Mathematica's implementation notes.
 - **Assumptions are mathematical statements** (`x > 0`, `element(x,
   S.Integers)`), not `Q` predicates or `Symbol` flags; every function
   that takes assumptions accepts them in this form.
@@ -862,11 +864,11 @@ are shipped with the package.
   `2/5`. `conftest.py` installs the display hook.
 - Tests use plain `assert` statements and `sympy.testing.pytest.raises`
   for exceptions, like SymPy's tests.
-- Keep the code pure Python with SymPy (and mpmath, through SymPy) as the
-  only runtime dependency.
-- Do not reimplement what SymPy already does: call SymPy's algorithms
-  (`ask`, `refine`, `simplify`, `satisfiable`, the polynomial routines) and
-  add what is missing on top. Algorithms that need no change stay in SymPy.
+- Keep the code pure Python. The runtime dependencies are mpmath and, for
+  now, SymPy, which only the SymPy faces and `interop` use (see "Native
+  modules do not call SymPy" above).
+- Do not write a second version of an algorithm the native modules already
+  have: reuse it, and port from SymPy (with the notice) what is missing.
 
 ## Types: strict type stability (required)
 

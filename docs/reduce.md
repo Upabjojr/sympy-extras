@@ -7,9 +7,11 @@ Modules: `sympy_extras.assumptions.resolve`, `sympy_extras.assumptions.solve` (S
 
 Mathematica's notes on its internal implementation list the algorithms
 behind `Solve`, `Reduce` and `Resolve` (and, further down, `DSolve`,
-`Sum`, `Series` and `Limit`). The tables say where each of them lives for
-SymPy users: in SymPy itself (nothing is duplicated here), in
-sympy-extras, or nowhere yet.
+`Sum`, `Series` and `Limit`). The tables compare SymPy with what
+sympy-extras added beyond it. They date from when sympy-extras extended
+SymPy: a dash in its column means that the algorithm was then left to
+SymPy. The native modules have since ported many of them, and
+sympy-extras is becoming a standalone library.
 
 | Algorithm (Mathematica) | SymPy | sympy-extras |
 | --- | --- | --- |
@@ -35,7 +37,7 @@ sympy-extras, or nowhere yet.
 ## Differential equations, sums and products, series and limits
 
 The same notes describe `DSolve`, `Sum`/`Product`, `Series` and `Limit`.
-Only what SymPy lacks is implemented here.
+The sympy-extras column lists what was added beyond SymPy, as above.
 
 | Algorithm (Mathematica) | SymPy | sympy-extras |
 | --- | --- | --- |
