@@ -1038,9 +1038,21 @@ pub fn srepr(e: &Basic) -> String {
             // (with the assumptions of the function, as for a Symbol: f real is not f)
             let mut given: Vec<(Predicate, bool)> = u.assumptions.clone();
             given.sort_by_key(|(p, _)| p.name());
+            // (and its numbers of arguments: f of two arguments is not f)
+            let nargs: String = match u.nargs.as_deref() {
+                None => String::new(),
+                Some([n]) => format!(", nargs={}", n),
+                Some(counts) => {
+                    let mut counts: Vec<usize> = counts.to_vec();
+                    counts.sort_unstable();
+                    let counts: Vec<String> = counts.iter().map(|n| n.to_string()).collect();
+                    format!(", nargs=({})", counts.join(", "))
+                }
+            };
             format!(
-                "Function({}{})({})",
+                "Function({}{}{})({})",
                 python_repr(&u.name),
+                nargs,
                 assumption_arguments(&given),
                 joined(e.args())
             )

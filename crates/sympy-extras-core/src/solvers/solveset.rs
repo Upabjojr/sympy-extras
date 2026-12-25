@@ -934,7 +934,11 @@ fn solve_real(relation: &Basic, x: &Basic, generic: bool) -> PolyResult<Option<B
         if f.free_symbols().iter().all(|s| s == x) {
             return real_polynomial_solutions(&f, x, op);
         }
-        return parametric_real(&f, x, op, generic);
+        let parametric: Option<Basic> = parametric_real(&f, x, op, generic)?;
+        if parametric.is_none() && !matches!(op, RelOp::Eq | RelOp::Ne) {
+            return band(&f, x, op);
+        }
+        return Ok(parametric);
     }
     let solver = |formula: &Basic, v: &Basic| formula_solver(formula, v);
     let found: Option<Basic> = crate::timeout::attempt_within(crate::settings::settings().timeout, || {
@@ -950,13 +954,297 @@ fn solve_real(relation: &Basic, x: &Basic, generic: bool) -> PolyResult<Option<B
         };
         return real_members(&complex_solutions, &f, x);
     }
-    if op == RelOp::Eq && without_periodic(&f, x) {
+    if op != RelOp::Eq {
+        return band(&f, x, op);
+    }
+    if positive_real_part(&f, x)? {
+        return Ok(Some(empty_set()));
+    }
+    for method in [logarithm_sum, in_one_kernel, real_identity] {
+        if let Some(special) = method(&f, x)? {
+            return Ok(Some(special));
+        }
+    }
+    if without_periodic(&f, x) {
         return candidates_real(&f, x);
     }
-    if op == RelOp::Eq {
-        return periodic_real(&f, x, generic);
+    periodic_real(&f, x, generic)
+}
+
+/// `abs(a*x + b) < c` and `k*x**2 < c` (or `<=`) for a positive number `c`, the
+/// coefficients free of `x` and real where the relation holds: by the sign of
+/// `a` (or `k`), every real number where it is zero and the constant satisfies
+/// the relation (Wester's N15 and N16, sympy/sympy#31275 V300) (`_band`).
+fn band(f: &Basic, x: &Basic, op: RelOp) -> PolyResult<Option<Basic>> {
+    use super::solvers::coefficients;
+    use crate::core::logic::and_;
+    use crate::core::relational as rl;
+    let zero: Basic = Basic::zero();
+    let (f, strict): (Basic, bool) = match op {
+        RelOp::Gt => (neg(f)?, true),
+        RelOp::Ge => (neg(f)?, false),
+        RelOp::Lt => (f.clone(), true),
+        RelOp::Le => (f.clone(), false),
+        _ => return Ok(None),
+    };
+    let (constant, rest) = crate::core::expr::as_independent(&f, x, true)?;
+    let c: Basic = neg(&constant)?;
+    if !crate::core::assumptions::is_number(&c) || !yes(&c, Predicate::positive) {
+        return Ok(None);
     }
-    Ok(None)
+    let between = |low: &Basic, high: &Basic| -> R { interval(low, high, strict, strict) };
+    let possible = |condition: &Basic| -> PolyResult<bool> {
+        let real: Vec<Basic> = condition
+            .free_symbols()
+            .iter()
+            .map(|s| crate::assumptions::facts::element(s, &reals()))
+            .collect::<PolyResult<_>>()?;
+        let verdict: Option<bool> =
+            crate::timeout::attempt_within(Some(2.0), || crate::assumptions::ask::ask(condition, &real, None))?
+                .flatten();
+        Ok(verdict != Some(false))
+    };
+    let pieces: Vec<(Basic, Basic)> = if rest.is_function(Function::Abs) {
+        let Some(cs) = coefficients(&rest.args()[0], x)? else {
+            return Ok(None);
+        };
+        if max_degree(&cs) != 1 || cs.iter().any(|(_, v)| v.has(x)) {
+            return Ok(None);
+        }
+        let (a, b) = (coefficient(&cs, 1), coefficient(&cs, 0));
+        if a.free_symbols().is_empty() {
+            return Ok(None);
+        }
+        let size: Basic = crate::functions::elementary::complexes::abs_(&b)?;
+        let flat: Basic = if strict { rl::lt(&size, &c)? } else { rl::le(&size, &c)? };
+        let low: Basic = div(&sub(&neg(&c)?, &b)?, &a)?;
+        let high: Basic = div(&sub(&c, &b)?, &a)?;
+        vec![
+            (rl::gt(&a, &zero)?, between(&low, &high)?),
+            (rl::lt(&a, &zero)?, between(&high, &low)?),
+            (and_(&[rl::eq(&a, &zero)?, flat]), reals()),
+        ]
+    } else {
+        let Some(cs) = coefficients(&rest, x)? else {
+            return Ok(None);
+        };
+        let [(2, k)] = cs.as_slice() else {
+            return Ok(None);
+        };
+        if k.has(x) || k.free_symbols().is_empty() {
+            return Ok(None);
+        }
+        let end: Basic = crate::core::power::pow(&div(&c, k)?, &Basic::half())?;
+        vec![
+            (rl::gt(k, &zero)?, between(&neg(&end)?, &end)?),
+            (rl::le(k, &zero)?, reals()),
+        ]
+    };
+    let mut kept: Vec<Basic> = Vec::new();
+    for (condition, piece) in &pieces {
+        if possible(condition)? {
+            kept.push(condition_set(x, condition, piece)?);
+        }
+    }
+    union(&kept).map(Some)
+}
+
+/// Whether `f` is a sum of positive numbers and of principal powers `u**r`,
+/// `Abs(r) <= 1/2`, with positive coefficients, one term at least a number:
+/// `arg(u**r)` is between `-pi/2` and `pi/2`, so that `re(f) > 0` and `f = 0`
+/// has no solution (`root(x + 1, 3) + root(x**2 - 2, 5) + 1`,
+/// sympy/sympy#31275, V258) (`_positive_real_part`).
+fn positive_real_part(f: &Basic, x: &Basic) -> PolyResult<bool> {
+    let mut number: bool = false;
+    let half = crate::numbers::rat(1, 2);
+    for term in crate::core::expr::terms_of(f) {
+        let (coefficient, rest) = crate::core::expr::as_independent(&term, x, false)?;
+        if !yes(&coefficient, Predicate::positive) {
+            return Ok(false);
+        }
+        if rest == Basic::one() {
+            number = true;
+            continue;
+        }
+        let small: bool = rest.is_pow()
+            && rest.args()[1]
+                .as_rational()
+                .is_some_and(|r| *r <= half && *r >= -half.clone());
+        if !small {
+            return Ok(false);
+        }
+    }
+    Ok(number)
+}
+
+/// The elements of a finite set of solutions; `None` for another set.
+fn finite_elements(solved: &Basic) -> Option<Vec<Basic>> {
+    match solved.head() {
+        Head::EmptySet => Some(Vec::new()),
+        Head::FiniteSet => Some(solved.args().to_vec()),
+        _ => None,
+    }
+}
+
+/// The real solutions of `c_1 log(u_1) + ... + c_n log(u_n) + r = 0` with
+/// integers `c_i`, rational functions `u_i` of `x` and a real number `r`: the
+/// roots of `u_1**c_1 ... u_n**c_n = exp(-r)` at which every `u_i` is positive
+/// (`log(x - 3) + log(x + 3) = 0` was unsolved: sympy/sympy#31275, V271)
+/// (`_logarithm_sum`).
+fn logarithm_sum(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    if f.free_symbols().iter().any(|s| s != x) || !f.has(x) {
+        return Ok(None);
+    }
+    let mut product: Basic = Basic::one();
+    let mut rest: Basic = Basic::zero();
+    for term in crate::core::expr::terms_of(f) {
+        if !term.has(x) {
+            rest = add2(&rest, &term)?;
+            continue;
+        }
+        let (coefficient, logarithm) = crate::core::expr::as_independent(&term, x, false)?;
+        if !logarithm.is_function(Function::Log) || !coefficient.is_integer_value() {
+            return Ok(None);
+        }
+        let u: &Basic = &logarithm.args()[0];
+        let rational: Option<bool> =
+            crate::core::expr::polynomial_like(u, std::slice::from_ref(x), crate::core::expr::PolynomialKind::Rational);
+        if rational != Some(true) {
+            return Ok(None);
+        }
+        product = mul2(&product, &crate::core::power::pow(u, &coefficient)?)?;
+    }
+    if !yes(&rest, Predicate::real) {
+        return Ok(None);
+    }
+    let value: Basic = crate::functions::elementary::exponential::exp(&neg(&rest)?)?;
+    let Some(solved) = solve_real(&is_zero_node(&sub(&product, &value)?), x, false)? else {
+        return Ok(None);
+    };
+    let Some(elements) = finite_elements(&solved) else {
+        return Ok(None);
+    };
+    let mut kept: Vec<Basic> = Vec::new();
+    for v in elements {
+        match real_functions_at(f, x, &v)? {
+            None => return Ok(None),
+            Some(true) => kept.push(v),
+            Some(false) => {}
+        }
+    }
+    Ok(Some(finite_or_empty(&kept)))
+}
+
+/// The real solutions of `g(h(x)) = 0`, `h` the sine or the cosine of `x` in
+/// every place where `x` occurs and `g` not a polynomial: those of `h(x) = v`
+/// for the roots `v` of `g` in `[-1, 1]` (`3**cos(x) = cos(x)**3` has none:
+/// sympy/sympy#31275, V263) (`_in_one_kernel`).
+fn in_one_kernel(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    let mut kernels: Vec<Basic> = Vec::new();
+    for node in f.preorder() {
+        if (node.is_function(Function::Sin) || node.is_function(Function::Cos))
+            && node.has(x)
+            && !kernels.contains(&node)
+        {
+            kernels.push(node);
+        }
+    }
+    let [kernel] = kernels.as_slice() else {
+        return Ok(None);
+    };
+    if f.free_symbols().iter().any(|s| s != x) {
+        return Ok(None);
+    }
+    let u: Basic = crate::core::symbol::Dummy::new("u", &[(Predicate::real, true)]).0;
+    let g: Basic = put(f, kernel, &u)?;
+    let polynomial: Option<bool> = crate::core::expr::polynomial_like(
+        &g,
+        std::slice::from_ref(&u),
+        crate::core::expr::PolynomialKind::Polynomial,
+    );
+    if g.has(x) || polynomial == Some(true) {
+        return Ok(None);
+    }
+    let Some(solved) = solve_real(&is_zero_node(&g), &u, false)? else {
+        return Ok(None);
+    };
+    let Some(elements) = finite_elements(&solved) else {
+        return Ok(None);
+    };
+    let mut pieces: Vec<Basic> = Vec::new();
+    for v in &elements {
+        let square: Basic = crate::core::power::pow(v, &int(2))?;
+        let Some(outside) = crate::assumptions::analysis::certified_sign(&sub(&square, &int(1))?)? else {
+            return Ok(None);
+        };
+        if outside > 0 {
+            continue;
+        }
+        let Some(piece) = periodic_real(&sub(kernel, v)?, x, false)? else {
+            return Ok(None);
+        };
+        pieces.push(piece);
+    }
+    if pieces.is_empty() {
+        return Ok(Some(empty_set()));
+    }
+    union(&pieces).map(Some)
+}
+
+/// The real line when `f` is zero on it: its derivative is zero, it is zero at
+/// a point, and it is made of functions defined and continuous on the whole
+/// line, logarithms of positive functions among them (`log(exp(2*x) + 1) +
+/// log(1 - tanh(x)) = log(2)`, sympy/sympy#31275, V273) (`_real_identity`).
+fn real_identity(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    use crate::simplify::structure::is_zero;
+    if f.free_symbols().iter().any(|s| s != x) || !f.has(x) {
+        return Ok(None);
+    }
+    let nodes: Vec<Basic> = f.preorder();
+    for node in nodes.iter().filter(|n| n.has(x)) {
+        let entire: bool = match node.head() {
+            Head::Add | Head::Mul => true,
+            Head::Pow => {
+                let (base, exponent) = (&node.args()[0], &node.args()[1]);
+                (exponent.is_integer_value() && !yes(exponent, Predicate::negative)) || yes(base, Predicate::positive)
+            }
+            Head::Function(g) => matches!(
+                g,
+                Function::Log
+                    | Function::Exp
+                    | Function::Sin
+                    | Function::Cos
+                    | Function::Sinh
+                    | Function::Cosh
+                    | Function::Tanh
+            ),
+            _ => node == x,
+        };
+        if !entire {
+            return Ok(None);
+        }
+    }
+    let third: Basic = Basic::from_rational(crate::numbers::rat(1, 3));
+    let sample: Basic = crate::core::subs::subs(f, x, &third)?;
+    let Some(value) = crate::numeric::reliable_value(&sample, 15, &[]) else {
+        return Ok(None);
+    };
+    let (re, im) = crate::core::evalf::parts(&value);
+    if re.to_f64().value().hypot(im.to_f64().value()) > 1e-9
+        || is_zero(&crate::core::subs::subs(f, x, &Basic::zero())?, &[])? != Some(true)
+        || is_zero(&crate::core::function::derivative(f, x)?, &[])? != Some(true)
+    {
+        return Ok(None);
+    }
+    for node in nodes.iter().filter(|n| n.is_function(Function::Log) && n.has(x)) {
+        let positive: Basic = crate::core::relational::gt(&node.args()[0], &Basic::zero())?;
+        let holds: bool = is_true(&positive)
+            || (matches!(positive.head(), Head::Relational(_)) && solve_real(&positive, x, false)? == Some(reals()));
+        if !holds {
+            return Ok(None);
+        }
+    }
+    Ok(Some(reals()))
 }
 
 // -- the complex equations
@@ -1099,12 +1387,36 @@ fn with_vanishing_slope(
 /// its own, [`images_over`]). The factors free of `x` divided by may vanish
 /// too ([`with_vanishing_divisors`]) (`_periodic`).
 fn periodic(f: &Basic, x: &Basic, cases: bool) -> PolyResult<Option<Basic>> {
+    use crate::functions::elementary::exponential::log;
     let Peeled { g, r, divisors } = peel(f, x)?;
-    if !matches!(g.head(), Head::Function(_)) || g.args().len() != 1 || r.has(x) {
+    if r.has(x) {
         return Ok(None);
     }
-    let u: Basic = g.args()[0].clone();
-    let Some(branches) = complex_branches(&g, &r)? else {
+    // b**u(x) = r for a number b: exp(log(b)*u) (2**exp(y) = -2 was unsolved: sympy/sympy#31275, V268)
+    let number_power: bool = g.is_pow()
+        && !g.args()[0].has(x)
+        && crate::core::assumptions::is_number(&g.args()[0])
+        && is(&g.args()[0], Predicate::zero) == Some(false)
+        && pole_truth(&log(&g.args()[0])?)? == Some(false);
+    let (u, branches): (Basic, Vec<(Basic, Basic)>) = if number_power {
+        let u: Basic = g.args()[1].clone();
+        if !crate::core::function::derivative(&u, x)?.has(x) {
+            // (linear: by exponential_polynomial, two_exponentials)
+            return Ok(None);
+        }
+        let mut branches: Vec<(Basic, Basic)> = Vec::new();
+        if r != Basic::zero() {
+            let base: Basic = log(&g.args()[0])?;
+            let turn: Basic = mul2(&mul2(&int(2), &Basic::pi())?, &Basic::imaginary_unit())?;
+            branches.push((div(&log(&r)?, &base)?, div(&turn, &base)?));
+        }
+        (u, branches)
+    } else if matches!(g.head(), Head::Function(_)) && g.args().len() == 1 {
+        let Some(branches) = complex_branches(&g, &r)? else {
+            return Ok(None);
+        };
+        (g.args()[0].clone(), branches)
+    } else {
         return Ok(None);
     };
     let n: Basic = integer_dummy("n");
@@ -1124,7 +1436,7 @@ fn periodic(f: &Basic, x: &Basic, cases: bool) -> PolyResult<Option<Basic>> {
     // exp(u) = r has no solution where r = 0: the inverse images are under
     // Ne(r, 0) when r may vanish (exp(x) = a gave log(a) + 2*I*pi*n at a = 0)
     let mut nonzero: Option<Basic> = None;
-    if g.is_function(Function::Exp) && !r.free_symbols().is_empty() {
+    if (g.is_function(Function::Exp) || number_power) && !r.free_symbols().is_empty() {
         match pole_truth(&r)? {
             Some(true) => return finish(empty_set()),
             None => nonzero = Some(ne_node(&r, &Basic::zero())),
@@ -1882,6 +2194,115 @@ fn logarithmic(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
     Ok(Some(with_vanishing_divisors(f, x, &divisors, found, &complexes())?))
 }
 
+/// `k*exp(s*x + d)`, a product of exponentials and of powers `b**(c*x + e)`.
+struct ExponentialTerm {
+    k: Basic,
+    slope: Basic,
+    offset: Basic,
+    /// The bases with symbols, which are not zero there.
+    bases: Vec<Basic>,
+}
+
+/// `term` as an [`ExponentialTerm`]; `None` for another form
+/// (`_exponential_term`).
+fn exponential_term(term: &Basic, x: &Basic) -> PolyResult<Option<ExponentialTerm>> {
+    let mut k: Basic = Basic::one();
+    let mut slope: Basic = Basic::zero();
+    let mut offset: Basic = Basic::zero();
+    let mut bases: Vec<Basic> = Vec::new();
+    for factor in crate::core::expr::factors_of(term) {
+        if !factor.has(x) {
+            k = mul2(&k, &factor)?;
+            continue;
+        }
+        let (exponent, scale): (Basic, Basic) = if factor.is_function(Function::Exp) {
+            (factor.args()[0].clone(), Basic::one())
+        } else if factor.is_pow() && !factor.args()[0].has(x) && !yes(&factor.args()[0], Predicate::zero) {
+            let base: &Basic = &factor.args()[0];
+            if pole_truth(base)? != Some(false) && !bases.contains(base) {
+                bases.push(base.clone());
+            }
+            (
+                factor.args()[1].clone(),
+                crate::functions::elementary::exponential::log(base)?,
+            )
+        } else {
+            return Ok(None);
+        };
+        let c: Basic = crate::core::function::derivative(&exponent, x)?;
+        if c.has(x) {
+            return Ok(None);
+        }
+        slope = add2(&slope, &mul2(&c, &scale)?)?;
+        let start: Basic = crate::core::subs::subs(&exponent, x, &Basic::zero())?;
+        offset = add2(&offset, &mul2(&start, &scale)?)?;
+    }
+    Ok(Some(ExponentialTerm {
+        k,
+        slope,
+        offset,
+        bases,
+    }))
+}
+
+/// `k_1*exp(s_1*x + d_1) + k_2*exp(s_2*x + d_2) = 0` with numbers `k_i` which
+/// are not zero: `x = (log(-k_2/k_1) + d_2 - d_1 + 2*I*pi*n)/(s_1 - s_2)`
+/// (`a**x = b**x` and `x**z*y**z = 2` for `z` were unsolved: sympy/sympy#31275,
+/// V267, V269). A slope `s_1 - s_2` which may vanish gets its case, and the
+/// solutions are under the condition that the bases are not zero; the equation
+/// at a zero of a base is left as it is (`_two_exponentials`).
+fn two_exponentials(f: &Basic, x: &Basic, generic_only: bool) -> PolyResult<Option<Basic>> {
+    use crate::core::logic::and_;
+    let terms: Vec<Basic> = crate::core::expr::terms_of(f);
+    let [first, second] = terms.as_slice() else {
+        return Ok(None);
+    };
+    let (Some(first), Some(second)) = (exponential_term(first, x)?, exponential_term(second, x)?) else {
+        return Ok(None);
+    };
+    if pole_truth(&first.k)? != Some(false) || pole_truth(&second.k)? != Some(false) {
+        return Ok(None);
+    }
+    let slope: Basic = sub(&first.slope, &second.slope)?;
+    if pole_truth(&slope)? == Some(true) {
+        return Ok(None);
+    }
+    let n: Basic = integer_dummy("n");
+    let ratio: Basic = div(&neg(&second.k)?, &first.k)?;
+    let turns: Basic = crate::core::mul::mul(&[int(2), Basic::imaginary_unit(), Basic::pi(), n.clone()])?;
+    let value: Basic = crate::core::add::add(&[
+        crate::functions::elementary::exponential::log(&ratio)?,
+        second.offset.clone(),
+        neg(&first.offset)?,
+        turns,
+    ])?;
+    let mut found: Basic = image_set(vec![n], &div(&value, &slope)?, &[integers()])?;
+    if generic_only {
+        return Ok(Some(found));
+    }
+    found = with_vanishing_slope(f, x, &slope, found, &complexes(), None)?;
+    let mut bases: Vec<Basic> = first.bases;
+    for b in second.bases {
+        if !bases.contains(&b) {
+            bases.push(b);
+        }
+    }
+    if !bases.is_empty() {
+        let zero: Basic = Basic::zero();
+        let nonzero: Vec<Basic> = bases
+            .iter()
+            .map(|b| crate::core::relational::ne(b, &zero))
+            .collect::<PolyResult<_>>()?;
+        let mut pieces: Vec<Basic> = vec![condition_set(x, &and_(&nonzero), &found)?];
+        for b in &bases {
+            let at_zero: Basic = and_(&[crate::core::relational::eq(b, &zero)?, is_zero_node(f)]);
+            pieces.push(condition_set(x, &at_zero, &complexes())?);
+        }
+        found = union(&pieces)?;
+    }
+    Ok(Some(found))
+}
+
 /// Whether `e` is a product of factors free of `x` and powers of exponentials
 /// (it is nowhere zero) (`_exponentials_only`).
 fn exponentials_only(e: &Basic, x: &Basic) -> bool {
@@ -2047,6 +2468,11 @@ fn solve_complex(f: &Basic, x: &Basic, generic_only: bool) -> PolyResult<Option<
     if let Some(found) = exponential_polynomial(f, x)? {
         return Ok(Some(found));
     }
+    if !denominator.has(x) {
+        if let Some(found) = two_exponentials(&numerator, x, generic_only)? {
+            return Ok(Some(found));
+        }
+    }
     if let Some(found) = logarithmic(f, x)? {
         return Ok(Some(found));
     }
@@ -2062,6 +2488,9 @@ fn solve_complex(f: &Basic, x: &Basic, generic_only: bool) -> PolyResult<Option<
     };
     if family.is_some() {
         return Ok(family);
+    }
+    if positive_real_part(f, x)? {
+        return Ok(Some(empty_set()));
     }
     if algebraic(f, x) {
         let candidates: Option<Vec<Basic>> =

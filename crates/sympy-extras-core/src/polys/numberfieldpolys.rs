@@ -763,6 +763,29 @@ pub fn ext_factor_list_expr(
 /// (`ext_factor_expr`).
 pub fn ext_factor_expr(e: &Basic, gens: &[Basic], extension: &[Basic]) -> PolyResult<Basic> {
     let (numerator, denominator) = crate::core::expr::as_numer_denom(e)?;
+    let symbols: Vec<Basic> = e.free_symbols().into_iter().collect();
+    if extension.len() > 1 && symbols.len() == 1 {
+        // linear factors over the field of one of the generators are the factors over the whole field, whose
+        // primitive element of a high degree is not needed (x**2 - 2 over QQ(sqrt(2), I, cbrt(2), (-1)**(1/5))
+        // ran for minutes: sympy/sympy#31017)
+        for generator in extension {
+            let split: Basic = match ext_factor_expr(e, gens, std::slice::from_ref(generator)) {
+                Err(PolyError::Polys(PolysErrorKind::CoercionFailed, _)) => continue,
+                found => found?,
+            };
+            let mut linear: bool = true;
+            for g in crate::core::expr::factors_of(&split) {
+                let base: Basic = if g.is_pow() { g.args()[0].clone() } else { g };
+                linear = linear
+                    && crate::core::function::derivative(&base, &symbols[0])?
+                        .free_symbols()
+                        .is_empty();
+            }
+            if linear {
+                return Ok(split);
+            }
+        }
+    }
     let found: ExtPolys =
         ext_polys(&[numerator, denominator], gens, extension, true)?.ok_or_else(no_algebraic_coefficients)?;
     let mut result: Vec<Basic> = Vec::new();

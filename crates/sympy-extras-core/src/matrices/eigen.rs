@@ -16,7 +16,7 @@ use crate::matrices::linalg::{
     approximate, approximate_all, approximate_pair, charpoly, complex_lift, exact_matrix, float_precision, is_radical,
     kernels as kernels_of, square, ComplexLift, Ground, IntegerLift, Lift, PolynomialLift, Radical,
 };
-use crate::numbers::{numer, Rat};
+use crate::numbers::{numer, Int, Rat};
 use crate::polys::domains::domain::Domain;
 use crate::polys::domains::integerring::IntegerRing;
 use crate::polys::domains::multiquadratic::MultiquadraticField;
@@ -578,8 +578,8 @@ pub(crate) trait Field {
     fn expr_unevaluated(&self, a: &<Self::D as Domain>::Elem) -> R {
         self.expr(a)
     }
-    fn conjugate(&self, a: &<Self::D as Domain>::Elem) -> <Self::D as Domain>::Elem {
-        a.clone()
+    fn conjugate(&self, a: &<Self::D as Domain>::Elem) -> PolyResult<<Self::D as Domain>::Elem> {
+        Ok(a.clone())
     }
 }
 
@@ -633,6 +633,27 @@ impl Field for FunctionEntries {
     fn expr(&self, a: &SparseFracElement<IntegerRing>) -> R {
         self.lift.ratio(&a.numer, &a.denom)
     }
+    /// `I` is a kernel beside `sin(x)`: it was its own conjugate, and
+    /// `[[1, I*sin(x)], [I*sin(x), 1]]` was Hermitian.
+    fn conjugate(&self, a: &SparseFracElement<IntegerRing>) -> PolyResult<SparseFracElement<IntegerRing>> {
+        if !self.lift.kernels.iter().any(has_i) {
+            return Ok(a.clone());
+        }
+        let e: Basic = self.expr(a)?;
+        if !has_i(&e) {
+            return Ok(a.clone());
+        }
+        let i: Basic = Basic::new(Head::ImaginaryUnit, vec![]);
+        #[allow(clippy::mutable_key_type)]
+        let rule = std::collections::HashMap::from([(i.clone(), neg(&i)?)]);
+        match self.element(&crate::core::function::xreplace_evaluated(&e, &rule)?) {
+            Err(PolyError::Value(m)) if m.starts_with("KeyError") => Err(PolyError::NotImplemented(format!(
+                "the conjugate of {} is not in the field of the entries",
+                e
+            ))),
+            found => found,
+        }
+    }
     fn expr_unevaluated(&self, a: &SparseFracElement<IntegerRing>) -> R {
         let numerator: Basic = self.lift.expr_unevaluated(&a.numer)?;
         if self.lift.ring.is_one(&a.denom) {
@@ -664,15 +685,15 @@ impl Field for GaussianEntries {
     fn expr(&self, a: &Radical) -> R {
         self.lift.expr(a)
     }
-    fn conjugate(&self, a: &Radical) -> Radical {
-        match self.lift.position.iter().find(|(d, _)| *d == -1) {
+    fn conjugate(&self, a: &Radical) -> PolyResult<Radical> {
+        Ok(match self.lift.position.iter().find(|(d, _)| *d == -1) {
             None => a.clone(),
             Some((_, i)) => self
                 .lift
                 .field
                 .conjugate(a, *i)
                 .expect("the imaginary unit has the index 2"),
-        }
+        })
     }
 }
 
@@ -953,11 +974,143 @@ pub(crate) fn characteristic_factors(m: &ExprMatrix, unknown: &Basic) -> PolyRes
     Ok((kernels, factors))
 }
 
+fn mapped_back(v: &ExprMatrix, back: &[(Basic, Basic)]) -> PolyResult<ExprMatrix> {
+    v.applyfunc(&|e| crate::core::subs::subs_mapping(e, back))
+}
+
+/// The kernels of a matrix which are neither symbols nor radicals.
+fn function_kernels(m: &ExprMatrix) -> Vec<Basic> {
+    kernels_of(&[m])
+        .into_iter()
+        .filter(|k| !k.is_symbol() && !crate::matrices::linalg::is_radical(k))
+        .collect()
+}
+
+/// The matrix with the functions in its entries replaced by new symbols, with
+/// the rule back, when they are algebraically independent over the rational
+/// functions of the symbols, so that the structure is that of a matrix of
+/// symbols: undefined functions, and one elementary function of a rational
+/// argument which is not a number (`diag(sin(x)**2, 1 - cos(x)**2)` was
+/// refused: sympy/sympy#30900, M3-1, M3-2). The even powers of the cosine (or
+/// of the sine) beside the other function of the same argument are written
+/// with it. `None` when there is no function, or more of them
+/// (`_with_independent_symbols`).
+fn with_independent_symbols(m: &ExprMatrix) -> PolyResult<Option<(ExprMatrix, Vec<(Basic, Basic)>)>> {
+    use crate::core::basic::Function as F;
+    let undefined = |k: &Basic| matches!(k.head(), Head::Undefined(_));
+    let mut m: ExprMatrix = m.clone();
+    let mut found: Vec<Basic> = function_kernels(&m);
+    if found.is_empty() {
+        return Ok(None);
+    }
+    let mut elementary: Vec<Basic> = found.iter().filter(|k| !undefined(k)).cloned().collect();
+    if elementary.len() == 2
+        && elementary[0].args() == elementary[1].args()
+        && [F::Sin, F::Cos]
+            .iter()
+            .all(|f| elementary.iter().any(|k| k.is_function(*f)))
+    {
+        // (the cosine first: sin(x)**2, not 1 - cos(x)**2)
+        elementary.sort_by_key(|k| k.is_function(F::Sin));
+        for (removed, kept) in [(0usize, 1usize), (1, 0)] {
+            let (removed, kept) = (elementary[removed].clone(), elementary[kept].clone());
+            let other: Basic = s2(&int(1), &pw(&kept, &int(2))?)?;
+            let reduced = |e: &Basic| -> R {
+                #[allow(clippy::mutable_key_type)]
+                let mut rule: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
+                for power in e.preorder() {
+                    if !power.is_pow() || power.args()[0] != removed || !power.args()[1].is_integer_value() {
+                        continue;
+                    }
+                    let n: Int = crate::numbers::numer(power.args()[1].as_rational().expect("an integer"));
+                    let half: Rat = Rat::from(n) / Rat::from(Int::from(2));
+                    if half.is_int() {
+                        let value: Basic = pw(&other, &Basic::from_rational(half))?;
+                        rule.insert(power, value);
+                    }
+                }
+                expand(&e.xreplace(&rule))
+            };
+            let candidate: ExprMatrix = m.applyfunc(&reduced)?;
+            if !kernels_of(&[&candidate]).contains(&removed) {
+                found = function_kernels(&candidate);
+                elementary = found.iter().filter(|k| !undefined(k)).cloned().collect();
+                m = candidate;
+                break;
+            }
+        }
+    }
+    if elementary.len() > 1 {
+        return Ok(None);
+    }
+    for k in &elementary {
+        let known: bool = k.is_function(F::Exp)
+            || [F::Sin, F::Cos, F::Tan, F::Log, F::Sinh, F::Cosh, F::Tanh]
+                .iter()
+                .any(|f| k.is_function(*f));
+        if !known {
+            return Ok(None);
+        }
+        let argument: &Basic = &k.args()[0];
+        let symbols: Vec<Basic> = argument.free_symbols().into_iter().collect();
+        let rational: bool =
+            crate::core::expr::polynomial_like(argument, &symbols, crate::core::expr::PolynomialKind::Rational)
+                == Some(true);
+        if symbols.is_empty() || !rational {
+            return Ok(None);
+        }
+    }
+    let mut names: Vec<String> = Vec::new();
+    for e in &m.entries {
+        names.extend(e.free_symbols().iter().map(symbol_name_of));
+    }
+    #[allow(clippy::mutable_key_type)]
+    let mut forth: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
+    let mut back: Vec<(Basic, Basic)> = Vec::new();
+    for (i, k) in found.iter().enumerate() {
+        let mut name: String = format!("_f{}", i);
+        while names.contains(&name) {
+            name = format!("_{}", name);
+        }
+        let symbol: Basic = crate::core::symbol::Symbol::new(&name, &[]).0;
+        forth.insert(k.clone(), symbol.clone());
+        back.push((symbol, k.clone()));
+    }
+    let replaced: ExprMatrix = m.xreplace(&forth);
+    if !function_kernels(&replaced).is_empty() {
+        return Ok(None);
+    }
+    Ok(Some((replaced, back)))
+}
+
+fn symbol_name_of(s: &Basic) -> String {
+    match s.head() {
+        Head::Symbol(data) => data.name.to_string(),
+        _ => s.to_string(),
+    }
+}
+
 /// The eigenspaces, one per irreducible factor of the characteristic
 /// polynomial, in the symbol `x` of its root (`eigenspaces`).
 pub fn eigenspaces(m: &ExprMatrix, x: &Basic) -> PolyResult<Vec<Eigenspace>> {
     if float_precision(&[m]).is_some() {
         return eigenspaces(&exact_matrix(m), x);
+    }
+    if let Some((replaced, back)) = with_independent_symbols(m)? {
+        return eigenspaces(&replaced, x)?
+            .into_iter()
+            .map(|s| {
+                Ok(Eigenspace {
+                    factor: crate::core::subs::subs_mapping(&s.factor, &back)?,
+                    basis: s
+                        .basis
+                        .iter()
+                        .map(|v| mapped_back(v, &back))
+                        .collect::<PolyResult<_>>()?,
+                    ..s
+                })
+            })
+            .collect();
     }
     let unknown: Basic = fresh_symbol(m);
     let (kernels, factors) = characteristic_factors(m, &unknown)?;
@@ -980,6 +1133,22 @@ pub fn eigenspaces(m: &ExprMatrix, x: &Basic) -> PolyResult<Vec<Eigenspace>> {
 pub fn jordan_chains(m: &ExprMatrix, x: &Basic) -> PolyResult<Vec<JordanChains>> {
     if float_precision(&[m]).is_some() {
         return jordan_chains(&exact_matrix(m), x);
+    }
+    if let Some((replaced, back)) = with_independent_symbols(m)? {
+        return jordan_chains(&replaced, x)?
+            .into_iter()
+            .map(|s| {
+                let mut chains: Vec<Vec<ExprMatrix>> = Vec::new();
+                for chain in &s.chains {
+                    chains.push(chain.iter().map(|v| mapped_back(v, &back)).collect::<PolyResult<_>>()?);
+                }
+                Ok(JordanChains {
+                    factor: crate::core::subs::subs_mapping(&s.factor, &back)?,
+                    chains,
+                    ..s
+                })
+            })
+            .collect();
     }
     let unknown: Basic = fresh_symbol(m);
     let (kernels, factors) = characteristic_factors(m, &unknown)?;

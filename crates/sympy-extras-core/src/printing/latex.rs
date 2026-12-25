@@ -1199,7 +1199,7 @@ fn function_rule(p: &LatexPrinter, f: Function, e: &Basic, ctx: &Ctx) -> R {
                 .iter()
                 .map(|a| superscript_of(p, a, ctx))
                 .collect::<PolyResult<_>>()?;
-            tex.push_str(&format!(r"^{{\left({}\right)}}", above.join(",")));
+            tex.push_str(&format!(r"^{{\left({}\right)}}", above.join(p.comma())));
         }
         return Ok(applied(format!("{}{}", tex, p.round(&args[1 + parameters..], ctx)?)));
     }
@@ -1343,8 +1343,9 @@ fn function_rule(p: &LatexPrinter, f: Function, e: &Basic, ctx: &Ctx) -> R {
         F::BetaInc | F::BetaIncRegularized => {
             let letter: &str = if f == F::BetaInc { "B" } else { "I" };
             let bounds: String = format!(
-                "({}, {})",
+                "({}{} {})",
                 subscript_of(p, &args[2], ctx)?,
+                p.comma(),
                 subscript_of(p, &args[3], ctx)?
             );
             Ok(p.attach(
@@ -1406,9 +1407,10 @@ fn function_rule(p: &LatexPrinter, f: Function, e: &Basic, ctx: &Ctx) -> R {
                 superscript_of(p, &args[1], ctx)?
             );
             Ok(applied(format!(
-                r"{}\left({},{}\right)",
+                r"{}\left({}{}{}\right)",
                 tex,
                 p.inside(&args[2], ctx)?,
+                p.comma(),
                 p.inside(&args[3], ctx)?
             )))
         }
@@ -1434,10 +1436,10 @@ fn function_rule(p: &LatexPrinter, f: Function, e: &Basic, ctx: &Ctx) -> R {
         F::KroneckerDelta | F::LeviCivita => {
             let below: Ctx = ctx.subscript();
             let operands: &[Basic] = if f == F::KroneckerDelta { &args[..2] } else { args };
-            let separator: &str = if operands.iter().all(|a| a.args().is_empty()) {
-                " "
+            let separator: String = if operands.iter().all(|a| a.args().is_empty()) {
+                " ".to_string()
             } else {
-                ", "
+                format!("{} ", p.comma())
             };
             let parts: Vec<String> = operands
                 .iter()
@@ -1448,7 +1450,7 @@ fn function_rule(p: &LatexPrinter, f: Function, e: &Basic, ctx: &Ctx) -> R {
             } else {
                 r"\varepsilon"
             };
-            Ok(atom(&format!("{}_{{{}}}", head, parts.join(separator))))
+            Ok(atom(&format!("{}_{{{}}}", head, parts.join(&separator))))
         }
         F::SingularityFunction => {
             let shift: Basic = crate::core::add::sub(&args[0], &args[1])?;

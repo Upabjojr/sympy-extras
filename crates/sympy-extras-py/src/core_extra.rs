@@ -90,6 +90,8 @@ pub(crate) fn printable(ob: &Obj<'_>) -> PyResult<Printable> {
                 sympy_extras_core::polys::polytools::Poly::new(&expr, &gens).map_err(err)?,
             ))
         }
+        // (an element of a sparse ring prints as its expression)
+        "PolyElement" => Ok(Printable::Node(from_python(&ob.call_method0("to_expr")?)?)),
         _ => Ok(Printable::Node(from_python(ob)?)),
     }
 }
@@ -191,7 +193,12 @@ fn call<'py>(py: Python<'py>, name: &str, args: &[Obj<'py>]) -> PyResult<Obj<'py
     };
     let text = |s: String| -> Obj<'py> { PyString::new(py, &s).into_any() };
     let value: Basic = match name {
-        "srepr" => return Ok(text(printing::srepr(&node(0)?))),
+        "srepr" => {
+            if let Printable::Poly(p) = printable(get(0)?)? {
+                return Ok(text(p.srepr().map_err(err)?));
+            }
+            return Ok(text(printing::srepr(&node(0)?)));
+        }
         "sstr" => return Ok(text(printing::sstr_ordered(&node(0)?, order(1)?))),
         "printed_terms" => return list(py, &printing::printed_terms(&nodes(0)?, order(1)?)),
         "printed_factors" => return list(py, &printing::printed_factors(&nodes(0)?, order(1)?)),

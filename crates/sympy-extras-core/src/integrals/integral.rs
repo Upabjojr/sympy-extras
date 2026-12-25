@@ -116,6 +116,21 @@ pub fn subs_partial(e: &Basic, old: &Basic, new: &Basic) -> PolyResult<Option<Ba
             if matches!(e.head(), Head::NonElementaryIntegral) {
                 return Ok(Some(non_elementary(&nf, v)?));
             }
+            if new.free_symbols().contains(v) && !old.free_symbols().contains(v) && crate::core::expr::is_expr(new) {
+                // what the integration holds constant becomes a function of its variable: the substitution
+                // comes after the integration (Integral(cos(x + y), x) at y = x was Integral(cos(2*x), x))
+                use crate::core::function::subs_node;
+                if old.is_symbol() {
+                    return Ok(Some(subs_node(e, vec![old.clone()], vec![new.clone()])));
+                }
+                let constant: Basic = crate::core::symbol::Dummy::new("c", &[]).0;
+                let g: Basic = crate::core::subs::subs(f, old, &constant)?;
+                return Ok(Some(subs_node(
+                    &integral(&g, v, None)?,
+                    vec![constant],
+                    vec![new.clone()],
+                )));
+            }
             Ok(Some(integral(&nf, v, None)?))
         }
         Some((a, b)) => {

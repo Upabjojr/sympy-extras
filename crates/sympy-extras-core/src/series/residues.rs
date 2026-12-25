@@ -107,6 +107,48 @@ fn essential_residue(e: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
     crate::core::expr::coeff(&expansion, &crate::core::power::pow(&w, &Basic::int(1 - least))?).map(Some)
 }
 
+/// The residue at 0 of `k*exp(c*x + d)*x**(-n)` for a positive integer `n` with
+/// symbols, `k*exp(d)*c**(n - 1)/factorial(n - 1)`: the series has no term
+/// `1/x` to be read (sympy/sympy#31275, V217) (`_residue_of_symbolic_order`).
+fn residue_of_symbolic_order(e: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    use crate::core::add::{add, sub};
+    use crate::core::mul::{div, mul};
+    let mut order: Basic = Basic::zero();
+    let mut exponent: Basic = Basic::zero();
+    let mut k: Basic = Basic::one();
+    for factor in factors_of(e) {
+        if !factor.has(x) {
+            k = mul(&[k, factor])?;
+        } else if factor.is_function(Function::Exp) {
+            exponent = add(&[exponent, factor.args()[0].clone()])?;
+        } else if factor.is_pow() && factor.args()[0] == *x && !factor.args()[1].has(x) {
+            order = sub(&order, &factor.args()[1])?;
+        } else if factor == *x {
+            order = sub(&order, &Basic::one())?;
+        } else {
+            return Ok(None);
+        }
+    }
+    if order.free_symbols().is_empty()
+        || is(&order, Predicate::integer) != Some(true)
+        || is(&order, Predicate::positive) != Some(true)
+    {
+        return Ok(None);
+    }
+    let c: Basic = crate::core::function::derivative(&exponent, x)?;
+    if c.has(x) {
+        return Ok(None);
+    }
+    let d: Basic = crate::core::subs::subs(&exponent, x, &Basic::zero())?;
+    let below: Basic = sub(&order, &Basic::one())?;
+    let top: Basic = mul(&[
+        k,
+        crate::functions::elementary::exponential::exp(&d)?,
+        crate::core::power::pow(&c, &below)?,
+    ])?;
+    div(&top, &crate::functions::combinatorial::factorials::factorial(&below)?).map(Some)
+}
+
 /// The residue of `expr` at `x = x0` (`residue`; `NotImplemented` for a
 /// series of another form).
 pub fn residue(expr: &Basic, x: &Basic, x0: &Basic) -> PolyResult<Basic> {
@@ -116,6 +158,9 @@ pub fn residue(expr: &Basic, x: &Basic, x0: &Basic) -> PolyResult<Basic> {
     }
     if let Some(essential) = essential_residue(&e, x)? {
         return Ok(essential);
+    }
+    if let Some(symbolic) = residue_of_symbolic_order(&e, x)? {
+        return Ok(symbolic);
     }
     let mut s: Basic = e.clone();
     for n in [0i64, 1, 2, 4, 8, 16, 32] {

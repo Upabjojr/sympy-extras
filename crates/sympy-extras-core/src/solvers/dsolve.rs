@@ -1012,6 +1012,8 @@ pub(crate) fn invert(g: &Basic, y: &Basic, value: &Basic) -> PolyResult<Vec<Basi
         return invert(argument, y, &log(value)?);
     } else if g.is_function(Function::Log) {
         return invert(&g.args()[0], y, &exp(value)?);
+    } else if g.is_function(Function::Asinh) {
+        return invert(&g.args()[0], y, &crate::functions::elementary::hyperbolic::sinh(value)?);
     }
     // a polynomial of degree two in y
     let terms: BTreeMap<i64, Basic> = match poly_coefficients(&sub(g, value)?, y) {
@@ -1182,17 +1184,51 @@ fn exact(m: &Basic, n: &Basic, x: &Basic, u: &Basic, f: &Basic, c: &Basic) -> Po
 /// `R(x, x w) = R(1, w)` (`_homogeneous`).
 fn homogeneous(r: &Basic, x: &Basic, u: &Basic, f: &Basic, c: &Basic) -> PolyResult<Option<Vec<Basic>>> {
     let w: Basic = dummy("w");
-    let scaled: Basic = normal(&replaced(r, &[(u.clone(), mul(&[x.clone(), w.clone()])?)])?)?;
+    let mut scaled: Basic = normal(&replaced(r, &[(u.clone(), mul(&[x.clone(), w.clone()])?)])?)?;
+    let mut side: Option<Basic> = None;
     if scaled.has(x) {
-        return Ok(None);
+        // sqrt(x**2 + y**2) is x*sqrt(1 + w**2) for x > 0 and its opposite for x < 0: the sign of x is a constant s
+        // on either side, sqrt(x**2)/x (sympy/sympy#31017, C7)
+        let positive: Basic = crate::core::symbol::Dummy::new("X", &[(Predicate::positive, true)]).0;
+        let s: Basic = dummy("s");
+        let at = |value: &Basic| -> R {
+            normal(&replaced(
+                r,
+                &[
+                    (x.clone(), value.clone()),
+                    (u.clone(), mul(&[value.clone(), w.clone()])?),
+                ],
+            )?)
+        };
+        let (right, left) = (at(&positive)?, at(&neg(&positive)?)?);
+        if right.has(&positive) || left.has(&positive) {
+            return Ok(None);
+        }
+        scaled = add(&[
+            div(&add(&[right.clone(), left.clone()])?, &int(2))?,
+            div(&mul(&[s.clone(), sub(&right, &left)?])?, &int(2))?,
+        ])?;
+        side = Some(s);
     }
     let denominator: Basic = normal(&sub(&scaled, &w)?)?;
     if denominator == Basic::zero() {
         return Ok(None);
     }
-    let Some(left) = closed_integral(&normal(&pow(&denominator, &int(-1))?)?, &w)? else {
+    let Some(mut left) = closed_integral(&normal(&pow(&denominator, &int(-1))?)?, &w)? else {
         return Ok(None);
     };
+    if let Some(side) = side {
+        let sign: (Basic, Basic) = (side, div(&sqrt(&pow(x, &int(2))?)?, x)?);
+        let values: Vec<Basic> = invert(&left, &w, &add(&[c.clone(), log(x)?])?)?;
+        if !values.is_empty() {
+            let found: Vec<Basic> = values
+                .iter()
+                .map(|v| Ok(eq(f, &mul(&[x.clone(), replaced(v, std::slice::from_ref(&sign))?])?)))
+                .collect::<PolyResult<_>>()?;
+            return Ok(Some(found));
+        }
+        left = replaced(&left, &[sign])?;
+    }
     let relation: Basic = sub(&replaced(&left, &[(w, div(u, x)?)])?, &log(x)?)?;
     Ok(Some(implicit_or_explicit(&relation, c, u, f)?))
 }

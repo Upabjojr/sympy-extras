@@ -4575,6 +4575,133 @@ fn split_shift(f: &Basic, x: &Basic) -> PolyResult<(Basic, Basic)> {
     ))
 }
 
+/// The inverse Laplace transform for `t > 0` of a proper rational function of
+/// `u = sqrt(x)` with simple poles, by partial fractions: `1/(u - r)` is the
+/// transform of `1/sqrt(pi*t) + r*exp(r**2*t)*erfc(-r*sqrt(t))` for every
+/// complex `r` (sympy/sympy#31275 V130). The condition says that the poles are
+/// distinct. `None` for another function (`_inversion_in_the_square_root`).
+fn inversion_in_the_square_root(f: &Basic, x: &Basic, t: &Basic) -> PolyResult<Option<ConditionalExpr>> {
+    use crate::functions::special::error_functions::{erf, erfc};
+    let positive = |name: &str| Dummy::new(name, &[(Predicate::positive, true)]).0;
+    let u: Basic = positive("u");
+    // (positive, so that sqrt(u**2) is u)
+    let g: Basic = subs(f, x, &p2(&u, &int(2))?)?;
+    let rational: bool = crate::core::expr::polynomial_like(
+        &g,
+        std::slice::from_ref(&u),
+        crate::core::expr::PolynomialKind::Rational,
+    ) == Some(true);
+    if g.free_symbols().contains(x) || !rational {
+        return Ok(None);
+    }
+    // (a coefficient sqrt(a) of a polynomial: the powers of a symbol whose
+    // square is the parameter)
+    let mut roots_of: Vec<(Basic, Basic)> = Vec::new();
+    let mut back: Vec<(Basic, Basic)> = Vec::new();
+    for node in g.preorder() {
+        if !node.is_pow() {
+            continue;
+        }
+        let (base, exponent) = (&node.args()[0], &node.args()[1]);
+        let root: bool = *exponent == half() || *exponent == ng(&half())?;
+        if base.is_symbol()
+            && is(base, Predicate::positive) == Some(true)
+            && root
+            && roots_of.iter().all(|(k, _)| k != base)
+        {
+            let stand_in: Basic = positive(&base.to_string());
+            roots_of.push((base.clone(), p2(&stand_in, &int(2))?));
+            back.push((stand_in, sqrt(base)?));
+        }
+    }
+    let g: Basic = crate::core::subs::subs_mapping(&g, &roots_of)?;
+    let (numer, denom) = crate::core::expr::as_numer_denom(&cancel(&g)?)?;
+    let v: Basic = Dummy::new("v", &[]).0;
+    let numer: Basic = subs(&numer, &u, &v)?;
+    let denom: Basic = subs(&factor(&denom)?, &u, &v)?;
+    let roots: Vec<Basic> = match simple_poles(&numer, &denom, &v) {
+        Ok(Some(roots)) => roots,
+        Ok(None) | Err(PolyError::Polys(..) | PolyError::NotImplemented(_) | PolyError::Value(_)) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut conditions: Vec<Basic> = Vec::new();
+    for (i, first) in roots.iter().enumerate() {
+        for second in &roots[..i] {
+            let difference: Basic = cancel(&s2(first, second)?)?;
+            match is(&difference, Predicate::zero) {
+                Some(true) => return Ok(None),
+                Some(false) => {}
+                None => {
+                    let distinct: Basic = ne(&difference, &zero())?;
+                    let opposite: Basic = ne(&cancel(&ng(&difference)?)?, &zero())?;
+                    if !conditions.contains(&distinct) && !conditions.contains(&opposite) {
+                        conditions.push(distinct);
+                    }
+                }
+            }
+        }
+    }
+    let slope: Basic = crate::core::function::derivative(&denom, &v)?;
+    let root_t: Basic = sqrt(t)?;
+    let mut value: Basic = zero();
+    let mut total: Basic = zero();
+    for root in &roots {
+        let c: Basic = cancel(&d2(&subs(&numer, &v, root)?, &subs(&slope, &v, root)?)?)?;
+        total = a2(&total, &c)?;
+        let kernel: Basic = if is(root, Predicate::extended_positive) == Some(true) {
+            a2(&int(1), &erf(&m2(root, &root_t)?)?)?
+        } else {
+            erfc(&m2(&ng(root)?, &root_t)?)?
+        };
+        let growth: Basic = exp(&m2(&expand(&p2(root, &int(2))?)?, t)?)?;
+        value = a2(&value, &crate::core::mul::mul(&[c, root.clone(), growth, kernel])?)?;
+    }
+    let total: Basic = cancel(&total)?;
+    if total != zero() {
+        value = a2(&value, &d2(&total, &sqrt(&m2(&pi(), t)?)?)?)?;
+    }
+    Ok(Some((
+        crate::core::subs::subs_mapping(&value, &back)?,
+        crate::core::subs::subs_mapping(&and_(&conditions), &back)?,
+    )))
+}
+
+/// The roots of the denominator of a proper fraction in `v` whose factors are
+/// different and of degree at most two; `None` otherwise.
+fn simple_poles(numer: &Basic, denom: &Basic, v: &Basic) -> PolyResult<Option<Vec<Basic>>> {
+    use crate::polys::polytools::Poly;
+    let gens: &[Basic] = std::slice::from_ref(v);
+    let (top, whole) = (Poly::new(numer, gens)?, Poly::new(denom, gens)?);
+    let mut roots: Vec<Basic> = Vec::new();
+    for piece in crate::core::expr::factors_of(denom) {
+        if !piece.has(v) {
+            continue;
+        }
+        if piece.is_pow() {
+            return Ok(None);
+        }
+        match Poly::new(&piece, gens)?.all_coeffs()?.as_slice() {
+            [a, b] => roots.push(cancel(&d2(&ng(b)?, a)?)?),
+            [p, q, r] => {
+                let discriminant: Basic = s2(
+                    &p2(q, &int(2))?,
+                    &crate::core::mul::mul(&[int(4), p.clone(), r.clone()])?,
+                )?;
+                let root: Basic = sqrt(&discriminant)?;
+                let below: Basic = m2(&int(2), p)?;
+                roots.push(d2(&a2(&ng(q)?, &root)?, &below)?);
+                roots.push(d2(&s2(&ng(q)?, &root)?, &below)?);
+            }
+            _ => return Ok(None),
+        }
+    }
+    let degree: i64 = whole.degree(0)?;
+    if roots.is_empty() || top.degree(0)? >= degree || roots.len() as i64 != degree {
+        return Ok(None);
+    }
+    Ok(Some(roots))
+}
+
 /// The inverse Laplace transform of `f(x)` at `t` by rewriting `f` as
 /// G-functions, with the condition under which it holds; `None` when `f`
 /// cannot be rewritten or the condition is false (`meijerint_inversion`).
@@ -4599,14 +4726,23 @@ pub fn meijerint_inversion(f: &Basic, x: &Basic, t: &Basic) -> PolyResult<Option
         )?;
         return Ok(Some((subs(&res, &tp, t)?, subs(&cond, &tp, t)?)));
     }
+    let in_the_root = || -> PolyResult<Option<ConditionalExpr>> {
+        if shift != zero() {
+            return Ok(None);
+        }
+        let Some((value, condition)) = inversion_in_the_square_root(&e, x, t)? else {
+            return Ok(None);
+        };
+        Ok(Some((m2(&value, &heaviside(t)?)?, condition)))
+    };
     let Some((fac, po, g, mut cond)) = rewrite1(&e, x, true)? else {
-        return Ok(None);
+        return in_the_root();
     };
     let mut value: Basic = zero();
     for (c, s, h) in g {
         let (c, h) = rewrite_inversion(&m2(&fac, &c)?, &m2(&po, &p2(x, &s)?)?, &h, x)?;
         let Some(term) = int_inversion(&h, x, &tp)? else {
-            return Ok(None);
+            return in_the_root();
         };
         value = a2(&value, &m2(&c, &term)?)?;
         cond = and_(&[cond, check_antecedents_inversion(&h, x)?]);
@@ -4616,7 +4752,7 @@ pub fn meijerint_inversion(f: &Basic, x: &Basic, t: &Basic) -> PolyResult<Option
     }
     let cond: Basic = my_unpolarify_cond(&cond)?;
     if is_false(&cond) {
-        return Ok(None);
+        return in_the_root();
     }
     let mut value: Basic = my_unpolarify(&hyperexpand(&value)?)?;
     if !has_heads(&value, &[Function::Heaviside]) {

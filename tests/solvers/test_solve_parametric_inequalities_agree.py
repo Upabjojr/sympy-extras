@@ -192,7 +192,9 @@ def test_solve(i: int) -> None:
     got = outcome(lambda: _solve(items, unknowns, assumptions, domain, cases))
     assert got != 'SKIP', CASES[i]
     unknown = unknowns[0] if len(unknowns) == 1 else unknowns
-    assert got == outcome(lambda: solve(items, unknown, assumptions, domain, cases)), CASES[i]
+    # (no assumptions are None: an empty list is taken by Python for some, and the integer points of an ellipse are not
+    # listed then)
+    assert got == outcome(lambda: solve(items, unknown, assumptions or None, domain, cases)), CASES[i]
 
 
 # -- known answers (of the Python tests, whose oracles are independent of the solver)

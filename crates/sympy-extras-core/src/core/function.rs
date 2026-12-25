@@ -3,7 +3,7 @@
 //! derivatives and `Subs`, `doit`, `count_ops`, [`nfloat`]. `Lambda` is in
 //! [`super::lambda`].
 
-use crate::error::PolyResult;
+use crate::error::{PolyError, PolyResult};
 use crate::numbers::*;
 use crate::simplify::radsimp::fraction;
 
@@ -1396,14 +1396,9 @@ pub fn derivative(e: &Basic, s: &Basic) -> PolyResult<Basic> {
             Ok(derivative_node(e, &[(s.clone(), 1)]))
         }
         Head::Derivative => {
-            if has_symbolic_order(e) {
-                let mut orders: Vec<(Basic, Basic)> = derivative_orders(e);
-                orders.push((s.clone(), Basic::one()));
-                return derivative_node_orders(&e.args()[0], &orders);
-            }
-            let mut counts: Vec<(Basic, u64)> = derivative_counts(e);
-            counts.push((s.clone(), 1));
-            Ok(derivative_node(&e.args()[0], &counts))
+            let mut orders: Vec<(Basic, Basic)> = derivative_orders(e);
+            orders.push((s.clone(), Basic::one()));
+            canonical_derivative(&e.args()[0], orders)
         }
         Head::Subs => {
             let (expr, variables, point) = (&e.args()[0], e.args()[1].args(), e.args()[2].args());
@@ -1428,16 +1423,115 @@ pub fn derivative(e: &Basic, s: &Basic) -> PolyResult<Basic> {
     }
 }
 
+/// The derivative with its variables in the canonical order, as SymPy's
+/// `diff` gives it (the node keeps the order given): the mixed derivatives of
+/// a smooth function are equal (`f(x, y).diff(x, y) - f(x, y).diff(y, x)` did
+/// not cancel: sympy/sympy#31275, V61) (`_canonical_derivative`).
+fn canonical_derivative(e: &Basic, mut orders: Vec<(Basic, Basic)>) -> PolyResult<Basic> {
+    orders.sort_by_cached_key(|(s, _)| super::sorting::sort_key(s));
+    derivative_node_orders(e, &orders)
+}
+
 /// The derivative of `e` with respect to the symbols with their counts
-/// (`diff(e, (x, 2), y)`).
+/// (`diff(e, (x, 2), y)`). The variable may be an undefined function of
+/// symbols, `f(x)`, which is then an independent variable, as in the calculus
+/// of variations: its own derivatives do not depend on it.
 pub fn diff(e: &Basic, counts: &[(Basic, u64)]) -> PolyResult<Basic> {
     let mut result: Basic = e.clone();
     for (s, n) in counts {
         for _ in 0..*n {
-            result = derivative(&result, s)?;
+            result = if matches!(s.head(), Head::Undefined(_)) {
+                derivative_in_function(&result, s)?
+            } else {
+                derivative(&result, s)?
+            };
         }
     }
     Ok(result)
+}
+
+/// [`diff`] with orders which may be symbolic: the derivative of such an order
+/// is not evaluated (the derivative of order 0 is the expression itself, so
+/// that not even an expression free of the variable has the derivative 0).
+pub fn diff_orders(e: &Basic, orders: &[(Basic, Basic)]) -> PolyResult<Basic> {
+    // (every order is checked before the first derivative)
+    for (_, n) in orders {
+        if super::assumptions::is_number(n) && n.args().is_empty() {
+            if !n.is_integer_value() {
+                return Err(PolyError::Type(format!(
+                    "the order of differentiation {} is not an integer",
+                    n
+                )));
+            }
+            if n.as_rational().is_some_and(|r| *r < crate::numbers::Rat::ZERO) {
+                return Err(crate::error::value_error(
+                    "order of differentiation must be nonnegative".to_string(),
+                ));
+            }
+        } else if super::expr::is(n, Predicate::integer) == Some(false)
+            || super::expr::is(n, Predicate::negative) == Some(true)
+            || n.free_symbols().is_empty()
+        {
+            return Err(crate::error::value_error(format!(
+                "order of differentiation must be a nonnegative integer, got {}",
+                n
+            )));
+        }
+    }
+    let mut result: Basic = e.clone();
+    for (s, n) in orders {
+        if n.is_integer_value() {
+            let count: u64 = u64::try_from(n.as_rational().expect("an integer").numerator())
+                .map_err(|_| crate::error::not_ported("a derivative of an order beyond a machine word"))?;
+            result = diff(&result, &[(s.clone(), count)])?;
+        } else if matches!(s.head(), Head::Undefined(_)) {
+            return Err(PolyError::Type(format!(
+                "the derivative of symbolic order with respect to {} is not supported",
+                s
+            )));
+        } else if matches!(result.head(), Head::Derivative) {
+            let mut all: Vec<(Basic, Basic)> = derivative_orders(&result);
+            all.push((s.clone(), n.clone()));
+            result = canonical_derivative(&result.args()[0], all)?;
+        } else {
+            result = derivative_node_orders(&result, &[(s.clone(), n.clone())])?;
+        }
+    }
+    Ok(result)
+}
+
+/// The derivative of `e` with respect to `f(x)` as an independent variable:
+/// the derivatives of `f(x)` are constants. A node which binds a variable of
+/// `f(x)` around it (an integral over `x`) is refused: its derivative is a
+/// functional one (`_derivative_in_function`).
+fn derivative_in_function(e: &Basic, f: &Basic) -> PolyResult<Basic> {
+    use std::collections::HashMap;
+    let mut hidden: Vec<(Basic, Basic)> = Vec::new();
+    let of_f = f.free_symbols();
+    for node in e.preorder() {
+        if !node.has(f) {
+            continue;
+        }
+        if matches!(node.head(), Head::Derivative) {
+            if hidden.iter().all(|(k, _)| *k != node) {
+                hidden.push((node, super::symbol::Dummy::new("d", &[]).0));
+            }
+        } else if (matches!(node.head(), Head::Integral)
+            || super::traversal::bound_symbols(&node).iter().any(|s| of_f.contains(s)))
+            && !hidden.iter().any(|(outer, _)| outer.has(&node))
+        {
+            return Err(PolyError::NotImplemented(format!(
+                "the derivative of {} with respect to {}",
+                node, f
+            )));
+        }
+    }
+    let d: Basic = super::symbol::Dummy::new("f", &[]).0;
+    let mut rule: HashMap<Basic, Basic> = hidden.iter().cloned().collect();
+    rule.insert(f.clone(), d.clone());
+    let inner: Basic = xreplace_evaluated(e, &rule)?;
+    let shown: HashMap<Basic, Basic> = hidden.into_iter().map(|(k, v)| (v, k)).collect();
+    xreplace_evaluated(&super::subs::subs(&derivative(&inner, &d)?, &d, f)?, &shown)
 }
 
 /// The tree evaluated bottom up with the evaluating functions (`doit`).

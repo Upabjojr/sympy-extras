@@ -103,20 +103,48 @@ impl<F: Field> Worker<F> {
         Ok(a)
     }
 
-    fn inner(&self, u: &[Elem<F>], v: &[Elem<F>]) -> Elem<F> {
+    fn inner(&self, u: &[Elem<F>], v: &[Elem<F>]) -> PolyResult<Elem<F>> {
         let k: &F::D = self.field.domain();
         let mut total = k.zero();
         for (a, b) in u.iter().zip(v.iter()) {
             if !k.is_zero(a) && !k.is_zero(b) {
-                total = k.add(&total, &k.mul(&self.field.conjugate(a), b));
+                total = k.add(&total, &k.mul(&self.field.conjugate(a)?, b));
             }
         }
-        total
+        Ok(total)
     }
 
-    fn hermitian(&self, rows: &[Vec<Elem<F>>]) -> bool {
+    /// Whether the entries are those of the conjugate transpose, as
+    /// quantities: `cos(x)**2 + sin(x)**2 - 1` is 0 though it is no zero of
+    /// the field (sympy/sympy#30900, M1-25: the answer was `false`)
+    /// (`_hermitian`).
+    fn hermitian(&self, rows: &[Vec<Elem<F>>]) -> PolyResult<bool> {
         let n: usize = rows.len();
-        (0..n).all(|i| (i..n).all(|j| rows[i][j] == self.field.conjugate(&rows[j][i])))
+        let mut undecided: Option<Basic> = None;
+        for i in 0..n {
+            for j in i..n {
+                let (a, b) = (&rows[i][j], self.field.conjugate(&rows[j][i])?);
+                if *a == b {
+                    continue;
+                }
+                if self.exact {
+                    return Ok(false);
+                }
+                let difference: Basic = self.field.expr(&self.field.domain().sub(a, &b))?;
+                match crate::simplify::structure::is_zero(&difference, &[])? {
+                    Some(false) => return Ok(false),
+                    None if undecided.is_none() => undecided = Some(difference),
+                    _ => {}
+                }
+            }
+        }
+        match undecided {
+            Some(difference) => Err(PolyError::NotImplemented(format!(
+                "whether the matrix is Hermitian is not decided: is {} zero? Simplify the entries first",
+                difference
+            ))),
+            None => Ok(true),
+        }
     }
 
     fn eliminate(&self, rows: &mut [Vec<Elem<F>>], target: usize, pivot_row: &[Elem<F>], factor: &Elem<F>) {
@@ -177,14 +205,14 @@ impl<F: Field> Worker<F> {
     }
 
     fn is_hermitian(&self, m: &ExprMatrix) -> PolyResult<bool> {
-        Ok(m.rows == m.cols && self.hermitian(&self.rows(m)?))
+        Ok(m.rows == m.cols && self.hermitian(&self.rows(m)?)?)
     }
 
     fn ldl(&self, m: &ExprMatrix) -> PolyResult<(ExprMatrix, ExprMatrix)> {
         let k: &F::D = self.field.domain();
         let n: usize = m.rows;
         let mut rows = self.rows(m)?;
-        if !self.hermitian(&rows) {
+        if !self.hermitian(&rows)? {
             return Err(value_error("the matrix is not symmetric (Hermitian)".to_string()));
         }
         let mut lower: Vec<Vec<Elem<F>>> = (0..n)
@@ -236,7 +264,7 @@ impl<F: Field> Worker<F> {
         for (kk, column) in columns.iter().enumerate() {
             let mut residual: Vec<Elem<F>> = column.clone();
             for (j, u) in vectors.iter().enumerate() {
-                let product = self.inner(u, column);
+                let product = self.inner(u, column)?;
                 if k.is_zero(&product) {
                     continue;
                 }
@@ -257,7 +285,7 @@ impl<F: Field> Worker<F> {
             if residual.iter().all(|a| k.is_zero(a)) {
                 continue;
             }
-            let norm = self.pivot(self.inner(&residual, &residual))?;
+            let norm = self.pivot(self.inner(&residual, &residual)?)?;
             vectors.push(residual);
             inverses.push(k.invert(&norm)?);
             norms.push(norm);
@@ -307,38 +335,43 @@ impl<F: Field> Worker<F> {
         let k: &F::D = self.field.domain();
         let n: usize = m.rows;
         let mut a = self.rows(m)?;
-        if !self.hermitian(&a) {
+        if !self.hermitian(&a)? {
             return Err(value_error("the matrix is not symmetric (Hermitian)".to_string()));
         }
         let mut p: Vec<Vec<Elem<F>>> = (0..n)
             .map(|i| (0..n).map(|j| if i == j { k.one() } else { k.zero() }).collect())
             .collect();
-        let add_column =
-            |a: &mut Vec<Vec<Elem<F>>>, p: &mut Vec<Vec<Elem<F>>>, target: usize, source: usize, c: &Elem<F>| {
-                for row in a.iter_mut() {
-                    if !k.is_zero(&row[source]) {
-                        row[target] = k.add(&row[target], &k.mul(c, &row[source]));
-                    }
+        let add_column = |a: &mut Vec<Vec<Elem<F>>>,
+                          p: &mut Vec<Vec<Elem<F>>>,
+                          target: usize,
+                          source: usize,
+                          c: &Elem<F>|
+         -> PolyResult<()> {
+            for row in a.iter_mut() {
+                if !k.is_zero(&row[source]) {
+                    row[target] = k.add(&row[target], &k.mul(c, &row[source]));
                 }
-                for row in p.iter_mut() {
-                    if !k.is_zero(&row[source]) {
-                        row[target] = k.add(&row[target], &k.mul(c, &row[source]));
-                    }
+            }
+            for row in p.iter_mut() {
+                if !k.is_zero(&row[source]) {
+                    row[target] = k.add(&row[target], &k.mul(c, &row[source]));
                 }
-                let cc = self.field.conjugate(c);
-                let src: Vec<Elem<F>> = a[source].clone();
-                a[target] = a[target]
-                    .iter()
-                    .zip(src.iter())
-                    .map(|(x, b)| {
-                        if k.is_zero(b) {
-                            x.clone()
-                        } else {
-                            k.add(x, &k.mul(&cc, b))
-                        }
-                    })
-                    .collect();
-            };
+            }
+            let cc = self.field.conjugate(c)?;
+            let src: Vec<Elem<F>> = a[source].clone();
+            a[target] = a[target]
+                .iter()
+                .zip(src.iter())
+                .map(|(x, b)| {
+                    if k.is_zero(b) {
+                        x.clone()
+                    } else {
+                        k.add(x, &k.mul(&cc, b))
+                    }
+                })
+                .collect();
+            Ok(())
+        };
         let swap = |a: &mut Vec<Vec<Elem<F>>>, p: &mut Vec<Vec<Elem<F>>>, i: usize, j: usize| {
             for row in a.iter_mut() {
                 row.swap(i, j);
@@ -357,12 +390,12 @@ impl<F: Field> Worker<F> {
                         .find(|(i, j)| !k.is_zero(&a[*i][*j]));
                     let Some((i, j)) = found else { break };
                     let entry = a[i][j].clone();
-                    let c = if self.field.conjugate(&entry) == entry {
+                    let c = if self.field.conjugate(&entry)? == entry {
                         k.one()
                     } else {
-                        self.field.conjugate(&entry)
+                        self.field.conjugate(&entry)?
                     };
-                    add_column(&mut a, &mut p, i, j, &c);
+                    add_column(&mut a, &mut p, i, j, &c)?;
                     chosen = Some(i);
                 }
                 let chosen: usize = chosen.expect("chosen");
@@ -373,8 +406,8 @@ impl<F: Field> Worker<F> {
             let inverse = k.invert(&self.pivot(a[kk][kk].clone())?)?;
             for i in kk + 1..n {
                 if !k.is_zero(&a[i][kk]) {
-                    let c = k.neg(&self.field.conjugate(&k.mul(&a[i][kk], &inverse)));
-                    add_column(&mut a, &mut p, i, kk, &c);
+                    let c = k.neg(&self.field.conjugate(&k.mul(&a[i][kk], &inverse))?);
+                    add_column(&mut a, &mut p, i, kk, &c)?;
                 }
             }
         }

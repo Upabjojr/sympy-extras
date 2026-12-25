@@ -1479,8 +1479,56 @@ pub fn mellin_kernel(f: &Basic, x: &Basic, cutoff: Option<&str>) -> PolyResult<O
 
 /// The Mellin transform of `f` in `s` (`mellin_transform`).
 pub fn mellin_transform(f: &Basic, x: &Basic, s: &Basic) -> PolyResult<Option<MellinTransform>> {
+    // a step at 1 beside a kernel cut there: (1 - x)**(b - 1)*Heaviside(1 - x)
+    let (constant, dependent) = as_independent(f, x, false)?;
+    let factors: Vec<Basic> = crate::core::expr::factors_of(&dependent);
+    let below: Basic = crate::core::add::sub(&int(1), x)?;
+    let above: Basic = crate::core::add::sub(x, &int(1))?;
+    for (side, cutoff) in [(below, "lower"), (above, "upper")] {
+        let step = |e: &Basic| e.is_function(Function::Heaviside) && e.args()[0] == side;
+        if factors.len() != 2 || factors.iter().filter(|e| step(e)).count() != 1 {
+            continue;
+        }
+        let kernel: &Basic = factors.iter().find(|e| !step(e)).expect("one of the two is no step");
+        if let Some(found) = mellin_kernel(kernel, x, Some(cutoff))? {
+            let cut: GammaQuotient = found.quotient(&[])?;
+            return Ok(Some(MellinTransform {
+                transform: m2(&constant, &cut.as_expr(s)?)?,
+                strip: cut.strip(),
+                condition: cut.condition.clone(),
+            }));
+        }
+    }
     let Some(product) = decompose_integrand(f, x, None)? else {
-        return Ok(None);
+        if !f.is_add() {
+            return Ok(None);
+        }
+        // (a function given by pieces, with steps: the sum of the transforms on the common strip,
+        // sympy/sympy#31275 V138)
+        let mut found: Vec<MellinTransform> = Vec::new();
+        for term in f.args() {
+            match mellin_transform(term, x, s)? {
+                Some(part) => found.push(part),
+                None => return Ok(None),
+            }
+        }
+        use crate::functions::elementary::miscellaneous::{max_, min_};
+        let lower: Vec<Basic> = found.iter().map(|part| part.strip.0.clone()).collect();
+        let upper: Vec<Basic> = found.iter().map(|part| part.strip.1.clone()).collect();
+        let strip: (Basic, Basic) = (max_(&lower)?, min_(&upper)?);
+        if matches!(
+            crate::core::relational::lt(&strip.0, &strip.1)?.head(),
+            Head::BooleanFalse
+        ) {
+            return Ok(None);
+        }
+        let transforms: Vec<Basic> = found.iter().map(|part| part.transform.clone()).collect();
+        let conditions: Vec<Basic> = found.iter().map(|part| part.condition.clone()).collect();
+        return Ok(Some(MellinTransform {
+            transform: crate::core::add::add(&transforms)?,
+            strip,
+            condition: and_(&conditions),
+        }));
     };
     if product.one_minus_power != 0 {
         return Ok(None);

@@ -290,6 +290,7 @@ fn order_inner(expr: &Basic, given: &[(Basic, Basic)], explicit: bool) -> R {
             expr = crate::core::function::expand_method(&expr)?;
         }
         let pts: Vec<(Basic, Basic)> = args.iter().cloned().zip(ps.iter().cloned()).collect();
+        let given_expr: Basic = expr.clone();
         let mut old_expr: Option<Basic> = None;
         while old_expr.as_ref() != Some(&expr) {
             old_expr = Some(expr.clone());
@@ -341,6 +342,11 @@ fn order_inner(expr: &Basic, given: &[(Basic, Basic)], explicit: bool) -> R {
                     }
                     Err(e) => return Err(e),
                 }
+                if unbounded_oscillation(&expr) {
+                    // 1/sin(x) at oo is not O(1), and x*tan(x) is not O(x) (they were)
+                    expr = given_expr;
+                    break;
+                }
                 // a symbol with zero=True
                 expr = if yes(&expr, Predicate::zero) {
                     Basic::zero()
@@ -388,6 +394,15 @@ fn order_inner(expr: &Basic, given: &[(Basic, Basic)], explicit: bool) -> R {
         })
         .collect();
     Ok(node(&expr, &limits))
+}
+
+/// Whether `e`, a leading term, has accumulation bounds with an infinite end:
+/// the function has no bound near the point (`_unbounded_oscillation`).
+fn unbounded_oscillation(e: &Basic) -> bool {
+    e.preorder().iter().any(|b| {
+        matches!(b.head(), Head::AccumBounds)
+            && (matches!(b.args()[1].head(), Head::Infinity) || matches!(b.args()[0].head(), Head::NegativeInfinity))
+    })
 }
 
 /// The factors `x**q`, `(-x)**q`, `(x**r)**q` and `(-x**r)**q` with real

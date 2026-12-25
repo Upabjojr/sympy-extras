@@ -3187,6 +3187,76 @@ fn float_digits(equations: &[Basic]) -> Option<usize> {
         .map(|prec| crate::core::float::prec_to_dps(prec).max(1) as usize)
 }
 
+/// The linear equations `log(k_1/k_2) + u_1 - u_2 = 0` of a system of
+/// equations `k_1*exp(u_1) - k_2*exp(u_2) = 0` in unknowns which are real by
+/// their flags, `k_i` positive numbers and `u_i` linear, the powers of positive
+/// numbers among the exponentials (`2**m = 2**(2*n)`, `4*2**m = 2**(4*n)`,
+/// sympy/sympy#31275 V277). `None` for another system: over the complex numbers
+/// the logarithms have their multiples of `2*pi*I` (`_logarithms_of_binomials`).
+fn logarithms_of_binomials(equations: &[Basic], unknowns: &[Basic]) -> O {
+    use crate::core::assumptions::is_number;
+    use crate::functions::elementary::exponential::log;
+    let known = |e: &Basic, p: Predicate| is(e, p) == Some(true);
+    if unknowns.is_empty() || unknowns.iter().any(|u| !known(u, Predicate::extended_real)) {
+        return Ok(None);
+    }
+    let mut found: Vec<Basic> = Vec::new();
+    let mut transcendental: bool = false;
+    for equation in equations {
+        let terms: Vec<Basic> = crate::core::expr::terms_of(equation);
+        if terms.len() != 2 {
+            return Ok(None);
+        }
+        let mut logarithms: Vec<Basic> = Vec::new();
+        let mut signs: Vec<bool> = Vec::new();
+        for term in &terms {
+            let mut coefficient: Basic = Basic::one();
+            let mut exponent: Basic = Basic::zero();
+            for factor in crate::core::expr::factors_of(term) {
+                if factor.free_symbols().is_empty() {
+                    coefficient = mul(&[coefficient, factor])?;
+                } else if factor.is_function(Function::Exp) {
+                    exponent = add(&[exponent, factor.args()[0].clone()])?;
+                } else if factor.is_pow()
+                    && is_number(&factor.args()[0])
+                    && known(&factor.args()[0], Predicate::positive)
+                {
+                    exponent = add(&[exponent, mul(&[factor.args()[1].clone(), log(&factor.args()[0])?])?])?;
+                } else {
+                    return Ok(None);
+                }
+            }
+            let sign: Option<bool> = is(&coefficient, Predicate::positive);
+            let Some(sign) = sign
+                .filter(|_| is(&coefficient, Predicate::zero) == Some(false) && known(&coefficient, Predicate::real))
+            else {
+                return Ok(None);
+            };
+            for u in unknowns {
+                if !crate::core::function::derivative(&exponent, u)?
+                    .free_symbols()
+                    .is_empty()
+                {
+                    return Ok(None);
+                }
+            }
+            if exponent.free_symbols().iter().any(|s| !unknowns.contains(s)) {
+                return Ok(None);
+            }
+            transcendental = transcendental || !exponent.free_symbols().is_empty();
+            signs.push(sign);
+            let size: Basic = if sign { coefficient } else { neg(&coefficient)? };
+            logarithms.push(add(&[log(&size)?, exponent])?);
+        }
+        if signs[0] == signs[1] {
+            // a sum of two terms of one sign: no solution
+            return Ok(Some(vec![Basic::one()]));
+        }
+        found.push(expand(&sub(&logarithms[0], &logarithms[1])?)?);
+    }
+    Ok(transcendental.then_some(found))
+}
+
 /// The solutions of the equations (each `= 0`) for the unknowns, as
 /// SymPy's `solve(equations, unknowns, dict=True)`; `None` when an
 /// equation cannot be solved (`solve_system`).
@@ -3209,6 +3279,9 @@ pub fn solve_system(equations: &[Basic], unknowns: &[Basic]) -> PolyResult<Optio
             })
             .collect::<PolyResult<Vec<Solution>>>()
             .map(Some);
+    }
+    if let Some(logarithmic) = logarithms_of_binomials(equations, unknowns)? {
+        return solve_system(&logarithmic, unknowns);
     }
     let mut system: Vec<Basic> = numerators(equations)?;
     let mut shaped: Option<Vec<Solution>> = None;

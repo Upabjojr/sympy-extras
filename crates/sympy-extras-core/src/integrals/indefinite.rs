@@ -523,11 +523,12 @@ pub fn conjugate_logarithms(big_f: &Basic, x: &Basic) -> R {
 // the methods
 
 /// The names of the methods, in the order they are tried (`METHODS`).
-pub const METHODS: [&str; 13] = [
+pub const METHODS: [&str; 14] = [
     "rational",
     "radicals",
     "exponential",
     "trigonometric",
+    "shifted",
     "risch",
     "polylogarithms",
     "trager",
@@ -614,6 +615,7 @@ fn method(name: &str, f: &Basic, x: &Basic, assumptions: &[Basic]) -> OptR {
             crate::integrals::trigonometric::trigonometric_antiderivative(f, x)
         })?
         .flatten()),
+        "shifted" => shifted(f, x),
         "risch" => {
             let found: Option<Basic> = attempt(budget(), || {
                 crate::integrals::risch::risch::risch_integrate(f, x, None, "log", None, "piecewise")
@@ -689,6 +691,11 @@ fn rewriting(f: &Basic, x: &Basic, assumptions: &[Basic]) -> OptR {
             continue;
         }
         if let Some(big_f) = substituted(substitution, &inner)? {
+            if wrong_for_negative(&big_f, f, x, assumptions)? {
+                if let Some(right) = right_for_negative(f, x, assumptions)? {
+                    return Ok(Some(right));
+                }
+            }
             return Ok(Some(big_f));
         }
     }
@@ -721,6 +728,144 @@ fn rewriting(f: &Basic, x: &Basic, assumptions: &[Basic]) -> OptR {
         return Ok(Some(crate::functions::elementary::piecewise::piecewise(&pieces)?));
     }
     Ok(None)
+}
+
+/// Whether `F' - f` is seen not to vanish at a point `x < 0` where `f` is
+/// complex, which [`is_antiderivative`] leaves out: the substitution `x =
+/// exp(t)` holds for `x > 0` (`_wrong_for_negative`).
+fn wrong_for_negative(big_f: &Basic, f: &Basic, x: &Basic, assumptions: &[Basic]) -> PolyResult<bool> {
+    let difference: Basic = s2(&crate::core::function::derivative(big_f, x)?, f)?;
+    let mut parameters: Vec<Basic> = difference.free_symbols().into_iter().filter(|s| s != x).collect();
+    parameters.sort_by_key(symbol_name);
+    let mut values: Vec<(Basic, Basic)> = Vec::new();
+    if !parameters.is_empty() {
+        let mut rng: PyRandom = PyRandom::from_string(&difference.to_string());
+        match crate::integrals::conditions::sample_values(&parameters, assumptions, &mut rng)? {
+            None => return Ok(false),
+            Some(found) => values = found,
+        }
+    }
+    for point in [rational(-7, 5), rational(-3, 11)] {
+        let mut rule: Vec<(Basic, Basic)> = values.clone();
+        rule.push((x.clone(), point));
+        let size = crate::core::evalf::numeric_value(&replaced(f, &rule)?, 64);
+        let error = crate::core::evalf::numeric_value(&replaced(&difference, &rule)?, 64);
+        let (Some((size, imaginary)), Some((error, _))) =
+            (size.as_ref().and_then(magnitudes), error.as_ref().and_then(magnitudes))
+        else {
+            continue;
+        };
+        if imaginary != 0.0 && error > 1e-9 * (1.0 + size) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// An antiderivative of `f` which holds for `x < 0` too, term by term or by the
+/// heuristic; `None` when neither gives one (`_right_for_negative`).
+fn right_for_negative(f: &Basic, x: &Basic, assumptions: &[Basic]) -> OptR {
+    if f.is_add() {
+        let mut parts: Vec<Basic> = Vec::new();
+        for term in f.args() {
+            if let Some(found) = verified_antiderivative(term, x, assumptions, None)? {
+                parts.push(found.0);
+            }
+        }
+        if parts.len() == f.args().len() {
+            let total: Basic = crate::core::add::add(&parts)?;
+            if !wrong_for_negative(&total, f, x, assumptions)? {
+                return Ok(Some(total));
+            }
+        }
+    }
+    if let Some((found, _)) = verified_antiderivative(f, x, assumptions, Some(&["heurisch"]))? {
+        if !wrong_for_negative(&found, f, x, assumptions)? {
+            return Ok(Some(found));
+        }
+    }
+    Ok(None)
+}
+
+/// Sines, cosines and hyperbolic functions over a linear `c*x + d`
+/// (`cos(2*x)/(3*x + 2)`): with `u = c*x + d` the denominator is the variable,
+/// and the products of the functions are sums of functions of one argument,
+/// whose integrals are `Ci`, `Si`, `Chi` and `Shi` (sympy/sympy#31275, V120)
+/// (`_shifted`).
+fn shifted(f: &Basic, x: &Basic) -> OptR {
+    const WAVES: [Function; 4] = [Function::Sin, Function::Cos, Function::Sinh, Function::Cosh];
+    if !has_heads(f, &WAVES) {
+        return Ok(None);
+    }
+    let expand = crate::core::function::expand_default;
+    let (constant, dependent) = crate::core::expr::as_independent(f, x, false)?;
+    for factor in crate::core::expr::factors_of(&dependent) {
+        if !factor.is_pow() || factor.args()[1] != int(-1) {
+            continue;
+        }
+        let base: &Basic = &factor.args()[0];
+        let slope: Basic = crate::core::function::derivative(base, x)?;
+        if slope.has(x) || slope == zero() {
+            continue;
+        }
+        let offset: Basic = crate::core::subs::subs(base, x, &zero())?;
+        let rest: Basic = m2(&dependent, base)?;
+        if offset == zero() && !rest.is_mul() && !rest.is_pow() {
+            continue;
+        }
+        let u: Basic = fresh("u", &[]);
+        let moved: Basic = crate::core::subs::subs(&rest, x, &d2(&s2(&u, &offset)?, &slope)?)?;
+        // (each function of an expanded argument, the products as sums)
+        let moved: Basic = crate::core::function::replace_where(&moved, &|node| is_fn(node, &WAVES), &|node| {
+            let Head::Function(function) = node.head() else {
+                return Ok(node.clone());
+            };
+            crate::functions::apply_function(*function, &[expand(&node.args()[0])?])
+        })?;
+        let moved: Basic = expand(&crate::simplify::fu::tr8(&moved, true)?)?;
+        let integrand: Basic = expand(&d2(&moved, &u)?)?;
+        let found: Option<Basic> = attempt(long_budget(), || {
+            crate::integrals::manualintegrate::manualintegrate(&integrand, &u)
+        })?;
+        let Some(found) = found.filter(|v| !has_any(v, &|n| matches!(n.head(), Head::Integral))) else {
+            continue;
+        };
+        let value: Basic = m2(&constant, &crate::core::subs::subs(&found, &u, base)?)?;
+        return d2(&value, &slope).map(Some);
+    }
+    Ok(None)
+}
+
+/// A constant times a finite sum over limits free of `x`: the sum of the
+/// antiderivatives of its terms, under the assumption that the index is in its
+/// range (`Sum(sin(n*x), (n, 1, N))`, sympy/sympy#31275, V121)
+/// (`_term_by_term`).
+fn term_by_term(f: &Basic, x: &Basic, assumptions: &[Basic]) -> OptR {
+    let (constant, dependent) = crate::core::expr::as_independent(f, x, false)?;
+    if !matches!(dependent.head(), Head::Sum) || dependent.args().len() != 2 {
+        return Ok(None);
+    }
+    let limits: &[Basic] = dependent.args()[1].args();
+    let [n, lower, upper] = limits else {
+        return Ok(None);
+    };
+    let infinite = |e: &Basic| matches!(e.head(), Head::Infinity | Head::NegativeInfinity);
+    if infinite(lower) || infinite(upper) || lower.has(x) || upper.has(x) {
+        return Ok(None);
+    }
+    let mut flags: Vec<(Predicate, bool)> = vec![(Predicate::integer, true)];
+    if is(lower, Predicate::positive) == Some(true) {
+        flags.push((Predicate::positive, true));
+    }
+    let index: Basic = fresh(&symbol_name(n), &flags);
+    let function: Basic = crate::core::subs::subs(&dependent.args()[0], n, &index)?;
+    let term: Basic = indefinite(&function, x, assumptions, true, true)?;
+    if is_unevaluated(&term) {
+        return Ok(None);
+    }
+    let summand: Basic = crate::core::subs::subs(&term, &index, n)?;
+    let total: Basic = crate::concrete::expr_with_limits::sum_(&summand, &[dependent.args()[1].clone()])?;
+    m2(&constant, &total).map(Some)
 }
 
 /// The heuristic Risch integrator on the canonical forms of `f`
@@ -827,6 +972,9 @@ pub fn closed_antiderivative(f: &Basic, x: &Basic, cases: bool, closed: bool, se
 /// [`indefinite_integral`]; the cases of the special values in SymPy's
 /// form with `sympy_style` (`_indefinite`).
 fn indefinite(f: &Basic, x: &Basic, assumptions: &[Basic], special_values: bool, sympy_style: bool) -> R {
+    if let Some(termwise) = term_by_term(f, x, assumptions)? {
+        return Ok(termwise);
+    }
     let Some(found) = verified_antiderivative(f, x, assumptions, None)? else {
         return crate::integrals::integral::integral(f, x, None);
     };

@@ -414,6 +414,195 @@ pub fn quadrature_with(
     Ok(Some(v1))
 }
 
+/// The limit of `F` at an end `point` of the segment to `other` in the complex
+/// plane when the end lies on the cut of a logarithm, on whose other side the
+/// principal value is: `log(z)` tends to `-I*pi` from `-I` to `-1`
+/// (`Integral(log(z)/z**2, (z, -I, -1))` was left unevaluated, sympy/sympy#31017
+/// W5). `None` when no logarithm needs it, or when the side is not decided
+/// (`_beside_the_cuts`).
+fn beside_the_cuts(big_f: &Basic, x: &Basic, point: &Basic, other: &Basic) -> PolyResult<Option<Basic>> {
+    let mut replaced: HashMap<Basic, Basic> = HashMap::new();
+    for node in big_f.preorder() {
+        if !node.is_function(Function::Log) || !node.args()[0].has(x) || replaced.contains_key(&node) {
+            continue;
+        }
+        let argument: &Basic = &node.args()[0];
+        let value: Basic = expand(&subs(argument, x, point)?)?;
+        if is(&value, Predicate::extended_negative) != Some(true) {
+            continue;
+        }
+        let slope: Basic = subs(&crate::core::function::derivative(argument, x)?, x, point)?;
+        let slope: Basic = expand(&m2(&slope, &s2(other, point)?)?)?;
+        let Some((_, slope)) = crate::functions::elementary::complexes::as_real_imag(&slope, true, None)? else {
+            return Ok(None);
+        };
+        if is(&slope, Predicate::extended_negative) == Some(true) {
+            let turn: Basic = m2(&Basic::atom(Head::ImaginaryUnit), &Basic::pi())?;
+            let log: Basic = crate::functions::elementary::exponential::log(&ng(&value)?)?;
+            replaced.insert(node.clone(), s2(&log, &turn)?);
+        } else if is(&slope, Predicate::extended_positive) != Some(true) {
+            return Ok(None);
+        }
+    }
+    if replaced.is_empty() {
+        return Ok(None);
+    }
+    subs(&big_f.xreplace(&replaced), x, point).map(Some)
+}
+
+/// The integral of `k*(x - c)**(-2*m)` over `(a, b)` with symbols in `a`, `b`
+/// or `c`, with all its cases: the antiderivative where the pole is outside,
+/// `oo` (for `k > 0`) where it is in the range, the opposite over a reversed
+/// range (the bug: `1/x**2` over `(a, b)` was unevaluated for `a < 0 < b`, and
+/// `oo` over `(0, b)` for `b < 0` too). `None` for another integrand, a `k`
+/// whose sign is not that of a number, or symbols which are not real
+/// (`_even_pole`).
+fn even_pole(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions: &[Basic]) -> PolyResult<Option<Basic>> {
+    use crate::core::logic::{and_, or_};
+    use crate::core::relational as rl;
+    let zero: Basic = int(0);
+    let (k, power) = crate::core::expr::as_independent(f, x, false)?;
+    if !power.is_pow() || !power.args()[1].is_integer_value() {
+        return Ok(None);
+    }
+    let exponent: Int = crate::numbers::numer(power.args()[1].as_rational().expect("an integer"));
+    if exponent >= Int::ZERO
+        || &exponent % Int::from(2) != Int::ZERO
+        || !is_number(&k)
+        || is(&k, Predicate::real) != Some(true)
+        || k == zero
+    {
+        return Ok(None);
+    }
+    let base: &Basic = &power.args()[0];
+    let slope: Basic = crate::core::function::derivative(base, x)?;
+    if !is_number(&slope) || is(&slope, Predicate::real) != Some(true) || slope == zero {
+        return Ok(None);
+    }
+    if infinite(a) || infinite(b) {
+        return Ok(None);
+    }
+    let c: Basic = expand(&d2(&ng(&subs(base, x, &zero)?)?, &slope)?)?;
+    let mut free: BTreeSet<Basic> = a.free_symbols();
+    free.extend(b.free_symbols());
+    free.extend(c.free_symbols());
+    let unusable = |e: &Basic| {
+        has_head(e, &|h| {
+            matches!(h, Head::ImaginaryUnit | Head::NaN | Head::ComplexInfinity)
+        })
+    };
+    if free.is_empty() || [a, b, &c].into_iter().any(unusable) {
+        return Ok(None);
+    }
+    let symbols: Vec<Basic> = sorted_symbols(free);
+    if symbols.iter().any(|s| is(s, Predicate::extended_real) == Some(false)) {
+        return Ok(None);
+    }
+    let value: Basic = d2(&m2(f, &s2(x, &c)?)?, &a2(&power.args()[1], &int(1))?)?;
+    let outside: Basic = s2(&subs(&value, x, b)?, &subs(&value, x, a)?)?;
+    let infinity: Basic = if is_true_b(&rl::gt(&k, &zero)?) { oo() } else { neg_oo() };
+    let cases: [(Basic, Basic); 4] = [
+        (zero, rl::eq(a, b)?),
+        (
+            crate::polys::rationaltools::together(&outside, false, true)?,
+            or_(&[
+                and_(&[rl::lt(&c, a)?, rl::lt(&c, b)?]),
+                and_(&[rl::gt(&c, a)?, rl::gt(&c, b)?]),
+            ]),
+        ),
+        (infinity.clone(), and_(&[rl::lt(a, b)?, rl::le(a, &c)?, rl::le(&c, b)?])),
+        (ng(&infinity)?, and_(&[rl::lt(b, a)?, rl::le(b, &c)?, rl::le(&c, a)?])),
+    ];
+    let mut kept: Vec<(Basic, Basic)> = Vec::new();
+    for (value, condition) in cases {
+        if is_false_b(&condition) {
+            continue;
+        }
+        match ask_quickly(&condition, assumptions)? {
+            Some(true) => {
+                kept.push((value, true_b()));
+                break;
+            }
+            None => kept.push((value, condition)),
+            Some(false) => {}
+        }
+    }
+    let Some(last) = kept.last_mut() else {
+        return Ok(None);
+    };
+    if !is_true_b(&last.1) {
+        let mut real: bool = true;
+        for s in &symbols {
+            let statement: Basic = crate::assumptions::facts::element(s, &crate::sets::sets::reals())?;
+            if crate::assumptions::ask::ask(&statement, assumptions, None)? != Some(true) {
+                real = false;
+                break;
+            }
+        }
+        if real {
+            // (the cases are all there are for real symbols)
+            last.1 = true_b();
+        } else {
+            kept.push((crate::integrals::integral::integral(f, x, Some((a, b)))?, true_b()));
+        }
+    }
+    crate::functions::elementary::piecewise::piecewise(&kept).map(Some)
+}
+
+/// The integral which diverges at a finite end which is a number, the other
+/// end having symbols which may be on either side of it: the infinity for each
+/// side, and 0 for the range of length 0 (the bug: `exp(x)/x**2` over `(0, b)`
+/// was `oo` for every real `b`, and it is `-oo` for `b < 0`). `None` when
+/// nothing diverges there or the order of the ends is known
+/// (`_divergent_by_orientation`).
+fn divergent_by_orientation(
+    f: &Basic,
+    x: &Basic,
+    a: &Basic,
+    b: &Basic,
+    assumptions: &[Basic],
+    compute: &dyn Fn(&[Basic]) -> R,
+) -> PolyResult<Option<Basic>> {
+    use crate::core::relational as rl;
+    if is_number(a) == is_number(b) || infinite(a) || infinite(b) {
+        return Ok(None);
+    }
+    let end: &Basic = if is_number(a) { a } else { b };
+    let (forward, backward) = (rl::lt(a, b)?, rl::lt(b, a)?);
+    if finite_at(f, x, end)?
+        || ask_quickly(&forward, assumptions)?.is_some()
+        || ask_quickly(&backward, assumptions)?.is_some()
+    {
+        return Ok(None);
+    }
+    let integrator: Integrator = Integrator::new(assumptions, false, false, false, false, true);
+    if integrator.divergence_at(f, x, end, "+")?.is_none() && integrator.divergence_at(f, x, end, "-")?.is_none() {
+        return Ok(None);
+    }
+    let under = |statement: &Basic| -> R {
+        let mut statements: Vec<Basic> = vec![statement.clone()];
+        statements.extend(assumptions.iter().cloned());
+        compute(&statements)
+    };
+    let (before, after) = (under(&forward)?, under(&backward)?);
+    if !infinite(&before) || !infinite(&after) {
+        return Ok(None);
+    }
+    let mut cases: Vec<(Basic, Basic)> = vec![(int(0), rl::eq(a, b)?)];
+    if before != after {
+        cases.push((before, forward));
+    }
+    cases.push((after, true_b()));
+    crate::functions::elementary::piecewise::piecewise(&cases).map(Some)
+}
+
+fn ask_quickly(statement: &Basic, assumptions: &[Basic]) -> PolyResult<Option<bool>> {
+    Ok(
+        crate::timeout::attempt_within(Some(2.0), || crate::assumptions::ask::ask(statement, assumptions, None))?
+            .flatten(),
+    )
+}
+
 /// The real roots in `(0, 1)` of a polynomial over `QQ` of degree one to
 /// four (`_unit_roots`).
 fn unit_roots(p: &crate::polys::polytools::Poly) -> PolyResult<Vec<Basic>> {
@@ -5804,6 +5993,16 @@ impl Integrator {
                 }
             }
         }
+        let finite_number = |e: &Basic| is_number(e) && !infinite(e);
+        if !real_bounds(a, b) && finite_number(a) && finite_number(b) {
+            // (checked by the quadrature along the segment)
+            let (top, bottom) = (beside_the_cuts(big_f, x, b, a)?, beside_the_cuts(big_f, x, a, b)?);
+            if top.is_some() || bottom.is_some() {
+                let top: Basic = top.map_or_else(|| subs(big_f, x, b), Ok)?;
+                let bottom: Basic = bottom.map_or_else(|| subs(big_f, x, a), Ok)?;
+                return Ok(Some(ConditionalValue::new(s2(&top, &bottom)?, true_b())));
+            }
+        }
         let mut values: Vec<Basic> = Vec::new();
         for (point, direction) in [(b, "-"), (a, "+")] {
             let Some(value) = endpoint(big_f, x, point, direction)? else {
@@ -6647,6 +6846,18 @@ pub fn definite_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions
     let unevaluated = || crate::integrals::integral::integral(f, x, Some((a, b)));
     let listed: Vec<Basic> = listed_assumptions(assumptions);
     let assumptions: &[Basic] = &listed;
+    let plain: bool = !(options.principal_value || options.finite_part || options.regularize)
+        && options.summability.is_none()
+        && options.piecewise;
+    if plain {
+        if let Some(pole) = even_pole(f, x, a, b, assumptions)? {
+            return Ok(pole);
+        }
+        let compute = |statements: &[Basic]| definite_integral(f, x, a, b, statements, options);
+        if let Some(oriented) = divergent_by_orientation(f, x, a, b, assumptions, &compute)? {
+            return Ok(oriented);
+        }
+    }
     let started: f64 = crate::timeout::clock();
     let mut open_cells: Vec<Basic> = Vec::new();
     let mut settled: Vec<Basic> = Vec::new();

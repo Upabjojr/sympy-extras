@@ -822,6 +822,65 @@ fn denominators_lcm(f: &PolyElement<RationalField>) -> Int {
     result
 }
 
+/// The terms of a polynomial by monomial.
+type Division<K> = BTreeMap<Monomial, <K as super::domains::Domain>::Elem>;
+
+// PORTED FROM SYMPY: sympy/polys/densearith.py:dmp_ff_div (on dictionaries of monomials) (SymPy 1.14)
+/// Division in the first variable, whose leading coefficients are divided in
+/// the same way in the others: it stops at the first one which is not
+/// divisible, and what is left is the remainder (which may have terms divisible
+/// by the leading term of `g`) (`_recursive_division`).
+fn recursive_division<K: super::domains::Domain>(
+    f: &Division<K>,
+    g: &Division<K>,
+    k: &K,
+) -> PolyResult<(Division<K>, Division<K>)> {
+    if f.is_empty() {
+        return Ok((BTreeMap::new(), BTreeMap::new()));
+    }
+    let constant: Monomial = Vec::new();
+    if let Some(c) = f.get(&constant) {
+        return Ok((
+            BTreeMap::from([(constant.clone(), k.quo(c, &g[&constant])?)]),
+            BTreeMap::new(),
+        ));
+    }
+    let of_degree = |p: &Division<K>, d: u32| -> Division<K> {
+        p.iter()
+            .filter(|(m, _)| m[0] == d)
+            .map(|(m, c)| (m[1..].to_vec(), c.clone()))
+            .collect()
+    };
+    let mut remainder: Division<K> = f.clone();
+    let mut quotient: Division<K> = BTreeMap::new();
+    let n: u32 = g.keys().map(|m| m[0]).max().expect("a nonzero divisor");
+    let lead: Division<K> = of_degree(g, n);
+    while let Some(top) = remainder.keys().map(|m| m[0]).max() {
+        if top < n {
+            break;
+        }
+        crate::timeout::check()?;
+        let (factor, rest) = recursive_division(&of_degree(&remainder, top), &lead, k)?;
+        if !rest.is_empty() {
+            break;
+        }
+        for (shift, c) in factor {
+            let mut moved: Monomial = vec![top - n];
+            moved.extend_from_slice(&shift);
+            for (m, d) in g {
+                let place: Monomial = m.iter().zip(&moved).map(|(i, j)| i + j).collect();
+                let before: K::Elem = remainder.remove(&place).unwrap_or_else(|| k.zero());
+                let value: K::Elem = k.sub(&before, &k.mul(&c, d));
+                if !k.is_zero(&value) {
+                    remainder.insert(place, value);
+                }
+            }
+            quotient.insert(moved, c);
+        }
+    }
+    Ok((quotient, remainder))
+}
+
 /// A polynomial in generators with coefficients in `ZZ`, `QQ`,
 /// `ZZ[params]` or `QQ[params]` (SymPy's `Poly`): a sparse polynomial over
 /// `QQ` in the generators followed by the parameters.
@@ -1708,6 +1767,9 @@ impl Poly {
         if b.is_zero() {
             return Err(crate::error::zero_division("polynomial division by zero"));
         }
+        if a.gens.len() > 1 {
+            return a.div_multivariate(&b);
+        }
         if a.den.is_some() {
             return a.div_fraction(&b);
         }
@@ -1731,6 +1793,100 @@ impl Poly {
         let (q, r) = super::densearith::dup_div(&a.univariate_rational()?, &b.univariate_rational()?, &QQ)?;
         let integral: bool = a.domain.integral && q.iter().chain(&r).all(|c| c.is_int());
         Ok((a.from_univariate(&q, integral), a.from_univariate(&r, integral)))
+    }
+
+    /// Division in several variables, recursive in them as SymPy's
+    /// `div(auto=True)`, over the field of the coefficients (`QQ`, `ZZ(a)`),
+    /// the results brought back to the domain when both are over it
+    /// (`_div_multivariate`).
+    fn div_multivariate(&self, b: &Poly) -> PolyResult<(Poly, Poly)> {
+        let names: Vec<String> = self.domain.params.iter().map(symbol_name).collect();
+        let distinct: std::collections::BTreeSet<&String> = names.iter().collect();
+        if distinct.len() < names.len() {
+            let shown: Vec<String> = names.iter().map(|n| format!("'{}'", n)).collect();
+            return Err(polys_error(
+                PolysErrorKind::OperationNotSupported,
+                format!(
+                    "division with two parameters of the same name in [{}]",
+                    shown.join(", ")
+                ),
+            ));
+        }
+        // the coefficients as fractions of the parameters (of one unused variable over QQ)
+        let ring: Arc<PolyRing<RationalField>> = rational_ring(internal_names(0, names.len().max(1)));
+        let field = super::domains::sparsefractionfield::SparseFractionField::new(
+            super::domains::sparsepolynomialring::SparsePolynomialRing::sympy(QQ, ring.names.clone()),
+        );
+        let padded = |terms: &ParamTerms| -> PolyElement<RationalField> {
+            field.ring.ring.from_dict(
+                terms
+                    .iter()
+                    .map(|(m, c)| (if m.is_empty() { vec![0] } else { m.clone() }, c.clone()))
+                    .collect(),
+            )
+        };
+        let coefficients = |p: &Poly| -> PolyResult<BTreeMap<Monomial, _>> {
+            let den: PolyElement<RationalField> = match &p.den {
+                Some(d) => padded(&p.param_terms(d)),
+                None => field.ring.one(),
+            };
+            p.split()
+                .iter()
+                .map(|(m, c)| Ok((m.clone(), field.new_element(&padded(c), &den)?)))
+                .collect()
+        };
+        let (quotient, remainder) = recursive_division(&coefficients(self)?, &coefficients(b)?, &field)?;
+        let as_terms = |p: &PolyElement<RationalField>| -> ParamTerms {
+            p.terms
+                .iter()
+                .map(|(m, c)| (m[..names.len()].to_vec(), c.clone()))
+                .collect()
+        };
+        let expression = |part: &BTreeMap<Monomial, _>| -> PolyResult<Basic> {
+            let mut terms: Vec<Basic> = Vec::new();
+            for (m, c) in part {
+                let c: &super::domains::sparsefractionfield::SparseFracElement<RationalField> = c;
+                let value: Basic = if names.is_empty() {
+                    // (a quotient of two numbers)
+                    let number = |p: &PolyElement<RationalField>| p.terms.values().next().cloned();
+                    let numer: Rat = number(&c.numer).unwrap_or(Rat::ZERO);
+                    Basic::from_rational(numer / number(&c.denom).expect("a nonzero denominator"))
+                } else {
+                    self.fraction_expr(&as_terms(&c.numer), &as_terms(&c.denom))?
+                };
+                let mut factors: Vec<Basic> = vec![value];
+                for (g, k) in self.gens.iter().zip(m) {
+                    factors.push(core_pow(g, &Basic::int(i64::from(*k)))?);
+                }
+                terms.push(core_mul(&factors)?);
+            }
+            core_add(&terms)
+        };
+        let (quotient, remainder) = (expression(&quotient)?, expression(&remainder)?);
+        for domain in [self.domain.clone(), self.domain.to_field()] {
+            let over = |part: &Basic| -> PolyResult<Poly> { Poly::new(part, &self.gens)?.set_domain(&domain) };
+            match (over(&quotient), over(&remainder)) {
+                (Ok(q), Ok(r)) => return Ok((q, r)),
+                (Err(PolyError::Polys(PolysErrorKind::CoercionFailed | PolysErrorKind::PolynomialError, _)), _)
+                | (_, Err(PolyError::Polys(PolysErrorKind::CoercionFailed | PolysErrorKind::PolynomialError, _))) => {}
+                (Err(e), _) | (_, Err(e)) => return Err(e),
+            }
+        }
+        Err(polys_error(
+            PolysErrorKind::OperationNotSupported,
+            format!("division of {} by {}", self.to_str()?, b.to_str()?),
+        ))
+    }
+
+    /// The constructor call which `srepr` gives (`_srepr_atom`).
+    pub fn srepr(&self) -> PolyResult<String> {
+        let gens: Vec<String> = self.gens.iter().map(crate::core::printing::srepr).collect();
+        Ok(format!(
+            "Poly({}, {}, domain='{}')",
+            crate::core::printing::srepr(&self.as_expr()?),
+            gens.join(", "),
+            self.domain.name()
+        ))
     }
 
     fn univariate_rational(&self) -> PolyResult<Vec<Rat>> {

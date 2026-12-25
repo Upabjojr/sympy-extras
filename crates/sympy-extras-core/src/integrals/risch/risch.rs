@@ -2641,6 +2641,43 @@ fn floated(e: &Basic) -> R {
     add(&terms)
 }
 
+/// `f` with the exponentials and the powers `b**u` of a positive number `b` of
+/// each product joined into one exponential: `2**x*exp(x)` is `exp(x*(1 +
+/// log(2)))`, one monomial, where the exponents `x*log(2)` and `x` are two whose
+/// ratio is not rational (not implemented) (`_joined_exponentials`).
+fn joined_exponentials(f: &Basic, x: &Basic) -> R {
+    use crate::core::assumptions::{is_number, Predicate};
+    use crate::core::function::expand_default as expand;
+    use crate::functions::elementary::exponential::{exp, log};
+    let mut terms: Vec<Basic> = Vec::new();
+    for term in crate::core::expr::terms_of(&expand(f)?) {
+        let mut exponents: Vec<Basic> = Vec::new();
+        let mut others: Vec<Basic> = Vec::new();
+        for factor in crate::core::expr::factors_of(&term) {
+            if factor.is_function(Function::Exp) && factor.has(x) {
+                exponents.push(factor.args()[0].clone());
+            } else if factor.is_pow()
+                && factor.args()[1].has(x)
+                && is_number(&factor.args()[0])
+                && crate::core::expr::is(&factor.args()[0], Predicate::positive) == Some(true)
+            {
+                exponents.push(mul(&[factor.args()[1].clone(), log(&factor.args()[0])?])?);
+            } else {
+                others.push(factor);
+            }
+        }
+        if exponents.len() < 2 {
+            terms.push(term);
+            continue;
+        }
+        let by_power: Basic =
+            crate::simplify::radsimp::collect(&expand(&add(&exponents)?)?, std::slice::from_ref(x), None, None)?;
+        others.push(exp(&by_power)?);
+        terms.push(mul(&others)?);
+    }
+    add(&terms)
+}
+
 /// `risch_integrate_separate`: `(result, i)`, the elementary part and the
 /// part proved not elementary.
 pub fn risch_integrate_separate(
@@ -2668,7 +2705,16 @@ pub fn risch_integrate_separate(
     }
     let mut de: DifferentialExtension = match extension {
         Some(e) => e,
-        None => DifferentialExtension::new(f, x, handle_first, true, rewrite_complex)?,
+        None => match DifferentialExtension::new(f, x, handle_first, true, rewrite_complex) {
+            Err(PolyError::NotImplemented(m)) => {
+                let joined: Basic = joined_exponentials(f, x)?;
+                if joined == *f {
+                    return Err(PolyError::NotImplemented(m));
+                }
+                return risch_integrate_separate(&joined, x, None, handle_first, rewrite_complex, conds);
+            }
+            found => found?,
+        },
     };
     let (mut fa, mut fd) = (de.fa.clone(), de.fd.clone());
     let mut result: Basic = Basic::zero();

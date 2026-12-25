@@ -316,6 +316,68 @@ pub fn telescopic(l: &Basic, r: &Basic, limits: &Limit) -> OptR {
     Ok(None)
 }
 
+/// Dixon's identity: the sum over every integer `i` of
+/// `(-1)**i*binomial(a + b, a + i)*binomial(b + c, b + i)*binomial(c + a, c + i)`
+/// is `gamma(a + b + c + 1)/(gamma(a + 1)*gamma(b + 1)*gamma(c + 1))` for
+/// nonnegative `a`, `b`, `c` (sympy/sympy#31275 V302: it was two
+/// hypergeometric functions at 1); `None` for another summand
+/// (`_dixon_sum`).
+fn dixon_sum(f: &Basic, i: &Basic) -> OptR {
+    use crate::core::function::expand_default as expand;
+    use crate::functions::combinatorial::factorials::factorial;
+    let mut constant: Basic = int(1);
+    let mut sign: Basic = int(1);
+    let mut pairs: Vec<(Basic, Basic)> = Vec::new();
+    for factor in crate::core::expr::factors_of(f) {
+        if factor.is_function(Function::Binomial) {
+            let (upper, lower) = (factor.args()[0].clone(), &factor.args()[1]);
+            if upper.has(i) {
+                return Ok(None);
+            }
+            let mut shift: Basic = expand(&s2(lower, i)?)?;
+            if shift.has(i) {
+                // binomial(n, m - i) = binomial(n, n - m + i)
+                shift = expand(&s2(&s2(&upper, lower)?, i)?)?;
+            }
+            if shift.has(i) {
+                return Ok(None);
+            }
+            pairs.push((upper, shift));
+        } else if factor.has(i) {
+            sign = m2(&sign, &factor)?;
+        } else {
+            constant = m2(&constant, &factor)?;
+        }
+    }
+    if pairs.len() != 3 || !sign.is_pow() || sign.args()[0] != int(-1) {
+        return Ok(None);
+    }
+    let mut left: Basic = expand(&s2(&sign.args()[1], i)?)?;
+    if left.has(i) {
+        left = expand(&a2(&sign.args()[1], i)?)?;
+    }
+    if left.has(i) {
+        return Ok(None);
+    }
+    for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+        let [(n1, a), (n2, b), (n3, c)] = order.map(|k: usize| &pairs[k]);
+        let closes =
+            |n: &Basic, u: &Basic, v: &Basic| -> PolyResult<bool> { Ok(expand(&s2(&s2(n, u)?, v)?)? == int(0)) };
+        if closes(n1, a, b)?
+            && closes(n2, b, c)?
+            && closes(n3, c, a)?
+            && [a, b, c]
+                .iter()
+                .all(|p| yes(p, Predicate::extended_nonnegative) && yes(p, Predicate::finite))
+        {
+            let top: Basic = factorial(&expand(&add_all(&[a.clone(), b.clone(), c.clone()])?)?)?;
+            let below: Basic = mul_all(&[factorial(a)?, factorial(b)?, factorial(c)?])?;
+            return mul_all(&[constant, pw(&int(-1), &left)?, d2(&top, &below)?]).map(Some);
+        }
+    }
+    Ok(None)
+}
+
 /// The sum over one limit, `None` when it is not found; with
 /// `special_values` a case for the isolated values of the parameters at which
 /// the closed form is undefined (`eval_sum`).
@@ -368,6 +430,11 @@ pub fn eval_sum(f: &Basic, limits: &Limit, special_values: bool) -> OptR {
     }
     if is_piecewise(&f) {
         return Ok(None);
+    }
+    if is_neg_oo(a) && is_oo(b) {
+        if let Some(value) = dixon_sum(&f, i)? {
+            return Ok(Some(value));
+        }
     }
     let found: Option<Basic> = match summed_whole(&f, limits)? {
         Some(value) => Some(value),

@@ -342,6 +342,12 @@ fn full_apart(numer: &Basic, denom: &Basic, x: &Basic) -> PolyResult<Basic> {
             return full_over(&field.domain, &p.rep, &q.rep, x, &|c| field.expr(c));
         }
         if !parameters.is_empty() {
+            // (over QQ(I)(a) the fractions are not reduced well: the decomposition of (x + I*a)/((x**2 +
+            // a)*(x**3 + x + I)) had coefficients of hundreds of digits, and its gcds ran for minutes)
+            let quotient: Basic = mul(&[numer.clone(), pow(denom, &Basic::negative_one())?])?;
+            if let Some(found) = parametric_ext_apart(&quotient, x, true)? {
+                return Ok(found);
+            }
             return Err(PolyError::NotImplemented(
                 "the full partial fraction decomposition with algebraic coefficients and parameters together is not \
                  ported yet"
@@ -361,6 +367,176 @@ fn full_apart(numer: &Basic, denom: &Basic, x: &Basic) -> PolyResult<Basic> {
         }
         other => other,
     })
+}
+
+/// The decomposition of `e` whose coefficients have parameters and algebraic
+/// numbers together (`1/((x**2 + a)*(x - I))`, sympy-extras issue 77): the
+/// denominator factored over the number field in all the symbols, and the
+/// numerators from a linear system; generic in the parameters. With `full` the
+/// terms of a factor of degree two and more are sums over its roots. `None`
+/// when it does not apply (`_parametric_ext_apart`).
+fn parametric_ext_apart(e: &Basic, x: &Basic, full: bool) -> PolyResult<Option<Basic>> {
+    let mut parameters: Vec<Basic> = e
+        .free_symbols()
+        .into_iter()
+        .filter(|s| s.is_symbol() && s != x)
+        .collect();
+    parameters.sort_by_key(|s| s.to_string());
+    if parameters.is_empty() {
+        return Ok(None);
+    }
+    let system: ParametricSystem = match parametric_system(e, x, &parameters) {
+        Ok(Some(system)) => system,
+        Ok(None) => return Ok(None),
+        Err(PolyError::Polys(PolysErrorKind::CoercionFailed | PolysErrorKind::PolynomialError, _))
+        | Err(PolyError::NotImplemented(_) | PolyError::Value(_)) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let ParametricSystem {
+        lead,
+        parts,
+        extra,
+        places,
+        values,
+    } = system;
+    let mut result: Vec<Basic> = Vec::new();
+    for (i, value) in values[..extra].iter().enumerate() {
+        result.push(mul(&[value.clone(), pow(x, &Basic::int(i as i64))?])?);
+    }
+    let mut result: Basic = add(&result)?;
+    // (in the order of the first unknown of each numerator)
+    let mut numerators: Vec<((usize, usize), Basic)> = Vec::new();
+    for (value, (index, power, i)) in values[extra..].iter().zip(&places) {
+        let term: Basic = mul(&[value.clone(), pow(x, &Basic::int(*i as i64))?])?;
+        match numerators.iter_mut().find(|(key, _)| *key == (*index, *power)) {
+            Some((_, numerator)) => *numerator = add(&[numerator.clone(), term])?,
+            None => numerators.push(((*index, *power), term)),
+        }
+    }
+    for ((index, power), numerator) in numerators {
+        if is_zero(&numerator) {
+            continue;
+        }
+        let (g, _, d) = &parts[index];
+        let term: Basic = if full && *d > 1 {
+            if power > 1 {
+                return Ok(None);
+            }
+            let a: Basic = crate::core::symbol::Dummy::new("a", &[]).0;
+            let slope: Basic = crate::core::function::derivative(g, x)?;
+            let residue: Basic = mul(&[numerator, pow(&slope, &Basic::negative_one())?])?;
+            let body: Basic = mul(&[
+                crate::core::subs::subs(&residue, x, &a)?,
+                pow(&crate::core::add::sub(x, &a)?, &Basic::negative_one())?,
+            ])?;
+            let polynomial: Basic = crate::core::subs::subs(g, x, &a)?;
+            super::rootoftools::root_sum(&polynomial, Some((&a, &body)), Some(&a), false, false)?
+        } else {
+            mul(&[numerator, pow(g, &Basic::int(-(power as i64)))?])?
+        };
+        result = add(&[result, term])?;
+    }
+    let scale: Basic = pow(&lead, &Basic::negative_one())?;
+    if lead == Basic::one() || !result.is_add() {
+        return mul(&[scale, result]).map(Some);
+    }
+    let scaled: Vec<Basic> = result
+        .args()
+        .iter()
+        .map(|t| mul(&[scale.clone(), t.clone()]))
+        .collect::<PolyResult<_>>()?;
+    add(&scaled).map(Some)
+}
+
+/// The solved linear system of [`parametric_ext_apart`]: the factor of the
+/// denominator free of the variable, its factors `(g, multiplicity, degree)`,
+/// the number of the coefficients of the quotient, the place `(factor, power,
+/// exponent)` of every other unknown, and the values of the unknowns.
+struct ParametricSystem {
+    lead: Basic,
+    parts: Vec<(Basic, usize, usize)>,
+    extra: usize,
+    places: Vec<(usize, usize, usize)>,
+    values: Vec<Basic>,
+}
+
+fn parametric_system(e: &Basic, x: &Basic, parameters: &[Basic]) -> PolyResult<Option<ParametricSystem>> {
+    use crate::core::function::expand_default as expand;
+    use crate::integrals::trager::powers_of;
+    use crate::matrices::dense::ExprMatrix;
+    let int = |n: usize| Basic::int(n as i64);
+    let (numer, denom) = crate::core::expr::as_numer_denom(e)?;
+    let mut gens: Vec<Basic> = vec![x.clone()];
+    gens.extend(parameters.iter().cloned());
+    let (mut lead, factors) = super::numberfieldpolys::ext_factor_list_expr(&expand(&denom)?, &gens, &[])?;
+    let top: Vec<(i64, Basic)> = powers_of(&expand(&numer)?, x)?;
+    let mut parts: Vec<(Basic, usize, usize)> = Vec::new();
+    for (g, k) in &factors {
+        if g.has(x) {
+            let degree: i64 = powers_of(g, x)?.iter().map(|(d, _)| *d).max().unwrap_or(0);
+            parts.push((g.clone(), *k, degree as usize));
+        } else {
+            lead = mul(&[lead, pow(g, &int(*k))?])?;
+        }
+    }
+    let size: usize = parts.iter().map(|(_, k, d)| k * d).sum();
+    if size == 0 {
+        return Ok(None);
+    }
+    let whole: Vec<Basic> = parts
+        .iter()
+        .map(|(g, k, _)| pow(g, &int(*k)))
+        .collect::<PolyResult<_>>()?;
+    // the unknowns: the quotient, and for each power of a factor a numerator of lower degree
+    let highest: usize = top.iter().map(|(d, _)| *d).max().unwrap_or(0) as usize;
+    let extra: usize = (highest + 1).saturating_sub(size);
+    let mut columns: Vec<Basic> = Vec::new();
+    for i in 0..extra {
+        columns.push(mul(&[pow(x, &int(i))?, mul(&whole)?])?);
+    }
+    let mut places: Vec<(usize, usize, usize)> = Vec::new();
+    for (index, (g, k, d)) in parts.iter().enumerate() {
+        let others: Vec<Basic> = whole
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| *j != index)
+            .map(|(_, h)| h.clone())
+            .collect();
+        let others: Basic = mul(&others)?;
+        for power in 1..=*k {
+            for i in 0..*d {
+                columns.push(mul(&[pow(x, &int(i))?, others.clone(), pow(g, &int(k - power))?])?);
+                places.push((index, power, i));
+            }
+        }
+    }
+    let entry = |powers: &[(i64, Basic)], i: usize| -> Basic {
+        powers
+            .iter()
+            .find(|(d, _)| *d == i as i64)
+            .map_or_else(Basic::zero, |(_, c)| c.clone())
+    };
+    let entries: Vec<Vec<(i64, Basic)>> = columns
+        .iter()
+        .map(|c| powers_of(&expand(c)?, x))
+        .collect::<PolyResult<_>>()?;
+    let rows: usize = size + extra;
+    let matrix: Vec<Vec<Basic>> = (0..rows)
+        .map(|i| entries.iter().map(|c| entry(c, i)).collect())
+        .collect();
+    let right: ExprMatrix = ExprMatrix::column((0..rows).map(|i| entry(&top, i)).collect());
+    let solved = crate::matrices::linalg::linear_solve(&ExprMatrix::from_rows(&matrix)?, &right)?;
+    let Some(solved) = solved.filter(|s| s.is_unique()) else {
+        return Ok(None);
+    };
+    let values: Vec<Basic> = (0..columns.len()).map(|i| solved.particular.at(i, 0).clone()).collect();
+    Ok(Some(ParametricSystem {
+        lead,
+        parts,
+        extra,
+        places,
+        values,
+    }))
 }
 
 /// [`apart`] with `full`: the full decomposition over `QQ`, or
@@ -487,7 +663,15 @@ pub fn apart(e: &Basic, x: Option<&Basic>, full: bool) -> PolyResult<Basic> {
     let (common, p, q) = match cancelled_polys() {
         Ok(found) => found,
         Err(PolyError::Polys(PolysErrorKind::CoercionFailed, m)) => {
-            return number_field_apart(e, x, &[])?.ok_or_else(|| polys_error(PolysErrorKind::CoercionFailed, m));
+            if let Some(found) = number_field_apart(e, x, &[])? {
+                return Ok(found);
+            }
+            let found: Option<Basic> = if gens[0].is_symbol() {
+                parametric_ext_apart(e, &gens[0], false)?
+            } else {
+                None
+            };
+            return found.ok_or_else(|| polys_error(PolysErrorKind::CoercionFailed, m));
         }
         Err(error) => return Err(error),
     };

@@ -146,21 +146,21 @@ fn orthogonal<F: Field>(
     f: &Ext<F>,
     vectors: Vec<Vec<ExtElem<F>>>,
 ) -> PolyResult<Vec<(Vec<ExtElem<F>>, ExtElem<F>)>> {
-    let dot = |u: &[ExtElem<F>], v: &[ExtElem<F>]| -> ExtElem<F> {
+    let dot = |u: &[ExtElem<F>], v: &[ExtElem<F>]| -> PolyResult<ExtElem<F>> {
         let mut total = f.zero();
         for (a, b) in u.iter().zip(v.iter()) {
             if !a.is_empty() && !b.is_empty() {
-                let conjugated: ExtElem<F> = f.reduce(a.iter().map(|c| field.conjugate(c)).collect());
+                let conjugated: ExtElem<F> = f.reduce(a.iter().map(|c| field.conjugate(c)).collect::<PolyResult<_>>()?);
                 total = f.add(&total, &f.mul(&conjugated, b));
             }
         }
-        total
+        Ok(total)
     };
     let mut done: Vec<(Vec<ExtElem<F>>, ExtElem<F>)> = Vec::new();
     for vector in vectors {
         let mut current = vector;
         for (other, norm) in &done {
-            let factor = f.mul(&dot(other, &current), &f.invert(norm)?);
+            let factor = f.mul(&dot(other, &current)?, &f.invert(norm)?);
             if !factor.is_empty() {
                 current = current
                     .iter()
@@ -169,7 +169,7 @@ fn orthogonal<F: Field>(
                     .collect();
             }
         }
-        let norm = dot(&current, &current);
+        let norm = dot(&current, &current)?;
         done.push((current, norm));
     }
     Ok(done)

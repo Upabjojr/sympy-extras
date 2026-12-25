@@ -1501,7 +1501,10 @@ fn branches(value: &Basic) -> Vec<(Basic, Basic)> {
 
 #[derive(PartialEq, Clone, Copy)]
 enum Failing {
+    /// the unevaluated fallback of the caller
     Fallback,
+    /// an undefined branch whose condition the point leaves undecided
+    Undecided,
     Undefined,
 }
 
@@ -1529,7 +1532,7 @@ fn taken_undefined(bs: &[(Basic, Basic)], point: &Point) -> PolyResult<Option<Fa
         if failing == Some(Failing::Undefined) && !is_true(&at) && !inside_region(condition, &at, point)? {
             // a branch which may not be taken there: the point may lie on the boundary of its region
             // (1/(x**2 - 1) over (p, q) at p = 1)
-            failing = Some(Failing::Fallback);
+            failing = Some(Failing::Undecided);
         }
         if failing.is_some() || is_true(&at) {
             return Ok(failing);
@@ -2086,11 +2089,22 @@ pub fn with_special_values_and_algebraic_points(
             break;
         }
         let special: Option<Basic> = crate::timeout::attempt_within(remaining, || compute(point, &at))?.flatten();
-        let Some(special) = special else { continue };
+        let Some(mut special) = special else { continue };
         if nan_or_zoo(&special) {
             continue;
         }
-        if failing == Failing::Fallback && (unevaluated(&special) || infinite(&special)) {
+        if failing == Failing::Undecided && matches!(special.head(), Head::Piecewise) && unevaluated(&special) {
+            // the cases with a value of an undefined branch whose region the point may meet (the bug:
+            // 1/((x - a)*(x - b)) over (0, 1) was nan at a = b = 2, with no case Eq(a, b))
+            let valued: Vec<(Basic, Basic)> = branches(&special)
+                .into_iter()
+                .filter(|(e, _)| !unevaluated(e) && !infinite(e))
+                .collect();
+            if !valued.is_empty() {
+                special = crate::functions::elementary::piecewise::piecewise(&valued)?;
+            }
+        }
+        if failing != Failing::Undefined && (unevaluated(&special) || infinite(&special)) {
             continue;
         }
         if !keep_unevaluated && unevaluated(&special) {

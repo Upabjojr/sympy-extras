@@ -4692,6 +4692,9 @@ pub fn solve_by_rule(
         Err(PolyError::Value(_)) => return Ok(empty()),
         Err(e) => return Err(e),
     };
+    if let Some(listed) = integer_points_of_ellipse(&statements, &unknowns, domain, assumptions)? {
+        return respecting_flags(&listed, &unknowns, &facts);
+    }
     if let Some(pieces) = by_domain_rule(&statements, &unknowns, &facts, domain, domain_rule)? {
         // (the alternatives of a disjunction one by one, each read the same way by every solving path)
         let parts: Vec<Basic> = pieces
@@ -4858,6 +4861,118 @@ fn narrowed_to_domain(result: &Basic, x: &Basic) -> R {
         None => Ok(result.clone()),
         Some(defined) => condition_set(x, condition, &st::intersection(&[base.clone(), defined])?),
     }
+}
+
+/// The largest number of values of the first unknown which are tried by
+/// [`integer_points_of_ellipse`] (`_ELLIPSE_COLUMNS`).
+const ELLIPSE_COLUMNS: i64 = 10000;
+
+/// The points with integer coordinates of the ellipse `a*x**2 + b*x*y + c*y**2 +
+/// d*x + e*y + f = 0` with rational coefficients and `b**2 < 4*a*c`, which are
+/// finitely many: `x` runs over the integers where the discriminant in `y` is
+/// not negative (`x**2 + y**2 + 3*x = 5`, sympy/sympy#31275 V235, was left as a
+/// condition). `None` for another problem (`_integer_points_of_ellipse`).
+fn integer_points_of_ellipse(
+    statements: &[Basic],
+    unknowns: &[Basic],
+    domain: Option<&Basic>,
+    assumptions: &[Basic],
+) -> PolyResult<Option<Basic>> {
+    use crate::numbers::{denom, div_floor, isqrt, lcm, numer};
+    let ([equation], [x, y]) = (statements, unknowns) else {
+        return Ok(None);
+    };
+    if !assumptions.is_empty() || rel(equation) != Some(RelOp::Eq) {
+        return Ok(None);
+    }
+    let free: BTreeSet<Basic> = equation.free_symbols();
+    if free.len() != 2 || !free.contains(x) || !free.contains(y) {
+        return Ok(None);
+    }
+    match domain {
+        None => {
+            if is(x, Predicate::integer) != Some(true) || is(y, Predicate::integer) != Some(true) {
+                return Ok(None);
+            }
+        }
+        Some(d) => {
+            if !matches!(d.head(), Head::Integers) {
+                return Ok(None);
+            }
+        }
+    }
+    let difference: Basic = sub(&equation.args()[0], &equation.args()[1])?;
+    let terms = crate::polys::polytools::Poly::new(&difference, &[x.clone(), y.clone()]).and_then(|p| p.terms());
+    let terms = match terms {
+        Ok(terms) => terms,
+        Err(PolyError::Polys(..) | PolyError::NotImplemented(_) | PolyError::Value(_) | PolyError::Type(_)) => {
+            return Ok(None)
+        }
+        Err(e) => return Err(e),
+    };
+    let mut values: Vec<((u32, u32), Rat)> = Vec::new();
+    let mut scale: Int = Int::ONE;
+    for (monomial, coefficient) in &terms {
+        let Some(value) = coefficient.as_rational().filter(|_| monomial.iter().sum::<u32>() <= 2) else {
+            return Ok(None);
+        };
+        scale = lcm(&scale, &denom(value));
+        values.push(((monomial[0], monomial[1]), value.clone()));
+    }
+    let at = |i: u32, j: u32| -> Int {
+        values
+            .iter()
+            .find(|(m, _)| *m == (i, j))
+            .map_or(Int::ZERO, |(_, v)| numer(v) * (&scale / denom(v)))
+    };
+    let (a, b, c, d, e, f) = (at(2, 0), at(1, 1), at(0, 2), at(1, 0), at(0, 1), at(0, 0));
+    let (two, four) = (Int::from(2), Int::from(4));
+    // the discriminant in y, -p*x**2 + 2*q*x + r >= 0 with p > 0
+    let p: Int = &four * &a * &c - &b * &b;
+    if p <= Int::ZERO {
+        return Ok(None);
+    }
+    let q: Int = &b * &e - &two * &c * &d;
+    let r: Int = &e * &e - &four * &c * &f;
+    let inside: Int = &q * &q + &p * &r;
+    if inside < Int::ZERO {
+        return Ok(Some(empty()));
+    }
+    let half: Int = isqrt(&inside) + Int::ONE;
+    let low: Int = div_floor(&(&q - &half), &p);
+    let high: Int = div_floor(&(&q + &half), &p) + Int::ONE;
+    if &high - &low > Int::from(ELLIPSE_COLUMNS) {
+        return Ok(None);
+    }
+    let mut points: Vec<Basic> = Vec::new();
+    let mut u: Int = low;
+    let divisor: Int = &two * &c;
+    while u <= high {
+        let discriminant: Int = &two * &q * &u + &r - &p * &u * &u;
+        if discriminant >= Int::ZERO {
+            let s: Int = isqrt(&discriminant);
+            if &s * &s == discriminant {
+                let middle: Int = -(&b * &u + &e);
+                let mut numerators: Vec<Int> = vec![&middle - &s];
+                if s != Int::ZERO {
+                    numerators.push(&middle + &s);
+                }
+                for numerator in numerators {
+                    if &numerator % &divisor == Int::ZERO {
+                        points.push(Basic::new(
+                            Head::Tuple,
+                            vec![Basic::integer(u.clone()), Basic::integer(numerator / &divisor)],
+                        ));
+                    }
+                }
+            }
+        }
+        u += Int::ONE;
+    }
+    if points.is_empty() {
+        return Ok(Some(empty()));
+    }
+    st::point_set(&points).map(Some)
 }
 
 /// The conjunctions to solve one by one for the domain rule

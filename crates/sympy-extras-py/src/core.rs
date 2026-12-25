@@ -1573,22 +1573,28 @@ fn diff<'py>(py: Python<'py>, e: &Bound<'py, PyAny>, spec: &Bound<'py, PyTuple>)
 }
 
 fn diff_inner<'py>(py: Python<'py>, e: &Bound<'py, PyAny>, spec: &Bound<'py, PyTuple>) -> PyResult<Bound<'py, PyAny>> {
-    let mut counts: Vec<(Basic, u64)> = Vec::new();
+    let order = |n: &Bound<'py, PyAny>| -> PyResult<Basic> {
+        match n.extract::<i64>() {
+            Ok(n) => Ok(Basic::int(n)),
+            Err(_) => from_python(n),
+        }
+    };
+    let mut orders: Vec<(Basic, Basic)> = Vec::new();
     for item in spec.iter() {
         if let Ok(n) = item.extract::<u64>() {
-            let Some(last) = counts.last_mut() else {
+            let Some(last) = orders.last_mut() else {
                 return Err(PyTypeError::new_err("a count must follow a symbol"));
             };
-            last.1 = last.1 - 1 + n;
+            last.1 = Basic::int(n as i64);
         } else if let Ok(t) = item.downcast::<PyTuple>() {
-            counts.push((from_python(&t.get_item(0)?)?, t.get_item(1)?.extract()?));
+            orders.push((from_python(&t.get_item(0)?)?, order(&t.get_item(1)?)?));
         } else {
-            counts.push((from_python(&item)?, 1));
+            orders.push((from_python(&item)?, Basic::one()));
         }
     }
     to_python(
         py,
-        &rust_core::function::diff(&from_python(e)?, &counts).map_err(crate::convert::err)?,
+        &rust_core::function::diff_orders(&from_python(e)?, &orders).map_err(crate::convert::err)?,
     )
 }
 

@@ -97,15 +97,19 @@ where
     /// `repr`: `DomainMatrix([[...], ...], K)`.
     pub fn to_str(&self) -> String {
         let k: &K = &self.domain;
+        // (Fraction(1, 2), not 1/2, which Python reads as 0.5: sympy/sympy#30844)
+        let rational: bool = k.name() == "QQ";
+        let shown = |a: &K::Elem| -> String {
+            let text: String = k.to_str(a);
+            match text.split_once('/') {
+                Some((p, q)) if rational => format!("Fraction({}, {})", p, q),
+                _ => text,
+            }
+        };
         let body: Vec<String> = self
             .rows
             .iter()
-            .map(|row| {
-                format!(
-                    "[{}]",
-                    row.iter().map(|a| k.to_str(a)).collect::<Vec<String>>().join(", ")
-                )
-            })
+            .map(|row| format!("[{}]", row.iter().map(shown).collect::<Vec<String>>().join(", ")))
             .collect();
         format!("DomainMatrix([{}], {})", body.join(", "), k.name())
     }
