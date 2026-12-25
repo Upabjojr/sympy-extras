@@ -62,7 +62,7 @@ from sympy_extras.functions.elementary.exponential import exp
 __all__ = ['BesselBase', 'BesselJ', 'BesselY', 'BesselI', 'BesselK', 'Hankel1', 'Hankel2', 'SphericalJ', 'SphericalY',
            'AiryAi', 'AiryBi', 'AiryAiPrime', 'AiryBiPrime', 'besselj', 'bessely', 'besseli', 'besselk', 'hankel1',
            'hankel2', 'jn', 'yn', 'airyai', 'airybi', 'airyaiprime', 'airybiprime', 'SphericalHankel1', 'SphericalHankel2',
-           'MarcumQ', 'hn1', 'hn2', 'marcumq', 'jn_zeros', 'BesselIs', 'BesselKs', 'besselis', 'besselks']
+           'MarcumQ', 'hn1', 'hn2', 'marcumq', 'jn_zeros', 'BesselIs', 'BesselKs', 'besselis', 'besselks', 'AiryAis', 'AiryBis', 'airyais', 'airybis']
 
 ONE = Integer(1)
 MINUS_ONE = Integer(-1)
@@ -684,7 +684,7 @@ class SphericalY(SphericalBesselBase):
         return _spherical('y', values[0], values[1])
 
 
-def _airy_asymptotic(z: Expr, n: int, x: Symbol, point: Expr, kind: str) -> Optional[Expr]:
+def _airy_asymptotic(z: Expr, n: int, x: Symbol, point: Expr, kind: str, scaled: bool = False) -> Optional[Expr]:
     """The asymptotic series of ``airyai`` (``kind`` ``'ai'``) or
     ``airybi`` (``'bi'``) at an argument ``z`` going to ``oo`` or ``-oo``
     (DLMF 9.7.5, 9.7.7, 9.7.9, 9.7.11): with ``zeta = 2/3*w**(3/2)``, ``w
@@ -693,7 +693,10 @@ def _airy_asymptotic(z: Expr, n: int, x: Symbol, point: Expr, kind: str) -> Opti
     u_k/zeta**k`` and ``airybi(z) ~ exp(zeta)/(sqrt(pi) z**(1/4)) sum
     u_k/zeta**k`` at ``oo``; at ``-oo`` the oscillating forms
     ``(cos(zeta - pi/4) P - sin(zeta - pi/4) Q)``-like sums of the even
-    and odd terms. ``None`` at another point."""
+    and odd terms. ``None`` at another point. With ``scaled`` the
+    series of ``airyai(z)*exp(zeta)`` or ``airybi(z)*exp(-zeta)`` at
+    ``oo`` (the helpers :class:`AiryAis`, :class:`AiryBis`), ``None`` at
+    ``-oo``."""
     from sympy_extras.core.order import order
     from sympy_extras.functions.combinatorial.factorials import factorial
     from sympy_extras.functions.elementary.trigonometric import cos, sin
@@ -713,9 +716,12 @@ def _airy_asymptotic(z: Expr, n: int, x: Symbol, point: Expr, kind: str) -> Opti
     if isinstance(point, Infinity):
         if kind == 'ai':
             terms = [mul(Integer((-1)**k), u[k], pow(zeta, Integer(-k))) for k in range(count)]
-            return mul(div(exp(mul(MINUS_ONE, zeta)), mul(Integer(2), root)), add(*terms, o))
+            growth = ONE if scaled else exp(mul(MINUS_ONE, zeta))
+            return mul(div(growth, mul(Integer(2), root)), add(*terms, o))
         terms = [mul(u[k], pow(zeta, Integer(-k))) for k in range(count)]
-        return mul(div(exp(zeta), root), add(*terms, o))
+        return mul(div(ONE if scaled else exp(zeta), root), add(*terms, o))
+    if scaled:
+        return None
     even = add(*[mul(Integer((-1)**(k // 2)), u[k], pow(zeta, Integer(-k))) for k in range(0, count, 2)])
     odd = add(*[mul(Integer((-1)**(k // 2)), u[k], pow(zeta, Integer(-k))) for k in range(1, count, 2)])
     phase = sub(zeta, div(pi, Integer(4)))
@@ -859,6 +865,82 @@ class AiryBi(AiryBase):
         if found is None:
             return DefinedFunction._eval_aseries(self, n, args0, x, logx)
         return found
+
+
+class _AiryScaled(DefinedFunction):
+    """The common methods of the helpers :class:`AiryAis` and
+    :class:`AiryBis`: the asymptotic series at ``oo``, the rewriting back."""
+
+    generic_nseries = True
+    #: ``'ai'`` or ``'bi'``
+    airy_kind = 'ai'
+
+    def _zeta(self) -> Expr:
+        return mul(Rational(2, 3), pow(self._args[0], Rational(3, 2)))
+
+    def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
+        found = _airy_asymptotic(self._args[0], n, x, args0[0], self.airy_kind, scaled=True)
+        if found is None:
+            return DefinedFunction._eval_aseries(self, n, args0, x, logx)
+        return found
+
+    def rewrite_intractable(self, args: tuple[Expr, ...]) -> Expr:
+        """The helper written with the Airy function."""
+        z = args[0]
+        zeta = mul(Rational(2, 3), pow(z, Rational(3, 2)))
+        if self.airy_kind == 'ai':
+            return mul(airyai(z), exp(zeta))
+        return mul(airybi(z), exp(mul(MINUS_ONE, zeta)))
+
+    def fdiff(self, argindex: int) -> Expr:
+        z = self._args[0]
+        if self.airy_kind == 'ai':
+            return add(mul(airyaiprime(z), exp(self._zeta())), mul(sqrt(z), self))
+        return sub(mul(airybiprime(z), exp(mul(MINUS_ONE, self._zeta()))), mul(sqrt(z), self))
+
+    def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
+        z = values[0]
+        zeta = mpmath.mpf(2)/3 * z**mpmath.mpf(1.5)
+        if self.airy_kind == 'ai':
+            return mpmath.mpc(mpmath.airyai(z) * mpmath.exp(zeta))
+        return mpmath.mpc(mpmath.airybi(z) * mpmath.exp(-zeta))
+
+    def _eval_facts(self) -> dict[str, bool]:
+        return {'commutative': True}
+
+
+# own code: SymPy has no tractable form of the Airy functions, and its Gruntz algorithm takes airybi(x) for a
+# function of the comparability class of x (sympy/sympy#10804: the limit of airybi(x)*x**(1/4)*exp(-2*x**(3/2)/3)
+# at oo was 0, not 1/sqrt(pi))
+class AiryAis(_AiryScaled):
+    """The helper ``airyai(z)*exp(2/3*z**(3/2))``, which makes ``airyai``
+    tractable for the Gruntz algorithm at an argument going to ``oo`` (as
+    ``_erfs`` does ``erf``): it varies as a power of ``z`` there,
+    ``1/(2*sqrt(pi)*z**(1/4))`` first (DLMF 9.7.5). Unevaluated, not
+    SymPy's."""
+
+    function_name = '_airyais'
+    airy_kind = 'ai'
+
+
+class AiryBis(_AiryScaled):
+    """The helper ``airybi(z)*exp(-2/3*z**(3/2))``, which makes ``airybi``
+    tractable for the Gruntz algorithm at an argument going to ``oo``:
+    ``1/(sqrt(pi)*z**(1/4))`` first (DLMF 9.7.7). Unevaluated, not
+    SymPy's."""
+
+    function_name = '_airybis'
+    airy_kind = 'bi'
+
+
+def airyais(z: ExprLike) -> Expr:
+    """``_airyais(z)``, evaluated (nothing to evaluate: the node)."""
+    return AiryAis.apply(to_expr(z))
+
+
+def airybis(z: ExprLike) -> Expr:
+    """``_airybis(z)``, evaluated (nothing to evaluate: the node)."""
+    return AiryBis.apply(to_expr(z))
 
 
 # PORTED FROM SYMPY: sympy/functions/special/bessel.py:airyaiprime

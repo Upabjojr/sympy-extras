@@ -164,6 +164,36 @@ class SubsSet:
         return r
 
 
+def _grows_beyond_its_argument(e: Application, x: Symbol) -> bool:
+    """Whether ``e`` is a function without a tractable form which, at a
+    first argument going to an infinity, varies faster than any power of
+    it: ``mrv`` puts a function in the comparability class of its
+    argument, which is wrong for these (not SymPy's: SymPy's limit of
+    ``bernoulli(2*k)/factorial(2*k)`` at ``oo`` is 0, sympy/sympy#6909;
+    ``bell(k)*exp(-k)`` and ``subfactorial(k)/factorial(k)`` were 0 too,
+    not ``oo`` and ``exp(-1)``). The Airy functions at an argument going
+    to ``oo`` are rewritten with their helpers first; one left here has a
+    complex argument. ``mrv`` raises ``PoleError`` for them, as for a
+    function without an asymptotic series."""
+    from sympy_extras.functions.combinatorial.factorials import Subfactorial
+    from sympy_extras.functions.combinatorial.numbers import (Andre, Bell, Bernoulli, Euler, Genocchi, Lucas, Motzkin,
+                                                              Partition, Tribonacci)
+    from sympy_extras.functions.special.bessel import AiryAi, AiryAiPrime, AiryBi, AiryBiPrime
+    fast = (Andre, Bell, Bernoulli, Euler, Genocchi, Lucas, Motzkin, Partition, Tribonacci, Subfactorial,
+            AiryAi, AiryAiPrime, AiryBi, AiryBiPrime)
+    if not isinstance(e, fast) or not e.args:
+        return False
+    first = e.args[0]
+    if not isinstance(first, Expr) or not first.has(x):
+        return False
+    limit_of_first = limitinf(first, x)
+    if isinstance(e, (AiryAi, AiryAiPrime, AiryBi, AiryBiPrime)):
+        # at -oo they oscillate with a decaying amplitude, as sin and cos, which Gruntz's algorithm leaves alone
+        from .numbers import Infinity
+        return isinstance(limit_of_first, Infinity)
+    return limit_of_first.is_infinite is True
+
+
 # PORTED FROM SYMPY: sympy/series/gruntz.py:mrv
 def mrv(e: Expr, x: Symbol) -> tuple[SubsSet, Expr]:
     """The mrv set of ``e`` and ``e`` with its elements replaced by their
@@ -218,6 +248,8 @@ def mrv(e: Expr, x: Symbol) -> tuple[SubsSet, Expr]:
     if isinstance(e, AppliedUndef):
         raise ValueError("MRV set computation for UndefinedFunction is not allowed")
     if isinstance(e, Application):
+        if _grows_beyond_its_argument(e, x):
+            raise PoleError("%s varies faster than its argument" % (e,))
         found = [mrv(a, x) for a in e.args]
         nonempty = [s for (s, _) in found if not s.is_empty()]
         if len(nonempty) != 1:
@@ -701,10 +733,39 @@ def rewrite(e: Expr, Omega: SubsSet, x: Symbol, wsym: Expr) -> tuple[Expr, Expr]
     return normalised, logw
 
 
+def _check_orders(e: Expr, z: Symbol, z0: Expr, dir: str) -> None:
+    """Raise ``NotImplementedError`` unless every Order term of ``e`` which
+    depends on ``z`` is an Order in ``z`` alone at ``z0`` whose expression
+    tends to 0 there: ``limitinf`` drops the Order terms, which is only
+    right for those (not SymPy's: SymPy's ``gruntz(O(1/x, (x, oo)), x,
+    0)`` and ``gruntz(O(1, x), x, 0)`` are 0, sympy/sympy#2865; an Order
+    at another point says nothing about the function near ``z0``, and
+    ``O(1)`` is any bounded function)."""
+    from .order import Order
+    if not e.has(Order):
+        return
+    for o in e.atoms(Order):
+        if not isinstance(o, Order) or not o.has(z):
+            continue
+        if o.variables != (z,) or o.point[0] != z0:
+            raise NotImplementedError("%s is not an Order at %s = %s" % (o, z, z0))
+        if o.expr.has(Order) or gruntz(o.expr, z, z0, dir) != 0:
+            raise NotImplementedError("%s does not tend to 0 at %s = %s" % (o, z, z0))
+
+
 # PORTED FROM SYMPY: sympy/series/gruntz.py:gruntz
 def gruntz(e: Expr, z: Symbol, z0: Expr, dir: str = "+") -> Expr:
     """The limit of ``e`` as ``z`` goes to ``z0`` from ``dir`` by Gruntz's
     algorithm (``limit`` calls it when the simpler methods fail).
+
+    Not SymPy's: an Order term in ``z`` which is not taken at ``z0``, or
+    which does not tend to 0 there, raises ``NotImplementedError``
+    (SymPy drops it: ``gruntz(O(1/x, (x, oo)), x, 0)`` is 0 there); a
+    function which grows faster than any power of its argument and has no
+    tractable form (``bernoulli``, ``bell``, ``subfactorial``, ...) raises
+    ``PoleError`` at an argument going to an infinity, so that ``limit``
+    leaves the limit unevaluated (docs/conventions.md, "Limits of
+    functions of unknown growth").
 
     Examples
     ========
@@ -720,6 +781,7 @@ def gruntz(e: Expr, z: Symbol, z0: Expr, dir: str = "+") -> Expr:
     from .rewriting import rewrite_tractable
     if not isinstance(z, Symbol):
         raise NotImplementedError("Second argument must be a Symbol")
+    _check_orders(e, z, z0, dir)
     e0: Expr
     ahead: Symbol = z
     if any(v is not None for v in (z.is_positive, z.is_negative, z.is_nonnegative, z.is_nonpositive)) \

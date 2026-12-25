@@ -17,6 +17,22 @@ remove public functions. Breaking changes are listed here when they happen.
   solutions are returned, and that a problem may stay unsolved even when it
   has numerical solutions.
 
+### Fixed (SymPy's Wrong Result issues, group C)
+
+- `limit` of `airybi(x)*x**(1/4)*exp(-2*x**(3/2)/3)` at `oo` was 0; it is
+  `1/sqrt(pi)` (sympy/sympy#10804). Gruntz's algorithm now writes `airyai`
+  and `airybi` at an argument going to `oo` with the exponential factored out
+  (the helpers `AiryAis`, `AiryBis` of `functions.special.bessel`).
+- `limit` of `(-1)**(k + 1)*bernoulli(2*k)*(2*pi)**(2*k)/(2*factorial(2*k))`
+  at `oo` was 0 (sympy/sympy#6909), and so were those of `bell(k)*exp(-k)`
+  and `subfactorial(k)/factorial(k)`. Functions growing faster than any power
+  of their argument (`bernoulli`, `euler`, `bell`, `genocchi`, `andre`,
+  `partition`, `motzkin`, `tribonacci`, `lucas`, `subfactorial`) now leave
+  the limit unevaluated.
+- `gruntz(O(1/x, (x, oo)), x, 0)`, `gruntz(O(x, (x, oo)), x, 0)` and
+  `gruntz(O(1, x), x, 0)` were 0; they raise `NotImplementedError`
+  (sympy/sympy#2865).
+
 ### Fixed (errors found by the Rust port: #78)
 
 - `chebyshevt(1/x, a).aseries(x)` and the same for `chebyshevu` raised
