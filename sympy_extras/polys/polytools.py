@@ -96,7 +96,7 @@ from __future__ import annotations
 import re
 from fractions import Fraction
 from math import gcd as integer_gcd
-from typing import Final, Literal, Optional, Sequence, TypeVar, Union
+from typing import Callable, Final, Literal, Optional, Sequence, TypeVar, Union
 
 import mpmath
 
@@ -116,6 +116,7 @@ from builtins import pow as builtins_pow
 
 from . import densearith, densebasic, densetools, euclidtools, factortools, sqfreetools
 from .domains import QQ, ZZ
+from .domains.domain import Domain
 from .domains.gaussiandomains import QQ_I, ZZ_I, GaussianInteger, GaussianRational
 from .domains.sparsefractionfield import SparseFracElement, SparseFractionField
 from .domains.sparsepolynomialring import (IntegerPolynomialRing, IteratedPolynomialRing, RationalPolynomialRing,
@@ -425,6 +426,52 @@ def _construct_domain(coefficients: Sequence[Expr]) -> _Domain:
 
 def _internal_names(n_gens: int, n_params: int) -> list[str]:
     return ['_g%d' % i for i in range(n_gens)] + ['_p%d' % i for i in range(n_params)]
+
+
+T = TypeVar('T')
+
+
+def _multivariate_division(f: Sequence[tuple[Monomial, Expr]], g: Sequence[tuple[Monomial, Expr]], K: Domain[T],
+                           convert: Callable[[Expr], T], to_expr: Callable[[T], Expr]
+                           ) -> tuple[list[tuple[Monomial, Expr]], list[tuple[Monomial, Expr]]]:
+    """The terms of the quotient and of the remainder of the recursive
+    division over the field ``K`` (:func:`_recursive_division`)."""
+    quotient, remainder = _recursive_division({m: convert(c) for m, c in f}, {m: convert(c) for m, c in g}, K)
+    return [(m, to_expr(c)) for m, c in quotient.items()], [(m, to_expr(c)) for m, c in remainder.items()]
+
+
+# PORTED FROM SYMPY: sympy/polys/densearith.py:dmp_ff_div (on dictionaries of monomials)
+def _recursive_division(f: dict[Monomial, T], g: dict[Monomial, T], K: Domain[T]
+                        ) -> tuple[dict[Monomial, T], dict[Monomial, T]]:
+    """Division in the first variable, whose leading coefficients are
+    divided in the same way in the others: it stops at the first one
+    which is not divisible, and what is left is the remainder (which may
+    have terms divisible by the leading term of ``g``)."""
+    if not f:
+        return {}, {}
+    if () in f:
+        return {(): K.quo(f[()], g[()])}, {}
+    remainder = dict(f)
+    quotient: dict[Monomial, T] = {}
+    n = max(m[0] for m in g)
+    lead = {m[1:]: c for m, c in g.items() if m[0] == n}
+    while remainder:
+        top = max(m[0] for m in remainder)
+        if top < n:
+            break
+        factor_, rest = _recursive_division({m[1:]: c for m, c in remainder.items() if m[0] == top}, lead, K)
+        if rest:
+            break
+        for shift, c in factor_.items():
+            quotient[(top - n,) + shift] = c
+            for m, d in g.items():
+                place = tuple(i + j for i, j in zip(m, (top - n,) + shift))
+                value = K.sub(remainder.get(place, K.zero), K.mul(c, d))
+                if K.is_zero(value):
+                    remainder.pop(place, None)
+                else:
+                    remainder[place] = value
+    return quotient, remainder
 
 
 # PORTED FROM SYMPY: sympy/polys/polytools.py:Poly
@@ -1161,7 +1208,7 @@ class Poly:
         return self._same_ring(self._rep.ring.from_dict({(n - i,): c for i, c in enumerate(f) if c}), integral)
 
     def div(self, other: PolyLike) -> tuple[Poly, Poly]:
-        """Division with remainder of univariate polynomials (SymPy's
+        """Division with remainder (SymPy's
         ``div(auto=True)``: over ``QQ`` when the coefficients are integers;
         over a polynomial domain ``ZZ[a]`` over itself when the leading
         coefficient of the divisor is a number, over the fraction field
@@ -1170,6 +1217,8 @@ class Poly:
         a, b = self._unified(other)
         if b.is_zero:
             raise ZeroDivisionError('polynomial division by zero')
+        if len(a._gens) > 1:
+            return a._div_multivariate(b)
         if a._den is not None:
             return a._div_fraction(b)
         if a._domain.params:
@@ -1186,6 +1235,33 @@ class Poly:
         q, r = densearith.dup_div(a._univariate_rational(), b._univariate_rational(), QQ)
         integral = a._domain.integral and all(c.denominator == 1 for c in q + r)
         return a._from_univariate(q, integral), a._from_univariate(r, integral)
+
+    def _div_multivariate(self, b: Poly) -> tuple[Poly, Poly]:
+        """Division in several variables, recursive in them as SymPy's
+        ``div(auto=True)``, over the field of the coefficients (``QQ``,
+        ``ZZ(a)``), the results brought back to the domain when both are
+        over it."""
+        names = [p.name for p in self._domain.params]
+        if not names:
+            quotient, remainder = _multivariate_division(self.terms(), b.terms(), QQ, QQ.from_expr, QQ.to_expr)
+        elif len(set(names)) < len(names):
+            raise OperationNotSupported('division with two parameters of the same name in %s' % (names,))
+        else:
+            K = SparseFractionField(RationalPolynomialRing(names))
+            by_name: dict[Basic, Basic] = {Symbol(p.name): p for p in self._domain.params}
+            plain: dict[Basic, Basic] = {p: q for q, p in by_name.items()}
+            quotient, remainder = _multivariate_division(
+                self.terms(), b.terms(), K, lambda c: K.from_expr(as_expr(c.xreplace(plain))),
+                lambda c: as_expr(K.to_expr(c).xreplace(by_name)))
+        parts = [add(*[mul(c, *[pow(g, Integer(e)) for g, e in zip(self._gens, m)]) for m, c in part])
+                 for part in (quotient, remainder)]
+        for domain in (self._domain, self._domain.to_field() if names else _Domain(False, ())):
+            try:
+                q, r = (Poly(part, *self._gens, domain=domain.name) for part in parts)
+            except (CoercionFailed, PolynomialError):
+                continue
+            return q, r
+        raise OperationNotSupported('division of %s by %s' % (self, b))
 
     def _retracted(self, ring: _Domain) -> Optional[Poly]:
         """The polynomial over the polynomial domain ``ring`` (SymPy's

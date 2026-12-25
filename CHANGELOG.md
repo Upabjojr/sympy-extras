@@ -19,6 +19,7 @@ remove public functions. Breaking changes are listed here when they happen.
   `Eq(a, b)`.
 - `risch_integrate` joins `2**x*exp(x)*exp(x/2 + 1)` into one exponential
   (`NotImplementedError`).
+- `Poly.div` of polynomials in several variables, with parameters too.
 - `apart`, also with `full=True`, of fractions with parameters and algebraic
   numbers together: `1/((x**2 + a)*(x - I))`.
 
