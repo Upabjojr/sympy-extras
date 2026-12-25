@@ -2517,6 +2517,76 @@ def _split_shift(f: Expr, x: Symbol) -> tuple[Expr, Expr]:
 
 
 # PORTED FROM SYMPY: sympy/integrals/meijerint.py:meijerint_inversion
+def _inversion_in_the_square_root(f: Expr, x: Symbol, t: Symbol) -> Optional[ConditionalExpr]:
+    """The inverse Laplace transform for ``t > 0`` of a proper rational
+    function of ``u = sqrt(x)`` with simple poles, by partial fractions:
+    ``1/(u - r)`` is the transform of ``1/sqrt(pi*t) +
+    r*exp(r**2*t)*erfc(-r*sqrt(t))`` for every complex ``r``
+    (sympy/sympy#31275 V130). The condition says that the poles are
+    distinct. ``None`` for another function."""
+    from sympy_extras.polys.polytools import Poly
+    u = Dummy('u', positive=True)
+    # (positive, so that sqrt(u**2) is u)
+    g = _expr(f.subs(x, u**2))
+    if x in g.free_symbols or not g.is_rational_function(u):
+        return None
+    # (a coefficient sqrt(a) of a polynomial: the powers of a symbol whose
+    # square is the parameter)
+    roots_of: dict[Basic, ExprLike] = {}
+    back: dict[Basic, ExprLike] = {}
+    for node in g.atoms(Pow):
+        if isinstance(node, Pow) and isinstance(node.base, Symbol) and node.base.is_positive is True \
+                and node.exp in (HALF, -HALF) and node.base not in roots_of:
+            stand_in = Dummy(node.base.name, positive=True)
+            roots_of[node.base] = stand_in**2
+            back[stand_in] = node.base**HALF
+    g = _expr(g.subs(roots_of))
+    numer, denom = cancel(g).as_numer_denom()
+    v = Dummy('v')
+    numer, denom = _expr(numer.subs(u, v)), _expr(factor(_expr(denom)).subs(u, v))
+    try:
+        top = Poly(numer, v)
+        whole = Poly(denom, v)
+        roots: list[Expr] = []
+        for piece in Mul.make_args(denom):
+            if not piece.has(v):
+                continue
+            coefficients = Poly(piece, v).all_coeffs() if not isinstance(piece, Pow) else []
+            if len(coefficients) == 2:
+                roots.append(cancel(-coefficients[1]/coefficients[0]))
+            elif len(coefficients) == 3:
+                p, q, r = coefficients
+                root = _expr((q**2 - 4*p*r)**HALF)
+                roots.extend([_expr((-q + root)/(2*p)), _expr((-q - root)/(2*p))])
+            else:
+                return None
+    except (BasePolynomialError, NotImplementedError, ValueError):
+        return None
+    if not roots or top.degree() >= whole.degree() or len(roots) != whole.degree():
+        return None
+    conditions: list[Boolean] = []
+    for i, first in enumerate(roots):
+        for second in roots[:i]:
+            difference = cancel(first - second)
+            if difference.is_zero is True:
+                return None
+            distinct = ne(difference, ZERO)
+            if difference.is_zero is None and distinct not in conditions and ne(cancel(-difference), ZERO) not in conditions:
+                conditions.append(distinct)
+    slope = denom.diff(v)
+    value: Expr = ZERO
+    total: Expr = ZERO
+    for root in roots:
+        c = cancel(_expr(numer.subs(v, root))/_expr(slope.subs(v, root)))
+        total = total + c
+        kernel = ONE + erf(root*t**HALF) if root.is_extended_positive is True else erfc(-root*t**HALF)
+        value = value + c*root*exp(expand(root**2)*t)*kernel
+    total = cancel(total)
+    if total != ZERO:
+        value = value + total/(pi*t)**HALF
+    return _expr(value.subs(back)), to_boolean(and_(*conditions).subs(back))
+
+
 def meijerint_inversion(f: ExprLike, x: Symbol, t: Symbol) -> Optional[ConditionalExpr]:
     """The inverse Laplace transform
     `\\frac{1}{2\\pi i}\\int_{c - i\\infty}^{c + i\\infty} f(x) e^{tx}\\, dx`
@@ -2567,23 +2637,27 @@ def meijerint_inversion(f: ExprLike, x: Symbol, t: Symbol) -> Optional[Condition
         res = e * dirac_delta(tp + shift)
         return _expr(res.subs(tp, t_)), to_boolean(cond.subs(tp, t_))
 
+    def in_the_root() -> Optional[ConditionalExpr]:
+        rooted = _inversion_in_the_square_root(e, x, t_) if shift == ZERO else None
+        return None if rooted is None else (_expr(rooted[0] * heaviside(t_)), rooted[1])
+
     gs = _rewrite1(e, x)
     if gs is None:
-        return None
+        return in_the_root()
     fac, po, g, cond = gs
     value: Expr = ZERO
     for C, s, h in g:
         C, h = _rewrite_inversion(fac * C, po * x**s, h, x)
         term = _int_inversion(h, x, tp)
         if term is None:
-            return None
+            return in_the_root()
         value = value + C * term
         cond = and_(cond, _check_antecedents_inversion(h, x))
         if _is_false(cond):
             break
     cond = _my_unpolarify_cond(cond)
     if _is_false(cond):
-        return None
+        return in_the_root()
     value = _my_unpolarify(hyperexpand(value))
     if not value.has(Heaviside):
         value = value * heaviside(tp)

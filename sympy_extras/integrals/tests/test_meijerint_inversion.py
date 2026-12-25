@@ -13,10 +13,11 @@ import sympy
 from sympy.functions.elementary.piecewise import ExprCondPair
 from sympy.integrals.meijerint import meijerint_inversion as sympy_meijerint_inversion
 
-from sympy_extras.core import Rational, Symbol, sqrt
+from sympy_extras.core import Integer, Rational, Symbol, pi, sqrt
+from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.logic import true
-from sympy_extras.functions import atan, exp, gamma, log
+from sympy_extras.functions import Heaviside, atan, erfc, exp, gamma, log
 from sympy_extras.integrals.meijerint import meijerint_inversion
 from sympy_extras.interop import sympy_expr, to_sympy
 
@@ -123,9 +124,25 @@ def test_delta() -> None:
 def test_not_found() -> None:
     # SymPy fails on these too: the conditions of the inversion theorems
     # are stricter than the existence of the transform
-    for F in [1 / sqrt(x), 1 / sqrt(x + a), exp(-a / x) / sqrt(x), 1 / (x**2 + 2 * x + 2), log(1 + a / x)]:
+    for F in [1 / sqrt(x + a), exp(-a / x) / sqrt(x), 1 / (x**2 + 2 * x + 2), log(1 + a / x)]:
         assert meijerint_inversion(F, x, t) is None
         assert _sympy_value(F) is None
+
+
+def test_rational_functions_of_the_square_root() -> None:
+    assert meijerint_inversion(1/sqrt(x), x, t) == (Heaviside(t)/(sqrt(pi)*sqrt(t)), True)
+    assert meijerint_inversion(1/(x + sqrt(x)), x, t) == (exp(t)*erfc(sqrt(t))*Heaviside(t), True)
+    # the poles a and b in x coincide at a = b
+    p, q = Symbol('p', positive=True), Symbol('q', positive=True)
+    for F, at, expected in ((sqrt(x)/((x - p)*(x - q)), Rational(4, 5), '7.5786272033'),
+                            (1/(x + sqrt(x) + 1), Rational(4, 5), '0.259494909169'),
+                            ((sqrt(x) + 2)/((x + 1)*(sqrt(x) + 3)), Rational(4, 5), '0.312926130249')):
+        # (the values by mpmath's invertlaplace)
+        found = meijerint_inversion(F, x, t)
+        assert found is not None
+        value = numeric_value(found[0].subs({p: Rational(3, 2), q: Rational(5, 2)}).subs(t, at), 80)
+        assert value is not None and abs(value - mpmath.mpf(expected)) < 1e-9, F
+        assert found[1].subs({p: Integer(1), q: Integer(1)}) == (not F.has(p))
 
 
 # the transforms on which SymPy is wrong or finds nothing: the native value

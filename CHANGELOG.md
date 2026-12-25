@@ -20,6 +20,7 @@ remove public functions. Breaking changes are listed here when they happen.
 - `risch_integrate` joins `2**x*exp(x)*exp(x/2 + 1)` into one exponential
   (`NotImplementedError`).
 - `Poly.div` of polynomials in several variables, with parameters too.
+- Inverse Laplace transforms of rational functions of `sqrt(s)` with simple poles.
 - `summation` knows Dixon's identity (a product of three binomials over every
   integer).
 - Integrals along a complex segment which ends on the cut of a logarithm:

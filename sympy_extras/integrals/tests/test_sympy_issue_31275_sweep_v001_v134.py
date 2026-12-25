@@ -236,8 +236,8 @@ def test_inverse_laplace_transforms_with_roots_of_the_variable() -> None:
     a0, b0 = mpmath.mpf(3)/2, mpmath.mpf(5)/2
     root = mpmath.sqrt
     # sympy/sympy#31275 V130
-    # SymPy: erfc in the term with sqrt(a)*sqrt(b), where erf is right. (No inverse is found
-    # here.)
+    # SymPy: erfc in the term with sqrt(a)*sqrt(b), where erf is right
+    assert meijerint_inversion((a - b)*sqrt(s)/(sqrt(s) + sqrt(a))/(s - b), s, t) is not None
     assert _inverse_is_right(
         (a - b)*sqrt(s)/(sqrt(s) + sqrt(a))/(s - b),
         lambda u: (root(a0*b0)*mpmath.exp(b0*u)*mpmath.erf(root(b0*u)) + a0*mpmath.exp(a0*u)*mpmath.erfc(root(a0*u))

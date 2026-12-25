@@ -4,7 +4,7 @@ from __future__ import annotations
 import random
 from typing import Optional
 
-from sympy import (symbols, exp, sin, cos, log, sqrt, oo, pi, S, Rational, Abs, Heaviside, Piecewise, Integral, I, Eq,
+from sympy import (symbols, expand, exp, sin, cos, log, sqrt, oo, pi, S, Rational, Abs, Heaviside, Piecewise, Integral, I, Eq,
                    sign, Max, Min, simplify, gamma, DiracDelta, erf, EulerGamma, atan, asin, besselj, Si, E, tan, arg, cosh,
                    sinh, Ne, lambdify, acoth)
 from sympy.core.basic import Basic
@@ -185,8 +185,8 @@ def test_complex_segments_go_to_sympy_and_are_checked() -> None:
     assert verify_numerically(-2 * I / 3, z**2, z, -I, I) is True
     # the bug: SymPy's integrate gives 1 + pi/2 + I + I*pi for the second
     # integral, off by 2*I*pi from the value 2.5708 - 2.1416*I of the
-    # segment; the check rejects it and the integral is returned
-    assert definite_integral(log(z) / z**2, (z, -I, -1)).has(Integral)
+    # segment, which ends on the cut of the logarithm
+    assert expand(definite_integral(log(z) / z**2, (z, -I, -1)) - (1 + pi/2 + I - I*pi)) == 0
 
 
 def test_leaked_constants_are_rejected() -> None:
