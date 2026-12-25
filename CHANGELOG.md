@@ -42,6 +42,13 @@ remove public functions. Breaking changes are listed here when they happen.
   solution) and identities (`log(exp(2*x) + 1) + log(1 - tanh(x)) = log(2)`).
 - An equation whose left side has a positive real part, as
   `root(x + 1, 3) + root(x**2 - 2, 5) + 1 = 0`, has no solution.
+- Inequalities `abs(a*x + b) < c` and `k*x**2 < c` with functions of parameters
+  in the coefficients, by the sign of the coefficient.
+- `solve` lists the integer points of an ellipse (`x**2 + y**2 + 3*x = 5`).
+- `solve_system` solves systems such as `2**m = 2**(2*n)`, `4*2**m = 2**(4*n)` for
+  real unknowns.
+- `factor(x**2 - 2, extension=[...])` with several generators does not build
+  their whole field when one of them splits the polynomial.
 - `residue` at a pole of symbolic order: `exp(z)/(z - c)**n`.
 - `dsolve` solves homogeneous equations with `sqrt(x**2 + y**2)`, and gives
   solutions with `asinh` explicitly.

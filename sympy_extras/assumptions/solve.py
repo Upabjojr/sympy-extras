@@ -46,7 +46,9 @@ the values already found.
 """
 from __future__ import annotations
 
+import math
 import random
+from fractions import Fraction
 from functools import partial
 from typing import Final, Optional, Sequence, Union
 
@@ -3395,6 +3397,9 @@ def solve(equations: Union[Statement, Sequence[Statement]],
         facts = _facts(assumptions, domain, all_symbols | set(unknowns))
     except ValueError:
         return EmptySet
+    listed = _integer_points_of_ellipse(statements, unknowns, domain, assumptions)
+    if listed is not None:
+        return _respecting_flags(listed, unknowns, facts)
     pieces = _pieces_by_domain_rule(statements, unknowns, facts, domain, domain_rule)
     if pieces is not None:
         # (the alternatives of a disjunction one by one, each read the same way by every solving path)
@@ -3453,6 +3458,68 @@ def solve(equations: Union[Statement, Sequence[Statement]],
             generic = _narrowed_to_domain(generic, x)
         return _respecting_flags(_with_pinned_cases(formula, x, facts, domain, generic), unknowns, facts)
     return _respecting_flags(_multivariate(statements, unknowns, facts, domain), unknowns, facts)
+
+
+#: the largest number of values of the first unknown which are tried by :func:`_integer_points_of_ellipse`
+_ELLIPSE_COLUMNS = 10000
+
+
+def _integer_points_of_ellipse(statements: Sequence[Boolean], unknowns: Sequence[Symbol], domain: Optional[Set],
+                               assumptions: Assumptions) -> Optional[Set]:
+    """The points with integer coordinates of the ellipse ``a*x**2 +
+    b*x*y + c*y**2 + d*x + e*y + f = 0`` with rational coefficients and
+    ``b**2 < 4*a*c``, which are finitely many: ``x`` runs over the
+    integers where the discriminant in ``y`` is not negative
+    (``x**2 + y**2 + 3*x = 5``, sympy/sympy#31275 V235, was left as a
+    condition). ``None`` for another problem."""
+    if len(statements) != 1 or len(unknowns) != 2 or assumptions is not None:
+        return None
+    from sympy_extras.polys.polyerrors import BasePolynomialError
+    from sympy_extras.polys.polytools import Poly
+    [equation] = statements
+    x, y = unknowns
+    if not isinstance(equation, Eq) or equation.free_symbols != {x, y}:
+        return None
+    if domain is None:
+        if x.is_integer is not True or y.is_integer is not True:
+            return None
+    elif domain != Integers:
+        return None
+    try:
+        p = Poly(equation.lhs - equation.rhs, x, y)
+    except (BasePolynomialError, NotImplementedError, ValueError, TypeError):
+        return None
+    values: dict[tuple[int, ...], Fraction] = {}
+    for monomial, coefficient in p.terms():
+        if sum(monomial) > 2 or not isinstance(coefficient, Rational):
+            return None
+        values[tuple(monomial)] = coefficient.as_fraction()
+    scale = math.lcm(*[v.denominator for v in values.values()])
+    a, b, c, d, e, f = (int(values.get(m, Fraction(0))*scale) for m in
+                        ((2, 0), (1, 1), (0, 2), (1, 0), (0, 1), (0, 0)))
+    if b*b >= 4*a*c:
+        return None
+    # the discriminant in y, -A*x**2 + 2*B*x + C >= 0 with A > 0
+    A, B, C = 4*a*c - b*b, b*e - 2*c*d, e*e - 4*c*f
+    inside = B*B + A*C
+    if inside < 0:
+        return EmptySet
+    half = math.isqrt(inside) + 1
+    low, high = (B - half)//A, (B + half)//A + 1
+    if high - low > _ELLIPSE_COLUMNS:
+        return None
+    points: list[Tuple] = []
+    for u in range(low, high + 1):
+        discriminant = -A*u*u + 2*B*u + C
+        if discriminant < 0:
+            continue
+        s = math.isqrt(discriminant)
+        if s*s != discriminant:
+            continue
+        for numerator in sorted({-(b*u + e) - s, -(b*u + e) + s}):
+            if numerator % (2*c) == 0:
+                points.append(Tuple(Integer(u), Integer(numerator//(2*c))))
+    return point_set(*points) if points else EmptySet
 
 
 def _defined_set(condition: Boolean, x: Symbol) -> Set:

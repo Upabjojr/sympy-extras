@@ -585,6 +585,19 @@ def ext_factor_expr(e: Expr, gens: Sequence[Expr], extension: Sequence[Expr]) ->
     """The factorisation over the number field of a rational function,
     as an expression (the numerator and the denominator factored)."""
     numer, denom = e.as_numer_denom()
+    if len(extension) > 1 and len(e.free_symbols) == 1:
+        # linear factors over the field of one of the generators are the factors over the whole field, whose
+        # primitive element of a high degree is not needed (x**2 - 2 over QQ(sqrt(2), I, cbrt(2), (-1)**(1/5))
+        # ran for minutes: sympy/sympy#31017)
+        for generator in extension:
+            try:
+                split = ext_factor_expr(e, gens, [generator])
+            except CoercionFailed:
+                continue
+            bases = [g.base if isinstance(g, Pow) else g for g in Mul.make_args(split)]
+            [variable] = e.free_symbols
+            if all(as_expr(g).diff(variable).free_symbols == set() for g in bases):
+                return split
     found = ext_polys([numer, denom], gens, extension, True)
     if found is None:
         raise CoercionFailed('no algebraic coefficients')

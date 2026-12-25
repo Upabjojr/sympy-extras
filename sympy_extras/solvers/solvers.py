@@ -2349,6 +2349,51 @@ def _shape_solutions(basis: list[Expr], unknowns: list[Symbol]) -> Optional[list
     return solutions
 
 
+def _logarithms_of_binomials(equations: Sequence[Expr], unknowns: Sequence[Symbol]) -> Optional[list[Expr]]:
+    """The linear equations ``log(k_1/k_2) + u_1 - u_2 = 0`` of a system of
+    equations ``k_1*exp(u_1) - k_2*exp(u_2) = 0`` in unknowns which are
+    real by their flags, ``k_i`` positive numbers and ``u_i`` linear, the
+    powers of positive numbers among the exponentials (``2**m =
+    2**(2*n)``, ``4*2**m = 2**(4*n)``, sympy/sympy#31275 V277). ``None``
+    for another system: over the complex numbers the logarithms have
+    their multiples of ``2*pi*I``."""
+    from sympy_extras.functions.elementary.exponential import Exp, log
+    if not unknowns or any(u.is_extended_real is not True for u in unknowns):
+        return None
+    found: list[Expr] = []
+    transcendental = False
+    for equation in equations:
+        terms = [as_expr(term) for term in Add.make_args(equation)]
+        if len(terms) != 2:
+            return None
+        logarithms: list[Expr] = []
+        signs: list[bool] = []
+        for term in terms:
+            coefficient: Expr = Integer(1)
+            exponent: Expr = Integer(0)
+            for factor in Mul.make_args(term):
+                if not factor.free_symbols:
+                    coefficient = coefficient*as_expr(factor)
+                elif isinstance(factor, Exp):
+                    exponent = exponent + as_expr(factor.args[0])
+                elif isinstance(factor, Pow) and factor.base.is_number and factor.base.is_positive is True:
+                    exponent = exponent + factor.exp*log(factor.base)
+                else:
+                    return None
+            if coefficient.is_positive is None or coefficient.is_zero is not False or coefficient.is_real is not True:
+                return None
+            if any(exponent.diff(u).free_symbols for u in unknowns) or exponent.free_symbols - set(unknowns):
+                return None
+            transcendental = transcendental or bool(exponent.free_symbols)
+            signs.append(coefficient.is_positive is True)
+            logarithms.append(log(coefficient if signs[-1] else -coefficient) + exponent)
+        if signs[0] == signs[1]:
+            # a sum of two terms of one sign: no solution
+            return [Integer(1)]
+        found.append(as_expr(expand(logarithms[0] - logarithms[1])))
+    return found if transcendental else None
+
+
 def solve_system(equations: Sequence[Expr], unknowns: Sequence[Symbol]) -> Optional[list[Solution]]:
     """The solutions of the equations (each ``= 0``) for the unknowns, as
     SymPy's ``solve(equations, unknowns, dict=True)``: a list of
@@ -2376,6 +2421,9 @@ def solve_system(equations: Sequence[Expr], unknowns: Sequence[Symbol]) -> Optio
             return None
         return [{u: v.evalf(digits) for u, v in s.items()} for s in exact]
     unknowns_ = list(unknowns)
+    logarithmic = _logarithms_of_binomials(equations, unknowns_)
+    if logarithmic is not None:
+        return solve_system(logarithmic, unknowns_)
     system = _numerators(equations)
     basis = _groebner(system, unknowns_)
     shaped: Optional[list[Solution]] = None

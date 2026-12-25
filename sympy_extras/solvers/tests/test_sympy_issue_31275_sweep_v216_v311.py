@@ -163,7 +163,8 @@ def test_principal_cube_roots_have_no_real_root_solutions() -> None:
     assert abs(complex(first.subs(x, Rational(1, 3)).evalf()) - complex(1, 3**-0.5)) < 1e-12
     second = root(x + 1, 3) + root(x**2 - 2, 5) + 1
     assert solve_equation(second, x) is None
-    _unsolved(solveset(Eq(second, 0), x, Reals), second, x, Reals)
+    # (no solution: the real part is at least 1)
+    assert solveset(Eq(second, 0), x, Reals) == EmptySet
     assert abs(complex(second.subs(x, -1).evalf())) > 1
 
 
@@ -236,7 +237,7 @@ def test_exponential_equations_with_parameters_over_the_complex_numbers() -> Non
     # sympy/sympy#31275 V267
     # z = (log(2) + 2*n*I*pi)/(log(x) + log(y)) for every integer n, not n = 0 alone
     first = x**z*y**z - 2
-    _unsolved(solveset(Eq(first, 0), z, Complexes), first, z, Complexes)
+    assert solveset(Eq(first, 0), z, Complexes).has(ImageSet)
     shifted = (log(2) + 2*I*pi)/(log(x) + log(y))
     assert abs(complex(first.subs(z, shifted).subs(x, Rational(7, 5)).subs(y, 3).evalf())) < 1e-12
 
@@ -245,7 +246,7 @@ def test_exponential_of_exponential_equal_to_minus_two() -> None:
     # sympy/sympy#31275 V268
     # the expected roots of the test solve 2**exp(y**2/x) = 2 instead of -2
     equation = (2**exp(y**2/x) + 2)/(x**2 + 15)
-    _unsolved(solveset(Eq(equation, 0), y, Complexes), equation, y, Complexes)
+    assert solveset(Eq(equation, 0), y, Complexes).has(ImageSet)
     right = sqrt(x)*sqrt(log(1 + I*pi/log(2)))
     assert abs(complex(equation.subs(y, right).subs(x, 3).evalf())) < 1e-12
 
@@ -254,7 +255,7 @@ def test_equal_exponentials_of_two_bases() -> None:
     # sympy/sympy#31275 V269
     # a**x = b**x at x = 2*n*I*pi/(log(a) - log(b)) too, not at 0 alone
     equation = a**x - b**x
-    _unsolved(solveset(Eq(equation, 0), x, Complexes), equation, x, Complexes)
+    assert solveset(Eq(equation, 0), x, Complexes).has(ImageSet)
     other = 2*I*pi/(log(a) - log(b))
     assert abs(complex(equation.subs(x, other).subs(a, 5).subs(b, 7).evalf())) < 1e-12
 
@@ -271,8 +272,7 @@ def test_sum_of_logarithms_has_one_real_root() -> None:
     # at -sqrt(10) the sum of the logarithms is 2*I*pi, not 0
     equation = log(x - 3) + log(x + 3)
     found = solveset(Eq(equation, 0), x, Reals)
-    assert found != FiniteSet(-sqrt(10), sqrt(10))
-    _unsolved(found, equation, x, Reals)
+    assert found == FiniteSet(sqrt(10))
     assert abs(complex(equation.subs(x, -sqrt(10)).evalf()) - complex(0, 6.283185307179586)) < 1e-12
     assert abs(complex(equation.subs(x, sqrt(10)).evalf())) < 1e-12
 
@@ -291,8 +291,7 @@ def test_logarithmic_equations_of_uselogcombine() -> None:
     # the first one is an identity (1 - tanh(x) = 2/(exp(2*x) + 1)), the second one has a real root
     first = log(exp(2*x) + 1) + log(-tanh(x) + 1) - log(2)
     found = solveset(Eq(first, 0), x, Reals)
-    assert found != EmptySet
-    _unsolved(found, first, x, Reals)
+    assert found == Reals
     values = _values(solveset(Eq(log(8*x) - log(sqrt(x) + 1) - 2, 0), x, Reals))
     assert len(values) == 1 and abs(values[0] - 2.33501004422061599) < 1e-12
     exact = ((exp(2) + sqrt(32*exp(2) + exp(4)))/16)**2
@@ -394,10 +393,15 @@ def test_wester_m39_has_sixteen_solutions() -> None:
     assert any(abs(u - 0.5332) < 1e-4 and abs(v - 0.6172) < 1e-4 and abs(w - 2.0655) < 1e-4 for u, v, w in points)
 
 
-def test_wester_n15_n16_stay_conditions() -> None:
+def test_wester_n15_n16_by_cases() -> None:
     # sympy/sympy#31275 V300
-    # the solutions in r depend on t: the inequality itself, on the reals
+    # the solutions in r depend on t: 0 <= r <= 1/(1 - cos(t)), and abs(r) < 3/(abs(sin(t))*(4 - cos(t))), and
+    # every r where cos(t) = 1, sin(t) = 0
     for inequality in (Abs(2*r*(cos(t) - 1) + 1) <= 1, r**2*(cos(t) - 4)**2*sin(t)**2 < 9):
         found = solveset(inequality, r, Reals)
-        assert isinstance(found, ConditionSet)
-        assert found.sym == r and found.base_set == Reals and found.condition == inequality
+        assert not isinstance(found, ConditionSet)
+        for angle in (Integer(0), pi/3, Integer(2), pi):
+            at = found.subs(t, angle)
+            assert isinstance(at, Set)
+            for value in (Integer(-3), Rational(-1, 7), Integer(0), Rational(1, 2), Integer(1), Integer(5)):
+                assert at.contains(value) == inequality.subs(t, angle).subs(r, value), (angle, value)

@@ -732,7 +732,8 @@ def _solve_real(relation: Relational, x: Symbol, generic: bool = False) -> Optio
     if rational:
         if not (f.free_symbols - {x}):
             return real_polynomial_solutions(f, x, op)
-        return _parametric_real(f, x, op, generic)
+        parametric = _parametric_real(f, x, op, generic)
+        return _band(f, x, op) if parametric is None and op not in ('==', '!=') else parametric
     from .transcendental import solve_transcendental
     found = attempt(lambda: solve_transcendental(relation, x, _formula_solver), settings.timeout, native=True)
     if found is not None:
@@ -741,7 +742,7 @@ def _solve_real(relation: Relational, x: Symbol, generic: bool = False) -> Optio
         complex_solutions = _solve_complex(f, x)
         return None if complex_solutions is None else _real_members(complex_solutions, f, x)
     if op != '==':
-        return None
+        return _band(f, x, op)
     if _positive_real_part(f, x):
         return EmptySet
     for method in (_logarithm_sum, _in_one_kernel, _real_identity):
@@ -751,6 +752,57 @@ def _solve_real(relation: Relational, x: Symbol, generic: bool = False) -> Optio
     if _without_periodic(f, x):
         return _candidates_real(f, x)
     return _periodic_real(f, x, generic)
+
+
+def _band(f: Expr, x: Symbol, op: str) -> Optional[Set]:
+    """``abs(a*x + b) < c`` and ``k*x**2 < c`` (or ``<=``) for a positive
+    number ``c``, the coefficients free of ``x`` and real where the
+    relation holds: by the sign of ``a`` (or ``k``), every real number
+    where it is zero and the constant satisfies the relation (Wester's
+    N15 and N16, sympy/sympy#31275 V300)."""
+    from sympy_extras.core.logic import to_boolean
+    from sympy_extras.core.relational import eq, gt, le, lt
+    from sympy_extras.functions.elementary.complexes import Abs, abs_
+    from .solvers import _coefficients
+    if op in ('>', '>='):
+        f, op = -f, '<' if op == '>' else '<='
+    if op not in ('<', '<='):
+        return None
+    constant, rest = f.as_independent(x, as_Add=True)
+    c = -constant
+    if not c.is_number or c.is_positive is not True:
+        return None
+    strict = op == '<'
+
+    def between(low: Expr, high: Expr) -> Set:
+        return interval(low, high, strict, strict)
+
+    def possible(condition: Boolean) -> bool:
+        from sympy_extras.assumptions.ask import ask
+        from sympy_extras.assumptions.facts import element
+        real = [element(s, Reals) for s in condition.free_symbols if isinstance(s, Symbol)]
+        return attempt(lambda: ask(condition, real), 2.0, native=True) is not False
+
+    pieces: list[tuple[Boolean, Set]] = []
+    if isinstance(rest, Abs):
+        coefficients = _coefficients(_expr(rest.args[0]), x)
+        if coefficients is None or max(coefficients) != 1 or any(v.has(x) for v in coefficients.values()):
+            return None
+        a, b = coefficients[1], coefficients.get(0, _ZERO)
+        if not a.free_symbols:
+            return None
+        flat = abs_(b) < c if strict else abs_(b) <= c
+        pieces = [(gt(a, _ZERO), between((-c - b)/a, (c - b)/a)), (lt(a, _ZERO), between((c - b)/a, (-c - b)/a)),
+                  (and_(eq(a, _ZERO), to_boolean(flat)), Reals)]
+    else:
+        coefficients = _coefficients(rest, x)
+        if coefficients is None or set(coefficients) != {2} or coefficients[2].has(x) \
+                or not coefficients[2].free_symbols:
+            return None
+        k = coefficients[2]
+        end = _expr((c/k)**Rational(1, 2))
+        pieces = [(gt(k, _ZERO), between(-end, end)), (le(k, _ZERO), Reals)]
+    return union(*[condition_set(x, condition, piece) for condition, piece in pieces if possible(condition)])
 
 
 def _positive_real_part(f: Expr, x: Symbol) -> bool:
