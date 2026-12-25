@@ -5279,6 +5279,31 @@ def _unit_roots(p: Poly) -> list[Expr]:
     return found
 
 
+def _beside_the_cuts(F: Expr, x: Symbol, point: Expr, other: Expr) -> Optional[Expr]:
+    """The limit of ``F`` at an end ``point`` of the segment to ``other``
+    in the complex plane when the end lies on the cut of a logarithm, on
+    whose other side the principal value is: ``log(z)`` tends to ``-I*pi``
+    from ``-I`` to ``-1`` (``Integral(log(z)/z**2, (z, -I, -1))`` was
+    left unevaluated, sympy/sympy#31017 W5). ``None`` when no logarithm
+    needs it, or when the side is not decided."""
+    replaced: dict[Basic, Basic] = {}
+    for node in F.atoms(Log):
+        argument = as_expr(node.args[0])
+        if not argument.has(x):
+            continue
+        value = expand(_subs(argument, x, point))
+        if value.is_extended_negative is not True:
+            continue
+        slope = expand(_subs(argument.diff(x), x, point) * (other - point)).as_real_imag()[1]
+        if slope.is_extended_negative is True:
+            replaced[node] = log(-value) - I * pi
+        elif slope.is_extended_positive is not True:
+            return None
+    if not replaced:
+        return None
+    return _subs(as_expr(F.xreplace(replaced)), x, point)
+
+
 def _axis_crossings(g: Expr, t: Symbol) -> list[Expr]:
     """The points of ``(0, 1)`` where the argument of a function in
     ``g``, or the base of a fractional power, polynomial in the real ``t``,
@@ -8336,6 +8361,12 @@ class _Integrator:
             for point in inside:
                 if self.ask(lower < point) is not False and self.ask(point < upper) is not False:
                     return None
+        if not _real_bounds(a, b) and a.is_number and b.is_number and a not in (oo, -oo) and b not in (oo, -oo):
+            # (checked by the quadrature along the segment)
+            top, bottom = _beside_the_cuts(F, x, b, a), _beside_the_cuts(F, x, a, b)
+            if top is not None or bottom is not None:
+                return ConditionalValue((_subs(F, x, b) if top is None else top)
+                                        - (_subs(F, x, a) if bottom is None else bottom))
         values: list[Expr] = []
         for point, direction in ((b, '-'), (a, '+')):
             value = _endpoint(F, x, point, direction)

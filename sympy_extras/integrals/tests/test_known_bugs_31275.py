@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 from sympy_extras.concrete.expr_with_limits import Sum
-from sympy_extras.core import Integer, Rational, Symbol, diff, pi, srepr
+from sympy_extras.core import I, Integer, Rational, Symbol, diff, expand, pi, srepr
 from sympy_extras.core.evalf import numeric_value
-from sympy_extras.functions import Heaviside, beta, cos, cosh, gamma, sin
+from sympy_extras.functions import Heaviside, beta, cos, cosh, gamma, log, sin
 from sympy_extras.integrals.definite import definite_integral
 from sympy_extras.integrals.indefinite import indefinite_integral
 from sympy_extras.integrals.integral import Integral
@@ -54,3 +54,15 @@ def test_printed_polynomial_elements() -> None:
     g = PolyRing(QQ, ['x']).from_expr(f.as_expr())
     assert latex(g) == latex(f.as_expr()) and pretty(g) == pretty(f.as_expr())
     assert srepr(f) == "Poly(%s, Symbol('x'), domain='QQ')" % srepr(f.as_expr())
+
+
+def test_segments_which_end_on_a_branch_cut() -> None:
+    # sympy/sympy#31017 W5: log(z) tends to -I*pi at -1 from below
+    z = Symbol('z')
+    values = [(log(z)/z**2, -I, Integer(-1), 1 + pi/2 + I - I*pi),
+              (log(z)/z**2, Integer(-1), -I, -1 - pi/2 - I + I*pi),
+              (log(z)/z**2, I, Integer(-1), 1 + pi/2 - I + I*pi)]
+    for f, start, end, expected in values:
+        found = definite_integral(f, (z, start, end))
+        assert not found.has(Integral), (f, start, end)
+        assert expand(found - expected) == 0, (f, start, end, found)

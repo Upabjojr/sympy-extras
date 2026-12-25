@@ -20,6 +20,10 @@ remove public functions. Breaking changes are listed here when they happen.
 - `risch_integrate` joins `2**x*exp(x)*exp(x/2 + 1)` into one exponential
   (`NotImplementedError`).
 - `Poly.div` of polynomials in several variables, with parameters too.
+- `summation` knows Dixon's identity (a product of three binomials over every
+  integer).
+- Integrals along a complex segment which ends on the cut of a logarithm:
+  `log(z)/z**2` from `-I` to `-1`.
 - `apart`, also with `full=True`, of fractions with parameters and algebraic
   numbers together: `1/((x**2 + a)*(x - I))`.
 

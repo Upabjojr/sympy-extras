@@ -47,6 +47,7 @@ from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.logic import Boolean, and_, true
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import ComplexInfinity, I, Infinity, Integer, NaN, NegativeInfinity, oo, pi
+from sympy_extras.core.power import Pow
 from sympy_extras.core.symbol import Dummy, Symbol, Wild
 
 from .expr_with_limits import LimitLike, Limits, Sum, sum_
@@ -258,6 +259,9 @@ def eval_sum(f: Expr, limits: Limits, special_values: bool = True) -> Optional[E
         return eval_sum_direct(f, (i, a, b))
     if isinstance(f, Piecewise):
         return None
+    dixon = _dixon_sum(f, i) if a == -oo and b == oo else None
+    if dixon is not None:
+        return dixon
     value = _summed_whole(f, (i, a, b))
     if value is None:
         value = eval_sum_symbolic(f.expand(), (i, a, b))
@@ -278,6 +282,53 @@ def eval_sum(f: Expr, limits: Limits, special_values: bool = True) -> Optional[E
         return None if value == sum_(f, (i, a, b)) else value
     if definite:
         return eval_sum_direct(f, (i, a, b))
+    return None
+
+
+def _dixon_sum(f: Expr, i: Symbol) -> Optional[Expr]:
+    """Dixon's identity: the sum over every integer ``i`` of
+    ``(-1)**i*binomial(a + b, a + i)*binomial(b + c, b + i)*binomial(c + a,
+    c + i)`` is ``gamma(a + b + c + 1)/(gamma(a + 1)*gamma(b + 1)*gamma(c +
+    1))`` for nonnegative ``a``, ``b``, ``c`` (sympy/sympy#31275 V302: it
+    was two hypergeometric functions at 1). ``None`` for another
+    summand."""
+    from itertools import permutations
+
+    from sympy_extras.core.function import expand
+    from sympy_extras.functions.combinatorial.factorials import Binomial, factorial
+    constant: Expr = ONE
+    sign: Expr = ONE
+    pairs: list[tuple[Expr, Expr]] = []
+    for factor in Mul.make_args(f):
+        if isinstance(factor, Binomial):
+            upper, lower = _e(factor.args[0]), _e(factor.args[1])
+            if upper.has(i):
+                return None
+            shift = expand(lower - i)
+            if shift.has(i):
+                # binomial(n, m - i) = binomial(n, n - m + i)
+                shift = expand(upper - lower - i)
+            if shift.has(i):
+                return None
+            pairs.append((upper, shift))
+        elif factor.has(i):
+            sign = sign * factor
+        else:
+            constant = constant * factor
+    if len(pairs) != 3 or i.is_integer is not True and any(p.free_symbols & {i} for _, p in pairs):
+        return None
+    if not isinstance(sign, Pow) or sign.base != Integer(-1):
+        return None
+    left = expand(sign.exp - i)
+    if left.has(i):
+        left = expand(sign.exp + i)
+    if left.has(i):
+        return None
+    for (n1, a), (n2, b), (n3, c) in permutations(pairs):
+        if expand(n1 - a - b) == ZERO and expand(n2 - b - c) == ZERO and expand(n3 - c - a) == ZERO \
+                and all(p.is_extended_nonnegative is True and p.is_finite is True for p in (a, b, c)):
+            value = factorial(expand(a + b + c)) / (factorial(a) * factorial(b) * factorial(c))
+            return constant * _e(Integer(-1)**left) * value
     return None
 
 

@@ -41,7 +41,12 @@ def test_dixon_identity_needs_every_integer() -> None:
         assert abs(complex(value.evalf()) - exact) < 1e-12
         # over every integer k it is the multinomial coefficient
         value = everywhere.subs(a, i).subs(b, j).subs(c, m)
-        assert abs(complex(value.evalf()) - multinomial) < 1e-10
+        assert value == Integer(multinomial)
+    assert everywhere == factorial(a + b + c)/(factorial(a)*factorial(b)*factorial(c))
+    # (the factors in another order, shifted, and without the sign: another sum)
+    moved = 3*(-1)**(k + 1)*binomial(a + b, b - k)*binomial(a + c, c + k)*binomial(b + c, b + k)
+    assert summation(moved, (k, -oo, oo)).subs({a: 1, b: 2, c: 3}) == Integer(-180)
+    assert summation(term*(-1)**k, (k, -oo, oo)) != everywhere
 
 
 def test_double_sum_of_wester_r23_is_positive() -> None:
