@@ -22,6 +22,9 @@ function (see AGENTS.md).
 | [Divergent integrals](#divergent-integrals) | `oo` or `-oo` when of one sign | none |
 | [Jumps of antiderivatives](#antiderivatives-may-jump) | allowed at poles of `tan` | the definite integral |
 | [A delta at an end of the range](#a-delta-at-an-end-of-the-range) | half of it counts | move the end |
+| [Decimals in a definite integral](#decimals-in-a-definite-integral) | integrated as the rationals written, a decimal value | `nsimplify` the result of a symbolic integral |
+| [The quadrature of a delta function](#the-quadrature-of-a-delta-function) | no value | `doit` |
+| [Powers of exponentials in antiderivatives](#powers-of-exponentials-in-antiderivatives) | checked for a complex variable | a real variable |
 | [The derivative with respect to `f(x)`](#the-derivative-with-respect-to-a-function) | `f(x)` is independent | none |
 | [Sums of extended real numbers](#sums-of-extended-real-numbers) | `ask` leaves them open | none |
 | [The numbering of `motzkin`](#the-numbering-of-motzkin) | `motzkin(n)` is `M_n` | none |
@@ -229,6 +232,63 @@ get the whole of it.
 >>> from sympy_extras.integrals.definite import definite_integral
 >>> definite_integral(dirac_delta(x), (x, 0, oo)), definite_integral(dirac_delta(x), (x, -1, oo))
 (1/2, 1)
+
+```
+
+### Decimals in a definite integral
+
+A definite integral without parameters whose integrand or bounds have
+decimal numbers is computed with each decimal replaced by the rational number
+it is written as (`0.5` by `1/2`), and the exact value is evaluated at the
+precision of the decimals. Integrated with the decimals, the closed form
+cancels its own digits: `v**2*exp(-1.0*v**2)` over `(10, oo)` was about
+`-3.8e-14`, for `1.87e-43` (sympy/sympy#14637). When the exact integral is not
+found the decimals are integrated as they are. An integral with parameters
+keeps its decimals.
+
+```python
+>>> from sympy_extras.core import Float, Symbol, oo
+>>> from sympy_extras.functions import exp
+>>> v = Symbol('v')
+>>> definite_integral(v**2*exp(Float(-1.0)*v**2), (v, 10, oo))
+1.86929235766144e-43
+
+```
+
+### The quadrature of a delta function
+
+`Integral.evalf` integrates numerically, and a `DiracDelta` (or a
+`SingularityFunction` of negative order) of the variable is zero at every
+point the quadrature sees: the integral is left unevaluated rather than
+given the value `0` (sympy/sympy#17546). `doit` and `definite_integral`
+integrate the delta.
+
+```python
+>>> from sympy_extras.functions import DiracDelta
+>>> from sympy_extras.integrals.integral import Integral
+>>> Integral(x**3*DiracDelta(x - 2), x, 0, 3).evalf()
+Integral(x**3*DiracDelta(x - 2), (x, 0, 3.0))
+>>> Integral(x**3*DiracDelta(x - 2), x, 0, 3).doit()
+8
+
+```
+
+### Powers of exponentials in antiderivatives
+
+For a complex `x`, `exp(x)**x` is `exp(x*log(exp(x)))`, and `log(exp(x))` is
+`x` only for `|im(x)| < pi`. The algebraic methods take it for `x`, so an
+antiderivative of an integrand with `exp(u)**v` or `log(exp(u))` is also
+checked at complex points beyond that strip; `exp(x**2)/2` fails there for
+`x*exp(x)**x`, which is left unevaluated (sympy/sympy#13280). A variable
+declared real gets the antiderivative.
+
+```python
+>>> from sympy_extras.core import Pow
+>>> r = Symbol('r', real=True)
+>>> indefinite_integral(x*Pow(exp(x), x), x)
+Integral(x*exp(x)**x, x)
+>>> indefinite_integral(r*Pow(exp(r), r), r)
+exp(r**2)/2
 
 ```
 

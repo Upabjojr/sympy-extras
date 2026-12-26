@@ -93,7 +93,8 @@ from sympy_extras.core.function import expand, expand_mul, expand_power_base, ex
 from sympy_extras.core.logic import (And, Boolean, BooleanFalse, BooleanFunction, BooleanLike, Or, and_, false, or_,
                                      to_boolean, true)
 from sympy_extras.core.mul import Mul, mul
-from sympy_extras.core.numbers import I, Infinity, Integer, NegativeInfinity, Rational, nan, oo, pi
+from sympy_extras.core.evalf import to_complex
+from sympy_extras.core.numbers import I, Infinity, Integer, NegativeInfinity, Rational, nan, oo, pi, zoo
 from sympy_extras.core.power import Pow, sqrt
 from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne, Relational, eq, ge, gt, le, lt, ne
 from sympy_extras.core.singleton import S
@@ -1872,8 +1873,49 @@ def meijerint_indefinite(f: ExprLike, x: Symbol) -> Optional[ConditionalExpr]:
     (-cos(x), True)
     >>> meijerint_indefinite(x*besselj(0, x), x)
     (x*besselj(1, x), True)
+
+    The expansions of the G-functions are written for a positive ``x``:
+    for an ``x`` not known positive the antiderivative found is checked at
+    negative points where the integrand is real, and ``None`` is returned
+    when it is wrong there (SymPy's ``Piecewise((I*acosh(1/x), 1/Abs(x**2)
+    > 1), (-asin(1/x), True))`` for ``1/(x*sqrt(x**2 - 1))`` is wrong for
+    ``x < -1``, sympy/sympy#18060, sympy/sympy#30319).
     """
     e = to_expr(f)
+    found = _meijerint_indefinite(e, x)
+    if found is not None and not x.is_extended_positive and _wrong_for_negative_x(found[0], e, x):
+        return None
+    return found
+
+
+#: the negative points at which :func:`meijerint_indefinite` checks an
+#: antiderivative
+_NEGATIVE_POINTS: Final[tuple[Rational, ...]] = (Rational(-333, 64), Rational(-3, 2), Rational(-1, 3))
+
+
+def _wrong_for_negative_x(F: Expr, f: Expr, x: Symbol) -> bool:
+    """Whether ``F' - f`` is clearly not zero at a point of
+    :data:`_NEGATIVE_POINTS` where ``f`` is a finite real number (the
+    parameters at small positive rational values)."""
+    parameters = sorted((s for s in (F.free_symbols | f.free_symbols) if s != x), key=lambda s: s.name)
+    rule: dict[Symbol, Expr] = {s: Rational(2 * k + 3, 7) for k, s in enumerate(parameters)}
+    difference = F.diff(x) - f
+    for point in _NEGATIVE_POINTS:
+        at = dict(rule)
+        at[x] = point
+        value = reliable_value(f, 20, at)
+        if value is None or value.has(I, nan, oo, -oo, zoo):
+            continue
+        residual = reliable_value(difference, 20, at)
+        if residual is None or residual.has(nan, oo, -oo, zoo):
+            continue
+        if abs(to_complex(residual)) > max(1.0, abs(to_complex(value))) * 1e-12:
+            return True
+    return False
+
+
+def _meijerint_indefinite(e: Expr, x: Symbol) -> Optional[ConditionalExpr]:
+    """:func:`meijerint_indefinite` without the check for a negative ``x``."""
     flipped, back = _positive_parameters(e, x)
     if back:
         return _with_parameters(meijerint_indefinite(flipped, x), back)
@@ -1881,6 +1923,13 @@ def meijerint_indefinite(f: ExprLike, x: Symbol) -> Optional[ConditionalExpr]:
         # the shifts below do not keep the sign of x, which hyperexpand
         # uses (the bug: the antiderivative of sqrt(n + 1)*(n + 2), n < 0,
         # had the derivative -sqrt(n + 1)*(n + 2) on (-1, 0))
+        if x.is_extended_negative:
+            # a negative x is -y for a positive y, the variable which the
+            # expansions are written for (the bug: the antiderivative of
+            # sin(x)/x, x < 0, was -Si(x), sympy/sympy#4706)
+            y = Dummy(x.name, positive=True)
+            found = meijerint_indefinite(e.subs(x, -y), y)
+            return None if found is None else (_expr(-found[0].subs(y, -x)), to_boolean(found[1].subs(y, -x)))
         plain = Dummy(x.name, real=True) if _find_splitting_points(e, x) - {ZERO} else None
         if plain is not None:
             found = meijerint_indefinite(e.subs(x, plain), plain)

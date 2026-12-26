@@ -99,7 +99,7 @@ from sympy_extras.core.relational import gt
 from sympy_extras.core.singleton import S
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.complexes import PolarLift, Sign, im
-from sympy_extras.functions.elementary.exponential import ExpPolar, Log, log
+from sympy_extras.functions.elementary.exponential import Exp, ExpPolar, Log, log
 from sympy_extras.functions.elementary.hyperbolic import (Acosh, Acoth, Acsch, Asech, Asinh, Atanh, Cosh, Coth, Csch,
                                                           Sech, Sinh, Tanh)
 from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
@@ -178,6 +178,8 @@ def is_antiderivative(F: ExprLike, f: ExprLike, x: Symbol, assumptions: Assumpti
     if is_unevaluated(F_) or F_.has(nan, zoo):
         return None
     difference = _almost_everywhere(F_.diff(x)) - f_
+    if _differs_off_the_strip(difference, f_, x):
+        return False
     radical = _radical_rational_antiderivative(F_, f_, x)
     reduced = attempt(lambda: cancel(difference), _QUICK_SECONDS if radical else _budget(), native=True)
     if reduced is not None and reduced == S.Zero:
@@ -209,6 +211,59 @@ def is_antiderivative(F: ExprLike, f: ExprLike, x: Symbol, assumptions: Assumpti
     # the polar incomplete gamma of the Meijer route through
     return _vanishes_on_both_sides(difference, f_, x, assumptions,
                                    both_signs=F_.has(I, ExpPolar, PolarLift))
+
+
+#: complex points with an imaginary part beyond ``pi``, where
+#: ``log(exp(x))`` is no longer ``x``
+_STRIP_POINTS: Final[tuple[Expr, ...]] = (Rational(1, 2) + 4*I, Rational(-3, 2) + 5*I, Rational(3, 4) - 7*I)
+
+
+def _powers_of_exponentials(f: Expr, x: Symbol) -> bool:
+    """Whether ``f`` has a power ``exp(u)**v`` with ``v`` depending on ``x``
+    and not known to be an integer, or ``log(exp(u))``, with ``x`` not
+    known to be real: for a complex ``x`` they are ``exp(v*(u - 2*pi*I*k))``
+    and ``u - 2*pi*I*k``, the integer ``k`` depending on the imaginary part
+    of ``u``, where the algebraic methods (the structure theorem, the
+    Risch algorithm) take ``exp(u*v)`` and ``u``."""
+    if x.is_extended_real is True:
+        return False
+    for node in f.atoms(Pow, Log):
+        if isinstance(node, Pow) and isinstance(node.base, Exp) and node.exp.has(x) \
+                and node.exp.is_integer is not True:
+            return True
+        if isinstance(node, Log) and isinstance(node.args[0], Exp) and node.has(x):
+            return True
+    return False
+
+
+def _differs_off_the_strip(difference: Expr, f: Expr, x: Symbol) -> bool:
+    """Whether ``difference``, the derivative of a candidate minus ``f``, is
+    clearly not zero at a point of :data:`_STRIP_POINTS` (the parameters at
+    small rational values), for an ``f`` with powers of exponentials (see
+    :func:`_powers_of_exponentials`), whose antiderivatives found
+    algebraically hold on the strip ``|im(x)| < pi`` only: the
+    antiderivative ``exp(x**2)/2`` of ``x*exp(x)**x`` is wrong at ``x = -1
+    + 5*I`` (sympy/sympy#13280)."""
+    if not _powers_of_exponentials(f, x):
+        return False
+    parameters = sorted((s for s in difference.free_symbols if s != x), key=lambda s: s.name)
+    values: dict[Symbol, Expr] = {s: Rational(2 * k + 3, 7) for k, s in enumerate(parameters)}
+    for point in _STRIP_POINTS:
+        at = dict(values)
+        at[x] = point
+        number = attempt(lambda: reliable_value(difference, 30, at), _budget(), native=True)
+        if number is None or number.has(nan, zoo, oo, NegativeInfinity):
+            continue
+        scale = attempt(lambda: reliable_value(f, 30, at), _budget(), native=True)
+        if scale is None or scale.has(nan, zoo, oo, NegativeInfinity):
+            continue
+        with working_precision(128):
+            residual, size = numeric_value(number, 128), numeric_value(scale, 128)
+            if residual is None or size is None or not (mpmath.isfinite(residual) and mpmath.isfinite(size)):
+                continue
+            if abs(residual) > max(mpmath.mpf(1), abs(size)) / mpmath.mpf(10)**15:
+                return True
+    return False
 
 
 #: the budget of the exact zero test of :func:`is_antiderivative`
@@ -1085,8 +1140,11 @@ def indefinite_integral(f: ExprLike, x: Symbol, assumptions: Assumptions = None,
 
     The antiderivative may jump at points where the integrand is
     continuous (``tan(x/2)`` at its poles): it is one on each interval
-    between them, and the definite integral cuts its range there. See
-    ``docs/conventions.md``.
+    between them, and the definite integral cuts its range there. An
+    integrand with ``exp(u)**v`` or ``log(exp(u))`` and an ``x`` not known
+    real has its antiderivative checked at complex points too, where
+    ``log(exp(x))`` is not ``x`` (``x*exp(x)**x`` stays unevaluated, its
+    ``exp(x**2)/2`` holds for a real ``x``). See ``docs/conventions.md``.
 
     Parameters
     ==========

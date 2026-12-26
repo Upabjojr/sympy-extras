@@ -129,7 +129,7 @@ from sympy_extras.assumptions.facts import element
 from sympy_extras.assumptions.sat import satisfiable
 from sympy_extras.assumptions.solve import solve
 from sympy_extras.core.add import Add, add
-from sympy_extras.core.basic import Basic, NonRealComparison
+from sympy_extras.core.basic import Basic, NonRealComparison, preorder_traversal
 from sympy_extras.core.coreerrors import PoleError
 from sympy_extras.core.evalf import numeric_value, to_float
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
@@ -141,7 +141,8 @@ from sympy_extras.core.logic import (And, Boolean, BooleanFalse, BooleanTrue, No
                                      to_boolean, true)
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.intfunc import integer_nthroot
-from sympy_extras.core.numbers import Exp1, I, Integer, Rational, nan, number_from_fraction, oo, pi, zoo
+from sympy_extras.core.numbers import (Exp1, Float, I, Integer, Rational, nan, number_from_fraction, oo, pi,
+                                      prec_to_dps, zoo)
 from sympy_extras.core.power import Pow, sqrt
 from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne, Relational, eq, ge, gt, le, lt, ne
 from sympy_extras.core.singleton import S
@@ -353,7 +354,10 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
     Returns
     =======
 
-    The value, a ``Piecewise`` on the conditions (the isolated special
+    The value, a decimal number for an integral without parameters
+    with decimals in it (computed with the decimals as the rationals they
+    are written as, then evaluated: see ``docs/conventions.md``), a
+    ``Piecewise`` on the conditions (the isolated special
     values of the parameters first, as ``Eq(p, v)``), ``oo`` or ``-oo`` when
     the integral diverges to a signed infinity (an infinite one-sided
     limit of an antiderivative at an endpoint or a singularity, as for
@@ -381,6 +385,11 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
     """
     x, a, b = limits[0], to_expr(limits[1]), to_expr(limits[2])
     f_ = to_expr(f)
+    exact = _with_exact_floats(f_, x, a, b, lambda g, lower, upper: definite_integral(
+        g, (x, lower, upper), assumptions, conds, recognize, principal_value, finite_part, numeric, digits,
+        regularize, summability, special_values))
+    if exact is not None:
+        return exact
     assumptions = _listed_assumptions(assumptions)
     plain = not (principal_value or finite_part or regularize) and summability is None and conds == 'piecewise'
     if plain:
@@ -491,6 +500,40 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
     result = with_kernel_values(result, [f_, a, b], parameters, assumptions, at_kernel,
                                 lambda at: defined_problem(at[0], [x]) and not any(e.has(nan, zoo) for e in at[1:]))
     return _with_open_cases(_exhausted_by_points(result, assumptions), open_cells)
+
+
+def _with_exact_floats(f: Expr, x: Symbol, a: Expr, b: Expr,
+                       integrate: Callable[[Expr, Expr, Expr], Expr]) -> Optional[Expr]:
+    """The integral of ``f`` over ``(a, b)`` without parameters and with
+    decimal numbers (``Float``): computed with each decimal replaced by
+    the rational number it is written as (``0.5`` by ``1/2``, as SymPy's
+    ``nsimplify(rational=True)``), and the exact value evaluated at the
+    precision of the decimals; ``None`` when there is no decimal, when
+    there are parameters, or when the exact integral is not found (the
+    decimals are kept then). A closed form with decimals in it loses its
+    digits when its terms cancel: ``v**2*exp(-1.0*v**2)`` over ``(10,
+    oo)`` was ``1.86e-43 - 2.16e-14*sqrt(pi)``, about ``-3.8e-14``, where
+    the integral is ``1.87e-43`` (sympy/sympy#14637), and ``(1 -
+    x**2)**0.5/(4*x)`` over ``(1/sqrt(2), 1)`` was left unevaluated, which
+    with ``1/2`` is ``-sqrt(2)/8 + log(1 + sqrt(2))/4`` (sympy/sympy#23494,
+    where SymPy's value has the wrong sign)."""
+    if not any(isinstance(node, Float) for e in (f, a, b) for node in preorder_traversal(e)):
+        return None
+    if (f.free_symbols - {x}) or a.free_symbols or b.free_symbols:
+        return None
+    precision = 0
+    rule: dict[Basic, Basic] = {}
+    for e in (f, a, b):
+        for node in preorder_traversal(e):
+            if isinstance(node, Float) and node not in rule:
+                rule[node] = number_from_fraction(Fraction(str(node)))
+                precision = max(precision, node.precision)
+    value = integrate(as_expr(f.xreplace(rule)), as_expr(a.xreplace(rule)), as_expr(b.xreplace(rule)))
+    if is_unevaluated(value) or value.free_symbols:
+        return None
+    # (evaluated exactly to the precision of the decimals: their terms
+    # cancel, (1 - erf(15.6...))*exp(243.29...) is of size 1e-107)
+    return value.evalf(max(prec_to_dps(precision), 1))
 
 
 def _even_pole(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions) -> Optional[Expr]:
@@ -1003,6 +1046,15 @@ def _conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Ass
         # replaced 1/(n + 1) for n > -1: a finite value where the integral
         # diverges)
         return found
+    if fallback is not None and found is not None and fallback.condition is true and settings.numerical_checks \
+            and not _holds_outside(fallback.value, not_(found.condition), f, x, a, b, assumptions):
+        # an unconditional answer of the last method which is wrong where the
+        # condition of the methods of the package holds: it holds where that
+        # condition fails (checked above), the value of the package where it
+        # holds (the bug: exp(-(x - x0)**2)/sqrt(x) over (0, oo) was the
+        # value for x0 > 0 alone, complex for x0 < 0, where the methods had
+        # found the other one, sympy/sympy#12626)
+        return ConditionalValue(piecewise((found.value, found.condition), (fallback.value, true)))
     if fallback is not None and (found is None or fallback.condition is true):
         return fallback
     return found
