@@ -486,6 +486,21 @@ def _holds(b: Boolean) -> bool:
 # ---------------------------------------------------------------------------
 # Translation to polynomial relations for the CAD
 
+def _polynomial_as_written(e: Basic) -> bool:
+    """Whether the free symbols of ``e`` occur in sums, products and
+    nonnegative integer powers only."""
+    from sympy_extras.core.add import Add
+    from sympy_extras.core.mul import Mul
+    from sympy_extras.core.numbers import Integer
+    if not e.free_symbols or isinstance(e, Symbol):
+        return True
+    if isinstance(e, (Add, Mul)):
+        return all(_polynomial_as_written(a) for a in e.args)
+    if isinstance(e, Pow):
+        return isinstance(e.exp, Integer) and e.exp.p >= 0 and _polynomial_as_written(e.base)
+    return False
+
+
 def _is_polynomial(expr: Expr, symbols: set[Symbol]) -> bool:
     """Whether ``expr`` is a polynomial with rational coefficients in
     ``symbols`` (which must contain its free symbols)."""
@@ -499,6 +514,10 @@ def _is_polynomial(expr: Expr, symbols: set[Symbol]) -> bool:
         # else without free symbols (an ``AccumBounds``, an unevaluated
         # limit) would become a generator of ``Poly`` and pass for one
         return bool(expr.is_rational)
+    if not _polynomial_as_written(expr):
+        # Poly expands: log(x) - log(2*x) + log(2) became 0, but it is not
+        # defined at x <= 0 (sympy/sympy#31254)
+        return False
     try:
         p = Poly(expr, *sorted(free, key=lambda s: s.name))
     except BasePolynomialError:

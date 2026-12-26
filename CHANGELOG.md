@@ -17,6 +17,22 @@ remove public functions. Breaking changes are listed here when they happen.
   solutions are returned, and that a problem may stay unsolved even when it
   has numerical solutions.
 
+### Fixed (SymPy's recent issues, group C)
+
+- `solveset`, `solve_transcendental` and `assumptions.solve.solve` keep the
+  domain of logarithms which expanding cancels: `log(x) - log(2*x) +
+  log(2) = 0` is `Interval.open(0, oo)` over the reals (was the whole line)
+  and `Complement(Complexes, {0})` over the complex numbers (was
+  `Complexes`, and `EmptySet` from `solve`); `log(2*x) - log(x) - log(2) +
+  x + 1 = 0` has no real solution (was `{-1}`). The polynomial translation
+  of `assumptions.facts` no longer takes such a formula for a polynomial
+  (sympy/sympy#31254).
+- `RootSum.diff` differentiates the roots of a polynomial depending on the
+  variable (`RootSum(t**3 + x*t + 1, Lambda(t, t**4)).diff(x)` is `4*x`, was
+  0), unevaluated when the roots are not simple (sympy/sympy#31179).
+- `minimal_polynomial` of `sec`, `csc` and `cot` at rational multiples of
+  pi (was `NotAlgebraic`, sympy/sympy#31643).
+
 ### Fixed (bugs of the Python code noted by the Rust port)
 
 - `limit_seq(fibonacci(n + 1)/fibonacci(n), n)` gave accumulation bounds whose

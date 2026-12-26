@@ -41,6 +41,7 @@ function (see AGENTS.md).
 | [Infinitely many integer solutions](#infinitely-many-integer-solutions) | families in `k, p, q` | none |
 | [The gcd with 0](#the-gcd-over-the-rationals) | not made monic | `Poly.gcd` |
 | [`expand` and `Piecewise`](#expand-and-piecewise) | branches left alone | none |
+| [The derivative of a `RootSum` with moving roots](#the-derivative-of-a-rootsum-with-moving-roots) | through the simple roots; unevaluated for repeated ones | none |
 
 ## Undefined points
 
@@ -560,6 +561,26 @@ content stays, as over the integers. `Poly.gcd` over `QQ` is monic.
 2*x
 >>> Poly(2*x, x, domain='QQ').gcd(Poly(0, x, domain='QQ')).as_expr()
 x
+
+```
+
+### The derivative of a `RootSum` with moving roots
+
+When the polynomial of a `RootSum` depends on the variable, its roots move:
+at a simple root `r` of `P(t, x)`, `r' = -P_x(r)/P_t(r)`, and the
+derivative sums `f_x - f_t P_x/P_t`. SymPy differentiates the summand only,
+which is wrong (sympy/sympy#31179). When `P` has a repeated root for every
+`x` the roots need not be differentiable, so the derivative stays
+unevaluated rather than taking a formula valid for simple roots only.
+
+```python
+>>> from sympy_extras.core import Lambda, Symbol
+>>> from sympy_extras.polys.rootoftools import RootSum
+>>> t = Symbol('t')
+>>> RootSum(t**3 + x*t + 1, Lambda(t, t**4), t).diff(x)
+4*x
+>>> RootSum((t**2 + x)**2, Lambda(t, t**4), t).diff(x)
+Derivative(RootSum((t**2 + x)**2, Lambda(t, t**4)), x)
 
 ```
 

@@ -124,3 +124,26 @@ def test_indexed_root_substitution_does_not_capture_its_variable() -> None:
     r = IndexedRoot(y**3 + x*y - 1, y, 0).subs(x, y)
     assert r.free_symbols == {y}
     assert r.subs(y, 1) == IndexedRoot(y**3 + x*y - 1, y, 0).subs(x, 1)
+
+
+def test_derivative_with_moving_roots() -> None:
+    # sympy/sympy#31179: the roots of a polynomial depending on x move with it; the derivative was 0 for
+    # RootSum(t**3 + x*t + 1, t**4) = 2*x**2 (Newton's identities), and ignored r'(x) in general
+    from sympy_extras.core import Derivative, Integer
+    x, t = Symbol('x'), Symbol('t')
+    assert RootSum(t**3 + x*t + 1, Lambda(t, t**4), t).diff(x) == 4*x
+    # sum of log(r): sum r'/r = -sum 1/P'(r) = 0
+    assert RootSum(t**3 + x*t + 1, Lambda(t, log(t)), t).diff(x) == 0
+    r = RootSum(t**3 + x*t + 1, Lambda(t, log(x - t)), t)
+    d = r.diff(x)
+    for value in (Rational(1, 3), Integer(2), Rational(-7, 5)):
+        h = Rational(1, 10**12)
+        above, below = numeric_value(r.subs(x, value + h), 200), numeric_value(r.subs(x, value - h), 200)
+        dv = numeric_value(d.subs(x, value), 200)
+        assert above is not None and below is not None and dv is not None
+        with mpmath.workprec(200):
+            assert abs((above - below)*h.q/2 - dv) < 1e-15
+    # a polynomial with a double root for every x: no formula, the derivative unevaluated
+    assert isinstance(RootSum((t**2 + x)**2, Lambda(t, t**4), t).diff(x), Derivative)
+    # free of x: the factor of the degree is kept (the first part of the issue)
+    assert RootSum(t**3 + t + 1, Lambda(t, log(t*x)), t).diff(x) == 3/x
