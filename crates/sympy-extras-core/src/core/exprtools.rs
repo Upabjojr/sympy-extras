@@ -1396,23 +1396,32 @@ pub fn factor_nc(expr: &Basic) -> PolyResult<Basic> {
     let (commuting, unmask, _) = mask_nc(&subs_pairs(&mid, &to_dummies)?)?;
     let factored: Basic = crate::simplify::powsimp::powsimp_default(&factor(&commuting, &[], false, false)?)?;
     let new_mid: Basic = subs_pairs(&subs_mapping(&factored, &unmask)?, &back)?;
+    // the minimal hints to check the result
+    let expand = |t: &Basic| {
+        expand_with(
+            t,
+            true,
+            Hints {
+                mul: true,
+                power_exp: true,
+                multinomial: true,
+                ..none
+            },
+        )
+    };
     if new_mid.is_pow() {
-        return keep_coeff(&c, &mul(&[mul(&[mul(&[g, left])?, new_mid])?, right])?);
+        // the power of a noncommutative sum was found by commutative
+        // factoring: it is kept only if it expands back to the sum
+        // (sympy/sympy#6225: A**2 + 2*A*B + B**2 is not (A + B)**2)
+        let candidate: Basic = mul(&[
+            mul(&[mul(&[g.clone(), left.clone()])?, new_mid.clone()])?,
+            right.clone(),
+        ])?;
+        if !is_false(&new_mid, Predicate::commutative) || expand(&candidate)? == expand(&super::mul::div(&e, &c)?)? {
+            return keep_coeff(&c, &candidate);
+        }
     }
     if new_mid.is_mul() {
-        // the minimal hints to check the result
-        let expand = |t: &Basic| {
-            expand_with(
-                t,
-                true,
-                Hints {
-                    mul: true,
-                    power_exp: true,
-                    multinomial: true,
-                    ..none
-                },
-            )
-        };
         let mut commutative: Vec<Basic> = Vec::new();
         let mut noncommutative: Vec<Basic> = Vec::new();
         for f in new_mid.args() {

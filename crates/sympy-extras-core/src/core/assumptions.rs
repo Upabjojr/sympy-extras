@@ -1311,9 +1311,18 @@ pub fn pow_facts(base: &Basic, exp: &Basic) -> FactList {
         facts.set(negative, true);
     }
     // SymPy's Pow._eval_is_extended_real (real base and exponent)
+    // (an infinite exponent of a base which may be 1 may give 1**oo, nan:
+    // sympy/sympy#30619)
+    let no_one_to_infinity: bool = yes(e, finite)
+        || yes(b, infinite)
+        || (base.is_rational_class() && !base.as_rational().is_some_and(|r| *r == Rat::ONE))
+        || matches!(
+            base.head(),
+            Head::Pi | Head::Exp1 | Head::GoldenRatio | Head::EulerGamma | Head::Catalan | Head::TribonacciConstant
+        );
     if yes(b, extended_real) && yes(e, extended_real) {
-        if yes(b, extended_positive)
-            || (yes(b, extended_nonnegative) && yes(e, extended_nonnegative))
+        if (no_one_to_infinity
+            && (yes(b, extended_positive) || (yes(b, extended_nonnegative) && yes(e, extended_nonnegative))))
             || (yes(e, integer) && (yes(b, extended_nonzero) || yes(e, nonnegative)))
         {
             facts.set_default(extended_real, true);
@@ -1334,13 +1343,16 @@ pub fn pow_facts(base: &Basic, exp: &Basic) -> FactList {
         } else if yes(e, even) {
             negative_value = Some(false);
         }
-    } else if yes(b, extended_positive) || yes(b, zero) {
-        // Python's two branches, an extended positive and a zero base
+    } else if yes(b, extended_positive) {
+        if yes(e, extended_real) && no_one_to_infinity {
+            negative_value = Some(false);
+        }
+    } else if yes(b, zero) {
         if yes(e, extended_real) {
             negative_value = Some(false);
         }
     } else if yes(b, extended_nonnegative) {
-        if yes(e, extended_nonnegative) {
+        if yes(e, extended_nonnegative) && no_one_to_infinity {
             negative_value = Some(false);
         }
     } else if (yes(b, extended_nonpositive) || yes(b, extended_real)) && yes(e, even) {
@@ -1638,9 +1650,10 @@ fn function_facts(e: &Basic, f: super::basic::Function, numeric: bool) -> (FactL
             crate::functions::elementary::complexes::commutative_like(&e.args()[0])
         }
         // SymPy's helpers of the Gruntz algorithm: commutative only
-        super::basic::Function::Erfs | super::basic::Function::Eis => {
-            crate::functions::special::polynomials::orthogonal_facts()
-        }
+        super::basic::Function::Erfs
+        | super::basic::Function::Eis
+        | super::basic::Function::AiryAis
+        | super::basic::Function::AiryBis => crate::functions::special::polynomials::orthogonal_facts(),
         g @ (super::basic::Function::Zeta
         | super::basic::Function::DirichletEta
         | super::basic::Function::PolyLog

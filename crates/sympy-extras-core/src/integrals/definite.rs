@@ -6840,10 +6840,88 @@ fn has_nan(e: &Basic) -> bool {
     has_head(e, &|h| matches!(h, Head::NaN))
 }
 
+/// The rational number which the float is written as (`0.5` is `1/2`), its
+/// shortest decimal digits at its precision (`Fraction(str(node))`).
+fn written_rational(value: &Rat, prec: u32) -> PolyResult<Basic> {
+    let text: String = crate::core::float::float_str(value, prec);
+    let malformed = || PolyError::Value(format!("could not convert string to a fraction: {:?}", text));
+    let (mantissa, exponent): (&str, i64) = match text.split_once(['e', 'E']) {
+        Some((m, e)) => (m, e.parse::<i64>().map_err(|_| malformed())?),
+        None => (text.as_str(), 0),
+    };
+    let (whole, decimals): (&str, &str) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits: Int = format!("{}{}", whole, decimals)
+        .parse::<Int>()
+        .map_err(|_| malformed())?;
+    let scale: i64 = exponent - decimals.len() as i64;
+    let power: Rat = crate::numbers::rat_from_int(&Int::from(10).pow(scale.unsigned_abs() as usize));
+    let digits: Rat = crate::numbers::rat_from_int(&digits);
+    Ok(Basic::from_rational(if scale >= 0 {
+        digits * power
+    } else {
+        digits / power
+    }))
+}
+
+/// The integral of `f` over `(a, b)` without parameters and with decimal
+/// numbers (`Float`): computed with each decimal replaced by the rational
+/// number it is written as (`0.5` by `1/2`, as SymPy's
+/// `nsimplify(rational=True)`), and the exact value evaluated at the precision
+/// of the decimals; `None` when there is no decimal, when there are
+/// parameters, or when the exact integral is not found (the decimals are kept
+/// then). A closed form with decimals in it loses its digits when its terms
+/// cancel: `v**2*exp(-1.0*v**2)` over `(10, oo)` was `1.86e-43 -
+/// 2.16e-14*sqrt(pi)`, about `-3.8e-14`, where the integral is `1.87e-43`
+/// (sympy/sympy#14637), and `(1 - x**2)**0.5/(4*x)` over `(1/sqrt(2), 1)` was
+/// left unevaluated, which with `1/2` is `-sqrt(2)/8 + log(1 + sqrt(2))/4`
+/// (sympy/sympy#23494) (`_with_exact_floats`).
+fn with_exact_floats(
+    f: &Basic,
+    x: &Basic,
+    a: &Basic,
+    b: &Basic,
+    integrate: &dyn Fn(&Basic, &Basic, &Basic) -> R,
+) -> PolyResult<Option<Basic>> {
+    let mut rule: HashMap<Basic, Basic> = HashMap::new();
+    let mut precision: u32 = 0;
+    for e in [f, a, b] {
+        for node in e.preorder() {
+            if let Head::Float { value, prec } = node.head() {
+                if !rule.contains_key(&node) {
+                    rule.insert(node.clone(), written_rational(value, *prec)?);
+                    precision = precision.max(*prec);
+                }
+            }
+        }
+    }
+    if rule.is_empty()
+        || f.free_symbols().iter().any(|s| s != x)
+        || !a.free_symbols().is_empty()
+        || !b.free_symbols().is_empty()
+    {
+        return Ok(None);
+    }
+    let value: Basic = integrate(&f.xreplace(&rule), &a.xreplace(&rule), &b.xreplace(&rule))?;
+    if is_unevaluated(&value) || !value.free_symbols().is_empty() {
+        return Ok(None);
+    }
+    // (evaluated exactly to the precision of the decimals: their terms
+    // cancel, (1 - erf(15.6...))*exp(243.29...) is of size 1e-107)
+    let digits: usize = crate::core::float::prec_to_dps(precision).max(1) as usize;
+    Ok(Some(crate::core::evalf::evalf(&value, digits, &[])?))
+}
+
 /// `Integral(f, (x, a, b))` under assumptions on the parameters
-/// (`definite_integral`).
+/// (`definite_integral`). An integral without parameters with decimals in it
+/// is a decimal number.
 pub fn definite_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions: &[Basic], options: &Options) -> R {
     let unevaluated = || crate::integrals::integral::integral(f, x, Some((a, b)));
+    let exact: Option<Basic> = with_exact_floats(f, x, a, b, &|g, lower, upper| {
+        definite_integral(g, x, lower, upper, assumptions, options)
+    })?;
+    if let Some(value) = exact {
+        return Ok(value);
+    }
     let listed: Vec<Basic> = listed_assumptions(assumptions);
     let assumptions: &[Basic] = &listed;
     let plain: bool = !(options.principal_value || options.finite_part || options.regularize)
@@ -7714,6 +7792,28 @@ fn conditional_integral_on_range(
             && !holds_outside(&fb.value, &fd.condition, &f, x, &a, &b, assumptions)?
         {
             return Ok(found);
+        }
+        if is_true_b(&fb.condition)
+            && crate::settings::settings().numerical_checks
+            && !holds_outside(
+                &fb.value,
+                &crate::core::logic::not_(&fd.condition),
+                &f,
+                x,
+                &a,
+                &b,
+                assumptions,
+            )?
+        {
+            // an unconditional answer of the last method which is wrong where the condition of the methods of
+            // the package holds: it holds where that condition fails (checked above), the value of the package
+            // where it holds (the bug: exp(-(x - x0)**2)/sqrt(x) over (0, oo) was the value for x0 > 0 alone,
+            // complex for x0 < 0, where the methods had found the other one, sympy/sympy#12626)
+            let cases: Basic = crate::functions::elementary::piecewise::piecewise(&[
+                (fd.value.clone(), fd.condition.clone()),
+                (fb.value.clone(), crate::core::logic::true_()),
+            ])?;
+            return Ok(Some(ConditionalValue::new(cases, crate::core::logic::true_())));
         }
     }
     if let Some(fb) = &fallback {

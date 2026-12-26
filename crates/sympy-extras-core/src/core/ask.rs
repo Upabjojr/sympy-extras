@@ -13,9 +13,7 @@
 
 use std::collections::HashMap;
 
-use crate::core::assumptions::{
-    closed_consistently, closure, facts_of, is_consistent, minimal_generators, Facts, Predicate,
-};
+use crate::core::assumptions::{closure, facts_of, is_consistent, minimal_generators, Facts, Predicate};
 use crate::core::basic::{Basic, Head};
 use crate::core::expr::is;
 use crate::core::logic::{and_, boolean, not_, or_};
@@ -188,7 +186,7 @@ pub struct FactsOf {
 }
 
 impl FactsOf {
-    pub fn new(assumptions: &Basic, proposition: &Basic) -> PolyResult<FactsOf> {
+    pub fn new(assumptions: &Basic) -> PolyResult<FactsOf> {
         let mut f: FactsOf = FactsOf {
             assumptions: assumptions.clone(),
             literals: Vec::new(),
@@ -209,9 +207,11 @@ impl FactsOf {
                 merged.insert(*k, *v);
             }
             let merged_list: Vec<(Predicate, bool)> = merged.iter().map(|(k, v)| (*k, *v)).collect();
-            if proposition.has(subject)
-                && (given.iter().any(|(k, v)| own.get(k) == Some(&!*v)) || !is_consistent(&merged_list))
-            {
+            // the facts of every subject are checked for consistency, also of
+            // one the proposition does not have (SymPy checks only those, and
+            // ask(Q.positive(x), Q.positive(x) & Q.positive(y) & Q.zero(y))
+            // was True: sympy/sympy#25349)
+            if given.iter().any(|(k, v)| own.get(k) == Some(&!*v)) || !is_consistent(&merged_list) {
                 return Err(inconsistent(format!("inconsistent assumptions {}", f.about(subject))));
             }
             if is_expr(subject) {
@@ -221,13 +221,7 @@ impl FactsOf {
                     Head::Symbol(d) | Head::Dummy(d, _) => d.name.clone(),
                     _ => "x".to_string(),
                 };
-                // (contradictory facts of a subject which the proposition does
-                // not have say nothing)
-                let generators: Vec<(Predicate, bool)> = if closed_consistently(&closed) {
-                    minimal_generators(&closed_list)
-                } else {
-                    Vec::new()
-                };
+                let generators: Vec<(Predicate, bool)> = minimal_generators(&closed_list);
                 f.dummies.insert(subject.clone(), Dummy::new(&name, &generators).0);
             }
         }
@@ -505,7 +499,7 @@ fn is_inconsistent(conjunction: &Basic) -> PolyResult<bool> {
     if matches!(conjunction.head(), Head::BooleanFalse) {
         return Ok(true);
     }
-    let facts: FactsOf = match FactsOf::new(conjunction, conjunction) {
+    let facts: FactsOf = match FactsOf::new(conjunction) {
         Ok(f) => f,
         Err(PolyError::Value(_)) => return Ok(true),
         Err(e) => return Err(e),
@@ -650,7 +644,7 @@ fn ask_by_cases(prop: &Basic, assumptions: &Basic) -> PolyResult<Truth> {
         if matches!(conjunction.head(), Head::BooleanFalse) {
             continue;
         }
-        match FactsOf::new(&conjunction, prop) {
+        match FactsOf::new(&conjunction) {
             Ok(f) => answers.push(f.evaluate(prop)?),
             Err(PolyError::Value(_)) => continue,
             Err(e) => return Err(e),
@@ -701,7 +695,7 @@ pub fn ask(proposition: &Basic, assumptions: &Basic, context: Option<&[Basic]>) 
     if matches!(everything.head(), Head::BooleanFalse) {
         return Err(PolyError::Value("Inconsistent assumptions".to_string()));
     }
-    let facts: FactsOf = FactsOf::new(&everything, &prop)?;
+    let facts: FactsOf = FactsOf::new(&everything)?;
     let result: Truth = facts.evaluate(&prop)?;
     if result.is_some() || has_user_predicate(&prop) || has_user_predicate(&everything) {
         return Ok(result);

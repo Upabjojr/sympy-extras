@@ -478,6 +478,22 @@ fn kinks(f: &Basic, x: &Basic, prec: usize, lo: &Point, hi: &Point) -> Vec<Real>
     points
 }
 
+/// Whether `f` has a delta function of `x` (`DiracDelta`,
+/// `SingularityFunction` of a negative order): a distribution, zero at every
+/// point of the quadrature but one, whose integral the quadrature cannot see
+/// (`x**3*DiracDelta(x - 2)` over `(0, 3)` was `0.0` for `8`,
+/// sympy/sympy#17546) (`_integrand`).
+fn has_delta(f: &Basic, x: &Basic) -> bool {
+    use crate::core::assumptions::Predicate;
+    f.preorder().iter().any(|node| match node.head() {
+        Head::Function(Function::DiracDelta) => node.has(x),
+        Head::Function(Function::SingularityFunction) => {
+            node.has(x) && crate::core::expr::is(&node.args()[2], Predicate::nonnegative) != Some(true)
+        }
+        _ => false,
+    })
+}
+
 /// `do_integral`: the value at `prec` bits and its accuracy in bits (`-1`
 /// for a part found zero), `None` when the quadrature fails.
 pub fn do_integral(f: &Basic, x: &Basic, lower: &Basic, upper: &Basic, prec: usize) -> Option<(Value, i64)> {
@@ -487,6 +503,9 @@ pub fn do_integral(f: &Basic, x: &Basic, lower: &Basic, upper: &Basic, prec: usi
     let wp: usize = prec + 5;
     let lo: Point = bound(lower, prec + 15)?;
     let hi: Point = bound(upper, prec + 15)?;
+    if has_delta(f, x) {
+        return None;
+    }
     let largest: RefCell<[i64; 2]> = RefCell::new([MINUS_INF, MINUS_INF]);
     let mut h = |t: &Real| -> Option<Value> {
         let z: Complex = complex(t.clone(), real(0, wp + 20));
@@ -518,10 +537,31 @@ pub fn do_integral(f: &Basic, x: &Basic, lower: &Basic, upper: &Basic, prec: usi
             nodes.reverse();
         }
     }
-    let (value, error) = quad(&mut h, &nodes, wp)?;
-    if !(value.0.repr().is_finite() && value.1.repr().is_finite()) {
-        return None;
+    // the quadrature over the pieces between the nodes, `None` when the
+    // integrand fails at a point or the value is not finite (`_quadrature`)
+    let mut quadrature = |nodes: &[Point]| -> Option<(Value, Real)> {
+        let (value, error) = quad(&mut h, nodes, wp)?;
+        (value.0.repr().is_finite() && value.1.repr().is_finite()).then_some((value, error))
+    };
+    let mut found: Option<(Value, Real)> = quadrature(&nodes);
+    if found.is_none() && nodes.len() <= 64 {
+        // a removable singularity at the centre of a piece, where the
+        // tanh-sinh rule evaluates the integrand (sin(x)/x at 0 over (-1, 1),
+        // sympy/sympy#4706): the pieces halved, the point an end of two, where
+        // the rule does not evaluate
+        let mut halved: Vec<Point> = vec![nodes[0].clone()];
+        for pair in nodes.windows(2) {
+            if let (Point::Finite(left), Point::Finite(right)) = (&pair[0], &pair[1]) {
+                halved.push(Point::Finite((left + right) / real(2, wp)));
+            }
+            halved.push(pair[1].clone());
+        }
+        if halved.len() > nodes.len() {
+            *largest.borrow_mut() = [MINUS_INF, MINUS_INF];
+            found = quadrature(&halved);
+        }
     }
+    let (value, error) = found?;
     let quadrature_error: i64 = fastlog(&error);
     let l = *largest.borrow();
     let mut accuracies: Vec<i64> = Vec::new();

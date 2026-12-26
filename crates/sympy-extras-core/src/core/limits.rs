@@ -2805,6 +2805,30 @@ fn tractable_special(e: &Basic, f: Function, args: &[Basic], limitvar: Option<&B
             let scaled: Basic = crate::functions::apply_function(helper, &[nu.clone(), z.clone()])?;
             Some(crate::core::mul::mul(&[exp(&sign)?, scaled])?)
         }
+        // not SymPy's (no tractable form there, sympy/sympy#10804): at an argument going to oo, airyai(z) =
+        // exp(-zeta)*_airyais(z) and airybi(z) = exp(zeta)*_airybis(z), zeta = 2/3*z**(3/2), the helpers
+        // varying as powers of z; airybi(x) was of the comparability class of x, and the limit of
+        // airybi(x)*x**(1/4)*exp(-2*x**(3/2)/3) at oo was 0
+        Function::AiryAi | Function::AiryBi => {
+            let z: &Basic = &args[0];
+            let Some(var) = limitvar else {
+                return Ok(None);
+            };
+            if !matches!(limit(z, var, &Basic::oo(), "+")?.head(), Head::Infinity) {
+                return Ok(None);
+            }
+            let (helper, sign) = if f == Function::AiryAi {
+                (Function::AiryAis, -2)
+            } else {
+                (Function::AiryBis, 2)
+            };
+            let power: Basic = pow(z, &Basic::from_rational(crate::numbers::rat(3, 2)))?;
+            let zeta: Basic = crate::core::mul::mul(&[Basic::from_rational(crate::numbers::rat(sign, 3)), power])?;
+            Some(crate::core::mul::mul(&[
+                exp(&zeta)?,
+                crate::functions::special::bessel::airy_scaled(helper, z),
+            ])?)
+        }
         // PORTED FROM SYMPY: sympy/functions/combinatorial/numbers.py:fibonacci._eval_rewrite_as_tractable
         Function::Fibonacci if args.len() == 1 => {
             let n: &Basic = &args[0];
@@ -2858,6 +2882,9 @@ fn intractable_special(f: Function, args: &[Basic]) -> PolyResult<Option<Basic>>
         Function::Erfs | Function::Eis => Some(crate::functions::special::error_functions::helper_intractable(
             f, &args[0],
         )?),
+        Function::AiryAis | Function::AiryBis => {
+            Some(crate::functions::special::bessel::airy_scaled_intractable(f, &args[0])?)
+        }
         Function::BesselIs => {
             let value: Basic = crate::functions::apply_function(Function::BesselI, args)?;
             Some(crate::core::mul::mul(&[exp(&neg(&args[1])?)?, value])?)
@@ -3046,6 +3073,45 @@ fn as_two_terms(e: &Basic) -> (Basic, Basic) {
     (e.args()[0].clone(), tail)
 }
 
+/// Whether `e` is a function without a tractable form which, at a first
+/// argument going to an infinity, varies faster than any power of it: [`mrv`]
+/// puts a function in the comparability class of its argument, which is wrong
+/// for these (not SymPy's: SymPy's limit of `bernoulli(2*k)/factorial(2*k)` at
+/// `oo` is 0, sympy/sympy#6909; `bell(k)*exp(-k)` and
+/// `subfactorial(k)/factorial(k)` were 0 too, not `oo` and `exp(-1)`). The
+/// Airy functions at an argument going to `oo` are rewritten with their
+/// helpers first; one left here has a complex argument
+/// (`_grows_beyond_its_argument`).
+fn grows_beyond_its_argument(e: &Basic, x: &Basic) -> PolyResult<bool> {
+    let Head::Function(f) = e.head() else {
+        return Ok(false);
+    };
+    let airy: bool = crate::functions::special::bessel::is_airy(*f);
+    let fast: bool = airy
+        || matches!(
+            f,
+            Function::Andre
+                | Function::Bell
+                | Function::Bernoulli
+                | Function::Euler
+                | Function::Genocchi
+                | Function::Lucas
+                | Function::Motzkin
+                | Function::Partition
+                | Function::Tribonacci
+                | Function::Subfactorial
+        );
+    let Some(first) = e.args().first().filter(|a| fast && is_expr(a) && a.has(x)) else {
+        return Ok(false);
+    };
+    let limit_of_first: Basic = limitinf(first, x)?;
+    if airy {
+        // at -oo they oscillate with a decaying amplitude, as sin and cos, which Gruntz's algorithm leaves alone
+        return Ok(matches!(limit_of_first.head(), Head::Infinity));
+    }
+    Ok(yes(&limit_of_first, Predicate::infinite))
+}
+
 /// The mrv set of `e` and `e` with its elements replaced by their
 /// dummies (`mrv`).
 pub(crate) fn mrv(e: &Basic, x: &Basic) -> PolyResult<(SubsSet, Basic)> {
@@ -3121,6 +3187,9 @@ pub(crate) fn mrv(e: &Basic, x: &Basic) -> PolyResult<(SubsSet, Basic)> {
         ));
     }
     if matches!(e.head(), Head::Function(_)) {
+        if grows_beyond_its_argument(&e, x)? {
+            return Err(PolyError::Pole(format!("{} varies faster than its argument", e)));
+        }
         let found: Vec<(SubsSet, Basic)> = e.args().iter().map(|a| mrv(a, x)).collect::<PolyResult<_>>()?;
         let nonempty: Vec<&SubsSet> = found.iter().filter(|(s, _)| !s.is_empty()).map(|(s, _)| s).collect();
         if nonempty.len() != 1 {
@@ -3984,14 +4053,51 @@ pub(crate) fn rewrite(e: &Basic, omega_set: &SubsSet, x: &Basic, wsym: &Basic) -
     Ok((normalised, logw))
 }
 
+/// `NotImplementedError` unless every Order term of `e` which depends on `z`
+/// is an Order in `z` alone at `z0` whose expression tends to 0 there:
+/// [`limitinf`] drops the Order terms, which is only right for those (not
+/// SymPy's: SymPy's `gruntz(O(1/x, (x, oo)), x, 0)` and `gruntz(O(1, x), x, 0)`
+/// are 0, sympy/sympy#2865; an Order at another point says nothing about the
+/// function near `z0`, and `O(1)` is any bounded function) (`_check_orders`).
+fn check_orders(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> PolyResult<()> {
+    let has_order = |n: &Basic| has_any(n, &|t| matches!(t.head(), Head::Order));
+    if !has_order(e) {
+        return Ok(());
+    }
+    for o in e.preorder() {
+        if !matches!(o.head(), Head::Order) || !o.has(z) {
+            continue;
+        }
+        let (expr, at) = crate::core::order::parts(&o);
+        if at.len() != 1 || at[0].0 != *z || at[0].1 != *z0 {
+            return Err(PolyError::NotImplemented(format!(
+                "{} is not an Order at {} = {}",
+                o, z, z0
+            )));
+        }
+        if has_order(&expr) || !is_number(&gruntz(&expr, z, z0, dir)?, 0) {
+            return Err(PolyError::NotImplemented(format!(
+                "{} does not tend to 0 at {} = {}",
+                o, z, z0
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// The limit of `e` as `z` goes to `z0` from `dir` by Gruntz's algorithm
-/// (`gruntz`).
+/// (`gruntz`). Not SymPy's: an Order term in `z` which is not taken at `z0`, or
+/// which does not tend to 0 there, raises `NotImplementedError`; a function
+/// which grows faster than any power of its argument and has no tractable form
+/// (`bernoulli`, `bell`, `subfactorial`, ...) raises `PoleError` at an argument
+/// going to an infinity, so that `limit` leaves the limit unevaluated.
 pub fn gruntz(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> R {
     if !z.is_symbol() {
         return Err(PolyError::NotImplemented(
             "Second argument must be a Symbol".to_string(),
         ));
     }
+    check_orders(e, z, z0, dir)?;
     let ahead: Basic = if has_sign(z) && !yes(z, Predicate::positive) {
         // not SymPy's: the variable of limitinf goes to +oo, and kept the assumption of a negative z
         Dummy::new("z", &[(Predicate::positive, true)]).0

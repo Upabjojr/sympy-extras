@@ -118,6 +118,7 @@ pub fn fdiff(f: Function, e: &Basic, argindex: usize) -> PolyResult<Basic> {
         | Function::LeviCivita => crate::core::modulo::modulo_fdiff(e, argindex),
         Function::SingularityFunction => special::singularity_functions::singularity_fdiff(e, argindex),
         g @ (Function::Erfs | Function::Eis) => special::error_functions::helper_fdiff(g, e),
+        g @ (Function::AiryAis | Function::AiryBis) => special::bessel::airy_scaled_fdiff(g, e),
         Function::AppellF1 => special::hyper::appellf1_fdiff(e, argindex),
         Function::QPochhammer | Function::Coeff => special::hyper::default_fdiff(e, argindex),
         g @ (Function::BesselJ
@@ -684,6 +685,7 @@ pub fn apply_function(f: Function, args: &[Basic]) -> PolyResult<Basic> {
         g @ (Function::Floor | Function::Ceiling | Function::Frac) => elementary::integers::rounding(g, x),
         Function::Erfs => special::error_functions::erfs(x),
         Function::Eis => special::error_functions::eis(x),
+        g @ (Function::AiryAis | Function::AiryBis) => Ok(special::bessel::airy_scaled(g, x)),
         Function::Erf
         | Function::Erfc
         | Function::Erfi

@@ -2302,6 +2302,25 @@ fn has_infinity(e: &Basic) -> bool {
     })
 }
 
+/// Whether `e` has a function `hyper(ap, bq, z)` with `len(ap) == len(bq) + 1`
+/// (a branch point at 1) whose argument `z` is not a number of modulus at most
+/// 1 (`_continued_beyond_the_disc`).
+fn continued_beyond_the_disc(e: &Basic) -> bool {
+    e.preorder().iter().any(|node| {
+        if !matches!(node.head(), Head::Hyper) || node.args()[0].args().len() != node.args()[1].args().len() + 1 {
+            return false;
+        }
+        let z: &Basic = &node.args()[2];
+        if !crate::core::assumptions::is_number(z) {
+            return true;
+        }
+        crate::core::evalf::numeric_value(z, 53).map_or(true, |value| {
+            let (re, im) = crate::core::evalf::parts(&value);
+            re.to_f64().value().hypot(im.to_f64().value()) > 1.0
+        })
+    })
+}
+
 fn meijergexpand(func0: &GFunction, z0: &Basic, allow_hyper: bool, rewrite: Rewrite, place: Option<&Basic>) -> R {
     let collection = meijer_collection()?;
     let rewrite: Option<Rewrite> = if rewrite == Rewrite::Default {
@@ -2380,10 +2399,14 @@ fn meijergexpand(func0: &GFunction, z0: &Basic, allow_hyper: bool, rewrite: Rewr
         Ok(r != crate::core::logic::false_())
     };
     if gt0(&delta)? || (delta == int(0) && full_ap == full_bq && nu_condition()? && polar(z0)? == polar(&int(1))?) {
-        if !cond1.is_false() {
+        // (not when the expansion has a function pFq with p = q + 1 left whose
+        // argument is not a number in the closed unit disc: it has no polar
+        // argument, and its continuation outside the disc may take the other
+        // boundary value of its cut, sympy/sympy#23494)
+        if !cond1.is_false() && !continued_beyond_the_disc(&slater1) {
             cond1 = Condition::Decided(true);
         }
-        if !cond2.is_false() {
+        if !cond2.is_false() && !continued_beyond_the_disc(&slater2) {
             cond2 = Condition::Decided(true);
         }
     }

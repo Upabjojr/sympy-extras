@@ -472,6 +472,11 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
             }
             crate::functions::special::bessel::airy_value(*g, &[v], prec)
         }
+        Head::Function(g @ (super::basic::Function::AiryAis | super::basic::Function::AiryBis)) => {
+            // airyai(z)*exp(zeta), airybi(z)*exp(-zeta) (_AiryScaled.numeric)
+            let product: Basic = crate::functions::special::bessel::airy_scaled_intractable(*g, &e.args()[0]).ok()?;
+            numeric_value(&product, prec)
+        }
         Head::Function(
             g @ (super::basic::Function::BesselJ
             | super::basic::Function::BesselY
@@ -827,6 +832,8 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
                 | super::basic::Function::MathieuCPrime => return None,
                 // SymPy's helpers of the Gruntz algorithm: no numerical value
                 super::basic::Function::Erfs | super::basic::Function::Eis => return None,
+                // evaluated above
+                super::basic::Function::AiryAis | super::basic::Function::AiryBis => return None,
                 // no value of its own (Python asks SymPy)
                 super::basic::Function::Mod
                 | super::basic::Function::Rem
@@ -1343,19 +1350,43 @@ impl Drop for OuterCounts {
 /// `evalf_add` does (`lowergamma(77/2, 6)`, a difference of two numbers of 41
 /// digits, had no right digit). A sum which is zero at every precision (a
 /// hidden zero) stops at `max(4*prec, 256)` bits more: its value is the
-/// rounding error at that precision, below any digit asked.
+/// rounding error at that precision, below any digit asked. A sum still short
+/// of bits at the limit is tried once more at twice that precision.
 fn value_of_sums(e: &Basic, prec: usize) -> Option<Complex> {
     let _outer = OuterCounts(STATE.get());
     let mut working: usize = prec + GUARD;
     let base: usize = working + (4 * prec).max(256);
     let mut limit: usize = base;
     let mut value: Option<Complex> = None;
-    for _ in 0..4 {
+    let mut extended: bool = false;
+    for _ in 0..5 {
         STATE.set((0, 0));
-        value = numeric_value(e, working);
+        let attempt: Option<Complex> = numeric_value(e, working);
         let (lost, top) = STATE.get();
-        if value.is_none() || lost <= (working - prec) as i64 - (GUARD / 2) as i64 || working >= limit {
+        if attempt.is_none() && extended {
+            // the extra pass found no value (the Euler-Maclaurin value of
+            // Sum(harmonic(i)/i**3, (i, 1, oo)) at twice the precision): the
+            // value of the pass before it stands
             break;
+        }
+        value = attempt;
+        if value.is_none() || lost <= (working - prec) as i64 - (GUARD / 2) as i64 {
+            break;
+        }
+        if working >= limit {
+            let doubled: usize = (2 * limit).min(base + TOP_BITS as usize);
+            if extended || doubled <= limit {
+                break;
+            }
+            // still short of bits at the limit: once more at twice the
+            // precision (1 - erf(15), 7.2e-100 under terms of size 1, was
+            // 9.1e-100 at the 329 bits of the limit, and the exact value of
+            // the integral of sympy/sympy#14637, 4.545e-102, was 4.535e-102:
+            // the difference rounded to 0 there)
+            extended = true;
+            limit = doubled;
+            working = doubled;
+            continue;
         }
         // terms of a size 2**top which cancel: the result may be of a size 1
         // under them, the bits above 1 come on top of the usual limit

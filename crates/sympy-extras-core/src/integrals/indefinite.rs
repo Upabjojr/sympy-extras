@@ -144,6 +144,9 @@ pub fn is_antiderivative(big_f: &Basic, f: &Basic, x: &Basic, assumptions: &[Bas
     }
     let derivative: Basic = crate::core::function::diff(big_f, &[(x.clone(), 1)])?;
     let difference: Basic = s2(&almost_everywhere(&derivative)?, f)?;
+    if differs_off_the_strip(&difference, f, x)? {
+        return Ok(Some(false));
+    }
     let radical: bool = rational::has_radical_antiderivative(big_f, f, x);
     let seconds: Option<f64> = if radical { Some(QUICK_SECONDS) } else { budget() };
     let reduced: Option<Basic> = attempt(seconds, || cancel(&difference))?;
@@ -170,6 +173,77 @@ pub fn is_antiderivative(big_f: &Basic, f: &Basic, x: &Basic, assumptions: &[Bas
     }
     let both_signs: bool = has_i(big_f) || has_heads(big_f, &[Function::ExpPolar, Function::PolarLift]);
     vanishes_on_both_sides(&difference, f, x, assumptions, both_signs)
+}
+
+/// Complex points with an imaginary part beyond `pi`, where `log(exp(x))` is
+/// no longer `x` (`_STRIP_POINTS`).
+const STRIP_POINTS: [((i64, i64), i64); 3] = [((1, 2), 4), ((-3, 2), 5), ((3, 4), -7)];
+
+/// Whether `f` has a power `exp(u)**v` with `v` depending on `x` and not known
+/// to be an integer, or `log(exp(u))`, with `x` not known to be real: for a
+/// complex `x` they are `exp(v*(u - 2*pi*I*k))` and `u - 2*pi*I*k`, the
+/// integer `k` depending on the imaginary part of `u`, where the algebraic
+/// methods (the structure theorem, the Risch algorithm) take `exp(u*v)` and
+/// `u` (`_powers_of_exponentials`).
+fn powers_of_exponentials(f: &Basic, x: &Basic) -> bool {
+    if is(x, Predicate::extended_real) == Some(true) {
+        return false;
+    }
+    let exponential = |e: &Basic| is_fn(e, &[Function::Exp]);
+    has_any(f, &|node| {
+        if node.is_pow() {
+            let exponent: &Basic = &node.args()[1];
+            return exponential(&node.args()[0]) && exponent.has(x) && is(exponent, Predicate::integer) != Some(true);
+        }
+        is_fn(node, &[Function::Log]) && exponential(&node.args()[0]) && node.has(x)
+    })
+}
+
+/// Whether `difference`, the derivative of a candidate minus `f`, is clearly
+/// not zero at a point of [`STRIP_POINTS`] (the parameters at small rational
+/// values), for an `f` with powers of exponentials (see
+/// [`powers_of_exponentials`]), whose antiderivatives found algebraically hold
+/// on the strip `|im(x)| < pi` only: the antiderivative `exp(x**2)/2` of
+/// `x*exp(x)**x` is wrong at `x = -1 + 5*I` (sympy/sympy#13280)
+/// (`_differs_off_the_strip`).
+fn differs_off_the_strip(difference: &Basic, f: &Basic, x: &Basic) -> PolyResult<bool> {
+    use crate::core::evalf::{parts, real_int, real_rat, Complex, Real};
+    use crate::integrals::quadrature::modulus;
+    use crate::numbers::{rat_from_int, Int, Rat};
+    if !powers_of_exponentials(f, x) {
+        return Ok(false);
+    }
+    let mut parameters: Vec<Basic> = difference.free_symbols().into_iter().filter(|s| s != x).collect();
+    parameters.sort_by_key(symbol_name);
+    let values: Vec<(Basic, Basic)> = parameters
+        .into_iter()
+        .enumerate()
+        .map(|(k, s)| (s, rational(2 * k as i64 + 3, 7)))
+        .collect();
+    let tolerance: Real = real_rat(&(Rat::ONE / rat_from_int(&Int::from(10).pow(15))), 128);
+    for ((p, q), height) in STRIP_POINTS {
+        let mut at: Vec<(Basic, Basic)> = values.clone();
+        at.push((x.clone(), a2(&rational(p, q), &m2(&int(height), &imag())?)?));
+        let value = |e: &Basic| -> PolyResult<Option<Real>> {
+            let found: Option<Option<Complex>> = attempt(budget(), || Ok(crate::numeric::reliable_value(e, 30, &at)))?;
+            Ok(found.flatten().and_then(|z| {
+                let pair: (Real, Real) = parts(&z);
+                (pair.0.repr().is_finite() && pair.1.repr().is_finite()).then(|| modulus(&pair))
+            }))
+        };
+        let Some(residual) = value(difference)? else {
+            continue;
+        };
+        let Some(size) = value(f)? else {
+            continue;
+        };
+        let one: Real = real_int(&Int::ONE, 128);
+        let scale: Real = if size > one { size } else { one };
+        if residual > scale * &tolerance {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The budget of the exact zero test of [`is_antiderivative`].

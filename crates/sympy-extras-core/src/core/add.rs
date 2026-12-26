@@ -37,6 +37,20 @@ fn absorbed_in_sum(number: &Basic, rest: &Basic, c: &Basic) -> bool {
     }
 }
 
+/// Whether one number is known positive and the other known negative.
+fn opposite_signs(a: &Basic, b: &Basic) -> bool {
+    let sign = |c: &Basic| -> i32 {
+        if is_true(c, Predicate::extended_positive) {
+            1
+        } else if is_true(c, Predicate::extended_negative) {
+            -1
+        } else {
+            0
+        }
+    };
+    sign(a) * sign(b) < 0
+}
+
 /// The evaluated sum of the arguments.
 pub fn add(args: &[Basic]) -> PolyResult<Basic> {
     let mut stack: Vec<Basic> = args.to_vec();
@@ -85,6 +99,9 @@ pub fn add(args: &[Basic]) -> PolyResult<Basic> {
     // occurrence (a Python dict)
     let mut rests: Vec<Basic> = Vec::new();
     let mut coefficients: Vec<Basic> = Vec::new();
+    // the terms met with coefficients of both signs: x - x is nan for an
+    // infinite x, as oo - oo (sympy/sympy#27881)
+    let mut opposed: Vec<bool> = Vec::new();
     let mut i: usize = 0;
     while i < stack.len() {
         let a: Basic = stack[i].clone();
@@ -99,10 +116,14 @@ pub fn add(args: &[Basic]) -> PolyResult<Basic> {
         }
         let (c, rest) = as_coeff_mul(&a);
         match rests.iter().position(|r| *r == rest) {
-            Some(k) => coefficients[k] = number_add(&coefficients[k], &c),
+            Some(k) => {
+                opposed[k] = opposed[k] || opposite_signs(&coefficients[k], &c);
+                coefficients[k] = number_add(&coefficients[k], &c);
+            }
             None => {
                 rests.push(rest);
                 coefficients.push(c);
+                opposed.push(false);
             }
         }
     }
@@ -111,8 +132,8 @@ pub fn add(args: &[Basic]) -> PolyResult<Basic> {
     }
     let mut terms: Vec<Basic> = Vec::new();
     let mut needs_pass: bool = false;
-    for (rest, c) in rests.iter().zip(&coefficients) {
-        if matches!(c.head(), Head::NaN) {
+    for ((rest, c), both_signs) in rests.iter().zip(&coefficients).zip(&opposed) {
+        if matches!(c.head(), Head::NaN) || (*both_signs && is(rest, Predicate::finite) == Some(false)) {
             return Ok(Basic::nan());
         }
         if c.as_rational().is_some_and(|v| v.is_zero()) {

@@ -1065,6 +1065,49 @@ fn airy_eval(f: Function, z: &Basic) -> PolyResult<Option<Basic>> {
     Ok(None)
 }
 
+/// The helper `_airyais(z)`, `airyai(z)*exp(2/3*z**(3/2))`, or `_airybis(z)`,
+/// `airybi(z)*exp(-2/3*z**(3/2))` (the head `f`), which makes the Airy
+/// function tractable for the Gruntz algorithm at an argument going to `oo`
+/// (as `_erfs` does `erf`): it varies as a power of `z` there (DLMF 9.7.5,
+/// 9.7.7). Unevaluated, not SymPy's (sympy/sympy#10804) (`airyais`,
+/// `airybis`).
+pub fn airy_scaled(f: Function, z: &Basic) -> Basic {
+    node(f, vec![z.clone()])
+}
+
+/// `exp(zeta)` for `_airyais(z)`, `exp(-zeta)` for `_airybis(z)`, `zeta =
+/// 2/3*z**(3/2)`: the helper over its Airy function.
+fn airy_weight(f: Function, z: &Basic) -> PolyResult<Basic> {
+    let sign: i64 = if f == Function::AiryAis { 2 } else { -2 };
+    let zeta: Basic = mul(&[
+        Basic::rational(Int::from(sign), Int::from(3))?,
+        pow(z, &Basic::rational(Int::from(3), Int::from(2))?)?,
+    ])?;
+    crate::functions::elementary::exponential::exp(&zeta)
+}
+
+/// The helper written with the Airy function
+/// (`_AiryScaled.rewrite_intractable`).
+pub fn airy_scaled_intractable(f: Function, z: &Basic) -> PolyResult<Basic> {
+    let plain: Function = if f == Function::AiryAis {
+        Function::AiryAi
+    } else {
+        Function::AiryBi
+    };
+    mul(&[airy(plain, z)?, airy_weight(f, z)?])
+}
+
+/// The derivative of a helper (`_AiryScaled.fdiff`).
+pub fn airy_scaled_fdiff(f: Function, e: &Basic) -> PolyResult<Basic> {
+    let z: &Basic = &e.args()[0];
+    let slope: Basic = mul(&[pow(z, &Basic::half())?, e.clone()])?;
+    if f == Function::AiryAis {
+        let first: Basic = mul(&[airy(Function::AiryAiPrime, z)?, airy_weight(f, z)?])?;
+        return add(&[first, slope]);
+    }
+    sub(&mul(&[airy(Function::AiryBiPrime, z)?, airy_weight(f, z)?])?, &slope)
+}
+
 /// The derivative of an Airy function.
 pub fn airy_fdiff(f: Function, e: &Basic) -> PolyResult<Basic> {
     let z: &Basic = &e.args()[0];

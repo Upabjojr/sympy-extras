@@ -234,6 +234,8 @@ fn function_conjugate(e: &Basic, f: Function) -> PolyResult<Option<Basic>> {
         | Function::Rem
         | Function::Erfs
         | Function::Eis
+        | Function::AiryAis
+        | Function::AiryBis
         | Function::KroneckerDelta
         | Function::LeviCivita
         | Function::Catalan
@@ -815,6 +817,8 @@ fn function_real_imag(
         | Function::Rem
         | Function::Erfs
         | Function::Eis
+        | Function::AiryAis
+        | Function::AiryBis
         | Function::KroneckerDelta
         | Function::LeviCivita
         | Function::Catalan

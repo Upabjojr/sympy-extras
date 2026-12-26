@@ -408,6 +408,8 @@ pub enum Function {
     Hankel2,
     BesselIs,
     BesselKs,
+    AiryAis,
+    AiryBis,
     SphericalJ,
     SphericalY,
     SphericalHankel1,
@@ -587,6 +589,8 @@ impl Function {
             Function::BesselIs => "_besseli",
             Function::Erfs => "_erfs",
             Function::Eis => "_eis",
+            Function::AiryAis => "_airyais",
+            Function::AiryBis => "_airybis",
             Function::BesselKs => "_besselk",
             Function::SphericalJ => "jn",
             Function::SphericalY => "yn",
@@ -762,6 +766,8 @@ impl Function {
             Function::BesselIs => "BesselIs",
             Function::Erfs => "Erfs",
             Function::Eis => "Eis",
+            Function::AiryAis => "AiryAis",
+            Function::AiryBis => "AiryBis",
             Function::BesselKs => "BesselKs",
             Function::SphericalJ => "SphericalJ",
             Function::SphericalY => "SphericalY",
@@ -956,6 +962,8 @@ impl Function {
             | Function::BesselKs
             | Function::Erfs
             | Function::Eis
+            | Function::AiryAis
+            | Function::AiryBis
             | Function::SphericalJ
             | Function::SphericalY
             | Function::SphericalHankel1

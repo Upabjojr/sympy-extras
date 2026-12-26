@@ -572,17 +572,29 @@ pub fn is_expr(e: &Basic) -> bool {
         || matches!(e.head(), Head::Tuple | Head::ExprCondPair))
 }
 
-/// Whether `e` is built from the symbols by sums, products and the powers of
-/// `kind` (`is_polynomial(*syms)` and its kin, `_is_polynomial_like`);
+/// Whether `e` does not depend on the generators: the free symbols for a
+/// symbol, the subexpression and its symbols for another one
+/// (`_free_of_generators`).
+fn free_of_generators(e: &Basic, syms: &[Basic]) -> bool {
+    let free = e.free_symbols();
+    syms.iter().all(|g| {
+        if g.is_symbol() {
+            !free.contains(g)
+        } else {
+            !e.has(g) && !g.free_symbols().iter().any(|s| free.contains(s))
+        }
+    })
+}
+
+/// Whether `e` is built from the generators by sums, products and the powers
+/// of `kind` (`is_polynomial(*syms)` and its kin, `_is_polynomial_like`);
 /// `Some(false)` for a function of the symbols (SymPy's `None` for it became
 /// `False` when the function was multiplied by 2: sympy/sympy#31279, E10):
-/// never `None`.
+/// never `None`. A generator which is not a symbol (`f(x)`, `x + 1`) is a
+/// variable: `e` is free of it only when it neither contains it nor shares its
+/// symbols (`exp(f(x))` was a polynomial in `f(x)`: sympy/sympy#20583).
 pub fn polynomial_like(e: &Basic, syms: &[Basic], kind: PolynomialKind) -> Option<bool> {
-    let free = e.free_symbols();
-    if !free.iter().any(|s| syms.contains(s)) {
-        return Some(true);
-    }
-    if e.is_symbol() {
+    if syms.contains(e) || free_of_generators(e, syms) {
         return Some(true);
     }
     if e.is_add() || e.is_mul() {
@@ -590,7 +602,7 @@ pub fn polynomial_like(e: &Basic, syms: &[Basic], kind: PolynomialKind) -> Optio
     }
     if e.is_pow() {
         let exponent: &Basic = &e.args()[1];
-        if exponent.free_symbols().iter().any(|s| syms.contains(s)) {
+        if !free_of_generators(exponent, syms) {
             return Some(false);
         }
         let base: Option<bool> = polynomial_like(&e.args()[0], syms, kind);

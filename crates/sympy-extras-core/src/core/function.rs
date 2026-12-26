@@ -9,7 +9,7 @@ use crate::simplify::radsimp::fraction;
 
 use super::add::add;
 use super::assumptions::Predicate;
-use super::basic::{Basic, Function, Head};
+use super::basic::{Basic, Function, Head, RelOp};
 use super::expr::{as_base_exp, is_false, is_true, terms_of};
 use super::mul::mul;
 use super::power::pow;
@@ -226,6 +226,16 @@ fn factorial(n: usize) -> Int {
 
 /// `base**n` by the multinomial theorem (`_expand_power`).
 fn expand_power(base: &Basic, n: usize) -> PolyResult<Basic> {
+    if is_false(base, Predicate::commutative) {
+        // the multinomial theorem needs commuting terms: (A + B)**2 is
+        // A**2 + A*B + B*A + B**2 (sympy/sympy#6225)
+        let mut product: Basic = base.clone();
+        for _ in 1..n {
+            crate::timeout::check()?;
+            product = expand_product(&product, base)?;
+        }
+        return Ok(product);
+    }
     let terms: Vec<Basic> = terms_of(base);
     let mut expanded: Vec<Basic> = Vec::new();
     for exponents in compositions(n, terms.len()) {
@@ -1309,6 +1319,211 @@ fn is_zero_rational(e: &Basic) -> bool {
     e.as_rational().is_some_and(|v| v.is_zero())
 }
 
+/// The point `c` when `cond` is `Eq(s, c)`, an equation linear in `s` with a
+/// coefficient free of it (or a conjunction with one): the condition then
+/// holds at most at `s = c` (`_point_of`).
+fn point_of(cond: &Basic, s: &Basic) -> PolyResult<Option<Basic>> {
+    if matches!(cond.head(), Head::And) {
+        for a in cond.args() {
+            if let Some(found) = point_of(a, s)? {
+                return Ok(Some(found));
+            }
+        }
+        return Ok(None);
+    }
+    if !matches!(cond.head(), Head::Relational(RelOp::Eq)) {
+        return Ok(None);
+    }
+    let Some((constant, slope)) = linear_in(&super::add::sub(&cond.args()[0], &cond.args()[1])?, s)? else {
+        return Ok(None);
+    };
+    if !is_false(&slope, Predicate::zero) {
+        return Ok(None);
+    }
+    let minus: Basic = mul(&[Basic::negative_one(), constant])?;
+    Ok(Some(mul(&[minus, pow(&slope, &Basic::negative_one())?])?))
+}
+
+/// `(value at s = 0, slope)` of a difference linear in `s` with a slope free
+/// of it, else `None` (`_linear_in`).
+fn linear_in(difference: &Basic, s: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
+    let d: Basic = expand_default(difference)?;
+    let slope: Basic = derivative(&d, s)?;
+    if slope.free_symbols().contains(s) {
+        return Ok(None);
+    }
+    let constant: Basic = substituted(&d, std::slice::from_ref(s), &[Basic::zero()])?;
+    Ok(Some((constant, slope)))
+}
+
+/// Whether `cond` holds on the punctured neighbourhood of `s = c` on the
+/// right (`side = 1`) or on the left (`-1`), from the signs of the linear
+/// differences of its relations; `None` when not found (`_holds_beside`).
+fn holds_beside(cond: &Basic, s: &Basic, c: &Basic, side: i32) -> PolyResult<Option<bool>> {
+    if let Some(value) = super::logic::truth(cond) {
+        return Ok(Some(value));
+    }
+    let op: RelOp = match cond.head() {
+        Head::Not => return Ok(holds_beside(&cond.args()[0], s, c, side)?.map(|v| !v)),
+        Head::And | Head::Or => {
+            // the value which decides: false of a conjunction, true of a disjunction
+            let deciding: bool = matches!(cond.head(), Head::Or);
+            let mut open: bool = false;
+            for a in cond.args() {
+                match holds_beside(a, s, c, side)? {
+                    Some(v) if v == deciding => return Ok(Some(deciding)),
+                    None => open = true,
+                    Some(_) => {}
+                }
+            }
+            return Ok(if open { None } else { Some(!deciding) });
+        }
+        Head::Relational(op) => *op,
+        _ => return Ok(None),
+    };
+    if !cond.free_symbols().contains(s) {
+        return Ok(None);
+    }
+    let Some((constant, slope)) = linear_in(&super::add::sub(&cond.args()[0], &cond.args()[1])?, s)? else {
+        return Ok(None);
+    };
+    let at_c: Basic = expand_default(&add(&[constant, mul(&[slope.clone(), c.clone()])?])?)?;
+    let sign: i32 = if is_zero_rational(&at_c) {
+        if is_true(&slope, Predicate::extended_positive) {
+            side
+        } else if is_true(&slope, Predicate::extended_negative) {
+            -side
+        } else if is_true(&slope, Predicate::zero) {
+            0
+        } else {
+            return Ok(None);
+        }
+    } else if is_true(&at_c, Predicate::extended_positive) {
+        1
+    } else if is_true(&at_c, Predicate::extended_negative) {
+        -1
+    } else if is_false(&at_c, Predicate::zero) && matches!(op, RelOp::Eq | RelOp::Ne) {
+        return Ok(Some(op == RelOp::Ne));
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(match op {
+        RelOp::Eq => sign == 0,
+        RelOp::Ne => sign != 0,
+        RelOp::Lt => sign < 0,
+        RelOp::Le => sign <= 0,
+        RelOp::Gt => sign > 0,
+        RelOp::Ge => sign >= 0,
+    }))
+}
+
+fn has_nan(e: &Basic) -> bool {
+    e.preorder().iter().any(|n| matches!(n.head(), Head::NaN))
+}
+
+/// Whether two values found by limits are equal (`None`: unknown) (`_same`).
+fn same_limit(a: &Basic, b: &Basic) -> PolyResult<Option<bool>> {
+    if a == b {
+        return Ok(Some(true));
+    }
+    if has_nan(a) || has_nan(b) {
+        return Ok(None);
+    }
+    let difference: Basic = expand_default(&super::add::sub(a, b)?)?;
+    if is_zero_rational(&difference) {
+        return Ok(Some(true));
+    }
+    super::expr::equals_opt(&difference, &Basic::zero())
+}
+
+/// The derivative of the piecewise function at `s = c`, where the branch `i`
+/// holds alone: from the branches which hold beside the point on each side
+/// (`nan` at a jump or a corner); `None` when a branch or a limit is not found
+/// (`_point_derivative`).
+fn point_derivative(pairs: &[(Basic, Basic)], i: usize, s: &Basic, c: &Basic) -> PolyResult<Option<Basic>> {
+    let at_c: Basic = substituted(&pairs[i].0, std::slice::from_ref(s), std::slice::from_ref(c))?;
+    if has_nan(&at_c) {
+        return Ok(Some(Basic::nan())); // no value of the derivative before: none of this one
+    }
+    let mut slopes: Vec<Basic> = Vec::new();
+    for (side, direction) in [(1, "+"), (-1, "-")] {
+        let mut beside: Option<&Basic> = None;
+        for (expr_j, cond_j) in pairs {
+            match holds_beside(cond_j, s, c, side)? {
+                None => return Ok(None),
+                Some(true) => {
+                    beside = Some(expr_j);
+                    break;
+                }
+                Some(false) => {}
+            }
+        }
+        let Some(beside) = beside else {
+            return Ok(None);
+        };
+        let limits = || -> PolyResult<(Basic, Basic)> {
+            let near: Basic = super::limits::limit(beside, s, c, direction)?;
+            let slope: Basic = super::limits::limit(&derivative(beside, s)?, s, c, direction)?;
+            Ok((near, slope))
+        };
+        let (near, slope) = match limits() {
+            Ok(found) => found,
+            Err(PolyError::NotImplemented(_) | PolyError::Pole(_) | PolyError::Value(_)) => return Ok(None),
+            Err(raised) => return Err(raised),
+        };
+        let open = |e: &Basic| e.preorder().iter().any(|n| matches!(n.head(), Head::Limit));
+        if open(&near) || open(&slope) {
+            return Ok(None);
+        }
+        match same_limit(&at_c, &near)? {
+            None => return Ok(None),
+            Some(false) => return Ok(Some(Basic::nan())), // a jump
+            Some(true) => slopes.push(slope),
+        }
+    }
+    Ok(same_limit(&slopes[0], &slopes[1])?.map(|equal| if equal { slopes[0].clone() } else { Basic::nan() }))
+}
+
+/// The derivative of a `Piecewise`: each expression differentiated, except at
+/// a branch which holds at a single point `s = c` (`(1, True)` after
+/// `(sin(x)/x, Ne(x, 0))`): its derivative is the derivative of the function
+/// at `c`, not of the expression. Where the function is continuous at `c`,
+/// that is the common limit of the derivatives of the branches beside the
+/// point (by the mean value theorem); at a jump, or where the two limits
+/// differ, there is none (`nan`); when a branch or a limit is not found, the
+/// value of that branch alone stays unevaluated, `Subs(Derivative(f, s), s,
+/// c)`. SymPy differentiates the expression of the point, `0`, and gives `0`
+/// for the second derivative of `sinc` at 0, which is `-1/3`
+/// (sympy/sympy#11402) (`_piecewise_derivative`).
+fn piecewise_derivative(e: &Basic, s: &Basic) -> PolyResult<Basic> {
+    use super::logic::{and_, not_};
+    let pairs: Vec<(Basic, Basic)> = e
+        .args()
+        .iter()
+        .map(|p| (p.args()[0].clone(), p.args()[1].clone()))
+        .collect();
+    let mut derived: Vec<(Basic, Basic)> = Vec::new();
+    for (i, (expr_i, cond_i)) in pairs.iter().enumerate() {
+        let mut conjuncts: Vec<Basic> = vec![cond_i.clone()];
+        conjuncts.extend(pairs[..i].iter().map(|(_, c)| not_(c)));
+        let effective: Basic = and_(&conjuncts);
+        let point: Option<Basic> = if effective.free_symbols().contains(s) {
+            point_of(&effective, s)?
+        } else {
+            None
+        };
+        let value: Basic = match point {
+            None => derivative(expr_i, s)?,
+            Some(c) => match point_derivative(&pairs, i, s, &c)? {
+                Some(value) => value,
+                None => subs_node(&derivative_node(e, &[(s.clone(), 1)]), vec![s.clone()], vec![c]),
+            },
+        };
+        derived.push((value, cond_i.clone()));
+    }
+    crate::functions::elementary::piecewise::piecewise(&derived)
+}
+
 /// The derivative of `e` with respect to the symbol `s` (`_derivative`).
 pub fn derivative(e: &Basic, s: &Basic) -> PolyResult<Basic> {
     if e == s {
@@ -1389,7 +1604,7 @@ pub fn derivative(e: &Basic, s: &Basic) -> PolyResult<Basic> {
             }
             add(&terms)
         }
-        Head::Piecewise => crate::functions::elementary::piecewise::map_expressions(e, &|a: &Basic| derivative(a, s)),
+        Head::Piecewise => piecewise_derivative(e, s),
         Head::Hyper | Head::MeijerG => crate::functions::special::hyper::hyper_derivative(e, s),
         Head::RootSum => crate::polys::rootoftools::derivative(e, s),
         Head::Integral => crate::integrals::integral::derivative(e, s),

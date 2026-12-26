@@ -2015,6 +2015,35 @@ fn forced_series(ap: &[Complex], bq: &[Complex], z: &Complex, wp: usize, maxterm
     None
 }
 
+/// The value of the hypergeometric function of a term as mpmath's `hyper`: a
+/// parameter which is above and below cancels, and a polynomial which ends
+/// before the pole of a lower parameter has its value (the bug: `2F1(-1, 0;
+/// -1; 1/z)` of `meijerg(((-1, 1), ()), ((), (-1, 0)), z)`, which is 1 for `|z|
+/// > 1`, had none, and the G-function neither).
+fn combined_hyper_value(ap: &[Complex], bq: &[Complex], z: &Complex, wp: usize) -> Option<Complex> {
+    if bq.iter().all(|b| nonpositive_integer(b).is_none()) {
+        return hyper_value(ap, bq, z, wp);
+    }
+    let mut upper: Vec<Complex> = ap.to_vec();
+    let mut lower: Vec<Complex> = Vec::new();
+    for b in bq {
+        match upper.iter().position(|a| a == b) {
+            Some(i) => {
+                upper.remove(i);
+            }
+            None => lower.push(b.clone()),
+        }
+    }
+    let Some(pole) = lower.iter().filter_map(nonpositive_integer).max() else {
+        return hyper_value(&upper, &lower, z, wp);
+    };
+    let last: i64 = upper.iter().filter_map(nonpositive_integer).max()?;
+    if last <= pole {
+        return None;
+    }
+    defining_series_value(&upper, &lower, z, Some(1 - last), wp, 200_000)
+}
+
 /// The value of one term at the working precision; `None` where a
 /// factor has no value.
 fn term_value(term: &HyperTerm, wp: usize) -> Option<Complex> {
@@ -2022,7 +2051,7 @@ fn term_value(term: &HyperTerm, wp: usize) -> Option<Complex> {
     let forced: Option<usize> = FORCED.with(|c| c.get());
     let mut v: Complex = match forced {
         Some(maxterms) => forced_series(&term.upper, &term.lower, &term.argument, wp, maxterms)?,
-        None => hyper_value(&term.upper, &term.lower, &term.argument, wp)?,
+        None => combined_hyper_value(&term.upper, &term.lower, &term.argument, wp)?,
     };
     for a in &term.gamma_numerator {
         v = &v * &gamma(a, wp)?;

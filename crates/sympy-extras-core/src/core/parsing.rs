@@ -116,6 +116,8 @@ const FUNCTIONS: &[(Function, &str)] = &[
     (Function::BesselKs, "_besselk"),
     (Function::Erfs, "_erfs"),
     (Function::Eis, "_eis"),
+    (Function::AiryAis, "_airyais"),
+    (Function::AiryBis, "_airybis"),
     (Function::SphericalJ, "jn"),
     (Function::SphericalY, "yn"),
     (Function::SphericalHankel1, "hn1"),
@@ -1036,7 +1038,7 @@ impl<'a> Parser<'a> {
     fn function(&self, name: &str, args: Vec<Basic>) -> PolyResult<Basic> {
         // the callables of any number of arguments (`*args`): the TypeError or
         // the ValueError is raised inside them, and escapes
-        const ANY_NUMBER: [&str; 12] = [
+        const ANY_NUMBER: [&str; 14] = [
             "Abs",
             "RisingFactorial",
             "FallingFactorial",
@@ -1049,6 +1051,8 @@ impl<'a> Parser<'a> {
             "_besseli",
             "_besselk",
             "_eis",
+            "_airyais",
+            "_airybis",
         ];
         let given: usize = args.len();
         self.function_at(name, args).map_err(|error| {

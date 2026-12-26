@@ -91,7 +91,8 @@ pub fn aseries_rule(f: &Basic, n: i64, args0: &[Basic], x: &Basic, logx: Option<
         Function::BesselI | Function::BesselK | Function::BesselIs | Function::BesselKs => {
             bessel_aseries(f, *g, n, args0, x)?
         }
-        Function::AiryAi | Function::AiryBi => airy_aseries(f, *g == Function::AiryAi, n, args0, x)?,
+        Function::AiryAi | Function::AiryBi => airy_aseries(f, *g == Function::AiryAi, false, n, args0, x)?,
+        Function::AiryAis | Function::AiryBis => airy_aseries(f, *g == Function::AiryAis, true, n, args0, x)?,
         _ => return Ok(None),
     }))
 }
@@ -103,15 +104,16 @@ pub fn aseries_rule(f: &Basic, n: i64, args0: &[Basic], x: &Basic, logx: Option<
 /// z**(1/4)) sum (-1)**k u_k/zeta**k` and `airybi(z) ~ exp(zeta)/(sqrt(pi)
 /// z**(1/4)) sum u_k/zeta**k` at `oo`; at `-oo` the oscillating forms of the
 /// even and odd terms (`_airy_asymptotic`, `AiryAi._eval_aseries`,
-/// `AiryBi._eval_aseries`).
-fn airy_aseries(f: &Basic, ai: bool, n: i64, args0: &[Basic], x: &Basic) -> R {
+/// `AiryBi._eval_aseries`). With `scaled` the series of `airyai(z)*exp(zeta)`
+/// or `airybi(z)*exp(-zeta)` at `oo` (the helpers `_airyais`, `_airybis`).
+fn airy_aseries(f: &Basic, ai: bool, scaled: bool, n: i64, args0: &[Basic], x: &Basic) -> R {
     use crate::functions::elementary::trigonometric::{cos, sin};
     use crate::functions::special::gamma_functions::gamma;
     let z: &Basic = &f.args()[0];
     let at_oo: bool = is_oo(&args0[0]);
     let w: Basic = if at_oo {
         z.clone()
-    } else if matches!(args0[0].head(), Head::NegativeInfinity) {
+    } else if !scaled && matches!(args0[0].head(), Head::NegativeInfinity) {
         m2(&int(-1), z)?
     } else {
         return Err(default(f, args0));
@@ -137,11 +139,16 @@ fn airy_aseries(f: &Basic, ai: bool, n: i64, args0: &[Basic], x: &Basic) -> R {
     let o: Basic = order_in(&pw(&zeta, &int(-count))?, x)?;
     let root: Basic = m2(&pw(&Basic::pi(), &Basic::half())?, &pw(&w, &rational(1, 4)?)?)?;
     if at_oo {
+        let growth: Basic = match (scaled, ai) {
+            (true, _) => int(1),
+            (false, true) => exp(&m2(&int(-1), &zeta)?)?,
+            (false, false) => exp(&zeta)?,
+        };
         return if ai {
-            let front: Basic = d2(&exp(&m2(&int(-1), &zeta)?)?, &m2(&int(2), &root)?)?;
+            let front: Basic = d2(&growth, &m2(&int(2), &root)?)?;
             m2(&front, &a2(&terms(0, 1, &alternating)?, &o)?)
         } else {
-            m2(&d2(&exp(&zeta)?, &root)?, &a2(&terms(0, 1, &|_| 1)?, &o)?)
+            m2(&d2(&growth, &root)?, &a2(&terms(0, 1, &|_| 1)?, &o)?)
         };
     }
     let even: Basic = terms(0, 2, &halves)?;

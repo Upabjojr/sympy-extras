@@ -362,7 +362,9 @@ const OWN_NSERIES: &[&str] = &[
 const GENERIC_NSERIES: &[&str] = &[
     "Adjoint",
     "AiryAiPrime",
+    "AiryAis",
     "AiryBiPrime",
+    "AiryBis",
     "Andre",
     "AssocLaguerre",
     "AssocLegendre",

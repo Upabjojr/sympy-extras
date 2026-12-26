@@ -3692,18 +3692,80 @@ fn collected(rv: ConditionalExpr) -> PolyResult<ConditionalExpr> {
 /// An antiderivative of `f` by rewriting it as G-functions, with the
 /// condition under which it holds; `None` when `f` cannot be rewritten
 /// (`meijerint_indefinite`).
+///
+/// The expansions of the G-functions are written for a positive `x`: for an
+/// `x` not known positive the antiderivative found is checked at negative
+/// points where the integrand is real, and `None` is returned when it is wrong
+/// there (SymPy's `Piecewise((I*acosh(1/x), 1/Abs(x**2) > 1), (-asin(1/x),
+/// True))` for `1/(x*sqrt(x**2 - 1))` is wrong for `x < -1`,
+/// sympy/sympy#18060, sympy/sympy#30319).
 pub fn meijerint_indefinite(f: &Basic, x: &Basic) -> PolyResult<Option<ConditionalExpr>> {
+    let found: Option<ConditionalExpr> = unchecked_indefinite(f, x)?;
+    if let Some((value, _)) = &found {
+        if !yes(x, Predicate::extended_positive) && wrong_for_negative_x(value, f, x)? {
+            return Ok(None);
+        }
+    }
+    Ok(found)
+}
+
+/// The negative points at which [`meijerint_indefinite`] checks an
+/// antiderivative (`_NEGATIVE_POINTS`).
+const NEGATIVE_POINTS: [(i64, i64); 3] = [(-333, 64), (-3, 2), (-1, 3)];
+
+/// Whether `F' - f` is clearly not zero at a point of [`NEGATIVE_POINTS`]
+/// where `f` is a finite real number (the parameters at small positive
+/// rational values) (`_wrong_for_negative_x`).
+fn wrong_for_negative_x(big_f: &Basic, f: &Basic, x: &Basic) -> PolyResult<bool> {
+    let mut symbols = big_f.free_symbols();
+    symbols.extend(f.free_symbols());
+    let mut parameters: Vec<Basic> = symbols.into_iter().filter(|s| s != x).collect();
+    parameters.sort_by_key(crate::integrals::antiderivative::symbol_name);
+    let values: Vec<(Basic, Basic)> = parameters
+        .into_iter()
+        .enumerate()
+        .map(|(k, s)| (s, Basic::from_rational(crate::numbers::rat(2 * k as i64 + 3, 7))))
+        .collect();
+    let difference: Basic = s2(&crate::core::function::diff(big_f, &[(x.clone(), 1)])?, f)?;
+    for (p, q) in NEGATIVE_POINTS {
+        let mut at: Vec<(Basic, Basic)> = values.clone();
+        at.push((x.clone(), Basic::from_rational(crate::numbers::rat(p, q))));
+        let Some((size, 0.0)) = crate::numeric::reliable_complex(f, 20, &at) else {
+            continue; // not a finite real number
+        };
+        let Some((re, im)) = crate::numeric::reliable_complex(&difference, 20, &at) else {
+            continue;
+        };
+        if re.hypot(im) > size.abs().max(1.0) * 1e-12 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// [`meijerint_indefinite`] without the check for a negative `x`
+/// (`_meijerint_indefinite`).
+fn unchecked_indefinite(f: &Basic, x: &Basic) -> PolyResult<Option<ConditionalExpr>> {
     let e: &Basic = f;
     let (flipped, back) = positive_parameters(e, x)?;
     if !back.is_empty() {
         return with_parameters(meijerint_indefinite(&flipped, x)?, &back);
     }
+    if yes(x, Predicate::extended_real) && yes(x, Predicate::extended_negative) {
+        // a negative x is -y for a positive y, the variable which the
+        // expansions are written for (the bug: the antiderivative of
+        // sin(x)/x, x < 0, was -Si(x), sympy/sympy#4706)
+        let name: String = crate::integrals::antiderivative::symbol_name(x);
+        let y: Basic = Dummy::new(&name, &[(Predicate::positive, true)]).0;
+        let minus_x: Basic = ng(x)?;
+        return Ok(match meijerint_indefinite(&subs(e, x, &ng(&y)?)?, &y)? {
+            None => None,
+            Some((value, cond)) => Some((ng(&subs(&value, &y, &minus_x)?)?, subs(&cond, &y, &minus_x)?)),
+        });
+    }
     let mut results: Vec<ConditionalExpr> = Vec::new();
     let mut points: Vec<Basic> = find_splitting_points(e, x)?;
-    if yes(x, Predicate::extended_real)
-        && (yes(x, Predicate::extended_positive) || yes(x, Predicate::extended_negative))
-        && points.iter().any(|p| *p != zero())
-    {
+    if yes(x, Predicate::extended_real) && yes(x, Predicate::extended_positive) && points.iter().any(|p| *p != zero()) {
         // the shifts below do not keep the sign of x, which hyperexpand
         // uses (the bug: the antiderivative of sqrt(n + 1)*(n + 2), n < 0,
         // had the derivative -sqrt(n + 1)*(n + 2) on (-1, 0))

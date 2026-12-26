@@ -362,6 +362,8 @@ pub fn from_python(ob: &Bound<'_, PyAny>) -> PyResult<Basic> {
         "BesselIs" => Basic::new(Head::Function(Function::BesselIs), args()?),
         "Erfs" => Basic::new(Head::Function(Function::Erfs), args()?),
         "Eis" => Basic::new(Head::Function(Function::Eis), args()?),
+        "AiryAis" => Basic::new(Head::Function(Function::AiryAis), args()?),
+        "AiryBis" => Basic::new(Head::Function(Function::AiryBis), args()?),
         "BesselKs" => Basic::new(Head::Function(Function::BesselKs), args()?),
         "SphericalJ" => Basic::new(Head::Function(Function::SphericalJ), args()?),
         "SphericalY" => Basic::new(Head::Function(Function::SphericalY), args()?),
@@ -926,7 +928,7 @@ pub fn to_python<'py>(py: Python<'py>, e: &Basic) -> PyResult<Bound<'py, PyAny>>
                 f if sympy_extras_core::functions::special::hyperrep::is_hyperrep(*f) => "hyperrep",
                 f if sympy_extras_core::functions::special::bessel::is_bessel(*f)
                     || sympy_extras_core::functions::special::bessel::is_airy(*f)
-                    || *f == Function::MarcumQ =>
+                    || matches!(f, Function::MarcumQ | Function::AiryAis | Function::AiryBis) =>
                 {
                     "bessel"
                 }
@@ -971,7 +973,7 @@ pub fn to_python<'py>(py: Python<'py>, e: &Basic) -> PyResult<Bound<'py, PyAny>>
                 || sympy_extras_core::functions::special::hyperrep::is_hyperrep(*f)
                 || sympy_extras_core::functions::special::bessel::is_bessel(*f)
                 || sympy_extras_core::functions::special::bessel::is_airy(*f)
-                || *f == Function::MarcumQ
+                || matches!(f, Function::MarcumQ | Function::AiryAis | Function::AiryBis)
                 || sympy_extras_core::functions::special::elliptic_integrals::is_elliptic(*f)
                 || sympy_extras_core::functions::special::zeta_functions::is_zeta_function(*f)
                 || sympy_extras_core::functions::special::beta_functions::is_beta_function(*f)
