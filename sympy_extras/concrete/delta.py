@@ -1,6 +1,8 @@
 """Sums and products with Kronecker deltas (SymPy's ``deltasummation``
 and ``deltaproduct``): a delta linear in the index picks the term at its
-solution, as a ``Piecewise`` on the solution lying in the range.
+solution, as a ``Piecewise`` on the solution lying in the range; with a
+symbolic limit also minus that term when it lies in a reversed range
+(Karr's convention, as ``Sum``; not SymPy's, sympy/sympy#31252).
 
 Ported from SymPy's ``sympy.concrete.delta``. The equation of a delta in
 the index is solved natively (by
@@ -21,7 +23,7 @@ Examples
 >>> from sympy_extras.concrete.delta import deltasummation, deltaproduct
 >>> i, j, k, n = (Symbol(s, integer=True) for s in 'ijkn')
 >>> deltasummation(KroneckerDelta(i, k), (k, 0, n)), deltasummation(k*KroneckerDelta(i, k), (k, 1, 3))
-(Piecewise((1, (i >= 0) & (i <= n)), (0, True)), Piecewise((i, (i >= 1) & (i <= 3)), (0, True)))
+(Piecewise((1, (i >= 0) & (i <= n)), (-1, (i <= -1) & (i >= n + 1)), (0, True)), Piecewise((i, (i >= 1) & (i <= 3)), (0, True)))
 >>> deltaproduct(KroneckerDelta(i, k), (k, 1, n))
 KroneckerDelta(0, n) + KroneckerDelta(1, i)*KroneckerDelta(1, n)
 """
@@ -262,7 +264,7 @@ def deltaproduct(f: Expr, limit: Limits) -> Expr:
         # the sum over the position of the delta
         result = deltaproduct(newexpr, limit) + deltasummation(
             deltaproduct(newexpr, (i, a, k - 1)) * _e(delta.subs(i, k)) * deltaproduct(newexpr, (i, k + 1, b)),
-            (k, a, b))
+            (k, a, b), reversed_ranges=False)
         # (the position of the delta is a term only when it lies in the range: SymPy leaves the condition out when
         # the other terms have a delta too, sympy/sympy#31288 G1)
         return _remove_multiple_delta(result)
@@ -276,10 +278,13 @@ def deltaproduct(f: Expr, limit: Limits) -> Expr:
 
 
 # PORTED FROM SYMPY: sympy/concrete/delta.py:deltasummation
-def deltasummation(f: Expr, limit: Limits, no_piecewise: bool = False) -> Expr:
+def deltasummation(f: Expr, limit: Limits, no_piecewise: bool = False, reversed_ranges: bool = True) -> Expr:
     """The sum of ``f`` with Kronecker deltas over ``limit``: the term at the
     solution of the delta, on the condition that it lies in the range
-    (unconditional with ``no_piecewise``)."""
+    (unconditional with ``no_piecewise``). A range from ``a`` to ``b < a -
+    1`` is minus the range from ``b + 1`` to ``a - 1`` (Karr's convention,
+    as ``Sum``), unless ``reversed_ranges`` is ``False``, when it is empty
+    (the sum over the positions of a delta in :func:`deltaproduct`)."""
     from sympy_extras.functions.elementary.piecewise import piecewise, piecewise_fold
     from sympy_extras.core.logic import and_
     from sympy_extras.core.numbers import Infinity, NegativeInfinity
@@ -291,13 +296,17 @@ def deltasummation(f: Expr, limit: Limits, no_piecewise: bool = False) -> Expr:
     from .gosper import _UPoly
     from .summations import summation
     x, a, b = limit
+    # Karr's convention: the sum from a to b < a - 1 is minus the sum from
+    # b + 1 to a - 1 (docs/conventions.md, sympy/sympy#31252)
+    if reversed_ranges and _decided_true((b - a) < -1):
+        return -deltasummation(f, (x, b + 1, a - 1), no_piecewise)
     if _decided_true((b - a) < 0):
         return ZERO
     if not f.has(_kd()):
         return summation(f, limit)
     g = _expand_delta(f, x)
     if isinstance(g, Add):
-        return piecewise_fold(add(*[deltasummation(h, limit, no_piecewise) for h in g.args if isinstance(h, Expr)]))
+        return piecewise_fold(add(*[deltasummation(h, limit, no_piecewise, reversed_ranges) for h in g.args if isinstance(h, Expr)]))
     delta, expr = _extract_delta(g, x)
     if delta is None:
         return summation(f, limit)
@@ -321,7 +330,16 @@ def deltasummation(f: Expr, limit: Limits, no_piecewise: bool = False) -> Expr:
     in_range = interval(a, b).as_relational(value)
     if on_lattice is None:
         in_range = and_(in_range, contains(value - anchor, Integers))
-    cases = [(_e(expr.subs(x, value)), in_range)]
+    term = _e(expr.subs(x, value))
+    cases = [(term, in_range)]
+    if reversed_ranges and not _decided_true((b - a) >= -1):
+        # a reversed range: minus the term when the solution lies between
+        # b + 1 and a - 1 (Karr's convention; the sum of KroneckerDelta(i, 1)
+        # over (i, 2, n) was 0 at n = 0, not -1, sympy/sympy#31252)
+        reversed_range = interval(b + 1, a - 1).as_relational(value)
+        if on_lattice is None:
+            reversed_range = and_(reversed_range, contains(value - anchor, Integers))
+        cases.append((-term, reversed_range))
     # a coefficient of the index which may be zero: the delta is the same for every term there
     difference = _UPoly.of(_e(delta.args[0]) - _e(delta.args[1]), x)
     slope, rest = difference.lc(), difference.nth(0)

@@ -219,8 +219,8 @@ _STRIP_POINTS: Final[tuple[Expr, ...]] = (Rational(1, 2) + 4*I, Rational(-3, 2) 
 
 
 def _powers_of_exponentials(f: Expr, x: Symbol) -> bool:
-    """Whether ``f`` has a power ``exp(u)**v`` with ``v`` depending on ``x``
-    and not known to be an integer, or ``log(exp(u))``, with ``x`` not
+    """Whether ``f`` has a power ``exp(u)**v`` depending on ``x``, ``v`` not
+    known to be an integer (``sqrt(exp(x))``, sympy/sympy#30495), or ``log(exp(u))``, with ``x`` not
     known to be real: for a complex ``x`` they are ``exp(v*(u - 2*pi*I*k))``
     and ``u - 2*pi*I*k``, the integer ``k`` depending on the imaginary part
     of ``u``, where the algebraic methods (the structure theorem, the
@@ -228,7 +228,7 @@ def _powers_of_exponentials(f: Expr, x: Symbol) -> bool:
     if x.is_extended_real is True:
         return False
     for node in f.atoms(Pow, Log):
-        if isinstance(node, Pow) and isinstance(node.base, Exp) and node.exp.has(x) \
+        if isinstance(node, Pow) and isinstance(node.base, Exp) and node.has(x) \
                 and node.exp.is_integer is not True:
             return True
         if isinstance(node, Log) and isinstance(node.args[0], Exp) and node.has(x):

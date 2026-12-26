@@ -15,8 +15,9 @@ The resultants are computed over $\mathbb{Z}[x]$ and factored over
 $\mathbb{Z}$; the factor vanishing at the number is chosen numerically,
 with the precision doubled until one factor is far smaller than the
 others. The atoms: the rationals, $i$, the golden ratio, the tribonacci
-constant, and $\cos$, $\sin$, $\tan$, $\exp(i \pi \cdot)$ at rational
-multiples of $\pi$ (roots of $T_q(x) - (-1)^p$, the tangent polynomial of
+constant, and $\cos$, $\sin$, $\tan$, their reciprocals $\sec$, $\csc$,
+$\cot$ (reversed polynomials), $\exp(i \pi \cdot)$ at rational multiples of
+$\pi$ (roots of $T_q(x) - (-1)^p$, the tangent polynomial of
 SymPy, $x^q - (-1)^p$). The result is primitive with a positive leading
 coefficient, so it is unique.
 
@@ -142,7 +143,9 @@ def _minpoly(e: Expr) -> list[int]:
     if isinstance(e, Pow):
         return _power(e)
     from sympy_extras.functions.elementary.exponential import Exp
-    from sympy_extras.functions.elementary.trigonometric import Cos, Sin, Tan
+    from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, Sin, Tan
+    if isinstance(e, (Sec, Csc, Cot)):
+        return _reciprocal_trigonometric(e)
     if isinstance(e, Cos):
         p, q = _rational_multiple(e, e.args[0], False)
         return _choose_factor(_chebyshev_cos(p, q), e)
@@ -159,6 +162,33 @@ def _minpoly(e: Expr) -> list[int]:
         p, q = _rational_multiple(e, e.args[0], True)
         return _choose_factor([1] + [0]*(q - 1) + [-1 if p % 2 == 0 else 1], e)
     raise NotAlgebraic('%s does not seem to be an algebraic element' % e)
+
+
+def _reciprocal_trigonometric(e: Expr) -> list[int]:
+    """``sec``, ``csc`` and ``cot`` at a rational multiple of pi: the
+    reversed minimal polynomial of ``cos``, ``sin`` or ``tan`` there (that
+    of ``1/a`` is the reversal of that of ``a``), sympy/sympy#31643."""
+    from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Sec, Sin, Tan
+    argument = e.args[0]
+    p, q = _rational_multiple(e, argument, False)
+    if not isinstance(argument, Expr):
+        raise NotAlgebraic('%s does not seem to be an algebraic element' % e)
+    reciprocal: Expr
+    if isinstance(e, Cot):
+        if Fraction(p, q) % 1 == Fraction(1, 2):
+            return [1, 0]   # cot(pi/2 + k pi) = 0, where tan has a pole
+        reciprocal = Tan(argument)
+    elif isinstance(e, Sec):
+        reciprocal = Cos(argument)
+    else:
+        reciprocal = Sin(argument)
+    m = _normalised(_minpoly(reciprocal))
+    if m == [1, 0]:
+        raise ZeroDivisionError('%s is zero' % reciprocal)
+    r = m[::-1]
+    while r and r[0] == 0:
+        r = r[1:]
+    return r
 
 
 def _root_object(e: Expr) -> Optional[list[int]]:

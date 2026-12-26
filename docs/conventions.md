@@ -26,7 +26,7 @@ function (see AGENTS.md).
 | [A delta at an end of the range](#a-delta-at-an-end-of-the-range) | half of it counts | move the end |
 | [Decimals in a definite integral](#decimals-in-a-definite-integral) | integrated as the rationals written, a decimal value | `nsimplify` the result of a symbolic integral |
 | [The quadrature of a delta function](#the-quadrature-of-a-delta-function) | no value | `doit` |
-| [Powers of exponentials in antiderivatives](#powers-of-exponentials-in-antiderivatives) | checked for a complex variable | a real variable |
+| [Powers of exponentials in antiderivatives](#powers-of-exponentials-in-antiderivatives) | checked for a complex variable (and the Meijer G antiderivatives for negative parameters) | a real variable, positive parameters |
 | [The derivative with respect to `f(x)`](#the-derivative-with-respect-to-a-function) | `f(x)` is independent | none |
 | [Sums of extended real numbers](#sums-of-extended-real-numbers) | `ask` leaves them open | none |
 | [Infinite and generic symbols](#infinite-and-generic-symbols) | a plain symbol is finite, `x - x` of an infinite one `nan` | declare the symbol |
@@ -41,6 +41,7 @@ function (see AGENTS.md).
 | [Infinitely many integer solutions](#infinitely-many-integer-solutions) | families in `k, p, q` | none |
 | [The gcd with 0](#the-gcd-over-the-rationals) | not made monic | `Poly.gcd` |
 | [`expand` and `Piecewise`](#expand-and-piecewise) | branches left alone | none |
+| [The derivative of a `RootSum` with moving roots](#the-derivative-of-a-rootsum-with-moving-roots) | through the simple roots; unevaluated for repeated ones | none |
 
 ## Undefined points
 
@@ -213,11 +214,17 @@ solution is 5 at `n = 0` and 1 afterwards. The equation is not shifted to
 A sum from `m` to `n` with `n < m - 1` is minus the sum over the terms in
 between (Karr's convention, as in SymPy), so that sums over adjacent ranges
 always add up; for `n = m - 1` it is 0. A numeric upper limit which is no
-integer is taken in the closed form.
+integer is taken in the closed form. A symbolic upper limit keeps the
+reversed case: the sum of `KroneckerDelta(k, 1)` from 2 to `n` is `-1` for
+`n <= 0` (sympy/sympy#31252).
 
 ```python
 >>> summation(k, (k, 1, 0)), summation(k, (k, 5, 1))
 (0, -9)
+>>> from sympy_extras.functions import KroneckerDelta
+>>> i = Symbol("i", integer=True)
+>>> summation(KroneckerDelta(i, 1), (i, 2, Symbol("n", integer=True)))
+Piecewise((-1, n <= 0), (0, True))
 >>> from sympy_extras.core import Rational
 >>> summation(1, (k, 0, Rational(1, 2)))
 3/2
@@ -317,8 +324,16 @@ For a complex `x`, `exp(x)**x` is `exp(x*log(exp(x)))`, and `log(exp(x))` is
 `x` only for `|im(x)| < pi`. The algebraic methods take it for `x`, so an
 antiderivative of an integrand with `exp(u)**v` or `log(exp(u))` is also
 checked at complex points beyond that strip; `exp(x**2)/2` fails there for
-`x*exp(x)**x`, which is left unevaluated (sympy/sympy#13280). A variable
-declared real gets the antiderivative.
+`x*exp(x)**x`, which is left unevaluated (sympy/sympy#13280). The same holds
+for a constant non-integer power: `sqrt(exp(x))` is `-exp(x/2)` for `pi <
+im(x) < 3*pi`, so `Ei(-x/2)` is no antiderivative of `1/(x*sqrt(exp(x)))`
+for a complex `x` (sympy/sympy#30495). A variable declared real gets the
+antiderivative. In the same way `meijerint_indefinite`, whose expansions of
+the G-functions are written for a positive variable and positive
+parameters, checks its antiderivative at negative and complex points and
+with negative parameters, and returns `None` when it is wrong there
+(`erf(x**3)`, `(b + x)**(-a)`, sympy/sympy#30430); a positive variable
+or parameter gets it.
 
 ```python
 >>> from sympy_extras.core import Pow
@@ -327,6 +342,11 @@ declared real gets the antiderivative.
 Integral(x*exp(x)**x, x)
 >>> indefinite_integral(r*Pow(exp(r), r), r)
 exp(r**2)/2
+>>> from sympy_extras.functions import sqrt
+>>> indefinite_integral(1/(x*sqrt(exp(x))), x)
+Integral(1/(x*sqrt(exp(x))), x)
+>>> indefinite_integral(1/(r*sqrt(exp(r))), r)
+Ei(-r/2)
 
 ```
 
@@ -484,6 +504,30 @@ follows, and at `re(s) > 0` the term `0**(-s)` is infinite, as before.
 
 ```
 
+### Hypergeometric series with a zero denominator
+
+A lower parameter `-m` (a nonpositive integer) divides a coefficient of the
+series by zero unless an upper parameter `-n` with `n <= m` ends the series
+first. `hyperexpand` keeps such a function unevaluated: its series is
+undefined for `z != 0` (DLMF 16.2.ii) and is 1 at `z = 0`. SymPy's
+`hyperexpand` gives `oo`, which is neither; `zoo` would be wrong at
+`z = 0`. With `n = m` the series ends at its term `z**m` (SymPy's
+convention for `hyper([-1], [-1], z, evaluate=False)`, not the `exp(z)` of
+cancelling the parameters), and `evalf` agrees with `hyperexpand`
+(sympy/sympy#30708).
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.functions import hyper
+>>> from sympy_extras.simplify.hyperexpand import hyperexpand
+>>> z = Symbol('z')
+>>> hyperexpand(hyper([-2], [-1], z)), hyperexpand(hyper([-1], [-1], z))
+(hyper((-2,), (-1,), z), z + 1)
+>>> hyper([-1], [-1], z).subs(z, 2).evalf()
+3.00000000000000
+
+```
+
 ### The gamma form of `binomial`
 
 `binomial(n, k).rewrite(Gamma)` is the formula with three gamma functions,
@@ -536,6 +580,26 @@ content stays, as over the integers. `Poly.gcd` over `QQ` is monic.
 2*x
 >>> Poly(2*x, x, domain='QQ').gcd(Poly(0, x, domain='QQ')).as_expr()
 x
+
+```
+
+### The derivative of a `RootSum` with moving roots
+
+When the polynomial of a `RootSum` depends on the variable, its roots move:
+at a simple root `r` of `P(t, x)`, `r' = -P_x(r)/P_t(r)`, and the
+derivative sums `f_x - f_t P_x/P_t`. SymPy differentiates the summand only,
+which is wrong (sympy/sympy#31179). When `P` has a repeated root for every
+`x` the roots need not be differentiable, so the derivative stays
+unevaluated rather than taking a formula valid for simple roots only.
+
+```python
+>>> from sympy_extras.core import Lambda, Symbol
+>>> from sympy_extras.polys.rootoftools import RootSum
+>>> t = Symbol('t')
+>>> RootSum(t**3 + x*t + 1, Lambda(t, t**4), t).diff(x)
+4*x
+>>> RootSum((t**2 + x)**2, Lambda(t, t**4), t).diff(x)
+Derivative(RootSum((t**2 + x)**2, Lambda(t, t**4)), x)
 
 ```
 

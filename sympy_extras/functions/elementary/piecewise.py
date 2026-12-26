@@ -188,6 +188,15 @@ class Piecewise(Expr):
             c = pair.cond
             if isinstance(c, BooleanTrue):
                 return pair.expr.as_leading_term(x)
+            if x not in c.free_symbols and not isinstance(c, BooleanFalse):
+                # not SymPy's: a condition on the parameters only, undecided,
+                # keeps its case (the leading term of Piecewise((0, Ne(a,
+                # 0)), (x, True)) was that of x, sympy/sympy#30249)
+                rest = [(p.expr, p.cond) for p in self.args[self.args.index(pair) + 1:]]
+                if not rest:
+                    raise NotImplementedError('as_leading_term(%s, %s)' % (self, x))
+                return piecewise((pair.expr.as_leading_term(x), c),
+                                 (piecewise(*rest).as_leading_term(x), true))
             near = _equation_near_zero(c, x, cdir)
             if near == _UNDECIDED:
                 # not SymPy's: an equation in x and parameters which holds at x = 0 need not hold next to it

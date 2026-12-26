@@ -77,3 +77,28 @@ def test_algebraic_number_and_errors() -> None:
         minimal_polynomial_coeffs(expr_from_sympy(sympy.sqrt(sympy.Symbol('y'))))
     with pytest.raises(ZeroDivisionError):
         minimal_polynomial_coeffs(expr_from_sympy(sympy.Pow(0, -1, evaluate=False)))
+
+
+@pytest.mark.parametrize('k, q', [(1, 7), (2, 5), (3, 8), (5, 12), (1, 3), (7, 9)])
+def test_reciprocal_trigonometric_functions(k: int, q: int) -> None:
+    # sympy/sympy#31643: sec, csc and cot raised NotAlgebraic; their minimal
+    # polynomials are those of 1/cos, 1/sin and cos/sin (SymPy's oracle),
+    # and vanish at the value (mpmath)
+    import mpmath
+    a = k*sympy.pi/q
+    for f, g in ((sympy.sec, 1/sympy.cos(a)), (sympy.csc, 1/sympy.sin(a)), (sympy.cot, sympy.cos(a)/sympy.sin(a))):
+        e = f(a, evaluate=False)
+        got = minimal_polynomial_coeffs(expr_from_sympy(e))
+        assert got == _sympy_coeffs(g), e
+        value = mpmath.mpf(1)/{sympy.sec: mpmath.cos, sympy.csc: mpmath.sin, sympy.cot: mpmath.tan}[f](mpmath.pi*k/q)
+        assert abs(mpmath.polyval([mpmath.mpf(c) for c in got], value)) < mpmath.mpf(10)**-10
+
+
+def test_reciprocal_trigonometric_functions_at_poles() -> None:
+    # cot vanishes where tan has a pole; sec(pi/2) is a division by zero
+    assert minimal_polynomial_coeffs(expr_from_sympy(sympy.cot(sympy.pi/2, evaluate=False))) == [1, 0]
+    assert minimal_polynomial_coeffs(expr_from_sympy(sympy.cot(3*sympy.pi/2, evaluate=False))) == [1, 0]
+    with pytest.raises(ZeroDivisionError):
+        minimal_polynomial_coeffs(expr_from_sympy(sympy.sec(sympy.pi/2, evaluate=False)))
+    with pytest.raises(NotAlgebraic):
+        minimal_polynomial_coeffs(expr_from_sympy(sympy.sec(1, evaluate=False)))

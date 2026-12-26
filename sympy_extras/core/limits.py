@@ -371,6 +371,18 @@ class Limit(Expr):
         outside = _NESTING.depth
         try:
             _NESTING.depth = outside + 1
+            if _NESTING.depth == 1:
+                # Min and Max of real arguments with Abs: Gruntz's algorithm has no mrv set for a function of
+                # several arguments (limit(Min(x, x**2, x**3), x, 0) raised NotImplementedError, as in SymPy:
+                # sympy/sympy#30586)
+                without = _min_max_as_abs(self._expr, self._z)
+                if without is not None:
+                    through = limit(without, self._z, self._z0, self._dir)
+                    # bounds of the rewritten form are found term by term, so they can be looser than
+                    # those of the Min or Max itself (Max(0, sin(x)) at oo: AccumBounds(-1/2, 1), not
+                    # AccumBounds(0, 1)): those go to the general code below
+                    if not through.has(AccumBounds):
+                        return self if isinstance(through, Limit) or through.has(self._z) else through
             if _NESTING.depth == 1 and self._dir != '+-':
                 from sympy_extras.series.branchcuts import limit_on_cut
                 on_cut = limit_on_cut(self._expr, self._z, self._z0, self._dir)
@@ -958,6 +970,27 @@ def _rounded_parts(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[tuple[Opt
     if not rules:
         return None
     return as_expr(e._xreplace_evaluated(rules).subs(z, z0 + t if dir == '+' else z0 - t)), t
+
+
+def _min_max_as_abs(e: Expr, z: Symbol) -> Optional[Expr]:
+    """``e`` with its ``Min`` and ``Max`` which depend on ``z`` written with
+    ``Abs`` (``Min(a, b) = (a + b - Abs(a - b))/2``), valid for real
+    arguments; ``None`` when there are none or an argument is known not to
+    be real."""
+    from sympy_extras.functions.elementary.complexes import Abs
+    from sympy_extras.functions.elementary.miscellaneous import MinMaxBase
+    from .basic import preorder_traversal
+    nodes = [node for node in preorder_traversal(e) if isinstance(node, MinMaxBase) and node.has(z)]
+    if not nodes:
+        return None
+    for node in nodes:
+        for argument in node.args:
+            if not isinstance(argument, Expr) or argument.is_extended_real is False:
+                return None
+    rewritten = e.rewrite(*sorted({type(node) for node in nodes}, key=lambda c: c.__name__), Abs)
+    if not isinstance(rewritten, Expr) or rewritten.has(MinMaxBase):
+        return None
+    return rewritten
 
 
 def _finite_part(e: Expr) -> Expr:

@@ -2355,20 +2355,43 @@ def _solve_transcendental(formula: Boolean, x: Symbol, ctx: _Context) -> Optiona
     return found
 
 
+def _where_defined(found: Set, original: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
+    """``found`` met with the real ``x`` at which every relation of
+    ``original`` is defined (:func:`~sympy_extras.solvers.domainrule.
+    defined_where`), for a formula which became polynomial once expanded:
+    ``log(x) - log(2*x) + log(2)`` expands to 0, but it is undefined at
+    ``x <= 0`` over the reals (sympy/sympy#31254: the whole real line was
+    returned, and ``{-1}`` for ``log(2*x) - log(x) - log(2) + x + 1``).
+    ``None`` when the set where it is defined is not found."""
+    from sympy_extras.solvers.domainrule import defined_where
+    real = {x} | {s for s in original.free_symbols if isinstance(s, Symbol) and s.is_extended_real is True}
+    conditions: list[Boolean] = []
+    for atom in _atoms(original):
+        for c in defined_where(as_expr(atom.lhs - atom.rhs), real):
+            if c.has(x) and c not in conditions:
+                conditions.append(c)
+    if not conditions or isinstance(found, EmptySetClass):
+        return found
+    where = _solve_transcendental(and_(*conditions), x, ctx)
+    return None if where is None else intersection(found, where)
+
+
 def _solve_reduced(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
+    original = formula
     formula = _without_abs(formula, x)
     # the relations evaluated: Eq(exp(x) + 2, 0) is False for a real x
     formula = _map_atoms(formula, lambda a: _relation(a.rel_op, a.lhs, a.rhs))
     if isinstance(formula, BooleanFalse):
         return EmptySet
     if isinstance(formula, BooleanTrue):
-        return Reals
+        return _where_defined(Reals, original, x, ctx)
     if _polynomial(formula, x):
-        return in_radicals(solution_set(formula, x))
+        # (polynomial once expanded: the logarithms of log(2*x) - log(x) - log(2) + x + 1 cancel)
+        return _where_defined(in_radicals(solution_set(formula, x)), original, x, ctx)
     rational = _cleared(formula, x)
     if rational is not None and _polynomial(rational, x):
         # a rational formula (after the absolute values): 1/c > 1
-        return in_radicals(solution_set(rational, x))
+        return _where_defined(in_radicals(solution_set(rational, x)), original, x, ctx)
     reduction = polynomialize(formula, x)
     if reduction is None:
         composed = _composed(formula, x, ctx)

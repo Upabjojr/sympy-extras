@@ -347,3 +347,21 @@ def test_sympy_23494_decimal_parameters_keep_the_branch() -> None:
     value = numeric_value(expanded.subs(x, Rational(1, 2)), 60)
     assert value is not None
     assert abs(value - complex(3.19702813586035, -11.1366559936634)) < 1e-10
+
+
+def test_hyperexpand_series_with_a_pole() -> None:
+    # sympy/sympy#30708: a lower parameter -m which no upper parameter -n, n <= m, gets ahead of divides a
+    # coefficient by zero: the series is undefined (DLMF 16.2.ii), 1 at z = 0; SymPy's (and our) expansion was oo.
+    # With n = m the series ends at z**m (SymPy's convention), and its numerical value agrees
+    from sympy_extras.core import Rational, Symbol
+    from sympy_extras.core.evalf import evalf
+    from sympy_extras.functions import hyper
+    from sympy_extras.functions.special.hyper import Hyper
+    from sympy_extras.simplify.hyperexpand import hyperexpand
+    z = Symbol('z')
+    for ap, bq in (([-2], [-1]), ([1], [-1]), ([-3], [-1]), ([-2, 1], [-1, 3])):
+        assert isinstance(hyperexpand(hyper(ap, bq, z)), Hyper), (ap, bq)
+    assert hyperexpand(hyper([-1], [-1], z)) == 1 + z
+    assert hyperexpand(hyper([-1], [-2], z)) == 1 + z/2
+    assert hyperexpand(hyper([-2], [-2], z)) == 1 + z + z**2/2
+    assert evalf(hyper([-1], [-1], Rational(1, 2))) == evalf(Rational(3, 2))

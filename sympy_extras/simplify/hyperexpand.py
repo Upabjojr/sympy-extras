@@ -2223,6 +2223,20 @@ def _diverges_at_one(func: HyperFunction, z: Expr) -> bool:
     return re(add(*func.bq) - add(*func.ap)).is_nonpositive is True
 
 
+def _series_has_pole(func: HyperFunction) -> bool:
+    """Whether a coefficient of the series of ``func`` divides by zero: a
+    lower parameter is a nonpositive integer ``-m`` and no upper one is a
+    nonpositive integer ``-n`` with ``n <= m``, which would end the series
+    first (DLMF 16.2.ii: the series is then undefined). With ``n = m``
+    the series ends at its term ``z**m``, SymPy's convention
+    (``hyper([-1], [-1], z)`` is ``1 + z``)."""
+    lower = [b.p for b in func.bq if isinstance(b, Integer) and b.p <= 0]
+    if not lower:
+        return False
+    upper = [a.p for a in func.ap if isinstance(a, Integer) and a.p <= 0]
+    return all(a < max(lower) for a in upper)
+
+
 def _meijerg_at_zero(an: Sequence[Expr], aother: Sequence[Expr], bm: Sequence[Expr], bother: Sequence[Expr]
                      ) -> Optional[Expr]:
     """The value of a Meijer G-function with numerical parameters at 0, the
@@ -2307,6 +2321,11 @@ def hyperexpand(f: ExprLike, allow_hyper: bool = False, rewrite: Rewrite = 'defa
     in terms of simpler hypergeometric functions, ``place`` (``0`` or
     ``zoo``) the point around which a Meijer G-function is expanded.
 
+    A series which divides by zero (a lower parameter ``-m`` reached before
+    an upper ``-n``, ``n <= m``, ends it) is undefined and stays
+    unevaluated, not SymPy's ``oo``; with ``n = m`` it ends at its term
+    ``z**m`` (``docs/conventions.md``).
+
     Examples
     ========
 
@@ -2321,7 +2340,7 @@ def hyperexpand(f: ExprLike, allow_hyper: bool = False, rewrite: Rewrite = 'defa
     """
     from sympy_extras.core.containers import Tuple
     from sympy_extras.core.numbers import nan, oo, zoo
-    from sympy_extras.functions.special.hyper import Hyper, MeijerG, meijerg
+    from sympy_extras.functions.special.hyper import Hyper, MeijerG, hyper, meijerg
     e = to_expr(f)
 
     def tup(b: Basic) -> list[Expr]:
@@ -2332,6 +2351,9 @@ def hyperexpand(f: ExprLike, allow_hyper: bool = False, rewrite: Rewrite = 'defa
         func = HyperFunction(tup(ap), tup(bq))
         if _diverges_at_one(func, z):
             return zoo
+        if _series_has_pole(func):
+            # not SymPy's oo: the series is undefined (sympy/sympy#30708)
+            return hyper(tup(ap), tup(bq), z)
         expanded = _hyperexpand(func, z, rewrite=rewrite)
         if _branched(z, expanded):
             # (not SymPy's, which polarifies the symbols of the argument: z = x**2 is polar_lift(x)**2, on the sheet

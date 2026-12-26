@@ -104,7 +104,7 @@ from sympy_extras.functions.combinatorial.factorials import factorial
 from sympy_extras.functions.elementary.complexes import (PeriodicArgument, PrincipalBranch, Re, _unpolarify, abs_,
                                                           arg as arg_, im, polar_lift, polarify, principal_branch, re,
                                                           sign, unbranched_argument, unpolarify)
-from sympy_extras.functions.elementary.exponential import Exp, exp, exp_polar, log
+from sympy_extras.functions.elementary.exponential import Exp, Log, exp, exp_polar, log
 from sympy_extras.functions.elementary.hyperbolic import Cosh, Coth, Csch, Sech, Sinh, Tanh, cosh, sinh
 from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise, piecewise_fold
 from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, Sin, Tan, cos, sin, sinc
@@ -1883,28 +1883,83 @@ def meijerint_indefinite(f: ExprLike, x: Symbol) -> Optional[ConditionalExpr]:
     """
     e = to_expr(f)
     found = _meijerint_indefinite(e, x)
-    if found is not None and not x.is_extended_positive and _wrong_for_negative_x(found[0], e, x):
-        return None
-    return found
+    if found is None or not _wrong_somewhere(found, e, x):
+        return found
+    # the expansions write log(x) as log(x**2)/2, which is only right for
+    # re(x) > 0: x*Ci(x) - sin(x) comes as x*Ci(x) - sin(x) + x*(log(x**2)/2
+    # - log(x)), whose derivative is Ci(x) - I*pi in the second quadrant
+    rule: dict[Basic, Basic] = {}
+    for node in found[0].atoms(Log):
+        argument = node.args[0]
+        if isinstance(argument, Pow) and argument.base.has(x) and isinstance(argument.exp, Integer):
+            rule[node] = argument.exp*log(_expr(argument.base))
+    if rule:
+        repaired = (_expr(found[0].subs(rule)), found[1])
+        if not _wrong_somewhere(repaired, e, x):
+            return repaired
+    return None
 
 
 #: the negative points at which :func:`meijerint_indefinite` checks an
 #: antiderivative
 _NEGATIVE_POINTS: Final[tuple[Rational, ...]] = (Rational(-333, 64), Rational(-3, 2), Rational(-1, 3))
 
+#: the positive points at which it is checked for negative parameters
+_POSITIVE_POINTS: Final[tuple[Rational, ...]] = (Rational(1, 3), Rational(3, 2), Rational(333, 64))
 
-def _wrong_for_negative_x(F: Expr, f: Expr, x: Symbol) -> bool:
-    """Whether ``F' - f`` is clearly not zero at a point of
-    :data:`_NEGATIVE_POINTS` where ``f`` is a finite real number (the
-    parameters at small positive rational values)."""
+#: the complex points at which it is checked for an ``x`` not known real
+_COMPLEX_POINTS: Final[tuple[Expr, ...]] = (I, 1 + I, Rational(-3, 2) + 2*I/3, Rational(1, 2) - 3*I/2)
+
+
+def _parameter_values(parameters: Sequence[Symbol], negative: bool) -> Optional[dict[Symbol, Expr]]:
+    """Small rational values of ``parameters``: positive ones, or with
+    ``negative`` the opposite ones for the parameters which may be
+    negative (``None`` when none may be)."""
+    rule: dict[Symbol, Expr] = {}
+    flipped = False
+    for k, s in enumerate(parameters):
+        value: Expr = Rational(2 * k + 3, 7)
+        if negative and s.is_extended_real is not False and s.is_extended_nonnegative is not True \
+                and s.is_integer is not True:
+            value, flipped = -value, True
+        rule[s] = value
+    return rule if flipped or not negative else None
+
+
+def _wrong_somewhere(found: ConditionalExpr, f: Expr, x: Symbol) -> bool:
+    """Whether the antiderivative ``found`` of ``f`` is wrong where it
+    claims to hold: its derivative is clearly not ``f`` at a point of
+    :data:`_NEGATIVE_POINTS` (``x`` not known positive) where ``f`` is
+    real, at a point of :data:`_COMPLEX_POINTS` (``x`` not known real), or,
+    the parameters which may be negative at negative values, at a point
+    of :data:`_POSITIVE_POINTS` (the expansions of the G-functions are
+    written for a positive ``x`` and positive parameters:
+    ``x/sqrt(1 + x**2/a**2)`` for ``(a/sqrt(x**2 + a**2))**3`` is wrong
+    for ``a < 0``, ``erf(x**3)`` gets ``lowergamma(2/3, x**6)``, which is
+    wrong for a complex ``x``, sympy/sympy#30430)."""
+    F, condition = found
     parameters = sorted((s for s in (F.free_symbols | f.free_symbols) if s != x), key=lambda s: s.name)
-    rule: dict[Symbol, Expr] = {s: Rational(2 * k + 3, 7) for k, s in enumerate(parameters)}
     difference = F.diff(x) - f
-    for point in _NEGATIVE_POINTS:
+    checks: list[tuple[dict[Symbol, Expr], Expr, bool]] = []
+    for negative in (False, True):
+        rule = _parameter_values(parameters, negative)
+        if rule is None:
+            continue
+        if negative:
+            checks.extend((rule, point, True) for point in _POSITIVE_POINTS if x.is_extended_negative is not True)
+        if not x.is_extended_positive:
+            checks.extend((rule, point, True) for point in _NEGATIVE_POINTS)
+        if x.is_extended_real is not True:
+            checks.extend((rule, point, False) for point in _COMPLEX_POINTS)
+    for rule, point, real in checks:
         at = dict(rule)
         at[x] = point
+        replacements: dict[Basic, Basic] = {s: v for s, v in at.items()}
+        holds = condition.xreplace(replacements)
+        if holds is not true:
+            continue
         value = reliable_value(f, 20, at)
-        if value is None or value.has(I, nan, oo, -oo, zoo):
+        if value is None or value.has(nan, oo, -oo, zoo) or (real and value.has(I)):
             continue
         residual = reliable_value(difference, 20, at)
         if residual is None or residual.has(nan, oo, -oo, zoo):

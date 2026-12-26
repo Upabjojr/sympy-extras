@@ -34,6 +34,20 @@ def test_jacobian_and_hessian_against_sympy() -> None:
     assert _sympy_matrix(bordered) == expected
 
 
+def test_hessian_symmetric_and_differentiates_once() -> None:
+    # sympy/sympy#30186: the Hessian of a large expression was slow; the
+    # mixed partial derivatives are computed once, the matrix is symmetric
+    f = log(exp(x*y + z) + exp(y - x*z) + 1) - x*y*z
+    H = hessian(f, [x, y, z])
+    assert all(H[i, j] == H[j, i] for i in range(3) for j in range(3))
+    for i, u in enumerate([x, y, z]):
+        for j, v in enumerate([x, y, z]):
+            difference = sympy_expr(to_sympy(H[i, j] - f.diff(u).diff(v)))
+            for point in [{sx: sympy.Rational(3, 10), sy: sympy.Rational(-6, 5), sz: sympy.Rational(7, 10)},
+                          {sx: sympy.Rational(-21, 10), sy: sympy.Rational(2, 5), sz: sympy.Rational(19, 10)}]:
+                assert abs(complex(difference.subs(point).evalf(30))) < 1e-20
+
+
 def test_wronskian() -> None:
     # Abel's formula for y'' + y = 0 and y'' - 3 y' + 2 y = 0
     assert wronskian([cos(x), sin(x)], x) == 1

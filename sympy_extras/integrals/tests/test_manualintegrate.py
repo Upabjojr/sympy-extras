@@ -142,9 +142,11 @@ def test_inverse_trig() -> None:
     assert manualintegrate(asin(x), x) == x*asin(x) + sqrt(1 - x**2)
     assert manualintegrate(acos(x), x) == x*acos(x) - sqrt(1 - x**2)
     assert manualintegrate(acot(x), x) == x*acot(x) + log(x**2 + 1)/2
-    # with parameters: the generic case first, the degenerate one after
+    # with parameters: the generic case first, the degenerate ones after
+    # (SymPy's last case -1/(b*x) is zoo at b = 0, where the integral is
+    # x/a, sympy/sympy#30443)
     assert manualintegrate(1/(a + b*x**2), x) == \
-        piecewise((atan(x/sqrt(a/b))/(b*sqrt(a/b)), ne(a, 0)), (-1/(b*x), true))
+        piecewise((atan(x/sqrt(a/b))/(b*sqrt(a/b)), ne(a, 0) & ne(b, 0)), (-1/(b*x), ne(b, 0)), (x/a, true))
     for f in (x*asin(a*x), x*atan(a*x), 1/sqrt(a - b*x**2)):
         F = manualintegrate(f, x)
         assert is_antiderivative(F, f, x) is True
@@ -257,3 +259,30 @@ def test_secant_substitution_holds_where_it_says() -> None:
     # for x > 3/4
     F = manualintegrate(sqrt(16*x**2 - 9)/x, x)
     assert isinstance(F, Piecewise) and F.args[0].args[1] == (x > Rational(3, 4))
+
+
+def _at(F: Expr, values: dict[Symbol, Expr]) -> Expr:
+    return F.subs(values).doit()
+
+
+def test_sympy_30599_substitution_whose_derivative_vanishes() -> None:
+    # the antiderivative of 1/(1 + exp(n*x)) by u = exp(n*x) had no case
+    # n = 0, where du = n*exp(n*x)*dx is 0: its value there was zoo, not x/2
+    n = Symbol('n')
+    f = 1/(1 + exp(n*x))
+    F = manualintegrate(f, x)
+    assert _at(F, {n: S.Zero}) == x/2
+    assert is_antiderivative(_at(F, {n: S(3)}), f.subs(n, 3), x) is True
+    assert _at(manualintegrate(x*exp(a*x**2), x), {a: S.Zero}) == x**2/2
+
+
+def test_sympy_30443_quadratic_denominator_with_a_zero_leading_coefficient() -> None:
+    # manualintegrate(A*x/(a*x**2 + b*x + c), x) at a = b = 0, c = 3 was
+    # nan (the generic antiderivative divides by a), not x**2/6
+    A, c = Symbol('A'), Symbol('c')
+    f = A*x/(a*x**2 + b*x + c)
+    F = manualintegrate(f, x)
+    for values in ({A: S.One, a: S.Zero, b: S.Zero, c: S(3)}, {A: S.One, a: S.Zero, b: S(2), c: S(3)},
+                   {A: S.One, a: S(2), b: S.One, c: S(3)}):
+        assert is_antiderivative(_at(F, values), f.subs(values), x) is True, values
+    assert _at(F, {A: S.One, a: S.Zero, b: S.Zero, c: S(3)}) == x**2/6

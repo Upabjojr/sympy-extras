@@ -675,3 +675,19 @@ def test_square_roots_in_two_unknowns() -> None:
                 u, v = Fraction(i, 2), Fraction(j, 2)
                 point = (Rational(u.numerator, u.denominator), Rational(v.numerator, v.denominator))
                 assert member(found, point) == holds(u, v), (formula, u, v)
+
+
+def test_logarithms_cancelled_by_expansion_keep_their_domain() -> None:
+    # sympy/sympy#31254: the polynomial translation expanded log(x) - log(2*x) + log(2) to 0, so the whole
+    # real line was returned over the reals; over the complex numbers EmptySet
+    from sympy_extras.assumptions.facts import to_polynomial
+    from sympy_extras.sets.sets import complement
+    f = log(x) - log(2*x) + log(2)
+    assert to_polynomial(Eq(f, 0), {x}) is None
+    assert solve(f, x, domain=Reals) == interval(0, oo, True, True)
+    xr = Symbol('x', real=True)
+    assert solve(f.subs(x, xr), xr) == interval(0, oo, True, True)
+    assert solve(f, x) == complement(Complexes, FiniteSet(0))
+    g = log(2*x) - log(x) - log(2) + x + 1
+    assert solve(g, x, domain=Reals) == EmptySet
+    assert solve(g, x) == FiniteSet(-1)

@@ -17,6 +17,32 @@ remove public functions. Breaking changes are listed here when they happen.
   solutions are returned, and that a problem may stay unsolved even when it
   has numerical solutions.
 
+### Fixed (SymPy's recent issues, group C)
+
+- `solveset`, `solve_transcendental` and `assumptions.solve.solve` keep the
+  domain of logarithms which expanding cancels: `log(x) - log(2*x) +
+  log(2) = 0` is `Interval.open(0, oo)` over the reals (was the whole line)
+  and `Complement(Complexes, {0})` over the complex numbers (was
+  `Complexes`, and `EmptySet` from `solve`); `log(2*x) - log(x) - log(2) +
+  x + 1 = 0` has no real solution (was `{-1}`). The polynomial translation
+  of `assumptions.facts` no longer takes such a formula for a polynomial
+  (sympy/sympy#31254).
+- `RootSum.diff` differentiates the roots of a polynomial depending on the
+  variable (`RootSum(t**3 + x*t + 1, Lambda(t, t**4)).diff(x)` is `4*x`, was
+  0), unevaluated when the roots are not simple (sympy/sympy#31179).
+- `minimal_polynomial` of `sec`, `csc` and `cot` at rational multiples of
+  pi (was `NotAlgebraic`, sympy/sympy#31643).
+
+### Fixed (SymPy's recent issues, group X)
+
+- `matrices.statespace.realization` raises `ValueError` for a transfer
+  function with a zero denominator, also a floating-point one such as
+  `(s + 1)/0.0`, or another infinite value; it returned a system with
+  `D = zoo` (sympy/sympy#31826).
+- `matrices.calculus.hessian` differentiates each mixed partial derivative
+  once and returns a symmetric matrix: about half the time on large
+  expressions (sympy/sympy#30186).
+
 ### Fixed (bugs of the Python code noted by the Rust port)
 
 - `limit_seq(fibonacci(n + 1)/fibonacci(n), n)` gave accumulation bounds whose
@@ -36,6 +62,45 @@ remove public functions. Breaking changes are listed here when they happen.
 - The geometric sum formula was used with a base 0 or `zoo`: the sums of
   `zoo**k`, `zoo**(k - n)` and `0**(n - k)` over `0 <= k <= n` were 0 (they are
   `zoo`, 1 and 1); they stay unevaluated.
+
+### Fixed (SymPy's recent issues, group A)
+
+- `hyperexpand` of a hypergeometric series which divides by zero (a lower
+  parameter `-m` reached before an upper `-n`, `n <= m`, ends the series:
+  `hyper([-2], [-1], z)`) was `oo`, as in SymPy; the series is undefined
+  and stays unevaluated (sympy/sympy#30708).
+- `limit` of an expression with `Min` or `Max` raised `NotImplementedError`
+  (`limit(Min(x, x**2, x**3), x, 0)`, as in SymPy); they are written with
+  `Abs` for real arguments: 0 (sympy/sympy#30586).
+- `Product(n, (n, 1, 4)).evalf()` stayed unevaluated; a product with
+  integer bounds is multiplied factor by factor: 24.0 (sympy/sympy#30925).
+
+### Fixed (SymPy's recent issues, group B)
+
+- `indefinite_integral` checks at complex points the antiderivatives of
+  every non-integer power of an exponential of the variable:
+  `1/(x*sqrt(exp(x)))` got `Ei(-x/2)`, wrong for `pi < im(x) < 3*pi`; it is
+  now unevaluated for a complex `x` (sympy/sympy#30495, #30437).
+- `meijerint_indefinite` checks its antiderivative at complex points and
+  with negative parameters and returns `None` when it is wrong:
+  `erf(x**3)` (so `indefinite_integral(erf(x**3), x)` is now unevaluated for
+  a complex `x`), `(b + x)**(-a)`, `(a/sqrt(x**2 + a**2))**3`,
+  `1/sqrt((x - I)**2 - 1)`; `Ci(x)`, `Chi(x)` get `x*Ci(x) - sin(x)`
+  without SymPy's `x*(log(x**2)/2 - log(x))` (sympy/sympy#30430).
+- `manualintegrate`: a substitution whose derivative vanishes at a parameter
+  value gets that case (`1/(1 + exp(n*x))` at `n = 0` was `zoo`,
+  sympy/sympy#30599); a quadratic denominator whose leading coefficient may
+  be zero gets that case (`A*x/(a*x**2 + b*x + c)` at `a = b = 0` was `nan`,
+  `1/(a + b*x**2)` at `b = 0` was `zoo`, sympy/sympy#30443).
+- Kronecker delta sums keep Karr's reversed ranges with a symbolic limit:
+  `summation(KroneckerDelta(i, 1), (i, 2, n))` was 0 at `n = 0`, not -1
+  (sympy/sympy#31252).
+- `order(exp(1/n) - 1, (n, oo))` is `O(1/n, (n, oo))`, not `O(1, (n, oo))`
+  (sympy/sympy#31925); `O(n**2, (n, oo))` contains `n**(2 + 1/n)`
+  (sympy/sympy#31923).
+- The leading term of a `Piecewise` keeps a condition on the parameters only:
+  `limit(Piecewise((0, Ne(a, 0)), (x, True)), x, a)` was `a`
+  (sympy/sympy#30249).
 
 ### Fixed (SymPy's Wrong Result issues, group A)
 

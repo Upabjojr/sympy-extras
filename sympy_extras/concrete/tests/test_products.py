@@ -86,3 +86,15 @@ def test_product_of_a_linear_factor_has_a_case_where_its_closed_form_is_undefine
                     direct *= Fraction(int(factor.p), int(factor.q))
                 got = closed.subs({a: value, nn: Integer(last)})
                 assert got == Rational(direct.numerator, direct.denominator), (term, low, value, last, got)
+
+
+def test_numerical_value_of_a_product_with_integer_bounds() -> None:
+    # sympy/sympy#30925: Product(n, (n, 1, 4)).evalf() was the node; the factors are multiplied one by one
+    from sympy_extras.core import Float, Rational, oo
+    from sympy_extras.concrete.expr_with_limits import Product
+    n = Symbol('n', integer=True)
+    assert Product(n, (n, 1, 4)).evalf() == Float(24)
+    assert Product(n, (n, 1, 0)).evalf() == Float(1)
+    value = Product(1/n, (n, 1, 30)).evalf(30)
+    assert abs(value - Rational(1, 265252859812191058636308480000000).evalf(30)) < Float(1e-62)
+    assert isinstance(Product(1 + 1/n**2, (n, 1, oo)).evalf(), Product)

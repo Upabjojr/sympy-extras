@@ -75,7 +75,7 @@ from .densetools import dup_diff
 from .domains.expressiondomain import EX, ex_normal
 from .euclidtools import dup_invert
 from .polyerrors import BasePolynomialError
-from .polytools import Poly, cancel, factor
+from .polytools import Poly, cancel, factor, gcd
 
 __all__ = ['RootSum', 'root_sum']
 
@@ -600,9 +600,29 @@ class RootSum(Expr):
         return add(*[_call(self._function, r) for r in found])
 
     def _eval_derivative_node(self, s: Symbol) -> Optional[Expr]:
-        # PORTED FROM SYMPY: sympy/polys/rootoftools.py:RootSum._eval_derivative
+        """The derivative of the sum, the roots moving with ``s`` when the
+        polynomial depends on it: at a simple root of ``P(t, s)``, ``r' =
+        -P_s(r)/P_t(r)``, so the summand is ``f_s - f_t P_s/P_t`` (SymPy
+        differentiates the summand only, sympy/sympy#31179); ``None`` (an
+        unevaluated derivative) for a polynomial whose roots are not
+        simple for a generic ``s``."""
+        # PORTED FROM SYMPY: sympy/polys/rootoftools.py:RootSum._eval_derivative, with the moving roots
         var = self._function.variables[0]
-        fun = Lambda(var, as_expr(self._function.expr.diff(s)))
+        summand = self._function.expr
+        derivative = as_expr(summand.diff(s))
+        t = self._variable
+        p_s = as_expr(self._polynomial.diff(s))
+        if p_s != 0:
+            p_t = as_expr(self._polynomial.diff(t))
+            try:
+                common = gcd(self._polynomial, p_t, t)
+            except BasePolynomialError:
+                return None
+            if common.has(t):
+                return None
+            moving = as_expr(cancel(p_s/p_t)).xreplace({t: var})
+            derivative = derivative - as_expr(summand.diff(var))*as_expr(moving)
+        fun = Lambda(var, derivative)
         poly = _Polynomial(None, self.coefficients, self._variable)
         return _root_sum(poly, fun, True)
 
