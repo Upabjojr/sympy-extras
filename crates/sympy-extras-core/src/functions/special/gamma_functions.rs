@@ -859,6 +859,13 @@ pub fn incomplete_facts(f: Function, args: &[Basic]) -> FactList {
             let (x, p) = (&args[0], &args[1]);
             let Ok(y) = mul(&[int(2), x.clone()]) else { return facts };
             let Ok(p1) = sub(p, &Basic::one()) else { return facts };
+            if crate::core::expr::is_false(&y, Predicate::extended_real)
+                || crate::core::expr::is_false(&p1, Predicate::extended_real)
+            {
+                // no comparison with zoo or a non-real order (issue #78: the
+                // limits of multigamma(1/X, a) at X = 0)
+                return facts;
+            }
             let integral: bool = is_true(&y, Predicate::integer) || integer_value(&y).is_some();
             let below: bool = le(&y, &p1).ok().and_then(|r| truth(&r)) == Some(true);
             if integral && below {

@@ -74,3 +74,32 @@ def test_a_wrong_number_of_arguments_does_not_panic(rust: Any) -> None:
     for text in ('HyperRep_power1(x)', 'HyperRep_power2(x)', 'HyperRep_atanh(x, 2)', 'airyai(x, 2)', 'marcumq(x)'):
         with pytest.raises((TypeError, ValueError)):
             rc.logic_call('parse', [Symbol(text), true])
+
+
+#: texts whose calls are no expression or take sequences (issue #78)
+CALLS = ['identity_function()', 'identity_function(x)', 'jn_zeros(1, 2)', 'jn_zeros(1, 2, 3)', 'jn_zeros(x)',
+         'jn_zeros(x, 2)', 'jn_zeros(-1, 2)', 'jn_zeros(-1, 0)', 'jn_zeros(1, x)', 'exp()', 'sin(x, 2)',
+         'bspline_basis(1, 2, 3, 4)', 'bspline_basis(1, x)', 'bspline_basis_set(1, 2, 3)', 'bspline_basis_set(x)',
+         'hyper(1, 2, x)', 'hyper(x)', 'Hyper(1, 2, 3)', 'Hyper(x)', 'meijerg(1, 2, x)', 'meijerg(1, 2, 3, 4, x)',
+         'MeijerG(1)', 'piecewise()', 'piecewise(x)', 'ExprCondPair(x)', 'ExprCondPair(x, y)', 'ExprCondPair(x, 2)',
+         'polarify(x)', 'polarify(x, 2, 3, 4)', 'abs_()', 'max_()', 'Id()', 'Id(x, y)', 'LambertW(x, y, z)',
+         'lambertw(x, y, z)', 'heaviside(x, 2, 3)', 'dirac_delta()', 'root(x)', 'sqrt()', 'Abs(x, y)', 'Rem(x)', 'rem(x)', 'rf(x)', 'ff(x, y, z)',
+         'RisingFactorial(x)', 'FallingFactorial(x, y, z)', '_erfs()', 'log(x, 2, 3)']
+
+
+def _error_of(f: Any) -> str:
+    try:
+        return str(f())
+    except Exception as error:
+        unsupported = 'ParseUnsupported' in type(error).__name__ + str(error)
+        return 'ParseUnsupported' if unsupported else type(error).__name__
+
+
+@pytest.mark.parametrize("evaluate", [True, False])
+def test_wrong_number_of_arguments_of_issue_78(rust: Any, evaluate: bool) -> None:
+    from sympy_extras.core import Symbol, false, true
+    from sympy_extras.core.parsing import parse
+    rc = load("sympy_extras_rs.core")
+    for text in CALLS:
+        got = _error_of(lambda: rc.logic_call('parse', [Symbol(text), true if evaluate else false]))
+        assert got == _error_of(lambda: parse(text, evaluate)), (text, evaluate)

@@ -1031,7 +1031,44 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// The function `name` at `args`: `ParseUnsupported` for a wrong number of
+    /// arguments (`sin(x, 2)`, issue #78).
     fn function(&self, name: &str, args: Vec<Basic>) -> PolyResult<Basic> {
+        // the callables of any number of arguments (`*args`): the TypeError or
+        // the ValueError is raised inside them, and escapes
+        const ANY_NUMBER: [&str; 12] = [
+            "Abs",
+            "RisingFactorial",
+            "FallingFactorial",
+            "Rem",
+            "_erfs",
+            "DiracDelta",
+            "Heaviside",
+            "LambertW",
+            "Id",
+            "_besseli",
+            "_besselk",
+            "_eis",
+        ];
+        let given: usize = args.len();
+        self.function_at(name, args).map_err(|error| {
+            if crate::functions::is_wrong_number_of_arguments(&error) && !ANY_NUMBER.contains(&name) {
+                self.wrong_number(name, given)
+            } else {
+                error
+            }
+        })
+    }
+
+    fn wrong_number(&self, name: &str, given: usize) -> PolyError {
+        unsupported(format!("{} with {} arguments in {:?}", name, given, self.text))
+    }
+
+    fn no_expression(&self) -> PolyError {
+        unsupported(format!("{:?} is not an expression", self.text))
+    }
+
+    fn function_at(&self, name: &str, args: Vec<Basic>) -> PolyResult<Basic> {
         if name == "Rational" || name == "Integer" {
             let bound: usize = if name == "Rational" { 2 } else { 1 };
             let integers: Option<Vec<Int>> = args
@@ -1173,24 +1210,48 @@ impl<'a> Parser<'a> {
             ("unbranched_argument", [z]) => polar::unbranched_argument(z)?,
             ("unpolarify", [e]) => polar::unpolarify(e, false)?,
             // (the pair of polarify is no expression)
-            ("polarify", [_]) => return Err(unsupported(format!("{:?} is not an expression", self.text))),
+            ("polarify", [_]) => return Err(self.no_expression()),
             ("E1" | "Id" | "piecewise_fold" | "polarify" | "unbranched_argument" | "unpolarify", _) => {
                 return Err(wrong(1, 1))
             }
             ("ff" | "rf" | "chebyshevt_root" | "chebyshevu_root", _) => return Err(wrong(2, 2)),
             ("dirac_delta", _) => return Err(wrong(1, 2)),
             ("Ynm_c" | "jacobi_normalized", _) => return Err(wrong(4, 4)),
+            ("identity_function", []) => return Err(self.no_expression()),
+            ("identity_function", _) => return Err(self.wrong_number(name, args.len())),
+            // the list of zeros is no expression
+            ("jn_zeros", [n, k] | [n, k, _]) if n.as_rational().is_some() && k.as_rational().is_some() => {
+                let negative = |e: &Basic| e.as_rational().is_some_and(|v| v.to_int().value() < Int::ZERO);
+                let some: bool = k.as_rational().is_some_and(|v| v.to_int().value() > Int::ZERO);
+                return Err(if some && negative(n) {
+                    crate::error::value_error("v cannot be negative".to_string())
+                } else {
+                    self.no_expression()
+                });
+            }
+            ("ExprCondPair", [_, c]) if c.is_symbol() => return Err(self.no_expression()),
             // these take sequences or give no expression: the call of
             // expressions is a TypeError
             (
                 "hyper" | "Hyper" | "meijerg" | "MeijerG" | "Piecewise" | "piecewise" | "ExprCondPair"
-                | "bspline_basis" | "bspline_basis_set" | "jn_zeros" | "identity_function",
+                | "bspline_basis" | "bspline_basis_set" | "jn_zeros",
                 _,
             ) => {
+                let accepted: bool = match name {
+                    "hyper" | "Hyper" | "bspline_basis_set" => args.len() == 3,
+                    "meijerg" | "MeijerG" => args.len() == 5,
+                    "bspline_basis" => args.len() == 4,
+                    "ExprCondPair" => args.len() == 2,
+                    "jn_zeros" => args.len() == 2 || args.len() == 3,
+                    _ => true,
+                };
+                if !accepted {
+                    return Err(self.wrong_number(name, args.len()));
+                }
                 return Err(PolyError::Type(format!(
                     "{} does not take the expressions of {:?}",
                     name, self.text
-                )))
+                )));
             }
             ("transpose", [x]) if !self.evaluate => {
                 Basic::new(Head::Function(super::basic::Function::Transpose), vec![x.clone()])
@@ -1207,7 +1268,14 @@ impl<'a> Parser<'a> {
             ("real_root", [x]) => miscellaneous::real_root(x, None)?,
             ("real_root", [x, n]) => miscellaneous::real_root(x, Some(n))?,
             ("transpose" | "adjoint", _) => return Err(wrong(1, 1)),
-            ("Rem" | "rem", _) => return Err(wrong(2, 2)),
+            ("Rem", _) => {
+                return Err(crate::error::value_error(if args.len() > 2 {
+                    "too many values to unpack (expected 2)".to_string()
+                } else {
+                    format!("not enough values to unpack (expected 2, got {})", args.len())
+                }))
+            }
+            ("rem", _) => return Err(wrong(2, 2)),
             ("real_root", _) => return Err(wrong(1, 2)),
             _ => return Ok(None),
         }))

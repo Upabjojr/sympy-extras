@@ -278,13 +278,21 @@ pub fn bernoulli_table(n: usize) -> Vec<Rat> {
     table
 }
 
+/// The bits of the table of all the partition numbers up to `p(n)`, of
+/// `3.7*sqrt(n)` bits.
+fn partition_table(n: u64) -> f64 {
+    2.5 * (n as f64).powf(1.5) + 200.0 * n as f64
+}
+
+/// Whether the table of [`partitions`] is small enough (`_partitions_fit`):
+/// `partition(n)` above it stays unevaluated.
+pub fn partitions_fit(n: u64) -> bool {
+    partition_table(n) <= LARGEST_RESULT
+}
+
 /// The number of partitions of `n` by Euler's pentagonal recurrence.
 pub fn partitions(n: u64) -> PolyResult<Int> {
-    // (the table of all the numbers up to p(n), of 3.7*sqrt(n) bits)
-    check_result(
-        2.5 * (n as f64).powf(1.5) + 200.0 * n as f64,
-        "the partitions of a huge integer",
-    )?;
+    check_result(partition_table(n), "the partitions of a huge integer")?;
     let n: usize = n as usize;
     let mut p: Vec<Int> = Vec::with_capacity(n + 1);
     p.push(Int::ONE);

@@ -314,7 +314,14 @@ fn order_inner(expr: &Basic, given: &[(Basic, Basic)], explicit: bool) -> R {
                                     Err(PolyError::Pole(_)) => a.clone(),
                                     Err(e) => return Err(e),
                                 };
-                                orders.push(if !args.contains(&lt) {
+                                let free = lt.free_symbols();
+                                orders.push(if !args.iter().any(|v| free.contains(v)) {
+                                    // a factor free of the variables is O(1): an
+                                    // order term in its own symbols may be 0
+                                    // (Subs(Derivative(chebyshevt(xi, a), xi), xi, 0)
+                                    // at a = 0, issue #78)
+                                    order(&Basic::one(), &pts)?
+                                } else if !args.contains(&lt) {
                                     order(&lt, &[])?
                                 } else {
                                     order(&lt, &pts)?

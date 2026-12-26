@@ -422,8 +422,12 @@ fn partition_eval(n: &Basic) -> PolyResult<Basic> {
     if is_true(n, Predicate::zero) || *n == Basic::one() {
         return Ok(Basic::one());
     }
-    if let Some(k) = as_int(n) {
-        return Ok(big(super::exact::partitions(index(k)?)?));
+    if let Some(k) = as_int(n)
+        .map(index)
+        .transpose()?
+        .filter(|k| super::exact::partitions_fit(*k))
+    {
+        return Ok(big(super::exact::partitions(k)?));
     }
     Ok(node(Function::Partition, vec![n.clone()]))
 }

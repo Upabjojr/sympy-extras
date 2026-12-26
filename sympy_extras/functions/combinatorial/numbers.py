@@ -409,7 +409,8 @@ def _partitions_fit(n: int) -> bool:
     """Whether the table of the partition numbers up to ``n`` (``n``
     numbers of about ``3.7*sqrt(n)`` bits, by the Rust port's estimate)
     fits :data:`_LARGEST_PARTITION_TABLE`."""
-    return 2.5*float(n)**1.5 + 200.0*n <= _LARGEST_PARTITION_TABLE
+    # (a negative n has no table; float(n) of a huge n raises OverflowError)
+    return n <= 0 or (n < 10**9 and 2.5*float(n)**1.5 + 200.0*n <= _LARGEST_PARTITION_TABLE)
 
 
 def _partitions(n: int) -> int:

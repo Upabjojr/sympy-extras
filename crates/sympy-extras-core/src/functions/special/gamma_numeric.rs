@@ -436,9 +436,10 @@ pub fn polylog_series(s: &Complex, z: &Complex, prec: usize) -> Option<Complex> 
     Some(finish(&total, prec, real))
 }
 
-/// `zeta(s, -m)` for an integer `m >= 0` as mpmath extends the sum: the
-/// terms `(-j)**(-s)` on the principal branch, and the term of `0`: zero
-/// for `re(-s) > 0`, one for `re(-s) = 0`, a pole otherwise.
+/// `zeta(s, -m)` for an integer `m >= 0` (`_mp_hurwitz`): the terms
+/// `(-j)**(-s)` on the principal branch, and the term of `0`: zero for
+/// `re(-s) > 0` (the limit from the right in `a`), one for `re(-s) = 0`, a
+/// pole otherwise.
 fn hurwitz_at_nonpositive_integer(s: &Complex, a: &Complex, prec: usize) -> Option<Complex> {
     let (sr, si) = parts(s);
     if sr > Real::ZERO {
@@ -446,8 +447,8 @@ fn hurwitz_at_nonpositive_integer(s: &Complex, a: &Complex, prec: usize) -> Opti
     }
     let wp: usize = prec + 40;
     let m: i64 = (-parts(a).0).to_int().value().try_into().ok()?;
-    if m > 0 && si != Real::ZERO {
-        // mpmath's fast sum for a complex s takes the log of a negative
+    if m > 0 && sr == Real::ZERO && si != Real::ZERO {
+        // mpmath's fast sum for an imaginary s takes the log of a negative
         // integer there (ComplexResult): no value
         return None;
     }

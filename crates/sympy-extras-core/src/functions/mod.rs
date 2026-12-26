@@ -493,6 +493,18 @@ pub fn wrong_number_of_arguments(name: &str, bounds: (usize, usize), given: usiz
     })
 }
 
+/// Whether `error` is that of a wrong number of arguments
+/// ([`wrong_number_of_arguments`] and the `ValueError` of `arity_error`).
+pub fn is_wrong_number_of_arguments(error: &crate::error::PolyError) -> bool {
+    match error {
+        crate::error::PolyError::Type(m) => {
+            m.contains("() missing ") || (m.contains("() takes ") && m.contains(" positional argument"))
+        }
+        crate::error::PolyError::Value(m) => m.contains(" values to unpack (expected "),
+        _ => false,
+    }
+}
+
 /// The error of `f` applied to `args`, a number of them which it does not
 /// take: a `TypeError`, or the `ValueError` of the classes whose `eval`
 /// unpacks its arguments first.

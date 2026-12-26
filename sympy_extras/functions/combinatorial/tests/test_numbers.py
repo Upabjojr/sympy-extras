@@ -119,8 +119,10 @@ def test_partition_of_a_huge_integer_of_issue_78() -> None:
     # OverflowError: they stay unevaluated, as in the Rust port
     from sympy_extras.functions.combinatorial.numbers import Partition, _partitions_fit, partition
     assert partition(Integer(100)) == 190569292
-    for n in [10**7, 10**12, 10**30]:
+    for n in [10**7, 10**12, 10**30, 10**400]:
         e = partition(Integer(n))
         assert isinstance(e, Partition)
         assert e.evalf() == e
     assert _partitions_fit(850000) and not _partitions_fit(860000)
+    # the value of the unevaluated node at a negative integer
+    assert float(Partition(Integer(-5)).evalf()) == 0
