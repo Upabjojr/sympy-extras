@@ -442,7 +442,8 @@ def _value_of_sums(e: Expr, prec: int) -> Optional[mpmath.mpc]:
     ``evalf_add`` does (``lowergamma(77/2, 6)``, a difference of two
     numbers equal to 18 digits, had 5 right digits of 15: sympy/sympy#31275
     V102). A sum which is zero at the working precision is tried once
-    more, at the largest precision.
+    more, at the largest precision, and a sum still short of bits there
+    once more at twice that precision.
 
     The bits lost are counted for this evaluation alone and the count of
     the evaluation around it (a rule of a function which evaluates a
@@ -455,13 +456,26 @@ def _value_of_sums(e: Expr, prec: int) -> Optional[mpmath.mpc]:
     base = working + max(4*prec, 256)
     limit = base
     value: Optional[mpmath.mpc] = None
+    extended = False
     try:
-        for _ in range(4):
+        for _ in range(5):
             state.bits, state.top = 0, 0
             value = numeric_value(e, working)
             lost = state.bits
-            if value is None or lost <= working - prec - _GUARD_BITS//2 or working >= limit:
+            if value is None or lost <= working - prec - _GUARD_BITS//2:
                 break
+            if working >= limit:
+                doubled = min(2*limit, base + _TOP_BITS)
+                if extended or doubled <= limit:
+                    break
+                # still short of bits at the limit: once more at twice the
+                # precision (1 - erf(15), 7.2e-100 under terms of size 1, was
+                # 9.1e-100 at the 329 bits of the limit, and the exact value
+                # of the integral of sympy/sympy#14637, 4.545e-102, was
+                # 4.535e-102: the difference rounded to 0 there)
+                extended = True
+                limit = working = doubled
+                continue
             # terms of a size 2**top which cancel: the result may be of a
             # size 1 under them, the bits above 1 come on top of the usual
             # limit (erf(x).rewrite(fresnels) at 24 + 9*I/5, terms of 10**248

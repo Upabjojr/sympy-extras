@@ -1626,3 +1626,17 @@ def test_expand_log_of_nodes_with_negative_integers() -> None:
         value = complex(mpmath.log(a)/mpmath.log(b))
         assert abs(complex(expand_log(quotient).evalf()) - value) < 1e-12
     assert abs(complex(expand_log(Log(Integer(-2)), factor=True).evalf()) - complex(mpmath.log(-2))) < 1e-12
+
+
+def test_sympy_14637_evalf_of_a_deep_cancellation() -> None:
+    # (1 - erf(15)).evalf() was 9.14e-100 for 7.21e-100: the working
+    # precision stopped at 329 bits, where the difference rounds to 0
+    import mpmath
+    from sympy_extras.core import Integer
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions import erf
+    value = (1 - erf(Integer(15))).evalf()
+    z = numeric_value(value, 80)
+    with mpmath.workdps(30):
+        expected = mpmath.erfc(15)
+    assert z is not None and abs(z - expected) < expected * mpmath.mpf(10)**-13
