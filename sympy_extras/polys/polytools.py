@@ -1499,11 +1499,17 @@ class Poly:
             return Integer(0)
         k = len(self._gens)
         names = _internal_names(k, len(self._domain.params))
-        value = _resultant_first(self._rep, self._rep.diff(0), names, self._domain.integral or self._den is not None)
-        lc = self._rep.ring.from_dict({(0,) + m[1:]: c for m, c in self._rep.terms.items() if m[0] == n})
-        value = value.exquo(lc)
-        if (n * (n - 1) // 2) % 2:
-            value = -value
+        if len(names) > 1 and n <= _GENERIC_DISCRIMINANT_DEGREE:
+            # the coefficients are polynomials: the generic discriminant
+            # with the coefficients put in (sympy/sympy#30517)
+            value = _discriminant_by_substitution(self._rep, n)
+        else:
+            value = _resultant_first(self._rep, self._rep.diff(0), names,
+                                     self._domain.integral or self._den is not None)
+            lc = self._rep.ring.from_dict({(0,) + m[1:]: c for m, c in self._rep.terms.items() if m[0] == n})
+            value = value.exquo(lc)
+            if (n * (n - 1) // 2) % 2:
+                value = -value
         return self._after_first_gen(value, None if self._den is None else self._den ** (2 * n - 2))
 
     # PORTED FROM SYMPY: sympy/polys/sqfreetools.py:dup_sqf_list, dmp_sqf_list
@@ -1715,6 +1721,70 @@ def _resultant_first(f: PolyElement[Fraction], g: PolyElement[Fraction], names: 
     rq = euclidtools.dup_prs_resultant(RQ.to_univariate(RQ.ring.from_dict(f.terms), inner_q),
                                    RQ.to_univariate(RQ.ring.from_dict(g.terms), inner_q), inner_q)
     return f.ring.from_dict({(0,) + m: c for m, c in rq.terms.items()})
+
+
+# The degree up to which a discriminant over a polynomial ring is the
+# generic one with the coefficients put in: its number of terms grows as
+# 2, 5, 16, 59, 246 for the degrees 2 to 6.
+_GENERIC_DISCRIMINANT_DEGREE: Final = 5
+_generic_discriminants: dict[int, dict[Monomial, int]] = {}
+
+
+def _generic_discriminant(n: int) -> dict[Monomial, int]:
+    """The discriminant of ``a_0 + a_1 t + ... + a_n t**n`` as terms in
+    ``a_0, ..., a_n`` (integer coefficients)."""
+    known = _generic_discriminants.get(n)
+    if known is not None:
+        return known
+    names = ['t'] + ['a%d' % i for i in range(n + 1)]
+    ring = PolyRing(QQ, names)
+    f = ring.from_dict({(i,) + tuple(1 if j == i else 0 for j in range(n + 1)): Fraction(1) for i in range(n + 1)})
+    value = _resultant_first(f, f.diff(0), names, True)
+    value = value.exquo(ring.from_dict({(0,) + tuple(1 if j == n else 0 for j in range(n + 1)): Fraction(1)}))
+    sign = -1 if (n * (n - 1) // 2) % 2 else 1
+    terms = {m[1:]: sign * int(c) for m, c in value.terms.items()}
+    _generic_discriminants[n] = terms
+    return terms
+
+
+def _discriminant_by_substitution(f: PolyElement[Fraction], n: int) -> PolyElement[Fraction]:
+    """The discriminant in the first variable of ``f`` (of degree ``n``
+    in it), as a polynomial of the ring constant in that variable: the
+    generic discriminant (:func:`_generic_discriminant`) evaluated at the
+    coefficients. The subresultant sequence multiplies the coefficients
+    by each other again at every pseudo-division, where the generic
+    formula forms each product once (sympy/sympy#30517). The terms which
+    contain a zero coefficient are skipped."""
+    ring = f.ring
+    grouped: dict[int, dict[Monomial, Fraction]] = {}
+    for m, c in f.terms.items():
+        grouped.setdefault(m[0], {})[(0,) + m[1:]] = c
+    coefficients = [ring.from_dict(grouped[i]) if i in grouped else ring.zero for i in range(n + 1)]
+    powers: dict[tuple[int, int], PolyElement[Fraction]] = {}
+
+    def power(i: int, e: int) -> PolyElement[Fraction]:
+        known = powers.get((i, e))
+        if known is None:
+            known = coefficients[i] if e == 1 else power(i, e - 1) * coefficients[i]
+            powers[(i, e)] = known
+        return known
+
+    result: dict[Monomial, Fraction] = {}
+    for m, k in _generic_discriminant(n).items():
+        if any(e and not coefficients[i].terms for i, e in enumerate(m)):
+            continue
+        # the largest factors last: the partial products stay small
+        factors = sorted(((i, e) for i, e in enumerate(m) if e), key=lambda ie: len(power(*ie).terms))
+        product = ring.ground(Fraction(k))
+        for i, e in factors:
+            product = product * power(i, e)
+        for mono, v in product.terms.items():
+            s = result.get(mono, Fraction(0)) + v
+            if s:
+                result[mono] = s
+            else:
+                del result[mono]
+    return ring.from_dict(result)
 
 
 def _print_coefficient(c: Expr) -> str:

@@ -64,12 +64,13 @@ from sympy_extras.core.function import Application, AppliedUndef, Derivative, La
 from sympy_extras.core.limits import Limit
 from sympy_extras.core.logic import ITE, And, BooleanAtom, Equivalent, Implies, Not, Or, Xor, false, true
 from sympy_extras.core.mod import Mod
-from sympy_extras.core.mul import Mul, neg
+from sympy_extras.core.mul import Mul, mul, neg
 from sympy_extras.core.numbers import (AlgebraicNumber, CatalanType, ComplexInfinity, EulerGammaType, Exp1, Float,
     GoldenRatioType, ImaginaryUnit, Infinity, Integer, NaN, NegativeInfinity, Number, Pi, Rational,
     TribonacciConstantType, fraction_to_mpf, number_from_fraction)
 from sympy_extras.core.order import Order
 from sympy_extras.core.power import Pow
+from sympy_extras.core.power import pow as power
 from sympy_extras.core.printing import check_print_order, printed_factors, printed_terms
 from sympy_extras.core.relational import Relational
 from sympy_extras.core.sorting import default_sort_key
@@ -77,6 +78,7 @@ from sympy_extras.core.symbol import Symbol
 from sympy_extras.functions.elementary.exponential import Exp
 from sympy_extras.matrices.dense import ExprMatrix
 from sympy_extras.polys.polytools import Poly
+from sympy_extras.polys.domains.sparsefractionfield import SparseFracElement
 from sympy_extras.polys.rings import PolyElement
 
 from ._latex_names import escape_name, escape_text, name_latex, operator_name, split_super_sub, text, translate
@@ -90,7 +92,8 @@ Ctx = Context[str]
 Res = Result[str]
 
 #: what :func:`latex` prints
-LatexInput = Union[Basic, ExprMatrix, Poly, PolyElement[int], PolyElement[Fraction], bool, int, float, Fraction, str, None, Sequence['LatexInput'],
+LatexInput = Union[Basic, ExprMatrix, Poly, PolyElement[int], PolyElement[Fraction],
+                   SparseFracElement[int], SparseFracElement[Fraction], bool, int, float, Fraction, str, None, Sequence['LatexInput'],
                    AbstractSet['LatexInput'], Mapping[Basic, 'LatexInput']]
 
 _MODES = ('plain', 'inline', 'equation', 'equation*')
@@ -376,6 +379,9 @@ def _python_value(p: LatexPrinter, e: LatexInput, ctx: Ctx) -> Res:
     if isinstance(e, PolyElement):
         # (an element of a ring, which is iterable: it was a list of monomials and coefficients)
         return p.rule(e.to_expr(), ctx)
+    if isinstance(e, SparseFracElement):
+        # (an element of a fraction field: a TypeError before, sympy/sympy#30844 LP21a)
+        return p.rule(_fraction_expr(e), ctx)
     if isinstance(e, Basic):
         return p.rule(e, ctx)
     if isinstance(e, Mapping):
@@ -388,6 +394,15 @@ def _python_value(p: LatexPrinter, e: LatexInput, ctx: Ctx) -> Res:
     if isinstance(e, tuple):
         return _tuple(p, e, ctx)
     return Result(r'\left[ %s\right]' % p.join(e, ctx, p.comma + r' \  '), Binding.ATOM)
+
+
+def _fraction_expr(e: Union[SparseFracElement[int], SparseFracElement[Fraction]]) -> Expr:
+    """``numer/denom`` of an element of a fraction field, unevaluated
+    beyond the core's own rules."""
+    numer = e.numer.to_expr()
+    if not e.denom.terms or e.denom.to_expr() == 1:
+        return numer
+    return mul(numer, power(e.denom.to_expr(), Integer(-1)))
 
 
 def _element_key(e: LatexInput) -> tuple[int, str]:

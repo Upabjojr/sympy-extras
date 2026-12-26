@@ -45,6 +45,8 @@ from sympy_extras.core.numbers import Rational
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.matrices.dense import ExprMatrix
 from sympy_extras.polys.polytools import Poly
+from sympy_extras.polys.domains.sparsefractionfield import SparseFracElement
+from sympy_extras.polys.rings import PolyElement
 
 from .latex import LatexInput, LatexPrinter, LatexSettings
 from .pretty.engine import PrettySettings
@@ -129,7 +131,8 @@ def pretty_printer() -> Optional[PrettyPrinter]:
 
 def _printable(obj: LatexInput) -> Printable:
     """What the LaTeX printer prints as what the pretty printer prints."""
-    if obj is None or isinstance(obj, (Basic, ExprMatrix, Poly, bool, int, float, str)):
+    if obj is None or isinstance(obj, (Basic, ExprMatrix, Poly, PolyElement, SparseFracElement, bool, int, float, str)):
+        # (the elements of rings and fields are iterable, but no containers)
         return obj
     if isinstance(obj, Fraction):
         return Rational(obj.numerator, obj.denominator)

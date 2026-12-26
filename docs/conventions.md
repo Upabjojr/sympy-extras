@@ -350,6 +350,41 @@ Ei(-r/2)
 
 ```
 
+### The condition number of a singular matrix
+
+`ExprMatrix.condition_number()` is the largest singular value over the
+smallest, and `oo` when the smallest is zero: the bound it stands for is
+infinite. SymPy divides and gives `zoo` (or `nan` for the zero matrix). The
+extreme singular values of a matrix of numbers are chosen by their numerical
+order, SymPy's `Max` and `Min` of the radicals raise `ValueError`
+(sympy/sympy#31979). The norms of order `-1` and `-oo` of a matrix are no
+norms and raise `ValueError`, as in SymPy.
+
+```python
+>>> M = ExprMatrix.from_rows([[1, 2], [2, 4]])
+>>> M.condition_number(), M.norm(-2), M.norm(2)
+(oo, 0, 5)
+
+```
+
+### High derivatives of `exp(P)`
+
+A derivative of order 3 or more of `exp(P)`, `P` a polynomial of degree 2 at
+least in the variable, is `Q*exp(P)` with `Q` expanded: it comes from the
+recurrence `Q' + Q*P'` on polynomials, which is fast at high orders
+(sympy/sympy#31330: the 60th derivative of `exp(x**3 - 2*x)` took 4 s). The
+orders 1 and 2 keep the shape of the chain rule, as before; the alternative,
+`Q*exp(P)` at every order, would have changed the shape of the first two
+derivatives that much code compares.
+
+```python
+>>> from sympy_extras.core import diff
+>>> from sympy_extras.functions import exp
+>>> diff(exp(x**3), x, 2), diff(exp(x**3), x, 3)
+(9*x**4*exp(x**3) + 6*x*exp(x**3), (27*x**6 + 54*x**3 + 6)*exp(x**3))
+
+```
+
 ### The derivative with respect to a function
 
 `diff(e, f(x))` takes `f(x)` as an independent variable, as in the calculus

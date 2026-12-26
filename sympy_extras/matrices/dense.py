@@ -312,6 +312,18 @@ class ExprMatrix:
         from .svd import singular_values
         return singular_values(self)
 
+    def norm(self, ord: Union[ExprLike, str, None] = None) -> Expr:
+        """The norm of order ``ord`` (:func:`sympy_extras.matrices.norms.norm`):
+        Frobenius by default, ``1``, ``2``, ``-2``, ``oo`` for a matrix."""
+        from .norms import norm
+        return norm(self, ord)
+
+    def condition_number(self) -> Expr:
+        """The largest singular value over the smallest, ``oo`` for a
+        singular matrix (:func:`sympy_extras.matrices.norms.condition_number`)."""
+        from .norms import condition_number
+        return condition_number(self)
+
     def svd(self) -> tuple[ExprMatrix, ExprMatrix, ExprMatrix]:
         """The compact singular value decomposition ``(U, S, V)`` with
         ``self = U * S * V.transpose()``."""

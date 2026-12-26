@@ -17,6 +17,32 @@ remove public functions. Breaking changes are listed here when they happen.
   solutions are returned, and that a problem may stay unsolved even when it
   has numerical solutions.
 
+### Fixed (open bugs, group D)
+
+- `Poly.discriminant` over a polynomial ring, for degrees up to 5, is the
+  generic discriminant with the coefficients put in: a cubic in `w` over
+  `ZZ[x, y, z]` with 64-term coefficients takes 0.7 s (more than 5 min
+  before), a quadratic 0.03 s (4.6 s) (sympy/sympy#30517).
+- `diff(exp(P), x, n)`, `P` a polynomial of degree 2 or more, `n >= 3`, comes
+  from a recurrence on polynomials as `Q*exp(P)` with `Q` expanded: the 60th
+  derivative of `exp(x**3 - 2*x)` takes 0.03 s (4 s) (sympy/sympy#31330;
+  docs/conventions.md).
+- `minimal_polynomial` of sums, products and powers of angles at rational
+  multiples of pi (with `i`, the golden ratio and square roots of
+  rationals) computes in the cyclotomic field
+  (`polys.numberfields.cyclotomic`): the five zero tests of
+  sympy/sympy#31643 take milliseconds each (minutes before).
+- `ExprMatrix.norm(ord)` (Frobenius, 1, 2, -2, oo for matrices; the vector
+  norms) and `ExprMatrix.condition_number()` (`matrices.norms`): the extreme
+  singular values of a matrix of numbers by their numerical order, `oo` for
+  a singular matrix (sympy/sympy#31979; docs/conventions.md).
+- `latex` and `pretty` print an element of a sparse fraction field as a
+  fraction (`\frac{x}{y - 1}`; a `TypeError` before), and the interactive
+  printers no longer take an element of a ring or of a fraction field for a
+  list of monomials (sympy/sympy#30844 LP21).
+- sympy/sympy#30609 (the lex Gröbner basis over `QQ(b, c)`) was already fast
+  here (F4, and grevlex + FGLM in `Ideal`): a regression test pins it.
+
 ### Fixed (SymPy's recent issues, group C)
 
 - `solveset`, `solve_transcendental` and `assumptions.solve.solve` keep the
