@@ -15,6 +15,8 @@ function (see AGENTS.md).
 | [A disjunction with an undefined part, in `simplify`](#simplify-reads-each-relation-on-its-own) | each relation on its own | `solve` |
 | [Isolated values of the parameters](#isolated-values-of-the-parameters) | cases in the answer | `special_values=False` (`indefinite_integral`) |
 | [Parameters in limits](#limits-are-generic) | generic value | `cases=True` |
+| [Limits of functions growing faster than their argument](#limits-of-functions-of-unknown-growth) | unevaluated | none |
+| [Order terms at another point, in `gruntz`](#limits-of-functions-of-unknown-growth) | `NotImplementedError` | none |
 | [Parameters in matrices](#matrices-are-generic) | generic value | `parametric_cases` |
 | [First values of a recurrence](#the-first-values-of-a-recurrence) | free | none |
 | [Satisfiable with nothing to assign](#satisfiable-with-nothing-to-assign) | `True` | none |
@@ -145,6 +147,39 @@ integral, sum and series built on them. `cases=True` adds them
 >>> from sympy_extras.core.limits import limit
 >>> limit(x/(x + b), x, 0), limit(x/(x + b), x, 0, cases=True)
 (0, Piecewise((1, Eq(b, 0)), (0, True)))
+
+```
+
+### Limits of functions of unknown growth
+
+Gruntz's algorithm compares the growth of the parts of an expression. SymPy's
+version puts every function in the growth class of its argument. That is
+wrong for `bernoulli`, `euler`, `bell`, `genocchi`, `andre`, `partition`,
+`motzkin`, `tribonacci`, `lucas` and `subfactorial`: they grow faster than
+any power of their argument. Here, when the argument of one of these goes to
+an infinity, the limit stays unevaluated. SymPy returns 0 for
+`bernoulli(2*k)*(2*pi)**(2*k)/factorial(2*k)` (sympy/sympy#6909), and for
+`bell(k)*exp(-k)`, whose limit is `oo`. `airyai` and `airybi` at an argument
+going to `oo` are rewritten with the exponential factored out, so their
+limits are found (sympy/sympy#10804). The other choice would be to write the
+asymptotic forms of these functions as well; for most of them none is known
+in closed form.
+
+`gruntz` raises `NotImplementedError` for an Order term in the variable which
+is not taken at the limit point, or which does not tend to 0 there.
+`O(1/x, (x, oo))` says nothing about a function near 0, and `O(1)` is any
+bounded function. SymPy drops the term and returns 0 (sympy/sympy#2865).
+`limit` keeps SymPy's rule for an Order alone: the limit of `O(f)` is
+`O(limit(f))`.
+
+```python
+>>> from sympy_extras.core import Symbol, oo, pi, Rational
+>>> from sympy_extras.functions import airybi, bernoulli, exp, factorial
+>>> k = Symbol('k')
+>>> limit(bernoulli(2*k)*(2*pi)**(2*k)/factorial(2*k), k, oo)
+Limit((2*pi)**(2*k)*bernoulli(2*k)/factorial(2*k), k, oo, dir='-')
+>>> limit(airybi(x)*x**Rational(1, 4)*exp(-2*x**Rational(3, 2)/3), x, oo)
+1/sqrt(pi)
 
 ```
 
