@@ -1671,3 +1671,16 @@ def test_forced_log_expansion_of_a_negative_factor_ends() -> None:
     x, y = Symbol('x'), Symbol('y')
     assert expand_log(log(mul(Integer(-2), x)), force=True) == add(log(x), log(Integer(2)), mul(I, pi))
     assert expand_log(log(mul(x, y)), force=True) == add(log(x), log(y))
+
+def test_sympy_14637_evalf_of_a_deep_cancellation() -> None:
+    # (1 - erf(15)).evalf() was 9.14e-100 for 7.21e-100: the working
+    # precision stopped at 329 bits, where the difference rounds to 0
+    import mpmath
+    from sympy_extras.core import Integer
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions import erf
+    value = (1 - erf(Integer(15))).evalf()
+    z = numeric_value(value, 80)
+    with mpmath.workdps(30):
+        expected = mpmath.erfc(15)
+    assert z is not None and abs(z - expected) < expected * mpmath.mpf(10)**-13

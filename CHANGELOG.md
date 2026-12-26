@@ -64,6 +64,35 @@ remove public functions. Breaking changes are listed here when they happen.
   `None` unless the exponent is finite or the base infinite or a number
   other than 1 (sympy/sympy#30619).
 
+### Fixed (SymPy's Wrong Result issues, group B)
+
+- `definite_integral` of an integral without parameters with decimals in it
+  integrates the decimals as the rationals they are written as and evaluates
+  the exact value: `v**2*exp(-1.0*v**2)` over `(10, oo)` was about `-3.8e-14`
+  for `1.87e-43` (sympy/sympy#14637); `(1 - x**2)**0.5/(4*x)` gets a value
+  (sympy/sympy#23494).
+- `evalf` raises its working precision once more when a sum is still short of
+  bits at its limit: `(1 - erf(15)).evalf()` was `9.14e-100` for `7.21e-100`.
+- `Integral.evalf` leaves an integrand with a delta function of the variable
+  unevaluated instead of `0.0` (sympy/sympy#17546), and integrates
+  `sin(x)/x` over `(-1, 1)`, whose quadrature node 0 is `0/0`
+  (sympy/sympy#4706).
+- `meijerint_indefinite` of a negative variable writes it `-y` for a positive
+  `y`: `sin(x)/x` gave `-Si(x)` (sympy/sympy#4706); for a variable not known
+  positive it checks its antiderivative at negative points and returns
+  `None` for SymPy's wrong ones (`1/(x*sqrt(x**2 - 1))`, sympy/sympy#18060,
+  sympy/sympy#30319).
+- `definite_integral` of `exp(-(x - x0)**2)/sqrt(x)` over `(0, oo)` gives the
+  value for both signs of `x0` instead of the one for `x0 > 0`
+  (sympy/sympy#12626).
+- `indefinite_integral` checks an antiderivative of an integrand with
+  `exp(u)**v` or `log(exp(u))` at complex points: `x*exp(x)**x` is left
+  unevaluated instead of `exp(x**2)/2`, wrong for `|im(x)| > pi`
+  (sympy/sympy#13280).
+- `hyperexpand` keeps a G-function whose Slater expansion still has hyper
+  functions outside their disc of convergence: with decimal parameters it
+  had the wrong sign (sympy/sympy#23494).
+
 ### Fixed (errors found by the Rust port: #78)
 
 - `chebyshevt(1/x, a).aseries(x)` and the same for `chebyshevu` raised

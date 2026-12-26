@@ -65,8 +65,21 @@ def _bound(e: Expr, prec: int) -> Optional[mpmath.mpf]:
 
 def _integrand(f: Expr, x: Symbol) -> Optional[Callable[[mpmath.mpc], mpmath.mpc]]:
     """``f`` as a function of ``x`` evaluated by mpmath at its working
-    precision; ``None`` for a node without a numerical rule."""
+    precision; ``None`` for a node without a numerical rule, and for a
+    delta function of ``x`` (``DiracDelta``, ``SingularityFunction`` of a
+    negative order): a distribution, zero at every point of the
+    quadrature but one, whose integral the quadrature cannot see
+    (``x**3*DiracDelta(x - 2)`` over ``(0, 3)`` was ``0.0`` for ``8``,
+    sympy/sympy#17546)."""
+    from sympy_extras.core.basic import preorder_traversal
+    from sympy_extras.functions.special.delta_functions import DiracDelta
+    from sympy_extras.functions.special.singularity_functions import SingularityFunctionNode
     from sympy_extras.integrals.definite import _numeric_function
+    for node in preorder_traversal(f):
+        if isinstance(node, DiracDelta) and node.has(x):
+            return None
+        if isinstance(node, SingularityFunctionNode) and node.has(x) and node.args[2].is_nonnegative is not True:
+            return None
     try:
         return _numeric_function(f, x)
     except (ValueError, TypeError, ZeroDivisionError, OverflowError):
@@ -152,6 +165,21 @@ def _kinks(f: Expr, x: Symbol, prec: int, lo: mpmath.mpf, hi: mpmath.mpf) -> lis
     return points
 
 
+def _quadrature(h: Callable[[mpmath.mpf], mpmath.mpc], nodes: list[mpmath.mpf]) -> Optional[tuple[mpmath.mpc, mpmath.mpf]]:
+    """mpmath's tanh-sinh quadrature of ``h`` over the pieces between the
+    ``nodes`` with its error estimate; ``None`` when ``h`` fails at a point
+    or the value is not finite."""
+    try:
+        result, error = mpmath.quad(h, nodes, method='tanh-sinh', error=True)
+    except (ValueError, TypeError, ZeroDivisionError, OverflowError, NotImplementedError,
+            mpmath.libmp.NoConvergence):
+        return None
+    value = mpmath.mpc(result)
+    if not (mpmath.isfinite(mpmath.re(value)) and mpmath.isfinite(mpmath.im(value))):
+        return None
+    return value, mpmath.mpf(abs(error))
+
+
 # PORTED FROM SYMPY: sympy/core/evalf.py:do_integral
 def do_integral(f: Expr, x: Symbol, lower: Expr, upper: Expr, prec: int) -> Optional[Quadrature]:
     """The quadrature of ``f`` over ``(lower, upper)`` at ``prec`` bits with
@@ -177,14 +205,23 @@ def do_integral(f: Expr, x: Symbol, lower: Expr, upper: Expr, prec: int) -> Opti
         kinks = [k for k in _kinks(f, x, prec + 15, lo, hi) if min(lo, hi) < k < max(lo, hi) and k not in nodes]
         if kinks:
             nodes = sorted(nodes + kinks, reverse=bool(hi < lo))
-        try:
-            result, error = mpmath.quad(h, nodes, method='tanh-sinh', error=True)
-        except (ValueError, TypeError, ZeroDivisionError, OverflowError, NotImplementedError,
-                mpmath.libmp.NoConvergence):
+        found = _quadrature(h, nodes)
+        if found is None and len(nodes) <= 64:
+            # a removable singularity at the centre of a piece, where the
+            # tanh-sinh rule evaluates the integrand (sin(x)/x at 0 over
+            # (-1, 1), sympy/sympy#4706): the pieces halved, the point an
+            # end of two, where the rule does not evaluate
+            halved = [nodes[0]]
+            for left, right in zip(nodes, nodes[1:]):
+                if mpmath.isfinite(left) and mpmath.isfinite(right):
+                    halved.append((left + right) / 2)
+                halved.append(right)
+            if len(halved) > len(nodes):
+                largest[0], largest[1] = _MINUS_INF, _MINUS_INF
+                found = _quadrature(h, halved)
+        if found is None:
             return None
-        value = mpmath.mpc(result)
-        if not (mpmath.isfinite(mpmath.re(value)) and mpmath.isfinite(mpmath.im(value))):
-            return None
+        value, error = found
         quadrature_error = _fastlog(mpmath.mpf(abs(error)))
     accuracies: list[int] = []
     for part, big in ((mpmath.re(value), largest[0]), (mpmath.im(value), largest[1])):

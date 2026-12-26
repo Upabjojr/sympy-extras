@@ -328,3 +328,22 @@ def test_parameter_made_by_rational_with_denominator_one() -> None:
     for value in [Rational(1, 3), Integer(-2)]:
         got = result.subs(z, value)
         assert got == 1 - Rational(3, 2)*value + value**2 - value**3/4
+
+
+def test_sympy_23494_decimal_parameters_keep_the_branch() -> None:
+    # hyperexpand(-meijerg(((1.5,), (1,)), ((0, 0), ()), x**2*exp_polar(I*pi)))
+    # was a hyper function of 1/x**2 continued outside the unit disc, of the
+    # wrong sign at x = 1/2 (-3.197 - 11.137*I for 3.197 - 11.137*I): the
+    # formula for 3/2 is not found for 1.5, and the Slater expansion with
+    # hyper functions left keeps its condition, so the G-function stays
+    from sympy_extras.core import Float, I, Integer, Rational, Symbol, pi
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions import exp_polar, meijerg
+    from sympy_extras.simplify.hyperexpand import hyperexpand
+    x = Symbol('x')
+    expanded = hyperexpand(-meijerg([Float(1.5)], [Integer(1)], [Integer(0), Integer(0)], [],
+                                    x**2*exp_polar(I*pi)))
+    # (the value of the G-function, mpmath's at x**2*exp_polar(I*pi))
+    value = numeric_value(expanded.subs(x, Rational(1, 2)), 60)
+    assert value is not None
+    assert abs(value - complex(3.19702813586035, -11.1366559936634)) < 1e-10

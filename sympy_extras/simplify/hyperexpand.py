@@ -2108,9 +2108,13 @@ def _meijergexpand(func: GFunction, z0: Expr, allow_hyper: bool = False, rewrite
     # tested (issue #25)
     if _truth(delta > 0) or (delta == 0 and len(full_ap) == len(full_bq) and (re(nu) < -1) is not false
                              and polar_lift(z0) == polar_lift(ONE)):
-        if cond1 is not False:
+        # (not when the expansion has a function pFq with p = q + 1 left
+        # whose argument is not a number in the closed unit disc: it has no
+        # polar argument, and its continuation outside the disc may take the
+        # other boundary value of its cut, sympy/sympy#23494)
+        if cond1 is not False and not _continued_beyond_the_disc(slater1):
             cond1 = True
-        if cond2 is not False:
+        if cond2 is not False and not _continued_beyond_the_disc(slater2):
             cond2 = True
     slater1 = _rewrite(slater1, rewrite or ('nonrep' if cond1 is True else 'nonrepsmall'))
     slater2 = _rewrite(slater2, rewrite or ('nonrep' if cond2 is True else 'nonrepsmall'))
@@ -2143,6 +2147,22 @@ def _meijergexpand(func: GFunction, z0: Expr, allow_hyper: bool = False, rewrite
     if not r.has(Hyper) or allow_hyper:
         return r
     return func0(z0)
+
+
+def _continued_beyond_the_disc(e: Expr) -> bool:
+    """Whether ``e`` has a function ``hyper(ap, bq, z)`` with ``len(ap) ==
+    len(bq) + 1`` (a branch point at 1) whose argument ``z`` is not a
+    number of modulus at most 1."""
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions.special.hyper import Hyper
+    for node in e.atoms(Hyper):
+        if not isinstance(node, Hyper) or len(node.ap) != len(node.bq) + 1:
+            continue
+        z = node.argument
+        value = numeric_value(z, 53) if z.is_number else None
+        if value is None or abs(complex(value)) > 1:
+            return True
+    return False
 
 
 def _branched(z: Expr, expanded: Expr) -> bool:
