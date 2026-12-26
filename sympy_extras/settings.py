@@ -103,13 +103,17 @@ def configure(numerical_checks: Optional[bool] = None, precision: Optional[int] 
               time_scale: Optional[float] = None) -> Iterator[Settings]:
     """Temporarily change the settings (``no_timeout=True`` removes the
     time limit, since ``timeout=None`` means "leave unchanged" here)."""
+    # validated before anything changes: a failing configure changed the
+    # settings before it and left them changed (found by the Rust port)
+    if time_scale is not None and not time_scale > 0:
+        raise ValueError("time_scale must be positive")
+    if groebner_algorithm is not None and groebner_algorithm not in ('f4', 'buchberger'):
+        raise ValueError("groebner_algorithm is 'f4' or 'buchberger', got %r" % (groebner_algorithm,))
     previous = (settings.numerical_checks, settings.precision, settings.timeout)
     previous_groebner = (settings.modular_groebner, settings.groebner_direct_time)
     previous_algorithm = settings.groebner_algorithm
     previous_scale = settings.time_scale
     if time_scale is not None:
-        if not time_scale > 0:
-            raise ValueError("time_scale must be positive")
         settings.time_scale = time_scale
     if numerical_checks is not None:
         settings.numerical_checks = numerical_checks
@@ -124,8 +128,6 @@ def configure(numerical_checks: Optional[bool] = None, precision: Optional[int] 
     if groebner_direct_time is not None:
         settings.groebner_direct_time = groebner_direct_time
     if groebner_algorithm is not None:
-        if groebner_algorithm not in ('f4', 'buchberger'):
-            raise ValueError("groebner_algorithm is 'f4' or 'buchberger', got %r" % (groebner_algorithm,))
         settings.groebner_algorithm = groebner_algorithm
     try:
         yield settings

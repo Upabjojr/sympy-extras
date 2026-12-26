@@ -410,3 +410,18 @@ def test_a_timer_firing_during_the_update_of_the_limits_is_not_lost(monkeypatch:
                 pass
     assert _running == []
     assert signal.getitimer(signal.ITIMER_REAL)[0] == 0
+
+
+def test_a_failing_configure_changes_nothing() -> None:
+    # the time limit was set before the algorithm was refused, and stayed
+    # (found by the Rust port)
+    from sympy_extras.settings import configure, settings
+    before = (settings.timeout, settings.time_scale, settings.groebner_algorithm)
+    with pytest.raises(ValueError):
+        with configure(timeout=5.0, groebner_algorithm='bad'):
+            pass
+    assert (settings.timeout, settings.time_scale, settings.groebner_algorithm) == before
+    with pytest.raises(ValueError):
+        with configure(timeout=5.0, time_scale=-1.0):
+            pass
+    assert (settings.timeout, settings.time_scale, settings.groebner_algorithm) == before

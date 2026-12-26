@@ -1912,7 +1912,9 @@ def _expand_node(e: Expr, deep: bool, distribute: bool, multinomial: bool, power
                 # the power_exp hint is a later pass of SymPy over the whole
                 # tree: the new powers are split too
                 return _expand(split, True, False, False, power_exp, False, False, force) if power_exp else split
-        if power_exp and isinstance(ex, Add) and (force or b.is_zero is False or _all_nonneg_or_nonpos(ex)) \
+        # not for an infinite base: zoo**(k - n) is not zoo**k/zoo**n (nan at k = n)
+        if power_exp and isinstance(ex, Add) and (force or (b.is_zero is False and b.is_infinite is not True)
+                                                  or _all_nonneg_or_nonpos(ex)) \
                 and ex.is_commutative is not False:
             # PORTED FROM SYMPY: sympy/core/power.py:Pow._eval_expand_power_exp
             return mul(*[pow(b, t) for t in ex.args if isinstance(t, Expr)])
@@ -2338,12 +2340,18 @@ def _expand_log_node(node: Expr, force: bool, factor: bool) -> Expr:
         nonpos: list[Expr] = []
         for x in arg.args:
             x = as_expr(x)
-            if force or x.is_positive is True or x.is_polar is True:
+            if x.is_positive is True or x.is_polar is True:
                 a = log(x)
                 terms.append(_expand_log_node(a, force, factor) if isinstance(a, Log) else a)
             elif x.is_negative is True:
+                # also with force: log of a negative factor evaluates to
+                # I*pi + log(-x), and expand added I*pi forever to
+                # log(-sin(sin(12))) + I*pi (found by the Rust port)
                 terms.append(log(mul(Integer(-1), x)))
                 nonpos.append(Integer(-1))
+            elif force:
+                a = log(x)
+                terms.append(_expand_log_node(a, force, factor) if isinstance(a, Log) else a)
             else:
                 nonpos.append(x)
         return add(add(*terms), log(mul(*nonpos)))

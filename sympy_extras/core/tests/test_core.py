@@ -1626,3 +1626,26 @@ def test_expand_log_of_nodes_with_negative_integers() -> None:
         value = complex(mpmath.log(a)/mpmath.log(b))
         assert abs(complex(expand_log(quotient).evalf()) - value) < 1e-12
     assert abs(complex(expand_log(Log(Integer(-2)), factor=True).evalf()) - complex(mpmath.log(-2))) < 1e-12
+
+
+def test_expand_power_exp_keeps_powers_of_an_infinite_base() -> None:
+    # zoo**(k - n) is 1 at k = n, zoo**k/zoo**n is nan there
+    from sympy_extras.core import expand_power_exp
+    k, n = Symbol('k', integer=True, nonnegative=True), Symbol('n', integer=True, nonnegative=True)
+    for base in [zoo, oo]:
+        e = pow(base, sub(k, n))
+        assert expand_power_exp(e) == e
+    assert expand_power_exp(pow(Integer(2), sub(k, n))) == div(pow(Integer(2), k), pow(Integer(2), n))
+
+
+def test_forced_log_expansion_of_a_negative_factor_ends() -> None:
+    # log(-x) of a negative x split into I*pi + log(x), which evaluates to
+    # I*pi + log(-x) again: expand added I*pi forever (found by the Rust port)
+    from sympy_extras.core import expand_log
+    from sympy_extras.functions import log, sin
+    e = log(-sin(sin(Integer(12))))
+    assert expand(add(e, mul(I, pi)), force=True) == add(e, mul(I, pi))
+    assert expand_log(e, force=True) == e
+    x, y = Symbol('x'), Symbol('y')
+    assert expand_log(log(mul(Integer(-2), x)), force=True) == add(log(x), log(Integer(2)), mul(I, pi))
+    assert expand_log(log(mul(x, y)), force=True) == add(log(x), log(y))

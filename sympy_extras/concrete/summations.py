@@ -558,6 +558,9 @@ def eval_sum_symbolic(f: Expr, limits: Limits) -> Optional[Expr]:
         c1, c2, c3 = Wild('c1', exclude=[i]), Wild('c2', exclude=[i]), Wild('c3', exclude=[i])
         wexp = Wild('wexp')
         e = powsimp(f).match(c1**wexp)
+        if e is not None and (_e(e[c1]).is_zero is True or _e(e[c1]).is_infinite is True):
+            # zoo**k is 1 at k = 0 and zoo after: no geometric sum (it was 0)
+            e = None
         if e is not None:
             exponent = _e(e.pop(wexp))
             e_exp = exponent.expand().match(c2 * i + c3)

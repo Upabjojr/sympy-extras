@@ -2027,12 +2027,30 @@ def _limit_seq(expr: Expr, n: Symbol, trials: int, depth: int) -> Optional[Expr]
 _MAX_CLASSES: Final[int] = 24
 
 
+def _same_value(a: Expr, b: Expr) -> bool:
+    """Whether two limits are the same number: equal, or with a difference
+    which simplifies to 0 (the even and the odd terms of
+    ``fibonacci(n + 1)/fibonacci(n)`` both tend to ``GoldenRatio``, written
+    in two ways; they gave accumulation bounds with equal ends, found by
+    the Rust port)."""
+    if a == b:
+        return True
+    if isinstance(a, AccumBounds) or isinstance(b, AccumBounds) or a.is_comparable is not True \
+            or b.is_comparable is not True:
+        return False
+    from sympy_extras.simplify.simplify import simplify
+    return simplify(add(a, mul(Integer(-1), b))) == 0
+
+
 def _bounds_of_the_classes(values: list[Expr]) -> Optional[Expr]:
     """The limit of a sequence whose classes of the index have the
     limits ``values``: the common one, else the bounds of all of them
     (bounds of a class included); ``None`` when they are not compared."""
     if all(value == values[0] for value in values):
         return values[0]
+    if all(_same_value(value, values[0]) for value in values):
+        from sympy_extras.simplify.simplify import simplify
+        return simplify(values[0])
     lows: list[Expr] = []
     highs: list[Expr] = []
     for value in values:
@@ -2188,10 +2206,13 @@ def _limit_seq_of(e: Expr, n: Optional[Symbol], trials: int, depth: int) -> Opti
         first = _limit_seq(as_expr(e._xreplace_evaluated({n: n1})), n1, trials, depth)
         if first is not None:
             second = _limit_seq(as_expr(e._xreplace_evaluated({n: n2})), n2, trials, depth)
-            if second is None or first != second:
+            if second is None or not _same_value(first, second):
                 if second is not None and first.is_comparable and second.is_comparable:
                     return accum_bounds(min_(first, second), max_(first, second))
                 return None
+            if first != second:
+                from sympy_extras.simplify.simplify import simplify
+                first = simplify(first)
     else:
         first = _limit_seq(as_expr(e._xreplace_evaluated({n: n_})), n_, trials, depth)
     if first is not None:

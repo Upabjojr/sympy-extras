@@ -17,6 +17,26 @@ remove public functions. Breaking changes are listed here when they happen.
   solutions are returned, and that a problem may stay unsolved even when it
   has numerical solutions.
 
+### Fixed (bugs of the Python code noted by the Rust port)
+
+- `limit_seq(fibonacci(n + 1)/fibonacci(n), n)` gave accumulation bounds whose
+  two ends are both the golden ratio, written in two ways: equal limits of the
+  even and the odd terms are recognised, and the limit is `GoldenRatio`.
+- `expand(log(-sin(sin(12))) + I*pi, force=True)` never returned: with `force`,
+  a negative factor of a logarithm was split off as `log(x)`, which evaluates
+  back to `I*pi + log(-x)`. A negative factor is now treated as without `force`.
+- `settings.configure` changed the settings before refusing an invalid
+  `groebner_algorithm` or `time_scale`, and left them changed: the arguments are
+  validated first.
+
+### Fixed (powers of zoo; found with sympy/sympy#2787)
+
+- `expand_power_exp` split `zoo**(k - n)` into `zoo**k/zoo**n`, which is `nan`
+  at `k = n` where the power is 1; an infinite base is no longer split.
+- The geometric sum formula was used with a base 0 or `zoo`: the sums of
+  `zoo**k`, `zoo**(k - n)` and `0**(n - k)` over `0 <= k <= n` were 0 (they are
+  `zoo`, 1 and 1); they stay unevaluated.
+
 ### Fixed (errors found by the Rust port: #78)
 
 - `chebyshevt(1/x, a).aseries(x)` and the same for `chebyshevu` raised
