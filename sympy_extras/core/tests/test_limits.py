@@ -1406,3 +1406,24 @@ def test_fast_growing_combinatorial_functions() -> None:
     for e in ((-1)**(k + 1)*bernoulli(2*k)*(2*pi)**(2*k)/(2*factorial(2*k)), bell(k)*exp(-k),
               subfactorial(k)/factorial(k), euler(2*k)/factorial(2*k), lucas(k)/factorial(k)):
         assert isinstance(limit(e, k, oo), Limit), e
+
+
+def test_limits_of_min_and_max() -> None:
+    # sympy/sympy#30586: Gruntz's algorithm has no mrv set for Min and Max, functions of several arguments:
+    # limit(Min(x, x**2, x**3), x, 0) raised NotImplementedError, as in SymPy. They are written with Abs,
+    # (a + b - Abs(a - b))/2 for real arguments, and the nested Abs has its leading term
+    from sympy_extras.core.numbers import oo
+    from sympy_extras.functions import Abs, Max, Min, sin
+    x = Symbol('x', real=True)
+    y = Symbol('y')
+    assert limit(Min(x, x**2, x**3), x, 0) == 0
+    assert limit(Min(x, x**2, x**3), x, 0, '-') == 0
+    assert limit(Min(x, x**2, x**3), x, oo) == oo
+    assert limit(Min(x, x**2, x**3), x, -oo) == -oo
+    assert limit(Max(x, x**2, x**3), x, -oo) == oo
+    assert limit(Max(sin(x)/x, 2), x, 0) == 2
+    assert limit(x*Max(1/x, 3), x, 0) == 1
+    # Min(y, y**2) is y**2 on the right of 0 and y on the left
+    assert limit(Min(y, y**2)/y, y, 0) == 0
+    assert limit(Min(y, y**2)/y, y, 0, '-') == 1
+    assert Abs(x**2 - Abs(x)).as_leading_term(x) == x

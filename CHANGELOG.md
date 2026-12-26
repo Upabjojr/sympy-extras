@@ -37,6 +37,18 @@ remove public functions. Breaking changes are listed here when they happen.
   `zoo**k`, `zoo**(k - n)` and `0**(n - k)` over `0 <= k <= n` were 0 (they are
   `zoo`, 1 and 1); they stay unevaluated.
 
+### Fixed (SymPy's recent issues, group A)
+
+- `hyperexpand` of a hypergeometric series which divides by zero (a lower
+  parameter `-m` reached before an upper `-n`, `n <= m`, ends the series:
+  `hyper([-2], [-1], z)`) was `oo`, as in SymPy; the series is undefined
+  and stays unevaluated (sympy/sympy#30708).
+- `limit` of an expression with `Min` or `Max` raised `NotImplementedError`
+  (`limit(Min(x, x**2, x**3), x, 0)`, as in SymPy); they are written with
+  `Abs` for real arguments: 0 (sympy/sympy#30586).
+- `Product(n, (n, 1, 4)).evalf()` stayed unevaluated; a product with
+  integer bounds is multiplied factor by factor: 24.0 (sympy/sympy#30925).
+
 ### Fixed (SymPy's Wrong Result issues, group A)
 
 - `expand((A + B)**2)` of noncommutative `A`, `B` used the multinomial
