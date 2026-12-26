@@ -484,6 +484,30 @@ follows, and at `re(s) > 0` the term `0**(-s)` is infinite, as before.
 
 ```
 
+### Hypergeometric series with a zero denominator
+
+A lower parameter `-m` (a nonpositive integer) divides a coefficient of the
+series by zero unless an upper parameter `-n` with `n <= m` ends the series
+first. `hyperexpand` keeps such a function unevaluated: its series is
+undefined for `z != 0` (DLMF 16.2.ii) and is 1 at `z = 0`. SymPy's
+`hyperexpand` gives `oo`, which is neither; `zoo` would be wrong at
+`z = 0`. With `n = m` the series ends at its term `z**m` (SymPy's
+convention for `hyper([-1], [-1], z, evaluate=False)`, not the `exp(z)` of
+cancelling the parameters), and `evalf` agrees with `hyperexpand`
+(sympy/sympy#30708).
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.functions import hyper
+>>> from sympy_extras.simplify.hyperexpand import hyperexpand
+>>> z = Symbol('z')
+>>> hyperexpand(hyper([-2], [-1], z)), hyperexpand(hyper([-1], [-1], z))
+(hyper((-2,), (-1,), z), z + 1)
+>>> hyper([-1], [-1], z).subs(z, 2).evalf()
+3.00000000000000
+
+```
+
 ### The gamma form of `binomial`
 
 `binomial(n, k).rewrite(Gamma)` is the formula with three gamma functions,
