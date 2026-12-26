@@ -623,13 +623,19 @@ def sample_values(symbols: Sequence[Symbol], assumptions: Assumptions,
     # (y = 0 for y <= 0) cannot be moved up (the bug: the branch for
     # y <= 0 of a Piecewise value was checked at y = 0 only, where it
     # cannot be evaluated, and a wrong one was accepted)
-    for direction in (1, -1):
-        for _ in range(4):
-            moved = {s: add(v, Rational(direction * rng.randint(1, 9), 8)) for s, v in values.items()}
-            rule: dict[Basic, Basic] = {plain.get(s, s): v for s, v in moved.items()}
-            instance = facts.formula._xreplace_evaluated(rule)
-            if isinstance(instance, Boolean) and ask(instance) is True:
-                return moved
+    # (several symbols at distinct values first: at t2 = t3 the value of
+    # Abs((t1 - t2)*(t1 - t3)*(t2 - t3)) over (0, 1) is 0 whatever the
+    # order of t2 and t3, and a wrong one was confirmed there)
+    for distinct in ((True, False) if len(values) > 1 else (False,)):
+        for direction in (1, -1):
+            for _ in range(4):
+                moved = {s: add(v, Rational(direction * rng.randint(1, 9), 8)) for s, v in values.items()}
+                if distinct and len(set(moved.values())) < len(moved):
+                    continue
+                rule: dict[Basic, Basic] = {plain.get(s, s): v for s, v in moved.items()}
+                instance = facts.formula._xreplace_evaluated(rule)
+                if isinstance(instance, Boolean) and ask(instance) is True:
+                    return moved
     return values
 
 

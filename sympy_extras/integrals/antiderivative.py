@@ -807,7 +807,50 @@ def discontinuities(F: Expr, x: Symbol, a: Expr, b: Expr,
         if zeros is None:
             return None
         candidates.extend(zeros)
+    branched = [as_expr(node.args[0]) for node in F.atoms(Log) if node.has(x)]
+    branched.extend(node.base for node in F.atoms(Pow)
+                    if isinstance(node, Pow) and node.base.has(x) and node.exp.is_integer is not True)
+    for u in dict.fromkeys(branched):
+        crossings = _cut_crossings(u, x, bounded)
+        if crossings is None:
+            return None
+        candidates.extend(crossings)
     return _points_in(candidates, a, b, assumptions)
+
+
+def _cut_crossings(u: Expr, x: Symbol, facts: list[Boolean]) -> Optional[list[Expr]]:
+    """The points of the real line where ``u``, the argument of a
+    logarithm or the base of a power with a non-integer exponent, crosses
+    the cut of the principal branch, the negative real numbers, from the
+    upper half plane to the lower one or back (the zeros of its imaginary
+    part at which its real part may be negative): ``exp(I*x)**I`` jumps at
+    ``x = pi``, where ``exp(I*x)`` crosses ``-1`` (the bug: its integral
+    over ``(0, 4*pi)`` was ``1 - exp(-4*pi)``, the value of ``exp(-x)``,
+    which ignores the jumps of ``log(exp(I*x)) = I*x - 2*pi*I*k``). None for
+    a real ``u``; ``None`` when they cannot be located."""
+    from sympy_extras.functions.elementary.complexes import Re, re
+    r = Dummy('r', real=True)
+    imaginary = im(u.xreplace({x: r}))
+    if imaginary == 0:
+        return []
+    if imaginary.has(Im, Re):
+        return None
+    # (the facts on x itself, x > 0 for a positive x, are true and gone)
+    signs = [r > 0] if x.is_positive is True else [r < 0] if x.is_negative is True else []
+    signs += [r >= 0] if x.is_nonnegative is True else [r <= 0] if x.is_nonpositive is True else []
+    zeros = _real_zeros(imaginary, r, signs + [to_boolean(fact.xreplace({x: r})) for fact in facts])
+    if zeros is None:
+        return None
+    crossings: list[Expr] = []
+    for zero in zeros:
+        real_part = re(u.xreplace({x: zero}))
+        try:
+            positive = ask(real_part > 0, facts) is True
+        except NonRealComparison:
+            positive = False
+        if not positive:
+            crossings.append(zero)
+    return crossings
 
 
 def _facts(assumptions: Assumptions) -> list[Boolean]:

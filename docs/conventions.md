@@ -27,6 +27,8 @@ function (see AGENTS.md).
 | [Decimals in a definite integral](#decimals-in-a-definite-integral) | integrated as the rationals written, a decimal value | `nsimplify` the result of a symbolic integral |
 | [The quadrature of a delta function](#the-quadrature-of-a-delta-function) | no value | `doit` |
 | [Powers of exponentials in antiderivatives](#powers-of-exponentials-in-antiderivatives) | checked for a complex variable | a real variable |
+| [Integrals over a set](#integrals-over-a-set) | Lebesgue measure: points weigh nothing, overlaps count once | `definite_integral` per interval |
+| [A pole of a linear denominator in the range](#a-pole-of-a-linear-denominator-in-the-range) | no value, unless the numerator vanishes there | none |
 | [The derivative with respect to `f(x)`](#the-derivative-with-respect-to-a-function) | `f(x)` is independent | none |
 | [Sums of extended real numbers](#sums-of-extended-real-numbers) | `ask` leaves them open | none |
 | [Infinite and generic symbols](#infinite-and-generic-symbols) | a plain symbol is finite, `x - x` of an infinite one `nan` | declare the symbol |
@@ -327,6 +329,50 @@ declared real gets the antiderivative.
 Integral(x*exp(x)**x, x)
 >>> indefinite_integral(r*Pow(exp(r), r), r)
 exp(r**2)/2
+
+```
+
+A definite integral of such a power follows the principal branches along the
+range: `exp(I*t)**I` is `exp(-t)` only for `-pi < t <= pi` and jumps by a
+factor `exp(2*pi)` at each crossing of the cut, so over `(0, 4*pi)` it is not
+`1 - exp(-4*pi)`.
+
+```python
+>>> from sympy_extras.core import I
+>>> t = Symbol('t')
+>>> definite_integral(Pow(exp(I*t), I), (t, 0, 4*pi))
+4*sinh(pi)
+
+```
+
+### Integrals over a set
+
+`set_integral(f, x, domain)` integrates over a union of intervals and points
+with the Lebesgue measure: the union is formed first, so overlapping
+intervals count once, and isolated points contribute nothing. A union whose
+parts overlap in a way that is not known (symbolic ends) raises
+`NotImplementedError`; integrate over each interval with
+`definite_integral` instead.
+
+```python
+>>> from sympy_extras.sets import Interval, Union, FiniteSet
+>>> from sympy_extras.integrals.definite import set_integral
+>>> set_integral(x, x, Union(Interval(0, 2), Interval(1, 3), FiniteSet(7)))
+9/2
+
+```
+
+### A pole of a linear denominator in the range
+
+A trigonometric numerator over `a + b*x` integrates to sine and cosine
+integrals under the condition that the pole `-a/b` is not in the range. With
+the pole inside the integral diverges and stays unevaluated, except where the
+numerator vanishes at the pole: there the singularity is removable and the
+value is a case of its own (sympy/sympy#30448).
+
+```python
+>>> definite_integral(cos(x)/(x + a), (x, 0, pi))
+Piecewise((-2*Si(pi/2), Eq(a + pi/2, 0)), ((I*(-Si(a) + Si(a + pi)) + (I*(Si(a) - Si(a + pi)) - Ci(a) + Ci(a + pi))*exp(2*I*a) - Ci(a) + Ci(a + pi))*exp(-I*a)/2, ~(Eq(im(a), 0) & (re(a) <= 0) & (re(a) >= -pi))), (Integral(cos(x)/(a + x), (x, 0, pi)), True))
 
 ```
 
