@@ -2,11 +2,7 @@
 ``multinomial``, ``power_base``, ``power_exp``, ``log``, ``force``,
 ``deep``) against ``sympy_extras.core.function.expand``, on random
 expressions with powers of products and of sums, logarithms, exponentials
-and symbols with signs. ``force`` is not combined with logarithms:
-``expand(log(-sin(sin(12))) + I*pi, force=True)`` does not terminate in
-Python (``log(-x)`` is split into ``log(-1) + log(x)`` while ``log(x)`` of
-the negative ``x`` evaluates back to ``I*pi + log(-x)``), nor in the
-port."""
+and symbols with signs."""
 
 from __future__ import annotations
 
@@ -55,7 +51,6 @@ def random_expression(rng: random.Random, depth: int) -> Any:
 @pytest.mark.parametrize("seed", range(30))
 def test_expand_hints_agree(rust: Any, seed: int) -> None:
     from sympy_extras.core.function import expand
-    from sympy_extras.functions.elementary.exponential import Log
     rc = load("sympy_extras_rs.core")
     rng = random.Random(stable_seed("expand hints", seed))
     compared = 0
@@ -65,8 +60,6 @@ def test_expand_hints_agree(rust: Any, seed: int) -> None:
         except (ZeroDivisionError, ValueError, ArithmeticError, TypeError, NotImplementedError):
             continue
         for hints in HINTS:
-            if hints.get("force") and e.atoms(Log):
-                continue
             try:
                 expected = expand(e, **hints)
             except (ZeroDivisionError, ValueError, ArithmeticError, TypeError, NotImplementedError):
@@ -78,3 +71,30 @@ def test_expand_hints_agree(rust: Any, seed: int) -> None:
             assert shape(got) == shape(expected) and rc.sstr(got) == str(expected), (e, hints)
             compared += 1
     assert compared >= 20
+
+
+def test_forced_log_expansion_of_a_negative_factor_ends(rust: Any) -> None:
+    # expand added I*pi forever to log(-sin(sin(12))) + I*pi
+    from sympy_extras.core import I, Integer, Symbol, false, pi, srepr, true
+    from sympy_extras.core.function import expand, expand_log
+    from sympy_extras.functions import log, sin
+    rc = load("sympy_extras_rs.core")
+    x, y, m = Symbol('x'), Symbol('y'), Symbol('m', negative=True)
+    e = log(-sin(sin(Integer(12))))
+    assert srepr(rc.expand(e + I*pi, force=True)) == srepr(expand(e + I*pi, force=True)) == srepr(e + I*pi)
+    for given in [e, log(-2*x), log(x*y), log(m*x), log(-m*x*y), log(x**2*m)]:
+        for factor in [False, True]:
+            got = rc.logic_call('expand_log', [given, true, true, true if factor else false])
+            assert srepr(got) == srepr(expand_log(given, force=True, factor=factor)), (given, factor)
+
+
+def test_powers_of_an_infinite_base_are_not_split(rust: Any) -> None:
+    from sympy_extras.core import Integer, Symbol, oo, srepr, zoo
+    from sympy_extras.core.function import expand
+    rc = load("sympy_extras_rs.core")
+    k, n = Symbol('k', integer=True, nonnegative=True), Symbol('n', integer=True, nonnegative=True)
+    for base in [zoo, oo, -oo, Integer(2), Symbol('b', infinite=True), Symbol('c', nonzero=True)]:
+        for exponent in [k - n, k + n, k - 3]:
+            for hints in [{}, {'force': True}]:
+                e = base**exponent
+                assert srepr(rc.expand(e, **hints)) == srepr(expand(e, **hints)), (e, hints)

@@ -760,7 +760,14 @@ pub fn eval_sum_symbolic(f: &Basic, limits: &Limit) -> OptR {
             wild("c3", std::slice::from_ref(i)),
         );
         let wexp: Basic = wild("wexp", &[]);
-        if let Some(e) = matched(&crate::simplify::powsimp::powsimp_default(&f)?, &pw(&c1, &wexp)?)? {
+        // zoo**k is 1 at k = 0 and zoo after: no geometric sum (it was 0)
+        let geometric = |e: &Vec<(Basic, Basic)>| {
+            get(e, &c1).map_or(true, |base| {
+                crate::core::expr::is(&base, Predicate::zero) != Some(true)
+                    && crate::core::expr::is(&base, Predicate::infinite) != Some(true)
+            })
+        };
+        if let Some(e) = matched(&crate::simplify::powsimp::powsimp_default(&f)?, &pw(&c1, &wexp)?)?.filter(geometric) {
             let exponent: Basic = get(&e, &wexp).unwrap_or_else(|| int(0));
             let mut rest: Vec<(Basic, Basic)> = e.iter().filter(|(k, _)| *k != wexp).cloned().collect();
             let linear: Basic = a2(&m2(&c2, i)?, &c3)?;

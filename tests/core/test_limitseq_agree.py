@@ -130,13 +130,11 @@ def test_agrees(case: tuple[str, ...]) -> None:
     if rs == 'SKIP':
         pytest.skip('not ported')
     if source == 'fibonacci(n + 1)/fibonacci(n)':
-        # Python gives bounds whose two ends are both GoldenRatio for an n without assumptions
         assert rs == 'GoldenRatio'
-        return
     assert py == rs
 
 
-def _sum_cases() -> list[Basic]:
+def _sum_cases() -> list[Expr]:
     from sympy_extras.concrete.expr_with_limits import Sum
     from sympy_extras.functions import atan, cos, log, sin, sqrt
     k = Symbol('k', integer=True)
@@ -164,7 +162,7 @@ def test_sums_agree(i: int) -> None:
     assert py == rs, e
 
 
-def _convergent_sum_cases() -> list[Basic]:
+def _convergent_sum_cases() -> list[Expr]:
     from sympy_extras.concrete.expr_with_limits import Sum
     from sympy_extras.functions import exp, factorial, log, sin, sqrt
     k = Symbol('k', integer=True)
@@ -201,7 +199,7 @@ def test_convergent_sums_agree(i: int) -> None:
     assert py == rs, e
 
 
-def _wave_cases() -> list[Basic]:
+def _wave_cases() -> list[Expr]:
     """The Python work of cc0379ef: Riemann sums with real parameters in the
     integrand, waves of a frequency free of n (their mean times the
     integral), trigonometric series with a closed form."""
@@ -513,3 +511,20 @@ def test_interior_poles_with_a_rational_factor(i: int) -> None:
     py = outcome(lambda: limit_seq(e, n, 5))
     rs = outcome(lambda: rc.logic_call('limit_seq', [Symbol('limit'), e, n, Integer(5)]))
     assert py != 'None' and rs == py, e
+
+
+def test_equal_limits_of_the_even_and_odd_terms() -> None:
+    from sympy_extras.core import GoldenRatio
+    from sympy_extras.functions import fibonacci, lucas
+    from sympy_extras.simplify.simplify import simplify
+    for index in [Symbol('n'), Symbol('m', integer=True, positive=True)]:
+        minus = Integer(-1)**index
+        for e in [fibonacci(index + 1)/fibonacci(index), lucas(index)/fibonacci(index), minus, minus/index + 2,
+                  minus*(1 + 1/index)]:
+            py = outcome(lambda: limit_seq(e, index))
+            assert outcome(lambda: rc.logic_call('limit_seq', [Symbol('limit'), e, index, Integer(5)])) == py, e
+        # the limits of the two classes are simplified only when they are written differently, and the
+        # writing depends on the order of the dummies: the same number, in two forms
+        e = fibonacci(index + 2)/fibonacci(index)
+        for found in [limit_seq(e, index), rc.logic_call('limit_seq', [Symbol('limit'), e, index, Integer(5)])]:
+            assert found is not None and simplify(found) == GoldenRatio**2

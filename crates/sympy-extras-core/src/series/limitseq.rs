@@ -2972,6 +2972,26 @@ fn limit_seq_trials(expr: &Basic, n: &Basic, trials: usize, depth: usize) -> Opt
 /// (`_MAX_CLASSES`).
 const MAX_CLASSES: i64 = 24;
 
+fn simplified(e: &Basic) -> R {
+    crate::simplify::simplify::simplify(e, &crate::simplify::simplify::Options::default())
+}
+
+/// Whether two limits are the same number: equal, or with a difference which
+/// simplifies to 0 (the even and the odd terms of
+/// `fibonacci(n + 1)/fibonacci(n)` both tend to `GoldenRatio`, written in two
+/// ways) (`_same_value`).
+fn same_value(a: &Basic, b: &Basic) -> PolyResult<bool> {
+    use crate::core::accumbounds::is_bounds;
+    use crate::core::expr::is_comparable;
+    if a == b {
+        return Ok(true);
+    }
+    if is_bounds(a) || is_bounds(b) || !is_comparable(a) || !is_comparable(b) {
+        return Ok(false);
+    }
+    Ok(simplified(&s2(a, b)?)? == Basic::zero())
+}
+
 /// The limit of a sequence whose classes of the index have the limits
 /// `values`: the common one, else the bounds of all of them (bounds of a
 /// class included); `None` when they are not compared
@@ -2979,6 +2999,13 @@ const MAX_CLASSES: i64 = 24;
 fn bounds_of_the_classes(values: &[Basic]) -> OptR {
     if values.iter().all(|value| *value == values[0]) {
         return Ok(Some(values[0].clone()));
+    }
+    let mut same: bool = true;
+    for value in values {
+        same = same && same_value(value, &values[0])?;
+    }
+    if same {
+        return Ok(Some(simplified(&values[0])?));
     }
     let mut lows: Vec<Basic> = Vec::new();
     let mut highs: Vec<Basic> = Vec::new();
@@ -3177,10 +3204,15 @@ fn limit_seq_of(expr: &Basic, n: Option<&Basic>, trials: usize, depth: usize) ->
             .iter()
             .any(|p| matches!(p.head(), Head::Function(Function::Cos | Function::Sin)));
     let first: Option<Basic> = if oscillating {
-        let first = limit_seq_trials(&xreplace(&e, &n, &n1)?, &n1, trials, depth)?;
-        if let Some(f) = &first {
+        let mut first = limit_seq_trials(&xreplace(&e, &n, &n1)?, &n1, trials, depth)?;
+        if let Some(f) = first.clone() {
+            let f: &Basic = &f;
             let second = limit_seq_trials(&xreplace(&e, &n, &n2)?, &n2, trials, depth)?;
-            if second.as_ref() != Some(f) {
+            let same: bool = match &second {
+                Some(s) => same_value(f, s)?,
+                None => false,
+            };
+            if !same {
                 if let Some(s) = &second {
                     if crate::core::expr::is_comparable(f) && crate::core::expr::is_comparable(s) {
                         let lo: Basic = crate::functions::elementary::miscellaneous::min_(&[f.clone(), s.clone()])?;
@@ -3189,6 +3221,9 @@ fn limit_seq_of(expr: &Basic, n: Option<&Basic>, trials: usize, depth: usize) ->
                     }
                 }
                 return Ok(None);
+            }
+            if second.as_ref() != Some(f) {
+                first = Some(simplified(f)?);
             }
         }
         first

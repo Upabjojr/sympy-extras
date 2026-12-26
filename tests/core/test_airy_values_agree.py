@@ -17,6 +17,7 @@ import pytest
 from sympy_extras.core import Expr, I, Integer, Rational, Symbol, Tuple, oo
 from sympy_extras.functions import (airyai, airyaiprime, airybi, airybiprime, besselj, besselk, erf, erfc, erfi, expint,
                                      fresnelc, fresnels, lowergamma, uppergamma)
+from sympy_extras.settings import settings
 
 rc: Any = pytest.importorskip('sympy_extras_rs.core')
 
@@ -109,7 +110,7 @@ def test_huge_real_arguments() -> None:
         spent += time.monotonic() - start
         with mpmath.workprec(200):
             assert _agrees(e, mpmath.gammainc(mpmath.mpf(1)/3, k), 90), k
-    assert spent < 1
+    assert spent < settings.time_scale
 
 
 def test_quadrature_over_a_half_line() -> None:
@@ -120,4 +121,4 @@ def test_quadrature_over_a_half_line() -> None:
         found = rc.logic_call('definite', [Symbol('quadrature'), f, x, Integer(0), oo, Tuple()])
         assert found != Symbol('NONE'), f
         assert abs(float(found.args[0]) - float(value)) < 1e-12, f
-    assert time.monotonic() - start < 5
+    assert time.monotonic() - start < 5*settings.time_scale

@@ -364,3 +364,14 @@ def test_agrees(kind: str, source: str, limits: list[list[str]]) -> None:
     if rs == 'SKIP':
         pytest.skip('not ported')
     assert py == rs
+
+
+def test_no_geometric_sum_with_a_zero_or_infinite_base() -> None:
+    from sympy_extras.core import Integer, zoo
+    n = Symbol('n', positive=True, integer=True)
+    k = Symbol('k', nonnegative=True, integer=True)
+    for term in [zoo**k, zoo**(k - n), Integer(0)**(n - k), Integer(2)**k, zoo**(k - 3)]:
+        for last in [n, Integer(3)]:
+            e = sum_(term, (k, Integer(0), last))
+            py = outcome(lambda: sum_doit(e) if isinstance(e, Sum) else e)
+            assert outcome(lambda: rc.logic_call('sum_doit', [e])) == py != '0', e

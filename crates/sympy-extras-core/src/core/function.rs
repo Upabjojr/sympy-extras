@@ -739,14 +739,19 @@ pub fn expand_log_node(node: &Basic, force: bool, factor: bool) -> PolyResult<Ba
         let mut terms: Vec<Basic> = Vec::new();
         let mut nonpos: Vec<Basic> = Vec::new();
         for x in arg.args() {
-            if force || is_true(x, Predicate::positive) || is_true(x, Predicate::polar) {
+            let positive: bool = is_true(x, Predicate::positive) || is_true(x, Predicate::polar);
+            let negative: bool = !positive && is_true(x, Predicate::negative);
+            if positive || (force && !negative) {
                 let a: Basic = log(x)?;
                 terms.push(if a.is_function(Function::Log) {
                     expand_log_node(&a, force, factor)?
                 } else {
                     a
                 });
-            } else if is_true(x, Predicate::negative) {
+            } else if negative {
+                // also with force: log of a negative factor evaluates to
+                // I*pi + log(-x), and expand added I*pi forever to
+                // log(-sin(sin(12))) + I*pi
                 terms.push(log(&mul(&[Basic::negative_one(), x.clone()])?)?);
                 nonpos.push(Basic::negative_one());
             } else {
@@ -888,8 +893,10 @@ fn expand_node(e: &Basic, deep: bool, hints: Hints, memo: &mut ExpandMemo) -> Po
         }
         if hints.power_exp
             && ex.is_add()
+            // not for an infinite base: zoo**(k - n) is not zoo**k/zoo**n (nan at k = n)
             && (hints.force
-                || super::expr::is_false(&b, super::assumptions::Predicate::zero)
+                || (super::expr::is_false(&b, super::assumptions::Predicate::zero)
+                    && !is_true(&b, super::assumptions::Predicate::infinite))
                 || all_nonneg_or_nonpos(&ex))
             && !super::expr::is_false(&ex, super::assumptions::Predicate::commutative)
         {

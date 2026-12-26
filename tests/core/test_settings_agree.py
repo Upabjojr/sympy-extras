@@ -1,8 +1,6 @@
 """``sympy_extras.settings`` against its Rust port: the defaults and the
-settings inside and after ``configure``. The Rust ``configure`` checks
-its arguments before it changes anything; the Python leaves the settings
-given before an invalid ``groebner_algorithm`` changed (restored here by
-hand)."""
+settings inside and after ``configure``, which checks its arguments
+before it changes anything."""
 
 from __future__ import annotations
 
@@ -40,9 +38,9 @@ def test_defaults(rust: Any) -> None:
 
 
 def test_configure(rust: Any) -> None:
-    from sympy_extras.settings import Settings, configure, settings
+    from sympy_extras.settings import configure, settings
     rc = load("sympy_extras_rs.core")
-    cases = [dict(numerical_checks=False), dict(precision=50, timeout=5.0), dict(no_timeout=True),
+    cases: list[dict[str, Any]] = [dict(numerical_checks=False), dict(precision=50, timeout=5.0), dict(no_timeout=True),
              dict(groebner_algorithm='buchberger', time_scale=2.5), dict(numerical_checks=False, groebner_algorithm='x'),
              dict(time_scale=0.0)]
     keys = ['numerical_checks', 'precision', 'timeout', 'no_timeout', 'groebner_algorithm', 'time_scale']
@@ -55,11 +53,6 @@ def test_configure(rust: Any) -> None:
                 expected = _python(s)
         except ValueError:
             expected = None
-            # the Python leaves its changes before the error: restored by hand
-            fresh = Settings()
-            for attribute in ('numerical_checks', 'precision', 'timeout', 'modular_groebner', 'groebner_direct_time',
-                              'groebner_algorithm'):
-                setattr(settings, attribute, getattr(fresh, attribute))
         if expected is None:
             assert str(inside).startswith('(ERROR'), case
         else:
