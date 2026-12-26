@@ -48,6 +48,7 @@ from .containers import Tuple
 from .coreerrors import PoleError
 from .expr import AtomicExpr, Expr, ExprLike, as_expr, factors_of, terms_of, to_expr
 from .kind import Kind, UndefinedKind
+from .logic import Boolean
 from .mul import Mul, mul, neg
 from .numbers import Exp1, Float, Integer, Number, NumberSymbol, Rational, nan, oo, zoo
 from .power import Pow, pow
@@ -1564,6 +1565,173 @@ def _derivative_in_function(e: Expr, f: AppliedUndef) -> Expr:
     return as_expr(_derivative(inner, d).subs(d, f)._xreplace_evaluated(shown))
 
 
+def _point_of(cond: Basic, s: Symbol) -> Optional[Expr]:
+    """The point ``c`` when ``cond`` is ``Eq(s, c)``, an equation linear
+    in ``s`` with a coefficient free of it (or a conjunction with one):
+    the condition then holds at most at ``s = c``."""
+    from .logic import And
+    from .relational import Equality
+    if isinstance(cond, And):
+        for a in cond.args:
+            found = _point_of(a, s)
+            if found is not None:
+                return found
+        return None
+    if not isinstance(cond, Equality):
+        return None
+    difference = expand(add(cond.lhs, neg(cond.rhs)))
+    slope = _derivative(difference, s)
+    if s in slope.free_symbols or slope.is_zero is not False:
+        return None
+    return mul(neg(_substituted(difference, (s,), (Integer(0),))), pow(slope, Integer(-1)))
+
+
+def _linear_in(difference: Expr, s: Symbol) -> Optional[tuple[Expr, Expr]]:
+    """``(value at s = 0, slope)`` of a difference linear in ``s`` with a
+    slope free of it, else ``None``."""
+    d = expand(difference)
+    slope = _derivative(d, s)
+    if s in slope.free_symbols:
+        return None
+    return _substituted(d, (s,), (Integer(0),)), slope
+
+
+def _holds_beside(cond: Basic, s: Symbol, c: Expr, side: int) -> Optional[bool]:
+    """Whether ``cond`` holds on the punctured neighbourhood of ``s = c``
+    on the right (``side = 1``) or on the left (``-1``), from the signs of
+    the linear differences of its relations; ``None`` when not found."""
+    from .logic import And, BooleanFalse, BooleanTrue, Not, Or
+    from .relational import Equality, Ge, Gt, Le, Lt, Unequality
+    if isinstance(cond, BooleanTrue):
+        return True
+    if isinstance(cond, BooleanFalse):
+        return False
+    if isinstance(cond, Not):
+        inner = _holds_beside(cond.args[0], s, c, side)
+        return None if inner is None else not inner
+    if isinstance(cond, (And, Or)):
+        values = [_holds_beside(a, s, c, side) for a in cond.args]
+        if isinstance(cond, And):
+            return False if False in values else (None if None in values else True)
+        return True if True in values else (None if None in values else False)
+    if not isinstance(cond, (Equality, Unequality, Lt, Le, Gt, Ge)):
+        return None
+    if s not in cond.free_symbols:
+        return None
+    linear = _linear_in(add(cond.lhs, neg(cond.rhs)), s)
+    if linear is None:
+        return None
+    constant, slope = linear
+    at_c = expand(add(constant, mul(slope, c)))
+    sign: Optional[int] = None
+    if at_c == 0:
+        if slope.is_extended_positive is True:
+            sign = side
+        elif slope.is_extended_negative is True:
+            sign = -side
+        elif slope.is_zero is True:
+            sign = 0
+    elif at_c.is_extended_positive is True:
+        sign = 1
+    elif at_c.is_extended_negative is True:
+        sign = -1
+    elif at_c.is_zero is False and isinstance(cond, (Equality, Unequality)):
+        return isinstance(cond, Unequality)
+    if sign is None:
+        return None
+    if isinstance(cond, Equality):
+        return sign == 0
+    if isinstance(cond, Unequality):
+        return sign != 0
+    if isinstance(cond, Lt):
+        return sign < 0
+    if isinstance(cond, Le):
+        return sign <= 0
+    if isinstance(cond, Gt):
+        return sign > 0
+    return sign >= 0
+
+
+def _same(a: Expr, b: Expr) -> Optional[bool]:
+    """Whether two values found by limits are equal (``None``: unknown)."""
+    if a == b:
+        return True
+    if a.has(nan) or b.has(nan):
+        return None
+    difference = expand(add(a, neg(b)))
+    return difference == 0 or difference.equals(0)
+
+
+def _point_derivative(pairs: list[tuple[Expr, Boolean]], i: int, s: Symbol, c: Expr) -> Optional[Expr]:
+    """The derivative of the piecewise function at ``s = c``, where the
+    branch ``i`` holds alone: from the branches which hold beside the
+    point on each side (``nan`` at a jump or a corner); ``None`` when a
+    branch or a limit is not found."""
+    from .coreerrors import UnknownSignError
+    from .limits import Limit, limit
+    at_c = _substituted(pairs[i][0], (s,), (c,))
+    if at_c.has(nan):
+        return nan  # no value of the derivative before: none of this one
+    slopes: list[Expr] = []
+    for side, direction in ((1, '+'), (-1, '-')):
+        beside: Optional[Expr] = None
+        for expr_j, cond_j in pairs:
+            holds = _holds_beside(cond_j, s, c, side)
+            if holds is None:
+                return None
+            if holds:
+                beside = expr_j
+                break
+        if beside is None:
+            return None
+        try:
+            near = limit(beside, s, c, direction)
+            slope = limit(_derivative(beside, s), s, c, direction)
+        except (UnknownSignError, NotImplementedError, PoleError, ValueError):
+            return None
+        if near.has(Limit) or slope.has(Limit):
+            return None
+        continuous = _same(at_c, near)
+        if continuous is None:
+            return None
+        if not continuous:
+            return nan  # a jump
+        slopes.append(slope)
+    equal = _same(slopes[0], slopes[1])
+    if equal is None:
+        return None
+    return slopes[0] if equal else nan
+
+
+def _piecewise_derivative(e: Basic, s: Symbol) -> Expr:
+    """The derivative of a ``Piecewise``: each expression differentiated,
+    except at a branch which holds at a single point ``s = c`` (``(1,
+    True)`` after ``(sin(x)/x, Ne(x, 0))``): its derivative is the
+    derivative of the function at ``c``, not of the expression. Where
+    the function is continuous at ``c``, that is the common limit of the
+    derivatives of the branches beside the point (by the mean value
+    theorem); at a jump, or where the two limits differ, there is none
+    (``nan``); when a branch or a limit is not found, the value of that
+    branch alone stays unevaluated, ``Subs(Derivative(f, s), s, c)``.
+    SymPy differentiates the expression of the point, ``0``, and gives
+    ``0`` for the second derivative of ``sinc`` at 0, which is ``-1/3``
+    (sympy/sympy#11402)."""
+    from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
+    from .logic import and_, not_
+    assert isinstance(e, Piecewise)
+    pairs = [(p.expr, p.cond) for p in e._args]
+    derived: list[tuple[Expr, Boolean]] = []
+    for i, (expr_i, cond_i) in enumerate(pairs):
+        effective = and_(cond_i, *[not_(c) for _, c in pairs[:i]])
+        c = _point_of(effective, s) if s in effective.free_symbols else None
+        if c is None:
+            derived.append((_derivative(expr_i, s), cond_i))
+            continue
+        value = _point_derivative(pairs, i, s, c)
+        derived.append((value if value is not None else Subs(Derivative(e, s), (s,), (c,)), cond_i))
+    return piecewise(*[(d, cond) for d, cond in derived])
+
+
 def _derivative(e: Expr, s: Symbol) -> Expr:
     if e == s:
         return Integer(1)
@@ -1617,7 +1785,7 @@ def _derivative(e: Expr, s: Symbol) -> Expr:
         return _canonical_derivative(e.expr, (*e.variable_orders, (s, Integer(1))))
     from sympy_extras.functions.elementary.piecewise import Piecewise
     if isinstance(e, Piecewise):
-        return e.map_expressions(lambda a: _derivative(a, s))
+        return _piecewise_derivative(e, s)
     own_node = e._eval_derivative_node(s)
     if own_node is not None:
         return own_node
@@ -2149,6 +2317,13 @@ def _expand_power(base: Expr, n: int) -> Expr:
     composition of ``n`` into as many parts as ``base`` has terms."""
     from math import factorial
     terms = terms_of(base)
+    if base.is_commutative is False:
+        # the multinomial theorem needs commuting terms: (A + B)**2 is
+        # A**2 + A*B + B*A + B**2 (sympy/sympy#6225)
+        product = base
+        for _ in range(n - 1):
+            product = _expand_product(product, base)
+        return product
     expanded: list[Expr] = []
     for exponents in _compositions(n, len(terms)):
         coefficient = factorial(n)

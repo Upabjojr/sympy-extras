@@ -24,6 +24,9 @@ function (see AGENTS.md).
 | [A delta at an end of the range](#a-delta-at-an-end-of-the-range) | half of it counts | move the end |
 | [The derivative with respect to `f(x)`](#the-derivative-with-respect-to-a-function) | `f(x)` is independent | none |
 | [Sums of extended real numbers](#sums-of-extended-real-numbers) | `ask` leaves them open | none |
+| [Infinite and generic symbols](#infinite-and-generic-symbols) | a plain symbol is finite, `x - x` of an infinite one `nan` | declare the symbol |
+| [The derivative of a `Piecewise` at a point](#the-derivative-of-a-piecewise-at-a-point) | the derivative of the function there | none |
+| [Polynomials in `f(x)` or `x + 1`](#polynomials-in-a-function) | the generator is a variable | none |
 | [The numbering of `motzkin`](#the-numbering-of-motzkin) | `motzkin(n)` is `M_n` | none |
 | [The Hurwitz zeta at `a = 0, -1, ...`](#the-hurwitz-zeta-at-nonpositive-integers) | the limit from the right in `a` | none |
 | [The gamma form of `binomial`](#the-gamma-form-of-binomial) | generic, `nan` at its poles | evaluate `binomial` first |
@@ -284,7 +287,77 @@ True
 
 ```
 
+A power is different: `1**oo` is `nan`, so `(a**b).is_extended_real` of a
+positive `a` and an extended real `b` is `None` (SymPy says `True`,
+sympy/sympy#30619); it is `True` for a finite exponent, an infinite base or a
+number other than 1 as base.
+
+```python
+>>> a_, b_ = Symbol('a', positive=True), Symbol('b', extended_real=True)
+>>> (a_**b_).is_extended_real is None, (2**b_).is_extended_real
+(True, True)
+
+```
+
+### Infinite and generic symbols
+
+A symbol without assumptions stands for a finite number, as in Mathematica:
+`x - x` is 0 and `ask(Q.eq(x, x + 1))` is `False` (sympy/sympy#29861 asks for
+`None`, because `x` could be `oo`). A symbol declared infinite is not
+cancelled against itself: `x - x` and `2*x - x` are `nan`, as `oo - oo`
+(sympy/sympy#27881); `x + x` stays `2*x` and `x/x` stays 1, as in SymPy. To
+keep a question open at the infinities, declare the symbol infinite or
+extended real, or assume `~Q.finite(x)`.
+
+```python
+>>> from sympy_extras.core.ask import ask as core_ask
+>>> xi = Symbol('x', infinite=True)
+>>> core_ask(Q.eq(x, x + 1)), core_ask(Q.eq(x, x + 1), ~Q.finite(x)) is None
+(False, True)
+>>> xi - xi, 2*xi - xi, xi + xi
+(nan, nan, 2*x)
+
+```
+
 ## Functions and polynomials
+
+### The derivative of a `Piecewise` at a point
+
+A branch which holds at a single point `x = c` (`Eq(x, c)`, or the last
+branch after `Ne(x, c)`) is not differentiated as an expression: the
+derivative there is the common limit of the derivatives of the branches
+on both sides when the function is continuous at `c` (mean value theorem),
+`nan` at a jump or a corner, and `Subs(Derivative(f, x), x, c)` for that
+branch alone when a limit is not found. SymPy differentiates the constant of the point, which
+gives 0 for the second derivative of `sinc` at 0 (sympy/sympy#11402). Branches
+on intervals (`x < 0`) are still differentiated expression by expression.
+
+```python
+>>> from sympy_extras.functions import sin
+>>> from sympy_extras.functions.elementary.piecewise import Piecewise
+>>> Piecewise((sin(x)/x, Ne(x, 0)), (1, True)).diff(x, x).subs(x, 0)
+-1/3
+>>> Piecewise((x**2, Ne(x, 0)), (1, True)).diff(x)
+Piecewise((2*x, Ne(x, 0)), (nan, True))
+
+```
+
+### Polynomials in a function
+
+`is_polynomial`, `is_rational_function` and `is_algebraic_expr` accept a
+generator which is not a symbol (`f(x)`, `x + 1`) and treat it as a variable,
+as `Poly` does: an expression which depends on its symbols other than through
+it is not a polynomial in it. SymPy looked at the free symbols only, and
+`exp(f(x)).is_polynomial(f(x))` was `True` (sympy/sympy#20583).
+
+```python
+>>> from sympy_extras.core import Function
+>>> from sympy_extras.functions import exp
+>>> f = Function('f')
+>>> exp(f(x)).is_polynomial(f(x)), (f(x)**2 + 1).is_polynomial(f(x)), x.is_polynomial(x + 1)
+(False, True, False)
+
+```
 
 ### The numbering of `motzkin`
 

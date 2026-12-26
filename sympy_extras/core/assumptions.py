@@ -34,7 +34,7 @@ from typing import Final, Iterable, Optional
 from ._precision import working_precision
 from .expr import Expr
 from .numbers import (CatalanType, ComplexInfinity, EulerGammaType, Exp1, Float, GoldenRatioType,
-    ImaginaryUnit, Infinity, NegativeInfinity, Number, Pi, Rational, TribonacciConstantType)
+    ImaginaryUnit, Infinity, Integer, NegativeInfinity, Number, NumberSymbol, Pi, Rational, TribonacciConstantType)
 from .symbol import Symbol
 
 __all__ = ['Truth', 'Facts', 'closure', 'minimal_generators', 'ask_structural', 'is_number',
@@ -740,8 +740,13 @@ def pow_facts(base: Expr, exp: Expr) -> Facts:
     if b.get('negative') and e.get('odd'):
         facts['negative'] = True
     # PORTED FROM SYMPY: sympy/core/power.py:Pow._eval_is_extended_real (real base and exponent)
+    # (an infinite exponent of a base which may be 1 may give 1**oo, nan:
+    # sympy/sympy#30619)
+    no_one_to_infinity = bool(e.get('finite') or b.get('infinite')) or (
+        isinstance(base, (Rational, NumberSymbol)) and base != Integer(1))
     if b.get('extended_real') and e.get('extended_real'):
-        if b.get('extended_positive') or (b.get('extended_nonnegative') and e.get('extended_nonnegative')) or (
+        if (no_one_to_infinity and (b.get('extended_positive')
+                                    or (b.get('extended_nonnegative') and e.get('extended_nonnegative')))) or (
                 e.get('integer') and (b.get('extended_nonzero') or e.get('nonnegative'))):
             facts.setdefault('extended_real', True)
         elif b.get('extended_negative') and isinstance(exp, Rational) and (b.get('finite') or exp.p > 0):
@@ -759,13 +764,13 @@ def pow_facts(base: Expr, exp: Expr) -> Facts:
         elif e.get('even'):
             negative = False
     elif b.get('extended_positive'):
-        if e.get('extended_real'):
+        if e.get('extended_real') and no_one_to_infinity:
             negative = False
     elif b.get('zero'):
         if e.get('extended_real'):
             negative = False
     elif b.get('extended_nonnegative'):
-        if e.get('extended_nonnegative'):
+        if e.get('extended_nonnegative') and no_one_to_infinity:
             negative = False
     elif b.get('extended_nonpositive') or b.get('extended_real'):
         if e.get('even'):

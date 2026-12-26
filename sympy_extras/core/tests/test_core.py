@@ -978,7 +978,29 @@ def test_factor_nc_matches_sympy() -> None:
         cases.append(sympy.Add(*[sympy.Mul(*[rng.choice(atoms) for _ in range(rng.randint(1, 3))])
                                  for _ in range(rng.randint(2, 3))]))
     for e in cases:
-        assert str(to_sympy(factor_nc(expr_from_sympy(e)), evaluate=False)) == str(sympy.factor_nc(e)), e
+        ours = factor_nc(expr_from_sympy(e))
+        theirs = sympy.factor_nc(e)
+        if sympy.expand(theirs - e) != 0:
+            # SymPy's factor_nc gives (A + B)**2 for A**2 + 2*A*B + B**2
+            # (sympy/sympy#6225); ours must expand back to the sum
+            assert expand(ours - expr_from_sympy(e)) == 0, e
+            continue
+        assert str(to_sympy(ours, evaluate=False)) == str(theirs), e
+
+
+def test_noncommutative_powers_expand_in_order() -> None:
+    # sympy/sympy#6225: (A + B)**2 was expanded by the multinomial theorem
+    # to A**2 + 2*A*B + B**2, and factor(A**2 + 2*A*B + B**2) gave (A + B)**2
+    from sympy_extras.core.exprtools import factor_nc
+    from sympy_extras.polys.polytools import factor
+    A, B = Symbol('A', commutative=False), Symbol('B', commutative=False)
+    assert expand((A + B)**2) == A**2 + A*B + B*A + B**2
+    assert expand((A + B)**3) == expand((A + B)*(A + B)**2) == expand((A + B)*(A + B)*(A + B))
+    assert len(expand((A + B)**3).args) == 8
+    e = A**2 + 2*A*B + B**2
+    assert factor(e) == e and factor_nc(e) == e
+    assert expand(factor(A**2 + A*B + B*A + B**2)) == A**2 + A*B + B*A + B**2
+    assert factor_nc(A**2 + A*B + B*A + B**2) == (A + B)**2
 
 
 def test_number_times_wild_matches_as_sympy() -> None:

@@ -31,7 +31,7 @@ The methods marked so (``coeff``, ``as_coeff_mul``, ``normal``,
 from __future__ import annotations
 
 from fractions import Fraction
-from typing import Final, Iterator, Literal, Optional, Protocol, Sequence, Union, overload
+from typing import AbstractSet, Final, Iterator, Literal, Optional, Protocol, Sequence, Union, overload
 
 import mpmath
 
@@ -1110,11 +1110,15 @@ class Expr(Basic):
     # ------------------------------------------------------------------
     # structural predicates
 
-    def is_polynomial(self, *syms: Symbol) -> bool:
+    def is_polynomial(self, *syms: Expr) -> bool:
         """Whether the expression is a polynomial in ``syms`` (all its
         symbols when none is given): sums, products and nonnegative
         integer powers. A function of the symbols gives ``False``, by
-        itself too (SymPy's gives ``None`` there).
+        itself too (SymPy's gives ``None`` there). A generator which is not
+        a symbol (``f(x)``, ``x + 1``) is a variable, as for ``Poly``: an
+        expression which depends on its symbols other than through it is
+        no polynomial in it (SymPy said ``True`` for ``exp(f(x))`` in
+        ``f(x)``, sympy/sympy#20583).
 
         Examples
         ========
@@ -1126,15 +1130,20 @@ class Expr(Basic):
         (True, True, False, False)
         >>> sympify('sin(x)').is_polynomial(x), sympify('sin(x) + 1').is_polynomial(x)
         (False, False)
+        >>> from sympy_extras.core import Function
+        >>> from sympy_extras.functions import exp
+        >>> f = Function('f')
+        >>> (f(x)**2 + y).is_polynomial(f(x)), exp(f(x)).is_polynomial(f(x)), exp(f(x)).is_polynomial(x + 1)
+        (True, False, False)
         """
         return _is_polynomial_like(self, set(syms) or self.free_symbols, 'polynomial')
 
-    def is_rational_function(self, *syms: Symbol) -> bool:
+    def is_rational_function(self, *syms: Expr) -> bool:
         """Whether the expression is a rational function in ``syms``
         (integer powers only)."""
         return _is_polynomial_like(self, set(syms) or self.free_symbols, 'rational')
 
-    def is_algebraic_expr(self, *syms: Symbol) -> bool:
+    def is_algebraic_expr(self, *syms: Expr) -> bool:
         """Whether the expression is algebraic in ``syms`` (rational
         powers only)."""
         return _is_polynomial_like(self, set(syms) or self.free_symbols, 'algebraic')
@@ -2203,25 +2212,24 @@ def _power_or_log(f: Basic) -> bool:
     return isinstance(f, (_Symbol, Log))
 
 
-def _is_polynomial_like(e: Expr, syms: set[Symbol], kind: str) -> bool:
-    """Whether ``e`` is built from the symbols by sums, products and the
-    powers of ``kind``; ``False`` for a function of the symbols (SymPy's
-    ``None`` for it became ``False`` when the function was multiplied by
-    2: sympy/sympy#31279, E10)."""
+def _is_polynomial_like(e: Expr, syms: AbstractSet[Expr], kind: str) -> bool:
+    """Whether ``e`` is built from the generators by sums, products and
+    the powers of ``kind``; ``False`` for a function of the generators
+    (SymPy's ``None`` for it became ``False`` when the function was
+    multiplied by 2: sympy/sympy#31279, E10). A generator which is not a
+    symbol is a variable: ``e`` is free of it only when it neither
+    contains it nor shares its symbols (sympy/sympy#20583)."""
     from .add import Add
     from .mul import Mul
     from .numbers import Rational
     from .power import Pow
-    from .symbol import Symbol
-    if not (e.free_symbols & syms):
-        return True
-    if isinstance(e, Symbol):
+    if e in syms or _free_of_generators(e, syms):
         return True
     if isinstance(e, (Add, Mul)):
         return all(_is_polynomial_like(a, syms, kind) for a in e.args)
     if isinstance(e, Pow):
         exponent = e.exp
-        if exponent.free_symbols & syms:
+        if not _free_of_generators(exponent, syms):
             return False
         if not _is_polynomial_like(e.base, syms, kind):
             return False
@@ -2231,6 +2239,20 @@ def _is_polynomial_like(e: Expr, syms: set[Symbol], kind: str) -> bool:
             return isinstance(exponent, Rational) and exponent.q == 1
         return isinstance(exponent, Rational)
     return False
+
+
+def _free_of_generators(e: Expr, syms: AbstractSet[Expr]) -> bool:
+    """Whether ``e`` does not depend on the generators: the free symbols
+    for a symbol, the subexpression and its symbols for another one."""
+    from .symbol import Symbol
+    free = e.free_symbols
+    for g in syms:
+        if isinstance(g, Symbol):
+            if g in free:
+                return False
+        elif e.has(g) or free & g.free_symbols:
+            return False
+    return True
 
 
 def _floor_div(a: Expr, b: Expr) -> Expr:
