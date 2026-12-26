@@ -1068,3 +1068,12 @@ def test_no_differences_over_a_bounded_denominator() -> None:
     assert found is None or found == GoldenRatio
     assert limit_seq((2**n + 3**n)**(1/n), n) == 3
     assert limit_seq(n**3/2**n, n) == 0
+
+
+def test_equal_limits_of_the_even_and_odd_terms() -> None:
+    # both classes tend to GoldenRatio, written in two ways: the bounds had
+    # equal ends (found by the Rust port)
+    m = Symbol('m', integer=True, positive=True)
+    assert limit_seq(fibonacci(n + 1)/fibonacci(n), n) == GoldenRatio
+    assert limit_seq(fibonacci(m + 1)/fibonacci(m), m) == GoldenRatio
+    assert limit_seq((-1)**m, m) == AccumBounds(-1, 1)

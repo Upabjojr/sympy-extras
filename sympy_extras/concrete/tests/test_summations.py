@@ -731,3 +731,16 @@ def test_sum_at_a_zero_base_over_the_reversed_half_line() -> None:
         assert found.subs(a, Integer(0)).subs(nn, Integer(last)) == Rational(reflected.numerator, reflected.denominator)
     # at a = 0 and n >= 2 the term 1/0 is summed: no value
     assert found.subs(a, Integer(0)).subs(nn, Integer(3)).has(NaN, ComplexInfinity)
+
+
+def test_no_geometric_sum_with_a_zero_or_infinite_base() -> None:
+    # the geometric formula gave 0 for the sums of zoo**k (zoo), zoo**(k - n)
+    # and 0**(n - k) (both 1: one term is 1, the others 0) over 0 <= k <= n,
+    # found with the binomial mean of sympy/sympy#2787 at p = 1
+    from sympy_extras.core import Integer, zoo
+    n = Symbol('n', positive=True, integer=True)
+    k = Symbol('k', nonnegative=True, integer=True)
+    for term in [zoo**k, zoo**(k - n), Integer(0)**(n - k)]:
+        assert summation(term, (k, 0, n)) != 0
+    assert summation(zoo**(k - 3), (k, 0, 3)) == 1
+    assert summation(Integer(2)**k, (k, 0, n)) == 2**(n + 1) - 1
