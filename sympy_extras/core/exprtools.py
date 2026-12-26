@@ -685,8 +685,10 @@ def factor_nc(expr: ExprLike) -> Expr:
 
     >>> from sympy_extras.core import Symbol, factor_nc, symbols
     >>> x, A, B = Symbol('x'), Symbol('A', commutative=False), Symbol('B', commutative=False)
-    >>> factor_nc(x*A + x*B), factor_nc(A**2 + 2*A*B + B**2), factor_nc(A*B*x + A*x)
+    >>> factor_nc(x*A + x*B), factor_nc(A**2 + A*B + B*A + B**2), factor_nc(A*B*x + A*x)
     (x*(A + B), (A + B)**2, x*A*(1 + B))
+    >>> factor_nc(A**2 + 2*A*B + B**2)  # not (A + B)**2, which has B*A
+    2*A*B + A**2 + B**2
     >>> factor_nc(A**2 - A*B - B*A + B**2), factor_nc(A*x**2 + A*x)
     ((A - B)**2, x*(x + 1)*A)
     """
@@ -835,14 +837,17 @@ def factor_nc(expr: ExprLike) -> Expr:
     new_mid, r2, _ = _mask_nc(mid.subs(rep1))
     new_mid = powsimp(factor(new_mid))
     new_mid = new_mid.subs(r2).subs(unrep1)
+
+    def _pemexpand(t: Expr) -> Expr:
+        # the minimal hints to check the result
+        return expand(t, deep=True, mul=True, power_exp=True, power_base=False, multinomial=True, log=False)
     if isinstance(new_mid, Pow):
-        return _keep_coeff(c, g * lft * new_mid * rgt)
+        # the power of a noncommutative sum was found by commutative
+        # factoring: it is kept only if it expands back to the sum
+        # (sympy/sympy#6225: A**2 + 2*A*B + B**2 is not (A + B)**2)
+        if new_mid.is_commutative is not False or _pemexpand(g * lft * new_mid * rgt) == _pemexpand(e / c):
+            return _keep_coeff(c, g * lft * new_mid * rgt)
     if isinstance(new_mid, Mul):
-
-        def _pemexpand(t: Expr) -> Expr:
-            # the minimal hints to check the result
-            return expand(t, deep=True, mul=True, power_exp=True, power_base=False, multinomial=True, log=False)
-
         cfac: list[Expr] = []
         ncfac: list[Expr] = []
         for f in new_mid.args:

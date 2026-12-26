@@ -1346,3 +1346,63 @@ def test_limit_of_a_power_with_an_unexpanded_base() -> None:
         found = limit(e, n, oo)
         assert isinstance(found, Limit) or found == value, (e, found)
     assert limit(n**(1/n), n, oo) == 1
+
+
+def test_gruntz_of_order_terms() -> None:
+    # sympy/sympy#2865: gruntz dropped every Order term, so gruntz(O(1/x, (x, oo)), x, 0) and
+    # gruntz(O(x, (x, oo)), x, 0) were 0 (an Order at oo says nothing near 0), and so was gruntz(O(1, x), x, 0)
+    # (O(1) is any bounded function); now they raise, and limit stays unevaluated
+    from sympy.testing.pytest import raises
+    from sympy_extras.core.gruntz import gruntz
+    from sympy_extras.core.numbers import oo
+    from sympy_extras.core.order import order
+    x = Symbol('x')
+    for e in (order(1/x, (x, oo)), order(x, (x, oo)), order(Integer(1), x), 1 + order(1/x, (x, oo))):
+        raises(NotImplementedError, lambda: gruntz(e, x, Integer(0)))
+        if e != order(Integer(1), x):  # limit keeps SymPy's rule: the limit of O(1, x) is O(1, x)
+            assert isinstance(limit(e, x, 0), Limit), e
+    # an Order at the point which vanishes there is still dropped
+    assert gruntz(x + order(x**2, x), x, Integer(0)) == 0
+    assert gruntz(1 + order(1/x, (x, oo)), x, oo) == 1
+
+
+def test_airy_functions_grow_exponentially() -> None:
+    # sympy/sympy#10804: Gruntz's algorithm took airybi(x) for a function of the comparability class of x, so that
+    # the limit of airybi(x)*x**(1/4)*exp(-2*x**(3/2)/3) at oo was 0 (1/limit**2 zoo, not pi), and that of
+    # airyai(x)*x**(1/4)*exp(2*x**(3/2)/3) raised; now they go through the helpers _airyais, _airybis
+    # (DLMF 9.7.5, 9.7.7), and the values are checked against mpmath
+    import mpmath
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.core.numbers import Rational, oo, pi
+    from sympy_extras.core.power import sqrt
+    from sympy_extras.functions import airyai, airybi, exp
+    from sympy_extras.functions.elementary.miscellaneous import root
+    x = Symbol('x')
+    zeta = Rational(2, 3)*x**Rational(3, 2)
+    found = limit(airybi(x)*root(x, 4)*exp(-zeta), x, oo)
+    assert 1/found**2 == pi
+    assert limit(airyai(x)*x**Rational(1, 4)*exp(zeta), x, oo) == 1/(2*sqrt(pi))
+    product = limit(sqrt(x)*airyai(x)*airybi(x), x, oo)
+    assert product == 1/(2*pi)
+    value = numeric_value(product, 100)
+    with mpmath.workdps(30):
+        t = mpmath.mpf(10)**8
+        assert value is not None and abs(value - mpmath.sqrt(t)*mpmath.airyai(t)*mpmath.airybi(t)) < 1e-10
+    assert limit(airybi(x)*exp(-zeta), x, oo) == 0
+    assert limit(airyai(x)/airyai(x + 1), x, oo) == oo
+    assert limit(exp(-x**3)*airybi(x**2), x, oo) == 0
+
+
+def test_fast_growing_combinatorial_functions() -> None:
+    # sympy/sympy#6909: Gruntz's algorithm took bernoulli(2*k) for a function of the comparability class of k:
+    # the limit of (-1)**(k + 1)*bernoulli(2*k)*(2*pi)**(2*k)/(2*factorial(2*k)) at oo was 0 (it is 1 for an
+    # integer k, and has none over the reals); so were those of bell(k)*exp(-k) (oo) and
+    # subfactorial(k)/factorial(k) (exp(-1)); now they stay unevaluated
+    from sympy_extras.core.numbers import oo, pi
+    from sympy_extras.functions import exp, factorial
+    from sympy_extras.functions.combinatorial.factorials import subfactorial
+    from sympy_extras.functions.combinatorial.numbers import bell, bernoulli, euler, lucas
+    k = Symbol('k')
+    for e in ((-1)**(k + 1)*bernoulli(2*k)*(2*pi)**(2*k)/(2*factorial(2*k)), bell(k)*exp(-k),
+              subfactorial(k)/factorial(k), euler(2*k)/factorial(2*k), lucas(k)/factorial(k)):
+        assert isinstance(limit(e, k, oo), Limit), e

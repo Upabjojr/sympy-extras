@@ -15,6 +15,8 @@ function (see AGENTS.md).
 | [A disjunction with an undefined part, in `simplify`](#simplify-reads-each-relation-on-its-own) | each relation on its own | `solve` |
 | [Isolated values of the parameters](#isolated-values-of-the-parameters) | cases in the answer | `special_values=False` (`indefinite_integral`) |
 | [Parameters in limits](#limits-are-generic) | generic value | `cases=True` |
+| [Limits of functions growing faster than their argument](#limits-of-functions-of-unknown-growth) | unevaluated | none |
+| [Order terms at another point, in `gruntz`](#limits-of-functions-of-unknown-growth) | `NotImplementedError` | none |
 | [Parameters in matrices](#matrices-are-generic) | generic value | `parametric_cases` |
 | [First values of a recurrence](#the-first-values-of-a-recurrence) | free | none |
 | [Satisfiable with nothing to assign](#satisfiable-with-nothing-to-assign) | `True` | none |
@@ -22,8 +24,14 @@ function (see AGENTS.md).
 | [Divergent integrals](#divergent-integrals) | `oo` or `-oo` when of one sign | none |
 | [Jumps of antiderivatives](#antiderivatives-may-jump) | allowed at poles of `tan` | the definite integral |
 | [A delta at an end of the range](#a-delta-at-an-end-of-the-range) | half of it counts | move the end |
+| [Decimals in a definite integral](#decimals-in-a-definite-integral) | integrated as the rationals written, a decimal value | `nsimplify` the result of a symbolic integral |
+| [The quadrature of a delta function](#the-quadrature-of-a-delta-function) | no value | `doit` |
+| [Powers of exponentials in antiderivatives](#powers-of-exponentials-in-antiderivatives) | checked for a complex variable | a real variable |
 | [The derivative with respect to `f(x)`](#the-derivative-with-respect-to-a-function) | `f(x)` is independent | none |
 | [Sums of extended real numbers](#sums-of-extended-real-numbers) | `ask` leaves them open | none |
+| [Infinite and generic symbols](#infinite-and-generic-symbols) | a plain symbol is finite, `x - x` of an infinite one `nan` | declare the symbol |
+| [The derivative of a `Piecewise` at a point](#the-derivative-of-a-piecewise-at-a-point) | the derivative of the function there | none |
+| [Polynomials in `f(x)` or `x + 1`](#polynomials-in-a-function) | the generator is a variable | none |
 | [The numbering of `motzkin`](#the-numbering-of-motzkin) | `motzkin(n)` is `M_n` | none |
 | [The Hurwitz zeta at `a = 0, -1, ...`](#the-hurwitz-zeta-at-nonpositive-integers) | the limit from the right in `a` | none |
 | [The gamma form of `binomial`](#the-gamma-form-of-binomial) | generic, `nan` at its poles | evaluate `binomial` first |
@@ -142,6 +150,39 @@ integral, sum and series built on them. `cases=True` adds them
 
 ```
 
+### Limits of functions of unknown growth
+
+Gruntz's algorithm compares the growth of the parts of an expression. SymPy's
+version puts every function in the growth class of its argument. That is
+wrong for `bernoulli`, `euler`, `bell`, `genocchi`, `andre`, `partition`,
+`motzkin`, `tribonacci`, `lucas` and `subfactorial`: they grow faster than
+any power of their argument. Here, when the argument of one of these goes to
+an infinity, the limit stays unevaluated. SymPy returns 0 for
+`bernoulli(2*k)*(2*pi)**(2*k)/factorial(2*k)` (sympy/sympy#6909), and for
+`bell(k)*exp(-k)`, whose limit is `oo`. `airyai` and `airybi` at an argument
+going to `oo` are rewritten with the exponential factored out, so their
+limits are found (sympy/sympy#10804). The other choice would be to write the
+asymptotic forms of these functions as well; for most of them none is known
+in closed form.
+
+`gruntz` raises `NotImplementedError` for an Order term in the variable which
+is not taken at the limit point, or which does not tend to 0 there.
+`O(1/x, (x, oo))` says nothing about a function near 0, and `O(1)` is any
+bounded function. SymPy drops the term and returns 0 (sympy/sympy#2865).
+`limit` keeps SymPy's rule for an Order alone: the limit of `O(f)` is
+`O(limit(f))`.
+
+```python
+>>> from sympy_extras.core import Symbol, oo, pi, Rational
+>>> from sympy_extras.functions import airybi, bernoulli, exp, factorial
+>>> k = Symbol('k')
+>>> limit(bernoulli(2*k)*(2*pi)**(2*k)/factorial(2*k), k, oo)
+Limit((2*pi)**(2*k)*bernoulli(2*k)/factorial(2*k), k, oo, dir='-')
+>>> limit(airybi(x)*x**Rational(1, 4)*exp(-2*x**Rational(3, 2)/3), x, oo)
+1/sqrt(pi)
+
+```
+
 ### Matrices are generic
 
 `rank`, `rref`, `linear_solve`, the decompositions and the eigenvalues give
@@ -232,6 +273,63 @@ get the whole of it.
 
 ```
 
+### Decimals in a definite integral
+
+A definite integral without parameters whose integrand or bounds have
+decimal numbers is computed with each decimal replaced by the rational number
+it is written as (`0.5` by `1/2`), and the exact value is evaluated at the
+precision of the decimals. Integrated with the decimals, the closed form
+cancels its own digits: `v**2*exp(-1.0*v**2)` over `(10, oo)` was about
+`-3.8e-14`, for `1.87e-43` (sympy/sympy#14637). When the exact integral is not
+found the decimals are integrated as they are. An integral with parameters
+keeps its decimals.
+
+```python
+>>> from sympy_extras.core import Float, Symbol, oo
+>>> from sympy_extras.functions import exp
+>>> v = Symbol('v')
+>>> definite_integral(v**2*exp(Float(-1.0)*v**2), (v, 10, oo))
+1.86929235766144e-43
+
+```
+
+### The quadrature of a delta function
+
+`Integral.evalf` integrates numerically, and a `DiracDelta` (or a
+`SingularityFunction` of negative order) of the variable is zero at every
+point the quadrature sees: the integral is left unevaluated rather than
+given the value `0` (sympy/sympy#17546). `doit` and `definite_integral`
+integrate the delta.
+
+```python
+>>> from sympy_extras.functions import DiracDelta
+>>> from sympy_extras.integrals.integral import Integral
+>>> Integral(x**3*DiracDelta(x - 2), x, 0, 3).evalf()
+Integral(x**3*DiracDelta(x - 2), (x, 0, 3.0))
+>>> Integral(x**3*DiracDelta(x - 2), x, 0, 3).doit()
+8
+
+```
+
+### Powers of exponentials in antiderivatives
+
+For a complex `x`, `exp(x)**x` is `exp(x*log(exp(x)))`, and `log(exp(x))` is
+`x` only for `|im(x)| < pi`. The algebraic methods take it for `x`, so an
+antiderivative of an integrand with `exp(u)**v` or `log(exp(u))` is also
+checked at complex points beyond that strip; `exp(x**2)/2` fails there for
+`x*exp(x)**x`, which is left unevaluated (sympy/sympy#13280). A variable
+declared real gets the antiderivative.
+
+```python
+>>> from sympy_extras.core import Pow
+>>> r = Symbol('r', real=True)
+>>> indefinite_integral(x*Pow(exp(x), x), x)
+Integral(x*exp(x)**x, x)
+>>> indefinite_integral(r*Pow(exp(r), r), r)
+exp(r**2)/2
+
+```
+
 ### The derivative with respect to a function
 
 `diff(e, f(x))` takes `f(x)` as an independent variable, as in the calculus
@@ -284,7 +382,77 @@ True
 
 ```
 
+A power is different: `1**oo` is `nan`, so `(a**b).is_extended_real` of a
+positive `a` and an extended real `b` is `None` (SymPy says `True`,
+sympy/sympy#30619); it is `True` for a finite exponent, an infinite base or a
+number other than 1 as base.
+
+```python
+>>> a_, b_ = Symbol('a', positive=True), Symbol('b', extended_real=True)
+>>> (a_**b_).is_extended_real is None, (2**b_).is_extended_real
+(True, True)
+
+```
+
+### Infinite and generic symbols
+
+A symbol without assumptions stands for a finite number, as in Mathematica:
+`x - x` is 0 and `ask(Q.eq(x, x + 1))` is `False` (sympy/sympy#29861 asks for
+`None`, because `x` could be `oo`). A symbol declared infinite is not
+cancelled against itself: `x - x` and `2*x - x` are `nan`, as `oo - oo`
+(sympy/sympy#27881); `x + x` stays `2*x` and `x/x` stays 1, as in SymPy. To
+keep a question open at the infinities, declare the symbol infinite or
+extended real, or assume `~Q.finite(x)`.
+
+```python
+>>> from sympy_extras.core.ask import ask as core_ask
+>>> xi = Symbol('x', infinite=True)
+>>> core_ask(Q.eq(x, x + 1)), core_ask(Q.eq(x, x + 1), ~Q.finite(x)) is None
+(False, True)
+>>> xi - xi, 2*xi - xi, xi + xi
+(nan, nan, 2*x)
+
+```
+
 ## Functions and polynomials
+
+### The derivative of a `Piecewise` at a point
+
+A branch which holds at a single point `x = c` (`Eq(x, c)`, or the last
+branch after `Ne(x, c)`) is not differentiated as an expression: the
+derivative there is the common limit of the derivatives of the branches
+on both sides when the function is continuous at `c` (mean value theorem),
+`nan` at a jump or a corner, and `Subs(Derivative(f, x), x, c)` for that
+branch alone when a limit is not found. SymPy differentiates the constant of the point, which
+gives 0 for the second derivative of `sinc` at 0 (sympy/sympy#11402). Branches
+on intervals (`x < 0`) are still differentiated expression by expression.
+
+```python
+>>> from sympy_extras.functions import sin
+>>> from sympy_extras.functions.elementary.piecewise import Piecewise
+>>> Piecewise((sin(x)/x, Ne(x, 0)), (1, True)).diff(x, x).subs(x, 0)
+-1/3
+>>> Piecewise((x**2, Ne(x, 0)), (1, True)).diff(x)
+Piecewise((2*x, Ne(x, 0)), (nan, True))
+
+```
+
+### Polynomials in a function
+
+`is_polynomial`, `is_rational_function` and `is_algebraic_expr` accept a
+generator which is not a symbol (`f(x)`, `x + 1`) and treat it as a variable,
+as `Poly` does: an expression which depends on its symbols other than through
+it is not a polynomial in it. SymPy looked at the free symbols only, and
+`exp(f(x)).is_polynomial(f(x))` was `True` (sympy/sympy#20583).
+
+```python
+>>> from sympy_extras.core import Function
+>>> from sympy_extras.functions import exp
+>>> f = Function('f')
+>>> exp(f(x)).is_polynomial(f(x)), (f(x)**2 + 1).is_polynomial(f(x)), x.is_polynomial(x + 1)
+(False, True, False)
+
+```
 
 ### The numbering of `motzkin`
 

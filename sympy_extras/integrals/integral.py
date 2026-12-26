@@ -56,7 +56,10 @@ class Integral(Expr):
     """``Integral(function, variable)``, an indefinite integral, or
     ``Integral(function, variable, lower, upper)``, the definite integral
     over ``(lower, upper)``, left unevaluated. The constructor only checks
-    and stores its arguments."""
+    and stores its arguments. Its numerical value (``evalf``) is a
+    quadrature, none for an integrand with a delta function of the
+    variable, which the quadrature cannot see (``doit`` integrates it;
+    see ``docs/conventions.md``)."""
 
     __slots__ = ('_function', '_variable', '_bounds')
 

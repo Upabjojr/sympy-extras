@@ -382,6 +382,9 @@ def add(*args: ExprLike) -> Expr:
         return nonidentity[0]
     number: Number = Integer(0)
     coefficients: dict[Expr, Number] = {}
+    # the terms met with coefficients of both signs: x - x is nan for an
+    # infinite x, as oo - oo (sympy/sympy#27881)
+    opposed: set[Expr] = set()
     for a in stack:
         if isinstance(a, Add):
             stack.extend(a.args)
@@ -391,7 +394,11 @@ def add(*args: ExprLike) -> Expr:
             continue
         c, rest = a.as_coeff_Mul()
         if rest in coefficients:
-            coefficients[rest] = coefficients[rest].number_add(c)
+            before = coefficients[rest]
+            if (before.is_extended_negative is True and c.is_extended_positive is True) \
+                    or (before.is_extended_positive is True and c.is_extended_negative is True):
+                opposed.add(rest)
+            coefficients[rest] = before.number_add(c)
         else:
             coefficients[rest] = c
     if isinstance(number, NaN):
@@ -399,7 +406,7 @@ def add(*args: ExprLike) -> Expr:
     terms: list[Expr] = []
     needs_pass = False
     for rest, c in coefficients.items():
-        if isinstance(c, NaN):
+        if isinstance(c, NaN) or (rest in opposed and rest.is_finite is False):
             return nan
         value = c.exact_value()
         if value is not None and value == 0:

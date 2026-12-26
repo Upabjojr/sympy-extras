@@ -380,7 +380,7 @@ def rewrite_tractable(e: Basic, limitvar: Optional[Symbol], intractable: bool = 
         if special is not None:
             return special
     if intractable and isinstance(e, Expr):
-        from sympy_extras.functions.special.bessel import BesselIs, BesselKs
+        from sympy_extras.functions.special.bessel import AiryAis, AiryBis, BesselIs, BesselKs
         from sympy_extras.functions.special.error_functions import Eis, Erfs
         from sympy_extras.functions.elementary.exponential import Exp
         from sympy_extras.functions.special.gamma_functions import LogGamma, gamma
@@ -392,7 +392,7 @@ def rewrite_tractable(e: Basic, limitvar: Optional[Symbol], intractable: bool = 
             return log(gamma(args[0])) if args[0].is_positive is True else e._evaluated(args)
         if isinstance(e, Exp) and isinstance(args[0], Expr) and args[0].has(LogGamma):
             return _exponential_of_loggamma(args[0])
-        if isinstance(e, (Erfs, Eis, BesselIs, BesselKs)):
+        if isinstance(e, (Erfs, Eis, BesselIs, BesselKs, AiryAis, AiryBis)):
             expr_args = tuple(a for a in args if isinstance(a, Expr))
             if len(expr_args) == len(args):
                 return e.rewrite_intractable(expr_args)
@@ -413,7 +413,8 @@ def _tractable_error_and_bessel(e: Expr, args: tuple[Basic, ...], limitvar: Opti
     function, ``besseli``, ``besselk`` and ``fibonacci`` (``args`` already
     rewritten, ``e`` the node before, as SymPy's ``self``); ``None`` for
     the other nodes and where SymPy's rule gives ``None``."""
-    from sympy_extras.functions.special.bessel import BesselI, BesselK, besselis, besselks
+    from sympy_extras.functions.special.bessel import (AiryAi, AiryBi, BesselI, BesselK, airyais, airybis, besselis,
+                                                       besselks)
     from sympy_extras.functions.special.error_functions import (EiNode, Erf, Erfc, Erfi, Expint, LiNode, OffsetLiNode,
                                                                  eis, erfs)
     from sympy_extras.functions.special.gamma_functions import UpperGamma, loggamma, lowergamma
@@ -470,6 +471,18 @@ def _tractable_error_and_bessel(e: Expr, args: tuple[Basic, ...], limitvar: Opti
         # PORTED FROM SYMPY: sympy/functions/special/bessel.py:besselk._eval_rewrite_as_tractable
         nu, z = expr_args
         return exp(-z) * besselks(nu, z) if z.is_extended_real is True else None
+    if isinstance(e, (AiryAi, AiryBi)) and limitvar is not None:
+        # not SymPy's (no tractable form there, sympy/sympy#10804): at an argument going to oo, airyai(z) =
+        # exp(-zeta)*_airyais(z) and airybi(z) = exp(zeta)*_airybis(z), zeta = 2/3*z**(3/2), the helpers
+        # varying as powers of z; airybi(x) was of the comparability class of x, and the limit of
+        # airybi(x)*x**(1/4)*exp(-2*x**(3/2)/3) at oo was 0
+        from .limits import limit
+        from .numbers import Infinity, Rational
+        z = expr_args[0]
+        if isinstance(limit(z, limitvar, oo), Infinity):
+            zeta = Rational(2, 3) * z**Rational(3, 2)
+            return exp(-zeta) * airyais(z) if isinstance(e, AiryAi) else exp(zeta) * airybis(z)
+        return None
     if isinstance(e, Fibonacci) and len(expr_args) == 1:
         # PORTED FROM SYMPY: sympy/functions/combinatorial/numbers.py:fibonacci._eval_rewrite_as_tractable
         from sympy_extras.functions.elementary.trigonometric import cos

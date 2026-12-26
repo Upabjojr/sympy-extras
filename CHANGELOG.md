@@ -37,6 +37,78 @@ remove public functions. Breaking changes are listed here when they happen.
   `zoo**k`, `zoo**(k - n)` and `0**(n - k)` over `0 <= k <= n` were 0 (they are
   `zoo`, 1 and 1); they stay unevaluated.
 
+### Fixed (SymPy's Wrong Result issues, group A)
+
+- `expand((A + B)**2)` of noncommutative `A`, `B` used the multinomial
+  theorem and gave `A**2 + 2*A*B + B**2`; it is `A**2 + A*B + B*A + B**2`.
+  `factor` and `factor_nc` no longer write `A**2 + 2*A*B + B**2` as
+  `(A + B)**2` (sympy/sympy#6225).
+- The derivative of a `Piecewise` at a branch which holds at one point
+  (`(1, True)` after `(sin(x)/x, Ne(x, 0))`) is the common limit of the
+  derivatives of the branches on both sides when the function is continuous
+  there, `nan` at a jump or a corner, and the value of that branch alone
+  stays unevaluated when a limit is not found: the
+  second derivative of that `sinc` at 0 was `0`, it is `-1/3`
+  (sympy/sympy#11402).
+- `exp(f(x)).is_polynomial(f(x))` and `exp(f(x)).is_polynomial(x + 1)` were
+  `True`; a generator which is not a symbol is a variable, as for `Poly`
+  (sympy/sympy#20583).
+- `ask` of the core checks the facts of every subject for consistency, not
+  only of those in the proposition: `ask(Q.positive(x), Q.positive(x) &
+  Q.positive(y) & Q.zero(y))` was `True`, it raises `ValueError`
+  (sympy/sympy#25349).
+- `x - x` (and `2*x - x`) of an infinite `x` is `nan`, as `oo - oo`; it was
+  `0` (sympy/sympy#27881).
+- `(a**b).is_extended_real` and `is_extended_nonnegative` of a positive `a`
+  and an extended real `b` were `True`, but `1**oo` is `nan`; they are
+  `None` unless the exponent is finite or the base infinite or a number
+  other than 1 (sympy/sympy#30619).
+
+### Fixed (SymPy's Wrong Result issues, group B)
+
+- `definite_integral` of an integral without parameters with decimals in it
+  integrates the decimals as the rationals they are written as and evaluates
+  the exact value: `v**2*exp(-1.0*v**2)` over `(10, oo)` was about `-3.8e-14`
+  for `1.87e-43` (sympy/sympy#14637); `(1 - x**2)**0.5/(4*x)` gets a value
+  (sympy/sympy#23494).
+- `evalf` raises its working precision once more when a sum is still short of
+  bits at its limit: `(1 - erf(15)).evalf()` was `9.14e-100` for `7.21e-100`.
+- `Integral.evalf` leaves an integrand with a delta function of the variable
+  unevaluated instead of `0.0` (sympy/sympy#17546), and integrates
+  `sin(x)/x` over `(-1, 1)`, whose quadrature node 0 is `0/0`
+  (sympy/sympy#4706).
+- `meijerint_indefinite` of a negative variable writes it `-y` for a positive
+  `y`: `sin(x)/x` gave `-Si(x)` (sympy/sympy#4706); for a variable not known
+  positive it checks its antiderivative at negative points and returns
+  `None` for SymPy's wrong ones (`1/(x*sqrt(x**2 - 1))`, sympy/sympy#18060,
+  sympy/sympy#30319).
+- `definite_integral` of `exp(-(x - x0)**2)/sqrt(x)` over `(0, oo)` gives the
+  value for both signs of `x0` instead of the one for `x0 > 0`
+  (sympy/sympy#12626).
+- `indefinite_integral` checks an antiderivative of an integrand with
+  `exp(u)**v` or `log(exp(u))` at complex points: `x*exp(x)**x` is left
+  unevaluated instead of `exp(x**2)/2`, wrong for `|im(x)| > pi`
+  (sympy/sympy#13280).
+- `hyperexpand` keeps a G-function whose Slater expansion still has hyper
+  functions outside their disc of convergence: with decimal parameters it
+  had the wrong sign (sympy/sympy#23494).
+
+### Fixed (SymPy's Wrong Result issues, group C)
+
+- `limit` of `airybi(x)*x**(1/4)*exp(-2*x**(3/2)/3)` at `oo` was 0; it is
+  `1/sqrt(pi)` (sympy/sympy#10804). Gruntz's algorithm now writes `airyai`
+  and `airybi` at an argument going to `oo` with the exponential factored out
+  (the helpers `AiryAis`, `AiryBis` of `functions.special.bessel`).
+- `limit` of `(-1)**(k + 1)*bernoulli(2*k)*(2*pi)**(2*k)/(2*factorial(2*k))`
+  at `oo` was 0 (sympy/sympy#6909), and so were those of `bell(k)*exp(-k)`
+  and `subfactorial(k)/factorial(k)`. Functions growing faster than any power
+  of their argument (`bernoulli`, `euler`, `bell`, `genocchi`, `andre`,
+  `partition`, `motzkin`, `tribonacci`, `lucas`, `subfactorial`) now leave
+  the limit unevaluated.
+- `gruntz(O(1/x, (x, oo)), x, 0)`, `gruntz(O(x, (x, oo)), x, 0)` and
+  `gruntz(O(1, x), x, 0)` were 0; they raise `NotImplementedError`
+  (sympy/sympy#2865).
+
 ### Fixed (errors found by the Rust port: #78)
 
 - `chebyshevt(1/x, a).aseries(x)` and the same for `chebyshevu` raised
