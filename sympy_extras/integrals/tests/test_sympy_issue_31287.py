@@ -138,9 +138,17 @@ def test_G1_powers_of_a_radical_need_a_positive_shift() -> None:
 
 
 def test_G3_exponential_integral_of_a_negative_multiple() -> None:
-    for f in (Ei(-x), Ei(-x / 2) / sqrt(x), x**2 * Ei(-7 * x / 5), Ei(x)):
-        value, condition = _found(meijerint_indefinite(f, x))
+    xp = Symbol('x', positive=True)
+    for f in (Ei(-xp), Ei(-xp / 2) / sqrt(xp), xp**2 * Ei(-7 * xp / 5), Ei(xp)):
+        value, condition = _found(meijerint_indefinite(f, xp))
         assert isinstance(condition, BooleanTrue)
+        _check(f.subs(xp, x), value.subs(xp, x), points=(R(3, 10), Integer(1), R(9, 4)))
+    # x*Ei(x*exp_polar(I*pi)) - I*pi*x + exp(-x) has the derivative Ei(-x) + I*pi
+    # for x < 0: refused for an x not known positive
+    for f in (Ei(-x), x**2 * Ei(-7 * x / 5)):
+        assert meijerint_indefinite(f, x) is None
+    for f in (Ei(-x / 2) / sqrt(x), Ei(x)):
+        value, condition = _found(meijerint_indefinite(f, x))
         _check(f, value, points=(R(3, 10), Integer(1), R(9, 4)))
     value, condition = _found(meijerint_definite(exp(-x**2) * Ei(-x), x, Integer(0), oo))
     assert isinstance(condition, BooleanTrue)
@@ -182,12 +190,14 @@ def test_G9_bessel_function_of_a_negative_integer_order() -> None:
     value = definite_integral(f, (x, 0, oo))
     at: Point = {p: Integer(1), q: R(1, 2), r: R(5, 2)}
     # the value was 0 at n = -2; mpmath.quad gives 0.841726236951531, that of n = 2
-    assert _at(value, {**at, n: Integer(-2)}).has(Integral)
+    _close(_at(value, {**at, n: Integer(-2)}), 0.841726236951531)
     _close(_at(value, {**at, n: Integer(2)}), 0.841726236951531)
     _close(_at(value, {**at, r: R(1, 2), n: R(1, 3)}), 0.534115560395521)
     pair = meijerint_definite(f, x, Integer(0), oo)
-    if pair is not None:
-        assert isinstance(pair[1].subs({**at, n: Integer(-2)}), BooleanFalse)
+    if pair is not None and isinstance(pair[1].subs({**at, n: Integer(-2)}), BooleanTrue):
+        # J(-n) = (-1)**n*J(n): the value holds at n = -2 and n = -3 too
+        _close(pair[0].subs({**at, n: Integer(-2)}), 0.841726236951531)
+        _close(pair[0].subs({**at, n: Integer(-3)}), -0.379575730543851)
 
 
 def test_G9_conditions_are_on_the_parameters_of_the_value() -> None:

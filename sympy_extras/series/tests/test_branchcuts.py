@@ -118,12 +118,14 @@ def test_powers_and_logarithms_inside_a_function() -> None:
 
 
 def test_functions_without_an_expansion_at_infinity() -> None:
-    # 0, 0, 0, 0, -oo, oo, 0, 0, oo, 0 and oo: the function taken for a constant (SymPy 1.14 has the same limits)
+    # 0, 0, 0, 0, -oo, oo, 0, 0, oo and oo: the function taken for a constant (SymPy 1.14 has the same limits)
     x = Symbol('x')
     for e in (subfactorial(1/x)*exp(-1/x), x*lucas(-1/x), x*zeta(-1/x), exp(-1/x)*zeta(-1/x),
               lucas(-1/x) - 1/x, dirichlet_eta(-1/x) + 1/x, expint(1, -1/x), x*expint(1, -1/x),
-              expint(1, -1/x) + 1/x, exp(-1/x)*airybi(1/x), erfc(sqrt(-1/x)) + 1/x):
+              expint(1, -1/x) + 1/x, erfc(sqrt(-1/x)) + 1/x):
         assert isinstance(limit(e, x, 0), Limit), e
+    # airybi(t) grows like exp(2*t**(3/2)/3)/(sqrt(pi)*t**(1/4)) (sympy/sympy#10804)
+    assert limit(exp(-1/x)*airybi(1/x), x, 0) == oo
     # 0 and -oo: catalan(n) is equivalent to 4**n/(sqrt(pi)*n**(3/2))
     for e in (catalan(1/x)*exp(-1/x), catalan(1/x) - 1/x):
         assert limit(e, x, 0) == oo, e

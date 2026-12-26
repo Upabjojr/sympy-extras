@@ -460,8 +460,14 @@ def _value_of_sums(e: Expr, prec: int) -> Optional[mpmath.mpc]:
     try:
         for _ in range(5):
             state.bits, state.top = 0, 0
-            value = numeric_value(e, working)
+            attempt = numeric_value(e, working)
             lost = state.bits
+            if attempt is None and extended:
+                # the extra pass found no value (the Euler-Maclaurin value of
+                # Sum(harmonic(i)/i**3, (i, 1, oo)) at twice the precision):
+                # the value of the pass before it stands
+                break
+            value = attempt
             if value is None or lost <= working - prec - _GUARD_BITS//2:
                 break
             if working >= limit:
