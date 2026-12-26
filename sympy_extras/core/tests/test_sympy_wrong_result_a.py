@@ -5,8 +5,8 @@ from __future__ import annotations
 import mpmath
 import pytest
 
-from sympy_extras.core import Eq, Function, Integer, Ne, Q, Rational, Symbol, ask, nan, pi
-from sympy_extras.functions import exp, sin
+from sympy_extras.core import Derivative, Eq, Function, Subs, Integer, Ne, Q, Rational, Symbol, ask, nan, pi
+from sympy_extras.functions import cos, exp, sin
 from sympy_extras.functions.elementary.piecewise import Piecewise
 
 x, y = Symbol('x'), Symbol('y')
@@ -78,6 +78,24 @@ def test_piecewise_derivative_at_an_isolated_point() -> None:
     assert pw.diff(x, x).subs(x, 0) == Rational(-1, 3)
     # the point first
     assert Piecewise((1, Eq(x, 0)), (sin(x)/x, True)).diff(x, x).subs(x, 0) == Rational(-1, 3)
+    # the point between two branches: the whole derivative was left
+    # unevaluated by the first version of the fix
+    f = Piecewise((sin(x)/x, x < 0), (1, Eq(x, 0)), (sin(x)/x, True))
+    first = f.diff(x)
+    assert isinstance(first, Piecewise)
+    assert first == Piecewise((cos(x)/x - sin(x)/x**2, x < 0), (0, Eq(x, 0)), (cos(x)/x - sin(x)/x**2, True))
+    for n in (1, 2, 3, 4):
+        derivative = f.diff(*([x]*n))
+        assert isinstance(derivative, Piecewise), n
+        assert abs(float(derivative.subs(x, 0)) - _sinc_derivative(n)) < 1e-9, n
+    assert f.diff(x, x).subs(x, 0) == Rational(-1, 3)
+    # a corner: no derivative at the point
+    assert Piecewise((-x, x < 0), (0, Eq(x, 0)), (x, True)).diff(x).subs(x, 0) is nan
+    # a limit which is not found leaves the value at the point alone unevaluated
+    g = Function('g')
+    unknown = Piecewise((g(x), Ne(x, 0)), (1, True)).diff(x)
+    assert isinstance(unknown, Piecewise) and isinstance(unknown.args[1].args[0], Subs)
+    assert unknown.subs(x, 1) == Derivative(g(x), x).subs(x, 1)
     # a jump at the point: no derivative there
     assert Piecewise((x**2, Ne(x, 0)), (1, True)).diff(x).subs(x, 0) is nan
     assert Piecewise((x**2, Ne(x, 0)), (0, True)).diff(x).subs(x, 0) == 0

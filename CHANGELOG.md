@@ -24,9 +24,10 @@ remove public functions. Breaking changes are listed here when they happen.
   `factor` and `factor_nc` no longer write `A**2 + 2*A*B + B**2` as
   `(A + B)**2` (sympy/sympy#6225).
 - The derivative of a `Piecewise` at a branch which holds at one point
-  (`(1, True)` after `(sin(x)/x, Ne(x, 0))`) is the limit of the derivative
-  of the neighbouring expression when the function is continuous there,
-  `nan` at a jump, and stays unevaluated when the limits are not found: the
+  (`(1, True)` after `(sin(x)/x, Ne(x, 0))`) is the common limit of the
+  derivatives of the branches on both sides when the function is continuous
+  there, `nan` at a jump or a corner, and the value of that branch alone
+  stays unevaluated when a limit is not found: the
   second derivative of that `sinc` at 0 was `0`, it is `-1/3`
   (sympy/sympy#11402).
 - `exp(f(x)).is_polynomial(f(x))` and `exp(f(x)).is_polynomial(x + 1)` were

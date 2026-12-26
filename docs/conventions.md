@@ -325,10 +325,10 @@ extended real, or assume `~Q.finite(x)`.
 
 A branch which holds at a single point `x = c` (`Eq(x, c)`, or the last
 branch after `Ne(x, c)`) is not differentiated as an expression: the
-derivative there is the limit of the derivative of the neighbouring
-expression when the function is continuous at `c` (mean value theorem),
-`nan` when it jumps, and the whole derivative stays unevaluated when the
-limits are not found. SymPy differentiates the constant of the point, which
+derivative there is the common limit of the derivatives of the branches
+on both sides when the function is continuous at `c` (mean value theorem),
+`nan` at a jump or a corner, and `Subs(Derivative(f, x), x, c)` for that
+branch alone when a limit is not found. SymPy differentiates the constant of the point, which
 gives 0 for the second derivative of `sinc` at 0 (sympy/sympy#11402). Branches
 on intervals (`x < 0`) are still differentiated expression by expression.
 
