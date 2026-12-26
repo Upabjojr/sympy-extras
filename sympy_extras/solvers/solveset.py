@@ -136,10 +136,19 @@ def _fraction(f: Expr) -> tuple[Expr, Expr]:
 def _cancelled_denominators(f: Expr, x: Symbol, denominator: Expr) -> list[Expr]:
     """The parts of the bases of the negative powers of ``f`` with ``x``
     in them which are not factors of ``denominator`` (the denominator of
-    ``f`` brought together, where ``x**2/x`` became ``x``): ``f`` is not
-    defined where they vanish either."""
+    ``f`` brought together, where ``x**2/x`` became ``x``), and the
+    arguments of its logarithms with ``x`` in them, which expanding may
+    have cancelled (``log(x) - log(2*x) + log(2)`` is 0, but not at
+    ``x = 0``, sympy/sympy#31254): ``f`` is not defined where they vanish
+    either."""
+    from sympy_extras.functions.elementary.exponential import Log
     from sympy_extras.polys.polytools import cancel
     found: list[Expr] = []
+    for lg in f.atoms(Log):
+        if isinstance(lg, Log) and lg.has(x):
+            argument = as_expr(lg.args[0])
+            if argument not in found:
+                found.append(argument)
     for p in f.atoms(Pow):
         if not (isinstance(p, Pow) and p.base.has(x) and not p.exp.has(x) and p.exp.is_negative is True):
             continue
@@ -728,7 +737,10 @@ def _solve_real(relation: Relational, x: Symbol, generic: bool = False) -> Optio
         return None
     from .solvers import _coefficients
     numerator, denominator = _fraction(f)
-    rational = _coefficients(numerator, x) is not None and _coefficients(denominator, x) is not None
+    # (rational as written: expanding cancels the logarithms of log(x) - log(2*x) + log(2), which is not defined
+    # at x <= 0 over the reals; such a formula goes to the transcendental solver, sympy/sympy#31254)
+    rational = _rational_as_written(f, x) and _coefficients(numerator, x) is not None \
+        and _coefficients(denominator, x) is not None
     if rational:
         if not (f.free_symbols - {x}):
             return real_polynomial_solutions(f, x, op)
@@ -752,6 +764,18 @@ def _solve_real(relation: Relational, x: Symbol, generic: bool = False) -> Optio
     if _without_periodic(f, x):
         return _candidates_real(f, x)
     return _periodic_real(f, x, generic)
+
+
+def _rational_as_written(e: Expr, x: Symbol) -> bool:
+    """Whether ``x`` occurs in ``e`` in sums, products and integer powers
+    only."""
+    if not e.has(x) or e == x:
+        return True
+    if isinstance(e, (Add, Mul)):
+        return all(_rational_as_written(as_expr(a), x) for a in e.args)
+    if isinstance(e, Pow):
+        return isinstance(e.exp, Integer) and _rational_as_written(e.base, x)
+    return False
 
 
 def _band(f: Expr, x: Symbol, op: str) -> Optional[Set]:
@@ -1705,7 +1729,9 @@ def _solve_complex(f: Expr, x: Symbol, generic_only: bool = False) -> Optional[S
             # a numerator free of x: no solution unless it vanishes, and then every point where f is
             # defined (the bug: a/x = 0 was EmptySet, also at a = 0, where it holds for every x but 0)
             verdict = _pole_truth(numerator)
-            if verdict is False or generic_only:
+            # (an identity has every point where it is defined for solutions, generic or not: generic_only gave
+            # EmptySet for log(x) - log(2*x) + log(2), sympy/sympy#31254)
+            if verdict is False or (generic_only and verdict is not True):
                 return EmptySet
             defined = _defined_set(f, x, denominator)
             if defined is None:

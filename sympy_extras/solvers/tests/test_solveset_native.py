@@ -508,3 +508,24 @@ def test_real_images_with_their_poles_omitted_stay_solved() -> None:
                     assert abs(complex(as_expr(f.subs(n, value)).evalf(30))) < 1e-20, (f, value)
     # sin(exp(x)) = 1/2 stays unsolved over the reals: log(2*pi*k + pi/6) is not real for k < 0
     assert isinstance(solveset(Eq(sin(exp(x)), Rational(1, 2)), x, Reals), ConditionSet)
+
+
+def test_logarithms_cancelled_by_expansion_keep_their_domain() -> None:
+    # sympy/sympy#31254: log(x) - log(2*x) + log(2) expands to 0, but is undefined at x = 0 and not real at
+    # x < 0; the whole line (Reals, Complexes) was returned, and {-1} for a nonzero rest
+    from sympy_extras.sets.sets import complement
+    f = log(x) - log(2*x) + log(2)
+    assert solveset(Eq(f, 0), x, Reals) == interval(0, oo, True, True)
+    assert solveset(Eq(f, 0), x, Complexes) == complement(Complexes, FiniteSet(0))
+    assert solveset(Eq(f, 0), x, Complexes, generic=True) == complement(Complexes, FiniteSet(0))
+    # x = -1 solves it over C (log(-2) - log(-1) = log(2)), and x = 0 never does
+    g = log(2*x) - log(x) - log(2) + x + 1
+    assert solveset(Eq(g, 0), x, Reals) == EmptySet
+    assert solveset(Eq(g, 0), x, Complexes) == FiniteSet(-1)
+    assert solveset(Eq(g - 1, 0), x, Complexes) == EmptySet
+    h = log(x) - log(3*x) + log(3) + x**2 - 1
+    assert solveset(Eq(h, 0), x, Reals) == FiniteSet(1)
+    assert solveset(Eq(h, 0), x, Complexes) == FiniteSet(-1, 1)
+    # the issue's other examples (smichr's table)
+    assert solveset(Eq(log(x - 3) + log(x + 3), 0), x, Reals) == FiniteSet(sqrt(10))
+    assert solveset(Eq(log(x + 1) - log(2*x - 1), 0), x, Reals) == FiniteSet(2)
