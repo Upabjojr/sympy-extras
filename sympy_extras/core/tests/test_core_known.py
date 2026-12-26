@@ -756,7 +756,13 @@ def test_known_ask_and_refine() -> None:
             return str(eval(text, ns))
         except (TypeError, ValueError) as e:
             return '%s: %s' % (type(e).__name__, e)
+    # SymPy does not check the facts of y, absent from the proposition, and
+    # answers True; ours raise (sympy/sympy#25349, test_sympy_wrong_result_a)
+    departures = {'ask(Q.positive(x), Q.positive(x) & Q.negative(y) & Q.positive(y))'}
     for text in cases:
+        if text in departures:
+            assert run(C_NS, text).startswith('ValueError: inconsistent assumptions'), text
+            continue
         assert run(C_NS, text) == run(S_NS, text), text
 
 

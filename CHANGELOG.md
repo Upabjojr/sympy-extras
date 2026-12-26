@@ -17,6 +17,32 @@ remove public functions. Breaking changes are listed here when they happen.
   solutions are returned, and that a problem may stay unsolved even when it
   has numerical solutions.
 
+### Fixed (SymPy's Wrong Result issues, group A)
+
+- `expand((A + B)**2)` of noncommutative `A`, `B` used the multinomial
+  theorem and gave `A**2 + 2*A*B + B**2`; it is `A**2 + A*B + B*A + B**2`.
+  `factor` and `factor_nc` no longer write `A**2 + 2*A*B + B**2` as
+  `(A + B)**2` (sympy/sympy#6225).
+- The derivative of a `Piecewise` at a branch which holds at one point
+  (`(1, True)` after `(sin(x)/x, Ne(x, 0))`) is the limit of the derivative
+  of the neighbouring expression when the function is continuous there,
+  `nan` at a jump, and stays unevaluated when the limits are not found: the
+  second derivative of that `sinc` at 0 was `0`, it is `-1/3`
+  (sympy/sympy#11402).
+- `exp(f(x)).is_polynomial(f(x))` and `exp(f(x)).is_polynomial(x + 1)` were
+  `True`; a generator which is not a symbol is a variable, as for `Poly`
+  (sympy/sympy#20583).
+- `ask` of the core checks the facts of every subject for consistency, not
+  only of those in the proposition: `ask(Q.positive(x), Q.positive(x) &
+  Q.positive(y) & Q.zero(y))` was `True`, it raises `ValueError`
+  (sympy/sympy#25349).
+- `x - x` (and `2*x - x`) of an infinite `x` is `nan`, as `oo - oo`; it was
+  `0` (sympy/sympy#27881).
+- `(a**b).is_extended_real` and `is_extended_nonnegative` of a positive `a`
+  and an extended real `b` were `True`, but `1**oo` is `nan`; they are
+  `None` unless the exponent is finite or the base infinite or a number
+  other than 1 (sympy/sympy#30619).
+
 ### Fixed (errors found by the Rust port: #78)
 
 - `chebyshevt(1/x, a).aseries(x)` and the same for `chebyshevu` raised

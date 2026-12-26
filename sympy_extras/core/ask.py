@@ -325,16 +325,16 @@ class _Facts:
         self.dummies: Final[dict[Basic, Basic]] = {}
         for subject, given in self.facts.items():
             own: dict[str, bool] = dict(subject._assumptions) if isinstance(subject, Symbol) else {}
-            # as in SymPy, the facts are checked for consistency when the
-            # subject occurs in the proposition
-            if proposition.has(subject) and (any(own.get(k) == (not v) for k, v in given.items())
-                                             or not is_consistent({**own, **given})):
+            # the facts of every subject are checked for consistency, also
+            # of one the proposition does not have (SymPy checks only
+            # those, and ask(Q.positive(x), Q.positive(x) & Q.positive(y)
+            # & Q.zero(y)) was True: sympy/sympy#25349)
+            if any(own.get(k) == (not v) for k, v in given.items()) or not is_consistent({**own, **given}):
                 raise ValueError("inconsistent assumptions %s" % self._about(subject))
             if isinstance(subject, Expr):
                 closed = closure({**own, **given})
                 name = subject.name if isinstance(subject, Symbol) else 'x'
-                # (contradictory facts of a subject which the proposition does not have say nothing)
-                self.dummies[subject] = Dummy(name, **minimal_generators(closed) if is_consistent(closed) else {})
+                self.dummies[subject] = Dummy(name, **minimal_generators(closed))
 
     def _add(self, literal: Boolean, value: bool) -> None:
         self.literals.add(literal if value else not_(literal))

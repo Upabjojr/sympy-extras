@@ -1564,6 +1564,83 @@ def _derivative_in_function(e: Expr, f: AppliedUndef) -> Expr:
     return as_expr(_derivative(inner, d).subs(d, f)._xreplace_evaluated(shown))
 
 
+def _point_of(cond: Basic, s: Symbol) -> Optional[Expr]:
+    """The point ``c`` when ``cond`` is ``Eq(s, c)``, an equation linear
+    in ``s`` with a coefficient free of it (or a conjunction with one):
+    the condition then holds at most at ``s = c``."""
+    from .logic import And
+    from .relational import Equality
+    if isinstance(cond, And):
+        for a in cond.args:
+            found = _point_of(a, s)
+            if found is not None:
+                return found
+        return None
+    if not isinstance(cond, Equality):
+        return None
+    difference = expand(add(cond.lhs, neg(cond.rhs)))
+    slope = _derivative(difference, s)
+    if s in slope.free_symbols or slope.is_zero is not False:
+        return None
+    return mul(neg(_substituted(difference, (s,), (Integer(0),))), pow(slope, Integer(-1)))
+
+
+def _piecewise_derivative(e: Basic, s: Symbol) -> Expr:
+    """The derivative of a ``Piecewise``: each expression differentiated,
+    except at a branch which holds at a single point ``s = c`` (``(1,
+    True)`` after ``(sin(x)/x, Ne(x, 0))``): its derivative is the
+    derivative of the function at ``c``, not of the expression. Where
+    the function is continuous at ``c``, that is the limit of the
+    derivative of the expression on the punctured neighbourhood (by the
+    mean value theorem), where it jumps there is none (``nan``); when the
+    neighbourhood or the limits are not found, the derivative stays
+    unevaluated. SymPy differentiates the expression of the point,
+    ``0``, and gives ``0`` for the second derivative of ``sinc`` at 0,
+    which is ``-1/3`` (sympy/sympy#11402)."""
+    from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
+    from .coreerrors import UnknownSignError
+    from .logic import Boolean, BooleanTrue, and_, not_
+    from .relational import Unequality
+    assert isinstance(e, Piecewise)
+    pairs = [(p.expr, p.cond) for p in e._args]
+    derived: list[tuple[Expr, Boolean]] = []
+    for i, (expr_i, cond_i) in enumerate(pairs):
+        effective = and_(cond_i, *[not_(c) for _, c in pairs[:i]])
+        c = _point_of(effective, s) if s in effective.free_symbols else None
+        if c is None:
+            derived.append((_derivative(expr_i, s), cond_i))
+            continue
+        # the expression on a punctured neighbourhood of c: the first other
+        # branch which holds there (the branches at other points skipped)
+        g: Optional[Expr] = None
+        for j, (expr_j, cond_j) in enumerate(pairs):
+            if j == i:
+                continue
+            if isinstance(cond_j, BooleanTrue) or (isinstance(cond_j, Unequality) and _point_of(
+                    not_(cond_j), s) == c):
+                g = expr_j
+                break
+            if _point_of(cond_j, s) is None:
+                break
+        if g is None:
+            return Derivative(e, s)
+        from .limits import Limit, limit
+        try:
+            at_c = _substituted(expr_i, (s,), (c,))
+            near = limit(g, s, c, '+-')
+            slope = limit(_derivative(g, s), s, c, '+-')
+        except (UnknownSignError, NotImplementedError, PoleError, ValueError):
+            return Derivative(e, s)
+        if isinstance(near, Limit) or isinstance(slope, Limit) or near.has(Limit) or slope.has(Limit):
+            return Derivative(e, s)
+        jump = expand(add(at_c, neg(near)))
+        same = jump == 0 or jump.equals(0)
+        if same is None:
+            return Derivative(e, s)
+        derived.append((slope if same else nan, cond_i))
+    return piecewise(*[(d, cond) for d, cond in derived])
+
+
 def _derivative(e: Expr, s: Symbol) -> Expr:
     if e == s:
         return Integer(1)
@@ -1617,7 +1694,7 @@ def _derivative(e: Expr, s: Symbol) -> Expr:
         return _canonical_derivative(e.expr, (*e.variable_orders, (s, Integer(1))))
     from sympy_extras.functions.elementary.piecewise import Piecewise
     if isinstance(e, Piecewise):
-        return e.map_expressions(lambda a: _derivative(a, s))
+        return _piecewise_derivative(e, s)
     own_node = e._eval_derivative_node(s)
     if own_node is not None:
         return own_node
@@ -2147,6 +2224,13 @@ def _expand_power(base: Expr, n: int) -> Expr:
     composition of ``n`` into as many parts as ``base`` has terms."""
     from math import factorial
     terms = terms_of(base)
+    if base.is_commutative is False:
+        # the multinomial theorem needs commuting terms: (A + B)**2 is
+        # A**2 + A*B + B*A + B**2 (sympy/sympy#6225)
+        product = base
+        for _ in range(n - 1):
+            product = _expand_product(product, base)
+        return product
     expanded: list[Expr] = []
     for exponents in _compositions(n, len(terms)):
         coefficient = factorial(n)
