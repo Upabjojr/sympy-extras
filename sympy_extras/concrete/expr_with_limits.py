@@ -271,6 +271,33 @@ class Product(ExprWithLimits):
         from .products import product_doit
         return product_doit(self)
 
+    def _numeric_node(self, prec: int) -> Optional[mpmath.mpc]:
+        # PORTED FROM SYMPY: sympy/core/evalf.py:evalf_prod (the product with integer bounds, term by term;
+        # the other products stay: Product(n, (n, 1, 4)).evalf() was the node, sympy/sympy#30925)
+        from sympy_extras.core.evalf import numeric_value
+        from sympy_extras.core.numbers import Integer
+        if len(self._limits) != 1:
+            return None
+        i, a, b = self._limits[0]
+        a, b = a.doit(), b.doit()
+        if not (isinstance(a, Integer) and isinstance(b, Integer)) or not -1 <= b.p - a.p < _DIRECT_FACTORS:
+            return None
+        work = prec + 10 + (b.p - a.p + 2).bit_length()
+        total = mpmath.mpc(1)
+        for k in range(a.p, b.p + 1):
+            factor = self._function.subs(i, Integer(k))
+            if not isinstance(factor, Expr):
+                return None
+            value = numeric_value(factor, work)
+            if value is None:
+                return None
+            total *= value
+        return total
+
+
+#: the most factors which the numerical value of a :class:`Product` multiplies one by one
+_DIRECT_FACTORS = 10000
+
 
 # PORTED FROM SYMPY: sympy/concrete/expr_with_limits.py:_common_new
 def _common_new(cls: type[ExprWithLimits], function: ExprLike, limits: Sequence[LimitLike]) -> Expr:
