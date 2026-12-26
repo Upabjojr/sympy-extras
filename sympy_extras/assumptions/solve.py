@@ -3391,6 +3391,66 @@ def solve(equations: Union[Statement, Sequence[Statement]],
     Union(ImageSet(Lambda((k, p, q), (k*(-p**2 + 2*q**2), 4*k*p*q, k*(p**2 + 2*q**2))), Integers, Integers, Integers),
           ImageSet(Lambda((k, p, q), (k*(p**2 - 2*q**2), 4*k*p*q, k*(p**2 + 2*q**2))), Integers, Integers, Integers))
     """
+    return _finite_bases_enumerated(_solve(equations, symbols, assumptions, domain, cases, domain_rule))
+
+
+#: the most integers of a bounded base set over which a ConditionSet is enumerated
+_MAX_ENUMERATED = 1000
+
+
+def _finite_bases_enumerated(found: Set) -> Set:
+    """``found`` with each ``ConditionSet`` of one unknown over a bounded
+    set of integers (``Intersection(Integers, Interval(2, 100))``) replaced
+    by the integers of the set at which its condition is true, when it is
+    decided true or false at every one: the integer solutions of
+    ``Mod(2*s + 3, s - 3) = 0`` for ``2 <= s <= 100`` are ``{2, 4, 6, 12}``
+    (sympy/sympy#26632; ``s = 3``, where the modulus is ``0``, is no
+    solution: the equation is undefined there). A condition which is
+    undecided at one of them (an undefined function) leaves the set as it
+    is."""
+    if isinstance(found, SetUnion):
+        parts = [_finite_bases_enumerated(part) for part in found.sets]
+        return union(*parts) if any(a is not b for a, b in zip(parts, found.sets)) else found
+    if not isinstance(found, ConditionSet) or not isinstance(found.args[0], Symbol):
+        return found
+    unknown = found.args[0]
+    base = found.base_set
+    pieces = list(base.sets) if isinstance(base, Intersection) else [base]
+    bounds = [piece for piece in pieces if isinstance(piece, Interval)]
+    if not any(isinstance(piece, IntegersClass) for piece in pieces) or len(bounds) + 1 != len(pieces) or not bounds:
+        return found
+    starts = [b.start for b in bounds]
+    ends = [b.end for b in bounds]
+    if not all(isinstance(e, Rational) for e in starts + ends):
+        return found
+    first = max(math.ceil(Fraction(e.p, e.q)) for e in starts if isinstance(e, Rational))
+    last = min(math.floor(Fraction(e.p, e.q)) for e in ends if isinstance(e, Rational))
+    if last - first > _MAX_ENUMERATED:
+        return found
+    members: list[Expr] = []
+    for value in range(first, last + 1):
+        point = Integer(value)
+        inside = base.contains(point)
+        if inside is false:
+            continue
+        if inside is not true:
+            return found
+        try:
+            holds = found.condition.subs(unknown, point)
+        except ZeroDivisionError:
+            continue  # undefined there (Mod(9, 0)): no solution
+        if holds is true:
+            members.append(point)
+        elif holds is not false:
+            return found
+    return finite_set(*members)
+
+
+def _solve(equations: Union[Statement, Sequence[Statement]],
+           symbols: Union[None, Symbol, Sequence[Symbol]] = None,
+           assumptions: Assumptions = None, domain: Optional[Set] = None, cases: bool = False,
+           domain_rule: Optional[DomainRule] = 'formula') -> Set:
+    """:func:`solve` before the bounded integer bases are enumerated."""
     items: list[Statement] = [equations] if isinstance(equations, (Basic, bool)) else list(equations)
     statements = [_as_statement(item) for item in items]
     all_symbols: set[Symbol] = set()

@@ -76,10 +76,11 @@ from math import factorial
 from typing import Callable, Optional, TypeVar
 
 from sympy_extras.core.add import Add, add
+from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import Lambda, expand
-from sympy_extras.core.mul import mul
-from sympy_extras.core.numbers import Integer, Number, Rational
+from sympy_extras.core.mul import Mul, mul
+from sympy_extras.core.numbers import Float, Integer, Number, Rational, number_from_fraction
 from sympy_extras.core.power import pow
 from sympy_extras.core.symbol import Dummy, Symbol
 
@@ -385,14 +386,56 @@ def _ext_apart(e: Expr, x: Optional[ExprLike], atoms: list[Expr]) -> Optional[Ex
 
 
 # PORTED FROM SYMPY: sympy/polys/partfrac.py:apart
+def _monic_denominators(term: Expr, x: Symbol) -> Expr:
+    """``term`` with the bases of its denominator, polynomials in ``x``,
+    made monic and their leading coefficients moved to the numerator: the
+    rational numbers of floats have large denominators, which were left in
+    the floats of the result (``-6.9e15*(x - 1)/(1.8e16*x**2 + 5.4e15)``)."""
+    from sympy_extras.core.power import Pow
+    numerator, denominator = term.as_numer_denom()
+    if not denominator.has(x):
+        return term
+    scale: Expr = Integer(1)
+    bases: list[Expr] = []
+    for factor_ in Mul.make_args(denominator):
+        base, exponent = (factor_.base, factor_.exp) if isinstance(factor_, Pow) else (factor_, Integer(1))
+        if not base.has(x) or not isinstance(exponent, Integer) or not base.is_polynomial(x):
+            scale = scale*factor_
+            continue
+        lc = Poly(base, x).LC()
+        scale = scale*pow(lc, exponent)
+        bases.append(pow(expand(base/lc), exponent))
+    return mul(numerator/scale, *[pow(b, Integer(-1)) for b in bases])
+
+
 def apart(f: ExprLike, x: Optional[ExprLike] = None, full: bool = False, extension: Extension = None,
           gaussian: bool = False) -> Expr:
     """The partial fraction decomposition of ``f`` in ``x`` (the only
     generator when ``x`` is not given); over the number field of
-    ``extension`` and of the algebraic coefficients when there are some."""
+    ``extension`` and of the algebraic coefficients when there are some.
+
+    A float is the rational number it stores (as the matrices and
+    ``solve`` take it): the decomposition is the exact one of these
+    rational numbers, its numbers written back as floats of the largest
+    precision of the input. ``(0.5*x + 1)/(x**2 + 3.0*x + 2.0)`` is
+    ``0.5/(x + 1.0)`` (sympy/sympy#11795, where SymPy raised or worked
+    over a field of floats); a denominator which is irreducible over the
+    rationals, as the one of floats rounded from real roots usually is,
+    stays whole (the numerical factorisation over the reals is not done:
+    docs/conventions.md, "Floats in apart").
+    """
     e = to_expr(f)
     if not e.args:
         return e
+    floats = [atom for atom in e.atoms(Float) if isinstance(atom, Float)]
+    if floats:
+        digits = max(atom.dps for atom in floats)
+        rule: dict[Basic, Basic] = {atom: number_from_fraction(atom.as_fraction()) for atom in floats}
+        exact = apart(e.xreplace(rule), x, full, extension, gaussian)
+        variable = to_expr(x) if x is not None else None
+        if isinstance(variable, Symbol):
+            exact = add(*[_monic_denominators(term, variable) for term in Add.make_args(exact)])
+        return exact.evalf(digits)
     if e.is_commutative is False:
         raise NotImplementedError('apart of noncommutative expressions is not ported yet')
     atoms = _extension_option(extension, gaussian)

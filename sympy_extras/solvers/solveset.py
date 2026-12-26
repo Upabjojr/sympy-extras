@@ -105,14 +105,14 @@ from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.function import Application, diff
 from sympy_extras.core.logic import And, Boolean, BooleanFalse, BooleanTrue, Or, and_
 from sympy_extras.core.mul import Mul
-from sympy_extras.core.numbers import I, Integer, NegativeInfinity, Rational, oo, pi
+from sympy_extras.core.numbers import ComplexInfinity, I, Integer, NaN, NegativeInfinity, Rational, oo, pi
 from sympy_extras.core.power import Pow
 from sympy_extras.core.relational import Eq, Ne, Relational
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import Exp, log
 from sympy_extras.functions.elementary.piecewise import Piecewise
 from sympy_extras.sets.conditionset import condition_set
-from sympy_extras.sets.fancysets import Complexes, ComplexesClass, Integers, image_set
+from sympy_extras.sets.fancysets import Complexes, ComplexesClass, Integers, IntegersClass, image_set
 from sympy_extras.sets.sets import (EmptySet, Reals, RealsClass, Set, finite_set, intersection,
     interval, union)
 from sympy_extras.settings import settings
@@ -749,9 +749,172 @@ def _solve_real(relation: Relational, x: Symbol, generic: bool = False) -> Optio
         special = method(f, x)
         if special is not None:
             return special
+    regions = _by_sign_regions(f, x)
+    if regions is not None:
+        return regions
     if _without_periodic(f, x):
         return _candidates_real(f, x)
     return _periodic_real(f, x, generic)
+
+
+#: the most points at which :func:`_by_sign_regions` cuts the real line
+_MAX_SIGN_POINTS = 12
+
+
+def _rational_between(left: Expr, right: Expr) -> Optional[Expr]:
+    """A rational number strictly between ``left`` and ``right`` (either
+    may be infinite), ``None`` when the floats do not separate them."""
+    from fractions import Fraction
+    if left.is_infinite is True and right.is_infinite is True:
+        return _ZERO
+    if left.is_infinite is True:
+        return _expr(Integer(math.floor(float(right))) - 1)
+    if right.is_infinite is True:
+        return _expr(Integer(math.ceil(float(left))) + 1)
+    middle = Fraction((float(left) + float(right))/2).limit_denominator(10**12)
+    probe = Rational(middle.numerator, middle.denominator)
+    if not (bool(probe > left) and bool(probe < right)):
+        return None
+    return probe
+
+
+def _by_sign_regions(f: Expr, x: Symbol) -> Optional[Set]:
+    """The real solutions of ``f = 0``, ``f`` a rational function of
+    ``x``, of ``Abs(u)``, ``sign(u)`` and of powers ``B**r`` with rational
+    ``r``, ``u`` and ``B`` polynomials with rational coefficients: the
+    real line is cut at the real roots of the ``u`` and ``B``; on each
+    open piece ``Abs(u)`` is ``u`` or ``-u`` and ``sign(u)`` is ``1`` or
+    ``-1``, and the powers of the positive bases are eliminated by
+    resultants (``y**q = B``), whose polynomial in ``x`` has every
+    solution among its roots; a piece on which a base of a fractional
+    power is negative has none (the real functions are not defined
+    there). The candidates and the cut points are kept when they are
+    proved solutions. ``real_root(x, 3)**2/x = x/real_root(x**2 - 1,
+    3)**2`` at ``x = +-1/sqrt(2)`` only (sympy/sympy#25711; ``0`` and
+    ``+-1`` make a denominator zero). ``None`` when ``f`` is not such an
+    expression or a candidate is not decided."""
+    from sympy_extras.functions.elementary.complexes import Abs, Sign
+    from sympy_extras.polys.complexrootof import real_roots
+    from .solvers import _coefficients, checksol
+    if f.free_symbols != {x}:
+        return None
+    nodes = [a for a in f.atoms(Abs, Sign, Pow) if a.has(x)]
+    signed = [a for a in nodes if isinstance(a, (Abs, Sign))]
+    powers = [a for a in nodes if isinstance(a, Pow) and not a.exp.has(x) and a.exp.is_integer is not True]
+    if not signed:
+        return None
+    if any(isinstance(a, Pow) and a.exp.has(x) for a in nodes):
+        return None
+    arguments: set[Expr] = {_expr(a.args[0]) for a in signed}
+    for a in powers:
+        if not isinstance(a.exp, Rational):
+            return None
+    # the expression must be rational in x once the nodes are masked
+    masks: dict[Basic, Basic] = {a: Dummy('m') for a in signed + powers}
+    masked = _expr(f.xreplace(masks))
+    numerator, denominator = _fraction(masked)
+    for part in (numerator, denominator):
+        if any(isinstance(a, (Abs, Sign)) or isinstance(a, Pow) and a.has(x) and a.exp.is_integer is not True
+               for a in _expr(part).atoms(Abs, Sign, Pow)):
+            return None
+    for u in arguments:
+        if any(isinstance(a, (Abs, Sign)) for a in u.atoms(Abs, Sign)) or _coefficients(u, x) is None:
+            return None
+    cuts_set: set[Expr] = set()
+    for u in arguments:
+        for r in real_roots(u, x):
+            cuts_set.add(r)
+    for power in powers:
+        # the bases which are polynomials change sign at their roots too
+        base = _expr(power.args[0])
+        if not base.has(Abs, Sign) and _coefficients(base, x) is not None:
+            for r in real_roots(base, x):
+                cuts_set.add(r)
+    if len(cuts_set) > _MAX_SIGN_POINTS:
+        return None
+    cuts = sorted(cuts_set, key=lambda r: float(r))
+    ends: list[Expr] = [NegativeInfinity()] + cuts + [oo]
+    found: list[Set] = []
+    for left, right in zip(ends, ends[1:]):
+        probe = _rational_between(left, right)
+        if probe is None:
+            return None
+        rule: dict[Basic, Basic] = {}
+        for node in signed:
+            value = _expr(node.args[0]).subs(x, probe)
+            if not isinstance(value, Rational) or value == _ZERO:
+                return None
+            sign_value = _ONE if bool(value > 0) else -_ONE
+            rule[node] = _expr(sign_value*node.args[0]) if isinstance(node, Abs) else sign_value
+        piece = _expr(f.xreplace(rule))
+        solved = _positive_radicals(piece, x, left, right, probe)
+        if solved is None:
+            return None
+        found.append(solved)
+    points: list[Expr] = []
+    for c in cuts:
+        verdict = checksol(f, x, c)
+        if verdict is None:
+            try:
+                value = f.subs(x, c)
+            except ZeroDivisionError:
+                continue
+            if value.has(ComplexInfinity, NaN) or value.is_infinite is True:
+                continue
+            return None
+        if verdict is True and _real_functions_at(f, x, c) is True:
+            points.append(c)
+    return union(finite_set(*points), *found)
+
+
+def _positive_radicals(g: Expr, x: Symbol, left: Expr, right: Expr, probe: Expr) -> Optional[Set]:
+    """The solutions of ``g = 0`` in the open interval ``(left, right)``,
+    ``g`` a rational function of ``x`` and of powers ``B**r``, ``B`` a
+    polynomial with rational coefficients without root in the interval:
+    empty where a base is negative; the real roots of the resultant
+    otherwise, kept when proved solutions (:func:`_by_sign_regions`)."""
+    from sympy_extras.polys.complexrootof import real_roots
+    from sympy_extras.polys.polytools import resultant
+    from .solvers import _coefficients, checksol
+    powers = [a for a in g.atoms(Pow) if isinstance(a, Pow) and a.base.has(x) and a.exp.is_integer is not True]
+    bases: dict[Expr, int] = {}
+    for a in powers:
+        if not isinstance(a.exp, Rational) or a.exp.has(x) or _coefficients(a.base, x) is None:
+            return None
+        bases[a.base] = a.exp.q*bases.get(a.base, 1)//math.gcd(a.exp.q, bases.get(a.base, 1))
+    for base in bases:
+        value = base.subs(x, probe)
+        if not isinstance(value, Rational):
+            return None
+        if any(bool(r > left) and bool(r < right) for r in real_roots(base, x)):
+            return None  # the base changes sign inside the piece
+        if bool(value < 0):
+            return EmptySet
+    roots_of: dict[Expr, Dummy] = {base: Dummy('y') for base in bases}
+    rule: dict[Basic, Basic] = {}
+    for a in powers:
+        assert isinstance(a, Pow) and isinstance(a.exp, Rational)
+        q = bases[a.base]
+        rule[a] = roots_of[a.base]**(a.exp*q)
+    eliminated = _fraction(_expr(g.xreplace(rule)))[0]
+    from sympy_extras.polys.rationaltools import together
+    eliminated = _fraction(together(eliminated))[0]
+    for base, y in roots_of.items():
+        if not eliminated.has(y):
+            continue
+        eliminated = resultant(eliminated, y**bases[base] - base, y)
+    if eliminated.free_symbols != {x} or _coefficients(eliminated, x) is None:
+        return None if eliminated.free_symbols else EmptySet
+    kept: list[Expr] = []
+    for c in set(real_roots(eliminated, x)):
+        if not (bool(c > left) and bool(c < right)):
+            continue
+        verdict = checksol(g, x, c)
+        if verdict is None:
+            return None
+        if verdict is True and _real_functions_at(g, x, c) is True:
+            kept.append(c)
+    return finite_set(*kept) if kept else EmptySet
 
 
 def _band(f: Expr, x: Symbol, op: str) -> Optional[Set]:
@@ -1795,6 +1958,84 @@ def _solve_complex(f: Expr, x: Symbol, generic_only: bool = False) -> Optional[S
 # ---------------------------------------------------------------------------
 # the entry point
 
+#: the largest modulus (times the denominators) of :func:`_solve_modular_exponential`
+_MAX_MODULUS = 10**5
+
+
+def _solve_modular_exponential(e: Expr, x: Symbol) -> Optional[Set]:
+    """The integer solutions of ``Mod(K*B**x + C, m) = r``, given as ``e =
+    Mod(...) - r``, ``K``, ``C`` and ``r`` rational, ``B >= 2`` and ``m >
+    0`` integers: for ``x >= 0`` the powers ``B**x`` modulo ``m`` (times
+    the denominators) are periodic after a first stretch, so the solutions
+    are finitely many points and families ``j + p*n``, ``n >= 0``; for ``x
+    < 0``, ``K/B**k + C - r`` is a multiple of ``m`` for finitely many
+    ``k = -x`` only, as it tends to ``C - r`` without reaching it.
+    ``Mod(2*2**x - 1, 42) = 0`` holds at ``x = -1`` only
+    (sympy/sympy#31048). ``None`` for another equation."""
+    from fractions import Fraction
+    from sympy_extras.core.mod import Mod
+    from sympy_extras.sets.fancysets import Naturals0
+    mods = [t for t in Add.make_args(e) if isinstance(t, Mod)]
+    if len(mods) != 1:
+        return None
+    m_node = mods[0]
+    rest = _expr(e - m_node)
+    f, modulus = _expr(m_node.args[0]), _expr(m_node.args[1])
+    if rest.has(x) or not isinstance(modulus, Integer) or modulus.p <= 0 or not isinstance(rest, Rational):
+        return None
+    r = Fraction(-rest.p, rest.q)
+    m = modulus.p
+    if not 0 <= r < m:
+        return EmptySet
+    C_expr, power_part = f.as_independent(x, as_Add=True)
+    if not isinstance(C_expr, Rational):
+        return None
+    K_expr = power_part.subs(x, Integer(0))
+    B_expr = _expr(power_part.subs(x, Integer(1))/K_expr) if isinstance(K_expr, Rational) and K_expr != 0 else None
+    if not isinstance(K_expr, Rational) or not isinstance(B_expr, Integer) or B_expr.p < 2:
+        return None
+    if _expr(power_part - K_expr*B_expr**x).expand() != Integer(0):
+        return None
+    K, B = Fraction(K_expr.p, K_expr.q), B_expr.p
+    D = Fraction(C_expr.p, C_expr.q) - r
+    # x >= 0: L*K*B**x + L*D = 0 modulo L*m, L the common denominator
+    L = K.denominator*D.denominator//math.gcd(K.denominator, D.denominator)
+    big = L*m
+    if big > _MAX_MODULUS:
+        return None
+    k_int, d_int = int(K*L), int(D*L)
+    seen: dict[int, int] = {}
+    residues: list[int] = []
+    value = 1 % big
+    while value not in seen:
+        seen[value] = len(residues)
+        residues.append(value)
+        value = value*B % big
+    start = seen[value]
+    period = len(residues) - start
+    points: list[Expr] = []
+    families: list[Set] = []
+    n = Dummy('n')
+    for j, power in enumerate(residues):
+        if (k_int*power + d_int) % big == 0:
+            if j < start:
+                points.append(Integer(j))
+            else:
+                families.append(image_set(Tuple(n), j + period*n, Naturals0))
+    # x = -k < 0: K/B**k + D in m*Z; |K/B**k| is at least the distance
+    # delta from D to the other multiples of m
+    nearest = D/m
+    below, above = math.floor(nearest), math.ceil(nearest)
+    distances = [abs(D - q*m) for q in (below - 1, below, above, above + 1) if D != q*m]
+    delta = min(distances)
+    k = 1
+    while Fraction(B)**k*delta <= abs(K):
+        if (K/Fraction(B)**k + D) % m == 0:
+            points.append(Integer(-k))
+        k += 1
+    return union(finite_set(*points), *families)
+
+
 def solveset(relation: Boolean, x: Symbol, domain: Set, *, generic: bool = False) -> Set:
     """The solutions of a relation in ``x`` in ``domain`` (SymPy's
     ``solveset(relation, x, domain)``): a set of the core, the
@@ -1836,6 +2077,10 @@ def solveset(relation: Boolean, x: Symbol, domain: Set, *, generic: bool = False
     unsolved = condition_set(x, relation, domain)
     if not isinstance(relation, Relational) or not relation.has(x):
         return unsolved
+    if isinstance(domain, IntegersClass) and relation.rel_op == '==':
+        modular = _solve_modular_exponential(_expr(relation.lhs - relation.rhs), x)
+        if modular is not None:
+            return modular
     real = isinstance(domain, RealsClass) or domain.is_subset(Reals) is True
     if real:
         found = _solve_real(relation, x, generic)

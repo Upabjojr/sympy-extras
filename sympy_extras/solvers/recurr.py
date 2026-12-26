@@ -2011,12 +2011,100 @@ def rsolve_linear(equation: Union[Expr, Eq], y: AppliedUndef,
     """
     # (the bug: y(n + 1) = C0*y(n) gave C0*C0**n, and with y(0) = 5 the
     # parameter was solved for, 5*5**n)
+    if len(y.args) > 1:
+        return _rsolve_functional(equation, y, init)
     values = None if init is None else {k: to_expr(v) for k, v in init.items()}
     aside = Aside([equation, y] + list((values or {}).values()), start=0)
     if not aside.clashing:
         return _rsolve_linear(equation, y, init)
     return aside.solve(lambda: _rsolve_linear(
         aside.out(equation), aside.out(y), None if values is None else {k: aside.out(v) for k, v in values.items()}))
+
+
+def _rsolve_functional(equation: Union[Expr, Eq], y: AppliedUndef,
+                       init: Optional[dict[AppliedUndef, Union[Expr, int]]]) -> Optional[Expr]:
+    """The solution of ``F(n + 1, x) = a(n)*F(n, phi(x))``, ``x`` the
+    other symbols of ``y = F(n, x)`` and ``phi`` a map of them free of
+    ``n``: ``F(n, x) = a(n - 1)*...*a(0)*F(0, phi^n(x))``, the iterate
+    ``phi^n(x)`` the solution ``s(n)`` of ``s(n + 1) = phi(s(n))``, ``s(0)
+    = x``, found component by component, each linear of the first order
+    in its own variable with the components found before in its
+    coefficients (``t -> 2*t`` gives ``2**n*t``, ``(y, t) -> (y + 1,
+    y*t)`` gives ``(y + n, t*RisingFactorial(y, n))``). ``F(0, x)`` is
+    given by ``init``, or stays. ``F(n + 1, t) = F(n, 2*t)`` with ``F(0,
+    t) = t`` is ``2**n*t`` (sympy/sympy#11063; SymPy answers ``t``).
+    ``ValueError`` for an equation of another form, ``None`` when an
+    iterate is not found."""
+    from sympy_extras.concrete.products import product
+    n = y.args[0]
+    variables = list(y.args[1:])
+    if not isinstance(n, Symbol) or not all(isinstance(v, Symbol) for v in variables) \
+            or len(set(variables)) != len(variables) or n in variables:
+        raise ValueError("%s is not a function of distinct symbols" % (y,))
+    symbols = [v for v in variables if isinstance(v, Symbol)]
+    expr = equation.lhs - equation.rhs if isinstance(equation, Eq) else equation
+    applications = [t for t in expr.atoms(AppliedUndef) if isinstance(t, AppliedUndef) and t.func == y.func]
+    ahead = y.func(n + 1, *symbols)
+    behind = [t for t in applications if t != ahead]
+    if ahead not in applications or len(behind) != 1 or behind[0].args[0] != n:
+        raise ValueError("the equation is not F(n + 1, x) = a(n)*F(n, phi(x)) in %s" % (y,))
+    back = behind[0]
+    phi = [to_expr(v) for v in back.args[1:]]
+    if any(p.has(n) for p in phi):
+        raise ValueError("the map of the arguments depends on %s" % (n,))
+    u, w = Dummy('u'), Dummy('w')
+    linear = expand(expr.xreplace({ahead: u, back: w}))
+    c1, c0 = linear.coeff(u), linear.coeff(w)
+    if expand(linear - c1*u - c0*w) != Integer(0) or c1.has(u, w) or c0.has(u, w) or c1 == Integer(0):
+        raise ValueError("the equation is not linear and homogeneous in %s" % (y,))
+    a = cancel(-c0/c1)
+    if any(v in a.free_symbols for v in symbols):
+        return None  # a coefficient depending on the arguments is not handled
+    # the iterates, component by component
+    orbit: dict[Symbol, Expr] = {}
+    while len(orbit) < len(symbols):
+        progress = False
+        for v, p in zip(symbols, phi):
+            if v in orbit:
+                continue
+            others = p.free_symbols - {v}
+            if not all(o in orbit for o in others if isinstance(o, Symbol)):
+                continue
+            slope, rest = p.coeff(v), expand(p - p.coeff(v)*v)
+            if rest.has(v) or slope.has(v):
+                return None
+            known = {o: orbit[o] for o in others if isinstance(o, Symbol)}
+            from sympy_extras.core.function import Function
+            seq = Function('s')
+            found = rsolve_linear(seq(n + 1) - slope.xreplace(known)*seq(n) - rest.xreplace(known), seq(n),
+                                  {seq(0): v})
+            if found is None or any(t.func == seq for t in found.atoms(AppliedUndef) if isinstance(t, AppliedUndef)):
+                return None
+            orbit[v] = found
+            progress = True
+        if not progress:
+            return None
+    start: Expr
+    if init is not None:
+        given = [(point, to_expr(value)) for point, value in init.items()]
+        if len(given) != 1 or given[0][0].args[0] != Integer(0) or len(given[0][0].args) != len(y.args):
+            raise ValueError("the initial value is F(0, x): %s" % (init,))
+        point, value = given[0]
+        rule = {p: orbit[v] for p, v in zip(point.args[1:], symbols) if isinstance(p, Symbol)}
+        if len(rule) != len(symbols):
+            raise ValueError("the initial value is F(0, x) at distinct symbols: %s" % (point,))
+        replaced = value.xreplace(rule)
+        assert isinstance(replaced, Expr)
+        start = replaced
+    else:
+        unknown = y.func(Integer(0), *[orbit[v] for v in symbols])
+        assert isinstance(unknown, Expr)
+        start = unknown
+    if a == Integer(1):
+        return start
+    k = Dummy('k')
+    factor = product(a.subs(n, k), (k, Integer(0), n - 1))
+    return to_expr(factor*start)
 
 
 def _rsolve_linear(equation: Union[Expr, Eq], y: AppliedUndef,

@@ -56,6 +56,7 @@ def test_double_sum_of_wester_r23_is_positive() -> None:
     found = summation(inner, (k, 0, oo))
     assert found != -1/sqrt(x**2*y**2 - 4*x**2 - 2*x*y + 1)
     value = found.subs(x, Rational(1, 7)).subs(y, Rational(2, 5))
-    assert isinstance(value, Sum)
+    # (the outer sum is evaluated since the open bugs of group C)
+    assert not value.has(Sum)
     expected = 1/sqrt(x**2*y**2 - 4*x**2 - 2*x*y + 1)
     assert abs(complex(value.evalf()) - complex(expected.subs(x, Rational(1, 7)).subs(y, Rational(2, 5)).evalf())) < 1e-12

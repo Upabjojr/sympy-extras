@@ -44,16 +44,45 @@ from sympy_extras.core.containers import Tuple
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.sorting import ClassKey
 from sympy_extras.core.symbol import Dummy, Symbol
+from sympy_extras.sets.sets import Interval
 
 __all__ = ['ExprWithLimits', 'Sum', 'Product', 'sum_', 'product_', 'Limits', 'LimitLike']
 
 #: a limit: the variable with its lower and upper bound
 Limits = tuple[Symbol, Expr, Expr]
-LimitLike = Union[tuple[Symbol, ExprLike, ExprLike], Tuple]
+#: a limit as given: ``(variable, lower, upper)``, or ``(variable, interval)``
+#: for the integers in the interval (:func:`_integer_ends`)
+LimitLike = Union[tuple[Symbol, ExprLike, ExprLike], tuple[Symbol, Interval], Tuple]
+
+
+def _integer_ends(interval: Interval) -> tuple[Expr, Expr]:
+    """The least and the greatest integer of ``interval``: a sum or a
+    product over an interval runs over the integers in it, an open end
+    excluded (``(x, Interval.open(2, 5))`` is ``(x, 3, 4)``, where SymPy
+    took ``(x, 2, 5)``, sympy/sympy#14587), a non-integer end rounded
+    inwards (``ceiling`` of the start, ``floor`` of the end)."""
+    from sympy_extras.functions.elementary.integers import ceiling, floor
+    a, b = interval.start, interval.end
+    if a.is_infinite is True:
+        lo = a
+    elif a.is_integer is True:
+        lo = a + 1 if interval.left_open else a
+    else:
+        lo = floor(a) + 1 if interval.left_open else ceiling(a)
+    if b.is_infinite is True:
+        hi = b
+    elif b.is_integer is True:
+        hi = b - 1 if interval.right_open else b
+    else:
+        hi = ceiling(b) - 1 if interval.right_open else floor(b)
+    return (lo, hi)
 
 
 def _limit(lim: LimitLike) -> Limits:
     items: Sequence[Union[Basic, ExprLike]] = lim.args if isinstance(lim, Tuple) else lim
+    if len(items) == 2 and isinstance(items[0], Symbol) and isinstance(items[1], Interval):
+        lo, hi = _integer_ends(items[1])
+        return (items[0], lo, hi)
     if len(items) != 3:
         raise ValueError('a limit is (variable, lower, upper), not %s' % (lim,))
     v, a, b = items
