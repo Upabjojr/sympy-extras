@@ -378,7 +378,11 @@ class Limit(Expr):
                 without = _min_max_as_abs(self._expr, self._z)
                 if without is not None:
                     through = limit(without, self._z, self._z0, self._dir)
-                    return self if isinstance(through, Limit) or through.has(self._z) else through
+                    # bounds of the rewritten form are found term by term, so they can be looser than
+                    # those of the Min or Max itself (Max(0, sin(x)) at oo: AccumBounds(-1/2, 1), not
+                    # AccumBounds(0, 1)): those go to the general code below
+                    if not through.has(AccumBounds):
+                        return self if isinstance(through, Limit) or through.has(self._z) else through
             if _NESTING.depth == 1 and self._dir != '+-':
                 from sympy_extras.series.branchcuts import limit_on_cut
                 on_cut = limit_on_cut(self._expr, self._z, self._z0, self._dir)

@@ -2425,6 +2425,18 @@ def _dirac_delta_rule(integral: IntegralInfo) -> Optional[Rule]:
 
 
 # PORTED FROM SYMPY: sympy/integrals/manualintegrate.py:substitution_rule
+def _vanishing(factor: Expr) -> list[tuple[Expr, Expr]]:
+    """The substitution that makes ``factor`` zero: a symbol of it in which
+    it is linear with a nonzero numeric slope, solved for (``a - 1`` gives
+    ``a = 1``, which also reaches ``a*x - x + 1``); otherwise the factor
+    itself replaced by 0."""
+    for name in sorted(factor.free_symbols, key=str):
+        slope = manual_diff(factor, name)
+        if slope.is_number and slope.is_zero is False:
+            return [(name, expand(name - factor/slope))]
+    return [(factor, S.Zero)]
+
+
 def _substitution_rule(integral: IntegralInfo, solver: IntegralSolver) -> Steps:
     integrand, symbol = integral.integrand, integral.symbol
 
@@ -2450,7 +2462,7 @@ def _substitution_rule(integral: IntegralInfo, solver: IntegralSolver) -> Steps:
         if could_be_zero:
             pieces: list[Piece] = []
             for expr in could_be_zero:
-                substep = yield from _steps(manual_subs(integrand, [(expr, S.Zero)]), symbol)
+                substep = yield from _steps(manual_subs(integrand, _vanishing(expr)), symbol)
                 pieces.append((substep, eq(expr, 0)))
             pieces.append((subrule, true))
             subrule = PiecewiseRule(substituted, symbol, tuple(pieces))

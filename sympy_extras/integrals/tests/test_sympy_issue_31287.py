@@ -145,11 +145,12 @@ def test_G3_exponential_integral_of_a_negative_multiple() -> None:
         _check(f.subs(xp, x), value.subs(xp, x), points=(R(3, 10), Integer(1), R(9, 4)))
     # x*Ei(x*exp_polar(I*pi)) - I*pi*x + exp(-x) has the derivative Ei(-x) + I*pi
     # for x < 0: refused for an x not known positive
-    for f in (Ei(-x), x**2 * Ei(-7 * x / 5)):
+    # -2*sqrt(x)*expint(1, x/2) + 2*sqrt(2*pi)*erfc(sqrt(x/2)) for Ei(-x/2)/sqrt(x) misses by 2.22 at x = -2 and
+    # by 0.88 + 1.08*I at 1 + 5*I: also refused
+    for f in (Ei(-x), x**2 * Ei(-7 * x / 5), Ei(-x / 2) / sqrt(x)):
         assert meijerint_indefinite(f, x) is None
-    for f in (Ei(-x / 2) / sqrt(x), Ei(x)):
-        value, condition = _found(meijerint_indefinite(f, x))
-        _check(f, value, points=(R(3, 10), Integer(1), R(9, 4)))
+    value, condition = _found(meijerint_indefinite(Ei(x), x))
+    _check(Ei(x), value, points=(R(3, 10), Integer(1), R(9, 4)))
     value, condition = _found(meijerint_definite(exp(-x**2) * Ei(-x), x, Integer(0), oo))
     assert isinstance(condition, BooleanTrue)
     # mpmath.quad(lambda x: exp(-x**2)*ei(-x), [0, inf])
