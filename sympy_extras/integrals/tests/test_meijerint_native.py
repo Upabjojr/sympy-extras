@@ -20,7 +20,7 @@ from sympy_extras.core.basic import MatchDict
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.logic import Boolean, true
 from sympy_extras.functions import (Chi, Ci, Shi, Si, besseli, besselj, cos, cosh, erf, erfc, exp, expint, gamma,
-                                    log, meijerg, polygamma, sin, sinc, sqrt)
+                                    log, meijerg, polygamma, sin, sinc, sinh, sqrt)
 from sympy_extras.functions.elementary.complexes import abs_
 from sympy_extras.functions.elementary.exponential import exp_polar
 from sympy_extras.functions.special.error_functions import EiNode
@@ -217,8 +217,13 @@ def test_bessel() -> None:
 
 
 def test_branch_bug() -> None:
-    F = _antiderivative(erf(x**3), x)
-    assert is_antiderivative(F, erf(x**3), x) is True
+    # SymPy's antiderivative of erf(x**3) has lowergamma(2/3, x**6), which
+    # is wrong for a complex x (F' - f = -8.0 - 15.5*I at x = I,
+    # sympy/sympy#30430): refused for a complex x, right for a positive one
+    assert meijerint_indefinite(erf(x**3), x) is None
+    p = Symbol('p', positive=True)
+    F = _antiderivative(erf(p**3), p)
+    assert is_antiderivative(F, erf(p**3), p) is True
 
 
 def test_linear_subs() -> None:
@@ -268,8 +273,13 @@ def test_probability() -> None:
 def test_expint() -> None:
     for f, expected in [(Si(x), x * Si(x) + cos(x)), (Shi(x), x * Shi(x) - cosh(x))]:
         assert _antiderivative(f, x) == expected
-    for f in [expint(1, x), expint(2, x), Ci(x), Chi(x), exp(-x) / x, exp(-x) / x**2, cos(x) / x, cosh(x) / x]:
+    for f in [expint(1, x), expint(2, x), exp(-x) / x, exp(-x) / x**2, cos(x) / x, cosh(x) / x]:
         assert _derivative_is(_antiderivative(f, x), f, x)
+    # SymPy's x*Ci(x) - sin(x) + x*(log(x**2)/2 - log(x)) has the derivative
+    # Ci(x) - I*pi for re(x) < 0 < im(x) (sympy/sympy#30430): the check at
+    # complex points refuses it, and log(x**2) written 2*log(x) repairs it
+    assert _antiderivative(Ci(x), x) == x*Ci(x) - sin(x)
+    assert _antiderivative(Chi(x), x) == x*Chi(x) - sinh(x)
     assert _definite(Si(x) * exp(-x), x, ZERO, oo) == (pi / 4, true)
     assert _definite(expint(1, x) * sin(x), x, ZERO, oo) == (log(2) / 2, true)
     assert _definite(expint(1, x) * besselj(0, x), x, ZERO, oo) == (log(1 + sqrt(2)), true)
@@ -280,9 +290,24 @@ def test_issue_6122() -> None:
 
 
 def test_fresnel_and_others() -> None:
-    for f in [sin(pi * x**2 / 2), cos(pi * x**2 / 2), x * sqrt(2 * x + 3), (b + t)**(-a)]:
-        var = t if f.has(t) else x
-        assert is_antiderivative(_antiderivative(f, var), f, var) is True
+    for f in [sin(pi * x**2 / 2), cos(pi * x**2 / 2), x * sqrt(2 * x + 3)]:
+        assert is_antiderivative(_antiderivative(f, x), f, x) is True
+    # SymPy's -b*(1 + t/b)**(1 - a)/(a*b**a - b**a) for (b + t)**(-a) has
+    # the derivative -1 at t = 3, b = -2, a = 1/2, where the integrand is 1
+    # (sympy/sympy#30430): refused; right for positive parameters
+    assert meijerint_indefinite((b + t)**(-a), t) is None
+    bp, ap = Symbol('bp', positive=True), Symbol('ap', positive=True)
+    f = (bp + t)**(-ap)
+    assert is_antiderivative(_antiderivative(f, t), f, t) is True
+    # the negative parameter of the line charge (sympy/sympy#2537): the
+    # antiderivative x/sqrt(1 + x**2/a**2) of (a/sqrt(x**2 + a**2))**3
+    # discards the sign of a
+    rr, rs = Symbol('rr', real=True), Symbol('rs', real=True)
+    assert meijerint_indefinite((rs/sqrt(rr**2 + rs**2))**3, rr) is None
+    # Piecewise((acosh(x - I), Abs((x - I)**2) > 1), (-I*asin(x - I), True))
+    # for 1/sqrt((x - I)**2 - 1) has the derivative -f at x = -2 (#30430)
+    found = meijerint_indefinite(1/sqrt((x - I)**2 - 1), x)
+    assert found is None or is_antiderivative(found[0], 1/sqrt((x - I)**2 - 1), x) is True
     assert meijerint_indefinite(x**x**x, x) is None
 
 

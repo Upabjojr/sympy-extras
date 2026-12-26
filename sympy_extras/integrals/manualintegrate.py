@@ -1877,8 +1877,12 @@ def _rational_parts(integrand: Expr, symbol: Symbol) -> Optional[tuple[list[Expr
     return num, den
 
 
-# PORTED FROM SYMPY: sympy/integrals/manualintegrate.py:quadratic_denom_rule
 def _quadratic_denom_rule(integral: IntegralInfo, solver: IntegralSolver) -> Steps:
+    """SymPy's rule for a linear or constant numerator over a quadratic
+    denominator, with the case where its leading coefficient, a
+    parameter, is zero: ``A*x/(a*x**2 + b*x + c)`` at ``a = 0`` is
+    ``A*x/(b*x + c)``, not the ``nan`` of the generic antiderivative
+    (sympy/sympy#30443)."""
     integrand, symbol = integral.integrand, integral.symbol
     parts = _rational_parts(integrand, symbol)
     if parts is None:
@@ -1886,6 +1890,17 @@ def _quadratic_denom_rule(integral: IntegralInfo, solver: IntegralSolver) -> Ste
     num, den = parts
     if len(num) > 2 or len(den) != 3:
         return None
+    generic = yield from _quadratic_denom_generic(integrand, symbol, num, den)
+    lead = den[2]
+    if generic is None or lead.is_zero is False or not lead.free_symbols:
+        return generic
+    numerator = add(*(coefficient*symbol**k for k, coefficient in enumerate(num)))
+    degenerate = yield from _steps(numerator/(den[1]*symbol + den[0]), symbol)
+    return _add_degenerate_step(ne(lead, 0), generic, degenerate)
+
+
+# PORTED FROM SYMPY: sympy/integrals/manualintegrate.py:quadratic_denom_rule
+def _quadratic_denom_generic(integrand: Expr, symbol: Symbol, num: list[Expr], den: list[Expr]) -> Steps:
     if len(num) == 1 and den[1] == 0:
         # a/(b*x**2 + c)
         a, b, c = num[0], den[2], den[0]
@@ -2421,19 +2436,24 @@ def _substitution_rule(integral: IntegralInfo, solver: IntegralSolver) -> Steps:
         if subrule.contains_dont_know():
             continue
 
+        could_be_zero: list[Expr] = []
         if not _zero(c - 1):
             _, denom = c.as_numer_denom()
             subrule = ConstantTimesRule(c * substituted, u_var, c, substituted, subrule)
-
-            if denom.free_symbols:
-                pieces: list[Piece] = []
-                could_be_zero = list(Mul.make_args(denom))
-                for expr in could_be_zero:
-                    if expr.is_zero is not False:
-                        substep = yield from _steps(manual_subs(integrand, [(expr, S.Zero)]), symbol)
-                        pieces.append((substep, eq(expr, 0)))
-                pieces.append((subrule, true))
-                subrule = PiecewiseRule(substituted, symbol, tuple(pieces))
+            could_be_zero.extend(Mul.make_args(denom))
+        # a parameter at which du/dx vanishes identically makes the
+        # substitution invalid (u = exp(n*x) at n = 0, sympy/sympy#30599),
+        # even when its factor stays inside the new integrand
+        factor, _ = manual_diff(u_func, symbol).as_independent(symbol, as_Add=False)
+        could_be_zero.extend(Mul.make_args(factor.as_numer_denom()[0]))
+        could_be_zero = [e for e in dict.fromkeys(could_be_zero) if e.free_symbols and e.is_zero is not False]
+        if could_be_zero:
+            pieces: list[Piece] = []
+            for expr in could_be_zero:
+                substep = yield from _steps(manual_subs(integrand, [(expr, S.Zero)]), symbol)
+                pieces.append((substep, eq(expr, 0)))
+            pieces.append((subrule, true))
+            subrule = PiecewiseRule(substituted, symbol, tuple(pieces))
 
         ways.append(URule(integrand, symbol, u_var, u_func, subrule))
 

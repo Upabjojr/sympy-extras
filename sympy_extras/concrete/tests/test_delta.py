@@ -27,13 +27,22 @@ def test_delta_sums_and_products_match_sympy() -> None:
             assert isinstance(var, Symbol)
             limits = (var, expr_from_sympy(slo), expr_from_sympy(shi))
             of = expr_from_sympy(f)
-            if f != KD(i, 2*k):
+            if f != KD(i, 2*k) and not shi.has(n):
                 # (SymPy's sum of KroneckerDelta(i, 2*k) over k is 1 for an odd
                 # i in the range too, sympy/sympy#31275, V47: see
                 # test_delta_sum_asks_for_a_solution_on_the_lattice_of_the_index)
                 assert str(to_sympy(deltasummation(of, limits), evaluate=False)) == str(
                     sympy_deltasummation(f, (v, slo, shi)))
                 assert str(to_sympy(summation(of, limits), evaluate=False)) == str(sympy.summation(f, (v, slo, shi)))
+            elif shi.has(n):
+                # a symbolic upper limit: SymPy drops the reversed ranges
+                # (n < lo - 1, sympy/sympy#31252); the value at each n is
+                # compared with SymPy's sum over the numeric range
+                ours = to_sympy(deltasummation(of, limits))
+                for values in ({n: nv, i: iv, j: jv} for nv in range(-3, 4) for iv in range(-2, 3)
+                               for jv in (-1, 1)):
+                    expected = sympy.summation(f.subs(values), (v, slo, shi.subs(values)))
+                    assert sympy.simplify(ours.subs(values) - expected) == 0, (f, lo, values)
             if lo == -oo:
                 continue
             assert str(to_sympy(deltaproduct(of, limits), evaluate=False)) == str(sympy_deltaproduct(f, (v, slo, shi)))
@@ -108,3 +117,23 @@ def test_nested_delta_sum_asks_for_an_integer_in_the_range() -> None:
     # line 643: the plain sum through Sum.doit
     plain = Sum(KroneckerDelta(u, v), (u, -inf, inf)).doit()
     assert plain.subs(v, Rational(1, 2)) == 0 and plain.subs(v, -5) == 1
+
+
+def test_sympy_31252_delta_sum_over_a_reversed_range() -> None:
+    # the sum of KroneckerDelta(i, 1) over (i, 2, n) was 0 at n = 0; by
+    # Karr's convention the sum from 2 to 0 is minus the term at i = 1
+    s = to_sympy(summation(expr_from_sympy(KD(i, 1)), (from_symbol(i), expr_from_sympy(sympy.Integer(2)),
+                                                            expr_from_sympy(n))))
+    for nv in range(-3, 5):
+        assert s.subs(n, nv) == sympy.Sum(KD(i, 1), (i, 2, nv)).doit(), nv
+    # a range reversed by a symbolic amount: minus the sum from n + 1 to n + 2
+    t = to_sympy(summation(expr_from_sympy(i*KD(i, 1)), (from_symbol(i), expr_from_sympy(n + 3),
+                                                              expr_from_sympy(n))))
+    for nv in range(-4, 3):
+        assert t.subs(n, nv) == (-1 if nv in (-1, 0) else 0), nv
+
+
+def from_symbol(s: sympy.Symbol) -> Symbol:
+    v = from_sympy(s)
+    assert isinstance(v, Symbol)
+    return v

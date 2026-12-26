@@ -415,8 +415,9 @@ def test_piecewise_conditions_which_hold_at_the_point_only() -> None:
     assert limit(Piecewise((sin(x)/x, Ne(x, 0)), (5, True)), x, 0) == 1
     assert limit(Piecewise((sin(x)/x, x > 0), (2, True)), x, 0, '+') == 1
     assert limit(Piecewise((sin(x)/x, x > 0), (2, True)), x, 0, '-') == 2
-    # conditions without the variable, or which hold strictly at the point, as before
-    assert limit(Piecewise((1, Eq(a, 0)), (sin(a*x)/x, True)), x, 0) == a
+    # conditions without the variable keep their case (the limit was a,
+    # wrong at a = 0 where the function is 1, sympy/sympy#30249)
+    assert limit(Piecewise((1, Eq(a, 0)), (sin(a*x)/x, True)), x, 0) == Piecewise((1, Eq(a, 0)), (a, True))
     assert limit(Piecewise((x, x < 1), (x**2, True)), x, 0) == 0
 
 

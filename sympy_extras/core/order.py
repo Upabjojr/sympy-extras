@@ -319,6 +319,20 @@ def _order(expr: Expr, given: tuple[tuple[Symbol, Expr], ...], explicit: bool) -
         while old_expr != expr:
             old_expr = expr
             if isinstance(expr, Add):
+                # the leading term of the whole sum first: the orders of
+                # the terms of exp(x) - 1 are both O(1), which loses the
+                # cancellation (O(exp(x) - 1) was O(1), sympy/sympy#31925)
+                # (without parameters only: the leading term of n**a + n**b
+                # depends on the sign of a - b, which as_leading_term does not ask)
+                lead: Optional[Expr] = None
+                if len(args) == 1 and expr.free_symbols <= set(args):
+                    try:
+                        lead = expr.as_leading_term(*args)
+                    except (PoleError, NotImplementedError, ValueError):
+                        lead = None
+                if lead is not None and not isinstance(lead, (Add, Order)) and lead.is_zero is not True:
+                    expr = lead
+                    continue
                 lst = expr.extract_leading_order(args)
                 expr = add(*[f.expr for (_, f) in lst])
             elif not (isinstance(expr, Integer) and expr.p == 0):
@@ -522,7 +536,10 @@ def _power_rule(self: Order, other_expr: Expr, point: Expr) -> Optional[bool]:
     symbol = self.variables[0]
     other = other_expr.as_independent(symbol, as_Add=False)[1]
     mine = self.expr
-    if isinstance(other, Pow) and other.base == symbol and isinstance(mine, Pow) and mine.base == symbol:
+    # only for exponents free of the variable: n**(2 + 1/n) is O(n**2) at
+    # oo although its exponent is larger (sympy/sympy#31923)
+    if isinstance(other, Pow) and other.base == symbol and isinstance(mine, Pow) and mine.base == symbol \
+            and not other.exp.has(symbol) and not mine.exp.has(symbol):
         rv: Optional[bool] = None
         difference = add(mine.exp, mul(Integer(-1), other.exp))
         if point.is_zero is True:
