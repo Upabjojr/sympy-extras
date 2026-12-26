@@ -1,6 +1,8 @@
 """Sums and products with Kronecker deltas (SymPy's ``deltasummation``
 and ``deltaproduct``): a delta linear in the index picks the term at its
-solution, as a ``Piecewise`` on the solution lying in the range.
+solution, as a ``Piecewise`` on the solution lying in the range; with a
+symbolic limit also minus that term when it lies in a reversed range
+(Karr's convention, as ``Sum``; not SymPy's, sympy/sympy#31252).
 
 Ported from SymPy's ``sympy.concrete.delta``. The equation of a delta in
 the index is solved natively (by
@@ -21,7 +23,7 @@ Examples
 >>> from sympy_extras.concrete.delta import deltasummation, deltaproduct
 >>> i, j, k, n = (Symbol(s, integer=True) for s in 'ijkn')
 >>> deltasummation(KroneckerDelta(i, k), (k, 0, n)), deltasummation(k*KroneckerDelta(i, k), (k, 1, 3))
-(Piecewise((1, (i >= 0) & (i <= n)), (0, True)), Piecewise((i, (i >= 1) & (i <= 3)), (0, True)))
+(Piecewise((1, (i >= 0) & (i <= n)), (-1, (i <= -1) & (i >= n + 1)), (0, True)), Piecewise((i, (i >= 1) & (i <= 3)), (0, True)))
 >>> deltaproduct(KroneckerDelta(i, k), (k, 1, n))
 KroneckerDelta(0, n) + KroneckerDelta(1, i)*KroneckerDelta(1, n)
 """

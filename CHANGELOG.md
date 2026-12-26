@@ -37,6 +37,33 @@ remove public functions. Breaking changes are listed here when they happen.
   `zoo**k`, `zoo**(k - n)` and `0**(n - k)` over `0 <= k <= n` were 0 (they are
   `zoo`, 1 and 1); they stay unevaluated.
 
+### Fixed (SymPy's recent issues, group B)
+
+- `indefinite_integral` checks at complex points the antiderivatives of
+  every non-integer power of an exponential of the variable:
+  `1/(x*sqrt(exp(x)))` got `Ei(-x/2)`, wrong for `pi < im(x) < 3*pi`; it is
+  now unevaluated for a complex `x` (sympy/sympy#30495, #30437).
+- `meijerint_indefinite` checks its antiderivative at complex points and
+  with negative parameters and returns `None` when it is wrong:
+  `erf(x**3)` (so `indefinite_integral(erf(x**3), x)` is now unevaluated for
+  a complex `x`), `(b + x)**(-a)`, `(a/sqrt(x**2 + a**2))**3`,
+  `1/sqrt((x - I)**2 - 1)`; `Ci(x)`, `Chi(x)` get `x*Ci(x) - sin(x)`
+  without SymPy's `x*(log(x**2)/2 - log(x))` (sympy/sympy#30430).
+- `manualintegrate`: a substitution whose derivative vanishes at a parameter
+  value gets that case (`1/(1 + exp(n*x))` at `n = 0` was `zoo`,
+  sympy/sympy#30599); a quadratic denominator whose leading coefficient may
+  be zero gets that case (`A*x/(a*x**2 + b*x + c)` at `a = b = 0` was `nan`,
+  `1/(a + b*x**2)` at `b = 0` was `zoo`, sympy/sympy#30443).
+- Kronecker delta sums keep Karr's reversed ranges with a symbolic limit:
+  `summation(KroneckerDelta(i, 1), (i, 2, n))` was 0 at `n = 0`, not -1
+  (sympy/sympy#31252).
+- `order(exp(1/n) - 1, (n, oo))` is `O(1/n, (n, oo))`, not `O(1, (n, oo))`
+  (sympy/sympy#31925); `O(n**2, (n, oo))` contains `n**(2 + 1/n)`
+  (sympy/sympy#31923).
+- The leading term of a `Piecewise` keeps a condition on the parameters only:
+  `limit(Piecewise((0, Ne(a, 0)), (x, True)), x, a)` was `a`
+  (sympy/sympy#30249).
+
 ### Fixed (SymPy's Wrong Result issues, group A)
 
 - `expand((A + B)**2)` of noncommutative `A`, `B` used the multinomial

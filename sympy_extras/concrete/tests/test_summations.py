@@ -65,6 +65,15 @@ def test_summation_matches_sympy() -> None:
         var = from_sympy(v)
         assert isinstance(var, Symbol)
         ours = summation(expr_from_sympy(f), (var, expr_from_sympy(sympy.sympify(a)), expr_from_sympy(sympy.sympify(b))))
+        if f.has(sympy.KroneckerDelta) and sympy.sympify(b).free_symbols:
+            # SymPy drops the reversed range of a delta sum (sympy/sympy#31252):
+            # compared with its sums over numeric ranges
+            pairs = [(nv, kv) for nv in range(-3, 4) for kv in range(-3, 4)]
+            for nv, kv in pairs:
+                values: dict[sympy.Basic | complex, sympy.Basic | complex] = {n: nv, k: kv}
+                expected = sympy.summation(f.subs(values), (v, a, sympy.sympify(b).subs(values)))
+                assert to_sympy(ours).subs(values) == expected, (f, lim, values)
+            continue
         assert same(to_sympy(ours, evaluate=False), sympy.summation(f, lim)), (f, lim)
 
 
