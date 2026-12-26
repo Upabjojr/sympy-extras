@@ -10,7 +10,7 @@ from itertools import combinations
 import pytest
 import sympy
 
-from sympy_extras.core import Integer, Rational, Symbol
+from sympy_extras.core import Float, Integer, Rational, Symbol, nan, oo, zoo
 from sympy_extras.core.expr import Expr
 from sympy_extras.interop import sympy_expr, to_sympy
 from sympy_extras.matrices import ExprMatrix
@@ -125,6 +125,13 @@ def test_realization_round_trip() -> None:
     assert realization(Integer(3), s)[3] == ExprMatrix.from_rows([[3]])
     with pytest.raises(ValueError):
         realization(s**2/(s + 1), s)
+
+
+def test_realization_zero_denominator() -> None:
+    # sympy/sympy#31826: a floating-point zero denominator was accepted
+    for G in [(s + 1)/Float(0.0), (s + 1)/Integer(0), 1/Float(0.0), s/(s + zoo), nan*s, oo]:
+        with pytest.raises(ValueError):
+            realization(G, s)
 
 
 def _hidden_modes(rnd: random.Random, n: int) -> tuple[ExprMatrix, ExprMatrix, ExprMatrix]:

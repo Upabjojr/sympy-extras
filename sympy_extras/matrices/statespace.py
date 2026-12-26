@@ -60,7 +60,7 @@ from typing import Optional, Sequence, Union
 
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import expand
-from sympy_extras.core.numbers import Integer
+from sympy_extras.core.numbers import Integer, nan, oo, zoo
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.simplify.radsimp import fraction
 
@@ -216,7 +216,9 @@ def pole_placement(A: ExprMatrix, B: ExprMatrix, target: Union[ExprLike, Sequenc
 def realization(G: ExprLike, s: Symbol) -> tuple[ExprMatrix, ExprMatrix, ExprMatrix, ExprMatrix]:
     """``(A, B, C, D)`` in controllable canonical form with the transfer
     function ``G``, a proper rational function of ``s`` (the degree of
-    the numerator at most that of the denominator).
+    the numerator at most that of the denominator). A ``G`` with a zero
+    denominator (it evaluates to ``zoo``, also for a floating-point zero
+    ``0.0``) or another infinite value raises ``ValueError``.
 
     >>> from sympy_extras.core import Symbol
     >>> from sympy_extras.matrices.statespace import realization
@@ -224,6 +226,9 @@ def realization(G: ExprLike, s: Symbol) -> tuple[ExprMatrix, ExprMatrix, ExprMat
     >>> realization(2*s/(s + 1), s)
     (ExprMatrix([[-1]]), ExprMatrix([[1]]), ExprMatrix([[-2]]), ExprMatrix([[2]]))
     """
+    if any(to_expr(G).has(bad) for bad in (zoo, nan, oo, -oo)):
+        # a zero denominator, also a floating-point one (sympy/sympy#31826)
+        raise ValueError('%s is not a transfer function: it has a zero denominator or an infinite value' % (G,))
     given = ExprMatrix(1, 1, [to_expr(G)])
     digits = float_precision([given])
     if digits is not None:

@@ -98,7 +98,9 @@ def hessian(f: ExprLike, variables: Sequence[Symbol], constraints: Sequence[Expr
     """The Hessian matrix of the second partial derivatives of ``f``;
     with ``constraints`` (expressions which are zero), the bordered
     Hessian: the Jacobian of the constraints above and on the left of the
-    Hessian, a zero block in the corner.
+    Hessian, a zero block in the corner. The matrix is symmetric: each
+    mixed partial derivative is computed once, ``f`` differentiated by
+    the earlier variable first (as SymPy's ``hessian`` does).
 
     >>> from sympy_extras.core import Symbol
     >>> from sympy_extras.matrices.calculus import hessian
@@ -109,7 +111,13 @@ def hessian(f: ExprLike, variables: Sequence[Symbol], constraints: Sequence[Expr
     expression = to_expr(f)
     n = len(variables)
     first = [expression.diff(v) for v in variables]
-    H = [[first[i].diff(variables[j]) for j in range(n)] for i in range(n)]
+    # the mixed partial derivatives commute: only the upper triangle is
+    # differentiated, which halves the work on large expressions
+    # (sympy/sympy#30186)
+    H: list[list[Expr]] = [[Integer(0)]*n for _ in range(n)]
+    for i in range(n):
+        for j in range(i, n):
+            H[i][j] = H[j][i] = first[i].diff(variables[j])
     if not constraints:
         return ExprMatrix(n, n, [e for row in H for e in row])
     border = [[to_expr(g).diff(v) for v in variables] for g in constraints]

@@ -17,6 +17,16 @@ remove public functions. Breaking changes are listed here when they happen.
   solutions are returned, and that a problem may stay unsolved even when it
   has numerical solutions.
 
+### Fixed (SymPy's recent issues, group X)
+
+- `matrices.statespace.realization` raises `ValueError` for a transfer
+  function with a zero denominator, also a floating-point one such as
+  `(s + 1)/0.0`, or another infinite value; it returned a system with
+  `D = zoo` (sympy/sympy#31826).
+- `matrices.calculus.hessian` differentiates each mixed partial derivative
+  once and returns a symmetric matrix: about half the time on large
+  expressions (sympy/sympy#30186).
+
 ### Fixed (bugs of the Python code noted by the Rust port)
 
 - `limit_seq(fibonacci(n + 1)/fibonacci(n), n)` gave accumulation bounds whose
