@@ -547,6 +547,9 @@ sympy_extras/
         thue_equation.py     thue, ThueEquation, units_of_order, elements_of_norm: Thue equations F(x, y) = m by
                              Baker's bound and de Weger's LLL reduction (native; mpmath for the numerics)
         thue_equation_sympy.py the SymPy face of thue_equation (thue on SymPy forms)
+        diophantine_curves.py mordell, reduced_cubic_forms, superelliptic, diop_curve: integer points on curves in two
+                             unknowns (Mordell's equation by Thue equations of cubic forms, Runge's method, bounded
+                             curves, shifted binary forms), reached by diophantine (native)
         kovacic.py           liouvillian_solution, dsolve_kovacic, normal_form, KovacicSolution: Kovacic's algorithm (native;
                              the native indefinite integration; rational_riccati, the rational Riccati solutions from
                              the hyperexponential solutions of linear_ode, in place of SymPy's solve_riccati)
@@ -731,7 +734,8 @@ sympy_extras/
                              SetOfSets (finite sets of sets; Contains and Set.contains take a set as the element);
                              Naturals, Naturals0, Integers, Rationals, Complexes, ImageSet (fancysets.py); ConditionSet (conditionset.py);
                              PowerSet (powerset.py, Set.powerset) (ported from SymPy)
-    ntheory/                 number theory without SymPy: isprime (BPSW), nextprime/prevprime, factorint (Pollard-Brent)
+    ntheory/                 number theory without SymPy: isprime (BPSW), nextprime/prevprime, factorint (Pollard-Brent);
+                             quadratic_forms.py: binary quadratic forms, class numbers, r2/r3/r4, Hilbert symbols, fast Pell
     polys/
         domains/             the typed coefficient domains of the standalone layer (Domain[T]: ZZ, QQ, GF, AlgebraicField, PolynomialRing, FractionField, SparsePolynomialRing with SymPy's PolyElement gcd, SparseFractionField (SymPy's FracField, to_ring), RationalPolynomialRing, IteratedPolynomialRing for dmp_rr_prs_gcd, ExpressionDomain EX: expressions of the core, PORTED FROM SYMPY); see docs/dense.md
         densebasic.py        dense univariate polynomials over a Domain[T] (list[T], highest degree first)

@@ -3479,6 +3479,8 @@ def _solve(equations: Union[Statement, Sequence[Statement]],
     listed = _integer_points_of_ellipse(statements, unknowns, domain, assumptions)
     if listed is None:
         listed = _integer_points_of_cone(statements, unknowns, domain, assumptions)
+    if listed is None:
+        listed = _diophantine_set(statements, unknowns, domain, facts)
     if listed is not None:
         return _respecting_flags(listed, unknowns, facts)
     pieces = _pieces_by_domain_rule(statements, unknowns, facts, domain, domain_rule)
@@ -3652,6 +3654,97 @@ def _integer_points_of_cone(statements: Sequence[Boolean], unknowns: Sequence[Sy
 
     return union(*[image_set(Tuple(k, P, Q), Tuple(*[mul(k, written(g)) for g in family]), Integers, Integers,
                              Integers) for family in families])
+
+
+def _diophantine_set(statements: Sequence[Boolean], unknowns: Sequence[Symbol], domain: Optional[Set],
+                     facts: Facts) -> Optional[Set]:
+    """The solutions of a system of polynomial equations and inequalities
+    with rational coefficients in two unknowns or more which are integers
+    (by the domain ``Integers``, ``Naturals`` or ``Naturals0``, or by their
+    flags and the assumptions), by
+    :func:`~sympy_extras.solvers.diophantine_systems.diophantine_system`:
+    the points as a finite set, the families as images of the integers,
+    those on which the inequalities are not resolved under them (a
+    ``ConditionSet``); linear equations with parameters in the right-hand
+    sides by cases on the parameters
+    (:func:`~sympy_extras.solvers.diophantine_systems.linear_system_cases`).
+    ``None`` for another problem, one which is not solved, or linear
+    equations alone without parameters (:func:`_integer_linear_system`)."""
+    # task DD: the integer and natural domains of the systems which diophantine_systems solves
+    from sympy_extras.solvers import diophantine_systems as ds
+    if len(unknowns) < 2:
+        return None
+    constraints: list[Boolean] = []
+    if domain is None:
+        if not all(u in facts.integer for u in unknowns):
+            return None
+    elif not isinstance(domain, (IntegersClass, NaturalsClass, Naturals0Class)):
+        return None
+    for c in facts.conjuncts:
+        if not c.free_symbols & set(unknowns):
+            continue
+        if isinstance(c, Contains) and c.args[0] in unknowns:
+            element, of = as_expr(c.args[0]), c.args[1]
+            if isinstance(of, NaturalsClass):
+                constraints.append(element >= 1)
+            elif isinstance(of, Naturals0Class):
+                constraints.append(element >= 0)
+            elif not isinstance(of, IntegersClass):
+                return None
+        elif isinstance(c, (Eq, Ne, Lt, Le, Gt, Ge)) and c.free_symbols <= set(unknowns):
+            constraints.append(c)
+        else:
+            return None
+    items: list[Boolean] = []
+    for s in statements:
+        items.extend(conjuncts(normalize(s)))
+    if not all(isinstance(c, (Eq, Ne, Lt, Le, Gt, Ge)) for c in items):
+        return None
+    parameters = set().union(*[c.free_symbols for c in items]) - set(unknowns)
+    linear = all(isinstance(c, Eq) and _linear_in(as_expr(c.lhs - c.rhs), unknowns) for c in items)
+    if parameters:
+        if constraints or not linear:
+            return None
+        known = {s for s in facts.integer if isinstance(s, Symbol)}
+        found = attempt(lambda: ds.linear_system_cases(items, unknowns, sorted(known, key=str)), _half_timeout(),
+                        native=True)
+        if found is None:
+            return None
+        # (the conditions say that the parameters known to be integers are integers: dropped)
+        cases: list[Set] = []
+        for condition, families in found:
+            kept = and_(*[c for c in conjuncts(condition) if not (isinstance(c, Contains) and c.args[0] in known
+                                                                    and isinstance(c.args[1], IntegersClass))])
+            # (a family which is not exact: its points at which the unknowns are integers)
+            integral = and_(*[Contains(u, Integers) for u in unknowns])
+            cases.append(condition_set(Tuple(*unknowns), kept, ds.families_as_set(families, unknowns, integral)))
+        return union(*cases)
+    if linear and not constraints:
+        return None
+    system = items + constraints
+    solved = attempt(lambda: ds.diophantine_system(system, unknowns), _half_timeout(), native=True)
+    if solved is None:
+        return None
+    if any(not f.exact and list(f.values) == list(f.parameters) for f in solved):
+        # (inequalities alone on all the unknowns: the cylindrical description says more)
+        return None
+    return ds.families_as_set(solved, unknowns, ds.statements_condition(system, unknowns))
+
+
+def _half_timeout() -> Optional[float]:
+    """Half the time limit of the settings: what the Diophantine methods
+    may take before the other paths of :func:`solve`."""
+    return None if settings.timeout is None else settings.timeout/2
+
+
+def _linear_in(e: Expr, unknowns: Sequence[Symbol]) -> bool:
+    """Whether ``e`` is a polynomial of degree at most one in the unknowns."""
+    from sympy_extras.polys.polyerrors import BasePolynomialError
+    from sympy_extras.polys.polytools import Poly
+    try:
+        return Poly(e, *unknowns).total_degree() <= 1
+    except (BasePolynomialError, NotImplementedError, ValueError, TypeError):
+        return False
 
 
 def _defined_set(condition: Boolean, x: Symbol) -> Set:

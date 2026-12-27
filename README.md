@@ -512,6 +512,59 @@ harmonic(n)
 
 ```
 
+`rsolve` (in `solvers/rsolve.py`) dispatches a recurrence to
+`rsolve_linear`, or solves it when it is multiplicative (`y(n + 2) =
+y(n + 1)*y(n)`, by linear recurrences of the exponents) or a Riccati
+recurrence (`y(n + 1) = (a y(n) + b)/(c y(n) + d)`, by a linear recurrence
+of second order); `rsolve_system` solves systems of linear recurrences with
+coefficients rational in `n` (singular leading matrices by the shuffle
+algorithm, a scalar recurrence per component by a cyclic vector, cases where
+a parameter changes the structure), and `rsolve_bivariate` (also `rsolve` on
+a function of two indices) linear recurrences in two indices with constant
+coefficients, by bivariate generating functions (in
+`solvers/recurrence_systems.py`). `diophantine` (in `solvers/diophantine.py`) is
+SymPy's solver ported onto the core, with every family of solutions of a
+quadratic cone (SymPy's single family misses `(3, 4, 5)` of `x**2 + y**2 =
+z**2`), binary forms of degree 3 and more by `thue`, and the sign symmetries
+of `permute=True` computed from the equation. Quadratic equations in three
+or more unknowns with linear terms (`solvers/diophantine_quadratic.py`)
+are solved completely, as finite sets or families over congruence classes,
+or proved to have no solution by a local obstruction (which also settles
+`x**3 + y**3 + z**3 = 4`); `ntheory/quadratic_forms.py` has binary
+quadratic forms, class numbers, exact `r2`, `r3`, `r4` and Hilbert
+symbols.
+
+```python
+>>> from sympy_extras.solvers.rsolve import rsolve
+>>> rsolve(u(n + 2) - u(n + 1)*u(n), u(n), {0: 1, 1: 2})
+2**(-sqrt(5)*(1/2 - sqrt(5)/2)**n/5 + sqrt(5)*(1/2 + sqrt(5)/2)**n/5)
+>>> D, k = Function('D'), Symbol('k')
+>>> rsolve(Eq(D(n, k), D(n - 1, k) + D(n, k - 1) + D(n - 1, k - 1)), D(n, k), {D(n, 0): 1, D(0, k): 1})  # Delannoy
+Sum(binomial(n, j)*binomial(-j + k + n, -j + k), (j, 0, k))
+>>> from sympy_extras.solvers.diophantine import diophantine
+>>> xi, eta = Symbol('xi', integer=True), Symbol('eta', integer=True)
+>>> sorted(diophantine(xi**3 - 3*xi*eta**2 - eta**3 - 1, syms=(xi, eta)))
+[(-3, 2), (-1, 1), (0, -1), (1, -3), (1, 0), (2, 1)]
+
+```
+
+`diophantine_system` (in `solvers/diophantine_systems.py`) gives all the
+integer solutions of a system of polynomial equations and inequalities, by
+a reduction which keeps every solution (integer roots, Hermite normal
+forms, factors, the exact projections of a bounded set, the divisors of a
+constant, Gröbner bases, the families of `diophantine` substituted in the
+other equations); `solve` uses it with `domain=Integers` or `Naturals`.
+
+```python
+>>> from sympy_extras.solvers.diophantine_systems import diophantine_system, integer_points
+>>> xi, eta, zeta = Symbol('xi'), Symbol('eta'), Symbol('zeta')
+>>> diophantine_system([xi**2 + eta**2 - zeta**2, xi + eta - zeta + 4], [xi, eta, zeta])[:3]
+[IntegerFamily((-12, -5, -13)), IntegerFamily((-8, -6, -10)), IntegerFamily((-6, -8, -10))]
+>>> len(integer_points([xi**2 + eta**2 + zeta**2 <= 10], [xi, eta, zeta]))
+147
+
+```
+
 ### Thue equations, second order integrating factors, Abel invariants, polygamma series
 
 The last items of the notes: `thue` solves Thue equations `F(x, y) = m`
@@ -1449,6 +1502,11 @@ sympy_extras/
         exponential_diophantine.py  Pillai's equation a**x - b**y = c (Baker–Wüstholz, continued fractions), integer zeros of exponential polynomials (native)
         simplex.py           exact linear programming over QQ with certificates (duality, Farkas, rays), strict inequalities (native)
         recurr.py            linear recurrences: polynomial, hypergeometric (Petkovšek), d'Alembertian (Abramov–Petkovšek) solutions (native)
+        rsolve.py            rsolve: linear, multiplicative and Riccati recurrences; systems of linear recurrences with constant coefficients (native)
+        diophantine.py       diophantine: SymPy's solver ported, with complete families for quadratic cones and binary forms by Thue (native)
+        diophantine_quadratic.py  quadratic equations in three or more unknowns: families over congruence classes, ellipsoids, shifted cones; local obstructions (native)
+        diophantine_systems.py diophantine_system, integer_points, linear_system_cases: all the integer solutions of systems of
+                             polynomial equations and inequalities, bounded sets, symbolic right-hand sides (native)
         charpit.py           complete integrals of first order nonlinear PDEs by Charpit's method (native)
         charpit_sympy.py     the SymPy face of charpit
         dae.py               linear differential-algebraic equations, core-nilpotent decomposition (native)
@@ -1463,6 +1521,7 @@ sympy_extras/
         primetest.py         isprime (Baillie–PSW), jacobi_symbol
         generate.py          nextprime, prevprime, primerange
         factor_.py           factorint (trial division, Pollard–Brent rho), perfect_power
+        quadratic_forms.py   binary quadratic forms (reduction, equivalence, class numbers, representations), sums of squares, Hilbert symbols, fast Pell equations (native)
     polys/
         domains/             typed coefficient domains: ZZ, QQ, GF(p), algebraic number fields, polynomial rings (towers for several variables), fraction fields
         densebasic.py        dense polynomials over a typed domain: the representation

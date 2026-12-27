@@ -53,6 +53,15 @@ function (see AGENTS.md).
 | [The order in `srepr`](#the-order-in-srepr) | the printing order | none |
 | [Only exact solutions](#only-exact-solutions) | `solve` returns no decimals | SymPy's `nsolve`, mpmath's `findroot` |
 | [Infinitely many integer solutions](#infinitely-many-integer-solutions) | families in `k, p, q` | none |
+| [Signs and order in `diophantine`](#signs-and-order-in-diophantine) | only the sign changes the equation allows; sets of tuples; the zeros of even powers | none |
+| [Quadratic equations in three or more unknowns](#quadratic-equations-in-three-or-more-unknowns) | all solutions or `NotImplementedError`, the empty set only with a proof | `integer_points`, `quadratic_point` |
+| [Class numbers and Hilbert symbols](#class-numbers-and-hilbert-symbols) | wide class number; `p = 0` is the real place | `narrow=True` |
+| [Systems of Diophantine equations](#systems-of-diophantine-equations) | all the solutions as points and families; unresolved inequalities kept as a condition; half-lines over `Naturals0` | none |
+| [Free values of a nonlinear recurrence](#free-values-of-a-nonlinear-recurrence) | constants `C0, C1, ...`, no logarithm taken | give `init` |
+| [Interlaced solutions of a recurrence](#interlaced-solutions-of-a-recurrence) | indicators of the classes modulo `m` times rising factorials, exact at the integers | none |
+| [Complex hypergeometric solutions of a rational recurrence](#complex-hypergeometric-solutions-of-a-rational-recurrence) | over `QQ(sqrt(D))`, `RisingFactorial(I, n)` | none |
+| [Particular solutions for a d'Alembertian right-hand side](#particular-solutions-for-a-dalembertian-right-hand-side) | nested sums, the innermost closed without parameters | none |
+| [Recurrences in `n` and `c**n`](#recurrences-in-n-and-cn) | cases for the zeros of the leading coefficient at the indices `0, ..., d` only | none |
 | [The gcd with 0](#the-gcd-over-the-rationals) | not made monic | `Poly.gcd` |
 | [The domain of a `Poly` with irrational coefficients](#the-domain-of-a-poly-with-irrational-coefficients) | SymPy's: `ZZ[pi]`, `EX` for algebraic numbers | `domain='EX'`; `extension=True` in `Poly`, `gcd`, `factor`, `cancel` |
 | [A `Poly` over a number field](#a-poly-over-a-number-field) | equal to the same polynomial over `QQ`; another number joins the fields; a parameter gives `EX` | compare `domain` too; build the `Poly` with the `extension` wanted |
@@ -66,6 +75,8 @@ function (see AGENTS.md).
 | [The limit of partial sums](#the-limit-of-partial-sums) | the series, unevaluated where it diverges | none |
 | [A symbolic power in a series](#a-symbolic-power-in-a-series) | `1/(x**D - 1)` kept as a coefficient | none |
 | [Parameters in the Risch algorithm](#parameters-in-the-risch-algorithm) | generic: transcendental over the rationals | substitute the value first |
+| [Systems of linear recurrences](#systems-of-linear-recurrences) | free values below the highest shifts which no constraint fixes; cases where the structure changes, `None` if one is not solved | give `init` |
+| [Recurrences in two indices](#recurrences-in-two-indices) | hold for `n, k >= 0`; generalised binomials, Karr's sums | none |
 
 ## Undefined points
 
@@ -270,6 +281,212 @@ The recurrences of `rsolve_linear` hold for `n >= 0` as they are written.
 `y(n + 1) = 1` says nothing about `y(0)`, which is free: with `y(0) = 5` the
 solution is 5 at `n = 0` and 1 afterwards. The equation is not shifted to
 `y(n) = 1`, which would contradict the initial value.
+
+### Interlaced solutions of a recurrence
+
+`rsolve_liouvillian` and `rsolve_linear` write a solution made of `m`
+interlaced hypergeometric sequences (Hendriks and Singer's Liouvillian
+solutions: `y(n + 2) = (n + 1)*y(n)`, the double factorials) as a sum over
+the classes `j` modulo `m` of the indicator of the class (`((-1)**n +
+1)/2`, `((-1)**(n - 1) + 1)/2`, `(2*cos(2*pi*n/3) + 1)/3`) times a product
+of rising factorials of length `(n - n_j)/m`, `n_j` the first index of the
+class from which the solution holds. Its values at the integers are exact:
+the textbook form `omega**(l*n)*2**(n/2)*gamma(n/2 + 1/2)` has values which
+are quotients of `gamma(1/2)`, `gamma(1/3)`, ... that are left uncancelled.
+The expression is meant for integer `n` only. The basis is in reduced
+echelon form in the values at the first index of each class, so that the
+solutions mostly live on one class each. With a parameter, powers such as
+`(2*a)**(n/2)` are principal powers: at an integer `n` of the class they are
+integer powers.
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.solvers.recurr import rsolve_liouvillian
+>>> n = Symbol('n')
+>>> rsolve_liouvillian([-(n + 1), 0, 1], n)
+[2**(n/2)*((-1)**n/2 + 1/2)*RisingFactorial(1/2, n/2), 2**(n/2 - 1/2)*((-1)**(n - 1)/2 + 1/2)*factorial(n/2 - 1/2)]
+
+```
+
+### Complex hypergeometric solutions of a rational recurrence
+
+The hypergeometric solutions of a recurrence with rational coefficients
+are searched over `QQ`, and again over `QQ(sqrt(D))` when they are fewer
+than the order and the first or the last coefficient has irreducible
+quadratic factors of discriminant `D` (one field: the factors with
+different discriminants are not combined). The solutions may then have
+complex or irrational coefficients although the sequence is rational:
+`y(n + 2) - (2*n + 1)*y(n + 1) + (n**2 + 1)*y(n) = 0` has the basis
+`RisingFactorial(I, n)`, `RisingFactorial(-I, n)`, and its solution with
+rational first values is a combination of them with complex constants.
+
+### Particular solutions for a d'Alembertian right-hand side
+
+For a right-hand side made of harmonic numbers or indefinite sums of
+hypergeometric terms, `rsolve_linear` returns the particular solution as
+the nested sums of the d'Alembertian solution of the composed operator.
+Without parameters, the innermost sums are put in closed form one at a
+time when the summation finds one (`Sum(harmonic(k), (k, 0, n - 1))` for
+`y(n + 1) - y(n) = harmonic(n)` with `y(0) = 0`, not the closed form
+`n*harmonic(n) - n`, which the summation does not find); with parameters
+the nested sums stay, as a closed form may be wrong at isolated values of
+the parameters.
+
+### Free values of a nonlinear recurrence
+
+`rsolve` solves a multiplicative recurrence `y(n + m) = c*y(n)**e_0*...*y(n +
+m - 1)**e_(m-1)` as `y(0)**E_0(n)*...*c**W(n)`, with integer exponents found
+by a linear recurrence: no logarithm is taken, so the values may be negative
+or complex. A Riccati recurrence `y(n + 1) = (a*y(n) + b)/(c*y(n) + d)` is
+solved through the linear recurrence of `u` with `c*y(n) + d = u(n + 1)/u(n)`.
+Without initial values the free values are the constants `C0, C1, ...`: the
+values `y(0), ..., y(m - 1)`, and for a system of linear recurrences the
+values of its lower shifts in the order of the functions. A recurrence whose
+least shift is above `y(n)` is not solved, as `y(0)` would be free in a
+different sense (see above).
+
+```python
+>>> from sympy_extras.core import Eq, Function, Symbol
+>>> from sympy_extras.solvers.rsolve import rsolve
+>>> index = Symbol('n')
+>>> seq = Function('y')
+>>> rsolve(Eq(seq(index + 1), 3*seq(index)**2), seq(index), {seq(0): 2})
+2**(2**n)*3**(2**n - 1)
+>>> rsolve(Eq(seq(index + 1), (2*seq(index) + 1)/(seq(index) + 2)), seq(index))
+(3**n*C0 + 3**n + C0 - 1)/(3**n*C0 + 3**n - C0 + 1)
+
+```
+
+### Recurrences in `n` and `c**n`
+
+A linear recurrence whose coefficients are rational in `n` and in the powers
+`c**(j*n + k)` of one base `c` is solved in the field of the rational
+functions of `n` and `c**n` (`sympy_extras.solvers.qrecurr`). Where the
+leading coefficient vanishes at an index for some values of the parameters,
+the cases follow the rule of the isolated values for the indices `0, ...,
+d` (`d` the order): `n + c**n` vanishes at `n = 1` for `c = -1`, which gets
+a case of its own. The same coefficient vanishes at `n = m` for every root
+of `c**m = -m`, an infinite family of values (`c = -3**(1/3)` at `n = 3`):
+those get no case, and the general formula, a product with a zero factor in
+its denominator there, is undefined at them rather than wrong. Only the
+solutions which the algorithms find are given: in the pure case (no `n`
+outside `c**n`) the rational and the q-hypergeometric solutions whose
+factors are irreducible over the parameters or have roots in radicals; in
+the mixed case, the rational solutions (with a search bound on the degree in
+`n` when Karr's bound does not apply) and the d'Alembertian solutions built
+on them. When they do not span the solutions, the answer is `None`.
+
+```python
+>>> c = Symbol('c')
+>>> rsolve(Eq((index + c**index)*seq(index + 1), seq(index)), seq(index))
+Piecewise((0, (Eq(c, -1) & Eq(n, 0)) | (Eq(c, -1) & Eq(n, 1))), (C0/Product((-1)**k + k, (k, 2, n - 1)), Eq(c, -1)), (C0/Product(c**k + k, (k, 0, n - 1)), True))
+>>> rsolve(Eq(seq(index + 1), (1 - c**(index + 1))*seq(index)), seq(index), {seq(0): 1})
+QPochhammer(c, c, n)
+
+### Systems of linear recurrences
+
+`rsolve_system` (`rsolve_linear_system`) takes the equations to hold for
+`n >= 0` as they are written (a negative least shift in an equation moves its
+index up). The free values are the values `y_j(0), ..., y_j(t_j - 1)` below
+the highest shift `t_j` of each function, in the order of the functions,
+which no constraint of the system determines: a singular leading matrix
+(`x(n + 1) + y(n + 1)` given twice) is made regular by the shuffle
+algorithm, and the combination without highest shifts, `y(n) = 2*x(n)` below,
+holds at `n = 0` as well, so that `y(0)` is not free and the constant is
+`C0 = x(0)`. The constant of a free value is named by its position in that
+list (`C0, C1, C2` for `y(0), y(1), z(0)` when `y` has the highest shift 2
+and `z` 1), so that the names skip the values which the constraints
+determine. Initial values may be given at any index. Where the parameters
+change the structure of the system (the leading matrix singular at `a = 0`
+below) the system is solved again, a case of every component; when it is
+not solved there, the answer is `None` rather than a generic answer which
+may be wrong at that value. A leading matrix singular at a nonnegative
+integer index (`n*x(n + 1) = ...`) gives `None`.
+
+```python
+>>> from sympy_extras.core import Eq, Function, Symbol
+>>> from sympy_extras.solvers.rsolve import rsolve_system
+>>> index, a = Symbol('n'), Symbol('a')
+>>> u, v = Function('x'), Function('y')
+>>> s = rsolve_system([Eq(u(index + 1) + v(index + 1), u(index)), Eq(2*u(index + 1) + 2*v(index + 1), v(index))],
+...                   [u(index), v(index)])
+>>> s[u(index)], s[v(index)]
+(3**(1 - n)*C0/3, 2*C0/3**n)
+>>> rsolve_system([Eq(a*u(index + 1), u(index) + v(index)), Eq(v(index + 1), v(index))], [u(index), v(index)],
+...               {v(0): 1})[u(index)]
+Piecewise((-1, Eq(a, 0)), (n + C0, Eq(a, 1)), ((a*C0 - C0 - 1)*(1/a)**n/(a - 1) + 1/(a - 1), True))
+
+```
+
+### Recurrences in two indices
+
+`rsolve_bivariate` (and `rsolve` for a function of two indices) takes a
+recurrence with constant coefficients to hold for `n, k >= 0` as it is
+written (negative least shifts move the indices up), and requires the
+highest shifts in both indices to be those of one term, so that `a(n, k)`
+is determined by the rows `a(i, k)`, `i < r`, and the columns `a(n, j)`,
+`j < s`, given in the boundary values. The answer holds for `n, k >= 0`
+only: it is written with the generalised binomial coefficient, zero for a
+negative lower index, and with finite sums from 0 to an upper limit which
+may be negative for small `k` (Karr's convention, the terms there zero).
+Coefficients or boundary values with parameters are not handled (`None`),
+as their cases would not be found.
+
+```python
+>>> from sympy_extras.functions import KroneckerDelta
+>>> from sympy_extras.solvers.rsolve import rsolve
+>>> k = Symbol('k')
+>>> pascal = Function('a')
+>>> rsolve(Eq(pascal(index + 1, k + 1), pascal(index, k) + pascal(index, k + 1)), pascal(index, k),
+...        {pascal(index, 0): 1, pascal(0, k): KroneckerDelta(k, 0)})
+binomial(n, k)
+
+### Holonomic sequences
+
+A `HolonomicSequence` (`solvers/holonomic_sequences.py`) is a recurrence
+`p_0(n)*a(n) + ... + p_r(n)*a(n + r) = 0` with polynomial coefficients
+holding for `n >= start`, as for `rsolve_linear`: the values before `start`
+are free, and so is `a(m + r)` when `p_r(m) = 0`. The representation keeps
+the least number of initial values which determine the sequence (the values
+up to the last such zero included); more values are checked against the
+recurrence and dropped, fewer raise `ValueError`. Closure operations return
+recurrences which hold from the larger of the two starts on, past the
+integer zeros of the leading coefficients, with a common factor of the
+coefficients removed where the terms allow it.
+
+The differential equation of the generating function is inhomogeneous by
+default, `sum Q_k(x)*f^(k)(x) = g(x)` with `g` a polynomial from the first
+terms (gfun's `rectodiffeq`); `homogeneous=True` gives `(g*D - g')` times it.
+
+A guessed recurrence (`guess_holonomic_sequence`) is a conjecture: it is
+found on the first terms and checked on the remaining ones (at least two,
+by default a fifth of them), and `None` is returned when it fails. Closure
+operations and `minimized` are proved (linear algebra over `QQ(n)`, the
+initial values checked), not guessed.
+
+The asymptotic estimate is written `C*factorial(n)**mu*rho**n*n**alpha`, not
+with `gamma(n)` or `n**(mu*n)*exp(-mu*n)`. `asymptotic_estimate` returns
+`None` unless the leading term is proved for the given sequence: for a
+recurrence of order one (where `C` is exact), or when the Newton polygon is
+one edge of integer slope with simple characteristic roots and a single real
+root of largest modulus, or a recurrence of order two with two such edges,
+and an exact cone certificate shows that the sequence has a nonzero
+component on the dominant solution; `C` is then known by its sign only.
+`formal_solutions` gives the leading terms of the formal solutions, with no
+claim about a particular sequence.
+
+```python
+>>> from fractions import Fraction
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.solvers.holonomic_sequences import HolonomicSequence
+>>> n = Symbol('n')
+>>> HolonomicSequence([[-4, -2], [1, 2]], [1]).asymptotic_estimate().as_expr(n)
+4**n/(sqrt(pi)*n**(3/2))
+>>> half = HolonomicSequence([[2], [-5], [2]], [1, Fraction(1, 2)])     # 2**(-n), not 2**n
+>>> print(half.asymptotic_estimate())
+None
+
+```
 
 ### Sums over reversed ranges
 
@@ -1276,6 +1493,193 @@ ImageSet(Lambda((k, p, q), (k*(-p**2 + 2*q**2), 4*k*p*q, k*(p**2 + 2*q**2))), In
 ImageSet(Lambda((k, p, q), (k*(p**2 - 2*q**2), 4*k*p*q, k*(p**2 + 2*q**2))), Integers, Integers, Integers)
 >>> solve(Eq(x**2 + y**2, 3*z**2), [x, y, z], domain=Integers)
 {(0, 0, 0)}
+
+```
+
+### Signs and order in `diophantine`
+
+`diophantine` returns a set of tuples, the values in the order of the
+unknowns sorted by name, or in the order of `syms`, which must name every
+unknown. `diop_solve` returns a set too, where SymPy returns a tuple for a
+linear equation. The parameters are `t_0, t_1, ...` (`t` for a binary
+quadratic), `n1, n2, ...` for the unknowns a factor does not contain, and
+`k, p, q` for a quadratic cone; a parameter whose name is taken by an
+unknown gets an underscore. With `permute=True` a solution is completed only
+by the changes of sign which leave every monomial of the equation unchanged
+(SymPy changed the sign of `x` in `x**2 + y**2 + x - 6 = 0`, which gives
+non-solutions), and by the signed permutations for a sum of like powers; the
+images keep the assumptions on the unknowns. The representations with a
+zero count for sums of even powers (SymPy found none for `x**4 + y**4 =
+16`). A root of the denominator of the equation is no solution.
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.solvers.diophantine import diophantine
+>>> da, db = Symbol('a', integer=True), Symbol('b', integer=True)
+>>> sorted(diophantine(da**2 + db**2 + da - 6, permute=True))
+[(-3, 0), (-2, -2), (-2, 2), (1, -2), (1, 2), (2, 0)]
+>>> diophantine(da**4 + db**4 - 16)
+{(0, 2)}
+
+```
+
+### Quadratic equations in three or more unknowns
+
+`diophantine` gives every integer solution of a quadratic equation in three
+or more unknowns, as a finite set or as polynomial families, or raises
+`NotImplementedError` with the reason; it never returns part of the
+solutions. The families have the parameters `t_0, t_1, ...` (free unknowns
+and the classes of a congruence) and `k, p, q` (a cone); each holds for every
+integer value of its parameters, and the families of different classes may
+overlap. The empty set is returned only with a proof: no rational solution
+(Hasse–Minkowski) or none modulo a prime power. An indefinite quadric which
+is not a cone, such as `x*y + y*z + z*x = 1`, has infinitely many integer
+solutions or none, and they are not a finite union of polynomial families
+in general: it raises `NotImplementedError`, and `integer_points` lists the
+solutions in a box, `quadratic_point` finds one, `rational_parametrization`
+gives the rational ones. An equation of any degree with no solution modulo
+a prime power (`local_obstruction`) has the empty set.
+
+```python
+>>> from sympy_extras.core import symbols
+>>> from sympy_extras.solvers.diophantine import diophantine
+>>> from sympy_extras.solvers.diophantine_quadratic import integer_points
+>>> qx, qy, qz = symbols('x y z', integer=True)
+>>> diophantine(qx**2 + qy**2 - 3*qz**2), diophantine(qx**3 + qy**3 + qz**3 - 4)
+({(0, 0, 0)}, set())
+>>> diophantine(qx**2 + qy**2 + qz - 7)
+{(t_0, t_1, -t_0**2 - t_1**2 + 7)}
+>>> sorted(integer_points(qx*qy + qy*qz + qz*qx - 1, 1))
+[(-1, -1, 0), (-1, 0, -1), (0, -1, -1), (0, 1, 1), (1, 0, 1), (1, 1, 0)]
+
+```
+
+### Class numbers and Hilbert symbols
+
+`class_number(D)` counts the classes of primitive binary quadratic forms of
+discriminant `D` under `SL2(Z)` (proper equivalence); for `D > 0` it is
+the wide class number, which counts a form and its negative once when the
+norm of the fundamental unit is `-1`. `class_number(D, narrow=True)` gives
+the narrow one, the number of cycles of reduced forms. For `D < 0` only the
+positive definite forms count. `hilbert_symbol(a, b, p)` takes `p = 0` for
+the real place, as PARI does.
+
+```python
+>>> from sympy_extras.ntheory.quadratic_forms import class_number, hilbert_symbol
+>>> class_number(-23), class_number(12), class_number(12, narrow=True)
+(3, 1, 2)
+>>> hilbert_symbol(-1, -1, 0), hilbert_symbol(-1, -1, 2), hilbert_symbol(-1, -1, 3)
+(-1, -1, 1)
+
+### Curves in `diophantine`
+
+An equation in two unknowns which is not a binary form plus a constant goes
+to `solvers/diophantine_curves.py`, whose answers are complete: Mordell's
+equation `y**2 = x**3 + k` (and the cubics `y**2 = a*(x + e)**3 + k` in
+disguise) by Thue equations of cubic forms, Runge's method (`y**m = f(x)`
+with a suitable leading coefficient, or a form of highest degree whose real
+zeros are rational and simple), curves with bounded real points, and binary
+forms after a shift. A curve which none of them covers, as `y**2 = x**3 +
+x + 1`, raises `NotImplementedError`: the points of a search in a box are
+not returned as if they were all of them. The same happens when a bound
+asks to examine more than `ENUMERATION_LIMIT` (two million) values, or when
+the Thue solver cannot treat one of the cubic forms: its fundamental unit is
+found up to a logarithm of 236 (beyond, the floating point constants of the
+solver's reduction overflow), so `k = 264` and `k = 278` are refused. The cusp `y**2 = x**3` and the curves of genus 0
+reached by completing a square give families in the parameter `t`.
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.solvers.diophantine import diophantine
+>>> ca, cb = Symbol('a', integer=True), Symbol('b', integer=True)
+>>> sorted(diophantine(cb**2 - ca**3 + 2))
+[(3, -5), (3, 5)]
+>>> diophantine(cb**2 - ca**3)
+{(t**2, t**3)}
+>>> try:
+...     diophantine(cb**2 - ca**3 - ca - 1)
+... except NotImplementedError:
+...     print('not solved')
+not solved
+
+### Unknowns in exponents
+
+`diophantine` solves equations with unknowns in exponents, such as
+`2**x + 3**y = 5**z`, `x**2 + 7 = 2**y` and `x**2 + 2**y = z**2`.
+Without assumptions the unknowns range over all the integers, so negative
+exponents count: `3**x + 6**y = 2**z` has the solution `(-1, -1, -1)`,
+from `1/3 + 1/6 = 1/2`. The assumptions `nonnegative`, `positive`,
+`negative` and `nonpositive` bound an unknown. Every solution is returned,
+with or without `permute`. The families have the parameters `t` (one) or
+`t_0, t_1, ...` (several). A parameter declared `nonnegative` ranges over
+the nonnegative integers only, and one without a sign over all the
+integers. A finite answer is complete and every family gives solutions
+only. A shape without a complete method, or an equation whose exponents
+no congruence bounds, raises `NotImplementedError` rather than giving a
+partial answer.
+
+```python
+>>> from sympy_extras.core import Symbol, symbols
+>>> from sympy_extras.solvers.diophantine import diophantine
+>>> ex, ey, ez = symbols('x y z', integer=True)
+>>> sorted(diophantine(3**ex + 6**ey - 2**ez))
+[(-1, -1, -1), (0, 0, 1), (1, 0, 2)]
+>>> nx, ny, nz = symbols('x y z', integer=True, nonnegative=True)
+>>> sorted(diophantine(3**nx + 6**ny - 2**nz))
+[(0, 0, 1), (1, 0, 2)]
+>>> diophantine(2**ex + 2**ey - 2**ez)
+{(t, t, t + 1)}
+
+### Systems of Diophantine equations
+
+`diophantine_system` (`sympy_extras.solvers.diophantine_systems`) returns
+*every* integer solution of a system of polynomial equations and
+inequalities, as a list of `IntegerFamily`: points, and families whose
+values are polynomials (or the powers of a unit of a Pell equation) in
+integer parameters. The families may overlap. A half-line of integers `t >=
+a` is written `a + s` with a parameter `s` which is a nonnegative integer
+(the image of `Naturals0` in `solve`), not as a condition on `t`. When the
+inequalities cannot be resolved on a family (`x > 0` on the families of a
+Pell equation, or an unbounded set of several parameters) the family is
+kept, marked as not `exact`, and `solve` writes it under the inequalities as
+a `ConditionSet`: never are solutions dropped. The sign flags of the
+unknowns are constraints; other flags (`even`, `prime`) are refused with
+`ValueError`, so that `solve` takes another path. A bounded problem is
+enumerated in the box of the exact projections of its real points, so that
+the bound is proved, not guessed.
+
+For linear equations with symbolic right-hand sides the solvability
+conditions are written `Contains(r/d, Integers)` (a pivot `d` of the Hermite
+normal form) and `Eq(r, 0)`: they are right for any value of the
+parameters, integer or not, and `solve` drops a `Contains(c, Integers)` of
+a parameter `c` the domain makes an integer. With symbolic coefficients of
+the unknowns the cases are those of their vanishing; under `Ne(a, 0)` the
+solutions are the points of the family at which the unknown of coefficient
+`a` is an integer (`Contains(x, Integers)`): the greatest common divisor of
+symbolic coefficients has no closed form here. A coefficient 1 or -1 gives
+an exact family only when the other coefficients and the right-hand side
+are integers for every value of the parameters known to be integers (in
+`solve` with an integer domain, every parameter).
+
+In `solve(..., domain=Integers)` (or `Naturals`, `Naturals0`, or unknowns
+which are integers by their flags) the systems in two unknowns or more go to
+`diophantine_system`, except linear equations alone without parameters,
+which keep the Hermite normal form of `_integer_linear_system`, and
+inequalities alone on an unbounded set, which keep their cylindrical
+description. `diophantine` hands an equation of a type without a solver to
+the same reduction (`x*y*z = 6`, a definite quadric with linear terms).
+
+```python
+>>> from sympy_extras.core import symbols
+>>> from sympy_extras.sets import Integers, Naturals
+>>> from sympy_extras.assumptions.solve import solve
+>>> x, y, z, c = symbols('x y z c')
+>>> solve([x*y*z - 6, x + y + z - 6], [x, y, z], domain=Naturals)
+{(1, 2, 3), (1, 3, 2), (2, 1, 3), (2, 3, 1), (3, 1, 2), (3, 2, 1)}
+>>> solve([x - 3*y - 1, x > 0], [x, y], domain=Integers)
+ImageSet(Lambda(s0, (3*s0 + 1, s0)), Naturals0)
+>>> solve([2*x + 4*y - c], [x, y], domain=Integers)
+ConditionSet((x, y), Contains(c/2, Integers), ImageSet(Lambda(t0, (c/2 - 2*t0, t0)), Integers))
 
 ```
 

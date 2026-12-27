@@ -217,7 +217,262 @@ remove public functions. Breaking changes are listed here when they happen.
   nonelementary. Several radicands are removed one after the other, the
   innermost first. `risch_antiderivative(sqrt(x), x)` is no longer `None`.
 
+### Diophantine and recurrences, task RD
+
+- `solvers/holonomic_sequences.py` (new, native): `HolonomicSequence`, a
+  sequence given by a linear recurrence with polynomial coefficients and its
+  initial values, with exact terms, sums, products (`*` is termwise),
+  `cauchy_product`, `partial_sums`, `apply_operator`, `shifted`, `equals`
+  and `minimized` (a smaller recurrence guessed, then proved); the
+  differential equation of the generating function and back
+  (`differential_equation`, `generating_function`, `HolonomicFunction`,
+  `holonomic_function`, `recurrence_to_differential_equation`,
+  `differential_equation_to_recurrence`); `holonomic_sequence` from an
+  equation (polynomial right-hand sides too); guessing with held-back terms
+  (`guess_holonomic_sequence`, `find_linear_recurrence` for constant
+  coefficients); `formal_solutions` (Newton polygon, Birkhoff–Trjitzinsky
+  leading terms) and `asymptotic_estimate`, which proves the leading term
+  for recurrences of order one (exact constant: Catalan
+  `4**n/(sqrt(pi)*n**(3/2))`) and for Poincaré-type recurrences with a
+  dominant simple real root (Motzkin `3**n/n**(3/2)`, Apéry
+  `(17 + 12*sqrt(2))**n/n**(3/2)`, derangements `factorial(n)`) and returns
+  `None` otherwise.
+
+### Added (diophantine equations and recurrences)
+
+- `solvers/diophantine.py`: SymPy's `diophantine` and its helpers
+  (`diop_solve`, `classify_diop`, `diop_linear`, `diop_quadratic`,
+  `diop_DN`, `cornacchia`, `transformation_to_DN`, `find_DN`,
+  `diop_ternary_quadratic`, `diop_general_pythagorean`, the sums of squares
+  and of powers) ported onto the core, strictly typed. Differences from
+  SymPy 1.14.0, each with a regression test:
+  - every family of a homogeneous ternary quadratic (`cone_families`):
+    SymPy's single family of `x**2 + y**2 = z**2` misses `(3, 4, 5)`; a
+    degenerate cone such as `(x + y)**2 = 2*z**2` (SymPy: `TypeError`) is
+    its kernel;
+  - binary forms of degree 3 and more (`x**3 - 2*y**3 = 1`: SymPy raises
+    `NotImplementedError` for `cubic_thue`) by their factors: lines,
+    `thue` for the factors of degree 3 and more, definite quadratics;
+  - a square discriminant solved by `U*V = N`;
+  - `permute=True` applies only the sign changes that leave the equation
+    unchanged (SymPy returned `(2, -2)` and `(3, 0)` for `x**2 + y**2 + x =
+    6`), and keeps the assumptions on the unknowns;
+  - the sums of even powers count the representations with a zero (SymPy:
+    none for `x**4 + y**4 = 16`);
+  - `syms` puts the values in the right places (SymPy permuted them wrongly
+    for a cycle of three unknowns);
+  - `diop_solve` always returns a set.
+- `ntheory`: `sqrt_mod`, `sqrt_mod_all` (Tonelli–Shanks, Hensel lifting,
+  the Chinese remainder theorem), `divisors`, `is_square`.
+- `solvers/rsolve.py`: `rsolve` dispatches to `rsolve_linear` and solves
+  multiplicative recurrences (`rsolve_multiplicative`, the exponents by
+  linear recurrences, no logarithm taken) and Riccati recurrences with
+  coefficients in `n` (`rsolve_riccati`); `rsolve_system` solves systems of
+  linear recurrences with constant coefficients (Faddeev–LeVerrier, then a
+  scalar recurrence per component). Conventions in `docs/conventions.md`.
+
+### Diophantine and recurrences, task RA
+
+- `solvers/recurr.py`: the hypergeometric solutions by van Hoeij's classes
+  of singularities modulo the integers instead of Petkovšek's pairs of
+  divisors (an operator of order 4 with ten linear factors in its first and
+  last coefficients: 62 s to about 1 s), the rational solutions over
+  Abramov's universal denominator; over `QQ`, a second search over
+  `QQ(sqrt(D))` for the quadratic factors of the first and the last
+  coefficients (`y(n + 2) - (2*n + 1)*y(n + 1) + (n**2 + 1)*y(n) = 0`:
+  `RisingFactorial(I, n)`, `RisingFactorial(-I, n)`; before, nothing).
+- `rsolve_liouvillian`: the interlacings of hypergeometric terms of
+  Hendriks and Singer, through the left multiple of the operator in
+  `N**m`; `rsolve_linear` uses them (`y(n + 2) = (n + 1)*y(n)`, the double
+  factorials, and the recurrences gauge equivalent to it, before `None`).
+  Conventions in `docs/conventions.md`.
+- `rsolve_linear` solves recurrences whose coefficients have algebraic
+  numbers with parameters, or several algebraic numbers (`y(n + 2) -
+  (sqrt(2) + sqrt(3))*y(n + 1) + sqrt(6)*y(n) = 0`, `y(n + 1) = sqrt(2)*a*y(n)`;
+  before `NotImplementedError`), the numbers written as new parameters.
+- `rsolve_linear` solves the right-hand sides made of harmonic numbers and
+  indefinite sums of hypergeometric terms, nested (before `None`), through
+  their annihilators; without parameters the innermost sums of the
+  solutions are put in closed form.
+
+### Diophantine and recurrences, task RE
+
+- `solvers/qrecurr.py` rewritten: linear recurrences with coefficients
+  rational in `c**n` (q-difference equations), or in `n` and `c**n`
+  together, in the ΠΣ-field `K(n, c**n)`. `rsolve` and `rsolve_linear`
+  now solve, where they returned `None`:
+  - q-hypergeometric solutions by qHyper (Abramov–Paule–Petkovšek),
+    `rsolve_q_hypergeometric`: `y(n + 1) = (1 - c**(n + 1))*y(n)` gives
+    `C0*QPochhammer(c, c, n)`; `y(n + 1) = c**n*y(n)` gives
+    `C0*c**(n*(n - 1)/2)`; complex roots such as `2**(n*(n - 1)/2)*((3 +
+    sqrt(7)*I)/4)**n`;
+  - d'Alembertian solutions and inhomogeneous equations by reduction of
+    order, `rsolve_q_dalembertian`: `y(n + 2) - (1 + c**n)*y(n + 1) +
+    c**n*y(n) = 0` gives `C0 + C1*Sum(c**(k*(k - 1)/2), (k, 0, n - 1))`;
+    a right-hand side with other powers of `c`, `c**(n*(n + 1)/2)`, is
+    accepted;
+  - first order equations by products (orbits telescoped, `RisingFactorial`,
+    `QPochhammer`), for any base, `(-1)**n` too: `(n + c**n)*y(n + 1) =
+    y(n)` gives `C0/Product(c**k + k, (k, 0, n - 1))` with a case for
+    `c = -1`, where the leading coefficient vanishes at `n = 1`;
+  - rational solutions in `n` and `c**n`, `rsolve_q_rational`
+    (`1/(n + c**n)`): Abramov's universal denominator over `K[n, c**n]`
+    by exact orbits (no dispersion bound: the old search stopped at 24),
+    exact exponent bounds by q-logarithms (the old ones stopped at 24),
+    Karr's degree bound in `n` in the pure case;
+  - q-binomial recurrences with a symbolic offset, `(1 - c**(n + 1 -
+    m))*y(n + 1) = (1 - c**(n + 1))*y(n)`.
+  Every solution is checked by iterating the equation exactly. Decisions
+  in `docs/conventions.md` ("Recurrences in `n` and `c**n`").
+
+### Diophantine and recurrences, task RC
+
+- `solvers/recurrence_systems.py` (new): `rsolve_linear_system` solves
+  square systems of linear recurrences with coefficients rational in `n`
+  and right-hand sides sums of hypergeometric terms: a singular leading
+  matrix is made regular by the shuffle algorithm (its combinations without
+  highest shifts become constraints on the initial values), each component
+  satisfies the scalar recurrence of a cyclic vector, solved by
+  `rsolve_linear` from values computed by running the system; initial
+  values at any index; cases at the values of the parameters where the
+  structure changes (a singular leading matrix), besides those of
+  `rsolve_linear` where characteristic roots meet (Jordan blocks); every
+  answer is checked by substitution.
+- `rsolve_bivariate`: linear recurrences in two indices with constant
+  coefficients and a corner term (Pascal, Delannoy, lattice paths, right-hand
+  sides `g(n)*h(k)`), with boundary rows and columns given as closed forms
+  (exceptions by `KroneckerDelta` or `Piecewise`), by the generating
+  functions of the rows and coefficient extraction (finite sums of binomial
+  coefficients), the indices exchanged when the rows do not split; checked
+  against the values of the recurrence on a square.
+- `rsolve_system` delegates to `rsolve_linear_system`: systems with
+  coefficients depending on `n` and singular leading matrices (before:
+  `None`) are solved; `rsolve` on a function of two indices calls
+  `rsolve_bivariate` (before: `ValueError`). Conventions in
+  `docs/conventions.md`.
+
+### Diophantine and recurrences, task DA
+
+- `solvers/diophantine_quadratic.py` (native): `diophantine` solves
+  quadratic equations in three or more unknowns with linear terms and
+  constants (before: `NotImplementedError`): a linear unknown gives
+  polynomial families over congruence classes (`x**2 + y**2 + z = 7` is
+  `(t_0, t_1, 7 - t_0**2 - t_1**2)`), a degenerate form is reduced to fewer
+  unknowns, a definite one is enumerated completely in its ellipsoid
+  (`x**2 + y**2 + z**2 + x = 7`: 24 solutions), a cone with a rational
+  vertex in three unknowns gives `k, p, q` families over congruence
+  classes. Where no solution exists it proves it: no rational point
+  (Hilbert symbols, Hasse–Minkowski) or none modulo a prime power
+  (`local_obstruction`, any polynomial equation: `x**3 + y**3 + z**3 = 4`
+  is the empty set, before `NotImplementedError`), and a cone too large
+  for Holzer's search but anisotropic (`1000003*x**2 + 1000117*y**2 =
+  3*z**2`, before `NotImplementedError`) is `{(0, 0, 0)}`. An indefinite
+  quadric which is not a cone (`x*y + y*z + z*x = 1`) still raises
+  `NotImplementedError`, now with the reason; `integer_points`,
+  `quadratic_point` and `rational_parametrization` give the solutions in a
+  box, one solution and the rational points.
+- `ntheory/quadratic_forms.py` (native): binary quadratic forms (reduction,
+  cycles, proper equivalence with the matrix, automorphs, every
+  representation of `n` with the automorph which generates the others),
+  `class_number` (wide and narrow), `reduced_forms`,
+  `hurwitz_class_number`, `fundamental_pell4`, `kronecker_symbol`, exact
+  `r2`, `r3`, `r4` and `squares_r`, Hilbert symbols, local and global
+  isotropy, `rational_diagonalization`, `represents_rationally`, and
+  `pell_fundamental_solutions`, which `diop_DN` uses for `D > 10**6`
+  (`x**2 - (10**10 + 19)*y**2 = -3003`: 0.1 s, before more than a minute;
+  a fundamental solution may be the negative of SymPy's there).
+
+### Diophantine and recurrences, task DC
+
+- `diophantine` solves exponential Diophantine equations (before, they
+  raised a `TypeError`). The new module `solvers/diophantine_exponential.py`
+  is reached from a short hook in `diophantine`. Every finite answer is
+  complete, and a shape without a complete method raises
+  `NotImplementedError`:
+  - sums of powers (S-unit equations) with rational coefficients and
+    bases, solved by `power_sum_solutions` in
+    `solvers/exponential_diophantine.py`: `2**x + 3**y = 5**z`,
+    `3**x + 4**y = 5**z`, `3**x - 2**y = 1`, families such as
+    `2**x + 2**y = 2**z`. They use equal valuations at the shared primes,
+    Pillai's equation, and the congruence sieve of Bertók and Hajdu;
+  - `ramanujan_nagell(D, K, c)`, all the solutions of `X**2 + D = K*c**n`.
+    It uses Pell classes with Nagell's bounds, Baker–Wüstholz reduced by
+    Dujella–Pethő, and continued fractions when the logarithms are
+    dependent. Through `diophantine`: `x**2 + 7 = 2**n`,
+    `y**2 + y + 1 = 3**x`;
+  - a polynomial in one unknown equal to a power: residue classes for a
+    linear one (`5*y = 2**x + 3`), a `p`-adic obstruction
+    (`2**x + 3 = y**2`), Thue equations for `a*(u*y + v)**k + g` with
+    `k >= 3` (`y**3 = 2**x - 1`), and families for `y**2 = 2**x`;
+  - a split binary quadratic form equal to a power of a prime: families in
+    two nonnegative parameters (`x**2 + 2**y = z**2`, `x*z = 2**n`);
+  - unknowns in exponents and polynomials in one unknown (`2**x = x**2`).
+  Conventions in `docs/conventions.md` ("Unknowns in exponents").
+
+### Diophantine and recurrences, task DD
+
+- `solvers/diophantine_systems.py` (new): `diophantine_system` gives all the
+  integer solutions of systems of polynomial equations and inequalities as
+  points and parametrised families, by a reduction which keeps every
+  solution: integer roots of an equation in one unknown, elimination of an
+  unknown of coefficient ±1, the Hermite normal form of the linear
+  equations substituted in the others, the factors of an equation, the exact
+  projections of a bounded set of real solutions (cylindrical algebraic
+  decomposition), the divisors of a constant equal to a product of
+  polynomials, a lexicographic Gröbner basis, and the complete solvers of
+  `diophantine` on one equation with its families substituted in the rest.
+  `integer_points` lists the integer points of a bounded semialgebraic set
+  (`x**2 + y**2 + z**2 <= 10`: 147) with the bound derived;
+  `linear_system_cases` solves linear equations with symbolic right-hand
+  sides (conditions `Contains(c/2, Integers)` from the Hermite normal
+  form) and one equation with symbolic coefficients by cases on their
+  vanishing; `integer_solution_set` writes the solutions as a set.
+- `solve(..., domain=Integers)`, `domain=Naturals`, `domain=Naturals0` and
+  unknowns which are integers by their flags: the systems in two unknowns or
+  more go to `diophantine_system` (`x**2 + y**2 = 25` over the naturals,
+  the Pell equation `x**2 - 2*y**2 = 1`, `x*y*z = 6`, `x**3 - 2*y**3 = 1`,
+  bounded inequalities, `2*x + 4*y = c`), where they were condition sets of
+  the real solutions under integrality. Behaviour change: a linear system
+  under inequalities whose solutions are a half-line of the parameter is
+  now the image of `Naturals0` (it was a `ConditionSet`), and a bounded
+  system of inequalities is its finite set of points.
+- `diophantine` solves the factors of a type without a solver (`x*y*z - 6`,
+  `x**2 + x*y + y**2 + z**2 - 10`, `x**4 + y**4 + z**4 + x*y*z - 100`) by
+  the same reduction where it ends, and raises `NotImplementedError` as
+  before otherwise.
+
 ### Fixed (open bugs, group F)
+
+### Diophantine and recurrences, task DB
+
+- `solvers/diophantine_curves.py` (new, native): the integer points of
+  curves in two unknowns, reached by `diophantine` and `diop_solve` (they
+  raised `NotImplementedError` for these equations). Every answer is
+  complete, and checked by substitution:
+  - `mordell(k)`: every solution of `y**2 = x**3 + k`, by Mordell's
+    reduction to the Thue equations `F(u, v) = 1` for the classical binary
+    cubic forms of discriminant `-108*k`; `reduced_cubic_forms(D)` lists
+    representatives of the classes (reduction theory with explicit
+    bounds). `y**2 = x**3 + 17` gets its 16 solutions up to `x = 5234`,
+    `y**2 = x**3 + 24` the solution `x = 8158`. When the Thue solver finds
+    no units (logarithms above 64) and the form has one real root, a walk
+    along the units (relative minima by LLL) finds the fundamental unit up
+    to a logarithm of 236: `mordell(110)`, `mordell(197)` are solved, 2 of
+    the 600 `k` with `|k| <= 300` are refused (264, 278);
+  - the cubics `alpha*y**2 + beta(x)*y + gamma(x) = 0` whose discriminant
+    is a shifted cube `a*(x + e)**3 + k` (`y**3 = x**2 + 2*x` with the roles
+    of the unknowns exchanged), by a scaling to Mordell's equation; the
+    cusp `y**2 = x**3` as the family `(t**2, t**3)`; the other Weierstrass
+    cubics still raise `NotImplementedError`;
+  - Runge's method: `z**m = f(x)` (`superelliptic`, and `y**2 = f(x)` with
+    `f` of even degree and a square leading coefficient, as `y**2 = x**4 +
+    x + 1`), and every curve whose form of highest degree has rational and
+    simple real zeros (the points lie on finitely many lines);
+  - curves whose real points are bounded (a definite form of highest
+    degree), through the discriminant;
+  - binary forms after a shift, `F(x - a, y - b) = m` and `g(F(x - a, y -
+    b)) = 0`, by Thue equations.
+
 
 - `integrate(sin(x)**n*cos(x)**m, x)` with symbolic integers `n`, `m`
   (sympy/sympy#29836): the Gauss hypergeometric form in `sin(x)**2`, right

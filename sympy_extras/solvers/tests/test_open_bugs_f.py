@@ -40,6 +40,10 @@ def test_q_recurrences_solved_or_refused() -> None:
     found = rsolve_linear((c**(n + 1) - 1)*y(n + 1) - (c**n - 1)*y(n) - n, y(n))
     assert isinstance(found, Piecewise)
     assert cancel(found.args[-1].expr - n*(n - 1)/(2*(c**n - 1))) == 0
-    # no solution rational in c**n (y(n + 1) = c**n*y(n): c**(n*(n - 1)/2)), coefficients mixing n and c**n
-    assert rsolve_linear(y(n + 1) - c**n*y(n), y(n)) is None
-    assert rsolve_linear(y(n + 1) - (n + c**n)*y(n), y(n)) is None
+    # no solution rational in c**n (y(n + 1) = c**n*y(n): c**(n*(n - 1)/2)), and coefficients mixing n and
+    # c**n: None here once, solved since task RE (solvers/qrecurr.py, tests in test_qrecurr.py)
+    assert rsolve_linear(y(n + 1) - c**n*y(n), y(n)) == Symbol('C0')*c**(n*(n - 1)/2)
+    found = rsolve_linear(y(n + 1) - (n + c**n)*y(n), y(n))
+    assert found is not None
+    for k in range(4):
+        assert cancel((found.subs(n, k + 1) - (k + c**k)*found.subs(n, k)).doit()) == 0
