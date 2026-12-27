@@ -2549,6 +2549,27 @@ fn diverges_at_one(function: &HyperFunction, z: &Basic) -> PolyResult<bool> {
     ))
 }
 
+/// Whether a coefficient of the series of `function` divides by zero: a lower
+/// parameter is a nonpositive integer `-m` and no upper one is a nonpositive
+/// integer `-n` with `n <= m`, which would end the series first (DLMF
+/// 16.2.ii: the series is then undefined). With `n = m` the series ends at
+/// its term `z**m`, SymPy's convention (`hyper([-1], [-1], z)` is `1 + z`)
+/// (`_series_has_pole`).
+fn series_has_pole(function: &HyperFunction) -> bool {
+    let nonpositive = |parameters: &[Basic]| -> Vec<crate::numbers::Int> {
+        parameters
+            .iter()
+            .filter(|p| is_integer_node(p))
+            .filter_map(|p| p.as_rational().map(crate::numbers::numer))
+            .filter(|p| *p <= crate::numbers::Int::from(0))
+            .collect()
+    };
+    let Some(largest) = nonpositive(&function.bq).into_iter().max() else {
+        return false;
+    };
+    nonpositive(&function.ap).iter().all(|a| *a < largest)
+}
+
 /// The value of a Meijer G-function with numerical parameters at 0, the
 /// limit from the right of its expansion there; `None` where that is infinite
 /// or not found (`_meijerg_at_zero`). (The hypergeometric series of Slater's
@@ -2652,11 +2673,20 @@ fn with_opaque_parameters(expand_node: &dyn Fn(&Basic, &Basic, &Basic) -> R, ap:
 
 /// `hyper` and `meijerg` expanded in named special functions
 /// (`hyperexpand`).
+///
+/// A series which divides by zero (a lower parameter `-m` reached before an
+/// upper `-n`, `n <= m`, ends it) is undefined and stays unevaluated, not
+/// SymPy's `oo`; with `n = m` it ends at its term `z**m`
+/// (`docs/conventions.md`).
 pub fn hyperexpand(f: &Basic, allow_hyper: bool, rewrite: Rewrite, place: Option<&Basic>) -> R {
     let expand_hyper = |ap: &Basic, bq: &Basic, z: &Basic| -> R {
         let function: HyperFunction = HyperFunction::new(ap.args(), bq.args())?;
         if diverges_at_one(&function, z)? {
             return Ok(Basic::zoo());
+        }
+        if series_has_pole(&function) {
+            // not SymPy's oo: the series is undefined (sympy/sympy#30708)
+            return crate::functions::special::hyper::hyper(ap.args(), bq.args(), z);
         }
         let expanded: Basic = hyperexpand_hyper(&function, z, &[], None, &int(1), &int(0), rewrite)?;
         if branched(z, &expanded) {
@@ -2704,4 +2734,19 @@ pub fn hyperexpand(f: &Basic, allow_hyper: bool, rewrite: Rewrite, place: Option
     crate::core::function::replace_where(&e, &|n| matches!(n.head(), Head::MeijerG), &|n| {
         with_opaque_parameters(&expand_meijer, &n.args()[0], &n.args()[1], &n.args()[2])
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_series_with_a_pole() {
+        let pole = |ap: &[i64], bq: &[i64]| -> bool {
+            let list = |v: &[i64]| -> Vec<Basic> { v.iter().map(|k| int(*k)).collect() };
+            series_has_pole(&HyperFunction::new(&list(ap), &list(bq)).expect("parameters"))
+        };
+        assert!(pole(&[-2], &[-1]) && pole(&[1], &[-1]) && pole(&[-2, 1], &[-1, 3]));
+        assert!(!pole(&[-1], &[-1]) && !pole(&[-1], &[-2]) && !pole(&[1], &[2]));
+    }
 }

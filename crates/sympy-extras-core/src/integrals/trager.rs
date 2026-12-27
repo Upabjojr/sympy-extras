@@ -1733,7 +1733,7 @@ impl IntegrationResult {
     }
 }
 
-fn ratint_expr(f: &Basic, x: &Basic) -> R {
+pub(crate) fn ratint_expr(f: &Basic, x: &Basic) -> R {
     let symbol: Basic = Symbol::new("t", &[]).0;
     let integrand = crate::integrals::risch::rationaltools::Integrand::of(f)?;
     crate::integrals::risch::rationaltools::ratint(&integrand, x, &symbol, None)
@@ -1791,10 +1791,16 @@ fn integrate_over<D: Domain>(
     };
     if q.degree() == 0 {
         let constant: Basic = sqrt(&radical.q_expr)?;
-        let g: Basic = mul(&[radical.b.clone(), radical.d_expr.clone(), constant])?;
+        let g: Basic = mul(&[radical.b.clone(), radical.d_expr.clone(), constant.clone()])?;
         let extra: Basic = if logarithms { ratint_expr(&g, x)? } else { Basic::zero() };
+        // (w/sqrt(c) = sqrt(P)/(d*sqrt(c)), +1 or -1 on each component and constant there for complex x
+        // too; sign(d), the same for real x, made -sign(x)/x the antiderivative of 1/(x*sqrt(x**2)), wrong
+        // off the real line: sympy/sympy#30236)
         let orientation: Basic = if radical.d.degree() >= 1 {
-            crate::functions::elementary::complexes::sign(&radical.d_expr)?
+            div(
+                &sqrt(&radical.p_expr)?,
+                &mul(&[radical.d_expr.clone(), constant.clone()])?,
+            )?
         } else {
             Basic::one()
         };

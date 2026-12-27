@@ -172,7 +172,12 @@ fn fresh(name: &str, assumptions: &[(Predicate, bool)]) -> Basic {
 }
 
 /// The methods of the indefinite dispatcher tried for a definite integral.
-pub const METHODS: [&str; 9] = [
+pub const METHODS: [&str; 14] = [
+    "derivatives",
+    "hypergeometric",
+    "half angle",
+    "tangent power",
+    "exponential sinusoid",
     "rational",
     "radicals",
     "exponential",
@@ -957,7 +962,77 @@ pub fn discontinuities(
         };
         candidates.extend(zeros);
     }
+    // (only an argument with the imaginary unit leaves the real line for a real x: the others are real where
+    // defined, and their imaginary parts are slow to take)
+    let unit: Basic = Basic::atom(Head::ImaginaryUnit);
+    let mut branched: Vec<Basic> = Vec::new();
+    for node in atoms_where(big_f, &|n| {
+        is_fn(n, &[Function::Log]) || (n.is_pow() && !yes(&n.args()[1], Predicate::integer))
+    }) {
+        let u: &Basic = &node.args()[0];
+        if u.has(x) && u.has(&unit) && !branched.contains(u) {
+            branched.push(u.clone());
+        }
+    }
+    for u in &branched {
+        let Some(crossings) = cut_crossings(u, x, &bounded)? else {
+            return Ok(None);
+        };
+        candidates.extend(crossings);
+    }
     points_in(&candidates, a, b, assumptions)
+}
+
+/// The points of the real line where `u`, the argument of a logarithm or the
+/// base of a power with a non-integer exponent, crosses the cut of the
+/// principal branch, the negative real numbers, from the upper half plane to
+/// the lower one or back (the zeros of its imaginary part at which its real
+/// part may be negative): `exp(I*x)**I` jumps at `x = pi`, where `exp(I*x)`
+/// crosses `-1` (the bug: its integral over `(0, 4*pi)` was `1 - exp(-4*pi)`,
+/// the value of `exp(-x)`, which ignores the jumps of `log(exp(I*x)) = I*x -
+/// 2*pi*I*k`). None for a real `u`; `None` when they cannot be located
+/// (`_cut_crossings`).
+fn cut_crossings(u: &Basic, x: &Basic, facts: &[Basic]) -> PolyResult<Option<Vec<Basic>>> {
+    let r: Basic = Dummy::new("r", &[(Predicate::real, true)]).0;
+    let to_real: HashMap<Basic, Basic> = [(x.clone(), r.clone())].into_iter().collect();
+    let imaginary: Basic = im(&u.xreplace(&to_real))?;
+    if imaginary == zero() || !imaginary.has(&r) {
+        // (a constant imaginary part: the argument never crosses the cut,
+        // or stays on the real line, where the zeros are the jumps)
+        return Ok(Some(Vec::new()));
+    }
+    if has_fn(&imaginary, &[Function::Im, Function::Re]) {
+        return Ok(None);
+    }
+    // (the facts on x itself, x > 0 for a positive x, are true and gone)
+    let mut known: Vec<Basic> = Vec::new();
+    if yes(x, Predicate::positive) {
+        known.push(gt(&r, &zero())?);
+    } else if yes(x, Predicate::negative) {
+        known.push(lt(&r, &zero())?);
+    }
+    if yes(x, Predicate::nonnegative) {
+        known.push(crate::core::relational::ge(&r, &zero())?);
+    } else if yes(x, Predicate::nonpositive) {
+        known.push(crate::core::relational::le(&r, &zero())?);
+    }
+    known.extend(facts.iter().map(|fact| fact.xreplace(&to_real)));
+    let Some(zeros) = real_zeros(&imaginary, &r, &known)? else {
+        return Ok(None);
+    };
+    let mut crossings: Vec<Basic> = Vec::new();
+    for point in zeros {
+        let at: HashMap<Basic, Basic> = [(x.clone(), point.clone())].into_iter().collect();
+        let real_part: Basic = crate::functions::elementary::complexes::re(&u.xreplace(&at))?;
+        let positive: bool = match gt(&real_part, &zero()).and_then(|query| ask(&query, facts)) {
+            Err(e) if crate::error::is_non_real_comparison(&e) => false,
+            verdict => verdict? == Some(true),
+        };
+        if !positive {
+            crossings.push(point);
+        }
+    }
+    Ok(Some(crossings))
 }
 
 fn bounded(assumptions: &[Basic], x: &Basic, a: &Basic, b: &Basic) -> PolyResult<Vec<Basic>> {
