@@ -27,9 +27,10 @@ from __future__ import annotations
 
 import itertools
 import re
-from typing import Callable, Optional
+from typing import AbstractSet, Callable, Optional
 
 from sympy_extras.core.accumbounds import AccumBounds
+from sympy_extras.core.add import Add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.coreerrors import PoleError
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
@@ -764,7 +765,7 @@ def _limit_under(expr: Expr, x: Symbol, x0: Expr, direction: str, facts: Facts, 
         value, back = pinned
     except (ValueError, TypeError, PoleError):
         return Limit(expr, x, x0, direction)
-    result = _replaced(value, back)
+    result = _unimodular_signs_apart(_replaced(value, back), facts)
     # signs the engine could not decide, and powers of infinity with a
     # parameter in the exponent, are decided from the assumptions or
     # split into cases
@@ -1081,10 +1082,55 @@ def _undecided(result: Expr) -> Optional[Expr]:
             return atom.exp
     for atom in result.atoms(Mul):
         if isinstance(atom, Mul) and any(_is_infinity(a) for a in atom.args) and atom.free_symbols:
-            others = [as_expr(a) for a in atom.args if not _is_infinity(a)]
-            if others:
+            # (a turning direction exp(I*t) has no sign: oo*exp(I*pi*(c - 1)) is decided)
+            others = [as_expr(a) for a in atom.args if not _is_infinity(a)
+                      and not _is_unimodular(as_expr(a), atom.free_symbols)]
+            if others and mul(*others).free_symbols:
                 return mul(*others)
     return None
+
+
+def _is_unimodular(f: Expr, real: AbstractSet[Symbol]) -> bool:
+    """Whether ``f`` is ``exp(I*t)`` or ``(-1)**t`` for a polynomial ``t``
+    with real coefficients in the ``real`` parameters: a number of modulus
+    1, which has no sign."""
+    from sympy_extras.core.numbers import I
+    from sympy_extras.functions.elementary.exponential import Exp
+
+    def real_polynomial(t: Expr) -> bool:
+        return not t.has(I) and t.free_symbols <= real and t.is_polynomial(*sorted(
+            t.free_symbols, key=lambda s: s.name))
+
+    if isinstance(f, Exp):
+        argument = as_expr(f.args[0])
+        coefficient, rest = argument.as_independent(I, as_Add=False)
+        return rest == I and real_polynomial(coefficient)
+    return isinstance(f, Pow) and f.base == -1 and real_polynomial(f.exp)
+
+
+def _unimodular_signs_apart(result: Expr, facts: Facts) -> Expr:
+    """``result`` with ``sign(exp(I*t)*u)``, ``t`` a real polynomial in the
+    real parameters, written ``exp(I*t)*sign(u)``: the direction of an
+    infinity which turns with a parameter. Its sign cannot be split into
+    cases (a complex number has none), the sign of ``u`` can (the limit of
+    sympy/sympy#5172 at ``r = -1``, ``c > 1``, is ``oo*sign(exp(I*pi*(c -
+    1))*(1 - 2**(c - 1)))``, ``-oo*exp(I*pi*(c - 1))``)."""
+    from sympy_extras.core.exprtools import factor_terms
+    from sympy_extras.functions.elementary.complexes import sign
+
+    def unimodular(f: Expr) -> bool:
+        return _is_unimodular(f, facts.real)
+
+    rule: dict[Basic, Basic] = {}
+    for atom in result.atoms(Sign):
+        if not isinstance(atom, Sign):
+            continue
+        argument = factor_terms(as_expr(atom.args[0]))
+        turning = [f for f in Mul.make_args(argument) if unimodular(f)]
+        if turning:
+            rest = mul(*[f for f in Mul.make_args(argument) if not unimodular(f)])
+            rule[atom] = mul(*turning)*sign(rest)
+    return _replaced(result, rule) if rule else result
 
 
 def _decide_sign(e: Expr, facts: Facts) -> Optional[Expr]:
@@ -1192,6 +1238,14 @@ def _verified_piece(value: Expr, case: Boolean, expr: Expr, x: Symbol, x0: Expr,
         if instance is None:
             continue
         if _same_limit(instance, _replaced(value, point)) is False:
+            singular = _vanishing_base(value, point, facts, assumptions)
+            if singular is None:
+                singular = _vanishing_leading_coefficient(expr, x, point, facts, assumptions)
+            if singular is not None:
+                # the piece is not defined at the point, a degenerate value of the parameters (r = -1 in
+                # (2/(r + 1))**c, sympy/sympy#5172): the sign cases of the base which vanishes there,
+                # not of the differences of the parameters
+                return _split(expr, x, x0, direction, facts, assumptions, singular, depth + 1, engine)
             wrong = True
             break
     if not wrong:
@@ -1201,6 +1255,64 @@ def _verified_piece(value: Expr, case: Boolean, expr: Expr, x: Symbol, x0: Expr,
         if len(_cases(difference, facts, assumptions)) > 1:
             return _split(expr, x, x0, direction, facts, assumptions, difference, depth + 1, engine)
     return Limit(expr, x, x0, direction)
+
+
+def _vanishing_base(value: Expr, point: dict[Basic, Basic], facts: Facts, assumptions: Assumptions
+                    ) -> Optional[Expr]:
+    """A base of a power with a negative or symbolic exponent in ``value``
+    (a denominator), polynomial in the parameters, which vanishes at the
+    ``point`` and whose sign the facts do not decide; ``None`` when the
+    value is defined there."""
+    found: list[Expr] = []
+    for node in value.atoms(Pow):
+        if not isinstance(node, Pow) or node.exp.is_extended_nonnegative is True:
+            continue
+        base = node.base
+        if not base.free_symbols or not base.is_polynomial(*sorted(base.free_symbols, key=lambda s: s.name)):
+            continue
+        if _replaced(base, point) == 0 and len(_cases(base, facts, assumptions)) > 1:
+            found.append(base)
+    if not found:
+        return None
+    return min(found, key=lambda e: (len(e.free_symbols), str(e)))
+
+
+def _vanishing_leading_coefficient(expr: Expr, x: Symbol, point: dict[Basic, Basic], facts: Facts,
+                                   assumptions: Assumptions) -> Optional[Expr]:
+    """The leading coefficient in ``x`` of a numerator or denominator of a
+    base of a power in ``expr``, polynomial in ``x``, which vanishes at the
+    ``point`` of the parameters and whose sign the facts do not decide:
+    there the degree drops and the generic limit need not hold (``n + r*(n
+    - r + 1)`` is ``-2`` at ``r = -1``, sympy/sympy#5172); ``None`` when
+    there is none."""
+    from sympy_extras.core.function import expand
+    found: list[Expr] = []
+    for node in expr.atoms(Pow):
+        if not isinstance(node, Pow) or x not in node.base.free_symbols:
+            continue
+        for polynomial in node.base.as_numer_denom():
+            if not polynomial.is_polynomial(x):
+                continue
+            degree = -1
+            leading: Expr = Integer(0)
+            for term in Add.make_args(expand(polynomial)):
+                coefficient, dependent = term.as_independent(x, as_Add=False)
+                base, exponent = dependent.as_base_exp()
+                k = 0 if dependent == 1 else int(exponent) if base == x and isinstance(exponent, Integer) else -1
+                if k < 0:
+                    degree = -1
+                    break
+                if k > degree:
+                    degree, leading = k, coefficient
+                elif k == degree:
+                    leading = leading + coefficient
+            if degree <= 0 or not leading.free_symbols:
+                continue
+            if _replaced(leading, point) == 0 and len(_cases(leading, facts, assumptions)) > 1:
+                found.append(leading)
+    if not found:
+        return None
+    return min(found, key=lambda e: (len(e.free_symbols), str(e)))
 
 
 def _points_of(case: Boolean, parameters: list[Symbol], count: int) -> list[dict[Basic, Basic]]:
