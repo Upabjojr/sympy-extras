@@ -17,8 +17,11 @@ and it holds for every ``n >= 0``):
   ``y(n + 3) = (1 + y(n + 1) + y(n + 2))/y(n)`` (period 8) [5]_,
   ``y(n + 2) = y(n + 1)/y(n)`` (period 6). A periodic map is birational,
   so ``F`` must be of degree one in ``y(n)``; the search stops at the
-  period ``_PERIOD_BOUND`` (``_MOBIUS_PERIOD_BOUND`` for the first order)
-  or when the degree of an iterate passes ``_DEGREE_BOUND``.
+  period ``_PERIOD_BOUND`` or when the degree of an iterate (in the
+  unknowns and the parameters) passes ``_DEGREE_BOUND``. A Möbius map
+  ``(a*y + b)/(c*y + d)`` is searched only when ``(a + d)**2/(a*d - b*c)``
+  is a number (``2 + 2*cos(2*pi*j/p)`` for the order ``p``), up to the
+  order 6 when it is rational, ``_MOBIUS_PERIOD_BOUND`` otherwise.
 * :func:`rsolve_multiplicative`: ``y(n + m) = c(n)*y(n)**e_0*...*y(n + m -
   1)**e_(m-1)`` with rational exponents. The logarithms satisfy the linear
   recurrence ``w(n + m) = e_0*w(n) + ... + e_(m-1)*w(n + m - 1) + log
@@ -120,7 +123,7 @@ from dataclasses import dataclass
 from typing import Optional, Sequence, Union
 
 from sympy_extras._numeric import proved_zero
-from sympy_extras.concrete.expr_with_limits import Product
+from sympy_extras.concrete.expr_with_limits import Product, Sum
 from sympy_extras.concrete.products import product
 from sympy_extras.concrete.summations import summation
 from sympy_extras.core.add import add
@@ -356,13 +359,32 @@ def _period(F: Expr, unknowns: Sequence[Dummy]) -> Optional[list[Expr]]:
     P, Q = rational
     if max(P.degree(unknowns[0]), Q.degree(unknowns[0])) != 1:
         return None
-    bound = _MOBIUS_PERIOD_BOUND if m == 1 else _PERIOD_BOUND
+    bound = _PERIOD_BOUND
+    if m == 1:
+        # a Moebius map has the finite order p > 1 only if trace**2/det is
+        # 2 + 2*cos(2*pi*j/p), j prime to p: a number, and 0, 1, 2, 3 (p =
+        # 2, 3, 4, 6) when it is rational (the iteration below proves it)
+        a, b, c, d = P.nth(1), P.nth(0), Q.nth(1), Q.nth(0)
+        det = cancel(add(mul(a, d), mul(MINUS_ONE, b, c)))
+        if det == ZERO:
+            return None
+        ratio = cancel(mul(power(add(a, d), 2), power(det, -1)))
+        if ratio.free_symbols:
+            return None
+        if isinstance(ratio, Rational):
+            if ratio not in (ZERO, ONE, TWO, Integer(3)):
+                return None
+            bound = 6
+        else:
+            bound = _MOBIUS_PERIOD_BOUND
+    # the degrees in the parameters too: they grow when the map is not periodic
+    gens = list(unknowns) + sorted(F.free_symbols - set(unknowns), key=default_sort_key)
     target: list[Expr] = list(unknowns)
     terms: list[Expr] = list(unknowns)
     while len(terms) < bound + m:
         rule: dict[Basic, Basic] = dict(zip(unknowns, terms[-m:]))
         following = cancel(to_expr(F.xreplace(rule)))
-        degrees = _rational(following, unknowns)
+        degrees = _rational(following, gens)
         if degrees is None or max(degrees[0].total_degree(), degrees[1].total_degree()) > _DEGREE_BOUND:
             return None
         terms.append(following)
@@ -515,13 +537,14 @@ def _principal_powers_hold(coefficient: _Coefficient, exponents: Sequence[Ration
 def _alternating_product(r: Expr, n: Symbol) -> Expr:
     """``prod_(j < n) r(j)**((-1)**(n - 1 - j))`` by the parity of ``n``,
     the products over the even and the odd ``j`` closed by ``product``."""
-    i = Dummy('i')
+    i = _index_symbol(r)
     N = Dummy('N')
-    even = product(mul(_shifted_to(r, n, add(mul(TWO, i), ONE)), power(_shifted_to(r, n, mul(TWO, i)), -1)),
-                   (i, ZERO, add(N, MINUS_ONE)))
-    odd = mul(_shifted_to(r, n, ZERO),
-              product(mul(_shifted_to(r, n, add(mul(TWO, i), TWO)), power(_shifted_to(r, n, add(mul(TWO, i), ONE)), -1)),
-                      (i, ZERO, add(N, MINUS_ONE))))
+
+    def at(shift: int) -> Expr:
+        return _shifted_to(r, n, add(mul(TWO, i), Integer(shift)))
+
+    even = product(mul(at(1), power(at(0), -1)), (i, ZERO, add(N, MINUS_ONE)))
+    odd = mul(_shifted_to(r, n, ZERO), product(mul(at(2), power(at(1), -1)), (i, ZERO, add(N, MINUS_ONE))))
     pairs: list[PairLike] = [(to_expr(even.subs(N, mul(n, Rational(1, 2)))), Eq(mod(n, TWO), ZERO)),
                              (to_expr(odd.subs(N, mul(add(n, MINUS_ONE), Rational(1, 2)))), true)]
     return piecewise(*pairs)
@@ -624,6 +647,77 @@ def rsolve_multiplicative(equation: Equation, y: AppliedUndef, init: Optional[In
     return mul(*factors)
 
 
+# --- the cases of the parameters ------------------------------------------------------------------------------
+
+def _parameters(expr: Expr, values: Mapping[int, Expr], n: Symbol) -> list[Symbol]:
+    return sorted({s for e in [expr, *values.values()] for s in e.free_symbols
+                   if isinstance(s, Symbol) and not isinstance(s, Dummy) and s != n}, key=default_sort_key)
+
+
+def _free_of_n_factors(e: Expr, n: Symbol) -> list[Expr]:
+    """The factors of the numerator of ``e`` free of ``n``: their zeros in
+    the parameters make ``e`` vanish for every ``n``."""
+    num = numer(together(e))
+    symbols = sorted(num.free_symbols, key=default_sort_key)
+    if not symbols:
+        return []
+    try:
+        factors = Poly(num, *symbols).factor_list()[1]
+    except BasePolynomialError:
+        return []
+    return [f.as_expr() for f, _ in factors if not f.as_expr().has(n) and f.as_expr().free_symbols]
+
+
+def _with_parameter_cases(value: Expr, equation: Equation, y: AppliedUndef, values: Mapping[int, Expr],
+                          degenerate_parts: Sequence[Expr]) -> Expr:
+    """``value`` with a case for each isolated value of the parameters of
+    the equation at which it is undefined, or at which the recurrence
+    degenerates (``degenerate_parts`` vanish there: a lower degree, a map
+    which is constant), solved again there by
+    :func:`~sympy_extras.solvers.rsolve.rsolve`
+    (:func:`~sympy_extras._special_values.with_special_values`). The
+    cases of the first values and of the initial values come after them."""
+    from sympy_extras._special_values import Point, undefined_at, with_special_values
+    from sympy_extras.assumptions.ask import Assumptions
+    from sympy_extras.solvers.rsolve import rsolve
+    n = _index(y)
+    expr = _difference(equation)
+    parameters = _parameters(expr, values, n)
+    if not parameters:
+        return value
+    heads: list[PairLike] = []
+    tail = value
+    if isinstance(value, Piecewise) and value.args[-1].cond == true and all(
+            not (set(parameters) & pair.cond.free_symbols) for pair in value.args[:-1]):
+        heads = [(pair.expr, pair.cond) for pair in value.args[:-1]]
+        tail = value.args[-1].expr
+
+    def compute(point: Point, assumptions: Assumptions) -> Optional[Expr]:
+        rule: dict[Basic, Basic] = {k: v for k, v in point.items()}
+        start = {k: to_expr(v.xreplace(rule)) for k, v in values.items()}
+        return rsolve(to_expr(expr.xreplace(rule)), y, start or None)
+
+    def defined(point: Point) -> bool:
+        return not undefined_at(expr, point) and not any(undefined_at(v, point) for v in values.values())
+
+    def degenerate(branch: Expr) -> list[Expr]:
+        return list(degenerate_parts)
+
+    marker = Dummy('generic')
+    marked = add(tail, marker)
+    found = with_special_values(marked, parameters, None, compute, defined, degenerate=degenerate)
+    if found == marked or not (isinstance(found, Piecewise) and found.args[-1].cond == true
+                               and found.args[-1].expr == marked
+                               and not any(pair.has(marker) for pair in found.args[:-1])):
+        return value
+    pairs: list[PairLike] = [(pair.expr, pair.cond) for pair in found.args[:-1]] + heads
+    if isinstance(tail, Piecewise):
+        pairs.extend((pair.expr, pair.cond) for pair in tail.args)
+    else:
+        pairs.append((tail, true))
+    return Piecewise(*pairs)
+
+
 # --- Riccati recurrences ---------------------------------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -715,13 +809,43 @@ def _constant_solutions(form: _Moebius, n: Symbol) -> list[Expr]:
     return sorted(found, key=lambda v: (v != ZERO, default_sort_key(v)))
 
 
-def _tidy_branch(e: Expr) -> Expr:
-    """A quotient of exponential sums brought to one fraction, the powers
-    of a base combined."""
-    combined = powsimp(expand(together(e)))
+def _power_kernels(e: Basic, n: Symbol, found: dict[Basic, Basic]) -> None:
+    """The powers ``b**g(n)`` of ``e`` outside its sums and products, each
+    mapped to a dummy for ``b**h(n)`` or to its reciprocal, ``h`` the
+    exponent with no minus sign to extract and ``1/b`` written ``b``
+    (``(1/a)**n`` is ``1/a**n``: ``n`` is an integer)."""
+    if isinstance(e, (Sum, Product)):
+        return
+    if isinstance(e, Pow) and e.exp.has(n) and not e.base.has(n) and e not in found:
+        base, exponent = e.base, e.exp
+        if isinstance(base, Pow) and base.exp == MINUS_ONE:
+            base, exponent = base.base, mul(MINUS_ONE, exponent)
+        sign = exponent.could_extract_minus_sign()
+        positive = power(base, mul(MINUS_ONE, exponent) if sign else exponent)
+        dummy = next((d for d, k in found.items() if k == positive and isinstance(d, Dummy)), None)
+        if dummy is None:
+            dummy = Dummy('k')
+            found[dummy] = positive
+        found[e] = power(dummy, -1) if sign else dummy
+        return
+    for argument in e.args:
+        _power_kernels(argument, n, found)
+
+
+def _tidy_branch(e: Expr, n: Symbol) -> Expr:
+    """A quotient of exponential sums brought to one fraction (the powers
+    ``b**n`` kept whole: their bases are not expanded)."""
+    found: dict[Basic, Basic] = {}
+    _power_kernels(e, n, found)
+    masks: dict[Basic, Basic] = {k: v for k, v in found.items() if not isinstance(k, Dummy)}
+    unmasks: dict[Basic, Basic] = {k: v for k, v in found.items() if isinstance(k, Dummy)}
+    masked = to_expr(e.xreplace(masks)) if masks else e
+    combined = powsimp(expand(together(masked)))
     constants = any(s.name.startswith('C') and s.name[1:].isdigit() for s in combined.free_symbols
                     if isinstance(s, Symbol))
-    return together(combined) if constants else cancel(together(combined))
+    tidy = together(combined) if constants else cancel(together(combined))
+    # (subs rather than xreplace: the terms are sorted again)
+    return to_expr(tidy.subs(unmasks)) if unmasks else tidy
 
 
 def _tidy(e: Expr, n: Symbol) -> Expr:
@@ -729,7 +853,7 @@ def _tidy(e: Expr, n: Symbol) -> Expr:
     with ``k < 0`` dropped and the others evaluated at their point."""
     folded = piecewise_fold(e)
     if not isinstance(folded, Piecewise):
-        return _tidy_branch(folded)
+        return _tidy_branch(folded, n)
     pairs: list[PairLike] = []
     for pair in folded.args:
         value, condition = pair.expr, pair.cond
@@ -737,7 +861,7 @@ def _tidy(e: Expr, n: Symbol) -> Expr:
             if condition.rhs.p < 0:
                 continue
             value = to_expr(value.subs(n, condition.rhs))
-        pairs.append((_tidy_branch(value), condition))
+        pairs.append((_tidy_branch(value, n), condition))
     return piecewise(*pairs)
 
 
@@ -854,14 +978,20 @@ def rsolve_riccati(equation: Equation, y: AppliedUndef, init: Optional[InitLike]
         return None
     n = explicit.n
     y0 = explicit.start()[0]
-    if form.determinant() == ZERO:
-        # every step after the first gives a/c
-        return _with_first_values([y0], _shifted(cancel(mul(form.a, power(form.c, -1))), n, -1), n)
+    det = form.determinant()
+    if det == ZERO:
+        return None
+    solution: Optional[Expr] = None
     for p in _constant_solutions(form, n):
         solution = _riccati_by_solution(form, p, n, y0)
         if solution is not None:
-            return solution
-    return _riccati_by_linearisation(form, n, y0)
+            break
+    if solution is None:
+        solution = _riccati_by_linearisation(form, n, y0)
+    if solution is None:
+        return None
+    return _with_parameter_cases(solution, equation, y, explicit.values,
+                                 _free_of_n_factors(det, n) + _free_of_n_factors(form.c, n))
 
 
 # --- autonomous maps conjugate to powers and Chebyshev polynomials ---------------------------------------------
@@ -1245,7 +1375,18 @@ def rsolve_map(equation: Equation, y: AppliedUndef, init: Optional[InitLike] = N
     x = Dummy('x')
     rule: dict[Basic, Basic] = {explicit.unknowns[0]: x}
     f = to_expr(explicit.value.xreplace(rule))
-    return iterate_map(f, x, explicit.start()[0], explicit.n)
+    solution = iterate_map(f, x, explicit.start()[0], explicit.n)
+    if solution is None:
+        return None
+    rational = _rational(f, [x])
+    if rational is None:
+        return solution
+    P, Q = rational
+    # where the degree drops: a common root, a vanishing leading coefficient
+    resultant = P.resultant(Q)
+    parts = [P.LC(), Q.LC()] + ([resultant.as_expr()] if isinstance(resultant, Poly) else [resultant])
+    return _with_parameter_cases(solution, equation, y, explicit.values,
+                                 [e for e in parts if e.free_symbols - {explicit.n}])
 
 
 def rsolve_nonlinear(equation: Equation, y: AppliedUndef, init: Optional[InitLike] = None) -> Optional[Expr]:
@@ -1266,8 +1407,31 @@ def rsolve_nonlinear(equation: Equation, y: AppliedUndef, init: Optional[InitLik
     >>> rsolve_nonlinear(Eq(y(n + 1), y(n)**2 - 2), y(n), [3])
     (3/2 - sqrt(5)/2)**(2**n) + (sqrt(5)/2 + 3/2)**(2**n)
     """
+    explicit = _explicit(equation, y, init)
+    if explicit is None:
+        return None
+    linear = _linear_after_cancellation(explicit, y)
+    if linear is not None:
+        return linear
     for method in (rsolve_periodic, rsolve_multiplicative, rsolve_riccati, rsolve_map):
         solution = method(equation, y, init)
         if solution is not None:
             return solution
     return None
+
+
+def _linear_after_cancellation(explicit: _Explicit, y: AppliedUndef) -> Optional[Expr]:
+    """The solution of a recurrence which is linear once ``y(n + m)`` is
+    written as one cancelled fraction (``y(n + 1) = (1 - y(n))/(y(n) -
+    1)``, ``-1`` wherever it is defined), by ``rsolve_linear``."""
+    rational = _rational(explicit.value, explicit.unknowns)
+    if rational is None:
+        return None
+    P, Q = rational
+    if Q.total_degree() > 0 or P.total_degree() > 1:
+        return None
+    n, m = explicit.n, explicit.order
+    rule: dict[Basic, Basic] = {u: _at(y, add(n, Integer(i))) for i, u in enumerate(explicit.unknowns)}
+    value = to_expr(cancel(explicit.value).xreplace(rule))
+    start: dict[AppliedUndef, Union[Expr, int]] = {_at(y, Integer(k)): v for k, v in explicit.values.items()}
+    return rsolve_linear(add(_at(y, add(n, Integer(m))), mul(MINUS_ONE, value)), y, start or None)

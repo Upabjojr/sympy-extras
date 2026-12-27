@@ -6,18 +6,18 @@ does and solves it by the first method which applies:
 * a **linear** recurrence with rational (or ``c**n``) coefficients:
   :func:`~sympy_extras.solvers.recurr.rsolve_linear` (polynomial,
   hypergeometric and d'Alembertian solutions, cases for the parameters);
-* a **multiplicative** recurrence ``y(n + m) = c*y(n)**e_0*...*y(n + m -
-  1)**e_(m-1)`` with integer exponents and ``c`` free of ``n``
-  (:func:`rsolve_multiplicative`): the solution is ``y(0)**E_0(n)*...*y(m
-  - 1)**E_(m-1)(n)*c**W(n)``, the exponents solving the linear recurrence
-  ``E(n + m) = e_0*E(n) + ... + e_(m-1)*E(n + m - 1)`` (``W`` with the
-  right-hand side 1) from the initial values ``E_j(i) = [i = j]``, ``W(i)
-  = 0``; no logarithm is taken, so that the values need not be positive;
-* a **Riccati** (homographic) recurrence ``y(n + 1) = (a*y(n) + b)/(c*y(n)
-  + d)``, the coefficients functions of ``n`` (:func:`rsolve_riccati`):
-  ``c(n)*y(n) + d(n) = u(n + 1)/u(n)`` turns it into the linear recurrence
-  ``u(n + 2) - (d(n + 1) + a(n)*c(n + 1)/c(n))*u(n + 1) - c(n + 1)/c(n)*(b(n)*c(n)
-  - a(n)*d(n))*u(n) = 0``, with ``u(0) = 1``, ``u(1) = c(0)*y(0) + d(0)``.
+* the **nonlinear** methods of
+  :mod:`~sympy_extras.solvers.nonlinear_recurrences`
+  (:func:`~sympy_extras.solvers.nonlinear_recurrences.rsolve_nonlinear`):
+  periodic autonomous recurrences (a ``Piecewise`` in ``Mod(n, p)``),
+  **multiplicative** ones ``y(n + m) = c(n)*y(n)**e_0*...*y(n + m -
+  1)**e_(m-1)`` (:func:`rsolve_multiplicative`, the exponents by linear
+  recurrences, no logarithm taken), **Riccati** ones ``y(n + 1) =
+  (a*y(n) + b)/(c*y(n) + d)``, the coefficients functions of ``n``
+  (:func:`rsolve_riccati`, by a linear recurrence of the first or the
+  second order), and autonomous maps ``y(n + 1) = f(y(n))`` conjugate to
+  powers or Chebyshev polynomials
+  (:func:`~sympy_extras.solvers.nonlinear_recurrences.rsolve_map`).
 
 :func:`rsolve_system` solves the systems of linear recurrences with
 constant coefficients (the right-hand sides functions of ``n``): the
@@ -32,8 +32,8 @@ agree.
 Behaviour decisions (also in ``docs/conventions.md``):
 
 * without initial values the free values are the constants ``C0, C1,
-  ...``: the values ``y(0), ..., y(m - 1)`` of a multiplicative recurrence,
-  ``y(0)`` of a Riccati one, the components of ``X(0)`` (the values
+  ...``: the values ``y(0), ..., y(m - 1)`` of a nonlinear recurrence
+  (those of :mod:`~sympy_extras.solvers.nonlinear_recurrences`), the components of ``X(0)`` (the values
   ``y_j(0), ..., y_j(m_j - 1)`` in the order of the functions) of a
   system; ``init`` takes a dictionary ``{y(0): ...}`` or ``{0: ...}``, or a
   list of the first values;
@@ -163,9 +163,11 @@ def _constant(i: int) -> Symbol:
 
 def rsolve(equation: Equation, y: AppliedUndef, init: Optional[InitLike] = None) -> Optional[Expr]:
     """The solution of a recurrence in ``y(n + i)`` (SymPy's ``rsolve``):
-    linear (:func:`~sympy_extras.solvers.recurr.rsolve_linear`),
-    multiplicative (:func:`rsolve_multiplicative`) or Riccati
-    (:func:`rsolve_riccati`); ``None`` when none of them solves it.
+    linear (:func:`~sympy_extras.solvers.recurr.rsolve_linear`) or
+    nonlinear
+    (:func:`~sympy_extras.solvers.nonlinear_recurrences.rsolve_nonlinear`:
+    periodic, multiplicative, Riccati, conjugate maps); ``None`` when none
+    of them solves it.
 
     Examples
     ========

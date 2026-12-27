@@ -7,7 +7,7 @@ from typing import Callable, Optional, Sequence
 
 from sympy_extras._numeric import proved_zero
 from sympy_extras.concrete.expr_with_limits import Product, Sum
-from sympy_extras.core import Eq, Function, I, Integer, N, Rational, Symbol, expand, pi, sqrt
+from sympy_extras.core import And, Eq, Function, I, Integer, N, Rational, Symbol, expand, pi, sqrt
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, to_expr
 from sympy_extras.functions.elementary.piecewise import Piecewise
@@ -36,7 +36,7 @@ def iterate(step: Step, start: Sequence[Expr], count: int) -> list[Expr]:
 
 
 def value(solution: Expr, rule: dict[Basic, Basic], k: int) -> Expr:
-    v = to_expr(to_expr(solution.xreplace(rule)).subs(n, Integer(k)))
+    v = to_expr(to_expr(solution.subs(rule)).subs(n, Integer(k))) if rule else to_expr(solution.subs(n, Integer(k)))
     if v.has(Product, Sum):
         v = to_expr(v.doit())
     return v
@@ -254,8 +254,10 @@ def test_map_logistic() -> None:
 def test_map_monomial() -> None:
     check(rsolve(Eq(y(n + 1), 4*(y(n) - 1)**3 + 1), y(n)), lambda v, k: 4*(v[0] - 1)**3 + 1,
           [[Integer(2)], [Rational(1, 3)]], 4)
-    check(rsolve(Eq(y(n + 1), a*(y(n) - 1)**3 + 1), y(n)).xreplace({a: Integer(5)}),
-          lambda v, k: 5*(v[0] - 1)**3 + 1, [[Integer(2)], [Rational(1, 3)]], 4)
+    general = rsolve(Eq(y(n + 1), a*(y(n) - 1)**3 + 1), y(n))
+    assert isinstance(general, Piecewise) and general.args[0].cond == And(Eq(a, 0), Eq(n, 0))
+    check(to_expr(general.subs(a, Integer(5))), lambda v, k: 5*(v[0] - 1)**3 + 1, [[Integer(2)], [Rational(1, 3)]], 4)
+    check(to_expr(general.subs(a, Integer(0))), lambda v, k: Integer(1), [[Integer(2)], [Rational(1, 3)]], 4)
 
 
 def test_map_rational() -> None:
@@ -294,3 +296,30 @@ def test_iterate_map() -> None:
 def test_init_beyond_the_order() -> None:
     # a value at an index >= m is not taken (it would have to be solved for)
     assert rsolve_nonlinear(Eq(y(n + 1), y(n)**2 - 2), y(n), {1: 7}) is None
+
+
+# --- the cases of the parameters ----------------------------------------------------------------------------------
+
+def test_parameter_cases() -> None:
+    # at a = -1 and a = 1 the map (a*y + 1)/(y + a) is a constant
+    solution = rsolve(Eq(y(n + 1), (a*y(n) + 1)/(y(n) + a)), y(n), [2])
+    assert isinstance(solution, Piecewise)
+    for point in [Integer(-1), Integer(1), Integer(2), Rational(-1, 2)]:
+        here = to_expr(solution.subs(a, point))
+        check(here, lambda v, k: cancel((point*v[0] + 1)/(v[0] + point)), [[Integer(2)]], 5, constants=())
+    # Bernoulli a*y/(y + 1): a = 0 (zero from n = 1) and a = 1 (1/(n + 1/C0))
+    bernoulli = rsolve(Eq(y(n + 1), a*y(n)/(y(n) + 1)), y(n))
+    assert isinstance(bernoulli, Piecewise)
+    for point in [Integer(0), Integer(1), Integer(3)]:
+        here = to_expr(bernoulli.subs(a, point))
+        check(here, lambda v, k: point*v[0]/(v[0] + 1), [[Integer(2)], [Rational(-1, 7)]], 5)
+    # Newton's map at a = 0 is y/2
+    newton = rsolve(Eq(y(n + 1), (y(n)**2 + a)/(2*y(n))), y(n))
+    assert isinstance(newton, Piecewise) and newton.args[0].cond == Eq(a, 0)
+    check(to_expr(newton.subs(a, Integer(0))), lambda v, k: v[0]/2, [[Integer(3)]], 4)
+
+
+def test_linear_after_cancellation() -> None:
+    # (1 - y)/(y - 1) is -1 wherever it is defined
+    assert rsolve(Eq(y(n + 1), (1 - y(n))/(y(n) - 1)), y(n), [5]) == Piecewise((5, Eq(n, 0)), (-1, True))
+    assert rsolve_nonlinear(Eq(y(n + 1), y(n)**2/y(n) + 1), y(n), [0]) == n

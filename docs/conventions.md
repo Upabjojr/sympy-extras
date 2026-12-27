@@ -52,7 +52,7 @@ function (see AGENTS.md).
 | [Only exact solutions](#only-exact-solutions) | `solve` returns no decimals | SymPy's `nsolve`, mpmath's `findroot` |
 | [Infinitely many integer solutions](#infinitely-many-integer-solutions) | families in `k, p, q` | none |
 | [Signs and order in `diophantine`](#signs-and-order-in-diophantine) | only the sign changes the equation allows; sets of tuples; the zeros of even powers | none |
-| [Free values of a nonlinear recurrence](#free-values-of-a-nonlinear-recurrence) | constants `C0, C1, ...`, no logarithm taken | give `init` |
+| [Free values of a nonlinear recurrence](#free-values-of-a-nonlinear-recurrence) | constants `C0, C1, ...`, no logarithm taken, principal powers only where right, periodic solutions in `Mod(n, p)`, cosines for Chebyshev maps in `[-2, 2]` | give `init` |
 | [The gcd with 0](#the-gcd-over-the-rationals) | not made monic | `Poly.gcd` |
 | [The domain of a `Poly` with irrational coefficients](#the-domain-of-a-poly-with-irrational-coefficients) | SymPy's: `ZZ[pi]`, `EX` for algebraic numbers | `domain='EX'`; `extension=True` in `gcd`, `factor`, `cancel` |
 | [`expand` and `Piecewise`](#expand-and-piecewise) | branches left alone | none |
@@ -269,19 +269,48 @@ solution is 5 at `n = 0` and 1 afterwards. The equation is not shifted to
 
 ### Free values of a nonlinear recurrence
 
-`rsolve` solves a multiplicative recurrence `y(n + m) = c*y(n)**e_0*...*y(n +
-m - 1)**e_(m-1)` as `y(0)**E_0(n)*...*c**W(n)`, with integer exponents found
-by a linear recurrence: no logarithm is taken, so the values may be negative
-or complex. A Riccati recurrence `y(n + 1) = (a*y(n) + b)/(c*y(n) + d)` is
-solved through the linear recurrence of `u` with `c*y(n) + d = u(n + 1)/u(n)`.
-Without initial values the free values are the constants `C0, C1, ...`: the
-values `y(0), ..., y(m - 1)`, and for a system of linear recurrences the
-values of its lower shifts in the order of the functions. A recurrence whose
-least shift is above `y(n)` is not solved, as `y(0)` would be free in a
-different sense (see above).
+`rsolve` solves the nonlinear recurrences by the methods of
+`solvers/nonlinear_recurrences.py`, in this order: periodic autonomous
+recurrences, multiplicative ones, Riccati ones, autonomous maps conjugate to
+powers or Chebyshev polynomials. Without initial values the free values are
+the constants `C0, C1, ...`: the values `y(0), ..., y(m - 1)`, and for a
+system of linear recurrences the values of its lower shifts in the order of
+the functions. A value given at an index `m` or above gives `None` (it would
+have to be solved for). A recurrence whose least shift is above `y(n)` is not
+solved, as `y(0)` would be free in a different sense (see above).
+
+- **Periodic solutions** are written `Piecewise((y(0), Eq(Mod(n, p), 0)),
+  ..., (y(p - 1), True))`, also when another method would give a closed form
+  (`y(n + 1) = 1/y(n)` is `C0**((-1)**n)` as a multiplicative recurrence, and
+  a Möbius map of order 3 a quotient of powers of cube roots of unity).
+- **No logarithm is taken**: a multiplicative recurrence `y(n + m) =
+  c(n)*y(n)**e_0*...` with integer exponents is solved as
+  `y(0)**E_0(n)*...*C(n)` with integer exponents, so the values may be
+  negative or complex. With other rational exponents the powers are the
+  principal ones, and the solution is returned only when it is right: at
+  the first order with `|e| < 1` and the factors of `c(n)` positive (the
+  argument of `y(n)` stays in `(-pi, pi]`, so `y(n + 1) = sqrt(y(n))` is
+  `C0**(2**(-n))` for every complex `C0`), or when the initial values given
+  are positive numbers; `y(n + 1) = y(n)**(3/2)` without initial values gives
+  `None`. A factor of `c(n)` which is no power of a constant base is
+  written as a `Product` of its powers.
+- **Riccati recurrences** with a solution `p` free of `n` are solved through
+  `y = p + 1/v`; when the substitution fails at an integer `n >= 0` (a zero of
+  `a*d - b*c`, or of `c` for the second order linearisation) the solution
+  starts after it and the first values are cases `Eq(n, k)`: `y(n + 1) =
+  (n*y(n) + 1)/(y(n) + n)` is `C0`, `1/C0`, then 1.
+- **The iterates of a map conjugate to a Chebyshev polynomial** are written
+  with a cosine, `2*cos(k**n*acos(w/2))`, when the conjugate initial value
+  `w` is a real number in `[-2, 2]`, and with the powers `t**(k**n) +
+  t**(-k**n)`, `t + 1/t = w`, otherwise; both are right for every value.
+  An initial value at which the closed form is undefined though the
+  sequence is (a fixed point or a 2-cycle which the conjugacy sends to
+  infinity) gets a case `Eq(C0, value)`; isolated values of the parameters
+  at which the closed form fails or the map degenerates (Newton's map
+  `(y**2 + a)/(2*y)` at `a = 0`) get cases too.
 
 ```python
->>> from sympy_extras.core import Eq, Function, Symbol
+>>> from sympy_extras.core import Eq, Function, Rational, Symbol, sqrt
 >>> from sympy_extras.solvers.rsolve import rsolve
 >>> index = Symbol('n')
 >>> seq = Function('y')
@@ -289,6 +318,16 @@ different sense (see above).
 2**(2**n)*3**(2**n - 1)
 >>> rsolve(Eq(seq(index + 1), (2*seq(index) + 1)/(seq(index) + 2)), seq(index))
 (3**n*C0 + 3**n + C0 - 1)/(3**n*C0 + 3**n - C0 + 1)
+>>> rsolve(Eq(seq(index + 1), -1/(seq(index) + 1)), seq(index))
+Piecewise((C0, Eq(Mod(n, 3), 0)), (-1/(C0 + 1), Eq(Mod(n, 3), 1)), ((-C0 - 1)/C0, True))
+>>> rsolve(Eq(seq(index + 1), sqrt(seq(index))), seq(index))
+C0**(2**(-n))
+>>> rsolve(Eq(seq(index + 1), seq(index)**Rational(3, 2)), seq(index)) is None
+True
+>>> rsolve(Eq(seq(index + 1), 2*seq(index)**2 - 1), seq(index), [Rational(1, 2)])
+cos(2**n*pi/3)
+>>> rsolve(Eq(seq(index + 1), 2*seq(index)**2 - 1), seq(index), [2])
+(2 - sqrt(3))**(2**n)/2 + (sqrt(3) + 2)**(2**n)/2
 
 ```
 
