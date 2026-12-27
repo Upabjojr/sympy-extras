@@ -16,6 +16,11 @@ remove public functions. Breaking changes are listed here when they happen.
   `1/(x*sqrt(1 - log(x)**2))` over `(1, E)` is `pi/2` again whichever
   antiderivative is found (the new Risch antiderivative gave
   `-2*atan(sqrt(-2*E + 1 + exp(2))/(1 - E))`).
+- A sum over a range of at most 200 integers whose summand has a sum or a
+  product with limits in its index is added term by term:
+  `Sum(Sum(j!/(j + 1)!**2, (j, 0, k - 1)), (k, 0, 1))` is `1`, which was a
+  combination of `E`, `Ei(1)` and `hyper((1, 2), (3, 3), 1)` (the inner sum
+  in closed form for a symbolic `k`, then taken at `k = 0, 1`).
 - The Fox H-function is printed by the pretty and LaTeX printers, laid out
   as the Meijer G-function with the pairs `(a, A)` in place of the
   parameters.
