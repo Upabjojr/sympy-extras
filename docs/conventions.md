@@ -82,6 +82,7 @@ function (see AGENTS.md).
 | [Recurrences in two indices](#recurrences-in-two-indices) | hold for `n, k >= 0`; generalised binomials, Karr's sums | none |
 | [Struve, Kelvin, Whittaker and parabolic cylinder functions](#struve-kelvin-whittaker-and-parabolic-cylinder-functions) | mpmath's names and branches; half-integer Struve orders evaluated; `pcfu` is a `pcfd` | `rewrite`, `expand_func` |
 | [Meijer G and hypergeometric functions at 0 and infinity](#meijer-g-and-hypergeometric-functions-at-0-and-infinity) | generic parameters; on the cut the value from below; `0` where no residue; the exponential kept | none |
+| [Integrals of series of exponentials](#integrals-of-series-of-exponentials) | Abel sums where the termwise series diverges; sufficient conditions; `lerchphi` for a symbolic exponent | none |
 
 ## Undefined points
 
@@ -1129,6 +1130,29 @@ term by term: `asin(x)/x` over `(0, 1)` gets no value from this method.
 (1/3, True)
 >>> rewrite_single(polylog(2, u), u, False) is None
 True
+
+### Integrals of series of exponentials
+
+`meijerint_series` integrates over `(0, oo)` a factor such as `1/cosh(x)` or
+`1/(exp(x) + 1)` as a series of exponentials, term by term. Where the
+series of the termwise integrals diverges (`1/cosh(x)**2` gives `2 - 4 + 6
+- ...`), its Abel sum is the value: the integral of `h(x)*f(x)` is the
+limit of the integrals of `h(x)*f_r(x)`, `f_r` the expansion with the ratio
+`r*w`, by dominated convergence, and the closed form is continuous in `w`.
+The conditions returned are sufficient, not necessary: each Lerch series
+`sum((k + a)**(j - s))` at the ratio 1 asks `re(s) - j > 1`, which leaves out
+the isolated values where the divergences of two series cancel. A difference
+of Hurwitz zeta values whose poles cancel at `s = 1` is written with Lerch's
+transcendent, which is entire in `s` (the Dirichlet beta function is
+`lerchphi(-1, s, 1/2)/2**s`); at a number it is evaluated. An integral which
+converges only conditionally (`sin(1/x)` in the rest) is not claimed.
+
+```python
+>>> from sympy_extras.functions import cosh
+>>> from sympy_extras.integrals.meijer_series import meijerint_series
+>>> t = Symbol('t', positive=True)
+>>> meijerint_series(1/cosh(t)**2, t), meijerint_series(t**(a - 1)/cosh(t), t)
+((1, True), (2**(1 - a)*gamma(a)*lerchphi(-1, a, 1/2), re(a) > 0))
 
 ```
 
