@@ -62,6 +62,8 @@ function (see AGENTS.md).
 | [Conditions `Eq(x, c)` in a definite integral](#conditions-of-measure-zero-in-a-definite-integral) | weigh nothing | none |
 | [The limit of partial sums](#the-limit-of-partial-sums) | the series, unevaluated where it diverges | none |
 | [A symbolic power in a series](#a-symbolic-power-in-a-series) | `1/(x**D - 1)` kept as a coefficient | none |
+| [Systems of linear recurrences](#systems-of-linear-recurrences) | free values below the highest shifts which no constraint fixes; cases where the structure changes, `None` if one is not solved | give `init` |
+| [Recurrences in two indices](#recurrences-in-two-indices) | hold for `n, k >= 0`; generalised binomials, Karr's sums | none |
 
 ## Undefined points
 
@@ -289,6 +291,66 @@ different sense (see above).
 2**(2**n)*3**(2**n - 1)
 >>> rsolve(Eq(seq(index + 1), (2*seq(index) + 1)/(seq(index) + 2)), seq(index))
 (3**n*C0 + 3**n + C0 - 1)/(3**n*C0 + 3**n - C0 + 1)
+
+```
+
+### Systems of linear recurrences
+
+`rsolve_system` (`rsolve_linear_system`) takes the equations to hold for
+`n >= 0` as they are written (a negative least shift in an equation moves its
+index up). The free values are the values `y_j(0), ..., y_j(t_j - 1)` below
+the highest shift `t_j` of each function, in the order of the functions,
+which no constraint of the system determines: a singular leading matrix
+(`x(n + 1) + y(n + 1)` given twice) is made regular by the shuffle
+algorithm, and the combination without highest shifts, `y(n) = 2*x(n)` below,
+holds at `n = 0` as well, so that `y(0)` is not free and the constant is
+`C0 = x(0)`. The constant of a free value is named by its position in that
+list (`C0, C1, C2` for `y(0), y(1), z(0)` when `y` has the highest shift 2
+and `z` 1), so that the names skip the values which the constraints
+determine. Initial values may be given at any index. Where the parameters
+change the structure of the system (the leading matrix singular at `a = 0`
+below) the system is solved again, a case of every component; when it is
+not solved there, the answer is `None` rather than a generic answer which
+may be wrong at that value. A leading matrix singular at a nonnegative
+integer index (`n*x(n + 1) = ...`) gives `None`.
+
+```python
+>>> from sympy_extras.core import Eq, Function, Symbol
+>>> from sympy_extras.solvers.rsolve import rsolve_system
+>>> index, a = Symbol('n'), Symbol('a')
+>>> u, v = Function('x'), Function('y')
+>>> s = rsolve_system([Eq(u(index + 1) + v(index + 1), u(index)), Eq(2*u(index + 1) + 2*v(index + 1), v(index))],
+...                   [u(index), v(index)])
+>>> s[u(index)], s[v(index)]
+(3**(1 - n)*C0/3, 2*C0/3**n)
+>>> rsolve_system([Eq(a*u(index + 1), u(index) + v(index)), Eq(v(index + 1), v(index))], [u(index), v(index)],
+...               {v(0): 1})[u(index)]
+Piecewise((-1, Eq(a, 0)), (n + C0, Eq(a, 1)), ((a*C0 - C0 - 1)*(1/a)**n/(a - 1) + 1/(a - 1), True))
+
+```
+
+### Recurrences in two indices
+
+`rsolve_bivariate` (and `rsolve` for a function of two indices) takes a
+recurrence with constant coefficients to hold for `n, k >= 0` as it is
+written (negative least shifts move the indices up), and requires the
+highest shifts in both indices to be those of one term, so that `a(n, k)`
+is determined by the rows `a(i, k)`, `i < r`, and the columns `a(n, j)`,
+`j < s`, given in the boundary values. The answer holds for `n, k >= 0`
+only: it is written with the generalised binomial coefficient, zero for a
+negative lower index, and with finite sums from 0 to an upper limit which
+may be negative for small `k` (Karr's convention, the terms there zero).
+Coefficients or boundary values with parameters are not handled (`None`),
+as their cases would not be found.
+
+```python
+>>> from sympy_extras.functions import KroneckerDelta
+>>> from sympy_extras.solvers.rsolve import rsolve
+>>> k = Symbol('k')
+>>> pascal = Function('a')
+>>> rsolve(Eq(pascal(index + 1, k + 1), pascal(index, k) + pascal(index, k + 1)), pascal(index, k),
+...        {pascal(index, 0): 1, pascal(0, k): KroneckerDelta(k, 0)})
+binomial(n, k)
 
 ```
 

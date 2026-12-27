@@ -41,6 +41,32 @@ remove public functions. Breaking changes are listed here when they happen.
   linear recurrences with constant coefficients (Faddeev–LeVerrier, then a
   scalar recurrence per component). Conventions in `docs/conventions.md`.
 
+### Diophantine and recurrences, task RC
+
+- `solvers/recurrence_systems.py` (new): `rsolve_linear_system` solves
+  square systems of linear recurrences with coefficients rational in `n`
+  and right-hand sides sums of hypergeometric terms: a singular leading
+  matrix is made regular by the shuffle algorithm (its combinations without
+  highest shifts become constraints on the initial values), each component
+  satisfies the scalar recurrence of a cyclic vector, solved by
+  `rsolve_linear` from values computed by running the system; initial
+  values at any index; cases at the values of the parameters where the
+  structure changes (a singular leading matrix), besides those of
+  `rsolve_linear` where characteristic roots meet (Jordan blocks); every
+  answer is checked by substitution.
+- `rsolve_bivariate`: linear recurrences in two indices with constant
+  coefficients and a corner term (Pascal, Delannoy, lattice paths, right-hand
+  sides `g(n)*h(k)`), with boundary rows and columns given as closed forms
+  (exceptions by `KroneckerDelta` or `Piecewise`), by the generating
+  functions of the rows and coefficient extraction (finite sums of binomial
+  coefficients), the indices exchanged when the rows do not split; checked
+  against the values of the recurrence on a square.
+- `rsolve_system` delegates to `rsolve_linear_system`: systems with
+  coefficients depending on `n` and singular leading matrices (before:
+  `None`) are solved; `rsolve` on a function of two indices calls
+  `rsolve_bivariate` (before: `ValueError`). Conventions in
+  `docs/conventions.md`.
+
 ### Fixed (open bugs, group F)
 
 - `integrate(sin(x)**n*cos(x)**m, x)` with symbolic integers `n`, `m`

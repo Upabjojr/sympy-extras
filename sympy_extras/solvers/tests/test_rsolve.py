@@ -106,8 +106,13 @@ def test_system() -> None:
     solution = rsolve_system([Eq(y(n + 1), z(n)), Eq(z(n), 2*y(n) + 2**n)], [y(n), z(n)], {y(0): 1})
     assert solution is not None
     assert_values(solution[y(n)], iterate(lambda v, i: 2*v[-1] + 2**i, [Integer(1)], 6))
-    # singular leading matrix
-    assert rsolve_system([Eq(y(n + 1) + z(n + 1), y(n)), Eq(2*y(n + 1) + 2*z(n + 1), z(n))], [y(n), z(n)]) is None
+    # singular leading matrix (task RC; before: None): 2*y(n) = z(n) at
+    # every n >= 0, both divided by 3 at each step
+    singular = rsolve_system([Eq(y(n + 1) + z(n + 1), y(n)), Eq(2*y(n + 1) + 2*z(n + 1), z(n))], [y(n), z(n)])
+    assert singular is not None
+    for k in range(5):
+        assert cancel(expand(value(singular[y(n)], k) - C0/3**k)) == 0
+        assert cancel(expand(value(singular[z(n)], k) - 2*C0/3**k)) == 0
 
 
 def test_system_rotation() -> None:

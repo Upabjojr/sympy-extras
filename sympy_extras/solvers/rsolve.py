@@ -20,22 +20,20 @@ does and solves it by the first method which applies:
   - a(n)*d(n))*u(n) = 0``, with ``u(0) = 1``, ``u(1) = c(0)*y(0) + d(0)``.
 
 :func:`rsolve_system` solves the systems of linear recurrences with
-constant coefficients (the right-hand sides functions of ``n``): the
-system is solved for the highest shift of each function, written ``X(n +
-1) = A*X(n) + F(n)`` on the vector of the lower shifts, and each component
-satisfies the scalar recurrence ``chi_A(E)*x = adj(E - A)*F`` (``E`` the
-shift; Faddeev–LeVerrier for the characteristic polynomial and the
-adjugate), solved by ``rsolve_linear`` from initial values computed by
-running the system from ``X(0)``, so that the constants of the components
-agree.
+coefficients rational in ``n`` (the right-hand sides sums of hypergeometric
+terms) by :mod:`sympy_extras.solvers.recurrence_systems`: a singular
+leading matrix is made regular by the shuffle algorithm, each component
+satisfies a scalar recurrence found with a cyclic vector, solved by
+``rsolve_linear`` from initial values computed by running the system from
+``X(0)``, so that the constants of the components agree.
 
 Behaviour decisions (also in ``docs/conventions.md``):
 
 * without initial values the free values are the constants ``C0, C1,
   ...``: the values ``y(0), ..., y(m - 1)`` of a multiplicative recurrence,
   ``y(0)`` of a Riccati one, the components of ``X(0)`` (the values
-  ``y_j(0), ..., y_j(m_j - 1)`` in the order of the functions) of a
-  system; ``init`` takes a dictionary ``{y(0): ...}`` or ``{0: ...}``, or a
+  ``y_j(0), ..., y_j(m_j - 1)`` in the order of the functions) which no
+  constraint of a system determines; ``init`` takes a dictionary ``{y(0): ...}`` or ``{0: ...}``, or a
   list of the first values;
 * the nonlinear recurrences hold for ``n >= 0`` with their least shift
   ``y(n)`` (a negative least shift moves the index up, as for the linear
@@ -65,11 +63,10 @@ from collections.abc import Mapping
 from typing import Optional, Sequence, Union
 
 from sympy_extras.core.add import add
-from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, to_expr
 from sympy_extras.core.function import AppliedUndef, Function, expand
 from sympy_extras.core.mul import mul
-from sympy_extras.core.numbers import Integer, Rational
+from sympy_extras.core.numbers import Integer
 from sympy_extras.core.power import pow as power
 from sympy_extras.core.relational import Eq
 from sympy_extras.core.symbol import Dummy, Symbol
@@ -79,6 +76,7 @@ from sympy_extras.polys.rationaltools import together
 from sympy_extras.simplify.powsimp import powsimp
 from sympy_extras.simplify.radsimp import denom, numer
 from sympy_extras.solvers.recurr import rsolve_linear
+from sympy_extras.solvers.recurrence_systems import rsolve_bivariate, rsolve_linear_system
 
 __all__ = ['rsolve', 'rsolve_multiplicative', 'rsolve_riccati', 'rsolve_system']
 
@@ -99,11 +97,6 @@ def _index(y: AppliedUndef) -> Symbol:
     if not isinstance(argument, Symbol):
         raise ValueError("%s is not a function of one symbol" % (y,))
     return argument
-
-
-def _mentions(expr: Expr, y: AppliedUndef) -> bool:
-    """Whether ``expr`` contains an application of the function of ``y``."""
-    return any(isinstance(t, AppliedUndef) and t.func == y.func for t in expr.atoms(AppliedUndef))
 
 
 def _shifts(expr: Expr, y: AppliedUndef, n: Symbol) -> list[int]:
@@ -165,7 +158,10 @@ def rsolve(equation: Equation, y: AppliedUndef, init: Optional[InitLike] = None)
     """The solution of a recurrence in ``y(n + i)`` (SymPy's ``rsolve``):
     linear (:func:`~sympy_extras.solvers.recurr.rsolve_linear`),
     multiplicative (:func:`rsolve_multiplicative`) or Riccati
-    (:func:`rsolve_riccati`); ``None`` when none of them solves it.
+    (:func:`rsolve_riccati`); ``None`` when none of them solves it. A
+    function of two indices ``a(n, k)`` with constant coefficients goes to
+    :func:`~sympy_extras.solvers.recurrence_systems.rsolve_bivariate`,
+    ``init`` giving its boundary values.
 
     Examples
     ========
@@ -179,6 +175,13 @@ def rsolve(equation: Equation, y: AppliedUndef, init: Optional[InitLike] = None)
     >>> rsolve(y(n + 2) - y(n + 1)*y(n), y(n), {0: 1, 1: 2})
     2**(-sqrt(5)*(1/2 - sqrt(5)/2)**n/5 + sqrt(5)*(1/2 + sqrt(5)/2)**n/5)
     """
+    if len(y.args) == 2:
+        # task RC: recurrences in two indices, init the boundary values
+        boundary = {key: value for key, value in (init.items() if isinstance(init, Mapping) else [])
+                    if isinstance(key, AppliedUndef)}
+        if init is not None and len(boundary) != len(init):
+            raise ValueError('the boundary values of %s are given as {%s(0, k): ...}' % (y, y.func))
+        return rsolve_bivariate(equation, y, boundary)
     values = _init_values(init, y)
     expr = _difference(equation)
     if _is_linear(expr, y):
@@ -358,59 +361,18 @@ def _tidy(e: Expr) -> Expr:
     return cancel(together(combined)) if not combined.has(Symbol('C0')) else together(combined)
 
 
-def _coefficient_matrix(equations: Sequence[Expr],
-                        keys: Sequence[Expr]) -> Optional[tuple[list[list[Expr]], list[Expr]]]:
-    """The coefficients of the keys (constants: free of the index is
-    checked by the caller) and the remainders ``-rest`` of linear
-    expressions."""
-    dummies = [Dummy('k%d' % i) for i in range(len(keys))]
-    rows: list[list[Expr]] = []
-    rhs: list[Expr] = []
-    for e in equations:
-        replaced = expand(to_expr(e.subs(dict(zip(keys, dummies)))))
-        try:
-            poly = Poly(replaced, *dummies)
-        except BasePolynomialError:
-            return None
-        if poly.total_degree() > 1:
-            return None
-        row = [poly.coeff_monomial(tuple(1 if j == i else 0 for j in range(len(dummies)))) for i in range(len(dummies))]
-        constant = poly.coeff_monomial(tuple(0 for _ in dummies))
-        if any(c.has(*dummies) for c in row + [constant]):
-            return None
-        rows.append(row)
-        rhs.append(mul(Integer(-1), constant))
-    return rows, rhs
-
-
-def _solve_square(rows: list[list[Expr]], rhs: list[list[Expr]]) -> Optional[list[list[Expr]]]:
-    """``rows^-1 * rhs`` by Gauss–Jordan elimination over the rational
-    functions of the parameters; ``None`` when ``rows`` is singular."""
-    k = len(rows)
-    a = [list(r) + list(s) for r, s in zip(rows, rhs)]
-    width = len(a[0]) if a else 0
-    for col in range(k):
-        pivot = next((r for r in range(col, k) if cancel(a[r][col]) != ZERO), None)
-        if pivot is None:
-            return None
-        a[col], a[pivot] = a[pivot], a[col]
-        inverse = power(a[col][col], -1)
-        a[col] = [cancel(mul(v, inverse)) for v in a[col]]
-        for r in range(k):
-            if r != col and a[r][col] != ZERO:
-                factor = a[r][col]
-                a[r] = [cancel(add(v, mul(Integer(-1), factor, w))) for v, w in zip(a[r], a[col])]
-    return [row[k:width] for row in a]
-
-
 def rsolve_system(equations: Sequence[Equation], functions: Sequence[AppliedUndef],
-                  init: Optional[dict[AppliedUndef, Union[Expr, int]]] = None) -> Optional[dict[AppliedUndef, Expr]]:
-    """The solution of a system of linear recurrences with constant
-    coefficients in the functions ``y_j(n)`` (as many equations as
-    functions, solvable for the highest shift of each function): a
-    dictionary ``{y_j(n): solution}``, the free values ``C0, C1, ...``
-    (see the module docstring); ``None`` when the system is not of this
-    form or a component is not solved.
+                  init: Optional[Mapping[AppliedUndef, Union[Expr, int]]] = None) -> Optional[dict[AppliedUndef, Expr]]:
+    """The solution of a system of linear recurrences in the functions
+    ``y_j(n)`` (as many equations as functions), with coefficients
+    rational in ``n`` and right-hand sides sums of hypergeometric terms:
+    a dictionary ``{y_j(n): solution}``, the free values ``C0, C1, ...``
+    (see the module docstring), cases for the values of the parameters at
+    which the structure of the system changes; ``None`` when the system
+    is not of this form or a component is not solved. It is
+    :func:`~sympy_extras.solvers.recurrence_systems.rsolve_linear_system`
+    (task RC: the shuffle of a singular leading matrix, uncoupling by
+    cyclic vectors).
 
     Examples
     ========
@@ -423,142 +385,9 @@ def rsolve_system(equations: Sequence[Equation], functions: Sequence[AppliedUnde
     ...                   {x(0): 1, y(0): 0})
     >>> s[x(n)], s[y(n)]
     ((-1)**n/2 + 3**n/2, -(-1)**n/2 + 3**n/2)
+    >>> s = rsolve_system([Eq(x(n + 1), (n + 1)*x(n) + y(n)), Eq(y(n + 1), (n + 1)*y(n))], [x(n), y(n)],
+    ...                   {x(0): 0, y(0): 1})
+    >>> s[x(n)], s[y(n)]
+    (factorial(n)*harmonic(n), factorial(n))
     """
-    if len(equations) != len(functions) or not functions:
-        return None
-    n = _index(functions[0])
-    if any(_index(f) != n for f in functions):
-        raise ValueError('the functions must have the same index')
-    exprs = [_difference(e) for e in equations]
-    # the shifts of each function, the least moved to 0 in each equation
-    normalised: list[Expr] = []
-    for e in exprs:
-        found = [s for f in functions if _mentions(e, f) for s in _shifts(e, f, n)]
-        if not found:
-            return None
-        least = min(found)
-        normalised.append(to_expr(e.subs(n, add(n, Integer(-least)))) if least < 0 else e)
-    top: list[int] = []
-    for f in functions:
-        found = [s for e in normalised if _mentions(e, f) for s in _shifts(e, f, n)]
-        if not found or min(found) < 0:
-            return None
-        top.append(max(found))
-    state: list[Expr] = [_at(f, add(n, Integer(s))) for f, m in zip(functions, top) for s in range(m)]
-    tops: list[Expr] = [_at(f, add(n, Integer(m))) for f, m in zip(functions, top)]
-    split = _coefficient_matrix(normalised, tops + state)
-    if split is None:
-        return None
-    rows, rhs = split
-    if any(c.has(n) for row in rows for c in row):
-        return None
-    k = len(functions)
-    lead = [row[:k] for row in rows]
-    # tops = R*state + g: the columns of -rest and of the right-hand side
-    columns = [[mul(Integer(-1), row[k + i]) for i in range(len(state))] + [rhs[r]] for r, row in enumerate(rows)]
-    solved = _solve_square(lead, columns)
-    if solved is None:
-        return None
-    M = len(state)
-    # X(n + 1) = A*X(n) + F(n)
-    A: list[list[Expr]] = []
-    F: list[Expr] = []
-    index = 0
-    for j, m in enumerate(top):
-        for s in range(m):
-            if s + 1 < m:
-                A.append([ONE if c == index + 1 else ZERO for c in range(M)])
-                F.append(ZERO)
-            else:
-                A.append(solved[j][:M])
-                F.append(solved[j][M])
-            index += 1
-    constants = [Dummy('c%d' % i) for i in range(M)]
-    initial: list[Expr] = list(constants)
-    values = dict(init or {})
-    position = 0
-    for f, m in zip(functions, top):
-        for s in range(m):
-            key = _at(f, Integer(s))
-            if key in values:
-                initial[position] = to_expr(values.pop(key))
-            position += 1
-    if values:
-        raise ValueError('initial values other than those of the lower shifts: %s' % (sorted(map(str, values)),))
-    result: dict[AppliedUndef, Expr] = {}
-    if M:
-        chi, adjugate = _faddeev_leverrier(A)
-        runs = _run(A, F, initial, n, M)
-        z = _applied('_z', n)
-        offsets = []
-        offset = 0
-        for m in top:
-            offsets.append(offset)
-            offset += m
-        for j, (f, m) in enumerate(zip(functions, top)):
-            if m == 0:
-                continue
-            r = offsets[j]
-            right = add(*[mul(adjugate[i][r][c], to_expr(F[c].subs(n, add(n, Integer(i)))))
-                          for i in range(M) for c in range(M) if F[c] != ZERO and adjugate[i][r][c] != ZERO])
-            operator = add(*[mul(chi[i], _at(z, add(n, Integer(i)))) for i in range(M + 1) if chi[i] != ZERO])
-            start: dict[AppliedUndef, Union[Expr, int]] = {_at(z, Integer(i)): runs[i][r] for i in range(M)}
-            component = rsolve_linear(add(operator, mul(Integer(-1), right)), z, start)
-            if component is None:
-                return None
-            result[f] = component
-    # the functions without shifts: their top relation
-    for j, (f, m) in enumerate(zip(functions, top)):
-        if m:
-            continue
-        value = solved[j][M]
-        for c in range(M):
-            if solved[j][c] != ZERO:
-                g, s = _state_function(functions, top, c)
-                value = add(value, mul(solved[j][c], to_expr(result[g].subs(n, add(n, Integer(s))))))
-        result[f] = value
-    names: dict[Symbol, Basic] = {d: _constant(i) for i, d in enumerate(constants)}
-    return {f: to_expr(v.subs(names)) for f, v in result.items()}
-
-
-def _state_function(functions: Sequence[AppliedUndef], top: Sequence[int], c: int) -> tuple[AppliedUndef, int]:
-    """The function and the shift of the component ``c`` of the state."""
-    for f, m in zip(functions, top):
-        if c < m:
-            return f, c
-        c -= m
-    raise IndexError(c)
-
-
-def _matmul(A: list[list[Expr]], B: list[list[Expr]]) -> list[list[Expr]]:
-    size = len(A)
-    return [[expand(add(*[mul(A[i][k], B[k][j]) for k in range(size)])) for j in range(size)] for i in range(size)]
-
-
-def _faddeev_leverrier(A: list[list[Expr]]) -> tuple[list[Expr], list[list[list[Expr]]]]:
-    """The coefficients of ``det(x*I - A)`` (from the constant term) and
-    the coefficient matrices of ``adj(x*I - A)`` by powers of ``x``."""
-    size = len(A)
-    c: list[Expr] = [ZERO]*(size + 1)
-    c[size] = ONE
-    Mk: list[list[Expr]] = [[ZERO]*size for _ in range(size)]
-    adjugate: list[list[list[Expr]]] = [[] for _ in range(size)]
-    for k in range(1, size + 1):
-        product = _matmul(A, Mk)
-        Mk = [[cancel(add(product[i][j], c[size - k + 1] if i == j else ZERO)) for j in range(size)]
-              for i in range(size)]
-        adjugate[size - k] = Mk
-        trace = add(*[_matmul(A, Mk)[i][i] for i in range(size)])
-        c[size - k] = cancel(mul(Rational(-1, k), trace))
-    return c, adjugate
-
-
-def _run(A: list[list[Expr]], F: list[Expr], initial: list[Expr], n: Symbol, count: int) -> list[list[Expr]]:
-    """``X(0), ..., X(count - 1)`` of ``X(n + 1) = A*X(n) + F(n)``."""
-    X = list(initial)
-    runs = [X]
-    for i in range(count - 1):
-        X = [expand(add(*[mul(A[r][c], X[c]) for c in range(len(X))], to_expr(F[r].subs(n, Integer(i)))))
-             for r in range(len(X))]
-        runs.append(X)
-    return runs
+    return rsolve_linear_system(equations, functions, init)
