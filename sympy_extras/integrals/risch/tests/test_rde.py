@@ -212,18 +212,17 @@ def test_bound_degree_rational_z() -> None:
 
 def test_bound_degree_undecidable() -> None:
     # Exp case with deg(a) == deg(b) and alpha == -lc(b)/lc(a) == 1/(x + 1):
-    # deciding whether alpha == m*Dt/t + Dz/z requires log(x + 1), which is
-    # not in the tower, so parametric_log_deriv() cannot decide and
-    # bound_degree() must raise rather than return an unsound bound.
-    # param_rischDE() propagates this (it used to guess n = 5 instead,
-    # which could truncate the parametric solution basis and turn into a
-    # false proof of nonelementarity downstream in is_deriv_in_field()).
+    # whether alpha == m*Dt/t + Dz/z needs z == x + 1, which is not a
+    # product of the monomials of the tower: parametric_log_deriv() used to
+    # give up and bound_degree() raised NotImplementedError (rather than
+    # guess n = 5, which could truncate the parametric solution basis and
+    # turn into a false proof of nonelementarity downstream in
+    # is_deriv_in_field()).  It is decided now: m == 0, z == x + 1, so the
+    # bound max(0, dc - max(da, db), m) is 0.
     DE = DifferentialExtension.manual([P(1, x), P(1/x, t0),
         P(t1, t1)], exts=['log', 'exp'], extargs=[x, x])
-    raises(NotImplementedError, lambda: bound_degree(P(t1, t1),
-        P(-t1/(x + 1), t1), P(1, t1), DE))
-    raises(NotImplementedError, lambda: bound_degree(P(t1, t1),
-        P(-t1/(x + 1), t1), [P(1, t1)], DE, parametric=True))
+    assert bound_degree(P(t1, t1), P(-t1/(x + 1), t1), P(1, t1), DE) == 0
+    assert bound_degree(P(t1, t1), P(-t1/(x + 1), t1), [P(1, t1)], DE, parametric=True) == 0
 
 
 def test_spde() -> None:

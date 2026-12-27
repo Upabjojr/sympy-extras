@@ -81,6 +81,28 @@ remove public functions. Breaking changes are listed here when they happen.
   linear differential equation of order `n + 1` (`NotImplementedError`). See docs/conventions.md, "Which solution of a
   Risch differential equation".
 
+### Risch algorithm, task 3
+
+- The parametric logarithmic derivative problem `n*f == Dv/v + m*w`
+  (Bronstein, Section 7.3) is decided: when the heuristic fails,
+  `parametric_log_deriv` runs the in-field recognition of logarithmic
+  derivatives of radicals (Section 5.12) with `m/n` as an unknown, down the
+  tower (new module `integrals.risch.logderivative`), instead of raising
+  `NotImplementedError` when `v` is no product of the monomials of the
+  tower or `f` has a parameter. So `exp(x)*exp(y*log(x))` and
+  `exp(x)*exp(1/(x + 1))*log(x)` are `NonElementaryIntegral`s, and
+  `bound_degree` decides the exponential case with `alpha == 1/(x + 1)`.
+- The structure theorems take parameters and algebraic constants
+  (`ConstantSystem` and a basis over the rationals; parameters generic, see
+  docs/conventions.md) and sqrt(-1) in the field: `tan(a)` is then the
+  exponential `(1 + I*tan(a))/(1 - I*tan(a))` and `atan(a)` the logarithm
+  `2*I*atan(a)` (`is_deriv_k`, `is_log_deriv_k_t_radical`,
+  `is_deriv_k_atan`, `is_log_deriv_k_t_radical_tan`), and the hypertangent
+  case of `is_log_deriv_k_t_radical_in_field` has the special polynomials
+  `t - I` and `t + I`. `I*exp(x)*tan(x)` is a `NonElementaryIntegral` and
+  the derivative of `I*exp(x)*atan(x) + x*tan(x)` integrates, where these
+  raised `NotImplementedError`.
+
 ### Fixed (open bugs, group F)
 
 - `integrate(sin(x)**n*cos(x)**m, x)` with symbolic integers `n`, `m`
