@@ -1856,6 +1856,11 @@ def _ordered_first(results: list[ConditionalExpr]) -> ConditionalExpr:
                                        default_sort_key(r[1])))
 
 
+#: how many times in a row :func:`meijerint_indefinite` integrates by parts
+#: (``erf(x)**2`` needs two, ``x*erf(x)**2`` three)
+_PARTS_DEPTH: Final = 3
+
+
 # PORTED FROM SYMPY: sympy/integrals/meijerint.py:meijerint_indefinite
 def meijerint_indefinite(f: ExprLike, x: Symbol) -> Optional[ConditionalExpr]:
     """An antiderivative of ``f`` by rewriting it as G-functions, with the
@@ -1866,45 +1871,169 @@ def meijerint_indefinite(f: ExprLike, x: Symbol) -> Optional[ConditionalExpr]:
     ========
 
     >>> from sympy_extras.core import symbols
-    >>> from sympy_extras.functions import sin, exp, besselj
+    >>> from sympy_extras.functions import sin, exp, erf, besselj
     >>> from sympy_extras.integrals.meijerint import meijerint_indefinite
     >>> x = symbols('x')
     >>> meijerint_indefinite(sin(x), x)
     (-cos(x), True)
     >>> meijerint_indefinite(x*besselj(0, x), x)
     (x*besselj(1, x), True)
+    >>> meijerint_indefinite(erf(x**3), x)
+    (-x**4*lowergamma(2/3, x**6)/(sqrt(pi)*(x**6)**(2/3)) + x*erf(x**3), True)
+    >>> meijerint_indefinite(x*exp(-x**2)*erf(x), x)
+    (sqrt(2)*erf(sqrt(2)*x)/4 - exp(-x**2)*erf(x)/2, True)
 
-    The expansions of the G-functions are written for a positive ``x``:
-    for an ``x`` not known positive the antiderivative found is checked at
-    negative points where the integrand is real, and ``None`` is returned
-    when it is wrong there (SymPy's ``Piecewise((I*acosh(1/x), 1/Abs(x**2)
-    > 1), (-asin(1/x), True))`` for ``1/(x*sqrt(x**2 - 1))`` is wrong for
-    ``x < -1``, sympy/sympy#18060, sympy/sympy#30319).
+    The expansions of the G-functions are written for a positive ``x``.
+    For an ``x`` not known positive the antiderivative found is checked at
+    negative points where the integrand is real and, for an ``x`` not known
+    real, at complex points; the rewritings of
+    :func:`~.meijer_branches.candidates` keep its values on the positive
+    axis and change its branches off it, and the first which checks is
+    returned, ``None`` when none does: ``lowergamma(2/3, x**6)`` for
+    ``erf(x**3)`` becomes ``x**4*(x**6)**(-2/3)*lowergamma(2/3, x**6)``,
+    entire as the integrand is, ``x*Ei(x*exp_polar(I*pi)) - I*pi*x +
+    exp(-x)`` for ``Ei(-x)`` becomes ``x*Ei(-x) + exp(-x)``, with the
+    branch of the integrand (SymPy's ``Piecewise((I*acosh(1/x),
+    1/Abs(x**2) > 1), (-asin(1/x), True))`` for ``1/(x*sqrt(x**2 - 1))``
+    is wrong for ``x < -1``, sympy/sympy#18060, sympy/sympy#30319, and
+    stays refused). A sum, or a polynomial times G-functions, is
+    integrated term by term, and a product with a factor whose derivative
+    is a G-function (``erf``, ``Si``, ``Ei``, ``log``, ``atan``, ...) by
+    parts (:mod:`.meijer_products`); a power ``x**a`` with a symbolic
+    ``a`` gets SymPy's case ``a = -1``, ``Piecewise((x**(a + 1)/(a + 1),
+    Ne(a, -1)), (log(x), True))``, and the other isolated values of the
+    parameters at which an antiderivative is undefined (``a = -1`` of the
+    ``lowergamma(a + 1, x)`` of ``x**a*exp(-x)``) are left to
+    :func:`~.indefinite.indefinite_integral` (``docs/conventions.md``).
     """
-    e = to_expr(f)
+    return _indefinite(to_expr(f), x, _PARTS_DEPTH)
+
+
+def _indefinite(e: Expr, x: Symbol, depth: int) -> Optional[ConditionalExpr]:
+    """:func:`meijerint_indefinite`, integrating by parts at most ``depth``
+    times in a row; the factor free of ``x`` taken out first."""
+    constant, g = e.as_independent(x, as_Add=False)
+    if constant != 1 and g.has(x):
+        found_g = _indefinite(g, x, depth)
+        return None if found_g is None else (constant * found_g[0], found_g[1])
+    power = _power_antiderivative(e, x)
+    if power is not None:
+        return power, true
+    delegated, found = _substituted(e, x, depth)
+    if delegated:
+        return None if found is None else _checked(found, e, x)
     found = _meijerint_indefinite(e, x)
-    if found is None:
-        return found
-    if not x.is_extended_positive:
+    if found is not None:
+        checked = _checked(found, e, x)
+        if checked is not None:
+            return checked
+    return _sums_and_products(e, x, depth)
+
+
+def _power_antiderivative(e: Expr, x: Symbol) -> Optional[Expr]:
+    """The antiderivative of ``c*x**a``, with SymPy's case ``a = -1`` for a
+    symbolic ``a``; ``None`` for another integrand."""
+    from .meijer_products import power_antiderivative
+    c, rest = e.as_independent(x, as_Add=False)
+    if isinstance(rest, Pow) and rest.base == x and not rest.exp.has(x) and not rest.exp.is_number:
+        a = rest.exp
+        return piecewise((c * x**(a + 1) / (a + 1), ne(a, -1)), (c * log(x), true))
+    if rest == 1 or rest == x or (isinstance(rest, Pow) and rest.base == x and rest.exp.is_number):
+        return power_antiderivative(e, x)
+    return None
+
+
+def _substituted(e: Expr, x: Symbol, depth: int) -> tuple[bool, Optional[ConditionalExpr]]:
+    """``(True, found)`` when the antiderivative of ``e`` is computed through
+    a substitution: the negative parameters written as minus positive ones,
+    a negative ``x`` as minus a positive one, a positive ``x`` with
+    splitting points as a real one; ``(False, None)`` otherwise."""
+    flipped, back = _positive_parameters(e, x)
+    if back:
+        return True, _with_parameters(_indefinite(flipped, x, depth), back)
+    if x.is_extended_real and (x.is_extended_positive or x.is_extended_negative):
+        # the shifts below do not keep the sign of x, which hyperexpand
+        # uses (the bug: the antiderivative of sqrt(n + 1)*(n + 2), n < 0,
+        # had the derivative -sqrt(n + 1)*(n + 2) on (-1, 0))
+        if x.is_extended_negative:
+            # a negative x is -y for a positive y, the variable which the
+            # expansions are written for (the bug: the antiderivative of
+            # sin(x)/x, x < 0, was -Si(x), sympy/sympy#4706)
+            y = Dummy(x.name, positive=True)
+            found = _indefinite(_expr(e.subs(x, -y)), y, depth)
+            return True, (None if found is None else (_expr(-found[0].subs(y, -x)),
+                                                      to_boolean(found[1].subs(y, -x))))
+        if _find_splitting_points(e, x) - {ZERO}:
+            plain = Dummy(x.name, real=True)
+            found = _indefinite(_expr(e.subs(x, plain)), plain, depth)
+            return True, (None if found is None else (_expr(found[0].subs(plain, x)),
+                                                      to_boolean(found[1].subs(plain, x))))
+    return False, None
+
+
+def _logarithms_of_powers(F: Expr, x: Symbol) -> Expr:
+    """``F`` with ``log(P**n)`` written ``n*log(P)``: the expansions write
+    ``log(x)`` as ``log(x**2)/2``, which is only right for ``re(x) > 0``:
+    ``x*Ci(x) - sin(x)`` comes as ``x*Ci(x) - sin(x) + x*(log(x**2)/2 -
+    log(x))``, whose derivative is ``Ci(x) - I*pi`` in the second
+    quadrant."""
+    rule: dict[Basic, Basic] = {}
+    for node in F.atoms(Log):
+        argument = node.args[0]
+        if isinstance(argument, Pow) and argument.base.has(x) and isinstance(argument.exp, Integer):
+            rule[node] = argument.exp*log(_expr(argument.base))
+    return _expr(F.subs(rule)) if rule else F
+
+
+def _checked(found: ConditionalExpr, e: Expr, x: Symbol) -> Optional[ConditionalExpr]:
+    """The first of the antiderivatives rewritten from ``found`` which is not
+    wrong where it claims to hold (:func:`_wrong_somewhere`, and
+    :func:`_wrong_for_complex_x` for an ``x`` not known real); ``None`` when
+    none is right."""
+    from .meijer_branches import candidates, tidy
+    F, condition = found
+    if x.is_extended_positive:
+        tried = [tidy(F, x)]
+    else:
         # (log(1/x) written -log(x): the form continued from above the real line, right for x < 0)
-        found = (_continued_from_above(found[0], x), found[1])
-    if _wrong_somewhere(found, e, x):
-        # the expansions write log(x) as log(x**2)/2, which is only right for
-        # re(x) > 0: x*Ci(x) - sin(x) comes as x*Ci(x) - sin(x) + x*(log(x**2)/2
-        # - log(x)), whose derivative is Ci(x) - I*pi in the second quadrant
-        rule: dict[Basic, Basic] = {}
-        for node in found[0].atoms(Log):
-            argument = node.args[0]
-            if isinstance(argument, Pow) and argument.base.has(x) and isinstance(argument.exp, Integer):
-                rule[node] = argument.exp*log(_expr(argument.base))
-        if not rule:
-            return None
-        found = (_expr(found[0].subs(rule)), found[1])
-        if _wrong_somewhere(found, e, x):
-            return None
-    if not x.is_extended_real and _wrong_for_complex_x(found[0], e, x):
-        return None
-    return found
+        F = _continued_from_above(F, x)
+        tried = candidates(F, e, x)
+    powers = tidy(_logarithms_of_powers(F, x), x)
+    if powers not in tried:
+        tidied = tidy(F, x)
+        tried.insert(tried.index(tidied) + 1 if tidied in tried else len(tried), powers)
+    for candidate in tried:
+        if _wrong_somewhere((candidate, condition), e, x):
+            continue
+        if not x.is_extended_real and _wrong_for_complex_x(candidate, e, x):
+            continue
+        return candidate, condition
+    return None
+
+
+def _sums_and_products(e: Expr, x: Symbol, depth: int) -> Optional[ConditionalExpr]:
+    """The antiderivative of a sum (or of a polynomial times G-functions)
+    term by term, else of a product by parts (:mod:`.meijer_products`)."""
+    from .meijer_products import expanded_terms, integrate_by_parts
+    terms = expanded_terms(e, x)
+    if terms is not None:
+        total: Expr = ZERO
+        condition: Boolean = true
+        for term in terms:
+            coefficient, g = term.as_independent(x, as_Add=False)
+            if not g.has(x):
+                total = total + term * x
+                continue
+            found = _indefinite(g, x, depth)
+            if found is None:
+                break
+            total = total + coefficient * found[0]
+            condition = and_(condition, found[1])
+        else:
+            return total, condition
+    if depth > 0:
+        return integrate_by_parts(e, x, lambda g: _indefinite(g, x, depth - 1))
+    return None
 
 
 def _continued_from_above(F: Expr, x: Symbol) -> Expr:
@@ -2045,25 +2174,8 @@ def _wrong_somewhere(found: ConditionalExpr, f: Expr, x: Symbol) -> bool:
 
 
 def _meijerint_indefinite(e: Expr, x: Symbol) -> Optional[ConditionalExpr]:
-    """:func:`meijerint_indefinite` without the check for a negative ``x``."""
-    flipped, back = _positive_parameters(e, x)
-    if back:
-        return _with_parameters(meijerint_indefinite(flipped, x), back)
-    if x.is_extended_real and (x.is_extended_positive or x.is_extended_negative):
-        # the shifts below do not keep the sign of x, which hyperexpand
-        # uses (the bug: the antiderivative of sqrt(n + 1)*(n + 2), n < 0,
-        # had the derivative -sqrt(n + 1)*(n + 2) on (-1, 0))
-        if x.is_extended_negative:
-            # a negative x is -y for a positive y, the variable which the
-            # expansions are written for (the bug: the antiderivative of
-            # sin(x)/x, x < 0, was -Si(x), sympy/sympy#4706)
-            y = Dummy(x.name, positive=True)
-            found = meijerint_indefinite(e.subs(x, -y), y)
-            return None if found is None else (_expr(-found[0].subs(y, -x)), to_boolean(found[1].subs(y, -x)))
-        plain = Dummy(x.name, real=True) if _find_splitting_points(e, x) - {ZERO} else None
-        if plain is not None:
-            found = meijerint_indefinite(e.subs(x, plain), plain)
-            return None if found is None else (_expr(found[0].subs(plain, x)), to_boolean(found[1].subs(plain, x)))
+    """:func:`meijerint_indefinite` of one term, without the substitutions
+    of :func:`_substituted` and the checks."""
     results: list[ConditionalExpr] = []
     for a in sorted(_find_splitting_points(e, x) | {ZERO}, key=default_sort_key):
         found = _meijerint_indefinite_1(e.subs(x, x + a), x)

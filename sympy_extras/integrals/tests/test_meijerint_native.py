@@ -219,8 +219,12 @@ def test_bessel() -> None:
 def test_branch_bug() -> None:
     # SymPy's antiderivative of erf(x**3) has lowergamma(2/3, x**6), which
     # is wrong for a complex x (F' - f = -8.0 - 15.5*I at x = I,
-    # sympy/sympy#30430): refused for a complex x, right for a positive one
-    assert meijerint_indefinite(erf(x**3), x) is None
+    # sympy/sympy#30430): it was refused for a complex x; it is now
+    # x**4*(x**6)**(-2/3)*lowergamma(2/3, x**6), the continuation of its values
+    # on the positive axis, an entire function as the integrand
+    F = _antiderivative(erf(x**3), x)
+    for point in (I, 1 + I, -2 + I / 3, Rational(-3, 2), Rational(1, 3)):
+        assert _same(F.diff(x).subs(x, point), erf(x**3).subs(x, point))
     p = Symbol('p', positive=True)
     F = _antiderivative(erf(p**3), p)
     assert is_antiderivative(F, erf(p**3), p) is True
@@ -418,14 +422,14 @@ def test_piecewise_antiderivative_is_continuous() -> None:
 def test_fraction_field_coefficients() -> None:
     # issue #75: the hypergeometric formula hyperexpand builds for
     # cos(x**y)/x**y has a polynomial over ZZ(y, z) (CoercionFailed before);
-    # the antiderivative is SymPy's
+    # the antiderivative is SymPy's, x**(1 - y)*gamma(s - 1)*hyper(...)/(2*y*gamma(s))
+    # with s = 1/2 + 1/(2*y), whose constant factor is now simplified to
+    # -1/(y - 1) (task MH: gamma(s - 1)/gamma(s) = 1/(s - 1))
     from sympy_extras.functions import hyper
     f = cos(x**y) / x**y
     F = _antiderivative(f, x)
     half = Rational(1, 2)
-    expected = (x**(1 - y) * gamma(-half + 1 / (2 * y))
-                * hyper([-half + 1 / (2 * y)], [half, half + 1 / (2 * y)], -x**(2 * y) / 4)
-                / (2 * y * gamma(half + 1 / (2 * y))))
+    expected = -x**(1 - y) * hyper([-half + 1 / (2 * y)], [half, half + 1 / (2 * y)], -x**(2 * y) / 4) / (y - 1)
     assert F == expected
     for value in (Rational(1, 3), Rational(2, 5)):
         assert _derivative_is(F.subs(y, value), f.subs(y, value), x)

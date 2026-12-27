@@ -36,6 +36,8 @@ function (see AGENTS.md).
 
 | [The series of an indefinite integral](#the-series-of-an-indefinite-integral) | the terms integrated, no constant at the point | the series of `doit()` |
 | [Antiderivatives off the real line](#antiderivatives-off-the-real-line) | right for complex `x`, or refused | a real variable |
+| [G-function antiderivatives off the positive axis](#antiderivatives-off-the-real-line) | the continuation of the positive axis if the integrand is unchanged by it, else the principal branches and the constants of the axis | a positive variable |
+| [Parameters in G-function antiderivatives](#parameters-in-g-function-antiderivatives) | `x**a`: the case `a = -1`; otherwise generic, the cases from `indefinite_integral` | none |
 | [The derivative with respect to `f(x)`](#the-derivative-with-respect-to-a-function) | `f(x)` is independent | none |
 | [Sums of extended real numbers](#sums-of-extended-real-numbers) | `ask` leaves them open | none |
 | [Infinite and generic symbols](#infinite-and-generic-symbols) | a plain symbol is finite, `x - x` of an infinite one `nan` | declare the symbol |
@@ -513,9 +515,8 @@ An antiderivative in a variable not declared real must have the integrand as
 its derivative at complex points too, and on the negative real axis, where
 the principal powers and logarithms are continuous from above. The Meijer
 G-function route refuses its forms which hold on a part of the real line
-only (SymPy's `lowergamma(2/3, x**6)` form for `erf(x**3)`, its
-`log(1/x)` branch for `|x| > 1`, which is continuous from below on the
-negative axis, is written `-log(x)`), and Trager's algorithm writes
+only (its `log(1/x)` branch for `|x| > 1`, which is continuous from below
+on the negative axis, is written `-log(x)`), and Trager's algorithm writes
 `sqrt(d**2)/d`, not `sign(d)`, for the component of a radicand `d**2*c`
 (`-sign(x)/x` for `1/(x*sqrt(x**2))` was wrong for complex `x`,
 sympy/sympy#30236). A real variable gets the forms which hold on the line.
@@ -528,6 +529,49 @@ sympy/sympy#30236). A real variable gets the forms which hold on the line.
 -sqrt(x**2)/x**2
 >>> meijerint_indefinite(x*log(x), x)[0].has(log(1/x))
 False
+
+```
+
+The forms of the G-function route hold for `x > 0`; before refusing one,
+`meijerint_indefinite` rewrites it (module
+`sympy_extras.integrals.meijer_branches`) and keeps the first rewriting
+whose derivative is the integrand at complex and negative points. When the
+integrand is not changed by the continuation along the circle (`erf(x**3)`,
+`sin(x)*besselj(0, x)`), the analytic continuation of the values on the
+positive axis comes first: `lowergamma(2/3, x**6)` becomes
+`x**4*(x**6)**(-2/3)*lowergamma(2/3, x**6)`, entire like `erf(x**3)`, and
+SymPy's form is right only for `|arg(x)| < pi/6`. Otherwise (`Ei(-x)`,
+`Ci(x**2)`, a radical of the integrand) the principal branches are kept and
+the constants of the positive axis are added (`x*Ei(-x) + exp(-x)`, not
+`x*Ei(x*exp_polar(I*pi)) - I*pi*x + exp(-x)`), with `expint(1, u)` written
+`-Ei(-u)` when the integrand has `Ei` and the logarithms and powers of the
+result in the monomial of the integrand (`x*log(x**2)` for `Ci(x**2)`,
+whose own logarithm is `log(x**2)`). A `Piecewise` result is replaced by
+one of its pieces when that piece is right everywhere
+(`log(x - I + sqrt((x - I)**2 - 1))` for `1/sqrt((x - I)**2 - 1)`). A
+positive `x` keeps the forms of the positive axis.
+
+```python
+>>> from sympy_extras.functions import Ei, erf
+>>> meijerint_indefinite(Ei(-x), x)
+(x*Ei(-x) + exp(-x), True)
+>>> meijerint_indefinite(erf(x**3), x)[0]
+-x**4*lowergamma(2/3, x**6)/(sqrt(pi)*(x**6)**(2/3)) + x*erf(x**3)
+
+```
+
+### Parameters in G-function antiderivatives
+
+`meijerint_indefinite(x**a, x)` gives SymPy's two cases,
+`Piecewise((x**(a + 1)/(a + 1), Ne(a, -1)), (log(x), True))`. In the other
+antiderivatives of the route (by parts, `x**a*erf(x)`) the parameters are
+generic: the isolated values at which a denominator vanishes get their cases
+from `indefinite_integral` (`sympy_extras/_special_values.py`), which calls
+the route for the generic value and for each special value.
+
+```python
+>>> meijerint_indefinite(x**a, x)
+(Piecewise((x**(a + 1)/(a + 1), Ne(a, -1)), (log(x), True)), True)
 
 ```
 

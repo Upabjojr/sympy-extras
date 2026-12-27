@@ -337,6 +337,11 @@ sympy_extras/
                              inverse Laplace transform (no native caller: nothing native inverts Laplace transforms)
                              (native: the native hyperexpand, gammasimp, powdenest, mellin and slater), PORTED FROM SYMPY
                              (meijerint, parts of transforms)
+        meijer_branches.py   candidates, continued, constants, tidy: the antiderivatives of meijerint_indefinite, right for
+                             x > 0, rewritten for a complex x: the continuation of the positive axis, or the principal
+                             branches and the constants of the axis; Slater's theorem off the principal sheet (native)
+        meijer_products.py   expanded_terms, power_antiderivative, integrate_by_parts: sums, polynomials times G-functions
+                             and products integrated by parts for meijerint_indefinite (native)
         deltafunctions.py    deltaintegrate, change_mul, expand_diracdelta: antiderivatives of delta functions (native),
                              PORTED FROM SYMPY
         integral.py          Integral (node): the unevaluated indefinite or definite integral; is_unevaluated (native)
