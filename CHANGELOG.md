@@ -8,6 +8,25 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (open bugs, group H)
+
+- `Poly(f, *gens, extension=...)`: polynomials over an algebraic number field
+  `QQ<alpha>` (`extension=True` or algebraic numbers built from `I` and
+  radicals of rationals), on the typed `AlgebraicField`: arithmetic, `div`,
+  `exquo`, `gcd`, `lcm`, `cancel`, `monic`, `resultant`, `discriminant`,
+  `sqf_list` and `factor_list` (Trager) over the field, so that
+  `Poly(x**2 - 2, x, extension=sqrt(2)).factor_list()` gives `x - sqrt(2)`
+  and `x + sqrt(2)` as SymPy does. Equal polynomials over `QQ` and
+  `QQ<alpha>` compare equal, a number of another field joins the fields, a
+  parameter goes to `EX` (`docs/conventions.md`).
+- The quadrature which checks a definite integral is tried again with the
+  kinks of the integrand as nodes when it is not trusted: the zeros of the
+  arguments of `Abs`, `sign`, `Heaviside`, `log` and of the bases of
+  fractional powers, found numerically (double zeros included), so that
+  `definite_integral(sqrt(2 + 2*sin(x)), (x, 0, 2*pi))` is `8`
+  (sympy/sympy#5677), `sqrt(1 - sin(2*x))` over `(0, pi)` is `2*sqrt(2)` and
+  `sqrt(1 + sin(x))` over `(-2, 5)` is evaluated.
+
 ### Fixed (open bugs, group F)
 
 - `integrate(sin(x)**n*cos(x)**m, x)` with symbolic integers `n`, `m`
