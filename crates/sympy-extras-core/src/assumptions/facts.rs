@@ -488,7 +488,7 @@ pub(crate) fn is_rational_polynomial(expr: &Basic, symbols: &[Basic]) -> bool {
     }
     let gens: Vec<Basic> = sorted_symbols(free);
     match crate::polys::polytools::Poly::new(expr, &gens) {
-        Ok(p) => p.domain.params.is_empty(),
+        Ok(p) => p.domain.is_numerical(),
         Err(_) => false,
     }
 }

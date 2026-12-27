@@ -152,8 +152,9 @@ pub fn eval_product(term: &Basic, limits: &Limit) -> OptR {
     ) == Some(true);
     if polynomial {
         let poly = match crate::polys::polytools::Poly::new(term, std::slice::from_ref(k)) {
-            Ok(p) => p,
-            Err(PolyError::Polys(crate::error::PolysErrorKind::CoercionFailed, _)) => {
+            Ok(p) if !p.is_ex() => p,
+            // (algebraic coefficients, over EX: the roots below are over QQ and polynomial domains)
+            Ok(_) | Err(PolyError::Polys(crate::error::PolysErrorKind::CoercionFailed, _)) => {
                 return eval_polynomial_ex(term, limits)
             }
             Err(PolyError::NotImplemented(m)) if !m.starts_with(crate::error::NOT_PORTED_PREFIX) => {

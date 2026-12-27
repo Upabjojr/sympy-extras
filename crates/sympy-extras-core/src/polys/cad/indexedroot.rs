@@ -95,7 +95,7 @@ fn remembered(node: &Basic) -> Option<Real> {
 /// degree (`_rational_poly`).
 fn rational_poly(f: &Basic, t: &Basic) -> Option<Poly> {
     let poly: Poly = Poly::new(f, std::slice::from_ref(t)).ok()?;
-    if !poly.domain.params.is_empty() || poly.degree(0).ok()? < 1 {
+    if !poly.domain.is_numerical() || poly.degree(0).ok()? < 1 {
         return None;
     }
     Some(poly)

@@ -2,6 +2,7 @@
 //! are in `qqbar`).
 
 pub mod basis;
+pub mod cyclotomic;
 pub mod minpoly;
 pub mod qqbar;
 pub mod recognize;

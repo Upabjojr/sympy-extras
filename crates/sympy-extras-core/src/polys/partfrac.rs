@@ -541,6 +541,92 @@ fn parametric_system(e: &Basic, x: &Basic, parameters: &[Basic]) -> PolyResult<O
 
 /// [`apart`] with `full`: the full decomposition over `QQ`, or
 /// [`full_apart`].
+/// `numer/denom` cancelled as polynomials in `gens`; `CoercionFailed` over
+/// `EX`: algebraic coefficients (`sqrt(2)`) are taken over their number field.
+fn over_domain(numer: &Basic, denom: &Basic, gens: &[Basic]) -> PolyResult<(Basic, Poly, Poly)> {
+    let found: (Basic, Poly, Poly) = Poly::new(numer, gens)?.cancel(&Poly::new(denom, gens)?)?;
+    if found.2.is_ex() {
+        return Err(polys_error(
+            PolysErrorKind::CoercionFailed,
+            format!("the coefficients of {} are in EX", found.2.to_str()?),
+        ));
+    }
+    Ok(found)
+}
+
+/// `term` with the bases of its denominator, polynomials in `x`, made monic
+/// and their leading coefficients moved to the numerator: the rational
+/// numbers of floats have large denominators, which were left in the floats
+/// of the result (`-6.9e15*(x - 1)/(1.8e16*x**2 + 5.4e15)`)
+/// (`_monic_denominators`).
+fn monic_denominators(term: &Basic, x: &Basic) -> PolyResult<Basic> {
+    let (numerator, denominator) = crate::core::expr::as_numer_denom(term)?;
+    if !denominator.has(x) {
+        return Ok(term.clone());
+    }
+    let factors: Vec<Basic> = if denominator.is_mul() {
+        denominator.args().to_vec()
+    } else {
+        vec![denominator]
+    };
+    let mut scale: Basic = Basic::one();
+    let mut parts: Vec<Basic> = Vec::new();
+    for f in factors {
+        let (base, exponent): (Basic, Basic) = if f.is_pow() {
+            (f.args()[0].clone(), f.args()[1].clone())
+        } else {
+            (f.clone(), Basic::one())
+        };
+        if !base.has(x)
+            || !exponent.is_integer_value()
+            || !crate::integrals::trager::is_polynomial(&base, std::slice::from_ref(x))
+        {
+            scale = mul(&[scale, f])?;
+            continue;
+        }
+        let lc: Basic = Poly::new(&base, std::slice::from_ref(x))?.LC()?;
+        scale = mul(&[scale, pow(&lc, &exponent)?])?;
+        let monic: Basic = crate::core::function::expand_default(&mul(&[base, pow(&lc, &Basic::negative_one())?])?)?;
+        parts.push(pow(&pow(&monic, &exponent)?, &Basic::negative_one())?);
+    }
+    let mut product: Vec<Basic> = vec![mul(&[numerator, pow(&scale, &Basic::negative_one())?])?];
+    product.extend(parts);
+    mul(&product)
+}
+
+/// The decomposition `inner` of `e` with its floats as the rational numbers
+/// they store, written back with floats of the largest precision; `None`
+/// when `e` has no float.
+fn apart_of_floats(
+    e: &Basic,
+    x: Option<&Basic>,
+    inner: &dyn Fn(&Basic) -> PolyResult<Basic>,
+) -> PolyResult<Option<Basic>> {
+    let digits: Option<i64> = e
+        .preorder()
+        .iter()
+        .filter_map(|atom| atom.float_precision())
+        .map(crate::core::float::prec_to_dps)
+        .max();
+    let Some(digits) = digits else {
+        return Ok(None);
+    };
+    let mut exact: Basic = inner(&crate::core::evalf::floats_as_rationals(e))?;
+    if let Some(variable) = x.filter(|x| x.is_symbol()) {
+        let terms: Vec<Basic> = if exact.is_add() {
+            exact.args().to_vec()
+        } else {
+            vec![exact]
+        };
+        let monic: Vec<Basic> = terms
+            .iter()
+            .map(|term| monic_denominators(term, variable))
+            .collect::<PolyResult<_>>()?;
+        exact = add(&monic)?;
+    }
+    crate::core::evalf::evalf(&exact, usize::try_from(digits).unwrap_or(1), &[]).map(Some)
+}
+
 fn apart_full(e: &Basic, x: Option<&Basic>) -> PolyResult<Basic> {
     let not_implemented = |m: String| PolyError::NotImplemented(m);
     let (numer, denom) = crate::core::expr::as_numer_denom(e)?;
@@ -565,8 +651,7 @@ fn apart_full(e: &Basic, x: Option<&Basic>) -> PolyResult<Basic> {
         )));
     }
     let gens: &[Basic] = std::slice::from_ref(&variable);
-    let cancelled_polys =
-        || -> PolyResult<(Basic, Poly, Poly)> { Poly::new(&numer, gens)?.cancel(&Poly::new(&denom, gens)?) };
+    let cancelled_polys = || -> PolyResult<(Basic, Poly, Poly)> { over_domain(&numer, &denom, gens) };
     let (common, p, q) = match cancelled_polys() {
         Ok(found) => found,
         Err(PolyError::Polys(..)) => return full_apart(&numer, &denom, &variable),
@@ -609,8 +694,14 @@ fn number_field_apart(e: &Basic, x: Option<&Basic>, atoms: &[Basic]) -> PolyResu
 /// [`apart`] over the number field of the options `extension` and `gaussian`
 /// and of the algebraic coefficients (`apart(..., extension=, gaussian=)`).
 pub fn apart_ext(e: &Basic, x: Option<&Basic>, full: bool, extension: &Extension, gaussian: bool) -> PolyResult<Basic> {
+    if e.args().is_empty() {
+        return Ok(e.clone());
+    }
+    if let Some(found) = apart_of_floats(e, x, &|exact| apart_ext(exact, x, full, extension, gaussian))? {
+        return Ok(found);
+    }
     let commutative: bool = !crate::core::expr::is_false(e, crate::core::assumptions::Predicate::commutative);
-    if !e.args().is_empty() && !full && commutative {
+    if !full && commutative {
         if let Some(atoms) = extension_option(extension, gaussian)? {
             if let Some(found) = number_field_apart(e, x, &atoms)? {
                 return Ok(found);
@@ -627,6 +718,9 @@ pub fn apart_ext(e: &Basic, x: Option<&Basic>, full: bool, extension: &Extension
 pub fn apart(e: &Basic, x: Option<&Basic>, full: bool) -> PolyResult<Basic> {
     if e.args().is_empty() {
         return Ok(e.clone());
+    }
+    if let Some(found) = apart_of_floats(e, x, &|exact| apart(exact, x, full))? {
+        return Ok(found);
     }
     if crate::core::expr::is_false(e, crate::core::assumptions::Predicate::commutative) {
         return Err(PolyError::NotImplemented(
@@ -658,8 +752,7 @@ pub fn apart(e: &Basic, x: Option<&Basic>, full: bool) -> PolyResult<Basic> {
             "multivariate partial fraction decomposition".to_string(),
         ));
     }
-    let cancelled_polys =
-        || -> PolyResult<(Basic, Poly, Poly)> { Poly::new(&numer, &gens)?.cancel(&Poly::new(&denom, &gens)?) };
+    let cancelled_polys = || -> PolyResult<(Basic, Poly, Poly)> { over_domain(&numer, &denom, &gens) };
     let (common, p, q) = match cancelled_polys() {
         Ok(found) => found,
         Err(PolyError::Polys(PolysErrorKind::CoercionFailed, m)) => {

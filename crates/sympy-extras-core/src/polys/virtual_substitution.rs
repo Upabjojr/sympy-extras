@@ -76,6 +76,7 @@ fn coefficients(atom: &Basic, x: &Basic) -> PolyResult<Option<Vec<Basic>>> {
     }
     match crate::polys::polytools::Poly::new(&p, std::slice::from_ref(x)) {
         Ok(poly) => return Ok(Some(poly.all_coeffs()?)),
+        // a coefficient domain not ported to the native Poly (RR, ZZ_I): the coefficients as expressions
         Err(PolyError::Polys(PolysErrorKind::CoercionFailed, _)) | Err(PolyError::NotImplemented(_)) => {}
         Err(PolyError::Polys(..)) => return Ok(None),
         Err(e) => return Err(e),

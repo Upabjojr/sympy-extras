@@ -95,6 +95,19 @@ impl ExprMatrix {
         &self.entries[i * self.cols..(i + 1) * self.cols]
     }
 
+    /// The norm of order `ord` ([`crate::matrices::norms::norm`]):
+    /// Frobenius by default, `1`, `2`, `-2`, `oo` for a matrix (`norm`).
+    pub fn norm(&self, ord: &crate::matrices::norms::NormOrder) -> PolyResult<Basic> {
+        crate::matrices::norms::norm(self, ord)
+    }
+
+    /// The largest singular value over the smallest, `oo` for a singular
+    /// matrix ([`crate::matrices::norms::condition_number`])
+    /// (`condition_number`).
+    pub fn condition_number(&self) -> PolyResult<Basic> {
+        crate::matrices::norms::condition_number(self)
+    }
+
     /// The matrix with one entry changed (`with_entry`).
     pub fn with_entry(&self, i: usize, j: usize, value: Basic) -> ExprMatrix {
         let mut entries: Vec<Basic> = self.entries.clone();

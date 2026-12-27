@@ -232,7 +232,7 @@ fn univariate(f: &Poly) -> PolyResult<Vec<Rat>> {
     }
     let n: usize = f.degree(0)?.max(0) as usize;
     let mut dense: Vec<Rat> = vec![Rat::ZERO; n + 1];
-    for (m, c) in &f.rep.terms {
+    for (m, c) in &f.rep()?.terms {
         dense[n - m[0] as usize] = c.clone();
     }
     Ok(dense)
@@ -1017,8 +1017,8 @@ impl SamplePoint {
         Poly::new(poly, gens)
     }
 
-    fn terms(f: &Poly) -> Vec<(Monomial, Rat)> {
-        f.rep.terms.iter().map(|(m, c)| (m.clone(), c.clone())).collect()
+    fn terms(f: &Poly) -> PolyResult<Vec<(Monomial, Rat)>> {
+        Ok(f.rep()?.terms.iter().map(|(m, c)| (m.clone(), c.clone())).collect())
     }
 
     /// The exact sign of `poly` in `gens` at the point.
@@ -1035,7 +1035,7 @@ impl SamplePoint {
         let f: Poly = self.check(poly, gens, 0)?;
         match (&self.field, &self.theta) {
             (Some(field), Some(theta)) => {
-                let element = evaluate(&Self::terms(&f), &self.coords, field.as_ref(), false, &|c| {
+                let element = evaluate(&Self::terms(&f)?, &self.coords, field.as_ref(), false, &|c| {
                     field.from_rational(c)
                 });
                 if element.is_empty() {
@@ -1044,7 +1044,7 @@ impl SamplePoint {
                 sign_in_field(theta, &element[0])
             }
             _ => {
-                let value = evaluate(&Self::terms(&f), &self.rational_coords(), &QQ, false, &|c| c.clone());
+                let value = evaluate(&Self::terms(&f)?, &self.rational_coords(), &QQ, false, &|c| c.clone());
                 Ok(value.first().map(rat_sign).unwrap_or(0))
             }
         }
@@ -1065,7 +1065,7 @@ impl SamplePoint {
         }
         let result: Specialization = match (&self.field, &self.theta) {
             (Some(field), Some(theta)) => {
-                let dense = evaluate(&Self::terms(&f), &self.coords, field.as_ref(), true, &|c| {
+                let dense = evaluate(&Self::terms(&f)?, &self.coords, field.as_ref(), true, &|c| {
                     field.from_rational(c)
                 });
                 if dense.is_empty() {
@@ -1094,7 +1094,7 @@ impl SamplePoint {
                 }
             }
             _ => {
-                let rational = evaluate(&Self::terms(&f), &self.rational_coords(), &QQ, true, &|c| c.clone());
+                let rational = evaluate(&Self::terms(&f)?, &self.rational_coords(), &QQ, true, &|c| c.clone());
                 if rational.is_empty() {
                     Specialization {
                         degree: -1,

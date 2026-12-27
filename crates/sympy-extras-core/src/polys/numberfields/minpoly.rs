@@ -6,10 +6,16 @@
 //! `Res_y(m(y), x**d - y**n)`; the factor vanishing at the number is chosen
 //! numerically, the precision doubled until one factor is far smaller than
 //! the others. The atoms: the rationals, `I`, the golden ratio, the
-//! tribonacci constant, and `cos`, `sin`, `tan`, `exp(I*pi*c)` at rational
-//! multiples `c` of `pi`; the root objects (`CRootOf`, `IndexedRoot`) have
-//! their irreducible polynomial. Only numbers (no `AlgebraicNumber` in the
-//! core).
+//! tribonacci constant, and `cos`, `sin`, `tan`, their reciprocals `sec`,
+//! `csc`, `cot` (reversed polynomials), `exp(I*pi*c)` at rational multiples
+//! `c` of `pi`; the root objects (`CRootOf`, `IndexedRoot`) have their
+//! irreducible polynomial. Only numbers.
+//!
+//! A sum, product or power built from these angles, `I`, the golden ratio
+//! and square roots of rationals lies in a cyclotomic field, where it is
+//! computed exactly and its minimal polynomial is the square-free part of
+//! its characteristic polynomial ([`super::cyclotomic`]): much faster than
+//! the composition on sums of several angles.
 
 // PORTED FROM SYMPY: sympy/polys/numberfields/minpoly.py (_minpoly_tan and
 // the composition by resultants) (SymPy 1.14), through sympy_extras; BSD
@@ -90,6 +96,13 @@ fn minpoly(e: &Basic) -> PolyResult<Vec<Int>> {
     if let Some(found) = root_object(e)? {
         return Ok(found);
     }
+    if matches!(e.head(), Head::Add | Head::Mul | Head::Pow) {
+        // a sum, product or power of angles: exactly in a cyclotomic field,
+        // much faster than composing resultants (sympy/sympy#31643)
+        if let Some(found) = super::cyclotomic::cyclotomic_minimal_polynomial(e)? {
+            return Ok(found);
+        }
+    }
     match e.head() {
         Head::AlgebraicNumber => return minpoly(&crate::core::algebraic_number::as_expr(e, None)?),
         Head::ImaginaryUnit => return Ok(ints(&[1, 0, 1])),
@@ -99,6 +112,9 @@ fn minpoly(e: &Basic) -> PolyResult<Vec<Int>> {
         Head::Mul => return fold(e.args(), false),
         Head::Pow => return power(e),
         _ => {}
+    }
+    if e.is_function(Function::Sec) || e.is_function(Function::Csc) || e.is_function(Function::Cot) {
+        return reciprocal_trigonometric(e);
     }
     if e.is_function(Function::Cos) {
         let (p, q) = rational_multiple(e, &e.args()[0], false)?;
@@ -128,6 +144,36 @@ fn minpoly(e: &Basic) -> PolyResult<Vec<Int>> {
         return choose_factor(&f, e);
     }
     Err(not_algebraic(e))
+}
+
+/// `sec`, `csc` and `cot` at a rational multiple of pi: the reversed minimal
+/// polynomial of `cos`, `sin` or `tan` there (that of `1/a` is the reversal
+/// of that of `a`), sympy/sympy#31643 (`_reciprocal_trigonometric`).
+fn reciprocal_trigonometric(e: &Basic) -> PolyResult<Vec<Int>> {
+    let argument: &Basic = &e.args()[0];
+    let (p, q) = rational_multiple(e, argument, false)?;
+    let function: Function = if e.is_function(Function::Cot) {
+        // (the fractional part of p/q is 1/2)
+        if q == Int::from(2u8) && !(&p % Int::from(2u8)).is_zero() {
+            // cot(pi/2 + k pi) = 0, where tan has a pole
+            return Ok(ints(&[1, 0]));
+        }
+        Function::Tan
+    } else if e.is_function(Function::Sec) {
+        Function::Cos
+    } else {
+        Function::Sin
+    };
+    let reciprocal: Basic = Basic::new(Head::Function(function), vec![argument.clone()]);
+    let mut m: Vec<Int> = normalised(&minpoly(&reciprocal)?);
+    if is_linear_x(&m) {
+        return Err(zero_division(&format!("{} is zero", reciprocal)));
+    }
+    m.reverse();
+    while m.first().is_some_and(|c| c.is_zero()) {
+        m.remove(0);
+    }
+    Ok(m)
 }
 
 /// The minimal polynomial of a root object (the native `CRootOf`, an

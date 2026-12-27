@@ -855,7 +855,14 @@ fn native_factors(field: &Field, f: &[Elem]) -> PolyResult<Vec<(Dense, usize)>> 
     let x: Basic = rx();
     let together: Basic = crate::polys::rationaltools::together(&field.expression(f, &x)?, false, true)?;
     let (numerator, _) = crate::core::expr::as_numer_denom(&together)?;
-    let factors = match Poly::new(&numerator, std::slice::from_ref(&x)).and_then(|p| p.factor_list()) {
+    let factored = Poly::new(&numerator, std::slice::from_ref(&x)).and_then(|p| {
+        if p.is_ex() {
+            // (no irreducible factors over EX)
+            return Err(not_implemented("no factorisation over EX".to_string()));
+        }
+        p.factor_list()
+    });
+    let factors = match factored {
         Ok((_, factors)) => factors,
         Err(PolyError::Polys(_, message)) => return Err(not_implemented(message)),
         Err(e) => return Err(e),

@@ -91,6 +91,16 @@ pub(crate) fn printable(ob: &Obj<'_>) -> PyResult<Printable> {
             ))
         }
         // (an element of a sparse ring prints as its expression)
+        "SparseFracElement" => {
+            // the numerator over the denominator, an element of a ring without one
+            let numerator: Basic = from_python(&ob.getattr("numer")?.call_method0("to_expr")?)?;
+            let denominator: Basic = from_python(&ob.getattr("denom")?.call_method0("to_expr")?)?;
+            if denominator == Basic::one() {
+                return Ok(Printable::Node(numerator));
+            }
+            let inverse: Basic = rc::power::pow(&denominator, &Basic::negative_one()).map_err(err)?;
+            Ok(Printable::Node(rc::mul::mul(&[numerator, inverse]).map_err(err)?))
+        }
         "PolyElement" => Ok(Printable::Node(from_python(&ob.call_method0("to_expr")?)?)),
         _ => Ok(Printable::Node(from_python(ob)?)),
     }

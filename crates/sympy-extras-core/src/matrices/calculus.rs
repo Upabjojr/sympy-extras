@@ -40,14 +40,23 @@ pub fn gradient(f: &Basic, variables: &[Basic]) -> PolyResult<ExprMatrix> {
     ))
 }
 
-/// The Hessian, bordered by the gradients of the constraints (`hessian`).
+/// The Hessian, bordered by the gradients of the constraints (`hessian`). The
+/// matrix is symmetric: each mixed partial derivative is computed once, `f`
+/// differentiated by the earlier variable first (as SymPy's `hessian` does).
 pub fn hessian(f: &Basic, variables: &[Basic], constraints: &[Basic]) -> PolyResult<ExprMatrix> {
     let n: usize = variables.len();
     let first: Vec<Basic> = variables.iter().map(|v| diff(f, v)).collect::<PolyResult<_>>()?;
-    let h: Vec<Vec<Basic>> = first
-        .iter()
-        .map(|d| variables.iter().map(|v| diff(d, v)).collect::<PolyResult<_>>())
-        .collect::<PolyResult<_>>()?;
+    // the mixed partial derivatives commute: only the upper triangle is
+    // differentiated, which halves the work on large expressions
+    // (sympy/sympy#30186)
+    let mut h: Vec<Vec<Basic>> = vec![vec![int(0); n]; n];
+    for i in 0..n {
+        for j in i..n {
+            let second: Basic = diff(&first[i], &variables[j])?;
+            h[j][i] = second.clone();
+            h[i][j] = second;
+        }
+    }
     if constraints.is_empty() {
         return ExprMatrix::new(n, n, h.into_iter().flatten().collect());
     }
