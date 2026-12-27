@@ -6019,10 +6019,138 @@ def _quadrature(f: Expr, x: Symbol, a: Expr, b: Expr, inside: Sequence[Expr] = (
 
 def _quadrature_at_rest(f: Expr, x: Symbol, a: Expr, b: Expr, inside: Sequence[Expr],
                         integrable: bool) -> Optional[complex]:
+    """:func:`_quadrature_of_pieces`, tried again with the kinks of the
+    integrand which :func:`_numeric_kinks` finds as further nodes when
+    it is not trusted over a finite real range (the bug: ``sqrt(2 +
+    2*sin(x))`` over ``(0, 2*pi)``, whose kink at ``3*pi/2`` no caller
+    passed, was not trusted, so that its value ``8`` was not checked and
+    the integral stayed unevaluated, sympy/sympy#5677). A node is only a
+    point where the range is cut: one which is not a kink changes
+    nothing but the work."""
+    found = _quadrature_of_pieces(f, x, a, b, inside, integrable, ())
+    if found is not None or not _real_bounds(a, b):
+        return found
+    lo, hi = _mpf(a), _mpf(b)
+    if lo is None or hi is None or not (mpmath.isfinite(lo) and mpmath.isfinite(hi)) or lo == hi:
+        return None
+    known = [p for p in (_mpf(q) for q in inside if q.is_real is True and not q.free_symbols) if p is not None]
+    extra = [k for k in _numeric_kinks(f, x, min(lo, hi), max(lo, hi))
+             if not any(abs(k - p) <= mpmath.mpf('1e-12') * (1 + abs(p)) for p in known)]
+    if not extra:
+        return None
+    return _quadrature_of_pieces(f, x, a, b, inside, integrable, extra)
+
+
+#: the points of the grid on which :func:`_numeric_kinks` looks for the
+#: zeros of an argument, the most arguments it looks at and the most
+#: minima of the modulus of one which it refines
+_KINK_GRID: Final = 96
+_KINK_ARGUMENTS: Final = 6
+_KINK_MINIMA: Final = 16
+
+
+def _numeric_kinks(f: Expr, x: Symbol, lo: mpmath.mpf, hi: mpmath.mpf) -> list[mpmath.mpf]:
+    """The points of ``(lo, hi)`` (finite, ``lo < hi``) where an argument
+    of ``Abs``, ``sign``, ``Heaviside`` or ``log``, or the base of a power
+    whose exponent is not an integer, vanishes, found numerically: the
+    sign changes of a real argument on a grid, refined by bisection, and
+    the local minima of its modulus on the grid, refined by a golden
+    section search and kept when the modulus is negligible there (a
+    double zero, ``1 + sin(x)`` at ``3*pi/2``, changes no sign). Only
+    nodes of a subdivision come out of here, never a value: a point which
+    is not quite a zero (or a zero which is missed) costs work, not
+    correctness."""
+    arguments: list[Expr] = []
+    for node in preorder_traversal(f):
+        argument: Optional[Expr] = None
+        if isinstance(node, Pow):
+            if node.base.has(x) and node.exp.is_integer is not True:
+                argument = node.base
+        elif isinstance(node, (Abs, Sign, Heaviside, Log)) and isinstance(node.args[0], Expr):
+            argument = node.args[0]
+        if argument is not None and argument.has(x) and argument not in arguments:
+            arguments.append(argument)
+    found: list[mpmath.mpf] = []
+    with working_digits(30):
+        for u in arguments[:_KINK_ARGUMENTS]:
+            try:
+                g = _numeric_function(u, x)
+            except (ValueError, TypeError, ZeroDivisionError, OverflowError):
+                continue
+
+            def value(t: mpmath.mpf) -> Optional[mpmath.mpc]:
+                try:
+                    v = mpmath.mpc(g(mpmath.mpc(t)))
+                except (ValueError, TypeError, ZeroDivisionError, OverflowError, NotImplementedError,
+                        mpmath.libmp.NoConvergence):
+                    return None
+                return v if mpmath.isfinite(v) else None
+            grid = [lo + (hi - lo) * k / (_KINK_GRID + 1) for k in range(_KINK_GRID + 2)]
+            values = [value(t) for t in grid]
+            moduli = [abs(v) for v in values if v is not None]
+            if not moduli:
+                continue
+            scale = max(moduli)
+            if scale == 0:
+                continue
+            for i in range(len(grid) - 1):
+                v, w = values[i], values[i + 1]
+                if v is None or w is None or abs(mpmath.im(v)) > scale * mpmath.mpf('1e-25') \
+                        or abs(mpmath.im(w)) > scale * mpmath.mpf('1e-25'):
+                    continue
+                if mpmath.re(v) == 0:
+                    found.append(grid[i])
+                elif mpmath.re(v) * mpmath.re(w) < 0:
+                    # (a sign change: bisection, to the precision of the work)
+                    left, right, sign = grid[i], grid[i + 1], mpmath.sign(mpmath.re(v))
+                    for _ in range(100):
+                        middle = (left + right) / 2
+                        m = value(middle)
+                        if m is None:
+                            break
+                        if mpmath.sign(mpmath.re(m)) == sign:
+                            left = middle
+                        else:
+                            right = middle
+                    found.append((left + right) / 2)
+            ratio = (mpmath.sqrt(5) - 1) / 2
+            minima = 0
+            for i in range(1, len(grid) - 1):
+                previous, here, following = values[i - 1], values[i], values[i + 1]
+                if previous is None or here is None or following is None or here == 0 \
+                        or not (abs(here) <= abs(previous) and abs(here) <= abs(following)):
+                    continue
+                minima += 1
+                if minima > _KINK_MINIMA:
+                    break
+                # (a local minimum of the modulus: a golden section search)
+                left, right = grid[i - 1], grid[i + 1]
+                for _ in range(150):
+                    c, d = right - ratio * (right - left), left + ratio * (right - left)
+                    vc, vd = value(c), value(d)
+                    if vc is None or vd is None:
+                        break
+                    if abs(vc) < abs(vd):
+                        right = d
+                    else:
+                        left = c
+                point = (left + right) / 2
+                least = value(point)
+                if least is not None and abs(least) <= scale * mpmath.mpf('1e-12'):
+                    found.append(point)
+    kinks: list[mpmath.mpf] = []
+    for k in sorted(found):
+        if lo < k < hi and not any(abs(k - p) <= mpmath.mpf('1e-12') * (1 + abs(p)) for p in kinks):
+            kinks.append(k)
+    return kinks
+
+
+def _quadrature_of_pieces(f: Expr, x: Symbol, a: Expr, b: Expr, inside: Sequence[Expr],
+                          integrable: bool, extra: Sequence[mpmath.mpf]) -> Optional[complex]:
     """``Integral(f, (x, a, b))`` by mpmath's quadrature, trusted only when
     two rules agree; a complex bound means the straight segment from
     ``a`` to ``b``, parametrised by ``x = a + (b - a) t``. The numeric
-    points ``inside`` a real range (singularities, kinks) are
+    points ``inside`` a real range (singularities, kinks) and the numbers ``extra`` are
     nodes of the subdivision. ``None`` for an infinite value, which checks
     nothing (the bug: ``log(Abs(x - 1/2))`` over ``(0, 1)`` came out as
     ``-oo``, the midpoint of the rules at the singularity). With
@@ -6070,6 +6198,9 @@ def _quadrature_at_rest(f: Expr, x: Symbol, a: Expr, b: Expr, inside: Sequence[E
             node = _mpf(p)
             if node is not None and min(lo, hi) < node < max(lo, hi) and node not in nodes:
                 nodes.append(node)
+    for node in extra:
+        if min(lo, hi) < node < max(lo, hi) and node not in nodes:
+            nodes.append(node)
     if lo == mpmath.mpf('-inf') and hi == mpmath.mpf('inf'):
         # (the bug: the points were left out on the whole line alone, and
         # 1/sqrt(t*(t**2 + a)) at a = -2 was not resolved at -sqrt(2) and
