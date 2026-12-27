@@ -1181,3 +1181,154 @@ pub fn trigonometric_antiderivative(f: &Basic, x: &Basic) -> OptR {
     let found: Basic = simpler(&found)?;
     Ok(if verified(&found, f, x)? { Some(found) } else { None })
 }
+
+// ---------------------------------------------------------------------
+// sin(u)**n*cos(u)**m with symbolic integer exponents
+
+/// `f = C*sin(u)**n*cos(u)**m` with `C` free of `x` (the tuple of
+/// `_symbolic_sin_cos`).
+struct SymbolicSinCos {
+    coefficient: Basic,
+    argument: Basic,
+    n: Basic,
+    m: Basic,
+}
+
+/// `(C, u, n, m)` with `f = C*sin(u)**n*cos(u)**m`, `C` free of `x`, `u`
+/// linear in `x`, `n` and `m` integers, one of them at least not a number and
+/// none an odd number; `None` otherwise (`_symbolic_sin_cos`).
+fn symbolic_sin_cos(f: &Basic, x: &Basic) -> PolyResult<Option<SymbolicSinCos>> {
+    let mut coefficient: Basic = int(1);
+    let (mut n, mut m): (Basic, Basic) = (int(0), int(0));
+    let mut argument: Option<Basic> = None;
+    for factor in factors_of(f) {
+        if !factor.free_symbols().contains(x) {
+            coefficient = m2(&coefficient, &factor)?;
+            continue;
+        }
+        let (base, exponent) = crate::core::expr::as_base_exp(&factor)?;
+        let sine: bool = match func(&base) {
+            Some(F::Sin) => true,
+            Some(F::Cos) => false,
+            _ => return Ok(None),
+        };
+        if exponent.free_symbols().contains(x) || is(&exponent, Predicate::integer) != Some(true) {
+            return Ok(None);
+        }
+        let inner: Basic = base.args()[0].clone();
+        if argument.as_ref().is_some_and(|u| *u != inner) {
+            return Ok(None);
+        }
+        argument = Some(inner);
+        if sine {
+            n = a2(&n, &exponent)?;
+        } else {
+            m = a2(&m, &exponent)?;
+        }
+    }
+    let number = crate::core::assumptions::is_number;
+    let Some(argument) = argument else {
+        return Ok(None);
+    };
+    if number(&n) && number(&m) {
+        return Ok(None);
+    }
+    if [&n, &m]
+        .into_iter()
+        .any(|e| number(e) && is(e, Predicate::odd) == Some(true))
+    {
+        // (an odd number of sines or cosines: v = cos(u) or v = sin(u) leaves a
+        // polynomial times v**m, elementary, which the other methods find)
+        return Ok(None);
+    }
+    let slope: Basic = crate::core::function::derivative(&argument, x)?;
+    if slope.has(x) || is(&slope, Predicate::zero) != Some(false) {
+        return Ok(None);
+    }
+    Ok(Some(SymbolicSinCos {
+        coefficient,
+        argument,
+        n,
+        m,
+    }))
+}
+
+/// An antiderivative of `C*sin(u)**n*cos(u)**m`, `u = a*x + b`, for integers
+/// `n`, `m` of which one at least is symbolic (sympy/sympy#29836); `None` for
+/// another integrand (`symbolic_sin_cos_antiderivative`).
+///
+/// With `s = sin(u)`, `c = cos(u)`, `F_s = s**(n + 1)*c**(m + 1)*(c**2)**(-(m +
+/// 1)/2)/(n + 1)*2F1((1 - m)/2, (n + 1)/2; (n + 3)/2; s**2)` is an
+/// antiderivative in `u` for every complex `u` off the cuts of its functions:
+/// term by term, `d/ds[s**(n + 1)*2F1(a, b; b + 1; s**2)/(n + 1)] = s**n*(1 -
+/// s**2)**(-a)` (`b = (n + 1)/2`), so `F_s/(c**(m + 1)*(c**2)**(-(m + 1)/2))`
+/// has the derivative `s**n*c*(c**2)**((m - 1)/2)`, and the factor `c**(m +
+/// 1)*(c**2)**(-(m + 1)/2)`, a number of modulus 1 which is `1` for an odd
+/// `m`, is locally constant (`2*log(c) - log(c**2)` is), and makes it
+/// `s**n*c**m`. The form fails at `n = -1, -3, ...` (a pole of `1/(n + 1)` or
+/// a third parameter of `2F1` which is not positive): there the same form with
+/// `sin` and `cos` exchanged (`u -> pi/2 - u`) holds, unless `m` is a negative
+/// odd integer too. When both are, `n = -2k - 1`, `m = -2l - 1`, `t = tan(u)`
+/// gives `s**n*c**m du = t**n*(1 + t**2)**(k + l) dt` exactly (integer powers
+/// only), whose antiderivative is the finite sum `sum_j binomial(k + l,
+/// j)*t**(n + 2j + 1)/(n + 2j + 1)`, the term `j = k` being `binomial(k + l,
+/// k)*log(t)`.
+///
+/// The cases are written with `n < 0` and `Mod(n, 2) = 1`: an infinite family
+/// of isolated values, the general form first in the order of the conditions.
+/// An odd number of sines or cosines is left to the substitution `v = cos(u)`
+/// or `v = sin(u)`, which gives an elementary form.
+pub fn symbolic_sin_cos_antiderivative(f: &Basic, x: &Basic) -> OptR {
+    use crate::core::logic::{and_, true_};
+    use crate::core::relational::{eq, lt};
+    use crate::functions::special::hyper::hyper;
+    let Some(found) = symbolic_sin_cos(f, x)? else {
+        return Ok(None);
+    };
+    let (big_c, u, n, m) = (&found.coefficient, &found.argument, &found.n, &found.m);
+    let (s, c) = (f1(F::Sin, u)?, f1(F::Cos, u)?);
+    let half: Basic = ratio(1, 2);
+    let (n1, m1) = (a2(n, &int(1))?, a2(m, &int(1))?);
+    // sin(u)**p1*cos(u)**q1*(second**2)**(-e1*half)*hyper([(1 - e)*half, d1*half], [(d + 3)*half], first**2)/d1
+    let form = |product: Basic, first: &Basic, second: &Basic, d: &Basic, e: &Basic| -> R {
+        let (d1, e1) = (a2(d, &int(1))?, a2(e, &int(1))?);
+        let power: Basic = pw(&pi_(second, 2)?, &m2(&neg(&e1)?, &half)?)?;
+        let series: Basic = hyper(
+            &[m2(&s2(&int(1), e)?, &half)?, m2(&d1, &half)?],
+            &[m2(&a2(d, &int(3))?, &half)?],
+            &pi_(first, 2)?,
+        )?;
+        d2(&m2(&m2(&product, &power)?, &series)?, &d1)
+    };
+    let f_sin: Basic = form(m2(&pw(&s, &n1)?, &pw(&c, &m1)?)?, &s, &c, n, m)?;
+    let f_cos: Basic = form(m2(&neg(&pw(&c, &m1)?)?, &pw(&s, &n1)?)?, &c, &s, m, n)?;
+    let k: Basic = m2(&neg(&n1)?, &half)?;
+    let total: Basic = m2(&neg(&a2(&a2(n, m)?, &int(2))?)?, &half)?;
+    let j: Basic = crate::core::symbol::Dummy::new("j", &[(Predicate::integer, true)]).0;
+    let t: Basic = f1(F::Tan, u)?;
+    let e: Basic = a2(&a2(n, &m2(&int(2), &j)?)?, &int(1))?;
+    let binomial = crate::functions::combinatorial::factorials::binomial;
+    let term: Basic = d2(&m2(&binomial(&total, &j)?, &pw(&t, &e)?)?, &e)?;
+    // (the node Sum(term, (j, lower, upper)), not evaluated)
+    let sum = |lower: Basic, upper: Basic| -> Basic {
+        let limits: Basic = crate::core::function::tuple(vec![j.clone(), lower, upper]);
+        Basic::new(Head::Sum, vec![term.clone(), limits])
+    };
+    let f_tan: Basic = a2(
+        &a2(&sum(int(0), s2(&k, &int(1))?), &m2(&binomial(&total, &k)?, &log(&t)?)?)?,
+        &sum(a2(&k, &int(1))?, total.clone()),
+    )?;
+    let negative_odd = |e: &Basic| -> R {
+        let parity: Basic = crate::core::modulo::modulo(e, &int(2))?;
+        Ok(and_(&[lt(e, &int(0))?, eq(&parity, &int(1))?]))
+    };
+    let (n_odd, m_odd) = (negative_odd(n)?, negative_odd(m)?);
+    let slope: Basic = crate::core::function::derivative(u, x)?;
+    let over = |value: &Basic| -> R { d2(&m2(big_c, value)?, &slope) };
+    crate::functions::elementary::piecewise::piecewise(&[
+        (over(&f_tan)?, and_(&[n_odd.clone(), m_odd])),
+        (over(&f_cos)?, n_odd),
+        (over(&f_sin)?, true_()),
+    ])
+    .map(Some)
+}

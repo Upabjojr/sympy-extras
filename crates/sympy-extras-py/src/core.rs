@@ -5658,9 +5658,13 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 other => return Err(pyo3::exceptions::PyValueError::new_err(format!("unknown op {}", other))),
             }
         }
-        "trigonometric" => sympy_extras_core::integrals::trigonometric::trigonometric_antiderivative(&a[0], &a[1])
-            .map_err(e)?
-            .unwrap_or_else(|| sympy_extras_core::core::symbol::Symbol::new("NONE", &[]).0),
+        // (f, x) -> trigonometric_antiderivative; (f, x, symbolic) -> symbolic_sin_cos_antiderivative; F or NONE
+        "trigonometric" => match a.get(2) {
+            None => sympy_extras_core::integrals::trigonometric::trigonometric_antiderivative(&a[0], &a[1]),
+            Some(_) => sympy_extras_core::integrals::trigonometric::symbolic_sin_cos_antiderivative(&a[0], &a[1]),
+        }
+        .map_err(e)?
+        .unwrap_or_else(|| sympy_extras_core::core::symbol::Symbol::new("NONE", &[]).0),
         "exponential" => {
             // route, f, x, Tuple(assumptions) -> F or NONE
             use sympy_extras_core::integrals::exponential as ex;
@@ -9459,6 +9463,8 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 "indefinite" => pair(mj::meijerint_indefinite(&a[1], &a[2]).map_err(e)?),
                 "definite" => pair(mj::meijerint_definite(&a[1], &a[2], &a[3], &a[4]).map_err(e)?),
                 "inversion" => pair(mj::meijerint_inversion(&a[1], &a[2], &a[3]).map_err(e)?),
+                // (off_the_circles, F, x, point): the point of the checks, no parameters
+                "off_the_circles" => mj::off_the_circles(&a[1], &a[2], &a[3], &[]).map_err(e)?,
                 "antiderivative" => mj::meijer_antiderivative(&a[1], &a[2]).map_err(e)?.unwrap_or_else(none),
                 _ => match mj::rewrite_single(&a[1], &a[2], a[3].to_string() == "True").map_err(e)? {
                     None => none(),

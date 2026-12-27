@@ -329,6 +329,14 @@ pub enum Kind {
         alternatives: Vec<RuleRef>,
     },
     DontKnow,
+    /// integrate(R(x), x) for a rational function `R`, by Hermite's reduction
+    /// and the Lazard–Rioboo–Trager logarithmic part
+    /// (`risch.rationaltools.ratint`): the fallback of the substitutions which
+    /// lead to a rational integrand the partial fractions do not finish
+    /// (Chebyshev's third case).
+    RationalFunction {
+        antiderivative: Basic,
+    },
     Derivative,
     Rewrite {
         rewritten: Basic,
@@ -362,6 +370,16 @@ pub enum Kind {
         a: Basic,
         b: Basic,
         c: Basic,
+    },
+    /// integrate(1/(a + b*x + c*x**2)**n, x), n > 1, by the reduction I_n =
+    /// (2*c*x + b)/((n - 1)*D*Q**(n - 1)) + 2*c*(2*n - 3)/((n - 1)*D)*I_(n -
+    /// 1), D = 4*a*c - b**2 nonzero.
+    ReciprocalQuadraticPower {
+        a: Basic,
+        b: Basic,
+        c: Basic,
+        n: i64,
+        substep: RuleRef,
     },
     Jacobi {
         n: Basic,
@@ -485,6 +503,7 @@ impl Rule {
             Kind::SqrtQuadratic { .. } => "SqrtQuadraticRule",
             Kind::Alternative { .. } => "AlternativeRule",
             Kind::DontKnow => "DontKnowRule",
+            Kind::RationalFunction { .. } => "RationalFunctionRule",
             Kind::Derivative => "DerivativeRule",
             Kind::Rewrite { .. } => "RewriteRule",
             Kind::CompleteSquare { .. } => "CompleteSquareRule",
@@ -493,6 +512,7 @@ impl Rule {
             Kind::DiracDelta { .. } => "DiracDeltaRule",
             Kind::TrigSubstitution { .. } => "TrigSubstitutionRule",
             Kind::Arctan { .. } => "ArctanRule",
+            Kind::ReciprocalQuadraticPower { .. } => "ReciprocalQuadraticPowerRule",
             Kind::Jacobi { .. } => "JacobiRule",
             Kind::Gegenbauer { .. } => "GegenbauerRule",
             Kind::ChebyshevT { .. } => "ChebyshevTRule",
@@ -525,6 +545,7 @@ impl Rule {
             | Kind::Rewrite { substep, .. }
             | Kind::CompleteSquare { substep, .. }
             | Kind::Heaviside { substep, .. }
+            | Kind::ReciprocalQuadraticPower { substep, .. }
             | Kind::TrigSubstitution { substep, .. } => vec![substep.clone()],
             Kind::Add { substeps } => substeps.clone(),
             Kind::Parts {
@@ -637,6 +658,7 @@ impl Rule {
             }
             Kind::Alternative { alternatives } => alternatives[0].eval(),
             Kind::DontKnow => crate::integrals::integral::integral(&self.integrand, x, None),
+            Kind::RationalFunction { antiderivative } => Ok(antiderivative.clone()),
             Kind::Derivative => derivative_eval(&self.integrand, x),
             Kind::Rewrite { substep, .. } | Kind::CompleteSquare { substep, .. } => substep.eval(),
             Kind::Piecewise { subfunctions } => {
@@ -671,6 +693,15 @@ impl Rule {
             Kind::Arctan { a, b, c } => {
                 let r: Basic = sqrt(&d2(c, b)?)?;
                 m2(&d2(&d2(a, b)?, &r)?, &f1(Function::Atan, &d2(x, &r)?)?)
+            }
+            Kind::ReciprocalQuadraticPower { a, b, c, n, substep } => {
+                let d: Basic = s2(&m2(&m2(&int(4), a)?, c)?, &p2(b, &int(2))?)?;
+                let quadratic: Basic = a2(&a2(a, &m2(b, x)?)?, &m2(c, &p2(x, &int(2))?)?)?;
+                let scale: Basic = m2(&int(n - 1), &d)?;
+                let two_c: Basic = m2(&int(2), c)?;
+                let first: Basic = d2(&a2(&m2(&two_c, x)?, b)?, &m2(&scale, &p2(&quadratic, &int(n - 1))?)?)?;
+                let factor: Basic = d2(&m2(&two_c, &int(2 * n - 3))?, &scale)?;
+                a2(&first, &m2(&factor, &substep.eval()?)?)
             }
             Kind::Jacobi { n, a, b } => {
                 let nab: Basic = a2(&a2(n, a)?, b)?;
@@ -1478,6 +1509,14 @@ pub fn find_substitutions(integrand: &Basic, symbol: &Basic, u_var: &Basic) -> P
                             .filter(|t| t.is_pow()),
                     );
                 }
+            } else if term.args()[0].is_add() && !is_integer_node(&term.args()[1]) {
+                // a radical of a sum: the inner functions of its terms
+                // (sympy/sympy#31029: u = log(x) in 1/(x*sqrt(1 - log(x)**2)))
+                r.extend(
+                    possible_subterms(&term.args()[0], symbol)?
+                        .into_iter()
+                        .filter(|t| !(t.is_add() || t.is_mul() || t.is_number_node())),
+                );
             }
             return Ok(r);
         }
@@ -2454,6 +2493,74 @@ fn rational_parts(integrand: &Basic, symbol: &Basic) -> PolyResult<Option<(Vec<B
     Ok(Some((num, den)))
 }
 
+/// `1/(a + b*x + c*x**2)**n` for an integer `n > 1` by the reduction formula,
+/// with the case `4*a*c = b**2` (a square: a power of a linear function) apart
+/// (the substitution of the partial fractions of sympy/sympy#30438 meets
+/// `1/(u**2 - a)**2`) (`_reciprocal_quadratic_power_rule`).
+fn reciprocal_quadratic_power_rule(integral: &IntegralInfo, solver: &mut IntegralSolver) -> Found {
+    let (integrand, x) = (&integral.integrand, &integral.symbol);
+    if !integrand.is_pow() {
+        return Ok(None);
+    }
+    let base: &Basic = &integrand.args()[0];
+    let Some(n) = int_value(&integrand.args()[1]).filter(|e| *e < -1).map(|e| -e) else {
+        return Ok(None);
+    };
+    let Some((a, b, c)) = quadratic(base, x)? else {
+        return Ok(None);
+    };
+    let lower: RuleRef = solver.steps(&p2(base, &int(1 - n))?, x)?;
+    if lower.contains_dont_know() {
+        return Ok(None);
+    }
+    let step: RuleRef = rule(
+        integrand,
+        x,
+        Kind::ReciprocalQuadraticPower {
+            a: a.clone(),
+            b: b.clone(),
+            c: c.clone(),
+            n,
+            substep: lower,
+        },
+    );
+    let mut pieces: Vec<(RuleRef, Basic)> = Vec::new();
+    if is(&c, Predicate::zero) != Some(false) {
+        // (c = 0: a power of a linear function, where the formula divides
+        // by zero)
+        let rewritten: Basic = p2(&a2(&a, &m2(&b, x)?)?, &int(-n))?;
+        let substep: RuleRef = solver.steps(&rewritten, x)?;
+        if substep.contains_dont_know() {
+            return Ok(None);
+        }
+        pieces.push((
+            rule(integrand, x, Kind::Rewrite { rewritten, substep }),
+            eq(&c, &int(0))?,
+        ));
+    }
+    let generic: Basic = ne(&s2(&m2(&m2(&int(4), &a)?, &c)?, &p2(&b, &int(2))?)?, &int(0))?;
+    let always_generic: bool = is_true_node(&generic);
+    if always_generic && pieces.is_empty() {
+        return Ok(Some(step));
+    }
+    pieces.push((step, generic));
+    if !always_generic {
+        let shifted: Basic = a2(x, &d2(&b, &m2(&int(2), &c)?)?)?;
+        let rewritten: Basic = d2(&p2(&shifted, &int(-2 * n))?, &p2(&c, &int(n))?)?;
+        let substep: RuleRef = solver.steps(&rewritten, x)?;
+        if substep.contains_dont_know() {
+            return Ok(None);
+        }
+        pieces.push((rule(integrand, x, Kind::Rewrite { rewritten, substep }), true_()));
+    }
+    Ok(Some(rule(integrand, x, Kind::Piecewise { subfunctions: pieces })))
+}
+
+/// SymPy's rule for a linear or constant numerator over a quadratic
+/// denominator, with the case where its leading coefficient, a parameter, is
+/// zero: `A*x/(a*x**2 + b*x + c)` at `a = 0` is `A*x/(b*x + c)`, not the `nan`
+/// of the generic antiderivative (sympy/sympy#30443)
+/// (`_quadratic_denom_rule`).
 fn quadratic_denom_rule(integral: &IntegralInfo, solver: &mut IntegralSolver) -> Found {
     let (integrand, symbol) = (&integral.integrand, &integral.symbol);
     let Some((num, den)) = rational_parts(integrand, symbol)? else {
@@ -2462,6 +2569,32 @@ fn quadratic_denom_rule(integral: &IntegralInfo, solver: &mut IntegralSolver) ->
     if num.len() > 2 || den.len() != 3 {
         return Ok(None);
     }
+    let Some(generic) = quadratic_denom_generic(integrand, symbol, &num, &den, solver)? else {
+        return Ok(None);
+    };
+    let lead: &Basic = &den[2];
+    if is(lead, Predicate::zero) == Some(false) || lead.free_symbols().is_empty() {
+        return Ok(Some(generic));
+    }
+    let numerator: Basic = polynomial(&num, symbol)?;
+    let linear_part: Basic = a2(&m2(&den[1], symbol)?, &den[0])?;
+    let degenerate: RuleRef = solver.steps(&d2(&numerator, &linear_part)?, symbol)?;
+    Ok(Some(add_degenerate_step(
+        &ne(lead, &int(0))?,
+        generic,
+        Some(degenerate),
+    )))
+}
+
+/// [`quadratic_denom_rule`] for a nonzero leading coefficient
+/// (`_quadratic_denom_generic`).
+fn quadratic_denom_generic(
+    integrand: &Basic,
+    symbol: &Basic,
+    num: &[Basic],
+    den: &[Basic],
+    solver: &mut IntegralSolver,
+) -> Found {
     if num.len() == 1 && den[1] == Basic::zero() {
         let (a, b, c) = (num[0].clone(), den[2].clone(), den[0].clone());
         let x_2: Basic = p2(symbol, &int(-2))?;
@@ -2732,6 +2865,266 @@ fn sqrt_linear(integral: &IntegralInfo, solver: &mut IntegralSolver) -> Found {
 
 fn sqrt_linear_rule(integral: &IntegralInfo, solver: &mut IntegralSolver) -> Found {
     sqrt_linear(integral, solver)
+}
+
+/// `(a, b)` with `e = a + b*x`, `b` possibly zero (`_degree_one`).
+fn degree_one(e: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
+    Ok(match coefficients(e, x)?.as_deref() {
+        Some([a]) => Some((a.clone(), Basic::zero())),
+        Some([a, b]) => Some((a.clone(), b.clone())),
+        _ => None,
+    })
+}
+
+/// Substitute `u = ((a*x + b)/(c*x + d))**(1/q)` in an integrand rational in
+/// `x` and in powers of that fraction (sympy/sympy#30438): `x = (d*u**q -
+/// b)/(a - c*u**q)` is rational in `u` and the powers of the fraction are
+/// powers of `u` for every complex `x`, so the antiderivative has no branch
+/// restriction; for `a*d = b*c` the fraction is a constant, a case of its own
+/// (`_root_of_linear_fraction_rule`).
+fn root_of_linear_fraction_rule(integral: &IntegralInfo, solver: &mut IntegralSolver) -> Found {
+    let (integrand, x) = (&integral.integrand, &integral.symbol);
+    let mut found: Option<Basic> = None;
+    let mut powers: Vec<Basic> = Vec::new();
+    let mut q: i64 = 1;
+    for pow_ in integrand.preorder() {
+        if !pow_.is_pow() || powers.contains(&pow_) {
+            continue;
+        }
+        let (base, e) = (&pow_.args()[0], &pow_.args()[1]);
+        if !base.free_symbols().contains(x) || is_integer_node(e) {
+            continue;
+        }
+        let Some(value) = e.as_rational() else {
+            return Ok(None);
+        };
+        if found.as_ref().is_some_and(|f| f != base) {
+            return Ok(None);
+        }
+        let Ok(denominator) = i64::try_from(crate::numbers::denom(value)) else {
+            return Ok(None);
+        };
+        let Some(multiple) = (q / gcd(q, denominator)).checked_mul(denominator) else {
+            return Ok(None);
+        };
+        q = multiple;
+        found = Some(base.clone());
+        powers.push(pow_.clone());
+    }
+    let Some(found) = found else {
+        return Ok(None);
+    };
+    let (numerator, denominator) = as_numer_denom(&found)?;
+    let (Some((b, a)), Some((d, c))) = (degree_one(&numerator, x)?, degree_one(&denominator, x)?) else {
+        return Ok(None);
+    };
+    if is(&c, Predicate::zero) != Some(false) && c.free_symbols().is_empty() {
+        return Ok(None);
+    }
+    let u: Basic = fresh("u");
+    let u_q: Basic = p2(&u, &int(q))?;
+    let x_u: Basic = d2(&s2(&m2(&d, &u_q)?, &b)?, &s2(&a, &m2(&c, &u_q)?)?)?;
+    let mut in_powers: HashMap<Basic, Basic> = HashMap::new();
+    for pow_ in &powers {
+        in_powers.insert(pow_.clone(), p2(&u, &m2(&pow_.args()[1], &int(q))?)?);
+    }
+    let substituted: Basic = crate::core::function::xreplace_evaluated(integrand, &in_powers)?;
+    let moved: Basic = subs(&substituted, x, &x_u)?;
+    if moved.free_symbols().contains(x) {
+        return Ok(None);
+    }
+    let in_u: Basic = cancel(&m2(&moved, &diff(&x_u, &u)?)?)?;
+    let substep: RuleRef = solver.steps(&in_u, &u)?;
+    if substep.contains_dont_know() {
+        return Ok(None);
+    }
+    let step: RuleRef = rule(
+        integrand,
+        x,
+        Kind::U {
+            u_var: u,
+            u_func: p2(&found, &rational(1, q))?,
+            substep,
+        },
+    );
+    let determinant: Basic = s2(&m2(&a, &d)?, &m2(&b, &c)?)?;
+    let generic: Basic = ne(&determinant, &int(0))?;
+    if is_true_node(&generic) {
+        return Ok(Some(step));
+    }
+    let mut pieces: Vec<(RuleRef, Basic)> = vec![(step, generic)];
+    for (constant, holds) in [(d2(&a, &c)?, ne(&c, &int(0))?), (d2(&b, &d)?, true_())] {
+        if constant.has(&Basic::nan()) || constant.has(&Basic::zoo()) {
+            continue;
+        }
+        let mut at_constant: HashMap<Basic, Basic> = HashMap::new();
+        for pow_ in &powers {
+            at_constant.insert(pow_.clone(), p2(&constant, &pow_.args()[1])?);
+        }
+        let special: Basic = crate::core::function::xreplace_evaluated(integrand, &at_constant)?;
+        let degenerate: RuleRef = solver.steps(&special, x)?;
+        if degenerate.contains_dont_know() {
+            return Ok(None);
+        }
+        let last: bool = is_true_node(&holds);
+        pieces.push((degenerate, holds));
+        if last {
+            break;
+        }
+    }
+    Ok(Some(rule(integrand, x, Kind::Piecewise { subfunctions: pieces })))
+}
+
+/// `c*x**m*(a + b*x**n)**p` (the tuple of `_binomial_differential`).
+struct BinomialDifferential {
+    c: Basic,
+    m: Basic,
+    a: Basic,
+    b: Basic,
+    n: Basic,
+    p: Basic,
+}
+
+/// `(c, m, a, b, n, p)` with `integrand = c*x**m*(a + b*x**n)**p`, `c`, `a`,
+/// `b` free of `x`, `m` and `n != 0` rational, `p` a rational which is not an
+/// integer (`_binomial_differential`).
+fn binomial_differential(integrand: &Basic, x: &Basic) -> PolyResult<Option<BinomialDifferential>> {
+    let rational_power = |e: &Basic| e.is_pow() && e.args()[0] == *x && e.args()[1].as_rational().is_some();
+    let mut c: Basic = Basic::one();
+    let mut m: Basic = Basic::zero();
+    let mut power: Option<Basic> = None;
+    for factor in mul_args(integrand) {
+        if !factor.free_symbols().contains(x) {
+            c = m2(&c, &factor)?;
+        } else if factor == *x {
+            m = a2(&m, &int(1))?;
+        } else if rational_power(&factor) {
+            m = a2(&m, &factor.args()[1])?;
+        } else if factor.is_pow()
+            && power.is_none()
+            && factor.args()[1].as_rational().is_some_and(|e| !e.is_int())
+            && factor.args()[0].is_add()
+        {
+            power = Some(factor);
+        } else {
+            return Ok(None);
+        }
+    }
+    let Some(power) = power else {
+        return Ok(None);
+    };
+    let (a, rest) = as_independent(&power.args()[0], x, true)?;
+    let (b, monomial) = as_independent(&rest, x, false)?;
+    let n: Basic = if monomial == *x {
+        Basic::one()
+    } else if rational_power(&monomial) && monomial.args()[1] != Basic::zero() {
+        monomial.args()[1].clone()
+    } else {
+        return Ok(None);
+    };
+    let p: Basic = power.args()[1].clone();
+    Ok(Some(BinomialDifferential { c, m, a, b, n, p }))
+}
+
+/// The binomial differential `x**m*(a + b*x**n)**(r/s)` with `(m + 1)/n + r/s
+/// = k` an integer and `(m + 1)/n` not one (Chebyshev's third case,
+/// sympy/sympy#30441) by the substitution `t = (a + b*x**n)**(1/s)/x**(n/s)`.
+///
+/// The textbook substitution `t = (b + a*x**-n)**(1/s)` writes `(a +
+/// b*x**n)**(r/s)` as `x**(n*r/s)*(b + a*x**-n)**(r/s)`, true for `x > 0` only.
+/// The `t` above, a product of principal powers, has `t**s = a*x**-n + b` for
+/// every complex `x` (integer powers of principal powers are exact), and `(a +
+/// b*x**n)**(r/s) = t**r*x**(n*r/s)`, so that, with `x**-n = (t**s - b)/a`,
+///
+/// `x**m*(a + b*x**n)**(r/s) dx = -s/(n*a)*t**(r + s - 1)*((t**s - b)/a)**(-k -
+/// 1) dt`
+///
+/// holds for every complex `x`: an identity between differentials, not the
+/// inverse of a multivalued `x(t)`. The case `a = 0` is apart
+/// (`x**m*(b*x**n)**(r/s)`) (`_chebyshev_third_case_rule`).
+fn chebyshev_third_case_rule(integral: &IntegralInfo, solver: &mut IntegralSolver) -> Found {
+    let (integrand, x) = (&integral.integrand, &integral.symbol);
+    let Some(BinomialDifferential { c, m, a, b, n, p }) = binomial_differential(integrand, x)? else {
+        return Ok(None);
+    };
+    let first_: Basic = d2(&a2(&m, &int(1))?, &n)?;
+    let k: Basic = a2(&first_, &p)?;
+    if !is_integer_node(&k) || is_integer_node(&first_) || a == Basic::zero() || b == Basic::zero() {
+        return Ok(None);
+    }
+    let Some(exponent) = p.as_rational() else {
+        return Ok(None);
+    };
+    let r: Basic = Basic::integer(crate::numbers::numer(exponent));
+    let s: Basic = Basic::integer(crate::numbers::denom(exponent));
+    let root: Basic = d2(&int(1), &s)?;
+    let t: Basic = fresh("t");
+    // -c*s/(n*a)*t**(r + s - 1)*((t**s - b)/a)**(-k - 1)
+    let factor: Basic = d2(&m2(&ng(&c)?, &s)?, &m2(&n, &a)?)?;
+    let power: Basic = p2(&t, &s2(&a2(&r, &s)?, &int(1))?)?;
+    let inverse: Basic = d2(&s2(&p2(&t, &s)?, &b)?, &a)?;
+    let in_t: Basic = m2(&m2(&factor, &power)?, &p2(&inverse, &s2(&ng(&k)?, &int(1))?)?)?;
+    let mut substep: RuleRef = solver.steps(&in_t, &t)?;
+    if substep.contains_dont_know() {
+        let found: Option<Basic> = crate::timeout::attempt_within(crate::settings::settings().timeout, || {
+            crate::integrals::trager::ratint_expr(&in_t, &t)
+        })?;
+        let Some(antiderivative) =
+            found.filter(|v| !v.preorder().iter().any(|node| matches!(node.head(), Head::Integral)))
+        else {
+            return Ok(None);
+        };
+        substep = rule(&in_t, &t, Kind::RationalFunction { antiderivative });
+    }
+    let u_func: Basic = m2(
+        &p2(&a2(&a, &m2(&b, &p2(x, &n)?)?)?, &root)?,
+        &p2(x, &d2(&ng(&n)?, &s)?)?,
+    )?;
+    let step: RuleRef = rule(
+        integrand,
+        x,
+        Kind::U {
+            u_var: t,
+            u_func,
+            substep,
+        },
+    );
+    let x_m: Basic = p2(x, &m)?;
+    let mut pieces: Vec<(RuleRef, Basic)> = Vec::new();
+    if is(&b, Predicate::zero) != Some(false) {
+        // b = 0: the integrand c*a**p*x**m, at which the logarithmic part
+        // of the rational integration may not be defined (the RootSum over
+        // 729*t**3*b**2 - 1 of x*(a + b*x**3)**(1/3) gave a**(1/3)*x**2/3)
+        let constant: Basic = m2(&m2(&c, &p2(&a, &p)?)?, &x_m)?;
+        let at_b: RuleRef = solver.steps(&constant, x)?;
+        if at_b.contains_dont_know() {
+            return Ok(None);
+        }
+        let derivative: Basic = diff(&subs(&step.eval()?, &b, &int(0))?, x)?;
+        if !zero(&cancel(&s2(&derivative, &constant)?)?)? {
+            let kind: Kind = Kind::Rewrite {
+                rewritten: constant,
+                substep: at_b,
+            };
+            pieces.push((rule(integrand, x, kind), eq(&b, &int(0))?));
+        }
+    }
+    if is(&a, Predicate::zero) != Some(false) {
+        let rewritten: Basic = m2(&m2(&c, &x_m)?, &p2(&m2(&b, &p2(x, &n)?)?, &p)?)?;
+        let substep: RuleRef = solver.steps(&rewritten, x)?;
+        if substep.contains_dont_know() {
+            return Ok(None);
+        }
+        pieces.push((
+            rule(integrand, x, Kind::Rewrite { rewritten, substep }),
+            eq(&a, &int(0))?,
+        ));
+    }
+    if pieces.is_empty() {
+        return Ok(Some(step));
+    }
+    pieces.push((step, true_()));
+    Ok(Some(rule(integrand, x, Kind::Piecewise { subfunctions: pieces })))
 }
 
 /// `f*(a + b*x + c*x**2)**(n/2)` (`_SqrtQuadratic`).
@@ -3439,6 +3832,23 @@ fn dirac_delta_rule(integral: &IntegralInfo) -> Found {
     Ok(Some(add_degenerate_step(&generic_cond, generic, degenerate)))
 }
 
+/// The substitution that makes `factor` zero: a symbol of it in which it is
+/// linear with a nonzero numeric slope, solved for (`a - 1` gives `a = 1`,
+/// which also reaches `a*x - x + 1`); otherwise the factor itself replaced by
+/// 0 (`_vanishing`).
+fn vanishing(factor: &Basic) -> PolyResult<(Basic, Basic)> {
+    let mut names: Vec<Basic> = factor.free_symbols().into_iter().collect();
+    names.sort_by_key(|s| s.to_string());
+    for name in names {
+        let slope: Basic = manual_diff(factor, &name)?;
+        if crate::core::assumptions::is_number(&slope) && is(&slope, Predicate::zero) == Some(false) {
+            let value: Basic = expand(&s2(&name, &d2(factor, &slope)?)?)?;
+            return Ok((name, value));
+        }
+    }
+    Ok((factor.clone(), Basic::zero()))
+}
+
 fn substitution_rule(integral: &IntegralInfo, solver: &mut IntegralSolver) -> Found {
     let (integrand, symbol) = (&integral.integrand, &integral.symbol);
     let u_var: Basic = fresh("u");
@@ -3449,6 +3859,7 @@ fn substitution_rule(integral: &IntegralInfo, solver: &mut IntegralSolver) -> Fo
         if subrule.contains_dont_know() {
             continue;
         }
+        let mut could_be_zero: Vec<Basic> = Vec::new();
         if !zero(&s2(&c, &int(1))?)? {
             let (_, denom) = as_numer_denom(&c)?;
             subrule = rule(
@@ -3460,18 +3871,26 @@ fn substitution_rule(integral: &IntegralInfo, solver: &mut IntegralSolver) -> Fo
                     substep: subrule,
                 },
             );
-            if !denom.free_symbols().is_empty() {
-                let mut pieces: Vec<(RuleRef, Basic)> = Vec::new();
-                for expr in mul_args(&denom) {
-                    if is(&expr, Predicate::zero) != Some(false) {
-                        let substep: RuleRef =
-                            solver.steps(&manual_subs(integrand, &[(expr.clone(), Basic::zero())])?, symbol)?;
-                        pieces.push((substep, eq(&expr, &int(0))?));
-                    }
-                }
-                pieces.push((subrule, true_()));
-                subrule = rule(&substituted, symbol, Kind::Piecewise { subfunctions: pieces });
+            could_be_zero.extend(mul_args(&denom));
+        }
+        // a parameter at which du/dx vanishes identically makes the
+        // substitution invalid (u = exp(n*x) at n = 0, sympy/sympy#30599),
+        // even when its factor stays inside the new integrand
+        let (factor, _) = as_independent(&manual_diff(&u_func, symbol)?, symbol, false)?;
+        could_be_zero.extend(mul_args(&as_numer_denom(&factor)?.0));
+        let mut pieces: Vec<(RuleRef, Basic)> = Vec::new();
+        let mut seen: Vec<Basic> = Vec::new();
+        for expr in could_be_zero {
+            if seen.contains(&expr) || expr.free_symbols().is_empty() || is(&expr, Predicate::zero) == Some(false) {
+                continue;
             }
+            let substep: RuleRef = solver.steps(&manual_subs(integrand, &[vanishing(&expr)?])?, symbol)?;
+            pieces.push((substep, eq(&expr, &int(0))?));
+            seen.push(expr);
+        }
+        if !pieces.is_empty() {
+            pieces.push((subrule, true_()));
+            subrule = rule(&substituted, symbol, Kind::Piecewise { subfunctions: pieces });
         }
         ways.push(rule(
             integrand,
@@ -3560,6 +3979,41 @@ fn vanishing_leading_coefficients(integrand: &Basic, symbol: &Basic) -> PolyResu
     Ok(found)
 }
 
+/// `(factor, parameter, value)` for the factors of the denominators of the
+/// coefficients of the partial fractions `rewritten` which vanish at a value of
+/// a parameter in which they are linear: there the factors of the denominator
+/// meet and the fractions are not defined (sympy/sympy#30441:
+/// `1/(u**2*(u**2 - a)) = 1/(a*(u**2 - a)) - 1/(a*u**2)`, not at `a = 0`)
+/// (`_undefined_partial_fractions`).
+fn undefined_partial_fractions(rewritten: &Basic, symbol: &Basic) -> PolyResult<Vec<(Basic, Basic, Basic)>> {
+    let mut found: Vec<(Basic, Basic, Basic)> = Vec::new();
+    for term in add_args(rewritten) {
+        let (coefficient, _) = as_independent(&term, symbol, false)?;
+        let (_, denominator) = as_numer_denom(&coefficient)?;
+        for factor in mul_args(&denominator) {
+            let (base, _) = as_base_exp(&factor)?;
+            if is(&base, Predicate::zero) == Some(false) {
+                continue;
+            }
+            let mut parameters: Vec<Basic> = base.free_symbols().into_iter().collect();
+            parameters.sort_by_key(crate::integrals::antiderivative::symbol_name);
+            for parameter in parameters {
+                let Some((constant, slope)) = linear(&base, &parameter)? else {
+                    continue;
+                };
+                if crate::core::assumptions::is_number(&slope) {
+                    let entry: (Basic, Basic, Basic) = (base.clone(), parameter, d2(&ng(&constant)?, &slope)?);
+                    if !found.contains(&entry) {
+                        found.push(entry);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
 /// The partial fractions of a rational integrand, with a case for each
 /// value of a parameter at which the leading coefficient of the denominator
 /// vanishes: the division by it is not defined there (the bug: `x**3/(b*x +
@@ -3578,9 +4032,11 @@ fn partial_fractions_rule(integral: &IntegralInfo, solver: &mut IntegralSolver) 
     if substep.kind == Kind::DontKnow {
         return Ok(None);
     }
+    let mut vanishing_: Vec<(Basic, Basic, Basic)> = vanishing_leading_coefficients(integrand, symbol)?;
+    vanishing_.extend(undefined_partial_fractions(&rewritten, symbol)?);
     let generic: RuleRef = rule(integrand, symbol, Kind::Rewrite { rewritten, substep });
     let mut pieces: Vec<(RuleRef, Basic)> = Vec::new();
-    for (factor, parameter, value) in vanishing_leading_coefficients(integrand, symbol)? {
+    for (factor, parameter, value) in vanishing_ {
         let special: Basic = subs(integrand, &parameter, &value)?;
         if special.has(&Basic::nan()) || special.has(&Basic::zoo()) || !special.has(symbol) {
             continue;
@@ -3733,7 +4189,15 @@ fn switch(name: &str, integral: &IntegralInfo, solver: &mut IntegralSolver) -> O
     let power = atomic(power_rule);
     Some(match name {
         "Pow" => first(
-            &[&power, &inverse_trig_rule, &sqrt_linear_rule, &quadratic_denom_rule],
+            &[
+                &power,
+                &inverse_trig_rule,
+                &sqrt_linear_rule,
+                &quadratic_denom_rule,
+                &reciprocal_quadratic_power_rule,
+                &root_of_linear_fraction_rule,
+                &chebyshev_third_case_rule,
+            ],
             integral,
             solver,
         ),
@@ -3748,6 +4212,8 @@ fn switch(name: &str, integral: &IntegralInfo, solver: &mut IntegralSolver) -> O
                 &quadratic_denom_rule,
                 &sqrt_linear_rule,
                 &sqrt_quadratic_rule,
+                &root_of_linear_fraction_rule,
+                &chebyshev_third_case_rule,
             ],
             integral,
             solver,

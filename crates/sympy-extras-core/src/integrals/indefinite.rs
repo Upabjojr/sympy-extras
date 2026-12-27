@@ -179,8 +179,8 @@ pub fn is_antiderivative(big_f: &Basic, f: &Basic, x: &Basic, assumptions: &[Bas
 /// no longer `x` (`_STRIP_POINTS`).
 const STRIP_POINTS: [((i64, i64), i64); 3] = [((1, 2), 4), ((-3, 2), 5), ((3, 4), -7)];
 
-/// Whether `f` has a power `exp(u)**v` with `v` depending on `x` and not known
-/// to be an integer, or `log(exp(u))`, with `x` not known to be real: for a
+/// Whether `f` has a power `exp(u)**v` depending on `x`, `v` not known to be an
+/// integer (`sqrt(exp(x))`, sympy/sympy#30495), or `log(exp(u))`, with `x` not known to be real: for a
 /// complex `x` they are `exp(v*(u - 2*pi*I*k))` and `u - 2*pi*I*k`, the
 /// integer `k` depending on the imaginary part of `u`, where the algebraic
 /// methods (the structure theorem, the Risch algorithm) take `exp(u*v)` and
@@ -193,7 +193,7 @@ fn powers_of_exponentials(f: &Basic, x: &Basic) -> bool {
     has_any(f, &|node| {
         if node.is_pow() {
             let exponent: &Basic = &node.args()[1];
-            return exponential(&node.args()[0]) && exponent.has(x) && is(exponent, Predicate::integer) != Some(true);
+            return exponential(&node.args()[0]) && node.has(x) && is(exponent, Predicate::integer) != Some(true);
         }
         is_fn(node, &[Function::Log]) && exponential(&node.args()[0]) && node.has(x)
     })
@@ -266,12 +266,13 @@ fn exactly_zero(difference: &Basic, assumptions: &[Basic]) -> PolyResult<bool> {
     }
 }
 
-/// `derivative` away from the points where a `sign` factor jumps
+/// `derivative` away from the points where a `sign` or `floor` factor jumps
 /// (`_almost_everywhere`).
 fn almost_everywhere(derivative: &Basic) -> R {
+    // (and the steps of a floor: the continuous antiderivative of sqrt(2 + 2*sin(x)), sympy/sympy#5677)
     let jump = |node: &Basic| -> bool {
         is_fn(node, &[Function::DiracDelta])
-            || (matches!(node.head(), Head::Derivative) && is_fn(&node.args()[0], &[Function::Sign]))
+            || (matches!(node.head(), Head::Derivative) && is_fn(&node.args()[0], &[Function::Sign, Function::Floor]))
     };
     if !has_any(derivative, &|n| {
         is_fn(n, &[Function::DiracDelta]) || matches!(n.head(), Head::Derivative)
@@ -597,11 +598,17 @@ pub fn conjugate_logarithms(big_f: &Basic, x: &Basic) -> R {
 // the methods
 
 /// The names of the methods, in the order they are tried (`METHODS`).
-pub const METHODS: [&str; 14] = [
+pub const METHODS: [&str; 20] = [
+    "derivatives",
+    "hypergeometric",
+    "half angle",
+    "tangent power",
+    "exponential sinusoid",
     "rational",
     "radicals",
     "exponential",
     "trigonometric",
+    "symbolic powers",
     "shifted",
     "risch",
     "polylogarithms",
@@ -661,6 +668,15 @@ fn hyperbolic(f: &Basic) -> bool {
 
 fn method(name: &str, f: &Basic, x: &Basic, assumptions: &[Basic]) -> OptR {
     match name {
+        "derivatives" => derivatives(f, x, assumptions),
+        "hypergeometric" => hypergeometric_power(f, x),
+        "half angle" => half_angle_radical(f, x),
+        "tangent power" => tangent_power(f, x),
+        "exponential sinusoid" => exponential_sinusoid(f, x),
+        "symbolic powers" => Ok(attempt(budget(), || {
+            crate::integrals::trigonometric::symbolic_sin_cos_antiderivative(f, x)
+        })?
+        .flatten()),
         "rational" => {
             if crate::core::expr::polynomial_like(
                 f,
@@ -942,6 +958,342 @@ fn term_by_term(f: &Basic, x: &Basic, assumptions: &[Basic]) -> OptR {
     m2(&constant, &total).map(Some)
 }
 
+/// An antiderivative in `x` of `d`, a `Derivative` with a positive integer
+/// order in `x` (one order less) or `Subs(Derivative(g, xi), xi, p*x + q)`
+/// with `p` free of `x` and nonzero (`g` at `p*x + q` with one order less in
+/// `xi`, over `p`); `None` for anything else. Partial derivatives of undefined
+/// functions are taken to commute (the functions are smooth:
+/// `docs/conventions.md`) (`_undone_derivative`).
+fn undone_derivative(d: &Basic, x: &Basic) -> OptR {
+    use crate::core::function::{derivative, derivative_node_orders, derivative_orders, doit, subs_node};
+    if matches!(d.head(), Head::Derivative) {
+        if crate::core::function::has_symbolic_order(d) {
+            return Ok(None);
+        }
+        let orders: Vec<(Basic, Basic)> = derivative_orders(d);
+        if !orders.iter().any(|(s, _)| s == x) {
+            return Ok(None);
+        }
+        let mut kept: Vec<(Basic, Basic)> = Vec::new();
+        for (s, n) in orders {
+            if s != *x {
+                kept.push((s, n));
+            } else if n != int(1) {
+                let less: Basic = s2(&n, &int(1))?;
+                kept.push((s, less));
+            }
+        }
+        let function: &Basic = &d.args()[0];
+        return if kept.is_empty() {
+            Ok(Some(function.clone()))
+        } else {
+            derivative_node_orders(function, &kept).map(Some)
+        };
+    }
+    if matches!(d.head(), Head::Subs) && d.args()[1].args().len() == 1 {
+        let (inner, xi, u) = (&d.args()[0], &d.args()[1].args()[0], &d.args()[2].args()[0]);
+        let polynomial = crate::core::expr::polynomial_like(
+            u,
+            std::slice::from_ref(x),
+            crate::core::expr::PolynomialKind::Polynomial,
+        );
+        if !matches!(inner.head(), Head::Derivative) || inner.free_symbols().contains(x) || polynomial != Some(true) {
+            return Ok(None);
+        }
+        let p: Basic = derivative(u, x)?;
+        if p.has(x) || is(&p, Predicate::zero) != Some(false) {
+            return Ok(None);
+        }
+        let Some(undone) = undone_derivative(inner, xi)? else {
+            return Ok(None);
+        };
+        return d2(&doit(&subs_node(&undone, vec![xi.clone()], vec![u.clone()]))?, &p).map(Some);
+    }
+    Ok(None)
+}
+
+/// The terms which are a constant times a derivative in `x`
+/// (`Derivative(f(x), x)`, `Subs(Derivative(f(t), t), t, x - u)`, as the
+/// substitutions write the derivatives of undefined functions of a linear
+/// argument), integrated by undoing the derivative (sympy/sympy#6407); the
+/// other terms by the methods (`_derivatives`).
+fn derivatives(f: &Basic, x: &Basic, assumptions: &[Basic]) -> OptR {
+    if !has_any(f, &|n| matches!(n.head(), Head::Derivative)) {
+        return Ok(None);
+    }
+    let mut undone: Vec<Basic> = Vec::new();
+    let mut rest: Vec<Basic> = Vec::new();
+    for term in crate::core::expr::terms_of(f) {
+        let (constant, dependent) = crate::core::expr::as_independent(&term, x, false)?;
+        match undone_derivative(&dependent, x)? {
+            None => rest.push(term),
+            Some(found) => undone.push(m2(&constant, &found)?),
+        }
+    }
+    if undone.is_empty() {
+        return Ok(None);
+    }
+    if !rest.is_empty() {
+        let sum: Basic = crate::core::add::add(&rest)?;
+        let Some((others, _)) = verified_antiderivative(&sum, x, assumptions, None)? else {
+            return Ok(None);
+        };
+        undone.push(others);
+    }
+    crate::core::add::add(&undone).map(Some)
+}
+
+/// `isinstance(e, Rational)`.
+fn is_rational_number(e: &Basic) -> bool {
+    e.as_rational().is_some()
+}
+
+/// The exponent of `e`, a rational power of `x` (1 for `x` itself).
+fn power_of(e: &Basic, x: &Basic) -> Option<Basic> {
+    if e == x {
+        return Some(int(1));
+    }
+    (e.is_pow() && e.args()[0] == *x && is_rational_number(&e.args()[1])).then(|| e.args()[1].clone())
+}
+
+/// `c*x**(s - 1)*hyper(a, b, k*x**m)` (`c`, `k` free of `x`, `s` and `m > 0`
+/// rational): integrated term by term, `c*x**s/s*hyper(a + [s/m], b + [s/m +
+/// 1], k*x**m)`, `s/m` not a nonpositive integer (the series of
+/// `Cin(pi**2*z)/z`, the last integral of sympy/sympy#5741)
+/// (`_hypergeometric_power`).
+fn hypergeometric_power(f: &Basic, x: &Basic) -> OptR {
+    use crate::functions::special::hyper::{hyper, hyper_ap, hyper_bq};
+    let (constant, dependent) = crate::core::expr::as_independent(f, x, false)?;
+    let nodes: Vec<Basic> = crate::core::expr::factors_of(&dependent)
+        .into_iter()
+        .filter(|factor| matches!(factor.head(), Head::Hyper))
+        .collect();
+    let [node] = nodes.as_slice() else {
+        return Ok(None);
+    };
+    let (ap, bq, argument) = (hyper_ap(node), hyper_bq(node), &node.args()[2]);
+    if ap.iter().chain(bq).any(|parameter| parameter.has(x)) {
+        return Ok(None);
+    }
+    let power: Basic = cancel(&d2(&dependent, node)?)?;
+    let s: Basic = if power == int(1) {
+        int(1)
+    } else if let Some(exponent) = power_of(&power, x) {
+        a2(&exponent, &int(1))?
+    } else {
+        return Ok(None);
+    };
+    let (_, monomial) = crate::core::expr::as_independent(argument, x, false)?;
+    let Some(m) = power_of(&monomial, x) else {
+        return Ok(None);
+    };
+    if s == zero() || is(&m, Predicate::positive) != Some(true) {
+        return Ok(None);
+    }
+    let ratio: Basic = d2(&s, &m)?;
+    if is(&ratio, Predicate::integer) == Some(true) && is(&ratio, Predicate::positive) != Some(true) {
+        return Ok(None);
+    }
+    let mut above: Vec<Basic> = ap.to_vec();
+    let mut below: Vec<Basic> = bq.to_vec();
+    below.push(a2(&ratio, &int(1))?);
+    above.push(ratio);
+    let factor: Basic = d2(&m2(&constant, &crate::core::power::pow(x, &s)?)?, &s)?;
+    m2(&factor, &hyper(&above, &below, argument)?).map(Some)
+}
+
+/// `(p, q)` with `u = p*x + q`, `p` a nonzero real number and `q` a real
+/// number; `None` otherwise (`_linear_argument`).
+fn linear_argument(u: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
+    let real_number =
+        |e: &Basic| crate::core::assumptions::is_number(e) && is(e, Predicate::extended_real) == Some(true);
+    let p: Basic = crate::core::function::derivative(u, x)?;
+    if p.has(x) || !real_number(&p) || is(&p, Predicate::zero) != Some(false) {
+        return Ok(None);
+    }
+    let q: Basic = crate::core::function::expand_default(&s2(u, &m2(&p, x)?)?)?;
+    Ok(real_number(&q).then_some((p, q)))
+}
+
+/// `c*sqrt(A + B*cos(u))` or `c*sqrt(A + B*sin(u))` with `A > 0`, `B = +-A`
+/// numbers and `u` linear in `x`: the radicand is `2*A*sin(v)**2` for a linear
+/// `v` (`1 + sin(x) = 2*sin(x/2 + pi/4)**2`), and `sqrt(sin(v)**2)`
+/// (principal) has the antiderivative `2*floor(re(v)/pi) - cos(v -
+/// pi*floor(re(v)/pi))`: on the strip `k*pi < re(v) < (k + 1)*pi` the sign of
+/// `re(sin(v))` is `(-1)**k`, so `sqrt(sin(v)**2) = (-1)**k*sin(v) = sin(v -
+/// k*pi)`, and the steps of the floor make it continuous on the real line
+/// (sympy/sympy#5677: `sqrt(2 + 2*sin(x))`; the conjugate form `-2*sqrt(2 -
+/// 2*sin(x))` holds where `cos(x) > 0` only) (`_half_angle_radical`).
+fn half_angle_radical(f: &Basic, x: &Basic) -> OptR {
+    let expand = crate::core::function::expand_default;
+    let (constant, dependent) = crate::core::expr::as_independent(f, x, false)?;
+    if !dependent.is_pow() || dependent.args()[1] != Basic::half() || !dependent.args()[0].is_add() {
+        return Ok(None);
+    }
+    let (a, rest) = crate::core::expr::as_independent(&dependent.args()[0], x, true)?;
+    let (b, trig) = crate::core::expr::as_independent(&rest, x, false)?;
+    let number = crate::core::assumptions::is_number;
+    if !is_fn(&trig, &[Function::Sin, Function::Cos])
+        || !number(&a)
+        || !number(&b)
+        || is(&a, Predicate::positive) != Some(true)
+    {
+        return Ok(None);
+    }
+    let Some((p, q)) = linear_argument(&trig.args()[0], x)? else {
+        return Ok(None);
+    };
+    let pi: Basic = Basic::pi();
+    let half_pi: Basic = d2(&pi, &int(2))?;
+    // sin(u) = cos(u - pi/2); A + A*cos(w) = 2*A*sin(w/2 + pi/2)**2, A - A*cos(w) = 2*A*sin(w/2)**2
+    let shift: Basic = if is_fn(&trig, &[Function::Sin]) {
+        crate::core::mul::neg(&half_pi)?
+    } else {
+        zero()
+    };
+    let offset: Basic = if expand(&s2(&b, &a)?)? == zero() {
+        half_pi
+    } else if expand(&a2(&b, &a)?)? == zero() {
+        zero()
+    } else {
+        return Ok(None);
+    };
+    let v: Basic = a2(
+        &a2(&d2(&m2(&p, x)?, &int(2))?, &d2(&a2(&q, &shift)?, &int(2))?)?,
+        &offset,
+    )?;
+    let k: Basic =
+        crate::functions::elementary::integers::floor(&d2(&crate::functions::elementary::complexes::re(&v)?, &pi)?)?;
+    let cosine: Basic = crate::functions::apply_function(Function::Cos, &[s2(&v, &m2(&pi, &k)?)?])?;
+    let root: Basic = crate::core::power::pow(&m2(&int(2), &a)?, &Basic::half())?;
+    let factor: Basic = d2(&m2(&m2(&constant, &root)?, &int(2))?, &p)?;
+    m2(&factor, &s2(&m2(&int(2), &k)?, &cosine)?).map(Some)
+}
+
+/// `c*tan(u)**(m/n)` (or `cot`), `u` linear in `x`, `m/n` not an integer: with
+/// `t = tan(u)**(1/n)`, `tan(u) = t**n` and `du = n*t**(n - 1)/(1 + t**(2*n))
+/// dt`, the rational function `n*t**(m + n - 1)/(1 + t**(2*n))` (`-` and
+/// `t**(2*n) + 1` the same for `cot`, `du = -n*t**(n - 1)/(1 + t**(2*n))`),
+/// whose antiderivative in `t` is put back (sympy/sympy#7051:
+/// `sqrt(tan(x))`). The logarithms of the rational integrator are kept apart,
+/// so that no cut is crossed for `tan(u) < 0` (`_tangent_power`).
+fn tangent_power(f: &Basic, x: &Basic) -> OptR {
+    let pow = crate::core::power::pow;
+    let (constant, dependent) = crate::core::expr::as_independent(f, x, false)?;
+    if !dependent.is_pow() || !is_fn(&dependent.args()[0], &[Function::Tan, Function::Cot]) {
+        return Ok(None);
+    }
+    let base: &Basic = &dependent.args()[0];
+    let Some(exponent) = dependent.args()[1].as_rational().filter(|e| !e.is_int()) else {
+        return Ok(None);
+    };
+    let Some((p, _)) = linear_argument(&base.args()[0], x)? else {
+        return Ok(None);
+    };
+    let m: Basic = Basic::integer(crate::numbers::numer(exponent));
+    let n: Basic = Basic::integer(crate::numbers::denom(exponent));
+    let t: Basic = Dummy::new("t", &[]).0;
+    let sign: Basic = int(if is_fn(base, &[Function::Tan]) { 1 } else { -1 });
+    let power: Basic = pow(&t, &s2(&a2(&m, &n)?, &int(1))?)?;
+    let denominator: Basic = a2(&int(1), &pow(&t, &m2(&int(2), &n)?)?)?;
+    let quotient: Basic = d2(&m2(&m2(&sign, &n)?, &power)?, &denominator)?;
+    let Some((found, _)) = verified_antiderivative(&quotient, &t, &[], Some(&["rational"]))? else {
+        return Ok(None);
+    };
+    let big_g: Basic = crate::core::function::expand_log(&found, true, true, false)?;
+    let root: Basic = pow(base, &d2(&int(1), &n)?)?;
+    m2(&d2(&constant, &p)?, &replaced(&big_g, &[(t, root)])?).map(Some)
+}
+
+/// `c*exp(p*x + q)*trig(u1)*trig(u2)*...` (sines and cosines of linear
+/// arguments, `p` and the slopes of any symbols): the product of the
+/// trigonometric factors as a sum of sines and cosines of single linear
+/// arguments (`TR8`), and for each `exp(p*x)*sin(k*x + phi)` the
+/// antiderivative `exp(p*x)*(p*sin(k*x + phi) - k*cos(k*x + phi))/(p**2 +
+/// k**2)` (`p*cos + k*sin` for a cosine). The values of the parameters at which
+/// `p**2 + k**2` vanishes get their cases from [`indefinite_integral`]
+/// (sympy/sympy#4232: `exp(x)*cos(a + b*x)*sin(c + d*x)` was a quotient of
+/// tangent polynomials after 90 s) (`_exponential_sinusoid`).
+fn exponential_sinusoid(f: &Basic, x: &Basic) -> OptR {
+    const WAVES: [Function; 2] = [Function::Sin, Function::Cos];
+    let exp = crate::functions::elementary::exponential::exp;
+    let slope_of = |u: &Basic| crate::core::function::derivative(u, x);
+    let expand = crate::core::function::expand_default;
+    let (constant, dependent) = crate::core::expr::as_independent(f, x, false)?;
+    let mut exponent: Basic = zero();
+    let mut trigonometric: Vec<Basic> = Vec::new();
+    for factor in crate::core::expr::factors_of(&dependent) {
+        if is_fn(&factor, &[Function::Exp]) {
+            exponent = a2(&exponent, &factor.args()[0])?;
+        } else if is_fn(&factor, &WAVES) {
+            trigonometric.push(factor);
+        } else if factor.is_pow() && is_fn(&factor.args()[0], &WAVES) {
+            let count = factor.args()[1]
+                .as_rational()
+                .filter(|e| e.is_int() && **e > crate::numbers::rat(0, 1))
+                .map(crate::numbers::numer);
+            let Some(count) = count else {
+                return Ok(None);
+            };
+            // (more than 6 factors are declined below)
+            let count: usize = usize::try_from(count).unwrap_or(7).min(7);
+            trigonometric.extend(std::iter::repeat(factor.args()[0].clone()).take(count));
+        } else {
+            return Ok(None);
+        }
+    }
+    if trigonometric.is_empty() || trigonometric.len() > 6 || exponent == zero() {
+        // (products of sines and cosines alone: the trigonometric method's answer, as before)
+        return Ok(None);
+    }
+    if trigonometric.len() == 1 && f.free_symbols().iter().all(|s| s == x) {
+        // (one sinusoid with numbers: the trigonometric method's answer, as before)
+        return Ok(None);
+    }
+    let p: Basic = slope_of(&exponent)?;
+    if p.has(x) {
+        return Ok(None);
+    }
+    let q: Basic = expand(&s2(&exponent, &m2(&p, x)?)?)?;
+    for node in &trigonometric {
+        if slope_of(&node.args()[0])?.has(x) {
+            return Ok(None);
+        }
+    }
+    let terms: Basic = expand(&crate::simplify::fu::tr8(
+        &crate::core::mul::raw_mul(trigonometric),
+        true,
+    )?)?;
+    let px: Basic = exp(&m2(&p, x)?)?;
+    let mut found: Vec<Basic> = Vec::new();
+    for term in crate::core::expr::terms_of(&terms) {
+        let (c, trig) = crate::core::expr::as_independent(&term, x, false)?;
+        if trig == int(1) {
+            let value: Basic = if p != zero() { d2(&px, &p)? } else { x.clone() };
+            found.push(m2(&c, &value)?);
+            continue;
+        }
+        if !is_fn(&trig, &WAVES) {
+            return Ok(None);
+        }
+        let u: &Basic = &trig.args()[0];
+        let k: Basic = slope_of(u)?;
+        if k.has(x) {
+            return Ok(None);
+        }
+        let sine: Basic = crate::functions::apply_function(Function::Sin, std::slice::from_ref(u))?;
+        let cosine: Basic = crate::functions::apply_function(Function::Cos, std::slice::from_ref(u))?;
+        let combination: Basic = if is_fn(&trig, &[Function::Sin]) {
+            s2(&m2(&p, &sine)?, &m2(&k, &cosine)?)?
+        } else {
+            a2(&m2(&p, &cosine)?, &m2(&k, &sine)?)?
+        };
+        let square = |e: &Basic| crate::core::power::pow(e, &int(2));
+        found.push(d2(&m2(&m2(&c, &px)?, &combination)?, &a2(&square(&p)?, &square(&k)?)?)?);
+    }
+    m2(&m2(&constant, &exp(&q)?)?, &crate::core::add::add(&found)?).map(Some)
+}
+
 /// The heuristic Risch integrator on the canonical forms of `f`
 /// (`_rewritten_heurisch`).
 fn rewritten_heurisch(f: &Basic, x: &Basic, assumptions: &[Basic]) -> OptR {
@@ -1115,4 +1467,23 @@ fn indefinite(f: &Basic, x: &Basic, assumptions: &[Basic], special_values: bool,
         None,
         false,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `Subs(Derivative(f(xi), xi), xi, 2*x - a)` has the antiderivative
+    /// `f(2*x - a)/2` in `x`.
+    #[test]
+    fn the_derivative_of_a_linear_argument_is_undone() {
+        let symbol = |name: &str| crate::core::symbol::Symbol::new(name, &[]).0;
+        let parse = |text: &str| crate::core::parsing::parse(text, true).expect("an expression");
+        let (x, xi) = (symbol("x"), symbol("xi"));
+        let inner: Basic = crate::core::function::derivative_node(&parse("f(xi)"), &[(xi.clone(), 1)]);
+        let at = |point: &str| crate::core::function::subs_node(&inner, vec![xi.clone()], vec![parse(point)]);
+        let undone = |point: &str| undone_derivative(&at(point), &x).expect("no error");
+        assert_eq!(undone("2*x - a"), Some(parse("f(2*x - a)/2")));
+        assert_eq!(undone("x**2"), None);
+    }
 }

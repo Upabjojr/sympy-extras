@@ -3700,50 +3700,231 @@ fn collected(rv: ConditionalExpr) -> PolyResult<ConditionalExpr> {
 /// True))` for `1/(x*sqrt(x**2 - 1))` is wrong for `x < -1`,
 /// sympy/sympy#18060, sympy/sympy#30319).
 pub fn meijerint_indefinite(f: &Basic, x: &Basic) -> PolyResult<Option<ConditionalExpr>> {
-    let found: Option<ConditionalExpr> = unchecked_indefinite(f, x)?;
-    if let Some((value, _)) = &found {
-        if !yes(x, Predicate::extended_positive) && wrong_for_negative_x(value, f, x)? {
+    let Some(mut found) = unchecked_indefinite(f, x)? else {
+        return Ok(None);
+    };
+    if !yes(x, Predicate::extended_positive) {
+        // (log(1/x) written -log(x): the form continued from above the real line, right for x < 0)
+        found.0 = continued_from_above(&found.0, x)?;
+    }
+    if wrong_somewhere(&found, f, x)? {
+        // the expansions write log(x) as log(x**2)/2, which is only right for
+        // re(x) > 0: x*Ci(x) - sin(x) comes as x*Ci(x) - sin(x) + x*(log(x**2)/2
+        // - log(x)), whose derivative is Ci(x) - I*pi in the second quadrant
+        let mut rule: Vec<(Basic, Basic)> = Vec::new();
+        for node in atoms_where(&found.0, &|n| is_fn(n, &[Function::Log])) {
+            let argument: &Basic = &node.args()[0];
+            if argument.is_pow() && argument.args()[0].has(x) && is_integer_node(&argument.args()[1]) {
+                let value: Basic = m2(&argument.args()[1], &log(&argument.args()[0])?)?;
+                rule.push((node.clone(), value));
+            }
+        }
+        if rule.is_empty() {
+            return Ok(None);
+        }
+        found.0 = subs_map(&found.0, &rule)?;
+        if wrong_somewhere(&found, f, x)? {
             return Ok(None);
         }
     }
-    Ok(found)
+    if !yes(x, Predicate::extended_real) && wrong_for_complex_x(&found.0, f, x)? {
+        return Ok(None);
+    }
+    Ok(Some(found))
 }
+
+/// `F` with `log(1/x)` written `-log(x)`: the two are the same function off
+/// the negative real axis, and the second is continuous from above there, as
+/// the principal powers are (the expansions for `|x| > 1` have `log(1/x)`: the
+/// antiderivative `-4*x**(5/4)*log(1/x)/5 - 16*x**(5/4)/25` of
+/// `x**(1/4)*log(x)` was wrong at `x = -3`) (`_continued_from_above`).
+fn continued_from_above(big_f: &Basic, x: &Basic) -> R {
+    let reciprocal: Basic = p2(x, &int(-1))?;
+    crate::core::function::replace_where(
+        big_f,
+        &|node| is_fn(node, &[Function::Log]) && node.args()[0] == reciprocal,
+        &|_| ng(&log(x)?),
+    )
+}
+
+/// A complex rational number: the numerators and denominators of its real
+/// and its imaginary part.
+type Point = ((i64, i64), (i64, i64));
+
+/// The points off the real line, and on its negative part where the integrand
+/// is not real, at which the antiderivative of an integrand in an `x` not
+/// known real is checked (`_OFF_LINE_POINTS`).
+const OFF_LINE_POINTS: [Point; 6] = [
+    ((-333, 64), (0, 1)),
+    ((-1, 3), (0, 1)),
+    ((1, 1), (7, 5)),
+    ((-2, 1), (3, 2)),
+    ((0, 1), (-1, 3)),
+    ((3, 7), (-2, 1)),
+];
 
 /// The negative points at which [`meijerint_indefinite`] checks an
 /// antiderivative (`_NEGATIVE_POINTS`).
-const NEGATIVE_POINTS: [(i64, i64); 3] = [(-333, 64), (-3, 2), (-1, 3)];
+const NEGATIVE_POINTS: [Point; 3] = [((-333, 64), (0, 1)), ((-3, 2), (0, 1)), ((-1, 3), (0, 1))];
 
-/// Whether `F' - f` is clearly not zero at a point of [`NEGATIVE_POINTS`]
-/// where `f` is a finite real number (the parameters at small positive
-/// rational values) (`_wrong_for_negative_x`).
-fn wrong_for_negative_x(big_f: &Basic, f: &Basic, x: &Basic) -> PolyResult<bool> {
+/// The positive points at which it is checked for negative parameters
+/// (`_POSITIVE_POINTS`).
+const POSITIVE_POINTS: [Point; 3] = [((1, 3), (0, 1)), ((3, 2), (0, 1)), ((333, 64), (0, 1))];
+
+/// The complex points at which it is checked for an `x` not known real
+/// (`_COMPLEX_POINTS`).
+const COMPLEX_POINTS: [Point; 4] = [((0, 1), (1, 1)), ((1, 1), (1, 1)), ((-3, 2), (2, 3)), ((1, 2), (-3, 2))];
+
+fn point_value(point: Point) -> R {
+    let ((p, q), (r, s)) = point;
+    a2(&rational(p, q), &m2(&rational(r, s), &imag())?)
+}
+
+/// The symbols of `F` and `f` but `x`, by their names.
+fn parameters_of(big_f: &Basic, f: &Basic, x: &Basic) -> Vec<Basic> {
     let mut symbols = big_f.free_symbols();
     symbols.extend(f.free_symbols());
     let mut parameters: Vec<Basic> = symbols.into_iter().filter(|s| s != x).collect();
     parameters.sort_by_key(crate::integrals::antiderivative::symbol_name);
-    let values: Vec<(Basic, Basic)> = parameters
-        .into_iter()
-        .enumerate()
-        .map(|(k, s)| (s, Basic::from_rational(crate::numbers::rat(2 * k as i64 + 3, 7))))
-        .collect();
-    let difference: Basic = s2(&crate::core::function::diff(big_f, &[(x.clone(), 1)])?, f)?;
-    for (p, q) in NEGATIVE_POINTS {
-        let mut at: Vec<(Basic, Basic)> = values.clone();
-        at.push((x.clone(), Basic::from_rational(crate::numbers::rat(p, q))));
-        let Some((size, 0.0)) = crate::numeric::reliable_complex(f, 20, &at) else {
-            continue; // not a finite real number
-        };
-        let Some((re, im)) = crate::numeric::reliable_complex(&difference, 20, &at) else {
-            continue;
-        };
-        if re.hypot(im) > size.abs().max(1.0) * 1e-12 {
+    parameters
+}
+
+/// Whether `difference` is clearly not zero at `at`, a point where `f` is a
+/// finite number (a real one with `real`).
+fn wrong_at(difference: &Basic, f: &Basic, at: &[(Basic, Basic)], real: bool) -> bool {
+    let Some((a, b)) = crate::numeric::reliable_complex(f, 20, at) else {
+        return false;
+    };
+    if real && b != 0.0 {
+        return false;
+    }
+    let Some((re, im)) = crate::numeric::reliable_complex(difference, 20, at) else {
+        return false;
+    };
+    re.hypot(im) > a.hypot(b).max(1.0) * 1e-12
+}
+
+/// Whether `F' - f` is clearly not zero at a point of [`OFF_LINE_POINTS`]
+/// where `f` is a finite number (the parameters at small positive rational
+/// values): SymPy's `lowergamma(2/3, x**6)` form for `erf(x**3)` and its
+/// `acosh(x - I)` for `1/sqrt((x - I)**2 - 1)` hold on a part of the real line
+/// only (`_wrong_for_complex_x`).
+fn wrong_for_complex_x(big_f: &Basic, f: &Basic, x: &Basic) -> PolyResult<bool> {
+    let parameters: Vec<Basic> = parameters_of(big_f, f, x);
+    let rule: Vec<(Basic, Basic)> = parameter_values(&parameters, false).unwrap_or_default();
+    let difference: Basic = s2(&crate::core::function::derivative(big_f, x)?, f)?;
+    for point in OFF_LINE_POINTS {
+        let mut at: Vec<(Basic, Basic)> = rule.clone();
+        at.push((x.clone(), off_the_circles(big_f, x, &point_value(point)?, &rule)?));
+        if wrong_at(&difference, f, &at, false) {
             return Ok(true);
         }
     }
     Ok(false)
 }
 
-/// [`meijerint_indefinite`] without the check for a negative `x`
+/// `point`, or `9/8` of it (the factor `_NUDGE`, which moves a check point off
+/// the circle of convergence of a G-function) when an unexpanded G-function of
+/// `F` with as many `a` as `b` parameters has an argument of modulus 1 there
+/// (at most four times). Such a point is on the circle where the two
+/// expansions of the G-function meet, at which its series converges slowly or
+/// not at all: the check of the antiderivative of `x*log(x)` at `x = I`
+/// evaluated two G-functions there at 1024 bits, 6 to 25 seconds. The value on
+/// the circle is the limit of those on either side, so the point moved along
+/// its ray (same quadrant, same sign when real) checks the same formula
+/// (`_off_the_circles`).
+pub fn off_the_circles(big_f: &Basic, x: &Basic, point: &Basic, rule: &[(Basic, Basic)]) -> R {
+    let circles: Vec<Basic> = atoms_where(big_f, &|n| matches!(n.head(), Head::MeijerG))
+        .iter()
+        .filter(|g| {
+            let [an, aother, bm, bother] = meijerg_lists(g);
+            an.len() + aother.len() == bm.len() + bother.len()
+        })
+        .map(g_argument)
+        .collect();
+    let mut point: Basic = point.clone();
+    if circles.is_empty() {
+        return Ok(point);
+    }
+    for _ in 0..4 {
+        let mut at: HashMap<Basic, Basic> = rule.iter().cloned().collect();
+        at.insert(x.clone(), point.clone());
+        let mut on_circle: bool = false;
+        for z in &circles {
+            if abs_(&z.xreplace(&at))? == one() {
+                on_circle = true;
+                break;
+            }
+        }
+        if !on_circle {
+            return Ok(point);
+        }
+        point = m2(&rational(9, 8), &point)?;
+    }
+    Ok(point)
+}
+
+/// Small rational values of `parameters`: positive ones, or with `negative`
+/// the opposite ones for the parameters which may be negative (`None` when
+/// none may be) (`_parameter_values`).
+fn parameter_values(parameters: &[Basic], negative: bool) -> Option<Vec<(Basic, Basic)>> {
+    let mut rule: Vec<(Basic, Basic)> = Vec::new();
+    let mut flipped: bool = false;
+    for (k, s) in parameters.iter().enumerate() {
+        let size: i64 = 2 * k as i64 + 3;
+        let flip: bool = negative
+            && is(s, Predicate::extended_real) != Some(false)
+            && !yes(s, Predicate::extended_nonnegative)
+            && !yes(s, Predicate::integer);
+        flipped |= flip;
+        rule.push((s.clone(), rational(if flip { -size } else { size }, 7)));
+    }
+    (flipped || !negative).then_some(rule)
+}
+
+/// Whether the antiderivative `found` of `f` is wrong where it claims to hold:
+/// its derivative is clearly not `f` at a point of [`NEGATIVE_POINTS`] (`x` not
+/// known positive) where `f` is real, at a point of [`COMPLEX_POINTS`] (`x` not
+/// known real), or, the parameters which may be negative at negative values, at
+/// a point of [`POSITIVE_POINTS`] (the expansions of the G-functions are written
+/// for a positive `x` and positive parameters: `x/sqrt(1 + x**2/a**2)` for
+/// `(a/sqrt(x**2 + a**2))**3` is wrong for `a < 0`, `erf(x**3)` gets
+/// `lowergamma(2/3, x**6)`, which is wrong for a complex `x`,
+/// sympy/sympy#30430) (`_wrong_somewhere`).
+fn wrong_somewhere(found: &ConditionalExpr, f: &Basic, x: &Basic) -> PolyResult<bool> {
+    let (big_f, condition) = found;
+    let parameters: Vec<Basic> = parameters_of(big_f, f, x);
+    let difference: Basic = s2(&crate::core::function::derivative(big_f, x)?, f)?;
+    for negative in [false, true] {
+        let Some(rule) = parameter_values(&parameters, negative) else {
+            continue;
+        };
+        let mut checks: Vec<(Point, bool)> = Vec::new();
+        if negative && !yes(x, Predicate::extended_negative) {
+            checks.extend(POSITIVE_POINTS.iter().map(|p| (*p, true)));
+        }
+        if !yes(x, Predicate::extended_positive) {
+            checks.extend(NEGATIVE_POINTS.iter().map(|p| (*p, true)));
+        }
+        if !yes(x, Predicate::extended_real) {
+            checks.extend(COMPLEX_POINTS.iter().map(|p| (*p, false)));
+        }
+        for (point, real) in checks {
+            let mut at: Vec<(Basic, Basic)> = rule.clone();
+            at.push((x.clone(), off_the_circles(big_f, x, &point_value(point)?, &rule)?));
+            let replacements: HashMap<Basic, Basic> = at.iter().cloned().collect();
+            if !is_true(&condition.xreplace(&replacements)) {
+                continue;
+            }
+            if wrong_at(&difference, f, &at, real) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// [`meijerint_indefinite`] without the checks of its value
 /// (`_meijerint_indefinite`).
 fn unchecked_indefinite(f: &Basic, x: &Basic) -> PolyResult<Option<ConditionalExpr>> {
     let e: &Basic = f;
@@ -4824,4 +5005,35 @@ pub fn meijerint_inversion(f: &Basic, x: &Basic, t: &Basic) -> PolyResult<Option
     let value: Basic = subs(&value, &tp, &moved)?;
     let cond: Basic = subs(&cond, &tp, &moved)?;
     Ok(Some((subs(&value, &tp, t)?, subs(&cond, &tp, t)?)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_points_leave_the_unit_circle() {
+        let x: Basic = crate::core::symbol::Symbol::new("x", &[]).0;
+        let list = |v: &[i64]| -> Vec<Basic> { v.iter().map(|k| int(*k)).collect() };
+        let g = |aother: &[i64], bm: &[i64]| -> Basic {
+            crate::functions::special::hyper::meijerg(&[], &list(aother), &list(bm), &[], &x).expect("a G-function")
+        };
+        let moved = |e: &Basic, point: Point| -> Basic {
+            off_the_circles(e, &x, &point_value(point).expect("a point"), &[]).expect("a point")
+        };
+        let nudged: Basic = point_value(((0, 1), (9, 8))).expect("a point");
+        assert_eq!(moved(&g(&[1, 1, 2], &[0, 0, 1]), ((0, 1), (1, 1))), nudged);
+        // (p != q: a series which converges everywhere)
+        assert_eq!(moved(&g(&[], &[0]), ((0, 1), (1, 1))), imag());
+    }
+
+    #[test]
+    fn values_of_the_parameters() {
+        let real: Basic = crate::core::symbol::Symbol::new("a", &[]).0;
+        let positive: Basic = crate::core::symbol::Symbol::new("p", &[(Predicate::positive, true)]).0;
+        let both: [Basic; 2] = [real.clone(), positive.clone()];
+        let expected: Vec<(Basic, Basic)> = vec![(real, rational(-3, 7)), (positive, rational(5, 7))];
+        assert_eq!(parameter_values(&both, true), Some(expected));
+        assert_eq!(parameter_values(&both[1..], true), None);
+    }
 }
