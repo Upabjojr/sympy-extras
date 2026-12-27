@@ -436,7 +436,6 @@ sympy_extras/
             specials.py      the special polynomials of degree one (linear monomials, hypertangent with sqrt(-1), Riccati
                              monomials with a rational special), the special parts of the denominators, the degree
                              bounds of the linear monomials (native; Bronstein ch. 6-7)
-
             cancellation.py  the cancellation cases beyond Bronstein's: the projection at a constant root of Dt (hypertangent
                              with sqrt(-1) in the field, nonlinear monomials), general linear monomials (native)
             algebraic.py     integrate_algebraic: roots of Möbius functions and square roots of quadratics of x, exp(c x),
