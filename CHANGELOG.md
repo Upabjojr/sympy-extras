@@ -8,6 +8,33 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (open bugs, group F)
+
+- `integrate(sin(x)**n*cos(x)**m, x)` with symbolic integers `n`, `m`
+  (sympy/sympy#29836): the Gauss hypergeometric form in `sin(x)**2`, right
+  for complex `x`, with cases for the negative odd exponents (the form in
+  `cos(x)**2`, and a finite sum in `tan(x)` when both are negative odd);
+  `trigonometric.symbolic_sin_cos_antiderivative`.
+- `manualintegrate` integrates the binomial differentials of Chebyshev's
+  third case, `(m + 1)/n + p` an integer (sympy/sympy#30441), by
+  `t = (a + b*x**n)**(1/s)/x**(n/s)`, which holds for every complex `x`
+  (the textbook substitution only for `x > 0`); a rational integrand in `t`
+  falls back on `ratint`; cases `a = 0` and `b = 0`.
+- The limit of sympy/sympy#5172 under `assumptions.limits.limit` without
+  any assumption: 13 s instead of more than 400, with the cases `r = -1`
+  and `c = 1/2` instead of spurious cases on `c - r` and an unevaluated
+  branch. Gruntz splits `(w**k*R)**c` for any `R`; the degenerate values
+  of a parameter are found where the piece is undefined or a leading
+  coefficient vanishes; a turning direction `oo*exp(I*pi*c)` is a value.
+- `rsolve_linear` solves recurrences whose coefficients are rational in
+  `c**n` (a q-analogue of Abramov's rational solutions, polynomial in `n`;
+  new module `solvers.qrecurr`) instead of raising `ValueError` (V309 of
+  the SymPy test dump); other coefficients that are not rational in `n`
+  give `None`.
+- `meijerint_indefinite` of `x**(1/4)*log(x)`, `log(x)/x**2`, `x*log(x)`,
+  `sqrt(x)*log(x)**2`: under 0.6 s instead of 7 to 25 s (the check point
+  `x = I` lay on the circle of convergence of the G-functions).
+
 ### Fixed (exponentials of imaginary arguments over the reals)
 
 - `solve` and `solveset` over the reals took `exp(I*x)` for a real
