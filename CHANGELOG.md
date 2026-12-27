@@ -61,6 +61,25 @@ remove public functions. Breaking changes are listed here when they happen.
   `1/(N**D - 1)` is kept as a coefficient (sympy/sympy#6235,
   sympy/sympy#6236).
 
+### Fixed (open bugs, group E)
+
+- `Poly` over `EX` and over composite domains with number generators
+  (sympy-extras#75): `Poly(x - pi, x)` is over `ZZ[pi]`,
+  `Poly(x*sin(1) + 1, x)` over `ZZ[sin(1)]`, `Poly(x**2 - sqrt(2), x)` and
+  `Poly(x - CRootOf(z**5 + z + 1, 0), x)` over `EX`, as SymPy's
+  `construct_domain` chooses (they raised `CoercionFailed`, "not ported
+  yet"). Over `EX` the arithmetic, `div`, `exquo`, `gcd`, `lcm`,
+  `cofactors`, `cancel`, `monic`, `resultant`, `discriminant`, `diff`,
+  `eval` and `sqf_list` (one generator) are SymPy's, and `factor_list`
+  gives the polynomial itself; `domain='EX'` is accepted. `gcd`, `lcm` and
+  `resultant` of expressions with algebraic coefficients still compute over
+  their number field first. `sqf`, `sqf_list`, `gcd`, `resultant`,
+  `discriminant`, `apart` and `roots` now answer for coefficients such as
+  `pi` (`gcd(x**2 - pi**2, x + pi, x)` is `x + pi`), and the definite
+  integrals of polynomials times absolute values with such coefficients
+  are computed by cases. The domains with floats (`RR`), `I` (`ZZ_I`) and
+  algebraic fields `QQ<sqrt(2)>` in `Poly` are still not ported.
+
 ### Fixed (exponentials of imaginary arguments over the reals)
 
 - `solve` and `solveset` over the reals took `exp(I*x)` for a real

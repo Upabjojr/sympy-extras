@@ -119,6 +119,10 @@ def eval_product(term: Expr, limits: Limits) -> Optional[Expr]:
     if term.is_polynomial(k):
         try:
             poly = Poly(term, k)
+            if poly.is_ex:
+                # algebraic coefficients: the roots below are over QQ and
+                # polynomial domains
+                raise CoercionFailed('the coefficients of %s are in EX' % (poly,))
         except (CoercionFailed, NotImplementedError):
             return _eval_polynomial_ex(term, limits)
         A: Expr = ONE

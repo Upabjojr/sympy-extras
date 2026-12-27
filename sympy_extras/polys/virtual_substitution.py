@@ -104,8 +104,8 @@ def _coefficients(atom: Relational, x: Symbol) -> Optional[list[Expr]]:
     try:
         return Poly(p, x).all_coeffs()
     except CoercionFailed:
-        # a coefficient domain not ported to the native Poly (EX, a
-        # fraction field such as ZZ(a)): the coefficients as expressions
+        # a coefficient domain not ported to the native Poly (RR, ZZ_I):
+        # the coefficients as expressions
         pass
     except PolynomialError:
         return None
