@@ -2,7 +2,7 @@
 over an algebraic number field ``QQ<alpha>`` (the option ``extension``)."""
 import mpmath
 
-from sympy_extras.core import I, Integer, Rational, Symbol
+from sympy_extras.core import I, Integer, Rational, Symbol, pi
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr
 from sympy_extras.functions import sqrt
@@ -95,3 +95,15 @@ def test_division_gcd_and_factors_over_a_number_field() -> None:
             product = product * g**k
             assert g.degree() >= 1
         assert product == poly
+
+
+def test_polynomials_in_different_generators() -> None:
+    # the domains were not unified: a and pi disappeared, and EX raised CoercionFailed
+    a = Symbol('a')
+    assert (Poly(x + 1, x)*Poly(a*y + 1, y)).as_expr() == a*x*y + a*y + x + 1
+    assert (Poly(x, x) + Poly(pi*y, y)).as_expr() == x + pi*y
+    assert (Poly(x, x) + Poly(s2*y, y)).as_expr() == x + s2*y
+    assert (Poly(x/a, x) + Poly(y, y)).as_expr() == x/a + y
+    # over one number field, whatever the generators
+    total = Poly(x - s2, x, extension=True) + Poly(y - s2, y, extension=True)
+    assert total.domain == 'QQ<sqrt(2)>' and total.as_expr() == x + y - 2*s2

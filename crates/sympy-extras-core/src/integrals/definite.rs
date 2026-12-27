@@ -242,6 +242,193 @@ pub fn quadrature_with(
     inside: &[Basic],
     integrable: bool,
 ) -> PolyResult<Option<(f64, f64)>> {
+    // tried again with the kinks of the integrand which numeric_kinks finds as further nodes when it is not trusted
+    // over a finite real range (the bug: sqrt(2 + 2*sin(x)) over (0, 2*pi), whose kink at 3*pi/2 no caller passed,
+    // was not trusted, so that its value 8 was not checked and the integral stayed unevaluated, sympy/sympy#5677). A
+    // node is only a point where the range is cut: one which is not a kink changes nothing but the work
+    let found: Option<(f64, f64)> = quadrature_of_pieces(f, x, a, b, inside, integrable, &[])?;
+    if found.is_some() || !real_bounds(a, b) {
+        return Ok(found);
+    }
+    let (Some(Point::Finite(lo)), Some(Point::Finite(hi))) = (mpf(a), mpf(b)) else {
+        return Ok(None);
+    };
+    if lo == hi {
+        return Ok(None);
+    }
+    let known: Vec<Real> = inside
+        .iter()
+        .filter(|q| is(q, Predicate::real) == Some(true) && q.free_symbols().is_empty())
+        .filter_map(|q| match mpf(q) {
+            Some(Point::Finite(node)) => Some(node),
+            _ => None,
+        })
+        .collect();
+    let (low, high) = if hi < lo { (&hi, &lo) } else { (&lo, &hi) };
+    let extra: Vec<Real> = numeric_kinks(f, x, low, high)?
+        .into_iter()
+        .filter(|k| !known.iter().any(|p| nearly(k, p)))
+        .collect();
+    if extra.is_empty() {
+        return Ok(None);
+    }
+    quadrature_of_pieces(f, x, a, b, inside, integrable, &extra)
+}
+
+/// The points of the grid on which [`numeric_kinks`] looks for the zeros of an
+/// argument (`_KINK_GRID`).
+const KINK_GRID: i64 = 96;
+/// The most arguments it looks at (`_KINK_ARGUMENTS`).
+const KINK_ARGUMENTS: usize = 6;
+/// The most minima of the modulus of one which it refines (`_KINK_MINIMA`).
+const KINK_MINIMA: usize = 16;
+
+/// Whether `k` is `p` up to `1e-12`, relatively.
+fn nearly(k: &Real, p: &Real) -> bool {
+    let (one, zero): (Real, Real) = (rreal(1), Real::ZERO);
+    let small: Real = &one / crate::core::evalf::real_int(&Int::from(10u8).pow(12), PREC);
+    modulus(&(k - p, zero.clone())) <= small * (one + modulus(&(p.clone(), zero)))
+}
+
+/// The points of `(lo, hi)` (finite, `lo < hi`) where an argument of `Abs`,
+/// `sign`, `Heaviside` or `log`, or the base of a power whose exponent is not
+/// an integer, vanishes, found numerically: the sign changes of a real argument
+/// on a grid, refined by bisection, and the local minima of its modulus on the
+/// grid, refined by a golden section search and kept when the modulus is
+/// negligible there (a double zero, `1 + sin(x)` at `3*pi/2`, changes no sign).
+/// Only nodes of a subdivision come out of here, never a value: a point which
+/// is not quite a zero (or a zero which is missed) costs work, not correctness
+/// (`_numeric_kinks`).
+pub fn numeric_kinks(f: &Basic, x: &Basic, lo: &Real, hi: &Real) -> PolyResult<Vec<Real>> {
+    let mut arguments: Vec<Basic> = Vec::new();
+    for node in f.preorder() {
+        let argument: Basic = if node.is_pow() {
+            if is(&node.args()[1], Predicate::integer) == Some(true) {
+                continue;
+            }
+            node.args()[0].clone()
+        } else if [Function::Abs, Function::Sign, Function::Heaviside, Function::Log]
+            .iter()
+            .any(|g| node.is_function(*g))
+        {
+            node.args()[0].clone()
+        } else {
+            continue;
+        };
+        if argument.has(x) && !arguments.contains(&argument) {
+            arguments.push(argument);
+        }
+    }
+    let prec: usize = crate::numeric::dps_to_prec(30);
+    let whole = |n: i64| -> Real { crate::core::evalf::real_int(&Int::from(n), prec) };
+    let tenth_to = |n: usize| -> Real { whole(1) / crate::core::evalf::real_int(&Int::from(10u8).pow(n), prec) };
+    let (lo, hi): (Real, Real) = (
+        lo.clone().with_precision(prec).value(),
+        hi.clone().with_precision(prec).value(),
+    );
+    let mut found: Vec<Real> = Vec::new();
+    for u in arguments.iter().take(KINK_ARGUMENTS) {
+        crate::timeout::check()?;
+        let value = |t: &Real| -> Option<Value> { value_at(u, x, t, prec) };
+        let grid: Vec<Real> = (0..KINK_GRID + 2)
+            .map(|k| &lo + (&hi - &lo) * whole(k) / whole(KINK_GRID + 1))
+            .collect();
+        let values: Vec<Option<Value>> = grid.iter().map(value).collect();
+        let sizes: Vec<Option<Real>> = values.iter().map(|v| v.as_ref().map(modulus)).collect();
+        let Some(scale) = sizes.iter().flatten().fold(None, |most: Option<&Real>, m| match most {
+            Some(other) if other >= m => Some(other),
+            _ => Some(m),
+        }) else {
+            continue;
+        };
+        if *scale == Real::ZERO {
+            continue;
+        }
+        let imaginary: Real = scale * tenth_to(25);
+        for i in 0..grid.len() - 1 {
+            let (Some(v), Some(w)) = (&values[i], &values[i + 1]) else {
+                continue;
+            };
+            if modulus(&(v.1.clone(), Real::ZERO)) > imaginary || modulus(&(w.1.clone(), Real::ZERO)) > imaginary {
+                continue;
+            }
+            if v.0 == Real::ZERO {
+                found.push(grid[i].clone());
+            } else if w.0 != Real::ZERO && (v.0 < Real::ZERO) != (w.0 < Real::ZERO) {
+                // (a sign change: bisection, to the precision of the work)
+                let negative: bool = v.0 < Real::ZERO;
+                let (mut left, mut right): (Real, Real) = (grid[i].clone(), grid[i + 1].clone());
+                for _ in 0..100 {
+                    crate::timeout::check()?;
+                    let middle: Real = (&left + &right) / whole(2);
+                    let Some(m) = value(&middle) else {
+                        break;
+                    };
+                    if m.0 != Real::ZERO && (m.0 < Real::ZERO) == negative {
+                        left = middle;
+                    } else {
+                        right = middle;
+                    }
+                }
+                found.push((left + right) / whole(2));
+            }
+        }
+        // (the golden ratio's inverse; |2 + I| is sqrt(5))
+        let ratio: Real = (modulus(&(whole(2), whole(1))) - whole(1)) / whole(2);
+        let mut minima: usize = 0;
+        for i in 1..grid.len() - 1 {
+            let (Some(previous), Some(here), Some(following)) = (&sizes[i - 1], &sizes[i], &sizes[i + 1]) else {
+                continue;
+            };
+            if *here == Real::ZERO || here > previous || here > following {
+                continue;
+            }
+            minima += 1;
+            if minima > KINK_MINIMA {
+                break;
+            }
+            // (a local minimum of the modulus: a golden section search)
+            let (mut left, mut right): (Real, Real) = (grid[i - 1].clone(), grid[i + 1].clone());
+            for _ in 0..150 {
+                crate::timeout::check()?;
+                let step: Real = &ratio * (&right - &left);
+                let (c, d): (Real, Real) = (&right - &step, &left + &step);
+                let (Some(vc), Some(vd)) = (value(&c), value(&d)) else {
+                    break;
+                };
+                if modulus(&vc) < modulus(&vd) {
+                    right = d;
+                } else {
+                    left = c;
+                }
+            }
+            let point: Real = (left + right) / whole(2);
+            if value(&point).is_some_and(|least| modulus(&least) <= scale * tenth_to(12)) {
+                found.push(point);
+            }
+        }
+    }
+    found.sort_by(|u, v| u.partial_cmp(v).expect("finite"));
+    let mut kinks: Vec<Real> = Vec::new();
+    for k in found {
+        if lo < k && k < hi && !kinks.iter().any(|p| nearly(&k, p)) {
+            kinks.push(k);
+        }
+    }
+    Ok(kinks)
+}
+
+/// The quadrature of [`quadrature_with`] on the pieces between the numeric
+/// points `inside` a real range and the numbers `extra` (`_quadrature_of_pieces`).
+fn quadrature_of_pieces(
+    f: &Basic,
+    x: &Basic,
+    a: &Basic,
+    b: &Basic,
+    inside: &[Basic],
+    integrable: bool,
+    extra: &[Real],
+) -> PolyResult<Option<(f64, f64)>> {
     if !real_bounds(a, b) {
         if infinite(a) || infinite(b) || !a.free_symbols().is_empty() || !b.free_symbols().is_empty() {
             return Ok(None);
@@ -283,6 +470,12 @@ pub fn quadrature_with(
                     nodes.push(node);
                 }
             }
+        }
+    }
+    for node in extra {
+        let node: Real = at_prec(node);
+        if above(&node, low) && below(&node, high) && !nodes.contains(&node) {
+            nodes.push(node);
         }
     }
     let sorted_set = |mut v: Vec<Real>| -> Vec<Real> {

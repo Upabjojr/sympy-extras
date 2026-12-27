@@ -8,6 +8,13 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed
+
+- Operations of two `Poly` in different generators unify their domains:
+  `Poly(x + 1, x)*Poly(a*y + 1, y)` lost the coefficient `a` (and
+  `Poly(x, x) + Poly(pi*y, y)` the `pi`), and raised `CoercionFailed` with
+  algebraic numbers.
+
 ### Fixed (open bugs, group H)
 
 - `Poly(f, *gens, extension=...)`: polynomials over an algebraic number field

@@ -1224,11 +1224,13 @@ class Poly:
         """``self`` and ``other`` over the same generators and domain."""
         if not isinstance(other, Poly):
             other = self._poly_like(to_expr(other), self._gens)
-        if (self._alg is not None or other._alg is not None) and other._domain != self._domain:
+        if (self._alg is not None or other._alg is not None) and (other._domain != self._domain
+                                                                  or other._gens != self._gens):
             return self._algebraic_unified(other)
         if other._gens != self._gens:
             gens = tuple(dict.fromkeys(self._gens + other._gens))
-            return Poly(self.as_expr(), *gens), Poly(other.as_expr(), *gens)
+            # (the domains are unified too: x + 1 times a*y + 1 was x*y + x + y + 1)
+            return Poly(self.as_expr(), *gens)._unified(Poly(other.as_expr(), *gens))
         if other._domain == self._domain:
             return self, other
         domain = _unify_domains(self._domain, other._domain)

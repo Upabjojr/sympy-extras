@@ -2167,16 +2167,33 @@ fn expand<'py>(
     })
 }
 
+/// The option `extension`: a `Tuple` of numbers, `true` for the numbers of the
+/// coefficients, none otherwise.
+fn extension_of(e: Option<&Basic>) -> sympy_extras_core::polys::polytools::Extension {
+    use sympy_extras_core::polys::polytools::Extension;
+    match e.map(|e| (e.head(), e)) {
+        Some((Head::Tuple, e)) => Extension::Numbers(e.args().to_vec()),
+        Some((Head::BooleanTrue, _)) => Extension::Automatic,
+        _ => Extension::None,
+    }
+}
+
 /// The operations of `Poly(e, *gens)` and `Poly(other, *gens)` as
 /// strings (`str` of each result, or the error).
+///
+/// With `extension` (a `Tuple` of numbers or `true`) both polynomials are over the
+/// number field.
 #[pyfunction]
+#[pyo3(signature = (e, other, gens, extension=None))]
 fn poly_report<'py>(
     py: Python<'py>,
     e: &Bound<'py, PyAny>,
     other: &Bound<'py, PyAny>,
     gens: Vec<Bound<'py, PyAny>>,
+    extension: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     use sympy_extras_core::polys::polytools::Poly;
+    let extension = extension_of(extension.as_ref().map(from_python).transpose()?.as_ref());
     let gens: Vec<Basic> = gens.iter().map(from_python).collect::<PyResult<_>>()?;
     let (e, other) = (from_python(e)?, from_python(other)?);
     let out = PyDict::new(py);
@@ -2193,7 +2210,7 @@ fn poly_report<'py>(
             ),
         }
     };
-    let f = match Poly::new(&e, &gens) {
+    let f = match Poly::with_extension(&e, &gens, &extension) {
         Ok(f) => f,
         Err(err) => {
             out.set_item("poly", shown(Err(err)))?;
@@ -2244,7 +2261,7 @@ fn poly_report<'py>(
     out.set_item("discriminant", shown(either(f.discriminant())))?;
     out.set_item("sqf_list", shown(listed(f.sqf_list())))?;
     out.set_item("factor_list", shown(listed(f.factor_list())))?;
-    let g = match Poly::new(&other, &f.gens) {
+    let g = match Poly::with_extension(&other, &f.gens, &extension) {
         Ok(g) => g,
         Err(err) => {
             out.set_item("other", shown(Err(err)))?;
@@ -2335,6 +2352,31 @@ fn polytools_call_inner<'py>(
         "exquo" => one((|| {
             let quotient = pt::Poly::new(&args[0], &gens)?.exquo(&pt::Poly::new(&args[1], &gens)?)?;
             Ok(sympy_extras_core::core::Symbol::new(&quotient.to_str()?, &[]).0)
+        })()),
+        // (f, g, Tuple(gens of f), Tuple(gens of g), extension): an operation of two polynomials in generators
+        // of their own, as its representation (a symbol)
+        "poly_add" | "poly_mul" | "poly_gcd" | "poly_eq" => one((|| {
+            let extension = extension_of(args.get(4));
+            let f = pt::Poly::with_extension(&args[0], args[2].args(), &extension)?;
+            let g = pt::Poly::with_extension(&args[1], args[3].args(), &extension)?;
+            let text: String = match name {
+                "poly_add" => f.add(&g)?.to_str()?,
+                "poly_mul" => f.mul(&g)?.to_str()?,
+                "poly_gcd" => f.gcd(&g)?.to_str()?,
+                _ => (if f == g { "True" } else { "False" }).to_string(),
+            };
+            Ok(sympy_extras_core::core::Symbol::new(&text, &[]).0)
+        })()),
+        // (f, Tuple(gens), Tuple(other gens), extension): the polynomial in other generators
+        "poly_with_gens" => one((|| {
+            let f = pt::Poly::with_extension(&args[0], args[1].args(), &extension_of(args.get(3)))?;
+            Ok(sympy_extras_core::core::Symbol::new(&f.with_gens(args[2].args())?.to_str()?, &[]).0)
+        })()),
+        // (f, number, Tuple(gens), extension): the sum with an expression
+        "poly_add_expr" => one((|| {
+            let f = pt::Poly::with_extension(&args[0], args[2].args(), &extension_of(args.get(3)))?;
+            let sum = f.add(&f.poly_like(&args[1], &f.gens)?)?;
+            Ok(sympy_extras_core::core::Symbol::new(&sum.to_str()?, &[]).0)
         })()),
         "degree" => {
             let d = if gens.is_empty() {
@@ -9029,6 +9071,17 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     Some((re, im)) => tuple(vec![float(re), float(im)]),
                 },
                 "converges" => truth(df::quadrature_converges(&a[1], &a[2], &a[3], &a[4], a[5].args()).map_err(e)?),
+                // (kinks, f, x, lo, hi) -> Tuple of the points found
+                "kinks" => {
+                    use sympy_extras_core::core::evalf::{numeric_value, parts};
+                    let end = |e: &Basic| {
+                        numeric_value(e, 103)
+                            .map(|v| parts(&v).0)
+                            .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("a number is expected"))
+                    };
+                    let kinks = df::numeric_kinks(&a[1], &a[2], &end(&a[3])?, &end(&a[4])?).map_err(e)?;
+                    tuple(kinks.iter().map(|k| float(k.to_f64().value())).collect())
+                }
                 "crossings" => tuple(df::axis_crossings(&a[1], &a[2]).map_err(e)?),
                 "integral" => {
                     // (integral, f, x, a, b, Tuple(assumptions), Tuple(options as symbols)):

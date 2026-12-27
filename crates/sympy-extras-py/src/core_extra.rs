@@ -86,8 +86,16 @@ pub(crate) fn printable(ob: &Obj<'_>) -> PyResult<Printable> {
                 .try_iter()?
                 .map(|a| from_python(&a?))
                 .collect::<PyResult<_>>()?;
+            use sympy_extras_core::polys::polytools::{Extension, Poly};
+            // (over a number field: that of its atoms)
+            let extension: Extension = if ob.getattr("is_algebraic")?.is_truthy()? {
+                let atoms = ob.getattr("_domain")?.getattr("atoms")?;
+                Extension::Numbers(atoms.try_iter()?.map(|a| from_python(&a?)).collect::<PyResult<_>>()?)
+            } else {
+                Extension::None
+            };
             Ok(Printable::Poly(
-                sympy_extras_core::polys::polytools::Poly::new(&expr, &gens).map_err(err)?,
+                Poly::with_extension(&expr, &gens, &extension).map_err(err)?,
             ))
         }
         // (an element of a sparse ring prints as its expression)

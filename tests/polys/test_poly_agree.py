@@ -28,11 +28,11 @@ def listed(result: Any) -> str:
     return ' '.join([str(c)] + ['(%s, %d)' % (g, k) for g, k in factors])
 
 
-def python_report(e: Any, other: Any, gens: list[Any]) -> dict[str, Any]:
+def python_report(e: Any, other: Any, gens: list[Any], extension: Any = None) -> dict[str, Any]:
     from sympy_extras.polys.polytools import Poly
     out: dict[str, Any] = {}
     try:
-        f = Poly(e, *gens)
+        f = Poly(e, *gens, extension=extension)
     except Exception as exc:
         out['poly'] = 'ERROR ' + type(exc).__name__
         return out
@@ -52,7 +52,7 @@ def python_report(e: Any, other: Any, gens: list[Any]) -> dict[str, Any]:
     out['sqf_list'] = failed(lambda: listed(f.sqf_list()))
     out['factor_list'] = failed(lambda: listed(f.factor_list()))
     try:
-        g = Poly(other, *f.gens)
+        g = Poly(other, *f.gens, extension=extension)
     except Exception as exc:
         out['other'] = 'ERROR ' + type(exc).__name__
         return out
