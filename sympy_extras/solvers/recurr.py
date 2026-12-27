@@ -954,34 +954,6 @@ def _shift_coincidences(F: _Field[T], a: list[T], b: list[T]) -> list[int]:
     return sorted(found)
 
 
-def _divisor_pairs(F: _Field[T], p0: list[T], pd: list[T]) -> list[tuple[list[T], list[T]]]:
-    """The pairs ``(a, b)`` of monic divisors of ``p0`` and ``pd`` with
-    ``gcd(a(n), b(n + h)) = 1`` for every nonnegative integer ``h``: a
-    pair of irreducible factors, one of each, is incompatible when one is
-    a shift of the other by a nonnegative integer, and the divisors are
-    built from the compatible factors."""
-    K = F.K
-    factors_a = F.factor(p0)
-    factors_b = F.factor(pd)
-    incompatible = {(i, j) for i, (f, _) in enumerate(factors_a) for j, (g, _) in enumerate(factors_b)
-                    if _shift_coincidences(F, f, g)}
-
-    def divisors(factors: list[tuple[list[T], int]]) -> list[tuple[list[T], frozenset[int]]]:
-        found: list[tuple[list[T], frozenset[int]]] = [(densebasic.dup_one(K), frozenset())]
-        for index, (f, multiplicity) in enumerate(factors):
-            found = [(densearith.dup_mul(d, densearith.dup_pow(f, e, K), K), used | ({index} if e else frozenset()))
-                     for d, used in found for e in range(multiplicity + 1)]
-        return found
-
-    pairs: list[tuple[list[T], list[T]]] = []
-    for a, used_a in divisors(factors_a):
-        for b, used_b in divisors(factors_b):
-            if any((i, j) in incompatible for i in used_a for j in used_b):
-                continue
-            pairs.append((a, b))
-    return pairs
-
-
 def _index(depth: int, avoid: set[Symbol]) -> Symbol:
     """A summation index for the given depth which is none of the
     symbols of the problem."""
@@ -1354,79 +1326,253 @@ class _HyperOver(_Hyper, Generic[T]):
         return _dalembertian_records(self.F, reduced, n, depth, avoid)
 
 
-class _Class(Generic[T]):
-    """A similarity class of hypergeometric terms: a core
-    ``z**n prod a/b`` (of ratio ``num/den``), the polynomials multiplying
-    it, the products as expressions, and the key ordering the classes as
-    they are found."""
+class _SingularClass(Generic[T]):
+    """The monic irreducible factors of the trailing coefficient ``p_0``
+    and of the shifted leading coefficient ``p_d(n - d + 1)`` which are
+    integer shifts of one ``factor``: their roots lie in the same classes
+    modulo the integers. ``trailing`` and ``leading`` map a shift ``s`` to
+    the multiplicity of ``factor(n + s)`` in each."""
 
-    def __init__(self, key: tuple[int, int, int], num: list[T], den: list[T], start: int, products: Expr) -> None:
-        self.key: Final[tuple[int, int, int]] = key
-        self.num: Final[list[T]] = num
-        self.den: Final[list[T]] = den
-        self.start: Final[int] = start
-        self.products: Final[Expr] = products
-        self.polynomials: Final[list[list[T]]] = []
-
-
-class _Candidate(Generic[T]):
-    """A pair ``(a, b)`` of the search with the operator ``P_i`` it gives,
-    for one root ``z``: everything over the field of the recurrence."""
-
-    def __init__(self, key: tuple[int, int], a: list[T], b: list[T], P: list[list[T]], start: int, products: Expr
-                 ) -> None:
-        self.key: Final[tuple[int, int]] = key
-        self.a: Final[list[T]] = a
-        self.b: Final[list[T]] = b
-        self.P: Final[list[list[T]]] = P
-        self.start: Final[int] = start
-        self.products: Final[Expr] = products
-
-
-class _RootGroup(Generic[T]):
-    """The candidates sharing a root ``z``: ``value`` when ``z`` is in the
-    field, else the irreducible factor of which it is a root."""
-
-    def __init__(self, expr: Expr, value: Optional[T], factor: list[T]) -> None:
-        self.expr: Final[Expr] = expr
-        self.value: Final[Optional[T]] = value
+    def __init__(self, factor: list[T]) -> None:
         self.factor: Final[list[T]] = factor
-        self.candidates: Final[list[_Candidate[T]]] = []
+        self.degree: Final[int] = densebasic.dup_degree(factor)
+        self.trailing: Final[dict[int, int]] = {}
+        self.leading: Final[dict[int, int]] = {}
+
+    @property
+    def above(self) -> int:
+        """The most factors of the class a hypergeometric solution's ``a``
+        may have (Petkovšek: ``a`` divides ``p_0``)."""
+        return sum(self.trailing.values())
+
+    @property
+    def below(self) -> int:
+        """The most factors of the class its ``b`` may have (``b`` divides
+        ``p_d(n - d + 1)``)."""
+        return sum(self.leading.values())
+
+
+#: a product of shifted factors of the singular classes: ``(class, shift)``
+#: to the multiplicity of ``factor(n + shift)``
+_Factored = dict[tuple[int, int], int]
+
+
+def _shift_between(F: _Field[T], f: list[T], g: list[T]) -> Optional[int]:
+    """The integer ``h`` with ``f(n) = g(n + h)``, for monic ``f`` and
+    ``g``; ``None`` when there is none (``h`` is read off the second
+    coefficients)."""
+    m = densebasic.dup_degree(f)
+    if m != densebasic.dup_degree(g) or m <= 0:
+        return None
+    K = F.K
+    h = F.to_expr(K.quo(K.sub(_coeff(f, m - 1, K), _coeff(g, m - 1, K)), K.from_int(m)))
+    if isinstance(h, Integer) and _shift(g, h.p, K) == f:
+        return h.p
+    return None
+
+
+def _singular_classes(F: _Field[T], p0: list[T], pd1: list[T]) -> list[_SingularClass[T]]:
+    """The factors of ``p0`` and ``pd1`` grouped into classes of integer
+    shifts, in the order in which they are met (``p0`` first)."""
+    classes: list[_SingularClass[T]] = []
+    for which, f in ((0, p0), (1, pd1)):
+        for g, multiplicity in F.factor(f):
+            for cls in classes:
+                h = _shift_between(F, g, cls.factor)
+                if h is not None:
+                    break
+            else:
+                cls, h = _SingularClass(g), 0
+                classes.append(cls)
+            table = cls.trailing if which == 0 else cls.leading
+            table[h] = table.get(h, 0) + multiplicity
+    return classes
+
+
+def _shifted(factored: _Factored, h: int) -> _Factored:
+    """The product at ``n + h``."""
+    return {(q, s + h): m for (q, s), m in factored.items()}
+
+
+def _times(*parts: _Factored) -> _Factored:
+    result: _Factored = {}
+    for part in parts:
+        for key, m in part.items():
+            result[key] = result.get(key, 0) + m
+    return result
+
+
+def _dense_product(F: _Field[T], classes: Sequence[_SingularClass[T]], factored: _Factored) -> list[T]:
+    K = F.K
+    result = densebasic.dup_one(K)
+    for (q, s), m in sorted(factored.items()):
+        if m:
+            result = densearith.dup_mul(result, densearith.dup_pow(_shift(classes[q].factor, s, K), m, K), K)
+    return result
+
+
+def _universal_denominator(trailing: _Factored, leading: _Factored) -> _Factored:
+    """Abramov's universal denominator of the rational solutions of a
+    recurrence whose trailing coefficient is ``trailing`` and whose leading
+    coefficient, at ``n - d``, is ``leading``, both products of shifted
+    factors of the singular classes. The poles of a rational solution in a
+    class modulo the integers run from a root ``beta`` of the leading
+    coefficient at ``n - d`` (the recurrence at ``n = beta - d`` has the
+    pole in its last term only) to a root ``beta + h`` of the trailing one
+    (at ``n = beta + h``, in the first term only); for ``h`` from the
+    dispersion of the two down to ``0`` the common factors ``P`` of
+    ``leading(n)`` and ``trailing(n + h)`` contribute ``P(n) P(n - 1) ...
+    P(n - h)``, and are removed from both. (S. A. Abramov, Rational
+    solutions of linear difference and q-difference equations with
+    polynomial coefficients, Programming and Computer Software 21 (1995)
+    273–278.)"""
+    A, B = dict(leading), dict(trailing)
+    dispersion = -1
+    for (q, s) in A:
+        for (r, t) in B:
+            if q == r:
+                dispersion = max(dispersion, s - t)
+    U: _Factored = {}
+    for h in range(dispersion, -1, -1):
+        for (q, s) in sorted(A):
+            if A[(q, s)] == 0 or B.get((q, s - h), 0) == 0:
+                continue
+            m = min(A[(q, s)], B[(q, s - h)])
+            A[(q, s)] -= m
+            B[(q, s - h)] -= m
+            for j in range(h + 1):
+                U[(q, s - j)] = U.get((q, s - j), 0) + m
+    return U
+
+
+def _vectors(classes: Sequence[_SingularClass[T]], total: int) -> list[tuple[int, ...]]:
+    """The vectors ``(g_q)`` with ``-below <= g_q <= above`` for every
+    class and ``sum g_q deg(q) = total``."""
+    found: list[tuple[int, ...]] = []
+
+    def extend(prefix: tuple[int, ...], rest: int) -> None:
+        i = len(prefix)
+        if i == len(classes):
+            if rest == 0:
+                found.append(prefix)
+            return
+        later = classes[i + 1:]
+        high = sum(c.above*c.degree for c in later)
+        low = -sum(c.below*c.degree for c in later)
+        cls = classes[i]
+        # (the zero first, then the factors of the trailing coefficient,
+        # then those of the leading one)
+        for g in list(range(0, cls.above + 1)) + list(range(-1, -cls.below - 1, -1)):
+            remaining = rest - g*cls.degree
+            if low <= remaining <= high:
+                extend(prefix + (g,), remaining)
+
+    extend((), total)
+    return found
+
+
+def _chosen(cls: _SingularClass[T], q: int, g: int) -> _Factored:
+    """``g`` factors of the class, from the trailing coefficient when ``g``
+    is positive (the least shifts first), from the shifted leading one
+    when it is negative."""
+    table = cls.trailing if g > 0 else cls.leading
+    count = abs(g)
+    chosen: _Factored = {}
+    for s in sorted(table):
+        if count == 0:
+            break
+        m = min(table[s], count)
+        chosen[(q, s)] = m
+        count -= m
+    return chosen
 
 
 def _hypergeometric_records(F: _Field[T], polys: list[list[T]], n: Symbol, depth: int, avoid: set[Symbol]
                             ) -> list[_Hyper]:
-    """The hypergeometric solutions (Petkovšek), in the order in which
-    their classes are found."""
+    """The hypergeometric solutions, a basis of each similarity class.
+
+    Petkovšek's theorem bounds the ratio ``z a(n) c(n + 1)/(b(n) c(n))``
+    of a hypergeometric solution in Gosper–Petkovšek form: ``a`` divides
+    ``p_0``, ``b`` divides ``p_d(n - d + 1)``. Two hypergeometric terms are
+    similar (their quotient a rational function) exactly when they have
+    the same ``z`` and, for each class of roots modulo the integers, the
+    same number ``g_q`` of roots of ``a`` less the number of roots of
+    ``b`` in it (a rational function whose zeros and poles cancel in each
+    class is ``s(n + 1)/s(n)``, ``s`` rational). So instead of the pairs of
+    divisors of Petkovšek's algorithm, exponentially many, the search runs
+    over the vectors ``(g_q)`` of the classes of the singularities with
+    ``-deg_q b <= g_q <= deg_q a`` (in factors of the class), as in the
+    algorithm of van Hoeij [4]_ without its local types, and keeps the
+    total degree ``sum g_q deg q`` at which the leading coefficients of the
+    equation for ``c`` have a nonzero root ``z``; for each vector one
+    representative ``z**n prod a_g/prod b_g`` is multiplied by the rational
+    solutions ``c`` of that equation, Abramov's universal denominator
+    times its polynomial solutions, which are all the solutions of the
+    class. The irreducible factors of degree two and more over the field
+    are classes of their own, their roots taken together: the solutions
+    which separate the conjugate roots are not found over ``QQ(a, ...)``
+    and the number fields (over ``QQ`` the field is split first, see
+    :func:`_split_context`)."""
     K = F.K
     d = len(polys) - 1
     if d == 0:
         return []
     k = _index(depth, avoid)
-    groups: dict[Expr, _RootGroup[T]] = {}
-    for pair_index, (a, b) in enumerate(_divisor_pairs(F, polys[0], _shift(polys[d], 1 - d, K))):
-        P = [densearith.dup_mul(densearith.dup_mul(polys[i], _products(a, 0, i, K), K), _products(b, i, d, K), K)
-             for i in range(d + 1)]
-        m = max(densebasic.dup_degree(p) for p in P)
-        leading = densebasic.dup_from_dict({i: densebasic.dup_LC(p, K) for i, p in enumerate(P)
-                                            if densebasic.dup_degree(p) == m}, K)
-        start = _start_of(F, a, b)
-        products: Optional[Expr] = None
-        for root_index, (expr, value, factor) in enumerate(_nonzero_roots(F, leading)):
-            if products is None:
-                products = _product_expression(F, a, n, start, k)/_product_expression(F, b, n, start, k)
-            group = groups.get(expr)
-            if group is None:
-                group = groups[expr] = _RootGroup(expr, value, factor)
-            group.candidates.append(_Candidate((pair_index, root_index), a, b, P, start, products))
-    found: list[tuple[tuple[int, int, int], _Hyper]] = []
-    for group in groups.values():
-        if group.value is not None:
-            found.extend(_classes_at(F, F, _identity, polys, group.value, group, n))
-        else:
-            L = F.extend(group.factor, group.expr)
-            found.extend(_classes_at(F, L, F.embed, polys, L.from_expr(group.expr), group, n))
-    found.sort(key=lambda item: item[0])
+    classes = _singular_classes(F, polys[0], _shift(polys[d], 1 - d, K))
+    lowest = -sum(c.below*c.degree for c in classes)
+    highest = sum(c.above*c.degree for c in classes)
+    degrees = [densebasic.dup_degree(p) if p else -1 for p in polys]
+    p0_factored: _Factored = {(q, s): m for q, c in enumerate(classes) for s, m in c.trailing.items()}
+    # p_d(n) = (p_d(n - d + 1)) at n + d - 1
+    pd_factored: _Factored = _shifted({(q, s): m for q, c in enumerate(classes) for s, m in c.leading.items()}, d - 1)
+    found: list[tuple[tuple[int, ...], _Hyper]] = []
+    for total in range(lowest, highest + 1):
+        # the leading coefficients of the equation for c: those of the
+        # p_i whose degree plus i*total is the largest
+        top = max(e + i*total for i, e in enumerate(degrees) if e >= 0)
+        indices = [i for i, e in enumerate(degrees) if e >= 0 and e + i*total == top]
+        if len(indices) < 2:
+            continue
+        leading = densebasic.dup_from_dict({i: densebasic.dup_LC(polys[i], K) for i in indices}, K)
+        roots_ = _nonzero_roots(F, leading)
+        if not roots_:
+            continue
+        fields: list[tuple[Expr, _Root[T]]] = []
+        for expr, value, factor in roots_:
+            if value is not None:
+                fields.append((expr, _RootIn(F, F, _identity, value)))
+            else:
+                G = F.extend(factor, expr)
+                fields.append((expr, _RootIn(F, G, F.embed, G.from_expr(expr))))
+        for vector in _vectors(classes, total):
+            a_factored = _times(*[_chosen(c, q, g) for q, (c, g) in enumerate(zip(classes, vector)) if g > 0])
+            b_factored = _shifted(_times(*[_chosen(c, q, g) for q, (c, g) in enumerate(zip(classes, vector))
+                                           if g < 0]), 1 - d)
+            a = _dense_product(F, classes, a_factored)
+            b = _dense_product(F, classes, b_factored)
+            # the equation for c: sum z**i P_i(n) c(n + i) = 0 with
+            # P_i = p_i(n) prod_{j < i} a(n + j) prod_{i <= j < d} b(n + j)
+            P = [densearith.dup_mul(densearith.dup_mul(polys[i], _products(a, 0, i, K), K), _products(b, i, d, K), K)
+                 for i in range(d + 1)]
+            trailing = _times(p0_factored, *[_shifted(b_factored, j) for j in range(d)])
+            leading_at = _times(_shifted(pd_factored, -d), *[_shifted(a_factored, j - d) for j in range(d)])
+            U_factored = _universal_denominator(trailing, leading_at)
+            # the common multiple of the U(n + i): the most of each factor
+            V_factored: _Factored = {}
+            for i in range(d + 1):
+                for key, m in _shifted(U_factored, i).items():
+                    V_factored[key] = max(V_factored.get(key, 0), m)
+            cofactors = [_dense_product(F, classes, {key: m - _shifted(U_factored, i).get(key, 0)
+                                                     for key, m in V_factored.items()}) for i in range(d + 1)]
+            Q = [densearith.dup_mul(P[i], cofactors[i], K) for i in range(d + 1)]
+            denominator = _dense_product(F, classes, U_factored)
+            for root_index, (expr, root) in enumerate(fields):
+                for member_index, record in enumerate(root.records(Q, a, b, denominator, polys, n, k, expr)):
+                    found.append((vector + (root_index, member_index), record))
+    # the classes in the order of the vectors (no factor first), the roots
+    # in SymPy's order
+    found.sort(key=lambda item: (sum(max(g, 0) for g in item[0][:-2]), sum(max(-g, 0) for g in item[0][:-2]),
+                                 tuple(-g for g in item[0][:-2]), item[0][-2:]))
     return [record for _, record in found]
 
 
@@ -1434,53 +1580,65 @@ def _identity(c: T) -> T:
     return c
 
 
-def _classes_at(F: _Field[T], G: _Field[U], embed: Callable[[T], U], polys: list[list[T]], z: U,
-                group: _RootGroup[T], n: Symbol) -> list[tuple[tuple[int, int, int], _Hyper]]:
-    """The hypergeometric solutions ``c(n) z**n prod a/b`` for the root
-    ``z`` of ``G`` (``F`` itself, or ``F`` with ``z`` adjoined), grouped into
-    similarity classes, with the keys of their classes."""
-    L = G.K
+class _Root(ABC, Generic[T]):
+    """A root ``z`` of the leading coefficients, in the field of the
+    recurrence or adjoined to it (the type of the extension hidden)."""
 
-    def mapped(p: list[T]) -> list[U]:
-        return densebasic.dup_strip([embed(c) for c in p], L)
-
-    operator = [mapped(p) for p in polys]
-    classes: list[_Class[U]] = []
-    for candidate in group.candidates:
-        a, b = mapped(candidate.a), mapped(candidate.b)
-        aux = _normalized(G, [densearith.dup_mul_ground(mapped(p), L.pow(z, i), L) for i, p in enumerate(candidate.P)])
-        if not aux:
-            continue
-        core_num, core_den = _cancelled(densearith.dup_mul_ground(a, z, L), b, L)
-        for c_index, c in enumerate(_polynomial_solutions(G, aux)):
-            num, den = _cancelled(densearith.dup_mul(core_num, _shift(c, 1, L), L),
-                                  densearith.dup_mul(core_den, c, L), L)
-            key = (candidate.key[0], candidate.key[1], c_index)
-            _classify(G, classes, key, num, den, core_num, core_den, c, candidate)
-    records: list[tuple[tuple[int, int, int], _Hyper]] = []
-    for cls in classes:
-        for member in _polynomial_basis(G, cls.polynomials):
-            num, den = _cancelled(densearith.dup_mul(cls.num, _shift(member, 1, L), L),
-                                  densearith.dup_mul(cls.den, member, L), L)
-            expr = _simplified(G.expression(member, n)*pow(group.expr, n)*cls.products)
-            records.append((cls.key, _HyperOver(G, operator, num, den, expr, cls.start)))
-    return records
+    @abstractmethod
+    def records(self, Q: list[list[T]], a: list[T], b: list[T], denominator: list[T], polys: list[list[T]],
+                n: Symbol, k: Symbol, expr: Expr) -> list[_Hyper]:
+        """The hypergeometric solutions ``z**n prod a/prod b c(n)`` for
+        the rational solutions ``c = f/denominator`` of ``sum z**i Q_i(n)
+        f(n + i) = 0``, a basis of their span."""
 
 
-def _classify(G: _Field[U], classes: list[_Class[U]], key: tuple[int, int, int], num: list[U], den: list[U],
-              core_num: list[U], core_den: list[U], c: list[U], candidate: _Candidate[T]) -> None:
-    """Put the term of ratio ``num/den`` (the core ``core_num/core_den``
-    times ``c(n + 1)/c(n)``) into its similarity class."""
-    L = G.K
-    for cls in classes:
-        q_num, q_den = _cancelled(densearith.dup_mul(num, cls.den, L), densearith.dup_mul(den, cls.num, L), L)
-        q = _shift_quotient(G, q_num, q_den)
-        if q is not None:
-            cls.polynomials.append(q)
-            return
-    cls = _Class(key, core_num, core_den, candidate.start, candidate.products)
-    cls.polynomials.append(densetools.dup_monic(c, L))
-    classes.append(cls)
+class _RootIn(_Root[T], Generic[T, U]):
+    def __init__(self, F: _Field[T], G: _Field[U], embed: Callable[[T], U], z: U) -> None:
+        self.F: Final[_Field[T]] = F
+        self.G: Final[_Field[U]] = G
+        self.embed: Final[Callable[[T], U]] = embed
+        self.z: Final[U] = z
+
+    def mapped(self, p: list[T]) -> list[U]:
+        return densebasic.dup_strip([self.embed(c) for c in p], self.G.K)
+
+    def records(self, Q: list[list[T]], a: list[T], b: list[T], denominator: list[T], polys: list[list[T]],
+                n: Symbol, k: Symbol, expr: Expr) -> list[_Hyper]:
+        F, G, z = self.F, self.G, self.z
+        L = G.K
+        aux = [densearith.dup_mul_ground(self.mapped(q), L.pow(z, i), L) for i, q in enumerate(Q)]
+        numerators = _polynomial_solutions(G, aux)
+        if not numerators:
+            return []
+        # the common core: the Gosper-Petkovšek form over F of the ratio
+        # a(n) U(n)/(b(n) U(n + 1)) of prod a/prod b/U, U the denominator
+        _, core_a, core_b, core_c = _gosper(F, densearith.dup_mul(a, denominator, F.K),
+                                            densearith.dup_mul(b, _shift(denominator, 1, F.K), F.K))
+        c = self.mapped(core_c)
+        members = _polynomial_basis(G, [densearith.dup_mul(f, c, L) for f in numerators])
+        start = _start_of(F, core_a, core_b)
+        products = _product_expression(F, core_a, n, start, k)/_product_expression(F, core_b, n, start, k)
+        operator = [self.mapped(p) for p in polys]
+        core_num, core_den = _cancelled(densearith.dup_mul_ground(self.mapped(core_a), z, L), self.mapped(core_b), L)
+        records: list[_Hyper] = []
+        for member in members:
+            member = densetools.dup_monic(member, L)
+            num, den = _cancelled(densearith.dup_mul(core_num, _shift(member, 1, L), L),
+                                  densearith.dup_mul(core_den, member, L), L)
+            try:
+                # each solution written in its own Gosper-Petkovšek form,
+                # c(n) z**n prod a/prod b with a polynomial c (the core
+                # has the factors of the universal denominator: its member
+                # is of a high degree), where the field has a factorisation
+                _, own_a, own_b, own_c = _gosper(G, num, den)
+                own_start = _start_of(G, own_a, own_b)
+                own = _product_expression(G, own_a, n, own_start, k)/_product_expression(G, own_b, n, own_start, k)
+                records.append(_HyperOver(G, operator, num, den,
+                                          _simplified(G.expression(own_c, n)*pow(expr, n)*own), own_start))
+            except NotImplementedError:
+                value = _simplified(G.expression(member, n)*pow(expr, n)*products)
+                records.append(_HyperOver(G, operator, num, den, value, start))
+        return records
 
 
 def _polynomial_basis(G: _Field[U], polynomials: Sequence[list[U]]) -> list[list[U]]:
