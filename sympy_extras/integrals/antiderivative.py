@@ -810,7 +810,10 @@ def discontinuities(F: Expr, x: Symbol, a: Expr, b: Expr,
     branched = [as_expr(node.args[0]) for node in F.atoms(Log) if node.has(x)]
     branched.extend(node.base for node in F.atoms(Pow)
                     if isinstance(node, Pow) and node.base.has(x) and node.exp.is_integer is not True)
-    for u in dict.fromkeys(branched):
+    # (only an argument with the imaginary unit leaves the real line for
+    # a real x: the others are real where defined, and their imaginary
+    # parts are slow to take)
+    for u in dict.fromkeys(u for u in branched if u.has(I)):
         crossings = _cut_crossings(u, x, bounded)
         if crossings is None:
             return None
@@ -831,7 +834,9 @@ def _cut_crossings(u: Expr, x: Symbol, facts: list[Boolean]) -> Optional[list[Ex
     from sympy_extras.functions.elementary.complexes import Re, re
     r = Dummy('r', real=True)
     imaginary = im(u.xreplace({x: r}))
-    if imaginary == 0:
+    if imaginary == 0 or not imaginary.has(r):
+        # (a constant imaginary part: the argument never crosses the cut,
+        # or stays on the real line, where the zeros are the jumps)
         return []
     if imaginary.has(Im, Re):
         return None

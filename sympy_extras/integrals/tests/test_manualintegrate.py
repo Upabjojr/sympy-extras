@@ -254,6 +254,15 @@ def test_secant_substitution_holds_where_it_says() -> None:
     # SymPy's restriction of x = 3*sec(theta)/4 is -3/4 < x < 3/4, where for
     # x < 0 the derivative of its antiderivative of sqrt(16*x**2 - 9)/x
     # misses the integrand by 16.1*I (at x = -1/2): the substitution holds
-    # for x > 3/4
-    F = manualintegrate(sqrt(16*x**2 - 9)/x, x)
-    assert isinstance(F, Piecewise) and F.args[0].args[1] == (x > Rational(3, 4))
+    # for x > 3/4. Since the substitution u = sqrt(16*x**2 - 9) is found
+    # (sympy/sympy#31029: the inner functions of a radicand) the
+    # antiderivative sqrt(16*x**2 - 9) - 3*atan(sqrt(16*x**2 - 9)/3) holds
+    # for every x: (s - 3*atan(s/3))' = s'*s**2/(9 + s**2) = s/x
+    from sympy_extras.core import I
+    from sympy_extras.core.evalf import numeric_value
+    f = sqrt(16*x**2 - 9)/x
+    F = manualintegrate(f, x)
+    assert not F.has(Integral)
+    for point in (-Rational(1, 2), Rational(1, 2), S(2), S(-3), 1 + I, -2 - 3*I, I/5):
+        found, expected = numeric_value(F.diff(x).subs(x, point), 100), numeric_value(f.subs(x, point), 100)
+        assert found is not None and expected is not None and abs(found - expected) < 1e-20, point
