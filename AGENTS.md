@@ -355,6 +355,11 @@ sympy_extras/
                              dirichlet_beta_value: integrals over (0, oo) of a factor expanded as a series of exponentials
                              (1/cosh, 1/(exp(x) + 1), log(1 - exp(-x)), ...), term by term by meijerint, summed into zeta,
                              eta, beta, polylog and Lerch values, with the interchange proved (native)
+        meijer_branches.py   candidates, continued, constants, tidy: the antiderivatives of meijerint_indefinite, right for
+                             x > 0, rewritten for a complex x: the continuation of the positive axis, or the principal
+                             branches and the constants of the axis; Slater's theorem off the principal sheet (native)
+        meijer_products.py   expanded_terms, power_antiderivative, integrate_by_parts: sums, polynomials times G-functions
+                             and products integrated by parts for meijerint_indefinite (native)
         deltafunctions.py    deltaintegrate, change_mul, expand_diracdelta: antiderivatives of delta functions (native),
                              PORTED FROM SYMPY
         integral.py          Integral (node): the unevaluated indefinite or definite integral; is_unevaluated (native)

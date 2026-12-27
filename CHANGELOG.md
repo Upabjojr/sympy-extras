@@ -637,6 +637,30 @@ remove public functions. Breaking changes are listed here when they happen.
   conditions (docs/conventions.md). `meijerint_definite` does not call it
   yet: the call belongs to `_meijerint_definite_2` (task ME).
 
+### Meijer G, task MH
+
+- `meijerint_indefinite` gives antiderivatives right for a complex `x` where
+  it refused them (new module `integrals.meijer_branches`): the analytic
+  continuation of the positive axis when the integrand is unchanged by it
+  (`erf(x**3)`: `x*erf(x**3) - x**4*(x**6)**(-2/3)*lowergamma(2/3, x**6)/sqrt(pi)`,
+  entire; `sin(x)*besselj(0, x)` without G-functions), otherwise the
+  principal branches with the constants of the positive axis
+  (`Ei(-x)`: `x*Ei(-x) + exp(-x)`; `x**2*Ei(-7*x/5)`, `Ei(-x/2)/sqrt(x)`,
+  `Ci(x**2)`, `x*Chi(x**2)`, `x*besselj(1/3, x**2)`), and the piece of a
+  `Piecewise` right everywhere (`1/sqrt((x - I)**2 - 1)`:
+  `log(x - I + sqrt((x - I)**2 - 1))`; `Ei(x)`: `x*Ei(x) - exp(x)` in 2 s
+  instead of a `Piecewise` with two G-functions in 147 s). Each rewriting
+  is checked by its derivative at complex and negative points.
+- `meijerint_indefinite` integrates sums and polynomials times G-functions
+  term by term (`(x + 1)*sin(x)`, `(x**2 + 2*x + 3)*besselj(0, x)`,
+  `(x + 1)**2*erf(x**3)`), and products of G-functions by parts, with the
+  integrand found again among the terms (`x*exp(-x**2)*erf(x)`,
+  `exp(-x**2)*erf(x)`: `sqrt(pi)*erf(x)**2/4`, `erf(x)**2`, `x*erf(x)**2`,
+  `sin(x)*Si(x)`, `exp(-x)*Ei(x)`, `x**a*erf(x)`); new module
+  `integrals.meijer_products`. All were refused.
+- `meijerint_indefinite(x**a, x)` is `Piecewise((x**(a + 1)/(a + 1), Ne(a, -1)), (log(x), True))`
+  instead of a `Piecewise` of G-functions on `|x| < 1` and `|x| > 1`.
+
 ### Fixed (open bugs, group F)
 
 ### Diophantine and recurrences, task DB
