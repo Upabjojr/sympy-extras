@@ -8,6 +8,40 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Risch algorithm, task 4
+
+- The Risch differential equation over a hypertangent monomial no longer
+  claims that a solution is nonelementary when the special part of its
+  denominator is a power of `t**2 + 1`. The bound used the logarithmic
+  derivative condition over `k` instead of the arctangent one over
+  `k(sqrt(-1))`. One case was `Dy + b*y = (x**2 + 2)/(x**2 + 1)` over
+  `t = tan(x)`: it raised `NonElementaryIntegralException`, and the solution
+  is `(t + x)/(t**2 + 1)`.
+- With `sqrt(-1)` in the field, `t**2 + 1` splits into `t - I` and `t + I`
+  and is no longer a `NotImplementedError`.
+- Linear monomials (`Dt = eta*t + beta` that are neither exponentials nor
+  primitives, the `other_linear` case): `special_denom`,
+  `prde_special_denom`, `bound_degree` and `limited_integrate_reduce` are
+  implemented, so `rischDE`, `param_rischDE` and the limited integration
+  reduction work over them. The special polynomial `t - a0` is found from
+  `D(a0) = eta*a0 + beta` (new module `risch.specials`). The cancellation
+  cases remain `NotImplementedError` (task 5).
+- Riccati monomials (`deg(Dt) = 2`, such as `t = tanh(x)` with
+  `Dt = 1 - t**2`) with a special polynomial of degree one: a rational root
+  of `Dt`, or over `C(x)` a rational solution of the Riccati equation (by
+  Kovacic's algorithm). All their special polynomials follow from it. The
+  other nonlinear monomials still raise `NotImplementedError`, and so does a
+  special polynomial of the second kind. No denominator is guessed.
+- Two degree and order bounds used to drop a possible cancellation, which
+  could make a solution be missed. The primitive bound with
+  `deg(b) = deg(a)` (Bronstein, section 6.3) now uses the coefficient
+  `-(alpha*a[da-1] + b[da-1])/lc(a)`, which does not depend on the radical
+  found. The old code needed the radical to have exponent 1 and took a
+  leading coefficient that could be the wrong one. The exponential bounds
+  now use the answers of the parametric logarithmic derivative problem with
+  `Q != 1`, which used to be ignored. The only candidate is `m/Q`. No
+  integral is known that went wrong because of either.
+
 ### Fixed (open bugs, group F)
 
 - `integrate(sin(x)**n*cos(x)**m, x)` with symbolic integers `n`, `m`

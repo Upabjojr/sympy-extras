@@ -211,6 +211,13 @@ def prde_special_denom(a: TowerPoly, ba: TowerPoly, bd: TowerPoly, G: list[Fract
     For case == 'primitive', k<t> == k[t], so it returns (a, b, G, 1) in this
     case.
 
+    For the linear monomials ('other_linear'), the hypertangent monomials
+    with sqrt(-1) in the field and the nonlinear monomials whose special
+    polynomials are known to be of degree one and of the first kind, the
+    special polynomials are treated as t is in the hyperexponential case
+    (:func:`~.specials.prde_special_denom_degree_one`); a nonlinear monomial
+    whose special polynomials are not known raises ``NotImplementedError``.
+
     This is ``ParamRdeSpecialDenomExp`` and ``ParamRdeSpecialDenomTan``
     from Section 7.1 of Bronstein's book.
     """
@@ -225,14 +232,16 @@ def prde_special_denom(a: TowerPoly, ba: TowerPoly, bd: TowerPoly, G: list[Fract
 
     if case == 'exp':
         p = TowerPoly.monomial(DE.t, 1)
-    elif case == 'tan':
+    elif case in ('tan', 'other_linear', 'other_nonlinear'):
+        from .specials import has_sqrt_minus_one, degree_one_special_primes, prde_special_denom_degree_one
+        polys = [a, ba, bd] + [g for pair in G for g in pair]
+        if case != 'tan' or has_sqrt_minus_one(DE, *polys):
+            primes = degree_one_special_primes(DE, *polys)
+            return prde_special_denom_degree_one(a, ba, bd, G, primes, DE)
         p = TowerPoly.from_list([1, 0, 1], DE.t)
     elif case in ('primitive', 'base'):
         B = ba.quo(bd)
         return (a, B, G, TowerPoly.one(DE.t))
-    elif case in ('other_linear', 'other_nonlinear'):
-        raise NotImplementedError("The %s case is not implemented in "
-            "prde_special_denom()." % case)
     else:
         raise ValueError("case must be one of {'exp', 'tan', 'primitive', "
             "'base', 'other_linear', 'other_nonlinear'}, not %s." % case)
@@ -1189,11 +1198,24 @@ def limited_integrate_reduce(fa: TowerPoly, fd: TowerPoly, G: list[Fraction2], D
     if S1irr == Sirr, then p is in k[t], and if t is nonlinear or Liouvillian
     over k, then deg(p) <= N.
 
-    So that the special part is always computed, this function calls the more
-    general prde_special_denom() automatically if it cannot determine that
-    S1irr == Sirr.  Furthermore, it will automatically call bound_degree() when
-    t is linear and non-Liouvillian, which for the transcendental case, implies
-    that Dt == a*t + b with for some a, b in k*.
+    S1irr == Sirr holds for the primitive, hyperexponential and hypertangent
+    monomials and for the linear monomials Dt == eta*t + beta ('other_linear':
+    Sirr is empty or {t - a0} with t - a0 hyperexponential, see
+    :mod:`.specials`); for those the special part hs is the lcm of the
+    special parts of the denominators.  For a nonlinear monomial it holds when
+    its special polynomials are known to be of degree one and of the first
+    kind (:func:`~.specials.degree_one_special_primes`), and
+    ``NotImplementedError`` is raised otherwise.
+
+    The degree bound is N == deg(hn) + deg(hs) + max(0, 1 - deg(Dt) - mu),
+    mu the least order at infinity of f and the wi, for the nonlinear and the
+    Liouvillian monomials (the book's).  For a linear monomial which is not
+    Liouvillian (the book calls bound_degree() there), deg(Dq) >= deg(q) - 1
+    for every q in k[t] (see :mod:`.specials`), so deg(Dv) >= deg(v) - 1 for
+    the polynomial part of v and N == deg(hn) + deg(hs) + max(0, 1 - mu), the
+    bound of the primitive case, holds: a bound which is one more than the
+    book's when t - a0 is hyperexponential, chosen because it needs no
+    differential equation over k to be solved.
 
     This is ``LimitedIntegrateReduce`` from Section 7.2 of Bronstein's
     book.
@@ -1210,21 +1232,21 @@ def limited_integrate_reduce(fa: TowerPoly, fd: TowerPoly, G: list[Fraction2], D
     b = -derivation(hn, DE)
     N = 0
 
-    # These are the cases where we know that S1irr = Sirr, but there could be
-    # others, and this algorithm will need to be extended to handle them.
-    if DE.case in ('base', 'primitive', 'exp', 'tan'):
-        hs = _lcm_polys(Es, ds)  # lcm(ds, es1, ..., esm)
-        a = hn*hs
-        b -= (hn*derivation(hs, DE)).quo(hs)
-        mu = min([order_at_oo(fa, fd, DE.t)] + [order_at_oo(ga, gd, DE.t) for
-            ga, gd in G])
-        # So far, all the above are also nonlinear or Liouvillian, but if this
-        # changes, then this will need to be updated to call bound_degree()
-        # as per the docstring of this function (DE.case == 'other_linear').
-        N = hn.degree(DE.t) + hs.degree(DE.t) + max(0, 1 - DE.d.degree(DE.t) - mu)
-    else:
-        # TODO: implement this
-        raise NotImplementedError
+    # These are the cases where we know that S1irr = Sirr
+    if DE.case == 'other_nonlinear':
+        # raises NotImplementedError when the special polynomials are not
+        # known to be of degree one and of the first kind
+        from .specials import degree_one_special_primes
+        degree_one_special_primes(DE, fa, fd, *[g for pair in G for g in pair])
+    hs = _lcm_polys(Es, ds)  # lcm(ds, es1, ..., esm)
+    a = hn*hs
+    b -= (hn*derivation(hs, DE)).quo(hs)
+    mu = min([order_at_oo(fa, fd, DE.t)] + [order_at_oo(ga, gd, DE.t) for
+        ga, gd in G])
+    # deg(Dt) == 1 for the linear monomials which are not Liouvillian, for
+    # which deg(Dq) >= deg(q) - 1 only (see the docstring)
+    delta = 0 if DE.case == 'other_linear' else DE.d.degree(DE.t)
+    N = hn.degree(DE.t) + hs.degree(DE.t) + max(0, 1 - delta - mu)
 
     V = [(-a*hn*ga).cancel(gd, include=True) for ga, gd in G]
     # Note: the first component is hn, not a.  Both editions of the book
