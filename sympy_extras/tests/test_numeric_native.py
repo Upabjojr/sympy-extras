@@ -249,3 +249,16 @@ def test_two_zeros_do_not_agree() -> None:
     assert zero is not None and zero.is_zero is True
     cancelled = reliable_value(log(Rational(3, 7))/3 - log(Integer(2))/3 - log(Rational(3, 14))/3, 20)
     assert cancelled is not None and cancelled.is_zero is True
+
+
+def test_rationals_below_the_working_precision_are_not_rounded_away() -> None:
+    # 1 + 10**-100 rounds to 1 below 333 bits: the two first evaluations of
+    # log(1 + 10**-100) - 10**-100 agreed on -10**-100 (the true value is
+    # -5.0e-201); the starting precision is the size of the rationals
+    from sympy_extras.core import Rational as _R
+    from sympy_extras.functions import exp as _exp, log as _log
+    from sympy_extras._numeric import reliable_value as _value
+    t = _R(1, 10**100)
+    for e, expected in ((_log(1 + t) - t, -5.0e-201), (_exp(t) - 1 - t, 5.0e-201), (_log(1 + t), 1.0e-100)):
+        found = _value(e, 15)
+        assert found is not None and abs(complex(found) - expected) <= 1e-12*abs(expected), (e, found)

@@ -514,7 +514,9 @@ def _accurate(e: Expr, digits: int) -> Optional[mpmath.mpc]:
     too is taken (the residuals of the checks which cancel exactly), another
     value is confirmed at twice that precision or is ``None``."""
     target = dps_to_prec(digits)
-    prec = target + _GUARD_BITS
+    # (at least the size of the exact rationals: 1 + 10**-100 rounds to 1 below 333 bits, and the two first
+    # evaluations of log(1 + 10**-100) - 10**-100 agreed on -10**-100, not on -5.0e-201)
+    prec = max(target, _rational_bits(e)) + _GUARD_BITS
     value = _number(e, prec)
     if value is None:
         return None
@@ -524,7 +526,11 @@ def _accurate(e: Expr, digits: int) -> Optional[mpmath.mpc]:
         if again is None:
             return None
         if again == 0 and value == 0:
-            return again if _proved_zero(e) else _zero_at_a_high_precision(e, prec, target)
+            # (the cheap proofs only: the minimal polynomial of the residual of an antiderivative with
+            # parameters at sample values did not end, (bp + t)**(-ap) in meijerint)
+            if e.is_zero is True or _logarithms_of_rationals_cancel(e):
+                return again
+            return _zero_at_a_high_precision(e, prec, target)
         # (the difference is rounded to the precision of the process,
         # which another thread must not be changing meanwhile)
         with ambient_precision():
@@ -533,6 +539,22 @@ def _accurate(e: Expr, digits: int) -> Optional[mpmath.mpc]:
             return again
         value = again
     return value
+
+
+#: the largest starting precision (bits) set by the size of the rationals of an expression
+_RATIONAL_BITS_CAP = 4096
+
+
+def _rational_bits(e: Expr) -> int:
+    """The bit size of the largest numerator or denominator of the exact
+    rationals of ``e``, at most :data:`_RATIONAL_BITS_CAP`: the precision
+    below which they are rounded."""
+    from sympy_extras.core.numbers import Rational as _Rational
+    size = 0
+    for r in e.atoms(_Rational):
+        if isinstance(r, _Rational):
+            size = max(size, abs(r.p).bit_length(), r.q.bit_length())
+    return min(size, _RATIONAL_BITS_CAP)
 
 
 #: the precision (bits) at which a value which is 0 at the doublings is evaluated again

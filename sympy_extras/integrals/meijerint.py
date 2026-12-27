@@ -1921,21 +1921,21 @@ def _continued_from_above(F: Expr, x: Symbol) -> Expr:
 
 #: the points off the real line, and on its negative part where the integrand is not real, at which the
 #: antiderivative of an integrand in an x not known real is checked
-_COMPLEX_POINTS: Final[tuple[Expr, ...]] = (Rational(-333, 64), Rational(-1, 3), 1 + Rational(7, 5) * I,
+_OFF_LINE_POINTS: Final[tuple[Expr, ...]] = (Rational(-333, 64), Rational(-1, 3), 1 + Rational(7, 5) * I,
                                             Rational(-2) + Rational(3, 2) * I, -Rational(1, 3) * I,
                                             Rational(3, 7) - 2 * I)
 
 
 def _wrong_for_complex_x(F: Expr, f: Expr, x: Symbol) -> bool:
     """Whether ``F' - f`` is clearly not zero at a point of
-    :data:`_COMPLEX_POINTS` where ``f`` is a finite number (the parameters
+    :data:`_OFF_LINE_POINTS` where ``f`` is a finite number (the parameters
     at small positive rational values): SymPy's ``lowergamma(2/3, x**6)``
     form for ``erf(x**3)`` and its ``acosh(x - I)`` for ``1/sqrt((x - I)**2 -
     1)`` hold on a part of the real line only."""
     parameters = sorted((s for s in (F.free_symbols | f.free_symbols) if s != x), key=lambda s: s.name)
     rule: dict[Symbol, Expr] = {s: Rational(2 * k + 3, 7) for k, s in enumerate(parameters)}
     difference = F.diff(x) - f
-    for point in _COMPLEX_POINTS:
+    for point in _OFF_LINE_POINTS:
         at = dict(rule)
         at[x] = point
         value = reliable_value(f, 20, at)
