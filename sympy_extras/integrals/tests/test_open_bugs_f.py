@@ -1,7 +1,8 @@
 """Regression tests of the open bugs of group F on integrals."""
 import time
 
-from sympy_extras.core import I, Rational, Symbol, sqrt
+from sympy_extras.core import I, Integer, Rational, Symbol, sqrt
+from sympy_extras.core.expr import Expr
 from sympy_extras.settings import settings
 
 
@@ -22,3 +23,42 @@ def test_meijerint_indefinite_checks_off_the_unit_circle() -> None:
         start = time.perf_counter()
         assert meijerint_indefinite(f, x) is not None
         assert time.perf_counter() - start < 3*settings.time_scale
+
+
+def _check_antiderivative(f: Expr, F: Expr, x: Symbol, parameters: tuple[Symbol, ...],
+                          values: list[tuple[Expr, ...]]) -> None:
+    """``F' = f`` at real, negative and complex points for each parameter
+    value, the special ones included."""
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.integrals.integral import is_unevaluated
+    assert not is_unevaluated(F), F
+    points = [Rational(1, 3), Integer(-3), 1 + 2*I, -1 - I/2, 3*I, Rational(-1, 5) + I/7]
+    checked = 0
+    for value in values:
+        rule = list(zip(parameters, value))
+        here, integrand = F.subs(rule), f.subs(rule)
+        derivative = here.diff(x)
+        for point in points:
+            found = numeric_value(derivative.subs(x, point), 60)
+            expected = numeric_value(integrand.subs(x, point), 60)
+            if expected is None:
+                continue
+            assert found is not None, (f, value, point)
+            assert abs(complex(found) - complex(expected)) < 1e-12*max(1, abs(complex(expected))), (f, value, point)
+            checked += 1
+    assert checked > 3*len(values)
+
+
+def test_sympy_30441_chebyshev_third_case() -> None:
+    # open bugs, group F, item 2: the binomial differentials x**m*(a + b*x**n)**p with (m + 1)/n + p an
+    # integer (and (m + 1)/n not one) were unevaluated; the textbook substitution t = (b + a*x**-n)**(1/s)
+    # is right for x > 0 only, t = (a + b*x**n)**(1/s)/x**(n/s) for every complex x
+    from sympy_extras.integrals.manualintegrate import manualintegrate
+    x, a, b = Symbol('x'), Symbol('a'), Symbol('b')
+    values: list[tuple[Expr, ...]] = [(Integer(2), Integer(3)), (Integer(-2), Integer(3)), (Integer(0), Integer(3)),
+                                      (1 + I, Integer(-2)), (Integer(2), Integer(0)), (Rational(1, 3), I)]
+    for f in (x*(a + b*x**3)**Rational(1, 3), (a + b*x**2)**Rational(-3, 2), 1/(x**2*(a + b*x**2)**Rational(3, 2)),
+              (a + b*x**4)**Rational(-1, 4), sqrt(x)*(a + b*x)**Rational(-5, 2), x**2*(a + b*x**4)**Rational(-7, 4)):
+        _check_antiderivative(f, manualintegrate(f, x), x, (a, b), values)
+    for f in (x*(1 + x**3)**Rational(1, 3), x*(2 + 3*x**3)**Rational(1, 3), x**-2*(1 + x**4)**Rational(-3, 4)):
+        _check_antiderivative(f, manualintegrate(f, x), x, (), [()])

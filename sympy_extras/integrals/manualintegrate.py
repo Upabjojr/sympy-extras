@@ -126,7 +126,7 @@ __all__ = ['Rule', 'AtomicRule', 'ConstantRule', 'ConstantTimesRule', 'PowerRule
            'Csc2Rule', 'SinhRule', 'CoshRule', 'ExpRule', 'ReciprocalRule', 'ArcsinRule', 'ArcsinhRule',
            'ReciprocalSqrtQuadraticRule', 'SqrtQuadraticDenomRule', 'SqrtQuadraticRule', 'AlternativeRule',
            'DontKnowRule', 'DerivativeRule', 'RewriteRule', 'CompleteSquareRule', 'PiecewiseRule', 'HeavisideRule',
-           'DiracDeltaRule', 'TrigSubstitutionRule', 'ArctanRule', 'JacobiRule', 'GegenbauerRule', 'ChebyshevTRule',
+           'DiracDeltaRule', 'RationalFunctionRule', 'TrigSubstitutionRule', 'ArctanRule', 'JacobiRule', 'GegenbauerRule', 'ChebyshevTRule',
            'ChebyshevURule', 'LegendreRule', 'HermiteRule', 'LaguerreRule', 'AssocLaguerreRule', 'CiRule', 'ChiRule',
            'EiRule', 'SiRule', 'ShiRule', 'LiRule', 'ErfRule', 'FresnelCRule', 'FresnelSRule', 'PolylogRule',
            'UpperGammaRule', 'EllipticFRule', 'EllipticERule', 'IntegralInfo', 'IntegralSolver', 'integral_steps',
@@ -519,6 +519,19 @@ class DontKnowRule(Rule):
 
     def contains_dont_know(self) -> bool:
         return True
+
+
+@dataclass(frozen=True)
+class RationalFunctionRule(AtomicRule):
+    """integrate(R(x), x) for a rational function ``R``, by Hermite's
+    reduction and the Lazard–Rioboo–Trager logarithmic part
+    (``risch.rationaltools.ratint``): the fallback of the substitutions
+    which lead to a rational integrand the partial fractions above do not
+    finish (Chebyshev's third case)."""
+    antiderivative: Expr
+
+    def eval(self) -> Expr:
+        return self.antiderivative
 
 
 @dataclass(frozen=True)
@@ -2149,6 +2162,104 @@ def _root_of_linear_fraction_rule(integral: IntegralInfo, solver: IntegralSolver
     return PiecewiseRule(integrand, x, tuple(pieces))
 
 
+def _binomial_differential(integrand: Expr, x: Symbol) -> Optional[tuple[Expr, Expr, Expr, Expr, Expr, Rational]]:
+    """``(c, m, a, b, n, p)`` with ``integrand = c*x**m*(a + b*x**n)**p``,
+    ``c``, ``a``, ``b`` free of ``x``, ``m`` and ``n != 0`` rational, ``p`` a
+    rational which is not an integer."""
+    c: Expr = S.One
+    m: Expr = S.Zero
+    power: Optional[Pow] = None
+    for factor in Mul.make_args(integrand):
+        if x not in factor.free_symbols:
+            c = c*factor
+        elif factor == x:
+            m = m + 1
+        elif isinstance(factor, Pow) and factor.base == x and isinstance(factor.exp, Rational):
+            m = m + factor.exp
+        elif isinstance(factor, Pow) and power is None and isinstance(factor.exp, Rational) \
+                and not isinstance(factor.exp, Integer) and isinstance(factor.base, Add):
+            power = factor
+        else:
+            return None
+    if power is None or not isinstance(power.exp, Rational):
+        return None
+    a, rest = power.base.as_independent(x, as_Add=True)
+    b, monomial = rest.as_independent(x, as_Add=False)
+    if monomial == x:
+        n: Expr = S.One
+    elif isinstance(monomial, Pow) and monomial.base == x and isinstance(monomial.exp, Rational) \
+            and monomial.exp != 0:
+        n = monomial.exp
+    else:
+        return None
+    return c, m, a, b, n, power.exp
+
+
+def _chebyshev_third_case_rule(integral: IntegralInfo, solver: IntegralSolver) -> Steps:
+    """The binomial differential ``x**m*(a + b*x**n)**(r/s)`` with ``(m +
+    1)/n + r/s = k`` an integer and ``(m + 1)/n`` not one (Chebyshev's third
+    case, sympy/sympy#30441) by the substitution ``t = (a +
+    b*x**n)**(1/s)/x**(n/s)``.
+
+    The textbook substitution ``t = (b + a*x**-n)**(1/s)`` writes ``(a +
+    b*x**n)**(r/s)`` as ``x**(n*r/s)*(b + a*x**-n)**(r/s)``, true for ``x >
+    0`` only. The ``t`` above, a product of principal powers, has ``t**s =
+    a*x**-n + b`` for every complex ``x`` (integer powers of principal
+    powers are exact), and ``(a + b*x**n)**(r/s) = t**r*x**(n*r/s)``, so
+    that, with ``x**-n = (t**s - b)/a``,
+
+    ``x**m*(a + b*x**n)**(r/s) dx = -s/(n*a)*t**(r + s - 1)*((t**s -
+    b)/a)**(-k - 1) dt``
+
+    holds for every complex ``x``: an identity between differentials, not
+    the inverse of a multivalued ``x(t)``. The case ``a = 0`` is apart
+    (``x**m*(b*x**n)**(r/s)``)."""
+    integrand, x = integral.integrand, integral.symbol
+    found = _binomial_differential(integrand, x)
+    if found is None:
+        return None
+    c, m, a, b, n, p = found
+    first = (m + 1)/n
+    k = first + p
+    if not isinstance(k, Integer) or isinstance(first, Integer) or a == 0 or b == 0:
+        return None
+    r, s = int(p.p), int(p.q)
+    t = _fresh('t')
+    in_t = -c*s/(n*a)*t**(r + s - 1)*((t**s - b)/a)**(-k - 1)
+    substep = yield from _steps(in_t, t)
+    if substep.contains_dont_know():
+        from .risch.rationaltools import ratint
+        from sympy_extras._timeout import attempt
+        from sympy_extras.settings import settings
+        rational = attempt(lambda: ratint(in_t, t), settings.timeout, native=True)
+        if rational is None or rational.has(Integral):
+            return None
+        substep = RationalFunctionRule(in_t, t, rational)
+    step: Rule = URule(integrand, x, t, (a + b*x**n)**Rational(1, s)*x**(-n/s), substep)
+    pieces: list[Piece] = []
+    if b.is_zero is not False:
+        # b = 0: the integrand c*a**p*x**m, at which the logarithmic part
+        # of the rational integration may not be defined (the RootSum over
+        # 729*t**3*b**2 - 1 of x*(a + b*x**3)**(1/3) gave a**(1/3)*x**2/3)
+        constant = c*a**p*x**m
+        at_b = yield from _steps(constant, x)
+        if at_b.contains_dont_know():
+            return None
+        from sympy_extras.polys.polytools import cancel
+        if not _zero(cancel(step.eval().subs(b, 0).diff(x) - constant)):
+            pieces.append((RewriteRule(integrand, x, constant, at_b), eq(b, 0)))
+    if a.is_zero is not False:
+        special = c*x**m*(b*x**n)**p
+        at_a = yield from _steps(special, x)
+        if at_a.contains_dont_know():
+            return None
+        pieces.append((RewriteRule(integrand, x, special, at_a), eq(a, 0)))
+    if not pieces:
+        return step
+    pieces.append((step, true))
+    return PiecewiseRule(integrand, x, tuple(pieces))
+
+
 @dataclass(frozen=True)
 class _SqrtQuadratic:
     """A match of ``f*sqrt(a + b*x + c*x**2)**n``: ``f`` a polynomial
@@ -2808,12 +2919,13 @@ def _is_mul_log_or_inverse(integral: IntegralInfo) -> bool:
 
 _SWITCH: Final[dict[str, Strategy]] = {
     'Pow': _first(_atomic(_power_rule), _inverse_trig_rule, _sqrt_linear_rule, _quadratic_denom_rule,
-                  _reciprocal_quadratic_power_rule, _root_of_linear_fraction_rule),
+                  _reciprocal_quadratic_power_rule, _root_of_linear_fraction_rule, _chebyshev_third_case_rule),
     'Symbol': _atomic(_power_rule),
     'Exp': _atomic(_exp_rule),
     'Add': _add_rule,
     'Mul': _first(_mul_rule, _atomic(_trig_product_rule), _heaviside_rule, _quadratic_denom_rule,
-                  _sqrt_linear_rule, _sqrt_quadratic_rule, _root_of_linear_fraction_rule),
+                  _sqrt_linear_rule, _sqrt_quadratic_rule, _root_of_linear_fraction_rule,
+                  _chebyshev_third_case_rule),
     'Derivative': _atomic(_derivative_rule),
     'TrigonometricFunction': _trig_rule,
     'Heaviside': _heaviside_rule,
