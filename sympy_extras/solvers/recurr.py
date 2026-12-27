@@ -1,5 +1,5 @@
 r"""Linear recurrences with polynomial coefficients: polynomial,
-hypergeometric and d'Alembertian solutions.
+hypergeometric, d'Alembertian and Liouvillian solutions.
 
 A linear recurrence of order `d`,
 
@@ -30,32 +30,61 @@ The algorithms
   `L[n^e] = \sum_k b_k(e)\, n^{D + e - k}` (`D` the largest degree of the
   coefficients); the coefficients of the solution are then found by
   linear algebra.
-* :func:`rsolve_hypergeometric`, Petkovšek's algorithm [2]_: a
-  hypergeometric solution has `y(n + 1)/y(n) = z\, a(n)\, c(n + 1) /
-  (b(n)\, c(n))` with `a, b, c` monic, `\gcd(a(n), b(n + h)) = 1` for every
-  nonnegative integer `h` (the Gosper–Petkovšek form, :func:`gosper_form`),
-  and then `a` divides `p_0(n)`, `b` divides `p_d(n - d + 1)`, `z` is a
-  root of the polynomial made of the leading coefficients of
-  `P_i = p_i(n) \prod_{j < i} a(n + j) \prod_{i \le j < d} b(n + j)`, and
-  `c` is a polynomial solution of `\sum_i z^i P_i(n)\, c(n + i) = 0`. The
-  terms found are grouped into similarity classes (two hypergeometric
-  terms are similar when their quotient is a rational function: the
-  quotient of their ratios is `q(n + 1)/q(n)` for a polynomial `q`, a
-  polynomial solution of a first order recurrence) so that the result is
-  a basis.
+* :func:`rsolve_hypergeometric`, Petkovšek's algorithm [2]_ with van
+  Hoeij's reduction to classes of singularities [4]_: a hypergeometric
+  solution has `y(n + 1)/y(n) = z\, a(n)\, c(n + 1) / (b(n)\, c(n))` with
+  `a, b, c` monic, `\gcd(a(n), b(n + h)) = 1` for every nonnegative integer
+  `h` (the Gosper–Petkovšek form, :func:`gosper_form`); `a` divides
+  `p_0(n)`, `b` divides `p_d(n - d + 1)`. Petkovšek tries every pair of
+  divisors, exponentially many; up to a rational factor (which `c` and the
+  rational solutions of the next step absorb) only the number `g_q` of
+  roots of `a` minus that of `b` in each class `q + \mathbb{Z}` of the roots
+  of `p_0 p_d` matters, between minus the multiplicity in `p_d` and that in
+  `p_0`, with `\sum_q g_q \deg q = D` for a total degree `D` at which two of
+  the `\deg p_i + i D` reach their maximum. For each such vector, `a/b`
+  a representative of the class and `z` a root of the polynomial made of
+  the leading coefficients, the rational solutions of
+  `\sum_i z^i P_i(n)\, y(n + i) = 0` (`P_i = p_i(n) \prod_{j < i} a(n + j)
+  \prod_{i \le j < d} b(n + j)`) are the polynomial solutions over
+  Abramov's universal denominator [5]_. The terms found are grouped into
+  similarity classes (two hypergeometric terms are similar when their
+  quotient is a rational function) so that the result is a basis. Over
+  ``QQ`` the search is made again over ``QQ(sqrt(D))`` when the first or
+  the last coefficient has irreducible quadratic factors of discriminant
+  `D` (`y(n + 2) - (2n + 1)\, y(n + 1) + (n^2 + 1)\, y(n) = 0` has the
+  solutions `(\pm i)^{\overline{n}}`); an extension by several square
+  roots or by roots of higher degree is not tried.
 * :func:`rsolve_dalembertian`, [1]_: a hypergeometric solution `h` with
   ratio `r` gives `L = \tilde L \circ (N - r)`, and with `y = h \sum z`
   the equation becomes `\tilde L' z = 0` of order `d - 1`, whose
   d'Alembertian solutions are found recursively; the solutions of `L` are
   `h` and the `h \sum_{k < n} z(k)`. Every d'Alembertian solution is
   found, whichever `h` is chosen.
+* :func:`rsolve_liouvillian`, Hendriks and Singer [6]_: an irreducible
+  operator with a Liouvillian solution is gauge equivalent to `N^m - r(n)`
+  [7]_, so it right divides an operator in `N^m`, its left multiple `M`
+  with coefficients in `F(n)` at the powers of `N^m` (the first linear
+  dependency among the remainders of `N^{mi}` modulo `L`). The sections
+  `w(t) = u(mt + j)` of a solution of `M` solve the operator of `M` in `t
+  = n/m`, whose hypergeometric solutions are found as above; the solutions
+  of `L` among the sums `\sum_{s, j} A_{s, j} [n \equiv j] w_s(n/m)` are
+  found by linear algebra on their values, exact products of the ratios
+  at rational points. Such a `y` solves `M = B L`, so `L y` solves `B`:
+  zero at `\operatorname{ord} B` consecutive indices past the
+  singularities of `B` it is zero from there on, which the equations
+  cover. The interlacings are tried for `m = 2, \ldots, d` after the
+  d'Alembertian solutions, when these are fewer than `d`.
 * :func:`rsolve_linear`: the equation written with `y(n + i)`, the
   d'Alembertian solutions as a general solution with constants
   `C_0, C_1, \ldots`, a particular solution when the right-hand side is a
   sum of hypergeometric terms (each term `f_j` has an annihilator
   `N - f_j(n + 1)/f_j(n)`, the operator `(N - \rho_j) \circ L` has a
   d'Alembertian solution `u` with `L u = \kappa f_j`, `\kappa` a constant
-  found by evaluating at one point), and initial values. With parameters,
+  found by evaluating at one point) or a d'Alembertian term (harmonic
+  numbers, indefinite sums of hypergeometric terms, nested: the annihilator
+  `A` composed of first order factors, the solution of `L y = f` among
+  those of `A L`, fitted on values past the singularities of `A`), and
+  initial values. With parameters,
   the isolated values at which the solution is undefined or no longer
   general get ``Piecewise`` cases, the recurrence solved again there.
 
@@ -71,7 +100,9 @@ The algorithms
 
 The solutions are exact expressions in ``RisingFactorial``, ``factorial``,
 ``Product`` (for the irreducible factors of degree two and more),
-``Sum`` and powers `z^n`; they satisfy the recurrence for every `n \ge
+``Sum`` and powers `z^n` (the interlacings with the indicators of the
+classes modulo `m`, ``((-1)**n + 1)/2`` and cosines, and rising
+factorials of length `(n - n_j)/m`); they satisfy the recurrence for every `n \ge
 0` unless a factor of the products vanishes at a nonnegative integer, in
 which case the products and sums start after it, and the solutions of
 :func:`rsolve_hypergeometric` and :func:`rsolve_dalembertian` satisfy it
@@ -121,6 +152,16 @@ References
    243–264.
 .. [3] M. Petkovšek, H. S. Wilf, D. Zeilberger, A = B, A K Peters (1996),
    chapters 5 and 8.
+.. [4] M. van Hoeij, Finite singularities and hypergeometric solutions of
+   linear recurrence equations, Journal of Pure and Applied Algebra 139
+   (1999) 109–131.
+.. [5] S. A. Abramov, Rational solutions of linear difference and
+   q-difference equations with polynomial coefficients, Programming and
+   Computer Software 21 (1995) 273–278.
+.. [6] P. A. Hendriks, M. F. Singer, Solving difference equations in
+   finite terms, Journal of Symbolic Computation 27 (1999) 239–259.
+.. [7] Y. Cha, M. van Hoeij, Liouvillian solutions of irreducible linear
+   difference equations, ISSAC '09, 87–94.
 """
 from __future__ import annotations
 
@@ -138,16 +179,19 @@ from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import AppliedUndef, diff, expand
 from sympy_extras.core.logic import Boolean, true
 from sympy_extras.core.mul import Mul, mul
-from sympy_extras.core.numbers import ComplexInfinity, I, Integer, NaN, Rational
+from sympy_extras.core.numbers import ComplexInfinity, I, Integer, NaN, Rational, pi
 from sympy_extras.core.power import Pow, pow, sqrt
 from sympy_extras.core.relational import Eq
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.combinatorial.factorials import Factorial, RisingFactorial, factorial, rf
+from sympy_extras.functions.combinatorial.numbers import Harmonic
 from sympy_extras.functions.elementary.piecewise import PairLike, Piecewise
+from sympy_extras.functions.elementary.trigonometric import cos
 from sympy_extras.functions.special.gamma_functions import Gamma, LowerGamma, UpperGamma
 from sympy_extras.functions.special.hyper import Hyper
 from sympy_extras.functions.special.zeta_functions import LerchPhi, PolyLog, Zeta
 from sympy_extras.polys import densearith, densebasic, densetools, euclidtools
+from sympy_extras.ntheory.factor_ import factorint
 from sympy_extras.polys.domains import QQ
 from sympy_extras.polys.domains.algebraicfield import AlgebraicField
 from sympy_extras.polys.domains.domain import Domain
@@ -156,7 +200,7 @@ from sympy_extras.polys.domains.sparsepolynomialring import RationalPolynomialRi
 from sympy_extras.polys.numberfields.minpoly import minimal_polynomial_coeffs
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polyroots import roots
-from sympy_extras.polys.polytools import Poly, cancel
+from sympy_extras.polys.polytools import Poly, cancel, lcm
 from sympy_extras.polys.rationaltools import together
 from sympy_extras.settings import settings
 from sympy_extras.simplify.gammasimp import gammasimp
@@ -165,7 +209,7 @@ from sympy_extras.concrete.expr_with_limits import Product, Sum
 from sympy_extras.solvers._names import Aside
 from sympy_extras.solvers.qrecurr import QForm
 
-__all__ = ['rsolve_polynomial', 'rsolve_hypergeometric', 'rsolve_dalembertian', 'rsolve_linear',
+__all__ = ['rsolve_polynomial', 'rsolve_hypergeometric', 'rsolve_dalembertian', 'rsolve_liouvillian', 'rsolve_linear',
            'gosper_form', 'is_recurrence_solution']
 
 T = TypeVar('T')
@@ -638,6 +682,11 @@ class _Context(ABC):
     def gosper(self, r: Expr, n: Symbol) -> tuple[Expr, Poly, Poly, Poly]:
         """:func:`gosper_form` of ``r`` (renamed)."""
 
+    @property
+    @abstractmethod
+    def rational(self) -> bool:
+        """Whether the field is ``QQ``."""
+
 
 class _Operator(ABC):
     """A recurrence over a field (the element type hidden)."""
@@ -654,13 +703,17 @@ class _Operator(ABC):
     def hypergeometric_solutions(self, avoid: set[Symbol]) -> list[_Solution]: ...
 
     @abstractmethod
-    def dalembertian_solutions(self, avoid: set[Symbol]) -> list[_Solution]: ...
+    def dalembertian_solutions(self, avoid: set[Symbol], liouvillian: bool = False) -> list[_Solution]: ...
 
     @abstractmethod
     def checked(self, solution: Expr, rhs: Expr, start: int, count: int = 6) -> bool: ...
 
     @abstractmethod
     def particular(self, f: Expr, rho: Expr, avoid: set[Symbol]) -> Optional[_Solution]: ...
+
+    @abstractmethod
+    def particular_annihilated(self, f: Expr, annihilator: Sequence[Expr], first: int, avoid: set[Symbol]
+                               ) -> Optional[_Solution]: ...
 
 
 class _FieldContext(_Context, Generic[T]):
@@ -677,6 +730,10 @@ class _FieldContext(_Context, Generic[T]):
     def operator(self, coefficients: Sequence[Expr], n: Symbol, normalize: bool = True) -> _Operator:
         polys = _coefficient_polys(self.F, [self.rename(c) for c in coefficients], n)
         return _OperatorOver(self.F, _normalized(self.F, polys) if normalize else polys, n)
+
+    @property
+    def rational(self) -> bool:
+        return isinstance(self.F, _RationalField)
 
     def gosper(self, r: Expr, n: Symbol) -> tuple[Expr, Poly, Poly, Poly]:
         F = self.F
@@ -708,8 +765,8 @@ class _OperatorOver(_Operator, Generic[T]):
                                                                                           0, avoid)],
                             self.polys, self.n)
 
-    def dalembertian_solutions(self, avoid: set[Symbol]) -> list[_Solution]:
-        return _dalembertian_records(self.F, self.polys, self.n, 0, avoid)
+    def dalembertian_solutions(self, avoid: set[Symbol], liouvillian: bool = False) -> list[_Solution]:
+        return _dalembertian_records(self.F, self.polys, self.n, 0, avoid, liouvillian)
 
     def checked(self, solution: Expr, rhs: Expr, start: int, count: int = 6) -> bool:
         return _checked([self.F.expression(p, self.n) for p in self.polys], self.n, solution, rhs, start, count)
@@ -730,7 +787,7 @@ class _OperatorOver(_Operator, Generic[T]):
             extended.pop()
         operator = _normalized(F, extended)
         coefficients = [F.expression(p, n) for p in self.polys]
-        for u, start in _dalembertian_records(F, operator, n, 0, avoid):
+        for u, start in _dalembertian_records(F, operator, n, 0, avoid, True):
             for at in range(start, start + 4):
                 value = add(*[_value(c, n, at)*_value(u, n, at + i) for i, c in enumerate(coefficients)])
                 f_value = _value(f, n, at)
@@ -749,6 +806,53 @@ class _OperatorOver(_Operator, Generic[T]):
                     return candidate, start
                 break
         return None
+
+    def particular_annihilated(self, f: Expr, annihilator: Sequence[Expr], first: int, avoid: set[Symbol]
+                               ) -> Optional[_Solution]:
+        """A solution ``u`` of ``L u = f`` among the d'Alembertian (and
+        Liouvillian) solutions of ``A L``, ``A`` the ``annihilator`` of
+        ``f`` (``A f = 0`` from the index ``first`` on): ``L`` maps them to
+        solutions of ``A``, and when they are all the solutions of ``A L``
+        it maps them onto those of ``A`` (of the dimension ``s``, the order
+        of ``A``), among which ``f``. The combination is fitted on ``s``
+        values (and a few more) past the zeros of the leading coefficient
+        of ``A``: ``L u - f`` solves ``A``, so that it is zero from there
+        on, and it is checked at the indices before."""
+        F, n, K = self.F, self.n, self.F.K
+        try:
+            A = _coefficient_polys(F, list(annihilator), n)
+        except ValueError:
+            return None
+        if len(A) < 2:
+            return None
+        composed: list[list[T]] = [[] for _ in range(len(A) + len(self.polys) - 1)]
+        for i, a in enumerate(A):
+            for j, p in enumerate(self.polys):
+                composed[i + j] = densearith.dup_add(composed[i + j], densearith.dup_mul(a, _shift(p, i, K), K), K)
+        operator = _normalized(F, composed)
+        if len(operator) != len(composed):
+            return None
+        solutions = _dalembertian_records(F, operator, n, 0, avoid, True)
+        if len(solutions) < len(operator) - 1:
+            return None
+        coefficients = [F.expression(p, n) for p in self.polys]
+        s = len(A) - 1
+        start = max([first] + [u_start for _, u_start in solutions])
+        last = _last_integer_root(F.expression(A[-1], n), n)
+        fitted_from = max(start, 0 if last is None else last + 1)
+        rows: list[list[Expr]] = []
+        values: list[Expr] = []
+        for at in range(fitted_from, fitted_from + s + 2):
+            rows.append([_normal(add(*[_value(c, n, at)*_value(u, n, at + i) for i, c in enumerate(coefficients)]))
+                         for u, _ in solutions])
+            values.append(_normal(_value(f, n, at)))
+        weights = _solve_linear(rows, values, len(solutions))
+        if weights is None:
+            return None
+        candidate = add(*[w*u for w, (u, _) in zip(weights, solutions) if w != ZERO])
+        checked = attempt(lambda: _checked(coefficients, n, candidate, f, start, fitted_from - start + s + 4),
+                          settings.timeout, native=True)
+        return (candidate, start) if checked is True else None
 
 
 def _monic_poly(e: Expr, n: Symbol) -> Poly:
@@ -1025,7 +1129,19 @@ def _closed_form(expr: Expr) -> Expr:
     if not expr.has(Sum):
         return expr
     if any(isinstance(s, Sum) and s.function.has(Sum) for s in expr.atoms(Sum)):
-        return _merged_sums(expr)  # the symbolic summation of nested sums took minutes
+        if not _bound_symbols_only(expr):
+            return _merged_sums(expr)  # the symbolic summation of nested sums took minutes
+        # without parameters: the innermost sums one at a time (the
+        # harmonic numbers of the particular solutions for a right-hand
+        # side in harmonic(n)), then the whole if they are all gone
+        inner = expr.replace(lambda e: isinstance(e, Sum) and not e.function.has(Sum), _inner_closed_form)
+        if not isinstance(inner, Expr):
+            return _merged_sums(expr)
+        if any(isinstance(s, Sum) and s.function.has(Sum) for s in inner.atoms(Sum)):
+            return _merged_sums(inner)
+        expr = inner
+        if not expr.has(Sum):
+            return expr
     from_one = expr.replace(lambda e: isinstance(e, Sum), _from_one)
     forms = [expr] + ([from_one] if isinstance(from_one, Expr) else [])
     # the summation has no time limit of its own (the bug: the closed form
@@ -1033,6 +1149,25 @@ def _closed_form(expr: Expr) -> Expr:
     # ran for 699 s, in mpmath's lower incomplete gamma function)
     found = attempt(lambda: _first_closed_form(forms), settings.timeout, native=True)
     return found if found is not None else _merged_sums(expr)
+
+
+def _bound_symbols_only(expr: Expr) -> bool:
+    """Whether the only free symbol of ``expr`` is the index of the
+    recurrence (at most one free symbol, the summation indices bound)."""
+    return len(expr.free_symbols) <= 1
+
+
+def _inner_closed_form(s: Basic) -> Basic:
+    """The closed form of the sum ``s`` (without sums inside) within the
+    time limit, ``s`` itself when there is none."""
+    if not isinstance(s, Sum):
+        return s
+    forms: list[Expr] = [s]
+    shifted = _from_one(s)
+    if isinstance(shifted, Expr) and shifted != s:
+        forms.append(shifted)
+    found = attempt(lambda: _first_closed_form(forms), settings.timeout, native=True)
+    return found if found is not None else s
 
 
 def _first_closed_form(forms: Sequence[Expr]) -> Optional[Expr]:
@@ -1294,16 +1429,24 @@ def _cancelled_pair(num: Expr, den: Expr, k: Symbol, lo: Expr, hi: Expr) -> Opti
     return None
 
 
+#: a hypergeometric term ``c(n) z**n prod a(k)/prod b(k)`` as the
+#: expressions ``(c, z, a, b)`` (polynomials in ``n`` and ``z``)
+_Core = tuple[Expr, Expr, Expr, Expr]
+
+
 class _Hyper(ABC):
     """A hypergeometric solution with the first index from which it is
-    defined, and the d'Alembertian reduction by it."""
+    defined, its ``core`` (the polynomials of its Gosper-Petkovšek form,
+    from which its form with gamma functions is built, defined at every
+    complex ``n``), and the d'Alembertian reduction by it."""
 
-    def __init__(self, expr: Expr, start: int) -> None:
+    def __init__(self, expr: Expr, start: int, core: _Core) -> None:
         self.expr: Final[Expr] = expr
         self.start: Final[int] = start
+        self.core: Final[_Core] = core
 
     @abstractmethod
-    def reduced_solutions(self, n: Symbol, depth: int, avoid: set[Symbol]) -> list[_Solution]:
+    def reduced_solutions(self, n: Symbol, depth: int, avoid: set[Symbol], liouvillian: bool) -> list[_Solution]:
         """The d'Alembertian solutions of the reduced operator;
         ``NotImplementedError`` when it lives over a field without a
         factorisation."""
@@ -1313,17 +1456,17 @@ class _HyperOver(_Hyper, Generic[T]):
     """A hypergeometric solution of the operator ``polys`` over ``F``,
     with its ratio ``num/den``."""
 
-    def __init__(self, F: _Field[T], polys: list[list[T]], num: list[T], den: list[T], expr: Expr, start: int
-                 ) -> None:
-        super().__init__(expr, start)
+    def __init__(self, F: _Field[T], polys: list[list[T]], num: list[T], den: list[T], expr: Expr, start: int,
+                 core: _Core) -> None:
+        super().__init__(expr, start, core)
         self.F: Final[_Field[T]] = F
         self.polys: Final[list[list[T]]] = polys
         self.num: Final[list[T]] = num
         self.den: Final[list[T]] = den
 
-    def reduced_solutions(self, n: Symbol, depth: int, avoid: set[Symbol]) -> list[_Solution]:
+    def reduced_solutions(self, n: Symbol, depth: int, avoid: set[Symbol], liouvillian: bool) -> list[_Solution]:
         reduced = _reduced_operator(self.F, self.polys, self.num, self.den)
-        return _dalembertian_records(self.F, reduced, n, depth, avoid)
+        return _dalembertian_records(self.F, reduced, n, depth, avoid, liouvillian)
 
 
 class _SingularClass(Generic[T]):
@@ -1634,10 +1777,14 @@ class _RootIn(_Root[T], Generic[T, U]):
                 own_start = _start_of(G, own_a, own_b)
                 own = _product_expression(G, own_a, n, own_start, k)/_product_expression(G, own_b, n, own_start, k)
                 records.append(_HyperOver(G, operator, num, den,
-                                          _simplified(G.expression(own_c, n)*pow(expr, n)*own), own_start))
+                                          _simplified(G.expression(own_c, n)*pow(expr, n)*own), own_start,
+                                          (G.expression(own_c, n), expr, G.expression(own_a, n),
+                                           G.expression(own_b, n))))
             except NotImplementedError:
                 value = _simplified(G.expression(member, n)*pow(expr, n)*products)
-                records.append(_HyperOver(G, operator, num, den, value, start))
+                records.append(_HyperOver(G, operator, num, den, value, start,
+                                          (G.expression(member, n), expr, F.expression(core_a, n),
+                                           F.expression(core_b, n))))
         return records
 
 
@@ -1726,9 +1873,100 @@ def rsolve_hypergeometric(coefficients: Coefficients, n: Symbol) -> list[Expr]:
     operator = context.operator(exprs, n)
     if operator.order < 0:
         raise ValueError("the recurrence is trivial")
-    avoid = _avoided(exprs, n)
-    return [context.restored(expr) for expr, start in operator.hypergeometric_solutions(avoid)
-            if operator.checked(expr, ZERO, start)]
+    return [expr for expr, _ in _solution_records(context, exprs, n, _avoided(exprs, n), 'hypergeometric')]
+
+
+def _split_context(exprs: Sequence[Expr], n: Symbol) -> Optional[_Context]:
+    """For rational coefficients, the quadratic field ``QQ(sqrt(D))`` in
+    which the irreducible factors of the trailing and leading coefficients
+    split, when they are all of degree two with discriminants ``D`` times
+    squares: the hypergeometric solutions whose ratio has a factor ``n -
+    alpha`` for one root ``alpha`` of such a factor and not for its
+    conjugate (``RisingFactorial(-I, n)`` and ``RisingFactorial(I, n)``,
+    solutions of ``y(n + 2) - (2 n + 1) y(n + 1) + (n**2 + 1) y(n) = 0``)
+    are found over it only. ``None`` when there are no such factors, or
+    factors of a higher degree, or several quadratic fields (not
+    searched)."""
+    nonzero = [e for e in exprs if e != ZERO]
+    if len(nonzero) < 2:
+        return None
+    squarefree: Optional[int] = None
+    for e in (nonzero[0], nonzero[-1]):
+        numerator = together(e).as_numer_denom()[0]
+        try:
+            _, factors = Poly(numerator, n).factor_list()
+        except (BasePolynomialError, NotImplementedError, ValueError, TypeError):
+            return None
+        for g, _ in factors:
+            degree = g.degree()
+            if degree <= 1:
+                continue
+            if degree > 2:
+                return None
+            a, b, c = [QQ.from_expr(v) for v in g.all_coeffs()]
+            discriminant = b*b - 4*a*c
+            scaled = discriminant.numerator*discriminant.denominator
+            part = -1 if scaled < 0 else 1
+            for p, multiplicity in factorint(abs(scaled)).items():
+                if multiplicity % 2:
+                    part *= p
+            if squarefree is not None and squarefree != part:
+                return None
+            squarefree = part
+    if squarefree is None or squarefree == 1:
+        return None
+    alpha = I if squarefree == -1 else sqrt(Integer(squarefree))
+    return _FieldContext(_NumberField(AlgebraicField([Fraction(1), Fraction(0), Fraction(-squarefree)], alpha)))
+
+
+def _merged_records(found: list[_Solution], extra: list[_Solution], coefficients: Sequence[Expr], n: Symbol
+                    ) -> list[_Solution]:
+    """``found`` and the solutions of ``extra`` independent of them and of
+    one another (their values at ``d`` consecutive indices from the last
+    start, past the integer zeros of the leading coefficient)."""
+    d = len(coefficients) - 1
+    records = found + extra
+    if not extra or not records:
+        return found
+    last = _last_integer_root(coefficients[d], n)
+    start = max([r[1] for r in records] + [-1 if last is None else last]) + 1
+    chosen: list[_Solution] = []
+    rows: list[list[Expr]] = []
+    for record in records:
+        if len(chosen) >= d:
+            break
+        values = [_value(record[0], n, at) for at in range(start, start + d)]
+        if any(v.is_finite is False for v in values):
+            continue
+        if _rank(rows + [values]) > len(rows):
+            rows.append(values)
+            chosen.append(record)
+    return chosen
+
+
+def _solution_records(context: _Context, exprs: Sequence[Expr], n: Symbol, avoid: set[Symbol], kind: str
+                      ) -> list[_Solution]:
+    """The solutions of the recurrence of the coefficients ``exprs`` of
+    the ``kind`` ``'hypergeometric'``, ``'dalembertian'`` or
+    ``'liouvillian'``, checked by substitution, as expressions in the
+    symbols of the problem; over ``QQ``, those over the quadratic field of
+    :func:`_split_context` too when the ones over ``QQ`` are fewer than the
+    order."""
+    def search(c: _Context) -> list[_Solution]:
+        operator = c.operator(exprs, n)
+        if kind == 'hypergeometric':
+            records = operator.hypergeometric_solutions(avoid)
+        else:
+            records = operator.dalembertian_solutions(avoid, kind == 'liouvillian')
+        return [(c.restored(expr), start) for expr, start in records if operator.checked(expr, ZERO, start)]
+
+    found = search(context)
+    order = context.operator(exprs, n).order
+    if len(found) < order and context.rational:
+        split = _split_context(exprs, n)
+        if split is not None:
+            found = _merged_records(found, search(split), exprs, n)
+    return found
 
 
 def _avoided(exprs: Sequence[Expr], n: Symbol) -> set[Symbol]:
@@ -1772,33 +2010,445 @@ def _reduced_operator(F: _Field[T], polys: Sequence[list[T]], num: list[T], den:
     return _normalized(F, reduced)
 
 
-def _dalembertian_records(F: _Field[T], polys: list[list[T]], n: Symbol, depth: int, avoid: set[Symbol]
-                          ) -> list[_Solution]:
+def _dalembertian_records(F: _Field[T], polys: list[list[T]], n: Symbol, depth: int, avoid: set[Symbol],
+                          liouvillian: bool = False) -> list[_Solution]:
+    """The d'Alembertian solutions (a basis of them, see
+    :func:`rsolve_dalembertian`); with ``liouvillian``, the interlacings of
+    hypergeometric terms as well (:func:`_liouvillian_records`), and the
+    sums over them which the reductions by hypergeometric solutions
+    give."""
     hyper = _hypergeometric_records(F, polys, n, depth, avoid)
-    if not hyper:
-        return []
     records: list[_Solution] = [(h.expr, h.start) for h in hyper]
     order = len(polys) - 1
-    if order <= 1 or len(hyper) >= order:
-        # (the bug: three hypergeometric solutions of an equation of order
-        # two, (1 - n/3)*(n + 1)! and 5/4 of it from n = 3 on: similar
-        # terms whose quotient q(n + 1)/q(n) of ratios has a q which is no
-        # polynomial, in two similarity classes)
-        return _independent(F, records, polys, n)
-    # the hypergeometric solutions come first; the sums h sum z add the
-    # directions the hypergeometric ones do not span (by the first solution
-    # whose reduced operator is over a field with a factorisation)
-    k = _index(depth, avoid)
-    for h in hyper:
-        try:
-            reduced = h.reduced_solutions(n, depth + 1, avoid)
-        except NotImplementedError:
+    if hyper and 1 < order and len(hyper) < order:
+        # the hypergeometric solutions come first; the sums h sum z add the
+        # directions the hypergeometric ones do not span (by the first
+        # solution whose reduced operator is over a field with a
+        # factorisation)
+        k = _index(depth, avoid)
+        for h in hyper:
+            try:
+                reduced = h.reduced_solutions(n, depth + 1, avoid, liouvillian)
+            except NotImplementedError:
+                continue
+            for z, z_start in reduced:
+                lower = max(h.start, z_start)
+                records.append((h.expr*Sum(z.subs(n, k), (k, Integer(lower), n - 1)), lower))
+            break
+    # (the bug: three hypergeometric solutions of an equation of order
+    # two, (1 - n/3)*(n + 1)! and 5/4 of it from n = 3 on: similar terms
+    # whose quotient q(n + 1)/q(n) of ratios has a q which is no
+    # polynomial, in two similarity classes)
+    chosen = _independent(F, records, polys, n)
+    if liouvillian and 1 < order and len(chosen) < order:
+        chosen = _independent(F, chosen + _liouvillian_records(F, polys, n, depth, avoid), polys, n)
+    return chosen
+
+
+# ---------------------------------------------------------------------------
+# Liouvillian solutions: interlacings of hypergeometric terms
+
+def _times_shift(remainder: list[Expr], coefficients: Sequence[Expr], n: Symbol) -> list[Expr]:
+    """The remainder of the right division by ``L`` (the ``coefficients``)
+    of ``N`` times the operator of order below ``d`` whose coefficients are
+    ``remainder``: ``N**d`` is replaced by ``N**d - L/p_d``."""
+    d = len(coefficients) - 1
+    shifted = [_normal(c.subs(n, n + 1)) for c in remainder]
+    top = shifted[-1]
+    result = [ZERO, *shifted[:-1]]
+    if top != ZERO:
+        result = [_normal(r - top*coefficients[i]/coefficients[d]) for i, r in enumerate(result)]
+    return result
+
+
+def _first_dependency(columns: Sequence[list[Expr]]) -> Optional[list[Expr]]:
+    """The polynomial coefficients ``c_0, ..., c_e`` (``e`` the last column)
+    of a dependency of the columns when the first ``e`` are independent and
+    the last one depends on them; ``None`` when the columns are
+    independent."""
+    e = len(columns) - 1
+    height = len(columns[0])
+    reduced, pivots = _row_reduce([[columns[i][j] for i in range(e + 1)] for j in range(height)])
+    if len(pivots) == e + 1:
+        return None
+    vector: list[Expr] = [ONE if i == e else ZERO for i in range(e + 1)]
+    for row, column in enumerate(pivots):
+        vector[column] = _normal(-reduced[row][e])
+    common: Expr = ONE
+    for v in vector:
+        common = lcm(common, denom(together(v)))
+    return [_normal(v*common) for v in vector]
+
+
+def _left_multiple(coefficients: Sequence[Expr], n: Symbol, m: int) -> Optional[list[Expr]]:
+    """The coefficients ``[c_0, ..., c_e]``, polynomials in ``n``, of the
+    left multiple ``sum c_i(n) N**(m i)`` of ``L = sum p_i(n) N**i`` of the
+    least order ``e`` in ``N**m``: the remainders of the right divisions of
+    ``1, N**m, N**(2 m), ...`` by ``L`` (of order below ``d``, so that
+    ``d + 1`` of them are dependent: ``e <= d``) until they are dependent
+    over the rational functions. Every solution of ``L`` is one of it."""
+    d = len(coefficients) - 1
+    remainder: list[Expr] = [ONE if j == 0 else ZERO for j in range(d)]
+    powers: list[list[Expr]] = [remainder]
+    for step in range(1, m*d + 1):
+        remainder = _times_shift(remainder, coefficients, n)
+        if step % m:
             continue
-        for z, z_start in reduced:
-            lower = max(h.start, z_start)
-            records.append((h.expr*Sum(z.subs(n, k), (k, Integer(lower), n - 1)), lower))
-        break
-    return _independent(F, records, polys, n)
+        powers.append(remainder)
+        found = _first_dependency(powers)
+        if found is not None:
+            return found
+    return None
+
+
+def _lclm(A: Sequence[Expr], B: Sequence[Expr], n: Symbol) -> Optional[list[Expr]]:
+    """The least common left multiple of the operators ``A`` and ``B``
+    (their coefficients), with polynomial coefficients: the first
+    dependency of the pairs of remainders of ``N**k`` by ``A`` and by
+    ``B``, which vanishes on the solutions of both."""
+    a, b = len(A) - 1, len(B) - 1
+    left: list[Expr] = [ONE if j == 0 else ZERO for j in range(a)]
+    right: list[Expr] = [ONE if j == 0 else ZERO for j in range(b)]
+    columns: list[list[Expr]] = [left + right]
+    for _ in range(a + b):
+        left = _times_shift(left, A, n)
+        right = _times_shift(right, B, n)
+        columns.append(left + right)
+        found = _first_dependency(columns)
+        if found is not None:
+            return found
+    return None
+
+
+def _composed(A: Sequence[Expr], B: Sequence[Expr], n: Symbol) -> list[Expr]:
+    """The coefficients of ``A B`` (``sum a_i(n) b_j(n + i) N**(i + j)``),
+    cleared of denominators."""
+    out: list[Expr] = [ZERO]*(len(A) + len(B) - 1)
+    for i, a in enumerate(A):
+        for j, b in enumerate(B):
+            out[i + j] = out[i + j] + a*b.subs(n, n + i)
+    out = [_normal(c) for c in out]
+    common: Expr = ONE
+    for c in out:
+        common = lcm(common, denom(together(c)))
+    return [_normal(c*common) for c in out]
+
+
+def _annihilator(f: Expr, n: Symbol, depth: int = 0) -> Optional[tuple[list[Expr], int]]:
+    """An operator ``A`` (its coefficients, polynomials in ``n``) with ``A f
+    = 0`` for ``n`` from the index returned on, for a d'Alembertian ``f``:
+    a hypergeometric term ``h`` gives ``N - h(n + 1)/h(n)``; ``h(n) S(n)``
+    with ``S`` an indefinite sum ``Sum(g(k), (k, lo, n + c))`` (``lo`` and
+    the integer ``c`` free of ``n``, ``g`` free of ``n``) or a harmonic
+    number ``harmonic(n + c, r)`` gives ``A' (d(n) N - u(n))``, ``u/d``
+    the ratio ``h(n + 1)/h(n)`` and ``A'`` the annihilator of ``(d(n) N -
+    u(n)) h S = d(n) h(n + 1) g(n + c + 1)``; a sum of such terms the
+    least common left multiple of theirs.
+    ``None`` for the other expressions (products of sums, sums whose
+    summand depends on ``n``). The telescoping ``S(n + 1) - S(n) = g(n + c
+    + 1)`` holds once ``n + c + 1 >= lo``: the index returned is the
+    first."""
+    if depth > _MAX_NESTING:
+        return None
+    terms = Add.make_args(expand(f))
+    if len(terms) > 1:
+        result: Optional[list[Expr]] = None
+        first = 0
+        for term in terms:
+            found = _annihilator(term, n, depth + 1)
+            if found is None:
+                return None
+            first = max(first, found[1])
+            result = found[0] if result is None else _lclm(result, found[0], n)
+            if result is None:
+                return None
+        return None if result is None else (result, first)
+    term = terms[0]
+    if not term.has(n):
+        return ([-ONE, ONE], 0) if term != ZERO else None
+    factors = list(Mul.make_args(term))
+    sums = [g for g in factors if g.has(Sum, Harmonic) and g.has(n)]
+    if not sums:
+        ratio = _hypergeometric_ratio(term, n)
+        if ratio is None:
+            return None
+        numerator, denominator = together(ratio).as_numer_denom()
+        return [-numerator, denominator], 0
+    if len(sums) != 1:
+        return None
+    S = sums[0]
+    h = mul(*[g for g in factors if g is not S])
+    ratio_h: Optional[Expr] = ONE if not h.has(n) else _hypergeometric_ratio(h, n)
+    if ratio_h is None or h.has(Sum, Harmonic):
+        return None
+    if isinstance(S, Sum) and len(S.limits) == 1:
+        k, lo, hi = S.limits[0]
+        c = _normal(hi - n)
+        if lo.has(n) or not isinstance(c, Integer) or S.function.has(n):
+            return None
+        step = S.function.subs(k, n + c + 1)
+        first = int(lo.p) - c.p - 1 if isinstance(lo, Integer) else 0
+    elif isinstance(S, Harmonic):
+        c = _normal(S.args[0] - n)
+        r = S.args[1] if len(S.args) > 1 else ONE
+        if not isinstance(c, Integer) or r.has(n):
+            return None
+        step = pow(n + c + 1, -r)
+        first = -c.p
+    else:
+        return None
+    # (d(n) N - u(n)) (h S) = d(n) h(n + 1) g(n + c + 1), the ratio of h
+    # u/d in lowest terms (the bug: the factor d(n) was left out, so that
+    # the annihilator of n*harmonic(n) was (n + 1)*(N - 1)**2)
+    numerator, denominator = together(ratio_h).as_numer_denom()
+    inner = _annihilator(denominator*h.subs(n, n + 1)*step, n, depth + 1)
+    if inner is None:
+        return None
+    return _composed(inner[0], [-numerator, denominator], n), max(0, first, inner[1])
+
+
+#: the most levels of nested sums in a right-hand side whose annihilator
+#: is built
+_MAX_NESTING: Final[int] = 6
+
+
+def _indicator(n: Symbol, j: int, m: int) -> Expr:
+    """``1`` when ``n = j mod m``, ``0`` otherwise, for integer ``n``: the
+    mean of the ``m``-th roots of unity to the power ``n - j``, written
+    with ``(-1)**(n - j)`` and cosines (``(1 + 2*cos(2*pi*(n - 1)/3))/3``
+    for ``m = 3``, ``j = 1``)."""
+    r = n - j
+    terms: list[Expr] = [ONE]
+    for l in range(1, (m - 1)//2 + 1):
+        terms.append(2*cos(2*pi*l*r/m))
+    if m % 2 == 0:
+        terms.append(pow(-ONE, r))
+    return add(*terms)/m
+
+
+class _Interlaced:
+    """A hypergeometric solution ``w(t) = c(t) z**t prod Gamma(t -
+    alpha)**e_alpha`` of the operator of the sections in ``t = n/m``
+    (``alpha`` the roots of ``a``, ``e_alpha`` their multiplicities, of
+    ``b`` negated), its ratio ``w(t + 1)/w(t)``, and the least index from
+    which ``w(n/m)`` and the ratios at ``t = n/m`` are defined and nonzero
+    (the rational roots ``alpha`` and those of ``c(t)``, ``c(t + 1)`` give
+    the poles and zeros)."""
+
+    def __init__(self, c: Expr, z: Expr, roots_: list[tuple[Expr, int]], ratio: Expr, start: int) -> None:
+        self.c: Final[Expr] = c
+        self.z: Final[Expr] = z
+        self.roots: Final[list[tuple[Expr, int]]] = roots_
+        self.ratio: Final[Expr] = ratio
+        self.start: Final[int] = start
+
+    def section(self, n: Symbol, t: Symbol, m: int, first: int) -> Expr:
+        """``w(n/m)/w(first/m)``, written with rising factorials of length
+        ``(n - first)/m``: exact at the indices of the class of ``first``
+        (``RisingFactorial(1/2, k)``, no ``gamma(1/2)``)."""
+        length = (n - first)/m
+        base = Rational(first, m)
+        value: Expr = cancel(self.c.subs(t, n/m)/self.c.subs(t, base))*pow(self.z, length)
+        for alpha, e in self.roots:
+            value = value*pow(rf(base - alpha, length), Integer(e))
+        return value
+
+
+def _interlaced_term(core: _Core, t: Symbol, m: int) -> Optional[_Interlaced]:
+    """:class:`_Interlaced` of the hypergeometric term of ``core`` in the
+    variable ``t``; ``None`` when the roots of ``a`` or ``b`` are not all
+    found."""
+    c, z, a, b = core
+    ratio: Expr = z*c.subs(t, t + 1)/c
+    rational: list[Rational] = []
+    found_roots: list[tuple[Expr, int]] = []
+    for polynomial, sign in ((a, 1), (b, -1)):
+        if not polynomial.has(t):
+            continue
+        try:
+            found = roots(Poly(polynomial, t))
+        except (BasePolynomialError, NotImplementedError, ValueError, TypeError):
+            return None
+        if not isinstance(found, dict) or sum(found.values()) != Poly(polynomial, t).degree():
+            return None
+        for root, multiplicity in found.items():
+            found_roots.append((root, sign*multiplicity))
+            ratio = ratio*pow(t - root, Integer(sign*multiplicity))
+            if isinstance(root, Rational):
+                rational.append(root)
+    for polynomial in (c, c.subs(t, t + 1)):
+        if polynomial.has(t):
+            try:
+                found = roots(Poly(polynomial, t))
+            except (BasePolynomialError, NotImplementedError, ValueError, TypeError):
+                return None
+            rational.extend(r for r in found if isinstance(r, Rational))
+    start = 0
+    for r in rational:
+        # a pole or a zero of the ratio at t = r: n = m*r, and every n
+        # below it in the class
+        start = max(start, (m*r.p)//r.q + 1)
+    return _Interlaced(c, z, found_roots, cancel(ratio), start)
+
+
+def _liouvillian_records(F: _Field[T], polys: list[list[T]], n: Symbol, depth: int, avoid: set[Symbol]
+                         ) -> list[_Solution]:
+    """The solutions of the recurrence which are interlacings of
+    hypergeometric terms (Hendriks and Singer [5]_): for ``m = 2, ...,
+    d``, every solution is one of the left multiple ``M`` of the
+    recurrence in ``N**m`` (:func:`_left_multiple`), whose solutions are
+    the sequences whose ``m`` sections ``y(m k + j)`` solve recurrences in
+    ``k``; the hypergeometric solutions of the sections are the
+    ``w(k + j/m)`` for the hypergeometric solutions ``w(t)`` of ``M`` in
+    ``t = n/m`` (a solution ``v(k)`` of the section ``j`` gives the
+    solution ``v(t - j/m)``, of a rational ratio). The solutions of the
+    recurrence in their span are found by linear algebra on the values of
+    the sections (:func:`_interlacings`). An irreducible operator of order
+    ``m`` with a Liouvillian solution is gauge equivalent to ``N**m + r``
+    (Hendriks and Singer; Cha and van Hoeij [6]_), so that its solutions
+    are combinations of shifts of interlacings, whose sections are sums of
+    hypergeometric terms which solve the sections of ``M`` one by one: the
+    Liouvillian solutions of the irreducible right factors of the
+    recurrence are all found (over the field of its coefficients, with the
+    roots ``z`` adjoined)."""
+    d = len(polys) - 1
+    coefficients = [F.expression(p, n) for p in polys]
+    found: list[_Solution] = []
+    for m in range(2, d + 1):
+        multiple = _left_multiple(coefficients, n, m)
+        if multiple is None:
+            continue
+        sections = _coefficient_polys(F, [c.subs(n, m*n) for c in multiple], n)
+        sections = _normalized(F, sections)
+        if len(sections) < 2:
+            continue
+        terms: list[_Interlaced] = []
+        for h in _hypergeometric_records(F, sections, n, depth, avoid):
+            interlaced = _interlaced_term(h.core, n, m)
+            if interlaced is not None:
+                terms.append(interlaced)
+        if terms:
+            found.extend(_interlacings(coefficients, n, m, terms, multiple))
+    return found
+
+
+def _interlacings(coefficients: Sequence[Expr], n: Symbol, m: int, terms: Sequence[_Interlaced],
+                  multiple: Sequence[Expr]) -> list[_Solution]:
+    """The solutions ``y(n) = sum A_{s, j} [n = j mod m] w_s(n/m)/w_s(n_j/m)``
+    of the recurrence, ``n_j`` the first index of the class ``j`` modulo
+    ``m`` from the start on, the indicator ``[n = j mod m]`` written ``sum
+    omega**(l (n - j))/m``, ``omega = exp(2 pi I/m)``, and the quotient of
+    the values of ``w_s`` with rising factorials of length ``(n -
+    n_j)/m`` (exact at the indices of the class: the unknowns ``A`` are
+    values of the solution, no ``gamma(1/3)`` comes in). A basis of the
+    solutions in reduced echelon form in the ``A``. The unknowns solve the
+    recurrence at the indices from the start on: its values there are
+    those of the sections, products of the ratios at rational points
+    (exact). Such a ``y`` solves ``M = B L``, so that ``L y`` solves ``B``
+    (of order ``m e - d``): zero at ``m e - d`` consecutive indices past the
+    poles of the coefficients of ``B`` and the zeros of its leading one, it
+    is zero from there on; the equations run past those indices, and the
+    solutions satisfy the recurrence at every index from the start on."""
+    d = len(coefficients) - 1
+    e = len(multiple) - 1
+    quotient = _right_quotient(multiple, m, coefficients, n)
+    if quotient is None:
+        return []
+    start = max(t.start for t in terms)
+    for c in (coefficients[d], multiple[e]):
+        last = _last_integer_root(c, n)
+        if last is not None:
+            start = max(start, last + 1)
+    # the index past which the recurrence B propagates the zeros
+    propagated = start
+    for q in quotient:
+        numerator, denominator = together(q).as_numer_denom()
+        for p in ([denominator, numerator] if q is quotient[-1] else [denominator]):
+            last = _last_integer_root(p, n)
+            if last is not None:
+                propagated = max(propagated, last + 1)
+    count = len(terms)*m
+    last_row = max(propagated + m*e - d, start + count + 2) + m
+    # the values of each section, normalised at its first point from the start
+    values: list[dict[int, Expr]] = []
+    first: list[dict[int, int]] = []
+    for term in terms:
+        table: dict[int, Expr] = {}
+        firsts: dict[int, int] = {}
+        for at in range(start, last_row + d + 1):
+            j = at % m
+            if j not in firsts:
+                firsts[j] = at
+                table[at] = ONE
+            else:
+                table[at] = _normal(table[at - m]*term.ratio.subs(n, Rational(at - m, m)))
+        values.append(table)
+        first.append(firsts)
+    rows: list[list[Expr]] = []
+    for at in range(start, last_row + 1):
+        row: list[Expr] = [ZERO]*count
+        for i, c in enumerate(coefficients):
+            point = at + i
+            p = _value(c, n, at)
+            for s in range(len(terms)):
+                column = s*m + point % m
+                row[column] = row[column] + p*values[s][point]
+        rows.append([_normal(v) for v in row])
+    reduced, pivots = _row_reduce(rows)
+    free = [f for f in range(count) if f not in pivots]
+    if not free:
+        return []
+    indicators = [_indicator(n, j, m) for j in range(m)]
+    # (the cores of the terms are written in n for t)
+    sections = [[indicators[j]*term.section(n, n, m, first[s][j]) for j in range(m)]
+                for s, term in enumerate(terms)]
+    solutions: list[_Solution] = []
+    for f in free:
+        A: list[Expr] = [ZERO]*count
+        A[f] = ONE
+        for index, column in enumerate(pivots):
+            A[column] = -reduced[index][f]
+        total = add(*[A[s*m + j]*sections[s][j] for s in range(len(terms)) for j in range(m) if A[s*m + j] != ZERO])
+        solutions.append((total, start))
+    return solutions
+
+
+def _right_quotient(multiple: Sequence[Expr], m: int, coefficients: Sequence[Expr], n: Symbol
+                    ) -> Optional[list[Expr]]:
+    """The coefficients of ``B`` with ``sum multiple[i] N**(m i) = B L``,
+    ``L`` the recurrence of the ``coefficients`` (the right division,
+    exact; ``None`` when it is not, which the construction of the left
+    multiple excludes)."""
+    d = len(coefficients) - 1
+    top = m*(len(multiple) - 1)
+    remainder: dict[int, Expr] = {m*i: c for i, c in enumerate(multiple)}
+    quotient: dict[int, Expr] = {}
+    for k in range(top, d - 1, -1):
+        current = remainder.get(k, ZERO)
+        if current == ZERO:
+            quotient[k - d] = ZERO
+            continue
+        q = _normal(current/coefficients[d].subs(n, n + k - d))
+        quotient[k - d] = q
+        for i, p in enumerate(coefficients):
+            remainder[k - d + i] = _normal(remainder.get(k - d + i, ZERO) - q*p.subs(n, n + k - d))
+    if any(not _is_zero(remainder.get(j, ZERO)) for j in range(d)):
+        return None
+    return [quotient[j] for j in range(top - d + 1)]
+
+
+def _last_integer_root(p: Expr, n: Symbol) -> Optional[int]:
+    """The largest nonnegative integer root of the polynomial ``p`` in
+    ``n``, ``None`` when there is none."""
+    if not p.has(n):
+        return None
+    numerator = together(p).as_numer_denom()[0]
+    try:
+        found = roots(Poly(numerator, n))
+    except (BasePolynomialError, NotImplementedError, ValueError, TypeError):
+        return None
+    integers = [r.p for r in found if isinstance(r, Integer) and r.p >= 0]
+    return max(integers) if integers else None
 
 
 def _independent(F: _Field[T], records: list[_Solution], polys: Sequence[list[T]], n: Symbol) -> list[_Solution]:
@@ -1851,15 +2501,67 @@ def rsolve_dalembertian(coefficients: Coefficients, n: Symbol) -> list[Expr]:
     .. [1] S. A. Abramov, M. Petkovšek, D'Alembertian solutions of linear
        differential and difference equations, ISSAC '94.
     """
+    return _closed_solutions(coefficients, n, 'dalembertian')
+
+
+def rsolve_liouvillian(coefficients: Coefficients, n: Symbol) -> list[Expr]:
+    """A basis of the Liouvillian solutions found of ``sum coefficients[i]
+    * y(n + i) = 0``: the d'Alembertian solutions
+    (:func:`rsolve_dalembertian`), the interlacings of hypergeometric terms
+    of Hendriks and Singer, and the nested sums which the reductions by
+    hypergeometric solutions give over them. An interlacing of ``m``
+    sections is written as a sum over the classes ``j`` modulo ``m`` of the
+    indicator of the class (``((-1)**n + 1)/2``, ``(2*cos(2*pi*n/3) +
+    1)/3``) times ``w(n/m)/w(n_j/m)``, ``w`` a hypergeometric term in ``t =
+    n/m`` (``w(t + 1)/w(t)`` rational) and ``n_j`` the first index of the
+    class: the quotient is a product of rising factorials of length ``(n -
+    n_j)/m``, so that the values are exact, without ``gamma(1/3)`` or
+    ``sqrt(pi)``. These are all the solutions of the irreducible right
+    factors with Liouvillian solutions (Hendriks and Singer: each is gauge
+    equivalent to ``N**m - r(n)``; the factor is found through its left
+    multiple in ``N**m``). Not found: the solutions of a left factor
+    brought up through a right factor whose solutions are Liouvillian but
+    not hypergeometric (a sum over an interlacing as the inner level of a
+    reduction is found, as the outer one it is not), and the interlacings
+    over an extension of the field of the coefficients other than the
+    roots of unity and the roots of the polynomials of the sections.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import Symbol
+    >>> from sympy_extras.solvers.recurr import rsolve_liouvillian
+    >>> n = Symbol('n')
+    >>> rsolve_liouvillian([-(n + 1), 0, 1], n)
+    [2**(n/2)*((-1)**n/2 + 1/2)*RisingFactorial(1/2, n/2), 2**(n/2 - 1/2)*((-1)**(n - 1)/2 + 1/2)*factorial(n/2 - 1/2)]
+    >>> rsolve_liouvillian([-1, 0, 0, 1], n)
+    [1, (-1/2 - sqrt(3)*I/2)**n, (-1/2 + sqrt(3)*I/2)**n]
+
+    The first solution is the double factorial ``(n - 1)!!`` at even ``n``
+    and ``0`` at odd ``n``, the second ``(n - 1)!!`` at odd ``n``.
+
+    References
+    ==========
+
+    .. [1] P. A. Hendriks, M. F. Singer, Solving difference equations in
+       finite terms, J. Symbolic Computation 27 (1999) 239–259.
+    .. [2] Y. Cha, M. van Hoeij, Liouvillian solutions of irreducible
+       linear difference equations, ISSAC '09, 87–94.
+    """
+    return _closed_solutions(coefficients, n, 'liouvillian')
+
+
+def _closed_solutions(coefficients: Coefficients, n: Symbol, kind: str) -> list[Expr]:
+    """The solutions of :func:`rsolve_dalembertian` and
+    :func:`rsolve_liouvillian`, their sums in closed form where the
+    summation finds one."""
     exprs = [to_expr(c) for c in coefficients]
     context = _context(exprs, n)
     operator = context.operator(exprs, n)
     if operator.order < 0:
         raise ValueError("the recurrence is trivial")
-    avoid = _avoided(exprs, n)
-    closed = [_closed_form(expr) for expr, start in operator.dalembertian_solutions(avoid)
-              if operator.checked(expr, ZERO, start)]
-    return [context.restored(expr) for expr in closed if not _hidden_zeros(expr)]
+    closed = [_closed_form(expr) for expr, _ in _solution_records(context, exprs, n, _avoided(exprs, n), kind)]
+    return [expr for expr in closed if not _hidden_zeros(expr)]
 
 
 # ---------------------------------------------------------------------------
@@ -2099,11 +2801,15 @@ def _hypergeometric_ratio(f: Expr, n: Symbol) -> Optional[Expr]:
 def rsolve_linear(equation: Union[Expr, Eq], y: AppliedUndef,
                   init: Optional[dict[AppliedUndef, Union[Expr, int]]] = None) -> Optional[Expr]:
     """The general solution of a linear recurrence with polynomial (or
-    rational) coefficients, written with ``y(n + i)``, as a d'Alembertian
-    expression with the constants ``C0, C1, ...``; ``None`` when the
-    d'Alembertian solutions do not span the solutions (fewer than the
-    order), or when the right-hand side is not a sum of hypergeometric
-    terms with a d'Alembertian particular solution. With ``init``, the
+    rational) coefficients, written with ``y(n + i)``, as a Liouvillian
+    expression (:func:`rsolve_liouvillian`: d'Alembertian solutions and
+    interlacings) with the constants ``C0, C1, ...``; ``None`` when the
+    solutions found do not span the solutions (fewer than the order), or
+    when the right-hand side is not a sum of hypergeometric and
+    d'Alembertian terms (harmonic numbers, indefinite sums of
+    hypergeometric terms, nested) with a particular solution among the
+    Liouvillian solutions of the recurrence composed with the annihilator
+    of the right-hand side. With ``init``, the
     values ``{y(0): ..., y(1): ...}`` determine the constants; they must
     not depend on the index (``ValueError``); the constants which they
     leave free stay. The equation holds for every ``n >= 0``: when the
@@ -2132,6 +2838,7 @@ def rsolve_linear(equation: Union[Expr, Eq], y: AppliedUndef,
     ========
 
     >>> from sympy_extras.core import Eq, Function, Symbol
+    >>> from sympy_extras.functions import harmonic
     >>> from sympy_extras.solvers.recurr import rsolve_linear
     >>> n = Symbol('n')
     >>> y = Function('y')
@@ -2145,6 +2852,10 @@ def rsolve_linear(equation: Union[Expr, Eq], y: AppliedUndef,
     2**n*C0 - n - 1
     >>> rsolve_linear(y(n + 2) - (n + 1)*y(n + 1) + y(n), y(n)) is None
     True
+    >>> rsolve_linear(y(n + 1) - y(n) - harmonic(n), y(n), {y(0): 0})
+    Sum(harmonic(k), (k, 0, n - 1))
+    >>> rsolve_linear(y(n + 2) - (n + 1)*y(n), y(n), {y(0): 1, y(1): 1})
+    2**(n/2)*((-1)**n/2 + 1/2)*RisingFactorial(1/2, n/2) + 2**(n/2 - 1/2)*((-1)**(n - 1)/2 + 1/2)*factorial(n/2 - 1/2)
     >>> rsolve_linear(y(n + 1) - 1, y(n), {y(0): 5})
     Piecewise((5, Eq(n, 0)), (1, True))
 
@@ -2372,11 +3083,20 @@ def _solution(coefficients: list[Expr], rhs: Expr, n: Symbol, points: Optional[d
         # had no case a = 0, where it is 0 at n = 0)
         first = set(range(valid + len(coefficients) - 1)) | set((given or {}).keys())
         for m in sorted(first):
-            for r in e.xreplace({n: Integer(m)}).atoms(RisingFactorial):
+            at = e.xreplace({n: Integer(m)})
+            for r in at.atoms(RisingFactorial):
                 if isinstance(r, RisingFactorial) and set(parameters) & r.free_symbols:
                     pole = denom(r.doit())
                     if set(parameters) & pole.free_symbols:
                         parts.append(pole)
+            # a power of a parameter whose exponent is negative there,
+            # (2*a)**(n/2 - 1/2) at n = 0 in the section of an interlacing
+            # which the indicator of its class multiplies by 0 (the bug:
+            # the solution of y(n + 2) = a*(n + 1)*y(n) had no case a = 0,
+            # where it is 0*zoo at n = 0)
+            for node in at.atoms(Pow):
+                if isinstance(node, Pow) and node.exp.is_negative and set(parameters) & node.base.free_symbols:
+                    parts.append(node.base)
         powers = branch.atoms(Pow).union(*[h.atoms(Pow) for h, _ in heads])
         for node in sorted(powers, key=str):
             if isinstance(node, Pow) and node.exp.is_negative and set(parameters) & node.base.free_symbols:
@@ -2572,9 +3292,21 @@ def _generic_solution(coefficients: list[Expr], rhs: Expr, n: Symbol, points: Op
             return None
         elif support >= 0:
             impulses.append(support)
-    terms = smooth
+    terms = [piece for term in smooth for piece in _split_sum(term)]
     ratios = [_hypergeometric_ratio(term, n) for term in terms]
-    context = _context(coefficients + [r for r in ratios if r is not None], n)
+    # the terms which are not hypergeometric: d'Alembertian ones, with an
+    # annihilator built from first order factors
+    annihilators: list[Optional[tuple[list[Expr], int]]] = []
+    for term, ratio in zip(terms, ratios):
+        if ratio is not None:
+            annihilators.append(None)
+            continue
+        found_annihilator = _annihilator(term, n)
+        if found_annihilator is None:
+            return None
+        annihilators.append(found_annihilator)
+    context = _context(coefficients + [r for r in ratios if r is not None]
+                       + [c for a in annihilators if a is not None for c in a[0]], n)
     operator = context.operator(coefficients, n)
     if operator.order < 0:
         raise ValueError("the recurrence is trivial")
@@ -2583,21 +3315,24 @@ def _generic_solution(coefficients: list[Expr], rhs: Expr, n: Symbol, points: Op
     homogeneous: list[Expr] = []
     # the index from which each solution satisfies the recurrence
     starts: list[int] = [0] + [m + 1 for m in impulses]
-    for expr, start in operator.dalembertian_solutions(avoid):
-        if operator.checked(expr, ZERO, start):
-            closed = _closed_form(expr)
-            if _hidden_zeros(closed):
-                # wrong values at a family of values of the parameters
-                continue
-            homogeneous.append(closed)
-            starts.append(start)
+    for expr, start in _solution_records(context, coefficients, n, avoid, 'liouvillian'):
+        closed = _closed_form(context.rename(expr))
+        if _hidden_zeros(closed):
+            # wrong values at a family of values of the parameters
+            continue
+        homogeneous.append(closed)
+        starts.append(start)
     if len(homogeneous) < order:
         return None
     particular: Expr = ZERO
-    for term, ratio in zip(terms, ratios):
-        if ratio is None:
+    for term, ratio, annihilator in zip(terms, ratios, annihilators):
+        if ratio is not None:
+            found = operator.particular(context.rename(term), context.rename(ratio), avoid)
+        elif annihilator is not None:
+            found = operator.particular_annihilated(context.rename(term), [context.rename(c) for c in annihilator[0]],
+                                                    annihilator[1], avoid)
+        else:
             return None
-        found = operator.particular(context.rename(term), context.rename(ratio), avoid)
         if found is None:
             return None
         closed = _closed_form(found[0])
@@ -2608,6 +3343,22 @@ def _generic_solution(coefficients: list[Expr], rhs: Expr, n: Symbol, points: Op
     constants = [Symbol('C%d' % i) for i in range(order)]
     general = context.restored(particular + add(*[c*h for c, h in zip(constants, homogeneous)]))
     return _general_from(coefficients, rhs, n, points, general, constants, max(starts), order)
+
+
+def _split_sum(term: Expr) -> list[Expr]:
+    """``h*Sum(g_1 + g_2 + ..., limits)`` as the terms ``h*Sum(g_i,
+    limits)``, each with a particular solution of its own; the other terms
+    as they are."""
+    factors = list(Mul.make_args(term))
+    sums = [f for f in factors if isinstance(f, Sum)]
+    if len(sums) != 1 or len(sums[0].limits) != 1:
+        return [term]
+    s = sums[0]
+    pieces = Add.make_args(expand(s.function))
+    if len(pieces) == 1:
+        return [term]
+    rest = mul(*[f for f in factors if f is not s])
+    return [rest*Sum(piece, s.limits[0]) for piece in pieces]
 
 
 def _q_generic_solution(form: QForm, coefficients: list[Expr], rhs: Expr, n: Symbol,
