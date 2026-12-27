@@ -120,6 +120,10 @@ pub enum Head {
     /// (`functions.special.hyper`).
     Hyper,
     MeijerG,
+    /// `foxh(Tuple(Tuple(an), Tuple(aother)), Tuple(Tuple(bm),
+    /// Tuple(bother)), z)`, each list a tuple of pairs `Tuple(parameter,
+    /// scale)` (`functions.special.foxh`).
+    FoxH,
     /// `ForAll(Tuple(variables), formula)` and `Exists(...)`
     /// (`assumptions.quantifiers`).
     ForAll,
@@ -504,6 +508,28 @@ pub enum Function {
     Erfs,
     /// SymPy's helper `_eis(z) = exp(-z)*Ei(z)` (Gruntz).
     Eis,
+    /// The Struve, Anger and Weber functions (`functions/special/struve.rs`).
+    StruveH,
+    StruveL,
+    AngerJ,
+    WeberE,
+    /// The Lommel functions (`functions/special/lommel.rs`).
+    LommelS1,
+    LommelS2,
+    /// The Kelvin functions `ber`, `bei`, `ker`, `kei` (`functions/special/kelvin.rs`).
+    KelvinBer,
+    KelvinBei,
+    KelvinKer,
+    KelvinKei,
+    /// The Whittaker functions (`functions/special/whittaker.rs`).
+    WhittakerM,
+    WhittakerW,
+    /// The parabolic cylinder functions (`functions/special/parabolic_cylinder.rs`).
+    ParabolicCylinderD,
+    ParabolicCylinderV,
+    /// The Wright and the Mittag-Leffler function (`functions/special/foxh.rs`).
+    WrightPhi,
+    MittagLeffler,
 }
 
 impl Function {
@@ -681,6 +707,22 @@ impl Function {
             Function::OffsetLogIntegral => "Li",
             Function::FresnelS => "fresnels",
             Function::FresnelC => "fresnelc",
+            Function::StruveH => "struveh",
+            Function::StruveL => "struvel",
+            Function::AngerJ => "angerj",
+            Function::WeberE => "webere",
+            Function::LommelS1 => "lommels1",
+            Function::LommelS2 => "lommels2",
+            Function::KelvinBer => "ber",
+            Function::KelvinBei => "bei",
+            Function::KelvinKer => "ker",
+            Function::KelvinKei => "kei",
+            Function::WhittakerM => "whitm",
+            Function::WhittakerW => "whitw",
+            Function::ParabolicCylinderD => "pcfd",
+            Function::ParabolicCylinderV => "pcfv",
+            Function::WrightPhi => "wright_phi",
+            Function::MittagLeffler => "mittag_leffler",
         }
     }
 
@@ -858,6 +900,22 @@ impl Function {
             Function::OffsetLogIntegral => "OffsetLiNode",
             Function::FresnelS => "FresnelS",
             Function::FresnelC => "FresnelC",
+            Function::StruveH => "StruveH",
+            Function::StruveL => "StruveL",
+            Function::AngerJ => "AngerJ",
+            Function::WeberE => "WeberE",
+            Function::LommelS1 => "LommelS1",
+            Function::LommelS2 => "LommelS2",
+            Function::KelvinBer => "KelvinBer",
+            Function::KelvinBei => "KelvinBei",
+            Function::KelvinKer => "KelvinKer",
+            Function::KelvinKei => "KelvinKei",
+            Function::WhittakerM => "WhittakerM",
+            Function::WhittakerW => "WhittakerW",
+            Function::ParabolicCylinderD => "ParabolicCylinderD",
+            Function::ParabolicCylinderV => "ParabolicCylinderV",
+            Function::WrightPhi => "WrightPhi",
+            Function::MittagLeffler => "MittagLeffler",
         }
     }
 
@@ -998,6 +1056,22 @@ impl Function {
             | Function::MultiGamma
             | Function::DiGamma
             | Function::TriGamma => 10000,
+            Function::StruveH
+            | Function::StruveL
+            | Function::AngerJ
+            | Function::WeberE
+            | Function::LommelS1
+            | Function::LommelS2
+            | Function::KelvinBer
+            | Function::KelvinBei
+            | Function::KelvinKer
+            | Function::KelvinKei
+            | Function::WhittakerM
+            | Function::WhittakerW
+            | Function::ParabolicCylinderD
+            | Function::ParabolicCylinderV
+            | Function::WrightPhi
+            | Function::MittagLeffler => 10000,
             Function::Sin => 20,
             Function::Cos => 21,
             Function::Tan => 22,
@@ -1215,6 +1289,7 @@ impl Head {
             Head::ExprCondPair => "ExprCondPair",
             Head::Hyper => "Hyper",
             Head::MeijerG => "MeijerG",
+            Head::FoxH => "FoxH",
             Head::ForAll => "ForAll",
             Head::SetOfSets => "SetOfSets",
             Head::ComplexRootOf(_) => "ComplexRootOf",
@@ -1260,6 +1335,7 @@ impl Head {
             Head::Relational(op) => op.sympy_name(),
             Head::Hyper => "hyper",
             Head::MeijerG => "meijerg",
+            Head::FoxH => "foxh",
             Head::Undefined(u) => {
                 // the compare name is the function's name, a String: leaked
                 // once per distinct name so that the key stays 'static
@@ -1317,6 +1393,7 @@ impl Head {
                 | Head::ExprCondPair
                 | Head::Hyper
                 | Head::MeijerG
+                | Head::FoxH
                 | Head::ForAll
                 | Head::Exists
                 | Head::SetOfSets

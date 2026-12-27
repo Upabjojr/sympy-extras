@@ -64,6 +64,7 @@ pub fn rebuild_evaluated(e: &Basic, args: Vec<Basic>) -> PolyResult<Basic> {
         Head::AccumBounds => super::accumbounds::accum_bounds(&args[0], &args[1]),
         Head::Piecewise => crate::functions::elementary::piecewise::piecewise_of_pairs(args),
         Head::ExprCondPair => crate::functions::elementary::piecewise::checked_pair(&args[0], &args[1]),
+        Head::FoxH => crate::functions::special::foxh::rebuild_foxh(&args),
         h @ (Head::Hyper | Head::MeijerG) => crate::functions::special::hyper::rebuild_hyper(h, &args),
         h @ (Head::ForAll | Head::Exists) => crate::assumptions::quantifiers::rebuild_quantifier(h, &args),
         Head::AppliedPredicate => super::assume::rebuild_applied(&args),
@@ -1658,6 +1659,7 @@ pub fn derivative(e: &Basic, s: &Basic) -> PolyResult<Basic> {
         }
         Head::Piecewise => piecewise_derivative(e, s),
         Head::Hyper | Head::MeijerG => crate::functions::special::hyper::hyper_derivative(e, s),
+        Head::FoxH => crate::functions::special::foxh::foxh_derivative(e, s),
         Head::RootSum => crate::polys::rootoftools::derivative(e, s),
         Head::Integral => crate::integrals::integral::derivative(e, s),
         Head::NonElementaryIntegral => {

@@ -193,6 +193,22 @@ const FUNCTIONS: &[(Function, &str)] = &[
     (Function::OffsetLogIntegral, "Li"),
     (Function::FresnelS, "fresnels"),
     (Function::FresnelC, "fresnelc"),
+    (Function::StruveH, "struveh"),
+    (Function::StruveL, "struvel"),
+    (Function::AngerJ, "angerj"),
+    (Function::WeberE, "webere"),
+    (Function::LommelS1, "lommels1"),
+    (Function::LommelS2, "lommels2"),
+    (Function::KelvinBer, "ber"),
+    (Function::KelvinBei, "bei"),
+    (Function::KelvinKer, "ker"),
+    (Function::KelvinKei, "kei"),
+    (Function::WhittakerM, "whitm"),
+    (Function::WhittakerW, "whitw"),
+    (Function::ParabolicCylinderD, "pcfd"),
+    (Function::ParabolicCylinderV, "pcfv"),
+    (Function::WrightPhi, "wright_phi"),
+    (Function::MittagLeffler, "mittag_leffler"),
 ];
 
 /// The function head of a SymPy name.
@@ -1213,6 +1229,10 @@ impl<'a> Parser<'a> {
             ("piecewise_fold", [e]) => piecewise::piecewise_fold(e, None)?,
             ("unbranched_argument", [z]) => polar::unbranched_argument(z)?,
             ("unpolarify", [e]) => polar::unpolarify(e, false)?,
+            ("pcfu", [a, z]) => crate::functions::special::parabolic_cylinder::pcfu(a, z)?,
+            ("pcfu", _) => return Err(wrong(2, 2)),
+            ("to_foxh", [e]) => crate::functions::special::foxh::to_foxh(e)?,
+            ("to_foxh", _) => return Err(wrong(1, 1)),
             // (the pair of polarify is no expression)
             ("polarify", [_]) => return Err(self.no_expression()),
             ("E1" | "Id" | "piecewise_fold" | "polarify" | "unbranched_argument" | "unpolarify", _) => {
@@ -1237,13 +1257,13 @@ impl<'a> Parser<'a> {
             // these take sequences or give no expression: the call of
             // expressions is a TypeError
             (
-                "hyper" | "Hyper" | "meijerg" | "MeijerG" | "Piecewise" | "piecewise" | "ExprCondPair"
-                | "bspline_basis" | "bspline_basis_set" | "jn_zeros",
+                "hyper" | "Hyper" | "meijerg" | "MeijerG" | "foxh" | "FoxH" | "Piecewise" | "piecewise"
+                | "ExprCondPair" | "bspline_basis" | "bspline_basis_set" | "jn_zeros",
                 _,
             ) => {
                 let accepted: bool = match name {
                     "hyper" | "Hyper" | "bspline_basis_set" => args.len() == 3,
-                    "meijerg" | "MeijerG" => args.len() == 5,
+                    "meijerg" | "MeijerG" | "foxh" | "FoxH" => args.len() == 5,
                     "bspline_basis" => args.len() == 4,
                     "ExprCondPair" => args.len() == 2,
                     "jn_zeros" => args.len() == 2 || args.len() == 3,

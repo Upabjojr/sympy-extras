@@ -266,6 +266,7 @@ pub fn use_at(expr: &Basic, func: &dyn Fn(&Basic) -> PolyResult<Basic>, level: u
             | Head::Exists
             | Head::Hyper
             | Head::MeijerG
+            | Head::FoxH
             | Head::ComplexRootOf(_)
     );
     if !recomputed && args.iter().zip(expr.args()).all(|(a, b)| a.ptr_eq(b)) {

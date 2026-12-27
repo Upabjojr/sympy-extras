@@ -688,6 +688,7 @@ impl StrPrinter {
             Head::Hyper | Head::MeijerG => {
                 crate::functions::special::hyper::print_hyper(e, &|a: &Basic| self.doprint(a))
             }
+            Head::FoxH => crate::functions::special::foxh::print_foxh(e, &|a: &Basic| self.doprint(a)),
             Head::ExprCondPair => format!("({}, {})", self.doprint(&e.args()[0]), self.doprint(&e.args()[1])),
             Head::AccumBounds => format!(
                 "AccumBounds({}, {})",

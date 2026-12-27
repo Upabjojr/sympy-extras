@@ -151,6 +151,22 @@ fn function_conjugate(e: &Basic, f: Function) -> PolyResult<Option<Basic>> {
         }
         g @ (Function::Gamma | Function::LogGamma) => crate::functions::special::gamma_functions::gamma_conjugate(g, e),
         Function::Ynm => crate::functions::special::spherical_harmonics::spherical_conjugate(e),
+        g @ (Function::StruveH
+        | Function::StruveL
+        | Function::AngerJ
+        | Function::WeberE
+        | Function::LommelS1
+        | Function::LommelS2
+        | Function::KelvinBer
+        | Function::KelvinBei
+        | Function::KelvinKer
+        | Function::KelvinKei
+        | Function::WhittakerM
+        | Function::WhittakerW
+        | Function::ParabolicCylinderD
+        | Function::ParabolicCylinderV
+        | Function::WrightPhi
+        | Function::MittagLeffler) => crate::functions::special::mb_common::mb_conjugate(g, e),
         g @ (Function::BesselJ
         | Function::BesselY
         | Function::BesselI
@@ -732,6 +748,22 @@ fn function_real_imag(
         }
         Function::Arg => Ok(Some((e.clone(), Basic::zero()))),
         Function::Atan2
+        | Function::StruveH
+        | Function::StruveL
+        | Function::AngerJ
+        | Function::WeberE
+        | Function::LommelS1
+        | Function::LommelS2
+        | Function::KelvinBer
+        | Function::KelvinBei
+        | Function::KelvinKer
+        | Function::KelvinKei
+        | Function::WhittakerM
+        | Function::WhittakerW
+        | Function::ParabolicCylinderD
+        | Function::ParabolicCylinderV
+        | Function::WrightPhi
+        | Function::MittagLeffler
         | Function::Max
         | Function::Min
         | Function::Floor
