@@ -197,11 +197,22 @@ pub enum Method {
 
 /// The expression simplified with trigonometric identities (`trigsimp`):
 /// `Matching` is [`futrig`], `Fu` is [`fu`]; the others raise as in the
-/// Python, which does not have them.
+/// Python, which does not have them. The exponentials of imaginary arguments
+/// are first rewritten as trigonometric functions by [`exptrigsimp`] when this
+/// takes fewer operations: `exp(I*x)/2 + exp(-I*x)/2` is `cos(x)`
+/// (sympy/sympy#30649; SymPy leaves them, the exponentials of real arguments
+/// stay as they are).
 pub fn trigsimp(e: &Basic, method: Method) -> R {
+    let mut e: Basic = e.clone();
+    if has_imaginary_exponential(&e) {
+        let rewritten: Basic = exptrigsimp(&e)?;
+        if count(&rewritten)? < count(&e)? {
+            e = rewritten;
+        }
+    }
     match method {
-        Method::Matching => futrig(e, true),
-        Method::Fu => fu(e, fu_measure),
+        Method::Matching => futrig(&e, true),
+        Method::Fu => fu(&e, fu_measure),
         other => {
             let name: &str = match other {
                 Method::Groebner => "groebner",
@@ -214,6 +225,16 @@ pub fn trigsimp(e: &Basic, method: Method) -> R {
             )))
         }
     }
+}
+
+/// Whether `e` has an exponential whose exponent has `I`
+/// (`_has_imaginary_exponential`).
+pub(crate) fn has_imaginary_exponential(e: &Basic) -> bool {
+    let i: Basic = Basic::imaginary_unit();
+    e.preorder().iter().any(|node| {
+        node.is_function(Function::Exp) && node.args()[0].has(&i)
+            || node.is_pow() && matches!(node.args()[0].head(), Head::Exp1) && node.args()[1].has(&i)
+    })
 }
 
 fn count(x: &Basic) -> PolyResult<i64> {

@@ -399,6 +399,18 @@ pub fn exp_facts(arg: &Basic) -> FactList {
     facts
 }
 
+/// Whether `e` is a product with a factor `oo`, `-oo` or `zoo`: infinite, or
+/// nan where the other factors vanish (`_infinite_factor`).
+fn infinite_factor(e: &Basic) -> bool {
+    e.is_mul()
+        && e.args().iter().any(|f| {
+            matches!(
+                f.head(),
+                Head::ComplexInfinity | Head::Infinity | Head::NegativeInfinity
+            )
+        })
+}
+
 /// The facts of `Log(arg)` (`Log._eval_facts`).
 pub fn log_facts(arg: &Basic) -> FactList {
     let a = facts_of(arg);
@@ -423,6 +435,11 @@ pub fn log_facts(arg: &Basic) -> FactList {
         facts.set(finite, false);
     } else if get(finite) == Some(true) && get(zero) == Some(false) {
         facts.set(finite, true);
+    } else if get(finite) == Some(false) || infinite_factor(arg) {
+        // the logarithm of an infinite argument is infinite, and that of zoo*b is zoo or, at b = 0, nan: never
+        // finite (0*log(zoo*b) was 0, and the value of log(c/a**5)/log(a) at a = 0, which is nan, was 0:
+        // sympy/sympy#17528)
+        facts.set(finite, false);
     }
     let Ok(shifted_node) = add(&[arg.clone(), Basic::negative_one()]) else {
         return facts;

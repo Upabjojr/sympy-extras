@@ -1166,7 +1166,7 @@ fn limit_under(
         Err(PolyError::Value(_) | PolyError::Type(_) | PolyError::Pole(_)) => return unevaluated(),
         Err(e) => return Err(e),
     };
-    let mut result: Basic = replaced(&value, &back)?;
+    let mut result: Basic = unimodular_signs_apart(&replaced(&value, &back)?, facts)?;
     let undecided_: Option<Basic> = undecided(&result)?;
     if let Some(u) = &undecided_ {
         if depth <= MAX_DEPTH {
@@ -1637,13 +1637,72 @@ fn undecided(result: &Basic) -> PolyResult<Option<Basic>> {
     }
     for n in &nodes {
         if n.is_mul() && n.args().iter().any(is_infinity) && !n.free_symbols().is_empty() {
-            let others: Vec<Basic> = n.args().iter().filter(|a| !is_infinity(a)).cloned().collect();
+            // (a turning direction exp(I*t) has no sign: oo*exp(I*pi*(c - 1)) is decided)
+            let real: Vec<Basic> = n.free_symbols().into_iter().collect();
+            let mut others: Vec<Basic> = Vec::new();
+            for a in n.args() {
+                if !is_infinity(a) && !is_unimodular(a, &real)? {
+                    others.push(a.clone());
+                }
+            }
             if !others.is_empty() {
-                return Ok(Some(crate::core::mul::mul(&others)?));
+                let product: Basic = crate::core::mul::mul(&others)?;
+                if !product.free_symbols().is_empty() {
+                    return Ok(Some(product));
+                }
             }
         }
     }
     Ok(None)
+}
+
+/// Whether `f` is `exp(I*t)` or `(-1)**t` for a polynomial `t` with real
+/// coefficients in the `real` parameters: a number of modulus 1, which has no
+/// sign (`_is_unimodular`).
+fn is_unimodular(f: &Basic, real: &[Basic]) -> PolyResult<bool> {
+    let i: Basic = Basic::imaginary_unit();
+    let real_polynomial = |t: &Basic| -> bool {
+        !t.has(&i)
+            && t.free_symbols().iter().all(|s| real.contains(s))
+            && crate::core::expr::polynomial_like(t, &sorted_symbols(t), crate::core::expr::PolynomialKind::Polynomial)
+                == Some(true)
+    };
+    if f.is_function(Function::Exp) {
+        let (coefficient, rest) = crate::core::expr::as_independent(&f.args()[0], &i, false)?;
+        return Ok(rest == i && real_polynomial(&coefficient));
+    }
+    Ok(f.is_pow() && f.args()[0] == int(-1) && real_polynomial(&f.args()[1]))
+}
+
+/// `result` with `sign(exp(I*t)*u)`, `t` a real polynomial in the real
+/// parameters, written `exp(I*t)*sign(u)`: the direction of an infinity which
+/// turns with a parameter. Its sign cannot be split into cases (a complex
+/// number has none), the sign of `u` can (the limit of sympy/sympy#5172 at `r
+/// = -1`, `c > 1`, is `oo*sign(exp(I*pi*(c - 1))*(1 - 2**(c - 1)))`,
+/// `-oo*exp(I*pi*(c - 1))`) (`_unimodular_signs_apart`).
+fn unimodular_signs_apart(result: &Basic, facts: &Facts) -> R {
+    let mut rule: HashMap<Basic, Basic> = HashMap::new();
+    for atom in result.atoms(Some(&|n: &Basic| n.is_function(Function::Sign))) {
+        let argument: Basic = crate::core::exprtools::factor_terms(&atom.args()[0], false, false, false, true)?;
+        let mut turning: Vec<Basic> = Vec::new();
+        let mut rest: Vec<Basic> = Vec::new();
+        for f in crate::core::expr::factors_of(&argument) {
+            if is_unimodular(&f, &facts.real)? {
+                turning.push(f);
+            } else {
+                rest.push(f);
+            }
+        }
+        if !turning.is_empty() {
+            let direction: Basic = crate::functions::elementary::complexes::sign(&crate::core::mul::mul(&rest)?)?;
+            let turned: Basic = crate::core::mul::mul(&turning)?;
+            rule.insert(atom, crate::core::mul::mul(&[turned, direction])?);
+        }
+    }
+    if rule.is_empty() {
+        return Ok(result.clone());
+    }
+    replaced(result, &rule)
 }
 
 fn split(
@@ -1720,6 +1779,16 @@ fn verified_piece(
             continue;
         };
         if same_limit(&instance, &replaced(value, &point)?)? == Some(false) {
+            let singular: Option<Basic> = match vanishing_base(value, &point, facts, assumptions)? {
+                Some(base) => Some(base),
+                None => vanishing_leading_coefficient(expr, x, &point, facts, assumptions)?,
+            };
+            if let Some(singular) = singular {
+                // the piece is not defined at the point, a degenerate value of the parameters (r = -1 in
+                // (2/(r + 1))**c, sympy/sympy#5172): the sign cases of the base which vanishes there, not of the
+                // differences of the parameters
+                return split(expr, x, x0, direction, facts, assumptions, &singular, depth + 1, engine);
+            }
             wrong = true;
             break;
         }
@@ -1746,6 +1815,118 @@ fn verified_piece(
         }
     }
     crate::core::limits::limit_node(expr, x, x0, direction)
+}
+
+/// The expression with the fewest symbols, then the first as printed.
+fn simplest(found: Vec<Basic>) -> Option<Basic> {
+    found
+        .into_iter()
+        .min_by_key(|e| (e.free_symbols().len(), e.to_string()))
+}
+
+/// Whether `e`, an expression in the parameters, vanishes at the `point` and
+/// has a sign which the facts do not decide.
+fn vanishes_undecided(
+    e: &Basic,
+    point: &HashMap<Basic, Basic>,
+    facts: &Facts,
+    assumptions: &[Basic],
+) -> PolyResult<bool> {
+    Ok(replaced(e, point)? == zero() && cases(e, facts, assumptions)?.len() > 1)
+}
+
+/// A base of a power with a negative or symbolic exponent in `value` (a
+/// denominator), polynomial in the parameters, which vanishes at the `point`
+/// and whose sign the facts do not decide; `None` when the value is defined
+/// there (`_vanishing_base`).
+fn vanishing_base(
+    value: &Basic,
+    point: &HashMap<Basic, Basic>,
+    facts: &Facts,
+    assumptions: &[Basic],
+) -> PolyResult<Option<Basic>> {
+    let mut found: Vec<Basic> = Vec::new();
+    for node in value.atoms(Some(&|n: &Basic| n.is_pow())) {
+        if is(&node.args()[1], Predicate::extended_nonnegative) == Some(true) {
+            continue;
+        }
+        let base: &Basic = &node.args()[0];
+        let symbols: Vec<Basic> = sorted_symbols(base);
+        if symbols.is_empty()
+            || crate::core::expr::polynomial_like(base, &symbols, crate::core::expr::PolynomialKind::Polynomial)
+                != Some(true)
+        {
+            continue;
+        }
+        if vanishes_undecided(base, point, facts, assumptions)? {
+            found.push(base.clone());
+        }
+    }
+    Ok(simplest(found))
+}
+
+/// The degree and the leading coefficient in `x` of the polynomial `e` in
+/// `x`; the degree -1 when a term is not a coefficient times a natural power.
+fn leading_in(e: &Basic, x: &Basic) -> PolyResult<(i64, Basic)> {
+    let mut degree: i64 = -1;
+    let mut leading: Basic = zero();
+    for term in crate::core::expr::terms_of(&crate::core::function::expand_default(e)?) {
+        let (coefficient, dependent) = crate::core::expr::as_independent(&term, x, false)?;
+        let (base, exponent) = crate::core::expr::as_base_exp(&dependent)?;
+        let k: i64 = if dependent == Basic::one() {
+            0
+        } else if base == *x && exponent.is_integer_value() {
+            exponent.to_string().parse::<i64>().unwrap_or(-1)
+        } else {
+            -1
+        };
+        if k < 0 {
+            return Ok((-1, leading));
+        }
+        if k > degree {
+            (degree, leading) = (k, coefficient);
+        } else if k == degree {
+            leading = crate::core::add::add(&[leading, coefficient])?;
+        }
+    }
+    Ok((degree, leading))
+}
+
+/// The leading coefficient in `x` of a numerator or denominator of a base of
+/// a power in `expr`, polynomial in `x`, which vanishes at the `point` of the
+/// parameters and whose sign the facts do not decide: there the degree drops
+/// and the generic limit need not hold (`n + r*(n - r + 1)` is `-2` at `r =
+/// -1`, sympy/sympy#5172); `None` when there is none
+/// (`_vanishing_leading_coefficient`).
+fn vanishing_leading_coefficient(
+    expr: &Basic,
+    x: &Basic,
+    point: &HashMap<Basic, Basic>,
+    facts: &Facts,
+    assumptions: &[Basic],
+) -> PolyResult<Option<Basic>> {
+    let mut found: Vec<Basic> = Vec::new();
+    for node in expr.atoms(Some(&|n: &Basic| n.is_pow() && n.args()[0].free_symbols().contains(x))) {
+        let (numerator, denominator) = crate::core::expr::as_numer_denom(&node.args()[0])?;
+        for polynomial in [numerator, denominator] {
+            if crate::core::expr::polynomial_like(
+                &polynomial,
+                std::slice::from_ref(x),
+                crate::core::expr::PolynomialKind::Polynomial,
+            ) != Some(true)
+            {
+                continue;
+            }
+            let (degree, leading) = leading_in(&polynomial, x)?;
+            if degree <= 0 || leading.free_symbols().is_empty() {
+                continue;
+            }
+            if vanishes_undecided(&leading, point, facts, assumptions)? {
+                found.push(leading);
+            }
+        }
+    }
+    Ok(simplest(found))
 }
 
 fn points_of(case: &Basic, params: &[Basic], count: usize) -> PolyResult<Vec<HashMap<Basic, Basic>>> {

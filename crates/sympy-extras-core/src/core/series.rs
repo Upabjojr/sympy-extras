@@ -775,10 +775,28 @@ fn equation_near_zero(c: &Basic, x: &Basic, cdir: &Basic) -> PolyResult<NearZero
 /// The leading term of a piecewise expression: that of the first piece
 /// whose condition holds next to `x = 0` (`Piecewise._eval_as_leading_term`).
 fn piecewise_leading_term(e: &Basic, x: &Basic, cdir: &Basic) -> R {
-    for pair in e.args() {
+    for (index, pair) in e.args().iter().enumerate() {
         let (expr, c) = (&pair.args()[0], &pair.args()[1]);
         if matches!(c.head(), Head::BooleanTrue) {
             return as_leading_term(expr, std::slice::from_ref(x), None, &Basic::zero());
+        }
+        if !c.free_symbols().contains(x) && !matches!(c.head(), Head::BooleanFalse) {
+            // not SymPy's: a condition on the parameters only, undecided, keeps its case (the leading term of
+            // Piecewise((0, Ne(a, 0)), (x, True)) was that of x, sympy/sympy#30249)
+            let rest: Vec<(Basic, Basic)> = e.args()[index + 1..]
+                .iter()
+                .map(|p| (p.args()[0].clone(), p.args()[1].clone()))
+                .collect();
+            if rest.is_empty() {
+                return Err(PolyError::NotImplemented(format!("as_leading_term({}, {})", e, x)));
+            }
+            let otherwise: Basic = crate::functions::elementary::piecewise::piecewise(&rest)?;
+            let leading =
+                |piece: &Basic| -> R { as_leading_term(piece, std::slice::from_ref(x), None, &Basic::zero()) };
+            return crate::functions::elementary::piecewise::piecewise(&[
+                (leading(expr)?, c.clone()),
+                (leading(&otherwise)?, crate::core::logic::true_()),
+            ]);
         }
         let near: NearZero = equation_near_zero(c, x, cdir)?;
         if near == NearZero::Undecided {
@@ -1920,10 +1938,31 @@ fn exp_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) ->
         }
         arg0 = found;
     }
-    if is(&arg0, Predicate::infinite) == Some(false) {
+    if is(&arg0, Predicate::infinite) == Some(false) || finite_constant(&arg0, x) {
         return exp(&arg0);
     }
     Err(pole_error(&format!("Cannot expand {} around 0", e)))
+}
+
+/// Whether `e` is free of `x` and of the infinities, and each of its symbols
+/// stands for a finite number (a plain symbol does, see
+/// `docs/conventions.md`; one declared infinite or extended real does not):
+/// `I*pi*D`, the leading term of `D*log(N - 1)` at `N = 0`, whose
+/// `is_infinite` is `None`, made the series of `(N - 1)**D` raise `PoleError`
+/// (sympy/sympy#6235, #6236) (`_finite_constant`).
+fn finite_constant(e: &Basic, x: &Basic) -> bool {
+    let infinite = |n: &Basic| {
+        matches!(
+            n.head(),
+            Head::Infinity | Head::NegativeInfinity | Head::ComplexInfinity | Head::NaN
+        )
+    };
+    if e.has(x) || has_any(e, &infinite) {
+        return false;
+    }
+    e.free_symbols()
+        .iter()
+        .all(|s| yes(s, Predicate::finite) || (!yes(s, Predicate::infinite) && !yes(s, Predicate::extended_real)))
 }
 
 /// Whether the leading term `lead` has a term which is not
@@ -2354,7 +2393,7 @@ pub fn eval_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &B
             }
             let (expr, variables, points) = (&done.args()[0], done.args()[1].args(), done.args()[2].args());
             if variables.len() != 1 || (*x != variables[0] && expr.free_symbols().contains(x)) {
-                return Ok(done);
+                return crate::core::function::taylor_of_undefined(&done, x, n);
             }
             let (variable, point) = (&variables[0], &points[0]);
             let polynomial: bool = crate::core::expr::polynomial_like(
@@ -2363,7 +2402,7 @@ pub fn eval_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &B
                 crate::core::expr::PolynomialKind::Polynomial,
             ) == Some(true);
             if !polynomial || !yes(&subs(point, x, &Basic::zero())?, Predicate::zero) {
-                return Ok(done);
+                return crate::core::function::taylor_of_undefined(&done, x, n);
             }
             let arg: Basic = nseries(expr, variable, n, logx, &Basic::zero())?;
             let o: Option<Basic> = get_o(&arg)?;
@@ -3798,6 +3837,71 @@ fn direction(x0: &Basic, dir: &str, cdir: &Basic) -> PolyResult<(String, Basic)>
 
 /// The series of `e` at `x = x0` up to `O((x - x0)**n, (x, x0))`
 /// (`series`; `x` the only free symbol when `None`).
+/// The series of a product `h(x)*u(x**D)`, `D` a symbol and `u` a rational
+/// function bounded at `0` and at infinity, written `series(h)*u(x**D)`: `u`
+/// is kept as a coefficient, as `x**D` alone is. For `re(D) != 0` the power
+/// `x**D` tends to `0` or to infinity, where `u` is bounded, so the order
+/// term of `h` is that of the product; the expansion of `u` itself has a
+/// number of terms below the order asked for which grows as `D` decreases
+/// (sympy/sympy#6235: `((N - 1)**D + 1)/(N**D - 1)` at `0` was returned
+/// unchanged). `None` when `e` is not such a product
+/// (`_with_bounded_power_factors`).
+fn with_bounded_power_factors(
+    e: &Basic,
+    x: &Basic,
+    n: i64,
+    logx: Option<&Basic>,
+    cdir: &Basic,
+) -> PolyResult<Option<Basic>> {
+    use crate::polys::polytools::Poly;
+    if !e.is_mul() {
+        return Ok(None);
+    }
+    let powers: Vec<Basic> = e.atoms(Some(&|node: &Basic| {
+        node.is_pow() && node.args()[0] == *x && !crate::core::assumptions::is_number(&node.args()[1])
+    }));
+    let [power] = powers.as_slice() else {
+        return Ok(None);
+    };
+    let t: Basic = Dummy::new("t", &[]).0;
+    let rule: std::collections::HashMap<Basic, Basic> = std::iter::once((power.clone(), t.clone())).collect();
+    let mut kept: Vec<Basic> = Vec::new();
+    let mut rest: Vec<Basic> = Vec::new();
+    for factor in factors_of(e) {
+        if factor.has(power) && !factor.xreplace(&rule).has(x) {
+            kept.push(factor);
+        } else {
+            rest.push(factor);
+        }
+    }
+    let h: Basic = mul(&rest)?;
+    if kept.is_empty() || h.has(power) {
+        return Ok(None);
+    }
+    let u: Basic = mul(&kept)?;
+    let (numerator, denominator) =
+        crate::simplify::radsimp::fraction(&crate::polys::rationaltools::together(&u.xreplace(&rule), false, true)?)?;
+    let both: PolyResult<(Poly, Poly)> = Poly::new(&numerator, std::slice::from_ref(&t))
+        .and_then(|top| Ok((top, Poly::new(&denominator, std::slice::from_ref(&t))?)));
+    let (top, bottom) = match both {
+        Ok(found) => found,
+        Err(PolyError::Polys(..)) => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    if top.degree(0)? > bottom.degree(0)? || is(&bottom.TC()?, Predicate::zero) != Some(false) {
+        return Ok(None);
+    }
+    let s: Basic = match series(&h, Some(x), &Basic::zero(), n, "+", logx, cdir) {
+        Ok(s) => s,
+        Err(err) if caught(&err, false, true, false, true) => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    let Some(o) = get_o(&s)? else {
+        return Ok(None);
+    };
+    Ok(Some(add(&[mul(&[remove_o(&s)?, u])?, o])?))
+}
+
 /// The series when the expansion has several order terms, none known to
 /// contain the others (`w**b*exp(w)` with a symbol `b` of unknown sign):
 /// both order terms with the terms which neither is known to contain, the
@@ -4067,7 +4171,9 @@ pub fn series(e: &Basic, x: Option<&Basic>, x0: &Basic, n: i64, dir: &str, logx:
         Ok(s) => s,
         // exp(w**b) with a symbol b of unknown sign: no expansion holds for
         // all b; the expression itself, without an order term
-        Err(err) if crate::error::is_unknown_sign(&err) => return Ok(e.clone()),
+        Err(err) if crate::error::is_unknown_sign(&err) => {
+            return Ok(with_bounded_power_factors(e, &x, n, logx, &cdir)?.unwrap_or_else(|| e.clone()));
+        }
         Err(err) => return Err(err),
     };
     let mut o: Option<Basic> = get_o(&s1)?;

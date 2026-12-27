@@ -220,6 +220,112 @@ pub fn doit_with_cases(node: &Basic, deep: bool) -> R {
     crate::series::limitcases::limit_cases(&generic, &e, &z, &z0, &at, &[])
 }
 
+/// The limit of an expression with sums whose limits have the variable `z`
+/// (Gruntz's algorithm has no mrv set for a `Sum`, sympy/sympy#6491): a
+/// constant times `Sum(f, (k, a, z))` with `f` and `a` free of `z` at `z0 =
+/// oo` is the series `Sum(f, (k, a, oo))`, the limit of its partial sums by
+/// definition; otherwise the sums are evaluated and the limit is that of the
+/// closed forms. `None` when there is no such sum or a sum stays unevaluated
+/// (`_sums_in_the_variable`).
+fn sums_in_the_variable(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> PolyResult<Option<Basic>> {
+    use crate::concrete::expr_with_limits::{limits, node};
+    let is_sum = |n: &Basic| matches!(n.head(), Head::Sum);
+    let nodes: Vec<Basic> = e.atoms(Some(&|n: &Basic| {
+        is_sum(n) && limits(n).iter().any(|(_, lower, upper)| lower.has(z) || upper.has(z))
+    }));
+    if nodes.is_empty() {
+        return Ok(None);
+    }
+    let (constant, rest) = crate::core::expr::as_independent(e, z, false)?;
+    if matches!(z0.head(), Head::Infinity) && is_sum(&rest) && !rest.args()[0].has(z) {
+        if let [(k, lower, upper)] = limits(&rest).as_slice() {
+            if upper == z && !lower.has(z) {
+                let infinite: Basic = node(Head::Sum, &rest.args()[0], &[(k.clone(), lower.clone(), oo())])?;
+                let series: Basic = crate::core::function::doit(&infinite)?;
+                // (the series unevaluated where it is not found to converge, a case of a Piecewise: this limit there)
+                let dropped: HashMap<Basic, Basic> = [(infinite.clone(), Basic::zero())].into_iter().collect();
+                if !has_any(&series.xreplace(&dropped), &is_sum) && series != infinite {
+                    let unevaluated: HashMap<Basic, Basic> =
+                        [(infinite, limit_node(&rest, z, z0, dir)?)].into_iter().collect();
+                    return Ok(Some(mul2(&constant, &series.xreplace(&unevaluated))?));
+                }
+            }
+        }
+    }
+    let mut rule: HashMap<Basic, Basic> = HashMap::new();
+    for sum in nodes {
+        let done: Basic = crate::core::function::doit(&sum)?;
+        if has_any(&done, &is_sum) {
+            return Ok(None);
+        }
+        rule.insert(sum, done);
+    }
+    let found: Basic = match limit(&e.xreplace(&rule), z, z0, dir) {
+        Ok(found) => found,
+        Err(PolyError::Type(_)) => return Ok(None),
+        Err(err) if caught(&err, true, true, true) => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    Ok(if is_limit(&found) { None } else { Some(found) })
+}
+
+/// Whether `e` is `zoo` times a function of `z` which cancels to 0
+/// (`_zoo_times_zero`).
+fn zoo_times_zero(e: &Basic, z: &Basic) -> PolyResult<bool> {
+    let is_zoo = |a: &Basic| matches!(a.head(), Head::ComplexInfinity);
+    if !e.is_mul() || !e.args().iter().any(is_zoo) {
+        return Ok(false);
+    }
+    let factors: Vec<Basic> = e.args().iter().filter(|a| !is_zoo(a)).cloned().collect();
+    let rest: Basic = crate::core::mul::mul(&factors)?;
+    if !rest.has(z) {
+        return Ok(false);
+    }
+    match crate::polys::polytools::cancel(&rest, &[]) {
+        Ok(canceled) => Ok(is_number(&canceled, 0)),
+        Err(PolyError::Type(_)) => Ok(false),
+        Err(err) if caught(&err, true, true, false) => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+/// `e` with its `Min` and `Max` which depend on `z` written with `Abs`
+/// (`Min(a, b) = (a + b - Abs(a - b))/2`), valid for real arguments; `None`
+/// when there are none or an argument is known not to be real
+/// (`_min_max_as_abs`).
+fn min_max_as_abs(e: &Basic, z: &Basic) -> PolyResult<Option<Basic>> {
+    let is_min_max = |n: &Basic| matches!(n.head(), Head::Function(Function::Min | Function::Max));
+    let mut names: Vec<Function> = Vec::new();
+    for node in e.preorder() {
+        let Head::Function(f @ (Function::Min | Function::Max)) = node.head() else {
+            continue;
+        };
+        if !node.has(z) {
+            continue;
+        }
+        if node
+            .args()
+            .iter()
+            .any(|a| !is_expr(a) || is(a, Predicate::extended_real) == Some(false))
+        {
+            return Ok(None);
+        }
+        if !names.contains(f) {
+            names.push(*f);
+        }
+    }
+    if names.is_empty() {
+        return Ok(None);
+    }
+    let rewritten: Basic =
+        crate::core::rewriting::rewrite(e, &names, "Abs", &crate::core::rewriting::RewriteHints::default())?;
+    Ok(if !is_expr(&rewritten) || has_any(&rewritten, &is_min_max) {
+        None
+    } else {
+        Some(rewritten)
+    })
+}
+
 fn int_of(e: &Basic) -> PolyResult<Int> {
     match e.as_rational() {
         Some(r) => {
@@ -327,11 +433,14 @@ impl Drop for WithRules {
 /// (`Limit._doit_with_rules`).
 fn doit_with_rules(node: &Basic, deep: bool) -> R {
     use crate::series::limitrules::{
-        equivalent_limit, limit_by_gammas, modulus_limit, with_cases_at_poles, without_catalan,
+        dominant_modulus_limit, equivalent_limit, limit_by_gammas, modulus_limit, with_cases_at_poles, without_catalan,
     };
     let (expr, z, z0, dir) = parts(node);
     if matches!(z0.head(), Head::ComplexInfinity) || !expr.has(&z) {
         return doit(node, deep);
+    }
+    if let Some(summed) = sums_in_the_variable(&expr, &z, &z0, &dir)? {
+        return Ok(summed);
     }
     let e: Basic = without_catalan(&expr, &z, &z0)?;
     if let Some(cases) = with_cases_at_poles(&e, &z, &z0, &dir)? {
@@ -367,7 +476,7 @@ fn doit_with_rules(node: &Basic, deep: bool) -> R {
         return Ok(found);
     }
     if dir != "+-" {
-        for rule in [modulus_limit, equivalent_limit, limit_by_gammas] {
+        for rule in [modulus_limit, dominant_modulus_limit, equivalent_limit, limit_by_gammas] {
             match rule(&e, &z, &z0, &dir) {
                 Ok(Some(value)) => return Ok(value),
                 Ok(None) | Err(PolyError::Type(_)) => {}
@@ -384,6 +493,11 @@ fn doit_with_rules(node: &Basic, deep: bool) -> R {
 
 /// `Limit.doit`: the limit, the node itself when it is not found.
 pub fn doit(node: &Basic, deep: bool) -> R {
+    if zoo_times_zero(&node.args()[0], &node.args()[1])? {
+        // zoo times a function which cancels to 0 is nan at every point (the case c = 1 of sympy/sympy#5172, a
+        // quotient 0/0, was searched for two minutes and left unevaluated)
+        return Ok(Basic::nan());
+    }
     if NESTING.with(|n| n.get()) == 0 && !RULES.with(|r| r.get()) {
         let _rules: WithRules = WithRules::enter();
         return doit_with_rules(node, deep);
@@ -395,6 +509,21 @@ pub fn doit(node: &Basic, deep: bool) -> R {
     let (e, z, z0, dir) = parts(node);
     if depth > 1 {
         return doit_or_rewrite(node, deep, false);
+    }
+    // Min and Max of real arguments with Abs: Gruntz's algorithm has no mrv set for a function of several arguments
+    // (limit(Min(x, x**2, x**3), x, 0) raised NotImplementedError, as in SymPy: sympy/sympy#30586)
+    if let Some(without) = min_max_as_abs(&e, &z)? {
+        let through: Basic = limit(&without, &z, &z0, &dir)?;
+        // bounds of the rewritten form are found term by term, so they can be looser than those of the Min or Max
+        // itself (Max(0, sin(x)) at oo: AccumBounds(-1/2, 1), not AccumBounds(0, 1)): those go to the general code
+        // below
+        if !has_any(&through, &crate::core::accumbounds::is_bounds) {
+            return Ok(if is_limit(&through) || through.has(&z) {
+                node.clone()
+            } else {
+                through
+            });
+        }
     }
     let one_sided: bool = dir != "+-";
     if one_sided {
@@ -3192,10 +3321,11 @@ pub(crate) fn mrv(e: &Basic, x: &Basic) -> PolyResult<(SubsSet, Basic)> {
         }
         let found: Vec<(SubsSet, Basic)> = e.args().iter().map(|a| mrv(a, x)).collect::<PolyResult<_>>()?;
         let nonempty: Vec<&SubsSet> = found.iter().filter(|(s, _)| !s.is_empty()).map(|(s, _)| s).collect();
+        if nonempty.len() > 1 {
+            return mrv_of_several_arguments(&e, x);
+        }
         if nonempty.len() != 1 {
-            return Err(PolyError::NotImplemented(
-                "MRV set computation for functions in several variables not implemented.".to_string(),
-            ));
+            return Err(several_variables());
         }
         let s: SubsSet = nonempty[0].clone();
         let ss = SubsSet::default();
@@ -3235,9 +3365,7 @@ pub(crate) fn mrv(e: &Basic, x: &Basic) -> PolyResult<(SubsSet, Basic)> {
         }
         let nonempty: Vec<&SubsSet> = found.iter().filter(|(s, _)| !s.is_empty()).map(|(s, _)| s).collect();
         if nonempty.len() != 1 {
-            return Err(PolyError::NotImplemented(
-                "MRV set computation for functions in several variables not implemented.".to_string(),
-            ));
+            return Err(several_variables());
         }
         let s: SubsSet = nonempty[0].clone();
         let ss = SubsSet::default();
@@ -3257,6 +3385,91 @@ pub(crate) fn mrv(e: &Basic, x: &Basic) -> PolyResult<(SubsSet, Basic)> {
         "Don't know how to calculate the mrv of '{}'",
         e
     )))
+}
+
+fn several_variables() -> PolyError {
+    PolyError::NotImplemented("MRV set computation for functions in several variables not implemented.".to_string())
+}
+
+/// The mrv set of a function with several arguments which depend on `x`,
+/// through its form in functions of one argument (sympy/sympy#30641:
+/// `exp(x)*erf2(exp(-x), 2*exp(-x))` is `exp(x)*(erf(2*exp(-x)) -
+/// erf(exp(-x)))`). Not the maximum of the sets of the arguments in general:
+/// the series of a function in several moving arguments is not always right
+/// (that of `lowergamma(x, x)` gave the limit 0 to `lowergamma(x,
+/// x)/gamma(x)`, which is 1/2) (`_mrv_of_several_arguments`).
+fn mrv_of_several_arguments(e: &Basic, x: &Basic) -> PolyResult<(SubsSet, Basic)> {
+    use crate::functions::special::error_functions::erf;
+    use crate::functions::special::gamma_functions::gamma;
+    if let [a, b] = e.args() {
+        if e.is_function(Function::Erf2) {
+            return mrv(&sub(&erf(b)?, &erf(a)?)?, x);
+        }
+        if e.is_function(Function::Beta) {
+            return mrv(&div(&mul2(&gamma(a)?, &gamma(b)?)?, &gamma(&add2(a, b)?)?)?, x);
+        }
+    }
+    Err(several_variables())
+}
+
+/// `f` with each power `(w**k*r)**e` with a symbolic exponent written
+/// `w**(k*e)*r**e` when `r` is finite and not zero at `w = 0` (generically,
+/// for the parameters in it): `w > 0` and a real `k` make `w**k` positive,
+/// and the product rule of the powers holds with a positive factor whatever
+/// `r` is. Without it `w**(q + 1)*(1/(w*(3 - 2*w)))**(q + 1)` had no leading
+/// term (sympy/sympy#5172, the case `c > 1`); with `r` required positive at 0
+/// the case of a parameter of unknown sign, `r = 2/(s + 1)`, had none either
+/// (`_powers_of_w_apart`).
+fn powers_of_w_apart(f: &Basic, w: &Basic) -> R {
+    let apart = |e: &Basic| -> PolyResult<(Basic, Vec<Basic>)> {
+        let mut k: Basic = Basic::zero();
+        let mut rest: Vec<Basic> = Vec::new();
+        for factor in factors_of(e) {
+            let (base, exponent) = crate::core::expr::as_base_exp(&factor)?;
+            if base == *w && exponent.is_number_class() {
+                k = add2(&k, &exponent)?;
+            } else {
+                rest.push(factor);
+            }
+        }
+        Ok((k, rest))
+    };
+    let query = |t: &Basic| t.is_pow() && t.args()[0].has(w) && !t.args()[1].free_symbols().is_empty();
+    let split = |t: &Basic| -> R {
+        let (base, exponent) = (&t.args()[0], &t.args()[1]);
+        if exponent.has(w) {
+            return Ok(t.clone());
+        }
+        let (numerator, denominator) = crate::core::expr::as_numer_denom(base)?;
+        let (kn, rn) = apart(&numerator)?;
+        let (kd, rd) = apart(&denominator)?;
+        let k: Basic = sub(&kn, &kd)?;
+        if is_number(&k, 0) {
+            return Ok(t.clone());
+        }
+        let rest: Basic = div(&crate::core::mul::mul(&rn)?, &crate::core::mul::mul(&rd)?)?;
+        let at: Basic = subs(&rest, w, &Basic::zero())?;
+        if !is_expr(&at)
+            || is(&at, Predicate::finite) == Some(false)
+            || yes(&at, Predicate::zero)
+            || has_any(&at, &|n| matches!(n.head(), Head::NaN | Head::ComplexInfinity))
+        {
+            return Ok(t.clone());
+        }
+        mul2(&pow(w, &mul2(&k, exponent)?)?, &pow(&rest, exponent)?)
+    };
+    let found: Basic = crate::core::function::replace_where(f, &query, &split)?;
+    if !is_expr(&found) || found == *f {
+        return Ok(f.clone());
+    }
+    // the powers of w multiplied out (w**(q + 1)*(w**(-q - 1)*a + w**(-q - 1)*b) is a + b)
+    crate::simplify::powsimp::powsimp(
+        &crate::core::function::expand_mul(&found, true)?,
+        false,
+        crate::simplify::powsimp::Combine::Exp,
+        false,
+        &crate::simplify::powsimp::count_ops,
+    )
 }
 
 fn mrv_max3(
@@ -3823,7 +4036,7 @@ fn mrv_leadterm(e: &Basic, x: &Basic) -> PolyResult<(Basic, Basic)> {
     let (f0, logw) = rewrite(&exps, &omega, x, &w)?;
     let query = |t: &Basic| t.is_pow() && t.has(x);
     let value = |t: &Basic| -> R { exp(&mul2(&log(&t.args()[0])?, &t.args()[1])?) };
-    let f: Basic = crate::core::function::replace_where(&f0, &query, &value)?;
+    let f: Basic = powers_of_w_apart(&crate::core::function::replace_where(&f0, &query, &value)?, &w)?;
     let lt: (Basic, Basic) = match leadterm(&f, &w, Some(&logw), &Basic::zero()) {
         Ok(v) => v,
         Err(err @ PolyError::NotImplemented(_)) if caught(&err, true, true, true) && has_symbolic_power(&f, &w) => {

@@ -9,7 +9,7 @@
 //! The limits of `contains` are read off a ratio `c*x**k*log(x)**m` and
 //! taken by [`crate::core::limits`] otherwise.
 
-use super::basic::{Basic, Head, RelOp};
+use super::basic::{Basic, Function, Head, RelOp};
 use super::series::{as_leading_term, is_order};
 use crate::core::assumptions::Predicate;
 use crate::core::expr::{factors_of, is};
@@ -295,6 +295,22 @@ fn order_inner(expr: &Basic, given: &[(Basic, Basic)], explicit: bool) -> R {
         while old_expr.as_ref() != Some(&expr) {
             old_expr = Some(expr.clone());
             if expr.is_add() {
+                // the leading term of the whole sum first: the orders of the terms of exp(x) - 1 are both O(1),
+                // which loses the cancellation (O(exp(x) - 1) was O(1), sympy/sympy#31925) (without parameters
+                // only: the leading term of n**a + n**b depends on the sign of a - b, which as_leading_term does
+                // not ask)
+                if args.len() == 1 && expr.free_symbols().iter().all(|s| args.contains(s)) {
+                    let lead: Option<Basic> = match as_leading_term(&expr, &args, None, &Basic::zero()) {
+                        Ok(lead) => Some(lead),
+                        Err(PolyError::Pole(_) | PolyError::Value(_)) => None,
+                        Err(PolyError::NotImplemented(m)) if !m.starts_with(crate::error::NOT_PORTED_PREFIX) => None,
+                        Err(err) => return Err(err),
+                    };
+                    if let Some(lead) = lead.filter(|l| !l.is_add() && !is_order(l) && !yes(l, Predicate::zero)) {
+                        expr = lead;
+                        continue;
+                    }
+                }
                 let lst = extract_leading_order(&expr, &args, None)?;
                 let leading: Vec<Basic> = lst.iter().map(|(_, f)| f.args()[0].clone()).collect();
                 expr = add(&leading)?;
@@ -349,8 +365,10 @@ fn order_inner(expr: &Basic, given: &[(Basic, Basic)], explicit: bool) -> R {
                     }
                     Err(e) => return Err(e),
                 }
-                if unbounded_oscillation(&expr) {
-                    // 1/sin(x) at oo is not O(1), and x*tan(x) is not O(x) (they were)
+                if unbounded_oscillation(&expr) || moving_bounds(&expr, &args) {
+                    // 1/sin(x) at oo is not O(1), and x*tan(x) is not O(x) (they were); bounds which move with
+                    // the variable are no leading term (floor(sqrt(n)) at n = oo, whose accumulation bounds in
+                    // 1/n could not be written back in n: sympy/sympy#31933)
                     expr = given_expr;
                     break;
                 }
@@ -410,6 +428,14 @@ fn unbounded_oscillation(e: &Basic) -> bool {
         matches!(b.head(), Head::AccumBounds)
             && (matches!(b.args()[1].head(), Head::Infinity) || matches!(b.args()[0].head(), Head::NegativeInfinity))
     })
+}
+
+/// Whether `e` has accumulation bounds whose ends depend on the variables
+/// (`_moving_bounds`).
+fn moving_bounds(e: &Basic, variables: &[Basic]) -> bool {
+    e.preorder()
+        .iter()
+        .any(|b| matches!(b.head(), Head::AccumBounds) && variables.iter().any(|v| b.has(v)))
 }
 
 /// The factors `x**q`, `(-x)**q`, `(x**r)**q` and `(-x**r)**q` with real
@@ -484,6 +510,11 @@ pub fn extract_leading_order(e: &Basic, symbols: &[Basic], point: Option<&[Basic
 /// `Limit(ratio, s, point) != 0` for the ratios `c*s**k` (the others by
 /// their limit).
 fn limit_is_nonzero(ratio: &Basic, s: &Basic, point: &Basic) -> PolyResult<Option<bool>> {
+    if ratio.preorder().iter().any(|n| matches!(n.head(), Head::AccumBounds)) {
+        // (a factor AccumBounds(-oo, oo) free of s has no sign: O(1, x) did not contain x*AccumBounds(-oo, oo) for
+        // the power of x alone, and the order of tan(x) - x at oo was O(x))
+        return limit_fallback(ratio, s, point);
+    }
     if !ratio.has(s) {
         return Ok(Some(!is_zero_number(ratio)));
     }
@@ -530,7 +561,28 @@ fn limit_is_nonzero(ratio: &Basic, s: &Basic, point: &Basic) -> PolyResult<Optio
 
 fn limit_fallback(ratio: &Basic, s: &Basic, point: &Basic) -> PolyResult<Option<bool>> {
     // Limit(ratio, s, point).doit() != 0, None when it is not found
-    let value: Basic = crate::core::limits::doit(&crate::core::limits::limit_node(ratio, s, point, "+")?, true)?;
+    let found: R =
+        crate::core::limits::limit_node(ratio, s, point, "+").and_then(|l| crate::core::limits::doit(&l, true));
+    let value: Basic = match found {
+        Ok(value) => value,
+        Err(PolyError::NotImplemented(m)) if !m.starts_with(crate::error::NOT_PORTED_PREFIX) => {
+            let jumps: bool = ratio.preorder().iter().any(|n| {
+                matches!(
+                    n.head(),
+                    Head::AccumBounds | Head::Function(Function::Floor | Function::Ceiling | Function::Frac)
+                )
+            });
+            if jumps {
+                // Gruntz's algorithm has no leading term of a function which jumps (floor(sqrt(n)) at n = oo:
+                // O(sqrt(n), (n, oo)).contains(1/(1 + floor(sqrt(n)) - sqrt(n))) raised, sympy/sympy#31933);
+                // undecided. The other refusals propagate: Gruntz's algorithm relies on them
+                // (test_exponentials_of_one_class_with_symbolic_ratio)
+                return Ok(None);
+            }
+            return Err(PolyError::NotImplemented(m));
+        }
+        Err(err) => return Err(err),
+    };
     if matches!(value.head(), Head::Limit) {
         return Ok(None);
     }
@@ -600,7 +652,15 @@ fn power_rule(o: &Basic, other_expr: &Basic, point: &Basic) -> PolyResult<Option
     let (mine, limits) = parts(o);
     let symbol: &Basic = &limits[0].0;
     let other: Basic = dependent_part(other_expr, std::slice::from_ref(symbol))?;
-    if other.is_pow() && other.args()[0] == *symbol && mine.is_pow() && mine.args()[0] == *symbol {
+    // only for exponents free of the variable: n**(2 + 1/n) is O(n**2) at oo although its exponent is larger
+    // (sympy/sympy#31923)
+    if other.is_pow()
+        && other.args()[0] == *symbol
+        && mine.is_pow()
+        && mine.args()[0] == *symbol
+        && !other.args()[1].has(symbol)
+        && !mine.args()[1].has(symbol)
+    {
         let difference: Basic = sub(&mine.args()[1], &other.args()[1])?;
         let mut rv: Option<bool> = None;
         if yes(point, Predicate::zero) {
@@ -668,6 +728,12 @@ pub fn contains(o: &Basic, expr: &Basic) -> PolyResult<Option<bool>> {
             their_variables.clone()
         };
         if common.is_empty() {
+            return Ok(None);
+        }
+        if moving_bounds(&mine, &common) || moving_bounds(&theirs, &common) {
+            // (the leading term of floor(1/sqrt(x)) at 0 is accumulation bounds in x, which have no inverse when
+            // their ends are not known real: order(floor(sqrt(n)) - sqrt(n), (n, oo)) raised ValueError,
+            // sympy/sympy#31933)
             return Ok(None);
         }
         if mine.is_pow() && variables.len() == 1 && variables == their_variables {

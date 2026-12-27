@@ -6023,6 +6023,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     sympy_extras_core::core::function::nfloat(&a[1], digits, exponent).map_err(e)?
                 }
                 "collect_abs" => sm::collect_abs(&a[1]).map_err(e)?,
+                "besselsimp" => sm::besselsimp(&a[1]).map_err(e)?,
                 "inversecombine" => sm::inversecombine(&a[1]).map_err(e)?,
                 "dotprodsimp" => sympy_extras_core::solvers::ode_cases::dotprodsimp(&a[1]).map_err(e)?,
                 "kroneckersimp" => sm::kroneckersimp(&a[1]).map_err(e)?,

@@ -1315,6 +1315,58 @@ pub fn substituted(expr: &Basic, variables: &[Basic], point: &[Basic]) -> PolyRe
     Ok(subs_node(&inner, vs, ps))
 }
 
+/// The Taylor series of `e` in `x` at 0 to the order `n` from its
+/// derivatives, when `e` is built of undefined functions (taken as analytic),
+/// their derivatives and substitutions, sums, products and natural powers;
+/// `e` itself otherwise. Not SymPy's: the series of `Subs(Derivative(f(x, y,
+/// z), x), y, g(x, z))` in `z` was the `Subs` without an order term (SymPy's
+/// was wrong, sympy/sympy#21394) (`_taylor_of_undefined`).
+pub(crate) fn taylor_of_undefined(e: &Basic, x: &Basic, n: i64) -> PolyResult<Basic> {
+    for node in e.preorder() {
+        if !super::expr::is_expr(&node)
+            || !node.has(x)
+            || node.is_symbol()
+            || matches!(
+                node.head(),
+                Head::Undefined(_) | Head::Derivative | Head::Subs | Head::Add | Head::Mul
+            )
+        {
+            continue;
+        }
+        if node.is_pow()
+            && node.args()[1]
+                .as_rational()
+                .is_some_and(|r| r.is_int() && !rat_is_negative(r))
+        {
+            continue;
+        }
+        return Ok(e.clone());
+    }
+    let mut terms: Vec<Basic> = Vec::new();
+    let mut derived: Basic = e.clone();
+    let mut factorial_k: Basic = Basic::one();
+    for k in 0..n {
+        let value: Basic = super::subs::subs(&derived, x, &Basic::zero())?;
+        let undefined: bool = value.preorder().iter().any(|v| {
+            matches!(
+                v.head(),
+                Head::NaN | Head::ComplexInfinity | Head::Infinity | Head::NegativeInfinity
+            )
+        });
+        if !super::expr::is_expr(&value) || undefined {
+            return Ok(e.clone());
+        }
+        if k > 0 {
+            factorial_k = mul(&[factorial_k, Basic::int(k)])?;
+        }
+        let term: Basic = mul(&[value, pow(x, &Basic::int(k))?])?;
+        terms.push(super::mul::div(&term, &factorial_k)?);
+        derived = derivative(&derived, x)?;
+    }
+    terms.push(super::order::order_at_zero(&pow(x, &Basic::int(n))?, x)?);
+    add(&terms)
+}
+
 fn is_zero_rational(e: &Basic) -> bool {
     e.as_rational().is_some_and(|v| v.is_zero())
 }
@@ -1658,9 +1710,20 @@ fn canonical_derivative(e: &Basic, mut orders: Vec<(Basic, Basic)>) -> PolyResul
 /// (`diff(e, (x, 2), y)`). The variable may be an undefined function of
 /// symbols, `f(x)`, which is then an independent variable, as in the calculus
 /// of variations: its own derivatives do not depend on it.
+///
+/// A derivative of order 3 or more of `exp(P)`, `P` a polynomial of degree 2
+/// at least in the variable, is `Q*exp(P)` with `Q` expanded, from a
+/// recurrence on polynomials (fast at high orders); the orders 1 and 2 keep
+/// the shape of the chain rule.
 pub fn diff(e: &Basic, counts: &[(Basic, u64)]) -> PolyResult<Basic> {
     let mut result: Basic = e.clone();
     for (s, n) in counts {
+        if !matches!(s.head(), Head::Undefined(_)) {
+            if let Some(fast) = exp_polynomial_derivative(&result, s, *n)? {
+                result = fast;
+                continue;
+            }
+        }
         for _ in 0..*n {
             result = if matches!(s.head(), Head::Undefined(_)) {
                 derivative_in_function(&result, s)?
@@ -1670,6 +1733,36 @@ pub fn diff(e: &Basic, counts: &[(Basic, u64)]) -> PolyResult<Basic> {
         }
     }
     Ok(result)
+}
+
+/// The `n`-th derivative of `exp(P)`, `P` a polynomial in `s` of degree 2 at
+/// least, as `Q_n*exp(P)` with the expanded polynomial `Q_n` of the
+/// recurrence `Q_0 = 1`, `Q_(k+1) = Q_k' + Q_k P'`, on polynomials rather
+/// than expressions (sympy/sympy#31330: the 60th derivative of `exp(x**3 -
+/// 2*x)` took 4 s by differentiating the expression 60 times); `None` for any
+/// other expression, a derivative of order 1 or 2 (which keep the shape of
+/// the chain rule, see docs/conventions.md), or a `P` with coefficients
+/// outside the polynomial domains (`_exp_polynomial_derivative`).
+fn exp_polynomial_derivative(e: &Basic, s: &Basic, n: u64) -> PolyResult<Option<Basic>> {
+    use crate::polys::polytools::Poly;
+    if n < 3 || !e.is_function(Function::Exp) {
+        return Ok(None);
+    }
+    let p: Poly = match Poly::new(&e.args()[0], std::slice::from_ref(s)) {
+        Ok(p) => p,
+        Err(PolyError::Polys(..)) => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    if p.degree(0)? < 2 {
+        return Ok(None);
+    }
+    let dp: Poly = p.diff(0);
+    let mut q: Poly = dp.clone();
+    for _ in 0..n - 1 {
+        crate::timeout::check()?;
+        q = q.diff(0).add(&q.mul(&dp)?)?;
+    }
+    Ok(Some(mul(&[q.as_expr()?, e.clone()])?))
 }
 
 /// [`diff`] with orders which may be symbolic: the derivative of such an order
@@ -2023,6 +2116,21 @@ mod tests {
         assert_eq!(terms(99), None);
         // (the limit ends with the call)
         assert_eq!(expand_method(&product).unwrap().args().len(), 100);
+    }
+
+    #[test]
+    fn high_derivatives_of_the_exponential_of_a_polynomial() {
+        use crate::core::parsing::parse;
+        let x = parse("x", true).expect("a symbol");
+        let of = |text: &str, n: u64| -> String {
+            diff(&parse(text, true).expect("an expression"), &[(x.clone(), n)])
+                .expect("a derivative")
+                .to_string()
+        };
+        assert_eq!(of("exp(x**3)", 2), "9*x**4*exp(x**3) + 6*x*exp(x**3)");
+        assert_eq!(of("exp(x**3)", 3), "(27*x**6 + 54*x**3 + 6)*exp(x**3)");
+        assert_eq!(of("exp(2*x)", 5), "32*exp(2*x)");
+        assert!(of("exp(x**3 - 2*x)", 60).contains(&format!("{}*x**120", Int::from(3).pow(60))));
     }
 
     #[test]

@@ -531,6 +531,90 @@ fn modulus_limit_of(terms: &[Basic], t: &Basic, point: &Basic) -> OptR {
     }
 }
 
+/// The limit of a product of powers of moduli `Abs(F)` and of other factors,
+/// each sum in `F` replaced by the modulus of its dominant term: `|T + R| =
+/// |T|*|1 + R/T|` and the second factor tends to 1 when the modulus of every
+/// other term is `o(|T|)`. Gruntz's algorithm needs the signs of the exponents
+/// of its exponentials, which complex powers such as `(3*I)**x` have not
+/// (sympy/sympy#31871); `None` when no sum has one dominant term
+/// (`dominant_modulus_limit`).
+pub fn dominant_modulus_limit(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> OptR {
+    let is_abs = |n: &Basic| n.is_function(Function::Abs);
+    if !has(e, &is_abs) {
+        return Ok(None);
+    }
+    let (moved, t, point) = on_the_way(e, z, z0, dir)?;
+    let mut factors: Vec<Basic> = Vec::new();
+    let mut any_replaced: bool = false;
+    for factor in factors_of(&moved) {
+        let (base, exponent) = crate::core::expr::as_base_exp(&factor)?;
+        if is_abs(&base) && base.has(&t) && !exponent.has(&t) && yes(&exponent, Predicate::real) {
+            let Some(inner) = dominant_modulus(&base.args()[0], &t, &point)? else {
+                return Ok(None);
+            };
+            factors.push(pow(&inner, &exponent)?);
+            any_replaced = true;
+        } else if has(&factor, &is_abs) && factor.has(&t) {
+            return Ok(None);
+        } else {
+            factors.push(factor);
+        }
+    }
+    if !any_replaced {
+        return Ok(None);
+    }
+    found(&mul(&factors)?, &t, &point, "+")
+}
+
+/// An expression whose ratio to `Abs(e)` tends to 1, `e` a product of powers
+/// of sums; `None` when a sum has no dominant term (`_dominant_modulus`).
+fn dominant_modulus(e: &Basic, t: &Basic, point: &Basic) -> OptR {
+    let mut moduli: Vec<Basic> = Vec::new();
+    for factor in factors_of(e) {
+        let (base, exponent) = crate::core::expr::as_base_exp(&factor)?;
+        if !base.has(t) {
+            moduli.push(crate::functions::elementary::complexes::abs_(&factor)?);
+            continue;
+        }
+        if exponent.has(t) || !yes(&exponent, Predicate::real) {
+            return Ok(None);
+        }
+        if !base.is_add() {
+            let Some((size, _)) = modulus(&base, t)? else {
+                return Ok(None);
+            };
+            moduli.push(pow(&size, &exponent)?);
+            continue;
+        }
+        let mut sizes: Vec<Basic> = Vec::new();
+        for term in base.args() {
+            let Some((size, _)) = modulus(term, t)? else {
+                return Ok(None);
+            };
+            sizes.push(size);
+        }
+        let mut dominant: Option<&Basic> = None;
+        for (i, size) in sizes.iter().enumerate() {
+            let mut larger: bool = true;
+            for (j, other) in sizes.iter().enumerate() {
+                if j != i && found(&div(other, size)?, t, point, "+")? != Some(Basic::zero()) {
+                    larger = false;
+                    break;
+                }
+            }
+            if larger {
+                dominant = Some(size);
+                break;
+            }
+        }
+        let Some(dominant) = dominant else {
+            return Ok(None);
+        };
+        moduli.push(pow(dominant, &exponent)?);
+    }
+    Ok(Some(mul(&moduli)?))
+}
+
 /// Two asymptotic forms of `LambertW(u)`, `u -> oo`, and of `LambertW(u,
 /// -1)`, `u -> 0` from below: `L1 - K*L2` and `L1 - L2 + K*L2/L1` with `L1 =
 /// log(u)`, `L2 = log(L1)` (`log(-u)` and `log(-L1)`) (`_lambertw_forms`).

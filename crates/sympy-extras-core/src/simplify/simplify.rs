@@ -560,6 +560,23 @@ fn has_head(e: &Basic, test: &dyn Fn(&Basic) -> bool) -> bool {
     e.preorder().iter().any(test)
 }
 
+/// `e` with every `ceiling(u)` written `-floor(-u)`, and with every
+/// `floor(u)` written `-ceiling(-u)`: identities for every complex `u` (both
+/// round the real and the imaginary part), so that `floor(x) + ceiling(-x)` is
+/// `0` (sympy/sympy#30300) (`_rounded_alike`).
+fn rounded_alike(e: &Basic) -> PolyResult<(Basic, Basic)> {
+    use crate::core::mul::neg;
+    use crate::functions::elementary::integers::{ceiling, floor};
+    Ok((
+        replace(e, &|x: &Basic| x.is_function(Function::Ceiling), &|x: &Basic| {
+            neg(&floor(&neg(&x.args()[0])?)?)
+        })?,
+        replace(e, &|x: &Basic| x.is_function(Function::Floor), &|x: &Basic| {
+            neg(&ceiling(&neg(&x.args()[0])?)?)
+        })?,
+    ))
+}
+
 fn is_combinatorial(f: Function) -> bool {
     use Function as F;
     matches!(
@@ -774,6 +791,15 @@ pub fn simplify(expr: &Basic, o: &Options) -> PolyResult<Basic> {
         floats = true;
         e = super::nsimplify::nsimplify(&e, &[], None, false, Some(true), "base10")?;
     }
+    if super::trigsimp::has_imaginary_exponential(&e) {
+        // before the exponentials are distributed over the sums which they multiply (sympy/sympy#30649); only when
+        // every imaginary exponential is gone: a mix of exponentials and cosines, such as -exp(2*I*x) +
+        // 2*exp(I*x)*cos(x) - 1, no longer cancels to 0
+        let converted: Basic = super::trigsimp::exptrigsimp(&e)?;
+        if !super::trigsimp::has_imaginary_exponential(&converted) {
+            e = shorter(vec![e, converted], measure)?;
+        }
+    }
     e = crate::core::traversal::bottom_up(
         &e,
         &|w: &Basic| {
@@ -854,6 +880,10 @@ pub fn simplify(expr: &Basic, o: &Options) -> PolyResult<Basic> {
     }
     if has_f(&e, Function::Log) {
         e = shorter(vec![expand_with(&e, false, true)?, logcombine(&e, false)?], measure)?;
+    }
+    if has_f(&e, Function::Floor) || has_f(&e, Function::Ceiling) {
+        let (floors, ceilings) = rounded_alike(&e)?;
+        e = shorter(vec![e, floors, ceilings], measure)?;
     }
     if has_head(
         &e,
@@ -1299,48 +1329,50 @@ pub fn besselsimp(expr: &Basic) -> PolyResult<Basic> {
     ] {
         e = replace_bessel(&e, f, &expander(f))?;
     }
+    let recurred: std::cell::Cell<bool> = std::cell::Cell::new(false);
     let use_recursion = |f: Function, t: Basic| -> PolyResult<Basic> {
+        // the lowest order of each chain of orders a, a + 1, a + 2 first: among the orders which differ by integers
+        // (the orders a and b of sympy/sympy#29905, symbolic, were not compared and the recurrence not used)
         let mut t: Basic = t;
         loop {
-            let mut found: Vec<Basic> = Vec::new();
-            for n in t.preorder() {
-                if n.is_function(f) && !found.contains(&n) {
-                    found.push(n);
+            let mut found: Vec<Basic> = t.atoms(Some(&|n: &Basic| n.is_function(f)));
+            found.sort_by_cached_key(crate::core::sorting::sort_key);
+            // (the function, and those of the next two orders)
+            let mut candidates: Vec<(Basic, Basic, Basic)> = Vec::new();
+            for b in found {
+                let next = |k: i64| bessel(f)(&a2(&b.args()[0], &Basic::int(k))?, &b.args()[1]);
+                let first: Basic = next(1)?;
+                if !t.has(&first) {
+                    continue;
+                }
+                let second: Basic = next(2)?;
+                if t.has(&second) {
+                    candidates.push((b, first, second));
                 }
             }
-            let keys: Vec<Basic> = found
-                .iter()
-                .map(|b| crate::functions::elementary::complexes::re(&b.args()[0]))
-                .collect::<PolyResult<_>>()?;
-            if found.len() > 1 && !keys.iter().all(crate::core::expr::is_comparable) {
-                return Ok(t);
-            }
-            let mut ordered_found: Vec<(f64, Basic)> = Vec::new();
-            for (k, b) in keys.iter().zip(found) {
-                let value: f64 = crate::core::evalf::numeric_value(k, 64)
-                    .map(|v| crate::core::evalf::parts(&v).0.to_f64().value())
-                    .unwrap_or(0.0);
-                ordered_found.push((value, b));
-            }
-            if ordered_found.len() > 1 {
-                ordered_found.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-            }
-            let mut changed: bool = false;
-            for (_, ba) in &ordered_found {
-                let (a, x) = (&ba.args()[0], &ba.args()[1]);
-                let bap1: Basic = bessel(f)(&a2(a, &Basic::one())?, x)?;
-                let bap2: Basic = bessel(f)(&a2(a, &Basic::int(2))?, x)?;
-                if t.has(&bap1) && t.has(&bap2) {
-                    let two_a1: Basic = m2(&Basic::int(2), &a2(a, &Basic::one())?)?;
-                    let new: Basic = crate::core::add::sub(&m2(&div(&two_a1, x)?, &bap1)?, &bap2)?;
-                    t = crate::core::subs::subs(&t, ba, &new)?;
-                    changed = true;
+            let mut lowest: Option<&(Basic, Basic, Basic)> = None;
+            for candidate in &candidates {
+                let (order, argument) = (&candidate.0.args()[0], &candidate.0.args()[1]);
+                let mut above: bool = false;
+                for (d, _, _) in &candidates {
+                    if d.args()[1] == *argument && is_positive_integer(&crate::core::add::sub(order, &d.args()[0])?) {
+                        above = true;
+                        break;
+                    }
+                }
+                if !above {
+                    lowest = Some(candidate);
                     break;
                 }
             }
-            if !changed {
+            let Some((ba, bap1, bap2)) = lowest else {
                 return Ok(t);
-            }
+            };
+            let (a, x) = (&ba.args()[0], &ba.args()[1]);
+            let two_a1: Basic = m2(&Basic::int(2), &a2(a, &Basic::one())?)?;
+            let new: Basic = crate::core::add::sub(&m2(&div(&two_a1, x)?, bap1)?, bap2)?;
+            t = crate::core::subs::subs(&t, ba, &new)?;
+            recurred.set(true);
         }
     };
     let has = |e: &Basic, f: Function| e.preorder().iter().any(|n| n.is_function(f));
@@ -1350,10 +1382,27 @@ pub fn besselsimp(expr: &Basic) -> PolyResult<Basic> {
     if has(&e, Function::BesselY) {
         e = use_recursion(Function::BesselY, e)?;
     }
-    if e != orig {
-        e = crate::polys::polytools::factor(&e, &[], false, true)?;
+    let factor = |x: &Basic| crate::polys::polytools::factor(x, &[], false, true);
+    if recurred.get() {
+        // collected by the Bessel functions, each coefficient factored (SymPy factors the whole sum: (2*a*J(a + 1)
+        // + x*J(a + 1) + ...)/x)
+        let mut bessels: Vec<Basic> = e.atoms(Some(&|n: &Basic| {
+            n.is_function(Function::BesselJ) || n.is_function(Function::BesselY)
+        }));
+        bessels.sort_by_cached_key(crate::core::sorting::sort_key);
+        let expanded: Basic = crate::core::function::expand_default(&e)?;
+        e = super::radsimp::collect(&expanded, &bessels, Some(&factor), Some(false))?;
+    } else if e != orig {
+        e = factor(&e)?;
     }
     Ok(e)
+}
+
+/// Whether `e` is a positive integer (`_is_positive_integer`).
+fn is_positive_integer(e: &Basic) -> bool {
+    !e.is_float()
+        && e.as_rational()
+            .is_some_and(|v| v.is_int() && *v > crate::numbers::Rat::ZERO)
 }
 
 /// Whether `e` is the integer 0 (`_is_zero_number`).
