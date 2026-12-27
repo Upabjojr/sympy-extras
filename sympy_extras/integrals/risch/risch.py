@@ -88,12 +88,13 @@ from sympy_extras.core.relational import ne
 from sympy_extras.core.sorting import default_sort_key, ordered
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import Exp, Log, exp, log
-from sympy_extras.functions.elementary.hyperbolic import Cosh, Coth, Sinh, Tanh
+from sympy_extras.functions.elementary.hyperbolic import Acoth, Atanh, Cosh, Coth, Sinh, Tanh, acoth, atanh
 from sympy_extras.functions.elementary.piecewise import piecewise
 from sympy_extras.functions.elementary.trigonometric import (Acos, Acot, Asin, Atan, Cos, Cot, Csc, Sec, Sin, Tan,
                                                              atan, cos, sin, tan)
 from sympy_extras.polys.polyerrors import PolynomialError
 from sympy_extras.polys.rings import PolyElement, PolyRing
+from .hyperbolic import HYPERBOLIC, exp_to_hyperbolic, hyperbolic_exp_form
 from .tower import TOWER, RationalFunction, TowerPoly, UnsupportedConstant
 
 __all__ = ['DifferentialExtension', 'DecrementLevel', 'NonElementaryIntegral', 'NonElementaryIntegralException',
@@ -510,6 +511,10 @@ class DifferentialExtension:
       cosecants that were rewritten through the tangent of the half angle
       to build the tower; restore_sincos() rewrites rational functions of
       those tangents back through them.
+    - hyperbolic_args: The set of the arguments of the hyperbolic functions
+      (sinh, cosh, tanh, coth, sech, csch) that were rewritten through
+      exponentials to build the tower; restore_hyperbolic() rewrites the
+      exponentials of their multiples back through them.
     - exts: The type ('exp', 'log', 'tan' or 'atan') of each extension;
       exts[i] describes T[i + 1] (T[0] == x is not an extension).
     - extargs: The argument of the exp, log, tan or atan of each
@@ -560,6 +565,7 @@ class DifferentialExtension:
     Tfuncs: list[TFunc]
     backsubs: Substitutions
     sincos_args: set[Expr]
+    hyperbolic_args: set[Expr]
     exts: list[Optional[Extension]]
     extargs: list[Optional[Expr]]
     cases: list[Case]
@@ -611,6 +617,7 @@ class DifferentialExtension:
         # Not cleared by reset(): the restarts below work on the
         # rewritten integrand, where the original functions are gone
         self.sincos_args = set()
+        self.hyperbolic_args = set()
         self.reset()
         exp_new_extension: Optional[bool] = True
         log_new_extension = True
@@ -620,16 +627,21 @@ class DifferentialExtension:
             rewrite_complex = self.f.has(I)
 
         if rewrite_complex:
-            # rewrite the trigonometric components
-            self.newf = _expr(self.newf.rewrite(Sin, Cos, Cot, Tan, Sinh, Cosh, Coth, Tanh, Exp))
+            # rewrite the trigonometric components (the hyperbolic ones
+            # first, so that their arguments are recorded)
+            self._rewrite_hyperbolic()
+            self.newf = _expr(self.newf.rewrite(Sin, Cos, Cot, Tan, Sec, Csc, Sinh, Cosh, Coth, Tanh, Exp))
             self.newf = _expr(self.newf.rewrite(Asin, Acos, Acot, Atan, Log))
             self.newf = _cancel_expr(self.newf)
         else:
-            if any(i.has(x) for i in self.f.atoms(Sinh, Cosh, Coth, Tanh, Asin, Acos)):
-                raise NotImplementedError("Hyperbolic, arc-sine and "
-                    "arc-cosine extensions are not supported (yet!).  Try "
-                    "rewriting in terms of exp and log, or using "
-                    "rewrite_complex=True.")
+            if any(i.has(x) for i in self.f.atoms(Asin, Acos)):
+                raise NotImplementedError("Arc-sine and arc-cosine "
+                    "extensions are algebraic (their derivatives have "
+                    "square roots); the tower cannot be built from them.")
+            # sinh, cosh, tanh, coth, sech and csch as rational functions
+            # of exponentials, exactly; atanh and acoth are logarithmic
+            # generators of their own (_atanh_part)
+            self._rewrite_hyperbolic()
             self._rewrite_trig()
 
         exps: list[Expr] = []
@@ -640,7 +652,14 @@ class DifferentialExtension:
         symlogs: list[Expr] = []
         tans: list[Expr] = []
         atans: list[Expr] = []
+        atanhs: list[Expr] = []
         tan_new_extension, atan_new_extension = True, True
+        # A pass without a new extension may still have rewritten the
+        # integrand (exp(2*atanh(x)) becomes (1 + x)/(1 - x) in _exp_part,
+        # after the logarithms of the pass were collected): such a pass
+        # is followed by another one, a bounded number of times
+        rewritten_passes = 0
+        last = self.newf
 
         while True:
             if _is_rational_function(self.newf, self.T):
@@ -648,11 +667,17 @@ class DifferentialExtension:
 
             if not (exp_new_extension or log_new_extension or
                     tan_new_extension or atan_new_extension):
-                # We couldn't find a new extension on the last pass, so I guess
-                # we can't do it.
-                raise NotImplementedError("Couldn't find an elementary "
-                    "transcendental extension for %s.  Try using a " % str(f) +
-                    "manual extension with the extension flag.")
+                if self.newf != last and rewritten_passes < 8:
+                    rewritten_passes += 1
+                else:
+                    # We couldn't find a new extension on the last pass, so
+                    # I guess we can't do it.
+                    raise NotImplementedError("Couldn't find an elementary "
+                        "transcendental extension for %s.  Try using a " % str(f) +
+                        "manual extension with the extension flag.")
+            else:
+                rewritten_passes = 0
+            last = self.newf
 
             exps, pows, numpows, sympows, log_new_extension = \
                     self._rewrite_exps_pows(exps, pows, numpows, sympows, log_new_extension)
@@ -679,6 +704,10 @@ class DifferentialExtension:
 
             if handle_first == 'log' or not exp_new_extension:
                 log_new_extension = self._log_part(logs)
+                atanhs = update_sets(atanhs, self._atoms(Atanh, Acoth),
+                    lambda i: _is_rational_function(_arg(i), self.T) and _has(_arg(i), self.T))
+                if self._atanh_part(atanhs):
+                    log_new_extension = True
 
             tans = update_sets(tans, self._atoms(Tan),
                 lambda i: _is_rational_function(_arg(i), self.T) and _has(_arg(i), self.T))
@@ -722,6 +751,7 @@ class DifferentialExtension:
         DE.origf = _ZERO
         DE.newf = _ZERO
         DE.sincos_args = set()
+        DE.hyperbolic_args = set()
         DE.dummy = False
         DE.ts = _numbered_symbols('t')
         DE._elements = {}
@@ -767,6 +797,33 @@ class DifferentialExtension:
                         self.backsubs.append((branch_const, add(i, mul(Integer(-1), new))))
                         acots[i] = add(new, branch_const)
                     reps[i] = acots[i]
+            if not reps:
+                return
+            self.newf = _xrep(self.newf, reps)
+
+    def _rewrite_hyperbolic(self) -> None:
+        """
+        Rewrite the hyperbolic functions of x (sinh, cosh, tanh, coth,
+        sech and csch) as rational functions of exponentials.
+
+        Explanation
+        ===========
+
+        sinh(u) == (exp(u) - exp(-u))/2, cosh(u) == (exp(u) + exp(-u))/2,
+        and so on (:func:`~.hyperbolic.hyperbolic_exp_form`): identities
+        between meromorphic functions, true at every complex point, so the
+        tower built from the rewritten integrand is the one of the
+        integrand.  Functions of constants are left alone.  The arguments
+        are recorded in hyperbolic_args for restore_hyperbolic().
+        """
+        # xreplace() does not descend into the replacements, so nested
+        # functions (e.g. sinh(cosh(x))) take several passes.
+        while True:
+            reps: dict[Basic, Basic] = {}
+            for i in self._atoms(*HYPERBOLIC):
+                if i.has(self.x):
+                    reps[i] = hyperbolic_exp_form(i)
+                    self.hyperbolic_args.add(_arg(i))
             if not reps:
                 return
             self.newf = _xrep(self.newf, reps)
@@ -941,7 +998,10 @@ class DifferentialExtension:
         """
         Set attributes that are generated automatically.
         """
-        self.cases = [get_case(d, t) for d, t in zip(self.D, self.T)]
+        # Dt = 1 above the base field is a primitive t = x + c, not the
+        # base case t = x (whose integrands go to ratint in x)
+        self.cases = [case if i == 0 or case != 'base' else 'primitive'
+                      for i, case in enumerate(get_case(d, t) for d, t in zip(self.D, self.T))]
         self.level = -1
         self.t = self.T[self.level]
         self.d = self.D[self.level]
@@ -1057,7 +1117,11 @@ class DifferentialExtension:
             return None
         return new_extension
 
-    def _push(self, arg: Expr, ext: Extension, D: TowerPoly, t_new: Symbol, func: Callable[[Expr], Expr]) -> None:
+    def _push(self, arg: Expr, ext: Extension, D: TowerPoly, t_new: Symbol, func: Callable[[Expr], Expr],
+              body: Optional[Expr] = None) -> None:
+        """Push the generator ``t_new == func(arg)`` with the derivation
+        ``D`` (``body``, if given, is the function of x the generator
+        stands for, instead of ``func(arg)``)."""
         self.t = t_new
         self.T.append(t_new)
         self.extargs.append(arg)
@@ -1069,7 +1133,7 @@ class DifferentialExtension:
             i = unique_dummy("i")
         else:
             i = Symbol('i')
-        self.Tfuncs += [Lambda(i, func(arg.subs(self.x, i)))]
+        self.Tfuncs += [Lambda(i, func(arg.subs(self.x, i)) if body is None else body.subs(self.x, i))]
 
     def _log_part(self, logs: list[Expr]) -> bool:
         """
@@ -1106,9 +1170,12 @@ class DifferentialExtension:
                 # single tower logarithm with coefficient one and a
                 # positive constant: log(c*w) == log(c) + log(w) for
                 # c > 0 on the whole complex plane.
+                # (a generator 2*atanh(u) of _atanh_part() is labelled
+                # 'log' but is not the logarithm of its argument)
                 if (isinstance(u, Symbol) and u != self.x and u in self.T
                         and const.is_positive is True and
-                        self.exts[self.T.index(u) - 1] == 'log'):
+                        self.exts[self.T.index(u) - 1] == 'log' and
+                        isinstance(self.Tfuncs[self.T.index(u) - 1](self.x), Log)):
                     self.newf = _xrep(self.newf, {log(arg): add(log(const), u)})
                     continue
                 # Otherwise the difference log(arg) - u is locally
@@ -1268,6 +1335,73 @@ class DifferentialExtension:
 
         return new_extension
 
+    def _atanh_part(self, atanhs: list[Expr]) -> bool:
+        """
+        Try to build the logarithmic extensions of the hyperbolic
+        arc-tangents and arc-cotangents.
+
+        Explanation
+        ===========
+
+        atanh(u) and acoth(u) have the derivative Du/(1 - u**2), half the
+        logarithmic derivative of a == (1 + u)/(1 - u) (for acoth,
+        a == (u + 1)/(u - 1)): 2*atanh(u) is a primitive over the tower
+        with D(2*atanh(u)) == Da/a, a logarithmic monomial for the
+        structure theorems (Bronstein, Theorem 9.3.1).  The new generator
+        t stands for 2*atanh(u) (its Tfunc), with the argument a and the
+        type 'log', and atanh(u) is replaced by t/2.  What the structure
+        theorems use of a logarithm holds: exp(t) == a exactly (at every
+        point where both sides are defined, 2*atanh(u) and log(a) differ
+        by a multiple of 2*pi*I).  The equality t == log(a) itself holds
+        only off the cuts of atanh (for real u < -1 they differ by
+        2*pi*I), so it is not used: _log_part() does not identify a
+        user's log(a) with t.  If 2*atanh(u) is already in the tower up to
+        a constant (is_deriv_k), atanh(u) is replaced by half its
+        expression there plus an opaque constant, restored exactly on
+        backsubstitution, as for logarithms in _log_part().
+
+        Returns
+        =======
+
+        Returns True if there was a new extension and False otherwise;
+        like _log_part(), this function never raises NotImplementedError.
+        """
+        from .prde import is_deriv_k
+        new_extension = False
+        half = Rational(1, 2)
+        for h in [_expr(b) for b in ordered(atanhs)]:
+            if not self.newf.has(h):
+                continue
+            u = _arg(h)
+            func: Callable[[Expr], Expr] = atanh if isinstance(h, Atanh) else acoth
+            if isinstance(h, Atanh):
+                arg = _cancel_expr(mul(add(_ONE, u), pow(add(_ONE, mul(Integer(-1), u)), Integer(-1))))
+            else:
+                arg = _cancel_expr(mul(add(u, _ONE), pow(add(u, Integer(-1)), Integer(-1))))
+            arga, argd = frac_in(arg, self.t)
+            A = is_deriv_k(arga, argd, self)
+            if A is not None:
+                _, v, _ = A
+                # h - v/2 is locally constant wherever the functions are
+                # defined: integrate with an opaque constant in its place
+                branch_const = unique_dummy('atanh_branch')
+                concrete = list(zip(reversed(self.T),
+                    reversed([f(self.x) for f in self.Tfuncs])))
+                diff_expr = _subs(add(func(_subs(u, concrete)),
+                    mul(-half, _subs(v, concrete))), self.backsubs)
+                self.backsubs.append((branch_const, diff_expr))
+                self.newf = _xrep(self.newf, {h: add(mul(half, v), branch_const)})
+                continue
+            darg = self._darg(arga, argd)
+            t_new = next(self.ts)
+            D = TowerPoly.from_element_strict(darg / _element(arg), t_new)
+            # the generator is 2*atanh(u), not log(arg)
+            self._push(arg, 'log', D, t_new, log, mul(Integer(2), func(u)))
+            self.newf = _xrep(self.newf, {h: mul(half, self.t)})
+            new_extension = True
+
+        return new_extension
+
     @property
     def _important_attrs(self) -> tuple[TowerPoly, TowerPoly, list[TowerPoly], list[Symbol],
             list[TFunc], Substitutions, list[Optional[Extension]], list[Optional[Expr]]]:
@@ -1366,6 +1500,28 @@ class DifferentialExtension:
         if drop_constants:
             expr = add(*[i for i in Add.make_args(expr) if i.has(self.x)])
         return expr
+
+    def restore_hyperbolic(self, expr: Expr, drop_constants: bool = False) -> Expr:
+        """
+        Rewrite the exponentials that _rewrite_hyperbolic() introduced back
+        through the hyperbolic functions of the original arguments.
+
+        Explanation
+        ===========
+
+        The exponentials of the rational multiples of an argument of the
+        user's sinh, cosh, tanh, coth, sech or csch are written through
+        cosh, sinh and tanh by :func:`~.hyperbolic.exp_to_hyperbolic`
+        wherever that is shorter (an identity).  If ``drop_constants`` is
+        True, ``expr`` is an antiderivative: its additive constants are
+        dropped, and its logarithms with constant coefficients are
+        centred (log(exp(2*x) + 1) - x becomes log(cosh(x))), which
+        changes it by a locally constant function.  ``expr`` must already
+        be back-substituted.
+        """
+        if not self.hyperbolic_args:
+            return expr
+        return exp_to_hyperbolic(expr, self.hyperbolic_args, self.x, drop_constants)
 
     def indices(self, extension: Extension) -> list[int]:
         """
@@ -1737,7 +1893,11 @@ def get_case(d: TowerPoly, t: Expr) -> Case:
     Returns the type of the derivation d.
 
     Returns one of {'exp', 'tan', 'base', 'primitive', 'other_linear',
-    'other_nonlinear'}.
+    'other_nonlinear'}: 'base' for Dt = 1 (t = x), 'primitive' for Dt in
+    k, 'exp' for Dt = a*t with a in k (hyperexponential), 'tan' for
+    Dt = a*(t**2 + 1) (hypertangent), 'other_linear' for Dt = a*t + b with
+    b != 0 and 'other_nonlinear' for Dt of degree > 1 in t otherwise
+    (Bronstein, Sections 5.1 and 5.10).
 
     >>> from sympy_extras.core import symbols
     >>> from sympy_extras.integrals.risch.risch import get_case
@@ -1745,6 +1905,8 @@ def get_case(d: TowerPoly, t: Expr) -> Case:
     >>> x, t = symbols('x t')
     >>> get_case(TowerPoly.from_expr(t*x, t), t), get_case(TowerPoly.from_expr(t**2 + 1, t), t)
     ('exp', 'tan')
+    >>> get_case(TowerPoly.from_expr(t**2, t), t), get_case(TowerPoly.from_expr(t*(t**2 + 1), t), t)
+    ('other_nonlinear', 'other_nonlinear')
     """
     if not d.has(t):
         if d.is_one:
@@ -1752,11 +1914,14 @@ def get_case(d: TowerPoly, t: Expr) -> Case:
         return 'primitive'
     if d.gen != t:
         d = d.as_poly_strict(t)
-    if d.rem(TowerPoly.monomial(t, 1)).is_zero:
+    # divisibility alone is not enough: t**2 is a multiple of t and
+    # t*(t**2 + 1) of t**2 + 1 (they were 'exp' and 'tan')
+    n = d.degree(t)
+    if n == 1 and d.rem(TowerPoly.monomial(t, 1)).is_zero:
         return 'exp'
-    if d.rem(TowerPoly.from_list([1, 0, 1], t)).is_zero:
+    if n == 2 and d.rem(TowerPoly.from_list([1, 0, 1], t)).is_zero:
         return 'tan'
-    if d.degree(t) > 1:
+    if n > 1:
         return 'other_nonlinear'
     return 'other_linear'
 
@@ -3046,8 +3211,23 @@ def risch_integrate(f: Expr, x: Symbol, extension: Optional[DifferentialExtensio
     Only transcendental functions are supported: exponentials, logarithms,
     tangents and arc-tangents (sin, cos, sec, csc and cot are rewritten
     through the tangent of the half angle, which the answer is rewritten
-    back from, and acot through atan; hyperbolic functions, asin and acos
-    need ``rewrite_complex=True``).
+    back from, and acot through atan). Without ``rewrite_complex=True``:
+
+    - sinh, cosh, tanh, coth, sech and csch are rewritten through
+      exponentials of their arguments (exact identities); the answer is
+      written back through cosh, sinh, tanh and coth where that is shorter
+      (ties go to the hyperbolic form), up to an additive constant;
+    - atanh(u) and acoth(u), u rational in the tower, become a logarithmic
+      generator standing for 2*atanh(u) (resp. 2*acoth(u)), with derivative
+      Da/a for a = (1 + u)/(1 - u) (resp. (u + 1)/(u - 1)); a logarithm of
+      the user is never identified with it (they differ by 2*pi*I on a
+      cut), but gets a branch constant;
+    - asin, acos, asinh, acosh, asec, acsc, asech and acsch of one Moebius
+      function v of x (up to sign) are integrated in the rational parameter
+      p of their conic (:func:`~.arcs.integrate_by_conic`); square roots of
+      the integrand must be the one of the conic. Other arguments, several
+      conics and other square roots raise NotImplementedError (algebraic
+      Risch).
 
     If this function returns a :class:`NonElementaryIntegral` in the
     result, it means that it has proven that integral to be nonelementary.
@@ -3091,6 +3271,20 @@ def risch_integrate(f: Expr, x: Symbol, extension: Optional[DifferentialExtensio
     Integral(x**x, x)
     >>> risch_integrate(-1/(x*log(x)*log(log(x))**2), x)
     1/log(log(x))
+
+    Hyperbolic and inverse functions:
+
+    >>> from sympy_extras.functions import asin, atanh, sinh, tanh
+    >>> risch_integrate(x*sinh(x), x)
+    x*cosh(x) - sinh(x)
+    >>> risch_integrate(tanh(x), x)
+    log(cosh(x))
+    >>> risch_integrate(atanh(x)/(1 - x**2), x)
+    atanh(x)**2/2
+    >>> risch_integrate(asin(x), x)
+    x*asin(x) + sqrt(1 - x**2)
+    >>> risch_integrate(sinh(x)/x, x)
+    Integral(sinh(x)/x, x)
 
     This implements the integration procedure outlined in Section 5.2 of
     Bronstein's book (there is no single corresponding pseudocode
@@ -3148,6 +3342,11 @@ def risch_integrate_separate(f: Expr, x: Symbol, extension: Optional[Differentia
             rest = NonElementaryIntegral(f, x) if exact == _ZERO else \
                 NonElementaryIntegral(_floated(rest.function), x)
         return (_floated(exact), rest)
+    from .arcs import has_arcs, integrate_by_conic
+    if extension is None and has_arcs(f, x):
+        # asin, acos, asinh, acosh (asec, ...) have algebraic derivatives:
+        # integrated in the parameter of their conic
+        return integrate_by_conic(f, x, handle_first, rewrite_complex, conds)
     try:
         DE = extension or DifferentialExtension(f, x, handle_first=handle_first,
                 dummy=True, rewrite_complex=rewrite_complex)
@@ -3191,16 +3390,16 @@ def risch_integrate_separate(f: Expr, x: Symbol, extension: Optional[Differentia
             DE.decrement_level()
             fa, fd = frac_in(i, DE.t)
         else:
-            result = DE.restore_sincos(_subs(result, DE.backsubs),
-                drop_constants=True)
+            result = DE.restore_hyperbolic(DE.restore_sincos(_subs(result, DE.backsubs),
+                drop_constants=True), drop_constants=True)
             if isinstance(i, NonElementaryIntegral):
                 if result == _ZERO:
                     # Nothing was integrated, so i is f itself: show it
                     # as the user wrote it
                     i = NonElementaryIntegral(f, x)
                 else:
-                    i = NonElementaryIntegral(DE.restore_sincos(
-                        _subs(i.function, DE.backsubs)), i.variable)
+                    i = NonElementaryIntegral(DE.restore_hyperbolic(DE.restore_sincos(
+                        _subs(i.function, DE.backsubs))), i.variable)
                 return (result, i)
             return (result, _ZERO)
     # Not reached: the cases end with the 'base' case, which returns

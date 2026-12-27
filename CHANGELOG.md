@@ -8,6 +8,34 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Risch algorithm, task 1
+
+- `risch_integrate` integrates `sinh`, `cosh`, `tanh`, `coth`, `sech` and
+  `csch` without `rewrite_complex=True` (they raised
+  `NotImplementedError`): exponentials of their arguments in the tower, the
+  answer written back through `cosh`, `sinh`, `tanh`, `coth` when shorter
+  (`x*sinh(x)` gives `x*cosh(x) - sinh(x)`, `tanh(x)` gives
+  `log(cosh(x))`); new module `integrals.risch.hyperbolic`. With
+  `rewrite_complex=True`, `sec` and `csc` are rewritten too.
+- `atanh(u)` and `acoth(u)` are logarithmic generators of the tower
+  (`atanh(x)/(1 - x**2)` gives `atanh(x)**2/2`), with Bronstein's
+  structure theorem to reuse an existing logarithm; a logarithm of the
+  integrand is not identified with them. A pass of the tower building that
+  only rewrote the integrand is followed by another one (`log(exp(2*atanh(x)))`
+  raised "Couldn't find an elementary transcendental extension").
+- `asin`, `acos`, `asinh`, `acosh`, `asec`, `acsc`, `asech`, `acsch` of
+  one Moebius function of `x`, with the square root of their conic, are
+  integrated in the rational parameter of the conic and written back
+  (`asin(x)` gives `x*asin(x) + sqrt(1 - x**2)`, `exp(asinh(x))` is
+  elementary, `asin(x)/x` is proven nonelementary); a case for the
+  parameter values where the argument is constant; new module
+  `integrals.risch.arcs`. Other arguments (`asin(x**2)`), two conics and
+  other square roots raise `NotImplementedError`.
+- `get_case` classifies `Dt = t**2`, `t*(t + 1)` as `'other_nonlinear'`
+  (they were `'exp'`) and `t*(t**2 + 1)` too (it was `'tan'`), so hand-built
+  towers are refused instead of integrated with the wrong algorithm; a
+  `Dt = 1` above the base field is `'primitive'`, not `'base'`.
+
 ### Fixed (open bugs, group F)
 
 - `integrate(sin(x)**n*cos(x)**m, x)` with symbolic integers `n`, `m`

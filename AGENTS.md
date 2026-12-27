@@ -431,6 +431,10 @@ sympy_extras/
             prde.py          the parametric problems, limited_integrate, the structure theorems (native), PORTED FROM SYMPY
             cde.py           the coupled differential systems of the hypertangent cases (native), PORTED FROM SYMPY
             polymatrix.py    FieldMatrix: immutable matrices over the field of the tower, rref, nullspace (native)
+            hyperbolic.py    the exponential forms of sinh, cosh, tanh, ... for the tower and the rewriting of an
+                             antiderivative back through them (native)
+            arcs.py          asin, acos, asinh, acosh, asec, ... of a Moebius argument: integrated in the rational
+                             parameter of their conic and written back (native)
             risch_sympy.py   the SymPy face: risch_integrate, risch_antiderivative, is_nonelementary, NonElementaryIntegral
                              (a SymPy Integral), rational_risch_de
             rationaltools.py ratint, ratint_ratpart, ratint_logpart, log_to_real, log_to_atan, polynomial_part: rational
