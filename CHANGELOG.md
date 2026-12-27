@@ -52,7 +52,11 @@ remove public functions. Breaking changes are listed here when they happen.
     cubic forms of discriminant `-108*k`; `reduced_cubic_forms(D)` lists
     representatives of the classes (reduction theory with explicit
     bounds). `y**2 = x**3 + 17` gets its 16 solutions up to `x = 5234`,
-    `y**2 = x**3 + 24` the solution `x = 8158`;
+    `y**2 = x**3 + 24` the solution `x = 8158`. When the Thue solver finds
+    no units (logarithms above 64) and the form has one real root, a walk
+    along the units (relative minima by LLL) finds the fundamental unit up
+    to a logarithm of 236: `mordell(110)`, `mordell(197)` are solved, 2 of
+    the 600 `k` with `|k| <= 300` are refused (264, 278);
   - the cubics `alpha*y**2 + beta(x)*y + gamma(x) = 0` whose discriminant
     is a shifted cube `a*(x + e)**3 + k` (`y**3 = x**2 + 2*x` with the roles
     of the unknowns exchanged), by a scaling to Mordell's equation; the

@@ -46,6 +46,17 @@ bounds derived here:
   from the signs of the cubic at rational points. ``A = 0`` gives
   ``Y*(B*X**2 + C*X*Y + D'*Y**2)`` with a reduced definite quadratic.
 
+The Thue solver works in the order ``Z[a0*theta]`` (``a0`` the leading
+coefficient), whose units it looks for up to a logarithm of 64: each form is
+first replaced by an equivalent one with a small leading coefficient
+``F(u, v)``. When that fails and the form has one real root, the
+fundamental unit and the elements of the norm are found by a walk along the
+units (:func:`_walk_along_units`, Voronoi's chain of relative minima done
+with LLL), up to a logarithm of 236, beyond which the floating point
+constants of the solver's reduction step overflow; then
+``NotImplementedError`` (for instance ``k = 264``, ``278``, and about half
+of the ``k`` near 1000 which the first search does not solve).
+
 **Cubics.** ``alpha*u**2 + beta(v)*u + gamma(v) = 0`` with ``alpha`` a
 nonzero integer becomes ``W**2 = g(v)`` with ``W = 2*alpha*u + beta(v)``
 and ``g = beta**2 - 4*alpha*gamma``. For a cubic ``g = a*v**3 + b*v**2 +
@@ -135,8 +146,10 @@ References
 from __future__ import annotations
 
 from fractions import Fraction
-from math import ceil, comb, floor, gcd, isqrt, lcm
+from math import ceil, comb, exp, floor, gcd, isqrt, lcm, log, sqrt
 from typing import Final, Optional, Sequence
+
+import mpmath
 
 from sympy_extras.core.add import add
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
@@ -155,7 +168,8 @@ from sympy_extras.polys.factortools import dup_zz_factor
 from sympy_extras.polys.polytools import Poly
 from sympy_extras.polys.rootisolation import dup_count_real_roots, dup_isolate_real_roots
 from sympy_extras.solvers.diophantine import DiophantineEquation, Solution, _parameter, _solve
-from sympy_extras.solvers.thue_equation import ThueEquation
+from sympy_extras.solvers.thue_equation import (OrderElement, ThueEquation, _normalized, _Order, at_precision, lll,
+                                                 short_vectors)
 
 __all__ = ['CubicForm', 'cubic_discriminant', 'cubic_hessian', 'reduced_cubic_forms', 'mordell', 'superelliptic',
            'diop_curve', 'solve_curve', 'ENUMERATION_LIMIT']
@@ -523,6 +537,183 @@ def _locally_unsolvable(form: CubicForm) -> bool:
     return False
 
 
+# ---------------------------------------------------------------------------
+# Thue equations of complex cubic orders with large units
+
+#: the scale of the rounded Minkowski coordinates in the walk along the units
+_WALK_SCALE: Final = 10**20
+#: the largest logarithm of a fundamental unit looked for by the walk: the
+#: Thue solver keeps ``exp(3*(log|eta| + c))`` as a float in its reduction
+#: step, which overflows beyond about 236
+_WALK_LIMIT: Final = 240
+
+
+def _combine(coefficients: Sequence[int], elements: Sequence[OrderElement]) -> OrderElement:
+    total = [0]*len(elements[0])
+    for c, element in zip(coefficients, elements):
+        if c:
+            for i, v in enumerate(element):
+                total[i] += c*v
+    return tuple(total)
+
+
+def _quotient(order: _Order, a: OrderElement, b: OrderElement) -> Optional[OrderElement]:
+    """``b/a`` when it lies in ``Z[alpha]``, exactly (the multiplication by
+    ``a`` solved in the coordinates)."""
+    n = order.n
+    columns: list[OrderElement] = []
+    power: OrderElement = tuple([1] + [0]*(n - 1))
+    alpha: OrderElement = tuple([0, 1] + [0]*(n - 2))
+    for _ in range(n):
+        columns.append(order.multiply(a, power))
+        power = order.multiply(power, alpha)
+    rows = [[Fraction(columns[j][i]) for j in range(n)] + [Fraction(b[i])] for i in range(n)]
+    for column in range(n):
+        pivot = next((i for i in range(column, n) if rows[i][column]), None)
+        if pivot is None:
+            return None
+        rows[column], rows[pivot] = rows[pivot], rows[column]
+        lead = rows[column][column]
+        rows[column] = [v/lead for v in rows[column]]
+        for i in range(n):
+            if i != column and rows[i][column]:
+                factor = rows[i][column]
+                rows[i] = [v - factor*w for v, w in zip(rows[i], rows[column])]
+    if any(rows[i][n].denominator != 1 for i in range(n)):
+        return None
+    return tuple(int(rows[i][n]) for i in range(n))
+
+
+def _walk_along_units(g: list[int], norm: int) -> tuple[OrderElement, list[OrderElement], float]:
+    """The fundamental unit ``eta`` (with ``|sigma_1(eta)| > 1``) of
+    ``Z[alpha]``, ``alpha`` a root of a monic cubic ``g`` with one real root
+    (``sigma_1`` the real embedding, ``sigma_2`` a complex one), the
+    elements of norm ``+-norm`` modulo the units, and
+    ``log|sigma_1(eta)|``.
+
+    An element ``beta`` with ``|sigma_1(beta)| = s e**l`` and
+    ``|sigma_2(beta)| = s e**(-l/2)``, ``s = |N(beta)|**(1/3)``, is a vector
+    of length at most ``sqrt(3) e**1.5 s`` of the Minkowski lattice scaled
+    by ``e**-k`` on the real place and ``e**(k/2)`` on the complex one, for
+    the integer ``k`` with ``k <= l < k + 1`` (a scaling of determinant
+    one). For ``k = 0, 1, 2, ...`` the vectors of that length are
+    enumerated completely (Fincke–Pohst) on a basis reduced by LLL and
+    carried to the next ``k``, so that the rounded scaled coordinates keep
+    the same number of digits however large the elements (the conjugates
+    are computed at a precision growing with ``k``, enough for the
+    cancellation in ``sigma_2``). The units therefore come in the order of
+    their logarithms ``l >= 0`` and the first one is the fundamental unit;
+    the walk goes on to ``k = l + 3``, beyond one period, so that it meets
+    a member of every class of elements of the norm (each class has one
+    with ``0 <= l < log|sigma_1(eta)|``). The elements are checked by their
+    exact norms. ``NotImplementedError`` when no unit has a logarithm up to
+    :data:`_WALK_LIMIT`.
+
+    This is the classical search for the fundamental unit of a complex
+    cubic field by the chain of its relative minima (Voronoi's algorithm,
+    see H. Cohen, *A Course in Computational Algebraic Number Theory*,
+    1993, section 6.4), done here with LLL and an enumeration."""
+    order = _Order(g)
+    size = abs(norm)**(1/3)
+    radius = 1.01*sqrt(3)*exp(1.5)*max(1.0, size)*_WALK_SCALE
+    identity: list[OrderElement] = [tuple(1 if i == j else 0 for j in range(3)) for i in range(3)]
+    basis = identity
+    units: list[tuple[float, OrderElement]] = []
+    found: set[OrderElement] = set()
+    candidates: list[tuple[float, OrderElement]] = []
+    period: Optional[float] = None
+    digits = 0
+    margin = 60 + 3*len(str(max(abs(c) for c in g)))
+    real = mpmath.mpf(0)
+    imaginary = mpmath.mpc(0)
+    k = 0
+    while period is None or k <= period + 3:
+        if k > _WALK_LIMIT:
+            raise NotImplementedError('no unit of Z[alpha] with a logarithm up to %d' % _WALK_LIMIT)
+        # sigma_2 of an element with coordinates of size e**k*|alpha|**2 is about e**(-k/2): 0.65*k digits
+        # cancel, then the 20 of the scale and a margin for the size of the roots
+        if int(0.7*k) + margin > digits:
+            digits = int(0.7*k) + margin + 100
+            with at_precision(digits):
+                roots = [mpmath.mpc(r) for r in mpmath.polyroots(g, maxsteps=400, extraprec=4*digits)]
+                real = min(roots, key=lambda r: abs(r.imag)).real
+                imaginary = max(roots, key=lambda r: r.imag)
+        with at_precision(digits):
+            down = mpmath.exp(-mpmath.mpf(k))*_WALK_SCALE
+            up = mpmath.exp(mpmath.mpf(k)/2)*_WALK_SCALE
+            rows: list[list[int]] = []
+            for i, element in enumerate(basis):
+                first = sum((c*real**e for e, c in enumerate(element)), mpmath.mpf(0))
+                second = sum((c*imaginary**e for e, c in enumerate(element)), mpmath.mpc(0))
+                rows.append([int(mpmath.nint(first*down)), int(mpmath.nint(second.real*up)),
+                             int(mpmath.nint(second.imag*up))] + [1 if i == j else 0 for j in range(3)])
+            reduced = lll(rows)
+            basis = [_combine(row[3:], basis) for row in reduced]
+            for combination in short_vectors([row[:3] for row in reduced], radius, 200000):
+                element = _combine(combination, basis)
+                if not any(element) or element in found:
+                    continue
+                found.add(element)
+                value = abs(order.norm(element))
+                if value != 1 and value != abs(norm):
+                    continue
+                logarithm = float(mpmath.log(abs(sum((c*real**e for e, c in enumerate(element)), mpmath.mpf(0)))))
+                if value == 1 and logarithm > 1e-6:
+                    units.append((logarithm, element))
+                    period = min(period, logarithm) if period is not None else logarithm
+                if value == abs(norm):
+                    candidates.append((logarithm - log(abs(norm))/3, element))
+        k += 1
+    if period is None:
+        raise NotImplementedError('no unit found')
+    eta = min(units)[1]
+    inverse = order.inverse_unit(eta)
+    # the member of each class with the logarithm in [-period/2, period/2]
+    # (smaller heights, smaller constants in the bounds of the Thue solver)
+    centred: list[tuple[float, OrderElement]] = []
+    for logarithm, element in candidates:
+        shift = int(round(logarithm/period))
+        if shift > 0:
+            element = order.multiply(element, order.power(inverse, shift))
+        elif shift < 0:
+            element = order.multiply(element, order.power(eta, -shift))
+        centred.append((abs(logarithm - shift*period), element))
+    representatives: list[OrderElement] = []
+    for _, element in sorted(centred):
+        if any(_quotient(order, other, element) is not None and _quotient(order, element, other) is not None
+               for other in representatives):
+            continue
+        representatives.append(_normalized(element))
+    return eta, representatives, period
+
+
+class _WalkedThueEquation(ThueEquation):
+    """A Thue equation of a cubic form with one real root whose units and
+    elements of the norm are found by :func:`_walk_along_units` (the
+    solver's own search stops at units of logarithm 64), at a precision
+    fitted to the size of the unit."""
+
+    def __init__(self, coefficients: Sequence[int], m: int) -> None:
+        self.coefficients = [int(c) for c in coefficients]
+        self.m = int(m)
+        self.n = len(self.coefficients) - 1
+        a0 = self.coefficients[0]
+        if a0 == 0 or self.n != 3:
+            raise ValueError('a cubic form with a nonzero leading coefficient is expected')
+        self.a0 = a0
+        self.g = [1] + [self.coefficients[i]*a0**(i - 1) for i in range(1, self.n + 1)]
+        self.norm = a0**(self.n - 1)*self.m
+        eta, representatives, logarithm = _walk_along_units(self.g, self.norm)
+        precision = int(logarithm) + 80
+        with at_precision(precision):
+            self.order = _Order(self.g, precision)
+            if self.order.r1 != 1:
+                raise ValueError('a cubic form with one real root is expected')
+            self.units = [_normalized(eta)]
+            self.torsion = [(-1, 0, 0), (1, 0, 0)]
+            self.representatives = representatives
+
+
 def _thue_one(form: CubicForm) -> list[Point]:
     """The solutions of ``F(u, v) = 1`` for an irreducible form, by the Thue
     solver on equivalent forms ``G = F(u*X + q*Y, v*X + s*Y)`` with the
@@ -539,13 +730,26 @@ def _thue_one(form: CubicForm) -> list[Point]:
     if _locally_unsolvable(form):
         return []
     failure: Optional[NotImplementedError] = None
-    for _, u, v in values[:4]:
+    for attempt, (_, u, v) in enumerate(values[:5]):
         s, minus_q, _ = igcdex(u, v)
         q = -minus_q
         # u*s - q*v = 1
         G = _transformed(form, u, q, v, s)
         try:
-            solutions = ThueEquation(list(G), 1).solve()
+            if attempt < 4:
+                solutions = ThueEquation(list(G), 1).solve()
+            elif cubic_discriminant(form) < 0:
+                # the smallest leading coefficient again, with the walk along the units
+                s, minus_q, _ = igcdex(values[0][1], values[0][2])
+                u, v, q = values[0][1], values[0][2], -minus_q
+                try:
+                    solutions = _WalkedThueEquation(list(_transformed(form, u, q, v, s)), 1).solve()
+                except OverflowError as error:
+                    # the floating point constants of the reduction step, for a large unit
+                    raise NotImplementedError('the fundamental unit is too large for the reduction step (%s)'
+                                              % error)
+            else:
+                break
         except NotImplementedError as error:
             failure = error
             continue

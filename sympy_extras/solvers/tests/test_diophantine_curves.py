@@ -16,8 +16,10 @@ from sympy_extras.core.numbers import Integer
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.polys.polytools import Poly
 from sympy_extras.solvers.diophantine import diop_solve, diophantine
-from sympy_extras.solvers.diophantine_curves import (cubic_discriminant, cubic_hessian, diop_curve, mordell,
-                                                     reduced_cubic_forms, superelliptic)
+from sympy_extras.solvers.diophantine_curves import (_walk_along_units, _WalkedThueEquation, cubic_discriminant,
+                                                     cubic_hessian, diop_curve, mordell, reduced_cubic_forms,
+                                                     superelliptic)
+from sympy_extras.solvers.thue_equation import ThueEquation
 
 x, y, t = Symbol('x', integer=True), Symbol('y', integer=True), Symbol('t', integer=True)
 
@@ -103,6 +105,24 @@ def test_mordell_small_leading_coefficient() -> None:
     # logarithm below 64 for the Thue solver: an equivalent form with leading coefficient 2 is solved instead
     # (raised NotImplementedError before)
     assert mordell(90) == [] and _mordell_brute(90, 20000) == set()
+
+
+def test_mordell_large_units() -> None:
+    # the orders of these Thue equations have fundamental units of logarithm between 64 and 236, found by the
+    # walk along the units (NotImplementedError before); the solutions agree with brute force
+    for k, expected in ((110, set()), (197, {(-1, 14), (-1, -14), (19, 84), (19, -84)}), (236, {(5, 19), (5, -19)})):
+        assert set(mordell(k)) == expected and _mordell_brute(k, 20000) == expected
+
+
+def test_walked_thue_equation() -> None:
+    # the walk along the units gives the same answers as the Thue solver's own search for the units
+    for form, m, expected in (((1, 0, 0, -2), 1, [(-1, -1), (1, 0)]), ((1, 0, 0, -2), 3, [(-5, -4), (1, -1)]),
+                              ((3, 2, -3, 2), -4, [(-1, -1), (1, -1), (11, -7)]),
+                              ((1, -1, 0, -1), 1, [(-1, -1), (0, -1), (1, 0), (3, 2)])):
+        assert ThueEquation(list(form), m).solve() == expected
+        assert _WalkedThueEquation(list(form), m).solve() == expected
+    eta, representatives, logarithm = _walk_along_units([1, 0, 0, -2], 1)
+    assert eta in ((1, 1, 1), (-1, -1, -1)) and representatives == [(1, 0, 0)] and abs(logarithm - 1.3473773) < 1e-6
 
 
 def test_reduced_cubic_forms() -> None:
