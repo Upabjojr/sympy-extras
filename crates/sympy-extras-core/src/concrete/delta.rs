@@ -1,6 +1,9 @@
 //! Port of `sympy_extras/concrete/delta.py`: sums and products of
 //! expressions with Kronecker deltas (`deltasummation`, `deltaproduct`),
-//! the deltas solved for the index.
+//! the deltas solved for the index: the term at the solution, on the
+//! condition that it lies in the range; with a symbolic limit also minus
+//! that term when it lies in a reversed range (Karr's convention, as
+//! `Sum`; not SymPy's, sympy/sympy#31252).
 
 use crate::core::basic::{Basic, Function, Head};
 use crate::error::{PolyError, PolyResult};
@@ -38,8 +41,12 @@ fn has_kd(e: &Basic) -> bool {
 fn delta(i: &Basic, j: &Basic) -> R {
     crate::functions::special::tensor_functions::kronecker_delta(i, j)
 }
+/// Whether `e < bound` is known.
+fn decided_below(e: &Basic, bound: i64) -> PolyResult<bool> {
+    Ok(crate::core::relational::lt(e, &int(bound))? == crate::core::logic::true_())
+}
 fn decided_negative(e: &Basic) -> PolyResult<bool> {
-    Ok(crate::core::relational::lt(e, &int(0))? == crate::core::logic::true_())
+    decided_below(e, 0)
 }
 fn not_solvable(what: String) -> PolyError {
     PolyError::NotImplemented(what)
@@ -261,7 +268,7 @@ pub fn deltaproduct(f: &Basic, limit: &Limit) -> R {
         let inner: Basic = m2(&m2(&left, &subs(&found, i, &k)?)?, &right)?;
         // (the position of the delta is a term only when it lies in the range: SymPy leaves the condition out when
         // the other terms have a delta too, sympy/sympy#31288 G1)
-        let summed: Basic = deltasummation(&inner, &(k, a.clone(), b.clone()), false)?;
+        let summed: Basic = deltasummation_with(&inner, &(k, a.clone(), b.clone()), false, false)?;
         let result: Basic = a2(&deltaproduct(&newexpr, limit)?, &summed)?;
         return remove_multiple_delta(&result);
     }
@@ -279,9 +286,22 @@ pub fn deltaproduct(f: &Basic, limit: &Limit) -> R {
 
 /// The sum of `f` with Kronecker deltas over the limit: the term at the
 /// solution of the delta when it lies in the range (unconditional with
-/// `no_piecewise`) (`deltasummation`).
+/// `no_piecewise`), a range from `a` to `b < a - 1` minus the range from `b +
+/// 1` to `a - 1` (Karr's convention, as `Sum`) (`deltasummation`).
 pub fn deltasummation(f: &Basic, limit: &Limit, no_piecewise: bool) -> R {
+    deltasummation_with(f, limit, no_piecewise, true)
+}
+
+/// [`deltasummation`]; a reversed range is empty when `reversed_ranges` is
+/// `false` (the sum over the positions of a delta in [`deltaproduct`]).
+pub fn deltasummation_with(f: &Basic, limit: &Limit, no_piecewise: bool, reversed_ranges: bool) -> R {
     let (x, a, b) = limit;
+    // Karr's convention: the sum from a to b < a - 1 is minus the sum from
+    // b + 1 to a - 1 (docs/conventions.md, sympy/sympy#31252)
+    if reversed_ranges && decided_below(&s2(b, a)?, -1)? {
+        let reversed: Limit = (x.clone(), a2(b, &int(1))?, s2(a, &int(1))?);
+        return crate::core::mul::neg(&deltasummation(f, &reversed, no_piecewise)?);
+    }
     if decided_negative(&s2(b, a)?)? {
         return Ok(int(0));
     }
@@ -293,7 +313,7 @@ pub fn deltasummation(f: &Basic, limit: &Limit, no_piecewise: bool) -> R {
         let parts: Vec<Basic> = g
             .args()
             .iter()
-            .map(|h| deltasummation(h, limit, no_piecewise))
+            .map(|h| deltasummation_with(h, limit, no_piecewise, reversed_ranges))
             .collect::<PolyResult<_>>()?;
         return crate::functions::elementary::piecewise::piecewise_fold(&add_all(&parts)?, None);
     }
@@ -355,7 +375,22 @@ pub fn deltasummation(f: &Basic, limit: &Limit, no_piecewise: bool) -> R {
         cases.push((whole, crate::core::logic::and_(&[no_slope.clone(), no_rest])));
         cases.push((int(0), no_slope));
     }
-    cases.push((subs(&expr, x, value)?, condition));
+    let term: Basic = subs(&expr, x, value)?;
+    cases.push((term.clone(), condition));
+    if reversed_ranges && crate::core::relational::ge(&s2(b, a)?, &int(-1))? != crate::core::logic::true_() {
+        // a reversed range: minus the term when the solution lies between
+        // b + 1 and a - 1 (Karr's convention; the sum of KroneckerDelta(i, 1)
+        // over (i, 2, n) was 0 at n = 0, not -1, sympy/sympy#31252)
+        let range: Basic = crate::sets::sets::interval(&a2(b, &int(1))?, &s2(a, &int(1))?, false, false)?;
+        let mut reversed_range: Basic = crate::sets::sets::as_relational(&range, value)?;
+        if on_lattice.is_none() {
+            reversed_range = crate::core::logic::and_(&[
+                reversed_range,
+                crate::sets::sets::contains(&Basic::atom(Head::Integers), &offset)?,
+            ]);
+        }
+        cases.push((crate::core::mul::neg(&term)?, reversed_range));
+    }
     cases.push((int(0), crate::core::logic::true_()));
     crate::functions::elementary::piecewise::piecewise(&cases)
 }

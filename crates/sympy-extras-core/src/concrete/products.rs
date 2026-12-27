@@ -152,6 +152,9 @@ pub fn eval_product(term: &Basic, limits: &Limit) -> OptR {
     ) == Some(true);
     if polynomial {
         let poly = match crate::polys::polytools::Poly::new(term, std::slice::from_ref(k)) {
+            // algebraic coefficients: the roots below are over QQ and
+            // polynomial domains
+            Ok(p) if is_ex(&p) => return eval_polynomial_ex(term, limits),
             Ok(p) => p,
             Err(PolyError::Polys(crate::error::PolysErrorKind::CoercionFailed, _)) => {
                 return eval_polynomial_ex(term, limits)
@@ -328,6 +331,13 @@ fn not_negative_over(base: &Basic, limits: &Limit) -> PolyResult<bool> {
         }
     }
     Ok(false)
+}
+
+/// Whether the domain of `p` is `EX` (`Poly.is_ex`): never as long as
+/// `Poly::new` refuses these coefficients (`CoercionFailed`).
+// WAVE10: owned by polys
+pub(crate) fn is_ex(_: &crate::polys::polytools::Poly) -> bool {
+    false
 }
 
 fn eval_polynomial_ex(term: &Basic, limits: &Limit) -> OptR {

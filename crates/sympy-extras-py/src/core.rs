@@ -7736,26 +7736,26 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
         }
         "summation" | "product" | "eval_sum" | "eval_product" | "deltasummation" | "deltaproduct" | "telescopic" => {
             // (f, Tuple(i, a, b)) for summation | product | eval_* | delta*, (L, R, Tuple) for telescopic;
-            // None when an eval_* or telescopic gives up
-            use sympy_extras_core::concrete::{delta, products, summations};
-            let lim = |t: &Basic| (t.args()[0].clone(), t.args()[1].clone(), t.args()[2].clone());
+            // None when an eval_* or telescopic gives up; Tuple(i, Interval) for the integers in it
+            use sympy_extras_core::concrete::{delta, expr_with_limits, products, summations};
+            let lim = |t: &Basic| expr_with_limits::check_limit(t).map_err(e);
             let opt =
                 |o: Option<Basic>| o.unwrap_or_else(|| sympy_extras_core::core::symbol::Symbol::new("NONE", &[]).0);
             match name {
                 "summation" => {
                     // (the third argument nospecial: special_values=False)
                     let special: bool = !a.get(2).is_some_and(|v| v.to_string() == "nospecial");
-                    summations::summation_with(&a[0], &lim(&a[1]), special).map_err(e)?
+                    summations::summation_with(&a[0], &lim(&a[1])?, special).map_err(e)?
                 }
                 "product" => {
                     let special: bool = !a.get(2).is_some_and(|v| v.to_string() == "nospecial");
-                    products::product_with(&a[0], &lim(&a[1]), special).map_err(e)?
+                    products::product_with(&a[0], &lim(&a[1])?, special).map_err(e)?
                 }
-                "eval_sum" => opt(summations::eval_sum(&a[0], &lim(&a[1]), true).map_err(e)?),
-                "eval_product" => opt(products::eval_product(&a[0], &lim(&a[1])).map_err(e)?),
-                "deltasummation" => delta::deltasummation(&a[0], &lim(&a[1]), false).map_err(e)?,
-                "deltaproduct" => delta::deltaproduct(&a[0], &lim(&a[1])).map_err(e)?,
-                _ => opt(summations::telescopic(&a[0], &a[1], &lim(&a[2])).map_err(e)?),
+                "eval_sum" => opt(summations::eval_sum(&a[0], &lim(&a[1])?, true).map_err(e)?),
+                "eval_product" => opt(products::eval_product(&a[0], &lim(&a[1])?).map_err(e)?),
+                "deltasummation" => delta::deltasummation(&a[0], &lim(&a[1])?, false).map_err(e)?,
+                "deltaproduct" => delta::deltaproduct(&a[0], &lim(&a[1])?).map_err(e)?,
+                _ => opt(summations::telescopic(&a[0], &a[1], &lim(&a[2])?).map_err(e)?),
             }
         }
         "expand_func" => sympy_extras_core::functions::expand_func::expand_func(&a[0], true).map_err(e)?,

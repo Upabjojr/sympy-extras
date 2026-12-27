@@ -26,6 +26,7 @@ pub mod ode;
 pub mod ode_cases;
 pub mod parametric;
 pub mod pde;
+pub mod qrecurr;
 pub mod recurr;
 pub mod rootclassification;
 pub mod second_order;

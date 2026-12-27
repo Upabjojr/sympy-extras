@@ -31,7 +31,58 @@ pub fn is_expr_with_limits(e: &Basic) -> bool {
     matches!(e.head(), Head::Sum | Head::Product)
 }
 
-fn check_limit(l: &Basic) -> PolyResult<(Basic, Basic, Basic)> {
+/// The least and the greatest integer of `interval`: a sum or a product over
+/// an interval runs over the integers in it, an open end excluded (`(x,
+/// Interval.open(2, 5))` is `(x, 3, 4)`, where SymPy took `(x, 2, 5)`,
+/// sympy/sympy#14587), a non-integer end rounded inwards (`ceiling` of the
+/// start, `floor` of the end) (`_integer_ends`).
+fn integer_ends(interval: &Basic) -> PolyResult<(Basic, Basic)> {
+    use crate::core::add::{add, sub};
+    use crate::functions::elementary::integers::{ceiling, floor};
+    let (a, b, left_open, right_open) = crate::sets::sets::interval_parts(interval);
+    let one: Basic = Basic::one();
+    let yes = |e: &Basic, p: Predicate| is(e, p) == Some(true);
+    let lo: Basic = if yes(&a, Predicate::infinite) {
+        a
+    } else if yes(&a, Predicate::integer) {
+        if left_open {
+            add(&[a, one.clone()])?
+        } else {
+            a
+        }
+    } else if left_open {
+        add(&[floor(&a)?, one.clone()])?
+    } else {
+        ceiling(&a)?
+    };
+    let hi: Basic = if yes(&b, Predicate::infinite) {
+        b
+    } else if yes(&b, Predicate::integer) {
+        if right_open {
+            sub(&b, &one)?
+        } else {
+            b
+        }
+    } else if right_open {
+        sub(&ceiling(&b)?, &one)?
+    } else {
+        floor(&b)?
+    };
+    Ok((lo, hi))
+}
+
+/// The limit `(variable, lower, upper)` given by a `Tuple(variable, lower,
+/// upper)`, or by a `Tuple(variable, interval)` for the integers in the
+/// interval (`_limit`).
+pub fn check_limit(l: &Basic) -> PolyResult<(Basic, Basic, Basic)> {
+    if matches!(l.head(), Head::Tuple)
+        && l.args().len() == 2
+        && l.args()[0].is_symbol()
+        && matches!(l.args()[1].head(), Head::Interval | Head::Reals)
+    {
+        let (lo, hi) = integer_ends(&l.args()[1])?;
+        return Ok((l.args()[0].clone(), lo, hi));
+    }
     if !matches!(l.head(), Head::Tuple) || l.args().len() != 3 {
         return Err(PolyError::Value(format!(
             "a limit is (variable, lower, upper), not {}",
@@ -249,4 +300,31 @@ pub fn subs_partial(e: &Basic, old: &Basic, new: &Basic) -> PolyResult<Option<Ba
     }
     lims.reverse();
     Ok(Some(node(e.head().clone(), &func, &lims)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_limit;
+    use crate::core::basic::{Basic, Head};
+    use crate::core::parsing::parse;
+    use crate::sets::sets::interval_node;
+
+    #[test]
+    fn limits_over_an_interval_run_over_its_integers() {
+        // sympy/sympy#14587: (x, Interval.open(2, 5)) is (x, 3, 4)
+        let number = |text: &str| parse(text, true).unwrap();
+        for (a, b, left_open, right_open, lo, hi) in [
+            ("2", "5", true, true, "3", "4"),
+            ("2", "5", false, false, "2", "5"),
+            ("3/2", "11/2", false, false, "2", "5"),
+            ("3/2", "6", false, true, "2", "5"),
+            ("0", "4", true, false, "1", "4"),
+            ("1/2", "7/2", true, true, "1", "3"),
+            ("0", "oo", true, true, "1", "oo"),
+        ] {
+            let over = interval_node(&number(a), &number(b), left_open, right_open);
+            let limit = Basic::new(Head::Tuple, vec![number("x"), over]);
+            assert_eq!(check_limit(&limit).unwrap(), (number("x"), number(lo), number(hi)));
+        }
+    }
 }

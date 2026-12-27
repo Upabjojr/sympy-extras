@@ -230,7 +230,7 @@ fn decimal_fraction(text: &str) -> Option<Rat> {
 }
 
 /// Python's `Fraction.limit_denominator(max_denominator)`.
-fn limit_denominator(value: &Rat, max_denominator: &Int) -> Rat {
+pub(crate) fn limit_denominator(value: &Rat, max_denominator: &Int) -> Rat {
     let (p, q) = (numer(value), denom(value));
     if q <= *max_denominator {
         return value.clone();
@@ -574,7 +574,7 @@ fn rat_to_f64(v: &Rat) -> f64 {
     crate::core::evalf::real_rat(v, 64).to_f64().value()
 }
 
-fn f64_to_rat(v: f64) -> PolyResult<Rat> {
+pub(crate) fn f64_to_rat(v: f64) -> PolyResult<Rat> {
     let r: Real = Real::try_from(v).map_err(|_| PolyError::Value("a finite float".to_string()))?;
     Ok(crate::assumptions::ivarith::real_to_rat(&r))
 }
