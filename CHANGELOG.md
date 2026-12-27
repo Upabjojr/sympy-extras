@@ -8,6 +8,28 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Meijer G, task MD
+
+- New module `integrals.meijer_series`: integrals over `(0, oo)` of
+  integrands with a factor which is not a G-function but a convergent series
+  of exponentials there (a rational function of `exp(c*x)` whose poles in
+  `exp(-c*x)` lie outside the open unit disc, the hyperbolic functions,
+  `log(kappa*exp(-a*c*x)*(1 - w*exp(-n*c*x)))`, `polylog(m, w*exp(-n*c*x))`,
+  `|w| <= 1`), integrated term by term by the G-function method (one
+  Laplace transform of the rest for a symbolic rate) and summed in closed
+  form: partial fractions, Hurwitz zeta, Dirichlet eta and beta, polylog,
+  Lerch's transcendent, digamma values reflected into cotangents
+  (`meijerint_series`, `zeta_mellin_transform`, `series_sum`, `lerch_sum`,
+  `dirichlet_beta_value`, `exponential_series`). `1/cosh(x)` gives `pi/2`,
+  `x/sinh(x)` `pi**2/4`, `x**(s-1)/(exp(x)-1)` `gamma(s)*zeta(s)` for `s > 1`,
+  `x/(exp(x)+1)` `pi**2/12`, `x**(s-1)/cosh(x)` `2**(1-s)*gamma(s)*lerchphi(-1,
+  s, 1/2)`, `cos(b*x)/cosh(x)` `pi/(2*cosh(pi*b/2))`, `1/cosh(x)**2` `1` (an
+  Abel sum: the series of the termwise integrals diverges). The interchange
+  of sum and integral is proved (Fubini for the poles at `x = 0`, Abel's
+  theorem and dominated convergence for the others), with sufficient
+  conditions (docs/conventions.md). `meijerint_definite` does not call it
+  yet: the call belongs to `_meijerint_definite_2` (task ME).
+
 ### Fixed (open bugs, group F)
 
 - `integrate(sin(x)**n*cos(x)**m, x)` with symbolic integers `n`, `m`

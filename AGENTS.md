@@ -337,6 +337,10 @@ sympy_extras/
                              inverse Laplace transform (no native caller: nothing native inverts Laplace transforms)
                              (native: the native hyperexpand, gammasimp, powdenest, mellin and slater), PORTED FROM SYMPY
                              (meijerint, parts of transforms)
+        meijer_series.py     meijerint_series, zeta_mellin_transform, exponential_series, series_sum, lerch_sum,
+                             dirichlet_beta_value: integrals over (0, oo) of a factor expanded as a series of exponentials
+                             (1/cosh, 1/(exp(x) + 1), log(1 - exp(-x)), ...), term by term by meijerint, summed into zeta,
+                             eta, beta, polylog and Lerch values, with the interchange proved (native)
         deltafunctions.py    deltaintegrate, change_mul, expand_diracdelta: antiderivatives of delta functions (native),
                              PORTED FROM SYMPY
         integral.py          Integral (node): the unevaluated indefinite or definite integral; is_unevaluated (native)

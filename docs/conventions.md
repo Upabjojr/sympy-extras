@@ -60,6 +60,7 @@ function (see AGENTS.md).
 | [Conditions `Eq(x, c)` in a definite integral](#conditions-of-measure-zero-in-a-definite-integral) | weigh nothing | none |
 | [The limit of partial sums](#the-limit-of-partial-sums) | the series, unevaluated where it diverges | none |
 | [A symbolic power in a series](#a-symbolic-power-in-a-series) | `1/(x**D - 1)` kept as a coefficient | none |
+| [Integrals of series of exponentials](#integrals-of-series-of-exponentials) | Abel sums where the termwise series diverges; sufficient conditions; `lerchphi` for a symbolic exponent | none |
 
 ## Undefined points
 
@@ -615,6 +616,31 @@ and is refused.
 >>> f = Function('f')
 >>> (a*f(x)**2 + f(x).diff(x)).diff(f(x))
 2*a*f(x)
+
+```
+
+### Integrals of series of exponentials
+
+`meijerint_series` integrates over `(0, oo)` a factor such as `1/cosh(x)` or
+`1/(exp(x) + 1)` as a series of exponentials, term by term. Where the
+series of the termwise integrals diverges (`1/cosh(x)**2` gives `2 - 4 + 6
+- ...`), its Abel sum is the value: the integral of `h(x)*f(x)` is the
+limit of the integrals of `h(x)*f_r(x)`, `f_r` the expansion with the ratio
+`r*w`, by dominated convergence, and the closed form is continuous in `w`.
+The conditions returned are sufficient, not necessary: each Lerch series
+`sum((k + a)**(j - s))` at the ratio 1 asks `re(s) - j > 1`, which leaves out
+the isolated values where the divergences of two series cancel. A difference
+of Hurwitz zeta values whose poles cancel at `s = 1` is written with Lerch's
+transcendent, which is entire in `s` (the Dirichlet beta function is
+`lerchphi(-1, s, 1/2)/2**s`); at a number it is evaluated. An integral which
+converges only conditionally (`sin(1/x)` in the rest) is not claimed.
+
+```python
+>>> from sympy_extras.functions import cosh
+>>> from sympy_extras.integrals.meijer_series import meijerint_series
+>>> t = Symbol('t', positive=True)
+>>> meijerint_series(1/cosh(t)**2, t), meijerint_series(t**(a - 1)/cosh(t), t)
+((1, True), (2**(1 - a)*gamma(a)*lerchphi(-1, a, 1/2), re(a) > 0))
 
 ```
 
