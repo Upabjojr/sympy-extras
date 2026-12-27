@@ -37,7 +37,7 @@ from .expr import Expr, as_expr, factors_of
 from .function import AppliedUndef, Application, Derivative
 from .intfunc import ilcm
 from .mul import Mul, mul
-from .numbers import I, Integer, Rational, oo, pi
+from .numbers import I, Integer, Rational, nan, oo, pi, zoo
 from .power import Pow
 from .symbol import Dummy, Symbol, Wild
 
@@ -307,10 +307,13 @@ def _mrv_of_several_arguments(e: Application, x: Symbol) -> tuple[SubsSet, Expr]
 
 def _powers_of_w_apart(f: Expr, w: Dummy) -> Expr:
     """``f`` with each power ``(w**k*r)**e`` with a symbolic exponent
-    written ``w**(k*e)*r**e`` when ``r`` is real and positive at ``w = 0``
-    (so near it, where ``w > 0``): the product rule of the powers holds
-    for positive factors. Without it ``w**(q + 1)*(1/(w*(3 - 2*w)))**(q +
-    1)`` had no leading term (sympy/sympy#5172, the case ``c > 1``)."""
+    written ``w**(k*e)*r**e`` when ``r`` is finite and not zero at ``w =
+    0`` (generically, for the parameters in it): ``w > 0`` and a real ``k``
+    make ``w**k`` positive, and the product rule of the powers holds with a
+    positive factor whatever ``r`` is. Without it ``w**(q + 1)*(1/(w*(3 -
+    2*w)))**(q + 1)`` had no leading term (sympy/sympy#5172, the case ``c >
+    1``); with ``r`` required positive at 0 the case of a parameter of
+    unknown sign, ``r = 2/(s + 1)``, had none either."""
     from .power import pow
 
     def apart(e: Expr) -> tuple[Expr, list[Expr]]:
@@ -335,11 +338,8 @@ def _powers_of_w_apart(f: Expr, w: Dummy) -> Expr:
             return t
         rest = mul(*rn) / mul(*rd)
         at = rest.subs(w, 0)
-        # (real near 0: a rational function of w with real coefficients, finite and positive at 0, is
-        # positive near it)
-        real = rest.is_extended_real is True or (
-            rest.is_rational_function(w) and all(s.is_extended_real is True for s in rest.free_symbols))
-        if not (isinstance(at, Expr) and at.is_extended_positive is True and at.is_finite is True and real):
+        if not (isinstance(at, Expr) and at.is_finite is not False and at.is_zero is not True
+                and not at.has(nan, zoo)):
             return t
         return mul(pow(w, k*t.exp), pow(rest, t.exp))
     found = f.replace(lambda t: isinstance(t, Pow) and t.base.has(w) and bool(t.exp.free_symbols), split)

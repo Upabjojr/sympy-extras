@@ -824,6 +824,11 @@ def _trigonometric(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Exp
     return attempt(lambda: trigonometric_antiderivative(f, x), _budget(), native=True)
 
 
+def _symbolic_powers(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
+    from .trigonometric import symbolic_sin_cos_antiderivative
+    return attempt(lambda: symbolic_sin_cos_antiderivative(f, x), _budget(), native=True)
+
+
 def _risch(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
     from .risch.risch import risch_integrate
     found = attempt(lambda: risch_integrate(f, x), _budget(), native=True)
@@ -1084,7 +1089,7 @@ def _meijer(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
 #: the methods in the order they are tried
 METHODS: list[tuple[str, Method]] = [
     ('rational', _rational), ('radicals', _radicals), ('exponential', _exponential), ('trigonometric', _trigonometric),
-    ('shifted', _shifted),
+    ('symbolic powers', _symbolic_powers), ('shifted', _shifted),
     ('risch', _risch), ('polylogarithms', _polylogarithms), ('trager', _trager), ('binomial', _binomial),
     ('rewriting', _rewriting), ('heurisch', _heurisch), ('rewritten heurisch', _rewritten_heurisch),
     ('manual', _manual), ('meijer', _meijer)]
