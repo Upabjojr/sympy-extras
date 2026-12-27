@@ -293,7 +293,7 @@ def solve_quadratic(eq: DiophantineEquation, param: Symbol) -> set[Solution]:
     """
     if eq.kind in (HOMOGENEOUS_TERNARY_QUADRATIC, HOMOGENEOUS_TERNARY_QUADRATIC_NORMAL):
         try:
-            return _solve_ternary_quadratic(eq)
+            return _solve_ternary_quadratic(eq, param)
         except NotImplementedError:
             # a cone too large for Holzer's search: only 0 when the form is anisotropic (Hasse–Minkowski)
             q = _Quadric(eq)

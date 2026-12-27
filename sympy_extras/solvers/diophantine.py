@@ -1175,11 +1175,50 @@ def _kernel(form: TernaryForm) -> Optional[tuple[int, int, int]]:
     return None
 
 
-def _solve_ternary_quadratic(eq: DiophantineEquation) -> set[Solution]:
+def _plane_point(form: TernaryForm) -> Optional[tuple[int, int, int]]:
+    """A primitive zero of a form of rank 1, ``c*L**2`` (a vector
+    orthogonal to a row of its matrix), or ``None`` for another rank."""
+    a, b, c, d, e, f = form
+    rows = [(2*a, d, e), (d, 2*b, f), (e, f, 2*c)]
+    nonzero = [r for r in rows if any(r)]
+    if not nonzero:
+        return None
+    r = nonzero[0]
+    if any(r[i]*s[j] != r[j]*s[i] for s in rows for i in range(3) for j in range(3)):
+        return None
+    v = (r[1], -r[0], 0) if r[0] or r[1] else (1, 0, 0)
+    g = gcd(gcd(v[0], v[1]), v[2])
+    return v[0]//g, v[1]//g, v[2]//g
+
+
+def _reducible_solutions(eq: DiophantineEquation, param: Symbol) -> Optional[set[Solution]]:
+    """The solutions of a quadratic form which is a product of rational
+    linear forms (or a multiple of the square of one), as the union of
+    those of the linear factors, the unknowns which a factor does not
+    contain free; ``None`` for an irreducible form."""
+    factors = factor_list(eq.equation, *eq.symbols)[1]
+    if sum(e for _, e in factors) < 2:
+        return None
+    result: set[Solution] = set()
+    for factor, _ in factors:
+        own = [v for v in eq.symbols if factor.has(v)]
+        for solution in _solve_linear(DiophantineEquation(factor, own), param):
+            merged = _merge(eq.symbols, own, solution)
+            if merged is not None:
+                result.add(merged)
+    return result
+
+
+def _solve_ternary_quadratic(eq: DiophantineEquation, param: Optional[Symbol] = None) -> set[Solution]:
     form = _ternary_form(eq)
     k, p, q = (_parameter(name, eq.symbols) for name in ('k', 'p', 'q'))
     families = cone_families(form)
     if families is None:
+        # a form of determinant 0 may be a pair of rational planes (x*y + x*z): their points, which the kernel
+        # alone missed (diop_solve; diophantine factors first; found with sympy/sympy#32025 TQ7)
+        reducible = _reducible_solutions(eq, param if param is not None else Symbol('t', integer=True))
+        if reducible is not None:
+            return reducible
         kernel = _kernel(form)
         if kernel is None:
             raise NotImplementedError('the cone %s = 0 is too large or degenerate' % (eq.equation,))
@@ -1197,8 +1236,9 @@ def _solve_ternary_quadratic(eq: DiophantineEquation) -> set[Solution]:
 
 
 def diop_ternary_quadratic(eq: ExprLike) -> Optional[tuple[int, int, int]]:
-    """A solution other than ``(0, 0, 0)`` of a homogeneous ternary
-    quadratic equation, or ``None`` when there is none.
+    """A primitive solution other than ``(0, 0, 0)`` of a homogeneous
+    ternary quadratic equation, or ``None`` when there is none (all
+    integers: SymPy returned a free symbol for ``x*y + x*z``).
 
     Examples
     ========
@@ -1221,13 +1261,17 @@ def diop_ternary_quadratic(eq: ExprLike) -> Optional[tuple[int, int, int]]:
     if families is None:
         kernel = _kernel(form)
         if kernel is None:
+            kernel = _plane_point(form)
+        if kernel is None:
             raise NotImplementedError('the cone %s = 0 is too large or degenerate' % (eq,))
         return kernel
     for family in families:
         for p, q in ((1, 0), (0, 1), (1, 1), (1, -1), (2, 1), (1, 2)):
             v = tuple(g[0]*p*p + g[1]*p*q + g[2]*q*q for g in family)
             if any(v):
-                return v[0], v[1], v[2]
+                # primitive, as SymPy's Holzer-reduced base solutions
+                g = gcd(gcd(v[0], v[1]), v[2])
+                return v[0]//g, v[1]//g, v[2]//g
     return None
 
 
@@ -1773,7 +1817,7 @@ def _solve(eq: DiophantineEquation, param: Symbol) -> set[Solution]:
     if kind == BINARY_QUADRATIC:
         return _solve_binary_quadratic(eq, param)
     if kind in (HOMOGENEOUS_TERNARY_QUADRATIC, HOMOGENEOUS_TERNARY_QUADRATIC_NORMAL):
-        return _solve_ternary_quadratic(eq)
+        return _solve_ternary_quadratic(eq, param)
     if kind == GENERAL_PYTHAGOREAN:
         return _solve_general_pythagorean(eq, param)
     if kind == UNIVARIATE:

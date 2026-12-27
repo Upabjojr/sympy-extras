@@ -419,3 +419,19 @@ def test_transformation_to_DN_without_x_squared() -> None:
             assert a*u*u + b*u*v + c*v*v + d*u + e*v + f == k*Fraction(X*X - D*Y*Y - N)
         verified += 1
     assert verified == 14300
+
+
+def test_reducible_ternary_forms() -> None:
+    # sympy/sympy#32025 TQ7: SymPy's base solution of x*y + x*z had a free symbol; here diop_solve, which does
+    # not factor, gave only the kernel line (0, k, -k) of the pair of planes x = 0, y = -z
+    assert diop_ternary_quadratic(x*y + x*z) == (0, 1, -1)
+    assert diop_ternary_quadratic(x*y + 2*y*z) == (2, 0, -1)
+    assert diop_ternary_quadratic((x + y + z)**2) == (1, -1, 0)
+    # TQ4: a primitive base solution
+    assert diop_ternary_quadratic(2*x**2 + 3*y**2 - 11*z**2) == (-2, 1, 1)
+    for eq, f in [(x*y + x*z, lambda a, b, c: a*b + a*c), (x*y + 2*y*z, lambda a, b, c: a*b + 2*b*c),
+                  ((x + y)**2 - z**2, lambda a, b, c: (a + b)**2 - c*c), (2*x*z - y*z, lambda a, b, c: 2*a*c - b*c),
+                  ((x + y + z)**2, lambda a, b, c: (a + b + c)**2),
+                  ((x - 2*y + 3*z)*(2*x + y - z), lambda a, b, c: (a - 2*b + 3*c)*(2*a + b - c))]:
+        check(f, diop_solve(eq), 5, size=10)
+        check(f, diophantine(eq), 5, size=10)
