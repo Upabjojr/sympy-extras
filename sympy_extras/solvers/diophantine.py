@@ -1718,6 +1718,12 @@ def _solve(eq: DiophantineEquation, param: Symbol) -> set[Solution]:
     from sympy_extras.solvers import diophantine_quadratic
     if diophantine_quadratic.handles_quadratic(eq):
         return diophantine_quadratic.solve_quadratic(eq, param)
+    # task DB: two unknowns with terms of several degrees (y**2 = x**3 + k, Runge's method, bounded curves,
+    # shifted binary forms) go to diophantine_curves
+    if eq.dimension == 2 and kind in (None, CUBIC_THUE, BINARY_FORM) and len({sum(m) for m in eq.coefficients
+                                                                             if sum(m)}) > 1:
+        from sympy_extras.solvers.diophantine_curves import solve_curve
+        return solve_curve(eq, param)
     if kind == LINEAR:
         return _solve_linear(eq, param)
     if kind == BINARY_QUADRATIC:
@@ -1760,7 +1766,7 @@ def diop_solve(eq: ExprLike, param: Optional[Symbol] = None) -> set[Solution]:
     """
     # PORTED FROM SYMPY: sympy/solvers/diophantine/diophantine.py:diop_solve
     equation = DiophantineEquation(eq)
-    if equation.kind is None:
+    if equation.kind is None and equation.dimension != 2:  # task DB: two unknowns go to _solve
         raise NotImplementedError('This equation is not yet recognized or else has not been simplified '
                                   'sufficiently to put it in a form recognized by diop_classify().')
     return _solve(equation, param if param is not None else Symbol('t', integer=True))
