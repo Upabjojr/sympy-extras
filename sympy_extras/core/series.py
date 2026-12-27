@@ -169,7 +169,8 @@ def series(e: Expr, x: Optional[Symbol], x0: Expr, n: int, dir: str, logx: Optio
         # terms which grows as b decreases), an essential singularity for a negative one. There is no
         # expansion which holds for all b: the expression itself, without an order term (which is exact,
         # as for exp(1/w)), instead of NotImplementedError('Not sure of sign of b')
-        return e
+        kept = _with_bounded_power_factors(e, x, n, logx, cdir)
+        return e if kept is None else kept
     o: Optional[Expr] = s1.getO()
     from .add import Add
     if isinstance(o, Add):
@@ -238,6 +239,59 @@ def series(e: Expr, x: Optional[Symbol], x0: Expr, n: int, dir: str, logx: Optio
         return collect(s1, x) + rest
     except NotImplementedError:
         return s1 + rest
+
+
+def _with_bounded_power_factors(e: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Optional[Expr]:
+    """The series of a product ``h(x)*u(x**D)``, ``D`` a symbol and ``u``
+    a rational function bounded at ``0`` and at infinity, written
+    ``series(h)*u(x**D)``: ``u`` is kept as a coefficient, as ``x**D``
+    alone is. For ``re(D) != 0`` the power ``x**D`` tends to ``0`` or to
+    infinity, where ``u`` is bounded, so the order term of ``h`` is that
+    of the product; the expansion of ``u`` itself has a number of terms
+    below the order asked for which grows as ``D`` decreases
+    (sympy/sympy#6235: ``((N - 1)**D + 1)/(N**D - 1)`` at ``0`` was
+    returned unchanged). ``None`` when ``e`` is not such a product."""
+    from .mul import Mul, mul
+    from .power import Pow
+    from .add import add
+    from sympy_extras.polys.polytools import Poly
+    from sympy_extras.polys.polyerrors import BasePolynomialError
+    from sympy_extras.polys.rationaltools import together
+    from sympy_extras.simplify.radsimp import fraction
+    if not isinstance(e, Mul):
+        return None
+    powers = {node for node in e.atoms(Pow) if isinstance(node, Pow) and node.base == x and not node.exp.is_number}
+    if len(powers) != 1:
+        return None
+    power = powers.pop()
+    t = Dummy('t')
+    rule: dict[Basic, Basic] = {power: t}
+    kept: list[Expr] = []
+    rest: list[Expr] = []
+    for factor in Mul.make_args(e):
+        if factor.has(power) and not factor.xreplace(rule).has(x):
+            kept.append(factor)
+        else:
+            rest.append(factor)
+    h = mul(*rest)
+    if not kept or h.has(power):
+        return None
+    u = mul(*kept)
+    numerator, denominator = fraction(together(u.xreplace(rule)))
+    try:
+        top, bottom = Poly(numerator, t), Poly(denominator, t)
+    except BasePolynomialError:
+        return None
+    if top.degree() > bottom.degree() or bottom.TC().is_zero is not False:
+        return None
+    try:
+        s = series(h, x, Integer(0), n, '+', logx, cdir)
+    except (UnknownSignError, PoleError, NotImplementedError):
+        return None
+    o = s.getO()
+    if o is None:
+        return None
+    return add(mul(s.removeO(), u), o)
 
 
 def _with_incomparable_orders(e: Expr, s1: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:

@@ -90,20 +90,20 @@ from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
-from sympy_extras.core.function import Derivative, expand
+from sympy_extras.core.function import Derivative, Subs, diff, expand, expand_log
 from sympy_extras.core.logic import Boolean, BooleanFalse, and_, to_boolean, true
 from sympy_extras.core.mul import Mul
 from sympy_extras.core.numbers import I, Integer, NegativeInfinity, Rational, nan, oo, zoo
-from sympy_extras.core.power import Pow
+from sympy_extras.core.power import Pow, sqrt as sqrt_
 from sympy_extras.core.relational import gt
 from sympy_extras.core.singleton import S
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.complexes import PolarLift, Sign, im
-from sympy_extras.functions.elementary.exponential import Exp, ExpPolar, Log, log
+from sympy_extras.functions.elementary.exponential import Exp, ExpPolar, Log, exp, log
 from sympy_extras.functions.elementary.hyperbolic import (Acosh, Acoth, Acsch, Asech, Asinh, Atanh, Cosh, Coth, Csch,
                                                           Sech, Sinh, Tanh)
 from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
-from sympy_extras.functions.elementary.trigonometric import Cos, Sin, atan
+from sympy_extras.functions.elementary.trigonometric import Cos, Sin, atan, cos, sin
 from sympy_extras.functions.special.delta_functions import DiracDelta
 from sympy_extras.functions.special.zeta_functions import PolyLog
 from sympy_extras.polys.domains.domain import Domain
@@ -302,7 +302,8 @@ def _exactly_zero(difference: Expr, assumptions: Assumptions) -> bool:
 
 
 def _almost_everywhere(derivative: Expr) -> Expr:
-    """``derivative`` away from the points where a ``sign`` factor jumps:
+    """``derivative`` away from the points where a ``sign`` or ``floor``
+    factor jumps:
     its derivative (an unevaluated ``Derivative`` for an argument not
     known real, a ``DiracDelta`` otherwise) is zero there, and a numeric
     check at random points never meets the jump.
@@ -314,8 +315,11 @@ def _almost_everywhere(derivative: Expr) -> Expr:
     >>> _almost_everywhere((x**2*sign(x)/2).diff(x))
     x*sign(x)
     """
+    from sympy_extras.functions.elementary.integers import Floor
+
     def jump(node: Basic) -> bool:
-        return isinstance(node, DiracDelta) or (isinstance(node, Derivative) and isinstance(node.expr, Sign))
+        # (and the steps of a floor: the continuous antiderivative of sqrt(2 + 2*sin(x)), sympy/sympy#5677)
+        return isinstance(node, DiracDelta) or (isinstance(node, Derivative) and isinstance(node.expr, (Sign, Floor)))
 
     def zero(node: Basic) -> Basic:
         return S.Zero
@@ -1076,6 +1080,243 @@ def _term_by_term(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr
     return constant*Sum(as_expr(term.subs(index, n)), (n, lower, upper))
 
 
+def _undone_derivative(d: Expr, x: Symbol) -> Optional[Expr]:
+    """An antiderivative in ``x`` of ``d``, a ``Derivative`` with a
+    positive integer order in ``x`` (one order less) or ``Subs(Derivative(
+    g, xi), xi, p*x + q)`` with ``p`` free of ``x`` and nonzero (``g`` at
+    ``p*x + q`` with one order less in ``xi``, over ``p``); ``None`` for
+    anything else. Partial derivatives of undefined functions are taken
+    to commute (the functions are smooth: ``docs/conventions.md``)."""
+    if isinstance(d, Derivative):
+        if d.has_symbolic_order:
+            return None
+        orders = d.variable_orders
+        if not any(s == x for s, _ in orders):
+            return None
+        kept: list[tuple[Symbol, Expr]] = []
+        for s, n in orders:
+            if s != x:
+                kept.append((s, n))
+            elif n != 1:
+                kept.append((s, n - 1))
+        return d.expr if not kept else Derivative(d.expr, *kept)
+    if isinstance(d, Subs) and len(d.variables) == 1:
+        xi, u = d.variables[0], d.point[0]
+        inner = d.expr
+        if not isinstance(inner, Derivative) or x in inner.free_symbols or not u.is_polynomial(x):
+            return None
+        p = diff(u, x)
+        if p.has(x) or p.is_zero is not False:
+            return None
+        undone = _undone_derivative(inner, xi)
+        if undone is None:
+            return None
+        return Subs(undone, xi, u).doit() / p
+    return None
+
+
+def _derivatives(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
+    """The terms which are a constant times a derivative in ``x``
+    (``Derivative(f(x), x)``, ``Subs(Derivative(f(t), t), t, x - u)``, as
+    the substitutions write the derivatives of undefined functions of a
+    linear argument), integrated by undoing the derivative
+    (sympy/sympy#6407); the other terms by the methods."""
+    if not f.has(Derivative):
+        return None
+    undone: list[Expr] = []
+    rest: list[Expr] = []
+    for term in Add.make_args(f):
+        constant, dependent = term.as_independent(x, as_Add=False)
+        found = _undone_derivative(dependent, x)
+        if found is None:
+            rest.append(term)
+        else:
+            undone.append(constant * found)
+    if not undone:
+        return None
+    if rest:
+        others = verified_antiderivative(add(*rest), x, assumptions)
+        if others is None:
+            return None
+        undone.append(others[0])
+    return add(*undone)
+
+
+def _hypergeometric_power(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
+    """``c*x**(s - 1)*hyper(a, b, k*x**m)`` (``c``, ``k`` free of ``x``,
+    ``s`` and ``m > 0`` rational): integrated term by term,
+    ``c*x**s/s*hyper(a + [s/m], b + [s/m + 1], k*x**m)``, ``s/m`` not a
+    nonpositive integer (the series of ``Cin(pi**2*z)/z``, the last
+    integral of sympy/sympy#5741)."""
+    from sympy_extras.functions.special.hyper import Hyper, hyper
+    constant, dependent = f.as_independent(x, as_Add=False)
+    nodes = [factor for factor in Mul.make_args(dependent) if isinstance(factor, Hyper)]
+    if len(nodes) != 1:
+        return None
+    node = nodes[0]
+    if not isinstance(node, Hyper) or any(parameter.has(x) for parameter in node.ap + node.bq):
+        return None
+    power = cancel(dependent / node)
+    if power == 1:
+        s: Expr = Integer(1)
+    elif power == x:
+        s = Integer(2)
+    elif isinstance(power, Pow) and power.base == x and isinstance(power.exp, Rational):
+        s = power.exp + 1
+    else:
+        return None
+    k, monomial = node.argument.as_independent(x, as_Add=False)
+    if monomial == x:
+        m: Expr = Integer(1)
+    elif isinstance(monomial, Pow) and monomial.base == x and isinstance(monomial.exp, Rational):
+        m = monomial.exp
+    else:
+        return None
+    if not isinstance(s, Rational) or s == 0 or not isinstance(m, Rational) or m.is_positive is not True:
+        return None
+    ratio = s / m
+    if isinstance(ratio, Integer) and ratio.p <= 0:
+        return None
+    return constant * x**s / s * hyper(list(node.ap) + [ratio], list(node.bq) + [ratio + 1], node.argument)
+
+
+def _linear_argument(u: Expr, x: Symbol) -> Optional[tuple[Expr, Expr]]:
+    """``(p, q)`` with ``u = p*x + q``, ``p`` a nonzero real number and
+    ``q`` a real number; ``None`` otherwise."""
+    p = diff(u, x)
+    if p.has(x) or not p.is_number or p.is_extended_real is not True or p.is_zero is not False:
+        return None
+    q = expand(u - p * x)
+    if not q.is_number or q.is_extended_real is not True:
+        return None
+    return p, q
+
+
+def _half_angle_radical(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
+    """``c*sqrt(A + B*cos(u))`` or ``c*sqrt(A + B*sin(u))`` with ``A > 0``,
+    ``B = +-A`` numbers and ``u`` linear in ``x``: the radicand is
+    ``2*A*sin(v)**2`` for a linear ``v`` (``1 + sin(x) = 2*sin(x/2 +
+    pi/4)**2``), and ``sqrt(sin(v)**2)`` (principal) has the
+    antiderivative ``2*floor(re(v)/pi) - cos(v - pi*floor(re(v)/pi))``:
+    on the strip ``k*pi < re(v) < (k + 1)*pi`` the sign of ``re(sin(v))``
+    is ``(-1)**k``, so ``sqrt(sin(v)**2) = (-1)**k*sin(v) = sin(v -
+    k*pi)``, and the steps of the floor make it continuous on the real
+    line (sympy/sympy#5677: ``sqrt(2 + 2*sin(x))``; the conjugate form
+    ``-2*sqrt(2 - 2*sin(x))`` holds where ``cos(x) > 0`` only)."""
+    from sympy_extras.functions.elementary.complexes import re
+    from sympy_extras.functions.elementary.integers import floor
+    from sympy_extras.functions.elementary.trigonometric import cos as cos_
+    from sympy_extras.core.numbers import pi
+    constant, dependent = f.as_independent(x, as_Add=False)
+    if not isinstance(dependent, Pow) or dependent.exp != S.Half or not isinstance(dependent.base, Add):
+        return None
+    A, rest = dependent.base.as_independent(x, as_Add=True)
+    B, trig = rest.as_independent(x, as_Add=False)
+    if not isinstance(trig, (Sin, Cos)) or not A.is_number or not B.is_number or A.is_positive is not True:
+        return None
+    line = _linear_argument(as_expr(trig.args[0]), x)
+    if line is None:
+        return None
+    p, q = line
+    # sin(u) = cos(u - pi/2); A + A*cos(w) = 2*A*sin(w/2 + pi/2)**2, A - A*cos(w) = 2*A*sin(w/2)**2
+    shift = -pi / 2 if isinstance(trig, Sin) else S.Zero
+    if expand(B - A) == 0:
+        offset = pi / 2
+    elif expand(B + A) == 0:
+        offset = S.Zero
+    else:
+        return None
+    v = p * x / 2 + (q + shift) / 2 + offset
+    k = floor(re(v) / pi)
+    return constant * sqrt_(2 * A) * 2 / p * (2 * k - cos_(v - pi * k))
+
+
+def _tangent_power(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
+    """``c*tan(u)**(m/n)`` (or ``cot``), ``u`` linear in ``x``, ``m/n``
+    not an integer: with ``t = tan(u)**(1/n)``, ``tan(u) = t**n`` and
+    ``du = n*t**(n - 1)/(1 + t**(2*n)) dt``, the rational function
+    ``n*t**(m + n - 1)/(1 + t**(2*n))`` (``-`` and ``t**(2*n) + 1`` the
+    same for ``cot``, ``du = -n*t**(n - 1)/(1 + t**(2*n))``), whose
+    antiderivative in ``t`` is put back (sympy/sympy#7051:
+    ``sqrt(tan(x))``). The logarithms of the rational integrator are
+    kept apart, so that no cut is crossed for ``tan(u) < 0``."""
+    from sympy_extras.functions.elementary.trigonometric import Cot, Tan
+    constant, dependent = f.as_independent(x, as_Add=False)
+    if not isinstance(dependent, Pow) or not isinstance(dependent.base, (Tan, Cot)) \
+            or not isinstance(dependent.exp, Rational) or isinstance(dependent.exp, Integer):
+        return None
+    line = _linear_argument(as_expr(dependent.base.args[0]), x)
+    if line is None:
+        return None
+    p = line[0]
+    m, n = dependent.exp.p, dependent.exp.q
+    t = Dummy('t')
+    sign = 1 if isinstance(dependent.base, Tan) else -1
+    rational = sign * n * t**(m + n - 1) / (1 + t**(2 * n))
+    found = verified_antiderivative(rational, t, None, ['rational'])
+    if found is None:
+        return None
+    G = expand_log(found[0], force=True)
+    return constant / p * as_expr(G._xreplace_evaluated({t: dependent.base**Rational(1, n)}))
+
+
+def _exponential_sinusoid(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
+    """``c*exp(p*x + q)*trig(u1)*trig(u2)*...`` (sines and cosines of
+    linear arguments, ``p`` and the slopes of any symbols): the product
+    of the trigonometric factors as a sum of sines and cosines of single
+    linear arguments (``TR8``), and for each ``exp(p*x)*sin(k*x + phi)``
+    the antiderivative ``exp(p*x)*(p*sin(k*x + phi) - k*cos(k*x +
+    phi))/(p**2 + k**2)`` (``p*cos + k*sin`` for a cosine). The values of
+    the parameters at which ``p**2 + k**2`` vanishes get their cases from
+    :func:`indefinite_integral` (sympy/sympy#4232:
+    ``exp(x)*cos(a + b*x)*sin(c + d*x)`` was a quotient of tangent
+    polynomials after 90 s)."""
+    constant, dependent = f.as_independent(x, as_Add=False)
+    exponent: Expr = S.Zero
+    trigonometric: list[Expr] = []
+    for factor in Mul.make_args(dependent):
+        if isinstance(factor, Exp):
+            exponent = exponent + as_expr(factor.args[0])
+        elif isinstance(factor, (Sin, Cos)):
+            trigonometric.append(factor)
+        elif isinstance(factor, Pow) and isinstance(factor.base, (Sin, Cos)) and isinstance(factor.exp, Integer) \
+                and factor.exp.p > 0:
+            trigonometric.extend([factor.base] * factor.exp.p)
+        else:
+            return None
+    if not trigonometric or len(trigonometric) > 6:
+        return None
+    if len(trigonometric) == 1 and not (f.free_symbols - {x}):
+        # (one sinusoid with numbers: the trigonometric method's answer, as before)
+        return None
+    p = diff(exponent, x)
+    if p.has(x):
+        return None
+    q = expand(exponent - p * x)
+    for node in trigonometric:
+        if diff(as_expr(node.args[0]), x).has(x):
+            return None
+    terms = expand(TR8(Mul(*trigonometric)))
+    found: list[Expr] = []
+    for term in Add.make_args(terms):
+        c, trig = term.as_independent(x, as_Add=False)
+        if trig == S.One:
+            found.append(c * (exp(p * x) / p if p != 0 else x))
+            continue
+        if not isinstance(trig, (Sin, Cos)):
+            return None
+        u = as_expr(trig.args[0])
+        k = diff(u, x)
+        if k.has(x):
+            return None
+        sine, cosine = sin(u), cos(u)
+        if isinstance(trig, Sin):
+            found.append(c * exp(p * x) * (p * sine - k * cosine) / (p**2 + k**2))
+        else:
+            found.append(c * exp(p * x) * (p * cosine + k * sine) / (p**2 + k**2))
+    return constant * exp(q) * add(*found)
+
+
 def _meijer(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
     from .meijerint import meijer_antiderivative
     return attempt(lambda: meijer_antiderivative(f, x), _long_budget(), native=True)
@@ -1083,7 +1324,8 @@ def _meijer(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
 
 #: the methods in the order they are tried
 METHODS: list[tuple[str, Method]] = [
-    ('rational', _rational), ('radicals', _radicals), ('exponential', _exponential), ('trigonometric', _trigonometric),
+    ('derivatives', _derivatives), ('hypergeometric', _hypergeometric_power), ('half angle', _half_angle_radical),
+    ('tangent power', _tangent_power), ('exponential sinusoid', _exponential_sinusoid), ('rational', _rational), ('radicals', _radicals), ('exponential', _exponential), ('trigonometric', _trigonometric),
     ('shifted', _shifted),
     ('risch', _risch), ('polylogarithms', _polylogarithms), ('trager', _trager), ('binomial', _binomial),
     ('rewriting', _rewriting), ('heurisch', _heurisch), ('rewritten heurisch', _rewritten_heurisch),

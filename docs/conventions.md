@@ -52,6 +52,11 @@ function (see AGENTS.md).
 | [The gcd with 0](#the-gcd-over-the-rationals) | not made monic | `Poly.gcd` |
 | [`expand` and `Piecewise`](#expand-and-piecewise) | branches left alone | none |
 | [The derivative of a `RootSum` with moving roots](#the-derivative-of-a-rootsum-with-moving-roots) | through the simple roots; unevaluated for repeated ones | none |
+| [Undefined functions in definite integrals](#undefined-functions-in-definite-integrals) | smooth: `f(b) - f(a)` for `f'` | none |
+| [Square roots of `A + A*sin(u)`](#square-roots-of-one-plus-a-sine) | continuous on the real line, with `floor(re(u)/pi)` | none |
+| [Conditions `Eq(x, c)` in a definite integral](#conditions-of-measure-zero-in-a-definite-integral) | weigh nothing | none |
+| [The limit of partial sums](#the-limit-of-partial-sums) | the series, unevaluated where it diverges | none |
+| [A symbolic power in a series](#a-symbolic-power-in-a-series) | `1/(x**D - 1)` kept as a coefficient | none |
 
 ## Undefined points
 
@@ -207,6 +212,22 @@ of conditions and answers ([matrices.md](matrices.md)).
 >>> M = ExprMatrix.from_rows([[a, 1], [1, a]])
 >>> M.rank(), parametric_cases(M, 'rank')
 (2, [(Eq(a, -1), 1), (Eq(a, 1), 1), (Ne(a, -1) & Ne(a, 1), 2)])
+
+```
+
+### The limit of partial sums
+
+The limit of a sum whose upper limit is the variable is the value of the
+series. Where the series is known to converge under a condition only (a
+geometric series in a parameter of unknown size), the other case is the
+limit, unevaluated: a sum which diverges has no limit to give
+(sympy/sympy#6491).
+
+```python
+>>> from sympy_extras.concrete.expr_with_limits import Sum
+>>> r = Symbol('r', positive=True)
+>>> limit(Sum(1/(1 + r)**k, (k, 1, n)), n, oo).cancel()
+1/r
 
 ```
 
@@ -485,6 +506,56 @@ False
 
 ```
 
+### Undefined functions in definite integrals
+
+An undefined function `f(x)` is taken as smooth, as in the series (see
+[Series of undefined functions](#series-of-undefined-functions)): the
+integral of an expression of undefined functions which has an antiderivative
+without singular functions is that antiderivative between the ends
+(sympy/sympy#6407). A function which has a pole in the range would make the
+value wrong; nothing in an undefined function says where it has one.
+
+```python
+>>> from sympy_extras.core import Function
+>>> from sympy_extras.integrals.integral import Integral
+>>> f, t = Function('f'), Symbol('t')
+>>> Integral(f(t).diff(t), t, 0, x).doit()
+-f(0) + f(x)
+
+```
+
+### Square roots of one plus a sine
+
+`sqrt(A + A*sin(u))` and `sqrt(A - A*sin(u))`, `sqrt(A + A*cos(u))`,
+`sqrt(A - A*cos(u))` with a linear `u` are `sqrt(2*A)*Abs(cos(v))` on the
+real line, which has kinks; their antiderivative is written with
+`k = floor(re(v)/pi)` so that it is continuous on the real line (the
+antiderivative of a continuous function), and right at complex points off
+the lines `re(v) = k*pi` (sympy/sympy#5677). `Abs(cos(v))` gives no
+antiderivative for complex `x`; one without the floor jumps at every zero of
+the radicand.
+
+```python
+>>> from sympy_extras.functions import sin
+>>> indefinite_integral(sqrt(2 + 2*sin(x)), x)
+-4*cos(x/2 - pi*floor((re(x)/2 + pi/4)/pi) + pi/4) + 8*floor((re(x)/2 + pi/4)/pi)
+
+```
+
+### Conditions of measure zero in a definite integral
+
+A case `Eq(x, c)` of the integrand (from an inner integral, such as the case
+`y = 0` of the integral of `sin(x*y*z)` in `x`) weighs nothing in the
+integral over `x`, and is dropped before integrating; a `Ne(x, c)` holds.
+A `DiracDelta` keeps them (sympy/sympy#5741).
+
+```python
+>>> from sympy_extras.functions import Piecewise
+>>> definite_integral(Piecewise((1, Eq(x, 0)), (x, True)), (x, 0, 1))
+1/2
+
+```
+
 ### The derivative with respect to a function
 
 `diff(e, f(x))` takes `f(x)` as an independent variable, as in the calculus
@@ -625,6 +696,23 @@ itself, without an order term; sympy/sympy#21394).
 >>> z = Symbol('z')
 >>> Subs(Derivative(f(x, z), x), x, g(z)).series(z, 0, 2).getO()
 O(z**2)
+
+```
+
+### A symbolic power in a series
+
+The series of a product of a function `h(x)` and a rational function
+`u(x**D)` with a symbolic `D`, bounded at 0 and at infinity (`1/(x**D - 1)`),
+is the series of `h` times `u(x**D)`, kept as a coefficient as `x**D` is
+alone. The expansion of `u` has a number of terms below the order which
+grows as `D` decreases, and none for all `D`. The order term is right for
+`re(D) != 0`, where `x**D` tends to 0 or to infinity (sympy/sympy#6235,
+sympy/sympy#6236).
+
+```python
+>>> N, D = symbols('N D')
+>>> ((N - 1)**D/(N**D - 1)).series(N, 0, 2)
+(-D*N*exp(I*pi*D) + exp(I*pi*D))/(N**D - 1) + O(N**2)
 
 ```
 

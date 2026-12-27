@@ -8,6 +8,32 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (open bugs, group G)
+
+- `definite_integral` of `x**a/cosh(x)**2` and `x**a/sinh(x)**2` over
+  `(0, oo)` by two new Mellin kernels (sympy/sympy#6875: `pi**2/12`); of
+  `exp(A*x**2 + B*x + C)` with products of parameters in `A, B`
+  (sympy/sympy#6524); of expressions of undefined functions with an
+  antiderivative, as `f(b) - f(a)` (sympy/sympy#6407); a `Piecewise` with
+  conditions free of the variable is integrated branch by branch, `Eq(x, c)`
+  conditions weigh nothing and `Ci`/`Chi` with a logarithm are integrated as
+  series, so that the integral of `sin(x*y*z)` over `[0, pi]**3` is a
+  hypergeometric value (sympy/sympy#5741); the cases of an unevaluated inner
+  integral are no kinks of the outer one (sympy/sympy#6427: the bound
+  variable appeared in the condition).
+- `indefinite_integral` of `sqrt(A + A*sin(u))` and the like (continuous on
+  the real line, sympy/sympy#5677), of `tan(u)**(m/n)` (sympy/sympy#7051), of
+  `exp(p*x)` times sines and cosines of linear arguments (sympy/sympy#4232),
+  of `x**(s - 1)*hyper(a, b, k*x**m)` and of derivatives of undefined
+  functions.
+- `limit` of a sum whose upper limit is the variable is the series, with the
+  limit unevaluated where it may diverge (sympy/sympy#6491).
+- `summation` of exponentials `exp(-l1*i - l2*j)` as powers, with the cases
+  where their ratio is 1 (sympy/sympy#5953).
+- `series` of `(N - 1)**D` at `0` with a symbolic `D` raised `PoleError`;
+  `1/(N**D - 1)` is kept as a coefficient (sympy/sympy#6235,
+  sympy/sympy#6236).
+
 ### Fixed (exponentials of imaginary arguments over the reals)
 
 - `solve` and `solveset` over the reals took `exp(I*x)` for a real

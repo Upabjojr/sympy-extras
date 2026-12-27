@@ -698,6 +698,19 @@ def _sech_kernel() -> Kernel:
                   _positive_real(BETA), 1)
 
 
+def _csch_squared_kernel() -> Kernel:
+    # 1/sinh(x)**2 = 4 sum_k k e^{-2 k x}: 4 Gamma(s) sum_k k (2 k)^{-s} = 2^{2-s} Gamma(s) zeta(s - 1), Re s > 2
+    return Kernel('1/sinh(x)**2', GammaQuotient(4, [(2, -1)], [(0, 1)], [], 2, oo, True, zeta(_S - 1)), (),
+                  _positive_real(BETA), 1)
+
+
+def _sech_squared_kernel() -> Kernel:
+    # 1/cosh(x)**2 = 4 sum_k (-1)**(k + 1) k e^{-2 k x}: 2^{2-s} Gamma(s) eta(s - 1) (Dirichlet's eta, entire),
+    # Re s > 0 (sympy/sympy#6875: x**2/cosh(x)**2 over (0, oo) is pi**2/12)
+    return Kernel('1/cosh(x)**2', GammaQuotient(4, [(2, -1)], [(0, 1)], [], 0, oo, True, dirichlet_eta(_S - 1)), (),
+                  _positive_real(BETA), 1)
+
+
 def _shifted_root_kernel(a: Expr, sign: int) -> Kernel:
     # (sqrt(1 + x) + 1)**a/sqrt(1 + x):
     #     2**(a + 2 s) Gamma(s) Gamma(1 - a - 2 s) / Gamma(1 - a - s), 0 < Re s < (1 - Re a)/2
@@ -724,7 +737,7 @@ KERNELS: dict[str, Kernel] = {k.name: k for k in [
     _cos_kernel(), _cos_minus_one_kernel(), _atan_kernel(), _atan_minus_kernel(), _erfc_kernel(),
     _erf_kernel(), _e1_kernel(), _si_kernel(), _si_minus_kernel(), _ci_kernel(), _theta_lower_kernel(),
     _theta_upper_kernel(), _bose_kernel(), _fermi_kernel(), _csch_kernel(), _sech_kernel(),
-    _airyai_kernel(), _fresnels_kernel(), _fresnelc_kernel(), _erfc_exp_kernel()]}
+    _csch_squared_kernel(), _sech_squared_kernel(), _airyai_kernel(), _fresnels_kernel(), _fresnelc_kernel(), _erfc_exp_kernel()]}
 
 
 # ---------------------------------------------------------------------------
@@ -929,7 +942,8 @@ def _match_power(f: Pow, x: Symbol, cutoff: Optional[str]) -> Optional[Match]:
     ``(0, 1)`` (``cutoff='lower'``) also ``(1 - x^gamma)**e`` and
     ``(-log(x))**e``, and on ``(1, oo)`` (``cutoff='upper'``)
     ``(x^gamma - 1)**e``; the reciprocals ``1/(exp(x) - 1)``,
-    ``1/(exp(x) + 1)``, ``1/sinh(x)`` and ``1/cosh(x)``."""
+    ``1/(exp(x) + 1)``, ``1/sinh(x)`` and ``1/cosh(x)``, and the squares
+    ``1/sinh(x)**2`` and ``1/cosh(x)**2``."""
     base, exponent = f.base, f.exp
     if exponent.has(x):
         return None
@@ -957,6 +971,10 @@ def _match_power(f: Pow, x: Symbol, cutoff: Optional[str]) -> Optional[Match]:
             found = _positive_monomial(as_expr(base.args[0]), x)
             if found is not None:
                 return Match(KERNELS['1/cosh(x)'], found[0], found[1])
+    if exponent == -2 and isinstance(base, (Sinh, Cosh)):
+        found = _positive_monomial(as_expr(base.args[0]), x)
+        if found is not None:
+            return Match(KERNELS['1/sinh(x)**2' if isinstance(base, Sinh) else '1/cosh(x)**2'], found[0], found[1])
     if cutoff == 'lower' and base == -log(x):
         return Match(_log_power_lower_kernel(exponent), S.One, S.One, S.One, True)
     if isinstance(base, Add):
