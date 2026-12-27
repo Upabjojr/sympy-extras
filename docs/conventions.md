@@ -53,6 +53,7 @@ function (see AGENTS.md).
 | [Infinitely many integer solutions](#infinitely-many-integer-solutions) | families in `k, p, q` | none |
 | [Signs and order in `diophantine`](#signs-and-order-in-diophantine) | only the sign changes the equation allows; sets of tuples; the zeros of even powers | none |
 | [Free values of a nonlinear recurrence](#free-values-of-a-nonlinear-recurrence) | constants `C0, C1, ...`, no logarithm taken | give `init` |
+| [Recurrences in `n` and `c**n`](#recurrences-in-n-and-cn) | cases for the zeros of the leading coefficient at the indices `0, ..., d` only | none |
 | [The gcd with 0](#the-gcd-over-the-rationals) | not made monic | `Poly.gcd` |
 | [The domain of a `Poly` with irrational coefficients](#the-domain-of-a-poly-with-irrational-coefficients) | SymPy's: `ZZ[pi]`, `EX` for algebraic numbers | `domain='EX'`; `extension=True` in `gcd`, `factor`, `cancel` |
 | [`expand` and `Piecewise`](#expand-and-piecewise) | branches left alone | none |
@@ -289,6 +290,34 @@ different sense (see above).
 2**(2**n)*3**(2**n - 1)
 >>> rsolve(Eq(seq(index + 1), (2*seq(index) + 1)/(seq(index) + 2)), seq(index))
 (3**n*C0 + 3**n + C0 - 1)/(3**n*C0 + 3**n - C0 + 1)
+
+```
+
+### Recurrences in `n` and `c**n`
+
+A linear recurrence whose coefficients are rational in `n` and in the powers
+`c**(j*n + k)` of one base `c` is solved in the field of the rational
+functions of `n` and `c**n` (`sympy_extras.solvers.qrecurr`). Where the
+leading coefficient vanishes at an index for some values of the parameters,
+the cases follow the rule of the isolated values for the indices `0, ...,
+d` (`d` the order): `n + c**n` vanishes at `n = 1` for `c = -1`, which gets
+a case of its own. The same coefficient vanishes at `n = m` for every root
+of `c**m = -m`, an infinite family of values (`c = -3**(1/3)` at `n = 3`):
+those get no case, and the general formula, a product with a zero factor in
+its denominator there, is undefined at them rather than wrong. Only the
+solutions which the algorithms find are given: in the pure case (no `n`
+outside `c**n`) the rational and the q-hypergeometric solutions whose
+factors are irreducible over the parameters or have roots in radicals; in
+the mixed case, the rational solutions (with a search bound on the degree in
+`n` when Karr's bound does not apply) and the d'Alembertian solutions built
+on them. When they do not span the solutions, the answer is `None`.
+
+```python
+>>> c = Symbol('c')
+>>> rsolve(Eq((index + c**index)*seq(index + 1), seq(index)), seq(index))
+Piecewise((0, (Eq(c, -1) & Eq(n, 0)) | (Eq(c, -1) & Eq(n, 1))), (C0/Product((-1)**k + k, (k, 2, n - 1)), Eq(c, -1)), (C0/Product(c**k + k, (k, 0, n - 1)), True))
+>>> rsolve(Eq(seq(index + 1), (1 - c**(index + 1))*seq(index)), seq(index), {seq(0): 1})
+QPochhammer(c, c, n)
 
 ```
 

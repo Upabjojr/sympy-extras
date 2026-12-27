@@ -41,6 +41,36 @@ remove public functions. Breaking changes are listed here when they happen.
   linear recurrences with constant coefficients (Faddeev–LeVerrier, then a
   scalar recurrence per component). Conventions in `docs/conventions.md`.
 
+### Diophantine and recurrences, task RE
+
+- `solvers/qrecurr.py` rewritten: linear recurrences with coefficients
+  rational in `c**n` (q-difference equations), or in `n` and `c**n`
+  together, in the ΠΣ-field `K(n, c**n)`. `rsolve` and `rsolve_linear`
+  now solve, where they returned `None`:
+  - q-hypergeometric solutions by qHyper (Abramov–Paule–Petkovšek),
+    `rsolve_q_hypergeometric`: `y(n + 1) = (1 - c**(n + 1))*y(n)` gives
+    `C0*QPochhammer(c, c, n)`; `y(n + 1) = c**n*y(n)` gives
+    `C0*c**(n*(n - 1)/2)`; complex roots such as `2**(n*(n - 1)/2)*((3 +
+    sqrt(7)*I)/4)**n`;
+  - d'Alembertian solutions and inhomogeneous equations by reduction of
+    order, `rsolve_q_dalembertian`: `y(n + 2) - (1 + c**n)*y(n + 1) +
+    c**n*y(n) = 0` gives `C0 + C1*Sum(c**(k*(k - 1)/2), (k, 0, n - 1))`;
+    a right-hand side with other powers of `c`, `c**(n*(n + 1)/2)`, is
+    accepted;
+  - first order equations by products (orbits telescoped, `RisingFactorial`,
+    `QPochhammer`), for any base, `(-1)**n` too: `(n + c**n)*y(n + 1) =
+    y(n)` gives `C0/Product(c**k + k, (k, 0, n - 1))` with a case for
+    `c = -1`, where the leading coefficient vanishes at `n = 1`;
+  - rational solutions in `n` and `c**n`, `rsolve_q_rational`
+    (`1/(n + c**n)`): Abramov's universal denominator over `K[n, c**n]`
+    by exact orbits (no dispersion bound: the old search stopped at 24),
+    exact exponent bounds by q-logarithms (the old ones stopped at 24),
+    Karr's degree bound in `n` in the pure case;
+  - q-binomial recurrences with a symbolic offset, `(1 - c**(n + 1 -
+    m))*y(n + 1) = (1 - c**(n + 1))*y(n)`.
+  Every solution is checked by iterating the equation exactly. Decisions
+  in `docs/conventions.md` ("Recurrences in `n` and `c**n`").
+
 ### Fixed (open bugs, group F)
 
 - `integrate(sin(x)**n*cos(x)**m, x)` with symbolic integers `n`, `m`

@@ -163,7 +163,6 @@ from sympy_extras.simplify.gammasimp import gammasimp
 from sympy_extras.simplify.radsimp import denom, numer
 from sympy_extras.concrete.expr_with_limits import Product, Sum
 from sympy_extras.solvers._names import Aside
-from sympy_extras.solvers.qrecurr import QForm
 
 __all__ = ['rsolve_polynomial', 'rsolve_hypergeometric', 'rsolve_dalembertian', 'rsolve_linear',
            'gosper_form', 'is_recurrence_solution']
@@ -2006,12 +2005,13 @@ def rsolve_linear(equation: Union[Expr, Eq], y: AppliedUndef,
     >>> rsolve_linear(Eq((n + 1)*y(n + 1), (n + a)*y(n) + 2**n), y(n), {y(0): 1})
     RisingFactorial(a, n)/factorial(n) + Sum(2**k*RisingFactorial(a + k + 1, -k + n - 1)*factorial(k)/factorial(n), (k, 0, n - 1))
 
-    Coefficients rational in ``c**n`` (a ``q``-difference equation,
-    :mod:`sympy_extras.solvers.qrecurr`): the solutions polynomial in ``n``
-    and rational in ``c**n``, a general solution when they span the
-    solutions; other coefficients which are not rational in ``n`` give
-    ``None``. ``y(1)`` is determined by the equation at ``n = 0``, ``y(0)``
-    is free:
+    Coefficients rational in ``n`` and ``c**n`` (a ``q``-difference
+    equation, or a mixed one: :mod:`sympy_extras.solvers.qrecurr`): the
+    solutions rational in ``n`` and ``c**n``, the q-hypergeometric and the
+    d'Alembertian ones, a general solution when they span the solutions;
+    other coefficients which are not rational in ``n`` give ``None``.
+    ``y(1)`` is determined by the equation at ``n = 0``, ``y(0)`` is
+    free:
 
     >>> c = Symbol('c')
     >>> rsolve_linear((c**(n + 1) - 1)*y(n + 1) - (c**n - 1)*y(n) - 1, y(n))
@@ -2392,14 +2392,14 @@ def _generic_solution(coefficients: list[Expr], rhs: Expr, n: Symbol, points: Op
     constants of the general solution, and the pivots of the equations of
     its first values (:func:`_head_solved`), whose zeros are special
     values of the parameters."""
-    from .qrecurr import q_form
     if any(not c.is_rational_function(n) for c in coefficients):
-        # coefficients rational in c**n (V309 of the SymPy test dump): the
-        # q-difference solver; other coefficients (a mixture of n and c**n,
-        # factorials) have no solver here (the bug: ValueError "the
-        # coefficients must be rational functions of n")
-        form = q_form(coefficients, rhs, n)
-        return None if form is None else _q_generic_solution(form, coefficients, rhs, n, points)
+        # coefficients rational in c**n (V309 of the SymPy test dump), or in
+        # n and c**n together: the q-difference and mixed solver of task RE,
+        # solvers/qrecurr.py; other coefficients (factorials) have no solver
+        # here (the bug: ValueError "the coefficients must be rational
+        # functions of n")
+        from .qrecurr import q_generic_solution
+        return q_generic_solution(coefficients, rhs, n, points)
     terms = [] if rhs == ZERO else list(Add.make_args(expand(rhs)))
     # the terms with a power 0**(n - m) (a parameter base taken at zero:
     # a**n at a = 0) are nonzero at n = m only: the closed form is that
@@ -2450,42 +2450,6 @@ def _generic_solution(coefficients: list[Expr], rhs: Expr, n: Symbol, points: Op
     constants = [Symbol('C%d' % i) for i in range(order)]
     general = context.restored(particular + add(*[c*h for c, h in zip(constants, homogeneous)]))
     return _general_from(coefficients, rhs, n, points, general, constants, max(starts), order)
-
-
-def _q_generic_solution(form: QForm, coefficients: list[Expr], rhs: Expr, n: Symbol,
-                        points: Optional[dict[int, Expr]]) -> Optional[tuple[Expr, int, list[Symbol], list[Expr]]]:
-    """:func:`_generic_solution` for coefficients rational in ``c**n``
-    (:mod:`sympy_extras.solvers.qrecurr`): the solutions polynomial in
-    ``n`` and rational in ``c**n``, a general solution when they span the
-    solutions of the homogeneous equation; ``None`` otherwise."""
-    from .qrecurr import q_integer_zeros, q_normalized, q_polynomial_solutions
-    order = len(coefficients) - 1
-    found = q_polynomial_solutions(form, n)
-    if found is None:
-        return None
-    particular, homogeneous = found
-    if len(homogeneous) != order:
-        return None
-    valid = 0
-    for solution in [particular] + homogeneous:
-        zeros = q_integer_zeros(denom(together(solution)), n, _MAX_HEAD)
-        if zeros is None:
-            return None
-        valid = max([valid] + [m + 1 for m in zeros])
-    if not all(_checked(coefficients, n, h, ZERO, valid) for h in homogeneous) \
-            or not _checked(coefficients, n, particular, rhs, valid):
-        return None
-    constants = [Symbol('C%d' % i) for i in range(order)]
-    general = particular + add(*[c*h for c, h in zip(constants, homogeneous)])
-    result = _general_from(coefficients, rhs, n, points, general, constants, valid, order)
-    if result is None:
-        return None
-    value = result[0]
-    if isinstance(value, Piecewise):
-        value = Piecewise(*[(q_normalized(pair.expr, n), pair.cond) for pair in value.args])
-    else:
-        value = q_normalized(value, n)
-    return value, result[1], result[2], result[3]
 
 
 def _general_from(coefficients: list[Expr], rhs: Expr, n: Symbol, points: Optional[dict[int, Expr]], general: Expr,
