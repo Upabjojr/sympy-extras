@@ -497,7 +497,7 @@ fn shifted(e: &Basic, n: &Basic, by: i64) -> R {
 
 /// The linear combination of the `unknowns` which `expr` is, its terms free of
 /// them last: `None` when a term is not linear in them.
-fn linear_combination(expr: &Basic, unknowns: &[Basic]) -> PolyResult<Option<(Vec<Basic>, Basic)>> {
+pub(crate) fn linear_combination(expr: &Basic, unknowns: &[Basic]) -> PolyResult<Option<(Vec<Basic>, Basic)>> {
     let mut coefficients: Vec<Vec<Basic>> = vec![Vec::new(); unknowns.len()];
     let mut free: Vec<Basic> = Vec::new();
     for term in terms_of(expr) {

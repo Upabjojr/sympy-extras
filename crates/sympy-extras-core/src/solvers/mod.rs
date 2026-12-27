@@ -27,6 +27,7 @@ pub mod ode_cases;
 pub mod parametric;
 pub mod pde;
 pub mod qrecurr;
+pub mod holonomic_sequences;
 pub mod recurr;
 pub mod recurrence_systems;
 pub mod rootclassification;
