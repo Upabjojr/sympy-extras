@@ -66,6 +66,25 @@ remove public functions. Breaking changes are listed here when they happen.
   `x*y - 3*y**2 + 1`) give a transformation; a parabola with a linear term
   raises `ValueError` (was `ZeroDivisionError`) (BQ5).
 
+### Fixed (SymPy #32025, group R)
+
+- `rsolve_linear`, `rsolve_polynomial`, `rsolve_hypergeometric` and `rsolve`
+  accept floats: a float is the rational number it stores, the solution is
+  written back with floats (`y(n + 1) - y(n) - 0.5` gives `C0 + 0.5*n`; was
+  `None` or "the coefficients must be rational functions of n";
+  `docs/conventions.md`, "Floats in recurrences").
+- A polynomial right-hand side gets a polynomial particular solution at once
+  when there is one (with a parameter it took 544 s through harmonic sums);
+  the zeros of the leading coefficient at the first indices (a free first
+  value) are cases of their own (`docs/conventions.md`).
+- `rsolve` takes recurrences with Gaussian coefficients for linear (was
+  `None`); a right-hand side `n/(n*factorial(n) + factorial(n))` is
+  hypergeometric (was `None`); clearer errors for terms in `y` which cancel
+  and for initial values of another function or at a float.
+- Constant-coefficient recurrences with Cardano roots: the general solution
+  in a second (was two minutes and more), the initial-value problem in
+  about 20 s (`y(n + 3) - y(n + 1) - y(n)`).
+
 ### Fixed (open bugs, group H)
 
 - `Poly(f, *gens, extension=...)`: polynomials over an algebraic number field
