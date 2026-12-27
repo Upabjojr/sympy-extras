@@ -347,6 +347,10 @@ sympy_extras/
                              inverse Laplace transform (no native caller: nothing native inverts Laplace transforms)
                              (native: the native hyperexpand, gammasimp, powdenest, mellin and slater), PORTED FROM SYMPY
                              (meijerint, parts of transforms)
+        meijer_substitutions.py  integral_up_to, finite_integral, half_line_integral, substitutions,
+                             isolated_value_cases, sign_cases: meijerint_definite over (0, B) by the incomplete Mellin
+                             transform of one G-function, finite ranges and half lines split at the points, the changes of
+                             variable u = (x - x0)**2 + d, 1/(x - x1), exp(-k*x), the cases of the parameters (native)
         deltafunctions.py    deltaintegrate, change_mul, expand_diracdelta: antiderivatives of delta functions (native),
                              PORTED FROM SYMPY
         integral.py          Integral (node): the unevaluated indefinite or definite integral; is_unevaluated (native)

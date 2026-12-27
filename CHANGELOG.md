@@ -590,6 +590,31 @@ remove public functions. Breaking changes are listed here when they happen.
   expression merged and the conjuncts common to a disjunction taken out
   (see docs/conventions.md, "The conditions of the Meijer G theorems").
 
+### Meijer G, task ME
+
+- `meijerint_definite` over finite ranges and half lines (new module
+  `integrals.meijer_substitutions`): the integral over `(0, B)` of one
+  G-function by the incomplete Mellin transform, a G-function with one more
+  pair of parameters, under conditions of regularity on the segment
+  (`elliptic_k(x**2)*x` over `(0, 1)` is `1`, `elliptic_k(x)` is `2`; both
+  `None` before); finite ranges split at the points where the arguments
+  vanish (`exp(-x**2)` over `(-1, 2)`, `sqrt(1 - x**2)` over `(-1, 1)`,
+  `1/(1 + x**2)` over `(-1, 2)`); half lines `(c, oo)` by the inversion
+  `x = 1/u` (`elliptic_k(1/x**2)/x**3` over `(1, oo)`).
+- Arguments which are not monomials, by the substitutions `u = (x - x0)**2 +
+  d` (`sin(sqrt(x**2 + 1))/sqrt(x**2 + 1)` is `pi*besselj(0, 1)/2`,
+  `exp(-b*sqrt(x**2 + a**2))`), `u = 1/(x - x1)` (`exp(-a*x/(1 +
+  x))/(1 + x)**2`) and `u = exp(-k*x)` (`1/cosh(x)` over `(0, oo)` and the
+  real line, `exp(a*x - exp(x))` is `gamma(a)`, `x*exp(-x - exp(-x))` over
+  the real line is `EulerGamma`).
+- `meijerint_definite(..., cases=True)` (the default): the isolated values
+  of the parameters where the condition fails are integrated at the point,
+  `Eq` first (`sin(a*x)*cos(b*x)/x` at `a = b` is `pi/4`), and a real
+  parameter for whose one sign only the condition held gets the value at 0
+  and for the other sign (`sin(r*x)/x` is `Piecewise((0, Eq(r, 0)), (pi/2,
+  r > 0), (-pi/2, r < 0))`, before `(pi/2, Eq(Abs(arg(r)), 0))`); see
+  `docs/conventions.md`.
+
 ### Fixed (open bugs, group F)
 
 ### Diophantine and recurrences, task DB

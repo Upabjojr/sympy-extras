@@ -2955,7 +2955,8 @@ def _with_parameters(found: Optional[ConditionalExpr], back: dict[Symbol, Symbol
 
 
 # PORTED FROM SYMPY: sympy/integrals/meijerint.py:meijerint_definite
-def meijerint_definite(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike) -> Optional[ConditionalExpr]:
+def meijerint_definite(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
+                       cases: bool = True) -> Optional[ConditionalExpr]:
     """The integral of ``f`` over ``[a, b]`` by rewriting it as a product
     of two G-functions or as one: the value and its convergence
     condition, ``None`` when no theorem applies.
@@ -2963,12 +2964,28 @@ def meijerint_definite(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike) -> Opti
     The integral is brought to ``(0, oo)`` (by translations, reflections
     and Heaviside factors), the integrand written in several forms
     (:func:`_guess_expansion`), and each form rewritten as G-functions.
+    Not in SymPy (:mod:`.meijer_substitutions`): a finite range is split
+    at the points where the arguments vanish into ranges ``(0, d)``, where
+    one G-function has a closed integral (``elliptic_k(x**2)*x`` over
+    ``(0, 1)``, the singular point of ``K`` at the end); a half line
+    ``(c, oo)`` is also inverted, ``x = 1/u``; and arguments which are not
+    monomials are made monomials by the substitutions ``u = (x - x0)**2 +
+    d``, ``u = 1/(x - x1)`` and ``u = exp(-k*x)``.
+
+    With ``cases`` (not in SymPy) the isolated values of the parameters
+    where the condition fails or the value keeps a G-function of argument
+    1 are integrated at the point and come first, ``Eq(a, b)``, and a real
+    parameter for whose one sign only the condition holds gets the value
+    at 0 and on the other side (:func:`.meijer_substitutions.isolated_value_cases`,
+    :func:`.meijer_substitutions.sign_cases`; see ``docs/conventions.md``);
+    each case is kept when its integral is found within a tenth of the time
+    limit. ``cases=False`` gives the generic value with its condition.
 
     Examples
     ========
 
     >>> from sympy_extras.core import symbols, oo, Integer
-    >>> from sympy_extras.functions import exp, sinc
+    >>> from sympy_extras.functions import exp, sinc, sqrt, sin, cosh
     >>> from sympy_extras.integrals.meijerint import meijerint_definite
     >>> x = symbols('x')
     >>> meijerint_definite(exp(-x**2), x, -oo, oo)
@@ -2977,14 +2994,39 @@ def meijerint_definite(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike) -> Opti
     (pi, True)
     >>> meijerint_definite((x + 1)**3*exp(-x), x, Integer(0), oo)
     (16, True)
+    >>> meijerint_definite(exp(-x**2), x, Integer(-1), Integer(2))
+    (sqrt(pi)*erf(1)/2 + sqrt(pi)*erf(2)/2, True)
+    >>> meijerint_definite(sin(sqrt(x**2 + 1))/sqrt(x**2 + 1), x, Integer(0), oo)
+    (pi*besselj(0, 1)/2, True)
+    >>> meijerint_definite(1/cosh(x), x, Integer(0), oo)
+    (pi/2, True)
+    >>> r = symbols('r', real=True)
+    >>> meijerint_definite(sin(r*x)/x, x, Integer(0), oo)
+    (Piecewise((0, Eq(r, 0)), (pi/2, r > 0), (-pi/2, r < 0)), True)
     """
     e, lower, upper = to_expr(f), to_expr(a), to_expr(b)
+    found = _meijerint_definite(e, x, lower, upper, True)
+    if not cases or found is None or found[1] is true and not found[0].has(MeijerG):
+        return found
+    from .meijer_substitutions import isolated_value_cases, sign_cases
+
+    def integrate(rule: dict[Basic, Basic]) -> Optional[ConditionalExpr]:
+        return _meijerint_definite(_expr(e.subs(rule)), x, _expr(lower.subs(rule)), _expr(upper.subs(rule)), True)
+    parameters = sorted((s for s in e.free_symbols | lower.free_symbols | upper.free_symbols
+                         if isinstance(s, Symbol) and s != x), key=default_sort_key)
+    return sign_cases(isolated_value_cases(found, parameters, integrate), parameters, integrate)
+
+
+def _meijerint_definite(e: Expr, x: Symbol, lower: Expr, upper: Expr, substitute: bool) -> Optional[ConditionalExpr]:
+    """:func:`meijerint_definite`, with ``substitute`` the changes of
+    variable of :func:`.meijer_substitutions.substitutions` (made once)."""
+    from .meijer_substitutions import finite_integral, half_line_integral, substitutions
     if e.has(DiracDelta) or e.has(SingularityFunctionNode):
         return None
     flipped, back = _positive_parameters(e, x)
     if back:
         forward: dict[Basic, Basic] = {s: -t for t, s in back.items()}
-        found = meijerint_definite(flipped, x, lower.subs(forward), upper.subs(forward))
+        found = _meijerint_definite(flipped, x, _expr(lower.subs(forward)), _expr(upper.subs(forward)), substitute)
         return _with_parameters(found, back)
     e_, x_, a_, b_ = e, x, lower, upper
     # a dummy in case a bound has x
@@ -2994,8 +3036,18 @@ def meijerint_definite(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike) -> Opti
     if lower == upper:
         return ZERO, true
     results: list[ConditionalExpr] = []
+
+    def keep(res: Optional[ConditionalExpr]) -> Optional[ConditionalExpr]:
+        """``res`` when it has no G-function left (the answer), else
+        ``None``, ``res`` kept for the end."""
+        if res is None or _is_false(res[1]):
+            return None
+        if _has(res[0], MeijerG):
+            results.append(res)
+            return None
+        return res
     if isinstance(lower, NegativeInfinity) and not isinstance(upper, Infinity):
-        return meijerint_definite(e.subs(x, -x), x, -upper, -lower)
+        return _meijerint_definite(e.subs(x, -x), x, -upper, -lower, substitute)
     elif isinstance(lower, NegativeInfinity):
         # over (-oo, oo): split at a sensible point
         innermost = _find_splitting_points(e, x)
@@ -3005,7 +3057,9 @@ def meijerint_definite(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike) -> Opti
             res1 = _meijerint_definite_2(e.subs(x, x + c), x)
             if res1 is None:
                 continue
-            res2 = _meijerint_definite_2(e.subs(x, c - x), x)
+            # (not in SymPy: the same integral when f is even about c)
+            reflected = e.subs(x, c - x)
+            res2 = res1 if reflected == e.subs(x, c + x) else _meijerint_definite_2(reflected, x)
             if res2 is None:
                 continue
             cond = _condsimp(and_(res1[1], res2[1]))
@@ -3013,47 +3067,93 @@ def meijerint_definite(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike) -> Opti
                 continue
             return res1[0] + res2[0], cond
     elif isinstance(lower, Infinity):
-        return _minus(meijerint_definite(e, x, upper, oo))
+        return _minus(_meijerint_definite(e, x, upper, oo, substitute))
     elif lower == 0 and isinstance(upper, Infinity):
-        res = _meijerint_definite_2(e, x)
+        res = keep(_meijerint_definite_2(e, x))
         if res is not None:
-            if _has(res[0], MeijerG):
-                results.append(res)
-            else:
+            return res
+        # (not in SymPy) translations: (0, oo) is (c, oo) of f(x + c)
+        res = _heaviside_splits(e, x, lower, True, results)
+        if res is not None:
+            return res
+        res = keep(half_line_integral(e, x, lower, _find_splitting_points(e, x)))
+        if res is not None:
+            return res
+    elif isinstance(upper, Infinity):
+        res = _heaviside_splits(e, x, lower, False, results)
+        if res is not None:
+            return res
+        res = keep(_meijerint_definite_2(e.subs(x, x + lower), x))
+        if res is not None:
+            return res
+        if lower.is_extended_real:
+            # (not in SymPy) the inversion x = c + 1/u, and the sum over
+            # (c, oo) and (lower, c)
+            res = keep(half_line_integral(e, x, lower, _find_splitting_points(e, x)))
+            if res is not None:
                 return res
     else:
-        if isinstance(upper, Infinity):
-            for split in _find_splitting_points(e, x):
-                if ge(lower - split, 0) is true:
-                    res = _meijerint_definite_2(e.subs(x, x + split) * heaviside(x + split - lower), x)
-                    if res is not None:
-                        if _has(res[0], MeijerG):
-                            results.append(res)
-                        else:
-                            return res
-        e = e.subs(x, x + lower)
-        upper = upper - lower
-        lower = ZERO
-        if not isinstance(upper, Infinity):
-            phi = exp(I * arg_(upper))
-            upper = abs_(upper)
-            e = e.subs(x, phi * x)
-            e = e * heaviside(upper - x) * phi
-            upper = oo
-        res = _meijerint_definite_2(e, x)
-        if res is not None:
-            if _has(res[0], MeijerG):
-                results.append(res)
+        points = _find_splitting_points(e, x)
+        # SymPy's route: the translation by lower, a rotation onto the
+        # positive axis, a Heaviside factor (first when lower is a point
+        # where an argument vanishes: the arguments stay monomials)
+        shifted = e.subs(x, x + lower)
+        phi = exp(I * arg_(upper - lower))
+        routes = [lambda: _meijerint_definite_2(shifted.subs(x, phi * x) * heaviside(abs_(upper - lower) - x) * phi, x)]
+        if lower.is_extended_real and upper.is_extended_real and (upper - lower).is_extended_nonzero:
+            # (not in SymPy) pieces (0, d) at the points where the
+            # arguments vanish, with the integral of one G-function there
+            if (upper - lower).is_extended_negative:
+                routes.append(lambda: _minus(finite_integral(e, x, upper, lower, points)))
             else:
+                routes.append(lambda: finite_integral(e, x, lower, upper, points))
+            if lower not in points and lower != 0:
+                routes.reverse()
+        for route in routes:
+            res = keep(route())
+            if res is not None:
                 return res
     if e_.has(Sinh, Cosh, Tanh, Coth, Sech, Csch):
-        rv = meijerint_definite(_rewrite_hyperbolics_as_exp(e_), x_, a_, b_)
+        rv = _meijerint_definite(_rewrite_hyperbolics_as_exp(e_), x_, a_, b_, False)
         if rv is not None:
             value = factor_terms(rv[0])
             exponentials = sorted(value.atoms(Exp), key=default_sort_key)
             return collect(value, [_expr(a) for a in exponentials]), rv[1]
+    if substitute:
+        # (not in SymPy) changes of variable which make the arguments monomials
+        for _, pieces in substitutions(e_, x_, a_, b_):
+            total: Expr = ZERO
+            conditions: list[Boolean] = []
+            for piece in pieces:
+                found = _meijerint_definite(piece.integrand, piece.variable, piece.lower, piece.upper, False)
+                if found is None or _is_false(found[1]):
+                    break
+                total = total + found[0]
+                conditions.append(found[1])
+            else:
+                res = keep((total, _condsimp(and_(*conditions))))
+                if res is not None:
+                    return res
     if results:
         return _ordered_first(results)
+    return None
+
+
+def _heaviside_splits(e: Expr, x: Symbol, lower: Expr, skip_lower: bool,
+                      results: list[ConditionalExpr]) -> Optional[ConditionalExpr]:
+    """The integral of ``e`` over ``(lower, oo)`` as that of ``e(x + c)*
+    Heaviside(x + c - lower)`` over ``(0, oo)`` for the splitting points ``c
+    <= lower`` (but ``lower`` with ``skip_lower``): the first value without
+    a G-function; those with one are added to ``results``."""
+    for split in sorted(_find_splitting_points(e, x), key=default_sort_key):
+        if ge(lower - split, 0) is not true or (skip_lower and split == lower):
+            continue
+        res = _meijerint_definite_2(e.subs(x, x + split) * heaviside(x + split - lower), x)
+        if res is None or _is_false(res[1]):
+            continue
+        if not _has(res[0], MeijerG):
+            return res
+        results.append(res)
     return None
 
 
