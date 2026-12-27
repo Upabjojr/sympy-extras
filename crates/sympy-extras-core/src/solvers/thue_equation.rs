@@ -2151,3 +2151,23 @@ pub fn thue(form: &Basic, m: &Int, x: &Basic, y: &Basic, bound: i64) -> PolyResu
     }
     ThueEquation::new(&coefficients, m, bound)?.solve()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `K1 = 2*c6*exp(n*c3/c4)` overflowed a float for large regulators
+    /// (Mordell equations such as `y**2 = x**3 + 264` were refused); the
+    /// reduction takes `log(K1)` and gives the same bound as before where `K1`
+    /// is a float.
+    #[test]
+    fn lll_reduction_takes_the_logarithm_of_k1() {
+        let mp: Mp = Mp { prec: bits(60) };
+        let deltas: Vec<Real> = vec![mp.small(2).lnp(), mp.small(3).lnp()];
+        let delta0: Real = mp.small(5).lnp();
+        let bound = |log_k1: &Real| -> f64 { lll_reduce(&deltas, &delta0, 1e6, log_k1, 1.0, mp).unwrap().unwrap() };
+        let (few, many): (f64, f64) = (bound(&mp.small(10).lnp()), bound(&mp.small(1000)));
+        assert!((few - 22.6952977801029).abs() < 1e-9, "{}", few);
+        assert!((many - few - (1000.0 - 10f64.ln())).abs() < 1e-6, "{}", many);
+    }
+}
