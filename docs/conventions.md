@@ -432,6 +432,51 @@ as their cases would not be found.
 ...        {pascal(index, 0): 1, pascal(0, k): KroneckerDelta(k, 0)})
 binomial(n, k)
 
+### Holonomic sequences
+
+A `HolonomicSequence` (`solvers/holonomic_sequences.py`) is a recurrence
+`p_0(n)*a(n) + ... + p_r(n)*a(n + r) = 0` with polynomial coefficients
+holding for `n >= start`, as for `rsolve_linear`: the values before `start`
+are free, and so is `a(m + r)` when `p_r(m) = 0`. The representation keeps
+the least number of initial values which determine the sequence (the values
+up to the last such zero included); more values are checked against the
+recurrence and dropped, fewer raise `ValueError`. Closure operations return
+recurrences which hold from the larger of the two starts on, past the
+integer zeros of the leading coefficients, with a common factor of the
+coefficients removed where the terms allow it.
+
+The differential equation of the generating function is inhomogeneous by
+default, `sum Q_k(x)*f^(k)(x) = g(x)` with `g` a polynomial from the first
+terms (gfun's `rectodiffeq`); `homogeneous=True` gives `(g*D - g')` times it.
+
+A guessed recurrence (`guess_holonomic_sequence`) is a conjecture: it is
+found on the first terms and checked on the remaining ones (at least two,
+by default a fifth of them), and `None` is returned when it fails. Closure
+operations and `minimized` are proved (linear algebra over `QQ(n)`, the
+initial values checked), not guessed.
+
+The asymptotic estimate is written `C*factorial(n)**mu*rho**n*n**alpha`, not
+with `gamma(n)` or `n**(mu*n)*exp(-mu*n)`. `asymptotic_estimate` returns
+`None` unless the leading term is proved for the given sequence: for a
+recurrence of order one (where `C` is exact), or when the Newton polygon is
+one edge of integer slope with simple characteristic roots and a single real
+root of largest modulus, or a recurrence of order two with two such edges,
+and an exact cone certificate shows that the sequence has a nonzero
+component on the dominant solution; `C` is then known by its sign only.
+`formal_solutions` gives the leading terms of the formal solutions, with no
+claim about a particular sequence.
+
+```python
+>>> from fractions import Fraction
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.solvers.holonomic_sequences import HolonomicSequence
+>>> n = Symbol('n')
+>>> HolonomicSequence([[-4, -2], [1, 2]], [1]).asymptotic_estimate().as_expr(n)
+4**n/(sqrt(pi)*n**(3/2))
+>>> half = HolonomicSequence([[2], [-5], [2]], [1, Fraction(1, 2)])     # 2**(-n), not 2**n
+>>> print(half.asymptotic_estimate())
+None
+
 ```
 
 ### Sums over reversed ranges
