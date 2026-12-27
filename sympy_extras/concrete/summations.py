@@ -738,6 +738,10 @@ def eval_sum_symbolic(f: Expr, limits: Limits) -> Optional[Expr]:
         c1, c2, c3 = Wild('c1', exclude=[i]), Wild('c2', exclude=[i]), Wild('c3', exclude=[i])
         wexp = Wild('wexp')
         e = powsimp(f).match(c1**wexp)
+        if e is not None and c1 not in e:
+            # a summand equal to 1 matches with wexp = 0 and c1 left free
+            # (SymPy's subs leaves c1 and finds q = 1); it raised KeyError
+            e[c1] = ONE
         if e is not None and (_e(e[c1]).is_zero is True or _e(e[c1]).is_infinite is True):
             # zoo**k is 1 at k = 0 and zoo after: no geometric sum (it was 0)
             e = None
