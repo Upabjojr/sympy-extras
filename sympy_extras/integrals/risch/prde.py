@@ -682,22 +682,44 @@ def prde_cancel_liouvillian(b: TowerPoly, Q: list[TowerPoly], n: Degree, DE: Dif
     This implements the primitive and hyperexponential cancellation cases
     from the discussion in Section 7.1 of Bronstein's book (neither edition
     gives it as named pseudocode).
+
+    Given a derivation D on k[t] with Dt == a*t + b0 (a and b0 in k: a
+    primitive t has a == 0, a hyperexponential one b0 == 0, and the
+    ``other_linear`` case is a general linear monomial), an integer n, b in
+    k and q1, ..., qm in k[t], return h1, ..., hr in k[t] and a matrix A
+    with m + r columns and constant entries such that Dq + b*q ==
+    Sum(ci*qi) has a solution q in k[t] of degree at most n with c1, ...,
+    cm in Const(k) if and only if q == Sum(dj*hj) with d1, ..., dr in
+    Const(k) and A*(c1, ..., cm, d1, ..., dr) == 0.  The coefficient of
+    t**i of q solves a parametric Risch differential equation over k with
+    b + i*a, its right hand side corrected by the coefficients above (the
+    terms i*b0*q_i*t**(i - 1) of D(q_i*t**i)), from i == n down to 0: the
+    same descent for every linear monomial.  Dq + b*q has degree at most
+    deg(q), so the coefficients of Sum(ci*qi) above n must vanish, which the
+    last rows of A require.
     """
-    if DE.case not in ('primitive', 'exp'):
-        raise ValueError("case must be 'primitive' or 'exp', not %s." %
+    if DE.case not in ('primitive', 'exp', 'other_linear'):
+        raise ValueError("case must be 'primitive', 'exp' or 'other_linear', not %s." %
             DE.case)
 
     b = _in_t(b, DE)
     Q = [_in_t(q, DE) for q in Q]
     H: list[TowerPoly] = []
+    m0 = len(Q)
+    # The coefficients of Sum(ci*qi) above n (task 5: they used to be
+    # ignored, so that Dq + q == c1*t**2 with n == 1 over t == exp(x)
+    # was accepted with c1 == 1 and q == 0).
+    above = _all_coefficients_above(Q, finite(n) + 1, DE)
 
-    eta = _ZERO
-    if DE.case == 'exp':
-        # The coefficient of t**i satisfies the equation
-        # D(q_i) + (b + i*eta)*q_i == rhs_i over k, where eta == Dt/t.
-        # eta must be computed at the current level, before DecrementLevel
-        # is entered below.
-        eta = DE.d.quo(TowerPoly.monomial(DE.t, 1)).as_element()
+    # The coefficient of t**i satisfies the equation
+    # D(q_i) + (b + i*eta)*q_i == rhs_i over k, where eta == a is the
+    # coefficient of t in Dt (Dt/t for a hyperexponential t, 0 for a
+    # primitive one).  eta must be computed at the current level, before
+    # DecrementLevel is entered below.
+    eta = _in_t(DE.d, DE).nth(1)
+
+    if n < 0:
+        return ([], above if above.rows else zeros(1, m0))
 
     # Why use DecrementLevel? Below line answers that:
     # Assuming that we can solve such problems over 'k' (not k[t])
@@ -706,7 +728,7 @@ def prde_cancel_liouvillian(b: TowerPoly, Q: list[TowerPoly], n: Degree, DE: Dif
 
     M: FieldMatrix = eye(0)
     for i in range(finite(n), -1, -1):
-        if DE.case == 'exp':  # this re-checking can be avoided
+        if eta:  # this re-checking can be avoided
             with DecrementLevel(DE):
                 ba, bd = frac_in(b.as_element() + eta*i, DE.t)
         with DecrementLevel(DE):
@@ -740,7 +762,22 @@ def prde_cancel_liouvillian(b: TowerPoly, Q: list[TowerPoly], n: Degree, DE: Dif
         # to be Q + Fi taking its place
         Q = Q + Fi
 
+    if above.rows:
+        M = M.col_join(above.row_join(zeros(above.rows, M.cols - m0)))
     return (H, M)
+
+
+def _all_coefficients_above(Q: Sequence[TowerPoly], low: int, DE: DifferentialExtension) -> FieldMatrix:
+    """The constant system of ``Sum(ci*qi)`` having no term of degree
+    ``low`` or more: a matrix with ``len(Q)`` columns (and no rows when the
+    ``qi`` have degree below ``low``)."""
+    m = len(Q)
+    top = max((q.degree(DE.t) for q in Q if not q.is_zero), default=-1)
+    if top < low:
+        return zeros(0, m)
+    M = FieldMatrix.from_function(top - low + 1, m, lambda i, j: Q[j].nth(low + i))
+    A, _ = constant_system(M, zeros(M.rows, 1), DE)
+    return A
 
 
 def prde_cancel_tan(b0: TowerPoly, Q: list[TowerPoly], n: Degree, DE: DifferentialExtension
@@ -776,10 +813,17 @@ def prde_cancel_tan(b0: TowerPoly, Q: list[TowerPoly], n: Degree, DE: Differenti
     basis (their remainders cancel exactly on the constraint set, so
     dropping them is what makes the recursion's generators
     polynomial).
+
+    When sqrt(-1) is in k (``I`` in b0, the qi or the derivations of the
+    tower), the coupled system does not apply (it takes real and
+    imaginary parts by conjugation); t - sqrt(-1) is then a special
+    polynomial of degree one over k, and the projection at t == sqrt(-1)
+    (:func:`~.cancellation.prde_cancel_tan_projected`) answers instead.
     """
     # Delayed import, since cde imports this module at the module
     # level.
     from .cde import param_coupled_DE_system
+    from .cancellation import field_has_i, prde_cancel_tan_projected
 
     m = len(Q)
     if is_oo(n):
@@ -787,6 +831,8 @@ def prde_cancel_tan(b0: TowerPoly, Q: list[TowerPoly], n: Degree, DE: Differenti
             "prde_cancel_tan().")
     b0 = _in_t(b0, DE)
     Q = [_in_t(q, DE) for q in Q]
+    if n > 0 and field_has_i(DE, b0, *Q):
+        return prde_cancel_tan_projected(b0, Q, n, DE)
 
     if n < 0:
         # Only the trivial zero solution is possible: constrain
@@ -901,24 +947,37 @@ def param_poly_rischDE(a: TowerPoly, b: TowerPoly, q: list[TowerPoly], n: Degree
             return prde_no_cancel_b_equal(b, q, n, DE)
 
         else:
-            # Cancellation cases
-            if DE.case in ('primitive', 'exp'):
+            # Cancellation cases: the branches above leave b in k for a
+            # linear t (deg(Dt) <= 1), and deg(b) == deg(Dt) - 1 with
+            # -lc(b)/lc(Dt) == n (a positive integer) for a nonlinear t.
+            if DE.case in ('primitive', 'exp', 'other_linear'):
+                # other_linear (Dt == a*t + b0): the same descent (task 5)
                 return prde_cancel_liouvillian(b, q, n, DE)
             elif DE.case == 'tan':
-                # The cancellation case has b == b0 - n*eta*t with
-                # b0 in k, where n is the degree bound (Section 6.6);
-                # the pipeline reaches this branch in that shape via
-                # prde_no_cancel_b_equal()'s hand-off.
+                # The branches above leave a hypertangent t here only
+                # with deg(b) == 1 and -lc(b)/eta == n, a positive
+                # integer (_no_cancel_equal_applies()): b == b0 - n*eta*t
+                # with b0 == b.nth(0) in k is the general cancellation
+                # case, with sqrt(-1) in k or not (prde_cancel_tan()).
                 eta = DE.d.exquo(TowerPoly.from_list([1, 0, 1], DE.t)).as_element()
-                if not is_oo(n) and b.degree(DE.t) <= 1 and \
-                        (b.nth(1) + eta*n).is_zero:
-                    return prde_cancel_tan(TowerPoly.ground(b.nth(0), DE.t), q, n, DE)
-                raise NotImplementedError("The tangent cancellation case "
-                    "requires b == b0 - n*eta*t with b0 in k in "
-                    "param_poly_rischDE().")
+                if is_oo(n) or b.degree(DE.t) != 1 or not (b.nth(1) + eta*n).is_zero:
+                    raise RuntimeError("param_poly_rischDE() reached the "
+                        "tangent cancellation case with b != b0 - n*eta*t.")
+                return prde_cancel_tan(TowerPoly.ground(b.nth(0), DE.t), q, n, DE)
             else:
-                raise NotImplementedError("nonlinear cases have not yet "
-                    "been implemented")
+                # A nonlinear monomial: the projection at a constant root
+                # of Dt (task 5); Section 6.6 has the hypertangent case
+                # only.
+                from .cancellation import constant_roots, prde_cancel_special
+                roots = constant_roots(DE, b, *q)
+                if roots:
+                    return prde_cancel_special(b, q, n, DE, roots[0])
+                raise NotImplementedError("The cancellation case of a "
+                    "nonlinear monomial whose derivative has no constant "
+                    "root in the field (no special polynomial t - alpha "
+                    "with a constant alpha) is not implemented in "
+                    "param_poly_rischDE(): it asks for the solutions in k "
+                    "of a linear differential equation of higher order.")
 
     # else: deg(a) > 0
 

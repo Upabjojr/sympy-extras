@@ -430,6 +430,8 @@ sympy_extras/
             rde.py           the Risch differential equation, rischDE; degree bounds as integers, OO (native), PORTED FROM SYMPY
             prde.py          the parametric problems, limited_integrate, the structure theorems (native), PORTED FROM SYMPY
             cde.py           the coupled differential systems of the hypertangent cases (native), PORTED FROM SYMPY
+            cancellation.py  the cancellation cases beyond Bronstein's: the projection at a constant root of Dt (hypertangent
+                             with sqrt(-1) in the field, nonlinear monomials), general linear monomials (native)
             polymatrix.py    FieldMatrix: immutable matrices over the field of the tower, rref, nullspace (native)
             risch_sympy.py   the SymPy face: risch_integrate, risch_antiderivative, is_nonelementary, NonElementaryIntegral
                              (a SymPy Integral), rational_risch_de

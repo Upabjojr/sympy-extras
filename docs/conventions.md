@@ -37,6 +37,7 @@ function (see AGENTS.md).
 | [The series of an indefinite integral](#the-series-of-an-indefinite-integral) | the terms integrated, no constant at the point | the series of `doit()` |
 | [Antiderivatives off the real line](#antiderivatives-off-the-real-line) | right for complex `x`, or refused | a real variable |
 | [The derivative with respect to `f(x)`](#the-derivative-with-respect-to-a-function) | `f(x)` is independent | none |
+| [Which solution of a Risch differential equation](#which-solution-of-a-risch-differential-equation) | any one; `sqrt(-1)` in the field only when `I` is in the data | the parametric form for all of them |
 | [Sums of extended real numbers](#sums-of-extended-real-numbers) | `ask` leaves them open | none |
 | [Infinite and generic symbols](#infinite-and-generic-symbols) | a plain symbol is finite, `x - x` of an infinite one `nan` | declare the symbol |
 | [The logarithm of a product with `zoo`](#the-logarithm-of-a-product-with-zoo) | not finite, `0*log(zoo*b)` is `nan` | none |
@@ -617,6 +618,41 @@ and is refused.
 2*a*f(x)
 
 ```
+
+### Which solution of a Risch differential equation
+
+A Risch differential equation `Dy + f*y == g` has either no solution in the
+field or a whole line of them: two solutions differ by a solution of
+`Dy + f*y == 0` (in an antiderivative `y*theta`, by a constant of
+integration). `rischDE`, `solve_poly_rde` and the cancellation algorithms
+return one of them, not a canonical one. The cancellation cases solved
+through their parametric form (the hypertangent case with `sqrt(-1)` in the
+field, the linear monomials other than `exp` and `log`, the nonlinear
+monomials whose derivative has a constant root) take the first vector of
+the nullspace with a nonzero coefficient of `g`. `param_rischDE` gives all of
+them.
+
+`sqrt(-1)` is in the field exactly when `I` appears in the equation or in
+the derivations of the tower; then the constants are complex, and the
+constants `ci` of the parametric problems range over the complex numbers.
+Otherwise the constants are real, as Bronstein's hypertangent algorithms
+require.
+
+```python
+>>> from sympy_extras.core import I
+>>> from sympy_extras.integrals.risch.risch import DifferentialExtension, derivation
+>>> from sympy_extras.integrals.risch.rde import cancel_tan
+>>> from sympy_extras.integrals.risch.tower import TowerPoly
+>>> tan_t = Symbol('t')
+>>> tan_tower = DifferentialExtension.manual([TowerPoly.from_expr(1, x), TowerPoly.from_expr(tan_t**2 + 1, tan_t)])
+>>> rde_b, rde_q = TowerPoly.from_expr(I - tan_t, tan_t), TowerPoly.from_expr(I*tan_t + x, tan_t)
+>>> cancel_tan(TowerPoly.from_expr(I, tan_t), derivation(rde_q, tan_tower) + rde_b*rde_q, 1, tan_tower)
+TowerPoly(I*t/2 + x + 1/2, t)
+
+```
+
+Here `t = tan(x)`, and `I*t + x` solves the same equation: the difference is
+`(I*t + 1)/2`, a solution of `Dy + (I - t)*y == 0`.
 
 ## Logic and assumptions
 
