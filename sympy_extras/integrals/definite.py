@@ -134,7 +134,8 @@ from sympy_extras.core.coreerrors import PoleError
 from sympy_extras.core.evalf import numeric_value, to_float
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.exprtools import factor_terms
-from sympy_extras.core.function import (Application, DefinedFunction, count_ops, diff, expand, expand_func, expand_log,
+from sympy_extras.core.function import (AppliedUndef, Application, DefinedFunction, Derivative, Subs, count_ops, diff, expand,
+                                        expand_func, expand_log,
                                         expand_power_base, expand_trig)
 from sympy_extras.core.limits import Limit, limit
 from sympy_extras.core.logic import (And, Boolean, BooleanFalse, BooleanTrue, Not, Or, and_, false, not_, or_,
@@ -159,8 +160,9 @@ from sympy_extras.functions.elementary.trigonometric import (Asin, Atan, Cos, Co
                                                              sin, tan)
 from sympy_extras.functions.special.delta_functions import DiracDelta, Heaviside
 from sympy_extras.functions.special.elliptic_integrals import EllipticE, EllipticF, EllipticK, EllipticPi
+from sympy_extras.functions.special.error_functions import ChiNode, CiNode
 from sympy_extras.functions.special.gamma_functions import gamma
-from sympy_extras.functions.special.hyper import hyper
+from sympy_extras.functions.special.hyper import Hyper, hyper
 from sympy_extras.functions.special.polynomials import Hermite, Laguerre, OrthogonalPolynomial
 from sympy_extras.functions.special.zeta_functions import PolyLog, Zeta, lerchphi, stieltjes
 from sympy_extras.polys.cad.indexedroot import IndexedRoot, real_root
@@ -385,7 +387,22 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
     oo
     """
     x, a, b = limits[0], to_expr(limits[1]), to_expr(limits[2])
-    f_ = _finite_sums_written_out(to_expr(f), x)
+    f_ = _null_conditions_dropped(_finite_sums_written_out(to_expr(f), x), x)
+    f_ = _cosine_integrals_as_series(f_, x, to_expr(limits[1]), to_expr(limits[2]))
+    if isinstance(f_, Piecewise) and not a.has(x) and not b.has(x) \
+            and not any(isinstance(pair, ExprCondPair) and pair.cond.has(x) for pair in f_.args):
+        # cases on the parameters alone: the integral of each branch under its case (the y-integral of
+        # Piecewise((0, Eq(z, 0)), ((1 - cos(pi*y*z))/(y*z), True)), sympy/sympy#5741, was left unevaluated)
+        branches: list[tuple[Expr, Boolean]] = []
+        for pair in f_.args:
+            if not isinstance(pair, ExprCondPair):
+                return Integral(f_, x, a, b)
+            branches.append((definite_integral(pair.expr, (x, a, b), assumptions, conds, recognize, principal_value,
+                                               finite_part, numeric, digits, regularize, summability, special_values),
+                             pair.cond))
+        if all(is_unevaluated(value) for value, _ in branches):
+            return Integral(f_, x, a, b)
+        return piecewise(*branches)
     exact = _with_exact_floats(f_, x, a, b, lambda g, lower, upper: definite_integral(
         g, (x, lower, upper), assumptions, conds, recognize, principal_value, finite_part, numeric, digits,
         regularize, summability, special_values))
@@ -425,6 +442,12 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
         if enclosed is not None:
             return enclosed[0]
     if found is None or found.value.has(nan):
+        if plain and not assumptions:
+            abstract = _with_abstract_exponent(f_, x, a, b, lambda g, statements: definite_integral(
+                g, (x, a, b), statements, conds, recognize, principal_value, finite_part, numeric, digits,
+                regularize, summability, special_values))
+            if abstract is not None:
+                return abstract
         return Integral(f_, x, a, b)
     # the last step, checked like the ones before it: the simplification
     # is kept unless it is found to change the value (case by case for
@@ -585,6 +608,109 @@ def _finite_sums_written_out(f: Expr, x: Symbol) -> Expr:
             if found is not None:
                 rule[node] = found
     return as_expr(f.xreplace(rule)) if rule else f
+
+
+def _null_conditions_dropped(f: Expr, x: Symbol) -> Expr:
+    """``f`` with the equations ``Eq(p, q)`` in the conditions of its
+    ``Piecewise``, ``p - q`` a polynomial of positive degree in ``x``,
+    false (and ``Ne`` true): they hold at finitely many points of the
+    range, a set of measure zero (``Piecewise((0, Eq(y, 0) | Eq(z, 0)),
+    ((1 - cos(pi*y*z))/(y*z), True))``, the inner integral of
+    sympy/sympy#5741, came back unevaluated in ``y``). Not with a
+    ``DiracDelta``, whose value at those points matters."""
+    if not f.has(Piecewise) or f.has(DiracDelta):
+        return f
+    rule: dict[Basic, Basic] = {}
+    for node in f.atoms(Piecewise):
+        if not isinstance(node, Piecewise):
+            continue
+        for pair in node.args:
+            if not isinstance(pair, ExprCondPair):
+                continue
+            for relation in pair.cond.atoms(Eq, Ne):
+                if not isinstance(relation, (Eq, Ne)):
+                    continue
+                difference = expand(relation.lhs - relation.rhs)
+                if difference.has(x) and difference.is_polynomial(x):
+                    rule[relation] = false if isinstance(relation, Eq) else true
+    return as_expr(f._xreplace_evaluated(rule)) if rule else f
+
+
+def _cosine_integrals_as_series(f: Expr, x: Symbol, a: Expr, b: Expr) -> Expr:
+    """``f`` with ``Ci(u)`` written ``EulerGamma + log(u) - Cin(u)`` and
+    ``Chi(u)`` written ``EulerGamma + log(u) + Cinh(u)`` (principal
+    logarithms, both identities hold on the whole plane), the entire
+    functions ``Cin(u) = u**2/4*hyper((1, 1), (3/2, 2, 2), -u**2/4)`` and
+    ``Cinh(u)`` (the same at ``u**2/4``) as series, when the logarithms of
+    ``x`` then cancel and the range is finite: the integrand is a
+    hypergeometric series which integrates term by term (``(EulerGamma +
+    log(pi**2*z) - Ci(pi**2*z))/z`` over ``(0, pi)``, the last integral of
+    sympy/sympy#5741, was left unevaluated); ``f`` itself otherwise."""
+    if a.has(oo, -oo) or b.has(oo, -oo) or not any(
+            isinstance(node, (CiNode, ChiNode)) and node.has(x) for node in preorder_traversal(f)):
+        return f
+    rule: dict[Basic, Basic] = {}
+    for node in preorder_traversal(f):
+        if isinstance(node, (CiNode, ChiNode)) and node.has(x):
+            u = as_expr(node.args[0])
+            sign = -1 if isinstance(node, CiNode) else 1
+            rule[node] = EulerGamma + log(u) + sign * u**2 / 4 * hyper([1, 1], [Rational(3, 2), 2, 2], sign * u**2 / 4)
+    rewritten = expand(expand_log(as_expr(f.xreplace(rule))))
+    if any(isinstance(node, Log) and node.has(x) for node in preorder_traversal(rewritten)):
+        return f
+    return rewritten
+
+
+def _atoms_outside_integrals(e: Basic, *types: type[Basic]) -> set[Basic]:
+    """The nodes of ``e`` of the ``types`` which are not inside an
+    unevaluated ``Integral``: the kinks of an integrand in the inner
+    variable of such an integral are no kinks in the outer one (the
+    Heaviside(z - x) of the inner integral in x made the integral over z
+    of the second step of sympy/sympy#6427 a case on the bound x)."""
+    found: set[Basic] = set()
+    stack: list[Basic] = [e]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, Integral):
+            continue
+        if isinstance(node, types):
+            found.add(node)
+        stack.extend(node.args)
+    return found
+
+
+def _with_abstract_exponent(f: Expr, x: Symbol, a: Expr, b: Expr,
+                            integral: Callable[[Expr, Assumptions], Expr]) -> Optional[Expr]:
+    """``K*exp(A*x**2 + B*x + C)`` (``K`` free of ``x``) with compound
+    coefficients ``A``, ``B`` of the parameters: the integral of
+    ``exp(alpha*x**2 + beta*x)`` with new symbols, its cases included,
+    and ``A``, ``B`` put back. The integral is an identity in ``alpha``
+    and ``beta``, so it holds at every value of the parameters, and its
+    cases become cases of the parameters (``Eq(alpha, 0)`` is ``Eq(2*c*d,
+    0)``). ``exp(-2*c*d*x*(1 - x) - 2*c*x)`` over ``(0, p)``,
+    sympy/sympy#6524, was left unevaluated: the methods took the
+    products of the parameters for unknown signs. ``None`` when ``f`` is
+    not of that form or the coefficients are plain symbols already."""
+    constant, dependent = f.as_independent(x, as_Add=False)
+    if not isinstance(dependent, Exp) or a.has(x) or b.has(x):
+        return None
+    exponent = expand(as_expr(dependent.args[0]))
+    if not exponent.is_polynomial(x):
+        return None
+    try:
+        coefficients = Poly(exponent, x).all_coeffs()
+    except BasePolynomialError:
+        return None
+    if len(coefficients) != 3:
+        return None
+    A, B, C = coefficients
+    if all(isinstance(e, (Symbol, Integer, Rational)) for e in (A, B)) or not (A.free_symbols | B.free_symbols):
+        return None
+    alpha, beta = Dummy('alpha'), Dummy('beta')
+    value = integral(exp(alpha * x**2 + beta * x), None)
+    if is_unevaluated(value):
+        return None
+    return constant * exp(C) * as_expr(value._xreplace_evaluated({alpha: A, beta: B}))
 
 
 def _with_exact_floats(f: Expr, x: Symbol, a: Expr, b: Expr,
@@ -948,6 +1074,48 @@ def _checked_limit(value: Expr, point: Point, g: Expr, x: Symbol, a: Expr, b: Ex
     return None
 
 
+def _smooth_in(e: Expr, x: Symbol) -> bool:
+    """Whether ``e`` is built from ``x``, terms free of ``x``, sums,
+    products, powers with a nonnegative integer exponent and undefined
+    functions (with their derivatives and substitutions) of such
+    arguments: an entire function of ``x``, the undefined functions being
+    taken as smooth (``docs/conventions.md``)."""
+    if not e.has(x) or e == x:
+        return True
+    if isinstance(e, (Add, Mul)):
+        return all(_smooth_in(as_expr(t), x) for t in e.args)
+    if isinstance(e, Pow):
+        return isinstance(e.exp, Integer) and e.exp.p >= 0 and _smooth_in(e.base, x)
+    if isinstance(e, AppliedUndef):
+        return all(_smooth_in(as_expr(t), x) for t in e.args)
+    if isinstance(e, Derivative):
+        return not e.has_symbolic_order and _smooth_in(e.expr, x)
+    if isinstance(e, Subs):
+        return (not any(s == x for s in e.variables) and _smooth_in(e.expr, x)
+                and all(_smooth_in(u, x) for u in e.point))
+    return False
+
+
+def _of_undefined_functions(f: Expr, x: Symbol, a: Expr, b: Expr,
+                            assumptions: Assumptions) -> Optional[ConditionalValue]:
+    """``F(b) - F(a)`` for an integrand with undefined functions of ``x``
+    whose antiderivative ``F`` is smooth in the sense of
+    :func:`_smooth_in` and finite ends (the fundamental theorem of
+    calculus: ``Integral(f(t).diff(t), (t, 0, x))`` is ``f(x) - f(0)``,
+    sympy/sympy#6407); ``None`` otherwise. The undefined functions are
+    taken as smooth, as SymPy does (``docs/conventions.md``)."""
+    if not f.has(x) or not any(isinstance(node, AppliedUndef) for node in preorder_traversal(f)):
+        return None
+    if a.has(oo, -oo, zoo, nan) or b.has(oo, -oo, zoo, nan) or not _smooth_in(f, x):
+        return None
+    from .indefinite import verified_antiderivative
+    found = verified_antiderivative(f, x, assumptions)
+    if found is None or not _smooth_in(found[0], x):
+        return None
+    F = found[0]
+    return ConditionalValue(as_expr(F.subs(x, b)) - as_expr(F.subs(x, a)))
+
+
 def conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr,
                          assumptions: Assumptions = None,
                          principal_value: bool = False,
@@ -981,6 +1149,9 @@ def conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr,
     assumptions = _listed_assumptions(assumptions)
     f, a, b = _with_equalities(to_expr(f), to_expr(a), to_expr(b), x, assumptions)
     if not (principal_value or finite_part or regularize):
+        smooth = _of_undefined_functions(f, x, a, b, assumptions)
+        if smooth is not None:
+            return smooth
         rooted = _by_the_real_root(f, x, a, b, assumptions, open_cells, settled)
         if rooted is not None:
             return rooted
@@ -5770,7 +5941,30 @@ def _numeric_function(e: Expr, x: Symbol) -> _Numeric:
         return _numeric_integral(parts[0], parts[1], parts[2], parts[3], x)
     if isinstance(e, DefinedFunction):
         return _function(e, [_numeric_function(as_expr(a), x) for a in e.args])
+    if isinstance(e, Hyper) and not any(p.has(x) for p in e.ap + e.bq):
+        # (the generalised hypergeometric series of an antiderivative found term by term, sympy/sympy#5741)
+        return _hypergeometric_function(e, _numeric_function(e.argument, x))
     raise ValueError("%s has no numerical rule" % (e,))
+
+
+def _hypergeometric_function(e: Hyper, argument: _Numeric) -> _Numeric:
+    """``hyper(ap, bq, u)`` by mpmath's ``hyper`` with the numerical
+    parameters; ``ValueError`` for a parameter without a numerical
+    value."""
+    upper: list[mpmath.mpc] = []
+    lower: list[mpmath.mpc] = []
+    for parameters, values in ((e.ap, upper), (e.bq, lower)):
+        for parameter in parameters:
+            value = numeric_value(parameter, mpmath.mp.prec)
+            if value is None:
+                raise ValueError("%s has no numerical value" % (parameter,))
+            values.append(mpmath.mpc(value))
+    if len(upper) > len(lower) + 1:
+        raise ValueError("%s is a divergent series" % (e,))
+
+    def evaluate(z: mpmath.mpc) -> mpmath.mpc:
+        return mpmath.mpc(mpmath.hyper(upper, lower, argument(z)))
+    return evaluate
 
 
 def _mpf(e: Expr) -> Optional[mpmath.mpf]:
@@ -7145,12 +7339,12 @@ class _Integrator:
         ``Heaviside``, ``Max``, ``Min`` or ``Piecewise`` in ``f`` changes,
         placed (:meth:`_place`); ``None`` when a zero cannot be found."""
         arguments: list[Expr] = []
-        for node in f.atoms(Abs, Sign, Heaviside):
+        for node in _atoms_outside_integrals(f, Abs, Sign, Heaviside):
             arguments.append(as_expr(node.args[0]))
-        for node in f.atoms(Max, Min):
+        for node in _atoms_outside_integrals(f, Max, Min):
             if len(node.args) == 2:
                 arguments.append(as_expr(node.args[0]) - as_expr(node.args[1]))
-        for node in f.atoms(Piecewise):
+        for node in _atoms_outside_integrals(f, Piecewise):
             if not isinstance(node, Piecewise):
                 continue
             for _, condition in _pairs(node):
@@ -7227,7 +7421,7 @@ class _Integrator:
             rewritten = self._signed(node, constant, factors, sign_of, unplaced, full)
             if rewritten is not None:
                 result = _replaced(result, node, rewritten)
-        for kink in sorted(result.atoms(Abs, Sign, Heaviside), key=str):
+        for kink in sorted(_atoms_outside_integrals(result, Abs, Sign, Heaviside), key=str):
             u = as_expr(kink.args[0])
             if not u.has(x):
                 continue
@@ -7240,7 +7434,7 @@ class _Integrator:
                 result = _replaced(result, as_expr(kink), Integer(s))
             else:
                 result = _replaced(result, as_expr(kink), S.One if s > 0 else S.Zero)
-        for extremum in sorted(result.atoms(Max, Min), key=str):
+        for extremum in sorted(_atoms_outside_integrals(result, Max, Min), key=str):
             if not extremum.has(x) or len(extremum.args) != 2:
                 continue
             u, v = as_expr(extremum.args[0]), as_expr(extremum.args[1])
@@ -7249,7 +7443,7 @@ class _Integrator:
                 return None
             larger, smaller = (u, v) if s > 0 else (v, u)
             result = _replaced(result, as_expr(extremum), larger if isinstance(extremum, Max) else smaller)
-        for branches in result.atoms(Piecewise):
+        for branches in _atoms_outside_integrals(result, Piecewise):
             if not isinstance(branches, Piecewise) or not branches.has(x):
                 continue
             chosen: Optional[Expr] = None

@@ -239,6 +239,15 @@ def eval_sum(f: Expr, limits: Limits, special_values: bool = True) -> Optional[E
             return ZERO
         reversed_sum = eval_sum(f, (i, b + ONE, a - ONE), special_values)
         return None if reversed_sum is None else -reversed_sum
+    if not isinstance(f, Piecewise) and f.has(Piecewise):
+        # a factor with cases which the index does not decide (exp(-i*l1)*Piecewise((i + 1, Eq(exp(-l2), 1)), ...),
+        # the inner sum of sympy/sympy#5953): the cases outside
+        from sympy_extras.functions.elementary.piecewise import piecewise_fold
+        if not any(isinstance(node, Piecewise) and any(i in pair.cond.free_symbols for pair in node.args)
+                   for node in f.atoms(Piecewise)):
+            folded = piecewise_fold(f)
+            if isinstance(folded, Piecewise):
+                f = folded
     if isinstance(f, Piecewise):
         if not any(i in pair.cond.free_symbols for pair in f.args):
             newargs: list[tuple[Expr, Boolean]] = []
@@ -290,9 +299,80 @@ def eval_sum(f: Expr, limits: Limits, special_values: bool = True) -> Optional[E
         value = _without_undefined_branches(with_cases_at_the_ends(value, f, i, a, b), f, (i, a, b))
         # (a pole in the range whatever the parameters: not evaluated)
         return None if value == sum_(f, (i, a, b)) else value
+    powers = _exponentials_as_powers(f, i)
+    if powers is not None:
+        found = eval_sum(powers[0], limits, special_values)
+        if found is not None:
+            return _e(found.xreplace(powers[1]))
     if definite:
         return eval_sum_direct(f, (i, a, b))
     return None
+
+
+def _exponentials_as_powers(f: Expr, i: Symbol) -> Optional[tuple[Expr, dict[Basic, Basic]]]:
+    """``f`` with its exponentials of the index written as powers of new
+    symbols, with the substitution back: in each term the exponentials
+    multiply to ``exp(c*i + d)``, which is ``exp(d)*X**i`` with ``X`` a
+    symbol for ``exp(c)`` (``exp(u)**(i + 1)`` is ``exp(u*(i + 1))``, the
+    index being an integer); the methods find the sums of the powers and
+    not those of the exponentials (sympy/sympy#5953: ``exp(-l1*i -
+    l2*j)`` summed over ``j <= i`` and ``i``). ``None`` when ``f`` has no
+    such exponential or one whose exponent is not linear in ``i``."""
+    from sympy_extras.core.function import diff, expand
+    from sympy_extras.functions.elementary.exponential import Exp, exp
+    if not any(isinstance(node, Exp) and node.has(i) for node in f.atoms(Exp)) and not any(
+            isinstance(node, Pow) and isinstance(node.base, Exp) and node.exp.has(i) for node in f.atoms(Pow)):
+        return None
+    rule: dict[Basic, Basic] = {}
+    for node in f.atoms(Pow):
+        if isinstance(node, Pow) and isinstance(node.base, Exp) and node.exp.has(i):
+            # (an integer exponent p*i + q, the index being an integer)
+            step = diff(node.exp, i)
+            if not isinstance(step, Integer) or not isinstance(expand(node.exp - step * i), Integer):
+                return None
+            rule[node] = exp(_e(node.base.args[0]) * node.exp)
+    g = _e(f.xreplace(rule)) if rule else f
+    # each exponential exp(c*i + d) as exp(d)*Y**i, a symbol Y for each c
+    slopes: dict[Dummy, Expr] = {}
+    rule = {}
+    for node in g.atoms(Exp):
+        if not isinstance(node, Exp) or not node.has(i):
+            continue
+        exponent = expand(_e(node.args[0]))
+        c = diff(exponent, i)
+        if c.has(i) or c == ZERO:
+            return None
+        Y = next((Y for Y, known in slopes.items() if known == c), None)
+        if Y is None:
+            Y = Dummy('Y')
+            slopes[Y] = c
+        rule[node] = exp(expand(exponent - c * i)) * Y**i
+    g = _e(g.xreplace(rule))
+    if g.has(Exp) and any(isinstance(node, Exp) and node.has(i) for node in g.atoms(Exp)):
+        return None
+    # the powers of the symbols in a term as one power: Y1**i*Y2**i is X**i with X for exp(c1 + c2)
+    symbols: dict[Expr, Dummy] = {}
+    terms: list[Expr] = []
+    for term in Add.make_args(expand(g)):
+        slope: Expr = ZERO
+        others: list[Expr] = []
+        for factor in Mul.make_args(term):
+            if isinstance(factor, Pow) and isinstance(factor.base, Dummy) and factor.base in slopes and factor.exp == i:
+                slope = slope + slopes[factor.base]
+            else:
+                others.append(factor)
+        if any(Y in factor.free_symbols for factor in others for Y in slopes):
+            return None
+        if slope == ZERO:
+            terms.append(mul(*others))
+            continue
+        slope = expand(slope)
+        if slope not in symbols:
+            symbols[slope] = Dummy('X', nonzero=True)
+        terms.append(mul(*others) * symbols[slope]**i)
+    if not symbols:
+        return None
+    return add(*terms), {X: exp(c) for c, X in symbols.items()}
 
 
 #: the longest support of a summand summed term by term by :func:`_finite_support_sum`
