@@ -184,3 +184,14 @@ def test_algebraic_coefficients_keep_their_number_field() -> None:
     assert isinstance(cubic, dict) and sum(cubic.values()) == 3
     for root in cubic:
         assert abs(value(root**3 - pi*root + 1, {})) < 1e-25
+
+
+def test_preprocess_roots_over_ex() -> None:
+    # (RootSum's transform of 16*a**(3/2)*t**4 - 4*a*t**2 + sqrt(a), whose
+    # Poly is over EX now, read its rational representation: ratint of
+    # (2*sqrt(a) - x**2)/(-sqrt(a)*x**2 + a + x**4), issue 26502)
+    from sympy_extras.polys.polyroots import preprocess_roots
+    a = Symbol('a', positive=True)
+    p = Poly(16*a**Rational(3, 2)*y**4 - 4*a*y**2 + sqrt(a), y)
+    assert p.domain == 'EX'
+    assert preprocess_roots(p) == (1, p)

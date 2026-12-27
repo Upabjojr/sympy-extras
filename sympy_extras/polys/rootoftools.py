@@ -225,7 +225,8 @@ def _transformed(f: Expr, t: Symbol) -> tuple[Expr, _Polynomial]:
         native = Poly(generic, t)
     except _FAILURES:
         return _ONE, _Polynomial(None, polynomial_coefficients(numerator, t), t)
-    if native.gens != (t,):
+    if native.gens != (t,) or native.is_ex:
+        # (over EX: the polynomial as SymPy keeps it, its roots not scaled)
         return _ONE, _Polynomial(None, polynomial_coefficients(numerator, t), t)
     coeff, poly = preprocess_roots(native)
     p = _Polynomial(poly, [c for c in poly.all_coeffs()], t, back)

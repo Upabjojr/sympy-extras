@@ -367,6 +367,9 @@ def preprocess_roots(f: Poly) -> tuple[Expr, Poly]:
     ``g`` (denominators and content removed, a common power of a parameter
     and an integer basis taken out)."""
     coeff: Expr = Integer(1)
+    if f.is_ex:
+        # (no content nor integer basis over EX: the polynomial itself)
+        return coeff, f
     x = f.gen
     expr = _cleared_primitive(f)
     poly = Poly(expr, x)
