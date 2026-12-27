@@ -12,8 +12,8 @@
 //!          /(prod(gamma(1 - b_j + s), j > m)*prod(gamma(a_j - s), j > n)),
 //! ```
 //!
-//! and its expansions are sums of residues: at 0 those of the poles `s0 = b_j
-//! + k` (`j <= m`) on the right of the contour, `G(z) = -sum(Res(Phi(s)*z**s,
+//! and its expansions are sums of residues: at 0 those of the poles
+//! `s0 = b_j + k` (`j <= m`) on the right of the contour, `G(z) = -sum(Res(Phi(s)*z**s,
 //! s0))`, at infinity those of the poles `s0 = a_j - 1 - k` (`j <= n`) on its
 //! left, `G(z) = sum(Res(Phi(s)*z**s, s0))` ([Luke] 5.2, 5.7, [DLMF] 16.17.2,
 //! 16.17.3). A pole of the order `r` gives `z**s0` times a polynomial of the

@@ -21,8 +21,8 @@
 //! which does not depend on the branch of `z**(1/k)` (another branch permutes
 //! the terms). `F = hyper(alphas + [1], betas, w)` is expanded by `hyperexpand`;
 //! the sum is the expansion when every term is closed. Examples are `0F2(; 1/3,
-//! 2/3; z)`, a sum of three exponentials of `3*z**(1/3)`, and `3F2(a, a + 1/3, a
-//! + 2/3; 1/3, 2/3; z)`, the mean of `(1 - omega**j*z**(1/3))**(-3*a)` (Prudnikov,
+//! 2/3; z)`, a sum of three exponentials of `3*z**(1/3)`, and
+//! `3F2(a, a + 1/3, a + 2/3; 1/3, 2/3; z)`, the mean of `(1 - omega**j*z**(1/3))**(-3*a)` (Prudnikov,
 //! Brychkov and Marichev's reductions 7.2.3.1 and 7.2.3.2, Luke's
 //! 'decomposition' of a series with periodic coefficients).
 //!
@@ -221,7 +221,7 @@ mod tests {
         let m: Multisection = multisection(&function(&[], &[q(1, 3), q(2, 3)])).unwrap().unwrap();
         let one: Basic = Basic::one();
         assert_eq!((m.k, m.scale.to_string().as_str()), (3, "3"));
-        assert_eq!(m.function, function(&[one.clone()], &[one.clone()]));
+        assert_eq!(m.function, function(std::slice::from_ref(&one), std::slice::from_ref(&one)));
         let a: Basic = crate::core::symbol::Symbol::new("a", &[]).0;
         let shifted = |p: i64| (ex(&a) + q(p, 3)).get().unwrap();
         let m: Multisection = multisection(&function(&[a.clone(), shifted(1), shifted(2)], &[q(1, 3), q(2, 3)]))

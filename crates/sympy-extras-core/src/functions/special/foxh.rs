@@ -54,6 +54,8 @@
 //!   *Mittag-Leffler Functions, Related Topics and Applications*, Springer,
 //!   2014.
 
+#![allow(clippy::mutable_key_type)]
+
 use std::collections::HashMap;
 
 use crate::core::assumptions::Predicate;

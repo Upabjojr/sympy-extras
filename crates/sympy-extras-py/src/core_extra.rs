@@ -188,6 +188,168 @@ fn pairs<'py>(py: Python<'py>, items: &[(Basic, Basic)]) -> PyResult<Obj<'py>> {
     Ok(PyList::new(py, out)?.into_any())
 }
 
+/// `e`, or `None`.
+fn optional_node<'py>(py: Python<'py>, e: Option<&Basic>) -> PyResult<Obj<'py>> {
+    match e {
+        Some(e) => to_python(py, e),
+        None => Ok(py.None().into_bound(py)),
+    }
+}
+
+/// The calls `mb`, `foxh_node`, `foxh_method`: the functions of `functions.special` related to the Meijer
+/// G-function and the Fox H-function; `None` for another name.
+fn special_call<'py>(py: Python<'py>, name: &str, args: &[Obj<'py>]) -> PyResult<Option<Obj<'py>>> {
+    use rc::basic::Function as F;
+    use sympy_extras_core::functions::special::{foxh, mb_common, parabolic_cylinder};
+    let op: String = match (name, args.first()) {
+        ("mb" | "foxh_node" | "foxh_method", Some(op)) => op.extract()?,
+        _ => return Ok(None),
+    };
+    let nodes = || -> PyResult<Vec<Basic>> { args[1..].iter().map(from_python).collect() };
+    if name == "foxh_node" {
+        // the evaluating function with the four lists of pairs and the argument
+        let list = |i: usize| -> PyResult<Vec<foxh::HPair>> {
+            args[i]
+                .try_iter()?
+                .map(|pair| {
+                    let (a, scale): (Obj<'py>, Obj<'py>) = pair?.extract()?;
+                    Ok((from_python(&a)?, from_python(&scale)?))
+                })
+                .collect()
+        };
+        if args.len() != 6 {
+            return Err(PyTypeError::new_err("foxh_node: four lists and an argument"));
+        }
+        let lists: foxh::HLists = [list(1)?, list(2)?, list(3)?, list(4)?];
+        let found: Basic = foxh::foxh(&lists, &from_python(&args[5])?).map_err(err)?;
+        return to_python(py, &found).map(Some);
+    }
+    let a: Vec<Basic> = nodes()?;
+    let least: usize = if name == "foxh_method" { 1 } else { 2 };
+    if a.len() < least {
+        return Err(PyTypeError::new_err("wrong number of arguments"));
+    }
+    let found: Option<Basic> = match (name, op.as_str()) {
+        ("foxh_method", "a_star") => Some(foxh::a_star(&a[0]).map_err(err)?),
+        ("foxh_method", "Delta") => Some(foxh::delta(&a[0]).map_err(err)?),
+        ("foxh_method", "mu") => Some(foxh::mu(&a[0]).map_err(err)?),
+        ("foxh_method", "radius") => Some(foxh::radius(&a[0]).map_err(err)?),
+        ("foxh_method", "as_meijerg") => foxh::as_meijerg(&a[0]).map_err(err)?,
+        ("foxh_method", "as_wright") => foxh::as_wright(&a[0]).map_err(err)?,
+        ("foxh_method", "to_foxh") => Some(foxh::to_foxh(&a[0]).map_err(err)?),
+        ("foxh_method", "wright_phi_as_foxh") => foxh::wright_phi_as_foxh(&a[0]).map_err(err)?,
+        ("foxh_method", "mittag_leffler_as_foxh") => foxh::mittag_leffler_as_foxh(&a[0]).map_err(err)?,
+        ("mb", "wright_phi") if a.len() == 3 => Some(foxh::wright_phi(&a[0], &a[1], &a[2]).map_err(err)?),
+        ("mb", "mittag_leffler") if a.len() == 3 => Some(foxh::mittag_leffler(&a[0], &a[1], &a[2]).map_err(err)?),
+        ("mb", "pcfu") if a.len() == 2 => Some(parabolic_cylinder::pcfu(&a[0], &a[1]).map_err(err)?),
+        ("mb", function) => {
+            let f: F = match function {
+                "struveh" => F::StruveH,
+                "struvel" => F::StruveL,
+                "angerj" => F::AngerJ,
+                "webere" => F::WeberE,
+                "lommels1" => F::LommelS1,
+                "lommels2" => F::LommelS2,
+                "ber" => F::KelvinBer,
+                "bei" => F::KelvinBei,
+                "ker" => F::KelvinKer,
+                "kei" => F::KelvinKei,
+                "whitm" => F::WhittakerM,
+                "whitw" => F::WhittakerW,
+                "pcfd" => F::ParabolicCylinderD,
+                "pcfv" => F::ParabolicCylinderV,
+                other => return Err(PyTypeError::new_err(format!("unknown function {}", other))),
+            };
+            Some(mb_common::mb_function(f, &a).map_err(err)?)
+        }
+        (_, other) => return Err(PyTypeError::new_err(format!("unknown method {}", other))),
+    };
+    optional_node(py, found.as_ref()).map(Some)
+}
+
+/// The calls `special_value`, `summation_theorems`, `multisection`, `multisection_expansion`, `second_kind_2f1`:
+/// the modules of `simplify` behind `hyperexpand`; `None` for another name.
+fn summation_call<'py>(py: Python<'py>, name: &str, args: &[Obj<'py>]) -> PyResult<Option<Obj<'py>>> {
+    use sympy_extras_core::simplify::{hyperexpand::HyperFunction, hypersum, meijerlog, multisection};
+    let nodes = |i: usize| -> PyResult<Vec<Basic>> {
+        args.get(i)
+            .ok_or_else(|| PyTypeError::new_err("wrong number of arguments"))?
+            .try_iter()?
+            .map(|a| from_python(&a?))
+            .collect()
+    };
+    let last = || -> PyResult<Basic> {
+        args.last()
+            .map_or_else(|| Err(PyTypeError::new_err("wrong number of arguments")), from_python)
+    };
+    let found: Option<Basic> = match name {
+        "special_value" => hypersum::special_value(&nodes(0)?, &nodes(1)?, &last()?).map_err(err)?,
+        "summation_theorems" => {
+            let theorems = hypersum::summation_theorems().map_err(err)?;
+            let names: Vec<&str> = theorems.iter().map(|t| t.name).collect();
+            return Ok(Some(PyList::new(py, names)?.into_any()));
+        }
+        "multisection" => {
+            let function: HyperFunction = HyperFunction::new(&nodes(0)?, &nodes(1)?).map_err(err)?;
+            let Some(m) = multisection::multisection(&function).map_err(err)? else {
+                return Ok(Some(py.None().into_bound(py)));
+            };
+            let parts = (
+                m.k,
+                to_python(py, &m.scale)?,
+                list(py, &m.function.ap)?,
+                list(py, &m.function.bq)?,
+            );
+            return Ok(Some(parts.into_pyobject(py)?.into_any()));
+        }
+        "multisection_expansion" => {
+            let function: HyperFunction = HyperFunction::new(&nodes(0)?, &nodes(1)?).map_err(err)?;
+            multisection::multisection_expansion(&function, &last()?).map_err(err)?
+        }
+        "second_kind_2f1" => {
+            let (an, ap, bm, bq) = (nodes(0)?, nodes(1)?, nodes(2)?, nodes(3)?);
+            meijerlog::second_kind_2f1(&an, &ap, &bm, &bq, &last()?).map_err(err)?
+        }
+        _ => return Ok(None),
+    };
+    optional_node(py, found.as_ref()).map(Some)
+}
+
+/// `pure(op, f, ...)`: a pure function crosses as a `Lambda` of one variable, or as another expression (a
+/// constant). `text` is its printed form, `diff` takes the order and `evaluate`, `call` a value, the other
+/// operations a second function.
+fn pure_call<'py>(py: Python<'py>, args: &[Obj<'py>]) -> PyResult<Obj<'py>> {
+    use rc::purefunction::{pure, FunctionLike, PureFunction};
+    let get = |i: usize| -> PyResult<&Obj<'py>> {
+        args.get(i)
+            .ok_or_else(|| PyTypeError::new_err("wrong number of arguments"))
+    };
+    let function =
+        |i: usize| -> PyResult<PureFunction> { pure(&FunctionLike::Expression(&from_python(get(i)?)?)).map_err(err) };
+    let op: String = get(0)?.extract()?;
+    let f: PureFunction = function(1)?;
+    let result = match op.as_str() {
+        "text" => return Ok(PyString::new(py, &f.text().map_err(err)?).into_any()),
+        "call" => return to_python(py, &f.call(&from_python(get(2)?)?).map_err(err)?),
+        "eq" => return Ok(boolean(py, f == function(2)?)),
+        "free_symbols" => {
+            let free: Vec<Basic> = f.free_symbols().into_iter().collect();
+            return list(py, &free);
+        }
+        "diff" => f.diff(get(2)?.extract()?, get(3)?.extract()?),
+        "doit" => f.doit(),
+        "neg" => f.neg(),
+        "add" => f.add(&function(2)?),
+        "sub" => f.sub(&function(2)?),
+        "mul" => f.mul(&function(2)?),
+        "div" => f.div(&function(2)?),
+        "pow" => f.pow(&function(2)?),
+        "compose" => f.compose(&function(2)?),
+        other => return Err(PyTypeError::new_err(format!("unknown operation {}", other))),
+    };
+    to_python(py, &result.and_then(|f| f.as_lambda(None)).map_err(err)?)
+}
+
 /// The call `name` of the core on Python objects.
 #[pyfunction]
 #[pyo3(signature = (name, *args))]
@@ -198,6 +360,15 @@ pub fn core_extra_call<'py>(py: Python<'py>, name: &str, args: &Bound<'py, PyTup
 
 fn call<'py>(py: Python<'py>, name: &str, args: &[Obj<'py>]) -> PyResult<Obj<'py>> {
     use rc::{exprtools, lambda, methods, parsing, printing};
+    if name == "pure" {
+        return pure_call(py, args);
+    }
+    if let Some(found) = special_call(py, name, args)? {
+        return Ok(found);
+    }
+    if let Some(found) = summation_call(py, name, args)? {
+        return Ok(found);
+    }
     let get = |i: usize| -> PyResult<&Obj<'py>> {
         args.get(i)
             .ok_or_else(|| PyTypeError::new_err(format!("{} needs more than {} arguments", name, i)))

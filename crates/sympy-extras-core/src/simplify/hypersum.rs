@@ -56,6 +56,8 @@
 //!   orthogonal polynomials, in Pade and rational approximation, Academic Press,
 //!   1977 (the contiguity of `3F2(1)`).
 
+#![allow(clippy::mutable_key_type)]
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -362,7 +364,7 @@ fn integer(e: E) -> PolyResult<Option<i64>> {
 /// (`_solve_pin`).
 fn solve_pin(slot: &Basic, symbol: &Basic, target: &Basic) -> PolyResult<Option<Basic>> {
     let slot: Basic = expand_default(slot)?;
-    let coefficient: Basic = expand_default(&diff(&slot, symbol)?)?;
+    let coefficient: Basic = expand_default(&diff(&slot, &[(symbol.clone(), 1)])?)?;
     let zero: Basic = Basic::zero();
     if coefficient == zero || coefficient.has(symbol) {
         return Ok(None);

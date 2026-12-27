@@ -374,7 +374,7 @@ mod tests {
     fn the_cancelling_parameters_of_a_g_function_are_removed() {
         let z: Basic = crate::core::symbol::Symbol::new("z", &[]).0;
         let one: Basic = Basic::one();
-        let g: Basic = g_function(&[], &[one.clone()], &[Basic::half(), one.clone()], &[one], &z).unwrap();
+        let g: Basic = g_function(&[], std::slice::from_ref(&one), &[Basic::half(), one.clone()], std::slice::from_ref(&one), &z).unwrap();
         assert_eq!(g.to_string(), "meijerg(((), ()), ((1/2,), (1,)), z)");
     }
 
