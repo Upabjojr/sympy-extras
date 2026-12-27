@@ -131,7 +131,7 @@ impl ScaledH {
         let Some((eta, sigma)) = monomial_of(&argument, x)? else {
             return Ok(None);
         };
-        if !crate::core::expr::is_number(&sigma)
+        if !crate::core::assumptions::is_number(&sigma)
             || !yes(&sigma, Predicate::extended_real)
             || is(&sigma, Predicate::zero) != Some(false)
             || is(&eta, Predicate::zero) != Some(false)
