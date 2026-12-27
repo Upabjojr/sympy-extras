@@ -508,11 +508,13 @@ def test_rischDE() -> None:
     gd = P(1, t)
     assert rischDE(fa, fd, ga, gd, DE) == (P(-1, t), P(t, t))
 
-    # A derivation with an 'other_linear' monomial raises a graceful
-    # NotImplementedError (it used to be an uncaught ValueError)
+    # An 'other_linear' monomial (Dt == t + 1): this used to be an uncaught
+    # ValueError, then a NotImplementedError; the special denominator and the
+    # cancellation case are now solved. y == t**2/(2*(t + 1)) solves
+    # Dy + y == t, since Dy == t*(t + 2)/(2*(t + 1)).
     DE = DifferentialExtension.manual([P(1, x), P(t + 1, t)])
-    raises(NotImplementedError, lambda: rischDE(P(1, t), P(1, t),
-        P(t, t), P(1, t), DE))
+    assert rischDE(P(1, t), P(1, t), P(t, t), P(1, t), DE) == \
+        (P(t**2/2, t), P(t + 1, t))
 
     # Dy + y/x == 1.  f == 1/x is not weakly normalized; the weak normalizer
     # q == x must be applied to g and divided back out of the solution.
