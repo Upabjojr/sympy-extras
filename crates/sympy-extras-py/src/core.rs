@@ -6833,6 +6833,83 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 ideal_operation(&op, gens, symbols, k, order, extra).map_err(e)?
             }
         }
+        "diophantine_systems" => {
+            // op, then: system | points (Tuple(statements), Tuple(symbols) | NONE), unsupported(e,
+            // Tuple(symbols)) -> Tuple(tuples) | NONE, cases(Tuple(equations), Tuple(symbols),
+            // Tuple(integers)) -> Tuple(Tuple(condition, Tuple(families))), set | condition
+            // (Tuple(statements), Tuple(symbols)), as_set(Tuple(families), Tuple(symbols), condition),
+            // exponential(e, Tuple(symbols)) -> Tuple(tuples), has_exponential(e, Tuple(symbols));
+            // a family: Tuple(Tuple(values), Tuple(parameters), exact)
+            use sympy_extras_core::core::logic::boolean;
+            use sympy_extras_core::solvers::diophantine_exponential as de;
+            use sympy_extras_core::solvers::diophantine_systems as ds;
+            let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
+            let families = |v: &[ds::IntegerFamily]| -> Basic {
+                tuple(
+                    v.iter()
+                        .map(|f| {
+                            tuple(vec![
+                                tuple(f.values.clone()),
+                                tuple(f.parameters.clone()),
+                                boolean(f.exact),
+                            ])
+                        })
+                        .collect(),
+                )
+            };
+            let (statements, symbols) = (a[1].args(), a[2].args());
+            let given: Option<&[Basic]> = if a[2].to_string() == "NONE" {
+                None
+            } else {
+                Some(symbols)
+            };
+            match a[0].to_string().as_str() {
+                "system" => families(&ds::diophantine_system(statements, given).map_err(e)?),
+                "points" => tuple(
+                    ds::integer_points(statements, given)
+                        .map_err(e)?
+                        .into_iter()
+                        .map(|p| tuple(p.into_iter().map(Basic::integer).collect()))
+                        .collect(),
+                ),
+                "unsupported" => match ds::solve_unsupported_equation(&a[1], symbols).map_err(e)? {
+                    Some(found) => tuple(found.into_iter().map(tuple).collect()),
+                    None => sympy_extras_core::core::symbol::Symbol::new("NONE", &[]).0,
+                },
+                "cases" => tuple(
+                    ds::linear_system_cases(statements, symbols, a[3].args())
+                        .map_err(e)?
+                        .into_iter()
+                        .map(|(condition, found)| tuple(vec![condition, families(&found)]))
+                        .collect(),
+                ),
+                "set" => ds::integer_solution_set(statements, symbols).map_err(e)?,
+                "condition" => ds::statements_condition(statements, symbols).map_err(e)?,
+                "as_set" => {
+                    let given: Vec<ds::IntegerFamily> = statements
+                        .iter()
+                        .map(|f| {
+                            let parts = f.args();
+                            ds::IntegerFamily::new(
+                                parts[0].args().to_vec(),
+                                parts[1].args().to_vec(),
+                                matches!(parts[2].head(), Head::BooleanTrue),
+                            )
+                        })
+                        .collect();
+                    ds::families_as_set(&given, symbols, &a[3]).map_err(e)?
+                }
+                "exponential" => tuple(
+                    de::diop_exponential(&a[1], symbols)
+                        .map_err(e)?
+                        .into_iter()
+                        .map(tuple)
+                        .collect(),
+                ),
+                "has_exponential" => boolean(de::has_exponential(&a[1], symbols)),
+                other => return Err(pyo3::exceptions::PyValueError::new_err(format!("unknown op {}", other))),
+            }
+        }
         "thue" | "thue_units" | "thue_norm" | "thue_short" => {
             // thue: F, m, x, y -> Tuple of (x, y); thue_units: Tuple(g) -> Tuple(Tuple(units),
             // Tuple(torsion)); thue_norm: Tuple(g), norm, Tuple(units) -> Tuple(elements);
