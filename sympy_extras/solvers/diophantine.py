@@ -1925,6 +1925,10 @@ def diophantine(eq: Union[ExprLike, Eq], param: Optional[Symbol] = None, syms: O
         if order != var:
             position = [var.index(s) for s in order]
             return {tuple(s[i] for i in position) for s in diophantine(expr, parameter, permute=permute)}
+    # task DC: an unknown in an exponent (2**x + 3**y = 5**z, x**2 + 7 = 2**n)
+    from sympy_extras.solvers.diophantine_exponential import diop_exponential, has_exponential
+    if has_exponential(expr, var):
+        return diop_exponential(expr, var)
     numerator, denominator = expr.as_numer_denom()
     if numerator.is_number:
         return set()
