@@ -781,10 +781,10 @@ def test_numeric_sum_of_inner_sums_is_added_term_by_term() -> None:
     # the inner sum was evaluated for a symbolic k first, its closed form
     # (a hypergeometric tail at 1) then taken at k = 0, 1: the value 1 was a
     # combination of E, Ei(1) and hyper((1, 2), (3, 3), 1)
-    from sympy_extras.core import symbols as symbols_
+    from sympy_extras.core import Symbol as Symbol_
     from sympy_extras.functions import factorial as factorial_
     from sympy_extras.concrete.expr_with_limits import Product as Product_, Sum as Sum_
-    j_, k_ = symbols_('j k', integer=True)
+    j_, k_ = Symbol_('j', integer=True), Symbol_('k', integer=True)
     assert Sum_(Sum_(factorial_(j_)/factorial_(j_ + 1)**2, (j_, 0, k_ - 1)), (k_, 0, 1)).doit() == 1
     assert Sum_(Sum_(j_, (j_, 0, k_)), (k_, 0, 3)).doit() == 10
     assert Sum_(Product_(j_ + 1, (j_, 0, k_ - 1)), (k_, 0, 4)).doit() == 1 + 1 + 2 + 6 + 24
