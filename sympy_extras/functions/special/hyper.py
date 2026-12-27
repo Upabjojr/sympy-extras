@@ -18,6 +18,13 @@ radius of convergence; ``meijerg`` its quantities ``nu``, ``delta`` and
 (a function of the core, its parameters being plain arguments) is here
 too.
 
+Not from SymPy: the series and leading terms of ``meijerg`` at ``0`` and
+infinity (the residues of its Mellin-Barnes integral, with logarithms at
+the poles of higher order, and the exponentially small expansion of
+``G^{q,0}_{p,q}``) and of ``hyper`` at infinity, in
+:mod:`._meijerg_expansions`; the values of both by the Mellin-Barnes
+integral where mpmath's series fail, in :mod:`._meijerg_numeric`.
+
 Examples
 ========
 
@@ -491,6 +498,12 @@ class Hyper(Expr):
             return expansion
         if not (arg == x and x0 == 0):
             generic = _generic_function_nseries(self, x, n, logx, cdir)
+            if generic is None and not _depends(self.ap + self.bq, x) and x0.is_infinite is True:
+                # not SymPy's (PoleError): the asymptotic expansions at infinity
+                from ._meijerg_expansions import hyper_expansion_at_infinity
+                generic = hyper_expansion_at_infinity(self.ap, self.bq, arg, x, n, logx, cdir)
+                if generic is not None:
+                    return generic
             if generic is None:
                 ap, bq = self.ap, self.bq
                 generic = _asymptotic_nseries('hyper', ap + bq, arg, lambda w: Hyper(ap, bq, w), x, n, logx)
@@ -563,7 +576,12 @@ class Hyper(Expr):
             raise NotImplementedError('hyper has no _eval_as_leading_term routine')
         if x0.is_infinite is True or (x in lead.free_symbols and not o.contains(lead)):
             # not SymPy's, which answers the function itself, as if it were bounded and not 0: its limit of
-            # x*exp(-x)*hyper((1,), (2,), x) at oo is 0, and the product is 1 - exp(-x)
+            # x*exp(-x)*hyper((1,), (2,), x) at oo is 0, and the product is 1 - exp(-x); the asymptotic
+            # expansions at infinity where they are known
+            from ._meijerg_expansions import hyper_leading_term_at_infinity
+            found = hyper_leading_term_at_infinity(self.ap, self.bq, arg, x, logx, cdir)
+            if found is not None:
+                return found
             raise NotImplementedError('hyper has no leading term where its argument is infinite')
         if self._singular_at(x0):
             # not SymPy's, which answers the function itself here too: its limit of hyper((1, 1), (3,), x)
@@ -1498,7 +1516,15 @@ class Hyper(Expr):
         return mul(self.derivative_in_argument(), diff(self._z, s))
 
     def _numeric_node(self, prec: int) -> Optional[mpmath.mpc]:
+        """mpmath's value; where mpmath fails (``NoConvergence`` on the
+        circle ``|z| = 1``), that of the Mellin-Barnes integral of the
+        function (:mod:`._meijerg_numeric`), for ``p <= q + 1``. The
+        integral comes first for ``p = q + 1 >= 3`` near ``z = 1`` (not
+        at 1), where mpmath's sums take tens of seconds or do not converge
+        (``hyper([1/2, 1/2, 1/2], [1, 1], exp(I*pi/100))``: 45 s, then
+        ``NoConvergence``)."""
         from sympy_extras.core.evalf import numeric_value
+        from ._meijerg_numeric import hyper_by_mellin_barnes
         exact = _exact_terminating_value(self._ap, self._bq, self._z)
         if exact is not None:
             with working_precision(prec):
@@ -1506,9 +1532,25 @@ class Hyper(Expr):
         ap, bq, z = _numeric_list(self._ap, prec), _numeric_list(self._bq, prec), numeric_value(self._z, prec)
         if ap is None or bq is None or z is None:
             return None
+        integral = not any(_nonpositive_integer(b) for b in self._bq)
+        if integral and len(ap) == len(bq) + 1 >= 3 and 0 < abs(z - 1) < mpmath.mpf(1)/4:
+            integral = False
+            try:
+                value = hyper_by_mellin_barnes([mpmath.mpc(a) for a in ap], [mpmath.mpc(b) for b in bq], mpmath.mpc(z), prec)
+            except (ValueError, ZeroDivisionError, mpmath.libmp.NoConvergence):
+                value = None
+            if value is not None:
+                return value
         try:
             with working_precision(prec):
                 return mpmath.mpc(mpmath.hyper(ap, bq, z))
+        except (ValueError, ZeroDivisionError, mpmath.libmp.NoConvergence):
+            pass
+        if not integral:
+            # (a lower parameter 0, -1, ...: not defined, or a polynomial which mpmath sums; or tried)
+            return None
+        try:
+            return hyper_by_mellin_barnes([mpmath.mpc(a) for a in ap], [mpmath.mpc(b) for b in bq], mpmath.mpc(z), prec)
         except (ValueError, ZeroDivisionError, mpmath.libmp.NoConvergence):
             return None
 
@@ -1775,6 +1817,18 @@ class MeijerG(Expr):
         from sympy_extras.core.coreerrors import PoleError
         from sympy_extras.core.function import _generic_function_nseries
         from sympy_extras.simplify.hyperexpand import hyperexpand
+        if not _depends(self.ap + self.bq, x) and self._at_zero_or_infinity(x, cdir):
+            # not SymPy's: the expansions by the residues of the Mellin-Barnes integral (the series at 0 of
+            # meijerg(((1/3,), (1/2,)), ((1/7, 2/9), (1/5,)), x) was meijerg(..., 0) + O(x), its value at 0
+            # being 0, and the limits at infinity of the functions without a closed form stayed)
+            from ._meijerg_expansions import g_expansion
+            found = g_expansion(self.an, self.aother, self.bm, self.bother, self.argument, x, n, logx, cdir)
+            if found is not None:
+                return found
+            closed = hyperexpand(self)
+            if closed.has(MeijerG, nan, zoo):
+                raise PoleError('meijerg has no expansion here: %s' % (self,))
+            return closed._eval_nseries(x, n, logx, cdir)
         try:
             generic = _generic_function_nseries(self, x, n, logx, cdir)
         except PoleError:
@@ -1791,8 +1845,50 @@ class MeijerG(Expr):
 
     # PORTED FROM SYMPY: sympy/functions/special/hyper.py:meijerg._eval_as_leading_term
     def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
+        """Where the argument tends to 0 or to an infinity, the first
+        residues of the Mellin-Barnes integral (not SymPy's: it takes the
+        leading term of the closed form, and recursed without end on a
+        function without one); otherwise SymPy's rule.
+
+        Symbolic parameters are generic (two collide only when their
+        difference is an integer); the leading term is 0 where the residue
+        series converges and has no term; where it has none and diverges
+        (``G^{q,0}_{p,q}`` at infinity) the exponential of Luke's
+        expansion is kept as a factor (docs/conventions.md, "Meijer G and
+        hypergeometric functions at 0 and infinity").
+
+        Examples
+        ========
+
+        >>> from sympy_extras.core import Rational, Symbol
+        >>> from sympy_extras.functions import meijerg
+        >>> x = Symbol('x', positive=True)
+        >>> meijerg([], [], [Rational(1, 7), Rational(2, 9)], [], 1/x).as_leading_term(x)
+        sqrt(pi)*x**(17/252)*exp(-2/sqrt(x))
+        """
         from sympy_extras.simplify.hyperexpand import hyperexpand
-        return hyperexpand(self).as_leading_term(x, logx=logx, cdir=cdir)
+        if not _depends(self.ap + self.bq, x) and self._at_zero_or_infinity(x, cdir):
+            from ._meijerg_expansions import g_leading_term
+            found = g_leading_term(self.an, self.aother, self.bm, self.bother, self.argument, x, logx, cdir)
+            if found is not None:
+                return found
+        closed = hyperexpand(self)
+        if closed == self or closed.has(MeijerG):
+            raise NotImplementedError('meijerg has no leading term here: %s' % (self,))
+        return closed.as_leading_term(x, logx=logx, cdir=cdir)
+
+    def _at_zero_or_infinity(self, x: Symbol, cdir: Expr) -> bool:
+        """Whether the argument tends to 0 or to an infinity as ``x``
+        tends to 0 from the side ``cdir``."""
+        from sympy_extras.core.limits import limit
+        from sympy_extras.functions.elementary.complexes import re
+        if x not in self.argument.free_symbols:
+            return False
+        try:
+            x0 = limit(self.argument, x, Integer(0), '-' if re(cdir).is_negative is True else '+')
+        except (NotImplementedError, ValueError):
+            return False
+        return x0.is_zero is True or x0.is_infinite is True
 
     @property
     def argument(self) -> Expr:
@@ -1944,29 +2040,76 @@ class MeijerG(Expr):
         ``-pi/2`` instead of ``3*pi/2``."""
         from sympy_extras.core.evalf import numeric_value
         from sympy_extras.functions.elementary.complexes import polar_sheet
-        lists = [_numeric_list(p, prec) for p in (self._an, self._aother, self._bm, self._bother)]
+        from ._meijerg_numeric import integral_first, mellin_barnes_value
+        lists = [_numeric_list(p, prec) for p in _cancelled_g_parameters(self._an, self._aother, self._bm, self._bother)]
         an, aother, bm, bother = lists
         if an is None or aother is None or bm is None or bother is None:
             return None
         sheet = polar_sheet(self._z, prec)
-        if sheet is not None and sheet[1] != 0:
-            w, k = sheet
-            try:
-                with working_precision(prec):
+        point = sheet[0] if sheet is not None else numeric_value(self._z, prec)
+        if point is None:
+            return None
+        with working_precision(prec):
+            modulus = abs(point)
+            angle = mpmath.arg(point) + (2*mpmath.pi*sheet[1] if sheet is not None else 0)
+        integral: Optional[mpmath.mpc] = None
+        tried = False
+        # not mpmath's alone: on the circle |z| = 1 of a function with p = q its series diverge or do not
+        # converge in time (the G-functions of SymPy's variance of an arcsine distribution, at 1); and where
+        # they do not give a value, the Mellin-Barnes integral (:mod:`._meijerg_numeric`)
+        if integral_first(len(an) + len(aother), len(bm) + len(bother), len(bm) + len(an), modulus, angle):
+            tried = True
+            integral = mellin_barnes_value(an, aother, bm, bother, modulus, angle, prec)
+            if integral is not None:
+                return integral
+        value = self._mpmath_value(an, aother, bm, bother, point, sheet[1] if sheet is not None else 0, prec)
+        if tried or (value is not None and mpmath.isfinite(value)):
+            return value
+        integral = mellin_barnes_value(an, aother, bm, bother, modulus, angle, prec)
+        return value if integral is None else integral
+
+    @staticmethod
+    def _mpmath_value(an: list[mpmath.mpc], aother: list[mpmath.mpc], bm: list[mpmath.mpc], bother: list[mpmath.mpc],
+                      w: mpmath.mpc, k: int, prec: int) -> Optional[mpmath.mpc]:
+        """mpmath's value at ``w*exp_polar(2*pi*I*k)``, ``None`` where it
+        fails."""
+        try:
+            with working_precision(prec):
+                if k != 0:
                     theta = mpmath.arg(w) + 2 * mpmath.pi * k
                     n = int(mpmath.ceil(abs(theta) / mpmath.pi)) + 1
                     root = mpmath.power(abs(w), mpmath.mpf(1) / n) * mpmath.expj(theta / n)
                     return mpmath.mpc(mpmath.meijerg([an, aother], [bm, bother], root, r=mpmath.mpf(1) / n))
-            except (ValueError, ZeroDivisionError, mpmath.libmp.NoConvergence):
-                return None
-        z = numeric_value(self._z, prec) if sheet is None else sheet[0]
-        if z is None:
-            return None
-        try:
-            with working_precision(prec):
-                return mpmath.mpc(mpmath.meijerg([an, aother], [bm, bother], z))
+                return mpmath.mpc(mpmath.meijerg([an, aother], [bm, bother], w))
         except (ValueError, ZeroDivisionError, mpmath.libmp.NoConvergence):
             return None
+
+
+def _cancelled_g_parameters(an: Sequence[Expr], aother: Sequence[Expr], bm: Sequence[Expr], bother: Sequence[Expr]
+                            ) -> tuple[list[Expr], list[Expr], list[Expr], list[Expr]]:
+    """The parameter lists without the pairs which cancel in the integrand
+    of the Mellin-Barnes integral: an ``a`` of ``aother`` equal to a ``b``
+    of ``bm`` (``gamma(b - s)/gamma(a - s) = 1``), an ``a`` of ``an`` equal
+    to a ``b`` of ``bother`` (``gamma(1 - a + s)/gamma(1 - b + s) = 1``);
+    the function of the lists left is the same (the reductions of the
+    order: Y. L. Luke, The Special Functions and Their Approximations,
+    vol. 1, 5.4; Prudnikov, Brychkov, Marichev, Integrals and Series,
+    vol. 3, 8.2.2).
+
+    The bug: mpmath's ``meijerg`` perturbs the parameters which differ by
+    integers, and the perturbation breaks such a pair:
+    ``mpmath.meijerg([[], [1]], [[1/2, 1, -1/2, 0], [1]], 1.7**4/256)`` is
+    -2.599, the function -2.0547."""
+    upper_n, upper_other, lower_m, lower_other = list(an), list(aother), list(bm), list(bother)
+    for a in list(upper_other):
+        if a in lower_m:
+            upper_other.remove(a)
+            lower_m.remove(a)
+    for a in list(upper_n):
+        if a in lower_other:
+            upper_n.remove(a)
+            lower_other.remove(a)
+    return upper_n, upper_other, lower_m, lower_other
 
 
 def meijerg(an: Parameters, aother: Parameters, bm: Parameters, bother: Parameters, z: ExprLike) -> Expr:
