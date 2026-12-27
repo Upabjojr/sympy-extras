@@ -242,12 +242,19 @@ def eval_sum(f: Expr, limits: Limits, special_values: bool = True) -> Optional[E
     if isinstance(f, Piecewise):
         if not any(i in pair.cond.free_symbols for pair in f.args):
             newargs: list[tuple[Expr, Boolean]] = []
+            summed = False
             for pair in f.args:
                 newexpr = eval_sum(pair.expr, limits, special_values)
                 if newexpr is None:
-                    return None
+                    # the branch stays a sum, the others are summed: the
+                    # outer sum of Wester's R23, whose inner sum is a
+                    # Piecewise with the sum itself in its last branch,
+                    # stayed whole (sympy/sympy#31275 V303)
+                    newargs.append((sum_(pair.expr, limits), pair.cond))
+                    continue
+                summed = True
                 newargs.append((newexpr, pair.cond))
-            return piecewise(*newargs)
+            return piecewise(*newargs) if summed else None
     if f.has(KroneckerDeltaNode):
         from .delta import _has_simple_delta, deltasummation
         f = _e(f.replace(lambda e: isinstance(e, Sum), lambda e: _e(e).factor()))
@@ -259,6 +266,9 @@ def eval_sum(f: Expr, limits: Limits, special_values: bool = True) -> Optional[E
         return eval_sum_direct(f, (i, a, b))
     if isinstance(f, Piecewise):
         return None
+    finite = _finite_support_sum(f, (i, a, b))
+    if finite is not None:
+        return finite
     dixon = _dixon_sum(f, i) if a == -oo and b == oo else None
     if dixon is not None:
         return dixon
@@ -283,6 +293,96 @@ def eval_sum(f: Expr, limits: Limits, special_values: bool = True) -> Optional[E
     if definite:
         return eval_sum_direct(f, (i, a, b))
     return None
+
+
+#: the longest support of a summand summed term by term by :func:`_finite_support_sum`
+_MAX_SUPPORT = 100
+
+
+def _support(f: Expr, i: Symbol) -> Optional[tuple[int, int]]:
+    """``(s0, s1)`` when ``f`` is zero at every integer ``i`` outside ``s0
+    <= i <= s1`` and finite at every integer: a product of factors
+    ``binomial(N, i + c)`` or ``binomial(N, c - i)``, ``N >= 0`` and ``c``
+    integers (zero outside ``0 <= i + c <= N``), the other factors
+    polynomials in ``i`` or powers whose base is free of it; ``None``
+    otherwise."""
+    from sympy_extras.functions.combinatorial.factorials import Binomial
+    lo: Optional[int] = None
+    hi: Optional[int] = None
+    for factor in Mul.make_args(f):
+        if i not in factor.free_symbols:
+            continue
+        if isinstance(factor, Binomial):
+            N, j = (_e(arg) for arg in factor.args)
+            c = j.subs(i, ZERO)
+            slope = (j - c).expand()
+            if isinstance(N, Integer) and N.p >= 0 and isinstance(c, Integer) and slope in (i, -i):
+                if slope == i:
+                    s0, s1 = -c.p, N.p - c.p
+                else:
+                    s0, s1 = c.p - N.p, c.p
+                lo = s0 if lo is None else max(lo, s0)
+                hi = s1 if hi is None else min(hi, s1)
+                continue
+            return None
+        if factor.is_polynomial(i):
+            continue
+        if isinstance(factor, Pow) and i not in factor.base.free_symbols and factor.exp.is_polynomial(i):
+            continue
+        return None
+    if lo is None or hi is None:
+        return None
+    return (lo, hi)
+
+
+def _finite_support_sum(f: Expr, limits: Limits) -> Optional[Expr]:
+    """The sum of a summand zero outside a finite range of integers
+    (:func:`_support`) between symbolic limits: ``T(b) - T(a - 1)``,
+    ``T(m)`` the sum from the start of the support to ``m``, a
+    ``Piecewise`` of the partial sums, ``0`` below the support and the
+    whole sum above it (Karr's convention whatever the order of the
+    limits). The conditions compare the limit with integers: the sum is
+    over the integers ``k`` with ``a <= k <= b`` also for a limit which
+    is not an integer. The sum of ``binomial(6, k)`` from ``0`` to ``m``
+    was left unevaluated (sympy/sympy#31943)."""
+    from sympy_extras.functions.elementary.piecewise import piecewise
+    i, a, b = limits
+    if isinstance(a, Integer) and isinstance(b, Integer) or a == oo or b == -oo:
+        return None
+    support = _support(f, i)
+    if support is None:
+        return None
+    s0, s1 = support
+    if s1 < s0:
+        return ZERO
+    if s1 - s0 > _MAX_SUPPORT:
+        return None
+    partial: list[Expr] = []
+    running: Expr = ZERO
+    for k in range(s0, s1 + 1):
+        term = _e(f.subs(i, Integer(k)))
+        if term.has(NaN, ComplexInfinity):
+            return None
+        running = running + term
+        partial.append(running)
+
+    def T(m: Expr) -> Expr:
+        if m == oo:
+            return partial[-1]
+        if m == -oo:
+            return ZERO
+        pairs: list[tuple[Expr, Boolean]] = [(ZERO, m < s0)]
+        for k in range(s0, s1):
+            if partial[k - s0] == pairs[-1][0]:
+                pairs[-1] = (pairs[-1][0], m < k + 1)
+            else:
+                pairs.append((partial[k - s0], m < k + 1))
+        if partial[-1] == pairs[-1][0]:
+            pairs[-1] = (pairs[-1][0], true)
+        else:
+            pairs.append((partial[-1], true))
+        return piecewise(*pairs)
+    return _e(T(b) - T(a - ONE))
 
 
 def _dixon_sum(f: Expr, i: Symbol) -> Optional[Expr]:

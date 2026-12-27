@@ -8,6 +8,33 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (open bugs, group C)
+
+- `summation(binomial(6, k), (k, 0, m))` and other sums of a summand with
+  finitely many nonzero terms to a symbolic limit are a `Piecewise` of the
+  partial sums (sympy/sympy#31943); a limit `(k, Interval(...))` of a sum or
+  a product runs over the integers of the interval, open ends excluded
+  (sympy/sympy#14587); a sum of a `Piecewise` whose branch cannot be summed
+  keeps that branch as a sum and sums the others (Wester's R23, V303).
+- `rsolve_linear` solves `F(n + 1, x) = a(n)*F(n, phi(x))` by the iterates of
+  `phi` (sympy/sympy#11063: `2**n*t`, not `t`).
+- `solveset` over the integers solves `Mod(K*B**x + C, m) = r`
+  (sympy/sympy#31048), and over the reals the equations with `Abs`, `sign`
+  and real roots of polynomials by the pieces on which their signs are
+  fixed (sympy/sympy#25711); `solve` lists the integer solutions in a
+  bounded range when its condition is decided at each (sympy/sympy#26632,
+  with `Mod`).
+- `simplify(floor(x) + ceiling(-x))` is 0 (sympy/sympy#30300); `trigsimp` and
+  `simplify` rewrite exponentials of imaginary arguments as trigonometric
+  functions when shorter (sympy/sympy#30649); `besselsimp` uses the
+  recurrence with symbolic orders and collects the result
+  (sympy/sympy#29905).
+- `apart` with floats decomposes the rational numbers they store instead of
+  raising `CoercionFailed` (sympy/sympy#11795).
+- `image_set` of a closed interval, or an intersection of closed intervals,
+  under a monotone polynomial is an interval, under a condition on the order
+  of symbolic ends (V224).
+
 ### Added
 
 - `solve` over the integers writes the solutions of a homogeneous quadratic

@@ -691,3 +691,120 @@ ImageSet(Lambda((k, p, q), (k*(p**2 - 2*q**2), 4*k*p*q, k*(p**2 + 2*q**2))), Int
 {(0, 0, 0)}
 
 ```
+
+## Sums, images of sets and simplification
+
+### A sum over an interval
+
+A limit `(k, interval)` of a sum or a product runs over the integers of the
+interval: an open end is excluded and an end which is not an integer is
+rounded inwards. SymPy took the two ends of the interval whether open or
+not, so that the sum over `Interval.open(2, 5)` was the one from 2 to 5
+(sympy/sympy#14587); the alternative, refusing intervals, loses a natural
+notation.
+
+```python
+>>> from sympy_extras.core import Rational, Symbol
+>>> from sympy_extras.sets import Interval
+>>> from sympy_extras.concrete.summations import Sum, summation
+>>> x = Symbol('x')
+>>> Sum(x, (x, Interval(2, 5, True, True)))
+Sum(x, (x, 3, 4))
+>>> summation(x, (x, Interval(Rational(3, 2), Rational(11, 2))))
+14
+
+```
+
+### A sum of finitely many nonzero terms to a symbolic limit
+
+A summand which vanishes outside a finite range of integers
+(`binomial(6, k)` outside `0 <= k <= 6`) summed to a symbolic limit `m` is
+a `Piecewise` of the partial sums whose conditions compare `m` with
+integers: for an `m` which is not an integer it is the sum over the
+integers `k <= m`. The alternative, a condition that `m` is an integer,
+would leave the sum unevaluated for a plain symbol, as SymPy does
+(sympy/sympy#31943).
+
+```python
+>>> from sympy_extras.functions import binomial
+>>> k, m = Symbol('k'), Symbol('m')
+>>> summation(binomial(6, k), (k, 0, m))
+Piecewise((0, m < 0), (1, m < 1), (7, m < 2), (22, m < 3), (42, m < 4), (57, m < 5), (63, m < 6), (64, True))
+
+```
+
+### The image of an interval with symbolic ends
+
+The image of a closed interval, or of an intersection of closed intervals,
+under a polynomial monotone on its numerical part is an interval between
+the images of the greatest start `L` and the least end `U`. When the order
+of `L` and `U` is not known, the interval is the base set of a
+`ConditionSet` whose condition is `L <= U`: the interval of the images is
+not empty when `L > U` for a decreasing function. SymPy leaves the image
+unevaluated (sympy/sympy#31275 V224); a `Piecewise` of sets does not exist.
+
+```python
+>>> from sympy_extras.core import Tuple
+>>> from sympy_extras.sets import image_set, intersection, interval
+>>> t = Symbol('t')
+>>> a, b = Symbol('a', real=True), Symbol('b', real=True)
+>>> image_set(Tuple(t), t**2, intersection(interval(-2, 0), interval(a, b)))
+ConditionSet(_t, Max(-2, a) <= Min(0, b), Interval(Min(0, b)**2, Max(-2, a)**2))
+>>> image_set(Tuple(t), t**3, interval(a, b))
+Interval(a**3, b**3)
+
+```
+
+### Floats in `apart`
+
+A float is the rational number it stores, as in the matrices and in
+`solve`: `apart` decomposes the exact rational function and writes the
+numbers of the result back as floats of the largest precision of the
+input. A denominator which is irreducible over the rationals stays whole;
+the numerical factorisation over the reals (SymPy's `RR` domain, not
+ported) is not done, because its factors depend on the rounding
+(sympy/sympy#11795).
+
+```python
+>>> from sympy_extras.core import Float
+>>> from sympy_extras.polys.partfrac import apart
+>>> apart((Float('0.5')*x + 1)/(x**2 + Float('3.0')*x + Float('2.0')), x)
+0.5/(x + 1.0)
+
+```
+
+### Exponentials of imaginary arguments in `trigsimp`
+
+`trigsimp` first rewrites the exponentials of imaginary arguments as
+trigonometric functions when this takes fewer operations, and `simplify`
+does so before it distributes the products over the sums; SymPy's
+`trigsimp` leaves them (sympy/sympy#30649). The exponentials of real
+arguments stay: `exp(x) + exp(-x)` is not written `2*cosh(x)`.
+
+```python
+>>> from sympy_extras.core import I
+>>> from sympy_extras.functions import cos, exp
+>>> from sympy_extras.simplify.trigsimp import trigsimp
+>>> u, v = Symbol('u'), Symbol('v')
+>>> trigsimp((exp(I*u)/2 + exp(-I*u)/2)*cos(v) + cos(u))
+(cos(v) + 1)*cos(u)
+>>> trigsimp(exp(x) + exp(-x))
+exp(x) + exp(-x)
+
+```
+
+### `besselsimp` after the recurrence
+
+When `besselsimp` has used the recurrence of three consecutive orders, the
+result is collected by the Bessel functions, each coefficient factored;
+SymPy factors the whole sum into one fraction (sympy/sympy#29905). The
+orders are compared by their differences, so that symbolic orders `a`,
+`a + 1`, `a + 2` are recognised.
+
+```python
+>>> from sympy_extras.functions import besselj
+>>> from sympy_extras.simplify.simplify import besselsimp
+>>> besselsimp(besselj(u, x) + besselj(u + 1, x) + besselj(u + 2, x))
+(2*u + x + 2)*besselj(u + 1, x)/x
+
+```
