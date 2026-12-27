@@ -974,7 +974,7 @@ sqrt(6)>`, the same field as SymPy's `QQ<sqrt(2) + sqrt(3)>`).
 >>> p == Poly(x**2 - 2, x), (p + sqrt(3)).domain
 (True, 'QQ<sqrt(2) + sqrt(3)>')
 >>> (p + Poly(y, x)).domain
-'EX'
+EX
 
 ```
 
