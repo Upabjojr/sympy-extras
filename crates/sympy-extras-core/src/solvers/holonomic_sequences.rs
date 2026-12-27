@@ -295,7 +295,12 @@ fn primitive(operator: &[Polynomial]) -> Operator {
         return operator.to_vec();
     }
     let mut factor: Rat = rat_from_parts(common, content);
-    if operator.iter().rev().find(|p| !p.is_empty()).is_some_and(|p| p[0] < Rat::ZERO) {
+    if operator
+        .iter()
+        .rev()
+        .find(|p| !p.is_empty())
+        .is_some_and(|p| p[0] < Rat::ZERO)
+    {
         factor = -factor;
     }
     operator
@@ -359,7 +364,11 @@ fn gcd_content(polynomials: &[Polynomial]) -> PolyResult<Polynomial> {
     }
     let mut result: Polynomial = Vec::new();
     for p in nonzero {
-        result = if result.is_empty() { p.clone() } else { fast_gcd(&result, p)? };
+        result = if result.is_empty() {
+            p.clone()
+        } else {
+            fast_gcd(&result, p)?
+        };
     }
     Ok(if result.is_empty() { one() } else { result })
 }
@@ -656,7 +665,11 @@ fn cramer_dependency(columns: &[Column], sample: &[Vec<Rat>]) -> PolyResult<Opti
     }
     // sum_k m_k entries_k = sum_k (m_k d_k) v_k
     Ok(Some(
-        kernel.iter().zip(columns).map(|(m, c)| times(m, &c.denominator)).collect(),
+        kernel
+            .iter()
+            .zip(columns)
+            .map(|(m, c)| times(m, &c.denominator))
+            .collect(),
     ))
 }
 
@@ -736,7 +749,9 @@ impl HolonomicSequence {
     /// (highest degree first), holding from `start` on, and these first values.
     pub fn new(coefficients: &[Polynomial], initial: &[Rat], start: i64) -> PolyResult<HolonomicSequence> {
         if start < 0 {
-            return Err(value_error("the start of a recurrence must not be negative".to_string()));
+            return Err(value_error(
+                "the start of a recurrence must not be negative".to_string(),
+            ));
         }
         let stripped: Operator = coefficients.iter().map(|p| polynomial(p)).collect();
         let (operator, start) = normalized(&stripped, start)?;
@@ -777,7 +792,7 @@ impl HolonomicSequence {
         if *c == Rat::ZERO {
             return HolonomicSequence::zero();
         }
-        HolonomicSequence::new(&[vec![integer(-1)], one()], &[c.clone()], 0)
+        HolonomicSequence::new(&[vec![integer(-1)], one()], std::slice::from_ref(c), 0)
     }
 
     // -- the sequence
@@ -1114,11 +1129,7 @@ fn applied_at(operator: &[Polynomial], terms: &[Rat], n: i64) -> Rat {
 }
 
 /// The sum of two vectors of rational functions (`_add_vectors`).
-fn added(
-    k0: &FractionField<RationalField>,
-    u: &[RationalFunction],
-    v: &[RationalFunction],
-) -> Vec<RationalFunction> {
+fn added(k0: &FractionField<RationalField>, u: &[RationalFunction], v: &[RationalFunction]) -> Vec<RationalFunction> {
     u.iter().zip(v).map(|(a, b)| k0.add(a, b)).collect()
 }
 
@@ -1140,7 +1151,11 @@ impl Reduction {
             .iter()
             .map(|p| field.new_element(dup_neg(p, &QQ), lead.clone()))
             .collect::<PolyResult<_>>()?;
-        let unit = |k: usize| (0..order).map(|i| if i == k { field.one() } else { field.zero() }).collect();
+        let unit = |k: usize| {
+            (0..order)
+                .map(|i| if i == k { field.one() } else { field.zero() })
+                .collect()
+        };
         let rows: Vec<Vec<RationalFunction>> = (0..order).map(unit).collect();
         Ok(Reduction {
             field,
@@ -1156,10 +1171,8 @@ impl Reduction {
             return Vec::new();
         }
         while self.rows.len() <= k {
-            let last: Vec<RationalFunction> =
-                self.rows[self.rows.len() - 1].iter().map(|c| rf_shift(c, 1)).collect();
-            let mut new: Vec<RationalFunction> =
-                self.tail.iter().map(|t| self.field.mul(&last[r - 1], t)).collect();
+            let last: Vec<RationalFunction> = self.rows[self.rows.len() - 1].iter().map(|c| rf_shift(c, 1)).collect();
+            let mut new: Vec<RationalFunction> = self.tail.iter().map(|t| self.field.mul(&last[r - 1], t)).collect();
             for i in 1..r {
                 new[i] = self.field.add(&new[i], &last[i - 1]);
             }
@@ -1299,7 +1312,12 @@ fn simplified_ode(coefficients: Operator, inhomogeneous: Polynomial) -> PolyResu
     let mut g: Polynomial = whole.pop().unwrap_or_default();
     // the primitive normalisation makes the last nonzero polynomial positive;
     // the sign is chosen on the leading coefficient instead
-    if whole.iter().rev().find(|p| !p.is_empty()).is_some_and(|p| p[0] < Rat::ZERO) {
+    if whole
+        .iter()
+        .rev()
+        .find(|p| !p.is_empty())
+        .is_some_and(|p| p[0] < Rat::ZERO)
+    {
         whole = whole.iter().map(|p| dup_neg(p, &QQ)).collect();
         g = dup_neg(&g, &QQ);
     }
@@ -1645,7 +1663,12 @@ impl Product {
                 }
             }
         }
-        let mut exponents: Vec<usize> = of.exponents.iter().zip(&self.multiplicities).map(|(e, m)| e + m).collect();
+        let mut exponents: Vec<usize> = of
+            .exponents
+            .iter()
+            .zip(&self.multiplicities)
+            .map(|(e, m)| e + m)
+            .collect();
         for (f, exponent) in self.factors.iter().zip(exponents.iter_mut()) {
             'reduce: while *exponent > 0 {
                 for c in &w {
@@ -2070,11 +2093,7 @@ fn normalized_by_factorial(operator: &[Polynomial], mu: i64) -> Operator {
     let mut result: Operator = Vec::new();
     for (i, p) in operator.iter().enumerate() {
         let i: i64 = i as i64;
-        let factor: Polynomial = if mu >= 0 {
-            rising(1, i)
-        } else {
-            rising(i + 1, r - i)
-        };
+        let factor: Polynomial = if mu >= 0 { rising(1, i) } else { rising(i + 1, r - i) };
         let mut q: Polynomial = p.clone();
         for _ in 0..mu.abs() {
             q = times(&q, &factor);
@@ -2140,7 +2159,13 @@ fn poincare_estimate(a: &HolonomicSequence) -> PolyResult<Option<AsymptoticEstim
         let mut qs: Operator = q
             .iter()
             .enumerate()
-            .map(|(i, p)| if sigma < 0 && i % 2 == 1 { dup_neg(p, &QQ) } else { p.clone() })
+            .map(|(i, p)| {
+                if sigma < 0 && i % 2 == 1 {
+                    dup_neg(p, &QQ)
+                } else {
+                    p.clone()
+                }
+            })
             .collect();
         if qs[r][0] < Rat::ZERO {
             qs = qs.iter().map(|p| dup_neg(p, &QQ)).collect();
@@ -2353,7 +2378,11 @@ pub fn find_linear_recurrence(
     }
     // x**L + c_1 x**(L - 1) + ... + c_L: a(n + L) + c_1 a(n + L - 1) + ... +
     // c_L a(n) = 0
-    let operator: Operator = found.iter().rev().map(|c| polynomial(std::slice::from_ref(c))).collect();
+    let operator: Operator = found
+        .iter()
+        .rev()
+        .map(|c| polynomial(std::slice::from_ref(c)))
+        .collect();
     accepted(&operator, terms)
 }
 
@@ -2385,12 +2414,11 @@ fn rational_polynomial(e: &Basic, x: &Basic) -> PolyResult<Polynomial> {
 fn linear_parts(expr: &Basic, unknowns: &[Basic], x: &Basic) -> PolyResult<(Operator, Polynomial)> {
     let not_linear = || value_error("the equation is not linear".to_string());
     let whole: Basic = crate::polys::rationaltools::together(expr, false, true)?;
-    let denominator_symbols = denom_of(&whole)?.free_symbols();
-    if unknowns.iter().any(|u| denominator_symbols.contains(u)) {
+    let denominator: Basic = denom_of(&whole)?;
+    if unknowns.iter().any(|u| denominator.has(u)) {
         return Err(not_linear());
     }
-    let (parts, free) =
-        linear_combination(&expand(&numer_of(&whole)?)?, unknowns)?.ok_or_else(not_linear)?;
+    let (parts, free) = linear_combination(&expand(&numer_of(&whole)?)?, unknowns)?.ok_or_else(not_linear)?;
     let operator: Operator = parts
         .iter()
         .map(|c| rational_polynomial(&expand(c)?, x))
@@ -2562,12 +2590,7 @@ pub fn holonomic_function(equation: &Basic, f: &Basic, initial: &[Rat]) -> PolyR
 /// common factors of its coefficients, as
 /// [`HolonomicSequence::differential_equation`] does), the values `y(0), y(1),
 /// ...` themselves otherwise (`recurrence_to_differential_equation`).
-pub fn recurrence_to_differential_equation(
-    equation: &Basic,
-    y: &Basic,
-    f: &Basic,
-    initial: Option<&[Rat]>,
-) -> R {
+pub fn recurrence_to_differential_equation(equation: &Basic, y: &Basic, f: &Basic, initial: Option<&[Rat]>) -> R {
     let parsed: ParsedRecurrence = parsed_recurrence(equation, y)?;
     if !parsed.rhs.is_empty() {
         return Err(value_error("the recurrence must be homogeneous".to_string()));
@@ -2579,7 +2602,11 @@ pub fn recurrence_to_differential_equation(
     let (operator, start) = normalized(&parsed.operator, parsed.start)?;
     let r: i64 = operator.len() as i64 - 1;
     let coefficients: Operator = ode_operator(&operator);
-    let sign: Basic = Basic::int(if coefficients[coefficients.len() - 1][0] < Rat::ZERO { -1 } else { 1 });
+    let sign: Basic = Basic::int(if coefficients[coefficients.len() - 1][0] < Rat::ZERO {
+        -1
+    } else {
+        1
+    });
     let mut lhs: Basic = Basic::zero();
     for (k, q) in coefficients.iter().enumerate().filter(|(_, q)| !q.is_empty()) {
         let signed: Basic = product2(&sign, &polynomial_expr(q, &x)?)?;
@@ -2611,4 +2638,135 @@ pub fn differential_equation_to_recurrence(equation: &Basic, f: &Basic, y: &Basi
     let recurrence: OdeRecurrence = OdeRecurrence::new(&operator, &rhs)?;
     let shown: Basic = recurrence_expr(&primitive(&recurrence.operator), &function_of(y)?, &n)?;
     Ok((shown, recurrence.start))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(text: &str) -> Basic {
+        crate::core::parsing::parse(text, true).unwrap()
+    }
+
+    fn sequence(coefficients: &[&[i64]], initial: &[i64], start: i64) -> HolonomicSequence {
+        let operator: Operator = coefficients.iter().map(|p| rationals(p)).collect();
+        HolonomicSequence::new(&operator, &rationals(initial), start).unwrap()
+    }
+
+    fn rationals(values: &[i64]) -> Vec<Rat> {
+        values.iter().map(|v| integer(*v)).collect()
+    }
+
+    fn catalan() -> HolonomicSequence {
+        sequence(&[&[-4, -2], &[1, 2]], &[1], 0)
+    }
+
+    fn fibonacci() -> HolonomicSequence {
+        sequence(&[&[-1], &[-1], &[1]], &[0, 1], 0)
+    }
+
+    #[test]
+    fn terms_and_closure_properties() {
+        let c: HolonomicSequence = catalan();
+        assert_eq!(c.terms(8), rationals(&[1, 1, 2, 5, 14, 42, 132, 429]));
+        assert_eq!(c.mul(&c).unwrap().terms(5), rationals(&[1, 1, 4, 25, 196]));
+        assert_eq!(c.partial_sums().unwrap().terms(5), rationals(&[1, 2, 4, 9, 23]));
+        let square: HolonomicSequence = c.cauchy_product(&c).unwrap();
+        assert_eq!(square.to_string(), "HolonomicSequence([[-4, -6], [1, 3]], [1])");
+        assert_eq!(square.terms(5), rationals(&[1, 2, 5, 14, 42]));
+        // Cassini's identity
+        let f: HolonomicSequence = fibonacci();
+        let (f1, f2) = (f.shifted(1).unwrap(), f.shifted(2).unwrap());
+        let cassini: HolonomicSequence = f1.mul(&f1).unwrap().sub(&f.mul(&f2).unwrap()).unwrap();
+        assert_eq!(cassini.order(), 3);
+        assert_eq!(
+            cassini.minimized(None).unwrap().to_string(),
+            "HolonomicSequence([[1], [1]], [1])"
+        );
+        let harmonic: HolonomicSequence = sequence(&[&[1, 0], &[-1, -1]], &[0, 1], 1).partial_sums().unwrap();
+        assert_eq!(
+            harmonic.to_string(),
+            "HolonomicSequence([[1, 1], [-2, -3], [1, 2]], [0, 1, Fraction(3, 2)], start=1)"
+        );
+    }
+
+    #[test]
+    fn eventually_zero_and_refused_sequences() {
+        assert_eq!(sequence(&[&[-1, 5], &[1]], &[1], 0).zero_from().unwrap(), Some(6));
+        assert_eq!(catalan().zero_from().unwrap(), None);
+        let operator: Operator = vec![rationals(&[-1]), rationals(&[-1]), rationals(&[1])];
+        assert!(HolonomicSequence::new(&operator, &rationals(&[0]), 0).is_err());
+        assert!(HolonomicSequence::new(&operator, &rationals(&[0, 1, 1, 3]), 0).is_err());
+    }
+
+    #[test]
+    fn guessed_recurrences() {
+        let motzkin: Vec<Rat> = rationals(&[1, 1, 2, 4, 9, 21, 51, 127, 323, 835, 2188, 5798, 15511, 41835, 113634]);
+        let found: HolonomicSequence = guess_holonomic_sequence(&motzkin, None, None, None).unwrap().unwrap();
+        let a: Arc<UndefinedFunction> = function_of(&read("a(n)")).unwrap();
+        assert_eq!(
+            found.recurrence(&a, &read("n")).unwrap(),
+            read("(-3*n - 3)*a(n) + (-2*n - 5)*a(n + 1) + (n + 4)*a(n + 2)")
+        );
+        assert_eq!(
+            found.asymptotic_estimate().unwrap().unwrap().text().unwrap(),
+            "AsymptoticEstimate(3**n/n**(3/2), constant positive)"
+        );
+        let terms: Vec<Rat> = rationals(&[0, 1, 1, 2, 3, 5, 8, 13, 21, 34]);
+        let found: HolonomicSequence = find_linear_recurrence(&terms, None, None).unwrap().unwrap();
+        assert_eq!(found.coefficients, fibonacci().coefficients);
+    }
+
+    #[test]
+    fn asymptotic_estimates() {
+        let text = |s: &HolonomicSequence| s.asymptotic_estimate().unwrap().map(|e| e.text().unwrap());
+        assert_eq!(
+            text(&catalan()).as_deref(),
+            Some("AsymptoticEstimate(4**n/(sqrt(pi)*n**(3/2)))")
+        );
+        let apery: HolonomicSequence = sequence(&[&[1, 3, 3, 1], &[-34, -153, -231, -117], &[1, 6, 12, 8]], &[1, 5], 0);
+        assert_eq!(
+            text(&apery).as_deref(),
+            Some("AsymptoticEstimate((12*sqrt(2) + 17)**n/n**(3/2), constant positive)")
+        );
+        let derangements: HolonomicSequence = sequence(&[&[-1, -1], &[-1, -1], &[1]], &[1, 0], 0);
+        assert_eq!(
+            text(&derangements).as_deref(),
+            Some("AsymptoticEstimate(factorial(n), constant positive)")
+        );
+        let formal: Vec<String> = derangements
+            .formal_solutions()
+            .unwrap()
+            .iter()
+            .map(|s| s.text().unwrap())
+            .collect();
+        assert_eq!(formal, ["FormalSolution((-1)**n/n)", "FormalSolution(factorial(n))"]);
+        // two roots of the same modulus: nothing is proved
+        assert_eq!(text(&sequence(&[&[-4], &[0], &[1]], &[2, 0], 0)), None);
+    }
+
+    #[test]
+    fn differential_equations() {
+        let f: Arc<UndefinedFunction> = function_of(&read("f(x)")).unwrap();
+        assert_eq!(
+            catalan()
+                .differential_equation(&f, &read("x"), false)
+                .unwrap()
+                .to_string(),
+            "(2*x - 1)*f(x) + (4*x**2 - x)*Derivative(f(x), x) + 1"
+        );
+        let equation: Basic = read("y(n + 2) - y(n + 1) - y(n)");
+        let found: Basic = recurrence_to_differential_equation(&equation, &read("y(n)"), &read("f(x)"), None).unwrap();
+        assert_eq!(found, read("-x*y(0) + x*y(1) + (x**2 + x - 1)*f(x) + y(0)"));
+        // f' = f + 1
+        let slope: Basic = derivative_of_order(&read("f(x)"), &read("x"), 1).unwrap();
+        let equation: Basic = crate::core::add::sub(&slope, &read("f(x) + 1")).unwrap();
+        let (found, start) = differential_equation_to_recurrence(&equation, &read("f(x)"), &read("y(n)")).unwrap();
+        assert_eq!((found, start), (read("(n + 1)*y(n + 1) - y(n)"), 1));
+        let series: HolonomicFunction = holonomic_function(&equation, &read("f(x)"), &[Rat::ZERO]).unwrap();
+        assert_eq!(series.series(4), vec![Rat::ZERO, Rat::ONE, rat(1, 2), rat(1, 6)]);
+        // the triangular numbers
+        let sums = holonomic_sequence(&read("y(n + 1) - y(n) - n"), &read("y(n)"), &[Rat::ZERO]).unwrap();
+        assert_eq!(sums.terms(6), rationals(&[0, 0, 1, 3, 6, 10]));
+    }
 }

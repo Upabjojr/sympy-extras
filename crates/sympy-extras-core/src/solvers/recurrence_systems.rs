@@ -11,50 +11,50 @@
 //! terms in `n`. The steps:
 //!
 //! 1. **The state.** Each function has a highest shift `t_j` over the
-//!   equations; the state is the vector `X(n)` of the lower shifts
-//!   `y_j(n + s)`, `s < t_j`, and the equations are written `L(n) T(n) +
-//!   S(n) X(n) = b(n)` on the vector `T(n)` of the highest shifts.
+//!    equations; the state is the vector `X(n)` of the lower shifts
+//!    `y_j(n + s)`, `s < t_j`, and the equations are written `L(n) T(n) +
+//!    S(n) X(n) = b(n)` on the vector `T(n)` of the highest shifts.
 //! 2. **The shuffle.** When the leading matrix `L` is singular, a vector
-//!   `v` of its left kernel combines the equations into one without
-//!   highest shifts, `c(n) X(n) = h(n)`; it replaces an equation `e` with
-//!   `v_e(n) \ne 0` at every `n \ge 0` after being shifted to `c(n + 1)
-//!   X(n + 1) = h(n + 1)`, and `c(0) X(0) = h(0)` constrains the initial
-//!   state (the system is equivalent: `v_e` vanishes at no index). It is
-//!   Luenberger's shuffle algorithm for descriptor systems [3] on the
-//!   equations of the recurrences (Abramov's EG-eliminations [1] are its
-//!   fraction-free form). A combination without any term leaves a function
-//!   free (or the system inconsistent): `None`.
+//!    `v` of its left kernel combines the equations into one without
+//!    highest shifts, `c(n) X(n) = h(n)`; it replaces an equation `e` with
+//!    `v_e(n) \ne 0` at every `n \ge 0` after being shifted to `c(n + 1)
+//!    X(n + 1) = h(n + 1)`, and `c(0) X(0) = h(0)` constrains the initial
+//!    state (the system is equivalent: `v_e` vanishes at no index). It is
+//!    Luenberger's shuffle algorithm for descriptor systems [3] on the
+//!    equations of the recurrences (Abramov's EG-eliminations [1] are its
+//!    fraction-free form). A combination without any term leaves a function
+//!    free (or the system inconsistent): `None`.
 //! 3. **The explicit system** `X(n + 1) = A(n) X(n) + F(n)` and the initial
-//!   state: the constraints of the shuffle and the initial values (given at
-//!   any index: the value of `y_j(m)` is an affine function of `X(0)`,
-//!   found by running the system) are solved for `X(0)`; the free
-//!   coordinates (the last ones are eliminated first, so that the first
-//!   values stay free) are the constants, `C_i` for the coordinate `i`
-//!   of the state (`C0, C1, ...` when no value is determined).
+//!    state: the constraints of the shuffle and the initial values (given at
+//!    any index: the value of `y_j(m)` is an affine function of `X(0)`,
+//!    found by running the system) are solved for `X(0)`; the free
+//!    coordinates (the last ones are eliminated first, so that the first
+//!    values stay free) are the constants, `C_i` for the coordinate `i`
+//!    of the state (`C0, C1, ...` when no value is determined).
 //! 4. **Uncoupling** by a cyclic vector for each component [1] [2]: the
-//!   rows `r_0 = e_c`, `r_{i + 1}(n) = r_i(n + 1) A(n)` (and `s_{i + 1}(n) =
-//!   r_i(n + 1) F(n) + s_i(n + 1)`) give `x_c(n + i) = r_i(n) X(n) +
-//!   s_i(n)`; the first `r_K` in the span of the previous ones, `r_K =
-//!   \sum \lambda_i r_i`, gives the scalar recurrence `x_c(n + K) - \sum
-//!   \lambda_i(n) x_c(n + i) = s_K(n) - \sum \lambda_i(n) s_i(n)` of the
-//!   least order for that component, its denominators cleared. It is
-//!   solved by `rsolve_linear` from the
-//!   values of the component computed by running the system (as many as
-//!   the order, and the values after the nonnegative integer zeros of its
-//!   leading coefficient, which the scalar recurrence does not determine),
-//!   so that the constants of the components agree. The functions are
-//!   first grouped by the strongly connected components of the graph of
-//!   `A` (block triangular form): the components of a block are tried first
-//!   on the block alone, the components of the earlier blocks entering its
-//!   right-hand side (a lower order); when `rsolve_linear` does not
-//!   take that right-hand side (a sum) and the order is 1, the solution is
-//!   written `H(n) (x(0) - \sum_{i < n} rhs(i)/(p_0(i) H(i)))` with `H` the
-//!   solution of the homogeneous equation; failing that, the cyclic vector
-//!   of the whole system is used. A component whose scalar recurrence is
-//!   not solved gives `None`.
+//!    rows `r_0 = e_c`, `r_{i + 1}(n) = r_i(n + 1) A(n)` (and `s_{i + 1}(n) =
+//!    r_i(n + 1) F(n) + s_i(n + 1)`) give `x_c(n + i) = r_i(n) X(n) +
+//!    s_i(n)`; the first `r_K` in the span of the previous ones, `r_K =
+//!    \sum \lambda_i r_i`, gives the scalar recurrence `x_c(n + K) - \sum
+//!    \lambda_i(n) x_c(n + i) = s_K(n) - \sum \lambda_i(n) s_i(n)` of the
+//!    least order for that component, its denominators cleared. It is
+//!    solved by `rsolve_linear` from the
+//!    values of the component computed by running the system (as many as
+//!    the order, and the values after the nonnegative integer zeros of its
+//!    leading coefficient, which the scalar recurrence does not determine),
+//!    so that the constants of the components agree. The functions are
+//!    first grouped by the strongly connected components of the graph of
+//!    `A` (block triangular form): the components of a block are tried first
+//!    on the block alone, the components of the earlier blocks entering its
+//!    right-hand side (a lower order); when `rsolve_linear` does not
+//!    take that right-hand side (a sum) and the order is 1, the solution is
+//!    written `H(n) (x(0) - \sum_{i < n} rhs(i)/(p_0(i) H(i)))` with `H` the
+//!    solution of the homogeneous equation; failing that, the cyclic vector
+//!    of the whole system is used. A component whose scalar recurrence is
+//!    not solved gives `None`.
 //! 5. **The check**: the solution is substituted into the equations at the
-//!   first indices and compared with the initial values (exactly);
-//!   `None` if it fails.
+//!    first indices and compared with the initial values (exactly);
+//!    `None` if it fails.
 //!
 //! **Parameters.** Where the parameters make the leading matrix singular,
 //! the pivot of a shuffle vanish or the constraints of the initial state
@@ -307,7 +307,9 @@ fn evaluated(expr: &Basic) -> R {
                 return doit(expr);
             };
             let between = |first: i64, end: i64| -> PolyResult<Vec<Basic>> {
-                (first..end).map(|i| evaluated(&subs(&function, &index, &int(i))?)).collect()
+                (first..end)
+                    .map(|i| evaluated(&subs(&function, &index, &int(i))?))
+                    .collect()
             };
             function = if hi < lo - 1 {
                 // Karr's convention: the sum from lo to hi < lo - 1 is minus
@@ -551,7 +553,12 @@ fn parse_equation(
         expr = shifted(&expr, n, -least)?;
         applications = applications
             .iter()
-            .map(|(_, (j, s))| Ok((heads[*j].apply(vec![add(&[n.clone(), int(s - least)])?])?, (*j, s - least))))
+            .map(|(_, (j, s))| {
+                Ok((
+                    heads[*j].apply(vec![add(&[n.clone(), int(s - least)])?])?,
+                    (*j, s - least),
+                ))
+            })
             .collect::<PolyResult<_>>()?;
     }
     let mut keys: Vec<Key> = Vec::new();
@@ -877,11 +884,7 @@ fn blocks(a: &ExprMatrix, state: &[Key], dynamic: &[usize]) -> Vec<Vec<usize>> {
 }
 
 /// `rsolve_linear` within the time limit of the settings.
-fn solved_within(
-    equation: &Basic,
-    y: &Basic,
-    init: &[(Basic, Basic)],
-) -> PolyResult<Option<Basic>> {
+fn solved_within(equation: &Basic, y: &Basic, init: &[(Basic, Basic)]) -> PolyResult<Option<Basic>> {
     let limit: Option<f64> = crate::settings::settings().timeout;
     Ok(crate::timeout::attempt_within(limit, || rsolve_linear(equation, y, Some(init)))?.flatten())
 }
@@ -1128,7 +1131,10 @@ fn solve_generic(
     if !equations_u.is_empty() && size > 0 {
         // the last coordinates are eliminated first: the first values stay
         // free
-        let reversed: Vec<Vec<Basic>> = equations_u.iter().map(|row| row.iter().rev().cloned().collect()).collect();
+        let reversed: Vec<Vec<Basic>> = equations_u
+            .iter()
+            .map(|row| row.iter().rev().cloned().collect())
+            .collect();
         let c: ExprMatrix = ExprMatrix::from_rows(&reversed)?;
         let Some(solved) = linear_solve(&c, &ExprMatrix::column(right_u))? else {
             return Err(inconsistent());
@@ -1437,7 +1443,10 @@ pub fn rsolve_linear_system(
             )));
         };
         if v.has(&n) {
-            return Err(value_error(format!("the initial value of {} depends on {}: {}", key, n, v)));
+            return Err(value_error(format!(
+                "the initial value of {} depends on {}: {}",
+                key, n, v
+            )));
         }
         values.insert((head, point), v.clone());
     }
@@ -2218,7 +2227,12 @@ pub fn rsolve_bivariate(equation: &Basic, a: &Basic, boundary: &[(Basic, Basic)]
         }
     }
     let with_parameters = |c: &Sequence| c.smooth.free_symbols().iter().any(|s| *s != c.index);
-    if problem.rows.values().chain(problem.columns.values()).any(with_parameters) {
+    if problem
+        .rows
+        .values()
+        .chain(problem.columns.values())
+        .any(with_parameters)
+    {
         return Ok(None);
     }
     for i in 0..r {

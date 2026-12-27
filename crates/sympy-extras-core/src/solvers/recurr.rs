@@ -81,6 +81,9 @@ fn sub(a: &Basic, b: &Basic) -> R {
 fn neg(a: &Basic) -> R {
     crate::core::mul::neg(a)
 }
+fn together(e: &Basic) -> R {
+    crate::polys::rationaltools::together(e, false, true)
+}
 fn div(a: &Basic, b: &Basic) -> R {
     mul(&[a.clone(), pow(b, &int(-1))?])
 }
@@ -1193,11 +1196,7 @@ impl Operator {
         let mut composed: Vec<Dense> = vec![Vec::new(); annihilating.len() + self.polys.len() - 1];
         for (i, a) in annihilating.iter().enumerate() {
             for (j, p) in self.polys.iter().enumerate() {
-                composed[i + j] = dup_add(
-                    &composed[i + j],
-                    &dup_mul(a, &shift(p, i as i64, field), field),
-                    field,
-                );
+                composed[i + j] = dup_add(&composed[i + j], &dup_mul(a, &shift(p, i as i64, field), field), field);
             }
         }
         let operator: Vec<Dense> = normalized(field, &composed);
@@ -2568,11 +2567,7 @@ impl RootIn<'_> {
                 Ok(found) => found,
                 Err(e) if genuine_not_implemented(&e) => {
                     let polynomial: Basic = g.expression(&member, n)?;
-                    let value: Basic = simplified(&mul(&[
-                        polynomial.clone(),
-                        pow(&self.expr, n)?,
-                        products.clone(),
-                    ])?)?;
+                    let value: Basic = simplified(&mul(&[polynomial.clone(), pow(&self.expr, n)?, products.clone()])?)?;
                     let core: Core = (
                         polynomial,
                         self.expr.clone(),
@@ -2734,7 +2729,11 @@ fn split_context(exprs: &[Basic], n: &Basic) -> PolyResult<Option<Context>> {
             if degree > 2 {
                 return Ok(None);
             }
-            let v: Vec<Rat> = g.all_coeffs()?.iter().map(|c| QQ.from_expr(c)).collect::<PolyResult<_>>()?;
+            let v: Vec<Rat> = g
+                .all_coeffs()?
+                .iter()
+                .map(|c| QQ.from_expr(c))
+                .collect::<PolyResult<_>>()?;
             let discriminant: Rat = &v[1] * &v[1] - Rat::from(4) * &v[0] * &v[2];
             let scaled: Int = crate::numbers::numer(&discriminant) * crate::numbers::denom(&discriminant);
             let mut part: Int = if crate::numbers::is_negative(&scaled) {
@@ -3176,11 +3175,7 @@ fn annihilator(f: &Basic, n: &Basic, depth: usize) -> PolyResult<Option<Annihila
     // in lowest terms (the bug: the factor d(n) was left out, so that the
     // annihilator of n*harmonic(n) was (n + 1)*(N - 1)**2)
     let (numerator, denominator) = crate::core::expr::as_numer_denom(&together(&ratio_h)?)?;
-    let image: Basic = mul(&[
-        denominator.clone(),
-        subs(&h, n, &add(&[n.clone(), int(1)])?)?,
-        step,
-    ])?;
+    let image: Basic = mul(&[denominator.clone(), subs(&h, n, &add(&[n.clone(), int(1)])?)?, step])?;
     let Some((inner, inner_first)) = annihilator(&image, n, depth + 1)? else {
         return Ok(None);
     };
@@ -3197,7 +3192,10 @@ fn indicator(n: &Basic, j: i64, m: i64) -> R {
     let mut terms: Vec<Basic> = vec![Basic::one()];
     for l in 1..=(m - 1) / 2 {
         let angle: Basic = div(&mul(&[int(2 * l), Basic::atom(Head::Pi), r.clone()])?, &int(m))?;
-        terms.push(mul(&[int(2), crate::functions::elementary::trigonometric::cos(&angle)?])?);
+        terms.push(mul(&[
+            int(2),
+            crate::functions::elementary::trigonometric::cos(&angle)?,
+        ])?);
     }
     if m % 2 == 0 {
         terms.push(pow(&int(-1), &r)?);
@@ -3227,10 +3225,7 @@ impl Interlaced {
         let length: Basic = div(&sub(n, &int(first))?, &int(m))?;
         let base: Basic = Basic::rational(Int::from(first), Int::from(m))?;
         let quotient: Basic = div(&subs(&self.c, t, &div(n, &int(m))?)?, &subs(&self.c, t, &base)?)?;
-        let mut value: Basic = mul(&[
-            crate::polys::polytools::cancel(&quotient, &[])?,
-            pow(&self.z, &length)?,
-        ])?;
+        let mut value: Basic = mul(&[crate::polys::polytools::cancel(&quotient, &[])?, pow(&self.z, &length)?])?;
         for (alpha, e) in &self.roots {
             let rising: Basic = crate::functions::combinatorial::factorials::rf(&sub(&base, alpha)?, &length)?;
             value = mul(&[value, pow(&rising, &int(*e))?])?;
@@ -3418,11 +3413,11 @@ fn interlacings(
         let mut firsts: BTreeMap<i64, i64> = BTreeMap::new();
         for at in start..=last_row + d as i64 {
             let j: i64 = at % m;
-            let here: Basic = if firsts.contains_key(&j) {
+            // (the section is met first at `at` itself)
+            let here: Basic = if *firsts.entry(j).or_insert(at) < at {
                 let point: Basic = Basic::rational(Int::from(at - m), Int::from(m))?;
                 normal(&mul(&[table[&(at - m)].clone(), subs(&term.ratio, n, &point)?])?)?
             } else {
-                firsts.insert(j, at);
                 Basic::one()
             };
             table.insert(at, here);
@@ -4331,10 +4326,7 @@ fn algebraic_as_parameters(
         generators.insert(prime.clone(), generator.clone());
         back.push((
             generator,
-            pow(
-                &Basic::integer(prime.clone()),
-                &Basic::rational(Int::ONE, q.clone())?,
-            )?,
+            pow(&Basic::integer(prime.clone()), &Basic::rational(Int::ONE, q.clone())?)?,
         ));
     }
     let mut replacements: HashMap<Basic, Basic> = HashMap::new();
@@ -4976,7 +4968,10 @@ fn generic_solution(
         let found: Option<Solution> = match (ratio, annihilator) {
             (Some(ratio), _) => operator.particular(&context.rename(term)?, &context.rename(ratio)?, &avoid)?,
             (None, Some((coefficients, first))) => {
-                let renamed: Vec<Basic> = coefficients.iter().map(|c| context.rename(c)).collect::<PolyResult<_>>()?;
+                let renamed: Vec<Basic> = coefficients
+                    .iter()
+                    .map(|c| context.rename(c))
+                    .collect::<PolyResult<_>>()?;
                 operator.particular_annihilated(&context.rename(term)?, &renamed, *first, &avoid)?
             }
             (None, None) => None,
@@ -5491,4 +5486,55 @@ fn iterated(coefficients: &[Basic], rhs: &Basic, n: &Basic, points: &Points, las
         sequence.insert(m + order, next);
     }
     Ok(Some(sequence))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(text: &str) -> Basic {
+        crate::core::parsing::parse(text, true).unwrap()
+    }
+
+    fn operator(coefficients: &[&str]) -> Vec<Basic> {
+        coefficients.iter().map(|c| read(c)).collect()
+    }
+
+    #[test]
+    fn hypergeometric_solutions_over_the_splitting_field() {
+        let found = rsolve_hypergeometric(&operator(&["n**2 + 1", "-2*n - 1", "1"]), &read("n")).unwrap();
+        let mut shown: Vec<String> = found.iter().map(|s| s.to_string()).collect();
+        shown.sort();
+        assert_eq!(shown, ["RisingFactorial(-I, n)", "RisingFactorial(I, n)"]);
+    }
+
+    #[test]
+    fn liouvillian_solutions() {
+        let coefficients: Vec<Basic> = operator(&["-n - 1", "0", "1"]);
+        let n: Basic = read("n");
+        assert!(rsolve_dalembertian(&coefficients, &n).unwrap().is_empty());
+        let found: Vec<Basic> = rsolve_liouvillian(&coefficients, &n).unwrap();
+        assert_eq!(found.len(), 2);
+        // the double factorials at the even and at the odd integers
+        for (parity, s) in found.iter().enumerate() {
+            for (m, double) in [1, 1, 1, 2, 3, 8, 15, 48].into_iter().enumerate() {
+                let expected: i64 = if m % 2 == parity { double } else { 0 };
+                assert_eq!(value(s, &n, m as i64).unwrap(), Basic::int(expected));
+            }
+        }
+        let none: Vec<Basic> = rsolve_liouvillian(&operator(&["1", "-n - 1", "1"]), &n).unwrap();
+        assert!(none.is_empty());
+    }
+
+    #[test]
+    fn a_harmonic_right_hand_side() {
+        let init: [(Basic, Basic); 1] = [(read("y(0)"), Basic::zero())];
+        let found: Basic = rsolve_linear(&read("y(n + 1) - y(n) - harmonic(n)"), &read("y(n)"), Some(&init))
+            .unwrap()
+            .unwrap();
+        // 0, 0, 1, 1 + 3/2
+        let n: Basic = read("n");
+        assert_eq!(value(&found, &n, 2).unwrap(), Basic::one());
+        assert_eq!(value(&found, &n, 3).unwrap(), read("5/2"));
+    }
 }

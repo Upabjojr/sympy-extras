@@ -459,7 +459,10 @@ fn log_modulus(e: &Basic, symbols: &[Basic], offset: usize) -> PolyResult<Option
     let mut rule: Vec<(Basic, Basic)> = Vec::new();
     for (i, s) in symbols.iter().enumerate() {
         let (p, q) = SAMPLES[(i + offset) % SAMPLES.len()];
-        rule.push((s.clone(), Basic::rational(crate::numbers::Int::from(p), crate::numbers::Int::from(q))?));
+        rule.push((
+            s.clone(),
+            Basic::rational(crate::numbers::Int::from(p), crate::numbers::Int::from(q))?,
+        ));
     }
     let Some(z) = crate::core::evalf::numeric_value(&subs_mapping(e, &rule)?, 160) else {
         return Ok(None);
@@ -494,7 +497,7 @@ fn q_log(value: &Basic, c: &Basic) -> PolyResult<Option<i64>> {
         }
         let estimate: f64 = av / ac;
         let m: f64 = estimate.round();
-        if !((estimate - m).abs() <= 1e-8) || m.abs() > 1e15 {
+        if estimate.is_nan() || (estimate - m).abs() > 1e-8 || m.abs() > 1e15 {
             // far from an integer: no exact check needed (they are slow on
             // symbolic exponents)
             return Ok(None);
@@ -603,23 +606,24 @@ fn q_row_reduce(rows: &[Vec<Basic>]) -> PolyResult<(Vec<Vec<Basic>>, Vec<usize>)
         };
         matrix.swap(r, p);
         let pivot: Basic = matrix[r][col].clone();
-        for j in 0..columns {
-            matrix[r][j] = if j == col {
+        for (j, entry) in matrix[r].iter_mut().enumerate() {
+            *entry = if j == col {
                 Basic::one()
             } else {
-                normal(&div(&matrix[r][j], &pivot)?)?
+                normal(&div(entry, &pivot)?)?
             };
         }
-        for i in 0..matrix.len() {
-            if i == r || vanishes(&matrix[i][col])? {
+        let pivot_row: Vec<Basic> = matrix[r].clone();
+        for (i, row) in matrix.iter_mut().enumerate() {
+            if i == r || vanishes(&row[col])? {
                 continue;
             }
-            let factor: Basic = matrix[i][col].clone();
-            for j in 0..columns {
-                matrix[i][j] = if j == col {
+            let factor: Basic = row[col].clone();
+            for (j, (entry, above)) in row.iter_mut().zip(&pivot_row).enumerate() {
+                *entry = if j == col {
                     Basic::zero()
                 } else {
-                    normal(&sub(&matrix[i][j], &mul2(&factor, &matrix[r][j])?)?)?
+                    normal(&sub(entry, &mul2(&factor, above)?)?)?
                 };
             }
         }
@@ -632,7 +636,14 @@ fn q_row_reduce(rows: &[Vec<Basic>]) -> PolyResult<(Vec<Vec<Basic>>, Vec<usize>)
 /// Whether `solution` satisfies `sum coefficients[i] y(n + i) = rhs` at `n =
 /// start, ..., start + count - 1`, exactly (each value brought to one fraction
 /// first, the powers with symbolic exponents generic) (`_verified`).
-fn verified(coefficients: &[Basic], n: &Basic, solution: &Basic, rhs: &Basic, start: i64, count: i64) -> PolyResult<bool> {
+fn verified(
+    coefficients: &[Basic],
+    n: &Basic,
+    solution: &Basic,
+    rhs: &Basic,
+    start: i64,
+    count: i64,
+) -> PolyResult<bool> {
     let mut symbols: PowerSymbols = PowerSymbols::new();
     let mut values: BTreeMap<i64, Basic> = BTreeMap::new();
     let mut reduced = |e: &Basic| -> R {
@@ -997,7 +1008,10 @@ fn mixed_bound(f: &Basic, ctx: &Context) -> PolyResult<Option<i64>> {
         let Some(in_c) = coefficients_in(&expand(g)?, &ctx.c)? else {
             return Ok(None);
         };
-        let nonzero: Vec<i64> = (0..in_c.len()).filter(|i| !is_zero(&in_c[*i])).map(|i| i as i64).collect();
+        let nonzero: Vec<i64> = (0..in_c.len())
+            .filter(|i| !is_zero(&in_c[*i]))
+            .map(|i| i as i64)
+            .collect();
         let (Some(low), Some(high)) = (nonzero.first(), nonzero.last()) else {
             return Err(value_error("a coefficient without terms".to_string()));
         };
@@ -1029,14 +1043,16 @@ struct Orbit {
 /// `q` as `c**(k*n*(n - 1)/2)`. The ratio must have no pole and no zero at the
 /// integers from `start` on (for every value of the parameters) (`_product`).
 fn product_of_ratio(ratio: &Basic, ctx: &Context, start: i64) -> R {
-    let (n, c): (&Basic, &Basic) = (&ctx.n, &ctx.c);
+    let c: &Basic = &ctx.c;
     let (numerator, denominator) = numer_denom(ratio)?;
     let (top, top_factors) = factors_in(&numerator, ctx)?;
     let (bottom, bottom_factors) = factors_in(&denominator, ctx)?;
     let mut constant: Basic = cancel(&div(&top, &bottom)?)?;
     let mut q_power: i64 = 0;
     let mut orbits: Vec<Orbit> = Vec::new();
-    let signed = top_factors.into_iter().chain(bottom_factors.into_iter().map(|(f, m)| (f, -m)));
+    let signed = top_factors
+        .into_iter()
+        .chain(bottom_factors.into_iter().map(|(f, m)| (f, -m)));
     for (f, e) in signed {
         if f == ctx.q {
             q_power += e;
@@ -1071,7 +1087,11 @@ fn product_of_ratio(ratio: &Basic, ctx: &Context, start: i64) -> R {
             mul(&values)
         };
         let from_n = |h: i64, count: i64| -> R {
-            along((0..count).map(|i| ctx.shifted_index(h + i)).collect::<PolyResult<_>>()?)
+            along(
+                (0..count)
+                    .map(|i| ctx.shifted_index(h + i))
+                    .collect::<PolyResult<_>>()?,
+            )
         };
         let from_start = |h: i64, count: i64| -> R { along((0..count).map(|i| int(start + h + i)).collect()) };
         let mut total: i64 = 0;
@@ -1255,13 +1275,25 @@ fn extreme_part(b: &[Basic], ctx: &Context, lowest: bool) -> PolyResult<(i64, Ve
         .ok_or_else(|| value_error("the equation has no nonzero coefficient".to_string()))?;
     let degrees: Vec<i64> = terms
         .iter()
-        .map(|t| t.iter().filter(|((_, j), _)| *j == v).map(|((i, _), _)| *i).max().unwrap_or(-1))
+        .map(|t| {
+            t.iter()
+                .filter(|((_, j), _)| *j == v)
+                .map(|((i, _), _)| *i)
+                .max()
+                .unwrap_or(-1)
+        })
         .collect();
     let top: i64 = degrees.iter().copied().max().unwrap_or(-1);
     let leading: Vec<Basic> = terms
         .iter()
         .zip(&degrees)
-        .map(|(t, degree)| if *degree == top { term_at(t, (top, v)) } else { Basic::zero() })
+        .map(|(t, degree)| {
+            if *degree == top {
+                term_at(t, (top, v))
+            } else {
+                Basic::zero()
+            }
+        })
         .collect();
     Ok((v, leading))
 }
@@ -1296,7 +1328,11 @@ impl<K: PartialEq + Copy> Rows<K> {
     fn dense(&self, columns: usize) -> Vec<Vec<Basic>> {
         self.entries
             .iter()
-            .map(|row| (0..columns).map(|j| row.get(&j).cloned().unwrap_or_else(Basic::zero)).collect())
+            .map(|row| {
+                (0..columns)
+                    .map(|j| row.get(&j).cloned().unwrap_or_else(Basic::zero))
+                    .collect()
+            })
             .collect()
     }
 }
@@ -1310,7 +1346,11 @@ fn laurent_kernel(m: &[Basic], lo: i64, hi: i64, ctx: &Context) -> PolyResult<us
     let mut rows: Rows<i64> = Rows::new();
     for (column, mu) in (lo..=hi).enumerate() {
         let image: Basic = expand(&polynomial_in(m, &pow(&ctx.c, mu)?)?)?;
-        for (j, v) in coefficients_in(&image, &ctx.q)?.unwrap_or_default().into_iter().enumerate() {
+        for (j, v) in coefficients_in(&image, &ctx.q)?
+            .unwrap_or_default()
+            .into_iter()
+            .enumerate()
+        {
             if !is_zero(&v) {
                 // the image of q**mu is image*q**mu
                 rows.row(j as i64 + mu).insert(column, v);
@@ -1382,7 +1422,11 @@ fn rational_solutions(a: &[Basic], f: Option<&Basic>, ctx: &Context) -> PolyResu
         Some(f) => cancel(&mul2(f, &w)?)?,
     };
     let (mut top, bottom) = as_numer_denom(&right)?;
-    let q_low: i64 = if is_free_of(&bottom, q) { 0 } else { order_in(&bottom, q)? as i64 };
+    let q_low: i64 = if is_free_of(&bottom, q) {
+        0
+    } else {
+        order_in(&bottom, q)? as i64
+    };
     let rest: Basic = cancel(&div(&bottom, &pow(q, q_low)?)?)?;
     let mut multiplier: Basic = Basic::one();
     if ctx.in_field(&rest) {
@@ -1524,7 +1568,11 @@ fn over(p: &Basic, factors: &[Basic]) -> R {
         let quotient: Basic = cancel(&div(&numerator, g)?)?;
         let free: BTreeSet<Basic> = g.free_symbols();
         let remains: bool = free.iter().any(|s| quotient.has(s))
-            && as_numer_denom(&quotient)?.1.free_symbols().iter().any(|s| free.contains(s));
+            && as_numer_denom(&quotient)?
+                .1
+                .free_symbols()
+                .iter()
+                .any(|s| free.contains(s));
         if remains {
             kept.push(g.clone());
         } else {
@@ -2041,7 +2089,11 @@ fn closed_sums(expr: &Basic) -> R {
             rule.insert(s, found);
         }
     }
-    Ok(if rule.is_empty() { expr.clone() } else { expr.xreplace(&rule) })
+    Ok(if rule.is_empty() {
+        expr.clone()
+    } else {
+        expr.xreplace(&rule)
+    })
 }
 
 /// The symbols of the expressions and `n`.
@@ -2332,5 +2384,15 @@ mod tests {
         let e: Basic = add(&[crate::core::power::pow(&c, &shifted).unwrap(), int(-1)]).unwrap();
         assert_eq!(q_integer_zeros(&e, &n, 10).unwrap(), Some(vec![2]));
         assert_eq!(q_integer_zeros(&n, &n, 10).unwrap(), None);
+    }
+
+    #[test]
+    fn q_hypergeometric_solutions() {
+        let read = |text: &str| crate::core::parsing::parse(text, true).unwrap();
+        let equation: Basic = read("y(n + 1) - (1 - c**(n + 1))*y(n)");
+        let found = crate::solvers::recurr::rsolve_linear(&equation, &read("y(n)"), None).unwrap();
+        assert_eq!(found.map(|s| s.to_string()).as_deref(), Some("C0*QPochhammer(c, c, n)"));
+        let coefficients: Vec<Basic> = vec![read("c**n"), read("-1 - c**n"), int(1)];
+        assert_eq!(rsolve_q_dalembertian(&coefficients, &read("n")).unwrap().len(), 2);
     }
 }

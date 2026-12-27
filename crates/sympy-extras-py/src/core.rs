@@ -8426,16 +8426,14 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 "rsolve_multiplicative" => rv::rsolve_multiplicative(&a[1], &a[2], &init)
                     .map_err(e)?
                     .unwrap_or_else(none),
-                "rsolve_riccati" => rv::rsolve_riccati(&a[1], &a[2], &init)
-                    .map_err(e)?
-                    .unwrap_or_else(none),
+                "rsolve_riccati" => rv::rsolve_riccati(&a[1], &a[2], &init).map_err(e)?.unwrap_or_else(none),
                 "rsolve_bivariate" => rs::rsolve_bivariate(&a[1], &a[2], &init)
                     .map_err(e)?
                     .unwrap_or_else(none),
                 _ => rv::rsolve(&a[1], &a[2], &init).map_err(e)?.unwrap_or_else(none),
             }
         }
-        "holonomic" => holonomic_call(a).map_err(e)?,
+        "holonomic" => holonomic_call(&a).map_err(e)?,
         "zeilberger" => {
             // (zeilberger, term, n, k, NONE, max_order, min_order) -> Tuple(Tuple(a_j), R) | NONE;
             // (wz_certificate, term, closed, n, k, _, _) -> R | NONE;
@@ -10597,18 +10595,33 @@ fn holonomic_call(a: &[Basic]) -> sympy_extras_core::error::PolyResult<Basic> {
         hs::HolonomicSequence::new(&operator(&t.args()[0])?, &rationals(&t.args()[1])?, small(&t.args()[2]))
     };
     let series = |t: &Basic| -> PolyResult<hs::HolonomicFunction> {
-        hs::HolonomicFunction::new(&operator(&t.args()[0])?, &rationals(&t.args()[1])?, &rationals(&t.args()[2])?)
+        hs::HolonomicFunction::new(
+            &operator(&t.args()[0])?,
+            &rationals(&t.args()[1])?,
+            &rationals(&t.args()[2])?,
+        )
     };
     let shown = |s: &hs::HolonomicSequence| {
-        tuple(vec![polynomials(&s.coefficients), values(&s.initial), Basic::int(s.start)])
+        tuple(vec![
+            polynomials(&s.coefficients),
+            values(&s.initial),
+            Basic::int(s.start),
+        ])
     };
     let shown_series = |h: &hs::HolonomicFunction| {
-        tuple(vec![polynomials(&h.coefficients), values(&h.initial), values(&h.inhomogeneous)])
+        tuple(vec![
+            polynomials(&h.coefficients),
+            values(&h.initial),
+            values(&h.inhomogeneous),
+        ])
     };
     let applied = |t: &Basic| -> PolyResult<std::sync::Arc<sympy_extras_core::core::basic::UndefinedFunction>> {
         match t.head() {
             Head::Undefined(function) => Ok(function.clone()),
-            _ => Err(sympy_extras_core::error::value_error(format!("{} is not a function", t))),
+            _ => Err(sympy_extras_core::error::value_error(format!(
+                "{} is not a function",
+                t
+            ))),
         }
     };
     Ok(match a[0].to_string().as_str() {
@@ -10664,8 +10677,9 @@ fn holonomic_call(a: &[Basic]) -> sympy_extras_core::error::PolyResult<Basic> {
         "homogeneous" => shown_series(&series(&a[1])?.homogeneous()?),
         "guess" => hs::guess_holonomic_sequence(&rationals(&a[1])?, size(&a[2]), size(&a[3]), size(&a[4]))?
             .map_or_else(none, |s| shown(&s)),
-        "find" => hs::find_linear_recurrence(&rationals(&a[1])?, size(&a[2]), size(&a[3]))?
-            .map_or_else(none, |s| shown(&s)),
+        "find" => {
+            hs::find_linear_recurrence(&rationals(&a[1])?, size(&a[2]), size(&a[3]))?.map_or_else(none, |s| shown(&s))
+        }
         "holonomic_sequence" => shown(&hs::holonomic_sequence(&a[1], &a[2], &rationals(&a[3])?)?),
         "holonomic_function" => shown_series(&hs::holonomic_function(&a[1], &a[2], &rationals(&a[3])?)?),
         "to_ode" => {

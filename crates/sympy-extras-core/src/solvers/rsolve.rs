@@ -8,18 +8,17 @@
 //! * a **linear** recurrence with rational (or `c**n`) coefficients:
 //!   `rsolve_linear` (polynomial,
 //!   hypergeometric and d'Alembertian solutions, cases for the parameters);
-//! * a **multiplicative** recurrence `y(n + m) = c*y(n)**e_0*...*y(n + m -
-//!   1)**e_(m-1)` with integer exponents and `c` free of `n`
-//!   (`rsolve_multiplicative`): the solution is `y(0)**E_0(n)*...*y(m
-//!   - 1)**E_(m-1)(n)*c**W(n)`, the exponents solving the linear recurrence
+//! * a **multiplicative** recurrence `y(n + m) =
+//!   c*y(n)**e_0*...*y(n + m - 1)**e_(m-1)` with integer exponents and `c` free of `n`
+//!   (`rsolve_multiplicative`): the solution is
+//!   `y(0)**E_0(n)*...*y(m - 1)**E_(m-1)(n)*c**W(n)`, the exponents solving the linear recurrence
 //!   `E(n + m) = e_0*E(n) + ... + e_(m-1)*E(n + m - 1)` (`W` with the
-//!   right-hand side 1) from the initial values `E_j(i) = [i = j]`, `W(i)
-//!   = 0`; no logarithm is taken, so that the values need not be positive;
-//! * a **Riccati** (homographic) recurrence `y(n + 1) = (a*y(n) + b)/(c*y(n)
-//!   + d)`, the coefficients functions of `n` (`rsolve_riccati`):
+//!   right-hand side 1) from the initial values `E_j(i) = [i = j]`,
+//!   `W(i) = 0`; no logarithm is taken, so that the values need not be positive;
+//! * a **Riccati** (homographic) recurrence
+//!   `y(n + 1) = (a*y(n) + b)/(c*y(n) + d)`, the coefficients functions of `n` (`rsolve_riccati`):
 //!   `c(n)*y(n) + d(n) = u(n + 1)/u(n)` turns it into the linear recurrence
-//!   `u(n + 2) - (d(n + 1) + a(n)*c(n + 1)/c(n))*u(n + 1) - c(n + 1)/c(n)*(b(n)*c(n)
-//!   - a(n)*d(n))*u(n) = 0`, with `u(0) = 1`, `u(1) = c(0)*y(0) + d(0)`.
+//!   `u(n + 2) - (d(n + 1) + a(n)*c(n + 1)/c(n))*u(n + 1) - c(n + 1)/c(n)*(b(n)*c(n) - a(n)*d(n))*u(n) = 0`, with `u(0) = 1`, `u(1) = c(0)*y(0) + d(0)`.
 //!
 //! `rsolve_system` solves the systems of linear recurrences with
 //! coefficients rational in `n` (the right-hand sides sums of hypergeometric
@@ -241,9 +240,7 @@ fn single_term(p: &Poly) -> PolyResult<Option<(Vec<i64>, Basic)>> {
     if terms.len() != 1 {
         return Ok(None);
     }
-    Ok(terms
-        .pop()
-        .map(|(m, c)| (m.iter().map(|e| i64::from(*e)).collect(), c)))
+    Ok(terms.pop().map(|(m, c)| (m.iter().map(|e| i64::from(*e)).collect(), c)))
 }
 
 fn multiplicative(expr: &Basic, y: &Basic, values: &Values) -> PolyResult<Option<Basic>> {
@@ -397,4 +394,55 @@ pub fn rsolve_system(
     init: &[(Basic, Basic)],
 ) -> PolyResult<Option<Vec<Basic>>> {
     rsolve_linear_system(equations, functions, init)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(text: &str) -> Basic {
+        crate::core::parsing::parse(text, true).unwrap()
+    }
+
+    /// The solution as text, `None` when there is none.
+    fn solved(equation: &str, init: &[(&str, &str)]) -> Option<String> {
+        let start: Vec<(Basic, Basic)> = init.iter().map(|(k, v)| (read(k), read(v))).collect();
+        rsolve(&read(equation), &read("y(n)"), &start)
+            .unwrap()
+            .map(|s| s.to_string())
+    }
+
+    #[test]
+    fn nonlinear_recurrences_through_linear_ones() {
+        let same = |found: Option<String>, expected: &str| assert_eq!(found, Some(read(expected).to_string()));
+        same(solved("y(n + 1) - 2*y(n) - 1", &[("0", "0")]), "2**n - 1");
+        same(solved("y(n + 1) - y(n)/(y(n) + 1)", &[("y(0)", "1")]), "1/(n + 1)");
+        same(solved("y(n) - y(n - 1)/(y(n - 1) + 1)", &[("y(0)", "1")]), "1/(n + 1)");
+        assert_eq!(solved("y(n + 1) - y(n)**2 - 1", &[]), None);
+        assert_eq!(solved("y(n + 1) - n*y(n)**2", &[]), None);
+        // y(n + 1) = 3*y(n)**2, y(0) = 2: 2, 12, 432
+        let found: Basic = read(&solved("y(n + 1) - 3*y(n)**2", &[("0", "2")]).unwrap());
+        assert_eq!(subs(&found, &read("n"), &int(2)).unwrap(), int(432));
+    }
+
+    #[test]
+    fn a_system_with_initial_values() {
+        let equations: [Basic; 2] = [read("y(n + 1) - y(n) - z(n)"), read("z(n + 1) - z(n)")];
+        let functions: [Basic; 2] = [read("y(n)"), read("z(n)")];
+        let init: [(Basic, Basic); 2] = [(read("y(0)"), int(0)), (read("z(0)"), int(1))];
+        let found = rsolve_system(&equations, &functions, &init).unwrap();
+        assert_eq!(found, Some(vec![read("n"), int(1)]));
+    }
+
+    #[test]
+    fn pascals_triangle() {
+        let equation: Basic = read("a(n + 1, k + 1) - a(n, k) - a(n, k + 1)");
+        let boundary: [(Basic, Basic); 3] = [
+            (read("a(n, 0)"), int(1)),
+            (read("a(0, k)"), int(0)),
+            (read("a(0, 0)"), int(1)),
+        ];
+        let found = rsolve(&equation, &read("a(n, k)"), &boundary).unwrap();
+        assert_eq!(found, Some(read("binomial(n, k)")));
+    }
 }
