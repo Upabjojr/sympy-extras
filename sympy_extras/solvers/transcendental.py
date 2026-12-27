@@ -1840,6 +1840,16 @@ def _replaced_where_defined(formula: Boolean, atom: Expr, value: Expr, x: Symbol
     return _map_atoms(formula, replaced)
 
 
+def _complex_exponential(formula: Boolean, x: Symbol) -> bool:
+    """Whether ``formula`` has an exponential of ``x`` whose argument is not
+    known to be real for a real ``x``."""
+    from sympy_extras.functions.elementary.exponential import Exp
+    real = Dummy('x', real=True)
+    return any(isinstance(a, Exp) and a.has(x)
+               and as_expr(a.args[0]._xreplace_evaluated({x: real})).is_extended_real is not True
+               for a in formula.atoms(Exp))
+
+
 def solve_transcendental(formula: Boolean, x: Symbol, solver: Optional[Solver] = None,
                          decide: Optional[Decider] = None, lambert: bool = True,
                          domain_rule: Optional[DomainRule] = 'formula') -> Optional[Set]:
@@ -1897,6 +1907,11 @@ def solve_transcendental(formula: Boolean, x: Symbol, solver: Optional[Solver] =
     >>> solve_transcendental((log(x) < 0) | (x < -1), x, domain_rule='branch')
     Union(Interval.open(-oo, -1), Interval.open(0, 1))
     """
+    if _complex_exponential(formula, x):
+        # (an exponential of an argument not real for real x, exp(I*x): periodic along the real line, where the
+        # kernels here are taken for real exponentials, which lost the solutions 2*pi/3 + 2*pi*n and
+        # -2*pi/3 + 2*pi*n of exp(I*x) + 1 + exp(-I*x) = 0)
+        return None
     real = {x} | {s for s in formula.free_symbols if isinstance(s, Symbol) and s.is_extended_real is True}
     pieces = pieces_by_domain_rule(formula, domain_rule, real)
     if pieces is not None:

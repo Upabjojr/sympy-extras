@@ -565,6 +565,19 @@ def _has_periodic_power(f: Expr, x: Symbol) -> bool:
                for p in f.atoms(Pow))
 
 
+def _has_complex_exponential(f: Expr, x: Symbol) -> bool:
+    """Whether ``f`` has an exponential ``exp(u(x))`` whose argument is not
+    known to be real for a real ``x``: the real solvers take the
+    exponentials for real ones, which have no period, and lost the
+    solutions ``2*pi*n +- 2*pi/3`` of ``exp(I*x) + 1 + exp(-I*x) = 0``
+    (and gave ``{0}`` alone for ``exp(I*x) = 1``)."""
+    real = Dummy('x', real=True)
+    for a in f.atoms(Exp):
+        if isinstance(a, Exp) and a.has(x) and as_expr(a.args[0]._xreplace_evaluated({x: real})).is_extended_real is not True:
+            return True
+    return False
+
+
 def _real_members(solutions: Set, f: Expr, x: Symbol) -> Optional[Set]:
     """The real members of a set of complex solutions of ``f = 0``: numbers
     and images ``a + b*n`` of the integers; ``None`` when they are not told
@@ -746,6 +759,27 @@ def _solve_real(relation: Relational, x: Symbol, generic: bool = False) -> Optio
             return real_polynomial_solutions(f, x, op)
         parametric = _parametric_real(f, x, op, generic)
         return _band(f, x, op) if parametric is None and op not in ('==', '!=') else parametric
+    if _has_complex_exponential(f, x):
+        # (periodic along the real line: the real members of the complex solutions; inequalities between such
+        # expressions are not solved here)
+        if op != '==':
+            return None
+        complex_solutions = _solve_complex(f, x)
+        if complex_solutions is not None:
+            return _real_members(complex_solutions, f, x)
+        # (a product the complex solver leaves: its factors one by one, x*exp(I*x) = 0 at x = 0)
+        numerator, denominator = _fraction(f)
+        if not isinstance(numerator, Mul) or denominator.has(x):
+            return None
+        parts: list[Set] = []
+        for factor in numerator.args:
+            if not factor.has(x):
+                continue
+            part = _solve_real(Eq(as_expr(factor), 0), x, generic)
+            if part is None:
+                return None
+            parts.append(part)
+        return union(*parts)
     from .transcendental import solve_transcendental
     found = attempt(lambda: solve_transcendental(relation, x, _formula_solver), settings.timeout, native=True)
     if found is not None:

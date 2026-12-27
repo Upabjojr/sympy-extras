@@ -8,6 +8,16 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (exponentials of imaginary arguments over the reals)
+
+- `solve` and `solveset` over the reals took `exp(I*x)` for a real
+  exponential, which has no period: `exp(I*x) + 1 + exp(-I*x) = 0` had no
+  real solution (it has `2*pi*n +- 2*pi/3`), `exp(I*x) = 1` had `0` alone
+  and `exp(2*I*x) + exp(-2*I*x) = 1` none. Such equations are now solved
+  over the complex numbers and their real solutions kept; the
+  transcendental solver declines them. Found while fixing
+  sympy/sympy#30448.
+
 ### Fixed (open bugs, group C)
 
 - `summation(binomial(6, k), (k, 0, m))` and other sums of a summand with
