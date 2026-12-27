@@ -58,6 +58,7 @@ function (see AGENTS.md).
 | [Undefined functions in definite integrals](#undefined-functions-in-definite-integrals) | smooth: `f(b) - f(a)` for `f'` | none |
 | [Square roots of `A + A*sin(u)`](#square-roots-of-one-plus-a-sine) | continuous on the real line, with `floor(re(u)/pi)` | none |
 | [Conditions `Eq(x, c)` in a definite integral](#conditions-of-measure-zero-in-a-definite-integral) | weigh nothing | none |
+| [Cases of the parameters in `meijerint_definite`](#cases-of-the-parameters-in-meijerint_definite) | isolated values and the other sign of a real parameter computed, `Eq` first | `cases=False`: the generic value with its condition |
 | [The limit of partial sums](#the-limit-of-partial-sums) | the series, unevaluated where it diverges | none |
 | [A symbolic power in a series](#a-symbolic-power-in-a-series) | `1/(x**D - 1)` kept as a coefficient | none |
 
@@ -600,6 +601,32 @@ A `DiracDelta` keeps them (sympy/sympy#5741).
 >>> from sympy_extras.functions import Piecewise
 >>> definite_integral(Piecewise((1, Eq(x, 0)), (x, True)), (x, 0, 1))
 1/2
+
+```
+
+### Cases of the parameters in `meijerint_definite`
+
+The theorems on G-functions give a value with a condition. Where the
+condition fails at isolated values of the parameters (an inequation
+`Ne(a**2/b**2, 1)`, or an unevaluated G-function of argument `|z| = 1`
+between the expansions for `|z| < 1` and `|z| > 1`), `meijerint_definite`
+integrates the problem again at the point and puts the case first,
+`Eq(a, b)`; where the condition holds for one sign of a real parameter only,
+the value at 0 and the value for the other sign (with `r = -t`, `t > 0`)
+are computed too. A case whose integral is not found (it diverges, as
+`exp(-r*x**2)` over the real line for `r <= 0`) is left out, and the
+condition says where the value holds. The cases cost a tenth of the time
+limit each; `cases=False` gives the generic answer alone (with its
+condition, which is sufficient, not necessary).
+
+```python
+>>> from sympy_extras.functions import sin
+>>> from sympy_extras.integrals.meijerint import meijerint_definite
+>>> r = Symbol('r', real=True)
+>>> meijerint_definite(sin(r*x)/x, x, 0, oo)
+(Piecewise((0, Eq(r, 0)), (pi/2, r > 0), (-pi/2, r < 0)), True)
+>>> meijerint_definite(sin(r*x)/x, x, 0, oo, cases=False)
+(pi/2, Eq(Abs(arg(r)), 0))
 
 ```
 
