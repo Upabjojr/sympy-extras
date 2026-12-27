@@ -149,8 +149,14 @@ def test_G3_exponential_integral_of_a_negative_multiple() -> None:
     # by 0.88 + 1.08*I at 1 + 5*I: also refused
     for f in (Ei(-x), x**2 * Ei(-7 * x / 5), Ei(-x / 2) / sqrt(x)):
         assert meijerint_indefinite(f, x) is None
-    value, condition = _found(meijerint_indefinite(Ei(x), x))
-    _check(Ei(x), value, points=(R(3, 10), Integer(1), R(9, 4)))
+    xr = Symbol('x', real=True)
+    for f in (Ei(-xr / 2) / sqrt(xr), Ei(x)):
+        value, condition = _found(meijerint_indefinite(f, xr if f.has(xr) else x))
+        _check(f.subs(xr, x), value.subs(xr, x), points=(R(3, 10), Integer(1), R(9, 4)))
+    # expint(1, x/2) is -Ei(-x/2) on the real line only: the antiderivative of Ei(-x/2)/sqrt(x)
+    # has the derivative Ei(-x/2)/sqrt(x) + I*pi/sqrt(x) above it (- below), refused for a complex x (open
+    # bugs, group A)
+    assert meijerint_indefinite(Ei(-x / 2) / sqrt(x), x) is None
     value, condition = _found(meijerint_definite(exp(-x**2) * Ei(-x), x, Integer(0), oo))
     assert isinstance(condition, BooleanTrue)
     # mpmath.quad(lambda x: exp(-x**2)*ei(-x), [0, inf])

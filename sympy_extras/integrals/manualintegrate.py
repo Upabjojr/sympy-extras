@@ -1215,6 +1215,10 @@ def find_substitutions(integrand: Expr, symbol: Symbol, u_var: Symbol) -> list[S
                 r.extend([term.base**d for d in sorted(factorint(e)) if 1 < d < e])
                 if isinstance(term.base, Add):
                     r.extend([t for t in possible_subterms(term.base) if isinstance(t, Pow)])
+            elif isinstance(term.base, Add):
+                # a radical of a sum: the inner functions of its terms
+                # (sympy/sympy#31029: u = log(x) in 1/(x*sqrt(1 - log(x)**2)))
+                r.extend([t for t in possible_subterms(term.base) if not isinstance(t, (Add, Mul, Number))])
             return r
         if isinstance(term, Add):
             r = []
@@ -1877,6 +1881,66 @@ def _rational_parts(integrand: Expr, symbol: Symbol) -> Optional[tuple[list[Expr
     return num, den
 
 
+@dataclass(frozen=True)
+class ReciprocalQuadraticPowerRule(Rule):
+    """integrate(1/(a + b*x + c*x**2)**n, x), n > 1, by the reduction
+    I_n = (2*c*x + b)/((n - 1)*D*Q**(n - 1)) + 2*c*(2*n - 3)/((n - 1)*D)*I_(n - 1),
+    D = 4*a*c - b**2 nonzero."""
+    a: Expr
+    b: Expr
+    c: Expr
+    n: int
+    substep: Rule
+
+    def eval(self) -> Expr:
+        a, b, c, n, x = self.a, self.b, self.c, self.n, self.variable
+        d = 4*a*c - b**2
+        quadratic = a + b*x + c*x**2
+        return (2*c*x + b)/((n - 1)*d*quadratic**(n - 1)) + 2*c*(2*n - 3)/((n - 1)*d)*self.substep.eval()
+
+    def contains_dont_know(self) -> bool:
+        return self.substep.contains_dont_know()
+
+
+def _reciprocal_quadratic_power_rule(integral: IntegralInfo, solver: IntegralSolver) -> Steps:
+    """``1/(a + b*x + c*x**2)**n`` for an integer ``n > 1`` by the
+    reduction formula, with the case ``4*a*c = b**2`` (a square: a power
+    of a linear function) apart (the substitution of the partial fractions
+    of sympy/sympy#30438 meets ``1/(u**2 - a)**2``)."""
+    integrand, x = integral.integrand, integral.symbol
+    if not (isinstance(integrand, Pow) and isinstance(integrand.exp, Integer) and int(integrand.exp) < -1):
+        return None
+    found = _quadratic(integrand.base, x)
+    if found is None:
+        return None
+    a, b, c = found
+    n = -int(integrand.exp)
+    lower = yield from _steps(integrand.base**(1 - n), x)
+    if lower.contains_dont_know():
+        return None
+    step: Rule = ReciprocalQuadraticPowerRule(integrand, x, a, b, c, n, lower)
+    pieces: list[Piece] = []
+    if c.is_zero is not False:
+        # (c = 0: a power of a linear function, where the formula divides
+        # by zero)
+        linear = (a + b*x)**(-n)
+        special = yield from _steps(linear, x)
+        if special.contains_dont_know():
+            return None
+        pieces.append((RewriteRule(integrand, x, linear, special), eq(c, 0)))
+    generic = ne(4*a*c - b**2, 0)
+    if _is_true(generic) and not pieces:
+        return step
+    pieces.append((step, generic))
+    if not _is_true(generic):
+        square = (x + b/(2*c))**(-2*n)/c**n
+        special = yield from _steps(square, x)
+        if special.contains_dont_know():
+            return None
+        pieces.append((RewriteRule(integrand, x, square, special), true))
+    return PiecewiseRule(integrand, x, tuple(pieces))
+
+
 def _quadratic_denom_rule(integral: IntegralInfo, solver: IntegralSolver) -> Steps:
     """SymPy's rule for a linear or constant numerator over a quadratic
     denominator, with the case where its leading coefficient, a
@@ -2021,6 +2085,68 @@ def _sqrt_linear(integral: IntegralInfo) -> Generator[IntegralInfo, Rule, Option
 def _sqrt_linear_rule(integral: IntegralInfo, solver: IntegralSolver) -> Steps:
     found = yield from _sqrt_linear(integral)
     return found
+
+
+def _degree_one(e: Expr, x: Symbol) -> Optional[tuple[Expr, Expr]]:
+    """``(a, b)`` with ``e = a + b*x``, ``b`` possibly zero."""
+    coefficients = _coefficients(e, x)
+    if coefficients is None or len(coefficients) > 2:
+        return None
+    return coefficients[0], coefficients[1] if len(coefficients) == 2 else S.Zero
+
+
+def _root_of_linear_fraction_rule(integral: IntegralInfo, solver: IntegralSolver) -> Steps:
+    """Substitute ``u = ((a*x + b)/(c*x + d))**(1/q)`` in an integrand
+    rational in ``x`` and in powers of that fraction
+    (sympy/sympy#30438): ``x = (d*u**q - b)/(a - c*u**q)`` is rational in
+    ``u`` and the powers of the fraction are powers of ``u`` for every
+    complex ``x``, so the antiderivative has no branch restriction; for
+    ``a*d = b*c`` the fraction is a constant, a case of its own."""
+    integrand, x = integral.integrand, integral.symbol
+    found: Optional[Expr] = None
+    powers: list[Pow] = []
+    for pow_ in integrand.atoms(Pow):
+        if not isinstance(pow_, Pow) or x not in pow_.base.free_symbols or isinstance(pow_.exp, Integer):
+            continue
+        if not isinstance(pow_.exp, Rational) or (found is not None and pow_.base != found):
+            return None
+        found = pow_.base
+        powers.append(pow_)
+    if found is None:
+        return None
+    numerator, denominator = found.as_numer_denom()
+    top, bottom = _degree_one(numerator, x), _degree_one(denominator, x)
+    if top is None or bottom is None or bottom[1].is_zero is not False and bottom[1].free_symbols == set():
+        return None
+    (b, a), (d, c) = top, bottom
+    q = math.lcm(*(int(pow_.exp.q) for pow_ in powers if isinstance(pow_.exp, Rational)))
+    u = _fresh('u')
+    x_u = (d*u**q - b)/(a - c*u**q)
+    rule: dict[Basic, Basic] = {pow_: u**(pow_.exp*q) for pow_ in powers}
+    substituted = as_expr(integrand._xreplace_evaluated(rule))
+    if x in substituted.subs(x, x_u).free_symbols:
+        return None
+    in_u = (substituted.subs(x, x_u)*x_u.diff(u)).cancel()
+    substep = yield from _steps(in_u, u)
+    if substep.contains_dont_know():
+        return None
+    step: Rule = URule(integrand, x, u, found**Rational(1, q), substep)
+    determinant = a*d - b*c
+    generic = ne(determinant, 0)
+    if _is_true(generic):
+        return step
+    pieces: list[Piece] = [(step, generic)]
+    for constant, holds in ((a/c, ne(c, 0)), (b/d, true)):
+        if constant.has(S.NaN, S.ComplexInfinity):
+            continue
+        special = as_expr(integrand._xreplace_evaluated({pow_: constant**pow_.exp for pow_ in powers}))
+        degenerate = yield from _steps(special, x)
+        if degenerate.contains_dont_know():
+            return None
+        pieces.append((degenerate, holds))
+        if holds is true:
+            break
+    return PiecewiseRule(integrand, x, tuple(pieces))
 
 
 @dataclass(frozen=True)
@@ -2566,6 +2692,31 @@ def _vanishing_leading_coefficients(integrand: Expr, symbol: Symbol) -> list[tup
     return found
 
 
+def _undefined_partial_fractions(rewritten: Expr, symbol: Symbol) -> list[tuple[Expr, Symbol, Expr]]:
+    """``(factor, parameter, value)`` for the factors of the denominators
+    of the coefficients of the partial fractions ``rewritten`` which vanish
+    at a value of a parameter in which they are linear: there the factors
+    of the denominator meet and the fractions are not defined
+    (sympy/sympy#30441: ``1/(u**2*(u**2 - a)) = 1/(a*(u**2 - a)) -
+    1/(a*u**2)``, not at ``a = 0``)."""
+    found: list[tuple[Expr, Symbol, Expr]] = []
+    for term in Add.make_args(rewritten):
+        coefficient, _ = term.as_independent(symbol, as_Add=False)
+        _, denominator = coefficient.as_numer_denom()
+        for factor in Mul.make_args(denominator):
+            base, _ = factor.as_base_exp()
+            if base.is_zero is False:
+                continue
+            for parameter in sorted(base.free_symbols, key=lambda s: s.name):
+                linear = _linear(base, parameter)
+                if linear is not None and linear[1].is_number:
+                    value = -linear[0]/linear[1]
+                    if (base, parameter, value) not in found:
+                        found.append((base, parameter, value))
+                    break
+    return found
+
+
 def _partial_fractions_rule(integral: IntegralInfo, solver: IntegralSolver) -> Steps:
     """The partial fractions of a rational integrand, with a case for each
     value of a parameter at which the leading coefficient of the
@@ -2583,7 +2734,8 @@ def _partial_fractions_rule(integral: IntegralInfo, solver: IntegralSolver) -> S
         return None
     generic = RewriteRule(integrand, symbol, rewritten, substep)
     pieces: list[Piece] = []
-    for factor, parameter, value in _vanishing_leading_coefficients(integrand, symbol):
+    for factor, parameter, value in _vanishing_leading_coefficients(integrand, symbol) \
+            + _undefined_partial_fractions(rewritten, symbol):
         special = integrand.subs(parameter, value)
         if special.has(S.NaN, S.ComplexInfinity) or not special.has(symbol):
             continue
@@ -2655,12 +2807,13 @@ def _is_mul_log_or_inverse(integral: IntegralInfo) -> bool:
 
 
 _SWITCH: Final[dict[str, Strategy]] = {
-    'Pow': _first(_atomic(_power_rule), _inverse_trig_rule, _sqrt_linear_rule, _quadratic_denom_rule),
+    'Pow': _first(_atomic(_power_rule), _inverse_trig_rule, _sqrt_linear_rule, _quadratic_denom_rule,
+                  _reciprocal_quadratic_power_rule, _root_of_linear_fraction_rule),
     'Symbol': _atomic(_power_rule),
     'Exp': _atomic(_exp_rule),
     'Add': _add_rule,
     'Mul': _first(_mul_rule, _atomic(_trig_product_rule), _heaviside_rule, _quadratic_denom_rule,
-                  _sqrt_linear_rule, _sqrt_quadratic_rule),
+                  _sqrt_linear_rule, _sqrt_quadratic_rule, _root_of_linear_fraction_rule),
     'Derivative': _atomic(_derivative_rule),
     'TrigonometricFunction': _trig_rule,
     'Heaviside': _heaviside_rule,

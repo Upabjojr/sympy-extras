@@ -160,13 +160,33 @@ def futrig(e: ExprLike, hyper: bool = True) -> Expr:
 # PORTED FROM SYMPY: sympy/simplify/trigsimp.py:trigsimp
 def trigsimp(expr: ExprLike, method: Method = 'matching') -> Expr:
     """The expression simplified with trigonometric identities
-    (``method='matching'``: :func:`futrig`; ``'fu'``: :func:`~.fu.fu`)."""
+    (``method='matching'``: :func:`futrig`; ``'fu'``: :func:`~.fu.fu`).
+    The exponentials of imaginary arguments are first rewritten as
+    trigonometric functions by :func:`exptrigsimp` when this takes fewer
+    operations: ``exp(I*x)/2 + exp(-I*x)/2`` is ``cos(x)``
+    (sympy/sympy#30649; SymPy leaves them, the exponentials of real
+    arguments stay as they are)."""
     e = to_expr(expr)
+    if _has_imaginary_exponential(e):
+        rewritten = exptrigsimp(e)
+        before, after = count_ops(e), count_ops(rewritten)
+        if isinstance(before, Integer) and isinstance(after, Integer) and after.p < before.p:
+            e = rewritten
     if method == 'matching':
         return futrig(e)
     if method == 'fu':
         return fu(e)
     raise NotImplementedError('trigsimp with method=%r is not ported yet' % method)
+
+
+def _has_imaginary_exponential(e: Expr) -> bool:
+    """Whether ``e`` has an exponential whose exponent has ``I``."""
+    from sympy_extras.core.basic import preorder_traversal
+    from sympy_extras.functions.elementary.exponential import Exp
+    for node in preorder_traversal(e):
+        if isinstance(node, Exp) and node.args[0].has(I) or isinstance(node, Pow) and node.base == E and node.exp.has(I):
+            return True
+    return False
 
 
 def _exp_powers(rv: Expr) -> dict[Expr, Expr]:

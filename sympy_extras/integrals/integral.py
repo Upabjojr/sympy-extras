@@ -169,6 +169,10 @@ class Integral(Expr):
         safe = self._without_capture(old, new)
         if safe is not self:
             return safe._subs(old, new)
+        if self._bounds is None and old == self._variable and isinstance(new, Expr):
+            changed = self._change_of_variable(new)
+            if changed is not None:
+                return changed
         f: Basic = self._function if old == self._variable else self._function._subs(old, new)
         if self._bounds is None:
             if old == self._variable or f is self._function:
@@ -192,6 +196,26 @@ class Integral(Expr):
         if not (isinstance(f, Expr) and isinstance(a, Expr) and isinstance(b, Expr)):
             raise TypeError("the substitution made %s a non-expression" % (self,))
         return Integral(f, self._variable, a, b)
+
+    def _change_of_variable(self, new: Expr) -> Optional[Expr]:
+        """The indefinite integral at ``x = g(u)``, ``g`` a function of one
+        symbol ``u``: ``Integral(f(g(u))*g'(u), u)``, an antiderivative of
+        ``f`` at ``g(u)`` up to a constant (the series driver renames the
+        variable to a positive dummy and moves the point to 0, by which
+        ``Integral(exp(x), x).series(x)`` stayed unevaluated,
+        sympy/sympy#11394, and the series at 1, from the left and at ``oo``
+        were wrong); ``None`` for a number or an expression in several
+        symbols, or a ``u`` on which the integrand depends otherwise."""
+        symbols = new.free_symbols
+        if len(symbols) != 1:
+            return None
+        u = next(iter(symbols))
+        if u != self._variable and u in self._function.free_symbols:
+            return None
+        moved = self._function._subs(self._variable, new)
+        if not isinstance(moved, Expr):
+            return None
+        return Integral(moved if new == u else moved*new.diff(u), u)
 
     def _eval_derivative_node(self, s: Symbol) -> Optional[Expr]:
         if self._bounds is None:

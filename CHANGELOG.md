@@ -8,6 +8,43 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (exponentials of imaginary arguments over the reals)
+
+- `solve` and `solveset` over the reals took `exp(I*x)` for a real
+  exponential, which has no period: `exp(I*x) + 1 + exp(-I*x) = 0` had no
+  real solution (it has `2*pi*n +- 2*pi/3`), `exp(I*x) = 1` had `0` alone
+  and `exp(2*I*x) + exp(-2*I*x) = 1` none. Such equations are now solved
+  over the complex numbers and their real solutions kept; the
+  transcendental solver declines them. Found while fixing
+  sympy/sympy#30448.
+
+### Fixed (open bugs, group C)
+
+- `summation(binomial(6, k), (k, 0, m))` and other sums of a summand with
+  finitely many nonzero terms to a symbolic limit are a `Piecewise` of the
+  partial sums (sympy/sympy#31943); a limit `(k, Interval(...))` of a sum or
+  a product runs over the integers of the interval, open ends excluded
+  (sympy/sympy#14587); a sum of a `Piecewise` whose branch cannot be summed
+  keeps that branch as a sum and sums the others (Wester's R23, V303).
+- `rsolve_linear` solves `F(n + 1, x) = a(n)*F(n, phi(x))` by the iterates of
+  `phi` (sympy/sympy#11063: `2**n*t`, not `t`).
+- `solveset` over the integers solves `Mod(K*B**x + C, m) = r`
+  (sympy/sympy#31048), and over the reals the equations with `Abs`, `sign`
+  and real roots of polynomials by the pieces on which their signs are
+  fixed (sympy/sympy#25711); `solve` lists the integer solutions in a
+  bounded range when its condition is decided at each (sympy/sympy#26632,
+  with `Mod`).
+- `simplify(floor(x) + ceiling(-x))` is 0 (sympy/sympy#30300); `trigsimp` and
+  `simplify` rewrite exponentials of imaginary arguments as trigonometric
+  functions when shorter (sympy/sympy#30649); `besselsimp` uses the
+  recurrence with symbolic orders and collects the result
+  (sympy/sympy#29905).
+- `apart` with floats decomposes the rational numbers they store instead of
+  raising `CoercionFailed` (sympy/sympy#11795).
+- `image_set` of a closed interval, or an intersection of closed intervals,
+  under a monotone polynomial is an interval, under a condition on the order
+  of symbolic ends (V224).
+
 ### Added
 
 - `solve` over the integers writes the solutions of a homogeneous quadratic
@@ -16,6 +53,32 @@ remove public functions. Breaking changes are listed here when they happen.
 - The docstring of `solve` and docs/conventions.md say that only exact
   solutions are returned, and that a problem may stay unsolved even when it
   has numerical solutions.
+
+### Fixed (open bugs, group D)
+
+- `Poly.discriminant` over a polynomial ring, for degrees up to 5, is the
+  generic discriminant with the coefficients put in: a cubic in `w` over
+  `ZZ[x, y, z]` with 64-term coefficients takes 0.7 s (more than 5 min
+  before), a quadratic 0.03 s (4.6 s) (sympy/sympy#30517).
+- `diff(exp(P), x, n)`, `P` a polynomial of degree 2 or more, `n >= 3`, comes
+  from a recurrence on polynomials as `Q*exp(P)` with `Q` expanded: the 60th
+  derivative of `exp(x**3 - 2*x)` takes 0.03 s (4 s) (sympy/sympy#31330;
+  docs/conventions.md).
+- `minimal_polynomial` of sums, products and powers of angles at rational
+  multiples of pi (with `i`, the golden ratio and square roots of
+  rationals) computes in the cyclotomic field
+  (`polys.numberfields.cyclotomic`): the five zero tests of
+  sympy/sympy#31643 take milliseconds each (minutes before).
+- `ExprMatrix.norm(ord)` (Frobenius, 1, 2, -2, oo for matrices; the vector
+  norms) and `ExprMatrix.condition_number()` (`matrices.norms`): the extreme
+  singular values of a matrix of numbers by their numerical order, `oo` for
+  a singular matrix (sympy/sympy#31979; docs/conventions.md).
+- `latex` and `pretty` print an element of a sparse fraction field as a
+  fraction (`\frac{x}{y - 1}`; a `TypeError` before), and the interactive
+  printers no longer take an element of a ring or of a fraction field for a
+  list of monomials (sympy/sympy#30844 LP21).
+- sympy/sympy#30609 (the lex Gröbner basis over `QQ(b, c)`) was already fast
+  here (F4, and grevlex + FGLM in `Ideal`): a regression test pins it.
 
 ### Fixed (SymPy's recent issues, group C)
 
@@ -42,6 +105,66 @@ remove public functions. Breaking changes are listed here when they happen.
 - `matrices.calculus.hessian` differentiates each mixed partial derivative
   once and returns a symmetric matrix: about half the time on large
   expressions (sympy/sympy#30186).
+
+### Fixed (open bugs, group B)
+
+- Definite integrals that stayed unevaluated now have values:
+  `1/(x*sqrt(1 - log(x)**2))` over `(1, E)` (sympy/sympy#31029),
+  `log((1 + cos(x)/2)/(1 - cos(x)/2))/cos(x)` over `(0, pi)` (#30869),
+  `(exp(I*x) + exp(-I*x) + 1)/(a + b*x)` over `(0, 2*pi)` with cases (#30448),
+  a finite `Sum` of delta functions (#31320), `(cos(x**2) - cos(x))/x**2` over
+  the real line (#22487), the beta = 0 Selberg integral of
+  `Abs((t1 - t2)*(t1 - t3)*(t2 - t3))` (#6416), `(z**(I/2))**I` and
+  `log(z**I)**2` over `(0, 1)`.
+- `exp(I*t)**I` over `(0, 4*pi)` gave `1 - exp(-4*pi)`: the jumps at the branch
+  cut are taken into account, `4*sinh(pi)`.
+- The value for `0 < t2, t3 < 1` of `Abs((t1 - t2)*(t1 - t3)*(t2 - t3))` over
+  `t1` in `(0, 1)` ignored the order of `t2` and `t3`; the numerical check
+  passed it because it sampled `t2 = t3`. Parameters are now sampled at
+  distinct values first.
+- New `set_integral` integrates over a union of intervals and points
+  (#9189).
+- The integral with decimals of #14637 takes 3 s instead of 80 s.
+- `manualintegrate` does the binomial differentials
+  `x**m*(a + b*x**n)**p` with `(m + 1)/n` an integer (#30441), roots of
+  linear fractions `((a*x + b)/(c*x + d))**(p/q)` (#30438) and
+  `1/(a + b*x + c*x**2)**n`, with cases for the parameter values where the
+  generic formula divides by zero.
+
+### Fixed (open bugs, group A)
+
+- `O(1, (n, oo)).contains(1/(1 + floor(sqrt(n)) - sqrt(n)))` raised
+  NotImplementedError and `order(floor(sqrt(n)) - sqrt(n), (n, oo))` ValueError:
+  order terms of functions which jump are undecided (`None`), the order term of
+  such an expression is the expression (sympy/sympy#31933).
+- The antiderivative of `1/(x*sqrt(x**2))` (the case `a = 0` of
+  `1/(x*sqrt(x**2 - a**2))`) was `-sign(x)/x`, wrong for complex `x`; it is
+  `-sqrt(x**2)/x**2` (sympy/sympy#30236).
+- `log(zoo*b)` is no longer possibly finite: `0*log(zoo*b)` is `nan`, and
+  `(log(c/a**5)/(3*log(a))).subs(a, 0)` is `nan`, not 0 (sympy/sympy#17528).
+- `reliable_value` took two evaluations which were both 0 for an agreement:
+  a value whose digits all cancel is evaluated again at 1024 bits at least
+  (`log(1 + 10**-100)` is `1e-100`, it was 0); sums of logarithms of
+  rationals which cancel are proved 0.
+- The native `meijerint_indefinite` refuses its antiderivatives which are wrong
+  at complex points (`erf(x**3)`, `Ci(x)`, `Chi(x)`, `Ei(-x/2)/sqrt(x)`,
+  `1/sqrt((x - I)**2 - 1)`; they are kept for a real `x`), and writes
+  `log(1/x)` as `-log(x)`, which was wrong on the negative axis.
+- `limit(Abs((1 + (-2)**x)/(1 + (3*I)**x)), x, oo)` is 0 (was
+  NotImplementedError): moduli of sums by their dominant term
+  (sympy/sympy#31871).
+- `limit(exp(x)*erf2(exp(-x), 2*exp(-x)), x, oo)` is `2/sqrt(pi)` (was
+  NotImplementedError, functions of several arguments; sympy/sympy#30641).
+- The limit of sympy/sympy#5172 under `r > 0` is found with its cases on `c`
+  (the case `c > 1` stayed unevaluated); `zoo` times a function which cancels
+  to 0 has the limit `nan`.
+- `Subs(Derivative(f(x, y, z), x), y, g(x, z)).series(z, 0, 2)` is the Taylor
+  series (it was the `Subs` itself; sympy/sympy#21394).
+- `Integral(exp(x), x).series(x)` is evaluated (it stayed unevaluated), and the
+  series of indefinite integrals at another point, from the left and at `oo`
+  were wrong; the substitution of `g(u)` for the variable of an indefinite
+  integral is a change of variable: `Integral(f(x), x).subs(x, k)` is
+  `Integral(f(k), k)`, it was left unchanged (sympy/sympy#11394, #11388).
 
 ### Fixed (bugs of the Python code noted by the Rust port)
 

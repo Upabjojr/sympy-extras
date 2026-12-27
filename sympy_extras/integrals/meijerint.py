@@ -1883,21 +1883,70 @@ def meijerint_indefinite(f: ExprLike, x: Symbol) -> Optional[ConditionalExpr]:
     """
     e = to_expr(f)
     found = _meijerint_indefinite(e, x)
-    if found is None or not _wrong_somewhere(found, e, x):
+    if found is None:
         return found
-    # the expansions write log(x) as log(x**2)/2, which is only right for
-    # re(x) > 0: x*Ci(x) - sin(x) comes as x*Ci(x) - sin(x) + x*(log(x**2)/2
-    # - log(x)), whose derivative is Ci(x) - I*pi in the second quadrant
-    rule: dict[Basic, Basic] = {}
-    for node in found[0].atoms(Log):
-        argument = node.args[0]
-        if isinstance(argument, Pow) and argument.base.has(x) and isinstance(argument.exp, Integer):
-            rule[node] = argument.exp*log(_expr(argument.base))
-    if rule:
-        repaired = (_expr(found[0].subs(rule)), found[1])
-        if not _wrong_somewhere(repaired, e, x):
-            return repaired
-    return None
+    if not x.is_extended_positive:
+        # (log(1/x) written -log(x): the form continued from above the real line, right for x < 0)
+        found = (_continued_from_above(found[0], x), found[1])
+    if _wrong_somewhere(found, e, x):
+        # the expansions write log(x) as log(x**2)/2, which is only right for
+        # re(x) > 0: x*Ci(x) - sin(x) comes as x*Ci(x) - sin(x) + x*(log(x**2)/2
+        # - log(x)), whose derivative is Ci(x) - I*pi in the second quadrant
+        rule: dict[Basic, Basic] = {}
+        for node in found[0].atoms(Log):
+            argument = node.args[0]
+            if isinstance(argument, Pow) and argument.base.has(x) and isinstance(argument.exp, Integer):
+                rule[node] = argument.exp*log(_expr(argument.base))
+        if not rule:
+            return None
+        found = (_expr(found[0].subs(rule)), found[1])
+        if _wrong_somewhere(found, e, x):
+            return None
+    if not x.is_extended_real and _wrong_for_complex_x(found[0], e, x):
+        return None
+    return found
+
+
+def _continued_from_above(F: Expr, x: Symbol) -> Expr:
+    """``F`` with ``log(1/x)`` written ``-log(x)``: the two are the same
+    function off the negative real axis, and the second is continuous from
+    above there, as the principal powers are (the expansions for ``|x| >
+    1`` have ``log(1/x)``: the antiderivative ``-4*x**(5/4)*log(1/x)/5 -
+    16*x**(5/4)/25`` of ``x**(1/4)*log(x)`` was wrong at ``x = -3``)."""
+    from sympy_extras.functions.elementary.exponential import Log
+    reciprocal = Pow(x, Integer(-1))
+    found = F.replace(lambda node: isinstance(node, Log) and node.args[0] == reciprocal, lambda node: -log(x))
+    return found if isinstance(found, Expr) else F
+
+
+#: the points off the real line, and on its negative part where the integrand is not real, at which the
+#: antiderivative of an integrand in an x not known real is checked
+_OFF_LINE_POINTS: Final[tuple[Expr, ...]] = (Rational(-333, 64), Rational(-1, 3), 1 + Rational(7, 5) * I,
+                                            Rational(-2) + Rational(3, 2) * I, -Rational(1, 3) * I,
+                                            Rational(3, 7) - 2 * I)
+
+
+def _wrong_for_complex_x(F: Expr, f: Expr, x: Symbol) -> bool:
+    """Whether ``F' - f`` is clearly not zero at a point of
+    :data:`_OFF_LINE_POINTS` where ``f`` is a finite number (the parameters
+    at small positive rational values): SymPy's ``lowergamma(2/3, x**6)``
+    form for ``erf(x**3)`` and its ``acosh(x - I)`` for ``1/sqrt((x - I)**2 -
+    1)`` hold on a part of the real line only."""
+    parameters = sorted((s for s in (F.free_symbols | f.free_symbols) if s != x), key=lambda s: s.name)
+    rule: dict[Symbol, Expr] = {s: Rational(2 * k + 3, 7) for k, s in enumerate(parameters)}
+    difference = F.diff(x) - f
+    for point in _OFF_LINE_POINTS:
+        at = dict(rule)
+        at[x] = point
+        value = reliable_value(f, 20, at)
+        if value is None or value.has(nan, oo, -oo, zoo):
+            continue
+        residual = reliable_value(difference, 20, at)
+        if residual is None or residual.has(nan, oo, -oo, zoo):
+            continue
+        if abs(to_complex(residual)) > max(1.0, abs(to_complex(value))) * 1e-12:
+            return True
+    return False
 
 
 #: the negative points at which :func:`meijerint_indefinite` checks an

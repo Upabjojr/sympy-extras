@@ -282,16 +282,108 @@ def _image_set_args(args: tuple[Basic, ...]) -> tuple[Tuple, Basic, list[Set]]:
     return variables, image, base_sets
 
 
+def _monotone_image(t: Symbol, f: Expr, base: Set) -> Optional[Set]:
+    """The image of ``base``, a closed interval or an intersection of
+    closed intervals with real ends, under ``f``, a polynomial in ``t``
+    with numerical coefficients and no critical point inside the
+    intersection ``H`` of the intervals with numerical ends: with ``L``
+    and ``U`` the greatest start and the least end, the interval between
+    ``f(L)`` and ``f(U)``. When the ends are symbolic, ``L <= U`` is not
+    known: the interval is then the base set of a ``ConditionSet`` whose
+    condition is ``L <= U`` (empty otherwise), except for an ``f``
+    increasing on the whole real line, whose interval is empty when ``L >
+    U``. The image of ``t**2`` on ``[-2, 0] & [x, y]`` is ``[Min(0, y)**2,
+    Max(-2, x)**2]`` where ``Max(-2, x) <= Min(0, y)`` and empty elsewhere
+    (sympy/sympy#31275 V224); ``None`` when not handled."""
+    from sympy_extras.core.numbers import Number
+    from sympy_extras.functions.elementary.miscellaneous import max_, min_
+    from sympy_extras.polys.complexrootof import real_roots
+    from .conditionset import condition_set
+    from .sets import EmptySet, Intersection, Interval, interval
+    parts = list(base.args) if isinstance(base, Intersection) else [base]
+    intervals = [p for p in parts if isinstance(p, Interval)]
+    if len(intervals) != len(parts) or any(p.left_open or p.right_open for p in intervals):
+        return None
+    if f.free_symbols != {t} or not f.is_polynomial(t):
+        return None
+    ends = [e for p in intervals for e in (p.start, p.end)]
+    if any(e.is_extended_real is not True for e in ends):
+        return None
+
+    def numerical(e: Expr) -> bool:
+        return isinstance(e, Number) or e.is_infinite is True and e.is_number is True
+
+    starts = [p.start for p in intervals]
+    stops = [p.end for p in intervals]
+    lo: Expr = NegativeInfinity() if not any(numerical(e) for e in starts) else \
+        max_(*[e for e in starts if numerical(e)])
+    hi: Expr = oo if not any(numerical(e) for e in stops) else min_(*[e for e in stops if numerical(e)])
+    if lo.is_comparable and hi.is_comparable and bool(lo > hi):
+        return EmptySet
+    derivative = f.diff(t)
+    if derivative == Integer(0):
+        return None
+    try:
+        critical = real_roots(derivative, t)
+    except (ValueError, NotImplementedError):
+        return None
+    inside = sorted({r for r in critical if bool(r > lo) and bool(r < hi)}, key=lambda r: float(r))
+    # a sample point of each piece between the critical points: the
+    # derivative keeps its sign on every one (t**3 is increasing, 0 a
+    # critical point)
+    cuts: list[Expr] = [lo] + inside + [hi]
+    signs: set[bool] = set()
+    for left, right in zip(cuts, cuts[1:]):
+        if left.is_infinite is True and right.is_infinite is True:
+            probe: Expr = Integer(0)
+        elif left.is_infinite is True:
+            probe = right - 1
+        elif right.is_infinite is True:
+            probe = left + 1
+        else:
+            # a rational point between the ends, which may be algebraic
+            from fractions import Fraction
+            from sympy_extras.core.numbers import Rational
+            middle = Fraction((float(left) + float(right))/2).limit_denominator(10**12)
+            probe = Rational(middle.numerator, middle.denominator)
+            if not (bool(probe > left) and bool(probe < right)):
+                return None
+        slope = derivative.subs(t, probe)
+        if not isinstance(slope, Number) or slope == Integer(0):
+            return None
+        signs.add(bool(slope > 0))
+    if len(signs) != 1:
+        return None
+    increasing = signs.pop()
+    L = max_(*starts)
+    U = min_(*stops)
+    a, b = f.subs(t, L), f.subs(t, U)
+    found = interval(a, b) if increasing else interval(b, a)
+    if all(numerical(e) for e in ends):
+        return found
+    if increasing and lo.is_infinite is True and hi.is_infinite is True:
+        return found
+    from sympy_extras.core.symbol import Dummy
+    return condition_set(Dummy('t'), L <= U, found)
+
+
 # PORTED FROM SYMPY: sympy/sets/fancysets.py:ImageSet.__new__
 def image_set(variables: Tuple, image: Basic, *base_sets: Set) -> Set:
     """The image of the base sets, evaluated as SymPy's ``ImageSet``
     constructor does: the base set itself for the identity, a single
-    point for a constant function."""
+    point for a constant function. Not SymPy's: the image of a closed
+    interval, or of an intersection of closed intervals, under a
+    polynomial with numerical coefficients monotone on the numerical part
+    of the intersection is an interval (:func:`_monotone_image`)."""
     from .sets import EmptySet, finite_set, point_set
     if len(variables.args) != len(base_sets):
         raise ValueError('Incompatible signature')
     if len(base_sets) == 1 and variables.args == (image,):
         return base_sets[0]
+    if len(base_sets) == 1 and isinstance(variables.args[0], Symbol) and isinstance(image, Expr):
+        monotone = _monotone_image(variables.args[0], image, base_sets[0])
+        if monotone is not None:
+            return monotone
     if not (set(variables.args) & image.free_symbols):
         is_empty = fuzzy_or(s.is_empty for s in base_sets)
         if is_empty is True:

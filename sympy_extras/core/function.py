@@ -1257,6 +1257,33 @@ def _merge_orders(orders: list[VariableOrder]) -> tuple[VariableOrder, ...]:
     return tuple(merged)
 
 
+def _taylor_of_undefined(e: Expr, x: Symbol, n: int) -> Expr:
+    """The Taylor series of ``e`` in ``x`` at 0 to the order ``n`` from its
+    derivatives, when ``e`` is built of undefined functions (taken as
+    analytic), their derivatives and substitutions, sums, products and
+    natural powers; ``e`` itself otherwise. Not SymPy's: the series of
+    ``Subs(Derivative(f(x, y, z), x), y, g(x, z))`` in ``z`` was the
+    ``Subs`` without an order term (SymPy's was wrong, sympy/sympy#21394)."""
+    from sympy_extras.functions.combinatorial.factorials import factorial
+    from .order import order
+    for node in preorder_traversal(e):
+        if not (isinstance(node, Expr) and node.has(x)) or isinstance(node, (Symbol, AppliedUndef, Derivative, Subs,
+                                                                               Add, Mul)):
+            continue
+        if isinstance(node, Pow) and isinstance(node.exp, Integer) and node.exp.p >= 0:
+            continue
+        return e
+    terms: list[Expr] = []
+    derivative = e
+    for k in range(n):
+        value = derivative.subs(x, Integer(0))
+        if not isinstance(value, Expr) or value.has(nan, zoo, oo, -oo):
+            return e
+        terms.append(value*x**k/factorial(k))
+        derivative = derivative.diff(x)
+    return add(*terms, order(x**n, x))
+
+
 class Subs(Expr):
     """An unevaluated substitution ``Subs(expr, variables, point)``.
 
@@ -1328,10 +1355,10 @@ class Subs(Expr):
         if x not in done.free_symbols:
             return done
         if len(done._variables) != 1 or x in done._expr.free_symbols - {done._variables[0]}:
-            return done
+            return _taylor_of_undefined(done, x, n)
         variable, point = done._variables[0], done._point[0]
         if not point.is_polynomial(x) or not point.subs(x, 0).is_zero:
-            return done
+            return _taylor_of_undefined(done, x, n)
         arg = done._expr.nseries(variable, n=n, logx=logx)
         o = arg.getO()
         rv = add(*[Subs(a.doit(), variable, point).doit() for a in terms_of(arg.removeO())])
@@ -1512,6 +1539,15 @@ def diff(expr: ExprLike, *symbols: DiffSpec) -> Expr:
 
     >>> diff(x*f(x)**2, f(x)), diff(f(x).diff(x)**2 + f(x), f(x))
     (2*x*f(x), 1)
+
+    A derivative of order 3 or more of ``exp(P)``, ``P`` a polynomial of
+    degree 2 at least in the variable, is ``Q*exp(P)`` with ``Q`` expanded,
+    from a recurrence on polynomials (fast at high orders); the orders 1
+    and 2 keep the shape of the chain rule.
+
+    >>> from sympy_extras.functions import exp
+    >>> diff(exp(x**3), x, 2), diff(exp(x**3), x, 3)
+    (9*x**4*exp(x**3) + 6*x*exp(x**3), (27*x**6 + 54*x**3 + 6)*exp(x**3))
     """
     result = to_expr(expr)
     orders: list[tuple[Union[Symbol, AppliedUndef], Expr]] = []
@@ -1533,6 +1569,10 @@ def diff(expr: ExprLike, *symbols: DiffSpec) -> Expr:
             for _ in range(n.p):
                 result = _derivative_in_function(result, s)
         elif isinstance(n, Integer):
+            fast = _exp_polynomial_derivative(result, s, n.p)
+            if fast is not None:
+                result = fast
+                continue
             for _ in range(n.p):
                 result = _derivative(result, s)
         else:
@@ -1541,6 +1581,34 @@ def diff(expr: ExprLike, *symbols: DiffSpec) -> Expr:
             result = _canonical_derivative(result.expr, (*result.variable_orders, (s, n))) if isinstance(result, Derivative) \
                 else Derivative(result, (s, n))
     return result
+
+
+def _exp_polynomial_derivative(e: Expr, s: Symbol, n: int) -> Optional[Expr]:
+    """The ``n``-th derivative of ``exp(P)``, ``P`` a polynomial in ``s`` of
+    degree 2 at least, as ``Q_n*exp(P)`` with the expanded polynomial
+    ``Q_n`` of the recurrence ``Q_0 = 1``, ``Q_(k+1) = Q_k' + Q_k P'``, on
+    polynomials rather than expressions (sympy/sympy#31330: the 60th
+    derivative of ``exp(x**3 - 2*x)`` took 4 s by differentiating the
+    expression 60 times); ``None`` for any other expression, a derivative
+    of order 1 or 2 (which keep the shape of the chain rule, see
+    docs/conventions.md), or a ``P`` with coefficients outside the
+    polynomial domains."""
+    from sympy_extras.functions.elementary.exponential import Exp
+    if n < 3 or not isinstance(e, Exp):
+        return None
+    from sympy_extras.polys.polyerrors import BasePolynomialError
+    from sympy_extras.polys.polytools import Poly
+    try:
+        P = Poly(e.args[0], s)
+    except BasePolynomialError:
+        return None
+    if P.degree() < 2:
+        return None
+    dP = P.diff(s)
+    Q = dP
+    for _ in range(n - 1):
+        Q = Q.diff(s) + Q * dP
+    return mul(Q.as_expr(), e)
 
 
 def _derivative_in_function(e: Expr, f: AppliedUndef) -> Expr:

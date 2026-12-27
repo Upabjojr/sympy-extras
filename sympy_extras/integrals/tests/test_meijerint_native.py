@@ -224,6 +224,9 @@ def test_branch_bug() -> None:
     p = Symbol('p', positive=True)
     F = _antiderivative(erf(p**3), p)
     assert is_antiderivative(F, erf(p**3), p) is True
+    r = Symbol('r', real=True)
+    F = _antiderivative(erf(r**3), r)
+    assert is_antiderivative(F, erf(r**3), r) is True
 
 
 def test_linear_subs() -> None:

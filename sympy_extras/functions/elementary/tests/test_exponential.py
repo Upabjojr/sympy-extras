@@ -153,3 +153,17 @@ def test_lambertw_leading_term_at_an_infinite_argument() -> None:
     assert limit(LambertW(x) - log(x) + log(log(x)), x, oo) == 0
     assert LambertW(exp(1/p)).as_leading_term(p) == 1/p
     assert limit(LambertW(exp(x))/LambertW(x/(x**2 + 1)), x, oo) == oo
+
+
+def test_logarithm_of_a_product_with_zoo_is_not_finite_sympy_17528() -> None:
+    # e.subs(a, 0) was 0: 1/log(0) is 0 and 0*log(zoo*(b + 3)*LambertW(1/(b + 3))) was 0, the logarithm
+    # not being known infinite; at b = 2 the value was nan, as it is for every b (zoo/zoo)
+    from sympy_extras.core import nan, oo, Symbol, zoo, Integer
+    from sympy_extras.functions import lambertw, log
+    a, b = Symbol('a'), Symbol('b')
+    e = log((b + 3)*lambertw(1/(b + 3))/a**5)/(3*log(a))
+    assert e.subs(a, 0) is nan
+    assert e.subs(b, 2).subs(a, 0) is nan
+    assert log(zoo*b).is_finite is False and log(oo*b).is_finite is False
+    assert Integer(0)*log(zoo*b) is nan
+    assert log(b).is_finite is None and (Integer(0)*log(b)) == 0

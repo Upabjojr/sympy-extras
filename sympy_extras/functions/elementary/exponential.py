@@ -720,6 +720,11 @@ class Log(DefinedFunction):
             facts['finite'] = False
         elif a.get('finite') and a.get('zero') is False:
             facts['finite'] = True
+        elif a.get('finite') is False or _infinite_factor(arg):
+            # the logarithm of an infinite argument is infinite, and that of zoo*b is zoo or, at b = 0, nan:
+            # never finite (0*log(zoo*b) was 0, and the value of log(c/a**5)/log(a) at a = 0, which is
+            # nan, was 0: sympy/sympy#17528)
+            facts['finite'] = False
         shifted = facts_of(add(arg, Integer(-1)))
         # (an extended real argument may be -oo, and log(-oo) is oo)
         above = bool(a.get('finite') or a.get('extended_nonnegative') or not a.get('extended_real'))
@@ -739,6 +744,14 @@ class Log(DefinedFunction):
             if a.get('algebraic'):
                 facts['algebraic'] = False
         return facts
+
+
+def _infinite_factor(e: Expr) -> bool:
+    """Whether ``e`` is a product with a factor ``oo``, ``-oo`` or ``zoo``:
+    infinite, or nan where the other factors vanish."""
+    from sympy_extras.core.mul import Mul
+    from sympy_extras.core.numbers import ComplexInfinity, Infinity, NegativeInfinity
+    return isinstance(e, Mul) and any(isinstance(f, (ComplexInfinity, Infinity, NegativeInfinity)) for f in e.args)
 
 
 def _is_zero(e: Expr) -> bool:

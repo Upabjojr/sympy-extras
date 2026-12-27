@@ -62,7 +62,10 @@ def test_the_unevaluated_integral_is_a_core_node() -> None:
     # the derivative in a parameter goes under the integral sign
     G = Integral(exp(a * x**2), x)
     assert G.diff(a) == Integral(x**2 * exp(a * x**2), x) and G.diff(k) == S.Zero
-    assert G.subs(a, 2) == Integral(exp(2 * x**2), x) and G.subs(x, k) == G
+    assert G.subs(a, 2) == Integral(exp(2 * x**2), x)
+    # the variable of an indefinite integral is free: substituting it is a change of variable (it was
+    # ignored; open bugs, group A, sympy/sympy#11394, #11388), as in SymPy
+    assert G.subs(x, k) == Integral(exp(a * k**2), k)
 
 
 def test_the_unevaluated_integral_converts_to_sympys() -> None:

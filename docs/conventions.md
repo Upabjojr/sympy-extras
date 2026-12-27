@@ -27,9 +27,19 @@ function (see AGENTS.md).
 | [Decimals in a definite integral](#decimals-in-a-definite-integral) | integrated as the rationals written, a decimal value | `nsimplify` the result of a symbolic integral |
 | [The quadrature of a delta function](#the-quadrature-of-a-delta-function) | no value | `doit` |
 | [Powers of exponentials in antiderivatives](#powers-of-exponentials-in-antiderivatives) | checked for a complex variable (and the Meijer G antiderivatives for negative parameters) | a real variable, positive parameters |
+
+| [Powers of exponentials in antiderivatives](#powers-of-exponentials-in-antiderivatives) | checked for a complex variable | a real variable |
+| [Integrals over a set](#integrals-over-a-set) | Lebesgue measure: points weigh nothing, overlaps count once | `definite_integral` per interval |
+| [A pole of a linear denominator in the range](#a-pole-of-a-linear-denominator-in-the-range) | no value, unless the numerator vanishes there | none |
+
+| [The series of an indefinite integral](#the-series-of-an-indefinite-integral) | the terms integrated, no constant at the point | the series of `doit()` |
+| [Antiderivatives off the real line](#antiderivatives-off-the-real-line) | right for complex `x`, or refused | a real variable |
 | [The derivative with respect to `f(x)`](#the-derivative-with-respect-to-a-function) | `f(x)` is independent | none |
 | [Sums of extended real numbers](#sums-of-extended-real-numbers) | `ask` leaves them open | none |
 | [Infinite and generic symbols](#infinite-and-generic-symbols) | a plain symbol is finite, `x - x` of an infinite one `nan` | declare the symbol |
+| [The logarithm of a product with `zoo`](#the-logarithm-of-a-product-with-zoo) | not finite, `0*log(zoo*b)` is `nan` | none |
+| [Numerical values which cancel to 0](#numerical-values-which-cancel-to-0) | proved, or 0 again at 1024 bits | none |
+| [Series of undefined functions](#series-of-undefined-functions) | taken as analytic | none |
 | [The derivative of a `Piecewise` at a point](#the-derivative-of-a-piecewise-at-a-point) | the derivative of the function there | none |
 | [Polynomials in `f(x)` or `x + 1`](#polynomials-in-a-function) | the generator is a variable | none |
 | [The numbering of `motzkin`](#the-numbering-of-motzkin) | `motzkin(n)` is `M_n` | none |
@@ -350,6 +360,131 @@ Ei(-r/2)
 
 ```
 
+### The condition number of a singular matrix
+
+`ExprMatrix.condition_number()` is the largest singular value over the
+smallest, and `oo` when the smallest is zero: the bound it stands for is
+infinite. SymPy divides and gives `zoo` (or `nan` for the zero matrix). The
+extreme singular values of a matrix of numbers are chosen by their numerical
+order, SymPy's `Max` and `Min` of the radicals raise `ValueError`
+(sympy/sympy#31979). The norms of order `-1` and `-oo` of a matrix are no
+norms and raise `ValueError`, as in SymPy.
+
+```python
+>>> M = ExprMatrix.from_rows([[1, 2], [2, 4]])
+>>> M.condition_number(), M.norm(-2), M.norm(2)
+(oo, 0, 5)
+
+```
+
+### High derivatives of `exp(P)`
+
+A derivative of order 3 or more of `exp(P)`, `P` a polynomial of degree 2 at
+least in the variable, is `Q*exp(P)` with `Q` expanded: it comes from the
+recurrence `Q' + Q*P'` on polynomials, which is fast at high orders
+(sympy/sympy#31330: the 60th derivative of `exp(x**3 - 2*x)` took 4 s). The
+orders 1 and 2 keep the shape of the chain rule, as before; the alternative,
+`Q*exp(P)` at every order, would have changed the shape of the first two
+derivatives that much code compares.
+
+```python
+>>> from sympy_extras.core import diff
+>>> from sympy_extras.functions import exp
+>>> diff(exp(x**3), x, 2), diff(exp(x**3), x, 3)
+(9*x**4*exp(x**3) + 6*x*exp(x**3), (27*x**6 + 54*x**3 + 6)*exp(x**3))
+
+```
+
+A definite integral of such a power follows the principal branches along the
+range: `exp(I*t)**I` is `exp(-t)` only for `-pi < t <= pi` and jumps by a
+factor `exp(2*pi)` at each crossing of the cut, so over `(0, 4*pi)` it is not
+`1 - exp(-4*pi)`.
+
+```python
+>>> from sympy_extras.core import I
+>>> t = Symbol('t')
+>>> definite_integral(Pow(exp(I*t), I), (t, 0, 4*pi))
+4*sinh(pi)
+
+```
+
+### Integrals over a set
+
+`set_integral(f, x, domain)` integrates over a union of intervals and points
+with the Lebesgue measure: the union is formed first, so overlapping
+intervals count once, and isolated points contribute nothing. A union whose
+parts overlap in a way that is not known (symbolic ends) raises
+`NotImplementedError`; integrate over each interval with
+`definite_integral` instead.
+
+```python
+>>> from sympy_extras.sets import Interval, Union, FiniteSet
+>>> from sympy_extras.integrals.definite import set_integral
+>>> set_integral(x, x, Union(Interval(0, 2), Interval(1, 3), FiniteSet(7)))
+9/2
+
+```
+
+### A pole of a linear denominator in the range
+
+A trigonometric numerator over `a + b*x` integrates to sine and cosine
+integrals under the condition that the pole `-a/b` is not in the range. With
+the pole inside the integral diverges and stays unevaluated, except where the
+numerator vanishes at the pole: there the singularity is removable and the
+value is a case of its own (sympy/sympy#30448).
+
+```python
+>>> definite_integral(cos(x)/(x + a), (x, 0, pi))
+Piecewise((-2*Si(pi/2), Eq(a + pi/2, 0)), ((I*(-Si(a) + Si(a + pi)) + (I*(Si(a) - Si(a + pi)) - Ci(a) + Ci(a + pi))*exp(2*I*a) - Ci(a) + Ci(a + pi))*exp(-I*a)/2, ~(Eq(im(a), 0) & (re(a) <= 0) & (re(a) >= -pi))), (Integral(cos(x)/(a + x), (x, 0, pi)), True))
+
+```
+
+### The series of an indefinite integral
+
+`Integral(f, x).series(x, x0)` integrates the terms of the series of `f` at
+`x0` one by one, without a constant: the antiderivative which vanishes at the
+point when it is regular there (SymPy's convention; sympy/sympy#11394 asks
+for a constant, sympy/sympy#11388 for unevaluated integrals as terms). An
+indefinite integral has no constant of its own, and the integrator's
+constant would depend on the method which found it; `doit()` first gives
+the series of that antiderivative. The substitution of a function `g(u)` of
+one symbol for the variable is the change of variable,
+`Integral(f(g(u))*g'(u), u)`, an antiderivative at `g(u)` up to a constant.
+
+```python
+>>> from sympy_extras.core import oo
+>>> from sympy_extras.integrals.integral import Integral
+>>> Integral(exp(x), x).series(x, 0, 3), Integral(exp(x), x).doit().series(x, 0, 3)
+(x + x**2/2 + O(x**3), 1 + x + x**2/2 + O(x**3))
+>>> Integral(1/(1 + x**2), x).series(x, oo, 4)
+1/(3*x**3) - 1/x + O(x**(-4), (x, oo))
+
+```
+
+### Antiderivatives off the real line
+
+An antiderivative in a variable not declared real must have the integrand as
+its derivative at complex points too, and on the negative real axis, where
+the principal powers and logarithms are continuous from above. The Meijer
+G-function route refuses its forms which hold on a part of the real line
+only (SymPy's `lowergamma(2/3, x**6)` form for `erf(x**3)`, its
+`log(1/x)` branch for `|x| > 1`, which is continuous from below on the
+negative axis, is written `-log(x)`), and Trager's algorithm writes
+`sqrt(d**2)/d`, not `sign(d)`, for the component of a radicand `d**2*c`
+(`-sign(x)/x` for `1/(x*sqrt(x**2))` was wrong for complex `x`,
+sympy/sympy#30236). A real variable gets the forms which hold on the line.
+
+```python
+>>> from sympy_extras.functions import log
+>>> from sympy_extras.integrals.trager import trager_antiderivative
+>>> from sympy_extras.integrals.meijerint import meijerint_indefinite
+>>> trager_antiderivative(1/(x*sqrt(x**2)), x)
+-sqrt(x**2)/x**2
+>>> meijerint_indefinite(x*log(x), x)[0].has(log(1/x))
+False
+
+```
+
 ### The derivative with respect to a function
 
 `diff(e, f(x))` takes `f(x)` as an independent variable, as in the calculus
@@ -431,6 +566,65 @@ extended real, or assume `~Q.finite(x)`.
 (False, True)
 >>> xi - xi, 2*xi - xi, xi + xi
 (nan, nan, 2*x)
+
+```
+
+### The logarithm of a product with `zoo`
+
+`log(zoo*b)` is `zoo` for `b != 0` and `nan` at `b = 0`: it is never a finite
+number, and its `is_finite` is `False`, so that `0*log(zoo*b)` is `nan` (in
+SymPy 0, by the rule that 0 times a factor not known infinite is 0). The
+value of `log(c/a**5)/log(a)` at `a = 0` is then `nan` whatever `c`, as it is
+for a number `c` (sympy/sympy#17528); its limit at 0 is another question.
+
+```python
+>>> from sympy_extras.core import zoo, Integer
+>>> from sympy_extras.functions import log
+>>> log(zoo*b).is_finite, Integer(0)*log(zoo*b), (log(b/a**5)/log(a)).subs(a, 0)
+(False, nan, nan)
+
+```
+
+### Numerical values which cancel to 0
+
+`sympy_extras._numeric.reliable_value` evaluates at doubling precisions until
+two values agree. Two values which are both exactly 0 do not agree by
+themselves unless the expression is proved 0: every digit cancelled at both
+precisions, and the true value may be tiny (`log(1 + 10**-100)` rounds its
+argument to 1). The expression is evaluated again at 1024 bits at least
+(four times the last precision): 0 there, or a value below `2**-512` there
+and at twice that precision, is taken for 0 (the residuals of the numerical
+checks which cancel), another value is kept when it is confirmed at twice
+that precision, and the value is `None`, undecided, otherwise. Proved zeros are the core's, the algebraic numbers whose minimal
+polynomial is `x`, and the sums of rational multiples of logarithms of
+positive rationals whose exponents of each prime cancel (`log(3/7) - log(2)
+- log(3/14)`). The alternative, a zero only when proved, left most residual
+checks without a value. A sum with a term whose digits all cancel and another
+with digits (`log(1 + 10**-100) - 10**-100`) still gets the value of the
+second term.
+
+```python
+>>> from sympy_extras.core import Rational
+>>> from sympy_extras._numeric import reliable_value
+>>> reliable_value(log(1 + Rational(1, 10**100)), 15)
+1.00000000000000e-100
+
+```
+
+### Series of undefined functions
+
+An undefined function `f(x)` is taken as analytic: the series of an
+expression of undefined functions, their derivatives and substitutions
+which has no other expansion is its Taylor series from its derivatives
+(`Subs(Derivative(f(x, y, z), x), y, g(x, z)).series(z)` was the `Subs`
+itself, without an order term; sympy/sympy#21394).
+
+```python
+>>> from sympy_extras.core import Function, Subs, Derivative
+>>> f, g = Function('f'), Function('g')
+>>> z = Symbol('z')
+>>> Subs(Derivative(f(x, z), x), x, g(z)).series(z, 0, 2).getO()
+O(z**2)
 
 ```
 
@@ -654,5 +848,122 @@ ImageSet(Lambda((k, p, q), (k*(-p**2 + 2*q**2), 4*k*p*q, k*(p**2 + 2*q**2))), In
 ImageSet(Lambda((k, p, q), (k*(p**2 - 2*q**2), 4*k*p*q, k*(p**2 + 2*q**2))), Integers, Integers, Integers)
 >>> solve(Eq(x**2 + y**2, 3*z**2), [x, y, z], domain=Integers)
 {(0, 0, 0)}
+
+```
+
+## Sums, images of sets and simplification
+
+### A sum over an interval
+
+A limit `(k, interval)` of a sum or a product runs over the integers of the
+interval: an open end is excluded and an end which is not an integer is
+rounded inwards. SymPy took the two ends of the interval whether open or
+not, so that the sum over `Interval.open(2, 5)` was the one from 2 to 5
+(sympy/sympy#14587); the alternative, refusing intervals, loses a natural
+notation.
+
+```python
+>>> from sympy_extras.core import Rational, Symbol
+>>> from sympy_extras.sets import Interval
+>>> from sympy_extras.concrete.summations import Sum, summation
+>>> x = Symbol('x')
+>>> Sum(x, (x, Interval(2, 5, True, True)))
+Sum(x, (x, 3, 4))
+>>> summation(x, (x, Interval(Rational(3, 2), Rational(11, 2))))
+14
+
+```
+
+### A sum of finitely many nonzero terms to a symbolic limit
+
+A summand which vanishes outside a finite range of integers
+(`binomial(6, k)` outside `0 <= k <= 6`) summed to a symbolic limit `m` is
+a `Piecewise` of the partial sums whose conditions compare `m` with
+integers: for an `m` which is not an integer it is the sum over the
+integers `k <= m`. The alternative, a condition that `m` is an integer,
+would leave the sum unevaluated for a plain symbol, as SymPy does
+(sympy/sympy#31943).
+
+```python
+>>> from sympy_extras.functions import binomial
+>>> k, m = Symbol('k'), Symbol('m')
+>>> summation(binomial(6, k), (k, 0, m))
+Piecewise((0, m < 0), (1, m < 1), (7, m < 2), (22, m < 3), (42, m < 4), (57, m < 5), (63, m < 6), (64, True))
+
+```
+
+### The image of an interval with symbolic ends
+
+The image of a closed interval, or of an intersection of closed intervals,
+under a polynomial monotone on its numerical part is an interval between
+the images of the greatest start `L` and the least end `U`. When the order
+of `L` and `U` is not known, the interval is the base set of a
+`ConditionSet` whose condition is `L <= U`: the interval of the images is
+not empty when `L > U` for a decreasing function. SymPy leaves the image
+unevaluated (sympy/sympy#31275 V224); a `Piecewise` of sets does not exist.
+
+```python
+>>> from sympy_extras.core import Tuple
+>>> from sympy_extras.sets import image_set, intersection, interval
+>>> t = Symbol('t')
+>>> a, b = Symbol('a', real=True), Symbol('b', real=True)
+>>> image_set(Tuple(t), t**2, intersection(interval(-2, 0), interval(a, b)))
+ConditionSet(_t, Max(-2, a) <= Min(0, b), Interval(Min(0, b)**2, Max(-2, a)**2))
+>>> image_set(Tuple(t), t**3, interval(a, b))
+Interval(a**3, b**3)
+
+```
+
+### Floats in `apart`
+
+A float is the rational number it stores, as in the matrices and in
+`solve`: `apart` decomposes the exact rational function and writes the
+numbers of the result back as floats of the largest precision of the
+input. A denominator which is irreducible over the rationals stays whole;
+the numerical factorisation over the reals (SymPy's `RR` domain, not
+ported) is not done, because its factors depend on the rounding
+(sympy/sympy#11795).
+
+```python
+>>> from sympy_extras.core import Float
+>>> from sympy_extras.polys.partfrac import apart
+>>> apart((Float('0.5')*x + 1)/(x**2 + Float('3.0')*x + Float('2.0')), x)
+0.5/(x + 1.0)
+
+```
+
+### Exponentials of imaginary arguments in `trigsimp`
+
+`trigsimp` first rewrites the exponentials of imaginary arguments as
+trigonometric functions when this takes fewer operations, and `simplify`
+does so before it distributes the products over the sums; SymPy's
+`trigsimp` leaves them (sympy/sympy#30649). The exponentials of real
+arguments stay: `exp(x) + exp(-x)` is not written `2*cosh(x)`.
+
+```python
+>>> from sympy_extras.core import I
+>>> from sympy_extras.functions import cos, exp
+>>> from sympy_extras.simplify.trigsimp import trigsimp
+>>> u, v = Symbol('u'), Symbol('v')
+>>> trigsimp((exp(I*u)/2 + exp(-I*u)/2)*cos(v) + cos(u))
+(cos(v) + 1)*cos(u)
+>>> trigsimp(exp(x) + exp(-x))
+exp(x) + exp(-x)
+
+```
+
+### `besselsimp` after the recurrence
+
+When `besselsimp` has used the recurrence of three consecutive orders, the
+result is collected by the Bessel functions, each coefficient factored;
+SymPy factors the whole sum into one fraction (sympy/sympy#29905). The
+orders are compared by their differences, so that symbolic orders `a`,
+`a + 1`, `a + 2` are recognised.
+
+```python
+>>> from sympy_extras.functions import besselj
+>>> from sympy_extras.simplify.simplify import besselsimp
+>>> besselsimp(besselj(u, x) + besselj(u + 1, x) + besselj(u + 2, x))
+(2*u + x + 2)*besselj(u + 1, x)/x
 
 ```

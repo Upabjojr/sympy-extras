@@ -83,6 +83,8 @@ __all__ = ['reliable_form', 'reliable_value', 'reliable_complex', 'proved_zero']
 
 #: the seconds given to prove one hidden zero
 _PROOF_SECONDS = 2.0
+#: the time (seconds) of the check at a high precision of a value which is 0 at the doublings
+_ZERO_CHECK_SECONDS = 4.0
 #: the additional digits of the evaluations of a part which looks like a
 #: rounding error
 _MORE_DIGITS = (15, 30, 60)
@@ -210,7 +212,11 @@ def _proved_zero(part: Expr) -> bool:
     system for a number with wrapped foreign objects)."""
     if part.is_zero is True:
         return True
-    if part.is_zero is False or part.free_symbols or part.has(Application, Piecewise):
+    if part.is_zero is False or part.free_symbols:
+        return False
+    if _logarithms_of_rationals_cancel(part):
+        return True
+    if part.has(Application, Piecewise):
         return False
     from sympy_extras.polys.numberfields.minpoly import minimal_polynomial_coeffs
     from sympy_extras.polys.polyerrors import NotAlgebraic
@@ -218,6 +224,37 @@ def _proved_zero(part: Expr) -> bool:
         return minimal_polynomial_coeffs(part) == [1, 0]
     except (NotAlgebraic, NotImplementedError):
         return _has_foreign(part) and _foreign_minimal_polynomial_is_x(part)
+
+
+def _logarithms_of_rationals_cancel(part: Expr) -> bool:
+    """Whether ``part`` is a sum of rational multiples of logarithms of
+    positive rational numbers whose exponents of each prime cancel (with no
+    other term): zero, since the logarithms of the primes are linearly
+    independent over the rationals (``log(3/7)/3 - log(2)/3 - log(3/14)/3``,
+    which evaluates to exactly 0 at some precisions and to a rounding
+    error at others)."""
+    from fractions import Fraction
+    from sympy_extras.ntheory.factor_ import factorint
+    from sympy_extras.core.numbers import Rational as _Rational
+    exponents: dict[int, Fraction] = {}
+    terms = part.args if isinstance(part, Add) else (part,)
+    found = False
+    for term in terms:
+        if not isinstance(term, Expr):
+            return False
+        coefficient, rest = term.as_coeff_Mul()
+        if not (isinstance(coefficient, _Rational) and isinstance(rest, Log)):
+            return False
+        argument = rest.args[0]
+        if not (isinstance(argument, _Rational) and argument.p > 0):
+            return False
+        found = True
+        weight = Fraction(coefficient.p, coefficient.q)
+        for prime, k in factorint(argument.p).items():
+            exponents[prime] = exponents.get(prime, Fraction(0)) + weight*k
+        for prime, k in factorint(argument.q).items():
+            exponents[prime] = exponents.get(prime, Fraction(0)) - weight*k
+    return found and all(e == 0 for e in exponents.values())
 
 
 def _proved_real(node: Expr, real_part: mpmath.mpf, digits: int) -> Optional[Expr]:
@@ -470,9 +507,18 @@ def _accurate(e: Expr, digits: int) -> Optional[mpmath.mpc]:
     """The value of ``e`` to ``digits`` digits: evaluated at doubling
     precisions until two evaluations agree (the last one when they never
     do, a value without significant digits, as SymPy's ``evalf`` returns
-    it); ``None`` when it is not a finite number."""
+    it); ``None`` when it is not a finite number. Two zeros alone do not
+    agree: a zero which is not proved is a value whose digits all cancelled
+    at both precisions, and the true value may be below them
+    (``log(1 + 10**-100)``, whose argument rounds to 1, was 0 and a check
+    comparing it with another zero could miss a wrong result). It is
+    evaluated again at :data:`_ZERO_CHECK_BITS` bits at least: a zero there
+    too is taken (the residuals of the checks which cancel exactly), another
+    value is confirmed at twice that precision or is ``None``."""
     target = dps_to_prec(digits)
-    prec = target + _GUARD_BITS
+    # (at least the size of the exact rationals: 1 + 10**-100 rounds to 1 below 333 bits, and the two first
+    # evaluations of log(1 + 10**-100) - 10**-100 agreed on -10**-100, not on -5.0e-201)
+    prec = max(target, _rational_bits(e)) + _GUARD_BITS
     value = _number(e, prec)
     if value is None:
         return None
@@ -481,6 +527,17 @@ def _accurate(e: Expr, digits: int) -> Optional[mpmath.mpc]:
         again = _number(e, prec)
         if again is None:
             return None
+        if again == 0 and value == 0:
+            # (the proof within a time limit: the minimal polynomial of the residual of an antiderivative
+            # with parameters at sample values did not end, (bp + t)**(-ap) in meijerint)
+            if attempt(lambda: _proved_zero(e), _PROOF_SECONDS, native=True) is True:
+                return again
+            # (within a time limit too, then 0 as before the check: a Meijer G-function at 1024 bits and
+            # more took minutes, the residuals of meijerint's antiderivatives of x**(1/4)*log(x))
+            expired = [False]
+            checked = attempt(lambda: _zero_at_a_high_precision(e, prec, target), _ZERO_CHECK_SECONDS,
+                              native=True, on_expiry=lambda: expired.__setitem__(0, True))
+            return again if expired[0] else checked
         # (the difference is rounded to the precision of the process,
         # which another thread must not be changing meanwhile)
         with ambient_precision():
@@ -489,6 +546,49 @@ def _accurate(e: Expr, digits: int) -> Optional[mpmath.mpc]:
             return again
         value = again
     return value
+
+
+#: the largest starting precision (bits) set by the size of the rationals of an expression
+_RATIONAL_BITS_CAP = 4096
+
+
+def _rational_bits(e: Expr) -> int:
+    """The bit size of the largest numerator or denominator of the exact
+    rationals of ``e``, at most :data:`_RATIONAL_BITS_CAP`: the precision
+    below which they are rounded."""
+    from sympy_extras.core.numbers import Rational as _Rational
+    size = 0
+    for r in e.atoms(_Rational):
+        if isinstance(r, _Rational):
+            size = max(size, abs(r.p).bit_length(), r.q.bit_length())
+    return min(size, _RATIONAL_BITS_CAP)
+
+
+#: the precision (bits) at which a value which is 0 at the doublings is evaluated again
+_ZERO_CHECK_BITS = 1024
+
+
+def _zero_at_a_high_precision(e: Expr, prec: int, target: int) -> Optional[mpmath.mpc]:
+    """The value of ``e``, 0 at the precision ``prec`` and at half of it,
+    at :data:`_ZERO_CHECK_BITS` bits at least: 0 when it is 0 there too or
+    below ``2**(-bits/2)`` there and at twice the precision (the rounding
+    errors of a sum which is 0: the derivative of an antiderivative less
+    the integrand), the value when it is confirmed at twice the precision,
+    ``None`` otherwise."""
+    deep = max(4 * prec, _ZERO_CHECK_BITS)
+    value = _number(e, deep)
+    if value is None or value == 0:
+        return value
+    again = _number(e, 2 * deep)
+    if again is None:
+        return None
+    with ambient_precision():
+        agree = abs(again - value) <= mpmath.ldexp(abs(again), 4 - target)
+        noise = mpmath.ldexp(1, -deep // 2)
+        negligible = abs(value) < noise and abs(again) < noise
+    if agree:
+        return again
+    return mpmath.mpc(0) if negligible else None
 
 
 def _substituted(e: Basic, rule: dict[Basic, Basic], done: dict[Basic, Basic]) -> Basic:

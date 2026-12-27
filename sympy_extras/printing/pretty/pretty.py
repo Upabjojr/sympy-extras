@@ -30,11 +30,14 @@ from fractions import Fraction
 from typing import AbstractSet, Mapping, Optional, Sequence, Union
 
 from ...core.basic import Basic, TextSink
-from ...core.numbers import number_from_fraction
+from ...core.mul import mul
+from ...core.numbers import Integer, number_from_fraction
+from ...core.power import pow as power
 from ...core.sorting import default_sort_key
 from ...core.sympify import sympify
 from ...matrices.dense import ExprMatrix
 from ...polys.polytools import Poly
+from ...polys.domains.sparsefractionfield import SparseFracElement
 from ...polys.rings import PolyElement
 from .engine import PrettyPrinter, PrettyRules, PrettySettings, rule_table
 from ..framework import Binding
@@ -54,7 +57,8 @@ RULES: PrettyRules = rule_table(CORE_RULES + CALCULUS_RULES + FUNCTION_RULES + S
 
 #: what can be pretty printed: a node, a matrix, a polynomial, and the
 #: Python numbers, strings and containers of them
-Printable = Union[Basic, ExprMatrix, Poly, PolyElement[int], PolyElement[Fraction], bool, int, float, Fraction, str, None, Sequence['Printable'],
+Printable = Union[Basic, ExprMatrix, Poly, PolyElement[int], PolyElement[Fraction],
+                   SparseFracElement[int], SparseFracElement[Fraction], bool, int, float, Fraction, str, None, Sequence['Printable'],
                   Mapping['Printable', 'Printable'], AbstractSet['Printable']]
 
 
@@ -144,6 +148,12 @@ def _printable(p: PrettyPrinter, obj: Printable, context: PrettyContext) -> Pret
     if isinstance(obj, PolyElement):
         # (an element of a ring, which is iterable: it was a list of monomials and coefficients)
         return p.rule(obj.to_expr(), context)
+    if isinstance(obj, SparseFracElement):
+        # (an element of a fraction field, as the LaTeX printer: sympy/sympy#30844 LP21a)
+        numer = obj.numer.to_expr()
+        if obj.denom.to_expr() == 1:
+            return p.rule(numer, context)
+        return p.rule(mul(numer, power(obj.denom.to_expr(), Integer(-1))), context)
     if obj is None or isinstance(obj, bool):
         return p.atom(str(obj))
     if isinstance(obj, int):

@@ -642,6 +642,27 @@ def _has_foreign_node(e: Basic) -> bool:
     return any(node._is_foreign_node() for node in preorder_traversal(e))
 
 
+def _rounded_alike(e: Expr) -> tuple[Expr, Expr]:
+    """``e`` with every ``ceiling(u)`` written ``-floor(-u)``, and with
+    every ``floor(u)`` written ``-ceiling(-u)``: identities for every
+    complex ``u`` (both round the real and the imaginary part), so that
+    ``floor(x) + ceiling(-x)`` is ``0`` (sympy/sympy#30300)."""
+    from sympy_extras.functions.elementary.integers import Ceiling, Floor, ceiling, floor
+
+    def is_ceiling(x: Basic) -> bool:
+        return isinstance(x, Ceiling)
+
+    def is_floor(x: Basic) -> bool:
+        return isinstance(x, Floor)
+
+    def as_floor(x: Basic) -> Basic:
+        return -floor(-_expr(x.args[0]))
+
+    def as_ceiling(x: Basic) -> Basic:
+        return -ceiling(-_expr(x.args[0]))
+    return (_expr(e.replace(is_ceiling, as_floor)), _expr(e.replace(is_floor, as_ceiling)))
+
+
 def _combinatorial() -> tuple[type, ...]:
     from sympy_extras.functions.combinatorial.factorials import (Binomial, Factorial, Factorial2, FallingFactorial,
                                                                   RisingFactorial, Subfactorial)
@@ -739,6 +760,7 @@ def simplify(expr: ExprLike, ratio: float = 1.7, measure: Measure = _ops, ration
     from sympy_extras.core.power import Pow
     from sympy_extras.functions.elementary.complexes import Abs, Sign
     from sympy_extras.functions.elementary.exponential import Exp, Log
+    from sympy_extras.functions.elementary.integers import Ceiling, Floor
     from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise_fold
     from sympy_extras.functions.special.gamma_functions import Gamma
     from sympy_extras.functions.special.hyper import Hyper, MeijerG
@@ -754,7 +776,7 @@ def simplify(expr: ExprLike, ratio: float = 1.7, measure: Measure = _ops, ration
     from .radsimp import fraction, radsimp
     from .signsimp import signsimp
     from .sqrtdenest import _mexpand
-    from .trigsimp import exptrigsimp, trigsimp
+    from .trigsimp import _has_imaginary_exponential, exptrigsimp, trigsimp
 
     def shorter(*choices: Expr) -> Expr:
         options = list(choices)
@@ -810,6 +832,14 @@ def simplify(expr: ExprLike, ratio: float = 1.7, measure: Measure = _ops, ration
     if rational is not False and e.has(Float):
         floats = True
         e = nsimplify(e, rational=True)
+    if _has_imaginary_exponential(e):
+        # before the exponentials are distributed over the sums which they
+        # multiply (sympy/sympy#30649); only when every imaginary
+        # exponential is gone: a mix of exponentials and cosines, such as
+        # -exp(2*I*x) + 2*exp(I*x)*cos(x) - 1, no longer cancels to 0
+        converted = exptrigsimp(e)
+        if not _has_imaginary_exponential(converted):
+            e = shorter(e, converted)
     e = _expr(bottom_up(e, lambda w: w.normal() if isinstance(w, Expr) else w))
     c, p = powsimp(e).as_content_primitive()
     e = mul(c, p)
@@ -846,6 +876,8 @@ def simplify(expr: ExprLike, ratio: float = 1.7, measure: Measure = _ops, ration
         e = trigsimp(e)
     if e.has(Log):
         e = shorter(expand_log(e, deep=True), logcombine(e))
+    if e.has(Floor, Ceiling):
+        e = shorter(e, *_rounded_alike(e))
     if e.has(*_combinatorial(), Gamma):
         e = combsimp(e)
     from sympy_extras.concrete.expr_with_limits import Product, Sum
@@ -1140,6 +1172,10 @@ def nc_simplify(expr: ExprLike, deep: bool = True) -> Expr:
     return result
 
 
+def _is_positive_integer(e: Expr) -> bool:
+    return isinstance(e, Integer) and e.p > 0
+
+
 def _is_even_number(e: Expr) -> bool:
     return isinstance(e, Integer) and e.p % 2 == 0
 
@@ -1165,9 +1201,12 @@ def besselsimp(expr: ExprLike) -> Expr:
     >>> besselsimp(besselj(S(1)/2, z))
     sqrt(2)*sin(z)/(sqrt(pi)*sqrt(z))
     """
+    from sympy_extras.core.function import expand
     from sympy_extras.core.numbers import I, Integer, pi
     from sympy_extras.core.mod import mod
-    from sympy_extras.functions.elementary.complexes import re, unpolarify
+    from sympy_extras.core.sorting import default_sort_key
+    from sympy_extras.polys.polytools import factor
+    from sympy_extras.functions.elementary.complexes import unpolarify
     from sympy_extras.functions.elementary.exponential import exp, exp_polar
     from sympy_extras.functions.special.bessel import (BesselI, BesselJ, BesselK, BesselY, SphericalJ, besseli,
                                                         besselj, besselk, bessely)
@@ -1224,28 +1263,41 @@ def besselsimp(expr: ExprLike) -> Expr:
     e = replace(e, BesselI, expander(besseli))
     e = replace(e, BesselK, expander(besselk))
 
+    recurred = False
+
     def use_recursion(cls: type, make: BesselFunction, t: Expr) -> Expr:
+        # the lowest order of each chain of orders a, a + 1, a + 2 first:
+        # among the orders which differ by integers (the orders a and b of
+        # sympy/sympy#29905, symbolic, were not compared and the recurrence
+        # not used)
+        nonlocal recurred
         while True:
-            found = [b for b in t.atoms(cls) if isinstance(b, Expr)]
-            keys = [re(_expr(b.args[0])) for b in found]
-            if len(found) > 1 and not all(k.is_comparable for k in keys):
-                return t  # SymPy's sorted raises TypeError: no ordering
-            ordered_found = found if len(found) <= 1 else \
-                [b for _, b in sorted(zip(keys, found), key=lambda kb: float(kb[0]))]
-            for ba in ordered_found:
-                a, x = _expr(ba.args[0]), _expr(ba.args[1])
-                bap1, bap2 = make(a + 1, x), make(a + 2, x)
-                if t.has(bap1) and t.has(bap2):
-                    t = t.subs(ba, 2*(a + 1)/x*bap1 - bap2)
-                    break
-            else:
+            found = sorted((b for b in t.atoms(cls) if isinstance(b, Expr)), key=default_sort_key)
+            candidates = [b for b in found
+                          if t.has(make(_expr(b.args[0]) + 1, _expr(b.args[1])))
+                          and t.has(make(_expr(b.args[0]) + 2, _expr(b.args[1])))]
+            lowest = [b for b in candidates if not any(
+                d.args[1] == b.args[1] and _is_positive_integer(_expr(b.args[0]) - _expr(d.args[0]))
+                for d in candidates)]
+            if not lowest:
                 return t
+            ba = lowest[0]
+            a, x = _expr(ba.args[0]), _expr(ba.args[1])
+            t = t.subs(ba, 2*(a + 1)/x*make(a + 1, x) - make(a + 2, x))
+            recurred = True
 
     if e.has(BesselJ):
         e = use_recursion(BesselJ, besselj, e)
     if e.has(BesselY):
         e = use_recursion(BesselY, bessely, e)
-    if e != orig:
+    if recurred:
+        # collected by the Bessel functions, each coefficient factored
+        # (SymPy factors the whole sum: (2*a*J(a + 1) + x*J(a + 1) + ...)/x)
+        from .radsimp import collect
+        bessels: list[Expr] = sorted((b for b in e.atoms(BesselJ, BesselY) if isinstance(b, Expr)),
+                                     key=default_sort_key)
+        e = collect(expand(e), bessels, func=factor)
+    elif e != orig:
         e = e.factor()
     return e
 

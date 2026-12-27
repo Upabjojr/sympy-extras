@@ -1069,7 +1069,9 @@ over the number field of a primitive element of the constants, over the
 fields of rational functions of the parameters, or `EX`);
 `sympy_extras.integrals.trager_sympy` is its face on SymPy objects, used
 below, which reaches the general curve through `curves_sympy` (the
-residues of a field without radicals written with `CRootOf`).
+residues of a field without radicals written with `CRootOf`). A perfect square under the root keeps its root
+in the answer, `sqrt(x**2 + 2*x + 1)/(x + 1)` rather than `sign(x + 1)`,
+which is wrong for a complex `x` (sympy/sympy#30236).
 
 ```python
 >>> from sympy import symbols, sqrt, log, Rational
@@ -1081,7 +1083,7 @@ log(x**2 + sqrt(x**4 + 1))/2
 >>> trager_antiderivative(1/(x*sqrt(x**2 + 1)), x)
 -log((sqrt(x**2 + 1) + 1)/x)
 >>> trager_antiderivative(sqrt(x**2 + 2*x + 1)/(x + 3), x)
-(x - 2*log(x + 3))*sign(x + 1)
+(x - 2*log(x + 3))*sqrt(x**2 + 2*x + 1)/(x + 1)
 >>> a = symbols('a')
 >>> trager_antiderivative(1/sqrt(x**2 + a), x)
 log(x + sqrt(a + x**2))

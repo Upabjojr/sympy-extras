@@ -46,14 +46,20 @@ def test_an_undecided_sum_is_refused_where_it_matters() -> None:
 def test_a_sum_which_cancels_exactly_in_binary_is_a_suspect() -> None:
     # mpmath evaluates Z, and log(2) + log(3) - log(6), to an exact 0.0 at
     # twenty digits (to a rounding error at other precisions): an exact zero
-    # of a sum whose terms are not zero is no evidence. Z is proved zero,
-    # the sum of logarithms is not (and sqrt of it is refused)
+    # of a sum whose terms are not zero is no evidence. Z is proved zero by
+    # its minimal polynomial, the sum of logarithms of rationals by the
+    # exponents of the primes (open bugs, group A, item 4: it was not proved,
+    # and sqrt of it was refused; the logarithms of the primes are linearly
+    # independent over the rationals)
     assert numeric_value(Z, dps_to_prec(20) + 20) == 0
     assert reliable_form(Log(-1 - sqrt(Z))) == I * pi
     logarithms = log(Integer(2)) + log(Integer(3)) - log(Integer(6))
     assert numeric_value(logarithms, dps_to_prec(20) + 20) == 0
-    assert reliable_form(sqrt(logarithms) + 1) is None
+    assert reliable_form(sqrt(logarithms) + 1) == 1
     assert reliable_form(logarithms) is not None
+    # a sum of logarithms which does not cancel is not taken for zero
+    near = log(Integer(2)) + log(Integer(3)) - log(Integer(6)) + log(1 + Rational(1, 10**100))
+    assert reliable_form(sqrt(near) + 1) is None
 
 
 def test_a_part_which_is_exactly_zero() -> None:
@@ -222,3 +228,37 @@ def test_cardano_roots_of_a_real_cubic_are_real() -> None:
     assert isinstance(generic, list) and len(generic) == 3
     values = sorted(_value(1/gamma(-r.subs(a, Integer(0)))).real for r in generic)
     assert all(abs(u - v) < 1e-15 for u, v in zip(values, [0.0, 1/6, 1.0]))
+
+
+def test_two_zeros_do_not_agree() -> None:
+    # open bugs, group A, item 4: _accurate accepted two evaluations which were both 0, so that a value
+    # whose digits all cancelled (log(1 + 10**-100), whose argument rounds to 1 at every precision tried)
+    # was the number 0, and a check comparing it with another zero could miss a wrong result. Such a
+    # zero is evaluated again at 1024 bits at least: there the value is found
+    from sympy_extras.core import Integer, Rational
+    from sympy_extras.functions import exp, log, sin
+    from sympy_extras._numeric import _accurate, reliable_value
+    tiny = Rational(1, 10**100)
+    for e in (log(1 + tiny), exp(tiny) - 1, sin(tiny)):
+        z = _accurate(e, 15)
+        assert z is not None and abs(complex(z) - 1e-100) < 1e-114
+        value = reliable_value(e, 15)
+        assert value is not None and value.is_zero is False
+    # proved zeros and zeros at the high precision are kept
+    zero = reliable_value(Integer(0), 15)
+    assert zero is not None and zero.is_zero is True
+    cancelled = reliable_value(log(Rational(3, 7))/3 - log(Integer(2))/3 - log(Rational(3, 14))/3, 20)
+    assert cancelled is not None and cancelled.is_zero is True
+
+
+def test_rationals_below_the_working_precision_are_not_rounded_away() -> None:
+    # 1 + 10**-100 rounds to 1 below 333 bits: the two first evaluations of
+    # log(1 + 10**-100) - 10**-100 agreed on -10**-100 (the true value is
+    # -5.0e-201); the starting precision is the size of the rationals
+    from sympy_extras.core import Rational as _R
+    from sympy_extras.functions import exp as _exp, log as _log
+    from sympy_extras._numeric import reliable_value as _value
+    t = _R(1, 10**100)
+    for e, expected in ((_log(1 + t) - t, -5.0e-201), (_exp(t) - 1 - t, 5.0e-201), (_log(1 + t), 1.0e-100)):
+        found = _value(e, 15)
+        assert found is not None and abs(complex(found) - expected) <= 1e-12*abs(expected), (e, found)

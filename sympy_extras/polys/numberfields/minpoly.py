@@ -21,6 +21,12 @@ $\pi$ (roots of $T_q(x) - (-1)^p$, the tangent polynomial of
 SymPy, $x^q - (-1)^p$). The result is primitive with a positive leading
 coefficient, so it is unique.
 
+A sum, product or power built from these angles, $i$, the golden ratio
+and square roots of rationals lies in a cyclotomic field, where it is
+computed exactly and its minimal polynomial is the square-free part of its
+characteristic polynomial (:mod:`~sympy_extras.polys.numberfields.cyclotomic`):
+much faster than the composition on sums of several angles.
+
 Only numbers: SymPy's coefficients in $\mathbb{Q}(y_1, \dots)$ for an
 expression with symbols, its ``domain`` option and its Gröbner variant
 (``compose=False``) are not ported. The roots of polynomials (the native
@@ -136,6 +142,13 @@ def _minpoly(e: Expr) -> list[int]:
     root = _root_object(e)
     if root is not None:
         return root
+    if isinstance(e, (Add, Mul, Pow)):
+        # a sum, product or power of angles: exactly in a cyclotomic field,
+        # much faster than composing resultants (sympy/sympy#31643)
+        from .cyclotomic import cyclotomic_minimal_polynomial
+        found = cyclotomic_minimal_polynomial(e)
+        if found is not None:
+            return found
     if isinstance(e, Add):
         return _fold([a for a in e.args if isinstance(a, Expr)], True)
     if isinstance(e, Mul):
