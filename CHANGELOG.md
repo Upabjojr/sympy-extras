@@ -29,9 +29,12 @@ remove public functions. Breaking changes are listed here when they happen.
 - `log(zoo*b)` is no longer possibly finite: `0*log(zoo*b)` is `nan`, and
   `(log(c/a**5)/(3*log(a))).subs(a, 0)` is `nan`, not 0 (sympy/sympy#17528).
 - `reliable_value` took two evaluations which were both 0 for an agreement:
-  a value whose digits all cancel is now undecided unless proved 0.
+  a value whose digits all cancel is evaluated again at 1024 bits at least
+  (`log(1 + 10**-100)` is `1e-100`, it was 0); sums of logarithms of
+  rationals which cancel are proved 0.
 - The native `meijerint_indefinite` refuses its antiderivatives which are wrong
-  at complex points (`erf(x**3)`, `1/sqrt((x - I)**2 - 1)`), and writes
+  at complex points (`erf(x**3)`, `Ci(x)`, `Chi(x)`, `Ei(-x/2)/sqrt(x)`,
+  `1/sqrt((x - I)**2 - 1)`; they are kept for a real `x`), and writes
   `log(1/x)` as `-log(x)`, which was wrong on the negative axis.
 - `limit(Abs((1 + (-2)**x)/(1 + (3*I)**x)), x, oo)` is 0 (was
   NotImplementedError): moduli of sums by their dominant term
@@ -46,7 +49,8 @@ remove public functions. Breaking changes are listed here when they happen.
 - `Integral(exp(x), x).series(x)` is evaluated (it stayed unevaluated), and the
   series of indefinite integrals at another point, from the left and at `oo`
   were wrong; the substitution of `g(u)` for the variable of an indefinite
-  integral is a change of variable (sympy/sympy#11394, #11388).
+  integral is a change of variable: `Integral(f(x), x).subs(x, k)` is
+  `Integral(f(k), k)`, it was left unchanged (sympy/sympy#11394, #11388).
 
 ### Fixed (bugs of the Python code noted by the Rust port)
 

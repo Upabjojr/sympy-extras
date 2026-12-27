@@ -217,8 +217,11 @@ def test_bessel() -> None:
 
 
 def test_branch_bug() -> None:
-    F = _antiderivative(erf(x**3), x)
-    assert is_antiderivative(F, erf(x**3), x) is True
+    # the lowergamma(2/3, x**6) form holds for a real x only: refused for a complex one (open bugs, group A)
+    r = Symbol('r', real=True)
+    F = _antiderivative(erf(r**3), r)
+    assert is_antiderivative(F, erf(r**3), r) is True
+    assert meijerint_indefinite(erf(x**3), x) is None
 
 
 def test_linear_subs() -> None:
@@ -268,8 +271,14 @@ def test_probability() -> None:
 def test_expint() -> None:
     for f, expected in [(Si(x), x * Si(x) + cos(x)), (Shi(x), x * Shi(x) - cosh(x))]:
         assert _antiderivative(f, x) == expected
-    for f in [expint(1, x), expint(2, x), Ci(x), Chi(x), exp(-x) / x, exp(-x) / x**2, cos(x) / x, cosh(x) / x]:
+    for f in [expint(1, x), expint(2, x), exp(-x) / x, exp(-x) / x**2, cos(x) / x, cosh(x) / x]:
         assert _derivative_is(_antiderivative(f, x), f, x)
+    # x*log(x**2)/2 - x*log(x) of the antiderivatives of Ci and Chi is 0 for a real x only, its
+    # derivative is -I*pi off the real line on the left: refused for a complex x (open bugs, group A)
+    r = Symbol('r', real=True)
+    for f in [Ci(r), Chi(r)]:
+        assert _derivative_is(_antiderivative(f, r), f, r)
+    assert meijerint_indefinite(Ci(x), x) is None and meijerint_indefinite(Chi(x), x) is None
     assert _definite(Si(x) * exp(-x), x, ZERO, oo) == (pi / 4, true)
     assert _definite(expint(1, x) * sin(x), x, ZERO, oo) == (log(2) / 2, true)
     assert _definite(expint(1, x) * besselj(0, x), x, ZERO, oo) == (log(1 + sqrt(2)), true)
