@@ -22,6 +22,7 @@ mod convert;
 mod core;
 mod core_extra;
 mod dense;
+mod diophantine;
 mod domains;
 mod expdioph;
 mod factor;

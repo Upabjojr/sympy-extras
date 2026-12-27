@@ -69,12 +69,12 @@
 //! ==========
 //!
 //! * \[1\] U. Fincke, M. Pohst, *Improved methods for calculating vectors of
-//!        short length in a lattice*, Math. Comp. 44 (1985), 463-471.
+//!   short length in a lattice*, Math. Comp. 44 (1985), 463-471.
 //! * \[2\] J. W. S. Cassels, *Rational Quadratic Forms*, Academic Press, 1978,
-//!        Chapters 3 (Hensel's lemma), 4 and 6 (the Hasse principle).
+//!   Chapters 3 (Hensel's lemma), 4 and 6 (the Hasse principle).
 //! * \[3\] J.-P. Serre, *A Course in Arithmetic*, Springer, 1973, Chapter IV.
 //! * \[4\] L. J. Mordell, *Diophantine Equations*, Academic Press, 1969,
-//!        Chapter 7 (the integer points of quadrics).
+//!   Chapter 7 (the integer points of quadrics).
 
 #![allow(clippy::mutable_key_type)]
 
@@ -231,7 +231,11 @@ impl Names {
 
 /// `_names`.
 fn names_of(values: &[Basic]) -> BTreeSet<String> {
-    values.iter().flat_map(|v| v.free_symbols()).map(|s| name_of(&s)).collect()
+    values
+        .iter()
+        .flat_map(|v| v.free_symbols())
+        .map(|s| name_of(&s))
+        .collect()
 }
 
 /// A unimodular `U` (rows of an `n x n` matrix) with `M*U` in column echelon
@@ -278,7 +282,10 @@ fn congruence(u: &Matrix, a: &Matrix) -> Matrix {
     let n: usize = u.len();
     let column = |j: usize| -> Vec<Int> { (0..n).map(|k| u[k][j].clone()).collect() };
     let columns: Matrix = (0..n).map(column).collect();
-    let images: Matrix = columns.iter().map(|c| a.iter().map(|row| dot(row, c)).collect()).collect();
+    let images: Matrix = columns
+        .iter()
+        .map(|c| a.iter().map(|row| dot(row, c)).collect())
+        .collect();
     columns
         .iter()
         .map(|c| images.iter().map(|image| dot(c, image)).collect())
@@ -350,7 +357,13 @@ struct Quadric {
 impl Quadric {
     fn new(eq: &DiophantineEquation) -> Quadric {
         let n: usize = eq.dimension;
-        let entry = |i: usize, j: usize| if i == j { int(2) * eq.square(i) } else { eq.product(i, j) };
+        let entry = |i: usize, j: usize| {
+            if i == j {
+                int(2) * eq.square(i)
+            } else {
+                eq.product(i, j)
+            }
+        };
         Quadric {
             a: (0..n).map(|i| (0..n).map(|j| entry(i, j)).collect()).collect(),
             b: (0..n).map(|i| eq.linear(i)).collect(),
@@ -508,7 +521,11 @@ fn linear_direction(quadric: &Quadric, g: &Int, k: usize, names: &Names) -> Poly
         return Err(not_implemented(format!("too many classes modulo {} to list", g)));
     }
     // (without unknowns y there is one class, whatever g is)
-    let modulus: i64 = if r == 0 { 1 } else { i64::try_from(g).expect("a small modulus") };
+    let modulus: i64 = if r == 0 {
+        1
+    } else {
+        i64::try_from(g).expect("a small modulus")
+    };
     let mut classes: Vec<Vec<Int>> = Vec::new();
     for y0 in Tuples::new(0, modulus, r) {
         crate::timeout::check()?;
@@ -541,10 +558,7 @@ fn linear_direction(quadric: &Quadric, g: &Int, k: usize, names: &Names) -> Poly
         let w1: Basic = expand(&mul(&[Basic::int(-1), add(&terms)?])?)?;
         let mut family: Solution = Vec::new();
         for i in 0..r {
-            family.push(expand(&add(&[
-                integer(&y0[i]),
-                mul(&[integer(g), s[i].clone()])?,
-            ])?)?);
+            family.push(expand(&add(&[integer(&y0[i]), mul(&[integer(g), s[i].clone()])?])?)?);
         }
         family.push(w1);
         family.extend(free);
@@ -634,8 +648,8 @@ fn quadric_terms(quadric: &Quadric) -> Terms {
     for i in 0..n {
         terms.push((halved(&a[i][i]), unit(&[i, i])));
         terms.push((b[i].clone(), unit(&[i])));
-        for j in i + 1..n {
-            terms.push((a[i][j].clone(), unit(&[i, j])));
+        for (j, entry) in a[i].iter().enumerate().skip(i + 1) {
+            terms.push((entry.clone(), unit(&[i, j])));
         }
     }
     terms.retain(|(coefficient, _)| !coefficient.is_zero());
@@ -1145,12 +1159,7 @@ pub fn rational_parametrization(
     point
         .iter()
         .zip(&d)
-        .map(|(x, d_i)| {
-            add(&[
-                fraction_expr(x)?,
-                mul(&[Basic::int(-1), ratio.clone(), d_i.clone()])?,
-            ])
-        })
+        .map(|(x, d_i)| add(&[fraction_expr(x)?, mul(&[Basic::int(-1), ratio.clone(), d_i.clone()])?]))
         .collect()
 }
 

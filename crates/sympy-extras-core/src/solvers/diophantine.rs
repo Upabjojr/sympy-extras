@@ -71,14 +71,14 @@
 //! ==========
 //!
 //! 1. SymPy Development Team, `sympy/solvers/diophantine/diophantine.py`
-//!        (SymPy 1.14) and the references of its docstrings.
+//!    (SymPy 1.14) and the references of its docstrings.
 //! 2. J. P. Robertson, *Solving the generalized Pell equation x**2 -
-//!        D*y**2 = N*, 2004.
+//!    D*y**2 = N*, 2004.
 //! 3. K. Matthews, *Solving the Diophantine equation ax**2 + bxy + cy**2 +
-//!        dx + ey + f = 0*, 2000.
+//!    dx + ey + f = 0*, 2000.
 //! 4. D. E. Knuth, *The Art of Computer Programming*, vol. 2, 4.5.3
-//!        (continued fractions); G. Cornacchia, *Su di un metodo per la
-//!        risoluzione in numeri interi dell'equazione ...*, 1908.
+//!    (continued fractions); G. Cornacchia, *Su di un metodo per la
+//!    risoluzione in numeri interi dell'equazione ...*, 1908.
 
 // ---------------------------------------------------------------------
 // PORTED FROM SYMPY (through sympy_extras/solvers/diophantine.py):
@@ -280,10 +280,7 @@ impl DiophantineEquation {
 
     /// The coefficient of the monomial with these exponents.
     pub fn coeff(&self, exponents: &[u32]) -> Int {
-        self.coefficients
-            .get(&exponents.to_vec())
-            .cloned()
-            .unwrap_or(Int::ZERO)
+        self.coefficients.get(&exponents.to_vec()).cloned().unwrap_or(Int::ZERO)
     }
 
     /// The coefficient of `symbols[i]`.
@@ -956,10 +953,7 @@ pub(crate) fn diop_DN_int(D: &Int, N: &Int) -> PolyResult<Vec<(Int, Int)>> {
                     if &prev_g * &prev_g - D * &prev_b * &prev_b == m {
                         sol.push((&f * &prev_g, &f * &prev_b));
                     } else if let Some((s, t)) = diop_DN_int(D, &-Int::ONE)?.first() {
-                        sol.push((
-                            &f * (&prev_g * s + &prev_b * D * t),
-                            &f * (&prev_g * t + &prev_b * s),
-                        ));
+                        sol.push((&f * (&prev_g * s + &prev_b * D * t), &f * (&prev_g * t + &prev_b * s)));
                     }
                     break;
                 }
@@ -988,7 +982,11 @@ pub fn diop_DN(D: &Int, N: &Int, t: Option<&Basic>) -> PolyResult<Vec<(Basic, Ba
             return Ok(vec![(Basic::zero(), parameter)]);
         }
         let (root, exact) = nthroot(N, 2)?;
-        return Ok(if exact { vec![(integer(&root), parameter)] } else { Vec::new() });
+        return Ok(if exact {
+            vec![(integer(&root), parameter)]
+        } else {
+            Vec::new()
+        });
     }
     if *D > Int::ZERO && N.is_zero() && is_square(D) {
         return Ok(vec![(mul(&[integer(&isqrt(D)), parameter.clone()])?, parameter)]);
@@ -1147,14 +1145,8 @@ fn transformation_to_DN_int(coefficients: [Int; 6]) -> (RatMatrix, RatVector) {
     if !d.is_zero() {
         let (B, C) = rational_pq(&(int(2) * &a), &d);
         let (A, T) = rational_pq(&a, &(&B * &B));
-        let (A_0, B_0) = transformation_to_DN_int([
-            A.clone(),
-            zi.clone(),
-            &c * &T,
-            zi,
-            &e * &T,
-            &f * &T - &A * &C * &C,
-        ]);
+        let (A_0, B_0) =
+            transformation_to_DN_int([A.clone(), zi.clone(), &c * &T, zi, &e * &T, &f * &T - &A * &C * &C]);
         let M: RatMatrix = [[rat_from_parts(Int::ONE, B.clone()), zero.clone()], [zero, one]];
         let [v0, v1] = matvec(&M, &B_0);
         return (matmul(&M, &A_0), [v0 - rat_from_parts(C, B), v1]);
@@ -1208,10 +1200,7 @@ pub(crate) fn binary_coefficients(eq: &DiophantineEquation) -> [Int; 6] {
 fn binary_quadratic_equation(eq: &Basic) -> PolyResult<DiophantineEquation> {
     let equation: DiophantineEquation = DiophantineEquation::new(eq, None)?;
     if equation.kind != Some(BINARY_QUADRATIC) {
-        return Err(value_error(format!(
-            "not a binary quadratic equation: {}",
-            printed(eq)
-        )));
+        return Err(value_error(format!("not a binary quadratic equation: {}", printed(eq))));
     }
     Ok(equation)
 }
@@ -1369,7 +1358,7 @@ pub(crate) fn binary_quadratic(coefficients: [Int; 6], t: &Basic) -> PolyResult<
                     continue;
                 }
                 let target: Int = div_floor(&value, &r);
-                if let Some(line) = linear_solution(&[two_a.clone(), slope], &target, &[t.clone()])? {
+                if let Some(line) = linear_solution(&[two_a.clone(), slope], &target, std::slice::from_ref(t))? {
                     result.insert(canonical_line(line)?);
                 }
             }
@@ -1442,7 +1431,14 @@ fn canonical_line(line: Vec<Basic>) -> PolyResult<(Basic, Basic)> {
 /// `P*(X_t, Y_t) + Q` for the solutions `X_t + Y_t*sqrt(D) = (X +
 /// Y*sqrt(D))*(T + U*sqrt(D))**t` of `X**2 - D*Y**2 = N` (`_pell_family`).
 #[allow(non_snake_case)]
-fn pell_family(P: &RatMatrix, Q: &RatVector, D: &Int, point: [&Int; 2], unit: [&Int; 2], t: &Basic) -> PolyResult<(Basic, Basic)> {
+fn pell_family(
+    P: &RatMatrix,
+    Q: &RatVector,
+    D: &Int,
+    point: [&Int; 2],
+    unit: [&Int; 2],
+    t: &Basic,
+) -> PolyResult<(Basic, Basic)> {
     // X_t = ((X + Y*r)*u**t + (X - Y*r)*v**t)/2, Y_t = ((X + Y*r)*u**t -
     // (X - Y*r)*v**t)/(2*r) with r = sqrt(D), v the conjugate of u: each
     // coordinate is (a + b*r)*u**t + (a - b*r)*v**t + c, written expanded
@@ -2041,7 +2037,11 @@ fn solve_sum_of_powers(eq: &DiophantineEquation, p: u64, limit: Option<usize>) -
         .collect();
     power_representation(&n, p, eq.dimension, true, &mut |t| {
         let values = t.iter().zip(&negative);
-        result.insert(values.map(|(j, s)| if *s { integer(&-j) } else { integer(j) }).collect());
+        result.insert(
+            values
+                .map(|(j, s)| if *s { integer(&-j) } else { integer(j) })
+                .collect(),
+        );
         Ok(limit.map_or(true, |l| result.len() < l))
     })?;
     Ok(result)
@@ -2081,7 +2081,12 @@ pub(crate) fn kind_name(eq: &DiophantineEquation) -> &'static str {
 /// `(F, m)` for `F(x, y) - m = 0`; `NotImplemented` when the terms which are
 /// not constant do not all have the same degree (`_form_and_constant`).
 fn form_and_constant(eq: &DiophantineEquation) -> PolyResult<(Basic, Int)> {
-    let degrees: BTreeSet<u32> = eq.coefficients.keys().map(|m| degree_of(m)).filter(|d| *d > 0).collect();
+    let degrees: BTreeSet<u32> = eq
+        .coefficients
+        .keys()
+        .map(|m| degree_of(m))
+        .filter(|d| *d > 0)
+        .collect();
     if degrees.len() != 1 {
         return Err(not_implemented(format!(
             "No solver has been written for {} with terms of degrees {:?}.",
@@ -2111,7 +2116,14 @@ pub(crate) fn at_point(form: &Basic, symbols: &[Basic], point: (&Basic, &Basic))
 
 /// The solutions of `F(x, y) = m` with `a*x + b*y = d`
 /// (`_integer_points_on_line`).
-fn integer_points_on_line(form: &Basic, m: &Int, symbols: &[Basic], line: &[Int; 2], d: &Int, t: &Basic) -> PolyResult<Pairs> {
+fn integer_points_on_line(
+    form: &Basic,
+    m: &Int,
+    symbols: &[Basic],
+    line: &[Int; 2],
+    d: &Int,
+    t: &Basic,
+) -> PolyResult<Pairs> {
     let mut points: Pairs = Pairs::new();
     let line: Vec<Basic> = match linear_solution(line, d, std::slice::from_ref(t))? {
         Some(line) => line,
@@ -2215,9 +2227,8 @@ fn solve_binary_form(eq: &DiophantineEquation, param: &Basic) -> PolyResult<Solu
         }
         return Ok(as_solutions(result));
     }
-    let equation = |[a, b, c]: &[Int; 3], d: &Int| -> [Int; 6] {
-        [a.clone(), b.clone(), c.clone(), Int::ZERO, Int::ZERO, -d]
-    };
+    let equation =
+        |[a, b, c]: &[Int; 3], d: &Int| -> [Int; 6] { [a.clone(), b.clone(), c.clone(), Int::ZERO, Int::ZERO, -d] };
     for (q, _) in &polys {
         let abc: [Int; 3] = quadratic_coefficients(q)?;
         if is_negative(&(&abc[1] * &abc[1] - int(4) * &abc[0] * &abc[2])) {
@@ -2260,7 +2271,12 @@ pub(crate) fn solve(eq: &DiophantineEquation, param: &Basic) -> PolyResult<Solut
     // task DB: two unknowns with terms of several degrees (y**2 = x**3 + k, Runge's method, bounded curves,
     // shifted binary forms) go to diophantine_curves
     if eq.dimension == 2 && matches!(kind, None | Some(CUBIC_THUE) | Some(BINARY_FORM)) {
-        let degrees: BTreeSet<u32> = eq.coefficients.keys().map(|m| degree_of(m)).filter(|d| *d > 0).collect();
+        let degrees: BTreeSet<u32> = eq
+            .coefficients
+            .keys()
+            .map(|m| degree_of(m))
+            .filter(|d| *d > 0)
+            .collect();
         if degrees.len() > 1 {
             return super::diophantine_curves::solve_curve(eq, param);
         }
@@ -2389,7 +2405,10 @@ fn sign_symmetries(eq: &DiophantineEquation) -> Vec<Vec<bool>> {
 
 /// Whether a value contradicts the assumptions on its unknown.
 fn solution_contradicts(solution: &[Basic], var: &[Basic]) -> bool {
-    solution.iter().zip(var).any(|(value, symbol)| contradicts(value, symbol))
+    solution
+        .iter()
+        .zip(var)
+        .any(|(value, symbol)| contradicts(value, symbol))
 }
 
 /// A solution of a factor in its unknowns `var_t`, completed with the
@@ -2447,7 +2466,11 @@ fn numerator_solutions(expr: &Basic, var: &[Basic], param: &Basic, permute: bool
         // factoring such expressions may hang (SymPy)
         vec![whole.equation.clone()]
     } else {
-        factor_list(&whole.equation, var)?.1.into_iter().map(|(f, _)| f).collect()
+        factor_list(&whole.equation, var)?
+            .1
+            .into_iter()
+            .map(|(f, _)| f)
+            .collect()
     };
     for base in &terms {
         let own: Vec<Basic> = var.iter().filter(|v| base.has(v)).cloned().collect();
@@ -2649,10 +2672,7 @@ mod tests {
 
     #[test]
     fn sums_of_squares_and_powers() {
-        assert_eq!(
-            sum_of_three_squares(&int(44542)).unwrap(),
-            Some([18, 37, 207].map(int))
-        );
+        assert_eq!(sum_of_three_squares(&int(44542)).unwrap(), Some([18, 37, 207].map(int)));
         assert_eq!(sum_of_three_squares(&int(7)).unwrap(), None);
         assert_eq!(sum_of_four_squares(&int(3456)).unwrap(), [8, 8, 32, 48].map(int));
         assert_eq!(

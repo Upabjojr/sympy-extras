@@ -2020,10 +2020,7 @@ impl ThueEquation {
                 let (log_k1, k2) = if extra {
                     // B' = r B + 2 with B <= c3 + c4 L: |Lambda| <= 2c6 exp(-n L) and L >= (B' - 2)/(r c4) - c3/c4
                     let exponent: Real = &nr * (&c3 / &c4 + mp.small(2) / (mp.small(r as i64) * &c4));
-                    (
-                        log_double + exponent,
-                        f(&(&nr / (mp.small(r as i64) * &c4))),
-                    )
+                    (log_double + exponent, f(&(&nr / (mp.small(r as i64) * &c4))))
                 } else {
                     (log_double + &nr * &c3 / &c4, f(&(&nr / &c4)))
                 };

@@ -6833,6 +6833,8 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 ideal_operation(&op, gens, symbols, k, order, extra).map_err(e)?
             }
         }
+        // the name of a function (a symbol) and its arguments
+        "diophantine" => crate::diophantine::call(&a)?,
         "thue" | "thue_units" | "thue_norm" | "thue_short" => {
             // thue: F, m, x, y -> Tuple of (x, y); thue_units: Tuple(g) -> Tuple(Tuple(units),
             // Tuple(torsion)); thue_norm: Tuple(g), norm, Tuple(units) -> Tuple(elements);

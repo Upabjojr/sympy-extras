@@ -13,8 +13,8 @@
 //! (properly: determinant 1) when one is the other transformed by such a
 //! matrix.
 //!
-//! * Definite forms (`D < 0`) are *reduced* when `|b| <= a <= c` and `b
-//!   >= 0` when `|b| = a` or `a = c`; every class has exactly one reduced
+//! * Definite forms (`D < 0`) are *reduced* when `|b| <= a <= c` and
+//!   `b >= 0` when `|b| = a` or `a = c`; every class has exactly one reduced
 //!   form (Gauss; \[Cohen\], Algorithm 5.4.2). The class number `h(D)` is
 //!   the number of reduced primitive positive definite forms.
 //! * Indefinite forms of nonsquare discriminant are reduced when `0 < b <
@@ -91,15 +91,15 @@
 //! ==========
 //!
 //! * \[Cohen\] H. Cohen, *A Course in Computational Algebraic Number Theory*,
-//!    Springer, 1993, Chapter 5.
+//!   Springer, 1993, Chapter 5.
 //! * \[Buell\] D. A. Buell, *Binary Quadratic Forms*, Springer, 1989.
 //! * \[Serre\] J.-P. Serre, *A Course in Arithmetic*, Springer, 1973,
-//!    Chapters III and IV.
+//!   Chapters III and IV.
 //! * \[Matthews\] K. Matthews, *The Diophantine equation x**2 - D*y**2 = N,
-//!    D > 0*, Expositiones Math. 18 (2000), 323-331.
+//!   D > 0*, Expositiones Math. 18 (2000), 323-331.
 //! * \[Grosswald\] E. Grosswald, *Representations of Integers as Sums of
-//!    Squares*, Springer, 1985 (Jacobi's formulas, Gauss's formula for
-//!    three squares).
+//!   Squares*, Springer, 1985 (Jacobi's formulas, Gauss's formula for
+//!   three squares).
 
 // ---------------------------------------------------------------------
 // PORTED FROM SYMPY (through sympy_extras/ntheory/quadratic_forms.py):
@@ -281,7 +281,10 @@ impl BinaryQuadraticForm {
     fn check_nonsquare(&self) -> PolyResult<Int> {
         let d: Int = self.discriminant();
         if is_square(&d) {
-            return Err(value_error(format!("the form {} has a square discriminant {}", self, d)));
+            return Err(value_error(format!(
+                "the form {} has a square discriminant {}",
+                self, d
+            )));
         }
         Ok(d)
     }
@@ -291,7 +294,11 @@ impl BinaryQuadraticForm {
     pub fn is_reduced(&self) -> PolyResult<bool> {
         let d: Int = self.check_nonsquare()?;
         if is_negative(&d) {
-            let form: BinaryQuadraticForm = if is_negative(&self.a) { self.negated() } else { self.clone() };
+            let form: BinaryQuadraticForm = if is_negative(&self.a) {
+                self.negated()
+            } else {
+                self.clone()
+            };
             let size: Int = abs(&form.b);
             if !(size <= form.a && form.a <= form.c) {
                 return Ok(false);
@@ -422,7 +429,11 @@ impl BinaryQuadraticForm {
         let (r1, m1) = self.reduction()?;
         let (r2, m2) = other.reduction()?;
         if is_negative(&d) {
-            return Ok(if r1 == r2 { Some(matmul(&m1, &inverse(&m2))) } else { None });
+            return Ok(if r1 == r2 {
+                Some(matmul(&m1, &inverse(&m2)))
+            } else {
+                None
+            });
         }
         let mut form: BinaryQuadraticForm = r1.clone();
         let mut walk: Matrix2 = identity();
@@ -448,7 +459,12 @@ impl BinaryQuadraticForm {
     /// `_primitive_coefficients`.
     fn primitive_coefficients(&self) -> [Int; 4] {
         let g: Int = self.content();
-        [&self.a / &g, &self.b / &g, &self.c / &g, self.discriminant() / (&g * &g)]
+        [
+            &self.a / &g,
+            &self.b / &g,
+            &self.c / &g,
+            self.discriminant() / (&g * &g),
+        ]
     }
 
     /// Every proper automorph (`self.transform(M) == self`, determinant 1) of
@@ -507,7 +523,11 @@ impl BinaryQuadraticForm {
         if !divides(&g, n) {
             return Ok(Representations {
                 points: Vec::new(),
-                automorph: if definite { None } else { Some(self.fundamental_automorph()?) },
+                automorph: if definite {
+                    None
+                } else {
+                    Some(self.fundamental_automorph()?)
+                },
             });
         }
         let mut f: BinaryQuadraticForm = BinaryQuadraticForm::new(&self.a / &g, &self.b / &g, &self.c / &g);
@@ -728,7 +748,11 @@ pub fn class_number(d: &Int, narrow: bool) -> PolyResult<usize> {
         return Ok(cycles);
     }
     let (t, u) = fundamental_pell4(d, -1)?;
-    Ok(if &t * &t - d * &u * &u == int(-4) { cycles } else { cycles / 2 })
+    Ok(if &t * &t - d * &u * &u == int(-4) {
+        cycles
+    } else {
+        cycles / 2
+    })
 }
 
 /// The Hurwitz class number `H(N)`: the number of classes of positive
@@ -1293,7 +1317,11 @@ fn first_unit_index(d: &Int, z: &Int, m: &Int, cycle: &PrincipalCycle) -> PolyRe
                 Some(j) => *j,
                 None => return Ok(None),
             };
-            let steps: usize = if j < cycle.length { cycle.length - j } else { cycle.length };
+            let steps: usize = if j < cycle.length {
+                cycle.length - j
+            } else {
+                cycle.length
+            };
             quotients.extend((0..steps).map(|t| cycle.quotient(j + t)));
             return Ok(Some(quotients));
         }
@@ -1406,18 +1434,12 @@ mod tests {
     #[test]
     fn forms() {
         assert_eq!(form(7, 23, 19).reduced().unwrap(), form(1, 1, 1));
-        assert_eq!(
-            form(1, 4, -1).rho().unwrap(),
-            (form(-1, 4, 1), [0, -1, 1, -4].map(int))
-        );
+        assert_eq!(form(1, 4, -1).rho().unwrap(), (form(-1, 4, 1), [0, -1, 1, -4].map(int)));
         assert_eq!(form(1, 4, -1).cycle().unwrap(), vec![form(1, 4, -1), form(-1, 4, 1)]);
         let (f, g) = (form(2, 1, 3), form(3, 5, 4));
         assert!(f.equivalence(&form(2, -1, 3)).unwrap().is_none());
         assert_eq!(f.equivalence(&g).unwrap(), Some([0, 1, -1, -1].map(int)));
-        assert_eq!(
-            form(1, 0, -2).fundamental_automorph().unwrap(),
-            [3, 4, 2, 3].map(int)
-        );
+        assert_eq!(form(1, 0, -2).fundamental_automorph().unwrap(), [3, 4, 2, 3].map(int));
         assert_eq!(form(1, 0, 1).automorphs().unwrap().len(), 4);
         assert_eq!(form(1, 1, 1).representations(&int(7)).unwrap().points.len(), 12);
         let r: Representations = form(1, 0, -2).representations(&int(7)).unwrap();
@@ -1450,10 +1472,7 @@ mod tests {
             let gauss: Rat = rat(12, 1) * (h(4 * n) - rat(2, 1) * h(n));
             assert_eq!(rat_from_int(&r3(&int(n)).unwrap()), gauss, "{}", n);
             for d in [4, 8] {
-                assert_eq!(
-                    squares_r(d, &int(n)).unwrap(),
-                    squares_r_recursive(d, &int(n)).unwrap()
-                );
+                assert_eq!(squares_r(d, &int(n)).unwrap(), squares_r_recursive(d, &int(n)).unwrap());
             }
         }
     }

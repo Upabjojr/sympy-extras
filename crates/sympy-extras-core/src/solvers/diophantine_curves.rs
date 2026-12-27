@@ -121,16 +121,16 @@
 //! ==========
 //!
 //! * \[Mordell\] L. J. Mordell, *Diophantine Equations*, Academic Press, 1969,
-//!    chapter 26 (the equation `y**2 = x**3 + k` and binary cubic forms).
+//!   chapter 26 (the equation `y**2 = x**3 + k` and binary cubic forms).
 //! * \[Cremona\] J. E. Cremona, *Reduction of binary cubic and quartic forms*,
-//!    LMS Journal of Computation and Mathematics 2 (1999), 62-92.
+//!   LMS Journal of Computation and Mathematics 2 (1999), 62-92.
 //! * \[Runge\] C. Runge, *Ueber ganzzahlige Lösungen von Gleichungen zwischen
-//!    zwei Veränderlichen*, J. reine angew. Math. 100 (1887), 425-435; P. G.
-//!    Walsh, *A quantitative version of Runge's theorem on Diophantine
-//!    equations*, Acta Arithmetica 62 (1992), 157-172.
+//!   zwei Veränderlichen*, J. reine angew. Math. 100 (1887), 425-435; P. G.
+//!   Walsh, *A quantitative version of Runge's theorem on Diophantine
+//!   equations*, Acta Arithmetica 62 (1992), 157-172.
 //! * \[GPZ\] J. Gebel, A. Pethő, H. G. Zimmer, *On Mordell's equation*,
-//!    Compositio Mathematica 110 (1998), 335-367 (the tables of solutions
-//!    used by the tests).
+//!   Compositio Mathematica 110 (1998), 335-367 (the tables of solutions
+//!   used by the tests).
 
 #![allow(non_snake_case)]
 #![allow(clippy::mutable_key_type)]
@@ -143,7 +143,7 @@ use crate::core::basic::Basic;
 use crate::core::evalf::{Complex, Real};
 use crate::core::intfunc::{igcdex, integer_nthroot};
 use crate::error::{arithmetic_error, is_overflow, value_error, PolyError, PolyResult};
-use crate::ntheory::factor_::{divisors, factorint};
+use crate::ntheory::factor_::factorint;
 use crate::numbers::*;
 use crate::polys::densearith::{dup_add, dup_div, dup_mul, dup_mul_ground, dup_pow, dup_sub};
 use crate::polys::densebasic::dup_strip;
@@ -369,8 +369,7 @@ fn top_form(terms: &Terms, d: u32) -> Vec<Int> {
 /// 18*A*B*C*D` of `A*X**3 + B*X**2*Y + C*X*Y**2 + D*Y**3`.
 pub fn cubic_discriminant(form: &CubicForm) -> Int {
     let [a, b, c, d] = form;
-    b * b * c * c - int(4) * a * c.pow(3) - int(4) * b.pow(3) * d - int(27) * a * a * d * d
-        + int(18) * a * b * c * d
+    b * b * c * c - int(4) * a * c.pow(3) - int(4) * b.pow(3) * d - int(27) * a * a * d * d + int(18) * a * b * c * d
 }
 
 /// The Hessian `(B**2 - 3*A*C, B*C - 9*A*D, C**2 - 3*B*D)` of the form, the
@@ -378,11 +377,7 @@ pub fn cubic_discriminant(form: &CubicForm) -> Int {
 /// discriminant `-3` times that of the cubic.
 pub fn cubic_hessian(form: &CubicForm) -> [Int; 3] {
     let [a, b, c, d] = form;
-    [
-        b * b - int(3) * a * c,
-        b * c - int(9) * a * d,
-        c * c - int(3) * b * d,
-    ]
+    [b * b - int(3) * a * c, b * c - int(9) * a * d, c * c - int(3) * b * d]
 }
 
 /// The square root of a perfect square.
@@ -628,11 +623,11 @@ fn form_on_line(form: &[Int], p: &Int, q: &Int, r: &Int, s: &Int) -> Vec<Int> {
 /// found twice on the boundary.
 fn small_matrices() -> Vec<[i64; 4]> {
     let mut matrices: Vec<[i64; 4]> = Vec::new();
-    for p in -1..=1 {
+    for p in -1..=1i64 {
         for q in -1..=1 {
             for r in -1..=1 {
                 for s in -1..=1 {
-                    if (p * s - q * r as i64).abs() == 1 {
+                    if (p * s - q * r).abs() == 1 {
                         matrices.push([p, q, r, s]);
                     }
                 }
@@ -796,7 +791,9 @@ fn walk_along_units(g: &[Int], norm: &Int) -> PolyResult<(OrderElement, Vec<Orde
     let mut digits: usize = 0;
     let largest: Int = g.iter().map(abs).max().expect("coefficients");
     let margin: usize = 60 + 3 * largest.to_string().len();
-    let mut mp: Mp = Mp { prec: precision_bits(PRECISION) };
+    let mut mp: Mp = Mp {
+        prec: precision_bits(PRECISION),
+    };
     let mut real: Real = mp.zero();
     let mut imaginary: Complex = mp.cint(&Int::ZERO);
     let mut k: i64 = 0;
@@ -813,7 +810,9 @@ fn walk_along_units(g: &[Int], norm: &Int) -> PolyResult<(OrderElement, Vec<Orde
         let wanted: usize = (0.7 * k as f64) as usize + margin;
         if wanted > digits {
             digits = wanted + 100;
-            mp = Mp { prec: precision_bits(digits) };
+            mp = Mp {
+                prec: precision_bits(digits),
+            };
             let roots: Vec<Complex> = polynomial_roots(g, mp)?.0;
             real = re(roots
                 .iter()
@@ -832,7 +831,11 @@ fn walk_along_units(g: &[Int], norm: &Int) -> PolyResult<(OrderElement, Vec<Orde
         for (i, element) in basis.iter().enumerate() {
             let first: Real = at_real(element, &real, mp);
             let second: Complex = at_complex(element, &imaginary, mp);
-            let mut row: Vec<Int> = vec![nint(&(first * &down)), nint(&(re(&second) * &up)), nint(&(im(&second) * &up))];
+            let mut row: Vec<Int> = vec![
+                nint(&(first * &down)),
+                nint(&(re(&second) * &up)),
+                nint(&(im(&second) * &up)),
+            ];
             row.extend((0..3).map(|j| int(i64::from(i == j))));
             rows.push(row);
         }
@@ -945,6 +948,12 @@ fn walked_thue_equation(coefficients: &CubicForm, m: &Int) -> PolyResult<ThueEqu
     })
 }
 
+/// The solutions of `F(x, y) = m` for a cubic form with one real root by
+/// the walk along the units (`_WalkedThueEquation(F, m).solve()`).
+pub fn walked_thue(form: &CubicForm, m: &Int) -> PolyResult<Vec<Point>> {
+    walked_thue_equation(form, m)?.solve()
+}
+
 /// A form printed as a Python tuple.
 fn form_text(form: &CubicForm) -> String {
     format!("({}, {}, {}, {})", form[0], form[1], form[2], form[3])
@@ -977,7 +986,11 @@ fn thue_one(form: &CubicForm) -> PolyResult<Vec<Point>> {
             break;
         }
         // for the last attempt the smallest leading coefficient again, with the walk along the units
-        let (u, v) = if attempt < 4 { (int(*u), int(*v)) } else { (int(values[0].1), int(values[0].2)) };
+        let (u, v) = if attempt < 4 {
+            (int(*u), int(*v))
+        } else {
+            (int(values[0].1), int(values[0].2))
+        };
         let (s, minus_q, _) = igcdex(&u, &v);
         let q: Int = -minus_q;
         // u*s - q*v = 1
@@ -985,7 +998,7 @@ fn thue_one(form: &CubicForm) -> PolyResult<Vec<Point>> {
         let result: PolyResult<Vec<Point>> = if attempt < 4 {
             ThueEquation::new(&G, &Int::ONE, 64).and_then(|mut e| e.solve())
         } else {
-            match walked_thue_equation(&G, &Int::ONE).and_then(|mut e| e.solve()) {
+            match walked_thue(&G, &Int::ONE) {
                 // the floating point constants of the reduction step, for a large unit
                 Err(error) if is_overflow(&error) => Err(not_implemented(format!(
                     "the fundamental unit is too large for the reduction step ({})",
@@ -1109,7 +1122,10 @@ enum CubicPoints {
     /// `g` with a triple root (`_Cusp`): every integer solution is `(v(n),
     /// W(n))` for an integer `n`, rational polynomials, at the `n` where both
     /// values are integers.
-    Cusp { v: Vec<Rat>, w: Vec<Rat> },
+    Cusp {
+        v: Vec<Rat>,
+        w: Vec<Rat>,
+    },
 }
 
 /// All `(v, W)` with `W**2 = g(v)` for a cubic `g` with `b**2 = 3*a*c` (by
@@ -1408,7 +1424,7 @@ fn separated_route(terms: &Terms) -> PolyResult<Option<Pairs>> {
     let c: Int = term(terms, 0, m);
     let e: Rat = rat_from_parts(term(terms, 0, m - 1), int(i64::from(m)) * &c);
     for j in 1..m - 1 {
-        if rat_from_int(&term(terms, 0, j)) != rat_from_int(&(&c * comb(m, j))) * e.pow((m - j) as usize) {
+        if rat_from_int(&term(terms, 0, j)) != rat_from_int(&(&c * comb(m, j))) * e.pow((m - j) as isize) {
             return Ok(None);
         }
     }
@@ -1523,9 +1539,7 @@ fn side_margin(f: &[Rat], lines: &[Vec<Rat>]) -> PolyResult<Option<Rat>> {
     }
     let h: Vec<Rat> = dup_strip(&h, &QQ);
     let (one, minus): (Rat, Rat) = (Rat::ONE, -Rat::ONE);
-    if h.is_empty()
-        || dup_count_real_roots(&h, Some(&minus), Some(&one)) > 0
-        || dup_eval(&h, &minus, &QQ) <= Rat::ZERO
+    if h.is_empty() || dup_count_real_roots(&h, Some(&minus), Some(&one)) > 0 || dup_eval(&h, &minus, &QQ) <= Rat::ZERO
     {
         return Ok(None);
     }
@@ -1581,11 +1595,17 @@ fn lines_route(terms: &Terms) -> PolyResult<Option<Pairs>> {
     let reversed: Vec<Int> = top.iter().rev().cloned().collect();
     let on_x: Option<Rat> = side_margin(
         &rats(&reversed),
-        &lines.iter().map(|(alpha, beta)| line(beta, alpha)).collect::<Vec<Vec<Rat>>>(),
+        &lines
+            .iter()
+            .map(|(alpha, beta)| line(beta, alpha))
+            .collect::<Vec<Vec<Rat>>>(),
     )?;
     let on_y: Option<Rat> = side_margin(
         &rats(&top),
-        &lines.iter().map(|(alpha, beta)| line(alpha, beta)).collect::<Vec<Vec<Rat>>>(),
+        &lines
+            .iter()
+            .map(|(alpha, beta)| line(alpha, beta))
+            .collect::<Vec<Vec<Rat>>>(),
     )?;
     let (Some(on_x), Some(on_y)) = (on_x, on_y) else {
         return Ok(None);
@@ -1631,7 +1651,7 @@ fn shift_terms(terms: &Terms, a: &Rat, b: &Rat) -> RationalTerms {
         for k in 0..=*i {
             for l in 0..=*j {
                 let value: Rat =
-                    rat_from_int(&(c * comb(*i, k) * comb(*j, l))) * a.pow((i - k) as usize) * b.pow((j - l) as usize);
+                    rat_from_int(&(c * comb(*i, k) * comb(*j, l))) * a.pow((i - k) as isize) * b.pow((j - l) as isize);
                 add_term(&mut shifted, (k, l), value);
             }
         }
@@ -1653,7 +1673,9 @@ fn multiply_terms(f: &RationalTerms, g: &RationalTerms) -> RationalTerms {
 /// highest degree; `None` when there is none or it is not unique.
 fn shift_of(terms: &Terms, d: u32) -> Option<(Rat, Rat)> {
     let value = |c: Int| rat_from_int(&c);
-    let gx: Vec<Rat> = (0..d).map(|k| value(int(i64::from(d - k)) * term(terms, d - k, k))).collect();
+    let gx: Vec<Rat> = (0..d)
+        .map(|k| value(int(i64::from(d - k)) * term(terms, d - k, k)))
+        .collect();
     let gy: Vec<Rat> = (0..d)
         .map(|k| value(int(i64::from(k + 1)) * term(terms, d - 1 - k, k + 1)))
         .collect();
@@ -1711,8 +1733,7 @@ fn shifted_form_route(terms: &Terms, x: &Basic, y: &Basic, t: &Basic) -> PolyRes
         let (main, lead) = power_of_F.iter().next().expect("a power of a nonzero form");
         let at = |key: &(u32, u32)| Q.get(key).cloned().unwrap_or(Rat::ZERO);
         let factor: Rat = at(main) / lead;
-        if Q.keys().any(|key| !power_of_F.contains_key(key))
-            || power_of_F.iter().any(|(key, c)| at(key) != &factor * c)
+        if Q.keys().any(|key| !power_of_F.contains_key(key)) || power_of_F.iter().any(|(key, c)| at(key) != &factor * c)
         {
             return Ok(None);
         }
@@ -1746,7 +1767,10 @@ fn shifted_form_route(terms: &Terms, x: &Basic, y: &Basic, t: &Basic) -> PolyRes
         if !rat_is_integer(&value) {
             continue;
         }
-        let equation = DiophantineEquation::new(&add(&[form.clone(), integer(&-numer(&value))])?, Some(&[x.clone(), y.clone()]))?;
+        let equation = DiophantineEquation::new(
+            &add(&[form.clone(), integer(&-numer(&value))])?,
+            Some(&[x.clone(), y.clone()]),
+        )?;
         for solution in solve(&equation, t)? {
             let (U, V) = (&solution[0], &solution[1]);
             if let (Some(u), Some(v)) = (integer_of(U), integer_of(V)) {
@@ -1783,7 +1807,11 @@ fn solve_terms(terms: &Terms, x: &Basic, y: &Basic, t: &Basic) -> PolyResult<Opt
             None => separated_route(&oriented)?,
         };
         if let Some(found) = result {
-            return Ok(Some(if swap { found.into_iter().map(|(a, b)| (b, a)).collect() } else { found }));
+            return Ok(Some(if swap {
+                found.into_iter().map(|(a, b)| (b, a)).collect()
+            } else {
+                found
+            }));
         }
     }
     Ok(None)
@@ -1888,8 +1916,8 @@ mod tests {
     fn walk_agrees_with_the_solver() {
         // x**3 - 2 y**3 = 1: (1, 0), (-1, -1); the fundamental unit 1 + a + a**2 has the logarithm 1.347
         let (_, _, period) = walk_along_units(&[int(1), int(0), int(0), int(-2)], &int(1)).unwrap();
-        assert!((period - 1.3473773483293841).abs() < 1e-9, "{}", period);
-        let mut found = walked_thue_equation(&form([1, 0, 0, -2]), &int(1)).unwrap().solve().unwrap();
+        assert!((period - 1.347377348329384).abs() < 1e-9, "{}", period);
+        let mut found = walked_thue(&form([1, 0, 0, -2]), &int(1)).unwrap();
         found.sort();
         assert_eq!(found, points(&[(-1, -1), (1, 0)]));
     }
