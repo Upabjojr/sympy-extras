@@ -81,6 +81,15 @@ pub fn jacobi_symbol(a: &Int, n: &Int) -> PolyResult<i32> {
     Ok(if n.is_one() { result } else { 0 })
 }
 
+/// Whether `n` is the square of an integer.
+pub fn is_square(n: &Int) -> bool {
+    if is_negative(n) {
+        return false;
+    }
+    let r: Int = isqrt(n);
+    &r * &r == *n
+}
+
 /// `(d, s)` with `m = 2**s d`, `d` odd (`m > 0`).
 fn split_twos(m: &Int) -> (Int, u64) {
     let mut d: Int = m.clone();
@@ -235,5 +244,6 @@ mod tests {
         assert_eq!(jacobi_symbol(&int(5), &int(21)).unwrap(), 1);
         assert!(jacobi_symbol(&int(5), &int(20)).is_err());
         assert_eq!(powmod(&int(3), &int(100), &int(7)), int(4));
+        assert_eq!([0, 49, 50, -4].map(|n| is_square(&int(n))), [true, true, false, false]);
     }
 }

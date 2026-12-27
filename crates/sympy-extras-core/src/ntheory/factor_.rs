@@ -201,6 +201,28 @@ pub fn factorint(n: &Int, limit: Option<&Int>) -> BTreeMap<Int, u64> {
     factors
 }
 
+/// The positive divisors of `n` (of `|n|`), sorted; `n` must not be 0
+/// (`Value`).
+pub fn divisors(n: &Int) -> PolyResult<Vec<Int>> {
+    if n.is_zero() {
+        return Err(value_error("0 has infinitely many divisors".to_string()));
+    }
+    let mut result: Vec<Int> = vec![Int::ONE];
+    for (p, e) in factorint(&abs(n), None) {
+        let mut next: Vec<Int> = Vec::with_capacity(result.len() * (e as usize + 1));
+        for d in &result {
+            let mut power: Int = d.clone();
+            for _ in 0..=e {
+                next.push(power.clone());
+                power *= &p;
+            }
+        }
+        result = next;
+    }
+    result.sort();
+    Ok(result)
+}
+
 /// Whether `n` is a Carmichael number (Korselt's criterion: odd, composite,
 /// squarefree, `p - 1 | n - 1` for its prime factors).
 pub fn is_carmichael(n: &Int) -> bool {
@@ -284,5 +306,9 @@ mod tests {
         assert_eq!(perfect_power(&int(1024)), Some((int(2), 10)));
         assert_eq!(perfect_power(&int(1000)), Some((int(10), 3)));
         assert_eq!(perfect_power(&int(1001)), None);
+        assert_eq!(divisors(&int(12)).unwrap(), [1, 2, 3, 4, 6, 12].map(int).to_vec());
+        assert_eq!(divisors(&int(-9)).unwrap(), [1, 3, 9].map(int).to_vec());
+        assert_eq!(divisors(&int(1)).unwrap(), vec![int(1)]);
+        assert!(divisors(&int(0)).is_err());
     }
 }
