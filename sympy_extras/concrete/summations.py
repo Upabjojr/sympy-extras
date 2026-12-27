@@ -284,6 +284,10 @@ def eval_sum(f: Expr, limits: Limits, special_values: bool = True) -> Optional[E
     value = _summed_whole(f, (i, a, b))
     if value is None:
         value = eval_sum_symbolic(f.expand(), (i, a, b))
+    if value is None:
+        # (not SymPy's: the methods of sympy_extras.concrete._sum_methods)
+        from ._sum_methods import sum_by_methods
+        value = sum_by_methods(f, i, a, b)
     if value is not None:
         from ._sum_checks import (joined_cases, with_cases_at_joint_points, with_cases_at_the_ends, with_cases_at_zero_powers,
                                   with_cases_below_a_bound, with_cases_on_reversed_ranges, with_point_cases,
