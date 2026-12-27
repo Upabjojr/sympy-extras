@@ -37,6 +37,7 @@ from .function import (AppliedUndef, Application, Derivative, Function, Function
     Lambda, Subs, UndefinedFunction, WildFunction, arity, count_ops, diff, expand,
     expand_complex, expand_func, expand_log, expand_mul, expand_multinomial, expand_power_base,
     expand_power_exp, expand_trig, nfloat)
+from .purefunction import D, FunctionLike, PureFunction, pure
 from .intfunc import igcd, igcdex, ilcm, integer_log, integer_nthroot, isqrt, mod_inverse, num_digits, trailing
 from .kind import BooleanKind, Kind, NumberKind, TupleKind, UndefinedKind
 from .logic import (ITE, And, Boolean, BooleanAtom, BooleanFalse, BooleanFunction, BooleanTrue, Equivalent,
@@ -73,6 +74,7 @@ __all__ = [
     'Mod', 'mod', 'AssocOp',
     'FunctionClass', 'Function', 'UndefinedFunction', 'AppliedUndef', 'Application',
     'WildFunction', 'arity', 'Lambda', 'Derivative', 'Subs', 'diff',
+    'PureFunction', 'FunctionLike', 'pure', 'D',
     'expand', 'expand_mul', 'expand_multinomial', 'expand_power_base', 'expand_power_exp', 'expand_log',
     'expand_func', 'expand_trig', 'expand_complex', 'count_ops', 'nfloat', 'Order', 'order', 'O',
     'Tuple', 'Dict', 'Boolean', 'BooleanAtom', 'BooleanTrue', 'BooleanFalse', 'true', 'false', 'BooleanFunction',

@@ -644,6 +644,46 @@ node unevaluated (the module docstring lists them).
 
 ```
 
+## Functions without their variable
+
+`D(f)` is the derivative of the function `f` as a function, written `f'`,
+where SymPy needs `Lambda(x, Derivative(f(x), x))` and a variable which
+plays no part. A `PureFunction` (`sympy_extras/core/purefunction.py`) is a
+function of one variable as a value; `pure` makes one of an undefined
+function, a function of the library (`sin`), a `Lambda` of one variable, a
+callable on expressions or a constant. The functions add, multiply, divide
+and raise to powers pointwise (`f + g`, `2*f`, `f**2`, also on plain
+`Function('f')` objects), compose with `@` (`(f @ g)(x) = f(g(x))`) and are
+called on a value: `D(f)(x)` is `Derivative(f(x), x)`.
+
+```python
+>>> from sympy_extras.core import D, Function, Symbol, pure
+>>> from sympy_extras.functions import sin
+>>> f, g = Function('f'), Function('g')
+>>> D(f) + D(g), D(f + g), D(f) + g
+(f' + g', f' + g', f' + g)
+>>> D(f + g) == D(f) + D(g), D(f + g, evaluate=False)
+(True, (f + g)')
+>>> D(f @ g), D(f*g), D(pure(sin)), D(f, 4)
+(f'∘g*g', f*g' + f'*g, cos, f^(4))
+>>> (D(f) + g)(Symbol('x'))
+g(x) + Derivative(f(x), x)
+
+```
+
+The variable is not gone but hidden: a pure function keeps its value at a
+private dummy symbol, so its arithmetic, its derivatives (the product and
+chain rules, `sin' = cos`) and its canonical form are those of the
+expressions, and two pure functions are equal when their values are.
+`D(f + g)` evaluates to `f' + g'` as `diff` does; `D(..., evaluate=False)`
+keeps `(f + g)'` as `Derivative` does, until `doit()`. The printed form is
+point-free: `id` is the identity, `∘` the composition (binding tighter than
+the product: `f'∘g*g'` is `(f'∘g)*g'`), `·` the slot of a function of
+several arguments (`besselj(2, ·)`); a value with no point-free form (an
+integral in the variable) is printed as a `Lambda`. Only functions of one
+variable are pure functions: the partial derivatives of `f(x, y)` keep
+their variables.
+
 ## Layout
 
 ```
@@ -665,7 +705,9 @@ sympy_extras/core/
     mod.py           Mod and mod
     order.py         Order and order
     function.py      FunctionClass, Function, AppliedUndef, SymPyFunction, WildFunction, Lambda, Derivative, Subs,
-                     diff, expand and the expand_* hints, count_ops, nfloat, arity
+                     diff, expand and the expand_* hints, count_ops, nfloat, arity; the arithmetic of the
+                     functions as values (f + g, 2*f, f @ g are pure functions)
+    purefunction.py  PureFunction, pure, D: functions of one variable without the variable (f', (f + g)', f∘g)
     relational.py    Eq, Ne, Lt, Le, Gt, Ge, Rel and eq, ne, lt, le, gt, ge
     logic.py         Boolean, true, false, And, Or, Not, Xor, Implies, Equivalent, ITE and and_, or_, not_, xor,
                      implies, equivalent, ite, Nand, Nor, Xnor

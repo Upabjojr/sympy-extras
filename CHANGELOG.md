@@ -8,6 +8,17 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Added (functions without their variable)
+
+- `sympy_extras.core.purefunction`: `D(f)` is the derivative of a function
+  as a function, printed `f'`, instead of `Lambda(x, Derivative(f(x), x))`.
+  `PureFunction` values add, multiply, divide, raise to powers (pointwise)
+  and compose (`f @ g`), also from plain `Function('f')` objects:
+  `D(f + g) == D(f) + D(g)` (`f' + g'`), `D(f) + g`, `D(f + g,
+  evaluate=False)` (`(f + g)'`, until `doit()`), `D(f @ g)` (`f'∘g*g'`),
+  `D(sin)` (`cos`); `D(f)(x)` is `Derivative(f(x), x)`. `pure` converts
+  functions, `Lambda`s of one variable, callables and constants.
+
 ### Fixed (open bugs, group F)
 
 - `integrate(sin(x)**n*cos(x)**m, x)` with symbolic integers `n`, `m`
