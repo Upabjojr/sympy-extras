@@ -114,7 +114,7 @@ from sympy_extras.functions.combinatorial.numbers import Harmonic, harmonic
 from sympy_extras.functions.elementary.piecewise import piecewise
 from sympy_extras.functions.special.gamma_functions import Gamma, gamma
 from sympy_extras.polys.polyerrors import BasePolynomialError
-from sympy_extras.polys.polytools import Poly, cancel, factor, factor_list, gcd_list, lcm_list
+from sympy_extras.polys.polytools import Poly, cancel, factor as factored, factor_list, gcd_list, lcm_list
 from sympy_extras.polys.rationaltools import together
 from sympy_extras.settings import settings
 from sympy_extras.simplify.gammasimp import combsimp
@@ -1009,6 +1009,10 @@ def definite_sum(f: ExprLike, limits: Sequence[ExprLike], n: Optional[Symbol] = 
         # k*binomial(n, k)*factorial(k)*z**k had Sum(1/(z**j*(j*z - 1)*(j*z + z - 1)*factorial(j)), (j, 0, n - 1))
         # times n - 1/z, undefined at z = 1/j and 0 at z = 1/n, where the sum is neither
         return None
+    from ._sum_checks import with_cases_at_joint_points, with_cases_at_zero_powers, with_rising_factorials
+    # gamma(a)/gamma(a - n) as RisingFactorial(a - n, n), defined at the integers a <= 0: the sum of
+    # (-1)**k*binomial(a, k) from 0 to n was nan at every negative integer a
+    closed = with_rising_factorials(closed, b)
     if not special_values:
         return closed
     limit_symbol = n
@@ -1017,7 +1021,11 @@ def definite_sum(f: ExprLike, limits: Sequence[ExprLike], n: Optional[Symbol] = 
         return definite_sum(f_.subs(point), (k, a, b), limit_symbol, order,
                             [e.subs(point) for e in extensions])
 
-    return _with_special_values(closed, f_, [k, n], [a, b], at_point)
+    found = _with_special_values(closed, f_, [k, n], [a, b], at_point)
+    # the points of a parameter and the limit, and the zero bases of powers in the limit, as zeilberger_sum: a/(a + n),
+    # the sum of (-1)**k*binomial(n, k)/binomial(a + k, k) from 0 to n, was 0 at a = 0, n = 0, where the sum is 1;
+    # n*x*(x + 1)**(n - 1), that of k*x**k*binomial(n, k), was nan at x = -1, n = 0, where it is 0
+    return with_cases_at_joint_points(with_cases_at_zero_powers(found, f_, k, a, b), f_, k, a, b)
 
 
 def sum_recurrence(f: ExprLike, limits: Sequence[ExprLike], n: Optional[Symbol] = None, order: int = 4,
@@ -1148,7 +1156,7 @@ def sum_recurrence(f: ExprLike, limits: Sequence[ExprLike], n: Optional[Symbol] 
             return None
     function = Function(name)
     shift = Integer(valid)
-    lhs = add(*[factor(ci.subs(N, N + shift))*function(N + shift + i) for i, ci in enumerate(c)])
+    lhs = add(*[factored(ci.subs(N, N + shift))*function(N + shift + i) for i, ci in enumerate(c)])
     g_ = rhs.subs(N, N + shift)
     nicer = _within(lambda: _simplest(g_, N), _STEP_SECONDS) if g_ != ZERO else g_
     recurrence = Eq(lhs.subs(N, n), (g_ if nicer is None else nicer).subs(N, n))

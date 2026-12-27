@@ -17,25 +17,29 @@ things stop it, and are handled here:
       \sum_{k=a}^{b} \sum_{j=c(k)}^{d(k)} F(k, j) =
       \sum_{j=c^*}^{d^*} \sum_{k=a(j)}^{b(j)} F(k, j),
 
-  for limits linear in the outer index with slopes ``-1``, ``0`` or
-  ``1`` (triangles, trapezoids and rectangles of lattice points). The
-  new limits are the projection of the region and its fibres; the
-  exchange is made only where it is an identity of finite sums, that is
-  when no range of the original sum or of the exchanged one is reversed
-  (Karr's convention gives a reversed range a negative sum, which is no
-  sum over the lattice points of a region), decided by
-  :func:`~sympy_extras.assumptions.ask.ask` under the assumptions of the
-  symbols. The sum is evaluated in its given order first, and in the
-  exchanged one only when the given one leaves a sum unevaluated.
+  for integer limits linear in the outer index with slopes ``-1``, ``0``
+  or ``1`` (triangles, trapezoids and rectangles of lattice points; no
+  infinite limit: a double series is not rearranged). The new limits are
+  the projection of the region and its fibres; the exchange is made only
+  where it is an identity of finite sums, that is when no range of the
+  original sum or of the exchanged one is reversed (Karr's convention
+  gives a reversed range a negative sum, which is no sum over the lattice
+  points of a region), decided by :func:`~sympy_extras.assumptions.ask.ask`
+  under the assumptions of the symbols. The sum is evaluated in its given
+  order first, and in the exchanged one only when the given one leaves a
+  sum unevaluated. A summand symmetric in the two indices over a triangle
+  $a \le j \le k \le b$ is half the sum over the square $[a, b]^2$ plus
+  that over its diagonal ([GKP]_, (2.33)), and over $j < k$ half their
+  difference: neither order of $\sum_{k} \sum_{j \le k} \binom{n}{j}
+  \binom{n}{k}$ has a closed form inside.
 * **The inner sum has cases in the outer index**: the sum of
   ``(-1)**j*binomial(n, k)*binomial(k, j)`` over ``j`` is
   ``Piecewise((1, Eq(k, 0)), (0, True))``, and a sum over ``j`` from 0 to
   ``n - k`` holds on a condition ``k <= n`` which the range of ``k``
-  satisfies. :func:`piecewise_sum`, a method of
-  :mod:`~sympy_extras.concrete._sum_methods`, sums a ``Piecewise`` whose
-  conditions depend on the index: a condition which holds (or fails) on
-  the whole range keeps (or drops) its branch, and a branch at a single
-  point ``Eq(k, c)`` is the sum of the other branches corrected at ``c``,
+  satisfies. :func:`piecewise_sum` sums a ``Piecewise`` whose conditions
+  depend on the index: a condition which holds (or fails) on the whole
+  range keeps (or drops) its branch, and a branch at a single point
+  ``Eq(k, c)`` is the sum of the other branches corrected at ``c``,
 
   .. math::
 
@@ -44,6 +48,13 @@ things stop it, and are handled here:
 
   with $\chi(c) = 1$ for $a \le c \le b$, $-1$ for $b < c < a$ (the
   reversed ranges, by Karr's convention) and 0 otherwise.
+
+:func:`~sympy_extras.concrete.summations.sum_doit` tries
+:func:`multiple_sum` first, for the double sums and the sums of a
+``Piecewise`` (``eval_sum`` gives the methods of
+:mod:`~sympy_extras.concrete._sum_methods` no ``Piecewise`` with
+conditions in the index); :func:`piecewise_sum` is also one of those
+methods, for a product with such a ``Piecewise``.
 
 The module works on the expressions of the core and imports no SymPy.
 
@@ -64,7 +75,7 @@ from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.function import diff
 from sympy_extras.core.logic import Boolean, BooleanFalse, BooleanTrue, and_, not_, true
-from sympy_extras.core.numbers import Integer
+from sympy_extras.core.numbers import ComplexInfinity, Infinity, Integer, NaN, NegativeInfinity
 from sympy_extras.core.relational import Eq
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise, piecewise_fold
@@ -207,6 +218,9 @@ def _summed(pairs: list[tuple[Expr, Boolean]], i: Symbol, a: Expr, b: Expr) -> O
         if others is None:
             return None
         correction = as_expr(g.subs(i, c)) - as_expr(piecewise(*rest).subs(i, c))
+        if correction.has(NaN, ComplexInfinity, Infinity, NegativeInfinity):
+            # (the other branches undefined at the point: their sum is no sum of the Piecewise)
+            return None
         inside, reversed_ = _decided(and_(a <= c, c <= b)), _decided(and_(b < c, c < a))
         return piecewise((others + correction, inside), (others - correction, reversed_), (others, true))
     held = condition.xreplace({i: index})
@@ -392,11 +406,7 @@ def double_sum(s: Sum, special_values: bool = True) -> Optional[Expr]:
         value = _cases_summed(sum_doit(s, special_values=special_values))
         if not value.has(Sum):
             return value
-        exchanged = exchanged_limits(inner, outer)
-        if exchanged is not None:
-            swapped = _cases_summed(sum_doit(Sum(F, *exchanged), special_values=special_values))
-            if not swapped.has(Sum):
-                return _tidy(swapped)
+        # (a symmetric summand first: its exchanged sum is the mirror image of the given one, as hard)
         symmetric = _symmetric_triangle(F, inner, outer)
         if symmetric is not None:
             square, diagonal, sign = symmetric
@@ -404,6 +414,11 @@ def double_sum(s: Sum, special_values: bool = True) -> Optional[Expr]:
             line = _cases_summed(sum_doit(diagonal, special_values=special_values))
             if not whole.has(Sum) and not line.has(Sum):
                 return _tidy((whole + sign*line)/2)
+        exchanged = exchanged_limits(inner, outer)
+        if exchanged is not None:
+            swapped = _cases_summed(sum_doit(Sum(F, *exchanged), special_values=special_values))
+            if not swapped.has(Sum):
+                return _tidy(swapped)
         return value
     finally:
         _EXCHANGING.pop()
@@ -440,6 +455,9 @@ def _symmetric_triangle(F: Expr, inner: Limit, outer: Limit) -> Optional[tuple[S
     their difference). ``None`` for other sums."""
     j, c, d = inner
     k, a, b = outer
+    if not (a.is_integer is True and b.is_integer is True):
+        # (finite sums only: the series of a square are not rearranged)
+        return None
     if (c, d) == (a, k) or (c, d) == (k, b):
         sign = 1
     elif (c, d) == (a, k - 1) or (c, d) == (k + 1, b):
