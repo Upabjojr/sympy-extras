@@ -82,7 +82,7 @@ pub struct ScaledH {
 }
 
 /// `get_coeff_exp`, `None` when the expression is not a monomial.
-fn monomial_of(e: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
+pub(super) fn monomial_of(e: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
     match get_coeff_exp(e, x) {
         Ok(found) => Ok(Some(found)),
         Err(e) if is_coeff_exp_error(&e) => Ok(None),
