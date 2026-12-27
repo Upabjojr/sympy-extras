@@ -60,6 +60,7 @@ function (see AGENTS.md).
 | [Conditions `Eq(x, c)` in a definite integral](#conditions-of-measure-zero-in-a-definite-integral) | weigh nothing | none |
 | [The limit of partial sums](#the-limit-of-partial-sums) | the series, unevaluated where it diverges | none |
 | [A symbolic power in a series](#a-symbolic-power-in-a-series) | `1/(x**D - 1)` kept as a coefficient | none |
+| [Meijer G and hypergeometric functions at 0 and infinity](#meijer-g-and-hypergeometric-functions-at-0-and-infinity) | generic parameters; on the cut the value from below; `0` where no residue; the exponential kept | none |
 
 ## Undefined points
 
@@ -854,6 +855,50 @@ cancelling the parameters), and `evalf` agrees with `hyperexpand`
 (hyper((-2,), (-1,), z), z + 1)
 >>> hyper([-1], [-1], z).subs(z, 2).evalf()
 3.00000000000000
+
+```
+
+### Meijer G and hypergeometric functions at 0 and infinity
+
+The series of `meijerg(an, aother, bm, bother, z)` at `z = 0` and at
+infinity is the sum of the residues of its Mellin-Barnes integral (DLMF
+16.17.1) at the poles of `gamma(b - s)` and of `gamma(1 - a + s)`, with
+logarithms at the poles of higher order (Luke, *The Special Functions and
+Their Approximations*, 5.2, 5.10). Symbolic parameters are generic: two of
+them collide only when their difference is an integer
+(`meijerg([], [], [a, b], [], x)` has the two series `x**a`, `x**b`, wrong
+for `a - b` an integer, where they are logarithmic). Where the residue
+series converges and has no term the function is 0 (`G^{1,0}_{1,1}(x)` for
+`|x| > 1`); where there is no residue and it does not converge the
+expansion is the exponentially small one of `G^{q,0}_{p,q}` (Luke 5.7),
+whose exponential is kept as a factor of the leading term. `hyper` at
+infinity is `meijerg` of `-z` (DLMF 16.18.1) with principal powers: on its
+cut `z > 1` the value is the limit from below, as mpmath's (DLMF 16.11 for
+the exponential expansions of `p <= q` at `+oo`, with the coefficients
+from the differential equation).
+
+`evalf` of both takes mpmath's value, and the Mellin-Barnes integral along a
+vertical line (with the residues of the poles on the wrong side) where
+mpmath fails or has `nan`, and first near the circle `|z| = 1` of a
+`G`-function with `p = q`; a value of the integral is kept only when the
+error estimate of the quadrature is below the precision. On the edge
+`|arg(z)| = delta*pi` of a function with `p = q` the integral is refused.
+Pairs `a = b` of `aother` and `bm` (and of `an` and `bother`) cancel first
+(mpmath's perturbation of the parameters breaks them).
+
+```python
+>>> from sympy_extras.core import Rational, Symbol, oo
+>>> from sympy_extras.core.limits import limit
+>>> from sympy_extras.functions import hyper, meijerg
+>>> w = Symbol('w', positive=True)
+>>> limit(w**Rational(1, 5)*hyper([Rational(1, 3), Rational(1, 5)], [Rational(5, 4)], w), w, oo)
+-(-1)**(4/5)*gamma(2/15)*gamma(5/4)/(gamma(1/3)*gamma(21/20))
+>>> meijerg([], [Rational(5, 2)], [Rational(1, 3)], [], 1/w).as_leading_term(w)
+0
+>>> meijerg([], [], [Rational(1, 7), Rational(2, 9)], [], 1/w).as_leading_term(w)
+sqrt(pi)*w**(17/252)*exp(-2/sqrt(w))
+>>> meijerg([Rational(1, 3), Rational(1, 5)], [], [Rational(1, 7), Rational(2, 7)], [], 1).evalf()
+1.22766874067283
 
 ```
 

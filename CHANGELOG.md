@@ -8,6 +8,31 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Meijer G, task MG
+
+- `meijerg` has series and leading terms at `0` and at infinity for
+  numerical parameters and generic symbolic ones: the residues of its
+  Mellin-Barnes integral, with logarithms at the poles of higher order, 0
+  where the convergent residue series is empty, and Luke's exponentially
+  small expansion of `G^{q,0}_{p,q}` at infinity
+  (`functions/special/_meijerg_expansions.py`). The series at 0 of a
+  function without a closed form was `meijerg(..., 0) + O(x)` (wrong: the
+  function vanishes there), its leading term recursed without end, and
+  its limits at 0 and infinity stayed unevaluated.
+- `hyper` has leading terms and series at infinity: `p = q + 1` (on the
+  cut the value from below), `p = q` at `-oo`, the algebraic part of
+  `p = q - 1` at `-oo`, and the exponential expansions of `p <= q` at
+  `+oo` (DLMF 16.11) with coefficients from the differential equation;
+  they raised `NotImplementedError`.
+- `evalf` of `meijerg` and `hyper` falls back on the Mellin-Barnes integral
+  where mpmath fails or has `nan` (`G^{2,2}_{2,2}` at its singular point
+  1; `G`-functions with `p > q` at small and `p < q` at large arguments)
+  and uses it first near `|z| = 1` for `p = q`
+  (`functions/special/_meijerg_numeric.py`); the pairs `a = b` which
+  cancel in the integrand are removed before mpmath, whose value of
+  `meijerg([[], [1]], [[1/2, 1, -1/2, 0], [1]], 1.7**4/256)` is -2.599
+  instead of -2.0547.
+
 ### Fixed (open bugs, group F)
 
 - `integrate(sin(x)**n*cos(x)**m, x)` with symbolic integers `n`, `m`

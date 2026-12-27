@@ -254,6 +254,8 @@ sympy_extras/
             mathieu_functions.py MathieuS, MathieuC, MathieuSPrime, MathieuCPrime / mathieus, ..., PORTED FROM SYMPY
             singularity_functions.py SingularityFunctionNode / SingularityFunction, PORTED FROM SYMPY
             hyper.py         Hyper, MeijerG (Expr nodes with parameter lists), AppellF1 / hyper, meijerg, appellf1, PORTED FROM SYMPY
+            _meijerg_expansions.py series and leading terms of meijerg at 0 / infinity (residues, exponentially small G^{q,0}) and of hyper at infinity (native)
+            _meijerg_numeric.py the Mellin-Barnes integral of meijerg and hyper with residue corrections: values where mpmath fails (native)
             bsplines.py      bspline_basis, bspline_basis_set, PORTED FROM SYMPY
             elliptic_integrals.py EllipticK, EllipticF, EllipticE, EllipticPi / elliptic_k, ..., PORTED FROM SYMPY (Fresnel in error_functions.py)
     core/                    an experimental core: unevaluating classes (Add, Mul, Pow, Mod, Eq, And, Or, Derivative,
