@@ -13,7 +13,7 @@ from sympy_extras.core.function import Function, Lambda, diff, expand_log
 from sympy_extras.core.relational import Ne
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.functions import (acot, asin, atan, cos, cot, csc, exp, log, piecewise as Piecewise, sec, sin,
-                                    sqrt, tan, tanh)
+                                    sqrt, tan)
 from sympy_extras.integrals.risch.risch import (gcdex_diophantine, frac_in, as_poly_1t,
     derivation, derivation_element, splitfactor, splitfactor_sqf, canonical_representation,
     hermite_reduce, polynomial_reduce, residue_reduce, residue_reduce_to_basic,
@@ -762,15 +762,15 @@ def test_DifferentialExtension_misc() -> None:
         (P(sin(y)*t0, t0), P(1, t0),
         [P(1, x), P(t0, t0)], [x, t0],
         [Lambda(i, exp(i))], [], ['exp'], [x])
-    # The hyperbolic functions (and asin, acos) used to fall through to the
-    # generic "Couldn't find an elementary transcendental extension" error
-    # instead of the informative one
-    raises(NotImplementedError, lambda: DifferentialExtension(tanh(x), x))
-    try:
-        DifferentialExtension(tanh(x), x)
-    except NotImplementedError as e:
-        assert "Hyperbolic" in str(e)
+    # asin and acos used to fall through to the generic "Couldn't find an
+    # elementary transcendental extension" error instead of the informative
+    # one (the hyperbolic functions, refused with them before, are now
+    # rewritten through exponentials: test_risch_task1.py)
     raises(NotImplementedError, lambda: DifferentialExtension(asin(x), x))
+    try:
+        DifferentialExtension(asin(x), x)
+    except NotImplementedError as e:
+        assert "algebraic" in str(e)
     assert DifferentialExtension(10**x, x)._important_attrs == \
         (P(t0, t0), P(1, t0), [P(1, x), P(log(10)*t0, t0)], [x, t0],
         [Lambda(i, exp(i*log(10)))], [(exp(x*log(10)), 10**x)], ['exp'],

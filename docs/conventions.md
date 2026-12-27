@@ -36,6 +36,8 @@ function (see AGENTS.md).
 
 | [The series of an indefinite integral](#the-series-of-an-indefinite-integral) | the terms integrated, no constant at the point | the series of `doit()` |
 | [Antiderivatives off the real line](#antiderivatives-off-the-real-line) | right for complex `x`, or refused | a real variable |
+| [Hyperbolic answers of `risch_integrate`](#hyperbolic-and-inverse-functions-in-the-risch-algorithm) | written through `cosh`, `sinh`, `tanh` when shorter, up to a constant | `rewrite_complex=True` |
+| [Inverse functions with a square root in `risch_integrate`](#hyperbolic-and-inverse-functions-in-the-risch-algorithm) | the parameter of the conic, a case where the argument is constant | none |
 | [The derivative with respect to `f(x)`](#the-derivative-with-respect-to-a-function) | `f(x)` is independent | none |
 | [Special polynomials of other monomials, in the Risch algorithm](#special-polynomials-of-other-monomials) | computed for linear and some Riccati monomials, else `NotImplementedError` | none |
 
@@ -534,6 +536,37 @@ sympy/sympy#30236). A real variable gets the forms which hold on the line.
 -sqrt(x**2)/x**2
 >>> meijerint_indefinite(x*log(x), x)[0].has(log(1/x))
 False
+
+```
+
+### Hyperbolic and inverse functions in the Risch algorithm
+
+`risch_integrate` rewrites `sinh`, `cosh`, `tanh`, `coth`, `sech` and
+`csch` through exponentials of their arguments (identities at every
+complex point) and writes the answer back through `cosh`, `sinh`, `tanh`
+and `coth` when that has fewer operations, ties going to the hyperbolic
+form; an exponential of the user's integrand usually keeps the exponential
+form. Constants are dropped and logarithms of exponential polynomials are
+centred (`log(exp(2*x) + 1) - x` becomes `log(cosh(x))`): a locally
+constant change, as an antiderivative may. `atanh(u)` and `acoth(u)` are a
+logarithmic generator for `2*atanh(u)`, never identified with a logarithm
+of the user's integrand (they differ by `2*pi*I` on a cut). `asin`, `acos`,
+`asinh`, `acosh`, `asec`, `acsc`, `asech`, `acsch` of one Moebius function
+of `x` are integrated in the rational parameter of their conic (the
+module `sympy_extras.integrals.risch.arcs`); the answer is written
+through `asin` unless the integrand has only `acos`, and other arguments,
+two conics or another square root are refused with `NotImplementedError`.
+The values of the parameters where the argument is constant are a case.
+
+```python
+>>> from sympy_extras.functions import asin, exp, cosh, sinh, tanh
+>>> from sympy_extras.integrals.risch.risch import risch_integrate
+>>> risch_integrate(x*sinh(x), x), risch_integrate(tanh(x), x)
+(x*cosh(x) - sinh(x), log(cosh(x)))
+>>> risch_integrate(exp(x)*cosh(x), x)
+x/2 + exp(2*x)/4
+>>> risch_integrate(asin(a*x), x)
+Piecewise((x*asin(a*x) + sqrt(-a**2*x**2 + 1)/a, Ne(a, 0)), (x*asin(a*x), True))
 
 ```
 
