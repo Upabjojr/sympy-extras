@@ -2256,3 +2256,91 @@ pub fn rsolve_bivariate(equation: &Basic, a: &Basic, boundary: &[(Basic, Basic)]
     let solution: Basic = solution.xreplace(&swap);
     Ok(matches_table(&solution, &table, &n, &k)?.then_some(solution))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(text: &str) -> Basic {
+        crate::core::parsing::parse(text, true).unwrap()
+    }
+
+    fn pairs(init: &[(&str, &str)]) -> Vec<(Basic, Basic)> {
+        init.iter().map(|(k, v)| (read(k), read(v))).collect()
+    }
+
+    /// The solution of two equations in `x(n)`, `y(n)` (checked by the solver).
+    fn system(equations: [&str; 2], init: &[(&str, &str)]) -> PolyResult<Option<Vec<Basic>>> {
+        rsolve_linear_system(&equations.map(read), &["x(n)", "y(n)"].map(read), &pairs(init))
+    }
+
+    #[test]
+    fn systems_with_polynomial_coefficients() {
+        let equations: [&str; 2] = ["x(n + 1) - (n + 1)*x(n) - y(n)", "y(n + 1) - (n + 1)*y(n)"];
+        let found = system(equations, &[("x(0)", "0"), ("y(0)", "1")]).unwrap();
+        assert_eq!(
+            found,
+            Some(vec![read("factorial(n)*harmonic(n)"), read("factorial(n)")])
+        );
+        let coupled: [&str; 2] = ["x(n + 1) - y(n)", "y(n + 1) - (n + 1)*(n + 2)*x(n)"];
+        assert!(system(coupled, &[]).unwrap().is_some());
+        // the block triangular form, the first component a sum
+        let blocks: [&str; 2] = [
+            "x(n + 1) - (n + 1)*x(n) - (2*n + 2)*y(n)",
+            "y(n + 1) - (n + 1)*y(n) - 1",
+        ];
+        assert!(system(blocks, &[]).unwrap().is_some());
+        // not solved: a leading coefficient zero at n = 0, a nonlinear system
+        assert_eq!(
+            system(["n*x(n + 1) - x(n) - y(n)", "y(n + 1) - y(n)"], &[]).unwrap(),
+            None
+        );
+        assert_eq!(system(["x(n + 1) - x(n)*y(n)", "y(n + 1) - y(n)"], &[]).unwrap(), None);
+    }
+
+    #[test]
+    fn a_singular_leading_matrix() {
+        // 2*x(n) = y(n) at every n >= 0
+        let equations: [&str; 2] = ["x(n + 1) + y(n + 1) - x(n)", "2*x(n + 1) + 2*y(n + 1) - y(n)"];
+        let found: Vec<Basic> = system(equations, &[]).unwrap().unwrap();
+        let n: Basic = read("n");
+        assert_eq!(value(&found[0], &n, 0).unwrap(), read("C0"));
+        assert_eq!(value(&found[1], &n, 2).unwrap(), read("2*C0/9"));
+        assert!(system(equations, &[("x(0)", "1"), ("y(0)", "1")]).is_err());
+    }
+
+    #[test]
+    fn cases_of_a_parameter() {
+        // the leading matrix is singular at a = 0
+        let equations: [&str; 2] = ["a*x(n + 1) - x(n) - y(n)", "y(n + 1) - y(n)"];
+        let found: Vec<Basic> = system(equations, &[("y(0)", "1")]).unwrap().unwrap();
+        assert!(pairs_of(&found[0]).is_some());
+        let (n, a): (Basic, Basic) = (read("n"), read("a"));
+        let at_zero: Basic = subs(&found[0], &a, &Basic::zero()).unwrap();
+        assert_eq!(value(&at_zero, &n, 3).unwrap(), int(-1));
+        let jordan: [&str; 2] = ["x(n + 1) - a*x(n) - y(n)", "y(n + 1) - y(n)"];
+        assert!(system(jordan, &[]).unwrap().is_some());
+    }
+
+    #[test]
+    fn recurrences_in_two_indices() {
+        let solve = |equation: &str, boundary: &[(&str, &str)]| {
+            rsolve_bivariate(&read(equation), &read("a(n, k)"), &pairs(boundary))
+        };
+        let delannoy: &str = "a(n, k) - a(n - 1, k) - a(n, k - 1) - a(n - 1, k - 1)";
+        let found: Basic = solve(delannoy, &[("a(n, 0)", "1"), ("a(0, k)", "1")]).unwrap().unwrap();
+        let at: [(Basic, Basic); 2] = [(read("n"), int(4)), (read("k"), int(4))];
+        assert_eq!(evaluated(&subs_mapping(&found, &at).unwrap()).unwrap(), int(321));
+        // rows computed up to the last exception of the column
+        let shifted: &str = "a(n + 1, k + 1) - a(n, k) - a(n + 1, k)";
+        let column: &str = "KroneckerDelta(n, 0) + 5*KroneckerDelta(n, 2)";
+        assert!(solve(shifted, &[("a(n, 0)", column), ("a(0, k)", "1")])
+            .unwrap()
+            .is_some());
+        let second: &str = "a(n + 2, k + 1) - 2*a(n + 1, k + 1) - a(n + 1, k) + a(n, k + 1) + a(n, k)";
+        let boundary: [(&str, &str); 3] = [("a(0, k)", "1"), ("a(1, k)", "k + 2"), ("a(n, 0)", "n + 1")];
+        assert!(solve(second, &boundary).unwrap().is_some());
+        assert!(solve(delannoy, &[("a(n, 0)", "1")]).is_err());
+        assert!(solve(delannoy, &[("a(n, 0)", "1"), ("a(0, k)", "2")]).is_err());
+    }
+}

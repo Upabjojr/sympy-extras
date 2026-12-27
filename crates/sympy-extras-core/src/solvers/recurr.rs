@@ -1691,8 +1691,12 @@ fn merged_sums(expr: &Basic) -> R {
     add(&terms)
 }
 
-/// The variable and the bounds of a sum or a product over one index.
+/// The variable and the bounds of a sum or a product over one index, `None`
+/// for another expression.
 pub(crate) fn single_limit(e: &Basic) -> Option<(Basic, Basic, Basic)> {
+    if !crate::concrete::expr_with_limits::is_expr_with_limits(e) {
+        return None;
+    }
     let mut lims = crate::concrete::expr_with_limits::limits(e);
     if lims.len() == 1 {
         lims.pop()
@@ -5536,5 +5540,31 @@ mod tests {
         let n: Basic = read("n");
         assert_eq!(value(&found, &n, 2).unwrap(), Basic::one());
         assert_eq!(value(&found, &n, 3).unwrap(), read("5/2"));
+    }
+
+    #[test]
+    fn recurrences_of_several_kinds_are_solved() {
+        // (each solution is checked by the solver on the recurrence)
+        for equation in [
+            "y(n + 2) - n*y(n)",
+            "y(n + 3) - (n + 1)*(n + 2)*y(n)",
+            "(n - 1)*(n + 1)*y(n + 2) + (n + 2)*y(n + 1) - n*(n + 1)*(n + 2)*y(n)",
+            "y(n + 3) - y(n + 2) - (n + 1)*y(n + 1) + (n + 1)*y(n)",
+            "y(n + 2) - a*(n + 1)*y(n)",
+            "y(n + 2) - 3*y(n + 1) + 2*y(n) - n*harmonic(n)",
+            "(n + 1)*y(n + 1) - (n + 2)*y(n) - harmonic(n + 1)",
+            "(n + 2)*y(n + 2) - (2*n + 3)*y(n + 1) + (n + 1)*y(n) - harmonic(n, 2)",
+            "y(n + 1) - a*y(n) - harmonic(n)",
+            "y(n + 1) - sqrt(2)*a*y(n)",
+            "y(n + 2) - (sqrt(2) + sqrt(3))*y(n + 1) + sqrt(6)*y(n)",
+            "y(n + 1) - (I + sqrt(2))*(n + 1)*y(n)",
+            "y(n + 2) - (sqrt(2) + a)*y(n + 1) + sqrt(2)*a*y(n)",
+        ] {
+            let found = rsolve_linear(&read(equation), &read("y(n)"), None).unwrap();
+            assert!(found.is_some(), "{}", equation);
+        }
+        // the central Delannoy numbers: no Liouvillian solution
+        let delannoy: Basic = read("(n + 2)*y(n + 2) - 3*(2*n + 3)*y(n + 1) + (n + 1)*y(n)");
+        assert!(rsolve_linear(&delannoy, &read("y(n)"), None).unwrap().is_none());
     }
 }

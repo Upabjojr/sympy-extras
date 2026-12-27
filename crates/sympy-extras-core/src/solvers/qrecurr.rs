@@ -2395,4 +2395,37 @@ mod tests {
         let coefficients: Vec<Basic> = vec![read("c**n"), read("-1 - c**n"), int(1)];
         assert_eq!(rsolve_q_dalembertian(&coefficients, &read("n")).unwrap().len(), 2);
     }
+
+    #[test]
+    fn mixed_and_q_recurrences_are_solved() {
+        let read = |text: &str| crate::core::parsing::parse(text, true).unwrap();
+        // (each solution is checked by the solver on the recurrence)
+        for equation in [
+            "y(n + 2) - c*(c + 1)*c**n*y(n + 1) + c**(2*n + 2)*y(n)",
+            "y(n + 2) - (c + 1)*c**n*y(n + 1) + c**(2*n + 1)*y(n)",
+            "y(n + 2) - 3*2**n*y(n + 1) + 2**(2*n + 1)*y(n)",
+            "y(n + 2) - (1 + c**n)*y(n + 1) + c**n*y(n)",
+            "y(n + 2) - 2*c*c**n*y(n + 1) + c*c**(2*n)*y(n)",
+            "y(n + 1) - (1 - c**(n + 1))*y(n) - 1",
+            "y(n + 1) - c**n*y(n) - c**(n*(n + 1)/2)",
+            "(1 - c**(n + 1 - m))*y(n + 1) - (1 - c**(n + 1))*y(n)",
+            "y(n + 2) - (c**30 + c**n)*y(n + 1) + c**30*c**n*y(n)",
+            "(n + c**n)*y(n + 1) - y(n)",
+            "(n + 1 + c**(n + 1))*y(n + 1) - (n + c**n)*y(n)",
+            "y(n + 1) - (n + c**n)*y(n) - 1",
+            "(n + (-1)**n)*y(n + 1) - y(n)",
+        ] {
+            let found = crate::solvers::recurr::rsolve_linear(&read(equation), &read("y(n)"), None).unwrap();
+            assert!(found.is_some(), "{}", equation);
+        }
+        let refused: Basic = read("y(n + 1) - 2**n*3**(n*n)*y(n)");
+        let found = crate::solvers::recurr::rsolve_linear(&refused, &read("y(n)"), None).unwrap();
+        assert!(found.is_none());
+        // the denominator (c**n - 1)...(c**(n + 30) - 1), q-dispersion 30
+        let coefficients: Vec<Basic> = vec![read("1 - c**n"), read("c**(n + 31) - 1")];
+        let found = rsolve_q_rational(&coefficients, &read("n"), &Basic::zero())
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.1.len(), 1);
+    }
 }
