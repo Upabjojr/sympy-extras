@@ -88,10 +88,10 @@ def test_pell_equations_with_a_square() -> None:
 
 
 def test_continued_fractions() -> None:
-    for D in [2, 3, 4, 5, 7, 13, 61]:
+    for D in [2, 3, 5, 7, 13, 61]:
         for Q0 in [q for q in range(-9, 10) if q]:
             for P0 in range(-10, 11):
-                if (P0*P0 - D) % abs(Q0) == 0 and D != 4:
+                if (P0*P0 - D) % abs(Q0) == 0:
                     _same(lambda: list(islice(PQa(P0, Q0, D), 8)), 'PQa', P0, Q0, D, 8)
 
 
