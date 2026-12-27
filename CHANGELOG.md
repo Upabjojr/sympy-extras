@@ -142,6 +142,37 @@ remove public functions. Breaking changes are listed here when they happen.
   `rsolve_bivariate` (before: `ValueError`). Conventions in
   `docs/conventions.md`.
 
+### Diophantine and recurrences, task DA
+
+- `solvers/diophantine_quadratic.py` (native): `diophantine` solves
+  quadratic equations in three or more unknowns with linear terms and
+  constants (before: `NotImplementedError`): a linear unknown gives
+  polynomial families over congruence classes (`x**2 + y**2 + z = 7` is
+  `(t_0, t_1, 7 - t_0**2 - t_1**2)`), a degenerate form is reduced to fewer
+  unknowns, a definite one is enumerated completely in its ellipsoid
+  (`x**2 + y**2 + z**2 + x = 7`: 24 solutions), a cone with a rational
+  vertex in three unknowns gives `k, p, q` families over congruence
+  classes. Where no solution exists it proves it: no rational point
+  (Hilbert symbols, Hasse–Minkowski) or none modulo a prime power
+  (`local_obstruction`, any polynomial equation: `x**3 + y**3 + z**3 = 4`
+  is the empty set, before `NotImplementedError`), and a cone too large
+  for Holzer's search but anisotropic (`1000003*x**2 + 1000117*y**2 =
+  3*z**2`, before `NotImplementedError`) is `{(0, 0, 0)}`. An indefinite
+  quadric which is not a cone (`x*y + y*z + z*x = 1`) still raises
+  `NotImplementedError`, now with the reason; `integer_points`,
+  `quadratic_point` and `rational_parametrization` give the solutions in a
+  box, one solution and the rational points.
+- `ntheory/quadratic_forms.py` (native): binary quadratic forms (reduction,
+  cycles, proper equivalence with the matrix, automorphs, every
+  representation of `n` with the automorph which generates the others),
+  `class_number` (wide and narrow), `reduced_forms`,
+  `hurwitz_class_number`, `fundamental_pell4`, `kronecker_symbol`, exact
+  `r2`, `r3`, `r4` and `squares_r`, Hilbert symbols, local and global
+  isotropy, `rational_diagonalization`, `represents_rationally`, and
+  `pell_fundamental_solutions`, which `diop_DN` uses for `D > 10**6`
+  (`x**2 - (10**10 + 19)*y**2 = -3003`: 0.1 s, before more than a minute;
+  a fundamental solution may be the negative of SymPy's there).
+
 ### Fixed (open bugs, group F)
 
 - `integrate(sin(x)**n*cos(x)**m, x)` with symbolic integers `n`, `m`

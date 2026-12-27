@@ -52,6 +52,8 @@ function (see AGENTS.md).
 | [Only exact solutions](#only-exact-solutions) | `solve` returns no decimals | SymPy's `nsolve`, mpmath's `findroot` |
 | [Infinitely many integer solutions](#infinitely-many-integer-solutions) | families in `k, p, q` | none |
 | [Signs and order in `diophantine`](#signs-and-order-in-diophantine) | only the sign changes the equation allows; sets of tuples; the zeros of even powers | none |
+| [Quadratic equations in three or more unknowns](#quadratic-equations-in-three-or-more-unknowns) | all solutions or `NotImplementedError`, the empty set only with a proof | `integer_points`, `quadratic_point` |
+| [Class numbers and Hilbert symbols](#class-numbers-and-hilbert-symbols) | wide class number; `p = 0` is the real place | `narrow=True` |
 | [Free values of a nonlinear recurrence](#free-values-of-a-nonlinear-recurrence) | constants `C0, C1, ...`, no logarithm taken | give `init` |
 | [Interlaced solutions of a recurrence](#interlaced-solutions-of-a-recurrence) | indicators of the classes modulo `m` times rising factorials, exact at the integers | none |
 | [Complex hypergeometric solutions of a rational recurrence](#complex-hypergeometric-solutions-of-a-rational-recurrence) | over `QQ(sqrt(D))`, `RisingFactorial(I, n)` | none |
@@ -1255,6 +1257,56 @@ zero count for sums of even powers (SymPy found none for `x**4 + y**4 =
 [(-3, 0), (-2, -2), (-2, 2), (1, -2), (1, 2), (2, 0)]
 >>> diophantine(da**4 + db**4 - 16)
 {(0, 2)}
+
+```
+
+### Quadratic equations in three or more unknowns
+
+`diophantine` gives every integer solution of a quadratic equation in three
+or more unknowns, as a finite set or as polynomial families, or raises
+`NotImplementedError` with the reason; it never returns part of the
+solutions. The families have the parameters `t_0, t_1, ...` (free unknowns
+and the classes of a congruence) and `k, p, q` (a cone); each holds for every
+integer value of its parameters, and the families of different classes may
+overlap. The empty set is returned only with a proof: no rational solution
+(Hasse–Minkowski) or none modulo a prime power. An indefinite quadric which
+is not a cone, such as `x*y + y*z + z*x = 1`, has infinitely many integer
+solutions or none, and they are not a finite union of polynomial families
+in general: it raises `NotImplementedError`, and `integer_points` lists the
+solutions in a box, `quadratic_point` finds one, `rational_parametrization`
+gives the rational ones. An equation of any degree with no solution modulo
+a prime power (`local_obstruction`) has the empty set.
+
+```python
+>>> from sympy_extras.core import symbols
+>>> from sympy_extras.solvers.diophantine import diophantine
+>>> from sympy_extras.solvers.diophantine_quadratic import integer_points
+>>> qx, qy, qz = symbols('x y z', integer=True)
+>>> diophantine(qx**2 + qy**2 - 3*qz**2), diophantine(qx**3 + qy**3 + qz**3 - 4)
+({(0, 0, 0)}, set())
+>>> diophantine(qx**2 + qy**2 + qz - 7)
+{(t_0, t_1, -t_0**2 - t_1**2 + 7)}
+>>> sorted(integer_points(qx*qy + qy*qz + qz*qx - 1, 1))
+[(-1, -1, 0), (-1, 0, -1), (0, -1, -1), (0, 1, 1), (1, 0, 1), (1, 1, 0)]
+
+```
+
+### Class numbers and Hilbert symbols
+
+`class_number(D)` counts the classes of primitive binary quadratic forms of
+discriminant `D` under `SL2(Z)` (proper equivalence); for `D > 0` it is
+the wide class number, which counts a form and its negative once when the
+norm of the fundamental unit is `-1`. `class_number(D, narrow=True)` gives
+the narrow one, the number of cycles of reduced forms. For `D < 0` only the
+positive definite forms count. `hilbert_symbol(a, b, p)` takes `p = 0` for
+the real place, as PARI does.
+
+```python
+>>> from sympy_extras.ntheory.quadratic_forms import class_number, hilbert_symbol
+>>> class_number(-23), class_number(12), class_number(12, narrow=True)
+(3, 1, 2)
+>>> hilbert_symbol(-1, -1, 0), hilbert_symbol(-1, -1, 2), hilbert_symbol(-1, -1, 3)
+(-1, -1, 1)
 
 ```
 

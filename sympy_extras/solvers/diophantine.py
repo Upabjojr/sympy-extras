@@ -654,6 +654,10 @@ def _diop_DN(D: int, N: int) -> list[tuple[int, int]]:
                 if ok:
                     sol.append((sq, y))
         return sol
+    # task DA: a large D walks the period of sqrt(D) once (ntheory/quadratic_forms.py)
+    if D > 10**6 and N != 0:
+        from sympy_extras.ntheory.quadratic_forms import pell_fundamental_solutions
+        return pell_fundamental_solutions(D, N)
     if 1 < N**2 < D:
         return _special_diop_DN(D, N)
     if N == 0:
@@ -1710,6 +1714,10 @@ def _solve(eq: DiophantineEquation, param: Symbol) -> set[Solution]:
     """The solutions of an equation of a known type, without factoring."""
     # PORTED FROM SYMPY: sympy/solvers/diophantine/diophantine.py:diop_solve
     kind = eq.kind
+    # task DA: the quadratics in three or more unknowns (solvers/diophantine_quadratic.py)
+    from sympy_extras.solvers import diophantine_quadratic
+    if diophantine_quadratic.handles_quadratic(eq):
+        return diophantine_quadratic.solve_quadratic(eq, param)
     if kind == LINEAR:
         return _solve_linear(eq, param)
     if kind == BINARY_QUADRATIC:
@@ -1726,6 +1734,9 @@ def _solve(eq: DiophantineEquation, param: Symbol) -> set[Solution]:
         return _solve_sum_of_powers(eq, eq.total_degree, None)
     if kind in (CUBIC_THUE, BINARY_FORM):
         return _solve_binary_form(eq, param)
+    # task DA: no solution modulo a prime power proves that there is none
+    if diophantine_quadratic.local_obstruction(eq) is not None:
+        return set()
     raise NotImplementedError('No solver has been written for %s.' % kind)
 
 
