@@ -4374,12 +4374,6 @@ fn algebraic_as_parameters(
     Ok(Some(value))
 }
 
-/// Whether the name is one of the constants `C0, C1, ...` (`_CONSTANT`).
-fn is_constant_name(name: &str) -> bool {
-    name.strip_prefix('C')
-        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit()))
-}
-
 /// Whether `value` satisfies the recurrence at `n = 0, ..., d + 5` and takes
 /// the initial values, exactly, at two sample points of the parameters (other
 /// than the constants `C0, C1, ...`, set to small integers)
@@ -4406,7 +4400,7 @@ fn spot_checked(
         let mut point: HashMap<Basic, Basic> = HashMap::new();
         for (i, s) in symbols.iter().enumerate() {
             let i: i64 = i as i64;
-            let at: Basic = if is_constant_name(&symbol_name(s)) {
+            let at: Basic = if super::names::is_constant_name(&symbol_name(s)) {
                 int(i + 2 + sample)
             } else {
                 Basic::rational(Int::from(7 + 3 * i + sample), Int::from(3 + sample))?
@@ -4484,7 +4478,7 @@ pub(crate) fn pairs_of(e: &Basic) -> Option<Vec<(Basic, Basic)>> {
     )
 }
 
-fn at_index(n: &Basic, m: i64) -> R {
+pub(crate) fn at_index(n: &Basic, m: i64) -> R {
     crate::core::relational::eq(n, &int(m))
 }
 
