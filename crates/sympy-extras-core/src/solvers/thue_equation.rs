@@ -41,7 +41,7 @@ fn not_implemented(message: String) -> PolyError {
 }
 
 /// mpmath's binary precision for `dps` decimal places.
-fn bits(dps: usize) -> usize {
+pub(crate) fn bits(dps: usize) -> usize {
     (((dps + 1) as f64) * std::f64::consts::LOG2_10).round() as usize
 }
 
@@ -50,52 +50,52 @@ fn bits(dps: usize) -> usize {
 
 /// The multiprecision numbers at one precision (mpmath's `mp` context).
 #[derive(Debug, Clone, Copy)]
-struct Mp {
-    prec: usize,
+pub(crate) struct Mp {
+    pub(crate) prec: usize,
 }
 
 impl Mp {
-    fn int(&self, n: &Int) -> Real {
+    pub(crate) fn int(&self, n: &Int) -> Real {
         real_int(n, self.prec)
     }
 
-    fn small(&self, n: i64) -> Real {
+    pub(crate) fn small(&self, n: i64) -> Real {
         real_int(&Int::from(n), self.prec)
     }
 
-    fn rat(&self, r: &Rat) -> Real {
+    pub(crate) fn rat(&self, r: &Rat) -> Real {
         real_rat(r, self.prec).with_precision(self.prec).value()
     }
 
-    fn float(&self, x: f64) -> Real {
+    pub(crate) fn float(&self, x: f64) -> Real {
         Real::try_from(x)
             .expect("a finite float")
             .with_precision(self.prec)
             .value()
     }
 
-    fn zero(&self) -> Real {
+    pub(crate) fn zero(&self) -> Real {
         self.small(0)
     }
 
-    fn one(&self) -> Real {
+    pub(crate) fn one(&self) -> Real {
         self.small(1)
     }
 
-    fn c(&self, re: Real) -> Complex {
+    pub(crate) fn c(&self, re: Real) -> Complex {
         complex(re, self.zero())
     }
 
-    fn cint(&self, n: &Int) -> Complex {
+    pub(crate) fn cint(&self, n: &Int) -> Complex {
         self.c(self.int(n))
     }
 
-    fn pi(&self) -> Real {
+    pub(crate) fn pi(&self) -> Real {
         Real::pi(self.prec)
     }
 
     /// `10**(-k)`.
-    fn tenth_power(&self, k: usize) -> Real {
+    pub(crate) fn tenth_power(&self, k: usize) -> Real {
         self.one() / self.int(&Int::from(10u8).pow(k))
     }
 }
@@ -103,7 +103,7 @@ impl Mp {
 /// `ln`, `exp` and `sqrt` at the precision of the argument: dashu gives
 /// the exact results (`ln(1) = 0`, `exp(0) = 1`) an unlimited precision,
 /// on which the next transcendental operation fails.
-trait AtPrecision: Sized {
+pub(crate) trait AtPrecision: Sized {
     fn lnp(&self) -> Self;
     fn expp(&self) -> Self;
     fn sqrtp(&self) -> Self;
@@ -168,11 +168,11 @@ impl AtPrecision for Complex {
     }
 }
 
-fn re(z: &Complex) -> Real {
+pub(crate) fn re(z: &Complex) -> Real {
     parts(z).0
 }
 
-fn im(z: &Complex) -> Real {
+pub(crate) fn im(z: &Complex) -> Real {
     parts(z).1
 }
 
@@ -189,7 +189,7 @@ fn rabs(x: &Real) -> Real {
     }
 }
 
-fn cabs(z: &Complex) -> Real {
+pub(crate) fn cabs(z: &Complex) -> Real {
     let (a, b) = parts(z);
     if b == Real::ZERO {
         return rabs(&a);
@@ -204,7 +204,7 @@ fn f(x: &Real) -> f64 {
     x.to_f64().value()
 }
 
-fn nint(x: &Real) -> Int {
+pub(crate) fn nint(x: &Real) -> Int {
     x.round().to_int().value()
 }
 
@@ -370,7 +370,7 @@ fn horner_complex(g: &[Int], z: &Complex, mp: Mp) -> (Complex, Complex) {
 /// The roots of the square-free integer polynomial `g` at `prec` bits, in
 /// mpmath's order: the real ones by value, then the others by `(|Im|,
 /// Re)` with the conjugates side by side.
-fn polynomial_roots(g: &[Int], mp: Mp) -> PolyResult<(Vec<Complex>, usize)> {
+pub(crate) fn polynomial_roots(g: &[Int], mp: Mp) -> PolyResult<(Vec<Complex>, usize)> {
     let fq: Vec<Rat> = g.iter().map(|c| Rat::from(c.clone())).collect();
     let eps: Rat = rat_from_parts(Int::ONE, Int::ONE << 64);
     let (intervals, rectangles) = crate::polys::complexroots::dup_isolate_all_roots_sqf(&fq, Some(&eps))?;
@@ -1582,7 +1582,7 @@ fn baker_wustholz(k: usize, d: usize, heights: &[f64]) -> f64 {
 }
 
 /// The solution of a square rational system (`_solve_rational`).
-fn solve_rational(a: &[Vec<Rat>], b: &[Rat]) -> Option<Vec<Rat>> {
+pub(crate) fn solve_rational(a: &[Vec<Rat>], b: &[Rat]) -> Option<Vec<Rat>> {
     let n: usize = a.len();
     let mut m: Vec<Vec<Rat>> = a
         .iter()
@@ -1617,8 +1617,9 @@ fn round_half_even(v: &Rat) -> Int {
 }
 
 /// de Weger's reduction: a new bound on `B`, `None` when the lattice is
-/// not large enough (`_lll_reduce`).
-fn lll_reduce(deltas: &[Real], delta0: &Real, b0: f64, k1: f64, k2: f64, mp: Mp) -> PolyResult<Option<f64>> {
+/// not large enough (`_lll_reduce`). `K1` is given by its logarithm
+/// `log_k1`: for a large regulator it overflows a float.
+fn lll_reduce(deltas: &[Real], delta0: &Real, b0: f64, log_k1: &Real, k2: f64, mp: Mp) -> PolyResult<Option<f64>> {
     let s: usize = deltas.len();
     for factor in [100.0f64, 1e4, 1e6] {
         let base: Real = mp.float(b0) * mp.float(factor);
@@ -1676,7 +1677,7 @@ fn lll_reduce(deltas: &[Real], delta0: &Real, b0: f64, k1: f64, k2: f64, mp: Mp)
         if big_s <= Real::ZERO {
             continue;
         }
-        let bound: Real = ((&c * mp.float(k1)).lnp() - big_s.lnp()) / mp.float(k2);
+        let bound: Real = (c.lnp() + log_k1 - big_s.lnp()) / mp.float(k2);
         return Ok(Some(f(&bound)));
     }
     Ok(None)
@@ -1716,11 +1717,11 @@ fn independent_indices_excluding(order: &Order, i0: usize) -> Vec<usize> {
     indices
 }
 
-/// A linear form of the reduction: `(i0, mu, K1, K2, (j, k), complex_pair)`.
+/// A linear form of the reduction: `(i0, mu, log K1, K2, (j, k), complex_pair)`.
 struct Form {
     i0: usize,
     mu: OrderElement,
-    k1: f64,
+    log_k1: Real,
     k2: f64,
     j: usize,
     k: usize,
@@ -2015,19 +2016,18 @@ impl ThueEquation {
                     b0 = r as f64 * b0 + 2.0;
                 }
                 let nr: Real = mp.small(n as i64);
-                let (k1, k2) = if extra {
+                let log_double: Real = (mp.small(2) * &c6).lnp();
+                let (log_k1, k2) = if extra {
+                    // B' = r B + 2 with B <= c3 + c4 L: |Lambda| <= 2c6 exp(-n L) and L >= (B' - 2)/(r c4) - c3/c4
                     let exponent: Real = &nr * (&c3 / &c4 + mp.small(2) / (mp.small(r as i64) * &c4));
-                    (
-                        f(&(mp.small(2) * &c6 * exponent.expp())),
-                        f(&(&nr / (mp.small(r as i64) * &c4))),
-                    )
+                    (log_double + exponent, f(&(&nr / (mp.small(r as i64) * &c4))))
                 } else {
-                    (f(&(mp.small(2) * &c6 * (&nr * &c3 / &c4).expp())), f(&(&nr / &c4)))
+                    (log_double + &nr * &c3 / &c4, f(&(&nr / &c4)))
                 };
                 forms.push(Form {
                     i0,
                     mu: mu.clone(),
-                    k1,
+                    log_k1,
                     k2,
                     j,
                     k,
@@ -2054,7 +2054,7 @@ impl ThueEquation {
                     form.complex_pair,
                 );
                 let reduced: f64 =
-                    lll_reduce(&deltas, &delta0, current, form.k1, form.k2, self.order.mp)?.unwrap_or(current);
+                    lll_reduce(&deltas, &delta0, current, &form.log_k1, form.k2, self.order.mp)?.unwrap_or(current);
                 best = best.max(reduced);
             }
             if best >= current * 0.9 {
@@ -2064,7 +2064,7 @@ impl ThueEquation {
             current = best;
         }
         self.order.set_precision(base_precision)?;
-        let b_final: i64 = current.ceil() as i64 + 1;
+        let b_final: i64 = (current.ceil() as i64).saturating_add(1);
         if b_final > 200 {
             return Err(not_implemented(format!(
                 "the reduction of the exponent bound stopped at {}",
@@ -2150,4 +2150,24 @@ pub fn thue(form: &Basic, m: &Int, x: &Basic, y: &Basic, bound: i64) -> PolyResu
         return Ok(vec![(Int::ZERO, Int::ZERO)]);
     }
     ThueEquation::new(&coefficients, m, bound)?.solve()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `K1 = 2*c6*exp(n*c3/c4)` overflowed a float for large regulators
+    /// (Mordell equations such as `y**2 = x**3 + 264` were refused); the
+    /// reduction takes `log(K1)` and gives the same bound as before where `K1`
+    /// is a float.
+    #[test]
+    fn lll_reduction_takes_the_logarithm_of_k1() {
+        let mp: Mp = Mp { prec: bits(60) };
+        let deltas: Vec<Real> = vec![mp.small(2).lnp(), mp.small(3).lnp()];
+        let delta0: Real = mp.small(5).lnp();
+        let bound = |log_k1: &Real| -> f64 { lll_reduce(&deltas, &delta0, 1e6, log_k1, 1.0, mp).unwrap().unwrap() };
+        let (few, many): (f64, f64) = (bound(&mp.small(10).lnp()), bound(&mp.small(1000)));
+        assert!((few - 22.6952977801029).abs() < 1e-9, "{}", few);
+        assert!((many - few - (1000.0 - 10f64.ln())).abs() < 1e-6, "{}", many);
+    }
 }

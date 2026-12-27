@@ -215,6 +215,9 @@ class Representations:
                         break
                     previous = size
                     v = _apply(step, v)
+                    if v == start:
+                        # the orbit of (0, 0), a representation of 0, which never ended
+                        break
         return found
 
 

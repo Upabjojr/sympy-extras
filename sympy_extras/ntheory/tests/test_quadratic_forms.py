@@ -337,3 +337,9 @@ def test_diop_dn_for_large_discriminants() -> None:
     assert _diop_DN(D, -3*7*11*13) == []
     (x, y), = _diop_DN(D, 1)
     assert x*x - D*y*y == 1 and (x, y) == pell_fundamental_solutions(D, 1)[0]
+
+
+def test_representations_of_zero() -> None:
+    # the orbit of (0, 0) under the automorph is a point: the walk never ended
+    assert BinaryQuadraticForm(1, 0, -2).representations(0).within(5) == {(0, 0)}
+    assert BinaryQuadraticForm(1, 1, -3).representations(0).within(5) == {(0, 0)}
