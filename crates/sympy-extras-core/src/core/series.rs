@@ -904,7 +904,18 @@ fn hyper_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) 
     let contained: bool = crate::core::order::contains(&o, &lead)? == Some(true);
     if is(&x0, Predicate::infinite) == Some(true) || (lead.free_symbols().contains(x) && !contained) {
         // not SymPy's, which answers the function itself, as if it were
-        // bounded and not 0 (x*exp(-x)*hyper((1,), (2,), x) at oo)
+        // bounded and not 0 (x*exp(-x)*hyper((1,), (2,), x) at oo); the
+        // asymptotic expansions at infinity where they are known
+        if let Some(found) = crate::functions::special::meijerg_expansions::hyper_leading_term_at_infinity(
+            e.args()[0].args(),
+            e.args()[1].args(),
+            arg,
+            x,
+            logx,
+            cdir,
+        )? {
+            return Ok(found);
+        }
         return Err(PolyError::NotImplemented(
             "hyper has no leading term where its argument is infinite".to_string(),
         ));
@@ -946,16 +957,53 @@ fn distance_from_one(e: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -
     Ok(Some(w))
 }
 
-/// `meijerg._eval_as_leading_term`: the leading term of its hyperexpansion.
-fn meijerg_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
-    let expanded: Basic =
-        crate::simplify::hyperexpand::hyperexpand(e, false, crate::simplify::hyperexpand::Rewrite::Default, None)?;
-    if matches!(expanded.head(), Head::MeijerG) {
-        return Err(PolyError::NotImplemented(
-            "meijerg has no _eval_as_leading_term routine".to_string(),
-        ));
+/// The parameter lists of a `MeijerG` node.
+fn g_data(e: &Basic) -> crate::functions::special::meijerg_expansions::GammaData {
+    let [an, aother, bm, bother] = crate::functions::special::hyper::meijerg_lists(e);
+    crate::functions::special::meijerg_expansions::GammaData::new(an, aother, bm, bother)
+}
+
+/// Whether the argument of a `MeijerG` node with parameters free of `x` tends
+/// to 0 or to an infinity as `x` tends to 0 from the side `cdir`
+/// (`MeijerG._at_zero_or_infinity`).
+fn at_zero_or_infinity(e: &Basic, x: &Basic, cdir: &Basic) -> PolyResult<bool> {
+    if node_parameters(e).iter().any(|a| a.free_symbols().contains(x)) || !e.args()[2].free_symbols().contains(x) {
+        return Ok(false);
     }
-    as_leading_term(&expanded, std::slice::from_ref(x), logx, cdir)
+    let negative: bool = is(&crate::functions::elementary::complexes::re(cdir)?, Predicate::negative) == Some(true);
+    match crate::core::limits::limit(&e.args()[2], x, &Basic::zero(), if negative { "-" } else { "+" }) {
+        Ok(x0) => Ok(is(&x0, Predicate::zero) == Some(true) || is(&x0, Predicate::infinite) == Some(true)),
+        Err(err) if caught(&err, true, true, false, false) => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+/// `MeijerG._eval_as_leading_term`: where the argument tends to 0 or to an
+/// infinity, the first residues of the Mellin-Barnes integral (not SymPy's: it
+/// takes the leading term of the closed form, and recursed without end on a
+/// function without one); otherwise SymPy's rule.
+///
+/// Symbolic parameters are generic (two collide only when their difference is
+/// an integer); the leading term is 0 where the residue series converges and
+/// has no term; where it has none and diverges (`G^{q,0}_{p,q}` at infinity) the
+/// exponential of Luke's expansion is kept as a factor.
+fn meijerg_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
+    if at_zero_or_infinity(e, x, cdir)? {
+        let found: Option<Basic> =
+            crate::functions::special::meijerg_expansions::g_leading_term(&g_data(e), &e.args()[2], x, logx, cdir)?;
+        if let Some(found) = found {
+            return Ok(found);
+        }
+    }
+    let closed: Basic =
+        crate::simplify::hyperexpand::hyperexpand(e, false, crate::simplify::hyperexpand::Rewrite::Default, None)?;
+    if closed.preorder().iter().any(|n| matches!(n.head(), Head::MeijerG)) {
+        return Err(PolyError::NotImplemented(format!(
+            "meijerg has no leading term here: {}",
+            e
+        )));
+    }
+    as_leading_term(&closed, std::slice::from_ref(x), logx, cdir)
 }
 
 /// The node with its parameters and the argument `w` (the Python's
@@ -1085,6 +1133,26 @@ fn hyper_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basi
     let zero: Basic = Basic::zero();
     let arg: &Basic = &e.args()[2];
     if matches!(e.head(), Head::MeijerG) {
+        if at_zero_or_infinity(e, x, cdir)? {
+            // not SymPy's: the expansions by the residues of the Mellin-Barnes integral (the series at 0 of
+            // meijerg(((1/3,), (1/2,)), ((1/7, 2/9), (1/5,)), x) was meijerg(..., 0) + O(x), its value at 0 being
+            // 0, and the limits at infinity of the functions without a closed form stayed)
+            use crate::simplify::hyperexpand::{hyperexpand, Rewrite};
+            let found: Option<Basic> =
+                crate::functions::special::meijerg_expansions::g_expansion(&g_data(e), arg, x, n, logx, cdir)?;
+            if let Some(found) = found {
+                return Ok(found);
+            }
+            let closed: Basic = hyperexpand(e, false, Rewrite::Default, None)?;
+            if closed
+                .preorder()
+                .iter()
+                .any(|n| matches!(n.head(), Head::MeijerG | Head::NaN | Head::ComplexInfinity))
+            {
+                return Err(pole_error(&format!("meijerg has no expansion here: {}", e)));
+            }
+            return eval_nseries(&closed, x, n, logx, cdir);
+        }
         return match node_generic_nseries(e, x, n, logx, cdir) {
             Ok(Some(g)) => Ok(g),
             Ok(None) => asymptotic_node_nseries(e, x, n, logx),
@@ -1151,7 +1219,25 @@ fn hyper_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basi
         use crate::simplify::hyperexpand::{hyperexpand, Rewrite};
         let generic: Basic = match node_generic_nseries(e, x, n, logx, cdir)? {
             Some(g) => g,
-            None => asymptotic_node_nseries(e, x, n, logx)?,
+            None => {
+                if !parameters_depend && is(&x0, Predicate::infinite) == Some(true) {
+                    // not SymPy's (PoleError): the asymptotic expansions at infinity
+                    let found: Option<Basic> =
+                        crate::functions::special::meijerg_expansions::hyper_expansion_at_infinity(
+                            e.args()[0].args(),
+                            e.args()[1].args(),
+                            arg,
+                            x,
+                            n,
+                            logx,
+                            cdir,
+                        )?;
+                    if let Some(found) = found {
+                        return Ok(found);
+                    }
+                }
+                asymptotic_node_nseries(e, x, n, logx)?
+            }
         };
         let evaluated: Basic = with_parameter_derivatives(&generic)?;
         let with_derivatives: bool = evaluated != generic;

@@ -515,6 +515,14 @@ fn annotated_unicode(letter: &str) -> Option<Annotated> {
             add: 1,
             image: "\u{256d}\u{2500}\u{256e}\n\u{2502}\u{2576}\u{2510}\n\u{2570}\u{2500}\u{256f}",
         },
+        // the H of a Fox H-function (not in SymPy)
+        "H" => Annotated {
+            size: 3,
+            top: 0,
+            bottom: 3,
+            add: 1,
+            image: "\u{2502} \u{2502}\n\u{251c}\u{2500}\u{2524}\n\u{2502} \u{2502}",
+        },
         _ => return None,
     })
 }
@@ -534,6 +542,13 @@ fn annotated_ascii(letter: &str) -> Option<Annotated> {
             bottom: 3,
             add: 1,
             image: " __\n/__\n\\_|",
+        },
+        "H" => Annotated {
+            size: 3,
+            top: 0,
+            bottom: 3,
+            add: 1,
+            image: "| |\n|-|\n| |",
         },
         _ => return None,
     })

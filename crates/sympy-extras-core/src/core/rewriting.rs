@@ -441,7 +441,11 @@ fn rewrite_rec(e: &Basic, patterns: &[Function], target: &str, hints: &RewriteHi
             Head::Function(f) => crate::functions::combinatorial::rewrites::rule_for(*f, target),
             _ => None,
         })
-        .or_else(|| crate::functions::rewrites_misc::rule_for(e, target));
+        .or_else(|| crate::functions::rewrites_misc::rule_for(e, target))
+        .or_else(|| match e.head() {
+            Head::Function(f) => crate::functions::special::rewrites_mb::rule_for(*f, target),
+            _ => None,
+        });
         // Python's rules of expressions (`_rules`) are checked for an undefined form, not those of the nodes
         // (`_node_rules`)
         let checked: bool = !matches!(e.head(), Head::Hyper | Head::Piecewise | Head::Sum | Head::Product);

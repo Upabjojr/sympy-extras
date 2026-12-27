@@ -738,6 +738,8 @@ pub enum Matcher {
     UpperGamma,
     ThreeOneOneThree,
     BesselK,
+    /// A family with coincident poles (`meijerlog.py`).
+    Family(super::meijerlog::Sizes),
 }
 
 /// A closed form of a Meijer G-function (`MeijerFormula`).
@@ -786,6 +788,7 @@ impl MeijerFormula {
             Matcher::UpperGamma => super::hyperexpand_tables::detect_uppergamma(func_, &self.symbols)?,
             Matcher::ThreeOneOneThree => super::hyperexpand_tables::detect_3113(func_, &self.symbols)?,
             Matcher::BesselK => super::hyperexpand_tables::detect_besselk(func_, &self.symbols)?,
+            Matcher::Family(sizes) => super::meijerlog::match_family(func_, &self.symbols, sizes)?,
         };
         let Some((repl, newfunc)) = found else { return Ok(None) };
         Ok(Some(MeijerFormula::new(
@@ -809,6 +812,9 @@ impl MeijerFormulaCollection {
     fn new() -> PolyResult<MeijerFormulaCollection> {
         let mut list: Vec<MeijerFormula> = Vec::new();
         super::hyperexpand_tables::add_meijerg_formulae(&mut list)?;
+        // not in SymPy's table: more families with coincident poles (Tricomi's U at half-integer parameters, products
+        // of Bessel functions; meijerlog.rs)
+        super::meijerlog::add_logarithmic_meijerg_formulae(&mut list)?;
         let mut formulae: Vec<((usize, usize, usize, usize), Vec<MeijerFormula>)> = Vec::new();
         for f in list {
             let s = f.func.signature();
@@ -927,7 +933,7 @@ impl Operator {
         Ok(r)
     }
 
-    fn apply_matrix(
+    pub(super) fn apply_matrix(
         &self,
         obj: &ExprMatrix,
         op: &dyn Fn(&ExprMatrix) -> PolyResult<ExprMatrix>,
@@ -1195,7 +1201,7 @@ pub fn reduce_order_meijer(func_: &GFunction) -> PolyResult<(GFunction, Vec<Oper
     Ok((GFunction::new(&nan, &nap, &nbm, &nbq)?, ops1))
 }
 
-fn derivative_operator(m: &ExprMatrix, z: &Basic) -> impl Fn(&ExprMatrix) -> PolyResult<ExprMatrix> {
+pub(super) fn derivative_operator(m: &ExprMatrix, z: &Basic) -> impl Fn(&ExprMatrix) -> PolyResult<ExprMatrix> {
     let (m, z) = (m.clone(), z.clone());
     move |c: &ExprMatrix| -> PolyResult<ExprMatrix> {
         let simp = make_simp(&z);
@@ -1933,6 +1939,7 @@ fn hyperexpand_hyper(
     };
     let d = |f: &Basic| m2(&z0, &diff(f, &z0)?);
     let collection = formula_collection()?;
+    let original: &HyperFunction = func_;
     let (func_, reduce_ops) = reduce_order(func_)?;
     let mut ops: Vec<Operator> = reduce_ops;
     if let Some(res) = try_polynomial(&func_, &z0)? {
@@ -1965,8 +1972,17 @@ fn hyperexpand_hyper(
             None => build_hypergeometric_formula(&func_)?,
         },
     };
+    let reduced_ops: Vec<Operator> = ops.clone();
     ops.extend(devise_plan(&func_, &formula.func, &z0)?);
     let r: Basic = a2(&carryout_plan(&formula, &ops)?, &p)?;
+    let finished = |r: &Basic| -> R {
+        let mut r: Basic = powdenest_polar(r)?;
+        if let Some((stand_in, value)) = &entire_basis {
+            r = subs(&r, stand_in, value)?;
+        }
+        replace_hyper_special(&r)
+    };
+    let mut result: Option<Basic> = None;
     // (log(-m) of a negative symbol m, from log(abs(z)) above, is a real number: not the polar
     // log(m*exp_polar(I*pi)), on the sheet of 2*pi)
     let known = |p: crate::core::assumptions::Predicate| crate::core::expr::is(&z, p) == Some(true);
@@ -1978,14 +1994,31 @@ fn hyperexpand_hyper(
         if r.has(&size) {
             let hidden: Basic = crate::core::symbol::Dummy::new("log", &[]).0;
             let denested: Basic = powdenest_polar(&subs(&r, &size, &hidden)?)?;
-            return replace_hyper_special(&subs(&denested, &hidden, &size)?);
+            result = Some(replace_hyper_special(&subs(&denested, &hidden, &size)?)?);
         }
     }
-    let mut r: Basic = powdenest_polar(&r)?;
-    if let Some((stand_in, value)) = &entire_basis {
-        r = subs(&r, stand_in, value)?;
+    let result: Basic = match result {
+        Some(result) => result,
+        None => finished(&r)?,
+    };
+    if !super::multisection::has_hyper(&result) {
+        return Ok(result);
     }
-    replace_hyper_special(&r)
+    // not SymPy's: parameters in complete sets x, x + 1/k, ..., as the mean of a simpler function at the k-th roots
+    // (multisection.rs; SymPy left hyper((), (1/3, 2/3), z) and hyper((a, a + 1/3, a + 2/3), (1/3, 2/3), z))
+    if let Some(closed) = super::multisection::multisection_expansion(&func_, &z0)? {
+        let m: Basic = apply_operators(&closed, &reduced_ops, &d)?;
+        let m: Basic = apply_operators(&m2(&m, premult)?, ops0, &d)?;
+        return a2(&finished(&subs(&m, &z0, &z)?)?, &p);
+    }
+    if ops0.is_empty() {
+        // not SymPy's: the summation theorems at special arguments and their contiguous versions (Dixon, Watson,
+        // Whipple, Kummer's 2F1(a, b; 2 + a - b; -1), ...; hypersum.rs), where the tables leave the function itself
+        if let Some(special) = super::hypersum::special_value(&original.ap, &original.bq, &z)? {
+            return m2(&subs(premult, &z0, &z)?, &special);
+        }
+    }
+    Ok(result)
 }
 
 /// The shifts taking the G-function `fro` to `to` (`devise_plan_meijer`).
@@ -2128,7 +2161,14 @@ fn do_slater(
     let g: GFunction = GFunction::new(an, bm, ap, bq)?;
     let [_, pbm, pap, _] = g.compute_buckets()?;
     if !can_do(&pbm, &pap) {
-        return Ok((int(0), Condition::Decided(false)));
+        // not SymPy's: G^{2,2}_{2,2} and G^{2,0}_{2,2} with coincident poles as one Gauss function of 1 - z
+        // (meijerlog.rs; SymPy leaves meijerg(((0, 0), ()), ((0, 0), ()), z), which is log(z)/(z - 1))
+        let Some(closed) = super::meijerlog::second_kind_2f1(an, ap, bm, bq, z)? else {
+            return Ok((int(0), Condition::Decided(false)));
+        };
+        let closed: Basic = apply_operators(&closed, ops, &|e: &Basic| m2(z, &diff(e, z)?))?;
+        let inside: Basic = crate::core::relational::lt(&crate::functions::elementary::complexes::abs_(z)?, &int(1))?;
+        return Ok((closed, Condition::of(inside)));
     }
     let mut cond: Condition = Condition::Decided(an.len() + ap.len() < bm.len() + bq.len());
     if an.len() + ap.len() == bm.len() + bq.len() {
@@ -2728,12 +2768,37 @@ pub fn hyperexpand(f: &Basic, allow_hyper: bool, rewrite: Rewrite, place: Option
         }
         crate::functions::special::hyper::meijerg(&an, &aother, &bm, &bother, z)
     };
-    let e: Basic = crate::core::function::replace_where(f, &|n| matches!(n.head(), Head::Hyper), &|n| {
-        with_opaque_parameters(&expand_hyper, &n.args()[0], &n.args()[1], &n.args()[2])
-    })?;
-    crate::core::function::replace_where(&e, &|n| matches!(n.head(), Head::MeijerG), &|n| {
-        with_opaque_parameters(&expand_meijer, &n.args()[0], &n.args()[1], &n.args()[2])
-    })
+    // The planner signals that no chain of shift operators reaches a function
+    // with ValueError ('Non-suitable parameters.', 'not reachable', an index
+    // that cancels) or NotImplementedError ('Could not devise plan'): the
+    // function then stays as it is.  SymPy lets them escape, so that
+    // Sum(k*Sum(j*j!/((j + 1)!)**2, (j, 0, k - 1))/(k + 1), (k, 0, 0)).doit()
+    // raised through hyper((1, d + 1, d + 1), (d, d + 2, d + 2), 1) with d
+    // a Dummy known to be zero (a lower parameter 0: no such function).
+    let refused = |e: &PolyError| crate::core::series::caught(e, true, true, false, false);
+    let e: Basic =
+        crate::core::function::replace_where(
+            f,
+            &|n| matches!(n.head(), Head::Hyper),
+            &|n| match with_opaque_parameters(&expand_hyper, &n.args()[0], &n.args()[1], &n.args()[2]) {
+                Err(err) if refused(&err) => {
+                    let (ap, bq, z) = hyper_parts(n);
+                    crate::functions::special::hyper::hyper(&ap, &bq, &z)
+                }
+                other => other,
+            },
+        )?;
+    crate::core::function::replace_where(
+        &e,
+        &|n| matches!(n.head(), Head::MeijerG),
+        &|n| match with_opaque_parameters(&expand_meijer, &n.args()[0], &n.args()[1], &n.args()[2]) {
+            Err(err) if refused(&err) => {
+                let [an, aother, bm, bother] = crate::functions::special::hyper::meijerg_lists(n);
+                crate::functions::special::hyper::meijerg(an, aother, bm, bother, &n.args()[2])
+            }
+            other => other,
+        },
+    )
 }
 
 #[cfg(test)]

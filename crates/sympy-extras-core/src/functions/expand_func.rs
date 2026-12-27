@@ -927,6 +927,7 @@ fn rule_for(e: &Basic) -> Option<Rule> {
             F::Erfc | F::Erfi | F::Erf2 => to_erf_rule,
             F::Expint => expint_rule,
             F::AiryAi | F::AiryBi | F::AiryAiPrime | F::AiryBiPrime => airy_rule,
+            F::ParabolicCylinderD => crate::functions::special::rewrites_mb::pcfd_expand,
             _ => return None,
         },
         Head::GoldenRatio => golden_ratio_rule,

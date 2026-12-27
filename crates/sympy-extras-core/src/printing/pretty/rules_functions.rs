@@ -14,6 +14,7 @@ use super::rules::{exponent_picture, raised};
 use super::symbology::{greek_unicode, sub_char};
 use crate::core::basic::{Basic, Function, Head};
 use crate::error::PolyResult;
+use crate::functions::special::foxh::HPair;
 use crate::printing::framework::{Binding, ChildOptions, Position, PrintResult};
 
 type R = PolyResult<PrettyResult>;
@@ -50,6 +51,7 @@ pub fn function_rule(p: &PrettyPrinter, e: &Basic, ctx: &PrettyContext) -> PolyR
         Head::ExprCondPair => p.sequence(e.args(), ctx, "(", ")", ", ")?,
         Head::Hyper => hyper(p, e, ctx)?,
         Head::MeijerG => meijerg(p, e, ctx)?,
+        Head::FoxH => foxh(p, e, ctx)?,
         Head::Function(f) => defined(p, *f, e, ctx)?,
         _ => return Ok(None),
     }))
@@ -379,13 +381,52 @@ fn same_width(a: Picture, b: Picture) -> (Picture, Picture) {
 }
 
 fn meijerg(p: &PrettyPrinter, e: &Basic, ctx: &PrettyContext) -> R {
-    let [an, aother, bm, bother] = crate::functions::special::hyper::meijerg_lists(e);
-    let argument: Picture = p.operand(&e.args()[2], &ctx.delimited())?;
-    let argument: Picture = argument.with_baseline((argument.height() / 2) as i64).ltext(" ");
-    let mut cells: [[Picture; 2]; 2] = [
+    let lists: [&[Basic]; 4] = crate::functions::special::hyper::meijerg_lists(e);
+    let [an, aother, bm, bother] = lists;
+    let cells: [[Picture; 2]; 2] = [
         [vector(p, an, ctx)?, vector(p, aother, ctx)?],
         [vector(p, bm, ctx)?, vector(p, bother, ctx)?],
     ];
+    parameter_table(p, "G", cells, lists.map(|l| l.len()), &e.args()[2], ctx)
+}
+
+/// The pairs `(a, A)` of a list of a Fox H-function in a row (`_pair_vector`).
+fn pair_vector(p: &PrettyPrinter, pairs: &[HPair], ctx: &PrettyContext) -> PolyResult<Picture> {
+    if pairs.is_empty() {
+        return Ok(Picture::of(" "));
+    }
+    let mut row: Vec<Picture> = Vec::new();
+    for (a, scale) in pairs {
+        row.push(p.parens(&p.arguments(&[a.clone(), scale.clone()], ctx, ", ")?, "(", ")", false));
+    }
+    Ok(p.join(&row, ", "))
+}
+
+/// The Fox H-function laid out as the Meijer G-function, with the pairs `(a,
+/// A)` in place of the parameters (not in SymPy) (`_foxh`).
+fn foxh(p: &PrettyPrinter, e: &Basic, ctx: &PrettyContext) -> R {
+    let lists: [Vec<HPair>; 4] = crate::functions::special::foxh::foxh_lists(e);
+    let [an, aother, bm, bother] = &lists;
+    let cells: [[Picture; 2]; 2] = [
+        [pair_vector(p, an, ctx)?, pair_vector(p, aother, ctx)?],
+        [pair_vector(p, bm, ctx)?, pair_vector(p, bother, ctx)?],
+    ];
+    let counts: [usize; 4] = [an.len(), aother.len(), bm.len(), bother.len()];
+    parameter_table(p, "H", cells, counts, &e.args()[2], ctx)
+}
+
+/// The function `letter` of the four lists of parameters, `counts` their
+/// lengths (`an`, `aother`, `bm`, `bother`).
+fn parameter_table(
+    p: &PrettyPrinter,
+    letter: &str,
+    mut cells: [[Picture; 2]; 2],
+    counts: [usize; 4],
+    argument: &Basic,
+    ctx: &PrettyContext,
+) -> R {
+    let argument: Picture = p.operand(argument, &ctx.delimited())?;
+    let argument: Picture = argument.with_baseline((argument.height() / 2) as i64).ltext(" ");
     for i in 0..2 {
         let width: usize = cells[0][i].width().max(cells[1][i].width());
         for row in cells.iter_mut() {
@@ -405,9 +446,9 @@ fn meijerg(p: &PrettyPrinter, e: &Basic, ctx: &PrettyContext) -> R {
     let table: Picture = table.with_baseline((table.height() / 2) as i64).rtext(" ");
     let table: Picture = p.parens(&p.separated(&table, &argument, "", ""), "(", ")", false);
     let count = |n: usize| Picture::of(&n.to_string());
-    let (pp, pm) = same_width(count(an.len() + aother.len()), count(bm.len()));
-    let (pq, pn) = same_width(count(bm.len() + bother.len()), count(an.len()));
+    let (pp, pm) = same_width(count(counts[0] + counts[1]), count(counts[2]));
+    let (pq, pn) = same_width(count(counts[2] + counts[3]), count(counts[0]));
     let upper: Picture = Picture::beside(&[&pm, &Picture::of(", "), &pn]);
     let lower: Picture = Picture::beside(&[&pp, &Picture::of(", "), &pq]);
-    Ok(lettered(p, "G", &table, &upper, &lower))
+    Ok(lettered(p, letter, &table, &upper, &lower))
 }
