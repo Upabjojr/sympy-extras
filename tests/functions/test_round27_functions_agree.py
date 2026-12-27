@@ -130,8 +130,8 @@ def test_rewrites(case: tuple[str, tuple[Expr, ...]]) -> None:
     points: list[Expr] = [z, p]
     for point in points:
         e = FUNCTIONS[name](*parameters, point)
-        same(lambda: rust_rewrite(e, 'Hyper'), lambda: e.rewrite(Hyper), e)
-        same(lambda: rust_rewrite(e, 'MeijerG'), lambda: e.rewrite(MeijerG), e)
+        same(lambda: rust_rewrite(e, 'hyper'), lambda: e.rewrite(Hyper), e)
+        same(lambda: rust_rewrite(e, 'meijerg'), lambda: e.rewrite(MeijerG), e)
 
 
 @pytest.mark.parametrize('case', [c for c in CASES + WRIGHT if not any(e.free_symbols for e in c[1])], ids=str)
