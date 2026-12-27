@@ -1,11 +1,17 @@
 //! Port of `sympy_extras/integrals/meijerint.py`: integration by rewriting
 //! the integrand as Meijer G-functions. A function is written as a sum of
 //! terms `C x^s G(a x^b)` by a table of representations of the elementary
-//! and special functions, by the recursive Mellin transform (the theorem
+//! and special functions, by the functions' own rewrite rules to G-functions
+//! (checked numerically), by the recursive Mellin transform (the theorem
 //! for two G-functions, inverted) or by the Mellin transforms of the
 //! kernels of [`crate::integrals::mellin`]; the integrals are theorems on
 //! G-functions (the indefinite integral, the integral over `(0, oo)` of
 //! one or of the product of two, the inverse Laplace transform).
+//!
+//! The conditions are sufficient, not necessary; they are written in
+//! readable forms ([`readable`]), under what the symbols state:
+//! `Abs(arg(a)) < pi/2` as `re(a) > 0`, `b**2/a**2 < 1` as `a > b` for
+//! positive `a` and `b`.
 //!
 //! The G-functions are `MeijerG` nodes; the table entries are records
 //! whose computed terms and hints are enum cases. Python's binary
@@ -32,135 +38,135 @@ type R = PolyResult<Basic>;
 // ---------------------------------------------------------------------
 // expressions with Python's binary operators
 
-fn int(n: i64) -> Basic {
+pub(super) fn int(n: i64) -> Basic {
     Basic::int(n)
 }
-fn zero() -> Basic {
+pub(super) fn zero() -> Basic {
     Basic::zero()
 }
-fn one() -> Basic {
+pub(super) fn one() -> Basic {
     Basic::one()
 }
-fn half() -> Basic {
+pub(super) fn half() -> Basic {
     Basic::half()
 }
-fn rational(p: i64, q: i64) -> Basic {
+pub(super) fn rational(p: i64, q: i64) -> Basic {
     Basic::from_rational(crate::numbers::rat(p, q))
 }
-fn pi() -> Basic {
+pub(super) fn pi() -> Basic {
     Basic::pi()
 }
-fn imag() -> Basic {
+pub(super) fn imag() -> Basic {
     Basic::atom(Head::ImaginaryUnit)
 }
-fn oo() -> Basic {
+pub(super) fn oo() -> Basic {
     Basic::atom(Head::Infinity)
 }
-fn neg_oo() -> Basic {
+pub(super) fn neg_oo() -> Basic {
     Basic::atom(Head::NegativeInfinity)
 }
-fn a2(a: &Basic, b: &Basic) -> R {
+pub(super) fn a2(a: &Basic, b: &Basic) -> R {
     crate::core::add::add(&[a.clone(), b.clone()])
 }
-fn s2(a: &Basic, b: &Basic) -> R {
+pub(super) fn s2(a: &Basic, b: &Basic) -> R {
     crate::core::add::sub(a, b)
 }
-fn m2(a: &Basic, b: &Basic) -> R {
+pub(super) fn m2(a: &Basic, b: &Basic) -> R {
     crate::core::mul::mul(&[a.clone(), b.clone()])
 }
-fn d2(a: &Basic, b: &Basic) -> R {
+pub(super) fn d2(a: &Basic, b: &Basic) -> R {
     crate::core::mul::div(a, b)
 }
-fn p2(a: &Basic, b: &Basic) -> R {
+pub(super) fn p2(a: &Basic, b: &Basic) -> R {
     crate::core::power::pow(a, b)
 }
-fn ng(a: &Basic) -> R {
+pub(super) fn ng(a: &Basic) -> R {
     crate::core::mul::neg(a)
 }
-fn add_n(v: &[Basic]) -> R {
+pub(super) fn add_n(v: &[Basic]) -> R {
     crate::core::add::add(v)
 }
-fn mul_n(v: &[Basic]) -> R {
+pub(super) fn mul_n(v: &[Basic]) -> R {
     crate::core::mul::mul(v)
 }
-fn sqrt(a: &Basic) -> R {
+pub(super) fn sqrt(a: &Basic) -> R {
     p2(a, &half())
 }
-fn apply(f: Function, args: &[Basic]) -> R {
+pub(super) fn apply(f: Function, args: &[Basic]) -> R {
     crate::functions::apply_function(f, args)
 }
-fn f1(f: Function, a: &Basic) -> R {
+pub(super) fn f1(f: Function, a: &Basic) -> R {
     apply(f, std::slice::from_ref(a))
 }
-fn gamma(a: &Basic) -> R {
+pub(super) fn gamma(a: &Basic) -> R {
     f1(Function::Gamma, a)
 }
-fn exp(a: &Basic) -> R {
+pub(super) fn exp(a: &Basic) -> R {
     crate::functions::elementary::exponential::exp(a)
 }
-fn log(a: &Basic) -> R {
+pub(super) fn log(a: &Basic) -> R {
     crate::functions::elementary::exponential::log(a)
 }
-fn sin(a: &Basic) -> R {
+pub(super) fn sin(a: &Basic) -> R {
     f1(Function::Sin, a)
 }
-fn cos(a: &Basic) -> R {
+pub(super) fn cos(a: &Basic) -> R {
     f1(Function::Cos, a)
 }
-fn re(a: &Basic) -> R {
+pub(super) fn re(a: &Basic) -> R {
     crate::functions::elementary::complexes::re(a)
 }
-fn im(a: &Basic) -> R {
+pub(super) fn im(a: &Basic) -> R {
     crate::functions::elementary::complexes::im(a)
 }
-fn abs_(a: &Basic) -> R {
+pub(super) fn abs_(a: &Basic) -> R {
     crate::functions::elementary::complexes::abs_(a)
 }
-fn sign(a: &Basic) -> R {
+pub(super) fn sign(a: &Basic) -> R {
     crate::functions::elementary::complexes::sign(a)
 }
-fn arg_(a: &Basic) -> R {
+pub(super) fn arg_(a: &Basic) -> R {
     crate::functions::elementary::argument::arg(a)
 }
-fn heaviside(a: &Basic) -> R {
+pub(super) fn heaviside(a: &Basic) -> R {
     crate::functions::special::delta_functions::heaviside(a, None)
 }
-fn exp_polar(a: &Basic) -> R {
+pub(super) fn exp_polar(a: &Basic) -> R {
     crate::functions::elementary::polar::exp_polar(a)
 }
-fn polar_lift(a: &Basic) -> R {
+pub(super) fn polar_lift(a: &Basic) -> R {
     crate::functions::elementary::polar::polar_lift(a)
 }
-fn unbranched_argument(a: &Basic) -> R {
+pub(super) fn unbranched_argument(a: &Basic) -> R {
     crate::functions::elementary::polar::unbranched_argument(a)
 }
-fn unpolarify(e: &Basic, exponents_only: bool) -> R {
+pub(super) fn unpolarify(e: &Basic, exponents_only: bool) -> R {
     crate::functions::elementary::polar::unpolarify(e, exponents_only)
 }
 /// `polarify(e, subs=False, lift)[0]`.
-fn polarify(e: &Basic, lift: bool) -> R {
+pub(super) fn polarify(e: &Basic, lift: bool) -> R {
     Ok(crate::functions::elementary::polar::polarify(e, false, lift)?.0)
 }
-fn subs(e: &Basic, old: &Basic, new: &Basic) -> R {
+pub(super) fn subs(e: &Basic, old: &Basic, new: &Basic) -> R {
     crate::core::subs::subs(e, old, new)
 }
-fn subs_map(e: &Basic, pairs: &[(Basic, Basic)]) -> R {
+pub(super) fn subs_map(e: &Basic, pairs: &[(Basic, Basic)]) -> R {
     crate::core::subs::subs_mapping(e, pairs)
 }
-fn xreplace(e: &Basic, rule: &[(Basic, Basic)]) -> R {
+pub(super) fn xreplace(e: &Basic, rule: &[(Basic, Basic)]) -> R {
     if rule.is_empty() {
         return Ok(e.clone());
     }
     let map: HashMap<Basic, Basic> = rule.iter().cloned().collect();
-    crate::core::function::xreplace_evaluated(e, &map)
+    Ok(e.xreplace(&map))
 }
-fn expand(e: &Basic) -> R {
+pub(super) fn expand(e: &Basic) -> R {
     crate::core::function::expand_default(e)
 }
-fn expand_mul(e: &Basic) -> R {
+pub(super) fn expand_mul(e: &Basic) -> R {
     crate::core::function::expand_mul(e, true)
 }
-fn hints(power_base: bool, trig: bool) -> crate::core::function::Hints {
+pub(super) fn hints(power_base: bool, trig: bool) -> crate::core::function::Hints {
     crate::core::function::Hints {
         mul: false,
         multinomial: false,
@@ -173,141 +179,141 @@ fn hints(power_base: bool, trig: bool) -> crate::core::function::Hints {
         func: false,
     }
 }
-fn expand_power_base(e: &Basic) -> R {
+pub(super) fn expand_power_base(e: &Basic) -> R {
     crate::core::function::expand_with(e, true, hints(true, false))
 }
-fn expand_trig(e: &Basic) -> R {
+pub(super) fn expand_trig(e: &Basic) -> R {
     crate::core::function::expand_with(e, true, hints(false, true))
 }
-fn powsimp(e: &Basic) -> R {
+pub(super) fn powsimp(e: &Basic) -> R {
     crate::simplify::powsimp::powsimp_default(e)
 }
-fn powdenest_polar(e: &Basic) -> R {
+pub(super) fn powdenest_polar(e: &Basic) -> R {
     crate::simplify::powsimp::powdenest(e, false, true)
 }
-fn hyperexpand(e: &Basic) -> R {
+pub(super) fn hyperexpand(e: &Basic) -> R {
     crate::simplify::hyperexpand::hyperexpand(e, false, crate::simplify::hyperexpand::Rewrite::Default, None)
 }
-fn gammasimp(e: &Basic) -> R {
+pub(super) fn gammasimp(e: &Basic) -> R {
     crate::simplify::gammasimp::gammasimp(e)
 }
-fn cancel(e: &Basic) -> R {
+pub(super) fn cancel(e: &Basic) -> R {
     crate::polys::polytools::cancel(e, &[])
 }
-fn factor(e: &Basic) -> R {
+pub(super) fn factor(e: &Basic) -> R {
     crate::polys::polytools::factor(e, &[], false, true)
 }
-fn factor_terms(e: &Basic) -> R {
+pub(super) fn factor_terms(e: &Basic) -> R {
     crate::core::exprtools::factor_terms(e, false, false, false, true)
 }
-fn piecewise_fold(e: &Basic, evaluate: Option<bool>) -> R {
+pub(super) fn piecewise_fold(e: &Basic, evaluate: Option<bool>) -> R {
     crate::functions::elementary::piecewise::piecewise_fold(e, evaluate)
 }
-fn piecewise(pairs: &[(Basic, Basic)]) -> R {
+pub(super) fn piecewise(pairs: &[(Basic, Basic)]) -> R {
     crate::functions::elementary::piecewise::piecewise(pairs)
 }
-fn sort_key(e: &Basic) -> crate::core::sorting::SortKey {
+pub(super) fn sort_key(e: &Basic) -> crate::core::sorting::SortKey {
     crate::core::sorting::sort_key(e)
 }
-fn sorted(mut v: Vec<Basic>) -> Vec<Basic> {
+pub(super) fn sorted(mut v: Vec<Basic>) -> Vec<Basic> {
     v.sort_by_cached_key(sort_key);
     v
 }
-fn true_() -> Basic {
+pub(super) fn true_() -> Basic {
     crate::core::logic::true_()
 }
-fn false_() -> Basic {
+pub(super) fn false_() -> Basic {
     crate::core::logic::false_()
 }
-fn boolean(b: bool) -> Basic {
+pub(super) fn boolean(b: bool) -> Basic {
     crate::core::logic::boolean(b)
 }
-fn and_(v: &[Basic]) -> Basic {
+pub(super) fn and_(v: &[Basic]) -> Basic {
     crate::core::logic::and_(v)
 }
-fn or_(v: &[Basic]) -> Basic {
+pub(super) fn or_(v: &[Basic]) -> Basic {
     crate::core::logic::or_(v)
 }
-fn eq(a: &Basic, b: &Basic) -> R {
+pub(super) fn eq(a: &Basic, b: &Basic) -> R {
     crate::core::relational::eq(a, b)
 }
-fn ne(a: &Basic, b: &Basic) -> R {
+pub(super) fn ne(a: &Basic, b: &Basic) -> R {
     crate::core::relational::ne(a, b)
 }
-fn lt(a: &Basic, b: &Basic) -> R {
+pub(super) fn lt(a: &Basic, b: &Basic) -> R {
     crate::core::relational::lt(a, b)
 }
-fn le(a: &Basic, b: &Basic) -> R {
+pub(super) fn le(a: &Basic, b: &Basic) -> R {
     crate::core::relational::le(a, b)
 }
-fn gt(a: &Basic, b: &Basic) -> R {
+pub(super) fn gt(a: &Basic, b: &Basic) -> R {
     crate::core::relational::gt(a, b)
 }
-fn ge(a: &Basic, b: &Basic) -> R {
+pub(super) fn ge(a: &Basic, b: &Basic) -> R {
     crate::core::relational::ge(a, b)
 }
-fn is_true(b: &Basic) -> bool {
+pub(super) fn is_true(b: &Basic) -> bool {
     *b == true_()
 }
-fn is_false(b: &Basic) -> bool {
+pub(super) fn is_false(b: &Basic) -> bool {
     *b == false_()
 }
-fn yes(e: &Basic, p: Predicate) -> bool {
+pub(super) fn yes(e: &Basic, p: Predicate) -> bool {
     is(e, p) == Some(true)
 }
-fn func(e: &Basic) -> Option<Function> {
+pub(super) fn func(e: &Basic) -> Option<Function> {
     match e.head() {
         Head::Function(f) => Some(*f),
         _ => None,
     }
 }
-fn is_fn(e: &Basic, fs: &[Function]) -> bool {
+pub(super) fn is_fn(e: &Basic, fs: &[Function]) -> bool {
     matches!(func(e), Some(f) if fs.contains(&f))
 }
-fn is_meijerg(e: &Basic) -> bool {
+pub(super) fn is_meijerg(e: &Basic) -> bool {
     matches!(e.head(), Head::MeijerG)
 }
-fn is_rational(e: &Basic) -> bool {
+pub(super) fn is_rational(e: &Basic) -> bool {
     e.as_rational().is_some()
 }
-fn is_integer_node(e: &Basic) -> bool {
+pub(super) fn is_integer_node(e: &Basic) -> bool {
     e.as_rational().is_some_and(|q| q.is_int())
 }
-fn int_value(e: &Basic) -> Option<i64> {
+pub(super) fn int_value(e: &Basic) -> Option<i64> {
     e.as_rational()
         .filter(|q| q.is_int())
         .and_then(|q| i64::try_from(crate::numbers::numer(q)).ok())
 }
-fn rat_of(e: &Basic) -> Option<Rat> {
+pub(super) fn rat_of(e: &Basic) -> Option<Rat> {
     e.as_rational().cloned()
 }
-fn mul_args(e: &Basic) -> Vec<Basic> {
+pub(super) fn mul_args(e: &Basic) -> Vec<Basic> {
     if e.is_mul() {
         e.args().to_vec()
     } else {
         vec![e.clone()]
     }
 }
-fn add_args(e: &Basic) -> Vec<Basic> {
+pub(super) fn add_args(e: &Basic) -> Vec<Basic> {
     if e.is_add() {
         e.args().to_vec()
     } else {
         vec![e.clone()]
     }
 }
-fn has_any(e: &Basic, p: &dyn Fn(&Basic) -> bool) -> bool {
+pub(super) fn has_any(e: &Basic, p: &dyn Fn(&Basic) -> bool) -> bool {
     e.preorder().iter().any(p)
 }
-fn has_heads(e: &Basic, heads: &[Function]) -> bool {
+pub(super) fn has_heads(e: &Basic, heads: &[Function]) -> bool {
     has_any(e, &|n| is_fn(n, heads))
 }
-fn has_x(e: &Basic, x: &Basic) -> bool {
+pub(super) fn has_x(e: &Basic, x: &Basic) -> bool {
     e.has(x)
 }
-fn free_of(e: &Basic, x: &Basic) -> bool {
+pub(super) fn free_of(e: &Basic, x: &Basic) -> bool {
     !e.free_symbols().contains(x)
 }
-fn atoms_where(e: &Basic, p: &dyn Fn(&Basic) -> bool) -> Vec<Basic> {
+pub(super) fn atoms_where(e: &Basic, p: &dyn Fn(&Basic) -> bool) -> Vec<Basic> {
     let mut found: Vec<Basic> = Vec::new();
     for n in e.preorder() {
         if p(&n) && !found.contains(&n) {
@@ -316,17 +322,17 @@ fn atoms_where(e: &Basic, p: &dyn Fn(&Basic) -> bool) -> Vec<Basic> {
     }
     found
 }
-fn value_error(message: &str) -> PolyError {
+pub(super) fn value_error(message: &str) -> PolyError {
     PolyError::Value(message.to_string())
 }
-fn type_error(message: &str) -> PolyError {
+pub(super) fn type_error(message: &str) -> PolyError {
     PolyError::Type(message.to_string())
 }
-fn is_value_error(e: &PolyError) -> bool {
+pub(super) fn is_value_error(e: &PolyError) -> bool {
     matches!(e, PolyError::Value(_))
 }
 /// The classes of `polys.polyerrors` (`BasePolynomialError`).
-fn is_polynomial_error(e: &PolyError) -> bool {
+pub(super) fn is_polynomial_error(e: &PolyError) -> bool {
     matches!(e, PolyError::Polys(..) | PolyError::HeuristicGCDFailed(_))
 }
 const HYPERBOLIC: [Function; 6] = [
@@ -337,7 +343,7 @@ const HYPERBOLIC: [Function; 6] = [
     Function::Sech,
     Function::Csch,
 ];
-fn has_infinity(e: &Basic) -> bool {
+pub(super) fn has_infinity(e: &Basic) -> bool {
     has_any(e, &|n| {
         matches!(
             n.head(),
@@ -345,7 +351,7 @@ fn has_infinity(e: &Basic) -> bool {
         )
     })
 }
-fn has_nan_zoo(e: &Basic) -> bool {
+pub(super) fn has_nan_zoo(e: &Basic) -> bool {
     has_any(e, &|n| matches!(n.head(), Head::NaN | Head::ComplexInfinity))
 }
 
@@ -357,27 +363,27 @@ pub fn lists(g: &Basic) -> [Vec<Basic>; 4] {
     let [an, aother, bm, bother] = meijerg_lists(g);
     [an.to_vec(), aother.to_vec(), bm.to_vec(), bother.to_vec()]
 }
-fn g_an(g: &Basic) -> Vec<Basic> {
+pub(super) fn g_an(g: &Basic) -> Vec<Basic> {
     meijerg_lists(g)[0].to_vec()
 }
-fn g_aother(g: &Basic) -> Vec<Basic> {
+pub(super) fn g_aother(g: &Basic) -> Vec<Basic> {
     meijerg_lists(g)[1].to_vec()
 }
-fn g_bm(g: &Basic) -> Vec<Basic> {
+pub(super) fn g_bm(g: &Basic) -> Vec<Basic> {
     meijerg_lists(g)[2].to_vec()
 }
-fn g_bother(g: &Basic) -> Vec<Basic> {
+pub(super) fn g_bother(g: &Basic) -> Vec<Basic> {
     meijerg_lists(g)[3].to_vec()
 }
-fn g_ap(g: &Basic) -> Vec<Basic> {
+pub(super) fn g_ap(g: &Basic) -> Vec<Basic> {
     let l = meijerg_lists(g);
     l[0].iter().chain(l[1]).cloned().collect()
 }
-fn g_bq(g: &Basic) -> Vec<Basic> {
+pub(super) fn g_bq(g: &Basic) -> Vec<Basic> {
     let l = meijerg_lists(g);
     l[2].iter().chain(l[3]).cloned().collect()
 }
-fn g_argument(g: &Basic) -> Basic {
+pub(super) fn g_argument(g: &Basic) -> Basic {
     g.args()[2].clone()
 }
 
@@ -389,7 +395,7 @@ pub fn g_(an: &[Basic], aother: &[Basic], bm: &[Basic], bother: &[Basic], argume
 }
 
 /// `g` with the bindings substituted (`_subs_g`).
-fn subs_g(g: &Basic, rule: &[(Basic, Basic)]) -> R {
+pub(super) fn subs_g(g: &Basic, rule: &[(Basic, Basic)]) -> R {
     let mut new: Vec<Vec<Basic>> = Vec::new();
     for params in lists(g) {
         new.push(params.iter().map(|p| subs_map(p, rule)).collect::<PolyResult<_>>()?);
@@ -397,13 +403,13 @@ fn subs_g(g: &Basic, rule: &[(Basic, Basic)]) -> R {
     g_(&new[0], &new[1], &new[2], &new[3], &subs_map(&g_argument(g), rule)?)
 }
 
-fn replace_symbol(g: &Basic, old: &Basic, new: &Basic) -> R {
+pub(super) fn replace_symbol(g: &Basic, old: &Basic, new: &Basic) -> R {
     subs_g(g, &[(old.clone(), new.clone())])
 }
 
 /// `e.as_coeff_mul(x)`: the factors free of `x` multiplied, and those with
 /// `x` (`_coeff_mul`).
-fn coeff_mul(e: &Basic, x: &Basic) -> PolyResult<(Basic, Vec<Basic>)> {
+pub(super) fn coeff_mul(e: &Basic, x: &Basic) -> PolyResult<(Basic, Vec<Basic>)> {
     if e.is_mul() {
         let mut free: Vec<Basic> = Vec::new();
         let mut dependent: Vec<Basic> = Vec::new();
@@ -423,7 +429,7 @@ fn coeff_mul(e: &Basic, x: &Basic) -> PolyResult<(Basic, Vec<Basic>)> {
 }
 
 /// `e.as_coeff_add(x)` (`_coeff_add`).
-fn coeff_add(e: &Basic, x: &Basic) -> PolyResult<(Basic, Vec<Basic>)> {
+pub(super) fn coeff_add(e: &Basic, x: &Basic) -> PolyResult<(Basic, Vec<Basic>)> {
     let mut free: Basic = zero();
     let mut dependent: Vec<Basic> = Vec::new();
     for term in add_args(e) {
@@ -436,20 +442,20 @@ fn coeff_add(e: &Basic, x: &Basic) -> PolyResult<(Basic, Vec<Basic>)> {
     Ok((free, dependent))
 }
 
-fn node_count(e: &Basic) -> usize {
+pub(super) fn node_count(e: &Basic) -> usize {
     1 + e.args().iter().map(node_count).sum::<usize>()
 }
 
 /// Whether `res` has one of the nodes; for a `Piecewise` whether every
 /// piece has one (`_has`).
-fn has_where(res: &Basic, p: &dyn Fn(&Basic) -> bool) -> PolyResult<bool> {
+pub(super) fn has_where(res: &Basic, p: &dyn Fn(&Basic) -> bool) -> PolyResult<bool> {
     let res: Basic = piecewise_fold(res, Some(true))?;
     if matches!(res.head(), Head::Piecewise) {
         return Ok(res.args().iter().all(|pair| has_any(pair, p)));
     }
     Ok(has_any(&res, p))
 }
-fn is_hyper_or_g(n: &Basic) -> bool {
+pub(super) fn is_hyper_or_g(n: &Basic) -> bool {
     matches!(n.head(), Head::Hyper | Head::MeijerG)
 }
 
@@ -467,6 +473,19 @@ pub enum Terms {
     Log2,
     /// `log(t)**n`.
     Log3,
+    /// `polylog(n, t)` for a negative `t`: `Li_n(t) = -G^{1,n+1}_{n+1,n+1}(-t
+    /// | 1, ..., 1; 1, 0, ..., 0)` (on the cut `t > 1` the G-function is not
+    /// the principal value: no formula for a positive `t`) (`make_polylog`).
+    PolyLog,
+    /// `exp(-t)*L_m^alpha(t) = G^{1,1}_{1,2}(t | -m - alpha; 0, -alpha)/m!`
+    /// (`laguerre_terms`).
+    Laguerre(Basic),
+    /// `(1 - s)**a P_m^{(a, b)}(2 s - 1) = (-1)**m Gamma(m + a + 1)/m!
+    /// G^{1,1}_{2,2}(s | -m - b, m + a + 1; 0, -b)`, `s = t/2` in `(0, 1)`,
+    /// which is zero for `s > 1` (`jacobi_terms`).
+    Jacobi,
+    /// The same for the Legendre polynomials (`legendre_terms`).
+    Legendre,
 }
 
 /// Whether a table entry applies to the bindings of its wilds.
@@ -479,6 +498,14 @@ pub enum Hint {
     Negative,
     /// Not `p < 0`.
     NotNegative,
+    /// `heaviside(c - z)` is `heaviside(1 - t)`: `t = p*z**q` is 1 at `z = c`,
+    /// and grows (`step_at_one`).
+    StepAtOne,
+    /// The same with `t = 2` at `z = c` (`step_at_two`).
+    StepAtTwo,
+    /// `exp(e)` with `e = -t**power` (a wild `e`: the matcher of the core does
+    /// not match `exp(-t)*assoc_laguerre(n, a, t)` directly) (`exp_of_minus`).
+    ExpOfMinus(i64),
 }
 
 /// A formula of the table (`TableEntry`): `formula` (a pattern in the
@@ -499,20 +526,26 @@ pub struct TableSymbols {
     pub q: Basic,
     pub a: Basic,
     pub b: Basic,
+    pub c: Basic,
     pub n: Basic,
+    /// A degree of an orthogonal polynomial: an integer `>= 0`, a symbol so
+    /// declared included (`_nonnegative_integer`).
+    pub m: Basic,
+    /// An exponential's exponent, a function of `z`.
+    pub e: Basic,
 }
 
 pub type TableKey = Vec<String>;
 
-fn is_function_node(e: &Basic) -> bool {
+pub(super) fn is_function_node(e: &Basic) -> bool {
     matches!(
         e.head(),
-        Head::Function(_) | Head::Undefined(_) | Head::Hyper | Head::MeijerG | Head::Piecewise
+        Head::Function(_) | Head::Undefined(_) | Head::Hyper | Head::MeijerG | Head::FoxH | Head::Piecewise
     )
 }
 
 /// The sorted class names of the functions of `f` with `x` (`_mytype`).
-fn mytype(f: &Basic, x: &Basic) -> TableKey {
+pub(super) fn mytype(f: &Basic, x: &Basic) -> TableKey {
     if free_of(f, x) {
         return Vec::new();
     }
@@ -532,7 +565,13 @@ pub fn table_symbols() -> &'static TableSymbols {
         let wild = |name: &str| Wild::new(name, vec![z.clone()], vec![], &[]).0;
         let positive_integer: crate::core::symbol::WildProperty =
             Arc::new(|k: &Basic| k.as_rational().is_some_and(|q| q.is_int() && *q > Rat::from(Int::ZERO)));
+        let nonnegative_integer: crate::core::symbol::WildProperty = Arc::new(|k: &Basic| {
+            crate::core::expr::is_expr(k) && yes(k, Predicate::integer) && yes(k, Predicate::nonnegative)
+        });
         TableSymbols {
+            c: wild("c"),
+            m: Wild::new("m", vec![], vec![nonnegative_integer], &[]).0,
+            e: Wild::new("e", vec![], vec![], &[]).0,
             p: wild("p"),
             q: wild("q"),
             a: wild("a"),
@@ -554,7 +593,7 @@ pub fn lookup_table() -> PolyResult<&'static HashMap<TableKey, Vec<TableEntry>>>
     Ok(T.get_or_init(|| table))
 }
 
-fn constant(c: &Basic) -> PolyResult<Vec<(Basic, Basic)>> {
+pub(super) fn constant(c: &Basic) -> PolyResult<Vec<(Basic, Basic)>> {
     let z: &Basic = &table_symbols().z;
     Ok(vec![
         (c.clone(), g_(&[one()], &[], &[], &[zero()], z)?),
@@ -564,7 +603,7 @@ fn constant(c: &Basic) -> PolyResult<Vec<(Basic, Basic)>> {
 
 /// The formulae of the function -> G-function table
 /// (`_create_lookup_table`).
-fn create_lookup_table() -> PolyResult<HashMap<TableKey, Vec<TableEntry>>> {
+pub(super) fn create_lookup_table() -> PolyResult<HashMap<TableKey, Vec<TableEntry>>> {
     let w: &TableSymbols = table_symbols();
     let (z, p, q, a, b, n) = (&w.z, &w.p, &w.q, &w.a, &w.b, &w.n);
     let t: Basic = m2(p, &p2(z, q)?)?;
@@ -1021,28 +1060,446 @@ fn create_lookup_table() -> PolyResult<HashMap<TableKey, Vec<TableEntry>>> {
             t2_4,
             half(),
         ),
-        // complete elliptic integrals K(z) and E(z)
-        (
-            f1(Function::EllipticK, &t)?,
-            [vec![half(), half()], vec![], vec![zero()], vec![zero()]],
-            ng(&t)?,
-            half(),
-        ),
-        (
-            f1(Function::EllipticE, &t)?,
-            [vec![half(), m2(&int(3), &half())?], vec![], vec![zero()], vec![zero()]],
-            ng(&t)?,
-            d2(&rational(-1, 2), &int(2))?,
-        ),
     ];
     for (formula, l, arg, fac) in rows {
         add(&mut table, &mut push, formula, l, &arg, fac, true_(), Hint::Always)?;
     }
+    // Complete elliptic integrals K(z) and E(z); for a negative t (not in
+    // SymPy) the argument -t of the G-function is written positive, as for
+    // Ei above: -polar_lift(p)*z**q was a G-function of an argument of
+    // polar angle 2*pi, which no theorem took (elliptic_k(-x)*exp(-x))
+    let turned: Basic = m2(&t, &exp_polar(&m2(&ng(&imag())?, &pi())?)?)?;
+    let e_fac: Basic = d2(&rational(-1, 2), &int(2))?;
+    let three_halves: Basic = m2(&int(3), &half())?;
+    for (arg, hint) in [(turned, Hint::Negative), (ng(&t)?, Hint::NotNegative)] {
+        add(
+            &mut table,
+            &mut push,
+            f1(Function::EllipticK, &t)?,
+            [vec![half(), half()], vec![], vec![zero()], vec![zero()]],
+            &arg,
+            half(),
+            true_(),
+            hint,
+        )?;
+        add(
+            &mut table,
+            &mut push,
+            f1(Function::EllipticE, &t)?,
+            [vec![half(), three_halves.clone()], vec![], vec![zero()], vec![zero()]],
+            &arg,
+            e_fac.clone(),
+            true_(),
+            hint,
+        )?;
+    }
+    add_more_entries(&mut table)?;
     Ok(table)
 }
 
+/// A formula filed under the types of the functions of `key` (of `formula`
+/// by default: a wild standing for a function of `z` hides its type)
+/// (`_add_terms`).
+fn add_terms(
+    table: &mut HashMap<TableKey, Vec<TableEntry>>,
+    formula: Basic,
+    terms: Terms,
+    cond: Basic,
+    hint: Hint,
+    key: Option<&Basic>,
+) {
+    let filed: TableKey = mytype(key.unwrap_or(&formula), &table_symbols().z);
+    table.entry(filed).or_default().push(TableEntry {
+        formula,
+        terms,
+        cond,
+        hint,
+    });
+}
+
+/// The formulas of the table beyond SymPy's (each checked against mpmath at
+/// real and complex points in the tests of the Python): the inverse
+/// trigonometric and hyperbolic functions, the Airy functions, the
+/// polylogarithms `Li_n(-t)`, the incomplete gamma functions, the spherical
+/// Bessel and Hankel functions, the classical orthogonal polynomials times
+/// their weights and the complementary complete elliptic integrals on `(0,
+/// 1)`. `t = p*z**q`; a formula holding on `Re t > 0` only carries the
+/// condition `|arg p| < pi/2` (the variable of the integrals is positive), one
+/// holding for a negative `t` only the hint that `p` is negative; the formulas
+/// with a step `heaviside(c - z)` hold when the step is at `t = 1` (`p*c**q =
+/// 1`, `q > 0`) (`_add_more_entries`).
+fn add_more_entries(table: &mut HashMap<TableKey, Vec<TableEntry>>) -> PolyResult<()> {
+    let w: &TableSymbols = table_symbols();
+    let (z, p, q, a, b, c, n, m, e) = (&w.z, &w.p, &w.q, &w.a, &w.b, &w.c, &w.n, &w.m, &w.e);
+    let t: Basic = m2(p, &p2(z, q)?)?;
+    let t2: Basic = p2(&t, &int(2))?;
+    let right_half_plane: Basic = lt(&abs_(&arg_(p)?)?, &d2(&pi(), &int(2))?)?;
+    let step_up: Basic = heaviside(&s2(z, c)?)?;
+    let step_down: Basic = heaviside(&s2(c, z)?)?;
+    let (o, zr, h) = (one(), zero(), half());
+    let sqrt_pi_2: Basic = d2(&sqrt(&pi())?, &int(2))?;
+    // _add_entry: fac * G(arg)
+    let entry = |table: &mut HashMap<TableKey, Vec<TableEntry>>,
+                 formula: Basic,
+                 lists: [&[Basic]; 4],
+                 arg: &Basic,
+                 fac: Basic,
+                 cond: Basic,
+                 hint: Hint,
+                 key: Option<&Basic>|
+     -> PolyResult<()> {
+        let g: Basic = g_(lists[0], lists[1], lists[2], lists[3], arg)?;
+        add_terms(table, formula, Terms::Fixed(vec![(fac, g)]), cond, hint, key);
+        Ok(())
+    };
+
+    // [P], 8.4.6 (the Mellin transform -pi/(2 s cos(pi s/2)) of arctan,
+    // -1 < Re s < 0, [Erdelyi] 6.5 (21)): arctan and arccot on Re t > 0,
+    // where t**2 is on the principal sheet (atan(-t) = -atan(t) is
+    // evaluated before)
+    entry(
+        table,
+        f1(Function::Atan, &t)?,
+        [
+            &[h.clone(), o.clone()],
+            &[],
+            std::slice::from_ref(&h),
+            std::slice::from_ref(&zr),
+        ],
+        &t2,
+        h.clone(),
+        right_half_plane.clone(),
+        Hint::Always,
+        None,
+    )?;
+    entry(
+        table,
+        f1(Function::Acot, &t)?,
+        [
+            std::slice::from_ref(&h),
+            std::slice::from_ref(&o),
+            &[h.clone(), zr.clone()],
+            &[],
+        ],
+        &t2,
+        h.clone(),
+        right_half_plane.clone(),
+        Hint::Always,
+        None,
+    )?;
+    // [P], 8.4.7: asinh t = t 2F1(1/2, 1/2; 3/2; -t**2), on Re t > 0
+    entry(
+        table,
+        f1(Function::Asinh, &t)?,
+        [
+            &[o.clone(), o.clone()],
+            &[],
+            std::slice::from_ref(&h),
+            std::slice::from_ref(&zr),
+        ],
+        &t2,
+        d2(&o, &m2(&int(2), &sqrt(&pi())?)?)?,
+        right_half_plane,
+        Hint::Always,
+        None,
+    )?;
+    // arccosh on (1, oo) (the Mellin transform -sqrt(pi) Gamma(-s/2)/(2 s Gamma((1 - s)/2)), Re s < 0)
+    entry(
+        table,
+        m2(&f1(Function::Acosh, &t)?, &step_up)?,
+        [&[o.clone(), o.clone()], &[], &[], &[zr.clone(), h.clone()]],
+        &t2,
+        sqrt_pi_2.clone(),
+        true_(),
+        Hint::StepAtOne,
+        None,
+    )?;
+    // arcsin and arccos on (0, 1): acos(t) = (sqrt(pi)/2) G^{2,0}_{2,2}(t**2 | 1, 1; 0, 1/2) there (the
+    // Mellin transform sqrt(pi) Gamma((s + 1)/2)/(2 s Gamma(s/2 + 1)), Re s > 0), asin = pi/2 - acos
+    let acos_g: Basic = g_(&[], &[o.clone(), o.clone()], &[zr.clone(), h.clone()], &[], &t2)?;
+    add_terms(
+        table,
+        m2(&f1(Function::Acos, &t)?, &step_down)?,
+        Terms::Fixed(vec![(sqrt_pi_2.clone(), acos_g.clone())]),
+        true_(),
+        Hint::StepAtOne,
+        None,
+    );
+    add_terms(
+        table,
+        m2(&f1(Function::Asin, &t)?, &step_down)?,
+        Terms::Fixed(vec![
+            (
+                d2(&pi(), &int(2))?,
+                g_(&[], std::slice::from_ref(&o), std::slice::from_ref(&zr), &[], &t)?,
+            ),
+            (d2(&ng(&sqrt(&pi())?)?, &int(2))?, acos_g),
+        ]),
+        true_(),
+        Hint::StepAtOne,
+        None,
+    );
+
+    // Airy functions (DLMF 9.6.1, 9.6.3, 9.6.6, 9.6.9: Ai(t) = sqrt(t/3) K_{1/3}(2 t**(3/2)/3)/pi, and
+    // [P] 8.4.23.1, 8.4.22.1 for K and I); entire, so the polar forms hold for every t
+    let third: Basic = rational(1, 3);
+    let two_thirds: Basic = rational(2, 3);
+    let cube: Basic = d2(&p2(&t, &int(3))?, &int(9))?;
+    let two_pi: Basic = m2(&int(2), &pi())?;
+    entry(
+        table,
+        f1(Function::AiryAi, &t)?,
+        [&[], &[], &[zr.clone(), third.clone()], &[]],
+        &cube,
+        d2(&p2(&int(3), &rational(-1, 6))?, &two_pi)?,
+        true_(),
+        Hint::Always,
+        None,
+    )?;
+    entry(
+        table,
+        f1(Function::AiryAiPrime, &t)?,
+        [&[], &[], &[zr.clone(), two_thirds.clone()], &[]],
+        &cube,
+        d2(&ng(&p2(&int(3), &rational(1, 6))?)?, &two_pi)?,
+        true_(),
+        Hint::Always,
+        None,
+    )?;
+    // Bi(t) = sqrt(t/3) (I_{-1/3} + I_{1/3})(2 t**(3/2)/3), Bi'(t) = t (I_{-2/3} + I_{2/3})(...)/sqrt(3)
+    for (function, power, order, half_order) in [
+        (Function::AiryBi, rational(-1, 6), third, rational(5, 6)),
+        (Function::AiryBiPrime, rational(1, 6), two_thirds, rational(7, 6)),
+    ] {
+        let factor_: Basic = m2(&p2(&int(3), &power)?, &pi())?;
+        add_terms(
+            table,
+            f1(function, &t)?,
+            Terms::Fixed(vec![
+                (
+                    factor_.clone(),
+                    g_(
+                        &[],
+                        std::slice::from_ref(&h),
+                        std::slice::from_ref(&zr),
+                        &[order.clone(), h.clone()],
+                        &cube,
+                    )?,
+                ),
+                (
+                    factor_,
+                    g_(
+                        &[],
+                        std::slice::from_ref(&half_order),
+                        &[order],
+                        &[zr.clone(), half_order.clone()],
+                        &cube,
+                    )?,
+                ),
+            ]),
+            true_(),
+            Hint::Always,
+            None,
+        );
+    }
+
+    // polylogarithms of a negative argument (the Mellin transform
+    // -Gamma(1 + s) Gamma(-s)**(n + 1)/Gamma(1 - s)**n of Li_n(-x), -1 < Re s < 0, [P] 8.4.17)
+    add_terms(
+        table,
+        apply(Function::PolyLog, &[n.clone(), t.clone()])?,
+        Terms::PolyLog,
+        true_(),
+        Hint::Negative,
+        None,
+    );
+
+    // incomplete gamma functions ([P] 8.4.16.1, 8.4.16.2; DLMF 8.6.2 for the Mellin transforms),
+    // polar in t: Gamma(a, t) = G^{2,0}_{1,2}(t | 1; a, 0), gamma(a, t) = G^{1,1}_{1,2}(t | 1; a, 0)
+    entry(
+        table,
+        apply(Function::UpperGamma, &[a.clone(), t.clone()])?,
+        [&[], std::slice::from_ref(&o), &[a.clone(), zr.clone()], &[]],
+        &t,
+        o.clone(),
+        true_(),
+        Hint::Always,
+        None,
+    )?;
+    entry(
+        table,
+        apply(Function::LowerGamma, &[a.clone(), t.clone()])?,
+        [
+            std::slice::from_ref(&o),
+            &[],
+            std::slice::from_ref(a),
+            std::slice::from_ref(&zr),
+        ],
+        &t,
+        o.clone(),
+        true_(),
+        Hint::NotNonpositiveInteger,
+        None,
+    )?;
+
+    // spherical Bessel functions sqrt(pi/(2 t)) J_{a+1/2}(t) and sqrt(pi/(2 t)) Y_{a+1/2}(t) (DLMF 10.47.3,
+    // 10.47.4, [P] 8.4.19.1, 8.4.20.1); Hankel functions J +- I Y (DLMF 10.4.3)
+    let t2_4: Basic = d2(&t2, &int(4))?;
+    let nu: Basic = a2(a, &h)?;
+    let nu_2: Basic = d2(&nu, &int(2))?;
+    let mnu_2: Basic = d2(&ng(&nu)?, &int(2))?;
+    let nu1_2: Basic = d2(&ng(&a2(&nu, &o)?)?, &int(2))?;
+    let root: Basic = m2(
+        &m2(&sqrt(&d2(&pi(), &int(2))?)?, &p2(p, &rational(-1, 2))?)?,
+        &p2(z, &d2(&ng(q)?, &int(2))?)?,
+    )?;
+    entry(
+        table,
+        apply(Function::SphericalJ, &[a.clone(), t.clone()])?,
+        [&[], &[], std::slice::from_ref(&nu_2), std::slice::from_ref(&mnu_2)],
+        &t2_4,
+        root.clone(),
+        true_(),
+        Hint::Always,
+        None,
+    )?;
+    entry(
+        table,
+        apply(Function::SphericalY, &[a.clone(), t.clone()])?,
+        [
+            &[],
+            std::slice::from_ref(&nu1_2),
+            &[nu_2, mnu_2],
+            std::slice::from_ref(&nu1_2),
+        ],
+        &t2_4,
+        root,
+        true_(),
+        Hint::Always,
+        None,
+    )?;
+    let a_2: Basic = d2(a, &int(2))?;
+    let ma_2: Basic = d2(&ng(a)?, &int(2))?;
+    let ma1_2: Basic = d2(&ng(&a2(a, &o)?)?, &int(2))?;
+    for (sign_, hankel) in [(1, Function::Hankel1), (-1, Function::Hankel2)] {
+        add_terms(
+            table,
+            apply(hankel, &[a.clone(), t.clone()])?,
+            Terms::Fixed(vec![
+                (
+                    o.clone(),
+                    g_(&[], &[], std::slice::from_ref(&a_2), std::slice::from_ref(&ma_2), &t2_4)?,
+                ),
+                (
+                    m2(&int(sign_), &imag())?,
+                    g_(
+                        &[],
+                        std::slice::from_ref(&ma1_2),
+                        &[a_2.clone(), ma_2.clone()],
+                        std::slice::from_ref(&ma1_2),
+                        &t2_4,
+                    )?,
+                ),
+            ]),
+            true_(),
+            Hint::Always,
+            None,
+        );
+    }
+
+    // orthogonal polynomials of symbolic degree times their weights ([P] 8.4.33-8.4.36; the Mellin
+    // transforms by Rodrigues' formula, and the Pfaff-Saalschuetz sum DLMF 16.4.3 for Jacobi's); the
+    // degree unpolarified in the factors
+    let weight: Basic = exp(e)?;
+    let decay: Basic = exp(&ng(&t)?)?;
+    let associated: Basic = apply(Function::AssocLaguerre, &[m.clone(), a.clone(), t.clone()])?;
+    add_terms(
+        table,
+        m2(&weight, &associated)?,
+        Terms::Laguerre(a.clone()),
+        true_(),
+        Hint::ExpOfMinus(1),
+        Some(&m2(&decay, &associated)?),
+    );
+    let plain: Basic = apply(Function::Laguerre, &[m.clone(), t.clone()])?;
+    add_terms(
+        table,
+        m2(&weight, &plain)?,
+        Terms::Laguerre(zero()),
+        true_(),
+        Hint::ExpOfMinus(1),
+        Some(&m2(&decay, &plain)?),
+    );
+    // exp(-t**2) H_m(t) = 2**m G^{2,0}_{1,2}(t**2 | (1 - m)/2; 0, 1/2)
+    let hermite: Basic = apply(Function::Hermite, &[m.clone(), t.clone()])?;
+    entry(
+        table,
+        m2(&weight, &hermite)?,
+        [&[], &[d2(&s2(&o, m)?, &int(2))?], &[zr.clone(), h.clone()], &[]],
+        &t2,
+        p2(&int(2), m)?,
+        true_(),
+        Hint::ExpOfMinus(2),
+        Some(&m2(&decay, &hermite)?),
+    )?;
+
+    // on (0, 1), with s = t/2 (the matcher of the core binds p in t - 1, not in 2*t - 1); the terms are zero for
+    // s > 1 (the residues on the right vanish for an integer m)
+    let t_1: Basic = s2(&t, &o)?;
+    let jacobi: Basic = apply(Function::Jacobi, &[m.clone(), a.clone(), b.clone(), t_1.clone()])?;
+    add_terms(
+        table,
+        m2(&m2(&p2(&s2(&o, &d2(&t, &int(2))?)?, a)?, &jacobi)?, &step_down)?,
+        Terms::Jacobi,
+        true_(),
+        Hint::StepAtTwo,
+        None,
+    );
+    add_terms(
+        table,
+        m2(&apply(Function::Legendre, &[m.clone(), t_1])?, &step_down)?,
+        Terms::Legendre,
+        true_(),
+        Hint::StepAtTwo,
+        None,
+    );
+
+    // complementary complete elliptic integrals on (0, 1) (the Mellin transforms
+    // Gamma(s)**2/Gamma(s + 1/2)**2 and Gamma(s) Gamma(s + 1)/(Gamma(s + 1/2) Gamma(s + 3/2)) of
+    // 2F1(1/2, -+1/2; 1; 1 - t), by Gauss's sum; DLMF 19.5.1, 19.5.2, 15.4.20)
+    let complement: Basic = s2(&o, &t)?;
+    let pi_2: Basic = d2(&pi(), &int(2))?;
+    entry(
+        table,
+        m2(&f1(Function::EllipticK, &complement)?, &step_down)?,
+        [&[], &[h.clone(), h.clone()], &[zr.clone(), zr.clone()], &[]],
+        &t,
+        pi_2.clone(),
+        true_(),
+        Hint::StepAtOne,
+        None,
+    )?;
+    entry(
+        table,
+        m2(&f1(Function::EllipticE, &complement)?, &step_down)?,
+        [&[], &[h, rational(3, 2)], &[zr, o], &[]],
+        &t,
+        pi_2,
+        true_(),
+        Hint::StepAtOne,
+        None,
+    )?;
+    Ok(())
+}
+
+/// The value of the wild `w` for the bindings, without polar numbers
+/// (`_unpolarified`).
+fn unpolarified(sb: &[(Basic, Basic)], w: &Basic) -> R {
+    unpolarify(&subs_map(w, sb)?, false)
+}
+
 /// The terms of an entry for the bindings.
-fn entry_terms(entry: &TableEntry, subs: &[(Basic, Basic)]) -> PolyResult<Vec<(Basic, Basic)>> {
+pub(super) fn entry_terms(entry: &TableEntry, subs: &[(Basic, Basic)]) -> PolyResult<Vec<(Basic, Basic)>> {
     let w: &TableSymbols = table_symbols();
     let t: Basic = m2(&w.p, &p2(&w.z, &w.q)?)?;
     let order = || -> PolyResult<i64> {
@@ -1073,10 +1530,61 @@ fn entry_terms(entry: &TableEntry, subs: &[(Basic, Basic)]) -> PolyResult<Vec<(B
             let n: i64 = order()?;
             vec![log1(n)?, log2(order()?)?]
         }
+        Terms::PolyLog => {
+            let found: Option<&Basic> = subs.iter().find(|(k, _)| *k == w.n).map(|(_, v)| v);
+            let Some(n) = found.and_then(int_value) else {
+                return Err(type_error("the order of the polylogarithm must be an integer"));
+            };
+            let turned: Basic = m2(&t, &exp_polar(&m2(&ng(&imag())?, &pi())?)?)?;
+            vec![(
+                int(-1),
+                g_(
+                    &vec![one(); (n + 1) as usize],
+                    &[],
+                    &[one()],
+                    &vec![zero(); n as usize],
+                    &turned,
+                )?,
+            )]
+        }
+        Terms::Laguerre(alpha) => {
+            let degree: Basic = unpolarified(subs, &w.m)?;
+            vec![(
+                d2(&one(), &f1(Function::Factorial, &degree)?)?,
+                g_(&[s2(&ng(&w.m)?, alpha)?], &[], &[zero()], &[ng(alpha)?], &t)?,
+            )]
+        }
+        Terms::Jacobi => {
+            let (n, a) = (unpolarified(subs, &w.m)?, unpolarified(subs, &w.a)?);
+            let constant: Basic = d2(
+                &m2(&p2(&int(-1), &n)?, &gamma(&a2(&a2(&n, &a)?, &one())?)?)?,
+                &f1(Function::Factorial, &n)?,
+            )?;
+            vec![(
+                constant,
+                g_(
+                    &[s2(&ng(&w.m)?, &w.b)?],
+                    &[a2(&a2(&w.m, &w.a)?, &one())?],
+                    &[zero()],
+                    &[ng(&w.b)?],
+                    &d2(&t, &int(2))?,
+                )?,
+            )]
+        }
+        Terms::Legendre => vec![(
+            p2(&int(-1), &unpolarified(subs, &w.m)?)?,
+            g_(
+                &[ng(&w.m)?],
+                &[a2(&w.m, &one())?],
+                &[zero()],
+                &[zero()],
+                &d2(&t, &int(2))?,
+            )?,
+        )],
     })
 }
 
-fn entry_hint(entry: &TableEntry, subs: &[(Basic, Basic)]) -> PolyResult<bool> {
+pub(super) fn entry_hint(entry: &TableEntry, subs: &[(Basic, Basic)]) -> PolyResult<bool> {
     match entry.hint {
         Hint::Always => Ok(true),
         Hint::NotNonpositiveInteger => {
@@ -1088,6 +1596,24 @@ fn entry_hint(entry: &TableEntry, subs: &[(Basic, Basic)]) -> PolyResult<bool> {
             let value: Basic = unpolarify(&subs_map(&table_symbols().p, subs)?, false)?;
             Ok(yes(&value, Predicate::extended_negative) == (entry.hint == Hint::Negative))
         }
+        Hint::StepAtOne | Hint::StepAtTwo => {
+            let w: &TableSymbols = table_symbols();
+            let (p, q, c) = (
+                unpolarified(subs, &w.p)?,
+                unpolarified(subs, &w.q)?,
+                unpolarified(subs, &w.c)?,
+            );
+            let at: Basic = int(if entry.hint == Hint::StepAtOne { 1 } else { 2 });
+            Ok(yes(&q, Predicate::positive)
+                && yes(&c, Predicate::positive)
+                && yes(&s2(&m2(&p, &p2(&c, &q)?)?, &at)?, Predicate::zero))
+        }
+        Hint::ExpOfMinus(power) => {
+            let w: &TableSymbols = table_symbols();
+            let e: Basic = unpolarified(subs, &w.e)?;
+            let t: Basic = unpolarified(subs, &m2(&w.p, &p2(&w.z, &w.q)?)?)?;
+            Ok(expand(&a2(&e, &p2(&t, &int(power))?)?)? == zero())
+        }
     }
 }
 
@@ -1098,7 +1624,7 @@ fn entry_hint(entry: &TableEntry, subs: &[(Basic, Basic)]) -> PolyResult<bool> {
 /// (`_CoeffExpValueError`).
 const COEFF_EXP_ERROR: &str = "expr not of form a*x**b";
 
-fn is_coeff_exp_error(e: &PolyError) -> bool {
+pub(super) fn is_coeff_exp_error(e: &PolyError) -> bool {
     matches!(e, PolyError::Value(m) if m.starts_with(COEFF_EXP_ERROR))
 }
 
@@ -1126,7 +1652,7 @@ pub fn get_coeff_exp(expr: &Basic, x: &Basic) -> PolyResult<(Basic, Basic)> {
 }
 
 /// The exponents of `x` in `expr` (`_exponents`).
-fn exponents(expr: &Basic, x: &Basic) -> Vec<Basic> {
+pub(super) fn exponents(expr: &Basic, x: &Basic) -> Vec<Basic> {
     fn walk(e: &Basic, x: &Basic, res: &mut Vec<Basic>) {
         if e == x {
             if !res.contains(&Basic::one()) {
@@ -1151,7 +1677,7 @@ fn exponents(expr: &Basic, x: &Basic) -> Vec<Basic> {
 }
 
 /// The types of the functions of `expr` with `x` (`_functions`).
-fn functions(expr: &Basic, x: &Basic) -> HashSet<String> {
+pub(super) fn functions(expr: &Basic, x: &Basic) -> HashSet<String> {
     expr.preorder()
         .iter()
         .filter(|e| is_function_node(e) && !free_of(e, x))
@@ -1197,7 +1723,7 @@ pub fn find_splitting_points(expr: &Basic, x: &Basic) -> PolyResult<Vec<Basic>> 
 
 /// Whether a node is not an `Expr` of the Python core (tuples and the
 /// pairs of a `Piecewise`).
-fn is_tuple_like(e: &Basic) -> bool {
+pub(super) fn is_tuple_like(e: &Basic) -> bool {
     matches!(e.head(), Head::Tuple | Head::ExprCondPair)
 }
 
@@ -1233,7 +1759,7 @@ pub fn split_mul(f: &Basic, x: &Basic) -> PolyResult<(Basic, Basic, Basic)> {
 }
 
 /// The factors of `f`, an integer power repeated (`_mul_args`).
-fn mul_args_repeated(f: &Basic) -> PolyResult<Vec<Basic>> {
+pub(super) fn mul_args_repeated(f: &Basic) -> PolyResult<Vec<Basic>> {
     let mut gs: Vec<Basic> = Vec::new();
     for g in mul_args(f) {
         if g.is_pow() && is_integer_node(&g.args()[1]) {
@@ -1258,7 +1784,7 @@ fn mul_args_repeated(f: &Basic) -> PolyResult<Vec<Basic>> {
 
 /// All the ways to write `f` as a product of two factors; `None` when it
 /// has fewer than two (`_mul_as_two_parts`).
-fn mul_as_two_parts(f: &Basic) -> PolyResult<Option<Vec<(Basic, Basic)>>> {
+pub(super) fn mul_as_two_parts(f: &Basic) -> PolyResult<Option<Vec<(Basic, Basic)>>> {
     let gs: Vec<Basic> = mul_args_repeated(f)?;
     if gs.len() < 2 {
         return Ok(None);
@@ -1287,7 +1813,7 @@ fn mul_as_two_parts(f: &Basic) -> PolyResult<Option<Vec<(Basic, Basic)>>> {
 }
 
 /// `itertools.combinations(items, k)`, in its order.
-fn combinations(items: &[usize], k: usize) -> Vec<Vec<usize>> {
+pub(super) fn combinations(items: &[usize], k: usize) -> Vec<Vec<usize>> {
     let mut out: Vec<Vec<usize>> = Vec::new();
     let n: usize = items.len();
     if k > n {
@@ -1312,7 +1838,7 @@ fn combinations(items: &[usize], k: usize) -> Vec<Vec<usize>> {
 
 /// `(C, h)` with `h` a G-function of argument `z**n` and `g = C*h`
 /// ([L], page 150, equation (5)) (`_inflate_g`).
-fn inflate_g(g: &Basic, n: i64) -> PolyResult<(Basic, Basic)> {
+pub(super) fn inflate_g(g: &Basic, n: i64) -> PolyResult<(Basic, Basic)> {
     let nn: Basic = int(n);
     let inflate = |params: &[Basic]| -> PolyResult<Vec<Basic>> {
         let mut out: Vec<Basic> = Vec::new();
@@ -1338,7 +1864,7 @@ fn inflate_g(g: &Basic, n: i64) -> PolyResult<(Basic, Basic)> {
 
 /// The G-function of the inverse argument ([L], section 5.2)
 /// (`_flip_g`).
-fn flip_g(g: &Basic) -> R {
+pub(super) fn flip_g(g: &Basic) -> R {
     let tr = |params: &[Basic]| -> PolyResult<Vec<Basic>> { params.iter().map(|a| s2(&one(), a)).collect() };
     g_(
         &tr(&g_bm(g))?,
@@ -1349,12 +1875,12 @@ fn flip_g(g: &Basic) -> R {
     )
 }
 
-fn dummies() -> &'static Mutex<HashMap<(String, String), Basic>> {
+pub(super) fn dummies() -> &'static Mutex<HashMap<(String, String), Basic>> {
     static D: OnceLock<Mutex<HashMap<(String, String), Basic>>> = OnceLock::new();
     D.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn new_dummy(name: &str, positive: bool) -> Basic {
+pub(super) fn new_dummy(name: &str, positive: bool) -> Basic {
     if positive {
         Dummy::new(name, &[(Predicate::positive, true)]).0
     } else {
@@ -1364,7 +1890,7 @@ fn new_dummy(name: &str, positive: bool) -> Basic {
 
 /// The dummy of `name` and `token` (the same one each time), a new one
 /// when it is in `expr` (`_dummy`).
-fn dummy(name: &str, token: &str, expr: &Basic, positive: bool) -> Basic {
+pub(super) fn dummy(name: &str, token: &str, expr: &Basic, positive: bool) -> Basic {
     let d: Basic = dummy_(name, token, positive);
     if expr.free_symbols().contains(&d) {
         return new_dummy(name, positive);
@@ -1372,7 +1898,7 @@ fn dummy(name: &str, token: &str, expr: &Basic, positive: bool) -> Basic {
     d
 }
 
-fn dummy_(name: &str, token: &str, positive: bool) -> Basic {
+pub(super) fn dummy_(name: &str, token: &str, positive: bool) -> Basic {
     let key: (String, String) = (
         name.to_string(),
         format!("{}{}", token, if positive { ":positive" } else { "" }),
@@ -1383,7 +1909,7 @@ fn dummy_(name: &str, token: &str, positive: bool) -> Basic {
 
 /// Whether `f`, written by G-functions on the positive reals, agrees with
 /// them almost everywhere (`_is_analytic`).
-fn is_analytic(f: &Basic, x: &Basic) -> bool {
+pub(super) fn is_analytic(f: &Basic, x: &Basic) -> bool {
     !atoms_where(f, &|n| is_fn(n, &[Function::Heaviside, Function::Abs]))
         .iter()
         .any(|e| !free_of(e, x))
@@ -1392,30 +1918,30 @@ fn is_analytic(f: &Basic, x: &Basic) -> bool {
 // ---------------------------------------------------------------------
 // the simplification of the conditions
 
-fn is_relational(e: &Basic) -> bool {
+pub(super) fn is_relational(e: &Basic) -> bool {
     matches!(e.head(), Head::Relational(_))
 }
-fn rel_op(e: &Basic) -> RelOp {
+pub(super) fn rel_op(e: &Basic) -> RelOp {
     match e.head() {
         Head::Relational(op) => *op,
         _ => unreachable!("a relation"),
     }
 }
 /// `And`, `Or`, `Not`, ... (`BooleanFunction`).
-fn is_boolean_function(e: &Basic) -> bool {
+pub(super) fn is_boolean_function(e: &Basic) -> bool {
     crate::core::logic::is_boolean(e)
         && !is_relational(e)
         && !matches!(e.head(), Head::BooleanTrue | Head::BooleanFalse)
 }
-fn rebuild(e: &Basic, args: Vec<Basic>) -> R {
+pub(super) fn rebuild(e: &Basic, args: Vec<Basic>) -> R {
     crate::core::function::rebuild_evaluated(e, args)
 }
-fn replace_relations(e: &Basic, f: &dyn Fn(&Basic) -> R) -> R {
+pub(super) fn replace_relations(e: &Basic, f: &dyn Fn(&Basic) -> R) -> R {
     crate::core::function::replace_where(e, &is_relational, f)
 }
 
 /// `-2*x + 1 < 0` as `x > 1/2` (`_canonical_coeff`).
-fn canonical_coeff(node: &Basic) -> R {
+pub(super) fn canonical_coeff(node: &Basic) -> R {
     if !is_relational(node) {
         return Ok(node.clone());
     }
@@ -1441,8 +1967,283 @@ fn canonical_coeff(node: &Basic) -> R {
     crate::core::relational::evaluate_relation(op, &lhs, &rhs)
 }
 
+/// The exponents of `e` when it is a product of rational powers of positive
+/// symbols (at least one), `None` otherwise (`_positive_monomial`).
+fn positive_monomial(e: &Basic) -> Option<Vec<(Basic, Rat)>> {
+    let mut exponents: Vec<(Basic, Rat)> = Vec::new();
+    for factor_ in mul_args(e) {
+        let (base, exponent): (Basic, Basic) = if factor_.is_pow() {
+            (factor_.args()[0].clone(), factor_.args()[1].clone())
+        } else {
+            (factor_, one())
+        };
+        if !base.is_symbol() || !yes(&base, Predicate::positive) {
+            return None;
+        }
+        let q: Rat = rat_of(&exponent)?;
+        match exponents.iter_mut().find(|(s, _)| *s == base) {
+            Some(entry) => entry.1 = &entry.1 + &q,
+            None => exponents.push((base, q)),
+        }
+    }
+    (!exponents.is_empty()).then_some(exponents)
+}
+
+/// A relation of the conditions in a readable form: the rational content of a
+/// sum divided out (`re(a)/2 + re(b)/2 > 0` as `re(a) + re(b) > 0`), a
+/// difference as a comparison (`re(a) - re(b) > 0` as `re(a) > re(b)`), and a
+/// monomial in positive symbols compared with a positive number by its lowest
+/// root, the negative powers multiplied out (`b**2/a**2 < 1` as `b < a`, which
+/// holds for `a, b > 0` only) (`_readable_relation`).
+fn readable_relation(node: &Basic) -> R {
+    use crate::core::relational::evaluate_relation;
+    if !is_relational(node) {
+        return Ok(node.clone());
+    }
+    let op: RelOp = rel_op(node);
+    let (mut lhs, mut rhs) = (node.args()[0].clone(), node.args()[1].clone());
+    let Some(bound) = rat_of(&rhs) else {
+        return Ok(node.clone());
+    };
+    if lhs.is_add() {
+        let (content, primitive) = crate::core::expr::primitive(&lhs)?;
+        if rat_of(&content).is_some_and(|c| c > Rat::ZERO && c != Rat::ONE) {
+            rhs = d2(&rhs, &content)?;
+            lhs = primitive;
+        }
+        if rhs == zero() && lhs.is_add() && lhs.args().len() == 2 {
+            let first: (Basic, Basic) = crate::core::expr::as_coeff_mul(&lhs.args()[0]);
+            let second: (Basic, Basic) = crate::core::expr::as_coeff_mul(&lhs.args()[1]);
+            if first.0 != zero() && first.0 == ng(&second.0)? {
+                let (bigger, smaller) = if yes(&first.0, Predicate::positive) {
+                    (first.1, second.1)
+                } else {
+                    (second.1, first.1)
+                };
+                return evaluate_relation(op, &bigger, &smaller);
+            }
+        }
+        return evaluate_relation(op, &lhs, &rhs);
+    }
+    let Some(exponents_) = positive_monomial(&lhs) else {
+        return Ok(node.clone());
+    };
+    if bound <= Rat::ZERO || (exponents_.len() == 1 && exponents_[0].1 == Rat::ONE) {
+        return Ok(node.clone());
+    }
+    let mut step: Rat = Rat::ZERO;
+    for (_, e) in &exponents_ {
+        step = gcd_fraction(&step, e);
+    }
+    if step == Rat::ZERO {
+        // (every exponent zero: never of an evaluated product)
+        return Ok(node.clone());
+    }
+    let mut above: Basic = one();
+    let mut below: Basic = one();
+    for (symbol, e) in &exponents_ {
+        let quotient: Rat = e / &step;
+        if *e > Rat::ZERO {
+            above = m2(&above, &p2(symbol, &Basic::from_rational(quotient))?)?;
+        } else if *e < Rat::ZERO {
+            below = m2(&below, &p2(symbol, &Basic::from_rational(-quotient))?)?;
+        }
+    }
+    let bound: Basic = p2(&rhs, &d2(&one(), &Basic::from_rational(step))?)?;
+    canonical_coeff(&evaluate_relation(op, &above, &m2(&bound, &below)?)?)
+}
+
+/// The greatest common divisor of two rationals (of their absolute values)
+/// (`_gcd_fraction`).
+fn gcd_fraction(a: &Rat, b: &Rat) -> Rat {
+    use crate::numbers::{denom, numer};
+    let positive = |i: Int| if i < Int::ZERO { -i } else { i };
+    let (an, ad, bn, bd) = (positive(numer(a)), denom(a), positive(numer(b)), denom(b));
+    let n: Int = gcd_i(&an * &bd, &bn * &ad);
+    if n == Int::ZERO {
+        return Rat::ZERO;
+    }
+    Rat::from(n) / Rat::from(ad * bd)
+}
+
+/// A bound of a relation `lhs > c` (or `<`): its value and whether it is
+/// strict (`_Bound`).
+type Bound = (Basic, bool);
+
+/// Whether the lower (`lower`) or upper bound `u` implies `v`
+/// (`_stronger_lower`, `_stronger_upper`).
+fn stronger(u: &Bound, v: &Bound, lower: bool) -> PolyResult<bool> {
+    if u.0 == v.0 {
+        return Ok(u.1 || !v.1);
+    }
+    Ok(is_true(&if lower { gt(&u.0, &v.0)? } else { lt(&u.0, &v.0)? }))
+}
+
+/// `(lhs, is_lower, bound)` of `lhs > c`, `lhs >= c`, `lhs < c` or `lhs <= c`
+/// with a real number `c` (`_bound_of`).
+fn bound_of(node: &Basic) -> Option<(Basic, bool, Bound)> {
+    if !is_relational(node) {
+        return None;
+    }
+    let op: RelOp = rel_op(node);
+    if !matches!(op, RelOp::Lt | RelOp::Le | RelOp::Gt | RelOp::Ge) {
+        return None;
+    }
+    let number = |e: &Basic| e.as_rational().is_some() || e.is_float();
+    let (lhs, rhs) = (&node.args()[0], &node.args()[1]);
+    if !number(rhs) || number(lhs) {
+        return None;
+    }
+    Some((
+        lhs.clone(),
+        matches!(op, RelOp::Gt | RelOp::Ge),
+        (rhs.clone(), matches!(op, RelOp::Gt | RelOp::Lt)),
+    ))
+}
+
+/// The bounds on the same expression merged: in a conjunction the strongest
+/// lower and upper bounds are kept (`re(s) > -2` and `re(s) > -1` as `re(s) >
+/// -1`; an empty interval is `false`), in a disjunction the weakest of each
+/// direction (`_merged_bounds`).
+fn merged_bounds(cond: &Basic) -> R {
+    if !matches!(cond.head(), Head::And | Head::Or) {
+        return Ok(cond.clone());
+    }
+    let conjunction: bool = matches!(cond.head(), Head::And);
+    let mut kept: Vec<((Basic, bool), Bound)> = Vec::new();
+    let mut others: Vec<Basic> = Vec::new();
+    for a in cond.args() {
+        let a: Basic = merged_bounds(a)?;
+        let Some((lhs, lower, bound)) = bound_of(&a) else {
+            others.push(a);
+            continue;
+        };
+        let key: (Basic, bool) = (lhs, lower);
+        let Some(entry) = kept.iter_mut().find(|(k, _)| *k == key) else {
+            kept.push((key, bound));
+            continue;
+        };
+        let is_stronger: bool = stronger(&bound, &entry.1, lower)?;
+        let is_weaker: bool = stronger(&entry.1, &bound, lower)?;
+        if (conjunction && is_stronger) || (!conjunction && is_weaker) {
+            entry.1 = bound;
+        } else if !(is_stronger || is_weaker) {
+            others.push(a);
+        }
+    }
+    for ((lhs, lower), (value, strict)) in &kept {
+        if conjunction && *lower {
+            if let Some((_, (top, top_strict))) = kept.iter().find(|((l, low), _)| l == lhs && !low) {
+                if is_true(&ge(value, top)?) && (value != top || *strict || *top_strict) {
+                    return Ok(false_());
+                }
+            }
+        }
+        let op: RelOp = match (*lower, *strict) {
+            (true, true) => RelOp::Gt,
+            (true, false) => RelOp::Ge,
+            (false, true) => RelOp::Lt,
+            (false, false) => RelOp::Le,
+        };
+        others.push(crate::core::relational::evaluate_relation(op, lhs, value)?);
+    }
+    Ok(if conjunction { and_(&others) } else { or_(&others) })
+}
+
+/// The last passes of [`condsimp`]: `Eq(arg(p), 0)` as `p > 0`
+/// ([`rel_touchup`]), the sectors of the principal argument as half planes
+/// ([`argument_relation`]), the relations in readable forms
+/// ([`readable_relation`]), the common conjuncts of a disjunction taken out
+/// ([`factored`]) and the bounds merged ([`merged_bounds`]) (`_readable`).
+fn readable(cond: &Basic) -> R {
+    let mut cond: Basic = replace_relations(cond, &rel_touchup)?;
+    cond = replace_relations(&cond, &argument_relation)?;
+    cond = replace_relations(&cond, &canonical_coeff)?;
+    cond = replace_relations(&cond, &readable_relation)?;
+    merged_bounds(&factored(&cond))
+}
+
+/// A sector of the principal argument of a number `p` which is not polar as a
+/// half plane: `Abs(arg(p)) < pi/2` as `re(p) > 0`, `Abs(arg(p)) <= pi/2` as
+/// `re(p) >= 0` and `p != 0`, `Eq(Abs(arg(p)), 0)` as `p > 0` and
+/// `Eq(Abs(arg(p)), pi/2)` as `Eq(re(p), 0)` and `p != 0` (`arg(0)` is not
+/// defined: the conditions exclude `p = 0`) (`_argument_relation`).
+fn argument_relation(node: &Basic) -> R {
+    let op: RelOp = match node.head() {
+        Head::Relational(op @ (RelOp::Lt | RelOp::Le | RelOp::Eq)) => *op,
+        _ => return Ok(node.clone()),
+    };
+    let (lhs, rhs) = (&node.args()[0], &node.args()[1]);
+    if !is_fn(lhs, &[Function::Abs]) || !is_fn(&lhs.args()[0], &[Function::Arg]) {
+        return Ok(node.clone());
+    }
+    let p: &Basic = &lhs.args()[0].args()[0];
+    if yes(p, Predicate::polar) || has_heads(p, &[Function::ExpPolar, Function::PolarLift]) {
+        return Ok(node.clone());
+    }
+    if *rhs == d2(&pi(), &int(2))? {
+        return match op {
+            RelOp::Lt => gt(&re(p)?, &zero()),
+            RelOp::Le => Ok(and_(&[ge(&re(p)?, &zero())?, ne(p, &zero())?])),
+            _ => Ok(and_(&[eq(&re(p)?, &zero())?, ne(p, &zero())?])),
+        };
+    }
+    if *rhs == zero() && op == RelOp::Eq {
+        return gt(p, &zero());
+    }
+    Ok(node.clone())
+}
+
+/// `cond` with the absorbed terms left out (`A | (A & B)` as `A`, `A & (A |
+/// B)` as `A`) and the conjuncts common to all the terms of a disjunction
+/// taken out (`(A & B) | (A & C)` as `A & (B | C)`) (`_factored`).
+fn factored(cond: &Basic) -> Basic {
+    if !matches!(cond.head(), Head::And | Head::Or) {
+        return cond.clone();
+    }
+    let conjunction: bool = matches!(cond.head(), Head::And);
+    let args: Vec<Basic> = cond.args().iter().map(factored).collect();
+    let is_dual = |a: &Basic| {
+        if conjunction {
+            matches!(a.head(), Head::Or)
+        } else {
+            matches!(a.head(), Head::And)
+        }
+    };
+    let kept: Vec<Basic> = args
+        .iter()
+        .enumerate()
+        .filter(|(i, a)| !(is_dual(a) && args.iter().enumerate().any(|(j, b)| j != *i && a.args().contains(b))))
+        .map(|(_, a)| a.clone())
+        .collect();
+    if conjunction {
+        return and_(&kept);
+    }
+    if kept.len() > 1 && kept.iter().all(|a| matches!(a.head(), Head::And)) {
+        let common: Vec<Basic> = kept[0]
+            .args()
+            .iter()
+            .filter(|c| kept[1..].iter().all(|a| a.args().contains(c)))
+            .cloned()
+            .collect();
+        if !common.is_empty() {
+            let rest: Vec<Basic> = kept
+                .iter()
+                .map(|a| {
+                    let left: Vec<Basic> = a.args().iter().filter(|c| !common.contains(c)).cloned().collect();
+                    and_(&left)
+                })
+                .collect();
+            let mut conjuncts_: Vec<Basic> = common;
+            conjuncts_.push(factored(&or_(&rest)));
+            return and_(&conjuncts_);
+        }
+    }
+    or_(&kept)
+}
+
 /// The rewriting rules of [`condsimp`], `(from, to)`.
-fn condsimp_rules() -> PolyResult<&'static Vec<(Basic, Basic)>> {
+pub(super) fn condsimp_rules() -> PolyResult<&'static Vec<(Basic, Basic)>> {
     static RULES: OnceLock<Vec<(Basic, Basic)>> = OnceLock::new();
     if let Some(r) = RULES.get() {
         return Ok(r);
@@ -1451,16 +2252,16 @@ fn condsimp_rules() -> PolyResult<&'static Vec<(Basic, Basic)>> {
     Ok(RULES.get_or_init(|| rules))
 }
 
-fn cond_wild_p() -> &'static Basic {
+pub(super) fn cond_wild_p() -> &'static Basic {
     static P: OnceLock<Basic> = OnceLock::new();
     P.get_or_init(|| Wild::new("p", vec![], vec![], &[]).0)
 }
-fn cond_wild_q() -> &'static Basic {
+pub(super) fn cond_wild_q() -> &'static Basic {
     static Q: OnceLock<Basic> = OnceLock::new();
     Q.get_or_init(|| Wild::new("q", vec![], vec![], &[]).0)
 }
 
-fn make_condsimp_rules() -> PolyResult<Vec<(Basic, Basic)>> {
+pub(super) fn make_condsimp_rules() -> PolyResult<Vec<(Basic, Basic)>> {
     use crate::core::relational::rel;
     let p: &Basic = cond_wild_p();
     let q: &Basic = cond_wild_q();
@@ -1578,7 +2379,7 @@ fn make_condsimp_rules() -> PolyResult<Vec<(Basic, Basic)>> {
 
 /// `Eq(arg(p)**q, 0)` (or of the unbranched argument) as `p > 0`
 /// (`_rel_touchup`).
-fn rel_touchup(node: &Basic) -> R {
+pub(super) fn rel_touchup(node: &Basic) -> R {
     if !matches!(node.head(), Head::Relational(RelOp::Eq)) || node.args()[1] != zero() {
         return Ok(node.clone());
     }
@@ -1614,7 +2415,7 @@ pub fn condsimp(cond: &Basic, first: bool) -> R {
         cond = replace_relations(&cond, &canonical_coeff)?;
     }
     if !is_boolean_function(&cond) {
-        return Ok(cond);
+        return if first { readable(&cond) } else { Ok(cond) };
     }
     let args: Vec<Basic> = cond
         .args()
@@ -1675,22 +2476,25 @@ pub fn condsimp(cond: &Basic, first: bool) -> R {
             break;
         }
     }
+    if first {
+        return readable(&cond);
+    }
     replace_relations(&cond, &rel_touchup)
 }
 
 /// The conditions evaluated again (`_eval_cond`).
-fn eval_cond(cond: &Basic) -> R {
+pub(super) fn eval_cond(cond: &Basic) -> R {
     condsimp(&crate::core::function::doit(cond)?, true)
 }
 
 /// `f` without polar numbers, the relations of its `Piecewise` in the
 /// canonical coefficient form (`_my_unpolarify`).
-fn my_unpolarify(f: &Basic) -> R {
+pub(super) fn my_unpolarify(f: &Basic) -> R {
     let e: Basic = crate::core::function::doit(&unpolarify(f, false)?)?;
     replace_relations(&e, &canonical_coeff)
 }
 
-fn my_unpolarify_cond(cond: &Basic) -> R {
+pub(super) fn my_unpolarify_cond(cond: &Basic) -> R {
     eval_cond(&unpolarify(cond, false)?)
 }
 
@@ -1700,7 +2504,7 @@ fn my_unpolarify_cond(cond: &Basic) -> R {
 /// `expr` brought nearer to its principal branch by removing superfluous
 /// factors (to the principal branch with `full_pb`)
 /// (`_my_principal_branch`).
-fn my_principal_branch(expr: &Basic, period: &Basic, full_pb: bool) -> R {
+pub(super) fn my_principal_branch(expr: &Basic, period: &Basic, full_pb: bool) -> R {
     let res: Basic = crate::functions::elementary::polar::principal_branch(expr, period)?;
     if full_pb {
         return Ok(res);
@@ -1710,13 +2514,13 @@ fn my_principal_branch(expr: &Basic, period: &Basic, full_pb: bool) -> R {
     })
 }
 
-fn shifted(params: &[Basic], by: &dyn Fn(&Basic) -> R) -> PolyResult<Vec<Basic>> {
+pub(super) fn shifted(params: &[Basic], by: &dyn Fn(&Basic) -> R) -> PolyResult<Vec<Basic>> {
     params.iter().map(by).collect()
 }
 
 /// The integral of `fac*po*g` over `(0, oo)` as that of `C*G`, `G` with
 /// argument `a*x` (`_rewrite_saxena_1`).
-fn rewrite_saxena_1(fac: &Basic, po: &Basic, g: &Basic, x: &Basic) -> PolyResult<(Basic, Basic)> {
+pub(super) fn rewrite_saxena_1(fac: &Basic, po: &Basic, g: &Basic, x: &Basic) -> PolyResult<(Basic, Basic)> {
     let (_, s) = get_coeff_exp(po, x)?;
     let (a, b) = get_coeff_exp(&g_argument(g), x)?;
     let a: Basic = my_principal_branch(&a, &meijerg_get_period(g)?, false)?;
@@ -1738,14 +2542,14 @@ fn rewrite_saxena_1(fac: &Basic, po: &Basic, g: &Basic, x: &Basic) -> PolyResult
     ))
 }
 
-fn abs_ua(e: &Basic) -> R {
+pub(super) fn abs_ua(e: &Basic) -> R {
     abs_(&unbranched_argument(e)?)
 }
 
 /// The condition under which the integral of `g` over `(0, oo)` exists
 /// ([L], section 5.6.1); with `helper` whether the integral over
 /// `(1, oo)` exists (`_check_antecedents_1`).
-fn check_antecedents_1(g: &Basic, x: &Basic, helper: bool) -> R {
+pub(super) fn check_antecedents_1(g: &Basic, x: &Basic, helper: bool) -> R {
     let delta: Basic = meijerg_delta(g)?;
     let (eta, _) = get_coeff_exp(&g_argument(g), x)?;
     let (m, n, p, q) = (g_bm(g).len(), g_an(g).len(), g_ap(g).len(), g_bq(g).len());
@@ -1865,7 +2669,7 @@ fn check_antecedents_1(g: &Basic, x: &Basic, helper: bool) -> R {
 
 /// The integral of `g` over `(0, oo)`, the conditions assumed
 /// (`_int0oo_1`).
-fn int0oo_1(g: &Basic, x: &Basic) -> R {
+pub(super) fn int0oo_1(g: &Basic, x: &Basic) -> R {
     let (eta, _) = get_coeff_exp(&g_argument(g), x)?;
     let mut res: Basic = d2(&one(), &eta)?;
     for b in g_bm(g) {
@@ -1883,7 +2687,7 @@ fn int0oo_1(g: &Basic, x: &Basic) -> R {
     gammasimp(&unpolarify(&res, false)?)
 }
 
-fn gcd_i128(a: i128, b: i128) -> i128 {
+pub(super) fn gcd_i128(a: i128, b: i128) -> i128 {
     if b == 0 {
         a.abs()
     } else {
@@ -1894,7 +2698,7 @@ fn gcd_i128(a: i128, b: i128) -> i128 {
 /// The integral of `fac*po*g1*g2` over `(0, oo)` as that of `C*f1*f2`
 /// with G-functions of arguments `c*x`; `None` when the exponents are not
 /// rational (`_rewrite_saxena`).
-fn rewrite_saxena(
+pub(super) fn rewrite_saxena(
     fac: &Basic,
     po: &Basic,
     g1: &Basic,
@@ -1962,17 +2766,135 @@ fn rewrite_saxena(
     Ok(Some((powdenest_polar(&fac)?, f1, f2)))
 }
 
-fn positive(e: &Basic) -> Basic {
+pub(super) fn positive(e: &Basic) -> Basic {
     boolean(yes(e, Predicate::positive))
 }
-fn negative(e: &Basic) -> Basic {
+pub(super) fn negative(e: &Basic) -> Basic {
     boolean(yes(e, Predicate::negative))
+}
+
+/// Whether `g` is a `G^{p,0}_{p,p}`, which vanishes for `|z| > 1` (no poles to
+/// the left of the contour: [L], section 5.2; `H(1 - z)`, `(1 - z)**a*H(1 -
+/// z)`) (`_left_supported`).
+fn left_supported(g: &Basic) -> bool {
+    let [an, aother, bm, bother] = meijerg_lists(g);
+    an.is_empty() && bother.is_empty() && bm.len() == aother.len() && !bm.is_empty()
+}
+
+/// Whether `g` is a `G^{0,p}_{p,p}`, which vanishes for `|z| < 1` (`H(z - 1)`,
+/// `(z - 1)**a*H(z - 1)`) (`_right_supported`).
+fn right_supported(g: &Basic) -> bool {
+    let [an, aother, bm, bother] = meijerg_lists(g);
+    bm.is_empty() && aother.is_empty() && an.len() == bother.len() && !an.is_empty()
+}
+
+/// The pair of G-functions of the same integral after the substitution `x ->
+/// 1/x`: `Integral(G_1(sigma*x)*G_2(omega*x), (x, 0, oo)) =
+/// sigma**(-2)*Integral(G_1'(x/sigma)*G_2'(x/omega), (x, 0, oo))`, the
+/// G-functions flipped ([L], section 5.2) and the factor `x**(-2)` of the
+/// Jacobian taken into the first one (its parameters lowered by 2)
+/// (`_inverted`).
+fn inverted(g1: &Basic, g2: &Basic, x: &Basic) -> PolyResult<(Basic, Basic)> {
+    let lowered = |c: &Basic| -> R { s2(c, &int(2)) };
+    let reciprocal: Basic = d2(&one(), x)?;
+    let f1_: Basic = replace_symbol(&flip_g(g1)?, x, &reciprocal)?;
+    let f1_: Basic = g_(
+        &shifted(&g_an(&f1_), &lowered)?,
+        &shifted(&g_aother(&f1_), &lowered)?,
+        &shifted(&g_bm(&f1_), &lowered)?,
+        &shifted(&g_bother(&f1_), &lowered)?,
+        &g_argument(&f1_),
+    )?;
+    Ok((f1_, replace_symbol(&flip_g(g2)?, x, &reciprocal)?))
+}
+
+/// A sufficient condition for the theorem of [`int0oo`] when `gl` is a
+/// `G^{u,0}_{u,u}(sigma*x)`, which vanishes for `x > 1/sigma` (`valid`: the
+/// parameters of both functions do not differ by positive integers, condition
+/// (1) of [P]).
+///
+/// The integral is over `(0, 1/sigma)` only, so nothing at infinity matters,
+/// and [P] (section 2.24.1) has no case for it when the other function `go`
+/// (of argument `omega*x`) is outside the sector of its Mellin–Barnes
+/// integral: `exp(x)`, `besseli(0, x)`, `sqrt(2 - x)` or `elliptic_k(x)` times
+/// `heaviside(1 - x)` were refused. The theorem holds for them: for `p < q`
+/// the residue series of `go` (the poles of its `b_j`, `j <= m`) converges for
+/// every `x`, uniformly on `[0, 1/sigma]`, and its integral term by term
+/// against the Mellin transform of `gl` is the residue series of the
+/// G-function of the result ([L], section 5.6, Slater's theorem); for `p = q`
+/// the series converges for `|omega*x| < 1`, so for `|omega| < sigma`, and up
+/// to `|omega| = sigma` by Abel's theorem when the product is integrable at `x
+/// = 1/sigma`: `gl` behaves there as `(1 - sigma*x)**(-rho)` and `go`, on the
+/// ray `|arg(omega)| = c^* pi` of its singular point, as a function regular
+/// there plus `(1 - omega*x)**(-mu)` times one (the exponents of its
+/// differential equation at the singular point are `0, 1, ..., p - 2` and
+/// `-mu`).
+///
+/// The conditions: `sigma > 0`, `Re(rho) < 1` (`gl` integrable at its end),
+/// `Re(1 + d_h + b_j) > 0` (condition (2) of [P]: the product integrable at
+/// 0), and `p < q, m >= 1`, or `p = q` and `|omega| < sigma` or (`|omega| =
+/// sigma`, `|arg(omega)| = c^* pi`, `Re(mu + rho) < 1`). For `p > q` (`go`
+/// only has an asymptotic expansion at 0) the cases 2 and 10 of [P] are
+/// complete. Sufficient, not necessary: an integral over a range where `go`
+/// has its singular point inside is left to the cases of [P]
+/// (`_truncated_conditions`).
+fn truncated_conditions(gl: &Basic, go: &Basic, x: &Basic, valid: &Basic) -> R {
+    let (sigma, _) = get_coeff_exp(&g_argument(gl), x)?;
+    let (omega, _) = get_coeff_exp(&g_argument(go), x)?;
+    let (m, n, p, q) = (g_bm(go).len(), g_an(go).len(), g_ap(go).len(), g_bq(go).len());
+    let rho: Basic = a2(&meijerg_nu(gl)?, &one())?;
+    let mu: Basic = a2(&a2(&meijerg_nu(go)?, &rational(p as i64 - q as i64, 2))?, &one())?;
+    if !yes(&sigma, Predicate::positive) || p > q || (p < q && m == 0) {
+        return Ok(false_());
+    }
+    let mut conds: Vec<Basic> = vec![valid.clone(), lt(&re(&rho)?, &one())?];
+    for d in g_bm(gl) {
+        for b in g_bm(go) {
+            conds.push(gt(&re(&a2(&a2(&one(), &d)?, &b)?)?, &zero())?);
+        }
+    }
+    if p == q {
+        let cstar: i64 = m as i64 + n as i64 - p as i64;
+        conds.push(or_(&[
+            lt(&abs_(&omega)?, &sigma)?,
+            and_(&[
+                eq(&abs_(&omega)?, &sigma)?,
+                eq(&abs_ua(&omega)?, &m2(&int(cstar), &pi())?)?,
+                lt(&re(&a2(&mu, &rho)?)?, &one())?,
+            ]),
+        ]));
+    }
+    Ok(and_(&conds))
+}
+
+/// The conditions of [`truncated_conditions`] for whichever of `g1` and `g2`
+/// vanishes on one side of a point: for `x > 1/sigma` directly, for `x <
+/// 1/sigma` after the substitution `x -> 1/x` ([`inverted`]), which turns a
+/// `G^{0,u}_{u,u}` into a `G^{u,0}_{u,u}` (`_truncation_cases`).
+fn truncation_cases(g1: &Basic, g2: &Basic, x: &Basic, valid: &Basic) -> R {
+    let mut conds: Vec<Basic> = Vec::new();
+    if left_supported(g1) {
+        conds.push(truncated_conditions(g1, g2, x, valid)?);
+    }
+    if left_supported(g2) {
+        conds.push(truncated_conditions(g2, g1, x, valid)?);
+    }
+    if right_supported(g1) || right_supported(g2) {
+        let (h1, h2) = inverted(g1, g2, x)?;
+        if left_supported(&h1) {
+            conds.push(truncated_conditions(&h1, &h2, x, valid)?);
+        }
+        if left_supported(&h2) {
+            conds.push(truncated_conditions(&h2, &h1, x, valid)?);
+        }
+    }
+    Ok(or_(&conds))
 }
 
 /// The condition under which the theorem for the integral of the product
 /// of two G-functions applies: the cases of [P], section 2.24.1, and four
 /// of [L] (`_check_antecedents`).
-fn check_antecedents(g1: &Basic, g2: &Basic, x: &Basic) -> R {
+pub(super) fn check_antecedents(g1: &Basic, g2: &Basic, x: &Basic) -> R {
     let (sigma, _) = get_coeff_exp(&g_argument(g1), x)?;
     let (omega, _) = get_coeff_exp(&g_argument(g2), x)?;
     let len = |v: Vec<Basic>| int(v.len() as i64);
@@ -2210,20 +3132,12 @@ fn check_antecedents(g1: &Basic, g2: &Basic, x: &Basic) -> R {
         c2.clone(),
         c3.clone(),
     ]));
-    // 5
-    conds.push(and_(&[
-        e0(&p, &q)?,
-        e0(&u, &v)?,
-        e0(&bstar, &z_)?,
-        e0(&cstar, &z_)?,
-        sig_pos.clone(),
-        om_pos.clone(),
-        lt(&re(&a2(&mu, &rho)?)?, &one())?,
-        ne(&omega, &sigma)?,
-        c1.clone(),
-        c2.clone(),
-        c3.clone(),
-    ]));
+    // case 5 of [P] (Re(mu + rho) < 1 for sigma != omega) is left out: it
+    // gave (1 - 2*x)**(-3/2)*(1 - x)**2 over (0, 1/2), which diverges, the
+    // value -1/(12*sqrt(pi)); its integrals are those of
+    // truncation_cases (the singular point of the one at the end of the
+    // range of the other, for sigma == omega)
+    conds.push(truncation_cases(g1, g2, x, &c1)?);
     let cs_ge0: Basic = ge(&cstar, &z_)?;
     let bs_ge0: Basic = ge(&bstar, &z_)?;
     // 6
@@ -2362,6 +3276,18 @@ fn check_antecedents(g1: &Basic, g2: &Basic, x: &Basic) -> R {
         c11.clone(),
         c13.clone(),
     ]));
+    // condition (14) of cases 16 and 17 is for phi = 0, where the phases of
+    // the oscillations at the end (infinity for 17) are of the same order
+    // and may cancel; for phi != 0 the integral converges when the
+    // oscillating terms do (condition 9 for 17, |phi| in it: the amplitude
+    // x**(alpha - 1 + (rho - 1/2)/(v - u) + (mu - 1/2)/(q - p)) against the
+    // faster phase), the algebraic terms of the one against the oscillating
+    // terms of the other (conditions 4 and 6) and the algebraic ones
+    // together (condition 3); as SymPy read it (14) required phi = 0, and
+    // cos(x**2)*besselj(0, x) over (0, oo) was refused. (REDUCE's tst14
+    // takes Re(mu + rho + v - u) < 1 for phi != 0, which depends on the
+    // factor the power of x is put in.)
+    let c14_16_17: Basic = or_(&[c14.clone(), ne(&phi, &z_)?]);
     // 16
     conds.push(and_(&[
         gt(&p, &q)?,
@@ -2376,7 +3302,7 @@ fn check_antecedents(g1: &Basic, g2: &Basic, x: &Basic) -> R {
         c8,
         c11.clone(),
         c13.clone(),
-        c14.clone(),
+        c14_16_17.clone(),
     ]));
     // 17
     conds.push(and_(&[
@@ -2387,12 +3313,12 @@ fn check_antecedents(g1: &Basic, g2: &Basic, x: &Basic) -> R {
         c1.clone(),
         c2.clone(),
         c3.clone(),
-        c4,
-        c6,
+        c4.clone(),
+        c6.clone(),
         c9,
         c11.clone(),
         c13.clone(),
-        c14.clone(),
+        c14_16_17.clone(),
     ]));
     let phi_pos = positive(&phi);
     let phi_neg = negative(&phi);
@@ -2461,7 +3387,15 @@ fn check_antecedents(g1: &Basic, g2: &Basic, x: &Basic) -> R {
         c12.clone(),
     ]));
 
-    // the cases of [Luke1969] not covered by Prudnikov's
+    // the cases of [Luke1969], not covered by Prudnikov's: the integral
+    // exists from 0 to a > 0, G1 decays exponentially at infinity and the
+    // Mellin transform of G2 exists (E1; E2 to E4 by symmetry). The other
+    // function may oscillate at the end where the first one does not
+    // decay (on the edge of its sector, p > q for G2 at 0 in E1): its
+    // oscillations against the powers of the first one there are
+    // conditions 5, 4, 7 and 6 of [P] (SymPy leaves them out, and gave
+    // x*exp(-3/(2*x))*besselj(1/3, x), which grows as x**(1/2)*cos(x), a
+    // value over (0, oo))
     let mt1_exists: Basic = check_antecedents_1(g1, x, true)?;
     let mt2_exists: Basic = check_antecedents_1(g2, x, true)?;
     conds.push(and_(&[
@@ -2473,6 +3407,7 @@ fn check_antecedents(g1: &Basic, g2: &Basic, x: &Basic) -> R {
         c1.clone(),
         c2.clone(),
         c3.clone(),
+        or_(&[le(&p, &q)?, c12.clone(), c5]),
     ]));
     conds.push(and_(&[
         mt2_exists,
@@ -2483,6 +3418,7 @@ fn check_antecedents(g1: &Basic, g2: &Basic, x: &Basic) -> R {
         c1.clone(),
         c2.clone(),
         c3.clone(),
+        or_(&[ge(&p, &q)?, c12.clone(), c4]),
     ]));
     conds.push(and_(&[
         mt1_exists.clone(),
@@ -2493,6 +3429,7 @@ fn check_antecedents(g1: &Basic, g2: &Basic, x: &Basic) -> R {
         c1.clone(),
         c2.clone(),
         c3.clone(),
+        or_(&[le(&u, &v)?, c10.clone(), c7]),
     ]));
     conds.push(and_(&[
         mt1_exists,
@@ -2503,6 +3440,7 @@ fn check_antecedents(g1: &Basic, g2: &Basic, x: &Basic) -> R {
         c1.clone(),
         c2.clone(),
         c3.clone(),
+        or_(&[ge(&u, &v)?, c10.clone(), c6]),
     ]));
 
     // a short cut when one of these holds: the rest are corner cases
@@ -2547,6 +3485,9 @@ fn check_antecedents(g1: &Basic, g2: &Basic, x: &Basic) -> R {
         c14.clone(),
         c15.clone(),
     ]));
+    // the upper bound (c* + 1)*pi of cases 26 and 27 (that of the symmetric
+    // cases 32 and 33) was missing, as in SymPy
+    let cs1: Basic = a2(&cstar, &one())?;
     // 26
     conds.push(and_(&[
         e0(&p, &s2(&q, &one())?)?,
@@ -2556,6 +3497,7 @@ fn check_antecedents(g1: &Basic, g2: &Basic, x: &Basic) -> R {
         bs_pos.clone(),
         cs_ge0.clone(),
         lt(&cstar_pi, &ua_omega)?,
+        lt_ua(&ua_omega, &cs1)?,
         c1.clone(),
         c2.clone(),
         c10.clone(),
@@ -2571,6 +3513,7 @@ fn check_antecedents(g1: &Basic, g2: &Basic, x: &Basic) -> R {
         bs_pos.clone(),
         cs_ge0.clone(),
         lt(&cstar_pi, &ua_omega)?,
+        lt_ua(&ua_omega, &cs1)?,
         c1.clone(),
         c3.clone(),
         c10.clone(),
@@ -2609,6 +3552,10 @@ fn check_antecedents(g1: &Basic, g2: &Basic, x: &Basic) -> R {
         c14.clone(),
         c15.clone(),
     ]));
+    // [P] has s + t > u (as in the symmetric case 24): with the bound on
+    // arg(sigma) this differs from SymPy's s + t > 0 for s + t = u only,
+    // whose values agree with quadrature (G^{1,0}_{1,2}, G^{2,0}_{2,3},
+    // G^{1,1}_{2,3} times exp(-x)*x**d at random parameters)
     // 30
     conds.push(and_(&[
         e0(&n, &z_)?,
@@ -2709,7 +3656,7 @@ fn check_antecedents(g1: &Basic, g2: &Basic, x: &Basic) -> R {
 
 /// The integral of `g1*g2` over `(0, oo)` as a G-function, the conditions
 /// assumed ([L], section 5.6.2, equation (1)) (`_int0oo`).
-fn int0oo(g1: &Basic, g2: &Basic, x: &Basic) -> R {
+pub(super) fn int0oo(g1: &Basic, g2: &Basic, x: &Basic) -> R {
     let (eta, _) = get_coeff_exp(&g_argument(g1), x)?;
     let (omega, _) = get_coeff_exp(&g_argument(g2), x)?;
     let negs = |params: Vec<Basic>| -> PolyResult<Vec<Basic>> { params.iter().map(ng).collect() };
@@ -2734,13 +3681,13 @@ pub type Rewriting = (Vec<GTerm>, Basic);
 
 /// Whether a caught error is one of Python's `except` classes and not a
 /// part which is not ported (which passes through).
-fn not_ported(e: &PolyError) -> bool {
+pub(super) fn not_ported(e: &PolyError) -> bool {
     matches!(e, PolyError::NotImplemented(m) if m.starts_with(crate::error::NOT_PORTED_PREFIX))
 }
 
 /// A binding with its numbers lifted to polar ones and its exponents
 /// unpolarified (`_polar_binding`).
-fn polar_binding(value: &Basic) -> R {
+pub(super) fn polar_binding(value: &Basic) -> R {
     if crate::core::logic::is_boolean(value) || is_tuple_like(value) {
         return Ok(value.clone());
     }
@@ -2748,12 +3695,12 @@ fn polar_binding(value: &Basic) -> R {
 }
 
 /// `f` as a sum of G-functions by the table (`_rewrite_table`).
-fn rewrite_table(f: &Basic, x: &Basic) -> PolyResult<Option<Rewriting>> {
+pub(super) fn rewrite_table(f: &Basic, x: &Basic) -> PolyResult<Option<Rewriting>> {
     let z: &Basic = &table_symbols().z;
     let fz: Basic = subs(f, x, z)?;
     let table = lookup_table()?;
     let Some(entries) = table.get(&mytype(&fz, z)) else {
-        return Ok(None);
+        return rewrite_by_rule(f, x);
     };
     for entry in entries {
         let Some(matched) =
@@ -2779,38 +3726,232 @@ fn rewrite_table(f: &Basic, x: &Basic) -> PolyResult<Option<Rewriting>> {
         if is_false(&eval_cond(&cond)?) {
             continue;
         }
-        let mut res: Vec<GTerm> = Vec::new();
-        for (fac, g) in entry_terms(entry, &sb)? {
-            let attempt = || -> PolyResult<(Basic, Basic, Basic)> {
-                let value: Basic = unpolarify(&subs(&subs_map(&fac, &sb)?, z, x)?, true)?;
-                let (coeff, power) = get_coeff_exp(&value, x)?;
-                let h: Basic = replace_symbol(&subs_g(&g, &sb)?, z, x)?;
-                Ok((coeff, power, h))
-            };
-            let (coeff, power, h) = match attempt() {
-                Ok(v) => v,
-                Err(e) if is_value_error(&e) => continue,
-                Err(e) => return Err(e),
-            };
-            if has_infinity(&coeff) || has_infinity(&power) || has_infinity(&h) {
-                continue;
-            }
-            let [an, aother, bm, bother] = lists(&h);
-            let h: Basic = g_(&an, &aother, &bm, &bother, &unpolarify(&g_argument(&h), true)?)?;
-            res.push((coeff, power, h));
-        }
-        if !res.is_empty() {
+        if let Some(res) = matched_terms(entry, &sb, x)?.filter(|r| !r.is_empty()) {
             return Ok(Some((res, cond)));
         }
     }
-    Ok(None)
+    rewrite_by_rule(f, x)
+}
+
+/// The terms of a matched formula in `x`; `None` when one of them fails: the
+/// other terms alone are not the function (SymPy drops the term and returns
+/// the others) (`_entry_terms`).
+fn matched_terms(entry: &TableEntry, sb: &[(Basic, Basic)], x: &Basic) -> PolyResult<Option<Vec<GTerm>>> {
+    let z: &Basic = &table_symbols().z;
+    let mut res: Vec<GTerm> = Vec::new();
+    for (fac, g) in entry_terms(entry, sb)? {
+        let attempt = || -> PolyResult<(Basic, Basic, Basic)> {
+            let value: Basic = unpolarify(&subs(&subs_map(&fac, sb)?, z, x)?, true)?;
+            let (coeff, power) = get_coeff_exp(&value, x)?;
+            let h: Basic = replace_symbol(&subs_g(&g, sb)?, z, x)?;
+            Ok((coeff, power, h))
+        };
+        let (coeff, power, h) = match attempt() {
+            Ok(v) => v,
+            Err(e) if is_value_error(&e) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        if has_infinity(&coeff) || has_infinity(&power) || has_infinity(&h) {
+            return Ok(None);
+        }
+        let [an, aother, bm, bother] = lists(&h);
+        let h: Basic = g_(&an, &aother, &bm, &bother, &unpolarify(&g_argument(&h), true)?)?;
+        res.push((coeff, power, h));
+    }
+    Ok(Some(res))
+}
+
+/// Whether exactly one argument of `f` has `x`, and it is `c*x**r` with a
+/// nonzero rational `r` (`_monomial_argument`).
+fn monomial_argument(f: &Basic, x: &Basic) -> PolyResult<bool> {
+    let dependent: Vec<&Basic> = f.args().iter().filter(|a| a.has(x)).collect();
+    let [argument] = dependent.as_slice() else {
+        return Ok(false);
+    };
+    match get_coeff_exp(argument, x) {
+        Ok((_, power)) => Ok(is_rational(&power) && power != zero()),
+        Err(e) if is_value_error(&e) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// `pFq(a; b; w)`, `w = c*x**r`, as `prod gamma(b)/prod gamma(a)
+/// G^{1,p}_{p,q+1}(-w | 1 - a; 0, 1 - b)` ([L] 5.6 (6), [P] 8.4.51.1): for `p
+/// <= q` (an entire function of `w`), and for `p = q + 1` when `-c` is positive
+/// (the argument off the cut `w > 1`). `None` at the parameters where the
+/// formula fails (an `a_j` or `b_j` a nonpositive integer: a polynomial, or an
+/// undefined function); symbolic parameters are taken generic, as the formulas
+/// of the table do (`_hyper_as_g`).
+fn hyper_as_g(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    use crate::functions::special::hyper::{hyper_ap, hyper_bq};
+    let (ap, bq): (Vec<Basic>, Vec<Basic>) = (hyper_ap(f).to_vec(), hyper_bq(f).to_vec());
+    let nonpositive = |c: &Basic| is_integer_node(c) && c.as_rational().is_some_and(|q| *q <= Rat::ZERO);
+    if ap.len() > bq.len() + 1 || ap.iter().chain(&bq).any(nonpositive) {
+        return Ok(None);
+    }
+    let w: &Basic = &f.args()[2];
+    let (scale, _) = get_coeff_exp(w, x)?;
+    let negative_scale: bool = yes(&ng(&scale)?, Predicate::extended_positive);
+    if ap.len() == bq.len() + 1 && !negative_scale {
+        return Ok(None);
+    }
+    let gammas = |v: &[Basic]| -> R { mul_n(&v.iter().map(gamma).collect::<PolyResult<Vec<Basic>>>()?) };
+    let complement = |c: &Basic| -> R { s2(&one(), c) };
+    let argument: Basic = if negative_scale {
+        ng(w)?
+    } else {
+        m2(&exp_polar(&m2(&imag(), &pi())?)?, w)?
+    };
+    let g: Basic = g_(
+        &shifted(&ap, &complement)?,
+        &[],
+        &[zero()],
+        &shifted(&bq, &complement)?,
+        &argument,
+    )?;
+    Ok(Some(m2(&d2(&gammas(&bq)?, &gammas(&ap)?)?, &g)?))
+}
+
+/// Values of the parameters of `f` (its symbols but `x`) for a numerical
+/// check: distinct rationals, integers for the integer ones
+/// (`_sample_values`).
+fn sample_values(f: &Basic, x: &Basic) -> Vec<(Basic, Basic)> {
+    sorted(f.free_symbols().into_iter().filter(|s| s != x).collect())
+        .into_iter()
+        .enumerate()
+        .map(|(k, s)| {
+            let k: i64 = k as i64;
+            let value: Basic = if yes(&s, Predicate::integer) {
+                int(k + 2)
+            } else {
+                rational(10 + 7 * k, 13)
+            };
+            (s, value)
+        })
+        .collect()
+}
+
+/// Whether `f` and the sum of the terms agree numerically at a few points `x >
+/// 0` (with sample values of the parameters); not when a value cannot be
+/// computed reliably (`_agrees`).
+fn agrees(f: &Basic, terms: &[GTerm], x: &Basic) -> PolyResult<bool> {
+    let mut parts: Vec<Basic> = Vec::new();
+    for (c, s, g) in terms {
+        parts.push(m2(&m2(c, &p2(x, s)?)?, g)?);
+    }
+    let represented: Basic = add_n(&parts)?;
+    let fixed: Vec<(Basic, Basic)> = sample_values(f, x);
+    for point in [rational(7, 10), rational(17, 10), int(3)] {
+        let mut values: Vec<(Basic, Basic)> = fixed.clone();
+        values.push((x.clone(), point));
+        let first = crate::numeric::reliable_complex(&my_unpolarify(&xreplace(f, &values)?)?, 15, &[]);
+        let second = crate::numeric::reliable_complex(&my_unpolarify(&xreplace(&represented, &values)?)?, 15, &[]);
+        let (Some(a), Some(b)) = (first, second) else {
+            return Ok(false);
+        };
+        if (a.0 - b.0).hypot(a.1 - b.1) > 1e-9 * a.0.hypot(a.1).max(1.0) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The G-function form of `f` in the result of its rewrite rule and the
+/// condition under which it holds: the result itself, or for a
+/// `Piecewise((v1, c1), ..., (generic, True))` (the isolated values of the
+/// parameters where the generic form fails first) its last case written with
+/// G-functions and not with `f`, under its condition and the negations of the
+/// conditions before it; `None` when there is no such form (`_g_form_case`).
+fn g_form_case(result: &Basic, f: &Basic) -> Option<ConditionalExpr> {
+    let usable =
+        |e: &Basic| -> bool { e != f && has_any(e, &is_meijerg) && !has_any(e, &|n| n.head().same_head(f.head())) };
+    if !matches!(result.head(), Head::Piecewise) {
+        return usable(result).then(|| (result.clone(), true_()));
+    }
+    let pairs: &[Basic] = result.args();
+    for (k, pair) in pairs.iter().enumerate().rev() {
+        let (value, condition) = (&pair.args()[0], &pair.args()[1]);
+        if usable(value) {
+            let mut conditions: Vec<Basic> = vec![condition.clone()];
+            conditions.extend(pairs[..k].iter().map(|p| crate::core::logic::not_(&p.args()[1])));
+            return Some((value.clone(), and_(&conditions)));
+        }
+    }
+    None
+}
+
+/// `f`, a function of a monomial `c*x**r` (its other arguments free of `x`)
+/// which the table does not hold, as G-functions by its own formula: its
+/// rewrite rule to `meijerg` for a positive `x` (of a `Piecewise` the last case
+/// written with G-functions, [`g_form_case`]), or for a generalized
+/// hypergeometric function the formula of [`hyper_as_g`]. The terms must be
+/// `C*x**s*G(a*x**b)` or constants (written as the two G-functions of the
+/// table), and the representation is checked numerically at three points, the
+/// parameters at sample values: a rule holding only on part of the parameters'
+/// range is refused rather than trusted (`_rewrite_by_rule`).
+fn rewrite_by_rule(f: &Basic, x: &Basic) -> PolyResult<Option<Rewriting>> {
+    if !matches!(f.head(), Head::Hyper | Head::Function(_)) || !monomial_argument(f, x)? {
+        return Ok(None);
+    }
+    let mut cond: Basic = true_();
+    let mut rewritten: Option<Basic> = None;
+    if matches!(f.head(), Head::Hyper) {
+        rewritten = match hyper_as_g(f, x) {
+            Ok(found) => found,
+            Err(e) if is_value_error(&e) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+    } else {
+        // the variable is positive, as everywhere in the table (a rule
+        // continues its form off the positive axis by polar_lift)
+        let positive_: Basic = new_dummy("x", true);
+        let result: Basic = crate::core::rewriting::rewrite(
+            &xreplace(f, &[(x.clone(), positive_.clone())])?,
+            &[],
+            "meijerg",
+            &crate::core::rewriting::RewriteHints::default(),
+        )?;
+        if let Some((value, condition)) = g_form_case(&xreplace(&result, &[(positive_, x.clone())])?, f) {
+            rewritten = Some(value);
+            cond = condition;
+        }
+    }
+    let Some(rewritten) = rewritten.filter(|r| has_any(r, &is_meijerg)) else {
+        return Ok(None);
+    };
+    let mut terms: Vec<GTerm> = Vec::new();
+    for term in add_args(&expand_mul(&rewritten)?) {
+        if !term.has(x) {
+            terms.push((term.clone(), zero(), g_(&[one()], &[], &[], &[zero()], x)?));
+            terms.push((term, zero(), g_(&[], &[one()], &[zero()], &[], x)?));
+            continue;
+        }
+        let (c, dependent) = coeff_mul(&term, x)?;
+        let (gs, others): (Vec<Basic>, Vec<Basic>) = dependent.into_iter().partition(is_meijerg);
+        let [g] = gs.as_slice() else { return Ok(None) };
+        let split = get_coeff_exp(&mul_n(&others)?, x).and_then(|v| get_coeff_exp(&g_argument(g), x).map(|_| v));
+        let (coeff, power) = match split {
+            Ok(v) => v,
+            Err(e) if is_value_error(&e) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let coefficient: Basic = m2(&c, &coeff)?;
+        if has_infinity(&coefficient) || has_infinity(&power) {
+            return Ok(None);
+        }
+        terms.push((coefficient, power, g.clone()));
+    }
+    if !agrees(f, &terms, x)? {
+        return Ok(None);
+    }
+    Ok(Some((terms, cond)))
 }
 
 /// `f` as one G-function by its Mellin transform in the table of
 /// [`crate::integrals::mellin`] (one kernel), inverted as a Mellin–Barnes
 /// integral, checked at a sample point when `f` has no parameters
 /// (`_rewrite_mellin`).
-fn rewrite_mellin(f: &Basic, x: &Basic) -> PolyResult<Option<Rewriting>> {
+pub(super) fn rewrite_mellin(f: &Basic, x: &Basic) -> PolyResult<Option<Rewriting>> {
     use crate::integrals::mellin::{decompose_integrand, poles_separated, GammaQuotient};
     let Some(product) = decompose_integrand(f, x, None)? else {
         return Ok(None);
@@ -2869,14 +4010,14 @@ fn rewrite_mellin(f: &Basic, x: &Basic) -> PolyResult<Option<Rewriting>> {
 // the recursive Mellin transform: the transform of a product of two
 // G-functions by the theorem, written as gamma functions and inverted
 
-fn disjuncts(b: &Basic) -> Vec<Basic> {
+pub(super) fn disjuncts(b: &Basic) -> Vec<Basic> {
     if matches!(b.head(), Head::Or) {
         b.args().to_vec()
     } else {
         vec![b.clone()]
     }
 }
-fn conjuncts(b: &Basic) -> Vec<Basic> {
+pub(super) fn conjuncts(b: &Basic) -> Vec<Basic> {
     if matches!(b.head(), Head::And) {
         b.args().to_vec()
     } else {
@@ -2885,7 +4026,7 @@ fn conjuncts(b: &Basic) -> Vec<Basic> {
 }
 
 /// `e.as_real_imag()[0]`.
-fn real_part(e: &Basic) -> R {
+pub(super) fn real_part(e: &Basic) -> R {
     match crate::functions::elementary::complexes::as_real_imag(e, true, None)? {
         Some((r, _)) => Ok(r),
         None => re(e),
@@ -2897,7 +4038,7 @@ type Strip = (Basic, Basic, Basic);
 
 /// `cond` (a conjunction) as a strip `a < re(s) < b` and the auxiliary
 /// conditions (`_strip`).
-fn strip_of(cond: &Basic, s: &Basic) -> PolyResult<Strip> {
+pub(super) fn strip_of(cond: &Basic, s: &Basic) -> PolyResult<Strip> {
     let max_ = |a: &Basic, b: &Basic| apply(Function::Max, &[a.clone(), b.clone()]);
     let min_ = |a: &Basic, b: &Basic| apply(Function::Min, &[a.clone(), b.clone()]);
     let mut a: Basic = neg_oo();
@@ -2961,7 +4102,7 @@ fn strip_of(cond: &Basic, s: &Basic) -> PolyResult<Strip> {
 
 /// The Mellin transform of `f` by the theorem for two G-functions, with
 /// its strip (`_mellin_of_product`).
-fn mellin_of_product(f: &Basic, x: &Basic, s: &Basic) -> PolyResult<Option<(Basic, Strip)>> {
+pub(super) fn mellin_of_product(f: &Basic, x: &Basic, s: &Basic) -> PolyResult<Option<(Basic, Strip)>> {
     let Some((res, cond)) = meijerint_definite_4(&m2(&p2(x, &s2(s, &one())?)?, f)?, x, true)? else {
         return Ok(None);
     };
@@ -2995,11 +4136,24 @@ fn mellin_of_product(f: &Basic, x: &Basic, s: &Basic) -> PolyResult<Option<(Basi
 }
 
 /// `sin(m*s + n)` as `fac/(gamma1*gamma2)`, the gammas on the right side
-/// of the strip: `(gamma1, gamma2, fac)` (`_rewrite_sin`).
-fn rewrite_sin(m: &Basic, n: &Basic, s: &Basic, a: Option<&Basic>) -> PolyResult<(Basic, Basic, Basic)> {
+/// of the strip `(a, b)`: `(gamma1, gamma2, fac)`.
+///
+/// For `m < 0` the poles of `gamma1` go right: the first one is put at or right
+/// of `b` (SymPy puts it at or right of `a`, on the strip for `cos(pi*s/2)`
+/// over `(-1, 1)`: 'Gammas partially over the strip') (`_rewrite_sin`).
+pub(super) fn rewrite_sin(
+    m: &Basic,
+    n: &Basic,
+    s: &Basic,
+    a: Option<&Basic>,
+    b: Option<&Basic>,
+) -> PolyResult<(Basic, Basic, Basic)> {
     let m_: Basic = expand_mul(&d2(m, &pi())?)?;
     let n_: Basic = expand_mul(&d2(n, &pi())?)?;
-    let a: Basic = a.cloned().unwrap_or_else(zero);
+    let a: Basic = match b {
+        Some(b) if yes(&m_, Predicate::negative) && yes(b, Predicate::finite) => b.clone(),
+        _ => a.cloned().unwrap_or_else(zero),
+    };
     let r: Basic = f1(Function::Ceiling, &s2(&m2(&ng(&m_)?, &a)?, &real_part(&n_)?)?)?;
     Ok((
         gamma(&a2(&a2(&m2(&m_, s)?, &n_)?, &r)?)?,
@@ -3009,12 +4163,12 @@ fn rewrite_sin(m: &Basic, n: &Basic, s: &Basic, a: Option<&Basic>) -> PolyResult
 }
 
 /// The error of `_rewrite_gamma` (`_GammaRewriteError`, a `ValueError`).
-fn gamma_rewrite_error(message: &str) -> PolyError {
+pub(super) fn gamma_rewrite_error(message: &str) -> PolyError {
     value_error(message)
 }
 
 /// `e.as_poly(s)`: `None` when it is not a polynomial in `s`.
-fn as_poly(e: &Basic, s: &Basic) -> PolyResult<Option<crate::polys::polytools::Poly>> {
+pub(super) fn as_poly(e: &Basic, s: &Basic) -> PolyResult<Option<crate::polys::polytools::Poly>> {
     use crate::error::PolysErrorKind;
     match crate::polys::polytools::Poly::new(e, std::slice::from_ref(s)) {
         Ok(p) => Ok(Some(p)),
@@ -3023,7 +4177,7 @@ fn as_poly(e: &Basic, s: &Basic) -> PolyResult<Option<crate::polys::polytools::P
     }
 }
 
-fn linear_arg(arg: &Basic, s: &Basic) -> PolyResult<(Basic, Basic)> {
+pub(super) fn linear_arg(arg: &Basic, s: &Basic) -> PolyResult<(Basic, Basic)> {
     let Some(p) = as_poly(arg, s)? else {
         return Err(gamma_rewrite_error(&format!("not linear in s: {}", arg)));
     };
@@ -3034,11 +4188,11 @@ fn linear_arg(arg: &Basic, s: &Basic) -> PolyResult<(Basic, Basic)> {
     Ok((c[0].clone(), c[1].clone()))
 }
 
-fn sin_node(a: &Basic) -> Basic {
+pub(super) fn sin_node(a: &Basic) -> Basic {
     Basic::new(Head::Function(Function::Sin), vec![a.clone()])
 }
 
-fn gcd_i(a: Int, b: Int) -> Int {
+pub(super) fn gcd_i(a: Int, b: Int) -> Int {
     crate::numbers::gcd(&a, &b)
 }
 
@@ -3050,7 +4204,7 @@ type GammaRewriting = (Vec<Basic>, Vec<Basic>, Vec<Basic>, Vec<Basic>, Basic, Ba
 /// exponent, fac)` with `G(an, ap, bm, bq, arg/x**exponent)*fac` the
 /// inverse Mellin transform of `f` over the strip `(a, b)`; a
 /// `ValueError` when a factor has no such form (`_rewrite_gamma`).
-fn rewrite_gamma(f: &Basic, s: &Basic, a: Option<&Basic>, b: Option<&Basic>) -> PolyResult<GammaRewriting> {
+pub(super) fn rewrite_gamma(f: &Basic, s: &Basic, a: Option<&Basic>, b: Option<&Basic>) -> PolyResult<GammaRewriting> {
     let mut a_: Option<Basic> = a.cloned();
     let mut b_: Option<Basic> = b.cloned();
 
@@ -3255,7 +4409,7 @@ fn rewrite_gamma(f: &Basic, s: &Basic, a: Option<&Basic>, b: Option<&Basic>) -> 
                 )
             } else {
                 let (m_, n_) = linear_arg(&argument, s)?;
-                rewrite_sin(&m_, &n_, s, a_.as_ref())?
+                rewrite_sin(&m_, &n_, s, a_.as_ref(), b_.as_ref())?
             };
             pending.push((gamma1, !is_numer));
             pending.push((gamma2, !is_numer));
@@ -3337,7 +4491,7 @@ fn rewrite_gamma(f: &Basic, s: &Basic, a: Option<&Basic>, b: Option<&Basic>) -> 
 
 /// A real part, irrational, strictly inside the strip when its ends are
 /// finite real numbers; `None` otherwise (`_contour_line`).
-fn contour_line(strip: &(Basic, Basic)) -> PolyResult<Option<Basic>> {
+pub(super) fn contour_line(strip: &(Basic, Basic)) -> PolyResult<Option<Basic>> {
     let (a, b) = strip;
     let number = |e: &Basic| crate::core::assumptions::is_number(e) && yes(e, Predicate::finite);
     if !(number(a) && number(b) && is_true(&lt(a, b)?)) {
@@ -3350,7 +4504,7 @@ fn contour_line(strip: &(Basic, Basic)) -> PolyResult<Option<Basic>> {
 /// on both sides of the line `re(s) = c` written by its recurrence as a
 /// gamma whose poles lie on one side times a rational function of `s`
 /// (`_shift_gammas`).
-fn shift_gammas(big_f: &Basic, s: &Basic, c: &Basic) -> R {
+pub(super) fn shift_gammas(big_f: &Basic, s: &Basic, c: &Basic) -> R {
     let mut rule: Vec<(Basic, Basic)> = Vec::new();
     for g in atoms_where(big_f, &|n| is_fn(n, &[Function::Gamma])) {
         let u: Basic = g.args()[0].clone();
@@ -3389,7 +4543,12 @@ fn shift_gammas(big_f: &Basic, s: &Basic, c: &Basic) -> R {
 /// The inverse Mellin transform of the sum `F` term by term, all the terms
 /// inverted on one line of the strip; `None` when the strip has no numeric
 /// ends or a term cannot be inverted there (`_inverse_mellin_on_line`).
-fn inverse_mellin_on_line(big_f: &Basic, s: &Basic, x: &Basic, strip: &(Basic, Basic)) -> PolyResult<Option<Basic>> {
+pub(super) fn inverse_mellin_on_line(
+    big_f: &Basic,
+    s: &Basic,
+    x: &Basic,
+    strip: &(Basic, Basic),
+) -> PolyResult<Option<Basic>> {
     let Some(line) = contour_line(strip)? else {
         return Ok(None);
     };
@@ -3414,7 +4573,12 @@ fn inverse_mellin_on_line(big_f: &Basic, s: &Basic, x: &Basic, strip: &(Basic, B
 /// The inverse Mellin transform of `F` over the strip as a sum of
 /// G-functions (times constants) of `x`; `None` when a term has no gamma
 /// form or the G-function is not valid (`_inverse_mellin_meijerg`).
-fn inverse_mellin_meijerg(big_f: &Basic, s: &Basic, x: &Basic, strip: &(Basic, Basic)) -> PolyResult<Option<Basic>> {
+pub(super) fn inverse_mellin_meijerg(
+    big_f: &Basic,
+    s: &Basic,
+    x: &Basic,
+    strip: &(Basic, Basic),
+) -> PolyResult<Option<Basic>> {
     let big_f: Basic =
         crate::core::rewriting::rewrite(big_f, &[], "gamma", &crate::core::rewriting::RewriteHints::default())?;
     let forms: [fn(&Basic) -> R; 3] = [factor, expand_mul, expand];
@@ -3448,12 +4612,29 @@ fn inverse_mellin_meijerg(big_f: &Basic, s: &Basic, x: &Basic, strip: &(Basic, B
             Err(e) => return Err(e),
         }
     }
-    Ok(None)
+    // a gamma function whose poles lie on both sides of the strip (gamma(s)
+    // over (-1, 0)): by its recurrence, on a line of the strip
+    let Some(line) = contour_line(strip)? else {
+        return Ok(None);
+    };
+    let moved: Basic = shift_gammas(&big_f, s, &line)?;
+    if moved == big_f {
+        return Ok(None);
+    }
+    let attempt = || -> R {
+        let (an, ap, bm, bq, c, e, fac) = rewrite_gamma(&factor(&moved)?, s, Some(&line), Some(&line))?;
+        m2(&g_(&an, &ap, &bm, &bq, &d2(&c, &p2(x, &e)?)?)?, &fac)
+    };
+    match attempt() {
+        Ok(found) => Ok(Some(found)),
+        Err(e) if matches!(e, PolyError::Value(_) | PolyError::Type(_)) || is_polynomial_error(&e) => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// `f` as G-functions by its Mellin transform, computed by the theorem for
 /// two G-functions, then inverted as G-functions (`_rewrite_recursive`).
-fn rewrite_recursive(f: &Basic, x: &Basic) -> PolyResult<Option<Rewriting>> {
+pub(super) fn rewrite_recursive(f: &Basic, x: &Basic) -> PolyResult<Option<Rewriting>> {
     let s: Basic = dummy("s", "rewrite-single", f, false);
     let mut g: Option<Basic> = None;
     if let Some((big_f, (a, b, _))) = mellin_of_product(f, x, &s)? {
@@ -3530,7 +4711,7 @@ pub fn rewrite_single(f: &Basic, x: &Basic, recursive: bool) -> PolyResult<Optio
     Ok(found)
 }
 
-fn rewrite_single_uncached(f: &Basic, x: &Basic, recursive: bool) -> PolyResult<Option<Rewriting>> {
+pub(super) fn rewrite_single_uncached(f: &Basic, x: &Basic, recursive: bool) -> PolyResult<Option<Rewriting>> {
     if is_meijerg(f) {
         let factored: Basic = crate::polys::polytools::factor(&g_argument(f), std::slice::from_ref(x), false, true)?;
         let (coeff, m) = coeff_mul(&factored, x)?;
@@ -3585,7 +4766,7 @@ fn rewrite_single_uncached(f: &Basic, x: &Basic, recursive: bool) -> PolyResult<
 }
 
 /// `f` as `fac*po*g`, `g` a sum of single G-functions (`_rewrite1`).
-fn rewrite1(f: &Basic, x: &Basic, recursive: bool) -> PolyResult<Option<(Basic, Basic, Vec<GTerm>, Basic)>> {
+pub(super) fn rewrite1(f: &Basic, x: &Basic, recursive: bool) -> PolyResult<Option<(Basic, Basic, Vec<GTerm>, Basic)>> {
     let (fac, po, g) = split_mul(f, x)?;
     Ok(rewrite_single(&g, x, recursive)?.map(|(terms, cond)| (fac, po, terms, cond)))
 }
@@ -3599,7 +4780,7 @@ type PairKey = (
     crate::core::sorting::SortKey,
 );
 
-fn pair_key(pair: &(Basic, Basic), x: &Basic) -> PolyResult<PairKey> {
+pub(super) fn pair_key(pair: &(Basic, Basic), x: &Basic) -> PolyResult<PairKey> {
     let (a, b) = pair;
     Ok((
         exponents(a, x).len().max(exponents(b, x).len()),
@@ -3615,10 +4796,22 @@ fn pair_key(pair: &(Basic, Basic), x: &Basic) -> PolyResult<PairKey> {
 
 /// `f` as `fac*po*g1*g2`, `g1` and `g2` sums of single G-functions
 /// (`_rewrite2`).
-fn rewrite2(f: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Basic, Vec<GTerm>, Vec<GTerm>, Basic)>> {
+pub(super) fn rewrite2(f: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Basic, Vec<GTerm>, Vec<GTerm>, Basic)>> {
     let (fac, po, g) = split_mul(f, x)?;
-    for e in mul_args_repeated(&g)? {
-        if rewrite_single(&e, x, false)?.is_none() {
+    let factors: Vec<Basic> = mul_args_repeated(&g)?;
+    // a factor which the table has only beside a step (acos(x)*Heaviside(1 - x)) counts as rewritable
+    for e in &factors {
+        if rewrite_single(e, x, false)?.is_some() {
+            continue;
+        }
+        let mut beside_a_step: bool = false;
+        for h in factors.iter().filter(|h| is_fn(h, &[Function::Heaviside])) {
+            if rewrite_single(&m2(e, h)?, x, false)?.is_some() {
+                beside_a_step = true;
+                break;
+            }
+        }
+        if !beside_a_step {
             return Ok(None);
         }
     }
@@ -3656,7 +4849,7 @@ pub type ConditionalExpr = (Basic, Basic);
 
 /// The hyperbolic functions of `f` as exponentials
 /// (`_rewrite_hyperbolics_as_exp`).
-fn rewrite_hyperbolics_as_exp(f: &Basic) -> R {
+pub(super) fn rewrite_hyperbolics_as_exp(f: &Basic) -> R {
     let mut rule: Vec<(Basic, Basic)> = Vec::new();
     for h in atoms_where(f, &|n| is_fn(n, &HYPERBOLIC)) {
         let r: Basic =
@@ -3666,7 +4859,7 @@ fn rewrite_hyperbolics_as_exp(f: &Basic) -> R {
     xreplace(f, &rule)
 }
 
-fn ordered_first(results: Vec<ConditionalExpr>) -> ConditionalExpr {
+pub(super) fn ordered_first(results: Vec<ConditionalExpr>) -> ConditionalExpr {
     let key = |r: &ConditionalExpr| (node_count(&r.0) + node_count(&r.1), sort_key(&r.0), sort_key(&r.1));
     let mut best: Option<(_, ConditionalExpr)> = None;
     for r in results {
@@ -3680,7 +4873,7 @@ fn ordered_first(results: Vec<ConditionalExpr>) -> ConditionalExpr {
 
 /// The hyperbolic integrand integrated as exponentials, the value
 /// collected in the exponentials.
-fn collected(rv: ConditionalExpr) -> PolyResult<ConditionalExpr> {
+pub(super) fn collected(rv: ConditionalExpr) -> PolyResult<ConditionalExpr> {
     let value: Basic = factor_terms(&rv.0)?;
     let exponentials: Vec<Basic> = sorted(atoms_where(&value, &|n| is_fn(n, &[Function::Exp])));
     Ok((
@@ -3689,48 +4882,206 @@ fn collected(rv: ConditionalExpr) -> PolyResult<ConditionalExpr> {
     ))
 }
 
+/// How many times in a row [`meijerint_indefinite`] integrates by parts
+/// (`erf(x)**2` needs two, `x*erf(x)**2` three) (`_PARTS_DEPTH`).
+const PARTS_DEPTH: usize = 3;
+
 /// An antiderivative of `f` by rewriting it as G-functions, with the
 /// condition under which it holds; `None` when `f` cannot be rewritten
 /// (`meijerint_indefinite`).
 ///
-/// The expansions of the G-functions are written for a positive `x`: for an
+/// The expansions of the G-functions are written for a positive `x`. For an
 /// `x` not known positive the antiderivative found is checked at negative
-/// points where the integrand is real, and `None` is returned when it is wrong
-/// there (SymPy's `Piecewise((I*acosh(1/x), 1/Abs(x**2) > 1), (-asin(1/x),
-/// True))` for `1/(x*sqrt(x**2 - 1))` is wrong for `x < -1`,
-/// sympy/sympy#18060, sympy/sympy#30319).
+/// points where the integrand is real and, for an `x` not known real, at
+/// complex points; the rewritings of
+/// [`crate::integrals::meijer_branches::candidates`] keep its values on the
+/// positive axis and change its branches off it, and the first which checks is
+/// returned, `None` when none does: `lowergamma(2/3, x**6)` for `erf(x**3)`
+/// becomes `x**4*(x**6)**(-2/3)*lowergamma(2/3, x**6)`, entire as the
+/// integrand is, `x*Ei(x*exp_polar(I*pi)) - I*pi*x + exp(-x)` for `Ei(-x)`
+/// becomes `x*Ei(-x) + exp(-x)`, with the branch of the integrand (SymPy's
+/// `Piecewise((I*acosh(1/x), 1/Abs(x**2) > 1), (-asin(1/x), True))` for
+/// `1/(x*sqrt(x**2 - 1))` is wrong for `x < -1`, sympy/sympy#18060,
+/// sympy/sympy#30319, and stays refused). A sum, or a polynomial times
+/// G-functions, is integrated term by term, and a product with a factor whose
+/// derivative is a G-function (`erf`, `Si`, `Ei`, `log`, `atan`, ...) by parts
+/// ([`crate::integrals::meijer_products`]); a power `x**a` with a symbolic `a`
+/// gets SymPy's case `a = -1`, `Piecewise((x**(a + 1)/(a + 1), Ne(a, -1)),
+/// (log(x), True))`, and the other isolated values of the parameters at which
+/// an antiderivative is undefined are left to
+/// [`crate::integrals::indefinite::indefinite_integral`]
+/// (`docs/conventions.md`).
 pub fn meijerint_indefinite(f: &Basic, x: &Basic) -> PolyResult<Option<ConditionalExpr>> {
-    let Some(mut found) = unchecked_indefinite(f, x)? else {
+    indefinite(f, x, PARTS_DEPTH)
+}
+
+/// [`meijerint_indefinite`], integrating by parts at most `depth` times in a
+/// row; the factor free of `x` taken out first (`_indefinite`).
+fn indefinite(e: &Basic, x: &Basic, depth: usize) -> PolyResult<Option<ConditionalExpr>> {
+    let (constant, g) = crate::core::expr::as_independent(e, x, false)?;
+    if constant != one() && g.has(x) {
+        return match indefinite(&g, x, depth)? {
+            None => Ok(None),
+            Some((value, condition)) => Ok(Some((m2(&constant, &value)?, condition))),
+        };
+    }
+    if let Some(power) = power_antiderivative(e, x)? {
+        return Ok(Some((power, true_())));
+    }
+    if let Some(found) = substituted(e, x, depth)? {
+        return match found {
+            None => Ok(None),
+            Some(found) => checked(found, e, x),
+        };
+    }
+    if let Some(found) = unchecked_indefinite(e, x)? {
+        if let Some(right) = checked(found, e, x)? {
+            return Ok(Some(right));
+        }
+    }
+    sums_and_products(e, x, depth)
+}
+
+/// The antiderivative of `c*x**a`, with SymPy's case `a = -1` for a symbolic
+/// `a`; `None` for another integrand (`_power_antiderivative`).
+fn power_antiderivative(e: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    let (c, rest) = crate::core::expr::as_independent(e, x, false)?;
+    let power: bool = rest.is_pow() && rest.args()[0] == *x;
+    if power && !rest.args()[1].has(x) && !crate::core::assumptions::is_number(&rest.args()[1]) {
+        let a: &Basic = &rest.args()[1];
+        let a1: Basic = a2(a, &one())?;
+        return piecewise(&[
+            (d2(&m2(&c, &p2(x, &a1)?)?, &a1)?, ne(a, &int(-1))?),
+            (m2(&c, &log(x)?)?, true_()),
+        ])
+        .map(Some);
+    }
+    if rest == one() || rest == *x || (power && crate::core::assumptions::is_number(&rest.args()[1])) {
+        return super::meijer_products::power_antiderivative(e, x);
+    }
+    Ok(None)
+}
+
+/// `Some(found)` when the antiderivative of `e` is computed through a
+/// substitution: the negative parameters written as minus positive ones, a
+/// negative `x` as minus a positive one, a positive `x` with splitting points
+/// as a real one; `None` otherwise (`_substituted`).
+fn substituted(e: &Basic, x: &Basic, depth: usize) -> PolyResult<Option<Option<ConditionalExpr>>> {
+    let (flipped, back) = positive_parameters(e, x)?;
+    if !back.is_empty() {
+        return with_parameters(indefinite(&flipped, x, depth)?, &back).map(Some);
+    }
+    if !yes(x, Predicate::extended_real) {
         return Ok(None);
-    };
-    if !yes(x, Predicate::extended_positive) {
+    }
+    // the shifts of unchecked_indefinite do not keep the sign of x, which hyperexpand
+    // uses (the bug: the antiderivative of sqrt(n + 1)*(n + 2), n < 0,
+    // had the derivative -sqrt(n + 1)*(n + 2) on (-1, 0))
+    let negative_x: bool = yes(x, Predicate::extended_negative);
+    if negative_x {
+        // a negative x is -y for a positive y, the variable which the
+        // expansions are written for (the bug: the antiderivative of
+        // sin(x)/x, x < 0, was -Si(x), sympy/sympy#4706)
+        let name: String = crate::integrals::antiderivative::symbol_name(x);
+        let y: Basic = Dummy::new(&name, &[(Predicate::positive, true)]).0;
+        let minus_x: Basic = ng(x)?;
+        return Ok(Some(match indefinite(&subs(e, x, &ng(&y)?)?, &y, depth)? {
+            None => None,
+            Some((value, cond)) => Some((ng(&subs(&value, &y, &minus_x)?)?, subs(&cond, &y, &minus_x)?)),
+        }));
+    }
+    if yes(x, Predicate::extended_positive) && find_splitting_points(e, x)?.iter().any(|p| *p != zero()) {
+        let name: String = crate::integrals::antiderivative::symbol_name(x);
+        let plain: Basic = Dummy::new(&name, &[(Predicate::real, true)]).0;
+        return Ok(Some(match indefinite(&subs(e, x, &plain)?, &plain, depth)? {
+            None => None,
+            Some((value, cond)) => Some((subs(&value, &plain, x)?, subs(&cond, &plain, x)?)),
+        }));
+    }
+    Ok(None)
+}
+
+/// `F` with `log(P**n)` written `n*log(P)`: the expansions write `log(x)` as
+/// `log(x**2)/2`, which is only right for `re(x) > 0`: `x*Ci(x) - sin(x)`
+/// comes as `x*Ci(x) - sin(x) + x*(log(x**2)/2 - log(x))`, whose derivative is
+/// `Ci(x) - I*pi` in the second quadrant (`_logarithms_of_powers`).
+fn logarithms_of_powers(big_f: &Basic, x: &Basic) -> R {
+    let mut rule: Vec<(Basic, Basic)> = Vec::new();
+    for node in atoms_where(big_f, &|n| is_fn(n, &[Function::Log])) {
+        let argument: &Basic = &node.args()[0];
+        if argument.is_pow() && argument.args()[0].has(x) && is_integer_node(&argument.args()[1]) {
+            let value: Basic = m2(&argument.args()[1], &log(&argument.args()[0])?)?;
+            rule.push((node.clone(), value));
+        }
+    }
+    if rule.is_empty() {
+        return Ok(big_f.clone());
+    }
+    subs_map(big_f, &rule)
+}
+
+/// The first of the antiderivatives rewritten from `found` which is not wrong
+/// where it claims to hold ([`wrong_somewhere`], and [`wrong_for_complex_x`]
+/// for an `x` not known real); `None` when none is right (`_checked`).
+fn checked(found: ConditionalExpr, e: &Basic, x: &Basic) -> PolyResult<Option<ConditionalExpr>> {
+    use super::meijer_branches::{candidates, tidy};
+    let (mut big_f, condition) = found;
+    let mut tried: Vec<Basic> = if yes(x, Predicate::extended_positive) {
+        vec![tidy(&big_f, x)?]
+    } else {
         // (log(1/x) written -log(x): the form continued from above the real line, right for x < 0)
-        found.0 = continued_from_above(&found.0, x)?;
+        big_f = continued_from_above(&big_f, x)?;
+        candidates(&big_f, e, x)?
+    };
+    let powers: Basic = tidy(&logarithms_of_powers(&big_f, x)?, x)?;
+    if !tried.contains(&powers) {
+        let tidied: Basic = tidy(&big_f, x)?;
+        let place: usize = tried.iter().position(|c| *c == tidied).map_or(tried.len(), |i| i + 1);
+        tried.insert(place, powers);
     }
-    if wrong_somewhere(&found, f, x)? {
-        // the expansions write log(x) as log(x**2)/2, which is only right for
-        // re(x) > 0: x*Ci(x) - sin(x) comes as x*Ci(x) - sin(x) + x*(log(x**2)/2
-        // - log(x)), whose derivative is Ci(x) - I*pi in the second quadrant
-        let mut rule: Vec<(Basic, Basic)> = Vec::new();
-        for node in atoms_where(&found.0, &|n| is_fn(n, &[Function::Log])) {
-            let argument: &Basic = &node.args()[0];
-            if argument.is_pow() && argument.args()[0].has(x) && is_integer_node(&argument.args()[1]) {
-                let value: Basic = m2(&argument.args()[1], &log(&argument.args()[0])?)?;
-                rule.push((node.clone(), value));
+    for candidate in tried {
+        let claim: ConditionalExpr = (candidate, condition.clone());
+        if wrong_somewhere(&claim, e, x)? {
+            continue;
+        }
+        if !yes(x, Predicate::extended_real) && wrong_for_complex_x(&claim.0, e, x)? {
+            continue;
+        }
+        return Ok(Some(claim));
+    }
+    Ok(None)
+}
+
+/// The antiderivative of a sum (or of a polynomial times G-functions) term by
+/// term, else of a product by parts ([`crate::integrals::meijer_products`])
+/// (`_sums_and_products`).
+fn sums_and_products(e: &Basic, x: &Basic, depth: usize) -> PolyResult<Option<ConditionalExpr>> {
+    use super::meijer_products::{expanded_terms, integrate_by_parts};
+    if let Some(terms) = expanded_terms(e, x)? {
+        let mut total: Basic = zero();
+        let mut condition: Basic = true_();
+        let mut whole: bool = true;
+        for term in terms {
+            let (coefficient, g) = crate::core::expr::as_independent(&term, x, false)?;
+            if !g.has(x) {
+                total = a2(&total, &m2(&term, x)?)?;
+                continue;
             }
+            let Some((value, more)) = indefinite(&g, x, depth)? else {
+                whole = false;
+                break;
+            };
+            total = a2(&total, &m2(&coefficient, &value)?)?;
+            condition = and_(&[condition, more]);
         }
-        if rule.is_empty() {
-            return Ok(None);
-        }
-        found.0 = subs_map(&found.0, &rule)?;
-        if wrong_somewhere(&found, f, x)? {
-            return Ok(None);
+        if whole {
+            return Ok(Some((total, condition)));
         }
     }
-    if !yes(x, Predicate::extended_real) && wrong_for_complex_x(&found.0, f, x)? {
-        return Ok(None);
+    if depth > 0 {
+        return integrate_by_parts(e, x, &|g| indefinite(g, x, depth - 1));
     }
-    Ok(Some(found))
+    Ok(None)
 }
 
 /// `F` with `log(1/x)` written `-log(x)`: the two are the same function off
@@ -3738,7 +5089,7 @@ pub fn meijerint_indefinite(f: &Basic, x: &Basic) -> PolyResult<Option<Condition
 /// the principal powers are (the expansions for `|x| > 1` have `log(1/x)`: the
 /// antiderivative `-4*x**(5/4)*log(1/x)/5 - 16*x**(5/4)/25` of
 /// `x**(1/4)*log(x)` was wrong at `x = -3`) (`_continued_from_above`).
-fn continued_from_above(big_f: &Basic, x: &Basic) -> R {
+pub(super) fn continued_from_above(big_f: &Basic, x: &Basic) -> R {
     let reciprocal: Basic = p2(x, &int(-1))?;
     crate::core::function::replace_where(
         big_f,
@@ -3775,13 +5126,13 @@ const POSITIVE_POINTS: [Point; 3] = [((1, 3), (0, 1)), ((3, 2), (0, 1)), ((333, 
 /// (`_COMPLEX_POINTS`).
 const COMPLEX_POINTS: [Point; 4] = [((0, 1), (1, 1)), ((1, 1), (1, 1)), ((-3, 2), (2, 3)), ((1, 2), (-3, 2))];
 
-fn point_value(point: Point) -> R {
+pub(super) fn point_value(point: Point) -> R {
     let ((p, q), (r, s)) = point;
     a2(&rational(p, q), &m2(&rational(r, s), &imag())?)
 }
 
 /// The symbols of `F` and `f` but `x`, by their names.
-fn parameters_of(big_f: &Basic, f: &Basic, x: &Basic) -> Vec<Basic> {
+pub(super) fn parameters_of(big_f: &Basic, f: &Basic, x: &Basic) -> Vec<Basic> {
     let mut symbols = big_f.free_symbols();
     symbols.extend(f.free_symbols());
     let mut parameters: Vec<Basic> = symbols.into_iter().filter(|s| s != x).collect();
@@ -3791,7 +5142,7 @@ fn parameters_of(big_f: &Basic, f: &Basic, x: &Basic) -> Vec<Basic> {
 
 /// Whether `difference` is clearly not zero at `at`, a point where `f` is a
 /// finite number (a real one with `real`).
-fn wrong_at(difference: &Basic, f: &Basic, at: &[(Basic, Basic)], real: bool) -> bool {
+pub(super) fn wrong_at(difference: &Basic, f: &Basic, at: &[(Basic, Basic)], real: bool) -> bool {
     let Some((a, b)) = crate::numeric::reliable_complex(f, 20, at) else {
         return false;
     };
@@ -3809,7 +5160,7 @@ fn wrong_at(difference: &Basic, f: &Basic, at: &[(Basic, Basic)], real: bool) ->
 /// values): SymPy's `lowergamma(2/3, x**6)` form for `erf(x**3)` and its
 /// `acosh(x - I)` for `1/sqrt((x - I)**2 - 1)` hold on a part of the real line
 /// only (`_wrong_for_complex_x`).
-fn wrong_for_complex_x(big_f: &Basic, f: &Basic, x: &Basic) -> PolyResult<bool> {
+pub(super) fn wrong_for_complex_x(big_f: &Basic, f: &Basic, x: &Basic) -> PolyResult<bool> {
     let parameters: Vec<Basic> = parameters_of(big_f, f, x);
     let rule: Vec<(Basic, Basic)> = parameter_values(&parameters, false).unwrap_or_default();
     let difference: Basic = s2(&crate::core::function::derivative(big_f, x)?, f)?;
@@ -3867,7 +5218,7 @@ pub fn off_the_circles(big_f: &Basic, x: &Basic, point: &Basic, rule: &[(Basic, 
 /// Small rational values of `parameters`: positive ones, or with `negative`
 /// the opposite ones for the parameters which may be negative (`None` when
 /// none may be) (`_parameter_values`).
-fn parameter_values(parameters: &[Basic], negative: bool) -> Option<Vec<(Basic, Basic)>> {
+pub(super) fn parameter_values(parameters: &[Basic], negative: bool) -> Option<Vec<(Basic, Basic)>> {
     let mut rule: Vec<(Basic, Basic)> = Vec::new();
     let mut flipped: bool = false;
     for (k, s) in parameters.iter().enumerate() {
@@ -3891,7 +5242,7 @@ fn parameter_values(parameters: &[Basic], negative: bool) -> Option<Vec<(Basic, 
 /// `(a/sqrt(x**2 + a**2))**3` is wrong for `a < 0`, `erf(x**3)` gets
 /// `lowergamma(2/3, x**6)`, which is wrong for a complex `x`,
 /// sympy/sympy#30430) (`_wrong_somewhere`).
-fn wrong_somewhere(found: &ConditionalExpr, f: &Basic, x: &Basic) -> PolyResult<bool> {
+pub(super) fn wrong_somewhere(found: &ConditionalExpr, f: &Basic, x: &Basic) -> PolyResult<bool> {
     let (big_f, condition) = found;
     let parameters: Vec<Basic> = parameters_of(big_f, f, x);
     let difference: Basic = s2(&crate::core::function::derivative(big_f, x)?, f)?;
@@ -3924,39 +5275,11 @@ fn wrong_somewhere(found: &ConditionalExpr, f: &Basic, x: &Basic) -> PolyResult<
     Ok(false)
 }
 
-/// [`meijerint_indefinite`] without the checks of its value
-/// (`_meijerint_indefinite`).
-fn unchecked_indefinite(f: &Basic, x: &Basic) -> PolyResult<Option<ConditionalExpr>> {
-    let e: &Basic = f;
-    let (flipped, back) = positive_parameters(e, x)?;
-    if !back.is_empty() {
-        return with_parameters(meijerint_indefinite(&flipped, x)?, &back);
-    }
-    if yes(x, Predicate::extended_real) && yes(x, Predicate::extended_negative) {
-        // a negative x is -y for a positive y, the variable which the
-        // expansions are written for (the bug: the antiderivative of
-        // sin(x)/x, x < 0, was -Si(x), sympy/sympy#4706)
-        let name: String = crate::integrals::antiderivative::symbol_name(x);
-        let y: Basic = Dummy::new(&name, &[(Predicate::positive, true)]).0;
-        let minus_x: Basic = ng(x)?;
-        return Ok(match meijerint_indefinite(&subs(e, x, &ng(&y)?)?, &y)? {
-            None => None,
-            Some((value, cond)) => Some((ng(&subs(&value, &y, &minus_x)?)?, subs(&cond, &y, &minus_x)?)),
-        });
-    }
+/// [`meijerint_indefinite`] of one term, without the substitutions of
+/// [`substituted`] and the checks (`_meijerint_indefinite`).
+pub(super) fn unchecked_indefinite(e: &Basic, x: &Basic) -> PolyResult<Option<ConditionalExpr>> {
     let mut results: Vec<ConditionalExpr> = Vec::new();
     let mut points: Vec<Basic> = find_splitting_points(e, x)?;
-    if yes(x, Predicate::extended_real) && yes(x, Predicate::extended_positive) && points.iter().any(|p| *p != zero()) {
-        // the shifts below do not keep the sign of x, which hyperexpand
-        // uses (the bug: the antiderivative of sqrt(n + 1)*(n + 2), n < 0,
-        // had the derivative -sqrt(n + 1)*(n + 2) on (-1, 0))
-        let name: String = crate::integrals::antiderivative::symbol_name(x);
-        let plain: Basic = Dummy::new(&name, &[(Predicate::real, true)]).0;
-        return Ok(match meijerint_indefinite(&subs(e, x, &plain)?, &plain)? {
-            None => None,
-            Some((value, cond)) => Some((subs(&value, &plain, x)?, subs(&cond, &plain, x)?)),
-        });
-    }
     if !points.contains(&zero()) {
         points.push(zero());
     }
@@ -3984,7 +5307,7 @@ fn unchecked_indefinite(f: &Basic, x: &Basic) -> PolyResult<Option<ConditionalEx
 
 /// [`meijerint_indefinite`] without the substitutions
 /// (`_meijerint_indefinite_1`).
-fn meijerint_indefinite_1(f: &Basic, x: &Basic) -> PolyResult<Option<ConditionalExpr>> {
+pub(super) fn meijerint_indefinite_1(f: &Basic, x: &Basic) -> PolyResult<Option<ConditionalExpr>> {
     let Some((fac, po, gl, cond)) = rewrite1(f, x, true)? else {
         return Ok(None);
     };
@@ -4061,7 +5384,7 @@ fn meijerint_indefinite_1(f: &Basic, x: &Basic) -> PolyResult<Option<Conditional
 /// A condition `x < c`, `x <= c`, `x > c` or `x >= c` with a real number
 /// `c`: `(c, below, closed)`; `None` for another condition
 /// (`_breakpoint`).
-fn breakpoint(cond: &Basic, x: &Basic) -> Option<(Basic, bool, bool)> {
+pub(super) fn breakpoint(cond: &Basic, x: &Basic) -> Option<(Basic, bool, bool)> {
     if !is_relational(cond) {
         return None;
     }
@@ -4084,7 +5407,7 @@ fn breakpoint(cond: &Basic, x: &Basic) -> Option<(Basic, bool, bool)> {
     Some((c, below, matches!(op, RelOp::Le | RelOp::Ge)))
 }
 
-fn float_of(c: &Basic) -> f64 {
+pub(super) fn float_of(c: &Basic) -> f64 {
     crate::core::evalf::numeric_value(c, 64)
         .map(|v| crate::core::evalf::parts(&v).0.to_f64().value())
         .unwrap_or(f64::NAN)
@@ -4093,7 +5416,7 @@ fn float_of(c: &Basic) -> f64 {
 /// A continuous antiderivative of a `Piecewise` whose conditions are `x`
 /// against real numbers, the pieces by the verified methods, each shifted
 /// to join the one before at the breakpoint (`_piecewise_antiderivative`).
-fn piecewise_antiderivative(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+pub(super) fn piecewise_antiderivative(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
     let mut pieces: Vec<(Basic, Option<(Basic, bool, bool)>)> = Vec::new();
     for pair in f.args() {
         let (expr, cond) = (&pair.args()[0], &pair.args()[1]);
@@ -4167,7 +5490,7 @@ fn piecewise_antiderivative(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
     Ok(Some(piecewise(&branches)?))
 }
 
-fn is_unevaluated(e: &Basic) -> bool {
+pub(super) fn is_unevaluated(e: &Basic) -> bool {
     has_any(e, &|n| matches!(n.head(), Head::Integral | Head::NonElementaryIntegral))
 }
 
@@ -4222,7 +5545,7 @@ pub fn meijer_antiderivative(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> 
 // ---------------------------------------------------------------------
 // definite integration
 
-fn minus(value: Option<ConditionalExpr>) -> PolyResult<Option<ConditionalExpr>> {
+pub(super) fn minus(value: Option<ConditionalExpr>) -> PolyResult<Option<ConditionalExpr>> {
     match value {
         None => Ok(None),
         Some((v, c)) => Ok(Some((ng(&v)?, c))),
@@ -4235,7 +5558,7 @@ fn minus(value: Option<ConditionalExpr>) -> PolyResult<Option<ConditionalExpr>> 
 /// be a turn off the principal argument: the integral of `exp(-2*I*pi*k*
 /// x)/(x**2 + 1)` for `k < 0` had the value for `k > 0`, with the condition
 /// `True` (`_positive_parameters`).
-fn positive_parameters(f: &Basic, x: &Basic) -> PolyResult<(Basic, Vec<(Basic, Basic)>)> {
+pub(super) fn positive_parameters(f: &Basic, x: &Basic) -> PolyResult<(Basic, Vec<(Basic, Basic)>)> {
     use crate::integrals::antiderivative::symbol_name;
     let mut negative: Vec<Basic> = f
         .free_symbols()
@@ -4254,7 +5577,7 @@ fn positive_parameters(f: &Basic, x: &Basic) -> PolyResult<(Basic, Vec<(Basic, B
 }
 
 /// The pairs `(s, -t)` (`forward`) or `(t, -s)` of the pairs `(t, s)`.
-fn negated(back: &[(Basic, Basic)], forward: bool) -> PolyResult<Vec<(Basic, Basic)>> {
+pub(super) fn negated(back: &[(Basic, Basic)], forward: bool) -> PolyResult<Vec<(Basic, Basic)>> {
     back.iter()
         .map(|(t, s)| {
             if forward {
@@ -4266,7 +5589,10 @@ fn negated(back: &[(Basic, Basic)], forward: bool) -> PolyResult<Vec<(Basic, Bas
         .collect()
 }
 
-fn with_parameters(found: Option<ConditionalExpr>, back: &[(Basic, Basic)]) -> PolyResult<Option<ConditionalExpr>> {
+pub(super) fn with_parameters(
+    found: Option<ConditionalExpr>,
+    back: &[(Basic, Basic)],
+) -> PolyResult<Option<ConditionalExpr>> {
     let Some((value, cond)) = found else {
         return Ok(None);
     };
@@ -4277,39 +5603,114 @@ fn with_parameters(found: Option<ConditionalExpr>, back: &[(Basic, Basic)]) -> P
 /// The integral of `f` over `[a, b]` by rewriting it as a product of two
 /// G-functions or as one: the value and its convergence condition, `None`
 /// when no theorem applies (`meijerint_definite`).
+///
+/// The integral is brought to `(0, oo)` (by translations, reflections and
+/// Heaviside factors), the integrand written in several forms
+/// ([`guess_expansion`]), and each form rewritten as G-functions. Not in SymPy
+/// ([`crate::integrals::meijer_substitutions`]): a finite range is split at the
+/// points where the arguments vanish into ranges `(0, d)`, where one G-function
+/// has a closed integral (`elliptic_k(x**2)*x` over `(0, 1)`, the singular
+/// point of `K` at the end); a half line `(c, oo)` is also inverted, `x = 1/u`;
+/// and arguments which are not monomials are made monomials by the
+/// substitutions `u = (x - x0)**2 + d`, `u = 1/(x - x1)` and `u = exp(-k*x)`.
+///
+/// The isolated values of the parameters where the condition fails or the
+/// value keeps a G-function of argument 1 are integrated at the point and come
+/// first, `Eq(a, b)`, and a real parameter for whose one sign only the
+/// condition holds gets the value at 0 and on the other side
+/// ([`crate::integrals::meijer_substitutions::isolated_value_cases`],
+/// [`crate::integrals::meijer_substitutions::sign_cases`]; see
+/// `docs/conventions.md`); each case is kept when its integral is found within
+/// a tenth of the time limit. [`meijerint_definite_with`] without `cases` gives
+/// the generic value with its condition.
 pub fn meijerint_definite(f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyResult<Option<ConditionalExpr>> {
-    let (mut e, mut lower, mut upper) = (f.clone(), a.clone(), b.clone());
-    if has_heads(&e, &[Function::DiracDelta, Function::SingularityFunction]) {
+    meijerint_definite_with(f, x, a, b, true)
+}
+
+/// [`meijerint_definite`] with the option `cases` of the Python function.
+pub fn meijerint_definite_with(
+    f: &Basic,
+    x: &Basic,
+    a: &Basic,
+    b: &Basic,
+    cases: bool,
+) -> PolyResult<Option<ConditionalExpr>> {
+    use super::meijer_substitutions::{isolated_value_cases, sign_cases};
+    let Some(found) = definite(f, x, a, b, true)? else {
+        return Ok(None);
+    };
+    if !cases || (is_true(&found.1) && !has_any(&found.0, &is_meijerg)) {
+        return Ok(Some(found));
+    }
+    let integrate = |rule: &[(Basic, Basic)]| -> PolyResult<Option<ConditionalExpr>> {
+        definite(&subs_map(f, rule)?, x, &subs_map(a, rule)?, &subs_map(b, rule)?, true)
+    };
+    let mut symbols: HashSet<Basic> = f.free_symbols().into_iter().collect();
+    symbols.extend(a.free_symbols());
+    symbols.extend(b.free_symbols());
+    let parameters: Vec<Basic> = sorted(symbols.into_iter().filter(|s| s != x).collect());
+    let found: ConditionalExpr = isolated_value_cases(found, &parameters, &integrate)?;
+    sign_cases(found, &parameters, &integrate).map(Some)
+}
+
+fn is_infinity(e: &Basic) -> bool {
+    matches!(e.head(), Head::Infinity)
+}
+fn is_negative_infinity(e: &Basic) -> bool {
+    matches!(e.head(), Head::NegativeInfinity)
+}
+
+/// `res` when it has no G-function left (the answer), else `None`, `res` kept
+/// for the end (`keep`).
+fn keep(res: Option<ConditionalExpr>, results: &mut Vec<ConditionalExpr>) -> PolyResult<Option<ConditionalExpr>> {
+    let Some(res) = res.filter(|r| !is_false(&r.1)) else {
+        return Ok(None);
+    };
+    if has_where(&res.0, &is_meijerg)? {
+        results.push(res);
         return Ok(None);
     }
-    let (flipped, back) = positive_parameters(&e, x)?;
+    Ok(Some(res))
+}
+
+/// [`meijerint_definite`], with `substitute` the changes of variable of
+/// [`crate::integrals::meijer_substitutions::substitutions`] (made once)
+/// (`_meijerint_definite`).
+fn definite(
+    f: &Basic,
+    x: &Basic,
+    lower: &Basic,
+    upper: &Basic,
+    substitute: bool,
+) -> PolyResult<Option<ConditionalExpr>> {
+    use super::meijer_substitutions::{finite_integral, half_line_integral, substitutions};
+    if has_heads(f, &[Function::DiracDelta, Function::SingularityFunction]) {
+        return Ok(None);
+    }
+    let (flipped, back) = positive_parameters(f, x)?;
     if !back.is_empty() {
         let forward: Vec<(Basic, Basic)> = negated(&back, true)?;
-        let found = meijerint_definite(&flipped, x, &subs_map(&lower, &forward)?, &subs_map(&upper, &forward)?)?;
+        let found = definite(
+            &flipped,
+            x,
+            &subs_map(lower, &forward)?,
+            &subs_map(upper, &forward)?,
+            substitute,
+        )?;
         return with_parameters(found, &back);
     }
-    let (e_, x_, a_, b_) = (e.clone(), x.clone(), lower.clone(), upper.clone());
+    let given: &Basic = x;
     // a dummy in case a bound has x
     let d: Basic = Dummy::new("x", &[]).0;
-    e = subs(&e, x, &d)?;
+    let e: Basic = subs(f, x, &d)?;
     let x: &Basic = &d;
     if lower == upper {
         return Ok(Some((zero(), true_())));
     }
     let mut results: Vec<ConditionalExpr> = Vec::new();
-    let is_oo = |v: &Basic| matches!(v.head(), Head::Infinity);
-    let is_neg_oo = |v: &Basic| matches!(v.head(), Head::NegativeInfinity);
-    let keep = |res: ConditionalExpr, results: &mut Vec<ConditionalExpr>| -> PolyResult<Option<ConditionalExpr>> {
-        if has_where(&res.0, &is_meijerg)? {
-            results.push(res);
-            Ok(None)
-        } else {
-            Ok(Some(res))
-        }
-    };
-    if is_neg_oo(&lower) && !is_oo(&upper) {
-        return meijerint_definite(&subs(&e, x, &ng(x)?)?, x, &ng(&upper)?, &ng(&lower)?);
-    } else if is_neg_oo(&lower) {
+    if is_negative_infinity(lower) && !is_infinity(upper) {
+        return definite(&subs(&e, x, &ng(x)?)?, x, &ng(upper)?, &ng(lower)?, substitute);
+    } else if is_negative_infinity(lower) {
         // over (-oo, oo): split at a sensible point
         let mut innermost: Vec<Basic> = sorted(find_splitting_points(&e, x)?);
         innermost.reverse();
@@ -4321,58 +5722,112 @@ pub fn meijerint_definite(f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyRes
             let Some(res1) = meijerint_definite_2(&subs(&e, x, &a2(x, &c)?)?, x)? else {
                 continue;
             };
-            let Some(res2) = meijerint_definite_2(&subs(&e, x, &s2(&c, x)?)?, x)? else {
-                continue;
+            // (not in SymPy: the same integral when f is even about c)
+            let reflected: Basic = subs(&e, x, &s2(&c, x)?)?;
+            let res2 = if reflected == subs(&e, x, &a2(&c, x)?)? {
+                Some(res1.clone())
+            } else {
+                meijerint_definite_2(&reflected, x)?
             };
+            let Some(res2) = res2 else { continue };
             let cond: Basic = condsimp(&and_(&[res1.1.clone(), res2.1.clone()]), true)?;
             if is_false(&cond) {
                 continue;
             }
             return Ok(Some((a2(&res1.0, &res2.0)?, cond)));
         }
-    } else if is_oo(&lower) {
-        return minus(meijerint_definite(&e, x, &upper, &oo())?);
-    } else if lower == zero() && is_oo(&upper) {
-        if let Some(res) = meijerint_definite_2(&e, x)? {
-            if let Some(done) = keep(res, &mut results)? {
-                return Ok(Some(done));
+    } else if is_infinity(lower) {
+        return minus(definite(&e, x, upper, &oo(), substitute)?);
+    } else if *lower == zero() && is_infinity(upper) {
+        if let Some(res) = keep(meijerint_definite_2(&e, x)?, &mut results)? {
+            return Ok(Some(res));
+        }
+        // (not in SymPy) translations: (0, oo) is (c, oo) of f(x + c)
+        if let Some(res) = heaviside_splits(&e, x, lower, true, &mut results)? {
+            return Ok(Some(res));
+        }
+        let points: Vec<Basic> = find_splitting_points(&e, x)?;
+        if let Some(res) = keep(half_line_integral(&e, x, lower, &points)?, &mut results)? {
+            return Ok(Some(res));
+        }
+    } else if is_infinity(upper) {
+        if let Some(res) = heaviside_splits(&e, x, lower, false, &mut results)? {
+            return Ok(Some(res));
+        }
+        let moved: Basic = subs(&e, x, &a2(x, lower)?)?;
+        if let Some(res) = keep(meijerint_definite_2(&moved, x)?, &mut results)? {
+            return Ok(Some(res));
+        }
+        if yes(lower, Predicate::extended_real) {
+            // (not in SymPy) the inversion x = c + 1/u, and the sum over
+            // (c, oo) and (lower, c)
+            let points: Vec<Basic> = find_splitting_points(&e, x)?;
+            if let Some(res) = keep(half_line_integral(&e, x, lower, &points)?, &mut results)? {
+                return Ok(Some(res));
             }
         }
     } else {
-        if is_oo(&upper) {
-            for split in find_splitting_points(&e, x)? {
-                if is_true(&ge(&s2(&lower, &split)?, &zero())?) {
-                    let shifted_: Basic = m2(
-                        &subs(&e, x, &a2(x, &split)?)?,
-                        &heaviside(&s2(&a2(x, &split)?, &lower)?)?,
-                    )?;
-                    if let Some(res) = meijerint_definite_2(&shifted_, x)? {
-                        if let Some(done) = keep(res, &mut results)? {
-                            return Ok(Some(done));
-                        }
-                    }
-                }
+        let points: Vec<Basic> = find_splitting_points(&e, x)?;
+        let length: Basic = s2(upper, lower)?;
+        // SymPy's route: the translation by lower, a rotation onto the
+        // positive axis, a Heaviside factor (first when lower is a point
+        // where an argument vanishes: the arguments stay monomials)
+        let rotated = || -> PolyResult<Option<ConditionalExpr>> {
+            let moved: Basic = subs(&e, x, &a2(x, lower)?)?;
+            let phi: Basic = exp(&m2(&imag(), &arg_(&length)?)?)?;
+            let step: Basic = heaviside(&s2(&abs_(&length)?, x)?)?;
+            meijerint_definite_2(&m2(&m2(&subs(&moved, x, &m2(&phi, x)?)?, &step)?, &phi)?, x)
+        };
+        // (not in SymPy) pieces (0, d) at the points where the
+        // arguments vanish, with the integral of one G-function there
+        let in_pieces = || -> PolyResult<Option<ConditionalExpr>> {
+            if yes(&length, Predicate::extended_negative) {
+                return minus(finite_integral(&e, x, upper, lower, &points)?);
+            }
+            finite_integral(&e, x, lower, upper, &points)
+        };
+        let mut routes: Vec<&dyn Fn() -> PolyResult<Option<ConditionalExpr>>> = vec![&rotated];
+        if yes(lower, Predicate::extended_real)
+            && yes(upper, Predicate::extended_real)
+            && yes(&length, Predicate::extended_nonzero)
+        {
+            routes.push(&in_pieces);
+            if !points.contains(lower) && *lower != zero() {
+                routes.reverse();
             }
         }
-        e = subs(&e, x, &a2(x, &lower)?)?;
-        upper = s2(&upper, &lower)?;
-        lower = zero();
-        let _ = &lower;
-        if !is_oo(&upper) {
-            let phi: Basic = exp(&m2(&imag(), &arg_(&upper)?)?)?;
-            upper = abs_(&upper)?;
-            e = subs(&e, x, &m2(&phi, x)?)?;
-            e = m2(&m2(&e, &heaviside(&s2(&upper, x)?)?)?, &phi)?;
-        }
-        if let Some(res) = meijerint_definite_2(&e, x)? {
-            if let Some(done) = keep(res, &mut results)? {
-                return Ok(Some(done));
+        for route in routes {
+            if let Some(res) = keep(route()?, &mut results)? {
+                return Ok(Some(res));
             }
         }
     }
-    if has_heads(&e_, &HYPERBOLIC) {
-        if let Some(rv) = meijerint_definite(&rewrite_hyperbolics_as_exp(&e_)?, &x_, &a_, &b_)? {
+    if has_heads(f, &HYPERBOLIC) {
+        if let Some(rv) = definite(&rewrite_hyperbolics_as_exp(f)?, given, lower, upper, false)? {
             return Ok(Some(collected(rv)?));
+        }
+    }
+    if substitute {
+        // (not in SymPy) changes of variable which make the arguments monomials
+        for (_, pieces) in substitutions(f, given, lower, upper)? {
+            let mut total: Basic = zero();
+            let mut conditions: Vec<Basic> = Vec::new();
+            let mut whole: bool = true;
+            for piece in &pieces {
+                let found = definite(&piece.integrand, &piece.variable, &piece.lower, &piece.upper, false)?;
+                let Some((value, condition)) = found.filter(|r| !is_false(&r.1)) else {
+                    whole = false;
+                    break;
+                };
+                total = a2(&total, &value)?;
+                conditions.push(condition);
+            }
+            if whole {
+                let sum: ConditionalExpr = (total, condsimp(&and_(&conditions), true)?);
+                if let Some(res) = keep(Some(sum), &mut results)? {
+                    return Ok(Some(res));
+                }
+            }
         }
     }
     if !results.is_empty() {
@@ -4381,8 +5836,32 @@ pub fn meijerint_definite(f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyRes
     Ok(None)
 }
 
+/// The integral of `e` over `(lower, oo)` as that of `e(x + c)*Heaviside(x + c
+/// - lower)` over `(0, oo)` for the splitting points `c <= lower` (but `lower`
+/// with `skip_lower`): the first value without a G-function; those with one
+/// are added to `results` (`_heaviside_splits`).
+fn heaviside_splits(
+    e: &Basic,
+    x: &Basic,
+    lower: &Basic,
+    skip_lower: bool,
+    results: &mut Vec<ConditionalExpr>,
+) -> PolyResult<Option<ConditionalExpr>> {
+    for split in sorted(find_splitting_points(e, x)?) {
+        if !is_true(&ge(&s2(lower, &split)?, &zero())?) || (skip_lower && split == *lower) {
+            continue;
+        }
+        let place: Basic = a2(x, &split)?;
+        let cut: Basic = m2(&subs(e, x, &place)?, &heaviside(&s2(&place, lower)?)?)?;
+        if let Some(res) = keep(meijerint_definite_2(&cut, x)?, results)? {
+            return Ok(Some(res));
+        }
+    }
+    Ok(None)
+}
+
 /// Sensible rewritings of the integrand (`_guess_expansion`).
-fn guess_expansion(f: &Basic) -> PolyResult<Vec<Basic>> {
+pub(super) fn guess_expansion(f: &Basic) -> PolyResult<Vec<Basic>> {
     let mut res: Vec<Basic> = vec![f.clone()];
     let mut push = |e: Basic| {
         if !res.contains(&e) {
@@ -4414,9 +5893,17 @@ fn guess_expansion(f: &Basic) -> PolyResult<Vec<Basic>> {
     Ok(res)
 }
 
+/// The value and its condition with the lower parameters of its
+/// hypergeometric functions defined.
+pub(super) fn with_lower_parameters(found: ConditionalExpr) -> PolyResult<ConditionalExpr> {
+    let mut conditions: Vec<Basic> = vec![found.1];
+    conditions.extend(crate::integrals::conditions::lower_parameters_defined(&found.0)?);
+    Ok((found.0, and_(&conditions)))
+}
+
 /// The integral of `f` over `(0, oo)`, the forms of [`guess_expansion`]
 /// in turn (`_meijerint_definite_2`).
-fn meijerint_definite_2(f: &Basic, x: &Basic) -> PolyResult<Option<ConditionalExpr>> {
+pub(super) fn meijerint_definite_2(f: &Basic, x: &Basic) -> PolyResult<Option<ConditionalExpr>> {
     let d: Basic = dummy("x", "meijerint-definite2", f, true);
     let f: Basic = subs(f, x, &d)?;
     let x: &Basic = &d;
@@ -4424,19 +5911,27 @@ fn meijerint_definite_2(f: &Basic, x: &Basic) -> PolyResult<Option<ConditionalEx
         return Ok(Some((zero(), true_())));
     }
     for g in guess_expansion(&f)? {
-        if let Some((value, cond)) = meijerint_definite_3(&g, x)? {
+        if let Some(found) = meijerint_definite_3(&g, x)? {
             // (not in SymPy: its value for a Bessel function of a negative integer order is 0)
-            let mut conditions: Vec<Basic> = vec![cond];
-            conditions.extend(crate::integrals::conditions::lower_parameters_defined(&value)?);
-            return Ok(Some((value, and_(&conditions))));
+            return with_lower_parameters(found).map(Some);
         }
+    }
+    // (not in SymPy) a factor which is a series of exponentials (1/cosh(x),
+    // 1/(exp(x) + 1), log(1 - exp(-x)), ...) integrated term by term
+    if let Some(found) = super::meijer_series::meijerint_series(&f, x)? {
+        return with_lower_parameters(found).map(Some);
+    }
+    // (not in SymPy) exponents of x which are not commensurable (x and
+    // x**sqrt(2)), Wright and Mittag-Leffler functions: Fox H-functions
+    if let Some(found) = super::foxh::foxh_integrate(&f, x)? {
+        return with_lower_parameters(found).map(Some);
     }
     Ok(None)
 }
 
 /// The integral of `f` over `(0, oo)`, by linearity when the whole fails
 /// (`_meijerint_definite_3`).
-fn meijerint_definite_3(f: &Basic, x: &Basic) -> PolyResult<Option<ConditionalExpr>> {
+pub(super) fn meijerint_definite_3(f: &Basic, x: &Basic) -> PolyResult<Option<ConditionalExpr>> {
     if let Some(res) = meijerint_definite_4(f, x, false)? {
         if !is_false(&res.1) {
             return Ok(Some(res));
@@ -4467,7 +5962,7 @@ fn meijerint_definite_3(f: &Basic, x: &Basic) -> PolyResult<Option<ConditionalEx
 /// The integral of `f` over `(0, oo)` by the theorems: `f` as one
 /// G-function (not with `only_double`) or as a product of two
 /// (`_meijerint_definite_4`).
-fn meijerint_definite_4(f: &Basic, x: &Basic, only_double: bool) -> PolyResult<Option<ConditionalExpr>> {
+pub(super) fn meijerint_definite_4(f: &Basic, x: &Basic, only_double: bool) -> PolyResult<Option<ConditionalExpr>> {
     if !only_double {
         if let Some((fac, po, g, mut cond)) = rewrite1(f, x, false)? {
             let mut res: Basic = zero();
@@ -4536,7 +6031,7 @@ fn meijerint_definite_4(f: &Basic, x: &Basic, only_double: bool) -> PolyResult<O
 /// `(C, G)` with `C*G` the function `H` defined as `g` with the integrand
 /// of its Mellin–Barnes integral divided by `Gamma(a*s)`, for a rational
 /// `a` (`_inflate_fox_h`).
-fn inflate_fox_h(g: &Basic, a: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
+pub(super) fn inflate_fox_h(g: &Basic, a: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
     let Some(aq) = rat_of(a).filter(|_| *a != zero()) else {
         return Ok(None);
     };
@@ -4565,7 +6060,7 @@ fn inflate_fox_h(g: &Basic, a: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
 
 /// `fac*po*g` as `C*G`: the power `po = x**s` absorbed into `g`
 /// (`_rewrite_inversion`).
-fn rewrite_inversion(fac: &Basic, po: &Basic, g: &Basic, x: &Basic) -> PolyResult<(Basic, Basic)> {
+pub(super) fn rewrite_inversion(fac: &Basic, po: &Basic, g: &Basic, x: &Basic) -> PolyResult<(Basic, Basic)> {
     let (_, s) = get_coeff_exp(po, x)?;
     let (a, b) = get_coeff_exp(&g_argument(g), x)?;
     let sb: Basic = d2(&s, &b)?;
@@ -4584,7 +6079,7 @@ fn rewrite_inversion(fac: &Basic, po: &Basic, g: &Basic, x: &Basic) -> PolyResul
 
 /// Half of [`statement`], on the ray of `exp(+-i*pi*re(c)/2)`
 /// (`statement_half`).
-fn statement_half(a: &Basic, b: &Basic, c: &Basic, z_: &Basic, x: &Basic, plus: bool) -> R {
+pub(super) fn statement_half(a: &Basic, b: &Basic, c: &Basic, z_: &Basic, x: &Basic, plus: bool) -> R {
     let (coeff, exponent) = get_coeff_exp(z_, x)?;
     let a: Basic = m2(a, &exponent)?;
     let b: Basic = m2(b, &p2(&coeff, c)?)?;
@@ -4614,7 +6109,7 @@ fn statement_half(a: &Basic, b: &Basic, c: &Basic, z_: &Basic, x: &Basic, plus: 
 
 /// The convergence of the inversion integral of `z**a * exp(b*z**c)` on
 /// the two rays (`statement`).
-fn statement(a: &Basic, b: &Basic, c: &Basic, z_: &Basic, x: &Basic) -> R {
+pub(super) fn statement(a: &Basic, b: &Basic, c: &Basic, z_: &Basic, x: &Basic) -> R {
     Ok(and_(&[
         statement_half(a, b, c, z_, x, true)?,
         statement_half(a, b, c, z_, x, false)?,
@@ -4624,7 +6119,7 @@ fn statement(a: &Basic, b: &Basic, c: &Basic, z_: &Basic, x: &Basic) -> R {
 /// The condition under which the inverse Laplace transform of `g` exists
 /// and [`int_inversion`] computes it ([L], sections 5.7–5.10)
 /// (`_check_antecedents_inversion`).
-fn check_antecedents_inversion(g: &Basic, x: &Basic) -> R {
+pub(super) fn check_antecedents_inversion(g: &Basic, x: &Basic) -> R {
     let zarg: Basic = g_argument(g);
     let (_, e) = get_coeff_exp(&zarg, x)?;
     if is_true(&lt(&e, &zero())?) {
@@ -4747,19 +6242,99 @@ fn check_antecedents_inversion(g: &Basic, x: &Basic) -> R {
     Ok(or_(&conds))
 }
 
-/// The inverse Laplace transform of `g` at `t`, the conditions assumed;
-/// `None` when the exponent of `x` is not rational (`_int_inversion`).
-fn int_inversion(g: &Basic, x: &Basic, t: &Basic) -> PolyResult<Option<Basic>> {
+/// The inverse Laplace transform of `g` (a G-function of `x`) at `t`, the
+/// conditions assumed, as `(C, H)`: the transform is `C/t*H`, `H` a G-function
+/// of `t` (or an H-function); `None` when the exponent of `x` is not a real
+/// number (`_int_inversion`).
+pub(super) fn int_inversion(g: &Basic, x: &Basic, t: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
     let (b, a) = get_coeff_exp(&g_argument(g), x)?;
     let [an, aother, bm, bother] = lists(g);
-    let Some((c, h)) = inflate_fox_h(&g_(&an, &aother, &bm, &bother, &d2(&b, &p2(t, &a)?)?)?, &ng(&a)?)? else {
-        return Ok(None);
+    inflate_fox_h(&g_(&an, &aother, &bm, &bother, &d2(&b, &p2(t, &a)?)?)?, &ng(&a)?)
+}
+
+/// Whether a caught error is a `TypeError` or a `ValueError`.
+pub(super) fn is_type_or_value_error(e: &PolyError) -> bool {
+    matches!(e, PolyError::Type(_) | PolyError::Value(_))
+}
+
+/// `cond`, a condition on the positive `sigma`, as it is for all large
+/// `sigma`: the condition at `sigma = oo` when that is free of `sigma` and of
+/// infinities, `false` otherwise (`_eventually`).
+fn eventually(cond: &Basic, sigma: &Basic) -> R {
+    if free_of(cond, sigma) {
+        return Ok(cond.clone());
+    }
+    let at_infinity: Basic = match subs(cond, sigma, &oo()).and_then(|c| my_unpolarify_cond(&c)) {
+        Ok(c) => c,
+        Err(e) if is_type_or_value_error(&e) => return Ok(false_()),
+        Err(e) => return Err(e),
     };
-    Ok(Some(m2(&d2(&c, t)?, &h)?))
+    if !free_of(&at_infinity, sigma) || has_infinity(&at_infinity) || has_nan_zoo(&at_infinity) {
+        return Ok(false_());
+    }
+    Ok(at_infinity)
+}
+
+/// Whether `first` and `second` differ at a sample point `x > 1`, the
+/// parameters at sample values ([`parameter_samples`]); `false` when the values
+/// are not found (`_differ_at_samples`).
+fn differ_at_samples(first: &Basic, second: &Basic, x: &Basic) -> bool {
+    let mut symbols: HashSet<Basic> = first.free_symbols().into_iter().collect();
+    symbols.extend(second.free_symbols());
+    symbols.remove(x);
+    let Some(rule) = parameter_samples(symbols.into_iter().collect()) else {
+        return false;
+    };
+    for point in [rational(13, 10), rational(37, 10)] {
+        let mut values: Vec<(Basic, Basic)> = rule.clone();
+        values.push((x.clone(), point));
+        let a = crate::numeric::reliable_complex(first, 15, &values);
+        let b = crate::numeric::reliable_complex(second, 15, &values);
+        if let (Some(a), Some(b)) = (a, b) {
+            return (a.0 - b.0).hypot(a.1 - b.1) > 1e-8 * a.0.hypot(a.1).max(1.0);
+        }
+    }
+    false
+}
+
+/// A condition under which `D*H(t)/t` (`H` a G-function of `t`), which
+/// [`int_inversion`] gives for `h` (a G-function of `x`), is the inverse
+/// Laplace transform of `h`: that of the convergence of the forward transform
+/// `Integral(exp(-sigma*t)*D*H(t)/t, (t, 0, oo))` for all large positive
+/// `sigma`, by the theorem for two G-functions ([P], section 2.24.1, with
+/// `exp(-sigma*t)` the G-function `G^{1,0}_{0,1}(sigma*t | 0)`). The theorem
+/// then gives back, by the Mellin–Barnes integrals, `h(sigma)` (checked at
+/// sample points); by Lerch's theorem (the uniqueness of the Laplace transform)
+/// its inverse transform is `D*H(t)/t`. `false` when the forward transform
+/// differs from `h` at a sample point.
+///
+/// It holds where the conditions of [L], sections 5.7–5.10, which bound the
+/// inversion integral itself, do not: `1/sqrt(x + a)`, `exp(-a/x)/sqrt(x)`,
+/// `(x + a)**(-b)` for `0 < b < 1` (`_forward_condition`).
+fn forward_condition(d: &Basic, big_h: &Basic, t: &Basic, h: &Basic, x: &Basic) -> R {
+    let sigma: Basic = new_dummy("sigma", true);
+    let kernel: Basic = g_(&[], &[], &[zero()], &[], &m2(&sigma, t)?)?;
+    let Some((fac, f1_, f2_)) = rewrite_saxena(d, &d2(&one(), t)?, &kernel, big_h, t, false)? else {
+        return Ok(false_());
+    };
+    let cond: Basic = match check_antecedents(&f1_, &f2_, t).and_then(|c| my_unpolarify_cond(&c)) {
+        Ok(c) => c,
+        Err(e) if is_type_or_value_error(&e) => return Ok(false_()),
+        Err(e) => return Err(e),
+    };
+    let cond: Basic = eventually(&cond, &sigma)?;
+    if is_false(&cond) {
+        return Ok(cond);
+    }
+    let forward: Basic = my_unpolarify(&m2(&fac, &int0oo(&f1_, &f2_, t)?)?)?;
+    if differ_at_samples(&forward, &my_unpolarify(&subs(h, x, &sigma)?)?, &sigma) {
+        return Ok(false_());
+    }
+    Ok(cond)
 }
 
 /// `(g, shift)` with `f = g*exp(shift*x)` (`_split_shift`).
-fn split_shift(f: &Basic, x: &Basic) -> PolyResult<(Basic, Basic)> {
+pub(super) fn split_shift(f: &Basic, x: &Basic) -> PolyResult<(Basic, Basic)> {
     let mut args: Vec<Basic> = if f.is_mul() {
         f.args().to_vec()
     } else if is_fn(f, &[Function::Exp]) {
@@ -4823,7 +6398,7 @@ fn split_shift(f: &Basic, x: &Basic) -> PolyResult<(Basic, Basic)> {
 /// transform of `1/sqrt(pi*t) + r*exp(r**2*t)*erfc(-r*sqrt(t))` for every
 /// complex `r` (sympy/sympy#31275 V130). The condition says that the poles are
 /// distinct. `None` for another function (`_inversion_in_the_square_root`).
-fn inversion_in_the_square_root(f: &Basic, x: &Basic, t: &Basic) -> PolyResult<Option<ConditionalExpr>> {
+pub(super) fn inversion_in_the_square_root(f: &Basic, x: &Basic, t: &Basic) -> PolyResult<Option<ConditionalExpr>> {
     use crate::functions::special::error_functions::{erf, erfc};
     let positive = |name: &str| Dummy::new(name, &[(Predicate::positive, true)]).0;
     let u: Basic = positive("u");
@@ -4911,7 +6486,7 @@ fn inversion_in_the_square_root(f: &Basic, x: &Basic, t: &Basic) -> PolyResult<O
 
 /// The roots of the denominator of a proper fraction in `v` whose factors are
 /// different and of degree at most two; `None` otherwise.
-fn simple_poles(numer: &Basic, denom: &Basic, v: &Basic) -> PolyResult<Option<Vec<Basic>>> {
+pub(super) fn simple_poles(numer: &Basic, denom: &Basic, v: &Basic) -> PolyResult<Option<Vec<Basic>>> {
     use crate::polys::polytools::Poly;
     let gens: &[Basic] = std::slice::from_ref(v);
     let (top, whole) = (Poly::new(numer, gens)?, Poly::new(denom, gens)?);
@@ -4945,9 +6520,156 @@ fn simple_poles(numer: &Basic, denom: &Basic, v: &Basic) -> PolyResult<Option<Ve
     Ok(Some(roots))
 }
 
+/// The depth of the rules which call the inversion again (sums, shifts, the
+/// derivative rule), so that it terminates (`_MAX_INVERSION_DEPTH`).
+const MAX_INVERSION_DEPTH: usize = 4;
+
+/// Small rational values of `symbols` which respect their sign and
+/// integrality; `None` when one has another assumption (parity, ...)
+/// (`_parameter_samples`).
+pub(super) fn parameter_samples(symbols: Vec<Basic>) -> Option<Vec<(Basic, Basic)>> {
+    let mut rule: Vec<(Basic, Basic)> = Vec::new();
+    for (k, s) in sorted(symbols).into_iter().enumerate() {
+        let k: i64 = k as i64;
+        if yes(&s, Predicate::zero) {
+            rule.push((s, zero()));
+            continue;
+        }
+        let integer: bool = yes(&s, Predicate::integer);
+        let (p, q) = if integer { (k + 1, 1) } else { (2 * k + 3, 7) };
+        let negative_: bool = yes(&s, Predicate::extended_negative) || yes(&s, Predicate::extended_nonpositive);
+        if is(&s, Predicate::even).is_some()
+            || is(&s, Predicate::prime).is_some()
+            || (yes(&s, Predicate::rational) && !integer)
+            || is(&s, Predicate::extended_real) == Some(false)
+        {
+            return None;
+        }
+        rule.push((s, rational(if negative_ { -p } else { p }, q)));
+    }
+    Some(rule)
+}
+
+/// Whether the rewriting `fac*po*sum(C*x**s*G)` of `e` differs from it at a
+/// sample point, the parameters at sample values; `false` when the values are
+/// not found. (The matching of the table bound `sqrt(p_)` to `-1` with `p_ =
+/// 1`, which rewrote `(sqrt(x**2 + a**2) - x)**nu/sqrt(x**2 + a**2)` as the
+/// function with `+ x`.) (`_rewriting_disagrees`)
+fn rewriting_disagrees(e: &Basic, x: &Basic, fac: &Basic, po: &Basic, g: &[GTerm]) -> PolyResult<bool> {
+    let mut rewritten: Basic = zero();
+    for (c, s, h) in g {
+        rewritten = a2(&rewritten, &m2(&m2(c, &p2(x, s)?)?, h)?)?;
+    }
+    let whole: Basic = my_unpolarify(&m2(&m2(fac, po)?, &rewritten)?)?;
+    Ok(differ_at_samples(e, &whole, x))
+}
+
+/// The inverse Laplace transform of `e` (no exponential factor linear in `x`)
+/// at the polar `t` by its rewriting as G-functions and [L], sections 5.7–5.10;
+/// each term valid under the conditions there or under [`forward_condition`]. A
+/// rewriting which differs from `e` at a sample point is refused
+/// (`_inversion_by_g`).
+fn inversion_by_g(e: &Basic, x: &Basic, t: &Basic) -> PolyResult<Option<ConditionalExpr>> {
+    let Some((fac, po, g, mut cond)) = rewrite1(e, x, true)? else {
+        return Ok(None);
+    };
+    if rewriting_disagrees(e, x, &fac, &po, &g)? {
+        return Ok(None);
+    }
+    let mut value: Basic = zero();
+    for (c, s, h) in &g {
+        let (c, h) = rewrite_inversion(&m2(&fac, c)?, &m2(&po, &p2(x, s)?)?, h, x)?;
+        let Some((d, big_h)) = int_inversion(&h, x, t)? else {
+            return Ok(None);
+        };
+        value = a2(&value, &m2(&d2(&m2(&c, &d)?, t)?, &big_h)?)?;
+        let mut term_cond: Basic = check_antecedents_inversion(&h, x)?;
+        if !is_true(&term_cond) && is_meijerg(&big_h) {
+            // (an H-function, Wright or Mittag-Leffler function from
+            // inflate_fox_h has only the antecedents)
+            term_cond = or_(&[term_cond, forward_condition(&d, &big_h, t, &h, x)?]);
+        }
+        cond = and_(&[cond, term_cond]);
+        if is_false(&cond) {
+            return Ok(None);
+        }
+    }
+    let cond: Basic = my_unpolarify_cond(&cond)?;
+    if is_false(&cond) {
+        return Ok(None);
+    }
+    let expanded: Basic = my_unpolarify(&hyperexpand(&value)?)?;
+    let value: Basic = my_unpolarify(&super::meijer_transforms::rotate_bessel(&expanded)?)?;
+    Ok(Some((value, cond)))
+}
+
+/// The inverse Laplace transform of `e`, with no exponential factor linear in
+/// `x`, at the polar `t`: the rules of [`crate::integrals::meijer_transforms`]
+/// which come first (powers, sums of terms with different shifts), the
+/// G-functions, then the other rules (`_unshifted_inversion`).
+fn unshifted_inversion(e: &Basic, x: &Basic, t: &Basic, depth: usize) -> PolyResult<Option<ConditionalExpr>> {
+    use super::meijer_transforms::laplace_inversion_rules;
+    let invert = |h: &Basic| inversion(h, x, t, depth + 1);
+    if let Some(found) = laplace_inversion_rules(e, x, t, &invert, true)? {
+        return Ok(Some(found));
+    }
+    if let Some(found) = inversion_by_g(e, x, t)? {
+        return Ok(Some(found));
+    }
+    laplace_inversion_rules(e, x, t, &invert, false)
+}
+
+/// The inverse Laplace transform of `e` at the polar `t`, the result with its
+/// `Heaviside` factor: the exponential factors split off as shifts, then
+/// [`unshifted_inversion`] (`_inversion`).
+fn inversion(e: &Basic, x: &Basic, t: &Basic, depth: usize) -> PolyResult<Option<ConditionalExpr>> {
+    if depth > MAX_INVERSION_DEPTH {
+        return Ok(None);
+    }
+    // the exponentials are shifts, filtered out and applied to the result
+    let (e, shift) = split_shift(e, x)?;
+    // exp(-a*x) is the transform of a shift by a: a Laplace transform for
+    // a real a >= 0 only (exp(2*x)/x, whose shift went the other way, was
+    // given the inverse Heaviside(t + 2), whose transform is 1/x)
+    let shift_cond: Basic = and_(&[eq(&im(&shift)?, &zero())?, ge(&ng(&re(&shift)?)?, &zero())?]);
+    if is_false(&shift_cond) {
+        return Ok(None);
+    }
+    let moved: Basic = a2(t, &shift)?;
+    if free_of(&e, x) {
+        let delta: Basic = crate::functions::special::delta_functions::dirac_delta(&moved, None)?;
+        return Ok(Some((m2(&e, &delta)?, shift_cond)));
+    }
+    let Some((mut value, cond)) = unshifted_inversion(&e, x, t, depth)? else {
+        return Ok(None);
+    };
+    if !has_heads(&value, &[Function::Heaviside]) {
+        value = m2(&value, &heaviside(t)?)?;
+    }
+    let value: Basic = subs(&value, t, &moved)?;
+    let cond: Basic = and_(&[subs(&cond, t, &moved)?, shift_cond]);
+    if is_false(&cond) {
+        return Ok(None);
+    }
+    Ok(Some((value, cond)))
+}
+
 /// The inverse Laplace transform of `f(x)` at `t` by rewriting `f` as
 /// G-functions, with the condition under which it holds; `None` when `f`
 /// cannot be rewritten or the condition is false (`meijerint_inversion`).
+///
+/// The exponential factors `exp(-a*x)` are shifts `t -> t - a` of the result,
+/// for a real `a >= 0` (the condition says so; `exp(a*x)` with `a > 0` is no
+/// Laplace transform); a constant times them gives a `DiracDelta`. A
+/// G-function is inverted by [L], sections 5.7–5.10, under the conditions
+/// there, or under those of the convergence of the forward transform of the
+/// result (by Lerch's theorem the inverse is then right): `1/sqrt(x + a)` and
+/// `exp(-a/x)/sqrt(x)`, which the conditions of [L] refuse, are inverted. When
+/// the rewriting fails, the rules of
+/// [`crate::integrals::meijer_transforms::laplace_inversion_rules`] (powers,
+/// sums term by term, completed squares, partial fractions, quotients of gamma
+/// functions, the derivative rule for logarithms) and the rational functions of
+/// `sqrt(x)` are tried.
 pub fn meijerint_inversion(f: &Basic, x: &Basic, t: &Basic) -> PolyResult<Option<ConditionalExpr>> {
     // a polar t: no sqrt(t**2) = abs(t)
     let tp: Basic = Dummy::new("t", &[(Predicate::polar, true)]).0;
@@ -4955,55 +6677,9 @@ pub fn meijerint_inversion(f: &Basic, x: &Basic, t: &Basic) -> PolyResult<Option
     if !is_analytic(&e, x) {
         return Ok(None);
     }
-    // the exponentials are shifts, filtered out and applied to the result
-    let (e, shift) = split_shift(&e, x)?;
-    if free_of(&e, x) {
-        let cond: Basic = eq(&im(&shift)?, &zero())?;
-        if is_false(&cond) {
-            // a nonreal shift: not a Laplace transform
-            return Ok(None);
-        }
-        let res: Basic = m2(
-            &e,
-            &crate::functions::special::delta_functions::dirac_delta(&a2(&tp, &shift)?, None)?,
-        )?;
-        return Ok(Some((subs(&res, &tp, t)?, subs(&cond, &tp, t)?)));
-    }
-    let in_the_root = || -> PolyResult<Option<ConditionalExpr>> {
-        if shift != zero() {
-            return Ok(None);
-        }
-        let Some((value, condition)) = inversion_in_the_square_root(&e, x, t)? else {
-            return Ok(None);
-        };
-        Ok(Some((m2(&value, &heaviside(t)?)?, condition)))
+    let Some((value, cond)) = inversion(&e, x, &tp, 0)? else {
+        return Ok(None);
     };
-    let Some((fac, po, g, mut cond)) = rewrite1(&e, x, true)? else {
-        return in_the_root();
-    };
-    let mut value: Basic = zero();
-    for (c, s, h) in g {
-        let (c, h) = rewrite_inversion(&m2(&fac, &c)?, &m2(&po, &p2(x, &s)?)?, &h, x)?;
-        let Some(term) = int_inversion(&h, x, &tp)? else {
-            return in_the_root();
-        };
-        value = a2(&value, &m2(&c, &term)?)?;
-        cond = and_(&[cond, check_antecedents_inversion(&h, x)?]);
-        if is_false(&cond) {
-            break;
-        }
-    }
-    let cond: Basic = my_unpolarify_cond(&cond)?;
-    if is_false(&cond) {
-        return in_the_root();
-    }
-    let mut value: Basic = my_unpolarify(&hyperexpand(&value)?)?;
-    if !has_heads(&value, &[Function::Heaviside]) {
-        value = m2(&value, &heaviside(&tp)?)?;
-    }
-    let moved: Basic = a2(&tp, &shift)?;
-    let value: Basic = subs(&value, &tp, &moved)?;
-    let cond: Basic = subs(&cond, &tp, &moved)?;
     Ok(Some((subs(&value, &tp, t)?, subs(&cond, &tp, t)?)))
 }
 

@@ -9687,6 +9687,9 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 "indefinite" => pair(mj::meijerint_indefinite(&a[1], &a[2]).map_err(e)?),
                 "definite" => pair(mj::meijerint_definite(&a[1], &a[2], &a[3], &a[4]).map_err(e)?),
                 "inversion" => pair(mj::meijerint_inversion(&a[1], &a[2], &a[3]).map_err(e)?),
+                // (definite_generic, f, x, a, b): without the cases of the parameters (cases=False)
+                "definite_generic" => pair(mj::meijerint_definite_with(&a[1], &a[2], &a[3], &a[4], false).map_err(e)?),
+                name if MEIJER_CALLS.contains(&name) => meijer_call(name, &a[1..]).map_err(e)?,
                 // (off_the_circles, F, x, point): the point of the checks, no parameters
                 "off_the_circles" => mj::off_the_circles(&a[1], &a[2], &a[3], &[]).map_err(e)?,
                 "antiderivative" => mj::meijer_antiderivative(&a[1], &a[2]).map_err(e)?.unwrap_or_else(none),
@@ -10806,5 +10809,98 @@ fn holonomic_call(a: &[Basic]) -> sympy_extras_core::error::PolyResult<Basic> {
             let (recurrence, start) = hs::differential_equation_to_recurrence(&a[1], &a[2], &a[3])?;
             tuple(vec![recurrence, Basic::int(start)])
         }
+    })
+}
+
+/// The calls of the modules `integrals/meijer_*.py` and `integrals/foxh.py`
+/// ([`meijer_call`]).
+const MEIJER_CALLS: [&str; 26] = [
+    "continued",
+    "constants",
+    "in_integrand_terms",
+    "candidates",
+    "expanded_terms",
+    "power_antiderivative",
+    "integrate_by_parts",
+    "series",
+    "zeta_mellin",
+    "series_sum",
+    "lerch_sum",
+    "dirichlet_beta",
+    "up_to",
+    "finite",
+    "half_line",
+    "monomial_arguments",
+    "substitutions",
+    "rotate_bessel",
+    "inverse_mellin",
+    "hankel",
+    "inverse_hankel",
+    "sine",
+    "cosine",
+    "foxh",
+    "mellin_foxh",
+    "splitting_points",
+];
+
+/// `(name, *args)` of the call `meijerint`: a pair `(value, condition)` as a
+/// `Tuple`, an expression, a `Tuple` of them, or `NONE`.
+fn meijer_call(name: &str, a: &[Basic]) -> sympy_extras_core::error::PolyResult<Basic> {
+    use sympy_extras_core::integrals::{
+        foxh, meijer_branches as branches, meijer_products as products, meijer_series as series,
+        meijer_substitutions as changes, meijer_transforms as transforms, meijerint as mj,
+    };
+    let none = || sympy_extras_core::core::Symbol::new("NONE", &[]).0;
+    let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
+    let pair = |r: Option<(Basic, Basic)>| r.map(|(v, c)| tuple(vec![v, c])).unwrap_or_else(none);
+    let flag = |b: &Basic| b.to_string() == "True";
+    let whole = |b: &Basic| {
+        b.as_rational()
+            .and_then(|v| i64::try_from(v.numerator()).ok())
+            .unwrap_or(0)
+    };
+    Ok(match name {
+        "continued" => branches::continued(&a[0], &a[1])?,
+        "constants" => branches::constants(&a[0], &a[1])?,
+        "in_integrand_terms" => branches::in_integrand_terms(&a[0], &a[1], &a[2])?,
+        "candidates" => tuple(branches::candidates(&a[0], &a[1], &a[2])?),
+        "expanded_terms" => products::expanded_terms(&a[0], &a[1])?.map(tuple).unwrap_or_else(none),
+        "power_antiderivative" => products::power_antiderivative(&a[0], &a[1])?.unwrap_or_else(none),
+        "integrate_by_parts" => pair(products::integrate_by_parts(&a[0], &a[1], &|g| {
+            mj::meijerint_indefinite(g, &a[1])
+        })?),
+        "series" => pair(series::meijerint_series(&a[0], &a[1])?),
+        "zeta_mellin" => pair(series::zeta_mellin_transform(&a[0], &a[1], &a[2])?),
+        "series_sum" => pair(series::series_sum(&a[0], &a[1], &a[2], whole(&a[3]))?),
+        "lerch_sum" => series::lerch_sum(&a[0], &a[1], &a[2])?.unwrap_or_else(none),
+        "dirichlet_beta" => series::dirichlet_beta_value(&a[0])?,
+        // (up_to, f, x, upper, heaviside_form)
+        "up_to" => pair(changes::integral_up_to(&a[0], &a[1], &a[2], flag(&a[3]))?),
+        // (finite, f, x, lower, upper, Tuple(points)), (half_line, f, x, lower, Tuple(points))
+        "finite" => pair(changes::finite_integral(&a[0], &a[1], &a[2], &a[3], a[4].args())?),
+        "half_line" => pair(changes::half_line_integral(&a[0], &a[1], &a[2], a[3].args())?),
+        "monomial_arguments" => sympy_extras_core::core::logic::boolean(changes::monomial_arguments(&a[0], &a[1])?),
+        "substitutions" => tuple(
+            changes::substitutions(&a[0], &a[1], &a[2], &a[3])?
+                .into_iter()
+                .map(|(name, pieces)| {
+                    let mut all: Vec<Basic> = vec![sympy_extras_core::core::Symbol::new(name, &[]).0];
+                    all.extend(pieces.into_iter().map(|p| tuple(vec![p.integrand, p.lower, p.upper])));
+                    tuple(all)
+                })
+                .collect(),
+        ),
+        "rotate_bessel" => transforms::rotate_bessel(&a[0])?,
+        "inverse_mellin" => {
+            let strip: (Basic, Basic) = (a[3].clone(), a[4].clone());
+            pair(transforms::inverse_mellin_transform(&a[0], &a[1], &a[2], &strip)?)
+        }
+        "hankel" => pair(transforms::hankel_transform(&a[0], &a[1], &a[2], &a[3])?),
+        "inverse_hankel" => pair(transforms::inverse_hankel_transform(&a[0], &a[1], &a[2], &a[3])?),
+        "sine" => pair(transforms::sine_transform(&a[0], &a[1], &a[2])?),
+        "cosine" => pair(transforms::cosine_transform(&a[0], &a[1], &a[2])?),
+        "foxh" => pair(foxh::foxh_integrate(&a[0], &a[1])?),
+        "mellin_foxh" => pair(foxh::mellin_transform_foxh(&a[0], &a[1], &a[2])?),
+        _ => tuple(mj::find_splitting_points(&a[0], &a[1])?),
     })
 }

@@ -707,6 +707,13 @@ fn method(name: &str, f: &Basic, x: &Basic, assumptions: &[Basic]) -> OptR {
         .flatten()),
         "shifted" => shifted(f, x),
         "risch" => {
+            if crate::integrals::manualintegrate::is_algebraic_expr(f, x)
+                && !crate::integrals::manualintegrate::is_rational_function_in(f, std::slice::from_ref(x))
+            {
+                // risch_integrate hands an algebraic function to Trager's algorithm,
+                // which is a method of its own here: not run twice
+                return Ok(None);
+            }
             let found: Option<Basic> = attempt(budget(), || {
                 crate::integrals::risch::risch::risch_integrate(f, x, None, "log", None, "piecewise")
             })?;

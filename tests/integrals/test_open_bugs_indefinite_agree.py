@@ -105,9 +105,11 @@ def test_meijerint_indefinite(i: int) -> None:
     agree(lambda: meijerint_indefinite(f, v), 'meijerint', op('indefinite'), f, v)
 
 
-def test_meijerint_refuses_what_is_wrong_for_a_complex_variable() -> None:
+def test_meijerint_continues_what_was_wrong_for_a_complex_variable() -> None:
+    # refused before the round 27, now rewritten on the branches of the integrand
     for f in (erf(x**3), 1/sqrt((x - I)**2 - 1), Ei(-x/2)/sqrt(x)):
-        assert str(rc.logic_call('meijerint', [op('indefinite'), f, x])) == 'NONE'
+        assert str(rc.logic_call('meijerint', [op('indefinite'), f, x])) != 'NONE'
+        agree(lambda: meijerint_indefinite(f, x), 'meijerint', op('indefinite'), f, x)
 
 
 def test_check_points_off_the_unit_circle() -> None:

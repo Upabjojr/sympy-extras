@@ -1072,6 +1072,171 @@ fn shifted_root_kernel(a: &Basic, sign: i64) -> PolyResult<Kernel> {
     ))
 }
 
+/// `acot x = pi/2 - atan x` for `x > 0`: `pi / (2 s cos(pi s/2))`, `0 < Re s < 1`
+/// (the negative of `atan - pi/2`) (`_acot_kernel`).
+fn acot_kernel() -> PolyResult<Kernel> {
+    let q = GammaQuotient::simple(
+        half(),
+        vec![],
+        vec![p(int(0), int(1)), p(half(), half()), p(half(), rat(-1, 2))],
+        vec![p(int(1), int(1))],
+        int(0),
+        int(1),
+    )?;
+    Ok(kernel("acot", q, vec![], right_half_plane(beta())?, -1))
+}
+
+/// `asinh x = (1/(2 sqrt(pi))) G^{1,2}_{2,2}(x**2 | 1, 1; 1/2, 0)`:
+/// `Gamma((1 + s)/2) Gamma(-s/2)**2 / (4 sqrt(pi) Gamma(1 - s/2)) = -Gamma((1 + s)/2) Gamma(-s/2) / (2 sqrt(pi) s)`,
+/// `-1 < Re s < 0` (the double pole at 0 to the right) (`_asinh_kernel`).
+fn asinh_kernel() -> PolyResult<Kernel> {
+    let q = GammaQuotient::simple(
+        d2(&int(1), &m2(&int(4), &sqrt(&pi())?)?)?,
+        vec![],
+        vec![p(half(), half()), p(int(0), rat(-1, 2)), p(int(0), rat(-1, 2))],
+        vec![p(int(1), rat(-1, 2))],
+        int(-1),
+        int(0),
+    )?;
+    Ok(kernel("asinh", q, vec![], right_half_plane(beta())?, -1))
+}
+
+/// `acosh(x) theta(x - 1) = (sqrt(pi)/2) G^{0,2}_{2,2}(x**2 | 1, 1; ; 0, 1/2)`:
+/// `sqrt(pi) Gamma(-s/2)**2 / (4 Gamma(1 - s/2) Gamma((1 - s)/2))`, `Re s < 0`
+/// (`_acosh_upper_kernel`).
+fn acosh_upper_kernel() -> PolyResult<Kernel> {
+    let q = GammaQuotient::simple(
+        d2(&sqrt(&pi())?, &int(4))?,
+        vec![],
+        vec![p(int(0), rat(-1, 2)), p(int(0), rat(-1, 2))],
+        vec![p(int(1), rat(-1, 2)), p(half(), rat(-1, 2))],
+        moo(),
+        int(0),
+    )?;
+    Ok(kernel("acosh theta(x - 1)", q, vec![], positive_real(beta())?, 0))
+}
+
+/// `acos(x) theta(1 - x) = (sqrt(pi)/2) G^{2,0}_{2,2}(x**2 | 1, 1; 0, 1/2)`:
+/// `sqrt(pi) Gamma(s/2) Gamma((1 + s)/2) / (4 Gamma(1 + s/2)**2)`, `Re s > 0`
+/// (`_acos_lower_kernel`).
+fn acos_lower_kernel() -> PolyResult<Kernel> {
+    let q = GammaQuotient::simple(
+        d2(&sqrt(&pi())?, &int(4))?,
+        vec![],
+        vec![p(int(0), half()), p(half(), half())],
+        vec![p(int(1), half()), p(int(1), half())],
+        int(0),
+        oo(),
+    )?;
+    Ok(kernel("acos theta(1 - x)", q, vec![], positive_real(beta())?, 0))
+}
+
+/// `Ai'(x) = -3**(1/6) G^{2,0}_{0,2}(x**3/9 | 0, 2/3) / (2 pi)`:
+/// `-3^{(2s - 5)/6} Gamma(s/3) Gamma((s + 2)/3) / (2 pi)`, `Re s > 0` (DLMF
+/// 9.10.17 differentiated: `-(s - 1)` times the transform of `Ai` at
+/// `s - 1`) (`_airyai_prime_kernel`).
+fn airyai_prime_kernel() -> PolyResult<Kernel> {
+    let q = GammaQuotient::simple(
+        d2(&neg(&pw(&int(3), &rat(-5, 6))?)?, &m2(&int(2), &pi())?)?,
+        vec![p(int(3), rat(2, 3))],
+        vec![p(int(0), rat(1, 3)), p(rat(2, 3), rat(1, 3))],
+        vec![],
+        int(0),
+        oo(),
+    )?;
+    Ok(kernel("airyaiprime", q, vec![], positive_real(beta())?, 0))
+}
+
+/// `Gamma(a, x)`: `Gamma(s + a) / s = Gamma(a + s) Gamma(s) / Gamma(1 + s)`,
+/// `Re s > max(0, -Re a)` (DLMF 8.14.4) (`_uppergamma_kernel`).
+fn uppergamma_kernel(a: &Basic) -> PolyResult<Kernel> {
+    let q = GammaQuotient::simple(
+        int(1),
+        vec![],
+        vec![p(a.clone(), int(1)), p(int(0), int(1))],
+        vec![p(int(1), int(1))],
+        max2(&int(0), &neg(a)?)?,
+        oo(),
+    )?;
+    Ok(kernel("uppergamma", q, vec![a.clone()], right_half_plane(beta())?, 0))
+}
+
+/// `gamma(a, x)`: `-Gamma(s + a) / s = Gamma(a + s) Gamma(-s) / Gamma(1 - s)`,
+/// `-Re a < Re s < 0` (DLMF 8.14.1) (`_lowergamma_kernel`).
+fn lowergamma_kernel(a: &Basic) -> PolyResult<Kernel> {
+    let q = GammaQuotient::new(
+        int(1),
+        vec![],
+        vec![p(a.clone(), int(1)), p(int(0), int(-1))],
+        vec![p(int(1), int(-1))],
+        neg(a)?,
+        int(0),
+        crate::core::relational::gt(a, &int(0))?,
+        int(1),
+    )?;
+    Ok(kernel("lowergamma", q, vec![a.clone()], right_half_plane(beta())?, 0))
+}
+
+/// `j_nu(x) = sqrt(pi/(2 x)) J_{nu+1/2}(x)`: `sqrt(pi) 2^{s-2} Gamma((nu +
+/// s)/2) / Gamma((nu + 3 - s)/2)`, `-Re nu < Re s < 2` (the transform of
+/// `J_{nu+1/2}` at `s - 1/2`) (`_spherical_j_kernel`).
+fn spherical_j_kernel(nu: &Basic) -> PolyResult<Kernel> {
+    let q = GammaQuotient::simple(
+        d2(&sqrt(&pi())?, &int(4))?,
+        vec![p(int(2), int(1))],
+        vec![p(d2(nu, &int(2))?, half())],
+        vec![p(d2(&a2(nu, &int(3))?, &int(2))?, rat(-1, 2))],
+        neg(nu)?,
+        int(2),
+    )?;
+    Ok(kernel("jn", q, vec![nu.clone()], positive_real(beta())?, 0))
+}
+
+/// `K(-x) = G^{1,2}_{2,2}(x | 1/2, 1/2; 0, 0)/2`: `Gamma(s) Gamma(1/2 - s)**2
+/// / (2 Gamma(1 - s))`, `0 < Re s < 1/2` (`_elliptic_k_negative_kernel`).
+fn elliptic_k_negative_kernel() -> PolyResult<Kernel> {
+    let q = GammaQuotient::simple(
+        half(),
+        vec![],
+        vec![p(int(0), int(1)), p(half(), int(-1)), p(half(), int(-1))],
+        vec![p(int(1), int(-1))],
+        int(0),
+        half(),
+    )?;
+    Ok(kernel("elliptic_k(-x)", q, vec![], positive_real(beta())?, 0))
+}
+
+/// `K(1 - x) theta(1 - x)`: `pi Gamma(s)**2 / (2 Gamma(s + 1/2)**2)`, `Re s >
+/// 0` (Gauss's sum of the integrated series) (`_elliptic_k_lower_kernel`).
+fn elliptic_k_lower_kernel() -> PolyResult<Kernel> {
+    let q = GammaQuotient::simple(
+        d2(&pi(), &int(2))?,
+        vec![],
+        vec![p(int(0), int(1)), p(int(0), int(1))],
+        vec![p(half(), int(1)), p(half(), int(1))],
+        int(0),
+        oo(),
+    )?;
+    Ok(kernel(ELLIPTIC_K_LOWER, q, vec![], positive_real(beta())?, 0))
+}
+
+/// `E(1 - x) theta(1 - x)`: `pi Gamma(s) Gamma(s + 1) / (2 Gamma(s + 1/2)
+/// Gamma(s + 3/2))`, `Re s > 0` (`_elliptic_e_lower_kernel`).
+fn elliptic_e_lower_kernel() -> PolyResult<Kernel> {
+    let q = GammaQuotient::simple(
+        d2(&pi(), &int(2))?,
+        vec![],
+        vec![p(int(0), int(1)), p(int(1), int(1))],
+        vec![p(half(), int(1)), p(rat(3, 2), int(1))],
+        int(0),
+        oo(),
+    )?;
+    Ok(kernel(ELLIPTIC_E_LOWER, q, vec![], positive_real(beta())?, 0))
+}
+
+const ELLIPTIC_K_LOWER: &str = "elliptic_k(1 - x) theta(1 - x)";
+const ELLIPTIC_E_LOWER: &str = "elliptic_e(1 - x) theta(1 - x)";
+
 /// The kernel of a name in the table (`KERNELS[name]`).
 pub fn named_kernel(name: &str) -> PolyResult<Kernel> {
     match name {
@@ -1102,6 +1267,14 @@ pub fn named_kernel(name: &str) -> PolyResult<Kernel> {
         "fresnels" => fresnel_kernel("fresnels", rat(1, 4), rat(3, 4)),
         "fresnelc" => fresnel_kernel("fresnelc", rat(3, 4), rat(1, 4)),
         "erfc(x)*exp(x**2)" => erfc_exp_kernel(),
+        "acot" => acot_kernel(),
+        "asinh" => asinh_kernel(),
+        "acosh theta(x - 1)" => acosh_upper_kernel(),
+        "acos theta(1 - x)" => acos_lower_kernel(),
+        "airyaiprime" => airyai_prime_kernel(),
+        "elliptic_k(-x)" => elliptic_k_negative_kernel(),
+        ELLIPTIC_K_LOWER => elliptic_k_lower_kernel(),
+        ELLIPTIC_E_LOWER => elliptic_e_lower_kernel(),
         other => Err(value_error(format!("no kernel {}", other))),
     }
 }
@@ -1230,7 +1403,37 @@ const ONE_ARGUMENT: &[(Function, &str)] = &[
     (Function::AiryAi, "airyai"),
     (Function::FresnelS, "fresnels"),
     (Function::FresnelC, "fresnelc"),
+    (Function::Acot, "acot"),
+    (Function::Asinh, "asinh"),
+    (Function::AiryAiPrime, "airyaiprime"),
 ];
+
+/// The kernels of one argument cut at 1, by the class of the function and
+/// the side of the range (`_CUT_ONE_ARGUMENT`).
+const CUT_ONE_ARGUMENT: &[(Function, &str, &str)] = &[
+    (Function::Acos, "lower", "acos theta(1 - x)"),
+    (Function::Acosh, "upper", "acosh theta(x - 1)"),
+];
+
+/// `gamma` when `e == x**gamma` with `gamma > 0` (the argument of a kernel
+/// cut at `x = 1`, where the argument is 1) (`_unit_monomial`).
+fn unit_monomial(e: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    let Some((c, g)) = monomial(e, x)? else { return Ok(None) };
+    if c != int(1) || is(&g, Predicate::positive) != Some(true) {
+        return Ok(None);
+    }
+    Ok(Some(g))
+}
+
+fn cut_match(name: &str, g: Basic) -> PolyResult<Option<Match>> {
+    Ok(Some(Match {
+        kernel: named_kernel(name)?,
+        beta: int(1),
+        gamma: g,
+        constant: int(1),
+        cutoff: true,
+    }))
+}
 
 fn match_function(f: &Basic, x: &Basic, cutoff: Option<&str>) -> PolyResult<Option<Match>> {
     if matches!(f.head(), Head::Hyper) {
@@ -1328,6 +1531,50 @@ fn match_function(f: &Basic, x: &Basic, cutoff: Option<&str>) -> PolyResult<Opti
             _ => besselk_kernel(nu)?,
         };
         return Ok(Some(matched(k, b, g)));
+    }
+    if let (Some(side), 1) = (cutoff, args.len()) {
+        // the kernels on (0, 1) or (1, oo) only: acos(x**g) theta(1 - x), acosh(x**g) theta(x - 1),
+        // K(1 - x**g) theta(1 - x), E(1 - x**g) theta(1 - x)
+        for (cls, cut, name) in CUT_ONE_ARGUMENT {
+            if fun == *cls && side == *cut {
+                if let Some(g) = unit_monomial(&args[0], x)? {
+                    return cut_match(name, g);
+                }
+            }
+        }
+        if side == "lower" && matches!(fun, Function::EllipticK | Function::EllipticE) {
+            if let Some(g) = unit_monomial(&s2(&int(1), &args[0])?, x)? {
+                let name: &str = if fun == Function::EllipticK {
+                    ELLIPTIC_K_LOWER
+                } else {
+                    ELLIPTIC_E_LOWER
+                };
+                return cut_match(name, g);
+            }
+        }
+    }
+    if fun == Function::EllipticK && args.len() == 1 {
+        return Ok(match negated_monomial(&args[0], x)? {
+            Some((b, g)) => Some(matched(elliptic_k_negative_kernel()?, b, g)),
+            None => None,
+        });
+    }
+    if matches!(fun, Function::UpperGamma | Function::LowerGamma) && args.len() == 2 && !args[0].has(x) {
+        let Some((b, g)) = positive_monomial(&args[1], x)? else {
+            return Ok(None);
+        };
+        let k: Kernel = if fun == Function::UpperGamma {
+            uppergamma_kernel(&args[0])?
+        } else {
+            lowergamma_kernel(&args[0])?
+        };
+        return Ok(Some(matched(k, b, g)));
+    }
+    if fun == Function::SphericalJ && args.len() == 2 && !args[0].has(x) {
+        return Ok(match positive_monomial(&args[1], x)? {
+            Some((b, g)) => Some(matched(spherical_j_kernel(&args[0])?, b, g)),
+            None => None,
+        });
     }
     if fun == Function::Heaviside && !args.is_empty() {
         let inner: &Basic = &args[0];

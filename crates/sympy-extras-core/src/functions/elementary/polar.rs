@@ -667,7 +667,7 @@ const UNBRANCHED: [&str; 37] = [
     "WrightPhi",
 ];
 
-fn is_unbranched(e: &Basic) -> bool {
+pub(crate) fn is_unbranched(e: &Basic) -> bool {
     match e.head() {
         Head::Function(f) => UNBRANCHED.contains(&f.class_name()),
         _ => false,
