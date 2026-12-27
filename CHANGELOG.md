@@ -8,6 +8,45 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Meijer G, task MI
+
+- `meijerint_inversion` (the inverse Laplace transform) refuses the
+  exponential factors `exp(c*x)` with `c > 0` or complex, which are no
+  Laplace transforms (`exp(2*x)/x` gave `Heaviside(t + 2)`, `exp(2*x)` gave
+  `DiracDelta(t + 2)`); a symbolic shift gets the condition `c >= 0` for
+  `exp(-c*x)`.
+- `meijerint_inversion` accepts a G-function term when the forward Laplace
+  transform of its inverse converges (the theorem for two G-functions, its
+  value compared with the term at sample points): `1/sqrt(x + a)`,
+  `exp(-a/x)/sqrt(x)`, `exp(a/x)/sqrt(x)`, `(x + a)**(-b)`, `1/x**b`,
+  `exp(-a*x)/x**b` for `0 < b < 1`, whose conditions were `b >= 1` or false.
+  A rewriting as G-functions which differs from the transform at a sample
+  point is refused.
+- New rules of the inverse Laplace transform in the new module
+  `integrals.meijer_transforms` (`laplace_inversion_rules`), tried when the
+  rewriting fails: powers `x**(-nu)` (condition `re(nu) > 0`), sums of
+  terms with different shifts (`(1 - exp(-a*x))/x`), completed squares
+  (`1/(x**2 + 2*x + 2)`, `1/sqrt(x**2 + 2*x + 5)`), partial fractions,
+  rational functions of `sqrt(x)` with a shift (`exp(-a*x)/sqrt(x)`),
+  quotients of gamma functions as Mellin transforms over `(0, 1)`
+  (`gamma(x)/gamma(x + a)` is the transform of `(1 - exp(-t))**(a -
+  1)/gamma(a)`; `beta(x, a)`), and the derivative rule for logarithms and
+  inverse tangents (`log((x + a)/(x + b))`, `log(1 + a**2/x**2)`).
+- New `inverse_mellin_transform(F, s, x, strip)`: the residues on both
+  sides of the contour, a `Piecewise` in `x < x0` and `x > x0` with the mean
+  of the one-sided limits at `x0` (docs/conventions.md); a gamma function
+  whose poles lie on both sides of the strip by its recurrence
+  (`gamma(s)` over `(-1, 0)` is `exp(-x) - 1`), and `1/cos` with the gamma
+  functions on the right sides (`_rewrite_sin` for a negative coefficient of
+  `s`; SymPy raises 'Gammas partially over the strip' on both).
+- The inverse Laplace transforms give `besselj` of a real argument for
+  `besseli` of a rotated one (`rotate_bessel`): `exp(-a/x)/x**nu` is
+  `a**(1/2 - nu/2)*t**(nu/2 - 1/2)*besselj(nu - 1, 2*sqrt(a)*sqrt(t))`.
+- New `hankel_transform`, `inverse_hankel_transform`, `sine_transform`,
+  `cosine_transform`, `inverse_sine_transform`, `inverse_cosine_transform`
+  (SymPy's normalisations) through `meijerint_definite`, with their
+  conditions.
+
 ### Fixed (open bugs, group F)
 
 - `integrate(sin(x)**n*cos(x)**m, x)` with symbolic integers `n`, `m`

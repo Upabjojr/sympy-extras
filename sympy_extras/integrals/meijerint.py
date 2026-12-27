@@ -35,8 +35,12 @@ when they have no parameters.
 The inverse Laplace transform of `f(x)` (:func:`meijerint_inversion`) is
 the integral of `C G(a x^b)` along a vertical line, `C t^{-1}` times a
 Fox H-function which is a G-function for a rational `b` [L]_
-(sections 5.7–5.10, with the conditions of the theorems there); the
-exponential factors `e^{-cx}` are shifts of the result.
+(sections 5.7–5.10, with the conditions of the theorems there, or those
+of the convergence of the forward transform of the result); the
+exponential factors `e^{-cx}`, `c >= 0`, are shifts of the result. The
+rules of :mod:`.meijer_transforms` (powers, sums, completed squares,
+partial fractions, quotients of gamma functions, the derivative rule) take
+over when the rewriting fails.
 
 Examples
 ========
@@ -75,7 +79,10 @@ References
 # conditions are pairs instead of Piecewise with an unevaluated Integral;
 # the recursive Mellin transform replaced by the kernels of .mellin;
 # meijerint_inversion returns (value, condition), no InverseLaplaceTransform
-# piece; the shift of a factor b**(c*x) is not applied twice.
+# piece; the shift of a factor b**(c*x) is not applied twice, a shift the
+# wrong way is refused, a term is also valid when its forward transform
+# converges; _rewrite_sin puts the gammas right of the strip for a
+# negative coefficient of s; a gamma over both sides of a strip is shifted.
 # ---------------------------------------------------------------------
 from __future__ import annotations
 
@@ -1406,13 +1413,22 @@ def _mellin_of_product(f: Expr, x: Symbol, s: Symbol) -> Optional[tuple[Expr, St
 
 
 # PORTED FROM SYMPY: sympy/integrals/transforms.py:_rewrite_sin
-def _rewrite_sin(m: Expr, n: Expr, s: Symbol, a: Optional[Expr]) -> tuple[Expr, Expr, Expr]:
+def _rewrite_sin(m: Expr, n: Expr, s: Symbol, a: Optional[Expr],
+                 b: Optional[Expr] = None) -> tuple[Expr, Expr, Expr]:
     """``sin(m*s + n)`` as ``fac/(gamma1*gamma2)``, the gammas on the right
-    side of the strip: ``(gamma1, gamma2, fac)``."""
+    side of the strip ``(a, b)``: ``(gamma1, gamma2, fac)``.
+
+    For ``m < 0`` the poles of ``gamma1`` go right: the first one is put at
+    or right of ``b`` (SymPy puts it at or right of ``a``, on the strip for
+    ``cos(pi*s/2)`` over ``(-1, 1)``: 'Gammas partially over the
+    strip')."""
     from sympy_extras.functions.elementary.integers import ceiling
     m_ = expand_mul(m / pi)
     n_ = expand_mul(n / pi)
-    r = ceiling(-m_ * (a if a is not None else ZERO) - n_.as_real_imag()[0])
+    if m_.is_negative is True and b is not None and b.is_finite is True:
+        r = ceiling(-m_ * b - n_.as_real_imag()[0])
+    else:
+        r = ceiling(-m_ * (a if a is not None else ZERO) - n_.as_real_imag()[0])
     return gamma(m_ * s + n_ + r), gamma(1 - n_ - r - m_ * s), Integer(-1)**r * pi
 
 
@@ -1565,7 +1581,7 @@ def _rewrite_gamma(f: Expr, s: Symbol, a: Optional[Expr], b: Optional[Expr]) -> 
                 gamma1, gamma2, fac_ = gamma(argument / pi), gamma(1 - argument / pi), _expr(pi)
             else:
                 m_, n_ = _linear_arg(argument, s)
-                gamma1, gamma2, fac_ = _rewrite_sin(m_, n_, s, a_)
+                gamma1, gamma2, fac_ = _rewrite_sin(m_, n_, s, a_, b_)
             pending += [(gamma1, not is_numer), (gamma2, not is_numer)]
             ufacs.append(fac_)
         elif isinstance(fact, Tan):
@@ -1709,7 +1725,19 @@ def _inverse_mellin_meijerg(F: Expr, s: Symbol, x: Symbol, strip: tuple[Expr, Ex
         except (ValueError, TypeError, BasePolynomialError):
             continue
         return G * fac
-    return None
+    # a gamma function whose poles lie on both sides of the strip (gamma(s)
+    # over (-1, 0)): by its recurrence, on a line of the strip
+    line = _contour_line(strip)
+    if line is None:
+        return None
+    shifted = _shift_gammas(F, s, line)
+    if shifted == F:
+        return None
+    try:
+        an, ap, bm, bq, C, e, fac = _rewrite_gamma(factor(shifted), s, line, line)
+        return _g(an, ap, bm, bq, C / x**e) * fac
+    except (ValueError, TypeError, BasePolynomialError):
+        return None
 
 
 # PORTED FROM SYMPY: sympy/integrals/meijerint.py:_rewrite_single (the recursive Mellin transform)
@@ -2632,16 +2660,81 @@ def _check_antecedents_inversion(g: MeijerG, x: Symbol) -> Boolean:
 
 
 # PORTED FROM SYMPY: sympy/integrals/meijerint.py:_int_inversion
-def _int_inversion(g: MeijerG, x: Symbol, t: Expr) -> Optional[Expr]:
+def _int_inversion(g: MeijerG, x: Symbol, t: Expr) -> Optional[tuple[Expr, MeijerG]]:
     """The inverse Laplace transform of ``g`` (a G-function of ``x``) at
-    ``t``, the conditions assumed; ``None`` when the exponent of ``x`` is
-    not rational."""
+    ``t``, the conditions assumed, as ``(C, H)``: the transform is
+    ``C/t*H``, ``H`` a G-function of ``t``; ``None`` when the exponent of
+    ``x`` is not rational."""
     b, a = _get_coeff_exp(g.argument, x)
-    inflated = _inflate_fox_h(_g(g.an, g.aother, g.bm, g.bother, b / t**a), -a)
-    if inflated is None:
-        return None
-    C, h = inflated
-    return C / t * h
+    return _inflate_fox_h(_g(g.an, g.aother, g.bm, g.bother, b / t**a), -a)
+
+
+def _eventually(cond: Boolean, sigma: Symbol) -> Boolean:
+    """``cond``, a condition on the positive ``sigma``, as it is for all
+    large ``sigma``: the condition at ``sigma = oo`` when that is free of
+    ``sigma`` and of infinities, ``false`` otherwise."""
+    if sigma not in cond.free_symbols:
+        return cond
+    try:
+        at_infinity = _my_unpolarify_cond(to_boolean(cond.subs(sigma, oo)))
+    except (TypeError, ValueError):
+        return false
+    if sigma in at_infinity.free_symbols or at_infinity.has(S.Infinity, S.NegativeInfinity, S.ComplexInfinity, nan):
+        return false
+    return at_infinity
+
+
+def _differ_at_samples(first: Expr, second: Expr, x: Symbol) -> bool:
+    """Whether ``first`` and ``second`` differ at a sample point ``x > 1``,
+    the parameters at sample values (:func:`_sample_values`); ``False``
+    when the values are not found."""
+    from sympy_extras._numeric import reliable_complex
+    rule = _sample_values([p for p in (first.free_symbols | second.free_symbols) - {x} if isinstance(p, Symbol)])
+    if rule is None:
+        return False
+    for point in (Rational(13, 10), Rational(37, 10)):
+        values: dict[Symbol, Expr] = dict(rule)
+        values[x] = point
+        one = reliable_complex(first, 15, values)
+        two = reliable_complex(second, 15, values)
+        if one is None or two is None:
+            continue
+        return abs(one - two) > 1e-8 * max(1.0, abs(one))
+    return False
+
+
+def _forward_condition(D: Expr, H: MeijerG, t: Symbol, h: MeijerG, x: Symbol) -> Boolean:
+    """A condition under which ``D*H(t)/t`` (``H`` a G-function of ``t``),
+    which :func:`_int_inversion` gives for ``h`` (a G-function of ``x``),
+    is the inverse Laplace transform of ``h``: that of the convergence of
+    the forward transform ``Integral(exp(-sigma*t)*D*H(t)/t, (t, 0, oo))``
+    for all large positive ``sigma``, by the theorem for two G-functions
+    ([P], section 2.24.1, with ``exp(-sigma*t)`` the G-function
+    ``G^{1,0}_{0,1}(sigma*t | 0)``). The theorem then gives back, by the
+    Mellin–Barnes integrals, ``h(sigma)`` (checked at sample points); by
+    Lerch's theorem (the uniqueness of the Laplace transform) its inverse
+    transform is ``D*H(t)/t``. ``false`` when the forward transform
+    differs from ``h`` at a sample point.
+
+    It holds where the conditions of [L], sections 5.7–5.10, which bound
+    the inversion integral itself, do not: ``1/sqrt(x + a)``,
+    ``exp(-a/x)/sqrt(x)``, ``(x + a)**(-b)`` for ``0 < b < 1``."""
+    sigma = Dummy('sigma', positive=True)
+    rewritten = _rewrite_saxena(D, 1 / t, _g([], [], [ZERO], [], sigma * t), H, t)
+    if rewritten is None:
+        return false
+    fac, f1, f2 = rewritten
+    try:
+        cond = _my_unpolarify_cond(_check_antecedents(f1, f2, t))
+    except (TypeError, ValueError):
+        return false
+    cond = _eventually(cond, sigma)
+    if _is_false(cond):
+        return false
+    forward = _my_unpolarify(fac * _int0oo(f1, f2, t))
+    if _differ_at_samples(forward, _my_unpolarify(_expr(h.subs(x, sigma))), sigma):
+        return false
+    return cond
 
 
 # PORTED FROM SYMPY: sympy/integrals/meijerint.py:meijerint_inversion (the shifts)
@@ -2766,6 +2859,125 @@ def _inversion_in_the_square_root(f: Expr, x: Symbol, t: Symbol) -> Optional[Con
     return _expr(value.subs(back)), to_boolean(and_(*conditions).subs(back))
 
 
+#: the inverse Laplace transform of an expression of the variable at the
+#: (polar) time of the caller: ``(value, condition)`` or ``None``
+Inverter = Callable[[Expr], Optional[ConditionalExpr]]
+
+#: the depth of the rules which call the inversion again (sums, shifts,
+#: the derivative rule), so that it terminates
+_MAX_INVERSION_DEPTH: Final = 4
+
+
+def _sample_values(symbols: Sequence[Symbol]) -> Optional[dict[Symbol, Expr]]:
+    """Small rational values of ``symbols`` which respect their sign and
+    integrality; ``None`` when one has another assumption (parity, ...)."""
+    rule: dict[Symbol, Expr] = {}
+    for k, s in enumerate(sorted(symbols, key=default_sort_key)):
+        if s.is_zero is True:
+            rule[s] = ZERO
+            continue
+        value: Expr = Integer(k + 1) if s.is_integer is True else Rational(2 * k + 3, 7)
+        if s.is_extended_negative is True or s.is_extended_nonpositive is True:
+            value = -value
+        if s.is_even is not None or s.is_prime is not None or (s.is_rational is True and s.is_integer is not True) \
+                or s.is_extended_real is False:
+            return None
+        rule[s] = value
+    return rule
+
+
+def _rewriting_disagrees(e: Expr, x: Symbol, fac: Expr, po: Expr, g: list[GTerm]) -> bool:
+    """Whether the rewriting ``fac*po*sum(C*x**s*G)`` of ``e`` differs from
+    it at a sample point, the parameters at sample values; ``False`` when
+    the values are not found. (The matching of the table bound
+    ``sqrt(p_)`` to ``-1`` with ``p_ = 1``, which rewrote ``(sqrt(x**2 +
+    a**2) - x)**nu/sqrt(x**2 + a**2)`` as the function with ``+ x``.)"""
+    rewritten: Expr = ZERO
+    for C, s, h in g:
+        rewritten = rewritten + C * x**s * h
+    return _differ_at_samples(e, _my_unpolarify(fac * po * rewritten), x)
+
+
+def _inversion_by_g(e: Expr, x: Symbol, t: Symbol) -> Optional[ConditionalExpr]:
+    """The inverse Laplace transform of ``e`` (no exponential factor
+    linear in ``x``) at the polar ``t`` by its rewriting as G-functions
+    and [L], sections 5.7–5.10; each term valid under the conditions there
+    or under :func:`_forward_condition`. A rewriting which differs from
+    ``e`` at a sample point is refused."""
+    gs = _rewrite1(e, x)
+    if gs is None:
+        return None
+    fac, po, g, cond = gs
+    if _rewriting_disagrees(e, x, fac, po, g):
+        return None
+    value: Expr = ZERO
+    for C, s, h in g:
+        C, h = _rewrite_inversion(fac * C, po * x**s, h, x)
+        parts = _int_inversion(h, x, t)
+        if parts is None:
+            return None
+        D, H = parts
+        value = value + C * D / t * H
+        term_cond = _check_antecedents_inversion(h, x)
+        if term_cond is not true:
+            term_cond = or_(term_cond, _forward_condition(D, H, t, h, x))
+        cond = and_(cond, term_cond)
+        if _is_false(cond):
+            return None
+    cond = _my_unpolarify_cond(cond)
+    if _is_false(cond):
+        return None
+    from .meijer_transforms import rotate_bessel
+    return _my_unpolarify(rotate_bessel(_my_unpolarify(hyperexpand(value)))), cond
+
+
+def _unshifted_inversion(e: Expr, x: Symbol, t: Symbol, depth: int) -> Optional[ConditionalExpr]:
+    """The inverse Laplace transform of ``e``, with no exponential factor
+    linear in ``x``, at the polar ``t``: the rules of
+    :mod:`.meijer_transforms` which come first (powers, sums of terms with
+    different shifts), the G-functions, then the other rules."""
+    from .meijer_transforms import laplace_inversion_rules
+
+    def invert(h: Expr) -> Optional[ConditionalExpr]:
+        return _inversion(h, x, t, depth + 1)
+    found = laplace_inversion_rules(e, x, t, invert, before=True)
+    if found is not None:
+        return found
+    found = _inversion_by_g(e, x, t)
+    if found is not None:
+        return found
+    return laplace_inversion_rules(e, x, t, invert, before=False)
+
+
+def _inversion(e: Expr, x: Symbol, t: Symbol, depth: int = 0) -> Optional[ConditionalExpr]:
+    """The inverse Laplace transform of ``e`` at the polar ``t``, the
+    result with its ``Heaviside`` factor: the exponential factors split
+    off as shifts, then :func:`_unshifted_inversion`."""
+    if depth > _MAX_INVERSION_DEPTH:
+        return None
+    # the exponentials are shifts, filtered out and applied to the result
+    e, shift = _split_shift(e, x)
+    # exp(-a*x) is the transform of a shift by a: a Laplace transform for
+    # a real a >= 0 only (exp(2*x)/x, whose shift went the other way, was
+    # given the inverse Heaviside(t + 2), whose transform is 1/x)
+    shift_cond = and_(eq(im(shift), 0), ge(-re(shift), 0))
+    if _is_false(shift_cond):
+        return None
+    if x not in e.free_symbols:
+        return e * dirac_delta(t + shift), shift_cond
+    found = _unshifted_inversion(e, x, t, depth)
+    if found is None:
+        return None
+    value, cond = found
+    if not value.has(Heaviside):
+        value = value * heaviside(t)
+    value = _expr(value.subs(t, t + shift))
+    cond = and_(to_boolean(cond.subs(t, t + shift)), shift_cond)
+    if _is_false(cond):
+        return None
+    return value, cond
+
+
 def meijerint_inversion(f: ExprLike, x: Symbol, t: Symbol) -> Optional[ConditionalExpr]:
     """The inverse Laplace transform
     `\\frac{1}{2\\pi i}\\int_{c - i\\infty}^{c + i\\infty} f(x) e^{tx}\\, dx`
@@ -2775,7 +2987,17 @@ def meijerint_inversion(f: ExprLike, x: Symbol, t: Symbol) -> Optional[Condition
     real and positive (the result carries ``Heaviside(t)``).
 
     The exponential factors `e^{-a x}` are shifts `t \\to t - a` of the
-    result; a constant times them gives a ``DiracDelta``.
+    result, for a real `a \\ge 0` (the condition says so; `e^{a x}` with
+    `a > 0` is no Laplace transform); a constant times them gives a
+    ``DiracDelta``. A G-function is inverted by [L], sections 5.7–5.10,
+    under the conditions there, or under those of the convergence of the
+    forward transform of the result (by Lerch's theorem the inverse is
+    then right): ``1/sqrt(x + a)`` and ``exp(-a/x)/sqrt(x)``, which the
+    conditions of [L] refuse, are inverted. When the rewriting fails, the
+    rules of :func:`.meijer_transforms.laplace_inversion_rules` (powers,
+    sums term by term, completed squares, partial fractions, quotients of
+    gamma functions, the derivative rule for logarithms) and the rational
+    functions of ``sqrt(x)`` are tried.
 
     SymPy returns a ``Piecewise`` whose last piece is an unevaluated
     ``InverseLaplaceTransform``; here the pair of the value and its
@@ -2784,8 +3006,8 @@ def meijerint_inversion(f: ExprLike, x: Symbol, t: Symbol) -> Optional[Condition
     Examples
     ========
 
-    >>> from sympy_extras.core import symbols
-    >>> from sympy_extras.functions import exp
+    >>> from sympy_extras.core import symbols, sqrt
+    >>> from sympy_extras.functions import exp, log
     >>> from sympy_extras.integrals.meijerint import meijerint_inversion
     >>> x, t = symbols('x t')
     >>> a = symbols('a', positive=True)
@@ -2797,49 +3019,17 @@ def meijerint_inversion(f: ExprLike, x: Symbol, t: Symbol) -> Optional[Condition
     (Heaviside(-a + t), True)
     >>> meijerint_inversion(exp(-2*x), x, t)
     (DiracDelta(t - 2), True)
+    >>> meijerint_inversion(exp(2*x)/x, x, t) is None
+    True
     """
     e = to_expr(f)
-    t_ = t
     # a polar t: no sqrt(t**2) = abs(t)
     tp = Dummy('t', polar=True)
-    e = e.subs(t_, tp)
+    e = e.subs(t, tp)
     if not _is_analytic(e, x):
         return None
-    # the exponentials are shifts, filtered out and applied to the result
-    e, shift = _split_shift(e, x)
-
-    if x not in e.free_symbols:
-        cond = eq(im(shift), 0)
-        if _is_false(cond):
-            # a nonreal shift: not a Laplace transform
-            return None
-        res = e * dirac_delta(tp + shift)
-        return _expr(res.subs(tp, t_)), to_boolean(cond.subs(tp, t_))
-
-    def in_the_root() -> Optional[ConditionalExpr]:
-        rooted = _inversion_in_the_square_root(e, x, t_) if shift == ZERO else None
-        return None if rooted is None else (_expr(rooted[0] * heaviside(t_)), rooted[1])
-
-    gs = _rewrite1(e, x)
-    if gs is None:
-        return in_the_root()
-    fac, po, g, cond = gs
-    value: Expr = ZERO
-    for C, s, h in g:
-        C, h = _rewrite_inversion(fac * C, po * x**s, h, x)
-        term = _int_inversion(h, x, tp)
-        if term is None:
-            return in_the_root()
-        value = value + C * term
-        cond = and_(cond, _check_antecedents_inversion(h, x))
-        if _is_false(cond):
-            break
-    cond = _my_unpolarify_cond(cond)
-    if _is_false(cond):
-        return in_the_root()
-    value = _my_unpolarify(hyperexpand(value))
-    if not value.has(Heaviside):
-        value = value * heaviside(tp)
-    value = _expr(value.subs(tp, tp + shift))
-    cond = to_boolean(cond.subs(tp, tp + shift))
-    return _expr(value.subs(tp, t_)), to_boolean(cond.subs(tp, t_))
+    found = _inversion(e, x, tp)
+    if found is None:
+        return None
+    value, cond = found
+    return _expr(value.subs(tp, t)), to_boolean(cond.subs(tp, t))

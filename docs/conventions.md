@@ -60,6 +60,9 @@ function (see AGENTS.md).
 | [Conditions `Eq(x, c)` in a definite integral](#conditions-of-measure-zero-in-a-definite-integral) | weigh nothing | none |
 | [The limit of partial sums](#the-limit-of-partial-sums) | the series, unevaluated where it diverges | none |
 | [A symbolic power in a series](#a-symbolic-power-in-a-series) | `1/(x**D - 1)` kept as a coefficient | none |
+| [Inverse Laplace transforms of growing exponentials](#inverse-laplace-transforms-of-growing-exponentials) | no inverse; a condition `c >= 0` for `exp(-c*x)` | none |
+| [The inverse Mellin transform at a jump](#the-inverse-mellin-transform-at-a-jump) | the mean of the one-sided limits | none |
+| [The normalisation of the sine, cosine and Hankel transforms](#the-normalisation-of-the-sine-cosine-and-hankel-transforms) | SymPy's, symmetric | multiply by the factor |
 
 ## Undefined points
 
@@ -615,6 +618,66 @@ and is refused.
 >>> f = Function('f')
 >>> (a*f(x)**2 + f(x).diff(x)).diff(f(x))
 2*a*f(x)
+
+```
+
+### Inverse Laplace transforms of growing exponentials
+
+`exp(-c*x)*F(x)` is the Laplace transform of `f(t - c)*Heaviside(t - c)` for
+a real `c >= 0`; for `c > 0` (or a complex `c`) `exp(c*x)*F(x)` is the
+transform of no function supported on `t >= 0` (it does not tend to 0 as
+`x` grows), and `meijerint_inversion` returns `None` (SymPy's
+`Heaviside(t + 2)` for `exp(2*x)/x` is wrong: its transform is `1/x`). A
+symbolic shift gets the condition `c >= 0` (here `d >= 0`). A quotient of gamma functions
+is inverted as a function of `exp(-t)` only when it vanishes for `t < 0`.
+
+```python
+>>> from sympy_extras.integrals.meijerint import meijerint_inversion
+>>> t, d = Symbol('t'), Symbol('d', real=True)
+>>> meijerint_inversion(exp(2*x)/x, x, t) is None
+True
+>>> meijerint_inversion(exp(-d*x)/x, x, t)
+(Heaviside(-d + t), d >= 0)
+
+```
+
+### The inverse Mellin transform at a jump
+
+`inverse_mellin_transform` writes each G-function as the sum of the residues
+left of the contour for the small values of `x` and of those right of it for
+the large ones; when the two differ, the value is a `Piecewise` in `x < x0`
+and `x > x0`. At `x0` the inversion integral converges to the mean of the
+one-sided limits (the Mellin inversion theorem, Paris and Kaminski,
+*Asymptotics and Mellin–Barnes integrals*, 3.1), which is the value given
+there; where the function is continuous the two first cases merge (`x <=
+x0`). When a limit is not found, the G-function at `x0` stays unevaluated.
+The alternative, leaving `x0` out, would make a function defined almost
+everywhere only.
+
+```python
+>>> from sympy_extras.integrals.meijer_transforms import inverse_mellin_transform
+>>> s = Symbol('s')
+>>> inverse_mellin_transform(1/s, s, x, (0, oo))
+(Piecewise((1, x < 1), (0, x > 1), (1/2, True)), True)
+>>> inverse_mellin_transform(1/(s*(s + 1)), s, x, (0, oo))
+(Piecewise((1 - x, x <= 1), (0, True)), True)
+
+```
+
+### The normalisation of the sine, cosine and Hankel transforms
+
+`sine_transform` and `cosine_transform` are `sqrt(2/pi)` times the integrals
+of `f(t)*sin(w*t)` and `f(t)*cos(w*t)` over `(0, oo)`, and
+`hankel_transform` is the integral of `f(r)*besselj(nu, k*r)*r`: SymPy's
+normalisations, under which each transform is its own inverse (the inverse
+functions compute the same integral with the roles of the variables
+exchanged). The transform variable is taken positive.
+
+```python
+>>> from sympy_extras.integrals.meijer_transforms import sine_transform
+>>> w, p = Symbol('w', positive=True), Symbol('p', positive=True)
+>>> sine_transform(exp(-p*t), t, w)
+(sqrt(2)*w/(sqrt(pi)*(p**2 + w**2)), True)
 
 ```
 
