@@ -546,6 +546,12 @@ def PQa(P_0: int, Q_0: int, D: int) -> Iterator[tuple[int, int, int, int, int, i
     ``(P_i, Q_i, a_i, A_i, B_i, G_i)`` of the PQa algorithm (an infinite
     generator); ``Q_0`` must divide ``D - P_0**2``.
 
+    The partial quotient ``a_i`` is the floor of ``(P_i + sqrt(D))/Q_i``
+    also for a negative ``Q_i`` (SymPy takes that of ``(P_i +
+    isqrt(D))/Q_i``, which is one more when ``Q_i < 0`` divides ``P_i +
+    isqrt(D)``: ``PQa(3, 7, 2)`` gave the quotients ``0, 2, -2, ...``
+    instead of ``0, 1, 1, 1, 2, 2, ...``, sympy/sympy#32025 BQ4).
+
     Examples
     ========
 
@@ -553,9 +559,24 @@ def PQa(P_0: int, Q_0: int, D: int) -> Iterator[tuple[int, int, int, int, int, i
     >>> from sympy_extras.solvers.diophantine import PQa
     >>> list(islice(PQa(13, 4, 5), 4))
     [(13, 4, 3, 3, 1, -1), (-1, 1, 1, 4, 1, 3), (2, 1, 4, 19, 5, 11), (2, 1, 4, 80, 21, 47)]
+    >>> [a for _, _, a, _, _, _ in islice(PQa(3, 7, 2), 6)]
+    [0, 1, 1, 1, 2, 2]
     """
     # PORTED FROM SYMPY: sympy/solvers/diophantine/diophantine.py:PQa
+    return _pqa(P_0, Q_0, D, True)
+
+
+def _pqa(P_0: int, Q_0: int, D: int, exact: bool) -> Iterator[tuple[int, int, int, int, int, int]]:
+    """:func:`PQa`; with ``exact`` false the partial quotients are SymPy's
+    ``(P_i + isqrt(D))//Q_i``, which :func:`_diop_DN` keeps so that its
+    fundamental solutions are SymPy's (the identity ``G_i**2 - D*B_i**2 =
+    (-1)**(i+1)*Q_(i+1)*Q_0`` holds for any integer quotients, and the
+    norms are checked there)."""
+    # PORTED FROM SYMPY: sympy/solvers/diophantine/diophantine.py:PQa
     sqD = isqrt(D)
+    # sqrt(D) is irrational unless D is a square: then the floor of (P + sqrt(D))/Q for Q < 0 is
+    # floor((-P - sqrt(D))/|Q|) = floor((-P - isqrt(D) - 1)/|Q|)
+    irrational = exact and sqD*sqD != D
     A2 = B1 = 0
     A1 = B2 = 1
     G1 = Q_0
@@ -563,7 +584,7 @@ def PQa(P_0: int, Q_0: int, D: int) -> Iterator[tuple[int, int, int, int, int, i
     P_i = P_0
     Q_i = Q_0
     while True:
-        a_i = (P_i + sqD)//Q_i
+        a_i = (-P_i - sqD - 1)//(-Q_i) if irrational and Q_i < 0 else (P_i + sqD)//Q_i
         A1, A2 = a_i*A1 + A2, A1
         B1, B2 = a_i*B1 + B2, B1
         G1, G2 = a_i*G1 + G2, G1
@@ -647,7 +668,9 @@ def _diop_DN(D: int, N: int) -> list[tuple[int, int]]:
         if N == 0:
             raise ValueError('a square D and N = 0 have infinitely many solutions')
         sol = []
-        for y in range((abs(N) - 1)//(2*sD) + 1 if N > 0 else 0):
+        # (x - sD*y)*(x + sD*y) = N: the factors differ by 2*sD*y and their product is N, so 2*sD*y <= |N| - 1
+        # for N > 0 and <= |N| + 1 for N < 0 (the solutions with N < 0 were lost, sympy/sympy#32025 BQ3)
+        for y in range((abs(N) - _sign(N))//(2*sD) + 1):
             value = D*y**2 + N
             if value >= 0:
                 sq, ok = integer_nthroot(value, 2)
@@ -664,7 +687,7 @@ def _diop_DN(D: int, N: int) -> list[tuple[int, int]]:
         return [(0, 0)]
     sol = []
     if abs(N) == 1:
-        pqa = PQa(0, 1, D)
+        pqa = _pqa(0, 1, D, False)
         _, _, _, _, prev_B, prev_G = next(pqa)
         j = 0
         for j, (_, _, a, _, _B, _G) in enumerate(pqa):
@@ -685,7 +708,7 @@ def _diop_DN(D: int, N: int) -> list[tuple[int, int]]:
         am = abs(m)
         for sqm in sqrt_mod_all(D, am):
             z = _symmetric_residue(sqm, am)
-            pqa = PQa(z, am, D)
+            pqa = _pqa(z, am, D, False)
             _, _, _, _, prev_B, prev_G = next(pqa)
             for _ in range(_continued_fraction_length(z, am, D) - 1):
                 _, q, _, _, _B, _G = next(pqa)
@@ -850,6 +873,17 @@ def _transformation_to_DN(a: int, b: int, c: int, d: int, e: int, f: int) -> tup
     # PORTED FROM SYMPY: sympy/solvers/diophantine/diophantine.py:_transformation_to_DN
     a, b, c, d, e, f = _remove_gcd(a, b, c, d, e, f)
     one, zero = Fraction(1), Fraction(0)
+    if not a:
+        # SymPy divided by zero (sympy/sympy#32025 BQ5): x and y exchanged for c != 0, and x = u + v, y = u - v
+        # for b*x*y + d*x + e*y + f, which is b*u**2 - b*v**2 + (d + e)*u + (d - e)*v + f
+        if c:
+            P_1, Q_1 = _transformation_to_DN(c, b, a, e, d, f)
+            return (P_1[1], P_1[0]), (Q_1[1], Q_1[0])
+        if not b:
+            raise ValueError('not a binary quadratic equation')
+        P_1, Q_1 = _transformation_to_DN(b, 0, -b, d + e, d - e, f)
+        rotation: _Matrix = ((one, one), (one, -one))
+        return _matmul(rotation, P_1), _matvec(rotation, Q_1)
     if b:
         B, C = _rational_pq(2*a, b)
         A, T = _rational_pq(a, B**2)
@@ -864,6 +898,9 @@ def _transformation_to_DN(a: int, b: int, c: int, d: int, e: int, f: int) -> tup
         v = _matvec(M, B_0)
         return _matmul(M, A_0), (v[0] - Fraction(C, B), v[1])
     if e:
+        if not c:
+            # a*x**2 + e*y + f: a parabola, no X**2 - D*Y**2 = N form (SymPy divided by zero)
+            raise ValueError('a parabolic equation with a linear term has no form X**2 - D*Y**2 = N')
         B, C = _rational_pq(2*c, e)
         A, T = _rational_pq(c, B**2)
         A_0, B_0 = _transformation_to_DN(a*T, 0, A, 0, 0, f*T - A*C**2)
@@ -897,6 +934,11 @@ def transformation_to_DN(eq: ExprLike) -> tuple[list[list[Expr]], list[Expr]]:
     """The matrix ``P`` and the vector ``Q`` with ``(x, y) = P*(X, Y) + Q``
     taking a binary quadratic equation to ``X**2 - D*Y**2 = N``.
 
+    Without ``x**2`` the unknowns are exchanged, and ``b*x*y + d*x + e*y
+    + f`` is first written in ``x = u + v``, ``y = u - v`` (SymPy divided
+    by zero). A parabolic equation (``b**2 = 4*a*c``) whose linear part is
+    not a multiple of the square's has no such form: ``ValueError``.
+
     Examples
     ========
 
@@ -907,6 +949,8 @@ def transformation_to_DN(eq: ExprLike) -> tuple[list[list[Expr]], list[Expr]]:
     ([[1/26, 3/26], [0, 1/13]], [-6/13, -4/13])
     >>> find_DN(x**2 - 3*x*y - y**2 - 2*y + 1)
     (13, -884)
+    >>> transformation_to_DN(x*y + 1), find_DN(x*y + 1)
+    (([[1, 1], [1, -1]], [0, 0]), (1, -1))
     """
     # PORTED FROM SYMPY: sympy/solvers/diophantine/diophantine.py:transformation_to_DN
     equation = DiophantineEquation(eq)

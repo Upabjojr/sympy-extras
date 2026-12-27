@@ -10,6 +10,7 @@ from typing import Callable, Iterator, Optional
 
 from importlib import import_module
 
+import pytest
 import sympy
 
 from sympy_extras.core import Integer, Pow, Rational, Symbol, expand
@@ -343,3 +344,78 @@ def test_diop_solve_as_sympy() -> None:
 def test_signs_and_permutations() -> None:
     assert list(permute_signs((0, 1, 2))) == [(0, 1, 2), (0, -1, 2), (0, 1, -2), (0, -1, -2)]
     assert sorted(signed_permutations((0, 1))) == [(-1, 0), (0, -1), (0, 1), (1, 0)]
+
+
+def test_square_D_with_negative_N() -> None:
+    # sympy/sympy#32025 BQ3: x**2 - 9*y**2 = -5 has (2, 1); the range of y was empty for a square D and N < 0
+    assert diop_DN(9, -5) == [(2, 1)]
+    assert diop_bf_DN(9, -5) == [(2, 1)]
+    for D in [1, 4, 9, 16, 25]:
+        for N in range(-30, 31):
+            if N == 0:
+                continue
+            found = {(int(a), int(b)) for a, b in diop_DN(D, N)}
+            assert all(a*a - D*b*b == N for a, b in found)
+            brute = {(abs(a), abs(b)) for a in range(-60, 61) for b in range(-60, 61) if a*a - D*b*b == N}
+            assert brute == found, (D, N)
+    # the cases of the issue which diop_bf_DN hands to diop_DN
+    assert [diop_bf_DN(D, N) for D, N in [(-1, 5), (-2, 3), (-3, 4), (4, 5), (-2, -3)]] == \
+        [[(2, 1), (1, 2)], [(1, 1)], [(1, 1), (2, 0)], [(3, 1)], []]
+    assert diop_bf_DN(0, 4) == [(2, t)]
+
+
+def test_PQa_with_negative_Q() -> None:
+    # sympy/sympy#32025 BQ4: the floor of (P + sqrt(D))/Q for Q < 0 dividing P + isqrt(D)
+    from itertools import islice
+    from sympy_extras.solvers.diophantine import PQa
+    assert [a for _, _, a, _, _, _ in islice(PQa(3, 7, 2), 6)] == [0, 1, 1, 1, 2, 2]
+    assert [a for _, _, a, _, _, _ in islice(PQa(0, -1, 2), 6)] == [-2, 1, 1, 2, 2, 2]
+
+    def floor_of(P: int, Q: int, D: int) -> int:
+        # the largest a with a <= (P + sqrt(D))/Q, by integer comparisons of a*Q - P with sqrt(D)
+        def at_most(a: int) -> bool:
+            u = a*Q - P
+            return (u <= 0 or u*u <= D) if Q > 0 else (u >= 0 and u*u >= D)
+        a = (P + isqrt(D))//Q + 2
+        while not at_most(a):
+            a -= 1
+        return a
+
+    for D in [2, 3, 5, 6, 7, 13, 21, 61]:
+        for Q0 in [q for q in range(-9, 10) if q]:
+            for P0 in range(-10, 11):
+                if (P0*P0 - D) % abs(Q0):
+                    continue
+                terms = list(islice(PQa(P0, Q0, D), 8))
+                for i, (P, Q, a, A, B, G) in enumerate(terms[:-1]):
+                    assert a == floor_of(P, Q, D), (D, Q0, P0, i)
+                    assert G == Q0*A - P0*B and G*G - D*B*B == (-1)**(i + 1)*terms[i + 1][1]*Q0
+
+
+def test_transformation_to_DN_without_x_squared() -> None:
+    # sympy/sympy#32025 BQ5: ZeroDivisionError without x**2 and for parabolas with a linear term
+    from fractions import Fraction
+    from sympy_extras.solvers.diophantine import _find_DN, _transformation_to_DN
+    assert find_DN(x*y - 3*y**2 + 1) == (1, 12)
+    assert transformation_to_DN(x*y + 1) == ([[1, 1], [1, -1]], [0, 0])
+    for eq in [x + y**2, x**2 + 2*x*y + y**2 + x]:
+        with pytest.raises(ValueError):
+            find_DN(eq)
+    verified = 0
+    for a, b, c, d, e, f in product(range(-2, 3), repeat=6):
+        if not (a or b or c):
+            continue
+        try:
+            P, Q = _transformation_to_DN(a, b, c, d, e, f)
+            D, N = _find_DN(a, b, c, d, e, f)
+        except ValueError:
+            assert b*b == 4*a*c
+            continue
+        (p11, p12), (p21, p22) = P
+        k = a*p11**2 + b*p11*p21 + c*p21**2
+        assert p11*p22 != p12*p21 and k
+        for X, Y in product(range(3), repeat=2):
+            u, v = p11*X + p12*Y + Q[0], p21*X + p22*Y + Q[1]
+            assert a*u*u + b*u*v + c*v*v + d*u + e*v + f == k*Fraction(X*X - D*Y*Y - N)
+        verified += 1
+    assert verified == 14300
