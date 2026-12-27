@@ -226,6 +226,7 @@ def test_generic_leading_terms_match_sympy() -> None:
     assert differences == {
         'airyai(1/x)': ('airyai(1/x)', 'x**(1/4)*exp(-2/(3*x**(3/2)))/(2*sqrt(pi))'),
         'airybi(1/x)': ('airybi(1/x)', 'x**(1/4)*exp(2/(3*x**(3/2)))/sqrt(pi)'),
+        'elliptic_e(1/x)': ('elliptic_e(1/x)', 'I/sqrt(x)'),
         'elliptic_k(2*x + 1)': ('elliptic_k(2*x + 1)', '-log(x)/2 + 3*log(2)/2 - I*pi/2'),
         'li(2*x + 1)': ('li(2*x + 1)', 'log(x) + EulerGamma + log(2)'),
         'loggamma(1/x)': ('loggamma(1/x)', '(-log(x) - 1)/x')}, sorted(differences.items())

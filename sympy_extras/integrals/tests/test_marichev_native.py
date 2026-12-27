@@ -207,3 +207,17 @@ def test_the_derivative_in_the_beta_parameter_keeps_its_condition() -> None:
     assert found is not None and found.value == -1 / c**2 and found.condition != true, found
     assert found.condition.subs({c: Rational(-1, 2)}) == false and found.condition.subs({c: Rational(1, 2)}) == true
     assert mellin_integrate((1 - t)**(c - 1) * log(1 - t), t, c < 0, 'lower') is None
+
+
+def test_constant_radicands_are_factored_by_tidy() -> None:
+    # the value of 1/(x*sqrt(1 - log(x)**2)) over (1, E) through the Risch
+    # antiderivative I*log(sqrt(1 - log(x)**2) - I*log(x)) was left as
+    # -2*atan(sqrt(-2*E + 1 + exp(2))/(1 - E)): the radicand is (E - 1)**2
+    from sympy_extras.core import E as E_, pi as pi_, sqrt as sqrt_
+    from sympy_extras.functions import atan as atan_, exp as exp_
+    from sympy_extras.integrals.marichev import _factored_radicands, tidy as tidy_
+    assert tidy_(-2*atan_(sqrt_(-2*E_ + 1 + exp_(2))/(1 - E_))) == pi_/2
+    assert _factored_radicands(sqrt_(exp_(2) - 2*E_ + 1)) == E_ - 1
+    # a radicand which does not factor is left as it is
+    value = sqrt_(exp_(2) + 1)
+    assert _factored_radicands(value) is value

@@ -43,6 +43,7 @@ from sympy_extras.functions.special.delta_functions import DiracDelta, Heaviside
 from sympy_extras.functions.special.elliptic_integrals import EllipticE, EllipticF, EllipticK, EllipticPi
 from sympy_extras.functions.special.error_functions import ChiNode, Expint, FresnelC, FresnelS
 from sympy_extras.functions.special.gamma_functions import Gamma, LowerGamma, UpperGamma
+from sympy_extras.functions.special.foxh import FoxH, HPair
 from sympy_extras.functions.special.hyper import Hyper, MeijerG
 from sympy_extras.functions.special.mathieu_functions import MathieuC, MathieuCPrime, MathieuS, MathieuSPrime
 from sympy_extras.functions.special.polynomials import (AssocLaguerre, AssocLegendre, ChebyshevT, ChebyshevU,
@@ -478,6 +479,20 @@ def _meijerg(p: LatexPrinter, e: MeijerG, ctx: Ctx) -> Res:
     tex = r'{G_{%d, %d}^{%d, %d}\left(\begin{matrix} %s & %s \\%s & %s \end{matrix} \middle| {%s} \right)}' % (
         len(e.ap), len(e.bq), len(e.bm), len(e.an), _vector(p, e.an, ctx), _vector(p, e.aother, ctx),
         _vector(p, e.bm, ctx), _vector(p, e.bother, ctx), p.inside(e.argument, ctx))
+    return _delimited(tex)
+
+
+def _pair_vector(p: LatexPrinter, pairs: Sequence[HPair], ctx: Ctx) -> str:
+    return (p.comma + ' ').join(r'\left(%s\right)' % p.join([a, A], ctx) for a, A in pairs)
+
+
+@RULES.of(FoxH)
+def _foxh(p: LatexPrinter, e: FoxH, ctx: Ctx) -> Res:
+    """The Fox H-function written as the Meijer G-function, with the pairs
+    ``(a, A)`` in place of the parameters (not in SymPy)."""
+    tex = r'{H_{%d, %d}^{%d, %d}\left(\begin{matrix} %s & %s \\%s & %s \end{matrix} \middle| {%s} \right)}' % (
+        len(e.ap), len(e.bq), len(e.bm), len(e.an), _pair_vector(p, e.an, ctx), _pair_vector(p, e.aother, ctx),
+        _pair_vector(p, e.bm, ctx), _pair_vector(p, e.bother, ctx), p.inside(e.argument, ctx))
     return _delimited(tex)
 
 

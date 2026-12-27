@@ -121,7 +121,7 @@ def test_rewriting_and_substitutions_are_tried() -> None:
     found = verified_antiderivative(1 / (x**(S(1) / 3) + sqrt(x)), x, methods=['rewriting'])
     assert found is not None and found[1] == 'rewriting' and is_antiderivative(found[0], 1 / (x**(S(1) / 3) + sqrt(x)), x) is True
     found = verified_antiderivative(2**x * cosh(x), x)
-    assert found is not None and found[1] in ('heurisch', 'rewriting')
+    assert found is not None and found[1] in ('risch', 'heurisch', 'rewriting')
     assert is_antiderivative(found[0], 2**x * cosh(x), x) is True
 
 

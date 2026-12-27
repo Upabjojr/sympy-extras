@@ -308,7 +308,42 @@ def tidy(value: Expr, assumptions: Assumptions = None, condition: Boolean = true
     if result.has(LowerGamma) and result.has(ExpPolar):
         # simplify's hyperexpand brings the polar form back
         result = polar_lowergamma(result)
+    if not result.free_symbols:
+        factored = _factored_radicands(result)
+        if factored is not result:
+            current = factored
+            simpler = within(lambda: simplify(current))
+            if simpler is not None and _size(simpler) < _size(result):
+                result = simpler
     return result
+
+
+def _factored_radicands(value: Expr) -> Expr:
+    """``value`` with the constant radicands of its roots factored, when
+    that changes them: ``sqrt(exp(2) - 2*E + 1)`` is ``E - 1`` (the real form
+    of ``I*log(sqrt(1 - log(x)**2) - I*log(x))`` over ``(1, E)``, which is
+    ``pi/2``, was ``-2*atan(sqrt(-2*E + 1 + exp(2))/(1 - E))``; neither
+    ``simplify`` here nor SymPy's factors a radicand). ``value`` itself
+    when no radicand changes.
+
+    >>> from sympy_extras.core import E, sqrt
+    >>> from sympy_extras.functions import exp
+    >>> from sympy_extras.integrals.marichev import _factored_radicands
+    >>> _factored_radicands(sqrt(exp(2) - 2*E + 1))
+    -1 + E
+    """
+    rule: dict[Basic, Basic] = {}
+    for node in value.atoms(Pow):
+        if not isinstance(node, Pow) or not isinstance(node.base, Add) or not isinstance(node.exp, Rational) \
+                or node.free_symbols:
+            continue
+        base = _expr(node.base)
+        factored = factor(base)
+        if factored != base:
+            replaced = pow_(factored, _expr(node.exp))
+            if replaced != node:
+                rule[node] = replaced
+    return _expr(value.xreplace(rule)) if rule else value
 
 
 #: the size (:func:`_size`) from which a value in Legendre's elliptic

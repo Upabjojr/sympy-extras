@@ -290,10 +290,16 @@ _ANNOTATED_UNICODE: dict[str, Annotated] = {
                                '\N{BOX DRAWINGS LIGHT DOWN AND LEFT}\n'
                                '\N{BOX DRAWINGS LIGHT ARC UP AND RIGHT}\N{BOX DRAWINGS LIGHT HORIZONTAL}'
                                '\N{BOX DRAWINGS LIGHT ARC UP AND LEFT}'),
+    # the H of a Fox H-function (not in SymPy)
+    'H': Annotated(3, 0, 3, 1, '\N{BOX DRAWINGS LIGHT VERTICAL} \N{BOX DRAWINGS LIGHT VERTICAL}\n'
+                               '\N{BOX DRAWINGS LIGHT VERTICAL AND RIGHT}\N{BOX DRAWINGS LIGHT HORIZONTAL}'
+                               '\N{BOX DRAWINGS LIGHT VERTICAL AND LEFT}\n'
+                               '\N{BOX DRAWINGS LIGHT VERTICAL} \N{BOX DRAWINGS LIGHT VERTICAL}'),
 }
 _ANNOTATED_ASCII: dict[str, Annotated] = {
     'F': Annotated(3, 0, 3, 0, ' _\n|_\n|\n'),
     'G': Annotated(3, 0, 3, 1, ' __\n/__\n\\_|'),
+    'H': Annotated(3, 0, 3, 1, '| |\n|-|\n| |'),
 }
 
 _COMBINING: dict[int, None] = dict.fromkeys(

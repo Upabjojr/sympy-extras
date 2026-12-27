@@ -8,6 +8,25 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (merging round 27)
+
+- The value of a definite integral which is a number has the constant
+  radicands of its roots factored before the last simplification:
+  `sqrt(exp(2) - 2*E + 1)` is `E - 1`, so the integral of
+  `1/(x*sqrt(1 - log(x)**2))` over `(1, E)` is `pi/2` again whichever
+  antiderivative is found (the new Risch antiderivative gave
+  `-2*atan(sqrt(-2*E + 1 + exp(2))/(1 - E))`).
+- The Fox H-function is printed by the pretty and LaTeX printers, laid out
+  as the Meijer G-function with the pairs `(a, A)` in place of the
+  parameters.
+- Tests updated for the new results of round 27: the inverse Laplace
+  transform of `(sqrt(x**2 + a**2) - x)**nu/sqrt(x**2 + a**2)` is found
+  (`a**nu*besselj(nu, a*t)`), the integral of `exp(r**2)` over the whole
+  space in `n` dimensions is `oo`, `2**x*cosh(x)` is integrated by the
+  Risch algorithm, a `hyper` limit at `1` is Dixon's value, `elliptic_e(1/x)`
+  has the leading term `I/sqrt(x)` (SymPy has none) and the asymptotic
+  series of `hyper([1, 2], [3], 1/x)` exists.
+
 ### Fixed (open bugs, group H)
 
 - `Poly(f, *gens, extension=...)`: polynomials over an algebraic number field

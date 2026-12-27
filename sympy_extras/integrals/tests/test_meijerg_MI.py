@@ -210,11 +210,14 @@ def test_a_wrong_rewriting_is_refused() -> None:
     # the table rewrote (sqrt(x**2 + a**2) - x)**nu/sqrt(x**2 + a**2) as the
     # function with + x (the matching of sqrt(p_) against -1), and the
     # inverse a**nu*besselj(-nu, a*t) was accepted
+    # since the matcher no longer takes -1 for sqrt(1) (known-bugs batch, the rewriting it caused is gone),
+    # the inverse is found: a**nu*besselj(nu, a*t), checked by the forward transform (quadrature); Talbot's
+    # method is left out: mpmath's principal sqrt(s**2 + a**2) has its cut across Talbot's contour
     F = (sqrt(x**2 + a**2) - x)**nu / sqrt(x**2 + a**2)
     found = meijerint_inversion(F, x, t)
-    if found is not None:
-        for values in SAMPLES:
-            assert _laplace_error(found[0], F, values) < 1e-8
+    assert found is not None
+    for values in SAMPLES:
+        assert _laplace_error(found[0], F, values, talbot=False) < 1e-8
 
 
 def test_bessel_functions_of_real_arguments() -> None:
