@@ -855,11 +855,16 @@ fn native_factors(field: &Field, f: &[Elem]) -> PolyResult<Vec<(Dense, usize)>> 
     let x: Basic = rx();
     let together: Basic = crate::polys::rationaltools::together(&field.expression(f, &x)?, false, true)?;
     let (numerator, _) = crate::core::expr::as_numer_denom(&together)?;
-    let factors = match Poly::new(&numerator, std::slice::from_ref(&x)).and_then(|p| p.factor_list()) {
-        Ok((_, factors)) => factors,
+    let polynomial: Poly = match Poly::new(&numerator, std::slice::from_ref(&x)) {
+        Ok(polynomial) => polynomial,
         Err(PolyError::Polys(_, message)) => return Err(not_implemented(message)),
         Err(e) => return Err(e),
     };
+    if crate::concrete::products::is_ex(&polynomial) {
+        // (no irreducible factors over EX)
+        return Err(not_implemented("no factorisation over EX".to_string()));
+    }
+    let (_, factors) = polynomial.factor_list()?;
     let mut result: Vec<(Dense, usize)> = Vec::new();
     for (g, m) in factors {
         if g.degree(0)? > 0 {
@@ -2892,9 +2897,18 @@ type Points = BTreeMap<i64, Basic>;
 /// inside it, the quotients of rising factorials and of products cancelled,
 /// so that the solution is right at them or undefined, never another value
 /// (`rsolve_linear`).
+///
+/// Coefficients rational in `c**n` (a `q`-difference equation,
+/// [`super::qrecurr`]): the solutions polynomial in `n` and rational in
+/// `c**n`, a general solution when they span the solutions; other
+/// coefficients which are not rational in `n` give `None`. A function of more
+/// arguments, `F(n + 1, x) = a(n)*F(n, phi(x))`: [`rsolve_functional`].
 pub fn rsolve_linear(equation: &Basic, y: &Basic, init: Option<&[(Basic, Basic)]>) -> PolyResult<Option<Basic>> {
     // (the bug: y(n + 1) = C0*y(n) gave C0*C0**n, and with y(0) = 5 the
     // parameter was solved for, 5*5**n)
+    if y.args().len() > 1 {
+        return rsolve_functional(equation, y, init);
+    }
     let mut expressions: Vec<Basic> = vec![equation.clone(), y.clone()];
     expressions.extend(init.unwrap_or_default().iter().map(|(_, v)| v.clone()));
     let aside = crate::solvers::names::Aside::new(&expressions, &[], 0);
@@ -2914,6 +2928,147 @@ pub fn rsolve_linear(equation: &Basic, y: &Basic, init: Option<&[(Basic, Basic)]
         &aside.out(y)?,
         values.as_deref(),
     )?)
+}
+
+/// The solution of `F(n + 1, x) = a(n)*F(n, phi(x))`, `x` the other symbols of
+/// `y = F(n, x)` and `phi` a map of them free of `n`: `F(n, x) = a(n -
+/// 1)*...*a(0)*F(0, phi^n(x))`, the iterate `phi^n(x)` the solution `s(n)` of
+/// `s(n + 1) = phi(s(n))`, `s(0) = x`, found component by component, each
+/// linear of the first order in its own variable with the components found
+/// before in its coefficients (`t -> 2*t` gives `2**n*t`, `(y, t) -> (y + 1,
+/// y*t)` gives `(y + n, t*RisingFactorial(y, n))`). `F(0, x)` is given by
+/// `init`, or stays. `F(n + 1, t) = F(n, 2*t)` with `F(0, t) = t` is `2**n*t`
+/// (sympy/sympy#11063; SymPy answers `t`). A `ValueError` for an equation of
+/// another form, `None` when an iterate is not found (`_rsolve_functional`).
+fn rsolve_functional(equation: &Basic, y: &Basic, init: Option<&[(Basic, Basic)]>) -> PolyResult<Option<Basic>> {
+    use crate::core::expr::coeff;
+    let refused = |message: String| -> PolyResult<Option<Basic>> { Err(PolyError::Value(message)) };
+    let Head::Undefined(function) = y.head() else {
+        return refused(format!("{} is not an undefined function", y));
+    };
+    let n: &Basic = &y.args()[0];
+    let symbols: Vec<Basic> = y.args()[1..].to_vec();
+    let distinct: BTreeSet<&Basic> = symbols.iter().collect();
+    if !n.is_symbol()
+        || !symbols.iter().all(|v| v.is_symbol())
+        || distinct.len() != symbols.len()
+        || distinct.contains(n)
+    {
+        return refused(format!("{} is not a function of distinct symbols", y));
+    }
+    let expr: Basic = if matches!(equation.head(), Head::Relational(crate::core::basic::RelOp::Eq)) {
+        sub(&equation.args()[0], &equation.args()[1])?
+    } else {
+        equation.clone()
+    };
+    let known: Vec<Basic> = applications(&expr, y);
+    let mut arguments: Vec<Basic> = vec![add(&[n.clone(), int(1)])?];
+    arguments.extend(symbols.iter().cloned());
+    let ahead: Basic = function.apply(arguments)?;
+    let behind: Vec<&Basic> = known.iter().filter(|t| **t != ahead).collect();
+    if !known.contains(&ahead) || behind.len() != 1 || behind[0].args()[0] != *n {
+        return refused(format!("the equation is not F(n + 1, x) = a(n)*F(n, phi(x)) in {}", y));
+    }
+    let back: &Basic = behind[0];
+    let phi: &[Basic] = &back.args()[1..];
+    if phi.iter().any(|p| p.has(n)) {
+        return refused(format!("the map of the arguments depends on {}", n));
+    }
+    let dummy = |name: &str| crate::core::symbol::Dummy::new(name, &[]).0;
+    let (u, w): (Basic, Basic) = (dummy("u"), dummy("w"));
+    let rule: HashMap<Basic, Basic> = HashMap::from([(ahead.clone(), u.clone()), (back.clone(), w.clone())]);
+    let linear: Basic = expand(&expr.xreplace(&rule))?;
+    let (c1, c0): (Basic, Basic) = (coeff(&linear, &u)?, coeff(&linear, &w)?);
+    let explained: Basic = add(&[mul(&[c1.clone(), u.clone()])?, mul(&[c0.clone(), w.clone()])?])?;
+    if expand(&sub(&linear, &explained)?)? != Basic::zero()
+        || [&c1, &c0].iter().any(|c| c.has(&u) || c.has(&w))
+        || c1 == Basic::zero()
+    {
+        return refused(format!("the equation is not linear and homogeneous in {}", y));
+    }
+    let a: Basic = crate::polys::polytools::cancel(&div(&neg(&c0)?, &c1)?, &[])?;
+    let free: BTreeSet<Basic> = a.free_symbols();
+    if symbols.iter().any(|v| free.contains(v)) {
+        return Ok(None); // a coefficient depending on the arguments is not handled
+    }
+    // the iterates, component by component
+    let sequence = Arc::new(crate::core::basic::UndefinedFunction::new("s", None, &[]));
+    let mut orbit: HashMap<Basic, Basic> = HashMap::new();
+    while orbit.len() < symbols.len() {
+        let mut progress: bool = false;
+        for (v, p) in symbols.iter().zip(phi) {
+            if orbit.contains_key(v) {
+                continue;
+            }
+            let mut others: BTreeSet<Basic> = p.free_symbols();
+            others.remove(v);
+            if !others.iter().all(|o| orbit.contains_key(o)) {
+                continue;
+            }
+            let slope: Basic = coeff(p, v)?;
+            let rest: Basic = expand(&sub(p, &mul(&[slope.clone(), v.clone()])?)?)?;
+            if rest.has(v) || slope.has(v) {
+                return Ok(None);
+            }
+            let known: HashMap<Basic, Basic> = others.iter().map(|o| (o.clone(), orbit[o].clone())).collect();
+            let at = |e: Basic| sequence.apply(vec![e]);
+            let here: Basic = at(n.clone())?;
+            let step: Basic = sub(
+                &sub(
+                    &at(add(&[n.clone(), int(1)])?)?,
+                    &mul(&[slope.xreplace(&known), here.clone()])?,
+                )?,
+                &rest.xreplace(&known),
+            )?;
+            let Some(found) = rsolve_linear(&step, &here, Some(&[(at(int(0))?, v.clone())]))? else {
+                return Ok(None);
+            };
+            if !applications(&found, &here).is_empty() {
+                return Ok(None);
+            }
+            orbit.insert(v.clone(), found);
+            progress = true;
+        }
+        if !progress {
+            return Ok(None);
+        }
+    }
+    let start: Basic = match init {
+        Some(init) => {
+            let shown = || {
+                let parts: Vec<String> = init.iter().map(|(p, v)| format!("{}: {}", p, v)).collect();
+                format!("{{{}}}", parts.join(", "))
+            };
+            let [(point, value)] = init else {
+                return refused(format!("the initial value is F(0, x): {}", shown()));
+            };
+            if point.args().first() != Some(&int(0)) || point.args().len() != y.args().len() {
+                return refused(format!("the initial value is F(0, x): {}", shown()));
+            }
+            let rule: HashMap<Basic, Basic> = point.args()[1..]
+                .iter()
+                .zip(&symbols)
+                .filter(|(p, _)| p.is_symbol())
+                .map(|(p, v)| (p.clone(), orbit[v].clone()))
+                .collect();
+            if rule.len() != symbols.len() {
+                return refused(format!("the initial value is F(0, x) at distinct symbols: {}", point));
+            }
+            value.xreplace(&rule)
+        }
+        None => {
+            let mut arguments: Vec<Basic> = vec![int(0)];
+            arguments.extend(symbols.iter().map(|v| orbit[v].clone()));
+            function.apply(arguments)?
+        }
+    };
+    if a == Basic::one() {
+        return Ok(Some(start));
+    }
+    let k: Basic = dummy("k");
+    let limit = (k.clone(), int(0), sub(n, &int(1))?);
+    let factor: Basic = crate::concrete::products::product(&subs(&a, n, &k)?, &limit)?;
+    mul(&[factor, start]).map(Some)
 }
 
 /// [`rsolve_linear`] for an equation without symbols named as the constants
@@ -3407,6 +3562,20 @@ fn generic_solution(
     n: &Basic,
     points: Option<&Points>,
 ) -> PolyResult<Option<Generic>> {
+    let rational = |c: &Basic| {
+        crate::core::expr::polynomial_like(c, std::slice::from_ref(n), crate::core::expr::PolynomialKind::Rational)
+            == Some(true)
+    };
+    if !coefficients.iter().all(rational) {
+        // coefficients rational in c**n (V309 of the SymPy test dump): the
+        // q-difference solver; other coefficients (a mixture of n and c**n,
+        // factorials) have no solver here (the bug: ValueError "the
+        // coefficients must be rational functions of n")
+        return match super::qrecurr::q_form(coefficients, rhs, n, false)? {
+            None => Ok(None),
+            Some(form) => q_generic_solution(&form, coefficients, rhs, n, points),
+        };
+    }
     let mut terms: Vec<Basic> = Vec::new();
     // the terms with a power 0**(n - m) (a parameter base taken at zero:
     // a**n at a = 0) are nonzero at n = m only: the closed form is that of
@@ -3475,6 +3644,79 @@ fn generic_solution(
         parts.push(mul(&[c.clone(), h.clone()])?);
     }
     let general: Basic = context.restored(&add(&parts)?)?;
+    general_from(coefficients, rhs, n, points, general, constants, valid)
+}
+
+/// [`generic_solution`] for coefficients rational in `c**n`
+/// ([`super::qrecurr`]): the solutions polynomial in `n` and rational in
+/// `c**n`, a general solution when they span the solutions of the homogeneous
+/// equation; `None` otherwise (`_q_generic_solution`).
+fn q_generic_solution(
+    form: &super::qrecurr::QForm,
+    coefficients: &[Basic],
+    rhs: &Basic,
+    n: &Basic,
+    points: Option<&Points>,
+) -> PolyResult<Option<Generic>> {
+    use super::qrecurr::{q_integer_zeros, q_normalized, q_polynomial_solutions};
+    let order: usize = coefficients.len() - 1;
+    let Some((particular, homogeneous)) = q_polynomial_solutions(form, n)? else {
+        return Ok(None);
+    };
+    if homogeneous.len() != order {
+        return Ok(None);
+    }
+    let mut valid: i64 = 0;
+    for solution in std::iter::once(&particular).chain(&homogeneous) {
+        let denominator: Basic = denom_of(&crate::polys::rationaltools::together(solution, false, true)?)?;
+        let Some(zeros) = q_integer_zeros(&denominator, n, MAX_HEAD)? else {
+            return Ok(None);
+        };
+        valid = zeros.iter().map(|m| m + 1).fold(valid, i64::max);
+    }
+    for h in &homogeneous {
+        if !checked(coefficients, n, h, &Basic::zero(), valid, 6)? {
+            return Ok(None);
+        }
+    }
+    if !checked(coefficients, n, &particular, rhs, valid, 6)? {
+        return Ok(None);
+    }
+    let constants: Vec<Basic> = (0..order).map(|i| symbol(&format!("C{}", i))).collect();
+    let mut parts: Vec<Basic> = vec![particular];
+    for (c, h) in constants.iter().zip(&homogeneous) {
+        parts.push(mul(&[c.clone(), h.clone()])?);
+    }
+    let general: Basic = add(&parts)?;
+    let Some(found) = general_from(coefficients, rhs, n, points, general, constants, valid)? else {
+        return Ok(None);
+    };
+    let value: Basic = match pairs_of(&found.value) {
+        Some(pairs) => {
+            let cases: Vec<(Basic, Basic)> = pairs
+                .into_iter()
+                .map(|(e, c)| Ok((q_normalized(&e, n)?, c)))
+                .collect::<PolyResult<_>>()?;
+            piecewise(&cases)
+        }
+        None => q_normalized(&found.value, n)?,
+    };
+    Ok(Some(Generic { value, ..found }))
+}
+
+/// The end of [`generic_solution`]: the general solution, which satisfies the
+/// recurrence from `valid` on, with its first values and fitted to the
+/// initial values `points` (`_general_from`).
+fn general_from(
+    coefficients: &[Basic],
+    rhs: &Basic,
+    n: &Basic,
+    points: Option<&Points>,
+    general: Basic,
+    constants: Vec<Basic>,
+    valid: i64,
+) -> PolyResult<Option<Generic>> {
+    let order: usize = constants.len();
     // the closed form is general from `head_end` on, where the leading
     // coefficient no longer vanishes (before, the values after a zero of it
     // are free); the values before `head_end` come from the recurrence
@@ -3673,6 +3915,16 @@ fn determined_from(coefficients: &[Basic], n: &Basic, valid: i64) -> PolyResult<
         crate::core::expr::as_numer_denom(&crate::polys::rationaltools::together(last, false, true)?)?.0;
     let mut start: i64 = valid;
     if leading.has(n) {
+        if let Some(in_powers) = super::qrecurr::q_integer_zeros(&leading, n, MAX_HEAD)? {
+            // a polynomial in c**n: its zeros at the integers for every c
+            return Ok(Some(
+                in_powers
+                    .iter()
+                    .filter(|m| **m >= start)
+                    .map(|m| m + 1)
+                    .fold(start, i64::max),
+            ));
+        }
         let zeros = match crate::polys::polyroots::roots(&leading, std::slice::from_ref(n), true, true, None) {
             Ok(zeros) => zeros,
             Err(e) if soft_failure(&e) => return Ok(None),

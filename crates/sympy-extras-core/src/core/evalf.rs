@@ -272,6 +272,7 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
         Head::Piecewise => crate::functions::elementary::piecewise::numeric_node(e, prec),
         Head::Integral => crate::integrals::evalf::integral_value(e, prec),
         Head::Sum => crate::concrete::evalf::sum_value(e, prec),
+        Head::Product => crate::concrete::evalf::product_value(e, prec),
         Head::Rational { value, .. } | Head::Float { value, .. } => real(real_rat(value, wp)),
         Head::IndexedRoot => crate::polys::cad::indexedroot::indexed_root_value(e, wp),
         Head::TranscendentalRoot => crate::solvers::isolation::numeric_value(e, wp),
@@ -1567,6 +1568,19 @@ fn off_the_breaks(e: &Basic, imaginary: bool, scale: &Rat, offset: &Rat) -> Opti
         }
         prec = 2 * prec + size;
     }
+}
+
+/// `float(e)` for a real numerical expression (`to_float`).
+pub fn to_float(e: &Basic) -> PolyResult<f64> {
+    let refused = || PolyError::Type(format!("cannot convert {} to a float", e));
+    let (re, im) = parts(&value_to(e, 53).ok_or_else(refused)?);
+    if !is_null(&im) {
+        return Err(PolyError::Type(format!(
+            "cannot convert the complex number {} to a float",
+            e
+        )));
+    }
+    Ok(re.to_f64().value())
 }
 
 /// The largest integer not above a real numerical expression (`to_floor`).

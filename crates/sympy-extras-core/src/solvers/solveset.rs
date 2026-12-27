@@ -112,10 +112,18 @@ fn coefficient(cs: &[(i64, Basic)], k: i64) -> Basic {
 
 /// The parts of the bases of the negative powers of `f` with `x` in them
 /// which are not factors of `denominator` (the denominator of `f` brought
-/// together, where `x**2/x` became `x`): `f` is not defined where they
-/// vanish either (`_cancelled_denominators`).
+/// together, where `x**2/x` became `x`), and the arguments of its logarithms
+/// with `x` in them, which expanding may have cancelled (`log(x) - log(2*x) +
+/// log(2)` is 0, but not at `x = 0`, sympy/sympy#31254): `f` is not defined
+/// where they vanish either (`_cancelled_denominators`).
 fn cancelled_denominators(f: &Basic, x: &Basic, denominator: &Basic) -> PolyResult<Vec<Basic>> {
     let mut found: Vec<Basic> = Vec::new();
+    for lg in f.atoms(Some(&|e: &Basic| e.is_function(Function::Log) && e.has(x))) {
+        let argument: &Basic = &lg.args()[0];
+        if !found.contains(argument) {
+            found.push(argument.clone());
+        }
+    }
     for p in f.atoms(Some(&|e: &Basic| e.is_pow())) {
         if !p.args()[0].has(x) || p.args()[1].has(x) || !yes(&p.args()[1], Predicate::negative) {
             continue;
@@ -929,7 +937,11 @@ fn solve_real(relation: &Basic, x: &Basic, generic: bool) -> PolyResult<Option<B
         return Ok(None);
     }
     let (numerator, denominator) = fraction(&f)?;
-    let rational: bool = coefficients(&numerator, x)?.is_some() && coefficients(&denominator, x)?.is_some();
+    // (rational as written: expanding cancels the logarithms of log(x) - log(2*x) + log(2), which is not defined
+    // at x <= 0 over the reals; such a formula goes to the transcendental solver, sympy/sympy#31254)
+    let rational: bool = rational_as_written(&f, x)
+        && coefficients(&numerator, x)?.is_some()
+        && coefficients(&denominator, x)?.is_some();
     if rational {
         if f.free_symbols().iter().all(|s| s == x) {
             return real_polynomial_solutions(&f, x, op);
@@ -939,6 +951,30 @@ fn solve_real(relation: &Basic, x: &Basic, generic: bool) -> PolyResult<Option<B
             return band(&f, x, op);
         }
         return Ok(parametric);
+    }
+    // (the real solvers take the exponentials for real ones, which have no period, and lost the solutions
+    // 2*pi*n +- 2*pi/3 of exp(I*x) + 1 + exp(-I*x) = 0, and gave {0} alone for exp(I*x) = 1; _has_complex_exponential)
+    if super::transcendental::complex_exponential(&f, x)? {
+        // (periodic along the real line: the real members of the complex solutions; inequalities between such
+        // expressions are not solved here)
+        if op != RelOp::Eq {
+            return Ok(None);
+        }
+        if let Some(complex_solutions) = solve_complex(&f, x, false)? {
+            return real_members(&complex_solutions, &f, x);
+        }
+        // (a product the complex solver leaves: its factors one by one, x*exp(I*x) = 0 at x = 0)
+        if !numerator.is_mul() || denominator.has(x) {
+            return Ok(None);
+        }
+        let mut parts: Vec<Basic> = Vec::new();
+        for factor in numerator.args().iter().filter(|factor| factor.has(x)) {
+            let Some(part) = solve_real(&is_zero_node(factor), x, generic)? else {
+                return Ok(None);
+            };
+            parts.push(part);
+        }
+        return union(&parts).map(Some);
     }
     let solver = |formula: &Basic, v: &Basic| formula_solver(formula, v);
     let found: Option<Basic> = crate::timeout::attempt_within(crate::settings::settings().timeout, || {
@@ -965,10 +1001,293 @@ fn solve_real(relation: &Basic, x: &Basic, generic: bool) -> PolyResult<Option<B
             return Ok(Some(special));
         }
     }
+    if let Some(regions) = by_sign_regions(&f, x)? {
+        return Ok(Some(regions));
+    }
     if without_periodic(&f, x) {
         return candidates_real(&f, x);
     }
     periodic_real(&f, x, generic)
+}
+
+/// Whether `x` occurs in `e` in sums, products and integer powers only
+/// (`_rational_as_written`).
+fn rational_as_written(e: &Basic, x: &Basic) -> bool {
+    if !e.has(x) || e == x {
+        return true;
+    }
+    if e.is_add() || e.is_mul() {
+        return e.args().iter().all(|a| rational_as_written(a, x));
+    }
+    e.is_pow() && crate::core::expr::is_integer_class(&e.args()[1]) && rational_as_written(&e.args()[0], x)
+}
+
+/// The most points at which [`by_sign_regions`] cuts the real line
+/// (`_MAX_SIGN_POINTS`).
+const MAX_SIGN_POINTS: usize = 12;
+
+/// The truth of a relation between two numbers, an error when it is not
+/// decided (Python's `bool` of a relation).
+fn decided(relation: Basic) -> PolyResult<bool> {
+    if is_true(&relation) || is_false(&relation) {
+        return Ok(is_true(&relation));
+    }
+    Err(PolyError::Type(
+        "cannot determine truth value of Relational".to_string(),
+    ))
+}
+fn above(a: &Basic, b: &Basic) -> PolyResult<bool> {
+    decided(crate::core::relational::gt(a, b)?)
+}
+
+/// A rational number strictly between `left` and `right` (either may be
+/// infinite), `None` when the floats do not separate them
+/// (`_rational_between`).
+fn rational_between(left: &Basic, right: &Basic) -> PolyResult<Option<Basic>> {
+    use crate::core::evalf::to_float;
+    match (yes(left, Predicate::infinite), yes(right, Predicate::infinite)) {
+        (true, true) => Ok(Some(Basic::zero())),
+        (true, false) => Ok(Some(int(to_float(right)?.floor() as i64 - 1))),
+        (false, true) => Ok(Some(int(to_float(left)?.ceil() as i64 + 1))),
+        (false, false) => crate::sets::fancysets::rational_middle(left, right),
+    }
+}
+
+/// Whether `e` is `Abs(u)` or `sign(u)`.
+fn is_signed(e: &Basic) -> bool {
+    e.is_function(Function::Abs) || e.is_function(Function::Sign)
+}
+
+/// The real roots of the polynomial `e` in `x`.
+fn polynomial_real_roots(e: &Basic, x: &Basic) -> PolyResult<Vec<Basic>> {
+    crate::polys::complexrootof::real_roots(e, Some(x), true)
+}
+
+/// The real solutions of `f = 0`, `f` a rational function of `x`, of `Abs(u)`,
+/// `sign(u)` and of powers `B**r` with rational `r`, `u` and `B` polynomials
+/// with rational coefficients: the real line is cut at the real roots of the
+/// `u` and `B`; on each open piece `Abs(u)` is `u` or `-u` and `sign(u)` is `1`
+/// or `-1`, and the powers of the positive bases are eliminated by resultants
+/// (`y**q = B`), whose polynomial in `x` has every solution among its roots; a
+/// piece on which a base of a fractional power is negative has none (the real
+/// functions are not defined there). The candidates and the cut points are
+/// kept when they are proved solutions. `real_root(x, 3)**2/x =
+/// x/real_root(x**2 - 1, 3)**2` at `x = +-1/sqrt(2)` only (sympy/sympy#25711;
+/// `0` and `+-1` make a denominator zero). `None` when `f` is not such an
+/// expression or a candidate is not decided (`_by_sign_regions`).
+#[allow(clippy::mutable_key_type)]
+fn by_sign_regions(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    use super::solvers::{checksol, coefficients};
+    use std::collections::HashMap;
+    if f.free_symbols() != std::collections::BTreeSet::from([x.clone()]) {
+        return Ok(None);
+    }
+    let nodes: Vec<Basic> = f.atoms(Some(&|a: &Basic| (is_signed(a) || a.is_pow()) && a.has(x)));
+    let signed: Vec<Basic> = nodes.iter().filter(|a| is_signed(a)).cloned().collect();
+    let fractional = |a: &Basic| a.is_pow() && !yes(&a.args()[1], Predicate::integer);
+    let powers: Vec<Basic> = nodes
+        .iter()
+        .filter(|a| fractional(a) && !a.args()[1].has(x))
+        .cloned()
+        .collect();
+    if signed.is_empty()
+        || nodes.iter().any(|a| a.is_pow() && a.args()[1].has(x))
+        || powers.iter().any(|a| !a.args()[1].is_rational_class())
+    {
+        return Ok(None);
+    }
+    let mut arguments: Vec<Basic> = Vec::new();
+    for a in &signed {
+        if !arguments.contains(&a.args()[0]) {
+            arguments.push(a.args()[0].clone());
+        }
+    }
+    // the expression must be rational in x once the nodes are masked
+    let masks: HashMap<Basic, Basic> = signed
+        .iter()
+        .chain(&powers)
+        .map(|a| (a.clone(), crate::core::symbol::Dummy::new("m", &[]).0))
+        .collect();
+    let (numerator, denominator) = fraction(&f.xreplace(&masks))?;
+    for part in [&numerator, &denominator] {
+        if part
+            .preorder()
+            .iter()
+            .any(|a| is_signed(a) || (fractional(a) && a.has(x)))
+        {
+            return Ok(None);
+        }
+    }
+    let has_signed = |e: &Basic| e.preorder().iter().any(is_signed);
+    let mut cuts: Vec<Basic> = Vec::new();
+    let mut cut = |e: &Basic| -> PolyResult<()> {
+        for r in polynomial_real_roots(e, x)? {
+            if !cuts.contains(&r) {
+                cuts.push(r);
+            }
+        }
+        Ok(())
+    };
+    for u in &arguments {
+        if has_signed(u) || coefficients(u, x)?.is_none() {
+            return Ok(None);
+        }
+    }
+    for u in &arguments {
+        cut(u)?;
+    }
+    for power in &powers {
+        // the bases which are polynomials change sign at their roots too
+        let base: &Basic = &power.args()[0];
+        if !has_signed(base) && coefficients(base, x)?.is_some() {
+            cut(base)?;
+        }
+    }
+    if cuts.len() > MAX_SIGN_POINTS {
+        return Ok(None);
+    }
+    let mut keyed: Vec<(f64, Basic)> = Vec::new();
+    for c in cuts {
+        keyed.push((crate::core::evalf::to_float(&c)?, c));
+    }
+    keyed.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let cuts: Vec<Basic> = keyed.into_iter().map(|(_, c)| c).collect();
+    let mut ends: Vec<Basic> = vec![Basic::negative_oo()];
+    ends.extend(cuts.iter().cloned());
+    ends.push(Basic::oo());
+    let mut found: Vec<Basic> = Vec::new();
+    for piece in ends.windows(2) {
+        let (left, right): (&Basic, &Basic) = (&piece[0], &piece[1]);
+        let Some(probe) = rational_between(left, right)? else {
+            return Ok(None);
+        };
+        let mut rule: HashMap<Basic, Basic> = HashMap::new();
+        for node in &signed {
+            let argument: &Basic = &node.args()[0];
+            let value: Basic = crate::core::subs::subs(argument, x, &probe)?;
+            let Some(rational) = value.as_rational().filter(|v| !v.is_zero()) else {
+                return Ok(None);
+            };
+            let sign: Basic = int(if crate::numbers::rat_is_negative(rational) {
+                -1
+            } else {
+                1
+            });
+            let replaced: Basic = if node.is_function(Function::Abs) {
+                mul2(&sign, argument)?
+            } else {
+                sign
+            };
+            rule.insert(node.clone(), replaced);
+        }
+        let Some(solved) = positive_radicals(&f.xreplace(&rule), x, left, right, &probe)? else {
+            return Ok(None);
+        };
+        found.push(solved);
+    }
+    let mut points: Vec<Basic> = Vec::new();
+    for c in &cuts {
+        match checksol(f, x, c)? {
+            None => {
+                let value: Basic = match crate::core::subs::subs(f, x, c) {
+                    Ok(value) => value,
+                    Err(PolyError::ZeroDivision(_)) => continue,
+                    Err(e) => return Err(e),
+                };
+                let undefined = |n: &Basic| matches!(n.head(), Head::ComplexInfinity | Head::NaN);
+                if value.preorder().iter().any(undefined) || yes(&value, Predicate::infinite) {
+                    continue;
+                }
+                return Ok(None);
+            }
+            Some(true) if real_functions_at(f, x, c)? == Some(true) => points.push(c.clone()),
+            Some(_) => {}
+        }
+    }
+    found.insert(0, finite_or_empty(&points));
+    union(&found).map(Some)
+}
+
+/// The solutions of `g = 0` in the open interval `(left, right)`, `g` a
+/// rational function of `x` and of powers `B**r`, `B` a polynomial with
+/// rational coefficients without root in the interval: empty where a base is
+/// negative; the real roots of the resultant otherwise, kept when proved
+/// solutions ([`by_sign_regions`]) (`_positive_radicals`).
+#[allow(clippy::mutable_key_type)]
+fn positive_radicals(g: &Basic, x: &Basic, left: &Basic, right: &Basic, probe: &Basic) -> PolyResult<Option<Basic>> {
+    use super::solvers::{checksol, coefficients};
+    use crate::numbers::{denom, lcm, rat_from_int, rat_is_negative, Int};
+    let inside = |r: &Basic| -> PolyResult<bool> { Ok(above(r, left)? && above(right, r)?) };
+    let powers: Vec<Basic> = g.atoms(Some(&|a: &Basic| {
+        a.is_pow() && a.args()[0].has(x) && !yes(&a.args()[1], Predicate::integer)
+    }));
+    // the bases with the common denominator of their exponents and the symbol of their root
+    let mut bases: Vec<(Basic, Int, Basic)> = Vec::new();
+    for a in &powers {
+        let (base, exponent): (&Basic, &Basic) = (&a.args()[0], &a.args()[1]);
+        let Some(exponent) = exponent.as_rational() else {
+            return Ok(None);
+        };
+        if coefficients(base, x)?.is_none() {
+            return Ok(None);
+        }
+        match bases.iter_mut().find(|(b, _, _)| b == base) {
+            Some(known) => known.1 = lcm(&known.1, &denom(exponent)),
+            None => bases.push((
+                base.clone(),
+                denom(exponent),
+                crate::core::symbol::Dummy::new("y", &[]).0,
+            )),
+        }
+    }
+    for (base, _, _) in &bases {
+        let value: Basic = crate::core::subs::subs(base, x, probe)?;
+        let Some(value) = value.as_rational() else {
+            return Ok(None);
+        };
+        for r in polynomial_real_roots(base, x)? {
+            if inside(&r)? {
+                return Ok(None); // the base changes sign inside the piece
+            }
+        }
+        if rat_is_negative(value) {
+            return Ok(Some(empty_set()));
+        }
+    }
+    let mut rule: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
+    for a in &powers {
+        let known = bases.iter().find(|(b, _, _)| *b == a.args()[0]);
+        if let (Some((_, q, y)), Some(exponent)) = (known, a.args()[1].as_rational()) {
+            let k: Basic = Basic::from_rational(exponent * rat_from_int(q));
+            rule.insert(a.clone(), crate::core::power::pow(y, &k)?);
+        }
+    }
+    let mut eliminated: Basic = fraction(&g.xreplace(&rule))?.0;
+    eliminated = fraction(&eliminated)?.0;
+    for (base, q, y) in &bases {
+        if !eliminated.has(y) {
+            continue;
+        }
+        let power: Basic = crate::core::power::pow(y, &Basic::from_rational(rat_from_int(q)))?;
+        eliminated =
+            crate::polys::polytools::resultant_expr(&eliminated, &sub(&power, base)?, std::slice::from_ref(y))?;
+    }
+    let free = eliminated.free_symbols();
+    if free != std::collections::BTreeSet::from([x.clone()]) || coefficients(&eliminated, x)?.is_none() {
+        return Ok(if free.is_empty() { Some(empty_set()) } else { None });
+    }
+    let mut kept: Vec<Basic> = Vec::new();
+    for c in polynomial_real_roots(&eliminated, x)? {
+        if kept.contains(&c) || !inside(&c)? {
+            continue;
+        }
+        match checksol(g, x, &c)? {
+            None => return Ok(None),
+            Some(true) if real_functions_at(g, x, &c)? == Some(true) => kept.push(c),
+            Some(_) => {}
+        }
+    }
+    Ok(Some(finite_or_empty(&kept)))
 }
 
 /// `abs(a*x + b) < c` and `k*x**2 < c` (or `<=`) for a positive number `c`, the
@@ -2377,7 +2696,9 @@ fn solve_complex(f: &Basic, x: &Basic, generic_only: bool) -> PolyResult<Option<
                 // then every point where f is defined (the bug: a/x = 0 was
                 // EmptySet, also at a = 0, where it holds for every x but 0)
                 let verdict: Option<bool> = pole_truth(&numerator)?;
-                if verdict == Some(false) || generic_only {
+                // (an identity has every point where it is defined for solutions, generic or not: generic_only
+                // gave EmptySet for log(x) - log(2*x) + log(2), sympy/sympy#31254)
+                if verdict == Some(false) || (generic_only && verdict != Some(true)) {
                     return Ok(Some(empty_set()));
                 }
                 let Some(defined) = defined_set(f, x, &denominator)? else {
@@ -2519,6 +2840,125 @@ fn solve_complex(f: &Basic, x: &Basic, generic_only: bool) -> PolyResult<Option<
     Ok(None)
 }
 
+/// The largest modulus (times the denominators) of
+/// [`solve_modular_exponential`] (`_MAX_MODULUS`).
+const MAX_MODULUS: i64 = 100_000;
+
+/// The integer solutions of `Mod(K*B**x + C, m) = r`, given as `e = Mod(...) -
+/// r`, `K`, `C` and `r` rational, `B >= 2` and `m > 0` integers: for `x >= 0`
+/// the powers `B**x` modulo `m` (times the denominators) are periodic after a
+/// first stretch, so the solutions are finitely many points and families `j +
+/// p*n`, `n >= 0`; for `x < 0`, `K/B**k + C - r` is a multiple of `m` for
+/// finitely many `k = -x` only, as it tends to `C - r` without reaching it.
+/// `Mod(2*2**x - 1, 42) = 0` holds at `x = -1` only (sympy/sympy#31048). `None`
+/// for another equation (`_solve_modular_exponential`).
+fn solve_modular_exponential(e: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    use crate::core::expr::{as_independent, is_integer_class, terms_of};
+    use crate::core::function::expand_default;
+    use crate::core::power::pow;
+    use crate::numbers::{denom, lcm, mod_floor, numer, rat_ceil, rat_floor, rat_from_int, rat_is_negative, Int, Rat};
+    let mods: Vec<Basic> = terms_of(e)
+        .into_iter()
+        .filter(|t| t.is_function(Function::Mod))
+        .collect();
+    let [node] = mods.as_slice() else {
+        return Ok(None);
+    };
+    let rest: Basic = sub(e, node)?;
+    let (f, modulus): (&Basic, &Basic) = (&node.args()[0], &node.args()[1]);
+    let (Some(rest), Some(modulus)) = (
+        rest.as_rational(),
+        modulus
+            .as_rational()
+            .filter(|m| is_integer_class(modulus) && **m > Rat::ZERO),
+    ) else {
+        return Ok(None);
+    };
+    let r: Rat = -rest.clone();
+    let m: Int = numer(modulus);
+    if rat_is_negative(&r) || r >= *modulus {
+        return Ok(Some(empty_set()));
+    }
+    let (constant, power_part) = as_independent(f, x, true)?;
+    let Some(constant) = constant.as_rational() else {
+        return Ok(None);
+    };
+    let factor: Basic = crate::core::subs::subs(&power_part, x, &Basic::zero())?;
+    let Some(k_value) = factor.as_rational().filter(|k| !k.is_zero()) else {
+        return Ok(None);
+    };
+    let base: Basic = div(&crate::core::subs::subs(&power_part, x, &Basic::one())?, &factor)?;
+    let Some(b) = base.as_rational().filter(|_| is_integer_class(&base)).map(numer) else {
+        return Ok(None);
+    };
+    if b < Int::from(2) {
+        return Ok(None);
+    }
+    if expand_default(&sub(&power_part, &mul2(&factor, &pow(&base, x)?)?)?)? != Basic::zero() {
+        return Ok(None);
+    }
+    let d: Rat = constant - &r;
+    // x >= 0: L*K*B**x + L*D = 0 modulo L*m, L the common denominator
+    let l: Int = lcm(&denom(k_value), &denom(&d));
+    let Some(big) = i64::try_from(&(&l * &m)).ok().filter(|big| *big <= MAX_MODULUS) else {
+        return Ok(None);
+    };
+    let (k_int, d_int): (Int, Int) = (numer(&(k_value * rat_from_int(&l))), numer(&(&d * rat_from_int(&l))));
+    let modulo = |v: &Int| -> Int { mod_floor(v, &Int::from(big)) };
+    let mut seen: Vec<Option<usize>> = vec![None; big as usize];
+    let mut residues: Vec<Int> = Vec::new();
+    let mut value: Int = modulo(&Int::ONE);
+    let start: usize = loop {
+        let at: usize = usize::try_from(&value).unwrap_or(0);
+        if let Some(start) = seen[at] {
+            break start;
+        }
+        seen[at] = Some(residues.len());
+        let next: Int = modulo(&(&value * &b));
+        residues.push(std::mem::replace(&mut value, next));
+    };
+    let period: Basic = int((residues.len() - start) as i64);
+    let mut points: Vec<Basic> = Vec::new();
+    let mut families: Vec<Basic> = Vec::new();
+    let n: Basic = crate::core::symbol::Dummy::new("n", &[]).0;
+    let naturals: Basic = Basic::atom(Head::Naturals0);
+    for (j, power) in residues.iter().enumerate() {
+        if modulo(&(&k_int * power + &d_int)) != Int::ZERO {
+            continue;
+        }
+        if j < start {
+            points.push(int(j as i64));
+        } else {
+            let image: Basic = add2(&int(j as i64), &mul2(&period, &n)?)?;
+            families.push(image_set(vec![n.clone()], &image, std::slice::from_ref(&naturals))?);
+        }
+    }
+    // x = -k < 0: K/B**k + D in m*Z; |K/B**k| is at least the distance
+    // delta from D to the other multiples of m
+    let absolute = |v: Rat| if rat_is_negative(&v) { -v } else { v };
+    let nearest: Rat = &d / modulus;
+    let (below, above): (Int, Int) = (rat_floor(&nearest), rat_ceil(&nearest));
+    let delta: Option<Rat> = [&below - Int::ONE, below.clone(), above.clone(), &above + Int::ONE]
+        .iter()
+        .map(|q| absolute(&d - rat_from_int(&(q * &m))))
+        .filter(|distance| !distance.is_zero())
+        .min();
+    let Some(delta) = delta else { return Ok(None) };
+    let size: Rat = absolute(k_value.clone());
+    let base: Rat = rat_from_int(&b);
+    let mut k: i64 = 1;
+    let mut scale: Rat = base.clone();
+    while &scale * &delta <= size {
+        if ((k_value / &scale + &d) / modulus).is_int() {
+            points.push(int(-k));
+        }
+        k += 1;
+        scale = &scale * &base;
+    }
+    families.insert(0, finite_or_empty(&points));
+    union(&families).map(Some)
+}
+
 /// The solutions of a relation in `x` in `domain` (`solveset`): the
 /// `ConditionSet` of the relation when it is not solved.
 ///
@@ -2542,6 +2982,12 @@ pub fn solveset_with(relation: &Basic, x: &Basic, domain: &Basic, generic: bool)
     let unsolved: Basic = condition_set(x, relation, domain)?;
     if !matches!(relation.head(), Head::Relational(_)) || !relation.has(x) {
         return Ok(unsolved);
+    }
+    if matches!(domain.head(), Head::Integers) && rel_op(relation) == RelOp::Eq {
+        let e: Basic = sub(&relation.args()[0], &relation.args()[1])?;
+        if let Some(modular) = solve_modular_exponential(&e, x)? {
+            return Ok(modular);
+        }
     }
     let is_reals: bool = matches!(domain.head(), Head::Reals);
     let real: bool = is_reals || crate::sets::sets::is_subset(domain, &reals())? == Some(true);

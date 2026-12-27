@@ -1504,6 +1504,46 @@ pub fn euler_maclaurin(
     )))
 }
 
+/// The most factors which the numerical value of a `Product` multiplies one
+/// by one (`_DIRECT_FACTORS`).
+const DIRECT_FACTORS: i64 = 10000;
+
+/// The value of a `Product` node in `numeric_value`
+/// (`Product._numeric_node`, SymPy's `evalf_prod`): the product with integer
+/// bounds, term by term; the other products stay (`Product(n, (n, 1,
+/// 4)).evalf()` was the node, sympy/sympy#30925).
+pub fn product_value(e: &Basic, prec: usize) -> Option<Complex> {
+    let lims = crate::concrete::expr_with_limits::limits(e);
+    if lims.len() != 1 {
+        return None;
+    }
+    let (i, a, b) = &lims[0];
+    let bound = |e: &Basic| -> Option<Int> {
+        let e: Basic = crate::core::function::doit(e).ok()?;
+        if !crate::core::expr::is_integer_class(&e) {
+            return None;
+        }
+        e.as_rational().map(crate::numbers::numer)
+    };
+    let (a, b): (Int, Int) = (bound(a)?, bound(b)?);
+    let count: i64 = i64::try_from(&b - &a).ok()?;
+    if !(-1..DIRECT_FACTORS).contains(&count) {
+        return None;
+    }
+    let work: usize = prec + 10 + crate::numbers::bits(&Int::from(count + 2)) as usize;
+    let mut total: Complex = crate::core::evalf::complex_real(real_int(&Int::ONE, work), work);
+    for k in 0..=count {
+        let at: Basic = Basic::from_rational(crate::numbers::rat_from_int(&(&a + Int::from(k))));
+        let factor: Basic = crate::core::subs::subs(&e.args()[0], i, &at).ok()?;
+        if !crate::core::expr::is_expr(&factor) {
+            return None;
+        }
+        let value: Complex = numeric_value(&factor, work)?;
+        total = &total * &value;
+    }
+    Some(total)
+}
+
 /// The value of a `Sum` node in `numeric_value` (`Sum._numeric_node`): one
 /// limit only.
 pub fn sum_value(e: &Basic, prec: usize) -> Option<Complex> {

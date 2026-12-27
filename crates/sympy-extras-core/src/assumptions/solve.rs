@@ -4672,6 +4672,117 @@ pub fn solve_by_rule(
     cases: bool,
     domain_rule: Option<DomainRule>,
 ) -> R {
+    finite_bases_enumerated(solve_before_enumeration(
+        items,
+        symbols,
+        assumptions,
+        domain,
+        cases,
+        domain_rule,
+    )?)
+}
+
+/// The most integers of a bounded base set over which a `ConditionSet` is
+/// enumerated (`_MAX_ENUMERATED`).
+const MAX_ENUMERATED: i64 = 1000;
+
+/// `found` with each `ConditionSet` of one unknown over a bounded set of
+/// integers (`Intersection(Integers, Interval(2, 100))`) replaced by the
+/// integers of the set at which its condition is true, when it is decided true
+/// or false at every one: the integer solutions of `Mod(2*s + 3, s - 3) = 0`
+/// for `2 <= s <= 100` are `{2, 4, 6, 12}` (sympy/sympy#26632; `s = 3`, where
+/// the modulus is `0`, is no solution: the equation is undefined there). A
+/// condition which is undecided at one of them (an undefined function) leaves
+/// the set as it is (`_finite_bases_enumerated`).
+fn finite_bases_enumerated(found: Basic) -> R {
+    if matches!(found.head(), Head::Union) {
+        let parts: Vec<Basic> = found
+            .args()
+            .iter()
+            .map(|part| finite_bases_enumerated(part.clone()))
+            .collect::<PolyResult<_>>()?;
+        return if parts.iter().zip(found.args()).any(|(a, b)| a != b) {
+            st::union(&parts)
+        } else {
+            Ok(found)
+        };
+    }
+    if !matches!(found.head(), Head::ConditionSet) || !found.args()[0].is_symbol() {
+        return Ok(found);
+    }
+    let (unknown, condition, base) = (&found.args()[0], &found.args()[1], &found.args()[2]);
+    let pieces: Vec<Basic> = if matches!(base.head(), Head::Intersection) {
+        base.args().to_vec()
+    } else {
+        vec![base.clone()]
+    };
+    let bounds: Vec<&Basic> = pieces
+        .iter()
+        .filter(|piece| matches!(piece.head(), Head::Interval | Head::Reals))
+        .collect();
+    if !pieces.iter().any(|piece| matches!(piece.head(), Head::Integers))
+        || bounds.len() + 1 != pieces.len()
+        || bounds.is_empty()
+    {
+        return Ok(found);
+    }
+    let mut first: Option<Int> = None;
+    let mut last: Option<Int> = None;
+    for bound in bounds {
+        let (start, end, _, _) = st::interval_parts(bound);
+        let (Some(start), Some(end)) = (start.as_rational(), end.as_rational()) else {
+            return Ok(found);
+        };
+        let (start, end): (Int, Int) = (crate::numbers::rat_ceil(start), crate::numbers::rat_floor(end));
+        first = Some(first.map_or(start.clone(), |known| known.max(start)));
+        last = Some(last.map_or(end.clone(), |known| known.min(end)));
+    }
+    let (Some(first), Some(last)) = (first, last) else {
+        return Ok(found);
+    };
+    if &last - &first > Int::from(MAX_ENUMERATED) {
+        return Ok(found);
+    }
+    let mut members: Vec<Basic> = Vec::new();
+    let mut value: Int = first;
+    while value <= last {
+        let point: Basic = Basic::from_rational(crate::numbers::rat_from_int(&value));
+        value += Int::ONE;
+        let inside: Basic = st::contains(base, &point)?;
+        if is_false(&inside) {
+            continue;
+        }
+        if !is_true(&inside) {
+            return Ok(found);
+        }
+        let holds: Basic = match crate::core::subs::subs(condition, unknown, &point) {
+            Ok(holds) => holds,
+            Err(PolyError::ZeroDivision(_)) => continue, // undefined there (Mod(9, 0)): no solution
+            Err(e) => return Err(e),
+        };
+        if is_true(&holds) {
+            members.push(point);
+        } else if !is_false(&holds) {
+            return Ok(found);
+        }
+    }
+    Ok(if members.is_empty() {
+        empty()
+    } else {
+        st::finite_set(&members)
+    })
+}
+
+/// [`solve_by_rule`] before the bounded integer bases are enumerated
+/// (`_solve`).
+fn solve_before_enumeration(
+    items: &[Basic],
+    symbols: Option<&[Basic]>,
+    assumptions: &[Basic],
+    domain: Option<&Basic>,
+    cases: bool,
+    domain_rule: Option<DomainRule>,
+) -> R {
     let statements: Vec<Basic> = items.iter().map(as_statement).collect::<PolyResult<_>>()?;
     let mut all_symbols: BTreeSet<Basic> = BTreeSet::new();
     for s in &statements {

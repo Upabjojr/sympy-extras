@@ -2841,6 +2841,24 @@ fn replaced_where_defined(formula: &Basic, atom: &Basic, value: &Basic, x: &Basi
     })
 }
 
+/// Whether `formula` has an exponential of `x` whose argument is not known to
+/// be real for a real `x` (`_complex_exponential`).
+pub(crate) fn complex_exponential(formula: &Basic, x: &Basic) -> PolyResult<bool> {
+    let real: Basic = dummy("x", &[(Predicate::real, true)]);
+    for a in formula.atoms(Some(&|a: &Basic| is_function(a, &[Function::Exp]) && a.has(x))) {
+        let argument: Basic = argument(&a);
+        if argument.has(&Basic::atom(Head::ImaginaryUnit))
+            && !yes(
+                &xreplace(&argument, &rule(&[(x.clone(), real.clone())]))?,
+                Predicate::extended_real,
+            )
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The real solutions of a transcendental formula in `x`, `None` when it
 /// is not reducible to a polynomial one (`solve_transcendental` with its
 /// default domain rule, `'formula'`).
@@ -2867,12 +2885,13 @@ pub fn solve_transcendental_by_rule(
     lambert: bool,
     domain_rule: Option<DomainRule>,
 ) -> PolyResult<Option<Basic>> {
-    let mut real: std::collections::BTreeSet<Basic> = formula
-        .free_symbols()
-        .into_iter()
-        .filter(|s| s.is_symbol() && yes(s, Predicate::extended_real))
-        .collect();
-    real.insert(x.clone());
+    if complex_exponential(formula, x)? {
+        // (an exponential of an argument not real for real x, exp(I*x): periodic along the real line, where the
+        // kernels here are taken for real exponentials, which lost the solutions 2*pi/3 + 2*pi*n and
+        // -2*pi/3 + 2*pi*n of exp(I*x) + 1 + exp(-I*x) = 0)
+        return Ok(None);
+    }
+    let real: std::collections::BTreeSet<Basic> = real_symbols(formula, x);
     if let Some(pieces) = pieces_by_domain_rule(formula, domain_rule, &real)? {
         // (the alternatives one by one, each read the same way by every path)
         let mut parts: Vec<Basic> = Vec::new();
@@ -3685,7 +3704,46 @@ fn solve_transcendental_inner(formula: &Basic, x: &Basic, ctx: &Context) -> Poly
     Ok(found)
 }
 
+/// `x` and the symbols of `formula` whose flags say that they are real.
+fn real_symbols(formula: &Basic, x: &Basic) -> std::collections::BTreeSet<Basic> {
+    let mut real: std::collections::BTreeSet<Basic> = formula
+        .free_symbols()
+        .into_iter()
+        .filter(|s| s.is_symbol() && yes(s, Predicate::extended_real))
+        .collect();
+    real.insert(x.clone());
+    real
+}
+
+/// `found` met with the real `x` at which every relation of `original` is
+/// defined ([`crate::solvers::domainrule::defined_where`]), for a formula
+/// which became polynomial once expanded: `log(x) - log(2*x) + log(2)` expands
+/// to 0, but it is undefined at `x <= 0` over the reals (sympy/sympy#31254: the
+/// whole real line was returned, and `{-1}` for `log(2*x) - log(x) - log(2) +
+/// x + 1`). `None` when the set where it is defined is not found
+/// (`_where_defined`).
+fn where_defined(found: Basic, original: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Basic>> {
+    let real: std::collections::BTreeSet<Basic> = real_symbols(original, x);
+    let mut conditions: Vec<Basic> = Vec::new();
+    for atom in atoms(original) {
+        let (_, l, r) = rel_parts(&atom);
+        for c in crate::solvers::domainrule::defined_where(&sub(&l, &r)?, &real)? {
+            if c.has(x) && !conditions.contains(&c) {
+                conditions.push(c);
+            }
+        }
+    }
+    if conditions.is_empty() || matches!(found.head(), Head::EmptySet) {
+        return Ok(Some(found));
+    }
+    match solve_transcendental_inner(&crate::core::logic::and_(&conditions), x, ctx)? {
+        None => Ok(None),
+        Some(defined) => intersection(&[found, defined]).map(Some),
+    }
+}
+
 fn solve_reduced(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Basic>> {
+    let original: &Basic = formula;
     let mut formula: Basic = without_abs(formula, x)?;
     // the relations evaluated: Eq(exp(x) + 2, 0) is False for a real x
     formula = map_atoms(&formula, &mut |a| {
@@ -3696,14 +3754,16 @@ fn solve_reduced(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option
         return Ok(Some(empty_set()));
     }
     if is_true(&formula) {
-        return Ok(Some(crate::sets::sets::reals()));
+        return where_defined(crate::sets::sets::reals(), original, x, ctx);
     }
     if polynomial(&formula, x)? {
-        return Ok(Some(cad_solution(&formula, x)?));
+        // (polynomial once expanded: the logarithms of log(2*x) - log(x) - log(2) + x + 1 cancel)
+        return where_defined(cad_solution(&formula, x)?, original, x, ctx);
     }
     if let Some(rational) = cleared(&formula, x)? {
         if polynomial(&rational, x)? {
-            return Ok(Some(cad_solution(&rational, x)?));
+            // a rational formula (after the absolute values): 1/c > 1
+            return where_defined(cad_solution(&rational, x)?, original, x, ctx);
         }
     }
     let Some(reduction) = polynomialize(&formula, x)? else {

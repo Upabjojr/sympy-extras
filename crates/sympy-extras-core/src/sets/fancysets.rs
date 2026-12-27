@@ -106,9 +106,156 @@ pub fn image_set_node(variables: &Basic, image: &Basic, base_sets: &[Basic]) -> 
     Ok(Basic::new(Head::ImageSet, args))
 }
 
+/// The image of `base`, a closed interval or an intersection of closed
+/// intervals with real ends, under `f`, a polynomial in `t` with numerical
+/// coefficients and no critical point inside the intersection `H` of the
+/// intervals with numerical ends: with `L` and `U` the greatest start and the
+/// least end, the interval between `f(L)` and `f(U)`. When the ends are
+/// symbolic, `L <= U` is not known: the interval is then the base set of a
+/// `ConditionSet` whose condition is `L <= U` (empty otherwise), except for an
+/// `f` increasing on the whole real line, whose interval is empty when `L >
+/// U`. The image of `t**2` on `[-2, 0] & [x, y]` is `[Min(0, y)**2, Max(-2,
+/// x)**2]` where `Max(-2, x) <= Min(0, y)` and empty elsewhere
+/// (sympy/sympy#31275 V224); `None` when not handled (`_monotone_image`).
+fn monotone_image(t: &Basic, f: &Basic, base: &Basic) -> PolyResult<Option<Basic>> {
+    use crate::core::add::{add, sub};
+    use crate::core::assumptions::is_number;
+    use crate::core::expr::{is_comparable, polynomial_like, PolynomialKind};
+    use crate::core::relational::{gt, le, lt};
+    use crate::functions::elementary::miscellaneous::{max_, min_};
+    use crate::sets::sets::{empty_set, interval, interval_parts};
+    let parts: Vec<Basic> = if matches!(base.head(), Head::Intersection) {
+        base.args().to_vec()
+    } else {
+        vec![base.clone()]
+    };
+    let mut starts: Vec<Basic> = Vec::new();
+    let mut stops: Vec<Basic> = Vec::new();
+    for p in &parts {
+        if !matches!(p.head(), Head::Interval | Head::Reals) {
+            return Ok(None);
+        }
+        let (start, end, left_open, right_open) = interval_parts(p);
+        if left_open || right_open {
+            return Ok(None);
+        }
+        starts.push(start);
+        stops.push(end);
+    }
+    if f.free_symbols() != BTreeSet::from([t.clone()])
+        || polynomial_like(f, std::slice::from_ref(t), PolynomialKind::Polynomial) != Some(true)
+    {
+        return Ok(None);
+    }
+    if starts
+        .iter()
+        .chain(&stops)
+        .any(|e| is(e, Predicate::extended_real) != Some(true))
+    {
+        return Ok(None);
+    }
+    let infinite = |e: &Basic| is(e, Predicate::infinite) == Some(true);
+    let numerical = |e: &Basic| e.is_number_class() || (infinite(e) && is_number(e));
+    let of_numbers =
+        |ends: &[Basic]| -> Vec<Basic> { ends.iter().filter(|e: &&Basic| numerical(e)).cloned().collect() };
+    let (known_starts, known_stops): (Vec<Basic>, Vec<Basic>) = (of_numbers(&starts), of_numbers(&stops));
+    let lo: Basic = if known_starts.is_empty() {
+        Basic::negative_oo()
+    } else {
+        max_(&known_starts)?
+    };
+    let hi: Basic = if known_stops.is_empty() {
+        Basic::oo()
+    } else {
+        min_(&known_stops)?
+    };
+    let holds = |relation: Basic| relation == true_();
+    if is_comparable(&lo) && is_comparable(&hi) && holds(gt(&lo, &hi)?) {
+        return Ok(Some(empty_set()));
+    }
+    let derivative: Basic = crate::core::function::derivative(f, t)?;
+    if derivative == Basic::zero() {
+        return Ok(None);
+    }
+    let critical: Vec<Basic> = match crate::polys::complexrootof::real_roots(&derivative, Some(t), true) {
+        Ok(found) => found,
+        Err(PolyError::Value(_) | PolyError::NotImplemented(_)) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    // a sample point of each piece between the critical points: the
+    // derivative keeps its sign on every one (t**3 is increasing, 0 a
+    // critical point)
+    let mut cuts: Vec<Basic> = vec![lo.clone()];
+    for r in critical {
+        // (increasing, the multiple ones side by side)
+        if holds(gt(&r, &lo)?) && holds(lt(&r, &hi)?) && cuts.last() != Some(&r) {
+            cuts.push(r);
+        }
+    }
+    cuts.push(hi.clone());
+    let mut signs: BTreeSet<bool> = BTreeSet::new();
+    for ends in cuts.windows(2) {
+        let (left, right): (&Basic, &Basic) = (&ends[0], &ends[1]);
+        let probe: Basic = match (infinite(left), infinite(right)) {
+            (true, true) => Basic::zero(),
+            (true, false) => sub(right, &Basic::one())?,
+            (false, true) => add(&[left.clone(), Basic::one()])?,
+            (false, false) => {
+                // a rational point between the ends, which may be algebraic
+                let Some(probe) = rational_middle(left, right)? else {
+                    return Ok(None);
+                };
+                probe
+            }
+        };
+        let slope: Basic = crate::core::subs::subs(&derivative, t, &probe)?;
+        if !slope.is_number_class() || slope == Basic::zero() {
+            return Ok(None);
+        }
+        signs.insert(holds(gt(&slope, &Basic::zero())?));
+    }
+    if signs.len() != 1 {
+        return Ok(None);
+    }
+    let increasing: bool = signs.contains(&true);
+    let (least, greatest): (Basic, Basic) = (max_(&starts)?, min_(&stops)?);
+    let a: Basic = crate::core::subs::subs(f, t, &least)?;
+    let b: Basic = crate::core::subs::subs(f, t, &greatest)?;
+    let found: Basic = if increasing {
+        interval(&a, &b, false, false)?
+    } else {
+        interval(&b, &a, false, false)?
+    };
+    if starts.iter().chain(&stops).all(numerical) || (increasing && infinite(&lo) && infinite(&hi)) {
+        return Ok(Some(found));
+    }
+    let bound: Basic = crate::core::symbol::Dummy::new("t", &[]).0;
+    crate::sets::conditionset::condition_set(&bound, &le(&least, &greatest)?, &found).map(Some)
+}
+
+/// A rational number strictly between two finite real numbers, near the
+/// middle of their floats with a denominator at most `10**12`; `None` when the
+/// floats do not separate them.
+pub(crate) fn rational_middle(left: &Basic, right: &Basic) -> PolyResult<Option<Basic>> {
+    use crate::numbers::{Int, Rat};
+    use crate::simplify::nsimplify::{f64_to_rat, limit_denominator};
+    let (a, b): (f64, f64) = (
+        crate::core::evalf::to_float(left)?,
+        crate::core::evalf::to_float(right)?,
+    );
+    let middle: Rat = f64_to_rat((a + b) / 2.0)?;
+    let probe: Basic = Basic::from_rational(limit_denominator(&middle, &Int::from(1_000_000_000_000i64)));
+    let inside: bool =
+        crate::core::relational::gt(&probe, left)? == true_() && crate::core::relational::lt(&probe, right)? == true_();
+    Ok(inside.then_some(probe))
+}
+
 /// The image of the base sets, evaluated as SymPy's `ImageSet` does: the
-/// base set itself for the identity, a single point for a constant function
-/// (`image_set`).
+/// base set itself for the identity, a single point for a constant function.
+/// Not SymPy's: the image of a closed interval, or of an intersection of
+/// closed intervals, under a polynomial with numerical coefficients monotone
+/// on the numerical part of the intersection is an interval
+/// ([`monotone_image`]) (`image_set`).
 pub fn image_set(variables: &Basic, image: &Basic, base_sets: &[Basic]) -> PolyResult<Basic> {
     use crate::sets::sets::{empty_set, finite_set, fuzzy_or, is_empty, point_set};
     if variables.args().len() != base_sets.len() {
@@ -116,6 +263,11 @@ pub fn image_set(variables: &Basic, image: &Basic, base_sets: &[Basic]) -> PolyR
     }
     if base_sets.len() == 1 && variables.args() == std::slice::from_ref(image) {
         return Ok(base_sets[0].clone());
+    }
+    if base_sets.len() == 1 && variables.args()[0].is_symbol() && crate::core::expr::is_expr(image) {
+        if let Some(monotone) = monotone_image(&variables.args()[0], image, &base_sets[0])? {
+            return Ok(monotone);
+        }
     }
     let free: BTreeSet<Basic> = image.free_symbols();
     if !variables.args().iter().any(|v| free.contains(v)) {

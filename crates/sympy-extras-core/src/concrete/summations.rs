@@ -404,17 +404,41 @@ pub fn eval_sum(f: &Basic, limits: &Limit, special_values: bool) -> OptR {
             None => Ok(None),
         };
     }
-    if is_piecewise(f) && !pairs(f).iter().any(|(_, c)| c.free_symbols().contains(i)) {
-        let mut newargs: Vec<(Basic, Basic)> = Vec::new();
-        for (e, c) in pairs(f) {
-            let Some(newexpr) = eval_sum(&e, limits, special_values)? else {
-                return Ok(None);
-            };
-            newargs.push((newexpr, c));
-        }
-        return Ok(Some(piecewise(&newargs)?));
-    }
+    let depends = |node: &Basic| pairs(node).iter().any(|(_, c)| c.free_symbols().contains(i));
     let mut f: Basic = f.clone();
+    if !is_piecewise(&f) {
+        // a factor with cases which the index does not decide (exp(-i*l1)*Piecewise((i + 1, Eq(exp(-l2), 1)), ...),
+        // the inner sum of sympy/sympy#5953): the cases outside
+        let nodes: Vec<Basic> = f.atoms(Some(&is_piecewise));
+        if !nodes.is_empty() && !nodes.iter().any(depends) {
+            let folded: Basic = crate::functions::elementary::piecewise::piecewise_fold(&f, None)?;
+            if is_piecewise(&folded) {
+                f = folded;
+            }
+        }
+    }
+    if is_piecewise(&f) && !depends(&f) {
+        let mut newargs: Vec<(Basic, Basic)> = Vec::new();
+        let mut summed: bool = false;
+        for (e, c) in pairs(&f) {
+            match eval_sum(&e, limits, special_values)? {
+                Some(newexpr) => {
+                    summed = true;
+                    newargs.push((newexpr, c));
+                }
+                // the branch stays a sum, the others are summed: the outer
+                // sum of Wester's R23, whose inner sum is a Piecewise with
+                // the sum itself in its last branch, stayed whole
+                // (sympy/sympy#31275 V303)
+                None => newargs.push((crate::concrete::expr_with_limits::sum_(&e, &[tuple(limits)])?, c)),
+            }
+        }
+        return if summed {
+            piecewise(&newargs).map(Some)
+        } else {
+            Ok(None)
+        };
+    }
     if has_head(&f, &|e| matches!(e.head(), Head::Function(Function::KroneckerDelta))) {
         f = crate::core::function::replace_where(&f, &|e| matches!(e.head(), Head::Sum), &|e| {
             crate::polys::polytools::factor(e, &[], false, true)
@@ -430,6 +454,9 @@ pub fn eval_sum(f: &Basic, limits: &Limit, special_values: bool) -> OptR {
     }
     if is_piecewise(&f) {
         return Ok(None);
+    }
+    if let Some(finite) = finite_support_sum(&f, limits)? {
+        return Ok(Some(finite));
     }
     if is_neg_oo(a) && is_oo(b) {
         if let Some(value) = dixon_sum(&f, i)? {
@@ -461,10 +488,224 @@ pub fn eval_sum(f: &Basic, limits: &Limit, special_values: bool) -> OptR {
         let unevaluated: Basic = crate::concrete::expr_with_limits::sum_(&f, &[tuple(limits)])?;
         return Ok(if value == unevaluated { None } else { Some(value) });
     }
+    if let Some((powers, back)) = exponentials_as_powers(&f, i)? {
+        if let Some(found) = eval_sum(&powers, limits, special_values)? {
+            return Ok(Some(found.xreplace(&back)));
+        }
+    }
     if definite.is_some() {
         return eval_sum_direct(&f, limits);
     }
     Ok(None)
+}
+
+/// `f` with its exponentials of the index written as powers of new symbols,
+/// with the substitution back: in each term the exponentials multiply to
+/// `exp(c*i + d)`, which is `exp(d)*X**i` with `X` a symbol for `exp(c)`
+/// (`exp(u)**(i + 1)` is `exp(u*(i + 1))`, the index being an integer); the
+/// methods find the sums of the powers and not those of the exponentials
+/// (sympy/sympy#5953: `exp(-l1*i - l2*j)` summed over `j <= i` and `i`).
+/// `None` when `f` has no such exponential or one whose exponent is not
+/// linear in `i` (`_exponentials_as_powers`).
+fn exponentials_as_powers(
+    f: &Basic,
+    i: &Basic,
+) -> PolyResult<Option<(Basic, std::collections::HashMap<Basic, Basic>)>> {
+    use crate::core::function::{derivative, expand_default as expand};
+    use crate::core::symbol::Dummy;
+    use crate::functions::elementary::exponential::exp;
+    use std::collections::HashMap;
+    let is_exp = |e: &Basic| e.is_function(Function::Exp);
+    let exponential = |e: &Basic| is_exp(e) && e.has(i);
+    let exponential_power = |e: &Basic| e.is_pow() && is_exp(&e.args()[0]) && e.args()[1].has(i);
+    if !has_head(f, &|e| exponential(e) || exponential_power(e)) {
+        return Ok(None);
+    }
+    let mut rule: HashMap<Basic, Basic> = HashMap::new();
+    for node in f.atoms(Some(&exponential_power)) {
+        // (an integer exponent p*i + q, the index being an integer)
+        let (base, exponent) = (&node.args()[0], &node.args()[1]);
+        let step: Basic = derivative(exponent, i)?;
+        if as_int(&step).is_none() || as_int(&expand(&s2(exponent, &m2(&step, i)?)?)?).is_none() {
+            return Ok(None);
+        }
+        rule.insert(node.clone(), exp(&m2(&base.args()[0], exponent)?)?);
+    }
+    let mut g: Basic = if rule.is_empty() { f.clone() } else { f.xreplace(&rule) };
+    // each exponential exp(c*i + d) as exp(d)*Y**i, a symbol Y for each c
+    let mut slopes: Vec<(Basic, Basic)> = Vec::new();
+    let mut rule: HashMap<Basic, Basic> = HashMap::new();
+    for node in g.atoms(Some(&exponential)) {
+        let exponent: Basic = expand(&node.args()[0])?;
+        let c: Basic = derivative(&exponent, i)?;
+        if c.has(i) || c == int(0) {
+            return Ok(None);
+        }
+        let known: Option<Basic> = slopes.iter().find(|(_, k)| *k == c).map(|(y, _)| y.clone());
+        let y: Basic = known.unwrap_or_else(|| {
+            let y: Basic = Dummy::new("Y", &[]).0;
+            slopes.push((y.clone(), c.clone()));
+            y
+        });
+        let rest: Basic = expand(&s2(&exponent, &m2(&c, i)?)?)?;
+        rule.insert(node.clone(), m2(&exp(&rest)?, &pw(&y, i)?)?);
+    }
+    g = g.xreplace(&rule);
+    if has_head(&g, &exponential) {
+        return Ok(None);
+    }
+    // the powers of the symbols in a term as one power: Y1**i*Y2**i is X**i with X for exp(c1 + c2)
+    let mut symbols: Vec<(Basic, Basic)> = Vec::new();
+    let mut terms: Vec<Basic> = Vec::new();
+    for term in crate::core::expr::terms_of(&expand(&g)?) {
+        let mut slope: Basic = int(0);
+        let mut others: Vec<Basic> = Vec::new();
+        for factor in crate::core::expr::factors_of(&term) {
+            let of_symbol: Option<&Basic> = if factor.is_pow() && factor.args()[1] == *i {
+                slopes.iter().find(|(y, _)| *y == factor.args()[0]).map(|(_, c)| c)
+            } else {
+                None
+            };
+            match of_symbol {
+                Some(c) => slope = a2(&slope, c)?,
+                None => others.push(factor),
+            }
+        }
+        if others.iter().any(|factor| {
+            let free = factor.free_symbols();
+            slopes.iter().any(|(y, _)| free.contains(y))
+        }) {
+            return Ok(None);
+        }
+        if slope == int(0) {
+            terms.push(mul_all(&others)?);
+            continue;
+        }
+        let slope: Basic = expand(&slope)?;
+        let known: Option<Basic> = symbols.iter().find(|(c, _)| *c == slope).map(|(_, x)| x.clone());
+        let x: Basic = known.unwrap_or_else(|| {
+            let x: Basic = Dummy::new("X", &[(Predicate::nonzero, true)]).0;
+            symbols.push((slope.clone(), x.clone()));
+            x
+        });
+        terms.push(m2(&mul_all(&others)?, &pw(&x, i)?)?);
+    }
+    if symbols.is_empty() {
+        return Ok(None);
+    }
+    let mut back: HashMap<Basic, Basic> = HashMap::new();
+    for (c, x) in &symbols {
+        back.insert(x.clone(), exp(c)?);
+    }
+    Ok(Some((add_all(&terms)?, back)))
+}
+
+/// The longest support of a summand summed term by term by
+/// [`finite_support_sum`] (`_MAX_SUPPORT`).
+const MAX_SUPPORT: i64 = 100;
+
+/// `(s0, s1)` when `f` is zero at every integer `i` outside `s0 <= i <= s1`
+/// and finite at every integer: a product of factors `binomial(N, i + c)` or
+/// `binomial(N, c - i)`, `N >= 0` and `c` integers (zero outside `0 <= i + c
+/// <= N`), the other factors polynomials in `i` or powers whose base is free
+/// of it; `None` otherwise (`_support`).
+fn support(f: &Basic, i: &Basic) -> PolyResult<Option<(i64, i64)>> {
+    use crate::core::expr::{factors_of, polynomial_like, PolynomialKind};
+    let polynomial = |e: &Basic| polynomial_like(e, std::slice::from_ref(i), PolynomialKind::Polynomial) == Some(true);
+    let mut found: Option<(i64, i64)> = None;
+    for factor in factors_of(f) {
+        if !factor.free_symbols().contains(i) {
+            continue;
+        }
+        if factor.is_function(Function::Binomial) {
+            let (n, j): (&Basic, &Basic) = (&factor.args()[0], &factor.args()[1]);
+            let c: Basic = subs(j, i, &int(0))?;
+            let slope: Basic = crate::core::function::expand_default(&s2(j, &c)?)?;
+            let (Some(n), Some(c)) = (as_int(n).filter(|n| *n >= 0), as_int(&c)) else {
+                return Ok(None);
+            };
+            let (s0, s1): (i64, i64) = if slope == *i {
+                (-c, n - c)
+            } else if slope == neg(i)? {
+                (c - n, c)
+            } else {
+                return Ok(None);
+            };
+            found = Some(match found {
+                None => (s0, s1),
+                Some((lo, hi)) => (lo.max(s0), hi.min(s1)),
+            });
+            continue;
+        }
+        if polynomial(&factor)
+            || (factor.is_pow() && !factor.args()[0].free_symbols().contains(i) && polynomial(&factor.args()[1]))
+        {
+            continue;
+        }
+        return Ok(None);
+    }
+    Ok(found)
+}
+
+/// The sum of a summand zero outside a finite range of integers
+/// ([`support`]) between symbolic limits: `T(b) - T(a - 1)`, `T(m)` the sum
+/// from the start of the support to `m`, a `Piecewise` of the partial sums,
+/// `0` below the support and the whole sum above it (Karr's convention
+/// whatever the order of the limits). The conditions compare the limit with
+/// integers: the sum is over the integers `k` with `a <= k <= b` also for a
+/// limit which is not an integer. The sum of `binomial(6, k)` from `0` to `m`
+/// was left unevaluated (sympy/sympy#31943) (`_finite_support_sum`).
+fn finite_support_sum(f: &Basic, limits: &Limit) -> OptR {
+    let (i, a, b) = limits;
+    if (as_int(a).is_some() && as_int(b).is_some()) || is_oo(a) || is_neg_oo(b) {
+        return Ok(None);
+    }
+    let Some((s0, s1)) = support(f, i)? else {
+        return Ok(None);
+    };
+    if s1 < s0 {
+        return Ok(Some(int(0)));
+    }
+    if s1 - s0 > MAX_SUPPORT {
+        return Ok(None);
+    }
+    let mut partial: Vec<Basic> = Vec::new();
+    let mut running: Basic = int(0);
+    for k in s0..=s1 {
+        let term: Basic = subs(f, i, &int(k))?;
+        if has_head(&term, &undefined) {
+            return Ok(None);
+        }
+        running = a2(&running, &term)?;
+        partial.push(running.clone());
+    }
+    let whole: &Basic = &partial[partial.len() - 1];
+    let up_to = |m: &Basic| -> R {
+        if is_oo(m) {
+            return Ok(whole.clone());
+        }
+        if is_neg_oo(m) {
+            return Ok(int(0));
+        }
+        let below = |k: i64| crate::core::relational::lt(m, &int(k));
+        let mut cases: Vec<(Basic, Basic)> = vec![(int(0), below(s0)?)];
+        for (k, value) in (s0..s1).zip(&partial) {
+            let last: usize = cases.len() - 1;
+            if *value == cases[last].0 {
+                cases[last].1 = below(k + 1)?;
+            } else {
+                cases.push((value.clone(), below(k + 1)?));
+            }
+        }
+        let last: usize = cases.len() - 1;
+        if *whole == cases[last].0 {
+            cases[last].1 = true_();
+        } else {
+            cases.push((whole.clone(), true_()));
+        }
+        piecewise(&cases)
+    };
+    s2(&up_to(b)?, &up_to(&s2(a, &int(1))?)?).map(Some)
 }
 
 /// The largest lower index of a binomial coefficient written as a polynomial
