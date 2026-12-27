@@ -141,7 +141,7 @@ from sympy_extras.core.logic import (And, Boolean, BooleanFalse, BooleanTrue, No
                                      to_boolean, true)
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.intfunc import integer_nthroot
-from sympy_extras.core.numbers import (Exp1, Float, I, Integer, Rational, nan, number_from_fraction, oo, pi,
+from sympy_extras.core.numbers import (EulerGamma, Exp1, Float, I, Integer, Rational, nan, number_from_fraction, oo, pi,
                                       prec_to_dps, zoo)
 from sympy_extras.core.power import Pow, sqrt
 from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne, Relational, eq, ge, gt, le, lt, ne
@@ -171,7 +171,8 @@ from sympy_extras.polys.polyroots import roots_linear, roots_quadratic
 from sympy_extras.polys.polytools import Poly, cancel, factor, factor_list
 from sympy_extras.polys.rationaltools import together
 from sympy_extras.polys.roots import radical_form
-from sympy_extras.sets import ConditionSet, EmptySet, FiniteSet, Integers, Intersection, Interval, Reals, Set, Union
+from sympy_extras.sets import (ConditionSet, EmptySet, EmptySetClass, FiniteSet, Integers, Intersection, Interval,
+                               Reals, Set, Union)
 from sympy_extras.settings import configure, settings
 from sympy_extras.simplify.fu import TR8, TR9
 from sympy_extras.simplify.powsimp import powdenest
@@ -384,7 +385,7 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
     oo
     """
     x, a, b = limits[0], to_expr(limits[1]), to_expr(limits[2])
-    f_ = to_expr(f)
+    f_ = _finite_sums_written_out(to_expr(f), x)
     exact = _with_exact_floats(f_, x, a, b, lambda g, lower, upper: definite_integral(
         g, (x, lower, upper), assumptions, conds, recognize, principal_value, finite_part, numeric, digits,
         regularize, summability, special_values))
@@ -502,6 +503,90 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
     return _with_open_cases(_exhausted_by_points(result, assumptions), open_cells)
 
 
+def set_integral(f: ExprLike, x: Symbol, domain: Set, assumptions: Assumptions = None) -> Expr:
+    """The integral of ``f`` in ``x`` over a set of real numbers: an
+    ``Interval``, a finite ``Union`` of them, a finite set or ``Reals``,
+    with :func:`definite_integral` on each interval (sympy/sympy#9189,
+    where ``integrate(1, (x, Union(Interval(1, 2), Interval(3, 5))))``
+    raised an error).
+
+    The integral is Lebesgue's: points have measure zero, so a finite set
+    contributes ``0`` and the open or closed ends of the intervals do not
+    matter (a ``DiracDelta`` at an end is taken as by
+    :func:`definite_integral` over that interval). The parts of a union
+    are integrated separately when they overlap in a set of measure zero
+    at most, which the evaluated ``union`` gives for numerical ends;
+    ``NotImplementedError`` is raised for any other set (a union of
+    intervals with symbolic ends whose overlap is not known, a
+    ``ConditionSet``).
+
+    >>> from sympy_extras.core import Symbol, Integer
+    >>> from sympy_extras.sets import Interval, Union
+    >>> from sympy_extras.integrals.definite import set_integral
+    >>> x = Symbol('x')
+    >>> set_integral(Integer(1), x, Union(Interval(1, 2), Interval(3, 5)))
+    3
+    >>> set_integral(x, x, Union(Interval(0, 2), Interval(1, 3)))
+    9/2
+    """
+    from sympy_extras.sets import RealsClass, intersection, union
+    integrand = to_expr(f)
+    whole = union(domain) if isinstance(domain, Union) else domain
+    parts: list[Set] = [part for part in whole.args if isinstance(part, Set)] if isinstance(whole, Union) \
+        else [whole]
+    for i, first in enumerate(parts):
+        for second in parts[i + 1:]:
+            if not isinstance(intersection(first, second), (EmptySetClass, FiniteSet)):
+                raise NotImplementedError("the overlap of %s and %s is not known" % (first, second))
+    terms: list[Expr] = []
+    for part in parts:
+        if isinstance(part, (EmptySetClass, FiniteSet)):
+            continue
+        if isinstance(part, RealsClass):
+            terms.append(definite_integral(integrand, (x, -oo, oo), assumptions))
+        elif isinstance(part, Interval):
+            terms.append(definite_integral(integrand, (x, part.start, part.end), assumptions))
+        else:
+            raise NotImplementedError("integration over %s" % (part,))
+    return add(*terms)
+
+
+#: the most terms of a finite sum in the integrand written out
+_WRITTEN_OUT_SUM: Final = 64
+
+
+def _finite_sums_written_out(f: Expr, x: Symbol) -> Expr:
+    """``f`` with each finite ``Sum`` over the integers whose summand
+    depends on ``x`` written out term by term (at most
+    ``_WRITTEN_OUT_SUM`` terms): ``Sum(DiracDelta(x - y), (y, 1, 3))/2``
+    was left unevaluated over ``(0, 5)``, where it is ``3/2``
+    (sympy/sympy#31320; SymPy gave ``0``, its shift of ``x`` by the
+    summation index). A finite sum and the integral commute."""
+    from sympy_extras.concrete.expr_with_limits import Sum
+
+    def written_out(node: Basic) -> Optional[Basic]:
+        if not isinstance(node, Sum) or x not in node.function.free_symbols:
+            return None
+        terms = [node.function]
+        for k, lower, upper in reversed(node.limits):
+            if not (isinstance(lower, Integer) and isinstance(upper, Integer)) or k in (lower.free_symbols
+                                                                                       | upper.free_symbols):
+                return None
+            low, high = int(lower), int(upper)
+            if high - low + 1 > _WRITTEN_OUT_SUM or len(terms) * max(high - low + 1, 0) > _WRITTEN_OUT_SUM:
+                return None
+            terms = [as_expr(term.xreplace({k: Integer(i)})) for term in terms for i in range(low, high + 1)]
+        return add(*terms)
+
+    rule: dict[Basic, Basic] = {}
+    for node in preorder_traversal(f):
+        if node not in rule:
+            found = written_out(node)
+            if found is not None:
+                rule[node] = found
+    return as_expr(f.xreplace(rule)) if rule else f
+
+
 def _with_exact_floats(f: Expr, x: Symbol, a: Expr, b: Expr,
                        integrate: Callable[[Expr, Expr, Expr], Expr]) -> Optional[Expr]:
     """The integral of ``f`` over ``(a, b)`` without parameters and with
@@ -528,12 +613,55 @@ def _with_exact_floats(f: Expr, x: Symbol, a: Expr, b: Expr,
             if isinstance(node, Float) and node not in rule:
                 rule[node] = number_from_fraction(Fraction(str(node)))
                 precision = max(precision, node.precision)
-    value = integrate(as_expr(f.xreplace(rule)), as_expr(a.xreplace(rule)), as_expr(b.xreplace(rule)))
+    value = _with_symbolic_floats(f, x, a, b, rule, integrate)
+    if value is None:
+        value = integrate(as_expr(f.xreplace(rule)), as_expr(a.xreplace(rule)), as_expr(b.xreplace(rule)))
     if is_unevaluated(value) or value.free_symbols:
         return None
     # (evaluated exactly to the precision of the decimals: their terms
     # cancel, (1 - erf(15.6...))*exp(243.29...) is of size 1e-107)
     return value.evalf(max(prec_to_dps(precision), 1))
+
+
+def _with_symbolic_floats(f: Expr, x: Symbol, a: Expr, b: Expr, rule: Mapping[Basic, Basic],
+                          integrate: Callable[[Expr, Expr, Expr], Expr]) -> Optional[Expr]:
+    """The integral of :func:`_with_exact_floats` with each decimal which
+    is not an exponent nor an integer replaced by a positive symbol times
+    its sign, and the rational numbers put in the closed form afterwards:
+    the integral with rationals of twenty digits spent 30 to 80 s in the
+    factorisations of their numerators (``9.06603243541811e-6*v**2*exp(
+    -2.26650810885453e-6*v**2)`` over ``(10360.5809078537, oo)``,
+    sympy/sympy#14637), the one with symbols takes two seconds. ``None``
+    when that integral has no value, or a case or an integral is left
+    once the numbers are in, under a fifth of the time limit."""
+    exponents = {node.exp for e in (f, a, b) for node in preorder_traversal(e) if isinstance(node, Pow)}
+    symbols: dict[Basic, Basic] = {}
+    values: dict[Symbol, Expr] = {}
+    for key, exact in rule.items():
+        if key in exponents or not isinstance(exact, Rational) or isinstance(exact, Integer) or exact == 0:
+            continue
+        magnitude = abs(exact)
+        found = [s for s, v in values.items() if v == magnitude]
+        if found:
+            symbol = found[0]
+        else:
+            symbol = _fresh('c%d' % len(values), positive=True)
+            values[symbol] = magnitude
+        symbols[key] = symbol if exact > 0 else -symbol
+    if not symbols:
+        return None
+    for key, exact in rule.items():
+        if key not in symbols:
+            symbols[key] = exact
+    budget = None if settings.timeout is None else settings.timeout / 5
+    value = attempt(lambda: integrate(as_expr(f.xreplace(symbols)), as_expr(a.xreplace(symbols)),
+                                      as_expr(b.xreplace(symbols))), budget, native=True)
+    if value is None or is_unevaluated(value):
+        return None
+    numeric = as_expr(value.subs(list(values.items())))
+    if numeric.free_symbols or numeric.has(Piecewise, nan, zoo) or is_unevaluated(numeric):
+        return None
+    return numeric
 
 
 def _even_pole(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions) -> Optional[Expr]:
@@ -942,6 +1070,10 @@ def _conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Ass
     is given, the equalities of the assumptions applied."""
     integrator = _Integrator(assumptions, principal_value=principal_value, finite_part=finite_part,
                              regularize=regularize)
+    if _real_bounds(a, b) and _nested_complex_powers(f) and not (principal_value or finite_part or regularize):
+        unwrapped = _branchwise(integrator, f, x, a, b)
+        if unwrapped is not None:
+            return unwrapped
     if not _real_bounds(a, b) or _nested_complex_powers(f):
         return integrator._last(f, x, a, b)
     if a == b:
@@ -967,6 +1099,12 @@ def _conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Ass
     # bug: 1/(t**2 - a) over (0, 1) had the value for a < 0 only, and was
     # left unevaluated for a > 1, where it converges)
     if not (principal_value or finite_part or regularize):
+        mapped = _absolute_value_orders(f, x, a, b, assumptions)
+        if mapped is not None:
+            return mapped
+        mapped = _linear_denominator_cases(f, x, a, b, assumptions)
+        if mapped is not None:
+            return mapped
         mapped = _cosine_cases(f, x, a, b, assumptions)
         if mapped is not None:
             return mapped
@@ -1058,6 +1196,363 @@ def _conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Ass
     if fallback is not None and (found is None or fallback.condition is true):
         return fallback
     return found
+
+
+#: the most kinks of an absolute value whose orders are enumerated
+_ORDERED_KINKS: Final = 3
+
+
+def _absolute_value_orders(f: Expr, x: Symbol, a: Expr, b: Expr,
+                           assumptions: Assumptions) -> Optional[ConditionalValue]:
+    """A piecewise polynomial over a finite range with numerical ends: a
+    polynomial in ``x`` times absolute values of products of linear
+    factors in ``x`` (or a ``Piecewise`` of such with conditions linear
+    in ``x``), whose kinks ``r`` depend on the parameters (at most
+    ``_ORDERED_KINKS`` of them). In each order of the kinks and the ends
+    the sign of every ``x - r`` is fixed on each piece of the range
+    between them, so the integral is a polynomial: a case of its own
+    (non-strict inequalities, the value being continuous; the absolute
+    value of a factor free of ``x`` is resolved by the order where it can
+    be). The orders which the assumptions refute are left out (the bug:
+    ``Abs((t1 - t2)*(t1 - t3)*(t2 - t3))`` over ``(0, 1)`` was left
+    unevaluated, and so the iterated integral over the unit cube, ``1/30``,
+    Selberg's integral at ``beta = 0``, sympy/sympy#6416)."""
+    if not (a.is_number and b.is_number and a.is_finite is True and b.is_finite is True
+            and _is(lt(a, b))) or not f.has(Abs, Piecewise):
+        return None
+    points: list[Expr] = []
+
+    def zero_of(linear: Expr) -> Optional[Expr]:
+        try:
+            line = Poly(linear, x)
+        except (BasePolynomialError, ValueError, TypeError):
+            return None
+        if line.degree() != 1:
+            return None
+        slope, offset = line.all_coeffs()
+        if not slope.is_number or slope.is_extended_real is not True:
+            return None
+        return -offset / slope
+
+    # the kinks: the zeros of the factors of the absolute values and of the
+    # relations of the conditions (not inside an unevaluated integral, the
+    # branch of an earlier integration which holds for no real value)
+    for node in _outside_integrals(f):
+        if isinstance(node, Abs) and node.has(x):
+            argument = as_expr(node.args[0])
+            if argument.is_polynomial(x) is not True:
+                return None
+            try:
+                _, factors = factor_list(argument, x)
+            except (BasePolynomialError, ValueError, TypeError):
+                return None
+            for linear, _ in factors:
+                if linear.has(x):
+                    zero = zero_of(linear)
+                    if zero is None:
+                        return None
+                    points.append(zero)
+        elif isinstance(node, Relational) and node.has(x):
+            zero = zero_of(node.lhs - node.rhs)
+            if zero is None:
+                return None
+            points.append(zero)
+        elif isinstance(node, (Application, Pow)) and node.has(x) and not isinstance(node, (Abs, Piecewise)) \
+                and not (isinstance(node, Pow) and isinstance(node.exp, Integer) and node.exp >= 0):
+            return None
+    kinks = [p for p in dict.fromkeys(points) if p.free_symbols]
+    if len(kinks) > _ORDERED_KINKS or any(p.is_extended_real is False for p in kinks):
+        return None
+    fixed = sorted((p for p in dict.fromkeys(points) if not p.free_symbols and _is(lt(a, p)) and _is(lt(p, b))),
+                   key=lambda p: float(to_float(p)))
+    facts = _items(assumptions)
+    pairs: list[tuple[Expr, Boolean]] = []
+    for order in itertools.permutations(kinks):
+        for below in range(len(order) + 1):
+            for above in range(len(order) - below + 1):
+                relations: list[Boolean] = [le(p, q) for p, q in zip(order[:-1], order[1:])]
+                relations += [le(order[below - 1], a)] if below else []
+                relations += [ge(order[below], a)] if below < len(order) else []
+                relations += [ge(order[len(order) - above], b)] if above else []
+                relations += [le(order[len(order) - above - 1], b)] if len(order) - above > 0 else []
+                inside = list(order[below:len(order) - above])
+                # the numbers inside the range among the kinks inside: each
+                # between two of them, a case of its own
+                arrangements: list[tuple[list[Expr], list[Boolean]]] = [([], [])]
+                for p in fixed:
+                    grown: list[tuple[list[Expr], list[Boolean]]] = []
+                    for placed, extra in arrangements:
+                        for slot in range(len(inside) + 1):
+                            more = [ge(p, inside[slot - 1])] if slot else []
+                            more += [le(p, inside[slot])] if slot < len(inside) else []
+                            grown.append((placed + [p], extra + more + [Eq(Integer(slot), Integer(slot))]))
+                    arrangements = grown
+                for placed, extra in arrangements:
+                    condition = and_(*relations, *[e for e in extra if not isinstance(e, Eq)])
+                    if condition is false or attempt(lambda: satisfiable(and_(condition, *facts)), 2.0,
+                                                     native=True) is False:
+                        continue
+                    # (decided inside the case, where the inequalities
+                    # are strict: the value is continuous up to its walls)
+                    strict = [lt(r.lhs, r.rhs) if isinstance(r, Le) else gt(r.lhs, r.rhs) if isinstance(r, Ge) else r
+                              for r in _conjuncts(condition)]
+                    if attempt(lambda: satisfiable(and_(*strict, *facts)), 2.0, native=True) is False:
+                        continue
+                    known = facts + strict
+                    ends = sorted(set([a, b, *inside, *placed]), key=lambda p: _rank(p, a, inside, placed, known))
+                    if ends[0] != a or ends[-1] != b:
+                        return None
+                    total: Expr = S.Zero
+                    for left, right in zip(ends[:-1], ends[1:]):
+                        piece = _on_piece(f, x, left, right, known + [ge(left, a), le(right, b)])
+                        if piece is None:
+                            return None
+                        coefficients = Poly(expand(piece), x).all_coeffs()
+                        degree = len(coefficients) - 1
+                        primitive = add(*[c * x**(degree - i + 1) / (degree - i + 1)
+                                          for i, c in enumerate(coefficients)])
+                        total = total + _subs(primitive, x, right) - _subs(primitive, x, left)
+                    pairs.append((factor(expand(total)), condition))
+    if not pairs:
+        return None
+    merged: dict[Expr, Boolean] = {}
+    for value, condition in pairs:
+        merged[value] = or_(merged[value], condition) if value in merged else condition
+    real = all(p.is_extended_real is True or ask(element(p, Reals), assumptions) is True
+               for p in f.free_symbols - {x})
+    if not real:
+        # (the orders hold for real parameters only: the unevaluated
+        # integral for the others)
+        return ConditionalValue(Piecewise(*merged.items()), or_(*merged.values()))
+    if len(merged) == 1:
+        return ConditionalValue(next(iter(merged)))
+    # (the orders cover every real value of the parameters: the last case
+    # is the rest)
+    cases = list(merged.items())
+    return ConditionalValue(Piecewise(*cases[:-1], (cases[-1][0], true)))
+
+
+def _decided(condition: Boolean, known: Sequence[Boolean]) -> Optional[bool]:
+    """Whether ``condition`` holds under ``known``, relation by relation
+    (``ask`` leaves a conjunction undecided whose one relation is
+    false)."""
+    if condition is true:
+        return True
+    if condition is false:
+        return False
+    rule: dict[Basic, Basic] = {}
+    for relation in condition.atoms(Relational):
+        holds = ask(to_boolean(relation), list(known))
+        if holds is not None:
+            rule[relation] = true if holds else false
+    decided = condition._xreplace_evaluated(rule) if rule else condition
+    if decided is true:
+        return True
+    if decided is false:
+        return False
+    return ask(to_boolean(decided), list(known))
+
+
+def _outside_integrals(e: Basic) -> Iterator[Basic]:
+    """The nodes of ``e``, parents first, without those inside an
+    unevaluated ``Integral``."""
+    if isinstance(e, Integral):
+        return
+    yield e
+    for argument in e.args:
+        yield from _outside_integrals(argument)
+
+
+def _rank(p: Expr, a: Expr, inside: Sequence[Expr], placed: Sequence[Expr], known: Sequence[Boolean]) -> int:
+    """The number of the points ``a``, ``inside`` and ``placed`` below
+    ``p`` under the relations ``known`` (the order of a case of
+    :func:`_absolute_value_orders`)."""
+    return sum(1 for q in [a, *inside, *placed] if q != p and ask(q <= p, list(known)) is True)
+
+
+def _on_piece(f: Expr, x: Symbol, left: Expr, right: Expr, known: Sequence[Boolean]) -> Optional[Expr]:
+    """``f`` on the piece ``(left, right)`` of the range: each absolute
+    value with its sign there and each ``Piecewise`` by the branch which
+    holds there, decided by the relations ``known`` (``x`` taken strictly
+    between the ends); ``None`` when one is not decided."""
+    middle = _fresh('m', real=True)
+    inner = list(known) + [gt(middle, left), lt(middle, right)]
+    # (the bounds of the ends carried to the point, which ask does not
+    # chain: s <= left gives s < middle, right <= s gives middle < s)
+    for fact in known:
+        if isinstance(fact, (Le, Lt)):
+            small, big = fact.lhs, fact.rhs
+        elif isinstance(fact, (Ge, Gt)):
+            small, big = fact.rhs, fact.lhs
+        else:
+            continue
+        if big == left and small != right:
+            inner.append(lt(small, middle))
+        if small == right and big != left:
+            inner.append(lt(middle, big))
+    g = _subs(f, x, middle)
+    for _ in range(_MAX_DEPTH * 4):
+        innermost = [node for node in _outside_integrals(g) if isinstance(node, (Abs, Piecewise))
+                     and not any(isinstance(n, (Abs, Piecewise)) for n in _outside_integrals(node) if n is not node)]
+        if not innermost:
+            return None if g.has(Integral) else _subs(g, middle, x)
+        rule: dict[Basic, Basic] = {}
+        for node in innermost:
+            if isinstance(node, Abs):
+                argument = as_expr(node.args[0])
+                if ask(argument >= 0, inner) is True:
+                    rule[node] = argument
+                elif ask(argument <= 0, inner) is True:
+                    rule[node] = -argument
+                elif argument.has(middle):
+                    return None
+            else:
+                chosen: Optional[Expr] = None
+                for pair in node.args:
+                    if not isinstance(pair, ExprCondPair):
+                        return None
+                    holds = _decided(pair.cond, inner)
+                    if holds is None:
+                        return None
+                    if holds is True:
+                        chosen = pair.expr
+                        break
+                if chosen is None:
+                    return None
+                rule[node] = chosen
+        if not rule:
+            # absolute values of the parameters alone, kept
+            return _subs(g, middle, x) if not any(isinstance(n, Piecewise) for n in preorder_traversal(g)) \
+                else None
+        g = as_expr(g._xreplace_evaluated(rule))
+    return None
+
+
+def _frequencies(numerator: Expr, x: Symbol) -> Optional[list[tuple[Expr, Expr]]]:
+    """``numerator``, a polynomial in sines, cosines and exponentials of
+    real multiples of ``I*x``, as the terms ``(k, w)`` of ``k*exp(I*w*x)``
+    (``k`` free of ``x``, ``w`` a real number); ``None`` for anything
+    else."""
+    expanded = expand(as_expr(numerator.rewrite(Exp)))
+    terms: dict[Expr, Expr] = {}
+    for term in Add.make_args(expanded):
+        coefficient, dependent = term.as_independent(x, as_Add=False)
+        if dependent == 1:
+            w: Expr = S.Zero
+        else:
+            argument: Expr = S.Zero
+            for piece in Mul.make_args(dependent):
+                if isinstance(piece, Exp):
+                    argument = argument + as_expr(piece.args[0])
+                elif isinstance(piece, Pow) and isinstance(piece.base, Exp) and isinstance(piece.exp, Integer):
+                    argument = argument + piece.exp * as_expr(piece.base.args[0])
+                else:
+                    return None
+            w = expand(argument / (I * x))
+            if w.has(x) or not w.is_number or w.is_extended_real is not True:
+                return None
+        terms[w] = terms.get(w, S.Zero) + coefficient
+    return [(k, w) for w, k in terms.items() if k != 0]
+
+
+def _linear_denominator_cases(f: Expr, x: Symbol, a: Expr, b: Expr,
+                              assumptions: Assumptions) -> Optional[ConditionalValue]:
+    """``N(x)/(alpha + beta*x)`` over a finite range ``(p, q)`` with
+    numerical ends, ``N`` a combination of sines, cosines and
+    exponentials of real multiples of ``I*x`` free of the parameters,
+    ``alpha`` and ``beta`` with parameters: with ``c = alpha/beta`` and
+    ``u = x + c``, each term ``exp(I*w*x)/(beta*u)`` integrates to
+    ``exp(-I*w*c)*(Ci(|w|*u) + I*sign(w)*Si(|w|*u))/beta`` (``log(u)``
+    for ``w = 0``), whose path ``(p + c, q + c)`` is horizontal and meets
+    the cut of the logarithm only when ``c`` is real, where it lies on it
+    (a constant ``I*pi``, which cancels) unless ``-c`` falls in ``[p,
+    q]``. There the integral diverges, except at the zeros ``x0`` of
+    ``N`` in the range, removable singularities, which are cases of their
+    own, ``Eq(alpha + beta*x0, 0)``; ``beta = 0`` is a case too. The
+    bug: ``(exp(I*x) + exp(-I*x) + 1)/(a + b*x)`` over ``(0, 2*pi)`` was
+    left unevaluated (sympy/sympy#30448; SymPy's value was 0 at ``a = 1,
+    b = 0``, where the integral is ``2*pi``)."""
+    if not (a.is_number and b.is_number and a.is_finite is True and b.is_finite is True
+            and a.is_extended_real is True and b.is_extended_real is True) or not (f.free_symbols - {x}):
+        return None
+    linear = [factor for factor in Mul.make_args(f) if isinstance(factor, Pow) and factor.exp == -1
+              and factor.base.has(x) and factor.base.is_polynomial(x) is True]
+    if len(linear) != 1:
+        return None
+    denominator = linear[0].base
+    numerator = mul(*[factor for factor in Mul.make_args(f) if factor is not linear[0]])
+    if numerator.free_symbols - {x} or not numerator.has(x):
+        return None
+    try:
+        line = Poly(denominator, x)
+    except (BasePolynomialError, ValueError, TypeError):
+        return None
+    if line.degree() != 1:
+        return None
+    beta, alpha = line.all_coeffs()
+    terms = _frequencies(numerator, x)
+    if terms is None or all(w == 0 for _, w in terms):
+        return None
+    from sympy_extras.functions.elementary.complexes import re
+    from sympy_extras.functions.special.error_functions import Ci, Si
+    ordered = a.is_number and _is(lt(a, b))
+    lower, upper = (a, b) if ordered else (b, a)
+    c = alpha / beta
+    value: Expr = S.Zero
+    for k, w in terms:
+        if w == 0:
+            value = value + k * (log(upper + c) - log(lower + c))
+            continue
+        sign_ = 1 if w.is_positive is True else -1
+        size = abs_(w)
+        value = value + k * exp(-I * w * c) * (Ci(size * (upper + c)) - Ci(size * (lower + c))
+                                               + sign_ * I * (Si(size * (upper + c)) - Si(size * (lower + c))))
+    value = value / beta
+    if not ordered:
+        value = -value
+    real_c = and_(eq(im(c), 0), ge(re(c), -upper), le(re(c), -lower))
+    generic = and_(ne(beta, 0), not_(real_c))
+    pairs: list[tuple[Expr, Boolean]] = []
+    if beta.free_symbols:
+        at_zero = attempt(lambda: definite_integral(numerator, (x, a, b)), settings.timeout, native=True)
+        if at_zero is None or is_unevaluated(at_zero):
+            return None
+        pairs.append((at_zero / alpha, eq(beta, 0)))
+    # (in sines and cosines: the solver found no real zero of exp(I*x) + 1 +
+    # exp(-I*x))
+    trigonometric = add(*[k * (cos(w * x) + I * sin(w * x)) for k, w in terms])
+    zeros = attempt(lambda: solve(trigonometric, x, [x >= lower, x <= upper], domain=Reals), settings.timeout,
+                    native=True)
+    if not isinstance(zeros, (FiniteSet, EmptySetClass)):
+        return None
+    for x0 in (zeros.args if isinstance(zeros, FiniteSet) else ()):
+        # a removable singularity at x0, c = -x0: the logarithms of the
+        # terms cancel, N(x0) being 0, and Ci(z) - log(z) is
+        # EulerGamma + log|w| - Cin(z), Cin entire and even
+        point = as_expr(x0)
+        removed: Expr = S.Zero
+        for k, w in terms:
+            if w == 0:
+                continue
+            size = abs_(w)
+            sign_ = 1 if w.is_positive is True else -1
+
+            def regular(u: Expr) -> Expr:
+                if u == 0:
+                    return EulerGamma + log(size)
+                return Ci(size * abs_(u)) - log(abs_(u)) + sign_ * I * Si(size * u)
+            removed = removed + k * exp(I * w * point) * (regular(upper - point) - regular(lower - point))
+        removed = removed / beta if ordered else -removed / beta
+        if settings.numerical_checks and isinstance(alpha, Symbol):
+            at_point = {alpha: -beta * point}
+            if verify_numerically(_xr(removed, at_point), _xr(f, at_point), x, a, b, assumptions,
+                                  inside=[point]) is False:
+                return None
+        pairs.append((removed, and_(ne(beta, 0), eq(alpha + beta * point, 0))))
+    if settings.numerical_checks and verify_numerically(value, f, x, a, b, _with(assumptions, [generic])) is False:
+        return None
+    pairs.append((value, generic))
+    return ConditionalValue(Piecewise(*pairs), or_(*[condition for _, condition in pairs]))
 
 
 def _cosine_cases(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions) -> Optional[ConditionalValue]:
@@ -4944,7 +5439,136 @@ def _nested_complex_powers(f: Expr) -> bool:
         base, exponent = node.base, node.exp
         if exponent.is_extended_real is False and isinstance(base, Pow) and base.exp.is_extended_real is False:
             return True
-    return False
+        if exponent.is_integer is not True and _wrapping(base):
+            return True
+    return any(_wrapping(as_expr(node.args[0])) for node in f.atoms(Log))
+
+
+def _wrapped_exponent(base: Expr) -> Expr:
+    """The ``w`` of a wrapping base (:func:`_wrapping`) written as
+    ``exp(w)``: the argument of an exponential, ``c*log(z)`` for
+    ``z**c``."""
+    if isinstance(base, Exp):
+        return as_expr(base.args[0])
+    assert isinstance(base, Pow)
+    return base.exp * log(base.base)
+
+
+def _unwrapped(f: Expr, x: Symbol, sample: Expr) -> Optional[Expr]:
+    """``f`` with each logarithm ``log(exp(w))`` and each power
+    ``exp(w)**d`` of a wrapping base (:func:`_wrapping`) written as
+    ``w + 2*pi*I*k`` and ``exp(d*(w + 2*pi*I*k))``, the integer ``k`` read
+    numerically at ``x = sample``: the form of ``f`` on a piece of the
+    real line between two crossings of the cut, where ``k`` is constant
+    (``None`` when a ``k`` cannot be read)."""
+    rule: dict[Basic, Basic] = {}
+    for node in preorder_traversal(f):
+        if isinstance(node, Pow) and node.exp.is_integer is not True and _wrapping(node.base):
+            base = node.base
+        elif isinstance(node, Log) and _wrapping(as_expr(node.args[0])):
+            base = as_expr(node.args[0])
+        else:
+            continue
+        w = _wrapped_exponent(base)
+        jump = reliable_value(log(base) - w, 30, {x: sample})
+        number = None if jump is None else numeric_value(jump, 30)
+        if number is None:
+            return None
+        turns = complex(number).imag / (2 * math.pi)
+        k = round(turns)
+        if abs(turns - k) > 1e-8 or abs(complex(number).real) > 1e-8:
+            return None
+        branch = w + 2 * pi * I * k
+        rule[node] = branch if isinstance(node, Log) else exp(node.exp * branch)
+    if not rule:
+        return None
+    return as_expr(f.xreplace(rule))
+
+
+def _branchwise(integrator: _Integrator, f: Expr, x: Symbol, a: Expr, b: Expr) -> Optional[ConditionalValue]:
+    """The integral of an integrand with powers or logarithms of wrapping
+    bases (:func:`_wrapping`), which jump where the base crosses the cut
+    of the principal branch: over a finite range with numerical ends,
+    piece by piece between the crossings, each piece in the form
+    :func:`_unwrapped` gives it there (``log(exp(I*x))**2`` over ``(0,
+    4*pi)``); over ``(0, 1)`` and ``(1, oo)``, where ``x = exp(-t)`` and
+    ``x = exp(t)`` make the integrand a periodic function of ``t`` times
+    an exponential ``exp(c*t)``, by the sum of the geometric series of the
+    periods, ``Integral(h*exp(c*t), (t, 0, T))/(1 - exp(c*T))`` (the
+    integrals of ``(z**(I/2))**I`` and ``log(z**I)**2`` over ``(0, 1)``,
+    left unevaluated, whose integrands jump at every ``exp(-2*pi*k)``)."""
+    if f.free_symbols - {x}:
+        return None
+    jumps: Optional[list[Expr]] = None
+    if a.is_number and b.is_number and a.is_finite is True and b.is_finite is True:
+        from .antiderivative import discontinuities
+        lower, upper = (a, b) if integrator.ask(a < b) is True else (b, a)
+        if integrator.ask(a < b) is not True and integrator.ask(b < a) is not True:
+            return None
+        # (None for infinitely many crossings, those of (z**(I/2))**I at
+        # exp(-2*pi*k) in (0, 1))
+        jumps = attempt(lambda: discontinuities(f, x, lower, upper, integrator.assumptions), settings.timeout,
+                        native=True)
+    if jumps is not None:
+        ends = [lower, *jumps, upper]
+        total: Expr = S.Zero
+        for p, q in zip(ends[:-1], ends[1:]):
+            piece = _unwrapped(f, x, (p + q) / 2)
+            if piece is None:
+                return None
+            found = integrator.integrate(piece, x, p, q, 1)
+            if found is None or found.condition is not true or found.value.has(oo, -oo, zoo, nan):
+                return None
+            total = total + found.value
+        if lower != a:
+            total = -total
+        if settings.numerical_checks and verify_numerically(total, f, x, a, b, integrator.assumptions,
+                                                            inside=jumps) is False:
+            return None
+        return ConditionalValue(total)
+    t = _fresh('t', positive=True)
+    if a == 0 and b == 1:
+        g = _subs(f, x, exp(-t)) * exp(-t)
+    elif a == 1 and b == oo:
+        g = _subs(f, x, exp(t)) * exp(t)
+    else:
+        return None
+    from sympy_extras.calculus.util import periodicity
+    c: Expr = S.Zero
+    periodic: list[Expr] = []
+    for part in Mul.make_args(g):
+        if isinstance(part, Exp) and not _wrapping(part) and part.args[0].is_polynomial(t) is True \
+                and Poly(as_expr(part.args[0]), t).degree() <= 1:
+            c = c + diff(as_expr(part.args[0]), t)
+        else:
+            periodic.append(part)
+    if c.is_extended_real is not True or integrator.ask(c < 0) is not True:
+        return None
+    h = mul(*periodic)
+    period = attempt(lambda: periodicity(h, t), settings.timeout, native=True)
+    if period is None or not isinstance(period, Expr) or not period.is_number or period.is_positive is not True:
+        return None
+    one_period = _branchwise(integrator, h * exp(c * t), t, S.Zero, period)
+    if one_period is None:
+        return None
+    total = one_period.value / (1 - exp(c * period))
+    if settings.numerical_checks and verify_numerically(total, f, x, a, b, integrator.assumptions) is False:
+        return None
+    return ConditionalValue(total)
+
+
+def _wrapping(base: Expr) -> bool:
+    """Whether ``base``, a base of a power or the argument of a
+    logarithm, is an exponential whose argument is not real for real
+    variables, or a power with a non-real exponent: its argument may leave
+    ``(-pi, pi]``, where the principal branch of the outer function jumps
+    (the symbols taken real), so that ``exp(I*x)**I`` is not ``exp(-x)`` (the bug: the integral of
+    ``exp(I*x)**I`` over ``(0, 4*pi)`` was ``1 - exp(-4*pi)``)."""
+    if isinstance(base, Exp):
+        argument = as_expr(base.args[0])
+        real = {s: Dummy(s.name, real=True) for s in argument.free_symbols if isinstance(s, Symbol)}
+        return bool(real) and as_expr(argument.xreplace(_rule(real))).is_extended_real is not True
+    return isinstance(base, Pow) and base.exp.is_extended_real is False and bool(base.base.free_symbols)
 
 
 def _real_bounds(a: Expr, b: Expr) -> bool:
@@ -5413,14 +6037,20 @@ def _oscillatory_quadrature(f: Expr, x: Symbol, lo: mpmath.mpf, hi: mpmath.mpf) 
     if hi != mpmath.mpf('inf'):
         return None
     frequencies: list[Rational] = []
+    powers: set[Expr] = set()
     for node in f.atoms(Sin, Cos):
         argument = node.args[0]
         if not isinstance(argument, Expr):
             return None
         found = monomial(argument, x)
-        if found is None or found[1] != 1 or not isinstance(found[0], Rational):
+        if found is None or not isinstance(found[0], Rational):
             return None
+        if found[1] != 1:
+            powers.add(found[1])
+            continue
         frequencies.append(found[0])
+    if powers:
+        return _chirp_quadrature(f, x, lo)
     if not frequencies:
         return None
     numerator, denominator = 0, 1
@@ -5446,6 +6076,56 @@ def _oscillatory_quadrature(f: Expr, x: Symbol, lo: mpmath.mpf, hi: mpmath.mpf) 
     if abs(first - second) > 1e-8 * (1 + abs(first)):
         return _split_oscillatory_quadrature(f, x, lo, period)
     return first
+
+
+def _chirp_quadrature(f: Expr, x: Symbol, lo: mpmath.mpf) -> Optional[complex]:
+    """``Integral(f, (x, lo, oo))`` for a sum of terms oscillating as
+    ``cos(k*x**n)``, ``n`` positive and not 1: the head ``(lo, c)`` by
+    :func:`_quadrature`, the tail from ``c > 0`` term by term, each in
+    ``u = x**n``, where it oscillates with a fixed period
+    (:func:`_oscillatory_quadrature`, which checks that the term decays);
+    trusted when two choices of ``c`` agree (the bug: ``(cos(x**2) -
+    cos(x))/x**2`` over ``(0, oo)``, whose plain rules disagree, checked
+    nothing, sympy/sympy#22487)."""
+    if not mpmath.isfinite(lo):
+        return None
+    terms = Add.make_args(expand(f))
+    start = max(int(mpmath.floor(lo)), 0)
+    u = _fresh('u', positive=True)
+    values: list[complex] = []
+    for c in (start + 1, start + 2):
+        head = _quadrature(f, x, number_from_fraction(Fraction(str(lo))) if lo != int(lo) else Integer(int(lo)),
+                           Integer(c))
+        if head is None:
+            return None
+        total = head
+        for term in terms:
+            found_powers: set[Expr] = set()
+            for node in term.atoms(Sin, Cos):
+                argument = node.args[0]
+                found = monomial(as_expr(argument), x) if isinstance(argument, Expr) else None
+                if found is None:
+                    return None
+                found_powers.add(found[1])
+            if len(found_powers) > 1:
+                return None
+            if not found_powers:
+                tail = _quadrature(term, x, Integer(c), oo)
+            else:
+                n = found_powers.pop()
+                if not (isinstance(n, Rational) and n.is_positive is True):
+                    return None
+                # x = u**(1/n), dx = u**(1/n - 1)/n du
+                moved = _subs(term, x, u**(1 / n)) * u**(1 / n - 1) / n
+                tail = _oscillatory_quadrature(moved, u, mpmath.mpf(c)**(mpmath.mpf(int(n.p)) / int(n.q)),
+                                               mpmath.inf)
+            if tail is None:
+                return None
+            total += tail
+        values.append(total)
+    if abs(values[0] - values[1]) > 1e-8 * (1 + abs(values[0])):
+        return None
+    return values[0]
 
 
 def _envelope(g: _Numeric, start: mpmath.mpf, period: mpmath.mpf) -> mpmath.mpf:
@@ -5950,6 +6630,17 @@ class _Integrator:
             return ConditionalValue(f * (b - a))
         f = piecewise_fold(f) if f.has(Piecewise) else f
         if f.has(DiracDelta):
+            if isinstance(f, Add):
+                # term by term: deltaintegrate takes one delta function
+                # (sympy/sympy#31320: the written-out Sum(DiracDelta(x -
+                # y), (y, 1, 3)))
+                total: Optional[ConditionalValue] = None
+                for term in f.args:
+                    found = self.integrate(as_expr(term), x, a, b, depth + 1, fallback, mapped)
+                    if found is None:
+                        return None
+                    total = found if total is None else total.add(found)
+                return None if total is None else self._finish(total)
             return self._last(f, x, a, b)
         f = _combined_exponentials(f, x)
         f = _sums_to_products(f, x)
@@ -6009,6 +6700,9 @@ class _Integrator:
             if found is not None:
                 return found
         if not mapped and _has_trigonometric(f) and not _whole_periods(a, b):
+            found = self._whole_shorter_periods(f, x, a, b, depth)
+            if found is not None:
+                return found
             # a rational function of sin and cos with a parameter over a
             # part of a period: the cases of the parameter in real forms,
             # before the range is cut at poles which move with it (the
@@ -6031,6 +6725,13 @@ class _Integrator:
         found = self._exponential_divergence(f, x, a, b)
         if found is not None:
             return found
+        if depth == 0 and not mapped:
+            # (before the range is cut at the removable singularity of
+            # log((1 + cos(x)/2)/(1 - cos(x)/2))/cos(x) at pi/2)
+            budget = None if settings.timeout is None else settings.timeout / 4
+            found = attempt(lambda: self._generalised_constant(f, x, a, b, depth), budget, native=True)
+            if found is not None:
+                return found
         singular, found = self._split_singularities(f, x, a, b, depth)
         if singular and depth == 0 and (self.finite_part or self.principal_value) \
                 and (found is None or found.value.has(oo, -oo, zoo)):
@@ -7972,6 +8673,32 @@ class _Integrator:
             return None
         return self._finish(total)
 
+    def _whole_shorter_periods(self, f: Expr, x: Symbol, a: Expr, b: Expr,
+                               depth: int) -> Optional[ConditionalValue]:
+        """An integrand of period ``T``, ``2*pi/T`` an integer, over a range
+        of whole periods shorter than ``2*pi``: ``(b - a)/(2*pi)`` times the
+        integral over ``(0, 2*pi)``, where the residues apply (the bug:
+        ``1/(1 - p**2*cos(x)**2)`` over ``(0, pi)`` under ``0 < p < 1`` was
+        left unevaluated, ``2*pi/sqrt(1 - p**2)`` over ``(0, 2*pi)``; the
+        derivative in sympy/sympy#30869)."""
+        if not (a.is_number and b.is_number and a.is_finite is True and b.is_finite is True):
+            return None
+        # the periods pi/2 and pi, which the shifted sines and cosines show
+        # at once (periodicity took 4 s on 1/(1 - p**2*cos(x)**2))
+        for period in (pi / 2, pi):
+            count, per_turn = (b - a) / period, 2 * pi / period
+            if not (isinstance(count, Integer) and 0 < int(count) < int(per_turn)):
+                continue
+            if cancel(expand(_subs(f, x, x + period) - f)) != 0:
+                continue
+            break
+        else:
+            return None
+        found = self.integrate(f, x, S.Zero, 2 * pi, depth + 1)
+        if found is None:
+            return None
+        return found.scaled(count / per_turn)
+
     def _regularized_termwise(self, f: Expr, x: Symbol, a: Expr, b: Expr,
                               depth: int) -> Optional[ConditionalValue]:
         """A sum over ``(0, oo)`` whose terms diverge separately, by the
@@ -8283,6 +9010,54 @@ class _Integrator:
                 return self._finish(found)
         return None
 
+    def _generalised_constant(self, f: Expr, x: Symbol, a: Expr, b: Expr,
+                              depth: int) -> Optional[ConditionalValue]:
+        """An integrand without parameters with a logarithm or an inverse
+        tangent of a function with a rational coefficient ``r``: ``r``
+        replaced by a parameter ``p`` between ``0`` and ``r``, the integral
+        by differentiation under the integral sign (:mod:`.parametric`,
+        anchored at ``p = 0``) and read at ``p = r`` (the bug:
+        ``log((1 + cos(x)/2)/(1 - cos(x)/2))/cos(x)`` over ``(0, pi)`` was
+        left unevaluated after 42 s; with ``p`` it is ``2*pi*asin(p)``,
+        ``pi**2/3`` at ``1/2``, sympy/sympy#30869)."""
+        from .parametric import parametric_integral
+        if not self.parametric or f.free_symbols - {x} or not f.has(Log, Atan) \
+                or not (a.is_number and b.is_number):
+            return None
+        coefficients: list[Rational] = []
+        for node in f.atoms(Log, Atan):
+            for inner in preorder_traversal(node):
+                if isinstance(inner, (Mul, Add)):
+                    for argument in inner.args:
+                        if isinstance(argument, Rational) and not isinstance(argument, Integer) \
+                                and abs(argument) not in coefficients:
+                            coefficients.append(Rational(abs(int(argument.p)), int(argument.q)))
+        for r in coefficients[:2]:
+            # (r and -r together: (1 + cos(x)/2)/(1 - cos(x)/2))
+            p = _fresh('p', positive=True)
+            replaced = {r: p, -r: -p}
+            rule: dict[Basic, Basic] = {}
+            for node in preorder_traversal(f):
+                if isinstance(node, (Mul, Add)) and any(argument in replaced for argument in node.args):
+                    arguments = [replaced.get(argument, as_expr(argument)) for argument in node.args]
+                    rule[node] = mul(*arguments) if isinstance(node, Mul) else add(*arguments)
+            g = as_expr(f.xreplace(rule))
+            if not g.has(p):
+                continue
+            bound = le(p, r)
+            found = parametric_integral(g, x, a, b, p, _with(self.assumptions, [bound]), depth + 1,
+                                        DefiniteIntegrator(_with(self.assumptions, [bound])))
+            if found is None:
+                continue
+            condition = to_boolean(found.condition.subs(p, r))
+            value = _subs(found.value, p, r)
+            if condition is not true or value.has(nan, zoo, oo, -oo) or value.free_symbols:
+                continue
+            if settings.numerical_checks and verify_numerically(value, f, x, a, b, self.assumptions) is not True:
+                continue
+            return self._finish(ConditionalValue(value))
+        return None
+
     def _laplace_theorems(self, f: Expr, x: Symbol, a: Expr, b: Expr, depth: int) -> Optional[ConditionalValue]:
         """``exp(-s*x)*g(x)`` over ``(0, oo)`` by the theorems on Meijer
         G-functions (the first route of :meth:`_last`), under a sixteenth
@@ -8307,6 +9082,13 @@ class _Integrator:
             [self._meijer_value, self._endpoint_value] if endpoints else [self._meijer_value]
         if not infinite:
             routes.reverse()
+        # the jumps of an integrand on the cut of a branch, nodes of the
+        # quadrature which checks the values (exp(I*x)**I at x = pi)
+        jumps: list[Expr] = []
+        if settings.numerical_checks and _nested_complex_powers(f):
+            from .antiderivative import discontinuities
+            located = attempt(lambda: discontinuities(f, x, a, b, self.assumptions) or [], budget, native=True)
+            jumps = located or []
         for route in routes:
             try:
                 value = attempt(lambda: route(f, x, a, b), budget, native=True)
@@ -8325,8 +9107,8 @@ class _Integrator:
                 # G-function at a sample of the parameter took 150 s for
                 # log(a*t**2 + 1)/(t + 1)**2 over (0, oo), five times the
                 # time limit)
-                if attempt(lambda: verify_numerically(value_found, f, x, a, b, self.assumptions), budget,
-                           native=True) is not True:
+                if attempt(lambda: verify_numerically(value_found, f, x, a, b, self.assumptions, inside=jumps),
+                           budget, native=True) is not True:
                     # an answer which the quadrature cannot confirm is not
                     # kept: the branch cuts of the antiderivatives and the
                     # conditions of the theorems make such answers wrong
@@ -8335,8 +9117,8 @@ class _Integrator:
                     continue
             tidied = tidy(found.value, self.assumptions)
             if tidied != found.value and settings.numerical_checks and not f.has(DiracDelta) \
-                    and attempt(lambda: verify_numerically(tidied, f, x, a, b, self.assumptions), budget,
-                                native=True) is False:
+                    and attempt(lambda: verify_numerically(tidied, f, x, a, b, self.assumptions, inside=jumps),
+                                budget, native=True) is False:
                 # the simplification is checked too: it turned the
                 # log(-exp_polar(I*pi)) of an answer for u**3*exp(-u)*log(u)
                 # over (1, oo) into 2*I*pi

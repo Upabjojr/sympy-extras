@@ -96,6 +96,31 @@ remove public functions. Breaking changes are listed here when they happen.
   once and returns a symmetric matrix: about half the time on large
   expressions (sympy/sympy#30186).
 
+### Fixed (open bugs, group B)
+
+- Definite integrals that stayed unevaluated now have values:
+  `1/(x*sqrt(1 - log(x)**2))` over `(1, E)` (sympy/sympy#31029),
+  `log((1 + cos(x)/2)/(1 - cos(x)/2))/cos(x)` over `(0, pi)` (#30869),
+  `(exp(I*x) + exp(-I*x) + 1)/(a + b*x)` over `(0, 2*pi)` with cases (#30448),
+  a finite `Sum` of delta functions (#31320), `(cos(x**2) - cos(x))/x**2` over
+  the real line (#22487), the beta = 0 Selberg integral of
+  `Abs((t1 - t2)*(t1 - t3)*(t2 - t3))` (#6416), `(z**(I/2))**I` and
+  `log(z**I)**2` over `(0, 1)`.
+- `exp(I*t)**I` over `(0, 4*pi)` gave `1 - exp(-4*pi)`: the jumps at the branch
+  cut are taken into account, `4*sinh(pi)`.
+- The value for `0 < t2, t3 < 1` of `Abs((t1 - t2)*(t1 - t3)*(t2 - t3))` over
+  `t1` in `(0, 1)` ignored the order of `t2` and `t3`; the numerical check
+  passed it because it sampled `t2 = t3`. Parameters are now sampled at
+  distinct values first.
+- New `set_integral` integrates over a union of intervals and points
+  (#9189).
+- The integral with decimals of #14637 takes 3 s instead of 80 s.
+- `manualintegrate` does the binomial differentials
+  `x**m*(a + b*x**n)**p` with `(m + 1)/n` an integer (#30441), roots of
+  linear fractions `((a*x + b)/(c*x + d))**(p/q)` (#30438) and
+  `1/(a + b*x + c*x**2)**n`, with cases for the parameter values where the
+  generic formula divides by zero.
+
 ### Fixed (bugs of the Python code noted by the Rust port)
 
 - `limit_seq(fibonacci(n + 1)/fibonacci(n), n)` gave accumulation bounds whose
