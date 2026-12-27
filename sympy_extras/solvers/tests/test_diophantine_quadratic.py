@@ -29,8 +29,15 @@ Polynomial = Callable[..., int]
 
 
 def integer(e: Expr) -> int:
-    """The integer value of ``e``: the negative powers of the quadratic
-    units of the Pell families are their conjugates over their norms."""
+    """The integer value of ``e``, a Pell family at an integer."""
+    v = _integral(e)
+    assert isinstance(v, Integer), e
+    return v.p
+
+
+def _integral(e: Expr) -> Expr:
+    """``e`` expanded, the negative powers of the quadratic units of the
+    Pell families written as their conjugates over their norms."""
     v = expand(e)
     replacements: dict[Basic, Basic] = {}
     for p in v.atoms(Pow):
@@ -42,8 +49,7 @@ def integer(e: Expr) -> int:
             replacements[p] = (conjugate/norm)**(-p.exp.p)
     if replacements:
         v = expand(to_expr(v.subs(replacements)))
-    assert isinstance(v, Integer), e
-    return v.p
+    return v
 
 
 def _polynomial(v: Expr, params: list[Symbol]) -> Optional[list[tuple[tuple[int, ...], int]]]:
@@ -67,12 +73,13 @@ def instances(solution: Solution, size: int, exponential: int = 4) -> Iterator[t
         for combo in product(range(-size, size + 1), repeat=len(params)):
             yield tuple(sum(c*prod(a**e for a, e in zip(combo, m)) for m, c in p or []) for p in polynomials)
         return
-    # a Pell family (powers of a unit in t) with polynomial parameters besides
-    for combo in product(range(-size, size + 1), repeat=len(params) - 1):
-        others = [s for s in params if s != t]
-        for k in range(-exponential, exponential + 1):
-            values = dict(zip(others + [t], [Integer(c) for c in combo] + [Integer(k)]))
-            yield tuple(integer(to_expr(v.subs(values))) for v in solution)
+    # a Pell family (powers of a unit in t), polynomial in the other parameters
+    others = [s for s in params if s != t]
+    for k in range(-exponential, exponential + 1):
+        at_k = [_polynomial(_integral(to_expr(v.subs({t: Integer(k)}))), others) for v in solution]
+        assert all(q is not None for q in at_k), (solution, k)
+        for combo in product(range(-size, size + 1), repeat=len(others)):
+            yield tuple(sum(c*prod(a**e for a, e in zip(combo, m)) for m, c in q or []) for q in at_k)
 
 
 def check(f: Polynomial, solutions: set[Solution], dimension: int, box: int, size: int, exponential: int = 4) -> None:

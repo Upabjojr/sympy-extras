@@ -715,7 +715,8 @@ sympy_extras/
                              SetOfSets (finite sets of sets; Contains and Set.contains take a set as the element);
                              Naturals, Naturals0, Integers, Rationals, Complexes, ImageSet (fancysets.py); ConditionSet (conditionset.py);
                              PowerSet (powerset.py, Set.powerset) (ported from SymPy)
-    ntheory/                 number theory without SymPy: isprime (BPSW), nextprime/prevprime, factorint (Pollard-Brent)
+    ntheory/                 number theory without SymPy: isprime (BPSW), nextprime/prevprime, factorint (Pollard-Brent);
+                             quadratic_forms.py: binary quadratic forms, class numbers, r2/r3/r4, Hilbert symbols, fast Pell
     polys/
         domains/             the typed coefficient domains of the standalone layer (Domain[T]: ZZ, QQ, GF, AlgebraicField, PolynomialRing, FractionField, SparsePolynomialRing with SymPy's PolyElement gcd, SparseFractionField (SymPy's FracField, to_ring), RationalPolynomialRing, IteratedPolynomialRing for dmp_rr_prs_gcd, ExpressionDomain EX: expressions of the core, PORTED FROM SYMPY); see docs/dense.md
         densebasic.py        dense univariate polynomials over a Domain[T] (list[T], highest degree first)

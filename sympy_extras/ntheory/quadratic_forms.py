@@ -49,6 +49,26 @@ x**2)`` over ``x``; the others by the same recursion. Gauss's formula
 ``r3(n) = 12*(H(4*n) - 2*H(n))`` with the Hurwitz class number
 :func:`hurwitz_class_number` checks them in the tests.
 
+The equation ``x**2 - D*y**2 = N``
+==================================
+
+:func:`pell_fundamental_solutions` returns one solution of each class of
+``x**2 - D*y**2 = N``, ``D > 0`` not a square, by SymPy's algorithm for
+``diop_DN`` (the convergents of ``sqrt(D)`` for ``1 < N**2 < D``,
+Lagrange–Matthews–Mollin otherwise, [Matthews]_), faster for a large
+``D``: the period of the continued fraction of ``sqrt(D)`` is walked once
+with small integers and its states kept; the expansion of ``(z +
+sqrt(D))/|m|`` for each root ``z`` of ``D`` modulo ``m`` stops at its
+first reduced state, which either is in the principal cycle (a solution,
+at a known distance) or is not (none); the convergents are products of
+the matrices ``((a, 1), (1, 0))`` of the partial quotients, multiplied in
+a balanced tree. The expansion uses the floor of ``(P + sqrt(D))/Q``
+where SymPy's ``PQa`` takes that of ``(P + isqrt(D))/Q``, which differs
+for ``Q < 0`` dividing ``P + isqrt(D)``: a fundamental solution may then
+be the negative of SymPy's (``(67, 12)`` for ``D = 31``, ``N = 25``,
+where SymPy gives ``(-67, -12)``). ``diop_DN`` uses this function for
+``D > 10**6`` and keeps SymPy's results below.
+
 Forms over the rationals
 ========================
 
@@ -90,10 +110,19 @@ References
 .. [Buell] D. A. Buell, *Binary Quadratic Forms*, Springer, 1989.
 .. [Serre] J.-P. Serre, *A Course in Arithmetic*, Springer, 1973,
    Chapters III and IV.
+.. [Matthews] K. Matthews, *The Diophantine equation x**2 - D*y**2 = N,
+   D > 0*, Expositiones Math. 18 (2000), 323-331.
 .. [Grosswald] E. Grosswald, *Representations of Integers as Sums of
    Squares*, Springer, 1985 (Jacobi's formulas, Gauss's formula for
    three squares).
 """
+# ---------------------------------------------------------------------
+# PORTED FROM SYMPY: sympy/solvers/diophantine/diophantine.py (SymPy 1.14.0), diop_DN only
+# Copyright (c) 2006-2023 SymPy Development Team. BSD 3-clause license,
+# see sympy_extras/LICENSE-SymPy.
+# Changes: the continued fraction of sqrt(D) walked once with small integers, the
+# convergents by products of matrices (pell_fundamental_solutions); the rest is original.
+# ---------------------------------------------------------------------
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -109,7 +138,8 @@ from .residue_ntheory import sqrt_mod_all
 __all__ = ['Matrix2', 'Vector2', 'BinaryQuadraticForm', 'Representations', 'reduced_forms', 'class_number',
            'hurwitz_class_number', 'fundamental_pell4', 'kronecker_symbol', 'squares_r', 'r2', 'r3', 'r4',
            'hilbert_symbol', 'is_local_square', 'is_locally_isotropic', 'anisotropic_place', 'is_isotropic',
-           'rational_diagonalization', 'form_anisotropic_place', 'represents_rationally']
+           'rational_diagonalization', 'form_anisotropic_place', 'represents_rationally',
+           'pell_fundamental_solutions']
 
 #: the matrix ``((alpha, beta), (gamma, delta))`` as ``(alpha, beta, gamma, delta)``
 Matrix2 = tuple[int, int, int, int]
@@ -1085,3 +1115,158 @@ def represents_rationally(gram: Sequence[Sequence[Fraction]], m: Fraction) -> Op
     if not nonzero:
         return 0
     return anisotropic_place(_integral_diagonal(nonzero + [-m]))
+
+
+# ---------------------------------------------------------------------------
+# x**2 - D*y**2 = N
+
+class _PrincipalCycle:
+    """One period of the continued fraction of ``sqrt(D)``: the states
+    ``(P_k, Q_k)``, ``k = 1, ..., l``, of the complete quotients ``(P_k +
+    sqrt(D))/Q_k`` (``Q_l = 1``), the partial quotients ``a_0, ..., a_l``
+    and the position of each state."""
+
+    def __init__(self, D: int) -> None:
+        s = isqrt(D)
+        quotients = [s]
+        states: list[tuple[int, int]] = []
+        P, Q = s, D - s*s
+        while True:
+            states.append((P, Q))
+            a = (P + s)//Q
+            quotients.append(a)
+            if Q == 1:
+                break
+            P = a*Q - P
+            Q = (D - P*P)//Q
+        self.root: Final[int] = s
+        self.quotients: Final[list[int]] = quotients
+        self.states: Final[list[tuple[int, int]]] = states
+        self.length: Final[int] = len(states)
+        self.position: Final[dict[tuple[int, int], int]] = {state: k + 1 for k, state in enumerate(states)}
+
+    def quotient(self, k: int) -> int:
+        """The partial quotient at the index ``k >= 1`` (periodic)."""
+        return self.quotients[(k - 1) % self.length + 1]
+
+
+@lru_cache(maxsize=8)
+def _principal_cycle(D: int) -> _PrincipalCycle:
+    return _PrincipalCycle(D)
+
+
+def _quotient_matrix(quotients: Sequence[int], lo: int, hi: int) -> Matrix2:
+    """The product of the matrices ``((a, 1), (1, 0))`` of
+    ``quotients[lo:hi]``: ``(A_i, A_(i-1), B_i, B_(i-1))`` for the
+    convergents ``A/B`` of the partial quotients ``a_0, ..., a_i``."""
+    if hi - lo == 0:
+        return IDENTITY
+    if hi - lo == 1:
+        return quotients[lo], 1, 1, 0
+    middle = (lo + hi)//2
+    return _matmul(_quotient_matrix(quotients, lo, middle), _quotient_matrix(quotients, middle, hi))
+
+
+def _square_factor(n: int) -> int:
+    f = 1
+    for p, e in factorint(abs(n)).items():
+        f *= p**(e//2)
+    return f
+
+
+def _first_unit_index(D: int, z: int, m: int, cycle: _PrincipalCycle) -> Optional[tuple[list[int], int]]:
+    """The partial quotients ``a_0, ..., a_(i-1)`` and the first index
+    ``i >= 1`` with ``|Q_i| = 1`` of the continued fraction of ``(z +
+    sqrt(D))/m`` (``m > 0`` dividing ``D - z**2``), or ``None`` when
+    ``|Q_i| = 1`` never occurs. The expansion reaches a reduced state
+    (``0 < P < sqrt(D) < P + Q``, ``Q < P + sqrt(D)``) after finitely many
+    steps and is purely periodic from there; ``|Q_i| = 1`` occurs exactly
+    when that state is in the principal cycle, and then within one period."""
+    s = cycle.root
+    P, Q = z, m
+    quotients: list[int] = []
+    i = 0
+    while True:
+        if i >= 1 and abs(Q) == 1:
+            return quotients, i
+        if Q > 0 and 0 < P <= s and Q > s - P and Q <= s + P:
+            j = cycle.position.get((P, Q))
+            if j is None:
+                return None
+            steps = cycle.length - j if j < cycle.length else cycle.length
+            quotients.extend(cycle.quotient(j + t) for t in range(steps))
+            return quotients, i + steps
+        # the floor of (P + sqrt(D))/Q; sqrt(D) is irrational
+        a = (P + s)//Q if Q > 0 else -((P + s)//(-Q)) - 1
+        quotients.append(a)
+        P = a*Q - P
+        Q = (D - P*P)//Q
+        i += 1
+
+
+# PORTED FROM SYMPY: sympy/solvers/diophantine/diophantine.py:diop_DN (D > 0 not a square, N != 0)
+def pell_fundamental_solutions(D: int, N: int) -> list[tuple[int, int]]:
+    """The fundamental solutions of ``x**2 - D*y**2 = N`` for ``D > 0`` not
+    a square and ``N != 0``, one in each class, in the order of SymPy's
+    ``diop_DN``: every solution is one of them, or its negative, times a
+    power of the least solution of ``x**2 - D*y**2 = 1``. One may be the
+    negative of SymPy's (see the module docstring).
+
+    Examples
+    ========
+
+    >>> from sympy_extras.ntheory.quadratic_forms import pell_fundamental_solutions
+    >>> pell_fundamental_solutions(13, -4), pell_fundamental_solutions(61, 1)
+    ([(3, 1), (393, 109), (36, 10)], [(1766319049, 226153980)])
+    >>> pell_fundamental_solutions(10**10 + 19, -3003)
+    []
+    """
+    if D <= 0 or is_square(D) or N == 0:
+        raise ValueError('D must be positive and not a square, N not 0')
+    cycle = _principal_cycle(D)
+    length = cycle.length
+    if 1 < N*N < D:
+        F = {N//(f*f): f for f in divisors(_square_factor(N))}
+        steps = length if length % 2 == 0 else 2*length
+        # A_k**2 - D*B_k**2 = (-1)**(k + 1)*Q_(k+1)
+        found = [k for k in range(steps) if (-1)**((k + 1) % 2)*cycle.states[k % length][1] in F]
+        solutions: list[tuple[int, int]] = []
+        quotients = [cycle.quotients[0]] + [cycle.quotient(k) for k in range(1, max(found, default=0) + 1)]
+        matrix, done = IDENTITY, 0
+        for k in found:
+            matrix = _matmul(matrix, _quotient_matrix(quotients, done, k + 1))
+            done = k + 1
+            A, B = matrix[0], matrix[2]
+            f = F[A*A - D*B*B]
+            solutions.append((f*A, f*B))
+        return solutions
+    if abs(N) == 1:
+        M = _quotient_matrix(cycle.quotients, 0, length)
+        G, B = M[0], M[2]
+        if length % 2 == 0:
+            return [(G, B)] if N == 1 else []
+        if N == -1:
+            return [(G, B)]
+        return [(G*G + D*B*B, 2*G*B)]
+    result: list[tuple[int, int]] = []
+    for f in divisors(_square_factor(N)):
+        m = N//(f*f)
+        am = abs(m)
+        for root in sqrt_mod_all(D, am):
+            z = root % am
+            z = z if z <= am//2 else z - am
+            hit = _first_unit_index(D, z, am, cycle)
+            if hit is None:
+                continue
+            quotients, i = hit
+            M = _quotient_matrix(quotients, 0, i)
+            A, B = M[0], M[2]
+            G = am*A - z*B
+            if G*G - D*B*B == m:
+                result.append((f*G, f*B))
+            else:
+                minus = pell_fundamental_solutions(D, -1)
+                if minus:
+                    u, v = minus[0]
+                    result.append((f*(G*u + B*D*v), f*(G*v + B*u)))
+    return result

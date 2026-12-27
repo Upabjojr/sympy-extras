@@ -12,8 +12,9 @@ from itertools import product
 from sympy_extras.ntheory.quadratic_forms import (BinaryQuadraticForm, Matrix2, anisotropic_place, class_number,
     form_anisotropic_place, fundamental_pell4, hilbert_symbol, hurwitz_class_number, is_isotropic,
     is_locally_isotropic, kronecker_symbol, r2, r3, r4, rational_diagonalization, reduced_forms,
-    represents_rationally, squares_r)
+    pell_fundamental_solutions, represents_rationally, squares_r)
 from sympy_extras.solvers.conics import cone_point
+from sympy_extras.solvers.diophantine import _diop_DN
 
 
 def _random_sl2(rng: random.Random, steps: int = 6) -> Matrix2:
@@ -292,3 +293,47 @@ def test_rational_forms() -> None:
     assert represents_rationally(identity, Fraction(7)) == 2
     assert represents_rationally(identity, Fraction(7, 4)) == 2
     assert represents_rationally(identity, Fraction(6)) is None
+
+
+def _same_class(a: tuple[int, int], b: tuple[int, int], D: int, N: int) -> bool:
+    """``a`` and ``b`` differ by a unit of norm 1, or its negative."""
+    (x, y), (u, v) = a, b
+    return any((x*s*u - D*y*s*v) % N == 0 and (x*s*v - y*s*u) % N == 0 for s in (1, -1))
+
+
+def test_pell_fundamental_solutions_by_brute_force() -> None:
+    # one solution in each class, and every solution in a box in one of the classes
+    for D in [2, 3, 5, 6, 7, 8, 10, 13, 22, 29, 31, 46, 61, 94, 109, 151]:
+        for N in range(-30, 31):
+            if N == 0:
+                continue
+            solutions = pell_fundamental_solutions(D, N)
+            assert all(x*x - D*y*y == N for x, y in solutions)
+            assert not any(_same_class(solutions[i], solutions[j], D, N)
+                           for i in range(len(solutions)) for j in range(i))
+            for y in range(0, 60):
+                x = math.isqrt(max(N + D*y*y, 0))
+                if x*x == N + D*y*y:
+                    assert all(any(_same_class((X, Y), s, D, N) for s in solutions)
+                               for X in (x, -x) for Y in (y, -y)), (D, N, x, y)
+
+
+def test_pell_fundamental_solutions_for_large_discriminants() -> None:
+    # The period of sqrt(10**10 + 19) is long: SymPy's walk of it for each
+    # root took 9 s for N = 1 and more than a minute for N = -3003.
+    D = 10**10 + 19
+    assert pell_fundamental_solutions(D, -3*7*11*13) == []
+    (x, y), = pell_fundamental_solutions(D, 1)
+    assert x*x - D*y*y == 1 and x.bit_length() > 1000
+    for N in [5*13*17*29*37, -2*3*5*7*11*13*17*19*23, 10**12 + 39]:
+        assert all(u*u - D*v*v == N for u, v in pell_fundamental_solutions(D, N))
+    # (z + sqrt(8))/28 for z = 8 reaches Q = -2 dividing P + 2, where the
+    # floor of (P + sqrt(8))/Q is not that of (P + 2)/Q
+    assert pell_fundamental_solutions(8, -28) == [(-2, 2), (2, 2)]
+
+
+def test_diop_dn_for_large_discriminants() -> None:
+    D = 10**10 + 19
+    assert _diop_DN(D, -3*7*11*13) == []
+    (x, y), = _diop_DN(D, 1)
+    assert x*x - D*y*y == 1 and (x, y) == pell_fundamental_solutions(D, 1)[0]

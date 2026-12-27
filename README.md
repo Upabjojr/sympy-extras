@@ -521,7 +521,13 @@ constant coefficients. `diophantine` (in `solvers/diophantine.py`) is
 SymPy's solver ported onto the core, with every family of solutions of a
 quadratic cone (SymPy's single family misses `(3, 4, 5)` of `x**2 + y**2 =
 z**2`), binary forms of degree 3 and more by `thue`, and the sign symmetries
-of `permute=True` computed from the equation.
+of `permute=True` computed from the equation. Quadratic equations in three
+or more unknowns with linear terms (`solvers/diophantine_quadratic.py`)
+are solved completely, as finite sets or families over congruence classes,
+or proved to have no solution by a local obstruction (which also settles
+`x**3 + y**3 + z**3 = 4`); `ntheory/quadratic_forms.py` has binary
+quadratic forms, class numbers, exact `r2`, `r3`, `r4` and Hilbert
+symbols.
 
 ```python
 >>> from sympy_extras.solvers.rsolve import rsolve
@@ -1472,6 +1478,7 @@ sympy_extras/
         recurr.py            linear recurrences: polynomial, hypergeometric (Petkovšek), d'Alembertian (Abramov–Petkovšek) solutions (native)
         rsolve.py            rsolve: linear, multiplicative and Riccati recurrences; systems of linear recurrences with constant coefficients (native)
         diophantine.py       diophantine: SymPy's solver ported, with complete families for quadratic cones and binary forms by Thue (native)
+        diophantine_quadratic.py  quadratic equations in three or more unknowns: families over congruence classes, ellipsoids, shifted cones; local obstructions (native)
         charpit.py           complete integrals of first order nonlinear PDEs by Charpit's method (native)
         charpit_sympy.py     the SymPy face of charpit
         dae.py               linear differential-algebraic equations, core-nilpotent decomposition (native)
@@ -1486,6 +1493,7 @@ sympy_extras/
         primetest.py         isprime (Baillie–PSW), jacobi_symbol
         generate.py          nextprime, prevprime, primerange
         factor_.py           factorint (trial division, Pollard–Brent rho), perfect_power
+        quadratic_forms.py   binary quadratic forms (reduction, equivalence, class numbers, representations), sums of squares, Hilbert symbols, fast Pell equations (native)
     polys/
         domains/             typed coefficient domains: ZZ, QQ, GF(p), algebraic number fields, polynomial rings (towers for several variables), fraction fields
         densebasic.py        dense polynomials over a typed domain: the representation

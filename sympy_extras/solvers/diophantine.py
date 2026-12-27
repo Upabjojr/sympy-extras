@@ -654,6 +654,10 @@ def _diop_DN(D: int, N: int) -> list[tuple[int, int]]:
                 if ok:
                     sol.append((sq, y))
         return sol
+    # task DA: a large D walks the period of sqrt(D) once (ntheory/quadratic_forms.py)
+    if D > 10**6 and N != 0:
+        from sympy_extras.ntheory.quadratic_forms import pell_fundamental_solutions
+        return pell_fundamental_solutions(D, N)
     if 1 < N**2 < D:
         return _special_diop_DN(D, N)
     if N == 0:
