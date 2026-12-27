@@ -1895,7 +1895,8 @@ from `1/3 + 1/6 = 1/2`. The assumptions `nonnegative`, `positive`,
 with or without `permute`. The families have the parameters `t` (one) or
 `t_0, t_1, ...` (several). A parameter declared `nonnegative` ranges over
 the nonnegative integers only, and one without a sign over all the
-integers. A finite answer is complete and every family gives solutions
+integers. An unknown which the equation leaves free has a parameter `n1,
+n2, ...`: `(-1)**x + y**2 = 1` has the family `(2*n1, 0)`. A finite answer is complete and every family gives solutions
 only. A shape without a complete method, or an equation whose exponents
 no congruence bounds, raises `NotImplementedError` rather than giving a
 partial answer.

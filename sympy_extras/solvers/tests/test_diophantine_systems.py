@@ -434,3 +434,11 @@ def test_products_equal_to_a_constant() -> None:
     _check([x*y*w - 2, x + y + w - 4], [x, y, w], 6, 0)
     # an odd constant against an even content: no solution
     assert diophantine_system([2*x*y - 3], [x, y]) == []
+
+
+def test_equation_true_without_unknowns() -> None:
+    # 0 = 0, left when every unknown is known, was taken for a false equation
+    u = Symbol('u', integer=True)
+    assert [f.values for f in diophantine_system([u - 1, u**2 - 1], [u])] == [(Integer(1),)]
+    assert [f.values for f in diophantine_system([u**2 - 1, u**3 - u], [u])] == [(Integer(-1),), (Integer(1),)]
+    assert diophantine_system([u - 1, u**2 - 2], [u]) == []

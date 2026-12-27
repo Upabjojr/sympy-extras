@@ -188,8 +188,7 @@ STATEMENTS: list[tuple[list[Any], list[Symbol]]] = [
     ([a*x + y], [x, y]),
     ([x > y], [y, x]),
     ([x/2 + y/3 - 1], [x, y]),
-    # (as the Python: the equation 0 = 0 without unknowns is taken for a false one, the answer is [])
-    ([x - 1, x**2 - 1], [x]),
+    ([x - 1, x**2 - 1], [x]), ([x**2 - 1, x**3 - x], [x]),
 ]
 
 
@@ -251,8 +250,9 @@ def test_exponential_equations_agree() -> None:
         (-2)**X - 4, 2**X + 3 - Y**2, X**2 + 7 - 2**Y, 5*Y - 2**X - 3, Y**2 - 2**X, Y**3 - 8**X, Y**3 - 2**X + 1,
         X**2 + 2**Y - Z**2, X**2 + 3*X*Z + 2*Z**2 - 2**Y, (X + Z)**2 - 4**Y, X**2 + Z**2 - 2**Y, X**2 - Z**2 - 6**Y,
         X**2 + Y, 2**(X**2) - Y, (-1)**X + 2**Y - 3,
-        # (as the Python: ValueError, the base is 1 after the split by the parity)
-        (-1)**X + Y**2 - 1]
+        # the base is 1 after the split by the parity; powers of the split unknown
+        (-1)**X + Y**2 - 1, (-1)**X - 1, (-1)**X*Y - 3, (-2)**X - X**2, (-1)**X + 2**Y - Z**2 - 1,
+        (-1)**X*Z**2 + 2**Y - Z**2, (-1)**X + Y**2 - Z**2 - 4]
     for e in equations:
         unknowns = sorted(e.free_symbols, key=str)
         assert _has_exponential(e, unknowns) == diophantine_exponential.has_exponential(e, unknowns), e

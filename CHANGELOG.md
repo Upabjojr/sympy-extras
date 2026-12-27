@@ -14,6 +14,13 @@ remove public functions. Breaking changes are listed here when they happen.
   `Poly(x + 1, x)*Poly(a*y + 1, y)` lost the coefficient `a` (and
   `Poly(x, x) + Poly(pi*y, y)` the `pi`), and raised `CoercionFailed` with
   algebraic numbers.
+- `diophantine_system` lost the solutions of a system with an equation which
+  the others imply once every unknown is known: `[x - 1, x**2 - 1]` had none.
+- Exponential Diophantine equations with a negative base: an unknown which
+  the split by the parity leaves free had the value 0 only
+  (`(-1)**x + 2**y - z**2 - 1 = 0`) or raised `ValueError`
+  (`(-1)**x + y**2 - 1 = 0`), now it has a parameter `n1`; `(-2)**x = x**2`
+  lost 2 and 4.
 
 ### Fixed (merging round 27)
 

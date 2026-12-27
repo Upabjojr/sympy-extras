@@ -248,7 +248,10 @@ def _polynomial_terms(e: Expr, unknowns: Sequence[Symbol]) -> Optional[dict[Expo
     """The terms of ``e`` as a polynomial with rational coefficients in the
     unknowns; ``None`` when it is not one."""
     if not unknowns:
-        return {(): e.as_fraction()} if isinstance(e, Rational) else None
+        if not isinstance(e, Rational):
+            return None
+        # no term for 0, as below: 0 = 0 was taken for a false equation
+        return {(): e.as_fraction()} if e != 0 else {}
     if not e.free_symbols <= set(unknowns):
         return None
     try:

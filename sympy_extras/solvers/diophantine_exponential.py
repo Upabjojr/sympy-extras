@@ -54,7 +54,9 @@ Behaviour decisions (also in ``docs/conventions.md``):
 * every solution is returned, with or without ``permute``;
 * the parameters of the families are ``t`` (``t_0, t_1, ...`` for several),
   declared ``nonnegative`` when they range over the nonnegative integers
-  only; a family over all the integers has a parameter without sign;
+  only; a family over all the integers has a parameter without sign; an
+  unknown which the equation leaves free (``x`` even in ``(-1)**x + y**2
+  = 5``) has a parameter ``n1, n2, ...``, as in ``diophantine``;
 * ``NotImplementedError`` for the equations of other shapes and when the
   congruences do not bound the exponents, never an incomplete answer.
 
@@ -91,7 +93,8 @@ References
 from __future__ import annotations
 
 from fractions import Fraction
-from math import gcd
+from itertools import product
+from math import comb, gcd
 from typing import Final, Optional, Sequence
 
 from sympy_extras.core.add import Add, add
@@ -101,6 +104,7 @@ from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import Integer, Rational
 from sympy_extras.core.power import Pow, pow as power
 from sympy_extras.core.basic import preorder_traversal
+from sympy_extras.core.sorting import default_sort_key
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.ntheory import divisors, factorint, perfect_power
 from sympy_extras.polys.polyerrors import BasePolynomialError
@@ -310,16 +314,21 @@ def diop_exponential(eq: Expr, unknowns: Sequence[Symbol]) -> set[Solution]:
         raise TypeError('an exponential Diophantine equation should be a sum of products of rational numbers, '
                         'powers of the unknowns and powers of rational numbers with exponents linear in the '
                         'unknowns: %s' % (expr,))
+    if not any(b != 1 or s for t in terms for b, s in zip(t.bases, t.signs)):
+        raise ValueError('no unknown in an exponent')
     bounds = [_bounds(s) for s in unknowns]
     return _kept(_solve(terms, list(unknowns), bounds), unknowns)
 
 
 def _solve(terms: list[_Term], unknowns: list[Symbol], bounds: list[Bounds]) -> set[Solution]:
     d = len(unknowns)
+    terms = _collected(terms)
     exponents = {k for t in terms for k in range(d) if t.bases[k] != 1 or t.signs[k]}
     polynomial = {k for t in terms for k in range(d) if t.degrees[k]}
+    if (polynomial or not exponents) and len(exponents | polynomial) < d:
+        return _with_free_unknowns(terms, unknowns, bounds, sorted(exponents | polynomial))
     if not exponents:
-        raise ValueError('no unknown in an exponent')
+        return _polynomial_solutions(terms, unknowns)
     signed = [k for k in sorted(exponents) if any(t.signs[k] for t in terms)]
     if signed:
         return _parity_split(terms, unknowns, bounds, signed[0])
@@ -340,20 +349,82 @@ def _ceil_div(a: int, b: int) -> int:
     return -((-a)//b)
 
 
+def _collected(terms: Sequence[_Term]) -> list[_Term]:
+    """The terms with like terms added, without the zero ones."""
+    sums: dict[tuple[tuple[int, ...], tuple[Fraction, ...], tuple[int, ...]], Fraction] = {}
+    for t in terms:
+        key = (t.degrees, t.bases, t.signs)
+        sums[key] = sums.get(key, Fraction(0)) + t.coefficient
+    return [_Term(c, degrees, bases, signs) for (degrees, bases, signs), c in sums.items() if c]
+
+
+def _polynomial_solutions(terms: list[_Term], unknowns: list[Symbol]) -> set[Solution]:
+    """The equation without exponentials which the split by the parity
+    leaves (``y**2 - 1`` in ``(-1)**x + y**2 = 2``), in unknowns which all
+    occur."""
+    if not unknowns:
+        return set() if terms else {()}
+    form = add(*[mul(Rational(t.coefficient.numerator, t.coefficient.denominator),
+                     *[power(s, Integer(e)) for s, e in zip(unknowns, t.degrees) if e]) for t in terms])
+    return diophantine(form, syms=unknowns)
+
+
+def _with_free_unknowns(terms: list[_Term], unknowns: list[Symbol], bounds: list[Bounds],
+                        used: list[int]) -> set[Solution]:
+    """The solutions in the unknowns ``used``, those which occur in the
+    terms, with every value in the bounds for the others (they had the
+    value 0 only: the bug of ``(-1)**x + 2**y - z**2 - 1``)."""
+    reduced = [_Term(t.coefficient, tuple(t.degrees[k] for k in used), tuple(t.bases[k] for k in used),
+                     tuple(t.signs[k] for k in used)) for t in terms]
+    solutions = _solve(reduced, [unknowns[k] for k in used], [bounds[k] for k in used])
+    taken = set(unknowns) | {s for solution in solutions for v in solution for s in v.free_symbols}
+    choices: dict[int, list[Expr]] = {}
+    for k in range(len(unknowns)):
+        if k in used:
+            continue
+        low, high = bounds[k]
+        if low is not None and high is not None:
+            choices[k] = [Integer(v) for v in range(low, high + 1)]
+            continue
+        parameter = _parameter('n%d' % (len(choices) + 1), sorted(taken, key=default_sort_key),
+                               low is not None or high is not None)
+        taken.add(parameter)
+        if low is not None:
+            choices[k] = [add(Integer(low), parameter)]
+        elif high is not None:
+            choices[k] = [add(Integer(high), mul(Integer(-1), parameter))]
+        else:
+            choices[k] = [parameter]
+    result: set[Solution] = set()
+    for solution in solutions:
+        values = dict(zip(used, solution))
+        for free in product(*choices.values()):
+            values.update(zip(choices, free))
+            result.add(tuple(values[k] for k in range(len(unknowns))))
+    return result
+
+
 def _parity_split(terms: list[_Term], unknowns: list[Symbol], bounds: list[Bounds], k: int) -> set[Solution]:
-    """``n_k = 2*m + s``: ``(-b)**n_k = (-1)**s * b**s * (b**2)**m``."""
+    """``n_k = 2*m + s``: ``(-b)**n_k = (-1)**s * b**s * (b**2)**m``, also
+    in the powers of ``n_k`` (``(-2)**n = n**2`` lost 2 and 4)."""
     solutions: set[Solution] = set()
+    # the unknown m: the assumptions on n_k are not assumptions on it
+    halved = list(unknowns)
+    halved[k] = _parameter('m', unknowns, False)
     for s in (0, 1):
         split: list[_Term] = []
         for t in terms:
             coefficient = t.coefficient*t.bases[k]**s*(-1)**(s*t.signs[k])
             bases = t.bases[:k] + (t.bases[k]**2,) + t.bases[k + 1:]
             signs = t.signs[:k] + (0,) + t.signs[k + 1:]
-            split.append(_Term(coefficient, t.degrees, bases, signs))
+            degree = t.degrees[k]
+            for j in range(degree + 1) if s else (degree,):
+                degrees = t.degrees[:k] + (j,) + t.degrees[k + 1:]
+                split.append(_Term(coefficient*comb(degree, j)*2**j, degrees, bases, signs))
         low, high = bounds[k]
         new_bounds = list(bounds)
         new_bounds[k] = (None if low is None else _ceil_div(low - s, 2), None if high is None else (high - s)//2)
-        for solution in _solve(split, unknowns, new_bounds):
+        for solution in _solve(split, halved, new_bounds):
             value = expand(add(mul(Integer(2), solution[k]), Integer(s)))
             solutions.add(solution[:k] + (value,) + solution[k + 1:])
     return solutions

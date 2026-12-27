@@ -48,7 +48,9 @@
 //! * every solution is returned, with or without `permute`;
 //! * the parameters of the families are `t` (`t_0, t_1, ...` for several),
 //!   declared `nonnegative` when they range over the nonnegative integers only;
-//!   a family over all the integers has a parameter without sign;
+//!   a family over all the integers has a parameter without sign; an unknown
+//!   which the equation leaves free (`x` even in `(-1)**x + y**2 = 5`) has a
+//!   parameter `n1, n2, ...`, as in `diophantine`;
 //! * `NotImplementedError` for the equations of other shapes and when the
 //!   congruences do not bound the exponents, never an incomplete answer.
 //!
@@ -318,6 +320,12 @@ pub fn diop_exponential(eq: &Basic, unknowns: &[Basic]) -> PolyResult<Solutions>
             expr
         )));
     };
+    if !terms
+        .iter()
+        .any(|t| t.bases.iter().any(|b| *b != Rat::ONE) || t.signs.contains(&true))
+    {
+        return Err(value_error("no unknown in an exponent".to_string()));
+    }
     let bounds: Vec<Bounds> = unknowns.iter().map(bounds_of).collect();
     kept(solve(&terms, unknowns, &bounds)?, unknowns)
 }
@@ -325,12 +333,19 @@ pub fn diop_exponential(eq: &Basic, unknowns: &[Basic]) -> PolyResult<Solutions>
 /// `_solve`.
 fn solve(terms: &[Term], unknowns: &[Basic], bounds: &[Bounds]) -> PolyResult<Solutions> {
     let d: usize = unknowns.len();
+    let terms: &[Term] = &collected(terms);
     let exponents: Vec<usize> = (0..d)
         .filter(|k| terms.iter().any(|t| t.bases[*k] != Rat::ONE || t.signs[*k]))
         .collect();
     let polynomial: Vec<usize> = (0..d).filter(|k| terms.iter().any(|t| t.degrees[*k] != 0)).collect();
+    let used: Vec<usize> = (0..d)
+        .filter(|k| exponents.contains(k) || polynomial.contains(k))
+        .collect();
+    if (!polynomial.is_empty() || exponents.is_empty()) && used.len() < d {
+        return with_free_unknowns(terms, unknowns, bounds, &used);
+    }
     if exponents.is_empty() {
-        return Err(value_error("no unknown in an exponent".to_string()));
+        return polynomial_solutions(terms, unknowns);
     }
     if let Some(k) = exponents.iter().find(|k| terms.iter().any(|t| t.signs[**k])) {
         return parity_split(terms, unknowns, bounds, *k);
@@ -351,13 +366,120 @@ fn solve(terms: &[Term], unknowns: &[Basic], bounds: &[Bounds]) -> PolyResult<So
     }
 }
 
-/// `n_k = 2*m + s`: `(-b)**n_k = (-1)**s * b**s * (b**2)**m` (`_parity_split`).
+/// `2**j`.
+fn int_power_of_two(j: i64) -> Int {
+    Int::ONE << usize::try_from(j).unwrap_or(0)
+}
+
+/// The terms with like terms added, without the zero ones (`_collected`).
+fn collected(terms: &[Term]) -> Vec<Term> {
+    let mut sums: Vec<Term> = Vec::new();
+    for t in terms {
+        match sums
+            .iter_mut()
+            .find(|u| u.degrees == t.degrees && u.bases == t.bases && u.signs == t.signs)
+        {
+            Some(u) => u.coefficient += &t.coefficient,
+            None => sums.push(t.clone()),
+        }
+    }
+    sums.retain(|t| !t.coefficient.is_zero());
+    sums
+}
+
+/// The equation without exponentials which the split by the parity leaves (`y**2 -
+/// 1` in `(-1)**x + y**2 = 2`), in unknowns which all occur
+/// (`_polynomial_solutions`).
+fn polynomial_solutions(terms: &[Term], unknowns: &[Basic]) -> PolyResult<Solutions> {
+    if unknowns.is_empty() {
+        return Ok(if terms.is_empty() {
+            Solutions::from([Vec::new()])
+        } else {
+            Solutions::new()
+        });
+    }
+    let mut summands: Vec<Basic> = Vec::new();
+    for t in terms {
+        let mut factors: Vec<Basic> = vec![Basic::rational(numer(&t.coefficient), denom(&t.coefficient))?];
+        for (s, e) in unknowns.iter().zip(&t.degrees) {
+            if *e != 0 {
+                factors.push(pow(s, &num(*e))?);
+            }
+        }
+        summands.push(mul(&factors)?);
+    }
+    diophantine(&add(&summands)?, None, Some(unknowns), false)
+}
+
+/// The solutions in the unknowns `used`, those which occur in the terms, with every
+/// value in the bounds for the others (they had the value 0 only: the bug of
+/// `(-1)**x + 2**y - z**2 - 1`) (`_with_free_unknowns`).
+fn with_free_unknowns(terms: &[Term], unknowns: &[Basic], bounds: &[Bounds], used: &[usize]) -> PolyResult<Solutions> {
+    let reduced: Vec<Term> = terms
+        .iter()
+        .map(|t| Term {
+            coefficient: t.coefficient.clone(),
+            degrees: used.iter().map(|k| t.degrees[*k]).collect(),
+            bases: used.iter().map(|k| t.bases[*k].clone()).collect(),
+            signs: used.iter().map(|k| t.signs[*k]).collect(),
+        })
+        .collect();
+    let inner: Vec<Basic> = used.iter().map(|k| unknowns[*k].clone()).collect();
+    let inner_bounds: Vec<Bounds> = used.iter().map(|k| bounds[*k]).collect();
+    let solutions: Solutions = solve(&reduced, &inner, &inner_bounds)?;
+    let mut taken: Vec<Basic> = unknowns.to_vec();
+    taken.extend(solutions.iter().flatten().flat_map(|v| v.free_symbols()));
+    let free: Vec<usize> = (0..unknowns.len()).filter(|k| !used.contains(k)).collect();
+    // the values of the free unknowns, one row for each combination
+    let mut rows: Vec<Vec<Basic>> = vec![Vec::new()];
+    for (index, k) in free.iter().enumerate() {
+        let (low, high): Bounds = bounds[*k];
+        let choices: Vec<Basic> = if let (Some(low), Some(high)) = (low, high) {
+            (low..=high).map(num).collect()
+        } else {
+            let p: Basic = parameter(&format!("n{}", index + 1), &taken, low.is_some() || high.is_some());
+            taken.push(p.clone());
+            vec![match (low, high) {
+                (Some(low), _) => add(&[num(low), p])?,
+                (_, Some(high)) => add(&[num(high), mul(&[num(-1), p])?])?,
+                _ => p,
+            }]
+        };
+        rows = rows
+            .iter()
+            .flat_map(|row| {
+                choices.iter().map(move |c| {
+                    let mut row: Vec<Basic> = row.clone();
+                    row.push(c.clone());
+                    row
+                })
+            })
+            .collect();
+    }
+    let mut result: Solutions = Solutions::new();
+    for solution in &solutions {
+        for row in &rows {
+            let mut values: Vec<Basic> = vec![num(0); unknowns.len()];
+            for (k, v) in used.iter().zip(solution).chain(free.iter().zip(row)) {
+                values[*k] = v.clone();
+            }
+            result.insert(values);
+        }
+    }
+    Ok(result)
+}
+
+/// `n_k = 2*m + s`: `(-b)**n_k = (-1)**s * b**s * (b**2)**m`, also in the powers of
+/// `n_k` (`(-2)**n = n**2` lost 2 and 4) (`_parity_split`).
 fn parity_split(terms: &[Term], unknowns: &[Basic], bounds: &[Bounds], k: usize) -> PolyResult<Solutions> {
     let mut solutions: Solutions = Solutions::new();
+    // the unknown m: the assumptions on n_k are not assumptions on it
+    let mut halved: Vec<Basic> = unknowns.to_vec();
+    halved[k] = parameter("m", unknowns, false);
     for s in [0i64, 1] {
         let split: Vec<Term> = terms
             .iter()
-            .map(|t| {
+            .flat_map(|t| {
                 let mut new: Term = t.clone();
                 if s == 1 {
                     new.coefficient *= &t.bases[k];
@@ -367,7 +489,22 @@ fn parity_split(terms: &[Term], unknowns: &[Basic], bounds: &[Bounds], k: usize)
                 }
                 new.bases[k] = &t.bases[k] * &t.bases[k];
                 new.signs[k] = false;
-                new
+                let degree: i64 = t.degrees[k];
+                let first: i64 = if s == 1 { 0 } else { degree };
+                // binomial(degree, j)*2**j for j = 0, 1, ...
+                let mut scale: Int = Int::ONE;
+                (0..=degree)
+                    .filter_map(|j| {
+                        let factor: Int = &scale * int_power_of_two(j);
+                        scale = &scale * Int::from(degree - j) / Int::from(j + 1);
+                        (j >= first).then(|| {
+                            let mut part: Term = new.clone();
+                            part.degrees[k] = j;
+                            part.coefficient *= rat_from_int(&factor);
+                            part
+                        })
+                    })
+                    .collect::<Vec<Term>>()
             })
             .collect();
         let (low, high): Bounds = bounds[k];
@@ -376,7 +513,7 @@ fn parity_split(terms: &[Term], unknowns: &[Basic], bounds: &[Bounds], k: usize)
             low.map(|low| ceil_div(low - s, 2)),
             high.map(|high| (high - s).div_euclid(2)),
         );
-        for mut solution in solve(&split, unknowns, &new_bounds)? {
+        for mut solution in solve(&split, &halved, &new_bounds)? {
             solution[k] = expand_default(&add(&[mul(&[num(2), solution[k].clone()])?, num(s)])?)?;
             solutions.insert(solution);
         }

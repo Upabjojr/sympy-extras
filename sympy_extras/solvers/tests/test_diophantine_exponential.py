@@ -151,3 +151,24 @@ def test_unsupported_shapes_raise() -> None:
     raises(ValueError, lambda: diop_exponential(x**2 + y, [x, y]))
     # an exponent which is not linear in the unknowns
     raises(TypeError, lambda: diop_exponential(2**(x**2) - y, [x, y]))
+
+
+def test_split_by_parity() -> None:
+    # an unknown which the equation leaves free after the split had the value 0 only, or raised ValueError
+    n1, t = Symbol('n1', integer=True), Symbol('t', integer=True, nonnegative=True)
+    sign = Integer(-1)**x
+    assert diop_exponential(sign + y**2 - 1, [x, y]) == {(2*n1, Integer(0))}
+    assert diop_exponential(sign - 1, [x]) == {(2*n1,)}
+    assert diop_exponential(sign*y - 3, [x, y]) == {(2*n1, Integer(3)), (2*n1 + 1, Integer(-3))}
+    assert diop_exponential(sign + 2**y - z**2 - 1, [x, y, z]) == {
+        (2*n1, 2*t, 2**t), (2*n1, 2*t, -2**t), (2*n1 + 1, Integer(1), Integer(0))}
+    assert diop_exponential(2**y - z**2, [x, y, z]) == {(n1, 2*t, 2**t), (n1, 2*t, -2**t)}
+    # the terms which cancel after the split
+    assert diop_exponential(sign*z**2 + 2**y - z**2, [x, y, z]) == {
+        (2*n1 + 1, 2*t + 1, 2**t), (2*n1 + 1, 2*t + 1, -2**t)}
+    # the unknown of the split in a polynomial too
+    assert diop_exponential(Integer(-2)**x - x**2, [x]) == {(Integer(2),), (Integer(4),)}
+    # the bounds of a free unknown
+    p, m = Symbol('p', integer=True, positive=True), Symbol('n1', integer=True, nonnegative=True)
+    assert diop_exponential(Integer(-1)**p + y**2 - 1, [p, y]) == {(2*m + 2, Integer(0))}
+    raises(ValueError, lambda: diop_exponential(y**2 - 1, [y]))

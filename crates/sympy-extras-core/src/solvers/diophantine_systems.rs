@@ -278,7 +278,14 @@ impl fmt::Display for IntegerFamily {
 /// `None` when it is not one (`_polynomial_terms`).
 fn polynomial_terms(e: &Basic, unknowns: &[Basic]) -> PolyResult<Option<RatTerms>> {
     if unknowns.is_empty() {
-        return Ok(e.as_rational().map(|v| RatTerms::from([(Vec::new(), v.clone())])));
+        // no term for 0, as below: 0 = 0 was taken for a false equation
+        return Ok(e.as_rational().map(|v| {
+            if v.is_zero() {
+                RatTerms::new()
+            } else {
+                RatTerms::from([(Vec::new(), v.clone())])
+            }
+        }));
     }
     if !e.free_symbols().iter().all(|s| unknowns.contains(s)) {
         return Ok(None);
@@ -907,7 +914,6 @@ impl Solver {
                 continue;
             }
             if is_constant_only(&terms) {
-                // (as the Python: without unknowns the equation 0 = 0, {(): 0}, comes here too)
                 return Ok(None);
             }
             let mut ints: IntTerms = integer_terms(&terms, true);
