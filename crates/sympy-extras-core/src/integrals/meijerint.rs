@@ -540,7 +540,7 @@ pub type TableKey = Vec<String>;
 pub(super) fn is_function_node(e: &Basic) -> bool {
     matches!(
         e.head(),
-        Head::Function(_) | Head::Undefined(_) | Head::Hyper | Head::MeijerG | Head::Piecewise
+        Head::Function(_) | Head::Undefined(_) | Head::Hyper | Head::MeijerG | Head::FoxH | Head::Piecewise
     )
 }
 
