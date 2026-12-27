@@ -3409,13 +3409,32 @@ def _meijerint_definite_4(f: Expr, x: Symbol, only_double: bool = False) -> Opti
 # the inverse Laplace transform
 
 # PORTED FROM SYMPY: sympy/integrals/meijerint.py:_inflate_fox_h
-def _inflate_fox_h(g: MeijerG, a: Expr) -> Optional[tuple[Expr, MeijerG]]:
-    """``(C, G)`` with ``C*G`` the function ``H`` defined as ``g`` with the
-    integrand of its Mellin–Barnes integral divided by ``Gamma(a*s)``, for
-    a rational ``a`` (by Gauss' multiplication theorem); ``None`` when
-    ``a`` is not rational."""
-    if not isinstance(a, Rational) or a == 0:
+def _inflate_fox_h(g: MeijerG, a: Expr) -> Optional[tuple[Expr, Expr]]:
+    """``(C, H)`` with ``C*H`` the function defined as ``g`` with the
+    integrand of its Mellin–Barnes integral divided by ``Gamma(a*s)``: for
+    a rational ``a`` a G-function (by Gauss' multiplication theorem), for
+    another real number ``a`` the Fox H-function with the pair ``(1, a)``
+    added to the ``b`` parameters of the denominator (SymPy returns
+    ``None``: the inverse Laplace transform of ``exp(-x**(1/sqrt(2)))``
+    was not found); ``None`` for ``a`` zero or not a real number."""
+    if a == 0:
         return None
+    if not isinstance(a, Rational):
+        if not a.is_number or a.is_extended_real is not True:
+            return None
+        if a.is_negative is True:
+            return _inflate_fox_h(_flip_g(g), -a)
+        if a.is_positive is not True:
+            return None
+        from sympy_extras.functions.special.foxh import FoxH, foxh
+
+        def unit(params: Sequence[Expr]) -> list[tuple[Expr, Expr]]:
+            return [(p, ONE) for p in params]
+        h = foxh(unit(g.an), unit(g.aother), unit(g.bm), unit(g.bother) + [(ONE, a)], g.argument)
+        # a Wright or Mittag-Leffler function when it is one (the inverse
+        # transform of exp(-x**a) is the density of a stable law)
+        wright = h.as_wright() if isinstance(h, FoxH) else None
+        return ONE, (h if wright is None else wright)
     if a.p < 0:
         return _inflate_fox_h(_flip_g(g), -a)
     p, q = a.p, a.q

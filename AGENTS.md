@@ -256,6 +256,8 @@ sympy_extras/
             hyper.py         Hyper, MeijerG (Expr nodes with parameter lists), AppellF1 / hyper, meijerg, appellf1, PORTED FROM SYMPY
             _meijerg_expansions.py series and leading terms of meijerg at 0 / infinity (residues, exponentially small G^{q,0}) and of hyper at infinity (native)
             _meijerg_numeric.py the Mellin-Barnes integral of meijerg and hyper with residue corrections: values where mpmath fails (native)
+            foxh.py          FoxH / foxh (the Fox H-function: residue series, line integral, as_meijerg, as_wright),
+                             WrightPhi / wright_phi, MittagLeffler / mittag_leffler, to_foxh (native)
             bsplines.py      bspline_basis, bspline_basis_set, PORTED FROM SYMPY
             elliptic_integrals.py EllipticK, EllipticF, EllipticE, EllipticPi / elliptic_k, ..., PORTED FROM SYMPY (Fresnel in error_functions.py)
             struve.py        StruveH, StruveL, AngerJ, WeberE / struveh, struvel, angerj, webere (native, no SymPy face)
@@ -366,6 +368,8 @@ sympy_extras/
                              partial fractions, gamma quotients as Mellin transforms over (0, 1), the derivative rule),
                              the inverse Mellin transform over a strip as residues on both sides, the Hankel, sine and
                              cosine transforms by meijerint_definite (native)
+        foxh.py              foxh_integrate, integrate_product, integrate_single, mellin_transform_foxh, ScaledH: integrals
+                             over (0, oo) of one Fox H-function or of a product of two of incommensurable exponents (native)
         deltafunctions.py    deltaintegrate, change_mul, expand_diracdelta: antiderivatives of delta functions (native),
                              PORTED FROM SYMPY
         integral.py          Integral (node): the unevaluated indefinite or definite integral; is_unevaluated (native)
