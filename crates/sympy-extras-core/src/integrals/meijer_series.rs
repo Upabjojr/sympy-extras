@@ -110,6 +110,8 @@
 //! - [Hardy] G. H. Hardy, *Divergent Series*, Oxford, 1949, section 1.3 (Abel's
 //!   sums) and Theorem 7 (Abel's theorem).
 
+#![allow(clippy::mutable_key_type)]
+
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -125,6 +127,7 @@ use crate::functions::special::gamma_functions::polygamma;
 use crate::functions::special::zeta_functions::{dirichlet_eta, lerchphi, polylog, zeta};
 use crate::numbers::{denom, numer, rat, rat_floor, Rat};
 use crate::polys::polytools::Poly;
+use std::collections::HashMap;
 
 type R = PolyResult<Basic>;
 type OptR = PolyResult<Option<Basic>>;
@@ -874,7 +877,13 @@ fn exponential_form(f: &Basic, x: &Basic) -> R {
     if rule.is_empty() {
         return Ok(f.clone());
     }
-    xreplace(f, &rule)
+    evaluated(f, &rule)
+}
+
+/// `e.xreplace(rule)` with the rebuilt nodes evaluated (`_evaluated`).
+fn evaluated(e: &Basic, rule: &[(Basic, Basic)]) -> R {
+    let map: HashMap<Basic, Basic> = rule.iter().cloned().collect();
+    crate::core::function::xreplace_evaluated(e, &map)
 }
 
 /// `e.rewrite(Exp)`.
@@ -1161,7 +1170,7 @@ fn class_expansion(e: &Basic, x: &Basic, members: &[Member]) -> PolyResult<Optio
         let power: Basic = p2(&y, &m2(&int(-sign_), &n)?)?;
         rule.push((node.clone(), m2(&exp(d)?, &power)?));
     }
-    let Some((h, r_)) = separated(&xreplace(e, &rule)?, &y, x)? else {
+    let Some((h, r_)) = separated(&evaluated(e, &rule)?, &y, x)? else {
         return Ok(None);
     };
     let k: Basic = fresh("k", &[(Predicate::integer, true), (Predicate::nonnegative, true)]);
@@ -1312,7 +1321,7 @@ fn leading_exponent(h: &Basic, x: &Basic) -> OptR {
     let near_zero: Basic = if rule.is_empty() {
         h.clone()
     } else {
-        xreplace(h, &rule)?
+        evaluated(h, &rule)?
     };
     if near_zero == zero() {
         return Ok(Some(oo()));

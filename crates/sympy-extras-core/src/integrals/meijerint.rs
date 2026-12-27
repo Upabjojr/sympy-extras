@@ -158,7 +158,7 @@ pub(super) fn xreplace(e: &Basic, rule: &[(Basic, Basic)]) -> R {
         return Ok(e.clone());
     }
     let map: HashMap<Basic, Basic> = rule.iter().cloned().collect();
-    crate::core::function::xreplace_evaluated(e, &map)
+    Ok(e.xreplace(&map))
 }
 pub(super) fn expand(e: &Basic) -> R {
     crate::core::function::expand_default(e)
@@ -1160,7 +1160,12 @@ fn add_more_entries(table: &mut HashMap<TableKey, Vec<TableEntry>>) -> PolyResul
     entry(
         table,
         f1(Function::Atan, &t)?,
-        [&[h.clone(), o.clone()], &[], std::slice::from_ref(&h), std::slice::from_ref(&zr)],
+        [
+            &[h.clone(), o.clone()],
+            &[],
+            std::slice::from_ref(&h),
+            std::slice::from_ref(&zr),
+        ],
         &t2,
         h.clone(),
         right_half_plane.clone(),
@@ -1170,7 +1175,12 @@ fn add_more_entries(table: &mut HashMap<TableKey, Vec<TableEntry>>) -> PolyResul
     entry(
         table,
         f1(Function::Acot, &t)?,
-        [std::slice::from_ref(&h), std::slice::from_ref(&o), &[h.clone(), zr.clone()], &[]],
+        [
+            std::slice::from_ref(&h),
+            std::slice::from_ref(&o),
+            &[h.clone(), zr.clone()],
+            &[],
+        ],
         &t2,
         h.clone(),
         right_half_plane.clone(),
@@ -1181,7 +1191,12 @@ fn add_more_entries(table: &mut HashMap<TableKey, Vec<TableEntry>>) -> PolyResul
     entry(
         table,
         f1(Function::Asinh, &t)?,
-        [&[o.clone(), o.clone()], &[], std::slice::from_ref(&h), std::slice::from_ref(&zr)],
+        [
+            &[o.clone(), o.clone()],
+            &[],
+            std::slice::from_ref(&h),
+            std::slice::from_ref(&zr),
+        ],
         &t2,
         d2(&o, &m2(&int(2), &sqrt(&pi())?)?)?,
         right_half_plane,
@@ -1314,7 +1329,12 @@ fn add_more_entries(table: &mut HashMap<TableKey, Vec<TableEntry>>) -> PolyResul
     entry(
         table,
         apply(Function::LowerGamma, &[a.clone(), t.clone()])?,
-        [std::slice::from_ref(&o), &[], std::slice::from_ref(a), std::slice::from_ref(&zr)],
+        [
+            std::slice::from_ref(&o),
+            &[],
+            std::slice::from_ref(a),
+            std::slice::from_ref(&zr),
+        ],
         &t,
         o.clone(),
         true_(),
@@ -1346,7 +1366,12 @@ fn add_more_entries(table: &mut HashMap<TableKey, Vec<TableEntry>>) -> PolyResul
     entry(
         table,
         apply(Function::SphericalY, &[a.clone(), t.clone()])?,
-        [&[], std::slice::from_ref(&nu1_2), &[nu_2, mnu_2], std::slice::from_ref(&nu1_2)],
+        [
+            &[],
+            std::slice::from_ref(&nu1_2),
+            &[nu_2, mnu_2],
+            std::slice::from_ref(&nu1_2),
+        ],
         &t2_4,
         root,
         true_(),

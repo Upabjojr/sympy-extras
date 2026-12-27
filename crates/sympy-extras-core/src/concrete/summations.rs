@@ -2567,3 +2567,33 @@ pub fn summation_with(f: &Basic, limit: &Limit, special_values: bool) -> R {
     }
     sum_doit_with(&s, false, special_values)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::sum_doit;
+    use crate::core::assumptions::Predicate;
+    use crate::core::basic::{Basic, Head};
+    use crate::core::parsing::parse;
+    use crate::core::subs::subs_mapping;
+    use crate::core::Symbol;
+
+    #[test]
+    fn inner_sums_are_added_term_by_term() {
+        // Python: test_numeric_sum_of_inner_sums_is_added_term_by_term
+        let integers: Vec<(Basic, Basic)> = ["j", "k"]
+            .iter()
+            .map(|n| (Symbol::new(n, &[]).0, Symbol::new(n, &[(Predicate::integer, true)]).0))
+            .collect();
+        let read = |text: &str| subs_mapping(&parse(text, true).unwrap(), &integers).unwrap();
+        let node = |head: Head, f: Basic, v: &str, a: &str, b: &str| {
+            let limit = Basic::new(Head::Tuple, vec![read(v), read(a), read(b)]);
+            Basic::new(head, vec![f, limit])
+        };
+        let inner = node(Head::Sum, read("factorial(j)/factorial(j + 1)**2"), "j", "0", "k - 1");
+        let sum = node(Head::Sum, inner, "k", "0", "1");
+        assert_eq!(sum_doit(&sum, true).unwrap().to_string(), "1");
+        let product = node(Head::Product, read("j + 1"), "j", "0", "k - 1");
+        let sum = node(Head::Sum, product, "k", "0", "4");
+        assert_eq!(sum_doit(&sum, true).unwrap().to_string(), "34");
+    }
+}
