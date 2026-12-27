@@ -173,6 +173,33 @@ remove public functions. Breaking changes are listed here when they happen.
   (`x**2 - (10**10 + 19)*y**2 = -3003`: 0.1 s, before more than a minute;
   a fundamental solution may be the negative of SymPy's there).
 
+### Diophantine and recurrences, task DC
+
+- `diophantine` solves exponential Diophantine equations (before, they
+  raised a `TypeError`). The new module `solvers/diophantine_exponential.py`
+  is reached from a short hook in `diophantine`. Every finite answer is
+  complete, and a shape without a complete method raises
+  `NotImplementedError`:
+  - sums of powers (S-unit equations) with rational coefficients and
+    bases, solved by `power_sum_solutions` in
+    `solvers/exponential_diophantine.py`: `2**x + 3**y = 5**z`,
+    `3**x + 4**y = 5**z`, `3**x - 2**y = 1`, families such as
+    `2**x + 2**y = 2**z`. They use equal valuations at the shared primes,
+    Pillai's equation, and the congruence sieve of Bertók and Hajdu;
+  - `ramanujan_nagell(D, K, c)`, all the solutions of `X**2 + D = K*c**n`.
+    It uses Pell classes with Nagell's bounds, Baker–Wüstholz reduced by
+    Dujella–Pethő, and continued fractions when the logarithms are
+    dependent. Through `diophantine`: `x**2 + 7 = 2**n`,
+    `y**2 + y + 1 = 3**x`;
+  - a polynomial in one unknown equal to a power: residue classes for a
+    linear one (`5*y = 2**x + 3`), a `p`-adic obstruction
+    (`2**x + 3 = y**2`), Thue equations for `a*(u*y + v)**k + g` with
+    `k >= 3` (`y**3 = 2**x - 1`), and families for `y**2 = 2**x`;
+  - a split binary quadratic form equal to a power of a prime: families in
+    two nonnegative parameters (`x**2 + 2**y = z**2`, `x*z = 2**n`);
+  - unknowns in exponents and polynomials in one unknown (`2**x = x**2`).
+  Conventions in `docs/conventions.md` ("Unknowns in exponents").
+
 ### Fixed (open bugs, group F)
 
 ### Diophantine and recurrences, task DB

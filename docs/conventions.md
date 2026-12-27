@@ -1339,6 +1339,34 @@ reached by completing a square give families in the parameter `t`.
 ...     print('not solved')
 not solved
 
+### Unknowns in exponents
+
+`diophantine` solves equations with unknowns in exponents, such as
+`2**x + 3**y = 5**z`, `x**2 + 7 = 2**y` and `x**2 + 2**y = z**2`.
+Without assumptions the unknowns range over all the integers, so negative
+exponents count: `3**x + 6**y = 2**z` has the solution `(-1, -1, -1)`,
+from `1/3 + 1/6 = 1/2`. The assumptions `nonnegative`, `positive`,
+`negative` and `nonpositive` bound an unknown. Every solution is returned,
+with or without `permute`. The families have the parameters `t` (one) or
+`t_0, t_1, ...` (several). A parameter declared `nonnegative` ranges over
+the nonnegative integers only, and one without a sign over all the
+integers. A finite answer is complete and every family gives solutions
+only. A shape without a complete method, or an equation whose exponents
+no congruence bounds, raises `NotImplementedError` rather than giving a
+partial answer.
+
+```python
+>>> from sympy_extras.core import Symbol, symbols
+>>> from sympy_extras.solvers.diophantine import diophantine
+>>> ex, ey, ez = symbols('x y z', integer=True)
+>>> sorted(diophantine(3**ex + 6**ey - 2**ez))
+[(-1, -1, -1), (0, 0, 1), (1, 0, 2)]
+>>> nx, ny, nz = symbols('x y z', integer=True, nonnegative=True)
+>>> sorted(diophantine(3**nx + 6**ny - 2**nz))
+[(0, 0, 1), (1, 0, 2)]
+>>> diophantine(2**ex + 2**ey - 2**ez)
+{(t, t, t + 1)}
+
 ```
 
 ## Sums, images of sets and simplification
