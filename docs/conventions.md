@@ -52,6 +52,7 @@ function (see AGENTS.md).
 | [Only exact solutions](#only-exact-solutions) | `solve` returns no decimals | SymPy's `nsolve`, mpmath's `findroot` |
 | [Infinitely many integer solutions](#infinitely-many-integer-solutions) | families in `k, p, q` | none |
 | [Signs and order in `diophantine`](#signs-and-order-in-diophantine) | only the sign changes the equation allows; sets of tuples; the zeros of even powers | none |
+| [Systems of Diophantine equations](#systems-of-diophantine-equations) | all the solutions as points and families; unresolved inequalities kept as a condition; half-lines over `Naturals0` | none |
 | [Free values of a nonlinear recurrence](#free-values-of-a-nonlinear-recurrence) | constants `C0, C1, ...`, no logarithm taken | give `init` |
 | [The gcd with 0](#the-gcd-over-the-rationals) | not made monic | `Poly.gcd` |
 | [The domain of a `Poly` with irrational coefficients](#the-domain-of-a-poly-with-irrational-coefficients) | SymPy's: `ZZ[pi]`, `EX` for algebraic numbers | `domain='EX'`; `extension=True` in `gcd`, `factor`, `cancel` |
@@ -1068,6 +1069,59 @@ zero count for sums of even powers (SymPy found none for `x**4 + y**4 =
 [(-3, 0), (-2, -2), (-2, 2), (1, -2), (1, 2), (2, 0)]
 >>> diophantine(da**4 + db**4 - 16)
 {(0, 2)}
+
+```
+
+### Systems of Diophantine equations
+
+`diophantine_system` (`sympy_extras.solvers.diophantine_systems`) returns
+*every* integer solution of a system of polynomial equations and
+inequalities, as a list of `IntegerFamily`: points, and families whose
+values are polynomials (or the powers of a unit of a Pell equation) in
+integer parameters. The families may overlap. A half-line of integers `t >=
+a` is written `a + s` with a parameter `s` which is a nonnegative integer
+(the image of `Naturals0` in `solve`), not as a condition on `t`. When the
+inequalities cannot be resolved on a family (`x > 0` on the families of a
+Pell equation, or an unbounded set of several parameters) the family is
+kept, marked as not `exact`, and `solve` writes it under the inequalities as
+a `ConditionSet`: never are solutions dropped. The sign flags of the
+unknowns are constraints; other flags (`even`, `prime`) are refused with
+`ValueError`, so that `solve` takes another path. A bounded problem is
+enumerated in the box of the exact projections of its real points, so that
+the bound is proved, not guessed.
+
+For linear equations with symbolic right-hand sides the solvability
+conditions are written `Contains(r/d, Integers)` (a pivot `d` of the Hermite
+normal form) and `Eq(r, 0)`: they are right for any value of the
+parameters, integer or not, and `solve` drops a `Contains(c, Integers)` of
+a parameter `c` the domain makes an integer. With symbolic coefficients of
+the unknowns the cases are those of their vanishing; under `Ne(a, 0)` the
+solutions are the points of the family at which the unknown of coefficient
+`a` is an integer (`Contains(x, Integers)`): the greatest common divisor of
+symbolic coefficients has no closed form here. A coefficient 1 or -1 gives
+an exact family only when the other coefficients and the right-hand side
+are integers for every value of the parameters known to be integers (in
+`solve` with an integer domain, every parameter).
+
+In `solve(..., domain=Integers)` (or `Naturals`, `Naturals0`, or unknowns
+which are integers by their flags) the systems in two unknowns or more go to
+`diophantine_system`, except linear equations alone without parameters,
+which keep the Hermite normal form of `_integer_linear_system`, and
+inequalities alone on an unbounded set, which keep their cylindrical
+description. `diophantine` hands an equation of a type without a solver to
+the same reduction (`x*y*z = 6`, a definite quadric with linear terms).
+
+```python
+>>> from sympy_extras.core import symbols
+>>> from sympy_extras.sets import Integers, Naturals
+>>> from sympy_extras.assumptions.solve import solve
+>>> x, y, z, c = symbols('x y z c')
+>>> solve([x*y*z - 6, x + y + z - 6], [x, y, z], domain=Naturals)
+{(1, 2, 3), (1, 3, 2), (2, 1, 3), (2, 3, 1), (3, 1, 2), (3, 2, 1)}
+>>> solve([x - 3*y - 1, x > 0], [x, y], domain=Integers)
+ImageSet(Lambda(s0, (3*s0 + 1, s0)), Naturals0)
+>>> solve([2*x + 4*y - c], [x, y], domain=Integers)
+ConditionSet((x, y), Contains(c/2, Integers), ImageSet(Lambda(t0, (c/2 - 2*t0, t0)), Integers))
 
 ```
 

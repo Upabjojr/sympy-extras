@@ -1853,7 +1853,17 @@ def _numerator_solutions(expr: Expr, var: list[Symbol], param: Symbol, permute: 
     for base in terms:
         own = [v for v in var if base.has(v)]
         equation = DiophantineEquation(base, own)
-        for solution in _solve(equation, param):
+        try:
+            solutions = _solve(equation, param)
+        except NotImplementedError:
+            # task DD: a factor without a solver goes to the reduction of diophantine_systems (a bounded set
+            # of real solutions, a product of polynomials equal to a constant), which is complete or None
+            from sympy_extras.solvers.diophantine_systems import solve_unsupported_equation
+            reduced = solve_unsupported_equation(base, own)
+            if reduced is None:
+                raise
+            solutions = reduced
+        for solution in solutions:
             merged = _merge(var, own, solution)
             if merged is not None:
                 sols.add(merged)

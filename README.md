@@ -534,6 +534,23 @@ of `permute=True` computed from the equation.
 
 ```
 
+`diophantine_system` (in `solvers/diophantine_systems.py`) gives all the
+integer solutions of a system of polynomial equations and inequalities, by
+a reduction which keeps every solution (integer roots, Hermite normal
+forms, factors, the exact projections of a bounded set, the divisors of a
+constant, Gröbner bases, the families of `diophantine` substituted in the
+other equations); `solve` uses it with `domain=Integers` or `Naturals`.
+
+```python
+>>> from sympy_extras.solvers.diophantine_systems import diophantine_system, integer_points
+>>> xi, eta, zeta = Symbol('xi'), Symbol('eta'), Symbol('zeta')
+>>> diophantine_system([xi**2 + eta**2 - zeta**2, xi + eta - zeta + 4], [xi, eta, zeta])[:3]
+[IntegerFamily((-12, -5, -13)), IntegerFamily((-8, -6, -10)), IntegerFamily((-6, -8, -10))]
+>>> len(integer_points([xi**2 + eta**2 + zeta**2 <= 10], [xi, eta, zeta]))
+147
+
+```
+
 ### Thue equations, second order integrating factors, Abel invariants, polygamma series
 
 The last items of the notes: `thue` solves Thue equations `F(x, y) = m`
@@ -1472,6 +1489,8 @@ sympy_extras/
         recurr.py            linear recurrences: polynomial, hypergeometric (Petkovšek), d'Alembertian (Abramov–Petkovšek) solutions (native)
         rsolve.py            rsolve: linear, multiplicative and Riccati recurrences; systems of linear recurrences with constant coefficients (native)
         diophantine.py       diophantine: SymPy's solver ported, with complete families for quadratic cones and binary forms by Thue (native)
+        diophantine_systems.py diophantine_system, integer_points, linear_system_cases: all the integer solutions of systems of
+                             polynomial equations and inequalities, bounded sets, symbolic right-hand sides (native)
         charpit.py           complete integrals of first order nonlinear PDEs by Charpit's method (native)
         charpit_sympy.py     the SymPy face of charpit
         dae.py               linear differential-algebraic equations, core-nilpotent decomposition (native)

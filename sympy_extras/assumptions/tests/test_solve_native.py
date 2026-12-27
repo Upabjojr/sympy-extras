@@ -11,7 +11,7 @@ from sympy_extras.core.relational import Relational
 from sympy_extras.core.logic import Boolean, BooleanFalse, BooleanTrue, to_boolean, true
 from sympy_extras.core.mod import Mod
 from sympy_extras.functions import atan, cos, cot, csc, exp, log, sec, sin, tan
-from sympy_extras.sets import (ConditionSet, Complexes, EmptySet, FiniteSet, ImageSet, Integers, PointSet,
+from sympy_extras.sets import (ConditionSet, Complexes, EmptySet, FiniteSet, ImageSet, Integers, Naturals0, PointSet,
     Reals, Union, finite_set, interval)
 from sympy_extras.assumptions.facts import element
 from sympy_extras.assumptions.solve import _refuted, _same_number, solve
@@ -89,10 +89,20 @@ def test_integer_linear_equation_with_two_parameters() -> None:
     # solve(Eq(x + y + z, 3), [x, y, z], domain=Integers) raised ValueError('Incompatible signature'):
     # the image set of two parameters was given one product set in place of one base set per parameter
     z = Symbol('z')
-    for found in (solve(Eq(x + y + z, 3), [x, y, z], domain=Integers),
-                  solve(Eq(-3*x + z, 3), [x, y, z], x >= -3, domain=Integers)):
-        image = found.base_set if isinstance(found, ConditionSet) else found
-        assert isinstance(image, ImageSet) and len(image.variables) == 2 and image.base_sets == (Integers, Integers)
+    found = solve(Eq(x + y + z, 3), [x, y, z], domain=Integers)
+    assert isinstance(found, ImageSet) and len(found.variables) == 2 and found.base_sets == (Integers, Integers)
+    # under x >= -3 (a ConditionSet of the image of Integers**2 before task DD) x runs over a half-line: the
+    # image of Naturals0 for x and of Integers for y, which reaches every solution
+    found = solve(Eq(-3*x + z, 3), [x, y, z], x >= -3, domain=Integers)
+    assert isinstance(found, ImageSet) and found.base_sets == (Naturals0, Integers) and isinstance(found.image, Tuple)
+    s, t = found.variables
+    reached = set()
+    for i in range(0, 9):
+        for j in range(-4, 5):
+            u, v, w = [as_expr(c.subs({s: Integer(i), t: Integer(j)})) for c in found.image.args]
+            assert w == 3 + 3*u and u >= -3
+            reached.add((u, v))
+    assert reached == {(i, j) for i in range(-3, 6) for j in range(-4, 5)}
     image = solve(Eq(x + y + z, 3), [x, y, z], domain=Integers)
     assert isinstance(image, ImageSet) and isinstance(image.image, Tuple)
     s, t = image.variables
