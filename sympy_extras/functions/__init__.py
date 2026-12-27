@@ -39,6 +39,11 @@ from .special.polynomials import (chebyshevt_root, chebyshevu_root, jacobi_norma
 from .special.singularity_functions import SingularityFunction, SingularityFunctionNode
 from .special.spherical_harmonics import Ynm, Ynm_c, YnmNode, Znm, ZnmNode
 from .special.tensor_functions import Eijk, KroneckerDelta, KroneckerDeltaNode, LeviCivita, LeviCivitaNode
+from .special.struve import AngerJ, StruveH, StruveL, WeberE, angerj, struveh, struvel, webere
+from .special.lommel import LommelS1, LommelS2, lommels1, lommels2
+from .special.kelvin import KelvinBei, KelvinBer, KelvinKei, KelvinKer, bei, ber, kei, ker
+from .special.whittaker import WhittakerM, WhittakerW, whitm, whitw
+from .special.parabolic_cylinder import ParabolicCylinderD, ParabolicCylinderV, pcfd, pcfu, pcfv
 from .special.zeta_functions import (DirichletEta, LerchPhi, PolyLog, RiemannXi, Stieltjes, Zeta, dirichlet_eta,
                                      lerchphi, polylog, riemann_xi, stieltjes, zeta)
 from .elementary.trigonometric import (Acos, Acot, Acsc, Asec, Asin, Atan, Cos, Cot, Csc, Sec, Sin, Sinc, Tan, acos, acot,
@@ -75,7 +80,11 @@ __all__ = ['Re', 'Im', 'Abs', 'Sign', 'Arg', 'Conjugate', 'Atan2', 're', 'im', '
            'trigamma', 'Max', 'Min', 'max_', 'min_', 'ExprCondPair', 'Piecewise', 'piecewise', 'Sin', 'Cos', 'Tan', 'Cot', 'Sec', 'Csc', 'sin', 'cos', 'tan', 'cot', 'sec',
            'csc', 'Asin', 'Acos', 'Atan', 'Acot', 'Asec', 'Acsc', 'asin', 'acos', 'atan', 'acot', 'asec', 'acsc',
            'Sinh', 'Cosh', 'Tanh', 'Coth', 'Sech', 'Csch', 'sinh', 'cosh', 'tanh', 'coth', 'sech', 'csch',
-           'Asinh', 'Acosh', 'Atanh', 'Acoth', 'Asech', 'Acsch', 'asinh', 'acosh', 'atanh', 'acoth', 'asech', 'acsch']
+           'Asinh', 'Acosh', 'Atanh', 'Acoth', 'Asech', 'Acsch', 'asinh', 'acosh', 'atanh', 'acoth', 'asech', 'acsch',
+           'StruveH', 'StruveL', 'AngerJ', 'WeberE', 'struveh', 'struvel', 'angerj', 'webere', 'LommelS1', 'LommelS2',
+           'lommels1', 'lommels2', 'KelvinBer', 'KelvinBei', 'KelvinKer', 'KelvinKei', 'ber', 'bei', 'ker', 'kei',
+           'WhittakerM', 'WhittakerW', 'whitm', 'whitw', 'ParabolicCylinderD', 'ParabolicCylinderV', 'pcfd', 'pcfu',
+           'pcfv']
 
 #: SymPy's ``Id``, the identity ``Lambda(_x, _x)``
 Id = identity_function()

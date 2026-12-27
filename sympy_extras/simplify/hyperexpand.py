@@ -808,6 +808,14 @@ def add_formulae(formulae: list[Formula]) -> None:
                [0, 0, z, 0],
                [0, 0, 0, -1]))
 
+    # task MB (begin): the modified Struve function, DLMF 11.2.2 with
+    # t = 2*sqrt(z), nu = b - 3/2: hyper([1], [3/2, b], z) =
+    # gamma(3/2)*gamma(b)*z**(1/4 - b/2)*struvel(b - 3/2, 2*sqrt(z));
+    # the basis from the closed form and its derivatives
+    from sympy_extras.functions.special.struve import struvel
+    add([1], [Rational(3, 2), b], sqrt(pi)/2*gamma(b)*z**(Rational(1, 4) - b/2)*struvel(b - Rational(3, 2), 2*sqrt(z)))
+    # task MB (end)
+
 
 # PORTED FROM SYMPY: sympy/simplify/hyperexpand.py:add_meijerg_formulae
 def add_meijerg_formulae(formulae: list[MeijerFormula]) -> None:

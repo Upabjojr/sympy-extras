@@ -77,6 +77,7 @@ function (see AGENTS.md).
 | [Parameters in the Risch algorithm](#parameters-in-the-risch-algorithm) | generic: transcendental over the rationals | substitute the value first |
 | [Systems of linear recurrences](#systems-of-linear-recurrences) | free values below the highest shifts which no constraint fixes; cases where the structure changes, `None` if one is not solved | give `init` |
 | [Recurrences in two indices](#recurrences-in-two-indices) | hold for `n, k >= 0`; generalised binomials, Karr's sums | none |
+| [Struve, Kelvin, Whittaker and parabolic cylinder functions](#struve-kelvin-whittaker-and-parabolic-cylinder-functions) | mpmath's names and branches; half-integer Struve orders evaluated; `pcfu` is a `pcfd` | `rewrite`, `expand_func` |
 
 ## Undefined points
 
@@ -1680,6 +1681,40 @@ the same reduction (`x*y*z = 6`, a definite quadric with linear terms).
 ImageSet(Lambda(s0, (3*s0 + 1, s0)), Naturals0)
 >>> solve([2*x + 4*y - c], [x, y], domain=Integers)
 ConditionSet((x, y), Contains(c/2, Integers), ImageSet(Lambda(t0, (c/2 - 2*t0, t0)), Integers))
+
+### Struve, Kelvin, Whittaker and parabolic cylinder functions
+
+The functions `struveh`, `struvel`, `angerj`, `webere`, `lommels1`,
+`lommels2`, `ber`, `bei`, `ker`, `kei`, `whitm`, `whitw`, `pcfd`, `pcfu`,
+`pcfv` take mpmath's names, argument order and principal branches (a cut on
+the negative real axis where the function is not entire); SymPy has none of
+them, so they have no SymPy face and `to_sympy` refuses them.
+`pcfu(a, z)` is the node `pcfd(-a - 1/2, z)` (DLMF 12.2.5), so that one
+node stands for both notations. The Struve functions of a half-integer order
+are evaluated, as Mathematica does: the negative ones are Bessel functions,
+the positive ones elementary (SymPy's `besselj` of a half-integer order
+waits for `expand_func` instead); otherwise `hyperexpand` would write
+`struvel(1/2, ...)` where it wrote `cosh` before. An integer order, the only
+case where it is entire, moves a factor `I` of the argument from `struveh`
+to `struvel` and back. The rewrites to `hyper` and `meijerg` hold on the
+whole cut plane: the `meijerg` forms put `polar_lift` on an argument whose
+power would leave the principal sheet. Where a form is undefined at isolated
+values of the parameters (`struveh(nu, z)` at `nu = -3/2, -5/2, ...`,
+`lommels2` where `mu - nu` is an odd positive integer, `whitm` where
+`m + k + 1/2` is an integer `<= 0`, `ker` and `kei` of an integer order) the
+rewrite is a `Piecewise` with another form there, or the function itself
+when there is no other form.
+
+```python
+>>> from sympy_extras.core import Rational, Symbol
+>>> from sympy_extras.functions import Hyper, pcfu, struvel, struveh
+>>> z, nu = Symbol('z'), Symbol('nu')
+>>> pcfu(Rational(-5, 2), z), struvel(Rational(-3, 2), z)
+((z**2 - 1)*exp(-z**2/4), besseli(3/2, z))
+>>> struvel(Rational(1, 2), z)
+sqrt(2)*cosh(z)/(sqrt(pi)*sqrt(z)) - sqrt(2)/(sqrt(pi)*sqrt(z))
+>>> print(struveh(nu, z).rewrite(Hyper).args[0])
+(cos(pi*(nu + 1/2))*besselj(-nu, z), (nu <= -3/2) & Contains(nu + 3/2, Integers))
 
 ```
 

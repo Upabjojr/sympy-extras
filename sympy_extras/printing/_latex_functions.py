@@ -51,6 +51,11 @@ from sympy_extras.functions.special.singularity_functions import SingularityFunc
 from sympy_extras.functions.special.spherical_harmonics import YnmNode, ZnmNode
 from sympy_extras.functions.special.tensor_functions import KroneckerDeltaNode, LeviCivitaNode
 from sympy_extras.functions.special.zeta_functions import DirichletEta, LerchPhi, PolyLog, Stieltjes, Zeta
+from sympy_extras.functions.special.kelvin import KelvinBei, KelvinBer, KelvinKei, KelvinKer
+from sympy_extras.functions.special.lommel import LommelS1, LommelS2
+from sympy_extras.functions.special.parabolic_cylinder import ParabolicCylinderD, ParabolicCylinderV
+from sympy_extras.functions.special.struve import AngerJ, StruveH, StruveL, WeberE
+from sympy_extras.functions.special.whittaker import WhittakerM, WhittakerW
 
 from ._latex_names import ACCEPTED_FUNCTIONS
 from .framework import Binding, Result
@@ -374,6 +379,33 @@ def _bessel(p: LatexPrinter, e: Application, ctx: Ctx) -> Res:
 
 
 _register([cls for cls, _, _ in _BESSEL], _bessel)
+
+# the Struve, Anger, Weber, Kelvin, Lommel, Whittaker and parabolic cylinder
+# functions in DLMF's notation (not SymPy's, which has none of them)
+_ONE_INDEX: dict[type[Application], str] = {
+    StruveH: r'\mathbf{H}', StruveL: r'\mathbf{L}', AngerJ: r'\mathbf{J}', WeberE: r'\mathbf{E}',
+    KelvinBer: r'\operatorname{ber}', KelvinBei: r'\operatorname{bei}', KelvinKer: r'\operatorname{ker}',
+    KelvinKei: r'\operatorname{kei}', ParabolicCylinderD: 'D'}
+_TWO_INDICES: dict[type[Application], str] = {LommelS1: 's', LommelS2: 'S', WhittakerM: 'M', WhittakerW: 'W'}
+
+
+def _indexed_function(p: LatexPrinter, e: Application, ctx: Ctx) -> Res:
+    """``H_{nu}(z)``, ``M_{k,m}(z)``: the parameters as subscripts."""
+    head = _ONE_INDEX.get(type(e))
+    count = 1
+    if head is None:
+        head, count = _TWO_INDICES[type(e)], 2
+    below = ctx.subscript()
+    indices = ','.join(p.print(a, below).output for a in e.args[:count])
+    return p.attach(head, '_{%s}%s' % (indices, _round(p, e.args[count:], ctx)), ctx)
+
+
+_register(list(_ONE_INDEX) + list(_TWO_INDICES), _indexed_function)
+
+
+@RULES.of(ParabolicCylinderV)
+def _parabolic_v(p: LatexPrinter, e: ParabolicCylinderV, ctx: Ctx) -> Res:
+    return p.attach('V', _round(p, e.args, ctx), ctx)
 
 #: the letter, the number of parameters in the superscript (in round brackets)
 _POLYNOMIALS: tuple[tuple[type[Application], str, int], ...] = (

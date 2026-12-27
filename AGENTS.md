@@ -256,6 +256,13 @@ sympy_extras/
             hyper.py         Hyper, MeijerG (Expr nodes with parameter lists), AppellF1 / hyper, meijerg, appellf1, PORTED FROM SYMPY
             bsplines.py      bspline_basis, bspline_basis_set, PORTED FROM SYMPY
             elliptic_integrals.py EllipticK, EllipticF, EllipticE, EllipticPi / elliptic_k, ..., PORTED FROM SYMPY (Fresnel in error_functions.py)
+            struve.py        StruveH, StruveL, AngerJ, WeberE / struveh, struvel, angerj, webere (native, no SymPy face)
+            lommel.py        LommelS1, LommelS2 / lommels1, lommels2 (native, no SymPy face)
+            kelvin.py        KelvinBer, KelvinBei, KelvinKer, KelvinKei / ber, bei, ker, kei (native, no SymPy face)
+            whittaker.py     WhittakerM, WhittakerW / whitm, whitw (native, no SymPy face)
+            parabolic_cylinder.py ParabolicCylinderD, ParabolicCylinderV / pcfd, pcfu, pcfv (native, no SymPy face)
+            _mb_common.py, _rewrites_mb.py: their shared base class and helpers; their rewrite rules (hyper, meijerg,
+                             cases at the isolated parameters) and expand_func rules
     core/                    an experimental core: unevaluating classes (Add, Mul, Pow, Mod, Eq, And, Or, Derivative,
                              Subs, Order, ...) and evaluating functions (add, mul, pow, mod, eq, and_, or_, diff,
                              order, ...), typed; pure functions without their variable (purefunction.py: D(f) is
