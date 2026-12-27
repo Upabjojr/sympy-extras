@@ -50,6 +50,7 @@ function (see AGENTS.md).
 | [Only exact solutions](#only-exact-solutions) | `solve` returns no decimals | SymPy's `nsolve`, mpmath's `findroot` |
 | [Infinitely many integer solutions](#infinitely-many-integer-solutions) | families in `k, p, q` | none |
 | [The gcd with 0](#the-gcd-over-the-rationals) | not made monic | `Poly.gcd` |
+| [The domain of a `Poly` with irrational coefficients](#the-domain-of-a-poly-with-irrational-coefficients) | SymPy's: `ZZ[pi]`, `EX` for algebraic numbers | `domain='EX'`; `extension=True` in `gcd`, `factor`, `cancel` |
 | [`expand` and `Piecewise`](#expand-and-piecewise) | branches left alone | none |
 | [The derivative of a `RootSum` with moving roots](#the-derivative-of-a-rootsum-with-moving-roots) | through the simple roots; unevaluated for repeated ones | none |
 
@@ -774,6 +775,37 @@ content stays, as over the integers. `Poly.gcd` over `QQ` is monic.
 2*x
 >>> Poly(2*x, x, domain='QQ').gcd(Poly(0, x, domain='QQ')).as_expr()
 x
+
+```
+
+### The domain of a `Poly` with irrational coefficients
+
+`Poly` chooses its domain as SymPy's `construct_domain` does: numbers and
+functions which are not algebraic numbers (`pi`, `E`, `sin(1)`, `exp(y)`,
+`sqrt(y)`) are generators of a polynomial ring or fraction field
+(`ZZ[pi]`, `QQ(exp(y))`); an algebraic number (`sqrt(2)`, a `CRootOf`), or
+two generators which share a symbol (`y` and `sin(y)`), give the domain
+`EX`, whose elements are expressions. Over `EX` an element is zero when its
+normal form (`cancel`, then the products expanded) is zero: a relation
+which that does not see, such as the minimal polynomial of a `CRootOf`, is
+not used, and the gcd, the division and the degree are those of SymPy's
+`EX`. The alternative, the number field of the algebraic coefficients
+(SymPy's `extension=True`), has exact zero tests and is what the functions
+`gcd`, `lcm` and `resultant` use first when the coefficients are algebraic
+numbers; `factor` over `EX` leaves the polynomial as it is, as SymPy does.
+`roots` of a polynomial over `EX` or over a domain such as `ZZ[pi]` uses the
+formulas over `EX` (the number field of algebraic coefficients, simplified
+roots) first, as before these domains were ported, and the composite
+domain when those do not find every root: `roots(2*x + 1 - exp(3), x)` is
+`-1/2 + exp(3)/2`, where SymPy factors the root of `ZZ[E]`, `(-1 +
+E)*(1 + E + exp(2))/2`.
+
+```python
+>>> from sympy_extras.core import pi, sqrt
+>>> Poly(x - pi, x), Poly(x**2 - sqrt(2), x)
+(Poly(x - pi, x, domain='ZZ[pi]'), Poly(x**2 - sqrt(2), x, domain='EX'))
+>>> Poly(x**2 - 2, x, domain='EX').gcd(Poly(x - sqrt(2), x))
+Poly(x - sqrt(2), x, domain='EX')
 
 ```
 

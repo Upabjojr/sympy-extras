@@ -1,6 +1,6 @@
 """SymPy's ``Poly`` on the typed core: polynomials in generators with
-coefficients in ``ZZ``, ``QQ``, ``ZZ[a, b, ...]``, ``QQ[a, b, ...]`` or the
-fraction fields ``ZZ(a, b, ...)``, ``QQ(a, b, ...)``.
+coefficients in ``ZZ``, ``QQ``, ``ZZ[a, b, ...]``, ``QQ[a, b, ...]``, the
+fraction fields ``ZZ(a, b, ...)``, ``QQ(a, b, ...)`` or ``EX``.
 
 Ported from SymPy's ``sympy.polys.polytools`` and the expression
 conversion of ``sympy.polys.polyutils``: the expression is expanded and
@@ -9,10 +9,16 @@ coefficients, without generators every factor which is not a number
 (``I`` aside) becomes a generator (``sqrt(2)``, ``sin(z)``), sorted as
 SymPy sorts them (``x, y, z`` first, then ``p`` to ``w``, then ``a`` to
 ``o``, then the rest by name); the domain is SymPy's ``construct_domain``
-for coefficients which are polynomials in symbols, ``ZZ(a, b)`` (or
-``QQ(a, b)``) when a denominator is not a number (``x/y``, the numerators
-and denominators of ``as_numer_denom`` deciding between ``ZZ`` and
-``QQ``); a domain can be named (``Poly(x, x, domain='ZZ(y)')``). The
+for coefficients which are polynomials in symbols or in transcendental
+numbers and functions (``ZZ[pi]``, ``ZZ[sin(1)]``, ``QQ[exp(y)]``),
+``ZZ(a, b)`` (or ``QQ(a, b)``) when a denominator is not a number
+(``x/y``, the numerators and denominators of ``as_numer_denom`` deciding
+between ``ZZ`` and ``QQ``), and ``EX`` for algebraic numbers (``sqrt(2)``,
+``CRootOf``) or generators which share a symbol (``y`` and ``sin(y)``),
+whose coefficients are expressions with SymPy's zero test (the normal form
+of :mod:`~sympy_extras.polys.domains.expressiondomain`: a relation such as
+the minimal polynomial of a ``CRootOf`` is not used); a domain can be named
+(``Poly(x, x, domain='ZZ(y)')``, ``domain='EX'``). The
 representation is a sparse polynomial over ``QQ`` in the generators
 followed by the symbols of the domain; over a fraction field the
 polynomial is ``rep/den``, ``den`` a polynomial in the symbols of the
@@ -26,9 +32,14 @@ the factorisation and the square-free decomposition of univariate
 polynomials over ``ZZ`` and ``QQ`` on the typed dense layer. Printed as
 SymPy prints ``Poly``.
 
+Over ``EX`` the arithmetic, ``div``, ``exquo``, ``gcd`` (monic, SymPy's
+``dup_ff_prs_gcd``), ``lcm``, ``cancel``, ``resultant``, ``discriminant``
+and ``sqf_list`` (one generator) are SymPy's; ``factor_list`` gives the
+polynomial itself (SymPy's ``DomainError``); the representation
+(:attr:`Poly.rep`) is over ``QQ`` only, :attr:`Poly.ex_rep` is over ``EX``.
+
 Not ported yet (``CoercionFailed`` or ``OperationNotSupported``): the
-domains ``EX`` (coefficients like ``exp(y)`` with explicit generators),
-``RR``, ``ZZ_I`` and algebraic extensions in ``Poly`` (``factor`` without generators factors over ``ZZ_I``/``QQ_I``,
+domains ``RR``, ``ZZ_I`` and algebraic extensions ``QQ<sqrt(2)>`` in ``Poly`` (``factor`` without generators factors over ``ZZ_I``/``QQ_I``,
 :mod:`~sympy_extras.polys.gaussianfactor`, and ``RR``); the division of
 multivariate polynomials (over ``ZZ[a]`` only when the leading
 coefficient of the divisor is a number, over ``ZZ(a)`` not at all);
@@ -87,8 +98,8 @@ Poly(x + y, x, domain='ZZ(y)')
 # see sympy_extras/LICENSE-SymPy.
 # Changes: a typed sparse representation over QQ with the domain label
 # kept beside it, over a fraction field a numerator and a common
-# denominator; the domains EX, RR, ZZ_I and algebraic extensions and the
-# multivariate division not ported yet.
+# denominator, over EX a sparse polynomial over the expression domain;
+# the domains RR, ZZ_I and algebraic extensions not ported yet.
 # ---------------------------------------------------------------------
 
 from __future__ import annotations
@@ -117,6 +128,7 @@ from builtins import pow as builtins_pow
 from . import densearith, densebasic, densetools, euclidtools, factortools, sqfreetools
 from .domains import QQ, ZZ
 from .domains.domain import Domain
+from .domains.expressiondomain import EX
 from .domains.gaussiandomains import QQ_I, ZZ_I, GaussianInteger, GaussianRational
 from .domains.sparsefractionfield import SparseFracElement, SparseFractionField
 from .domains.sparsepolynomialring import (IntegerPolynomialRing, IteratedPolynomialRing, RationalPolynomialRing,
@@ -288,19 +300,25 @@ def _decompose_without_gens(e: Expr) -> tuple[Decomposed, tuple[Expr, ...]]:
 
 class _Domain:
     """SymPy's domain of a ``Poly`` restricted to ``ZZ``, ``QQ``,
-    ``ZZ[params]``, ``QQ[params]`` and the fraction fields ``ZZ(params)``,
-    ``QQ(params)``: integral or rational coefficients, polynomial (or
-    rational, ``fraction``) in the symbols ``params``."""
+    ``ZZ[params]``, ``QQ[params]``, the fraction fields ``ZZ(params)``,
+    ``QQ(params)`` and ``EX``: integral or rational coefficients,
+    polynomial (or rational, ``fraction``) in the generators ``params`` of
+    the domain (symbols, or transcendental numbers and functions as in
+    ``ZZ[pi]``, ``ZZ[sin(1)]``, ``ZZ[exp(x)]``); with ``ex`` the
+    coefficients are any expressions (SymPy's ``EX``)."""
 
-    __slots__ = ('integral', 'params', 'fraction')
+    __slots__ = ('integral', 'params', 'fraction', 'ex')
 
-    def __init__(self, integral: bool, params: tuple[Symbol, ...], fraction: bool = False) -> None:
-        self.integral: Final[bool] = integral
-        self.params: Final[tuple[Symbol, ...]] = params
-        self.fraction: Final[bool] = fraction and bool(params)
+    def __init__(self, integral: bool, params: tuple[Expr, ...], fraction: bool = False, ex: bool = False) -> None:
+        self.integral: Final[bool] = integral and not ex
+        self.params: Final[tuple[Expr, ...]] = () if ex else params
+        self.fraction: Final[bool] = fraction and bool(params) and not ex
+        self.ex: Final[bool] = ex
 
     @property
     def name(self) -> str:
+        if self.ex:
+            return 'EX'
         ground = 'ZZ' if self.integral else 'QQ'
         if not self.params:
             return ground
@@ -309,29 +327,36 @@ class _Domain:
 
     def __eq__(self, other: object) -> bool:
         return (isinstance(other, _Domain) and other.integral == self.integral and other.params == self.params
-                and other.fraction == self.fraction)
+                and other.fraction == self.fraction and other.ex == self.ex)
 
     def __hash__(self) -> int:
-        return hash(('_Domain', self.integral, self.params, self.fraction))
+        return hash(('_Domain', self.integral, self.params, self.fraction, self.ex))
 
     def to_field(self) -> _Domain:
         """The fraction field of a polynomial domain (``ZZ[y]`` to
         ``ZZ(y)``; ``ZZ`` to ``QQ``), the domain itself for a field."""
+        if self.ex:
+            return self
         if not self.params:
             return _Domain(False, ())
         return _Domain(self.integral, self.params, True)
 
 
+#: SymPy's ``EX``
+_EX_DOMAIN: Final = _Domain(False, (), ex=True)
+
 _DOMAIN_NAME = re.compile(r'^\s*(ZZ|QQ)\s*(?:\[([^\]]*)\]|\(([^)]*)\))?\s*$')
 
 
 def _parse_domain(name: str, symbols: set[Basic]) -> _Domain:
-    """The domain named ``ZZ``, ``QQ``, ``ZZ[a,b]``, ``QQ[a]``, ``ZZ(a,b)``
-    or ``QQ(a)``; the parameters are the symbols of ``symbols`` with those
-    names (new symbols otherwise)."""
+    """The domain named ``ZZ``, ``QQ``, ``ZZ[a,b]``, ``QQ[a]``, ``ZZ(a,b)``,
+    ``QQ(a)`` or ``EX``; the parameters are the symbols of ``symbols`` with
+    those names (new symbols otherwise)."""
+    if name.strip() == 'EX':
+        return _EX_DOMAIN
     match = _DOMAIN_NAME.match(name)
     if match is None:
-        raise OptionError('the domain %s is not ported (ZZ, QQ, ZZ[...], QQ[...], ZZ(...), QQ(...))' % (name,))
+        raise OptionError('the domain %s is not ported (ZZ, QQ, ZZ[...], QQ[...], ZZ(...), QQ(...), EX)' % (name,))
     ground, ring, field = match.group(1), match.group(2), match.group(3)
     names = [n.strip() for n in (ring if ring is not None else field or '').split(',') if n.strip()]
     if (ring is not None or field is not None) and not names:
@@ -345,21 +370,40 @@ def _parse_domain(name: str, symbols: set[Basic]) -> _Domain:
 
 # PORTED FROM SYMPY: sympy/polys/domains/domain.py:Domain.unify_composite
 def _unify_domains(a: _Domain, b: _Domain) -> _Domain:
+    if a.ex or b.ex:
+        return _EX_DOMAIN
     params = sort_gens(list(dict.fromkeys(a.params + b.params)))
-    symbols = tuple(p for p in params if isinstance(p, Symbol))
     integral = a.integral and b.integral
     if a.fraction != b.fraction and (a.params if b.fraction else b.params) and not (
             not a.integral and not b.integral):
         # ZZ[x] and QQ(x), QQ[x] and ZZ(x): ZZ(x)
         integral = True
-    return _Domain(integral, symbols, a.fraction or b.fraction)
+    return _Domain(integral, params, a.fraction or b.fraction)
 
 
-def _terms_in(e: Expr, params: Sequence[Symbol]) -> dict[Monomial, Fraction]:
+def _terms_in(e: Expr, params: Sequence[Expr]) -> dict[Monomial, Fraction]:
     """:func:`~sympy_extras.polys.polyutils.dict_from_expr` in the
     parameters, which may have the same name: ``x + p - q`` was the
-    polynomial ``x`` in ``x`` for two dummies named ``s``."""
-    names = [p.name for p in params]
+    polynomial ``x`` in ``x`` for two dummies named ``s``. Parameters
+    which are not symbols (``pi``, ``sin(1)``, ``sqrt(x)``) are taken as
+    the generators of :func:`_decompose_with_gens` (``x`` is ``sqrt(x)**2``);
+    ``ValueError`` when ``e`` is no polynomial with rational coefficients
+    in them."""
+    symbols = [p for p in params if isinstance(p, Symbol)]
+    if len(symbols) < len(params):
+        try:
+            decomposed = _decompose_with_gens(e, params)
+        except PolynomialError as error:
+            raise ValueError(str(error)) from None
+        terms: dict[Monomial, Fraction] = {}
+        for m, cs in decomposed.items():
+            c = add(*cs)
+            if not isinstance(c, Rational):
+                raise ValueError('%s is not a polynomial in %s' % (e, ', '.join(str(p) for p in params)))
+            if c.p:
+                terms[m] = c.as_fraction()
+        return terms
+    names = [p.name for p in symbols]
     if len(set(names)) == len(names):
         return dict_from_expr(e, names, QQ)
     names = ['_p%d' % i for i in range(len(params))]
@@ -367,7 +411,7 @@ def _terms_in(e: Expr, params: Sequence[Symbol]) -> dict[Monomial, Fraction]:
     return dict_from_expr(as_expr(e.xreplace(rule)), names, QQ)
 
 
-def _coefficient_dicts(c: Expr, params: Sequence[Symbol]
+def _coefficient_dicts(c: Expr, params: Sequence[Expr]
                        ) -> Optional[tuple[dict[Monomial, Fraction], dict[Monomial, Fraction]]]:
     """The numerator and the denominator of a coefficient as polynomials in
     the parameters ``params`` (``as_numer_denom``), ``None`` when they
@@ -379,46 +423,78 @@ def _coefficient_dicts(c: Expr, params: Sequence[Symbol]
         return None
 
 
-# PORTED FROM SYMPY: sympy/polys/constructor.py:construct_domain (rationals, polynomial rings and
-# fraction fields, _construct_composite)
+def _not_ported(c: Expr) -> Optional[str]:
+    """The name of SymPy's domain for a number which no ported domain
+    takes: ``RR`` for a float, ``ZZ_I`` for a Gaussian number (``None``
+    for the others)."""
+    from sympy_extras.core.numbers import Float
+    if isinstance(c, Float):
+        return 'RR'
+    if c.has(I):
+        return 'ZZ_I'
+    return None
+
+
+# PORTED FROM SYMPY: sympy/polys/constructor.py:construct_domain, _construct_simple (without extension),
+# _construct_composite, _construct_expression
 def _construct_domain(coefficients: Sequence[Expr]) -> _Domain:
-    symbols: set[Expr] = set()
+    """SymPy's ``construct_domain`` without the option ``extension``:
+    ``ZZ``/``QQ`` for rational numbers; otherwise the generators of the
+    numerators and denominators (SymPy's ``parallel_dict_from_basic``)
+    make a polynomial ring or a fraction field over ``ZZ``/``QQ``, unless
+    one of them is an algebraic number (``sqrt(2)``, ``CRootOf``) or two
+    of them share a symbol (``x`` and ``sin(x)``): then ``EX``. Floats
+    (``RR``) and ``I`` (``ZZ_I``) are not ported (``CoercionFailed``)."""
+    if all(isinstance(c, Rational) for c in coefficients):
+        integral = all(isinstance(c, Integer) for c in coefficients)
+        return _Domain(integral, ())
     for c in coefficients:
-        if c.has(I):
-            raise CoercionFailed('the domain ZZ_I of %s is not ported yet' % (c,))
-        for s in c.free_symbols:
-            symbols.add(s)
-    params = tuple(p for p in sort_gens(list(symbols)) if isinstance(p, Symbol))
+        if c.is_number:
+            unported = _not_ported(c)
+            if unported is not None:
+                raise CoercionFailed('the domain %s of %s is not ported yet' % (unported, c))
+    numers: list[Expr] = []
+    denoms: list[Expr] = []
+    for c in coefficients:
+        numer, denom = c.as_numer_denom()
+        numers.append(numer)
+        denoms.append(denom)
+    decomposed, gens = _decompose_without_gens_many(numers + denoms)
+    if not gens:
+        return _EX_DOMAIN
+    if any(g.is_number and g.is_algebraic for g in gens):
+        # number-like generators: SymPy's EX
+        return _EX_DOMAIN
+    seen: set[Basic] = set()
+    for g in gens:
+        symbols = g.free_symbols
+        if seen & symbols:
+            # there could be algebraic relations between the generators
+            return _EX_DOMAIN
+        seen |= symbols
+    values: list[Expr] = [v for terms in decomposed for cs in terms.values() for v in cs]
+    for v in values:
+        unported = _not_ported(v)
+        if unported is not None:
+            raise CoercionFailed('the domain %s[...] of %s is not ported yet' % (unported, v))
+        if not isinstance(v, Rational):
+            return _EX_DOMAIN
+    k = len(coefficients)
+    zeros = tuple(0 for _ in gens)
+    fraction = any(len(d) > 1 or zeros not in d for d in decomposed[k:])
     integral = True
-    polynomial_values: list[Fraction] = []
-    fraction = False
-    for c in coefficients:
-        if params:
-            try:
-                terms = _terms_in(c, params)
-            except ValueError:
-                if _coefficient_dicts(c, params) is None:
-                    raise CoercionFailed('the domain of %s (EX) is not ported yet' % (c,))
-                fraction = True
-                continue
-            polynomial_values.extend(terms.values())
-        else:
-            if not isinstance(c, Rational):
-                raise CoercionFailed('the domain of %s (EX, RR or an extension) is not ported yet' % (c,))
-            polynomial_values.append(c.as_fraction())
     if fraction:
-        # SymPy's _construct_composite: the coefficients of every numerator
-        # and denominator decide between ZZ(params) and QQ(params)
-        for c in coefficients:
-            parts = _coefficient_dicts(c, params)
-            if parts is None:
-                raise CoercionFailed('the domain of %s (EX) is not ported yet' % (c,))
-            if any(v.denominator != 1 for part in parts for v in part.values()):
-                integral = False
-        return _Domain(integral, params, True)
-    if any(v.denominator != 1 for v in polynomial_values):
-        integral = False
-    return _Domain(integral, params)
+        for terms in decomposed:
+            for cs in terms.values():
+                if not isinstance(add(*cs), Integer):
+                    integral = False
+    else:
+        for numer_terms, denom_terms in zip(decomposed[:k], decomposed[k:]):
+            d = add(*denom_terms[zeros])
+            for cs in numer_terms.values():
+                if not isinstance(mul(add(*cs), pow(d, Integer(-1))), Integer):
+                    integral = False
+    return _Domain(integral, gens, fraction)
 
 
 # ---------------------------------------------------------------------
@@ -474,18 +550,90 @@ def _recursive_division(f: dict[Monomial, T], g: dict[Monomial, T], K: Domain[T]
     return quotient, remainder
 
 
+def _ex_monic(f: PolyElement[Expr]) -> PolyElement[Expr]:
+    """``f`` over ``EX`` divided by its leading coefficient (lex,
+    SymPy's ``dmp_ground_monic``)."""
+    if not f.terms:
+        return f
+    lc = f.terms[max(f.terms)]
+    if EX.is_one(lc):
+        return f
+    return f.ring.from_dict({m: EX.quo(c, lc) for m, c in f.terms.items()})
+
+
+def _ex_exquo(f: PolyElement[Expr], g: PolyElement[Expr]) -> PolyElement[Expr]:
+    """The exact quotient over ``EX`` by the recursive division
+    (``ExactQuotientFailed`` when the remainder is not zero)."""
+    q, r = _recursive_division(dict(f.terms), dict(g.terms), EX)
+    if r:
+        from .polyerrors import ExactQuotientFailed
+        raise ExactQuotientFailed('%s does not divide %s' % (g, f))
+    return f.ring.from_dict(q)
+
+
+# PORTED FROM SYMPY: sympy/polys/euclidtools.py:dup_ff_prs_gcd, dmp_ff_prs_gcd (over EX)
+def _ex_gcd(f: PolyElement[Expr], g: PolyElement[Expr]) -> PolyElement[Expr]:
+    """The monic gcd over ``EX``: in one generator the last subresultant
+    made monic, in several the gcd of the sparse ring over ``EX`` made
+    monic."""
+    ring = f.ring
+    if not f.terms:
+        return _ex_monic(g)
+    if not g.terms:
+        return _ex_monic(f)
+    if ring.ngens == 1:
+        df = densebasic.dup_from_dict({m[0]: c for m, c in f.terms.items()}, EX)
+        dg = densebasic.dup_from_dict({m[0]: c for m, c in g.terms.items()}, EX)
+        h = densetools.dup_monic(euclidtools.dup_subresultants(df, dg, EX)[-1], EX)
+        d = len(h) - 1
+        return ring.from_dict({(d - i,): c for i, c in enumerate(h)})
+    R = SparsePolynomialRing(EX, ring.names)
+    return _ex_monic(ring.from_dict(dict(R.gcd(R.ring.from_dict(dict(f.terms)), R.ring.from_dict(dict(g.terms))).terms)))
+
+
+def _ex_resultant_first(f: PolyElement[Expr], g: PolyElement[Expr]) -> PolyElement[Expr]:
+    """The resultant over ``EX`` in the first variable, as a polynomial
+    of the ring constant in it."""
+    ring = f.ring
+    names = ring.names
+    if len(names) == 1:
+        rf = densebasic.dup_from_dict({m[0]: c for m, c in f.terms.items()}, EX)
+        rg = densebasic.dup_from_dict({m[0]: c for m, c in g.terms.items()}, EX)
+        return ring.from_dict({(0,): euclidtools.dup_resultant(rf, rg, EX)})
+    R = SparsePolynomialRing(EX, names)
+    inner = SparsePolynomialRing(EX, names[1:])
+    value = euclidtools.dup_prs_resultant(R.to_univariate(R.ring.from_dict(dict(f.terms)), inner),
+                                          R.to_univariate(R.ring.from_dict(dict(g.terms)), inner), inner)
+    return ring.from_dict({(0,) + m: c for m, c in value.terms.items()})
+
+
+def _ex_from_coefficients(coefficients: dict[Monomial, Expr], gens: tuple[Expr, ...]) -> PolyElement[Expr]:
+    """The representation over ``EX`` of the coefficients (a coefficient
+    whose normal form is zero dropped)."""
+    ring = PolyRing(EX, _internal_names(len(gens), 0))
+    return ring.from_dict({m: EX.from_expr(c) for m, c in coefficients.items()})
+
+
 # PORTED FROM SYMPY: sympy/polys/polytools.py:Poly
 class Poly:
     """A polynomial in ``gens`` with coefficients in a domain (``ZZ``,
-    ``QQ``, ``ZZ[a, b]``, ``QQ[a, b]``, ``ZZ(a, b)``, ``QQ(a, b)``; the
-    domain named by ``domain`` when it is given).
+    ``QQ``, ``ZZ[a, b]``, ``QQ[a, b]``, ``ZZ(a, b)``, ``QQ(a, b)``, the
+    generators of the domain symbols or transcendental numbers such as
+    ``pi``, or ``EX``; the domain named by ``domain`` when it is given).
+
+    >>> from sympy_extras.core import Symbol, pi, sqrt
+    >>> x = Symbol('x')
+    >>> Poly(x - pi, x), Poly(x**2 - sqrt(2), x)
+    (Poly(x - pi, x, domain='ZZ[pi]'), Poly(x**2 - sqrt(2), x, domain='EX'))
+    >>> Poly(x**2 - 2, x, domain='EX').div(Poly(x - sqrt(2), x))
+    (Poly(x + sqrt(2), x, domain='EX'), Poly(0, x, domain='EX'))
 
     Over a fraction field the polynomial is ``rep/den``: ``rep`` a
     polynomial in the generators and the parameters, ``den`` one in the
     parameters only, both with integer coefficients, without common factor
     and the leading coefficient of ``den`` positive."""
 
-    __slots__ = ('_rep', '_gens', '_domain', '_den')
+    __slots__ = ('_qrep', '_gens', '_domain', '_den', '_ex')
 
     def __init__(self, expr: PolyLike, *gens: ExprLike, domain: Optional[str] = None) -> None:
         if isinstance(expr, Poly):
@@ -495,10 +643,11 @@ class Poly:
                 source = expr
                 if domain is not None:
                     source = expr._set_domain(_parse_domain(domain, expr.free_symbols))
-                self._rep: PolyElement[Fraction] = source._rep
+                self._qrep: PolyElement[Fraction] = source._qrep
                 self._gens: tuple[Expr, ...] = source._gens
                 self._domain: _Domain = source._domain
                 self._den: Optional[PolyElement[Fraction]] = source._den
+                self._ex: Optional[PolyElement[Expr]] = source._ex
                 return
         e = to_expr(expr)
         if e.is_commutative is False:
@@ -516,14 +665,20 @@ class Poly:
         natural = _construct_domain(list(coefficients.values()))
         self._gens = generators
         self._domain = natural
-        if natural.fraction:
-            self._rep, self._den = _fraction_from_coefficients(coefficients, generators, natural)
+        self._ex = None
+        if natural.ex:
+            self._qrep = PolyRing(QQ, _internal_names(len(generators), 0)).zero
+            self._den = None
+            self._ex = _ex_from_coefficients(coefficients, generators)
+        elif natural.fraction:
+            self._qrep, self._den = _fraction_from_coefficients(coefficients, generators, natural)
         else:
-            self._rep = _rep_from_coefficients(coefficients, generators, natural)
+            self._qrep = _rep_from_coefficients(coefficients, generators, natural)
             self._den = None
         if domain is not None:
             converted = self._set_domain(_parse_domain(domain, set(e.free_symbols)))
-            self._rep, self._domain, self._den = converted._rep, converted._domain, converted._den
+            self._qrep, self._domain, self._den = converted._qrep, converted._domain, converted._den
+            self._ex = converted._ex
 
     @classmethod
     def _new(cls, rep: PolyElement[Fraction], gens: tuple[Expr, ...], domain: _Domain,
@@ -533,11 +688,35 @@ class Poly:
         fraction field ``rep/den`` (``den`` one when it is not given),
         which must be reduced (:func:`_reduce_fraction`)."""
         obj = cls.__new__(cls)
-        obj._rep = rep
+        obj._qrep = rep
         obj._gens = gens
         obj._domain = domain
         obj._den = (den if den is not None else rep.ring.one) if domain.fraction else None
+        obj._ex = None
         return obj
+
+    @classmethod
+    def _new_ex(cls, rep: PolyElement[Expr], gens: tuple[Expr, ...]) -> Poly:
+        """The polynomial over ``EX`` of a representation over
+        :data:`~sympy_extras.polys.domains.expressiondomain.EX` (its ring
+        having the internal names of ``gens``)."""
+        obj = cls.__new__(cls)
+        obj._qrep = PolyRing(QQ, _internal_names(len(gens), 0)).zero
+        obj._gens = gens
+        obj._domain = _EX_DOMAIN
+        obj._den = None
+        obj._ex = rep
+        return obj
+
+    @property
+    def _rep(self) -> PolyElement[Fraction]:
+        """The rational representation; ``CoercionFailed`` over ``EX``,
+        whose methods use :attr:`_ex` (no method can take the placeholder
+        for the polynomial; a caller which falls back on the error of a
+        domain which is not ported keeps doing so)."""
+        if self._ex is not None:
+            raise CoercionFailed('this operation is not ported over EX (%s)' % (self,))
+        return self._qrep
 
     def _fraction(self, rep: PolyElement[Fraction], den: PolyElement[Fraction],
                   domain: Optional[_Domain] = None) -> Poly:
@@ -563,6 +742,14 @@ class Poly:
         (SymPy's ``Poly(..., domain=...)``; ``CoercionFailed`` otherwise)."""
         if domain == self._domain:
             return self
+        if domain.ex:
+            return self._to_ex()
+        if self._domain.ex:
+            # SymPy's conversion from EX: each coefficient into the domain
+            natural = Poly(self.as_expr(), *self._gens)
+            if natural._domain.ex:
+                raise CoercionFailed('cannot convert %s into %s' % (self, domain.name))
+            return natural._set_domain(domain)
         own = self._domain
         if (not set(own.params) <= set(domain.params) or (own.fraction and not domain.fraction)
                 or (domain.integral and not domain.fraction and not own.integral)):
@@ -594,8 +781,25 @@ class Poly:
         """The representation: a sparse polynomial over ``QQ`` in the
         generators followed by the parameters of the domain (internal
         variable names); over a fraction field the numerator, the
-        polynomial being ``rep/den``."""
+        polynomial being ``rep/den``. ``CoercionFailed`` over ``EX``
+        (:attr:`ex_rep`)."""
         return self._rep
+
+    @property
+    def ex_rep(self) -> PolyElement[Expr]:
+        """The representation over ``EX``: a sparse polynomial in the
+        generators (internal variable names) over
+        :data:`~sympy_extras.polys.domains.expressiondomain.EX`; the
+        polynomial converted to ``EX`` over the other domains."""
+        ex = self._to_ex()._ex
+        if ex is None:
+            raise OperationNotSupported('no representation over EX')
+        return ex
+
+    @property
+    def is_ex(self) -> bool:
+        """Whether the domain is ``EX``."""
+        return self._ex is not None
 
     @property
     def is_fraction_field(self) -> bool:
@@ -631,7 +835,11 @@ class Poly:
         symbols: set[Basic] = set()
         for g in self._gens:
             symbols |= g.free_symbols
-        symbols |= set(self._domain.params)
+        for p in self._domain.params:
+            symbols |= p.free_symbols
+        if self._ex is not None:
+            for c in self._ex.terms.values():
+                symbols |= c.free_symbols
         return symbols
 
     @property
@@ -690,6 +898,9 @@ class Poly:
     def terms(self) -> list[tuple[Monomial, Expr]]:
         """The terms ``(monomial, coefficient)`` in lex order, the
         coefficients as expressions."""
+        if self._ex is not None:
+            ex = self._ex
+            return [(m, ex.terms[m]) for m in sorted(ex.terms, reverse=True)]
         grouped = self._split()
         if self._den is not None:
             denom = self._param_terms(self._den)
@@ -756,33 +967,46 @@ class Poly:
         """The degree in ``gen`` (``-1`` for the zero polynomial; SymPy
         gives ``-oo``)."""
         i = self._gen_index(gen)
-        if not self._rep.terms:
+        monomials = self._monomials()
+        if not monomials:
             return -1
-        return max(m[i] for m in self._rep.terms)
+        return max(m[i] for m in monomials)
+
+    def _monomials(self) -> list[Monomial]:
+        """The monomials in the generators of the representation (with
+        repetitions over a polynomial domain)."""
+        if self._ex is not None:
+            return list(self._ex.terms)
+        n = len(self._gens)
+        return [m[:n] for m in self._rep.terms]
 
     def degree_list(self) -> tuple[int, ...]:
         return tuple(self.degree(i) for i in range(len(self._gens)))
 
     def total_degree(self) -> int:
-        n = len(self._gens)
-        if not self._rep.terms:
+        monomials = self._monomials()
+        if not monomials:
             return -1
-        return max(sum(m[:n]) for m in self._rep.terms)
+        return max(sum(m) for m in monomials)
 
     def length(self) -> int:
-        return len(self._split())
+        return len(set(self._monomials()))
 
     @property
     def is_zero(self) -> bool:
+        if self._ex is not None:
+            return not self._ex.terms
         return not self._rep.terms
 
     @property
     def is_one(self) -> bool:
+        if self._ex is not None:
+            return self._ex == self._ex.ring.one
         return self._rep == self._rep.ring.one and (self._den is None or self._den == self._rep.ring.one)
 
     @property
     def is_ground(self) -> bool:
-        return all(not any(m) for m in self._split())
+        return all(not any(m) for m in self._monomials())
 
     @property
     def is_monic(self) -> bool:
@@ -790,11 +1014,11 @@ class Poly:
 
     @property
     def is_linear(self) -> bool:
-        return all(sum(m) <= 1 for m in self._split())
+        return all(sum(m) <= 1 for m in self._monomials())
 
     @property
     def is_quadratic(self) -> bool:
-        return all(sum(m) <= 2 for m in self._split())
+        return all(sum(m) <= 2 for m in self._monomials())
 
     # -- printing
 
@@ -858,6 +1082,8 @@ class Poly:
         if isinstance(other, Poly):
             if self._gens != other._gens:
                 return False
+            if self._ex is not None or other._ex is not None:
+                return (self._to_ex() - other._to_ex()).is_zero
             if self._domain.params == other._domain.params:
                 # one ring: the representations are equal exactly when the
                 # polynomials are (whatever ZZ or QQ says; the fractions
@@ -873,8 +1099,7 @@ class Poly:
     def __hash__(self) -> int:
         # the monomials in the generators which have a nonzero
         # coefficient, whatever the parameters of the domain
-        n = len(self._gens)
-        return hash(('Poly', self._gens, frozenset(m[:n] for m in self._rep.terms)))
+        return hash(('Poly', self._gens, frozenset(self._monomials())))
 
     # -- arithmetic
 
@@ -892,7 +1117,9 @@ class Poly:
 
     def _converted(self, domain: _Domain) -> Poly:
         """The polynomial over a larger domain (more parameters, ``QQ`` for
-        ``ZZ``, the fraction field of a polynomial ring)."""
+        ``ZZ``, the fraction field of a polynomial ring, ``EX``)."""
+        if domain.ex:
+            return self._to_ex()
         n = len(self._gens)
         position = {p: i for i, p in enumerate(domain.params)}
         ring = PolyRing(QQ, _internal_names(n, len(domain.params)))
@@ -926,12 +1153,16 @@ class Poly:
         return Poly._new(rep, self._gens, domain)
 
     def __neg__(self) -> Poly:
+        if self._ex is not None:
+            return Poly._new_ex(-self._ex, self._gens)
         if self._den is not None:
             return Poly._new(-self._rep, self._gens, self._domain, self._den)
         return self._same_ring(-self._rep)
 
     def __add__(self, other: PolyLike) -> Poly:
         a, b = self._unified(other)
+        if a._ex is not None and b._ex is not None:
+            return Poly._new_ex(a._ex + b._ex, a._gens)
         if a._den is not None and b._den is not None:
             if a._den == b._den:
                 return a._fraction(a._rep + b._rep, a._den)
@@ -943,6 +1174,8 @@ class Poly:
 
     def __sub__(self, other: PolyLike) -> Poly:
         a, b = self._unified(other)
+        if a._ex is not None and b._ex is not None:
+            return Poly._new_ex(a._ex - b._ex, a._gens)
         if a._den is not None:
             return a.__add__(-b)
         return a._same_ring(a._rep - b._rep)
@@ -952,6 +1185,8 @@ class Poly:
 
     def __mul__(self, other: PolyLike) -> Poly:
         a, b = self._unified(other)
+        if a._ex is not None and b._ex is not None:
+            return Poly._new_ex(a._ex * b._ex, a._gens)
         if a._den is not None and b._den is not None:
             return a._fraction(a._rep * b._rep, a._den * b._den)
         return a._same_ring(a._rep * b._rep)
@@ -962,12 +1197,16 @@ class Poly:
     def __pow__(self, n: int) -> Poly:
         if n < 0:
             raise PolynomialError('negative powers of a polynomial')
+        if self._ex is not None:
+            return Poly._new_ex(self._ex ** n, self._gens)
         if self._den is not None:
             # the powers of a reduced fraction are reduced
             return Poly._new(self._rep ** n, self._gens, self._domain, self._den ** n)
         return self._same_ring(self._rep ** n)
 
     def diff(self, gen: Union[int, ExprLike] = 0) -> Poly:
+        if self._ex is not None:
+            return Poly._new_ex(self._ex.diff(self._gen_index(gen)), self._gens)
         if self._den is not None:
             return self._fraction(self._rep.diff(self._gen_index(gen)), self._den)
         return self._same_ring(self._rep.diff(self._gen_index(gen)))
@@ -995,6 +1234,11 @@ class Poly:
                 return evaluated._set_domain(self._domain)
             except CoercionFailed:
                 return evaluated
+        if self._ex is not None:
+            # SymPy evaluates over EX: an element of it, a polynomial over it
+            if not rest:
+                return result
+            return Poly(result, *rest)._to_ex()
         if not rest:
             return result
         return Poly(result, *rest)
@@ -1008,6 +1252,27 @@ class Poly:
             return e
         numer, denom = parts
         return self._fraction_expr(numer, denom)
+
+    # -- the domain EX
+
+    def _to_ex(self) -> Poly:
+        """The polynomial over ``EX``."""
+        if self._ex is not None:
+            return self
+        ring = PolyRing(EX, _internal_names(len(self._gens), 0))
+        return Poly._new_ex(ring.from_dict({m: EX.from_expr(c) for m, c in self.terms()}), self._gens)
+
+    def _ex_pair(self, other: PolyLike) -> Optional[tuple[PolyElement[Expr], PolyElement[Expr]]]:
+        """The representations over ``EX`` of ``self`` and ``other`` when
+        their common domain is ``EX`` (``None`` otherwise), with the
+        generators of :meth:`_unified`."""
+        a, b = self._unified(other)
+        if a._ex is None or b._ex is None:
+            return None
+        return a._ex, b._ex
+
+    def _with_ex(self, rep: PolyElement[Expr]) -> Poly:
+        return Poly._new_ex(rep, self._gens)
 
     # -- algorithms on the representation
 
@@ -1042,6 +1307,8 @@ class Poly:
         by the gcd of the parameter ring), monic (``dmp_ff_prs_gcd``) over
         a fraction field."""
         a, b = self._unified(other)
+        if a._ex is not None and b._ex is not None:
+            return a._with_ex(_ex_gcd(a._ex, b._ex))
         if a._den is not None:
             return a._ground_monic(a._numerator().gcd(b._numerator())._rep)
         if a._domain.integral:
@@ -1056,6 +1323,11 @@ class Poly:
     # PORTED FROM SYMPY: sympy/polys/euclidtools.py:dup_rr_lcm, dmp_rr_lcm, dup_ff_lcm, dmp_ff_lcm
     def lcm(self, other: PolyLike) -> Poly:
         a, b = self._unified(other)
+        if a._ex is not None and b._ex is not None:
+            # dmp_ff_lcm: the monic product over the gcd
+            if a.is_zero or b.is_zero:
+                return a._with_ex(a._ex.ring.zero)
+            return a._with_ex(_ex_monic((a._ex * b._ex).exquo(_ex_gcd(a._ex, b._ex))))
         if a.is_zero or b.is_zero:
             return a._same_ring(a._rep.ring.zero)
         if a._den is not None:
@@ -1083,6 +1355,8 @@ class Poly:
         g = a.gcd(b)
         if g.is_zero:
             return g, a, b
+        if a._ex is not None and b._ex is not None and g._ex is not None:
+            return g, a._with_ex(_ex_exquo(a._ex, g._ex)), b._with_ex(_ex_exquo(b._ex, g._ex))
         if a._den is not None:
             return g, a.exquo(g), b.exquo(g)
         return g, a._same_ring(a._rep.exquo(g._rep)), b._same_ring(b._rep.exquo(g._rep))
@@ -1108,6 +1382,8 @@ class Poly:
         fraction field when that is not a number (SymPy's ``to_field``)."""
         if self.is_zero:
             return self
+        if self._ex is not None:
+            return self._with_ex(_ex_monic(self._ex))
         if self._den is not None:
             return self._ground_monic(self._rep)
         lc = self._rep.LC
@@ -1120,7 +1396,9 @@ class Poly:
     def content(self) -> Expr:
         """The gcd of the coefficients (over a fraction field the gcd of
         their numerators over the lcm of their denominators, SymPy's
-        ``Field.gcd``)."""
+        ``Field.gcd``; over ``EX``, whose gcd is ``1``, one)."""
+        if self._ex is not None:
+            return Integer(0) if self.is_zero else Integer(1)
         if self._den is not None:
             if self.is_zero:
                 return Integer(0)
@@ -1183,6 +1461,8 @@ class Poly:
         return dict(cq.numer.terms), dict(cq.denom.terms)
 
     def primitive(self) -> tuple[Expr, Poly]:
+        if self._ex is not None:
+            return self.content(), self
         if self._den is not None:
             if self.is_zero:
                 return Integer(0), self
@@ -1217,6 +1497,9 @@ class Poly:
         a, b = self._unified(other)
         if b.is_zero:
             raise ZeroDivisionError('polynomial division by zero')
+        if a._ex is not None and b._ex is not None:
+            q_ex, r_ex = _recursive_division(dict(a._ex.terms), dict(b._ex.terms), EX)
+            return a._with_ex(a._ex.ring.from_dict(q_ex)), a._with_ex(a._ex.ring.from_dict(r_ex))
         if len(a._gens) > 1:
             return a._div_multivariate(b)
         if a._den is not None:
@@ -1241,23 +1524,27 @@ class Poly:
         ``div(auto=True)``, over the field of the coefficients (``QQ``,
         ``ZZ(a)``), the results brought back to the domain when both are
         over it."""
-        names = [p.name for p in self._domain.params]
+        params = self._domain.params
+        names = _internal_names(0, len(params))
         if not names:
             quotient, remainder = _multivariate_division(self.terms(), b.terms(), QQ, QQ.from_expr, QQ.to_expr)
-        elif len(set(names)) < len(names):
-            raise OperationNotSupported('division with two parameters of the same name in %s' % (names,))
         else:
-            K = SparseFractionField(RationalPolynomialRing(names))
-            by_name: dict[Basic, Basic] = {Symbol(p.name): p for p in self._domain.params}
-            plain: dict[Basic, Basic] = {p: q for q, p in by_name.items()}
+            R = RationalPolynomialRing(names)
+            K = SparseFractionField(R)
+            back: dict[Basic, Basic] = {Symbol(name): p for name, p in zip(names, params)}
+
+            def convert(c: Expr) -> SparseFracElement[Fraction]:
+                parts = _coefficient_dicts(c, params)
+                if parts is None:
+                    raise CoercionFailed('cannot convert %s into %s' % (c, self._domain.name))
+                return K.new(R.ring.from_dict(parts[0]), R.ring.from_dict(parts[1]))
             quotient, remainder = _multivariate_division(
-                self.terms(), b.terms(), K, lambda c: K.from_expr(as_expr(c.xreplace(plain))),
-                lambda c: as_expr(K.to_expr(c).xreplace(by_name)))
+                self.terms(), b.terms(), K, convert, lambda c: as_expr(K.to_expr(c).xreplace(back)))
         parts = [add(*[mul(c, *[pow(g, Integer(e)) for g, e in zip(self._gens, m)]) for m, c in part])
                  for part in (quotient, remainder)]
         for domain in (self._domain, self._domain.to_field() if names else _Domain(False, ())):
             try:
-                q, r = (Poly(part, *self._gens, domain=domain.name) for part in parts)
+                q, r = (Poly(part, *self._gens)._set_domain(domain) for part in parts)
             except (CoercionFailed, PolynomialError):
                 continue
             return q, r
@@ -1349,6 +1636,9 @@ class Poly:
         a, b = self._unified(other)
         if b.is_zero:
             raise ZeroDivisionError('cancel by a zero polynomial')
+        if a._ex is not None and b._ex is not None:
+            p_ex, q_ex = _cancel_ex(dict(a._ex.terms), dict(b._ex.terms), len(a._gens))
+            return Integer(1), a._with_ex(a._ex.ring.from_dict(p_ex)), a._with_ex(a._ex.ring.from_dict(q_ex))
         if a._den is not None:
             return a._cancel_fraction(b)
         cp, cq = 1, 1
@@ -1434,6 +1724,14 @@ class Poly:
 
     def exquo(self, other: PolyLike) -> Poly:
         a, b = self._unified(other)
+        if a._ex is not None and b._ex is not None:
+            if b.is_zero:
+                raise ZeroDivisionError('polynomial division by zero')
+            q, r = a.div(b)
+            if not r.is_zero:
+                from .polyerrors import ExactQuotientFailed
+                raise ExactQuotientFailed('%s does not divide %s' % (b, a))
+            return q
         if a._den is not None:
             # over a fraction field: by the primitive part of the divisor
             # (Gauss's lemma), the content going into the denominator
@@ -1461,6 +1759,8 @@ class Poly:
         E**deg(a))``."""
         a, b = self._unified(other)
         n = len(a._gens)
+        if a._ex is not None and b._ex is not None:
+            return a._ex_after_first_gen(_ex_resultant_first(a._ex, b._ex))
         names = _internal_names(n, len(a._domain.params))
         value = _resultant_first(a._rep, b._rep, names, a._domain.integral or a._den is not None)
         den: Optional[PolyElement[Fraction]] = None
@@ -1470,6 +1770,14 @@ class Poly:
             else:
                 den = a.den ** max(b.degree(), 0) * b.den ** max(a.degree(), 0)
         return a._after_first_gen(value, den)
+
+    def _ex_after_first_gen(self, value: PolyElement[Expr]) -> Union[Poly, Expr]:
+        """:meth:`_after_first_gen` over ``EX``."""
+        n = len(self._gens)
+        if n == 1:
+            return value.terms.get((0,), Integer(0))
+        ring = PolyRing(EX, _internal_names(n - 1, 0))
+        return Poly._new_ex(ring.from_dict({m[1:]: c for m, c in value.terms.items()}), self._gens[1:])
 
     def _after_first_gen(self, value: PolyElement[Fraction], den: Optional[PolyElement[Fraction]]
                          ) -> Union[Poly, Expr]:
@@ -1497,6 +1805,13 @@ class Poly:
         n = self.degree()
         if n < 1:
             return Integer(0)
+        if self._ex is not None:
+            f = self._ex
+            value_ex = _ex_resultant_first(f, f.diff(0))
+            value_ex = _ex_exquo(value_ex, f.ring.from_dict({(0,) + m[1:]: c for m, c in f.terms.items() if m[0] == n}))
+            if (n * (n - 1) // 2) % 2:
+                value_ex = -value_ex
+            return self._ex_after_first_gen(value_ex)
         k = len(self._gens)
         names = _internal_names(k, len(self._domain.params))
         if len(names) > 1 and n <= _GENERIC_DISCRIMINANT_DEGREE:
@@ -1519,6 +1834,8 @@ class Poly:
         over ``ZZ`` and a polynomial domain the content with the sign, over
         a fraction field the leading coefficient and monic factors."""
         from .multisqf import IntegerSqfDomain, ParameterSqfDomain, RationalSqfDomain, sqf_list
+        if self._ex is not None:
+            return self._ex_sqf_list()
         if self._den is not None:
             if self.is_zero:
                 return (Integer(0), [])
@@ -1562,6 +1879,10 @@ class Poly:
         numerator over ``ZZ[a]``, the denominator going into the constant."""
         if self.is_zero:
             return (Integer(0), [])
+        if self._ex is not None:
+            # SymPy: no factorisation over EX (DomainError), the polynomial
+            # itself
+            return (Integer(1), [(self, 1)])
         if self._den is not None:
             c, numerator_factors = self._numerator().factor_list()
             # the constant c (a polynomial in the parameters) over the
@@ -1611,6 +1932,27 @@ class Poly:
 
     def _param_expr(self, terms: dict[Monomial, Fraction]) -> Expr:
         return self._coefficient_expr(terms)
+
+    # PORTED FROM SYMPY: sympy/polys/sqfreetools.py:dup_sqf_list (over the field EX)
+    def _ex_sqf_list(self) -> tuple[Expr, list[tuple[Poly, int]]]:
+        """The square-free decomposition over ``EX``: the leading
+        coefficient and monic factors, in one generator (in several
+        ``CoercionFailed``: not ported)."""
+        f = self._ex
+        if f is None:
+            raise CoercionFailed('not over EX')
+        if not f.terms:
+            return (Integer(0), [])
+        if len(self._gens) != 1:
+            raise CoercionFailed('the square-free decomposition over EX in several generators is not ported')
+        dense = densebasic.dup_from_dict({m[0]: c for m, c in f.terms.items()}, EX)
+        coefficient, factors = sqfreetools.dup_sqf_list(dense, EX)
+        ring = f.ring
+        result: list[tuple[Poly, int]] = []
+        for g, k in factors:
+            d = len(g) - 1
+            result.append((self._with_ex(ring.from_dict({(d - i,): c for i, c in enumerate(g)})), k))
+        return (coefficient, result)
 
 
 ParamKey = tuple[int, list[tuple[Monomial, int]]]
@@ -2049,12 +2391,19 @@ def gcd(f: PolyLike, g: PolyLike, *gens: ExprLike, extension: Extension = None, 
         return Integer(1)
     try:
         pf = _as_poly(f, gens) if gens or isinstance(f, Poly) else Poly(to_expr(f), *_common_gens(f, g))
-        return pf.gcd(g).as_expr()
+        result = pf.gcd(g)
     except CoercionFailed:
         found = _ext_gcd_or_lcm(False, f, g, gens, [])
         if found is None:
             raise
         return found
+    if result.is_ex:
+        # algebraic coefficients: over their number field when there is one
+        # (exact zero tests), over EX otherwise
+        found = _ext_gcd_or_lcm(False, f, g, gens, [])
+        if found is not None:
+            return found
+    return result.as_expr()
 
 
 def lcm(f: PolyLike, g: PolyLike, *gens: ExprLike, extension: Extension = None, gaussian: bool = False) -> Expr:
@@ -2082,12 +2431,17 @@ def lcm(f: PolyLike, g: PolyLike, *gens: ExprLike, extension: Extension = None, 
         return mul(na, nb)
     try:
         pf = _as_poly(f, gens) if gens or isinstance(f, Poly) else Poly(to_expr(f), *_common_gens(f, g))
-        return pf.lcm(g).as_expr()
+        result = pf.lcm(g)
     except CoercionFailed:
         found = _ext_gcd_or_lcm(True, f, g, gens, [])
         if found is None:
             raise
         return found
+    if result.is_ex:
+        found = _ext_gcd_or_lcm(True, f, g, gens, [])
+        if found is not None:
+            return found
+    return result.as_expr()
 
 
 # PORTED FROM SYMPY: sympy/polys/polytools.py:gcd_list (the API; computed by folding gcd)
@@ -2157,16 +2511,26 @@ def resultant(f: PolyLike, g: PolyLike, *gens: ExprLike) -> Expr:
     >>> resultant(x**2 + 1, x - 2*I), resultant(x**2 + 1, x - I*a, x)
     (-3, 1 - a**2)
     """
+    from .numberfieldpolys import ext_resultant
+    pair: Optional[tuple[Poly, Poly]] = None
     try:
-        r = _as_poly(f, gens).resultant(g if isinstance(g, Poly) else Poly(g, *(gens or _as_poly(f, gens).gens)))
+        pf = _as_poly(f, gens)
+        pair = pf._unified(g if isinstance(g, Poly) else Poly(g, *(gens or pf.gens)))
     except CoercionFailed:
-        from .numberfieldpolys import ext_resultant
+        pass
+    if pair is None or pair[0].is_ex:
+        # algebraic coefficients: over their number field when there is one
+        # (exact zero tests), over EX otherwise
         ef, eg = _as_plain(f), _as_plain(g)
         generators = _gens_of(f, g, gens) or _common_gens(ef, eg)
         try:
             return ext_resultant(ef, eg, _ext_gens([ef, eg], generators), [])
         except (CoercionFailed, PolynomialError):
-            raise CoercionFailed('the coefficients of %s and %s are not ported yet' % (ef, eg)) from None
+            if pair is None:
+                raise CoercionFailed('the coefficients of %s and %s are not ported yet' % (ef, eg)) from None
+    if pair is None:
+        raise CoercionFailed('the coefficients of %s and %s are not ported yet' % (f, g))
+    r = pair[0].resultant(pair[1])
     return r.as_expr() if isinstance(r, Poly) else r
 
 
@@ -3123,6 +3487,10 @@ def _symbolic_factor_list(expr: Expr, gens: Sequence[ExprLike], method: Method =
         found: SymbolicFactors
         try:
             p = Poly(base, *gens)
+            if p.is_ex and method == 'factor':
+                # no factorisation over EX: the polynomial as it is expanded
+                # (or its factors over ZZ[zoo] with infinities) below
+                raise CoercionFailed('no factorisation over EX')
         except GeneratorsNeeded:
             factors.append((_expanded(base), exponent))
             continue
@@ -3188,7 +3556,7 @@ def _factors_product(factors: SymbolicFactors) -> Expr:
     return mul(*[pow(_base_expr(g), k) for g, k in factors])
 
 
-RepKey = Union[Fraction, tuple[int, list[tuple[Monomial, Fraction]]], tuple['RepKey', ...]]
+RepKey = Union[Fraction, str, tuple[int, list[tuple[Monomial, Fraction]]], tuple['RepKey', ...]]
 
 
 def _rep_key(p: Poly) -> RepKey:
@@ -3196,6 +3564,10 @@ def _rep_key(p: Poly) -> RepKey:
     generators, the coefficients numbers or, over a polynomial domain,
     ``PolyElement.sort_key``."""
     n = len(p.gens)
+    if p.is_ex:
+        # over EX the coefficients by their printed forms (the factors of
+        # one domain are compared with each other only)
+        return tuple(str(c) for c in p.coeffs()) + tuple(str(m) for m in p.monoms())
     return _rep_level(dict(p._rep.terms), 0, n, bool(p._domain.params))
 
 

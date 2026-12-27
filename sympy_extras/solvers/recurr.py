@@ -546,9 +546,13 @@ def _native_factors(F: _Field[T], f: list[T]) -> list[tuple[list[T], int]]:
     (over ``QQ`` and ``QQ[a, ...]``, the denominators cleared first)."""
     numerator, _ = together(F.expression(f, _X)).as_numer_denom()
     try:
-        _, factors = Poly(numerator, _X).factor_list()
+        polynomial = Poly(numerator, _X)
     except BasePolynomialError as error:
         raise NotImplementedError(str(error))
+    if polynomial.is_ex:
+        # (no irreducible factors over EX)
+        raise NotImplementedError('no factorisation over EX')
+    _, factors = polynomial.factor_list()
     return [(F.dense(g.as_expr(), _X), int(m)) for g, m in factors if g.degree() > 0]
 
 

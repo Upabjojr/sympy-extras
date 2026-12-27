@@ -1310,7 +1310,8 @@ def _absolute_value_orders(f: Expr, x: Symbol, a: Expr, b: Expr,
                         try:
                             coefficients = Poly(expand(piece), x).all_coeffs()
                         except (BasePolynomialError, ValueError, TypeError):
-                            # (a coefficient whose domain is not ported, pi: CoercionFailed)
+                            # (a coefficient whose domain is not ported, a float or I:
+                            # CoercionFailed; pi is in ZZ[pi], sqrt(2) in EX)
                             return None
                         degree = len(coefficients) - 1
                         primitive = add(*[c * x**(degree - i + 1) / (degree - i + 1)

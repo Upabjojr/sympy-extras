@@ -109,8 +109,8 @@ def _divisors(n: int) -> list[int]:
 
 def _numerical(f: Poly) -> bool:
     """SymPy's ``dom.is_Numerical``: ``ZZ`` or ``QQ`` (a polynomial domain
-    is ``Composite``)."""
-    return not f._domain.params
+    is ``Composite``, ``EX`` is not numerical)."""
+    return not f._domain.params and not f.is_ex
 
 
 # PORTED FROM SYMPY: sympy/core/add.py:_unevaluated_Add
@@ -295,7 +295,7 @@ def _rational(c: Expr) -> Fraction:
 
 # PORTED FROM SYMPY: sympy/polys/factortools.py:dup_cyclotomic_p
 def _is_cyclotomic(f: Poly) -> bool:
-    if f._domain.params or len(f.gens) != 1:
+    if f._domain.params or f.is_ex or len(f.gens) != 1:
         return False
     fractions = [_rational(c) for c in f.all_coeffs()]
     if any(c.denominator != 1 for c in fractions):
@@ -458,8 +458,8 @@ def _parameter_content(p: Poly) -> tuple[Expr, Poly]:
 # PORTED FROM SYMPY: sympy/polys/densetools.py:dup_decompose, _dup_right_decompose, _dup_left_decompose
 def _decompose(f: Poly) -> list[Poly]:
     """``[g1, ..., gn]`` with ``f = g1(g2(...gn))`` (over ``QQ``; a
-    polynomial domain is not decomposed)."""
-    if f._domain.params:
+    polynomial domain and ``EX`` are not decomposed)."""
+    if f._domain.params or f.is_ex:
         return [f]
     x = f.gen
     dense = [_rational(c) for c in f.all_coeffs()]
@@ -776,7 +776,23 @@ def roots(f: Union[Poly, ExprLike], *gens: ExprLike, cubics: bool = True, quarti
           predicate: Optional[RootFilter] = None) -> Union[RootsResult, list[Expr]]:
     """The roots of ``f`` with their multiplicities (a list with each root
     repeated when ``multiple``); ``filter`` is ``'Z'``, ``'Q'``, ``'R'``,
-    ``'I'`` or ``'C'``."""
+    ``'I'`` or ``'C'``.
+
+    Coefficients over ``EX`` (``sqrt(2)``, ``CRootOf``) or over a domain
+    with generators such as ``pi`` or ``exp(3)`` (``ZZ[pi]``, ``ZZ[E]``)
+    are solved over the number field of the algebraic ones and by the
+    formulas over ``EX`` first, whose roots are simplified, and over the
+    composite domain when those do not find all of them; SymPy factors
+    the roots over ``ZZ[E]`` (docs/conventions.md):
+
+    >>> from sympy_extras.core import Symbol, pi
+    >>> from sympy_extras.functions import exp
+    >>> x = Symbol('x')
+    >>> roots(2*x + 1 - exp(3), x)
+    {-1/2 + exp(3)/2: 1}
+    >>> len(roots(x**3 - pi*x + 1, x))
+    3
+    """
     result = _roots(f, gens, cubics, quartics, filter, predicate)
     if not multiple:
         return result
@@ -1058,6 +1074,9 @@ def _roots(f0: Union[Poly, ExprLike], gens: Sequence[ExprLike], cubics: bool, qu
            filter: Optional[str], predicate: Optional[RootFilter], from_list: bool = False) -> RootsResult:
     try:
         f = f0 if isinstance(f0, Poly) and not gens else Poly(f0 if not isinstance(f0, Poly) else f0.as_expr(), *gens)
+        if f.is_ex:
+            # algebraic coefficients (sqrt(2), CRootOf): their number field
+            raise CoercionFailed('the coefficients of %s are in EX' % (f,))
     except GeneratorsNeeded:
         return {}
     except CoercionFailed:
@@ -1065,6 +1084,15 @@ def _roots(f0: Union[Poly, ExprLike], gens: Sequence[ExprLike], cubics: bool, qu
         if found is None:
             raise
         return _filtered(found, filter, predicate)
+    if any(not isinstance(p, Symbol) for p in f._domain.params):
+        # coefficients with pi, E, sin(1) (ZZ[pi], ...): the formulas over
+        # EX first, as before those domains were ported (their roots are
+        # simplified, not factored: -1/2 + exp(3)/2, not (-1 + E)*(1 + E +
+        # exp(2))/2); the composite domain when they do not find them all
+        # (a cubic)
+        found_ex = _algebraic_roots(f0.as_expr() if isinstance(f0, Poly) else to_expr(f0), gens)
+        if found_ex is not None:
+            return _filtered(found_ex, filter, predicate)
     if not isinstance(f0, Poly) and not isinstance(f.gen, Symbol):
         raise PolynomialError('generator must be a Symbol')
     n = f.degree()
@@ -1580,6 +1608,9 @@ def _try_decompose(f: Poly, cubics: bool, quartics: bool) -> list[Expr]:
             shifted = add(g.as_expr(), mul(Integer(-1), r))
             try:
                 h = Poly(shifted, f.gen)
+                if h.is_ex:
+                    # an algebraic root r: its number field below
+                    raise CoercionFailed('the coefficients of %s are in EX' % (h,))
             except CoercionFailed:
                 # a root of a cubic with I (Cardano's complex roots) or a cosine
                 # (the casus irreducibilis) under a binomial: its n-th roots
