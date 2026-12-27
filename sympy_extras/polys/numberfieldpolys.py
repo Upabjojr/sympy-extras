@@ -76,7 +76,7 @@ from .polyerrors import CoercionFailed, PolynomialError
 from .polytools import Extension, _decompose_with_gens, _decompose_without_gens_many
 from .rings import Monomial, PolyElement, PolyRing
 
-__all__ = ['NumberField', 'algebraic_atoms', 'extension_atoms', 'ext_polys', 'ext_gcd_expr',
+__all__ = ['NumberField', 'number_field', 'algebraic_atoms', 'extension_atoms', 'ext_polys', 'ext_gcd_expr',
            'ext_lcm_expr', 'ext_cancel', 'ext_factor_list_expr', 'ext_factor_expr', 'ext_apart',
            'ext_resultant', 'ext_univariate_factors']
 
@@ -377,6 +377,29 @@ class NumberField:
         return e if len(self.atoms) == 1 else expand(e)
 
 
+#: the number fields built by :func:`number_field`, by their atoms
+_FIELDS: Final[dict[tuple[Expr, ...], NumberField]] = {}
+
+
+def number_field(atoms: Sequence[Expr]) -> NumberField:
+    """The :class:`NumberField` of the atoms, built once (the field of a
+    ``Poly`` over ``QQ<alpha>`` is kept by its atoms, and each conversion
+    of a coefficient asks for it).
+
+    >>> from sympy_extras.core import sqrt, Integer
+    >>> from sympy_extras.polys.numberfieldpolys import number_field
+    >>> number_field([sqrt(Integer(2))]) is number_field([sqrt(Integer(2))])
+    True
+    """
+    key = tuple(atoms)
+    found = _FIELDS.get(key)
+    if found is None:
+        if len(_FIELDS) > 256:
+            _FIELDS.clear()
+        found = _FIELDS[key] = NumberField(key)
+    return found
+
+
 def _gens_and_terms(exprs: Sequence[Expr], gens: Sequence[Expr]
                     ) -> tuple[tuple[Expr, ...], list[dict[Monomial, Expr]]]:
     """The generators (those given, or every factor which is neither a
@@ -426,7 +449,7 @@ def ext_polys(exprs: Sequence[Expr], gens: Sequence[Expr], extension: Sequence[E
     if not atoms or (not automatic and not extension):
         return None
     try:
-        F = given if given is not None and len(atoms) == len(extension) else NumberField(ordered(atoms))
+        F = given if given is not None and len(atoms) == len(extension) else number_field(ordered(atoms))
         names = ['_g%d' % i for i in range(len(generators))] or ['_g0']
         ring = PolyRing(F.field, names)
         polys: list[ExtPoly] = []

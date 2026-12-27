@@ -52,7 +52,8 @@ function (see AGENTS.md).
 | [Only exact solutions](#only-exact-solutions) | `solve` returns no decimals | SymPy's `nsolve`, mpmath's `findroot` |
 | [Infinitely many integer solutions](#infinitely-many-integer-solutions) | families in `k, p, q` | none |
 | [The gcd with 0](#the-gcd-over-the-rationals) | not made monic | `Poly.gcd` |
-| [The domain of a `Poly` with irrational coefficients](#the-domain-of-a-poly-with-irrational-coefficients) | SymPy's: `ZZ[pi]`, `EX` for algebraic numbers | `domain='EX'`; `extension=True` in `gcd`, `factor`, `cancel` |
+| [The domain of a `Poly` with irrational coefficients](#the-domain-of-a-poly-with-irrational-coefficients) | SymPy's: `ZZ[pi]`, `EX` for algebraic numbers | `domain='EX'`; `extension=True` in `Poly`, `gcd`, `factor`, `cancel` |
+| [A `Poly` over a number field](#a-poly-over-a-number-field) | equal to the same polynomial over `QQ`; another number joins the fields; a parameter gives `EX` | compare `domain` too; build the `Poly` with the `extension` wanted |
 | [`expand` and `Piecewise`](#expand-and-piecewise) | branches left alone | none |
 | [The derivative of a `RootSum` with moving roots](#the-derivative-of-a-rootsum-with-moving-roots) | through the simple roots; unevaluated for repeated ones | none |
 | [Undefined functions in definite integrals](#undefined-functions-in-definite-integrals) | smooth: `f(b) - f(a)` for `f'` | none |
@@ -582,10 +583,16 @@ the lines `re(v) = k*pi` (sympy/sympy#5677). `Abs(cos(v))` gives no
 antiderivative for complex `x`; one without the floor jumps at every zero of
 the radicand.
 
+The kinks of such an integrand are nodes of the quadrature which checks a
+definite value, found numerically when no exact point is known: the
+integral over `(0, 2*pi)` is `8`.
+
 ```python
 >>> from sympy_extras.functions import sin
 >>> indefinite_integral(sqrt(2 + 2*sin(x)), x)
 -4*cos(x/2 - pi*floor((re(x)/2 + pi/4)/pi) + pi/4) + 8*floor((re(x)/2 + pi/4)/pi)
+>>> definite_integral(sqrt(2 + 2*sin(x)), (x, 0, 2*pi))
+8
 
 ```
 
@@ -940,6 +947,34 @@ E)*(1 + E + exp(2))/2`.
 (Poly(x - pi, x, domain='ZZ[pi]'), Poly(x**2 - sqrt(2), x, domain='EX'))
 >>> Poly(x**2 - 2, x, domain='EX').gcd(Poly(x - sqrt(2), x))
 Poly(x - sqrt(2), x, domain='EX')
+
+```
+
+### A `Poly` over a number field
+
+`Poly(f, x, extension=...)` is over the number field `QQ<alpha>` which the
+extension and the algebraic numbers of the coefficients generate (none:
+`ZZ` or `QQ`, as SymPy). Three choices differ from SymPy. A polynomial over
+`QQ` equals the same polynomial over `QQ<alpha>` (SymPy compares the
+domains too and says no): `==` compares polynomials, not representations.
+A number which is not in the field, in an operation with such a
+polynomial, joins the fields (`QQ<sqrt(2)>` and `sqrt(3)` give `QQ<sqrt(2) +
+sqrt(3)>`; SymPy goes to `EX`, which has no exact zero test). A parameter
+`y` in a coefficient gives `EX` (SymPy: the polynomial ring
+`QQ<sqrt(2)>[y]`, not ported here; the constructor refuses it with
+`CoercionFailed`, as SymPy's does). The generator of a field of several
+atoms is their sum with small multiples, named by its atoms: `sqrt(6)`
+among the coefficients is an atom of its own (`QQ<sqrt(2) + sqrt(3) +
+sqrt(6)>`, the same field as SymPy's `QQ<sqrt(2) + sqrt(3)>`).
+
+```python
+>>> p = Poly(x**2 - 2, x, extension=sqrt(2))
+>>> p.factor_list()
+(1, [(Poly(x - sqrt(2), x, domain='QQ<sqrt(2)>'), 1), (Poly(x + sqrt(2), x, domain='QQ<sqrt(2)>'), 1)])
+>>> p == Poly(x**2 - 2, x), (p + sqrt(3)).domain
+(True, 'QQ<sqrt(2) + sqrt(3)>')
+>>> (p + Poly(y, x)).domain
+EX
 
 ```
 
