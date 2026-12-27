@@ -1981,13 +1981,24 @@ def laurent_series(a: TowerPoly, d: TowerPoly, F: TowerPoly, n: int, DE: Differe
     free factorization of D, return the principal parts of the Laurent series of
     A/D at all the zeros of ``F``.
 
+    Here ``K`` is the field ``k`` below the top of the tower and ``x`` is
+    ``t == DE.t``: the Laurent series are the expansions in powers of
+    ``t - alpha`` at the zeros ``alpha`` of ``F`` (algebraic over ``k``),
+    an algebraic notion in which the elements of ``k`` are constants. The
+    derivative of the algorithm is therefore the formal derivative
+    ``d/dt`` of ``k[t]``, not the derivation ``D`` of the tower, and the
+    zeros of special polynomials (``t`` for ``t == exp(x)``, ``t**2 + 1``
+    for ``t == tan(x)``) are treated as the others.
+
     Returns
     =======
 
     (delta_a, delta_d, H) : tuple
         ``delta_a`` and ``delta_d`` are TowerPolys in ``DE.t`` such that
         ``delta_a/delta_d`` is the sum of the principal parts of the
-        Laurent series of A/D at the real zeros of ``F``.  ``H`` is the
+        Laurent series of A/D at all the zeros of ``F`` (the part
+        ``B/F**n`` of the partial fraction decomposition
+        ``A/D == B/F**n + C/E`` over ``k``, ``D == E*F**n``).  ``H`` is the
         list of TowerPolys ``[H_1, ..., H_n]`` from Theorem 2.7.1: at each
         zero ``alpha`` of ``F``, ``H_j(alpha)`` is the coefficient of
         ``1/(t - alpha)**(n - j + 1)`` in the principal part of A/D at
@@ -1995,36 +2006,61 @@ def laurent_series(a: TowerPoly, d: TowerPoly, F: TowerPoly, n: int, DE: Differe
         residue of A/D at ``alpha``.  If ``F`` has degree 0 (and so has
         no zeros), ``(TowerPoly(0, DE.t), TowerPoly(1, DE.t), [])`` is returned.
 
-    This is ``LaurentSeries`` from Section 2.7 of Bronstein's book.  The
-    book's version returns only the sum of the principal parts (so the
-    degree 0 case returns the expression 0); ``H`` is additionally
-    returned here for use by ``recognize_derivative()``.  ``F`` may not
-    contain special irreducible factors (p dividing Dp): the
-    construction needs D(F) invertible mod F, so such an ``F`` raises
-    ``NotImplementedError``.
+    ``ValueError`` is raised when ``F`` is not square-free, or ``F**n``
+    does not divide ``D`` exactly (``F`` must be coprime with ``D/F**n``).
+
+    This is ``LaurentSeries`` from Section 2.7 of Bronstein's book, over the
+    field ``k`` with the derivative ``d/dt``.  The book's version returns
+    only the sum of the principal parts (so the degree 0 case returns the
+    expression 0); ``H`` is additionally returned here.
+
+    Examples
+    ========
+
+    Example 2.7.1 of Bronstein's book: the principal parts of
+    ``36/((t - 2)*(t**2 - 1)**2)`` at the zeros of ``t**2 - 1`` are
+    ``-9/(t - 1)**2 - 3/(t + 1)**2 - 4/(t + 1)``.  The derivation of the
+    tower does not matter: here ``t == exp(x)``, for which ``t**2 - 1``
+    is a normal polynomial, and the principal part at the special zero
+    ``0`` of ``t`` of ``1/(t**2*(t - 1))`` is ``-1/t**2 - 1/t``.
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.integrals.risch.risch import DifferentialExtension, laurent_series
+    >>> from sympy_extras.integrals.risch.tower import TowerPoly
+    >>> x, t = symbols('x t')
+    >>> P = lambda e: TowerPoly.from_expr(e, t)
+    >>> DE = DifferentialExtension.manual([TowerPoly.from_expr(1, x), P(t)])
+    >>> delta_a, delta_d, H = laurent_series(P(36), P((t - 2)*(t**2 - 1)**2), P(t**2 - 1), 2, DE)
+    >>> delta_a, delta_d
+    (TowerPoly(-4*t**3 - 8*t**2 - 8*t - 16, t), TowerPoly(t**4 - 2*t**2 + 1, t))
+    >>> [(h.eval(1), h.eval(-1)) for h in H]
+    [(-9, -3), (0, -4)]
+    >>> laurent_series(P(1), P(t**3 - t**2), P(t), 2, DE)
+    (TowerPoly(-t - 1, t), TowerPoly(t**2, t), [TowerPoly(-1, t), TowerPoly(-1, t)])
     """
+    # The algorithm of the book over K == k, x == t, ' == d/dt: every
+    # derivative below is the formal one (TowerPoly.diff), which treats
+    # the coefficients in k as constants.
     a, d, F = _in_t(a, DE), _in_t(d, DE), _in_t(F, DE)
     if F.degree() == 0:
         return (TowerPoly.zero(DE.t), TowerPoly.one(DE.t), [])
+    One = TowerPoly.one(DE.t)
+    dF = F.diff()
+    if F.gcd(dF).degree() > 0:
+        raise ValueError("laurent_series() needs a square-free F, got %s." % (F,))
+    Fn = F**n
+    E, remainder = d.div(Fn)
+    if not remainder.is_zero or E.gcd(F).degree() > 0:
+        raise ValueError("%s is not the factor of multiplicity %d of %s." % (F, n, d))
     Z: list[Symbol] = _unique_symbols('z', n)
     z = unique_dummy('z')
     Z.insert(0, z)
     zf = RationalFunction.generator(z)
-    delta_a = TowerPoly.zero(DE.t)
-    delta_d = TowerPoly.one(DE.t)
 
-    E = d.quo(F**n)
+    # the whole principal part B/F**n: B*E + C*F**n == A, deg(B) < deg(F**n)
+    delta_a, _ = gcdex_diophantine(E, Fn, a)
+
     ha, hd = (a, E.mul_ground(zf**n))
-    dF = derivation(F, DE)
-    if F.gcd(dF).degree(DE.t) > 0:
-        # F has special irreducible factors (p divides Dp).  The
-        # construction below needs D(F) invertible mod F (the analogue
-        # of gcd(F, F') == 1 for squarefree F in K[x]), so the
-        # principal parts at special primes cannot be computed this
-        # way.
-        raise NotImplementedError("laurent_series() cannot compute the "
-            "principal parts at special primes (gcd(F, DF) != 1).")
-    One = TowerPoly.one(DE.t)
     B, _ = gcdex_diophantine(E, F, One)
     C, _ = gcdex_diophantine(dF, F, One)
 
@@ -2036,7 +2072,7 @@ def laurent_series(a: TowerPoly, d: TowerPoly, F: TowerPoly, n: int, DE: Differe
 
     for j in range(0, n):
     # jth derivative of z would be substituted with dfnth/(j+1) where dfnth =(d^n)f/(dx)^n
-        F_store = derivation(F_store, DE)
+        F_store = F_store.diff()
         v = F_store.as_element() / (j + 1)
         V.append(v)
         DE_D_list.append(TowerPoly.ground(RationalFunction.generator(Z[j + 1]), Z[j]))
@@ -2049,103 +2085,200 @@ def laurent_series(a: TowerPoly, d: TowerPoly, F: TowerPoly, n: int, DE: Differe
         Q = Pa.quo(Pd)
         for i in range(0, j + 1):
             Q = Q.subs(Z[i], V[i])
-        # ha/hd == h**(j)/j!; differentiate once more (in both x and the
+        # ha/hd == h**(j)/j!; differentiate once more (in t and the
         # differential indeterminate z) and divide by j + 1, using the
-        # quotient rule: D(ha/hd) == (hd*D(ha) - ha*D(hd))/hd**2.
-        Dha = (hd*derivation(ha, DE) - ha*derivation(hd, DE)
+        # quotient rule: (ha/hd)' == (hd*ha' - ha*hd')/hd**2.
+        Dha = (hd*ha.diff() - ha*hd.diff()
              + hd*derivation(ha, DE_new) - ha*derivation(hd, DE_new))
         Dhd = (hd**2).mul_ground(RationalFunction.from_int(j + 1))
         ha, hd = Dha, Dhd
 
-        QBC = Q*B**(1 + j)*C**(n + j)
-        H_list.append(QBC)
+        H_list.append(Q*B**(1 + j)*C**(n + j))
 
-        Ff, _ = F.div(F.gcd(Q))
-        F_stara, F_stard = frac_in(Ff, DE.t)
-        if F_stara.degree(DE.t) - F_stard.degree(DE.t) > 0:
-            # XXX: Only the principal parts at the real zeros of F are
-            # included; contributions from complex zeros are dropped (the
-            # H_list return value covers all zeros, since it is not
-            # evaluated at the roots).
-            H = (QBC*F_stard).rem(F_stara)
-            from .rde import _rational_roots
-            # the rational roots (SymPy's real_roots, without the irrational ones)
-            alphas = _rational_roots(F_stara)
-            for alpha in alphas:
-                # delta += H(alpha)/(t - alpha)**(n - j)
-                pa = TowerPoly.from_list([1, -alpha], DE.t)**(n - j)
-                delta_a = delta_a*pa + delta_d.mul_ground(H.eval(alpha))
-                delta_d = delta_d*pa
-    delta_a, delta_d = delta_a.cancel(delta_d, include=True)
+    delta_a, delta_d = delta_a.cancel(Fn, include=True)
     return (delta_a, delta_d, H_list)
 
 
 def recognize_derivative(a: TowerPoly, d: TowerPoly, DE: DifferentialExtension,
         z: Optional[Symbol] = None) -> bool:
     """
-    Compute the squarefree factorization of the denominator of f
-    and for each Di the polynomial H in K[x] (see Theorem 2.7.1), using the
-    LaurentSeries algorithm. Write Di = GiEi where Gj = gcd(Hn, Di) and
-    gcd(Ei,Hn) = 1. Since the residues of f at the roots of Gj are all 0, and
-    the residue of f at a root alpha of Ei is Hi(a) != 0, f is the derivative of a
-    rational function if and only if Ei = 1 for each i, which is equivalent to
-    Di | H[-1] for each i.
+    Whether ``f == a/d`` is a derivative in ``k(t)`` up to a polynomial:
+    whether there is ``g`` in ``k(t)`` with ``f - Dg`` in ``k[t]``.
 
-    This is the first derivative-recognition criterion from Section 2.9
-    of Bronstein's book (stated there for K(x)), via Theorem 2.7.1
-    (Section 2.7) and ``LaurentSeries``.  The generalization to monomial
-    extensions is only justified at primes with constant roots that are
-    not special; poles at other primes raise ``NotImplementedError``.
+    Explanation
+    ===========
+
+    For ``t == x`` over the constants (the ``'base'`` case) every
+    polynomial is a derivative, and this is the derivative-recognition
+    criterion of Section 2.9 of Bronstein's book: ``f`` is the derivative
+    of a rational function if and only if all its residues vanish.  Over a
+    monomial extension the polynomial part of ``f`` is not examined
+    (deciding whether it is a derivative is the integration of a
+    polynomial, Sections 5.8-5.11): ``tan(x)`` gives True.  The answer is a
+    decision in both directions:
+
+    1. Hermite reduction (Section 5.3) gives ``f == Dg + h + r`` with ``h``
+       simple and ``r`` reduced.  If the proper part of ``h`` is not 0,
+       ``f`` has a simple pole at a normal prime ``p`` and the answer is
+       False: if ``w`` has a pole at a normal ``p``, ``Dw`` has a pole of
+       order at least 2 there (``nu_p(Dw) == nu_p(w) - 1``, Section 4.4),
+       which neither ``h`` nor ``r`` can cancel, and otherwise ``Dw`` has
+       no pole at ``p``.  This covers the normal primes with constant or
+       nonconstant zeros and poles of any order (the residues of the book
+       are those of ``h``, the residues of the Rothstein-Trager resultant).
+
+    2. The special part of ``r`` (its denominator is special) is decided
+       prime by prime, from the highest order of the pole down.  At a
+       special ``p`` the derivative keeps the order of a pole, so ``w``
+       must have the order of ``r`` and the leading coefficient of ``w``
+       solves a differential equation over ``k`` whose homogeneous
+       equation only has the solution 0 (``t`` is transcendental over
+       ``k``): its solution is unique, and when there is none ``f`` is not
+       a derivative.  For ``t == exp`` (``Dt == eta*t``, the prime ``t``)
+       the equations are the Risch differential equations
+       ``Db - m*eta*b == a_m``; for ``t == tan`` (``Dt == eta*(t**2 + 1)``)
+       with ``sqrt(-1)`` not in ``k`` they are the coupled differential
+       systems of ``IntegrateHypertangentReduced`` (Section 5.10), and with
+       ``sqrt(-1)`` in ``k`` the Risch differential equations
+       ``Db - 2*m*beta*eta*b == a_m`` at the two primes ``t - beta``,
+       ``beta == +-sqrt(-1)``.
+
+    ``NotImplementedError`` is raised when the special part is not 0 in a
+    monomial other than ``exp`` and ``tan``, and when the Risch
+    differential equation solver raises it.  ``z`` is not used (SymPy's
+    signature, whose version took the residues from the Laurent series of
+    the factors with constant zeros only).
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.integrals.risch.risch import DifferentialExtension, recognize_derivative
+    >>> from sympy_extras.integrals.risch.tower import TowerPoly
+    >>> x, t = symbols('x t')
+    >>> P = lambda e: TowerPoly.from_expr(e, t)
+
+    ``D(1/(t + x)) == -(1 + 1/x)/(t + x)**2`` for ``t == log(x)``, a pole of
+    order 2 at a prime with a nonconstant zero:
+
+    >>> DE = DifferentialExtension.manual([TowerPoly.from_expr(1, x), P(1/x)])
+    >>> recognize_derivative(P(-1 - 1/x), P((t + x)**2), DE)
+    True
+    >>> recognize_derivative(P(1), P((t + x)**2), DE)
+    False
+
+    At the special prime ``t`` of ``t == exp(x)``: ``1/t == D(-1/t)``, but
+    ``1/(x*t)`` is not the derivative of an element of ``Q(x, t)``
+    (``Db - b == 1/x`` has no solution in ``Q(x)``):
+
+    >>> DE = DifferentialExtension.manual([TowerPoly.from_expr(1, x), P(t)])
+    >>> recognize_derivative(P(1), P(t), DE), recognize_derivative(P(1), P(x*t), DE)
+    (True, False)
     """
-    flag = True
     a, d = _in_t(a, DE), _in_t(d, DE)
     a, d = a.cancel(d, include=True)
-    _, r = a.div(d)
-    Np, Sp = splitfactor_sqf(d, DE, coefficientD=True, z=z)
-
-    # Degree-zero (content) factors are not poles
-    normal = [(s, n) for s, n in Np if s.degree(DE.t) > 0]
-    if any(n == 1 for s, n in normal):
-        # A simple pole at a normal prime always has a nonzero residue
-        # (nu_p(Dv) == nu_p(v) - 1 <= -2 for any pole of Dv at a normal p),
-        # so f is not the derivative of a rational function.
+    _, (ha, _), (ra, rd) = hermite_reduce(a, d, DE)
+    if not ha.is_zero:
+        # a simple pole at a normal prime: see 1. above
         return False
-    undecidable_special: list[TowerPoly] = []
-    for s, n in Sp:
-        sp = _in_t(s, DE)
-        # Special irreducible factors (p divides Dp): the Laurent
-        # series machinery cannot compute the principal parts there,
-        # so set them aside (for a squarefree s, the special part is
-        # exactly gcd(s, Ds)), decide every other factor first (a
-        # conclusive False stands), and raise only if none of them
-        # settles the question.
-        s_special = sp.gcd(derivation(sp, DE))
-        if s_special.degree(DE.t) > 0:
-            undecidable_special.append(s_special)
-            sp = sp.quo(s_special)
-            if sp.degree(DE.t) == 0:
-                continue
-        delta_a, delta_d, H = laurent_series(r, d, sp, n, DE)
-        if not H[-1].rem(sp).is_zero:  # Di does not divide H[-1]
-            # A conclusive False from a decidable factor stands
-            # regardless of any undecidable factors, so check these
-            # first.
-            flag = False
-            break
+    _, sa = ra.div(rd)
+    return _special_part_is_derivative(sa, rd, DE)
+
+
+def _special_part_is_derivative(sa: TowerPoly, sd: TowerPoly, DE: DifferentialExtension) -> bool:
+    """Whether there is ``w`` in ``k(t)`` with ``sa/sd - Dw`` in ``k[t]``,
+    for a proper ``sa/sd`` with a special denominator ``sd`` (step 2 of
+    :func:`recognize_derivative`)."""
+    if sa.is_zero:
+        return True
+    betas: list[RationalFunction]
+    if DE.case == 'exp':
+        if not (sd.monic() - TowerPoly.monomial(DE.t, sd.degree())).is_zero:
+            raise NotImplementedError("special primes other than t of the hyperexponential monomial %s" % (DE.t,))
+        betas = [RationalFunction.from_int(0)]
+    elif DE.case == 'tan':
+        if not _sqrt_minus_one_in_field(DE, sa, sd):
+            # sqrt(-1) not in k: the coupled systems of Section 5.10, whose
+            # solutions are unique (see recognize_derivative)
+            _, _, b = integrate_hypertangent_reduced(sa, sd, DE)
+            return b
+        # sqrt(-1) in k: the special primes are t - I and t + I
+        betas = [RationalFunction.from_expr(I), RationalFunction.from_expr(-I)]
     else:
-        if normal:
-            # The Laurent series machinery above is only justified for
-            # factors with constant roots (Theorem 2.7.1 is stated for
-            # K[x] with the roots algebraic over the constant field K);
-            # deciding whether the residues vanish at nonconstant poles
-            # of order > 1 is not yet implemented.
-            raise NotImplementedError("recognize_derivative() cannot decide "
-                "residue vanishing at nonconstant poles of order greater "
-                "than 1.")
-        if undecidable_special:
-            raise NotImplementedError("recognize_derivative() cannot decide "
-                "residue vanishing at special primes.")
-    return flag
+        raise NotImplementedError("recognize_derivative() at the special primes of the %s monomial %s (Dt == %s)"
+            % (DE.case, DE.t, DE.d))
+    ra, rd = sa, sd
+    for beta in betas:
+        rest = _linear_special_part(ra, rd, beta, DE)
+        if rest is None:
+            return False
+        ra, rd = rest
+    if not ra.is_zero:
+        raise ValueError("%s/%s has poles at primes other than the special ones of %s" % (sa, sd, DE.t))
+    return True
+
+
+def _sqrt_minus_one_in_field(DE: DifferentialExtension, *polys: TowerPoly) -> bool:
+    """Whether ``I`` is in the field generated by the coefficients of the
+    derivations of the tower (up to the current level) and of ``polys``:
+    the field ``k`` of the algorithms (the constants of the tower are
+    those of the expressions it was made of)."""
+    top = len(DE.T) + DE.level + 1
+    return any(D.has(I) for D in DE.D[:top]) or any(p.has(I) for p in polys)
+
+
+def _linear_special_part(sa: TowerPoly, sd: TowerPoly, beta: RationalFunction, DE: DifferentialExtension
+        ) -> Optional[tuple[TowerPoly, TowerPoly]]:
+    """The proper part of ``sa/sd - Dw`` for the ``w`` with poles only at
+    the special prime ``p == t - beta`` (``beta`` a constant of ``k``,
+    ``Dt == (t - beta)*u``) which removes the pole of ``sa/sd`` at ``p``,
+    or None when there is none (step 2 of :func:`recognize_derivative`).
+
+    ``D(b/p**m) == (Db - m*u*b)/p**m``, so the coefficient of ``p**-m`` of
+    ``Dw`` at the highest order ``m`` of its pole is ``Db - m*u(beta)*b``:
+    the Risch differential equation ``Db - m*u(beta)*b == c`` over ``k``
+    for the coefficient ``c`` of ``sa/sd`` is solved for each order from
+    the highest down.  Its homogeneous equation has only the solution 0
+    when ``t`` is a monomial over ``k`` and ``beta`` is ``0`` for ``t ==
+    exp`` (``Db/b == m*eta == D(t**m)/t**m``) or ``+-sqrt(-1)`` for ``t ==
+    tan`` (``Db/b == 2*m*beta*eta == D(w**m)/w**m`` with ``w == (t -
+    beta)/(t + beta)``): a solution ``b != 0`` would make ``t**m/b``, resp.
+    ``w**m/b``, a constant, and ``t`` algebraic over ``k``.  So the
+    solution is unique and a missing one is conclusive."""
+    from .rde import rischDE
+    p = TowerPoly.from_list([RationalFunction.from_int(1), -beta], DE.t)
+    u, remainder = DE.d.div(p)
+    if not remainder.is_zero:
+        raise ValueError("%s is not a special polynomial of %s" % (p, DE.t))
+    u_beta = u.eval(beta)
+    ra, rd = sa.cancel(sd, include=True)
+    ra = ra.rem(rd)
+    while not ra.is_zero:
+        m = 0
+        rest = rd
+        while True:
+            q, r = rest.div(p)
+            if not r.is_zero:
+                break
+            rest, m = q, m + 1
+        if m == 0:
+            break
+        # the coefficient of p**-m in the expansion of ra/rd at beta
+        c = ra.eval(beta) / rest.eval(beta)
+        with DecrementLevel(DE):
+            fa, fd = frac_in(u_beta*(-m), DE.t, cancel=True)
+            ga, gd = frac_in(c, DE.t, cancel=True)
+            try:
+                ba, bd = rischDE(fa, fd, ga, gd, DE)
+            except NonElementaryIntegralException:
+                return None
+        # ra/rd -= D(b/p**m), dropping the polynomial part
+        wa, wd = TowerPoly.ground(_quotient(ba, bd), DE.t), p**m
+        dwa = wd*derivation(wa, DE) - wa*derivation(wd, DE)
+        dwd = wd**2
+        ra, rd = (ra*dwd - dwa*rd).cancel(rd*dwd, include=True)
+        ra = ra.rem(rd)
+    return (ra, rd)
 
 
 def recognize_log_derivative(a: TowerPoly, d: TowerPoly, DE: DifferentialExtension,
@@ -2353,8 +2486,17 @@ def residue_reduce_derivation(H: list[tuple[TowerPoly, TowerPoly]], DE: Differen
 
     In general, this is a rational function in t, so this returns an
     as_expr() result.
+
+    The derivative of ``RootSum(s, lambda a: a*log(S(a, t)))`` is the sum
+    of ``a*DS(a, t)/S(a, t)`` over the roots of ``s`` only when these
+    roots are constants, as those of residue_reduce() are (its ``s_i`` are
+    the factors of the Rothstein-Trager resultant with constant
+    coefficients): a pair ``(s, S)`` where ``s`` has a coefficient which is
+    not a constant raises ``ValueError``.  For constant roots the summand
+    has no pole at a root (see ``_trace``), so the sums are always defined.
     """
     from sympy_extras.polys.rootoftools import root_sum
+    _check_constant_roots(H, DE)
     i = _lambda_variable()
     terms: list[Expr] = []
     for sa, h in H:
@@ -2368,17 +2510,38 @@ def _residue_derivation_element(H: list[tuple[TowerPoly, TowerPoly]], DE: Differ
     """:func:`residue_reduce_derivation` as an element of ``k(t)`` (the
     sums over the roots of the ``s_i`` are rational in the coefficients:
     the trace in ``k(z)/(s_i)``)."""
+    _check_constant_roots(H, DE)
     total = RationalFunction.from_int(0)
     for sa, h in H:
         total = total + _trace(sa, derivation(h, DE), h, z, DE.t)
     return total
 
 
+def _check_constant_roots(H: list[tuple[TowerPoly, TowerPoly]], DE: DifferentialExtension) -> None:
+    """``ValueError`` unless the polynomials ``s_i`` of a result ``H`` of
+    :func:`residue_reduce` have constant coefficients (once monic), that is
+    constant roots: only then is ``D(a*log(S(a, t)))`` equal to
+    ``a*DS(a, t)/S(a, t)`` at a root ``a``."""
+    for sa, _ in H:
+        s = sa.monic()
+        if not derivation(s, DE).is_zero:
+            raise ValueError("the roots of %s are not constants: %s is not a term of residue_reduce()" % (s, sa))
+
+
 def _trace(sa: TowerPoly, num: TowerPoly, den: TowerPoly, z: Symbol, t: Expr) -> RationalFunction:
     """``sum_{s(a) = 0} a*num(a, t)/den(a, t)``, an element of ``k(t)``: the
     trace of ``z*num/den`` in ``k(t)[z]/(s)``, through the inverse of
-    ``den`` modulo ``s`` (``den`` is invertible modulo ``s`` since ``s``
-    and the resultant are coprime with it)."""
+    the denominator of ``z*num/den`` (in lowest terms) modulo ``s``.
+
+    For a term ``(s, S)`` of :func:`residue_reduce` (``num == DS``, ``den
+    == S``) the summand has no pole at a root ``a`` of ``s``: ``s`` has
+    constant coefficients (checked by :func:`_check_constant_roots`), so
+    a factor ``g(z)`` of ``s`` dividing the coefficients of ``S`` is a
+    constant, ``D(g*S1)/(g*S1) == DS1/S1`` and the lowest terms cancel it,
+    a factor of the content of ``S`` with nonconstant coefficients has no
+    constant root, and what remains of ``S`` is not 0 at ``z == a`` (its
+    content has no factor ``z - a``).  A pole means that ``(s, S)`` is not
+    such a term: ``ValueError``."""
     s = sa.monic()
     n = s.degree()
     if n <= 0:
@@ -2388,7 +2551,8 @@ def _trace(sa: TowerPoly, num: TowerPoly, den: TowerPoly, z: Symbol, t: Expr) ->
     try:
         value = _mod(num.as_element() * zf / den.as_element(), s_t, z)
     except ValueError:
-        raise NotImplementedError('a sum over the roots of %s with a pole' % (s,))
+        raise ValueError('the sum over the roots of %s of %s has a pole at a root: (%s, %s) is not a term of '
+                         'residue_reduce()' % (s, (num.as_element() * zf / den.as_element()).as_expr(), sa, den))
     # the trace of z**k by Newton's identities
     c = [s_t.nth(n - k) for k in range(n + 1)]  # c[0] = 1, s = sum c[k] z**(n - k)
     p: list[RationalFunction] = [RationalFunction.from_int(n)]
@@ -2720,15 +2884,37 @@ def integrate_hypertangent_polynomial(p: TowerPoly, DE: DifferentialExtension
     Explanation
     ===========
 
-    Given a differential field k such that sqrt(-1) is not in k, a
-    hypertangent monomial t over k, and p in k[t], return q in k[t] and
-    c in k such that p - Dq - c*D(t**2 + 1)/(t**2 + 1) is in k and p -
-    Dq does not have an elementary integral over k(t) if Dc != 0.
+    Given a differential field k, a hypertangent monomial t over k, and p
+    in k[t], return q in k[t] and c in k such that p - Dq - c*D(t**2 +
+    1)/(t**2 + 1) is in k and p - Dq does not have an elementary integral
+    over k(t) if Dc != 0.
 
     This is ``IntegrateHypertangentPolynomial`` from Section 5.10 of
-    Bronstein's book.
+    Bronstein's book, where k does not contain sqrt(-1).  Both claims
+    hold when it does (``(x + I)*tan(x)``, whose ``c == (x + I)/2``
+    is not a constant): with ``Dt == eta*(t**2 + 1)``, polynomial
+    reduction leaves ``r == r1*t + r0`` and ``c == r1/(2*eta)``, so the
+    first claim is an identity.  For the second, by Liouville's theorem an
+    elementary integral of ``r`` over k(t) gives ``r == Dv + sum c_j
+    Du_j/u_j`` over ``K(t)``, ``K`` an algebraic extension of k by
+    constants.  The poles of ``v`` and of the ``u_j`` at normal primes
+    cancel (``r`` has none), a pole of ``v`` at a special prime would
+    stay a pole of ``Dv`` (the derivative keeps its order there) and
+    ``deg(Dv) == deg(v) + 1`` for ``v`` of positive degree, so ``v`` is in
+    ``K`` and the ``u_j`` are, up to factors in ``K``, powers of the
+    special primes: ``t**2 + 1`` if sqrt(-1) is not in ``K``, ``t +
+    sqrt(-1)`` and ``t - sqrt(-1)`` (with ``D(t -+ sqrt(-1))/(t -+
+    sqrt(-1)) == eta*(t +- sqrt(-1))``) if it is.  The coefficients of
+    ``t`` give ``r1 == 2*c_1*eta`` in the first case and ``r1 == (c_1 +
+    c_2)*eta`` in the second, with constants ``c_1``, ``c_2``, so ``c`` is
+    a constant.  In the second case ``r0 - (c_1 - c_2)*sqrt(-1)*eta``
+    (not ``r0``) has an elementary integral over ``K``: the integral of
+    ``p - Dq - c*D(t**2 + 1)/(t**2 + 1)`` over k, which
+    :func:`integrate_hypertangent` computes next, decides the rest when
+    ``eta`` has one too, as for ``t == tan(theta)`` with ``theta`` in k
+    (``eta == D(theta)``, every tower :class:`DifferentialExtension`
+    builds).
     """
-    # XXX: Make sure that sqrt(-1) is not in k.
     q, r = polynomial_reduce(p, DE)
     a = DE.d.exquo(TowerPoly.from_list([1, 0, 1], DE.t))
     c = TowerPoly.ground(r.nth(1) / (a.as_element() * 2), DE.t)

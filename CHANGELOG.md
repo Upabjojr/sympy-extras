@@ -8,6 +8,35 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Risch algorithm, task 2
+
+- `integrals.risch.risch.laurent_series` expands in powers of `t - alpha`
+  with the derivative `d/dt`: it used the derivation of the tower, which
+  gave wrong principal parts whenever that differs from `d/dt`
+  (`t/(t - 2)**2` with `t = log(x)` came out as
+  `(3*t*x + 2*x**2 - 6*x)/(t - 2)**2`). Special factors (`t` for `exp`,
+  `t**2 + 1` for `tan`) no longer raise `NotImplementedError`, the sum of
+  the principal parts covers the irrational and complex zeros (only the
+  rational ones were kept), and a factor which is not square-free raises
+  `ValueError`.
+- `recognize_derivative` decides whether `f` is a derivative in `k(t)` up to
+  a polynomial at every pole: Hermite reduction at the normal primes (the
+  poles of order 2 or more at primes with nonconstant zeros raised
+  `NotImplementedError`), the Risch differential equations of the principal
+  parts at the special prime of `exp`, the coupled systems of
+  `IntegrateHypertangentReduced` at `t**2 + 1`, and the primes
+  `t -+ sqrt(-1)` when `sqrt(-1)` is in the field (these raised
+  `NotImplementedError` too). The special primes of other monomials still
+  raise it.
+- `residue_reduce_derivation` (and the element form used by the integrators)
+  refuses with `ValueError` a term whose polynomial `s` has nonconstant
+  roots, of which it silently returned a wrong derivative; the sum over the
+  roots of a term of `residue_reduce` has no pole (the proof is in
+  `_trace`), and a pole is `ValueError` instead of `NotImplementedError`.
+- `integrate_hypertangent_polynomial` no longer assumes that `sqrt(-1)` is
+  not in the field: its two claims are proved for both cases in its
+  docstring (`(x + I)*tan(x)` is nonelementary).
+
 ### Fixed (open bugs, group F)
 
 - `integrate(sin(x)**n*cos(x)**m, x)` with symbolic integers `n`, `m`

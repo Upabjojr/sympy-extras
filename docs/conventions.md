@@ -55,6 +55,8 @@ function (see AGENTS.md).
 | [The domain of a `Poly` with irrational coefficients](#the-domain-of-a-poly-with-irrational-coefficients) | SymPy's: `ZZ[pi]`, `EX` for algebraic numbers | `domain='EX'`; `extension=True` in `gcd`, `factor`, `cancel` |
 | [`expand` and `Piecewise`](#expand-and-piecewise) | branches left alone | none |
 | [The derivative of a `RootSum` with moving roots](#the-derivative-of-a-rootsum-with-moving-roots) | through the simple roots; unevaluated for repeated ones | none |
+| [Derivatives in a tower of the Risch algorithm](#derivatives-in-a-tower-of-the-risch-algorithm) | `recognize_derivative`: up to a polynomial in `t` | none |
+| [Laurent series in a tower](#laurent-series-in-a-tower) | in powers of `t - alpha`, at all the zeros | none |
 | [Undefined functions in definite integrals](#undefined-functions-in-definite-integrals) | smooth: `f(b) - f(a)` for `f'` | none |
 | [Square roots of `A + A*sin(u)`](#square-roots-of-one-plus-a-sine) | continuous on the real line, with `floor(re(u)/pi)` | none |
 | [Conditions `Eq(x, c)` in a definite integral](#conditions-of-measure-zero-in-a-definite-integral) | weigh nothing | none |
@@ -600,6 +602,54 @@ A `DiracDelta` keeps them (sympy/sympy#5741).
 >>> from sympy_extras.functions import Piecewise
 >>> definite_integral(Piecewise((1, Eq(x, 0)), (x, True)), (x, 0, 1))
 1/2
+
+```
+
+### Derivatives in a tower of the Risch algorithm
+
+`recognize_derivative(a, d, DE)` decides whether `f = a/d` in `k(t)` is a
+derivative up to a polynomial: whether some `g` in `k(t)` has `f - Dg` in
+`k[t]`. Over the rational functions (`t = x`) every polynomial is a
+derivative and this is Bronstein's criterion of Section 2.9 (all the
+residues vanish); in a tower the polynomial part is not examined, since
+deciding it is the integration of a polynomial (`tan(x)` gives `True`
+although its integral is a logarithm). The poles are decided completely:
+those at normal primes by Hermite reduction, of any order and with constant
+zeros or not, those at the special primes of `exp` and `tan` by the Risch
+differential equations (or the coupled systems) of their principal parts,
+whose solutions are unique; the special primes of other monomials raise
+`NotImplementedError`.
+
+```python
+>>> from sympy_extras.integrals.risch.risch import DifferentialExtension, recognize_derivative
+>>> from sympy_extras.integrals.risch.tower import TowerPoly
+>>> t = symbols('t')
+>>> P = lambda e: TowerPoly.from_expr(e, t)
+>>> tangent = DifferentialExtension.manual([TowerPoly.from_expr(1, x), P(t**2 + 1)])
+>>> recognize_derivative(P(t), P(1), tangent), recognize_derivative(P(1), P((t**2 + 1)**2), tangent)
+(True, True)
+>>> exponential = DifferentialExtension.manual([TowerPoly.from_expr(1, x), P(t)])
+>>> recognize_derivative(P(1), P(x*t), exponential)
+False
+
+```
+
+### Laurent series in a tower
+
+`laurent_series(a, d, F, n, DE)` gives the principal parts of `a/d` at the
+zeros of `F` as expansions in powers of `t - alpha`, an algebraic notion in
+which the elements of `k` are constants: the derivative of Bronstein's
+`LaurentSeries` (Section 2.7) is `d/dt`, whatever the derivation of the
+tower, and a special `F` is treated as any other. The sum of the principal
+parts covers all the zeros of `F`, irrational and complex ones included.
+
+```python
+>>> from sympy_extras.integrals.risch.risch import laurent_series
+>>> logarithm = DifferentialExtension.manual([TowerPoly.from_expr(1, x), P(1/x)])
+>>> laurent_series(P(t), P((t - 2)**2), P(t - 2), 2, logarithm)
+(TowerPoly(t, t), TowerPoly(t**2 - 4*t + 4, t), [TowerPoly(t, t), TowerPoly(1, t)])
+>>> laurent_series(P(1), P((t**2 - 2)*(t - 1)), P(t**2 - 2), 1, logarithm)[:2]
+(TowerPoly(t + 1, t), TowerPoly(t**2 - 2, t))
 
 ```
 
