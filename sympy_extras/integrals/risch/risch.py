@@ -2318,7 +2318,8 @@ def _hypertangent_reduced_split(pa: TowerPoly, pd: TowerPoly, DE: DifferentialEx
 def recognize_log_derivative(a: TowerPoly, d: TowerPoly, DE: DifferentialExtension,
         z: Optional[Symbol] = None) -> bool:
     """
-    Necessary conditions for f == a/d to be Dv/v for some v in k(t)*.
+    Whether f == a/d is Dv/v for some v in k(t)*: False is conclusive,
+    True is in the cases listed below.
 
     Explanation
     ===========
@@ -2327,18 +2328,50 @@ def recognize_log_derivative(a: TowerPoly, d: TowerPoly, DE: DifferentialExtensi
     (its denominator is normal) and all the roots of its
     Rothstein-Trager resultant are integers (Section 5.12 of
     Bronstein's book, the "Recognizing Logarithmic Derivatives"
-    subsection; neither edition gives it as named pseudocode).  This
-    function checks exactly those conditions, so False is conclusive
-    (f is not a logarithmic derivative), while True is not: the
-    polynomial part of f is discarded unexamined (deciding it requires
-    the recursive and parametric machinery of Section 5.12), which
-    makes this a sound cheap filter to run before the full parametric
-    logarithmic derivative problem.
+    subsection; neither edition gives it as named pseudocode).  Then
+    ``v == w*prod S_e**e*s`` with ``w`` in ``k*``, ``S_e == gcd(d, a -
+    e*Dd)`` the factor of ``d`` where the residue is ``e``, and ``s`` a
+    product of powers of special polynomials, so ``g == f - sum
+    e*DS_e/S_e`` is a polynomial which must be ``Dw/w + Ds/s``:
+
+    - ``t == x`` over the constants: ``g == 0``;
+    - ``t`` primitive (no special polynomial): ``g`` in ``k`` and the
+      logarithmic derivative of an element of ``k*`` (decided by the
+      recursion into ``k``);
+    - ``t`` hypertangent, sqrt(-1) not in ``k``: ``s == (t**2 + 1)**m``,
+      ``g == 2*m*eta*t + Dw/w`` (``Dt == eta*(t**2 + 1)``), so the
+      coefficient of ``t`` over ``2*eta`` must be an integer and the
+      constant term a logarithmic derivative in ``k`` (the recursion);
+    - ``t`` hyperexponential: ``g`` must be in ``k`` (``Dp/p`` has the
+      polynomial part ``deg(p)*eta`` for a monic normal ``p``), and then
+      ``g == Dw/w + m*eta`` is the parametric problem of Section 7.3, not
+      decided here: True;
+    - ``t`` hypertangent with sqrt(-1) in ``k``: ``g`` of degree at most 1
+      with the coefficient of ``t`` an integer multiple of ``eta``, then
+      the parametric problem: True;
+    - other monomials: True after the residue conditions.
+
+    The rest is True only when every level of the recursion it goes
+    through is decided.  Used as a filter before the parametric problems
+    (``special_denom``), where a True that is not conclusive costs time
+    only.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.integrals.risch.risch import DifferentialExtension, recognize_log_derivative
+    >>> from sympy_extras.integrals.risch.tower import TowerPoly
+    >>> x, t = symbols('x t')
+    >>> P = lambda e: TowerPoly.from_expr(e, t)
+    >>> DE = DifferentialExtension.manual([TowerPoly.from_expr(1, x), P(t**2 + 1)])
+    >>> recognize_log_derivative(P(2*t), P(1), DE), recognize_log_derivative(P(t), P(1), DE)
+    (True, False)
     """
     z = z or unique_dummy('z')
     a, d = _in_t(a, DE), _in_t(d, DE)
     a, d = a.cancel(d, include=True)
-    _, a = a.div(d)
+    polynomial, a = a.div(d)
 
     pz = RationalFunction.generator(z)
     Dd = derivation(d, DE)
@@ -2360,6 +2393,7 @@ def recognize_log_derivative(a: TowerPoly, d: TowerPoly, DE: DifferentialExtensi
         return False
 
     from .rde import _rational_roots
+    residues: list[RationalFunction] = []
     for s, _ in Sp:
         # All roots of the resultant must be integers, which holds iff the
         # rational roots of s, counted with multiplicity, account for its
@@ -2368,7 +2402,55 @@ def recognize_log_derivative(a: TowerPoly, d: TowerPoly, DE: DifferentialExtensi
         found = _rational_roots(s)
         if len(found) != s.degree() or not all(j.is_integer for j in found):
             return False
+        residues.extend(found)
+
+    # g == f - sum e*D(S_e)/S_e, a polynomial (the proper parts agree: they
+    # are simple with the same residues)
+    g = polynomial.as_element() + _quotient(a, d)
+    for e in residues:
+        S = d.gcd(a - Dd.mul_ground(e))
+        if S.degree() > 0:
+            g = g - _quotient(derivation(S, DE), S) * e
+    found_p = TowerPoly.from_element(g, DE.t)
+    if found_p is None:
+        # not reached (see above); True is the safe answer of a filter
+        return True
+    p = found_p
+    if DE.case == 'base':
+        # v == w*prod S_e**e with w a constant: g == 0
+        return p.is_zero
+    if DE.case == 'primitive':
+        if p.degree() > 0:
+            return False
+        return _log_derivative_below(p.nth(0), DE, z)
+    if DE.case == 'exp':
+        if p.degree() > 0:
+            return False
+        return True
+    if DE.case == 'tan':
+        if p.degree() > 1:
+            return False
+        eta = DE.d.exquo(TowerPoly.from_list([1, 0, 1], DE.t)).as_element()
+        if _sqrt_minus_one_in_field(DE, a, d, polynomial):
+            # g == (e1 + e2)*eta*t + sqrt(-1)*(e1 - e2)*eta + Dw/w
+            sum_e = (p.nth(1) / eta).as_fraction()
+            return sum_e is not None and sum_e.denominator == 1
+        # g == 2*m*eta*t + Dw/w
+        m = (p.nth(1) / (eta * 2)).as_fraction()
+        if m is None or m.denominator != 1:
+            return False
+        return _log_derivative_below(p.nth(0), DE, z)
     return True
+
+
+def _log_derivative_below(g: RationalFunction, DE: DifferentialExtension, z: Symbol) -> bool:
+    """:func:`recognize_log_derivative` of ``g`` in the field ``k`` below
+    the current level."""
+    if not g:
+        return True
+    with DecrementLevel(DE):
+        ga, gd = frac_in(g, DE.t, cancel=True)
+        return recognize_log_derivative(ga, gd, DE, z)
 
 
 def residue_reduce(a: TowerPoly, d: TowerPoly, DE: DifferentialExtension,

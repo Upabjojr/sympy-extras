@@ -23,7 +23,8 @@ from sympy_extras.core.expr import Expr
 from sympy_extras.functions import log, tan
 from sympy_extras.integrals.risch.risch import (DifferentialExtension, NonElementaryIntegral, derivation,
     integrate_hypertangent, integrate_hypertangent_polynomial, integrate_hypertangent_reduced, laurent_series,
-    recognize_derivative, residue_reduce, residue_reduce_derivation, risch_integrate, _residue_derivation_element)
+    recognize_derivative, recognize_log_derivative, residue_reduce, residue_reduce_derivation, risch_integrate,
+    _residue_derivation_element)
 from sympy_extras.integrals.risch.tower import RationalFunction, TowerPoly
 from sympy_extras.interop import to_sympy
 
@@ -262,3 +263,30 @@ def test_integrate_hypertangent_reduced_with_sqrt_minus_one() -> None:
     # cos(x)**2/x == 1/(2*x) + cos(2*x)/(2*x) (a cosine integral)
     assert risch_integrate(I/(x*(tan(x)**2 + 1)), x, rewrite_complex=False) == \
         NonElementaryIntegral(I/(x*(tan(x)**2 + 1)), x)
+
+
+def test_recognize_log_derivative_polynomial_part() -> None:
+    # The polynomial part of f used to be discarded (these returned True).
+    # Over Q(x): Dv/v is proper for v in Q(x)*, so 1 + 1/x is not one
+    DE = DifferentialExtension.manual([P(1, x)])
+    assert recognize_log_derivative(P(x + 1, x), P(x, x), DE) is False
+    assert recognize_log_derivative(P(1, x), P(x**2 + x, x), DE) is True
+    # t == log(x) (primitive): Dv/v == Dw/w + (proper), w in Q(x)*
+    DE = DE_of(1/x)
+    assert recognize_log_derivative(P(1 + x*t), P(x*t), DE) is False  # 1/(x*t) + 1, and 1 != Dw/w
+    assert recognize_log_derivative(P(1 + t), P(x*t), DE) is True  # D(x*t)/(x*t)
+    assert recognize_log_derivative(P(t), P(1), DE) is False
+    # t == tan(x): D(t**2 + 1)/(t**2 + 1) == 2*t, but t is half of it
+    DE = DE_of(t**2 + 1)
+    assert recognize_log_derivative(P(4*t + 1/x), P(1), DE) is True  # (t**2 + 1)**2*x
+    assert recognize_log_derivative(P(t), P(1), DE) is False
+    assert recognize_log_derivative(P(2*t + 1), P(1), DE) is False  # 1 is not Dw/w in Q(x)
+    assert recognize_log_derivative(P(t**2), P(1), DE) is False
+    # D(t - x)/(t - x) == (t**2 + 1 - 1)/(t - x) == t + x + x**2/(t - x): the
+    # polynomial part of a normal factor is accounted for
+    assert recognize_log_derivative(P(t**2), P(t - x), DE) is True
+    # t == exp(x): a polynomial part of positive degree is conclusive; in k the
+    # parametric problem is not decided (1 == Dt/t is one)
+    DE = DE_of(t)
+    assert recognize_log_derivative(P(t), P(1), DE) is False
+    assert recognize_log_derivative(P(1), P(1), DE) is True

@@ -28,6 +28,14 @@ remove public functions. Breaking changes are listed here when they happen.
   `t -+ sqrt(-1)` when `sqrt(-1)` is in the field (these raised
   `NotImplementedError` too). The special primes of other monomials still
   raise it.
+- `recognize_log_derivative` examines the polynomial part of `f` (it was
+  discarded): after the normal factors `gcd(d, a - e*Dd)**e` of `v` are
+  taken out, what remains must be `Dw/w` plus the logarithmic derivatives
+  of the special polynomials, decided over the rational functions, for
+  primitive monomials and for `tan` (by the recursion into the field below:
+  `t` with `t = tan(x)` is not a logarithmic derivative, `2*t` is), and
+  checked for its degree for `exp` (where the rest is the parametric
+  problem, left to the caller: True).
 - `residue_reduce_derivation` (and the element form used by the integrators)
   refuses with `ValueError` a term whose polynomial `s` has nonconstant
   roots, of which it silently returned a wrong derivative; the sum over the
