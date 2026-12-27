@@ -321,7 +321,43 @@ pub fn tidy(value: &Basic, assumptions: &[Basic], condition: &Basic, shared: Opt
     if has_fn(&result, &[F::LowerGamma]) && has_fn(&result, &[F::ExpPolar]) {
         result = polar_lowergamma(&result)?;
     }
+    if result.free_symbols().is_empty() {
+        if let Some(current) = factored_radicands(&result)? {
+            if let Some(simpler) = within(&|| simplify(&current))? {
+                if size(&simpler) < size(&result) {
+                    result = simpler;
+                }
+            }
+        }
+    }
     Ok(result)
+}
+
+/// `value` with the constant radicands of its roots factored, when that
+/// changes them: `sqrt(exp(2) - 2*E + 1)` is `E - 1` (the real form of
+/// `I*log(sqrt(1 - log(x)**2) - I*log(x))` over `(1, E)`, which is `pi/2`,
+/// was `-2*atan(sqrt(-2*E + 1 + exp(2))/(1 - E))`; neither `simplify` here
+/// nor SymPy's factors a radicand). `None` when no radicand changes (Python
+/// returns `value` itself) (`_factored_radicands`).
+pub fn factored_radicands(value: &Basic) -> PolyResult<Option<Basic>> {
+    let mut rule: Vec<(Basic, Basic)> = Vec::new();
+    for node in value.atoms(Some(&|n| n.is_pow())) {
+        let (base, exponent) = (&node.args()[0], &node.args()[1]);
+        if !base.is_add() || !exponent.is_rational_class() || !node.free_symbols().is_empty() {
+            continue;
+        }
+        let factored: Basic = crate::polys::polytools::factor(base, &[], false, true)?;
+        if factored != *base {
+            let new: Basic = pw(&factored, exponent)?;
+            if new != node {
+                rule.push((node.clone(), new));
+            }
+        }
+    }
+    if rule.is_empty() {
+        return Ok(None);
+    }
+    replaced(value, &rule).map(Some)
 }
 
 /// The size (`_size`) from which a value in Legendre's elliptic integrals

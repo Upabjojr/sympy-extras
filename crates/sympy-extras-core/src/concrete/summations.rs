@@ -1008,7 +1008,15 @@ pub fn eval_sum_symbolic(f: &Basic, limits: &Limit) -> OptR {
                     && crate::core::expr::is(&base, Predicate::infinite) != Some(true)
             })
         };
-        if let Some(e) = matched(&crate::simplify::powsimp::powsimp_default(&f)?, &pw(&c1, &wexp)?)?.filter(geometric) {
+        let mut powers = matched(&crate::simplify::powsimp::powsimp_default(&f)?, &pw(&c1, &wexp)?)?;
+        if let Some(e) = powers.as_mut() {
+            if get(e, &c1).is_none() {
+                // a summand equal to 1 matches with wexp = 0 and c1 left free
+                // (SymPy's subs leaves c1 and finds q = 1); it raised KeyError
+                e.push((c1.clone(), int(1)));
+            }
+        }
+        if let Some(e) = powers.filter(geometric) {
             let exponent: Basic = get(&e, &wexp).unwrap_or_else(|| int(0));
             let mut rest: Vec<(Basic, Basic)> = e.iter().filter(|(k, _)| *k != wexp).cloned().collect();
             let linear: Basic = a2(&m2(&c2, i)?, &c3)?;
@@ -2350,6 +2358,42 @@ pub fn sum_doit(s: &Basic, deep: bool) -> R {
     sum_doit_with(s, deep, true)
 }
 
+/// The most terms of a sum of sums whose limits depend on its index which
+/// [`inner_sums_termwise`] adds one by one (`_TERMWISE_TERMS`).
+const TERMWISE_TERMS: i64 = 200;
+
+/// A sum over a range of at most [`TERMWISE_TERMS`] integers whose summand
+/// has a sum or a product with limits in its index, as the sum of its terms,
+/// each one evaluated at its integer (not SymPy's: the inner sum was
+/// evaluated first for a symbolic index and its closed form then taken at
+/// each integer, so that `Sum(Sum(j!/(j + 1)!**2, (j, 0, k - 1)), (k, 0,
+/// 1))`, which is `1`, was a combination of `E`, `Ei(1)` and `hyper((1, 2),
+/// (3, 3), 1)`, the tail of the series at the index). `None` otherwise
+/// (`_inner_sums_termwise`).
+fn inner_sums_termwise(s: &Basic, lims: &[Limit]) -> OptR {
+    let [(i, a, b)] = lims else { return Ok(None) };
+    let (a, b) = (crate::core::function::doit(a)?, crate::core::function::doit(b)?);
+    let (Some(a), Some(b)) = (as_int(&a), as_int(&b)) else {
+        return Ok(None);
+    };
+    if !(0..TERMWISE_TERMS).contains(&(b - a)) {
+        return Ok(None);
+    }
+    let depends = |node: &Basic| {
+        matches!(node.head(), Head::Sum | Head::Product)
+            && node.args()[1..]
+                .iter()
+                .any(|limit| limit.args()[1..].iter().any(|e| e.has(i)))
+    };
+    if !has_head(&s.args()[0], &depends) {
+        return Ok(None);
+    }
+    let terms: Vec<Basic> = (a..=b)
+        .map(|v| crate::core::function::doit(&subs(&s.args()[0], i, &int(v))?))
+        .collect::<PolyResult<_>>()?;
+    add_all(&terms).map(Some)
+}
+
 /// [`sum_doit`], the closed forms with a case for the isolated values of the
 /// parameters at which they are undefined when `special_values`.
 pub fn sum_doit_with(s: &Basic, deep: bool, special_values: bool) -> R {
@@ -2360,6 +2404,11 @@ pub fn sum_doit_with(s: &Basic, deep: bool, special_values: bool) -> R {
         let forward: std::collections::HashMap<Basic, Basic> = rounded.iter().cloned().collect();
         let undo: std::collections::HashMap<Basic, Basic> = rounded.into_iter().map(|(part, n)| (n, part)).collect();
         return Ok(sum_doit_with(&s.xreplace(&forward), deep, special_values)?.xreplace(&undo));
+    }
+    if deep {
+        if let Some(termwise) = inner_sums_termwise(s, &lims)? {
+            return Ok(termwise);
+        }
     }
     let mut f: Basic = if deep {
         crate::core::function::doit(&s.args()[0])?
