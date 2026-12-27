@@ -45,6 +45,15 @@ const DOUBLINGS: usize = 2;
 const FLOAT_DOUBLINGS: usize = 3;
 /// The seconds of a proof.
 const PROOF_SECONDS: f64 = 2.0;
+/// The seconds of the check at a high precision of a value which is 0 at the
+/// doublings.
+const ZERO_CHECK_SECONDS: f64 = 4.0;
+/// The largest starting precision (bits) set by the size of the rationals of
+/// an expression.
+const RATIONAL_BITS_CAP: usize = 4096;
+/// The precision (bits) at which a value which is 0 at the doublings is
+/// evaluated again.
+const ZERO_CHECK_BITS: usize = 1024;
 
 /// mpmath's bits for `dps` decimal digits (`dps_to_prec`).
 pub fn dps_to_prec(dps: usize) -> usize {
@@ -145,13 +154,56 @@ pub fn proved_zero(part: &Basic) -> bool {
         Some(false) => return false,
         None => {}
     }
-    if !part.free_symbols().is_empty() || has_function(part) {
+    if !part.free_symbols().is_empty() {
+        return false;
+    }
+    if logarithms_of_rationals_cancel(part) {
+        return true;
+    }
+    if has_function(part) {
         return false;
     }
     match crate::polys::numberfields::minpoly::minimal_polynomial_coeffs(part) {
         Ok(c) => c == vec![Int::ONE, Int::ZERO],
         Err(_) => false,
     }
+}
+
+/// Whether `part` is a sum of rational multiples of logarithms of positive
+/// rational numbers whose exponents of each prime cancel (with no other term):
+/// zero, since the logarithms of the primes are linearly independent over the
+/// rationals (`log(3/7)/3 - log(2)/3 - log(3/14)/3`, which evaluates to
+/// exactly 0 at some precisions and to a rounding error at others)
+/// (`_logarithms_of_rationals_cancel`).
+fn logarithms_of_rationals_cancel(part: &Basic) -> bool {
+    use crate::ntheory::factor_::factorint;
+    let single: [Basic; 1] = [part.clone()];
+    let terms: &[Basic] = if part.is_add() { part.args() } else { &single };
+    let mut logarithms: Vec<(Rat, Rat)> = Vec::new();
+    for term in terms {
+        let (coefficient, rest) = crate::core::expr::as_coeff_mul(term);
+        if !matches!(rest.head(), Head::Function(Function::Log)) {
+            return false;
+        }
+        let (Some(weight), Some(argument)) = (coefficient.as_rational(), rest.args()[0].as_rational()) else {
+            return false;
+        };
+        if *argument <= Rat::ZERO {
+            return false;
+        }
+        logarithms.push((weight.clone(), argument.clone()));
+    }
+    let mut exponents: std::collections::BTreeMap<Int, Rat> = std::collections::BTreeMap::new();
+    for (weight, argument) in &logarithms {
+        let denominator: Int = Int::from(argument.denominator().clone());
+        for (integer, sign) in [(argument.numerator().clone(), 1), (denominator, -1)] {
+            for (prime, k) in factorint(&integer, None) {
+                let exponent: &mut Rat = exponents.entry(prime).or_insert(Rat::ZERO);
+                *exponent = exponent.clone() + weight.clone() * Rat::from(Int::from(k) * Int::from(sign));
+            }
+        }
+    }
+    !logarithms.is_empty() && exponents.values().all(|e| *e == Rat::ZERO)
 }
 
 /// The algebraic number `node`, whose value has the real part `real_part` and
@@ -425,21 +477,95 @@ fn close(again: &Complex, value: &Complex, target: usize) -> bool {
     difference <= bound
 }
 
-/// The value to `digits` digits at doubling precisions until two
-/// evaluations agree (`_accurate`).
+/// The value to `digits` digits at doubling precisions until two evaluations
+/// agree (the last one when they never do); `None` when it is not a finite
+/// number. Two zeros alone do not agree: a zero which is not proved is a value
+/// whose digits all cancelled at both precisions, and the true value may be
+/// below them (`log(1 + 10**-100)`, whose argument rounds to 1, was 0). It is
+/// evaluated again at [`ZERO_CHECK_BITS`] bits at least
+/// ([`zero_at_a_high_precision`]) (`_accurate`).
 fn accurate(e: &Basic, digits: usize) -> Option<Complex> {
     let target: usize = dps_to_prec(digits);
-    let mut prec: usize = target + GUARD_BITS;
+    // (at least the size of the exact rationals: 1 + 10**-100 rounds to 1 below 333 bits, and the two first
+    // evaluations of log(1 + 10**-100) - 10**-100 agreed on -10**-100, not on -5.0e-201)
+    let mut prec: usize = target.max(rational_bits(e)) + GUARD_BITS;
     let mut value: Complex = number(e, prec)?;
     for _ in 0..DOUBLINGS {
         prec *= 2;
         let again: Complex = number(e, prec)?;
+        if is_zero_complex(&again) && is_zero_complex(&value) {
+            // (the proof within a time limit: the minimal polynomial of the residual of an antiderivative with
+            // parameters at sample values did not end)
+            if let Ok(Some(true)) = crate::timeout::attempt_within(Some(PROOF_SECONDS), || Ok(proved_zero(e))) {
+                return Some(again);
+            }
+            // (within a time limit too, then 0 as before the check: a Meijer G-function at 1024 bits and more took
+            // minutes)
+            let mut expired: bool = false;
+            let checked: Option<Option<Complex>> = crate::timeout::attempt_or_expire(
+                Some(ZERO_CHECK_SECONDS),
+                || Ok(zero_at_a_high_precision(e, prec, target)),
+                || expired = true,
+            )
+            .unwrap_or(None);
+            return if expired { Some(again) } else { checked.flatten() };
+        }
         if close(&again, &value, target) {
             return Some(again);
         }
         value = again;
     }
     Some(value)
+}
+
+fn is_zero_complex(z: &Complex) -> bool {
+    let (a, b) = parts(z);
+    is_zero_real(&a) && is_zero_real(&b)
+}
+
+/// The bit size of the largest numerator or denominator of the exact rationals
+/// of `e`, at most [`RATIONAL_BITS_CAP`]: the precision below which they are
+/// rounded (`_rational_bits`).
+fn rational_bits(e: &Basic) -> usize {
+    use dashu_base::{BitTest, UnsignedAbs};
+    let mut largest: usize = 0;
+    let mut seen: HashSet<Basic> = HashSet::new();
+    let mut stack: Vec<Basic> = vec![e.clone()];
+    while let Some(node) = stack.pop() {
+        if !seen.insert(node.clone()) {
+            continue;
+        }
+        if let Some(r) = node.as_rational() {
+            largest = largest
+                .max(r.numerator().clone().unsigned_abs().bit_len())
+                .max(r.denominator().bit_len());
+        }
+        stack.extend(node.args().iter().cloned());
+    }
+    largest.min(RATIONAL_BITS_CAP)
+}
+
+/// The value of `e`, 0 at the precision `prec` and at half of it, at
+/// [`ZERO_CHECK_BITS`] bits at least: 0 when it is 0 there too or below
+/// `2**(-bits/2)` there and at twice the precision (the rounding errors of a
+/// sum which is 0: the derivative of an antiderivative less the integrand),
+/// the value when it is confirmed at twice the precision, `None` otherwise
+/// (`_zero_at_a_high_precision`).
+fn zero_at_a_high_precision(e: &Basic, prec: usize, target: usize) -> Option<Complex> {
+    let deep: usize = (4 * prec).max(ZERO_CHECK_BITS);
+    let value: Complex = number(e, deep)?;
+    if is_zero_complex(&value) {
+        return Some(value);
+    }
+    let again: Complex = number(e, 2 * deep)?;
+    if close(&again, &value, target) {
+        return Some(again);
+    }
+    let noise: Real = Real::ONE / Real::from(Int::ONE << (deep / 2));
+    if abs_complex(&value) < noise && abs_complex(&again) < noise {
+        return Some(crate::core::evalf::complex(Real::ZERO, Real::ZERO));
+    }
+    None
 }
 
 fn rounded(z: &Complex, prec: usize) -> Complex {

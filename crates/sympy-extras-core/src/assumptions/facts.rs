@@ -481,6 +481,11 @@ pub(crate) fn is_rational_polynomial(expr: &Basic, symbols: &[Basic]) -> bool {
     if free.is_empty() {
         return is_true(expr, Predicate::rational);
     }
+    if !super::bounds::is_polynomial_in(expr, &free) {
+        // Poly expands: log(x) - log(2*x) + log(2) became 0, but it is not defined at x <= 0 (sympy/sympy#31254)
+        // (`_polynomial_as_written`)
+        return false;
+    }
     let gens: Vec<Basic> = sorted_symbols(free);
     match crate::polys::polytools::Poly::new(expr, &gens) {
         Ok(p) => p.domain.params.is_empty(),
