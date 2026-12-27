@@ -3332,6 +3332,18 @@ def _meijerint_definite_2(f: Expr, x: Symbol) -> Optional[ConditionalExpr]:
         if res is not None:
             # (not in SymPy: its value for a Bessel function of a negative integer order is 0)
             return res[0], and_(res[1], *lower_parameters_defined(res[0]))
+    # (not in SymPy) a factor which is a series of exponentials (1/cosh(x),
+    # 1/(exp(x) + 1), log(1 - exp(-x)), ...) integrated term by term
+    from .meijer_series import meijerint_series  # meijer_series imports this module
+    found = meijerint_series(f, x)
+    if found is not None:
+        return found[0], and_(found[1], *lower_parameters_defined(found[0]))
+    # (not in SymPy) exponents of x which are not commensurable (x and
+    # x**sqrt(2)), Wright and Mittag-Leffler functions: Fox H-functions
+    from .foxh import foxh_integrate  # foxh imports this module
+    found = foxh_integrate(f, x)
+    if found is not None:
+        return found[0], and_(found[1], *lower_parameters_defined(found[0]))
     return None
 
 
@@ -3563,7 +3575,7 @@ def _check_antecedents_inversion(g: MeijerG, x: Symbol) -> Boolean:
 
 
 # PORTED FROM SYMPY: sympy/integrals/meijerint.py:_int_inversion
-def _int_inversion(g: MeijerG, x: Symbol, t: Expr) -> Optional[tuple[Expr, MeijerG]]:
+def _int_inversion(g: MeijerG, x: Symbol, t: Expr) -> Optional[tuple[Expr, Expr]]:
     """The inverse Laplace transform of ``g`` (a G-function of ``x``) at
     ``t``, the conditions assumed, as ``(C, H)``: the transform is
     ``C/t*H``, ``H`` a G-function of ``t``; ``None`` when the exponent of
@@ -3589,10 +3601,10 @@ def _eventually(cond: Boolean, sigma: Symbol) -> Boolean:
 
 def _differ_at_samples(first: Expr, second: Expr, x: Symbol) -> bool:
     """Whether ``first`` and ``second`` differ at a sample point ``x > 1``,
-    the parameters at sample values (:func:`_sample_values`); ``False``
+    the parameters at sample values (:func:`_parameter_samples`); ``False``
     when the values are not found."""
     from sympy_extras._numeric import reliable_complex
-    rule = _sample_values([p for p in (first.free_symbols | second.free_symbols) - {x} if isinstance(p, Symbol)])
+    rule = _parameter_samples([p for p in (first.free_symbols | second.free_symbols) - {x} if isinstance(p, Symbol)])
     if rule is None:
         return False
     for point in (Rational(13, 10), Rational(37, 10)):
@@ -3771,7 +3783,7 @@ Inverter = Callable[[Expr], Optional[ConditionalExpr]]
 _MAX_INVERSION_DEPTH: Final = 4
 
 
-def _sample_values(symbols: Sequence[Symbol]) -> Optional[dict[Symbol, Expr]]:
+def _parameter_samples(symbols: Sequence[Symbol]) -> Optional[dict[Symbol, Expr]]:
     """Small rational values of ``symbols`` which respect their sign and
     integrality; ``None`` when one has another assumption (parity, ...)."""
     rule: dict[Symbol, Expr] = {}
@@ -3822,7 +3834,9 @@ def _inversion_by_g(e: Expr, x: Symbol, t: Symbol) -> Optional[ConditionalExpr]:
         D, H = parts
         value = value + C * D / t * H
         term_cond = _check_antecedents_inversion(h, x)
-        if term_cond is not true:
+        if term_cond is not true and isinstance(H, MeijerG):
+            # (an H-function, Wright or Mittag-Leffler function from
+            # _inflate_fox_h has only the antecedents)
             term_cond = or_(term_cond, _forward_condition(D, H, t, h, x))
         cond = and_(cond, term_cond)
         if _is_false(cond):

@@ -44,6 +44,7 @@ from .special.lommel import LommelS1, LommelS2, lommels1, lommels2
 from .special.kelvin import KelvinBei, KelvinBer, KelvinKei, KelvinKer, bei, ber, kei, ker
 from .special.whittaker import WhittakerM, WhittakerW, whitm, whitw
 from .special.parabolic_cylinder import ParabolicCylinderD, ParabolicCylinderV, pcfd, pcfu, pcfv
+from .special.foxh import FoxH, MittagLeffler, WrightPhi, foxh, mittag_leffler, to_foxh, wright_phi
 from .special.zeta_functions import (DirichletEta, LerchPhi, PolyLog, RiemannXi, Stieltjes, Zeta, dirichlet_eta,
                                      lerchphi, polylog, riemann_xi, stieltjes, zeta)
 from .elementary.trigonometric import (Acos, Acot, Acsc, Asec, Asin, Atan, Cos, Cot, Csc, Sec, Sin, Sinc, Tan, acos, acot,
@@ -84,7 +85,7 @@ __all__ = ['Re', 'Im', 'Abs', 'Sign', 'Arg', 'Conjugate', 'Atan2', 're', 'im', '
            'StruveH', 'StruveL', 'AngerJ', 'WeberE', 'struveh', 'struvel', 'angerj', 'webere', 'LommelS1', 'LommelS2',
            'lommels1', 'lommels2', 'KelvinBer', 'KelvinBei', 'KelvinKer', 'KelvinKei', 'ber', 'bei', 'ker', 'kei',
            'WhittakerM', 'WhittakerW', 'whitm', 'whitw', 'ParabolicCylinderD', 'ParabolicCylinderV', 'pcfd', 'pcfu',
-           'pcfv']
+           'pcfv', 'FoxH', 'MittagLeffler', 'WrightPhi', 'foxh', 'mittag_leffler', 'to_foxh', 'wright_phi']
 
 #: SymPy's ``Id``, the identity ``Lambda(_x, _x)``
 Id = identity_function()
