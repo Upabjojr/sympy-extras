@@ -3543,6 +3543,10 @@ def risch_integrate(f: Expr, x: Symbol, extension: Optional[DifferentialExtensio
     result, it means that it has proven that integral to be nonelementary.
     Any errors will result in raising NotImplementedError.
 
+    Roots of functions of x (``sqrt(exp(x) + 1)``, ``sqrt(log(x))``) are
+    removed by the changes of variable of :mod:`.algebraic`, which keep the
+    tower transcendental, and algebraic functions go to Trager's algorithm.
+
     handle_first may be either 'exp' or 'log'.  This changes the order in
     which the extension is built, and may result in a different (but
     equivalent) solution (for an example of this, see issue 5109).  It is also
@@ -3663,7 +3667,13 @@ def risch_integrate_separate(f: Expr, x: Symbol, extension: Optional[Differentia
     except NotImplementedError:
         joined = _joined_exponentials(f, x)
         if joined == f:
-            raise
+            # roots of functions of x: a change of variable which makes the
+            # tower transcendental, or Trager's algorithm (algebraic.py)
+            from .algebraic import integrate_algebraic
+            found = integrate_algebraic(f, x, handle_first, rewrite_complex, conds)
+            if found is None:
+                raise
+            return found
         return risch_integrate_separate(joined, x, extension, handle_first, rewrite_complex, conds)
     fa, fd = DE.fa, DE.fd
 

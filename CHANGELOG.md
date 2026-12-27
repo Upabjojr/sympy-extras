@@ -175,6 +175,29 @@ remove public functions. Breaking changes are listed here when they happen.
   towers are refused instead of integrated with the wrong algorithm; a
   `Dt = 1` above the base field is `'primitive'`, not `'base'`.
 
+### Risch algorithm, task 6
+
+- `risch_integrate` integrates radicals inside a transcendental tower
+  (new module `integrals/risch/algebraic.py`), where it raised
+  `NotImplementedError` ("Couldn't find an elementary transcendental
+  extension"): a root of a function `R(theta)` of `theta = x`, `exp(c*x)`
+  (`b**(c*x)` too), `log(a*x + b)`, `atan(a*x + b)` or `tan(c*x + d)`,
+  with `R` a Möbius function (roots of any index) or a quadratic with a
+  rational Euler substitution, is removed by the change of variable `u =`
+  the root (or Euler's parameter), which makes the tower transcendental
+  over `QQ(u)`; the integral is elementary in `x` if and only if it is in
+  `u` (the derivation `D/Du`), so a `NonElementaryIntegral` in `u` is a
+  proof. `exp(x)*sqrt(exp(x) + 1)` is `2*(exp(x) + 1)**(3/2)/3`,
+  `log(x)/sqrt(x)` is `2*sqrt(x)*log(x) - 4*sqrt(x)`, `sqrt(log(x))/x`,
+  `exp(sqrt(x))`, `sqrt(tan(x))` are integrated, `exp(x)/sqrt(x)` and
+  `x*sqrt(exp(x) + 1)` are proved nonelementary. For `theta = exp(c*x)`
+  and `tan(c*x + d)`, `x` enters the tower in `u` as a primitive whose
+  generator is mapped back to `x` itself, so the answers hold at every
+  complex `x` (not only where `log(exp(x)) == x`). Integrands algebraic in
+  `x` (or in `theta`) go to Trager's algorithm: `1/sqrt(x**3 + 1)` is proved
+  nonelementary. Several radicands are removed one after the other, the
+  innermost first. `risch_antiderivative(sqrt(x), x)` is no longer `None`.
+
 ### Fixed (open bugs, group F)
 
 - `integrate(sin(x)**n*cos(x)**m, x)` with symbolic integers `n`, `m`

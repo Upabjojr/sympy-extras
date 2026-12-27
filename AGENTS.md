@@ -439,6 +439,10 @@ sympy_extras/
 
             cancellation.py  the cancellation cases beyond Bronstein's: the projection at a constant root of Dt (hypertangent
                              with sqrt(-1) in the field, nonlinear monomials), general linear monomials (native)
+            algebraic.py     integrate_algebraic: roots of Möbius functions and square roots of quadratics of x, exp(c x),
+                             log, atan, tan removed by a change of variable (the derivation D/Du), x as a stand-in
+                             primitive mapped back to x; algebraic integrands to trager (native; the hook is in
+                             risch_integrate_separate)
             polymatrix.py    FieldMatrix: immutable matrices over the field of the tower, rref, nullspace (native)
             hyperbolic.py    the exponential forms of sinh, cosh, tanh, ... for the tower and the rewriting of an
                              antiderivative back through them (native)
