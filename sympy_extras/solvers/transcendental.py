@@ -1845,7 +1845,7 @@ def _complex_exponential(formula: Boolean, x: Symbol) -> bool:
     known to be real for a real ``x``."""
     from sympy_extras.functions.elementary.exponential import Exp
     real = Dummy('x', real=True)
-    return any(isinstance(a, Exp) and a.has(x)
+    return any(isinstance(a, Exp) and a.has(x) and a.args[0].has(I)
                and as_expr(a.args[0]._xreplace_evaluated({x: real})).is_extended_real is not True
                for a in formula.atoms(Exp))
 

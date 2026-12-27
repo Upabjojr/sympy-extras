@@ -834,8 +834,12 @@ def simplify(expr: ExprLike, ratio: float = 1.7, measure: Measure = _ops, ration
         e = nsimplify(e, rational=True)
     if _has_imaginary_exponential(e):
         # before the exponentials are distributed over the sums which they
-        # multiply (sympy/sympy#30649)
-        e = shorter(e, exptrigsimp(e))
+        # multiply (sympy/sympy#30649); only when every imaginary
+        # exponential is gone: a mix of exponentials and cosines, such as
+        # -exp(2*I*x) + 2*exp(I*x)*cos(x) - 1, no longer cancels to 0
+        converted = exptrigsimp(e)
+        if not _has_imaginary_exponential(converted):
+            e = shorter(e, converted)
     e = _expr(bottom_up(e, lambda w: w.normal() if isinstance(w, Expr) else w))
     c, p = powsimp(e).as_content_primitive()
     e = mul(c, p)

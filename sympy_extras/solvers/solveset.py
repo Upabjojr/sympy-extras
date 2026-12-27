@@ -573,7 +573,8 @@ def _has_complex_exponential(f: Expr, x: Symbol) -> bool:
     (and gave ``{0}`` alone for ``exp(I*x) = 1``)."""
     real = Dummy('x', real=True)
     for a in f.atoms(Exp):
-        if isinstance(a, Exp) and a.has(x) and as_expr(a.args[0]._xreplace_evaluated({x: real})).is_extended_real is not True:
+        if isinstance(a, Exp) and a.has(x) and a.args[0].has(I) \
+                and as_expr(a.args[0]._xreplace_evaluated({x: real})).is_extended_real is not True:
             return True
     return False
 

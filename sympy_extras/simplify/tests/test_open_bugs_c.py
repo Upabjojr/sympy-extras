@@ -55,3 +55,12 @@ def test_sympy_29905_besselsimp_with_symbolic_orders() -> None:
     f = bessely(a - 1, x) + bessely(a, x) + bessely(a + 1, x)
     assert _same(besselsimp(f), f, points)
     assert besselsimp(f) == (2*a + x)*bessely(a, x)/x
+
+
+def test_partial_rewriting_of_imaginary_exponentials_is_not_kept() -> None:
+    # the rewriting of sympy/sympy#30649 is kept only when every imaginary
+    # exponential is gone: the mix -exp(2*I*x) + 2*exp(I*x)*cos(x) - 1 did
+    # not cancel to 0 (the residual of the particular solution of
+    # Y' = [[0, 1], [-1, 0]]*Y + [0, 1/cos(x)] in solvers/linear_systems)
+    e = (-exp(2*I*x) + exp(I*x)*(exp(I*x) + exp(-I*x)) - 1)/((exp(2*I*x) + 1)*cos(x))
+    assert simplify(e) == 0
