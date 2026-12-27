@@ -181,11 +181,12 @@ from sympy_extras._timeout import attempt
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.evalf import numeric_value
+from sympy_extras.core.exprtools import factor_terms
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import AppliedUndef, diff, expand
 from sympy_extras.core.logic import Boolean, true
 from sympy_extras.core.mul import Mul, mul
-from sympy_extras.core.numbers import ComplexInfinity, I, Integer, NaN, Rational, pi
+from sympy_extras.core.numbers import ComplexInfinity, Float, I, Integer, NaN, Rational, number_from_fraction, pi
 from sympy_extras.core.power import Pow, pow, sqrt
 from sympy_extras.core.relational import Eq
 from sympy_extras.core.symbol import Dummy, Symbol
@@ -717,6 +718,11 @@ class _Operator(ABC):
     def particular(self, f: Expr, rho: Expr, avoid: set[Symbol]) -> Optional[_Solution]: ...
 
     @abstractmethod
+    def polynomial_particular(self, f: Expr) -> Optional[Expr]:
+        """A polynomial solution of ``L y = f`` for a polynomial ``f``
+        (renamed), ``None`` when there is none."""
+
+    @abstractmethod
     def particular_annihilated(self, f: Expr, annihilator: Sequence[Expr], first: int, avoid: set[Symbol]
                                ) -> Optional[_Solution]: ...
 
@@ -750,6 +756,27 @@ class _FieldContext(_Context, Generic[T]):
                 _monic_poly(self.restored(F.expression(b, n)), n), _monic_poly(self.restored(F.expression(c, n)), n))
 
 
+def _geometric_degree(e: Expr, n: Symbol) -> Optional[int]:
+    """The degree of ``p`` when ``e`` is ``p(n)*z**n`` (a product of
+    factors free of ``n``, of powers of numbers free of ``n`` to exponents
+    linear in ``n``, and of a polynomial ``p`` in ``n``), ``None`` for the
+    other expressions."""
+    degree = 0
+    try:
+        for factor in Mul.make_args(e):
+            if not factor.has(n):
+                continue
+            if isinstance(factor, Pow) and not factor.base.has(n) and factor.exp.is_polynomial(n) \
+                    and Poly(factor.exp, n).degree() == 1:
+                continue
+            if not factor.is_polynomial(n):
+                return None
+            degree += Poly(factor, n).degree()
+    except (BasePolynomialError, NotImplementedError, ValueError):
+        return None
+    return degree
+
+
 class _OperatorOver(_Operator, Generic[T]):
     def __init__(self, F: _Field[T], polys: list[list[T]], n: Symbol) -> None:
         self.F: Final[_Field[T]] = F
@@ -774,7 +801,24 @@ class _OperatorOver(_Operator, Generic[T]):
         return _dalembertian_records(self.F, self.polys, self.n, 0, avoid, liouvillian)
 
     def checked(self, solution: Expr, rhs: Expr, start: int, count: int = 6) -> bool:
+        if rhs == ZERO and all(densebasic.dup_degree(p) <= 0 for p in self.polys):
+            # constant coefficients: the residual of p(n)*z**n is q(n)*z**n,
+            # q a polynomial of the degree of p at most, zero when it is
+            # zero at that many points plus one (sympy/sympy#32025 RH6: the
+            # zero tests of the residuals of the powers of Cardano's roots
+            # at six indices took a minute)
+            degree = _geometric_degree(solution, self.n)
+            if degree is not None:
+                count = min(count, degree + 1)
         return _checked([self.F.expression(p, self.n) for p in self.polys], self.n, solution, rhs, start, count)
+
+    def polynomial_particular(self, f: Expr) -> Optional[Expr]:
+        try:
+            target = self.F.dense(f, self.n)
+        except (ValueError, BasePolynomialError):
+            return None
+        found = _polynomial_particular(self.F, self.polys, target)
+        return None if found is None else self.F.expression(found, self.n)
 
     def particular(self, f: Expr, rho: Expr, avoid: set[Symbol]) -> Optional[_Solution]:
         F, n, K = self.F, self.n, self.F.K
@@ -898,16 +942,55 @@ def _normalized(F: _Field[T], polys: Sequence[list[T]]) -> list[list[T]]:
 
 
 # ---------------------------------------------------------------------------
+# floats
+
+def _float_rule(exprs: Sequence[Expr]) -> tuple[dict[Basic, Basic], int]:
+    """The floats of the expressions, each mapped to the rational number it
+    stores, and their largest precision in decimal digits (``0`` without
+    floats). A recurrence with floats is solved as the recurrence of these
+    rational numbers, and the numbers of its solution are written back as
+    floats of that precision (docs/conventions.md, "Floats in
+    recurrences"), as ``apart`` and the matrices do (sympy/sympy#32025 PR4,
+    PR5: the floats were no rational functions of ``n`` to the field of the
+    coefficients, ``ValueError`` or ``None``)."""
+    rule: dict[Basic, Basic] = {}
+    digits = 0
+    for e in exprs:
+        for atom in e.atoms(Float):
+            if isinstance(atom, Float):
+                rule[atom] = number_from_fraction(atom.as_fraction())
+                digits = max(digits, atom.dps)
+    return rule, digits
+
+
+def _exact_coefficients(coefficients: Coefficients) -> tuple[list[Expr], int]:
+    """The coefficients with their floats made exact (:func:`_float_rule`)
+    and the precision to write the solutions back with (``0`` without
+    floats)."""
+    exprs = [to_expr(c) for c in coefficients]
+    rule, digits = _float_rule(exprs)
+    return ([e.subs(rule) for e in exprs], digits) if rule else (exprs, 0)
+
+
+def _with_floats(e: Expr, digits: int) -> Expr:
+    """``e`` with its numbers written as floats of ``digits`` digits, for a
+    problem given with floats (``digits > 0``)."""
+    return e.evalf(digits) if digits else e
+
+
+# ---------------------------------------------------------------------------
 # polynomial solutions
 
-def _degree_bound(F: _Field[T], polys: Sequence[list[T]]) -> Optional[int]:
+def _degree_bound(F: _Field[T], polys: Sequence[list[T]], rhs_degree: int = -1) -> Optional[int]:
     """The largest possible degree of a polynomial solution of the
     recurrence, or ``None`` when there is none. ``L[n**e]`` has,
     generically, the degree ``D + e - k`` where ``k`` is the index of the
     first of the polynomials ``b_k(e) = sum_j (sum_i a_{i, D-k+j} i**j)
     binomial(e, j)`` which is not identically zero (``a_{ij}`` the
     coefficient of ``n**j`` in ``p_i``); the degree is lower exactly at the
-    roots of ``b_k``."""
+    roots of ``b_k``. With a polynomial right-hand side of the degree
+    ``rhs_degree`` (``-1``: none), a solution of a degree ``e`` which is no
+    root has ``D + e - k = rhs_degree``."""
     K = F.K
     D = max(densebasic.dup_degree(p) for p in polys)
     order = len(polys) - 1
@@ -924,6 +1007,8 @@ def _degree_bound(F: _Field[T], polys: Sequence[list[T]]) -> Optional[int]:
                 total = densearith.dup_add(total, densearith.dup_mul_ground(_binomial_polynomial(j, K), s, K), K)
         if total:
             candidates = _integer_roots(F, total)
+            if rhs_degree >= 0 and rhs_degree - D + k >= 0:
+                candidates.append(rhs_degree - D + k)
             return max(candidates) if candidates else None
     return None  # the zero operator
 
@@ -951,6 +1036,25 @@ def _polynomial_solutions(F: _Field[T], polys: Sequence[list[T]]) -> list[list[T
     return [densebasic.dup_strip(list(reversed(v)), K) for v in K.nullspace(rows, bound + 1)]
 
 
+def _polynomial_particular(F: _Field[T], polys: Sequence[list[T]], target: list[T]) -> Optional[list[T]]:
+    """A polynomial solution of ``L y = target`` (a polynomial), ``None``
+    when there is none: the coefficients of ``y`` up to the degree bound
+    by linear algebra, the column of the right-hand side appended."""
+    K = F.K
+    bound = _degree_bound(F, polys, densebasic.dup_degree(target))
+    if bound is None:
+        return None
+    images = [_image_of_power(F, polys, j) for j in range(bound + 1)]
+    height = max([densebasic.dup_degree(p) for p in images + [target] if p] + [0]) + 1
+    rows = [[_coeff(image, e, K) for image in images] + [_coeff(target, e, K)] for e in range(height)]
+    for v in K.nullspace(rows, bound + 2):
+        last = v[-1]
+        if not K.is_zero(last):
+            # sum v_j L[n**j] + last*target = 0
+            return densebasic.dup_strip([K.neg(K.quo(c, last)) for c in reversed(v[:-1])], K)
+    return None
+
+
 def rsolve_polynomial(coefficients: Coefficients, n: Symbol) -> list[Expr]:
     """A basis of the polynomial solutions of
     ``sum coefficients[i] * y(n + i) = 0``.
@@ -968,12 +1072,12 @@ def rsolve_polynomial(coefficients: Coefficients, n: Symbol) -> list[Expr]:
     >>> rsolve_polynomial([(n + 1)**2, -n**2 - 1], n)
     []
     """
-    exprs = [to_expr(c) for c in coefficients]
+    exprs, digits = _exact_coefficients(coefficients)
     context = _context(exprs, n)
     operator = context.operator(exprs, n)
     if operator.order < 0:
         raise ValueError("the recurrence is trivial")
-    return [context.restored(e) for e in operator.polynomial_solutions()]
+    return [_with_floats(context.restored(e), digits) for e in operator.polynomial_solutions()]
 
 
 # ---------------------------------------------------------------------------
@@ -1873,12 +1977,13 @@ def rsolve_hypergeometric(coefficients: Coefficients, n: Symbol) -> list[Expr]:
     .. [1] M. Petkovšek, Hypergeometric solutions of linear recurrences
        with polynomial coefficients, J. Symbolic Computation 14 (1992).
     """
-    exprs = [to_expr(c) for c in coefficients]
+    exprs, digits = _exact_coefficients(coefficients)
     context = _context(exprs, n)
     operator = context.operator(exprs, n)
     if operator.order < 0:
         raise ValueError("the recurrence is trivial")
-    return [expr for expr, _ in _solution_records(context, exprs, n, _avoided(exprs, n), 'hypergeometric')]
+    return [_with_floats(expr, digits)
+            for expr, _ in _solution_records(context, exprs, n, _avoided(exprs, n), 'hypergeometric')]
 
 
 def _split_context(exprs: Sequence[Expr], n: Symbol) -> Optional[_Context]:
@@ -1943,7 +2048,7 @@ def _merged_records(found: list[_Solution], extra: list[_Solution], coefficients
         values = [_value(record[0], n, at) for at in range(start, start + d)]
         if any(v.is_finite is False for v in values):
             continue
-        if _rank(rows + [values]) > len(rows):
+        if _numerically_independent(rows + [values]) or _rank(rows + [values]) > len(rows):
             rows.append(values)
             chosen.append(record)
     return chosen
@@ -2473,10 +2578,43 @@ def _independent(F: _Field[T], records: list[_Solution], polys: Sequence[list[T]
         values = [_value(record[0], n, at) for at in range(start, start + d)]
         if any(v.is_finite is False for v in values):
             continue
-        if _rank(rows + [values]) > len(rows):
+        if _numerically_independent(rows + [values]) or _rank(rows + [values]) > len(rows):
             rows.append(values)
             chosen.append(record)
     return chosen
+
+
+def _numerically_independent(rows: list[list[Expr]]) -> bool:
+    """Whether rows of numbers are linearly independent, by an elimination
+    at 120 bits whose pivots are not small against the largest entry: a
+    number which is not small at that precision is not zero, as
+    :func:`_is_zero` decides. ``False`` when it is not decided so (a
+    symbol, a value which does not evaluate, a small pivot), and the exact
+    rank decides. (sympy/sympy#32025 RH6: the exact rank of the values of
+    the powers of the three Cardano roots of ``z**3 - z - 1`` took six
+    minutes.)"""
+    matrix: list[list[mpmath.mpc]] = []
+    for row in rows:
+        numbers: list[mpmath.mpc] = []
+        for e in row:
+            v = None if e.free_symbols else numeric_value(e, 120)
+            if v is None:
+                return False
+            numbers.append(v)
+        matrix.append(numbers)
+    with mpmath.workprec(120):
+        scale = max([abs(v) for row in matrix for v in row] + [mpmath.mpf(0)])
+        if not scale:
+            return False
+        for r in range(len(matrix)):
+            c = max(range(len(matrix[r])), key=lambda j: abs(matrix[r][j]))
+            pivot = matrix[r][c]
+            if abs(pivot) <= scale*mpmath.mpf(10)**-20:
+                return False
+            for i in range(r + 1, len(matrix)):
+                factor = matrix[i][c]/pivot
+                matrix[i] = [a - factor*b for a, b in zip(matrix[i], matrix[r])]
+    return True
 
 
 def rsolve_dalembertian(coefficients: Coefficients, n: Symbol) -> list[Expr]:
@@ -2560,13 +2698,13 @@ def _closed_solutions(coefficients: Coefficients, n: Symbol, kind: str) -> list[
     """The solutions of :func:`rsolve_dalembertian` and
     :func:`rsolve_liouvillian`, their sums in closed form where the
     summation finds one."""
-    exprs = [to_expr(c) for c in coefficients]
+    exprs, digits = _exact_coefficients(coefficients)
     context = _context(exprs, n)
     operator = context.operator(exprs, n)
     if operator.order < 0:
         raise ValueError("the recurrence is trivial")
     closed = [_closed_form(expr) for expr, _ in _solution_records(context, exprs, n, _avoided(exprs, n), kind)]
-    return [expr for expr in closed if not _hidden_zeros(expr)]
+    return [_with_floats(expr, digits) for expr in closed if not _hidden_zeros(expr)]
 
 
 # ---------------------------------------------------------------------------
@@ -2765,6 +2903,10 @@ def _parse(equation: Union[Expr, Eq], y: AppliedUndef) -> tuple[list[Expr], Expr
         if common.has(n):
             coefficients = [cancel(c*common) for c in coefficients]
             rhs = expand(rhs*common)
+    if all(c == ZERO for c in coefficients):
+        # (sympy/sympy#32025 RH12: (n + 1)*y(n) - n*y(n) - y(n) raised "the
+        # equation is not linear")
+        raise ValueError("no %s left in the equation: its terms in %s cancel" % (y, y.func))
     return coefficients, rhs, n
 
 
@@ -2778,6 +2920,10 @@ def _linear_parts(expr: Expr, y: AppliedUndef, n: Symbol, order: int) -> tuple[l
     coefficients: list[Expr] = [ZERO]*(order + 1)
     rhs: Expr = ZERO
     for term in Add.make_args(expr):
+        if term == ZERO:
+            # (0.as_independent gives (0, 0): the terms in y which cancel
+            # were taken for a nonlinear term)
+            continue
         coefficient, dependent = term.as_independent(*unknowns)
         if dependent == ONE:
             rhs = rhs - coefficient
@@ -2795,6 +2941,13 @@ def _hypergeometric_ratio(f: Expr, n: Symbol) -> Optional[Expr]:
     if f == ZERO:
         return None
     ratio = hypersimp(f, n)
+    if ratio is None:
+        # a denominator multiplied out by the expansion of the equation,
+        # n*factorial(n) + factorial(n), is no product hypersimp knows; its
+        # common factors taken out it is (sympy/sympy#32025 RH10: the
+        # right-hand side n/((n + 1)*factorial(n)) gave None)
+        factored = factor_terms(f)
+        ratio = hypersimp(factored, n) if factored != f else None
     if ratio is None:
         return None
     ratio = cancel(ratio)
@@ -2828,7 +2981,8 @@ def rsolve_linear(equation: Union[Expr, Eq], y: AppliedUndef,
     particular solution (a right-hand side which solves the homogeneous
     equation there), of the constants fitted to the initial values and of
     the terms of its sums, and the coefficients which vanish there (the
-    order drops, or the first values of the sequence are free). The real
+    order drops, or the first values of the sequence are free; the leading
+    coefficient at the indices ``0, ..., d``, ``d`` the order). The real
     values described by one equation each are listed, at most
     ``_MAX_POINTS`` of them within the time given to the cases (see
     :mod:`sympy_extras._special_values`); the values which are not
@@ -2837,7 +2991,18 @@ def rsolve_linear(equation: Union[Expr, Eq], y: AppliedUndef,
     sum are inside it, the quotients of rising factorials and of products
     cancelled, so that the solution is right at them (the solution of
     ``(n + 1)*y(n + 1) = (n + a)*y(n) + 2**n`` below), or undefined (a
-    term of the sum undefined), never another value.
+    term of the sum undefined), never another value. Nor are the zeros of
+    the leading coefficient at the later indices (``n + m`` at ``n = k >
+    d``, ``m = -k``, infinitely many): there the generic solution
+    satisfies the recurrence but is no longer general, a value after the
+    zero being free.
+
+    The polynomial part of the right-hand side gets a polynomial particular
+    solution at once when there is one. A float is the rational number it
+    stores: the recurrence of these numbers is solved and the numbers of
+    its solution are written back as floats of the largest precision of the
+    input (``y(n + 1) - y(n) - 0.5`` gives ``C0 + 0.5*n``; as ``apart``
+    does, docs/conventions.md, "Floats in recurrences").
 
     Examples
     ========
@@ -2870,7 +3035,7 @@ def rsolve_linear(equation: Union[Expr, Eq], y: AppliedUndef,
     >>> rsolve_linear(y(n + 2) - (a + 1)*y(n + 1) + a*y(n), y(n), {y(0): 1, y(1): 2})
     Piecewise((n + 1, Eq(a, 1)), (a**n/(a - 1) + (a - 2)/(a - 1), True))
     >>> rsolve_linear(y(n + 1) - a*y(n) - 1, y(n))
-    Piecewise((C0 + n, Eq(a, 1)), (C0*a**n + 1/(1 - a), True))
+    Piecewise((C0 + n, Eq(a, 1)), (C0*a**n - 1/(a - 1), True))
 
     A rising factorial of the parameter, ``RisingFactorial(a + k + 1, n -
     k - 1)``, which is ``0`` at ``a = -1, -2, ...`` when ``k < -a <= n -
@@ -2905,6 +3070,17 @@ def rsolve_linear(equation: Union[Expr, Eq], y: AppliedUndef,
     if len(y.args) > 1:
         return _rsolve_functional(equation, y, init)
     values = None if init is None else {k: to_expr(v) for k, v in init.items()}
+    sides = [equation.lhs, equation.rhs] if isinstance(equation, Eq) else [equation]
+    rule, digits = _float_rule(sides + list((values or {}).values()))
+    if rule:
+        # the recurrence of the rational numbers the floats store, its
+        # solution written back with floats (sympy/sympy#32025 PR4, PR5)
+        exact_equation: Union[Expr, Eq] = Eq(equation.lhs.subs(rule), equation.rhs.subs(rule)) \
+            if isinstance(equation, Eq) else equation.subs(rule)
+        exact_init: Optional[dict[AppliedUndef, Union[Expr, int]]] = \
+            None if values is None else {k: v.subs(rule) for k, v in values.items()}
+        exact = rsolve_linear(exact_equation, y, exact_init)
+        return None if exact is None else _with_floats(exact, digits)
     aside = Aside([equation, y] + list((values or {}).values()), start=0)
     if not aside.clashing:
         return _rsolve_linear(equation, y, init)
@@ -3007,9 +3183,12 @@ def _rsolve_linear(equation: Union[Expr, Eq], y: AppliedUndef,
     if init is not None:
         points = {}
         for point, value in init.items():
-            at = point.args[0] if len(point.args) == 1 else None
+            # (sympy/sympy#32025 RH11: a key 1.9 raised AttributeError, a
+            # value z(1) of another function was read as y(1))
+            at = point.args[0] if isinstance(point, AppliedUndef) and point.func == y.func \
+                and len(point.args) == 1 else None
             if not isinstance(at, Integer):
-                raise ValueError("the initial values must be given at integers: %s" % (point,))
+                raise ValueError("the initial values must be values of %s at integers: %s" % (y, point))
             if to_expr(value).has(n):
                 # a value depending on the index is not a constant of the
                 # solution: substituting it gives a sequence which does not
@@ -3413,6 +3592,7 @@ def _generic_solution(coefficients: list[Expr], rhs: Expr, n: Symbol, points: Op
         # functions of n")
         from .qrecurr import q_generic_solution
         return q_generic_solution(coefficients, rhs, n, points)
+    coefficients, rhs = _without_content(coefficients, rhs, n)
     terms = [] if rhs == ZERO else list(Add.make_args(expand(rhs)))
     # the terms with a power 0**(n - m) (a parameter base taken at zero:
     # a**n at a = 0) are nonzero at n = m only: the closed form is that
@@ -3428,6 +3608,13 @@ def _generic_solution(coefficients: list[Expr], rhs: Expr, n: Symbol, points: Op
         elif support >= 0:
             impulses.append(support)
     terms = [piece for term in smooth for piece in _split_sum(term)]
+    # the polynomial part of the right-hand side at once, by a polynomial
+    # solution (sympy/sympy#32025 PR1, RH7: term by term each monomial got a
+    # d'Alembertian particular solution, harmonic numbers which cancel, in
+    # minutes with a parameter)
+    polynomial_part = _polynomial_particular_solution(coefficients, [t for t in terms if t.is_polynomial(n)], n)
+    if polynomial_part is not None:
+        terms = [t for t in terms if not t.is_polynomial(n)]
     ratios = [_hypergeometric_ratio(term, n) for term in terms]
     # the terms which are not hypergeometric: d'Alembertian ones, with an
     # annihilator built from first order factors
@@ -3459,7 +3646,7 @@ def _generic_solution(coefficients: list[Expr], rhs: Expr, n: Symbol, points: Op
         starts.append(start)
     if len(homogeneous) < order:
         return None
-    particular: Expr = ZERO
+    particular: Expr = ZERO if polynomial_part is None else context.rename(polynomial_part)
     for term, ratio, annihilator in zip(terms, ratios, annihilators):
         if ratio is not None:
             found = operator.particular(context.rename(term), context.rename(ratio), avoid)
@@ -3477,7 +3664,73 @@ def _generic_solution(coefficients: list[Expr], rhs: Expr, n: Symbol, points: Op
         starts.append(found[1])
     constants = [Symbol('C%d' % i) for i in range(order)]
     general = context.restored(particular + add(*[c*h for c, h in zip(constants, homogeneous)]))
-    return _general_from(coefficients, rhs, n, points, general, constants, max(starts), order)
+    result = _general_from(coefficients, rhs, n, points, general, constants, max(starts), order)
+    if result is None:
+        return None
+    # the leading coefficient at the indices 0, ..., d: where a parameter
+    # makes it vanish, a first value is free (as qrecurr does; the zeros at
+    # the later indices form an infinite family, n + m at m = -2, -3, ...,
+    # which no case lists). (The bug: with the polynomial particular solution
+    # of -3*(n + 3)*(n + m)*y(n) + 3*(n + 2)*(n + m)*y(n + 1) = f the case
+    # m = 0, where y(0) is free, was no longer found: it had come from the
+    # poles at m = 0 of the sums of the particular solution.)
+    parameters = {s for c in coefficients for s in c.free_symbols} - {n}
+    leading = [_normal(_value(coefficients[-1], n, m)) for m in range(order + 1)]
+    extra = [e for e in leading if e.free_symbols & parameters and e not in result[3]]
+    return result[0], result[1], result[2], list(result[3]) + extra
+
+
+def _without_content(coefficients: list[Expr], rhs: Expr, n: Symbol) -> tuple[list[Expr], Expr]:
+    """The equation divided by the factors of the content of its
+    coefficients (polynomials in ``n`` over ``QQ``) which vanish at no
+    nonnegative integer: the same equation at every ``n >= 0``; when the
+    right-hand side is zero or a polynomial which they divide. (The bug,
+    sympy/sympy#32025 RH6: ``(n + 2)*(y(n + 3) - y(n + 1) - y(n))`` was
+    solved as a recurrence with polynomial coefficients, the solutions
+    checked at six indices each, slowly; the factors with a parameter
+    stay, their zeros give cases.)"""
+    if any(c.free_symbols - {n} or not c.is_polynomial(n) for c in coefficients):
+        return coefficients, rhs
+    F = _RationalField()
+    try:
+        polys = [F.dense(c, n) for c in coefficients]
+        target = None if rhs == ZERO else F.dense(rhs, n)
+    except (ValueError, TypeError, NotImplementedError, BasePolynomialError):
+        return coefficients, rhs
+    content: list[Fraction] = []
+    for p in polys:
+        if p:
+            content = euclidtools.dup_gcd(content, p, QQ) if content else p
+    if densebasic.dup_degree(content) <= 0:
+        return coefficients, rhs
+    removed: list[Fraction] = [QQ.one]
+    for factor, multiplicity in F.factor(content):
+        if not _integer_roots(F, factor):
+            removed = densearith.dup_mul(removed, densearith.dup_pow(factor, multiplicity, QQ), QQ)
+    if densebasic.dup_degree(removed) <= 0:
+        return coefficients, rhs
+    if target is not None:
+        quotient, remainder = densearith.dup_div(target, removed, QQ)
+        if remainder:
+            return coefficients, rhs
+        rhs = F.expression(quotient, n)
+    return [F.expression(densearith.dup_quo(p, removed, QQ), n) for p in polys], rhs
+
+
+def _polynomial_particular_solution(coefficients: Sequence[Expr], terms: Sequence[Expr], n: Symbol
+                                    ) -> Optional[Expr]:
+    """A polynomial solution of ``L y = sum(terms)``, the terms polynomials
+    in ``n``; ``None`` when there is none (or the field of the coefficients
+    and the terms is not one of the solver's)."""
+    if not terms or not all(c.is_polynomial(n) for c in coefficients):
+        return None
+    part = add(*terms)
+    try:
+        context = _context(list(coefficients) + [part], n)
+        found = context.operator(coefficients, n, normalize=False).polynomial_particular(context.rename(part))
+    except (ValueError, NotImplementedError, BasePolynomialError):
+        return None
+    return None if found is None else context.restored(found)
 
 
 def _split_sum(term: Expr) -> list[Expr]:

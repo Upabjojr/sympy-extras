@@ -65,6 +65,8 @@ function (see AGENTS.md).
 | [Complex hypergeometric solutions of a rational recurrence](#complex-hypergeometric-solutions-of-a-rational-recurrence) | over `QQ(sqrt(D))`, `RisingFactorial(I, n)` | none |
 | [Particular solutions for a d'Alembertian right-hand side](#particular-solutions-for-a-dalembertian-right-hand-side) | nested sums, the innermost closed without parameters | none |
 | [Recurrences in `n` and `c**n`](#recurrences-in-n-and-cn) | cases for the zeros of the leading coefficient at the indices `0, ..., d` only | none |
+| [Parameters at which a first value of a recurrence is free](#parameters-at-which-a-first-value-of-a-recurrence-is-free) | cases for the zeros of the leading coefficient at the indices `0, ..., d` only | substitute the value |
+| [Floats in recurrences](#floats-in-recurrences) | the rational numbers they store, the solution written back with floats | `nsimplify` the input |
 | [The gcd with 0](#the-gcd-over-the-rationals) | not made monic | `Poly.gcd` |
 | [The domain of a `Poly` with irrational coefficients](#the-domain-of-a-poly-with-irrational-coefficients) | SymPy's: `ZZ[pi]`, `EX` for algebraic numbers | `domain='EX'`; `extension=True` in `Poly`, `gcd`, `factor`, `cancel` |
 | [A `Poly` over a number field](#a-poly-over-a-number-field) | equal to the same polynomial over `QQ`; another number joins the fields; a parameter gives `EX` | compare `domain` too; build the `Poly` with the `extension` wanted |
@@ -393,6 +395,50 @@ on them. When they do not span the solutions, the answer is `None`.
 Piecewise((0, (Eq(c, -1) & Eq(n, 0)) | (Eq(c, -1) & Eq(n, 1))), (C0/Product((-1)**k + k, (k, 2, n - 1)), Eq(c, -1)), (C0/Product(c**k + k, (k, 0, n - 1)), True))
 >>> rsolve(Eq(seq(index + 1), (1 - c**(index + 1))*seq(index)), seq(index), {seq(0): 1})
 QPochhammer(c, c, n)
+
+```
+
+### Parameters at which a first value of a recurrence is free
+
+Where a parameter makes the leading coefficient of a linear recurrence with
+coefficients polynomial in `n` vanish at one of the indices `0, ..., d` (`d`
+the order), a value of the sequence is free and the generic solution is no
+longer general: these values get cases of their own (sympy/sympy#32025, as
+for the recurrences in `n` and `c**n` above). The zeros at the later indices
+form an infinite family (`n + m` vanishes at `n = k` for `m = -k`, every
+integer `k`), which no list of cases covers: there the generic solution
+still satisfies the recurrence, but a value after the zero is free.
+Substitute the value of the parameter to get the general solution there.
+Below, `(n + m)*(y(n + 1) - y(n) - 1) = 0` leaves `y(0)` free at `m = 0`
+and `y(2)` at `m = -1` (the equation at `n = 1` is `0 = 0`).
+
+```python
+>>> from sympy_extras.solvers.recurr import rsolve_linear
+>>> m = Symbol('m')
+>>> rsolve_linear(-(index + m)*seq(index) + (index + m)*seq(index + 1) - (index + m), seq(index))
+Piecewise((C1 - 1, Eq(m, -1) & Eq(n, 0)), (C1, (Eq(m, -1) & Eq(n, 1)) | (Eq(m, 0) & Eq(n, 0))), (C0 + n, True))
+
+```
+
+### Floats in recurrences
+
+A float in a recurrence is the rational number it stores, as in `apart`
+(below), the matrices and `solve`: `rsolve`, `rsolve_linear` and the
+functions on the lists of coefficients (`rsolve_polynomial`,
+`rsolve_hypergeometric`, ...) solve the recurrence of these rational
+numbers and write the numbers of the solution back as floats of the
+largest precision of the input (sympy/sympy#32025: SymPy raises or misses
+the solutions, as its integer roots of polynomials with float coefficients
+are floats). A float such as `0.1`, whose rational number has a large
+denominator, gives large numbers in the intermediate steps; `nsimplify`
+the input to solve with the decimal fractions instead.
+
+```python
+>>> from sympy_extras.core import Float
+>>> rsolve(seq(index + 1) - seq(index) - Float(0.5), seq(index))
+C0 + 0.5*n
+
+```
 
 ### Systems of linear recurrences
 
