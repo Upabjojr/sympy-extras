@@ -433,6 +433,9 @@ sympy_extras/
             specials.py      the special polynomials of degree one (linear monomials, hypertangent with sqrt(-1), Riccati
                              monomials with a rational special), the special parts of the denominators, the degree
                              bounds of the linear monomials (native; Bronstein ch. 6-7)
+
+            cancellation.py  the cancellation cases beyond Bronstein's: the projection at a constant root of Dt (hypertangent
+                             with sqrt(-1) in the field, nonlinear monomials), general linear monomials (native)
             polymatrix.py    FieldMatrix: immutable matrices over the field of the tower, rref, nullspace (native)
             risch_sympy.py   the SymPy face: risch_integrate, risch_antiderivative, is_nonelementary, NonElementaryIntegral
                              (a SymPy Integral), rational_risch_de

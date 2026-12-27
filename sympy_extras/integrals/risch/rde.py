@@ -990,15 +990,27 @@ def cancel_tan(b0: TowerPoly, c: TowerPoly, n: Degree, DE: DifferentialExtension
     q == 0).  Here n == 1 runs through the same reduction as n >= 2,
     and the recursion (at n == -1) verifies that the residual is
     exactly zero.
+
+    When sqrt(-1) is in k (``I`` in b0, c or the derivations of the
+    tower), the coupled system, which takes the real and imaginary parts
+    of the solution at t == sqrt(-1) by conjugation, does not apply; then
+    t - sqrt(-1) is a special polynomial of degree one over k, and the
+    equation is solved by the projection at t == sqrt(-1)
+    (:func:`~.cancellation.cancel_tan_projected`), which needs no condition on
+    sqrt(-1) (task 5: such equations used to fail with "[1, 0, 1] does
+    not divide ...").
     """
     # Delayed imports: cde and prde import this module at the module
     # level.
     from .cde import coupled_DE_system
     from .prde import is_deriv_in_field
+    from .cancellation import cancel_tan_projected, field_has_i
 
     b0, c = _in_t(b0, DE), _in_t(c, DE)
     if is_oo(n):
         raise ValueError("n must be a finite integer in cancel_tan().")
+    if n > 0 and field_has_i(DE, b0, c):
+        return cancel_tan_projected(b0, c, n, DE)
     if n < 0:
         if c.is_zero:
             return c  # return 0
@@ -1155,7 +1167,14 @@ def solve_poly_rde(b: TowerPoly, c: TowerPoly, n: Degree, DE: DifferentialExtens
             return h + solve_poly_rde(b, C, m, DE)
 
     else:
-        # Cancellation
+        # Cancellation (Section 6.6): the branches above leave b in k for
+        # a linear t (deg(Dt) <= 1), and deg(b) == deg(Dt) - 1 with
+        # -lc(b)/lc(Dt) == n (a positive integer) for a nonlinear t.
+        if DE.case == 'other_linear':
+            # Dt == a*t + b0 with a, b0 != 0: the coefficients descend as
+            # for a hyperexponential t (task 5).
+            from .cancellation import cancel_linear
+            return cancel_linear(b, c, n, DE)
         if b.is_zero:
             # Dq == c: in-field integration (Section 6.6)
             from .prde import is_deriv_in_field
@@ -1184,21 +1203,30 @@ def solve_poly_rde(b: TowerPoly, c: TowerPoly, n: Degree, DE: DifferentialExtens
                 return cancel_primitive(b, c, n, DE)
 
             elif DE.case == 'tan':
-                # The cancellation case has b == b0 - n*eta*t with
-                # b0 in k, where n is the degree bound (Section 6.6);
-                # the pipeline reaches this branch in that shape via
-                # no_cancel_equal()'s hand-off.
+                # The branches above leave a hypertangent t here only with
+                # deg(b) == 1 and -lc(b)/eta == n, a positive integer
+                # (_no_cancel_equal_applies()): b == b0 - n*eta*t with
+                # b0 == b.nth(0) in k is the general cancellation case,
+                # with sqrt(-1) in k or not (cancel_tan()).
                 eta = DE.d.exquo(_t2_1(DE)).as_element()
-                if not is_oo(n) and b.degree(DE.t) <= 1 and \
-                        (b.nth(1) + eta*n).is_zero:
-                    return cancel_tan(TowerPoly.ground(b.nth(0), DE.t), c, n, DE)
-                raise NotImplementedError("The tangent cancellation case "
-                    "requires b == b0 - n*eta*t with b0 in k in "
-                    "solve_poly_rde().")
+                if is_oo(n) or b.degree(DE.t) != 1 or not (b.nth(1) + eta*n).is_zero:
+                    raise RuntimeError("solve_poly_rde() reached the tangent "
+                        "cancellation case with b != b0 - n*eta*t.")
+                return cancel_tan(TowerPoly.ground(b.nth(0), DE.t), c, n, DE)
 
             else:
-                raise NotImplementedError("Other Poly (P)RDE cancellation "
-                    "cases are not yet implemented (%s)." % DE.case)
+                # A nonlinear monomial: the projection at a constant root
+                # of Dt (task 5); Section 6.6 has the hypertangent case only.
+                from .cancellation import cancel_at, special_points
+                points = special_points(DE, b, c)
+                if points:
+                    return cancel_at(b, c, n, DE, points[0])
+                raise NotImplementedError("The cancellation case of a "
+                    "nonlinear monomial whose derivative has no constant root "
+                    "of degree at most 2 over QQ (no special polynomial t - "
+                    "alpha with a constant alpha) is not implemented in "
+                    "solve_poly_rde(): it asks for the solutions in k of a "
+                    "linear differential equation of higher order.")
 
 
 def rischDE(fa: TowerPoly, fd: TowerPoly, ga: TowerPoly, gd: TowerPoly, DE: DifferentialExtension

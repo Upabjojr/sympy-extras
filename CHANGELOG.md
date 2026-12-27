@@ -42,6 +42,45 @@ remove public functions. Breaking changes are listed here when they happen.
   `Q != 1`, which used to be ignored. The only candidate is `m/Q`. No
   integral is known that went wrong because of either.
 
+### Risch algorithm, task 5
+
+- The cancellation cases of the (parametric) polynomial Risch differential
+  equation for every monomial with a constant special point: new module
+  `integrals.risch.cancellation`. If `Dt` vanishes at a constant `alpha`,
+  the value `q(alpha)` of a solution solves a parametric Risch differential
+  equation over `k` and `(q - q(alpha))/(t - alpha)` the same kind of
+  equation with the bound `n - 1` (`prde_cancel_special`, `cancel_special`):
+  a decision procedure for any `b` and `n`. It solves
+  - the hypertangent case with `sqrt(-1)` in the field (`I` in the equation
+    or the tower), where the coupled system of Bronstein's
+    `PolyRischDECancelTan` splits by conjugation and failed with
+    `ValueError: [1, 0, 1] does not divide ...` (`cancel_tan`,
+    `prde_cancel_tan`, `rischDE`);
+  - the nonlinear monomials (`other_nonlinear`) whose derivative has a
+    rational root, as `Dt = t**2 - 1` (`t = -tanh(x)`), or a root of an
+    irreducible quadratic factor over `QQ` (`Dt = t**2 + 2`, `t**2 - 2`,
+    `x*(t**2 + t + 1)`: solved with the root adjoined to the constants, the
+    answer taken back by the conjugation, `prde_cancel_conjugate`), which
+    raised `NotImplementedError` in `solve_poly_rde` and
+    `param_poly_rischDE`.
+- General linear monomials `Dt = a*t + b0` (`other_linear`): the
+  cancellation case by the descent of `prde_cancel_liouvillian` with
+  `eta = a` (parametric) and `cancel_linear` (with a degree bound
+  `linear_cancel_bound` when none is given), instead of
+  `NotImplementedError`.
+- `prde_cancel_liouvillian` requires the coefficients of the right hand
+  sides above the degree bound to vanish: `Dq + q == c1*t**2` over
+  `t = exp(x)` with `n = 1` was answered with `c1 = 1, q = 0`.
+- The tangent cancellation branches of `solve_poly_rde` and
+  `param_poly_rischDE` (`b == b0 - n*eta*t`) are the general case: the
+  dispatch reaches them with nothing else, so the former
+  `NotImplementedError` is an internal `RuntimeError`.
+- Still missing: the cancellation case of a nonlinear monomial without a
+  constant root of `Dt` of degree at most 2 over `QQ` (a Riccati monomial
+  `Dt = t**2 + x`, `Dt = t**3 - 2`), which needs the solutions in `k` of a
+  linear differential equation of order `n + 1` (`NotImplementedError`). See docs/conventions.md, "Which solution of a
+  Risch differential equation".
+
 ### Fixed (open bugs, group F)
 
 - `integrate(sin(x)**n*cos(x)**m, x)` with symbolic integers `n`, `m`
