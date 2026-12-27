@@ -1289,7 +1289,8 @@ def _exponential_sinusoid(f: Expr, x: Symbol, assumptions: Assumptions) -> Optio
             trigonometric.extend([factor.base] * factor.exp.p)
         else:
             return None
-    if not trigonometric or len(trigonometric) > 6:
+    if not trigonometric or len(trigonometric) > 6 or exponent == S.Zero:
+        # (products of sines and cosines alone: the trigonometric method's answer, as before)
         return None
     if len(trigonometric) == 1 and not (f.free_symbols - {x}):
         # (one sinusoid with numbers: the trigonometric method's answer, as before)

@@ -173,7 +173,9 @@ def test_residue_matches_sympy() -> None:
     ox = Symbol('x')
     for e, p in cases:
         got = residue(expr_from_sympy(e), ox, expr_from_sympy(sympy.sympify(p)))
-        assert str(to_sympy(got, evaluate=False)) == str(sympy.residue(e, x, p)), (e, p)
+        # (compared expanded: the residue of gamma(x)**2*z**x at -1 is grouped as (2 - 2*EulerGamma)/z since
+        # the series of exp(c + w*log(z)) with a constant c of unknown finiteness expands it directly)
+        assert sympy.expand(to_sympy(got)) == sympy.expand(sympy.residue(e, x, p)), (e, p)
 
 
 def test_instantiated_parameters_are_evaluated() -> None:
