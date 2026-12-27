@@ -1211,16 +1211,16 @@ def solve_poly_rde(b: TowerPoly, c: TowerPoly, n: Degree, DE: DifferentialExtens
             else:
                 # A nonlinear monomial: the projection at a constant root
                 # of Dt (task 5); Section 6.6 has the hypertangent case only.
-                from .cancellation import cancel_special, constant_roots
-                roots = constant_roots(DE, b, c)
-                if roots:
-                    return cancel_special(b, c, n, DE, roots[0])
+                from .cancellation import cancel_at, special_points
+                points = special_points(DE, b, c)
+                if points:
+                    return cancel_at(b, c, n, DE, points[0])
                 raise NotImplementedError("The cancellation case of a "
                     "nonlinear monomial whose derivative has no constant root "
-                    "in the field (no special polynomial t - alpha with a "
-                    "constant alpha) is not implemented in solve_poly_rde(): "
-                    "it asks for the solutions in k of a linear differential "
-                    "equation of higher order.")
+                    "of degree at most 2 over QQ (no special polynomial t - "
+                    "alpha with a constant alpha) is not implemented in "
+                    "solve_poly_rde(): it asks for the solutions in k of a "
+                    "linear differential equation of higher order.")
 
 
 def rischDE(fa: TowerPoly, fd: TowerPoly, ga: TowerPoly, gd: TowerPoly, DE: DifferentialExtension

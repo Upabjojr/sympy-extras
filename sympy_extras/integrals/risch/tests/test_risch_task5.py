@@ -21,6 +21,7 @@ import sympy
 from pytest import raises
 
 from sympy_extras.core import I, Integer, Rational, Symbol
+from sympy_extras.core.power import Pow
 from sympy_extras.core.expr import Expr
 from sympy_extras.interop import to_sympy
 from sympy_extras.integrals.risch.risch import DifferentialExtension, NonElementaryIntegralException, derivation
@@ -30,6 +31,7 @@ from sympy_extras.integrals.risch.polymatrix import FieldMatrix
 from sympy_extras.integrals.risch.tower import RationalFunction, TowerPoly
 
 x, t = Symbol('x'), Symbol('t')
+sympy_extras_sqrt2 = Pow(Integer(2), Rational(1, 2))
 Like = Union[Expr, int]
 
 
@@ -375,25 +377,72 @@ def test_other_nonlinear_projections_agree() -> None:
             assert len(ranks) == 1
 
 
+def test_other_nonlinear_quadratic_constant_factor() -> None:
+    # Dt == t**2 + 2 (t == sqrt(2)*tan(sqrt(2)*x)), t**2 - 2 (t ==
+    # -sqrt(2)*tanh(sqrt(2)*x)) and x*(t**2 + t + 1): the roots of Dt are
+    # not in the field; the constants are extended by sqrt(2) or I, and the
+    # answers taken back by the conjugation (used to raise
+    # NotImplementedError)
+    from sympy_extras.integrals.risch.cancellation import cancel_at, prde_cancel_at, special_points
+    X = sympy.Symbol('x')
+    r2, r3 = sympy.sqrt(2), sympy.sqrt(3)
+    cases: list[tuple[Expr, Expr, sympy.Expr]] = [
+        (t**2 + 2, Integer(1), r2*sympy.tan(r2*X)),
+        (t**2 - 2, Integer(1), -r2*sympy.tanh(r2*X)),
+        (x*(t**2 + t + 1), x, -sympy.Rational(1, 2) + r3/2*sympy.tan(r3*X**2/4))]
+    for Dt, lam, function in cases:
+        DE = tower(Dt)
+        assert DE.case == 'other_nonlinear'
+        points = special_points(DE)
+        assert len(points) == 2 and all(g is not None for _, g in points)
+        equations: list[tuple[int, Expr, Expr]] = [(1, x*t + 1, x), (2, t**2 + x*t + 1/x, Integer(1)),
+                                                   (2, t**2, Integer(0)), (3, t**3 - x, Integer(2))]
+        for n, q, b0 in equations:
+            b = P(b0 - n*lam*t)
+            c = derivation(P(q), DE) + b*P(q)
+            found = solve_poly_rde(b, c, n, DE)
+            assert residual(found, b, c, DE).is_zero
+            assert not found.has(sympy_extras_sqrt2, I)
+            check_numerically(found, b, c, function)
+            for point in points:
+                assert residual(cancel_at(b, c, n, DE, point), b, c, DE).is_zero
+            Q = [c, P(t**(n + 1)), P(x)]
+            ranks = {c_rank(nullspace_solutions(*prde_cancel_at(b, list(Q), n, DE, point), b, Q, DE))
+                     for point in points}
+            pairs = nullspace_solutions(*param_poly_rischDE(P(1), b, list(Q), n, DE), b, Q, DE)
+            ranks.add(c_rank(pairs))
+            assert len(ranks) == 1
+            assert all(not h.has(sympy_extras_sqrt2, I) for _, h in pairs)
+        raises(NonElementaryIntegralException, lambda: solve_poly_rde(P(-lam*t), P(t**2), 1, DE))
+    # with sqrt(2) in the data the roots are in the field
+    DE = tower(t**2 - 2)
+    assert [g for _, g in special_points(DE, P(sympy_extras_sqrt2*t))] == [None, None]
+
+
 def test_other_nonlinear_without_constant_root() -> None:
-    # A Riccati monomial (Dt == t**2 + x, Airy): no special polynomial
-    # t - alpha with a constant alpha; the cancellation case asks for the
-    # solutions in k of a linear differential equation of order n + 1
-    from sympy_extras.integrals.risch.cancellation import constant_roots
-    DE = tower(t**2 + x)
-    assert constant_roots(DE) == []
-    b = P(-2*t)
-    c = derivation(P(t**2), DE) + b*P(t**2)
-    raises(NotImplementedError, lambda: solve_poly_rde(b, c, 2, DE))
-    raises(NotImplementedError, lambda: param_poly_rischDE(P(1), b, [c], 2, DE))
+    # A Riccati monomial (Dt == t**2 + x, Airy) or Dt == t**3 - 2: no
+    # special polynomial t - alpha with a constant alpha of degree at most 2
+    # over QQ; the cancellation case asks for the solutions in k of a
+    # linear differential equation of order n + 1
+    from sympy_extras.integrals.risch.cancellation import special_points
+    for Dt in (t**2 + x, t**3 - 2):
+        DE = tower(Dt)
+        assert special_points(DE) == []
+        lam = DE.d.LC().as_expr()
+        b = P(-2*lam*t**(DE.d.degree() - 1))
+        c = derivation(P(t**2), DE) + b*P(t**2)
+        raises(NotImplementedError, lambda: solve_poly_rde(b, c, 2, DE))
+        raises(NotImplementedError, lambda: param_poly_rischDE(P(1), b, [c], 2, DE))
 
 
 def test_constant_roots_and_field_has_i() -> None:
-    from sympy_extras.integrals.risch.cancellation import constant_roots, field_has_i
+    from sympy_extras.integrals.risch.cancellation import constant_roots, field_has_i, special_points
+    i = RationalFunction.from_expr(I)
     DE = tower(x*(t**2 + 1))
     assert not field_has_i(DE) and field_has_i(DE, P(I*t))
     assert constant_roots(DE) == []
-    assert constant_roots(DE, P(I)) == [RationalFunction.from_expr(I), -RationalFunction.from_expr(I)]
+    assert constant_roots(DE, P(I)) == [-i, i]
+    assert special_points(DE) == [(-i, I), (i, I)]
     DE = tower((t - 2)*(t**2 + 3)*x)
     assert DE.case == 'other_nonlinear'
     assert constant_roots(DE) == [RationalFunction.from_int(2)]

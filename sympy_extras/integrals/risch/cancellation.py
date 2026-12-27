@@ -27,6 +27,14 @@ with ``sqrt(-1)`` not in ``k``. This module adds:
   ``PolyRischDECancelTan``'s coupled system does not apply) and the nonlinear
   monomials whose derivative has a rational root (``Dt == t**2 - 1``, the
   hyperbolic tangent).
+* **A root outside the field.** A root ``alpha`` of an irreducible quadratic
+  factor of ``Dt`` over ``QQ`` (``Dt == t**2 + 2``, ``t**2 - 2``,
+  ``x*(t**2 + t + 1)``) is a constant of ``k(alpha)``; the equation is solved
+  there, and the solutions in ``k`` are recovered by the conjugation
+  ``alpha -> alpha'``, which fixes ``k`` and the data
+  (:func:`prde_cancel_conjugate`, as ``param_coupled_DE_system`` splits real
+  and imaginary parts for ``alpha == sqrt(-1)``). :func:`special_points`
+  lists the points, :func:`prde_cancel_at` and :func:`cancel_at` choose.
 * **General linear monomials.** For ``Dt == a*t + b0`` (``a, b0`` in ``k``, the
   ``other_linear`` case) and ``b`` in ``k``, the coefficient of ``t**i`` of a
   solution solves a Risch differential equation over ``k`` with ``b + i*a``,
@@ -45,8 +53,9 @@ lift to a solution in ``k[t]`` when the projected equation has homogeneous
 solutions, while the parametric form keeps all of them.
 
 What is still missing: a nonlinear monomial without a constant root of
-``Dt`` in ``k`` (a Riccati monomial ``Dt == t**2 + x``, or ``Dt == t**2 - 2``
-without ``sqrt(2)`` in ``k``). There the cancellation case asks for the
+``Dt`` of degree at most 2 over ``QQ`` (a Riccati monomial ``Dt == t**2 + x``,
+an irreducible cubic ``Dt == t**3 - 2``, a root depending on a parameter
+``Dt == (t - y)*(t + x)``). There the cancellation case asks for the
 solutions in ``k`` of a linear differential equation of higher order (the
 coefficients of ``q`` below the leading one are linear differential
 expressions in it), and Bronstein gives no algorithm (Section 6.6 treats the
@@ -71,17 +80,33 @@ TowerPoly(t**2*x**2/2 - x**2/2 + 1, t)
 """
 from __future__ import annotations
 
-from sympy_extras.core.numbers import I
+from fractions import Fraction
+from typing import Optional
+
+from sympy_extras.core.expr import Expr
+from sympy_extras.core.numbers import I, ImaginaryUnit, Integer, Rational
+from sympy_extras.core.power import Pow
+from sympy_extras.polys.domains import ZZ
+from sympy_extras.polys.euclidtools import dup_gcd
+from sympy_extras.polys.factortools import dup_zz_factor
+from sympy_extras.polys.rings import Monomial
 from .polymatrix import FieldMatrix
 from .prde import _all_coefficients_above, param_rischDE, prde_cancel_liouvillian
-from .rde import Degree, _rational_roots, is_oo, rischDE
+from .rde import Degree, is_oo, rischDE
 from .risch import DecrementLevel, DifferentialExtension, NonElementaryIntegralException, derivation, frac_in
 from .tower import RationalFunction, TowerPoly
 
-__all__ = ['field_has_i', 'constant_roots', 'prde_cancel_special', 'cancel_special', 'prde_cancel_tan_projected',
+__all__ = ['field_has_i', 'constant_roots', 'special_points', 'prde_cancel_special', 'cancel_special',
+           'prde_cancel_conjugate', 'prde_cancel_at', 'cancel_at', 'prde_cancel_tan_projected',
            'cancel_tan_projected', 'linear_cancel_bound', 'cancel_linear', 'particular_solution']
 
 _I = RationalFunction.from_expr(I)
+_ONE = RationalFunction.from_int(1)
+
+#: a constant root of Dt and, when it is not in the field, the algebraic
+#: generator (``I`` or ``sqrt(p)``) whose conjugation fixes the field and
+#: moves the root
+SpecialPoint = tuple[RationalFunction, Optional[Expr]]
 
 
 def _in_t(p: TowerPoly, DE: DifferentialExtension) -> TowerPoly:
@@ -114,17 +139,96 @@ def field_has_i(DE: DifferentialExtension, *polys: TowerPoly) -> bool:
     return any(p.has(I) for p in polys) or any(d.has(I) for d in DE.D[:top + 1])
 
 
+def _algebraic_generators(DE: DifferentialExtension, *polys: TowerPoly) -> set[Expr]:
+    """The algebraic constants (``I``, ``sqrt(p)`` for primes ``p``) among the
+    generators of ``polys`` and of the derivations of the tower at or below
+    the current level: they generate the algebraic constants of the field."""
+    top = len(DE.T) + DE.level
+    found: set[Expr] = set()
+    for p in list(polys) + list(DE.D[:top + 1]):
+        for g in p.as_element().gens:
+            if isinstance(g, ImaginaryUnit) or (isinstance(g, Pow) and isinstance(g.base, Integer)
+                                                and g.exp == Rational(1, 2)):
+                found.add(g)
+    return found
+
+
+def _constant_part(d: TowerPoly) -> list[int]:
+    """The primitive polynomial over ``ZZ`` (dense, in the generator of
+    ``d``) whose roots are the roots of ``d`` for every value of the other
+    generators: the gcd of the polynomials in the generator multiplying
+    each monomial of the others (``[1]`` when there is none)."""
+    a = d.as_element()
+    gen = d.gen
+    if not a or gen not in a.gens:
+        return [1]
+    i = a.gens.index(gen)
+    components: dict[Monomial, dict[int, int]] = {}
+    for m, c in a.numer.terms.items():
+        key = tuple(e for j, e in enumerate(m) if j != i)
+        components.setdefault(key, {})[m[i]] = c
+    g: list[int] = []
+    for terms in components.values():
+        top = max(terms)
+        dense = [terms.get(k, 0) for k in range(top, -1, -1)]
+        g = dense if not g else dup_gcd(g, dense, ZZ)
+        if len(g) <= 1:
+            return [1]
+    return g
+
+
+def special_points(DE: DifferentialExtension, *polys: TowerPoly) -> list[SpecialPoint]:
+    """
+    The constant roots ``alpha`` of ``Dt`` (roots for every value of the
+    parameters of its coefficients) which :func:`prde_cancel_at` can project
+    at: the rational ones in increasing order, then the roots of the
+    irreducible quadratic factors over ``QQ``, each with ``None`` when it is
+    in the field and otherwise with an algebraic generator ``g`` (``I`` or
+    ``sqrt(p)``) of ``sqrt(discriminant)`` which is not in the field
+    (``polys`` are the data of the equation; see :func:`field_has_i`).
+
+    ``t - alpha`` is a special polynomial: ``D(t - alpha) == Dt`` is a
+    multiple of it.
+
+    >>> from sympy_extras.core import symbols, I
+    >>> from sympy_extras.integrals.risch.risch import DifferentialExtension
+    >>> from sympy_extras.integrals.risch.cancellation import special_points
+    >>> from sympy_extras.integrals.risch.tower import TowerPoly
+    >>> x, t = symbols('x t')
+    >>> DE = DifferentialExtension.manual([TowerPoly.from_expr(1, x), TowerPoly.from_expr((t - 3)*(t**2 - 2)*x, t)])
+    >>> special_points(DE)
+    [(3, None), (-sqrt(2), sqrt(2)), (sqrt(2), sqrt(2))]
+    """
+    d = _in_t(DE.d, DE)
+    g = _constant_part(d)
+    if len(g) <= 1:
+        return []
+    present = _algebraic_generators(DE, *polys)
+    rational: list[Fraction] = []
+    points: list[SpecialPoint] = []
+    _, factors = dup_zz_factor(g, ZZ)
+    for f, _k in factors:
+        if len(f) == 2:
+            rational.append(Fraction(-f[1], f[0]))
+        elif len(f) == 3:
+            a, b, c = f
+            root = RationalFunction.from_expr(Pow(Integer(b*b - 4*a*c), Rational(1, 2)))
+            missing = [h for h in root.gens if h not in present]
+            for sign in (-1, 1):
+                theta = (RationalFunction.from_int(-b) + root*sign)/(2*a)
+                points.append((theta, missing[0] if missing else None))
+    found: list[SpecialPoint] = [(RationalFunction.from_fraction(r), None) for r in sorted(set(rational))]
+    # the roots in the field first
+    return found + [p for p in points if p[1] is None] + [p for p in points if p[1] is not None]
+
+
 def constant_roots(DE: DifferentialExtension, *polys: TowerPoly) -> list[RationalFunction]:
     """
     The constants ``alpha`` of the field with ``Dt == 0`` at ``t == alpha``
-    which :func:`prde_cancel_special` can project at: the rational roots of
-    ``Dt`` (roots for every value of the parameters of its coefficients) in
-    increasing order, and
-    ``sqrt(-1)``, ``-sqrt(-1)`` when they are roots and ``sqrt(-1)`` is in the
-    field (see :func:`field_has_i`; ``polys`` are the data of the equation).
-
-    ``t - alpha`` is then a special polynomial: ``D(t - alpha) == Dt`` is a
-    multiple of it.
+    which :func:`prde_cancel_special` can project at without extending the
+    constants: the points of :func:`special_points` in the field (the
+    rational roots of ``Dt`` in increasing order, then the roots of its
+    quadratic factors whose square roots are in the field).
 
     >>> from sympy_extras.core import symbols, I
     >>> from sympy_extras.integrals.risch.risch import DifferentialExtension
@@ -133,17 +237,9 @@ def constant_roots(DE: DifferentialExtension, *polys: TowerPoly) -> list[Rationa
     >>> x, t = symbols('x t')
     >>> DE = DifferentialExtension.manual([TowerPoly.from_expr(1, x), TowerPoly.from_expr(x*(t**2 + 1), t)])
     >>> constant_roots(DE), constant_roots(DE, TowerPoly.from_expr(I, t))
-    ([], [I, -I])
+    ([], [-I, I])
     """
-    d = _in_t(DE.d, DE)
-    roots: list[RationalFunction] = []
-    for r in sorted(set(_rational_roots(d)), key=lambda r: r.as_fraction() or 0):
-        roots.append(r)
-    if field_has_i(DE, *polys):
-        for r in (_I, -_I):
-            if d.eval(r).is_zero:
-                roots.append(r)
-    return roots
+    return [alpha for alpha, g in special_points(DE, *polys) if g is None]
 
 
 def prde_cancel_special(b: TowerPoly, Q: list[TowerPoly], n: Degree, DE: DifferentialExtension,
@@ -245,6 +341,83 @@ def cancel_special(b: TowerPoly, c: TowerPoly, n: Degree, DE: DifferentialExtens
     ``c``.
     """
     H, A = prde_cancel_special(b, [c], n, DE, alpha)
+    return particular_solution(H, A, DE)
+
+
+def _generator_element(g: Expr) -> RationalFunction:
+    return RationalFunction.from_expr(g)
+
+
+def prde_cancel_conjugate(b: TowerPoly, Q: list[TowerPoly], n: Degree, DE: DifferentialExtension,
+                          alpha: RationalFunction, g: Expr) -> tuple[list[TowerPoly], FieldMatrix]:
+    """
+    :func:`prde_cancel_special` at a root ``alpha`` of ``Dt`` which is not in
+    the field: the constants extended by the algebraic generator ``g`` (``I``
+    or ``sqrt(p)``, which is not in the field, and whose conjugation ``g ->
+    -g`` moves ``alpha`` to the other root of its quadratic factor).
+
+    Explanation
+    ===========
+
+    The computation is over k(alpha), on which the conjugation ``sigma: g
+    -> -g`` acts as the automorphism ``alpha -> alpha'`` (the other root)
+    with the fixed field k. The data ``b``, ``Q`` are fixed by ``sigma``, so
+    ``sigma`` maps the solutions ``(c, q)`` over the extended constants to
+    solutions, and those in k are spanned by ``rho(v)`` and
+    ``rho(alpha*v)``, ``rho(v) == (v + sigma(v))/2``, for the solutions
+    ``v`` given by the nullspace of the extended answer (the splitting of
+    ``param_coupled_DE_system`` for ``alpha == I``). The answer is ``H`` the
+    ``q`` of these and ``A == [1 | -C]``, ``C`` the matrix of their ``c``:
+    ``c == C*d``. (The multiplier is ``alpha``, not ``g``, which need not be
+    in k(alpha): ``g == I`` for ``alpha == I*sqrt(2)``.)
+    """
+    H, A = prde_cancel_special(b, Q, n, DE, alpha)
+    m = len(Q)
+    minus = -_generator_element(g)
+
+    def rho(e: RationalFunction) -> RationalFunction:
+        return (e + e.subs(g, minus))/2
+
+    cs: list[list[RationalFunction]] = []
+    qs: list[TowerPoly] = []
+    for v in A.nullspace():
+        c = [v[i, 0] for i in range(m)]
+        q = [v[m + j, 0] for j in range(len(H))]
+        for w in (_ONE, alpha):
+            cs.append([rho(ci*w) for ci in c])
+            total = TowerPoly.zero(DE.t)
+            for qj, h in zip(q, H):
+                if qj:
+                    total = total + _in_t(h, DE).mul_ground(qj*w)
+            qs.append(TowerPoly.from_list([rho(e) for e in total.all_coeffs()], DE.t))
+    L = len(qs)
+    if not L:
+        return [], FieldMatrix.eye(m)
+
+    def entry(i: int, j: int) -> RationalFunction:
+        if j < m:
+            return _ONE if i == j else RationalFunction.from_int(0)
+        return -cs[j - m][i]
+
+    return qs, FieldMatrix.from_function(m, m + L, entry)
+
+
+def prde_cancel_at(b: TowerPoly, Q: list[TowerPoly], n: Degree, DE: DifferentialExtension,
+                   point: SpecialPoint) -> tuple[list[TowerPoly], FieldMatrix]:
+    """The parametric equation by the projection at a point of
+    :func:`special_points`: :func:`prde_cancel_special` at a root in the
+    field, :func:`prde_cancel_conjugate` at one outside."""
+    alpha, g = point
+    if g is None:
+        return prde_cancel_special(b, Q, n, DE, alpha)
+    return prde_cancel_conjugate(b, Q, n, DE, alpha, g)
+
+
+def cancel_at(b: TowerPoly, c: TowerPoly, n: Degree, DE: DifferentialExtension, point: SpecialPoint) -> TowerPoly:
+    """The equation ``Dq + b*q == c`` (``deg(q) <= n``) by the projection at
+    a point of :func:`special_points` (see :func:`prde_cancel_at`), or
+    NonElementaryIntegralException when there is no solution."""
+    H, A = prde_cancel_at(b, [c], n, DE, point)
     return particular_solution(H, A, DE)
 
 

@@ -23,8 +23,12 @@ remove public functions. Breaking changes are listed here when they happen.
     `ValueError: [1, 0, 1] does not divide ...` (`cancel_tan`,
     `prde_cancel_tan`, `rischDE`);
   - the nonlinear monomials (`other_nonlinear`) whose derivative has a
-    rational root, as `Dt = t**2 - 1` (`t = -tanh(x)`), which raised
-    `NotImplementedError` in `solve_poly_rde` and `param_poly_rischDE`.
+    rational root, as `Dt = t**2 - 1` (`t = -tanh(x)`), or a root of an
+    irreducible quadratic factor over `QQ` (`Dt = t**2 + 2`, `t**2 - 2`,
+    `x*(t**2 + t + 1)`: solved with the root adjoined to the constants, the
+    answer taken back by the conjugation, `prde_cancel_conjugate`), which
+    raised `NotImplementedError` in `solve_poly_rde` and
+    `param_poly_rischDE`.
 - General linear monomials `Dt = a*t + b0` (`other_linear`): the
   cancellation case by the descent of `prde_cancel_liouvillian` with
   `eta = a` (parametric) and `cancel_linear` (with a degree bound
@@ -38,10 +42,9 @@ remove public functions. Breaking changes are listed here when they happen.
   dispatch reaches them with nothing else, so the former
   `NotImplementedError` is an internal `RuntimeError`.
 - Still missing: the cancellation case of a nonlinear monomial without a
-  constant root of `Dt` in the field (a Riccati monomial `Dt = t**2 + x`,
-  or `Dt = t**2 - 2` without `sqrt(2)`), which needs the solutions in `k`
-  of a linear differential equation of order `n + 1`
-  (`NotImplementedError`). See docs/conventions.md, "Which solution of a
+  constant root of `Dt` of degree at most 2 over `QQ` (a Riccati monomial
+  `Dt = t**2 + x`, `Dt = t**3 - 2`), which needs the solutions in `k` of a
+  linear differential equation of order `n + 1` (`NotImplementedError`). See docs/conventions.md, "Which solution of a
   Risch differential equation".
 
 ### Fixed (open bugs, group F)
