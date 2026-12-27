@@ -429,6 +429,9 @@ sympy_extras/
                              integrate_* , risch_integrate(_separate), NonElementaryIntegral (node) (native), PORTED FROM SYMPY
             rde.py           the Risch differential equation, rischDE; degree bounds as integers, OO (native), PORTED FROM SYMPY
             prde.py          the parametric problems, limited_integrate, the structure theorems (native), PORTED FROM SYMPY
+            logderivative.py the parametric logarithmic derivative problem decided (Bronstein 5.12, 7.3): the rational
+                             affine spaces of c with f - Sum(c_j*w_j) in LD_Q(K), rational solutions of constant systems
+                             (native)
             cde.py           the coupled differential systems of the hypertangent cases (native), PORTED FROM SYMPY
             polymatrix.py    FieldMatrix: immutable matrices over the field of the tower, rref, nullspace (native)
             risch_sympy.py   the SymPy face: risch_integrate, risch_antiderivative, is_nonelementary, NonElementaryIntegral

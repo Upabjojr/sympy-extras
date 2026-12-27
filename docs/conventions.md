@@ -60,6 +60,7 @@ function (see AGENTS.md).
 | [Conditions `Eq(x, c)` in a definite integral](#conditions-of-measure-zero-in-a-definite-integral) | weigh nothing | none |
 | [The limit of partial sums](#the-limit-of-partial-sums) | the series, unevaluated where it diverges | none |
 | [A symbolic power in a series](#a-symbolic-power-in-a-series) | `1/(x**D - 1)` kept as a coefficient | none |
+| [Parameters in the Risch algorithm](#parameters-in-the-risch-algorithm) | generic: transcendental over the rationals | substitute the value first |
 
 ## Undefined points
 
@@ -617,6 +618,33 @@ and is refused.
 2*a*f(x)
 
 ```
+
+### Parameters in the Risch algorithm
+
+`risch_integrate` decides for a generic value of the parameters: a
+parameter `y` is transcendental over the rationals, so it is no integer and
+no rational number. `x**y*exp(x)`, written `exp(x)*exp(y*log(x))`, has no
+elementary integral although `x**n*exp(x)` has one for every integer
+`n >= 0`: these values are infinitely many, not isolated ones which a case
+could list. Substitute the value first to integrate at one of them.
+
+```python
+>>> from sympy_extras.functions import exp, log
+>>> from sympy_extras.integrals.risch.risch import risch_integrate
+>>> risch_integrate(exp(x)*exp(y*log(x)), x)
+Integral(exp(x)*exp(y*log(x)), x)
+>>> risch_integrate(exp(x)*exp(2*log(x)), x)
+(x**2 - 2*x + 2)*exp(x)
+>>> risch_integrate(exp(x)*exp(y*log(x))*(x + y + 1), x)
+x*exp(x)*exp(y*log(x))
+
+```
+
+The numerical constants are exact: `I` and the square roots of integers are
+written in a basis over the rationals, and so is one transcendental constant
+such as `pi` or `log(2)`. A question which needs two of them to be linearly
+independent over the rationals (`log(2)` and `log(3)`, Schanuel's
+conjecture) raises `NotImplementedError`.
 
 ## Logic and assumptions
 
