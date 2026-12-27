@@ -139,7 +139,7 @@ from sympy_extras.simplify.simplify import simplify
 from .conditions import numerically_equal
 from .radicals import _coefficients, quadratic_radical_antiderivative
 
-__all__ = ['trigonometric_antiderivative']
+__all__ = ['trigonometric_antiderivative', 'symbolic_sin_cos_antiderivative']
 
 #: an elementary function of one argument, evaluating (``sin``, ``asinh``, ...)
 Elementary = Callable[[Expr], Expr]
@@ -961,3 +961,116 @@ def trigonometric_antiderivative(f: Expr, x: Symbol) -> Optional[Expr]:
         return None
     found = _simpler(found)
     return found if _verified(found, f, x) else None
+
+
+# ---------------------------------------------------------------------------
+# sin(u)**n*cos(u)**m with symbolic integer exponents
+
+def _symbolic_sin_cos(f: Expr, x: Symbol) -> Optional[tuple[Expr, Expr, Expr, Expr]]:
+    """``(C, u, n, m)`` with ``f = C*sin(u)**n*cos(u)**m``, ``C`` free of
+    ``x``, ``u`` linear in ``x``, ``n`` and ``m`` integers, one of them at
+    least not a number and none an odd number; ``None`` otherwise."""
+    coefficient: Expr = Integer(1)
+    exponents: dict[str, Expr] = {'sin': Integer(0), 'cos': Integer(0)}
+    argument: Optional[Expr] = None
+    for factor in Mul.make_args(f):
+        if x not in factor.free_symbols:
+            coefficient = coefficient*factor
+            continue
+        base, exponent = factor.as_base_exp()
+        if not isinstance(base, (Sin, Cos)) or x in exponent.free_symbols or exponent.is_integer is not True:
+            return None
+        inner = as_expr(base.args[0])
+        if argument is not None and inner != argument:
+            return None
+        argument = inner
+        kind = 'sin' if isinstance(base, Sin) else 'cos'
+        exponents[kind] = exponents[kind] + exponent
+    n, m = exponents['sin'], exponents['cos']
+    if argument is None or (n.is_number and m.is_number):
+        return None
+    if any(e.is_number and e.is_odd is True for e in (n, m)):
+        # (an odd number of sines or cosines: v = cos(u) or v = sin(u) leaves a
+        # polynomial times v**m, elementary, which the other methods find)
+        return None
+    slope = argument.diff(x)
+    if slope.has(x) or slope.is_zero is not False:
+        return None
+    return coefficient, argument, n, m
+
+
+def symbolic_sin_cos_antiderivative(f: Expr, x: Symbol) -> Optional[Expr]:
+    r"""An antiderivative of ``C*sin(u)**n*cos(u)**m``, ``u = a*x + b``,
+    for integers ``n``, ``m`` of which one at least is symbolic
+    (sympy/sympy#29836); ``None`` for another integrand.
+
+    With ``s = sin(u)``, ``c = cos(u)``,
+
+    .. math::
+
+        F_s = \frac{s^{n+1} c^{m+1} (c^2)^{-(m+1)/2}}{n + 1}\,
+              {}_2F_1\left(\tfrac{1 - m}{2}, \tfrac{n + 1}{2};
+              \tfrac{n + 3}{2}; s^2\right)
+
+    is an antiderivative in ``u`` for every complex ``u`` off the cuts of
+    its functions: term by term, ``d/ds[s^{n+1} 2F1(a, b; b + 1;
+    s^2)/(n + 1)] = s^n (1 - s^2)^{-a}`` (``b = (n + 1)/2``), so
+    ``F_s/(c^{m+1}(c^2)^{-(m+1)/2})`` has the derivative ``s^n c
+    (c^2)^{(m-1)/2}``, and the factor ``c^{m+1}(c^2)^{-(m+1)/2}``, a
+    number of modulus 1 which is ``1`` for an odd ``m``, is locally
+    constant (``2 log c - log c^2`` is), and makes it ``s^n c^m``. The
+    form fails at ``n = -1, -3, ...`` (a pole of ``1/(n + 1)`` or a
+    third parameter of ``2F1`` which is not positive): there the same
+    form with ``sin`` and ``cos`` exchanged (``u -> pi/2 - u``) holds,
+    unless ``m`` is a negative odd integer too. When both are, ``n = -2k -
+    1``, ``m = -2l - 1``, ``t = tan(u)`` gives ``s^n c^m du = t^n (1 +
+    t^2)^{k + l} dt`` exactly (integer powers only), whose antiderivative
+    is the finite sum ``sum_j binomial(k + l, j) t^{n + 2j + 1}/(n + 2j +
+    1)``, the term ``j = k`` being ``binomial(k + l, k) log(t)``.
+
+    The cases are written with ``n < 0`` and ``Mod(n, 2) = 1``: an
+    infinite family of isolated values, the general form first in the
+    order of the conditions.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import Symbol
+    >>> from sympy_extras.functions import sin, cos
+    >>> from sympy_extras.integrals.trigonometric import symbolic_sin_cos_antiderivative
+    >>> x, n = Symbol('x'), Symbol('n', integer=True)
+    >>> symbolic_sin_cos_antiderivative(sin(x)**n, x)
+    Piecewise((-(sin(x)**2)**(-n/2 - 1/2)*sin(x)**(n + 1)*cos(x)*hyper((1/2, 1/2 - n/2), (3/2,), cos(x)**2), (n < 0) & Eq(Mod(n, 2), 1)), (sin(x)**(n + 1)*cos(x)*hyper((1/2, n/2 + 1/2), (n/2 + 3/2,), sin(x)**2)/((n + 1)*sqrt(cos(x)**2)), True))
+
+    An odd number of sines or cosines is left to the substitution
+    ``v = cos(u)`` or ``v = sin(u)``, which gives an elementary form:
+
+    >>> symbolic_sin_cos_antiderivative(sin(x)**n*cos(x)**3, x) is None
+    True
+    """
+    from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras.core.logic import and_
+    from sympy_extras.core.mod import mod
+    from sympy_extras.core.relational import eq, lt
+    from sympy_extras.functions.combinatorial.factorials import binomial
+    from sympy_extras.functions.special.hyper import hyper
+    found = _symbolic_sin_cos(f, x)
+    if found is None:
+        return None
+    C, u, n, m = found
+    s, c = sin(u), cos(u)
+    half = Rational(1, 2)
+    F_sin = s**(n + 1)*c**(m + 1)*(c**2)**(-(m + 1)*half)*hyper([(1 - m)*half, (n + 1)*half], [(n + 3)*half],
+                                                                   s**2)/(n + 1)
+    F_cos = -c**(m + 1)*s**(n + 1)*(s**2)**(-(n + 1)*half)*hyper([(1 - n)*half, (m + 1)*half], [(m + 3)*half],
+                                                                    c**2)/(m + 1)
+    k, total = -(n + 1)*half, -(n + m + 2)*half
+    j = Dummy('j', integer=True)
+    t = tan(u)
+    term = binomial(total, j)*t**(n + 2*j + 1)/(n + 2*j + 1)
+    F_tan = Sum(term, (j, 0, k - 1)) + binomial(total, k)*log(t) + Sum(term, (j, k + 1, total))
+    n_odd = and_(lt(n, 0), eq(mod(n, 2), 1))
+    m_odd = and_(lt(m, 0), eq(mod(m, 2), 1))
+    slope = u.diff(x)
+    found_ = piecewise((C*F_tan/slope, and_(n_odd, m_odd)), (C*F_cos/slope, n_odd), (C*F_sin/slope, true))
+    return found_

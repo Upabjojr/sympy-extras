@@ -62,3 +62,29 @@ def test_sympy_30441_chebyshev_third_case() -> None:
         _check_antiderivative(f, manualintegrate(f, x), x, (a, b), values)
     for f in (x*(1 + x**3)**Rational(1, 3), x*(2 + 3*x**3)**Rational(1, 3), x**-2*(1 + x**4)**Rational(-3, 4)):
         _check_antiderivative(f, manualintegrate(f, x), x, (), [()])
+
+
+def test_sympy_29836_sin_cos_powers_with_symbolic_integer_exponents() -> None:
+    # open bugs, group F, item 1: integrate(sin(x)**n*cos(x)**m, x) with symbolic integers n, m was
+    # unevaluated; the 2F1 form in sin(x)**2 fails at n = -1, -3, ..., the one in cos(x)**2 at m = -1, -3, ...,
+    # and when both are negative odd the finite sum in tan(x) holds
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions import cos, sin
+    from sympy_extras.integrals.indefinite import indefinite_integral
+    from sympy_extras.integrals.integral import is_unevaluated
+    from sympy_extras.integrals.trigonometric import symbolic_sin_cos_antiderivative
+    x = Symbol('x')
+    n, m = Symbol('n', integer=True), Symbol('m', integer=True)
+    exponents = [(2, 3), (-2, 5), (4, -3), (-3, 2), (-1, -1), (-3, -5), (-5, -1), (-1, 4), (0, -3), (-7, 0), (6, 6)]
+    points = [Rational(1, 3), Integer(2), Rational(-5, 2), 1 + I/2, -2 + 3*I/4]
+    for f in (sin(x)**n*cos(x)**m, sin(x)**n, 3*sin(2*x + 1)**n*cos(2*x + 1)**m, sin(x)**n*cos(x)**2):
+        F = symbolic_sin_cos_antiderivative(f, x)
+        assert F is not None
+        for nv, mv in exponents:
+            difference = (F.diff(x) - f).subs({n: nv, m: mv})
+            for point in points:
+                value = numeric_value(difference.subs(x, point).doit(), 100)
+                assert value is not None and abs(complex(value)) < 1e-20, (f, nv, mv, point)
+    # an odd number of sines or cosines: the elementary form of the other methods
+    assert symbolic_sin_cos_antiderivative(sin(x)**3*cos(x)**m, x) is None
+    assert not is_unevaluated(indefinite_integral(sin(x)**n*cos(x)**m, x))

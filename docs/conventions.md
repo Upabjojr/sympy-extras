@@ -15,6 +15,8 @@ function (see AGENTS.md).
 | [A disjunction with an undefined part, in `simplify`](#simplify-reads-each-relation-on-its-own) | each relation on its own | `solve` |
 | [Isolated values of the parameters](#isolated-values-of-the-parameters) | cases in the answer | `special_values=False` (`indefinite_integral`) |
 | [Parameters in limits](#limits-are-generic) | generic value | `cases=True` |
+| [Limits under assumptions with no assumption on a parameter](#limits-under-assumptions-with-parameters-of-unknown-sign) | real parameters, cases of every sign and of the degenerate values | state the assumptions |
+| [Powers of sines and cosines with symbolic exponents](#powers-of-sines-and-cosines-with-symbolic-exponents) | `2F1` in `sin(u)**2`, cases for negative odd exponents | none |
 | [Limits of functions growing faster than their argument](#limits-of-functions-of-unknown-growth) | unevaluated | none |
 | [Order terms at another point, in `gruntz`](#limits-of-functions-of-unknown-growth) | `NotImplementedError` | none |
 | [Parameters in matrices](#matrices-are-generic) | generic value | `parametric_cases` |
@@ -158,6 +160,28 @@ integral, sum and series built on them. `cases=True` adds them
 >>> from sympy_extras.core.limits import limit
 >>> limit(x/(x + b), x, 0), limit(x/(x + b), x, 0, cases=True)
 (0, Piecewise((1, Eq(b, 0)), (0, True)))
+
+```
+
+### Limits under assumptions with parameters of unknown sign
+
+`assumptions.limits.limit` takes the parameters as real numbers and splits
+the answer into the sign cases the computation depends on. A value of a
+parameter at which the generic value is not defined (a base of a power
+which vanishes there), or at which the degree of a polynomial in the
+variable drops (its leading coefficient vanishes), gets the cases of the
+sign of that expression, not of the differences of the parameters
+(sympy/sympy#5172: `r = -1` makes `n + r*(n - r + 1)` a constant). A
+direction of an infinity which turns with a parameter, `oo*exp(I*pi*c)`,
+is a value: the sign of its real factor is split, not that of the complex
+number. The alternative, the generic value only, is `core.limits.limit`.
+
+```python
+>>> from sympy_extras.assumptions.limits import limit as limit_under
+>>> c = symbols('c')
+>>> e = ((-n*(n + 2))**c - 2*(-n*(n + 3)/2)**c - n)/(n**c - n)
+>>> limit_under(e, n, oo, assumptions=c > 1)
+(-oo)*exp(I*pi*(c - 1))
 
 ```
 
@@ -482,6 +506,30 @@ sympy/sympy#30236). A real variable gets the forms which hold on the line.
 -sqrt(x**2)/x**2
 >>> meijerint_indefinite(x*log(x), x)[0].has(log(1/x))
 False
+
+```
+
+### Powers of sines and cosines with symbolic exponents
+
+`sin(u)**n*cos(u)**m` with integers `n`, `m` of which one at least is a
+symbol is integrated by the Gauss hypergeometric function of `sin(u)**2`,
+with the factor `cos(u)**(m + 1)*(cos(u)**2)**(-(m + 1)/2)`, of modulus 1
+and locally constant, which makes it an antiderivative for every complex
+`u` (sympy/sympy#29836; the incomplete beta function `B(sin(u)**2; (n +
+1)/2, (m + 1)/2)/2` of the issue holds where `sin(u)` and `cos(u)` are
+positive only). The form fails at the negative odd `n`, an infinite family
+written with `Mod(n, 2)`: there the form in `cos(u)**2` is a case of its
+own, and when `m` is a negative odd integer too, the finite sum in `tan(u)`.
+A numeric odd exponent is left to the substitution `v = cos(u)` or
+`v = sin(u)`, which gives an elementary form with cases at the isolated
+values of the other exponent.
+
+```python
+>>> from sympy_extras.functions import sin
+>>> from sympy_extras.integrals.trigonometric import symbolic_sin_cos_antiderivative
+>>> p = symbols('p', integer=True)
+>>> symbolic_sin_cos_antiderivative(sin(x)**p, x).args[-1].expr
+sin(x)**(p + 1)*cos(x)*hyper((1/2, p/2 + 1/2), (p/2 + 3/2,), sin(x)**2)/((p + 1)*sqrt(cos(x)**2))
 
 ```
 
