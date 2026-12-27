@@ -37,6 +37,7 @@ function (see AGENTS.md).
 | [The series of an indefinite integral](#the-series-of-an-indefinite-integral) | the terms integrated, no constant at the point | the series of `doit()` |
 | [Antiderivatives off the real line](#antiderivatives-off-the-real-line) | right for complex `x`, or refused | a real variable |
 | [The derivative with respect to `f(x)`](#the-derivative-with-respect-to-a-function) | `f(x)` is independent | none |
+| [Special polynomials of other monomials, in the Risch algorithm](#special-polynomials-of-other-monomials) | computed for linear and some Riccati monomials, else `NotImplementedError` | none |
 | [Sums of extended real numbers](#sums-of-extended-real-numbers) | `ask` leaves them open | none |
 | [Infinite and generic symbols](#infinite-and-generic-symbols) | a plain symbol is finite, `x - x` of an infinite one `nan` | declare the symbol |
 | [The logarithm of a product with `zoo`](#the-logarithm-of-a-product-with-zoo) | not finite, `0*log(zoo*b)` is `nan` | none |
@@ -615,6 +616,51 @@ and is refused.
 >>> f = Function('f')
 >>> (a*f(x)**2 + f(x).diff(x)).diff(f(x))
 2*a*f(x)
+
+```
+
+### Special polynomials of other monomials
+
+The Risch differential equation over a monomial `t` needs every special
+polynomial of `t` (a `p` dividing `Dp`): a solution may have any of them in
+its denominator even when the equation has none. They are computed for the
+linear monomials `Dt = eta*t + beta` (none, or the one `t - a0` with
+`D(a0) = eta*a0 + beta`, found by a Risch differential equation over `k`)
+and for the Riccati monomials (`deg(Dt) = 2`) which have one of degree one,
+a rational root of `Dt` or, over `C(x)`, a rational solution of the Riccati
+equation found by Kovacic's algorithm: one of them determines all the
+others. For the other nonlinear monomials, and when a special polynomial is
+of the second kind, the special part of the denominator raises
+`NotImplementedError`. It is never assumed that there is none, as
+Bronstein's `IntegrateNonLinearNoSpecial` does: its proofs of
+nonelementarity hold only when that is true.
+
+When the parametric logarithmic derivative problem answers `Q*f = m*w +
+Dv/v` with `Q != 1`, the only integer `n` with `f - n*w` a logarithmic
+derivative is `m/Q`. The bound uses `m/Q` even when it is not proved, which
+makes the bound looser but still sound. A cancellation degree that depends
+on a parameter is not an integer, so it is ignored. This is the generic value
+of the parameter, as everywhere in the Risch algorithm. For a linear monomial
+that is not Liouvillian, the degree bound of the limited integration problem
+is that of the primitive case, `deg(hn) + deg(hs) + max(0, 1 - mu)`. This is
+one more than needed when `t - a0` is hyperexponential, but it needs no
+differential equation to be solved.
+
+```python
+>>> from sympy_extras.core import symbols
+>>> from sympy_extras.integrals.risch.risch import DifferentialExtension
+>>> from sympy_extras.integrals.risch.tower import TowerPoly
+>>> from sympy_extras.integrals.risch.specials import degree_one_special_primes
+>>> v, w = symbols('v w')
+>>> tower = lambda d: DifferentialExtension.manual([TowerPoly.from_expr(1, v), TowerPoly.from_expr(d, w)])
+>>> degree_one_special_primes(tower(w + 1)), degree_one_special_primes(tower(w + 1/v))
+([SpecialPrime(TowerPoly(w + 1, w))], [])
+>>> degree_one_special_primes(tower(1 - w**2))
+[SpecialPrime(TowerPoly(w + 1, w)), SpecialPrime(TowerPoly(w - 1, w))]
+>>> degree_one_special_primes(tower(w**2 + v))
+Traceback (most recent call last):
+...
+NotImplementedError: The special polynomials of the Riccati monomial w with Dt == v + w**2 are not known: no special polynomial of degree one was found.
 
 ```
 
