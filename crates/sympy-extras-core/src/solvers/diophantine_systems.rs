@@ -108,7 +108,7 @@ use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Head, RelOp};
 use crate::core::expr::{is, is_expr};
 use crate::core::function::{expand_default, tuple, xreplace_evaluated};
-use crate::core::logic::{and_, boolean, false_, is_boolean, truth};
+use crate::core::logic::{and_, boolean, false_, is_boolean};
 use crate::core::mul::mul;
 use crate::core::power::pow;
 use crate::core::relational::{eq, evaluate_relation, ne};

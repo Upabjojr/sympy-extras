@@ -2272,7 +2272,7 @@ fn two_logarithms_bound(
     let mut power: Real = eps.clone();
     while power <= &twice * f.int(&(Int::from(*p) * &k + &shift + Int::ONE)) {
         k += Int::ONE;
-        power = power * &eps;
+        power *= &eps;
     }
     Ok(std::cmp::max(std::cmp::max(convergent, k), shift + Int::ONE))
 }

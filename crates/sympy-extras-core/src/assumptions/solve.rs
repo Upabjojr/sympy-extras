@@ -5268,7 +5268,7 @@ fn diophantine_set(
         .any(|c| c.free_symbols().iter().any(|s| !unknowns.contains(s)));
     let mut linear: bool = true;
     for c in &items {
-        linear = linear && rel(c) == Some(RelOp::Eq) && linear_in(&sub(&c.args()[0], &c.args()[1])?, unknowns)?;
+        linear = linear && rel(c) == Some(RelOp::Eq) && is_linear_in(&sub(&c.args()[0], &c.args()[1])?, unknowns)?;
     }
     // what the Diophantine methods may take before the other paths of solve (_half_timeout)
     let half: Option<f64> = timeout().map(|t| t / 2.0);
@@ -5319,7 +5319,7 @@ fn diophantine_set(
 }
 
 /// Whether `e` is a polynomial of degree at most one in the unknowns (`_linear_in`).
-fn linear_in(e: &Basic, unknowns: &[Basic]) -> PolyResult<bool> {
+fn is_linear_in(e: &Basic, unknowns: &[Basic]) -> PolyResult<bool> {
     match crate::polys::polytools::Poly::new(e, unknowns) {
         Ok(poly) => Ok(poly.total_degree() <= 1),
         Err(PolyError::Polys(..) | PolyError::NotImplemented(_) | PolyError::Value(_) | PolyError::Type(_)) => {
