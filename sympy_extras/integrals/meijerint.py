@@ -1937,7 +1937,7 @@ def _wrong_for_complex_x(F: Expr, f: Expr, x: Symbol) -> bool:
     difference = F.diff(x) - f
     for point in _OFF_LINE_POINTS:
         at = dict(rule)
-        at[x] = point
+        at[x] = _off_the_circles(F, x, point, rule)
         value = reliable_value(f, 20, at)
         if value is None or value.has(nan, oo, -oo, zoo):
             continue
@@ -1958,6 +1958,32 @@ _POSITIVE_POINTS: Final[tuple[Rational, ...]] = (Rational(1, 3), Rational(3, 2),
 
 #: the complex points at which it is checked for an ``x`` not known real
 _COMPLEX_POINTS: Final[tuple[Expr, ...]] = (I, 1 + I, Rational(-3, 2) + 2*I/3, Rational(1, 2) - 3*I/2)
+
+
+#: the factor which moves a check point off the circle of convergence of a G-function
+_NUDGE: Final[Rational] = Rational(9, 8)
+
+
+def _off_the_circles(F: Expr, x: Symbol, point: Expr, rule: dict[Symbol, Expr]) -> Expr:
+    """``point``, or ``9/8`` of it when an unexpanded G-function of ``F``
+    with as many ``a`` as ``b`` parameters has an argument of modulus 1
+    there (at most four times). Such a point is on the circle where the
+    two expansions of the G-function meet, at which its series converges
+    slowly or not at all: the check of the antiderivative of ``x*log(x)``
+    at ``x = I`` evaluated two G-functions there at 1024 bits, 6 to 25
+    seconds. The value on the circle is the limit of those on either side,
+    so the point moved along its ray (same quadrant, same sign when real)
+    checks the same formula."""
+    circles = [g.argument for g in F.atoms(MeijerG) if isinstance(g, MeijerG) and len(g.ap) == len(g.bq)]
+    if not circles:
+        return point
+    for _ in range(4):
+        at: dict[Basic, Basic] = {s: v for s, v in rule.items()}
+        at[x] = point
+        if not any(abs_(_expr(z.xreplace(at))) == 1 for z in circles):
+            return point
+        point = _NUDGE*point
+    return point
 
 
 def _parameter_values(parameters: Sequence[Symbol], negative: bool) -> Optional[dict[Symbol, Expr]]:
@@ -2002,7 +2028,7 @@ def _wrong_somewhere(found: ConditionalExpr, f: Expr, x: Symbol) -> bool:
             checks.extend((rule, point, False) for point in _COMPLEX_POINTS)
     for rule, point, real in checks:
         at = dict(rule)
-        at[x] = point
+        at[x] = _off_the_circles(F, x, point, rule)
         replacements: dict[Basic, Basic] = {s: v for s, v in at.items()}
         holds = condition.xreplace(replacements)
         if holds is not true:
