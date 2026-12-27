@@ -165,7 +165,7 @@ pub fn class_key(e: &Basic) -> ClassKey {
         Head::AccumBounds => (5, 0, "AccumulationBounds".to_string()),
         Head::Piecewise => (4, 10000, "Piecewise".to_string()),
         _ if crate::sets::fancysets::is_named_set(e) => (5, 0, crate::sets::fancysets::set_name(e).to_string()),
-        Head::Hyper | Head::MeijerG => (4, 10000, "AppliedSymPyFunction".to_string()),
+        Head::Hyper | Head::MeijerG | Head::FoxH => (4, 10000, "AppliedSymPyFunction".to_string()),
         Head::ExprCondPair => (3, 1, "ExprCondPair".to_string()),
         _ if super::logic::is_boolean(e) || crate::sets::sets::is_set(e) => (5, 0, name),
         _ if e.is_atom() => (2, 0, name),

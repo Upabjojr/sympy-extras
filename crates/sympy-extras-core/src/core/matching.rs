@@ -350,7 +350,7 @@ fn match_pow(expr: &Basic, pattern: &Basic, b: &Bindings, exact: bool, solve: bo
                 let ratio = e1 / e2;
                 if ratio.is_int() && ratio != crate::numbers::Rat::ONE {
                     let powered: Basic = pow(ebase, &Basic::from_rational(ratio))?;
-                    return matches(&powered, pbase, b, exact, solve, k);
+                    return Ok(pow(&powered, pexp)? == *expr && matches(&powered, pbase, b, exact, solve, k)?);
                 }
             }
         }
@@ -372,8 +372,11 @@ fn match_pow(expr: &Basic, pattern: &Basic, b: &Bindings, exact: bool, solve: bo
     if solve && !has_wild(pexp) {
         if let Some(e) = pexp.as_rational() {
             if *e != crate::numbers::Rat::ZERO {
+                // the base is expr**(1/e) only when raising it back to e gives expr: -1 is not sqrt(1), x is not
+                // sqrt(x**2) for x of unknown sign
                 let inverse: Basic = Basic::from_rational(crate::numbers::Rat::ONE / e);
-                return matches(&pow(expr, &inverse)?, pbase, b, exact, solve, k);
+                let candidate: Basic = pow(expr, &inverse)?;
+                return Ok(pow(&candidate, pexp)? == *expr && matches(&candidate, pbase, b, exact, solve, k)?);
             }
         }
     }

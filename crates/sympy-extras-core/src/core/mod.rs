@@ -61,6 +61,7 @@ pub mod parameters;
 pub mod parsing;
 pub mod power;
 pub mod printing;
+pub mod purefunction;
 pub mod random;
 pub mod refine;
 pub mod relational;

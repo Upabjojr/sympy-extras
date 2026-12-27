@@ -627,7 +627,7 @@ pub fn polarify(e: &Basic, subs: bool, lift: bool) -> PolyResult<(Basic, Vec<(Ba
 
 /// The classes with `unbranched = True` (their arguments are unpolarified
 /// with the exponents only).
-const UNBRANCHED: [&str; 35] = [
+const UNBRANCHED: [&str; 37] = [
     "Abs",
     "AiryAi",
     "AiryAiPrime",
@@ -655,6 +655,7 @@ const UNBRANCHED: [&str; 35] = [
     "MathieuCPrime",
     "MathieuS",
     "MathieuSPrime",
+    "MittagLeffler",
     "MultiGamma",
     "Re",
     "Sec",
@@ -663,6 +664,7 @@ const UNBRANCHED: [&str; 35] = [
     "Sinh",
     "Tan",
     "Tanh",
+    "WrightPhi",
 ];
 
 fn is_unbranched(e: &Basic) -> bool {

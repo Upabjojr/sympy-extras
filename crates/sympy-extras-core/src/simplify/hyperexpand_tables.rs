@@ -162,6 +162,14 @@ pub(crate) fn add_formulae(formulae: &mut Vec<Formula>) -> PolyResult<()> {
             m: names.matrix(m)?,
         });
     }
+    // task MB: the modified Struve function, DLMF 11.2.2 with t = 2*sqrt(z), nu = b - 3/2: hyper([1], [3/2, b], z) =
+    // gamma(3/2)*gamma(b)*z**(1/4 - b/2)*struvel(b - 3/2, 2*sqrt(z)); the basis from the closed form and its
+    // derivatives
+    let b: Basic = names.get("b");
+    let struve: Basic = names.read("sqrt(pi)/2*gamma(_b)*_z**(1/4 - _b/2)*struvel(_b - 3/2, 2*sqrt(_z))")?;
+    let func = HyperFunction::new(&[Basic::one()], &[names.read("3/2")?, b])?;
+    let symbols: Vec<Basic> = ["a", "b", "c"].iter().map(|n| names.get(n)).collect();
+    formulae.push(Formula::from_closed_form(func, &z, &struve, &symbols)?);
     Ok(())
 }
 

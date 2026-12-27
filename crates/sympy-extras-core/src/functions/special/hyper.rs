@@ -1805,7 +1805,12 @@ fn exact_terminating_value(ap: &[Basic], bq: &[Basic], z: &Basic) -> Option<Rat>
     Some(crate::numbers::rat_from_parts(numerator, denominator))
 }
 
-/// The value of a `Hyper` node.
+/// The value of a `Hyper` node; where the series fail (on the circle `|z| =
+/// 1`), that of the Mellin-Barnes integral of the function
+/// ([`super::meijerg_numeric`]), for `p <= q + 1`. The integral comes first for
+/// `p = q + 1 >= 3` near `z = 1` (not at 1), where mpmath's sums take tens of
+/// seconds or do not converge (`hyper([1/2, 1/2, 1/2], [1, 1],
+/// exp(I*pi/100))`: 45 s, then `NoConvergence`).
 pub fn hyper_node_value(e: &Basic, prec: usize) -> Option<Complex> {
     use crate::core::evalf::numeric_value;
     if let Some(exact) = exact_terminating_value(hyper_ap(e), hyper_bq(e), &e.args()[2]) {
@@ -1821,7 +1826,23 @@ pub fn hyper_node_value(e: &Basic, prec: usize) -> Option<Complex> {
         .map(|b| numeric_value(b, wp))
         .collect::<Option<_>>()?;
     let z: Complex = numeric_value(&e.args()[2], wp)?;
-    hyper_value(&ap, &bq, &z, prec)
+    let mut integral: bool = bq.iter().all(|b| nonpositive_integer(b).is_none());
+    let one: Complex = c_int(1, wp);
+    let distance: f64 = modulus(&(&z - &one));
+    if integral && ap.len() == bq.len() + 1 && ap.len() >= 3 && z != one && distance < 0.25 {
+        integral = false;
+        if let Some(value) = super::meijerg_numeric::hyper_by_mellin_barnes(&ap, &bq, &z, prec) {
+            return Some(value);
+        }
+    }
+    if let Some(value) = hyper_value(&ap, &bq, &z, prec) {
+        return Some(value);
+    }
+    if !integral {
+        // (a lower parameter 0, -1, ...: not defined, or a polynomial; or tried)
+        return None;
+    }
+    super::meijerg_numeric::hyper_by_mellin_barnes(&ap, &bq, &z, prec)
 }
 
 // ---------------------------------------------------------------------
@@ -1986,7 +2007,13 @@ fn with_forced_series<T>(maxterms: usize, f: impl FnOnce() -> T) -> T {
 /// The defining series summed as it is, the convergent and the asymptotic
 /// ones alike, until a term is below the working precision; `None` after
 /// `maxterms` terms (mpmath's `NoConvergence`).
-fn forced_series(ap: &[Complex], bq: &[Complex], z: &Complex, wp: usize, maxterms: usize) -> Option<Complex> {
+pub(crate) fn forced_series(
+    ap: &[Complex],
+    bq: &[Complex],
+    z: &Complex,
+    wp: usize,
+    maxterms: usize,
+) -> Option<Complex> {
     let mut term: Complex = c_int(1, wp);
     let mut total: Complex = term.clone();
     for k in 0..maxterms as i64 {
@@ -2330,41 +2357,97 @@ fn meijerg_power_value(
 /// Riemann surface of the logarithm it is written on (the G-function is not
 /// single-valued): with an argument `theta` beyond `(-pi, pi]`, that of
 /// `G(z'**n)` with `z' = |z|**(1/n)*exp(I*theta/n)`.
+///
+/// Not the series alone: on the circle `|z| = 1` of a function with `p = q` they
+/// diverge or do not converge in time (the G-functions of SymPy's variance of
+/// an arcsine distribution, at 1); there first, and where they do not give a
+/// value, the Mellin-Barnes integral ([`super::meijerg_numeric`]).
 pub fn meijerg_node_value(e: &Basic, prec: usize) -> Option<Complex> {
+    use super::meijerg_numeric::{integral_first, mellin_barnes_value};
     use crate::core::evalf::numeric_value;
-    let lists: Vec<Vec<Complex>> = meijerg_lists(e)
-        .iter()
-        .map(|l| {
-            l.iter()
-                .map(|v| numeric_value(v, prec))
-                .collect::<Option<Vec<Complex>>>()
-        })
-        .collect::<Option<_>>()?;
+    let numbers = |l: &Vec<Basic>| -> Option<Vec<Complex>> { l.iter().map(|v| numeric_value(v, prec)).collect() };
+    let [an, aother, bm, bother] = cancelled_g_parameters(meijerg_lists(e));
+    let (an, aother, bm, bother) = (numbers(&an)?, numbers(&aother)?, numbers(&bm)?, numbers(&bother)?);
     let sheet: Option<(Complex, i64)> = crate::functions::elementary::polar::polar_sheet(&e.args()[2], prec);
-    let z: Complex = match sheet {
-        Some((w, k)) if k != 0 => {
-            let wp: usize = prec + 20;
-            let (size, principal) = parts(&raise_to(&w, wp).ln());
-            let pi: Real = Real::pi(wp);
-            let theta: Real = principal + &pi * real_int(&Int::from(2 * k), wp);
-            let turns: f64 = (&theta / &pi).to_f64().value().abs();
-            let n: i64 = turns.ceil() as i64 + 1;
-            let count: Real = real_int(&Int::from(n), wp);
-            let root: Complex = complex(size / &count, theta / &count).exp();
-            return meijerg_power_value(
-                &lists[0],
-                &lists[1],
-                &lists[2],
-                &lists[3],
-                &raise_to(&root, prec),
-                n,
-                prec,
-            );
-        }
-        Some((w, _)) => w,
-        None => numeric_value(&e.args()[2], prec)?,
+    let (z, k): (Complex, i64) = match sheet {
+        Some(found) => found,
+        None => (numeric_value(&e.args()[2], prec)?, 0),
     };
-    meijerg_value(&lists[0], &lists[1], &lists[2], &lists[3], &z, prec)
+    let wp: usize = prec + 20;
+    let integral = |modulus: &Real, angle: &Real| -> Option<Complex> {
+        mellin_barnes_value([&an, &aother, &bm, &bother], modulus, angle, prec)
+    };
+    let mut place: Option<(Real, Real)> = None;
+    let mut tried: bool = false;
+    if !is_zero_value(&z) {
+        let (size, principal) = parts(&raise_to(&z, wp).ln());
+        let angle: Real = principal + Real::pi(wp) * real_int(&Int::from(2 * k), wp);
+        let modulus: Real = size.exp();
+        if integral_first(
+            an.len() + aother.len(),
+            bm.len() + bother.len(),
+            bm.len() + an.len(),
+            &modulus,
+            &angle,
+        ) {
+            tried = true;
+            if let Some(value) = integral(&modulus, &angle) {
+                return Some(value);
+            }
+        }
+        place = Some((modulus, angle));
+    }
+    let value: Option<Complex> = series_g_value([&an, &aother, &bm, &bother], &z, k, prec);
+    if tried || value.is_some() {
+        return value;
+    }
+    let (modulus, angle): (Real, Real) = place?;
+    integral(&modulus, &angle)
+}
+
+/// The value at `w*exp_polar(2*pi*I*k)` by the series (Slater's theorem), `None`
+/// where they fail (`MeijerG._mpmath_value`).
+fn series_g_value(lists: [&[Complex]; 4], w: &Complex, k: i64, prec: usize) -> Option<Complex> {
+    let [an, aother, bm, bother] = lists;
+    if k == 0 {
+        return meijerg_value(an, aother, bm, bother, w, prec);
+    }
+    let wp: usize = prec + 20;
+    let (size, principal) = parts(&raise_to(w, wp).ln());
+    let pi: Real = Real::pi(wp);
+    let theta: Real = principal + &pi * real_int(&Int::from(2 * k), wp);
+    let turns: f64 = (&theta / &pi).to_f64().value().abs();
+    let n: i64 = turns.ceil() as i64 + 1;
+    let count: Real = real_int(&Int::from(n), wp);
+    let root: Complex = complex(size / &count, theta / &count).exp();
+    meijerg_power_value(an, aother, bm, bother, &raise_to(&root, prec), n, prec)
+}
+
+/// The parameter lists without the pairs which cancel in the integrand of the
+/// Mellin-Barnes integral: an `a` of `aother` equal to a `b` of `bm` (`gamma(b -
+/// s)/gamma(a - s) = 1`), an `a` of `an` equal to a `b` of `bother` (`gamma(1 - a +
+/// s)/gamma(1 - b + s) = 1`); the function of the lists left is the same (the
+/// reductions of the order: Y. L. Luke, The Special Functions and Their
+/// Approximations, vol. 1, 5.4; Prudnikov, Brychkov, Marichev, Integrals and
+/// Series, vol. 3, 8.2.2) (`_cancelled_g_parameters`).
+///
+/// The bug: `meijerg` perturbs the parameters which differ by integers, and the
+/// perturbation breaks such a pair: `mpmath.meijerg([[], [1]], [[1/2, 1, -1/2,
+/// 0], [1]], 1.7**4/256)` is -2.599, the function -2.0547.
+fn cancelled_g_parameters(lists: [&[Basic]; 4]) -> [Vec<Basic>; 4] {
+    let [mut an, mut aother, mut bm, mut bother] = lists.map(<[Basic]>::to_vec);
+    let cancel = |upper: &mut Vec<Basic>, lower: &mut Vec<Basic>| {
+        upper.retain(|a| match lower.iter().position(|b| b == a) {
+            Some(i) => {
+                lower.remove(i);
+                false
+            }
+            None => true,
+        });
+    };
+    cancel(&mut aother, &mut bm);
+    cancel(&mut an, &mut bother);
+    [an, aother, bm, bother]
 }
 
 // ---------------------------------------------------------------------

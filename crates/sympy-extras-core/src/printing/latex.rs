@@ -689,6 +689,36 @@ fn rule(p: &LatexPrinter, e: &Basic, ctx: &Ctx) -> R {
                 p.inside(&e.args()[2], ctx)?
             )))
         }
+        // the Fox H-function written as the Meijer G-function, with the pairs (a, A) in place of the parameters
+        // (not in SymPy)
+        Head::FoxH => {
+            let lists: [Vec<(Basic, Basic)>; 4] = crate::functions::special::foxh::foxh_lists(e);
+            let [an, aother, bm, bother] = &lists;
+            let vector = |pairs: &[(Basic, Basic)]| -> PolyResult<String> {
+                let items: Vec<String> = pairs
+                    .iter()
+                    .map(|(a, scale)| {
+                        Ok(format!(
+                            r"\left({}\right)",
+                            p.join(&[a.clone(), scale.clone()], ctx, None)?
+                        ))
+                    })
+                    .collect::<PolyResult<_>>()?;
+                Ok(items.join(&format!("{} ", p.comma)))
+            };
+            Ok(delimited(format!(
+                r"{{H_{{{}, {}}}^{{{}, {}}}\left(\begin{{matrix}} {} & {} \\{} & {} \end{{matrix}} \middle| {{{}}} \right)}}",
+                an.len() + aother.len(),
+                bm.len() + bother.len(),
+                bm.len(),
+                an.len(),
+                vector(an)?,
+                vector(aother)?,
+                vector(bm)?,
+                vector(bother)?,
+                p.inside(&e.args()[2], ctx)?
+            )))
+        }
         Head::Hyper => {
             use crate::functions::special::hyper::{hyper_ap, hyper_bq};
             let (ap, bq) = (hyper_ap(e), hyper_bq(e));
@@ -1100,6 +1130,31 @@ fn bessel_head(f: Function) -> Option<(&'static str, bool)> {
     })
 }
 
+/// The Struve, Anger, Weber, Kelvin, Lommel, Whittaker and parabolic cylinder
+/// functions in DLMF's notation (not SymPy's, which has none of them): the
+/// letter and the number of parameters written as subscripts (`_ONE_INDEX`,
+/// `_TWO_INDICES`; `pcfv` with all of them in the brackets).
+fn indexed_head(f: Function) -> Option<(&'static str, usize)> {
+    use Function as F;
+    Some(match f {
+        F::StruveH => (r"\mathbf{H}", 1),
+        F::StruveL => (r"\mathbf{L}", 1),
+        F::AngerJ => (r"\mathbf{J}", 1),
+        F::WeberE => (r"\mathbf{E}", 1),
+        F::KelvinBer => (r"\operatorname{ber}", 1),
+        F::KelvinBei => (r"\operatorname{bei}", 1),
+        F::KelvinKer => (r"\operatorname{ker}", 1),
+        F::KelvinKei => (r"\operatorname{kei}", 1),
+        F::ParabolicCylinderD => ("D", 1),
+        F::LommelS1 => ("s", 2),
+        F::LommelS2 => ("S", 2),
+        F::WhittakerM => ("M", 2),
+        F::WhittakerW => ("W", 2),
+        F::ParabolicCylinderV => ("V", 0),
+        _ => return None,
+    })
+}
+
 /// The letter of an orthogonal polynomial and the number of its
 /// parameters in the superscript (`_POLYNOMIALS`).
 fn polynomial_head(f: Function) -> Option<(&'static str, usize)> {
@@ -1191,6 +1246,19 @@ fn function_rule(p: &LatexPrinter, f: Function, e: &Basic, ctx: &Ctx) -> R {
             ctx,
             marked,
         ));
+    }
+    if let Some((head, count)) = indexed_head(f) {
+        let indices: Vec<String> = args[..count]
+            .iter()
+            .map(|a| subscript_of(p, a, ctx))
+            .collect::<PolyResult<_>>()?;
+        let below: String = if count == 0 {
+            String::new()
+        } else {
+            format!("_{{{}}}", indices.join(","))
+        };
+        let tail: String = format!("{}{}", below, p.round(&args[count..], ctx)?);
+        return Ok(p.attach(head, &tail, ctx, false));
     }
     if let Some((letter, parameters)) = polynomial_head(f) {
         let mut tex: String = format!("{}_{{{}}}", letter, subscript_of(p, &args[0], ctx)?);
