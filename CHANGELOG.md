@@ -8,6 +8,28 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Meijer G, task MB
+
+- New functions (mpmath's names, no SymPy counterpart): the Struve
+  functions `struveh`, `struvel`, Anger's `angerj` and Weber's `webere`,
+  Lommel's `lommels1`, `lommels2`, Kelvin's `ber`, `bei`, `ker`, `kei`,
+  Whittaker's `whitm`, `whitw` and the parabolic cylinder functions
+  `pcfd`, `pcfu` (a `pcfd`), `pcfv`; nodes `StruveH`, ..., `WhittakerW`,
+  `ParabolicCylinderD`, `ParabolicCylinderV`. Each with its special values,
+  mpmath values, derivatives, series at 0, conjugate, LaTeX and parsing,
+  and `rewrite(hyper)`, `rewrite(meijerg)` that hold on the whole cut plane
+  with `Piecewise` cases at the isolated parameters where a form is
+  undefined; checked against mpmath's own functions.
+- `hyperexpand` recognises `hyper([1], [3/2, b], z)` and its contiguous
+  functions as a modified Struve function (DLMF 11.2.2): of the 96 `1F2`
+  with `a` in 1, 2, 3, `b1` in 1/2, 3/2, 5/2, -1/2 and `b2` in 1/3, 1/2,
+  4/3, 3/2, 7/4, 2, 5/2, 3, the 72 which stayed unexpanded are expanded
+  (all 96 checked numerically at three points), e.g.
+  `hyper([1], [3/2, 5/2], -x**2/4)` is `3*pi*struveh(1, x)/(2*x**2)`.
+- The Struve functions of a half-integer order evaluate (Bessel functions
+  for the negative ones, elementary functions for the positive ones), and
+  `expand_func(pcfd(-1, z))` is `sqrt(pi/2)*exp(z**2/4)*erfc(z/sqrt(2))`.
+
 ### Fixed (open bugs, group F)
 
 - `integrate(sin(x)**n*cos(x)**m, x)` with symbolic integers `n`, `m`

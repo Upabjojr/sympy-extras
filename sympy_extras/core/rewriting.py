@@ -113,8 +113,9 @@ def _rules() -> dict[tuple[type, str], Rule]:
         from sympy_extras.functions._rewrites_misc import rules as misc_rules
         from sympy_extras.functions.special._rewrites_bessel import rules as bessel_rules
         from sympy_extras.functions.special._rewrites_polynomials import rules as polynomial_rules
+        from sympy_extras.functions.special._rewrites_mb import rules as struve_kelvin_whittaker_rules
         for table in (rules(), combinatorial_rules(), special_rules(), bessel_rules(), polynomial_rules(),
-                      misc_rules()):
+                      misc_rules(), struve_kelvin_whittaker_rules()):
             for (cls, t), rule in table.items():
                 _RULES[(cls, _name_key(t))] = rule
     return _RULES
