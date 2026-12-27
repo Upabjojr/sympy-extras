@@ -53,6 +53,9 @@ function (see AGENTS.md).
 | [Infinitely many integer solutions](#infinitely-many-integer-solutions) | families in `k, p, q` | none |
 | [Signs and order in `diophantine`](#signs-and-order-in-diophantine) | only the sign changes the equation allows; sets of tuples; the zeros of even powers | none |
 | [Free values of a nonlinear recurrence](#free-values-of-a-nonlinear-recurrence) | constants `C0, C1, ...`, no logarithm taken | give `init` |
+| [Interlaced solutions of a recurrence](#interlaced-solutions-of-a-recurrence) | indicators of the classes modulo `m` times rising factorials, exact at the integers | none |
+| [Complex hypergeometric solutions of a rational recurrence](#complex-hypergeometric-solutions-of-a-rational-recurrence) | over `QQ(sqrt(D))`, `RisingFactorial(I, n)` | none |
+| [Particular solutions for a d'Alembertian right-hand side](#particular-solutions-for-a-dalembertian-right-hand-side) | nested sums, the innermost closed without parameters | none |
 | [The gcd with 0](#the-gcd-over-the-rationals) | not made monic | `Poly.gcd` |
 | [The domain of a `Poly` with irrational coefficients](#the-domain-of-a-poly-with-irrational-coefficients) | SymPy's: `ZZ[pi]`, `EX` for algebraic numbers | `domain='EX'`; `extension=True` in `gcd`, `factor`, `cancel` |
 | [`expand` and `Piecewise`](#expand-and-piecewise) | branches left alone | none |
@@ -266,6 +269,56 @@ The recurrences of `rsolve_linear` hold for `n >= 0` as they are written.
 `y(n + 1) = 1` says nothing about `y(0)`, which is free: with `y(0) = 5` the
 solution is 5 at `n = 0` and 1 afterwards. The equation is not shifted to
 `y(n) = 1`, which would contradict the initial value.
+
+### Interlaced solutions of a recurrence
+
+`rsolve_liouvillian` and `rsolve_linear` write a solution made of `m`
+interlaced hypergeometric sequences (Hendriks and Singer's Liouvillian
+solutions: `y(n + 2) = (n + 1)*y(n)`, the double factorials) as a sum over
+the classes `j` modulo `m` of the indicator of the class (`((-1)**n +
+1)/2`, `((-1)**(n - 1) + 1)/2`, `(2*cos(2*pi*n/3) + 1)/3`) times a product
+of rising factorials of length `(n - n_j)/m`, `n_j` the first index of the
+class from which the solution holds. Its values at the integers are exact:
+the textbook form `omega**(l*n)*2**(n/2)*gamma(n/2 + 1/2)` has values which
+are quotients of `gamma(1/2)`, `gamma(1/3)`, ... that are left uncancelled.
+The expression is meant for integer `n` only. The basis is in reduced
+echelon form in the values at the first index of each class, so that the
+solutions mostly live on one class each. With a parameter, powers such as
+`(2*a)**(n/2)` are principal powers: at an integer `n` of the class they are
+integer powers.
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.solvers.recurr import rsolve_liouvillian
+>>> n = Symbol('n')
+>>> rsolve_liouvillian([-(n + 1), 0, 1], n)
+[2**(n/2)*((-1)**n/2 + 1/2)*RisingFactorial(1/2, n/2), 2**(n/2 - 1/2)*((-1)**(n - 1)/2 + 1/2)*factorial(n/2 - 1/2)]
+
+```
+
+### Complex hypergeometric solutions of a rational recurrence
+
+The hypergeometric solutions of a recurrence with rational coefficients
+are searched over `QQ`, and again over `QQ(sqrt(D))` when they are fewer
+than the order and the first or the last coefficient has irreducible
+quadratic factors of discriminant `D` (one field: the factors with
+different discriminants are not combined). The solutions may then have
+complex or irrational coefficients although the sequence is rational:
+`y(n + 2) - (2*n + 1)*y(n + 1) + (n**2 + 1)*y(n) = 0` has the basis
+`RisingFactorial(I, n)`, `RisingFactorial(-I, n)`, and its solution with
+rational first values is a combination of them with complex constants.
+
+### Particular solutions for a d'Alembertian right-hand side
+
+For a right-hand side made of harmonic numbers or indefinite sums of
+hypergeometric terms, `rsolve_linear` returns the particular solution as
+the nested sums of the d'Alembertian solution of the composed operator.
+Without parameters, the innermost sums are put in closed form one at a
+time when the summation finds one (`Sum(harmonic(k), (k, 0, n - 1))` for
+`y(n + 1) - y(n) = harmonic(n)` with `y(0) = 0`, not the closed form
+`n*harmonic(n) - n`, which the summation does not find); with parameters
+the nested sums stay, as a closed form may be wrong at isolated values of
+the parameters.
 
 ### Free values of a nonlinear recurrence
 

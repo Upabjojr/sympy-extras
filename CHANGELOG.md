@@ -41,6 +41,30 @@ remove public functions. Breaking changes are listed here when they happen.
   linear recurrences with constant coefficients (Faddeev–LeVerrier, then a
   scalar recurrence per component). Conventions in `docs/conventions.md`.
 
+### Diophantine and recurrences, task RA
+
+- `solvers/recurr.py`: the hypergeometric solutions by van Hoeij's classes
+  of singularities modulo the integers instead of Petkovšek's pairs of
+  divisors (an operator of order 4 with ten linear factors in its first and
+  last coefficients: 62 s to about 1 s), the rational solutions over
+  Abramov's universal denominator; over `QQ`, a second search over
+  `QQ(sqrt(D))` for the quadratic factors of the first and the last
+  coefficients (`y(n + 2) - (2*n + 1)*y(n + 1) + (n**2 + 1)*y(n) = 0`:
+  `RisingFactorial(I, n)`, `RisingFactorial(-I, n)`; before, nothing).
+- `rsolve_liouvillian`: the interlacings of hypergeometric terms of
+  Hendriks and Singer, through the left multiple of the operator in
+  `N**m`; `rsolve_linear` uses them (`y(n + 2) = (n + 1)*y(n)`, the double
+  factorials, and the recurrences gauge equivalent to it, before `None`).
+  Conventions in `docs/conventions.md`.
+- `rsolve_linear` solves recurrences whose coefficients have algebraic
+  numbers with parameters, or several algebraic numbers (`y(n + 2) -
+  (sqrt(2) + sqrt(3))*y(n + 1) + sqrt(6)*y(n) = 0`, `y(n + 1) = sqrt(2)*a*y(n)`;
+  before `NotImplementedError`), the numbers written as new parameters.
+- `rsolve_linear` solves the right-hand sides made of harmonic numbers and
+  indefinite sums of hypergeometric terms, nested (before `None`), through
+  their annihilators; without parameters the innermost sums of the
+  solutions are put in closed form.
+
 ### Fixed (open bugs, group F)
 
 - `integrate(sin(x)**n*cos(x)**m, x)` with symbolic integers `n`, `m`
