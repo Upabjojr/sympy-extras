@@ -143,9 +143,10 @@ fn divisors(n: &Int) -> Vec<Int> {
     result
 }
 
-/// SymPy's `dom.is_Numerical`: `ZZ` or `QQ`.
+/// SymPy's `dom.is_Numerical`: `ZZ` or `QQ` (a polynomial domain is
+/// `Composite`, `EX` is not numerical).
 fn numerical(f: &Poly) -> bool {
-    f.domain.params.is_empty()
+    f.domain.is_numerical()
 }
 
 /// `_unevaluated_Add`: the sums flattened, the numbers summed first, the
@@ -416,7 +417,7 @@ pub fn roots_cyclotomic(f: &Poly) -> PolyResult<Vec<Basic>> {
 }
 
 fn is_cyclotomic(f: &Poly) -> PolyResult<bool> {
-    if !f.domain.params.is_empty() || f.gens.len() != 1 {
+    if !numerical(f) || f.gens.len() != 1 {
         return Ok(false);
     }
     let mut ints: Vec<Int> = Vec::new();
@@ -555,6 +556,10 @@ fn integer_nthroot(y: &Int, n: u32) -> (Int, bool) {
 /// (`preprocess_roots`).
 pub fn preprocess_roots(f: &Poly) -> PolyResult<(Basic, Poly)> {
     let mut coeff: Basic = Basic::one();
+    if f.is_ex() {
+        // (no content nor integer basis over EX: the polynomial itself)
+        return Ok((coeff, f.clone()));
+    }
     let x: Basic = f.gens[0].clone();
     let expr: Basic = cleared_primitive(f)?;
     let mut poly: Poly = Poly::new(&expr, std::slice::from_ref(&x))?;
@@ -606,7 +611,7 @@ pub fn preprocess_roots(f: &Poly) -> PolyResult<(Basic, Poly)> {
         }
         poly = Poly::new(&injected.as_expr()?, std::slice::from_ref(&x))?;
     }
-    if poly.domain.params.is_empty() && poly.gens.len() == 1 && poly.domain.integral {
+    if numerical(&poly) && poly.gens.len() == 1 && poly.domain.integral {
         if let Some(basis) = integer_basis(&poly)? {
             let n: i64 = poly.degree(0)?;
             let mut terms: Vec<Basic> = Vec::new();
@@ -627,13 +632,14 @@ pub fn preprocess_roots(f: &Poly) -> PolyResult<(Basic, Poly)> {
 /// `f` with the denominators cleared and the content divided out
 /// (`_cleared_primitive`).
 fn cleared_primitive(f: &Poly) -> PolyResult<Basic> {
+    let element = f.rep()?;
     let mut d: Int = Int::ONE;
-    for c in f.rep.terms.values() {
+    for c in element.terms.values() {
         let den: Int = denom(c);
         d = &d * &den / gcd(&d, &den);
     }
     let scale: Rat = rat_from_int(&d);
-    let scaled: Vec<(Vec<u32>, Rat)> = f.rep.terms.iter().map(|(m, c)| (m.clone(), c * &scale)).collect();
+    let scaled: Vec<(Vec<u32>, Rat)> = element.terms.iter().map(|(m, c)| (m.clone(), c * &scale)).collect();
     let mut g: Int = Int::ZERO;
     for (_, c) in &scaled {
         g = gcd(&g, &numer(c));
@@ -642,8 +648,7 @@ fn cleared_primitive(f: &Poly) -> PolyResult<Basic> {
         g = Int::ONE;
     }
     let divisor: Rat = rat_from_int(&g);
-    let rep = f
-        .rep
+    let rep = element
         .ring
         .from_dict(scaled.into_iter().map(|(m, c)| (m, c / &divisor)).collect());
     // (without the common denominator in the parameters: with it a*x**4 + x**2 + 1 kept 1/a in its monic form, no
@@ -663,14 +668,15 @@ fn cleared_primitive(f: &Poly) -> PolyResult<Basic> {
 fn parameter_content(p: &Poly) -> PolyResult<Basic> {
     use super::domains::sparsepolynomialring::IteratedPolynomialRing;
     let n: usize = p.gens.len();
-    let names: Vec<String> = p.rep.ring.names.clone();
+    let rep = p.rep()?;
+    let names: Vec<String> = rep.ring.names.clone();
     let ring = IteratedPolynomialRing::new(
         SparsePolynomialRing::sympy(ZZ, names[n..].to_vec()),
         names[..n].to_vec(),
     );
     let element = ring
         .ring()
-        .from_dict(p.rep.terms.iter().map(|(m, c)| (m.clone(), numer(c))).collect());
+        .from_dict(rep.terms.iter().map(|(m, c)| (m.clone(), numer(c))).collect());
     let content = ring.ground_content(&element);
     let terms: BTreeMap<Vec<u32>, Rat> = content
         .terms
@@ -681,9 +687,9 @@ fn parameter_content(p: &Poly) -> PolyResult<Basic> {
 }
 
 /// `[g1, ..., gn]` with `f = g1(g2(...gn))` over `QQ` (`dup_decompose`; a
-/// polynomial domain is not decomposed).
+/// polynomial domain and `EX` are not decomposed).
 fn decompose(f: &Poly) -> PolyResult<Vec<Poly>> {
-    if !f.domain.params.is_empty() {
+    if !numerical(f) {
         return Ok(vec![f.clone()]);
     }
     let x: Basic = f.gens[0].clone();
@@ -1225,6 +1231,14 @@ pub fn roots_quartic(f: &Poly) -> PolyResult<Vec<Basic>> {
 
 /// The roots of `f` in its generators `gens` with their multiplicities
 /// (`roots`; `multiple` lists each root as many times, see [`roots_list`]).
+///
+/// Coefficients over `EX` (`sqrt(2)`, `CRootOf`) or over a domain with
+/// generators such as `pi` or `exp(3)` (`ZZ[pi]`, `ZZ[E]`) are solved over
+/// the number field of the algebraic ones and by the formulas over `EX`
+/// first, whose roots are simplified, and over the composite domain when
+/// those do not find all of them; SymPy factors the roots over `ZZ[E]`
+/// (docs/conventions.md): the root of `2*x + 1 - exp(3)` is `-1/2 +
+/// exp(3)/2`.
 pub fn roots(f: &Basic, gens: &[Basic], cubics: bool, quartics: bool, filter: RootFilter) -> PolyResult<RootsResult> {
     roots_with(f, gens, cubics, quartics, filter, None)
 }
@@ -1250,13 +1264,40 @@ pub fn roots_with(
         }
         Err(e) => return Err(e),
     };
+    if let Some(found) = formulas_first(&p, f, gens)? {
+        return filtered(found, filter, predicate, &HashSet::new());
+    }
     if !p.gens[0].is_symbol() {
         return Err(polys_error(
             PolysErrorKind::PolynomialError,
             "generator must be a Symbol".to_string(),
         ));
     }
-    roots_impl(&p, cubics, quartics, filter, predicate, false)
+    roots_over_domain(&p, cubics, quartics, filter, predicate, false)
+}
+
+/// The roots of `f`, the polynomial of `e` in `gens`, by [`algebraic_roots`]
+/// when its domain is `EX` or has generators which are no symbols; `None`
+/// for the other domains and, over a composite domain, when some roots are
+/// missing; `CoercionFailed` when some are over `EX` (the head of `_roots`).
+fn formulas_first(f: &Poly, e: &Basic, gens: &[Basic]) -> PolyResult<Option<RootsResult>> {
+    if f.is_ex() {
+        // algebraic coefficients (sqrt(2), CRootOf): their number field
+        return match algebraic_roots(e, gens)? {
+            Some(found) => Ok(Some(found)),
+            None => Err(polys_error(
+                PolysErrorKind::CoercionFailed,
+                format!("the coefficients of {} are in EX", f.to_str()?),
+            )),
+        };
+    }
+    if f.domain.params.iter().any(|p| !p.is_symbol()) {
+        // coefficients with pi, E, sin(1) (ZZ[pi], ...): the formulas over EX first, as before those domains were
+        // ported (their roots are simplified, not factored: -1/2 + exp(3)/2, not (-1 + E)*(1 + E + exp(2))/2); the
+        // composite domain when they do not find them all (a cubic)
+        return algebraic_roots(e, gens);
+    }
+    Ok(None)
 }
 
 /// A case of [`roots_cases`]: the roots, with their multiplicities, for the
@@ -1601,7 +1642,25 @@ pub fn roots_list(
     Ok(listed(&roots(f, gens, cubics, quartics, filter)?))
 }
 
+/// The roots of a polynomial (`_roots` of a `Poly` without generators).
 fn roots_impl(
+    f: &Poly,
+    cubics: bool,
+    quartics: bool,
+    filter: RootFilter,
+    predicate: RootPredicate,
+    from_list: bool,
+) -> PolyResult<RootsResult> {
+    if !f.domain.is_numerical() {
+        if let Some(found) = formulas_first(f, &f.as_expr()?, &[])? {
+            return filtered(found, filter, predicate, &HashSet::new());
+        }
+    }
+    roots_over_domain(f, cubics, quartics, filter, predicate, from_list)
+}
+
+/// `_roots` after the domains solved by [`formulas_first`].
+fn roots_over_domain(
     f: &Poly,
     cubics: bool,
     quartics: bool,
@@ -2337,8 +2396,9 @@ fn try_decompose(f: &Poly, cubics: bool, quartics: bool) -> PolyResult<Vec<Basic
         for r in previous {
             let shifted: Basic = add(&[g.as_expr()?, neg(&r)?])?;
             match Poly::new(&shifted, std::slice::from_ref(&f.gens[0])) {
-                Ok(h) => found.extend(try_heuristics(&h, cubics, quartics)?),
-                Err(PolyError::Polys(PolysErrorKind::CoercionFailed, _)) => {
+                Ok(h) if !h.is_ex() => found.extend(try_heuristics(&h, cubics, quartics)?),
+                // (over EX: an algebraic root r, its number field below)
+                Ok(_) | Err(PolyError::Polys(PolysErrorKind::CoercionFailed, _)) => {
                     // a root of a cubic with I (Cardano's complex roots) or a cosine (the casus irreducibilis)
                     // under a binomial: its n-th roots directly (the roots of a quadratic keep the path
                     // below, which denests sqrt(1/2 + sqrt(3)*I/2) for x**4 - x**2 + 1)
@@ -2388,7 +2448,7 @@ fn try_decompose(f: &Poly, cubics: bool, quartics: bool) -> PolyResult<Vec<Basic
 fn trigonometric_cubic(f: &Poly) -> PolyResult<Option<Vec<Basic>>> {
     use crate::functions::elementary::inverse::acos;
     use crate::functions::elementary::trigonometric::cos;
-    if f.degree(0)? != 3 || !f.domain.params.is_empty() {
+    if f.degree(0)? != 3 || !numerical(f) {
         return Ok(None);
     }
     let listed: Vec<Basic> = f.all_coeffs()?;

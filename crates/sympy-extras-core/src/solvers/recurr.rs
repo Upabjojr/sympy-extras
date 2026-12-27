@@ -860,7 +860,7 @@ fn native_factors(field: &Field, f: &[Elem]) -> PolyResult<Vec<(Dense, usize)>> 
         Err(PolyError::Polys(_, message)) => return Err(not_implemented(message)),
         Err(e) => return Err(e),
     };
-    if crate::concrete::products::is_ex(&polynomial) {
+    if polynomial.is_ex() {
         // (no irreducible factors over EX)
         return Err(not_implemented("no factorisation over EX".to_string()));
     }

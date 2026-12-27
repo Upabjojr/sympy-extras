@@ -252,7 +252,7 @@ fn needs_formulas(q: &Poly, x: &Basic) -> PolyResult<bool> {
 /// `Poly(e, x, domain='QQ')`, `None` when it is not one.
 fn over_rationals(e: &Basic, x: &Basic) -> PolyResult<Option<Poly>> {
     let found: Option<Poly> = soft(Poly::new(e, std::slice::from_ref(x)))?;
-    Ok(found.filter(|p| p.domain.params.is_empty() && !p.domain.fraction))
+    Ok(found.filter(|p| p.domain.is_numerical()))
 }
 
 /// [`split_over_constants`] for rational coefficients: the partial

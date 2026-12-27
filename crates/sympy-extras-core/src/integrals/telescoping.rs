@@ -449,9 +449,9 @@ impl Domain for FunctionField {
             let (_, poly_factors) = poly.factor_list()?;
             poly_factors
                 .into_iter()
-                .map(|(g, k)| {
+                .map(|(g, k)| -> PolyResult<(BTreeMap<Vec<u32>, GaussianRational>, usize)> {
                     let gaussian: BTreeMap<Vec<u32>, GaussianRational> = g
-                        .rep
+                        .rep()?
                         .terms
                         .iter()
                         .map(|(m, c)| {
@@ -464,9 +464,9 @@ impl Domain for FunctionField {
                             )
                         })
                         .collect();
-                    (gaussian, k)
+                    Ok((gaussian, k))
                 })
-                .collect()
+                .collect::<PolyResult<_>>()?
         };
         let mut result: Vec<(Vec<Element>, usize)> = Vec::new();
         let mut product: Element = self.one();

@@ -327,7 +327,7 @@ fn factors_of(u: &Basic, gens: &[Basic]) -> PolyResult<Option<Vec<Basic>>> {
     let Some(poly) = soft(Poly::new(u, gens))? else {
         return Ok(None);
     };
-    if !poly.domain.params.is_empty() {
+    if !poly.domain.is_numerical() {
         return Ok(None);
     }
     let Some((_, found)) = soft(poly.factor_list())? else {
@@ -536,7 +536,7 @@ fn signed_relations(statements: &[Basic], gens: &[Basic], factors: &[Basic]) -> 
             let Some(poly) = soft(Poly::new(&difference, gens))? else {
                 return Ok(None);
             };
-            if !poly.domain.params.is_empty() {
+            if !poly.domain.is_numerical() {
                 return Ok(None);
             }
             let Some((constant, parts)) = soft(poly.factor_list())? else {

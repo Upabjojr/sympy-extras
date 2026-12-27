@@ -224,8 +224,20 @@ pub fn pole_placement(a: &ExprMatrix, b: &ExprMatrix, target: &Target) -> PolyRe
 }
 
 /// The controllable canonical realisation of a proper scalar transfer
-/// function (`realization`).
+/// function (`realization`). A `g` with a zero denominator (it evaluates to
+/// `zoo`, also for a floating-point zero `0.0`) or another infinite value
+/// raises `ValueError`.
 pub fn realization(g: &Basic, s: &Basic) -> PolyResult<(ExprMatrix, ExprMatrix, ExprMatrix, ExprMatrix)> {
+    if [Basic::zoo(), Basic::nan(), Basic::oo(), Basic::negative_oo()]
+        .iter()
+        .any(|bad| g.has(bad))
+    {
+        // a zero denominator, also a floating-point one (sympy/sympy#31826)
+        return Err(value_error(format!(
+            "{} is not a transfer function: it has a zero denominator or an infinite value",
+            g
+        )));
+    }
     let given: ExprMatrix = ExprMatrix::new(1, 1, vec![g.clone()])?;
     if let Some(digits) = float_precision(&[&given]) {
         let (a0, b0, c0, d0) = realization(exact_matrix(&given).at(0, 0), s)?;

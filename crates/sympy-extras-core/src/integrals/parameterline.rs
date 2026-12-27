@@ -401,7 +401,7 @@ pub fn pole_pair_polynomials(f: &Basic, x: &Basic, gens: &[Basic]) -> PolyResult
 
 /// Whether the polynomial has rational coefficients (`domain='QQ'`).
 fn rational_domain(poly: &Poly) -> bool {
-    poly.domain.params.is_empty() && !poly.domain.fraction
+    poly.domain.is_numerical()
 }
 
 /// `e` as a polynomial in `p` with rational coefficients, when it is one

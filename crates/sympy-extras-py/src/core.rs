@@ -2291,7 +2291,7 @@ fn poly_report<'py>(
 /// `polytools_call(name, args, gens)`. Floats pass only where the port
 /// takes them as the Python does: `invert` (`_invert_numbers`), `cancel`
 /// (`_cancel_gens_ex` with generators; `RR`, `CC` without) and `factor`
-/// (`_real_factor_list`).
+/// (`_real_factor_list`), `apart` (the rational numbers they store).
 #[pyfunction]
 fn polytools_call<'py>(
     py: Python<'py>,
@@ -2299,7 +2299,7 @@ fn polytools_call<'py>(
     args: Vec<Bound<'py, PyAny>>,
     gens: Vec<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    if name == "invert" || name == "cancel" || name == "factor" {
+    if matches!(name, "invert" | "cancel" | "factor" | "apart" | "apart_ext") {
         return with_floats(|| polytools_call_inner(py, name, args, gens));
     }
     polytools_call_inner(py, name, args, gens)
@@ -5549,6 +5549,20 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         _ => flag(nf::is_similar(&m(&a[1])?, &m(&a[2])?).map_err(e)?),
                     }
                 }
+                "norm" => {
+                    // norm, M, the order: an expression, the empty Tuple (the
+                    // default) or Tuple(a symbol) for a name
+                    use sympy_extras_core::matrices::norms::NormOrder;
+                    let order: NormOrder = match a[2].head() {
+                        Head::Tuple => match a[2].args().first() {
+                            None => NormOrder::Default,
+                            Some(name) => NormOrder::Name(name.to_string()),
+                        },
+                        _ => NormOrder::Order(a[2].clone()),
+                    };
+                    m(&a[1])?.norm(&order).map_err(e)?
+                }
+                "condition_number" => m(&a[1])?.condition_number().map_err(e)?,
                 "singular_values" => tuple(sympy_extras_core::matrices::svd::singular_values(&m(&a[1])?).map_err(e)?),
                 "svd" => {
                     let (u, s_, v) = sympy_extras_core::matrices::svd::svd(&m(&a[1])?).map_err(e)?;
@@ -7266,6 +7280,13 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         .collect())
                 }
             }
+        }
+        "cyclotomic_minimal_polynomial" => {
+            // e -> Tuple of the coefficients, the empty Tuple for None
+            let found =
+                sympy_extras_core::polys::numberfields::cyclotomic::cyclotomic_minimal_polynomial(&a[0]).map_err(e)?;
+            let coefficients: Vec<Basic> = found.unwrap_or_default().into_iter().map(Basic::integer).collect();
+            Basic::new(Head::Tuple, coefficients)
         }
         "poly_over" => {
             // expression, Tuple(gens), the name of a domain (a symbol) -> str(Poly(..., domain=...)) (a symbol)

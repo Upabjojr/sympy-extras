@@ -1,7 +1,23 @@
-//! Port of the helpers of `sympy_extras/polys/polytools.py` which need no
-//! expressions: `_factor_all` (the factorisation over `QQ` in all the
-//! variables of a ring) and `_resultant_first` (the resultant in the first
-//! variable). The class `Poly` and the rest of the module wait for the core.
+//! Port of `sympy_extras/polys/polytools.py`: SymPy's [`Poly`], polynomials
+//! in generators with coefficients in `ZZ`, `QQ`, `ZZ[a, b, ...]`, `QQ[a, b,
+//! ...]`, the fraction fields `ZZ(a, b, ...)`, `QQ(a, b, ...)` or `EX`, and
+//! the functions on expressions built on it.
+//!
+//! The domain is SymPy's `construct_domain` for coefficients which are
+//! polynomials in symbols or in transcendental numbers and functions
+//! (`ZZ[pi]`, `ZZ[sin(1)]`, `QQ[exp(y)]`), a fraction field when a
+//! denominator is not a number, and `EX` for algebraic numbers (`sqrt(2)`,
+//! `CRootOf`) or generators which share a symbol (`y` and `sin(y)`), whose
+//! coefficients are expressions with SymPy's zero test (a relation such as
+//! the minimal polynomial of a `CRootOf` is not used). Over `EX` the
+//! arithmetic, `div`, `exquo`, `gcd` (monic, SymPy's `dup_ff_prs_gcd`),
+//! `lcm`, `cancel`, `resultant`, `discriminant` and `sqf_list` (one
+//! generator) are SymPy's; `factor_list` gives the polynomial itself
+//! (SymPy's `DomainError`); the representation [`Poly::rep`] is over `QQ`
+//! only, [`Poly::ex_rep`] is over `EX`.
+//!
+//! Not ported, as in the Python (`CoercionFailed`): the domains `RR`, `ZZ_I`
+//! and algebraic extensions in `Poly`.
 
 #![allow(clippy::mutable_key_type)]
 
@@ -157,11 +173,19 @@ use crate::core::function::expand_default;
 use crate::core::mul::mul as core_mul;
 use crate::core::power::pow as core_pow;
 use crate::error::{polys_error, PolyError, PolysErrorKind};
+use crate::polys::densetools::dup_monic;
 use crate::polys::domains::domain::Domain;
+use crate::polys::domains::expressiondomain::{ExpressionDomain, EX};
 use crate::polys::domains::sparsepolynomialring::IteratedPolynomialRing;
+use crate::polys::euclidtools::dup_subresultants;
 use std::collections::BTreeMap;
 
 pub use super::numberfieldpolys::Extension;
+
+/// `PolynomialError` and its subclasses among the ported errors.
+fn is_polynomial_error(kind: PolysErrorKind) -> bool {
+    matches!(kind, PolysErrorKind::PolynomialError | PolysErrorKind::NotWellOriented)
+}
 
 fn polynomial_error(message: String) -> PolyError {
     polys_error(PolysErrorKind::PolynomialError, message)
@@ -402,14 +426,20 @@ fn decompose_without_gens(e: &Basic) -> PolyResult<(Decomposed, Vec<Basic>)> {
 }
 
 /// SymPy's domain of a `Poly`, restricted to `ZZ`, `QQ`, `ZZ[params]`,
-/// `QQ[params]` and the fraction fields `ZZ(params)`, `QQ(params)`
-/// (`_Domain`).
+/// `QQ[params]`, the fraction fields `ZZ(params)`, `QQ(params)` and `EX`
+/// (`_Domain`): integral or rational coefficients, polynomial (or
+/// rational, `fraction`) in the generators `params` of the domain (symbols,
+/// or transcendental numbers and functions as in `ZZ[pi]`, `ZZ[sin(1)]`,
+/// `ZZ[exp(x)]`); with `ex` the coefficients are any expressions (SymPy's
+/// `EX`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PolyDomain {
     pub integral: bool,
     pub params: Vec<Basic>,
     /// a fraction field (only with parameters)
     pub fraction: bool,
+    /// SymPy's `EX` (without parameters)
+    pub ex: bool,
 }
 
 impl PolyDomain {
@@ -419,10 +449,29 @@ impl PolyDomain {
             integral,
             params,
             fraction,
+            ex: false,
         }
     }
 
+    /// SymPy's `EX` (`_EX_DOMAIN`).
+    pub fn expressions() -> PolyDomain {
+        PolyDomain {
+            integral: false,
+            params: Vec::new(),
+            fraction: false,
+            ex: true,
+        }
+    }
+
+    /// Whether the domain is `ZZ` or `QQ`.
+    pub fn is_numerical(&self) -> bool {
+        self.params.is_empty() && !self.ex
+    }
+
     pub fn name(&self) -> String {
+        if self.ex {
+            return "EX".to_string();
+        }
         let ground: &str = if self.integral { "ZZ" } else { "QQ" };
         if self.params.is_empty() {
             return ground.to_string();
@@ -438,6 +487,9 @@ impl PolyDomain {
     /// The fraction field of a polynomial domain (`ZZ[y]` to `ZZ(y)`; `ZZ`
     /// to `QQ`), the domain itself for a field (`to_field`).
     pub fn to_field(&self) -> PolyDomain {
+        if self.ex {
+            return self.clone();
+        }
         if self.params.is_empty() {
             return PolyDomain::new(false, Vec::new(), false);
         }
@@ -449,13 +501,16 @@ fn option_error(message: String) -> PolyError {
     polys_error(PolysErrorKind::OptionError, message)
 }
 
-/// The domain named `ZZ`, `QQ`, `ZZ[a,b]`, `QQ[a]`, `ZZ(a,b)` or `QQ(a)`; the
-/// parameters are the symbols of `symbols` with those names (new symbols
-/// otherwise) (`_parse_domain`).
+/// The domain named `ZZ`, `QQ`, `ZZ[a,b]`, `QQ[a]`, `ZZ(a,b)`, `QQ(a)` or
+/// `EX`; the parameters are the symbols of `symbols` with those names (new
+/// symbols otherwise) (`_parse_domain`).
 fn parse_domain(name: &str, symbols: &[Basic]) -> PolyResult<PolyDomain> {
+    if name.trim() == "EX" {
+        return Ok(PolyDomain::expressions());
+    }
     let refusal = || {
         option_error(format!(
-            "the domain {} is not ported (ZZ, QQ, ZZ[...], QQ[...], ZZ(...), QQ(...))",
+            "the domain {} is not ported (ZZ, QQ, ZZ[...], QQ[...], ZZ(...), QQ(...), EX)",
             name
         ))
     };
@@ -507,13 +562,16 @@ fn parse_domain(name: &str, symbols: &[Basic]) -> PolyResult<PolyDomain> {
 
 // PORTED FROM SYMPY: sympy/polys/domains/domain.py:Domain.unify_composite (SymPy 1.14)
 fn unify_domains(a: &PolyDomain, b: &PolyDomain) -> PolyDomain {
+    if a.ex || b.ex {
+        return PolyDomain::expressions();
+    }
     let mut all: Vec<Basic> = a.params.clone();
     for p in &b.params {
         if !all.contains(p) {
             all.push(p.clone());
         }
     }
-    let params: Vec<Basic> = sort_gens(&all).into_iter().filter(|p| p.is_symbol()).collect();
+    let params: Vec<Basic> = sort_gens(&all);
     let mut integral: bool = a.integral && b.integral;
     let other_params: &Vec<Basic> = if b.fraction { &a.params } else { &b.params };
     if a.fraction != b.fraction && !other_params.is_empty() && !(!a.integral && !b.integral) {
@@ -527,8 +585,33 @@ type ParamTerms = BTreeMap<Monomial, Rat>;
 
 /// [`crate::polys::polyutils::dict_from_expr`] in the parameters, which may
 /// have the same name: `x + p - q` was the polynomial `x` in `x` for two
-/// dummies named `s` (`_terms_in`).
+/// dummies named `s`. Parameters which are not symbols (`pi`, `sin(1)`,
+/// `sqrt(x)`) are taken as the generators of [`decompose_with_gens`] (`x` is
+/// `sqrt(x)**2`); `ValueError` when `e` is no polynomial with rational
+/// coefficients in them (`_terms_in`).
 fn terms_in(e: &Basic, params: &[Basic]) -> PolyResult<Terms<Rat>> {
+    if params.iter().any(|p| !p.is_symbol()) {
+        let decomposed: Decomposed = match decompose_with_gens(e, params) {
+            Err(PolyError::Polys(kind, message)) if is_polynomial_error(kind) => return Err(value_error(message)),
+            other => other?,
+        };
+        let mut terms: Terms<Rat> = Terms::new();
+        for (m, cs) in decomposed {
+            let c: Basic = core_add(&cs)?;
+            let Some(value) = c.as_rational() else {
+                let shown: Vec<String> = params.iter().map(|p| p.to_string()).collect();
+                return Err(value_error(format!(
+                    "{} is not a polynomial in {}",
+                    e,
+                    shown.join(", ")
+                )));
+            };
+            if !value.is_zero() {
+                terms.insert(m, value.clone());
+            }
+        }
+        return Ok(terms);
+    }
     let names: Vec<String> = params.iter().map(symbol_name).collect();
     let distinct: std::collections::BTreeSet<&String> = names.iter().collect();
     if distinct.len() == names.len() {
@@ -556,10 +639,12 @@ fn coefficient_dicts(c: &Basic, params: &[Basic]) -> PolyResult<Option<(ParamTer
     let (n, d) = crate::core::expr::as_numer_denom(c)?;
     let numer = match terms_in(&expand_default(&n)?, params) {
         Ok(t) => t,
+        Err(error @ PolyError::TimeLimit(_)) => return Err(error),
         Err(_) => return Ok(None),
     };
     let denom = match terms_in(&expand_default(&d)?, params) {
         Ok(t) => t,
+        Err(error @ PolyError::TimeLimit(_)) => return Err(error),
         Err(_) => return Ok(None),
     };
     Ok(Some((numer.into_iter().collect(), denom.into_iter().collect())))
@@ -693,73 +778,110 @@ fn symbol_name(s: &Basic) -> String {
     }
 }
 
-/// SymPy's `construct_domain` for rational coefficients and polynomial
-/// rings (`_construct_domain`).
+/// The name of SymPy's domain for a number which no ported domain takes:
+/// `RR` for a float, `ZZ_I` for a Gaussian number (`None` for the others)
+/// (`_not_ported`).
+fn unported_domain(c: &Basic) -> Option<&'static str> {
+    if matches!(c.head(), Head::Float { .. }) {
+        return Some("RR");
+    }
+    if c.has(&Basic::imaginary_unit()) {
+        return Some("ZZ_I");
+    }
+    None
+}
+
+// PORTED FROM SYMPY: sympy/polys/constructor.py:construct_domain, _construct_simple (without extension),
+// _construct_composite, _construct_expression (SymPy 1.14)
+/// SymPy's `construct_domain` without the option `extension`: `ZZ`/`QQ` for
+/// rational numbers; otherwise the generators of the numerators and
+/// denominators (SymPy's `parallel_dict_from_basic`) make a polynomial ring
+/// or a fraction field over `ZZ`/`QQ`, unless one of them is an algebraic
+/// number (`sqrt(2)`, `CRootOf`) or two of them share a symbol (`x` and
+/// `sin(x)`): then `EX`. Floats (`RR`) and `I` (`ZZ_I`) are not ported
+/// (`CoercionFailed`) (`_construct_domain`).
 fn construct_domain(coefficients: &[Basic]) -> PolyResult<PolyDomain> {
-    let mut symbols: Vec<Basic> = Vec::new();
+    use crate::core::assumptions::{is_number, Predicate};
+    if coefficients.iter().all(|c| c.is_rational_class()) {
+        return Ok(PolyDomain::new(
+            coefficients.iter().all(|c| c.is_integer_value()),
+            Vec::new(),
+            false,
+        ));
+    }
     for c in coefficients {
-        if c.has(&Basic::imaginary_unit()) {
-            return Err(polys_error(
-                PolysErrorKind::CoercionFailed,
-                format!("the domain ZZ_I of {} is not ported yet", c),
-            ));
-        }
-        for s in c.free_symbols() {
-            if !symbols.contains(&s) {
-                symbols.push(s);
+        if is_number(c) {
+            if let Some(unported) = unported_domain(c) {
+                return Err(coercion_failed(format!(
+                    "the domain {} of {} is not ported yet",
+                    unported, c
+                )));
             }
         }
     }
-    let params: Vec<Basic> = sort_gens(&symbols).into_iter().filter(|p| p.is_symbol()).collect();
+    let k: usize = coefficients.len();
+    let mut parts: Vec<Basic> = Vec::with_capacity(2 * k);
+    let mut denoms: Vec<Basic> = Vec::with_capacity(k);
+    for c in coefficients {
+        let (numer, denom) = crate::core::expr::as_numer_denom(c)?;
+        parts.push(numer);
+        denoms.push(denom);
+    }
+    parts.extend(denoms);
+    let (decomposed, gens) = decompose_without_gens_many(&parts, true)?;
+    if gens.is_empty() {
+        return Ok(PolyDomain::expressions());
+    }
+    if gens
+        .iter()
+        .any(|g| is_number(g) && crate::core::expr::is_true(g, Predicate::algebraic))
+    {
+        // number-like generators: SymPy's EX
+        return Ok(PolyDomain::expressions());
+    }
+    let mut seen: Vec<Basic> = Vec::new();
+    for g in &gens {
+        let symbols: Vec<Basic> = g.free_symbols().into_iter().collect();
+        if symbols.iter().any(|s| seen.contains(s)) {
+            // there could be algebraic relations between the generators
+            return Ok(PolyDomain::expressions());
+        }
+        seen.extend(symbols);
+    }
+    for v in decomposed.iter().flat_map(|terms| terms.values()).flatten() {
+        if let Some(unported) = unported_domain(v) {
+            return Err(coercion_failed(format!(
+                "the domain {}[...] of {} is not ported yet",
+                unported, v
+            )));
+        }
+        if !v.is_rational_class() {
+            return Ok(PolyDomain::expressions());
+        }
+    }
+    let zeros: Monomial = vec![0; gens.len()];
+    let (numers, denoms) = decomposed.split_at(k);
+    let fraction: bool = denoms.iter().any(|d| d.len() > 1 || !d.contains_key(&zeros));
     let mut integral: bool = true;
-    let mut polynomial_values: Vec<Rat> = Vec::new();
-    let mut fraction: bool = false;
-    for c in coefficients {
-        if !params.is_empty() {
-            match terms_in(c, &params) {
-                Ok(terms) => polynomial_values.extend(terms.into_values()),
-                Err(_) => {
-                    if coefficient_dicts(c, &params)?.is_none() {
-                        return Err(polys_error(
-                            PolysErrorKind::CoercionFailed,
-                            format!("the domain of {} (EX) is not ported yet", c),
-                        ));
-                    }
-                    fraction = true;
-                }
-            }
-        } else {
-            match c.as_rational() {
-                Some(v) => polynomial_values.push(v.clone()),
-                None => {
-                    return Err(polys_error(
-                        PolysErrorKind::CoercionFailed,
-                        format!("the domain of {} (EX, RR or an extension) is not ported yet", c),
-                    ))
-                }
-            }
-        }
-    }
     if fraction {
-        // SymPy's _construct_composite: the coefficients of every numerator
-        // and denominator decide between ZZ(params) and QQ(params)
-        for c in coefficients {
-            let Some((n, d)) = coefficient_dicts(c, &params)? else {
-                return Err(polys_error(
-                    PolysErrorKind::CoercionFailed,
-                    format!("the domain of {} (EX) is not ported yet", c),
-                ));
-            };
-            if n.values().chain(d.values()).any(|v| !v.is_int()) {
+        // the coefficients of every numerator and denominator decide
+        // between ZZ(params) and QQ(params)
+        for cs in decomposed.iter().flat_map(|terms| terms.values()) {
+            if !core_add(cs)?.is_integer_value() {
                 integral = false;
             }
         }
-        return Ok(PolyDomain::new(integral, params, true));
+    } else {
+        for (numer_terms, denom_terms) in numers.iter().zip(denoms) {
+            let inverse: Basic = core_pow(&core_add(&denom_terms[&zeros])?, &Basic::negative_one())?;
+            for cs in numer_terms.values() {
+                if !core_mul(&[core_add(cs)?, inverse.clone()])?.is_integer_value() {
+                    integral = false;
+                }
+            }
+        }
     }
-    if polynomial_values.iter().any(|v| !v.is_int()) {
-        integral = false;
-    }
-    Ok(PolyDomain::new(integral, params, false))
+    Ok(PolyDomain::new(integral, gens, fraction))
 }
 
 fn internal_names(n_gens: usize, n_params: usize) -> Vec<String> {
@@ -881,25 +1003,151 @@ fn recursive_division<K: super::domains::Domain>(
     Ok((quotient, remainder))
 }
 
+type ExElement = PolyElement<ExpressionDomain>;
+
+/// The ring over `EX` with the internal names of `n` generators.
+fn ex_ring(n: usize) -> Arc<PolyRing<ExpressionDomain>> {
+    PolyRing::new(EX, internal_names(n, 0), MonomialOrder::Lex).expect("at least one variable")
+}
+
+/// A polynomial over `EX` in one generator as a dense list.
+fn ex_dense(f: &ExElement) -> Vec<Basic> {
+    dup_from_dict(&f.terms.iter().map(|(m, c)| (m[0] as usize, c.clone())).collect(), &EX)
+}
+
+/// The polynomial of the ring of `like` (one generator) of a dense list.
+fn ex_sparse(like: &ExElement, h: &[Basic]) -> ExElement {
+    let d: usize = h.len().saturating_sub(1);
+    like.ring.from_dict(
+        h.iter()
+            .enumerate()
+            .map(|(i, c)| (vec![(d - i) as u32], c.clone()))
+            .collect(),
+    )
+}
+
+/// `f` over `EX` divided by its leading coefficient (lex, SymPy's
+/// `dmp_ground_monic`) (`_ex_monic`).
+fn ex_monic(f: &ExElement) -> PolyResult<ExElement> {
+    let Some((_, lc)) = f.terms.iter().next_back() else {
+        return Ok(f.clone());
+    };
+    if EX.is_one(lc) {
+        return Ok(f.clone());
+    }
+    let mut terms: Terms<Basic> = Terms::new();
+    for (m, c) in &f.terms {
+        terms.insert(m.clone(), EX.quo(c, lc)?);
+    }
+    Ok(f.ring.from_dict(terms))
+}
+
+/// The exact quotient over `EX` by the recursive division
+/// (`ExactQuotientFailed` when the remainder is not zero) (`_ex_exquo`).
+fn ex_exquo(f: &ExElement, g: &ExElement) -> PolyResult<ExElement> {
+    let (q, r) = recursive_division(&f.terms, &g.terms, &EX)?;
+    if !r.is_empty() {
+        return Err(polys_error(
+            PolysErrorKind::ExactQuotientFailed,
+            format!("{} does not divide {}", g, f),
+        ));
+    }
+    Ok(f.ring.from_dict(q))
+}
+
+// PORTED FROM SYMPY: sympy/polys/euclidtools.py:dup_ff_prs_gcd, dmp_ff_prs_gcd (over EX) (SymPy 1.14)
+/// The monic gcd over `EX`: in one generator the last subresultant made
+/// monic, in several the gcd of the sparse ring over `EX` made monic
+/// (`_ex_gcd`).
+fn ex_gcd(f: &ExElement, g: &ExElement) -> PolyResult<ExElement> {
+    if f.is_zero() {
+        return ex_monic(g);
+    }
+    if g.is_zero() {
+        return ex_monic(f);
+    }
+    if f.ring.ngens == 1 {
+        let last: Vec<Basic> = dup_subresultants(&ex_dense(f), &ex_dense(g), &EX)
+            .pop()
+            .unwrap_or_default();
+        return Ok(ex_sparse(f, &dup_monic(&last, &EX)?));
+    }
+    let r: SparsePolynomialRing<ExpressionDomain> = SparsePolynomialRing::new(EX, f.ring.names.clone());
+    let h: ExElement = r.gcd(&r.ring.from_dict(f.terms.clone()), &r.ring.from_dict(g.terms.clone()));
+    ex_monic(&f.ring.from_dict(h.terms))
+}
+
+/// The resultant over `EX` in the first variable, as a polynomial of the
+/// ring constant in it (`_ex_resultant_first`).
+fn ex_resultant_first(f: &ExElement, g: &ExElement) -> ExElement {
+    let names: &Vec<String> = &f.ring.names;
+    if names.len() == 1 {
+        return f.ring.ground(dup_resultant(&ex_dense(f), &ex_dense(g), &EX));
+    }
+    let r: SparsePolynomialRing<ExpressionDomain> = SparsePolynomialRing::new(EX, names.clone());
+    let inner: SparsePolynomialRing<ExpressionDomain> = SparsePolynomialRing::new(EX, names[1..].to_vec());
+    let value: ExElement = dup_prs_resultant(
+        &r.to_univariate(&r.ring.from_dict(f.terms.clone()), &inner.ring, &inner),
+        &r.to_univariate(&r.ring.from_dict(g.terms.clone()), &inner.ring, &inner),
+        &inner,
+    );
+    f.ring.from_dict(
+        value
+            .terms
+            .iter()
+            .map(|(m, c)| {
+                let mut key: Monomial = vec![0];
+                key.extend_from_slice(m);
+                (key, c.clone())
+            })
+            .collect(),
+    )
+}
+
+/// The representation over `EX` of the coefficients (a coefficient whose
+/// normal form is zero dropped) (`_ex_from_coefficients`).
+fn ex_from_coefficients(coefficients: &BTreeMap<Monomial, Basic>, n_gens: usize) -> PolyResult<ExElement> {
+    let mut terms: Terms<Basic> = Terms::new();
+    for (m, c) in coefficients {
+        terms.insert(m.clone(), EX.from_expr(c)?);
+    }
+    Ok(ex_ring(n_gens).from_dict(terms))
+}
+
 /// A polynomial in generators with coefficients in `ZZ`, `QQ`,
-/// `ZZ[params]` or `QQ[params]` (SymPy's `Poly`): a sparse polynomial over
-/// `QQ` in the generators followed by the parameters.
+/// `ZZ[params]`, `QQ[params]` (the generators of the domain symbols or
+/// transcendental numbers such as `pi`), a fraction field or `EX` (SymPy's
+/// `Poly`): a sparse polynomial over `QQ` in the generators followed by the
+/// parameters.
 ///
 /// Over a fraction field the polynomial is `rep/den`: `den` a polynomial
 /// in the parameters, both with integer coefficients, without common
 /// factor and the leading coefficient of `den` positive.
+///
+/// Over `EX` the arithmetic, `div`, `exquo`, `gcd` (monic, SymPy's
+/// `dup_ff_prs_gcd`), `lcm`, `cancel`, `resultant`, `discriminant` and
+/// `sqf_list` (one generator) are SymPy's; `factor_list` gives the
+/// polynomial itself (SymPy's `DomainError`); the representation is `ex`,
+/// and `rep` is an empty placeholder which [`Poly::rep`] refuses.
 #[derive(Debug, Clone)]
 pub struct Poly {
-    pub rep: PolyElement<RationalField>,
+    rep: PolyElement<RationalField>,
     pub gens: Vec<Basic>,
     pub domain: PolyDomain,
     pub den: Option<PolyElement<RationalField>>,
+    ex: Option<ExElement>,
 }
 
 impl PartialEq for Poly {
     fn eq(&self, other: &Self) -> bool {
         if self.gens != other.gens {
             return false;
+        }
+        if self.ex.is_some() || other.ex.is_some() {
+            return match (self.ex_rep(), other.ex_rep()) {
+                (Ok(a), Ok(b)) => a.sub(&b).is_zero(),
+                _ => false,
+            };
         }
         if self.domain.params == other.domain.params {
             // one ring: the representations are equal exactly when the
@@ -977,6 +1225,10 @@ impl Poly {
         }
         let values: Vec<Basic> = coefficients.values().cloned().collect();
         let domain: PolyDomain = construct_domain(&values)?;
+        if domain.ex {
+            let rep: ExElement = ex_from_coefficients(&coefficients, generators.len())?;
+            return Ok(Poly::new_ex(rep, generators));
+        }
         if domain.fraction {
             let (rep, den) = fraction_from_coefficients(&coefficients, &generators, &domain)?;
             return Ok(Poly::new_rep(rep, generators, domain, Some(den)));
@@ -986,7 +1238,7 @@ impl Poly {
     }
 
     /// `Poly(expr, *gens, domain=...)`: the polynomial over the domain named
-    /// `ZZ`, `QQ`, `ZZ[a,b]`, `QQ[a]`, `ZZ(a,b)` or `QQ(a)`, which must
+    /// `ZZ`, `QQ`, `ZZ[a,b]`, `QQ[a]`, `ZZ(a,b)`, `QQ(a)` or `EX`, which must
     /// contain its own (`CoercionFailed` otherwise).
     pub fn with_domain(expr: &Basic, gens: &[Basic], domain: &str) -> PolyResult<Poly> {
         let symbols: Vec<Basic> = expr.free_symbols().into_iter().collect();
@@ -1006,7 +1258,72 @@ impl Poly {
         } else {
             None
         };
-        Poly { rep, gens, domain, den }
+        Poly {
+            rep,
+            gens,
+            domain,
+            den,
+            ex: None,
+        }
+    }
+
+    /// The polynomial over `EX` of a representation over [`EX`] (its ring
+    /// having the internal names of `gens`) (`_new_ex`).
+    fn new_ex(rep: ExElement, gens: Vec<Basic>) -> Poly {
+        Poly {
+            rep: rational_ring(internal_names(gens.len(), 0)).zero(),
+            gens,
+            domain: PolyDomain::expressions(),
+            den: None,
+            ex: Some(rep),
+        }
+    }
+
+    /// The representation: a sparse polynomial over `QQ` in the generators
+    /// followed by the parameters of the domain (internal variable names);
+    /// over a fraction field the numerator, the polynomial being `rep/den`.
+    /// `CoercionFailed` over `EX` ([`Poly::ex_rep`]): no caller can take the
+    /// placeholder for the polynomial, and one which falls back on the error
+    /// of a domain which is not ported keeps doing so (`rep`).
+    pub fn rep(&self) -> PolyResult<&PolyElement<RationalField>> {
+        if self.ex.is_some() {
+            return Err(coercion_failed(format!(
+                "this operation is not ported over EX ({})",
+                self.to_str()?
+            )));
+        }
+        Ok(&self.rep)
+    }
+
+    /// The representation over `EX`: a sparse polynomial in the generators
+    /// (internal variable names) over [`EX`]; the polynomial converted to
+    /// `EX` over the other domains (`ex_rep`).
+    pub fn ex_rep(&self) -> PolyResult<PolyElement<ExpressionDomain>> {
+        if let Some(ex) = &self.ex {
+            return Ok(ex.clone());
+        }
+        let mut terms: Terms<Basic> = Terms::new();
+        for (m, c) in self.terms()? {
+            terms.insert(m, EX.from_expr(&c)?);
+        }
+        Ok(ex_ring(self.gens.len()).from_dict(terms))
+    }
+
+    /// Whether the domain is `EX`.
+    pub fn is_ex(&self) -> bool {
+        self.ex.is_some()
+    }
+
+    /// The polynomial over `EX` (`_to_ex`).
+    fn to_ex(&self) -> PolyResult<Poly> {
+        if self.ex.is_some() {
+            return Ok(self.clone());
+        }
+        Ok(Poly::new_ex(self.ex_rep()?, self.gens.clone()))
+    }
+
+    fn with_ex(&self, rep: ExElement) -> Poly {
+        Poly::new_ex(rep, self.gens.clone())
     }
 
     /// The denominator of the representation (`1` outside the fraction
@@ -1048,6 +1365,21 @@ impl Poly {
     pub fn set_domain(&self, domain: &PolyDomain) -> PolyResult<Poly> {
         if *domain == self.domain {
             return Ok(self.clone());
+        }
+        if domain.ex {
+            return self.to_ex();
+        }
+        if self.domain.ex {
+            // SymPy's conversion from EX: each coefficient into the domain
+            let natural: Poly = Poly::new(&self.as_expr()?, &self.gens)?;
+            if natural.domain.ex {
+                return Err(coercion_failed(format!(
+                    "cannot convert {} into {}",
+                    self.to_str()?,
+                    domain.name()
+                )));
+            }
+            return natural.set_domain(domain);
         }
         let own: &PolyDomain = &self.domain;
         if !own.params.iter().all(|p| domain.params.contains(p))
@@ -1187,7 +1519,9 @@ impl Poly {
 
     // -- structure
 
-    pub(crate) fn split(&self) -> BTreeMap<Monomial, BTreeMap<Monomial, Rat>> {
+    /// The terms by their monomials in the generators (`_split`; not over
+    /// `EX`, whose terms are those of `ex`).
+    fn split(&self) -> BTreeMap<Monomial, BTreeMap<Monomial, Rat>> {
         let n: usize = self.gens.len();
         let mut grouped: BTreeMap<Monomial, BTreeMap<Monomial, Rat>> = BTreeMap::new();
         for (m, c) in &self.rep.terms {
@@ -1215,6 +1549,9 @@ impl Poly {
 
     /// The terms `(monomial, coefficient)` in lex order.
     pub fn terms(&self) -> PolyResult<Vec<(Monomial, Basic)>> {
+        if let Some(ex) = &self.ex {
+            return Ok(ex.terms.iter().rev().map(|(m, c)| (m.clone(), c.clone())).collect());
+        }
         let mut result: Vec<(Monomial, Basic)> = Vec::new();
         let denom_terms: Option<ParamTerms> = self.den.as_ref().map(|d| self.param_terms(d));
         for (m, c) in self.split().iter().rev() {
@@ -1319,15 +1656,24 @@ impl Poly {
                 i
             )));
         }
-        Ok(self.rep.terms.keys().map(|m| i64::from(m[i])).max().unwrap_or(-1))
+        Ok(self.monomials().map(|m| i64::from(m[i])).max().unwrap_or(-1))
+    }
+
+    /// The monomials in the generators of the representation (with
+    /// repetitions over a polynomial domain) (`_monomials`).
+    fn monomials(&self) -> Box<dyn Iterator<Item = &[u32]> + '_> {
+        match &self.ex {
+            Some(ex) => Box::new(ex.terms.keys().map(|m| m.as_slice())),
+            None => {
+                let n: usize = self.gens.len();
+                Box::new(self.rep.terms.keys().map(move |m| &m[..n]))
+            }
+        }
     }
 
     pub fn total_degree(&self) -> i64 {
-        let n: usize = self.gens.len();
-        self.rep
-            .terms
-            .keys()
-            .map(|m| m[..n].iter().map(|e| i64::from(*e)).sum())
+        self.monomials()
+            .map(|m| m.iter().map(|e| i64::from(*e)).sum())
             .max()
             .unwrap_or(-1)
     }
@@ -1338,10 +1684,16 @@ impl Poly {
     }
 
     pub fn is_zero(&self) -> bool {
-        self.rep.terms.is_empty()
+        match &self.ex {
+            Some(ex) => ex.is_zero(),
+            None => self.rep.terms.is_empty(),
+        }
     }
 
     pub fn is_one(&self) -> bool {
+        if let Some(ex) = &self.ex {
+            return *ex == ex.ring.one();
+        }
         let one: PolyElement<RationalField> = self.rep.ring.one();
         self.rep.terms == one.terms && self.den.as_ref().map_or(true, |d| d.terms == one.terms)
     }
@@ -1370,12 +1722,12 @@ impl Poly {
 
     /// The number of terms in the generators (`length`).
     pub fn length(&self) -> usize {
-        self.split().len()
+        self.monomials().collect::<std::collections::BTreeSet<_>>().len()
     }
 
     /// Whether the polynomial is a constant in its generators.
     pub fn is_ground(&self) -> bool {
-        self.split().keys().all(|m| m.iter().all(|e| *e == 0))
+        self.monomials().all(|m| m.iter().all(|e| *e == 0))
     }
 
     // -- printing
@@ -1496,8 +1848,11 @@ impl Poly {
     }
 
     /// The polynomial over a larger domain (more parameters, `QQ` for
-    /// `ZZ`, the fraction field of a polynomial ring) (`_converted`).
+    /// `ZZ`, the fraction field of a polynomial ring, `EX`) (`_converted`).
     fn converted(&self, domain: &PolyDomain) -> PolyResult<Poly> {
+        if domain.ex {
+            return self.to_ex();
+        }
         let n: usize = self.gens.len();
         let (rep, den) = if domain.params == self.domain.params {
             (self.rep.clone(), self.den.clone())
@@ -1530,6 +1885,9 @@ impl Poly {
     }
 
     pub fn neg(&self) -> Poly {
+        if let Some(ex) = &self.ex {
+            return self.with_ex(ex.neg());
+        }
         if let Some(d) = &self.den {
             return Poly::new_rep(self.rep.neg(), self.gens.clone(), self.domain.clone(), Some(d.clone()));
         }
@@ -1538,6 +1896,9 @@ impl Poly {
 
     pub fn add(&self, other: &Poly) -> PolyResult<Poly> {
         let (a, b) = self.unified(other)?;
+        if let (Some(ea), Some(eb)) = (&a.ex, &b.ex) {
+            return Ok(a.with_ex(ea.add(eb)));
+        }
         if let (Some(da), Some(db)) = (&a.den, &b.den) {
             if da == db {
                 return a.fraction(&a.rep.add(&b.rep), da, None);
@@ -1549,6 +1910,9 @@ impl Poly {
 
     pub fn sub(&self, other: &Poly) -> PolyResult<Poly> {
         let (a, b) = self.unified(other)?;
+        if let (Some(ea), Some(eb)) = (&a.ex, &b.ex) {
+            return Ok(a.with_ex(ea.sub(eb)));
+        }
         if a.den.is_some() {
             return a.add(&b.neg());
         }
@@ -1557,6 +1921,9 @@ impl Poly {
 
     pub fn mul(&self, other: &Poly) -> PolyResult<Poly> {
         let (a, b) = self.unified(other)?;
+        if let (Some(ea), Some(eb)) = (&a.ex, &b.ex) {
+            return Ok(a.with_ex(ea.mul(eb)));
+        }
         if let (Some(da), Some(db)) = (&a.den, &b.den) {
             return a.fraction(&a.rep.mul(&b.rep), &da.mul(db), None);
         }
@@ -1564,6 +1931,9 @@ impl Poly {
     }
 
     pub fn pow(&self, n: u64) -> Poly {
+        if let Some(ex) = &self.ex {
+            return self.with_ex(ex.pow(n));
+        }
         if let Some(d) = &self.den {
             // the powers of a reduced fraction are reduced
             return Poly::new_rep(self.rep.pow(n), self.gens.clone(), self.domain.clone(), Some(d.pow(n)));
@@ -1572,6 +1942,9 @@ impl Poly {
     }
 
     pub fn diff(&self, i: usize) -> Poly {
+        if let Some(ex) = &self.ex {
+            return self.with_ex(ex.diff(i));
+        }
         if let Some(d) = &self.den {
             return self
                 .fraction(&self.rep.diff(i), d, None)
@@ -1635,9 +2008,12 @@ impl Poly {
     }
 
     /// SymPy's gcd (`gcd`): a positive leading coefficient over `ZZ`, monic
-    /// over `QQ`.
+    /// over `QQ` and `EX`.
     pub fn gcd(&self, other: &Poly) -> PolyResult<Poly> {
         let (a, b) = self.unified(other)?;
+        if let (Some(ea), Some(eb)) = (&a.ex, &b.ex) {
+            return Ok(a.with_ex(ex_gcd(ea, eb)?));
+        }
         if a.den.is_some() {
             return a.ground_monic(&a.numerator().gcd(&b.numerator())?.rep);
         }
@@ -1661,6 +2037,13 @@ impl Poly {
     /// SymPy's lcm (`lcm`).
     pub fn lcm(&self, other: &Poly) -> PolyResult<Poly> {
         let (a, b) = self.unified(other)?;
+        if let (Some(ea), Some(eb)) = (&a.ex, &b.ex) {
+            // dmp_ff_lcm: the monic product over the gcd
+            if a.is_zero() || b.is_zero() {
+                return Ok(a.with_ex(ea.ring.zero()));
+            }
+            return Ok(a.with_ex(ex_monic(&ea.mul(eb).exquo(&ex_gcd(ea, eb)?)?)?));
+        }
         if a.is_zero() || b.is_zero() {
             return Ok(a.same_ring(a.rep.ring.zero(), None));
         }
@@ -1709,6 +2092,10 @@ impl Poly {
         if g.is_zero() {
             return Ok((g, a, b));
         }
+        if let (Some(ea), Some(eb), Some(eg)) = (&a.ex, &b.ex, &g.ex) {
+            let (p, q) = (ex_exquo(ea, eg)?, ex_exquo(eb, eg)?);
+            return Ok((g, a.with_ex(p), b.with_ex(q)));
+        }
         if a.den.is_some() {
             let (p, q) = (a.exquo(&g)?, b.exquo(&g)?);
             return Ok((g, p, q));
@@ -1723,6 +2110,17 @@ impl Poly {
         let (a, b) = self.unified(other)?;
         if b.is_zero() {
             return Err(crate::error::zero_division("cancel by a zero polynomial"));
+        }
+        if let (Some(ea), Some(eb)) = (&a.ex, &b.ex) {
+            // (without a common factor taken out when a division fails: a
+            // zero which EX does not detect)
+            let (p, q) = cancel_ex_reps(&ea.terms, &eb.terms, a.gens.len())?
+                .unwrap_or_else(|| (ea.terms.clone(), eb.terms.clone()));
+            return Ok((
+                Basic::one(),
+                a.with_ex(ea.ring.from_dict(p)),
+                a.with_ex(ea.ring.from_dict(q)),
+            ));
         }
         if a.den.is_some() {
             return a.cancel_fraction(&b);
@@ -1767,6 +2165,10 @@ impl Poly {
         if b.is_zero() {
             return Err(crate::error::zero_division("polynomial division by zero"));
         }
+        if let (Some(ea), Some(eb)) = (&a.ex, &b.ex) {
+            let (q, r) = recursive_division(&ea.terms, &eb.terms, &EX)?;
+            return Ok((a.with_ex(ea.ring.from_dict(q)), a.with_ex(ea.ring.from_dict(r))));
+        }
         if a.gens.len() > 1 {
             return a.div_multivariate(&b);
         }
@@ -1800,18 +2202,7 @@ impl Poly {
     /// the results brought back to the domain when both are over it
     /// (`_div_multivariate`).
     fn div_multivariate(&self, b: &Poly) -> PolyResult<(Poly, Poly)> {
-        let names: Vec<String> = self.domain.params.iter().map(symbol_name).collect();
-        let distinct: std::collections::BTreeSet<&String> = names.iter().collect();
-        if distinct.len() < names.len() {
-            let shown: Vec<String> = names.iter().map(|n| format!("'{}'", n)).collect();
-            return Err(polys_error(
-                PolysErrorKind::OperationNotSupported,
-                format!(
-                    "division with two parameters of the same name in [{}]",
-                    shown.join(", ")
-                ),
-            ));
-        }
+        let names: Vec<String> = internal_names(0, self.domain.params.len());
         // the coefficients as fractions of the parameters (of one unused variable over QQ)
         let ring: Arc<PolyRing<RationalField>> = rational_ring(internal_names(0, names.len().max(1)));
         let field = super::domains::sparsefractionfield::SparseFractionField::new(
@@ -1992,6 +2383,16 @@ impl Poly {
 
     pub fn exquo(&self, other: &Poly) -> PolyResult<Poly> {
         let (a, b) = self.unified(other)?;
+        if a.is_ex() {
+            let (q, r) = a.div(&b)?;
+            if !r.is_zero() {
+                return Err(polys_error(
+                    PolysErrorKind::ExactQuotientFailed,
+                    format!("{} does not divide {}", b.to_str()?, a.to_str()?),
+                ));
+            }
+            return Ok(q);
+        }
         if a.den.is_some() {
             // over a fraction field: by the primitive part of the divisor
             // (Gauss's lemma), the content going into the denominator
@@ -2374,6 +2775,9 @@ impl Poly {
         if self.is_zero() {
             return Ok(self.clone());
         }
+        if let Some(ex) = &self.ex {
+            return Ok(self.with_ex(ex_monic(ex)?));
+        }
         if self.den.is_some() {
             return self.ground_monic(&self.rep);
         }
@@ -2391,8 +2795,11 @@ impl Poly {
     }
 
     /// The content (`content`; over `ZZ` the gcd of the coefficients, over
-    /// `QQ` one).
+    /// `QQ` and `EX` one).
     pub fn content(&self) -> PolyResult<Basic> {
+        if self.is_ex() {
+            return Ok(if self.is_zero() { Basic::zero() } else { Basic::one() });
+        }
         if self.den.is_some() {
             if self.is_zero() {
                 return Ok(Basic::zero());
@@ -2418,6 +2825,9 @@ impl Poly {
 
     /// `(content, primitive part)`.
     pub fn primitive(&self) -> PolyResult<(Basic, Poly)> {
+        if self.is_ex() {
+            return Ok((self.content()?, self.clone()));
+        }
         if self.den.is_some() {
             if self.is_zero() {
                 return Ok((Basic::zero(), self.clone()));
@@ -2476,7 +2886,12 @@ impl Poly {
         if rest.is_empty() {
             return Ok(PolyOrExpr::Expr(result));
         }
-        Ok(PolyOrExpr::Poly(Poly::new(&result, &rest)?))
+        let evaluated: Poly = Poly::new(&result, &rest)?;
+        if self.is_ex() {
+            // SymPy evaluates over EX: a polynomial over it
+            return Ok(PolyOrExpr::Poly(evaluated.to_ex()?));
+        }
+        Ok(PolyOrExpr::Poly(evaluated))
     }
 
     /// A polynomial of the ring which is free of the first generator
@@ -2511,10 +2926,23 @@ impl Poly {
         )))
     }
 
+    /// [`Poly::drop_first`] over `EX` (`_ex_after_first_gen`).
+    fn ex_after_first_gen(&self, value: &ExElement) -> PolyOrExpr {
+        let n: usize = self.gens.len();
+        if n == 1 {
+            return PolyOrExpr::Expr(value.terms.get(&vec![0]).cloned().unwrap_or_else(Basic::zero));
+        }
+        let terms: Terms<Basic> = value.terms.iter().map(|(m, c)| (m[1..].to_vec(), c.clone())).collect();
+        PolyOrExpr::Poly(Poly::new_ex(ex_ring(n - 1).from_dict(terms), self.gens[1..].to_vec()))
+    }
+
     /// The resultant in the first generator; over a fraction field
     /// `Res(P/D, B/E) = Res(P, B)/(D**deg(b) E**deg(a))`.
     pub fn resultant(&self, other: &Poly) -> PolyResult<PolyOrExpr> {
         let (a, b) = self.unified(other)?;
+        if let (Some(ea), Some(eb)) = (&a.ex, &b.ex) {
+            return Ok(a.ex_after_first_gen(&ex_resultant_first(ea, eb)));
+        }
         let value = resultant_first(&a.rep, &b.rep, &a.names(), a.domain.integral || a.den.is_some());
         let den: Option<PolyElement<RationalField>> = if a.den.is_some() {
             if a.is_zero() || b.is_zero() {
@@ -2538,27 +2966,36 @@ impl Poly {
         if n < 1 {
             return Ok(PolyOrExpr::Expr(Basic::zero()));
         }
-        let mut value = resultant_first(
-            &self.rep,
-            &self.rep.diff(0),
-            &self.names(),
-            self.domain.integral || self.den.is_some(),
-        );
-        let lc_terms: Terms<Rat> = self
-            .rep
-            .terms
-            .iter()
-            .filter(|(m, _)| i64::from(m[0]) == n)
-            .map(|(m, c)| {
-                let mut key: Monomial = vec![0];
-                key.extend_from_slice(&m[1..]);
-                (key, c.clone())
-            })
-            .collect();
-        value = value.exquo(&self.rep.ring.from_dict(lc_terms))?;
-        if (n * (n - 1) / 2) % 2 == 1 {
-            value = value.neg();
+        let odd: bool = (n * (n - 1) / 2) % 2 == 1;
+        if let Some(f) = &self.ex {
+            let mut value: ExElement = ex_exquo(
+                &ex_resultant_first(f, &f.diff(0)),
+                &f.ring.from_dict(leading_in_first(&f.terms, n)),
+            )?;
+            if odd {
+                value = value.neg();
+            }
+            return Ok(self.ex_after_first_gen(&value));
         }
+        let names: Vec<String> = self.names();
+        let value: PolyElement<RationalField> = if names.len() > 1 && n <= GENERIC_DISCRIMINANT_DEGREE {
+            // the coefficients are polynomials: the generic discriminant
+            // with the coefficients put in (sympy/sympy#30517)
+            discriminant_by_substitution(&self.rep, n as usize)?
+        } else {
+            let value = resultant_first(
+                &self.rep,
+                &self.rep.diff(0),
+                &names,
+                self.domain.integral || self.den.is_some(),
+            )
+            .exquo(&self.rep.ring.from_dict(leading_in_first(&self.rep.terms, n)))?;
+            if odd {
+                value.neg()
+            } else {
+                value
+            }
+        };
         let den: Option<PolyElement<RationalField>> = self.den.as_ref().map(|d| d.pow((2 * n - 2) as u64));
         self.drop_first(&value, den.as_ref())
     }
@@ -2582,6 +3019,9 @@ impl Poly {
     pub fn sqf_list(&self) -> PolyResult<(Basic, Vec<(Poly, usize)>)> {
         use super::multisqf::{sqf_list, IntegerSqfDomain, ParameterSqfDomain, RationalSqfDomain};
         use super::sqfreetools::dup_sqf_list;
+        if let Some(ex) = &self.ex {
+            return self.ex_sqf_list(ex);
+        }
         if self.den.is_some() {
             if self.is_zero() {
                 return Ok((Basic::zero(), Vec::new()));
@@ -2662,11 +3102,39 @@ impl Poly {
         ))
     }
 
+    // PORTED FROM SYMPY: sympy/polys/sqfreetools.py:dup_sqf_list (over the field EX) (SymPy 1.14)
+    /// The square-free decomposition over `EX`: the leading coefficient and
+    /// monic factors, in one generator (in several `CoercionFailed`: not
+    /// ported) (`_ex_sqf_list`).
+    fn ex_sqf_list(&self, f: &ExElement) -> PolyResult<(Basic, Vec<(Poly, usize)>)> {
+        if f.is_zero() {
+            return Ok((Basic::zero(), Vec::new()));
+        }
+        if self.gens.len() != 1 {
+            return Err(coercion_failed(
+                "the square-free decomposition over EX in several generators is not ported".to_string(),
+            ));
+        }
+        let (coefficient, factors) = super::sqfreetools::try_dup_sqf_list(&ex_dense(f), &EX)?;
+        Ok((
+            coefficient,
+            factors
+                .into_iter()
+                .map(|(g, k)| (self.with_ex(ex_sparse(f, &g)), k))
+                .collect(),
+        ))
+    }
+
     /// The irreducible factors with their multiplicities and the leading
     /// constant (`factor_list`), sorted as SymPy sorts them.
     pub fn factor_list(&self) -> PolyResult<(Basic, Vec<(Poly, usize)>)> {
         if self.is_zero() {
             return Ok((Basic::zero(), Vec::new()));
+        }
+        if self.is_ex() {
+            // SymPy: no factorisation over EX (DomainError), the polynomial
+            // itself
+            return Ok((Basic::one(), vec![(self.clone(), 1)]));
         }
         if let Some(den) = &self.den {
             let (c, numerator_factors) = self.numerator().factor_list()?;
@@ -2778,6 +3246,111 @@ impl Poly {
                 .collect(),
         ))
     }
+}
+
+/// The leading coefficient in the first variable, of degree `n`, as terms
+/// constant in that variable.
+fn leading_in_first<T: Clone>(terms: &Terms<T>, n: i64) -> Terms<T> {
+    terms
+        .iter()
+        .filter(|(m, _)| i64::from(m[0]) == n)
+        .map(|(m, c)| {
+            let mut key: Monomial = vec![0];
+            key.extend_from_slice(&m[1..]);
+            (key, c.clone())
+        })
+        .collect()
+}
+
+/// The degree up to which a discriminant over a polynomial ring is the
+/// generic one with the coefficients put in: its number of terms grows as
+/// 2, 5, 16, 59, 246 for the degrees 2 to 6 (`_GENERIC_DISCRIMINANT_DEGREE`).
+const GENERIC_DISCRIMINANT_DEGREE: i64 = 5;
+
+/// The generic discriminants by degree (`_generic_discriminants`).
+static GENERIC_DISCRIMINANTS: std::sync::Mutex<BTreeMap<usize, Arc<Terms<Int>>>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// The discriminant of `a_0 + a_1 t + ... + a_n t**n` as terms in
+/// `a_0, ..., a_n` (integer coefficients) (`_generic_discriminant`).
+fn generic_discriminant(n: usize) -> PolyResult<Arc<Terms<Int>>> {
+    let known: Option<Arc<Terms<Int>>> = GENERIC_DISCRIMINANTS
+        .lock()
+        .ok()
+        .and_then(|table| table.get(&n).cloned());
+    if let Some(terms) = known {
+        return Ok(terms);
+    }
+    let mut names: Vec<String> = vec!["t".to_string()];
+    names.extend((0..=n).map(|i| format!("a{}", i)));
+    let ring = rational_ring(names.clone());
+    let monomial = |d: usize, i: usize| -> Monomial {
+        let mut m: Monomial = vec![0; n + 2];
+        m[0] = d as u32;
+        m[i + 1] = 1;
+        m
+    };
+    let f = ring.from_dict((0..=n).map(|i| (monomial(i, i), Rat::ONE)).collect());
+    let value = resultant_first(&f, &f.diff(0), &names, true).exquo(&ring.term(monomial(0, n), Rat::ONE))?;
+    let odd: bool = n > 0 && (n * (n - 1) / 2) % 2 == 1;
+    let terms: Arc<Terms<Int>> = Arc::new(
+        value
+            .terms
+            .iter()
+            .map(|(m, c)| (m[1..].to_vec(), if odd { -numer(c) } else { numer(c) }))
+            .collect(),
+    );
+    if let Ok(mut table) = GENERIC_DISCRIMINANTS.lock() {
+        table.insert(n, Arc::clone(&terms));
+    }
+    Ok(terms)
+}
+
+/// The discriminant in the first variable of `f` (of degree `n` in it), as
+/// a polynomial of the ring constant in that variable: the generic
+/// discriminant ([`generic_discriminant`]) evaluated at the coefficients.
+/// The subresultant sequence multiplies the coefficients by each other again
+/// at every pseudo-division, where the generic formula forms each product
+/// once (sympy/sympy#30517). The terms which contain a zero coefficient are
+/// skipped (`_discriminant_by_substitution`).
+fn discriminant_by_substitution(f: &PolyElement<RationalField>, n: usize) -> PolyResult<PolyElement<RationalField>> {
+    let ring = &f.ring;
+    // the powers of the coefficients, powers[i][e - 1] the e-th of a_i
+    let mut powers: Vec<Vec<PolyElement<RationalField>>> = (0..=n)
+        .map(|i| vec![ring.from_dict(leading_in_first(&f.terms, i as i64))])
+        .collect();
+    let mut result: Terms<Rat> = Terms::new();
+    for (m, k) in generic_discriminant(n)?.iter() {
+        crate::timeout::check()?;
+        if m.iter().zip(&powers).any(|(e, p)| *e > 0 && p[0].is_zero()) {
+            continue;
+        }
+        let mut used: Vec<(usize, usize)> = Vec::new();
+        for (i, e) in m.iter().enumerate() {
+            let e: usize = *e as usize;
+            if e == 0 {
+                continue;
+            }
+            while powers[i].len() < e {
+                let next = powers[i][powers[i].len() - 1].mul(&powers[i][0]);
+                powers[i].push(next);
+            }
+            used.push((i, e));
+        }
+        // the largest factors last: the partial products stay small
+        used.sort_by_key(|&(i, e)| powers[i][e - 1].terms.len());
+        let mut product = ring.ground(rat_from_int(k));
+        for (i, e) in used {
+            product = product.mul(&powers[i][e - 1]);
+        }
+        for (monomial, v) in product.terms {
+            let sum: Rat = result.remove(&monomial).unwrap_or(Rat::ZERO) + v;
+            if !sum.is_zero() {
+                result.insert(monomial, sum);
+            }
+        }
+    }
+    Ok(ring.from_dict(result))
 }
 
 /// The content over a fraction field as SymPy folds it over the dense
@@ -2934,19 +3507,24 @@ fn ext_gcd_or_lcm(lcm: bool, f: &Basic, g: &Basic, gens: &[Basic], atoms: &[Basi
 }
 
 /// The gcd or the lcm over the number field after a domain which is not
-/// ported (`ZZ_I`, `EX`), the error as it was when there is no field either.
-fn or_over_number_field(
-    lcm: bool,
-    found: PolyResult<Basic>,
-    f: &Basic,
-    g: &Basic,
-    gens: &[Basic],
-) -> PolyResult<Basic> {
+/// ported (`ZZ_I`), the error as it was when there is no field either.
+///
+/// Over `EX`, the algebraic coefficients: over their number field when there
+/// is one (exact zero tests), over `EX` otherwise.
+fn or_over_number_field(lcm: bool, found: PolyResult<Poly>, f: &Basic, g: &Basic, gens: &[Basic]) -> PolyResult<Basic> {
     match found {
         Err(PolyError::Polys(PolysErrorKind::CoercionFailed, m)) => {
             ext_gcd_or_lcm(lcm, f, g, gens, &[])?.ok_or_else(|| polys_error(PolysErrorKind::CoercionFailed, m))
         }
-        other => other,
+        Err(e) => Err(e),
+        Ok(result) => {
+            if result.is_ex() {
+                if let Some(over_field) = ext_gcd_or_lcm(lcm, f, g, gens, &[])? {
+                    return Ok(over_field);
+                }
+            }
+            result.as_expr()
+        }
     }
 }
 
@@ -2993,10 +3571,10 @@ pub fn gcd_expr(f: &Basic, g: &Basic, gens: &[Basic]) -> PolyResult<Basic> {
         }
         return Ok(Basic::one());
     }
-    let over_rationals = || -> PolyResult<Basic> {
+    let over_rationals = || -> PolyResult<Poly> {
         let pf: Poly = first_poly(f, g, gens)?;
         let pg: Poly = Poly::new(g, &pf.gens)?;
-        pf.gcd(&pg)?.as_expr()
+        pf.gcd(&pg)
     };
     or_over_number_field(false, over_rationals(), f, g, gens)
 }
@@ -3014,10 +3592,10 @@ pub fn lcm_expr(f: &Basic, g: &Basic, gens: &[Basic]) -> PolyResult<Basic> {
         }
         return core_mul(&[f.clone(), g.clone()]);
     }
-    let over_rationals = || -> PolyResult<Basic> {
+    let over_rationals = || -> PolyResult<Poly> {
         let pf: Poly = first_poly(f, g, gens)?;
         let pg: Poly = Poly::new(g, &pf.gens)?;
-        pf.lcm(&pg)?.as_expr()
+        pf.lcm(&pg)
     };
     or_over_number_field(true, over_rationals(), f, g, gens)
 }
@@ -3057,23 +3635,36 @@ fn either_expr(r: PolyOrExpr) -> PolyResult<Basic> {
 /// coefficients (`I`, `sqrt(2)` with the generators given) over their number
 /// field.
 pub fn resultant_expr(f: &Basic, g: &Basic, gens: &[Basic]) -> PolyResult<Basic> {
-    let over_rationals = || -> PolyResult<Basic> {
+    let unified = || -> PolyResult<(Poly, Poly)> {
         let pf: Poly = Poly::new(f, gens)?;
         let pg: Poly = Poly::new(g, if gens.is_empty() { &pf.gens } else { gens })?;
-        either_expr(pf.resultant(&pg)?)
+        pf.unified(&pg)
     };
-    match over_rationals() {
-        Err(PolyError::Polys(PolysErrorKind::CoercionFailed, _)) => {}
-        other => return other,
+    let pair: Option<(Poly, Poly)> = match unified() {
+        Err(PolyError::Polys(PolysErrorKind::CoercionFailed, _)) => None,
+        other => Some(other?),
+    };
+    if let Some((pf, pg)) = pair.as_ref().filter(|(pf, _)| !pf.is_ex()) {
+        return either_expr(pf.resultant(pg)?);
     }
+    // algebraic coefficients: over their number field when there is one
+    // (exact zero tests), over EX otherwise
     let generators: Vec<Basic> = if gens.is_empty() {
         common_gens(f, g)?
     } else {
         gens.to_vec()
     };
     let generators: Vec<Basic> = ext_gens(&[f.clone(), g.clone()], &generators);
-    within_number_field(super::numberfieldpolys::ext_resultant(f, g, &generators, &[]))?
-        .ok_or_else(|| coercion_failed(format!("the coefficients of {} and {} are not ported yet", f, g)))
+    if let Some(found) = within_number_field(super::numberfieldpolys::ext_resultant(f, g, &generators, &[]))? {
+        return Ok(found);
+    }
+    match pair {
+        Some((pf, pg)) => either_expr(pf.resultant(&pg)?),
+        None => Err(coercion_failed(format!(
+            "the coefficients of {} and {} are not ported yet",
+            f, g
+        ))),
+    }
 }
 
 /// The discriminant in the first generator, as an expression.
@@ -3754,6 +4345,8 @@ fn exponent_key(k: &Basic) -> (u8, Rat, String) {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum RepKey {
     Number(Rat),
+    /// over `EX`: the printed form
+    Text(String),
     Coefficient(usize, Vec<(Monomial, Rat)>),
     Level(Vec<RepKey>),
 }
@@ -3785,6 +4378,20 @@ fn rep_level(terms: &[(Monomial, Rat)], i: usize, n: usize, params: bool) -> Rep
 }
 
 fn rep_key(p: &Poly) -> RepKey {
+    if let Some(ex) = &p.ex {
+        // over EX the coefficients by their printed forms (the factors of
+        // one domain are compared with each other only)
+        let coefficients = ex.terms.values().rev().map(|c| RepKey::Text(c.to_string()));
+        let monomials = ex.terms.keys().rev().map(|m| {
+            let shown: Vec<String> = m.iter().map(|e| e.to_string()).collect();
+            RepKey::Text(if m.len() == 1 {
+                format!("({},)", shown[0])
+            } else {
+                format!("({})", shown.join(", "))
+            })
+        });
+        return RepKey::Level(coefficients.chain(monomials).collect());
+    }
     let terms: Vec<(Monomial, Rat)> = p.rep.terms.iter().map(|(m, c)| (m.clone(), c.clone())).collect();
     rep_level(&terms, 0, p.gens.len(), !p.domain.params.is_empty())
 }
@@ -3848,7 +4455,15 @@ fn symbolic_factor_list(expr: &Basic, gens: &[Basic], method: FactorMethod) -> P
         } else {
             (arg.clone(), Basic::one())
         };
-        let (c, mut found): (Basic, SymbolicFactors) = match Poly::new(&base, gens) {
+        let given: PolyResult<Poly> = match Poly::new(&base, gens) {
+            // no factorisation over EX: the polynomial as it is expanded (or
+            // its factors over ZZ[zoo] with infinities) below
+            Ok(p) if p.is_ex() && method == FactorMethod::Factor => {
+                Err(coercion_failed("no factorisation over EX".to_string()))
+            }
+            other => other,
+        };
+        let (c, mut found): (Basic, SymbolicFactors) = match given {
             Err(PolyError::Polys(PolysErrorKind::GeneratorsNeeded, _)) => {
                 factors.push((FactorBase::Expr(expand_default(&base)?), exponent));
                 continue;
@@ -4892,4 +5507,59 @@ pub fn gaussian_factor_list(base: &Basic) -> PolyResult<(Basic, Vec<(Basic, usiz
         factors.push((core_add(&terms)?, k));
     }
     Ok((QQ_I.to_expr(&QQ_I.mul(&coeff, &cont))?, factors))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parsed(text: &str) -> Basic {
+        crate::core::parsing::parse(text, true).expect("an expression")
+    }
+
+    fn poly(text: &str) -> Poly {
+        Poly::new(&parsed(text), &[parsed("y")]).expect("a polynomial")
+    }
+
+    #[test]
+    fn domains_as_sympy_constructs_them() {
+        for (text, domain) in [
+            ("y**2 - sqrt(2)", "EX"),
+            ("y*sin(x) + x", "EX"),
+            ("y - pi", "ZZ[pi]"),
+            ("y*sin(1) + 1", "ZZ[sin(1)]"),
+            ("E*y**2 + pi*y", "ZZ[E,pi]"),
+            ("y/pi + 1", "ZZ(pi)"),
+        ] {
+            assert_eq!(poly(text).domain.name(), domain, "{}", text);
+        }
+        assert!(Poly::new(&parsed("y - I"), &[parsed("y")]).is_err());
+    }
+
+    #[test]
+    fn arithmetic_over_ex() {
+        let (f, g) = (poly("(y - sqrt(2))*(y + 1)"), poly("(y - sqrt(2))*(y - 3)"));
+        assert!(f.is_ex() && f.rep().is_err());
+        assert!(f.gcd(&g).unwrap() == poly("y - sqrt(2)"));
+        let (q, r) = f.div(&poly("y - sqrt(2)")).unwrap();
+        assert!(r.is_zero() && q.as_expr().unwrap() == parsed("y + 1"));
+        let (c, factors) = poly("(y - sqrt(2))**2*(y + 1)").sqf_list().unwrap();
+        assert_eq!(c, Basic::one());
+        assert_eq!(factors.iter().map(|(_, k)| *k).collect::<Vec<_>>(), [1, 2]);
+    }
+
+    #[test]
+    fn discriminants_of_low_degree() {
+        for (text, value) in [
+            ("a*y**2 + b*y + 3", "b**2 - 12*a"),
+            ("a*y**3 - b", "-27*a**2*b**2"),
+            ("y**6 + a", "-46656*a**5"),
+            ("a*y + b", "1"),
+        ] {
+            let PolyOrExpr::Expr(d) = poly(text).discriminant().unwrap() else {
+                panic!("an expression")
+            };
+            assert_eq!(d, parsed(value), "{}", text);
+        }
+    }
 }

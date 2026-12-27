@@ -69,7 +69,7 @@ fn in_gens(f: &Poly, gens: &[Basic]) -> PolyResult<Poly> {
         }
     }
     let mut terms: Terms = Terms::new();
-    for (m, c) in &f.rep.terms {
+    for (m, c) in &f.rep()?.terms {
         let mut exponents: Monomial = vec![0; gens.len()];
         for (i, e) in m[..positions.len()].iter().enumerate() {
             if *e != 0 {
@@ -96,7 +96,7 @@ pub fn to_polys(polys: &[Basic], gens: &[Basic]) -> PolyResult<Vec<Poly>> {
             }
             Err(e) => return Err(e),
         };
-        if !q.domain.params.is_empty() {
+        if !q.domain.is_numerical() {
             return Err(polynomial_error(format!(
                 "polynomial with rational coefficients expected, got {}",
                 q.to_str()?
@@ -107,12 +107,12 @@ pub fn to_polys(polys: &[Basic], gens: &[Basic]) -> PolyResult<Vec<Poly>> {
             continue;
         }
         let mut d: Int = Int::ONE;
-        for c in q.rep.terms.values() {
+        for c in q.rep()?.terms.values() {
             let den: Int = denom(c);
             d = &d * &den / gcd(&d, &den);
         }
         let scale: Rat = rat_from_int(&d);
-        let terms: Terms = q.rep.terms.iter().map(|(m, c)| (m.clone(), c * &scale)).collect();
+        let terms: Terms = q.rep()?.terms.iter().map(|(m, c)| (m.clone(), c * &scale)).collect();
         result.push(from_terms(&terms, gens)?);
     }
     Ok(result)
@@ -130,8 +130,8 @@ pub fn level_of(f: &Poly, gens: &[Basic]) -> PolyResult<usize> {
     Ok(0)
 }
 
-fn leading_negative(f: &Poly) -> bool {
-    f.rep.terms.values().next_back().is_some_and(rat_is_negative)
+fn leading_negative(f: &Poly) -> PolyResult<bool> {
+    Ok(f.rep()?.terms.values().next_back().is_some_and(rat_is_negative))
 }
 
 /// The irreducible non-constant factors with positive leading coefficient.
@@ -141,7 +141,7 @@ fn factors(f: &Poly) -> PolyResult<Vec<Poly>> {
         if g.is_ground() {
             continue;
         }
-        out.push(if leading_negative(&g) { g.neg() } else { g });
+        out.push(if leading_negative(&g)? { g.neg() } else { g });
     }
     Ok(out)
 }
@@ -172,7 +172,7 @@ fn main_first(f: &Poly, x: &Basic) -> PolyResult<Poly> {
 fn coefficients(f: &Poly) -> PolyResult<Vec<Terms>> {
     let n: usize = f.degree(0)?.max(0) as usize;
     let mut out: Vec<Terms> = vec![Terms::new(); n + 1];
-    for (m, c) in &f.rep.terms {
+    for (m, c) in &f.rep()?.terms {
         out[n - m[0] as usize].insert(m[1..].to_vec(), c.clone());
     }
     Ok(out)
@@ -199,7 +199,7 @@ fn psc(f: &Poly, g: &Poly) -> PolyResult<Vec<Poly>> {
             return Ok(Vec::new());
         }
         let mut by_degree: Vec<BTreeMap<Monomial, Int>> = vec![BTreeMap::new(); n as usize + 1];
-        for (m, c) in &h.rep.terms {
+        for (m, c) in &h.rep()?.terms {
             by_degree[n as usize - m[0] as usize].insert(m[1..].to_vec(), numer(c));
         }
         Ok(by_degree.into_iter().map(|d| ring.ring.from_dict(d)).collect())
@@ -231,7 +231,7 @@ fn psc(f: &Poly, g: &Poly) -> PolyResult<Vec<Poly>> {
 /// The nonzero reducta in the first generator (`_reducta`).
 fn reducta(f: &Poly) -> PolyResult<Vec<Poly>> {
     let mut out: Vec<Poly> = Vec::new();
-    let mut terms: Terms = f.rep.terms.clone().into_iter().collect();
+    let mut terms: Terms = f.rep()?.terms.clone().into_iter().collect();
     while !terms.is_empty() {
         out.push(from_terms(&terms, &f.gens)?);
         let top: u32 = terms.keys().map(|m| m[0]).max().expect("terms");

@@ -404,7 +404,7 @@ pub fn factor_signs(polys: &[Poly], projection: &[Vec<Poly>], gens: &[Basic]) ->
         let mut items: Vec<(usize, usize, usize)> = Vec::new();
         for (g, e) in factors {
             let mut g: Poly = g;
-            if g.rep.terms.values().next_back().is_some_and(rat_is_negative) {
+            if g.rep()?.terms.values().next_back().is_some_and(rat_is_negative) {
                 g = g.neg();
                 if e % 2 == 1 {
                     c = -c;

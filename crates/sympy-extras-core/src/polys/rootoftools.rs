@@ -250,7 +250,8 @@ fn transformed(f: &Basic, t: &Basic) -> PolyResult<(Basic, Polynomial)> {
         Err(e) if is_failure(&e) => return ex(&numerator),
         Err(e) => return Err(e),
     };
-    if native.gens.as_slice() != std::slice::from_ref(t) {
+    if native.gens.as_slice() != std::slice::from_ref(t) || native.is_ex() {
+        // (over EX: the polynomial as SymPy keeps it, its roots not scaled)
         return ex(&numerator);
     }
     let (coeff, poly) = crate::polys::polyroots::preprocess_roots(&native)?;
@@ -721,10 +722,32 @@ pub fn doit(e: &Basic) -> R {
     add(&values)
 }
 
-/// The derivative: a `RootSum` of the derivative (`_eval_derivative`).
+/// The derivative of the sum, the roots moving with `s` when the polynomial
+/// depends on it: at a simple root of `P(t, s)`, `r' = -P_s(r)/P_t(r)`, so the
+/// summand is `f_s - f_t P_s/P_t` (SymPy differentiates the summand only,
+/// sympy/sympy#31179); an unevaluated derivative for a polynomial whose roots
+/// are not simple for a generic `s` (`_eval_derivative_node`).
 pub fn derivative(e: &Basic, s: &Basic) -> R {
+    use crate::polys::polytools::{cancel, gcd_expr};
     let (f, var, body, t) = parts(e);
-    let d: Basic = crate::core::function::derivative(body, s)?;
+    let mut d: Basic = crate::core::function::derivative(body, s)?;
+    let p_s: Basic = crate::core::function::derivative(f, s)?;
+    if p_s != Basic::zero() {
+        let p_t: Basic = crate::core::function::derivative(f, t)?;
+        let unevaluated = || crate::core::function::derivative_node(e, &[(s.clone(), 1)]);
+        let common: Basic = match gcd_expr(f, &p_t, std::slice::from_ref(t)) {
+            Ok(common) => common,
+            Err(PolyError::Polys(..) | PolyError::HeuristicGCDFailed(_)) => return Ok(unevaluated()),
+            Err(error) => return Err(error),
+        };
+        if common.has(t) {
+            return Ok(unevaluated());
+        }
+        let rate: Basic = cancel(&mul(&[p_s, pow(&p_t, &Basic::negative_one())?])?, &[])?;
+        let moving: Basic = rate.xreplace(&HashMap::from([(t.clone(), var.clone())]));
+        let slope: Basic = crate::core::function::derivative(body, var)?;
+        d = add(&[d, mul(&[Basic::negative_one(), slope, moving])?])?;
+    }
     let poly: Polynomial = Polynomial::new(None, polynomial_coefficients(f, t)?, t, HashMap::new())?;
     root_sum_new(&poly, var, &d, true)
 }
