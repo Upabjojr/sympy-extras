@@ -135,7 +135,8 @@ AntiderivativeStep = Callable[[Expr, Symbol, Assumptions, bool], Optional[Expr]]
 #: the exact ones, which fail fast; the heuristics (the Risch–Norman
 #: method, the substitutions, SymPy's manual and Meijer routes) spend
 #: their whole budget on every piece of every mapped range
-_METHODS: Final[tuple[str, ...]] = ('rational', 'radicals', 'exponential', 'trigonometric', 'risch', 'trager',
+_METHODS: Final[tuple[str, ...]] = ('derivatives', 'hypergeometric', 'half angle', 'tangent power', 'exponential sinusoid',
+                                    'rational', 'radicals', 'exponential', 'trigonometric', 'risch', 'trager',
                                     'binomial', 'manual', 'meijer')
 
 

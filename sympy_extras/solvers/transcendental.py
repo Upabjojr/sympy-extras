@@ -208,8 +208,9 @@ def _relation(op: str, lhs: Expr, rhs: Expr) -> Boolean:
 
 def _coefficients(e: Expr, v: Symbol) -> Optional[dict[int, Expr]]:
     """The nonzero coefficients of ``e`` as a polynomial in ``v`` (by
-    degree), ``None`` when it is not one (SymPy's ``Poly(e, v)``, whose
-    domain ``EX`` is not ported, for the transcendental coefficients)."""
+    degree), ``None`` when it is not one (SymPy's ``Poly(e, v)``, the
+    transcendental coefficients expanded as expressions rather than over
+    ``EX`` or ``ZZ[exp(y)]``)."""
     ex = expand(e)
     gathered: dict[int, list[Expr]] = {}
     for t in (ex.args if isinstance(ex, Add) else (ex,)):

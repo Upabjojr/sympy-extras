@@ -107,6 +107,44 @@ def limit(e: ExprLike, z: Symbol, z0: ExprLike, dir: str = "+", cases: bool = Fa
     return Limit(e, z, z0, dir).doit(deep=False, cases=cases)
 
 
+def _sums_in_the_variable(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
+    """The limit of an expression with sums whose limits have the
+    variable ``z`` (Gruntz's algorithm has no mrv set for a ``Sum``,
+    sympy/sympy#6491): a constant times ``Sum(f, (k, a, z))`` with ``f``
+    and ``a`` free of ``z`` at ``z0 = oo`` is the series ``Sum(f, (k, a,
+    oo))``, the limit of its partial sums by definition; otherwise the
+    sums are evaluated and the limit is that of the closed forms.
+    ``None`` when there is no such sum or a sum stays unevaluated."""
+    from sympy_extras.concrete.expr_with_limits import Sum
+    nodes = [node for node in e.atoms(Sum) if isinstance(node, Sum) and any(
+        bound.has(z) for _, lower, upper in node.limits for bound in (lower, upper))]
+    if not nodes:
+        return None
+    constant, rest = e.as_independent(z, as_Add=False)
+    if isinstance(z0, Infinity) and isinstance(rest, Sum) and len(rest.limits) == 1 and not rest.function.has(z):
+        k, lower, upper = rest.limits[0]
+        if upper == z and not lower.has(z):
+            infinite = Sum(rest.function, (k, lower, oo))
+            series = infinite.doit()
+            # (the series unevaluated where it is not found to converge, a case of a Piecewise: this limit there)
+            dropped: dict[Basic, Basic] = {infinite: Integer(0)}
+            unevaluated: dict[Basic, Basic] = {infinite: Limit(rest, z, z0, dir)}
+            if not series.xreplace(dropped).has(Sum) and series != infinite:
+                return constant * as_expr(series.xreplace(unevaluated))
+    rule: dict[Basic, Basic] = {}
+    for node in nodes:
+        done = node.doit()
+        if done.has(Sum):
+            return None
+        rule[node] = done
+    replaced = as_expr(e.xreplace(rule))
+    try:
+        found = limit(replaced, z, z0, dir)
+    except (NotImplementedError, ValueError, TypeError, PoleError):
+        return None
+    return None if isinstance(found, Limit) else found
+
+
 #: the sums which :func:`heuristics` is taking the limit of as products of their factors
 _FACTORING: set[tuple[Expr, Symbol, Expr, str]] = set()
 
@@ -495,6 +533,9 @@ class Limit(Expr):
         z, z0, dir = self._z, self._z0, self._dir
         if isinstance(z0, ComplexInfinity) or not self._expr.has(z):
             return self.doit(deep)
+        summed = _sums_in_the_variable(self._expr, z, z0, dir)
+        if summed is not None:
+            return summed
         e = without_catalan(self._expr, z, z0)
         cases = with_cases_at_poles(e, z, z0, dir)
         if cases is not None:

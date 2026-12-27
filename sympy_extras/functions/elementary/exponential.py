@@ -355,7 +355,7 @@ class Exp(DefinedFunction):
                 arg0 = found
             else:
                 raise PoleError("Cannot expand %s around 0" % (self,))
-        if arg0.is_infinite is False:
+        if arg0.is_infinite is False or _finite_constant(arg0, x):
             return exp(arg0)
         raise PoleError("Cannot expand %s around 0" % (self,))
 
@@ -1091,6 +1091,20 @@ def exp_polar(z: ExprLike) -> Expr:
 
 
 COMMUTING_WITH_ARGS.add(Exp)
+
+
+def _finite_constant(e: Expr, x: Symbol) -> bool:
+    """Whether ``e`` is free of ``x`` and of the infinities, and each of
+    its symbols stands for a finite number (a plain symbol does, see
+    ``docs/conventions.md``; one declared infinite or extended real does
+    not): ``I*pi*D``, the leading term of ``D*log(N - 1)`` at ``N = 0``,
+    whose ``is_infinite`` is ``None``, made the series of ``(N - 1)**D``
+    raise ``PoleError`` (sympy/sympy#6235, #6236)."""
+    from sympy_extras.core.numbers import ComplexInfinity, Infinity, NaN, NegativeInfinity
+    if e.has(x) or e.has(Infinity, NegativeInfinity, ComplexInfinity, NaN):
+        return False
+    return all(s.is_finite is True or (s.is_infinite is not True and s.is_extended_real is not True)
+               for s in e.free_symbols)
 
 
 def _unresolved_leading_term(lead: Expr, x: Symbol) -> bool:

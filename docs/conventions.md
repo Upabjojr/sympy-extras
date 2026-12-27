@@ -15,6 +15,8 @@ function (see AGENTS.md).
 | [A disjunction with an undefined part, in `simplify`](#simplify-reads-each-relation-on-its-own) | each relation on its own | `solve` |
 | [Isolated values of the parameters](#isolated-values-of-the-parameters) | cases in the answer | `special_values=False` (`indefinite_integral`) |
 | [Parameters in limits](#limits-are-generic) | generic value | `cases=True` |
+| [Limits under assumptions with no assumption on a parameter](#limits-under-assumptions-with-parameters-of-unknown-sign) | real parameters, cases of every sign and of the degenerate values | state the assumptions |
+| [Powers of sines and cosines with symbolic exponents](#powers-of-sines-and-cosines-with-symbolic-exponents) | `2F1` in `sin(u)**2`, cases for negative odd exponents | none |
 | [Limits of functions growing faster than their argument](#limits-of-functions-of-unknown-growth) | unevaluated | none |
 | [Order terms at another point, in `gruntz`](#limits-of-functions-of-unknown-growth) | `NotImplementedError` | none |
 | [Parameters in matrices](#matrices-are-generic) | generic value | `parametric_cases` |
@@ -50,8 +52,14 @@ function (see AGENTS.md).
 | [Only exact solutions](#only-exact-solutions) | `solve` returns no decimals | SymPy's `nsolve`, mpmath's `findroot` |
 | [Infinitely many integer solutions](#infinitely-many-integer-solutions) | families in `k, p, q` | none |
 | [The gcd with 0](#the-gcd-over-the-rationals) | not made monic | `Poly.gcd` |
+| [The domain of a `Poly` with irrational coefficients](#the-domain-of-a-poly-with-irrational-coefficients) | SymPy's: `ZZ[pi]`, `EX` for algebraic numbers | `domain='EX'`; `extension=True` in `gcd`, `factor`, `cancel` |
 | [`expand` and `Piecewise`](#expand-and-piecewise) | branches left alone | none |
 | [The derivative of a `RootSum` with moving roots](#the-derivative-of-a-rootsum-with-moving-roots) | through the simple roots; unevaluated for repeated ones | none |
+| [Undefined functions in definite integrals](#undefined-functions-in-definite-integrals) | smooth: `f(b) - f(a)` for `f'` | none |
+| [Square roots of `A + A*sin(u)`](#square-roots-of-one-plus-a-sine) | continuous on the real line, with `floor(re(u)/pi)` | none |
+| [Conditions `Eq(x, c)` in a definite integral](#conditions-of-measure-zero-in-a-definite-integral) | weigh nothing | none |
+| [The limit of partial sums](#the-limit-of-partial-sums) | the series, unevaluated where it diverges | none |
+| [A symbolic power in a series](#a-symbolic-power-in-a-series) | `1/(x**D - 1)` kept as a coefficient | none |
 
 ## Undefined points
 
@@ -161,6 +169,28 @@ integral, sum and series built on them. `cases=True` adds them
 
 ```
 
+### Limits under assumptions with parameters of unknown sign
+
+`assumptions.limits.limit` takes the parameters as real numbers and splits
+the answer into the sign cases the computation depends on. A value of a
+parameter at which the generic value is not defined (a base of a power
+which vanishes there), or at which the degree of a polynomial in the
+variable drops (its leading coefficient vanishes), gets the cases of the
+sign of that expression, not of the differences of the parameters
+(sympy/sympy#5172: `r = -1` makes `n + r*(n - r + 1)` a constant). A
+direction of an infinity which turns with a parameter, `oo*exp(I*pi*c)`,
+is a value: the sign of its real factor is split, not that of the complex
+number. The alternative, the generic value only, is `core.limits.limit`.
+
+```python
+>>> from sympy_extras.assumptions.limits import limit as limit_under
+>>> c = symbols('c')
+>>> e = ((-n*(n + 2))**c - 2*(-n*(n + 3)/2)**c - n)/(n**c - n)
+>>> limit_under(e, n, oo, assumptions=c > 1)
+(-oo)*exp(I*pi*(c - 1))
+
+```
+
 ### Limits of functions of unknown growth
 
 Gruntz's algorithm compares the growth of the parts of an expression. SymPy's
@@ -207,6 +237,22 @@ of conditions and answers ([matrices.md](matrices.md)).
 >>> M = ExprMatrix.from_rows([[a, 1], [1, a]])
 >>> M.rank(), parametric_cases(M, 'rank')
 (2, [(Eq(a, -1), 1), (Eq(a, 1), 1), (Ne(a, -1) & Ne(a, 1), 2)])
+
+```
+
+### The limit of partial sums
+
+The limit of a sum whose upper limit is the variable is the value of the
+series. Where the series is known to converge under a condition only (a
+geometric series in a parameter of unknown size), the other case is the
+limit, unevaluated: a sum which diverges has no limit to give
+(sympy/sympy#6491).
+
+```python
+>>> from sympy_extras.concrete.expr_with_limits import Sum
+>>> r = Symbol('r', positive=True)
+>>> limit(Sum(1/(1 + r)**k, (k, 1, n)), n, oo).cancel()
+1/r
 
 ```
 
@@ -485,6 +531,78 @@ False
 
 ```
 
+### Powers of sines and cosines with symbolic exponents
+
+`sin(u)**n*cos(u)**m` with integers `n`, `m` of which one at least is a
+symbol is integrated by the Gauss hypergeometric function of `sin(u)**2`,
+with the factor `cos(u)**(m + 1)*(cos(u)**2)**(-(m + 1)/2)`, of modulus 1
+and locally constant, which makes it an antiderivative for every complex
+`u` (sympy/sympy#29836; the incomplete beta function `B(sin(u)**2; (n +
+1)/2, (m + 1)/2)/2` of the issue holds where `sin(u)` and `cos(u)` are
+positive only). The form fails at the negative odd `n`, an infinite family
+written with `Mod(n, 2)`: there the form in `cos(u)**2` is a case of its
+own, and when `m` is a negative odd integer too, the finite sum in `tan(u)`.
+A numeric odd exponent is left to the substitution `v = cos(u)` or
+`v = sin(u)`, which gives an elementary form with cases at the isolated
+values of the other exponent.
+
+```python
+>>> from sympy_extras.functions import sin
+>>> from sympy_extras.integrals.trigonometric import symbolic_sin_cos_antiderivative
+>>> p = symbols('p', integer=True)
+>>> symbolic_sin_cos_antiderivative(sin(x)**p, x).args[-1].expr
+sin(x)**(p + 1)*cos(x)*hyper((1/2, p/2 + 1/2), (p/2 + 3/2,), sin(x)**2)/((p + 1)*sqrt(cos(x)**2))
+
+### Undefined functions in definite integrals
+
+An undefined function `f(x)` is taken as smooth, as in the series (see
+[Series of undefined functions](#series-of-undefined-functions)): the
+integral of an expression of undefined functions which has an antiderivative
+without singular functions is that antiderivative between the ends
+(sympy/sympy#6407). A function which has a pole in the range would make the
+value wrong; nothing in an undefined function says where it has one.
+
+```python
+>>> from sympy_extras.core import Function
+>>> from sympy_extras.integrals.integral import Integral
+>>> f, t = Function('f'), Symbol('t')
+>>> Integral(f(t).diff(t), t, 0, x).doit()
+-f(0) + f(x)
+
+```
+
+### Square roots of one plus a sine
+
+`sqrt(A + A*sin(u))` and `sqrt(A - A*sin(u))`, `sqrt(A + A*cos(u))`,
+`sqrt(A - A*cos(u))` with a linear `u` are `sqrt(2*A)*Abs(cos(v))` on the
+real line, which has kinks; their antiderivative is written with
+`k = floor(re(v)/pi)` so that it is continuous on the real line (the
+antiderivative of a continuous function), and right at complex points off
+the lines `re(v) = k*pi` (sympy/sympy#5677). `Abs(cos(v))` gives no
+antiderivative for complex `x`; one without the floor jumps at every zero of
+the radicand.
+
+```python
+>>> from sympy_extras.functions import sin
+>>> indefinite_integral(sqrt(2 + 2*sin(x)), x)
+-4*cos(x/2 - pi*floor((re(x)/2 + pi/4)/pi) + pi/4) + 8*floor((re(x)/2 + pi/4)/pi)
+
+```
+
+### Conditions of measure zero in a definite integral
+
+A case `Eq(x, c)` of the integrand (from an inner integral, such as the case
+`y = 0` of the integral of `sin(x*y*z)` in `x`) weighs nothing in the
+integral over `x`, and is dropped before integrating; a `Ne(x, c)` holds.
+A `DiracDelta` keeps them (sympy/sympy#5741).
+
+```python
+>>> from sympy_extras.functions import Piecewise
+>>> definite_integral(Piecewise((1, Eq(x, 0)), (x, True)), (x, 0, 1))
+1/2
+
+```
+
 ### The derivative with respect to a function
 
 `diff(e, f(x))` takes `f(x)` as an independent variable, as in the calculus
@@ -625,6 +743,23 @@ itself, without an order term; sympy/sympy#21394).
 >>> z = Symbol('z')
 >>> Subs(Derivative(f(x, z), x), x, g(z)).series(z, 0, 2).getO()
 O(z**2)
+
+```
+
+### A symbolic power in a series
+
+The series of a product of a function `h(x)` and a rational function
+`u(x**D)` with a symbolic `D`, bounded at 0 and at infinity (`1/(x**D - 1)`),
+is the series of `h` times `u(x**D)`, kept as a coefficient as `x**D` is
+alone. The expansion of `u` has a number of terms below the order which
+grows as `D` decreases, and none for all `D`. The order term is right for
+`re(D) != 0`, where `x**D` tends to 0 or to infinity (sympy/sympy#6235,
+sympy/sympy#6236).
+
+```python
+>>> N, D = symbols('N D')
+>>> ((N - 1)**D/(N**D - 1)).series(N, 0, 2)
+(-D*N*exp(I*pi*D) + exp(I*pi*D))/(N**D - 1) + O(N**2)
 
 ```
 
@@ -774,6 +909,37 @@ content stays, as over the integers. `Poly.gcd` over `QQ` is monic.
 2*x
 >>> Poly(2*x, x, domain='QQ').gcd(Poly(0, x, domain='QQ')).as_expr()
 x
+
+```
+
+### The domain of a `Poly` with irrational coefficients
+
+`Poly` chooses its domain as SymPy's `construct_domain` does: numbers and
+functions which are not algebraic numbers (`pi`, `E`, `sin(1)`, `exp(y)`,
+`sqrt(y)`) are generators of a polynomial ring or fraction field
+(`ZZ[pi]`, `QQ(exp(y))`); an algebraic number (`sqrt(2)`, a `CRootOf`), or
+two generators which share a symbol (`y` and `sin(y)`), give the domain
+`EX`, whose elements are expressions. Over `EX` an element is zero when its
+normal form (`cancel`, then the products expanded) is zero: a relation
+which that does not see, such as the minimal polynomial of a `CRootOf`, is
+not used, and the gcd, the division and the degree are those of SymPy's
+`EX`. The alternative, the number field of the algebraic coefficients
+(SymPy's `extension=True`), has exact zero tests and is what the functions
+`gcd`, `lcm` and `resultant` use first when the coefficients are algebraic
+numbers; `factor` over `EX` leaves the polynomial as it is, as SymPy does.
+`roots` of a polynomial over `EX` or over a domain such as `ZZ[pi]` uses the
+formulas over `EX` (the number field of algebraic coefficients, simplified
+roots) first, as before these domains were ported, and the composite
+domain when those do not find every root: `roots(2*x + 1 - exp(3), x)` is
+`-1/2 + exp(3)/2`, where SymPy factors the root of `ZZ[E]`, `(-1 +
+E)*(1 + E + exp(2))/2`.
+
+```python
+>>> from sympy_extras.core import pi, sqrt
+>>> Poly(x - pi, x), Poly(x**2 - sqrt(2), x)
+(Poly(x - pi, x, domain='ZZ[pi]'), Poly(x**2 - sqrt(2), x, domain='EX'))
+>>> Poly(x**2 - 2, x, domain='EX').gcd(Poly(x - sqrt(2), x))
+Poly(x - sqrt(2), x, domain='EX')
 
 ```
 

@@ -8,6 +8,78 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (open bugs, group F)
+
+- `integrate(sin(x)**n*cos(x)**m, x)` with symbolic integers `n`, `m`
+  (sympy/sympy#29836): the Gauss hypergeometric form in `sin(x)**2`, right
+  for complex `x`, with cases for the negative odd exponents (the form in
+  `cos(x)**2`, and a finite sum in `tan(x)` when both are negative odd);
+  `trigonometric.symbolic_sin_cos_antiderivative`.
+- `manualintegrate` integrates the binomial differentials of Chebyshev's
+  third case, `(m + 1)/n + p` an integer (sympy/sympy#30441), by
+  `t = (a + b*x**n)**(1/s)/x**(n/s)`, which holds for every complex `x`
+  (the textbook substitution only for `x > 0`); a rational integrand in `t`
+  falls back on `ratint`; cases `a = 0` and `b = 0`.
+- The limit of sympy/sympy#5172 under `assumptions.limits.limit` without
+  any assumption: 13 s instead of more than 400, with the cases `r = -1`
+  and `c = 1/2` instead of spurious cases on `c - r` and an unevaluated
+  branch. Gruntz splits `(w**k*R)**c` for any `R`; the degenerate values
+  of a parameter are found where the piece is undefined or a leading
+  coefficient vanishes; a turning direction `oo*exp(I*pi*c)` is a value.
+- `rsolve_linear` solves recurrences whose coefficients are rational in
+  `c**n` (a q-analogue of Abramov's rational solutions, polynomial in `n`;
+  new module `solvers.qrecurr`) instead of raising `ValueError` (V309 of
+  the SymPy test dump); other coefficients that are not rational in `n`
+  give `None`.
+- `meijerint_indefinite` of `x**(1/4)*log(x)`, `log(x)/x**2`, `x*log(x)`,
+  `sqrt(x)*log(x)**2`: under 0.6 s instead of 7 to 25 s (the check point
+  `x = I` lay on the circle of convergence of the G-functions).
+
+### Fixed (open bugs, group G)
+
+- `definite_integral` of `x**a/cosh(x)**2` and `x**a/sinh(x)**2` over
+  `(0, oo)` by two new Mellin kernels (sympy/sympy#6875: `pi**2/12`); of
+  `exp(A*x**2 + B*x + C)` with products of parameters in `A, B`
+  (sympy/sympy#6524); of expressions of undefined functions with an
+  antiderivative, as `f(b) - f(a)` (sympy/sympy#6407); a `Piecewise` with
+  conditions free of the variable is integrated branch by branch, `Eq(x, c)`
+  conditions weigh nothing and `Ci`/`Chi` with a logarithm are integrated as
+  series, so that the integral of `sin(x*y*z)` over `[0, pi]**3` is a
+  hypergeometric value (sympy/sympy#5741); the cases of an unevaluated inner
+  integral are no kinks of the outer one (sympy/sympy#6427: the bound
+  variable appeared in the condition).
+- `indefinite_integral` of `sqrt(A + A*sin(u))` and the like (continuous on
+  the real line, sympy/sympy#5677), of `tan(u)**(m/n)` (sympy/sympy#7051), of
+  `exp(p*x)` times sines and cosines of linear arguments (sympy/sympy#4232),
+  of `x**(s - 1)*hyper(a, b, k*x**m)` and of derivatives of undefined
+  functions.
+- `limit` of a sum whose upper limit is the variable is the series, with the
+  limit unevaluated where it may diverge (sympy/sympy#6491).
+- `summation` of exponentials `exp(-l1*i - l2*j)` as powers, with the cases
+  where their ratio is 1 (sympy/sympy#5953).
+- `series` of `(N - 1)**D` at `0` with a symbolic `D` raised `PoleError`;
+  `1/(N**D - 1)` is kept as a coefficient (sympy/sympy#6235,
+  sympy/sympy#6236).
+
+### Fixed (open bugs, group E)
+
+- `Poly` over `EX` and over composite domains with number generators
+  (sympy-extras#75): `Poly(x - pi, x)` is over `ZZ[pi]`,
+  `Poly(x*sin(1) + 1, x)` over `ZZ[sin(1)]`, `Poly(x**2 - sqrt(2), x)` and
+  `Poly(x - CRootOf(z**5 + z + 1, 0), x)` over `EX`, as SymPy's
+  `construct_domain` chooses (they raised `CoercionFailed`, "not ported
+  yet"). Over `EX` the arithmetic, `div`, `exquo`, `gcd`, `lcm`,
+  `cofactors`, `cancel`, `monic`, `resultant`, `discriminant`, `diff`,
+  `eval` and `sqf_list` (one generator) are SymPy's, and `factor_list`
+  gives the polynomial itself; `domain='EX'` is accepted. `gcd`, `lcm` and
+  `resultant` of expressions with algebraic coefficients still compute over
+  their number field first. `sqf`, `sqf_list`, `gcd`, `resultant`,
+  `discriminant`, `apart` and `roots` now answer for coefficients such as
+  `pi` (`gcd(x**2 - pi**2, x + pi, x)` is `x + pi`), and the definite
+  integrals of polynomials times absolute values with such coefficients
+  are computed by cases. The domains with floats (`RR`), `I` (`ZZ_I`) and
+  algebraic fields `QQ<sqrt(2)>` in `Poly` are still not ported.
+
 ### Fixed (exponentials of imaginary arguments over the reals)
 
 - `solve` and `solveset` over the reals took `exp(I*x)` for a real

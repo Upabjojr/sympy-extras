@@ -456,6 +456,8 @@ def apart(f: ExprLike, x: Optional[ExprLike] = None, full: bool = False, extensi
             raise NotImplementedError('the full partial fraction decomposition in %s' % (variable,))
         try:
             common, P, Q = Poly(numer, variable).cancel(Poly(denom, variable))
+            if Q.is_ex:
+                raise CoercionFailed('algebraic coefficients: over their number field')
         except (CoercionFailed, PolynomialError):
             return _full_apart(numer, denom, variable)
         polynomial, P = P.div(Q)
@@ -477,6 +479,9 @@ def apart(f: ExprLike, x: Optional[ExprLike] = None, full: bool = False, extensi
         raise NotImplementedError('multivariate partial fraction decomposition')
     try:
         common, P, Q = Poly(numer, *gens).cancel(Poly(denom, *gens))
+        if Q.is_ex:
+            # algebraic coefficients (sqrt(2)): over their number field
+            raise CoercionFailed('the coefficients of %s are in EX' % (Q,))
     except CoercionFailed:
         found = _ext_apart(e, x, [])
         if found is None and isinstance(gens[0], Symbol):

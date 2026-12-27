@@ -143,6 +143,8 @@ def _polynomial(ring: PolyRing[int], symbols: Sequence[Symbol], equation: Equati
         raise ValueError("not a polynomial in the variables: %s" % expr)
     except Exception:
         raise ValueError("not a polynomial with rational coefficients: %s" % expr)
+    if poly.is_ex:
+        raise ValueError("not a polynomial with rational coefficients: %s" % expr)
     n = len(symbols)
     terms = {m[:n]: c for m, c in poly.rep.terms.items()}
     if any(any(m[n:]) for m in poly.rep.terms):
