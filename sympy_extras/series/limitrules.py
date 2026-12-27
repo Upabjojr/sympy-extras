@@ -51,7 +51,7 @@ from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras._timeout import attempt
 from sympy_extras.settings import settings
 
-__all__ = ['with_cases_at_poles', 'equivalent_limit', 'modulus_limit', 'limit_by_gammas', 'without_catalan']
+__all__ = ['with_cases_at_poles', 'equivalent_limit', 'modulus_limit', 'dominant_modulus_limit', 'limit_by_gammas', 'without_catalan']
 
 #: the errors by which the search for a limit says that it fails
 _FAILURES: Final = (NotImplementedError, ValueError, PoleError)
@@ -373,6 +373,82 @@ def _modulus_limit(terms: tuple[Expr, ...], t: Symbol, point: Expr) -> Optional[
     if infinite > 1:
         return None
     return zoo if infinite else add(*total)
+
+
+def dominant_modulus_limit(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
+    """The limit of a product of powers of moduli ``Abs(F)`` and of other
+    factors, each sum in ``F`` replaced by the modulus of its dominant term:
+    ``|T + R| = |T|*|1 + R/T|`` and the second factor tends to 1 when the
+    modulus of every other term is ``o(|T|)``. Gruntz's algorithm needs the
+    signs of the exponents of its exponentials, which complex powers such as
+    ``(3*I)**x`` have not (sympy/sympy#31871); ``None`` when no sum has one
+    dominant term.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import Symbol, I, oo
+    >>> from sympy_extras.functions import abs_
+    >>> x = Symbol('x')
+    >>> dominant_modulus_limit(abs_((1 + (-2)**x)/(1 + (3*I)**x)), x, oo, '-')
+    0
+    """
+    from sympy_extras.functions.elementary.complexes import Abs
+    if not e.has(Abs):
+        return None
+    moved, t, point = _on_the_way(e, z, z0, dir)
+    factors: list[Expr] = []
+    replaced = False
+    for factor in Mul.make_args(moved):
+        base, exponent = factor.as_base_exp()
+        if isinstance(base, Abs) and base.has(t) and not exponent.has(t) and exponent.is_real is True:
+            inner = _dominant_modulus(as_expr(base.args[0]), t, point)
+            if inner is None:
+                return None
+            factors.append(inner**exponent)
+            replaced = True
+        elif factor.has(Abs) and factor.has(t):
+            return None
+        else:
+            factors.append(factor)
+    if not replaced:
+        return None
+    return _found(mul(*factors), t, point, '+')
+
+
+def _dominant_modulus(e: Expr, t: Symbol, point: Expr) -> Optional[Expr]:
+    """An expression whose ratio to ``Abs(e)`` tends to 1, ``e`` a product
+    of powers of sums; ``None`` when a sum has no dominant term."""
+    from sympy_extras.functions.elementary.complexes import abs_
+    moduli: list[Expr] = []
+    for factor in Mul.make_args(e):
+        base, exponent = factor.as_base_exp()
+        if not base.has(t):
+            moduli.append(abs_(factor))
+            continue
+        if exponent.has(t) or exponent.is_real is not True:
+            return None
+        if not isinstance(base, Add):
+            split = _modulus(base, t)
+            if split is None:
+                return None
+            moduli.append(split[0]**exponent)
+            continue
+        sizes: list[Expr] = []
+        for term in base.args:
+            split = _modulus(as_expr(term), t)
+            if split is None:
+                return None
+            sizes.append(split[0])
+        dominant: Optional[Expr] = None
+        for i, size in enumerate(sizes):
+            if all(j == i or _found(other/size, t, point, '+') == 0 for j, other in enumerate(sizes)):
+                dominant = size
+                break
+        if dominant is None:
+            return None
+        moduli.append(dominant**exponent)
+    return mul(*moduli)
 
 
 def _lambertw_forms(node: Expr, z: Symbol, z0: Expr, dir: str, factor: Symbol) -> Optional[tuple[Expr, Expr]]:

@@ -165,7 +165,7 @@ from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import I, ImaginaryUnit, Integer, Rational, number_from_fraction
 from sympy_extras.core.power import Pow, pow, sqrt
 from sympy_extras.core.symbol import Dummy, Symbol
-from sympy_extras.functions.elementary.complexes import Im, Re, Sign, sign
+from sympy_extras.functions.elementary.complexes import Im, Re, Sign
 from sympy_extras.functions.elementary.exponential import Log, log
 from sympy_extras.functions.elementary.trigonometric import atan
 from sympy_extras.functions.special.delta_functions import DiracDelta
@@ -1301,7 +1301,10 @@ def _integrate_over(F: _Field[T], parsed: _Parsed, x: Symbol, logarithms: bool) 
         constant = sqrt(radical.Q_expr)
         g = radical.B * radical.d_expr * constant
         extra = ratint(g, x) if logarithms else _ZERO
-        orientation = sign(radical.d_expr) if radical.d.degree >= 1 else _ONE
+        # (w/sqrt(c) = sqrt(P)/(d*sqrt(c)), +1 or -1 on each component and constant there for complex x
+        # too; sign(d), the same for real x, made -sign(x)/x the antiderivative of 1/(x*sqrt(x**2)), wrong
+        # off the real line: sympy/sympy#30236)
+        orientation = sqrt(radical.P_expr) / (radical.d_expr * constant) if radical.d.degree >= 1 else _ONE
         remainder = _Pair(_ZERO if logarithms else g * orientation, _ZERO, radical.Q_expr, x)
         return _Result(x, radical.P_expr, radical.d_expr, radical.Q_expr, rational_part + orientation * extra,
                        rational_logs, [], [], remainder, False)

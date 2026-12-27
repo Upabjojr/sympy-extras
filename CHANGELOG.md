@@ -131,6 +131,41 @@ remove public functions. Breaking changes are listed here when they happen.
   `1/(a + b*x + c*x**2)**n`, with cases for the parameter values where the
   generic formula divides by zero.
 
+### Fixed (open bugs, group A)
+
+- `O(1, (n, oo)).contains(1/(1 + floor(sqrt(n)) - sqrt(n)))` raised
+  NotImplementedError and `order(floor(sqrt(n)) - sqrt(n), (n, oo))` ValueError:
+  order terms of functions which jump are undecided (`None`), the order term of
+  such an expression is the expression (sympy/sympy#31933).
+- The antiderivative of `1/(x*sqrt(x**2))` (the case `a = 0` of
+  `1/(x*sqrt(x**2 - a**2))`) was `-sign(x)/x`, wrong for complex `x`; it is
+  `-sqrt(x**2)/x**2` (sympy/sympy#30236).
+- `log(zoo*b)` is no longer possibly finite: `0*log(zoo*b)` is `nan`, and
+  `(log(c/a**5)/(3*log(a))).subs(a, 0)` is `nan`, not 0 (sympy/sympy#17528).
+- `reliable_value` took two evaluations which were both 0 for an agreement:
+  a value whose digits all cancel is evaluated again at 1024 bits at least
+  (`log(1 + 10**-100)` is `1e-100`, it was 0); sums of logarithms of
+  rationals which cancel are proved 0.
+- The native `meijerint_indefinite` refuses its antiderivatives which are wrong
+  at complex points (`erf(x**3)`, `Ci(x)`, `Chi(x)`, `Ei(-x/2)/sqrt(x)`,
+  `1/sqrt((x - I)**2 - 1)`; they are kept for a real `x`), and writes
+  `log(1/x)` as `-log(x)`, which was wrong on the negative axis.
+- `limit(Abs((1 + (-2)**x)/(1 + (3*I)**x)), x, oo)` is 0 (was
+  NotImplementedError): moduli of sums by their dominant term
+  (sympy/sympy#31871).
+- `limit(exp(x)*erf2(exp(-x), 2*exp(-x)), x, oo)` is `2/sqrt(pi)` (was
+  NotImplementedError, functions of several arguments; sympy/sympy#30641).
+- The limit of sympy/sympy#5172 under `r > 0` is found with its cases on `c`
+  (the case `c > 1` stayed unevaluated); `zoo` times a function which cancels
+  to 0 has the limit `nan`.
+- `Subs(Derivative(f(x, y, z), x), y, g(x, z)).series(z, 0, 2)` is the Taylor
+  series (it was the `Subs` itself; sympy/sympy#21394).
+- `Integral(exp(x), x).series(x)` is evaluated (it stayed unevaluated), and the
+  series of indefinite integrals at another point, from the left and at `oo`
+  were wrong; the substitution of `g(u)` for the variable of an indefinite
+  integral is a change of variable: `Integral(f(x), x).subs(x, k)` is
+  `Integral(f(k), k)`, it was left unchanged (sympy/sympy#11394, #11388).
+
 ### Fixed (bugs of the Python code noted by the Rust port)
 
 - `limit_seq(fibonacci(n + 1)/fibonacci(n), n)` gave accumulation bounds whose

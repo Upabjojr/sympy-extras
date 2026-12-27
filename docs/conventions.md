@@ -31,9 +31,15 @@ function (see AGENTS.md).
 | [Powers of exponentials in antiderivatives](#powers-of-exponentials-in-antiderivatives) | checked for a complex variable | a real variable |
 | [Integrals over a set](#integrals-over-a-set) | Lebesgue measure: points weigh nothing, overlaps count once | `definite_integral` per interval |
 | [A pole of a linear denominator in the range](#a-pole-of-a-linear-denominator-in-the-range) | no value, unless the numerator vanishes there | none |
+
+| [The series of an indefinite integral](#the-series-of-an-indefinite-integral) | the terms integrated, no constant at the point | the series of `doit()` |
+| [Antiderivatives off the real line](#antiderivatives-off-the-real-line) | right for complex `x`, or refused | a real variable |
 | [The derivative with respect to `f(x)`](#the-derivative-with-respect-to-a-function) | `f(x)` is independent | none |
 | [Sums of extended real numbers](#sums-of-extended-real-numbers) | `ask` leaves them open | none |
 | [Infinite and generic symbols](#infinite-and-generic-symbols) | a plain symbol is finite, `x - x` of an infinite one `nan` | declare the symbol |
+| [The logarithm of a product with `zoo`](#the-logarithm-of-a-product-with-zoo) | not finite, `0*log(zoo*b)` is `nan` | none |
+| [Numerical values which cancel to 0](#numerical-values-which-cancel-to-0) | proved, or 0 again at 1024 bits | none |
+| [Series of undefined functions](#series-of-undefined-functions) | taken as analytic | none |
 | [The derivative of a `Piecewise` at a point](#the-derivative-of-a-piecewise-at-a-point) | the derivative of the function there | none |
 | [Polynomials in `f(x)` or `x + 1`](#polynomials-in-a-function) | the generator is a variable | none |
 | [The numbering of `motzkin`](#the-numbering-of-motzkin) | `motzkin(n)` is `M_n` | none |
@@ -433,6 +439,52 @@ Piecewise((-2*Si(pi/2), Eq(a + pi/2, 0)), ((I*(-Si(a) + Si(a + pi)) + (I*(Si(a) 
 
 ```
 
+### The series of an indefinite integral
+
+`Integral(f, x).series(x, x0)` integrates the terms of the series of `f` at
+`x0` one by one, without a constant: the antiderivative which vanishes at the
+point when it is regular there (SymPy's convention; sympy/sympy#11394 asks
+for a constant, sympy/sympy#11388 for unevaluated integrals as terms). An
+indefinite integral has no constant of its own, and the integrator's
+constant would depend on the method which found it; `doit()` first gives
+the series of that antiderivative. The substitution of a function `g(u)` of
+one symbol for the variable is the change of variable,
+`Integral(f(g(u))*g'(u), u)`, an antiderivative at `g(u)` up to a constant.
+
+```python
+>>> from sympy_extras.core import oo
+>>> from sympy_extras.integrals.integral import Integral
+>>> Integral(exp(x), x).series(x, 0, 3), Integral(exp(x), x).doit().series(x, 0, 3)
+(x + x**2/2 + O(x**3), 1 + x + x**2/2 + O(x**3))
+>>> Integral(1/(1 + x**2), x).series(x, oo, 4)
+1/(3*x**3) - 1/x + O(x**(-4), (x, oo))
+
+```
+
+### Antiderivatives off the real line
+
+An antiderivative in a variable not declared real must have the integrand as
+its derivative at complex points too, and on the negative real axis, where
+the principal powers and logarithms are continuous from above. The Meijer
+G-function route refuses its forms which hold on a part of the real line
+only (SymPy's `lowergamma(2/3, x**6)` form for `erf(x**3)`, its
+`log(1/x)` branch for `|x| > 1`, which is continuous from below on the
+negative axis, is written `-log(x)`), and Trager's algorithm writes
+`sqrt(d**2)/d`, not `sign(d)`, for the component of a radicand `d**2*c`
+(`-sign(x)/x` for `1/(x*sqrt(x**2))` was wrong for complex `x`,
+sympy/sympy#30236). A real variable gets the forms which hold on the line.
+
+```python
+>>> from sympy_extras.functions import log
+>>> from sympy_extras.integrals.trager import trager_antiderivative
+>>> from sympy_extras.integrals.meijerint import meijerint_indefinite
+>>> trager_antiderivative(1/(x*sqrt(x**2)), x)
+-sqrt(x**2)/x**2
+>>> meijerint_indefinite(x*log(x), x)[0].has(log(1/x))
+False
+
+```
+
 ### The derivative with respect to a function
 
 `diff(e, f(x))` takes `f(x)` as an independent variable, as in the calculus
@@ -514,6 +566,65 @@ extended real, or assume `~Q.finite(x)`.
 (False, True)
 >>> xi - xi, 2*xi - xi, xi + xi
 (nan, nan, 2*x)
+
+```
+
+### The logarithm of a product with `zoo`
+
+`log(zoo*b)` is `zoo` for `b != 0` and `nan` at `b = 0`: it is never a finite
+number, and its `is_finite` is `False`, so that `0*log(zoo*b)` is `nan` (in
+SymPy 0, by the rule that 0 times a factor not known infinite is 0). The
+value of `log(c/a**5)/log(a)` at `a = 0` is then `nan` whatever `c`, as it is
+for a number `c` (sympy/sympy#17528); its limit at 0 is another question.
+
+```python
+>>> from sympy_extras.core import zoo, Integer
+>>> from sympy_extras.functions import log
+>>> log(zoo*b).is_finite, Integer(0)*log(zoo*b), (log(b/a**5)/log(a)).subs(a, 0)
+(False, nan, nan)
+
+```
+
+### Numerical values which cancel to 0
+
+`sympy_extras._numeric.reliable_value` evaluates at doubling precisions until
+two values agree. Two values which are both exactly 0 do not agree by
+themselves unless the expression is proved 0: every digit cancelled at both
+precisions, and the true value may be tiny (`log(1 + 10**-100)` rounds its
+argument to 1). The expression is evaluated again at 1024 bits at least
+(four times the last precision): 0 there, or a value below `2**-512` there
+and at twice that precision, is taken for 0 (the residuals of the numerical
+checks which cancel), another value is kept when it is confirmed at twice
+that precision, and the value is `None`, undecided, otherwise. Proved zeros are the core's, the algebraic numbers whose minimal
+polynomial is `x`, and the sums of rational multiples of logarithms of
+positive rationals whose exponents of each prime cancel (`log(3/7) - log(2)
+- log(3/14)`). The alternative, a zero only when proved, left most residual
+checks without a value. A sum with a term whose digits all cancel and another
+with digits (`log(1 + 10**-100) - 10**-100`) still gets the value of the
+second term.
+
+```python
+>>> from sympy_extras.core import Rational
+>>> from sympy_extras._numeric import reliable_value
+>>> reliable_value(log(1 + Rational(1, 10**100)), 15)
+1.00000000000000e-100
+
+```
+
+### Series of undefined functions
+
+An undefined function `f(x)` is taken as analytic: the series of an
+expression of undefined functions, their derivatives and substitutions
+which has no other expansion is its Taylor series from its derivatives
+(`Subs(Derivative(f(x, y, z), x), y, g(x, z)).series(z)` was the `Subs`
+itself, without an order term; sympy/sympy#21394).
+
+```python
+>>> from sympy_extras.core import Function, Subs, Derivative
+>>> f, g = Function('f'), Function('g')
+>>> z = Symbol('z')
+>>> Subs(Derivative(f(x, z), x), x, g(z)).series(z, 0, 2).getO()
+O(z**2)
 
 ```
 
