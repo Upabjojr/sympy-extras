@@ -430,6 +430,10 @@ sympy_extras/
             rde.py           the Risch differential equation, rischDE; degree bounds as integers, OO (native), PORTED FROM SYMPY
             prde.py          the parametric problems, limited_integrate, the structure theorems (native), PORTED FROM SYMPY
             cde.py           the coupled differential systems of the hypertangent cases (native), PORTED FROM SYMPY
+            algebraic.py     integrate_algebraic: roots of Möbius functions and square roots of quadratics of x, exp(c x),
+                             log, atan, tan removed by a change of variable (the derivation D/Du), x as a stand-in
+                             primitive mapped back to x; algebraic integrands to trager (native; the hook is in
+                             risch_integrate_separate)
             polymatrix.py    FieldMatrix: immutable matrices over the field of the tower, rref, nullspace (native)
             risch_sympy.py   the SymPy face: risch_integrate, risch_antiderivative, is_nonelementary, NonElementaryIntegral
                              (a SymPy Integral), rational_risch_de

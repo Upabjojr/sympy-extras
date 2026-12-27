@@ -109,8 +109,9 @@ def _run(f: Expr, x: Symbol) -> Optional[Expr]:
 def risch_antiderivative(f: ExprLike, x: Symbol) -> Optional[Expr]:
     """An elementary antiderivative of ``f`` with respect to ``x`` by the
     transcendental Risch algorithm, or ``None`` when ``f`` has none (the
-    algorithm proves it) or when the algorithm does not apply (an
-    algebraic function, an unimplemented case, the time limit).
+    algorithm proves it) or when the algorithm does not apply (a root which
+    no change of variable of :mod:`.algebraic` removes, an unimplemented
+    case, the time limit).
 
     Examples
     ========

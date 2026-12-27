@@ -531,6 +531,44 @@ False
 
 ```
 
+### Radicals in the Risch algorithm
+
+`risch_integrate` removes a root of a function of `x` by a change of
+variable (`integrals/risch/algebraic.py`). The choices, each of which has a
+defensible alternative:
+
+- **Which method.** A Möbius radicand (`sqrt(x + 1)`, `sqrt(exp(x) + 1)`,
+  `log(x)**(1/3)`) is always removed by the substitution `u =` the root,
+  whose answer is a polynomial in the powers of the root; a radicand without
+  one (`sqrt(x**2 + 1)`, `sqrt(x**3 + 1)`) goes first to Trager's algorithm
+  when the integrand is algebraic in its generator, whose answers are
+  written with the root itself, and only then to Euler's substitution,
+  whose answers are written with Euler's parameter
+  (`log(sqrt(x**2 + 1) + x)`). Trager's algorithm first everywhere gave the
+  shortest forms but took a minute on the nested `sqrt(1 + sqrt(x))`.
+- **Complex forms.** Trager's answer for `sqrt(1 - x**2)` is the
+  logarithm `I*log(-I*x + sqrt(1 - x**2))/2` rather than `asin(x)/2`; both
+  are antiderivatives on the whole cut plane.
+- **Parameters.** A radicand with parameters (`sqrt(a*x + b)`) is treated
+  for generic values, as the transcendental towers are: the answer
+  divides by `a`, and a `NonElementaryIntegral` is a proof for the generic
+  value only (`sqrt(a*x + 1)*exp(x)` is elementary at `a = 0`).
+  `indefinite_integral` adds the cases of the isolated values.
+- **Branches.** The answer is written with the principal roots of the
+  integrand, and for `exp(c*x)` and `tan(c*x + d)` with `x` itself where
+  the integrand has `x` (never `log(exp(x))`), so that it holds at complex
+  points too.
+
+```python
+>>> from sympy_extras.functions import sqrt
+>>> from sympy_extras.integrals.risch.risch import risch_integrate
+>>> risch_integrate(exp(x)*sqrt(exp(x) + 1), x)
+2*(exp(x) + 1)**(3/2)/3
+>>> risch_integrate(x/sqrt(x**4 + 1), x)
+log(x**2 + sqrt(x**4 + 1))/2
+
+```
+
 ### Powers of sines and cosines with symbolic exponents
 
 `sin(u)**n*cos(u)**m` with integers `n`, `m` of which one at least is a

@@ -1402,7 +1402,8 @@ sympy_extras/
         series.py            series expansion of a factor and termwise integration, Fourier series (native)
         series_sympy.py      the SymPy face of series
         recognize.py         PSLQ recognition of integrals (an oracle)
-        risch/               Risch algorithm ported from Aaron Meurer's SymPy pull requests (native; risch_sympy.py is the face)
+        risch/               Risch algorithm ported from Aaron Meurer's SymPy pull requests (native; risch_sympy.py is the face;
+                             algebraic.py: roots inside the tower removed by changes of variable, algebraic functions to trager)
         trager.py            Trager's algorithm for algebraic functions (one square root, roots of index n) (native)
         trager_sympy.py      the SymPy face of trager
         curves.py            Trager's algorithm on a general curve (several or nested radicals) (native)
