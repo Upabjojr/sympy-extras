@@ -1071,6 +1071,38 @@ zero count for sums of even powers (SymPy found none for `x**4 + y**4 =
 
 ```
 
+### Curves in `diophantine`
+
+An equation in two unknowns which is not a binary form plus a constant goes
+to `solvers/diophantine_curves.py`, whose answers are complete: Mordell's
+equation `y**2 = x**3 + k` (and the cubics `y**2 = a*(x + e)**3 + k` in
+disguise) by Thue equations of cubic forms, Runge's method (`y**m = f(x)`
+with a suitable leading coefficient, or a form of highest degree whose real
+zeros are rational and simple), curves with bounded real points, and binary
+forms after a shift. A curve which none of them covers, as `y**2 = x**3 +
+x + 1`, raises `NotImplementedError`: the points of a search in a box are
+not returned as if they were all of them. The same happens when a bound
+asks to examine more than `ENUMERATION_LIMIT` (two million) values, or when
+the Thue solver finds no units for one of the cubic forms (it happens for a
+few `k`, as `k = 110`). The cusp `y**2 = x**3` and the curves of genus 0
+reached by completing a square give families in the parameter `t`.
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.solvers.diophantine import diophantine
+>>> ca, cb = Symbol('a', integer=True), Symbol('b', integer=True)
+>>> sorted(diophantine(cb**2 - ca**3 + 2))
+[(3, -5), (3, 5)]
+>>> diophantine(cb**2 - ca**3)
+{(t**2, t**3)}
+>>> try:
+...     diophantine(cb**2 - ca**3 - ca - 1)
+... except NotImplementedError:
+...     print('not solved')
+not solved
+
+```
+
 ## Sums, images of sets and simplification
 
 ### A sum over an interval

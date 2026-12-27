@@ -41,7 +41,32 @@ remove public functions. Breaking changes are listed here when they happen.
   linear recurrences with constant coefficients (Faddeev–LeVerrier, then a
   scalar recurrence per component). Conventions in `docs/conventions.md`.
 
-### Fixed (open bugs, group F)
+### Diophantine and recurrences, task DB
+
+- `solvers/diophantine_curves.py` (new, native): the integer points of
+  curves in two unknowns, reached by `diophantine` and `diop_solve` (they
+  raised `NotImplementedError` for these equations). Every answer is
+  complete, and checked by substitution:
+  - `mordell(k)`: every solution of `y**2 = x**3 + k`, by Mordell's
+    reduction to the Thue equations `F(u, v) = 1` for the classical binary
+    cubic forms of discriminant `-108*k`; `reduced_cubic_forms(D)` lists
+    representatives of the classes (reduction theory with explicit
+    bounds). `y**2 = x**3 + 17` gets its 16 solutions up to `x = 5234`,
+    `y**2 = x**3 + 24` the solution `x = 8158`;
+  - the cubics `alpha*y**2 + beta(x)*y + gamma(x) = 0` whose discriminant
+    is a shifted cube `a*(x + e)**3 + k` (`y**3 = x**2 + 2*x` with the roles
+    of the unknowns exchanged), by a scaling to Mordell's equation; the
+    cusp `y**2 = x**3` as the family `(t**2, t**3)`; the other Weierstrass
+    cubics still raise `NotImplementedError`;
+  - Runge's method: `z**m = f(x)` (`superelliptic`, and `y**2 = f(x)` with
+    `f` of even degree and a square leading coefficient, as `y**2 = x**4 +
+    x + 1`), and every curve whose form of highest degree has rational and
+    simple real zeros (the points lie on finitely many lines);
+  - curves whose real points are bounded (a definite form of highest
+    degree), through the discriminant;
+  - binary forms after a shift, `F(x - a, y - b) = m` and `g(F(x - a, y -
+    b)) = 0`, by Thue equations.
+
 
 - `integrate(sin(x)**n*cos(x)**m, x)` with symbolic integers `n`, `m`
   (sympy/sympy#29836): the Gauss hypergeometric form in `sin(x)**2`, right

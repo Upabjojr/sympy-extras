@@ -531,6 +531,9 @@ sympy_extras/
         thue_equation.py     thue, ThueEquation, units_of_order, elements_of_norm: Thue equations F(x, y) = m by
                              Baker's bound and de Weger's LLL reduction (native; mpmath for the numerics)
         thue_equation_sympy.py the SymPy face of thue_equation (thue on SymPy forms)
+        diophantine_curves.py mordell, reduced_cubic_forms, superelliptic, diop_curve: integer points on curves in two
+                             unknowns (Mordell's equation by Thue equations of cubic forms, Runge's method, bounded
+                             curves, shifted binary forms), reached by diophantine (native)
         kovacic.py           liouvillian_solution, dsolve_kovacic, normal_form, KovacicSolution: Kovacic's algorithm (native;
                              the native indefinite integration; rational_riccati, the rational Riccati solutions from
                              the hyperexponential solutions of linear_ode, in place of SymPy's solve_riccati)
