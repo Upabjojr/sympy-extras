@@ -23,11 +23,10 @@ from sympy_extras.functions import (Chi, Ci, Shi, Si, besseli, besselj, cos, cos
                                     log, meijerg, polygamma, sin, sinc, sinh, sqrt)
 from sympy_extras.functions.elementary.complexes import abs_
 from sympy_extras.functions.elementary.exponential import exp_polar
-from sympy_extras.functions.special.error_functions import EiNode
 from sympy_extras.functions.special.hyper import MeijerG
 from sympy_extras.integrals.indefinite import is_antiderivative
-from sympy_extras.integrals.meijerint import (_check_antecedents, _condsimp, _g, _get_coeff_exp, _inflate_g,
-                                              _rewrite1, _rewrite_saxena, lookup_table,
+from sympy_extras.integrals.meijerint import (TableEntry, _check_antecedents, _condsimp, _g, _get_coeff_exp,
+                                              _inflate_g, _rewrite1, _rewrite_saxena, lookup_table,
                                               meijer_antiderivative, meijerint_definite, meijerint_indefinite,
                                               rewrite_single, z as z_dummy)
 
@@ -352,16 +351,8 @@ def test_lookup_table() -> None:
     # (SymPy's test_lookup_table)
     for entries in lookup_table().values():
         for entry in entries:
-            values: dict[Symbol, Expr] = {}
-            for w in sorted((v for v in entry.formula.free_symbols if isinstance(v, Symbol)), key=str):
-                values[w] = Integer(3) if _has_properties(w) else Rational(17, 10)
-            values[z_dummy] = Rational(17, 10)
+            values = _hint_values(entry)
             bindings: MatchDict = {k: v for k, v in values.items()}
-            if not entry.hint(bindings) and entry.formula.has(EiNode):
-                # the entry of Ei for a negative coefficient
-                values = {k: -v if str(k) == 'p_' else v for k, v in values.items()}
-                bindings = {k: v for k, v in values.items()}
-                assert entry.hint(bindings)
             terms = entry.terms(bindings)
             expanded: Expr = ZERO
             for fac, g in terms:
@@ -371,6 +362,37 @@ def test_lookup_table() -> None:
                 # exp_polar(-I*pi) in the argument of the entire G-function of exp
                 value = value.subs(exp_polar(-I * pi), Integer(-1))
             assert _same(entry.formula.subs(values), value)
+
+
+def _hint_values(entry: TableEntry) -> dict[Symbol, Expr]:
+    """Sample values of the wilds of a formula satisfying its hint (the
+    entries of Ei and polylog hold for a negative coefficient ``p``, those
+    with a step ``Heaviside(c - z)`` when the argument is 1 or 2 at the
+    step, those with an exponential ``exp(e)`` for ``e`` the opposite of
+    the argument or of its square)."""
+    wilds = sorted((v for v in entry.formula.free_symbols if isinstance(v, Symbol)), key=str)
+    base: dict[Symbol, Expr] = {w: Integer(3) if _has_properties(w) else Rational(17, 10) for w in wilds}
+    base[z_dummy] = Rational(17, 10)
+    by_name = {str(w): w for w in wilds}
+    candidates: list[dict[Symbol, Expr]] = []
+    for sign in (1, -1):
+        for level in (1, 2):
+            for power in (1, 2):
+                values = dict(base)
+                p_, q_ = by_name.get('p_'), by_name.get('q_')
+                if p_ is not None:
+                    values[p_] = sign * base[p_]
+                if p_ is not None and q_ is not None:
+                    argument = values[p_] * z_dummy**values[q_]
+                    if 'c_' in by_name:
+                        values[by_name['c_']] = (level / values[p_])**(1 / values[q_])
+                    if 'e_' in by_name:
+                        values[by_name['e_']] = -(argument.subs(z_dummy, base[z_dummy]))**power
+                candidates.append(values)
+    for values in candidates:
+        if entry.hint({k: v for k, v in values.items()}):
+            return values
+    raise AssertionError("no sample values satisfy the hint of %s" % (entry,))
 
 
 def _has_properties(w: Symbol) -> bool:

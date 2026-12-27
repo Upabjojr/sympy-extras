@@ -93,14 +93,15 @@ from sympy_extras.core.singleton import S
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.complexes import abs_ as Abs, arg as arg_
 from sympy_extras.functions.elementary.exponential import Exp, Log, exp, log
-from sympy_extras.functions.elementary.hyperbolic import Cosh, Sinh
+from sympy_extras.functions.elementary.hyperbolic import Acosh, Asinh, Cosh, Sinh
 from sympy_extras.functions.elementary.miscellaneous import max_ as Max, min_ as Min
-from sympy_extras.functions.elementary.trigonometric import Atan, Cos, Sin
-from sympy_extras.functions.special.bessel import AiryAi, BesselI, BesselJ, BesselK, BesselY
+from sympy_extras.functions.elementary.trigonometric import Acos, Acot, Atan, Cos, Sin
+from sympy_extras.functions.special.bessel import AiryAi, AiryAiPrime, BesselI, BesselJ, BesselK, BesselY, SphericalJ
 from sympy_extras.functions.special.delta_functions import Heaviside
 from sympy_extras.functions.special.error_functions import (CiNode, EiNode, Erf, Erfc, Expint, FresnelC, FresnelS,
                                                             SiNode)
-from sympy_extras.functions.special.gamma_functions import gamma, polygamma
+from sympy_extras.functions.special.elliptic_integrals import EllipticE, EllipticK
+from sympy_extras.functions.special.gamma_functions import LowerGamma, UpperGamma, gamma, polygamma
 from sympy_extras.functions.special.hyper import Hyper
 from sympy_extras.functions.special.zeta_functions import PolyLog, dirichlet_eta, lerchphi, zeta
 from sympy_extras.sets.sets import Reals
@@ -731,13 +732,93 @@ def _shifted_root_kernel(a: Expr, sign: int) -> Kernel:
                   (a,), _positive_real(BETA))
 
 
+def _acot_kernel() -> Kernel:
+    # acot x = pi/2 - atan x for x > 0: pi / (2 s cos(pi s/2)), 0 < Re s < 1 (the negative of 'atan - pi/2')
+    return Kernel('acot', GammaQuotient(_HALF, [], [(0, 1), (_HALF, _HALF), (_HALF, -_HALF)], [(1, 1)], 0, 1),
+                  (), _right_half_plane(BETA), -1)
+
+
+def _asinh_kernel() -> Kernel:
+    # asinh x = (1/(2 sqrt(pi))) G^{1,2}_{2,2}(x**2 | 1, 1; 1/2, 0):
+    # Gamma((1 + s)/2) Gamma(-s/2)**2 / (4 sqrt(pi) Gamma(1 - s/2)) = -Gamma((1 + s)/2) Gamma(-s/2) / (2 sqrt(pi) s),
+    # -1 < Re s < 0 (the double pole at 0 to the right)
+    return Kernel('asinh', GammaQuotient(1 / (4 * sqrt(pi)), [], [(_HALF, _HALF), (0, -_HALF), (0, -_HALF)],
+                                         [(1, -_HALF)], -1, 0),
+                  (), _right_half_plane(BETA), -1)
+
+
+def _acosh_upper_kernel() -> Kernel:
+    # acosh(x) theta(x - 1) = (sqrt(pi)/2) G^{0,2}_{2,2}(x**2 | 1, 1; ; 0, 1/2):
+    # sqrt(pi) Gamma(-s/2)**2 / (4 Gamma(1 - s/2) Gamma((1 - s)/2)), Re s < 0
+    return Kernel('acosh theta(x - 1)', GammaQuotient(sqrt(pi) / 4, [], [(0, -_HALF), (0, -_HALF)],
+                                                      [(1, -_HALF), (_HALF, -_HALF)], -oo, 0),
+                  (), _positive_real(BETA))
+
+
+def _acos_lower_kernel() -> Kernel:
+    # acos(x) theta(1 - x) = (sqrt(pi)/2) G^{2,0}_{2,2}(x**2 | 1, 1; 0, 1/2):
+    # sqrt(pi) Gamma(s/2) Gamma((1 + s)/2) / (4 Gamma(1 + s/2)**2), Re s > 0
+    return Kernel('acos theta(1 - x)', GammaQuotient(sqrt(pi) / 4, [], [(0, _HALF), (_HALF, _HALF)],
+                                                     [(1, _HALF), (1, _HALF)], 0, oo),
+                  (), _positive_real(BETA))
+
+
+def _airyai_prime_kernel() -> Kernel:
+    # Ai'(x) = -3**(1/6) G^{2,0}_{0,2}(x**3/9 | 0, 2/3) / (2 pi): -3^{(2s - 5)/6} Gamma(s/3) Gamma((s + 2)/3) / (2 pi),
+    # Re s > 0 (DLMF 9.10.17 differentiated: -(s - 1) times the transform of Ai at s - 1)
+    return Kernel('airyaiprime', GammaQuotient(-Integer(3)**Rational(-5, 6) / (2 * pi), [(3, Rational(2, 3))],
+                                               [(0, Rational(1, 3)), (Rational(2, 3), Rational(1, 3))], [], 0, oo),
+                  (), _positive_real(BETA))
+
+
+def _uppergamma_kernel(a: Expr) -> Kernel:
+    # Gamma(a, x): Gamma(s + a) / s = Gamma(a + s) Gamma(s) / Gamma(1 + s), Re s > max(0, -Re a) (DLMF 8.14.4)
+    return Kernel('uppergamma', GammaQuotient(1, [], [(a, 1), (0, 1)], [(1, 1)], _max(S.Zero, -a), oo), (a,),
+                  _right_half_plane(BETA))
+
+
+def _lowergamma_kernel(a: Expr) -> Kernel:
+    # gamma(a, x): -Gamma(s + a) / s = Gamma(a + s) Gamma(-s) / Gamma(1 - s), -Re a < Re s < 0 (DLMF 8.14.1)
+    return Kernel('lowergamma', GammaQuotient(1, [], [(a, 1), (0, -1)], [(1, -1)], -a, 0, a > 0), (a,),
+                  _right_half_plane(BETA))
+
+
+def _spherical_j_kernel(nu: Expr) -> Kernel:
+    # j_nu(x) = sqrt(pi/(2 x)) J_{nu+1/2}(x): sqrt(pi) 2^{s-2} Gamma((nu + s)/2) / Gamma((nu + 3 - s)/2),
+    # -Re nu < Re s < 2 (the transform of J_{nu+1/2} at s - 1/2)
+    return Kernel('jn', GammaQuotient(sqrt(pi) / 4, [(2, 1)], [(nu / 2, _HALF)], [((nu + 3) / 2, -_HALF)], -nu, 2),
+                  (nu,), _positive_real(BETA))
+
+
+def _elliptic_k_negative_kernel() -> Kernel:
+    # K(-x) = G^{1,2}_{2,2}(x | 1/2, 1/2; 0, 0)/2: Gamma(s) Gamma(1/2 - s)**2 / (2 Gamma(1 - s)), 0 < Re s < 1/2
+    return Kernel('elliptic_k(-x)', GammaQuotient(_HALF, [], [(0, 1), (_HALF, -1), (_HALF, -1)], [(1, -1)], 0, _HALF),
+                  (), _positive_real(BETA))
+
+
+def _elliptic_k_lower_kernel() -> Kernel:
+    # K(1 - x) theta(1 - x): pi Gamma(s)**2 / (2 Gamma(s + 1/2)**2), Re s > 0 (Gauss's sum of the integrated series)
+    return Kernel('elliptic_k(1 - x) theta(1 - x)', GammaQuotient(pi / 2, [], [(0, 1), (0, 1)], [(_HALF, 1), (_HALF, 1)],
+                                                                  0, oo),
+                  (), _positive_real(BETA))
+
+
+def _elliptic_e_lower_kernel() -> Kernel:
+    # E(1 - x) theta(1 - x): pi Gamma(s) Gamma(s + 1) / (2 Gamma(s + 1/2) Gamma(s + 3/2)), Re s > 0
+    return Kernel('elliptic_e(1 - x) theta(1 - x)', GammaQuotient(pi / 2, [], [(0, 1), (1, 1)],
+                                                                  [(_HALF, 1), (Rational(3, 2), 1)], 0, oo),
+                  (), _positive_real(BETA))
+
+
 #: the kernels without parameters, by the head of the expression they match
 KERNELS: dict[str, Kernel] = {k.name: k for k in [
     _exp_kernel(), _exp_minus_one_kernel(), _log1p_kernel(), _sin_kernel(), _sin_minus_x_kernel(),
     _cos_kernel(), _cos_minus_one_kernel(), _atan_kernel(), _atan_minus_kernel(), _erfc_kernel(),
     _erf_kernel(), _e1_kernel(), _si_kernel(), _si_minus_kernel(), _ci_kernel(), _theta_lower_kernel(),
     _theta_upper_kernel(), _bose_kernel(), _fermi_kernel(), _csch_kernel(), _sech_kernel(),
-    _csch_squared_kernel(), _sech_squared_kernel(), _airyai_kernel(), _fresnels_kernel(), _fresnelc_kernel(), _erfc_exp_kernel()]}
+    _csch_squared_kernel(), _sech_squared_kernel(), _airyai_kernel(), _fresnels_kernel(), _fresnelc_kernel(), _erfc_exp_kernel(),
+    _acot_kernel(), _asinh_kernel(), _acosh_upper_kernel(), _acos_lower_kernel(), _airyai_prime_kernel(),
+    _elliptic_k_negative_kernel(), _elliptic_k_lower_kernel(), _elliptic_e_lower_kernel()]}
 
 
 # ---------------------------------------------------------------------------
@@ -848,7 +929,21 @@ def _negated_monomial(e: Expr, x: Symbol) -> Optional[tuple[Expr, Expr]]:
 #: the kernels of one argument, by the class of the function
 _ONE_ARGUMENT: dict[type[DefinedFunction], str] = {
     Sin: 'sin', Cos: 'cos', Atan: 'atan', Erf: 'erf', Erfc: 'erfc', SiNode: 'Si', CiNode: 'Ci',
-    AiryAi: 'airyai', FresnelS: 'fresnels', FresnelC: 'fresnelc'}
+    AiryAi: 'airyai', FresnelS: 'fresnels', FresnelC: 'fresnelc', Acot: 'acot', Asinh: 'asinh',
+    AiryAiPrime: 'airyaiprime'}
+
+#: the kernels of one argument cut at 1, by the class of the function and the side of the range
+_CUT_ONE_ARGUMENT: dict[tuple[type[DefinedFunction], str], str] = {
+    (Acos, 'lower'): 'acos theta(1 - x)', (Acosh, 'upper'): 'acosh theta(x - 1)'}
+
+
+def _unit_monomial(e: Expr, x: Symbol) -> Optional[Expr]:
+    """``gamma`` when ``e == x**gamma`` with ``gamma > 0`` (the argument of
+    a kernel cut at ``x = 1``, where the argument is 1)."""
+    found = monomial(e, x)
+    if found is None or found[0] != 1 or not found[1].is_positive:
+        return None
+    return found[1]
 
 
 def _match_function(f: Expr, x: Symbol, cutoff: Optional[str] = None) -> Optional[Match]:
@@ -917,6 +1012,35 @@ def _match_function(f: Expr, x: Symbol, cutoff: Optional[str] = None) -> Optiona
         if isinstance(f, BesselY):
             return Match(_bessely_kernel(nu), found[0], found[1])
         return Match(_besselk_kernel(nu), found[0], found[1])
+    if cutoff is not None and len(args) == 1:
+        # the kernels on (0, 1) or (1, oo) only: acos(x**g) theta(1 - x), acosh(x**g) theta(x - 1),
+        # K(1 - x**g) theta(1 - x), E(1 - x**g) theta(1 - x)
+        for (cls, side), name in _CUT_ONE_ARGUMENT.items():
+            if isinstance(f, cls) and cutoff == side:
+                g = _unit_monomial(args[0], x)
+                if g is not None:
+                    return Match(KERNELS[name], S.One, g, S.One, True)
+        if cutoff == 'lower' and isinstance(f, (EllipticK, EllipticE)):
+            g = _unit_monomial(1 - args[0], x)
+            if g is not None:
+                name = 'elliptic_k(1 - x) theta(1 - x)' if isinstance(f, EllipticK) else 'elliptic_e(1 - x) theta(1 - x)'
+                return Match(KERNELS[name], S.One, g, S.One, True)
+    if isinstance(f, EllipticK) and len(args) == 1:
+        found = _negated_monomial(args[0], x)
+        if found is not None:
+            return Match(KERNELS['elliptic_k(-x)'], found[0], found[1])
+        return None
+    if isinstance(f, (UpperGamma, LowerGamma)) and len(args) == 2 and not args[0].has(x):
+        found = _positive_monomial(args[1], x)
+        if found is None:
+            return None
+        kernel = _uppergamma_kernel(args[0]) if isinstance(f, UpperGamma) else _lowergamma_kernel(args[0])
+        return Match(kernel, found[0], found[1])
+    if isinstance(f, SphericalJ) and len(args) == 2 and not args[0].has(x):
+        found = _positive_monomial(args[1], x)
+        if found is not None:
+            return Match(_spherical_j_kernel(args[0]), found[0], found[1])
+        return None
     if isinstance(f, Heaviside) and len(args) >= 1:
         inner = args[0]
         # theta(c - beta x^gamma) = theta(1 - (beta/c) x^gamma) for c > 0

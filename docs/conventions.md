@@ -73,6 +73,7 @@ function (see AGENTS.md).
 | [Undefined functions in definite integrals](#undefined-functions-in-definite-integrals) | smooth: `f(b) - f(a)` for `f'` | none |
 | [Square roots of `A + A*sin(u)`](#square-roots-of-one-plus-a-sine) | continuous on the real line, with `floor(re(u)/pi)` | none |
 | [Conditions `Eq(x, c)` in a definite integral](#conditions-of-measure-zero-in-a-definite-integral) | weigh nothing | none |
+| [Functions of the Meijer G table on part of their range](#the-range-of-a-meijer-g-representation) | the formula on the range where it is the principal value, refused elsewhere | none |
 | [The limit of partial sums](#the-limit-of-partial-sums) | the series, unevaluated where it diverges | none |
 | [A symbolic power in a series](#a-symbolic-power-in-a-series) | `1/(x**D - 1)` kept as a coefficient | none |
 | [Parameters in the Risch algorithm](#parameters-in-the-risch-algorithm) | generic: transcendental over the rationals | substitute the value first |
@@ -1071,6 +1072,40 @@ written in a basis over the rationals, and so is one transcendental constant
 such as `pi` or `log(2)`. A question which needs two of them to be linearly
 independent over the rationals (`log(2)` and `log(3)`, Schanuel's
 conjecture) raises `NotImplementedError`.
+
+### The range of a Meijer G representation
+
+`rewrite_single` (and so `meijerint_definite`, `meijerint_indefinite`)
+writes a function as G-functions only where the representation is the
+principal value of the function (task MA of the Meijer G work). `atan`,
+`acot` and `asinh` of `t = p*x**q` hold for `Re t > 0` and carry the
+condition `|arg p| < pi/2`; `polylog(n, t)` is written for `t < 0` only (on
+`t > 1` the G-function is not the principal value, and `polylog(n, x)`
+over `(0, 1)` gets no formula); `asin`, `acos` and `acosh` and the Jacobi
+and Legendre polynomials only together with the step which cuts them where
+their argument is 1 (`acos(x)*Heaviside(1 - x)`); `hyper(a, b, w)` with
+`p = q + 1` only for a negative `w`, and not at all with a parameter which
+is a nonpositive integer. A function with a rule `rewrite('meijerg')` is
+rewritten by it (of a `Piecewise` whose first cases are isolated values of
+the parameters, the last case written with G-functions, under the negation
+of the conditions before it: the generic form for generic parameters), the
+representation checked numerically at sample values of the parameters and
+refused when it does not agree there. A formula of the table with a term
+which fails is refused as a whole (SymPy keeps the other terms).
+`asin(t)*Heaviside(1 - t)` is two G-functions whose integrals are taken
+term by term: `asin(x)/x` over `(0, 1)` gets no value from this method.
+
+```python
+>>> from sympy_extras.core import Integer, oo, symbols
+>>> from sympy_extras.functions import airyai, polylog
+>>> from sympy_extras.integrals.meijerint import meijerint_definite, rewrite_single
+>>> u = symbols('u', positive=True)
+>>> meijerint_definite(airyai(u), u, Integer(0), oo)
+(1/3, True)
+>>> rewrite_single(polylog(2, u), u, False) is None
+True
+
+```
 
 ## Logic and assumptions
 

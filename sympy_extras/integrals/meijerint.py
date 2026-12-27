@@ -2,10 +2,17 @@
 
 Ported from SymPy's ``sympy.integrals.meijerint``. A function is written
 as a sum of terms `C x^s G(a x^b)` by a table of representations of the
-elementary and special functions as G-functions [P]_ (section 8.4), or,
-for a function of the table of :mod:`.mellin`, by the inversion of its
-Mellin transform as a Mellin–Barnes integral (:func:`rewrite_single`);
-the integrals are then theorems on G-functions:
+elementary and special functions as G-functions [P]_ (section 8.4) (beyond
+SymPy's: the inverse trigonometric and hyperbolic functions, the Airy
+functions, ``polylog(n, -t)``, the incomplete gamma functions, the
+spherical Bessel and Hankel functions, the orthogonal polynomials with
+their weights, each on the range where it is the principal value); a
+function of a monomial which the table does not hold by its own rule
+``rewrite('meijerg')``, a hypergeometric function ``pFq`` by its
+G-function form, both checked numerically; or, for a function of the
+table of :mod:`.mellin`, by the inversion of its Mellin transform as a
+Mellin–Barnes integral (:func:`rewrite_single`); the integrals are then
+theorems on G-functions:
 
 * the indefinite integral of `t^{\\rho - 1} G(t)` is `t^\\rho` times a
   G-function with one more pair of parameters [R]_ (section 5)
@@ -90,8 +97,8 @@ from sympy_extras.core.cache import cacheit
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.exprtools import factor_terms
 from sympy_extras.core.function import expand, expand_mul, expand_power_base, expand_trig
-from sympy_extras.core.logic import (And, Boolean, BooleanFalse, BooleanFunction, BooleanLike, Or, and_, false, or_,
-                                     to_boolean, true)
+from sympy_extras.core.logic import (And, Boolean, BooleanFalse, BooleanFunction, BooleanLike, Or, and_, false,
+                                     not_, or_, to_boolean, true)
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.evalf import to_complex
 from sympy_extras.core.numbers import I, Infinity, Integer, NegativeInfinity, Rational, nan, oo, pi, zoo
@@ -105,17 +112,21 @@ from sympy_extras.functions.elementary.complexes import (PeriodicArgument, Princ
                                                           arg as arg_, im, polar_lift, polarify, principal_branch, re,
                                                           sign, unbranched_argument, unpolarify)
 from sympy_extras.functions.elementary.exponential import Exp, Log, exp, exp_polar, log
-from sympy_extras.functions.elementary.hyperbolic import Cosh, Coth, Csch, Sech, Sinh, Tanh, cosh, sinh
+from sympy_extras.functions.elementary.hyperbolic import Cosh, Coth, Csch, Sech, Sinh, Tanh, acosh, asinh, cosh, sinh
 from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise, piecewise_fold
-from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, Sin, Tan, cos, sin, sinc
-from sympy_extras.functions.special.bessel import besseli, besselj, besselk, bessely
+from sympy_extras.functions.elementary.trigonometric import (Cos, Cot, Csc, Sec, Sin, Tan, acos, acot, asin, atan, cos,
+                                                             sin, sinc)
+from sympy_extras.functions.special.bessel import (airyai, airyaiprime, airybi, airybiprime, besseli, besselj, besselk,
+                                                   bessely, hankel1, hankel2, jn, yn)
 from sympy_extras.functions.special.delta_functions import DiracDelta, Heaviside, dirac_delta, heaviside
 from sympy_extras.functions.special.elliptic_integrals import elliptic_e, elliptic_k
 from sympy_extras.functions.special.error_functions import (Chi, Ci, Ei, Shi, Si, erf, erfc, erfi, expint,
                                                             fresnelc, fresnels)
-from sympy_extras.functions.special.gamma_functions import gamma
+from sympy_extras.functions.special.gamma_functions import gamma, lowergamma, uppergamma
 from sympy_extras.functions.special.hyper import Hyper, MeijerG, meijerg
+from sympy_extras.functions.special.polynomials import assoc_laguerre, hermite, jacobi, laguerre, legendre
 from sympy_extras.functions.special.singularity_functions import SingularityFunctionNode
+from sympy_extras.functions.special.zeta_functions import polylog
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polytools import cancel, factor
 from sympy_extras.simplify.fu import sincos_to_sum
@@ -439,9 +450,185 @@ def _create_lookup_table(table: Table) -> None:
     # Section 8.4.23
     add(besselk(a, t), [], [], [a / 2, -a / 2], [], t**2 / 4, HALF)
 
-    # Complete elliptic integrals K(z) and E(z)
-    add(elliptic_k(t), [HALF, HALF], [], [0], [0], -t, HALF)
-    add(elliptic_e(t), [HALF, 3 * HALF], [], [0], [0], -t, Rational(-1, 2) / 2)
+    # Complete elliptic integrals K(z) and E(z); for a negative t (not in
+    # SymPy) the argument -t of the G-function is written positive, as for
+    # Ei above: -polar_lift(p)*z**q was a G-function of an argument of
+    # polar angle 2*pi, which no theorem took (elliptic_k(-x)*exp(-x))
+    add(elliptic_k(t), [HALF, HALF], [], [0], [0], t * exp_polar(-I * pi), HALF, hint=negative)
+    add(elliptic_e(t), [HALF, 3 * HALF], [], [0], [0], t * exp_polar(-I * pi), Rational(-1, 2) / 2, hint=negative)
+    add(elliptic_k(t), [HALF, HALF], [], [0], [0], -t, HALF, hint=not_negative)
+    add(elliptic_e(t), [HALF, 3 * HALF], [], [0], [0], -t, Rational(-1, 2) / 2, hint=not_negative)
+
+    _add_more_entries(table)
+
+
+def _add_entry(table: Table, formula: Expr, an: Sequence[ExprLike], ap: Sequence[ExprLike],
+               bm: Sequence[ExprLike], bq: Sequence[ExprLike], arg: ExprLike, fac: ExprLike = ONE,
+               cond: BooleanLike = true, hint: Hint = _always, key: Optional[Expr] = None) -> None:
+    """A formula ``fac * G(arg)`` of the table, filed under the types of
+    the functions of ``key`` (of ``formula`` by default: a wild standing
+    for a function of ``z`` hides its type)."""
+    _add_terms(table, formula, _fixed([(to_expr(fac), _g(an, ap, bm, bq, arg))]), cond, hint, key)
+
+
+def _add_terms(table: Table, formula: Expr, terms: TermsBuilder, cond: BooleanLike = true, hint: Hint = _always,
+               key: Optional[Expr] = None) -> None:
+    table.setdefault(_mytype(formula if key is None else key, z), []).append(
+        TableEntry(formula, terms, to_boolean(cond), hint))
+
+
+def _unpolarified(subs: MatchDict, w: Wild) -> Expr:
+    return unpolarify(_expr(w.subs(subs)))
+
+
+def _nonnegative_integer(k: Basic) -> bool:
+    """A degree of an orthogonal polynomial: an integer ``>= 0``, a symbol
+    so declared included."""
+    return isinstance(k, Expr) and k.is_integer is True and k.is_nonnegative is True
+
+
+def _add_more_entries(table: Table) -> None:
+    """The formulas of the table beyond SymPy's (each checked against
+    mpmath at real and complex points in the tests): the inverse
+    trigonometric and hyperbolic functions, the Airy functions, the
+    polylogarithms ``Li_n(-t)``, the incomplete gamma functions, the
+    spherical Bessel and Hankel functions, the classical orthogonal
+    polynomials times their weights and the complementary complete
+    elliptic integrals on ``(0, 1)``. ``t = p*z**q``; a formula holding on
+    ``Re t > 0`` only carries the condition ``|arg p| < pi/2`` (the
+    variable of the integrals is positive), one holding for a negative
+    ``t`` only the hint that ``p`` is negative; the formulas with a step
+    ``heaviside(c - z)`` hold when the step is at ``t = 1``
+    (``p*c**q = 1``, ``q > 0``)."""
+    p, q, a, b, c = _wild('p'), _wild('q'), _wild('a'), _wild('b'), _wild('c')
+    n = Wild('n', properties=[_positive_integer])
+    m = Wild('m', properties=[_nonnegative_integer])
+    # an exponential's exponent, a function of z
+    e = Wild('e')
+    t = p * z**q
+    right_half_plane = lt(abs_(arg_(p)), pi / 2)
+
+    def step_at_one(subs: MatchDict) -> bool:
+        # heaviside(c - z) is heaviside(1 - t): t = p*z**q is 1 at z = c, and grows
+        P, Q, C = _unpolarified(subs, p), _unpolarified(subs, q), _unpolarified(subs, c)
+        return Q.is_positive is True and C.is_positive is True and (P * C**Q - 1).is_zero is True
+
+    def negative(subs: MatchDict) -> bool:
+        return _unpolarified(subs, p).is_extended_negative is True
+
+    def exp_of_minus(power: int) -> Hint:
+        # exp(e) with e = -t**power (a wild e: the matcher of the core does
+        # not match exp(-t)*assoc_laguerre(n, a, t) directly)
+        def hint(subs: MatchDict) -> bool:
+            E = _unpolarified(subs, e)
+            T = unpolarify(_expr(t.subs(subs)))
+            return expand(E + T**power) == 0
+        return hint
+
+    # [P], 8.4.6 (the Mellin transform -pi/(2 s cos(pi s/2)) of arctan,
+    # -1 < Re s < 0, [Erdelyi] 6.5 (21)): arctan and arccot on Re t > 0,
+    # where t**2 is on the principal sheet (atan(-t) = -atan(t) is
+    # evaluated before)
+    _add_entry(table, atan(t), [HALF, 1], [], [HALF], [0], t**2, HALF, right_half_plane)
+    _add_entry(table, acot(t), [HALF], [1], [HALF, 0], [], t**2, HALF, right_half_plane)
+    # [P], 8.4.7: asinh t = t 2F1(1/2, 1/2; 3/2; -t**2), on Re t > 0
+    _add_entry(table, asinh(t), [1, 1], [], [HALF], [0], t**2, 1 / (2 * sqrt(pi)), right_half_plane)
+    # arccosh on (1, oo) (the Mellin transform -sqrt(pi) Gamma(-s/2)/(2 s Gamma((1 - s)/2)), Re s < 0)
+    _add_entry(table, acosh(t) * heaviside(z - c), [1, 1], [], [], [0, HALF], t**2, sqrt(pi) / 2,
+               hint=step_at_one)
+    # arcsin and arccos on (0, 1): acos(t) = (sqrt(pi)/2) G^{2,0}_{2,2}(t**2 | 1, 1; 0, 1/2) there (the
+    # Mellin transform sqrt(pi) Gamma((s + 1)/2)/(2 s Gamma(s/2 + 1)), Re s > 0), asin = pi/2 - acos
+    _add_entry(table, acos(t) * heaviside(c - z), [], [1, 1], [0, HALF], [], t**2, sqrt(pi) / 2, hint=step_at_one)
+    _add_terms(table, asin(t) * heaviside(c - z),
+               _fixed([(pi / 2, _g([], [1], [0], [], t)), (-sqrt(pi) / 2, _g([], [1, 1], [0, HALF], [], t**2))]),
+               hint=step_at_one)
+
+    # Airy functions (DLMF 9.6.1, 9.6.3, 9.6.6, 9.6.9: Ai(t) = sqrt(t/3) K_{1/3}(2 t**(3/2)/3)/pi, and
+    # [P] 8.4.23.1, 8.4.22.1 for K and I); entire, so the polar forms hold for every t
+    third = Rational(1, 3)
+    w = t**3 / 9
+    _add_entry(table, airyai(t), [], [], [0, third], [], w, Integer(3)**Rational(-1, 6) / (2 * pi))
+    _add_entry(table, airyaiprime(t), [], [], [0, 2 * third], [], w, -Integer(3)**Rational(1, 6) / (2 * pi))
+    # Bi(t) = sqrt(t/3) (I_{-1/3} + I_{1/3})(2 t**(3/2)/3), Bi'(t) = t (I_{-2/3} + I_{2/3})(...)/sqrt(3)
+    bi = Integer(3)**Rational(-1, 6) * pi
+    _add_terms(table, airybi(t), _fixed([(bi, _g([], [HALF], [0], [third, HALF], w)),
+                                         (bi, _g([], [5 * third / 2], [third], [0, 5 * third / 2], w))]))
+    bi_prime = Integer(3)**Rational(1, 6) * pi
+    _add_terms(table, airybiprime(t), _fixed([(bi_prime, _g([], [HALF], [0], [2 * third, HALF], w)),
+                                              (bi_prime, _g([], [7 * third / 2], [2 * third], [0, 7 * third / 2], w))]))
+
+    # polylogarithms of a negative argument (the Mellin transform
+    # -Gamma(1 + s) Gamma(-s)**(n + 1)/Gamma(1 - s)**n of Li_n(-x), -1 < Re s < 0, [P] 8.4.17):
+    # Li_n(t) = -G^{1,n+1}_{n+1,n+1}(-t | 1, ..., 1; 1, 0, ..., 0) for t < 0 (on the cut t > 1 the
+    # G-function is not the principal value: no formula for a positive t)
+    def make_polylog(subs: MatchDict) -> list[tuple[Expr, MeijerG]]:
+        N = subs[n]
+        if not isinstance(N, Integer):
+            raise TypeError("the order of the polylogarithm must be an integer")
+        return [(-ONE, _g([1] * (N.p + 1), [], [1], [0] * N.p, t * exp_polar(-I * pi)))]
+    _add_terms(table, polylog(n, t), make_polylog, hint=negative)
+
+    # incomplete gamma functions ([P] 8.4.16.1, 8.4.16.2; DLMF 8.6.2 for the Mellin transforms),
+    # polar in t: Gamma(a, t) = G^{2,0}_{1,2}(t | 1; a, 0), gamma(a, t) = G^{1,1}_{1,2}(t | 1; a, 0)
+    def not_pole(subs: MatchDict) -> bool:
+        value = _unpolarified(subs, a)
+        return not (isinstance(value, Integer) and value.p <= 0)
+    _add_entry(table, uppergamma(a, t), [], [1], [a, 0], [], t)
+    _add_entry(table, lowergamma(a, t), [1], [], [a], [0], t, hint=not_pole)
+
+    # spherical Bessel functions sqrt(pi/(2 t)) J_{a+1/2}(t) and sqrt(pi/(2 t)) Y_{a+1/2}(t) (DLMF 10.47.3,
+    # 10.47.4, [P] 8.4.19.1, 8.4.20.1); Hankel functions J +- I Y (DLMF 10.4.3)
+    nu = a + HALF
+    root = sqrt(pi / 2) * p**(-HALF) * z**(-q / 2)
+    _add_entry(table, jn(a, t), [], [], [nu / 2], [-nu / 2], t**2 / 4, root)
+    _add_entry(table, yn(a, t), [], [-(nu + 1) / 2], [nu / 2, -nu / 2], [-(nu + 1) / 2], t**2 / 4, root)
+    for sign_, hankel in ((1, hankel1), (-1, hankel2)):
+        _add_terms(table, hankel(a, t), _fixed([
+            (ONE, _g([], [], [a / 2], [-a / 2], t**2 / 4)),
+            (sign_ * I, _g([], [-(a + 1) / 2], [a / 2, -a / 2], [-(a + 1) / 2], t**2 / 4))]))
+
+    # orthogonal polynomials of symbolic degree times their weights ([P] 8.4.33-8.4.36; the Mellin
+    # transforms by Rodrigues' formula, and the Pfaff-Saalschuetz sum DLMF 16.4.3 for Jacobi's); the
+    # degree unpolarified in the factors
+    def degree(subs: MatchDict) -> Expr:
+        return _unpolarified(subs, m)
+
+    # exp(-t) L_m^a(t) = G^{1,1}_{1,2}(t | -m - a; 0, -a)/m!
+    def laguerre_terms(alpha: Expr) -> TermsBuilder:
+        def build(subs: MatchDict) -> list[tuple[Expr, MeijerG]]:
+            return [(1 / factorial(degree(subs)), _g([-m - alpha], [], [0], [-alpha], t))]
+        return build
+    _add_terms(table, exp(e) * assoc_laguerre(m, a, t), laguerre_terms(a), hint=exp_of_minus(1),
+               key=exp(-t) * assoc_laguerre(m, a, t))
+    _add_terms(table, exp(e) * laguerre(m, t), laguerre_terms(ZERO), hint=exp_of_minus(1),
+               key=exp(-t) * laguerre(m, t))
+    # exp(-t**2) H_m(t) = 2**m G^{2,0}_{1,2}(t**2 | (1 - m)/2; 0, 1/2)
+    _add_entry(table, exp(e) * hermite(m, t), [], [(1 - m) / 2], [0, HALF], [], t**2, 2**m,
+               hint=exp_of_minus(2), key=exp(-t) * hermite(m, t))
+
+    # on (0, 1), with s = t/2 (the matcher of the core binds p in t - 1, not in 2*t - 1):
+    # (1 - s)**a P_m^{(a, b)}(2 s - 1) = (-1)**m Gamma(m + a + 1)/m! G^{1,1}_{2,2}(s | -m - b, m + a + 1; 0, -b),
+    # which is zero for s > 1 (the residues on the right vanish for an integer m)
+    def step_at_two(subs: MatchDict) -> bool:
+        P, Q, C = _unpolarified(subs, p), _unpolarified(subs, q), _unpolarified(subs, c)
+        return Q.is_positive is True and C.is_positive is True and (P * C**Q - 2).is_zero is True
+
+    def jacobi_terms(subs: MatchDict) -> list[tuple[Expr, MeijerG]]:
+        N, A = degree(subs), _unpolarified(subs, a)
+        return [((-1)**N * gamma(N + A + 1) / factorial(N), _g([-m - b], [m + a + 1], [0], [-b], t / 2))]
+    _add_terms(table, (1 - t / 2)**a * jacobi(m, a, b, t - 1) * heaviside(c - z), jacobi_terms, hint=step_at_two)
+
+    def legendre_terms(subs: MatchDict) -> list[tuple[Expr, MeijerG]]:
+        return [((-1)**degree(subs), _g([-m], [m + 1], [0], [0], t / 2))]
+    _add_terms(table, legendre(m, t - 1) * heaviside(c - z), legendre_terms, hint=step_at_two)
+
+    # complementary complete elliptic integrals on (0, 1) (the Mellin transforms
+    # Gamma(s)**2/Gamma(s + 1/2)**2 and Gamma(s) Gamma(s + 1)/(Gamma(s + 1/2) Gamma(s + 3/2)) of
+    # 2F1(1/2, -+1/2; 1; 1 - t), by Gauss's sum; DLMF 19.5.1, 19.5.2, 15.4.20)
+    _add_entry(table, elliptic_k(1 - t) * heaviside(c - z), [], [HALF, HALF], [0, 0], [], t, pi / 2,
+               hint=step_at_one)
+    _add_entry(table, elliptic_e(1 - t) * heaviside(c - z), [], [HALF, 3 * HALF], [0, 1], [], t, pi / 2,
+               hint=step_at_one)
 
 
 _lookup_table: Table = {}
@@ -1235,7 +1422,7 @@ def _rewrite_table(f: Expr, x: Symbol) -> Optional[Rewriting]:
     fz = f.subs(x, z)
     entries = lookup_table().get(_mytype(fz, z))
     if entries is None:
-        return None
+        return _rewrite_by_rule(f, x)
     for entry in entries:
         matched = fz.match(entry.formula)
         if not matched:
@@ -1253,20 +1440,172 @@ def _rewrite_table(f: Expr, x: Symbol) -> Optional[Rewriting]:
             continue
         if _is_false(_eval_cond(cond)):
             continue
-        res: list[GTerm] = []
-        for fac, g in entry.terms(subs):
-            try:
-                coeff, power = _get_coeff_exp(unpolarify(_expr(fac.subs(subs)).subs(z, x), exponents_only=True), x)
-                h = _replace_symbol(_subs_g(g, subs), z, x)
-            except ValueError:
-                continue
-            if _has_infinity(coeff) or _has_infinity(power) or _has_infinity(h):
-                continue
-            h = _g(h.an, h.aother, h.bm, h.bother, unpolarify(h.argument, exponents_only=True))
-            res.append((coeff, power, h))
+        res = _entry_terms(entry, subs, x)
         if res:
             return res, cond
+    return _rewrite_by_rule(f, x)
+
+
+def _entry_terms(entry: TableEntry, subs: MatchDict, x: Symbol) -> Optional[list[GTerm]]:
+    """The terms of a matched formula in ``x``; ``None`` when one of them
+    fails: the other terms alone are not the function (SymPy drops the
+    term and returns the others)."""
+    res: list[GTerm] = []
+    for fac, g in entry.terms(subs):
+        try:
+            coeff, power = _get_coeff_exp(unpolarify(_expr(fac.subs(subs)).subs(z, x), exponents_only=True), x)
+            h = _replace_symbol(_subs_g(g, subs), z, x)
+        except ValueError:
+            return None
+        if _has_infinity(coeff) or _has_infinity(power) or _has_infinity(h):
+            return None
+        h = _g(h.an, h.aother, h.bm, h.bother, unpolarify(h.argument, exponents_only=True))
+        res.append((coeff, power, h))
+    return res
+
+
+def _monomial_argument(f: Expr, x: Symbol) -> bool:
+    """Whether exactly one argument of ``f`` has ``x``, and it is
+    ``c*x**r`` with a nonzero rational ``r``."""
+    dependent = [_expr(arg) for arg in f.args if arg.has(x)]
+    if len(dependent) != 1:
+        return False
+    try:
+        _, power = _get_coeff_exp(dependent[0], x)
+    except ValueError:
+        return False
+    return isinstance(power, Rational) and power != 0
+
+
+def _hyper_as_g(f: Hyper, x: Symbol) -> Optional[Expr]:
+    """``pFq(a; b; w)``, ``w = c*x**r``, as
+    ``prod gamma(b)/prod gamma(a) G^{1,p}_{p,q+1}(-w | 1 - a; 0, 1 - b)``
+    ([L] 5.6 (6), [P] 8.4.51.1): for ``p <= q`` (an entire function of
+    ``w``), and for ``p = q + 1`` when ``-c`` is positive (the argument off
+    the cut ``w > 1``). ``None`` at the parameters where the formula fails
+    (an ``a_j`` or ``b_j`` a nonpositive integer: a polynomial, or an
+    undefined function); symbolic parameters are taken generic, as the
+    formulas of the table do."""
+    p_, q_ = len(f.ap), len(f.bq)
+    if p_ > q_ + 1 or any(isinstance(c, Integer) and c.p <= 0 for c in f.ap + f.bq):
+        return None
+    w = f.argument
+    scale, _ = _get_coeff_exp(w, x)
+    negative_scale = (-scale).is_extended_positive is True
+    if p_ == q_ + 1 and not negative_scale:
+        return None
+    constant = mul(*[gamma(c) for c in f.bq]) / mul(*[gamma(c) for c in f.ap])
+    return constant * _g([1 - c for c in f.ap], [], [0], [1 - c for c in f.bq],
+                         -w if negative_scale else exp_polar(I * pi) * w)
+
+
+def _sample_values(f: Expr, x: Symbol) -> dict[Symbol, Expr]:
+    """Values of the parameters of ``f`` (its symbols but ``x``) for a
+    numerical check: distinct rationals, integers for the integer ones."""
+    values: dict[Symbol, Expr] = {}
+    for k, s in enumerate(sorted(f.free_symbols - {x}, key=default_sort_key)):
+        if not isinstance(s, Symbol):
+            continue
+        values[s] = Integer(k + 2) if s.is_integer else Rational(10 + 7 * k, 13)
+    return values
+
+
+def _agrees(f: Expr, terms: list[GTerm], x: Symbol) -> bool:
+    """Whether ``f`` and the sum of the terms agree numerically at a few
+    points ``x > 0`` (with sample values of the parameters); not when a
+    value cannot be computed reliably."""
+    values = _sample_values(f, x)
+    represented = add(*[C * x**s * g for C, s, g in terms])
+    for point in (Rational(7, 10), Rational(17, 10), Rational(3, 1)):
+        values[x] = point
+        a = reliable_value(_my_unpolarify(_expr(f.xreplace(values))), 15)
+        b = reliable_value(_my_unpolarify(_expr(represented.xreplace(values))), 15)
+        if a is None or b is None:
+            return False
+        try:
+            va, vb = to_complex(a), to_complex(b)
+        except TypeError:
+            return False
+        if abs(va - vb) > 1e-9 * max(1.0, abs(va)):
+            return False
+    return True
+
+
+def _g_form_case(result: Expr, f: Expr) -> Optional[ConditionalExpr]:
+    """The G-function form of ``f`` in the result of its rewrite rule and
+    the condition under which it holds: the result itself, or for a
+    ``Piecewise((v1, c1), ..., (generic, True))`` (the isolated values of
+    the parameters where the generic form fails first) its last case
+    written with G-functions and not with ``f``, under its condition and
+    the negations of the conditions before it; ``None`` when there is no
+    such form."""
+    def usable(e: Expr) -> bool:
+        return e != f and e.has(MeijerG) and not e.has(type(f))
+    if not isinstance(result, Piecewise):
+        return (result, true) if usable(result) else None
+    pairs = [(_expr(pair.args[0]), to_boolean(pair.args[1])) for pair in result.args]
+    for k in range(len(pairs) - 1, -1, -1):
+        value, condition = pairs[k]
+        if usable(value):
+            return value, and_(condition, *[not_(c) for _, c in pairs[:k]])
     return None
+
+
+def _rewrite_by_rule(f: Expr, x: Symbol) -> Optional[Rewriting]:
+    """``f``, a function of a monomial ``c*x**r`` (its other arguments
+    free of ``x``) which the table does not hold, as G-functions by its
+    own formula: its rewrite rule to ``meijerg`` for a positive ``x`` (of
+    a ``Piecewise`` the last case written with G-functions,
+    :func:`_g_form_case`), or for a generalized
+    hypergeometric function the formula of :func:`_hyper_as_g`. The terms
+    must be ``C*x**s*G(a*x**b)`` or constants (written as the two
+    G-functions of the table), and the representation is checked
+    numerically at three points, the parameters at sample values: a rule
+    holding only on part of the parameters' range is refused rather than
+    trusted."""
+    from sympy_extras.core.function import DefinedFunction
+    from sympy_extras.core.rewriting import has_rule, rewrite
+    if not _monomial_argument(f, x):
+        return None
+    cond: Boolean = true
+    rewritten: Optional[Expr] = None
+    if isinstance(f, Hyper):
+        try:
+            rewritten = _hyper_as_g(f, x)
+        except ValueError:
+            return None
+    elif isinstance(f, DefinedFunction) and has_rule(type(f), 'meijerg'):
+        # the variable is positive, as everywhere in the table (a rule
+        # continues its form off the positive axis by polar_lift)
+        positive = Dummy('x', positive=True)
+        result = rewrite(f.xreplace({x: positive}), (), 'meijerg')
+        if isinstance(result, Expr):
+            back: dict[Basic, Basic] = {positive: x}
+            found = _g_form_case(result.xreplace(back), f)
+            if found is not None:
+                rewritten, cond = found
+    if rewritten is None or not rewritten.has(MeijerG):
+        return None
+    terms: list[GTerm] = []
+    for term in Add.make_args(expand_mul(rewritten)):
+        if not term.has(x):
+            terms += [(term, ZERO, _g([1], [], [], [0], x)), (term, ZERO, _g([], [1], [0], [], x))]
+            continue
+        c, dependent = _coeff_mul(term, x)
+        gs = [d for d in dependent if isinstance(d, MeijerG)]
+        if len(gs) != 1:
+            return None
+        try:
+            coeff, power = _get_coeff_exp(mul(*[d for d in dependent if not isinstance(d, MeijerG)]), x)
+            _get_coeff_exp(gs[0].argument, x)
+        except ValueError:
+            return None
+        if _has_infinity(c * coeff) or _has_infinity(power):
+            return None
+        terms.append((c * coeff, power, gs[0]))
+    if not _agrees(f, terms, x):
+        return None
+    return terms, cond
 
 
 def _rewrite_mellin(f: Expr, x: Symbol) -> Optional[Rewriting]:
@@ -1826,7 +2165,11 @@ def _rewrite2(f: Expr, x: Symbol) -> Optional[tuple[Expr, Expr, list[GTerm], lis
     """``f`` as ``fac*po*g1*g2``, ``g1`` and ``g2`` sums of single
     G-functions."""
     fac, po, g = _split_mul(f, x)
-    if any(rewrite_single(e, x, False) is None for e in _mul_args(g)):
+    factors = _mul_args(g)
+    # a factor which the table has only beside a step (acos(x)*Heaviside(1 - x)) counts as rewritable
+    steps = [e for e in factors if isinstance(e, Heaviside)]
+    if any(rewrite_single(e, x, False) is None and all(rewrite_single(e * h, x, False) is None for h in steps)
+           for e in factors):
         return None
     parts = _mul_as_two_parts(g)
     if not parts:

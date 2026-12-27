@@ -526,6 +526,37 @@ remove public functions. Breaking changes are listed here when they happen.
   `hyper((), (1/3, 2/3), z)`, `hyper((a, a + 1/3, a + 2/3), (1/3, 2/3), z)`,
   `hyper((1/2, 1, 1), (1/4, 3/4), z)` (six of SymPy's `XFAIL` cases).
 
+### Meijer G, task MA
+
+- The table of G-function representations (`integrals.meijerint`) holds
+  `atan`, `acot`, `asinh` (for `Re t > 0`), `acosh` on `(1, oo)`, `asin` and
+  `acos` on `(0, 1)`, the Airy functions `Ai`, `Bi`, `Ai'`, `Bi'`,
+  `polylog(n, -t)`, `uppergamma(a, t)` and `lowergamma(a, t)` with a
+  symbolic `a`, the spherical Bessel functions `jn`, `yn`, the Hankel
+  functions, `exp(-t)*laguerre(n, t)`, `exp(-t)*assoc_laguerre(n, a, t)`,
+  `exp(-t**2)*hermite(n, t)` of symbolic degree, the Jacobi and Legendre
+  polynomials with their weight on `(0, 1)`, and `elliptic_k(1 - t)`,
+  `elliptic_e(1 - t)` on `(0, 1)`: `meijerint_definite(airyai(x), x, 0, oo)`
+  is `1/3` (was `None`), `polylog(2, -x)/x**(3/2)` over `(0, oo)` is
+  `-4*pi`, `uppergamma(a, x)*x` is `gamma(a + 2)/2`, `acosh(x)*exp(-x)` over
+  `(1, oo)` is `besselk(0, 1)`; `atan(x)/(x*(1 + x**2))` gives a G-function
+  at 1 (its value `pi*log(2)/2` numerically, not yet expanded).
+- A function of `c*x**r` which the table does not hold is rewritten by its
+  `rewrite('meijerg')` rule (of a `Piecewise` rule, its generic case under
+  the negated conditions of the isolated parameter values), and a
+  generalized hypergeometric function `pFq` (`p <= q + 1`) by its
+  G-function form, each checked numerically.
+- `elliptic_k(-x)` and `elliptic_e(-x)` are G-functions of `x` (they were
+  G-functions of `exp_polar(2*I*pi)*x`, which no theorem took):
+  `elliptic_k(-x)*exp(-x)` over `(0, oo)` has a value (was `None`).
+- A formula of the table one of whose terms fails is refused (SymPy and
+  the port returned the other terms alone); a factor which the table has
+  only beside a step (`acos(x)*Heaviside(1 - x)`) no longer stops the
+  product of two G-functions.
+- The Mellin table (`integrals.mellin`) has `acot`, `asinh`, `Ai'`,
+  `uppergamma`, `lowergamma`, `jn`, `elliptic_k(-x)`, and on `(0, 1)` or
+  `(1, oo)` `acos`, `acosh`, `elliptic_k(1 - x)`, `elliptic_e(1 - x)`.
+
 ### Fixed (open bugs, group F)
 
 ### Diophantine and recurrences, task DB
