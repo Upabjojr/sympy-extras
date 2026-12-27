@@ -31,6 +31,9 @@ def methods() -> list[SumMethod]:
     """The methods of summation in the order they are tried (one import
     and one append for each)."""
     found: list[SumMethod] = []
+    # task SE: a Piecewise with conditions in the index (the cases an inner sum leaves in the index of a double sum)
+    from .multisums import piecewise_sum
+    found.append(piecewise_sum)
     return found
 
 

@@ -1715,6 +1715,13 @@ def sum_doit(s: Sum, deep: bool = True, special_values: bool = True) -> Expr:
     termwise = _inner_sums_termwise(s) if deep else None
     if termwise is not None:
         return termwise
+    if deep and (len(s.limits) == 2 or isinstance(s.function, (Sum, Piecewise))):
+        # (not SymPy's: the cases in the index which an inner sum leaves, and a double sum in the exchanged order where
+        # its order leaves a sum, sympy_extras.concrete.multisums)
+        from .multisums import multiple_sum
+        multiple = multiple_sum(s, special_values)
+        if multiple is not None:
+            return multiple
     f = s.function.doit() if deep else s.function
     reps: dict[Basic, Basic] = {}
     for xab in s.limits:

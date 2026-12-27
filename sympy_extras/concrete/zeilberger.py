@@ -327,55 +327,112 @@ def wz_prove(term: ExprLike, closed_form: ExprLike, n: Symbol, k: Symbol, n0: in
     """Prove ``sum_k term(n, k) == closed_form(n)`` for ``n >= n0`` with a
     WZ certificate (the sum over all integers ``k``, the term vanishing
     outside a finite range): ``True`` when a certificate exists and the
-    identity holds at ``n0``, ``None`` when no certificate is found.
+    identity holds at ``n0``, ``None`` when no certificate is found,
+    ``False`` when the identity fails at ``n0`` or at one of the next two
+    values (where the sums are compared too: the certificate does not see
+    a boundary term which does not vanish).
+
+    The other symbols are parameters: the identity is proved for their
+    generic values, and holds wherever both sides are defined when, as
+    for the binomials of a parameter, the sums are rational functions of
+    them (the certificate may have poles at isolated values of the
+    parameters, ``a + b = n`` for Vandermonde's identity, where the
+    identity still holds).
 
     Examples
     ========
 
     >>> from sympy_extras.core import symbols
-    >>> from sympy_extras.functions import binomial
+    >>> from sympy_extras.functions import binomial, factorial, rf
     >>> from sympy_extras.concrete.zeilberger import wz_prove
     >>> n, k = symbols('n k', integer=True)
     >>> wz_prove(binomial(n, k), 2**n, n, k)
     True
     >>> wz_prove(binomial(n, k)**2, binomial(2*n, n), n, k)
     True
+
+    With parameters (Vandermonde's identity, the binomial theorem):
+
+    >>> a, b, x = symbols('a b x')
+    >>> wz_prove(binomial(a, k)*binomial(b, n - k), binomial(a + b, n), n, k)
+    True
+    >>> wz_prove(binomial(n, k)*x**k, (1 + x)**n, n, k)
+    True
+    >>> wz_prove((-1)**k*binomial(n, k)/(k + a), factorial(n)/rf(a, n + 1), n, k)
+    True
+
+    A certificate, but a wrong value at ``n0``:
+
+    >>> wz_prove(binomial(n, k), 2**(n + 1), n, k)
+    False
     """
     R = wz_certificate(term, closed_form, n, k)
     if R is None:
         return None
     term_, closed = to_expr(term), to_expr(closed_form)
     F = term_/closed
+    if not _wz_identity(F, R, n, k):
+        return None
+    # the base case, and the two next values, summed over the support
+    for v in range(n0, n0 + 3):
+        base = _finite_sum(term_, k, n, v)
+        if base is None:
+            if v == n0:
+                return None
+            continue
+        difference = base - closed.subs(n, Integer(v))
+        if cancel(difference) != ZERO and simplify(difference) != ZERO:
+            return False
+    return True
+
+
+def _wz_identity(F: Expr, R: Expr, n: Symbol, k: Symbol) -> bool:
+    """Whether ``F(n + 1, k) - F(n, k) = G(n, k + 1) - G(n, k)`` for ``G =
+    R*F``: divided by ``F``, an identity of rational functions in the
+    shift quotients of ``F`` (the powers ``x**k`` and ``(x + 1)**n`` of a
+    parameter are not combined by the simplification of the whole
+    difference), else by simplification."""
+    try:
+        in_n = cancel(combsimp(F.subs(n, n + 1)/F, generic=True))
+        in_k = cancel(combsimp(F.subs(k, k + 1)/F, generic=True))
+    except _Failures:
+        in_n = in_k = ZERO
+    if in_n.is_rational_function(n, k) is True and in_k.is_rational_function(n, k) is True:
+        if cancel(in_n - 1 - R.subs(k, k + 1)*in_k + R) == ZERO:
+            return True
     G = R*F
-    identity = simplify(combsimp((F.subs(n, n + 1) - F - G.subs(k, k + 1) + G)/F, generic=True))
-    if identity != ZERO:
-        return None
-    # the base case, summed over the support
-    base = _finite_sum(term_, k, n, n0)
-    if base is None:
-        return None
-    return bool(simplify(base - closed.subs(n, Integer(n0))) == ZERO)
+    return simplify(combsimp((F.subs(n, n + 1) - F - G.subs(k, k + 1) + G)/F, generic=True)) == ZERO
+
+
+#: the most terms of a base case of :func:`wz_prove` with parameters (each term an expression in them)
+_SYMBOLIC_TERMS = 60
 
 
 def _finite_sum(term: Expr, k: Symbol, n: Symbol, value: int) -> Optional[Expr]:
     """``sum_k term(value, k)`` over the support of the term, found by
     expanding from ``k = 0`` in both directions while the terms are
-    nonzero (at most a few hundred terms)."""
+    nonzero (at most a few hundred terms, or :data:`_SYMBOLIC_TERMS` when
+    they are expressions in parameters)."""
     F = term.subs(n, Integer(value))
     total: Expr = ZERO
+    symbolic = False
     for direction in (1, -1):
         i = 0 if direction == 1 else -1
         zeros = 0
-        while zeros < 3 and abs(i) < 400:
+        while zeros < 3 and abs(i) < (_SYMBOLIC_TERMS if symbolic else 400):
             t = F.subs(k, Integer(i))
-            if t.has(k) or not t.is_number:
+            if t.has(k) or t.has(NaN, ComplexInfinity):
                 return None
+            if not t.is_number:
+                symbolic = True
             if t == ZERO:
                 zeros += 1
             else:
                 zeros = 0
                 total = total + t
             i += direction
+        if zeros < 3:
+            return None
     return total
 
 

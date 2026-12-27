@@ -101,20 +101,20 @@ from sympy_extras.core.basic import Basic
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.exprtools import factor_terms
-from sympy_extras.core.function import Function, count_ops, expand_func
+from sympy_extras.core.function import AppliedUndef, Function, count_ops, expand_func
 from sympy_extras.core.logic import Boolean, true
 from sympy_extras.core.mod import mod
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import ComplexInfinity, Infinity, Integer, NaN, NegativeInfinity, Rational, pi
 from sympy_extras.core.power import sqrt
-from sympy_extras.core.relational import eq
+from sympy_extras.core.relational import Eq, eq
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.combinatorial.factorials import Binomial, Factorial, RisingFactorial, factorial, ff, rf
 from sympy_extras.functions.combinatorial.numbers import Harmonic, harmonic
 from sympy_extras.functions.elementary.piecewise import piecewise
 from sympy_extras.functions.special.gamma_functions import Gamma, gamma
 from sympy_extras.polys.polyerrors import BasePolynomialError
-from sympy_extras.polys.polytools import Poly, cancel, factor_list, gcd_list, lcm_list
+from sympy_extras.polys.polytools import Poly, cancel, factor, factor_list, gcd_list, lcm_list
 from sympy_extras.polys.rationaltools import together
 from sympy_extras.settings import settings
 from sympy_extras.simplify.gammasimp import combsimp
@@ -129,7 +129,7 @@ from .karr import SumPoint, _atoms, _auto_extensions, _Builder, _with_special_va
 from .pisigma import PiSigmaElement, PiSigmaTower
 from .products import product
 
-__all__ = ['CreativeTelescoper', 'creative_telescoping', 'definite_sum']
+__all__ = ['CreativeTelescoper', 'creative_telescoping', 'definite_sum', 'sum_recurrence']
 
 #: the seconds given to one simplification or one call of a solver
 _STEP_SECONDS = 10.0
@@ -1020,8 +1020,165 @@ def definite_sum(f: ExprLike, limits: Sequence[ExprLike], n: Optional[Symbol] = 
     return _with_special_values(closed, f_, [k, n], [a, b], at_point)
 
 
-def _definite_sum(f: Expr, k: Symbol, n: Symbol, lower: tuple[int, int], upper: tuple[int, int],
-                  order: int, extensions: Sequence[Expr]) -> Optional[Expr]:
+def sum_recurrence(f: ExprLike, limits: Sequence[ExprLike], n: Optional[Symbol] = None, order: int = 4,
+                   name: str = 'S', homogeneous: bool = False) -> Optional[tuple[Eq, dict[AppliedUndef, Expr]]]:
+    r"""The recurrence of the definite sum $S(n) = \sum_{k=a}^{b} f(n, k)$
+    and the initial values which determine the sum through it: the
+    answer for the sums which have no closed form (``definite_sum``
+    gives ``None``), as the Franel numbers $\sum_k \binom{n}{k}^3$.
+
+    ``limits`` is ``(k, a, b)`` as for :func:`definite_sum`. The result
+    is a pair ``(recurrence, initial)``:
+
+    * ``recurrence`` is an equation $\sum_{i=0}^{r} c_i(n) S(n + i) =
+      g(n)$ with coefficients polynomial in ``n`` (and the other
+      parameters), found by :func:`creative_telescoping` (orders up to
+      ``order``) and completed with the boundary terms (the
+      inhomogeneous part ``g``). It holds for every integer ``n >= 0`` as
+      it is written, the convention of
+      :func:`~sympy_extras.solvers.recurr.rsolve_linear` and
+      :func:`~sympy_extras.solvers.holonomic_sequences.holonomic_sequence`
+      (a recurrence which holds only from ``n = s`` on is written with
+      ``n`` replaced by ``n + s``).
+    * ``initial`` is ``{S(0): ..., S(m - 1): ...}``, the sums computed
+      term by term from ``n = 0`` up to ``m - 1``: past the values the
+      recurrence leaves free (the integer zeros of the leading
+      coefficient ``c_r`` included), so that it determines every later
+      value. ``list(initial.values())`` is the list of first values of
+      :func:`~sympy_extras.solvers.holonomic_sequences.holonomic_sequence`,
+      which makes a
+      :class:`~sympy_extras.solvers.holonomic_sequences.HolonomicSequence`
+      of a sum without parameters (its terms, asymptotics, closure
+      properties).
+
+    With ``homogeneous`` a right-hand side ``g(n)`` which is a
+    hypergeometric term (or a polynomial), ``g(n + 1)/g(n) = p(n)/q(n)``,
+    is removed by the recurrence of one more order ``q(n) L(n + 1) -
+    p(n) L(n) = 0`` (``L`` the left-hand side), ``None`` when it is
+    another expression: the form of a ``HolonomicSequence`` (the
+    recurrence of :func:`definite_sum` is inhomogeneous where the limits
+    cut the support of the summand, as for the sum of ``binomial(2*n,
+    k)`` up to ``n``).
+
+    The recurrence is checked against the sums computed term by term at
+    the first values of ``n``. With parameters it is an identity in them
+    (for the summands rational in the parameters at each integer ``n``
+    and ``k``); the initial values determine the sum at the values of the
+    parameters where the leading coefficient has no zero at an integer
+    ``n >= m - r``, and a zero of the leading coefficient which depends
+    on a parameter (``n + a + 1``) is no case of the result. ``None``
+    when no recurrence is found.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import Function, symbols
+    >>> from sympy_extras.functions import binomial
+    >>> from sympy_extras.concrete.creative import definite_sum, sum_recurrence
+    >>> n, k = symbols('n k')
+    >>> definite_sum(binomial(n, k)**3, (k, 0, n)) is None
+    True
+    >>> recurrence, initial = sum_recurrence(binomial(n, k)**3, (k, 0, n))
+    >>> recurrence
+    Eq(-8*(n + 1)**2*S(n) + (n + 2)**2*S(n + 2) + (-7*n**2 - 21*n - 16)*S(n + 1), 0)
+    >>> initial
+    {S(0): 1, S(1): 2}
+    >>> from sympy_extras.solvers.holonomic_sequences import holonomic_sequence
+    >>> S = Function('S')
+    >>> franel = holonomic_sequence(recurrence, S(n), list(initial.values()))
+    >>> print(*franel.terms(8))
+    1 2 10 56 346 2252 15184 104960
+
+    The Apéry numbers of the irrationality of $\zeta(3)$:
+
+    >>> sum_recurrence(binomial(n, k)**2*binomial(n + k, k)**2, (k, 0, n))
+    (Eq((n + 1)**3*S(n) + (n + 2)**3*S(n + 2) - (2*n + 3)*(17*n**2 + 51*n + 39)*S(n + 1), 0), {S(0): 1, S(1): 5})
+    """
+    f_ = to_expr(f)
+    if len(limits) != 3:
+        raise ValueError("the limits are (k, a, b), not %s" % (limits,))
+    k_, a_, b_ = limits
+    if not isinstance(k_, Symbol):
+        raise TypeError("%s is not a symbol" % (k_,))
+    k = k_
+    a, b = to_expr(a_), to_expr(b_)
+    if n is None:
+        candidates = _sorted_symbols((a.free_symbols | b.free_symbols) - {k})
+        if len(candidates) != 1:
+            return None
+        n = candidates[0]
+    N = Dummy(n.name, integer=True, nonnegative=True)
+    K = Dummy(k.name, integer=True)
+    g = f_.subs({n: N, k: K})
+    lower, upper = _linear(a.subs({n: N}), N), _linear(b.subs({n: N}), N)
+    if lower is None or upper is None or lower[0] > upper[0] or (lower[0] == upper[0] == 0):
+        return None
+    relation = _relation(g, K, N, lower, upper, order, [])
+    if relation is None:
+        return None
+    c, rhs, valid = relation.coefficients, relation.rhs, relation.valid
+    if homogeneous and rhs != ZERO:
+        others = _sorted_symbols(rhs.free_symbols - {N})
+        ratio = _rational_ratio(rhs.subs(N, N + 1), rhs, [N, *others])
+        if ratio is None:
+            return None
+        p, q = together(ratio).as_numer_denom()
+        shifted = [ZERO] + [ci.subs(N, N + 1) for ci in c]
+        c, _ = _normalized([cancel(q*u - p*v) for u, v in zip(shifted, c + [ZERO])], N)
+        rhs = ZERO
+    r = len(c) - 1
+    # the first value determined by the recurrence: past the integer zeros of the leading coefficient from valid on
+    first = valid
+    for root in _integer_roots(c[-1], N):
+        first = max(first, root + 1)
+    m = first + r
+    (m1, s1), (m2, s2) = lower, upper
+    values: list[Expr] = []
+    for v in range(m + r + _CHECKS):
+        term = _direct(g.subs(N, Integer(v)), K, m1*v + s1, m2*v + s2)
+        if term is None:
+            return None
+        exact = term
+        values.append(term if term.is_number else (_within(lambda: cancel(together(exact)), _STEP_SECONDS) or term))
+    # the recurrence checked at the values (a proof of it would not see a wrong boundary term)
+    for v in range(valid, len(values) - r):
+        at = add(*[ci.subs(N, Integer(v))*values[v + i] for i, ci in enumerate(c)]) - rhs.subs(N, Integer(v))
+        residue = at
+        if not _finite(at) or (at != ZERO and _within(lambda: cancel(together(residue)), _STEP_SECONDS) != ZERO):
+            return None
+    function = Function(name)
+    shift = Integer(valid)
+    lhs = add(*[factor(ci.subs(N, N + shift))*function(N + shift + i) for i, ci in enumerate(c)])
+    g_ = rhs.subs(N, N + shift)
+    nicer = _within(lambda: _simplest(g_, N), _STEP_SECONDS) if g_ != ZERO else g_
+    recurrence = Eq(lhs.subs(N, n), (g_ if nicer is None else nicer).subs(N, n))
+    initial: dict[AppliedUndef, Expr] = {}
+    for v in range(m):
+        point = function(Integer(v))
+        if not isinstance(point, AppliedUndef):
+            raise TypeError("%s is not an applied function" % (point,))
+        initial[point] = values[v]
+    return recurrence, initial
+
+
+class _Relation:
+    """The recurrence $\\sum_i c_i(n) S(n + i) = rhs(n)$ of the sums of a
+    summand over ``[m1*n + s1, m2*n + s2]``, which holds for every integer
+    ``n >= valid``; from ``n0 >= valid`` on its leading coefficient (and,
+    for a recurrence of order one, its trailing one) has no more integer
+    zeros."""
+
+    def __init__(self, coefficients: list[Expr], rhs: Expr, valid: int, n0: int) -> None:
+        self.coefficients: Final[list[Expr]] = coefficients
+        self.rhs: Final[Expr] = rhs
+        self.valid: Final[int] = valid
+        self.n0: Final[int] = n0
+
+
+def _relation(f: Expr, k: Symbol, n: Symbol, lower: tuple[int, int], upper: tuple[int, int],
+              order: int, extensions: Sequence[Expr]) -> Optional[_Relation]:
+    """The recurrence of creative telescoping completed with the boundary
+    terms, or ``None``."""
     try:
         Z = creative_telescoping(f, k, n, order, extensions)
     except ValueError:
@@ -1060,12 +1217,28 @@ def _definite_sum(f: Expr, k: Symbol, n: Symbol, lower: tuple[int, int], upper: 
     rhs = _tidy(rhs)
     if not _finite(rhs):
         return None
-    starts = [n_min, 0] + [v + 1 for v in poles_in_n]
-    starts += [v + 1 for v in _integer_roots(c[-1], n)]
-    starts += [v + 1 for v in _integer_roots(together(rhs).as_numer_denom()[1], n)]
+    valid = max([n_min, 0] + [v + 1 for v in poles_in_n] +
+                [v + 1 for v in _integer_roots(together(rhs).as_numer_denom()[1], n)])
+    starts = [valid] + [v + 1 for v in _integer_roots(c[-1], n)]
     if r == 1:
         starts += [v + 1 for v in _integer_roots(c[0], n)]
-    n0 = max(starts)
+    return _Relation(c, rhs, valid, max(starts))
+
+
+def _definite_sum(f: Expr, k: Symbol, n: Symbol, lower: tuple[int, int], upper: tuple[int, int],
+                  order: int, extensions: Sequence[Expr]) -> Optional[Expr]:
+    relation = _relation(f, k, n, lower, upper, order, extensions)
+    if relation is None:
+        return None
+    c, rhs, n0 = relation.coefficients, relation.rhs, relation.n0
+    r = len(c) - 1
+    (m1, s1), (m2, s2) = lower, upper
+
+    def a(v: Expr) -> Expr:
+        return m1*v + s1
+
+    def b(v: Expr) -> Expr:
+        return m2*v + s2
 
     def direct(v: int) -> Optional[Expr]:
         return _direct(f.subs(n, Integer(v)), k, _int(a(Integer(v))), _int(b(Integer(v))))
