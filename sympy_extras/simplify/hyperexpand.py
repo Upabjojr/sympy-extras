@@ -899,6 +899,10 @@ def add_meijerg_formulae(formulae: list[MeijerFormula]) -> None:
         _rows([2, 0]),
         _rows([rho, -1], [-z, rho]),
         detect_besselk)
+    # not in SymPy's table: more families with coincident poles (Tricomi's U at
+    # half-integer parameters, products of Bessel functions; meijerlog.py)
+    from .meijerlog import add_logarithmic_meijerg_formulae
+    add_logarithmic_meijerg_formulae(formulae)
 
 
 # ---------------------------------------------------------------------
@@ -1841,6 +1845,7 @@ def _hyperexpand(func: HyperFunction, z: Expr, ops0: Sequence[Operator] = (), z0
         return z0 * f.diff(z0)
 
     collection = _formula_collection()
+    original = func
     func, reduce_ops = reduce_order(func)
     ops: list[Operator] = list(reduce_ops)
     res = try_polynomial(func, z0)
@@ -1856,8 +1861,8 @@ def _hyperexpand(func: HyperFunction, z: Expr, ops0: Sequence[Operator] = (), z0
     p = apply_operators(p, ops, d)
     p = apply_operators(p * premult, ops0, d)
     p = _expr(simplify(p).subs(z0, z))
+    from sympy_extras.functions.special.hyper import Hyper
     if unpolarify(z) in (ONE, Integer(-1)) and (len(func.ap), len(func.bq)) == (2, 1):
-        from sympy_extras.functions.special.hyper import Hyper
         f = build_hypergeometric_formula(func)
         r = _replace_hyper_special(carryout_plan(f, ops))
         if not r.has(Hyper):
@@ -1867,14 +1872,37 @@ def _hyperexpand(func: HyperFunction, z: Expr, ops0: Sequence[Operator] = (), z0
         formula = try_lerchphi(func)
     if formula is None:
         formula = build_hypergeometric_formula(func)
+    reduced_ops = list(ops)
     ops += devise_plan(func, formula.func, z0)
     r = carryout_plan(formula, ops) + p
     # (log(-m) of a negative symbol m, from log(abs_(z)) above, is a real
     # number: not the polar log(m*exp_polar(I*pi)), on the sheet of 2*pi)
     size, hidden = log(abs_(z)), Dummy('log')
     if z.is_extended_real is True and z.is_nonnegative is not True and r.has(size):
-        return _replace_hyper_special(_expr(powdenest(_expr(r.subs(size, hidden)), polar=True).subs(hidden, size)))
-    return finished(r)
+        result = _replace_hyper_special(_expr(powdenest(_expr(r.subs(size, hidden)), polar=True).subs(hidden, size)))
+    else:
+        result = finished(r)
+    if result.has(Hyper):
+        # not SymPy's: parameters in complete sets x, x + 1/k, ..., as the
+        # mean of a simpler function at the k-th roots (multisection.py;
+        # SymPy left hyper((), (1/3, 2/3), z) and hyper((a, a + 1/3, a +
+        # 2/3), (1/3, 2/3), z))
+        from .multisection import multisection_expansion
+        closed = multisection_expansion(func, z0)
+        if closed is not None:
+            m = apply_operators(closed, reduced_ops, d)
+            m = apply_operators(m * premult, ops0, d)
+            return finished(_expr(m.subs(z0, z))) + p
+    if not ops0 and result.has(Hyper):
+        # not SymPy's: the summation theorems at special arguments and their
+        # contiguous versions (Dixon, Watson, Whipple, Kummer's 2F1(a, b;
+        # 2 + a - b; -1), ...; hypersum.py), where the tables leave the
+        # function itself
+        from .hypersum import special_value
+        special = special_value(original.ap, original.bq, z)
+        if special is not None:
+            return _expr(premult.subs(z0, z)) * special
+    return result
 
 
 # ---------------------------------------------------------------------
@@ -2000,7 +2028,15 @@ def _meijergexpand(func: GFunction, z0: Expr, allow_hyper: bool = False, rewrite
         g = GFunction(an, bm, ap, bq)
         _, pbm, pap, _ = g.compute_buckets()
         if not can_do(pbm, pap):
-            return ZERO, False
+            # not SymPy's: G^{2,2}_{2,2} and G^{2,0}_{2,2} with coincident poles as
+            # one Gauss function of 1 - z (meijerlog.py; SymPy leaves
+            # meijerg(((0, 0), ()), ((0, 0), ()), z), which is log(z)/(z - 1))
+            from .meijerlog import second_kind_2f1
+            closed = second_kind_2f1(an, ap, bm, bq, z)
+            if closed is None:
+                return ZERO, False
+            closed = apply_operators(closed, ops, lambda e: z * e.diff(z))
+            return closed, abs_(z) < 1
         cond: Condition = len(an) + len(ap) < len(bm) + len(bq)
         if len(an) + len(ap) == len(bm) + len(bq):
             cond = abs_(z) < 1
