@@ -214,7 +214,7 @@ def test_rsolve_linear_with_parameters() -> None:
     """Parameters in the coefficients: the field QQ(a) (the outputs of the
     SymPy-based version of the module)."""
     a, C0, C1 = Symbol('a'), Symbol('C0'), Symbol('C1')
-    assert rsolve_linear(y(n + 1) - a*y(n) - 1, y(n)) == Piecewise((C0 + n, Eq(a, 1)), (C0*a**n + 1/(1 - a), True))
+    assert rsolve_linear(y(n + 1) - a*y(n) - 1, y(n)) == Piecewise((C0 + n, Eq(a, 1)), (C0*a**n - 1/(a - 1), True))
     assert rsolve_linear(y(n + 2) - 2*y(n + 1) + y(n) - a, y(n)) == C0 + C1*n + a*n**2/2
     assert rsolve_linear(y(n + 1) - (n + a)*y(n), y(n)) == C0*RisingFactorial(a, n)
     # a parameter with assumptions keeps them (the field renames the parameters)

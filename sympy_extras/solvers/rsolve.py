@@ -64,7 +64,7 @@ from typing import Optional, Sequence, Union
 
 from sympy_extras.core.add import add
 from sympy_extras.core.expr import Expr, to_expr
-from sympy_extras.core.function import AppliedUndef, Function, expand
+from sympy_extras.core.function import AppliedUndef, Function, diff, expand
 from sympy_extras.core.mul import mul
 from sympy_extras.core.numbers import Integer
 from sympy_extras.core.power import pow as power
@@ -208,11 +208,14 @@ def _is_linear(expr: Expr, y: AppliedUndef) -> bool:
     replaced, unknowns = _unknowns(expr, y, n, shifts)
     if any(denom(together(replaced)).has(u) for u in unknowns):
         return False
-    try:
-        poly = Poly(numer(together(replaced)), *unknowns)
-    except BasePolynomialError:
+    # linear: no unknown left in the first derivatives; no Poly over the
+    # coefficients (the bug, sympy/sympy#32025 RH1: Poly of Gaussian
+    # coefficients raised CoercionFailed, ZZ_I not ported, so that
+    # y(n + 2) - 2*(1 + I)*y(n + 1) + 2*I*y(n) was taken for nonlinear: None)
+    numerator = numer(together(replaced))
+    if not numerator.is_polynomial(*unknowns):
         return False
-    return poly.total_degree() <= 1
+    return all(not diff(numerator, u).has(*unknowns) for u in unknowns)
 
 
 def _normalised(expr: Expr, y: AppliedUndef) -> Optional[tuple[Expr, int, Symbol]]:

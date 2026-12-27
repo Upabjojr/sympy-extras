@@ -46,6 +46,52 @@ remove public functions. Breaking changes are listed here when they happen.
   has the leading term `I/sqrt(x)` (SymPy has none) and the asymptotic
   series of `hyper([1, 2], [3], 1/x)` exists.
 
+### Fixed (SymPy #32025, group D)
+
+- `diophantine(..., permute=True)` applies the symmetries of each factor, not
+  only of the unfactored polynomial: `(x**4 + y**4 - 17)**2` has its 8
+  solutions, `(x**4 + y**4 - 17)*(z - 1)` the 8 lines `(±1, ±2, n1)`,
+  `(±2, ±1, n1)` (SD3).
+- Assumptions on the unknowns no longer empty a sum of like powers: the
+  representative is replaced by a signed permutation which keeps them
+  (`x` odd in `x**4 + y**4 = 97`: `{(3, 2)}`, was `set()`) (SD4); the
+  general Pythagorean family changes sign for them (`d < 0` in
+  `a**2 + b**2 + c**2 = d**2` was `set()`, as TQ2).
+- The parameters of a factor's solutions avoid the names of all the unknowns
+  of the equation: in `(q - 1)*(a**2 + b**2 - p**2)` the cone parameter was
+  the unknown `q` (SD1).
+- `diop_solve` of a ternary form which factors over Q (`x*y + x*z`) gives the
+  solutions of its linear factors (it gave the kernel line only), and of
+  `(x + y + z)**2` (it raised); `diop_ternary_quadratic` returns a primitive
+  point (TQ7, TQ4).
+- `PQa` yields the floor of `(P + sqrt(D))/Q` for a negative `Q` too
+  (`PQa(3, 7, 2)`: `0, 1, 1, 1, 2, 2`); `diop_DN` keeps SymPy's fundamental
+  solutions (BQ4).
+- `diop_DN(D, N)` and `diop_bf_DN` for a square `D` and `N < 0` lost every
+  solution (`diop_DN(9, -5)` is `[(2, 1)]`) (BQ3).
+- `transformation_to_DN` and `find_DN` without an `x**2` term (`x*y + 1`,
+  `x*y - 3*y**2 + 1`) give a transformation; a parabola with a linear term
+  raises `ValueError` (was `ZeroDivisionError`) (BQ5).
+
+### Fixed (SymPy #32025, group R)
+
+- `rsolve_linear`, `rsolve_polynomial`, `rsolve_hypergeometric` and `rsolve`
+  accept floats: a float is the rational number it stores, the solution is
+  written back with floats (`y(n + 1) - y(n) - 0.5` gives `C0 + 0.5*n`; was
+  `None` or "the coefficients must be rational functions of n";
+  `docs/conventions.md`, "Floats in recurrences").
+- A polynomial right-hand side gets a polynomial particular solution at once
+  when there is one (with a parameter it took 544 s through harmonic sums);
+  the zeros of the leading coefficient at the first indices (a free first
+  value) are cases of their own (`docs/conventions.md`).
+- `rsolve` takes recurrences with Gaussian coefficients for linear (was
+  `None`); a right-hand side `n/(n*factorial(n) + factorial(n))` is
+  hypergeometric (was `None`); clearer errors for terms in `y` which cancel
+  and for initial values of another function or at a float.
+- Constant-coefficient recurrences with Cardano roots: the general solution
+  in a second (was two minutes and more), the initial-value problem in
+  about 20 s (`y(n + 3) - y(n + 1) - y(n)`).
+
 ### Fixed (open bugs, group H)
 
 - `Poly(f, *gens, extension=...)`: polynomials over an algebraic number field
