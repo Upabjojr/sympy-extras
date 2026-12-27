@@ -517,7 +517,12 @@ harmonic(n)
 y(n + 1)*y(n)`, by linear recurrences of the exponents) or a Riccati
 recurrence (`y(n + 1) = (a y(n) + b)/(c y(n) + d)`, by a linear recurrence
 of second order); `rsolve_system` solves systems of linear recurrences with
-constant coefficients. `diophantine` (in `solvers/diophantine.py`) is
+coefficients rational in `n` (singular leading matrices by the shuffle
+algorithm, a scalar recurrence per component by a cyclic vector, cases where
+a parameter changes the structure), and `rsolve_bivariate` (also `rsolve` on
+a function of two indices) linear recurrences in two indices with constant
+coefficients, by bivariate generating functions (in
+`solvers/recurrence_systems.py`). `diophantine` (in `solvers/diophantine.py`) is
 SymPy's solver ported onto the core, with every family of solutions of a
 quadratic cone (SymPy's single family misses `(3, 4, 5)` of `x**2 + y**2 =
 z**2`), binary forms of degree 3 and more by `thue`, and the sign symmetries
@@ -527,6 +532,9 @@ of `permute=True` computed from the equation.
 >>> from sympy_extras.solvers.rsolve import rsolve
 >>> rsolve(u(n + 2) - u(n + 1)*u(n), u(n), {0: 1, 1: 2})
 2**(-sqrt(5)*(1/2 - sqrt(5)/2)**n/5 + sqrt(5)*(1/2 + sqrt(5)/2)**n/5)
+>>> D, k = Function('D'), Symbol('k')
+>>> rsolve(Eq(D(n, k), D(n - 1, k) + D(n, k - 1) + D(n - 1, k - 1)), D(n, k), {D(n, 0): 1, D(0, k): 1})  # Delannoy
+Sum(binomial(n, j)*binomial(-j + k + n, -j + k), (j, 0, k))
 >>> from sympy_extras.solvers.diophantine import diophantine
 >>> xi, eta = Symbol('xi', integer=True), Symbol('eta', integer=True)
 >>> sorted(diophantine(xi**3 - 3*xi*eta**2 - eta**3 - 1, syms=(xi, eta)))
