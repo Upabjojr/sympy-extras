@@ -695,17 +695,25 @@ pub fn sample_values(symbols: &[Basic], assumptions: &[Basic], rng: &mut PyRando
         };
         values.push((s.clone(), v));
     }
-    for direction in [1i64, -1] {
-        for _ in 0..4 {
-            let mut moved: Values = Vec::new();
-            for (s, v) in &values {
-                let step: Basic = rational(direction * rng.randint(1, 9), 8);
-                moved.push((s.clone(), crate::core::add::add(&[v.clone(), step])?));
-            }
-            let rule: HashMap<Basic, Basic> = moved.iter().map(|(s, v)| (plain_of(&plain, s), v.clone())).collect();
-            let instance: Basic = xreplace_evaluated(&facts.formula, &rule)?;
-            if crate::core::logic::is_boolean(&instance) && ask(&instance, &[], None)? == Some(true) {
-                return Ok(Some(moved));
+    // (several symbols at distinct values first: at t2 = t3 the value of Abs((t1 - t2)*(t1 - t3)*(t2 - t3)) over
+    // (0, 1) is 0 whatever the order of t2 and t3, and a wrong one was confirmed there)
+    let passes: &[bool] = if values.len() > 1 { &[true, false] } else { &[false] };
+    for distinct in passes {
+        for direction in [1i64, -1] {
+            for _ in 0..4 {
+                let mut moved: Values = Vec::new();
+                for (s, v) in &values {
+                    let step: Basic = rational(direction * rng.randint(1, 9), 8);
+                    moved.push((s.clone(), crate::core::add::add(&[v.clone(), step])?));
+                }
+                if *distinct && (1..moved.len()).any(|i| moved[..i].iter().any(|(_, v)| *v == moved[i].1)) {
+                    continue;
+                }
+                let rule: HashMap<Basic, Basic> = moved.iter().map(|(s, v)| (plain_of(&plain, s), v.clone())).collect();
+                let instance: Basic = xreplace_evaluated(&facts.formula, &rule)?;
+                if crate::core::logic::is_boolean(&instance) && ask(&instance, &[], None)? == Some(true) {
+                    return Ok(Some(moved));
+                }
             }
         }
     }

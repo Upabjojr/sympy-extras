@@ -991,6 +991,41 @@ fn sech_kernel() -> PolyResult<Kernel> {
     Ok(kernel("1/cosh(x)", q, vec![], positive_real(beta())?, 1))
 }
 
+/// `1/sinh(x)**2 = 4 sum_k k e^{-2 k x}`: `4 Gamma(s) sum_k k (2 k)^{-s} =
+/// 2^{2-s} Gamma(s) zeta(s - 1)`, `Re s > 2` (`_csch_squared_kernel`).
+fn csch_squared_kernel() -> PolyResult<Kernel> {
+    let extra: Basic = crate::functions::special::zeta_functions::zeta(&s2(big_s(), &int(1))?, None)?;
+    let q = GammaQuotient::new(
+        int(4),
+        vec![p(int(2), int(-1))],
+        vec![p(int(0), int(1))],
+        vec![],
+        int(2),
+        oo(),
+        boolean(true),
+        extra,
+    )?;
+    Ok(kernel("1/sinh(x)**2", q, vec![], positive_real(beta())?, 1))
+}
+
+/// `1/cosh(x)**2 = 4 sum_k (-1)**(k + 1) k e^{-2 k x}`: `2^{2-s} Gamma(s)
+/// eta(s - 1)` (Dirichlet's eta, entire), `Re s > 0` (sympy/sympy#6875:
+/// `x**2/cosh(x)**2` over `(0, oo)` is `pi**2/12`) (`_sech_squared_kernel`).
+fn sech_squared_kernel() -> PolyResult<Kernel> {
+    let extra: Basic = crate::functions::special::zeta_functions::dirichlet_eta(&s2(big_s(), &int(1))?, None)?;
+    let q = GammaQuotient::new(
+        int(4),
+        vec![p(int(2), int(-1))],
+        vec![p(int(0), int(1))],
+        vec![],
+        int(0),
+        oo(),
+        boolean(true),
+        extra,
+    )?;
+    Ok(kernel("1/cosh(x)**2", q, vec![], positive_real(beta())?, 1))
+}
+
 /// `(sqrt(1 + x) + 1)**a/sqrt(1 + x)` (`sign` 1) and `(sqrt(1 + x) -
 /// 1)**a/sqrt(1 + x)` (`sign` -1), by `x = sinh(2*v)**2`: Beta functions
 /// (Gradshteyn-Ryzhik 3.512.2), both positive for real `a` and `s`
@@ -1061,6 +1096,8 @@ pub fn named_kernel(name: &str) -> PolyResult<Kernel> {
         "1/(exp(x) + 1)" => fermi_kernel(),
         "1/sinh(x)" => csch_kernel(),
         "1/cosh(x)" => sech_kernel(),
+        "1/sinh(x)**2" => csch_squared_kernel(),
+        "1/cosh(x)**2" => sech_squared_kernel(),
         "airyai" => airyai_kernel(),
         "fresnels" => fresnel_kernel("fresnels", rat(1, 4), rat(3, 4)),
         "fresnelc" => fresnel_kernel("fresnelc", rat(3, 4), rat(1, 4)),
@@ -1317,6 +1354,9 @@ fn match_function(f: &Basic, x: &Basic, cutoff: Option<&str>) -> PolyResult<Opti
     Ok(None)
 }
 
+/// A power as a kernel, among them the reciprocals `1/(exp(x) - 1)`,
+/// `1/(exp(x) + 1)`, `1/sinh(x)` and `1/cosh(x)`, and the squares
+/// `1/sinh(x)**2` and `1/cosh(x)**2` (`_match_power`).
 fn match_power(f: &Basic, x: &Basic, cutoff: Option<&str>) -> PolyResult<Option<Match>> {
     let (base, exponent) = (&f.args()[0], &f.args()[1]);
     if exponent.has(x) {
@@ -1352,6 +1392,18 @@ fn match_power(f: &Basic, x: &Basic, cutoff: Option<&str>) -> PolyResult<Option<
         if func(base) == Some(Function::Cosh) {
             if let Some((b, g)) = positive_monomial(&base.args()[0], x)? {
                 return Ok(Some(matched(sech_kernel()?, b, g)));
+            }
+        }
+    }
+    if *exponent == int(-2) {
+        let squared: Option<fn() -> PolyResult<Kernel>> = match func(base) {
+            Some(Function::Sinh) => Some(csch_squared_kernel),
+            Some(Function::Cosh) => Some(sech_squared_kernel),
+            _ => None,
+        };
+        if let Some(squared) = squared {
+            if let Some((b, g)) = positive_monomial(&base.args()[0], x)? {
+                return Ok(Some(matched(squared()?, b, g)));
             }
         }
     }
