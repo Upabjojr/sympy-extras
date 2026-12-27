@@ -50,15 +50,36 @@
 //!   unknowns in the wrong places);
 //! * the parameters are integers named as in SymPy (`t`, `t_0, t_1,
 //!   ...`, `n1, n2, ...` for the unknowns missing from a factor) and
-//!   `k, p, q` for the cones; a name already taken by an unknown gets an
-//!   underscore appended;
+//!   `k, p, q` for the cones; a name already taken by an unknown (of the
+//!   whole equation, not only of the factor) gets an underscore appended;
 //! * `permute=True` applies the changes of sign under which the
 //!   polynomial is invariant (computed from its monomials: SymPy guessed them
 //!   from the coefficients and permuted the sign of `x` in `x**2 + y**2 +
 //!   x - 6`, so that `(-2, 0)` came out), and, for the sums of squares and
-//!   of even powers, every signed permutation;
+//!   of even powers, every signed permutation; both for each factor (on its
+//!   own unknowns) and for the whole polynomial (SymPy looked at the
+//!   unfactored polynomial only: `(x**4 + y**4 - 17)**2` lost `(2, 1)`);
+//! * the assumptions on the unknowns (positive, odd, ...) remove the points
+//!   which contradict them, also the images of `permute`; a sum of like
+//!   powers is represented by an image of its sorted representative which
+//!   keeps them (`x` odd in `x**4 + y**4 = 97`: `(3, 2)`, where SymPy
+//!   found nothing); a family is removed only when one of its values
+//!   contradicts them for every value of the parameters (its sign), and is
+//!   otherwise kept whole: it may have instances which do not satisfy them;
+//!   the general Pythagorean family, complete up to a rational factor only,
+//!   is replaced by a change of sign of it which keeps them (`d < 0` in
+//!   `a**2 + b**2 + c**2 = d**2`);
+//! * an equation without unknowns (`x - x`, an unevaluated `Eq(x, x)`)
+//!   has the empty set, as in SymPy; a Boolean (`eq(x, x)`, which is
+//!   `True`) or an inequality raises `TypeError`;
 //! * `diop_solve` and the solvers of a type always return a set of
 //!   tuples (SymPy returns a tuple for some types and a set for others);
+//! * [`PQa`] gives the partial quotients of `(P + sqrt(D))/Q` also for
+//!   `Q < 0` (SymPy's are wrong when `Q` divides `P + isqrt(D)`), while
+//!   [`diop_DN`] keeps SymPy's recurrence, and so SymPy's fundamental
+//!   solutions (the other choice gives the negatives of some of them);
+//!   [`transformation_to_DN`] raises `ValueError` for a parabola with a
+//!   linear term, which has no form `X**2 - D*Y**2 = N`;
 //! * a denominator: the solutions of the numerator at which it is zero are
 //!   dropped; the families are kept when it is not zero on all of them
 //!   (values of the parameters where it vanishes are not excluded).
@@ -92,7 +113,7 @@
 
 #![allow(clippy::mutable_key_type)]
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Head, RelOp};
@@ -724,8 +745,18 @@ fn solve_univariate(eq: &DiophantineEquation) -> PolyResult<Solutions> {
 /// The continued fraction of `(P_0 + sqrt(D))/Q_0`: the tuples `(P_i, Q_i,
 /// a_i, A_i, B_i, G_i)` of the PQa algorithm (an infinite iterator); `Q_0`
 /// must divide `D - P_0**2`.
+///
+/// The partial quotient `a_i` is the floor of `(P_i + sqrt(D))/Q_i` also for a
+/// negative `Q_i` (SymPy takes that of `(P_i + isqrt(D))/Q_i`, which is one
+/// more when `Q_i < 0` divides `P_i + isqrt(D)`: `PQa(3, 7, 2)` gave the
+/// quotients `0, 2, -2, ...` instead of `0, 1, 1, 1, 2, 2, ...`,
+/// sympy/sympy#32025 BQ4).
 #[derive(Debug, Clone)]
 pub struct PQa {
+    /// `sqrt(D)` is irrational unless `D` is a square: then the floor of
+    /// `(P + sqrt(D))/Q` for `Q < 0` is `floor((-P - sqrt(D))/|Q|) =
+    /// floor((-P - isqrt(D) - 1)/|Q|)`.
+    irrational: bool,
     root: Int,
     d: Int,
     p: Int,
@@ -738,8 +769,19 @@ pub struct PQa {
 impl PQa {
     // PORTED FROM SYMPY: sympy/solvers/diophantine/diophantine.py:PQa
     pub fn new(p_0: &Int, q_0: &Int, d: &Int) -> PQa {
+        PQa::with_quotients(p_0, q_0, d, true)
+    }
+
+    /// [`PQa::new`]; with `exact` false the partial quotients are SymPy's
+    /// `(P_i + isqrt(D))//Q_i`, which [`diop_DN_int`] keeps so that its
+    /// fundamental solutions are SymPy's (the identity `G_i**2 - D*B_i**2 =
+    /// (-1)**(i+1)*Q_(i+1)*Q_0` holds for any integer quotients, and the norms
+    /// are checked there) (`_pqa`).
+    fn with_quotients(p_0: &Int, q_0: &Int, d: &Int, exact: bool) -> PQa {
+        let root: Int = isqrt(d);
         PQa {
-            root: isqrt(d),
+            irrational: exact && &root * &root != *d,
+            root,
             d: d.clone(),
             p: p_0.clone(),
             q: q_0.clone(),
@@ -755,7 +797,11 @@ impl PQa {
         if self.q.is_zero() {
             return Err(crate::error::zero_division("integer division or modulo by zero"));
         }
-        let a_i: Int = div_floor(&(&self.p + &self.root), &self.q);
+        let a_i: Int = if self.irrational && is_negative(&self.q) {
+            div_floor(&(-&self.p - &self.root - Int::ONE), &-&self.q)
+        } else {
+            div_floor(&(&self.p + &self.root), &self.q)
+        };
         for pair in [&mut self.a, &mut self.b, &mut self.g] {
             let next: Int = &a_i * &pair[0] + &pair[1];
             pair[1] = std::mem::replace(&mut pair[0], next);
@@ -885,10 +931,9 @@ pub(crate) fn diop_DN_int(D: &Int, N: &Int) -> PolyResult<Vec<(Int, Int)>> {
                 "a square D and N = 0 have infinitely many solutions".to_string(),
             ));
         }
-        if is_negative(N) {
-            return Ok(sol);
-        }
-        let end: Int = div_floor(&(abs(N) - Int::ONE), &(int(2) * &root)) + Int::ONE;
+        // (x - root*y)*(x + root*y) = N: the factors differ by 2*root*y and their product is N, so 2*root*y <= |N| - 1
+        // for N > 0 and <= |N| + 1 for N < 0 (the solutions with N < 0 were lost, sympy/sympy#32025 BQ3)
+        let end: Int = div_floor(&(abs(N) - int(sign(N))), &(int(2) * &root)) + Int::ONE;
         let mut y: Int = Int::ZERO;
         while y < end {
             crate::timeout::check()?;
@@ -915,7 +960,7 @@ pub(crate) fn diop_DN_int(D: &Int, N: &Int) -> PolyResult<Vec<(Int, Int)>> {
         return Ok(vec![(Int::ZERO, Int::ZERO)]);
     }
     if abs(N).is_one() {
-        let mut pqa: PQa = PQa::new(&Int::ZERO, &Int::ONE, D);
+        let mut pqa: PQa = PQa::with_quotients(&Int::ZERO, &Int::ONE, D, false);
         let [_, _, _, _, mut prev_b, mut prev_g] = pqa.step()?;
         let mut j: usize = 0;
         let mut last: (Int, Int) = loop {
@@ -947,7 +992,7 @@ pub(crate) fn diop_DN_int(D: &Int, N: &Int) -> PolyResult<Vec<(Int, Int)>> {
         let am: Int = abs(&m);
         for sqm in sqrt_mod_all(D, &am)? {
             let z: Int = symmetric_residue(&sqm, &am);
-            let mut pqa: PQa = PQa::new(&z, &am, D);
+            let mut pqa: PQa = PQa::with_quotients(&z, &am, D, false);
             let [_, _, _, _, mut prev_b, mut prev_g] = pqa.step()?;
             for _ in 1..continued_fraction_length(&z, &am, D)? {
                 let [_, q, _, _, b, g] = pqa.step()?;
@@ -1122,11 +1167,25 @@ fn matvec(m: &RatMatrix, v: &RatVector) -> RatVector {
 /// d*x + e*y + f = 0` to `X**2 - D*Y**2 = N` (times a constant)
 /// (`_transformation_to_DN`).
 #[allow(non_snake_case)]
-fn transformation_to_DN_int(coefficients: [Int; 6]) -> (RatMatrix, RatVector) {
+fn transformation_to_DN_int(coefficients: [Int; 6]) -> PolyResult<(RatMatrix, RatVector)> {
     // PORTED FROM SYMPY: sympy/solvers/diophantine/diophantine.py:_transformation_to_DN
     let [a, b, c, d, e, f] = remove_gcd(coefficients);
     let (one, zero): (Rat, Rat) = (Rat::ONE, Rat::ZERO);
     let zi: Int = Int::ZERO;
+    if a.is_zero() {
+        // SymPy divided by zero (sympy/sympy#32025 BQ5): x and y exchanged for c != 0, and x = u + v, y = u - v
+        // for b*x*y + d*x + e*y + f, which is b*u**2 - b*v**2 + (d + e)*u + (d - e)*v + f
+        if !c.is_zero() {
+            let ([p0, p1], [q0, q1]) = transformation_to_DN_int([c, b, a, e, d, f])?;
+            return Ok(([p1, p0], [q1, q0]));
+        }
+        if b.is_zero() {
+            return Err(value_error("not a binary quadratic equation".to_string()));
+        }
+        let (P_1, Q_1) = transformation_to_DN_int([b.clone(), zi, -b, &d + &e, d - e, f])?;
+        let rotation: RatMatrix = [[one.clone(), one.clone()], [one.clone(), -one]];
+        return Ok((matmul(&rotation, &P_1), matvec(&rotation, &Q_1)));
+    }
     if !b.is_zero() {
         let (B, C) = rational_pq(&(int(2) * &a), &b);
         let (A, T) = rational_pq(&a, &(&B * &B));
@@ -1137,35 +1196,41 @@ fn transformation_to_DN_int(coefficients: [Int; 6]) -> (RatMatrix, RatVector) {
             &d * &T,
             &B * &e * &T - &d * &T * &C,
             &f * &T * &B,
-        ]);
+        ])?;
         let M: RatMatrix = [
             [rat_from_parts(Int::ONE, B.clone()), rat_from_parts(-&C, B)],
             [zero, one],
         ];
-        return (matmul(&M, &A_0), matvec(&M, &B_0));
+        return Ok((matmul(&M, &A_0), matvec(&M, &B_0)));
     }
     if !d.is_zero() {
         let (B, C) = rational_pq(&(int(2) * &a), &d);
         let (A, T) = rational_pq(&a, &(&B * &B));
         let (A_0, B_0) =
-            transformation_to_DN_int([A.clone(), zi.clone(), &c * &T, zi, &e * &T, &f * &T - &A * &C * &C]);
+            transformation_to_DN_int([A.clone(), zi.clone(), &c * &T, zi, &e * &T, &f * &T - &A * &C * &C])?;
         let M: RatMatrix = [[rat_from_parts(Int::ONE, B.clone()), zero.clone()], [zero, one]];
         let [v0, v1] = matvec(&M, &B_0);
-        return (matmul(&M, &A_0), [v0 - rat_from_parts(C, B), v1]);
+        return Ok((matmul(&M, &A_0), [v0 - rat_from_parts(C, B), v1]));
     }
     if !e.is_zero() {
+        if c.is_zero() {
+            // a*x**2 + e*y + f: a parabola, no X**2 - D*Y**2 = N form (SymPy divided by zero)
+            return Err(value_error(
+                "a parabolic equation with a linear term has no form X**2 - D*Y**2 = N".to_string(),
+            ));
+        }
         let (B, C) = rational_pq(&(int(2) * &c), &e);
         let (A, T) = rational_pq(&c, &(&B * &B));
         let (A_0, B_0) =
-            transformation_to_DN_int([&a * &T, zi.clone(), A.clone(), zi.clone(), zi, &f * &T - &A * &C * &C]);
+            transformation_to_DN_int([&a * &T, zi.clone(), A.clone(), zi.clone(), zi, &f * &T - &A * &C * &C])?;
         let M: RatMatrix = [[one, zero.clone()], [zero, rat_from_parts(Int::ONE, B.clone())]];
         let [v0, v1] = matvec(&M, &B_0);
-        return (matmul(&M, &A_0), [v0, v1 - rat_from_parts(C, B)]);
+        return Ok((matmul(&M, &A_0), [v0, v1 - rat_from_parts(C, B)]));
     }
-    (
+    Ok((
         [[rat_from_parts(Int::ONE, a), zero.clone()], [zero.clone(), one]],
         [zero.clone(), zero],
-    )
+    ))
 }
 
 /// `(D, N)` of the equation `X**2 - D*Y**2 = N` to which
@@ -1173,7 +1238,7 @@ fn transformation_to_DN_int(coefficients: [Int; 6]) -> (RatMatrix, RatVector) {
 #[allow(non_snake_case)]
 fn find_DN_int(coefficients: &[Int; 6]) -> PolyResult<(Int, Int)> {
     // PORTED FROM SYMPY: sympy/solvers/diophantine/diophantine.py:_find_DN
-    let ([[p11, p12], [p21, p22]], [q1, q2]) = transformation_to_DN_int(coefficients.clone());
+    let ([[p11, p12], [p21, p22]], [q1, q2]) = transformation_to_DN_int(coefficients.clone())?;
     let [a, b, c, d, e, f]: [Rat; 6] = std::array::from_fn(|i| rat_from_int(&coefficients[i]));
     let form = |x: &Rat, y: &Rat| -> Rat { &a * x * x + &b * x * y + &c * y * y };
     let c_x2: Rat = form(&p11, &p21);
@@ -1209,11 +1274,16 @@ fn binary_quadratic_equation(eq: &Basic) -> PolyResult<DiophantineEquation> {
 
 /// The matrix `P` and the vector `Q` with `(x, y) = P*(X, Y) + Q` taking a
 /// binary quadratic equation to `X**2 - D*Y**2 = N`.
+///
+/// Without `x**2` the unknowns are exchanged, and `b*x*y + d*x + e*y + f` is
+/// first written in `x = u + v`, `y = u - v` (SymPy divided by zero). A
+/// parabolic equation (`b**2 = 4*a*c`) whose linear part is not a multiple of
+/// the square's has no such form: `Value`.
 #[allow(non_snake_case)]
 pub fn transformation_to_DN(eq: &Basic) -> PolyResult<(Vec<Vec<Basic>>, Vec<Basic>)> {
     // PORTED FROM SYMPY: sympy/solvers/diophantine/diophantine.py:transformation_to_DN
     let equation: DiophantineEquation = binary_quadratic_equation(eq)?;
-    let (P, Q) = transformation_to_DN_int(binary_coefficients(&equation));
+    let (P, Q) = transformation_to_DN_int(binary_coefficients(&equation))?;
     let row = |r: &RatVector| r.iter().map(rational_expr).collect::<PolyResult<Vec<Basic>>>();
     Ok((vec![row(&P[0])?, row(&P[1])?], row(&Q)?))
 }
@@ -1366,7 +1436,7 @@ pub(crate) fn binary_quadratic(coefficients: [Int; 6], t: &Basic) -> PolyResult<
             }
         }
     } else {
-        let (P, Q) = transformation_to_DN_int(coefficients.clone());
+        let (P, Q) = transformation_to_DN_int(coefficients.clone())?;
         let (DD, N) = find_DN_int(&coefficients)?;
         let pell: Vec<(Int, Int)> = diop_DN_int(&DD, &N)?;
         let image = |x: &Int, y: &Int| -> RatVector {
@@ -1537,14 +1607,65 @@ fn large_cone(eq: &Basic) -> PolyError {
     not_implemented(format!("the cone {} = 0 is too large or degenerate", printed(eq)))
 }
 
+/// A primitive zero of a form of rank 1, `c*L**2` (a vector orthogonal to a
+/// row of its matrix), or `None` for another rank (`_plane_point`).
+fn plane_point(form: &TernaryForm) -> Option<[Int; 3]> {
+    let [a, b, c, d, e, f] = form;
+    let two: Int = int(2);
+    let rows: [[Int; 3]; 3] = [
+        [&two * a, d.clone(), e.clone()],
+        [d.clone(), &two * b, f.clone()],
+        [e.clone(), f.clone(), &two * c],
+    ];
+    let r: &[Int; 3] = rows.iter().find(|r| r.iter().any(|x| !x.is_zero()))?;
+    for s in &rows {
+        for i in 0..3 {
+            for j in 0..3 {
+                if &r[i] * &s[j] != &r[j] * &s[i] {
+                    return None;
+                }
+            }
+        }
+    }
+    Some(if !r[0].is_zero() || !r[1].is_zero() {
+        remove_gcd([r[1].clone(), -&r[0], Int::ZERO])
+    } else {
+        [1, 0, 0].map(int)
+    })
+}
+
+/// The solutions of a quadratic form which is a product of rational linear
+/// forms (or a multiple of the square of one), as the union of those of the
+/// linear factors, the unknowns which a factor does not contain free; `None`
+/// for an irreducible form (`_reducible_solutions`).
+fn reducible_solutions(eq: &DiophantineEquation, param: &Basic) -> PolyResult<Option<Solutions>> {
+    let factors = factor_list(&eq.equation, &eq.symbols)?.1;
+    if factors.iter().map(|(_, e)| *e).sum::<usize>() < 2 {
+        return Ok(None);
+    }
+    let mut result: Solutions = Solutions::new();
+    for (factor, _) in &factors {
+        let own: Vec<Basic> = eq.symbols.iter().filter(|v| factor.has(v)).cloned().collect();
+        for solution in &solve_linear(&DiophantineEquation::new(factor, Some(&own))?, param)? {
+            result.extend(merge(&eq.symbols, &own, solution));
+        }
+    }
+    Ok(Some(result))
+}
+
 /// `_solve_ternary_quadratic`.
-pub(crate) fn solve_ternary_quadratic(eq: &DiophantineEquation) -> PolyResult<Solutions> {
+pub(crate) fn solve_ternary_quadratic(eq: &DiophantineEquation, param: &Basic) -> PolyResult<Solutions> {
     let form: TernaryForm = ternary_form(eq);
     let [k, p, q]: [Basic; 3] = ["k", "p", "q"].map(|name| parameter(name, &eq.symbols));
     let mut result: Solutions = Solutions::new();
     let families = match cone_families(&form) {
         Some(families) => families,
         None => {
+            // a form of determinant 0 may be a pair of rational planes (x*y + x*z): their points, which the kernel
+            // alone missed (diop_solve; diophantine factors first; found with sympy/sympy#32025 TQ7)
+            if let Some(reducible) = reducible_solutions(eq, param)? {
+                return Ok(reducible);
+            }
             let kernel: [Int; 3] = kernel(&form).ok_or_else(|| large_cone(&eq.equation))?;
             // an irreducible form of rank 2 is anisotropic on a plane: its zeros are its kernel
             let line: Solution = kernel
@@ -1574,8 +1695,9 @@ pub(crate) fn solve_ternary_quadratic(eq: &DiophantineEquation) -> PolyResult<So
     Ok(result)
 }
 
-/// A solution other than `(0, 0, 0)` of a homogeneous ternary quadratic
-/// equation, or `None` when there is none.
+/// A primitive solution other than `(0, 0, 0)` of a homogeneous ternary
+/// quadratic equation, or `None` when there is none (all integers: SymPy
+/// returned a free symbol for `x*y + x*z`).
 pub fn diop_ternary_quadratic(eq: &Basic) -> PolyResult<Option<[Int; 3]>> {
     // PORTED FROM SYMPY: sympy/solvers/diophantine/diophantine.py:diop_ternary_quadratic
     let equation: DiophantineEquation = DiophantineEquation::new(eq, None)?;
@@ -1590,7 +1712,12 @@ pub fn diop_ternary_quadratic(eq: &Basic) -> PolyResult<Option<[Int; 3]>> {
     let form: TernaryForm = ternary_form(&equation);
     let families = match cone_families(&form) {
         Some(families) => families,
-        None => return kernel(&form).ok_or_else(|| large_cone(eq)).map(Some),
+        None => {
+            return kernel(&form)
+                .or_else(|| plane_point(&form))
+                .ok_or_else(|| large_cone(eq))
+                .map(Some)
+        }
     };
     for family in families {
         for (p, q) in [(1, 0), (0, 1), (1, 1), (1, -1), (2, 1), (1, 2)] {
@@ -1599,7 +1726,8 @@ pub fn diop_ternary_quadratic(eq: &Basic) -> PolyResult<Option<[Int; 3]>> {
                 &g[0] * int(p * p) + &g[1] * int(p * q) + &g[2] * int(q * q)
             });
             if v.iter().any(|x| !x.is_zero()) {
-                return Ok(Some(v));
+                // primitive, as SymPy's Holzer-reduced base solutions
+                return Ok(Some(remove_gcd(v)));
             }
         }
     }
@@ -2287,7 +2415,7 @@ pub(crate) fn solve(eq: &DiophantineEquation, param: &Basic) -> PolyResult<Solut
         Some(LINEAR) => return solve_linear(eq, param),
         Some(BINARY_QUADRATIC) => return solve_binary_quadratic(eq, param),
         Some(HOMOGENEOUS_TERNARY_QUADRATIC) | Some(HOMOGENEOUS_TERNARY_QUADRATIC_NORMAL) => {
-            return solve_ternary_quadratic(eq)
+            return solve_ternary_quadratic(eq, param)
         }
         Some(GENERAL_PYTHAGOREAN) => return solve_general_pythagorean(eq, param),
         Some(UNIVARIATE) => return solve_univariate(eq),
@@ -2392,10 +2520,11 @@ pub(crate) fn contradicts(value: &Basic, symbol: &Basic) -> bool {
 
 /// The changes of sign of the unknowns which leave the polynomial unchanged:
 /// every monomial has an even exponent in the negated unknowns
-/// (`_sign_symmetries`), as the unknowns to negate.
+/// (`_sign_symmetries`), as the unknowns to negate, those of the last unknowns
+/// first (the order of `itertools.product`).
 fn sign_symmetries(eq: &DiophantineEquation) -> Vec<Vec<bool>> {
     (0..1usize << eq.dimension)
-        .map(|bits| (0..eq.dimension).map(|i| bits >> i & 1 == 1).collect::<Vec<bool>>())
+        .map(|bits| (0..eq.dimension).rev().map(|i| bits >> i & 1 == 1).collect::<Vec<bool>>())
         .filter(|negated| {
             eq.coefficients.keys().all(|m| {
                 let odd: u32 = m.iter().zip(negated).filter(|(_, s)| **s).map(|(e, _)| *e).sum();
@@ -2433,6 +2562,180 @@ fn merge(var: &[Basic], var_t: &[Basic], solution: &Solution) -> Option<Solution
         return None;
     }
     Some(merged)
+}
+
+/// Whether the equation is a sum of like powers, whose solutions are taken up
+/// to signed permutations.
+fn is_sum_of_like_powers(eq: &DiophantineEquation) -> bool {
+    matches!(
+        eq.kind,
+        Some(GENERAL_SUM_OF_SQUARES) | Some(GENERAL_SUM_OF_EVEN_POWERS)
+    )
+}
+
+/// The solution of a factor first, then its other images under the changes of
+/// sign which leave the factor unchanged and, for a sum of like powers, under
+/// the signed permutations: solutions of the factor too (a family is left
+/// alone) (`_images`).
+fn images(equation: &DiophantineEquation, solution: &Solution) -> Vec<Solution> {
+    let Some(ints) = solution.iter().map(integer_of).collect::<Option<Vec<Int>>>() else {
+        return vec![solution.clone()];
+    };
+    let candidates: Vec<Vec<Int>> = if is_sum_of_like_powers(equation) {
+        signed_permutations(&ints)
+    } else {
+        sign_symmetries(equation)
+            .iter()
+            .map(|change| {
+                let pairs = change.iter().zip(&ints);
+                pairs.map(|(s, v)| if *s { -v } else { v.clone() }).collect()
+            })
+            .collect()
+    };
+    let mut found: Vec<Solution> = vec![solution.clone()];
+    let mut seen: HashSet<Vec<Int>> = HashSet::from([ints]);
+    for c in candidates {
+        if !seen.contains(&c) {
+            found.push(c.iter().map(integer).collect());
+            seen.insert(c);
+        }
+    }
+    found
+}
+
+/// The solutions of a factor with their parameters renamed (underscores
+/// appended) where an unknown of the whole equation has the name: the solver
+/// of the factor only avoids the names of its own unknowns (`(d - 1)*(a**2 +
+/// b**2 - p**2)` with `q` an unknown, and the cone parameter `q`, as SymPy's
+/// sympy/sympy#32025 SD1) (`_renamed_parameters`).
+fn renamed_parameters(solutions: Solutions, var: &[Basic]) -> Solutions {
+    let taken: BTreeSet<String> = var.iter().map(name_of).collect();
+    let mut parameters: Vec<Basic> = solutions
+        .iter()
+        .flatten()
+        .flat_map(|value| value.free_symbols())
+        .collect::<BTreeSet<Basic>>()
+        .into_iter()
+        .collect();
+    parameters.sort_by_cached_key(sort_key);
+    let clashes: Vec<&Basic> = parameters.iter().filter(|p| taken.contains(&name_of(p))).collect();
+    if clashes.is_empty() {
+        return solutions;
+    }
+    let mut names: BTreeSet<String> = taken;
+    names.extend(parameters.iter().map(name_of));
+    let mut mapping: HashMap<Basic, Basic> = HashMap::new();
+    for p in clashes {
+        let mut name: String = name_of(p);
+        while names.contains(&name) {
+            name.push('_');
+        }
+        mapping.insert(p.clone(), integer_symbol(&name));
+        names.insert(name);
+    }
+    solutions
+        .iter()
+        .map(|s| s.iter().map(|value| value.xreplace(&mapping)).collect())
+        .collect()
+}
+
+/// The depth-first search of [`keeping_assumptions`].
+struct AssignmentSearch<'a> {
+    symbols: &'a [Basic],
+    /// the absolute values left with their multiplicities
+    remaining: BTreeMap<Int, usize>,
+    chosen: Vec<Int>,
+    failed: HashSet<Vec<(Int, usize)>>,
+}
+
+impl AssignmentSearch<'_> {
+    fn search(&mut self, i: usize) -> PolyResult<bool> {
+        crate::timeout::check()?;
+        if i == self.symbols.len() {
+            return Ok(true);
+        }
+        let state: Vec<(Int, usize)> = self
+            .remaining
+            .iter()
+            .filter(|(_, c)| **c > 0)
+            .map(|(a, c)| (a.clone(), *c))
+            .collect();
+        if self.failed.contains(&state) {
+            return Ok(false);
+        }
+        let mut values: Vec<Int> = state.iter().map(|(a, _)| a.clone()).collect();
+        let negatives: Vec<Int> = values.iter().filter(|a| !a.is_zero()).map(|a| -a).collect();
+        values.extend(negatives);
+        for v in values {
+            if contradicts(&integer(&v), &self.symbols[i]) {
+                continue;
+            }
+            let size: Int = abs(&v);
+            *self.remaining.entry(size.clone()).or_default() -= 1;
+            self.chosen.push(v);
+            if self.search(i + 1)? {
+                return Ok(true);
+            }
+            self.chosen.pop();
+            *self.remaining.entry(size).or_default() += 1;
+        }
+        self.failed.insert(state);
+        Ok(false)
+    }
+}
+
+/// A signed permutation of the integer values of a solution which keeps the
+/// assumptions on the unknowns, or `None`: position by position the first
+/// value which leaves a completion possible, the nonnegative ones in
+/// increasing order before the negative ones (a depth-first search; the failed
+/// sets of remaining values are remembered, so that it does not enumerate the
+/// `n!*2**n` signed permutations) (`_keeping_assumptions`).
+fn keeping_assumptions(solution: &Solution, symbols: &[Basic]) -> PolyResult<Option<Solution>> {
+    let Some(ints) = solution.iter().map(integer_of).collect::<Option<Vec<Int>>>() else {
+        return Ok(None);
+    };
+    let mut remaining: BTreeMap<Int, usize> = BTreeMap::new();
+    for v in &ints {
+        *remaining.entry(abs(v)).or_default() += 1;
+    }
+    let mut state = AssignmentSearch {
+        symbols,
+        remaining,
+        chosen: Vec::new(),
+        failed: HashSet::new(),
+    };
+    Ok(if state.search(0)? {
+        Some(state.chosen.iter().map(integer).collect())
+    } else {
+        None
+    })
+}
+
+/// The first image of a family under the changes of sign which leave the
+/// factor unchanged whose values do not contradict the assumptions on the
+/// unknowns, or `None` (`_signed_family`).
+fn signed_family(
+    equation: &DiophantineEquation,
+    solution: &Solution,
+    symbols: &[Basic],
+) -> PolyResult<Option<Solution>> {
+    for negated in sign_symmetries(equation) {
+        let image: Solution = negated
+            .iter()
+            .zip(solution)
+            .map(|(s, v)| {
+                if *s {
+                    expand(&mul(&[Basic::int(-1), v.clone()])?)
+                } else {
+                    Ok(v.clone())
+                }
+            })
+            .collect::<PolyResult<_>>()?;
+        if !solution_contradicts(&image, symbols) {
+            return Ok(Some(image));
+        }
+    }
+    Ok(None)
 }
 
 /// The factor of a product with the unknowns (`expr.as_independent(*var,
@@ -2489,8 +2792,32 @@ fn numerator_solutions(expr: &Basic, var: &[Basic], param: &Basic, permute: bool
             }
             Err(e) => return Err(e),
         };
+        let solutions: Solutions = renamed_parameters(solutions, var);
+        // with permute, the images of every solution under the symmetries of its factor (SymPy looked at the
+        // unfactored equation only, sympy/sympy#32025 SD3); without, a sum of like powers has one representative
+        // of each set of signed permutations, replaced by one which keeps the assumptions on the unknowns when it
+        // does not (SD4: x odd in x**4 + y**4 = 97 is (3, 2), not the representative (2, 3))
+        // SymPy's general Pythagorean family covers the solutions up to a rational factor: a change of sign which
+        // keeps the assumptions when the family does not (d < 0 in a**2 + b**2 + c**2 = d**2, as TQ2)
         for solution in &solutions {
-            sols.extend(merge(var, &own, solution));
+            let candidates: Vec<Solution> = if permute {
+                images(&equation, solution)
+            } else {
+                vec![solution.clone()]
+            };
+            let merged: Vec<Solution> = candidates.iter().filter_map(|image| merge(var, &own, image)).collect();
+            if !merged.is_empty() {
+                sols.extend(merged);
+                continue;
+            }
+            let kept: Option<Solution> = if is_sum_of_like_powers(&equation) {
+                keeping_assumptions(solution, &own)?
+            } else if equation.kind == Some(GENERAL_PYTHAGOREAN) {
+                signed_family(&equation, solution, &own)?
+            } else {
+                None
+            };
+            sols.extend(kept.and_then(|kept| merge(var, &own, &kept)));
         }
     }
     if sols.is_empty() && whole.constant().is_zero() {
@@ -2503,37 +2830,13 @@ fn numerator_solutions(expr: &Basic, var: &[Basic], param: &Basic, permute: bool
         return Ok(sols);
     }
     let mut result: Solutions = Solutions::new();
-    let symmetric: bool = matches!(
-        whole.kind,
-        Some(GENERAL_SUM_OF_SQUARES) | Some(GENERAL_SUM_OF_EVEN_POWERS)
-    );
-    let signs: Vec<Vec<bool>> = sign_symmetries(&whole);
-    for sol in sols {
-        let ints: Vec<Int> = match sol.iter().map(integer_of).collect::<Option<Vec<Int>>>() {
-            Some(ints) => ints,
-            None => {
-                result.insert(sol);
-                continue;
-            }
-        };
-        let images: Vec<Vec<Int>> = if symmetric {
-            signed_permutations(&ints)
-        } else {
-            signs
-                .iter()
-                .map(|change| {
-                    let pairs = change.iter().zip(&ints);
-                    pairs.map(|(s, v)| if *s { -v } else { v.clone() }).collect()
-                })
-                .collect()
-        };
-        // the images keep the assumptions on the unknowns (positive ones stay positive)
-        for image in images {
-            let image: Solution = image.iter().map(integer).collect();
-            if !solution_contradicts(&image, var) {
-                result.insert(image);
-            }
-        }
+    for sol in &sols {
+        // the images under the symmetries of the whole polynomial too; they keep the assumptions on the unknowns
+        // (positive ones stay positive, SD5)
+        let kept = images(&whole, sol)
+            .into_iter()
+            .filter(|image| !solution_contradicts(image, var));
+        result.extend(kept);
     }
     Ok(result)
 }
@@ -2544,20 +2847,28 @@ fn numerator_solutions(expr: &Basic, var: &[Basic], param: &Basic, permute: bool
 /// have integer parameters: `t` (from `param`), `t_0, t_1, ...` for the
 /// linear factors, `n1, n2, ...` for the unknowns which a factor does not
 /// contain, `k, p, q` for the cones. With `permute`, the changes of sign
-/// under which the polynomial is invariant are applied to the solutions
-/// (every signed permutation for the sums of squares and of even powers).
+/// under which each factor and the whole polynomial are invariant are applied
+/// to the solutions (every signed permutation for the sums of squares and of
+/// even powers). The assumptions on the unknowns remove the points which
+/// contradict them, and the families whose values contradict them for every
+/// value of the parameters; a sum of like powers is represented by a signed
+/// permutation which keeps them.
 ///
 /// `Type` for an equation which is not a polynomial with rational
-/// coefficients, `NotImplemented` for a factor of a type without a solver.
-/// See the module documentation for the types and the differences with
-/// SymPy.
+/// coefficients (also a Boolean or an inequality), `NotImplemented` for a
+/// factor of a type without a solver; an equation without unknowns has no
+/// solution tuples (the empty set). See the module documentation for the types
+/// and the differences with SymPy.
 pub fn diophantine(eq: &Basic, param: Option<&Basic>, syms: Option<&[Basic]>, permute: bool) -> PolyResult<Solutions> {
     // PORTED FROM SYMPY: sympy/solvers/diophantine/diophantine.py:diophantine
     let parameter: Basic = parameter_or_t(param);
     let expr: Basic = if matches!(eq.head(), Head::Relational(RelOp::Eq)) {
         add(&[eq.args()[0].clone(), mul(&[Basic::int(-1), eq.args()[1].clone()])?])?
-    } else {
+    } else if crate::core::expr::is_expr(eq) {
         eq.clone()
+    } else {
+        // (`to_expr`)
+        return Err(PolyError::Type(format!("{} is not an expression", printed(eq))));
     };
     let var: Vec<Basic> = sorted_unknowns(&expand(&expr)?);
     if let Some(syms) = syms {
@@ -2650,6 +2961,31 @@ mod tests {
             cornacchia(&int(2), &int(3), &int(35)).unwrap(),
             pairs(&[(2, 3), (4, 1)]).into_iter().collect()
         );
+    }
+
+    #[test]
+    fn square_discriminants_and_negative_quotients() {
+        // sympy/sympy#32025 BQ3: the range of y was empty for a square D and N < 0
+        let found = |d: i64, n: i64| diop_DN_int(&int(d), &int(n)).unwrap();
+        assert_eq!(found(9, -5), pairs(&[(2, 1)]));
+        assert_eq!(found(4, 5), pairs(&[(3, 1)]));
+        // BQ4: the floor of (P + sqrt(D))/Q for Q < 0 dividing P + isqrt(D)
+        let quotients = |p: i64, q: i64, d: i64| -> Vec<Int> {
+            let terms = PQa::new(&int(p), &int(q), &int(d)).take(6);
+            terms.map(|r| r.unwrap()[2].clone()).collect()
+        };
+        assert_eq!(quotients(3, 7, 2), [0, 1, 1, 1, 2, 2].map(int));
+        assert_eq!(quotients(0, -1, 2), [-2, 1, 1, 2, 2, 2].map(int));
+    }
+
+    #[test]
+    fn transformations_without_a_square() {
+        // sympy/sympy#32025 BQ5: divisions by zero
+        assert_eq!(find_DN_int(&[0, 1, -3, 0, 0, 1].map(int)).unwrap(), (int(1), int(12)));
+        assert_eq!(find_DN_int(&[0, 1, 0, 0, 0, 1].map(int)).unwrap(), (int(1), int(-1)));
+        for parabola in [[0, 0, 1, 1, 0, 0], [1, 2, 1, 1, 0, 0]] {
+            assert!(matches!(find_DN_int(&parabola.map(int)), Err(PolyError::Value(_))));
+        }
     }
 
     #[test]

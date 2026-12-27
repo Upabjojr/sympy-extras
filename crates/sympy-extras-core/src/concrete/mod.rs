@@ -17,6 +17,7 @@ pub mod products;
 pub mod qhyper;
 pub mod rational;
 pub mod sum_checks;
+pub mod sum_methods;
 pub mod summations;
 pub mod zeilberger;
 pub mod ztransform;

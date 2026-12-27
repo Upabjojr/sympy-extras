@@ -196,6 +196,12 @@ pub(crate) fn call(args: &[Basic]) -> PyResult<Basic> {
         "diop_quadratic" => solutions(dio::diop_quadratic(a.at(0)?, a.given(1)).map_err(e)?),
         "diop_DN" => expr_pairs(dio::diop_DN(&a.int(0)?, &a.int(1)?, a.given(2)).map_err(e)?),
         "diop_bf_DN" => expr_pairs(dio::diop_bf_DN(&a.int(0)?, &a.int(1)?, a.given(2)).map_err(e)?),
+        // P_0, Q_0, D, the number of terms
+        "PQa" => {
+            let terms = dio::PQa::new(&a.int(0)?, &a.int(1)?, &a.int(2)?).take(a.size(3)?);
+            let terms: Vec<[Int; 6]> = terms.collect::<PolyResult<_>>().map_err(e)?;
+            tuple(terms.iter().map(|t| row(t)).collect())
+        }
         "transformation_to_DN" => {
             let (p, q) = dio::transformation_to_DN(a.at(0)?).map_err(e)?;
             tuple(vec![tuple(p.into_iter().map(tuple).collect()), tuple(q)])

@@ -465,7 +465,11 @@ pub fn eval_sum(f: &Basic, limits: &Limit, special_values: bool) -> OptR {
     }
     let found: Option<Basic> = match summed_whole(&f, limits)? {
         Some(value) => Some(value),
-        None => eval_sum_symbolic(&crate::core::function::expand_default(&f)?, limits)?,
+        None => match eval_sum_symbolic(&crate::core::function::expand_default(&f)?, limits)? {
+            Some(value) => Some(value),
+            // (not SymPy's: the methods of concrete/sum_methods)
+            None => super::sum_methods::sum_by_methods(&f, i, a, b)?,
+        },
     };
     if let Some(value) = found {
         use crate::concrete::sum_checks::{

@@ -392,7 +392,7 @@ pub fn handles_quadratic(eq: &DiophantineEquation) -> bool {
 pub fn solve_quadratic(eq: &DiophantineEquation, param: &Basic) -> PolyResult<Solutions> {
     let q: Quadric = Quadric::new(eq);
     if eq.kind == Some(HOMOGENEOUS_TERNARY_QUADRATIC) || eq.kind == Some(HOMOGENEOUS_TERNARY_QUADRATIC_NORMAL) {
-        return match solve_ternary_quadratic(eq) {
+        return match solve_ternary_quadratic(eq, param) {
             Err(PolyError::NotImplemented(message)) => {
                 // a cone too large for Holzer's search: only 0 when the form is anisotropic (Hasse–Minkowski)
                 if inverse(&q.a).is_some() && form_anisotropic_place(&rational_matrix(&q.a))?.is_some() {

@@ -48,7 +48,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::core::basic::{Basic, Head, UndefinedFunction};
-use crate::core::function::expand_default as expand;
+use crate::core::expr::{polynomial_like, PolynomialKind};
+use crate::core::function::{diff, expand_default as expand};
 use crate::core::subs::{subs, subs_mapping};
 use crate::core::symbol::{Dummy, Symbol};
 use crate::error::{value_error, PolyResult};
@@ -205,7 +206,20 @@ fn is_linear(expr: &Basic, y: &Basic) -> PolyResult<bool> {
     if unknowns.iter().any(|u| denominator.has(u)) {
         return Ok(false);
     }
-    Ok(polynomial(&numer_of(&fraction)?, &unknowns)?.is_some_and(|p| p.total_degree() <= 1))
+    // linear: no unknown left in the first derivatives; no Poly over the coefficients (the bug, sympy/sympy#32025
+    // RH1: Poly of Gaussian coefficients raised CoercionFailed, ZZ_I not ported, so that y(n + 2) - 2*(1 + I)*y(n + 1)
+    // + 2*I*y(n) was taken for nonlinear: None)
+    let numerator: Basic = numer_of(&fraction)?;
+    if polynomial_like(&numerator, &unknowns, PolynomialKind::Polynomial) != Some(true) {
+        return Ok(false);
+    }
+    for u in &unknowns {
+        let derivative: Basic = diff(&numerator, &[(u.clone(), 1)])?;
+        if unknowns.iter().any(|v| derivative.has(v)) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// `(expr, order, n)` with the least shift moved to `y(n)`; `None` for a least
