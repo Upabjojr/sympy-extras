@@ -59,12 +59,12 @@ def test_sympy_30249_limit_of_a_piecewise_with_a_parameter_condition() -> None:
 
 def test_sympy_31933_order_of_unbounded_factors() -> None:
     # SymPy's O(1, (x, oo)) contains tan(x) and 1/(1 + floor(sqrt(n)) -
-    # sqrt(n)), both unbounded: here tan(x) is kept and undecided, and the
-    # second raises NotImplementedError (the mrv of an AccumBounds)
-    from sympy.testing.pytest import raises
+    # sqrt(n)), both unbounded: here both are kept and undecided (the
+    # second raised NotImplementedError, the mrv of an AccumBounds, before
+    # the open-bugs round)
     from sympy_extras.functions import floor, sin, sqrt, tan
     bound = _order(order(S.One, (x, oo)))
     assert bound.contains(tan(x)) is not True
     assert order(tan(x), (x, oo)) != bound
-    raises(NotImplementedError, lambda: _order(order(S.One, (n, oo))).contains(1/(1 + floor(sqrt(n)) - sqrt(n))))
+    assert _order(order(S.One, (n, oo))).contains(1/(1 + floor(sqrt(n)) - sqrt(n))) is None
     assert _order(order(exp(x)*sin(x), (x, oo))).contains(exp(x)) is not True

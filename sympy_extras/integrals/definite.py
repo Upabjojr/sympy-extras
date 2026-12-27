@@ -1307,7 +1307,11 @@ def _absolute_value_orders(f: Expr, x: Symbol, a: Expr, b: Expr,
                         piece = _on_piece(f, x, left, right, known + [ge(left, a), le(right, b)])
                         if piece is None:
                             return None
-                        coefficients = Poly(expand(piece), x).all_coeffs()
+                        try:
+                            coefficients = Poly(expand(piece), x).all_coeffs()
+                        except (BasePolynomialError, ValueError, TypeError):
+                            # (a coefficient whose domain is not ported, pi: CoercionFailed)
+                            return None
                         degree = len(coefficients) - 1
                         primitive = add(*[c * x**(degree - i + 1) / (degree - i + 1)
                                           for i, c in enumerate(coefficients)])

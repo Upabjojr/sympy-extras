@@ -83,6 +83,8 @@ __all__ = ['reliable_form', 'reliable_value', 'reliable_complex', 'proved_zero']
 
 #: the seconds given to prove one hidden zero
 _PROOF_SECONDS = 2.0
+#: the time (seconds) of the check at a high precision of a value which is 0 at the doublings
+_ZERO_CHECK_SECONDS = 4.0
 #: the additional digits of the evaluations of a part which looks like a
 #: rounding error
 _MORE_DIGITS = (15, 30, 60)
@@ -526,11 +528,16 @@ def _accurate(e: Expr, digits: int) -> Optional[mpmath.mpc]:
         if again is None:
             return None
         if again == 0 and value == 0:
-            # (the cheap proofs only: the minimal polynomial of the residual of an antiderivative with
-            # parameters at sample values did not end, (bp + t)**(-ap) in meijerint)
-            if e.is_zero is True or _logarithms_of_rationals_cancel(e):
+            # (the proof within a time limit: the minimal polynomial of the residual of an antiderivative
+            # with parameters at sample values did not end, (bp + t)**(-ap) in meijerint)
+            if attempt(lambda: _proved_zero(e), _PROOF_SECONDS, native=True) is True:
                 return again
-            return _zero_at_a_high_precision(e, prec, target)
+            # (within a time limit too, then 0 as before the check: a Meijer G-function at 1024 bits and
+            # more took minutes, the residuals of meijerint's antiderivatives of x**(1/4)*log(x))
+            expired = [False]
+            checked = attempt(lambda: _zero_at_a_high_precision(e, prec, target), _ZERO_CHECK_SECONDS,
+                              native=True, on_expiry=lambda: expired.__setitem__(0, True))
+            return again if expired[0] else checked
         # (the difference is rounded to the precision of the process,
         # which another thread must not be changing meanwhile)
         with ambient_precision():
