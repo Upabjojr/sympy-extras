@@ -753,3 +753,11 @@ def test_no_geometric_sum_with_a_zero_or_infinite_base() -> None:
         assert summation(term, (k, 0, n)) != 0
     assert summation(zoo**(k - 3), (k, 0, 3)) == 1
     assert summation(Integer(2)**k, (k, 0, n)) == 2**(n + 1) - 1
+
+
+def test_summand_equal_to_one_after_powsimp() -> None:
+    # c**(k**2/2 + k/2)/c**(k*(k + 1)/2) is 1: the geometric-sum match left
+    # c1 unbound and raised KeyError (SymPy gives n)
+    c, k, n = Symbol('c'), Symbol('k', integer=True), Symbol('n', integer=True)
+    summand = c**(k**2/2 + k/2)/c**(k*(k + 1)/2)
+    assert summation(summand, (k, 0, n - 1)) == n

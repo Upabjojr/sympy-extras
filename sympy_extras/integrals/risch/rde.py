@@ -60,14 +60,15 @@ from __future__ import annotations
 from fractions import Fraction
 from typing import Final, Optional, Union
 
+from sympy_extras.core.numbers import I
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.polys.domains import ZZ
 from sympy_extras.polys.euclidtools import dup_gcd
 from sympy_extras.polys.factortools import dup_zz_factor
 from sympy_extras.polys.rings import Monomial
 from .tower import RationalFunction, TowerPoly
-from .risch import (gcdex_diophantine, frac_in, derivation, derivation_element, DifferentialExtension,
-    splitfactor, NonElementaryIntegralException, DecrementLevel, recognize_log_derivative, unique_dummy)
+from .risch import (gcdex_diophantine, frac_in, derivation, DifferentialExtension,
+    splitfactor, NonElementaryIntegralException, DecrementLevel, unique_dummy)
 
 __all__ = ['Degree', 'OO', 'is_oo', 'finite', 'order_at', 'order_at_oo', 'weak_normalizer', 'normal_denom',
            'special_denom', 'bound_degree', 'spde', 'no_cancel_b_large', 'no_cancel_b_small', 'no_cancel_equal',
@@ -316,7 +317,19 @@ def _special_denom_cancel_bound(a: TowerPoly, ba: TowerPoly, bd: TowerPoly, n: D
 
     This is the part of the special denominator algorithms (Sections 6.2 and
     7.1 of Bronstein) shared by special_denom() and prde_special_denom().
-    ``case`` is 'exp' or 'tan'.
+    ``case`` is 'exp' or 'tan' (the latter with sqrt(-1) not in k).
+
+    A solution q with nu_p(q) == n < 0 makes the leading coefficients of
+    a*Dq and b*q at p cancel only if -b/a - n*(Dp/p) is, at the residue
+    field k[t]/(p), the logarithmic derivative of a nonzero element: for p ==
+    t the residue field is k and the condition is alpha == n*eta + Dz/z
+    with alpha == -b(0)/a(0), z in k*; for p == t**2 + 1 it is k(sqrt(-1))
+    and the condition is alpha*sqrt(-1) + beta == n*(2*eta*sqrt(-1)) + Dz/z
+    with z in k(sqrt(-1))*, where alpha*sqrt(-1) + beta == -b(sqrt(-1))/a(sqrt(-1)).
+    Both are parametric logarithmic derivative problems (Section 7.3), over
+    k and over k(sqrt(-1)) (the same tower with sqrt(-1) in the constants);
+    at most one integer n solves them (t, resp. (t - sqrt(-1))/(t +
+    sqrt(-1)), is a hyperexponential monomial).
 
     This is the possible-cancellation part of
     ``RdeSpecialDenomExp``/``RdeSpecialDenomTan`` (Section 6.2) and
@@ -324,53 +337,31 @@ def _special_denom_cancel_bound(a: TowerPoly, ba: TowerPoly, bd: TowerPoly, n: D
     of Bronstein's book.
     """
     # Delayed imports, since prde imports this module at the module level.
-    from .prde import parametric_log_deriv, real_imag
+    from .prde import real_imag
+    from .specials import cancellation_degree
 
+    m: Optional[int] = None
     if case == 'exp':
-        dcoeff = DE.d.quo(_t(DE))
-        with DecrementLevel(DE):  # We are guaranteed to not have problems,
-                                  # because case != 'base'.
-            alphaa, alphad = frac_in(-ba.eval(0)/bd.eval(0)/a.eval(0), DE.t)
-            etaa, etad = frac_in(dcoeff, DE.t)
-            A = parametric_log_deriv(alphaa, alphad, etaa, etad, DE)
-            if A is not None:
-                Q, m, z = A
-                if Q == 1:
-                    n = min(n, m)
+        eta = DE.d.quo(_t(DE)).as_element()
+        m = cancellation_degree(-ba.eval(0)/bd.eval(0)/a.eval(0), eta, DE)
 
     elif case == 'tan':
-        dcoeff = DE.d.quo(_t2_1(DE))
+        eta = DE.d.quo(_t2_1(DE)).as_element()
         # alpha*sqrt(-1) + beta == Remainder(-b/a, t**2 + 1), with alpha and
         # beta in k.  real_imag() computes this without introducing sqrt(-1)
-        # into the coefficient domain.  This must be done at the current
-        # level, where t is the hypertangent monomial.
+        # into the coefficient domain.
         betaa, alphaa, alphad = real_imag(-ba, bd*a, DE.t)
-        betad = alphad
-        alpha = alphaa.as_element()/alphad.as_element()
-        beta = betaa.as_element()/betad.as_element()
+        i = RationalFunction.from_expr(I)
+        f = (betaa.as_element() + alphaa.as_element()*i)/alphad.as_element()
+        # The old code asked whether alpha - 2*m*eta was a logarithmic
+        # derivative in k (with 2*beta one): alpha*sqrt(-1) + beta - Dz/z
+        # has an imaginary part (u*Dv - v*Du)/(u**2 + v**2) for z == u + v*I,
+        # the derivative of an arc-tangent, so the bound was missed, e.g. for
+        # y == (x + tan(x))/(tan(x)**2 + 1) (test_risch_task4.py).
+        m = cancellation_degree(f, eta*i*2, DE)
 
-        with DecrementLevel(DE):  # We are guaranteed to not have problems,
-                                  # because case != 'base'.
-            alphaa, alphad = frac_in(alpha, DE.t)
-            betaa, betad = frac_in(beta, DE.t)
-            etaa, etad = frac_in(dcoeff, DE.t)
-
-            if recognize_log_derivative(betaa.mul_ground(2), betad, DE):
-                A = parametric_log_deriv(alphaa, alphad, etaa, etad, DE)
-                if A is not None:
-                    Q, m, z = A
-                    # The condition from the book is
-                    # alpha*sqrt(-1) + beta == 2*m*eta*sqrt(-1) + Dz/z for
-                    # z in k(sqrt(-1))* and m in ZZ, in which case
-                    # n = min(n, m).  parametric_log_deriv() solves
-                    # n*alpha == Dv/v + m*eta over k, so its m corresponds
-                    # to 2*m in the book's condition.  This is only an
-                    # approximation of the real condition (z ranges over
-                    # k(sqrt(-1))*, not k*); the complete version needs the
-                    # structure theorems.
-                    if Q == 1 and m % 2 == 0:
-                        n = min(n, m//2)
-
+    if m is not None:
+        n = min(n, m)
     return n
 
 
@@ -394,6 +385,16 @@ def special_denom(a: TowerPoly, ba: TowerPoly, bd: TowerPoly, ca: TowerPoly, cd:
     For ``case == 'primitive'``, k<t> == k[t], so it returns (a, b, c, 1) in
     this case.
 
+    For the other monomials the special irreducible polynomials, when they
+    are known to be of degree one and of the first kind, are treated as t
+    is in the hyperexponential case
+    (:func:`~.specials.special_denom_degree_one`): the linear monomials
+    (``'other_linear'``, Dt == eta*t + beta, whose only possible special
+    polynomial is t - a0 with D(a0) == eta*a0 + beta) and the hypertangent
+    monomials when sqrt(-1) is in the field (t - sqrt(-1) and
+    t + sqrt(-1)). For a nonlinear monomial whose special polynomials are
+    not known this raises ``NotImplementedError``.
+
     This constitutes step 2 of the outline given in the rde.py docstring.
 
     This is ``RdeSpecialDenomExp`` and ``RdeSpecialDenomTan`` from Section
@@ -404,15 +405,16 @@ def special_denom(a: TowerPoly, ba: TowerPoly, bd: TowerPoly, ca: TowerPoly, cd:
 
     if case == 'exp':
         p = _t(DE)
-    elif case == 'tan':
+    elif case in ('tan', 'other_linear', 'other_nonlinear'):
+        from .specials import has_sqrt_minus_one, degree_one_special_primes, special_denom_degree_one
+        if case != 'tan' or has_sqrt_minus_one(DE, a, ba, bd, ca, cd):
+            primes = degree_one_special_primes(DE, a, ba, bd, ca, cd)
+            return special_denom_degree_one(a, ba, bd, ca, cd, primes, DE)
         p = _t2_1(DE)
     elif case in ('primitive', 'base'):
         B = ba.quo(bd)
         C = ca.quo(cd)
         return (a, B, C, TowerPoly.one(DE.t))
-    elif case in ('other_linear', 'other_nonlinear'):
-        raise NotImplementedError("The %s case is not implemented in "
-            "special_denom()." % case)
     else:
         raise ValueError("case must be one of {'exp', 'tan', 'primitive', "
             "'base', 'other_linear', 'other_nonlinear'}, not %s." % case)
@@ -494,7 +496,6 @@ def bound_degree(a: TowerPoly, b: TowerPoly, cQ: Union[TowerPoly, list[TowerPoly
 
         etaa, etad = frac_in(DE.d, DE.T[DE.level - 1])
 
-        t1 = DE.t
         with DecrementLevel(DE):
             alphaa, alphad = frac_in(alpha, DE.t)
             if db == da - 1:
@@ -517,43 +518,46 @@ def bound_degree(a: TowerPoly, b: TowerPoly, cQ: Union[TowerPoly, list[TowerPoly
                     # beta = -lc(a*Dz + b*z)/(z*lc(a))
                     # if beta == m*Dt + Dw for w in k and m in ZZ:
                         # n = max(n, m)
+                # With Dz == alpha*z, a*Dz + b*z == z*(alpha*a + b), whose
+                # coefficient of t**da vanishes: beta == -(alpha*a_{da-1} +
+                # b_{da-1})/lc(a), free of z (the coefficient of t**(n + da - 1)
+                # of a*Dq + b*q for q == z*t**n + z*y*t**(n - 1) + ... is
+                # z*lc(a)*(n*Dt + Dy - beta)).  So z is not needed, and an
+                # answer n*alpha == Dz/z with n != 1 (which does not exclude
+                # alpha == Dz1/z1 for another z1 unless n is minimal) is
+                # treated as a possible one: the bound is then looser but
+                # sound, where the old code ignored it.
                 from .prde import is_log_deriv_k_t_radical_in_field
                 radical = is_log_deriv_k_t_radical_in_field(alphaa, alphad, DE)
                 if radical is not None:
-                    aa, z = radical
-                    if aa == 1:
-                        Dz = derivation_element(z, DE)
-                        beta = -(a.mul_ground(Dz) + b.mul_ground(z)).as_poly_strict(t1).LC()/(z*a.LC())
-                        betaa, betad = frac_in(beta, DE.t)
-                        from .prde import limited_integrate
-                        try:
-                            A = limited_integrate(betaa, betad,
-                                [(etaa, etad)], DE)
-                        except NonElementaryIntegralException:
-                            A = None
-                        if A is not None:
-                            (za, zd), m_list = A
-                            if len(m_list) != 1:
-                                raise ValueError("Length of m should be 1")
-                            m = m_list[0].as_int()
-                            if m is not None:
-                                n = max(n, m)
+                    beta = -(alpha*a.nth(da - 1) + b.nth(da - 1))/a.LC()
+                    betaa, betad = frac_in(beta, DE.t)
+                    from .prde import limited_integrate
+                    try:
+                        A = limited_integrate(betaa, betad,
+                            [(etaa, etad)], DE)
+                    except NonElementaryIntegralException:
+                        A = None
+                    if A is not None:
+                        (za, zd), m_list = A
+                        if len(m_list) != 1:
+                            raise ValueError("Length of m should be 1")
+                        m = m_list[0].as_int()
+                        if m is not None:
+                            n = max(n, m)
 
     elif case == 'exp':
-        from .prde import parametric_log_deriv
+        from .specials import cancellation_degree
 
         n = max(0, dc - max(db, da))
         if da == db:
-            etaa, etad = frac_in(DE.d.quo(_t(DE)), DE.T[DE.level - 1])
-            with DecrementLevel(DE):
-                alphaa, alphad = frac_in(alpha, DE.t)
-                found = parametric_log_deriv(alphaa, alphad, etaa, etad, DE)
-                if found is not None:
-                    # if alpha == m*Dt/t + Dz/z for z in k* and m in ZZ:
-                        # n = max(n, m)
-                    a_found, m_found, z_found = found
-                    if a_found == 1:
-                        n = max(n, m_found)
+            # if alpha == m*Dt/t + Dz/z for z in k* and m in ZZ:
+                # n = max(n, m)
+            # (an answer Q*alpha == m*Dt/t + Dv/v with Q != 1 used to be
+            # ignored; m/Q is the only candidate, see cancellation_degree())
+            m_found = cancellation_degree(alpha, DE.d.quo(_t(DE)).as_element(), DE)
+            if m_found is not None:
+                n = max(n, m_found)
 
     elif case in ('tan', 'other_nonlinear'):
         delta = DE.d.degree(DE.t)
@@ -564,8 +568,10 @@ def bound_degree(a: TowerPoly, b: TowerPoly, cQ: Union[TowerPoly, list[TowerPoly
             n = max(0, alpha_int, dc - db)
 
     elif case == 'other_linear':
-        raise NotImplementedError("The other_linear case is not implemented "
-            "in bound_degree().")
+        # Dt == eta*t + beta with beta != 0: see linear_bound_degree()
+        from .specials import linear_bound_degree
+        n = linear_bound_degree(a, b, dc, DE)
+
     else:
         raise ValueError("case must be one of {'exp', 'tan', 'primitive', "
             "'base', 'other_linear', 'other_nonlinear'}, not %s." % case)
@@ -984,15 +990,27 @@ def cancel_tan(b0: TowerPoly, c: TowerPoly, n: Degree, DE: DifferentialExtension
     q == 0).  Here n == 1 runs through the same reduction as n >= 2,
     and the recursion (at n == -1) verifies that the residual is
     exactly zero.
+
+    When sqrt(-1) is in k (``I`` in b0, c or the derivations of the
+    tower), the coupled system, which takes the real and imaginary parts
+    of the solution at t == sqrt(-1) by conjugation, does not apply; then
+    t - sqrt(-1) is a special polynomial of degree one over k, and the
+    equation is solved by the projection at t == sqrt(-1)
+    (:func:`~.cancellation.cancel_tan_projected`), which needs no condition on
+    sqrt(-1) (task 5: such equations used to fail with "[1, 0, 1] does
+    not divide ...").
     """
     # Delayed imports: cde and prde import this module at the module
     # level.
     from .cde import coupled_DE_system
     from .prde import is_deriv_in_field
+    from .cancellation import cancel_tan_projected, field_has_i
 
     b0, c = _in_t(b0, DE), _in_t(c, DE)
     if is_oo(n):
         raise ValueError("n must be a finite integer in cancel_tan().")
+    if n > 0 and field_has_i(DE, b0, c):
+        return cancel_tan_projected(b0, c, n, DE)
     if n < 0:
         if c.is_zero:
             return c  # return 0
@@ -1149,7 +1167,14 @@ def solve_poly_rde(b: TowerPoly, c: TowerPoly, n: Degree, DE: DifferentialExtens
             return h + solve_poly_rde(b, C, m, DE)
 
     else:
-        # Cancellation
+        # Cancellation (Section 6.6): the branches above leave b in k for
+        # a linear t (deg(Dt) <= 1), and deg(b) == deg(Dt) - 1 with
+        # -lc(b)/lc(Dt) == n (a positive integer) for a nonlinear t.
+        if DE.case == 'other_linear':
+            # Dt == a*t + b0 with a, b0 != 0: the coefficients descend as
+            # for a hyperexponential t (task 5).
+            from .cancellation import cancel_linear
+            return cancel_linear(b, c, n, DE)
         if b.is_zero:
             # Dq == c: in-field integration (Section 6.6)
             from .prde import is_deriv_in_field
@@ -1178,21 +1203,30 @@ def solve_poly_rde(b: TowerPoly, c: TowerPoly, n: Degree, DE: DifferentialExtens
                 return cancel_primitive(b, c, n, DE)
 
             elif DE.case == 'tan':
-                # The cancellation case has b == b0 - n*eta*t with
-                # b0 in k, where n is the degree bound (Section 6.6);
-                # the pipeline reaches this branch in that shape via
-                # no_cancel_equal()'s hand-off.
+                # The branches above leave a hypertangent t here only with
+                # deg(b) == 1 and -lc(b)/eta == n, a positive integer
+                # (_no_cancel_equal_applies()): b == b0 - n*eta*t with
+                # b0 == b.nth(0) in k is the general cancellation case,
+                # with sqrt(-1) in k or not (cancel_tan()).
                 eta = DE.d.exquo(_t2_1(DE)).as_element()
-                if not is_oo(n) and b.degree(DE.t) <= 1 and \
-                        (b.nth(1) + eta*n).is_zero:
-                    return cancel_tan(TowerPoly.ground(b.nth(0), DE.t), c, n, DE)
-                raise NotImplementedError("The tangent cancellation case "
-                    "requires b == b0 - n*eta*t with b0 in k in "
-                    "solve_poly_rde().")
+                if is_oo(n) or b.degree(DE.t) != 1 or not (b.nth(1) + eta*n).is_zero:
+                    raise RuntimeError("solve_poly_rde() reached the tangent "
+                        "cancellation case with b != b0 - n*eta*t.")
+                return cancel_tan(TowerPoly.ground(b.nth(0), DE.t), c, n, DE)
 
             else:
-                raise NotImplementedError("Other Poly (P)RDE cancellation "
-                    "cases are not yet implemented (%s)." % DE.case)
+                # A nonlinear monomial: the projection at a constant root
+                # of Dt (task 5); Section 6.6 has the hypertangent case only.
+                from .cancellation import cancel_at, special_points
+                points = special_points(DE, b, c)
+                if points:
+                    return cancel_at(b, c, n, DE, points[0])
+                raise NotImplementedError("The cancellation case of a "
+                    "nonlinear monomial whose derivative has no constant root "
+                    "of degree at most 2 over QQ (no special polynomial t - "
+                    "alpha with a constant alpha) is not implemented in "
+                    "solve_poly_rde(): it asks for the solutions in k of a "
+                    "linear differential equation of higher order.")
 
 
 def rischDE(fa: TowerPoly, fd: TowerPoly, ga: TowerPoly, gd: TowerPoly, DE: DifferentialExtension

@@ -835,6 +835,10 @@ def _symbolic_powers(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[E
 
 def _risch(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
     from .risch.risch import risch_integrate
+    if f.is_algebraic_expr(x) and not f.is_rational_function(x):
+        # risch_integrate hands an algebraic function to Trager's algorithm,
+        # which is a method of its own here: not run twice
+        return None
     found = attempt(lambda: risch_integrate(f, x), _budget(), native=True)
     return None if found is None or is_unevaluated(found) else found
 

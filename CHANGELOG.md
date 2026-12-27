@@ -27,6 +27,196 @@ remove public functions. Breaking changes are listed here when they happen.
   (sympy/sympy#5677), `sqrt(1 - sin(2*x))` over `(0, pi)` is `2*sqrt(2)` and
   `sqrt(1 + sin(x))` over `(-2, 5)` is evaluated.
 
+### Risch algorithm, task 4
+
+- The Risch differential equation over a hypertangent monomial no longer
+  claims that a solution is nonelementary when the special part of its
+  denominator is a power of `t**2 + 1`. The bound used the logarithmic
+  derivative condition over `k` instead of the arctangent one over
+  `k(sqrt(-1))`. One case was `Dy + b*y = (x**2 + 2)/(x**2 + 1)` over
+  `t = tan(x)`: it raised `NonElementaryIntegralException`, and the solution
+  is `(t + x)/(t**2 + 1)`.
+- With `sqrt(-1)` in the field, `t**2 + 1` splits into `t - I` and `t + I`
+  and is no longer a `NotImplementedError`.
+- Linear monomials (`Dt = eta*t + beta` that are neither exponentials nor
+  primitives, the `other_linear` case): `special_denom`,
+  `prde_special_denom`, `bound_degree` and `limited_integrate_reduce` are
+  implemented, so `rischDE`, `param_rischDE` and the limited integration
+  reduction work over them. The special polynomial `t - a0` is found from
+  `D(a0) = eta*a0 + beta` (new module `risch.specials`). The cancellation
+  cases remain `NotImplementedError` (task 5).
+- Riccati monomials (`deg(Dt) = 2`, such as `t = tanh(x)` with
+  `Dt = 1 - t**2`) with a special polynomial of degree one: a rational root
+  of `Dt`, or over `C(x)` a rational solution of the Riccati equation (by
+  Kovacic's algorithm). All their special polynomials follow from it. The
+  other nonlinear monomials still raise `NotImplementedError`, and so does a
+  special polynomial of the second kind. No denominator is guessed.
+- Two degree and order bounds used to drop a possible cancellation, which
+  could make a solution be missed. The primitive bound with
+  `deg(b) = deg(a)` (Bronstein, section 6.3) now uses the coefficient
+  `-(alpha*a[da-1] + b[da-1])/lc(a)`, which does not depend on the radical
+  found. The old code needed the radical to have exponent 1 and took a
+  leading coefficient that could be the wrong one. The exponential bounds
+  now use the answers of the parametric logarithmic derivative problem with
+  `Q != 1`, which used to be ignored. The only candidate is `m/Q`. No
+  integral is known that went wrong because of either.
+
+### Risch algorithm, task 5
+
+- The cancellation cases of the (parametric) polynomial Risch differential
+  equation for every monomial with a constant special point: new module
+  `integrals.risch.cancellation`. If `Dt` vanishes at a constant `alpha`,
+  the value `q(alpha)` of a solution solves a parametric Risch differential
+  equation over `k` and `(q - q(alpha))/(t - alpha)` the same kind of
+  equation with the bound `n - 1` (`prde_cancel_special`, `cancel_special`):
+  a decision procedure for any `b` and `n`. It solves
+  - the hypertangent case with `sqrt(-1)` in the field (`I` in the equation
+    or the tower), where the coupled system of Bronstein's
+    `PolyRischDECancelTan` splits by conjugation and failed with
+    `ValueError: [1, 0, 1] does not divide ...` (`cancel_tan`,
+    `prde_cancel_tan`, `rischDE`);
+  - the nonlinear monomials (`other_nonlinear`) whose derivative has a
+    rational root, as `Dt = t**2 - 1` (`t = -tanh(x)`), or a root of an
+    irreducible quadratic factor over `QQ` (`Dt = t**2 + 2`, `t**2 - 2`,
+    `x*(t**2 + t + 1)`: solved with the root adjoined to the constants, the
+    answer taken back by the conjugation, `prde_cancel_conjugate`), which
+    raised `NotImplementedError` in `solve_poly_rde` and
+    `param_poly_rischDE`.
+- General linear monomials `Dt = a*t + b0` (`other_linear`): the
+  cancellation case by the descent of `prde_cancel_liouvillian` with
+  `eta = a` (parametric) and `cancel_linear` (with a degree bound
+  `linear_cancel_bound` when none is given), instead of
+  `NotImplementedError`.
+- `prde_cancel_liouvillian` requires the coefficients of the right hand
+  sides above the degree bound to vanish: `Dq + q == c1*t**2` over
+  `t = exp(x)` with `n = 1` was answered with `c1 = 1, q = 0`.
+- The tangent cancellation branches of `solve_poly_rde` and
+  `param_poly_rischDE` (`b == b0 - n*eta*t`) are the general case: the
+  dispatch reaches them with nothing else, so the former
+  `NotImplementedError` is an internal `RuntimeError`.
+- Still missing: the cancellation case of a nonlinear monomial without a
+  constant root of `Dt` of degree at most 2 over `QQ` (a Riccati monomial
+  `Dt = t**2 + x`, `Dt = t**3 - 2`), which needs the solutions in `k` of a
+  linear differential equation of order `n + 1` (`NotImplementedError`). See docs/conventions.md, "Which solution of a
+  Risch differential equation".
+
+### Risch algorithm, task 3
+
+- The parametric logarithmic derivative problem `n*f == Dv/v + m*w`
+  (Bronstein, Section 7.3) is decided: when the heuristic fails,
+  `parametric_log_deriv` runs the in-field recognition of logarithmic
+  derivatives of radicals (Section 5.12) with `m/n` as an unknown, down the
+  tower (new module `integrals.risch.logderivative`), instead of raising
+  `NotImplementedError` when `v` is no product of the monomials of the
+  tower or `f` has a parameter. So `exp(x)*exp(y*log(x))` and
+  `exp(x)*exp(1/(x + 1))*log(x)` are `NonElementaryIntegral`s, and
+  `bound_degree` decides the exponential case with `alpha == 1/(x + 1)`.
+- The structure theorems take parameters and algebraic constants
+  (`ConstantSystem` and a basis over the rationals; parameters generic, see
+  docs/conventions.md) and sqrt(-1) in the field: `tan(a)` is then the
+  exponential `(1 + I*tan(a))/(1 - I*tan(a))` and `atan(a)` the logarithm
+  `2*I*atan(a)` (`is_deriv_k`, `is_log_deriv_k_t_radical`,
+  `is_deriv_k_atan`, `is_log_deriv_k_t_radical_tan`), and the hypertangent
+  case of `is_log_deriv_k_t_radical_in_field` has the special polynomials
+  `t - I` and `t + I`. `I*exp(x)*tan(x)` is a `NonElementaryIntegral` and
+  the derivative of `I*exp(x)*atan(x) + x*tan(x)` integrates, where these
+  raised `NotImplementedError`.
+
+### Risch algorithm, task 2
+
+- `integrals.risch.risch.laurent_series` expands in powers of `t - alpha`
+  with the derivative `d/dt`: it used the derivation of the tower, which
+  gave wrong principal parts whenever that differs from `d/dt`
+  (`t/(t - 2)**2` with `t = log(x)` came out as
+  `(3*t*x + 2*x**2 - 6*x)/(t - 2)**2`). Special factors (`t` for `exp`,
+  `t**2 + 1` for `tan`) no longer raise `NotImplementedError`, the sum of
+  the principal parts covers the irrational and complex zeros (only the
+  rational ones were kept), and a factor which is not square-free raises
+  `ValueError`.
+- `recognize_derivative` decides whether `f` is a derivative in `k(t)` up to
+  a polynomial at every pole: Hermite reduction at the normal primes (the
+  poles of order 2 or more at primes with nonconstant zeros raised
+  `NotImplementedError`), the Risch differential equations of the principal
+  parts at the special prime of `exp`, the coupled systems of
+  `IntegrateHypertangentReduced` at `t**2 + 1`, and the primes
+  `t -+ sqrt(-1)` when `sqrt(-1)` is in the field (these raised
+  `NotImplementedError` too). The special primes of other monomials still
+  raise it.
+- `recognize_log_derivative` examines the polynomial part of `f` (it was
+  discarded): after the normal factors `gcd(d, a - e*Dd)**e` of `v` are
+  taken out, what remains must be `Dw/w` plus the logarithmic derivatives
+  of the special polynomials, decided over the rational functions, for
+  primitive monomials and for `tan` (by the recursion into the field below:
+  `t` with `t = tan(x)` is not a logarithmic derivative, `2*t` is), and
+  checked for its degree for `exp` (where the rest is the parametric
+  problem, left to the caller: True).
+- `residue_reduce_derivation` (and the element form used by the integrators)
+  refuses with `ValueError` a term whose polynomial `s` has nonconstant
+  roots, of which it silently returned a wrong derivative; the sum over the
+  roots of a term of `residue_reduce` has no pole (the proof is in
+  `_trace`), and a pole is `ValueError` instead of `NotImplementedError`.
+- `integrate_hypertangent_polynomial` no longer assumes that `sqrt(-1)` is
+  not in the field: its two claims are proved for both cases in its
+  docstring (`(x + I)*tan(x)` is nonelementary).
+- `integrate_hypertangent_reduced` with `sqrt(-1)` in the field (an
+  integrand with `I` and `risch_integrate(..., rewrite_complex=False)`):
+  the principal parts at `t - I` and `t + I` are removed one at a time by
+  Risch differential equations, where `1/(tan(x) - I)`,
+  `x/((tan(x) - I)**2*(tan(x) + I))` and `I*x/(tan(x)**2 + 1)` raised
+  `ValueError` ("not reduced"); `1/(x*(tan(x) - I))` is proved
+  nonelementary.
+
+### Risch algorithm, task 1
+
+- `risch_integrate` integrates `sinh`, `cosh`, `tanh`, `coth`, `sech` and
+  `csch` without `rewrite_complex=True` (they raised
+  `NotImplementedError`): exponentials of their arguments in the tower, the
+  answer written back through `cosh`, `sinh`, `tanh`, `coth` when shorter
+  (`x*sinh(x)` gives `x*cosh(x) - sinh(x)`, `tanh(x)` gives
+  `log(cosh(x))`); new module `integrals.risch.hyperbolic`. With
+  `rewrite_complex=True`, `sec` and `csc` are rewritten too.
+- `atanh(u)` and `acoth(u)` are logarithmic generators of the tower
+  (`atanh(x)/(1 - x**2)` gives `atanh(x)**2/2`), with Bronstein's
+  structure theorem to reuse an existing logarithm; a logarithm of the
+  integrand is not identified with them. A pass of the tower building that
+  only rewrote the integrand is followed by another one (`log(exp(2*atanh(x)))`
+  raised "Couldn't find an elementary transcendental extension").
+- `asin`, `acos`, `asinh`, `acosh`, `asec`, `acsc`, `asech`, `acsch` of
+  one Moebius function of `x`, with the square root of their conic, are
+  integrated in the rational parameter of the conic and written back
+  (`asin(x)` gives `x*asin(x) + sqrt(1 - x**2)`, `exp(asinh(x))` is
+  elementary, `asin(x)/x` is proven nonelementary); a case for the
+  parameter values where the argument is constant; new module
+  `integrals.risch.arcs`. Other arguments (`asin(x**2)`), two conics and
+  other square roots raise `NotImplementedError`.
+- `get_case` classifies `Dt = t**2`, `t*(t + 1)` as `'other_nonlinear'`
+  (they were `'exp'`) and `t*(t**2 + 1)` too (it was `'tan'`), so hand-built
+  towers are refused instead of integrated with the wrong algorithm; a
+  `Dt = 1` above the base field is `'primitive'`, not `'base'`.
+
+### Risch algorithm, task 6
+
+- `risch_integrate` integrates radicals inside a transcendental tower
+  (new module `integrals/risch/algebraic.py`), where it raised
+  `NotImplementedError` ("Couldn't find an elementary transcendental
+  extension"): a root of a function `R(theta)` of `theta = x`, `exp(c*x)`
+  (`b**(c*x)` too), `log(a*x + b)`, `atan(a*x + b)` or `tan(c*x + d)`,
+  with `R` a Möbius function (roots of any index) or a quadratic with a
+  rational Euler substitution, is removed by the change of variable `u =`
+  the root (or Euler's parameter), which makes the tower transcendental
+  over `QQ(u)`; the integral is elementary in `x` if and only if it is in
+  `u` (the derivation `D/Du`), so a `NonElementaryIntegral` in `u` is a
+  proof. `exp(x)*sqrt(exp(x) + 1)` is `2*(exp(x) + 1)**(3/2)/3`,
+  `log(x)/sqrt(x)` is `2*sqrt(x)*log(x) - 4*sqrt(x)`, `sqrt(log(x))/x`,
+  `exp(sqrt(x))`, `sqrt(tan(x))` are integrated, `exp(x)/sqrt(x)` and
+  `x*sqrt(exp(x) + 1)` are proved nonelementary. For `theta = exp(c*x)`
+  and `tan(c*x + d)`, `x` enters the tower in `u` as a primitive whose
+  generator is mapped back to `x` itself, so the answers hold at every
+  complex `x` (not only where `log(exp(x)) == x`). Integrands algebraic in
+  `x` (or in `theta`) go to Trager's algorithm: `1/sqrt(x**3 + 1)` is proved
+  nonelementary. Several radicands are removed one after the other, the
+  innermost first. `risch_antiderivative(sqrt(x), x)` is no longer `None`.
+
 ### Fixed (open bugs, group F)
 
 - `integrate(sin(x)**n*cos(x)**m, x)` with symbolic integers `n`, `m`

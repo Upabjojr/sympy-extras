@@ -531,38 +531,36 @@ def test_structure_theorem_guards() -> None:
             else:
                 raise AssertionError("NotImplementedError was not raised")
 
-    # The real version of the structure theorems, needed as soon as the
-    # tower has a hypertangent or arc-tangent monomial, requires sqrt(-1)
-    # not in the field: neither in the input ...
+    # With sqrt(-1) in the field (in the input or in the tower) the real
+    # version of the structure theorems does not apply: the complex one
+    # does, with tan(a) as exp(2*I*a) == (1 + I*t)/(1 - I*t) and atan(a) as
+    # log((1 + I*a)/(1 - I*a))/(2*I) (they used to raise
+    # NotImplementedError; more cases in test_risch_task3.py)
     DE = DE_of([P(1, x), P(1/x, t1), P(1 + t2**2, t2)], ['log', 'tan'], [x, x], labeled=True)
-    for func in (is_deriv_k, is_log_deriv_k_t_radical, is_deriv_k_atan,
-            is_log_deriv_k_t_radical_tan):
-        try:
-            func(P(I*x, t2), P(1, t2), DE)
-        except NotImplementedError as e:
-            assert "sqrt(-1)" in str(e)
-        else:
-            raise AssertionError("NotImplementedError was not raised")
-    # ... nor in the tower (t2 == tan(I*x))
+    assert is_deriv_k(P(I*x, t2), P(1, t2), DE) == ([(t1, 1), (2*I*x, 0)], t1, I)
+    # exp(I*x)**2 == (1 + I*tan(x))/(1 - I*tan(x))
+    theta = (1 - t2**2 + 2*I*t2)/(1 + t2**2)
+    assert is_log_deriv_k_t_radical(P(I*x, t2), P(1, t2), DE) == \
+        ([(x, 0), (theta, 1)], theta, 2, 0)
+    # atan(I*x) == I*atanh(x) and tan(I*x) == I*tanh(x) are new monomials
+    assert is_deriv_k_atan(P(I*x, t2), P(1, t2), DE) is None
+    assert is_log_deriv_k_t_radical_tan(P(I*x, t2), P(1, t2), DE) is None
+    # t2 == tan(I*x)
     DE = DE_of([P(1, x), P(1/x, t1), P(I*(1 + t2**2), t2)], ['log', 'tan'], [x, I*x], labeled=True)
-    raises(NotImplementedError, lambda: is_deriv_k(P(x, t2), P(1, t2), DE))
-    # whereas with only exponentials and logarithms, I is a fine constant
+    assert is_deriv_k(P(x, t2), P(1, t2), DE) == ([(t1, 1), (-2*x, 0)], t1, 1)
+    # with only exponentials and logarithms, I is a fine constant
     DE = DE_of([P(1, x), P(I*t1, t1)], ['exp'], [I*x], labeled=True)
     assert is_deriv_k(P(t1, t1), P(1, t1), DE) == ([(I*x, 1)], I*x, 1)
-    # ... except for the tan/atan adjunction tests, which always use the
-    # real theorem: over QQ(I)(x, exp(I*x)), tan(x) is in the field, and
-    # over QQ(I)(x, log((1 + I*x)/(1 - I*x))), atan(x) == -I*t/2 is, so
-    # a "no solution" answer from the real theorem's empty sums would be
-    # wrong
+    # over QQ(I)(x, exp(I*x)), tan(x) is in the field, but not as a
+    # combination of the tangents of the tower
     raises(NotImplementedError, lambda: is_log_deriv_k_t_radical_tan(
         P(x, t1), P(1, t1), DE))
+    # over QQ(I)(x, log((1 + I*x)/(1 - I*x))), atan(x) == -I*t1/2
     DE = DE_of([P(1, x), P(2*I/(1 + x**2), t1)], ['log'], [(1 + I*x)/(1 - I*x)], labeled=True)
-    raises(NotImplementedError, lambda: is_deriv_k_atan(P(x, t1),
-        P(1, t1), DE))
-    # and even over QQ(x) when f itself involves I
+    assert is_deriv_k_atan(P(x, t1), P(1, t1), DE) == ([(t1, -I/2)], -I*t1/2)
+    # over QQ(I)(x), atan(I*x) == I*atanh(x) is a new monomial
     DE = DE_of([P(1, x)], [], [], labeled=True)
-    raises(NotImplementedError, lambda: is_deriv_k_atan(P(I*x, x),
-        P(1, x), DE))
+    assert is_deriv_k_atan(P(I*x, x), P(1, x), DE) is None
 
 
 def test_is_deriv_k() -> None:
@@ -736,9 +734,12 @@ def test_is_log_deriv_k_t_radical_in_field() -> None:
     # 1 == Dv/v needs v == exp(x), and x*t needs e == n*x/2, neither in k(t)
     assert is_log_deriv_k_t_radical_in_field(P(1, t), P(1, t), DE) is None
     assert is_log_deriv_k_t_radical_in_field(P(x*t, t), P(1, t), DE) is None
-    # the book's precondition sqrt(-1) not in k(t)
-    raises(NotImplementedError, lambda: is_log_deriv_k_t_radical_in_field(
-        P(I*t, t), P(1, t), DE))
+    # with sqrt(-1) in k(t) the special polynomials are t - I and t + I
+    # (this used to raise NotImplementedError): D(t + I)/(t + I) == t - I,
+    # while I*t would need (e1 + e2) == n*I for u == (t - I)**e1*(t + I)**e2
+    assert is_log_deriv_k_t_radical_in_field(P(t - I, t), P(1, t), DE) == \
+        (1, R(t + I))
+    assert is_log_deriv_k_t_radical_in_field(P(I*t, t), P(1, t), DE) is None
     # nested hypertangents, t1 == tan(x), t2 == tan(tan(x)): the
     # recursion goes through the hypertangent case of the level below
     DE = DE_of([P(1, x), P(1 + t1**2, t1), P((1 + t1**2)*(1 + t2**2), t2)])
@@ -758,12 +759,11 @@ def test_parametric_log_deriv_structure() -> None:
     assert parametric_log_deriv(P(2*x + 1, t), P(2*x, t),
         P(1, t), P(1, t), DE) == (2, 2, R(x))
     # f == 1/(x + 1), w == 1 has the solution (1, 0, x + 1), but x + 1 is
-    # not in the tower, so the structure method is inconclusive (None) and
-    # the wrapper must raise rather than claim no solution exists.
+    # not in the tower, so the structure method is inconclusive (None);
+    # the wrapper decides it (it used to raise NotImplementedError)
     assert parametric_log_deriv_structure(P(1, t), P(x + 1, t),
         P(1, t), P(1, t), DE) is None
-    raises(NotImplementedError, lambda: parametric_log_deriv(
-        P(1, t), P(x + 1, t), P(1, t), P(1, t), DE))
+    assert parametric_log_deriv(P(1, t), P(x + 1, t), P(1, t), P(1, t), DE) == (1, 0, R(x + 1))
 
     # Nontrivial n and m: f == 1/(2*x) + 3, w == 2:
     # 2*f == Dx/x + 3*w

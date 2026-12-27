@@ -88,12 +88,13 @@ from sympy_extras.core.relational import ne
 from sympy_extras.core.sorting import default_sort_key, ordered
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import Exp, Log, exp, log
-from sympy_extras.functions.elementary.hyperbolic import Cosh, Coth, Sinh, Tanh
+from sympy_extras.functions.elementary.hyperbolic import Acoth, Atanh, Cosh, Coth, Sinh, Tanh, acoth, atanh
 from sympy_extras.functions.elementary.piecewise import piecewise
 from sympy_extras.functions.elementary.trigonometric import (Acos, Acot, Asin, Atan, Cos, Cot, Csc, Sec, Sin, Tan,
                                                              atan, cos, sin, tan)
 from sympy_extras.polys.polyerrors import PolynomialError
 from sympy_extras.polys.rings import PolyElement, PolyRing
+from .hyperbolic import HYPERBOLIC, exp_to_hyperbolic, hyperbolic_exp_form
 from .tower import TOWER, RationalFunction, TowerPoly, UnsupportedConstant
 
 __all__ = ['DifferentialExtension', 'DecrementLevel', 'NonElementaryIntegral', 'NonElementaryIntegralException',
@@ -510,6 +511,10 @@ class DifferentialExtension:
       cosecants that were rewritten through the tangent of the half angle
       to build the tower; restore_sincos() rewrites rational functions of
       those tangents back through them.
+    - hyperbolic_args: The set of the arguments of the hyperbolic functions
+      (sinh, cosh, tanh, coth, sech, csch) that were rewritten through
+      exponentials to build the tower; restore_hyperbolic() rewrites the
+      exponentials of their multiples back through them.
     - exts: The type ('exp', 'log', 'tan' or 'atan') of each extension;
       exts[i] describes T[i + 1] (T[0] == x is not an extension).
     - extargs: The argument of the exp, log, tan or atan of each
@@ -560,6 +565,7 @@ class DifferentialExtension:
     Tfuncs: list[TFunc]
     backsubs: Substitutions
     sincos_args: set[Expr]
+    hyperbolic_args: set[Expr]
     exts: list[Optional[Extension]]
     extargs: list[Optional[Expr]]
     cases: list[Case]
@@ -611,6 +617,7 @@ class DifferentialExtension:
         # Not cleared by reset(): the restarts below work on the
         # rewritten integrand, where the original functions are gone
         self.sincos_args = set()
+        self.hyperbolic_args = set()
         self.reset()
         exp_new_extension: Optional[bool] = True
         log_new_extension = True
@@ -620,16 +627,21 @@ class DifferentialExtension:
             rewrite_complex = self.f.has(I)
 
         if rewrite_complex:
-            # rewrite the trigonometric components
-            self.newf = _expr(self.newf.rewrite(Sin, Cos, Cot, Tan, Sinh, Cosh, Coth, Tanh, Exp))
+            # rewrite the trigonometric components (the hyperbolic ones
+            # first, so that their arguments are recorded)
+            self._rewrite_hyperbolic()
+            self.newf = _expr(self.newf.rewrite(Sin, Cos, Cot, Tan, Sec, Csc, Sinh, Cosh, Coth, Tanh, Exp))
             self.newf = _expr(self.newf.rewrite(Asin, Acos, Acot, Atan, Log))
             self.newf = _cancel_expr(self.newf)
         else:
-            if any(i.has(x) for i in self.f.atoms(Sinh, Cosh, Coth, Tanh, Asin, Acos)):
-                raise NotImplementedError("Hyperbolic, arc-sine and "
-                    "arc-cosine extensions are not supported (yet!).  Try "
-                    "rewriting in terms of exp and log, or using "
-                    "rewrite_complex=True.")
+            if any(i.has(x) for i in self.f.atoms(Asin, Acos)):
+                raise NotImplementedError("Arc-sine and arc-cosine "
+                    "extensions are algebraic (their derivatives have "
+                    "square roots); the tower cannot be built from them.")
+            # sinh, cosh, tanh, coth, sech and csch as rational functions
+            # of exponentials, exactly; atanh and acoth are logarithmic
+            # generators of their own (_atanh_part)
+            self._rewrite_hyperbolic()
             self._rewrite_trig()
 
         exps: list[Expr] = []
@@ -640,7 +652,14 @@ class DifferentialExtension:
         symlogs: list[Expr] = []
         tans: list[Expr] = []
         atans: list[Expr] = []
+        atanhs: list[Expr] = []
         tan_new_extension, atan_new_extension = True, True
+        # A pass without a new extension may still have rewritten the
+        # integrand (exp(2*atanh(x)) becomes (1 + x)/(1 - x) in _exp_part,
+        # after the logarithms of the pass were collected): such a pass
+        # is followed by another one, a bounded number of times
+        rewritten_passes = 0
+        last = self.newf
 
         while True:
             if _is_rational_function(self.newf, self.T):
@@ -648,11 +667,17 @@ class DifferentialExtension:
 
             if not (exp_new_extension or log_new_extension or
                     tan_new_extension or atan_new_extension):
-                # We couldn't find a new extension on the last pass, so I guess
-                # we can't do it.
-                raise NotImplementedError("Couldn't find an elementary "
-                    "transcendental extension for %s.  Try using a " % str(f) +
-                    "manual extension with the extension flag.")
+                if self.newf != last and rewritten_passes < 8:
+                    rewritten_passes += 1
+                else:
+                    # We couldn't find a new extension on the last pass, so
+                    # I guess we can't do it.
+                    raise NotImplementedError("Couldn't find an elementary "
+                        "transcendental extension for %s.  Try using a " % str(f) +
+                        "manual extension with the extension flag.")
+            else:
+                rewritten_passes = 0
+            last = self.newf
 
             exps, pows, numpows, sympows, log_new_extension = \
                     self._rewrite_exps_pows(exps, pows, numpows, sympows, log_new_extension)
@@ -679,6 +704,10 @@ class DifferentialExtension:
 
             if handle_first == 'log' or not exp_new_extension:
                 log_new_extension = self._log_part(logs)
+                atanhs = update_sets(atanhs, self._atoms(Atanh, Acoth),
+                    lambda i: _is_rational_function(_arg(i), self.T) and _has(_arg(i), self.T))
+                if self._atanh_part(atanhs):
+                    log_new_extension = True
 
             tans = update_sets(tans, self._atoms(Tan),
                 lambda i: _is_rational_function(_arg(i), self.T) and _has(_arg(i), self.T))
@@ -722,6 +751,7 @@ class DifferentialExtension:
         DE.origf = _ZERO
         DE.newf = _ZERO
         DE.sincos_args = set()
+        DE.hyperbolic_args = set()
         DE.dummy = False
         DE.ts = _numbered_symbols('t')
         DE._elements = {}
@@ -767,6 +797,33 @@ class DifferentialExtension:
                         self.backsubs.append((branch_const, add(i, mul(Integer(-1), new))))
                         acots[i] = add(new, branch_const)
                     reps[i] = acots[i]
+            if not reps:
+                return
+            self.newf = _xrep(self.newf, reps)
+
+    def _rewrite_hyperbolic(self) -> None:
+        """
+        Rewrite the hyperbolic functions of x (sinh, cosh, tanh, coth,
+        sech and csch) as rational functions of exponentials.
+
+        Explanation
+        ===========
+
+        sinh(u) == (exp(u) - exp(-u))/2, cosh(u) == (exp(u) + exp(-u))/2,
+        and so on (:func:`~.hyperbolic.hyperbolic_exp_form`): identities
+        between meromorphic functions, true at every complex point, so the
+        tower built from the rewritten integrand is the one of the
+        integrand.  Functions of constants are left alone.  The arguments
+        are recorded in hyperbolic_args for restore_hyperbolic().
+        """
+        # xreplace() does not descend into the replacements, so nested
+        # functions (e.g. sinh(cosh(x))) take several passes.
+        while True:
+            reps: dict[Basic, Basic] = {}
+            for i in self._atoms(*HYPERBOLIC):
+                if i.has(self.x):
+                    reps[i] = hyperbolic_exp_form(i)
+                    self.hyperbolic_args.add(_arg(i))
             if not reps:
                 return
             self.newf = _xrep(self.newf, reps)
@@ -941,7 +998,10 @@ class DifferentialExtension:
         """
         Set attributes that are generated automatically.
         """
-        self.cases = [get_case(d, t) for d, t in zip(self.D, self.T)]
+        # Dt = 1 above the base field is a primitive t = x + c, not the
+        # base case t = x (whose integrands go to ratint in x)
+        self.cases = [case if i == 0 or case != 'base' else 'primitive'
+                      for i, case in enumerate(get_case(d, t) for d, t in zip(self.D, self.T))]
         self.level = -1
         self.t = self.T[self.level]
         self.d = self.D[self.level]
@@ -1057,7 +1117,11 @@ class DifferentialExtension:
             return None
         return new_extension
 
-    def _push(self, arg: Expr, ext: Extension, D: TowerPoly, t_new: Symbol, func: Callable[[Expr], Expr]) -> None:
+    def _push(self, arg: Expr, ext: Extension, D: TowerPoly, t_new: Symbol, func: Callable[[Expr], Expr],
+              body: Optional[Expr] = None) -> None:
+        """Push the generator ``t_new == func(arg)`` with the derivation
+        ``D`` (``body``, if given, is the function of x the generator
+        stands for, instead of ``func(arg)``)."""
         self.t = t_new
         self.T.append(t_new)
         self.extargs.append(arg)
@@ -1069,7 +1133,7 @@ class DifferentialExtension:
             i = unique_dummy("i")
         else:
             i = Symbol('i')
-        self.Tfuncs += [Lambda(i, func(arg.subs(self.x, i)))]
+        self.Tfuncs += [Lambda(i, func(arg.subs(self.x, i)) if body is None else body.subs(self.x, i))]
 
     def _log_part(self, logs: list[Expr]) -> bool:
         """
@@ -1106,9 +1170,12 @@ class DifferentialExtension:
                 # single tower logarithm with coefficient one and a
                 # positive constant: log(c*w) == log(c) + log(w) for
                 # c > 0 on the whole complex plane.
+                # (a generator 2*atanh(u) of _atanh_part() is labelled
+                # 'log' but is not the logarithm of its argument)
                 if (isinstance(u, Symbol) and u != self.x and u in self.T
                         and const.is_positive is True and
-                        self.exts[self.T.index(u) - 1] == 'log'):
+                        self.exts[self.T.index(u) - 1] == 'log' and
+                        isinstance(self.Tfuncs[self.T.index(u) - 1](self.x), Log)):
                     self.newf = _xrep(self.newf, {log(arg): add(log(const), u)})
                     continue
                 # Otherwise the difference log(arg) - u is locally
@@ -1268,6 +1335,73 @@ class DifferentialExtension:
 
         return new_extension
 
+    def _atanh_part(self, atanhs: list[Expr]) -> bool:
+        """
+        Try to build the logarithmic extensions of the hyperbolic
+        arc-tangents and arc-cotangents.
+
+        Explanation
+        ===========
+
+        atanh(u) and acoth(u) have the derivative Du/(1 - u**2), half the
+        logarithmic derivative of a == (1 + u)/(1 - u) (for acoth,
+        a == (u + 1)/(u - 1)): 2*atanh(u) is a primitive over the tower
+        with D(2*atanh(u)) == Da/a, a logarithmic monomial for the
+        structure theorems (Bronstein, Theorem 9.3.1).  The new generator
+        t stands for 2*atanh(u) (its Tfunc), with the argument a and the
+        type 'log', and atanh(u) is replaced by t/2.  What the structure
+        theorems use of a logarithm holds: exp(t) == a exactly (at every
+        point where both sides are defined, 2*atanh(u) and log(a) differ
+        by a multiple of 2*pi*I).  The equality t == log(a) itself holds
+        only off the cuts of atanh (for real u < -1 they differ by
+        2*pi*I), so it is not used: _log_part() does not identify a
+        user's log(a) with t.  If 2*atanh(u) is already in the tower up to
+        a constant (is_deriv_k), atanh(u) is replaced by half its
+        expression there plus an opaque constant, restored exactly on
+        backsubstitution, as for logarithms in _log_part().
+
+        Returns
+        =======
+
+        Returns True if there was a new extension and False otherwise;
+        like _log_part(), this function never raises NotImplementedError.
+        """
+        from .prde import is_deriv_k
+        new_extension = False
+        half = Rational(1, 2)
+        for h in [_expr(b) for b in ordered(atanhs)]:
+            if not self.newf.has(h):
+                continue
+            u = _arg(h)
+            func: Callable[[Expr], Expr] = atanh if isinstance(h, Atanh) else acoth
+            if isinstance(h, Atanh):
+                arg = _cancel_expr(mul(add(_ONE, u), pow(add(_ONE, mul(Integer(-1), u)), Integer(-1))))
+            else:
+                arg = _cancel_expr(mul(add(u, _ONE), pow(add(u, Integer(-1)), Integer(-1))))
+            arga, argd = frac_in(arg, self.t)
+            A = is_deriv_k(arga, argd, self)
+            if A is not None:
+                _, v, _ = A
+                # h - v/2 is locally constant wherever the functions are
+                # defined: integrate with an opaque constant in its place
+                branch_const = unique_dummy('atanh_branch')
+                concrete = list(zip(reversed(self.T),
+                    reversed([f(self.x) for f in self.Tfuncs])))
+                diff_expr = _subs(add(func(_subs(u, concrete)),
+                    mul(-half, _subs(v, concrete))), self.backsubs)
+                self.backsubs.append((branch_const, diff_expr))
+                self.newf = _xrep(self.newf, {h: add(mul(half, v), branch_const)})
+                continue
+            darg = self._darg(arga, argd)
+            t_new = next(self.ts)
+            D = TowerPoly.from_element_strict(darg / _element(arg), t_new)
+            # the generator is 2*atanh(u), not log(arg)
+            self._push(arg, 'log', D, t_new, log, mul(Integer(2), func(u)))
+            self.newf = _xrep(self.newf, {h: mul(half, self.t)})
+            new_extension = True
+
+        return new_extension
+
     @property
     def _important_attrs(self) -> tuple[TowerPoly, TowerPoly, list[TowerPoly], list[Symbol],
             list[TFunc], Substitutions, list[Optional[Extension]], list[Optional[Expr]]]:
@@ -1366,6 +1500,28 @@ class DifferentialExtension:
         if drop_constants:
             expr = add(*[i for i in Add.make_args(expr) if i.has(self.x)])
         return expr
+
+    def restore_hyperbolic(self, expr: Expr, drop_constants: bool = False) -> Expr:
+        """
+        Rewrite the exponentials that _rewrite_hyperbolic() introduced back
+        through the hyperbolic functions of the original arguments.
+
+        Explanation
+        ===========
+
+        The exponentials of the rational multiples of an argument of the
+        user's sinh, cosh, tanh, coth, sech or csch are written through
+        cosh, sinh and tanh by :func:`~.hyperbolic.exp_to_hyperbolic`
+        wherever that is shorter (an identity).  If ``drop_constants`` is
+        True, ``expr`` is an antiderivative: its additive constants are
+        dropped, and its logarithms with constant coefficients are
+        centred (log(exp(2*x) + 1) - x becomes log(cosh(x))), which
+        changes it by a locally constant function.  ``expr`` must already
+        be back-substituted.
+        """
+        if not self.hyperbolic_args:
+            return expr
+        return exp_to_hyperbolic(expr, self.hyperbolic_args, self.x, drop_constants)
 
     def indices(self, extension: Extension) -> list[int]:
         """
@@ -1737,7 +1893,11 @@ def get_case(d: TowerPoly, t: Expr) -> Case:
     Returns the type of the derivation d.
 
     Returns one of {'exp', 'tan', 'base', 'primitive', 'other_linear',
-    'other_nonlinear'}.
+    'other_nonlinear'}: 'base' for Dt = 1 (t = x), 'primitive' for Dt in
+    k, 'exp' for Dt = a*t with a in k (hyperexponential), 'tan' for
+    Dt = a*(t**2 + 1) (hypertangent), 'other_linear' for Dt = a*t + b with
+    b != 0 and 'other_nonlinear' for Dt of degree > 1 in t otherwise
+    (Bronstein, Sections 5.1 and 5.10).
 
     >>> from sympy_extras.core import symbols
     >>> from sympy_extras.integrals.risch.risch import get_case
@@ -1745,6 +1905,8 @@ def get_case(d: TowerPoly, t: Expr) -> Case:
     >>> x, t = symbols('x t')
     >>> get_case(TowerPoly.from_expr(t*x, t), t), get_case(TowerPoly.from_expr(t**2 + 1, t), t)
     ('exp', 'tan')
+    >>> get_case(TowerPoly.from_expr(t**2, t), t), get_case(TowerPoly.from_expr(t*(t**2 + 1), t), t)
+    ('other_nonlinear', 'other_nonlinear')
     """
     if not d.has(t):
         if d.is_one:
@@ -1752,11 +1914,14 @@ def get_case(d: TowerPoly, t: Expr) -> Case:
         return 'primitive'
     if d.gen != t:
         d = d.as_poly_strict(t)
-    if d.rem(TowerPoly.monomial(t, 1)).is_zero:
+    # divisibility alone is not enough: t**2 is a multiple of t and
+    # t*(t**2 + 1) of t**2 + 1 (they were 'exp' and 'tan')
+    n = d.degree(t)
+    if n == 1 and d.rem(TowerPoly.monomial(t, 1)).is_zero:
         return 'exp'
-    if d.rem(TowerPoly.from_list([1, 0, 1], t)).is_zero:
+    if n == 2 and d.rem(TowerPoly.from_list([1, 0, 1], t)).is_zero:
         return 'tan'
-    if d.degree(t) > 1:
+    if n > 1:
         return 'other_nonlinear'
     return 'other_linear'
 
@@ -1981,13 +2146,24 @@ def laurent_series(a: TowerPoly, d: TowerPoly, F: TowerPoly, n: int, DE: Differe
     free factorization of D, return the principal parts of the Laurent series of
     A/D at all the zeros of ``F``.
 
+    Here ``K`` is the field ``k`` below the top of the tower and ``x`` is
+    ``t == DE.t``: the Laurent series are the expansions in powers of
+    ``t - alpha`` at the zeros ``alpha`` of ``F`` (algebraic over ``k``),
+    an algebraic notion in which the elements of ``k`` are constants. The
+    derivative of the algorithm is therefore the formal derivative
+    ``d/dt`` of ``k[t]``, not the derivation ``D`` of the tower, and the
+    zeros of special polynomials (``t`` for ``t == exp(x)``, ``t**2 + 1``
+    for ``t == tan(x)``) are treated as the others.
+
     Returns
     =======
 
     (delta_a, delta_d, H) : tuple
         ``delta_a`` and ``delta_d`` are TowerPolys in ``DE.t`` such that
         ``delta_a/delta_d`` is the sum of the principal parts of the
-        Laurent series of A/D at the real zeros of ``F``.  ``H`` is the
+        Laurent series of A/D at all the zeros of ``F`` (the part
+        ``B/F**n`` of the partial fraction decomposition
+        ``A/D == B/F**n + C/E`` over ``k``, ``D == E*F**n``).  ``H`` is the
         list of TowerPolys ``[H_1, ..., H_n]`` from Theorem 2.7.1: at each
         zero ``alpha`` of ``F``, ``H_j(alpha)`` is the coefficient of
         ``1/(t - alpha)**(n - j + 1)`` in the principal part of A/D at
@@ -1995,36 +2171,61 @@ def laurent_series(a: TowerPoly, d: TowerPoly, F: TowerPoly, n: int, DE: Differe
         residue of A/D at ``alpha``.  If ``F`` has degree 0 (and so has
         no zeros), ``(TowerPoly(0, DE.t), TowerPoly(1, DE.t), [])`` is returned.
 
-    This is ``LaurentSeries`` from Section 2.7 of Bronstein's book.  The
-    book's version returns only the sum of the principal parts (so the
-    degree 0 case returns the expression 0); ``H`` is additionally
-    returned here for use by ``recognize_derivative()``.  ``F`` may not
-    contain special irreducible factors (p dividing Dp): the
-    construction needs D(F) invertible mod F, so such an ``F`` raises
-    ``NotImplementedError``.
+    ``ValueError`` is raised when ``F`` is not square-free, or ``F**n``
+    does not divide ``D`` exactly (``F`` must be coprime with ``D/F**n``).
+
+    This is ``LaurentSeries`` from Section 2.7 of Bronstein's book, over the
+    field ``k`` with the derivative ``d/dt``.  The book's version returns
+    only the sum of the principal parts (so the degree 0 case returns the
+    expression 0); ``H`` is additionally returned here.
+
+    Examples
+    ========
+
+    Example 2.7.1 of Bronstein's book: the principal parts of
+    ``36/((t - 2)*(t**2 - 1)**2)`` at the zeros of ``t**2 - 1`` are
+    ``-9/(t - 1)**2 - 3/(t + 1)**2 - 4/(t + 1)``.  The derivation of the
+    tower does not matter: here ``t == exp(x)``, for which ``t**2 - 1``
+    is a normal polynomial, and the principal part at the special zero
+    ``0`` of ``t`` of ``1/(t**2*(t - 1))`` is ``-1/t**2 - 1/t``.
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.integrals.risch.risch import DifferentialExtension, laurent_series
+    >>> from sympy_extras.integrals.risch.tower import TowerPoly
+    >>> x, t = symbols('x t')
+    >>> P = lambda e: TowerPoly.from_expr(e, t)
+    >>> DE = DifferentialExtension.manual([TowerPoly.from_expr(1, x), P(t)])
+    >>> delta_a, delta_d, H = laurent_series(P(36), P((t - 2)*(t**2 - 1)**2), P(t**2 - 1), 2, DE)
+    >>> delta_a, delta_d
+    (TowerPoly(-4*t**3 - 8*t**2 - 8*t - 16, t), TowerPoly(t**4 - 2*t**2 + 1, t))
+    >>> [(h.eval(1), h.eval(-1)) for h in H]
+    [(-9, -3), (0, -4)]
+    >>> laurent_series(P(1), P(t**3 - t**2), P(t), 2, DE)
+    (TowerPoly(-t - 1, t), TowerPoly(t**2, t), [TowerPoly(-1, t), TowerPoly(-1, t)])
     """
+    # The algorithm of the book over K == k, x == t, ' == d/dt: every
+    # derivative below is the formal one (TowerPoly.diff), which treats
+    # the coefficients in k as constants.
     a, d, F = _in_t(a, DE), _in_t(d, DE), _in_t(F, DE)
     if F.degree() == 0:
         return (TowerPoly.zero(DE.t), TowerPoly.one(DE.t), [])
+    One = TowerPoly.one(DE.t)
+    dF = F.diff()
+    if F.gcd(dF).degree() > 0:
+        raise ValueError("laurent_series() needs a square-free F, got %s." % (F,))
+    Fn = F**n
+    E, remainder = d.div(Fn)
+    if not remainder.is_zero or E.gcd(F).degree() > 0:
+        raise ValueError("%s is not the factor of multiplicity %d of %s." % (F, n, d))
     Z: list[Symbol] = _unique_symbols('z', n)
     z = unique_dummy('z')
     Z.insert(0, z)
     zf = RationalFunction.generator(z)
-    delta_a = TowerPoly.zero(DE.t)
-    delta_d = TowerPoly.one(DE.t)
 
-    E = d.quo(F**n)
+    # the whole principal part B/F**n: B*E + C*F**n == A, deg(B) < deg(F**n)
+    delta_a, _ = gcdex_diophantine(E, Fn, a)
+
     ha, hd = (a, E.mul_ground(zf**n))
-    dF = derivation(F, DE)
-    if F.gcd(dF).degree(DE.t) > 0:
-        # F has special irreducible factors (p divides Dp).  The
-        # construction below needs D(F) invertible mod F (the analogue
-        # of gcd(F, F') == 1 for squarefree F in K[x]), so the
-        # principal parts at special primes cannot be computed this
-        # way.
-        raise NotImplementedError("laurent_series() cannot compute the "
-            "principal parts at special primes (gcd(F, DF) != 1).")
-    One = TowerPoly.one(DE.t)
     B, _ = gcdex_diophantine(E, F, One)
     C, _ = gcdex_diophantine(dF, F, One)
 
@@ -2036,7 +2237,7 @@ def laurent_series(a: TowerPoly, d: TowerPoly, F: TowerPoly, n: int, DE: Differe
 
     for j in range(0, n):
     # jth derivative of z would be substituted with dfnth/(j+1) where dfnth =(d^n)f/(dx)^n
-        F_store = derivation(F_store, DE)
+        F_store = F_store.diff()
         v = F_store.as_element() / (j + 1)
         V.append(v)
         DE_D_list.append(TowerPoly.ground(RationalFunction.generator(Z[j + 1]), Z[j]))
@@ -2049,109 +2250,241 @@ def laurent_series(a: TowerPoly, d: TowerPoly, F: TowerPoly, n: int, DE: Differe
         Q = Pa.quo(Pd)
         for i in range(0, j + 1):
             Q = Q.subs(Z[i], V[i])
-        # ha/hd == h**(j)/j!; differentiate once more (in both x and the
+        # ha/hd == h**(j)/j!; differentiate once more (in t and the
         # differential indeterminate z) and divide by j + 1, using the
-        # quotient rule: D(ha/hd) == (hd*D(ha) - ha*D(hd))/hd**2.
-        Dha = (hd*derivation(ha, DE) - ha*derivation(hd, DE)
+        # quotient rule: (ha/hd)' == (hd*ha' - ha*hd')/hd**2.
+        Dha = (hd*ha.diff() - ha*hd.diff()
              + hd*derivation(ha, DE_new) - ha*derivation(hd, DE_new))
         Dhd = (hd**2).mul_ground(RationalFunction.from_int(j + 1))
         ha, hd = Dha, Dhd
 
-        QBC = Q*B**(1 + j)*C**(n + j)
-        H_list.append(QBC)
+        H_list.append(Q*B**(1 + j)*C**(n + j))
 
-        Ff, _ = F.div(F.gcd(Q))
-        F_stara, F_stard = frac_in(Ff, DE.t)
-        if F_stara.degree(DE.t) - F_stard.degree(DE.t) > 0:
-            # XXX: Only the principal parts at the real zeros of F are
-            # included; contributions from complex zeros are dropped (the
-            # H_list return value covers all zeros, since it is not
-            # evaluated at the roots).
-            H = (QBC*F_stard).rem(F_stara)
-            from .rde import _rational_roots
-            # the rational roots (SymPy's real_roots, without the irrational ones)
-            alphas = _rational_roots(F_stara)
-            for alpha in alphas:
-                # delta += H(alpha)/(t - alpha)**(n - j)
-                pa = TowerPoly.from_list([1, -alpha], DE.t)**(n - j)
-                delta_a = delta_a*pa + delta_d.mul_ground(H.eval(alpha))
-                delta_d = delta_d*pa
-    delta_a, delta_d = delta_a.cancel(delta_d, include=True)
+    delta_a, delta_d = delta_a.cancel(Fn, include=True)
     return (delta_a, delta_d, H_list)
 
 
 def recognize_derivative(a: TowerPoly, d: TowerPoly, DE: DifferentialExtension,
         z: Optional[Symbol] = None) -> bool:
     """
-    Compute the squarefree factorization of the denominator of f
-    and for each Di the polynomial H in K[x] (see Theorem 2.7.1), using the
-    LaurentSeries algorithm. Write Di = GiEi where Gj = gcd(Hn, Di) and
-    gcd(Ei,Hn) = 1. Since the residues of f at the roots of Gj are all 0, and
-    the residue of f at a root alpha of Ei is Hi(a) != 0, f is the derivative of a
-    rational function if and only if Ei = 1 for each i, which is equivalent to
-    Di | H[-1] for each i.
+    Whether ``f == a/d`` is a derivative in ``k(t)`` up to a polynomial:
+    whether there is ``g`` in ``k(t)`` with ``f - Dg`` in ``k[t]``.
 
-    This is the first derivative-recognition criterion from Section 2.9
-    of Bronstein's book (stated there for K(x)), via Theorem 2.7.1
-    (Section 2.7) and ``LaurentSeries``.  The generalization to monomial
-    extensions is only justified at primes with constant roots that are
-    not special; poles at other primes raise ``NotImplementedError``.
+    Explanation
+    ===========
+
+    For ``t == x`` over the constants (the ``'base'`` case) every
+    polynomial is a derivative, and this is the derivative-recognition
+    criterion of Section 2.9 of Bronstein's book: ``f`` is the derivative
+    of a rational function if and only if all its residues vanish.  Over a
+    monomial extension the polynomial part of ``f`` is not examined
+    (deciding whether it is a derivative is the integration of a
+    polynomial, Sections 5.8-5.11): ``tan(x)`` gives True.  The answer is a
+    decision in both directions:
+
+    1. Hermite reduction (Section 5.3) gives ``f == Dg + h + r`` with ``h``
+       simple and ``r`` reduced.  If the proper part of ``h`` is not 0,
+       ``f`` has a simple pole at a normal prime ``p`` and the answer is
+       False: if ``w`` has a pole at a normal ``p``, ``Dw`` has a pole of
+       order at least 2 there (``nu_p(Dw) == nu_p(w) - 1``, Section 4.4),
+       which neither ``h`` nor ``r`` can cancel, and otherwise ``Dw`` has
+       no pole at ``p``.  This covers the normal primes with constant or
+       nonconstant zeros and poles of any order (the residues of the book
+       are those of ``h``, the residues of the Rothstein-Trager resultant).
+
+    2. The special part of ``r`` (its denominator is special) is decided
+       prime by prime, from the highest order of the pole down.  At a
+       special ``p`` the derivative keeps the order of a pole, so ``w``
+       must have the order of ``r`` and the leading coefficient of ``w``
+       solves a differential equation over ``k`` whose homogeneous
+       equation only has the solution 0 (``t`` is transcendental over
+       ``k``): its solution is unique, and when there is none ``f`` is not
+       a derivative.  For ``t == exp`` (``Dt == eta*t``, the prime ``t``)
+       the equations are the Risch differential equations
+       ``Db - m*eta*b == a_m``; for ``t == tan`` (``Dt == eta*(t**2 + 1)``)
+       with ``sqrt(-1)`` not in ``k`` they are the coupled differential
+       systems of ``IntegrateHypertangentReduced`` (Section 5.10), and with
+       ``sqrt(-1)`` in ``k`` the Risch differential equations
+       ``Db - 2*m*beta*eta*b == a_m`` at the two primes ``t - beta``,
+       ``beta == +-sqrt(-1)``.
+
+    ``NotImplementedError`` is raised when the special part is not 0 in a
+    monomial other than ``exp`` and ``tan``, and when the Risch
+    differential equation solver raises it.  ``z`` is not used (SymPy's
+    signature, whose version took the residues from the Laurent series of
+    the factors with constant zeros only).
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.integrals.risch.risch import DifferentialExtension, recognize_derivative
+    >>> from sympy_extras.integrals.risch.tower import TowerPoly
+    >>> x, t = symbols('x t')
+    >>> P = lambda e: TowerPoly.from_expr(e, t)
+
+    ``D(1/(t + x)) == -(1 + 1/x)/(t + x)**2`` for ``t == log(x)``, a pole of
+    order 2 at a prime with a nonconstant zero:
+
+    >>> DE = DifferentialExtension.manual([TowerPoly.from_expr(1, x), P(1/x)])
+    >>> recognize_derivative(P(-1 - 1/x), P((t + x)**2), DE)
+    True
+    >>> recognize_derivative(P(1), P((t + x)**2), DE)
+    False
+
+    At the special prime ``t`` of ``t == exp(x)``: ``1/t == D(-1/t)``, but
+    ``1/(x*t)`` is not the derivative of an element of ``Q(x, t)``
+    (``Db - b == 1/x`` has no solution in ``Q(x)``):
+
+    >>> DE = DifferentialExtension.manual([TowerPoly.from_expr(1, x), P(t)])
+    >>> recognize_derivative(P(1), P(t), DE), recognize_derivative(P(1), P(x*t), DE)
+    (True, False)
     """
-    flag = True
     a, d = _in_t(a, DE), _in_t(d, DE)
     a, d = a.cancel(d, include=True)
-    _, r = a.div(d)
-    Np, Sp = splitfactor_sqf(d, DE, coefficientD=True, z=z)
-
-    # Degree-zero (content) factors are not poles
-    normal = [(s, n) for s, n in Np if s.degree(DE.t) > 0]
-    if any(n == 1 for s, n in normal):
-        # A simple pole at a normal prime always has a nonzero residue
-        # (nu_p(Dv) == nu_p(v) - 1 <= -2 for any pole of Dv at a normal p),
-        # so f is not the derivative of a rational function.
+    _, (ha, _), (ra, rd) = hermite_reduce(a, d, DE)
+    if not ha.is_zero:
+        # a simple pole at a normal prime: see 1. above
         return False
-    undecidable_special: list[TowerPoly] = []
-    for s, n in Sp:
-        sp = _in_t(s, DE)
-        # Special irreducible factors (p divides Dp): the Laurent
-        # series machinery cannot compute the principal parts there,
-        # so set them aside (for a squarefree s, the special part is
-        # exactly gcd(s, Ds)), decide every other factor first (a
-        # conclusive False stands), and raise only if none of them
-        # settles the question.
-        s_special = sp.gcd(derivation(sp, DE))
-        if s_special.degree(DE.t) > 0:
-            undecidable_special.append(s_special)
-            sp = sp.quo(s_special)
-            if sp.degree(DE.t) == 0:
-                continue
-        delta_a, delta_d, H = laurent_series(r, d, sp, n, DE)
-        if not H[-1].rem(sp).is_zero:  # Di does not divide H[-1]
-            # A conclusive False from a decidable factor stands
-            # regardless of any undecidable factors, so check these
-            # first.
-            flag = False
-            break
+    _, sa = ra.div(rd)
+    return _special_part_is_derivative(sa, rd, DE)
+
+
+def _special_part_is_derivative(sa: TowerPoly, sd: TowerPoly, DE: DifferentialExtension) -> bool:
+    """Whether there is ``w`` in ``k(t)`` with ``sa/sd - Dw`` in ``k[t]``,
+    for a proper ``sa/sd`` with a special denominator ``sd`` (step 2 of
+    :func:`recognize_derivative`)."""
+    if sa.is_zero:
+        return True
+    betas: list[RationalFunction]
+    if DE.case == 'exp':
+        if not (sd.monic() - TowerPoly.monomial(DE.t, sd.degree())).is_zero:
+            raise NotImplementedError("special primes other than t of the hyperexponential monomial %s" % (DE.t,))
+        betas = [RationalFunction.from_int(0)]
+    elif DE.case == 'tan':
+        if not _sqrt_minus_one_in_field(DE, sa, sd):
+            # sqrt(-1) not in k: the coupled systems of Section 5.10, whose
+            # solutions are unique (see recognize_derivative)
+            _, _, b = integrate_hypertangent_reduced(sa, sd, DE)
+            return b
+        # sqrt(-1) in k: the special primes are t - I and t + I
+        betas = [RationalFunction.from_expr(I), RationalFunction.from_expr(-I)]
     else:
-        if normal:
-            # The Laurent series machinery above is only justified for
-            # factors with constant roots (Theorem 2.7.1 is stated for
-            # K[x] with the roots algebraic over the constant field K);
-            # deciding whether the residues vanish at nonconstant poles
-            # of order > 1 is not yet implemented.
-            raise NotImplementedError("recognize_derivative() cannot decide "
-                "residue vanishing at nonconstant poles of order greater "
-                "than 1.")
-        if undecidable_special:
-            raise NotImplementedError("recognize_derivative() cannot decide "
-                "residue vanishing at special primes.")
-    return flag
+        raise NotImplementedError("recognize_derivative() at the special primes of the %s monomial %s (Dt == %s)"
+            % (DE.case, DE.t, DE.d))
+    ra, rd = sa, sd
+    for beta in betas:
+        reduced = _reduce_at_linear_special_prime(ra, rd, beta, DE)
+        if reduced is None:
+            return False
+        ra, rd, _ = reduced
+    if not ra.rem(rd).is_zero:
+        raise ValueError("%s/%s has poles at primes other than the special ones of %s" % (sa, sd, DE.t))
+    return True
+
+
+def _sqrt_minus_one_in_field(DE: DifferentialExtension, *polys: TowerPoly) -> bool:
+    """Whether ``I`` is in the field generated by the coefficients of the
+    derivations of the tower (up to the current level) and of ``polys``:
+    the field ``k`` of the algorithms (the constants of the tower are
+    those of the expressions it was made of)."""
+    top = len(DE.T) + DE.level + 1
+    return any(D.has(I) for D in DE.D[:top]) or any(p.has(I) for p in polys)
+
+
+def _reduce_at_linear_special_prime(ra: TowerPoly, rd: TowerPoly, beta: RationalFunction, DE: DifferentialExtension
+        ) -> Optional[tuple[TowerPoly, TowerPoly, RationalFunction]]:
+    """``(qa, qd, w)`` with ``ra/rd - Dw == qa/qd`` without a pole at the
+    special prime ``p == t - beta`` (``beta`` a constant of ``k``, ``Dt ==
+    (t - beta)*u``), ``w`` a sum of terms ``b/p**m`` with ``b`` in ``k``,
+    or None when there is no such ``w`` (steps 2 of
+    :func:`recognize_derivative` and of :func:`integrate_hypertangent_reduced`
+    with ``sqrt(-1)`` in ``k``).
+
+    ``D(b/p**m) == (Db - m*u*b)/p**m``, so the coefficient of ``p**-m`` of
+    ``Dw`` at the highest order ``m`` of its pole is ``Db - m*u(beta)*b``:
+    the Risch differential equation ``Db - m*u(beta)*b == c`` over ``k``
+    for the coefficient ``c`` of ``ra/rd`` is solved for each order from
+    the highest down.  Its homogeneous equation has only the solution 0
+    when ``t`` is a monomial over ``k`` and ``beta`` is ``0`` for ``t ==
+    exp`` (``Db/b == m*eta == D(t**m)/t**m``) or ``+-sqrt(-1)`` for ``t ==
+    tan`` (``Db/b == 2*m*beta*eta == D(w**m)/w**m`` with ``w == (t -
+    beta)/(t + beta)``): a solution ``b != 0`` would make ``t**m/b``, resp.
+    ``w**m/b``, a constant, and ``t`` algebraic over ``k``.  So the
+    solution is unique, and a missing one is conclusive: no ``w`` in
+    ``k(t)`` (nor in ``K(t)``, ``K`` an algebraic extension of ``k`` by
+    constants: the components of a solution in ``K`` over a basis of ``K``
+    over ``k`` solve the equation too) makes ``ra/rd - Dw`` free of the
+    pole at ``p``."""
+    from .rde import rischDE
+    p = TowerPoly.from_list([RationalFunction.from_int(1), -beta], DE.t)
+    u, remainder = DE.d.div(p)
+    if not remainder.is_zero:
+        raise ValueError("%s is not a special polynomial of %s" % (p, DE.t))
+    u_beta = u.eval(beta)
+    ra, rd = ra.cancel(rd, include=True)
+    w = RationalFunction.from_int(0)
+    while True:
+        m = 0
+        rest = rd
+        while rest.degree() > 0:
+            q, r = rest.div(p)
+            if not r.is_zero:
+                break
+            rest, m = q, m + 1
+        if m == 0:
+            return (ra, rd, w)
+        # the coefficient of p**-m in the expansion of ra/rd at beta (ra and p
+        # are coprime)
+        c = ra.eval(beta) / rest.eval(beta)
+        with DecrementLevel(DE):
+            fa, fd = frac_in(u_beta*(-m), DE.t, cancel=True)
+            ga, gd = frac_in(c, DE.t, cancel=True)
+            try:
+                ba, bd = rischDE(fa, fd, ga, gd, DE)
+            except NonElementaryIntegralException:
+                return None
+        # ra/rd -= D(b/p**m)
+        ba = TowerPoly.ground(_quotient(ba, bd), DE.t)
+        bd = p**m
+        w = w + _quotient(ba, bd)
+        dba = bd*derivation(ba, DE) - ba*derivation(bd, DE)
+        dbd = bd**2
+        ra, rd = (ra*dbd - dba*rd).cancel(rd*dbd, include=True)
+
+
+def _hypertangent_reduced_split(pa: TowerPoly, pd: TowerPoly, DE: DifferentialExtension
+        ) -> tuple[TowerPoly, TowerPoly, bool]:
+    """:func:`integrate_hypertangent_reduced` when ``sqrt(-1)`` is in ``k``:
+    ``t**2 + 1 == (t - I)*(t + I)`` splits into two special primes, and the
+    principal part at each is removed by the Risch differential equations
+    of :func:`_reduce_at_linear_special_prime` (the coupled systems of the
+    book need ``sqrt(-1)`` not in ``k``).  When one of them has no
+    solution, ``p - Dq`` has no elementary integral over ``k(t)``: by
+    Liouville's theorem an elementary integral would write it ``Dv + sum
+    c_j Du_j/u_j`` over ``K(t)``, ``K`` an algebraic extension of ``k`` by
+    constants, where the logarithmic derivatives have no pole at a special
+    prime, so ``v`` would remove the principal part there."""
+    ra, rd = pa, pd
+    q = RationalFunction.from_int(0)
+    for beta in (RationalFunction.from_expr(I), RationalFunction.from_expr(-I)):
+        reduced = _reduce_at_linear_special_prime(ra, rd, beta, DE)
+        if reduced is None:
+            qa, qd = frac_in(q, DE.t, cancel=True)
+            return (qa, qd, False)
+        ra, rd, w = reduced
+        q = q + w
+    if rd.degree() > 0:
+        raise ValueError("%s/%s is not reduced (the denominator must divide a power of t**2 + 1)." % (pa, pd))
+    qa, qd = frac_in(q, DE.t, cancel=True)
+    return (qa, qd, True)
 
 
 def recognize_log_derivative(a: TowerPoly, d: TowerPoly, DE: DifferentialExtension,
         z: Optional[Symbol] = None) -> bool:
     """
-    Necessary conditions for f == a/d to be Dv/v for some v in k(t)*.
+    Whether f == a/d is Dv/v for some v in k(t)*: False is conclusive,
+    True is in the cases listed below.
 
     Explanation
     ===========
@@ -2160,18 +2493,50 @@ def recognize_log_derivative(a: TowerPoly, d: TowerPoly, DE: DifferentialExtensi
     (its denominator is normal) and all the roots of its
     Rothstein-Trager resultant are integers (Section 5.12 of
     Bronstein's book, the "Recognizing Logarithmic Derivatives"
-    subsection; neither edition gives it as named pseudocode).  This
-    function checks exactly those conditions, so False is conclusive
-    (f is not a logarithmic derivative), while True is not: the
-    polynomial part of f is discarded unexamined (deciding it requires
-    the recursive and parametric machinery of Section 5.12), which
-    makes this a sound cheap filter to run before the full parametric
-    logarithmic derivative problem.
+    subsection; neither edition gives it as named pseudocode).  Then
+    ``v == w*prod S_e**e*s`` with ``w`` in ``k*``, ``S_e == gcd(d, a -
+    e*Dd)`` the factor of ``d`` where the residue is ``e``, and ``s`` a
+    product of powers of special polynomials, so ``g == f - sum
+    e*DS_e/S_e`` is a polynomial which must be ``Dw/w + Ds/s``:
+
+    - ``t == x`` over the constants: ``g == 0``;
+    - ``t`` primitive (no special polynomial): ``g`` in ``k`` and the
+      logarithmic derivative of an element of ``k*`` (decided by the
+      recursion into ``k``);
+    - ``t`` hypertangent, sqrt(-1) not in ``k``: ``s == (t**2 + 1)**m``,
+      ``g == 2*m*eta*t + Dw/w`` (``Dt == eta*(t**2 + 1)``), so the
+      coefficient of ``t`` over ``2*eta`` must be an integer and the
+      constant term a logarithmic derivative in ``k`` (the recursion);
+    - ``t`` hyperexponential: ``g`` must be in ``k`` (``Dp/p`` has the
+      polynomial part ``deg(p)*eta`` for a monic normal ``p``), and then
+      ``g == Dw/w + m*eta`` is the parametric problem of Section 7.3, not
+      decided here: True;
+    - ``t`` hypertangent with sqrt(-1) in ``k``: ``g`` of degree at most 1
+      with the coefficient of ``t`` an integer multiple of ``eta``, then
+      the parametric problem: True;
+    - other monomials: True after the residue conditions.
+
+    The rest is True only when every level of the recursion it goes
+    through is decided.  Used as a filter before the parametric problems
+    (``special_denom``), where a True that is not conclusive costs time
+    only.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.integrals.risch.risch import DifferentialExtension, recognize_log_derivative
+    >>> from sympy_extras.integrals.risch.tower import TowerPoly
+    >>> x, t = symbols('x t')
+    >>> P = lambda e: TowerPoly.from_expr(e, t)
+    >>> DE = DifferentialExtension.manual([TowerPoly.from_expr(1, x), P(t**2 + 1)])
+    >>> recognize_log_derivative(P(2*t), P(1), DE), recognize_log_derivative(P(t), P(1), DE)
+    (True, False)
     """
     z = z or unique_dummy('z')
     a, d = _in_t(a, DE), _in_t(d, DE)
     a, d = a.cancel(d, include=True)
-    _, a = a.div(d)
+    polynomial, a = a.div(d)
 
     pz = RationalFunction.generator(z)
     Dd = derivation(d, DE)
@@ -2193,6 +2558,7 @@ def recognize_log_derivative(a: TowerPoly, d: TowerPoly, DE: DifferentialExtensi
         return False
 
     from .rde import _rational_roots
+    residues: list[RationalFunction] = []
     for s, _ in Sp:
         # All roots of the resultant must be integers, which holds iff the
         # rational roots of s, counted with multiplicity, account for its
@@ -2201,7 +2567,55 @@ def recognize_log_derivative(a: TowerPoly, d: TowerPoly, DE: DifferentialExtensi
         found = _rational_roots(s)
         if len(found) != s.degree() or not all(j.is_integer for j in found):
             return False
+        residues.extend(found)
+
+    # g == f - sum e*D(S_e)/S_e, a polynomial (the proper parts agree: they
+    # are simple with the same residues)
+    g = polynomial.as_element() + _quotient(a, d)
+    for e in residues:
+        S = d.gcd(a - Dd.mul_ground(e))
+        if S.degree() > 0:
+            g = g - _quotient(derivation(S, DE), S) * e
+    found_p = TowerPoly.from_element(g, DE.t)
+    if found_p is None:
+        # not reached (see above); True is the safe answer of a filter
+        return True
+    p = found_p
+    if DE.case == 'base':
+        # v == w*prod S_e**e with w a constant: g == 0
+        return p.is_zero
+    if DE.case == 'primitive':
+        if p.degree() > 0:
+            return False
+        return _log_derivative_below(p.nth(0), DE, z)
+    if DE.case == 'exp':
+        if p.degree() > 0:
+            return False
+        return True
+    if DE.case == 'tan':
+        if p.degree() > 1:
+            return False
+        eta = DE.d.exquo(TowerPoly.from_list([1, 0, 1], DE.t)).as_element()
+        if _sqrt_minus_one_in_field(DE, a, d, polynomial):
+            # g == (e1 + e2)*eta*t + sqrt(-1)*(e1 - e2)*eta + Dw/w
+            sum_e = (p.nth(1) / eta).as_fraction()
+            return sum_e is not None and sum_e.denominator == 1
+        # g == 2*m*eta*t + Dw/w
+        m = (p.nth(1) / (eta * 2)).as_fraction()
+        if m is None or m.denominator != 1:
+            return False
+        return _log_derivative_below(p.nth(0), DE, z)
     return True
+
+
+def _log_derivative_below(g: RationalFunction, DE: DifferentialExtension, z: Symbol) -> bool:
+    """:func:`recognize_log_derivative` of ``g`` in the field ``k`` below
+    the current level."""
+    if not g:
+        return True
+    with DecrementLevel(DE):
+        ga, gd = frac_in(g, DE.t, cancel=True)
+        return recognize_log_derivative(ga, gd, DE, z)
 
 
 def residue_reduce(a: TowerPoly, d: TowerPoly, DE: DifferentialExtension,
@@ -2353,8 +2767,17 @@ def residue_reduce_derivation(H: list[tuple[TowerPoly, TowerPoly]], DE: Differen
 
     In general, this is a rational function in t, so this returns an
     as_expr() result.
+
+    The derivative of ``RootSum(s, lambda a: a*log(S(a, t)))`` is the sum
+    of ``a*DS(a, t)/S(a, t)`` over the roots of ``s`` only when these
+    roots are constants, as those of residue_reduce() are (its ``s_i`` are
+    the factors of the Rothstein-Trager resultant with constant
+    coefficients): a pair ``(s, S)`` where ``s`` has a coefficient which is
+    not a constant raises ``ValueError``.  For constant roots the summand
+    has no pole at a root (see ``_trace``), so the sums are always defined.
     """
     from sympy_extras.polys.rootoftools import root_sum
+    _check_constant_roots(H, DE)
     i = _lambda_variable()
     terms: list[Expr] = []
     for sa, h in H:
@@ -2368,17 +2791,38 @@ def _residue_derivation_element(H: list[tuple[TowerPoly, TowerPoly]], DE: Differ
     """:func:`residue_reduce_derivation` as an element of ``k(t)`` (the
     sums over the roots of the ``s_i`` are rational in the coefficients:
     the trace in ``k(z)/(s_i)``)."""
+    _check_constant_roots(H, DE)
     total = RationalFunction.from_int(0)
     for sa, h in H:
         total = total + _trace(sa, derivation(h, DE), h, z, DE.t)
     return total
 
 
+def _check_constant_roots(H: list[tuple[TowerPoly, TowerPoly]], DE: DifferentialExtension) -> None:
+    """``ValueError`` unless the polynomials ``s_i`` of a result ``H`` of
+    :func:`residue_reduce` have constant coefficients (once monic), that is
+    constant roots: only then is ``D(a*log(S(a, t)))`` equal to
+    ``a*DS(a, t)/S(a, t)`` at a root ``a``."""
+    for sa, _ in H:
+        s = sa.monic()
+        if not derivation(s, DE).is_zero:
+            raise ValueError("the roots of %s are not constants: %s is not a term of residue_reduce()" % (s, sa))
+
+
 def _trace(sa: TowerPoly, num: TowerPoly, den: TowerPoly, z: Symbol, t: Expr) -> RationalFunction:
     """``sum_{s(a) = 0} a*num(a, t)/den(a, t)``, an element of ``k(t)``: the
     trace of ``z*num/den`` in ``k(t)[z]/(s)``, through the inverse of
-    ``den`` modulo ``s`` (``den`` is invertible modulo ``s`` since ``s``
-    and the resultant are coprime with it)."""
+    the denominator of ``z*num/den`` (in lowest terms) modulo ``s``.
+
+    For a term ``(s, S)`` of :func:`residue_reduce` (``num == DS``, ``den
+    == S``) the summand has no pole at a root ``a`` of ``s``: ``s`` has
+    constant coefficients (checked by :func:`_check_constant_roots`), so
+    a factor ``g(z)`` of ``s`` dividing the coefficients of ``S`` is a
+    constant, ``D(g*S1)/(g*S1) == DS1/S1`` and the lowest terms cancel it,
+    a factor of the content of ``S`` with nonconstant coefficients has no
+    constant root, and what remains of ``S`` is not 0 at ``z == a`` (its
+    content has no factor ``z - a``).  A pole means that ``(s, S)`` is not
+    such a term: ``ValueError``."""
     s = sa.monic()
     n = s.degree()
     if n <= 0:
@@ -2388,7 +2832,8 @@ def _trace(sa: TowerPoly, num: TowerPoly, den: TowerPoly, z: Symbol, t: Expr) ->
     try:
         value = _mod(num.as_element() * zf / den.as_element(), s_t, z)
     except ValueError:
-        raise NotImplementedError('a sum over the roots of %s with a pole' % (s,))
+        raise ValueError('the sum over the roots of %s of %s has a pole at a root: (%s, %s) is not a term of '
+                         'residue_reduce()' % (s, (num.as_element() * zf / den.as_element()).as_expr(), sa, den))
     # the trace of z**k by Newton's identities
     c = [s_t.nth(n - k) for k in range(n + 1)]  # c[0] = 1, s = sum c[k] z**(n - k)
     p: list[RationalFunction] = [RationalFunction.from_int(n)]
@@ -2720,15 +3165,37 @@ def integrate_hypertangent_polynomial(p: TowerPoly, DE: DifferentialExtension
     Explanation
     ===========
 
-    Given a differential field k such that sqrt(-1) is not in k, a
-    hypertangent monomial t over k, and p in k[t], return q in k[t] and
-    c in k such that p - Dq - c*D(t**2 + 1)/(t**2 + 1) is in k and p -
-    Dq does not have an elementary integral over k(t) if Dc != 0.
+    Given a differential field k, a hypertangent monomial t over k, and p
+    in k[t], return q in k[t] and c in k such that p - Dq - c*D(t**2 +
+    1)/(t**2 + 1) is in k and p - Dq does not have an elementary integral
+    over k(t) if Dc != 0.
 
     This is ``IntegrateHypertangentPolynomial`` from Section 5.10 of
-    Bronstein's book.
+    Bronstein's book, where k does not contain sqrt(-1).  Both claims
+    hold when it does (``(x + I)*tan(x)``, whose ``c == (x + I)/2``
+    is not a constant): with ``Dt == eta*(t**2 + 1)``, polynomial
+    reduction leaves ``r == r1*t + r0`` and ``c == r1/(2*eta)``, so the
+    first claim is an identity.  For the second, by Liouville's theorem an
+    elementary integral of ``r`` over k(t) gives ``r == Dv + sum c_j
+    Du_j/u_j`` over ``K(t)``, ``K`` an algebraic extension of k by
+    constants.  The poles of ``v`` and of the ``u_j`` at normal primes
+    cancel (``r`` has none), a pole of ``v`` at a special prime would
+    stay a pole of ``Dv`` (the derivative keeps its order there) and
+    ``deg(Dv) == deg(v) + 1`` for ``v`` of positive degree, so ``v`` is in
+    ``K`` and the ``u_j`` are, up to factors in ``K``, powers of the
+    special primes: ``t**2 + 1`` if sqrt(-1) is not in ``K``, ``t +
+    sqrt(-1)`` and ``t - sqrt(-1)`` (with ``D(t -+ sqrt(-1))/(t -+
+    sqrt(-1)) == eta*(t +- sqrt(-1))``) if it is.  The coefficients of
+    ``t`` give ``r1 == 2*c_1*eta`` in the first case and ``r1 == (c_1 +
+    c_2)*eta`` in the second, with constants ``c_1``, ``c_2``, so ``c`` is
+    a constant.  In the second case ``r0 - (c_1 - c_2)*sqrt(-1)*eta``
+    (not ``r0``) has an elementary integral over ``K``: the integral of
+    ``p - Dq - c*D(t**2 + 1)/(t**2 + 1)`` over k, which
+    :func:`integrate_hypertangent` computes next, decides the rest when
+    ``eta`` has one too, as for ``t == tan(theta)`` with ``theta`` in k
+    (``eta == D(theta)``, every tower :class:`DifferentialExtension`
+    builds).
     """
-    # XXX: Make sure that sqrt(-1) is not in k.
     q, r = polynomial_reduce(p, DE)
     a = DE.d.exquo(TowerPoly.from_list([1, 0, 1], DE.t))
     c = TowerPoly.ground(r.nth(1) / (a.as_element() * 2), DE.t)
@@ -2756,7 +3223,12 @@ def integrate_hypertangent_reduced(pa: TowerPoly, pd: TowerPoly, DE: Differentia
     the candidate (c*t + d)/(t**2 + 1)**m.
 
     This is ``IntegrateHypertangentReduced`` from Section 5.10 of
-    Bronstein's book.
+    Bronstein's book.  When sqrt(-1) is in k (an integrand with ``I`` and
+    ``rewrite_complex=False``), ``t**2 + 1`` splits and ``pd`` may be any
+    product of powers of ``t - I`` and ``t + I``: the principal parts at
+    the two primes are removed one at a time by Risch differential
+    equations over k (``_hypertangent_reduced_split``; this raised
+    ``ValueError``).
     """
     from .cde import coupled_DE_system
     from .rde import order_at
@@ -2765,6 +3237,9 @@ def integrate_hypertangent_reduced(pa: TowerPoly, pd: TowerPoly, DE: Differentia
     qa, qd = TowerPoly.zero(DE.t), TowerPoly.one(DE.t)
     pa, pd = _in_t(pa, DE), _in_t(pd, DE)
     pa, pd = pa.cancel(pd, include=True)
+    if _sqrt_minus_one_in_field(DE, pa, pd):
+        # t**2 + 1 splits: the primes t - I and t + I one at a time
+        return _hypertangent_reduced_split(pa, pd, DE)
     tf = RationalFunction.generator(DE.t)
     while True:
         m = order_at(pd, h2, DE.t)
@@ -3046,12 +3521,31 @@ def risch_integrate(f: Expr, x: Symbol, extension: Optional[DifferentialExtensio
     Only transcendental functions are supported: exponentials, logarithms,
     tangents and arc-tangents (sin, cos, sec, csc and cot are rewritten
     through the tangent of the half angle, which the answer is rewritten
-    back from, and acot through atan; hyperbolic functions, asin and acos
-    need ``rewrite_complex=True``).
+    back from, and acot through atan). Without ``rewrite_complex=True``:
+
+    - sinh, cosh, tanh, coth, sech and csch are rewritten through
+      exponentials of their arguments (exact identities); the answer is
+      written back through cosh, sinh, tanh and coth where that is shorter
+      (ties go to the hyperbolic form), up to an additive constant;
+    - atanh(u) and acoth(u), u rational in the tower, become a logarithmic
+      generator standing for 2*atanh(u) (resp. 2*acoth(u)), with derivative
+      Da/a for a = (1 + u)/(1 - u) (resp. (u + 1)/(u - 1)); a logarithm of
+      the user is never identified with it (they differ by 2*pi*I on a
+      cut), but gets a branch constant;
+    - asin, acos, asinh, acosh, asec, acsc, asech and acsch of one Moebius
+      function v of x (up to sign) are integrated in the rational parameter
+      p of their conic (:func:`~.arcs.integrate_by_conic`); square roots of
+      the integrand must be the one of the conic. Other arguments, several
+      conics and other square roots raise NotImplementedError (algebraic
+      Risch).
 
     If this function returns a :class:`NonElementaryIntegral` in the
     result, it means that it has proven that integral to be nonelementary.
     Any errors will result in raising NotImplementedError.
+
+    Roots of functions of x (``sqrt(exp(x) + 1)``, ``sqrt(log(x))``) are
+    removed by the changes of variable of :mod:`.algebraic`, which keep the
+    tower transcendental, and algebraic functions go to Trager's algorithm.
 
     handle_first may be either 'exp' or 'log'.  This changes the order in
     which the extension is built, and may result in a different (but
@@ -3091,6 +3585,20 @@ def risch_integrate(f: Expr, x: Symbol, extension: Optional[DifferentialExtensio
     Integral(x**x, x)
     >>> risch_integrate(-1/(x*log(x)*log(log(x))**2), x)
     1/log(log(x))
+
+    Hyperbolic and inverse functions:
+
+    >>> from sympy_extras.functions import asin, atanh, sinh, tanh
+    >>> risch_integrate(x*sinh(x), x)
+    x*cosh(x) - sinh(x)
+    >>> risch_integrate(tanh(x), x)
+    log(cosh(x))
+    >>> risch_integrate(atanh(x)/(1 - x**2), x)
+    atanh(x)**2/2
+    >>> risch_integrate(asin(x), x)
+    x*asin(x) + sqrt(1 - x**2)
+    >>> risch_integrate(sinh(x)/x, x)
+    Integral(sinh(x)/x, x)
 
     This implements the integration procedure outlined in Section 5.2 of
     Bronstein's book (there is no single corresponding pseudocode
@@ -3148,13 +3656,24 @@ def risch_integrate_separate(f: Expr, x: Symbol, extension: Optional[Differentia
             rest = NonElementaryIntegral(f, x) if exact == _ZERO else \
                 NonElementaryIntegral(_floated(rest.function), x)
         return (_floated(exact), rest)
+    from .arcs import has_arcs, integrate_by_conic
+    if extension is None and has_arcs(f, x):
+        # asin, acos, asinh, acosh (asec, ...) have algebraic derivatives:
+        # integrated in the parameter of their conic
+        return integrate_by_conic(f, x, handle_first, rewrite_complex, conds)
     try:
         DE = extension or DifferentialExtension(f, x, handle_first=handle_first,
                 dummy=True, rewrite_complex=rewrite_complex)
     except NotImplementedError:
         joined = _joined_exponentials(f, x)
         if joined == f:
-            raise
+            # roots of functions of x: a change of variable which makes the
+            # tower transcendental, or Trager's algorithm (algebraic.py)
+            from .algebraic import integrate_algebraic
+            found = integrate_algebraic(f, x, handle_first, rewrite_complex, conds)
+            if found is None:
+                raise
+            return found
         return risch_integrate_separate(joined, x, extension, handle_first, rewrite_complex, conds)
     fa, fd = DE.fa, DE.fd
 
@@ -3191,16 +3710,16 @@ def risch_integrate_separate(f: Expr, x: Symbol, extension: Optional[Differentia
             DE.decrement_level()
             fa, fd = frac_in(i, DE.t)
         else:
-            result = DE.restore_sincos(_subs(result, DE.backsubs),
-                drop_constants=True)
+            result = DE.restore_hyperbolic(DE.restore_sincos(_subs(result, DE.backsubs),
+                drop_constants=True), drop_constants=True)
             if isinstance(i, NonElementaryIntegral):
                 if result == _ZERO:
                     # Nothing was integrated, so i is f itself: show it
                     # as the user wrote it
                     i = NonElementaryIntegral(f, x)
                 else:
-                    i = NonElementaryIntegral(DE.restore_sincos(
-                        _subs(i.function, DE.backsubs)), i.variable)
+                    i = NonElementaryIntegral(DE.restore_hyperbolic(DE.restore_sincos(
+                        _subs(i.function, DE.backsubs))), i.variable)
                 return (result, i)
             return (result, _ZERO)
     # Not reached: the cases end with the 'base' case, which returns

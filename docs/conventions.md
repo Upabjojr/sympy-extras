@@ -29,14 +29,16 @@ function (see AGENTS.md).
 | [Decimals in a definite integral](#decimals-in-a-definite-integral) | integrated as the rationals written, a decimal value | `nsimplify` the result of a symbolic integral |
 | [The quadrature of a delta function](#the-quadrature-of-a-delta-function) | no value | `doit` |
 | [Powers of exponentials in antiderivatives](#powers-of-exponentials-in-antiderivatives) | checked for a complex variable (and the Meijer G antiderivatives for negative parameters) | a real variable, positive parameters |
-
 | [Powers of exponentials in antiderivatives](#powers-of-exponentials-in-antiderivatives) | checked for a complex variable | a real variable |
 | [Integrals over a set](#integrals-over-a-set) | Lebesgue measure: points weigh nothing, overlaps count once | `definite_integral` per interval |
 | [A pole of a linear denominator in the range](#a-pole-of-a-linear-denominator-in-the-range) | no value, unless the numerator vanishes there | none |
-
 | [The series of an indefinite integral](#the-series-of-an-indefinite-integral) | the terms integrated, no constant at the point | the series of `doit()` |
 | [Antiderivatives off the real line](#antiderivatives-off-the-real-line) | right for complex `x`, or refused | a real variable |
+| [Hyperbolic answers of `risch_integrate`](#hyperbolic-and-inverse-functions-in-the-risch-algorithm) | written through `cosh`, `sinh`, `tanh` when shorter, up to a constant | `rewrite_complex=True` |
+| [Inverse functions with a square root in `risch_integrate`](#hyperbolic-and-inverse-functions-in-the-risch-algorithm) | the parameter of the conic, a case where the argument is constant | none |
 | [The derivative with respect to `f(x)`](#the-derivative-with-respect-to-a-function) | `f(x)` is independent | none |
+| [Special polynomials of other monomials, in the Risch algorithm](#special-polynomials-of-other-monomials) | computed for linear and some Riccati monomials, else `NotImplementedError` | none |
+| [Which solution of a Risch differential equation](#which-solution-of-a-risch-differential-equation) | any one; `sqrt(-1)` in the field only when `I` is in the data | the parametric form for all of them |
 | [Sums of extended real numbers](#sums-of-extended-real-numbers) | `ask` leaves them open | none |
 | [Infinite and generic symbols](#infinite-and-generic-symbols) | a plain symbol is finite, `x - x` of an infinite one `nan` | declare the symbol |
 | [The logarithm of a product with `zoo`](#the-logarithm-of-a-product-with-zoo) | not finite, `0*log(zoo*b)` is `nan` | none |
@@ -56,11 +58,14 @@ function (see AGENTS.md).
 | [A `Poly` over a number field](#a-poly-over-a-number-field) | equal to the same polynomial over `QQ`; another number joins the fields; a parameter gives `EX` | compare `domain` too; build the `Poly` with the `extension` wanted |
 | [`expand` and `Piecewise`](#expand-and-piecewise) | branches left alone | none |
 | [The derivative of a `RootSum` with moving roots](#the-derivative-of-a-rootsum-with-moving-roots) | through the simple roots; unevaluated for repeated ones | none |
+| [Derivatives in a tower of the Risch algorithm](#derivatives-in-a-tower-of-the-risch-algorithm) | `recognize_derivative`: up to a polynomial in `t` | none |
+| [Laurent series in a tower](#laurent-series-in-a-tower) | in powers of `t - alpha`, at all the zeros | none |
 | [Undefined functions in definite integrals](#undefined-functions-in-definite-integrals) | smooth: `f(b) - f(a)` for `f'` | none |
 | [Square roots of `A + A*sin(u)`](#square-roots-of-one-plus-a-sine) | continuous on the real line, with `floor(re(u)/pi)` | none |
 | [Conditions `Eq(x, c)` in a definite integral](#conditions-of-measure-zero-in-a-definite-integral) | weigh nothing | none |
 | [The limit of partial sums](#the-limit-of-partial-sums) | the series, unevaluated where it diverges | none |
 | [A symbolic power in a series](#a-symbolic-power-in-a-series) | `1/(x**D - 1)` kept as a coefficient | none |
+| [Parameters in the Risch algorithm](#parameters-in-the-risch-algorithm) | generic: transcendental over the rationals | substitute the value first |
 
 ## Undefined points
 
@@ -532,6 +537,73 @@ False
 
 ```
 
+### Hyperbolic and inverse functions in the Risch algorithm
+
+`risch_integrate` rewrites `sinh`, `cosh`, `tanh`, `coth`, `sech` and
+`csch` through exponentials of their arguments (identities at every
+complex point) and writes the answer back through `cosh`, `sinh`, `tanh`
+and `coth` when that has fewer operations, ties going to the hyperbolic
+form; an exponential of the user's integrand usually keeps the exponential
+form. Constants are dropped and logarithms of exponential polynomials are
+centred (`log(exp(2*x) + 1) - x` becomes `log(cosh(x))`): a locally
+constant change, as an antiderivative may. `atanh(u)` and `acoth(u)` are a
+logarithmic generator for `2*atanh(u)`, never identified with a logarithm
+of the user's integrand (they differ by `2*pi*I` on a cut). `asin`, `acos`,
+`asinh`, `acosh`, `asec`, `acsc`, `asech`, `acsch` of one Moebius function
+of `x` are integrated in the rational parameter of their conic (the
+module `sympy_extras.integrals.risch.arcs`); the answer is written
+through `asin` unless the integrand has only `acos`, and other arguments,
+two conics or another square root are refused with `NotImplementedError`.
+The values of the parameters where the argument is constant are a case.
+
+```python
+>>> from sympy_extras.functions import asin, exp, cosh, sinh, tanh
+>>> from sympy_extras.integrals.risch.risch import risch_integrate
+>>> risch_integrate(x*sinh(x), x), risch_integrate(tanh(x), x)
+(x*cosh(x) - sinh(x), log(cosh(x)))
+>>> risch_integrate(exp(x)*cosh(x), x)
+x/2 + exp(2*x)/4
+>>> risch_integrate(asin(a*x), x)
+Piecewise((x*asin(a*x) + sqrt(-a**2*x**2 + 1)/a, Ne(a, 0)), (x*asin(a*x), True))
+
+### Radicals in the Risch algorithm
+
+`risch_integrate` removes a root of a function of `x` by a change of
+variable (`integrals/risch/algebraic.py`). The choices, each of which has a
+defensible alternative:
+
+- **Which method.** A Möbius radicand (`sqrt(x + 1)`, `sqrt(exp(x) + 1)`,
+  `log(x)**(1/3)`) is always removed by the substitution `u =` the root,
+  whose answer is a polynomial in the powers of the root; a radicand without
+  one (`sqrt(x**2 + 1)`, `sqrt(x**3 + 1)`) goes first to Trager's algorithm
+  when the integrand is algebraic in its generator, whose answers are
+  written with the root itself, and only then to Euler's substitution,
+  whose answers are written with Euler's parameter
+  (`log(sqrt(x**2 + 1) + x)`). Trager's algorithm first everywhere gave the
+  shortest forms but took a minute on the nested `sqrt(1 + sqrt(x))`.
+- **Complex forms.** Trager's answer for `sqrt(1 - x**2)` is the
+  logarithm `I*log(-I*x + sqrt(1 - x**2))/2` rather than `asin(x)/2`; both
+  are antiderivatives on the whole cut plane.
+- **Parameters.** A radicand with parameters (`sqrt(a*x + b)`) is treated
+  for generic values, as the transcendental towers are: the answer
+  divides by `a`, and a `NonElementaryIntegral` is a proof for the generic
+  value only (`sqrt(a*x + 1)*exp(x)` is elementary at `a = 0`).
+  `indefinite_integral` adds the cases of the isolated values.
+- **Branches.** The answer is written with the principal roots of the
+  integrand, and for `exp(c*x)` and `tan(c*x + d)` with `x` itself where
+  the integrand has `x` (never `log(exp(x))`), so that it holds at complex
+  points too.
+
+```python
+>>> from sympy_extras.functions import sqrt
+>>> from sympy_extras.integrals.risch.risch import risch_integrate
+>>> risch_integrate(exp(x)*sqrt(exp(x) + 1), x)
+2*(exp(x) + 1)**(3/2)/3
+>>> risch_integrate(x/sqrt(x**4 + 1), x)
+log(x**2 + sqrt(x**4 + 1))/2
+
+```
+
 ### Powers of sines and cosines with symbolic exponents
 
 `sin(u)**n*cos(u)**m` with integers `n`, `m` of which one at least is a
@@ -610,6 +682,54 @@ A `DiracDelta` keeps them (sympy/sympy#5741).
 
 ```
 
+### Derivatives in a tower of the Risch algorithm
+
+`recognize_derivative(a, d, DE)` decides whether `f = a/d` in `k(t)` is a
+derivative up to a polynomial: whether some `g` in `k(t)` has `f - Dg` in
+`k[t]`. Over the rational functions (`t = x`) every polynomial is a
+derivative and this is Bronstein's criterion of Section 2.9 (all the
+residues vanish); in a tower the polynomial part is not examined, since
+deciding it is the integration of a polynomial (`tan(x)` gives `True`
+although its integral is a logarithm). The poles are decided completely:
+those at normal primes by Hermite reduction, of any order and with constant
+zeros or not, those at the special primes of `exp` and `tan` by the Risch
+differential equations (or the coupled systems) of their principal parts,
+whose solutions are unique; the special primes of other monomials raise
+`NotImplementedError`.
+
+```python
+>>> from sympy_extras.integrals.risch.risch import DifferentialExtension, recognize_derivative
+>>> from sympy_extras.integrals.risch.tower import TowerPoly
+>>> t = symbols('t')
+>>> P = lambda e: TowerPoly.from_expr(e, t)
+>>> tangent = DifferentialExtension.manual([TowerPoly.from_expr(1, x), P(t**2 + 1)])
+>>> recognize_derivative(P(t), P(1), tangent), recognize_derivative(P(1), P((t**2 + 1)**2), tangent)
+(True, True)
+>>> exponential = DifferentialExtension.manual([TowerPoly.from_expr(1, x), P(t)])
+>>> recognize_derivative(P(1), P(x*t), exponential)
+False
+
+```
+
+### Laurent series in a tower
+
+`laurent_series(a, d, F, n, DE)` gives the principal parts of `a/d` at the
+zeros of `F` as expansions in powers of `t - alpha`, an algebraic notion in
+which the elements of `k` are constants: the derivative of Bronstein's
+`LaurentSeries` (Section 2.7) is `d/dt`, whatever the derivation of the
+tower, and a special `F` is treated as any other. The sum of the principal
+parts covers all the zeros of `F`, irrational and complex ones included.
+
+```python
+>>> from sympy_extras.integrals.risch.risch import laurent_series
+>>> logarithm = DifferentialExtension.manual([TowerPoly.from_expr(1, x), P(1/x)])
+>>> laurent_series(P(t), P((t - 2)**2), P(t - 2), 2, logarithm)
+(TowerPoly(t, t), TowerPoly(t**2 - 4*t + 4, t), [TowerPoly(t, t), TowerPoly(1, t)])
+>>> laurent_series(P(1), P((t**2 - 2)*(t - 1)), P(t**2 - 2), 1, logarithm)[:2]
+(TowerPoly(t + 1, t), TowerPoly(t**2 - 2, t))
+
+```
+
 ### The derivative with respect to a function
 
 `diff(e, f(x))` takes `f(x)` as an independent variable, as in the calculus
@@ -624,6 +744,113 @@ and is refused.
 2*a*f(x)
 
 ```
+
+### Special polynomials of other monomials
+
+The Risch differential equation over a monomial `t` needs every special
+polynomial of `t` (a `p` dividing `Dp`): a solution may have any of them in
+its denominator even when the equation has none. They are computed for the
+linear monomials `Dt = eta*t + beta` (none, or the one `t - a0` with
+`D(a0) = eta*a0 + beta`, found by a Risch differential equation over `k`)
+and for the Riccati monomials (`deg(Dt) = 2`) which have one of degree one,
+a rational root of `Dt` or, over `C(x)`, a rational solution of the Riccati
+equation found by Kovacic's algorithm: one of them determines all the
+others. For the other nonlinear monomials, and when a special polynomial is
+of the second kind, the special part of the denominator raises
+`NotImplementedError`. It is never assumed that there is none, as
+Bronstein's `IntegrateNonLinearNoSpecial` does: its proofs of
+nonelementarity hold only when that is true.
+
+When the parametric logarithmic derivative problem answers `Q*f = m*w +
+Dv/v` with `Q != 1`, the only integer `n` with `f - n*w` a logarithmic
+derivative is `m/Q`. The bound uses `m/Q` even when it is not proved, which
+makes the bound looser but still sound. A cancellation degree that depends
+on a parameter is not an integer, so it is ignored. This is the generic value
+of the parameter, as everywhere in the Risch algorithm. For a linear monomial
+that is not Liouvillian, the degree bound of the limited integration problem
+is that of the primitive case, `deg(hn) + deg(hs) + max(0, 1 - mu)`. This is
+one more than needed when `t - a0` is hyperexponential, but it needs no
+differential equation to be solved.
+
+```python
+>>> from sympy_extras.core import symbols
+>>> from sympy_extras.integrals.risch.risch import DifferentialExtension
+>>> from sympy_extras.integrals.risch.tower import TowerPoly
+>>> from sympy_extras.integrals.risch.specials import degree_one_special_primes
+>>> v, w = symbols('v w')
+>>> tower = lambda d: DifferentialExtension.manual([TowerPoly.from_expr(1, v), TowerPoly.from_expr(d, w)])
+>>> degree_one_special_primes(tower(w + 1)), degree_one_special_primes(tower(w + 1/v))
+([SpecialPrime(TowerPoly(w + 1, w))], [])
+>>> degree_one_special_primes(tower(1 - w**2))
+[SpecialPrime(TowerPoly(w + 1, w)), SpecialPrime(TowerPoly(w - 1, w))]
+>>> degree_one_special_primes(tower(w**2 + v))
+Traceback (most recent call last):
+...
+NotImplementedError: The special polynomials of the Riccati monomial w with Dt == v + w**2 are not known: no special polynomial of degree one was found.
+
+```
+
+### Which solution of a Risch differential equation
+
+A Risch differential equation `Dy + f*y == g` has either no solution in the
+field or a whole line of them: two solutions differ by a solution of
+`Dy + f*y == 0` (in an antiderivative `y*theta`, by a constant of
+integration). `rischDE`, `solve_poly_rde` and the cancellation algorithms
+return one of them, not a canonical one. The cancellation cases solved
+through their parametric form (the hypertangent case with `sqrt(-1)` in the
+field, the linear monomials other than `exp` and `log`, the nonlinear
+monomials whose derivative has a constant root) take the first vector of
+the nullspace with a nonzero coefficient of `g`. `param_rischDE` gives all of
+them.
+
+`sqrt(-1)` is in the field exactly when `I` appears in the equation or in
+the derivations of the tower; then the constants are complex, and the
+constants `ci` of the parametric problems range over the complex numbers.
+Otherwise the constants are real, as Bronstein's hypertangent algorithms
+require.
+
+```python
+>>> from sympy_extras.core import I
+>>> from sympy_extras.integrals.risch.risch import DifferentialExtension, derivation
+>>> from sympy_extras.integrals.risch.rde import cancel_tan
+>>> from sympy_extras.integrals.risch.tower import TowerPoly
+>>> tan_t = Symbol('t')
+>>> tan_tower = DifferentialExtension.manual([TowerPoly.from_expr(1, x), TowerPoly.from_expr(tan_t**2 + 1, tan_t)])
+>>> rde_b, rde_q = TowerPoly.from_expr(I - tan_t, tan_t), TowerPoly.from_expr(I*tan_t + x, tan_t)
+>>> cancel_tan(TowerPoly.from_expr(I, tan_t), derivation(rde_q, tan_tower) + rde_b*rde_q, 1, tan_tower)
+TowerPoly(I*t/2 + x + 1/2, t)
+
+```
+
+Here `t = tan(x)`, and `I*t + x` solves the same equation: the difference is
+`(I*t + 1)/2`, a solution of `Dy + (I - t)*y == 0`.
+
+### Parameters in the Risch algorithm
+
+`risch_integrate` decides for a generic value of the parameters: a
+parameter `y` is transcendental over the rationals, so it is no integer and
+no rational number. `x**y*exp(x)`, written `exp(x)*exp(y*log(x))`, has no
+elementary integral although `x**n*exp(x)` has one for every integer
+`n >= 0`: these values are infinitely many, not isolated ones which a case
+could list. Substitute the value first to integrate at one of them.
+
+```python
+>>> from sympy_extras.functions import exp, log
+>>> from sympy_extras.integrals.risch.risch import risch_integrate
+>>> risch_integrate(exp(x)*exp(y*log(x)), x)
+Integral(exp(x)*exp(y*log(x)), x)
+>>> risch_integrate(exp(x)*exp(2*log(x)), x)
+(x**2 - 2*x + 2)*exp(x)
+>>> risch_integrate(exp(x)*exp(y*log(x))*(x + y + 1), x)
+x*exp(x)*exp(y*log(x))
+
+```
+
+The numerical constants are exact: `I` and the square roots of integers are
+written in a basis over the rationals, and so is one transcendental constant
+such as `pi` or `log(2)`. A question which needs two of them to be linearly
+independent over the rationals (`log(2)` and `log(3)`, Schanuel's
+conjecture) raises `NotImplementedError`.
 
 ## Logic and assumptions
 
