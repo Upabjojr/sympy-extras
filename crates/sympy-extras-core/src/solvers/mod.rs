@@ -27,8 +27,11 @@ pub mod ode_cases;
 pub mod parametric;
 pub mod pde;
 pub mod qrecurr;
+pub mod holonomic_sequences;
 pub mod recurr;
+pub mod recurrence_systems;
 pub mod rootclassification;
+pub mod rsolve;
 pub mod second_order;
 pub mod simplex;
 #[allow(clippy::module_inception)]

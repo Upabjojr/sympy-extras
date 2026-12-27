@@ -8352,7 +8352,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
         }
         "recurr" => {
             // (name, coefficients | equation | r, n | y, solution | init | NONE, rhs, start, count):
-            // rsolve_polynomial, rsolve_hypergeometric, rsolve_dalembertian -> Tuple;
+            // rsolve_polynomial, rsolve_hypergeometric, rsolve_dalembertian, rsolve_liouvillian -> Tuple;
             // gosper_form -> Tuple(z, a, b, c) as expressions; rsolve_linear -> an
             // expression or NONE; is_recurrence_solution -> True | False
             use sympy_extras_core::solvers::recurr as rr;
@@ -8363,6 +8363,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 "rsolve_polynomial" => tuple(rr::rsolve_polynomial(a[1].args(), &a[2]).map_err(e)?),
                 "rsolve_hypergeometric" => tuple(rr::rsolve_hypergeometric(a[1].args(), &a[2]).map_err(e)?),
                 "rsolve_dalembertian" => tuple(rr::rsolve_dalembertian(a[1].args(), &a[2]).map_err(e)?),
+                "rsolve_liouvillian" => tuple(rr::rsolve_liouvillian(a[1].args(), &a[2]).map_err(e)?),
                 "gosper_form" => {
                     let (z, pa, pb, pc) = rr::gosper_form(&a[1], &a[2]).map_err(e)?;
                     tuple(vec![
@@ -8399,6 +8400,51 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 }
             }
         }
+        "qrecurr" => {
+            // (name, Tuple(coefficients), n, rhs | NONE): rsolve_q_rational -> Tuple(particular | NONE,
+            // Tuple(basis)) | NONE; rsolve_q_hypergeometric, rsolve_q_dalembertian -> Tuple
+            use sympy_extras_core::solvers::qrecurr as qr;
+            let none = || sympy_extras_core::core::Symbol::new("NONE", &[]).0;
+            let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
+            match a[0].to_string().as_str() {
+                "rsolve_q_rational" => {
+                    let rhs: Basic = if a[3] == none() { Basic::int(0) } else { a[3].clone() };
+                    match qr::rsolve_q_rational(a[1].args(), &a[2], &rhs).map_err(e)? {
+                        Some((particular, basis)) => tuple(vec![particular.unwrap_or_else(none), tuple(basis)]),
+                        None => none(),
+                    }
+                }
+                "rsolve_q_hypergeometric" => tuple(qr::rsolve_q_hypergeometric(a[1].args(), &a[2]).map_err(e)?),
+                _ => tuple(qr::rsolve_q_dalembertian(a[1].args(), &a[2]).map_err(e)?),
+            }
+        }
+        "rsolve" => {
+            // (rsolve | rsolve_multiplicative | rsolve_riccati | rsolve_bivariate, equation, y,
+            // Tuple(Tuple(key, value)...)) -> expr | NONE; (rsolve_system, Tuple(equations),
+            // Tuple(functions), Tuple(Tuple(key, value)...)) -> Tuple | NONE
+            use sympy_extras_core::solvers::{recurrence_systems as rs, rsolve as rv};
+            let none = || sympy_extras_core::core::Symbol::new("NONE", &[]).0;
+            let init: Vec<(Basic, Basic)> = a[3]
+                .args()
+                .iter()
+                .map(|p| (p.args()[0].clone(), p.args()[1].clone()))
+                .collect();
+            match a[0].to_string().as_str() {
+                "rsolve_system" => match rv::rsolve_system(a[1].args(), a[2].args(), &init).map_err(e)? {
+                    Some(solution) => Basic::new(Head::Tuple, solution),
+                    None => none(),
+                },
+                "rsolve_multiplicative" => rv::rsolve_multiplicative(&a[1], &a[2], &init)
+                    .map_err(e)?
+                    .unwrap_or_else(none),
+                "rsolve_riccati" => rv::rsolve_riccati(&a[1], &a[2], &init).map_err(e)?.unwrap_or_else(none),
+                "rsolve_bivariate" => rs::rsolve_bivariate(&a[1], &a[2], &init)
+                    .map_err(e)?
+                    .unwrap_or_else(none),
+                _ => rv::rsolve(&a[1], &a[2], &init).map_err(e)?.unwrap_or_else(none),
+            }
+        }
+        "holonomic" => holonomic_call(&a).map_err(e)?,
         "zeilberger" => {
             // (zeilberger, term, n, k, NONE, max_order, min_order) -> Tuple(Tuple(a_j), R) | NONE;
             // (wz_certificate, term, closed, n, k, _, _) -> R | NONE;
@@ -10528,4 +10574,132 @@ fn fourier_from(spec: &Basic) -> sympy_extras_core::error::PolyResult<sympy_extr
         }
         _ => unary(&inner),
     }
+}
+
+/// The holonomic sequences for `logic_call("holonomic", ...)`: a sequence is
+/// `Tuple(Tuple(p_0, ..., p_r), Tuple(initial), start)`, a power series
+/// `Tuple(Tuple(Q_0, ..., Q_d), Tuple(initial), Tuple(g))`, a polynomial the
+/// `Tuple` of its coefficients, an option left out the symbol `NONE`.
+///
+/// `(new | neg | partial_sums | zero_from, s)`, `(terms | shifted | minimized,
+/// s, k)`, `(scaled | add_number, s, c)`, `(add | mul | sub | cauchy_product |
+/// equals, s, t)`, `(apply_operator, s, polynomials)`, `(recurrence, s, a(n))`,
+/// `(differential_equation, s, f(x), homogeneous 0 | 1)`, `(formal_solutions |
+/// asymptotic_estimate, s)`, `(function, Q, initial, g)`, `(function_expr, h,
+/// f(x))`, `(function_sequence | homogeneous, h)`, `(guess, terms, order, degree,
+/// check)`, `(find, terms, order, check)`, `(holonomic_sequence, equation, y(n),
+/// initial)`, `(holonomic_function, equation, f(x), initial)`, `(to_ode, equation,
+/// y(n), f(x), initial)`, `(to_recurrence, equation, f(x), y(n))`.
+fn holonomic_call(a: &[Basic]) -> sympy_extras_core::error::PolyResult<Basic> {
+    use sympy_extras_core::error::PolyResult;
+    use sympy_extras_core::numbers::Rat;
+    use sympy_extras_core::solvers::holonomic_sequences as hs;
+    let none = || sympy_extras_core::core::Symbol::new("NONE", &[]).0;
+    let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
+    let rationals = |t: &Basic| -> PolyResult<Vec<Rat>> { t.args().iter().map(hs::fraction).collect() };
+    let operator = |t: &Basic| -> PolyResult<Vec<Vec<Rat>>> { t.args().iter().map(rationals).collect() };
+    let small = |t: &Basic| -> i64 { t.to_string().parse().unwrap_or(0) };
+    let size = |t: &Basic| -> Option<usize> { t.to_string().parse().ok() };
+    let values = |v: &[Rat]| tuple(v.iter().cloned().map(Basic::from_rational).collect());
+    let polynomials = |v: &[Vec<Rat>]| tuple(v.iter().map(|p| values(p)).collect());
+    let sequence = |t: &Basic| -> PolyResult<hs::HolonomicSequence> {
+        hs::HolonomicSequence::new(&operator(&t.args()[0])?, &rationals(&t.args()[1])?, small(&t.args()[2]))
+    };
+    let series = |t: &Basic| -> PolyResult<hs::HolonomicFunction> {
+        hs::HolonomicFunction::new(
+            &operator(&t.args()[0])?,
+            &rationals(&t.args()[1])?,
+            &rationals(&t.args()[2])?,
+        )
+    };
+    let shown = |s: &hs::HolonomicSequence| {
+        tuple(vec![
+            polynomials(&s.coefficients),
+            values(&s.initial),
+            Basic::int(s.start),
+        ])
+    };
+    let shown_series = |h: &hs::HolonomicFunction| {
+        tuple(vec![
+            polynomials(&h.coefficients),
+            values(&h.initial),
+            values(&h.inhomogeneous),
+        ])
+    };
+    let applied = |t: &Basic| -> PolyResult<std::sync::Arc<sympy_extras_core::core::basic::UndefinedFunction>> {
+        match t.head() {
+            Head::Undefined(function) => Ok(function.clone()),
+            _ => Err(sympy_extras_core::error::value_error(format!(
+                "{} is not a function",
+                t
+            ))),
+        }
+    };
+    Ok(match a[0].to_string().as_str() {
+        "new" => shown(&sequence(&a[1])?),
+        "neg" => shown(&sequence(&a[1])?.neg()?),
+        "partial_sums" => shown(&sequence(&a[1])?.partial_sums()?),
+        "zero_from" => sequence(&a[1])?.zero_from()?.map_or_else(none, Basic::int),
+        "terms" => values(&sequence(&a[1])?.terms(small(&a[2]))),
+        "shifted" => shown(&sequence(&a[1])?.shifted(small(&a[2]))?),
+        "minimized" => shown(&sequence(&a[1])?.minimized(size(&a[2]).map(|k| k as i64))?),
+        "scaled" => shown(&sequence(&a[1])?.scaled(&hs::fraction(&a[2])?)?),
+        "add_number" => shown(&sequence(&a[1])?.add_number(&hs::fraction(&a[2])?)?),
+        "add" => shown(&sequence(&a[1])?.add(&sequence(&a[2])?)?),
+        "sub" => shown(&sequence(&a[1])?.sub(&sequence(&a[2])?)?),
+        "mul" => shown(&sequence(&a[1])?.mul(&sequence(&a[2])?)?),
+        "cauchy_product" => shown(&sequence(&a[1])?.cauchy_product(&sequence(&a[2])?)?),
+        "equals" => Basic::int(i64::from(sequence(&a[1])?.equals(&sequence(&a[2])?)?)),
+        "apply_operator" => shown(&sequence(&a[1])?.apply_operator(&operator(&a[2])?)?),
+        "recurrence" => sequence(&a[1])?.recurrence(&applied(&a[2])?, &a[2].args()[0])?,
+        "differential_equation" => {
+            sequence(&a[1])?.differential_equation(&applied(&a[2])?, &a[2].args()[0], small(&a[3]) != 0)?
+        }
+        "formal_solutions" => {
+            let mut found: Vec<Basic> = Vec::new();
+            for s in sequence(&a[1])?.formal_solutions()? {
+                found.push(tuple(vec![
+                    Basic::from_rational(s.factorial_power),
+                    s.base,
+                    Basic::int(s.multiplicity as i64),
+                    s.power.unwrap_or_else(none),
+                ]));
+            }
+            tuple(found)
+        }
+        "asymptotic_estimate" => match sequence(&a[1])?.asymptotic_estimate()? {
+            Some(s) => tuple(vec![
+                s.constant.unwrap_or_else(none),
+                Basic::int(i64::from(s.sign)),
+                Basic::from_rational(s.factorial_power),
+                s.base,
+                s.power,
+                sympy_extras_core::core::Symbol::new(s.method.name(), &[]).0,
+            ]),
+            None => none(),
+        },
+        "function" => shown_series(&hs::HolonomicFunction::new(
+            &operator(&a[1])?,
+            &rationals(&a[2])?,
+            &rationals(&a[3])?,
+        )?),
+        "function_expr" => series(&a[1])?.as_expr(&applied(&a[2])?, &a[2].args()[0])?,
+        "function_sequence" => shown(series(&a[1])?.sequence()),
+        "homogeneous" => shown_series(&series(&a[1])?.homogeneous()?),
+        "guess" => hs::guess_holonomic_sequence(&rationals(&a[1])?, size(&a[2]), size(&a[3]), size(&a[4]))?
+            .map_or_else(none, |s| shown(&s)),
+        "find" => {
+            hs::find_linear_recurrence(&rationals(&a[1])?, size(&a[2]), size(&a[3]))?.map_or_else(none, |s| shown(&s))
+        }
+        "holonomic_sequence" => shown(&hs::holonomic_sequence(&a[1], &a[2], &rationals(&a[3])?)?),
+        "holonomic_function" => shown_series(&hs::holonomic_function(&a[1], &a[2], &rationals(&a[3])?)?),
+        "to_ode" => {
+            let initial: Option<Vec<Rat>> = if a[4] == none() { None } else { Some(rationals(&a[4])?) };
+            hs::recurrence_to_differential_equation(&a[1], &a[2], &a[3], initial.as_deref())?
+        }
+        _ => {
+            let (recurrence, start) = hs::differential_equation_to_recurrence(&a[1], &a[2], &a[3])?;
+            tuple(vec![recurrence, Basic::int(start)])
+        }
+    })
 }

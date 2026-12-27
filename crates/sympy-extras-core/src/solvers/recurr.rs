@@ -1,7 +1,11 @@
 //! Port of `sympy_extras/solvers/recurr.py`: linear recurrences with
-//! polynomial coefficients, their polynomial, hypergeometric (Petkovšek)
-//! and d'Alembertian (Abramov–Petkovšek) solutions, the Gosper–Petkovšek
-//! form and the general solution of an equation written with `y(n + i)`.
+//! polynomial coefficients, their polynomial, hypergeometric (Petkovšek,
+//! with van Hoeij's reduction to classes of singularities), d'Alembertian
+//! (Abramov–Petkovšek) and Liouvillian (Hendriks–Singer) solutions, the
+//! Gosper–Petkovšek form and the general solution of an equation written
+//! with `y(n + i)`, whose right-hand side is a sum of hypergeometric or
+//! d'Alembertian terms. The algorithms and the references are described in
+//! the docstring of the Python module.
 //!
 //! The coefficients are dense polynomials in `n` over a field: `QQ`, the
 //! rational functions `QQ(a, b, ...)` of the parameters, a number field
@@ -57,7 +61,7 @@ const MAX_SHIFT: i64 = 4;
 
 /// The most values before the index from which the closed form of a general
 /// solution holds which are computed from the recurrence.
-const MAX_HEAD: i64 = 40;
+pub(crate) const MAX_HEAD: i64 = 40;
 
 fn int(n: i64) -> Basic {
     Basic::int(n)
@@ -76,6 +80,9 @@ fn sub(a: &Basic, b: &Basic) -> R {
 }
 fn neg(a: &Basic) -> R {
     crate::core::mul::neg(a)
+}
+fn together(e: &Basic) -> R {
+    crate::polys::rationaltools::together(e, false, true)
 }
 fn div(a: &Basic, b: &Basic) -> R {
     mul(&[a.clone(), pow(b, &int(-1))?])
@@ -97,14 +104,14 @@ fn symbol(name: &str) -> Basic {
 fn rx() -> Basic {
     symbol("_rx")
 }
-fn terms_of(e: &Basic) -> Vec<Basic> {
+pub(crate) fn terms_of(e: &Basic) -> Vec<Basic> {
     if e.is_add() {
         e.args().to_vec()
     } else {
         vec![e.clone()]
     }
 }
-fn factors_of(e: &Basic) -> Vec<Basic> {
+pub(crate) fn factors_of(e: &Basic) -> Vec<Basic> {
     if e.is_mul() {
         e.args().to_vec()
     } else {
@@ -129,7 +136,7 @@ fn is_rational_node(e: &Basic) -> bool {
 }
 /// A `NotImplementedError` of the Python algorithm, not a part of the core
 /// which is not ported.
-fn genuine_not_implemented(e: &PolyError) -> bool {
+pub(crate) fn genuine_not_implemented(e: &PolyError) -> bool {
     matches!(e, PolyError::NotImplemented(m) if !m.starts_with(NOT_PORTED_PREFIX))
 }
 fn not_implemented(message: String) -> PolyError {
@@ -148,7 +155,7 @@ fn has_sum_or_product(e: &Basic) -> bool {
 fn has_sum(e: &Basic) -> bool {
     e.preorder().iter().any(|node| matches!(node.head(), Head::Sum))
 }
-fn is_expr(b: &Basic) -> bool {
+pub(crate) fn is_expr(b: &Basic) -> bool {
     !crate::core::logic::is_boolean(b)
         && !crate::sets::sets::is_set(b)
         && !matches!(b.head(), Head::Tuple | Head::ExprCondPair)
@@ -1009,6 +1016,11 @@ fn context(exprs: &[Basic], n: &Basic) -> PolyResult<Context> {
 }
 
 impl Context {
+    /// Whether the field is `QQ`.
+    fn rational(&self) -> bool {
+        matches!(self.field, Field::Rational)
+    }
+
     /// `e` with the parameters named as inside the field.
     fn rename(&self, e: &Basic) -> R {
         if self.renaming.is_empty() {
@@ -1087,8 +1099,8 @@ impl Operator {
         independent(&self.field, &records, &self.polys, &self.n)
     }
 
-    fn dalembertian_solutions(&self, avoid: &BTreeSet<Basic>) -> PolyResult<Vec<Solution>> {
-        dalembertian_records(&self.field, &self.polys, &self.n, 0, avoid)
+    fn dalembertian_solutions(&self, avoid: &BTreeSet<Basic>, liouvillian: bool) -> PolyResult<Vec<Solution>> {
+        dalembertian_records(&self.field, &self.polys, &self.n, 0, avoid, liouvillian)
     }
 
     fn coefficients(&self) -> PolyResult<Vec<Basic>> {
@@ -1126,7 +1138,7 @@ impl Operator {
         }
         let operator: Vec<Dense> = normalized(field, &extended);
         let coefficients: Vec<Basic> = self.coefficients()?;
-        for (u, start) in dalembertian_records(field, &operator, n, 0, avoid)? {
+        for (u, start) in dalembertian_records(field, &operator, n, 0, avoid, true)? {
             for at in start..start + 4 {
                 let mut terms: Vec<Basic> = Vec::new();
                 for (i, c) in coefficients.iter().enumerate() {
@@ -1156,9 +1168,83 @@ impl Operator {
         }
         Ok(None)
     }
+
+    /// A solution `u` of `L u = f` among the d'Alembertian (and Liouvillian)
+    /// solutions of `A L`, `A` the `annihilator` of `f` (`A f = 0` from the
+    /// index `first` on): `L` maps them to solutions of `A`, and when they are
+    /// all the solutions of `A L` it maps them onto those of `A` (of the
+    /// dimension `s`, the order of `A`), among which `f`. The combination is
+    /// fitted on `s` values (and a few more) past the zeros of the leading
+    /// coefficient of `A`: `L u - f` solves `A`, so that it is zero from there
+    /// on, and it is checked at the indices before.
+    fn particular_annihilated(
+        &self,
+        f: &Basic,
+        annihilator: &[Basic],
+        first: i64,
+        avoid: &BTreeSet<Basic>,
+    ) -> PolyResult<Option<Solution>> {
+        let (field, n) = (&self.field, &self.n);
+        let annihilating: Vec<Dense> = match coefficient_polys(field, annihilator, n) {
+            Ok(polys) => polys,
+            Err(PolyError::Value(_)) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        if annihilating.len() < 2 {
+            return Ok(None);
+        }
+        let mut composed: Vec<Dense> = vec![Vec::new(); annihilating.len() + self.polys.len() - 1];
+        for (i, a) in annihilating.iter().enumerate() {
+            for (j, p) in self.polys.iter().enumerate() {
+                composed[i + j] = dup_add(&composed[i + j], &dup_mul(a, &shift(p, i as i64, field), field), field);
+            }
+        }
+        let operator: Vec<Dense> = normalized(field, &composed);
+        if operator.len() != composed.len() {
+            return Ok(None);
+        }
+        let solutions: Vec<Solution> = dalembertian_records(field, &operator, n, 0, avoid, true)?;
+        if solutions.len() < operator.len() - 1 {
+            return Ok(None);
+        }
+        let coefficients: Vec<Basic> = self.coefficients()?;
+        let s: i64 = annihilating.len() as i64 - 1;
+        let start: i64 = solutions.iter().map(|u| u.1).fold(first, i64::max);
+        let leading: Basic = field.expression(annihilating.last().expect("a coefficient"), n)?;
+        let fitted_from: i64 = start.max(last_integer_root(&leading, n)?.map_or(0, |last| last + 1));
+        let mut rows: Vec<Vec<Basic>> = Vec::new();
+        let mut values: Vec<Basic> = Vec::new();
+        for at in fitted_from..fitted_from + s + 2 {
+            let mut row: Vec<Basic> = Vec::new();
+            for (u, _) in &solutions {
+                let mut terms: Vec<Basic> = Vec::new();
+                for (i, c) in coefficients.iter().enumerate() {
+                    terms.push(mul(&[value(c, n, at)?, value(u, n, at + i as i64)?])?);
+                }
+                row.push(normal(&add(&terms)?)?);
+            }
+            rows.push(row);
+            values.push(normal(&value(f, n, at)?)?);
+        }
+        let Some(weights) = solve_linear(&rows, &values, solutions.len())? else {
+            return Ok(None);
+        };
+        let mut parts: Vec<Basic> = Vec::new();
+        for (w, (u, _)) in weights.iter().zip(&solutions) {
+            if *w != Basic::zero() {
+                parts.push(mul(&[w.clone(), u.clone()])?);
+            }
+        }
+        let candidate: Basic = add(&parts)?;
+        let limit: Option<f64> = crate::settings::settings().timeout;
+        let count: i64 = fitted_from - start + s + 4;
+        let verified: Option<bool> =
+            crate::timeout::attempt_within(limit, || checked(&coefficients, n, &candidate, f, start, count))?;
+        Ok((verified == Some(true)).then_some((candidate, start)))
+    }
 }
 
-fn not_finite(e: &Basic) -> bool {
+pub(crate) fn not_finite(e: &Basic) -> bool {
     crate::core::expr::is(e, Predicate::finite) == Some(false)
 }
 
@@ -1339,16 +1425,6 @@ fn gosper(field: &Field, p: &[Elem], qd: &[Elem]) -> PolyResult<(Elem, Dense, De
     Ok((z, a, b, c))
 }
 
-/// The monic polynomial `q` with `num/den = q(n + 1)/q(n)`, or `None` when
-/// the rational function is not such a quotient (`_shift_quotient`).
-fn shift_quotient(field: &Field, num: &[Elem], den: &[Elem]) -> PolyResult<Option<Dense>> {
-    let solutions: Vec<Dense> = polynomial_solutions(field, &normalized(field, &[dup_neg(num, field), den.to_vec()]))?;
-    if solutions.len() != 1 {
-        return Ok(None);
-    }
-    Ok(Some(monic(&solutions[0], field)))
-}
-
 // ---------------------------------------------------------------------------
 // hypergeometric solutions
 
@@ -1379,53 +1455,6 @@ fn shift_coincidences(field: &Field, a: &[Elem], b: &[Elem]) -> PolyResult<Vec<i
         }
     }
     Ok(found.into_iter().collect())
-}
-
-/// The pairs `(a, b)` of monic divisors of `p0` and `pd` with
-/// `gcd(a(n), b(n + h)) = 1` for every nonnegative integer `h`
-/// (`_divisor_pairs`).
-fn divisor_pairs(field: &Field, p0: &[Elem], pd: &[Elem]) -> PolyResult<Vec<(Dense, Dense)>> {
-    let factors_a: Vec<(Dense, usize)> = field.factor(p0)?;
-    let factors_b: Vec<(Dense, usize)> = field.factor(pd)?;
-    let mut incompatible: BTreeSet<(usize, usize)> = BTreeSet::new();
-    for (i, (f, _)) in factors_a.iter().enumerate() {
-        for (j, (g, _)) in factors_b.iter().enumerate() {
-            if !shift_coincidences(field, f, g)?.is_empty() {
-                incompatible.insert((i, j));
-            }
-        }
-    }
-    let divisors = |factors: &[(Dense, usize)]| -> Vec<(Dense, BTreeSet<usize>)> {
-        let mut found: Vec<(Dense, BTreeSet<usize>)> = vec![(dup_one(field), BTreeSet::new())];
-        for (index, (f, multiplicity)) in factors.iter().enumerate() {
-            let mut next: Vec<(Dense, BTreeSet<usize>)> = Vec::new();
-            for (d, used) in &found {
-                for e in 0..=*multiplicity {
-                    let mut used: BTreeSet<usize> = used.clone();
-                    if e != 0 {
-                        used.insert(index);
-                    }
-                    next.push((dup_mul(d, &dup_pow(f, e, field), field), used));
-                }
-            }
-            found = next;
-        }
-        found
-    };
-    let mut pairs: Vec<(Dense, Dense)> = Vec::new();
-    let divisors_b: Vec<(Dense, BTreeSet<usize>)> = divisors(&factors_b);
-    for (a, used_a) in divisors(&factors_a) {
-        for (b, used_b) in &divisors_b {
-            if used_a
-                .iter()
-                .any(|i| used_b.iter().any(|j| incompatible.contains(&(*i, *j))))
-            {
-                continue;
-            }
-            pairs.push((a.clone(), b.clone()));
-        }
-    }
-    Ok(pairs)
 }
 
 /// A summation index for the given depth which is none of the symbols of
@@ -1547,12 +1576,28 @@ fn closed_form(expr: &Basic) -> R {
     if !has_sum(expr) {
         return Ok(expr.clone());
     }
-    let sums: Vec<Basic> = expr.atoms(Some(&|e: &Basic| matches!(e.head(), Head::Sum)));
-    if sums.iter().any(|s| has_sum(&s.args()[0])) {
-        return merged_sums(expr); // the symbolic summation of nested sums took minutes
+    let mut expr: Basic = expr.clone();
+    if nested_sums(&expr) {
+        if !bound_symbols_only(&expr) {
+            return merged_sums(&expr); // the symbolic summation of nested sums took minutes
+        }
+        // without parameters: the innermost sums one at a time (the harmonic
+        // numbers of the particular solutions for a right-hand side in
+        // harmonic(n)), then the whole if they are all gone
+        let innermost = |e: &Basic| is_sum(e) && !has_sum(&e.args()[0]);
+        let inner: Basic = crate::core::function::replace_where(&expr, &innermost, &inner_closed_form)?;
+        if !is_expr(&inner) {
+            return merged_sums(&expr);
+        }
+        if nested_sums(&inner) {
+            return merged_sums(&inner);
+        }
+        expr = inner;
+        if !has_sum(&expr) {
+            return Ok(expr);
+        }
     }
-    let from_one: Basic =
-        crate::core::function::replace_where(expr, &|e: &Basic| matches!(e.head(), Head::Sum), &from_one)?;
+    let from_one: Basic = crate::core::function::replace_where(&expr, &is_sum, &from_one)?;
     let mut forms: Vec<Basic> = vec![expr.clone()];
     if is_expr(&from_one) {
         forms.push(from_one);
@@ -1563,8 +1608,36 @@ fn closed_form(expr: &Basic) -> R {
     let limit: Option<f64> = crate::settings::settings().timeout;
     match crate::timeout::attempt_within(limit, || first_closed_form(&forms))?.flatten() {
         Some(found) => Ok(found),
-        None => merged_sums(expr),
+        None => merged_sums(&expr),
     }
+}
+
+/// Whether a sum of `expr` has a sum in its summand.
+fn nested_sums(expr: &Basic) -> bool {
+    expr.atoms(Some(&is_sum)).iter().any(|s| has_sum(&s.args()[0]))
+}
+
+/// Whether the only free symbol of `expr` is the index of the recurrence (at
+/// most one free symbol, the summation indices bound)
+/// (`_bound_symbols_only`).
+fn bound_symbols_only(expr: &Basic) -> bool {
+    expr.free_symbols().len() <= 1
+}
+
+/// The closed form of the sum `s` (without sums inside) within the time
+/// limit, `s` itself when there is none (`_inner_closed_form`).
+fn inner_closed_form(s: &Basic) -> R {
+    if !is_sum(s) {
+        return Ok(s.clone());
+    }
+    let mut forms: Vec<Basic> = vec![s.clone()];
+    let shifted: Basic = from_one(s)?;
+    if is_expr(&shifted) && shifted != *s {
+        forms.push(shifted);
+    }
+    let limit: Option<f64> = crate::settings::settings().timeout;
+    let found: Option<Basic> = crate::timeout::attempt_within(limit, || first_closed_form(&forms))?.flatten();
+    Ok(found.unwrap_or_else(|| s.clone()))
 }
 
 /// The first of the `forms` whose sums the summation evaluates to an
@@ -1618,8 +1691,12 @@ fn merged_sums(expr: &Basic) -> R {
     add(&terms)
 }
 
-/// The variable and the bounds of a sum or a product over one index.
-fn single_limit(e: &Basic) -> Option<(Basic, Basic, Basic)> {
+/// The variable and the bounds of a sum or a product over one index, `None`
+/// for another expression.
+pub(crate) fn single_limit(e: &Basic) -> Option<(Basic, Basic, Basic)> {
+    if !crate::concrete::expr_with_limits::is_expr_with_limits(e) {
+        return None;
+    }
     let mut lims = crate::concrete::expr_with_limits::limits(e);
     if lims.len() == 1 {
         lims.pop()
@@ -1628,7 +1705,7 @@ fn single_limit(e: &Basic) -> Option<(Basic, Basic, Basic)> {
     }
 }
 
-fn is_sum(e: &Basic) -> bool {
+pub(crate) fn is_sum(e: &Basic) -> bool {
     matches!(e.head(), Head::Sum)
 }
 
@@ -1992,12 +2069,18 @@ fn from_one(s: &Basic) -> R {
     Ok(s.clone())
 }
 
-/// A hypergeometric solution with the first index from which it is
-/// defined, the operator over its field and its ratio `num/den`
-/// (`_HyperOver`).
+/// A hypergeometric term `c(n) z**n prod a(k)/prod b(k)` as the expressions
+/// `(c, z, a, b)` (polynomials in `n` and `z`) (`_Core`).
+type Core = (Basic, Basic, Basic, Basic);
+
+/// A hypergeometric solution with the first index from which it is defined,
+/// its `core` (the polynomials of its Gosper-Petkovšek form, from which its
+/// form with gamma functions is built, defined at every complex `n`), the
+/// operator over its field and its ratio `num/den` (`_HyperOver`).
 struct Hyper {
     expr: Basic,
     start: i64,
+    core: Core,
     field: Field,
     polys: Vec<Dense>,
     num: Dense,
@@ -2008,43 +2091,245 @@ impl Hyper {
     /// The d'Alembertian solutions of the reduced operator;
     /// `NotImplementedError` when it lives over a field without a
     /// factorisation.
-    fn reduced_solutions(&self, n: &Basic, depth: usize, avoid: &BTreeSet<Basic>) -> PolyResult<Vec<Solution>> {
+    fn reduced_solutions(
+        &self,
+        n: &Basic,
+        depth: usize,
+        avoid: &BTreeSet<Basic>,
+        liouvillian: bool,
+    ) -> PolyResult<Vec<Solution>> {
         let reduced: Vec<Dense> = reduced_operator(&self.field, &self.polys, &self.num, &self.den);
-        dalembertian_records(&self.field, &reduced, n, depth, avoid)
+        dalembertian_records(&self.field, &reduced, n, depth, avoid, liouvillian)
     }
 }
 
-/// A similarity class of hypergeometric terms (`_Class`).
-struct Class {
-    key: (usize, usize, usize),
-    num: Dense,
-    den: Dense,
-    start: i64,
-    products: Basic,
-    polynomials: Vec<Dense>,
-}
-
-/// A pair `(a, b)` of the search with the operator `P_i` it gives
-/// (`_Candidate`).
-struct Candidate {
-    key: (usize, usize),
-    a: Dense,
-    b: Dense,
-    p: Vec<Dense>,
-    start: i64,
-    products: Basic,
-}
-
-/// The candidates sharing a root `z` (`_RootGroup`).
-struct RootGroup {
-    expr: Basic,
-    value: Option<Elem>,
+/// The monic irreducible factors of the trailing coefficient `p_0` and of the
+/// shifted leading coefficient `p_d(n - d + 1)` which are integer shifts of
+/// one `factor`: their roots lie in the same classes modulo the integers.
+/// `trailing` and `leading` map a shift `s` to the multiplicity of
+/// `factor(n + s)` in each (`_SingularClass`).
+struct SingularClass {
     factor: Dense,
-    candidates: Vec<Candidate>,
+    degree: i64,
+    trailing: BTreeMap<i64, i64>,
+    leading: BTreeMap<i64, i64>,
 }
 
-/// The hypergeometric solutions (Petkovšek), in the order in which their
-/// classes are found (`_hypergeometric_records`).
+impl SingularClass {
+    fn new(factor: Dense) -> SingularClass {
+        let degree: i64 = dup_degree(&factor) as i64;
+        SingularClass {
+            factor,
+            degree,
+            trailing: BTreeMap::new(),
+            leading: BTreeMap::new(),
+        }
+    }
+
+    /// The most factors of the class a hypergeometric solution's `a` may
+    /// have (Petkovšek: `a` divides `p_0`).
+    fn above(&self) -> i64 {
+        self.trailing.values().sum()
+    }
+
+    /// The most factors of the class its `b` may have (`b` divides
+    /// `p_d(n - d + 1)`).
+    fn below(&self) -> i64 {
+        self.leading.values().sum()
+    }
+}
+
+/// A product of shifted factors of the singular classes: `(class, shift)` to
+/// the multiplicity of `factor(n + shift)` (`_Factored`).
+type Factored = BTreeMap<(usize, i64), i64>;
+
+/// The integer `h` with `f(n) = g(n + h)`, for monic `f` and `g`; `None` when
+/// there is none (`h` is read off the second coefficients)
+/// (`_shift_between`).
+fn shift_between(field: &Field, f: &[Elem], g: &[Elem]) -> PolyResult<Option<i64>> {
+    let m: i64 = dup_degree(f) as i64;
+    if m != dup_degree(g) as i64 || m <= 0 {
+        return Ok(None);
+    }
+    let difference: Elem = field.sub(&coeff(f, m - 1, field), &coeff(g, m - 1, field));
+    let h: Basic = field.to_expr(&field.quo(&difference, &field.from_int(m))?)?;
+    Ok(integer_value(&h).filter(|h| shift(g, *h, field) == f))
+}
+
+/// The factors of `p0` and `pd1` grouped into classes of integer shifts, in
+/// the order in which they are met (`p0` first) (`_singular_classes`).
+fn singular_classes(field: &Field, p0: &[Elem], pd1: &[Elem]) -> PolyResult<Vec<SingularClass>> {
+    let mut classes: Vec<SingularClass> = Vec::new();
+    for (which, f) in [(0, p0), (1, pd1)] {
+        for (g, multiplicity) in field.factor(f)? {
+            let mut place: Option<(usize, i64)> = None;
+            for (q, cls) in classes.iter().enumerate() {
+                if let Some(h) = shift_between(field, &g, &cls.factor)? {
+                    place = Some((q, h));
+                    break;
+                }
+            }
+            let (q, h): (usize, i64) = match place {
+                Some(place) => place,
+                None => {
+                    classes.push(SingularClass::new(g));
+                    (classes.len() - 1, 0)
+                }
+            };
+            let table: &mut BTreeMap<i64, i64> = if which == 0 {
+                &mut classes[q].trailing
+            } else {
+                &mut classes[q].leading
+            };
+            *table.entry(h).or_insert(0) += multiplicity as i64;
+        }
+    }
+    Ok(classes)
+}
+
+/// The product at `n + h` (`_shifted`).
+fn shifted(factored: &Factored, h: i64) -> Factored {
+    factored.iter().map(|((q, s), m)| ((*q, s + h), *m)).collect()
+}
+
+/// The product of the `parts` (`_times`).
+fn times(parts: &[Factored]) -> Factored {
+    let mut result: Factored = Factored::new();
+    for part in parts {
+        for (key, m) in part {
+            *result.entry(*key).or_insert(0) += m;
+        }
+    }
+    result
+}
+
+/// The product as a dense polynomial (`_dense_product`).
+fn dense_product(field: &Field, classes: &[SingularClass], factored: &Factored) -> Dense {
+    let mut result: Dense = dup_one(field);
+    for ((q, s), m) in factored {
+        if *m != 0 {
+            let power: Dense = dup_pow(&shift(&classes[*q].factor, *s, field), *m as usize, field);
+            result = dup_mul(&result, &power, field);
+        }
+    }
+    result
+}
+
+/// Abramov's universal denominator of the rational solutions of a recurrence
+/// whose trailing coefficient is `trailing` and whose leading coefficient, at
+/// `n - d`, is `leading`, both products of shifted factors of the singular
+/// classes. The poles of a rational solution in a class modulo the integers
+/// run from a root `beta` of the leading coefficient at `n - d` (the
+/// recurrence at `n = beta - d` has the pole in its last term only) to a root
+/// `beta + h` of the trailing one (at `n = beta + h`, in the first term only);
+/// for `h` from the dispersion of the two down to `0` the common factors `P`
+/// of `leading(n)` and `trailing(n + h)` contribute `P(n) P(n - 1) ... P(n -
+/// h)`, and are removed from both. (S. A. Abramov, Rational solutions of
+/// linear difference and q-difference equations with polynomial coefficients,
+/// Programming and Computer Software 21 (1995) 273–278.)
+/// (`_universal_denominator`)
+fn universal_denominator(trailing: &Factored, leading: &Factored) -> Factored {
+    let (mut a, mut b): (Factored, Factored) = (leading.clone(), trailing.clone());
+    let mut dispersion: i64 = -1;
+    for (q, s) in a.keys() {
+        for (r, t) in b.keys() {
+            if q == r {
+                dispersion = dispersion.max(s - t);
+            }
+        }
+    }
+    let mut u: Factored = Factored::new();
+    for h in (0..=dispersion).rev() {
+        for ((q, s), at_a) in a.iter_mut() {
+            let Some(at_b) = b.get_mut(&(*q, s - h)) else {
+                continue;
+            };
+            if *at_a == 0 || *at_b == 0 {
+                continue;
+            }
+            let m: i64 = (*at_a).min(*at_b);
+            *at_a -= m;
+            *at_b -= m;
+            for j in 0..=h {
+                *u.entry((*q, s - j)).or_insert(0) += m;
+            }
+        }
+    }
+    u
+}
+
+/// The vectors `(g_q)` with `-below <= g_q <= above` for every class and
+/// `sum g_q deg(q) = total` (`_vectors`).
+fn vectors(classes: &[SingularClass], total: i64) -> Vec<Vec<i64>> {
+    fn extend(classes: &[SingularClass], prefix: &[i64], rest: i64, found: &mut Vec<Vec<i64>>) {
+        let i: usize = prefix.len();
+        if i == classes.len() {
+            if rest == 0 {
+                found.push(prefix.to_vec());
+            }
+            return;
+        }
+        let later: &[SingularClass] = &classes[i + 1..];
+        let high: i64 = later.iter().map(|c| c.above() * c.degree).sum();
+        let low: i64 = -later.iter().map(|c| c.below() * c.degree).sum::<i64>();
+        let cls: &SingularClass = &classes[i];
+        // (the zero first, then the factors of the trailing coefficient, then
+        // those of the leading one)
+        for g in (0..=cls.above()).chain((1..=cls.below()).map(|g| -g)) {
+            let remaining: i64 = rest - g * cls.degree;
+            if low <= remaining && remaining <= high {
+                let mut longer: Vec<i64> = prefix.to_vec();
+                longer.push(g);
+                extend(classes, &longer, remaining, found);
+            }
+        }
+    }
+    let mut found: Vec<Vec<i64>> = Vec::new();
+    extend(classes, &[], total, &mut found);
+    found
+}
+
+/// `g` factors of the class, from the trailing coefficient when `g` is
+/// positive (the least shifts first), from the shifted leading one when it is
+/// negative (`_chosen`).
+fn chosen_factors(cls: &SingularClass, q: usize, g: i64) -> Factored {
+    let table: &BTreeMap<i64, i64> = if g > 0 { &cls.trailing } else { &cls.leading };
+    let mut count: i64 = g.abs();
+    let mut chosen: Factored = Factored::new();
+    for (s, available) in table {
+        if count == 0 {
+            break;
+        }
+        let m: i64 = (*available).min(count);
+        chosen.insert((q, *s), m);
+        count -= m;
+    }
+    chosen
+}
+
+/// The hypergeometric solutions, a basis of each similarity class
+/// (`_hypergeometric_records`).
+///
+/// Petkovšek's theorem bounds the ratio `z a(n) c(n + 1)/(b(n) c(n))` of a
+/// hypergeometric solution in Gosper–Petkovšek form: `a` divides `p_0`, `b`
+/// divides `p_d(n - d + 1)`. Two hypergeometric terms are similar (their
+/// quotient a rational function) exactly when they have the same `z` and, for
+/// each class of roots modulo the integers, the same number `g_q` of roots of
+/// `a` less the number of roots of `b` in it (a rational function whose zeros
+/// and poles cancel in each class is `s(n + 1)/s(n)`, `s` rational). So
+/// instead of the pairs of divisors of Petkovšek's algorithm, exponentially
+/// many, the search runs over the vectors `(g_q)` of the classes of the
+/// singularities with `-deg_q b <= g_q <= deg_q a` (in factors of the class),
+/// as in the algorithm of van Hoeij without its local types, and keeps the
+/// total degree `sum g_q deg q` at which the leading coefficients of the
+/// equation for `c` have a nonzero root `z`; for each vector one
+/// representative `z**n prod a_g/prod b_g` is multiplied by the rational
+/// solutions `c` of that equation, Abramov's universal denominator times its
+/// polynomial solutions, which are all the solutions of the class. The
+/// irreducible factors of degree two and more over the field are classes of
+/// their own, their roots taken together: the solutions which separate the
+/// conjugate roots are not found over `QQ(a, ...)` and the number fields
+/// (over `QQ` the field is split first, see [`split_context`]).
 fn hypergeometric_records(
     field: &Field,
     polys: &[Dense],
@@ -2056,176 +2341,259 @@ fn hypergeometric_records(
     if d == 0 {
         return Ok(Vec::new());
     }
+    let order: i64 = d as i64;
     let k: Basic = index(depth, avoid);
-    let mut groups: Vec<RootGroup> = Vec::new();
-    let pairs: Vec<(Dense, Dense)> = divisor_pairs(field, &polys[0], &shift(&polys[d], 1 - d as i64, field))?;
-    for (pair_index, (a, b)) in pairs.into_iter().enumerate() {
-        let p: Vec<Dense> = (0..=d)
-            .map(|i| {
-                dup_mul(
-                    &dup_mul(&polys[i], &products(&a, 0, i as i64, field), field),
-                    &products(&b, i as i64, d as i64, field),
-                    field,
-                )
-            })
-            .collect();
-        let m: isize = p.iter().map(|x| dup_degree(x)).max().unwrap_or(-1);
-        let leading_terms: BTreeMap<usize, Elem> = p
-            .iter()
-            .enumerate()
-            .filter(|(_, x)| dup_degree(x) == m)
-            .map(|(i, x)| (i, dup_LC(x, field)))
-            .collect();
-        let leading: Dense = dup_from_dict(&leading_terms, field);
-        let start: i64 = start_of(field, &a, &b)?;
-        let mut products_expr: Option<Basic> = None;
-        for (root_index, (expr, value, factor)) in nonzero_roots(field, &leading)?.into_iter().enumerate() {
-            if products_expr.is_none() {
-                products_expr = Some(div(
-                    &product_expression(field, &a, n, start, &k)?,
-                    &product_expression(field, &b, n, start, &k)?,
-                )?);
-            }
-            let position: usize = match groups.iter().position(|g| g.expr == expr) {
-                Some(position) => position,
-                None => {
-                    groups.push(RootGroup {
-                        expr: expr.clone(),
-                        value,
-                        factor,
-                        candidates: Vec::new(),
-                    });
-                    groups.len() - 1
-                }
-            };
-            groups[position].candidates.push(Candidate {
-                key: (pair_index, root_index),
-                a: a.clone(),
-                b: b.clone(),
-                p: p.clone(),
-                start,
-                products: products_expr.clone().expect("computed above"),
-            });
-        }
+    let classes: Vec<SingularClass> = singular_classes(field, &polys[0], &shift(&polys[d], 1 - order, field))?;
+    let lowest: i64 = -classes.iter().map(|c| c.below() * c.degree).sum::<i64>();
+    let highest: i64 = classes.iter().map(|c| c.above() * c.degree).sum();
+    let degrees: Vec<i64> = polys
+        .iter()
+        .map(|p| if p.is_empty() { -1 } else { dup_degree(p) as i64 })
+        .collect();
+    let mut p0_factored: Factored = Factored::new();
+    let mut shifted_leading: Factored = Factored::new();
+    for (q, c) in classes.iter().enumerate() {
+        p0_factored.extend(c.trailing.iter().map(|(s, m)| ((q, *s), *m)));
+        shifted_leading.extend(c.leading.iter().map(|(s, m)| ((q, *s), *m)));
     }
-    let mut found: Vec<((usize, usize, usize), Hyper)> = Vec::new();
-    for group in &groups {
-        if let Some(value) = &group.value {
-            found.extend(classes_at(field, field, &|c: &Elem| c.clone(), polys, value, group, n)?);
-        } else {
-            let extended: Field = field.extend(&group.factor, &group.expr)?;
-            let z: Elem = extended.from_expr(&group.expr)?;
-            found.extend(classes_at(
-                field,
-                &extended,
-                &|c: &Elem| field.embed(c),
-                polys,
-                &z,
-                group,
-                n,
-            )?);
-        }
-    }
-    found.sort_by_key(|item| item.0);
-    Ok(found.into_iter().map(|(_, record)| record).collect())
-}
-
-/// The hypergeometric solutions `c(n) z**n prod a/b` for the root `z` of
-/// `g` (`f` itself, or `f` with `z` adjoined), grouped into similarity
-/// classes, with the keys of their classes (`_classes_at`).
-fn classes_at(
-    _f: &Field,
-    g: &Field,
-    embed: &dyn Fn(&Elem) -> Elem,
-    polys: &[Dense],
-    z: &Elem,
-    group: &RootGroup,
-    n: &Basic,
-) -> PolyResult<Vec<((usize, usize, usize), Hyper)>> {
-    let mapped = |p: &[Elem]| -> Dense {
-        let image: Vec<Elem> = p.iter().map(embed).collect();
-        dup_strip(&image, g)
-    };
-    let operator: Vec<Dense> = polys.iter().map(|p| mapped(p)).collect();
-    let mut classes: Vec<Class> = Vec::new();
-    for candidate in &group.candidates {
-        let (a, b) = (mapped(&candidate.a), mapped(&candidate.b));
-        let scaled: Vec<Dense> = candidate
-            .p
-            .iter()
-            .enumerate()
-            .map(|(i, p)| dup_mul_ground(&mapped(p), &g.pow(z, i as u64), g))
-            .collect();
-        let aux: Vec<Dense> = normalized(g, &scaled);
-        if aux.is_empty() {
+    // p_d(n) = (p_d(n - d + 1)) at n + d - 1
+    let pd_factored: Factored = shifted(&shifted_leading, order - 1);
+    let mut found: Vec<(Vec<i64>, (usize, usize), Hyper)> = Vec::new();
+    for total in lowest..=highest {
+        // the leading coefficients of the equation for c: those of the p_i
+        // whose degree plus i*total is the largest
+        let weight = |i: usize| -> i64 { degrees[i] + i as i64 * total };
+        let top: i64 = (0..=d)
+            .filter(|i| degrees[*i] >= 0)
+            .map(weight)
+            .max()
+            .expect("a nonzero coefficient");
+        let indices: Vec<usize> = (0..=d).filter(|i| degrees[*i] >= 0 && weight(*i) == top).collect();
+        if indices.len() < 2 {
             continue;
         }
-        let (core_num, core_den) = cancelled(&dup_mul_ground(&a, z, g), &b, g);
-        for (c_index, c) in polynomial_solutions(g, &aux)?.into_iter().enumerate() {
-            let (num, den) = cancelled(&dup_mul(&core_num, &shift(&c, 1, g), g), &dup_mul(&core_den, &c, g), g);
-            let key = (candidate.key.0, candidate.key.1, c_index);
-            classify(g, &mut classes, key, &num, &den, &core_num, &core_den, &c, candidate)?;
+        let leading_terms: BTreeMap<usize, Elem> = indices.iter().map(|i| (*i, dup_LC(&polys[*i], field))).collect();
+        let leading: Dense = dup_from_dict(&leading_terms, field);
+        let found_roots: Vec<RootEntry> = nonzero_roots(field, &leading)?;
+        if found_roots.is_empty() {
+            continue;
         }
-    }
-    let mut records: Vec<((usize, usize, usize), Hyper)> = Vec::new();
-    for cls in &classes {
-        for member in polynomial_basis(g, &cls.polynomials) {
-            let (num, den) = cancelled(
-                &dup_mul(&cls.num, &shift(&member, 1, g), g),
-                &dup_mul(&cls.den, &member, g),
-                g,
-            );
-            let expr: Basic = simplified(&mul(&[
-                g.expression(&member, n)?,
-                pow(&group.expr, n)?,
-                cls.products.clone(),
-            ])?)?;
-            records.push((
-                cls.key,
-                Hyper {
+        let mut fields: Vec<RootIn> = Vec::new();
+        for (expr, value, factor) in found_roots {
+            fields.push(match value {
+                Some(z) => RootIn {
                     expr,
-                    start: cls.start,
-                    field: g.clone(),
-                    polys: operator.clone(),
-                    num,
-                    den,
+                    base: field,
+                    field: field.clone(),
+                    adjoined: false,
+                    z,
                 },
-            ));
+                None => {
+                    let extended: Field = field.extend(&factor, &expr)?;
+                    let z: Elem = extended.from_expr(&expr)?;
+                    RootIn {
+                        expr,
+                        base: field,
+                        field: extended,
+                        adjoined: true,
+                        z,
+                    }
+                }
+            });
+        }
+        for vector in vectors(&classes, total) {
+            crate::timeout::check()?;
+            let parts = |positive: bool| -> Factored {
+                let chosen: Vec<Factored> = classes
+                    .iter()
+                    .zip(&vector)
+                    .enumerate()
+                    .filter(|(_, (_, g))| if positive { **g > 0 } else { **g < 0 })
+                    .map(|(q, (c, g))| chosen_factors(c, q, *g))
+                    .collect();
+                times(&chosen)
+            };
+            let a_factored: Factored = parts(true);
+            let b_factored: Factored = shifted(&parts(false), 1 - order);
+            let a: Dense = dense_product(field, &classes, &a_factored);
+            let b: Dense = dense_product(field, &classes, &b_factored);
+            // the equation for c: sum z**i P_i(n) c(n + i) = 0 with
+            // P_i = p_i(n) prod_{j < i} a(n + j) prod_{i <= j < d} b(n + j)
+            let p: Vec<Dense> = (0..=d)
+                .map(|i| {
+                    dup_mul(
+                        &dup_mul(&polys[i], &products(&a, 0, i as i64, field), field),
+                        &products(&b, i as i64, order, field),
+                        field,
+                    )
+                })
+                .collect();
+            let mut trailing: Vec<Factored> = vec![p0_factored.clone()];
+            trailing.extend((0..order).map(|j| shifted(&b_factored, j)));
+            let mut leading_at: Vec<Factored> = vec![shifted(&pd_factored, -order)];
+            leading_at.extend((0..order).map(|j| shifted(&a_factored, j - order)));
+            let u_factored: Factored = universal_denominator(&times(&trailing), &times(&leading_at));
+            // the common multiple of the U(n + i): the most of each factor
+            let u_shifted: Vec<Factored> = (0..=order).map(|i| shifted(&u_factored, i)).collect();
+            let mut v_factored: Factored = Factored::new();
+            for u in &u_shifted {
+                for (key, m) in u {
+                    let most: &mut i64 = v_factored.entry(*key).or_insert(0);
+                    *most = (*most).max(*m);
+                }
+            }
+            let scaled: Vec<Dense> = (0..=d)
+                .map(|i| {
+                    let cofactor: Factored = v_factored
+                        .iter()
+                        .map(|(key, m)| (*key, m - u_shifted[i].get(key).copied().unwrap_or(0)))
+                        .collect();
+                    dup_mul(&p[i], &dense_product(field, &classes, &cofactor), field)
+                })
+                .collect();
+            let denominator: Dense = dense_product(field, &classes, &u_factored);
+            for (root_index, root) in fields.iter().enumerate() {
+                let records: Vec<Hyper> = root.records(&scaled, &a, &b, &denominator, polys, n, &k)?;
+                for (member_index, record) in records.into_iter().enumerate() {
+                    found.push((vector.clone(), (root_index, member_index), record));
+                }
+            }
         }
     }
-    Ok(records)
+    // the classes in the order of the vectors (no factor first), the roots in
+    // SymPy's order
+    found.sort_by_cached_key(|(vector, at, _)| {
+        let above: i64 = vector.iter().map(|g| (*g).max(0)).sum();
+        let below: i64 = vector.iter().map(|g| (-g).max(0)).sum();
+        let reversed: Vec<i64> = vector.iter().map(|g| -g).collect();
+        (above, below, reversed, *at)
+    });
+    Ok(found.into_iter().map(|(_, _, record)| record).collect())
 }
 
-/// Put the term of ratio `num/den` (the core `core_num/core_den` times
-/// `c(n + 1)/c(n)`) into its similarity class (`_classify`).
-#[allow(clippy::too_many_arguments)]
-fn classify(
-    g: &Field,
-    classes: &mut Vec<Class>,
-    key: (usize, usize, usize),
-    num: &[Elem],
-    den: &[Elem],
-    core_num: &[Elem],
-    core_den: &[Elem],
-    c: &[Elem],
-    candidate: &Candidate,
-) -> PolyResult<()> {
-    for cls in classes.iter_mut() {
-        let (q_num, q_den) = cancelled(&dup_mul(num, &cls.den, g), &dup_mul(den, &cls.num, g), g);
-        if let Some(quotient) = shift_quotient(g, &q_num, &q_den)? {
-            cls.polynomials.push(quotient);
-            return Ok(());
+/// A root `z` of the leading coefficients, in the field of the recurrence or
+/// adjoined to it (`_RootIn`).
+struct RootIn<'a> {
+    expr: Basic,
+    base: &'a Field,
+    /// the field of the solutions: `base`, or `base` with `z` adjoined
+    field: Field,
+    adjoined: bool,
+    z: Elem,
+}
+
+impl RootIn<'_> {
+    fn mapped(&self, p: &[Elem]) -> Dense {
+        if !self.adjoined {
+            return dup_strip(p, &self.field);
         }
+        let image: Vec<Elem> = p.iter().map(|c| self.base.embed(c)).collect();
+        dup_strip(&image, &self.field)
     }
-    classes.push(Class {
-        key,
-        num: core_num.to_vec(),
-        den: core_den.to_vec(),
-        start: candidate.start,
-        products: candidate.products.clone(),
-        polynomials: vec![monic(c, g)],
-    });
-    Ok(())
+
+    /// The hypergeometric solutions `z**n prod a/prod b c(n)` for the rational
+    /// solutions `c = f/denominator` of `sum z**i Q_i(n) f(n + i) = 0`, a
+    /// basis of their span (`records`).
+    #[allow(clippy::too_many_arguments)]
+    fn records(
+        &self,
+        scaled: &[Dense],
+        a: &[Elem],
+        b: &[Elem],
+        denominator: &[Elem],
+        polys: &[Dense],
+        n: &Basic,
+        k: &Basic,
+    ) -> PolyResult<Vec<Hyper>> {
+        let (f, g): (&Field, &Field) = (self.base, &self.field);
+        let aux: Vec<Dense> = scaled
+            .iter()
+            .enumerate()
+            .map(|(i, p)| dup_mul_ground(&self.mapped(p), &g.pow(&self.z, i as u64), g))
+            .collect();
+        let numerators: Vec<Dense> = polynomial_solutions(g, &aux)?;
+        if numerators.is_empty() {
+            return Ok(Vec::new());
+        }
+        // the common core: the Gosper-Petkovšek form over F of the ratio
+        // a(n) U(n)/(b(n) U(n + 1)) of prod a/prod b/U, U the denominator
+        let (_, core_a, core_b, core_c) = gosper(
+            f,
+            &dup_mul(a, denominator, f),
+            &dup_mul(b, &shift(denominator, 1, f), f),
+        )?;
+        let c: Dense = self.mapped(&core_c);
+        let multiples: Vec<Dense> = numerators.iter().map(|p| dup_mul(p, &c, g)).collect();
+        let members: Vec<Dense> = polynomial_basis(g, &multiples);
+        let start: i64 = start_of(f, &core_a, &core_b)?;
+        let products: Basic = div(
+            &product_expression(f, &core_a, n, start, k)?,
+            &product_expression(f, &core_b, n, start, k)?,
+        )?;
+        let operator: Vec<Dense> = polys.iter().map(|p| self.mapped(p)).collect();
+        let (core_num, core_den) = cancelled(
+            &dup_mul_ground(&self.mapped(&core_a), &self.z, g),
+            &self.mapped(&core_b),
+            g,
+        );
+        let mut records: Vec<Hyper> = Vec::new();
+        for member in members {
+            let member: Dense = monic(&member, g);
+            let (num, den) = cancelled(
+                &dup_mul(&core_num, &shift(&member, 1, g), g),
+                &dup_mul(&core_den, &member, g),
+                g,
+            );
+            // each solution written in its own Gosper-Petkovšek form,
+            // c(n) z**n prod a/prod b with a polynomial c (the core has the
+            // factors of the universal denominator: its member is of a high
+            // degree), where the field has a factorisation
+            let own = || -> PolyResult<(Basic, i64, Core)> {
+                let (_, own_a, own_b, own_c) = gosper(g, &num, &den)?;
+                let own_start: i64 = start_of(g, &own_a, &own_b)?;
+                let own: Basic = div(
+                    &product_expression(g, &own_a, n, own_start, k)?,
+                    &product_expression(g, &own_b, n, own_start, k)?,
+                )?;
+                let polynomial: Basic = g.expression(&own_c, n)?;
+                Ok((
+                    simplified(&mul(&[polynomial.clone(), pow(&self.expr, n)?, own])?)?,
+                    own_start,
+                    (
+                        polynomial,
+                        self.expr.clone(),
+                        g.expression(&own_a, n)?,
+                        g.expression(&own_b, n)?,
+                    ),
+                ))
+            };
+            let (expr, first, core): (Basic, i64, Core) = match own() {
+                Ok(found) => found,
+                Err(e) if genuine_not_implemented(&e) => {
+                    let polynomial: Basic = g.expression(&member, n)?;
+                    let value: Basic = simplified(&mul(&[polynomial.clone(), pow(&self.expr, n)?, products.clone()])?)?;
+                    let core: Core = (
+                        polynomial,
+                        self.expr.clone(),
+                        f.expression(&core_a, n)?,
+                        f.expression(&core_b, n)?,
+                    );
+                    (value, start, core)
+                }
+                Err(e) => return Err(e),
+            };
+            records.push(Hyper {
+                expr,
+                start: first,
+                core,
+                field: g.clone(),
+                polys: operator.clone(),
+                num,
+                den,
+            });
+        }
+        Ok(records)
+    }
 }
 
 /// A basis of the span of the polynomials (the rows of the reduced
@@ -2330,13 +2698,168 @@ pub fn rsolve_hypergeometric(coefficients: &[Basic], n: &Basic) -> PolyResult<Ve
         return Err(PolyError::Value("the recurrence is trivial".to_string()));
     }
     let avoid: BTreeSet<Basic> = avoided(coefficients, n);
-    let mut result: Vec<Basic> = Vec::new();
-    for (expr, start) in operator.hypergeometric_solutions(&avoid)? {
-        if operator.checked(&expr, &Basic::zero(), start, 6)? {
-            result.push(context.restored(&expr)?);
+    let records: Vec<Solution> = solution_records(&context, coefficients, n, &avoid, Kind::Hypergeometric)?;
+    Ok(records.into_iter().map(|(expr, _)| expr).collect())
+}
+
+/// For rational coefficients, the quadratic field `QQ(sqrt(D))` in which the
+/// irreducible factors of the trailing and leading coefficients split, when
+/// they are all of degree two with discriminants `D` times squares: the
+/// hypergeometric solutions whose ratio has a factor `n - alpha` for one root
+/// `alpha` of such a factor and not for its conjugate (`RisingFactorial(-I,
+/// n)` and `RisingFactorial(I, n)`, solutions of `y(n + 2) - (2 n + 1) y(n +
+/// 1) + (n**2 + 1) y(n) = 0`) are found over it only. `None` when there are no
+/// such factors, or factors of a higher degree, or several quadratic fields
+/// (not searched) (`_split_context`).
+fn split_context(exprs: &[Basic], n: &Basic) -> PolyResult<Option<Context>> {
+    let nonzero: Vec<&Basic> = exprs.iter().filter(|e| **e != Basic::zero()).collect();
+    if nonzero.len() < 2 {
+        return Ok(None);
+    }
+    let mut squarefree: Option<Int> = None;
+    for e in [nonzero[0], nonzero[nonzero.len() - 1]] {
+        let (numerator, _) = crate::core::expr::as_numer_denom(&together(e)?)?;
+        let factored = Poly::new(&numerator, std::slice::from_ref(n)).and_then(|p| p.factor_list());
+        let factors: Vec<(Poly, usize)> = match factored {
+            Ok((_, factors)) => factors,
+            Err(e) if soft_failure(&e) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        for (g, _) in &factors {
+            let degree: i64 = g.degree(0)?;
+            if degree <= 1 {
+                continue;
+            }
+            if degree > 2 {
+                return Ok(None);
+            }
+            let v: Vec<Rat> = g
+                .all_coeffs()?
+                .iter()
+                .map(|c| QQ.from_expr(c))
+                .collect::<PolyResult<_>>()?;
+            let discriminant: Rat = &v[1] * &v[1] - Rat::from(4) * &v[0] * &v[2];
+            let scaled: Int = crate::numbers::numer(&discriminant) * crate::numbers::denom(&discriminant);
+            let mut part: Int = if crate::numbers::is_negative(&scaled) {
+                Int::from(-1)
+            } else {
+                Int::ONE
+            };
+            for (p, multiplicity) in crate::ntheory::factor_::factorint(&crate::numbers::abs(&scaled), None) {
+                if multiplicity % 2 == 1 {
+                    part *= p;
+                }
+            }
+            if squarefree.as_ref().is_some_and(|known| *known != part) {
+                return Ok(None);
+            }
+            squarefree = Some(part);
         }
     }
-    Ok(result)
+    let Some(squarefree) = squarefree.filter(|s| *s != Int::ONE) else {
+        return Ok(None);
+    };
+    let alpha: Basic = if squarefree == Int::from(-1) {
+        Basic::atom(Head::ImaginaryUnit)
+    } else {
+        pow(&Basic::integer(squarefree.clone()), &Basic::half())?
+    };
+    let minpoly: Vec<Rat> = vec![Rat::ONE, Rat::ZERO, Rat::from(-squarefree)];
+    Ok(Some(Context {
+        field: Field::Number(AlgebraicField::new(minpoly, alpha)?),
+        restore: Vec::new(),
+        renaming: Vec::new(),
+    }))
+}
+
+/// The `records` whose values at `d` consecutive indices from `start` on are
+/// linearly independent, the earlier ones preferred, those undefined there
+/// left out.
+fn independent_from(records: &[Solution], n: &Basic, d: usize, start: i64) -> PolyResult<Vec<Solution>> {
+    let mut chosen: Vec<Solution> = Vec::new();
+    let mut rows: Vec<Vec<Basic>> = Vec::new();
+    for record in records {
+        if chosen.len() >= d {
+            break;
+        }
+        let values: Vec<Basic> = (start..start + d as i64)
+            .map(|at| value(&record.0, n, at))
+            .collect::<PolyResult<_>>()?;
+        if values.iter().any(not_finite) {
+            continue;
+        }
+        let mut extended: Vec<Vec<Basic>> = rows.clone();
+        extended.push(values.clone());
+        if rank(&extended)? > rows.len() {
+            rows.push(values);
+            chosen.push(record.clone());
+        }
+    }
+    Ok(chosen)
+}
+
+/// `found` and the solutions of `extra` independent of them and of one another
+/// (their values at `d` consecutive indices from the last start, past the
+/// integer zeros of the leading coefficient) (`_merged_records`).
+fn merged_records(
+    found: Vec<Solution>,
+    extra: Vec<Solution>,
+    coefficients: &[Basic],
+    n: &Basic,
+) -> PolyResult<Vec<Solution>> {
+    if extra.is_empty() {
+        return Ok(found);
+    }
+    let d: usize = coefficients.len() - 1;
+    let mut records: Vec<Solution> = found;
+    records.extend(extra);
+    let last: i64 = last_integer_root(&coefficients[d], n)?.unwrap_or(-1);
+    let start: i64 = records.iter().map(|r| r.1).fold(last, i64::max) + 1;
+    independent_from(&records, n, d, start)
+}
+
+/// The kinds of solutions of [`solution_records`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Hypergeometric,
+    Dalembertian,
+    Liouvillian,
+}
+
+/// The solutions of the recurrence of the coefficients `exprs` of the `kind`,
+/// checked by substitution, as expressions in the symbols of the problem; over
+/// `QQ`, those over the quadratic field of [`split_context`] too when the ones
+/// over `QQ` are fewer than the order (`_solution_records`).
+fn solution_records(
+    context: &Context,
+    exprs: &[Basic],
+    n: &Basic,
+    avoid: &BTreeSet<Basic>,
+    kind: Kind,
+) -> PolyResult<Vec<Solution>> {
+    let search = |c: &Context| -> PolyResult<Vec<Solution>> {
+        let operator: Operator = c.operator(exprs, n, true)?;
+        let records: Vec<Solution> = match kind {
+            Kind::Hypergeometric => operator.hypergeometric_solutions(avoid)?,
+            _ => operator.dalembertian_solutions(avoid, kind == Kind::Liouvillian)?,
+        };
+        let mut kept: Vec<Solution> = Vec::new();
+        for (expr, start) in records {
+            if operator.checked(&expr, &Basic::zero(), start, 6)? {
+                kept.push((c.restored(&expr)?, start));
+            }
+        }
+        Ok(kept)
+    };
+    let found: Vec<Solution> = search(context)?;
+    let order: i64 = context.operator(exprs, n, true)?.order();
+    if (found.len() as i64) < order && context.rational() {
+        if let Some(split) = split_context(exprs, n)? {
+            let extra: Vec<Solution> = search(&split)?;
+            return merged_records(found, extra, exprs, n);
+        }
+    }
+    Ok(found)
 }
 
 // ---------------------------------------------------------------------------
@@ -2387,48 +2910,625 @@ fn reduced_operator(field: &Field, polys: &[Dense], num: &[Elem], den: &[Elem]) 
     normalized(field, &reduced)
 }
 
+/// The d'Alembertian solutions (a basis of them, see [`rsolve_dalembertian`]);
+/// with `liouvillian`, the interlacings of hypergeometric terms as well
+/// ([`liouvillian_records`]), and the sums over them which the reductions by
+/// hypergeometric solutions give (`_dalembertian_records`).
 fn dalembertian_records(
     field: &Field,
     polys: &[Dense],
     n: &Basic,
     depth: usize,
     avoid: &BTreeSet<Basic>,
+    liouvillian: bool,
 ) -> PolyResult<Vec<Solution>> {
     let hyper: Vec<Hyper> = hypergeometric_records(field, polys, n, depth, avoid)?;
-    if hyper.is_empty() {
-        return Ok(Vec::new());
-    }
     let mut records: Vec<Solution> = hyper.iter().map(|h| (h.expr.clone(), h.start)).collect();
     let order: usize = polys.len() - 1;
-    if order <= 1 || hyper.len() >= order {
-        // (the bug: three hypergeometric solutions of an equation of order
-        // two, (1 - n/3)*(n + 1)! and 5/4 of it from n = 3 on: similar terms
-        // whose quotient q(n + 1)/q(n) of ratios has a q which is no
-        // polynomial, in two similarity classes)
-        return independent(field, &records, polys, n);
-    }
-    // the hypergeometric solutions come first; the sums h sum z add the
-    // directions the hypergeometric ones do not span (by the first solution
-    // whose reduced operator is over a field with a factorisation)
-    let k: Basic = index(depth, avoid);
-    for h in &hyper {
-        let reduced: Vec<Solution> = match h.reduced_solutions(n, depth + 1, avoid) {
-            Ok(reduced) => reduced,
-            Err(e) if genuine_not_implemented(&e) => continue,
-            Err(e) => return Err(e),
-        };
-        for (z, z_start) in reduced {
-            let lower: i64 = h.start.max(z_start);
-            let sum: Basic = limits_node(Head::Sum, &subs(&z, n, &k)?, &k, &int(lower), &sub(n, &int(1))?)?;
-            records.push((mul(&[h.expr.clone(), sum])?, lower));
+    if !hyper.is_empty() && 1 < order && hyper.len() < order {
+        // the hypergeometric solutions come first; the sums h sum z add the
+        // directions the hypergeometric ones do not span (by the first
+        // solution whose reduced operator is over a field with a
+        // factorisation)
+        let k: Basic = index(depth, avoid);
+        for h in &hyper {
+            let reduced: Vec<Solution> = match h.reduced_solutions(n, depth + 1, avoid, liouvillian) {
+                Ok(reduced) => reduced,
+                Err(e) if genuine_not_implemented(&e) => continue,
+                Err(e) => return Err(e),
+            };
+            for (z, z_start) in reduced {
+                let lower: i64 = h.start.max(z_start);
+                let sum: Basic = limits_node(Head::Sum, &subs(&z, n, &k)?, &k, &int(lower), &sub(n, &int(1))?)?;
+                records.push((mul(&[h.expr.clone(), sum])?, lower));
+            }
+            break;
         }
-        break;
     }
-    independent(field, &records, polys, n)
+    // (the bug: three hypergeometric solutions of an equation of order two,
+    // (1 - n/3)*(n + 1)! and 5/4 of it from n = 3 on: similar terms whose
+    // quotient q(n + 1)/q(n) of ratios has a q which is no polynomial, in two
+    // similarity classes)
+    let mut chosen: Vec<Solution> = independent(field, &records, polys, n)?;
+    if liouvillian && 1 < order && chosen.len() < order {
+        chosen.extend(liouvillian_records(field, polys, n, depth, avoid)?);
+        chosen = independent(field, &chosen, polys, n)?;
+    }
+    Ok(chosen)
 }
 
-/// A maximal independent subset of the solutions, the earlier ones
-/// preferred (`_independent`).
+// ---------------------------------------------------------------------------
+// Liouvillian solutions: interlacings of hypergeometric terms
+
+/// `N**j` as its remainder of order below `d`, for `j = 0`.
+fn unit_remainder(d: usize) -> Vec<Basic> {
+    (0..d).map(|j| int(i64::from(j == 0))).collect()
+}
+
+/// The remainder of the right division by `L` (the `coefficients`) of `N` times
+/// the operator of order below `d` whose coefficients are `remainder`: `N**d`
+/// is replaced by `N**d - L/p_d` (`_times_shift`).
+fn times_shift(remainder: &[Basic], coefficients: &[Basic], n: &Basic) -> PolyResult<Vec<Basic>> {
+    let d: usize = coefficients.len() - 1;
+    let next: Basic = add(&[n.clone(), int(1)])?;
+    let mut moved: Vec<Basic> = remainder
+        .iter()
+        .map(|c| normal(&subs(c, n, &next)?))
+        .collect::<PolyResult<_>>()?;
+    let top: Basic = moved.pop().expect("an operator of positive order");
+    let mut result: Vec<Basic> = vec![Basic::zero()];
+    result.extend(moved);
+    if top == Basic::zero() {
+        return Ok(result);
+    }
+    result
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let product: Basic = mul(&[top.clone(), coefficients[i].clone()])?;
+            normal(&sub(r, &div(&product, &coefficients[d])?)?)
+        })
+        .collect()
+}
+
+/// The `entries` times the least common multiple of their denominators.
+fn cleared(entries: &[Basic]) -> PolyResult<Vec<Basic>> {
+    let mut common: Basic = Basic::one();
+    for v in entries {
+        common = crate::polys::polytools::lcm_expr(&common, &denom_of(&together(v)?)?, &[])?;
+    }
+    entries
+        .iter()
+        .map(|v| normal(&mul(&[v.clone(), common.clone()])?))
+        .collect()
+}
+
+/// The polynomial coefficients `c_0, ..., c_e` (`e` the last column) of a
+/// dependency of the columns when the first `e` are independent and the last
+/// one depends on them; `None` when the columns are independent
+/// (`_first_dependency`).
+fn first_dependency(columns: &[Vec<Basic>]) -> PolyResult<Option<Vec<Basic>>> {
+    let e: usize = columns.len() - 1;
+    let rows: Vec<Vec<Basic>> = (0..columns[0].len())
+        .map(|j| columns.iter().map(|c| c[j].clone()).collect())
+        .collect();
+    let (reduced, pivots) = row_reduce(&rows)?;
+    if pivots.len() == e + 1 {
+        return Ok(None);
+    }
+    let mut vector: Vec<Basic> = vec![Basic::zero(); e + 1];
+    vector[e] = Basic::one();
+    for (row, column) in pivots.iter().enumerate() {
+        vector[*column] = normal(&neg(&reduced[row][e])?)?;
+    }
+    cleared(&vector).map(Some)
+}
+
+/// The coefficients `[c_0, ..., c_e]`, polynomials in `n`, of the left multiple
+/// `sum c_i(n) N**(m i)` of `L = sum p_i(n) N**i` of the least order `e` in
+/// `N**m`: the remainders of the right divisions of `1, N**m, N**(2 m), ...`
+/// by `L` (of order below `d`, so that `d + 1` of them are dependent: `e <=
+/// d`) until they are dependent over the rational functions. Every solution of
+/// `L` is one of it (`_left_multiple`).
+fn left_multiple(coefficients: &[Basic], n: &Basic, m: usize) -> PolyResult<Option<Vec<Basic>>> {
+    let d: usize = coefficients.len() - 1;
+    let mut remainder: Vec<Basic> = unit_remainder(d);
+    let mut powers: Vec<Vec<Basic>> = vec![remainder.clone()];
+    for step in 1..=m * d {
+        remainder = times_shift(&remainder, coefficients, n)?;
+        if step % m != 0 {
+            continue;
+        }
+        powers.push(remainder.clone());
+        let found: Option<Vec<Basic>> = first_dependency(&powers)?;
+        if found.is_some() {
+            return Ok(found);
+        }
+    }
+    Ok(None)
+}
+
+/// The least common left multiple of the operators `A` and `B` (their
+/// coefficients), with polynomial coefficients: the first dependency of the
+/// pairs of remainders of `N**k` by `A` and by `B`, which vanishes on the
+/// solutions of both (`_lclm`).
+fn lclm(a: &[Basic], b: &[Basic], n: &Basic) -> PolyResult<Option<Vec<Basic>>> {
+    let (da, db): (usize, usize) = (a.len() - 1, b.len() - 1);
+    let mut left: Vec<Basic> = unit_remainder(da);
+    let mut right: Vec<Basic> = unit_remainder(db);
+    let mut columns: Vec<Vec<Basic>> = vec![[left.clone(), right.clone()].concat()];
+    for _ in 0..da + db {
+        left = times_shift(&left, a, n)?;
+        right = times_shift(&right, b, n)?;
+        columns.push([left.clone(), right.clone()].concat());
+        let found: Option<Vec<Basic>> = first_dependency(&columns)?;
+        if found.is_some() {
+            return Ok(found);
+        }
+    }
+    Ok(None)
+}
+
+/// The coefficients of `A B` (`sum a_i(n) b_j(n + i) N**(i + j)`), cleared of
+/// denominators (`_composed`).
+fn composed(a: &[Basic], b: &[Basic], n: &Basic) -> PolyResult<Vec<Basic>> {
+    let mut out: Vec<Basic> = vec![Basic::zero(); a.len() + b.len() - 1];
+    for (i, ai) in a.iter().enumerate() {
+        let at: Basic = add(&[n.clone(), int(i as i64)])?;
+        for (j, bj) in b.iter().enumerate() {
+            out[i + j] = add(&[out[i + j].clone(), mul(&[ai.clone(), subs(bj, n, &at)?])?])?;
+        }
+    }
+    let out: Vec<Basic> = out.iter().map(normal).collect::<PolyResult<_>>()?;
+    cleared(&out)
+}
+
+/// The most levels of nested sums in a right-hand side whose annihilator is
+/// built (`_MAX_NESTING`).
+const MAX_NESTING: usize = 6;
+
+/// An operator (its coefficients, polynomials in `n`) with the index from
+/// which it annihilates an expression.
+type Annihilator = (Vec<Basic>, i64);
+
+/// An operator `A` (its coefficients, polynomials in `n`) with `A f = 0` for
+/// `n` from the index returned on, for a d'Alembertian `f`: a hypergeometric
+/// term `h` gives `N - h(n + 1)/h(n)`; `h(n) S(n)` with `S` an indefinite sum
+/// `Sum(g(k), (k, lo, n + c))` (`lo` and the integer `c` free of `n`, `g` free
+/// of `n`) or a harmonic number `harmonic(n + c, r)` gives `A' (d(n) N -
+/// u(n))`, `u/d` the ratio `h(n + 1)/h(n)` and `A'` the annihilator of `(d(n)
+/// N - u(n)) h S = d(n) h(n + 1) g(n + c + 1)`; a sum of such terms the least
+/// common left multiple of theirs. `None` for the other expressions (products
+/// of sums, sums whose summand depends on `n`). The telescoping `S(n + 1) -
+/// S(n) = g(n + c + 1)` holds once `n + c + 1 >= lo`: the index returned is
+/// the first (`_annihilator`).
+fn annihilator(f: &Basic, n: &Basic, depth: usize) -> PolyResult<Option<Annihilator>> {
+    if depth > MAX_NESTING {
+        return Ok(None);
+    }
+    let terms: Vec<Basic> = terms_of(&expand(f)?);
+    if terms.len() > 1 {
+        let mut result: Option<Vec<Basic>> = None;
+        let mut first: i64 = 0;
+        for term in &terms {
+            let Some((operator, from)) = annihilator(term, n, depth + 1)? else {
+                return Ok(None);
+            };
+            first = first.max(from);
+            result = match result {
+                None => Some(operator),
+                Some(known) => match lclm(&known, &operator, n)? {
+                    Some(multiple) => Some(multiple),
+                    None => return Ok(None),
+                },
+            };
+        }
+        return Ok(result.map(|operator| (operator, first)));
+    }
+    let term: &Basic = &terms[0];
+    if !term.has(n) {
+        return Ok((*term != Basic::zero()).then(|| (vec![int(-1), int(1)], 0)));
+    }
+    let has_sums = |e: &Basic| has_sum(e) || has_function(e, &[Function::Harmonic]);
+    let factors: Vec<Basic> = factors_of(term);
+    let sums: Vec<usize> = (0..factors.len())
+        .filter(|i| has_sums(&factors[*i]) && factors[*i].has(n))
+        .collect();
+    if sums.is_empty() {
+        let Some(ratio) = hypergeometric_ratio(term, n)? else {
+            return Ok(None);
+        };
+        let (numerator, denominator) = crate::core::expr::as_numer_denom(&together(&ratio)?)?;
+        return Ok(Some((vec![neg(&numerator)?, denominator], 0)));
+    }
+    let [at] = sums[..] else {
+        return Ok(None);
+    };
+    let s: &Basic = &factors[at];
+    let others: Vec<Basic> = factors
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != at)
+        .map(|(_, g)| g.clone())
+        .collect();
+    let h: Basic = mul(&others)?;
+    let ratio_h: Option<Basic> = if h.has(n) {
+        hypergeometric_ratio(&h, n)?
+    } else {
+        Some(Basic::one())
+    };
+    let Some(ratio_h) = ratio_h.filter(|_| !has_sums(&h)) else {
+        return Ok(None);
+    };
+    let (step, first): (Basic, i64) = if let Some((k, lo, hi)) = single_limit(s).filter(|_| is_sum(s)) {
+        let Some(c) = integer_value(&normal(&sub(&hi, n)?)?).filter(|_| !lo.has(n) && !s.args()[0].has(n)) else {
+            return Ok(None);
+        };
+        let step: Basic = subs(&s.args()[0], &k, &add(&[n.clone(), int(c + 1)])?)?;
+        (step, integer_value(&lo).map_or(0, |lo| lo - c - 1))
+    } else if s.is_function(Function::Harmonic) {
+        let r: Basic = s.args().get(1).cloned().unwrap_or_else(Basic::one);
+        let Some(c) = integer_value(&normal(&sub(&s.args()[0], n)?)?).filter(|_| !r.has(n)) else {
+            return Ok(None);
+        };
+        (pow(&add(&[n.clone(), int(c + 1)])?, &neg(&r)?)?, -c)
+    } else {
+        return Ok(None);
+    };
+    // (d(n) N - u(n)) (h S) = d(n) h(n + 1) g(n + c + 1), the ratio of h u/d
+    // in lowest terms (the bug: the factor d(n) was left out, so that the
+    // annihilator of n*harmonic(n) was (n + 1)*(N - 1)**2)
+    let (numerator, denominator) = crate::core::expr::as_numer_denom(&together(&ratio_h)?)?;
+    let image: Basic = mul(&[denominator.clone(), subs(&h, n, &add(&[n.clone(), int(1)])?)?, step])?;
+    let Some((inner, inner_first)) = annihilator(&image, n, depth + 1)? else {
+        return Ok(None);
+    };
+    let operator: Vec<Basic> = composed(&inner, &[neg(&numerator)?, denominator], n)?;
+    Ok(Some((operator, first.max(inner_first).max(0))))
+}
+
+/// `1` when `n = j mod m`, `0` otherwise, for integer `n`: the mean of the
+/// `m`-th roots of unity to the power `n - j`, written with `(-1)**(n - j)`
+/// and cosines (`(1 + 2*cos(2*pi*(n - 1)/3))/3` for `m = 3`, `j = 1`)
+/// (`_indicator`).
+fn indicator(n: &Basic, j: i64, m: i64) -> R {
+    let r: Basic = sub(n, &int(j))?;
+    let mut terms: Vec<Basic> = vec![Basic::one()];
+    for l in 1..=(m - 1) / 2 {
+        let angle: Basic = div(&mul(&[int(2 * l), Basic::atom(Head::Pi), r.clone()])?, &int(m))?;
+        terms.push(mul(&[
+            int(2),
+            crate::functions::elementary::trigonometric::cos(&angle)?,
+        ])?);
+    }
+    if m % 2 == 0 {
+        terms.push(pow(&int(-1), &r)?);
+    }
+    div(&add(&terms)?, &int(m))
+}
+
+/// A hypergeometric solution `w(t) = c(t) z**t prod Gamma(t - alpha)**e_alpha`
+/// of the operator of the sections in `t = n/m` (`alpha` the roots of `a`,
+/// `e_alpha` their multiplicities, of `b` negated), its ratio `w(t + 1)/w(t)`,
+/// and the least index from which `w(n/m)` and the ratios at `t = n/m` are
+/// defined and nonzero (the rational roots `alpha` and those of `c(t)`,
+/// `c(t + 1)` give the poles and zeros) (`_Interlaced`).
+struct Interlaced {
+    c: Basic,
+    z: Basic,
+    roots: Vec<(Basic, i64)>,
+    ratio: Basic,
+    start: i64,
+}
+
+impl Interlaced {
+    /// `w(n/m)/w(first/m)`, written with rising factorials of length `(n -
+    /// first)/m`: exact at the indices of the class of `first`
+    /// (`RisingFactorial(1/2, k)`, no `gamma(1/2)`) (`section`).
+    fn section(&self, n: &Basic, t: &Basic, m: i64, first: i64) -> R {
+        let length: Basic = div(&sub(n, &int(first))?, &int(m))?;
+        let base: Basic = Basic::rational(Int::from(first), Int::from(m))?;
+        let quotient: Basic = div(&subs(&self.c, t, &div(n, &int(m))?)?, &subs(&self.c, t, &base)?)?;
+        let mut value: Basic = mul(&[crate::polys::polytools::cancel(&quotient, &[])?, pow(&self.z, &length)?])?;
+        for (alpha, e) in &self.roots {
+            let rising: Basic = crate::functions::combinatorial::factorials::rf(&sub(&base, alpha)?, &length)?;
+            value = mul(&[value, pow(&rising, &int(*e))?])?;
+        }
+        Ok(value)
+    }
+}
+
+/// The roots of the polynomial `p` in `t` with their multiplicities, `None`
+/// when they are not found.
+fn roots_or_none(p: &Basic, t: &Basic) -> PolyResult<Option<Vec<(Basic, i64)>>> {
+    match crate::polys::polyroots::roots(p, std::slice::from_ref(t), true, true, None) {
+        Ok(found) => Ok(Some(found.iter().map(|(r, m)| (r.clone(), *m as i64)).collect())),
+        Err(e) if soft_failure(&e) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// [`Interlaced`] of the hypergeometric term of `core` in the variable `t`;
+/// `None` when the roots of `a` or `b` are not all found
+/// (`_interlaced_term`).
+fn interlaced_term(core: &Core, t: &Basic, m: i64) -> PolyResult<Option<Interlaced>> {
+    let (c, z, a, b) = core;
+    let following: Basic = subs(c, t, &add(&[t.clone(), int(1)])?)?;
+    let mut ratio: Basic = div(&mul(&[z.clone(), following.clone()])?, c)?;
+    let mut rational: Vec<Rat> = Vec::new();
+    let mut found_roots: Vec<(Basic, i64)> = Vec::new();
+    for (polynomial, sign) in [(a, 1), (b, -1)] {
+        if !polynomial.has(t) {
+            continue;
+        }
+        let Some(found) = roots_or_none(polynomial, t)? else {
+            return Ok(None);
+        };
+        let count: i64 = found.iter().map(|(_, multiplicity)| multiplicity).sum();
+        if count != Poly::new(polynomial, std::slice::from_ref(t))?.degree(0)? {
+            return Ok(None);
+        }
+        for (root, multiplicity) in found {
+            ratio = mul(&[ratio, pow(&sub(t, &root)?, &int(sign * multiplicity))?])?;
+            if is_rational_node(&root) {
+                rational.extend(root.as_rational().cloned());
+            }
+            found_roots.push((root, sign * multiplicity));
+        }
+    }
+    for polynomial in [c, &following] {
+        if polynomial.has(t) {
+            let Some(found) = roots_or_none(polynomial, t)? else {
+                return Ok(None);
+            };
+            rational.extend(
+                found
+                    .iter()
+                    .filter(|(r, _)| is_rational_node(r))
+                    .filter_map(|(r, _)| r.as_rational().cloned()),
+            );
+        }
+    }
+    let mut start: i64 = 0;
+    for r in &rational {
+        // a pole or a zero of the ratio at t = r: n = m*r, and every n below
+        // it in the class
+        let below: Int = crate::numbers::rat_floor(&(r * Rat::from(m)));
+        let below: i64 =
+            i64::try_from(&below).map_err(|_| PolyError::Value("a singularity at a huge index".to_string()))?;
+        start = start.max(below + 1);
+    }
+    Ok(Some(Interlaced {
+        c: c.clone(),
+        z: z.clone(),
+        roots: found_roots,
+        ratio: crate::polys::polytools::cancel(&ratio, &[])?,
+        start,
+    }))
+}
+
+/// The solutions of the recurrence which are interlacings of hypergeometric
+/// terms (Hendriks and Singer): for `m = 2, ..., d`, every solution is one of
+/// the left multiple `M` of the recurrence in `N**m` ([`left_multiple`]),
+/// whose solutions are the sequences whose `m` sections `y(m k + j)` solve
+/// recurrences in `k`; the hypergeometric solutions of the sections are the
+/// `w(k + j/m)` for the hypergeometric solutions `w(t)` of `M` in `t = n/m` (a
+/// solution `v(k)` of the section `j` gives the solution `v(t - j/m)`, of a
+/// rational ratio). The solutions of the recurrence in their span are found by
+/// linear algebra on the values of the sections ([`interlacings`]). An
+/// irreducible operator of order `m` with a Liouvillian solution is gauge
+/// equivalent to `N**m + r` (Hendriks and Singer; Cha and van Hoeij), so that
+/// its solutions are combinations of shifts of interlacings, whose sections
+/// are sums of hypergeometric terms which solve the sections of `M` one by
+/// one: the Liouvillian solutions of the irreducible right factors of the
+/// recurrence are all found (over the field of its coefficients, with the
+/// roots `z` adjoined) (`_liouvillian_records`).
+fn liouvillian_records(
+    field: &Field,
+    polys: &[Dense],
+    n: &Basic,
+    depth: usize,
+    avoid: &BTreeSet<Basic>,
+) -> PolyResult<Vec<Solution>> {
+    let d: usize = polys.len() - 1;
+    let coefficients: Vec<Basic> = polys
+        .iter()
+        .map(|p| field.expression(p, n))
+        .collect::<PolyResult<_>>()?;
+    let mut found: Vec<Solution> = Vec::new();
+    for m in 2..=d {
+        let Some(multiple) = left_multiple(&coefficients, n, m)? else {
+            continue;
+        };
+        let scaled: Basic = mul(&[int(m as i64), n.clone()])?;
+        let at_sections: Vec<Basic> = multiple
+            .iter()
+            .map(|c| subs(c, n, &scaled))
+            .collect::<PolyResult<_>>()?;
+        let sections: Vec<Dense> = normalized(field, &coefficient_polys(field, &at_sections, n)?);
+        if sections.len() < 2 {
+            continue;
+        }
+        let mut terms: Vec<Interlaced> = Vec::new();
+        for h in hypergeometric_records(field, &sections, n, depth, avoid)? {
+            terms.extend(interlaced_term(&h.core, n, m as i64)?);
+        }
+        if !terms.is_empty() {
+            found.extend(interlacings(&coefficients, n, m as i64, &terms, &multiple)?);
+        }
+    }
+    Ok(found)
+}
+
+/// The solutions `y(n) = sum A_{s, j} [n = j mod m] w_s(n/m)/w_s(n_j/m)` of the
+/// recurrence, `n_j` the first index of the class `j` modulo `m` from the
+/// start on, the indicator `[n = j mod m]` written `sum omega**(l (n - j))/m`,
+/// `omega = exp(2 pi I/m)`, and the quotient of the values of `w_s` with rising
+/// factorials of length `(n - n_j)/m` (exact at the indices of the class: the
+/// unknowns `A` are values of the solution, no `gamma(1/3)` comes in). A basis
+/// of the solutions in reduced echelon form in the `A`. The unknowns solve the
+/// recurrence at the indices from the start on: its values there are those of
+/// the sections, products of the ratios at rational points (exact). Such a `y`
+/// solves `M = B L`, so that `L y` solves `B` (of order `m e - d`): zero at `m
+/// e - d` consecutive indices past the poles of the coefficients of `B` and
+/// the zeros of its leading one, it is zero from there on; the equations run
+/// past those indices, and the solutions satisfy the recurrence at every index
+/// from the start on (`_interlacings`).
+fn interlacings(
+    coefficients: &[Basic],
+    n: &Basic,
+    m: i64,
+    terms: &[Interlaced],
+    multiple: &[Basic],
+) -> PolyResult<Vec<Solution>> {
+    let d: usize = coefficients.len() - 1;
+    let e: usize = multiple.len() - 1;
+    let Some(quotient) = right_quotient(multiple, m as usize, coefficients, n)? else {
+        return Ok(Vec::new());
+    };
+    let mut start: i64 = terms.iter().map(|t| t.start).max().expect("a term");
+    for c in [&coefficients[d], &multiple[e]] {
+        if let Some(last) = last_integer_root(c, n)? {
+            start = start.max(last + 1);
+        }
+    }
+    // the index past which the recurrence B propagates the zeros
+    let mut propagated: i64 = start;
+    for (i, q) in quotient.iter().enumerate() {
+        let (numerator, denominator) = crate::core::expr::as_numer_denom(&together(q)?)?;
+        let mut singular: Vec<Basic> = vec![denominator];
+        if i + 1 == quotient.len() {
+            singular.push(numerator);
+        }
+        for p in &singular {
+            if let Some(last) = last_integer_root(p, n)? {
+                propagated = propagated.max(last + 1);
+            }
+        }
+    }
+    let classes: usize = m as usize;
+    let count: usize = terms.len() * classes;
+    let last_row: i64 = (propagated + m * e as i64 - d as i64).max(start + count as i64 + 2) + m;
+    // the values of each section, normalised at its first point from the start
+    let mut values: Vec<BTreeMap<i64, Basic>> = Vec::new();
+    let mut first: Vec<BTreeMap<i64, i64>> = Vec::new();
+    for term in terms {
+        let mut table: BTreeMap<i64, Basic> = BTreeMap::new();
+        let mut firsts: BTreeMap<i64, i64> = BTreeMap::new();
+        for at in start..=last_row + d as i64 {
+            let j: i64 = at % m;
+            // (the section is met first at `at` itself)
+            let here: Basic = if *firsts.entry(j).or_insert(at) < at {
+                let point: Basic = Basic::rational(Int::from(at - m), Int::from(m))?;
+                normal(&mul(&[table[&(at - m)].clone(), subs(&term.ratio, n, &point)?])?)?
+            } else {
+                Basic::one()
+            };
+            table.insert(at, here);
+        }
+        values.push(table);
+        first.push(firsts);
+    }
+    let mut rows: Vec<Vec<Basic>> = Vec::new();
+    for at in start..=last_row {
+        let mut row: Vec<Basic> = vec![Basic::zero(); count];
+        for (i, c) in coefficients.iter().enumerate() {
+            let point: i64 = at + i as i64;
+            let p: Basic = value(c, n, at)?;
+            for (s, table) in values.iter().enumerate() {
+                let column: usize = s * classes + (point % m) as usize;
+                row[column] = add(&[row[column].clone(), mul(&[p.clone(), table[&point].clone()])?])?;
+            }
+        }
+        rows.push(row.iter().map(normal).collect::<PolyResult<_>>()?);
+    }
+    let (reduced, pivots) = row_reduce(&rows)?;
+    let free: Vec<usize> = (0..count).filter(|f| !pivots.contains(f)).collect();
+    if free.is_empty() {
+        return Ok(Vec::new());
+    }
+    let indicators: Vec<Basic> = (0..m).map(|j| indicator(n, j, m)).collect::<PolyResult<_>>()?;
+    // (the cores of the terms are written in n for t)
+    let mut sections: Vec<Basic> = Vec::new();
+    for (s, term) in terms.iter().enumerate() {
+        for (j, at_class) in indicators.iter().enumerate() {
+            let section: Basic = term.section(n, n, m, first[s][&(j as i64)])?;
+            sections.push(mul(&[at_class.clone(), section])?);
+        }
+    }
+    let mut solutions: Vec<Solution> = Vec::new();
+    for f in free {
+        let mut weights: Vec<Basic> = vec![Basic::zero(); count];
+        weights[f] = Basic::one();
+        for (row, column) in pivots.iter().enumerate() {
+            weights[*column] = neg(&reduced[row][f])?;
+        }
+        let parts: Vec<Basic> = weights
+            .iter()
+            .zip(&sections)
+            .filter(|(w, _)| **w != Basic::zero())
+            .map(|(w, section)| mul(&[w.clone(), section.clone()]))
+            .collect::<PolyResult<_>>()?;
+        solutions.push((add(&parts)?, start));
+    }
+    Ok(solutions)
+}
+
+/// The coefficients of `B` with `sum multiple[i] N**(m i) = B L`, `L` the
+/// recurrence of the `coefficients` (the right division, exact; `None` when it
+/// is not, which the construction of the left multiple excludes)
+/// (`_right_quotient`).
+fn right_quotient(multiple: &[Basic], m: usize, coefficients: &[Basic], n: &Basic) -> PolyResult<Option<Vec<Basic>>> {
+    let d: usize = coefficients.len() - 1;
+    let top: usize = m * (multiple.len() - 1);
+    let mut remainder: Vec<Basic> = vec![Basic::zero(); top + 1];
+    for (i, c) in multiple.iter().enumerate() {
+        remainder[m * i] = c.clone();
+    }
+    let mut quotient: Vec<Basic> = Vec::new();
+    for k in (d..=top).rev() {
+        let current: Basic = remainder[k].clone();
+        if current == Basic::zero() {
+            quotient.push(Basic::zero());
+            continue;
+        }
+        let at: Basic = add(&[n.clone(), int((k - d) as i64)])?;
+        let q: Basic = normal(&div(&current, &subs(&coefficients[d], n, &at)?)?)?;
+        for (i, p) in coefficients.iter().enumerate() {
+            let product: Basic = mul(&[q.clone(), subs(p, n, &at)?])?;
+            remainder[k - d + i] = normal(&sub(&remainder[k - d + i], &product)?)?;
+        }
+        quotient.push(q);
+    }
+    for r in remainder.iter().take(d) {
+        if !is_zero(r)? {
+            return Ok(None);
+        }
+    }
+    quotient.reverse();
+    Ok(Some(quotient))
+}
+
+/// The largest nonnegative integer root of the polynomial `p` in `n`, `None`
+/// when there is none (`_last_integer_root`).
+fn last_integer_root(p: &Basic, n: &Basic) -> PolyResult<Option<i64>> {
+    if !p.has(n) {
+        return Ok(None);
+    }
+    let (numerator, _) = crate::core::expr::as_numer_denom(&together(p)?)?;
+    Ok(roots_or_none(&numerator, n)?.and_then(|found| {
+        found
+            .iter()
+            .filter_map(|(r, _)| integer_value(r))
+            .filter(|v| *v >= 0)
+            .max()
+    }))
+}
+
+/// A maximal independent subset of the solutions, the earlier ones preferred:
+/// solutions of a recurrence of order `d` are independent when their values at
+/// `d` consecutive points, past the roots of the leading coefficient, are
+/// (`_independent`).
 fn independent(field: &Field, records: &[Solution], polys: &[Dense], n: &Basic) -> PolyResult<Vec<Solution>> {
     let d: usize = polys.len() - 1;
     let leading: &Dense = &polys[d];
@@ -2437,40 +3537,45 @@ fn independent(field: &Field, records: &[Solution], polys: &[Dense], n: &Basic) 
     } else {
         Vec::new()
     };
-    let start: i64 = records
-        .iter()
-        .map(|r| r.1)
-        .chain(roots)
-        .chain(std::iter::once(-1))
-        .max()
-        .unwrap_or(-1)
-        + 1;
-    let mut chosen: Vec<Solution> = Vec::new();
-    let mut rows: Vec<Vec<Basic>> = Vec::new();
-    for record in records {
-        if chosen.len() >= d {
-            break;
-        }
-        let values: Vec<Basic> = (start..start + d as i64)
-            .map(|at| value(&record.0, n, at))
-            .collect::<PolyResult<_>>()?;
-        if values.iter().any(not_finite) {
-            continue;
-        }
-        let mut extended: Vec<Vec<Basic>> = rows.clone();
-        extended.push(values.clone());
-        if rank(&extended)? > rows.len() {
-            rows.push(values);
-            chosen.push(record.clone());
-        }
-    }
-    Ok(chosen)
+    let start: i64 = records.iter().map(|r| r.1).chain(roots).fold(-1, i64::max) + 1;
+    independent_from(records, n, d, start)
 }
 
 /// A basis of the d'Alembertian solutions of
 /// `sum coefficients[i] * y(n + i) = 0`: the nested indefinite sums of
-/// hypergeometric terms (`rsolve_dalembertian`).
+/// hypergeometric terms (Abramov and Petkovšek). When their number is the
+/// order of the recurrence, they are all the solutions
+/// (`rsolve_dalembertian`).
 pub fn rsolve_dalembertian(coefficients: &[Basic], n: &Basic) -> PolyResult<Vec<Basic>> {
+    closed_solutions(coefficients, n, Kind::Dalembertian)
+}
+
+/// A basis of the Liouvillian solutions found of `sum coefficients[i] * y(n +
+/// i) = 0`: the d'Alembertian solutions ([`rsolve_dalembertian`]), the
+/// interlacings of hypergeometric terms of Hendriks and Singer, and the nested
+/// sums which the reductions by hypergeometric solutions give over them. An
+/// interlacing of `m` sections is written as a sum over the classes `j` modulo
+/// `m` of the indicator of the class (`((-1)**n + 1)/2`, `(2*cos(2*pi*n/3) +
+/// 1)/3`) times `w(n/m)/w(n_j/m)`, `w` a hypergeometric term in `t = n/m`
+/// (`w(t + 1)/w(t)` rational) and `n_j` the first index of the class: the
+/// quotient is a product of rising factorials of length `(n - n_j)/m`, so that
+/// the values are exact, without `gamma(1/3)` or `sqrt(pi)`. These are all the
+/// solutions of the irreducible right factors with Liouvillian solutions
+/// (Hendriks and Singer: each is gauge equivalent to `N**m - r(n)`; the factor
+/// is found through its left multiple in `N**m`). Not found: the solutions of
+/// a left factor brought up through a right factor whose solutions are
+/// Liouvillian but not hypergeometric (a sum over an interlacing as the inner
+/// level of a reduction is found, as the outer one it is not), and the
+/// interlacings over an extension of the field of the coefficients other than
+/// the roots of unity and the roots of the polynomials of the sections
+/// (`rsolve_liouvillian`).
+pub fn rsolve_liouvillian(coefficients: &[Basic], n: &Basic) -> PolyResult<Vec<Basic>> {
+    closed_solutions(coefficients, n, Kind::Liouvillian)
+}
+
+/// The solutions of [`rsolve_dalembertian`] and [`rsolve_liouvillian`], their
+/// sums in closed form where the summation finds one (`_closed_solutions`).
+fn closed_solutions(coefficients: &[Basic], n: &Basic, kind: Kind) -> PolyResult<Vec<Basic>> {
     let context: Context = context(coefficients, n)?;
     let operator: Operator = context.operator(coefficients, n, true)?;
     if operator.order() < 0 {
@@ -2478,12 +3583,10 @@ pub fn rsolve_dalembertian(coefficients: &[Basic], n: &Basic) -> PolyResult<Vec<
     }
     let avoid: BTreeSet<Basic> = avoided(coefficients, n);
     let mut result: Vec<Basic> = Vec::new();
-    for (expr, start) in operator.dalembertian_solutions(&avoid)? {
-        if operator.checked(&expr, &Basic::zero(), start, 6)? {
-            let closed: Basic = closed_form(&expr)?;
-            if !hidden_zeros(&closed) {
-                result.push(context.restored(&closed)?);
-            }
+    for (expr, _) in solution_records(&context, coefficients, n, &avoid, kind)? {
+        let closed: Basic = closed_form(&expr)?;
+        if !hidden_zeros(&closed) {
+            result.push(closed);
         }
     }
     Ok(result)
@@ -2494,11 +3597,11 @@ pub fn rsolve_dalembertian(coefficients: &[Basic], n: &Basic) -> PolyResult<Vec<
 
 /// `expr` at `n = at`, the sums and products with integer limits written
 /// out (`_value`).
-fn value(expr: &Basic, n: &Basic, at: i64) -> R {
+pub(crate) fn value(expr: &Basic, n: &Basic, at: i64) -> R {
     evaluated(&subs(expr, n, &int(at))?)
 }
 
-fn evaluated(expr: &Basic) -> R {
+pub(crate) fn evaluated(expr: &Basic) -> R {
     if !has_sum_or_product(expr) {
         if has_function(expr, &[Function::RisingFactorial, Function::Factorial]) {
             return doit(expr);
@@ -2538,7 +3641,7 @@ fn evaluated(expr: &Basic) -> R {
 }
 
 /// `e` expanded and cancelled (`_normal`).
-fn normal(e: &Basic) -> R {
+pub(crate) fn normal(e: &Basic) -> R {
     let expanded: Basic = expand(e)?;
     match crate::polys::polytools::cancel(&expanded, &[]) {
         Ok(c) => Ok(c),
@@ -2548,7 +3651,7 @@ fn normal(e: &Basic) -> R {
     }
 }
 
-fn soft_failure(e: &PolyError) -> bool {
+pub(crate) fn soft_failure(e: &PolyError) -> bool {
     matches!(e, PolyError::Polys(..) | PolyError::Value(_) | PolyError::Type(_)) || genuine_not_implemented(e)
 }
 
@@ -2705,7 +3808,7 @@ pub fn is_recurrence_solution(
     operator.checked(&context.rename(solution)?, &context.rename(rhs)?, start, count)
 }
 
-fn checked(
+pub(crate) fn checked(
     coefficients: &[Basic],
     n: &Basic,
     solution: &Basic,
@@ -2736,7 +3839,7 @@ fn same_function(t: &Basic, y: &Basic) -> bool {
     }
 }
 
-fn applications(e: &Basic, y: &Basic) -> Vec<Basic> {
+pub(crate) fn applications(e: &Basic, y: &Basic) -> Vec<Basic> {
     e.atoms(Some(&|t: &Basic| same_function(t, y)))
 }
 
@@ -2745,7 +3848,7 @@ fn applications(e: &Basic, y: &Basic) -> Vec<Basic> {
 /// least shift is not negative: the coefficients of the shifts below the
 /// least one are zero (`y(n + 1) = 1` says nothing about `y(0)`, which stays
 /// free). A negative least shift `-s` moves the index up by `s` (`_parse`).
-fn parse(equation: &Basic, y: &Basic) -> PolyResult<(Vec<Basic>, Basic, Basic)> {
+pub(crate) fn parse(equation: &Basic, y: &Basic) -> PolyResult<(Vec<Basic>, Basic, Basic)> {
     let argument: Option<&Basic> = if y.args().len() == 1 { Some(&y.args()[0]) } else { None };
     let Some(n) = argument.filter(|a| a.is_symbol()).cloned() else {
         return Err(PolyError::Value(format!("{} is not a function of one symbol", y)));
@@ -2854,7 +3957,7 @@ fn linear_parts(expr: &Basic, y: &Basic, n: &Basic, order: i64) -> PolyResult<(V
 
 /// `f(n + 1)/f(n)` when it is a rational function of `n`
 /// (`_hypergeometric_ratio`).
-fn hypergeometric_ratio(f: &Basic, n: &Basic) -> PolyResult<Option<Basic>> {
+pub(crate) fn hypergeometric_ratio(f: &Basic, n: &Basic) -> PolyResult<Option<Basic>> {
     if *f == Basic::zero() {
         return Ok(None);
     }
@@ -2874,14 +3977,17 @@ fn hypergeometric_ratio(f: &Basic, n: &Basic) -> PolyResult<Option<Basic>> {
 }
 
 /// The initial values, by the index.
-type Points = BTreeMap<i64, Basic>;
+pub(crate) type Points = BTreeMap<i64, Basic>;
 
 /// The general solution of a linear recurrence with polynomial (or
-/// rational) coefficients, written with `y(n + i)`, as a d'Alembertian
-/// expression with the constants `C0, C1, ...`; `None` when the
-/// d'Alembertian solutions do not span the solutions, or when the
-/// right-hand side is not a sum of hypergeometric terms with a
-/// d'Alembertian particular solution. With `init`, the values
+/// rational) coefficients, written with `y(n + i)`, as a Liouvillian
+/// expression ([`rsolve_liouvillian`]: d'Alembertian solutions and
+/// interlacings) with the constants `C0, C1, ...`; `None` when the solutions
+/// found do not span the solutions (fewer than the order), or when the
+/// right-hand side is not a sum of hypergeometric and d'Alembertian terms
+/// (harmonic numbers, indefinite sums of hypergeometric terms, nested) with a
+/// particular solution among the Liouvillian solutions of the recurrence
+/// composed with the annihilator of the right-hand side. With `init`, the values
 /// `[(y(0), ...), (y(1), ...)]` determine the constants; those which they
 /// leave free stay. The equation holds for every `n >= 0`: when the least
 /// shift is `y(n + m)`, `m > 0`, the values `y(0), ..., y(m - 1)` are free
@@ -2898,10 +4004,11 @@ type Points = BTreeMap<i64, Basic>;
 /// so that the solution is right at them or undefined, never another value
 /// (`rsolve_linear`).
 ///
-/// Coefficients rational in `c**n` (a `q`-difference equation,
-/// [`super::qrecurr`]): the solutions polynomial in `n` and rational in
-/// `c**n`, a general solution when they span the solutions; other
-/// coefficients which are not rational in `n` give `None`. A function of more
+/// Coefficients rational in `n` and `c**n` (a `q`-difference equation, or a
+/// mixed one: [`super::qrecurr`]): the solutions rational in `n` and `c**n`,
+/// the q-hypergeometric and the d'Alembertian ones, a general solution when
+/// they span the solutions; other coefficients which are not rational in `n`
+/// give `None`. A function of more
 /// arguments, `F(n + 1, x) = a(n)*F(n, phi(x))`: [`rsolve_functional`].
 pub fn rsolve_linear(equation: &Basic, y: &Basic, init: Option<&[(Basic, Basic)]>) -> PolyResult<Option<Basic>> {
     // (the bug: y(n + 1) = C0*y(n) gave C0*C0**n, and with y(0) = 5 the
@@ -3108,6 +4215,14 @@ fn rsolve_linear_apart(equation: &Basic, y: &Basic, init: Option<&[(Basic, Basic
     } else {
         equation.clone()
     };
+    let mut exprs: Vec<Basic> = coefficients.clone();
+    exprs.push(rhs.clone());
+    exprs.extend(points.iter().flat_map(|p| p.values().cloned()));
+    let algebraic: Vec<Basic> = algebraic_generators(&exprs, &n);
+    if !algebraic.is_empty() {
+        // the field of the coefficients has no native form
+        return algebraic_as_parameters(&coefficients, &rhs, &n, points.as_ref(), &problem, &algebraic);
+    }
     if coefficients[0] == Basic::zero() {
         // the least shift is above y(n): the first values are free
         return free_head(&coefficients, &rhs, &n, points.as_ref(), &problem);
@@ -3115,8 +4230,216 @@ fn rsolve_linear_apart(equation: &Basic, y: &Basic, init: Option<&[(Basic, Basic
     solution(&coefficients, &rhs, &n, points.as_ref(), &problem)
 }
 
+/// Whether `e` is a radical `b**(p/q)` of a rational number.
+fn is_radical(e: &Basic) -> bool {
+    e.is_pow() && is_rational_node(&e.args()[0]) && is_rational_node(&e.args()[1]) && !is_integer_node(&e.args()[1])
+}
+
+/// The algebraic numbers (radicals `b**(p/q)` of rationals, `I`) of `exprs`
+/// when [`context`] has no field for them: with parameters, or more than one
+/// (two radicals of different bases, or a radical and `I`); empty otherwise
+/// (`_algebraic_generators`).
+fn algebraic_generators(exprs: &[Basic], n: &Basic) -> Vec<Basic> {
+    let mut found: BTreeSet<Basic> = BTreeSet::new();
+    let mut bases: BTreeSet<Basic> = BTreeSet::new();
+    let i_unit: Basic = Basic::atom(Head::ImaginaryUnit);
+    let mut imaginary: bool = false;
+    for e in exprs {
+        for atom in e.atoms(Some(&is_radical)) {
+            bases.insert(atom.args()[0].clone());
+            found.insert(atom);
+        }
+        imaginary = imaginary || e.has(&i_unit);
+    }
+    if found.is_empty() && !imaginary {
+        return Vec::new();
+    }
+    let with_parameters: bool = exprs.iter().any(|e| e.free_symbols().iter().any(|s| s != n));
+    if !with_parameters && bases.len() + usize::from(imaginary) <= 1 {
+        return Vec::new();
+    }
+    let mut numbers: Vec<Basic> = found.into_iter().collect();
+    numbers.sort_by_cached_key(|e| e.to_string());
+    if imaginary {
+        numbers.push(i_unit);
+    }
+    numbers
+}
+
+/// The solution with each algebraic number of `algebraic` written as a new
+/// parameter, solved over the rational functions of the parameters, and the
+/// numbers put back. A solution for indeterminate parameters is one at every
+/// value at which it is defined, the algebraic numbers among them; the values
+/// at which it is not, or is no longer general (the Casoratian of its
+/// solutions zero there: `r = sqrt(2)` for the roots `r` and `sqrt(2)` of a
+/// characteristic polynomial written with `r` for `sqrt(2)`), are the cases of
+/// [`solution`], solved at the point: put back, a case `Eq(r, sqrt(2))` holds
+/// and the others which fix `r` do not. The result is checked again, by the
+/// recurrence at sample values of the other parameters
+/// (`_algebraic_as_parameters`).
+fn algebraic_as_parameters(
+    coefficients: &[Basic],
+    rhs: &Basic,
+    n: &Basic,
+    points: Option<&Points>,
+    problem: &Basic,
+    algebraic: &[Basic],
+) -> PolyResult<Option<Basic>> {
+    use crate::numbers::{denom, numer};
+    let mut names: BTreeSet<String> = BTreeSet::new();
+    for e in coefficients.iter().chain([rhs]) {
+        names.extend(e.free_symbols().iter().map(symbol_name));
+    }
+    let unused = |name: String| -> String {
+        let mut name: String = name;
+        while names.contains(&name) {
+            name = format!("_{}", name);
+        }
+        name
+    };
+    // the radicals as products of powers of the roots p**(1/Q) of the primes p
+    // of their bases (and of -1), so that sqrt(6) is sqrt(2)*sqrt(3)
+    let mut exponents: BTreeMap<Int, Int> = BTreeMap::new();
+    let mut parts: Vec<(Basic, Vec<(Int, Int)>)> = Vec::new();
+    for number in algebraic.iter().filter(|e| is_radical(e)) {
+        let base: &Rat = number.args()[0].as_rational().expect("a rational base");
+        let exponent: &Rat = number.args()[1].as_rational().expect("a rational exponent");
+        let (p, q): (Int, Int) = (numer(base), denom(base));
+        let mut primes: Vec<(Int, Int)> = Vec::new();
+        if crate::numbers::is_negative(&p) {
+            primes.push((Int::from(-1), Int::ONE));
+        }
+        for (prime, e) in crate::ntheory::factor_::factorint(&crate::numbers::abs(&p), None) {
+            primes.push((prime, Int::from(e)));
+        }
+        for (prime, e) in crate::ntheory::factor_::factorint(&q, None) {
+            primes.push((prime, -Int::from(e)));
+        }
+        let d: Int = denom(exponent);
+        for (prime, _) in &primes {
+            let known: Int = exponents.get(prime).cloned().unwrap_or(Int::ONE);
+            let common: Int = crate::numbers::gcd(&known, &d);
+            exponents.insert(prime.clone(), known * &d / common);
+        }
+        parts.push((number.clone(), primes));
+    }
+    let mut generators: BTreeMap<Int, Basic> = BTreeMap::new();
+    let mut back: Vec<(Basic, Basic)> = Vec::new();
+    for (i, (prime, q)) in exponents.iter().enumerate() {
+        let generator: Basic = symbol(&unused(format!("_algebraic{}", i)));
+        generators.insert(prime.clone(), generator.clone());
+        back.push((
+            generator,
+            pow(&Basic::integer(prime.clone()), &Basic::rational(Int::ONE, q.clone())?)?,
+        ));
+    }
+    let mut replacements: HashMap<Basic, Basic> = HashMap::new();
+    for (number, primes) in &parts {
+        let exponent: &Rat = number.args()[1].as_rational().expect("a rational exponent");
+        let mut powers: Vec<Basic> = Vec::new();
+        for (prime, e) in primes {
+            // (exact: the denominator of the exponent divides the root)
+            let k: Int = e * numer(exponent) * &exponents[prime] / denom(exponent);
+            powers.push(pow(&generators[prime], &Basic::integer(k))?);
+        }
+        replacements.insert(number.clone(), mul(&powers)?);
+    }
+    let i_unit: Basic = Basic::atom(Head::ImaginaryUnit);
+    if algebraic.contains(&i_unit) {
+        let imaginary: Basic = symbol(&unused("_imaginary".to_string()));
+        replacements.insert(i_unit.clone(), imaginary.clone());
+        back.push((imaginary, i_unit));
+    }
+    let out = |e: &Basic| -> Basic { e.xreplace(&replacements) };
+    let replaced: Vec<Basic> = coefficients.iter().map(out).collect();
+    let given: Option<Points> = points.map(|p| p.iter().map(|(k, v)| (*k, out(v))).collect());
+    // (the least shift above y(n): the first values are free)
+    let found: Option<Basic> = if replaced[0] == Basic::zero() {
+        free_head(&replaced, &out(rhs), n, given.as_ref(), &out(problem))?
+    } else {
+        solution(&replaced, &out(rhs), n, given.as_ref(), &out(problem))?
+    };
+    let Some(found) = found else {
+        return Ok(None);
+    };
+    let value: Basic = crate::core::subs::subs_mapping(&found, &back)?;
+    let free: BTreeSet<Basic> = value.free_symbols();
+    if back.iter().any(|(s, _)| free.contains(s)) || !spot_checked(&value, coefficients, rhs, n, points)? {
+        return Ok(None);
+    }
+    Ok(Some(value))
+}
+
+/// Whether `value` satisfies the recurrence at `n = 0, ..., d + 5` and takes
+/// the initial values, exactly, at two sample points of the parameters (other
+/// than the constants `C0, C1, ...`, set to small integers)
+/// (`_spot_checked`).
+fn spot_checked(
+    solution: &Basic,
+    coefficients: &[Basic],
+    rhs: &Basic,
+    n: &Basic,
+    points: Option<&Points>,
+) -> PolyResult<bool> {
+    let mut free: BTreeSet<Basic> = BTreeSet::new();
+    for e in coefficients
+        .iter()
+        .chain([rhs, solution])
+        .chain(points.into_iter().flat_map(|p| p.values()))
+    {
+        free.extend(e.free_symbols().into_iter().filter(|s| s != n));
+    }
+    let mut symbols: Vec<Basic> = free.into_iter().collect();
+    symbols.sort_by_cached_key(symbol_name);
+    let d: i64 = coefficients.len() as i64 - 1;
+    for sample in 0..2 {
+        let mut point: HashMap<Basic, Basic> = HashMap::new();
+        for (i, s) in symbols.iter().enumerate() {
+            let i: i64 = i as i64;
+            let at: Basic = if super::names::is_constant_name(&symbol_name(s)) {
+                int(i + 2 + sample)
+            } else {
+                Basic::rational(Int::from(7 + 3 * i + sample), Int::from(3 + sample))?
+            };
+            point.insert(s.clone(), at);
+        }
+        let at: Basic = solution.xreplace(&point);
+        let mut values: BTreeMap<i64, Basic> = BTreeMap::new();
+        for m in 0..d + 6 + d {
+            let v: Basic = normal(&value(&at, n, m)?)?;
+            if not_finite(&v) || has_undefined(&v) {
+                return Ok(false);
+            }
+            values.insert(m, v);
+        }
+        for m in 0..d + 6 {
+            let mut terms: Vec<Basic> = Vec::new();
+            for (i, c) in coefficients.iter().enumerate() {
+                terms.push(mul(&[
+                    subs(&c.xreplace(&point), n, &int(m))?,
+                    values[&(m + i as i64)].clone(),
+                ])?);
+            }
+            let residual: Basic = sub(&add(&terms)?, &subs(&rhs.xreplace(&point), n, &int(m))?)?;
+            if !is_zero(&normal(&evaluated(&residual)?)?)? {
+                return Ok(false);
+            }
+        }
+        for (k, v) in points.into_iter().flatten() {
+            let given: Basic = match values.get(k) {
+                Some(known) => known.clone(),
+                None => normal(&value(&at, n, *k)?)?,
+            };
+            if !is_zero(&normal(&sub(&given, &v.xreplace(&point))?)?)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
 /// The value of an integer node.
-fn integer_value(e: &Basic) -> Option<i64> {
+pub(crate) fn integer_value(e: &Basic) -> Option<i64> {
     if is_integer_node(e) {
         integer_of(e)
     } else {
@@ -3124,7 +4447,7 @@ fn integer_value(e: &Basic) -> Option<i64> {
     }
 }
 
-fn symbol_name(s: &Basic) -> String {
+pub(crate) fn symbol_name(s: &Basic) -> String {
     match s.head() {
         Head::Symbol(d) | Head::Dummy(d, _) => d.name.clone(),
         _ => s.to_string(),
@@ -3133,13 +4456,13 @@ fn symbol_name(s: &Basic) -> String {
 
 /// The node of the cases, not evaluated (`Piecewise`): the last branch
 /// stays when it is equal to the one before.
-fn piecewise(cases: &[(Basic, Basic)]) -> Basic {
+pub(crate) fn piecewise(cases: &[(Basic, Basic)]) -> Basic {
     use crate::functions::elementary::piecewise::{expr_cond_pair, piecewise_node};
     piecewise_node(cases.iter().map(|(e, c)| expr_cond_pair(e, c)).collect())
 }
 
 /// The pairs of a `Piecewise`, `None` for another expression.
-fn pairs_of(e: &Basic) -> Option<Vec<(Basic, Basic)>> {
+pub(crate) fn pairs_of(e: &Basic) -> Option<Vec<(Basic, Basic)>> {
     if !matches!(e.head(), Head::Piecewise) {
         return None;
     }
@@ -3151,7 +4474,7 @@ fn pairs_of(e: &Basic) -> Option<Vec<(Basic, Basic)>> {
     )
 }
 
-fn at_index(n: &Basic, m: i64) -> R {
+pub(crate) fn at_index(n: &Basic, m: i64) -> R {
     crate::core::relational::eq(n, &int(m))
 }
 
@@ -3270,6 +4593,18 @@ fn solution(
                     }
                 }
             }
+            // a power of a parameter whose exponent is negative there,
+            // (2*a)**(n/2 - 1/2) at n = 0 in the section of an interlacing
+            // which the indicator of its class multiplies by 0 (the bug: the
+            // solution of y(n + 2) = a*(n + 1)*y(n) had no case a = 0, where
+            // it is 0*zoo at n = 0)
+            for node in at_m.atoms(Some(&|e: &Basic| e.is_pow())) {
+                if crate::core::expr::is(&node.args()[1], Predicate::negative) == Some(true)
+                    && on_parameters(&node.args()[0])
+                {
+                    parts.push(node.args()[0].clone());
+                }
+            }
         }
         let mut powers: Vec<Basic> = branch.atoms(Some(&|e: &Basic| e.is_pow()));
         for (h, _) in &heads {
@@ -3346,7 +4681,7 @@ fn solution(
 /// `general`, at `n = start`, whose zeros are the values of the parameters
 /// at which they are no longer independent (an empty list without constants)
 /// (`_casoratian`).
-fn casoratian(general: &Basic, n: &Basic, constants: &[Basic], start: i64) -> PolyResult<Vec<Basic>> {
+pub(crate) fn casoratian(general: &Basic, n: &Basic, constants: &[Basic], start: i64) -> PolyResult<Vec<Basic>> {
     if constants.is_empty() {
         return Ok(Vec::new());
     }
@@ -3543,15 +4878,15 @@ fn order_zero(p: &Basic, rhs: &Basic, n: &Basic, points: Option<&Points>) -> Pol
 }
 
 /// The solution for generic values of the parameters ([`generic_solution`]).
-struct Generic {
-    value: Basic,
+pub(crate) struct Generic {
+    pub(crate) value: Basic,
     /// The index from which it satisfies the recurrence.
-    valid: i64,
+    pub(crate) valid: i64,
     /// The constants of the general solution.
-    constants: Vec<Basic>,
+    pub(crate) constants: Vec<Basic>,
     /// The pivots of the equations of its first values ([`head_solved`]),
     /// whose zeros are special values of the parameters.
-    divisors: Vec<Basic>,
+    pub(crate) divisors: Vec<Basic>,
 }
 
 /// The solution of [`rsolve_linear`] for generic values of the parameters
@@ -3567,14 +4902,12 @@ fn generic_solution(
             == Some(true)
     };
     if !coefficients.iter().all(rational) {
-        // coefficients rational in c**n (V309 of the SymPy test dump): the
-        // q-difference solver; other coefficients (a mixture of n and c**n,
-        // factorials) have no solver here (the bug: ValueError "the
-        // coefficients must be rational functions of n")
-        return match super::qrecurr::q_form(coefficients, rhs, n, false)? {
-            None => Ok(None),
-            Some(form) => q_generic_solution(&form, coefficients, rhs, n, points),
-        };
+        // coefficients rational in c**n (V309 of the SymPy test dump), or in n
+        // and c**n together: the q-difference and mixed solver of
+        // solvers/qrecurr; other coefficients (factorials) have no solver here
+        // (the bug: ValueError "the coefficients must be rational functions of
+        // n")
+        return super::qrecurr::q_generic_solution(coefficients, rhs, n, points);
     }
     let mut terms: Vec<Basic> = Vec::new();
     // the terms with a power 0**(n - m) (a parameter base taken at zero:
@@ -3584,7 +4917,7 @@ fn generic_solution(
     if *rhs != Basic::zero() {
         for term in terms_of(&expand(rhs)?) {
             match impulse(&term, n)? {
-                Impulse::Smooth => terms.push(term),
+                Impulse::Smooth => terms.extend(split_sum(&term)?),
                 Impulse::Undefined => return Ok(None),
                 Impulse::Vanishing => {}
                 Impulse::At(m) => impulses.push(m),
@@ -3595,8 +4928,21 @@ fn generic_solution(
         .iter()
         .map(|t| hypergeometric_ratio(t, n))
         .collect::<PolyResult<_>>()?;
+    // the terms which are not hypergeometric: d'Alembertian ones, with an
+    // annihilator built from first order factors
+    let mut annihilators: Vec<Option<Annihilator>> = Vec::new();
+    for (term, ratio) in terms.iter().zip(&ratios) {
+        annihilators.push(match ratio {
+            Some(_) => None,
+            None => match annihilator(term, n, 0)? {
+                None => return Ok(None),
+                found => found,
+            },
+        });
+    }
     let mut exprs: Vec<Basic> = coefficients.to_vec();
     exprs.extend(ratios.iter().flatten().cloned());
+    exprs.extend(annihilators.iter().flatten().flat_map(|a| a.0.iter().cloned()));
     let context: Context = context(&exprs, n)?;
     let operator: Operator = context.operator(coefficients, n, true)?;
     if operator.order() < 0 {
@@ -3609,26 +4955,32 @@ fn generic_solution(
     let mut homogeneous: Vec<Basic> = Vec::new();
     // the index from which every solution satisfies the recurrence
     let mut valid: i64 = impulses.iter().map(|m| m + 1).max().unwrap_or(0);
-    for (expr, start) in operator.dalembertian_solutions(&avoid)? {
-        if operator.checked(&expr, &Basic::zero(), start, 6)? {
-            let closed: Basic = closed_form(&expr)?;
-            if hidden_zeros(&closed) {
-                // wrong values at a family of values of the parameters
-                continue;
-            }
-            homogeneous.push(closed);
-            valid = valid.max(start);
+    for (expr, start) in solution_records(&context, coefficients, n, &avoid, Kind::Liouvillian)? {
+        let closed: Basic = closed_form(&context.rename(&expr)?)?;
+        if hidden_zeros(&closed) {
+            // wrong values at a family of values of the parameters
+            continue;
         }
+        homogeneous.push(closed);
+        valid = valid.max(start);
     }
     if homogeneous.len() < order {
         return Ok(None);
     }
     let mut particular: Basic = Basic::zero();
-    for (term, ratio) in terms.iter().zip(&ratios) {
-        let Some(ratio) = ratio else {
-            return Ok(None);
+    for ((term, ratio), annihilator) in terms.iter().zip(&ratios).zip(&annihilators) {
+        let found: Option<Solution> = match (ratio, annihilator) {
+            (Some(ratio), _) => operator.particular(&context.rename(term)?, &context.rename(ratio)?, &avoid)?,
+            (None, Some((coefficients, first))) => {
+                let renamed: Vec<Basic> = coefficients
+                    .iter()
+                    .map(|c| context.rename(c))
+                    .collect::<PolyResult<_>>()?;
+                operator.particular_annihilated(&context.rename(term)?, &renamed, *first, &avoid)?
+            }
+            (None, None) => None,
         };
-        let Some(found) = operator.particular(&context.rename(term)?, &context.rename(ratio)?, &avoid)? else {
+        let Some(found) = found else {
             return Ok(None);
         };
         let closed: Basic = closed_form(&found.0)?;
@@ -3647,67 +4999,34 @@ fn generic_solution(
     general_from(coefficients, rhs, n, points, general, constants, valid)
 }
 
-/// [`generic_solution`] for coefficients rational in `c**n`
-/// ([`super::qrecurr`]): the solutions polynomial in `n` and rational in
-/// `c**n`, a general solution when they span the solutions of the homogeneous
-/// equation; `None` otherwise (`_q_generic_solution`).
-fn q_generic_solution(
-    form: &super::qrecurr::QForm,
-    coefficients: &[Basic],
-    rhs: &Basic,
-    n: &Basic,
-    points: Option<&Points>,
-) -> PolyResult<Option<Generic>> {
-    use super::qrecurr::{q_integer_zeros, q_normalized, q_polynomial_solutions};
-    let order: usize = coefficients.len() - 1;
-    let Some((particular, homogeneous)) = q_polynomial_solutions(form, n)? else {
-        return Ok(None);
+/// `h*Sum(g_1 + g_2 + ..., limits)` as the terms `h*Sum(g_i, limits)`, each
+/// with a particular solution of its own; the other terms as they are
+/// (`_split_sum`).
+fn split_sum(term: &Basic) -> PolyResult<Vec<Basic>> {
+    let factors: Vec<Basic> = factors_of(term);
+    let sums: Vec<usize> = (0..factors.len()).filter(|i| is_sum(&factors[*i])).collect();
+    let [at] = sums[..] else {
+        return Ok(vec![term.clone()]);
     };
-    if homogeneous.len() != order {
-        return Ok(None);
-    }
-    let mut valid: i64 = 0;
-    for solution in std::iter::once(&particular).chain(&homogeneous) {
-        let denominator: Basic = denom_of(&crate::polys::rationaltools::together(solution, false, true)?)?;
-        let Some(zeros) = q_integer_zeros(&denominator, n, MAX_HEAD)? else {
-            return Ok(None);
-        };
-        valid = zeros.iter().map(|m| m + 1).fold(valid, i64::max);
-    }
-    for h in &homogeneous {
-        if !checked(coefficients, n, h, &Basic::zero(), valid, 6)? {
-            return Ok(None);
-        }
-    }
-    if !checked(coefficients, n, &particular, rhs, valid, 6)? {
-        return Ok(None);
-    }
-    let constants: Vec<Basic> = (0..order).map(|i| symbol(&format!("C{}", i))).collect();
-    let mut parts: Vec<Basic> = vec![particular];
-    for (c, h) in constants.iter().zip(&homogeneous) {
-        parts.push(mul(&[c.clone(), h.clone()])?);
-    }
-    let general: Basic = add(&parts)?;
-    let Some(found) = general_from(coefficients, rhs, n, points, general, constants, valid)? else {
-        return Ok(None);
+    let Some((k, lo, hi)) = single_limit(&factors[at]) else {
+        return Ok(vec![term.clone()]);
     };
-    let value: Basic = match pairs_of(&found.value) {
-        Some(pairs) => {
-            let cases: Vec<(Basic, Basic)> = pairs
-                .into_iter()
-                .map(|(e, c)| Ok((q_normalized(&e, n)?, c)))
-                .collect::<PolyResult<_>>()?;
-            piecewise(&cases)
-        }
-        None => q_normalized(&found.value, n)?,
-    };
-    Ok(Some(Generic { value, ..found }))
+    let pieces: Vec<Basic> = terms_of(&expand(&factors[at].args()[0])?);
+    if pieces.len() == 1 {
+        return Ok(vec![term.clone()]);
+    }
+    let others: Vec<Basic> = factors.iter().filter(|f| **f != factors[at]).cloned().collect();
+    let rest: Basic = mul(&others)?;
+    pieces
+        .iter()
+        .map(|piece| mul(&[rest.clone(), limits_node(Head::Sum, piece, &k, &lo, &hi)?]))
+        .collect()
 }
 
 /// The end of [`generic_solution`]: the general solution, which satisfies the
 /// recurrence from `valid` on, with its first values and fitted to the
 /// initial values `points` (`_general_from`).
-fn general_from(
+pub(crate) fn general_from(
     coefficients: &[Basic],
     rhs: &Basic,
     n: &Basic,
@@ -4077,7 +5396,7 @@ fn head_solved(
 }
 
 /// Whether `zoo` or `nan` is in `e`.
-fn has_undefined(e: &Basic) -> bool {
+pub(crate) fn has_undefined(e: &Basic) -> bool {
     e.preorder()
         .iter()
         .any(|t| matches!(t.head(), Head::ComplexInfinity | Head::NaN))
@@ -4171,4 +5490,81 @@ fn iterated(coefficients: &[Basic], rhs: &Basic, n: &Basic, points: &Points, las
         sequence.insert(m + order, next);
     }
     Ok(Some(sequence))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(text: &str) -> Basic {
+        crate::core::parsing::parse(text, true).unwrap()
+    }
+
+    fn operator(coefficients: &[&str]) -> Vec<Basic> {
+        coefficients.iter().map(|c| read(c)).collect()
+    }
+
+    #[test]
+    fn hypergeometric_solutions_over_the_splitting_field() {
+        let found = rsolve_hypergeometric(&operator(&["n**2 + 1", "-2*n - 1", "1"]), &read("n")).unwrap();
+        let mut shown: Vec<String> = found.iter().map(|s| s.to_string()).collect();
+        shown.sort();
+        assert_eq!(shown, ["RisingFactorial(-I, n)", "RisingFactorial(I, n)"]);
+    }
+
+    #[test]
+    fn liouvillian_solutions() {
+        let coefficients: Vec<Basic> = operator(&["-n - 1", "0", "1"]);
+        let n: Basic = read("n");
+        assert!(rsolve_dalembertian(&coefficients, &n).unwrap().is_empty());
+        let found: Vec<Basic> = rsolve_liouvillian(&coefficients, &n).unwrap();
+        assert_eq!(found.len(), 2);
+        // the double factorials at the even and at the odd integers
+        for (parity, s) in found.iter().enumerate() {
+            for (m, double) in [1, 1, 1, 2, 3, 8, 15, 48].into_iter().enumerate() {
+                let expected: i64 = if m % 2 == parity { double } else { 0 };
+                assert_eq!(value(s, &n, m as i64).unwrap(), Basic::int(expected));
+            }
+        }
+        let none: Vec<Basic> = rsolve_liouvillian(&operator(&["1", "-n - 1", "1"]), &n).unwrap();
+        assert!(none.is_empty());
+    }
+
+    #[test]
+    fn a_harmonic_right_hand_side() {
+        let init: [(Basic, Basic); 1] = [(read("y(0)"), Basic::zero())];
+        let found: Basic = rsolve_linear(&read("y(n + 1) - y(n) - harmonic(n)"), &read("y(n)"), Some(&init))
+            .unwrap()
+            .unwrap();
+        // 0, 0, 1, 1 + 3/2
+        let n: Basic = read("n");
+        assert_eq!(value(&found, &n, 2).unwrap(), Basic::one());
+        assert_eq!(value(&found, &n, 3).unwrap(), read("5/2"));
+    }
+
+    #[test]
+    fn recurrences_of_several_kinds_are_solved() {
+        // (each solution is checked by the solver on the recurrence)
+        for equation in [
+            "y(n + 2) - n*y(n)",
+            "y(n + 3) - (n + 1)*(n + 2)*y(n)",
+            "(n - 1)*(n + 1)*y(n + 2) + (n + 2)*y(n + 1) - n*(n + 1)*(n + 2)*y(n)",
+            "y(n + 3) - y(n + 2) - (n + 1)*y(n + 1) + (n + 1)*y(n)",
+            "y(n + 2) - a*(n + 1)*y(n)",
+            "y(n + 2) - 3*y(n + 1) + 2*y(n) - n*harmonic(n)",
+            "(n + 1)*y(n + 1) - (n + 2)*y(n) - harmonic(n + 1)",
+            "(n + 2)*y(n + 2) - (2*n + 3)*y(n + 1) + (n + 1)*y(n) - harmonic(n, 2)",
+            "y(n + 1) - a*y(n) - harmonic(n)",
+            "y(n + 1) - sqrt(2)*a*y(n)",
+            "y(n + 2) - (sqrt(2) + sqrt(3))*y(n + 1) + sqrt(6)*y(n)",
+            "y(n + 1) - (I + sqrt(2))*(n + 1)*y(n)",
+            "y(n + 2) - (sqrt(2) + a)*y(n + 1) + sqrt(2)*a*y(n)",
+        ] {
+            let found = rsolve_linear(&read(equation), &read("y(n)"), None).unwrap();
+            assert!(found.is_some(), "{}", equation);
+        }
+        // the central Delannoy numbers: no Liouvillian solution
+        let delannoy: Basic = read("(n + 2)*y(n + 2) - 3*(2*n + 3)*y(n + 1) + (n + 1)*y(n)");
+        assert!(rsolve_linear(&delannoy, &read("y(n)"), None).unwrap().is_none());
+    }
 }
