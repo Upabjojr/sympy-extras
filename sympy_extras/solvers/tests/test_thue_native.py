@@ -112,3 +112,19 @@ def test_solve_rational() -> None:
     assert _solve_rational(A, [Fraction(3), Fraction(5)]) == [Fraction(4, 5), Fraction(7, 5)]
     assert _solve_rational([[Fraction(1), Fraction(2)], [Fraction(2), Fraction(4)]], [Fraction(1), Fraction(1)]) \
         is None
+
+
+def test_lll_reduction_takes_the_logarithm_of_k1() -> None:
+    # K1 = 2*c6*exp(n*c3/c4) overflowed a float for large regulators (Mordell
+    # equations such as y**2 = x**3 + 264 were refused); the reduction now
+    # takes log(K1) and gives the same bound as before where K1 is a float
+    import mpmath
+    from sympy_extras.solvers.thue_equation import _lll_reduce
+    mpmath.mp.dps = 60
+    deltas = [mpmath.log(2), mpmath.log(3)]
+    delta0 = mpmath.log(5)
+    small = _lll_reduce(deltas, delta0, 1e6, mpmath.log(10), 1.0)
+    big = _lll_reduce(deltas, delta0, 1e6, mpmath.mpf(1000), 1.0)
+    mpmath.mp.dps = 15
+    assert small is not None and big is not None
+    assert abs(big - small - (1000 - float(mpmath.log(10)))) < 1e-6
