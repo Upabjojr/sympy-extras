@@ -670,7 +670,7 @@ fn solve_linear(eq: &DiophantineEquation, param: &Basic) -> PolyResult<Solutions
 }
 
 /// `param`, or the integer symbol `t`.
-fn parameter_or_t(param: Option<&Basic>) -> Basic {
+pub(crate) fn parameter_or_t(param: Option<&Basic>) -> Basic {
     param.cloned().unwrap_or_else(|| integer_symbol("t"))
 }
 
@@ -2099,7 +2099,7 @@ fn form_and_constant(eq: &DiophantineEquation) -> PolyResult<(Basic, Int)> {
 }
 
 /// The value of an expression in two unknowns at a point.
-fn at_point(form: &Basic, symbols: &[Basic], point: (&Basic, &Basic)) -> R {
+pub(crate) fn at_point(form: &Basic, symbols: &[Basic], point: (&Basic, &Basic)) -> R {
     crate::core::subs::subs_mapping(
         form,
         &[
