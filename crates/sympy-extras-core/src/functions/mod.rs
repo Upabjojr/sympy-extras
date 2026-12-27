@@ -118,6 +118,22 @@ pub fn fdiff(f: Function, e: &Basic, argindex: usize) -> PolyResult<Basic> {
         | Function::LeviCivita => crate::core::modulo::modulo_fdiff(e, argindex),
         Function::SingularityFunction => special::singularity_functions::singularity_fdiff(e, argindex),
         g @ (Function::Erfs | Function::Eis) => special::error_functions::helper_fdiff(g, e),
+        g @ (Function::StruveH
+        | Function::StruveL
+        | Function::AngerJ
+        | Function::WeberE
+        | Function::LommelS1
+        | Function::LommelS2
+        | Function::KelvinBer
+        | Function::KelvinBei
+        | Function::KelvinKer
+        | Function::KelvinKei
+        | Function::WhittakerM
+        | Function::WhittakerW
+        | Function::ParabolicCylinderD
+        | Function::ParabolicCylinderV
+        | Function::WrightPhi
+        | Function::MittagLeffler) => special::mb_common::mb_fdiff(g, e, argindex),
         g @ (Function::AiryAis | Function::AiryBis) => special::bessel::airy_scaled_fdiff(g, e),
         Function::AppellF1 => special::hyper::appellf1_fdiff(e, argindex),
         Function::QPochhammer | Function::Coeff => special::hyper::default_fdiff(e, argindex),
@@ -441,6 +457,16 @@ pub fn arity(f: Function) -> Option<(usize, usize)> {
         | F::KroneckerSymbol
         | F::Erf2
         | F::Erf2inv
+        | F::StruveH
+        | F::StruveL
+        | F::AngerJ
+        | F::WeberE
+        | F::KelvinBer
+        | F::KelvinBei
+        | F::KelvinKer
+        | F::KelvinKei
+        | F::ParabolicCylinderD
+        | F::ParabolicCylinderV
         | F::Expint => (2, 2),
         F::SingularityFunction
         | F::AssocLaguerre
@@ -453,7 +479,14 @@ pub fn arity(f: Function) -> Option<(usize, usize)> {
         | F::MathieuCPrime
         | F::LerchPhi
         | F::Coeff
-        | F::QPochhammer => (3, 3),
+        | F::QPochhammer
+        | F::LommelS1
+        | F::LommelS2
+        | F::WhittakerM
+        | F::WhittakerW
+        | F::WrightPhi => (3, 3),
+        // mittag_leffler(alpha, z) = mittag_leffler(alpha, 1, z)
+        F::MittagLeffler => (2, 3),
         F::Ynm | F::Znm | F::Jacobi | F::BetaInc | F::BetaIncRegularized => (4, 4),
         F::AppellF1 => (6, 6),
         _ => (1, 1),
@@ -466,6 +499,7 @@ pub fn is_node_arity(f: Function, n: usize) -> bool {
     match f {
         Function::Log => n == 1,
         Function::Heaviside => n == 2,
+        Function::MittagLeffler => n == 3,
         _ => arity(f).map_or(true, |(least, most)| least <= n && n <= most),
     }
 }
@@ -571,6 +605,9 @@ pub fn apply_function(f: Function, args: &[Basic]) -> PolyResult<Basic> {
     }
     if special::error_functions::is_error_function(f) {
         return special::error_functions::error_function(f, args);
+    }
+    if special::mb_common::is_mb_function(f) {
+        return special::mb_common::mb_function(f, args);
     }
     if special::beta_functions::is_beta_function(f) {
         return special::beta_functions::beta_function(f, args);
@@ -753,6 +790,22 @@ pub fn apply_function(f: Function, args: &[Basic]) -> PolyResult<Basic> {
             Err(wrong_number(f, args.len()))
         }
         Function::SingularityFunction => Err(wrong_number(f, args.len())),
+        Function::StruveH
+        | Function::StruveL
+        | Function::AngerJ
+        | Function::WeberE
+        | Function::LommelS1
+        | Function::LommelS2
+        | Function::KelvinBer
+        | Function::KelvinBei
+        | Function::KelvinKer
+        | Function::KelvinKei
+        | Function::WhittakerM
+        | Function::WhittakerW
+        | Function::ParabolicCylinderD
+        | Function::ParabolicCylinderV
+        | Function::WrightPhi
+        | Function::MittagLeffler => Err(wrong_number(f, args.len())),
         Function::AppellF1 | Function::QPochhammer | Function::Coeff => Err(wrong_number(f, args.len())),
         Function::BesselJ
         | Function::BesselY

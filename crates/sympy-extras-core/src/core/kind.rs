@@ -93,7 +93,7 @@ pub fn kind_of(e: &Basic) -> Kind {
     match e.head() {
         Head::Tuple => Kind::Tuple(e.args().iter().map(kind_of).collect()),
         Head::Function(Function::Exp) => Kind::Number,
-        Head::Function(_) | Head::Undefined(_) | Head::Hyper | Head::MeijerG => Kind::Undefined,
+        Head::Function(_) | Head::Undefined(_) | Head::Hyper | Head::MeijerG | Head::FoxH => Kind::Undefined,
         Head::Derivative | Head::Subs => kind_of(&e.args()[0]),
         Head::AccumBounds => Kind::Number,
         h if is_boolean_head(h) => Kind::Boolean,

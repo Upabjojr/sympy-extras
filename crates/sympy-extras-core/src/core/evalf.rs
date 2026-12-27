@@ -506,6 +506,14 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
             crate::functions::special::hyper::appellf1_value(&values, prec)
         }
         Head::MeijerG => crate::functions::special::hyper::meijerg_node_value(e, prec),
+        Head::FoxH => crate::functions::special::foxh::foxh_node_value(e, prec),
+        Head::Function(g) if crate::functions::special::mb_common::is_mb_function(*g) => {
+            let mut values: Vec<Complex> = Vec::new();
+            for a in e.args() {
+                values.push(argument_value(a, prec + 40)?);
+            }
+            crate::functions::special::mb_common::mb_value(*g, e, &values, prec)
+        }
         Head::Function(
             g @ (super::basic::Function::Legendre
             | super::basic::Function::ChebyshevT
@@ -793,6 +801,23 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
                 | super::basic::Function::HermiteProb => {
                     unreachable!("evaluated above with all their arguments")
                 }
+                // evaluated above
+                super::basic::Function::StruveH
+                | super::basic::Function::StruveL
+                | super::basic::Function::AngerJ
+                | super::basic::Function::WeberE
+                | super::basic::Function::LommelS1
+                | super::basic::Function::LommelS2
+                | super::basic::Function::KelvinBer
+                | super::basic::Function::KelvinBei
+                | super::basic::Function::KelvinKer
+                | super::basic::Function::KelvinKei
+                | super::basic::Function::WhittakerM
+                | super::basic::Function::WhittakerW
+                | super::basic::Function::ParabolicCylinderD
+                | super::basic::Function::ParabolicCylinderV
+                | super::basic::Function::WrightPhi
+                | super::basic::Function::MittagLeffler => return None,
                 // evaluated above with its six arguments
                 super::basic::Function::AppellF1 => return None,
                 // no numeric value in Python either (a DefinedFunction without mpmath)

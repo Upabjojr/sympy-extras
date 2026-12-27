@@ -466,6 +466,23 @@ pub fn from_python(ob: &Bound<'_, PyAny>) -> PyResult<Basic> {
         "OffsetLiNode" => Basic::new(Head::Function(Function::OffsetLogIntegral), args()?),
         "FresnelS" => Basic::new(Head::Function(Function::FresnelS), args()?),
         "FresnelC" => Basic::new(Head::Function(Function::FresnelC), args()?),
+        "StruveH" => Basic::new(Head::Function(Function::StruveH), args()?),
+        "StruveL" => Basic::new(Head::Function(Function::StruveL), args()?),
+        "AngerJ" => Basic::new(Head::Function(Function::AngerJ), args()?),
+        "WeberE" => Basic::new(Head::Function(Function::WeberE), args()?),
+        "LommelS1" => Basic::new(Head::Function(Function::LommelS1), args()?),
+        "LommelS2" => Basic::new(Head::Function(Function::LommelS2), args()?),
+        "KelvinBer" => Basic::new(Head::Function(Function::KelvinBer), args()?),
+        "KelvinBei" => Basic::new(Head::Function(Function::KelvinBei), args()?),
+        "KelvinKer" => Basic::new(Head::Function(Function::KelvinKer), args()?),
+        "KelvinKei" => Basic::new(Head::Function(Function::KelvinKei), args()?),
+        "WhittakerM" => Basic::new(Head::Function(Function::WhittakerM), args()?),
+        "WhittakerW" => Basic::new(Head::Function(Function::WhittakerW), args()?),
+        "ParabolicCylinderD" => Basic::new(Head::Function(Function::ParabolicCylinderD), args()?),
+        "ParabolicCylinderV" => Basic::new(Head::Function(Function::ParabolicCylinderV), args()?),
+        "WrightPhi" => Basic::new(Head::Function(Function::WrightPhi), args()?),
+        "MittagLeffler" => Basic::new(Head::Function(Function::MittagLeffler), args()?),
+        "FoxH" => Basic::new(Head::FoxH, args()?),
         "Heaviside" => Basic::new(Head::Function(Function::Heaviside), args()?),
         "Ceiling" => Basic::new(Head::Function(Function::Ceiling), args()?),
         "Frac" => Basic::new(Head::Function(Function::Frac), args()?),
@@ -807,7 +824,7 @@ pub fn to_python<'py>(py: Python<'py>, e: &Basic) -> PyResult<Bound<'py, PyAny>>
                 .getattr("Hyper")?
                 .call1(PyTuple::new(py, items)?)?
         }
-        Head::MeijerG => {
+        Head::MeijerG | Head::FoxH => {
             let (first, second) = (&e.args()[0], &e.args()[1]);
             let mut items: Vec<Bound<'py, PyAny>> = Vec::new();
             for t in [
@@ -819,8 +836,13 @@ pub fn to_python<'py>(py: Python<'py>, e: &Basic) -> PyResult<Bound<'py, PyAny>>
             ] {
                 items.push(to_python(py, t)?);
             }
-            py.import("sympy_extras.functions.special.hyper")?
-                .getattr("MeijerG")?
+            let module: &str = if matches!(e.head(), Head::FoxH) {
+                "foxh"
+            } else {
+                "hyper"
+            };
+            py.import(format!("sympy_extras.functions.special.{}", module))?
+                .getattr(e.class_name())?
                 .call1(PyTuple::new(py, items)?)?
         }
         Head::ConditionSet => {
@@ -912,6 +934,9 @@ pub fn to_python<'py>(py: Python<'py>, e: &Basic) -> PyResult<Bound<'py, PyAny>>
                 | Function::FresnelC
                 | Function::Erfs
                 | Function::Eis => "error_functions",
+                f if sympy_extras_core::functions::special::mb_common::is_mb_function(*f) => {
+                    sympy_extras_core::functions::special::mb_common::module_of(*f)
+                }
                 Function::SingularityFunction => "singularity_functions",
                 Function::Ynm | Function::Znm => "spherical_harmonics",
                 Function::Legendre
@@ -966,6 +991,7 @@ pub fn to_python<'py>(py: Python<'py>, e: &Basic) -> PyResult<Bound<'py, PyAny>>
                 || sympy_extras_core::functions::special::gamma_functions::is_gamma_function(*f)
                 || sympy_extras_core::functions::special::gamma_functions::is_incomplete_gamma(*f)
                 || *f == Function::SingularityFunction
+                || sympy_extras_core::functions::special::mb_common::is_mb_function(*f)
                 || sympy_extras_core::functions::special::spherical_harmonics::is_spherical_harmonic(*f)
                 || sympy_extras_core::functions::special::mathieu_functions::is_mathieu(*f)
                 || sympy_extras_core::functions::special::polynomials::is_orthogonal(*f)

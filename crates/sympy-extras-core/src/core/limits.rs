@@ -1672,7 +1672,7 @@ fn variable_in_parameters(e: &Basic, z: &Basic) -> bool {
     // the functions whose arguments are not all expressions: the parameter tuples of hyper and meijerg,
     // the (expression, condition) pairs of a Piecewise (Python's test is on any Function node)
     e.preorder().iter().any(|node| match node.head() {
-        Head::Hyper | Head::MeijerG => node.args()[..2].iter().any(|a| a.has(z)),
+        Head::Hyper | Head::MeijerG | Head::FoxH => node.args()[..2].iter().any(|a| a.has(z)),
         Head::Piecewise => node.args().iter().any(|pair| pair.has(z)),
         _ => false,
     })
@@ -3332,7 +3332,7 @@ pub(crate) fn mrv(e: &Basic, x: &Basic) -> PolyResult<(SubsSet, Basic)> {
         let args: Vec<Basic> = found.iter().map(|(_, r)| ss.do_subs(r)).collect();
         return Ok((s, crate::core::function::rebuild_evaluated(&e, args)?));
     }
-    if matches!(e.head(), Head::Hyper | Head::MeijerG | Head::Piecewise) {
+    if matches!(e.head(), Head::Hyper | Head::MeijerG | Head::FoxH | Head::Piecewise) {
         // a function of SymPy which is not an application of the core: its
         // arguments which are not expressions (the parameter tuples) are
         // free of x and kept

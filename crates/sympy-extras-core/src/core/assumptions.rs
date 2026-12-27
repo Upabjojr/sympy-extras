@@ -661,6 +661,7 @@ pub fn is_number(e: &Basic) -> bool {
                 | Head::ExprCondPair
                 | Head::Hyper
                 | Head::MeijerG
+                | Head::FoxH
                 | Head::ForAll
                 | Head::Exists
                 | Head::Predicate(_)
@@ -1488,7 +1489,7 @@ fn eval_facts(e: &Basic) -> FactList {
             }
             facts
         }
-        Head::Hyper | Head::MeijerG => crate::functions::special::hyper::hyper_facts(e),
+        Head::Hyper | Head::MeijerG | Head::FoxH => crate::functions::special::hyper::hyper_facts(e),
         _ if super::logic::is_boolean(e) || crate::sets::sets::is_set(e) => FactList::new(),
         _ => constant_facts(e),
     }
@@ -1643,6 +1644,9 @@ fn function_facts(e: &Basic, f: super::basic::Function, numeric: bool) -> (FactL
         }
         super::basic::Function::KroneckerDelta | super::basic::Function::LeviCivita => {
             crate::functions::special::tensor_functions::tensor_facts()
+        }
+        g if crate::functions::special::mb_common::is_mb_function(g) => {
+            crate::functions::special::mb_common::mb_facts(g, e.args())
         }
         super::basic::Function::Mod => super::modulo::modulo_facts(e.args()),
         super::basic::Function::Rem => crate::functions::elementary::miscellaneous::rem_facts(),
