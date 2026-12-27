@@ -4817,6 +4817,9 @@ fn solve_before_enumeration(
     if let Some(listed) = integer_points_of_cone(&statements, &unknowns, domain, assumptions)? {
         return respecting_flags(&listed, &unknowns, &facts);
     }
+    if let Some(listed) = diophantine_set(&statements, &unknowns, domain, &facts)? {
+        return respecting_flags(&listed, &unknowns, &facts);
+    }
     if let Some(pieces) = by_domain_rule(&statements, &unknowns, &facts, domain, domain_rule)? {
         // (the alternatives of a disjunction one by one, each read the same way by every solving path)
         let parts: Vec<Basic> = pieces
@@ -5197,6 +5200,133 @@ fn integer_points_of_cone(
         )?);
     }
     st::union(&images).map(Some)
+}
+
+/// The solutions of a system of polynomial equations and inequalities with rational
+/// coefficients in two unknowns or more which are integers (by the domain `Integers`,
+/// `Naturals` or `Naturals0`, or by their flags and the assumptions), by
+/// [`crate::solvers::diophantine_systems::diophantine_system`]: the points as a finite
+/// set, the families as images of the integers, those on which the inequalities are not
+/// resolved under them (a `ConditionSet`); linear equations with parameters in the
+/// right-hand sides by cases on the parameters
+/// ([`crate::solvers::diophantine_systems::linear_system_cases`]). `None` for another
+/// problem, one which is not solved, or linear equations alone without parameters
+/// ([`integer_linear_system`]) (`_diophantine_set`).
+fn diophantine_set(
+    statements: &[Basic],
+    unknowns: &[Basic],
+    domain: Option<&Basic>,
+    facts: &Facts,
+) -> PolyResult<Option<Basic>> {
+    // task DD: the integer and natural domains of the systems which diophantine_systems solves
+    use crate::solvers::diophantine_systems as ds;
+    use crate::timeout::attempt_within;
+    if unknowns.len() < 2 {
+        return Ok(None);
+    }
+    match domain {
+        None => {
+            if !unknowns.iter().all(|u| facts.integer.contains(u)) {
+                return Ok(None);
+            }
+        }
+        Some(d) => {
+            if !matches!(d.head(), Head::Integers | Head::Naturals | Head::Naturals0) {
+                return Ok(None);
+            }
+        }
+    }
+    let mut constraints: Vec<Basic> = Vec::new();
+    for c in &facts.conjuncts {
+        let free: BTreeSet<Basic> = c.free_symbols();
+        if !unknowns.iter().any(|u| free.contains(u)) {
+            continue;
+        }
+        if matches!(c.head(), Head::Contains) && unknowns.contains(&c.args()[0]) {
+            let element: &Basic = &c.args()[0];
+            match c.args()[1].head() {
+                Head::Naturals => constraints.push(crate::core::relational::ge(element, &int(1))?),
+                Head::Naturals0 => constraints.push(crate::core::relational::ge(element, &int(0))?),
+                Head::Integers => {}
+                _ => return Ok(None),
+            }
+        } else if rel(c).is_some() && free.iter().all(|s| unknowns.contains(s)) {
+            constraints.push(c.clone());
+        } else {
+            return Ok(None);
+        }
+    }
+    let mut items: Vec<Basic> = Vec::new();
+    for s in statements {
+        items.extend(conjuncts(&normalize(s)?));
+    }
+    if !items.iter().all(|c| rel(c).is_some()) {
+        return Ok(None);
+    }
+    let has_parameters: bool = items
+        .iter()
+        .any(|c| c.free_symbols().iter().any(|s| !unknowns.contains(s)));
+    let mut linear: bool = true;
+    for c in &items {
+        linear = linear && rel(c) == Some(RelOp::Eq) && is_linear_in(&sub(&c.args()[0], &c.args()[1])?, unknowns)?;
+    }
+    // what the Diophantine methods may take before the other paths of solve (_half_timeout)
+    let half: Option<f64> = timeout().map(|t| t / 2.0);
+    if has_parameters {
+        if !constraints.is_empty() || !linear {
+            return Ok(None);
+        }
+        let known: Vec<Basic> = sorted_symbols(&facts.integer.iter().cloned().collect());
+        let Some(found) = attempt_within(half, || ds::linear_system_cases(&items, unknowns, &known))? else {
+            return Ok(None);
+        };
+        // (the conditions say that the parameters known to be integers are integers: dropped)
+        let is_known = |c: &Basic| {
+            matches!(c.head(), Head::Contains)
+                && known.contains(&c.args()[0])
+                && matches!(c.args()[1].head(), Head::Integers)
+        };
+        // (a family which is not exact: its points at which the unknowns are integers)
+        let memberships: Vec<Basic> = unknowns
+            .iter()
+            .map(|u| st::contains_node(u, &Basic::atom(Head::Integers)))
+            .collect();
+        let integral: Basic = and_(&memberships);
+        let mut cases: Vec<Basic> = Vec::new();
+        for (condition, families) in found {
+            let kept: Vec<Basic> = conjuncts(&condition).into_iter().filter(|c| !is_known(c)).collect();
+            cases.push(condition_set(
+                &tuple(unknowns),
+                &and_(&kept),
+                &ds::families_as_set(&families, unknowns, &integral)?,
+            )?);
+        }
+        return st::union(&cases).map(Some);
+    }
+    if linear && constraints.is_empty() {
+        return Ok(None);
+    }
+    let mut system: Vec<Basic> = items;
+    system.extend(constraints);
+    let Some(solved) = attempt_within(half, || ds::diophantine_system(&system, Some(unknowns)))? else {
+        return Ok(None);
+    };
+    if solved.iter().any(|f| !f.exact && f.values == f.parameters) {
+        // (inequalities alone on all the unknowns: the cylindrical description says more)
+        return Ok(None);
+    }
+    ds::families_as_set(&solved, unknowns, &ds::statements_condition(&system, unknowns)?).map(Some)
+}
+
+/// Whether `e` is a polynomial of degree at most one in the unknowns (`_linear_in`).
+fn is_linear_in(e: &Basic, unknowns: &[Basic]) -> PolyResult<bool> {
+    match crate::polys::polytools::Poly::new(e, unknowns) {
+        Ok(poly) => Ok(poly.total_degree() <= 1),
+        Err(PolyError::Polys(..) | PolyError::NotImplemented(_) | PolyError::Value(_) | PolyError::Type(_)) => {
+            Ok(false)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// The conjunctions to solve one by one for the domain rule
