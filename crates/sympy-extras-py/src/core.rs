@@ -8162,10 +8162,21 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             }
         }
         "risch_integrate" => {
-            // (f, x) -> risch_integrate(f, x)
-            sympy_extras_core::integrals::risch::risch::risch_integrate(&a[0], &a[1], None, "log", None, "piecewise")
-                .map_err(e)?
+            // (f, x) | (f, x, handle_first, rewrite_complex (True | False | NONE), conds) ->
+            // risch_integrate(f, x, ...)
+            let option = |k: usize, default: &str| a.get(k).map_or_else(|| default.to_string(), |v| v.to_string());
+            sympy_extras_core::integrals::risch::risch::risch_integrate(
+                &a[0],
+                &a[1],
+                None,
+                &option(2, "log"),
+                a.get(3).and_then(crate::risch_calls::rewrite_complex),
+                &option(4, "piecewise"),
+            )
+            .map_err(e)?
         }
+        "risch_tower" => crate::risch_calls::risch_tower(&a).map_err(e)?,
+        "risch_forms" => crate::risch_calls::risch_forms(&a).map_err(e)?,
         "risch_rational" => {
             // over QQ(x) with D = d/dx: (weak_normalizer, a, d, x) -> Tuple(q, numerator, denominator);
             // (rde, fa, fd, ga, gd, x) -> Tuple(numerator, denominator) of the solution of Dy + f*y = g

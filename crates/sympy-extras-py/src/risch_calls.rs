@@ -1,0 +1,362 @@
+//! The calls of the bridge on the towers of the Risch algorithm
+//! (`logic_call('risch_tower', ...)` and `logic_call('risch_forms', ...)`): the
+//! functions of `integrals/risch/` which the comparison tests run on towers given
+//! by hand (`DifferentialExtension.manual`).
+
+use sympy_extras_core::core::basic::{Basic, Head};
+use sympy_extras_core::core::logic::{false_, true_};
+use sympy_extras_core::error::{PolyError, PolyResult};
+use sympy_extras_core::integrals::risch::polymatrix::FieldMatrix;
+use sympy_extras_core::integrals::risch::risch::{self, DifferentialExtension, Extension, TFunc};
+use sympy_extras_core::integrals::risch::tower::{RationalFunction, TowerPoly};
+use sympy_extras_core::integrals::risch::{
+    algebraic, cancellation, hyperbolic, logderivative as ld, prde, rde, specials,
+};
+
+type R = PolyResult<Basic>;
+type Pair = (TowerPoly, TowerPoly);
+
+fn tuple(v: Vec<Basic>) -> Basic {
+    Basic::new(Head::Tuple, v)
+}
+
+fn symbol(name: &str) -> Basic {
+    sympy_extras_core::core::symbol::Symbol::new(name, &[]).0
+}
+
+fn none() -> Basic {
+    symbol("NONE")
+}
+
+fn boolean(b: bool) -> Basic {
+    if b {
+        true_()
+    } else {
+        false_()
+    }
+}
+
+fn small(e: &Basic) -> PolyResult<i64> {
+    e.to_string()
+        .parse()
+        .map_err(|_| PolyError::Type(format!("an integer is expected, got {}", e)))
+}
+
+fn polys(v: &[TowerPoly]) -> R {
+    Ok(tuple(v.iter().map(TowerPoly::as_expr).collect::<PolyResult<_>>()?))
+}
+
+fn pairs(v: &[Pair]) -> R {
+    let mut out: Vec<Basic> = Vec::new();
+    for (a, d) in v {
+        out.push(tuple(vec![a.as_expr()?, d.as_expr()?]));
+    }
+    Ok(tuple(out))
+}
+
+/// `Tuple(rows, columns, Tuple(entries))`.
+fn matrix(m: &FieldMatrix) -> R {
+    let (rows, cols) = m.shape();
+    let entries: Vec<Basic> = m
+        .flat()
+        .iter()
+        .map(RationalFunction::as_expr)
+        .collect::<PolyResult<_>>()?;
+    Ok(tuple(vec![
+        Basic::int(rows as i64),
+        Basic::int(cols as i64),
+        tuple(entries),
+    ]))
+}
+
+fn parametric(found: (Vec<TowerPoly>, FieldMatrix)) -> R {
+    Ok(tuple(vec![polys(&found.0)?, matrix(&found.1)?]))
+}
+
+fn terms(v: &prde::Terms) -> Basic {
+    tuple(v.iter().map(|(a, b)| tuple(vec![a.clone(), b.clone()])).collect())
+}
+
+fn affine(space: Option<ld::QAffine>) -> Basic {
+    let vector = |v: &ld::QVector| tuple(v.iter().map(|q| Basic::from_rational(q.clone())).collect());
+    space.map_or_else(none, |s| {
+        tuple(vec![vector(&s.point), tuple(s.basis.iter().map(vector).collect())])
+    })
+}
+
+fn elements(e: &Basic) -> PolyResult<Vec<RationalFunction>> {
+    e.args().iter().map(RationalFunction::from_expr).collect()
+}
+
+/// `Tuple(Tuple(generators), Tuple(derivations), Tuple(types), Tuple(arguments),
+/// Tuple(functions))`, the functions as expressions of the first generator.
+fn tower(e: &Basic) -> PolyResult<DifferentialExtension> {
+    let part = |k: usize| e.args()[k].args();
+    let gens: &[Basic] = part(0);
+    let derivations: Vec<TowerPoly> = part(1)
+        .iter()
+        .zip(gens)
+        .map(|(d, t)| TowerPoly::from_expr(d, t))
+        .collect::<PolyResult<_>>()?;
+    let mut exts: Vec<Option<Extension>> = Vec::new();
+    for name in part(2) {
+        exts.push(Some(match name.to_string().as_str() {
+            "exp" => Extension::Exp,
+            "log" => Extension::Log,
+            "tan" => Extension::Tan,
+            "atan" => Extension::Atan,
+            other => return Err(PolyError::Value(format!("unknown extension {}", other))),
+        }));
+    }
+    let extargs: Vec<Option<Basic>> = part(3).iter().cloned().map(Some).collect();
+    let mut de: DifferentialExtension = DifferentialExtension::manual(derivations, exts, extargs, None, None, None);
+    if !part(4).is_empty() {
+        de.Tfuncs = part(4)
+            .iter()
+            .map(|f| TFunc {
+                var: gens[0].clone(),
+                body: f.clone(),
+            })
+            .collect();
+    }
+    Ok(de)
+}
+
+/// `(name, tower, arguments...)`: the polynomials as expressions in the top
+/// generator, the answers as tuples of expressions, `NONE` for Python's `None`.
+pub(crate) fn risch_tower(a: &[Basic]) -> R {
+    let name: String = a[0].to_string();
+    let mut de: DifferentialExtension = tower(&a[1])?;
+    let de: &mut DifferentialExtension = &mut de;
+    let t: Basic = de.t.clone();
+    let a: &[Basic] = &a[2..];
+    let p = |k: usize| TowerPoly::from_expr(&a[k], &t);
+    let list =
+        |k: usize| -> PolyResult<Vec<TowerPoly>> { a[k].args().iter().map(|e| TowerPoly::from_expr(e, &t)).collect() };
+    let fractions = |k: usize| -> PolyResult<Vec<Pair>> {
+        let mut out: Vec<Pair> = Vec::new();
+        for e in a[k].args() {
+            out.push((
+                TowerPoly::from_expr(&e.args()[0], &t)?,
+                TowerPoly::from_expr(&e.args()[1], &t)?,
+            ));
+        }
+        Ok(out)
+    };
+    let n = |k: usize| small(&a[k]);
+    let element = |k: usize| RationalFunction::from_expr(&a[k]);
+    let log_derivative = |found: Option<(i64, i64, RationalFunction)>| -> R {
+        match found {
+            Some((n, m, v)) => Ok(tuple(vec![Basic::int(n), Basic::int(m), v.as_expr()?])),
+            None => Ok(none()),
+        }
+    };
+    let radical = |found: Option<(prde::Terms, Basic, i64, Basic)>| {
+        found.map_or_else(none, |(v, u, n, c)| tuple(vec![terms(&v), u, Basic::int(n), c]))
+    };
+    let primes = |found: Vec<specials::SpecialPrime>| -> R {
+        polys(&found.into_iter().map(|prime| prime.p).collect::<Vec<_>>())
+    };
+    Ok(match name.as_str() {
+        "cases" => tuple(de.cases.iter().map(|c| symbol(c.name())).collect()),
+        "integrate" => {
+            let mut de: DifferentialExtension = de.clone();
+            de.fa = p(0)?;
+            de.fd = p(1)?;
+            let f: Basic = de.fa.as_element()?.div(&de.fd.as_element()?)?.as_expr()?;
+            let x: Basic = de.x.clone();
+            risch::risch_integrate(&f, &x, Some(de), "log", None, "piecewise")?
+        }
+        "laurent_series" => {
+            let (da, dd, h) = risch::laurent_series(&p(0)?, &p(1)?, &p(2)?, n(3)? as usize, de)?;
+            tuple(vec![da.as_expr()?, dd.as_expr()?, polys(&h)?])
+        }
+        "recognize_derivative" => boolean(risch::recognize_derivative(&p(0)?, &p(1)?, de)?),
+        "recognize_log_derivative" => boolean(risch::recognize_log_derivative(&p(0)?, &p(1)?, de)?),
+        "hypertangent" => {
+            let (answer, rest, b) = risch::integrate_hypertangent(&p(0)?, &p(1)?, de)?;
+            tuple(vec![answer, rest, boolean(b)])
+        }
+        "hypertangent_reduced" => {
+            let (qa, qd, b) = risch::integrate_hypertangent_reduced(&p(0)?, &p(1)?, de)?;
+            tuple(vec![qa.as_expr()?, qd.as_expr()?, boolean(b)])
+        }
+        "hypertangent_polynomial" => {
+            let (q, c) = risch::integrate_hypertangent_polynomial(&p(0)?, de)?;
+            tuple(vec![q.as_expr()?, c.as_expr()?])
+        }
+        // (z, Tuple(Tuple(s in z, S in t)...))
+        "residue_derivation" | "residue_derivation_element" => {
+            let mut h: Vec<Pair> = Vec::new();
+            for e in a[1].args() {
+                h.push((
+                    TowerPoly::from_expr(&e.args()[0], &a[0])?,
+                    TowerPoly::from_expr(&e.args()[1], &t)?,
+                ));
+            }
+            if name == "residue_derivation" {
+                risch::residue_reduce_derivation(&h, de, &a[0])?
+            } else {
+                risch::residue_derivation_element(&h, de, &a[0])?.as_expr()?
+            }
+        }
+        "special_denom" => {
+            let (a, b, c, h) = rde::special_denom(&p(0)?, &p(1)?, &p(2)?, &p(3)?, &p(4)?, de, None)?;
+            polys(&[a, b, c, h])?
+        }
+        "bound_degree" => Basic::int(rde::bound_degree(&p(0)?, &p(1)?, &list(2)?, de, None)?),
+        "risch_de" => {
+            let (a, d) = rde::risch_de(&p(0)?, &p(1)?, &p(2)?, &p(3)?, de)?;
+            polys(&[a, d])?
+        }
+        "solve_poly_rde" => rde::solve_poly_rde(&p(0)?, &p(1)?, n(2)?, de)?.as_expr()?,
+        "cancel_tan" => rde::cancel_tan(&p(0)?, &p(1)?, n(2)?, de)?.as_expr()?,
+        "cancel_tan_projected" => cancellation::cancel_tan_projected(&p(0)?, &p(1)?, n(2)?, de)?.as_expr()?,
+        "cancel_linear" => cancellation::cancel_linear(&p(0)?, &p(1)?, n(2)?, de)?.as_expr()?,
+        "cancel_special" => cancellation::cancel_special(&p(0)?, &p(1)?, n(2)?, de, &element(3)?)?.as_expr()?,
+        "linear_cancel_bound" => Basic::int(cancellation::linear_cancel_bound(&p(0)?, &p(1)?, de)?),
+        "linear_bound_degree" => Basic::int(specials::linear_bound_degree(&p(0)?, &p(1)?, n(2)?, de)?),
+        "special_points" => {
+            let given: Vec<TowerPoly> = list(0)?;
+            let given: Vec<&TowerPoly> = given.iter().collect();
+            let mut out: Vec<Basic> = Vec::new();
+            for (alpha, g) in cancellation::special_points(de, &given)? {
+                out.push(tuple(vec![alpha.as_expr()?, g.unwrap_or_else(none)]));
+            }
+            tuple(out)
+        }
+        "constant_roots" => {
+            let given: Vec<TowerPoly> = list(0)?;
+            let given: Vec<&TowerPoly> = given.iter().collect();
+            let found: Vec<RationalFunction> = cancellation::constant_roots(de, &given)?;
+            tuple(found.iter().map(RationalFunction::as_expr).collect::<PolyResult<_>>()?)
+        }
+        "linear_special_point" => match specials::linear_special_point(de)? {
+            Some(alpha) => alpha.as_expr()?,
+            None => none(),
+        },
+        "degree_one_special_primes" => {
+            let given: Vec<TowerPoly> = list(0)?;
+            let given: Vec<&TowerPoly> = given.iter().collect();
+            primes(specials::degree_one_special_primes(de, &given)?)?
+        }
+        "riccati_special_primes" => primes(specials::riccati_special_primes(de)?)?,
+        "prde_special_denom" => {
+            let (a, b, g, h) = prde::prde_special_denom(&p(0)?, &p(1)?, &p(2)?, &fractions(3)?, de, None)?;
+            tuple(vec![a.as_expr()?, b.as_expr()?, pairs(&g)?, h.as_expr()?])
+        }
+        "param_risch_de" => {
+            let (h, m) = prde::param_risch_de(&p(0)?, &p(1)?, &fractions(2)?, de)?;
+            tuple(vec![pairs(&h)?, matrix(&m)?])
+        }
+        "limited_integrate_reduce" => {
+            let (a, b, h, n, g, v) = prde::limited_integrate_reduce(&p(0)?, &p(1)?, &fractions(2)?, de)?;
+            tuple(vec![polys(&[a, b, h])?, Basic::int(n), pairs(&[g])?, pairs(&v)?])
+        }
+        "param_poly_risch_de" => parametric(prde::param_poly_risch_de(&p(0)?, &p(1)?, &list(2)?, n(3)?, de)?)?,
+        "prde_cancel_tan" => parametric(prde::prde_cancel_tan(&p(0)?, &list(1)?, n(2)?, de)?)?,
+        "prde_cancel_liouvillian" => parametric(prde::prde_cancel_liouvillian(&p(0)?, &list(1)?, n(2)?, de)?)?,
+        "prde_cancel_tan_projected" => {
+            parametric(cancellation::prde_cancel_tan_projected(&p(0)?, &list(1)?, n(2)?, de)?)?
+        }
+        "prde_cancel_special" => parametric(cancellation::prde_cancel_special(
+            &p(0)?,
+            &list(1)?,
+            n(2)?,
+            de,
+            &element(3)?,
+        )?)?,
+        "is_deriv_k" => {
+            prde::is_deriv_k(&p(0)?, &p(1)?, de)?.map_or_else(none, |(v, u, c)| tuple(vec![terms(&v), u, c]))
+        }
+        "is_deriv_k_atan" => {
+            prde::is_deriv_k_atan(&p(0)?, &p(1)?, de)?.map_or_else(none, |(v, u)| tuple(vec![terms(&v), u]))
+        }
+        "is_log_deriv_k_t_radical" => radical(prde::is_log_deriv_k_t_radical(&p(0)?, &p(1)?, de)?),
+        "is_log_deriv_k_t_radical_tan" => radical(prde::is_log_deriv_k_t_radical_tan(&p(0)?, &p(1)?, de)?),
+        "is_log_deriv_k_t_radical_in_field" => {
+            match prde::is_log_deriv_k_t_radical_in_field(&p(0)?, &p(1)?, de, None)? {
+                Some((n, u)) => tuple(vec![Basic::int(n), u.as_expr()?]),
+                None => none(),
+            }
+        }
+        "parametric_log_deriv" => log_derivative(prde::parametric_log_deriv(&p(0)?, &p(1)?, &p(2)?, &p(3)?, de)?)?,
+        "parametric_log_deriv_structure" => log_derivative(prde::parametric_log_deriv_structure(
+            &p(0)?,
+            &p(1)?,
+            &p(2)?,
+            &p(3)?,
+            de,
+        )?)?,
+        "parametric_log_deriv_complete" => {
+            log_derivative(ld::parametric_log_deriv_complete(&p(0)?, &p(1)?, &p(2)?, &p(3)?, de)?)?
+        }
+        "log_derivative_space" => affine(ld::log_derivative_space(&element(0)?, &elements(&a[1])?, de, None)?),
+        // (Tuple(rows), right hand sides, number of unknowns)
+        "rational_constant_solutions" => {
+            let rows: Vec<Vec<RationalFunction>> = a[0].args().iter().map(elements).collect::<PolyResult<_>>()?;
+            affine(ld::rational_constant_solutions(
+                &rows,
+                &elements(&a[1])?,
+                n(2)? as usize,
+                de,
+            )?)
+        }
+        "irreducible_factors" => {
+            let mut out: Vec<Basic> = Vec::new();
+            for (q, k) in ld::irreducible_factors(&p(0)?, de, a[1].args())? {
+                out.push(tuple(vec![q.as_expr()?, Basic::int(k as i64)]));
+            }
+            tuple(out)
+        }
+        other => return Err(PolyError::Value(format!("unknown function {}", other))),
+    })
+}
+
+/// The functions without a tower: `(hyperbolic_exp_form, e)`; `(exp_to_hyperbolic,
+/// expr, Tuple(args), x, antiderivative)`; `(radicands, f, x)`; `(extension, f, x,
+/// rewrite_complex)` -> `Tuple(derivations, types, functions of x, back
+/// substitutions, hyperbolic arguments)`; `(field_factors, e)`.
+pub(crate) fn risch_forms(a: &[Basic]) -> R {
+    Ok(match a[0].to_string().as_str() {
+        "hyperbolic_exp_form" => hyperbolic::hyperbolic_exp_form(&a[1])?,
+        "exp_to_hyperbolic" => hyperbolic::exp_to_hyperbolic(&a[1], a[2].args(), &a[3], a[4] == true_())?,
+        "radicands" => tuple(algebraic::radicands(&a[1], &a[2])),
+        "field_factors" => {
+            let (c, factors) = ld::field_factors(&a[1])?;
+            tuple(vec![
+                c,
+                tuple(factors.into_iter().map(|(q, k)| tuple(vec![q, k])).collect()),
+            ])
+        }
+        "extension" => {
+            let de = DifferentialExtension::new(&a[1], &a[2], "log", true, rewrite_complex(&a[3]))?;
+            let exts: Vec<Basic> = de.exts.iter().flatten().map(|e| symbol(e.name())).collect();
+            let functions: Vec<Basic> = de.Tfuncs.iter().map(|f| f.apply(&de.x)).collect::<PolyResult<_>>()?;
+            let backsubs: Vec<Basic> = de
+                .backsubs
+                .iter()
+                .map(|(u, v)| tuple(vec![u.clone(), v.clone()]))
+                .collect();
+            tuple(vec![
+                polys(&de.D)?,
+                tuple(exts),
+                tuple(functions),
+                tuple(backsubs),
+                tuple(de.hyperbolic_args),
+            ])
+        }
+        other => return Err(PolyError::Value(format!("unknown function {}", other))),
+    })
+}
+
+/// `True`, `False`, or anything else for Python's `None`.
+pub(crate) fn rewrite_complex(e: &Basic) -> Option<bool> {
+    if *e == true_() {
+        Some(true)
+    } else if *e == false_() {
+        Some(false)
+    } else {
+        None
+    }
+}

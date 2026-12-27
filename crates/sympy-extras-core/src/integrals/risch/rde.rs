@@ -8,8 +8,8 @@
 use std::collections::BTreeMap;
 
 use super::risch::{
-    derivation, derivation_element, frac_in, frac_in_pair, gcdex_diophantine, in_t, non_elementary,
-    recognize_log_derivative, splitfactor, unique_dummy, Case, DifferentialExtension,
+    derivation, frac_in, frac_in_pair, gcdex_diophantine, in_t, non_elementary, splitfactor, unique_dummy, Case,
+    DifferentialExtension,
 };
 use super::tower::{RationalFunction, TowerPoly};
 use crate::core::basic::Basic;
@@ -237,6 +237,19 @@ pub fn normal_denom(
     Ok((a, (ba, bd), (ca, cd), h))
 }
 
+/// The possible-cancellation bound shared by [`special_denom`] and
+/// [`super::prde::prde_special_denom`] (Sections 6.2 and 7.1 of Bronstein);
+/// `case` is `exp` or `tan` (the latter with `sqrt(-1)` not in `k`).
+///
+/// A solution `q` with `nu_p(q) == n < 0` makes the leading coefficients of
+/// `a*Dq` and `b*q` at `p` cancel only if `-b/a - n*(Dp/p)` is, at the residue
+/// field `k[t]/(p)`, the logarithmic derivative of a nonzero element: for `p ==
+/// t` the residue field is `k` and the condition is `alpha == n*eta + Dz/z`
+/// with `alpha == -b(0)/a(0)`, `z` in `k*`; for `p == t**2 + 1` it is
+/// `k(sqrt(-1))` and the condition is `alpha*sqrt(-1) + beta ==
+/// n*(2*eta*sqrt(-1)) + Dz/z` with `z` in `k(sqrt(-1))*`. Both are parametric
+/// logarithmic derivative problems (Section 7.3); at most one integer `n`
+/// solves them (`_special_denom_cancel_bound`).
 pub(crate) fn special_denom_cancel_bound(
     a: &TowerPoly,
     ba: &TowerPoly,
@@ -245,46 +258,48 @@ pub(crate) fn special_denom_cancel_bound(
     de: &mut DifferentialExtension,
     case: Case,
 ) -> PolyResult<Degree> {
-    let mut n: Degree = n;
     let zero: RationalFunction = RationalFunction::zero();
-    if case == Case::Exp {
-        let dcoeff: TowerPoly = de.d.quo(&t_poly(de))?;
+    let m: Option<i64> = if case == Case::Exp {
+        let eta: RationalFunction = de.d.quo(&t_poly(de))?.as_element()?;
         let alpha: RationalFunction = ba.eval(&zero).neg().div(&bd.eval(&zero))?.div(&a.eval(&zero))?;
-        let found = below(de, |de| {
-            let (alphaa, alphad) = frac_in(&alpha, &de.t, false)?;
-            let (etaa, etad) = frac_in_pair(&dcoeff, &TowerPoly::one(&dcoeff.gen), &de.t, false)?;
-            super::prde::parametric_log_deriv(&alphaa, &alphad, &etaa, &etad, de)
-        })?;
-        if let Some((q, m, _z)) = found {
-            if q == 1 {
-                n = n.min(m);
-            }
-        }
+        super::specials::cancellation_degree(&alpha, &eta, de)?
     } else if case == Case::Tan {
-        let dcoeff: TowerPoly = de.d.quo(&t2_1(de))?;
+        let eta: RationalFunction = de.d.quo(&t2_1(de))?.as_element()?;
+        // alpha*sqrt(-1) + beta == Remainder(-b/a, t**2 + 1), with alpha and
+        // beta in k. real_imag() computes this without introducing sqrt(-1)
+        // into the coefficient domain.
         let (betaa, alphaa, alphad) = super::prde::real_imag(&ba.neg(), &bd.mul(a)?, &de.t)?;
-        let betad: TowerPoly = alphad.clone();
-        let alpha: RationalFunction = alphaa.as_element()?.div(&alphad.as_element()?)?;
-        let beta: RationalFunction = betaa.as_element()?.div(&betad.as_element()?)?;
-        let found = below(de, |de| {
-            let (alphaa, alphad) = frac_in(&alpha, &de.t, false)?;
-            let (betaa, betad) = frac_in(&beta, &de.t, false)?;
-            let (etaa, etad) = frac_in_pair(&dcoeff, &TowerPoly::one(&dcoeff.gen), &de.t, false)?;
-            if recognize_log_derivative(&betaa.mul_ground(&rf_int(2)), &betad, de)? {
-                return super::prde::parametric_log_deriv(&alphaa, &alphad, &etaa, &etad, de);
-            }
-            Ok(None)
-        })?;
-        if let Some((q, m, _z)) = found {
-            if q == 1 && m % 2 == 0 {
-                n = n.min(m / 2);
-            }
-        }
-    }
-    Ok(n)
+        let i: RationalFunction = RationalFunction::imaginary_unit();
+        let f: RationalFunction = betaa
+            .as_element()?
+            .add(&alphaa.as_element()?.mul(&i)?)?
+            .div(&alphad.as_element()?)?;
+        // The old code asked whether alpha - 2*m*eta was a logarithmic
+        // derivative in k (with 2*beta one): alpha*sqrt(-1) + beta - Dz/z
+        // has an imaginary part (u*Dv - v*Du)/(u**2 + v**2) for z == u + v*I,
+        // the derivative of an arc-tangent, so the bound was missed, e.g. for
+        // y == (x + tan(x))/(tan(x)**2 + 1).
+        super::specials::cancellation_degree(&f, &eta.mul(&i)?.mul(&rf_int(2))?, de)?
+    } else {
+        None
+    };
+    Ok(match m {
+        Some(m) => n.min(m),
+        None => n,
+    })
 }
 
 /// The special part of the denominator (`special_denom`): `(A, B, C, h)`.
+///
+/// For the monomials other than the hyperexponential and hypertangent ones
+/// the special irreducible polynomials, when they are known to be of degree
+/// one and of the first kind, are treated as `t` is in the hyperexponential
+/// case ([`super::specials::special_denom_degree_one`]): the linear monomials
+/// (`Dt == eta*t + beta`, whose only possible special polynomial is `t - a0`
+/// with `D(a0) == eta*a0 + beta`) and the hypertangent monomials when
+/// `sqrt(-1)` is in the field (`t - sqrt(-1)` and `t + sqrt(-1)`). For a
+/// nonlinear monomial whose special polynomials are not known this raises
+/// `NotImplementedError`.
 pub fn special_denom(
     a: &TowerPoly,
     ba: &TowerPoly,
@@ -295,6 +310,12 @@ pub fn special_denom(
     case: Option<Case>,
 ) -> PolyResult<(TowerPoly, TowerPoly, TowerPoly, TowerPoly)> {
     let case: Case = case.unwrap_or(de.case);
+    if matches!(case, Case::OtherLinear | Case::OtherNonlinear)
+        || (case == Case::Tan && super::specials::has_sqrt_minus_one(de, &[a, ba, bd, ca, cd]))
+    {
+        let primes = super::specials::degree_one_special_primes(de, &[a, ba, bd, ca, cd])?;
+        return super::specials::special_denom_degree_one(a, ba, bd, ca, cd, &primes, de);
+    }
     let p: TowerPoly = match case {
         Case::Exp => t_poly(de),
         Case::Tan => t2_1(de),
@@ -303,11 +324,9 @@ pub fn special_denom(
             let big_c: TowerPoly = ca.quo(cd)?;
             return Ok((a.clone(), big_b, big_c, TowerPoly::one(&de.t)));
         }
-        _ => {
-            return Err(PolyError::NotImplemented(format!(
-                "The {} case is not implemented in special_denom().",
-                case.name()
-            )));
+        // treated above
+        Case::OtherLinear | Case::OtherNonlinear => {
+            return Err(PolyError::Value(format!("unexpected case {}", case.name())));
         }
     };
     let t: Basic = de.t.clone();
@@ -367,7 +386,6 @@ pub fn bound_degree(
             let mut n: i64 = if db > da { 0.max(dc - db) } else { 0.max(dc - da + 1) };
             let lower: Basic = de.T[de.T.len() - 2 + (de.level + 1) as usize].clone();
             let (etaa, etad) = frac_in_pair(&de.d, &TowerPoly::one(&de.d.gen), &lower, false)?;
-            let t1: Basic = de.t.clone();
             let found: Option<i64> = below(de, |de| {
                 let (alphaa, alphad) = frac_in(&alpha, &de.t, false)?;
                 if db == da - 1 {
@@ -381,30 +399,25 @@ pub fn bound_degree(
                         return length_one(&m_list);
                     }
                 } else if db == da {
-                    if let Some((aa, z)) = super::prde::is_log_deriv_k_t_radical_in_field(&alphaa, &alphad, de, None)? {
-                        if aa == 1 {
-                            let dz: RationalFunction = derivation_element(&z, de, false)?;
-                            let beta: RationalFunction = a
-                                .mul_ground(&dz)
-                                .add(&b.mul_ground(&z))?
-                                .as_poly_strict(&t1)?
-                                .LC()
-                                .neg()
-                                .div(&z.mul(&a.LC())?)?;
-                            let (betaa, betad) = frac_in(&beta, &de.t, false)?;
-                            let found = match super::prde::limited_integrate(
-                                &betaa,
-                                &betad,
-                                &[(etaa.clone(), etad.clone())],
-                                de,
-                            ) {
+                    // With Dz == alpha*z, a*Dz + b*z == z*(alpha*a + b), whose
+                    // coefficient of t**da vanishes: beta == -(alpha*a_{da-1} +
+                    // b_{da-1})/lc(a), free of z. So z is not needed, and an
+                    // answer n*alpha == Dz/z with n != 1 (which does not exclude
+                    // alpha == Dz1/z1 for another z1 unless n is minimal) is
+                    // treated as a possible one: the bound is then looser but
+                    // sound, where the old code ignored it.
+                    if super::prde::is_log_deriv_k_t_radical_in_field(&alphaa, &alphad, de, None)?.is_some() {
+                        let beta: RationalFunction =
+                            alpha.mul(&a.nth(da - 1))?.add(&b.nth(da - 1))?.neg().div(&a.LC())?;
+                        let (betaa, betad) = frac_in(&beta, &de.t, false)?;
+                        let found =
+                            match super::prde::limited_integrate(&betaa, &betad, &[(etaa.clone(), etad.clone())], de) {
                                 Ok(v) => v,
                                 Err(e) if super::risch::is_non_elementary(&e) => None,
                                 Err(e) => return Err(e),
                             };
-                            if let Some((_, m_list)) = found {
-                                return length_one(&m_list);
-                            }
+                        if let Some((_, m_list)) = found {
+                            return length_one(&m_list);
                         }
                     }
                 }
@@ -418,17 +431,12 @@ pub fn bound_degree(
         Case::Exp => {
             let mut n: i64 = 0.max(dc - db.max(da));
             if da == db {
-                let lower: Basic = de.T[de.T.len() - 2 + (de.level + 1) as usize].clone();
-                let eta: TowerPoly = de.d.quo(&t_poly(de))?;
-                let (etaa, etad) = frac_in_pair(&eta, &TowerPoly::one(&eta.gen), &lower, false)?;
-                let found = below(de, |de| {
-                    let (alphaa, alphad) = frac_in(&alpha, &de.t, false)?;
-                    super::prde::parametric_log_deriv(&alphaa, &alphad, &etaa, &etad, de)
-                })?;
-                if let Some((a_found, m_found, _)) = found {
-                    if a_found == 1 {
-                        n = n.max(m_found);
-                    }
+                // if alpha == m*Dt/t + Dz/z for z in k* and m in ZZ: n = max(n, m)
+                // (an answer Q*alpha == m*Dt/t + Dv/v with Q != 1 used to be
+                // ignored; m/Q is the only candidate, see cancellation_degree())
+                let eta: RationalFunction = de.d.quo(&t_poly(de))?.as_element()?;
+                if let Some(m) = super::specials::cancellation_degree(&alpha, &eta, de)? {
+                    n = n.max(m);
                 }
             }
             n
@@ -446,9 +454,8 @@ pub fn bound_degree(
             n
         }
         Case::OtherLinear => {
-            return Err(PolyError::NotImplemented(
-                "The other_linear case is not implemented in bound_degree().".to_string(),
-            ));
+            // Dt == eta*t + beta with beta != 0: see linear_bound_degree()
+            super::specials::linear_bound_degree(&a, &b, dc, de)?
         }
     };
     Ok(n)
@@ -744,12 +751,23 @@ pub fn cancel_exp(b: &TowerPoly, c: &TowerPoly, n: Degree, de: &mut Differential
 }
 
 /// The hypertangent cancellation case (`cancel_tan`).
+///
+/// When `sqrt(-1)` is in `k` (`I` in `b0`, `c` or the derivations of the
+/// tower), the coupled system, which takes the real and imaginary parts of the
+/// solution at `t == sqrt(-1)` by conjugation, does not apply; then `t -
+/// sqrt(-1)` is a special polynomial of degree one over `k`, and the equation
+/// is solved by the projection at `t == sqrt(-1)`
+/// ([`super::cancellation::cancel_tan_projected`]), which needs no condition
+/// on `sqrt(-1)`.
 pub fn cancel_tan(b0: &TowerPoly, c: &TowerPoly, n: Degree, de: &mut DifferentialExtension) -> PolyResult<TowerPoly> {
     let (b0, c) = (in_t(b0, de)?, in_t(c, de)?);
     if is_oo(n) {
         return Err(PolyError::Value(
             "n must be a finite integer in cancel_tan().".to_string(),
         ));
+    }
+    if n > 0 && super::cancellation::field_has_i(de, &[&b0, &c]) {
+        return super::cancellation::cancel_tan_projected(&b0, &c, n, de);
     }
     if n < 0 {
         if c.is_zero() {
@@ -897,6 +915,14 @@ pub fn solve_poly_rde(
             NoCancel::Small(..) => unreachable!(),
         };
     }
+    // Cancellation (Section 6.6): the branches above leave b in k for a linear
+    // t (deg(Dt) <= 1), and deg(b) == deg(Dt) - 1 with -lc(b)/lc(Dt) == n (a
+    // positive integer) for a nonlinear t.
+    if de.case == Case::OtherLinear {
+        // Dt == a*t + b0 with a, b0 != 0: the coefficients descend as for a
+        // hyperexponential t
+        return super::cancellation::cancel_linear(&b, &c, n, de);
+    }
     if b.is_zero() {
         let Some((va, vd)) = super::prde::is_deriv_in_field(&c, &TowerPoly::one(&t), de)? else {
             return Err(non_elementary(
@@ -919,19 +945,30 @@ pub fn solve_poly_rde(
         Case::Exp => cancel_exp(&b, &c, n, de),
         Case::Primitive => cancel_primitive(&b, &c, n, de),
         Case::Tan => {
+            // The branches above leave a hypertangent t here only with deg(b)
+            // == 1 and -lc(b)/eta == n, a positive integer: b == b0 - n*eta*t
+            // with b0 == b.nth(0) in k is the general cancellation case, with
+            // sqrt(-1) in k or not (cancel_tan()).
             let eta: RationalFunction = de.d.exquo(&t2_1(de))?.as_element()?;
-            if !is_oo(n) && bd <= 1 && b.nth(1).add(&eta.mul(&rf_int(n))?)?.is_zero() {
-                return cancel_tan(&TowerPoly::ground(&b.nth(0), &t)?, &c, n, de);
+            if is_oo(n) || bd != 1 || !b.nth(1).add(&eta.mul(&rf_int(n))?)?.is_zero() {
+                // a RuntimeError in Python
+                return Err(PolyError::Arithmetic(
+                    "solve_poly_rde() reached the tangent cancellation case with b != b0 - n*eta*t.".to_string(),
+                ));
+            }
+            cancel_tan(&TowerPoly::ground(&b.nth(0), &t)?, &c, n, de)
+        }
+        _ => {
+            // A nonlinear monomial: the projection at a constant root of Dt;
+            // Section 6.6 has the hypertangent case only.
+            if let Some(point) = super::cancellation::special_points(de, &[&b, &c])?.first() {
+                return super::cancellation::cancel_at(&b, &c, n, de, point);
             }
             Err(PolyError::NotImplemented(
-                "The tangent cancellation case requires b == b0 - n*eta*t with b0 in k in solve_poly_rde()."
+                "The cancellation case of a nonlinear monomial whose derivative has no constant root of degree at most 2 over QQ (no special polynomial t - alpha with a constant alpha) is not implemented in solve_poly_rde(): it asks for the solutions in k of a linear differential equation of higher order."
                     .to_string(),
             ))
         }
-        other => Err(PolyError::NotImplemented(format!(
-            "Other Poly (P)RDE cancellation cases are not yet implemented ({}).",
-            other.name()
-        ))),
     }
 }
 

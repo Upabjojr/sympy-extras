@@ -100,28 +100,32 @@ pub fn unique_dummy(name: &str) -> Basic {
     crate::core::symbol::Dummy::new(&format!("{}_{}", name, k), &[]).0
 }
 
-fn int(n: i64) -> Basic {
+pub(crate) fn int(n: i64) -> Basic {
     Basic::int(n)
 }
-fn add(v: &[Basic]) -> R {
+/// The rational `p/q` of two small integers (`Rational(p, q)`).
+pub(crate) fn small_rational(p: i64, q: i64) -> Basic {
+    Basic::from_rational(Rat::from(Int::from(p)) / Rat::from(Int::from(q)))
+}
+pub(crate) fn add(v: &[Basic]) -> R {
     crate::core::add::add(v)
 }
-fn mul(v: &[Basic]) -> R {
+pub(crate) fn mul(v: &[Basic]) -> R {
     crate::core::mul::mul(v)
 }
-fn pw(a: &Basic, b: &Basic) -> R {
+pub(crate) fn pw(a: &Basic, b: &Basic) -> R {
     crate::core::power::pow(a, b)
 }
-fn exp(e: &Basic) -> R {
+pub(crate) fn exp(e: &Basic) -> R {
     crate::functions::elementary::exponential::exp(e)
 }
-fn log(e: &Basic) -> R {
+pub(crate) fn log(e: &Basic) -> R {
     crate::functions::elementary::exponential::log(e)
 }
-fn tan(e: &Basic) -> R {
+pub(crate) fn tan(e: &Basic) -> R {
     crate::functions::apply_function(Function::Tan, std::slice::from_ref(e))
 }
-fn atan(e: &Basic) -> R {
+pub(crate) fn atan(e: &Basic) -> R {
     crate::functions::apply_function(Function::Atan, std::slice::from_ref(e))
 }
 fn rat(r: &Rat) -> Basic {
@@ -153,12 +157,12 @@ pub(crate) fn has_any(e: &Basic, t: &[Basic]) -> bool {
     t.iter().any(|v| e.has(v))
 }
 
-fn unsupported_constant(e: &PolyError) -> bool {
+pub(crate) fn unsupported_constant(e: &PolyError) -> bool {
     matches!(e, PolyError::NotImplemented(m) if !m.starts_with(crate::error::NOT_PORTED_PREFIX))
 }
 
 /// `a/b` when it is a rational number (`_ratio`).
-fn ratio(a: &Basic, b: &Basic) -> PolyResult<Option<Rat>> {
+pub(crate) fn ratio(a: &Basic, b: &Basic) -> PolyResult<Option<Rat>> {
     let (fa, fb) = match (element(a), element(b)) {
         (Ok(x), Ok(y)) => (x, y),
         (Err(e), _) | (_, Err(e)) if unsupported_constant(&e) => return Ok(None),
@@ -177,7 +181,7 @@ fn fraction_of(e: &Basic) -> PolyResult<Rat> {
     }
 }
 
-fn integer_lcm(a: &Int, b: &Int) -> Int {
+pub(crate) fn integer_lcm(a: &Int, b: &Int) -> Int {
     use dashu_base::Gcd;
     let g: Int = Int::from(a.gcd(b));
     (a / &g) * b
@@ -254,6 +258,11 @@ pub struct DifferentialExtension {
     pub Tfuncs: Vec<TFunc>,
     pub backsubs: Vec<(Basic, Basic)>,
     pub sincos_args: Vec<Basic>,
+    /// The arguments of the hyperbolic functions (`sinh`, `cosh`, `tanh`,
+    /// `coth`, `sech`, `csch`) that were rewritten through exponentials to
+    /// build the tower; [`DifferentialExtension::restore_hyperbolic`] rewrites
+    /// the exponentials of their multiples back through them.
+    pub hyperbolic_args: Vec<Basic>,
     pub exts: Vec<Option<Extension>>,
     pub extargs: Vec<Option<Basic>>,
     pub cases: Vec<Case>,
@@ -266,7 +275,7 @@ pub struct DifferentialExtension {
     pub dummy: bool,
 }
 
-fn atoms(e: &Basic, p: &dyn Fn(&Basic) -> bool) -> Vec<Basic> {
+pub(crate) fn atoms(e: &Basic, p: &dyn Fn(&Basic) -> bool) -> Vec<Basic> {
     let mut out: Vec<Basic> = Vec::new();
     for n in e.preorder() {
         if p(&n) && !out.contains(&n) {
@@ -276,7 +285,7 @@ fn atoms(e: &Basic, p: &dyn Fn(&Basic) -> bool) -> Vec<Basic> {
     out
 }
 
-fn is_fn(e: &Basic, fs: &[Function]) -> bool {
+pub(crate) fn is_fn(e: &Basic, fs: &[Function]) -> bool {
     matches!(e.head(), Head::Function(f) if fs.contains(f))
 }
 
@@ -327,6 +336,7 @@ impl DifferentialExtension {
             Tfuncs: Vec::new(),
             backsubs: Vec::new(),
             sincos_args: Vec::new(),
+            hyperbolic_args: Vec::new(),
             exts: Vec::new(),
             extargs: Vec::new(),
             cases: Vec::new(),
@@ -344,11 +354,16 @@ impl DifferentialExtension {
         let complex: bool = rewrite_complex.unwrap_or_else(|| de.f.has(&Basic::imaginary_unit()));
         if complex {
             let hints = crate::core::rewriting::RewriteHints::default();
-            let trig: [Function; 8] = [
+            // the hyperbolic functions first, so that their arguments are
+            // recorded
+            de.rewrite_hyperbolic()?;
+            let trig: [Function; 10] = [
                 Function::Sin,
                 Function::Cos,
                 Function::Cot,
                 Function::Tan,
+                Function::Sec,
+                Function::Csc,
                 Function::Sinh,
                 Function::Cosh,
                 Function::Coth,
@@ -359,25 +374,17 @@ impl DifferentialExtension {
             de.newf = crate::core::rewriting::rewrite(&de.newf, &inverse, "log", &hints)?;
             de.newf = cancel_expr(&de.newf)?;
         } else {
-            let bad = atoms(&de.f, &|n| {
-                is_fn(
-                    n,
-                    &[
-                        Function::Sinh,
-                        Function::Cosh,
-                        Function::Coth,
-                        Function::Tanh,
-                        Function::Asin,
-                        Function::Acos,
-                    ],
-                )
-            });
+            let bad = atoms(&de.f, &|n| is_fn(n, &[Function::Asin, Function::Acos]));
             if bad.iter().any(|i| i.has(x)) {
                 return Err(PolyError::NotImplemented(
-                    "Hyperbolic, arc-sine and arc-cosine extensions are not supported (yet!).  Try rewriting in terms of exp and log, or using rewrite_complex=True."
+                    "Arc-sine and arc-cosine extensions are algebraic (their derivatives have square roots); the tower cannot be built from them."
                         .to_string(),
                 ));
             }
+            // sinh, cosh, tanh, coth, sech and csch as rational functions of
+            // exponentials, exactly; atanh and acoth are logarithmic
+            // generators of their own (atanh_part)
+            de.rewrite_hyperbolic()?;
             de.rewrite_trig()?;
         }
         let mut exps: Vec<Basic> = Vec::new();
@@ -388,18 +395,32 @@ impl DifferentialExtension {
         let mut symlogs: Vec<Basic> = Vec::new();
         let mut tans: Vec<Basic> = Vec::new();
         let mut atans: Vec<Basic> = Vec::new();
+        let mut atanhs: Vec<Basic> = Vec::new();
         let (mut tan_new_extension, mut atan_new_extension) = (true, true);
+        // A pass without a new extension may still have rewritten the
+        // integrand (exp(2*atanh(x)) becomes (1 + x)/(1 - x) in exp_part, after
+        // the logarithms of the pass were collected): such a pass is followed
+        // by another one, a bounded number of times
+        let mut rewritten_passes: usize = 0;
+        let mut last: Basic = de.newf.clone();
         loop {
             crate::timeout::check()?;
             if is_rational_function(&de.newf, &de.T) {
                 break;
             }
             if !(exp_new_extension.unwrap_or(false) || log_new_extension || tan_new_extension || atan_new_extension) {
-                return Err(PolyError::NotImplemented(format!(
-                    "Couldn't find an elementary transcendental extension for {}.  Try using a manual extension with the extension flag.",
-                    f
-                )));
+                if de.newf != last && rewritten_passes < 8 {
+                    rewritten_passes += 1;
+                } else {
+                    return Err(PolyError::NotImplemented(format!(
+                        "Couldn't find an elementary transcendental extension for {}.  Try using a manual extension with the extension flag.",
+                        f
+                    )));
+                }
+            } else {
+                rewritten_passes = 0;
             }
+            last = de.newf.clone();
             let r = de.rewrite_exps_pows(exps, pows, numpows, sympows, log_new_extension)?;
             exps = r.0;
             pows = r.1;
@@ -422,6 +443,13 @@ impl DifferentialExtension {
             }
             if handle_first == "log" || exp_new_extension == Some(false) {
                 log_new_extension = de.log_part(&logs)?;
+                let t_list: Vec<Basic> = de.T.clone();
+                let generic = |i: &Basic| is_rational_function(&i.args()[0], &t_list) && has_any(&i.args()[0], &t_list);
+                let found: Vec<Basic> = atoms(&de.newf, &|n| is_fn(n, &[Function::Atanh, Function::Acoth]));
+                atanhs = update_sets(&atanhs, &found, &generic);
+                if de.atanh_part(&atanhs)? {
+                    log_new_extension = true;
+                }
             }
             let t_list: Vec<Basic> = de.T.clone();
             let generic = |i: &Basic| is_rational_function(&i.args()[0], &t_list) && has_any(&i.args()[0], &t_list);
@@ -462,6 +490,7 @@ impl DifferentialExtension {
             Tfuncs: Vec::new(),
             backsubs: Vec::new(),
             sincos_args: Vec::new(),
+            hyperbolic_args: Vec::new(),
             exts,
             extargs,
             cases: Vec::new(),
@@ -522,6 +551,33 @@ impl DifferentialExtension {
                         }
                     };
                     reps.push((i, value));
+                }
+            }
+            if reps.is_empty() {
+                return Ok(());
+            }
+            self.newf = xrep(&self.newf, &reps)?;
+        }
+    }
+
+    /// The hyperbolic functions of `x` (`sinh`, `cosh`, `tanh`, `coth`, `sech`
+    /// and `csch`) as rational functions of exponentials: identities between
+    /// meromorphic functions, true at every complex point, so the tower built
+    /// from the rewritten integrand is the one of the integrand. Functions of
+    /// constants are left alone. The arguments are recorded in
+    /// `hyperbolic_args` for [`DifferentialExtension::restore_hyperbolic`]
+    /// (`_rewrite_hyperbolic`).
+    fn rewrite_hyperbolic(&mut self) -> PolyResult<()> {
+        // the replacement does not descend into the replacements, so nested
+        // functions (e.g. sinh(cosh(x))) take several passes.
+        loop {
+            let mut reps: Vec<(Basic, Basic)> = Vec::new();
+            for i in atoms(&self.newf, &|n| is_fn(n, &super::hyperbolic::HYPERBOLIC)) {
+                if i.has(&self.x) {
+                    reps.push((i.clone(), super::hyperbolic::hyperbolic_exp_form(&i)?));
+                    if !self.hyperbolic_args.contains(&i.args()[0]) {
+                        self.hyperbolic_args.push(i.args()[0].clone());
+                    }
                 }
             }
             if reps.is_empty() {
@@ -669,7 +725,18 @@ impl DifferentialExtension {
     }
 
     fn auto_attrs(&mut self) {
-        self.cases = self.D.iter().zip(&self.T).map(|(d, t)| get_case(d, t)).collect();
+        // Dt = 1 above the base field is a primitive t = x + c, not the base
+        // case t = x (whose integrands go to ratint in x)
+        self.cases = self
+            .D
+            .iter()
+            .zip(&self.T)
+            .enumerate()
+            .map(|(i, (d, t))| match get_case(d, t) {
+                Case::Base if i > 0 => Case::Primitive,
+                case => case,
+            })
+            .collect();
         self.level = -1;
         let n: usize = self.T.len();
         self.t = self.T[n - 1].clone();
@@ -761,7 +828,7 @@ impl DifferentialExtension {
                 1,
                 &RationalFunction::one(),
             ))?;
-            self.push(&arg, Extension::Exp, D, t_new, Function::Exp)?;
+            self.push(&arg, Extension::Exp, D, t_new, Function::Exp, None)?;
             let mut rule: Vec<(Basic, Basic)> = Vec::new();
             for (exparg, p) in &others {
                 rule.push((exp(exparg)?, pw(&self.t, p)?));
@@ -772,7 +839,18 @@ impl DifferentialExtension {
         Ok(Some(new_extension))
     }
 
-    fn push(&mut self, arg: &Basic, ext: Extension, D: TowerPoly, t_new: Basic, func: Function) -> PolyResult<()> {
+    /// Push the generator `t_new == func(arg)` with the derivation `D` (`body`,
+    /// if given, is the function of `x` the generator stands for, instead of
+    /// `func(arg)`) (`_push`).
+    fn push(
+        &mut self,
+        arg: &Basic,
+        ext: Extension,
+        D: TowerPoly,
+        t_new: Basic,
+        func: Function,
+        body: Option<&Basic>,
+    ) -> PolyResult<()> {
         self.t = t_new.clone();
         self.T.push(t_new);
         self.extargs.push(Some(arg.clone()));
@@ -783,8 +861,10 @@ impl DifferentialExtension {
         } else {
             crate::core::symbol::Symbol::new("i", &[]).0
         };
-        let inner: Basic = crate::core::subs::subs(arg, &self.x, &i)?;
-        let body: Basic = crate::functions::apply_function(func, &[inner])?;
+        let body: Basic = match body {
+            Some(body) => crate::core::subs::subs(body, &self.x, &i)?,
+            None => crate::functions::apply_function(func, &[crate::core::subs::subs(arg, &self.x, &i)?])?,
+        };
         self.Tfuncs.push(TFunc { var: i, body });
         Ok(())
     }
@@ -803,11 +883,21 @@ impl DifferentialExtension {
         for arg in crate::core::sorting::ordered(logargs) {
             let (arga, argd) = frac_in_expr(&arg, &self.t, false)?;
             if let Some((_ans, u, constant)) = crate::integrals::risch::prde::is_deriv_k(&arga, &argd, self)? {
-                let is_log_generator: bool = u.is_symbol()
-                    && u != self.x
-                    && self.T.contains(&u)
-                    && crate::core::expr::is(&constant, crate::core::assumptions::Predicate::positive) == Some(true)
-                    && self.exts[self.T.iter().position(|t| *t == u).expect("a generator") - 1] == Some(Extension::Log);
+                // (a generator 2*atanh(u) of atanh_part() is labelled Log but is
+                // not the logarithm of its argument)
+                let position: Option<usize> = if u.is_symbol() && u != self.x {
+                    self.T.iter().position(|t| *t == u)
+                } else {
+                    None
+                };
+                let is_log_generator: bool = match position {
+                    Some(k) => {
+                        crate::core::expr::is(&constant, crate::core::assumptions::Predicate::positive) == Some(true)
+                            && self.exts[k - 1] == Some(Extension::Log)
+                            && is_fn(&self.Tfuncs[k - 1].apply(&self.x)?, &[Function::Log])
+                    }
+                    None => false,
+                };
                 if is_log_generator {
                     self.newf = xrep(&self.newf, &[(log(&arg)?, add(&[log(&constant)?, u])?)])?;
                     continue;
@@ -826,7 +916,7 @@ impl DifferentialExtension {
             let darg: RationalFunction = self.darg(&arga, &argd)?;
             let t_new: Basic = self.next_t();
             let D: TowerPoly = TowerPoly::from_element_strict(&darg.div(&element(&arg)?)?, &t_new)?;
-            self.push(&arg, Extension::Log, D, t_new, Function::Log)?;
+            self.push(&arg, Extension::Log, D, t_new, Function::Log, None)?;
             self.newf = xrep(&self.newf, &[(log(&arg)?, self.t.clone())])?;
             new_extension = true;
         }
@@ -854,7 +944,7 @@ impl DifferentialExtension {
                     let zero: RationalFunction = RationalFunction::zero();
                     let D: TowerPoly = TowerPoly::from_element_strict(&darg, &t_new)?
                         .mul(&TowerPoly::from_list(&[one.clone(), zero, one], &t_new))?;
-                    self.push(&g, Extension::Tan, D, t_new, Function::Tan)?;
+                    self.push(&g, Extension::Tan, D, t_new, Function::Tan, None)?;
                     new_extension = true;
                     self.t.clone()
                 }
@@ -929,8 +1019,69 @@ impl DifferentialExtension {
             let e: RationalFunction = element(&arg)?;
             let D: TowerPoly =
                 TowerPoly::from_element_strict(&darg.div(&e.mul(&e)?.add(&RationalFunction::one())?)?, &t_new)?;
-            self.push(&arg, Extension::Atan, D, t_new, Function::Atan)?;
+            self.push(&arg, Extension::Atan, D, t_new, Function::Atan, None)?;
             self.newf = xrep(&self.newf, &[(atan(&arg)?, self.t.clone())])?;
+            new_extension = true;
+        }
+        Ok(new_extension)
+    }
+
+    /// The logarithmic extensions of the hyperbolic arc-tangents and
+    /// arc-cotangents (`_atanh_part`).
+    ///
+    /// `atanh(u)` and `acoth(u)` have the derivative `Du/(1 - u**2)`, half the
+    /// logarithmic derivative of `a == (1 + u)/(1 - u)` (for `acoth`, `a == (u +
+    /// 1)/(u - 1)`): `2*atanh(u)` is a primitive over the tower with
+    /// `D(2*atanh(u)) == Da/a`, a logarithmic monomial for the structure
+    /// theorems (Bronstein, Theorem 9.3.1). The new generator `t` stands for
+    /// `2*atanh(u)` (its `TFunc`), with the argument `a` and the type `Log`, and
+    /// `atanh(u)` is replaced by `t/2`. The equality `t == log(a)` itself holds
+    /// only off the cuts of `atanh` (for real `u < -1` they differ by
+    /// `2*pi*I`), so it is not used: `log_part` does not identify a user's
+    /// `log(a)` with `t`. If `2*atanh(u)` is already in the tower up to a
+    /// constant, `atanh(u)` is replaced by half its expression there plus an
+    /// opaque constant, restored exactly on backsubstitution.
+    fn atanh_part(&mut self, atanhs: &[Basic]) -> PolyResult<bool> {
+        let mut new_extension: bool = false;
+        let half: Basic = small_rational(1, 2);
+        for h in crate::core::sorting::ordered(atanhs.to_vec()) {
+            if !self.newf.has(&h) {
+                continue;
+            }
+            let u: Basic = h.args()[0].clone();
+            let func: Function = if is_fn(&h, &[Function::Atanh]) {
+                Function::Atanh
+            } else {
+                Function::Acoth
+            };
+            let below: Basic = if func == Function::Atanh {
+                add(&[Basic::one(), mul(&[int(-1), u.clone()])?])?
+            } else {
+                add(&[u.clone(), int(-1)])?
+            };
+            let arg: Basic = cancel_expr(&mul(&[add(&[Basic::one(), u.clone()])?, pw(&below, &int(-1))?])?)?;
+            let (arga, argd) = frac_in_expr(&arg, &self.t, false)?;
+            if let Some((_, v, _)) = crate::integrals::risch::prde::is_deriv_k(&arga, &argd, self)? {
+                // h - v/2 is locally constant wherever the functions are
+                // defined: integrate with an opaque constant in its place
+                let branch_const: Basic = unique_dummy("atanh_branch");
+                let concrete: Vec<(Basic, Basic)> = self.concrete()?;
+                let difference: Basic = add(&[
+                    crate::functions::apply_function(func, &[subs_seq(&u, &concrete)?])?,
+                    mul(&[small_rational(-1, 2), subs_seq(&v, &concrete)?])?,
+                ])?;
+                self.backsubs
+                    .push((branch_const.clone(), subs_seq(&difference, &self.backsubs)?));
+                self.newf = xrep(&self.newf, &[(h, add(&[mul(&[half.clone(), v])?, branch_const])?)])?;
+                continue;
+            }
+            let darg: RationalFunction = self.darg(&arga, &argd)?;
+            let t_new: Basic = self.next_t();
+            let D: TowerPoly = TowerPoly::from_element_strict(&darg.div(&element(&arg)?)?, &t_new)?;
+            // the generator is 2*atanh(u), not log(arg)
+            let body: Basic = mul(&[int(2), crate::functions::apply_function(func, &[u])?])?;
+            self.push(&arg, Extension::Log, D, t_new, Function::Log, Some(&body))?;
+            self.newf = xrep(&self.newf, &[(h, mul(&[half.clone(), self.t.clone()])?)])?;
             new_extension = true;
         }
         Ok(new_extension)
@@ -1202,7 +1353,11 @@ pub fn derivation(p: &TowerPoly, de: &DifferentialExtension, coefficient_d: bool
     Ok(result)
 }
 
-/// The case of a derivation (`get_case`).
+/// The case of a derivation (`get_case`): `Base` for `Dt = 1` (`t = x`),
+/// `Primitive` for `Dt` in `k`, `Exp` for `Dt = a*t` with `a` in `k`
+/// (hyperexponential), `Tan` for `Dt = a*(t**2 + 1)` (hypertangent),
+/// `OtherLinear` for `Dt = a*t + b` with `b != 0` and `OtherNonlinear` for `Dt`
+/// of degree > 1 in `t` otherwise (Bronstein, Sections 5.1 and 5.10).
 pub fn get_case(d: &TowerPoly, t: &Basic) -> Case {
     if !d.has(std::slice::from_ref(t)) {
         return if d.is_one() { Case::Base } else { Case::Primitive };
@@ -1214,15 +1369,19 @@ pub fn get_case(d: &TowerPoly, t: &Basic) -> Case {
     };
     let one: RationalFunction = RationalFunction::one();
     let zero: RationalFunction = RationalFunction::zero();
-    if d.rem(&TowerPoly::monomial(t, 1, &one)).is_ok_and(|r| r.is_zero()) {
+    // divisibility alone is not enough: t**2 is a multiple of t and
+    // t*(t**2 + 1) of t**2 + 1 (they were Exp and Tan)
+    let n: i64 = d.degree(Some(t));
+    if n == 1 && d.rem(&TowerPoly::monomial(t, 1, &one)).is_ok_and(|r| r.is_zero()) {
         return Case::Exp;
     }
-    if d.rem(&TowerPoly::from_list(&[one.clone(), zero, one], t))
-        .is_ok_and(|r| r.is_zero())
+    if n == 2
+        && d.rem(&TowerPoly::from_list(&[one.clone(), zero, one], t))
+            .is_ok_and(|r| r.is_zero())
     {
         return Case::Tan;
     }
-    if d.degree(Some(t)) > 1 {
+    if n > 1 {
         return Case::OtherNonlinear;
     }
     Case::OtherLinear
@@ -1373,8 +1532,24 @@ fn unique_symbols(name: &str, n: usize) -> Vec<Basic> {
     (0..n).map(|i| unique_dummy(&format!("{}{}", name, i))).collect()
 }
 
-/// The principal parts of the Laurent series of `a/d` at the roots of a
-/// normal factor `F` of multiplicity `n` (`laurent_series`).
+/// The principal parts of the Laurent series of `a/d` at all the zeros of a
+/// factor `F` of multiplicity `n` of `d` (`laurent_series`): `(delta_a,
+/// delta_d, H)`, `delta_a/delta_d` the sum of the principal parts (the part
+/// `B/F**n` of the partial fraction decomposition `A/D == B/F**n + C/E` over
+/// `k`, `D == E*F**n`) and `H` the polynomials `[H_1, ..., H_n]` of Theorem
+/// 2.7.1: at each zero `alpha` of `F`, `H_j(alpha)` is the coefficient of `1/(t
+/// - alpha)**(n - j + 1)`.
+///
+/// The Laurent series are the expansions in powers of `t - alpha` at the zeros
+/// of `F` (algebraic over the field `k` below the top of the tower), an
+/// algebraic notion in which the elements of `k` are constants. The derivative
+/// of the algorithm is therefore the formal derivative `d/dt` of `k[t]`, not
+/// the derivation `D` of the tower, and the zeros of special polynomials are
+/// treated as the others.
+///
+/// `ValueError` when `F` is not square-free, or `F**n` does not divide `D`
+/// exactly. This is `LaurentSeries` from Section 2.7 of Bronstein's book, over
+/// the field `k` with the derivative `d/dt`.
 pub fn laurent_series(
     a: &TowerPoly,
     d: &TowerPoly,
@@ -1382,25 +1557,38 @@ pub fn laurent_series(
     n: usize,
     de: &DifferentialExtension,
 ) -> PolyResult<(TowerPoly, TowerPoly, Vec<TowerPoly>)> {
+    // The algorithm of the book over K == k, x == t, ' == d/dt: every
+    // derivative below is the formal one (TowerPoly::diff), which treats the
+    // coefficients in k as constants.
     let (a, d, big_f) = (in_t(a, de)?, in_t(d, de)?, in_t(big_f, de)?);
     if big_f.degree(None) == 0 {
         return Ok((TowerPoly::zero(&de.t), TowerPoly::one(&de.t), Vec::new()));
+    }
+    let one: TowerPoly = TowerPoly::one(&de.t);
+    let df: TowerPoly = big_f.diff(None)?;
+    if big_f.gcd(&df)?.degree(None) > 0 {
+        return Err(PolyError::Value(format!(
+            "laurent_series() needs a square-free F, got {}.",
+            big_f
+        )));
+    }
+    let f_n: TowerPoly = big_f.pow(n);
+    let (e, remainder) = d.div(&f_n)?;
+    if !remainder.is_zero() || e.gcd(&big_f)?.degree(None) > 0 {
+        return Err(PolyError::Value(format!(
+            "{} is not the factor of multiplicity {} of {}.",
+            big_f, n, d
+        )));
     }
     let mut z_list: Vec<Basic> = unique_symbols("z", n);
     let z: Basic = unique_dummy("z");
     z_list.insert(0, z.clone());
     let zf: RationalFunction = RationalFunction::generator(&z);
-    let mut delta_a: TowerPoly = TowerPoly::zero(&de.t);
-    let mut delta_d: TowerPoly = TowerPoly::one(&de.t);
-    let e: TowerPoly = d.quo(&big_f.pow(n))?;
+
+    // the whole principal part B/F**n: B*E + C*F**n == A, deg(B) < deg(F**n)
+    let (delta_a, _) = gcdex_diophantine(&e, &f_n, &a)?;
+
     let (mut ha, mut hd) = (a.clone(), e.mul_ground(&zf.pow(n as i64)?));
-    let df: TowerPoly = derivation(&big_f, de, false)?;
-    if big_f.gcd(&df)?.degree(Some(&de.t)) > 0 {
-        return Err(PolyError::NotImplemented(
-            "laurent_series() cannot compute the principal parts at special primes (gcd(F, DF) != 1).".to_string(),
-        ));
-    }
-    let one: TowerPoly = TowerPoly::one(&de.t);
     let (b, _) = gcdex_diophantine(&e, &big_f, &one)?;
     let (c, _) = gcdex_diophantine(&df, &big_f, &one)?;
     let mut f_store: TowerPoly = big_f.clone();
@@ -1408,7 +1596,8 @@ pub fn laurent_series(
     let mut de_d_list: Vec<TowerPoly> = Vec::new();
     let mut h_list: Vec<TowerPoly> = Vec::new();
     for j in 0..n {
-        f_store = derivation(&f_store, de, false)?;
+        // the jth derivative of z is substituted with (d**(j + 1)F/dt**(j + 1))/(j + 1)
+        f_store = f_store.diff(None)?;
         v.push(
             f_store
                 .as_element()?
@@ -1429,9 +1618,12 @@ pub fn laurent_series(
         for i in 0..=j {
             q = q.subs(&z_list[i], &v[i])?;
         }
+        // ha/hd == h**(j)/j!; differentiate once more (in t and the
+        // differential indeterminate z) and divide by j + 1, using the
+        // quotient rule: (ha/hd)' == (hd*ha' - ha*hd')/hd**2.
         let dha: TowerPoly = hd
-            .mul(&derivation(&ha, de, false)?)?
-            .sub(&ha.mul(&derivation(&hd, de, false)?)?)?
+            .mul(&ha.diff(None)?)?
+            .sub(&ha.mul(&hd.diff(None)?)?)?
             .add(&hd.mul(&derivation(&ha, &de_new, false)?)?)?
             .sub(&ha.mul(&derivation(&hd, &de_new, false)?)?)?;
         let dhd: TowerPoly = hd
@@ -1439,71 +1631,248 @@ pub fn laurent_series(
             .mul_ground(&RationalFunction::from_int(&Int::from(j as i64 + 1)));
         ha = dha;
         hd = dhd;
-        let qbc: TowerPoly = q.mul(&b.pow(1 + j))?.mul(&c.pow(n + j))?;
-        h_list.push(qbc.clone());
-        let (ff, _) = big_f.div(&big_f.gcd(&q)?)?;
-        let (f_stara, f_stard) = frac_in_pair(&ff, &TowerPoly::one(&ff.gen), &de.t, false)?;
-        if f_stara.degree(Some(&de.t)) - f_stard.degree(Some(&de.t)) > 0 {
-            let h: TowerPoly = qbc.mul(&f_stard)?.rem(&f_stara)?;
-            for alpha in super::rde::rational_roots(&f_stara)? {
-                let pa: TowerPoly = TowerPoly::from_list(&[RationalFunction::one(), alpha.neg()], &de.t).pow(n - j);
-                delta_a = delta_a.mul(&pa)?.add(&delta_d.mul_ground(&h.eval(&alpha)))?;
-                delta_d = delta_d.mul(&pa)?;
-            }
-        }
+        h_list.push(q.mul(&b.pow(1 + j))?.mul(&c.pow(n + j))?);
     }
-    let (delta_a, delta_d) = delta_a.cancel(&delta_d)?;
+    let (delta_a, delta_d) = delta_a.cancel(&f_n)?;
     Ok((delta_a, delta_d, h_list))
 }
 
-/// Whether `a/d` is the derivative of an element of the field
-/// (`recognize_derivative`).
-pub fn recognize_derivative(a: &TowerPoly, d: &TowerPoly, de: &DifferentialExtension) -> PolyResult<bool> {
+/// Whether `f == a/d` is a derivative in `k(t)` up to a polynomial: whether
+/// there is `g` in `k(t)` with `f - Dg` in `k[t]` (`recognize_derivative`).
+///
+/// For `t == x` over the constants every polynomial is a derivative, and this
+/// is the criterion of Section 2.9 of Bronstein's book. Over a monomial
+/// extension the polynomial part of `f` is not examined: `tan(x)` gives true.
+/// The answer is a decision in both directions:
+///
+/// 1. Hermite reduction (Section 5.3) gives `f == Dg + h + r` with `h` simple
+///    and `r` reduced. If the proper part of `h` is not 0, `f` has a simple pole
+///    at a normal prime `p` and the answer is false: if `w` has a pole at a
+///    normal `p`, `Dw` has a pole of order at least 2 there.
+/// 2. The special part of `r` is decided prime by prime, from the highest order
+///    of the pole down. At a special `p` the derivative keeps the order of a
+///    pole, so the leading coefficient of `w` solves a differential equation
+///    over `k` whose homogeneous equation only has the solution 0: its solution
+///    is unique, and when there is none `f` is not a derivative. For `t == exp`
+///    these are Risch differential equations; for `t == tan` with `sqrt(-1)` not
+///    in `k` the coupled systems of `IntegrateHypertangentReduced`, and with
+///    `sqrt(-1)` in `k` the Risch differential equations at the two primes `t -+
+///    sqrt(-1)`.
+///
+/// `NotImplementedError` when the special part is not 0 in a monomial other
+/// than `exp` and `tan`, and when the solver of the Risch differential
+/// equation raises it.
+pub fn recognize_derivative(a: &TowerPoly, d: &TowerPoly, de: &mut DifferentialExtension) -> PolyResult<bool> {
     let (a, d) = (in_t(a, de)?, in_t(d, de)?);
     let (a, d) = a.cancel(&d)?;
-    let (_, r) = a.div(&d)?;
-    let (np, sp) = splitfactor_sqf(&d, de, true)?;
-    let normal: Vec<(TowerPoly, usize)> = np.into_iter().filter(|(s, _)| s.degree(Some(&de.t)) > 0).collect();
-    if normal.iter().any(|(_, n)| *n == 1) {
+    let (_, (ha, _), (ra, rd)) = hermite_reduce(&a, &d, de)?;
+    if !ha.is_zero() {
+        // a simple pole at a normal prime: see 1. above
         return Ok(false);
     }
-    let mut undecidable_special: Vec<TowerPoly> = Vec::new();
-    for (s, n) in sp {
-        let mut s: TowerPoly = in_t(&s, de)?;
-        let s_special: TowerPoly = s.gcd(&derivation(&s, de, false)?)?;
-        if s_special.degree(Some(&de.t)) > 0 {
-            undecidable_special.push(s_special.clone());
-            s = s.quo(&s_special)?;
-            if s.degree(Some(&de.t)) == 0 {
-                continue;
+    let (_, sa) = ra.div(&rd)?;
+    special_part_is_derivative(&sa, &rd, de)
+}
+
+/// Whether there is `w` in `k(t)` with `sa/sd - Dw` in `k[t]`, for a proper
+/// `sa/sd` with a special denominator `sd` (step 2 of [`recognize_derivative`])
+/// (`_special_part_is_derivative`).
+fn special_part_is_derivative(sa: &TowerPoly, sd: &TowerPoly, de: &mut DifferentialExtension) -> PolyResult<bool> {
+    if sa.is_zero() {
+        return Ok(true);
+    }
+    let betas: Vec<RationalFunction> = match de.case {
+        Case::Exp => {
+            let power: TowerPoly = TowerPoly::monomial(&de.t, sd.degree(None) as usize, &RationalFunction::one());
+            if !sd.monic()?.sub(&power)?.is_zero() {
+                return Err(PolyError::NotImplemented(format!(
+                    "special primes other than t of the hyperexponential monomial {}",
+                    de.t
+                )));
             }
+            vec![RationalFunction::zero()]
         }
-        let (_, _, h) = laurent_series(&r, &d, &s, n, de)?;
-        if !h[h.len() - 1].rem(&s)?.is_zero() {
+        Case::Tan => {
+            if !sqrt_minus_one_in_field(de, &[sa, sd]) {
+                // sqrt(-1) not in k: the coupled systems of Section 5.10,
+                // whose solutions are unique (see recognize_derivative)
+                return Ok(integrate_hypertangent_reduced(sa, sd, de)?.2);
+            }
+            // sqrt(-1) in k: the special primes are t - I and t + I
+            let i: RationalFunction = RationalFunction::imaginary_unit();
+            vec![i.clone(), i.neg()]
+        }
+        case => {
+            return Err(PolyError::NotImplemented(format!(
+                "recognize_derivative() at the special primes of the {} monomial {} (Dt == {})",
+                case.name(),
+                de.t,
+                de.d
+            )));
+        }
+    };
+    let (mut ra, mut rd) = (sa.clone(), sd.clone());
+    for beta in &betas {
+        let Some((qa, qd, _)) = reduce_at_linear_special_prime(&ra, &rd, beta, de)? else {
             return Ok(false);
-        }
+        };
+        ra = qa;
+        rd = qd;
     }
-    if !normal.is_empty() {
-        return Err(PolyError::NotImplemented(
-            "recognize_derivative() cannot decide residue vanishing at nonconstant poles of order greater than 1."
-                .to_string(),
-        ));
-    }
-    if !undecidable_special.is_empty() {
-        return Err(PolyError::NotImplemented(
-            "recognize_derivative() cannot decide residue vanishing at special primes.".to_string(),
-        ));
+    if !ra.rem(&rd)?.is_zero() {
+        return Err(PolyError::Value(format!(
+            "{}/{} has poles at primes other than the special ones of {}",
+            sa, sd, de.t
+        )));
     }
     Ok(true)
 }
 
-/// Whether `a/d` is the logarithmic derivative of an element of the field
-/// (`recognize_log_derivative`).
-pub fn recognize_log_derivative(a: &TowerPoly, d: &TowerPoly, de: &DifferentialExtension) -> PolyResult<bool> {
+/// Whether `I` is in the field generated by the coefficients of the derivations
+/// of the tower (up to the current level) and of `polys`: the field `k` of the
+/// algorithms (the constants of the tower are those of the expressions it was
+/// made of) (`_sqrt_minus_one_in_field`).
+fn sqrt_minus_one_in_field(de: &DifferentialExtension, polys: &[&TowerPoly]) -> bool {
+    super::cancellation::field_has_i(de, polys)
+}
+
+/// `(qa, qd, w)` with `ra/rd - Dw == qa/qd` without a pole at the special prime
+/// `p == t - beta` (`beta` a constant of `k`, `Dt == (t - beta)*u`), `w` a sum of
+/// terms `b/p**m` with `b` in `k`, or `None` when there is no such `w`
+/// (`_reduce_at_linear_special_prime`).
+///
+/// `D(b/p**m) == (Db - m*u*b)/p**m`, so the coefficient of `p**-m` of `Dw` at the
+/// highest order `m` of its pole is `Db - m*u(beta)*b`: the Risch differential
+/// equation `Db - m*u(beta)*b == c` over `k` for the coefficient `c` of `ra/rd`
+/// is solved for each order from the highest down. Its homogeneous equation has
+/// only the solution 0 when `t` is a monomial over `k` and `beta` is `0` for `t
+/// == exp` or `+-sqrt(-1)` for `t == tan`: a solution `b != 0` would make `t`
+/// algebraic over `k`. So the solution is unique, and a missing one is
+/// conclusive: no `w` in `k(t)` (nor over an algebraic extension of `k` by
+/// constants) makes `ra/rd - Dw` free of the pole at `p`.
+fn reduce_at_linear_special_prime(
+    ra: &TowerPoly,
+    rd: &TowerPoly,
+    beta: &RationalFunction,
+    de: &mut DifferentialExtension,
+) -> PolyResult<Option<(TowerPoly, TowerPoly, RationalFunction)>> {
+    let p: TowerPoly = TowerPoly::from_list(&[RationalFunction::one(), beta.neg()], &de.t);
+    let (u, remainder) = de.d.div(&p)?;
+    if !remainder.is_zero() {
+        return Err(PolyError::Value(format!(
+            "{} is not a special polynomial of {}",
+            p, de.t
+        )));
+    }
+    let u_beta: RationalFunction = u.eval(beta);
+    let (mut ra, mut rd) = ra.cancel(rd)?;
+    let mut w: RationalFunction = RationalFunction::zero();
+    loop {
+        crate::timeout::check()?;
+        let mut m: i64 = 0;
+        let mut rest: TowerPoly = rd.clone();
+        while rest.degree(None) > 0 {
+            let (q, r) = rest.div(&p)?;
+            if !r.is_zero() {
+                break;
+            }
+            rest = q;
+            m += 1;
+        }
+        if m == 0 {
+            return Ok(Some((ra, rd, w)));
+        }
+        // the coefficient of p**-m in the expansion of ra/rd at beta (ra and p
+        // are coprime)
+        let c: RationalFunction = ra.eval(beta).div(&rest.eval(beta))?;
+        let slope: RationalFunction = u_beta.mul(&RationalFunction::from_int(&Int::from(-m)))?;
+        let solved = super::rde::below(de, |de| {
+            let (fa, fd) = frac_in(&slope, &de.t, true)?;
+            let (ga, gd) = frac_in(&c, &de.t, true)?;
+            match super::rde::risch_de(&fa, &fd, &ga, &gd, de) {
+                Ok((ba, bd)) => Ok(Some(quotient(&ba, &bd)?)),
+                Err(e) if is_non_elementary(&e) => Ok(None),
+                Err(e) => Err(e),
+            }
+        })?;
+        let Some(b) = solved else { return Ok(None) };
+        // ra/rd -= D(b/p**m)
+        let ba: TowerPoly = TowerPoly::ground(&b, &de.t)?;
+        let bd: TowerPoly = p.pow(m as usize);
+        w = w.add(&quotient(&ba, &bd)?)?;
+        let dba: TowerPoly = bd
+            .mul(&derivation(&ba, de, false)?)?
+            .sub(&ba.mul(&derivation(&bd, de, false)?)?)?;
+        let dbd: TowerPoly = bd.pow(2);
+        let (na, nd) = ra.mul(&dbd)?.sub(&dba.mul(&rd)?)?.cancel(&rd.mul(&dbd)?)?;
+        ra = na;
+        rd = nd;
+    }
+}
+
+/// [`integrate_hypertangent_reduced`] when `sqrt(-1)` is in `k`: `t**2 + 1 ==
+/// (t - I)*(t + I)` splits into two special primes, and the principal part at
+/// each is removed by the Risch differential equations of
+/// [`reduce_at_linear_special_prime`] (the coupled systems of the book need
+/// `sqrt(-1)` not in `k`). When one of them has no solution, `p - Dq` has no
+/// elementary integral over `k(t)`: by Liouville's theorem an elementary
+/// integral would write it `Dv + sum c_j Du_j/u_j` over `K(t)`, `K` an algebraic
+/// extension of `k` by constants, where the logarithmic derivatives have no
+/// pole at a special prime, so `v` would remove the principal part there
+/// (`_hypertangent_reduced_split`).
+fn hypertangent_reduced_split(
+    pa: &TowerPoly,
+    pd: &TowerPoly,
+    de: &mut DifferentialExtension,
+) -> PolyResult<(TowerPoly, TowerPoly, bool)> {
+    let (mut ra, mut rd) = (pa.clone(), pd.clone());
+    let mut q: RationalFunction = RationalFunction::zero();
+    let i: RationalFunction = RationalFunction::imaginary_unit();
+    for beta in [i.clone(), i.neg()] {
+        let Some((na, nd, w)) = reduce_at_linear_special_prime(&ra, &rd, &beta, de)? else {
+            let (qa, qd) = frac_in(&q, &de.t, true)?;
+            return Ok((qa, qd, false));
+        };
+        ra = na;
+        rd = nd;
+        q = q.add(&w)?;
+    }
+    if rd.degree(None) > 0 {
+        return Err(PolyError::Value(format!(
+            "{}/{} is not reduced (the denominator must divide a power of t**2 + 1).",
+            pa, pd
+        )));
+    }
+    let (qa, qd) = frac_in(&q, &de.t, true)?;
+    Ok((qa, qd, true))
+}
+
+/// Whether `f == a/d` is `Dv/v` for some `v` in `k(t)*`: false is conclusive,
+/// true is in the cases listed below (`recognize_log_derivative`).
+///
+/// If `f == Dv/v`, then `f` is simple and all the roots of its Rothstein-Trager
+/// resultant are integers (Section 5.12 of Bronstein's book). Then `v == w*prod
+/// S_e**e*s` with `w` in `k*`, `S_e == gcd(d, a - e*Dd)` the factor of `d` where
+/// the residue is `e`, and `s` a product of powers of special polynomials, so `g
+/// == f - sum e*DS_e/S_e` is a polynomial which must be `Dw/w + Ds/s`:
+///
+/// - `t == x` over the constants: `g == 0`;
+/// - `t` primitive: `g` in `k` and the logarithmic derivative of an element of
+///   `k*` (decided by the recursion into `k`);
+/// - `t` hypertangent, `sqrt(-1)` not in `k`: `g == 2*m*eta*t + Dw/w`, so the
+///   coefficient of `t` over `2*eta` must be an integer and the constant term a
+///   logarithmic derivative in `k` (the recursion);
+/// - `t` hyperexponential: `g` must be in `k`, and then `g == Dw/w + m*eta` is
+///   the parametric problem of Section 7.3, not decided here: true;
+/// - `t` hypertangent with `sqrt(-1)` in `k`: `g` of degree at most 1 with the
+///   coefficient of `t` an integer multiple of `eta`, then the parametric
+///   problem: true;
+/// - other monomials: true after the residue conditions.
+pub fn recognize_log_derivative(a: &TowerPoly, d: &TowerPoly, de: &mut DifferentialExtension) -> PolyResult<bool> {
     let z: Basic = unique_dummy("z");
     let (a, d) = (in_t(a, de)?, in_t(d, de)?);
     let (a, d) = a.cancel(&d)?;
-    let (_, a) = a.div(&d)?;
+    let (polynomial, a) = a.div(&d)?;
     let pz: RationalFunction = RationalFunction::generator(&z);
     let dd: TowerPoly = derivation(&d, de, false)?;
     if d.gcd(&dd)?.degree(Some(&de.t)) > 0 {
@@ -1516,13 +1885,67 @@ pub fn recognize_log_derivative(a: &TowerPoly, d: &TowerPoly, de: &DifferentialE
     if np.iter().any(|(s, _)| s.degree(None) > 0) {
         return Ok(false);
     }
+    let mut residues: Vec<RationalFunction> = Vec::new();
     for (s, _) in sp {
         let found: Vec<RationalFunction> = super::rde::rational_roots(&s)?;
         if found.len() as i64 != s.degree(None) || !found.iter().all(|j| j.is_integer()) {
             return Ok(false);
         }
+        residues.extend(found);
     }
-    Ok(true)
+    // g == f - sum e*D(S_e)/S_e, a polynomial (the proper parts agree: they
+    // are simple with the same residues)
+    let mut g: RationalFunction = polynomial.as_element()?.add(&quotient(&a, &d)?)?;
+    for e in &residues {
+        let s: TowerPoly = d.gcd(&a.sub(&dd.mul_ground(e))?)?;
+        if s.degree(None) > 0 {
+            g = g.sub(&quotient(&derivation(&s, de, false)?, &s)?.mul(e)?)?;
+        }
+    }
+    let Some(p) = TowerPoly::from_element(&g, &de.t)? else {
+        // not reached (see above); true is the safe answer of a filter
+        return Ok(true);
+    };
+    match de.case {
+        // v == w*prod S_e**e with w a constant: g == 0
+        Case::Base => Ok(p.is_zero()),
+        Case::Primitive => {
+            if p.degree(None) > 0 {
+                return Ok(false);
+            }
+            log_derivative_below(&p.nth(0), de)
+        }
+        Case::Exp => Ok(p.degree(None) <= 0),
+        Case::Tan => {
+            if p.degree(None) > 1 {
+                return Ok(false);
+            }
+            let eta: RationalFunction = de.d.exquo(&t2_plus_1(&de.t))?.as_element()?;
+            if sqrt_minus_one_in_field(de, &[&a, &d, &polynomial]) {
+                // g == (e1 + e2)*eta*t + sqrt(-1)*(e1 - e2)*eta + Dw/w
+                return Ok(p.nth(1).div(&eta)?.is_integer());
+            }
+            // g == 2*m*eta*t + Dw/w
+            let twice: RationalFunction = eta.mul(&RationalFunction::from_int(&Int::from(2)))?;
+            if !p.nth(1).div(&twice)?.is_integer() {
+                return Ok(false);
+            }
+            log_derivative_below(&p.nth(0), de)
+        }
+        Case::OtherLinear | Case::OtherNonlinear => Ok(true),
+    }
+}
+
+/// [`recognize_log_derivative`] of `g` in the field `k` below the current level
+/// (`_log_derivative_below`).
+fn log_derivative_below(g: &RationalFunction, de: &mut DifferentialExtension) -> PolyResult<bool> {
+    if g.is_zero() {
+        return Ok(true);
+    }
+    super::rde::below(de, |de| {
+        let (ga, gd) = frac_in(g, &de.t, true)?;
+        recognize_log_derivative(&ga, &gd, de)
+    })
 }
 
 /// The Lazard-Rioboo-Rothstein-Trager resultant reduction
@@ -1643,9 +2066,28 @@ pub fn residue_reduce_to_basic(h_list: &[(TowerPoly, TowerPoly)], de: &Different
     Ok(result)
 }
 
+/// `ValueError` unless the polynomials `s_i` of a result `H` of
+/// [`residue_reduce`] have constant coefficients (once monic), that is constant
+/// roots: only then is `D(a*log(S(a, t)))` equal to `a*DS(a, t)/S(a, t)` at a
+/// root `a` (`_check_constant_roots`).
+fn check_constant_roots(h_list: &[(TowerPoly, TowerPoly)], de: &DifferentialExtension) -> PolyResult<()> {
+    for (sa, _) in h_list {
+        let s: TowerPoly = sa.monic()?;
+        if !derivation(&s, de, false)?.is_zero() {
+            return Err(PolyError::Value(format!(
+                "the roots of {} are not constants: {} is not a term of residue_reduce()",
+                s, sa
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// The derivative of the logarithmic part as a sum over the roots
-/// (`residue_reduce_derivation`).
+/// (`residue_reduce_derivation`). A pair `(s, S)` where `s` has a coefficient
+/// which is not a constant raises `ValueError`.
 pub fn residue_reduce_derivation(h_list: &[(TowerPoly, TowerPoly)], de: &DifferentialExtension, z: &Basic) -> R {
+    check_constant_roots(h_list, de)?;
     let i: Basic = crate::core::symbol::Dummy::new("i", &[]).0;
     let mut terms: Vec<Basic> = Vec::new();
     for (sa, h) in h_list {
@@ -1670,6 +2112,7 @@ pub fn residue_derivation_element(
     de: &DifferentialExtension,
     z: &Basic,
 ) -> PolyResult<RationalFunction> {
+    check_constant_roots(h_list, de)?;
     let mut total: RationalFunction = RationalFunction::zero();
     for (sa, h) in h_list {
         total = total.add(&trace(sa, &derivation(h, de, false)?, h, z)?)?;
@@ -1677,7 +2120,15 @@ pub fn residue_derivation_element(
     Ok(total)
 }
 
-/// `sum_{s(a) = 0} a num(a)/den(a)` by Newton's sums (`_trace`).
+/// `sum_{s(a) = 0} a num(a)/den(a)` by Newton's sums, through the inverse of
+/// the denominator of `z*num/den` (in lowest terms) modulo `s` (`_trace`).
+///
+/// For a term `(s, S)` of [`residue_reduce`] (`num == DS`, `den == S`) the
+/// summand has no pole at a root `a` of `s`: `s` has constant coefficients
+/// (checked by [`check_constant_roots`]), so a factor `g(z)` of `s` dividing the
+/// coefficients of `S` is a constant, `D(g*S1)/(g*S1) == DS1/S1` and the lowest
+/// terms cancel it, and what remains of `S` is not 0 at `z == a`. A pole means
+/// that `(s, S)` is not such a term: `ValueError`.
 fn trace(sa: &TowerPoly, num: &TowerPoly, den: &TowerPoly, z: &Basic) -> PolyResult<RationalFunction> {
     let s: TowerPoly = sa.monic()?;
     let n: i64 = s.degree(None);
@@ -1686,12 +2137,13 @@ fn trace(sa: &TowerPoly, num: &TowerPoly, den: &TowerPoly, z: &Basic) -> PolyRes
     }
     let zf: RationalFunction = RationalFunction::generator(z);
     let s_t: TowerPoly = TowerPoly::new(s.rep.clone(), z);
-    let value: TowerPoly = match modulo(&num.as_element()?.mul(&zf)?.div(&den.as_element()?)?, &s_t, z, None) {
+    let summand: RationalFunction = num.as_element()?.mul(&zf)?.div(&den.as_element()?)?;
+    let value: TowerPoly = match modulo(&summand, &s_t, z, None) {
         Ok(v) => v,
         Err(PolyError::Value(_)) => {
-            return Err(PolyError::NotImplemented(format!(
-                "a sum over the roots of {} with a pole",
-                s
+            return Err(PolyError::Value(format!(
+                "the sum over the roots of {} of {} has a pole at a root: ({}, {}) is not a term of residue_reduce()",
+                s, summand, sa, den
             )));
         }
         Err(e) => return Err(e),
@@ -1783,7 +2235,7 @@ fn derivative_of_fraction(ga: &TowerPoly, gd: &TowerPoly, de: &DifferentialExten
     top.as_element()?.div(&gd.pow(2).as_element()?)
 }
 
-fn non_elementary_integral(f: &Basic, x: &Basic) -> R {
+pub(crate) fn non_elementary_integral(f: &Basic, x: &Basic) -> R {
     crate::integrals::integral::non_elementary(f, x)
 }
 
@@ -2026,6 +2478,11 @@ fn t2_plus_1(t: &Basic) -> TowerPoly {
 /// The integral of a polynomial in a hypertangent monomial
 /// (`integrate_hypertangent_polynomial`): `(q, c)` with `p - Dq - c Dt/(t**2 + 1)`
 /// in the base field.
+///
+/// `p - Dq` does not have an elementary integral over `k(t)` if `Dc != 0`,
+/// whether `sqrt(-1)` is in `k` or not: the coefficients of `t` give `r1 ==
+/// 2*c_1*eta` or, with the two special primes `t -+ sqrt(-1)`, `r1 == (c_1 +
+/// c_2)*eta` with constants `c_1`, `c_2`, so `c` is a constant.
 pub fn integrate_hypertangent_polynomial(
     p: &TowerPoly,
     de: &DifferentialExtension,
@@ -2041,7 +2498,11 @@ pub fn integrate_hypertangent_polynomial(
 }
 
 /// The integral of a reduced element with a power of `t**2 + 1` as the
-/// denominator (`integrate_hypertangent_reduced`), by coupled systems.
+/// denominator (`integrate_hypertangent_reduced`), by coupled systems. When
+/// `sqrt(-1)` is in `k`, `t**2 + 1` splits and `pd` may be any product of powers
+/// of `t - I` and `t + I`: the principal parts at the two primes are removed one
+/// at a time by Risch differential equations over `k`
+/// ([`hypertangent_reduced_split`]).
 pub fn integrate_hypertangent_reduced(
     pa: &TowerPoly,
     pd: &TowerPoly,
@@ -2052,6 +2513,10 @@ pub fn integrate_hypertangent_reduced(
     let (mut qa, mut qd) = (TowerPoly::zero(&de.t), TowerPoly::one(&de.t));
     let (pa, pd) = (in_t(pa, de)?, in_t(pd, de)?);
     let (mut pa, mut pd) = pa.cancel(&pd)?;
+    if sqrt_minus_one_in_field(de, &[&pa, &pd]) {
+        // t**2 + 1 splits: the primes t - I and t + I one at a time
+        return hypertangent_reduced_split(&pa, &pd, de);
+    }
     let tf: RationalFunction = RationalFunction::generator(&de.t);
     loop {
         crate::timeout::check()?;
@@ -2192,7 +2657,7 @@ pub fn integrate_nonlinear_no_specials(
 // ---------------------------------------------------------------------
 // the half-angle tangents back to sines and cosines
 
-fn sincos_unsupported(e: &PolyError) -> bool {
+pub(crate) fn sincos_unsupported(e: &PolyError) -> bool {
     unsupported_constant(e)
         || matches!(e, PolyError::ZeroDivision(_))
         || matches!(e, PolyError::Polys(crate::error::PolysErrorKind::PolynomialError, _))
@@ -2601,6 +3066,22 @@ impl DifferentialExtension {
     }
 }
 
+impl DifferentialExtension {
+    /// The exponentials that `rewrite_hyperbolic` introduced back through the
+    /// hyperbolic functions of the original arguments (`restore_hyperbolic`),
+    /// wherever that is shorter (an identity). If `drop_constants`, `expr` is an
+    /// antiderivative: its additive constants are dropped, and its logarithms
+    /// with constant coefficients are centred (`log(exp(2*x) + 1) - x` becomes
+    /// `log(cosh(x))`), which changes it by a locally constant function. `expr`
+    /// must already be back-substituted.
+    pub fn restore_hyperbolic(&self, expr: &Basic, drop_constants: bool) -> R {
+        if self.hyperbolic_args.is_empty() {
+            return Ok(expr.clone());
+        }
+        super::hyperbolic::exp_to_hyperbolic(expr, &self.hyperbolic_args, &self.x, drop_constants)
+    }
+}
+
 /// `risch_integrate`: the antiderivative, with a `NonElementaryIntegral`
 /// for the part proved not elementary.
 pub fn risch_integrate(
@@ -2703,13 +3184,21 @@ pub fn risch_integrate_separate(
         }
         return Ok((floated(&exact)?, rest));
     }
+    if extension.is_none() && super::arcs::has_arcs(f, x) {
+        // asin, acos, asinh, acosh (asec, ...) have algebraic derivatives:
+        // integrated in the parameter of their conic
+        return super::arcs::integrate_by_conic(f, x, handle_first, rewrite_complex, conds);
+    }
     let mut de: DifferentialExtension = match extension {
         Some(e) => e,
         None => match DifferentialExtension::new(f, x, handle_first, true, rewrite_complex) {
-            Err(PolyError::NotImplemented(m)) => {
+            Err(error) if unsupported_constant(&error) => {
                 let joined: Basic = joined_exponentials(f, x)?;
                 if joined == *f {
-                    return Err(PolyError::NotImplemented(m));
+                    // roots of functions of x: a change of variable which
+                    // makes the tower transcendental, or Trager's algorithm
+                    let found = super::algebraic::integrate_algebraic(f, x, handle_first, rewrite_complex, conds)?;
+                    return found.ok_or(error);
                 }
                 return risch_integrate_separate(&joined, x, None, handle_first, rewrite_complex, conds);
             }
@@ -2761,13 +3250,16 @@ pub fn risch_integrate_separate(
             fd = d;
             continue;
         }
-        result = de.restore_sincos(&subs_seq(&result, &de.backsubs)?, true)?;
+        result = de.restore_hyperbolic(&de.restore_sincos(&subs_seq(&result, &de.backsubs)?, true)?, true)?;
         if matches!(i.head(), Head::NonElementaryIntegral) {
             let rest: Basic = if result == Basic::zero() {
                 non_elementary_integral(f, x)?
             } else {
                 non_elementary_integral(
-                    &de.restore_sincos(&subs_seq(&i.args()[0], &de.backsubs)?, false)?,
+                    &de.restore_hyperbolic(
+                        &de.restore_sincos(&subs_seq(&i.args()[0], &de.backsubs)?, false)?,
+                        false,
+                    )?,
                     &i.args()[1],
                 )?
             };
@@ -2778,4 +3270,79 @@ pub fn risch_integrate_separate(
     Err(PolyError::NotImplemented(
         "The differential extension has no base case.".to_string(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(e: &str) -> PolyResult<Basic> {
+        crate::core::parsing::parse(e, true)
+    }
+
+    fn poly(e: &str) -> TowerPoly {
+        TowerPoly::from_expr(&parse(e).unwrap(), &parse("t").unwrap()).unwrap()
+    }
+
+    /// `Q(x, t)` with `Dt == dt`.
+    fn tower(dt: &str) -> DifferentialExtension {
+        let x: Basic = parse("x").unwrap();
+        let dx: TowerPoly = TowerPoly::from_expr(&Basic::one(), &x).unwrap();
+        DifferentialExtension::manual(vec![dx, poly(dt)], Vec::new(), Vec::new(), None, None, None)
+    }
+
+    // (the answers of `integrals/risch/tests/test_risch_task2.py`)
+    #[test]
+    fn derivatives_at_special_primes() {
+        for (dt, a, d, expected) in [
+            ("t", "1", "t**2", true),
+            ("t", "1", "x*t**3", false),
+            ("2*x*t", "1 - 2*x**2", "t", true),
+            ("2*x*t", "1", "t", false),
+            ("t**2 + 1", "1", "(t**2 + 1)**2", true),
+            ("t**2 + 1", "t", "x*(t**2 + 1)", false),
+            ("t**2 + 1", "x", "t - I", true),
+            ("t**2 + 1", "1", "x*(t - I)", false),
+        ] {
+            let found = recognize_derivative(&poly(a), &poly(d), &mut tower(dt));
+            assert_eq!(found, Ok(expected), "{} {} {}", dt, a, d);
+        }
+    }
+
+    #[test]
+    fn principal_parts_use_the_formal_derivative() {
+        let (da, dd, h) = laurent_series(&poly("t"), &poly("(t - 2)**2"), &poly("t - 2"), 2, &tower("1/x")).unwrap();
+        assert_eq!((da, dd, h), (poly("t"), poly("(t - 2)**2"), vec![poly("t"), poly("1")]));
+    }
+
+    #[test]
+    fn equations_over_linear_and_riccati_monomials() {
+        use crate::integrals::risch::rde::risch_de;
+        for (dt, f, g, ya, yd) in [
+            ("t + 1", "t**2", "t - 1", "1", "t + 1"),
+            ("t + 1", "1", "t", "t**2/2", "t + 1"),
+            ("1 - t**2", "t**2 + t + 2", "t + 1", "1", "t + 1"),
+        ] {
+            let found = risch_de(&poly(f), &poly("1"), &poly(g), &poly("1"), &mut tower(dt)).unwrap();
+            assert_eq!(found, (poly(ya), poly(yd)), "{} {} {}", dt, f, g);
+        }
+    }
+
+    #[test]
+    fn integrands_which_were_refused() {
+        let x: Basic = parse("x").unwrap();
+        for (f, expected) in [
+            ("x*sinh(x)", "x*cosh(x) - sinh(x)"),
+            ("tanh(x)", "log(cosh(x))"),
+            ("sech(x)**2", "tanh(x)"),
+            ("atanh(x)/(1 - x**2)", "atanh(x)**2/2"),
+            ("exp(x)*sqrt(exp(x) + 1)", "2*(exp(x) + 1)**(3/2)/3"),
+            ("log(x)/sqrt(x)", "2*sqrt(x)*log(x) - 4*sqrt(x)"),
+            ("sqrt(log(x))/x", "2*log(x)**(3/2)/3"),
+            ("exp(x)/sqrt(x)", "Integral(exp(x)/sqrt(x), x)"),
+        ] {
+            let found = risch_integrate(&parse(f).unwrap(), &x, None, "log", None, "piecewise").unwrap();
+            assert_eq!(found.to_string(), expected);
+        }
+    }
 }

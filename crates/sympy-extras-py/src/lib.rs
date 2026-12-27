@@ -34,6 +34,7 @@ mod polyerrors;
 mod qqbar;
 mod regularchains;
 mod rings;
+mod risch_calls;
 mod simplex;
 mod sparse;
 mod sparsefrac;
