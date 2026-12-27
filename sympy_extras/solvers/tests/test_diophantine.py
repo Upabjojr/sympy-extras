@@ -435,3 +435,109 @@ def test_reducible_ternary_forms() -> None:
                   ((x - 2*y + 3*z)*(2*x + y - z), lambda a, b, c: (a - 2*b + 3*c)*(2*a + b - c))]:
         check(f, diop_solve(eq), 5, size=10)
         check(f, diophantine(eq), 5, size=10)
+
+
+def points(solutions: set[Solution]) -> set[tuple[int, ...]]:
+    return {tuple(integer(v) for v in s) for s in solutions}
+
+
+def test_permute_after_factoring() -> None:
+    # sympy/sympy#32025 SD3: the symmetries of each factor, not of the unfactored equation only
+    quartic = {(a, b) for a, b in product(range(-3, 4), repeat=2) if a**4 + b**4 == 17}
+    assert points(diophantine((x**4 + y**4 - 17)**2, permute=True)) == quartic
+    assert len(quartic) == 8
+    solutions = diophantine(x*(x**4 + y**4 - 17), permute=True)
+    assert (Integer(0), Symbol('n1', integer=True)) in solutions
+    assert {s for s in solutions if all(isinstance(v, Integer) for v in s)} == {
+        (Integer(a), Integer(b)) for a, b in quartic}
+    sphere = {v for v in product(range(-3, 4), repeat=3) if sum(c*c for c in v) == 5}
+    assert points(diophantine((x**2 + y**2 + z**2 - 5)**2, permute=True)) == sphere
+    assert len(points(diophantine((x**2 + y**2 + z**2 - 5)*(x**2 + y**2 + z**2 - 6), permute=True))) == 48
+    n1 = Symbol('n1', integer=True)
+    assert diophantine((x**4 + y**4 - 17)*(z - 1), permute=True) == \
+        {(Integer(a), Integer(b), n1) for a, b in quartic} | {(n1, Symbol('n2', integer=True), Integer(1))}
+    for eq, f in [((x**4 + y**4 - 17)*(z - 1), lambda a, b, c: (a**4 + b**4 - 17)*(c - 1)),
+                  ((x**2 + y**2 + z**2 - 5)*(x*y - 2), lambda a, b, c: (a*a + b*b + c*c - 5)*(a*b - 2))]:
+        check(f, diophantine(eq, permute=True), 3, size=5)
+
+
+def test_assumptions_choose_the_representative() -> None:
+    # sympy/sympy#32025 SD4: the representative (2, 3) of x**4 + y**4 = 97 has an even x; (3, 2) is the solution
+    xo, xe = Symbol('x', integer=True, odd=True), Symbol('x', integer=True, even=True)
+    xp = Symbol('x', integer=True, positive=True)
+    assert diophantine(xo**4 + y**4 - 97) == {(Integer(3), Integer(2))}
+    assert points(diophantine(xo**4 + y**4 - 97, permute=True)) == {(3, 2), (3, -2), (-3, 2), (-3, -2)}
+    assert diophantine(xe**2 + y**2 + z**2 - 14) == {(Integer(2), Integer(1), Integer(3))}
+    assert points(diophantine(xe**2 + y**2 + z**2 - 14, permute=True)) == \
+        {v for v in product(range(-4, 5), repeat=3) if sum(c*c for c in v) == 14 and v[0] % 2 == 0}
+    assert diophantine(xp**2 + y**2 + z**2 - 4) == {(Integer(2), Integer(0), Integer(0))}
+    assert diophantine(xp**2 + y**2 + z**2 - 4, permute=True) == {(Integer(2), Integer(0), Integer(0))}
+    # a search, not the 10!*2**10 signed permutations: each of the 12 representatives of 30 gets a positive x0
+    unknowns = [Symbol('x%d' % i, integer=True, positive=(i == 0)) for i in range(10)]
+    solutions = diophantine(sum((u**2 for u in unknowns), Integer(-30)))
+    assert len(solutions) == 12
+    assert all(sum(integer(v)**2 for v in s) == 30 and integer(s[0]) > 0 for s in solutions)
+    # SD5: the images keep the assumptions
+    xn = Symbol('x', integer=True, nonpositive=True)
+    assert points(diophantine(xp**2 + y**2 - 25, permute=True)) == {(3, 4), (3, -4), (4, 3), (4, -3), (5, 0)}
+    assert points(diophantine(xn**4 + y**4 - 17, permute=True)) == {(-1, 2), (-1, -2), (-2, 1), (-2, -1)}
+    assert points(diophantine(xp*y - 6, permute=True)) == {(1, 6), (2, 3), (3, 2), (6, 1)}
+    assert len(diophantine(xp**2 + y**2 + z**2 - 14, permute=True)) == 24
+
+
+def test_assumptions_on_projective_families() -> None:
+    # sympy/sympy#32025 TQ2: the cone families have a free factor k, so a sign assumption keeps them
+    xp, yp, zp = [Symbol(name, integer=True, positive=True) for name in 'xyz']
+    found = {v for s in diophantine(xp**2 + xp*yp - zp**2) for v in instances(s, 10)}
+    assert all(a*a + a*b - c*c == 0 for a, b, c in found)
+    positive = {(a, b, c) for a, b, c in product(range(1, 11), repeat=3) if a*a + a*b == c*c}
+    assert (1, 3, 2) in positive and positive <= found
+    # the same filter on SymPy's general Pythagorean family, which has no such factor: with d < 0 the
+    # family d = m1**2 + m2**2 + m3**2 was dropped and (1, 2, 2, -3) lost
+    a, b, c = [Symbol(name, integer=True) for name in 'abc']
+    dn = Symbol('d', integer=True, negative=True)
+    (family,) = diophantine(a**2 + b**2 + c**2 - dn**2)
+    assert family[3].is_nonpositive
+    assert (1, 2, 2, -3) in set(instances(family, 3)) or (2, 1, 2, -3) in set(instances(family, 3))
+    for v in instances(family, 3):
+        assert v[0]**2 + v[1]**2 + v[2]**2 == v[3]**2
+
+
+def test_parameters_avoid_every_unknown() -> None:
+    # sympy/sympy#32025 SD1: our names were already avoided in a factor, but only those of the factor's own
+    # unknowns: in (q - 1)*(a**2 + b**2 - p**2) the cone parameter q was the unknown q
+    a, b, p, q = [Symbol(name, integer=True) for name in 'abpq']
+    for eq in [(q - 1)*(a**2 + b**2 - p**2), a**2 + b**2 - p**2, p**2 + q**2 - a**2, a*b - p**2]:
+        unknowns = eq.free_symbols
+        solutions = diophantine(eq)
+        assert solutions
+        for s in solutions:
+            for v in s:
+                assert not v.free_symbols & unknowns, (eq, s)
+    check(lambda a_, b_, p_, q_: (q_ - 1)*(a_*a_ + b_*b_ - p_*p_), diophantine((q - 1)*(a**2 + b**2 - p**2)), 3,
+          size=5)
+    t0, n1, n2 = Symbol('t_0', integer=True), Symbol('n1', integer=True), Symbol('n2', integer=True)
+    tt = Symbol('t', integer=True)
+    for s in diophantine((tt + t0)*(n1 - n2)):
+        assert not {v for value in s for v in value.free_symbols} & {tt, t0, n1, n2}, s
+
+
+def test_trivial_factor_and_identities() -> None:
+    # sympy/sympy#32025 SD2: (0, 0, 0) of x**2 + y**2 + z**2 = 0 is kept in a product
+    n1 = Symbol('n1', integer=True)
+    assert (n1, Integer(0), Integer(0), Integer(0)) in diophantine((x**2 + y**2 + z**2)*(w - 1))
+    assert (Integer(0),)*3 in diophantine((x**2 + y**2 + z**2)*(x**2 + y**2 + z**2 - 1))
+    assert (Integer(0),)*3 in diophantine((x**2 + y**2 - 3*z**2)*(x*y - 2))
+    assert diophantine((w**2 + 2*y**2 - 7)*(x**2 + x*y + 5*y**2 + 2*z**2)) == {(n1, Integer(0), Integer(0), Integer(0))}
+    # SD7: x**6 + y**6 = (x**2 + y**2)*(x**4 - x**2*y**2 + y**4)
+    assert diophantine(x**6 + y**6) == {(Integer(0), Integer(0))}
+    assert diophantine(x**10 + y**10) == {(Integer(0), Integer(0))}
+    # SD8: an equation without unknowns has no solution tuples; a Boolean or an inequality is no equation
+    from sympy_extras.core import Eq, Gt, eq as equality
+    assert diophantine(Eq(x, y)) == {(Symbol('t_0', integer=True),)*2}
+    assert diophantine(Eq(x, x)) == set() and diophantine(Eq(2*x, x + x)) == set()
+    # a Boolean is not accepted by the signature: called untyped to check the run-time error
+    untyped: Callable[..., object] = diophantine
+    for bad in [equality(x, x), equality(x + 1, x), Gt(x, 0)]:
+        with pytest.raises(TypeError):
+            untyped(bad)

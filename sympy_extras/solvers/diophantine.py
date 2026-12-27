@@ -50,15 +50,36 @@ Behaviour decisions (also in ``docs/conventions.md``):
   unknowns in the wrong places);
 * the parameters are integers named as in SymPy (``t``, ``t_0, t_1,
   ...``, ``n1, n2, ...`` for the unknowns missing from a factor) and
-  ``k, p, q`` for the cones; a name already taken by an unknown gets an
-  underscore appended;
+  ``k, p, q`` for the cones; a name already taken by an unknown (of the
+  whole equation, not only of the factor) gets an underscore appended;
 * ``permute=True`` applies the changes of sign under which the
   polynomial is invariant (computed from its monomials: SymPy guessed them
   from the coefficients and permuted the sign of ``x`` in ``x**2 + y**2 +
   x - 6``, so that ``(-2, 0)`` came out), and, for the sums of squares and
-  of even powers, every signed permutation;
+  of even powers, every signed permutation; both for each factor (on its
+  own unknowns) and for the whole polynomial (SymPy looked at the
+  unfactored polynomial only: ``(x**4 + y**4 - 17)**2`` lost ``(2, 1)``);
+* the assumptions on the unknowns (positive, odd, ...) remove the points
+  which contradict them, also the images of ``permute``; a sum of like
+  powers is represented by an image of its sorted representative which
+  keeps them (``x`` odd in ``x**4 + y**4 = 97``: ``(3, 2)``, where SymPy
+  found nothing); a family is removed only when one of its values
+  contradicts them for every value of the parameters (its sign), and is
+  otherwise kept whole: it may have instances which do not satisfy them;
+  the general Pythagorean family, complete up to a rational factor only,
+  is replaced by a change of sign of it which keeps them (``d < 0`` in
+  ``a**2 + b**2 + c**2 = d**2``);
+* an equation without unknowns (``x - x``, an unevaluated ``Eq(x, x)``)
+  has the empty set, as in SymPy; a Boolean (``eq(x, x)``, which is
+  ``True``) or an inequality raises ``TypeError``;
 * :func:`diop_solve` and the solvers of a type always return a set of
   tuples (SymPy returns a tuple for some types and a set for others);
+* :func:`PQa` gives the partial quotients of ``(P + sqrt(D))/Q`` also for
+  ``Q < 0`` (SymPy's are wrong when ``Q`` divides ``P + isqrt(D)``), while
+  :func:`diop_DN` keeps SymPy's recurrence, and so SymPy's fundamental
+  solutions (the other choice gives the negatives of some of them);
+  :func:`transformation_to_DN` raises ``ValueError`` for a parabola with a
+  linear term, which has no form ``X**2 - D*Y**2 = N``;
 * a denominator: the solutions of the numerator at which it is zero are
   dropped; the families are kept when it is not zero on all of them
   (values of the parameters where it vanishes are not excluded).
@@ -107,6 +128,7 @@ from math import gcd, isqrt, lcm
 from typing import Final, Iterator, Optional, Sequence, Union
 
 from sympy_extras.core.add import add
+from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.exprtools import factor_terms
 from sympy_extras.core.function import expand
@@ -1940,6 +1962,102 @@ def _merge(var: Sequence[Symbol], var_t: Sequence[Symbol], solution: Solution) -
     return tuple(merged)
 
 
+def _images(equation: DiophantineEquation, solution: Solution) -> list[Solution]:
+    """The solution of a factor first, then its other images under the
+    changes of sign which leave the factor unchanged and, for a sum of
+    like powers, under the signed permutations: solutions of the factor
+    too (a family is left alone)."""
+    if not all(isinstance(v, Integer) for v in solution):
+        return [solution]
+    ints = tuple(v.p for v in solution if isinstance(v, Integer))
+    if equation.kind in (GENERAL_SUM_OF_SQUARES, GENERAL_SUM_OF_EVEN_POWERS):
+        candidates = list(signed_permutations(ints))
+    else:
+        candidates = [tuple(s*v for s, v in zip(signs, ints)) for signs in _sign_symmetries(equation)]
+    seen = {ints}
+    images = [solution]
+    for c in candidates:
+        if c not in seen:
+            seen.add(c)
+            images.append(tuple(Integer(v) for v in c))
+    return images
+
+
+def _renamed_parameters(solutions: set[Solution], var: Sequence[Symbol]) -> set[Solution]:
+    """The solutions of a factor with their parameters renamed (underscores
+    appended) where an unknown of the whole equation has the name: the
+    solver of the factor only avoids the names of its own unknowns
+    (``(d - 1)*(a**2 + b**2 - p**2)`` with ``q`` an unknown, and the cone
+    parameter ``q``, as SymPy's sympy/sympy#32025 SD1)."""
+    taken = {v.name for v in var}
+    parameters = sorted({p for s in solutions for value in s for p in value.free_symbols if isinstance(p, Symbol)},
+                        key=default_sort_key)
+    clashes = [p for p in parameters if p.name in taken]
+    if not clashes:
+        return solutions
+    names = taken | {p.name for p in parameters}
+    mapping: dict[Basic, Basic] = {}
+    for p in clashes:
+        name = p.name
+        while name in names:
+            name += '_'
+        names.add(name)
+        mapping[p] = Symbol(name, integer=True)
+    return {tuple(to_expr(value.xreplace(mapping)) for value in s) for s in solutions}
+
+
+def _keeping_assumptions(solution: Solution, symbols: Sequence[Symbol]) -> Optional[Solution]:
+    """A signed permutation of the integer values of a solution which keeps
+    the assumptions on the unknowns, or ``None``: position by position the
+    first value which leaves a completion possible, the nonnegative ones in
+    increasing order before the negative ones (a depth-first search; the
+    failed sets of remaining values are remembered, so that it does not
+    enumerate the ``n!*2**n`` signed permutations)."""
+    if not all(isinstance(v, Integer) for v in solution):
+        return None
+    remaining: dict[int, int] = {}
+    for v in solution:
+        if isinstance(v, Integer):
+            remaining[abs(v.p)] = remaining.get(abs(v.p), 0) + 1
+    chosen: list[int] = []
+    failed: set[tuple[tuple[int, int], ...]] = set()
+
+    def search(i: int) -> bool:
+        if i == len(symbols):
+            return True
+        state = tuple(sorted((a, c) for a, c in remaining.items() if c))
+        if state in failed:
+            return False
+        values = [a for a, _ in state]
+        for v in values + [-a for a in values if a]:
+            if _contradicts(Integer(v), symbols[i]):
+                continue
+            remaining[abs(v)] -= 1
+            chosen.append(v)
+            if search(i + 1):
+                return True
+            chosen.pop()
+            remaining[abs(v)] += 1
+        failed.add(state)
+        return False
+
+    if not search(0):
+        return None
+    return tuple(Integer(v) for v in chosen)
+
+
+def _signed_family(equation: DiophantineEquation, solution: Solution, symbols: Sequence[Symbol]
+                   ) -> Optional[Solution]:
+    """The first image of a family under the changes of sign which leave
+    the factor unchanged whose values do not contradict the assumptions on
+    the unknowns, or ``None``."""
+    for signs in _sign_symmetries(equation):
+        image = tuple(v if s > 0 else expand(mul(Integer(-1), v)) for s, v in zip(signs, solution))
+        if not any(_contradicts(value, symbol) for value, symbol in zip(image, symbols)):
+            return image
+    return None
+
+
 def _numerator_solutions(expr: Expr, var: list[Symbol], param: Symbol, permute: bool) -> set[Solution]:
     """The solutions of the polynomial equation ``expr = 0`` in the
     unknowns ``var``."""
@@ -1968,8 +2086,29 @@ def _numerator_solutions(expr: Expr, var: list[Symbol], param: Symbol, permute: 
             if reduced is None:
                 raise
             solutions = reduced
+        solutions = _renamed_parameters(solutions, var)
+        # with permute, the images of every solution under the symmetries of its factor (SymPy looked at the
+        # unfactored equation only, sympy/sympy#32025 SD3); without, a sum of like powers has one representative
+        # of each set of signed permutations, replaced by one which keeps the assumptions on the unknowns when it
+        # does not (SD4: x odd in x**4 + y**4 = 97 is (3, 2), not the representative (2, 3))
+        # SymPy's general Pythagorean family covers the solutions up to a rational factor: a change of sign which
+        # keeps the assumptions when the family does not (d < 0 in a**2 + b**2 + c**2 = d**2, as TQ2)
+        representatives = equation.kind in (GENERAL_SUM_OF_SQUARES, GENERAL_SUM_OF_EVEN_POWERS)
         for solution in solutions:
-            merged = _merge(var, own, solution)
+            added = False
+            for image in _images(equation, solution) if permute else [solution]:
+                merged = _merge(var, own, image)
+                if merged is not None:
+                    sols.add(merged)
+                    added = True
+            if added:
+                continue
+            kept: Optional[Solution] = None
+            if representatives:
+                kept = _keeping_assumptions(solution, own)
+            elif equation.kind == GENERAL_PYTHAGOREAN:
+                kept = _signed_family(equation, solution, own)
+            merged = None if kept is None else _merge(var, own, kept)
             if merged is not None:
                 sols.add(merged)
     if not sols and all(c != 0 or sum(m) for m, c in whole.coefficients.items()) and whole.constant == 0:
@@ -1979,19 +2118,10 @@ def _numerator_solutions(expr: Expr, var: list[Symbol], param: Symbol, permute: 
     if not permute:
         return sols
     final: set[Solution] = set()
-    symmetric = whole.kind in (GENERAL_SUM_OF_SQUARES, GENERAL_SUM_OF_EVEN_POWERS)
-    signs = _sign_symmetries(whole)
     for sol in sols:
-        if not all(isinstance(v, Integer) for v in sol):
-            final.add(sol)
-            continue
-        ints = [v.p for v in sol if isinstance(v, Integer)]
-        if symmetric:
-            images = [tuple(Integer(v) for v in p) for p in signed_permutations(ints)]
-        else:
-            images = [tuple(Integer(s*v) for s, v in zip(change, ints)) for change in signs]
-        # the images keep the assumptions on the unknowns (positive ones stay positive)
-        final.update(image for image in images
+        # the images under the symmetries of the whole polynomial too; they keep the assumptions on the unknowns
+        # (positive ones stay positive, SD5)
+        final.update(image for image in _images(whole, sol)
                      if not any(_contradicts(value, symbol) for value, symbol in zip(image, var)))
     return final
 
@@ -2005,13 +2135,18 @@ def diophantine(eq: Union[ExprLike, Eq], param: Optional[Symbol] = None, syms: O
     ``t`` (from ``param``), ``t_0, t_1, ...`` for the linear factors,
     ``n1, n2, ...`` for the unknowns which a factor does not contain, ``k,
     p, q`` for the cones. With ``permute``, the changes of sign under which
-    the polynomial is invariant are applied to the solutions (every signed
-    permutation for the sums of squares and of even powers).
+    each factor and the whole polynomial are invariant are applied to the
+    solutions (every signed permutation for the sums of squares and of even
+    powers). The assumptions on the unknowns remove the points which
+    contradict them, and the families whose values contradict them for
+    every value of the parameters; a sum of like powers is represented by a
+    signed permutation which keeps them.
 
     ``TypeError`` for an equation which is not a polynomial with rational
-    coefficients, ``NotImplementedError`` for a factor of a type without a
-    solver. See the module docstring for the types and the differences
-    with SymPy.
+    coefficients (also a Boolean or an inequality), ``NotImplementedError``
+    for a factor of a type without a solver; an equation without unknowns
+    has no solution tuples (the empty set). See the module docstring for
+    the types and the differences with SymPy.
 
     Examples
     ========
@@ -2028,6 +2163,10 @@ def diophantine(eq: Union[ExprLike, Eq], param: Optional[Symbol] = None, syms: O
     [(-3, 0), (-2, -2), (-2, 2), (1, -2), (1, 2), (2, 0)]
     >>> diophantine(x**2 - 2*y**2 - 1) == diophantine(x**2 - 2*y**2 - 1, syms=(x, y))
     True
+    >>> from sympy_extras.core import Symbol
+    >>> odd = Symbol('x', integer=True, odd=True)
+    >>> diophantine(odd**4 + y**4 - 97), sorted(diophantine((x**4 + y**4 - 17)**2, permute=True))[:3]
+    ({(3, 2)}, [(-2, -1), (-2, 1), (-1, -2)])
     """
     # PORTED FROM SYMPY: sympy/solvers/diophantine/diophantine.py:diophantine
     parameter = param if param is not None else Symbol('t', integer=True)

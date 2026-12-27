@@ -56,7 +56,7 @@ function (see AGENTS.md).
 | [The order in `srepr`](#the-order-in-srepr) | the printing order | none |
 | [Only exact solutions](#only-exact-solutions) | `solve` returns no decimals | SymPy's `nsolve`, mpmath's `findroot` |
 | [Infinitely many integer solutions](#infinitely-many-integer-solutions) | families in `k, p, q` | none |
-| [Signs and order in `diophantine`](#signs-and-order-in-diophantine) | only the sign changes the equation allows; sets of tuples; the zeros of even powers | none |
+| [Signs and order in `diophantine`](#signs-and-order-in-diophantine) | only the sign changes the equation allows, per factor too; sets of tuples; the zeros of even powers; assumptions on points and representatives, families kept whole; PQa exact | none |
 | [Quadratic equations in three or more unknowns](#quadratic-equations-in-three-or-more-unknowns) | all solutions or `NotImplementedError`, the empty set only with a proof | `integer_points`, `quadratic_point` |
 | [Class numbers and Hilbert symbols](#class-numbers-and-hilbert-symbols) | wide class number; `p = 0` is the real place | `narrow=True` |
 | [Systems of Diophantine equations](#systems-of-diophantine-equations) | all the solutions as points and families; unresolved inequalities kept as a condition; half-lines over `Naturals0` | none |
@@ -1763,22 +1763,76 @@ unknown. `diop_solve` returns a set too, where SymPy returns a tuple for a
 linear equation. The parameters are `t_0, t_1, ...` (`t` for a binary
 quadratic), `n1, n2, ...` for the unknowns a factor does not contain, and
 `k, p, q` for a quadratic cone; a parameter whose name is taken by an
-unknown gets an underscore. With `permute=True` a solution is completed only
+unknown of the equation (not only of the factor: `q` in `(q - 1)*(a**2 +
+b**2 - p**2)`) gets an underscore. With `permute=True` a solution is completed only
 by the changes of sign which leave every monomial of the equation unchanged
 (SymPy changed the sign of `x` in `x**2 + y**2 + x - 6 = 0`, which gives
-non-solutions), and by the signed permutations for a sum of like powers; the
+non-solutions), and by the signed permutations for a sum of like powers,
+for each factor on its own unknowns and for the whole polynomial (SymPy
+looked at the unfactored polynomial only, so that `(x**4 + y**4 - 17)**2`
+had 1 solution with `permute=True`); the
 images keep the assumptions on the unknowns. The representations with a
 zero count for sums of even powers (SymPy found none for `x**4 + y**4 =
 16`). A root of the denominator of the equation is no solution.
 
+The assumptions on the unknowns remove the points which contradict them.
+A sum of like powers is represented, without `permute`, by its sorted
+representative or, when that contradicts the assumptions, by the first
+signed permutation which keeps them, its values chosen unknown by unknown,
+the nonnegative ones in increasing order before the negative ones (SymPy dropped the representative and reported no solution for `x`
+odd in `x**4 + y**4 = 97`). A family is removed only when one of its
+values contradicts the assumptions for every value of the parameters (its
+sign is known); otherwise it is kept whole and may have instances which do
+not satisfy them (as SymPy's linear families): restricting the parameters
+would need a description of the families which the solvers do not give.
+The alternative, SymPy's, of testing a family as if it were a point, drops
+families with solutions (`x**2 + x*y = z**2` with positive unknowns). SymPy's
+general Pythagorean family, which covers the solutions up to a rational
+factor only, is replaced by a change of sign of it which keeps the
+assumptions (`d = -m1**2 - m2**2 - m3**2` for `d < 0` in `a**2 + b**2 + c**2
+= d**2`, which SymPy reports as having no solution).
+
+An equation without unknowns (`x - x`, an unevaluated `Eq(x, x)`, a
+nonzero constant) has the empty set of solution tuples, as in SymPy; a
+Boolean (`eq(x, x)` evaluates to `True`) or an inequality raises
+`TypeError`, the error of an input which is not a polynomial equation
+(SymPy raised `AttributeError`).
+
 ```python
->>> from sympy_extras.core import Symbol
+>>> from sympy_extras.core import Eq, Symbol
 >>> from sympy_extras.solvers.diophantine import diophantine
 >>> da, db = Symbol('a', integer=True), Symbol('b', integer=True)
 >>> sorted(diophantine(da**2 + db**2 + da - 6, permute=True))
 [(-3, 0), (-2, -2), (-2, 2), (1, -2), (1, 2), (2, 0)]
 >>> diophantine(da**4 + db**4 - 16)
 {(0, 2)}
+>>> odd = Symbol('a', integer=True, odd=True)
+>>> diophantine(odd**4 + db**4 - 97), len(diophantine((da**4 + db**4 - 17)**2, permute=True))
+({(3, 2)}, 8)
+>>> diophantine(Eq(da, da))
+set()
+
+```
+
+`PQa(P, Q, D)` yields the partial quotients of the continued fraction of
+`(P + sqrt(D))/Q` also when some `Q_i < 0` divides `P_i + isqrt(D)`, where
+SymPy's are wrong (`PQa(3, 7, 2)`: `0, 1, 1, 1, 2, 2`, SymPy `0, 2, -2,
+...`). `diop_DN` keeps SymPy's recurrence for its own expansions, so that
+its fundamental solutions are SymPy's: the exact quotients give the
+negatives of some of them (`(67, 12)` for `D = 31, N = 25`, SymPy
+`(-67, -12)`), and both are right. `transformation_to_DN` exchanges `x` and
+`y` when there is no `x**2`, writes `b*x*y + d*x + e*y + f` in `x = u + v`,
+`y = u - v`, and raises `ValueError` for a parabola whose linear part is not
+a multiple of the square's, which has no form `X**2 - D*Y**2 = N` (SymPy
+divided by zero).
+
+```python
+>>> from itertools import islice
+>>> from sympy_extras.solvers.diophantine import PQa, find_DN
+>>> [a for _, _, a, _, _, _ in islice(PQa(3, 7, 2), 6)]
+[0, 1, 1, 1, 2, 2]
+>>> find_DN(da*db - 3*db**2 + 1)
+(1, 12)
 
 ```
 
