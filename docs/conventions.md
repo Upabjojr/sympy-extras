@@ -51,6 +51,8 @@ function (see AGENTS.md).
 | [The order in `srepr`](#the-order-in-srepr) | the printing order | none |
 | [Only exact solutions](#only-exact-solutions) | `solve` returns no decimals | SymPy's `nsolve`, mpmath's `findroot` |
 | [Infinitely many integer solutions](#infinitely-many-integer-solutions) | families in `k, p, q` | none |
+| [Signs and order in `diophantine`](#signs-and-order-in-diophantine) | only the sign changes the equation allows; sets of tuples; the zeros of even powers | none |
+| [Free values of a nonlinear recurrence](#free-values-of-a-nonlinear-recurrence) | constants `C0, C1, ...`, no logarithm taken | give `init` |
 | [The gcd with 0](#the-gcd-over-the-rationals) | not made monic | `Poly.gcd` |
 | [The domain of a `Poly` with irrational coefficients](#the-domain-of-a-poly-with-irrational-coefficients) | SymPy's: `ZZ[pi]`, `EX` for algebraic numbers | `domain='EX'`; `extension=True` in `gcd`, `factor`, `cancel` |
 | [`expand` and `Piecewise`](#expand-and-piecewise) | branches left alone | none |
@@ -264,6 +266,31 @@ The recurrences of `rsolve_linear` hold for `n >= 0` as they are written.
 `y(n + 1) = 1` says nothing about `y(0)`, which is free: with `y(0) = 5` the
 solution is 5 at `n = 0` and 1 afterwards. The equation is not shifted to
 `y(n) = 1`, which would contradict the initial value.
+
+### Free values of a nonlinear recurrence
+
+`rsolve` solves a multiplicative recurrence `y(n + m) = c*y(n)**e_0*...*y(n +
+m - 1)**e_(m-1)` as `y(0)**E_0(n)*...*c**W(n)`, with integer exponents found
+by a linear recurrence: no logarithm is taken, so the values may be negative
+or complex. A Riccati recurrence `y(n + 1) = (a*y(n) + b)/(c*y(n) + d)` is
+solved through the linear recurrence of `u` with `c*y(n) + d = u(n + 1)/u(n)`.
+Without initial values the free values are the constants `C0, C1, ...`: the
+values `y(0), ..., y(m - 1)`, and for a system of linear recurrences the
+values of its lower shifts in the order of the functions. A recurrence whose
+least shift is above `y(n)` is not solved, as `y(0)` would be free in a
+different sense (see above).
+
+```python
+>>> from sympy_extras.core import Eq, Function, Symbol
+>>> from sympy_extras.solvers.rsolve import rsolve
+>>> index = Symbol('n')
+>>> seq = Function('y')
+>>> rsolve(Eq(seq(index + 1), 3*seq(index)**2), seq(index), {seq(0): 2})
+2**(2**n)*3**(2**n - 1)
+>>> rsolve(Eq(seq(index + 1), (2*seq(index) + 1)/(seq(index) + 2)), seq(index))
+(3**n*C0 + 3**n + C0 - 1)/(3**n*C0 + 3**n - C0 + 1)
+
+```
 
 ### Sums over reversed ranges
 
@@ -1014,6 +1041,33 @@ ImageSet(Lambda((k, p, q), (k*(-p**2 + 2*q**2), 4*k*p*q, k*(p**2 + 2*q**2))), In
 ImageSet(Lambda((k, p, q), (k*(p**2 - 2*q**2), 4*k*p*q, k*(p**2 + 2*q**2))), Integers, Integers, Integers)
 >>> solve(Eq(x**2 + y**2, 3*z**2), [x, y, z], domain=Integers)
 {(0, 0, 0)}
+
+```
+
+### Signs and order in `diophantine`
+
+`diophantine` returns a set of tuples, the values in the order of the
+unknowns sorted by name, or in the order of `syms`, which must name every
+unknown. `diop_solve` returns a set too, where SymPy returns a tuple for a
+linear equation. The parameters are `t_0, t_1, ...` (`t` for a binary
+quadratic), `n1, n2, ...` for the unknowns a factor does not contain, and
+`k, p, q` for a quadratic cone; a parameter whose name is taken by an
+unknown gets an underscore. With `permute=True` a solution is completed only
+by the changes of sign which leave every monomial of the equation unchanged
+(SymPy changed the sign of `x` in `x**2 + y**2 + x - 6 = 0`, which gives
+non-solutions), and by the signed permutations for a sum of like powers; the
+images keep the assumptions on the unknowns. The representations with a
+zero count for sums of even powers (SymPy found none for `x**4 + y**4 =
+16`). A root of the denominator of the equation is no solution.
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.solvers.diophantine import diophantine
+>>> da, db = Symbol('a', integer=True), Symbol('b', integer=True)
+>>> sorted(diophantine(da**2 + db**2 + da - 6, permute=True))
+[(-3, 0), (-2, -2), (-2, 2), (1, -2), (1, 2), (2, 0)]
+>>> diophantine(da**4 + db**4 - 16)
+{(0, 2)}
 
 ```
 

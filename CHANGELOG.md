@@ -8,6 +8,39 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Added (diophantine equations and recurrences)
+
+- `solvers/diophantine.py`: SymPy's `diophantine` and its helpers
+  (`diop_solve`, `classify_diop`, `diop_linear`, `diop_quadratic`,
+  `diop_DN`, `cornacchia`, `transformation_to_DN`, `find_DN`,
+  `diop_ternary_quadratic`, `diop_general_pythagorean`, the sums of squares
+  and of powers) ported onto the core, strictly typed. Differences from
+  SymPy 1.14.0, each with a regression test:
+  - every family of a homogeneous ternary quadratic (`cone_families`):
+    SymPy's single family of `x**2 + y**2 = z**2` misses `(3, 4, 5)`; a
+    degenerate cone such as `(x + y)**2 = 2*z**2` (SymPy: `TypeError`) is
+    its kernel;
+  - binary forms of degree 3 and more (`x**3 - 2*y**3 = 1`: SymPy raises
+    `NotImplementedError` for `cubic_thue`) by their factors: lines,
+    `thue` for the factors of degree 3 and more, definite quadratics;
+  - a square discriminant solved by `U*V = N`;
+  - `permute=True` applies only the sign changes that leave the equation
+    unchanged (SymPy returned `(2, -2)` and `(3, 0)` for `x**2 + y**2 + x =
+    6`), and keeps the assumptions on the unknowns;
+  - the sums of even powers count the representations with a zero (SymPy:
+    none for `x**4 + y**4 = 16`);
+  - `syms` puts the values in the right places (SymPy permuted them wrongly
+    for a cycle of three unknowns);
+  - `diop_solve` always returns a set.
+- `ntheory`: `sqrt_mod`, `sqrt_mod_all` (Tonelli–Shanks, Hensel lifting,
+  the Chinese remainder theorem), `divisors`, `is_square`.
+- `solvers/rsolve.py`: `rsolve` dispatches to `rsolve_linear` and solves
+  multiplicative recurrences (`rsolve_multiplicative`, the exponents by
+  linear recurrences, no logarithm taken) and Riccati recurrences with
+  coefficients in `n` (`rsolve_riccati`); `rsolve_system` solves systems of
+  linear recurrences with constant coefficients (Faddeev–LeVerrier, then a
+  scalar recurrence per component). Conventions in `docs/conventions.md`.
+
 ### Fixed (open bugs, group F)
 
 - `integrate(sin(x)**n*cos(x)**m, x)` with symbolic integers `n`, `m`
