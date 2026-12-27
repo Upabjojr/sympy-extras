@@ -2378,12 +2378,26 @@ def hyperexpand(f: ExprLike, allow_hyper: bool = False, rewrite: Rewrite = 'defa
             return r
         return meijerg(an, aother, bm, bother, z)   # SymPy's None: the node stays
 
+    # The planner signals that no chain of shift operators reaches a function
+    # with ValueError ('Non-suitable parameters.', 'not reachable', an index
+    # that cancels) or NotImplementedError ('Could not devise plan'): the
+    # function then stays as it is.  SymPy lets them escape, so that
+    # Sum(k*Sum(j*j!/((j + 1)!)**2, (j, 0, k - 1))/(k + 1), (k, 0, 0)).doit()
+    # raised through hyper((1, d + 1, d + 1), (d, d + 2, d + 2), 1) with d
+    # a Dummy known to be zero (a lower parameter 0: no such function).
     def do_replace(*args: Basic) -> Basic:
         ap, bq, z = args
-        return _with_opaque_parameters(expand_hyper, ap, bq, _expr(z))
+        try:
+            return _with_opaque_parameters(expand_hyper, ap, bq, _expr(z))
+        except (ValueError, NotImplementedError):
+            return hyper(tup(ap), tup(bq), _expr(z))
 
     def do_meijer(*args: Basic) -> Basic:
         ap, bq, z = args
-        return _with_opaque_parameters(expand_meijer, ap, bq, _expr(z))
+        try:
+            return _with_opaque_parameters(expand_meijer, ap, bq, _expr(z))
+        except (ValueError, NotImplementedError):
+            assert isinstance(ap, Tuple) and isinstance(bq, Tuple)
+            return meijerg(tup(ap.args[0]), tup(ap.args[1]), tup(bq.args[0]), tup(bq.args[1]), _expr(z))
 
     return _expr(_expr(e.replace(Hyper, do_replace)).replace(MeijerG, do_meijer))
