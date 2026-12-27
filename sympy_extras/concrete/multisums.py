@@ -82,7 +82,7 @@ from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise, pi
 
 from .expr_with_limits import Sum
 
-__all__ = ['piecewise_sum', 'multiple_sum', 'double_sum', 'exchanged_limits']
+__all__ = ['piecewise_sum', 'on_range', 'multiple_sum', 'double_sum', 'exchanged_limits']
 
 ZERO = Integer(0)
 ONE = Integer(1)
@@ -231,6 +231,48 @@ def _summed(pairs: list[tuple[Expr, Boolean]], i: Symbol, a: Expr, b: Expr) -> O
     if _holds_on_range(not_(held), index, a, b):
         return _summed(rest, i, a, b)
     return None
+
+
+def on_range(f: Expr, i: Symbol, a: Expr, b: Expr) -> Expr:
+    """``f`` with each ``Piecewise`` with conditions in ``i`` replaced by
+    its branch for the ``i`` of the range from ``a`` to ``b``, where the
+    conditions decide it on the whole range (the closed form of an inner
+    sum on the condition that its range is not reversed).
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.functions import Piecewise, binomial
+    >>> from sympy_extras.concrete.multisums import on_range
+    >>> k = symbols('k', integer=True)
+    >>> n = symbols('n', integer=True, nonnegative=True)
+    >>> on_range(Piecewise((binomial(2*k, k), k >= 0), (0, True))*binomial(n, k), k, 0, n)
+    binomial(2*k, k)*binomial(n, k)
+    """
+    index = Dummy('i', integer=True)
+
+    def branch(node: Basic) -> Basic:
+        if not isinstance(node, Piecewise) or not any(i in pair.cond.free_symbols for pair in node.args):
+            return node
+        for pair in node.args:
+            condition = pair.cond
+            if i not in condition.free_symbols:
+                decided = _decided(condition)
+                if isinstance(decided, BooleanTrue):
+                    return pair.expr
+                if isinstance(decided, BooleanFalse):
+                    continue
+                return node
+            held = condition.xreplace({i: index})
+            if not isinstance(held, Boolean):
+                return node
+            if _holds_on_range(held, index, a, b):
+                return pair.expr
+            if not _holds_on_range(not_(held), index, a, b):
+                return node
+        return node
+    return as_expr(f.replace(lambda e: isinstance(e, Piecewise), branch))
 
 
 def _flattened(s: Sum) -> Optional[tuple[Expr, Limit, Limit]]:

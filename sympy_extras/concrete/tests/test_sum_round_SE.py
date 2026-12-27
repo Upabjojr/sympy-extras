@@ -29,16 +29,16 @@ i, j = Symbol('i', integer=True), Symbol('j', integer=True)
 def _exact(f: Expr, lower: Expr, upper: Expr, value: int) -> Expr:
     """The sum of ``f`` over ``k`` at ``n = value``, term by term (by
     Karr's convention for a reversed range: minus the terms between the
-    limits)."""
+    limits), an inner sum of a term added up too."""
     lo, hi = lower.subs(n, value), upper.subs(n, value)
     assert isinstance(lo, Integer) and isinstance(hi, Integer)
     total: Expr = Integer(0)
     if hi.p < lo.p - 1:
         for t in range(hi.p + 1, lo.p):
-            total = total - f.subs(n, value).subs(k, t)
+            total = total - f.subs(n, value).subs(k, t).doit()
         return total
     for t in range(lo.p, hi.p + 1):
-        total = total + f.subs(n, value).subs(k, t)
+        total = total + f.subs(n, value).subs(k, t).doit()
     return total
 
 
@@ -144,6 +144,17 @@ def test_homogeneous_recurrence() -> None:
     sequence = holonomic_sequence(recurrence, S(n), list(initial.values()))
     # (4**n + binomial(2*n, n))/2
     assert sequence.terms(16) == [Fraction(4**v + int(binomial(2*v, v)), 2) for v in range(16)]
+
+
+def test_recurrence_of_a_double_sum() -> None:
+    # the inner sum is binomial(2*k, k) on k >= 0, a Piecewise for an integer k of any sign; the first values and the
+    # check add up the inner sums term by term
+    f = binomial(n, k)*Sum(binomial(k, j)**2, (j, 0, k))
+    recurrence, initial = _check_recurrence(f, Integer(0), n, last=10)
+    assert _same(recurrence, (n + 2)*S(n + 2) - 3*(2*n + 3)*S(n + 1) + 5*(n + 1)*S(n))
+    assert initial == {S(0): 1, S(1): 3}
+    # the inner sums have no closed form: no recurrence
+    assert sum_recurrence(binomial(n, k)*Sum(binomial(k, j)**3, (j, 0, k)), (k, 0, n)) is None
 
 
 def test_recurrence_name_and_symbol() -> None:

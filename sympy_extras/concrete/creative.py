@@ -1024,8 +1024,14 @@ def definite_sum(f: ExprLike, limits: Sequence[ExprLike], n: Optional[Symbol] = 
     found = _with_special_values(closed, f_, [k, n], [a, b], at_point)
     # the points of a parameter and the limit, and the zero bases of powers in the limit, as zeilberger_sum: a/(a + n),
     # the sum of (-1)**k*binomial(n, k)/binomial(a + k, k) from 0 to n, was 0 at a = 0, n = 0, where the sum is 1;
-    # n*x*(x + 1)**(n - 1), that of k*x**k*binomial(n, k), was nan at x = -1, n = 0, where it is 0
-    return with_cases_at_joint_points(with_cases_at_zero_powers(found, f_, k, a, b), f_, k, a, b)
+    # n*x*(x + 1)**(n - 1), that of k*x**k*binomial(n, k), was nan at x = -1, n = 0, where it is 0. For the n >= 0
+    # of the result only: (y*y**n - 1)/(y - 1), the sum of y**k from 0 to n, got a case at y = 0, n = -1
+    M = Dummy(n.name, integer=True, nonnegative=True)
+    on: dict[Basic, Basic] = {n: M}
+    back: dict[Basic, Basic] = {M: n}
+    f_m, a_m, b_m = as_expr(f_.xreplace(on)), as_expr(a.xreplace(on)), as_expr(b.xreplace(on))
+    cased = with_cases_at_zero_powers(as_expr(found.xreplace(on)), f_m, k, a_m, b_m)
+    return as_expr(with_cases_at_joint_points(cased, f_m, k, a_m, b_m).xreplace(back))
 
 
 def sum_recurrence(f: ExprLike, limits: Sequence[ExprLike], n: Optional[Symbol] = None, order: int = 4,
@@ -1049,7 +1055,8 @@ def sum_recurrence(f: ExprLike, limits: Sequence[ExprLike], n: Optional[Symbol] 
       (a recurrence which holds only from ``n = s`` on is written with
       ``n`` replaced by ``n + s``).
     * ``initial`` is ``{S(0): ..., S(m - 1): ...}``, the sums computed
-      term by term from ``n = 0`` up to ``m - 1``: past the values the
+      term by term from ``n = 0`` up to ``m - 1`` (by Karr's convention
+      where the range is reversed, as ``Sum.doit``): past the values the
       recurrence leaves free (the integer zeros of the leading
       coefficient ``c_r`` included), so that it determines every later
       value. ``list(initial.values())`` is the list of first values of
@@ -1068,8 +1075,10 @@ def sum_recurrence(f: ExprLike, limits: Sequence[ExprLike], n: Optional[Symbol] 
     cut the support of the summand, as for the sum of ``binomial(2*n,
     k)`` up to ``n``).
 
-    The recurrence is checked against the sums computed term by term at
-    the first values of ``n``. With parameters it is an identity in them
+    A summand with an inner sum (a double sum) is taken with the inner
+    sum in closed form. The recurrence is checked against the sums
+    computed term by term at the first values of ``n`` (the inner sums
+    too). With parameters it is an identity in them
     (for the summands rational in the parameters at each integer ``n``
     and ``k``); the initial values determine the sum at the values of the
     parameters where the leading coefficient has no zero at an integer
@@ -1083,6 +1092,7 @@ def sum_recurrence(f: ExprLike, limits: Sequence[ExprLike], n: Optional[Symbol] 
     >>> from sympy_extras.core import Function, symbols
     >>> from sympy_extras.functions import binomial
     >>> from sympy_extras.concrete.creative import definite_sum, sum_recurrence
+    >>> from sympy_extras.concrete.expr_with_limits import Sum
     >>> n, k = symbols('n k')
     >>> definite_sum(binomial(n, k)**3, (k, 0, n)) is None
     True
@@ -1096,6 +1106,12 @@ def sum_recurrence(f: ExprLike, limits: Sequence[ExprLike], n: Optional[Symbol] 
     >>> franel = holonomic_sequence(recurrence, S(n), list(initial.values()))
     >>> print(*franel.terms(8))
     1 2 10 56 346 2252 15184 104960
+
+    A double sum, the inner sum ``binomial(2*k, k)``:
+
+    >>> j = symbols('j')
+    >>> sum_recurrence(binomial(n, k)*Sum(binomial(k, j)**2, (j, 0, k)), (k, 0, n))
+    (Eq(5*(n + 1)*S(n) + (n + 2)*S(n + 2) - 3*(2*n + 3)*S(n + 1), 0), {S(0): 1, S(1): 3})
 
     The Apéry numbers of the irrationality of $\zeta(3)$:
 
@@ -1121,7 +1137,19 @@ def sum_recurrence(f: ExprLike, limits: Sequence[ExprLike], n: Optional[Symbol] 
     lower, upper = _linear(a.subs({n: N}), N), _linear(b.subs({n: N}), N)
     if lower is None or upper is None or lower[0] > upper[0] or (lower[0] == upper[0] == 0):
         return None
-    relation = _relation(g, K, N, lower, upper, order, [])
+    summand = g
+    if g.has(Sum):
+        # an inner sum (a double sum): its closed form in the index; the first values and the check below sum the
+        # given summand, the inner sums term by term
+        inner = _within(lambda: g.doit(), 4*_STEP_SECONDS)
+        if inner is None:
+            return None
+        from .multisums import on_range
+        (m1, s1), (m2, s2) = lower, upper
+        summand = on_range(inner, K, m1*N + s1, m2*N + s2)
+        if summand.has(Sum):
+            return None
+    relation = _relation(summand, K, N, lower, upper, order, [])
     if relation is None:
         return None
     c, rhs, valid = relation.coefficients, relation.rhs, relation.valid
