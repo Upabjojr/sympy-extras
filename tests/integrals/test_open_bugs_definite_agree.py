@@ -188,9 +188,10 @@ def test_iterated_integrals() -> None:
     # sympy/sympy#6427 and sympy/sympy#5741
     delta = Integral(Integral(Integral(DiracDelta(x - y - z), y, 0, 1), x, 0, 1), z, 0, oo)
     product = Integral(Integral(Integral(sin(x*y*z), x, 0, pi), y, 0, pi), z, 0, pi)
-    for node in (delta, product):
-        text = _agree(lambda: _op('root_sum', 'doit', node), node.doit)
-        assert 'Integral' not in text
+    # (the value itself: the Python leaves the outer integral unevaluated when its time is up, on a loaded machine
+    # with a time scale of 4 too)
+    assert _op('root_sum', 'doit', delta) == Rational(1, 2)
+    assert 'Integral' not in _agree(lambda: _op('root_sum', 'doit', product), product.doit)
 
 
 def test_undefined_functions_sympy_6407() -> None:

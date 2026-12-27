@@ -48,7 +48,8 @@ def _text(call: Callable[[], Any]) -> str:
         found = call()
     except Exception as error:
         assert 'not ported' not in str(error), error
-        return type(error).__name__
+        # (the bridge raises an UnknownSignError as the NotImplementedError which it is a subclass of)
+        return 'NotImplementedError' if isinstance(error, NotImplementedError) else type(error).__name__
     if found is None or found == Tuple():
         return 'None'
     return re.sub(r'\b_([a-zA-Z]+)_?\d+\b', r'\1', str(found))

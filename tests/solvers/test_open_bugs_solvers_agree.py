@@ -75,7 +75,11 @@ def _summed(f: Expr, *limits: Union[tuple[Symbol, Expr, Expr], tuple[Symbol, Int
     def rust() -> Optional[Basic]:
         node = _call('sum_', f, *[Tuple(*limit) for limit in limits])
         return None if node is None else _call('sum_doit', node)
-    return _agree(rust, lambda: summation(f, *limits))
+    # (Sum.doit evaluates the sums inside the summand too, summation does not)
+    text = _agree(rust, lambda: sum_(f, *limits).doit())
+    if len(limits) == 1:
+        return _agree(lambda: _call('summation', f, Tuple(*limits[0])), lambda: summation(f, *limits))
+    return text
 
 
 zero, one = Integer(0), Integer(1)
