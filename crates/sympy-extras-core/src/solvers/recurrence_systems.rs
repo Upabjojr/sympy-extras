@@ -143,7 +143,7 @@ use crate::core::function::{derivative, doit, expand_default as expand};
 use crate::core::logic::{and_, true_};
 use crate::core::subs::{subs, subs_mapping};
 use crate::core::symbol::{Dummy, Symbol};
-use crate::error::{value_error, PolyResult};
+use crate::error::{value_error, PolyError, PolyResult};
 use crate::functions::combinatorial::factorials::binomial;
 use crate::functions::special::tensor_functions::kronecker_delta;
 use crate::matrices::dense::ExprMatrix;
@@ -151,7 +151,7 @@ use crate::matrices::linalg::{det, elimination_pivots, inverse, linear_solve, nu
 use crate::polys::polytools::{factor_list, Poly};
 use crate::simplify::radsimp::{denom_of, numer_of};
 use crate::solvers::names::name_of;
-use crate::solvers::recurr::{at_index, integer_value, pairs_of, piecewise, rsolve_linear, soft_failure};
+use crate::solvers::recurr::{at_index, integer_value, is_expr, pairs_of, piecewise, rsolve_linear, soft_failure};
 use crate::special_values::{point_condition, special_points, undefined_at, Point};
 
 type R = PolyResult<Basic>;
@@ -334,7 +334,10 @@ fn evaluated(expr: &Basic) -> R {
     if expr.args().is_empty() {
         return Ok(expr.clone());
     }
-    let args: Vec<Basic> = expr.args().iter().map(evaluated).collect::<PolyResult<_>>()?;
+    // (the pairs of a `Piecewise` and the other arguments which are no
+    // expressions stay as they are)
+    let inside = |a: &Basic| if is_expr(a) { evaluated(a) } else { Ok(a.clone()) };
+    let args: Vec<Basic> = expr.args().iter().map(inside).collect::<PolyResult<_>>()?;
     doit(&expr.rebuild(args))
 }
 
@@ -705,7 +708,8 @@ fn shuffle(equations: &[Equation], top: &[i64], n: &Basic) -> PolyResult<Option<
             .collect::<PolyResult<_>>()?;
         let combined: Equation = combination(&current, &v)?;
         if combined.coefficients.keys().any(|(j, s)| *s == top[*j]) {
-            return Err(value_error("the leading terms did not cancel".to_string()));
+            // (RuntimeError in Python)
+            return Err(PolyError::Arithmetic("the leading terms did not cancel".to_string()));
         }
         if combined.coefficients.is_empty() {
             // a function is free (or the equations are inconsistent)
