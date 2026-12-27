@@ -616,7 +616,7 @@ fn rewritten(e: &Basic, x: &Basic, is_continued: bool) -> R {
         return Ok(e.clone());
     }
     // (Python's class attribute `unbranched` is that of functions among these)
-    if is_fn(e, &ENTIRE) || func(e).is_some_and(is_unbranched) {
+    if is_fn(e, &ENTIRE) || crate::functions::elementary::polar::is_unbranched(e) {
         let args: Vec<Basic> = e
             .args()
             .iter()
