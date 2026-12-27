@@ -200,6 +200,38 @@ remove public functions. Breaking changes are listed here when they happen.
   - unknowns in exponents and polynomials in one unknown (`2**x = x**2`).
   Conventions in `docs/conventions.md` ("Unknowns in exponents").
 
+### Diophantine and recurrences, task DD
+
+- `solvers/diophantine_systems.py` (new): `diophantine_system` gives all the
+  integer solutions of systems of polynomial equations and inequalities as
+  points and parametrised families, by a reduction which keeps every
+  solution: integer roots of an equation in one unknown, elimination of an
+  unknown of coefficient ±1, the Hermite normal form of the linear
+  equations substituted in the others, the factors of an equation, the exact
+  projections of a bounded set of real solutions (cylindrical algebraic
+  decomposition), the divisors of a constant equal to a product of
+  polynomials, a lexicographic Gröbner basis, and the complete solvers of
+  `diophantine` on one equation with its families substituted in the rest.
+  `integer_points` lists the integer points of a bounded semialgebraic set
+  (`x**2 + y**2 + z**2 <= 10`: 147) with the bound derived;
+  `linear_system_cases` solves linear equations with symbolic right-hand
+  sides (conditions `Contains(c/2, Integers)` from the Hermite normal
+  form) and one equation with symbolic coefficients by cases on their
+  vanishing; `integer_solution_set` writes the solutions as a set.
+- `solve(..., domain=Integers)`, `domain=Naturals`, `domain=Naturals0` and
+  unknowns which are integers by their flags: the systems in two unknowns or
+  more go to `diophantine_system` (`x**2 + y**2 = 25` over the naturals,
+  the Pell equation `x**2 - 2*y**2 = 1`, `x*y*z = 6`, `x**3 - 2*y**3 = 1`,
+  bounded inequalities, `2*x + 4*y = c`), where they were condition sets of
+  the real solutions under integrality. Behaviour change: a linear system
+  under inequalities whose solutions are a half-line of the parameter is
+  now the image of `Naturals0` (it was a `ConditionSet`), and a bounded
+  system of inequalities is its finite set of points.
+- `diophantine` solves the factors of a type without a solver (`x*y*z - 6`,
+  `x**2 + x*y + y**2 + z**2 - 10`, `x**4 + y**4 + z**4 + x*y*z - 100`) by
+  the same reduction where it ends, and raises `NotImplementedError` as
+  before otherwise.
+
 ### Fixed (open bugs, group F)
 
 ### Diophantine and recurrences, task DB
