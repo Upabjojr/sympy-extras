@@ -21,11 +21,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use crate::core::assumptions::Predicate;
-use crate::core::basic::{Basic, Function, Head};
+use crate::core::basic::{Basic, Function, Head, RelOp};
+use crate::core::evalf::{complex, numeric_value, parts, real_rat, Complex, Real};
+use crate::core::expr::{polynomial_like, PolynomialKind};
 use crate::error::{PolyError, PolyResult, NOT_PORTED_PREFIX};
 use crate::numbers::{Int, Rat};
 use crate::polys::densearith::{
-    dup_add, dup_mul, dup_mul_ground, dup_neg, dup_pow, dup_quo, dup_quo_ground, dup_rem, dup_sub,
+    dup_add, dup_div, dup_mul, dup_mul_ground, dup_neg, dup_pow, dup_quo, dup_quo_ground, dup_rem, dup_sub,
 };
 use crate::polys::densebasic::{dup_LC, dup_degree, dup_from_dict, dup_one, dup_strip};
 use crate::polys::densetools::{dup_monic, dup_shift};
@@ -1069,6 +1071,51 @@ impl Context {
     }
 }
 
+/// Whether `e` is a polynomial in `n` (`e.is_polynomial(n)`).
+fn is_polynomial(e: &Basic, n: &Basic) -> bool {
+    polynomial_like(e, std::slice::from_ref(n), PolynomialKind::Polynomial) == Some(true)
+}
+
+/// The degree of `p` when `e` is `p(n)*z**n` (a product of factors free of `n`,
+/// of powers of numbers free of `n` to exponents linear in `n`, and of a
+/// polynomial `p` in `n`), `None` for the other expressions
+/// (`_geometric_degree`).
+fn geometric_degree(e: &Basic, n: &Basic) -> PolyResult<Option<i64>> {
+    let degree_in_n = |f: &Basic| -> PolyResult<Option<i64>> {
+        match Poly::new(f, std::slice::from_ref(n)).and_then(|p| p.degree(0)) {
+            Ok(degree) => Ok(Some(degree)),
+            Err(e) if polynomial_failure(&e) => Ok(None),
+            Err(e) => Err(e),
+        }
+    };
+    let mut degree: i64 = 0;
+    for factor in factors_of(e) {
+        if !factor.has(n) {
+            continue;
+        }
+        if factor.is_pow() && !factor.args()[0].has(n) && is_polynomial(&factor.args()[1], n) {
+            match degree_in_n(&factor.args()[1])? {
+                None => return Ok(None),
+                Some(1) => continue,
+                Some(_) => {}
+            }
+        }
+        if !is_polynomial(&factor, n) {
+            return Ok(None);
+        }
+        match degree_in_n(&factor)? {
+            None => return Ok(None),
+            Some(d) => degree += d,
+        }
+    }
+    Ok(Some(degree))
+}
+
+/// `except (BasePolynomialError, NotImplementedError, ValueError)`.
+fn polynomial_failure(e: &PolyError) -> bool {
+    matches!(e, PolyError::Polys(..) | PolyError::Value(_)) || genuine_not_implemented(e)
+}
+
 /// A recurrence over a field (`_OperatorOver`).
 struct Operator {
     field: Field,
@@ -1108,7 +1155,29 @@ impl Operator {
     }
 
     fn checked(&self, solution: &Basic, rhs: &Basic, start: i64, count: i64) -> PolyResult<bool> {
+        let mut count: i64 = count;
+        if *rhs == Basic::zero() && self.polys.iter().all(|p| dup_degree(p) <= 0) {
+            // constant coefficients: the residual of p(n)*z**n is q(n)*z**n, q a polynomial of the degree of p at
+            // most, zero when it is zero at that many points plus one (sympy/sympy#32025 RH6: the zero tests of the
+            // residuals of the powers of Cardano's roots at six indices took a minute)
+            if let Some(degree) = geometric_degree(solution, &self.n)? {
+                count = count.min(degree + 1);
+            }
+        }
         checked(&self.coefficients()?, &self.n, solution, rhs, start, count)
+    }
+
+    /// A polynomial solution of `L y = f` for a polynomial `f` (renamed), `None`
+    /// when there is none (`polynomial_particular`).
+    fn polynomial_particular(&self, f: &Basic) -> PolyResult<Option<Basic>> {
+        let target: Dense = match self.field.dense(f, &self.n) {
+            Ok(target) => target,
+            Err(PolyError::Value(_)) | Err(PolyError::Polys(..)) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        polynomial_particular(&self.field, &self.polys, &target)?
+            .map(|found| self.field.expression(&found, &self.n))
+            .transpose()
     }
 
     fn particular(&self, f: &Basic, rho: &Basic, avoid: &BTreeSet<Basic>) -> PolyResult<Option<Solution>> {
@@ -1301,11 +1370,73 @@ fn normalized(field: &Field, polys: &[Dense]) -> Vec<Dense> {
 }
 
 // ---------------------------------------------------------------------------
+// floats
+
+/// The floats of the expressions, each mapped to the rational number it stores,
+/// and their largest precision in decimal digits (`0` without floats). A
+/// recurrence with floats is solved as the recurrence of these rational
+/// numbers, and the numbers of its solution are written back as floats of that
+/// precision (`docs/conventions.md`, "Floats in recurrences"), as `apart` and
+/// the matrices do (sympy/sympy#32025 PR4, PR5: the floats were no rational
+/// functions of `n` to the field of the coefficients, `ValueError` or `None`)
+/// (`_float_rule`).
+fn float_rule(exprs: &[Basic]) -> (Vec<(Basic, Basic)>, usize) {
+    let mut rule: Vec<(Basic, Basic)> = Vec::new();
+    let mut digits: i64 = 0;
+    for e in exprs {
+        for atom in e.preorder() {
+            if let Head::Float { value, prec } = atom.head() {
+                if !rule.iter().any(|(known, _)| *known == atom) {
+                    rule.push((atom.clone(), Basic::from_rational(value.clone())));
+                }
+                digits = digits.max(crate::core::float::prec_to_dps(*prec));
+            }
+        }
+    }
+    (rule, digits as usize)
+}
+
+/// `e` with its floats made exact by the rule of [`float_rule`].
+fn made_exact(e: &Basic, rule: &[(Basic, Basic)]) -> R {
+    crate::core::subs::subs_mapping(e, rule)
+}
+
+/// The coefficients with their floats made exact ([`float_rule`]) and the
+/// precision to write the solutions back with (`0` without floats)
+/// (`_exact_coefficients`).
+fn exact_coefficients(coefficients: &[Basic]) -> PolyResult<(Vec<Basic>, usize)> {
+    let (rule, digits) = float_rule(coefficients);
+    if rule.is_empty() {
+        return Ok((coefficients.to_vec(), 0));
+    }
+    let exact: Vec<Basic> = coefficients
+        .iter()
+        .map(|e| made_exact(e, &rule))
+        .collect::<PolyResult<_>>()?;
+    Ok((exact, digits))
+}
+
+/// `e` with its numbers written as floats of `digits` digits, for a problem
+/// given with floats (`digits > 0`) (`_with_floats`).
+fn with_floats(e: Basic, digits: usize) -> R {
+    if digits == 0 {
+        return Ok(e);
+    }
+    crate::core::evalf::evalf(&e, digits, &[])
+}
+
+// ---------------------------------------------------------------------------
 // polynomial solutions
 
-/// The largest possible degree of a polynomial solution of the
-/// recurrence, or `None` when there is none (`_degree_bound`).
-fn degree_bound(field: &Field, polys: &[Dense]) -> PolyResult<Option<i64>> {
+/// The largest possible degree of a polynomial solution of the recurrence, or
+/// `None` when there is none. `L[n**e]` has, generically, the degree `D + e -
+/// k` where `k` is the index of the first of the polynomials `b_k(e) = sum_j
+/// (sum_i a_{i, D-k+j} i**j) binomial(e, j)` which is not identically zero
+/// (`a_{ij}` the coefficient of `n**j` in `p_i`); the degree is lower exactly at
+/// the roots of `b_k`. With a polynomial right-hand side of the degree
+/// `rhs_degree` (`-1`: none), a solution of a degree `e` which is no root has
+/// `D + e - k = rhs_degree` (`_degree_bound`).
+fn degree_bound(field: &Field, polys: &[Dense], rhs_degree: i64) -> PolyResult<Option<i64>> {
     let big_d: i64 = polys.iter().map(|p| dup_degree(p) as i64).max().unwrap_or(-1);
     let order: i64 = polys.len() as i64 - 1;
     for k in 0..big_d + order + 2 {
@@ -1329,7 +1460,10 @@ fn degree_bound(field: &Field, polys: &[Dense]) -> PolyResult<Option<i64>> {
             }
         }
         if !total.is_empty() {
-            let candidates: Vec<i64> = integer_roots(field, &total)?;
+            let mut candidates: Vec<i64> = integer_roots(field, &total)?;
+            if rhs_degree >= 0 && rhs_degree - big_d + k >= 0 {
+                candidates.push(rhs_degree - big_d + k);
+            }
             return Ok(candidates.iter().max().copied());
         }
     }
@@ -1353,7 +1487,7 @@ fn image_of_power(field: &Field, polys: &[Dense], j: usize) -> Dense {
 
 /// A basis of the polynomial solutions of `L y = 0`.
 fn polynomial_solutions(field: &Field, polys: &[Dense]) -> PolyResult<Vec<Dense>> {
-    let Some(bound) = degree_bound(field, polys)? else {
+    let Some(bound) = degree_bound(field, polys, -1)? else {
         return Ok(Vec::new());
     };
     // the images L[n**j] as polynomials: the columns of the linear system
@@ -1379,18 +1513,47 @@ fn polynomial_solutions(field: &Field, polys: &[Dense]) -> PolyResult<Vec<Dense>
         .collect())
 }
 
+/// A polynomial solution of `L y = target` (a polynomial), `None` when there is
+/// none: the coefficients of `y` up to the degree bound by linear algebra, the
+/// column of the right-hand side appended (`_polynomial_particular`).
+fn polynomial_particular(field: &Field, polys: &[Dense], target: &[Elem]) -> PolyResult<Option<Dense>> {
+    let Some(bound) = degree_bound(field, polys, dup_degree(target) as i64)? else {
+        return Ok(None);
+    };
+    let mut images: Vec<Dense> = (0..=bound as usize).map(|j| image_of_power(field, polys, j)).collect();
+    images.push(target.to_vec());
+    let height: i64 = images.iter().map(|p| p.len() as i64).fold(1, i64::max);
+    let rows: Vec<Vec<Elem>> = (0..height)
+        .map(|e| images.iter().map(|image| coeff(image, e, field)).collect())
+        .collect();
+    for mut v in field.nullspace(&rows, bound as usize + 2)? {
+        let last: Elem = v.pop().expect("a coordinate for the right-hand side");
+        if !field.is_zero(&last) {
+            // sum v_j L[n**j] + last*target = 0
+            let reversed: Vec<Elem> = v
+                .iter()
+                .rev()
+                .map(|c| Ok(field.neg(&field.quo(c, &last)?)))
+                .collect::<PolyResult<_>>()?;
+            return Ok(Some(dup_strip(&reversed, field)));
+        }
+    }
+    Ok(None)
+}
+
 /// A basis of the polynomial solutions of
 /// `sum coefficients[i] * y(n + i) = 0` (`rsolve_polynomial`).
 pub fn rsolve_polynomial(coefficients: &[Basic], n: &Basic) -> PolyResult<Vec<Basic>> {
-    let context: Context = context(coefficients, n)?;
-    let operator: Operator = context.operator(coefficients, n, true)?;
+    let (exprs, digits) = exact_coefficients(coefficients)?;
+    let context: Context = context(&exprs, n)?;
+    let operator: Operator = context.operator(&exprs, n, true)?;
     if operator.order() < 0 {
         return Err(PolyError::Value("the recurrence is trivial".to_string()));
     }
     operator
         .polynomial_solutions()?
         .iter()
-        .map(|e| context.restored(e))
+        .map(|e| with_floats(context.restored(e)?, digits))
         .collect()
 }
 
@@ -2692,14 +2855,15 @@ fn avoided(exprs: &[Basic], n: &Basic) -> BTreeSet<Basic> {
 /// A basis of the hypergeometric solutions of
 /// `sum coefficients[i] * y(n + i) = 0` (`rsolve_hypergeometric`).
 pub fn rsolve_hypergeometric(coefficients: &[Basic], n: &Basic) -> PolyResult<Vec<Basic>> {
-    let context: Context = context(coefficients, n)?;
-    let operator: Operator = context.operator(coefficients, n, true)?;
+    let (exprs, digits) = exact_coefficients(coefficients)?;
+    let context: Context = context(&exprs, n)?;
+    let operator: Operator = context.operator(&exprs, n, true)?;
     if operator.order() < 0 {
         return Err(PolyError::Value("the recurrence is trivial".to_string()));
     }
-    let avoid: BTreeSet<Basic> = avoided(coefficients, n);
-    let records: Vec<Solution> = solution_records(&context, coefficients, n, &avoid, Kind::Hypergeometric)?;
-    Ok(records.into_iter().map(|(expr, _)| expr).collect())
+    let avoid: BTreeSet<Basic> = avoided(&exprs, n);
+    let records: Vec<Solution> = solution_records(&context, &exprs, n, &avoid, Kind::Hypergeometric)?;
+    records.into_iter().map(|(expr, _)| with_floats(expr, digits)).collect()
 }
 
 /// For rational coefficients, the quadratic field `QQ(sqrt(D))` in which the
@@ -2790,12 +2954,83 @@ fn independent_from(records: &[Solution], n: &Basic, d: usize, start: i64) -> Po
         }
         let mut extended: Vec<Vec<Basic>> = rows.clone();
         extended.push(values.clone());
-        if rank(&extended)? > rows.len() {
+        if numerically_independent(&extended) || rank(&extended)? > rows.len() {
             rows.push(values);
             chosen.push(record.clone());
         }
     }
     Ok(chosen)
+}
+
+/// The bits of [`numerically_independent`].
+const INDEPENDENCE_BITS: usize = 120;
+
+/// Whether rows of numbers are linearly independent, by an elimination at 120
+/// bits whose pivots are not small against the largest entry: a number which is
+/// not small at that precision is not zero, as [`is_zero`] decides. `false` when
+/// it is not decided so (a symbol, a value which does not evaluate, a small
+/// pivot), and the exact rank decides. (sympy/sympy#32025 RH6: the exact rank of
+/// the values of the powers of the three Cardano roots of `z**3 - z - 1` took
+/// six minutes.) (`_numerically_independent`)
+fn numerically_independent(rows: &[Vec<Basic>]) -> bool {
+    let size = |z: &Complex| -> Real {
+        let (re, im) = parts(z);
+        (&re * &re + &im * &im).sqrt()
+    };
+    let mut matrix: Vec<Vec<Complex>> = Vec::new();
+    for row in rows {
+        let mut numbers: Vec<Complex> = Vec::new();
+        for e in row {
+            if !e.free_symbols().is_empty() {
+                return false;
+            }
+            let Some(value) = numeric_value(e, INDEPENDENCE_BITS) else {
+                return false;
+            };
+            let (re, im) = parts(&value);
+            // (an infinite entry leaves every pivot small)
+            if !re.repr().is_finite() || !im.repr().is_finite() {
+                return false;
+            }
+            // (each part at the same precision: an exact number may have an unlimited one)
+            let rounded = |x: Real| x.with_precision(INDEPENDENCE_BITS).value();
+            numbers.push(complex(rounded(re), rounded(im)));
+        }
+        matrix.push(numbers);
+    }
+    let zero: Real = Real::ZERO.with_precision(INDEPENDENCE_BITS).value();
+    let scale: Real = matrix
+        .iter()
+        .flatten()
+        .map(&size)
+        .fold(zero, |a, b| if b > a { b } else { a });
+    if scale == Real::ZERO {
+        return false;
+    }
+    let small: Rat = crate::numbers::rat_from_parts(Int::ONE, Int::from(10).pow(20));
+    let threshold: Real = &scale * &real_rat(&small, INDEPENDENCE_BITS);
+    for r in 0..matrix.len() {
+        // the first entry of the largest size
+        let mut best: Option<(usize, Real)> = None;
+        for (j, v) in matrix[r].iter().enumerate() {
+            let s: Real = size(v);
+            if best.as_ref().map_or(true, |(_, b)| s > *b) {
+                best = Some((j, s));
+            }
+        }
+        let Some((c, largest)) = best else {
+            return false;
+        };
+        if largest <= threshold {
+            return false;
+        }
+        let pivot_row: Vec<Complex> = matrix[r].clone();
+        for row in matrix.iter_mut().skip(r + 1) {
+            let factor: Complex = &row[c] / &pivot_row[c];
+            *row = row.iter().zip(&pivot_row).map(|(a, b)| a - &factor * b).collect();
+        }
+    }
+    true
 }
 
 /// `found` and the solutions of `extra` independent of them and of one another
@@ -3576,17 +3811,18 @@ pub fn rsolve_liouvillian(coefficients: &[Basic], n: &Basic) -> PolyResult<Vec<B
 /// The solutions of [`rsolve_dalembertian`] and [`rsolve_liouvillian`], their
 /// sums in closed form where the summation finds one (`_closed_solutions`).
 fn closed_solutions(coefficients: &[Basic], n: &Basic, kind: Kind) -> PolyResult<Vec<Basic>> {
-    let context: Context = context(coefficients, n)?;
-    let operator: Operator = context.operator(coefficients, n, true)?;
+    let (exprs, digits) = exact_coefficients(coefficients)?;
+    let context: Context = context(&exprs, n)?;
+    let operator: Operator = context.operator(&exprs, n, true)?;
     if operator.order() < 0 {
         return Err(PolyError::Value("the recurrence is trivial".to_string()));
     }
-    let avoid: BTreeSet<Basic> = avoided(coefficients, n);
+    let avoid: BTreeSet<Basic> = avoided(&exprs, n);
     let mut result: Vec<Basic> = Vec::new();
-    for (expr, _) in solution_records(&context, coefficients, n, &avoid, kind)? {
+    for (expr, _) in solution_records(&context, &exprs, n, &avoid, kind)? {
         let closed: Basic = closed_form(&expr)?;
         if !hidden_zeros(&closed) {
-            result.push(closed);
+            result.push(with_floats(closed, digits)?);
         }
     }
     Ok(result)
@@ -3910,6 +4146,17 @@ pub(crate) fn parse(equation: &Basic, y: &Basic) -> PolyResult<(Vec<Basic>, Basi
             rhs = expand(&mul(&[rhs, common])?)?;
         }
     }
+    if coefficients.iter().all(|c| *c == Basic::zero()) {
+        // (sympy/sympy#32025 RH12: (n + 1)*y(n) - n*y(n) - y(n) raised "the equation is not linear")
+        let name: String = match y.head() {
+            Head::Undefined(function) => function.name.to_string(),
+            _ => y.to_string(),
+        };
+        return Err(PolyError::Value(format!(
+            "no {} left in the equation: its terms in {} cancel",
+            y, name
+        )));
+    }
     Ok((coefficients, rhs, n))
 }
 
@@ -3934,6 +4181,10 @@ fn linear_parts(expr: &Basic, y: &Basic, n: &Basic, order: i64) -> PolyResult<(V
     let mut coefficients: Vec<Basic> = vec![Basic::zero(); order as usize + 1];
     let mut rhs: Basic = Basic::zero();
     for term in terms_of(&expr) {
+        if term == Basic::zero() {
+            // (the terms in y which cancel were taken for a nonlinear term in Python)
+            continue;
+        }
         let (mut independent, mut dependent): (Vec<Basic>, Vec<Basic>) = (Vec::new(), Vec::new());
         for factor in factors_of(&term) {
             if unknowns.iter().any(|u| factor.has(u)) {
@@ -3961,7 +4212,17 @@ pub(crate) fn hypergeometric_ratio(f: &Basic, n: &Basic) -> PolyResult<Option<Ba
     if *f == Basic::zero() {
         return Ok(None);
     }
-    let Some(ratio) = crate::concrete::gosper::hypersimp(f, n)? else {
+    let mut ratio: Option<Basic> = crate::concrete::gosper::hypersimp(f, n)?;
+    if ratio.is_none() {
+        // a denominator multiplied out by the expansion of the equation, n*factorial(n) + factorial(n), is no product
+        // hypersimp knows; its common factors taken out it is (sympy/sympy#32025 RH10: the right-hand side
+        // n/((n + 1)*factorial(n)) gave None)
+        let factored: Basic = crate::core::exprtools::factor_terms(f, false, false, false, true)?;
+        if factored != *f {
+            ratio = crate::concrete::gosper::hypersimp(&factored, n)?;
+        }
+    }
+    let Some(ratio) = ratio else {
         return Ok(None);
     };
     let ratio: Basic = crate::polys::polytools::cancel(&ratio, &[])?;
@@ -3996,13 +4257,25 @@ pub(crate) type Points = BTreeMap<i64, Basic>;
 /// With parameters, the isolated values at which the solution is undefined,
 /// or is no longer general (two characteristic roots which meet, the
 /// Casoratian of its solutions zero there), get cases of their own, solved
-/// again at the point: at most `MAX_POINTS` of them within the time given to
+/// again at the point, as do the values at which the leading coefficient
+/// vanishes at one of the indices `0, ..., d`, `d` the order (the order drops,
+/// or the first values of the sequence are free): at most `MAX_POINTS` of them within the time given to
 /// the cases (see `special_values`). The values which are not isolated (the
 /// poles of `1/RisingFactorial(a + 1, k)` in a sum, at every negative
 /// integer) are not listed: there the factors multiplying such a sum are
 /// inside it, the quotients of rising factorials and of products cancelled,
-/// so that the solution is right at them or undefined, never another value
-/// (`rsolve_linear`).
+/// so that the solution is right at them or undefined, never another value.
+/// Nor are the zeros of the leading coefficient at the later indices (`n + m`
+/// at `n = k > d`, `m = -k`, infinitely many): there the generic solution
+/// satisfies the recurrence but is no longer general, a value after the zero
+/// being free (`rsolve_linear`).
+///
+/// The polynomial part of the right-hand side gets a polynomial particular
+/// solution at once when there is one. A float is the rational number it
+/// stores: the recurrence of these numbers is solved and the numbers of its
+/// solution are written back as floats of the largest precision of the input
+/// (`y(n + 1) - y(n) - 0.5` gives `C0 + 0.5*n`; as `apart` does,
+/// `docs/conventions.md`, "Floats in recurrences").
 ///
 /// Coefficients rational in `n` and `c**n` (a `q`-difference equation, or a
 /// mixed one: [`super::qrecurr`]): the solutions rational in `n` and `c**n`,
@@ -4015,6 +4288,39 @@ pub fn rsolve_linear(equation: &Basic, y: &Basic, init: Option<&[(Basic, Basic)]
     // parameter was solved for, 5*5**n)
     if y.args().len() > 1 {
         return rsolve_functional(equation, y, init);
+    }
+    let equality: bool = matches!(equation.head(), Head::Relational(RelOp::Eq));
+    let mut sides: Vec<Basic> = if equality {
+        equation.args().to_vec()
+    } else {
+        vec![equation.clone()]
+    };
+    sides.extend(init.unwrap_or_default().iter().map(|(_, v)| v.clone()));
+    let (rule, digits) = float_rule(&sides);
+    if !rule.is_empty() {
+        // the recurrence of the rational numbers the floats store, its solution written back with floats
+        // (sympy/sympy#32025 PR4, PR5)
+        let exact_equation: Basic = if equality {
+            let exact: Vec<Basic> = equation
+                .args()
+                .iter()
+                .map(|side| made_exact(side, &rule))
+                .collect::<PolyResult<_>>()?;
+            // (the node, not evaluated)
+            Basic::new(Head::Relational(RelOp::Eq), exact)
+        } else {
+            made_exact(equation, &rule)?
+        };
+        let exact_init: Option<Vec<(Basic, Basic)>> = init
+            .map(|init| {
+                init.iter()
+                    .map(|(k, v)| Ok((k.clone(), made_exact(v, &rule)?)))
+                    .collect::<PolyResult<_>>()
+            })
+            .transpose()?;
+        return rsolve_linear(&exact_equation, y, exact_init.as_deref())?
+            .map(|exact| with_floats(exact, digits))
+            .transpose();
     }
     let mut expressions: Vec<Basic> = vec![equation.clone(), y.clone()];
     expressions.extend(init.unwrap_or_default().iter().map(|(_, v)| v.clone()));
@@ -4186,15 +4492,17 @@ fn rsolve_linear_apart(equation: &Basic, y: &Basic, init: Option<&[(Basic, Basic
     if let Some(init) = init {
         let mut found: Points = Points::new();
         for (point, given) in init {
-            let at: Option<i64> = if point.args().len() == 1 {
+            // (sympy/sympy#32025 RH11: a key 1.9 raised AttributeError, a value z(1) of another function was read as
+            // y(1))
+            let at: Option<i64> = if same_function(point, y) && point.args().len() == 1 {
                 integer_value(&point.args()[0])
             } else {
                 None
             };
             let Some(at) = at else {
                 return Err(PolyError::Value(format!(
-                    "the initial values must be given at integers: {}",
-                    point
+                    "the initial values must be values of {} at integers: {}",
+                    y, point
                 )));
             };
             if given.has(&n) {
@@ -4909,6 +5217,7 @@ fn generic_solution(
         // n")
         return super::qrecurr::q_generic_solution(coefficients, rhs, n, points);
     }
+    let (coefficients, rhs) = &without_content(coefficients, rhs, n)?;
     let mut terms: Vec<Basic> = Vec::new();
     // the terms with a power 0**(n - m) (a parameter base taken at zero:
     // a**n at a = 0) are nonzero at n = m only: the closed form is that of
@@ -4923,6 +5232,14 @@ fn generic_solution(
                 Impulse::At(m) => impulses.push(m),
             }
         }
+    }
+    // the polynomial part of the right-hand side at once, by a polynomial solution (sympy/sympy#32025 PR1, RH7: term
+    // by term each monomial got a d'Alembertian particular solution, harmonic numbers which cancel, in minutes with a
+    // parameter)
+    let (polynomials, others): (Vec<Basic>, Vec<Basic>) = terms.iter().cloned().partition(|t| is_polynomial(t, n));
+    let polynomial_part: Option<Basic> = polynomial_particular_solution(coefficients, &polynomials, n)?;
+    if polynomial_part.is_some() {
+        terms = others;
     }
     let ratios: Vec<Option<Basic>> = terms
         .iter()
@@ -4967,7 +5284,10 @@ fn generic_solution(
     if homogeneous.len() < order {
         return Ok(None);
     }
-    let mut particular: Basic = Basic::zero();
+    let mut particular: Basic = match &polynomial_part {
+        Some(part) => context.rename(part)?,
+        None => Basic::zero(),
+    };
     for ((term, ratio), annihilator) in terms.iter().zip(&ratios).zip(&annihilators) {
         let found: Option<Solution> = match (ratio, annihilator) {
             (Some(ratio), _) => operator.particular(&context.rename(term)?, &context.rename(ratio)?, &avoid)?,
@@ -4996,7 +5316,117 @@ fn generic_solution(
         parts.push(mul(&[c.clone(), h.clone()])?);
     }
     let general: Basic = context.restored(&add(&parts)?)?;
-    general_from(coefficients, rhs, n, points, general, constants, valid)
+    let Some(mut result) = general_from(coefficients, rhs, n, points, general, constants, valid)? else {
+        return Ok(None);
+    };
+    // the leading coefficient at the indices 0, ..., d: where a parameter makes it vanish, a first value is free (as
+    // qrecurr does; the zeros at the later indices form an infinite family, n + m at m = -2, -3, ..., which no case
+    // lists). (The bug: with the polynomial particular solution of -3*(n + 3)*(n + m)*y(n) + 3*(n + 2)*(n + m)*y(n + 1)
+    // = f the case m = 0, where y(0) is free, was no longer found: it had come from the poles at m = 0 of the sums of
+    // the particular solution.)
+    let mut parameters: BTreeSet<Basic> = coefficients.iter().flat_map(|c| c.free_symbols()).collect();
+    parameters.remove(n);
+    let mut extra: Vec<Basic> = Vec::new();
+    for m in 0..=order as i64 {
+        let e: Basic = normal(&value(&coefficients[coefficients.len() - 1], n, m)?)?;
+        if e.free_symbols().iter().any(|s| parameters.contains(s)) && !result.divisors.contains(&e) {
+            extra.push(e);
+        }
+    }
+    result.divisors.extend(extra);
+    Ok(Some(result))
+}
+
+/// The equation divided by the factors of the content of its coefficients
+/// (polynomials in `n` over `QQ`) which vanish at no nonnegative integer: the
+/// same equation at every `n >= 0`; when the right-hand side is zero or a
+/// polynomial which they divide. (The bug, sympy/sympy#32025 RH6: `(n +
+/// 2)*(y(n + 3) - y(n + 1) - y(n))` was solved as a recurrence with polynomial
+/// coefficients, the solutions checked at six indices each, slowly; the factors
+/// with a parameter stay, their zeros give cases.) (`_without_content`)
+fn without_content(coefficients: &[Basic], rhs: &Basic, n: &Basic) -> PolyResult<(Vec<Basic>, Basic)> {
+    let given = || (coefficients.to_vec(), rhs.clone());
+    if coefficients
+        .iter()
+        .any(|c| c.free_symbols().iter().any(|s| s != n) || !is_polynomial(c, n))
+    {
+        return Ok(given());
+    }
+    let field: Field = Field::Rational;
+    let converted = || -> PolyResult<(Vec<Dense>, Option<Dense>)> {
+        let polys: Vec<Dense> = coefficients
+            .iter()
+            .map(|c| field.dense(c, n))
+            .collect::<PolyResult<_>>()?;
+        let target: Option<Dense> = if *rhs == Basic::zero() {
+            None
+        } else {
+            Some(field.dense(rhs, n)?)
+        };
+        Ok((polys, target))
+    };
+    let (polys, target) = match converted() {
+        Ok(found) => found,
+        Err(e) if soft_failure(&e) => return Ok(given()),
+        Err(e) => return Err(e),
+    };
+    let mut content: Dense = Vec::new();
+    for p in polys.iter().filter(|p| !p.is_empty()) {
+        content = if content.is_empty() {
+            p.clone()
+        } else {
+            dup_gcd(&content, p, &field)
+        };
+    }
+    if dup_degree(&content) <= 0 {
+        return Ok(given());
+    }
+    let mut removed: Dense = dup_one(&field);
+    for (factor, multiplicity) in field.factor(&content)? {
+        if integer_roots(&field, &factor)?.is_empty() {
+            removed = dup_mul(&removed, &dup_pow(&factor, multiplicity, &field), &field);
+        }
+    }
+    if dup_degree(&removed) <= 0 {
+        return Ok(given());
+    }
+    let mut divided: Basic = rhs.clone();
+    if let Some(target) = target {
+        let (quotient, remainder) = dup_div(&target, &removed, &field)?;
+        if !remainder.is_empty() {
+            return Ok(given());
+        }
+        divided = field.expression(&quotient, n)?;
+    }
+    let reduced: Vec<Basic> = polys
+        .iter()
+        .map(|p| field.expression(&dup_quo(p, &removed, &field)?, n))
+        .collect::<PolyResult<_>>()?;
+    Ok((reduced, divided))
+}
+
+/// A polynomial solution of `L y = sum(terms)`, the terms polynomials in `n`;
+/// `None` when there is none (or the field of the coefficients and the terms is
+/// not one of the solver's) (`_polynomial_particular_solution`).
+fn polynomial_particular_solution(coefficients: &[Basic], terms: &[Basic], n: &Basic) -> PolyResult<Option<Basic>> {
+    if terms.is_empty() || !coefficients.iter().all(|c| is_polynomial(c, n)) {
+        return Ok(None);
+    }
+    let part: Basic = add(terms)?;
+    let mut exprs: Vec<Basic> = coefficients.to_vec();
+    exprs.push(part.clone());
+    let search = || -> PolyResult<Option<Basic>> {
+        let context: Context = context(&exprs, n)?;
+        let operator: Operator = context.operator(coefficients, n, false)?;
+        operator
+            .polynomial_particular(&context.rename(&part)?)?
+            .map(|found| context.restored(&found))
+            .transpose()
+    };
+    match search() {
+        Err(e) if polynomial_failure(&e) => Ok(None),
+        found => found,
+    }
 }
 
 /// `h*Sum(g_1 + g_2 + ..., limits)` as the terms `h*Sum(g_i, limits)`, each
@@ -5528,6 +5958,92 @@ mod tests {
         }
         let none: Vec<Basic> = rsolve_liouvillian(&operator(&["1", "-n - 1", "1"]), &n).unwrap();
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn independence_of_rows_of_numbers() {
+        let row = |values: [&str; 2]| -> Vec<Basic> { values.iter().map(|v| read(v)).collect() };
+        assert!(numerically_independent(&[row(["1", "sqrt(2)"]), row(["1", "I"])]));
+        assert!(numerically_independent(&[row(["0", "1"]), row(["1", "0"])]));
+        // dependent, a zero row, a symbol: not decided
+        assert!(!numerically_independent(&[
+            row(["1", "sqrt(2)"]),
+            row(["sqrt(2)", "2"])
+        ]));
+        assert!(!numerically_independent(&[row(["0", "0"])]));
+        assert!(!numerically_independent(&[row(["a", "1"])]));
+    }
+
+    #[test]
+    fn the_content_without_nonnegative_roots_is_removed() {
+        let n: Basic = read("n");
+        let (coefficients, rhs) = without_content(
+            &operator(&["(n + 2)*(n - 1)", "2*(n + 2)*(n - 1)*n"]),
+            &read("n**2 + 2*n"),
+            &n,
+        )
+        .unwrap();
+        let shown: Vec<String> = coefficients.iter().map(|c| c.to_string()).collect();
+        assert_eq!(shown, ["n - 1", "2*n**2 - 2*n"]);
+        assert_eq!(rhs, n);
+        assert_eq!(
+            geometric_degree(&read("3*n**2*(1/2 + sqrt(5)/2)**n"), &n).unwrap(),
+            Some(2)
+        );
+        assert_eq!(geometric_degree(&read("factorial(n)"), &n).unwrap(), None);
+    }
+
+    #[test]
+    fn a_polynomial_right_hand_side_with_a_parameter() {
+        // sympy/sympy#32025 PR1: 544 s term by term
+        let equation: Basic = read("(n + m)*(n + 2)*y(n) - (n + m)*n*y(n + 1) - (n + m)*((n + 2)*n**3 - n*(n + 1)**3)");
+        let found: Basic = rsolve_linear(&equation, &read("y(n)"), None).unwrap().unwrap();
+        let generic: Basic = pairs_of(&found).map_or(found, |pairs| pairs[pairs.len() - 1].0.clone());
+        let expected: Basic = read("n**3 + C0*n*(n + 1)");
+        assert_eq!(expand(&sub(&generic, &expected).unwrap()).unwrap(), Basic::zero());
+    }
+
+    #[test]
+    fn the_recurrences_of_sympy_issue_32025() {
+        let y: Basic = read("y(n)");
+        let solved =
+            |equation: &Basic| rsolve_linear(equation, &y, None).map(|s| s.map_or("None".into(), |s| s.to_string()));
+        for (equation, expected) in [
+            ("y(n + 1) - y(n) + n/(factorial(n)*(n + 1))", "C0 + 1/factorial(n)"),
+            (
+                "y(n + 1) - a*y(n) - 1",
+                "Piecewise((C0 + n, Eq(a, 1)), (C0*a**n - 1/(a - 1), True))",
+            ),
+            ("(n + 2)*(y(n + 1) - 2*y(n)) - n*(n + 2)", "2**n*C0 - n - 1"),
+            ("y(n + 1) - y(n) - n**3 + n", "C0 + n**4/4 - n**3/2 - n**2/4 + n/2"),
+        ] {
+            assert_eq!(solved(&read(equation)).unwrap(), expected, "{}", equation);
+        }
+        // y(0) and y(1) free at m = 0 and m = -1: cases from the leading coefficient
+        let cases: String = solved(&read(
+            "-3*(n + 3)*(n + m)*y(n) + 3*(n + 2)*(n + m)*y(n + 1) - (12*m*n**3 + 45*m*n**2 - 3*m*n - 3*m + 12*n**4 \
+             + 45*n**3 - 3*n**2 - 3*n)",
+        ))
+        .unwrap();
+        assert!(cases.contains("Eq(m, -1)") && cases.contains("Eq(m, 0)"), "{}", cases);
+        assert!(solved(&read("(n + 1)*y(n) - n*y(n) - y(n)")).is_err());
+        let init: [(Basic, Basic); 1] = [(read("z(1)"), Basic::one())];
+        assert!(rsolve_linear(&read("y(n + 1) - 2*y(n)"), &y, Some(&init)).is_err());
+        // a float is the rational number it stores
+        let half: Basic = Basic::float(&crate::numbers::rat_from_parts(Int::ONE, Int::from(2)), 53);
+        let equation: Basic = sub(&read("y(n + 1) - y(n)"), &half).unwrap();
+        assert_eq!(solved(&equation).unwrap(), "C0 + 0.5*n");
+    }
+
+    #[test]
+    fn the_powers_of_cardano_roots() {
+        // sympy/sympy#32025 RH6: minutes, by the exact rank and the zero tests at six indices
+        let found: Basic = rsolve_linear(&read("(n + 2)*(y(n + 3) - y(n + 1) - y(n))"), &read("y(n)"), None)
+            .unwrap()
+            .unwrap();
+        for constant in ["C0", "C1", "C2"] {
+            assert!(found.has(&read(constant)));
+        }
     }
 
     #[test]

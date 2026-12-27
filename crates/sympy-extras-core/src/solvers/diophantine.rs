@@ -1640,7 +1640,8 @@ fn plane_point(form: &TernaryForm) -> Option<[Int; 3]> {
 /// for an irreducible form (`_reducible_solutions`).
 fn reducible_solutions(eq: &DiophantineEquation, param: &Basic) -> PolyResult<Option<Solutions>> {
     let factors = factor_list(&eq.equation, &eq.symbols)?.1;
-    if factors.iter().map(|(_, e)| *e).sum::<usize>() < 2 {
+    // (fewer than two factors, counted with their multiplicities)
+    if factors.len() < 2 && factors.iter().all(|(_, e)| *e == Basic::one()) {
         return Ok(None);
     }
     let mut result: Solutions = Solutions::new();
@@ -2524,7 +2525,12 @@ pub(crate) fn contradicts(value: &Basic, symbol: &Basic) -> bool {
 /// first (the order of `itertools.product`).
 fn sign_symmetries(eq: &DiophantineEquation) -> Vec<Vec<bool>> {
     (0..1usize << eq.dimension)
-        .map(|bits| (0..eq.dimension).rev().map(|i| bits >> i & 1 == 1).collect::<Vec<bool>>())
+        .map(|bits| {
+            (0..eq.dimension)
+                .rev()
+                .map(|i| bits >> i & 1 == 1)
+                .collect::<Vec<bool>>()
+        })
         .filter(|negated| {
             eq.coefficients.keys().all(|m| {
                 let odd: u32 = m.iter().zip(negated).filter(|(_, s)| **s).map(|(e, _)| *e).sum();
@@ -2567,10 +2573,7 @@ fn merge(var: &[Basic], var_t: &[Basic], solution: &Solution) -> Option<Solution
 /// Whether the equation is a sum of like powers, whose solutions are taken up
 /// to signed permutations.
 fn is_sum_of_like_powers(eq: &DiophantineEquation) -> bool {
-    matches!(
-        eq.kind,
-        Some(GENERAL_SUM_OF_SQUARES) | Some(GENERAL_SUM_OF_EVEN_POWERS)
-    )
+    matches!(eq.kind, Some(GENERAL_SUM_OF_SQUARES) | Some(GENERAL_SUM_OF_EVEN_POWERS))
 }
 
 /// The solution of a factor first, then its other images under the changes of
@@ -2976,6 +2979,82 @@ mod tests {
         };
         assert_eq!(quotients(3, 7, 2), [0, 1, 1, 1, 2, 2].map(int));
         assert_eq!(quotients(0, -1, 2), [-2, 1, 1, 2, 2, 2].map(int));
+    }
+
+    #[test]
+    fn assumptions_symmetries_and_names() {
+        let x = |p: Predicate| crate::core::symbol::Symbol::new("x", &[(Predicate::integer, true), (p, true)]).0;
+        let [y, z, a, b, p, q]: [Basic; 6] = ["y", "z", "a", "b", "p", "q"].map(integer_symbol);
+        let power_sum = |v: &[&Basic], e: i64, c: i64| -> Basic {
+            let mut terms: Vec<Basic> = v.iter().map(|s| power(s, e).unwrap()).collect();
+            terms.push(Basic::int(c));
+            add(&terms).unwrap()
+        };
+        let solved = |e: &Basic, permute: bool| -> String {
+            let found: Solutions = diophantine(e, None, None, permute).unwrap();
+            let mut shown: Vec<String> = found
+                .iter()
+                .map(|s| s.iter().map(printed).collect::<Vec<String>>().join(" "))
+                .collect();
+            shown.sort();
+            shown.join(", ")
+        };
+        // sympy/sympy#32025 SD4: x odd in x**4 + y**4 = 97 is (3, 2), not the representative (2, 3)
+        let odd: Basic = power_sum(&[&x(Predicate::odd), &y], 4, -97);
+        assert_eq!(solved(&odd, false), "3 2");
+        assert_eq!(solved(&odd, true), "-3 -2, -3 2, 3 -2, 3 2");
+        assert_eq!(
+            solved(&power_sum(&[&x(Predicate::positive), &y, &z], 2, -4), true),
+            "2 0 0"
+        );
+        // SD3: the symmetries of a factor
+        let square: Basic = power(&power_sum(&[&y, &z], 4, -17), 2).unwrap();
+        assert_eq!(diophantine(&square, None, None, true).unwrap().len(), 8);
+        // SD1: the cone parameters p, q are unknowns
+        let cone: Basic = add(&[
+            power(&a, 2).unwrap(),
+            power(&b, 2).unwrap(),
+            mul(&[Basic::int(-1), power(&p, 2).unwrap()]).unwrap(),
+        ])
+        .unwrap();
+        let product: Basic = mul(&[add(&[q, Basic::int(-1)]).unwrap(), cone]).unwrap();
+        assert_eq!(
+            solved(&product, false),
+            "2*k*p_*q_ k*p_**2 - k*q_**2 k*p_**2 + k*q_**2 n1, k*p_**2 - k*q_**2 2*k*p_*q_ k*p_**2 + k*q_**2 n1, \
+             n1 n2 n3 1"
+        );
+        // d < 0 in a**2 + b**2 + c**2 = d**2: a change of sign of the family
+        let d: Basic =
+            crate::core::symbol::Symbol::new("d", &[(Predicate::integer, true), (Predicate::negative, true)]).0;
+        let c: Basic = integer_symbol("c");
+        let sphere: Basic = add(&[
+            power_sum(&[&a, &b, &c], 2, 0),
+            mul(&[Basic::int(-1), power(&d, 2).unwrap()]).unwrap(),
+        ])
+        .unwrap();
+        assert_eq!(
+            solved(&sphere, false),
+            "t1**2 + t2**2 - t3**2 2*t1*t3 2*t2*t3 -t1**2 - t2**2 - t3**2"
+        );
+        assert!(matches!(
+            diophantine(&crate::core::logic::true_(), None, None, false),
+            Err(PolyError::Type(_))
+        ));
+    }
+
+    #[test]
+    fn reducible_ternary_forms() {
+        // sympy/sympy#32025 TQ7, TQ4
+        let [x, y, z]: [Basic; 3] = ["x", "y", "z"].map(integer_symbol);
+        let planes: Basic = add(&[
+            mul(&[x.clone(), y.clone()]).unwrap(),
+            mul(&[x.clone(), z.clone()]).unwrap(),
+        ])
+        .unwrap();
+        assert_eq!(diop_ternary_quadratic(&planes).unwrap(), Some([0, 1, -1].map(int)));
+        assert_eq!(diop_solve(&planes, None).unwrap().len(), 2);
+        let double: Basic = expand(&power(&add(&[x, y, z]).unwrap(), 2).unwrap()).unwrap();
+        assert_eq!(diop_ternary_quadratic(&double).unwrap(), Some([1, -1, 0].map(int)));
     }
 
     #[test]

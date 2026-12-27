@@ -440,6 +440,16 @@ mod tests {
     }
 
     #[test]
+    fn gaussian_coefficients_are_linear() {
+        // sympy/sympy#32025 RH1: Poly over ZZ_I raised, the recurrence was taken for nonlinear
+        assert_eq!(
+            solved("y(n + 2) - 2*(1 + I)*y(n + 1) + 2*I*y(n)", &[]).as_deref(),
+            Some("C0*(1 + I)**n + C1*n*(1 + I)**n")
+        );
+        assert!(!is_linear(&read("y(n + 1)*y(n) - 1"), &read("y(n)")).unwrap());
+    }
+
+    #[test]
     fn a_system_with_initial_values() {
         let equations: [Basic; 2] = [read("y(n + 1) - y(n) - z(n)"), read("z(n + 1) - z(n)")];
         let functions: [Basic; 2] = [read("y(n)"), read("z(n)")];
