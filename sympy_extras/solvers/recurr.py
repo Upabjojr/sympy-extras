@@ -121,7 +121,12 @@ not import SymPy. The coefficients are dense polynomials in `n` over a
 field: ``QQ``, the rational functions ``QQ(a, b, ...)`` of the parameters
 of the recurrence (:class:`~sympy_extras.polys.domains.sparsefractionfield.
 SparseFractionField`) or a number field ``QQ(alpha)`` when they contain a
-radical. A root `z` outside that field (``(1 + sqrt(5))/2`` for the
+radical. With parameters and algebraic numbers, or with several algebraic
+numbers, :func:`rsolve_linear` writes the roots ``p**(1/q)`` of the primes
+of the radicals (``sqrt(6)`` as ``sqrt(2)*sqrt(3)``) and ``I`` as new
+parameters, solves over their rational functions and puts them back: a
+case ``Eq(a, sqrt(2))`` comes from the case of the parameters made equal,
+and the result is checked by the recurrence again. A root `z` outside that field (``(1 + sqrt(5))/2`` for the
 Fibonacci numbers, ``sqrt(a)`` for `y(n + 2) = a\, y(n)`) is adjoined: an
 :class:`~sympy_extras.polys.domains.algebraicfield.AlgebraicField` over
 ``QQ``, a simple algebraic extension of the field otherwise. The
@@ -165,6 +170,7 @@ References
 """
 from __future__ import annotations
 
+import re
 from abc import ABC, abstractmethod
 from fractions import Fraction
 from typing import Callable, Final, Generic, Optional, Sequence, TypeVar, Union
@@ -3011,10 +3017,139 @@ def _rsolve_linear(equation: Union[Expr, Eq], y: AppliedUndef,
                 raise ValueError("the initial value of %s depends on %s: %s" % (point, n, value))
             points[at.p] = to_expr(value)
     problem = equation.lhs - equation.rhs if isinstance(equation, Eq) else equation
+    algebraic = _algebraic_generators(coefficients + [rhs] + list((points or {}).values()), n)
+    if algebraic:
+        # (task RA) the field of the coefficients has no native form
+        return _algebraic_as_parameters(coefficients, rhs, n, points, problem, algebraic)
     if coefficients[0] == ZERO:
         # the least shift is above y(n): the first values are free
         return _free_head(coefficients, rhs, n, points, problem)
     return _solution(coefficients, rhs, n, points, problem)
+
+
+def _algebraic_generators(exprs: Sequence[Expr], n: Symbol) -> list[Expr]:
+    """The algebraic numbers (radicals ``b**(p/q)`` of rationals, ``I``) of
+    ``exprs`` when :func:`_context` has no field for them: with
+    parameters, or more than one (two radicals of different bases, or a
+    radical and ``I``); empty otherwise."""
+    found: set[Expr] = set()
+    bases: set[Rational] = set()
+    imaginary = False
+    for e in exprs:
+        for atom in e.atoms(Pow):
+            if isinstance(atom, Pow) and isinstance(atom.base, Rational) and isinstance(atom.exp, Rational) \
+                    and not isinstance(atom.exp, Integer):
+                found.add(atom)
+                bases.add(atom.base)
+        if e.has(I):
+            imaginary = True
+    if not found and not imaginary:
+        return []
+    symbols = {s for e in exprs for s in e.free_symbols if s != n}
+    if not symbols and len(bases) + int(imaginary) <= 1:
+        return []
+    return sorted(found, key=str) + ([I] if imaginary else [])
+
+
+def _algebraic_as_parameters(coefficients: list[Expr], rhs: Expr, n: Symbol, points: Optional[dict[int, Expr]],
+                             problem: Expr, algebraic: list[Expr]) -> Optional[Expr]:
+    """The solution with each algebraic number of ``algebraic`` written as
+    a new parameter, solved over the rational functions of the parameters,
+    and the numbers put back. A solution for indeterminate parameters is
+    one at every value at which it is defined, the algebraic numbers among
+    them; the values at which it is not, or is no longer general (the
+    Casoratian of its solutions zero there: ``r = sqrt(2)`` for the roots
+    ``r`` and ``sqrt(2)`` of a characteristic polynomial written with
+    ``r`` for ``sqrt(2)``), are the cases of :func:`_solution`, solved at
+    the point: put back, a case ``Eq(r, sqrt(2))`` holds and the others
+    which fix ``r`` do not. The result is checked again, by the recurrence
+    at sample values of the other parameters."""
+    names = {s.name for e in coefficients + [rhs] for s in e.free_symbols}
+    # the radicals as products of powers of the roots p**(1/Q) of the
+    # primes p of their bases (and of -1), so that sqrt(6) is sqrt(2)*sqrt(3)
+    index: dict[int, int] = {}
+    parts: dict[Expr, list[tuple[int, int]]] = {}
+    for number in algebraic:
+        if not (isinstance(number, Pow) and isinstance(number.base, Rational) and isinstance(number.exp, Rational)):
+            continue
+        base, exponent = number.base, number.exp
+        primes: list[tuple[int, int]] = [(-1, 1)] if base.p < 0 else []
+        primes.extend(factorint(abs(base.p)).items())
+        primes.extend((p, -e) for p, e in factorint(base.q).items())
+        parts[number] = primes
+        for p, _ in primes:
+            q = index.get(p, 1)
+            index[p] = q*exponent.q//_gcd(q, exponent.q)
+    generators: dict[int, Symbol] = {}
+    back: dict[Basic, Basic] = {}
+    for i, p in enumerate(sorted(index)):
+        name = '_algebraic%d' % i
+        while name in names:
+            name = '_' + name
+        generators[p] = Symbol(name)
+        back[generators[p]] = pow(Integer(p), Rational(1, index[p]))
+    replacements: dict[Basic, Basic] = {}
+    for number, primes in parts.items():
+        assert isinstance(number, Pow) and isinstance(number.exp, Rational)
+        exponent = number.exp
+        replacements[number] = mul(*[pow(generators[p], Integer(e*exponent.p*index[p]//exponent.q))
+                                     for p, e in primes])
+    if I in algebraic:
+        imaginary = '_imaginary'
+        while imaginary in names:
+            imaginary = '_' + imaginary
+        replacements[I] = Symbol(imaginary)
+        back[replacements[I]] = I
+
+    def out(e: Expr) -> Expr:
+        return to_expr(e.xreplace(replacements))
+
+    replaced = [out(c) for c in coefficients]
+    # (the least shift above y(n): the first values are free)
+    solve = _free_head if replaced[0] == ZERO else _solution
+    found = solve(replaced, out(rhs), n, None if points is None else {k: out(v) for k, v in points.items()},
+                  out(problem))
+    if found is None:
+        return None
+    value = to_expr(found.subs(back))
+    if value.free_symbols & set(back) or not _spot_checked(value, coefficients, rhs, n, points):
+        return None
+    return value
+
+
+def _spot_checked(value: Expr, coefficients: list[Expr], rhs: Expr, n: Symbol,
+                  points: Optional[dict[int, Expr]]) -> bool:
+    """Whether ``value`` satisfies the recurrence at ``n = 0, ..., d + 5``
+    and takes the initial values, exactly, at two sample points of the
+    parameters (other than the constants ``C0, C1, ...``, set to small
+    integers)."""
+    symbols = sorted({s for e in coefficients + [rhs, value] + list((points or {}).values())
+                      for s in e.free_symbols if isinstance(s, Symbol) and s != n}, key=lambda s: s.name)
+    d = len(coefficients) - 1
+    for sample in range(2):
+        point: dict[Basic, Basic] = {}
+        for i, s in enumerate(symbols):
+            point[s] = Integer(i + 2 + sample) if _CONSTANT.match(s.name) else Rational(7 + 3*i + sample, 3 + sample)
+        at = to_expr(value.xreplace(point))
+        values: dict[int, Expr] = {}
+        for m in range(d + 6 + d):
+            v = _normal(_value(at, n, m))
+            if v.has(NaN, ComplexInfinity) or v.is_finite is False:
+                return False
+            values[m] = v
+        for m in range(d + 6):
+            residual = add(*[to_expr(c.xreplace(point)).subs(n, Integer(m))*values[m + i]
+                             for i, c in enumerate(coefficients)]) - to_expr(rhs.xreplace(point)).subs(n, Integer(m))
+            if not _is_zero(_normal(_evaluated(residual))):
+                return False
+        for k, v in (points or {}).items():
+            given = values[k] if k in values else _normal(_value(at, n, k))
+            if not _is_zero(_normal(given - to_expr(v.xreplace(point)))):
+                return False
+    return True
+
+
+_CONSTANT: Final[re.Pattern[str]] = re.compile(r'C[0-9]+$')
 
 
 def _solution(coefficients: list[Expr], rhs: Expr, n: Symbol, points: Optional[dict[int, Expr]],

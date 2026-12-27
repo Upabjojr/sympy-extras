@@ -56,6 +56,10 @@ remove public functions. Breaking changes are listed here when they happen.
   `N**m`; `rsolve_linear` uses them (`y(n + 2) = (n + 1)*y(n)`, the double
   factorials, and the recurrences gauge equivalent to it, before `None`).
   Conventions in `docs/conventions.md`.
+- `rsolve_linear` solves recurrences whose coefficients have algebraic
+  numbers with parameters, or several algebraic numbers (`y(n + 2) -
+  (sqrt(2) + sqrt(3))*y(n + 1) + sqrt(6)*y(n) = 0`, `y(n + 1) = sqrt(2)*a*y(n)`;
+  before `NotImplementedError`), the numbers written as new parameters.
 - `rsolve_linear` solves the right-hand sides made of harmonic numbers and
   indefinite sums of hypergeometric terms, nested (before `None`), through
   their annihilators; without parameters the innermost sums of the

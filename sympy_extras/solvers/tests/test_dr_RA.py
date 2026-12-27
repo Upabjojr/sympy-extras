@@ -11,7 +11,8 @@ from typing import Optional
 
 from sympy_extras._timeout import clock
 from sympy_extras.concrete.expr_with_limits import Sum
-from sympy_extras.core import Expr, Function, I, Integer, Rational, Symbol
+from sympy_extras.core import Expr, Function, I, Integer, Rational, Symbol, sqrt
+from sympy_extras.functions.elementary.piecewise import Piecewise
 from sympy_extras.functions import RisingFactorial, factorial, harmonic
 from sympy_extras.functions.combinatorial.numbers import Harmonic
 from sympy_extras.functions.special.gamma_functions import Gamma
@@ -86,7 +87,7 @@ def test_hypergeometric_search_by_classes_is_fast() -> None:
     coefficients = compose(r3, compose(r2, compose(r1, [ONE])))
     start = clock()
     solutions = rsolve_hypergeometric(coefficients, n)
-    assert clock() - start < 40*settings.time_scale
+    assert clock() - start < 10*settings.time_scale
     assert len(solutions) == 1
     assert is_recurrence_solution(coefficients, n, solutions[0], count=8)
     # the solution of N - r1: 2**n/((n + 1)...(n + 7))**... up to a constant
@@ -102,7 +103,7 @@ def test_hypergeometric_solutions_of_an_operator_of_order_four() -> None:
     start = clock()
     [solution] = rsolve_hypergeometric(coefficients, n)
     # (62 s with the divisor pairs on a loaded machine, about 1 s now)
-    assert clock() - start < 40*settings.time_scale
+    assert clock() - start < 10*settings.time_scale
     # the solution is 2**n/((n + 1)(n + 2)(n + 3)**2 (n + 4)**2 (n + 5)(n + 6)) up to a constant
     expected = 2**n/((n + 1)*(n + 2)*(n + 3)**2*(n + 4)**2*(n + 5)*(n + 6))
     assert _is_zero(_normal(_value(solution/expected, n, 3) - _value(solution/expected, n, 7)))
@@ -279,3 +280,27 @@ def test_inner_sums_of_particular_solutions_in_closed_form() -> None:
     assert not any(isinstance(s, Sum) and s.function.has(Sum) for s in solution.atoms(Sum))
     assert solution.has(Harmonic)
     assert agrees(solution, iterated([-ONE, ONE], harmonic(n), {0: ZERO}, 9))
+
+
+def test_algebraic_numbers_with_parameters_or_several_of_them() -> None:
+    # (the bug: NotImplementedError, the coefficients in no field which
+    # the solver had: an algebraic number with a parameter, two radicals,
+    # a radical and I)
+    r2, r3 = sqrt(2), sqrt(3)
+    solution = rsolve_linear(y(n + 1) - r2*a*y(n), y(n), {y(0): ONE})
+    assert solution is not None
+    for value in (Integer(3), Rational(-1, 2)):
+        assert agrees(solution.subs(a, value), iterated([-r2*value, ONE], ZERO, {0: ONE}, 7))
+    coefficients: list[Expr] = [r2*r3, -(r2 + r3), ONE]
+    solution = rsolve_linear(y(n + 2) - (r2 + r3)*y(n + 1) + sqrt(6)*y(n), y(n), {y(0): ZERO, y(1): ONE})
+    assert solution is not None and not solution.has(Piecewise)
+    assert agrees(solution, iterated(coefficients, ZERO, {0: ZERO, 1: ONE}, 8))
+    solution = rsolve_linear(y(n + 1) - (I + r2)*(n + 1)*y(n), y(n), {y(0): ONE})
+    assert solution is not None
+    assert agrees(solution, iterated([-(I + r2)*(n + 1), ONE], ZERO, {0: ONE}, 7))
+    # the characteristic roots a and sqrt(2) meet at a = sqrt(2): a case
+    solution = rsolve_linear(y(n + 2) - (r2 + a)*y(n + 1) + r2*a*y(n), y(n), {y(0): ZERO, y(1): ONE})
+    assert solution is not None
+    for root in (r2, ZERO, Integer(2), -r2):
+        coefficients = [r2*root, -(r2 + root), ONE]
+        assert agrees(solution.subs(a, root), iterated(coefficients, ZERO, {0: ZERO, 1: ONE}, 8)), root
