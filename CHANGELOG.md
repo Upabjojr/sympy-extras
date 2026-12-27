@@ -8,6 +8,27 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Diophantine and recurrences, task RD
+
+- `solvers/holonomic_sequences.py` (new, native): `HolonomicSequence`, a
+  sequence given by a linear recurrence with polynomial coefficients and its
+  initial values, with exact terms, sums, products (`*` is termwise),
+  `cauchy_product`, `partial_sums`, `apply_operator`, `shifted`, `equals`
+  and `minimized` (a smaller recurrence guessed, then proved); the
+  differential equation of the generating function and back
+  (`differential_equation`, `generating_function`, `HolonomicFunction`,
+  `holonomic_function`, `recurrence_to_differential_equation`,
+  `differential_equation_to_recurrence`); `holonomic_sequence` from an
+  equation (polynomial right-hand sides too); guessing with held-back terms
+  (`guess_holonomic_sequence`, `find_linear_recurrence` for constant
+  coefficients); `formal_solutions` (Newton polygon, Birkhoff–Trjitzinsky
+  leading terms) and `asymptotic_estimate`, which proves the leading term
+  for recurrences of order one (exact constant: Catalan
+  `4**n/(sqrt(pi)*n**(3/2))`) and for Poincaré-type recurrences with a
+  dominant simple real root (Motzkin `3**n/n**(3/2)`, Apéry
+  `(17 + 12*sqrt(2))**n/n**(3/2)`, derangements `factorial(n)`) and returns
+  `None` otherwise.
+
 ### Added (diophantine equations and recurrences)
 
 - `solvers/diophantine.py`: SymPy's `diophantine` and its helpers
