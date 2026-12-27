@@ -755,9 +755,7 @@ const SIEVE_PRIME_LIMIT: i64 = 4000;
 const SIEVE_MODULUS_LIMIT: u64 = 1_000_000_000;
 /// The factors by which the common period of the exponents grows
 /// (`_SIEVE_SCHEDULE`).
-const SIEVE_SCHEDULE: [u64; 21] = [
-    2, 2, 3, 2, 5, 3, 2, 7, 2, 3, 5, 11, 13, 2, 3, 7, 17, 19, 2, 5, 23,
-];
+const SIEVE_SCHEDULE: [u64; 21] = [2, 2, 3, 2, 5, 3, 2, 7, 2, 3, 5, 11, 13, 2, 3, 7, 17, 19, 2, 5, 23];
 /// The most residue vectors the sieve keeps (`_SIEVE_CANDIDATES`).
 const SIEVE_CANDIDATES: usize = 60000;
 /// The most values tried by the sieve at one step (candidates times lifts)
@@ -1064,7 +1062,10 @@ fn two_power_terms(terms: &[PowerTerm], d: usize) -> PolyResult<BTreeSet<Exponen
         .iter()
         .map(|p| (0..d).map(|k| valuation(&b1[k], p) - valuation(&b2[k], p)).collect())
         .collect();
-    let rhs: Vec<i64> = primes.iter().map(|p| valuation(&top, p) - valuation(&bottom, p)).collect();
+    let rhs: Vec<i64> = primes
+        .iter()
+        .map(|p| valuation(&top, p) - valuation(&bottom, p))
+        .collect();
     let Some((particular, kernel)) = integer_linear_solution(&a, &rhs)? else {
         return Ok(BTreeSet::new());
     };
@@ -1756,9 +1757,10 @@ fn independent_solutions(terms: &[RationalPowerTerm], bounds: &[Bounds]) -> Poly
                 .zip(&m)
                 .map(|((offset, sign), v)| offset + sign * v)
                 .collect();
-            let inside: bool = n.iter().zip(bounds).all(|(v, (low, high))| {
-                low.map_or(true, |low| *v >= low) && high.map_or(true, |high| *v <= high)
-            });
+            let inside: bool = n
+                .iter()
+                .zip(bounds)
+                .all(|(v, (low, high))| low.map_or(true, |low| *v >= low) && high.map_or(true, |high| *v <= high));
             if inside {
                 solutions.insert(n);
             }

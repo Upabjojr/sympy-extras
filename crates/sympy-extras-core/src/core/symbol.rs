@@ -100,9 +100,11 @@ impl Symbol {
         Symbol(Basic::atom(Head::Symbol(Arc::new(SymbolData::new(name, assumptions)))))
     }
 
+    /// The name (of a dummy or a wild too, subclasses in Python).
     pub fn name(&self) -> &str {
         match self.0.head() {
-            Head::Symbol(s) => &s.name,
+            Head::Symbol(s) | Head::Dummy(s, _) => &s.name,
+            Head::Wild(w) => &w.symbol.name,
             _ => unreachable!("a Symbol node"),
         }
     }
@@ -110,7 +112,8 @@ impl Symbol {
     /// The assumptions as given to the constructor.
     pub fn given_assumptions(&self) -> &[(Predicate, bool)] {
         match self.0.head() {
-            Head::Symbol(s) => &s.given,
+            Head::Symbol(s) | Head::Dummy(s, _) => &s.given,
+            Head::Wild(w) => &w.symbol.given,
             _ => unreachable!("a Symbol node"),
         }
     }
