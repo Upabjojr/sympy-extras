@@ -1133,3 +1133,44 @@ orders are compared by their differences, so that symbolic orders `a`,
 (2*u + x + 2)*besselj(u + 1, x)/x
 
 ```
+
+## Meijer G-functions
+
+### The conditions of the Meijer G theorems
+
+The conditions which come with the values of `meijerint_definite` are
+sufficient, not necessary: an integral refused, or whose condition does not
+hold, may still converge. They are the conditions of Prudnikov, Brychkov
+and Marichev (vol. 3, 2.24.1 and 2.24.2) and of Luke for the integrals over
+`(0, oo)`, with the integrals over a range where one of the two functions
+vanishes (a finite range `(0, b)`, `(a, oo)`), which need the series of the
+other one only (an `exp(x)` or `elliptic_k(x)` over `(0, 1)`). Case 5 of
+2.24.1 (`Re(mu + rho) < 1` for `sigma != omega`, as printed there and on the
+Wolfram functions site) is not used: it gave a value to divergent
+integrals. Condition (14) of cases 16 and 17, on the cancellation of two
+oscillations of the same order, is read as a condition for `phi = 0` only
+(SymPy required `phi = 0`, REDUCE's `Re(mu + rho + v - u) < 1` for
+`phi != 0` changes with the factor which holds the power of `x`): the
+products of oscillations of different orders, `cos(x**2)*besselj(0, x)`,
+are integrated, by the asymptotic expansions of the two functions.
+
+The conditions are written in readable forms, under what the symbols
+state: a sector `Abs(arg(a)) < pi/2` of a number which is not polar is
+`re(a) > 0` (with `a != 0` where the sector is closed, `arg(0)` being
+undefined), `b**2/a**2 < 1` is `a > b` for positive `a` and `b` only, the
+bounds on one expression are merged.
+
+```python
+>>> from sympy_extras.core import Integer, Symbol, oo
+>>> from sympy_extras.functions import elliptic_k, exp, sin
+>>> from sympy_extras.integrals.meijerint import meijerint_definite
+>>> x, a = Symbol('x'), Symbol('a')
+>>> meijerint_definite(exp(-a*x), x, Integer(0), oo)
+(1/a, re(a) > 0)
+>>> meijerint_definite(elliptic_k(x), x, Integer(0), Integer(1))
+(2, True)
+>>> p, q = Symbol('p', positive=True), Symbol('q', positive=True)
+>>> meijerint_definite(exp(-p*x)*sin(q*x), x, Integer(0), oo)[1]
+True
+
+```

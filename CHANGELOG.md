@@ -8,6 +8,34 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Meijer G, task MF
+
+- The conditions of the integral of a product of two G-functions over
+  `(0, oo)` (`meijerint._check_antecedents`) cover the products where one
+  of them vanishes on one side of a point, a `G^{u,0}_{u,u}` or
+  `G^{0,u}_{u,u}` (the finite ranges `(0, b)` and `(a, oo)`): the other one
+  only needs its series there. `meijerint_definite` now integrates
+  `sqrt(x)*exp(x)` (`I*sqrt(pi)*erf(I)/2 + E`), `elliptic_k(x)` (2),
+  `x*elliptic_k(x)` (10/9), `elliptic_k(x)/sqrt(1 - x)` (`pi**2/2`),
+  `exp(x)*(1 - x)**a` and `elliptic_k(x)*(1 - x)**a` (for `re(a) > -1`) over
+  `(0, 1)`, `log(1 + x/2)` and `log(1 - x)` over `(0, 1)`, `cosh(x)`,
+  `sinh(x)`, `besseli` over `(0, b)`, all refused before.
+- Products of two oscillatory functions whose phases are of different
+  orders (`phi != 0` in cases 16 and 17 of Prudnikov–Brychkov–Marichev
+  2.24.1, whose condition (14) is for `phi = 0`, as REDUCE reads it):
+  `cos(x**2)*besselj(0, x)`, `besselj(0, x)*besselj(0, x**2)`,
+  `sin(x**2)*besselj(1, x)/x` over `(0, oo)`, all refused before.
+- Case 5 of Prudnikov–Brychkov–Marichev 2.24.1 is no longer used: it gave
+  `-1/(12*sqrt(pi))` to the divergent integral of
+  `(1 - 2*x)**(-3/2)*(1 - x)**2` over `(0, 1/2)`. Cases 26 and 27 have the
+  upper bound `|arg(omega)| < (c* + 1)*pi` of the book (and of the
+  symmetric cases 32 and 33), which SymPy's transcription lacked.
+- The conditions are written in readable forms: `re(a) > 0` for
+  `Abs(arg(a)) < pi/2`, `Ne(a, b)` for `Ne(b**2/a**2, 1)` with positive
+  `a`, `b`, `re(r) > re(s)` for `re(r) - re(s) > 0`, the bounds on one
+  expression merged and the conjuncts common to a disjunction taken out
+  (see docs/conventions.md, "The conditions of the Meijer G theorems").
+
 ### Fixed (open bugs, group F)
 
 - `integrate(sin(x)**n*cos(x)**m, x)` with symbolic integers `n`, `m`

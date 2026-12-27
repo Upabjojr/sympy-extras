@@ -9,12 +9,14 @@ from typing import Callable, Optional
 import mpmath
 
 from sympy_extras._numeric import reliable_value
-from sympy_extras.core import Integer, Rational, Symbol, oo
+from sympy_extras.core import I, Integer, Rational, Symbol, oo, pi
 from sympy_extras.core.expr import Expr
-from sympy_extras.core.logic import Boolean, true
-from sympy_extras.functions import (besseli, cosh, elliptic_e, elliptic_k, exp, meijerg, sinh, sqrt)
-from sympy_extras.integrals.meijerint import (_g, _inverted, _left_supported, _right_supported,
-                                              meijerint_definite)
+from sympy_extras.core.logic import And, Boolean, Or, false, true
+from sympy_extras.core.relational import eq, ge, gt, le, lt, ne
+from sympy_extras.functions import (Abs, arg, besseli, besselj, cosh, elliptic_e, elliptic_k, exp, exp_polar, meijerg,
+                                    cos, re, sin, sinh, sqrt)
+from sympy_extras.integrals.meijerint import (_check_antecedents, _condsimp, _eval_cond, _g, _inverted,
+                                              _left_supported, _right_supported, meijerint_definite)
 
 x = Symbol('x')
 a = Symbol('a')
@@ -148,3 +150,93 @@ def test_inverted_pair_has_the_same_product() -> None:
         lhs = (g1 * g2).subs(x, 1 / point) / point**2
         rhs = (f1 * f2).subs(x, point) / 4
         assert _close(_value(lhs), _value(rhs))
+
+
+def test_readable_conditions() -> None:
+    # the conditions were written as the theorems give them:
+    # Ne(b**2/a**2, 1), re(r) - re(s) > 0, re(nu)/2 + re(s)/2 > 0,
+    # (re(s) > -2) & (re(s) > -1), Abs(arg(a)) < pi/2
+    p, q = Symbol('p', positive=True), Symbol('q', positive=True)
+    r, s, nu = Symbol('r'), Symbol('s'), Symbol('nu')
+    assert _condsimp(ne(q**2 / p**2, 1)) == ne(p, q)
+    assert _condsimp(lt(q**2 / p**2, 1)) == gt(p, q)
+    assert _condsimp(lt(p**R(-1, 2), 2)) == gt(p, R(1, 4))
+    assert _condsimp(eq(p**2, 4)) == eq(p, 2)
+    # a monomial in symbols of unknown sign is left as it is
+    assert _condsimp(lt(s**2, 4)) == lt(s**2, 4)
+    assert _condsimp(gt(re(r) - re(s), 0)) == gt(re(r), re(s))
+    assert _condsimp(gt(re(nu) / 2 + re(s) / 2, 0)) == gt(re(nu) + re(s), 0)
+    assert _condsimp(gt(re(s) - 1, 0)) == gt(re(s), 1)
+    assert _condsimp(And(gt(re(s), -2), gt(re(s), -1))) == gt(re(s), -1)
+    assert _condsimp(And(gt(re(s), 1), lt(re(s), 2), ge(re(s), 0))) == And(gt(re(s), 1), lt(re(s), 2))
+    assert _condsimp(And(ge(re(s), 1), le(re(s), 1))) == And(ge(re(s), 1), le(re(s), 1))
+    assert _condsimp(And(gt(re(s), 1), lt(re(s), 1))) == false
+    assert _condsimp(Or(gt(re(s), -2), gt(re(s), -1))) == gt(re(s), -2)
+    assert _condsimp(Or(And(gt(re(s), 0), lt(re(s), 1)), And(gt(re(s), 0), gt(re(r), 0)))) == \
+        And(gt(re(s), 0), Or(lt(re(s), 1), gt(re(r), 0)))
+    assert _condsimp(lt(Abs(arg(a)), pi / 2)) == gt(re(a), 0)
+    assert _condsimp(le(Abs(arg(a)), pi / 2)) == And(ge(re(a), 0), ne(a, 0))
+    assert _condsimp(eq(Abs(arg(a)), pi / 2)) == And(eq(re(a), 0), ne(a, 0))
+    assert _condsimp(eq(Abs(arg(a)), 0)) == gt(a, 0)
+    # the sector of a number which is not polar only
+    w = Symbol('w', polar=True)
+    assert _condsimp(lt(Abs(arg(w)), pi / 2)) == lt(Abs(arg(w)), pi / 2)
+    assert _condsimp(lt(Abs(arg(a * exp_polar(I * pi))), pi / 2)) == lt(re(a), 0)
+
+
+def test_readable_conditions_of_integrals() -> None:
+    s, nu = Symbol('s'), Symbol('nu')
+    b = Symbol('b')
+    assert meijerint_definite(exp(-a * x), x, Integer(0), oo) == (1 / a, gt(re(a), 0))
+    assert meijerint_definite(sin(a * x) / x, x, Integer(0), oo) == (pi / 2, gt(a, 0))
+    found = meijerint_definite(x**(s - 1) * besselj(nu, x), x, Integer(0), oo)
+    assert found is not None and found[1] == And(lt(re(s), R(3, 2)), gt(re(nu) + re(s), 0))
+    found = meijerint_definite(exp(-a * x) * sin(b * x), x, Integer(0), oo)
+    assert found is not None and found[1] == And(gt(b, 0), gt(re(a), 0))
+
+
+def _quad_chirp(slow: Mp, fast: Mp) -> complex:
+    """The integral of ``slow(x)*fast(x**2)`` over ``(0, oo)``, as the
+    integral of ``slow(sqrt(u))*fast(u)/(2*sqrt(u))``, whose oscillation is
+    of period ``2*pi`` at infinity."""
+    with mpmath.workdps(20):
+        def h(u: mpmath.mpf) -> mpmath.mpf:
+            return mpmath.mpf(0) if u == 0 else slow(mpmath.sqrt(u)) * fast(u) / (2 * mpmath.sqrt(u))
+        head = mpmath.quad(lambda t: h(t**2) * 2 * t, [0, 1, 2])
+        return complex(head + mpmath.quadosc(h, [4, mpmath.inf], omega=1))
+
+
+def test_oscillations_of_different_orders() -> None:
+    # two oscillatory functions whose phases are of different orders
+    # (phi != 0) were refused: condition (14) of [P] is for phi = 0 only
+    # (sin(x)*sin(x**2) under SymPy's reading and REDUCE's, which depends
+    # on the factor the power of x is put in)
+    for f, slow, fast in ((cos(x**2) * besselj(0, x), lambda t: mpmath.besselj(0, t), mpmath.cos),
+                          (sin(x**2) * besselj(1, x) / x, lambda t: mpmath.besselj(1, t) / t, mpmath.sin),
+                          (sin(x) * sin(x**2), mpmath.sin, mpmath.sin),
+                          (cos(x) * sin(x**3) / x**R(3, 2), lambda t: mpmath.cos(t) / t**1.5, None)):
+        found = meijerint_definite(f, x, Integer(0), oo)
+        assert found is not None and found[1] == true, f
+        if fast is None:
+            # u = x**3: cos(u**(1/3))*sin(u)/(3*u**(7/6))
+            with mpmath.workdps(20):
+                def h(u: mpmath.mpf) -> mpmath.mpf:
+                    return mpmath.cos(mpmath.cbrt(u)) * mpmath.sin(u) / (3 * u**(mpmath.mpf(7) / 6))
+                expected = complex(mpmath.quad(lambda t: h(t**2) * 2 * t, [0, 1, 2])
+                                   + mpmath.quadosc(h, [4, mpmath.inf], omega=1))
+        else:
+            expected = _quad_chirp(slow, fast)
+        assert _close(_value(found[0]), expected), f
+    # the same quadrature (with u = x**2, 25 digits)
+    found = meijerint_definite(besselj(0, x) * besselj(0, x**2), x, Integer(0), oo)
+    assert found is not None and found[1] == true
+    assert _close(_value(found[0]), 0.98245890452266056406)
+
+
+def test_bound_of_case_26() -> None:
+    # case 26 of [P] needs |arg(omega)| < (c* + 1)*pi, as the symmetric
+    # case 32: the bound was missing (as in SymPy)
+    xp = Symbol('xp', positive=True)
+    g1 = _g([], [], [0], [], xp)
+    assert _eval_cond(_check_antecedents(g1, _g([], [], [0], [], exp_polar(2 * I * pi) * xp), xp)) == false
+    assert _eval_cond(_check_antecedents(g1, _g([], [], [0], [], exp_polar(5 * I * pi / 4) * xp), xp)) == true

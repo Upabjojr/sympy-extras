@@ -15,8 +15,16 @@ the integrals are then theorems on G-functions:
   under the conditions of [P]_ (section 2.24.2);
 * the integral over `(0, \\infty)` of the product of two G-functions is a
   G-function of the ratio of their arguments [L]_ (section 5.6.2), under
-  the 35 cases of conditions of [P]_ (section 2.24.1) and four of
-  [L]_ (:func:`meijerint_definite`).
+  the cases of conditions of [P]_ (section 2.24.1; case 5 is left out, it
+  gave values to divergent integrals), four of [L]_ and those of a
+  function which vanishes on one side of a point, whose integrals need
+  the series of the other one only (:func:`_truncation_cases`)
+  (:func:`meijerint_definite`).
+
+The conditions are sufficient, not necessary; they are written in
+readable forms (:func:`_readable`), under what the symbols state:
+``Abs(arg(a)) < pi/2`` as ``re(a) > 0``, ``b**2/a**2 < 1`` as ``a > b``
+for positive ``a`` and ``b``.
 
 Other ranges are brought to `(0, \\infty)` by translations, reflections
 and Heaviside factors. The conditions come with the values: a value
@@ -103,10 +111,10 @@ from sympy_extras.core.singleton import S
 from sympy_extras.core.sorting import SortKey, default_sort_key
 from sympy_extras.core.symbol import Dummy, Symbol, Wild
 from sympy_extras.functions.combinatorial.factorials import factorial
-from sympy_extras.functions.elementary.complexes import (PeriodicArgument, PrincipalBranch, Re, _unpolarify, abs_,
-                                                          arg as arg_, im, polar_lift, polarify, principal_branch, re,
-                                                          sign, unbranched_argument, unpolarify)
-from sympy_extras.functions.elementary.exponential import Exp, Log, exp, exp_polar, log
+from sympy_extras.functions.elementary.complexes import (Abs, Arg, PeriodicArgument, PolarLift, PrincipalBranch, Re,
+                                                          _unpolarify, abs_, arg as arg_, im, polar_lift, polarify,
+                                                          principal_branch, re, sign, unbranched_argument, unpolarify)
+from sympy_extras.functions.elementary.exponential import Exp, ExpPolar, Log, exp, exp_polar, log
 from sympy_extras.functions.elementary.hyperbolic import Cosh, Coth, Csch, Sech, Sinh, Tanh, cosh, sinh
 from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise, piecewise_fold
 from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, Sin, Tan, cos, sin, sinc
@@ -941,12 +949,63 @@ def _condsimp(cond: Boolean, first: bool = True) -> Boolean:
 
 def _readable(cond: Boolean) -> Boolean:
     """The last passes of :func:`_condsimp`: ``Eq(arg(p), 0)`` as ``p > 0``
-    (:func:`_rel_touchup`), the relations in readable forms
-    (:func:`_readable_relation`) and the bounds merged
+    (:func:`_rel_touchup`), the sectors of the principal argument as half
+    planes (:func:`_argument_relation`), the relations in readable forms
+    (:func:`_readable_relation`), the common conjuncts of a disjunction
+    taken out (:func:`_factored`) and the bounds merged
     (:func:`_merged_bounds`)."""
     cond = to_boolean(cond.replace(lambda node: isinstance(node, Relational), _rel_touchup))
+    cond = to_boolean(cond.replace(lambda node: isinstance(node, Relational), _argument_relation))
+    cond = to_boolean(cond.replace(lambda node: isinstance(node, Relational), _canonical_coeff))
     cond = to_boolean(cond.replace(lambda node: isinstance(node, Relational), _readable_relation))
-    return _merged_bounds(cond)
+    return _merged_bounds(_factored(cond))
+
+
+def _argument_relation(node: Basic) -> Basic:
+    """A sector of the principal argument of a number ``p`` which is not
+    polar as a half plane: ``Abs(arg(p)) < pi/2`` as ``re(p) > 0``,
+    ``Abs(arg(p)) <= pi/2`` as ``re(p) >= 0`` and ``p != 0``,
+    ``Eq(Abs(arg(p)), 0)`` as ``p > 0`` and ``Eq(Abs(arg(p)), pi/2)`` as
+    ``Eq(re(p), 0)`` and ``p != 0`` (``arg(0)`` is not defined: the
+    conditions exclude ``p = 0``)."""
+    if not isinstance(node, (Lt, Le, Eq)) or not isinstance(node.lhs, Abs):
+        return node
+    inner = node.lhs.args[0]
+    if not isinstance(inner, Arg):
+        return node
+    p_ = _expr(inner.args[0])
+    if p_.is_polar is True or p_.has(ExpPolar, PolarLift):
+        return node
+    if node.rhs == pi / 2:
+        if isinstance(node, Lt):
+            return gt(re(p_), 0)
+        if isinstance(node, Le):
+            return and_(ge(re(p_), 0), ne(p_, 0))
+        return and_(eq(re(p_), 0), ne(p_, 0))
+    if node.rhs == 0 and isinstance(node, Eq):
+        return gt(p_, 0)
+    return node
+
+
+def _factored(cond: Boolean) -> Boolean:
+    """``cond`` with the absorbed terms left out (``A | (A & B)`` as
+    ``A``, ``A & (A | B)`` as ``A``) and the conjuncts common to all the
+    terms of a disjunction taken out (``(A & B) | (A & C)`` as
+    ``A & (B | C)``)."""
+    if not isinstance(cond, (And, Or)):
+        return cond
+    args = [_factored(to_boolean(a)) for a in cond.args]
+    dual: type[BooleanFunction] = Or if isinstance(cond, And) else And
+    kept = [a for a in args
+            if not (isinstance(a, dual) and any(b is not a and b in a.args for b in args))]
+    if isinstance(cond, And):
+        return and_(*kept)
+    if len(kept) > 1 and all(isinstance(a, And) for a in kept):
+        common = [c for c in kept[0].args if all(c in a.args for a in kept[1:])]
+        if common:
+            rest = [and_(*[to_boolean(c) for c in a.args if c not in common]) for a in kept]
+            return and_(*[to_boolean(c) for c in common], _factored(or_(*rest)))
+    return or_(*kept)
 
 
 # PORTED FROM SYMPY: sympy/integrals/meijerint.py:_eval_cond
@@ -1359,10 +1418,22 @@ def _check_antecedents(g1: MeijerG, g2: MeijerG, x: Symbol) -> Boolean:
                       c1, c2, c3, c6, c11))  # 13
     conds.append(and_(lt(p, q), gt(u, v), ge(bstar, 0), ge(cstar, 0), c1, c2, c3, c4, c7, c11, c13))  # 14
     conds.append(and_(gt(p, q), lt(u, v), ge(bstar, 0), ge(cstar, 0), c1, c2, c3, c5, c6, c11, c13))  # 15
+    # condition (14) of cases 16 and 17 is for phi = 0, where the phases of
+    # the oscillations at the end (infinity for 17) are of the same order
+    # and may cancel; for phi != 0 the integral converges when the
+    # oscillating terms do (condition 9 for 17, |phi| in it: the amplitude
+    # x**(alpha - 1 + (rho - 1/2)/(v - u) + (mu - 1/2)/(q - p)) against the
+    # faster phase), the algebraic terms of the one against the oscillating
+    # terms of the other (conditions 4 and 6) and the algebraic ones
+    # together (condition 3); as SymPy read it (14) required phi = 0, and
+    # cos(x**2)*besselj(0, x) over (0, oo) was refused. (REDUCE's tst14
+    # takes Re(mu + rho + v - u) < 1 for phi != 0, which depends on the
+    # factor the power of x is put in.)
+    c14_16_17 = or_(c14, ne(phi, 0))
     conds.append(and_(gt(p, q), gt(u, v), ge(bstar, 0), ge(cstar, 0),
-                      c1, c2, c3, c5, c7, c8, c11, c13, c14))  # 16
+                      c1, c2, c3, c5, c7, c8, c11, c13, c14_16_17))  # 16
     conds.append(and_(lt(p, q), lt(u, v), ge(bstar, 0), ge(cstar, 0),
-                      c1, c2, c3, c4, c6, c9, c11, c13, c14))  # 17
+                      c1, c2, c3, c4, c6, c9, c11, c13, c14_16_17))  # 17
     conds.append(and_(eq(t, 0), _positive(s), _positive(bstar), _positive(phi), c1, c2, c10))  # 18
     conds.append(and_(eq(s, 0), _positive(t), _positive(bstar), _negative(phi), c1, c3, c10))  # 19
     conds.append(and_(eq(n, 0), _positive(m), _positive(cstar), _negative(phi), c1, c2, c12))  # 20
@@ -1391,11 +1462,15 @@ def _check_antecedents(g1: MeijerG, g2: MeijerG, x: Symbol) -> Boolean:
     conds.append(and_(gt(m + n, q), eq(s, 0), eq(phi, 0), _positive(t), _positive(bstar), _negative(cstar),
                       lt(abs_(unbranched_argument(omega)), (m + n - q + 1) * pi),
                       c1, c3, c10, c14, c15))  # 25
+    # the upper bound (c* + 1)*pi of cases 26 and 27 (that of the symmetric
+    # cases 32 and 33) was missing, as in SymPy
     conds.append(and_(eq(p, q - 1), eq(t, 0), eq(phi, 0), _positive(s), _positive(bstar),
                       ge(cstar, 0), lt(cstar * pi, abs_(unbranched_argument(omega))),
+                      lt(abs_(unbranched_argument(omega)), (cstar + 1) * pi),
                       c1, c2, c10, c14, c15))  # 26
     conds.append(and_(eq(p, q + 1), eq(s, 0), eq(phi, 0), _positive(t), _positive(bstar),
                       ge(cstar, 0), lt(cstar * pi, abs_(unbranched_argument(omega))),
+                      lt(abs_(unbranched_argument(omega)), (cstar + 1) * pi),
                       c1, c3, c10, c14, c15))  # 27
     conds.append(and_(lt(p, q - 1), eq(t, 0), eq(phi, 0), _positive(s), _positive(bstar),
                       ge(cstar, 0), lt(cstar * pi, abs_(unbranched_argument(omega))),
@@ -1405,6 +1480,10 @@ def _check_antecedents(g1: MeijerG, g2: MeijerG, x: Symbol) -> Boolean:
                       lt(cstar * pi, abs_(unbranched_argument(omega))),
                       lt(abs_(unbranched_argument(omega)), (m + n - q + 1) * pi),
                       c1, c3, c10, c14, c15))  # 29
+    # [P] has s + t > u (as in the symmetric case 24): with the bound on
+    # arg(sigma) this differs from SymPy's s + t > 0 for s + t = u only,
+    # whose values agree with quadrature (G^{1,0}_{1,2}, G^{2,0}_{2,3},
+    # G^{1,1}_{2,3} times exp(-x)*x**d at random parameters)
     conds.append(and_(eq(n, 0), eq(phi, 0), gt(s + t, 0), _positive(m), _positive(cstar), _negative(bstar),
                       lt(abs_(unbranched_argument(sigma)), (s + t - u + 1) * pi),
                       c1, c2, c12, c14, c15))  # 30
