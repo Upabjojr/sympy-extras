@@ -360,6 +360,12 @@ sympy_extras/
                              branches and the constants of the axis; Slater's theorem off the principal sheet (native)
         meijer_products.py   expanded_terms, power_antiderivative, integrate_by_parts: sums, polynomials times G-functions
                              and products integrated by parts for meijerint_indefinite (native)
+        meijer_transforms.py laplace_inversion_rules, inverse_mellin_transform, hankel_transform, sine_transform,
+                             cosine_transform (and their inverses): the rules of the inverse Laplace transform which
+                             meijerint_inversion tries when the rewriting fails (powers, shifts, completed squares,
+                             partial fractions, gamma quotients as Mellin transforms over (0, 1), the derivative rule),
+                             the inverse Mellin transform over a strip as residues on both sides, the Hankel, sine and
+                             cosine transforms by meijerint_definite (native)
         deltafunctions.py    deltaintegrate, change_mul, expand_diracdelta: antiderivatives of delta functions (native),
                              PORTED FROM SYMPY
         integral.py          Integral (node): the unevaluated indefinite or definite integral; is_unevaluated (native)
