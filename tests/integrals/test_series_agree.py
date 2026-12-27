@@ -97,3 +97,11 @@ def test_series(case: int) -> None:
     found = _renumbered(_outcome(lambda: rc.logic_call('series_integral', args)))
     expected = _renumbered(_outcome(lambda: _python(name, f, x, a, b, assumptions, extra)))
     assert found == expected
+
+
+def test_sums_with_coefficients_refused_by_roots() -> None:
+    b, k = Symbol('b'), core.Dummy('k')
+    c = -b**2 - b * functions.Abs(b + 1) + functions.Abs(b + 1) - 1
+    for f in (c**k * functions.factorial(k)**2, c**k / functions.factorial(k)**2):
+        args = [Symbol('sum_series'), f, k, Integer(0), Integer(0), Tuple(), Symbol('NONE')]
+        assert _outcome(lambda: rc.logic_call('series_integral', args)) == _outcome(lambda: series.sum_series(f, k, 0))

@@ -10,7 +10,7 @@ from sympy.testing.pytest import raises
 from sympy_extras._testing import untyped
 from sympy_extras.core import Catalan, Dummy, Integer, Rational, S, Symbol, oo, pi
 from sympy_extras.core.expr import Expr
-from sympy_extras.functions import cos, exp, log, sin
+from sympy_extras.functions import Abs, besseli, cos, exp, factorial, log, sin, sqrt
 from sympy_extras.functions.special.zeta_functions import PolyLog
 from sympy_extras.integrals.conditions import ConditionalValue
 from sympy_extras.integrals.series import (Expansion, _linear_partial_fractions, expansions, fourier_expansion,
@@ -111,6 +111,15 @@ def test_expansions_of_the_factors() -> None:
 
 def test_wrong_types_are_rejected() -> None:
     raises(TypeError, lambda: untyped(series_integral)([1], x, 0, 1))
+
+
+def test_sums_with_coefficients_refused_by_roots() -> None:
+    # Abs(b + 1) puts the ratio's coefficients in EX, where roots raises CoercionFailed: no closed form, not an error
+    b = Symbol('b')
+    k = Dummy('k')
+    c = -b**2 - b * Abs(b + 1) + Abs(b + 1) - 1
+    assert sum_series(c**k * factorial(k)**2, k, 0) is None
+    assert sum_series(c**k / factorial(k)**2, k, 0) == besseli(0, 2 * sqrt(c))
 
 
 def test_agreement_with_the_face() -> None:

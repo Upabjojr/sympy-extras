@@ -142,7 +142,7 @@ from sympy_extras.functions.elementary.trigonometric import Cos, Sin, Tan, cos, 
 from sympy_extras.functions.special.gamma_functions import polygamma
 from sympy_extras.functions.special.hyper import Hyper, hyper
 from sympy_extras.functions.special.zeta_functions import DirichletEta, LerchPhi, Zeta, polylog, zeta
-from sympy_extras.polys.polyerrors import BasePolynomialError
+from sympy_extras.polys.polyerrors import BasePolynomialError, CoercionFailed
 from sympy_extras.polys.polyroots import roots
 from sympy_extras.polys.polytools import Poly, cancel
 from sympy_extras.sets.fancysets import Naturals, Naturals0
@@ -689,8 +689,12 @@ def moments(expansion: Expansion, rest: Expr, x: Symbol, a: Expr, b: Expr,
 
 
 def _roots_of(p: Poly) -> Optional[dict[Expr, int]]:
-    """The roots of ``p`` in closed form with their multiplicities."""
-    found = roots(p)
+    """The roots of ``p`` in closed form with their multiplicities; ``None``
+    when ``roots`` refuses its coefficients (over ``EX``, with ``Abs(a + 1)``)."""
+    try:
+        found = roots(p)
+    except CoercionFailed:
+        return None
     return found if isinstance(found, dict) else None
 
 
