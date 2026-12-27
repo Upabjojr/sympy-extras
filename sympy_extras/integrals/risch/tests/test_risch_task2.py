@@ -22,8 +22,8 @@ from sympy_extras.core.symbol import Symbol
 from sympy_extras.core.expr import Expr
 from sympy_extras.functions import log, tan
 from sympy_extras.integrals.risch.risch import (DifferentialExtension, NonElementaryIntegral, derivation,
-    integrate_hypertangent, integrate_hypertangent_polynomial, laurent_series, recognize_derivative,
-    residue_reduce, residue_reduce_derivation, risch_integrate, _residue_derivation_element)
+    integrate_hypertangent, integrate_hypertangent_polynomial, integrate_hypertangent_reduced, laurent_series,
+    recognize_derivative, residue_reduce, residue_reduce_derivation, risch_integrate, _residue_derivation_element)
 from sympy_extras.integrals.risch.tower import RationalFunction, TowerPoly
 from sympy_extras.interop import to_sympy
 
@@ -229,10 +229,36 @@ def test_integrate_hypertangent_polynomial_with_sqrt_minus_one() -> None:
     # elementary integral (neither has x*tan(x), Example 5.10.1)
     DE = DifferentialExtension.manual([P(1, x), P(t**2 + 1)], Tfuncs=[tan])
     assert integrate_hypertangent_polynomial(P((x + I)*t), DE) == (P(0), P((x + I)/2))
-    assert risch_integrate((x + I)*tan(x), x) == NonElementaryIntegral((x + I)*tan(x), x)
+    assert risch_integrate((x + I)*tan(x), x, rewrite_complex=False) == NonElementaryIntegral((x + I)*tan(x), x)
     # I*t**3 + t == D(I*t**2/2) + (1 - I)*t, and c == (1 - I)/2 is a constant
     assert integrate_hypertangent_polynomial(P(I*t**3 + t), DE) == (P(I*t**2/2), P((1 - I)/2))
     ans, rest, b = integrate_hypertangent(P(I*t**3 + t), P(1), DE)
     assert (b, rest) == (True, 0)
     assert sympy.expand(to_sympy(ans - (I*tan(x)**2/2 + (1 - I)*log(tan(x)**2 + 1)/2))) == 0
     numeric_derivative_check(ans, I*tan(x)**3 + tan(x))
+
+
+def test_integrate_hypertangent_reduced_with_sqrt_minus_one() -> None:
+    # sqrt(-1) in k (I in the integrand, rewrite_complex=False keeps tan(x)):
+    # t**2 + 1 splits and the principal parts at t - I and t + I are removed
+    # one at a time; all of these raised ValueError ("not reduced")
+    for f in [1/(tan(x) - I), x/((tan(x) - I)**2*(tan(x) + I)), I*x/(tan(x)**2 + 1)]:
+        F = risch_integrate(f, x, rewrite_complex=False)
+        assert not F.has(NonElementaryIntegral), f
+        numeric_derivative_check(F, f)
+    assert sympy.expand(to_sympy(risch_integrate(1/(tan(x) - I), x, rewrite_complex=False)
+                                 - (I*x/2 + I/(2*(tan(x) - I))))) == 0
+    DE = DifferentialExtension.manual([P(1, x), P(t**2 + 1)])
+    qa, qd, b = integrate_hypertangent_reduced(P(x), P((t - I)**2*(t + I)), DE)
+    assert b is True
+    # p - Dq is a polynomial
+    rest = add((P(x), P((t - I)**2*(t + I))), D(-qa, qd, DE))
+    assert rest[1].degree() == 0
+    # 1/(x*(t - I)) == I*cos(x)*exp(-I*x)/x == I/(2*x) + I*exp(-2*I*x)/(2*x) (an
+    # exponential integral): Db - 2*I*b == 1/x has no solution in Q(I)(x)
+    assert integrate_hypertangent_reduced(P(1), P(x*(t - I)), DE)[2] is False
+    assert risch_integrate(1/(x*(tan(x) - I)), x, rewrite_complex=False) == \
+        NonElementaryIntegral(1/(x*(tan(x) - I)), x)
+    # cos(x)**2/x == 1/(2*x) + cos(2*x)/(2*x) (a cosine integral)
+    assert risch_integrate(I/(x*(tan(x)**2 + 1)), x, rewrite_complex=False) == \
+        NonElementaryIntegral(I/(x*(tan(x)**2 + 1)), x)

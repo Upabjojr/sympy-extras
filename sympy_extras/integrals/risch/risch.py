@@ -2209,11 +2209,11 @@ def _special_part_is_derivative(sa: TowerPoly, sd: TowerPoly, DE: DifferentialEx
             % (DE.case, DE.t, DE.d))
     ra, rd = sa, sd
     for beta in betas:
-        rest = _linear_special_part(ra, rd, beta, DE)
-        if rest is None:
+        reduced = _reduce_at_linear_special_prime(ra, rd, beta, DE)
+        if reduced is None:
             return False
-        ra, rd = rest
-    if not ra.is_zero:
+        ra, rd, _ = reduced
+    if not ra.rem(rd).is_zero:
         raise ValueError("%s/%s has poles at primes other than the special ones of %s" % (sa, sd, DE.t))
     return True
 
@@ -2227,43 +2227,50 @@ def _sqrt_minus_one_in_field(DE: DifferentialExtension, *polys: TowerPoly) -> bo
     return any(D.has(I) for D in DE.D[:top]) or any(p.has(I) for p in polys)
 
 
-def _linear_special_part(sa: TowerPoly, sd: TowerPoly, beta: RationalFunction, DE: DifferentialExtension
-        ) -> Optional[tuple[TowerPoly, TowerPoly]]:
-    """The proper part of ``sa/sd - Dw`` for the ``w`` with poles only at
-    the special prime ``p == t - beta`` (``beta`` a constant of ``k``,
-    ``Dt == (t - beta)*u``) which removes the pole of ``sa/sd`` at ``p``,
-    or None when there is none (step 2 of :func:`recognize_derivative`).
+def _reduce_at_linear_special_prime(ra: TowerPoly, rd: TowerPoly, beta: RationalFunction, DE: DifferentialExtension
+        ) -> Optional[tuple[TowerPoly, TowerPoly, RationalFunction]]:
+    """``(qa, qd, w)`` with ``ra/rd - Dw == qa/qd`` without a pole at the
+    special prime ``p == t - beta`` (``beta`` a constant of ``k``, ``Dt ==
+    (t - beta)*u``), ``w`` a sum of terms ``b/p**m`` with ``b`` in ``k``,
+    or None when there is no such ``w`` (steps 2 of
+    :func:`recognize_derivative` and of :func:`integrate_hypertangent_reduced`
+    with ``sqrt(-1)`` in ``k``).
 
     ``D(b/p**m) == (Db - m*u*b)/p**m``, so the coefficient of ``p**-m`` of
     ``Dw`` at the highest order ``m`` of its pole is ``Db - m*u(beta)*b``:
     the Risch differential equation ``Db - m*u(beta)*b == c`` over ``k``
-    for the coefficient ``c`` of ``sa/sd`` is solved for each order from
+    for the coefficient ``c`` of ``ra/rd`` is solved for each order from
     the highest down.  Its homogeneous equation has only the solution 0
     when ``t`` is a monomial over ``k`` and ``beta`` is ``0`` for ``t ==
     exp`` (``Db/b == m*eta == D(t**m)/t**m``) or ``+-sqrt(-1)`` for ``t ==
     tan`` (``Db/b == 2*m*beta*eta == D(w**m)/w**m`` with ``w == (t -
     beta)/(t + beta)``): a solution ``b != 0`` would make ``t**m/b``, resp.
     ``w**m/b``, a constant, and ``t`` algebraic over ``k``.  So the
-    solution is unique and a missing one is conclusive."""
+    solution is unique, and a missing one is conclusive: no ``w`` in
+    ``k(t)`` (nor in ``K(t)``, ``K`` an algebraic extension of ``k`` by
+    constants: the components of a solution in ``K`` over a basis of ``K``
+    over ``k`` solve the equation too) makes ``ra/rd - Dw`` free of the
+    pole at ``p``."""
     from .rde import rischDE
     p = TowerPoly.from_list([RationalFunction.from_int(1), -beta], DE.t)
     u, remainder = DE.d.div(p)
     if not remainder.is_zero:
         raise ValueError("%s is not a special polynomial of %s" % (p, DE.t))
     u_beta = u.eval(beta)
-    ra, rd = sa.cancel(sd, include=True)
-    ra = ra.rem(rd)
-    while not ra.is_zero:
+    ra, rd = ra.cancel(rd, include=True)
+    w = RationalFunction.from_int(0)
+    while True:
         m = 0
         rest = rd
-        while True:
+        while rest.degree() > 0:
             q, r = rest.div(p)
             if not r.is_zero:
                 break
             rest, m = q, m + 1
         if m == 0:
-            break
-        # the coefficient of p**-m in the expansion of ra/rd at beta
+            return (ra, rd, w)
+        # the coefficient of p**-m in the expansion of ra/rd at beta (ra and p
+        # are coprime)
         c = ra.eval(beta) / rest.eval(beta)
         with DecrementLevel(DE):
             fa, fd = frac_in(u_beta*(-m), DE.t, cancel=True)
@@ -2272,13 +2279,40 @@ def _linear_special_part(sa: TowerPoly, sd: TowerPoly, beta: RationalFunction, D
                 ba, bd = rischDE(fa, fd, ga, gd, DE)
             except NonElementaryIntegralException:
                 return None
-        # ra/rd -= D(b/p**m), dropping the polynomial part
-        wa, wd = TowerPoly.ground(_quotient(ba, bd), DE.t), p**m
-        dwa = wd*derivation(wa, DE) - wa*derivation(wd, DE)
-        dwd = wd**2
-        ra, rd = (ra*dwd - dwa*rd).cancel(rd*dwd, include=True)
-        ra = ra.rem(rd)
-    return (ra, rd)
+        # ra/rd -= D(b/p**m)
+        ba = TowerPoly.ground(_quotient(ba, bd), DE.t)
+        bd = p**m
+        w = w + _quotient(ba, bd)
+        dba = bd*derivation(ba, DE) - ba*derivation(bd, DE)
+        dbd = bd**2
+        ra, rd = (ra*dbd - dba*rd).cancel(rd*dbd, include=True)
+
+
+def _hypertangent_reduced_split(pa: TowerPoly, pd: TowerPoly, DE: DifferentialExtension
+        ) -> tuple[TowerPoly, TowerPoly, bool]:
+    """:func:`integrate_hypertangent_reduced` when ``sqrt(-1)`` is in ``k``:
+    ``t**2 + 1 == (t - I)*(t + I)`` splits into two special primes, and the
+    principal part at each is removed by the Risch differential equations
+    of :func:`_reduce_at_linear_special_prime` (the coupled systems of the
+    book need ``sqrt(-1)`` not in ``k``).  When one of them has no
+    solution, ``p - Dq`` has no elementary integral over ``k(t)``: by
+    Liouville's theorem an elementary integral would write it ``Dv + sum
+    c_j Du_j/u_j`` over ``K(t)``, ``K`` an algebraic extension of ``k`` by
+    constants, where the logarithmic derivatives have no pole at a special
+    prime, so ``v`` would remove the principal part there."""
+    ra, rd = pa, pd
+    q = RationalFunction.from_int(0)
+    for beta in (RationalFunction.from_expr(I), RationalFunction.from_expr(-I)):
+        reduced = _reduce_at_linear_special_prime(ra, rd, beta, DE)
+        if reduced is None:
+            qa, qd = frac_in(q, DE.t, cancel=True)
+            return (qa, qd, False)
+        ra, rd, w = reduced
+        q = q + w
+    if rd.degree() > 0:
+        raise ValueError("%s/%s is not reduced (the denominator must divide a power of t**2 + 1)." % (pa, pd))
+    qa, qd = frac_in(q, DE.t, cancel=True)
+    return (qa, qd, True)
 
 
 def recognize_log_derivative(a: TowerPoly, d: TowerPoly, DE: DifferentialExtension,
@@ -2942,7 +2976,12 @@ def integrate_hypertangent_reduced(pa: TowerPoly, pd: TowerPoly, DE: Differentia
     the candidate (c*t + d)/(t**2 + 1)**m.
 
     This is ``IntegrateHypertangentReduced`` from Section 5.10 of
-    Bronstein's book.
+    Bronstein's book.  When sqrt(-1) is in k (an integrand with ``I`` and
+    ``rewrite_complex=False``), ``t**2 + 1`` splits and ``pd`` may be any
+    product of powers of ``t - I`` and ``t + I``: the principal parts at
+    the two primes are removed one at a time by Risch differential
+    equations over k (``_hypertangent_reduced_split``; this raised
+    ``ValueError``).
     """
     from .cde import coupled_DE_system
     from .rde import order_at
@@ -2951,6 +2990,9 @@ def integrate_hypertangent_reduced(pa: TowerPoly, pd: TowerPoly, DE: Differentia
     qa, qd = TowerPoly.zero(DE.t), TowerPoly.one(DE.t)
     pa, pd = _in_t(pa, DE), _in_t(pd, DE)
     pa, pd = pa.cancel(pd, include=True)
+    if _sqrt_minus_one_in_field(DE, pa, pd):
+        # t**2 + 1 splits: the primes t - I and t + I one at a time
+        return _hypertangent_reduced_split(pa, pd, DE)
     tf = RationalFunction.generator(DE.t)
     while True:
         m = order_at(pd, h2, DE.t)

@@ -36,6 +36,13 @@ remove public functions. Breaking changes are listed here when they happen.
 - `integrate_hypertangent_polynomial` no longer assumes that `sqrt(-1)` is
   not in the field: its two claims are proved for both cases in its
   docstring (`(x + I)*tan(x)` is nonelementary).
+- `integrate_hypertangent_reduced` with `sqrt(-1)` in the field (an
+  integrand with `I` and `risch_integrate(..., rewrite_complex=False)`):
+  the principal parts at `t - I` and `t + I` are removed one at a time by
+  Risch differential equations, where `1/(tan(x) - I)`,
+  `x/((tan(x) - I)**2*(tan(x) + I))` and `I*x/(tan(x)**2 + 1)` raised
+  `ValueError` ("not reduced"); `1/(x*(tan(x) - I))` is proved
+  nonelementary.
 
 ### Fixed (open bugs, group F)
 
