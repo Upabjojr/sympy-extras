@@ -149,7 +149,7 @@ def test_series_and_expansions() -> None:
         kei(0, p), kei(2, p), ker(R(1, 3), p), whitm(R(1, 3), R(1, 4), p), whitw(R(1, 3), R(1, 4), p), pcfd(R(1, 3), p),
         pcfv(R(1, 3), p)]
     for e in functions:
-        same(lambda: series_call('nseries', e, p, Integer(4)), lambda: e.nseries(p, 4), e)
+        same(lambda: series_call('nseries', e, p, Integer(4)), lambda: e.nseries(p, 0, 4), e)
         same(lambda: series_call('leading', e, Tuple(p)), lambda: e.as_leading_term(p), e)
     for n in [-1, -3]:
         e = pcfd(n, z)
@@ -175,7 +175,7 @@ def _g_functions(t: Expr) -> list[Expr]:
 def test_expansions_at_zero_and_infinity(index: int) -> None:
     for t in (p, 1/p):
         e = _g_functions(t)[index]
-        same(lambda: series_call('nseries', e, p, Integer(2)), lambda: e.nseries(p, 2), e)
+        same(lambda: series_call('nseries', e, p, Integer(2)), lambda: e.nseries(p, 0, 2), e)
         same(lambda: series_call('leading', e, Tuple(p)), lambda: e.as_leading_term(p), e)
 
 

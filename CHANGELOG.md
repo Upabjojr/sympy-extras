@@ -21,6 +21,9 @@ remove public functions. Breaking changes are listed here when they happen.
   (`(-1)**x + 2**y - z**2 - 1 = 0`) or raised `ValueError`
   (`(-1)**x + y**2 - 1 = 0`), now it has a parameter `n1`; `(-2)**x = x**2`
   lost 2 and 4.
+- The Risch algorithm takes the exponentials, logarithms and powers of the
+  integrand in a fixed order: the antiderivative of `1/cosh(x)` was
+  `2*atan(exp(x))` or `-2*atan(exp(-x))` from one run to another.
 
 ### Fixed (merging round 27)
 

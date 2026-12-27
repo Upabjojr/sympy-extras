@@ -1621,11 +1621,19 @@ def _number_key(e: Expr) -> Fraction:
 
 
 def update_sets(seq: Iterable[Expr], atoms: set[Expr], func: Callable[[Expr], bool]) -> list[Expr]:
-    s = set(seq)
-    s = atoms.intersection(s)
-    new = atoms - s
-    s.update(list(filter(func, new)))
-    return list(s)
+    """The elements of ``seq`` still among ``atoms`` and the new atoms which
+    satisfy ``func``, the smaller first: in the order of the set the tower of
+    ``1/cosh(x)`` was built on ``exp(x)`` or on ``exp(-x)`` from one run to
+    another, and the antiderivative was ``2*atan(exp(x))`` or
+    ``-2*atan(exp(-x))``."""
+    s = atoms.intersection(seq)
+    s.update(filter(func, atoms - s))
+    return sorted(s, key=lambda e: (_ops(e), default_sort_key(e)))
+
+
+def _ops(e: Expr) -> int:
+    count = count_ops(e)
+    return count.p if isinstance(count, Integer) else 0
 
 
 def _cancel_expr(e: Expr) -> Expr:

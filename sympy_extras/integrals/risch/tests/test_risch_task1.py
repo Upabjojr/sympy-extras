@@ -27,8 +27,8 @@ from sympy_extras.functions import (acos, acosh, acoth, acsc, acsch, asec, asech
 from sympy_extras.functions.elementary.exponential import Exp
 from sympy_extras.integrals.risch.arcs import has_arcs, integrate_by_conic
 from sympy_extras.integrals.risch.hyperbolic import exp_to_hyperbolic, hyperbolic_exp_form
-from sympy_extras.integrals.risch.risch import (DifferentialExtension, NonElementaryIntegral, get_case,
-                                                risch_integrate, risch_integrate_separate)
+from sympy_extras.integrals.risch.risch import (DifferentialExtension, NonElementaryIntegral, get_case, risch_integrate,
+    risch_integrate_separate, update_sets)
 from sympy_extras.integrals.risch.tower import TowerPoly
 from sympy_extras.interop import to_sympy
 
@@ -262,3 +262,12 @@ def test_get_case_needs_the_degree() -> None:
                                       fa=TowerPoly.from_expr(t, t))
     assert DE.cases == ['base', 'other_nonlinear']
     raises(NotImplementedError, lambda: risch_integrate_separate(t, x, DE))
+
+
+def test_order_of_the_exponentials() -> None:
+    # the tower was built in the order of a set: on exp(x) or exp(-x)
+    atoms: set[Expr] = {exp(x), exp(-x), exp(2*x), exp(x**2)}
+    expected = update_sets([], atoms, lambda e: True)
+    assert expected[0] == exp(x) and set(expected) == atoms
+    assert update_sets(reversed(expected), atoms, lambda e: False) == expected
+    assert risch_integrate(1/cosh(x), x) == 2*atan(exp(x))

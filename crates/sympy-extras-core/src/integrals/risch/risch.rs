@@ -290,7 +290,8 @@ pub(crate) fn is_fn(e: &Basic, fs: &[Function]) -> bool {
 }
 
 /// `update_sets`: the elements of `seq` still among `atoms`, and the new
-/// atoms which satisfy `func` (in the order of the atoms).
+/// atoms which satisfy `func`, the smaller first (the tower of `1/cosh(x)` was built on
+/// `exp(x)` or on `exp(-x)` by the order of the set).
 fn update_sets(seq: &[Basic], atoms_: &[Basic], func: &dyn Fn(&Basic) -> bool) -> Vec<Basic> {
     let mut out: Vec<Basic> = atoms_.iter().filter(|a| seq.contains(a)).cloned().collect();
     for a in atoms_ {
@@ -298,6 +299,12 @@ fn update_sets(seq: &[Basic], atoms_: &[Basic], func: &dyn Fn(&Basic) -> bool) -
             out.push(a.clone());
         }
     }
+    out.sort_by_cached_key(|e| {
+        (
+            crate::core::function::count_ops(e).unwrap_or(i64::MAX),
+            crate::core::sorting::sort_key(e),
+        )
+    });
     out
 }
 
