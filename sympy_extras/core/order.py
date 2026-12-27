@@ -358,8 +358,10 @@ def _order(expr: Expr, given: tuple[tuple[Symbol, Expr], ...], explicit: bool) -
                             expr = mul(*[_order_expr(a) for a in orders])
                         elif isinstance(expr, Pow):
                             expr = exp(mul(expr.exp, log(expr.base)))
-                if _unbounded_oscillation(expr):
-                    # 1/sin(x) at oo is not O(1), and x*tan(x) is not O(x) (they were)
+                if _unbounded_oscillation(expr) or _moving_bounds(expr, args):
+                    # 1/sin(x) at oo is not O(1), and x*tan(x) is not O(x) (they were); bounds which
+                    # move with the variable are no leading term (floor(sqrt(n)) at n = oo, whose
+                    # accumulation bounds in 1/n could not be written back in n: sympy/sympy#31933)
                     expr = given_expr
                     break
                 # a symbol with zero=True
@@ -399,6 +401,13 @@ def _unbounded_oscillation(e: Expr) -> bool:
     from .numbers import Infinity, NegativeInfinity
     return any(isinstance(b, AccumBounds) and (isinstance(b.max, Infinity) or isinstance(b.min, NegativeInfinity))
                for b in e.atoms(AccumBounds))
+
+
+def _moving_bounds(e: Expr, variables: tuple[Symbol, ...]) -> bool:
+    """Whether ``e`` has accumulation bounds whose ends depend on the
+    variables."""
+    from .accumbounds import AccumBounds
+    return any(isinstance(b, AccumBounds) and b.has(*variables) for b in e.atoms(AccumBounds))
 
 
 def _is_infinity_times_i(p: Expr, infinity: type) -> bool:
@@ -452,7 +461,17 @@ def _limit_is_nonzero(ratio: Expr, s: Symbol, point: Expr) -> Optional[bool]:
     when the limit is not found."""
     from .limits import Limit
     from .accumbounds import AccumBounds
-    value = Limit(ratio, s, point).doit()
+    try:
+        value = Limit(ratio, s, point).doit()
+    except NotImplementedError:
+        from sympy_extras.functions.elementary.integers import Ceiling, Floor, Frac
+        if ratio.has(AccumBounds, Floor, Ceiling, Frac):
+            # Gruntz's algorithm has no leading term of a function which jumps (floor(sqrt(n)) at
+            # n = oo: O(sqrt(n), (n, oo)).contains(1/(1 + floor(sqrt(n)) - sqrt(n))) raised,
+            # sympy/sympy#31933); undecided. The other refusals propagate: Gruntz's algorithm
+            # relies on them (test_exponentials_of_one_class_with_symbolic_ratio)
+            return None
+        raise
     if isinstance(value, Limit):
         return None
     if isinstance(value, AccumBounds):
@@ -567,6 +586,11 @@ def _contains(self: Order, expr: Expr) -> Optional[bool]:
         else:
             common_symbols = expr.variables
         if not common_symbols:
+            return None
+        if _moving_bounds(self.expr, common_symbols) or _moving_bounds(expr.expr, common_symbols):
+            # (the leading term of floor(1/sqrt(x)) at 0 is accumulation bounds in x, which have no
+            # inverse when their ends are not known real: order(floor(sqrt(n)) - sqrt(n), (n, oo))
+            # raised ValueError, sympy/sympy#31933)
             return None
         if isinstance(self.expr, Pow) and len(self.variables) == 1 and self.variables == expr.variables:
             rv = _power_rule(self, expr.expr, point)

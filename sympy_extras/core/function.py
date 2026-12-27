@@ -1257,6 +1257,33 @@ def _merge_orders(orders: list[VariableOrder]) -> tuple[VariableOrder, ...]:
     return tuple(merged)
 
 
+def _taylor_of_undefined(e: Expr, x: Symbol, n: int) -> Expr:
+    """The Taylor series of ``e`` in ``x`` at 0 to the order ``n`` from its
+    derivatives, when ``e`` is built of undefined functions (taken as
+    analytic), their derivatives and substitutions, sums, products and
+    natural powers; ``e`` itself otherwise. Not SymPy's: the series of
+    ``Subs(Derivative(f(x, y, z), x), y, g(x, z))`` in ``z`` was the
+    ``Subs`` without an order term (SymPy's was wrong, sympy/sympy#21394)."""
+    from sympy_extras.functions.combinatorial.factorials import factorial
+    from .order import order
+    for node in preorder_traversal(e):
+        if not (isinstance(node, Expr) and node.has(x)) or isinstance(node, (Symbol, AppliedUndef, Derivative, Subs,
+                                                                               Add, Mul)):
+            continue
+        if isinstance(node, Pow) and isinstance(node.exp, Integer) and node.exp.p >= 0:
+            continue
+        return e
+    terms: list[Expr] = []
+    derivative = e
+    for k in range(n):
+        value = derivative.subs(x, Integer(0))
+        if not isinstance(value, Expr) or value.has(nan, zoo, oo, -oo):
+            return e
+        terms.append(value*x**k/factorial(k))
+        derivative = derivative.diff(x)
+    return add(*terms, order(x**n, x))
+
+
 class Subs(Expr):
     """An unevaluated substitution ``Subs(expr, variables, point)``.
 
@@ -1328,10 +1355,10 @@ class Subs(Expr):
         if x not in done.free_symbols:
             return done
         if len(done._variables) != 1 or x in done._expr.free_symbols - {done._variables[0]}:
-            return done
+            return _taylor_of_undefined(done, x, n)
         variable, point = done._variables[0], done._point[0]
         if not point.is_polynomial(x) or not point.subs(x, 0).is_zero:
-            return done
+            return _taylor_of_undefined(done, x, n)
         arg = done._expr.nseries(variable, n=n, logx=logx)
         o = arg.getO()
         rv = add(*[Subs(a.doit(), variable, point).doit() for a in terms_of(arg.removeO())])

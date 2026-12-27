@@ -230,6 +230,20 @@ def heuristics(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
     return rv
 
 
+def _zoo_times_zero(e: Expr, z: Symbol) -> bool:
+    """Whether ``e`` is ``zoo`` times a function of ``z`` which cancels to 0."""
+    from .mul import Mul, mul
+    if not (isinstance(e, Mul) and any(isinstance(a, ComplexInfinity) for a in e.args)):
+        return False
+    rest = mul(*[a for a in e.args if isinstance(a, Expr) and not isinstance(a, ComplexInfinity)])
+    if not rest.has(z):
+        return False
+    try:
+        return rest.cancel() == 0
+    except (ValueError, TypeError, NotImplementedError):
+        return False
+
+
 class Limit(Expr):
     """The unevaluated limit of ``e`` as ``z`` goes to ``z0``.
 
@@ -360,6 +374,10 @@ class Limit(Expr):
         at which it is another one (:func:`limit`)."""
         if cases:
             return self._doit_with_cases(deep)
+        if _zoo_times_zero(self._expr, self._z):
+            # zoo times a function which cancels to 0 is nan at every point (the case c = 1 of
+            # sympy/sympy#5172, a quotient 0/0, was searched for two minutes and left unevaluated)
+            return nan
         if _NESTING.depth == 0 and _RULES.depth == 0:
             _RULES.depth = 1
             try:
@@ -460,8 +478,8 @@ class Limit(Expr):
         :mod:`sympy_extras.series.limitrules` when the algorithms below do
         not find it."""
         from sympy_extras.functions.combinatorial.factorials import Factorial2
-        from sympy_extras.series.limitrules import (equivalent_limit, limit_by_gammas, modulus_limit,
-                                                    with_cases_at_poles, without_catalan)
+        from sympy_extras.series.limitrules import (dominant_modulus_limit, equivalent_limit, limit_by_gammas,
+                                                    modulus_limit, with_cases_at_poles, without_catalan)
         z, z0, dir = self._z, self._z0, self._dir
         if isinstance(z0, ComplexInfinity) or not self._expr.has(z):
             return self.doit(deep)
@@ -484,7 +502,7 @@ class Limit(Expr):
         if not isinstance(found, Limit):
             return found
         if dir != '+-':
-            for rule in (modulus_limit, equivalent_limit, limit_by_gammas):
+            for rule in (modulus_limit, dominant_modulus_limit, equivalent_limit, limit_by_gammas):
                 try:
                     value = rule(e, z, z0, dir)
                 except (NotImplementedError, ValueError, TypeError, PoleError):

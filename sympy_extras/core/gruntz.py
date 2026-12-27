@@ -252,6 +252,8 @@ def mrv(e: Expr, x: Symbol) -> tuple[SubsSet, Expr]:
             raise PoleError("%s varies faster than its argument" % (e,))
         found = [mrv(a, x) for a in e.args]
         nonempty = [s for (s, _) in found if not s.is_empty()]
+        if len(nonempty) > 1:
+            return _mrv_of_several_arguments(e, x)
         if len(nonempty) != 1:
             raise NotImplementedError("MRV set computation for functions in several variables not implemented.")
         s, ss = nonempty[0], SubsSet()
@@ -282,6 +284,71 @@ def mrv(e: Expr, x: Symbol) -> tuple[SubsSet, Expr]:
     if isinstance(e, Derivative):
         raise NotImplementedError("MRV set computation for derivatives not implemented yet.")
     raise NotImplementedError("Don't know how to calculate the mrv of '%s'" % (e,))
+
+
+def _mrv_of_several_arguments(e: Application, x: Symbol) -> tuple[SubsSet, Expr]:
+    """The mrv set of a function with several arguments which depend on
+    ``x``, through its form in functions of one argument
+    (sympy/sympy#30641: ``exp(x)*erf2(exp(-x), 2*exp(-x))`` is
+    ``exp(x)*(erf(2*exp(-x)) - erf(exp(-x)))``). Not the maximum of the
+    sets of the arguments in general: the series of a function in several
+    moving arguments is not always right (that of ``lowergamma(x, x)`` gave
+    the limit 0 to ``lowergamma(x, x)/gamma(x)``, which is 1/2)."""
+    from sympy_extras.functions.special.beta_functions import Beta
+    from sympy_extras.functions.special.error_functions import Erf2, erf
+    from sympy_extras.functions.special.gamma_functions import gamma
+    a, b = (as_expr(t) for t in e.args[:2]) if len(e.args) == 2 else (Integer(0), Integer(0))
+    if isinstance(e, Erf2):
+        return mrv(erf(b) - erf(a), x)
+    if isinstance(e, Beta) and len(e.args) == 2:
+        return mrv(gamma(a)*gamma(b)/gamma(a + b), x)
+    raise NotImplementedError("MRV set computation for functions in several variables not implemented.")
+
+
+def _powers_of_w_apart(f: Expr, w: Dummy) -> Expr:
+    """``f`` with each power ``(w**k*r)**e`` with a symbolic exponent
+    written ``w**(k*e)*r**e`` when ``r`` is real and positive at ``w = 0``
+    (so near it, where ``w > 0``): the product rule of the powers holds
+    for positive factors. Without it ``w**(q + 1)*(1/(w*(3 - 2*w)))**(q +
+    1)`` had no leading term (sympy/sympy#5172, the case ``c > 1``)."""
+    from .power import pow
+
+    def apart(e: Expr) -> tuple[Expr, list[Expr]]:
+        k: Expr = Integer(0)
+        rest: list[Expr] = []
+        for factor in Mul.make_args(e):
+            base, exponent = factor.as_base_exp()
+            if base == w and exponent.is_Number:
+                k = k + exponent
+            else:
+                rest.append(factor)
+        return k, rest
+
+    def split(t: Basic) -> Basic:
+        if not (isinstance(t, Pow) and t.base.has(w) and t.exp.free_symbols and not t.exp.has(w)):
+            return t
+        numerator, denominator = t.base.as_numer_denom()
+        kn, rn = apart(numerator)
+        kd, rd = apart(denominator)
+        k = kn - kd
+        if k == 0:
+            return t
+        rest = mul(*rn) / mul(*rd)
+        at = rest.subs(w, 0)
+        # (real near 0: a rational function of w with real coefficients, finite and positive at 0, is
+        # positive near it)
+        real = rest.is_extended_real is True or (
+            rest.is_rational_function(w) and all(s.is_extended_real is True for s in rest.free_symbols))
+        if not (isinstance(at, Expr) and at.is_extended_positive is True and at.is_finite is True and real):
+            return t
+        return mul(pow(w, k*t.exp), pow(rest, t.exp))
+    found = f.replace(lambda t: isinstance(t, Pow) and t.base.has(w) and bool(t.exp.free_symbols), split)
+    if not isinstance(found, Expr) or found == f:
+        return f
+    # the powers of w multiplied out (w**(q + 1)*(w**(-q - 1)*a + w**(-q - 1)*b) is a + b)
+    from .function import expand_mul
+    from sympy_extras.simplify.powsimp import powsimp
+    return powsimp(expand_mul(found), combine='exp')
 
 
 def _is_hypergeometric(e: Expr) -> bool:
@@ -597,7 +664,7 @@ def mrv_leadterm(e: Expr, x: Symbol) -> tuple[Expr, Expr]:
                          lambda t: _exp(_log(_pow_base(t)) * _pow_exp(t)))
     if not isinstance(replaced, Expr):
         raise TypeError("an expression is expected")
-    f = replaced
+    f = _powers_of_w_apart(replaced, w)
     lt: tuple[Expr, Expr]
     try:
         lt = f.leadterm(w, logx=logw)

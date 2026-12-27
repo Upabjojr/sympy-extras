@@ -117,16 +117,19 @@ def test_wrong_types_are_rejected() -> None:
 
 
 def test_perfect_square_radicands_carry_the_sign() -> None:
-    # sqrt(d**2) is d*sign(d): the antiderivative of the rational
-    # integrand on each component, and the verification ignores the jump
+    # sqrt(d**2) is d times sqrt(d**2)/d, +1 or -1 on each component: the
+    # antiderivative of the rational integrand on each component. The factor
+    # was sign(d), the same for a real x and wrong for a complex one (open
+    # bugs, group A, sympy/sympy#30236: -sign(x)/x for 1/(x*sqrt(x**2)))
     from sympy import sign
     from sympy_extras.integrals.indefinite_sympy import verified_antiderivative
     b, c = symbols('b c')
-    assert trager_antiderivative(sqrt(x**2), x) == x**2 * sign(x) / 2
-    assert trager_antiderivative(sqrt(x**2 + 2 * x + 1) / (x + 3), x) == (x - 2 * log(x + 3)) * sign(x + 1)
+    assert trager_antiderivative(sqrt(x**2), x) == x * sqrt(x**2) / 2
+    assert trager_antiderivative(sqrt(x**2 + 2 * x + 1) / (x + 3), x) == \
+        (x - 2 * log(x + 3)) * sqrt(x**2 + 2 * x + 1) / (x + 1)
     f = as_expr((b**2 / (4 * c) + b * x + c * x**2)**(-S(3) / 2))
     found = verified_antiderivative(f, x)
-    assert found is not None and found[0].has(sign(b / (2 * c) + x))
+    assert found is not None and not found[0].has(sign) and found[0].has(sqrt(b**2 / (4 * c) + b * x + c * x**2))
 
 
 def test_several_roots_are_combined_and_restored() -> None:
