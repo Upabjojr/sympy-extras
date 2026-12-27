@@ -258,7 +258,8 @@ sympy_extras/
             elliptic_integrals.py EllipticK, EllipticF, EllipticE, EllipticPi / elliptic_k, ..., PORTED FROM SYMPY (Fresnel in error_functions.py)
     core/                    an experimental core: unevaluating classes (Add, Mul, Pow, Mod, Eq, And, Or, Derivative,
                              Subs, Order, ...) and evaluating functions (add, mul, pow, mod, eq, and_, or_, diff,
-                             order, ...), typed; Wild/match/replace, the full set of is_* predicates, Q/ask/refine,
+                             order, ...), typed; pure functions without their variable (purefunction.py: D(f) is
+                             f', f + g, f @ g); Wild/match/replace, the full set of is_* predicates, Q/ask/refine,
                              the Expr methods of SymPy (integrate, equals, is_constant, invert, aseries, ..., native;
                              core/bridge.py serves only the wrapped foreign objects, see docs/core.md),
                              native Order, series driver and limits (order.py, series.py, gruntz.py, limits.py; per-class _eval_nseries and
