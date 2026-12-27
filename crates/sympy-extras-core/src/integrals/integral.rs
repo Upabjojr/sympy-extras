@@ -102,10 +102,44 @@ pub fn facts(e: &Basic) -> FactList {
     found
 }
 
-/// The substitution (`_subs`): the variable is the one of the integration
-/// and is never replaced inside the integrand.
+/// The indefinite integral of `f` in `v` at `v = g(u)`, `g` a function of one
+/// symbol `u`: `Integral(f(g(u))*g'(u), u)`, an antiderivative of `f` at
+/// `g(u)` up to a constant (the series driver renames the variable to a
+/// positive dummy and moves the point to 0, by which `Integral(exp(x),
+/// x).series(x)` stayed unevaluated, sympy/sympy#11394, and the series at 1,
+/// from the left and at `oo` were wrong); `None` for a number or an
+/// expression in several symbols, or a `u` on which the integrand depends
+/// otherwise (`_change_of_variable`).
+fn change_of_variable(f: &Basic, v: &Basic, new: &Basic) -> PolyResult<Option<Basic>> {
+    let symbols: BTreeSet<Basic> = new.free_symbols();
+    let Some(u) = symbols.first().filter(|_| symbols.len() == 1) else {
+        return Ok(None);
+    };
+    if u != v && f.free_symbols().contains(u) {
+        return Ok(None);
+    }
+    let moved: Basic = crate::core::subs::subs(f, v, new)?;
+    if !crate::core::expr::is_expr(&moved) {
+        return Ok(None);
+    }
+    let g: Basic = if new == u {
+        moved
+    } else {
+        crate::core::mul::mul(&[moved, crate::core::function::derivative(new, u)?])?
+    };
+    integral(&g, u, None).map(Some)
+}
+
+/// The substitution (`_subs`): the variable of an indefinite integral
+/// changes with the integrand ([`change_of_variable`]), that of a definite
+/// one is never replaced inside the integrand.
 pub fn subs_partial(e: &Basic, old: &Basic, new: &Basic) -> PolyResult<Option<Basic>> {
     let (f, v, bounds) = parts(e);
+    if bounds.is_none() && old == v && crate::core::expr::is_expr(new) {
+        if let Some(changed) = change_of_variable(f, v, new)? {
+            return Ok(Some(changed));
+        }
+    }
     let subs = |x: &Basic| crate::core::subs::subs(x, old, new);
     let nf: Basic = if old == v { f.clone() } else { subs(f)? };
     match bounds {

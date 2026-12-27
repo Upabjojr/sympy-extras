@@ -9052,6 +9052,15 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     };
                     df::definite_integral(&a[1], &a[2], &a[3], &a[4], a[5].args(), &options).map_err(e)?
                 }
+                // (set_integral, f, x, domain, Tuple(assumptions)) -> the integral over a set of real numbers
+                "set_integral" => df::set_integral(&a[1], &a[2], &a[3], a[4].args()).map_err(e)?,
+                // (absolute_value_orders, f, x, a, b, Tuple(assumptions)) -> Tuple(value, condition) or NONE
+                "absolute_value_orders" => {
+                    match df::absolute_value_orders(&a[1], &a[2], &a[3], &a[4], a[5].args()).map_err(e)? {
+                        None => none(),
+                        Some(c) => tuple(vec![c.value, c.condition]),
+                    }
+                }
                 "conditional" => {
                     // (conditional, f, x, a, b, Tuple(assumptions)) -> Tuple(value, condition) or NONE
                     match df::conditional_integral(&a[1], &a[2], &a[3], &a[4], a[5].args(), false, false, false)

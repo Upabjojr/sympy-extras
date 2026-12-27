@@ -946,6 +946,9 @@ fn add_column<K: Domain>(
     r: &PolynomialRing<K>,
 ) {
     for row in h.iter_mut().chain(u.iter_mut()) {
+        // (the entries grow: the elimination ran for minutes past the time
+        // limit of the Trager method, sqrt(2 + 2*sin(x)) over (-pi/2, pi))
+        crate::timeout::check_infallible();
         if !row[source].is_empty() {
             row[target] = r.add(&row[target], &r.mul(factor, &row[source]));
         }

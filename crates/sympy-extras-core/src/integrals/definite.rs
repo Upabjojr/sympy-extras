@@ -25,8 +25,16 @@ use crate::integrals::quadrature::{modulus, quad_rule, quad_to_degree, Point, Ru
 use crate::numbers::{Int, Rat};
 use crate::random::PyRandom;
 
+mod branches;
 pub mod exponentials;
+mod integrands;
+mod orders;
 mod parameter_cases;
+
+use branches::nested_complex_powers;
+use integrands::atoms_outside_integrals;
+pub use integrands::set_integral;
+pub use orders::absolute_value_orders;
 
 type R = PolyResult<Basic>;
 
@@ -720,16 +728,24 @@ fn oscillatory_quadrature(f: &Basic, x: &Basic, lo: &Point, hi: &Point) -> PolyR
         return Ok(None);
     };
     let mut frequencies: Vec<Rat> = Vec::new();
+    let mut chirps: bool = false;
     for node in f.atoms(Some(&|n: &Basic| {
         n.is_function(Function::Sin) || n.is_function(Function::Cos)
     })) {
         let Some((c, e)) = crate::integrals::mellin::monomial(&node.args()[0], x)? else {
             return Ok(None);
         };
-        let Some(k) = c.as_rational().filter(|_| e == Basic::one()) else {
+        let Some(k) = c.as_rational() else {
             return Ok(None);
         };
+        if e != Basic::one() {
+            chirps = true;
+            continue;
+        }
         frequencies.push(k.clone());
+    }
+    if chirps {
+        return chirp_quadrature(f, x, lo);
     }
     if frequencies.is_empty() {
         return Ok(None);
@@ -777,6 +793,71 @@ fn oscillatory_quadrature(f: &Basic, x: &Basic, lo: &Point, hi: &Point) -> PolyR
         return split_oscillatory_quadrature(f, x, lo, &period);
     }
     Ok(Some(first))
+}
+
+/// `Integral(f, (x, lo, oo))` for a sum of terms oscillating as
+/// `cos(k*x**n)`, `n` positive and not 1: the head `(lo, c)` by
+/// [`quadrature`], the tail from `c > 0` term by term, each in `u = x**n`,
+/// where it oscillates with a fixed period ([`oscillatory_quadrature`], which
+/// checks that the term decays); trusted when two choices of `c` agree (the
+/// bug: `(cos(x**2) - cos(x))/x**2` over `(0, oo)`, whose plain rules
+/// disagree, checked nothing, sympy/sympy#22487) (`_chirp_quadrature`).
+fn chirp_quadrature(f: &Basic, x: &Basic, lo: &Real) -> PolyResult<Option<(f64, f64)>> {
+    let low: f64 = to_f64(lo);
+    if !low.is_finite() || low.abs() > 1e15 {
+        return Ok(None);
+    }
+    let terms: Vec<Basic> = add_args(&expand(f)?);
+    let start: i64 = (low.floor() as i64).max(0);
+    let from: Basic = Basic::from_rational(crate::integrals::evalf::exact(lo));
+    let u: Basic = fresh("u", &[(Predicate::positive, true)]);
+    let mut values: Vec<(f64, f64)> = Vec::new();
+    for c in [start + 1, start + 2] {
+        let Some(mut total) = quadrature(f, x, &from, &int(c), &[])? else {
+            return Ok(None);
+        };
+        for term in &terms {
+            let mut powers: Vec<Basic> = Vec::new();
+            for node in term.atoms(Some(&|n: &Basic| {
+                n.is_function(Function::Sin) || n.is_function(Function::Cos)
+            })) {
+                let Some((_, power)) = crate::integrals::mellin::monomial(&node.args()[0], x)? else {
+                    return Ok(None);
+                };
+                if !powers.contains(&power) {
+                    powers.push(power);
+                }
+            }
+            if powers.len() > 1 {
+                return Ok(None);
+            }
+            let tail: Option<(f64, f64)> = match powers.first() {
+                None => quadrature(term, x, &int(c), &oo(), &[])?,
+                Some(n) => {
+                    if n.as_rational().is_none() || !yes(n, Predicate::positive) {
+                        return Ok(None);
+                    }
+                    // x = u**(1/n), dx = u**(1/n - 1)/n du
+                    let inverse: Basic = d2(&Basic::one(), n)?;
+                    let slope: Basic = d2(&p2(&u, &s2(&inverse, &Basic::one())?)?, n)?;
+                    let moved: Basic = m2(&subs(term, x, &p2(&u, &inverse)?)?, &slope)?;
+                    let Some(at) = mpf(&p2(&int(c), n)?) else {
+                        return Ok(None);
+                    };
+                    oscillatory_quadrature(&moved, &u, &at, &Point::PosInf)?
+                }
+            };
+            let Some(tail) = tail else {
+                return Ok(None);
+            };
+            total = (total.0 + tail.0, total.1 + tail.1);
+        }
+        values.push(total);
+    }
+    if cabs64(csub64(values[0], values[1])) > 1e-8 * (1.0 + cabs64(values[0])) {
+        return Ok(None);
+    }
+    Ok(Some(values[0]))
 }
 
 /// The largest modulus of `g` at 64 points of the period from `start`;
@@ -3308,19 +3389,19 @@ impl Integrator {
     /// (`_kink_placement`).
     fn kink_placement(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyResult<Option<Placement>> {
         let mut arguments: Vec<Basic> = Vec::new();
-        for node in f.atoms(Some(&|n: &Basic| {
+        for node in atoms_outside_integrals(f, &|n: &Basic| {
             n.is_function(Function::Abs) || n.is_function(Function::Sign) || n.is_function(Function::Heaviside)
-        })) {
+        }) {
             arguments.push(node.args()[0].clone());
         }
-        for node in f.atoms(Some(&|n: &Basic| {
+        for node in atoms_outside_integrals(f, &|n: &Basic| {
             n.is_function(Function::Max) || n.is_function(Function::Min)
-        })) {
+        }) {
             if node.args().len() == 2 {
                 arguments.push(s2(&node.args()[0], &node.args()[1])?);
             }
         }
-        for node in f.atoms(Some(&|n: &Basic| matches!(n.head(), Head::Piecewise))) {
+        for node in atoms_outside_integrals(f, &|n: &Basic| matches!(n.head(), Head::Piecewise)) {
             for (_, condition) in pairs(&node) {
                 for atom in condition.atoms(Some(&|n: &Basic| rel_op(n).is_some())) {
                     arguments.push(s2(&atom.args()[0], &atom.args()[1])?);
@@ -3415,9 +3496,9 @@ impl Integrator {
                 result = replaced_node(&result, &node, &rewritten)?;
             }
         }
-        let kinks: Vec<Basic> = sorted_by_str(result.atoms(Some(&|n: &Basic| {
+        let kinks: Vec<Basic> = sorted_by_str(atoms_outside_integrals(&result, &|n: &Basic| {
             n.is_function(Function::Abs) || n.is_function(Function::Sign) || n.is_function(Function::Heaviside)
-        })));
+        }));
         for kink in kinks {
             let u: Basic = kink.args()[0].clone();
             if !u.has(x) {
@@ -3437,9 +3518,9 @@ impl Integrator {
             };
             result = replaced_node(&result, &kink, &replacement)?;
         }
-        let extrema: Vec<Basic> = sorted_by_str(result.atoms(Some(&|n: &Basic| {
+        let extrema: Vec<Basic> = sorted_by_str(atoms_outside_integrals(&result, &|n: &Basic| {
             n.is_function(Function::Max) || n.is_function(Function::Min)
-        })));
+        }));
         for extremum in extrema {
             if !extremum.has(x) || extremum.args().len() != 2 {
                 continue;
@@ -3456,7 +3537,7 @@ impl Integrator {
             };
             result = replaced_node(&result, &extremum, &chosen)?;
         }
-        for branches in result.atoms(Some(&|n: &Basic| matches!(n.head(), Head::Piecewise))) {
+        for branches in atoms_outside_integrals(&result, &|n: &Basic| matches!(n.head(), Head::Piecewise)) {
             if !branches.has(x) {
                 continue;
             }
@@ -5448,6 +5529,36 @@ impl Integrator {
         self.finish(Some(total))
     }
 
+    /// An integrand of period `T`, `2*pi/T` an integer, over a range of whole
+    /// periods shorter than `2*pi`: `(b - a)/(2*pi)` times the integral over
+    /// `(0, 2*pi)`, where the residues apply (the bug: `1/(1 -
+    /// p**2*cos(x)**2)` over `(0, pi)` under `0 < p < 1` was left unevaluated,
+    /// `2*pi/sqrt(1 - p**2)` over `(0, 2*pi)`; the derivative in
+    /// sympy/sympy#30869) (`_whole_shorter_periods`).
+    fn whole_shorter_periods(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic, depth: usize) -> OptCV {
+        if !orders::numerical_range(a, b) {
+            return Ok(None);
+        }
+        // the periods pi/2 and pi, which the shifted sines and cosines show at once (periodicity took 4 s on
+        // 1/(1 - p**2*cos(x)**2))
+        for per_turn in [4i64, 2] {
+            let period: Basic = d2(&m2(&int(2), &Basic::pi())?, &int(per_turn))?;
+            let Some(count) = integer_of(&d2(&s2(b, a)?, &period)?).filter(|k| 0 < *k && *k < per_turn) else {
+                continue;
+            };
+            let shifted: Basic = s2(&subs(f, x, &a2(x, &period)?)?, f)?;
+            if crate::polys::polytools::cancel(&expand(&shifted)?, &[])? != Basic::zero() {
+                continue;
+            }
+            let turn: Basic = m2(&int(2), &Basic::pi())?;
+            return match self.integrate(f, x, &Basic::zero(), &turn, depth + 1, true, false)? {
+                None => Ok(None),
+                Some(found) => found.scaled(&rat(count, per_turn)).map(Some),
+            };
+        }
+        Ok(None)
+    }
+
     fn regularized_termwise(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic, _depth: usize) -> OptCV {
         if *a != Basic::zero() || *b != oo() {
             return Ok(None);
@@ -5834,6 +5945,91 @@ impl Integrator {
         self.last_routes(f, x, a, b, true, 4.0)
     }
 
+    /// An integrand without parameters with a logarithm or an inverse tangent
+    /// of a function with a rational coefficient `r`: `r` replaced by a
+    /// parameter `p` between `0` and `r`, the integral by differentiation
+    /// under the integral sign ([`crate::integrals::parametric`], anchored at
+    /// `p = 0`) and read at `p = r` (the bug: `log((1 + cos(x)/2)/(1 -
+    /// cos(x)/2))/cos(x)` over `(0, pi)` was left unevaluated after 42 s; with
+    /// `p` it is `2*pi*asin(p)`, `pi**2/3` at `1/2`, sympy/sympy#30869)
+    /// (`_generalised_constant`).
+    fn generalised_constant(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic, depth: usize) -> OptCV {
+        let kernel = |n: &Basic| n.is_function(Function::Log) || n.is_function(Function::Atan);
+        if !self.parametric
+            || f.free_symbols().iter().any(|s| s != x)
+            || !has_any_function(f, &[Function::Log, Function::Atan])
+            || !(is_number(a) && is_number(b))
+        {
+            return Ok(None);
+        }
+        let mut coefficients: Vec<Rat> = Vec::new();
+        for node in f.atoms(Some(&kernel)) {
+            for inner in node.preorder().iter().filter(|n| n.is_mul() || n.is_add()) {
+                for r in inner.args().iter().filter_map(|argument| argument.as_rational()) {
+                    let size: Rat = if *r < Rat::ZERO { -r.clone() } else { r.clone() };
+                    if !size.is_int() && !coefficients.contains(&size) {
+                        coefficients.push(size);
+                    }
+                }
+            }
+        }
+        for r in coefficients.into_iter().take(2) {
+            // (r and -r together: (1 + cos(x)/2)/(1 - cos(x)/2))
+            let r: Basic = Basic::from_rational(r);
+            let p: Basic = fresh("p", &[(Predicate::positive, true)]);
+            let replaced: [(Basic, Basic); 2] = [(r.clone(), p.clone()), (ng(&r)?, ng(&p)?)];
+            let value_of = |e: &Basic| replaced.iter().find(|(k, _)| k == e).map(|(_, v)| v.clone());
+            let mut rule: HashMap<Basic, Basic> = HashMap::new();
+            for node in f.preorder() {
+                if (node.is_mul() || node.is_add()) && node.args().iter().any(|e| value_of(e).is_some()) {
+                    let arguments: Vec<Basic> = node
+                        .args()
+                        .iter()
+                        .map(|e| value_of(e).unwrap_or_else(|| e.clone()))
+                        .collect();
+                    let rebuilt: Basic = if node.is_mul() {
+                        mul_all(&arguments)?
+                    } else {
+                        add_all(&arguments)?
+                    };
+                    rule.insert(node, rebuilt);
+                }
+            }
+            let g: Basic = f.xreplace(&rule);
+            if !g.has(&p) {
+                continue;
+            }
+            let bound: Basic = crate::core::relational::le(&p, &r)?;
+            let under: Vec<Basic> = with(&self.assumptions, std::slice::from_ref(&bound));
+            let integrator: DefiniteIntegrator = DefiniteIntegrator::new(&under);
+            let Some(found) = crate::integrals::parametric::parametric_integral(
+                &g,
+                x,
+                a,
+                b,
+                &p,
+                &under,
+                depth + 1,
+                Some(&integrator),
+            )?
+            else {
+                continue;
+            };
+            let condition: Basic = subs(&found.condition, &p, &r)?;
+            let value: Basic = subs(&found.value, &p, &r)?;
+            if !is_true_b(&condition) || has_infinity(&value) || !value.free_symbols().is_empty() {
+                continue;
+            }
+            if crate::settings::settings().numerical_checks
+                && verify_numerically(&value, f, x, a, b, &self.assumptions, 2, &[])? != Some(true)
+            {
+                continue;
+            }
+            return self.finish(Some(ConditionalValue::new(value, true_b())));
+        }
+        Ok(None)
+    }
+
     /// `exp(-s*x)*g(x)` over `(0, oo)` by the theorems on Meijer
     /// G-functions (the first route of `last`), under a sixteenth of the
     /// time limit (`_laplace_theorems`).
@@ -5853,6 +6049,16 @@ impl Integrator {
             routes.reverse();
         }
         let delta: bool = has_any_function(f, &[Function::DiracDelta]);
+        // the jumps of an integrand on the cut of a branch, nodes of the quadrature which checks the values
+        // (exp(I*x)**I at x = pi)
+        let mut jumps: Vec<Basic> = Vec::new();
+        if crate::settings::settings().numerical_checks && nested_complex_powers(f) {
+            jumps = crate::timeout::attempt_within(budget, || {
+                crate::integrals::antiderivative::discontinuities(f, x, a, b, &self.assumptions)
+            })?
+            .flatten()
+            .unwrap_or_default();
+        }
         for route in routes {
             let value = crate::timeout::attempt_within(budget, || {
                 if route == 0 {
@@ -5886,7 +6092,7 @@ impl Integrator {
                 // (under the budget of the route: the number of a Meijer G-function at a sample of the
                 // parameter took 150 s for log(a*t**2 + 1)/(t + 1)**2 over (0, oo), five times the time limit)
                 let verdict = crate::timeout::attempt_within(budget, || {
-                    verify_numerically(&found.value, f, x, a, b, &self.assumptions, 2, &[])
+                    verify_numerically(&found.value, f, x, a, b, &self.assumptions, 2, &jumps)
                 })?;
                 if verdict != Some(Some(true)) {
                     continue;
@@ -5897,7 +6103,7 @@ impl Integrator {
                 && crate::settings::settings().numerical_checks
                 && !delta
                 && crate::timeout::attempt_within(budget, || {
-                    verify_numerically(&tidied, f, x, a, b, &self.assumptions, 2, &[])
+                    verify_numerically(&tidied, f, x, a, b, &self.assumptions, 2, &jumps)
                 })? == Some(Some(false))
             {
                 tidied = found.value.clone();
@@ -6102,6 +6308,21 @@ impl Integrator {
             f.clone()
         };
         if has_any_function(&f, &[Function::DiracDelta]) {
+            if f.is_add() {
+                // term by term: deltaintegrate takes one delta function (sympy/sympy#31320: the written-out
+                // Sum(DiracDelta(x - y), (y, 1, 3)))
+                let mut total: Option<ConditionalValue> = None;
+                for term in f.args() {
+                    let Some(found) = self.integrate(term, x, a, b, depth + 1, fallback, mapped)? else {
+                        return Ok(None);
+                    };
+                    total = Some(match total {
+                        None => found,
+                        Some(total) => total.add(&found)?,
+                    });
+                }
+                return self.finish(total);
+            }
             return self.last(&f, x, a, b, depth);
         }
         f = combined_exponentials(&f, Some(x))?;
@@ -6169,6 +6390,9 @@ impl Integrator {
             }
         }
         if !mapped && has_trigonometric(&f) && !whole_periods(a, b)? {
+            if let Some(found) = self.whole_shorter_periods(&f, x, a, b, depth)? {
+                return Ok(Some(found));
+            }
             // a rational function of sin and cos with a parameter over a
             // part of a period: the cases of the parameter in real forms,
             // before the range is cut at poles which move with it
@@ -6197,6 +6421,16 @@ impl Integrator {
         }
         if let Some(found) = self.exponential_divergence(&f, x, a, b)? {
             return Ok(Some(found));
+        }
+        if depth == 0 && !mapped {
+            // (before the range is cut at the removable singularity of log((1 + cos(x)/2)/(1 -
+            // cos(x)/2))/cos(x) at pi/2)
+            let budget: Option<f64> = crate::settings::settings().timeout.map(|t| t / 4.0);
+            let found: Option<ConditionalValue> =
+                crate::timeout::attempt_within(budget, || self.generalised_constant(&f, x, a, b, depth))?.flatten();
+            if found.is_some() {
+                return Ok(found);
+            }
         }
         let (singular, found) = self.split_singularities(&f, x, a, b, depth)?;
         if singular
@@ -6882,26 +7116,32 @@ fn with_exact_floats(
     b: &Basic,
     integrate: &dyn Fn(&Basic, &Basic, &Basic) -> R,
 ) -> PolyResult<Option<Basic>> {
-    let mut rule: HashMap<Basic, Basic> = HashMap::new();
+    let mut exact: Vec<(Basic, Basic)> = Vec::new();
     let mut precision: u32 = 0;
     for e in [f, a, b] {
         for node in e.preorder() {
             if let Head::Float { value, prec } = node.head() {
-                if !rule.contains_key(&node) {
-                    rule.insert(node.clone(), written_rational(value, *prec)?);
+                if !exact.iter().any(|(k, _)| *k == node) {
+                    exact.push((node.clone(), written_rational(value, *prec)?));
                     precision = precision.max(*prec);
                 }
             }
         }
     }
-    if rule.is_empty()
+    if exact.is_empty()
         || f.free_symbols().iter().any(|s| s != x)
         || !a.free_symbols().is_empty()
         || !b.free_symbols().is_empty()
     {
         return Ok(None);
     }
-    let value: Basic = integrate(&f.xreplace(&rule), &a.xreplace(&rule), &b.xreplace(&rule))?;
+    let value: Basic = match integrands::with_symbolic_floats(f, a, b, &exact, integrate)? {
+        Some(value) => value,
+        None => {
+            let rule: HashMap<Basic, Basic> = exact.into_iter().collect();
+            integrate(&f.xreplace(&rule), &a.xreplace(&rule), &b.xreplace(&rule))?
+        }
+    };
     if is_unevaluated(&value) || !value.free_symbols().is_empty() {
         return Ok(None);
     }
@@ -6915,7 +7155,22 @@ fn with_exact_floats(
 /// (`definite_integral`). An integral without parameters with decimals in it
 /// is a decimal number.
 pub fn definite_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions: &[Basic], options: &Options) -> R {
+    let written: Basic = integrands::null_conditions_dropped(&integrands::finite_sums_written_out(f, x)?, x)?;
+    let written: Basic = integrands::cosine_integrals_as_series(&written, x, a, b)?;
+    let f: &Basic = &written;
     let unevaluated = || crate::integrals::integral::integral(f, x, Some((a, b)));
+    if matches!(f.head(), Head::Piecewise) && !a.has(x) && !b.has(x) && !pairs(f).iter().any(|(_, c)| c.has(x)) {
+        // cases on the parameters alone: the integral of each branch under its case (the y-integral of
+        // Piecewise((0, Eq(z, 0)), ((1 - cos(pi*y*z))/(y*z), True)), sympy/sympy#5741, was left unevaluated)
+        let mut branches: Vec<(Basic, Basic)> = Vec::new();
+        for (value, condition) in pairs(f) {
+            branches.push((definite_integral(&value, x, a, b, assumptions, options)?, condition));
+        }
+        if branches.iter().all(|(value, _)| is_unevaluated(value)) {
+            return unevaluated();
+        }
+        return crate::functions::elementary::piecewise::piecewise(&branches);
+    }
     let exact: Option<Basic> = with_exact_floats(f, x, a, b, &|g, lower, upper| {
         definite_integral(g, x, lower, upper, assumptions, options)
     })?;
@@ -6967,6 +7222,12 @@ pub fn definite_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions
         }
     }
     if missing(&found) {
+        if plain && assumptions.is_empty() {
+            let integral = |g: &Basic, statements: &[Basic]| definite_integral(g, x, a, b, statements, options);
+            if let Some(found) = integrands::with_abstract_exponent(f, x, a, b, &integral)? {
+                return Ok(found);
+            }
+        }
         return unevaluated();
     }
     let found_value: ConditionalValue = found.take().expect("found");
@@ -7470,17 +7731,6 @@ fn with_equalities(
     Ok((xr(f, &replacement)?, xr(a, &replacement)?, xr(b, &replacement)?))
 }
 
-/// Whether `f` has a power of a power with non-real exponents
-/// (`_nested_complex_powers`).
-fn nested_complex_powers(f: &Basic) -> bool {
-    f.atoms(Some(&|n: &Basic| n.is_pow())).iter().any(|node| {
-        let (base, exponent) = (&node.args()[0], &node.args()[1]);
-        is(exponent, Predicate::extended_real) == Some(false)
-            && base.is_pow()
-            && is(&base.args()[1], Predicate::extended_real) == Some(false)
-    })
-}
-
 /// The value of `Integral(f, (x, a, b))` with the condition under which it
 /// holds (`conditional_integral`).
 #[allow(clippy::too_many_arguments)]
@@ -7533,6 +7783,9 @@ fn conditional_integral_with_cells(
     let (f, a, b) = with_equalities(f, a, b, x, assumptions)?;
     let special: bool = principal_value || finite_part || regularize;
     if !special {
+        if let Some(smooth) = integrands::of_undefined_functions(&f, x, &a, &b, assumptions)? {
+            return Ok(Some(smooth));
+        }
         if let Some(rooted) = parameter_cases::by_the_real_root(&f, x, &a, &b, assumptions, open_cells, settled)? {
             return Ok(Some(rooted));
         }
@@ -7671,7 +7924,14 @@ fn conditional_integral_on_range(
 ) -> OptCV {
     let (f, a, b) = (f.clone(), a.clone(), b.clone());
     let integrator: Integrator = Integrator::new(assumptions, true, principal_value, finite_part, regularize, true);
-    if !real_bounds(&a, &b) || nested_complex_powers(&f) {
+    let special: bool = principal_value || finite_part || regularize;
+    let nested: bool = nested_complex_powers(&f);
+    if real_bounds(&a, &b) && nested && !special {
+        if let Some(found) = integrator.branchwise(&f, x, &a, &b)? {
+            return Ok(Some(found));
+        }
+    }
+    if !real_bounds(&a, &b) || nested {
         return integrator.last(&f, x, &a, &b, 0);
     }
     if a == b {
@@ -7694,8 +7954,13 @@ fn conditional_integral_on_range(
     // one real parameter in an integrand built from polynomials by powers and logarithms: the integral case by
     // case on the line of the parameter, cut where a singularity enters or leaves the range (the bug: 1/(t**2 -
     // a) over (0, 1) had the value for a < 0 only, and was left unevaluated for a > 1, where it converges)
-    let special: bool = principal_value || finite_part || regularize;
     if !special {
+        if let Some(mapped) = absolute_value_orders(&f, x, &a, &b, assumptions)? {
+            return Ok(Some(mapped));
+        }
+        if let Some(mapped) = orders::linear_denominator_cases(&f, x, &a, &b, assumptions)? {
+            return Ok(Some(mapped));
+        }
         if let Some(mapped) = cosine_cases(&f, x, &a, &b, assumptions)? {
             return Ok(Some(mapped));
         }
