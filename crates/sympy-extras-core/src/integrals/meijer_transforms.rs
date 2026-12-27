@@ -59,8 +59,7 @@ use super::meijerint::*;
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function, Head};
 use crate::core::expr::{is, polynomial_like, PolynomialKind};
-use crate::core::symbol::Dummy;
-use crate::error::{PolyError, PolyResult};
+use crate::error::PolyResult;
 use crate::functions::elementary::piecewise::has_piecewise;
 use crate::functions::special::bessel::{besseli, besselj};
 
@@ -220,11 +219,7 @@ fn completed_square_rule(e: &Basic, x: &Basic, t: &Basic, invert: Inverter) -> F
         let bases: Vec<Basic> = if node.is_pow() && node.args()[0].has(x) {
             vec![node.args()[0].clone()]
         } else if node.is_mul() {
-            node.args()
-                .iter()
-                .filter(|f| f.is_add() && f.has(x))
-                .cloned()
-                .collect()
+            node.args().iter().filter(|f| f.is_add() && f.has(x)).cloned().collect()
         } else {
             Vec::new()
         };
@@ -297,12 +292,7 @@ fn series_piece(expansion: &Basic, z: &Basic, inside: &Basic) -> OptR {
 }
 
 fn rewritten_as_gamma(e: &Basic, pattern: Function) -> R {
-    crate::core::rewriting::rewrite(
-        e,
-        &[pattern],
-        "gamma",
-        &crate::core::rewriting::RewriteHints::default(),
-    )
+    crate::core::rewriting::rewrite(e, &[pattern], "gamma", &crate::core::rewriting::RewriteHints::default())
 }
 
 /// A quotient of gamma functions of `x` (with rational factors), all its poles left

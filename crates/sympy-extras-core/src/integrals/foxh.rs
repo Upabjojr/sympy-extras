@@ -235,7 +235,12 @@ impl ScaledH {
     /// The function at `z` (`node`).
     pub fn node(&self, z: &Basic) -> R {
         foxh(
-            &[self.an.clone(), self.aother.clone(), self.bm.clone(), self.bother.clone()],
+            &[
+                self.an.clone(),
+                self.aother.clone(),
+                self.bm.clone(),
+                self.bother.clone(),
+            ],
             z,
         )
     }
@@ -325,11 +330,7 @@ pub fn integrate_single(rho: &Basic, h: &ScaledH) -> PolyResult<Option<Condition
         return Ok(None);
     }
     let s: Basic = d2(rho, &h.sigma)?;
-    let value: Basic = mul_n(&[
-        d2(&one(), &h.sigma)?,
-        p2(&h.eta, &m2(&int(-1), &s)?)?,
-        h.theta(&s)?,
-    ])?;
+    let value: Basic = mul_n(&[d2(&one(), &h.sigma)?, p2(&h.eta, &m2(&int(-1), &s)?)?, h.theta(&s)?])?;
     Ok(Some((tidy(&value)?, cond)))
 }
 
@@ -362,8 +363,7 @@ fn mode(rho: &Basic, e: &ScaledH, o: &ScaledH) -> PolyResult<Option<Basic>> {
         upper.push(moved(&c)?);
     }
     // the argument of the result on the principal sheet
-    let turn: Basic =
-        (ex(unbranched_argument(&e.eta)) - ex(d2(se, so)) * unbranched_argument(&o.eta)).get()?;
+    let turn: Basic = (ex(unbranched_argument(&e.eta)) - ex(d2(se, so)) * unbranched_argument(&o.eta)).get()?;
     let branch: Basic = lt(&abs_(&turn)?, &pi())?;
     Ok(Some(and_(&[sector_e, sector_o, branch, all_less(&lower, &upper)?])))
 }

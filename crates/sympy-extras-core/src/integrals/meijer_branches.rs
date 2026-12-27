@@ -553,10 +553,7 @@ fn slater(g: &Basic, x: &Basic) -> OptR {
             .filter(|(j, _)| *j != h)
             .map(|(_, b)| shifted_(b))
             .collect::<PolyResult<_>>()?;
-        if lower
-            .iter()
-            .any(|b| is_integer_node(b) && !yes(b, Predicate::positive))
-        {
+        if lower.iter().any(|b| is_integer_node(b) && !yes(b, Predicate::positive)) {
             return Ok(None);
         }
         let series: Basic = crate::functions::special::hyper::hyper(&upper, &lower, &argument)?;
@@ -678,10 +675,7 @@ pub fn exponential_integrals_as(big_f: &Basic, cls: Function) -> R {
     } else if cls == Function::Expint {
         for node in atoms_where(big_f, &|n| is_fn(n, &[Function::Ei])) {
             let at: Basic = m2(&node.args()[0], &exp_polar(&ng(&half_turn)?)?)?;
-            rule.push((
-                node.clone(),
-                s2(&half_turn, &apply(Function::Expint, &[one(), at])?)?,
-            ));
+            rule.push((node.clone(), s2(&half_turn, &apply(Function::Expint, &[one(), at])?)?));
         }
     }
     xreplace(big_f, &rule)
@@ -817,7 +811,11 @@ fn gamma_constants(e: &Basic, x: &Basic) -> R {
     for (rest, mut constant) in groups {
         let gammas: bool = has_heads(&constant, &[Function::Gamma]);
         if gammas || constant.is_add() {
-            let reduced: Basic = if gammas { gammasimp(&constant)? } else { constant.clone() };
+            let reduced: Basic = if gammas {
+                gammasimp(&constant)?
+            } else {
+                constant.clone()
+            };
             let simpler: Basic = factor_terms(&cancel(&reduced)?)?;
             if node_count(&simpler) < node_count(&constant) {
                 constant = simpler;

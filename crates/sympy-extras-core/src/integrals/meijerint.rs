@@ -565,8 +565,9 @@ pub fn table_symbols() -> &'static TableSymbols {
         let wild = |name: &str| Wild::new(name, vec![z.clone()], vec![], &[]).0;
         let positive_integer: crate::core::symbol::WildProperty =
             Arc::new(|k: &Basic| k.as_rational().is_some_and(|q| q.is_int() && *q > Rat::from(Int::ZERO)));
-        let nonnegative_integer: crate::core::symbol::WildProperty =
-            Arc::new(|k: &Basic| crate::core::expr::is_expr(k) && yes(k, Predicate::integer) && yes(k, Predicate::nonnegative));
+        let nonnegative_integer: crate::core::symbol::WildProperty = Arc::new(|k: &Basic| {
+            crate::core::expr::is_expr(k) && yes(k, Predicate::integer) && yes(k, Predicate::nonnegative)
+        });
         TableSymbols {
             c: wild("c"),
             m: Wild::new("m", vec![], vec![nonnegative_integer], &[]).0,
@@ -1159,7 +1160,7 @@ fn add_more_entries(table: &mut HashMap<TableKey, Vec<TableEntry>>) -> PolyResul
     entry(
         table,
         f1(Function::Atan, &t)?,
-        [&[h.clone(), o.clone()], &[], &[h.clone()], &[zr.clone()]],
+        [&[h.clone(), o.clone()], &[], std::slice::from_ref(&h), std::slice::from_ref(&zr)],
         &t2,
         h.clone(),
         right_half_plane.clone(),
@@ -1169,7 +1170,7 @@ fn add_more_entries(table: &mut HashMap<TableKey, Vec<TableEntry>>) -> PolyResul
     entry(
         table,
         f1(Function::Acot, &t)?,
-        [&[h.clone()], &[o.clone()], &[h.clone(), zr.clone()], &[]],
+        [std::slice::from_ref(&h), std::slice::from_ref(&o), &[h.clone(), zr.clone()], &[]],
         &t2,
         h.clone(),
         right_half_plane.clone(),
@@ -1180,7 +1181,7 @@ fn add_more_entries(table: &mut HashMap<TableKey, Vec<TableEntry>>) -> PolyResul
     entry(
         table,
         f1(Function::Asinh, &t)?,
-        [&[o.clone(), o.clone()], &[], &[h.clone()], &[zr.clone()]],
+        [&[o.clone(), o.clone()], &[], std::slice::from_ref(&h), std::slice::from_ref(&zr)],
         &t2,
         d2(&o, &m2(&int(2), &sqrt(&pi())?)?)?,
         right_half_plane,
@@ -1303,7 +1304,7 @@ fn add_more_entries(table: &mut HashMap<TableKey, Vec<TableEntry>>) -> PolyResul
     entry(
         table,
         apply(Function::UpperGamma, &[a.clone(), t.clone()])?,
-        [&[], &[o.clone()], &[a.clone(), zr.clone()], &[]],
+        [&[], std::slice::from_ref(&o), &[a.clone(), zr.clone()], &[]],
         &t,
         o.clone(),
         true_(),
@@ -1313,7 +1314,7 @@ fn add_more_entries(table: &mut HashMap<TableKey, Vec<TableEntry>>) -> PolyResul
     entry(
         table,
         apply(Function::LowerGamma, &[a.clone(), t.clone()])?,
-        [&[o.clone()], &[], &[a.clone()], &[zr.clone()]],
+        [std::slice::from_ref(&o), &[], std::slice::from_ref(a), std::slice::from_ref(&zr)],
         &t,
         o.clone(),
         true_(),
@@ -1335,7 +1336,7 @@ fn add_more_entries(table: &mut HashMap<TableKey, Vec<TableEntry>>) -> PolyResul
     entry(
         table,
         apply(Function::SphericalJ, &[a.clone(), t.clone()])?,
-        [&[], &[], &[nu_2.clone()], &[mnu_2.clone()]],
+        [&[], &[], std::slice::from_ref(&nu_2), std::slice::from_ref(&mnu_2)],
         &t2_4,
         root.clone(),
         true_(),
@@ -1345,7 +1346,7 @@ fn add_more_entries(table: &mut HashMap<TableKey, Vec<TableEntry>>) -> PolyResul
     entry(
         table,
         apply(Function::SphericalY, &[a.clone(), t.clone()])?,
-        [&[], &[nu1_2.clone()], &[nu_2, mnu_2], &[nu1_2.clone()]],
+        [&[], std::slice::from_ref(&nu1_2), &[nu_2, mnu_2], std::slice::from_ref(&nu1_2)],
         &t2_4,
         root,
         true_(),
@@ -1423,10 +1424,7 @@ fn add_more_entries(table: &mut HashMap<TableKey, Vec<TableEntry>>) -> PolyResul
     let jacobi: Basic = apply(Function::Jacobi, &[m.clone(), a.clone(), b.clone(), t_1.clone()])?;
     add_terms(
         table,
-        m2(
-            &m2(&p2(&s2(&o, &d2(&t, &int(2))?)?, a)?, &jacobi)?,
-            &step_down,
-        )?,
+        m2(&m2(&p2(&s2(&o, &d2(&t, &int(2))?)?, a)?, &jacobi)?, &step_down)?,
         Terms::Jacobi,
         true_(),
         Hint::StepAtTwo,
@@ -2190,13 +2188,7 @@ fn factored(cond: &Basic) -> Basic {
     let kept: Vec<Basic> = args
         .iter()
         .enumerate()
-        .filter(|(i, a)| {
-            !(is_dual(a)
-                && args
-                    .iter()
-                    .enumerate()
-                    .any(|(j, b)| j != *i && a.args().contains(b)))
-        })
+        .filter(|(i, a)| !(is_dual(a) && args.iter().enumerate().any(|(j, b)| j != *i && a.args().contains(b))))
         .map(|(_, a)| a.clone())
         .collect();
     if conjunction {
@@ -4526,7 +4518,12 @@ pub(super) fn shift_gammas(big_f: &Basic, s: &Basic, c: &Basic) -> R {
 /// The inverse Mellin transform of the sum `F` term by term, all the terms
 /// inverted on one line of the strip; `None` when the strip has no numeric
 /// ends or a term cannot be inverted there (`_inverse_mellin_on_line`).
-pub(super) fn inverse_mellin_on_line(big_f: &Basic, s: &Basic, x: &Basic, strip: &(Basic, Basic)) -> PolyResult<Option<Basic>> {
+pub(super) fn inverse_mellin_on_line(
+    big_f: &Basic,
+    s: &Basic,
+    x: &Basic,
+    strip: &(Basic, Basic),
+) -> PolyResult<Option<Basic>> {
     let Some(line) = contour_line(strip)? else {
         return Ok(None);
     };
@@ -4551,7 +4548,12 @@ pub(super) fn inverse_mellin_on_line(big_f: &Basic, s: &Basic, x: &Basic, strip:
 /// The inverse Mellin transform of `F` over the strip as a sum of
 /// G-functions (times constants) of `x`; `None` when a term has no gamma
 /// form or the G-function is not valid (`_inverse_mellin_meijerg`).
-pub(super) fn inverse_mellin_meijerg(big_f: &Basic, s: &Basic, x: &Basic, strip: &(Basic, Basic)) -> PolyResult<Option<Basic>> {
+pub(super) fn inverse_mellin_meijerg(
+    big_f: &Basic,
+    s: &Basic,
+    x: &Basic,
+    strip: &(Basic, Basic),
+) -> PolyResult<Option<Basic>> {
     let big_f: Basic =
         crate::core::rewriting::rewrite(big_f, &[], "gamma", &crate::core::rewriting::RewriteHints::default())?;
     let forms: [fn(&Basic) -> R; 3] = [factor, expand_mul, expand];
@@ -5562,7 +5564,10 @@ pub(super) fn negated(back: &[(Basic, Basic)], forward: bool) -> PolyResult<Vec<
         .collect()
 }
 
-pub(super) fn with_parameters(found: Option<ConditionalExpr>, back: &[(Basic, Basic)]) -> PolyResult<Option<ConditionalExpr>> {
+pub(super) fn with_parameters(
+    found: Option<ConditionalExpr>,
+    back: &[(Basic, Basic)],
+) -> PolyResult<Option<ConditionalExpr>> {
     let Some((value, cond)) = found else {
         return Ok(None);
     };
@@ -5632,10 +5637,7 @@ fn is_negative_infinity(e: &Basic) -> bool {
 
 /// `res` when it has no G-function left (the answer), else `None`, `res` kept
 /// for the end (`keep`).
-fn keep(
-    res: Option<ConditionalExpr>,
-    results: &mut Vec<ConditionalExpr>,
-) -> PolyResult<Option<ConditionalExpr>> {
+fn keep(res: Option<ConditionalExpr>, results: &mut Vec<ConditionalExpr>) -> PolyResult<Option<ConditionalExpr>> {
     let Some(res) = res.filter(|r| !is_false(&r.1)) else {
         return Ok(None);
     };

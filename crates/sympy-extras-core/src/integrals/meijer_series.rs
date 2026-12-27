@@ -39,8 +39,8 @@
 //!      >= 1`. It is expanded by partial fractions: for each residue class `r`
 //!      of the exponents of `N` modulo `d`, a polynomial part (finitely many
 //!      exponentials) and `sum_k C_p(k) p**(-k) y**(v + r + d k)` for each root,
-//!      with `C_p` a polynomial in `k` (from the binomial series of `(1 -
-//!      Y/p)**(-i)`);
+//!      with `C_p` a polynomial in `k` (from the binomial series of
+//!      `(1 - Y/p)**(-i)`);
 //!    * a monomial times `log(kappa y**a (1 - w Y))` (`kappa > 0`, `|w| <= 1`):
 //!      `log(kappa) - a c0 x - sum_{k >= 1} w**k Y**k/k`;
 //!    * a monomial times `Li_n(w Y)` (`|w| <= 1`): `sum_{k >= 1} w**k Y**k/k**n`.
@@ -264,7 +264,11 @@ fn hurwitz(sigma: &Basic, a: &Basic) -> R {
         } else {
             (((ex(2).pow(sigma) - 1) * zeta(sigma, None)).get()?, rat(1, 2))
         };
-        let count: i64 = if q > start { whole_part(&(q - start.clone()))? } else { 0 };
+        let count: i64 = if q > start {
+            whole_part(&(q - start.clone()))?
+        } else {
+            0
+        };
         return s2(&head, &powers(&rational_node(&start)?, count)?);
     }
     zeta(sigma, Some(a))
@@ -420,7 +424,10 @@ fn alternating(sigma: &Basic, a: &Basic) -> R {
         // poles at sigma = 1)
         return lerchphi(&int(-1), sigma, a);
     }
-    d2(&s2(&hurwitz(sigma, &lower)?, &hurwitz(sigma, &upper)?)?, &p2(&int(2), sigma)?)
+    d2(
+        &s2(&hurwitz(sigma, &lower)?, &hurwitz(sigma, &upper)?)?,
+        &p2(&int(2), sigma)?,
+    )
 }
 
 // ---------------------------------------------------------------------
@@ -442,9 +449,7 @@ fn all_roots(p: &Poly, y: &Basic) -> PolyResult<Option<Vec<(Basic, i64)>>> {
 /// Whether the error is one of `BasePolynomialError`, `ValueError`, `TypeError`,
 /// `NotImplementedError`.
 fn is_refusal(e: &PolyError) -> bool {
-    is_polynomial_error(e)
-        || is_type_or_value_error(e)
-        || (matches!(e, PolyError::NotImplemented(_)) && !not_ported(e))
+    is_polynomial_error(e) || is_type_or_value_error(e) || (matches!(e, PolyError::NotImplemented(_)) && !not_ported(e))
 }
 
 /// `Poly(e, k)`, over `EX` when the coefficients are in a domain which the typed
@@ -787,15 +792,17 @@ fn fallback_sum(term: &Basic, w: &Basic, k: &Basic, start: i64) -> PolyResult<Op
     if !hypergeometric(&summand, k)? {
         return Ok(None);
     }
-    let verdict = attempted(|| {
-        crate::concrete::convergence::sum_convergence(&summand, k, &[], &int(start.max(1)))
-    })?;
+    let verdict = attempted(|| crate::concrete::convergence::sum_convergence(&summand, k, &[], &int(start.max(1))))?;
     if !verdict.flatten().is_some_and(|v| is_true(&v)) {
         return Ok(None);
     }
     let value = crate::integrals::series::sum_series(&summand, k, start, &[])?;
     Ok(value
-        .filter(|v| !has_any(v, &|n| matches!(n.head(), Head::NaN | Head::ComplexInfinity | Head::Infinity)))
+        .filter(|v| {
+            !has_any(v, &|n| {
+                matches!(n.head(), Head::NaN | Head::ComplexInfinity | Head::Infinity)
+            })
+        })
         .map(|v| (v, true_())))
 }
 
@@ -1022,13 +1029,7 @@ fn monomial(e: &Basic, y: &Basic) -> PolyResult<Option<(Basic, i64)>> {
 
 /// `c*y**e*log(kappa*y**a*(1 - w*y**n))` and `c*y**e*polylog(m, w*y**n)` as series
 /// (`|w| <= 1`, `kappa > 0`) (`_logarithmic_expansion`).
-fn logarithmic_expansion(
-    r_: &Basic,
-    y: &Basic,
-    rate: &Basic,
-    x: &Basic,
-    k: &Basic,
-) -> PolyResult<Option<Expansion>> {
+fn logarithmic_expansion(r_: &Basic, y: &Basic, rate: &Basic, x: &Basic, k: &Basic) -> PolyResult<Option<Expansion>> {
     let special: Vec<Basic> = mul_args(r_)
         .into_iter()
         .filter(|f| f.has(y) && is_fn(f, &[Function::Log, Function::PolyLog]))
@@ -1308,7 +1309,11 @@ fn leading_exponent(h: &Basic, x: &Basic) -> OptR {
         }
         rule.push((node, near));
     }
-    let near_zero: Basic = if rule.is_empty() { h.clone() } else { xreplace(h, &rule)? };
+    let near_zero: Basic = if rule.is_empty() {
+        h.clone()
+    } else {
+        xreplace(h, &rule)?
+    };
     if near_zero == zero() {
         return Ok(Some(oo()));
     }
@@ -1484,7 +1489,9 @@ fn reflection_pairs(value: &Basic) -> R {
         if node.args().len() != 2 {
             continue;
         }
-        let Some(order) = int_value(&node.args()[0]) else { continue };
+        let Some(order) = int_value(&node.args()[0]) else {
+            continue;
+        };
         let m: i64 = if is_fn(node, &[Function::PolyGamma]) {
             if order != 0 {
                 continue;
@@ -1690,7 +1697,10 @@ mod tests {
 
     #[test]
     fn binomials() {
-        assert_eq!((0..=4).map(|j| binomial(4, j)).collect::<Vec<i64>>(), vec![1, 4, 6, 4, 1]);
+        assert_eq!(
+            (0..=4).map(|j| binomial(4, j)).collect::<Vec<i64>>(),
+            vec![1, 4, 6, 4, 1]
+        );
     }
 
     #[test]
@@ -1699,6 +1709,9 @@ mod tests {
         let cube: Basic = d2(&p2(&pi(), &int(3)).unwrap(), &int(32)).unwrap();
         assert_eq!(dirichlet_beta_value(&int(3)).unwrap(), cube);
         assert_eq!(lerch_sum(&one(), &one(), &one()).unwrap(), None);
-        assert_eq!(lerch_sum(&int(-1), &one(), &one()).unwrap(), Some(log(&int(2)).unwrap()));
+        assert_eq!(
+            lerch_sum(&int(-1), &one(), &one()).unwrap(),
+            Some(log(&int(2)).unwrap())
+        );
     }
 }

@@ -614,10 +614,7 @@ fn inner_arguments(f: &Basic, x: &Basic) -> Vec<Basic> {
 
 /// `_ordered_range`.
 fn ordered_range(lower: &Basic, upper: &Basic) -> PolyResult<bool> {
-    Ok(lower == upper
-        || positive_(&s2(upper, lower)?)
-        || is_minus_infinity(lower)
-        || is_plus_infinity(upper))
+    Ok(lower == upper || positive_(&s2(upper, lower)?) || is_minus_infinity(lower) || is_plus_infinity(upper))
 }
 
 /// Whether the range is right of `c`, `c` its lower end or below it.
@@ -763,11 +760,9 @@ fn exponential_changes(f: &Basic, x: &Basic, lower: &Basic, upper: &Basic, u: &B
     if has_heads(&f, &HYPERBOLIC) {
         f = rewrite_hyperbolics_as_exp(&f)?;
     }
-    f = replace_where(
-        &f,
-        &|n| n.is_pow() && n.args()[1].has(x) && !n.args()[0].has(x),
-        &|n| exp(&m2(&n.args()[1], &log(&n.args()[0])?)?),
-    )?;
+    f = replace_where(&f, &|n| n.is_pow() && n.args()[1].has(x) && !n.args()[0].has(x), &|n| {
+        exp(&m2(&n.args()[1], &log(&n.args()[0])?)?)
+    })?;
     let is_exponential = |n: &Basic| is_fn(n, &[Function::Exp]) && n.has(x);
     let mut rate: Option<Basic> = None;
     'nodes: for node in sorted(atoms_where(&f, &is_exponential)) {
