@@ -753,3 +753,38 @@ def test_no_geometric_sum_with_a_zero_or_infinite_base() -> None:
         assert summation(term, (k, 0, n)) != 0
     assert summation(zoo**(k - 3), (k, 0, 3)) == 1
     assert summation(Integer(2)**k, (k, 0, n)) == 2**(n + 1) - 1
+
+
+def test_summand_equal_to_one_after_powsimp() -> None:
+    # c**(k**2/2 + k/2)/c**(k*(k + 1)/2) is 1: the geometric-sum match left
+    # c1 unbound and raised KeyError (SymPy gives n)
+    c, k, n = Symbol('c'), Symbol('k', integer=True), Symbol('n', integer=True)
+    summand = c**(k**2/2 + k/2)/c**(k*(k + 1)/2)
+    assert summation(summand, (k, 0, n - 1)) == n
+
+
+def test_nested_sum_whose_hypergeometric_has_no_plan() -> None:
+    # the inner sum's closed form needs hyper((1, d+1, d+1), (d, d+2, d+2), 1),
+    # which hyperexpand cannot reach: the outer sum over the single k = 0
+    # (where the summand is 0) raised ValueError (SymPy 1.14 too)
+    from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras.functions import factorial
+    j, k = Symbol('j', integer=True), Symbol('k', integer=True)
+    inner = Sum(j*factorial(j)/factorial(j + 1)**2, (j, 0, k - 1))
+    assert Sum(k*inner/(k + 1), (k, 0, 0)).doit() == 0
+    value = Sum(k*inner/(k + 1), (k, 0, 2)).doit()
+    # k = 1: 1/2*0 = 0; k = 2: 2/3*(0 + 1/4) = 1/6
+    assert abs(complex(value.evalf(30)) - 1/6) < 1e-20
+
+
+def test_numeric_sum_of_inner_sums_is_added_term_by_term() -> None:
+    # the inner sum was evaluated for a symbolic k first, its closed form
+    # (a hypergeometric tail at 1) then taken at k = 0, 1: the value 1 was a
+    # combination of E, Ei(1) and hyper((1, 2), (3, 3), 1)
+    from sympy_extras.core import symbols as symbols_
+    from sympy_extras.functions import factorial as factorial_
+    from sympy_extras.concrete.expr_with_limits import Product as Product_, Sum as Sum_
+    j_, k_ = symbols_('j k', integer=True)
+    assert Sum_(Sum_(factorial_(j_)/factorial_(j_ + 1)**2, (j_, 0, k_ - 1)), (k_, 0, 1)).doit() == 1
+    assert Sum_(Sum_(j_, (j_, 0, k_)), (k_, 0, 3)).doit() == 10
+    assert Sum_(Product_(j_ + 1, (j_, 0, k_ - 1)), (k_, 0, 4)).doit() == 1 + 1 + 2 + 6 + 24

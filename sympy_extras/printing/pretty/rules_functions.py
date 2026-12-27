@@ -44,6 +44,7 @@ from ...functions.special.delta_functions import DiracDelta, Heaviside
 from ...functions.special.elliptic_integrals import EllipticE, EllipticF, EllipticK, EllipticPi
 from ...functions.special.error_functions import ChiNode, Expint, FresnelC, FresnelS
 from ...functions.special.gamma_functions import Gamma, LowerGamma, UpperGamma
+from ...functions.special.foxh import FoxH, HPair
 from ...functions.special.hyper import Hyper, MeijerG
 from ...functions.special.mathieu_functions import MathieuC, MathieuCPrime, MathieuS, MathieuSPrime
 from ...functions.special.singularity_functions import SingularityFunctionNode
@@ -244,6 +245,38 @@ def _meijerg(p: PrettyPrinter, e: MeijerG, context: PrettyContext) -> PrettyResu
     return _lettered(p, 'G', table, upper, lower)
 
 
+def _pair_vector(p: PrettyPrinter, pairs: Sequence[HPair], context: PrettyContext) -> Picture:
+    """The pairs ``(a, A)`` of a list of a Fox H-function in a row."""
+    if not pairs:
+        return Picture.text(' ')
+    return p.join([p.parens(p.arguments([a, A], context)) for a, A in pairs], ', ')
+
+
+def _foxh(p: PrettyPrinter, e: FoxH, context: PrettyContext) -> PrettyResult:
+    """The Fox H-function laid out as the Meijer G-function, with the pairs
+    ``(a, A)`` in place of the parameters (not in SymPy)."""
+    argument = p.operand(e.argument, context.delimited())
+    argument = argument.with_baseline(argument.height()//2).ltext(' ')
+    cells = [[_pair_vector(p, e.an, context), _pair_vector(p, e.aother, context)],
+             [_pair_vector(p, e.bm, context), _pair_vector(p, e.bother, context)]]
+    for i in range(2):
+        width = max(cells[0][i].width(), cells[1][i].width())
+        for j in range(2):
+            cell = cells[j][i]
+            left = (width - cell.width())//2
+            cells[j][i] = Picture.beside(Picture.blank(left), cell, Picture.blank(width - left - cell.width()))
+    top = Picture.beside(cells[0][0], Picture.blank(2), cells[0][1])
+    bottom = Picture.beside(cells[1][0], Picture.blank(2), cells[1][1])
+    table = top.below(Picture.text(' '), bottom)
+    table = table.with_baseline(table.height()//2).rtext(' ')
+    table = p.parens(p.separated(table, argument, '', ''))
+    pp, pm = _same_width(Picture.text(str(len(e.ap))), Picture.text(str(len(e.bm))))
+    pq, pn = _same_width(Picture.text(str(len(e.bq))), Picture.text(str(len(e.an))))
+    upper = Picture.beside(pm, Picture.text(', '), pn)
+    lower = Picture.beside(pp, Picture.text(', '), pq)
+    return _lettered(p, 'H', table, upper, lower)
+
+
 def _same_width(a: Picture, b: Picture) -> tuple[Picture, Picture]:
     difference = a.width() - b.width()
     if difference > 0:
@@ -358,6 +391,7 @@ FUNCTION_RULES: tuple[RuleEntry, ...] = (
     rule_for(ExprCondPair, _expr_cond_pair),
     rule_for(Hyper, _hyper),
     rule_for(MeijerG, _meijerg),
+    rule_for(FoxH, _foxh),
     rule_for(MathieuC, _named('C', 'C')),
     rule_for(MathieuS, _named('S', 'S')),
     rule_for(MathieuCPrime, _named("C'", "C'")),

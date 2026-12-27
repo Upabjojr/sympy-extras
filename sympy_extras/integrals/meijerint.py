@@ -2,10 +2,17 @@
 
 Ported from SymPy's ``sympy.integrals.meijerint``. A function is written
 as a sum of terms `C x^s G(a x^b)` by a table of representations of the
-elementary and special functions as G-functions [P]_ (section 8.4), or,
-for a function of the table of :mod:`.mellin`, by the inversion of its
-Mellin transform as a Mellin–Barnes integral (:func:`rewrite_single`);
-the integrals are then theorems on G-functions:
+elementary and special functions as G-functions [P]_ (section 8.4) (beyond
+SymPy's: the inverse trigonometric and hyperbolic functions, the Airy
+functions, ``polylog(n, -t)``, the incomplete gamma functions, the
+spherical Bessel and Hankel functions, the orthogonal polynomials with
+their weights, each on the range where it is the principal value); a
+function of a monomial which the table does not hold by its own rule
+``rewrite('meijerg')``, a hypergeometric function ``pFq`` by its
+G-function form, both checked numerically; or, for a function of the
+table of :mod:`.mellin`, by the inversion of its Mellin transform as a
+Mellin–Barnes integral (:func:`rewrite_single`); the integrals are then
+theorems on G-functions:
 
 * the indefinite integral of `t^{\\rho - 1} G(t)` is `t^\\rho` times a
   G-function with one more pair of parameters [R]_ (section 5)
@@ -15,8 +22,16 @@ the integrals are then theorems on G-functions:
   under the conditions of [P]_ (section 2.24.2);
 * the integral over `(0, \\infty)` of the product of two G-functions is a
   G-function of the ratio of their arguments [L]_ (section 5.6.2), under
-  the 35 cases of conditions of [P]_ (section 2.24.1) and four of
-  [L]_ (:func:`meijerint_definite`).
+  the cases of conditions of [P]_ (section 2.24.1; case 5 is left out, it
+  gave values to divergent integrals), four of [L]_ and those of a
+  function which vanishes on one side of a point, whose integrals need
+  the series of the other one only (:func:`_truncation_cases`)
+  (:func:`meijerint_definite`).
+
+The conditions are sufficient, not necessary; they are written in
+readable forms (:func:`_readable`), under what the symbols state:
+``Abs(arg(a)) < pi/2`` as ``re(a) > 0``, ``b**2/a**2 < 1`` as ``a > b``
+for positive ``a`` and ``b``.
 
 Other ranges are brought to `(0, \\infty)` by translations, reflections
 and Heaviside factors. The conditions come with the values: a value
@@ -35,8 +50,12 @@ when they have no parameters.
 The inverse Laplace transform of `f(x)` (:func:`meijerint_inversion`) is
 the integral of `C G(a x^b)` along a vertical line, `C t^{-1}` times a
 Fox H-function which is a G-function for a rational `b` [L]_
-(sections 5.7–5.10, with the conditions of the theorems there); the
-exponential factors `e^{-cx}` are shifts of the result.
+(sections 5.7–5.10, with the conditions of the theorems there, or those
+of the convergence of the forward transform of the result); the
+exponential factors `e^{-cx}`, `c >= 0`, are shifts of the result. The
+rules of :mod:`.meijer_transforms` (powers, sums, completed squares,
+partial fractions, quotients of gamma functions, the derivative rule) take
+over when the rewriting fails.
 
 Examples
 ========
@@ -75,12 +94,16 @@ References
 # conditions are pairs instead of Piecewise with an unevaluated Integral;
 # the recursive Mellin transform replaced by the kernels of .mellin;
 # meijerint_inversion returns (value, condition), no InverseLaplaceTransform
-# piece; the shift of a factor b**(c*x) is not applied twice.
+# piece; the shift of a factor b**(c*x) is not applied twice, a shift the
+# wrong way is refused, a term is also valid when its forward transform
+# converges; _rewrite_sin puts the gammas right of the strip for a
+# negative coefficient of s; a gamma over both sides of a strip is shifted.
 # ---------------------------------------------------------------------
 from __future__ import annotations
 
 import itertools
-from math import lcm
+from fractions import Fraction
+from math import gcd, lcm
 from typing import Callable, Final, Optional, Sequence
 
 from sympy_extras._numeric import reliable_value
@@ -90,32 +113,37 @@ from sympy_extras.core.cache import cacheit
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.exprtools import factor_terms
 from sympy_extras.core.function import expand, expand_mul, expand_power_base, expand_trig
-from sympy_extras.core.logic import (And, Boolean, BooleanFalse, BooleanFunction, BooleanLike, Or, and_, false, or_,
-                                     to_boolean, true)
+from sympy_extras.core.logic import (And, Boolean, BooleanFalse, BooleanFunction, BooleanLike, Or, and_, false,
+                                     not_, or_, to_boolean, true)
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.evalf import to_complex
-from sympy_extras.core.numbers import I, Infinity, Integer, NegativeInfinity, Rational, nan, oo, pi, zoo
+from sympy_extras.core.numbers import (Float, I, Infinity, Integer, NegativeInfinity, Rational, nan,
+                                       number_from_fraction, oo, pi, zoo)
 from sympy_extras.core.power import Pow, sqrt
 from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne, Relational, eq, ge, gt, le, lt, ne
 from sympy_extras.core.singleton import S
 from sympy_extras.core.sorting import SortKey, default_sort_key
 from sympy_extras.core.symbol import Dummy, Symbol, Wild
 from sympy_extras.functions.combinatorial.factorials import factorial
-from sympy_extras.functions.elementary.complexes import (PeriodicArgument, PrincipalBranch, Re, _unpolarify, abs_,
-                                                          arg as arg_, im, polar_lift, polarify, principal_branch, re,
-                                                          sign, unbranched_argument, unpolarify)
-from sympy_extras.functions.elementary.exponential import Exp, Log, exp, exp_polar, log
-from sympy_extras.functions.elementary.hyperbolic import Cosh, Coth, Csch, Sech, Sinh, Tanh, cosh, sinh
+from sympy_extras.functions.elementary.complexes import (Abs, Arg, PeriodicArgument, PolarLift, PrincipalBranch, Re,
+                                                          _unpolarify, abs_, arg as arg_, im, polar_lift, polarify,
+                                                          principal_branch, re, sign, unbranched_argument, unpolarify)
+from sympy_extras.functions.elementary.exponential import Exp, ExpPolar, Log, exp, exp_polar, log
+from sympy_extras.functions.elementary.hyperbolic import Cosh, Coth, Csch, Sech, Sinh, Tanh, acosh, asinh, cosh, sinh
 from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise, piecewise_fold
-from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, Sin, Tan, cos, sin, sinc
-from sympy_extras.functions.special.bessel import besseli, besselj, besselk, bessely
+from sympy_extras.functions.elementary.trigonometric import (Cos, Cot, Csc, Sec, Sin, Tan, acos, acot, asin, atan, cos,
+                                                             sin, sinc)
+from sympy_extras.functions.special.bessel import (airyai, airyaiprime, airybi, airybiprime, besseli, besselj, besselk,
+                                                   bessely, hankel1, hankel2, jn, yn)
 from sympy_extras.functions.special.delta_functions import DiracDelta, Heaviside, dirac_delta, heaviside
 from sympy_extras.functions.special.elliptic_integrals import elliptic_e, elliptic_k
 from sympy_extras.functions.special.error_functions import (Chi, Ci, Ei, Shi, Si, erf, erfc, erfi, expint,
                                                             fresnelc, fresnels)
-from sympy_extras.functions.special.gamma_functions import gamma
+from sympy_extras.functions.special.gamma_functions import gamma, lowergamma, uppergamma
 from sympy_extras.functions.special.hyper import Hyper, MeijerG, meijerg
+from sympy_extras.functions.special.polynomials import assoc_laguerre, hermite, jacobi, laguerre, legendre
 from sympy_extras.functions.special.singularity_functions import SingularityFunctionNode
+from sympy_extras.functions.special.zeta_functions import polylog
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polytools import cancel, factor
 from sympy_extras.simplify.fu import sincos_to_sum
@@ -439,9 +467,185 @@ def _create_lookup_table(table: Table) -> None:
     # Section 8.4.23
     add(besselk(a, t), [], [], [a / 2, -a / 2], [], t**2 / 4, HALF)
 
-    # Complete elliptic integrals K(z) and E(z)
-    add(elliptic_k(t), [HALF, HALF], [], [0], [0], -t, HALF)
-    add(elliptic_e(t), [HALF, 3 * HALF], [], [0], [0], -t, Rational(-1, 2) / 2)
+    # Complete elliptic integrals K(z) and E(z); for a negative t (not in
+    # SymPy) the argument -t of the G-function is written positive, as for
+    # Ei above: -polar_lift(p)*z**q was a G-function of an argument of
+    # polar angle 2*pi, which no theorem took (elliptic_k(-x)*exp(-x))
+    add(elliptic_k(t), [HALF, HALF], [], [0], [0], t * exp_polar(-I * pi), HALF, hint=negative)
+    add(elliptic_e(t), [HALF, 3 * HALF], [], [0], [0], t * exp_polar(-I * pi), Rational(-1, 2) / 2, hint=negative)
+    add(elliptic_k(t), [HALF, HALF], [], [0], [0], -t, HALF, hint=not_negative)
+    add(elliptic_e(t), [HALF, 3 * HALF], [], [0], [0], -t, Rational(-1, 2) / 2, hint=not_negative)
+
+    _add_more_entries(table)
+
+
+def _add_entry(table: Table, formula: Expr, an: Sequence[ExprLike], ap: Sequence[ExprLike],
+               bm: Sequence[ExprLike], bq: Sequence[ExprLike], arg: ExprLike, fac: ExprLike = ONE,
+               cond: BooleanLike = true, hint: Hint = _always, key: Optional[Expr] = None) -> None:
+    """A formula ``fac * G(arg)`` of the table, filed under the types of
+    the functions of ``key`` (of ``formula`` by default: a wild standing
+    for a function of ``z`` hides its type)."""
+    _add_terms(table, formula, _fixed([(to_expr(fac), _g(an, ap, bm, bq, arg))]), cond, hint, key)
+
+
+def _add_terms(table: Table, formula: Expr, terms: TermsBuilder, cond: BooleanLike = true, hint: Hint = _always,
+               key: Optional[Expr] = None) -> None:
+    table.setdefault(_mytype(formula if key is None else key, z), []).append(
+        TableEntry(formula, terms, to_boolean(cond), hint))
+
+
+def _unpolarified(subs: MatchDict, w: Wild) -> Expr:
+    return unpolarify(_expr(w.subs(subs)))
+
+
+def _nonnegative_integer(k: Basic) -> bool:
+    """A degree of an orthogonal polynomial: an integer ``>= 0``, a symbol
+    so declared included."""
+    return isinstance(k, Expr) and k.is_integer is True and k.is_nonnegative is True
+
+
+def _add_more_entries(table: Table) -> None:
+    """The formulas of the table beyond SymPy's (each checked against
+    mpmath at real and complex points in the tests): the inverse
+    trigonometric and hyperbolic functions, the Airy functions, the
+    polylogarithms ``Li_n(-t)``, the incomplete gamma functions, the
+    spherical Bessel and Hankel functions, the classical orthogonal
+    polynomials times their weights and the complementary complete
+    elliptic integrals on ``(0, 1)``. ``t = p*z**q``; a formula holding on
+    ``Re t > 0`` only carries the condition ``|arg p| < pi/2`` (the
+    variable of the integrals is positive), one holding for a negative
+    ``t`` only the hint that ``p`` is negative; the formulas with a step
+    ``heaviside(c - z)`` hold when the step is at ``t = 1``
+    (``p*c**q = 1``, ``q > 0``)."""
+    p, q, a, b, c = _wild('p'), _wild('q'), _wild('a'), _wild('b'), _wild('c')
+    n = Wild('n', properties=[_positive_integer])
+    m = Wild('m', properties=[_nonnegative_integer])
+    # an exponential's exponent, a function of z
+    e = Wild('e')
+    t = p * z**q
+    right_half_plane = lt(abs_(arg_(p)), pi / 2)
+
+    def step_at_one(subs: MatchDict) -> bool:
+        # heaviside(c - z) is heaviside(1 - t): t = p*z**q is 1 at z = c, and grows
+        P, Q, C = _unpolarified(subs, p), _unpolarified(subs, q), _unpolarified(subs, c)
+        return Q.is_positive is True and C.is_positive is True and (P * C**Q - 1).is_zero is True
+
+    def negative(subs: MatchDict) -> bool:
+        return _unpolarified(subs, p).is_extended_negative is True
+
+    def exp_of_minus(power: int) -> Hint:
+        # exp(e) with e = -t**power (a wild e: the matcher of the core does
+        # not match exp(-t)*assoc_laguerre(n, a, t) directly)
+        def hint(subs: MatchDict) -> bool:
+            E = _unpolarified(subs, e)
+            T = unpolarify(_expr(t.subs(subs)))
+            return expand(E + T**power) == 0
+        return hint
+
+    # [P], 8.4.6 (the Mellin transform -pi/(2 s cos(pi s/2)) of arctan,
+    # -1 < Re s < 0, [Erdelyi] 6.5 (21)): arctan and arccot on Re t > 0,
+    # where t**2 is on the principal sheet (atan(-t) = -atan(t) is
+    # evaluated before)
+    _add_entry(table, atan(t), [HALF, 1], [], [HALF], [0], t**2, HALF, right_half_plane)
+    _add_entry(table, acot(t), [HALF], [1], [HALF, 0], [], t**2, HALF, right_half_plane)
+    # [P], 8.4.7: asinh t = t 2F1(1/2, 1/2; 3/2; -t**2), on Re t > 0
+    _add_entry(table, asinh(t), [1, 1], [], [HALF], [0], t**2, 1 / (2 * sqrt(pi)), right_half_plane)
+    # arccosh on (1, oo) (the Mellin transform -sqrt(pi) Gamma(-s/2)/(2 s Gamma((1 - s)/2)), Re s < 0)
+    _add_entry(table, acosh(t) * heaviside(z - c), [1, 1], [], [], [0, HALF], t**2, sqrt(pi) / 2,
+               hint=step_at_one)
+    # arcsin and arccos on (0, 1): acos(t) = (sqrt(pi)/2) G^{2,0}_{2,2}(t**2 | 1, 1; 0, 1/2) there (the
+    # Mellin transform sqrt(pi) Gamma((s + 1)/2)/(2 s Gamma(s/2 + 1)), Re s > 0), asin = pi/2 - acos
+    _add_entry(table, acos(t) * heaviside(c - z), [], [1, 1], [0, HALF], [], t**2, sqrt(pi) / 2, hint=step_at_one)
+    _add_terms(table, asin(t) * heaviside(c - z),
+               _fixed([(pi / 2, _g([], [1], [0], [], t)), (-sqrt(pi) / 2, _g([], [1, 1], [0, HALF], [], t**2))]),
+               hint=step_at_one)
+
+    # Airy functions (DLMF 9.6.1, 9.6.3, 9.6.6, 9.6.9: Ai(t) = sqrt(t/3) K_{1/3}(2 t**(3/2)/3)/pi, and
+    # [P] 8.4.23.1, 8.4.22.1 for K and I); entire, so the polar forms hold for every t
+    third = Rational(1, 3)
+    w = t**3 / 9
+    _add_entry(table, airyai(t), [], [], [0, third], [], w, Integer(3)**Rational(-1, 6) / (2 * pi))
+    _add_entry(table, airyaiprime(t), [], [], [0, 2 * third], [], w, -Integer(3)**Rational(1, 6) / (2 * pi))
+    # Bi(t) = sqrt(t/3) (I_{-1/3} + I_{1/3})(2 t**(3/2)/3), Bi'(t) = t (I_{-2/3} + I_{2/3})(...)/sqrt(3)
+    bi = Integer(3)**Rational(-1, 6) * pi
+    _add_terms(table, airybi(t), _fixed([(bi, _g([], [HALF], [0], [third, HALF], w)),
+                                         (bi, _g([], [5 * third / 2], [third], [0, 5 * third / 2], w))]))
+    bi_prime = Integer(3)**Rational(1, 6) * pi
+    _add_terms(table, airybiprime(t), _fixed([(bi_prime, _g([], [HALF], [0], [2 * third, HALF], w)),
+                                              (bi_prime, _g([], [7 * third / 2], [2 * third], [0, 7 * third / 2], w))]))
+
+    # polylogarithms of a negative argument (the Mellin transform
+    # -Gamma(1 + s) Gamma(-s)**(n + 1)/Gamma(1 - s)**n of Li_n(-x), -1 < Re s < 0, [P] 8.4.17):
+    # Li_n(t) = -G^{1,n+1}_{n+1,n+1}(-t | 1, ..., 1; 1, 0, ..., 0) for t < 0 (on the cut t > 1 the
+    # G-function is not the principal value: no formula for a positive t)
+    def make_polylog(subs: MatchDict) -> list[tuple[Expr, MeijerG]]:
+        N = subs[n]
+        if not isinstance(N, Integer):
+            raise TypeError("the order of the polylogarithm must be an integer")
+        return [(-ONE, _g([1] * (N.p + 1), [], [1], [0] * N.p, t * exp_polar(-I * pi)))]
+    _add_terms(table, polylog(n, t), make_polylog, hint=negative)
+
+    # incomplete gamma functions ([P] 8.4.16.1, 8.4.16.2; DLMF 8.6.2 for the Mellin transforms),
+    # polar in t: Gamma(a, t) = G^{2,0}_{1,2}(t | 1; a, 0), gamma(a, t) = G^{1,1}_{1,2}(t | 1; a, 0)
+    def not_pole(subs: MatchDict) -> bool:
+        value = _unpolarified(subs, a)
+        return not (isinstance(value, Integer) and value.p <= 0)
+    _add_entry(table, uppergamma(a, t), [], [1], [a, 0], [], t)
+    _add_entry(table, lowergamma(a, t), [1], [], [a], [0], t, hint=not_pole)
+
+    # spherical Bessel functions sqrt(pi/(2 t)) J_{a+1/2}(t) and sqrt(pi/(2 t)) Y_{a+1/2}(t) (DLMF 10.47.3,
+    # 10.47.4, [P] 8.4.19.1, 8.4.20.1); Hankel functions J +- I Y (DLMF 10.4.3)
+    nu = a + HALF
+    root = sqrt(pi / 2) * p**(-HALF) * z**(-q / 2)
+    _add_entry(table, jn(a, t), [], [], [nu / 2], [-nu / 2], t**2 / 4, root)
+    _add_entry(table, yn(a, t), [], [-(nu + 1) / 2], [nu / 2, -nu / 2], [-(nu + 1) / 2], t**2 / 4, root)
+    for sign_, hankel in ((1, hankel1), (-1, hankel2)):
+        _add_terms(table, hankel(a, t), _fixed([
+            (ONE, _g([], [], [a / 2], [-a / 2], t**2 / 4)),
+            (sign_ * I, _g([], [-(a + 1) / 2], [a / 2, -a / 2], [-(a + 1) / 2], t**2 / 4))]))
+
+    # orthogonal polynomials of symbolic degree times their weights ([P] 8.4.33-8.4.36; the Mellin
+    # transforms by Rodrigues' formula, and the Pfaff-Saalschuetz sum DLMF 16.4.3 for Jacobi's); the
+    # degree unpolarified in the factors
+    def degree(subs: MatchDict) -> Expr:
+        return _unpolarified(subs, m)
+
+    # exp(-t) L_m^a(t) = G^{1,1}_{1,2}(t | -m - a; 0, -a)/m!
+    def laguerre_terms(alpha: Expr) -> TermsBuilder:
+        def build(subs: MatchDict) -> list[tuple[Expr, MeijerG]]:
+            return [(1 / factorial(degree(subs)), _g([-m - alpha], [], [0], [-alpha], t))]
+        return build
+    _add_terms(table, exp(e) * assoc_laguerre(m, a, t), laguerre_terms(a), hint=exp_of_minus(1),
+               key=exp(-t) * assoc_laguerre(m, a, t))
+    _add_terms(table, exp(e) * laguerre(m, t), laguerre_terms(ZERO), hint=exp_of_minus(1),
+               key=exp(-t) * laguerre(m, t))
+    # exp(-t**2) H_m(t) = 2**m G^{2,0}_{1,2}(t**2 | (1 - m)/2; 0, 1/2)
+    _add_entry(table, exp(e) * hermite(m, t), [], [(1 - m) / 2], [0, HALF], [], t**2, 2**m,
+               hint=exp_of_minus(2), key=exp(-t) * hermite(m, t))
+
+    # on (0, 1), with s = t/2 (the matcher of the core binds p in t - 1, not in 2*t - 1):
+    # (1 - s)**a P_m^{(a, b)}(2 s - 1) = (-1)**m Gamma(m + a + 1)/m! G^{1,1}_{2,2}(s | -m - b, m + a + 1; 0, -b),
+    # which is zero for s > 1 (the residues on the right vanish for an integer m)
+    def step_at_two(subs: MatchDict) -> bool:
+        P, Q, C = _unpolarified(subs, p), _unpolarified(subs, q), _unpolarified(subs, c)
+        return Q.is_positive is True and C.is_positive is True and (P * C**Q - 2).is_zero is True
+
+    def jacobi_terms(subs: MatchDict) -> list[tuple[Expr, MeijerG]]:
+        N, A = degree(subs), _unpolarified(subs, a)
+        return [((-1)**N * gamma(N + A + 1) / factorial(N), _g([-m - b], [m + a + 1], [0], [-b], t / 2))]
+    _add_terms(table, (1 - t / 2)**a * jacobi(m, a, b, t - 1) * heaviside(c - z), jacobi_terms, hint=step_at_two)
+
+    def legendre_terms(subs: MatchDict) -> list[tuple[Expr, MeijerG]]:
+        return [((-1)**degree(subs), _g([-m], [m + 1], [0], [0], t / 2))]
+    _add_terms(table, legendre(m, t - 1) * heaviside(c - z), legendre_terms, hint=step_at_two)
+
+    # complementary complete elliptic integrals on (0, 1) (the Mellin transforms
+    # Gamma(s)**2/Gamma(s + 1/2)**2 and Gamma(s) Gamma(s + 1)/(Gamma(s + 1/2) Gamma(s + 3/2)) of
+    # 2F1(1/2, -+1/2; 1; 1 - t), by Gauss's sum; DLMF 19.5.1, 19.5.2, 15.4.20)
+    _add_entry(table, elliptic_k(1 - t) * heaviside(c - z), [], [HALF, HALF], [0, 0], [], t, pi / 2,
+               hint=step_at_one)
+    _add_entry(table, elliptic_e(1 - t) * heaviside(c - z), [], [HALF, 3 * HALF], [0, 1], [], t, pi / 2,
+               hint=step_at_one)
 
 
 _lookup_table: Table = {}
@@ -704,6 +908,130 @@ def _canonical_coeff(node: Basic) -> Basic:
     return _relation(type(rel), lhs, rhs)
 
 
+def _positive_monomial(e: Expr) -> Optional[dict[Symbol, Fraction]]:
+    """The exponents of ``e`` when it is a product of rational powers of
+    positive symbols (at least one), ``None`` otherwise."""
+    exponents: dict[Symbol, Fraction] = {}
+    for factor_ in Mul.make_args(e):
+        base, exponent = (factor_.base, factor_.exp) if isinstance(factor_, Pow) else (factor_, ONE)
+        if not isinstance(base, Symbol) or base.is_positive is not True or not isinstance(exponent, Rational):
+            return None
+        exponents[base] = exponents.get(base, Fraction(0)) + Fraction(exponent.p, exponent.q)
+    return exponents or None
+
+
+def _readable_relation(node: Basic) -> Basic:
+    """A relation of the conditions in a readable form: the rational
+    content of a sum divided out (``re(a)/2 + re(b)/2 > 0`` as
+    ``re(a) + re(b) > 0``), a difference as a comparison (``re(a) -
+    re(b) > 0`` as ``re(a) > re(b)``), and a monomial in positive symbols
+    compared with a positive number by its lowest root, the negative
+    powers multiplied out (``b**2/a**2 < 1`` as ``b < a``, which holds
+    for ``a, b > 0`` only)."""
+    if not isinstance(node, (Lt, Le, Gt, Ge, Eq, Ne)) or not isinstance(node.rhs, Rational):
+        return node
+    cls = type(node)
+    lhs: Expr = node.lhs
+    rhs: Expr = node.rhs
+    if isinstance(lhs, Add):
+        content, primitive = lhs.primitive()
+        if isinstance(content, Rational) and content.is_positive and content != 1:
+            lhs, rhs = primitive, rhs / content
+        if rhs == 0 and isinstance(lhs, Add) and len(lhs.args) == 2:
+            first, second = (_expr(t).as_coeff_Mul() for t in lhs.args)
+            if first[0] == -second[0] and first[0] != 0:
+                bigger, smaller = (first[1], second[1]) if first[0].is_positive else (second[1], first[1])
+                return _relation(cls, bigger, smaller)
+        return _relation(cls, lhs, rhs)
+    exponents = _positive_monomial(lhs)
+    if exponents is None or not rhs.is_positive or (len(exponents) == 1 and 1 in exponents.values()):
+        return node
+    step = Fraction(0)
+    for e in exponents.values():
+        step = _gcd_fraction(step, e)
+    root = number_from_fraction(step)
+    above: Expr = ONE
+    below: Expr = ONE
+    for symbol_, e in exponents.items():
+        if e > 0:
+            above = above * symbol_**number_from_fraction(e / step)
+        elif e < 0:
+            below = below * symbol_**number_from_fraction(-e / step)
+    bound = rhs**(1 / root)
+    return _canonical_coeff(_relation(cls, above, bound * below))
+
+
+def _gcd_fraction(a: Fraction, b: Fraction) -> Fraction:
+    """The greatest common divisor of two rationals (of their absolute
+    values)."""
+    a, b = abs(a), abs(b)
+    return Fraction(gcd(a.numerator * b.denominator, b.numerator * a.denominator), a.denominator * b.denominator)
+
+
+#: a bound of a relation ``lhs > c`` (or ``<``): its value and whether it is strict
+_Bound = tuple[Expr, bool]
+
+
+def _stronger_lower(u: _Bound, v: _Bound) -> bool:
+    """Whether the lower bound ``u`` implies ``v``."""
+    if u[0] == v[0]:
+        return u[1] or not v[1]
+    return gt(u[0], v[0]) is true
+
+
+def _stronger_upper(u: _Bound, v: _Bound) -> bool:
+    if u[0] == v[0]:
+        return u[1] or not v[1]
+    return lt(u[0], v[0]) is true
+
+
+def _bound_of(node: Basic) -> Optional[tuple[Expr, bool, _Bound]]:
+    """``(lhs, is_lower, bound)`` of ``lhs > c``, ``lhs >= c``, ``lhs < c``
+    or ``lhs <= c`` with a real number ``c``."""
+    if isinstance(node, (Gt, Ge, Lt, Le)) and isinstance(node.rhs, (Rational, Float)) \
+            and not isinstance(node.lhs, (Rational, Float)):
+        return node.lhs, isinstance(node, (Gt, Ge)), (node.rhs, isinstance(node, (Gt, Lt)))
+    return None
+
+
+def _merged_bounds(cond: Boolean) -> Boolean:
+    """The bounds on the same expression merged: in a conjunction the
+    strongest lower and upper bounds are kept (``re(s) > -2`` and
+    ``re(s) > -1`` as ``re(s) > -1``; an empty interval is ``false``), in a
+    disjunction the weakest of each direction."""
+    if not isinstance(cond, (And, Or)):
+        return cond
+    args = [_merged_bounds(to_boolean(a)) for a in cond.args]
+    conjunction = isinstance(cond, And)
+    kept: dict[tuple[Expr, bool], _Bound] = {}
+    others: list[Boolean] = []
+    for a in args:
+        found = _bound_of(a)
+        if found is None:
+            others.append(a)
+            continue
+        lhs, lower, bound = found
+        key = (lhs, lower)
+        if key not in kept:
+            kept[key] = bound
+            continue
+        stronger = _stronger_lower(bound, kept[key]) if lower else _stronger_upper(bound, kept[key])
+        weaker = _stronger_lower(kept[key], bound) if lower else _stronger_upper(kept[key], bound)
+        if conjunction and stronger or not conjunction and weaker:
+            kept[key] = bound
+        elif not (stronger or weaker):
+            others.append(a)
+    bounds: list[Boolean] = []
+    for (lhs, lower), (value, strict) in kept.items():
+        if conjunction and lower and (lhs, False) in kept:
+            top, top_strict = kept[(lhs, False)]
+            if ge(value, top) is true and (value != top or strict or top_strict):
+                return false
+        cls: type[Relational] = (Gt if strict else Ge) if lower else (Lt if strict else Le)
+        bounds.append(_relation(cls, lhs, value))
+    return and_(*others, *bounds) if conjunction else or_(*others, *bounds)
+
+
 _P: Final = Wild('p')
 _Q: Final = Wild('q')
 _R: Final = Wild('r')
@@ -769,11 +1097,12 @@ def _condsimp(cond: Boolean, first: bool = True) -> Boolean:
     >>> _condsimp(Or(x < y, Eq(x, y)))
     x <= y
     """
+    top = first
     if first:
         cond = to_boolean(cond.replace(lambda node: isinstance(node, Relational), _canonical_coeff))
         first = False
     if not isinstance(cond, BooleanFunction):
-        return cond
+        return _readable(cond) if top else cond
     cond = to_boolean(cond._evaluated(tuple(_condsimp(to_boolean(a), first) for a in cond.args)))
     change = True
     while change:
@@ -810,7 +1139,70 @@ def _condsimp(cond: Boolean, first: bool = True) -> Boolean:
                 break
         if not isinstance(cond, BooleanFunction):
             break
+    if top:
+        return _readable(cond)
     return to_boolean(cond.replace(lambda node: isinstance(node, Relational), _rel_touchup))
+
+
+def _readable(cond: Boolean) -> Boolean:
+    """The last passes of :func:`_condsimp`: ``Eq(arg(p), 0)`` as ``p > 0``
+    (:func:`_rel_touchup`), the sectors of the principal argument as half
+    planes (:func:`_argument_relation`), the relations in readable forms
+    (:func:`_readable_relation`), the common conjuncts of a disjunction
+    taken out (:func:`_factored`) and the bounds merged
+    (:func:`_merged_bounds`)."""
+    cond = to_boolean(cond.replace(lambda node: isinstance(node, Relational), _rel_touchup))
+    cond = to_boolean(cond.replace(lambda node: isinstance(node, Relational), _argument_relation))
+    cond = to_boolean(cond.replace(lambda node: isinstance(node, Relational), _canonical_coeff))
+    cond = to_boolean(cond.replace(lambda node: isinstance(node, Relational), _readable_relation))
+    return _merged_bounds(_factored(cond))
+
+
+def _argument_relation(node: Basic) -> Basic:
+    """A sector of the principal argument of a number ``p`` which is not
+    polar as a half plane: ``Abs(arg(p)) < pi/2`` as ``re(p) > 0``,
+    ``Abs(arg(p)) <= pi/2`` as ``re(p) >= 0`` and ``p != 0``,
+    ``Eq(Abs(arg(p)), 0)`` as ``p > 0`` and ``Eq(Abs(arg(p)), pi/2)`` as
+    ``Eq(re(p), 0)`` and ``p != 0`` (``arg(0)`` is not defined: the
+    conditions exclude ``p = 0``)."""
+    if not isinstance(node, (Lt, Le, Eq)) or not isinstance(node.lhs, Abs):
+        return node
+    inner = node.lhs.args[0]
+    if not isinstance(inner, Arg):
+        return node
+    p_ = _expr(inner.args[0])
+    if p_.is_polar is True or p_.has(ExpPolar, PolarLift):
+        return node
+    if node.rhs == pi / 2:
+        if isinstance(node, Lt):
+            return gt(re(p_), 0)
+        if isinstance(node, Le):
+            return and_(ge(re(p_), 0), ne(p_, 0))
+        return and_(eq(re(p_), 0), ne(p_, 0))
+    if node.rhs == 0 and isinstance(node, Eq):
+        return gt(p_, 0)
+    return node
+
+
+def _factored(cond: Boolean) -> Boolean:
+    """``cond`` with the absorbed terms left out (``A | (A & B)`` as
+    ``A``, ``A & (A | B)`` as ``A``) and the conjuncts common to all the
+    terms of a disjunction taken out (``(A & B) | (A & C)`` as
+    ``A & (B | C)``)."""
+    if not isinstance(cond, (And, Or)):
+        return cond
+    args = [_factored(to_boolean(a)) for a in cond.args]
+    dual: type[BooleanFunction] = Or if isinstance(cond, And) else And
+    kept = [a for a in args
+            if not (isinstance(a, dual) and any(b is not a and b in a.args for b in args))]
+    if isinstance(cond, And):
+        return and_(*kept)
+    if len(kept) > 1 and all(isinstance(a, And) for a in kept):
+        common = [c for c in kept[0].args if all(c in a.args for a in kept[1:])]
+        if common:
+            rest = [and_(*[to_boolean(c) for c in a.args if c not in common]) for a in kept]
+            return and_(*[to_boolean(c) for c in common], _factored(or_(*rest)))
+    return or_(*kept)
 
 
 # PORTED FROM SYMPY: sympy/integrals/meijerint.py:_eval_cond
@@ -1014,6 +1406,103 @@ def _negative(e: Expr) -> bool:
     return e.is_negative is True
 
 
+def _left_supported(g: MeijerG) -> bool:
+    """Whether ``g`` is a `G^{p,0}_{p,p}`, which vanishes for `|z| > 1`
+    (no poles to the left of the contour: [L], section 5.2; ``H(1 - z)``,
+    ``(1 - z)**a*H(1 - z)``)."""
+    return not g.an and not g.bother and len(g.bm) == len(g.aother) >= 1
+
+
+def _right_supported(g: MeijerG) -> bool:
+    """Whether ``g`` is a `G^{0,p}_{p,p}`, which vanishes for `|z| < 1`
+    (``H(z - 1)``, ``(z - 1)**a*H(z - 1)``)."""
+    return not g.bm and not g.aother and len(g.an) == len(g.bother) >= 1
+
+
+def _inverted(g1: MeijerG, g2: MeijerG, x: Symbol) -> tuple[MeijerG, MeijerG]:
+    """The pair of G-functions of the same integral after the substitution
+    `x \\to 1/x`: `\\int_0^\\infty G_1(\\sigma x) G_2(\\omega x) dx =
+    \\sigma^{-2} \\int_0^\\infty G_1'(x/\\sigma) G_2'(x/\\omega) dx`, the
+    G-functions flipped ([L], section 5.2) and the factor `x^{-2}` of the
+    Jacobian taken into the first one (its parameters lowered by 2)."""
+    def lowered(params: Sequence[Expr]) -> list[Expr]:
+        return [c - 2 for c in params]
+    f1 = _replace_symbol(_flip_g(g1), x, 1 / x)
+    f1 = _g(lowered(f1.an), lowered(f1.aother), lowered(f1.bm), lowered(f1.bother), f1.argument)
+    return f1, _replace_symbol(_flip_g(g2), x, 1 / x)
+
+
+def _truncated_conditions(gl: MeijerG, go: MeijerG, x: Symbol, valid: Boolean) -> Boolean:
+    """A sufficient condition for the theorem of :func:`_int0oo` when
+    ``gl`` is a `G^{u,0}_{u,u}(\\sigma x)`, which vanishes for
+    `x > 1/\\sigma` (``valid``: the parameters of both functions do not
+    differ by positive integers, condition (1) of [P]).
+
+    The integral is over `(0, 1/\\sigma)` only, so nothing at infinity
+    matters, and [P] (section 2.24.1) has no case for it when the other
+    function ``go`` (of argument `\\omega x`) is outside the sector of its
+    Mellin–Barnes integral: ``exp(x)``, ``besseli(0, x)``, ``sqrt(2 - x)``
+    or ``elliptic_k(x)`` times ``heaviside(1 - x)`` were refused. The
+    theorem holds for them: for `p < q` the residue series of ``go`` (the
+    poles of its `b_j`, `j \\le m`) converges for every `x`, uniformly on
+    `[0, 1/\\sigma]`, and its integral term by term against the Mellin
+    transform of ``gl`` (the Mellin transform of a function which vanishes
+    for `x > 1/\\sigma`) is the residue series of the G-function of the
+    result ([L], section 5.6, Slater's theorem); for `p = q` the series
+    converges for `|\\omega x| < 1`, so for `|\\omega| < \\sigma`, and up to
+    `|\\omega| = \\sigma` by Abel's theorem when the product is integrable
+    at `x = 1/\\sigma`: ``gl`` behaves there as `(1 - \\sigma x)^{-\\rho}`
+    and ``go``, on the ray `|\\arg \\omega| = c^* \\pi` of its singular point,
+    as a function regular there plus `(1 - \\omega x)^{-\\mu}` times one
+    (the exponents of its differential equation at the singular point
+    are `0, 1, \\ldots, p - 2` and `-\\mu`).
+
+    The conditions: `\\sigma > 0`, `\\Re \\rho < 1` (``gl`` integrable at
+    its end), `\\Re(1 + d_h + b_j) > 0` (condition (2) of [P]: the product
+    integrable at 0), and `p < q, m \\ge 1`, or `p = q` and
+    `|\\omega| < \\sigma` or (`|\\omega| = \\sigma`, `|\\arg \\omega| = c^*
+    \\pi`, `\\Re(\\mu + \\rho) < 1`). For `p > q` (``go`` only has an
+    asymptotic expansion at 0) the cases 2 and 10 of [P] are complete.
+    Sufficient, not necessary: an integral over a range where ``go`` has
+    its singular point inside is left to the cases of [P].
+    """
+    sigma, _ = _get_coeff_exp(gl.argument, x)
+    omega, _ = _get_coeff_exp(go.argument, x)
+    m, n, p, q = len(go.bm), len(go.an), len(go.ap), len(go.bq)
+    rho = gl.nu + 1
+    mu = go.nu + Rational(p - q, 2) + 1
+    if not _positive(sigma) or p > q or (p < q and m == 0):
+        return false
+    conds: list[Boolean] = [valid, lt(re(rho), 1)]
+    conds += [gt(re(1 + d + b), 0) for d in gl.bm for b in go.bm]
+    if p == q:
+        cstar = m + n - p
+        conds.append(or_(lt(abs_(omega), sigma),
+                         and_(eq(abs_(omega), sigma), eq(abs_(unbranched_argument(omega)), cstar * pi),
+                              lt(re(mu + rho), 1))))
+    return and_(*conds)
+
+
+def _truncation_cases(g1: MeijerG, g2: MeijerG, x: Symbol, valid: Boolean) -> Boolean:
+    """The conditions of :func:`_truncated_conditions` for whichever of
+    ``g1`` and ``g2`` vanishes on one side of a point: for `x > 1/\\sigma`
+    directly, for `x < 1/\\sigma` after the substitution `x \\to 1/x`
+    (:func:`_inverted`), which turns a `G^{0,u}_{u,u}` into a
+    `G^{u,0}_{u,u}`."""
+    conds: list[Boolean] = []
+    if _left_supported(g1):
+        conds.append(_truncated_conditions(g1, g2, x, valid))
+    if _left_supported(g2):
+        conds.append(_truncated_conditions(g2, g1, x, valid))
+    if _right_supported(g1) or _right_supported(g2):
+        f1, f2 = _inverted(g1, g2, x)
+        if _left_supported(f1):
+            conds.append(_truncated_conditions(f1, f2, x, valid))
+        if _left_supported(f2):
+            conds.append(_truncated_conditions(f2, f1, x, valid))
+    return or_(*conds)
+
+
 # PORTED FROM SYMPY: sympy/integrals/meijerint.py:_check_antecedents
 def _check_antecedents(g1: MeijerG, g2: MeijerG, x: Symbol) -> Boolean:
     """The condition under which the theorem for the integral of the
@@ -1106,8 +1595,12 @@ def _check_antecedents(g1: MeijerG, g2: MeijerG, x: Symbol) -> Boolean:
                       c1, c2, c3, c10))  # 3
     conds.append(and_(eq(p, q), eq(u, v), eq(bstar, 0), eq(cstar, 0), _positive(sigma), _positive(omega),
                       lt(re(mu), 1), lt(re(rho), 1), ne(sigma, omega), c1, c2, c3))  # 4
-    conds.append(and_(eq(p, q), eq(u, v), eq(bstar, 0), eq(cstar, 0), _positive(sigma), _positive(omega),
-                      lt(re(mu + rho), 1), ne(omega, sigma), c1, c2, c3))  # 5
+    # case 5 of [P] (Re(mu + rho) < 1 for sigma != omega) is left out: it
+    # gave (1 - 2*x)**(-3/2)*(1 - x)**2 over (0, 1/2), which diverges, the
+    # value -1/(12*sqrt(pi)); its integrals are those of
+    # _truncation_cases (the singular point of the one at the end of the
+    # range of the other, for sigma == omega)
+    conds.append(_truncation_cases(g1, g2, x, to_boolean(c1)))
     conds.append(and_(gt(p, q), _positive(s), _positive(bstar), ge(cstar, 0), c1, c2, c3, c5, c10, c13))  # 6
     conds.append(and_(lt(p, q), _positive(t), _positive(bstar), ge(cstar, 0), c1, c2, c3, c4, c10, c13))  # 7
     conds.append(and_(gt(u, v), _positive(m), _positive(cstar), ge(bstar, 0), c1, c2, c3, c7, c11, c12))  # 8
@@ -1122,10 +1615,22 @@ def _check_antecedents(g1: MeijerG, g2: MeijerG, x: Symbol) -> Boolean:
                       c1, c2, c3, c6, c11))  # 13
     conds.append(and_(lt(p, q), gt(u, v), ge(bstar, 0), ge(cstar, 0), c1, c2, c3, c4, c7, c11, c13))  # 14
     conds.append(and_(gt(p, q), lt(u, v), ge(bstar, 0), ge(cstar, 0), c1, c2, c3, c5, c6, c11, c13))  # 15
+    # condition (14) of cases 16 and 17 is for phi = 0, where the phases of
+    # the oscillations at the end (infinity for 17) are of the same order
+    # and may cancel; for phi != 0 the integral converges when the
+    # oscillating terms do (condition 9 for 17, |phi| in it: the amplitude
+    # x**(alpha - 1 + (rho - 1/2)/(v - u) + (mu - 1/2)/(q - p)) against the
+    # faster phase), the algebraic terms of the one against the oscillating
+    # terms of the other (conditions 4 and 6) and the algebraic ones
+    # together (condition 3); as SymPy read it (14) required phi = 0, and
+    # cos(x**2)*besselj(0, x) over (0, oo) was refused. (REDUCE's tst14
+    # takes Re(mu + rho + v - u) < 1 for phi != 0, which depends on the
+    # factor the power of x is put in.)
+    c14_16_17 = or_(c14, ne(phi, 0))
     conds.append(and_(gt(p, q), gt(u, v), ge(bstar, 0), ge(cstar, 0),
-                      c1, c2, c3, c5, c7, c8, c11, c13, c14))  # 16
+                      c1, c2, c3, c5, c7, c8, c11, c13, c14_16_17))  # 16
     conds.append(and_(lt(p, q), lt(u, v), ge(bstar, 0), ge(cstar, 0),
-                      c1, c2, c3, c4, c6, c9, c11, c13, c14))  # 17
+                      c1, c2, c3, c4, c6, c9, c11, c13, c14_16_17))  # 17
     conds.append(and_(eq(t, 0), _positive(s), _positive(bstar), _positive(phi), c1, c2, c10))  # 18
     conds.append(and_(eq(s, 0), _positive(t), _positive(bstar), _negative(phi), c1, c3, c10))  # 19
     conds.append(and_(eq(n, 0), _positive(m), _positive(cstar), _negative(phi), c1, c2, c12))  # 20
@@ -1135,13 +1640,23 @@ def _check_antecedents(g1: MeijerG, g2: MeijerG, x: Symbol) -> Boolean:
 
     # the cases of [Luke1969], not covered by Prudnikov's: the integral
     # exists from 0 to a > 0, G1 decays exponentially at infinity and the
-    # Mellin transform of G2 exists
+    # Mellin transform of G2 exists (E1; E2 to E4 by symmetry). The other
+    # function may oscillate at the end where the first one does not
+    # decay (on the edge of its sector, p > q for G2 at 0 in E1): its
+    # oscillations against the powers of the first one there are
+    # conditions 5, 4, 7 and 6 of [P] (SymPy leaves them out, and gave
+    # x*exp(-3/(2*x))*besselj(1/3, x), which grows as x**(1/2)*cos(x), a
+    # value over (0, oo))
     mt1_exists = _check_antecedents_1(g1, x, helper=True)
     mt2_exists = _check_antecedents_1(g2, x, helper=True)
-    conds.append(and_(mt2_exists, eq(t, 0), lt(u, s), _positive(bstar), c10, c1, c2, c3))  # E1
-    conds.append(and_(mt2_exists, eq(s, 0), lt(v, t), _positive(bstar), c10, c1, c2, c3))  # E2
-    conds.append(and_(mt1_exists, eq(n, 0), lt(p, m), _positive(cstar), c12, c1, c2, c3))  # E3
-    conds.append(and_(mt1_exists, eq(m, 0), lt(q, n), _positive(cstar), c12, c1, c2, c3))  # E4
+    conds.append(and_(mt2_exists, eq(t, 0), lt(u, s), _positive(bstar), c10, c1, c2, c3,
+                      or_(le(p, q), c12, c5)))  # E1
+    conds.append(and_(mt2_exists, eq(s, 0), lt(v, t), _positive(bstar), c10, c1, c2, c3,
+                      or_(ge(p, q), c12, c4)))  # E2
+    conds.append(and_(mt1_exists, eq(n, 0), lt(p, m), _positive(cstar), c12, c1, c2, c3,
+                      or_(le(u, v), c10, c7)))  # E3
+    conds.append(and_(mt1_exists, eq(m, 0), lt(q, n), _positive(cstar), c12, c1, c2, c3,
+                      or_(ge(u, v), c10, c6)))  # E4
 
     # a short cut when one of these holds: the rest are corner cases
     r = or_(*conds)
@@ -1154,11 +1669,15 @@ def _check_antecedents(g1: MeijerG, g2: MeijerG, x: Symbol) -> Boolean:
     conds.append(and_(gt(m + n, q), eq(s, 0), eq(phi, 0), _positive(t), _positive(bstar), _negative(cstar),
                       lt(abs_(unbranched_argument(omega)), (m + n - q + 1) * pi),
                       c1, c3, c10, c14, c15))  # 25
+    # the upper bound (c* + 1)*pi of cases 26 and 27 (that of the symmetric
+    # cases 32 and 33) was missing, as in SymPy
     conds.append(and_(eq(p, q - 1), eq(t, 0), eq(phi, 0), _positive(s), _positive(bstar),
                       ge(cstar, 0), lt(cstar * pi, abs_(unbranched_argument(omega))),
+                      lt(abs_(unbranched_argument(omega)), (cstar + 1) * pi),
                       c1, c2, c10, c14, c15))  # 26
     conds.append(and_(eq(p, q + 1), eq(s, 0), eq(phi, 0), _positive(t), _positive(bstar),
                       ge(cstar, 0), lt(cstar * pi, abs_(unbranched_argument(omega))),
+                      lt(abs_(unbranched_argument(omega)), (cstar + 1) * pi),
                       c1, c3, c10, c14, c15))  # 27
     conds.append(and_(lt(p, q - 1), eq(t, 0), eq(phi, 0), _positive(s), _positive(bstar),
                       ge(cstar, 0), lt(cstar * pi, abs_(unbranched_argument(omega))),
@@ -1168,6 +1687,10 @@ def _check_antecedents(g1: MeijerG, g2: MeijerG, x: Symbol) -> Boolean:
                       lt(cstar * pi, abs_(unbranched_argument(omega))),
                       lt(abs_(unbranched_argument(omega)), (m + n - q + 1) * pi),
                       c1, c3, c10, c14, c15))  # 29
+    # [P] has s + t > u (as in the symmetric case 24): with the bound on
+    # arg(sigma) this differs from SymPy's s + t > 0 for s + t = u only,
+    # whose values agree with quadrature (G^{1,0}_{1,2}, G^{2,0}_{2,3},
+    # G^{1,1}_{2,3} times exp(-x)*x**d at random parameters)
     conds.append(and_(eq(n, 0), eq(phi, 0), gt(s + t, 0), _positive(m), _positive(cstar), _negative(bstar),
                       lt(abs_(unbranched_argument(sigma)), (s + t - u + 1) * pi),
                       c1, c2, c12, c14, c15))  # 30
@@ -1235,7 +1758,7 @@ def _rewrite_table(f: Expr, x: Symbol) -> Optional[Rewriting]:
     fz = f.subs(x, z)
     entries = lookup_table().get(_mytype(fz, z))
     if entries is None:
-        return None
+        return _rewrite_by_rule(f, x)
     for entry in entries:
         matched = fz.match(entry.formula)
         if not matched:
@@ -1253,20 +1776,172 @@ def _rewrite_table(f: Expr, x: Symbol) -> Optional[Rewriting]:
             continue
         if _is_false(_eval_cond(cond)):
             continue
-        res: list[GTerm] = []
-        for fac, g in entry.terms(subs):
-            try:
-                coeff, power = _get_coeff_exp(unpolarify(_expr(fac.subs(subs)).subs(z, x), exponents_only=True), x)
-                h = _replace_symbol(_subs_g(g, subs), z, x)
-            except ValueError:
-                continue
-            if _has_infinity(coeff) or _has_infinity(power) or _has_infinity(h):
-                continue
-            h = _g(h.an, h.aother, h.bm, h.bother, unpolarify(h.argument, exponents_only=True))
-            res.append((coeff, power, h))
+        res = _entry_terms(entry, subs, x)
         if res:
             return res, cond
+    return _rewrite_by_rule(f, x)
+
+
+def _entry_terms(entry: TableEntry, subs: MatchDict, x: Symbol) -> Optional[list[GTerm]]:
+    """The terms of a matched formula in ``x``; ``None`` when one of them
+    fails: the other terms alone are not the function (SymPy drops the
+    term and returns the others)."""
+    res: list[GTerm] = []
+    for fac, g in entry.terms(subs):
+        try:
+            coeff, power = _get_coeff_exp(unpolarify(_expr(fac.subs(subs)).subs(z, x), exponents_only=True), x)
+            h = _replace_symbol(_subs_g(g, subs), z, x)
+        except ValueError:
+            return None
+        if _has_infinity(coeff) or _has_infinity(power) or _has_infinity(h):
+            return None
+        h = _g(h.an, h.aother, h.bm, h.bother, unpolarify(h.argument, exponents_only=True))
+        res.append((coeff, power, h))
+    return res
+
+
+def _monomial_argument(f: Expr, x: Symbol) -> bool:
+    """Whether exactly one argument of ``f`` has ``x``, and it is
+    ``c*x**r`` with a nonzero rational ``r``."""
+    dependent = [_expr(arg) for arg in f.args if arg.has(x)]
+    if len(dependent) != 1:
+        return False
+    try:
+        _, power = _get_coeff_exp(dependent[0], x)
+    except ValueError:
+        return False
+    return isinstance(power, Rational) and power != 0
+
+
+def _hyper_as_g(f: Hyper, x: Symbol) -> Optional[Expr]:
+    """``pFq(a; b; w)``, ``w = c*x**r``, as
+    ``prod gamma(b)/prod gamma(a) G^{1,p}_{p,q+1}(-w | 1 - a; 0, 1 - b)``
+    ([L] 5.6 (6), [P] 8.4.51.1): for ``p <= q`` (an entire function of
+    ``w``), and for ``p = q + 1`` when ``-c`` is positive (the argument off
+    the cut ``w > 1``). ``None`` at the parameters where the formula fails
+    (an ``a_j`` or ``b_j`` a nonpositive integer: a polynomial, or an
+    undefined function); symbolic parameters are taken generic, as the
+    formulas of the table do."""
+    p_, q_ = len(f.ap), len(f.bq)
+    if p_ > q_ + 1 or any(isinstance(c, Integer) and c.p <= 0 for c in f.ap + f.bq):
+        return None
+    w = f.argument
+    scale, _ = _get_coeff_exp(w, x)
+    negative_scale = (-scale).is_extended_positive is True
+    if p_ == q_ + 1 and not negative_scale:
+        return None
+    constant = mul(*[gamma(c) for c in f.bq]) / mul(*[gamma(c) for c in f.ap])
+    return constant * _g([1 - c for c in f.ap], [], [0], [1 - c for c in f.bq],
+                         -w if negative_scale else exp_polar(I * pi) * w)
+
+
+def _sample_values(f: Expr, x: Symbol) -> dict[Symbol, Expr]:
+    """Values of the parameters of ``f`` (its symbols but ``x``) for a
+    numerical check: distinct rationals, integers for the integer ones."""
+    values: dict[Symbol, Expr] = {}
+    for k, s in enumerate(sorted(f.free_symbols - {x}, key=default_sort_key)):
+        if not isinstance(s, Symbol):
+            continue
+        values[s] = Integer(k + 2) if s.is_integer else Rational(10 + 7 * k, 13)
+    return values
+
+
+def _agrees(f: Expr, terms: list[GTerm], x: Symbol) -> bool:
+    """Whether ``f`` and the sum of the terms agree numerically at a few
+    points ``x > 0`` (with sample values of the parameters); not when a
+    value cannot be computed reliably."""
+    values = _sample_values(f, x)
+    represented = add(*[C * x**s * g for C, s, g in terms])
+    for point in (Rational(7, 10), Rational(17, 10), Rational(3, 1)):
+        values[x] = point
+        a = reliable_value(_my_unpolarify(_expr(f.xreplace(values))), 15)
+        b = reliable_value(_my_unpolarify(_expr(represented.xreplace(values))), 15)
+        if a is None or b is None:
+            return False
+        try:
+            va, vb = to_complex(a), to_complex(b)
+        except TypeError:
+            return False
+        if abs(va - vb) > 1e-9 * max(1.0, abs(va)):
+            return False
+    return True
+
+
+def _g_form_case(result: Expr, f: Expr) -> Optional[ConditionalExpr]:
+    """The G-function form of ``f`` in the result of its rewrite rule and
+    the condition under which it holds: the result itself, or for a
+    ``Piecewise((v1, c1), ..., (generic, True))`` (the isolated values of
+    the parameters where the generic form fails first) its last case
+    written with G-functions and not with ``f``, under its condition and
+    the negations of the conditions before it; ``None`` when there is no
+    such form."""
+    def usable(e: Expr) -> bool:
+        return e != f and e.has(MeijerG) and not e.has(type(f))
+    if not isinstance(result, Piecewise):
+        return (result, true) if usable(result) else None
+    pairs = [(_expr(pair.args[0]), to_boolean(pair.args[1])) for pair in result.args]
+    for k in range(len(pairs) - 1, -1, -1):
+        value, condition = pairs[k]
+        if usable(value):
+            return value, and_(condition, *[not_(c) for _, c in pairs[:k]])
     return None
+
+
+def _rewrite_by_rule(f: Expr, x: Symbol) -> Optional[Rewriting]:
+    """``f``, a function of a monomial ``c*x**r`` (its other arguments
+    free of ``x``) which the table does not hold, as G-functions by its
+    own formula: its rewrite rule to ``meijerg`` for a positive ``x`` (of
+    a ``Piecewise`` the last case written with G-functions,
+    :func:`_g_form_case`), or for a generalized
+    hypergeometric function the formula of :func:`_hyper_as_g`. The terms
+    must be ``C*x**s*G(a*x**b)`` or constants (written as the two
+    G-functions of the table), and the representation is checked
+    numerically at three points, the parameters at sample values: a rule
+    holding only on part of the parameters' range is refused rather than
+    trusted."""
+    from sympy_extras.core.function import DefinedFunction
+    from sympy_extras.core.rewriting import has_rule, rewrite
+    if not _monomial_argument(f, x):
+        return None
+    cond: Boolean = true
+    rewritten: Optional[Expr] = None
+    if isinstance(f, Hyper):
+        try:
+            rewritten = _hyper_as_g(f, x)
+        except ValueError:
+            return None
+    elif isinstance(f, DefinedFunction) and has_rule(type(f), 'meijerg'):
+        # the variable is positive, as everywhere in the table (a rule
+        # continues its form off the positive axis by polar_lift)
+        positive = Dummy('x', positive=True)
+        result = rewrite(f.xreplace({x: positive}), (), 'meijerg')
+        if isinstance(result, Expr):
+            back: dict[Basic, Basic] = {positive: x}
+            found = _g_form_case(result.xreplace(back), f)
+            if found is not None:
+                rewritten, cond = found
+    if rewritten is None or not rewritten.has(MeijerG):
+        return None
+    terms: list[GTerm] = []
+    for term in Add.make_args(expand_mul(rewritten)):
+        if not term.has(x):
+            terms += [(term, ZERO, _g([1], [], [], [0], x)), (term, ZERO, _g([], [1], [0], [], x))]
+            continue
+        c, dependent = _coeff_mul(term, x)
+        gs = [d for d in dependent if isinstance(d, MeijerG)]
+        if len(gs) != 1:
+            return None
+        try:
+            coeff, power = _get_coeff_exp(mul(*[d for d in dependent if not isinstance(d, MeijerG)]), x)
+            _get_coeff_exp(gs[0].argument, x)
+        except ValueError:
+            return None
+        if _has_infinity(c * coeff) or _has_infinity(power):
+            return None
+        terms.append((c * coeff, power, gs[0]))
+    if not _agrees(f, terms, x):
+        return None
+    return terms, cond
 
 
 def _rewrite_mellin(f: Expr, x: Symbol) -> Optional[Rewriting]:
@@ -1406,13 +2081,22 @@ def _mellin_of_product(f: Expr, x: Symbol, s: Symbol) -> Optional[tuple[Expr, St
 
 
 # PORTED FROM SYMPY: sympy/integrals/transforms.py:_rewrite_sin
-def _rewrite_sin(m: Expr, n: Expr, s: Symbol, a: Optional[Expr]) -> tuple[Expr, Expr, Expr]:
+def _rewrite_sin(m: Expr, n: Expr, s: Symbol, a: Optional[Expr],
+                 b: Optional[Expr] = None) -> tuple[Expr, Expr, Expr]:
     """``sin(m*s + n)`` as ``fac/(gamma1*gamma2)``, the gammas on the right
-    side of the strip: ``(gamma1, gamma2, fac)``."""
+    side of the strip ``(a, b)``: ``(gamma1, gamma2, fac)``.
+
+    For ``m < 0`` the poles of ``gamma1`` go right: the first one is put at
+    or right of ``b`` (SymPy puts it at or right of ``a``, on the strip for
+    ``cos(pi*s/2)`` over ``(-1, 1)``: 'Gammas partially over the
+    strip')."""
     from sympy_extras.functions.elementary.integers import ceiling
     m_ = expand_mul(m / pi)
     n_ = expand_mul(n / pi)
-    r = ceiling(-m_ * (a if a is not None else ZERO) - n_.as_real_imag()[0])
+    if m_.is_negative is True and b is not None and b.is_finite is True:
+        r = ceiling(-m_ * b - n_.as_real_imag()[0])
+    else:
+        r = ceiling(-m_ * (a if a is not None else ZERO) - n_.as_real_imag()[0])
     return gamma(m_ * s + n_ + r), gamma(1 - n_ - r - m_ * s), Integer(-1)**r * pi
 
 
@@ -1565,7 +2249,7 @@ def _rewrite_gamma(f: Expr, s: Symbol, a: Optional[Expr], b: Optional[Expr]) -> 
                 gamma1, gamma2, fac_ = gamma(argument / pi), gamma(1 - argument / pi), _expr(pi)
             else:
                 m_, n_ = _linear_arg(argument, s)
-                gamma1, gamma2, fac_ = _rewrite_sin(m_, n_, s, a_)
+                gamma1, gamma2, fac_ = _rewrite_sin(m_, n_, s, a_, b_)
             pending += [(gamma1, not is_numer), (gamma2, not is_numer)]
             ufacs.append(fac_)
         elif isinstance(fact, Tan):
@@ -1709,7 +2393,19 @@ def _inverse_mellin_meijerg(F: Expr, s: Symbol, x: Symbol, strip: tuple[Expr, Ex
         except (ValueError, TypeError, BasePolynomialError):
             continue
         return G * fac
-    return None
+    # a gamma function whose poles lie on both sides of the strip (gamma(s)
+    # over (-1, 0)): by its recurrence, on a line of the strip
+    line = _contour_line(strip)
+    if line is None:
+        return None
+    shifted = _shift_gammas(F, s, line)
+    if shifted == F:
+        return None
+    try:
+        an, ap, bm, bq, C, e, fac = _rewrite_gamma(factor(shifted), s, line, line)
+        return _g(an, ap, bm, bq, C / x**e) * fac
+    except (ValueError, TypeError, BasePolynomialError):
+        return None
 
 
 # PORTED FROM SYMPY: sympy/integrals/meijerint.py:_rewrite_single (the recursive Mellin transform)
@@ -1826,7 +2522,11 @@ def _rewrite2(f: Expr, x: Symbol) -> Optional[tuple[Expr, Expr, list[GTerm], lis
     """``f`` as ``fac*po*g1*g2``, ``g1`` and ``g2`` sums of single
     G-functions."""
     fac, po, g = _split_mul(f, x)
-    if any(rewrite_single(e, x, False) is None for e in _mul_args(g)):
+    factors = _mul_args(g)
+    # a factor which the table has only beside a step (acos(x)*Heaviside(1 - x)) counts as rewritable
+    steps = [e for e in factors if isinstance(e, Heaviside)]
+    if any(rewrite_single(e, x, False) is None and all(rewrite_single(e * h, x, False) is None for h in steps)
+           for e in factors):
         return None
     parts = _mul_as_two_parts(g)
     if not parts:
@@ -1856,6 +2556,11 @@ def _ordered_first(results: list[ConditionalExpr]) -> ConditionalExpr:
                                        default_sort_key(r[1])))
 
 
+#: how many times in a row :func:`meijerint_indefinite` integrates by parts
+#: (``erf(x)**2`` needs two, ``x*erf(x)**2`` three)
+_PARTS_DEPTH: Final = 3
+
+
 # PORTED FROM SYMPY: sympy/integrals/meijerint.py:meijerint_indefinite
 def meijerint_indefinite(f: ExprLike, x: Symbol) -> Optional[ConditionalExpr]:
     """An antiderivative of ``f`` by rewriting it as G-functions, with the
@@ -1866,45 +2571,169 @@ def meijerint_indefinite(f: ExprLike, x: Symbol) -> Optional[ConditionalExpr]:
     ========
 
     >>> from sympy_extras.core import symbols
-    >>> from sympy_extras.functions import sin, exp, besselj
+    >>> from sympy_extras.functions import sin, exp, erf, besselj
     >>> from sympy_extras.integrals.meijerint import meijerint_indefinite
     >>> x = symbols('x')
     >>> meijerint_indefinite(sin(x), x)
     (-cos(x), True)
     >>> meijerint_indefinite(x*besselj(0, x), x)
     (x*besselj(1, x), True)
+    >>> meijerint_indefinite(erf(x**3), x)
+    (-x**4*lowergamma(2/3, x**6)/(sqrt(pi)*(x**6)**(2/3)) + x*erf(x**3), True)
+    >>> meijerint_indefinite(x*exp(-x**2)*erf(x), x)
+    (sqrt(2)*erf(sqrt(2)*x)/4 - exp(-x**2)*erf(x)/2, True)
 
-    The expansions of the G-functions are written for a positive ``x``:
-    for an ``x`` not known positive the antiderivative found is checked at
-    negative points where the integrand is real, and ``None`` is returned
-    when it is wrong there (SymPy's ``Piecewise((I*acosh(1/x), 1/Abs(x**2)
-    > 1), (-asin(1/x), True))`` for ``1/(x*sqrt(x**2 - 1))`` is wrong for
-    ``x < -1``, sympy/sympy#18060, sympy/sympy#30319).
+    The expansions of the G-functions are written for a positive ``x``.
+    For an ``x`` not known positive the antiderivative found is checked at
+    negative points where the integrand is real and, for an ``x`` not known
+    real, at complex points; the rewritings of
+    :func:`~.meijer_branches.candidates` keep its values on the positive
+    axis and change its branches off it, and the first which checks is
+    returned, ``None`` when none does: ``lowergamma(2/3, x**6)`` for
+    ``erf(x**3)`` becomes ``x**4*(x**6)**(-2/3)*lowergamma(2/3, x**6)``,
+    entire as the integrand is, ``x*Ei(x*exp_polar(I*pi)) - I*pi*x +
+    exp(-x)`` for ``Ei(-x)`` becomes ``x*Ei(-x) + exp(-x)``, with the
+    branch of the integrand (SymPy's ``Piecewise((I*acosh(1/x),
+    1/Abs(x**2) > 1), (-asin(1/x), True))`` for ``1/(x*sqrt(x**2 - 1))``
+    is wrong for ``x < -1``, sympy/sympy#18060, sympy/sympy#30319, and
+    stays refused). A sum, or a polynomial times G-functions, is
+    integrated term by term, and a product with a factor whose derivative
+    is a G-function (``erf``, ``Si``, ``Ei``, ``log``, ``atan``, ...) by
+    parts (:mod:`.meijer_products`); a power ``x**a`` with a symbolic
+    ``a`` gets SymPy's case ``a = -1``, ``Piecewise((x**(a + 1)/(a + 1),
+    Ne(a, -1)), (log(x), True))``, and the other isolated values of the
+    parameters at which an antiderivative is undefined (``a = -1`` of the
+    ``lowergamma(a + 1, x)`` of ``x**a*exp(-x)``) are left to
+    :func:`~.indefinite.indefinite_integral` (``docs/conventions.md``).
     """
-    e = to_expr(f)
+    return _indefinite(to_expr(f), x, _PARTS_DEPTH)
+
+
+def _indefinite(e: Expr, x: Symbol, depth: int) -> Optional[ConditionalExpr]:
+    """:func:`meijerint_indefinite`, integrating by parts at most ``depth``
+    times in a row; the factor free of ``x`` taken out first."""
+    constant, g = e.as_independent(x, as_Add=False)
+    if constant != 1 and g.has(x):
+        found_g = _indefinite(g, x, depth)
+        return None if found_g is None else (constant * found_g[0], found_g[1])
+    power = _power_antiderivative(e, x)
+    if power is not None:
+        return power, true
+    delegated, found = _substituted(e, x, depth)
+    if delegated:
+        return None if found is None else _checked(found, e, x)
     found = _meijerint_indefinite(e, x)
-    if found is None:
-        return found
-    if not x.is_extended_positive:
+    if found is not None:
+        checked = _checked(found, e, x)
+        if checked is not None:
+            return checked
+    return _sums_and_products(e, x, depth)
+
+
+def _power_antiderivative(e: Expr, x: Symbol) -> Optional[Expr]:
+    """The antiderivative of ``c*x**a``, with SymPy's case ``a = -1`` for a
+    symbolic ``a``; ``None`` for another integrand."""
+    from .meijer_products import power_antiderivative
+    c, rest = e.as_independent(x, as_Add=False)
+    if isinstance(rest, Pow) and rest.base == x and not rest.exp.has(x) and not rest.exp.is_number:
+        a = rest.exp
+        return piecewise((c * x**(a + 1) / (a + 1), ne(a, -1)), (c * log(x), true))
+    if rest == 1 or rest == x or (isinstance(rest, Pow) and rest.base == x and rest.exp.is_number):
+        return power_antiderivative(e, x)
+    return None
+
+
+def _substituted(e: Expr, x: Symbol, depth: int) -> tuple[bool, Optional[ConditionalExpr]]:
+    """``(True, found)`` when the antiderivative of ``e`` is computed through
+    a substitution: the negative parameters written as minus positive ones,
+    a negative ``x`` as minus a positive one, a positive ``x`` with
+    splitting points as a real one; ``(False, None)`` otherwise."""
+    flipped, back = _positive_parameters(e, x)
+    if back:
+        return True, _with_parameters(_indefinite(flipped, x, depth), back)
+    if x.is_extended_real and (x.is_extended_positive or x.is_extended_negative):
+        # the shifts below do not keep the sign of x, which hyperexpand
+        # uses (the bug: the antiderivative of sqrt(n + 1)*(n + 2), n < 0,
+        # had the derivative -sqrt(n + 1)*(n + 2) on (-1, 0))
+        if x.is_extended_negative:
+            # a negative x is -y for a positive y, the variable which the
+            # expansions are written for (the bug: the antiderivative of
+            # sin(x)/x, x < 0, was -Si(x), sympy/sympy#4706)
+            y = Dummy(x.name, positive=True)
+            found = _indefinite(_expr(e.subs(x, -y)), y, depth)
+            return True, (None if found is None else (_expr(-found[0].subs(y, -x)),
+                                                      to_boolean(found[1].subs(y, -x))))
+        if _find_splitting_points(e, x) - {ZERO}:
+            plain = Dummy(x.name, real=True)
+            found = _indefinite(_expr(e.subs(x, plain)), plain, depth)
+            return True, (None if found is None else (_expr(found[0].subs(plain, x)),
+                                                      to_boolean(found[1].subs(plain, x))))
+    return False, None
+
+
+def _logarithms_of_powers(F: Expr, x: Symbol) -> Expr:
+    """``F`` with ``log(P**n)`` written ``n*log(P)``: the expansions write
+    ``log(x)`` as ``log(x**2)/2``, which is only right for ``re(x) > 0``:
+    ``x*Ci(x) - sin(x)`` comes as ``x*Ci(x) - sin(x) + x*(log(x**2)/2 -
+    log(x))``, whose derivative is ``Ci(x) - I*pi`` in the second
+    quadrant."""
+    rule: dict[Basic, Basic] = {}
+    for node in F.atoms(Log):
+        argument = node.args[0]
+        if isinstance(argument, Pow) and argument.base.has(x) and isinstance(argument.exp, Integer):
+            rule[node] = argument.exp*log(_expr(argument.base))
+    return _expr(F.subs(rule)) if rule else F
+
+
+def _checked(found: ConditionalExpr, e: Expr, x: Symbol) -> Optional[ConditionalExpr]:
+    """The first of the antiderivatives rewritten from ``found`` which is not
+    wrong where it claims to hold (:func:`_wrong_somewhere`, and
+    :func:`_wrong_for_complex_x` for an ``x`` not known real); ``None`` when
+    none is right."""
+    from .meijer_branches import candidates, tidy
+    F, condition = found
+    if x.is_extended_positive:
+        tried = [tidy(F, x)]
+    else:
         # (log(1/x) written -log(x): the form continued from above the real line, right for x < 0)
-        found = (_continued_from_above(found[0], x), found[1])
-    if _wrong_somewhere(found, e, x):
-        # the expansions write log(x) as log(x**2)/2, which is only right for
-        # re(x) > 0: x*Ci(x) - sin(x) comes as x*Ci(x) - sin(x) + x*(log(x**2)/2
-        # - log(x)), whose derivative is Ci(x) - I*pi in the second quadrant
-        rule: dict[Basic, Basic] = {}
-        for node in found[0].atoms(Log):
-            argument = node.args[0]
-            if isinstance(argument, Pow) and argument.base.has(x) and isinstance(argument.exp, Integer):
-                rule[node] = argument.exp*log(_expr(argument.base))
-        if not rule:
-            return None
-        found = (_expr(found[0].subs(rule)), found[1])
-        if _wrong_somewhere(found, e, x):
-            return None
-    if not x.is_extended_real and _wrong_for_complex_x(found[0], e, x):
-        return None
-    return found
+        F = _continued_from_above(F, x)
+        tried = candidates(F, e, x)
+    powers = tidy(_logarithms_of_powers(F, x), x)
+    if powers not in tried:
+        tidied = tidy(F, x)
+        tried.insert(tried.index(tidied) + 1 if tidied in tried else len(tried), powers)
+    for candidate in tried:
+        if _wrong_somewhere((candidate, condition), e, x):
+            continue
+        if not x.is_extended_real and _wrong_for_complex_x(candidate, e, x):
+            continue
+        return candidate, condition
+    return None
+
+
+def _sums_and_products(e: Expr, x: Symbol, depth: int) -> Optional[ConditionalExpr]:
+    """The antiderivative of a sum (or of a polynomial times G-functions)
+    term by term, else of a product by parts (:mod:`.meijer_products`)."""
+    from .meijer_products import expanded_terms, integrate_by_parts
+    terms = expanded_terms(e, x)
+    if terms is not None:
+        total: Expr = ZERO
+        condition: Boolean = true
+        for term in terms:
+            coefficient, g = term.as_independent(x, as_Add=False)
+            if not g.has(x):
+                total = total + term * x
+                continue
+            found = _indefinite(g, x, depth)
+            if found is None:
+                break
+            total = total + coefficient * found[0]
+            condition = and_(condition, found[1])
+        else:
+            return total, condition
+    if depth > 0:
+        return integrate_by_parts(e, x, lambda g: _indefinite(g, x, depth - 1))
+    return None
 
 
 def _continued_from_above(F: Expr, x: Symbol) -> Expr:
@@ -2045,25 +2874,8 @@ def _wrong_somewhere(found: ConditionalExpr, f: Expr, x: Symbol) -> bool:
 
 
 def _meijerint_indefinite(e: Expr, x: Symbol) -> Optional[ConditionalExpr]:
-    """:func:`meijerint_indefinite` without the check for a negative ``x``."""
-    flipped, back = _positive_parameters(e, x)
-    if back:
-        return _with_parameters(meijerint_indefinite(flipped, x), back)
-    if x.is_extended_real and (x.is_extended_positive or x.is_extended_negative):
-        # the shifts below do not keep the sign of x, which hyperexpand
-        # uses (the bug: the antiderivative of sqrt(n + 1)*(n + 2), n < 0,
-        # had the derivative -sqrt(n + 1)*(n + 2) on (-1, 0))
-        if x.is_extended_negative:
-            # a negative x is -y for a positive y, the variable which the
-            # expansions are written for (the bug: the antiderivative of
-            # sin(x)/x, x < 0, was -Si(x), sympy/sympy#4706)
-            y = Dummy(x.name, positive=True)
-            found = meijerint_indefinite(e.subs(x, -y), y)
-            return None if found is None else (_expr(-found[0].subs(y, -x)), to_boolean(found[1].subs(y, -x)))
-        plain = Dummy(x.name, real=True) if _find_splitting_points(e, x) - {ZERO} else None
-        if plain is not None:
-            found = meijerint_indefinite(e.subs(x, plain), plain)
-            return None if found is None else (_expr(found[0].subs(plain, x)), to_boolean(found[1].subs(plain, x)))
+    """:func:`meijerint_indefinite` of one term, without the substitutions
+    of :func:`_substituted` and the checks."""
     results: list[ConditionalExpr] = []
     for a in sorted(_find_splitting_points(e, x) | {ZERO}, key=default_sort_key):
         found = _meijerint_indefinite_1(e.subs(x, x + a), x)
@@ -2283,7 +3095,8 @@ def _with_parameters(found: Optional[ConditionalExpr], back: dict[Symbol, Symbol
 
 
 # PORTED FROM SYMPY: sympy/integrals/meijerint.py:meijerint_definite
-def meijerint_definite(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike) -> Optional[ConditionalExpr]:
+def meijerint_definite(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
+                       cases: bool = True) -> Optional[ConditionalExpr]:
     """The integral of ``f`` over ``[a, b]`` by rewriting it as a product
     of two G-functions or as one: the value and its convergence
     condition, ``None`` when no theorem applies.
@@ -2291,12 +3104,28 @@ def meijerint_definite(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike) -> Opti
     The integral is brought to ``(0, oo)`` (by translations, reflections
     and Heaviside factors), the integrand written in several forms
     (:func:`_guess_expansion`), and each form rewritten as G-functions.
+    Not in SymPy (:mod:`.meijer_substitutions`): a finite range is split
+    at the points where the arguments vanish into ranges ``(0, d)``, where
+    one G-function has a closed integral (``elliptic_k(x**2)*x`` over
+    ``(0, 1)``, the singular point of ``K`` at the end); a half line
+    ``(c, oo)`` is also inverted, ``x = 1/u``; and arguments which are not
+    monomials are made monomials by the substitutions ``u = (x - x0)**2 +
+    d``, ``u = 1/(x - x1)`` and ``u = exp(-k*x)``.
+
+    With ``cases`` (not in SymPy) the isolated values of the parameters
+    where the condition fails or the value keeps a G-function of argument
+    1 are integrated at the point and come first, ``Eq(a, b)``, and a real
+    parameter for whose one sign only the condition holds gets the value
+    at 0 and on the other side (:func:`.meijer_substitutions.isolated_value_cases`,
+    :func:`.meijer_substitutions.sign_cases`; see ``docs/conventions.md``);
+    each case is kept when its integral is found within a tenth of the time
+    limit. ``cases=False`` gives the generic value with its condition.
 
     Examples
     ========
 
     >>> from sympy_extras.core import symbols, oo, Integer
-    >>> from sympy_extras.functions import exp, sinc
+    >>> from sympy_extras.functions import exp, sinc, sqrt, sin, cosh
     >>> from sympy_extras.integrals.meijerint import meijerint_definite
     >>> x = symbols('x')
     >>> meijerint_definite(exp(-x**2), x, -oo, oo)
@@ -2305,14 +3134,39 @@ def meijerint_definite(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike) -> Opti
     (pi, True)
     >>> meijerint_definite((x + 1)**3*exp(-x), x, Integer(0), oo)
     (16, True)
+    >>> meijerint_definite(exp(-x**2), x, Integer(-1), Integer(2))
+    (sqrt(pi)*erf(1)/2 + sqrt(pi)*erf(2)/2, True)
+    >>> meijerint_definite(sin(sqrt(x**2 + 1))/sqrt(x**2 + 1), x, Integer(0), oo)
+    (pi*besselj(0, 1)/2, True)
+    >>> meijerint_definite(1/cosh(x), x, Integer(0), oo)
+    (pi/2, True)
+    >>> r = symbols('r', real=True)
+    >>> meijerint_definite(sin(r*x)/x, x, Integer(0), oo)
+    (Piecewise((0, Eq(r, 0)), (pi/2, r > 0), (-pi/2, r < 0)), True)
     """
     e, lower, upper = to_expr(f), to_expr(a), to_expr(b)
+    found = _meijerint_definite(e, x, lower, upper, True)
+    if not cases or found is None or found[1] is true and not found[0].has(MeijerG):
+        return found
+    from .meijer_substitutions import isolated_value_cases, sign_cases
+
+    def integrate(rule: dict[Basic, Basic]) -> Optional[ConditionalExpr]:
+        return _meijerint_definite(_expr(e.subs(rule)), x, _expr(lower.subs(rule)), _expr(upper.subs(rule)), True)
+    parameters = sorted((s for s in e.free_symbols | lower.free_symbols | upper.free_symbols
+                         if isinstance(s, Symbol) and s != x), key=default_sort_key)
+    return sign_cases(isolated_value_cases(found, parameters, integrate), parameters, integrate)
+
+
+def _meijerint_definite(e: Expr, x: Symbol, lower: Expr, upper: Expr, substitute: bool) -> Optional[ConditionalExpr]:
+    """:func:`meijerint_definite`, with ``substitute`` the changes of
+    variable of :func:`.meijer_substitutions.substitutions` (made once)."""
+    from .meijer_substitutions import finite_integral, half_line_integral, substitutions
     if e.has(DiracDelta) or e.has(SingularityFunctionNode):
         return None
     flipped, back = _positive_parameters(e, x)
     if back:
         forward: dict[Basic, Basic] = {s: -t for t, s in back.items()}
-        found = meijerint_definite(flipped, x, lower.subs(forward), upper.subs(forward))
+        found = _meijerint_definite(flipped, x, _expr(lower.subs(forward)), _expr(upper.subs(forward)), substitute)
         return _with_parameters(found, back)
     e_, x_, a_, b_ = e, x, lower, upper
     # a dummy in case a bound has x
@@ -2322,8 +3176,18 @@ def meijerint_definite(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike) -> Opti
     if lower == upper:
         return ZERO, true
     results: list[ConditionalExpr] = []
+
+    def keep(res: Optional[ConditionalExpr]) -> Optional[ConditionalExpr]:
+        """``res`` when it has no G-function left (the answer), else
+        ``None``, ``res`` kept for the end."""
+        if res is None or _is_false(res[1]):
+            return None
+        if _has(res[0], MeijerG):
+            results.append(res)
+            return None
+        return res
     if isinstance(lower, NegativeInfinity) and not isinstance(upper, Infinity):
-        return meijerint_definite(e.subs(x, -x), x, -upper, -lower)
+        return _meijerint_definite(e.subs(x, -x), x, -upper, -lower, substitute)
     elif isinstance(lower, NegativeInfinity):
         # over (-oo, oo): split at a sensible point
         innermost = _find_splitting_points(e, x)
@@ -2333,7 +3197,9 @@ def meijerint_definite(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike) -> Opti
             res1 = _meijerint_definite_2(e.subs(x, x + c), x)
             if res1 is None:
                 continue
-            res2 = _meijerint_definite_2(e.subs(x, c - x), x)
+            # (not in SymPy: the same integral when f is even about c)
+            reflected = e.subs(x, c - x)
+            res2 = res1 if reflected == e.subs(x, c + x) else _meijerint_definite_2(reflected, x)
             if res2 is None:
                 continue
             cond = _condsimp(and_(res1[1], res2[1]))
@@ -2341,47 +3207,93 @@ def meijerint_definite(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike) -> Opti
                 continue
             return res1[0] + res2[0], cond
     elif isinstance(lower, Infinity):
-        return _minus(meijerint_definite(e, x, upper, oo))
+        return _minus(_meijerint_definite(e, x, upper, oo, substitute))
     elif lower == 0 and isinstance(upper, Infinity):
-        res = _meijerint_definite_2(e, x)
+        res = keep(_meijerint_definite_2(e, x))
         if res is not None:
-            if _has(res[0], MeijerG):
-                results.append(res)
-            else:
+            return res
+        # (not in SymPy) translations: (0, oo) is (c, oo) of f(x + c)
+        res = _heaviside_splits(e, x, lower, True, results)
+        if res is not None:
+            return res
+        res = keep(half_line_integral(e, x, lower, _find_splitting_points(e, x)))
+        if res is not None:
+            return res
+    elif isinstance(upper, Infinity):
+        res = _heaviside_splits(e, x, lower, False, results)
+        if res is not None:
+            return res
+        res = keep(_meijerint_definite_2(e.subs(x, x + lower), x))
+        if res is not None:
+            return res
+        if lower.is_extended_real:
+            # (not in SymPy) the inversion x = c + 1/u, and the sum over
+            # (c, oo) and (lower, c)
+            res = keep(half_line_integral(e, x, lower, _find_splitting_points(e, x)))
+            if res is not None:
                 return res
     else:
-        if isinstance(upper, Infinity):
-            for split in _find_splitting_points(e, x):
-                if ge(lower - split, 0) is true:
-                    res = _meijerint_definite_2(e.subs(x, x + split) * heaviside(x + split - lower), x)
-                    if res is not None:
-                        if _has(res[0], MeijerG):
-                            results.append(res)
-                        else:
-                            return res
-        e = e.subs(x, x + lower)
-        upper = upper - lower
-        lower = ZERO
-        if not isinstance(upper, Infinity):
-            phi = exp(I * arg_(upper))
-            upper = abs_(upper)
-            e = e.subs(x, phi * x)
-            e = e * heaviside(upper - x) * phi
-            upper = oo
-        res = _meijerint_definite_2(e, x)
-        if res is not None:
-            if _has(res[0], MeijerG):
-                results.append(res)
+        points = _find_splitting_points(e, x)
+        # SymPy's route: the translation by lower, a rotation onto the
+        # positive axis, a Heaviside factor (first when lower is a point
+        # where an argument vanishes: the arguments stay monomials)
+        shifted = e.subs(x, x + lower)
+        phi = exp(I * arg_(upper - lower))
+        routes = [lambda: _meijerint_definite_2(shifted.subs(x, phi * x) * heaviside(abs_(upper - lower) - x) * phi, x)]
+        if lower.is_extended_real and upper.is_extended_real and (upper - lower).is_extended_nonzero:
+            # (not in SymPy) pieces (0, d) at the points where the
+            # arguments vanish, with the integral of one G-function there
+            if (upper - lower).is_extended_negative:
+                routes.append(lambda: _minus(finite_integral(e, x, upper, lower, points)))
             else:
+                routes.append(lambda: finite_integral(e, x, lower, upper, points))
+            if lower not in points and lower != 0:
+                routes.reverse()
+        for route in routes:
+            res = keep(route())
+            if res is not None:
                 return res
     if e_.has(Sinh, Cosh, Tanh, Coth, Sech, Csch):
-        rv = meijerint_definite(_rewrite_hyperbolics_as_exp(e_), x_, a_, b_)
+        rv = _meijerint_definite(_rewrite_hyperbolics_as_exp(e_), x_, a_, b_, False)
         if rv is not None:
             value = factor_terms(rv[0])
             exponentials = sorted(value.atoms(Exp), key=default_sort_key)
             return collect(value, [_expr(a) for a in exponentials]), rv[1]
+    if substitute:
+        # (not in SymPy) changes of variable which make the arguments monomials
+        for _, pieces in substitutions(e_, x_, a_, b_):
+            total: Expr = ZERO
+            conditions: list[Boolean] = []
+            for piece in pieces:
+                found = _meijerint_definite(piece.integrand, piece.variable, piece.lower, piece.upper, False)
+                if found is None or _is_false(found[1]):
+                    break
+                total = total + found[0]
+                conditions.append(found[1])
+            else:
+                res = keep((total, _condsimp(and_(*conditions))))
+                if res is not None:
+                    return res
     if results:
         return _ordered_first(results)
+    return None
+
+
+def _heaviside_splits(e: Expr, x: Symbol, lower: Expr, skip_lower: bool,
+                      results: list[ConditionalExpr]) -> Optional[ConditionalExpr]:
+    """The integral of ``e`` over ``(lower, oo)`` as that of ``e(x + c)*
+    Heaviside(x + c - lower)`` over ``(0, oo)`` for the splitting points ``c
+    <= lower`` (but ``lower`` with ``skip_lower``): the first value without
+    a G-function; those with one are added to ``results``."""
+    for split in sorted(_find_splitting_points(e, x), key=default_sort_key):
+        if ge(lower - split, 0) is not true or (skip_lower and split == lower):
+            continue
+        res = _meijerint_definite_2(e.subs(x, x + split) * heaviside(x + split - lower), x)
+        if res is None or _is_false(res[1]):
+            continue
+        if not _has(res[0], MeijerG):
+            return res
+        results.append(res)
     return None
 
 
@@ -2420,6 +3332,18 @@ def _meijerint_definite_2(f: Expr, x: Symbol) -> Optional[ConditionalExpr]:
         if res is not None:
             # (not in SymPy: its value for a Bessel function of a negative integer order is 0)
             return res[0], and_(res[1], *lower_parameters_defined(res[0]))
+    # (not in SymPy) a factor which is a series of exponentials (1/cosh(x),
+    # 1/(exp(x) + 1), log(1 - exp(-x)), ...) integrated term by term
+    from .meijer_series import meijerint_series  # meijer_series imports this module
+    found = meijerint_series(f, x)
+    if found is not None:
+        return found[0], and_(found[1], *lower_parameters_defined(found[0]))
+    # (not in SymPy) exponents of x which are not commensurable (x and
+    # x**sqrt(2)), Wright and Mittag-Leffler functions: Fox H-functions
+    from .foxh import foxh_integrate  # foxh imports this module
+    found = foxh_integrate(f, x)
+    if found is not None:
+        return found[0], and_(found[1], *lower_parameters_defined(found[0]))
     return None
 
 
@@ -2497,13 +3421,32 @@ def _meijerint_definite_4(f: Expr, x: Symbol, only_double: bool = False) -> Opti
 # the inverse Laplace transform
 
 # PORTED FROM SYMPY: sympy/integrals/meijerint.py:_inflate_fox_h
-def _inflate_fox_h(g: MeijerG, a: Expr) -> Optional[tuple[Expr, MeijerG]]:
-    """``(C, G)`` with ``C*G`` the function ``H`` defined as ``g`` with the
-    integrand of its Mellin–Barnes integral divided by ``Gamma(a*s)``, for
-    a rational ``a`` (by Gauss' multiplication theorem); ``None`` when
-    ``a`` is not rational."""
-    if not isinstance(a, Rational) or a == 0:
+def _inflate_fox_h(g: MeijerG, a: Expr) -> Optional[tuple[Expr, Expr]]:
+    """``(C, H)`` with ``C*H`` the function defined as ``g`` with the
+    integrand of its Mellin–Barnes integral divided by ``Gamma(a*s)``: for
+    a rational ``a`` a G-function (by Gauss' multiplication theorem), for
+    another real number ``a`` the Fox H-function with the pair ``(1, a)``
+    added to the ``b`` parameters of the denominator (SymPy returns
+    ``None``: the inverse Laplace transform of ``exp(-x**(1/sqrt(2)))``
+    was not found); ``None`` for ``a`` zero or not a real number."""
+    if a == 0:
         return None
+    if not isinstance(a, Rational):
+        if not a.is_number or a.is_extended_real is not True:
+            return None
+        if a.is_negative is True:
+            return _inflate_fox_h(_flip_g(g), -a)
+        if a.is_positive is not True:
+            return None
+        from sympy_extras.functions.special.foxh import FoxH, foxh
+
+        def unit(params: Sequence[Expr]) -> list[tuple[Expr, Expr]]:
+            return [(p, ONE) for p in params]
+        h = foxh(unit(g.an), unit(g.aother), unit(g.bm), unit(g.bother) + [(ONE, a)], g.argument)
+        # a Wright or Mittag-Leffler function when it is one (the inverse
+        # transform of exp(-x**a) is the density of a stable law)
+        wright = h.as_wright() if isinstance(h, FoxH) else None
+        return ONE, (h if wright is None else wright)
     if a.p < 0:
         return _inflate_fox_h(_flip_g(g), -a)
     p, q = a.p, a.q
@@ -2632,16 +3575,81 @@ def _check_antecedents_inversion(g: MeijerG, x: Symbol) -> Boolean:
 
 
 # PORTED FROM SYMPY: sympy/integrals/meijerint.py:_int_inversion
-def _int_inversion(g: MeijerG, x: Symbol, t: Expr) -> Optional[Expr]:
+def _int_inversion(g: MeijerG, x: Symbol, t: Expr) -> Optional[tuple[Expr, Expr]]:
     """The inverse Laplace transform of ``g`` (a G-function of ``x``) at
-    ``t``, the conditions assumed; ``None`` when the exponent of ``x`` is
-    not rational."""
+    ``t``, the conditions assumed, as ``(C, H)``: the transform is
+    ``C/t*H``, ``H`` a G-function of ``t``; ``None`` when the exponent of
+    ``x`` is not rational."""
     b, a = _get_coeff_exp(g.argument, x)
-    inflated = _inflate_fox_h(_g(g.an, g.aother, g.bm, g.bother, b / t**a), -a)
-    if inflated is None:
-        return None
-    C, h = inflated
-    return C / t * h
+    return _inflate_fox_h(_g(g.an, g.aother, g.bm, g.bother, b / t**a), -a)
+
+
+def _eventually(cond: Boolean, sigma: Symbol) -> Boolean:
+    """``cond``, a condition on the positive ``sigma``, as it is for all
+    large ``sigma``: the condition at ``sigma = oo`` when that is free of
+    ``sigma`` and of infinities, ``false`` otherwise."""
+    if sigma not in cond.free_symbols:
+        return cond
+    try:
+        at_infinity = _my_unpolarify_cond(to_boolean(cond.subs(sigma, oo)))
+    except (TypeError, ValueError):
+        return false
+    if sigma in at_infinity.free_symbols or at_infinity.has(S.Infinity, S.NegativeInfinity, S.ComplexInfinity, nan):
+        return false
+    return at_infinity
+
+
+def _differ_at_samples(first: Expr, second: Expr, x: Symbol) -> bool:
+    """Whether ``first`` and ``second`` differ at a sample point ``x > 1``,
+    the parameters at sample values (:func:`_parameter_samples`); ``False``
+    when the values are not found."""
+    from sympy_extras._numeric import reliable_complex
+    rule = _parameter_samples([p for p in (first.free_symbols | second.free_symbols) - {x} if isinstance(p, Symbol)])
+    if rule is None:
+        return False
+    for point in (Rational(13, 10), Rational(37, 10)):
+        values: dict[Symbol, Expr] = dict(rule)
+        values[x] = point
+        one = reliable_complex(first, 15, values)
+        two = reliable_complex(second, 15, values)
+        if one is None or two is None:
+            continue
+        return abs(one - two) > 1e-8 * max(1.0, abs(one))
+    return False
+
+
+def _forward_condition(D: Expr, H: MeijerG, t: Symbol, h: MeijerG, x: Symbol) -> Boolean:
+    """A condition under which ``D*H(t)/t`` (``H`` a G-function of ``t``),
+    which :func:`_int_inversion` gives for ``h`` (a G-function of ``x``),
+    is the inverse Laplace transform of ``h``: that of the convergence of
+    the forward transform ``Integral(exp(-sigma*t)*D*H(t)/t, (t, 0, oo))``
+    for all large positive ``sigma``, by the theorem for two G-functions
+    ([P], section 2.24.1, with ``exp(-sigma*t)`` the G-function
+    ``G^{1,0}_{0,1}(sigma*t | 0)``). The theorem then gives back, by the
+    Mellin–Barnes integrals, ``h(sigma)`` (checked at sample points); by
+    Lerch's theorem (the uniqueness of the Laplace transform) its inverse
+    transform is ``D*H(t)/t``. ``false`` when the forward transform
+    differs from ``h`` at a sample point.
+
+    It holds where the conditions of [L], sections 5.7–5.10, which bound
+    the inversion integral itself, do not: ``1/sqrt(x + a)``,
+    ``exp(-a/x)/sqrt(x)``, ``(x + a)**(-b)`` for ``0 < b < 1``."""
+    sigma = Dummy('sigma', positive=True)
+    rewritten = _rewrite_saxena(D, 1 / t, _g([], [], [ZERO], [], sigma * t), H, t)
+    if rewritten is None:
+        return false
+    fac, f1, f2 = rewritten
+    try:
+        cond = _my_unpolarify_cond(_check_antecedents(f1, f2, t))
+    except (TypeError, ValueError):
+        return false
+    cond = _eventually(cond, sigma)
+    if _is_false(cond):
+        return false
+    forward = _my_unpolarify(fac * _int0oo(f1, f2, t))
+    if _differ_at_samples(forward, _my_unpolarify(_expr(h.subs(x, sigma))), sigma):
+        return false
+    return cond
 
 
 # PORTED FROM SYMPY: sympy/integrals/meijerint.py:meijerint_inversion (the shifts)
@@ -2766,6 +3774,127 @@ def _inversion_in_the_square_root(f: Expr, x: Symbol, t: Symbol) -> Optional[Con
     return _expr(value.subs(back)), to_boolean(and_(*conditions).subs(back))
 
 
+#: the inverse Laplace transform of an expression of the variable at the
+#: (polar) time of the caller: ``(value, condition)`` or ``None``
+Inverter = Callable[[Expr], Optional[ConditionalExpr]]
+
+#: the depth of the rules which call the inversion again (sums, shifts,
+#: the derivative rule), so that it terminates
+_MAX_INVERSION_DEPTH: Final = 4
+
+
+def _parameter_samples(symbols: Sequence[Symbol]) -> Optional[dict[Symbol, Expr]]:
+    """Small rational values of ``symbols`` which respect their sign and
+    integrality; ``None`` when one has another assumption (parity, ...)."""
+    rule: dict[Symbol, Expr] = {}
+    for k, s in enumerate(sorted(symbols, key=default_sort_key)):
+        if s.is_zero is True:
+            rule[s] = ZERO
+            continue
+        value: Expr = Integer(k + 1) if s.is_integer is True else Rational(2 * k + 3, 7)
+        if s.is_extended_negative is True or s.is_extended_nonpositive is True:
+            value = -value
+        if s.is_even is not None or s.is_prime is not None or (s.is_rational is True and s.is_integer is not True) \
+                or s.is_extended_real is False:
+            return None
+        rule[s] = value
+    return rule
+
+
+def _rewriting_disagrees(e: Expr, x: Symbol, fac: Expr, po: Expr, g: list[GTerm]) -> bool:
+    """Whether the rewriting ``fac*po*sum(C*x**s*G)`` of ``e`` differs from
+    it at a sample point, the parameters at sample values; ``False`` when
+    the values are not found. (The matching of the table bound
+    ``sqrt(p_)`` to ``-1`` with ``p_ = 1``, which rewrote ``(sqrt(x**2 +
+    a**2) - x)**nu/sqrt(x**2 + a**2)`` as the function with ``+ x``.)"""
+    rewritten: Expr = ZERO
+    for C, s, h in g:
+        rewritten = rewritten + C * x**s * h
+    return _differ_at_samples(e, _my_unpolarify(fac * po * rewritten), x)
+
+
+def _inversion_by_g(e: Expr, x: Symbol, t: Symbol) -> Optional[ConditionalExpr]:
+    """The inverse Laplace transform of ``e`` (no exponential factor
+    linear in ``x``) at the polar ``t`` by its rewriting as G-functions
+    and [L], sections 5.7–5.10; each term valid under the conditions there
+    or under :func:`_forward_condition`. A rewriting which differs from
+    ``e`` at a sample point is refused."""
+    gs = _rewrite1(e, x)
+    if gs is None:
+        return None
+    fac, po, g, cond = gs
+    if _rewriting_disagrees(e, x, fac, po, g):
+        return None
+    value: Expr = ZERO
+    for C, s, h in g:
+        C, h = _rewrite_inversion(fac * C, po * x**s, h, x)
+        parts = _int_inversion(h, x, t)
+        if parts is None:
+            return None
+        D, H = parts
+        value = value + C * D / t * H
+        term_cond = _check_antecedents_inversion(h, x)
+        if term_cond is not true and isinstance(H, MeijerG):
+            # (an H-function, Wright or Mittag-Leffler function from
+            # _inflate_fox_h has only the antecedents)
+            term_cond = or_(term_cond, _forward_condition(D, H, t, h, x))
+        cond = and_(cond, term_cond)
+        if _is_false(cond):
+            return None
+    cond = _my_unpolarify_cond(cond)
+    if _is_false(cond):
+        return None
+    from .meijer_transforms import rotate_bessel
+    return _my_unpolarify(rotate_bessel(_my_unpolarify(hyperexpand(value)))), cond
+
+
+def _unshifted_inversion(e: Expr, x: Symbol, t: Symbol, depth: int) -> Optional[ConditionalExpr]:
+    """The inverse Laplace transform of ``e``, with no exponential factor
+    linear in ``x``, at the polar ``t``: the rules of
+    :mod:`.meijer_transforms` which come first (powers, sums of terms with
+    different shifts), the G-functions, then the other rules."""
+    from .meijer_transforms import laplace_inversion_rules
+
+    def invert(h: Expr) -> Optional[ConditionalExpr]:
+        return _inversion(h, x, t, depth + 1)
+    found = laplace_inversion_rules(e, x, t, invert, before=True)
+    if found is not None:
+        return found
+    found = _inversion_by_g(e, x, t)
+    if found is not None:
+        return found
+    return laplace_inversion_rules(e, x, t, invert, before=False)
+
+
+def _inversion(e: Expr, x: Symbol, t: Symbol, depth: int = 0) -> Optional[ConditionalExpr]:
+    """The inverse Laplace transform of ``e`` at the polar ``t``, the
+    result with its ``Heaviside`` factor: the exponential factors split
+    off as shifts, then :func:`_unshifted_inversion`."""
+    if depth > _MAX_INVERSION_DEPTH:
+        return None
+    # the exponentials are shifts, filtered out and applied to the result
+    e, shift = _split_shift(e, x)
+    # exp(-a*x) is the transform of a shift by a: a Laplace transform for
+    # a real a >= 0 only (exp(2*x)/x, whose shift went the other way, was
+    # given the inverse Heaviside(t + 2), whose transform is 1/x)
+    shift_cond = and_(eq(im(shift), 0), ge(-re(shift), 0))
+    if _is_false(shift_cond):
+        return None
+    if x not in e.free_symbols:
+        return e * dirac_delta(t + shift), shift_cond
+    found = _unshifted_inversion(e, x, t, depth)
+    if found is None:
+        return None
+    value, cond = found
+    if not value.has(Heaviside):
+        value = value * heaviside(t)
+    value = _expr(value.subs(t, t + shift))
+    cond = and_(to_boolean(cond.subs(t, t + shift)), shift_cond)
+    if _is_false(cond):
+        return None
+    return value, cond
+
+
 def meijerint_inversion(f: ExprLike, x: Symbol, t: Symbol) -> Optional[ConditionalExpr]:
     """The inverse Laplace transform
     `\\frac{1}{2\\pi i}\\int_{c - i\\infty}^{c + i\\infty} f(x) e^{tx}\\, dx`
@@ -2775,7 +3904,17 @@ def meijerint_inversion(f: ExprLike, x: Symbol, t: Symbol) -> Optional[Condition
     real and positive (the result carries ``Heaviside(t)``).
 
     The exponential factors `e^{-a x}` are shifts `t \\to t - a` of the
-    result; a constant times them gives a ``DiracDelta``.
+    result, for a real `a \\ge 0` (the condition says so; `e^{a x}` with
+    `a > 0` is no Laplace transform); a constant times them gives a
+    ``DiracDelta``. A G-function is inverted by [L], sections 5.7–5.10,
+    under the conditions there, or under those of the convergence of the
+    forward transform of the result (by Lerch's theorem the inverse is
+    then right): ``1/sqrt(x + a)`` and ``exp(-a/x)/sqrt(x)``, which the
+    conditions of [L] refuse, are inverted. When the rewriting fails, the
+    rules of :func:`.meijer_transforms.laplace_inversion_rules` (powers,
+    sums term by term, completed squares, partial fractions, quotients of
+    gamma functions, the derivative rule for logarithms) and the rational
+    functions of ``sqrt(x)`` are tried.
 
     SymPy returns a ``Piecewise`` whose last piece is an unevaluated
     ``InverseLaplaceTransform``; here the pair of the value and its
@@ -2784,8 +3923,8 @@ def meijerint_inversion(f: ExprLike, x: Symbol, t: Symbol) -> Optional[Condition
     Examples
     ========
 
-    >>> from sympy_extras.core import symbols
-    >>> from sympy_extras.functions import exp
+    >>> from sympy_extras.core import symbols, sqrt
+    >>> from sympy_extras.functions import exp, log
     >>> from sympy_extras.integrals.meijerint import meijerint_inversion
     >>> x, t = symbols('x t')
     >>> a = symbols('a', positive=True)
@@ -2797,49 +3936,17 @@ def meijerint_inversion(f: ExprLike, x: Symbol, t: Symbol) -> Optional[Condition
     (Heaviside(-a + t), True)
     >>> meijerint_inversion(exp(-2*x), x, t)
     (DiracDelta(t - 2), True)
+    >>> meijerint_inversion(exp(2*x)/x, x, t) is None
+    True
     """
     e = to_expr(f)
-    t_ = t
     # a polar t: no sqrt(t**2) = abs(t)
     tp = Dummy('t', polar=True)
-    e = e.subs(t_, tp)
+    e = e.subs(t, tp)
     if not _is_analytic(e, x):
         return None
-    # the exponentials are shifts, filtered out and applied to the result
-    e, shift = _split_shift(e, x)
-
-    if x not in e.free_symbols:
-        cond = eq(im(shift), 0)
-        if _is_false(cond):
-            # a nonreal shift: not a Laplace transform
-            return None
-        res = e * dirac_delta(tp + shift)
-        return _expr(res.subs(tp, t_)), to_boolean(cond.subs(tp, t_))
-
-    def in_the_root() -> Optional[ConditionalExpr]:
-        rooted = _inversion_in_the_square_root(e, x, t_) if shift == ZERO else None
-        return None if rooted is None else (_expr(rooted[0] * heaviside(t_)), rooted[1])
-
-    gs = _rewrite1(e, x)
-    if gs is None:
-        return in_the_root()
-    fac, po, g, cond = gs
-    value: Expr = ZERO
-    for C, s, h in g:
-        C, h = _rewrite_inversion(fac * C, po * x**s, h, x)
-        term = _int_inversion(h, x, tp)
-        if term is None:
-            return in_the_root()
-        value = value + C * term
-        cond = and_(cond, _check_antecedents_inversion(h, x))
-        if _is_false(cond):
-            break
-    cond = _my_unpolarify_cond(cond)
-    if _is_false(cond):
-        return in_the_root()
-    value = _my_unpolarify(hyperexpand(value))
-    if not value.has(Heaviside):
-        value = value * heaviside(tp)
-    value = _expr(value.subs(tp, tp + shift))
-    cond = to_boolean(cond.subs(tp, tp + shift))
-    return _expr(value.subs(tp, t_)), to_boolean(cond.subs(tp, t_))
+    found = _inversion(e, x, tp)
+    if found is None:
+        return None
+    value, cond = found
+    return _expr(value.subs(tp, t)), to_boolean(cond.subs(tp, t))

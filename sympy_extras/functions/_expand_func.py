@@ -508,6 +508,8 @@ def rules() -> dict[type, Rule]:
     bessel[LerchPhi] = _lerchphi
     from sympy_extras.functions.special._expand_func_bessel import rules as airy_ynm_rules
     bessel.update(airy_ynm_rules())
+    from sympy_extras.functions.special._rewrites_mb import expand_func_rules as struve_pcfd_rules
+    bessel.update(struve_pcfd_rules())
     return bessel | {g.Gamma: _gamma, g.PolyGamma: _polygamma, g.LogGamma: _loggamma, g.DiGamma: _digamma,
             g.TriGamma: _trigamma, Beta: _beta, Binomial: _binomial, Harmonic: _harmonic, er.Erfc: _to_erf,
             er.Erfi: _to_erf, er.Erf2: _to_erf, er.Expint: _expint, Zeta: _zeta, PolyLog: _polylog,

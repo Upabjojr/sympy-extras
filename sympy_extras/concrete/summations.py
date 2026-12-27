@@ -39,7 +39,7 @@ Examples
 # ---------------------------------------------------------------------
 from __future__ import annotations
 
-from typing import Optional, Union
+from typing import Final, Optional, Union
 
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
@@ -50,7 +50,7 @@ from sympy_extras.core.numbers import ComplexInfinity, I, Infinity, Integer, NaN
 from sympy_extras.core.power import Pow
 from sympy_extras.core.symbol import Dummy, Symbol, Wild
 
-from .expr_with_limits import LimitLike, Limits, Sum, sum_
+from .expr_with_limits import LimitLike, Limits, Product, Sum, sum_
 from .gosper import _UPoly
 
 __all__ = ['summation', 'sum_doit', 'eval_sum', 'eval_sum_direct', 'eval_sum_symbolic', 'telescopic']
@@ -738,6 +738,10 @@ def eval_sum_symbolic(f: Expr, limits: Limits) -> Optional[Expr]:
         c1, c2, c3 = Wild('c1', exclude=[i]), Wild('c2', exclude=[i]), Wild('c3', exclude=[i])
         wexp = Wild('wexp')
         e = powsimp(f).match(c1**wexp)
+        if e is not None and c1 not in e:
+            # a summand equal to 1 matches with wexp = 0 and c1 left free
+            # (SymPy's subs leaves c1 and finds q = 1); it raised KeyError
+            e[c1] = ONE
         if e is not None and (_e(e[c1]).is_zero is True or _e(e[c1]).is_infinite is True):
             # zoo**k is 1 at k = 0 and zoo after: no geometric sum (it was 0)
             e = None
@@ -1704,6 +1708,9 @@ def sum_doit(s: Sum, deep: bool = True, special_values: bool = True) -> Expr:
     if rounded:
         value = sum_doit(_as_sum(s.xreplace(rounded)), deep, special_values)
         return _e(value.xreplace({n: part for part, n in rounded.items()}))
+    termwise = _inner_sums_termwise(s) if deep else None
+    if termwise is not None:
+        return termwise
     f = s.function.doit() if deep else s.function
     reps: dict[Basic, Basic] = {}
     for xab in s.limits:
@@ -1761,6 +1768,33 @@ def sum_doit(s: Sum, deep: bool = True, special_values: bool = True) -> Expr:
     if deep and not isinstance(f, Piecewise):
         return f.doit()
     return f
+
+
+#: the most terms of a sum of sums whose limits depend on its index which
+#: :func:`_inner_sums_termwise` adds one by one
+_TERMWISE_TERMS: Final = 200
+
+
+def _inner_sums_termwise(s: Sum) -> Optional[Expr]:
+    """A sum over a range of at most :data:`_TERMWISE_TERMS` integers whose
+    summand has a sum or a product with limits in its index, as the sum of
+    its terms, each one evaluated at its integer (not SymPy's: the inner sum
+    was evaluated first for a symbolic index and its closed form then taken
+    at each integer, so that ``Sum(Sum(j!/(j + 1)!**2, (j, 0, k - 1)), (k,
+    0, 1))``, which is ``1``, was a combination of ``E``,
+    ``Ei(1)`` and ``hyper((1, 2), (3, 3), 1)``, the tail of the series at
+    the index). ``None`` otherwise."""
+    if len(s.limits) != 1:
+        return None
+    i, a, b = s.limits[0]
+    a, b = a.doit(), b.doit()
+    if not isinstance(a, Integer) or not isinstance(b, Integer) or not 0 <= int(b) - int(a) < _TERMWISE_TERMS:
+        return None
+    from sympy_extras.core.basic import preorder_traversal
+    if not any(isinstance(node, (Sum, Product)) and any(e.has(i) for limit in node.limits for e in limit[1:])
+               for node in preorder_traversal(s.function)):
+        return None
+    return add(*[_e(_e(s.function.subs(i, Integer(v))).doit()) for v in range(int(a), int(b) + 1)])
 
 
 def _where_converging(s: Expr, f: Expr, limits: Limits, special_values: bool,

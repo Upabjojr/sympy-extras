@@ -36,7 +36,7 @@ from typing import Optional
 
 from .primetest import SMALL_PRIMES, isprime
 
-__all__ = ['factorint', 'pollard_brent', 'perfect_power', 'is_carmichael', 'find_carmichael_numbers_in_range',
+__all__ = ['factorint', 'pollard_brent', 'perfect_power', 'divisors', 'is_carmichael', 'find_carmichael_numbers_in_range',
            'find_first_n_carmichaels']
 
 
@@ -166,6 +166,25 @@ def factorint(n: int, limit: Optional[int] = None) -> dict[int, int]:
             factors[n] = factors.get(n, 0) + 1
     return dict(sorted(factors.items()))
 
+
+
+def divisors(n: int) -> list[int]:
+    """The positive divisors of ``n`` (of ``|n|``), sorted; ``n`` must not
+    be 0.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.ntheory.factor_ import divisors
+    >>> divisors(12), divisors(-9), divisors(1)
+    ([1, 2, 3, 4, 6, 12], [1, 3, 9], [1])
+    """
+    if n == 0:
+        raise ValueError('0 has infinitely many divisors')
+    result = [1]
+    for p, e in factorint(abs(n)).items():
+        result = [d*p**k for d in result for k in range(e + 1)]
+    return sorted(result)
 
 
 # PORTED FROM SYMPY: sympy/ntheory/factor_.py:is_carmichael

@@ -367,3 +367,15 @@ def test_hyperexpand_series_with_a_pole() -> None:
     assert hyperexpand(hyper([-1], [-2], z)) == 1 + z/2
     assert hyperexpand(hyper([-2], [-2], z)) == 1 + z + z**2/2
     assert evalf(hyper([-1], [-1], Rational(1, 2))) == evalf(Rational(3, 2))
+
+
+def test_no_plan_leaves_the_function_unexpanded() -> None:
+    # the planner raised ValueError('Non-suitable parameters.') out of
+    # hyperexpand (SymPy 1.14 too) for this function, whose lower parameter d
+    # is known to be 0 (the summation code built it); it now stays as it is
+    from sympy_extras.core import Integer, Symbol
+    from sympy_extras.functions import hyper
+    from sympy_extras.simplify.hyperexpand import hyperexpand
+    d = Symbol('d', zero=True)
+    h = hyper([Integer(1), d + 1, d + 1], [d, d + 2, d + 2], Integer(1))
+    assert hyperexpand(h) == h

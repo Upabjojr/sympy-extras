@@ -427,7 +427,7 @@ def test_periodic_laplace_rule_with_a_symbolic_frequency() -> None:
 def test_mellin_conditions_on_combined_exponentials_and_two_scales() -> None:
     # the expanded form kept exp(-(a + s)*t) whole (Mathematica:
     # s/(a + s)**(3/2) under a + s > 0, no condition on a)
-    from sympy import acosh, besselk
+    from sympy import N, acosh, besselk
     from sympy_extras.integrals.conditions_sympy import decide
     value = definite_integral((1 - 2 * k * t) * exp(-k * t) * exp(-s * t) / (sqrt(pi) * sqrt(t)), (t, 0, oo), k + s > 0)
     assert _same(value, s / (k + s)**Rational(3, 2))
@@ -438,7 +438,9 @@ def test_mellin_conditions_on_combined_exponentials_and_two_scales() -> None:
     value = definite_integral(exp(-s * t) * besselk(0, k * t), (t, 0, oo), [k > 0, s > k])
     assert not value.has(Piecewise)
     assert verify_numerically(value, exp(-s * t) * besselk(0, k * t), t, S.Zero, oo, [k > 0, s > k]) is True
-    assert _same(value.subs({k: 1, s: 2}), acosh(2) / sqrt(3))
+    # (the value is now written with atanh(sqrt(s**2 - k**2)/s), which simplify does not turn into
+    # acosh: atanh(sqrt(3)/2) = acosh(2) = log(2 + sqrt(3)), compared to 30 digits)
+    assert abs(complex(N(value.subs({k: 1, s: 2}) - acosh(2) / sqrt(3), 40))) < 1e-30
 
 
 

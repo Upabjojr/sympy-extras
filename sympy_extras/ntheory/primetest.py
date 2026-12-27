@@ -34,7 +34,7 @@ from __future__ import annotations
 
 from math import isqrt
 
-__all__ = ['isprime', 'is_strong_probable_prime', 'is_strong_lucas_probable_prime', 'jacobi_symbol',
+__all__ = ['isprime', 'is_strong_probable_prime', 'is_strong_lucas_probable_prime', 'jacobi_symbol', 'is_square',
            'SMALL_PRIMES']
 
 #: the primes below 1000, for trial division
@@ -58,6 +58,19 @@ def jacobi_symbol(a: int, n: int) -> int:
             result = -result
         a %= n
     return result if n == 1 else 0
+
+
+def is_square(n: int) -> bool:
+    """Whether ``n`` is the square of an integer.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.ntheory.primetest import is_square
+    >>> is_square(0), is_square(49), is_square(50), is_square(-4)
+    (True, True, False, False)
+    """
+    return n >= 0 and isqrt(n)**2 == n
 
 
 def is_strong_probable_prime(n: int, base: int) -> bool:

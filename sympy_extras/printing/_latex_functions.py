@@ -43,6 +43,7 @@ from sympy_extras.functions.special.delta_functions import DiracDelta, Heaviside
 from sympy_extras.functions.special.elliptic_integrals import EllipticE, EllipticF, EllipticK, EllipticPi
 from sympy_extras.functions.special.error_functions import ChiNode, Expint, FresnelC, FresnelS
 from sympy_extras.functions.special.gamma_functions import Gamma, LowerGamma, UpperGamma
+from sympy_extras.functions.special.foxh import FoxH, HPair
 from sympy_extras.functions.special.hyper import Hyper, MeijerG
 from sympy_extras.functions.special.mathieu_functions import MathieuC, MathieuCPrime, MathieuS, MathieuSPrime
 from sympy_extras.functions.special.polynomials import (AssocLaguerre, AssocLegendre, ChebyshevT, ChebyshevU,
@@ -51,6 +52,11 @@ from sympy_extras.functions.special.singularity_functions import SingularityFunc
 from sympy_extras.functions.special.spherical_harmonics import YnmNode, ZnmNode
 from sympy_extras.functions.special.tensor_functions import KroneckerDeltaNode, LeviCivitaNode
 from sympy_extras.functions.special.zeta_functions import DirichletEta, LerchPhi, PolyLog, Stieltjes, Zeta
+from sympy_extras.functions.special.kelvin import KelvinBei, KelvinBer, KelvinKei, KelvinKer
+from sympy_extras.functions.special.lommel import LommelS1, LommelS2
+from sympy_extras.functions.special.parabolic_cylinder import ParabolicCylinderD, ParabolicCylinderV
+from sympy_extras.functions.special.struve import AngerJ, StruveH, StruveL, WeberE
+from sympy_extras.functions.special.whittaker import WhittakerM, WhittakerW
 
 from ._latex_names import ACCEPTED_FUNCTIONS
 from .framework import Binding, Result
@@ -375,6 +381,33 @@ def _bessel(p: LatexPrinter, e: Application, ctx: Ctx) -> Res:
 
 _register([cls for cls, _, _ in _BESSEL], _bessel)
 
+# the Struve, Anger, Weber, Kelvin, Lommel, Whittaker and parabolic cylinder
+# functions in DLMF's notation (not SymPy's, which has none of them)
+_ONE_INDEX: dict[type[Application], str] = {
+    StruveH: r'\mathbf{H}', StruveL: r'\mathbf{L}', AngerJ: r'\mathbf{J}', WeberE: r'\mathbf{E}',
+    KelvinBer: r'\operatorname{ber}', KelvinBei: r'\operatorname{bei}', KelvinKer: r'\operatorname{ker}',
+    KelvinKei: r'\operatorname{kei}', ParabolicCylinderD: 'D'}
+_TWO_INDICES: dict[type[Application], str] = {LommelS1: 's', LommelS2: 'S', WhittakerM: 'M', WhittakerW: 'W'}
+
+
+def _indexed_function(p: LatexPrinter, e: Application, ctx: Ctx) -> Res:
+    """``H_{nu}(z)``, ``M_{k,m}(z)``: the parameters as subscripts."""
+    head = _ONE_INDEX.get(type(e))
+    count = 1
+    if head is None:
+        head, count = _TWO_INDICES[type(e)], 2
+    below = ctx.subscript()
+    indices = ','.join(p.print(a, below).output for a in e.args[:count])
+    return p.attach(head, '_{%s}%s' % (indices, _round(p, e.args[count:], ctx)), ctx)
+
+
+_register(list(_ONE_INDEX) + list(_TWO_INDICES), _indexed_function)
+
+
+@RULES.of(ParabolicCylinderV)
+def _parabolic_v(p: LatexPrinter, e: ParabolicCylinderV, ctx: Ctx) -> Res:
+    return p.attach('V', _round(p, e.args, ctx), ctx)
+
 #: the letter, the number of parameters in the superscript (in round brackets)
 _POLYNOMIALS: tuple[tuple[type[Application], str, int], ...] = (
     (Jacobi, 'P', 2), (Gegenbauer, 'C', 1), (ChebyshevT, 'T', 0), (ChebyshevU, 'U', 0), (Legendre, 'P', 0),
@@ -446,6 +479,20 @@ def _meijerg(p: LatexPrinter, e: MeijerG, ctx: Ctx) -> Res:
     tex = r'{G_{%d, %d}^{%d, %d}\left(\begin{matrix} %s & %s \\%s & %s \end{matrix} \middle| {%s} \right)}' % (
         len(e.ap), len(e.bq), len(e.bm), len(e.an), _vector(p, e.an, ctx), _vector(p, e.aother, ctx),
         _vector(p, e.bm, ctx), _vector(p, e.bother, ctx), p.inside(e.argument, ctx))
+    return _delimited(tex)
+
+
+def _pair_vector(p: LatexPrinter, pairs: Sequence[HPair], ctx: Ctx) -> str:
+    return (p.comma + ' ').join(r'\left(%s\right)' % p.join([a, A], ctx) for a, A in pairs)
+
+
+@RULES.of(FoxH)
+def _foxh(p: LatexPrinter, e: FoxH, ctx: Ctx) -> Res:
+    """The Fox H-function written as the Meijer G-function, with the pairs
+    ``(a, A)`` in place of the parameters (not in SymPy)."""
+    tex = r'{H_{%d, %d}^{%d, %d}\left(\begin{matrix} %s & %s \\%s & %s \end{matrix} \middle| {%s} \right)}' % (
+        len(e.ap), len(e.bq), len(e.bm), len(e.an), _pair_vector(p, e.an, ctx), _pair_vector(p, e.aother, ctx),
+        _pair_vector(p, e.bm, ctx), _pair_vector(p, e.bother, ctx), p.inside(e.argument, ctx))
     return _delimited(tex)
 
 

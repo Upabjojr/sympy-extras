@@ -15,7 +15,9 @@ from sympy_extras.core.basic import Basic
 from sympy_extras.core.evalf import to_complex
 from sympy_extras.core.logic import BooleanFalse, BooleanTrue
 from sympy_extras.functions import (ChebyshevT, DiracDelta, Ei, Heaviside, Jacobi, Piecewise, abs_, atan,
-                                    besselj, cos, cosh, exp, exp_polar, gamma, hyper, log, meijerg, sin, sqrt)
+                                    besselj, cos, cosh, erfc, exp, exp_polar, gamma, hyper, log, meijerg, sin, sqrt)
+from sympy_extras.functions.elementary.exponential import ExpPolar
+from sympy_extras.functions.special.error_functions import Expint
 from sympy_extras.integrals.conditions import lower_parameters_defined
 from sympy_extras.integrals.definite import definite_integral
 from sympy_extras.integrals.deltafunctions import deltaintegrate
@@ -144,19 +146,22 @@ def test_G3_exponential_integral_of_a_negative_multiple() -> None:
         assert isinstance(condition, BooleanTrue)
         _check(f.subs(xp, x), value.subs(xp, x), points=(R(3, 10), Integer(1), R(9, 4)))
     # x*Ei(x*exp_polar(I*pi)) - I*pi*x + exp(-x) has the derivative Ei(-x) + I*pi
-    # for x < 0: refused for an x not known positive
-    # -2*sqrt(x)*expint(1, x/2) + 2*sqrt(2*pi)*erfc(sqrt(x/2)) for Ei(-x/2)/sqrt(x) misses by 2.22 at x = -2 and
-    # by 0.88 + 1.08*I at 1 + 5*I: also refused
+    # for x < 0, -2*sqrt(x)*expint(1, x/2) + 2*sqrt(2*pi)*erfc(sqrt(x/2)) for Ei(-x/2)/sqrt(x) misses by 2.22 at
+    # x = -2 and by 0.88 + 1.08*I at 1 + 5*I: they were refused for an x not known positive; they are now
+    # written with the principal Ei of the integrand (task MH), x*Ei(-x) + exp(-x), right everywhere
     for f in (Ei(-x), x**2 * Ei(-7 * x / 5), Ei(-x / 2) / sqrt(x)):
-        assert meijerint_indefinite(f, x) is None
+        value, condition = _found(meijerint_indefinite(f, x))
+        assert not value.has(ExpPolar, Expint)
+        _check(f, value)
     xr = Symbol('x', real=True)
     for f in (Ei(-xr / 2) / sqrt(xr), Ei(x)):
         value, condition = _found(meijerint_indefinite(f, xr if f.has(xr) else x))
         _check(f.subs(xr, x), value.subs(xr, x), points=(R(3, 10), Integer(1), R(9, 4)))
     # expint(1, x/2) is -Ei(-x/2) on the real line only: the antiderivative of Ei(-x/2)/sqrt(x)
-    # has the derivative Ei(-x/2)/sqrt(x) + I*pi/sqrt(x) above it (- below), refused for a complex x (open
-    # bugs, group A)
-    assert meijerint_indefinite(Ei(-x / 2) / sqrt(x), x) is None
+    # had the derivative Ei(-x/2)/sqrt(x) + I*pi/sqrt(x) above it (- below), and was refused for a complex x
+    # (open bugs, group A); with Ei it is right off the line too
+    value, condition = _found(meijerint_indefinite(Ei(-x / 2) / sqrt(x), x))
+    assert value == 2 * sqrt(x) * Ei(-x / 2) + 2 * sqrt(2) * sqrt(pi) * erfc(sqrt(2) * sqrt(x) / 2)
     value, condition = _found(meijerint_definite(exp(-x**2) * Ei(-x), x, Integer(0), oo))
     assert isinstance(condition, BooleanTrue)
     # mpmath.quad(lambda x: exp(-x**2)*ei(-x), [0, inf])

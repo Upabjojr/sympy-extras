@@ -2633,10 +2633,14 @@ from sympy_extras.core import I
 x, k, a = symbols('x k a')
 expected = {x/(x**2 + 1): 'rational', sqrt(1 - x**2): 'radicals', x*exp(x): 'exponential', tan(x)**3: 'trigonometric',
             1/(x*(log(x)**2 + 1)): 'risch', x/sqrt(x**4 + 1): 'trager', sqrt(x**3 + 1): 'binomial',
-            2**x*cosh(x): 'rewriting', sin(a*x)*sin(k*x): 'trigonometric'}
+            2**x*cosh(x): 'risch', sin(a*x)*sin(k*x): 'trigonometric'}
 for f, method in expected.items():
     found = verified_antiderivative(f, x)
     assert found is not None and found[1] == method, (f, found)
+# (the Risch code integrates 2**x*cosh(x) since it has hyperbolic generators: the rewriting
+# method, asked for by name, still does it natively)
+found = verified_antiderivative(2**x*cosh(x), x, methods=['rewriting'])
+assert found is not None and found[1] == 'rewriting' and is_antiderivative(found[0], 2**x*cosh(x), x) is True
 assert str(indefinite_integral(x*exp(k*x), x)) == 'Piecewise((x*exp(k*x)/k - exp(k*x)/k**2, Ne(k, 0)), (x**2/2, True))'
 assert is_antiderivative(sin(x), sin(x), x) is False and is_antiderivative(x**2*sign(x)/2, x*sign(x), x) is True
 assert str(real_form(-I*log(x - I)/2 + I*log(x + I)/2, 1/(x**2 + 1), x)) == 'atan(x)'
@@ -3239,13 +3243,12 @@ from sympy_extras.core.coreerrors import PoleError
 from sympy_extras.functions import exp, log
 from sympy_extras.functions.special.hyper import Hyper, hyper, meijerg
 x, L = Symbol('x'), Symbol('L')
-for e in (hyper([1, 2], [3], 1/x), meijerg([], [], [0], [], 1/x)):
-    try:
-        e._eval_nseries(x, 3, None, Integer(0))
-    except PoleError:
-        pass
-    else:
-        raise AssertionError('SymPy raises PoleError: no asymptotic expansion of %s' % e)
+# SymPy raises PoleError for both; the expansions at infinity of task MG (DLMF 15.8.2 on the cut,
+# from below as mpmath; the exponentially small G^{1,0}_{0,1} = exp(-z)) are found natively
+s = hyper([1, 2], [3], 1/x)._eval_nseries(x, 3, None, Integer(0))
+assert str(s) == '-2*x - 2*I*pi*x**2 + 2*x**2*log(x) + O(x**3*(-log(x) + I*pi))', s
+s = meijerg([], [], [0], [], 1/x)._eval_nseries(x, 3, None, Integer(0))
+assert str(s) == '(1 + O(x**3))*exp(-1/x)', s
 s = Hyper([1], [2], log(x) + x)._eval_nseries(x, 2, L, Integer(0))
 # hyper([1], [2], w) = (exp(w) - 1)/w at w = L + x: f(L) + x*f'(L)
 expected = (exp(L) - 1)/L + x*(exp(L)/L - (exp(L) - 1)/L**2)
@@ -3256,10 +3259,9 @@ print('SYMPY' if 'sympy' in sys.modules else 'FREE')
 
 def test_native_hyper_asymptotic_series_do_not_load_sympy() -> None:
     """The series of ``hyper`` and ``meijerg`` at an argument going to an
-    infinity follow SymPy's generic branch natively: ``PoleError`` when
-    the leading term goes to an infinity, the expansion around the
-    logarithmic term otherwise (they went through SymPy's
-    ``_eval_nseries``)."""
+    infinity (asymptotic expansions, where SymPy raises ``PoleError``) and
+    around a logarithmic term are found natively (they went through
+    SymPy's ``_eval_nseries``)."""
     out = subprocess.run([sys.executable, '-c', _NATIVE_HYPER_ASYMPTOTIC_SERIES], capture_output=True,
                          text=True, timeout=600)
     assert out.returncode == 0, out.stderr

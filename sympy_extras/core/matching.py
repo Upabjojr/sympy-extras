@@ -256,7 +256,9 @@ def _match_pow(expr: Expr, pattern: Expr, bindings: MatchDict, exact: bool, solv
         if isinstance(expr.exp, Rational) and isinstance(pattern.exp, Rational) and not _has_wild(pattern.exp):
             ratio = expr.exp.as_fraction() / pattern.exp.as_fraction()
             if ratio.denominator == 1 and ratio != 1:
-                yield from _matches(pow(expr.base, number_from_fraction(ratio)), pattern.base, bindings, exact, solve)
+                candidate = pow(expr.base, number_from_fraction(ratio))
+                if pow(candidate, pattern.exp) == expr:
+                    yield from _matches(candidate, pattern.base, bindings, exact, solve)
         return
     if expr.is_Number and expr == 1:
         # the identity of a product as the zeroth power of the base (SymPy
@@ -268,5 +270,8 @@ def _match_pow(expr: Expr, pattern: Expr, bindings: MatchDict, exact: bool, solv
         yield from _match_sequence((base, exponent), pattern.args, bindings, exact, solve)
     yield from _match_sequence((expr, Integer(1)), pattern.args, bindings, exact, solve)
     if solve and isinstance(pattern.exp, Rational) and not _has_wild(pattern.exp) and pattern.exp.p != 0:
-        inverse = Rational(pattern.exp.q, pattern.exp.p)
-        yield from _matches(pow(expr, inverse), pattern.base, bindings, exact, solve)
+        # the base is expr**(1/e) only when raising it back to e gives expr:
+        # -1 is not sqrt(1), x is not sqrt(x**2) for x of unknown sign
+        candidate = pow(expr, Rational(pattern.exp.q, pattern.exp.p))
+        if pow(candidate, pattern.exp) == expr:
+            yield from _matches(candidate, pattern.base, bindings, exact, solve)

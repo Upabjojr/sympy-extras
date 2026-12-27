@@ -4,7 +4,7 @@ checked by differentiation, and SymPy 1.14's ``risch_integrate`` is noted
 where it gives up (``NotImplementedError``) or returns the integral."""
 from __future__ import annotations
 
-from sympy import symbols, tan, exp, log, atan, cancel, together, diff, S, sin, cos
+from sympy import symbols, tan, exp, log, atan, cancel, together, diff, S, sin, cos, sqrt, Rational
 from sympy.integrals.integrals import Integral
 
 from sympy_extras._typing_sympy import as_expr
@@ -73,7 +73,11 @@ def test_classical_exp_log_cases() -> None:
 
 
 def test_gives_up_quietly() -> None:
-    # an algebraic function is outside the transcendental algorithm
-    assert risch_antiderivative(x**S.Half, x) is None
-    assert is_nonelementary(x**S.Half, x) is None
+    # a root of x + exp(x) is not removed by a change of variable which
+    # keeps the tower transcendental (algebraic.py): outside the algorithm
+    assert risch_antiderivative(sqrt(x + exp(x)), x) is None
+    assert is_nonelementary(sqrt(x + exp(x)), x) is None
+    # (a root of x is: u = sqrt(x); the algorithm gave up on it before)
+    _check(x**S.Half, 2*x**Rational(3, 2)/3)
+    assert is_nonelementary(x**S.Half, x) is False
     assert risch_antiderivative(Integral(x, x), x) is None

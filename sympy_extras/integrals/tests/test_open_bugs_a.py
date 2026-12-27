@@ -45,9 +45,14 @@ def test_meijerint_indefinite_right_for_complex_x() -> None:
     from sympy_extras.functions import erf, log
     from sympy_extras.integrals.meijerint import meijerint_indefinite
     x = Symbol('x')
-    assert meijerint_indefinite(erf(x**3), x) is None
-    assert meijerint_indefinite(1/sqrt((x - I)**2 - 1), x) is None
     points = [Integer(3), Rational(1, 3), Integer(-3), Rational(-1, 2), 2 + I/10, -1 + I, -2 - 3*I, 5*I, -I/3]
+    # the first two were refused; they are now rewritten (task MH): x**4*(x**6)**(-2/3)*lowergamma(2/3, x**6),
+    # entire, and log(x - I + sqrt((x - I)**2 - 1)), right wherever the radical of the integrand is analytic
+    # (-1 + I is a branch point, where the integrand is infinite)
+    for g, where in ((erf(x**3), points), (1/sqrt((x - I)**2 - 1), [p for p in points if p != -1 + I])):
+        found = meijerint_indefinite(g, x)
+        assert found is not None
+        assert _vanishes(found[0].diff(x) - g, x, where)
     for f in (x**Rational(1, 4)*log(x), log(x)/x**2, x*log(x), sqrt(x)*log(x)**2):
         found = meijerint_indefinite(f, x)
         assert found is not None

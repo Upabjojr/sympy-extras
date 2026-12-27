@@ -234,9 +234,9 @@ def test_hypergeometric_functions_at_the_singular_point_1() -> None:
     assert abs(mpmath.hyper([1, 1, 1], [2, 2], 1 - mpmath.mpf(10)**-12) - mpmath.pi**2/6) < 1e-9
     found = limit(hyper((third, half), (2,), x), x, 1, '-')
     assert abs(complex(found.evalf(20)) - complex(mpmath.hyp2f1(mpmath.mpf(1)/3, 0.5, 2, 1))) < 1e-12
-    # without a closed form the value at 1 is the function there (no numerical value is asked of a sum of
-    # positive terms: mpmath takes 50 s for this one)
-    assert limit(hyper((half, half, half), (1, 1), x), x, 1, '-') == hyper((half, half, half), (1, 1), 1)
+    # Dixon's theorem (DLMF 16.4.4, task MC's summation theorems) gives the value at 1 in closed form; it was
+    # the function there before; it equals mpmath's 3F2 at 1 to 30 digits
+    assert limit(hyper((half, half, half), (1, 1), x), x, 1, '-') == gamma(Rational(1, 4))**2/(2*pi*gamma(Rational(3, 4))**2)
     # the divergent ones: zoo before for the first, 0 for the second (SymPy: zoo and 0), a Limit for the others
     assert limit(hyper((half, half), (1,), x), x, 1, '-') == oo
     assert limit(sqrt(1 - x)*hyper((1, 1), (3*half,), x), x, 1, '-') == pi/2

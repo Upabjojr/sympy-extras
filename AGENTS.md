@@ -254,11 +254,23 @@ sympy_extras/
             mathieu_functions.py MathieuS, MathieuC, MathieuSPrime, MathieuCPrime / mathieus, ..., PORTED FROM SYMPY
             singularity_functions.py SingularityFunctionNode / SingularityFunction, PORTED FROM SYMPY
             hyper.py         Hyper, MeijerG (Expr nodes with parameter lists), AppellF1 / hyper, meijerg, appellf1, PORTED FROM SYMPY
+            _meijerg_expansions.py series and leading terms of meijerg at 0 / infinity (residues, exponentially small G^{q,0}) and of hyper at infinity (native)
+            _meijerg_numeric.py the Mellin-Barnes integral of meijerg and hyper with residue corrections: values where mpmath fails (native)
+            foxh.py          FoxH / foxh (the Fox H-function: residue series, line integral, as_meijerg, as_wright),
+                             WrightPhi / wright_phi, MittagLeffler / mittag_leffler, to_foxh (native)
             bsplines.py      bspline_basis, bspline_basis_set, PORTED FROM SYMPY
             elliptic_integrals.py EllipticK, EllipticF, EllipticE, EllipticPi / elliptic_k, ..., PORTED FROM SYMPY (Fresnel in error_functions.py)
+            struve.py        StruveH, StruveL, AngerJ, WeberE / struveh, struvel, angerj, webere (native, no SymPy face)
+            lommel.py        LommelS1, LommelS2 / lommels1, lommels2 (native, no SymPy face)
+            kelvin.py        KelvinBer, KelvinBei, KelvinKer, KelvinKei / ber, bei, ker, kei (native, no SymPy face)
+            whittaker.py     WhittakerM, WhittakerW / whitm, whitw (native, no SymPy face)
+            parabolic_cylinder.py ParabolicCylinderD, ParabolicCylinderV / pcfd, pcfu, pcfv (native, no SymPy face)
+            _mb_common.py, _rewrites_mb.py: their shared base class and helpers; their rewrite rules (hyper, meijerg,
+                             cases at the isolated parameters) and expand_func rules
     core/                    an experimental core: unevaluating classes (Add, Mul, Pow, Mod, Eq, And, Or, Derivative,
                              Subs, Order, ...) and evaluating functions (add, mul, pow, mod, eq, and_, or_, diff,
-                             order, ...), typed; Wild/match/replace, the full set of is_* predicates, Q/ask/refine,
+                             order, ...), typed; pure functions without their variable (purefunction.py: D(f) is
+                             f', f + g, f @ g); Wild/match/replace, the full set of is_* predicates, Q/ask/refine,
                              the Expr methods of SymPy (integrate, equals, is_constant, invert, aseries, ..., native;
                              core/bridge.py serves only the wrapped foreign objects, see docs/core.md),
                              native Order, series driver and limits (order.py, series.py, gruntz.py, limits.py; per-class _eval_nseries and
@@ -337,6 +349,27 @@ sympy_extras/
                              inverse Laplace transform (no native caller: nothing native inverts Laplace transforms)
                              (native: the native hyperexpand, gammasimp, powdenest, mellin and slater), PORTED FROM SYMPY
                              (meijerint, parts of transforms)
+        meijer_substitutions.py  integral_up_to, finite_integral, half_line_integral, substitutions,
+                             isolated_value_cases, sign_cases: meijerint_definite over (0, B) by the incomplete Mellin
+                             transform of one G-function, finite ranges and half lines split at the points, the changes of
+                             variable u = (x - x0)**2 + d, 1/(x - x1), exp(-k*x), the cases of the parameters (native)
+        meijer_series.py     meijerint_series, zeta_mellin_transform, exponential_series, series_sum, lerch_sum,
+                             dirichlet_beta_value: integrals over (0, oo) of a factor expanded as a series of exponentials
+                             (1/cosh, 1/(exp(x) + 1), log(1 - exp(-x)), ...), term by term by meijerint, summed into zeta,
+                             eta, beta, polylog and Lerch values, with the interchange proved (native)
+        meijer_branches.py   candidates, continued, constants, tidy: the antiderivatives of meijerint_indefinite, right for
+                             x > 0, rewritten for a complex x: the continuation of the positive axis, or the principal
+                             branches and the constants of the axis; Slater's theorem off the principal sheet (native)
+        meijer_products.py   expanded_terms, power_antiderivative, integrate_by_parts: sums, polynomials times G-functions
+                             and products integrated by parts for meijerint_indefinite (native)
+        meijer_transforms.py laplace_inversion_rules, inverse_mellin_transform, hankel_transform, sine_transform,
+                             cosine_transform (and their inverses): the rules of the inverse Laplace transform which
+                             meijerint_inversion tries when the rewriting fails (powers, shifts, completed squares,
+                             partial fractions, gamma quotients as Mellin transforms over (0, 1), the derivative rule),
+                             the inverse Mellin transform over a strip as residues on both sides, the Hankel, sine and
+                             cosine transforms by meijerint_definite (native)
+        foxh.py              foxh_integrate, integrate_product, integrate_single, mellin_transform_foxh, ScaledH: integrals
+                             over (0, oo) of one Fox H-function or of a product of two of incommensurable exponents (native)
         deltafunctions.py    deltaintegrate, change_mul, expand_diracdelta: antiderivatives of delta functions (native),
                              PORTED FROM SYMPY
         integral.py          Integral (node): the unevaluated indefinite or definite integral; is_unevaluated (native)
@@ -429,8 +462,24 @@ sympy_extras/
                              integrate_* , risch_integrate(_separate), NonElementaryIntegral (node) (native), PORTED FROM SYMPY
             rde.py           the Risch differential equation, rischDE; degree bounds as integers, OO (native), PORTED FROM SYMPY
             prde.py          the parametric problems, limited_integrate, the structure theorems (native), PORTED FROM SYMPY
+            logderivative.py the parametric logarithmic derivative problem decided (Bronstein 5.12, 7.3): the rational
+                             affine spaces of c with f - Sum(c_j*w_j) in LD_Q(K), rational solutions of constant systems
+                             (native)
             cde.py           the coupled differential systems of the hypertangent cases (native), PORTED FROM SYMPY
+            specials.py      the special polynomials of degree one (linear monomials, hypertangent with sqrt(-1), Riccati
+                             monomials with a rational special), the special parts of the denominators, the degree
+                             bounds of the linear monomials (native; Bronstein ch. 6-7)
+            cancellation.py  the cancellation cases beyond Bronstein's: the projection at a constant root of Dt (hypertangent
+                             with sqrt(-1) in the field, nonlinear monomials), general linear monomials (native)
+            algebraic.py     integrate_algebraic: roots of Möbius functions and square roots of quadratics of x, exp(c x),
+                             log, atan, tan removed by a change of variable (the derivation D/Du), x as a stand-in
+                             primitive mapped back to x; algebraic integrands to trager (native; the hook is in
+                             risch_integrate_separate)
             polymatrix.py    FieldMatrix: immutable matrices over the field of the tower, rref, nullspace (native)
+            hyperbolic.py    the exponential forms of sinh, cosh, tanh, ... for the tower and the rewriting of an
+                             antiderivative back through them (native)
+            arcs.py          asin, acos, asinh, acosh, asec, ... of a Moebius argument: integrated in the rational
+                             parameter of their conic and written back (native)
             risch_sympy.py   the SymPy face: risch_integrate, risch_antiderivative, is_nonelementary, NonElementaryIntegral
                              (a SymPy Integral), rational_risch_de
             rationaltools.py ratint, ratint_ratpart, ratint_logpart, log_to_real, log_to_atan, polynomial_part: rational
@@ -531,6 +580,9 @@ sympy_extras/
         thue_equation.py     thue, ThueEquation, units_of_order, elements_of_norm: Thue equations F(x, y) = m by
                              Baker's bound and de Weger's LLL reduction (native; mpmath for the numerics)
         thue_equation_sympy.py the SymPy face of thue_equation (thue on SymPy forms)
+        diophantine_curves.py mordell, reduced_cubic_forms, superelliptic, diop_curve: integer points on curves in two
+                             unknowns (Mordell's equation by Thue equations of cubic forms, Runge's method, bounded
+                             curves, shifted binary forms), reached by diophantine (native)
         kovacic.py           liouvillian_solution, dsolve_kovacic, normal_form, KovacicSolution: Kovacic's algorithm (native;
                              the native indefinite integration; rational_riccati, the rational Riccati solutions from
                              the hyperexponential solutions of linear_ode, in place of SymPy's solve_riccati)
@@ -621,6 +673,11 @@ sympy_extras/
         simplify.py          simplify, logcombine, posify, nsimplify, collect_abs, nc_simplify, besselsimp (ported from SymPy)
         normalform.py        normal_form: rational normal form modulo sin**2 + cos**2 = 1, radicals and I (a Groebner basis of coprime leading monomials)
         hyperexpand.py       hyperexpand: formula tables, shift operators, plans, Slater's theorem (ported from SymPy)
+        hypersum.py          special_value: summation theorems of 2F1 and 3F2 (Gauss ... Rogers-Dougall) and their
+                             contiguous versions by the rows of hyperexpand's shift operators (native)
+        meijerlog.py         Meijer G-functions with coincident poles: Tricomi U at half-integers, Bessel products,
+                             G^{2,2}_{2,2} and G^{2,0}_{2,2} as 2F1 of 1 - z (native; used by hyperexpand)
+        multisection.py      pFq with parameters in complete sets x + j/k as a mean over the k-th roots (native)
         tests/
     logic/                   propositional logic on the core's Booleans (exports nothing: import the modules)
         boolalg.py           simplify_logic, SOPform, POSform: minimal two-level forms by Quine-McCluskey; to_nnf,
@@ -715,7 +772,8 @@ sympy_extras/
                              SetOfSets (finite sets of sets; Contains and Set.contains take a set as the element);
                              Naturals, Naturals0, Integers, Rationals, Complexes, ImageSet (fancysets.py); ConditionSet (conditionset.py);
                              PowerSet (powerset.py, Set.powerset) (ported from SymPy)
-    ntheory/                 number theory without SymPy: isprime (BPSW), nextprime/prevprime, factorint (Pollard-Brent)
+    ntheory/                 number theory without SymPy: isprime (BPSW), nextprime/prevprime, factorint (Pollard-Brent);
+                             quadratic_forms.py: binary quadratic forms, class numbers, r2/r3/r4, Hilbert symbols, fast Pell
     polys/
         domains/             the typed coefficient domains of the standalone layer (Domain[T]: ZZ, QQ, GF, AlgebraicField, PolynomialRing, FractionField, SparsePolynomialRing with SymPy's PolyElement gcd, SparseFractionField (SymPy's FracField, to_ring), RationalPolynomialRing, IteratedPolynomialRing for dmp_rr_prs_gcd, ExpressionDomain EX: expressions of the core, PORTED FROM SYMPY); see docs/dense.md
         densebasic.py        dense univariate polynomials over a Domain[T] (list[T], highest degree first)

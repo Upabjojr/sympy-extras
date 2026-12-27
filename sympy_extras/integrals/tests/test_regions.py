@@ -352,7 +352,9 @@ def test_symbolic_dimension() -> None:
     # a condition which is not a bound on r, or an empty range, stays unevaluated
     assert isinstance(integrate_by_ranges(1, Eq(r, 1), [r], dimension=n), IntegralByRanges)
     assert isinstance(integrate_by_ranges(1, (r > 2) & (r < 1), [r], dimension=n), IntegralByRanges)
-    assert isinstance(integrate_by_ranges(exp(r**2), S.true, [r], dimension=n), IntegralByRanges)
+    # the integral of exp(r**2) over the whole space diverges: oo since the radial integral is evaluated
+    # (it was left unevaluated)
+    assert integrate_by_ranges(exp(r**2), S.true, [r], dimension=n) == oo
     assert not Integral(1, (r, 0, 1)).has(IntegralByRanges)
     raises(ValueError, lambda: IntegralByRanges(1, (x > 0) & (y > 0), dimension=n))
 

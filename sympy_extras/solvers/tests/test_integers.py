@@ -4,7 +4,7 @@ import itertools
 import random
 
 from sympy import (S, Eq, Ne, Mod, And, Or, Not, Implies, Matrix, Tuple, Lambda, FiniteSet, ImageSet,
-    ConditionSet, Symbol, Integer, true, false)
+    Symbol, Integer, true, false)
 from sympy.abc import x, y, z
 from sympy.core.basic import Basic
 from sympy.logic.boolalg import Boolean
@@ -188,11 +188,17 @@ def test_solve_integers() -> None:
     values = lam.expr
     assert (3*values.args[0] + 5*values.args[1] - 22).expand() == 0
     assert values.subs(t, 1) in result
+    # the half-line of the parameter is resolved (diophantine_systems, task DD): the solutions are
+    # (a, a - 2, 8 - 2*a) for a > 0, the image of the nonnegative integers (it was a ConditionSet)
     result = solve([x + y + z - 6, x - y - 2], [x, y, z], x > 0, domain=S.Integers)
-    assert isinstance(result, ConditionSet)
-    # the solutions in nonnegative integers are infinitely many: parametrised
+    assert isinstance(result, ImageSet) and result.base_sets == (S.Naturals0,)
+    (s,) = result.lamda.variables
+    assert {tuple(result.lamda.expr.subs(s, k)) for k in range(8)} == {(a, a - 2, 8 - 2*a) for a in range(1, 9)}
+    # the solutions in nonnegative integers are infinitely many: parametrised, (2 + 5*k, 1 + 3*k) for k >= 0
     result = solve(Eq(3*x - 5*y, 1), [x, y], (x >= 0) & (y >= 0), domain=S.Integers)
-    assert isinstance(result, ConditionSet)
+    assert isinstance(result, ImageSet) and result.base_sets == (S.Naturals0,)
+    (s,) = result.lamda.variables
+    assert {tuple(result.lamda.expr.subs(s, k)) for k in range(8)} == {(2 + 5*k, 1 + 3*k) for k in range(8)}
     # nonlinear systems still go to nonlinsolve
     assert solve([x**2 - 4, x - y], [x, y], x > 0, domain=S.Integers) == FiniteSet(Tuple(2, 2))
 

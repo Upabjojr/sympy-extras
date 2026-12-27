@@ -98,19 +98,19 @@ def test_agrees_with_sympy(F: Expr) -> None:
     assert _forward_error(value, F) < 1e-10
 
 
-# gamma-type: a condition on the exponent, as in SymPy
-CONDITIONAL: list[tuple[Expr, str]] = [
-    (gamma(a) / x**a, 'a >= 1'), (1 / x**a, 'a >= 1'), ((x + a)**(-b), 'b >= 1'),
-    (exp(-a * x) * gamma(b) / x**b, 'b >= 1'),
-]
+# gamma-type: SymPy's condition on the exponent (a >= 1, b >= 1, from the
+# theorems of Luke on the inversion integral) was given here too; the
+# convergence of the forward transform of the result holds for all positive
+# a, b (the values for exponents below 1 are checked in test_meijerg_MI.py)
+CONDITIONAL: list[Expr] = [gamma(a) / x**a, 1 / x**a, (x + a)**(-b), exp(-a * x) * gamma(b) / x**b]
 
 
-@pytest.mark.parametrize('F, condition', CONDITIONAL, ids=str)
-def test_conditional(F: Expr, condition: str) -> None:
+@pytest.mark.parametrize('F', CONDITIONAL, ids=str)
+def test_conditional(F: Expr) -> None:
     found = meijerint_inversion(F, x, t)
     assert found is not None
     value, cond = found
-    assert str(cond) == condition
+    assert cond == true
     expected = _sympy_value(F)
     assert expected is not None and sympy.simplify(sympy_expr(to_sympy(value)) - expected) == 0
     assert _forward_error(value, F) < 1e-10
@@ -121,11 +121,15 @@ def test_delta() -> None:
     assert str(meijerint_inversion(3 * exp(-a * x - 1), x, t)) == '(3*exp(-1)*DiracDelta(-a + t), True)'
 
 
-def test_not_found() -> None:
-    # SymPy fails on these too: the conditions of the inversion theorems
-    # are stricter than the existence of the transform
+def test_found_where_sympy_fails() -> None:
+    # SymPy fails on these (and so did this port): the conditions of the
+    # inversion theorems are stricter than the existence of the transform;
+    # found now by the forward transform condition, the completed square and
+    # the derivative rule
     for F in [1 / sqrt(x + a), exp(-a / x) / sqrt(x), 1 / (x**2 + 2 * x + 2), log(1 + a / x)]:
-        assert meijerint_inversion(F, x, t) is None
+        found = meijerint_inversion(F, x, t)
+        assert found is not None and found[1] == true
+        assert _forward_error(found[0], F) < 1e-10
         assert _sympy_value(F) is None
 
 

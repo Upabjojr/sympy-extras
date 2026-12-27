@@ -112,6 +112,50 @@ class FunctionClass:
     def __repr__(self) -> str:
         return self.name
 
+    # the arithmetic of functions as values (sympy_extras.core.purefunction):
+    # ``f + g``, ``2*f``, ``f @ g`` are pure functions, whose derivative is
+    # ``D(f + g) = f' + g'``
+
+    def __add__(self, other: FunctionLike) -> PureFunction:
+        return pure(self) + other
+
+    def __radd__(self, other: FunctionLike) -> PureFunction:
+        return pure(other) + pure(self)
+
+    def __sub__(self, other: FunctionLike) -> PureFunction:
+        return pure(self) - other
+
+    def __rsub__(self, other: FunctionLike) -> PureFunction:
+        return pure(other) - pure(self)
+
+    def __neg__(self) -> PureFunction:
+        return -pure(self)
+
+    def __mul__(self, other: FunctionLike) -> PureFunction:
+        return pure(self) * other
+
+    def __rmul__(self, other: FunctionLike) -> PureFunction:
+        return pure(other) * pure(self)
+
+    def __truediv__(self, other: FunctionLike) -> PureFunction:
+        return pure(self) / other
+
+    def __rtruediv__(self, other: FunctionLike) -> PureFunction:
+        return pure(other) / pure(self)
+
+    def __pow__(self, other: FunctionLike) -> PureFunction:
+        return pure(self) ** other
+
+    def __rpow__(self, other: FunctionLike) -> PureFunction:
+        return pure(other) ** pure(self)
+
+    def __matmul__(self, other: FunctionLike) -> PureFunction:
+        """The composition ``self∘other``, ``(f @ g)(x) = f(g(x))``."""
+        return pure(self) @ other
+
+    def __rmatmul__(self, other: FunctionLike) -> PureFunction:
+        return pure(other) @ pure(self)
+
 
 class Application(Expr):
     """The base class of the applied functions ``f(x, y)``."""
@@ -3387,3 +3431,8 @@ _SYMPY_EXPAND_FUNC: Final[frozenset[str]] = frozenset({
     'DiGamma', 'Erf2', 'Erfc', 'Erfi', 'Expint', 'Gamma', 'Hankel1', 'Hankel2', 'Harmonic', 'LerchPhi', 'LogGamma',
     'PolyGamma', 'PolyLog', 'SphericalHankel1', 'SphericalHankel2', 'SphericalJ', 'SphericalY', 'TriGamma', 'YnmNode',
     'Zeta', 'Hyper', 'MeijerG', 'GoldenRatioType', 'TribonacciConstantType'})
+
+
+# The pure functions, named in the annotations of FunctionClass: their module
+# imports this one, so it is imported once the classes above exist.
+from .purefunction import FunctionLike, PureFunction, pure  # noqa: E402

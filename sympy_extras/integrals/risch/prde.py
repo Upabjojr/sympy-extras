@@ -57,7 +57,7 @@ import itertools
 from fractions import Fraction
 from functools import reduce
 from math import gcd as igcd, lcm as ilcm
-from typing import Optional, Sequence
+from typing import Final, Optional, Sequence
 
 from sympy_extras.core.add import add
 from sympy_extras.core.expr import Expr
@@ -211,6 +211,13 @@ def prde_special_denom(a: TowerPoly, ba: TowerPoly, bd: TowerPoly, G: list[Fract
     For case == 'primitive', k<t> == k[t], so it returns (a, b, G, 1) in this
     case.
 
+    For the linear monomials ('other_linear'), the hypertangent monomials
+    with sqrt(-1) in the field and the nonlinear monomials whose special
+    polynomials are known to be of degree one and of the first kind, the
+    special polynomials are treated as t is in the hyperexponential case
+    (:func:`~.specials.prde_special_denom_degree_one`); a nonlinear monomial
+    whose special polynomials are not known raises ``NotImplementedError``.
+
     This is ``ParamRdeSpecialDenomExp`` and ``ParamRdeSpecialDenomTan``
     from Section 7.1 of Bronstein's book.
     """
@@ -225,14 +232,16 @@ def prde_special_denom(a: TowerPoly, ba: TowerPoly, bd: TowerPoly, G: list[Fract
 
     if case == 'exp':
         p = TowerPoly.monomial(DE.t, 1)
-    elif case == 'tan':
+    elif case in ('tan', 'other_linear', 'other_nonlinear'):
+        from .specials import has_sqrt_minus_one, degree_one_special_primes, prde_special_denom_degree_one
+        polys = [a, ba, bd] + [g for pair in G for g in pair]
+        if case != 'tan' or has_sqrt_minus_one(DE, *polys):
+            primes = degree_one_special_primes(DE, *polys)
+            return prde_special_denom_degree_one(a, ba, bd, G, primes, DE)
         p = TowerPoly.from_list([1, 0, 1], DE.t)
     elif case in ('primitive', 'base'):
         B = ba.quo(bd)
         return (a, B, G, TowerPoly.one(DE.t))
-    elif case in ('other_linear', 'other_nonlinear'):
-        raise NotImplementedError("The %s case is not implemented in "
-            "prde_special_denom()." % case)
     else:
         raise ValueError("case must be one of {'exp', 'tan', 'primitive', "
             "'base', 'other_linear', 'other_nonlinear'}, not %s." % case)
@@ -682,22 +691,44 @@ def prde_cancel_liouvillian(b: TowerPoly, Q: list[TowerPoly], n: Degree, DE: Dif
     This implements the primitive and hyperexponential cancellation cases
     from the discussion in Section 7.1 of Bronstein's book (neither edition
     gives it as named pseudocode).
+
+    Given a derivation D on k[t] with Dt == a*t + b0 (a and b0 in k: a
+    primitive t has a == 0, a hyperexponential one b0 == 0, and the
+    ``other_linear`` case is a general linear monomial), an integer n, b in
+    k and q1, ..., qm in k[t], return h1, ..., hr in k[t] and a matrix A
+    with m + r columns and constant entries such that Dq + b*q ==
+    Sum(ci*qi) has a solution q in k[t] of degree at most n with c1, ...,
+    cm in Const(k) if and only if q == Sum(dj*hj) with d1, ..., dr in
+    Const(k) and A*(c1, ..., cm, d1, ..., dr) == 0.  The coefficient of
+    t**i of q solves a parametric Risch differential equation over k with
+    b + i*a, its right hand side corrected by the coefficients above (the
+    terms i*b0*q_i*t**(i - 1) of D(q_i*t**i)), from i == n down to 0: the
+    same descent for every linear monomial.  Dq + b*q has degree at most
+    deg(q), so the coefficients of Sum(ci*qi) above n must vanish, which the
+    last rows of A require.
     """
-    if DE.case not in ('primitive', 'exp'):
-        raise ValueError("case must be 'primitive' or 'exp', not %s." %
+    if DE.case not in ('primitive', 'exp', 'other_linear'):
+        raise ValueError("case must be 'primitive', 'exp' or 'other_linear', not %s." %
             DE.case)
 
     b = _in_t(b, DE)
     Q = [_in_t(q, DE) for q in Q]
     H: list[TowerPoly] = []
+    m0 = len(Q)
+    # The coefficients of Sum(ci*qi) above n (task 5: they used to be
+    # ignored, so that Dq + q == c1*t**2 with n == 1 over t == exp(x)
+    # was accepted with c1 == 1 and q == 0).
+    above = _all_coefficients_above(Q, finite(n) + 1, DE)
 
-    eta = _ZERO
-    if DE.case == 'exp':
-        # The coefficient of t**i satisfies the equation
-        # D(q_i) + (b + i*eta)*q_i == rhs_i over k, where eta == Dt/t.
-        # eta must be computed at the current level, before DecrementLevel
-        # is entered below.
-        eta = DE.d.quo(TowerPoly.monomial(DE.t, 1)).as_element()
+    # The coefficient of t**i satisfies the equation
+    # D(q_i) + (b + i*eta)*q_i == rhs_i over k, where eta == a is the
+    # coefficient of t in Dt (Dt/t for a hyperexponential t, 0 for a
+    # primitive one).  eta must be computed at the current level, before
+    # DecrementLevel is entered below.
+    eta = _in_t(DE.d, DE).nth(1)
+
+    if n < 0:
+        return ([], above if above.rows else zeros(1, m0))
 
     # Why use DecrementLevel? Below line answers that:
     # Assuming that we can solve such problems over 'k' (not k[t])
@@ -706,7 +737,7 @@ def prde_cancel_liouvillian(b: TowerPoly, Q: list[TowerPoly], n: Degree, DE: Dif
 
     M: FieldMatrix = eye(0)
     for i in range(finite(n), -1, -1):
-        if DE.case == 'exp':  # this re-checking can be avoided
+        if eta:  # this re-checking can be avoided
             with DecrementLevel(DE):
                 ba, bd = frac_in(b.as_element() + eta*i, DE.t)
         with DecrementLevel(DE):
@@ -740,7 +771,22 @@ def prde_cancel_liouvillian(b: TowerPoly, Q: list[TowerPoly], n: Degree, DE: Dif
         # to be Q + Fi taking its place
         Q = Q + Fi
 
+    if above.rows:
+        M = M.col_join(above.row_join(zeros(above.rows, M.cols - m0)))
     return (H, M)
+
+
+def _all_coefficients_above(Q: Sequence[TowerPoly], low: int, DE: DifferentialExtension) -> FieldMatrix:
+    """The constant system of ``Sum(ci*qi)`` having no term of degree
+    ``low`` or more: a matrix with ``len(Q)`` columns (and no rows when the
+    ``qi`` have degree below ``low``)."""
+    m = len(Q)
+    top = max((q.degree(DE.t) for q in Q if not q.is_zero), default=-1)
+    if top < low:
+        return zeros(0, m)
+    M = FieldMatrix.from_function(top - low + 1, m, lambda i, j: Q[j].nth(low + i))
+    A, _ = constant_system(M, zeros(M.rows, 1), DE)
+    return A
 
 
 def prde_cancel_tan(b0: TowerPoly, Q: list[TowerPoly], n: Degree, DE: DifferentialExtension
@@ -776,10 +822,17 @@ def prde_cancel_tan(b0: TowerPoly, Q: list[TowerPoly], n: Degree, DE: Differenti
     basis (their remainders cancel exactly on the constraint set, so
     dropping them is what makes the recursion's generators
     polynomial).
+
+    When sqrt(-1) is in k (``I`` in b0, the qi or the derivations of the
+    tower), the coupled system does not apply (it takes real and
+    imaginary parts by conjugation); t - sqrt(-1) is then a special
+    polynomial of degree one over k, and the projection at t == sqrt(-1)
+    (:func:`~.cancellation.prde_cancel_tan_projected`) answers instead.
     """
     # Delayed import, since cde imports this module at the module
     # level.
     from .cde import param_coupled_DE_system
+    from .cancellation import field_has_i, prde_cancel_tan_projected
 
     m = len(Q)
     if is_oo(n):
@@ -787,6 +840,8 @@ def prde_cancel_tan(b0: TowerPoly, Q: list[TowerPoly], n: Degree, DE: Differenti
             "prde_cancel_tan().")
     b0 = _in_t(b0, DE)
     Q = [_in_t(q, DE) for q in Q]
+    if n > 0 and field_has_i(DE, b0, *Q):
+        return prde_cancel_tan_projected(b0, Q, n, DE)
 
     if n < 0:
         # Only the trivial zero solution is possible: constrain
@@ -901,24 +956,38 @@ def param_poly_rischDE(a: TowerPoly, b: TowerPoly, q: list[TowerPoly], n: Degree
             return prde_no_cancel_b_equal(b, q, n, DE)
 
         else:
-            # Cancellation cases
-            if DE.case in ('primitive', 'exp'):
+            # Cancellation cases: the branches above leave b in k for a
+            # linear t (deg(Dt) <= 1), and deg(b) == deg(Dt) - 1 with
+            # -lc(b)/lc(Dt) == n (a positive integer) for a nonlinear t.
+            if DE.case in ('primitive', 'exp', 'other_linear'):
+                # other_linear (Dt == a*t + b0): the same descent (task 5)
                 return prde_cancel_liouvillian(b, q, n, DE)
             elif DE.case == 'tan':
-                # The cancellation case has b == b0 - n*eta*t with
-                # b0 in k, where n is the degree bound (Section 6.6);
-                # the pipeline reaches this branch in that shape via
-                # prde_no_cancel_b_equal()'s hand-off.
+                # The branches above leave a hypertangent t here only
+                # with deg(b) == 1 and -lc(b)/eta == n, a positive
+                # integer (_no_cancel_equal_applies()): b == b0 - n*eta*t
+                # with b0 == b.nth(0) in k is the general cancellation
+                # case, with sqrt(-1) in k or not (prde_cancel_tan()).
                 eta = DE.d.exquo(TowerPoly.from_list([1, 0, 1], DE.t)).as_element()
-                if not is_oo(n) and b.degree(DE.t) <= 1 and \
-                        (b.nth(1) + eta*n).is_zero:
-                    return prde_cancel_tan(TowerPoly.ground(b.nth(0), DE.t), q, n, DE)
-                raise NotImplementedError("The tangent cancellation case "
-                    "requires b == b0 - n*eta*t with b0 in k in "
-                    "param_poly_rischDE().")
+                if is_oo(n) or b.degree(DE.t) != 1 or not (b.nth(1) + eta*n).is_zero:
+                    raise RuntimeError("param_poly_rischDE() reached the "
+                        "tangent cancellation case with b != b0 - n*eta*t.")
+                return prde_cancel_tan(TowerPoly.ground(b.nth(0), DE.t), q, n, DE)
             else:
-                raise NotImplementedError("nonlinear cases have not yet "
-                    "been implemented")
+                # A nonlinear monomial: the projection at a constant root
+                # of Dt (task 5); Section 6.6 has the hypertangent case
+                # only.
+                from .cancellation import prde_cancel_at, special_points
+                points = special_points(DE, b, *q)
+                if points:
+                    return prde_cancel_at(b, q, n, DE, points[0])
+                raise NotImplementedError("The cancellation case of a "
+                    "nonlinear monomial whose derivative has no constant "
+                    "root of degree at most 2 over QQ (no special "
+                    "polynomial t - alpha with a constant alpha) is not "
+                    "implemented in param_poly_rischDE(): it asks for the "
+                    "solutions in k of a linear differential equation of "
+                    "higher order.")
 
     # else: deg(a) > 0
 
@@ -1189,11 +1258,24 @@ def limited_integrate_reduce(fa: TowerPoly, fd: TowerPoly, G: list[Fraction2], D
     if S1irr == Sirr, then p is in k[t], and if t is nonlinear or Liouvillian
     over k, then deg(p) <= N.
 
-    So that the special part is always computed, this function calls the more
-    general prde_special_denom() automatically if it cannot determine that
-    S1irr == Sirr.  Furthermore, it will automatically call bound_degree() when
-    t is linear and non-Liouvillian, which for the transcendental case, implies
-    that Dt == a*t + b with for some a, b in k*.
+    S1irr == Sirr holds for the primitive, hyperexponential and hypertangent
+    monomials and for the linear monomials Dt == eta*t + beta ('other_linear':
+    Sirr is empty or {t - a0} with t - a0 hyperexponential, see
+    :mod:`.specials`); for those the special part hs is the lcm of the
+    special parts of the denominators.  For a nonlinear monomial it holds when
+    its special polynomials are known to be of degree one and of the first
+    kind (:func:`~.specials.degree_one_special_primes`), and
+    ``NotImplementedError`` is raised otherwise.
+
+    The degree bound is N == deg(hn) + deg(hs) + max(0, 1 - deg(Dt) - mu),
+    mu the least order at infinity of f and the wi, for the nonlinear and the
+    Liouvillian monomials (the book's).  For a linear monomial which is not
+    Liouvillian (the book calls bound_degree() there), deg(Dq) >= deg(q) - 1
+    for every q in k[t] (see :mod:`.specials`), so deg(Dv) >= deg(v) - 1 for
+    the polynomial part of v and N == deg(hn) + deg(hs) + max(0, 1 - mu), the
+    bound of the primitive case, holds: a bound which is one more than the
+    book's when t - a0 is hyperexponential, chosen because it needs no
+    differential equation over k to be solved.
 
     This is ``LimitedIntegrateReduce`` from Section 7.2 of Bronstein's
     book.
@@ -1210,21 +1292,21 @@ def limited_integrate_reduce(fa: TowerPoly, fd: TowerPoly, G: list[Fraction2], D
     b = -derivation(hn, DE)
     N = 0
 
-    # These are the cases where we know that S1irr = Sirr, but there could be
-    # others, and this algorithm will need to be extended to handle them.
-    if DE.case in ('base', 'primitive', 'exp', 'tan'):
-        hs = _lcm_polys(Es, ds)  # lcm(ds, es1, ..., esm)
-        a = hn*hs
-        b -= (hn*derivation(hs, DE)).quo(hs)
-        mu = min([order_at_oo(fa, fd, DE.t)] + [order_at_oo(ga, gd, DE.t) for
-            ga, gd in G])
-        # So far, all the above are also nonlinear or Liouvillian, but if this
-        # changes, then this will need to be updated to call bound_degree()
-        # as per the docstring of this function (DE.case == 'other_linear').
-        N = hn.degree(DE.t) + hs.degree(DE.t) + max(0, 1 - DE.d.degree(DE.t) - mu)
-    else:
-        # TODO: implement this
-        raise NotImplementedError
+    # These are the cases where we know that S1irr = Sirr
+    if DE.case == 'other_nonlinear':
+        # raises NotImplementedError when the special polynomials are not
+        # known to be of degree one and of the first kind
+        from .specials import degree_one_special_primes
+        degree_one_special_primes(DE, fa, fd, *[g for pair in G for g in pair])
+    hs = _lcm_polys(Es, ds)  # lcm(ds, es1, ..., esm)
+    a = hn*hs
+    b -= (hn*derivation(hs, DE)).quo(hs)
+    mu = min([order_at_oo(fa, fd, DE.t)] + [order_at_oo(ga, gd, DE.t) for
+        ga, gd in G])
+    # deg(Dt) == 1 for the linear monomials which are not Liouvillian, for
+    # which deg(Dq) >= deg(q) - 1 only (see the docstring)
+    delta = 0 if DE.case == 'other_linear' else DE.d.degree(DE.t)
+    N = hn.degree(DE.t) + hs.degree(DE.t) + max(0, 1 - delta - mu)
 
     V = [(-a*hn*ga).cancel(gd, include=True) for ga, gd in G]
     # Note: the first component is hn, not a.  Both editions of the book
@@ -1531,18 +1613,92 @@ def _term_expr(e: Optional[Expr]) -> Expr:
     return e
 
 
-def _solve_linear(A: FieldMatrix, u: FieldMatrix) -> Optional[list[RationalFunction]]:
-    """A solution of ``A x == u`` with the free unknowns zero (SymPy's
-    ``gauss_jordan_solve`` with its parameters zero), ``None`` when the
-    system is inconsistent."""
-    R, pivots = A.row_join(u).rref()
-    n = A.cols
-    if n in pivots:
-        return None
-    xs = [_ZERO]*n
-    for k, c in enumerate(pivots):
-        xs[c] = R[k, n]
-    return xs
+_I_EL = RationalFunction.generator(I)
+
+
+class _Generator:
+    """
+    A monomial ``t_i`` of the tower as a generator of the structure
+    theorems: ``kind`` is 'exp' (``t_i == exp(a_i)``), 'log' (``t_i ==
+    log(a_i)``), or, when sqrt(-1) is in the field, 'tan' (``t_i ==
+    tan(a_i)``, through ``theta_i == exp(2*I*a_i) == (1 + I*t_i)/(1 -
+    I*t_i)``, a hyperexponential generator of the same field) and 'atan'
+    (``t_i == atan(a_i)``, through ``2*I*t_i == log((1 + I*a_i)/(1 -
+    I*a_i))``, a logarithmic one).  The parts are the logarithmic
+    derivatives of the multiplicative terms, i.e. the derivatives of the
+    additive ones: ``D(additive) == D(multiplicative)/multiplicative``.
+    """
+
+    __slots__ = ('kind', 'index')
+
+    def __init__(self, kind: str, index: int) -> None:
+        self.kind: Final[str] = kind
+        self.index: Final[int] = index
+
+    def _argument(self, DE: DifferentialExtension) -> Expr:
+        return _term_expr(DE.extargs[self.index - 1])
+
+    def part(self, DE: DifferentialExtension) -> RationalFunction:
+        i = self.index
+        if self.kind == 'exp':
+            return DE.D[i].quo(TowerPoly.monomial(DE.T[i], 1)).as_element()
+        if self.kind == 'log':
+            return DE.D[i].as_element()
+        if self.kind == 'tan':
+            return DE.D[i].quo(TowerPoly.from_list([1, 0, 1], DE.T[i])).as_element()*_I_EL*2
+        return DE.D[i].as_element()*_I_EL*2
+
+    def additive(self, DE: DifferentialExtension) -> Expr:
+        """The logarithm of the multiplicative term (up to a constant)."""
+        if self.kind == 'exp':
+            return self._argument(DE)
+        if self.kind == 'log':
+            return DE.T[self.index]
+        if self.kind == 'tan':
+            return mul(Integer(2), I, self._argument(DE))
+        return mul(Integer(2), I, DE.T[self.index])
+
+    def additive_element(self, DE: DifferentialExtension) -> RationalFunction:
+        if self.kind == 'exp':
+            return _term_element(DE.extargs[self.index - 1])
+        if self.kind == 'log':
+            return RationalFunction.generator(DE.T[self.index])
+        if self.kind == 'tan':
+            return _term_element(DE.extargs[self.index - 1])*_I_EL*2
+        return RationalFunction.generator(DE.T[self.index])*_I_EL*2
+
+    def multiplicative_element(self, DE: DifferentialExtension) -> RationalFunction:
+        """The exponential of the additive term (up to a constant), an
+        element of the field."""
+        if self.kind == 'exp':
+            return RationalFunction.generator(DE.T[self.index])
+        if self.kind == 'log':
+            return _term_element(DE.extargs[self.index - 1])
+        a = RationalFunction.generator(DE.T[self.index]) if self.kind == 'tan' else \
+            _term_element(DE.extargs[self.index - 1])
+        return (a*_I_EL + 1)/(1 - a*_I_EL)
+
+    def multiplicative(self, DE: DifferentialExtension) -> Expr:
+        if self.kind == 'exp':
+            return DE.T[self.index]
+        if self.kind == 'log':
+            return self._argument(DE)
+        return self.multiplicative_element(DE).as_expr()
+
+
+def _log_generators(DE: DifferentialExtension, E: Sequence[int], L: Sequence[int], T: Sequence[int],
+                    A: Sequence[int], has_i: bool) -> list[_Generator]:
+    """The generators of the structure theorems for logarithmic
+    derivatives, in the order E, L (and T, A when sqrt(-1) is in the
+    field): Theorem 9.3.1 of Bronstein's book over the presentation of the
+    field in which the hypertangent and arc-tangent monomials are
+    replaced by the hyperexponential ``exp(2*I*a_i)`` and the logarithm
+    ``2*I*atan(a_i)``; with sqrt(-1) not in the field they do not
+    contribute (Corollary 9.3.2 (i) and (ii))."""
+    gens = [_Generator('exp', i) for i in E] + [_Generator('log', i) for i in L]
+    if has_i:
+        gens += [_Generator('tan', i) for i in T] + [_Generator('atan', i) for i in A]
+    return gens
 
 
 def parametric_log_deriv_structure(fa: TowerPoly, fd: TowerPoly, wa: TowerPoly, wd: TowerPoly,
@@ -1563,82 +1719,55 @@ def parametric_log_deriv_structure(fa: TowerPoly, fd: TowerPoly, wa: TowerPoly, 
     to the current level), as in equation (7.44) of Section 7.3 of
     Bronstein's book, with theta adjoined as an extra hyperexponential
     generator.  A solution yields (n, m, v) with
-    v == Product(termi**(n*ri)) directly.
+    v == Product(termi**(n*ri)) directly.  With sqrt(-1) in the field the
+    hypertangent and arc-tangent monomials take part too, as
+    ``exp(2*I*a_i)`` and ``2*I*atan(a_i)`` (see :func:`is_deriv_k`).
 
     Either returns (n, m, v), or None, which means that f - (m/n)*w is
     not a QQ-linear combination of the logarithmic derivatives available
     from the current tower for any m/n in QQ.  Note that None does NOT
     prove that no solution exists: a solution whose v requires monomials
-    not in the tower (e.g. new logarithms) is not found by this method.
-    Callers must treat None as inconclusive.
+    not in the tower (e.g. new logarithms) is not found by this method,
+    and n need not be the least one.  :func:`parametric_log_deriv`
+    decides the problem.
+
+    The rational solutions of the linear system are those of
+    :func:`~sympy_extras.integrals.risch.logderivative.rational_constant_solutions`
+    (the parameters generic, the constants written in a basis over QQ).
     """
+    from .logderivative import rational_constant_solutions
     # Use only the part of the tower visible at the current level: the
     # callers pose this problem inside DecrementLevel, and v must lie in
     # the current field (w itself is usually the log derivative of the
-    # monomial one level up, which must not appear in v).  As in
-    # is_log_deriv_k_t_radical(), hypertangent and arc-tangent monomials
-    # do not contribute (Corollary 9.3.2 (ii)).
-    E_indices, L_indices, _, _ = _structure_tower(DE, fa, fd, wa, wd)
-    E_part = [DE.D[i].quo(TowerPoly.monomial(DE.T[i], 1)).as_element() for i in E_indices]
-    L_part = [DE.D[i].as_element() for i in L_indices]
+    # monomial one level up, which must not appear in v).
+    E_indices, L_indices, T_indices, A_indices, has_i = _structure_tower(DE, fa, fd, wa, wd)
+    gens = _log_generators(DE, E_indices, L_indices, T_indices, A_indices, has_i)
+    parts = [g.part(DE) for g in gens]
 
     w = _el(wa, wd)
     f = _el(fa, fd)
 
-    lhs = FieldMatrix.row_vector([w] + E_part + L_part)
-    rhs = FieldMatrix.column([f])
-
-    A, u = constant_system(lhs, rhs, DE)
-
-    # A*x == u is now a linear system with constant coefficients for the
-    # rational unknowns x == (m/n, r1, ..., rk).  Note that u is the
-    # reduced right hand side, not a solution: the system may be
-    # underdetermined (e.g. when w is a combination of the generators),
-    # so solve it explicitly, setting any free parameters to zero.
-    if not (all(i.is_rational for i in A) and all(i.is_rational for i in u)):
-        if not all(derivation_element(i, DE).is_zero for i in A) \
-                or not all(derivation_element(i, DE).is_zero for i in u):
-            # The system could not be reduced to one over the constants
-            return None
-        raise NotImplementedError("Cannot work with non-rational "
-            "coefficients in this case.")
-    found = _solve_linear(A, u)
-    if found is None:
-        # Inconsistent system: f - (m/n)*w is not a combination of the
-        # available logarithmic derivatives for any m/n.
-        # With symbolic constants, inconsistency is decided only
-        # generically; at special values of the constants a solution may
-        # exist.  The wrapper then raises NotImplementedError, which is
-        # sound (an honest error, never a wrong answer), so no Piecewise
-        # handling is needed here.
+    S = rational_constant_solutions([[w] + parts], [f], 1 + len(parts), DE)
+    if S is None:
+        # f - (m/n)*w is not a combination of the available logarithmic
+        # derivatives for any m/n.
         return None
-    fractions: list[Fraction] = []
-    for xi in found:
-        qi = xi.as_fraction()
-        if qi is None:
-            raise NotImplementedError("Cannot work with non-rational "
-                "coefficients in this case.")
-        fractions.append(qi)
+    fractions = list(S.point)
 
     n = reduce(ilcm, [i.denominator for i in fractions], 1)
     xs = [int(i*n) for i in fractions]  # now integers: [m, n*r1, ..., n*rk]
     m = xs[0]
-    terms = [RationalFunction.generator(DE.T[i]) for i in E_indices] + \
-        [_term_element(DE.extargs[i - 1]) for i in L_indices]
     v = _ONE
-    for term, k in zip(terms, xs[1:]):
-        v = v*term**k
-    if n == 0:
-        return None
+    for g, k in zip(gens, xs[1:]):
+        if k:
+            v = v*g.multiplicative_element(DE)**k
     # Defensive check of n*f == Dv/v + m*w (Dv/v is the same QQ-linear
     # combination of the generator logarithmic derivatives by construction)
     lhs_check = _ZERO
-    for part, k in zip(E_part + L_part, xs[1:]):
+    for part, k in zip(parts, xs[1:]):
         lhs_check = lhs_check + part*k
     if not (f*n - w*m - lhs_check).is_zero:
         return None
-    if n < 0:
-        n, m, v = -n, -m, v.invert()
     return (n, m, v)
 
 
@@ -1649,77 +1778,39 @@ def parametric_log_deriv(fa: TowerPoly, fd: TowerPoly, wa: TowerPoly, wd: TowerP
 
     This is the parametric logarithmic derivative problem from Section 7.3
     of Bronstein's book: n*f == Dv/v + m*w for n, m in ZZ, n != 0, and
-    v in k(t)*.  The heuristic (``ParametricLogarithmicDerivative``) is
-    tried first; if it cannot decide, the structure theorem method of the
-    same section is tried.
+    v in k(t)*.  Returns a solution (n, m, v) with the least n > 0, or
+    None, which proves that there is none.  The heuristic
+    (``ParametricLogarithmicDerivative``) is tried first; when it fails,
+    the problem is decided by
+    :func:`~sympy_extras.integrals.risch.logderivative.parametric_log_deriv_complete`
+    (the in-field recognition of logarithmic derivatives of radicals of
+    Section 5.12 run with m/n as an unknown, through the structure of the
+    tower down to C(x)).  The parameters of the integrand are generic
+    (transcendental over QQ).
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.integrals.risch.risch import DifferentialExtension
+    >>> from sympy_extras.integrals.risch.prde import parametric_log_deriv
+    >>> from sympy_extras.integrals.risch.tower import TowerPoly
+    >>> x, t = symbols('x t')
+    >>> DE = DifferentialExtension.manual([TowerPoly.from_expr(1, x), TowerPoly.from_expr(1/x, t)],
+    ...     exts=['log'], extargs=[x])
+    >>> P = lambda e: TowerPoly.from_expr(e, t)
+
+    ``1/(x + 1) == D(x + 1)/(x + 1) + 0*1`` over ``QQ(x, log(x))``, and
+    ``1/(x**2 + 1) - c`` is no logarithmic derivative for any c:
+
+    >>> parametric_log_deriv(P(1), P(x + 1), P(1), P(1), DE)
+    (1, 0, x + 1)
+    >>> parametric_log_deriv(P(1), P(x**2 + 1), P(1), P(1), DE) is None
+    True
     """
     try:
-        A = parametric_log_deriv_heu(fa, fd, wa, wd, DE)
+        return parametric_log_deriv_heu(fa, fd, wa, wd, DE)
     except NotImplementedError:
-        A = parametric_log_deriv_structure(fa, fd, wa, wd, DE)
-        if A is None:
-            # The structure method proves nonexistence only when the
-            # elementary extension containing Integral(f) needs no
-            # monomials outside the current tower, which we cannot check
-            # here, so an inconclusive result must not be reported as
-            # "no solution".
-            raise NotImplementedError("parametric_log_deriv() could not "
-                "decide: the heuristic failed and f - (m/n)*w is not a "
-                "combination of logarithmic derivatives from the current "
-                "tower for any m/n in QQ.")
-    return A
-
-
-def _structure_system_solve(lhs: FieldMatrix, rhs: FieldMatrix, DE: DifferentialExtension
-                            ) -> Optional[list[RationalFunction]]:
-    """
-    Find a constant solution x of the structure system lhs*x == rhs.
-
-    Explanation
-    ===========
-
-    lhs and rhs are matrices over K.  Returns a list of constant
-    solutions (free parameters set to zero), or None if there is no
-    constant solution.  constant_system() returns a reduced *system*,
-    not a solution, and treating its right hand side as a solution (as
-    this module once did) is only accidentally correct when the
-    reduction is identity-like, so the reduced system is solved
-    explicitly here and the solution is verified against the original
-    equation.
-
-    Raises NotImplementedError if the verification fails.
-    """
-    A, u = constant_system(lhs, rhs, DE)
-    if not len(A):
-        return None
-    if not all(derivation_element(i, DE).is_zero for i in u):
-        # No constant solution
-        return None
-    xs = _solve_linear(A, u)
-    if xs is None:
-        # With symbolic constants in the system, inconsistency (and
-        # the pivoting above) is decided only generically; at special
-        # values of the constants a solution may exist.  Returning None
-        # here errs on the incomplete-but-sound side (a spurious
-        # "not a derivative"/"not a radical" answer, at worst a false
-        # nonelementary proof, never a wrong antiderivative), so no
-        # Piecewise handling is needed here.
-        return None
-    # TODO: Zeroing the free parameters can miss a rational solution when
-    # a pivot divided by a symbolic constant: e.g. y*x1 + x2 == 1 gives
-    # xs == [(1 - tau)/y, tau], which is non-rational at tau == 0 but
-    # rational at tau == 1.  Choosing a rational point of the affine
-    # solution space (when one exists) would decide more towers; failing
-    # that only causes an honest NotImplementedError downstream.
-    # Defensive verification against the original system
-    for i in range(lhs.rows):
-        total = _ZERO
-        for j in range(lhs.cols):
-            total = total + lhs[i, j]*xs[j]
-        if not (total - rhs[i, 0]).is_zero:
-            raise NotImplementedError("The candidate solution of the "
-                "structure system failed verification.")
-    return xs
+        pass
+    from .logderivative import parametric_log_deriv_complete
+    return parametric_log_deriv_complete(fa, fd, wa, wd, DE)
 
 
 def _tower_has_I(DE: DifferentialExtension, *polys: TowerPoly) -> bool:
@@ -1732,8 +1823,8 @@ def _tower_has_I(DE: DifferentialExtension, *polys: TowerPoly) -> bool:
         any(d.has(I) for d in DE.D[:top + 1]))
 
 
-def _structure_tower(DE: DifferentialExtension, *polys: TowerPoly,
-                     real: bool = False) -> tuple[list[int], list[int], list[int], list[int]]:
+def _structure_tower(DE: DifferentialExtension, *polys: TowerPoly
+                     ) -> tuple[list[int], list[int], list[int], list[int], bool]:
     """
     The index sets E, L, T and A of the tower at the current level.
 
@@ -1744,14 +1835,14 @@ def _structure_tower(DE: DifferentialExtension, *polys: TowerPoly,
     logarithmic (L), hypertangent (T) and arc-tangent (A) monomials at
     or below the current level, as labeled by DE.exts; these are the
     index sets (9.6), (9.7), (9.10) and (9.11) of Section 9.3 of
-    Bronstein's book.
+    Bronstein's book; and whether sqrt(-1) is in the field (in the tower
+    or in the given polynomials, the inputs of the caller), in which case
+    the real version of the theorems (Theorem 9.3.2) does not apply and
+    the hypertangent and arc-tangent monomials are exponentials and
+    logarithms of the complex version (see :class:`_Generator`).
 
-    The structure theorems need every monomial of the tower labeled, and
-    the real version (Theorem 9.3.2, which is needed as soon as T or A
-    is nonempty, or always when real=True) needs sqrt(-1) not in the
-    field, so the tower and the given polynomials (the inputs of the
-    caller) are checked for explicit I.  Raises NotImplementedError
-    otherwise.
+    The structure theorems need every monomial of the tower labeled:
+    raises NotImplementedError otherwise.
     """
     if len(DE.exts) != len(DE.D) - 1:
         raise NotImplementedError("The structure theorems need every "
@@ -1762,17 +1853,7 @@ def _structure_tower(DE: DifferentialExtension, *polys: TowerPoly,
     L = [i for i in DE.indices('log') if i <= top]
     T = [i for i in DE.indices('tan') if i <= top]
     A = [i for i in DE.indices('atan') if i <= top]
-    if (real or T or A) and _tower_has_I(DE, *polys):
-        raise NotImplementedError("The real version of the structure "
-            "theorems (Section 9.3 of Bronstein's book), needed for towers "
-            "with hypertangent or arc-tangent monomials, requires sqrt(-1) "
-            "not in the field.")
-    return E, L, T, A
-
-
-def _has_symbols(e: RationalFunction) -> bool:
-    """Whether the element has a symbol (a parameter) in it."""
-    return any(g.free_symbols for g in e.gens)
+    return E, L, T, A, _tower_has_I(DE, *polys)
 
 
 def _structure_solve(parts: Sequence[RationalFunction], rhs: RationalFunction, DE: DifferentialExtension
@@ -1783,36 +1864,30 @@ def _structure_solve(parts: Sequence[RationalFunction], rhs: RationalFunction, D
     Explanation
     ===========
 
-    Returns the list of rational coefficients ri, or None, which means
-    that rhs is not a constant combination of parts.  rhs == 0 is
-    trivially the empty combination.
-
-    Raises NotImplementedError if the constant solution is not rational
-    (e.g. a coefficient like log(2)/log(3)): deciding whether it could
-    be made rational would need a QQ-basis of the constant field (see
-    the discussion following Corollary 9.3.1 of Bronstein's book).
+    Returns a list of rational coefficients ri, or None, which means
+    that rhs is not a rational combination of parts.  rhs == 0 is
+    trivially the empty combination.  The rational solutions are those of
+    :func:`~sympy_extras.integrals.risch.logderivative.rational_constant_solutions`:
+    a coefficient with a parameter in it (the v of exp(v*log(x))) is a
+    constant transcendental over QQ for a generic value of it, and a
+    numerical one is decided in a basis over QQ of the constants
+    (NotImplementedError when that needs the linear independence of two
+    transcendental numbers, such as log(2) and log(3); see the discussion
+    following Corollary 9.3.1 of Bronstein's book).
     """
     if rhs.is_zero:
         return [Fraction(0)]*len(parts)
-    u = _structure_system_solve(FieldMatrix.row_vector(list(parts)), FieldMatrix.column([rhs]), DE)
-    if u is None:
+    from .logderivative import rational_constant_solutions
+    S = rational_constant_solutions([list(parts)], [rhs], len(parts), DE)
+    if S is None:
         return None
-    fractions = [i.as_fraction() for i in u]
-    result: list[Fraction] = []
-    for i, q in zip(u, fractions):
-        if q is None:
-            # A coefficient with a symbol in it (the v of exp(v*log(x)), a
-            # parameter of the integrand) is a constant transcendental over QQ
-            # for a generic value: the equation has no rational solution, and
-            # rhs is not a rational combination of parts (exp(v*log(x)) is a
-            # new monomial). A numeric coefficient such as log(2)/log(3) may
-            # or may not be rational, and deciding it would need a QQ-basis of
-            # the constant field (the discussion after Corollary 9.3.1).
-            if all(j.is_rational or _has_symbols(j) for j in u):
-                return None
-            raise NotImplementedError("Cannot work with non-rational "
-                "coefficients in this case.")
-        result.append(q)
+    result = list(S.point)
+    total = _ZERO
+    for p, q in zip(parts, result):
+        total = total + p*RationalFunction.from_fraction(q)
+    if not (total - rhs).is_zero:
+        raise NotImplementedError("The candidate solution of the "
+            "structure system failed verification.")
     return result
 
 
@@ -1834,11 +1909,21 @@ def _powers_of_factors(e: Expr, j: Fraction) -> Expr:
     """``e**j`` as the powers of the square-free factors of the numerator
     and the denominator of ``e`` (so that ``sqrt(x**2)`` is ``x``)."""
     from sympy_extras.polys.polytools import sqf_list
+    from sympy_extras.polys.polyerrors import CoercionFailed
     jj = _number(j)
+    if j.denominator == 1:
+        # an integer power needs no factors (and no domain for I)
+        return pow(e, jj)
     n, d = e.as_numer_denom()
     parts: list[Expr] = []
     for f, sign in ((n, 1), (d, -1)):
-        coeff, terms = sqf_list(f)
+        try:
+            coeff, terms = sqf_list(f)
+        except CoercionFailed:
+            # coefficients in QQ(I) (sqrt(-1) in the field): the irreducible
+            # factors over it, square-free
+            from .logderivative import field_factors
+            coeff, terms = field_factors(f)
         parts.append(pow(coeff, mul(Integer(sign), jj)))
         for b, k in terms:
             parts.append(pow(b, mul(Integer(sign), k, jj)))
@@ -1900,9 +1985,18 @@ def is_deriv_k(fa: TowerPoly, fd: TowerPoly, DE: DifferentialExtension) -> Optio
 
     Towers containing hypertangent ('tan') and arc-tangent ('atan')
     monomials are handled by the real version of the structure theorem
-    (Theorem 9.3.2 and Corollary 9.3.2 (i)): those monomials never
-    contribute to the sum above, but sqrt(-1) must not be in K, so
-    NotImplementedError is raised if I appears in the tower or in f.
+    (Theorem 9.3.2 and Corollary 9.3.2 (i)) when sqrt(-1) is not in K:
+    those monomials never contribute to the sum above.  When sqrt(-1) is
+    in K (in the tower or in f), the complex theorem applies to the
+    presentation of K in which tan(a_i) is replaced by the
+    hyperexponential exp(2*I*a_i) == (1 + I*t_i)/(1 - I*t_i) and atan(a_i)
+    by the logarithm 2*I*atan(a_i) == log((1 + I*a_i)/(1 - I*a_i)): their
+    terms in u are 2*I*a_i and 2*I*t_i.
+
+    The rational coefficients are found by ``ConstantSystem`` and a basis
+    over QQ of the constants: the parameters of f are generic
+    (transcendental over QQ), see
+    :mod:`~sympy_extras.integrals.risch.logderivative`.
 
     This is an application of the Risch structure theorems from Section 9.3
     of Bronstein's book (neither edition gives it as named pseudocode).
@@ -1925,19 +2019,18 @@ def is_deriv_k(fa: TowerPoly, fd: TowerPoly, DE: DifferentialExtension) -> Optio
     df = _df_over_f(fa, fd, DE)
 
     # Our assumption here is that each monomial is recursively transcendental
-    E, L, _, _ = _structure_tower(DE, fa, fd)
-    E_part = [DE.D[i].quo(TowerPoly.monomial(DE.T[i], 1)).as_element() for i in E]
-    L_part = [DE.D[i].as_element() for i in L]
+    E, L, T, A, has_i = _structure_tower(DE, fa, fd)
+    gens = _log_generators(DE, E, L, T, A, has_i)
 
-    u = _structure_solve(E_part + L_part, df, DE)
+    u = _structure_solve([g.part(DE) for g in gens], df, DE)
     if u is None:
         # No constant solution
         return None
 
-    terms: list[Expr] = [_term_expr(DE.extargs[i - 1]) for i in E] + [DE.T[i] for i in L]
+    terms: list[Expr] = [g.additive(DE) for g in gens]
     ans = list(zip(terms, _exprs(u)))
     result = add(*[mul(i, j) for i, j in ans])
-    argterms: list[Expr] = [DE.T[i] for i in E] + [_term_expr(DE.extargs[i - 1]) for i in L]
+    argterms: list[Expr] = [g.multiplicative(DE) for g in gens]
     l: list[Expr] = []
     for i, j in zip(argterms, u):
         # We need to get around things like sqrt(x**2) != x
@@ -1993,9 +2086,13 @@ def is_log_deriv_k_t_radical(fa: TowerPoly, fd: TowerPoly, DE: DifferentialExten
 
     Towers containing hypertangent ('tan') and arc-tangent ('atan')
     monomials are handled by the real version of the structure theorem
-    (Theorem 9.3.2 and Corollary 9.3.2 (ii)): those monomials never
-    contribute to the sum above, but sqrt(-1) must not be in K, so
-    NotImplementedError is raised if I appears in the tower or in f.
+    (Theorem 9.3.2 and Corollary 9.3.2 (ii)) when sqrt(-1) is not in K:
+    those monomials never contribute to the sum above.  When sqrt(-1) is
+    in K (in the tower or in f), the complex theorem applies to the
+    presentation of K in which tan(a_i) is replaced by the
+    hyperexponential exp(2*I*a_i) == (1 + I*t_i)/(1 - I*t_i) and atan(a_i)
+    by the logarithm 2*I*atan(a_i) == log((1 + I*a_i)/(1 - I*a_i)): their
+    terms in u are (1 + I*t_i)/(1 - I*t_i) and (1 + I*a_i)/(1 - I*a_i).
 
     This is an application of the structure theorems from Sections 9.3 and
     9.4 of Bronstein's book (neither edition gives it as named pseudocode).
@@ -2008,25 +2105,23 @@ def is_log_deriv_k_t_radical(fa: TowerPoly, fd: TowerPoly, DE: DifferentialExten
     df = _df(fa, fd, DE) if Df else _el(fa, fd)
 
     # Our assumption here is that each monomial is recursively transcendental
-    E, L, _, _ = _structure_tower(DE, fa, fd)
-    E_part = [DE.D[i].quo(TowerPoly.monomial(DE.T[i], 1)).as_element() for i in E]
-    L_part = [DE.D[i].as_element() for i in L]
+    E, L, T, A, has_i = _structure_tower(DE, fa, fd)
+    gens = _log_generators(DE, E, L, T, A, has_i)
 
-    u = _structure_solve(E_part + L_part, df, DE)
+    u = _structure_solve([g.part(DE) for g in gens], df, DE)
     if u is None:
         # No constant solution
         return None
 
     n = reduce(ilcm, [i.denominator for i in u], 1)
     un = [i*n for i in u]
-    terms: list[Expr] = [DE.T[i] for i in E] + [_term_expr(DE.extargs[i - 1]) for i in L]
+    terms: list[Expr] = [g.multiplicative(DE) for g in gens]
     ans = list(zip(terms, _exprs(un)))
     result = mul(*[pow(i, j) for i, j in ans])
 
     # exp(f) will be the same as result up to a multiplicative
     # constant.  We now find the log of that constant.
-    argterms = [_term_element(DE.extargs[i - 1]) for i in E] + \
-        [RationalFunction.generator(DE.T[i]) for i in L]
+    argterms = [g.additive_element(DE) for g in gens]
     const = _el(fa, fd)
     for i, j in zip(argterms, u):
         const = const - i*RationalFunction.from_fraction(j)
@@ -2067,8 +2162,12 @@ def is_deriv_k_atan(fa: TowerPoly, fd: TowerPoly, DE: DifferentialExtension) -> 
     == Da_i, labeled 'tan'), as defined in (9.10) and (9.11) of
     Section 9.3.  Logarithmic and hyperexponential monomials never
     contribute.  The theorem requires K to be a real elementary
-    extension of C(x) with sqrt(-1) not in K, so NotImplementedError is
-    raised if I appears in the tower or in f.
+    extension of C(x) with sqrt(-1) not in K.  When sqrt(-1) is in K (in
+    the tower or in f), Df/(f**2 + 1) == Dg/(2*I*g) with g == (1 +
+    I*f)/(1 - I*f), so atan(f) == u/(2*I) + c where Dg/g == Du is decided
+    by the complex structure theorem of :func:`is_deriv_k` (in which the
+    exponentials and logarithms of the tower contribute too); then the
+    coefficients of ``ans`` are complex numbers.
 
     The constant c == atan(f) - u is not computed here: it is locally
     constant but in general only piecewise constant as a function (e.g.
@@ -2105,11 +2204,37 @@ def is_deriv_k_atan(fa: TowerPoly, fd: TowerPoly, DE: DifferentialExtension) -> 
 
     is_deriv_k, is_log_deriv_k_t_radical_tan
     """
+    E, L, T, A, has_i = _structure_tower(DE, fa, fd)
+    if has_i:
+        # atan(f) == log(g)/(2*I) up to a constant, g == (1 + I*f)/(1 - I*f):
+        # Dg/g == 2*I*Df/(f**2 + 1) == Sum(ri*parts_i) over the complex
+        # generators; the hypertangent and arc-tangent ones give the terms
+        # a_i and t_i with the coefficients ri (their parts are 2*I*Da_i and
+        # 2*I*Dt_i), the others their additive terms with ri/(2*I)
+        ga, gd = fd + fa.mul_ground(_I_EL), fd - fa.mul_ground(_I_EL)
+        if ga.is_zero or gd.is_zero:
+            raise ValueError("atan(%s) is not defined" % _el(fa, fd).as_expr())
+        gens = _log_generators(DE, E, L, T, A, True)
+        uc = _structure_solve([g.part(DE) for g in gens], _df_over_f(ga, gd, DE), DE)
+        if uc is None:
+            return None
+        half = mul(Rational(-1, 2), I)  # 1/(2*I)
+        ans_c: Terms = []
+        for g, r in zip(gens, uc):
+            if g.kind == 'tan':
+                ans_c.append((_term_expr(DE.extargs[g.index - 1]), _number(r)))
+            elif g.kind == 'atan':
+                ans_c.append((DE.T[g.index], _number(r)))
+            elif r:
+                # (the terms of the real version and, only when they
+                # contribute, those of the exponentials and logarithms)
+                ans_c.append((g.additive(DE), mul(half, _number(r))))
+        return (ans_c, add(*[mul(i, j) for i, j in ans_c]))
+
     # Compute Df/(f**2 + 1)
     dfa = fd*derivation(fa, DE) - fa*derivation(fd, DE)
     df = dfa.as_element()/(fa**2 + fd**2).as_element()
 
-    _, _, T, A = _structure_tower(DE, fa, fd, real=True)
     T_part = [DE.D[i].quo(TowerPoly.from_list([1, 0, 1], DE.T[i])).as_element() for i in T]
     A_part = [DE.D[i].as_element() for i in A]
 
@@ -2160,8 +2285,15 @@ def is_log_deriv_k_t_radical_tan(fa: TowerPoly, fd: TowerPoly, DE: DifferentialE
     arc-tangent and hypertangent monomials of K over C(x), as in
     is_deriv_k_atan().  Logarithmic and hyperexponential monomials
     never contribute.  The theorem requires K to be a real elementary
-    extension of C(x) with sqrt(-1) not in K, so NotImplementedError is
-    raised if I appears in the tower or in f.
+    extension of C(x) with sqrt(-1) not in K.  When sqrt(-1) is in K (in
+    the tower or in f), tan(f) is algebraic over K exactly when
+    exp(2*I*f) is, i.e. when 2*I*Df is the logarithmic derivative of a
+    K-radical, decided by the complex structure theorem of
+    :func:`is_log_deriv_k_t_radical`: the hypertangent and arc-tangent
+    monomials then contribute as above, and the exponentials and
+    logarithms of the tower may too (tan(-I*x/2) == -I*tanh(x/2) is in
+    QQ(I)(x, exp(x))), a case NotImplementedError is raised for, since
+    such a tan(f) is not a combination of the tangents of the tower.
 
     Neither edition of Bronstein's book gives this as named pseudocode;
     it is equation (3) of Bronstein, "Simplification of Real Elementary
@@ -2194,7 +2326,33 @@ def is_log_deriv_k_t_radical_tan(fa: TowerPoly, fd: TowerPoly, DE: DifferentialE
     """
     df = _df(fa, fd, DE)
 
-    _, _, T, A = _structure_tower(DE, fa, fd, real=True)
+    E, L, T, A, has_i = _structure_tower(DE, fa, fd)
+    if has_i:
+        # 2*I*Df == Sum(ri*parts_i) over the complex generators: the
+        # hypertangent and arc-tangent ones give f == Sum(ri*a_i) +
+        # Sum(ri*t_i) + const as in the real case
+        gens = _log_generators(DE, E, L, T, A, True)
+        uc = _structure_solve([g.part(DE) for g in gens], df*_I_EL*2, DE)
+        if uc is None:
+            return None
+        if any(r for g, r in zip(gens, uc) if g.kind in ('exp', 'log')):
+            raise NotImplementedError("tan(%s) is algebraic over the tower through its exponential or "
+                "logarithmic monomials (sqrt(-1) is in the field), which is not a combination of the "
+                "tangents of the tower." % _el(fa, fd).as_expr())
+        T_c = [g.index for g in gens if g.kind == 'tan']
+        A_c = [g.index for g in gens if g.kind == 'atan']
+        u_c = [r for g, r in zip(gens, uc) if g.kind in ('tan', 'atan')]
+        n_c = reduce(ilcm, [i.denominator for i in u_c], 1)
+        un_c = [i*n_c for i in u_c]
+        terms_c: list[Expr] = [_term_expr(DE.extargs[i - 1]) for i in T_c] + [DE.T[i] for i in A_c]
+        ans_c = list(zip(terms_c, _exprs(un_c)))
+        elements_c = [_term_element(DE.extargs[i - 1]) for i in T_c] + \
+            [RationalFunction.generator(DE.T[i]) for i in A_c]
+        result_el_c = _ZERO
+        for e, j in zip(elements_c, un_c):
+            result_el_c = result_el_c + e*RationalFunction.from_fraction(j)
+        return (ans_c, add(*[mul(i, j) for i, j in ans_c]), n_c, (_el(fa, fd) - result_el_c/n_c).as_expr())
+
     T_part = [DE.D[i].quo(TowerPoly.from_list([1, 0, 1], DE.T[i])).as_element() for i in T]
     A_part = [DE.D[i].as_element() for i in A]
 
@@ -2242,7 +2400,12 @@ def is_log_deriv_k_t_radical_in_field(fa: TowerPoly, fd: TowerPoly, DE: Differen
     This is the in-field logarithmic derivative of a k(t)-radical problem
     from Section 5.12 of Bronstein's book (the "Recognizing Logarithmic
     Derivatives of k(t)-radicals" subsection; neither edition gives it as
-    named pseudocode).
+    named pseudocode).  The n returned is the least one.  In the
+    hypertangent case the special polynomial is t**2 + 1 when sqrt(-1) is
+    not in k(t), and t - I, t + I when it is (in the tower or in f), where
+    the polynomial part a + b*t needs b/eta rational (eta == Dt/(t**2 +
+    1)) and the parametric logarithmic derivative problem of a and I*eta
+    over k.
 
     See also
     ========
@@ -2330,11 +2493,39 @@ def is_log_deriv_k_t_radical_in_field(fa: TowerPoly, fd: TowerPoly, DE: Differen
             u = u*poly.as_element()**int(mult*n)
         return (n, u)
 
+    elif case == 'tan' and _tower_has_I(DE, fa, fd):
+        # sqrt(-1) in k: the special polynomials are t - I and t + I, with
+        # D(t - I)/(t - I) == eta*(t + I) and D(t + I)/(t + I) == eta*(t - I)
+        # (eta == Dt/(t**2 + 1) in k), so u == v*(t - I)**e1*(t + I)**e2 with
+        # v in k* solves n*(a + b*t) == Du/u iff n*b == (e1 + e2)*eta and
+        # n*a == Dv/v + (e1 - e2)*I*eta: b/eta == s1 in QQ, and the
+        # parametric logarithmic derivative problem N*a == Dv/v + M*I*eta
+        # over k gives (e1 - e2)/n == M/N (unique: I*eta is not the
+        # logarithmic derivative of a k-radical, since (1 + I*t)/(1 - I*t)
+        # is a hyperexponential monomial over k with that logarithmic
+        # derivative times 2).  The least n is a multiple of N making
+        # e1 == n*(s1 + M/N)/2 and e2 == n*(s1 - M/N)/2 integers.
+        eta = DE.d.quo(TowerPoly.from_list([1, 0, 1], DE.t)).as_element()
+        a, bb = p.nth(0), p.nth(1)
+        s1 = (bb/eta).as_fraction()
+        if s1 is None:
+            return None
+        Nv, Mv, v0 = 1, 0, _ONE
+        if not a.is_zero:
+            with DecrementLevel(DE):
+                aa, ad = frac_in(a, DE.t)
+                ea, ed = frac_in(eta*_I_EL, DE.t)
+                pld = parametric_log_deriv(aa, ad, ea, ed, DE)
+            if pld is None:
+                return None
+            Nv, Mv, v0 = pld
+        c2 = Fraction(Mv, Nv)
+        h1, h2 = (s1 + c2)/2, (s1 - c2)/2
+        n = reduce(ilcm, [Nv, h1.denominator, h2.denominator], 1)
+        tf = RationalFunction.generator(DE.t)
+        u = v0**(n//Nv)*(tf - _I_EL)**int(n*h1)*(tf + _I_EL)**int(n*h2)
+
     elif case == 'tan':
-        if _tower_has_I(DE, fa, fd):
-            raise NotImplementedError("The hypertangent case of "
-                "is_log_deriv_k_t_radical_in_field() requires sqrt(-1) not "
-                "in k(t).")
         # p == a + b*t with a, b in k, and u == v*(t**2 + 1)**e with v in
         # k* and e in ZZ (the special polynomial is t**2 + 1), so
         # n*p == Du/u is equivalent to n*a == Dv/v and n*b/(2*eta) == e,

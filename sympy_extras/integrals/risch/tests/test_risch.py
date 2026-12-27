@@ -13,7 +13,7 @@ from sympy_extras.core.function import Function, Lambda, diff, expand_log
 from sympy_extras.core.relational import Ne
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.functions import (acot, asin, atan, cos, cot, csc, exp, log, piecewise as Piecewise, sec, sin,
-                                    sqrt, tan, tanh)
+                                    sqrt, tan)
 from sympy_extras.integrals.risch.risch import (gcdex_diophantine, frac_in, as_poly_1t,
     derivation, derivation_element, splitfactor, splitfactor_sqf, canonical_representation,
     hermite_reduce, polynomial_reduce, residue_reduce, residue_reduce_to_basic,
@@ -218,15 +218,13 @@ def test_laurent_series() -> None:
     # Example 2.7.2, first factor: the principal part at t == 2 is 4/(t - 2)
     assert laurent_series(a, d, P(t - 2, t), 1, DE)[:2] == \
         (P(4, t), P(t - 2, t))
-    # Special irreducible factors (p | Dp) admit no inverse of D(F) mod
-    # F, so the construction does not apply (this used to crash with
-    # ExactQuotientFailed)
+    # Special irreducible factors (p | Dp): the Laurent series in t do not
+    # depend on the derivation (they used to raise NotImplementedError, and
+    # before that to crash with ExactQuotientFailed); see
+    # test_risch_task2.py
     DE = DifferentialExtension.manual([P(1, x), P(t, t)])
-    raises(NotImplementedError, lambda: laurent_series(
-        P(1, t), P(t**2, t), P(t, t), 2, DE))
-    DE = DifferentialExtension.manual([P(1, x), P(t**2 + 1, t)])
-    raises(NotImplementedError, lambda: laurent_series(
-        P(t, t), P((t**2 + 1)**2, t), P(t**2 + 1, t), 2, DE))
+    assert laurent_series(P(1, t), P(t**2, t), P(t, t), 2, DE) == \
+        (P(1, t), P(t**2, t), [P(1, t), P(0, t)])
 
 
 def test_recognize_derivative() -> None:
@@ -265,24 +263,18 @@ def test_recognize_derivative() -> None:
     # residue: 1/(t + x) with t = log(x) is not a derivative.
     DE = DifferentialExtension.manual([P(1, x), P(1/x, t)])
     assert recognize_derivative(P(1, t), P(t + x, t), DE) == False
-    # Higher-order poles at nonconstant primes need residue machinery that
-    # is only justified for constant roots, so they raise for now (e.g.
-    # D(1/(t + x)) == -(1 + 1/x)/(t + x)**2 would need it).
-    raises(NotImplementedError, lambda: recognize_derivative(
-        P(-1 - 1/x, t), P((t + x)**2, t), DE))
-    # Poles at special primes need residue machinery the Laurent series
-    # construction cannot provide, so they raise too (these used to
-    # crash with ExactQuotientFailed): 1/t**2 with t = exp(x), and
-    # t/(t**2 + 1)**2 with t = tan(x)
+    # Higher-order poles at nonconstant primes (Hermite reduction) and
+    # poles at special primes are decided (they used to raise
+    # NotImplementedError, and before that to crash with
+    # ExactQuotientFailed): D(1/(t + x)) == -(1 + 1/x)/(t + x)**2, 1/t**2
+    # == D(-1/(2*t**2)) with t = exp(x), and t/(t**2 + 1)**2 ==
+    # D(-1/(4*(t**2 + 1)**2)) with t = tan(x); see test_risch_task2.py
+    assert recognize_derivative(P(-1 - 1/x, t), P((t + x)**2, t), DE) == True
     DE = DifferentialExtension.manual([P(1, x), P(t, t)])
-    raises(NotImplementedError, lambda: recognize_derivative(
-        P(1, t), P(t**2, t), DE))
+    assert recognize_derivative(P(1, t), P(t**2, t), DE) == True
     DE = DifferentialExtension.manual([P(1, x), P(t**2 + 1, t)])
-    raises(NotImplementedError, lambda: recognize_derivative(
-        P(t, t), P((t**2 + 1)**2, t), DE))
-    # ... but a conclusive False from a decidable factor is returned
-    # even in the presence of an undecidable special factor: the simple
-    # pole at t == 2 has a nonzero residue
+    assert recognize_derivative(P(t, t), P((t**2 + 1)**2, t), DE) == True
+    # the simple pole at t == 2 has a nonzero residue
     DE = DifferentialExtension.manual([P(1, x), P(t, t)])
     assert recognize_derivative(P(1, t), P(t*(t - 2), t), DE) == False
 
@@ -770,15 +762,15 @@ def test_DifferentialExtension_misc() -> None:
         (P(sin(y)*t0, t0), P(1, t0),
         [P(1, x), P(t0, t0)], [x, t0],
         [Lambda(i, exp(i))], [], ['exp'], [x])
-    # The hyperbolic functions (and asin, acos) used to fall through to the
-    # generic "Couldn't find an elementary transcendental extension" error
-    # instead of the informative one
-    raises(NotImplementedError, lambda: DifferentialExtension(tanh(x), x))
-    try:
-        DifferentialExtension(tanh(x), x)
-    except NotImplementedError as e:
-        assert "Hyperbolic" in str(e)
+    # asin and acos used to fall through to the generic "Couldn't find an
+    # elementary transcendental extension" error instead of the informative
+    # one (the hyperbolic functions, refused with them before, are now
+    # rewritten through exponentials: test_risch_task1.py)
     raises(NotImplementedError, lambda: DifferentialExtension(asin(x), x))
+    try:
+        DifferentialExtension(asin(x), x)
+    except NotImplementedError as e:
+        assert "algebraic" in str(e)
     assert DifferentialExtension(10**x, x)._important_attrs == \
         (P(t0, t0), P(1, t0), [P(1, x), P(log(10)*t0, t0)], [x, t0],
         [Lambda(i, exp(i*log(10)))], [(exp(x*log(10)), 10**x)], ['exp'],

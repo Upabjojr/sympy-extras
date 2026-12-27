@@ -234,12 +234,16 @@ def test_identities_valid_on_the_positive_axis_only_need_the_assumption() -> Non
     assert found is not None and found[0] == exp_(c * v * z) / (c * v)
     # exp(acosh(z)) is z + sqrt(z - 1)*sqrt(z + 1) for every z, and the
     # answer in the product of the two roots (Trager's combined roots)
-    # holds wherever the integrand is real
-    found = verified_antiderivative(exp_(acosh(z)), z)
+    # holds wherever the integrand is real (the Risch algorithm integrates
+    # it first since it handles acosh by the parameter of its conic: the
+    # rewriting is asked for by name)
+    found = verified_antiderivative(exp_(acosh(z)), z, methods=['rewriting'])
     assert found is not None and found[1] == 'rewriting'
     assert is_antiderivative(found[0], exp_(acosh(z)), z, [z > 1]) is True
-    found = verified_antiderivative(exp_(acosh(z)), z, [z > 1])
+    found = verified_antiderivative(exp_(acosh(z)), z, [z > 1], methods=['rewriting'])
     assert found is not None and found[1] == 'rewriting'
+    found = verified_antiderivative(exp_(acosh(z)), z)
+    assert found is not None and found[1] == 'risch' and is_antiderivative(found[0], exp_(acosh(z)), z) is True
     u = symbols('u')
     assert sympy_expr(_inverse_hyperbolic_to_logarithms(core_expr(acosh(u)))) == log_(u + sqrt(u - 1) * sqrt(u + 1))
 

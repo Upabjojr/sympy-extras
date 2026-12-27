@@ -828,6 +828,34 @@ True
 
 ```
 
+Radicals inside the tower (`risch/algebraic.py`, original): a root of a
+Möbius function of `theta = x`, `exp(c*x)`, `log(a*x + b)`,
+`atan(a*x + b)` or `tan(c*x + d)` (of any index), or the square root of a
+quadratic in `theta` with a rational Euler substitution, is removed by the
+change of variable `u =` the root (Euler's parameter), which leaves a
+transcendental tower over `QQ(u)`. Since `D` and `D/Du` have the same
+elementary extensions, the integral is elementary in `x` exactly when it is
+in `u`, and a nonelementary verdict in `u` is one in `x`. For
+`exp(c*x)` and `tan(c*x + d)`, `x` is a primitive over `QQ(u)`: it enters
+the tower as `log(s(u))` (`atan(s(u))`), whose generator is mapped back to
+`c*x` (`c*x + d`), not to `log(exp(c*x))`, so the answers hold at every
+complex point. Integrands algebraic in `theta` go to Trager's algorithm.
+What remains of the algebraic case is the general one (`sqrt(x + exp(x))`,
+`log(x)/sqrt(x**3 + 1)`: integral bases over `k[t]` for the derivation).
+
+```python
+>>> from sympy import sqrt
+>>> risch_antiderivative(exp(x)*sqrt(exp(x) + 1), x)
+2*(exp(x) + 1)**(3/2)/3
+>>> risch_antiderivative(log(x)/sqrt(x), x)
+2*sqrt(x)*log(x) - 4*sqrt(x)
+>>> risch_antiderivative(x*exp(sqrt(x))/sqrt(x), x)
+(-4*sqrt(x) + 2*x + 4)*exp(sqrt(x))
+>>> is_nonelementary(exp(x)/sqrt(x), x), is_nonelementary(x*sqrt(1 + exp(x)), x)
+(True, True)
+
+```
+
 ## Indefinite integration (`sympy_extras.integrals.indefinite`)
 
 `indefinite_integral(f, x)` is the antiderivative by the typed methods
