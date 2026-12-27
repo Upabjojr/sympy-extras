@@ -8,6 +8,30 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Meijer G, task MJ
+
+- `functions.special.foxh`: the Fox H-function `FoxH` (built by `foxh`,
+  which returns a `meijerg` for unit scales), with its quantities `a_star`,
+  `Delta`, `radius`, `mu`, its derivative, `as_meijerg` (Gauss'
+  multiplication formula for commensurable scales) and `as_wright`; the
+  numerical value by the series of residues (logarithmic cases included)
+  at a precision raised by the cancellation, or by the Mellin–Barnes
+  integral along a vertical line. The Wright function `wright_phi` and the
+  Mittag-Leffler function `mittag_leffler` (`E(alpha, z)` and
+  `E(alpha, beta, z)`), with their derivatives, special values and
+  H-function forms; `to_foxh` rewrites G, Wright and Mittag-Leffler
+  functions as H-functions.
+- `integrals.foxh`: `foxh_integrate`, the integral over `(0, oo)` of one
+  H-function or of a product of two whose exponents need not be
+  commensurable (Mathai–Saxena–Haubold theorem 2.9, with sufficient
+  conditions by Fubini's theorem): `exp(-x)*besselj(0, x**sqrt(2))` and
+  `exp(-x - x**sqrt(2))`, which `meijerint_definite` does not integrate,
+  are H-functions; `mellin_transform_foxh`.
+- `meijerint_inversion` inverts functions of irrational powers of `s`
+  (`_inflate_fox_h`): `exp(-s**(1/sqrt(2)))` is a Wright function,
+  `1/(s**sqrt(2) + 1)` is `t**(sqrt(2) - 1)*E(sqrt(2), sqrt(2), -t**sqrt(2))`,
+  other ones H-functions; SymPy returned None.
+
 ### Fixed (open bugs, group F)
 
 - `integrate(sin(x)**n*cos(x)**m, x)` with symbolic integers `n`, `m`

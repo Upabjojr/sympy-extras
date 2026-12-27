@@ -1133,3 +1133,48 @@ orders are compared by their differences, so that symbolic orders `a`,
 (2*u + x + 2)*besselj(u + 1, x)/x
 
 ```
+
+## Fox H-functions (Meijer G, task MJ)
+
+### When `foxh` returns a G-function
+
+`foxh` returns a `meijerg` when every scale is 1, and an unevaluated
+`FoxH` otherwise, also when the scales are commensurable: the G-function
+of Gauss' multiplication formula has many more parameters and a power
+`polar_lift(z)**(L/c)` of the argument (on the principal branch only when
+`z` is positive or the exponent is 1), so it is asked for with
+`as_meijerg()`. A scale which is not positive is refused (`ValueError`).
+`H^{m,n}_{p,q}` is zero when `m = 0` and `Delta > 0`, or `n = 0` and
+`Delta < 0` (no poles on the side of the series): its value is 0, as the
+Mellin–Barnes integral gives.
+
+### The derivative of the Mittag-Leffler function
+
+`diff(mittag_leffler(alpha, beta, z), z)` is
+`(E(alpha, beta - 1, z) + (1 - beta)*E(alpha, beta, z))/(alpha*z)`,
+Mathematica's form: it has no derivative of a series in it, but it is
+undefined at `z = 0`, where the derivative is `1/gamma(alpha + beta)`. The
+Wright function's is `wright_phi(rho, rho + beta, z)`, defined everywhere.
+`mittag_leffler(alpha, z)` is `E(alpha, 1, z)`.
+
+### Numerical values which are not found
+
+The value of an H-function is the series of residues at a precision raised
+by the cancellation, up to 1500 more bits, then the integral along a
+vertical line, which needs `a* > 0` and `|arg z| < a* pi/2`. Outside these
+(for instance `a* <= 0` and a large argument) `evalf` leaves the node
+unevaluated rather than return a value it cannot check.
+
+### Integrals through H-functions
+
+`integrals.foxh.foxh_integrate` gives the integral over `(0, oo)` of a
+product of two H-functions under conditions which are sufficient, not
+necessary: those of the proof by Fubini's theorem, an absolutely
+convergent Mellin–Barnes integral for one function (`a* > 0`) and the
+absolute integrability of the other times a power. A convergent integral
+outside them is `None`: `x*exp(-x)*wright_phi(sqrt(2), 1, -x)`, whose
+Wright function has `a* = 1 - sqrt(2) < 0`. The argument of `eta` is its
+argument on the Riemann surface of the logarithm (`exp(x)` is the
+G-function of `exp_polar(I*pi)*x`, of argument `pi`). The inverse Laplace
+transforms of functions of irrational powers of `s` are Wright,
+Mittag-Leffler or H-functions (`as_wright` is tried first).

@@ -254,6 +254,8 @@ sympy_extras/
             mathieu_functions.py MathieuS, MathieuC, MathieuSPrime, MathieuCPrime / mathieus, ..., PORTED FROM SYMPY
             singularity_functions.py SingularityFunctionNode / SingularityFunction, PORTED FROM SYMPY
             hyper.py         Hyper, MeijerG (Expr nodes with parameter lists), AppellF1 / hyper, meijerg, appellf1, PORTED FROM SYMPY
+            foxh.py          FoxH / foxh (the Fox H-function: residue series, line integral, as_meijerg, as_wright),
+                             WrightPhi / wright_phi, MittagLeffler / mittag_leffler, to_foxh (native)
             bsplines.py      bspline_basis, bspline_basis_set, PORTED FROM SYMPY
             elliptic_integrals.py EllipticK, EllipticF, EllipticE, EllipticPi / elliptic_k, ..., PORTED FROM SYMPY (Fresnel in error_functions.py)
     core/                    an experimental core: unevaluating classes (Add, Mul, Pow, Mod, Eq, And, Or, Derivative,
@@ -337,6 +339,8 @@ sympy_extras/
                              inverse Laplace transform (no native caller: nothing native inverts Laplace transforms)
                              (native: the native hyperexpand, gammasimp, powdenest, mellin and slater), PORTED FROM SYMPY
                              (meijerint, parts of transforms)
+        foxh.py              foxh_integrate, integrate_product, integrate_single, mellin_transform_foxh, ScaledH: integrals
+                             over (0, oo) of one Fox H-function or of a product of two of incommensurable exponents (native)
         deltafunctions.py    deltaintegrate, change_mul, expand_diracdelta: antiderivatives of delta functions (native),
                              PORTED FROM SYMPY
         integral.py          Integral (node): the unevaluated indefinite or definite integral; is_unevaluated (native)
