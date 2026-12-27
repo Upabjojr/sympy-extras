@@ -650,6 +650,11 @@ sympy_extras/
         simplify.py          simplify, logcombine, posify, nsimplify, collect_abs, nc_simplify, besselsimp (ported from SymPy)
         normalform.py        normal_form: rational normal form modulo sin**2 + cos**2 = 1, radicals and I (a Groebner basis of coprime leading monomials)
         hyperexpand.py       hyperexpand: formula tables, shift operators, plans, Slater's theorem (ported from SymPy)
+        hypersum.py          special_value: summation theorems of 2F1 and 3F2 (Gauss ... Rogers-Dougall) and their
+                             contiguous versions by the rows of hyperexpand's shift operators (native)
+        meijerlog.py         Meijer G-functions with coincident poles: Tricomi U at half-integers, Bessel products,
+                             G^{2,2}_{2,2} and G^{2,0}_{2,2} as 2F1 of 1 - z (native; used by hyperexpand)
+        multisection.py      pFq with parameters in complete sets x + j/k as a mean over the k-th roots (native)
         tests/
     logic/                   propositional logic on the core's Booleans (exports nothing: import the modules)
         boolalg.py           simplify_logic, SOPform, POSform: minimal two-level forms by Quine-McCluskey; to_nnf,

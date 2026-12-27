@@ -20,6 +20,7 @@ function (see AGENTS.md).
 | [Limits of functions growing faster than their argument](#limits-of-functions-of-unknown-growth) | unevaluated | none |
 | [Order terms at another point, in `gruntz`](#limits-of-functions-of-unknown-growth) | `NotImplementedError` | none |
 | [Parameters in matrices](#matrices-are-generic) | generic value | `parametric_cases` |
+| [Special values of hypergeometric functions](#special-values-of-hypergeometric-functions) | generic gamma form, cases where a polynomial factor of its denominator vanishes | substitute the parameters first |
 | [First values of a recurrence](#the-first-values-of-a-recurrence) | free | none |
 | [Satisfiable with nothing to assign](#satisfiable-with-nothing-to-assign) | `True` | none |
 | [Sums over reversed ranges](#sums-over-reversed-ranges) | Karr's convention | none |
@@ -1351,6 +1352,32 @@ Pairs `a = b` of `aother` and `bm` (and of `an` and `bother`) cancel first
 sqrt(pi)*w**(17/252)*exp(-2/sqrt(w))
 >>> meijerg([Rational(1, 3), Rational(1, 5)], [], [Rational(1, 7), Rational(2, 7)], [], 1).evalf()
 1.22766874067283
+
+### Special values of hypergeometric functions
+
+At the special arguments of the summation theorems (`z = 1`, `-1`, `1/2`,
+...) `hyperexpand` gives the theorem's product of gamma functions, or a
+combination of two for a contiguous function
+(`sympy_extras.simplify.hypersum`). With symbolic parameters the closed
+form is the generic one, as for Gauss's theorem: at a pole of a gamma
+function the form is undefined (`nan` after substitution) even when the
+series has a limit there. A polynomial factor of the denominator, which
+the theorem, `gammasimp` or the contiguity relation brings in (`a - b`
+below, from DLMF 15.4.29), is a `Piecewise` case with the value there
+(by the theorems again, or `hyperexpand`, or the function itself). A series which diverges at `z = 1`
+(numerical parameters with `Re(s) <= 0`, `s` the sum of the lower
+parameters minus that of the upper ones) has no value from these theorems.
+A contiguous version of a `3F2` theorem with symbolic parameters is not
+attempted (its shift operators take minutes): only the theorems
+themselves.
+
+```python
+>>> from sympy_extras.core import Rational, Symbol
+>>> from sympy_extras.functions import hyper
+>>> from sympy_extras.simplify.hyperexpand import hyperexpand
+>>> a, b = Symbol('a'), Symbol('b')
+>>> hyperexpand(hyper([a, b], [(a + b)/2 + 1], Rational(1, 2)))
+Piecewise((hyper((b, b), (b + 1,), 1/2), Eq(a, b)), (2**(a + b - 1)*(-gamma(a/2)*gamma(b/2 + 1/2) + gamma(b/2)*gamma(a/2 + 1/2))*gamma(a/2 + b/2 + 1)/(sqrt(pi)*(a - b)*gamma(a)*gamma(b)), True))
 
 ```
 

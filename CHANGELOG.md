@@ -499,6 +499,33 @@ remove public functions. Breaking changes are listed here when they happen.
   `meijerg([[], [1]], [[1/2, 1, -1/2, 0], [1]], 1.7**4/256)` is -2.599
   instead of -2.0547.
 
+### Meijer G, task MC
+
+- `hyperexpand` evaluates `2F1` and `3F2` at the special arguments of the
+  summation theorems (new `simplify/hypersum.py`): Gauss, Kummer, Gauss's
+  second theorem and its contiguous form, Bailey, four cubic values (DLMF
+  15.4.31-34), Dixon, Watson, Whipple, Pfaff-Saalschutz, Dzrbasjan and
+  Rogers-Dougall, also after Euler's and Pfaff's transformations, and the
+  functions contiguous to them (parameters shifted by integers) by the
+  rows of the shift operators: `hyper((x, y), (x - y + 2,), -1)`,
+  `hyper((1/3, 1/5), (53/30,), 1/2)`, Watson's `3F2` with a lower
+  parameter raised by one. Symbolic parameters get the generic form with
+  `Piecewise` cases where a polynomial factor of its denominator vanishes
+  (`docs/conventions.md`, "Special values of hypergeometric functions").
+- Meijer G-functions with coincident poles (new `simplify/meijerlog.py`):
+  Tricomi's `U` at half-integer parameters (`G^{2,0}_{1,2}(z | 1/2; 0, 0)`
+  is `exp(-z/2)*besselk(0, z/2)/sqrt(pi)`), `K_nu**2`, `I_nu*K_nu` and
+  `J_nu*Y_nu` at integer orders, and `G^{2,2}_{2,2}`, `G^{2,0}_{2,2}` as a
+  Gauss function of `1 - z` (`meijerg(((0, 0), ()), ((0, 0), ()), z)` is
+  `-log(z)/(1 - z)`, `meijerg(((1/2, 1/2), ()), ((0, 0), ()), z)` is
+  `2*pi*elliptic_k(1 - z)`), where Slater's theorem has poles of too high
+  an order.
+- Functions whose parameters come in complete sets `x, x + 1/k, ...` are
+  the mean of a simpler function at the `k`-th roots (new
+  `simplify/multisection.py`, Gauss's multiplication formula):
+  `hyper((), (1/3, 2/3), z)`, `hyper((a, a + 1/3, a + 2/3), (1/3, 2/3), z)`,
+  `hyper((1/2, 1, 1), (1/4, 3/4), z)` (six of SymPy's `XFAIL` cases).
+
 ### Fixed (open bugs, group F)
 
 ### Diophantine and recurrences, task DB
