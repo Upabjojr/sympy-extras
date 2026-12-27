@@ -178,6 +178,7 @@ from typing import Callable, Final, Generic, Optional, Sequence, TypeVar, Union
 import mpmath
 
 from sympy_extras._timeout import attempt
+from sympy_extras.core._precision import working_precision
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.evalf import numeric_value
@@ -2602,7 +2603,7 @@ def _numerically_independent(rows: list[list[Expr]]) -> bool:
                 return False
             numbers.append(v)
         matrix.append(numbers)
-    with mpmath.workprec(120):
+    with working_precision(120):
         scale = max([abs(v) for row in matrix for v in row] + [mpmath.mpf(0)])
         if not scale:
             return False
