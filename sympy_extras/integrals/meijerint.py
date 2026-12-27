@@ -80,7 +80,8 @@ References
 from __future__ import annotations
 
 import itertools
-from math import lcm
+from fractions import Fraction
+from math import gcd, lcm
 from typing import Callable, Final, Optional, Sequence
 
 from sympy_extras._numeric import reliable_value
@@ -94,7 +95,8 @@ from sympy_extras.core.logic import (And, Boolean, BooleanFalse, BooleanFunction
                                      to_boolean, true)
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.evalf import to_complex
-from sympy_extras.core.numbers import I, Infinity, Integer, NegativeInfinity, Rational, nan, oo, pi, zoo
+from sympy_extras.core.numbers import (Float, I, Infinity, Integer, NegativeInfinity, Rational, nan,
+                                       number_from_fraction, oo, pi, zoo)
 from sympy_extras.core.power import Pow, sqrt
 from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne, Relational, eq, ge, gt, le, lt, ne
 from sympy_extras.core.singleton import S
@@ -704,6 +706,130 @@ def _canonical_coeff(node: Basic) -> Basic:
     return _relation(type(rel), lhs, rhs)
 
 
+def _positive_monomial(e: Expr) -> Optional[dict[Symbol, Fraction]]:
+    """The exponents of ``e`` when it is a product of rational powers of
+    positive symbols (at least one), ``None`` otherwise."""
+    exponents: dict[Symbol, Fraction] = {}
+    for factor_ in Mul.make_args(e):
+        base, exponent = (factor_.base, factor_.exp) if isinstance(factor_, Pow) else (factor_, ONE)
+        if not isinstance(base, Symbol) or base.is_positive is not True or not isinstance(exponent, Rational):
+            return None
+        exponents[base] = exponents.get(base, Fraction(0)) + Fraction(exponent.p, exponent.q)
+    return exponents or None
+
+
+def _readable_relation(node: Basic) -> Basic:
+    """A relation of the conditions in a readable form: the rational
+    content of a sum divided out (``re(a)/2 + re(b)/2 > 0`` as
+    ``re(a) + re(b) > 0``), a difference as a comparison (``re(a) -
+    re(b) > 0`` as ``re(a) > re(b)``), and a monomial in positive symbols
+    compared with a positive number by its lowest root, the negative
+    powers multiplied out (``b**2/a**2 < 1`` as ``b < a``, which holds
+    for ``a, b > 0`` only)."""
+    if not isinstance(node, (Lt, Le, Gt, Ge, Eq, Ne)) or not isinstance(node.rhs, Rational):
+        return node
+    cls = type(node)
+    lhs: Expr = node.lhs
+    rhs: Expr = node.rhs
+    if isinstance(lhs, Add):
+        content, primitive = lhs.primitive()
+        if isinstance(content, Rational) and content.is_positive and content != 1:
+            lhs, rhs = primitive, rhs / content
+        if rhs == 0 and isinstance(lhs, Add) and len(lhs.args) == 2:
+            first, second = (_expr(t).as_coeff_Mul() for t in lhs.args)
+            if first[0] == -second[0] and first[0] != 0:
+                bigger, smaller = (first[1], second[1]) if first[0].is_positive else (second[1], first[1])
+                return _relation(cls, bigger, smaller)
+        return _relation(cls, lhs, rhs)
+    exponents = _positive_monomial(lhs)
+    if exponents is None or not rhs.is_positive or (len(exponents) == 1 and 1 in exponents.values()):
+        return node
+    step = Fraction(0)
+    for e in exponents.values():
+        step = _gcd_fraction(step, e)
+    root = number_from_fraction(step)
+    above: Expr = ONE
+    below: Expr = ONE
+    for symbol_, e in exponents.items():
+        if e > 0:
+            above = above * symbol_**number_from_fraction(e / step)
+        elif e < 0:
+            below = below * symbol_**number_from_fraction(-e / step)
+    bound = rhs**(1 / root)
+    return _canonical_coeff(_relation(cls, above, bound * below))
+
+
+def _gcd_fraction(a: Fraction, b: Fraction) -> Fraction:
+    """The greatest common divisor of two rationals (of their absolute
+    values)."""
+    a, b = abs(a), abs(b)
+    return Fraction(gcd(a.numerator * b.denominator, b.numerator * a.denominator), a.denominator * b.denominator)
+
+
+#: a bound of a relation ``lhs > c`` (or ``<``): its value and whether it is strict
+_Bound = tuple[Expr, bool]
+
+
+def _stronger_lower(u: _Bound, v: _Bound) -> bool:
+    """Whether the lower bound ``u`` implies ``v``."""
+    if u[0] == v[0]:
+        return u[1] or not v[1]
+    return gt(u[0], v[0]) is true
+
+
+def _stronger_upper(u: _Bound, v: _Bound) -> bool:
+    if u[0] == v[0]:
+        return u[1] or not v[1]
+    return lt(u[0], v[0]) is true
+
+
+def _bound_of(node: Basic) -> Optional[tuple[Expr, bool, _Bound]]:
+    """``(lhs, is_lower, bound)`` of ``lhs > c``, ``lhs >= c``, ``lhs < c``
+    or ``lhs <= c`` with a real number ``c``."""
+    if isinstance(node, (Gt, Ge, Lt, Le)) and isinstance(node.rhs, (Rational, Float)) \
+            and not isinstance(node.lhs, (Rational, Float)):
+        return node.lhs, isinstance(node, (Gt, Ge)), (node.rhs, isinstance(node, (Gt, Lt)))
+    return None
+
+
+def _merged_bounds(cond: Boolean) -> Boolean:
+    """The bounds on the same expression merged: in a conjunction the
+    strongest lower and upper bounds are kept (``re(s) > -2`` and
+    ``re(s) > -1`` as ``re(s) > -1``; an empty interval is ``false``), in a
+    disjunction the weakest of each direction."""
+    if not isinstance(cond, (And, Or)):
+        return cond
+    args = [_merged_bounds(to_boolean(a)) for a in cond.args]
+    conjunction = isinstance(cond, And)
+    kept: dict[tuple[Expr, bool], _Bound] = {}
+    others: list[Boolean] = []
+    for a in args:
+        found = _bound_of(a)
+        if found is None:
+            others.append(a)
+            continue
+        lhs, lower, bound = found
+        key = (lhs, lower)
+        if key not in kept:
+            kept[key] = bound
+            continue
+        stronger = _stronger_lower(bound, kept[key]) if lower else _stronger_upper(bound, kept[key])
+        weaker = _stronger_lower(kept[key], bound) if lower else _stronger_upper(kept[key], bound)
+        if conjunction and stronger or not conjunction and weaker:
+            kept[key] = bound
+        elif not (stronger or weaker):
+            others.append(a)
+    bounds: list[Boolean] = []
+    for (lhs, lower), (value, strict) in kept.items():
+        if conjunction and lower and (lhs, False) in kept:
+            top, top_strict = kept[(lhs, False)]
+            if ge(value, top) is true and (value != top or strict or top_strict):
+                return false
+        cls: type[Relational] = (Gt if strict else Ge) if lower else (Lt if strict else Le)
+        bounds.append(_relation(cls, lhs, value))
+    return and_(*others, *bounds) if conjunction else or_(*others, *bounds)
+
+
 _P: Final = Wild('p')
 _Q: Final = Wild('q')
 _R: Final = Wild('r')
@@ -773,7 +899,7 @@ def _condsimp(cond: Boolean, first: bool = True) -> Boolean:
         cond = to_boolean(cond.replace(lambda node: isinstance(node, Relational), _canonical_coeff))
         first = False
     if not isinstance(cond, BooleanFunction):
-        return cond
+        return _readable(cond)
     cond = to_boolean(cond._evaluated(tuple(_condsimp(to_boolean(a), first) for a in cond.args)))
     change = True
     while change:
@@ -810,7 +936,17 @@ def _condsimp(cond: Boolean, first: bool = True) -> Boolean:
                 break
         if not isinstance(cond, BooleanFunction):
             break
-    return to_boolean(cond.replace(lambda node: isinstance(node, Relational), _rel_touchup))
+    return _readable(cond)
+
+
+def _readable(cond: Boolean) -> Boolean:
+    """The last passes of :func:`_condsimp`: ``Eq(arg(p), 0)`` as ``p > 0``
+    (:func:`_rel_touchup`), the relations in readable forms
+    (:func:`_readable_relation`) and the bounds merged
+    (:func:`_merged_bounds`)."""
+    cond = to_boolean(cond.replace(lambda node: isinstance(node, Relational), _rel_touchup))
+    cond = to_boolean(cond.replace(lambda node: isinstance(node, Relational), _readable_relation))
+    return _merged_bounds(cond)
 
 
 # PORTED FROM SYMPY: sympy/integrals/meijerint.py:_eval_cond
@@ -1014,6 +1150,103 @@ def _negative(e: Expr) -> bool:
     return e.is_negative is True
 
 
+def _left_supported(g: MeijerG) -> bool:
+    """Whether ``g`` is a `G^{p,0}_{p,p}`, which vanishes for `|z| > 1`
+    (no poles to the left of the contour: [L], section 5.2; ``H(1 - z)``,
+    ``(1 - z)**a*H(1 - z)``)."""
+    return not g.an and not g.bother and len(g.bm) == len(g.aother) >= 1
+
+
+def _right_supported(g: MeijerG) -> bool:
+    """Whether ``g`` is a `G^{0,p}_{p,p}`, which vanishes for `|z| < 1`
+    (``H(z - 1)``, ``(z - 1)**a*H(z - 1)``)."""
+    return not g.bm and not g.aother and len(g.an) == len(g.bother) >= 1
+
+
+def _inverted(g1: MeijerG, g2: MeijerG, x: Symbol) -> tuple[MeijerG, MeijerG]:
+    """The pair of G-functions of the same integral after the substitution
+    `x \\to 1/x`: `\\int_0^\\infty G_1(\\sigma x) G_2(\\omega x) dx =
+    \\sigma^{-2} \\int_0^\\infty G_1'(x/\\sigma) G_2'(x/\\omega) dx`, the
+    G-functions flipped ([L], section 5.2) and the factor `x^{-2}` of the
+    Jacobian taken into the first one (its parameters lowered by 2)."""
+    def lowered(params: Sequence[Expr]) -> list[Expr]:
+        return [c - 2 for c in params]
+    f1 = _replace_symbol(_flip_g(g1), x, 1 / x)
+    f1 = _g(lowered(f1.an), lowered(f1.aother), lowered(f1.bm), lowered(f1.bother), f1.argument)
+    return f1, _replace_symbol(_flip_g(g2), x, 1 / x)
+
+
+def _truncated_conditions(gl: MeijerG, go: MeijerG, x: Symbol, valid: Boolean) -> Boolean:
+    """A sufficient condition for the theorem of :func:`_int0oo` when
+    ``gl`` is a `G^{u,0}_{u,u}(\\sigma x)`, which vanishes for
+    `x > 1/\\sigma` (``valid``: the parameters of both functions do not
+    differ by positive integers, condition (1) of [P]).
+
+    The integral is over `(0, 1/\\sigma)` only, so nothing at infinity
+    matters, and [P] (section 2.24.1) has no case for it when the other
+    function ``go`` (of argument `\\omega x`) is outside the sector of its
+    Mellin–Barnes integral: ``exp(x)``, ``besseli(0, x)``, ``sqrt(2 - x)``
+    or ``elliptic_k(x)`` times ``heaviside(1 - x)`` were refused. The
+    theorem holds for them: for `p < q` the residue series of ``go`` (the
+    poles of its `b_j`, `j \\le m`) converges for every `x`, uniformly on
+    `[0, 1/\\sigma]`, and its integral term by term against the Mellin
+    transform of ``gl`` (the Mellin transform of a function which vanishes
+    for `x > 1/\\sigma`) is the residue series of the G-function of the
+    result ([L], section 5.6, Slater's theorem); for `p = q` the series
+    converges for `|\\omega x| < 1`, so for `|\\omega| < \\sigma`, and up to
+    `|\\omega| = \\sigma` by Abel's theorem when the product is integrable
+    at `x = 1/\\sigma`: ``gl`` behaves there as `(1 - \\sigma x)^{-\\rho}`
+    and ``go``, on the ray `|\\arg \\omega| = c^* \\pi` of its singular point,
+    as a function regular there plus `(1 - \\omega x)^{-\\mu}` times one
+    (the exponents of its differential equation at the singular point
+    are `0, 1, \\ldots, p - 2` and `-\\mu`).
+
+    The conditions: `\\sigma > 0`, `\\Re \\rho < 1` (``gl`` integrable at
+    its end), `\\Re(1 + d_h + b_j) > 0` (condition (2) of [P]: the product
+    integrable at 0), and `p < q, m \\ge 1`, or `p = q` and
+    `|\\omega| < \\sigma` or (`|\\omega| = \\sigma`, `|\\arg \\omega| = c^*
+    \\pi`, `\\Re(\\mu + \\rho) < 1`). For `p > q` (``go`` only has an
+    asymptotic expansion at 0) the cases 2 and 10 of [P] are complete.
+    Sufficient, not necessary: an integral over a range where ``go`` has
+    its singular point inside is left to the cases of [P].
+    """
+    sigma, _ = _get_coeff_exp(gl.argument, x)
+    omega, _ = _get_coeff_exp(go.argument, x)
+    m, n, p, q = len(go.bm), len(go.an), len(go.ap), len(go.bq)
+    rho = gl.nu + 1
+    mu = go.nu + Rational(p - q, 2) + 1
+    if not _positive(sigma) or p > q or (p < q and m == 0):
+        return false
+    conds: list[Boolean] = [valid, lt(re(rho), 1)]
+    conds += [gt(re(1 + d + b), 0) for d in gl.bm for b in go.bm]
+    if p == q:
+        cstar = m + n - p
+        conds.append(or_(lt(abs_(omega), sigma),
+                         and_(eq(abs_(omega), sigma), eq(abs_(unbranched_argument(omega)), cstar * pi),
+                              lt(re(mu + rho), 1))))
+    return and_(*conds)
+
+
+def _truncation_cases(g1: MeijerG, g2: MeijerG, x: Symbol, valid: Boolean) -> Boolean:
+    """The conditions of :func:`_truncated_conditions` for whichever of
+    ``g1`` and ``g2`` vanishes on one side of a point: for `x > 1/\\sigma`
+    directly, for `x < 1/\\sigma` after the substitution `x \\to 1/x`
+    (:func:`_inverted`), which turns a `G^{0,u}_{u,u}` into a
+    `G^{u,0}_{u,u}`."""
+    conds: list[Boolean] = []
+    if _left_supported(g1):
+        conds.append(_truncated_conditions(g1, g2, x, valid))
+    if _left_supported(g2):
+        conds.append(_truncated_conditions(g2, g1, x, valid))
+    if _right_supported(g1) or _right_supported(g2):
+        f1, f2 = _inverted(g1, g2, x)
+        if _left_supported(f1):
+            conds.append(_truncated_conditions(f1, f2, x, valid))
+        if _left_supported(f2):
+            conds.append(_truncated_conditions(f2, f1, x, valid))
+    return or_(*conds)
+
+
 # PORTED FROM SYMPY: sympy/integrals/meijerint.py:_check_antecedents
 def _check_antecedents(g1: MeijerG, g2: MeijerG, x: Symbol) -> Boolean:
     """The condition under which the theorem for the integral of the
@@ -1106,8 +1339,12 @@ def _check_antecedents(g1: MeijerG, g2: MeijerG, x: Symbol) -> Boolean:
                       c1, c2, c3, c10))  # 3
     conds.append(and_(eq(p, q), eq(u, v), eq(bstar, 0), eq(cstar, 0), _positive(sigma), _positive(omega),
                       lt(re(mu), 1), lt(re(rho), 1), ne(sigma, omega), c1, c2, c3))  # 4
-    conds.append(and_(eq(p, q), eq(u, v), eq(bstar, 0), eq(cstar, 0), _positive(sigma), _positive(omega),
-                      lt(re(mu + rho), 1), ne(omega, sigma), c1, c2, c3))  # 5
+    # case 5 of [P] (Re(mu + rho) < 1 for sigma != omega) is left out: it
+    # gave (1 - 2*x)**(-3/2)*(1 - x)**2 over (0, 1/2), which diverges, the
+    # value -1/(12*sqrt(pi)); its integrals are those of
+    # _truncation_cases (the singular point of the one at the end of the
+    # range of the other, for sigma == omega)
+    conds.append(_truncation_cases(g1, g2, x, to_boolean(c1)))
     conds.append(and_(gt(p, q), _positive(s), _positive(bstar), ge(cstar, 0), c1, c2, c3, c5, c10, c13))  # 6
     conds.append(and_(lt(p, q), _positive(t), _positive(bstar), ge(cstar, 0), c1, c2, c3, c4, c10, c13))  # 7
     conds.append(and_(gt(u, v), _positive(m), _positive(cstar), ge(bstar, 0), c1, c2, c3, c7, c11, c12))  # 8
