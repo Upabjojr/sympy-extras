@@ -30,6 +30,11 @@ remove public functions. Breaking changes are listed here when they happen.
   `(1 - 2*x)**(-3/2)*(1 - x)**2` over `(0, 1/2)`. Cases 26 and 27 have the
   upper bound `|arg(omega)| < (c* + 1)*pi` of the book (and of the
   symmetric cases 32 and 33), which SymPy's transcription lacked.
+- The four cases of Luke (one function decays exponentially at one end)
+  check the oscillations of the other function at the other end:
+  `meijerint_definite` gave values to `x*exp(-3/(2*x))*besselj(1/3, x)` and
+  `sqrt(x)*exp(-1/x)*besselj(0, x)` over `(0, oo)`, which diverge
+  (`definite_integral` did not return them).
 - The conditions are written in readable forms: `re(a) > 0` for
   `Abs(arg(a)) < pi/2`, `Ne(a, b)` for `Ne(b**2/a**2, 1)` with positive
   `a`, `b`, `re(r) > re(s)` for `re(r) - re(s) > 0`, the bounds on one

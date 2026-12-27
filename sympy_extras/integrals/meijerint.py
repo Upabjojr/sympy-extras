@@ -903,11 +903,12 @@ def _condsimp(cond: Boolean, first: bool = True) -> Boolean:
     >>> _condsimp(Or(x < y, Eq(x, y)))
     x <= y
     """
+    top = first
     if first:
         cond = to_boolean(cond.replace(lambda node: isinstance(node, Relational), _canonical_coeff))
         first = False
     if not isinstance(cond, BooleanFunction):
-        return _readable(cond)
+        return _readable(cond) if top else cond
     cond = to_boolean(cond._evaluated(tuple(_condsimp(to_boolean(a), first) for a in cond.args)))
     change = True
     while change:
@@ -944,7 +945,9 @@ def _condsimp(cond: Boolean, first: bool = True) -> Boolean:
                 break
         if not isinstance(cond, BooleanFunction):
             break
-    return _readable(cond)
+    if top:
+        return _readable(cond)
+    return to_boolean(cond.replace(lambda node: isinstance(node, Relational), _rel_touchup))
 
 
 def _readable(cond: Boolean) -> Boolean:
@@ -1443,13 +1446,23 @@ def _check_antecedents(g1: MeijerG, g2: MeijerG, x: Symbol) -> Boolean:
 
     # the cases of [Luke1969], not covered by Prudnikov's: the integral
     # exists from 0 to a > 0, G1 decays exponentially at infinity and the
-    # Mellin transform of G2 exists
+    # Mellin transform of G2 exists (E1; E2 to E4 by symmetry). The other
+    # function may oscillate at the end where the first one does not
+    # decay (on the edge of its sector, p > q for G2 at 0 in E1): its
+    # oscillations against the powers of the first one there are
+    # conditions 5, 4, 7 and 6 of [P] (SymPy leaves them out, and gave
+    # x*exp(-3/(2*x))*besselj(1/3, x), which grows as x**(1/2)*cos(x), a
+    # value over (0, oo))
     mt1_exists = _check_antecedents_1(g1, x, helper=True)
     mt2_exists = _check_antecedents_1(g2, x, helper=True)
-    conds.append(and_(mt2_exists, eq(t, 0), lt(u, s), _positive(bstar), c10, c1, c2, c3))  # E1
-    conds.append(and_(mt2_exists, eq(s, 0), lt(v, t), _positive(bstar), c10, c1, c2, c3))  # E2
-    conds.append(and_(mt1_exists, eq(n, 0), lt(p, m), _positive(cstar), c12, c1, c2, c3))  # E3
-    conds.append(and_(mt1_exists, eq(m, 0), lt(q, n), _positive(cstar), c12, c1, c2, c3))  # E4
+    conds.append(and_(mt2_exists, eq(t, 0), lt(u, s), _positive(bstar), c10, c1, c2, c3,
+                      or_(le(p, q), c12, c5)))  # E1
+    conds.append(and_(mt2_exists, eq(s, 0), lt(v, t), _positive(bstar), c10, c1, c2, c3,
+                      or_(ge(p, q), c12, c4)))  # E2
+    conds.append(and_(mt1_exists, eq(n, 0), lt(p, m), _positive(cstar), c12, c1, c2, c3,
+                      or_(le(u, v), c10, c7)))  # E3
+    conds.append(and_(mt1_exists, eq(m, 0), lt(q, n), _positive(cstar), c12, c1, c2, c3,
+                      or_(ge(u, v), c10, c6)))  # E4
 
     # a short cut when one of these holds: the rest are corner cases
     r = or_(*conds)

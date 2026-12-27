@@ -240,3 +240,22 @@ def test_bound_of_case_26() -> None:
     g1 = _g([], [], [0], [], xp)
     assert _eval_cond(_check_antecedents(g1, _g([], [], [0], [], exp_polar(2 * I * pi) * xp), xp)) == false
     assert _eval_cond(_check_antecedents(g1, _g([], [], [0], [], exp_polar(5 * I * pi / 4) * xp), xp)) == true
+
+
+def test_luke_cases_check_the_oscillations() -> None:
+    # the cases of Luke (one function decays exponentially at one end) did
+    # not look at the oscillations of the other one at the other end:
+    # x*exp(-3/(2*x))*besselj(1/3, x) grows as x**(1/2)*cos(x) and had the
+    # value -0.231..., sqrt(x)*exp(-1/x)*besselj(0, x) the value -0.107...
+    assert meijerint_definite(x * exp(-R(3, 2) / x) * besselj(R(1, 3), x), x, Integer(0), oo) is None
+    assert meijerint_definite(sqrt(x) * exp(-1 / x) * besselj(0, x), x, Integer(0), oo) is None
+    # with an amplitude which decays they are integrated
+    for f, mp in ((exp(-R(3, 2) / x) * besselj(R(1, 3), x),
+                   lambda t: mpmath.exp(-1.5 / t) * mpmath.besselj(mpmath.mpf(1) / 3, t)),
+                  (exp(-R(3, 2) / x) * besselj(R(1, 3), x) / x,
+                   lambda t: mpmath.exp(-1.5 / t) * mpmath.besselj(mpmath.mpf(1) / 3, t) / t)):
+        found = meijerint_definite(f, x, Integer(0), oo)
+        assert found is not None and found[1] == true
+        with mpmath.workdps(20):
+            expected = complex(mpmath.quad(mp, [0, 1, 4]) + mpmath.quadosc(mp, [4, mpmath.inf], omega=1))
+        assert _close(_value(found[0]), expected), f
