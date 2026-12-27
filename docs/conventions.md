@@ -394,6 +394,8 @@ Piecewise((0, (Eq(c, -1) & Eq(n, 0)) | (Eq(c, -1) & Eq(n, 1))), (C0/Product((-1)
 >>> rsolve(Eq(seq(index + 1), (1 - c**(index + 1))*seq(index)), seq(index), {seq(0): 1})
 QPochhammer(c, c, n)
 
+```
+
 ### Systems of linear recurrences
 
 `rsolve_system` (`rsolve_linear_system`) takes the equations to hold for
@@ -451,6 +453,8 @@ as their cases would not be found.
 >>> rsolve(Eq(pascal(index + 1, k + 1), pascal(index, k) + pascal(index, k + 1)), pascal(index, k),
 ...        {pascal(index, 0): 1, pascal(0, k): KroneckerDelta(k, 0)})
 binomial(n, k)
+
+```
 
 ### Holonomic sequences
 
@@ -764,6 +768,34 @@ False
 
 ```
 
+The forms of the G-function route hold for `x > 0`; before refusing one,
+`meijerint_indefinite` rewrites it (module
+`sympy_extras.integrals.meijer_branches`) and keeps the first rewriting
+whose derivative is the integrand at complex and negative points. When the
+integrand is not changed by the continuation along the circle (`erf(x**3)`,
+`sin(x)*besselj(0, x)`), the analytic continuation of the values on the
+positive axis comes first: `lowergamma(2/3, x**6)` becomes
+`x**4*(x**6)**(-2/3)*lowergamma(2/3, x**6)`, entire like `erf(x**3)`, and
+SymPy's form is right only for `|arg(x)| < pi/6`. Otherwise (`Ei(-x)`,
+`Ci(x**2)`, a radical of the integrand) the principal branches are kept and
+the constants of the positive axis are added (`x*Ei(-x) + exp(-x)`, not
+`x*Ei(x*exp_polar(I*pi)) - I*pi*x + exp(-x)`), with `expint(1, u)` written
+`-Ei(-u)` when the integrand has `Ei` and the logarithms and powers of the
+result in the monomial of the integrand (`x*log(x**2)` for `Ci(x**2)`,
+whose own logarithm is `log(x**2)`). A `Piecewise` result is replaced by
+one of its pieces when that piece is right everywhere
+(`log(x - I + sqrt((x - I)**2 - 1))` for `1/sqrt((x - I)**2 - 1)`). A
+positive `x` keeps the forms of the positive axis.
+
+```python
+>>> from sympy_extras.functions import Ei, erf
+>>> meijerint_indefinite(Ei(-x), x)
+(x*Ei(-x) + exp(-x), True)
+>>> meijerint_indefinite(erf(x**3), x)[0]
+-x**4*lowergamma(2/3, x**6)/(sqrt(pi)*(x**6)**(2/3)) + x*erf(x**3)
+
+```
+
 ### Hyperbolic and inverse functions in the Risch algorithm
 
 `risch_integrate` rewrites `sinh`, `cosh`, `tanh`, `coth`, `sech` and
@@ -792,6 +824,8 @@ The values of the parameters where the argument is constant are a case.
 x/2 + exp(2*x)/4
 >>> risch_integrate(asin(a*x), x)
 Piecewise((x*asin(a*x) + sqrt(-a**2*x**2 + 1)/a, Ne(a, 0)), (x*asin(a*x), True))
+
+```
 
 ### Radicals in the Risch algorithm
 
@@ -828,31 +862,6 @@ defensible alternative:
 2*(exp(x) + 1)**(3/2)/3
 >>> risch_integrate(x/sqrt(x**4 + 1), x)
 log(x**2 + sqrt(x**4 + 1))/2
-The forms of the G-function route hold for `x > 0`; before refusing one,
-`meijerint_indefinite` rewrites it (module
-`sympy_extras.integrals.meijer_branches`) and keeps the first rewriting
-whose derivative is the integrand at complex and negative points. When the
-integrand is not changed by the continuation along the circle (`erf(x**3)`,
-`sin(x)*besselj(0, x)`), the analytic continuation of the values on the
-positive axis comes first: `lowergamma(2/3, x**6)` becomes
-`x**4*(x**6)**(-2/3)*lowergamma(2/3, x**6)`, entire like `erf(x**3)`, and
-SymPy's form is right only for `|arg(x)| < pi/6`. Otherwise (`Ei(-x)`,
-`Ci(x**2)`, a radical of the integrand) the principal branches are kept and
-the constants of the positive axis are added (`x*Ei(-x) + exp(-x)`, not
-`x*Ei(x*exp_polar(I*pi)) - I*pi*x + exp(-x)`), with `expint(1, u)` written
-`-Ei(-u)` when the integrand has `Ei` and the logarithms and powers of the
-result in the monomial of the integrand (`x*log(x**2)` for `Ci(x**2)`,
-whose own logarithm is `log(x**2)`). A `Piecewise` result is replaced by
-one of its pieces when that piece is right everywhere
-(`log(x - I + sqrt((x - I)**2 - 1))` for `1/sqrt((x - I)**2 - 1)`). A
-positive `x` keeps the forms of the positive axis.
-
-```python
->>> from sympy_extras.functions import Ei, erf
->>> meijerint_indefinite(Ei(-x), x)
-(x*Ei(-x) + exp(-x), True)
->>> meijerint_indefinite(erf(x**3), x)[0]
--x**4*lowergamma(2/3, x**6)/(sqrt(pi)*(x**6)**(2/3)) + x*erf(x**3)
 
 ```
 
@@ -892,6 +901,8 @@ values of the other exponent.
 >>> p = symbols('p', integer=True)
 >>> symbolic_sin_cos_antiderivative(sin(x)**p, x).args[-1].expr
 sin(x)**(p + 1)*cos(x)*hyper((1/2, p/2 + 1/2), (p/2 + 3/2,), sin(x)**2)/((p + 1)*sqrt(cos(x)**2))
+
+```
 
 ### Undefined functions in definite integrals
 
@@ -995,6 +1006,8 @@ parts covers all the zeros of `F`, irrational and complex ones included.
 >>> laurent_series(P(1), P((t**2 - 2)*(t - 1)), P(t**2 - 2), 1, logarithm)[:2]
 (TowerPoly(t + 1, t), TowerPoly(t**2 - 2, t))
 
+```
+
 ### Cases of the parameters in `meijerint_definite`
 
 The theorems on G-functions give a value with a condition. Where the
@@ -1017,7 +1030,7 @@ condition, which is sufficient, not necessary).
 >>> meijerint_definite(sin(r*x)/x, x, 0, oo)
 (Piecewise((0, Eq(r, 0)), (pi/2, r > 0), (-pi/2, r < 0)), True)
 >>> meijerint_definite(sin(r*x)/x, x, 0, oo, cases=False)
-(pi/2, Eq(Abs(arg(r)), 0))
+(pi/2, r > 0)
 
 ```
 
@@ -1175,6 +1188,8 @@ term by term: `asin(x)/x` over `(0, 1)` gets no value from this method.
 >>> rewrite_single(polylog(2, u), u, False) is None
 True
 
+```
+
 ### Integrals of series of exponentials
 
 `meijerint_series` integrates over `(0, oo)` a factor such as `1/cosh(x)` or
@@ -1197,6 +1212,8 @@ converges only conditionally (`sin(1/x)` in the rest) is not claimed.
 >>> t = Symbol('t', positive=True)
 >>> meijerint_series(1/cosh(t)**2, t), meijerint_series(t**(a - 1)/cosh(t), t)
 ((1, True), (2**(1 - a)*gamma(a)*lerchphi(-1, a, 1/2), re(a) > 0))
+
+```
 
 ### Inverse Laplace transforms of growing exponentials
 
@@ -1539,6 +1556,8 @@ sqrt(pi)*w**(17/252)*exp(-2/sqrt(w))
 >>> meijerg([Rational(1, 3), Rational(1, 5)], [], [Rational(1, 7), Rational(2, 7)], [], 1).evalf()
 1.22766874067283
 
+```
+
 ### Special values of hypergeometric functions
 
 At the special arguments of the summation theorems (`z = 1`, `-1`, `1/2`,
@@ -1830,6 +1849,8 @@ the real place, as PARI does.
 >>> hilbert_symbol(-1, -1, 0), hilbert_symbol(-1, -1, 2), hilbert_symbol(-1, -1, 3)
 (-1, -1, 1)
 
+```
+
 ### Curves in `diophantine`
 
 An equation in two unknowns which is not a binary form plus a constant goes
@@ -1861,6 +1882,8 @@ reached by completing a square give families in the parameter `t`.
 ...     print('not solved')
 not solved
 
+```
+
 ### Unknowns in exponents
 
 `diophantine` solves equations with unknowns in exponents, such as
@@ -1888,6 +1911,8 @@ partial answer.
 [(0, 0, 1), (1, 0, 2)]
 >>> diophantine(2**ex + 2**ey - 2**ez)
 {(t, t, t + 1)}
+
+```
 
 ### Systems of Diophantine equations
 
@@ -1939,6 +1964,8 @@ the same reduction (`x*y*z = 6`, a definite quadric with linear terms).
 ImageSet(Lambda(s0, (3*s0 + 1, s0)), Naturals0)
 >>> solve([2*x + 4*y - c], [x, y], domain=Integers)
 ConditionSet((x, y), Contains(c/2, Integers), ImageSet(Lambda(t0, (c/2 - 2*t0, t0)), Integers))
+
+```
 
 ### Struve, Kelvin, Whittaker and parabolic cylinder functions
 
