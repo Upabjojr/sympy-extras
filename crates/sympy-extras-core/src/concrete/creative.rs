@@ -1959,3 +1959,33 @@ fn solve_and_check(c: &[Basic], rhs: &Basic, n: &Basic, n0: i64, direct_at: &dyn
     }
     Ok(Some((solution, exceptions)))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::sum_recurrence;
+    use crate::core::parsing::parse;
+
+    #[test]
+    fn recurrences_of_sums() {
+        // Python: test_franel_numbers, test_homogeneous_recurrence, test_recurrence_from_a_later_start
+        let read = |text: &str| parse(text, true).unwrap();
+        let of = |f: &str, low: &str, high: &str, homogeneous: bool| {
+            let limits = [read("k"), read(low), read(high)];
+            let (recurrence, initial) = sum_recurrence(&read(f), &limits, None, 4, "S", homogeneous)
+                .unwrap()
+                .unwrap();
+            let values: Vec<String> = initial.iter().map(|(s, v)| format!("{}: {}", s, v)).collect();
+            (recurrence, values.join(", "))
+        };
+        let (recurrence, values) = of("binomial(n, k)**3", "0", "n", false);
+        assert_eq!(
+            recurrence.to_string(),
+            "Eq(-8*(n + 1)**2*S(n) + (n + 2)**2*S(n + 2) + (-7*n**2 - 21*n - 16)*S(n + 1), 0)"
+        );
+        assert_eq!(values, "S(0): 1, S(1): 2");
+        let (_, values) = of("binomial(n, k)**3", "1", "n - 1", false);
+        assert_eq!(values, "S(0): -1, S(1): 0, S(2): 8");
+        assert_ne!(of("binomial(2*n, k)", "0", "n", false).0.args()[1], read("0"));
+        assert_eq!(of("binomial(2*n, k)", "0", "n", true).0.args()[1], read("0"));
+    }
+}

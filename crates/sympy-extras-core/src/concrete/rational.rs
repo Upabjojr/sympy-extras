@@ -129,9 +129,9 @@ fn alternating_antidifference(p: &Poly, k: &Basic) -> R {
     let mut g: Vec<Basic> = vec![Basic::zero(); coefficients.len()];
     for m in (0..coefficients.len()).rev() {
         let mut total: Basic = coefficients[m].clone();
-        for l in m + 1..coefficients.len() {
+        for (l, higher) in g.iter().enumerate().skip(m + 1) {
             let choose: Basic = crate::functions::combinatorial::factorials::binomial(&int(l as i64), &int(m as i64))?;
-            total = add(&[total, mul(&[choose, g[l].clone()])?])?;
+            total = add(&[total, mul(&[choose, higher.clone()])?])?;
         }
         g[m] = cancel(&mul(&[int(-1), total, Basic::half()])?)?;
     }
@@ -1319,4 +1319,76 @@ pub fn confirmed(value: &Basic, f: &Basic, k: &Basic, a: &Basic, b: &Basic) -> P
         }
     }
     Ok(agreed > 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{abramov_decomposition, confirmed, polygamma_sum, residue_sum};
+    use crate::core::basic::Basic;
+    use crate::core::parsing::parse;
+
+    fn read(text: &str) -> Basic {
+        parse(text, true).unwrap()
+    }
+    fn shown(found: Option<Basic>) -> String {
+        found.map_or("None".to_string(), |v| v.to_string())
+    }
+
+    #[test]
+    fn polygamma_sums() {
+        // Python: the doctests of polygamma_sum, test_refused_sums
+        for (f, high, expected) in [
+            ("1/(k**2 + k + 1)", "oo", "sqrt(3)*pi*tanh(sqrt(3)*pi/2)/3"),
+            ("(-1)**k/(k**2 + 1)", "oo", "pi/(2*sinh(pi)) + 1/2"),
+            (
+                "1/(k**2 + 1)",
+                "n",
+                "-I*polygamma(0, n + 1 - I)/2 + I*polygamma(0, n + 1 + I)/2 + 1/2 + pi*coth(pi)/2",
+            ),
+            ("k/(k**2 + 1)", "oo", "None"),
+            ("1/((k - 3)*(k**2 + 1))", "oo", "None"),
+            ("2**k/(k**2 + 1)", "n", "None"),
+        ] {
+            let found = polygamma_sum(&read(f), &read("k"), &read("0"), &read(high)).unwrap();
+            assert_eq!(shown(found), expected, "{}", f);
+        }
+    }
+
+    #[test]
+    fn residue_sums_in_real_functions() {
+        // Python: the doctests of residue_sum
+        for (f, low, expected) in [
+            ("1/(k**4 + 4)", "0", "1/8 + pi*coth(pi)/8"),
+            (
+                "1/(k**4 + 1)",
+                "1",
+                "-1/2 + sqrt(2)*pi*(sin(sqrt(2)*pi) + sinh(sqrt(2)*pi))/(4*(-cos(sqrt(2)*pi) + cosh(sqrt(2)*pi)))",
+            ),
+        ] {
+            let found = residue_sum(&read(f), &read("k"), &read(low), &read("oo")).unwrap();
+            assert_eq!(shown(found), expected, "{}", f);
+        }
+    }
+
+    #[test]
+    fn a_wrong_value_is_not_confirmed() {
+        let (f, k) = (read("1/(k**2 + k + 1)"), read("k"));
+        for (value, expected) in [
+            ("pi*tanh(sqrt(3)*pi/2)/sqrt(3)", true),
+            ("pi*tanh(sqrt(3)*pi/2)/sqrt(3) + 1/1000000", false),
+        ] {
+            let found = confirmed(&read(value), &f, &k, &read("0"), &read("oo")).unwrap();
+            assert_eq!(found, expected, "{}", value);
+        }
+    }
+
+    #[test]
+    fn alternating_decomposition() {
+        // Python: the doctests of abramov_decomposition
+        for (f, g) in [("(2*k + 1)/(k*(k + 1))", "-1/k"), ("k", "1/4 - k/2")] {
+            let found = abramov_decomposition(&read(f), &read("k"), -1).unwrap();
+            assert_eq!((found.g.to_string().as_str(), found.summable()), (g, true));
+        }
+        assert!(abramov_decomposition(&read("k"), &read("k"), 2).is_err());
+    }
 }

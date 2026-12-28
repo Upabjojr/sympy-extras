@@ -591,3 +591,86 @@ fn symmetric_triangle(function: &Basic, inner: &Limit, outer: &Limit) -> PolyRes
     let diagonal: Basic = expr_with_limits::node(Head::Sum, &renamed(function, j, k), &[over_k])?;
     Ok(Some((square, diagonal, sign)))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{double_sum, exchanged_limits, on_range, piecewise_sum, Limit};
+    use crate::core::assumptions::Predicate;
+    use crate::core::basic::{Basic, Head};
+    use crate::core::parsing::parse;
+    use crate::core::subs::subs_mapping;
+    use crate::core::Symbol;
+
+    fn read(text: &str) -> Basic {
+        let mut rule: Vec<(Basic, Basic)> = Vec::new();
+        for name in ["j", "k", "m", "n"] {
+            let mut facts = vec![(Predicate::integer, true)];
+            if name == "n" {
+                facts.push((Predicate::nonnegative, true));
+            }
+            rule.push((Symbol::new(name, &[]).0, Symbol::new(name, &facts).0));
+        }
+        subs_mapping(&parse(text, true).unwrap(), &rule).unwrap()
+    }
+    fn limit(v: &str, a: &str, b: &str) -> Limit {
+        (read(v), read(a), read(b))
+    }
+    fn cases(value: &str, relation: Basic) -> Basic {
+        use crate::functions::elementary::piecewise::piecewise;
+        piecewise(&[(read(value), relation), (read("0"), crate::core::logic::true_())]).unwrap()
+    }
+
+    #[test]
+    fn sums_of_cases() {
+        // Python: the doctests of piecewise_sum and on_range
+        use crate::core::relational::{eq, ge, le};
+        let k = read("k");
+        let at = |value: &str| cases("1", eq(&k, &read(value)).unwrap());
+        for (f, low, high, expected) in [
+            (at("0"), "0", "n", "1"),
+            (at("1"), "2", "m", "Piecewise((-1, m < 1), (0, True))"),
+            (cases("binomial(n, k)", le(&k, &read("n")).unwrap()), "0", "n", "2**n"),
+        ] {
+            let found = piecewise_sum(&f, &k, &read(low), &read(high)).unwrap().unwrap();
+            assert_eq!(found.to_string(), expected);
+        }
+        let f = cases("binomial(2*k, k)", ge(&k, &read("0")).unwrap());
+        let found = on_range(&f, &k, &read("0"), &read("n")).unwrap();
+        assert_eq!(found, read("binomial(2*k, k)"));
+    }
+
+    #[test]
+    fn limits_of_the_exchanged_order() {
+        // Python: test_double_sum_helpers
+        for (inner, outer, expected) in [
+            (("j", "0", "k"), "n", Some((("k", "j", "n"), ("j", "0", "n")))),
+            (("j", "0", "n - k"), "n", Some((("k", "0", "n - j"), ("j", "0", "n")))),
+            (("j", "0", "k"), "m", None),
+            (("j", "0", "2*k"), "n", None),
+        ] {
+            let found = exchanged_limits(&limit(inner.0, inner.1, inner.2), &limit("k", "0", outer)).unwrap();
+            let wanted = expected.map(|(x, y)| (limit(x.0, x.1, x.2), limit(y.0, y.1, y.2)));
+            assert_eq!(found, wanted);
+        }
+    }
+
+    #[test]
+    fn double_sums() {
+        // Python: the doctests of double_sum and multiple_sum, test_double_sum_symmetric_triangle
+        for (f, value) in [
+            ("binomial(n, j)", "2**n*(n + 2)/2"),
+            ("binomial(n, k)*binomial(k, j)*(-1)**j", "1"),
+            ("binomial(n, k)*binomial(n, j)", "4**n/2 + binomial(2*n, n)/2"),
+        ] {
+            let limits = [limit("j", "0", "k"), limit("k", "0", "n")];
+            let s = crate::concrete::expr_with_limits::node(Head::Sum, &read(f), &limits).unwrap();
+            let found = double_sum(&s, true).unwrap().unwrap();
+            for v in 0..5 {
+                let at = |e: &Basic| crate::core::subs::subs(e, &read("n"), &Basic::int(v)).unwrap();
+                let difference = crate::core::add::sub(&at(&found), &at(&read(value))).unwrap();
+                let difference = crate::simplify::gammasimp::combsimp_generic(&difference).unwrap();
+                assert_eq!(difference, Basic::zero(), "{} at {}: {}", f, v, found);
+            }
+        }
+    }
+}

@@ -980,3 +980,24 @@ fn recurrence_equation(recurrence: &Basic) -> Option<Basic> {
     }
     Some(crate::core::relational::rel(RelOp::Eq, recurrence, &Basic::zero()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::wz_prove;
+    use crate::core::parsing::parse;
+
+    #[test]
+    fn wz_proofs_with_parameters() {
+        // Python: test_wz_with_parameters
+        let read = |text: &str| parse(text, true).unwrap();
+        for (term, closed, expected) in [
+            ("binomial(a, k)*binomial(b, n - k)", "binomial(a + b, n)", true),
+            ("binomial(n, k)*x**k", "(1 + x)**n", true),
+            ("binomial(n, k)", "2**(n + 1)", false),
+            ("binomial(n, k)*x**k", "2*(1 + x)**n", false),
+        ] {
+            let found = wz_prove(&read(term), &read(closed), &read("n"), &read("k"), 0).unwrap();
+            assert_eq!(found, Some(expected), "{} {}", term, closed);
+        }
+    }
+}
