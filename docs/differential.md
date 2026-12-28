@@ -10,17 +10,7 @@ coefficients are elements of the typed rings `ZZ[p, x]` and `QQ(p, x)` of
 `sympy_extras.polys.domains`, the saturations native ideals, the
 components native regular chains. `sympy_extras.polys.differential_sympy`
 is its face on SymPy objects, with the same API and the same results; the
-examples below use the face.
-
-```python
->>> from sympy_extras.core import Function as CoreFunction, symbols as core_symbols
->>> from sympy_extras.polys import differential
->>> cx = core_symbols('x')
->>> q = CoreFunction('q')(cx)
->>> [c.equations for c in differential.rosenfeld_groebner([q.diff(cx)**2 - 4*q], [q]).components]
-[[-4*q(x) + Derivative(q(x), x)**2], [q(x)]]
-
-```
+examples below are native.
 
 ## What SymPy has and what is added
 
@@ -57,8 +47,8 @@ integrability conditions of the orders three and four, and the solution
 space has the dimension 12.
 
 ```python
->>> from sympy import Function, symbols, oo
->>> from sympy_extras.polys.differential_sympy import janet_basis
+>>> from sympy_extras.core import Function, symbols, oo
+>>> from sympy_extras.polys.differential import janet_basis
 >>> x, y, z, t = symbols('x y z t')
 >>> u = Function('u')(x, y, z)
 >>> J = janet_basis([u.diff(z, 2) + y*u.diff(x, 2), u.diff(y, 2)], [u])
@@ -130,7 +120,7 @@ the Janet basis says how many symmetries there are, so that one knows
 whether the ansatz found them all.
 
 ```python
->>> from sympy_extras.solvers.lie_sympy import symmetry_janet_basis, symmetries
+>>> from sympy_extras.solvers.lie import symmetry_janet_basis, symmetries
 >>> s = Function('s')(x)
 >>> symmetry_janet_basis(s.diff(x, 2), s).dimension
 8
@@ -161,7 +151,7 @@ The general and the singular solutions of `u'^2 = 4 u` (the parabolas
 `(x + c)^2` and their envelope `0`):
 
 ```python
->>> from sympy_extras.polys.differential_sympy import rosenfeld_groebner
+>>> from sympy_extras.polys.differential import rosenfeld_groebner
 >>> p = Function('p')(x)
 >>> I = rosenfeld_groebner([p.diff(x)**2 - 4*p], [p])
 >>> [(c.equations, c.inequations) for c in I.components]
