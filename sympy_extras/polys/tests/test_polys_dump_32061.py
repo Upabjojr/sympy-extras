@@ -6,9 +6,14 @@ from __future__ import annotations
 
 from fractions import Fraction
 
+import mpmath
+
 from sympy_extras.core import I, Integer, Rational, Symbol, sqrt
+from sympy_extras.core._precision import working_precision
+from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import expand
+from sympy_extras.polys.complexrootof import ComplexRootOf, all_roots, rootof
 from sympy_extras.polys.domains import QQ, ZZ
 from sympy_extras.polys.domains.sparsepolynomialring import IntegerPolynomialRing
 from sympy_extras.polys.multifactor import zz_factor
@@ -167,6 +172,22 @@ def test_count_real_roots_of_an_empty_interval() -> None:
     assert dup_count_real_roots(f, Fraction(2), Fraction(1)) == 0
     assert dup_count_real_roots(f, Fraction(2), Fraction(2)) == 0
     assert dup_count_real_roots([Fraction(1), Fraction(-5), Fraction(6)], Fraction(4), Fraction(1)) == 0
+
+
+def test_root_of_a_composite_polynomial_has_the_form_of_its_factor() -> None:
+    # sympy/sympy#32061 FR19: rootof of the composite polynomial gave the node
+    # CRootOf(x**4 - 32*x**2 + 1280, 0), rootof of that factor 4*CRootOf(x**4 - 2*x**2 + 5, 0)
+    quartic = x**4 - 32*x**2 + 1280
+    f = expand(quartic*(4*x**5 - 15*x**4 + 24*x**3 - 6*x**2 + 16*x - 21))
+    r = rootof(f, 1)
+    assert r == rootof(quartic, 0) == 4*ComplexRootOf(x**4 - 2*x**2 + 5, 0)
+    value = numeric_value(r, 200)
+    assert value is not None
+    with working_precision(200):
+        assert abs(value**4 - 32*value**2 + 1280) < mpmath.mpf(10)**-40
+    assert all_roots(f)[1] == r
+    # the node rebuilt by evaluation is the same expression
+    assert isinstance(r, Expr) and rootof(x**4 - 2*x**2 + 5, 0) == ComplexRootOf(x**4 - 2*x**2 + 5, 0)
 
 
 def test_unchanged_neighbours() -> None:

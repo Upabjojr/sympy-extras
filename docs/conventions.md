@@ -81,6 +81,7 @@ function (see AGENTS.md).
 | [Square-free decompositions of products](#square-free-decompositions-of-products) | a factor shared by two arguments split off; bases merged for an integer multiplicity only; over `QQ[a]` the factors over `ZZ[a]` | `sqf_list` of the expanded polynomial |
 | [The gcd of one polynomial](#the-gcd-of-one-polynomial) | `gcd(a, a)` | none |
 | [Counting the real roots in an empty interval](#counting-the-real-roots-in-an-empty-interval) | 0 | none |
+| [The form of a root of a composite polynomial](#the-form-of-a-root-of-a-composite-polynomial) | the form `rootof` gives for its irreducible factor | none |
 | [The derivative of a `RootSum` with moving roots](#the-derivative-of-a-rootsum-with-moving-roots) | through the simple roots; unevaluated for repeated ones | none |
 | [Derivatives in a tower of the Risch algorithm](#derivatives-in-a-tower-of-the-risch-algorithm) | `recognize_derivative`: up to a polynomial in `t` | none |
 | [Laurent series in a tower](#laurent-series-in-a-tower) | in powers of `t - alpha`, at all the zeros | none |
@@ -2054,6 +2055,25 @@ choice.
 >>> f = [Fraction(1), Fraction(-2)]
 >>> dup_count_real_roots(f, Fraction(1), Fraction(2)), dup_count_real_roots(f, Fraction(2), Fraction(1))
 (1, 0)
+
+```
+
+### The form of a root of a composite polynomial
+
+`rootof(f, k)` of a composite `f` gives the root in the form which `rootof`
+gives for its irreducible factor, the integer basis of the factor taken
+out. SymPy takes out the integer basis of `f` only and keeps the node of
+the factor as it is, so that the same root had two forms:
+`CRootOf(x**4 - 32*x**2 + 1280, 0)` from the product below and `4*CRootOf(x**4
+- 2*x**2 + 5, 0)` from the factor (sympy/sympy#32061 FR19). `all_roots` and
+`real_roots` follow `rootof`.
+
+```python
+>>> from sympy_extras.polys.complexrootof import rootof
+>>> rootof((x**4 - 32*x**2 + 1280)*(4*x**5 - 15*x**4 + 24*x**3 - 6*x**2 + 16*x - 21), 1)
+4*CRootOf(x**4 - 2*x**2 + 5, 0)
+>>> rootof(x**4 - 32*x**2 + 1280, 0)
+4*CRootOf(x**4 - 2*x**2 + 5, 0)
 
 ```
 
