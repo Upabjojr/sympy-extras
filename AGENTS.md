@@ -311,6 +311,10 @@ sympy_extras/
                              cases of the isolated values of the parameters (native, PORTED FROM SYMPY; the
                              polynomials over EX by ex_roots); infinite_rational_product: products of rational terms to infinity as
                              quotients of gamma functions of the roots (original)
+        eulersums.py         euler_sum, quadratic_euler_sum, alternating_euler_sum, zeta_ones (Drinfeld), polygamma_series,
+                             harmonic_series: series of harmonic numbers and polygamma functions with rational, alternating,
+                             geometric and exponential weights in zeta values (native; a method of _sum_methods)
+        zetasums.py          zeta_value_series: series of zeta values at integers by exchanging the sums (native)
         tests/
     integrals/               definite integration extending sympy.integrals (exports nothing: import the modules)
         mellin.py            Mellin transforms as gamma quotients (GammaQuotient), the table of kernels, the matching of

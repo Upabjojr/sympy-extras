@@ -8,6 +8,34 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Summation round, task SC
+
+- `Sum.doit` and `summation` sum the series of harmonic numbers and
+  polygamma functions (Euler sums) in zeta values, through the new
+  `sympy_extras.concrete.eulersums.harmonic_series` (registered in
+  `concrete._sum_methods`): a summand of degree at most two in
+  `harmonic(k + a, p)` and `polygamma(m, k + a)` times a rational function
+  of `k` with integer poles, with the weight `1`, `(-1)**k`, `w**k` or
+  `w**k/k!`. `Sum(harmonic(k)/k**s, (k, 1, oo))` for every `s >= 2`
+  (Euler's formula), `harmonic(k)/(k*(k + 1))` is `pi**2/6`,
+  `harmonic(k)**2/k**2` is `17*pi**4/360`, `polygamma(2, k)` is
+  `-pi**2/3`, `(-1)**(k + 1)*harmonic(k)/k` is `pi**2/12 - log(2)**2/2`,
+  `harmonic(k)*x**k` is `-log(1 - x)/(1 - x)` on `Abs(x) < 1` and
+  `harmonic(k)/k!` is `E*(EulerGamma - Ei(-1))`; these stayed
+  unevaluated.
+- New functions in `eulersums`: `zeta_ones(q, r)` (the multiple zeta
+  values `zeta(q, 1, ..., 1)` by Drinfeld's generating function),
+  `quadratic_euler_sum(q)` (`Sum(harmonic(n)**2/n**q)`),
+  `alternating_euler_sum(p, q)` (a table of the alternating sums with
+  closed forms), `euler_series_method`.
+- New module `sympy_extras.concrete.zetasums`: `zeta_value_series` sums
+  `c(k)*zeta(a*k + b)` by exchanging the sums, so that `Sum(zeta(k) - 1,
+  (k, 2, oo))` is 1, `Sum(zeta(2*k) - 1, (k, 1, oo))` is 3/4 and
+  `Sum((-1)**k*(zeta(k) - 1), (k, 2, oo))` is 1/2.
+- The behaviour on the circle `Abs(w) = 1`, at `w = 0` and for series
+  whose parts diverge separately is in docs/conventions.md (*Euler sums
+  and series of zeta values*).
+
 ### Fixed
 
 - Operations of two `Poly` in different generators unify their domains:

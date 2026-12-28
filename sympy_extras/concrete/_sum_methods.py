@@ -34,6 +34,9 @@ def methods() -> list[SumMethod]:
     # task SA: rational functions (and (-1)**k times one) by the polygamma functions of their poles
     from .rational import polygamma_sum
     found.append(polygamma_sum)
+    # task SC: Euler sums (harmonic numbers and polygamma functions) and series of zeta values
+    from .eulersums import euler_series_method
+    found.append(euler_series_method)
     return found
 
 
