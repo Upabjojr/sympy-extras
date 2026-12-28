@@ -38,11 +38,13 @@ pub mod recurrence_systems;
 pub mod rootclassification;
 pub mod rsolve;
 pub mod second_order;
+pub mod series_ode;
 pub mod simplex;
 #[allow(clippy::module_inception)]
 pub mod solvers;
 pub mod solveset;
 pub mod special;
+pub mod special_check;
 pub mod stability;
 pub mod thue_equation;
 pub mod transcendental;
