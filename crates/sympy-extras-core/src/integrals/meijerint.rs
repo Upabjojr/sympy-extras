@@ -6796,4 +6796,41 @@ mod tests {
         assert_eq!(parameter_values(&both, true), Some(expected));
         assert_eq!(parameter_values(&both[1..], true), None);
     }
+
+    #[test]
+    fn polar_numbers_on_the_principal_sheet_are_plain() {
+        // Python: test_no_polar_numbers_in_meijerint_values
+        let a: Basic = crate::core::symbol::Symbol::new("a", &[(Predicate::positive, true)]).0;
+        let third: Basic = Basic::from_rational(crate::numbers::rat(1, 3));
+        let turned = |p: i64, q: i64, factor: &Basic| -> Basic {
+            let angle: Basic = m2(
+                &m2(&Basic::imaginary_unit(), &pi()).unwrap(),
+                &Basic::from_rational(crate::numbers::rat(p, q)),
+            )
+            .unwrap();
+            let z: Basic = m2(&exp_polar(&angle).unwrap(), factor).unwrap();
+            apply(Function::BesselJ, &[third.clone(), z]).unwrap()
+        };
+        let x: Basic = crate::core::symbol::Symbol::new("x", &[]).0;
+        for e in [turned(1, 1, &a), turned(-1, 1, &a), turned(1, 2, &x)] {
+            assert_eq!(principal_arguments(&e).unwrap(), e);
+        }
+        let plain: Basic = m2(&Basic::imaginary_unit(), &a).unwrap();
+        let expected: Basic = apply(Function::BesselJ, &[third.clone(), plain]).unwrap();
+        assert_eq!(principal_arguments(&turned(1, 2, &a)).unwrap(), expected);
+    }
+
+    #[test]
+    fn a_step_of_one_minus_c_x() {
+        // Python: test_heaviside_of_one_minus_c_x (the integrals of the other tests of test_known_bugs_28.py take
+        // minutes without optimisation: tests/concrete/test_sum_round_special_agree.py)
+        let read = |text: &str| crate::core::parsing::parse(text, true).unwrap();
+        let (f, x): (Basic, Basic) = (read("cos(x)*Heaviside(1 - 2*x)"), read("x"));
+        let (value, _) = meijerint_definite(&f, &x, &zero(), &oo()).unwrap().expect("a value");
+        let gap = crate::numeric::reliable_complex(&s2(&value, &read("sin(1/2)")).unwrap(), 10, &[]);
+        assert!(
+            gap.is_some_and(|(re, im)| re.hypot(im) < 1e-12) || value == read("sin(1/2)"),
+            "{value}"
+        );
+    }
 }

@@ -1899,3 +1899,38 @@ pub fn finite_part_integral(
     let jump = |excised: &Basic, epsilon: &Basic| -> OptR { finite_part(excised, epsilon) };
     regularized(f, x, a, b, assumptions, step, &jump)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::parsing::parse;
+
+    #[test]
+    fn half_angle_example_of_the_conventions() {
+        // Python: test_half_angle_example_of_the_conventions
+        let read = |text: &str| parse(text, true).expect("an expression");
+        let x: Basic = read("x");
+        for (text, quick) in [
+            ("sqrt(2 + 2*sin(x))", true),
+            ("3*sqrt(1 - cos(2*x + 1))", true),
+            ("sqrt(2 + sin(x))", false),
+        ] {
+            assert_eq!(quick_shape(&read(text), &x).expect("a shape"), quick, "{text}");
+        }
+        let f: Basic = read("floor(re(x)/pi) + im(x)");
+        let on = |f: &Basic, a: &str, b: &str| on_the_real_line(f, &x, &read(a), &read(b)).expect("a value");
+        assert_eq!(on(&f, "0", "2*pi"), read("floor(x/pi)"));
+        assert_eq!(on(&f, "I", "1"), f);
+        let found = antiderivative_integral(
+            &read("sqrt(2 + 2*sin(x))"),
+            &x,
+            &zero(),
+            &read("2*pi"),
+            &[],
+            false,
+            None,
+            None,
+        );
+        assert_eq!(found.expect("a value").expect("an integral").value, int(8));
+    }
+}

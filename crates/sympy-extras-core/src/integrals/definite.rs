@@ -8586,3 +8586,32 @@ fn refuted(
         crate::timeout::attempt_within(budget, || verify_numerically(&found.value, f, x, a, b, &under, 2, &[]))?;
     Ok(verdict == Some(Some(false)))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::parsing::parse;
+
+    #[test]
+    fn oscillation_of_asymptotically_linear_arguments() {
+        // Python: test_oscillation_of_asymptotically_linear_arguments
+        let read = |text: &str| parse(text, true).expect("an expression");
+        let x: Basic = read("x");
+        let frequency = |text: &str| {
+            asymptotic_frequency(&read(text), &x)
+                .expect("a frequency")
+                .map(|k| to_f64(&k))
+        };
+        for (text, expected) in [("sqrt(x**2 + 1)", 1.0), ("2*sqrt(x**2 + 9)", 2.0)] {
+            assert!((frequency(text).expect("linear") - expected).abs() < 1e-12, "{text}");
+        }
+        for text in ["x**2", "log(x)", "sqrt(x)", "x*log(x)", "x + log(x)"] {
+            assert_eq!(frequency(text), None, "{text}");
+        }
+        let f: Basic = read("sin(sqrt(x**2 + 1))/sqrt(x**2 + 1)");
+        for (value, agrees) in [("pi*besselj(0, 1)/2", true), ("pi*besselj(0, 1)/3", false)] {
+            let found = verify_numerically(&read(value), &f, &x, &Basic::zero(), &oo(), &[], 2, &[]);
+            assert_eq!(found.expect("a check"), Some(agrees), "{value}");
+        }
+    }
+}

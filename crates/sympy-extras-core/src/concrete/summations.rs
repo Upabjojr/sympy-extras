@@ -2695,6 +2695,42 @@ mod tests {
     use crate::core::subs::subs_mapping;
     use crate::core::Symbol;
 
+    /// The sum over `k` of an expression in an integer `k` and nonnegative integers `m`, `n`.
+    fn summed(f: &str, low: &str, high: &str) -> String {
+        let whole = (Predicate::integer, true);
+        let mut symbols: Vec<(Basic, Basic)> = vec![(Symbol::new("k", &[]).0, Symbol::new("k", &[whole]).0)];
+        for name in ["m", "n"] {
+            let natural = Symbol::new(name, &[whole, (Predicate::nonnegative, true)]).0;
+            symbols.push((Symbol::new(name, &[]).0, natural));
+        }
+        let read = |text: &str| subs_mapping(&parse(text, true).unwrap(), &symbols).unwrap();
+        super::summation(&read(f), &(read("k"), read(low), read(high)))
+            .unwrap()
+            .to_string()
+    }
+
+    #[test]
+    fn hypergeometric_sums_with_factorials_and_binomials() {
+        // Python: test_sum_round_SD.py
+        for (f, high, expected) in [
+            ("binomial(n, k)**2", "n", "binomial(2*n, n)"),
+            ("binomial(n, k)*binomial(2*n, n - k)", "n", "binomial(3*n, n)"),
+            ("binomial(m, k)*binomial(n, k)", "n", "binomial(m + n, n)"),
+            // the sum in the reverse order
+            ("binomial(n, k)*binomial(m, n - k)", "n", "binomial(m + n, n)"),
+            // the Chu-Vandermonde identity where Gauss's formula is undefined
+            ("(-1)**k*binomial(n, k)*binomial(n + k, k)", "n", "(-1)**n"),
+            // a series which ends at the upper limit, the terms beyond being 0/0
+            ("binomial(n, k)**2/binomial(2*n, 2*k)", "n", "4**n/binomial(2*n, n)"),
+            ("binomial(n, k)**3", "n", "hyper((-n, -n, -n), (1, 1), -1)"),
+        ] {
+            assert_eq!(summed(f, "0", high), expected, "{f}");
+        }
+        assert_eq!(summed("1/(k**2*binomial(2*k, k))", "1", "oo"), "pi**2/18");
+        assert_eq!(summed("4**k/(k**2*binomial(2*k, k))", "1", "oo"), "pi**2/2");
+        assert_eq!(summed("(-1)**k/(k**2*binomial(2*k, k))", "1", "oo"), "-2*asinh(1/2)**2");
+    }
+
     #[test]
     fn inner_sums_are_added_term_by_term() {
         // Python: test_numeric_sum_of_inner_sums_is_added_term_by_term

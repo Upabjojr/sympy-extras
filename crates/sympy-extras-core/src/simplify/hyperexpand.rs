@@ -3102,6 +3102,31 @@ pub fn hyperexpand(f: &Basic, allow_hyper: bool, rewrite: Rewrite, place: Option
 mod tests {
     use super::*;
 
+    fn expanded(text: &str) -> String {
+        let e: Basic = crate::core::parsing::parse(text, true).expect("an expression");
+        hyperexpand(&e, false, Rewrite::Default, None)
+            .expect("an expansion")
+            .to_string()
+    }
+
+    #[test]
+    fn special_values_at_one() {
+        // Python: test_known_bugs_28.py
+        assert_eq!(expanded("hyper((1/2, 1/2, 1/2), (1, 3/2), 1)"), "4*Catalan/pi");
+        assert_eq!(expanded("hyper((1, 1/2, 1), (3/2, 3/2), 1)"), "2*Catalan");
+        assert_eq!(expanded("hyper((1/2, 1/2, 1/2), (3/2, 3/2), 1)"), "pi*log(2)/2");
+        // (the G-functions at 1, checked by their Mellin-Barnes integrals, take minutes without optimisation:
+        // tests/concrete/test_sum_round_special_agree.py)
+    }
+
+    #[test]
+    fn a_power_argument_stays_on_the_principal_sheet() {
+        assert_eq!(
+            expanded("hyper((2/3,), (5/3,), -z**6)"),
+            "2*lowergamma(2/3, z**6)/(3*(z**6)**(2/3))"
+        );
+    }
+
     #[test]
     fn a_series_with_a_pole() {
         let pole = |ap: &[i64], bq: &[i64]| -> bool {
