@@ -9,12 +9,12 @@ values at rational multiples of ``pi`` (SymPy's reductions to ``[0,
 pi/2]``, its product formulas for the denominators 12, 15, 20, 24, 30,
 40, 60, 120, the Chebyshev values at ``pi/3`` and ``pi/5``, the
 half-angle square roots, the table of ``tan(k*pi/10)``), and the
-integer and half-integer multiples of ``pi`` peeled off sums. Not ported
-yet, the node stays unevaluated:
-
-* the compositions with the inverse functions (``sin(asin(x))``);
-* ``Float`` multiples of ``pi`` (SymPy turns binary fractions into
-  rationals).
+integer and half-integer multiples of ``pi`` peeled off sums, the
+compositions with the inverse functions and ``atan2`` (``sin(asin(x)) =
+x``, ``cos(atan(x)) = 1/sqrt(x**2 + 1)``: SymPy's forms, true on the
+principal branches). Not ported yet, the node stays unevaluated:
+``Float`` multiples of ``pi`` (SymPy turns binary fractions into
+rationals).
 
 Examples
 ========
@@ -216,6 +216,51 @@ def _conjugated(cls: type[DefinedFunction], arg: Expr) -> Expr:
     return cls.apply(conjugate(arg))
 
 
+# PORTED FROM SYMPY: sympy/functions/elementary/trigonometric.py:sin.eval, cos.eval, tan.eval, cot.eval (the inverse functions)
+def _of_inverse(cls: type[DefinedFunction], arg: Expr) -> Optional[Expr]:
+    """``sin``, ``cos``, ``tan`` or ``cot`` (``cls``) of an inverse
+    trigonometric function or of ``atan2``: SymPy's algebraic forms, which
+    hold on the principal branches of the inverse functions
+    (``cos(atan(x)) = 1/sqrt(x**2 + 1)``, ``tan(acos(x)) = sqrt(1 -
+    x**2)/x``; ``sin(acot(x)) = 1/(x*sqrt(1 + 1/x**2))``, not
+    ``1/sqrt(x**2 + 1)``, which is wrong for ``re(x) < 0``); ``None`` for
+    another argument."""
+    from .complexes import Atan2
+    if isinstance(arg, Atan2):
+        y, x = arg.args
+        r = sqrt(x**2 + y**2)
+        if cls is Sin:
+            return y/r
+        if cls is Cos:
+            return x/r
+        return y/x if cls is Tan else x/y
+    if not isinstance(arg, (Asin, Acos, Atan, Acot, Asec, Acsc)):
+        return None
+    x = arg.args[0]
+    if isinstance(arg, Asin):
+        root = sqrt(1 - x**2)
+        values = (x, root, x/root, root/x)
+    elif isinstance(arg, Acos):
+        root = sqrt(1 - x**2)
+        values = (root, x, root/x, x/root)
+    elif isinstance(arg, Atan):
+        root = sqrt(1 + x**2)
+        values = (x/root, 1/root, x, 1/x)
+    elif isinstance(arg, Acot):
+        root = sqrt(1 + 1/x**2)
+        values = (1/(root*x), 1/root, 1/x, x)
+    elif isinstance(arg, Asec):
+        root = sqrt(1 - 1/x**2)
+        values = (root, 1/x, root*x, 1/(root*x))
+    else:
+        root = sqrt(1 - 1/x**2)
+        values = (1/x, root, 1/(root*x), root*x)
+    for k, c in enumerate((Sin, Cos, Tan, Cot)):
+        if cls is c:
+            return values[k]
+    return None
+
+
 # PORTED FROM SYMPY: sympy/functions/elementary/trigonometric.py:sin
 class Sin(DefinedFunction):
     """The sine, unevaluated (``sin`` evaluates)."""
@@ -287,7 +332,7 @@ class Sin(DefinedFunction):
                 return add(mul(sin(multiple), cos(rest)), mul(cos(multiple), sin(rest)))
         if arg.is_zero:
             return Integer(0)
-        return None
+        return _of_inverse(cls, arg)
 
     def _eval_conjugate(self) -> Optional[Expr]:
         return _conjugated(Sin, self.args[0])
@@ -410,7 +455,7 @@ class Cos(DefinedFunction):
                 return add(mul(cos(multiple), cos(rest)), mul(Integer(-1), sin(multiple), sin(rest)))
         if arg.is_zero:
             return Integer(1)
-        return None
+        return _of_inverse(cls, arg)
 
     def _eval_conjugate(self) -> Optional[Expr]:
         return _conjugated(Cos, self.args[0])
@@ -546,7 +591,7 @@ class Tan(DefinedFunction):
                 return cls.apply(rest) if m.denominator == 1 else mul(Integer(-1), cot(rest))
         if arg.is_zero:
             return Integer(0)
-        return None
+        return _of_inverse(cls, arg)
 
     def _eval_conjugate(self) -> Optional[Expr]:
         return _conjugated(Tan, self.args[0])
@@ -670,7 +715,7 @@ class Cot(DefinedFunction):
                 return cls.apply(rest) if m.denominator == 1 else mul(Integer(-1), tan(rest))
         if arg.is_zero:
             return zoo
-        return None
+        return _of_inverse(cls, arg)
 
     def _eval_conjugate(self) -> Optional[Expr]:
         return _conjugated(Cot, self.args[0])
@@ -728,6 +773,9 @@ def _reciprocal_eval(cls: type[DefinedFunction], partner: type[DefinedFunction],
         if 2*p > q:
             narg = mul(number_from_fraction(1 - c), pi)
             return mul(Integer(-1), cls.apply(narg)) if even else cls.apply(narg)
+    # sec(asec(x)) = x, csc(acsc(x)) = x (SymPy's arg.inverse() == cls)
+    if (cls is Sec and isinstance(arg, Asec)) or (cls is Csc and isinstance(arg, Acsc)):
+        return arg.args[0]
     t = partner.eval(arg)
     if t is None:
         return None

@@ -7,8 +7,9 @@ The evaluation rules, derivatives and facts are ported from SymPy's
 infinities, odd and even symmetry, the exchange with the trigonometric
 functions on imaginary arguments, the multiples of ``I*pi`` peeled off
 sums; the reciprocal functions ``Coth``, ``Sech``, ``Csch`` through their
-partners. Not ported yet (the node stays): the compositions with the
-inverse functions, and the facts which need ``as_real_imag``.
+partners; the compositions with the inverse functions (``cosh(asinh(x))
+= sqrt(x**2 + 1)``: SymPy's forms, true on the principal branches). Not
+ported yet (the node stays): the facts which need ``as_real_imag``.
 
 Examples
 ========
@@ -155,7 +156,7 @@ class Sinh(DefinedFunction):
                 return add(mul(sinh(multiple), cosh(rest)), mul(cosh(multiple), sinh(rest)))
         if arg.is_zero:
             return Integer(0)
-        return None
+        return _of_inverse(cls, arg)
 
     def _eval_conjugate(self) -> Optional[Expr]:
         from .trigonometric import _conjugated
@@ -236,7 +237,7 @@ class Cosh(DefinedFunction):
                 return add(mul(cosh(multiple), cosh(rest)), mul(sinh(multiple), sinh(rest)))
         if arg.is_zero:
             return Integer(1)
-        return None
+        return _of_inverse(cls, arg)
 
     def _eval_conjugate(self) -> Optional[Expr]:
         from .trigonometric import _conjugated
@@ -326,7 +327,7 @@ class Tanh(DefinedFunction):
                 return cls.apply(rest) if m.denominator == 1 else coth(rest)
         if arg.is_zero:
             return Integer(0)
-        return None
+        return _of_inverse(cls, arg)
 
     def _eval_conjugate(self) -> Optional[Expr]:
         from .trigonometric import _conjugated
@@ -417,7 +418,7 @@ class Coth(DefinedFunction):
                 return cls.apply(rest) if m.denominator == 1 else tanh(rest)
         if arg.is_zero:
             return zoo
-        return None
+        return _of_inverse(cls, arg)
 
     def _eval_conjugate(self) -> Optional[Expr]:
         from .trigonometric import _conjugated
@@ -454,7 +455,45 @@ def _reciprocal_eval(cls: type[DefinedFunction], partner: type[DefinedFunction],
         flipped = cls.apply(mul(Integer(-1), arg))
         return flipped if even else mul(Integer(-1), flipped)
     t = partner.eval(arg)
+    # sech(asech(x)) = x, csch(acsch(x)) = x (SymPy's arg.inverse() == cls)
+    if (cls is Sech and isinstance(arg, Asech)) or (cls is Csch and isinstance(arg, Acsch)):
+        return arg.args[0]
     return pow(t, Integer(-1)) if t is not None else None
+
+
+# PORTED FROM SYMPY: sympy/functions/elementary/hyperbolic.py:sinh.eval, cosh.eval, tanh.eval, coth.eval (the inverse functions)
+def _of_inverse(cls: type[DefinedFunction], arg: Expr) -> Optional[Expr]:
+    """``sinh``, ``cosh``, ``tanh`` or ``coth`` (``cls``) of ``asinh``,
+    ``acosh``, ``atanh`` or ``acoth``: SymPy's algebraic forms, which hold
+    on the principal branches (``sinh(acosh(x)) = sqrt(x - 1)*sqrt(x +
+    1)``, not ``sqrt(x**2 - 1)``, which is wrong for ``re(x) < 0``), but
+    for ``sinh(acoth(x)) = 1/(x*sqrt(1 - 1/x**2))`` and ``cosh(acoth(x)) =
+    1/sqrt(1 - 1/x**2)``: SymPy's forms have the wrong sign for ``-1 < x <
+    0``, on the cut of ``acoth``; ``None`` for another argument (SymPy has
+    no rule for ``asech`` and ``acsch`` there)."""
+    if not isinstance(arg, (Asinh, Acosh, Atanh, Acoth)):
+        return None
+    x = arg.args[0]
+    if isinstance(arg, Asinh):
+        root = sqrt(1 + x**2)
+        values = (x, root, x/root, root/x)
+    elif isinstance(arg, Acosh):
+        roots = sqrt(x - 1)*sqrt(x + 1)
+        values = (roots, x, roots/x, x/roots)
+    elif isinstance(arg, Atanh):
+        root = sqrt(1 - x**2)
+        values = (x/root, 1/root, x, 1/x)
+    else:
+        # not SymPy's 1/(sqrt(x - 1)*sqrt(x + 1)) and x/(sqrt(x - 1)*sqrt(x
+        # + 1)) of sinh and cosh, which have the wrong sign on -1 < x < 0
+        # (sinh(acoth(-2/5)) is 5*I/sqrt(21), the form gave -5*I/sqrt(21)):
+        # those of atanh(1/x), equal elsewhere
+        root = sqrt(1 - 1/x**2)
+        values = (1/(x*root), 1/root, 1/x, x)
+    for k, c in enumerate((Sinh, Cosh, Tanh, Coth)):
+        if cls is c:
+            return values[k]
+    return None
 
 
 # PORTED FROM SYMPY: sympy/functions/elementary/hyperbolic.py:sech
