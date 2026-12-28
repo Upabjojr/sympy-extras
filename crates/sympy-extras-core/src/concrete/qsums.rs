@@ -282,7 +282,9 @@ pub fn q_product(ratio: &Basic, n: &Basic, q: &Basic, start: i64) -> R2 {
         factors.push(pow(&constant, &length)?);
     }
     if power != 0 {
-        let exponent: Basic = div(&mul(&[int(power), length.clone(), plus(n, start - 1)?])?, &int(2))?;
+        // (step by step: the number is distributed over the length, as in Python)
+        let scaled: Basic = mul(&[int(power), length.clone()])?;
+        let exponent: Basic = div(&mul(&[scaled, plus(n, start - 1)?])?, &int(2))?;
         factors.push(pow(q, &exponent)?);
     }
     for (alpha, d, e) in &symbols {
