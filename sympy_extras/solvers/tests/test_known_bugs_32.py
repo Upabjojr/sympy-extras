@@ -1,8 +1,11 @@
 """Regression tests of the known bugs of batch 32 in the solvers:
 inequalities with the inverse hyperbolic (and trigonometric) functions,
 inverted on the pieces of their real domain where they are monotone
-(sympy/sympy#32063 IT3). Every solution set is checked by sampling points
-inside, outside and at its ends with mpmath."""
+(sympy/sympy#32063 IT3), and the rational solutions of a Riccati equation
+whose local exponents are in the field of the constants
+(sympy/sympy#32046 DR5). Every solution set is checked by sampling points
+inside, outside and at its ends with mpmath; every Riccati solution by
+substitution."""
 from __future__ import annotations
 
 from typing import Callable, Optional
@@ -11,14 +14,17 @@ import mpmath
 
 from sympy_extras._numeric import reliable_complex
 from sympy_extras.assumptions.solve import solve
-from sympy_extras.core import Integer, Rational, Symbol, oo
+from sympy_extras.core import E, Integer, Rational, Symbol, oo, pi
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.logic import Boolean
 from sympy_extras.functions import abs_, acosh, acot, acoth, asec, asech, asinh, atanh
+from sympy_extras.polys.polytools import cancel
 from sympy_extras.sets import ConditionSet, FiniteSet, Interval, Reals, Set, Union
+from sympy_extras.solvers.kovacic import rational_riccati
 from sympy_extras.solvers.solveset import solveset
 
 x = Symbol('x', real=True)
+X = Symbol('X')
 
 def _real(f: Callable[[mpmath.mpf], mpmath.mpc]) -> Callable[[mpmath.mpf], Optional[mpmath.mpf]]:
     """A real function at a real point: its value, ``None`` where it is
@@ -123,3 +129,13 @@ def test_other_inverse_function_inequalities() -> None:
         for found in _both(relation):
             assert _check(found, holds) > 80
 
+
+def test_riccati_with_exponents_in_the_constants() -> None:
+    # rational_riccati((pi**2 - pi)/x**2, x) was []: the local exponents pi
+    # and 1 - pi are no rationals, and the roots 1/2 +- sqrt(4*pi**2 - 4*pi +
+    # 1)/2 were not denested
+    for r, expected in (((pi**2 - pi)/X**2, {pi/X, (1 - pi)/X}), ((E**2 + E)/X**2, {-E/X, (1 + E)/X})):
+        found = rational_riccati(r, X)
+        assert set(found) == expected
+        for omega in found:
+            assert cancel(omega.diff(X) + omega**2 - r) == 0
