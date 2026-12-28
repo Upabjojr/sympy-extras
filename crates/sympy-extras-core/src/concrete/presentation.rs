@@ -533,7 +533,11 @@ fn second(b: &Basic, c: &Basic) -> R {
     if is_true(&difference, Predicate::nonpositive) || known_nonnegative(&expand(&(-ex(&difference)).get()?)?)? {
         return Ok(c.clone());
     }
-    Ok(if sort_key(c) > sort_key(b) { c.clone() } else { b.clone() })
+    Ok(if sort_key(c) > sort_key(b) {
+        c.clone()
+    } else {
+        b.clone()
+    })
 }
 
 /// `(L, c)` with `relation` equivalent to `L >= c` for `L` a linear form with
@@ -649,8 +653,13 @@ mod tests {
         let of = |e: crate::integrals::expression::E| gamma(&e.get().unwrap());
         let central = (ex(of(ex(&n) * 2 + 1)) / ex(of(ex(&n) + 1)).pow(2)).get().unwrap();
         assert_eq!(combinatorial_form(&central).unwrap().to_string(), "binomial(2*n, n)");
-        let vandermonde = (ex(of(ex(&m) + &n + 1)) / (ex(of(ex(&m) + 1)) * of(ex(&n) + 1))).get().unwrap();
-        assert_eq!(combinatorial_form(&vandermonde).unwrap().to_string(), "binomial(m + n, n)");
+        let vandermonde = (ex(of(ex(&m) + &n + 1)) / (ex(of(ex(&m) + 1)) * of(ex(&n) + 1)))
+            .get()
+            .unwrap();
+        assert_eq!(
+            combinatorial_form(&vandermonde).unwrap().to_string(),
+            "binomial(m + n, n)"
+        );
         let alone = of(ex(&n) + Basic::half()).unwrap();
         assert_eq!(combinatorial_form(&alone).unwrap(), alone);
     }

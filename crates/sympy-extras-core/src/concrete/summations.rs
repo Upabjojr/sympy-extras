@@ -1947,9 +1947,9 @@ fn hyperexpanded_sum(f: &Basic, limits: &Limit) -> OptR {
             // terminating series in the reverse order is no better, and the two closed forms side by side as branches
             // lose the cases of the isolated values of the parameters (with_point_cases))
             let no_sum: bool = found.as_ref().map_or(true, |d| d.cond == false_());
-            if let Some(other) = other.filter(|d| {
-                no_sum || (is_true(&d.cond) && !has_head(&d.closed, &|n| matches!(n.head(), Head::Hyper)))
-            }) {
+            if let Some(other) = other
+                .filter(|d| no_sum || (is_true(&d.cond) && !has_head(&d.closed, &|n| matches!(n.head(), Head::Hyper))))
+            {
                 found = Some(other);
             }
         }

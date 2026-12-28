@@ -1131,7 +1131,7 @@ fn linear_argument(u: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
 /// k*pi)`, and the steps of the floor make it continuous on the real line
 /// (sympy/sympy#5677: `sqrt(2 + 2*sin(x))`; the conjugate form `-2*sqrt(2 -
 /// 2*sin(x))` holds where `cos(x) > 0` only) (`_half_angle_radical`).
-fn half_angle_radical(f: &Basic, x: &Basic) -> OptR {
+pub(crate) fn half_angle_radical(f: &Basic, x: &Basic) -> OptR {
     let expand = crate::core::function::expand_default;
     let (constant, dependent) = crate::core::expr::as_independent(f, x, false)?;
     if !dependent.is_pow() || dependent.args()[1] != Basic::half() || !dependent.args()[0].is_add() {

@@ -2791,9 +2791,7 @@ fn meijerg_at_one(
     use crate::numeric::reliable_complex;
     let p: usize = an.len() + aother.len();
     let mut parameters = an.iter().chain(aother).chain(bm).chain(bother);
-    if p != bm.len() + bother.len()
-        || an.len() + bm.len() <= p
-        || !parameters.all(crate::core::assumptions::is_number)
+    if p != bm.len() + bother.len() || an.len() + bm.len() <= p || !parameters.all(crate::core::assumptions::is_number)
     {
         return Ok(None);
     }
@@ -2879,11 +2877,7 @@ pub fn single_series_at_one(
         let others: Vec<&Basic> = an.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, a)| a).collect();
         let (a1, a2_): (&Basic, &Basic) = (others[0], others[1]);
         for (b1, b2) in [(&bm[0], &bm[1]), (&bm[1], &bm[0])] {
-            let conditions: [Basic; 3] = [
-                s2(a3, b3)?,
-                (ex(1) + b1 - a3).get()?,
-                (ex(1) + b2 - a3).get()?,
-            ];
+            let conditions: [Basic; 3] = [s2(a3, b3)?, (ex(1) + b1 - a3).get()?, (ex(1) + b2 - a3).get()?];
             let mut holds: bool = true;
             for c in &conditions {
                 holds = holds && yes(&re(c)?, Predicate::positive);
@@ -2906,12 +2900,12 @@ pub fn single_series_at_one(
             {
                 continue;
             }
-            let prefactor: Basic = (ex(gamma(&arguments[0])) * gamma(&arguments[1]) * gamma(&arguments[2])
-                * gamma(&arguments[3])
-                / gamma(&lower[0])
-                * gamma(&arguments[4])
-                / gamma(&lower[1]))
-            .get()?;
+            let prefactor: Basic =
+                (ex(gamma(&arguments[0])) * gamma(&arguments[1]) * gamma(&arguments[2]) * gamma(&arguments[3])
+                    / gamma(&lower[0])
+                    * gamma(&arguments[4])
+                    / gamma(&lower[1]))
+                .get()?;
             let upper: [Basic; 3] = [arguments[0].clone(), arguments[2].clone(), conditions[0].clone()];
             let series: Basic = crate::functions::special::hyper::hyper(&upper, &lower, &int(1))?;
             let expanded: Basic = hyperexpand(&series, false, Rewrite::Default, None)?;

@@ -670,6 +670,19 @@ pub(super) fn create_lookup_table() -> PolyResult<HashMap<TableKey, Vec<TableEnt
         gb(b)?,
         Hint::Always,
     )?;
+    // not SymPy's: the matcher of the core binds Heaviside(1 - 2*z) to the first pattern with b = -1, p = -2 (not to the
+    // second with b = 1, p = 2), whose condition b > 0 fails: the same step written with b < 0, p < 0, where t - b > 0
+    // is t/b < 1 (Heaviside(1 - 2*x)*besselj(0, x) and Heaviside(1 - c*x) for a number c had no form)
+    add(
+        &mut table,
+        &mut push,
+        m2(&heaviside(&s2(&t, b)?)?, &p2(&s2(&t, b)?, &am1)?)?,
+        [vec![], vec![a.clone()], vec![zero()], vec![]],
+        &t_b,
+        m2(&gamma(a)?, &p2(&abs_(b)?, &am1)?)?,
+        and_(&[lt(b, &zero())?, lt(p, &zero())?]),
+        Hint::Always,
+    )?;
     let root: Basic = p2(&d2(b, p)?, &d2(&one(), q)?)?;
     add(
         &mut table,
@@ -2488,10 +2501,79 @@ pub(super) fn eval_cond(cond: &Basic) -> R {
 }
 
 /// `f` without polar numbers, the relations of its `Piecewise` in the
-/// canonical coefficient form (`_my_unpolarify`).
+/// canonical coefficient form; the polar arguments of branched functions which
+/// are on the principal sheet are plain numbers ([`principal_arguments`])
+/// (`_my_unpolarify`).
 pub(super) fn my_unpolarify(f: &Basic) -> R {
-    let e: Basic = crate::core::function::doit(&unpolarify(f, false)?)?;
+    let mut e: Basic = crate::core::function::doit(&unpolarify(f, false)?)?;
+    if has_exp_polar(&e) {
+        e = principal_arguments(&e)?;
+    }
     replace_relations(&e, &canonical_coeff)
+}
+
+fn has_exp_polar(e: &Basic) -> bool {
+    e.preorder().iter().any(|n| is_fn(n, &[Function::ExpPolar]))
+}
+
+/// The argument of `e`, a product of a positive factor and powers of
+/// `exp_polar(I*t)` with numerical `t`, on the Riemann surface of the logarithm:
+/// the sum of the `t` times their exponents; `None` for another expression
+/// (`_polar_angle`).
+fn polar_angle(e: &Basic) -> PolyResult<Option<Basic>> {
+    let number = |t: &Basic| yes(t, Predicate::extended_real) && crate::core::assumptions::is_number(t);
+    let mut angle: Basic = zero();
+    for term in crate::core::expr::factors_of(e) {
+        // (not as_base_exp, which writes exp_polar(I*t) as exp_polar(1)**(I*t))
+        let (base, exponent): (Basic, Basic) = if term.is_pow() {
+            (term.args()[0].clone(), term.args()[1].clone())
+        } else {
+            (term.clone(), one())
+        };
+        if is_fn(&base, &[Function::ExpPolar]) {
+            let t: Basic = d2(&base.args()[0], &Basic::imaginary_unit())?;
+            if !number(&t) || !number(&exponent) {
+                return Ok(None);
+            }
+            angle = a2(&angle, &m2(&t, &exponent)?)?;
+        } else if !yes(&term, Predicate::extended_positive) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(angle))
+}
+
+/// `e` with each argument of a function which is a polar number of argument in
+/// `(-pi, pi)` written as the plain number: the same point of the principal
+/// sheet (the bug: `cos(x**2)*besselj(0, x)` over `(0, oo)` had `besseli(1/2,
+/// exp_polar(I*pi/2)/8)` in its value, which `unpolarify` keeps in a branched
+/// function). A polar number on another sheet (`exp_polar(3*I*pi/2)`) or on the
+/// cut (`exp_polar(I*pi)`, a side of it) stays (`_principal_arguments`).
+pub fn principal_arguments(e: &Basic) -> R {
+    let principal = |argument: &Basic| -> R {
+        if !has_exp_polar(argument) {
+            return Ok(argument.clone());
+        }
+        let Some(angle) = polar_angle(argument)? else {
+            return Ok(argument.clone());
+        };
+        let inside: Basic = and_(&[lt(&ng(&pi())?, &angle)?, lt(&angle, &pi())?]);
+        if inside == true_() {
+            unpolarify(argument, false)
+        } else {
+            Ok(argument.clone())
+        }
+    };
+    let query = |n: &Basic| {
+        matches!(n.head(), Head::Function(f) if *f != Function::ExpPolar) && n.args().iter().any(has_exp_polar)
+    };
+    crate::core::function::replace_where(e, &query, &|node| {
+        let arguments: Vec<Basic> = node.args().iter().map(principal).collect::<PolyResult<_>>()?;
+        if arguments.as_slice() == node.args() {
+            return Ok(node.clone());
+        }
+        crate::core::function::rebuild_evaluated(node, arguments)
+    })
 }
 
 pub(super) fn my_unpolarify_cond(cond: &Basic) -> R {
@@ -5602,7 +5684,9 @@ pub(super) fn with_parameters(
 
 /// The integral of `f` over `[a, b]` by rewriting it as a product of two
 /// G-functions or as one: the value and its convergence condition, `None`
-/// when no theorem applies (`meijerint_definite`).
+/// when no theorem applies. The value has no polar numbers on the principal
+/// sheet, off the cut, inside branched functions ([`principal_arguments`]);
+/// those on other sheets stay (`docs/conventions.md`) (`meijerint_definite`).
 ///
 /// The integral is brought to `(0, oo)` (by translations, reflections and
 /// Heaviside factors), the integrand written in several forms

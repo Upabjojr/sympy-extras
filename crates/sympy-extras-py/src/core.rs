@@ -7930,6 +7930,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 _ => opt(summations::telescopic(&a[0], &a[1], &lim(&a[2])?).map_err(e)?),
             }
         }
+        "combinatorial_form" => sympy_extras_core::concrete::presentation::combinatorial_form(&a[0]).map_err(e)?,
         "expand_func" => sympy_extras_core::functions::expand_func::expand_func(&a[0], true).map_err(e)?,
         "integral" => {
             // (op, Integral, ...): free (the free symbols as a Tuple), diff (s), subs (old, new),
@@ -9245,6 +9246,11 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     tuple(kinks.iter().map(|k| float(k.to_f64().value())).collect())
                 }
                 "crossings" => tuple(df::axis_crossings(&a[1], &a[2]).map_err(e)?),
+                // (frequency, argument, x) -> the frequency at infinity as a rational of the float, or NONE
+                "frequency" => match df::asymptotic_frequency(&a[1], &a[2]).map_err(e)? {
+                    None => none(),
+                    Some(k) => float(k.to_f64().value()),
+                },
                 "integral" => {
                     // (integral, f, x, a, b, Tuple(assumptions), Tuple(options as symbols)):
                     // options among piecewise|none, recognize, principal_value, finite_part,
@@ -9615,6 +9621,8 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     .map_err(e)?
                     .unwrap_or_else(none),
                 "cancelled" => ad::cancelled_logarithms(&a[1], &a[2]).map_err(e)?,
+                // (on_the_real_line, F, x, a, b)
+                "on_the_real_line" => ad::on_the_real_line(&a[1], &a[2], &a[3], &a[4]).map_err(e)?,
                 _ => ad::real_logarithms(&a[1], &a[2]).map_err(e)?,
             }
         }
@@ -9693,6 +9701,8 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 // (off_the_circles, F, x, point): the point of the checks, no parameters
                 "off_the_circles" => mj::off_the_circles(&a[1], &a[2], &a[3], &[]).map_err(e)?,
                 "antiderivative" => mj::meijer_antiderivative(&a[1], &a[2]).map_err(e)?.unwrap_or_else(none),
+                // (principal_arguments, e): the polar numbers on the principal sheet as plain numbers
+                "principal_arguments" => mj::principal_arguments(&a[1]).map_err(e)?,
                 _ => match mj::rewrite_single(&a[1], &a[2], a[3].to_string() == "True").map_err(e)? {
                     None => none(),
                     Some((terms, cond)) => tuple(vec![
