@@ -187,13 +187,56 @@ def _abs(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Option
     return expand(sign(direction) * s)
 
 
+def _complex_sign(a: Expr, a0: Expr, x: Symbol, n: int, logx: Optional[Expr]) -> Optional[Expr]:
+    """The series of ``sign(a) = a/|a|`` for an argument ``a`` which is
+    not real for real ``x`` and has the finite value ``a0 != 0`` at 0, with
+    ``|a| = sqrt(re(a)**2 + im(a)**2)``; ``None`` for a real argument
+    (whose sign is constant near the point) or parts not known. SymPy's
+    ``sign(a0)``, a constant without an order term, claimed that
+    ``sign(1 + I*x)`` is 1 (sympy/sympy#32055 LS14; docs/conventions.md,
+    "Branches, signs and symbolic exponents in series")."""
+    from sympy_extras.core.symbol import Dummy
+    from sympy_extras.core.traversal import preorder_traversal
+    from sympy_extras.functions.elementary.complexes import Im, Re, im, re
+    if a0.is_finite is not True:
+        return None
+    real_x = Dummy('x', real=True)
+    on_real = _e(a.subs(x, real_x))
+    if on_real.is_extended_real is True:
+        return None
+    imaginary = im(on_real)
+    if imaginary == 0 or imaginary.is_zero is True:
+        return None
+    modulus = (re(on_real)**2 + imaginary**2)**Rational(1, 2)
+    if any(isinstance(node, (Re, Im)) and node.has(real_x) for node in preorder_traversal(modulus)):
+        return None
+    return _e(_ns(on_real / modulus, real_x, n, logx).subs(real_x, x))
+
+
 # PORTED FROM SYMPY: sympy/functions/elementary/complexes.py:sign._eval_nseries
 def _sign(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Optional[Expr]:
     from sympy_extras.functions.elementary.complexes import re
     arg0 = _arg(f)
     x0 = _e(arg0.subs(x, ZERO))
     if x0 != 0:
+        complex_series = _complex_sign(arg0, x0, x, n, logx)
+        if complex_series is not None:
+            return complex_series
         return _e(f._evaluated((x0,)))
+    if x.is_positive is True or cdir == 1:
+        # a complex argument vanishing at 0: sign(c*x**k)*sign(a/(c*x**k)), the second factor going to 1
+        # (sign(x + I*x**2) was 1, sympy/sympy#32055 LS14)
+        from sympy_extras.core.coreerrors import PoleError
+        from sympy_extras.functions.elementary.complexes import sign
+        try:
+            c, k = arg0.leadterm(x, logx=logx)
+        except (ValueError, NotImplementedError, PoleError):
+            c, k = ZERO, ZERO
+        if not c.has(x) and c.is_zero is False and k.is_extended_real is True:
+            unit = _e((arg0 / (c * x**k)).expand().cancel())
+            complex_series = _complex_sign(unit, Integer(1), x, n, logx)
+            if complex_series is not None:
+                return _e((sign(c) * complex_series).expand())
     # (SymPy's sign is 1 without a direction, for sign(-x) too)
     d = arg0.dir(x, cdir if cdir != 0 else Integer(1))
     return Integer(-1) if re(d).is_negative is True else Integer(1)

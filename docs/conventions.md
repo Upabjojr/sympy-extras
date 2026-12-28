@@ -92,6 +92,8 @@ function (see AGENTS.md).
 | [Bounds of a sequence without a limit](#bounds-of-a-sequence-without-a-limit) | the bounds of the terms: classes of the index, dense oscillations; `None` where the values modulo the period are not known | none |
 | [Combinatorial numbers in limits of sequences](#combinatorial-numbers-in-limits-of-sequences) | exact forms; asymptotic equivalents of factors | none |
 | [A symbolic power in a series](#a-symbolic-power-in-a-series) | `1/(x**D - 1)` kept as a coefficient | none |
+| [Exponentials of slowly diverging exponents in a series](#exponentials-of-slowly-diverging-exponents-in-a-series) | `x**c*exp(r)` expanded; the function itself when slower than every power | none |
+| [Branches, signs and symbolic exponents in series](#branches-signs-and-symbolic-exponents-in-series) | `sign(z) = z/abs(z)` expanded | none |
 | [Parameters in the Risch algorithm](#parameters-in-the-risch-algorithm) | generic: transcendental over the rationals | substitute the value first |
 | [Systems of linear recurrences](#systems-of-linear-recurrences) | free values below the highest shifts which no constraint fixes; cases where the structure changes, `None` if one is not solved | give `init` |
 | [Recurrences in two indices](#recurrences-in-two-indices) | hold for `n, k >= 0`; generalised binomials, Karr's sums | none |
@@ -2042,6 +2044,42 @@ sympy/sympy#6236).
 >>> N, D = symbols('N D')
 >>> ((N - 1)**D/(N**D - 1)).series(N, 0, 2)
 (-D*N*exp(I*pi*D) + exp(I*pi*D))/(N**D - 1) + O(N**2)
+
+```
+
+### Exponentials of slowly diverging exponents in a series
+
+The series of `exp(a)` at `x = 0` where `a` goes to `-oo` is the order
+term alone only when `a` does so as a negative power of `x` (`exp(-1/x)`
+is smaller than every power) or faster than every multiple of `log(x)`
+(`exp(-log(x)**2)`). An exponent `c*log(x) + r` with a part `r`
+which has a limit gives `x**c*exp(r)` expanded; any other exponent going to
+`-oo` more slowly than a power gives the function itself, which is its own
+series (the coefficients of the series may have `log(x)`). SymPy gave
+`O(x**n)` for all of them: `x**(x + 1)` was `O(x**3)` (sympy/sympy#32055 LO2).
+
+```python
+>>> from sympy_extras.functions import log, sqrt
+>>> x = Symbol('x')
+>>> (x**(x + 1)).series(x, 0, 3)
+x + x**2*log(x) + O(x**3*log(x)**2)
+>>> exp(-sqrt(-log(x))).series(x, 0, 2)
+exp(-sqrt(-log(x)))
+
+```
+
+### Branches, signs and symbolic exponents in series
+
+- The series of `sign(z)` for an argument which is not real for real `x`
+  is that of `z/abs(z)`; a real argument has a constant sign near the
+  point (sympy/sympy#32055 LS14).
+
+```python
+>>> from sympy_extras.core import I, Symbol
+>>> from sympy_extras.functions import sign
+>>> x = Symbol('x')
+>>> sign(1 + I*x).series(x, 0, 3)
+1 + I*x - x**2/2 + O(x**3)
 
 ```
 

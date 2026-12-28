@@ -736,6 +736,11 @@ def atan_nseries(node: Application, x: Symbol, n: int, logx: Optional[Expr], cdi
         if _less(Integer(0), re(_ndir(node.args[0], x, cdir))):
             return add(res, mul(Integer(-1), pi))
         return res
+    if isinstance(arg0, NaN) and isinstance(node.args[0].limit(x, Integer(0)), NegativeInfinity):
+        # an argument of several poles (1/x - 1/x**2, nan at 0) going to -oo: the asymptotic series is
+        # pi/2 - atan(1/arg) whatever the sign, and atan(1/x - 1/x**2) came out as pi/2 + x**2 + ... for
+        # -pi/2 + x**2 + ... (sympy/sympy#32055 LS11)
+        return add(res, mul(Integer(-1), pi))
     # the points on the branch cuts (-I*oo, -I) U (I, I*oo)
     if add(Integer(1), pow(arg0, Integer(2))).is_negative is True:
         side = approach_side(node.args[0], x, cdir, re)

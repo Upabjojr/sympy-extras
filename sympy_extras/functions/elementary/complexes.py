@@ -899,6 +899,32 @@ class Atan2(DefinedFunction):
     def _eval_conjugate(self) -> Optional[Expr]:
         return atan2(conjugate(self.args[0]), conjugate(self.args[1]))
 
+    def _regular_form(self, x: Symbol) -> Optional[Expr]:
+        """``atan(y/b) + pi`` or ``atan(y/b) - pi`` on the cut of ``atan2(y,
+        b)``, where ``b`` goes to a negative number and ``y`` to 0 from
+        above or below (``x`` going to 0 from the right): the expansion by
+        the partial derivatives at ``(0, b(0))``, from the value ``pi``
+        there, ignored the side, and ``atan2(-x, x - 1)`` was ``pi + x +
+        ...`` where it is ``-pi + x + ...`` (sympy/sympy#32055 LS12)."""
+        from sympy_extras.core.coreerrors import PoleError
+        from sympy_extras.core.numbers import pi
+        y, b = self.args
+        if x.is_negative is True or not y.has(x):
+            return None
+        b0 = b.subs(x, Integer(0))
+        y0 = y.subs(x, Integer(0))
+        if not isinstance(b0, Expr) or b0.is_negative is not True or not isinstance(y0, Expr) \
+                or y0.is_zero is not True:
+            return None
+        try:
+            c, _ = y.leadterm(x)
+        except (ValueError, NotImplementedError, PoleError):
+            return None
+        if c.has(x) or c.is_extended_real is not True or c.is_zero is not False:
+            return None
+        side = pi if c.is_positive is True else mul(MINUS_ONE, pi)
+        return add(atan(mul(y, pow(b, MINUS_ONE))), side)
+
     def fdiff(self, argindex: int) -> Expr:
         y, x = self.args
         denominator = add(pow(x, Integer(2)), pow(y, Integer(2)))
