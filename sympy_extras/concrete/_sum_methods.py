@@ -31,6 +31,9 @@ def methods() -> list[SumMethod]:
     """The methods of summation in the order they are tried (one import
     and one append for each)."""
     found: list[SumMethod] = []
+    # task SC: Euler sums (harmonic numbers and polygamma functions) and series of zeta values
+    from .eulersums import euler_series_method
+    found.append(euler_series_method)
     return found
 
 

@@ -24,6 +24,7 @@ function (see AGENTS.md).
 | [First values of a recurrence](#the-first-values-of-a-recurrence) | free | none |
 | [Satisfiable with nothing to assign](#satisfiable-with-nothing-to-assign) | `True` | none |
 | [Sums over reversed ranges](#sums-over-reversed-ranges) | Karr's convention | none |
+| [Euler sums and series of zeta values](#euler-sums-and-series-of-zeta-values) | closed forms on `Abs(w) < 1` and where every part converges; zeta series without parameters | none |
 | [Divergent integrals](#divergent-integrals) | `oo` or `-oo` when of one sign | none |
 | [Jumps of antiderivatives](#antiderivatives-may-jump) | allowed at poles of `tan` | the definite integral |
 | [A delta at an end of the range](#a-delta-at-an-end-of-the-range) | half of it counts | move the end |
@@ -566,6 +567,44 @@ Piecewise((-1, n <= 0), (0, True))
 >>> from sympy_extras.core import Rational
 >>> summation(1, (k, 0, Rational(1, 2)))
 3/2
+
+```
+
+### Euler sums and series of zeta values
+
+A series of harmonic numbers or polygamma functions times a power `w**k`
+(`sympy_extras.concrete.eulersums.harmonic_series`) has its closed form on
+`Abs(w) < 1` and stays a `Sum` elsewhere, also on the circle `Abs(w) = 1`
+where it may converge (the alternating series, `w = -1`, are summed on
+their own); a number `w` outside the disk gives no value. The series with
+`w**k/k!` is `exp(w)*(EulerGamma + log(w) + expint(1, w))`, written with
+`Ei(-w)` and `log(Abs(w))` for a `w` of known sign, with a case at `w = 0`
+(the sum is 0 there, the closed form undefined). A summand is split into a
+rational function times each monomial of harmonic numbers (`H_k`,
+`zeta(p) - H_k^(p)`, `H_k**2`): a series whose parts diverge on their own
+is left unevaluated, even when the whole converges
+(`polygamma(1, k) - 1/k`), and so is an Euler sum of even weight at least
+eight such as `harmonic(k, 2)/k**6`, which needs a multiple zeta value not
+written in zeta values. A series of zeta values `c(k)*zeta(a*k + b)` is
+summed only for numeric coefficients: with a parameter the condition of
+convergence of the inner series `Sum(c(k)*n**(-a*k), (k, ...))` would be a
+condition of the answer.
+
+```python
+>>> from sympy_extras.functions import factorial, harmonic, polygamma, zeta
+>>> j, w = Symbol('j', integer=True), Symbol('w')
+>>> summation(harmonic(j)*w**j, (j, 1, oo))
+Piecewise((-log(1 - w)/(1 - w), Abs(w) < 1), (Sum(w**j*harmonic(j), (j, 1, oo)), True))
+>>> summation(harmonic(j)*w**j/factorial(j), (j, 1, oo))
+Piecewise((0, Eq(w, 0)), (exp(w)*log(w) + exp(w)*expint(1, w) + EulerGamma*exp(w), True))
+>>> summation(harmonic(j)/factorial(j), (j, 1, oo))
+-E*Ei(-1) + EulerGamma*E
+>>> summation(polygamma(1, j) - 1/j, (j, 1, oo))
+Sum(polygamma(1, j) - 1/j, (j, 1, oo))
+>>> summation(harmonic(j, 2)/j**6, (j, 1, oo))
+Sum(harmonic(j, 2)/j**6, (j, 1, oo))
+>>> summation(zeta(j) - 1, (j, 2, oo)), summation(w**j*zeta(j), (j, 2, oo))
+(1, Sum(w**j*zeta(j), (j, 2, oo)))
 
 ```
 
