@@ -521,10 +521,31 @@ SymPy lacks:
   Gauss hypergeometric equations are recognised through the invariant
   of the normal form `z'' = r z` under `t = a (x - c)**k` and Möbius
   transformations, and solved with `besselj`/`bessely`
-  (`besseli`/`besselk`), Whittaker's `M` written with `hyper`, and
-  `2F1`. Airy, parabolic cylinder, Hermite, Kummer, Legendre and
-  Chebyshev equations with symbolic parameters are all covered. This is
-  the "solutions through Mellin transforms" of Mathematica's notes.
+  (`besseli`/`besselk`), Whittaker's `M` written with `hyper` and `W`
+  with `meijerg` (`whittaker_w`), and `2F1` at any three singular points
+  (two solutions also at a logarithmic point: the second at another
+  singular point), after the quadratic transformation `t = (x - c)**2`
+  for a symmetric invariant with more points. Airy, parabolic cylinder,
+  Hermite, Kummer, Laguerre, Legendre, associated Legendre, Chebyshev,
+  Gegenbauer and Jacobi equations with symbolic parameters are all
+  covered, and the solutions are written with `hermite`, `legendre`,
+  `chebyshevt`, `chebyshevu`, `gegenbauer`, `jacobi` and the complete
+  elliptic integrals where they are such (`elliptic_k(x**2)` and
+  `elliptic_k(1 - x**2)`); see [Special function solutions of linear
+  equations](conventions.md#special-function-solutions-of-linear-equations-ode-round-task-od)
+  for the choices. This is the "solutions through Mellin transforms" of
+  Mathematica's notes. A solution with these functions is checked by
+  their own differential equations (`solvers.special_check`), which
+  `solve_ode` uses: the derivatives of `hyper`, `meijerg` or `legendre`
+  are functions of shifted parameters, which `simplify` does not reduce.
+- **Second solutions and real forms** (`dsolve_linear`): the second
+  solution from a polynomial one is integrated by Hermite's reduction at
+  the zeros of the first, so that it comes out as an elementary part
+  plus the first solution times `erfi`, `Ei` or logarithms (`2*(1 -
+  x**2)*exp(x**2) + sqrt(pi)*(2*x**3 - 3*x)*erfi(x)` for Hermite's
+  equation of index 3); two conjugate complex solutions of a real
+  equation are replaced by their real and imaginary parts (`cos(x)/x`
+  and `sin(x)/x`, not `exp(-I*x)/x` and `exp(I*x)/x`).
 - **Systems** `Y' = A(x) Y + b(x)` (`sympy_extras.solvers.linear_systems`):
   a cyclic vector turns the system into a scalar equation solved by the
   same machinery, rational solutions by Barkatou's method, variation of

@@ -8,6 +8,36 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Added (ODE round, task OD)
+
+- `solve_ode` checks solutions with `hyper`, `meijerg`, Bessel,
+  Whittaker, parabolic cylinder, orthogonal polynomial and complete
+  elliptic functions through their own differential equations (the new
+  `solvers.special_check`, called by `ode._checkodesol`): the solutions
+  of Kummer's, Hermite's, Laguerre's, Gauss's, Gegenbauer's and Jacobi's
+  equations were found by `dsolve_linear` and then dropped, unproved.
+- `special_solutions` solves the general Legendre equation
+  (`legendre(n, x)` and a `2F1` at infinity; it gave one solution), the
+  equations of the complete elliptic integrals (`elliptic_k(x**2)`,
+  `elliptic_k(1 - x**2)`, `elliptic_e(x**2)` and `K' - E'`; nothing
+  before), Riemann's equation at any three points with a logarithmic
+  point (the second solution at another point), an invariant symmetric
+  about a point by `x -> (x - c)**2`, and the Whittaker equations with
+  `2*mu` an integer (Kummer's with an integer `b`, Laguerre's, Coulomb's)
+  with Whittaker's `W` as a Meijer G-function (`whittaker_w`) and the
+  lattice of the other parameter as a case. Solutions are written with
+  `hermite`, `legendre`, `assoc_legendre`, `chebyshevt`, `chebyshevu`,
+  `gegenbauer`, `jacobi` and the elliptic integrals where they are such,
+  preferred to Kovacic's Liouvillian forms; powers of `c - x` at the
+  positive singular points, without `(x**2)**(3/4)/sqrt(x)` or `exp(-b*log(x)/2)`.
+  The probe of 57 equations went from 24 solved to 57, none wrong.
+- `dsolve_linear`: the second solution from a polynomial one comes from
+  Hermite's reduction at its zeros (`(-x**2 + 8*x - 11)*exp(x) + (x**3 -
+  9*x**2 + 18*x - 6)*Ei(x)` for Laguerre's equation of index 3, which
+  took 190 s and gave `Ei` at the roots of the polynomial); two conjugate
+  complex solutions of a real equation become `cos` and `sin` forms.
+  See [the conventions](docs/conventions.md#special-function-solutions-of-linear-equations-ode-round-task-od).
+
 ### Fixed (after the summation round)
 
 - The sum of a rational function with two complex poles from a start far

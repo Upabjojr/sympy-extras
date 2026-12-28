@@ -544,12 +544,14 @@ def check_ode_solution(ode: Equation, solution: Basic, f: AppliedUndef,
     False
 
     A correct solution whose residual is not simplified to zero is not
-    rejected:
+    rejected (``None``); one with special functions is proved through
+    their own differential equations (:mod:`.special_check`), here
+    Kummer's:
 
     >>> from sympy_extras.functions import hyper
     >>> a = symbols('a')
     >>> print(check_ode_solution(x*y.diff(x, 2) - x*y.diff(x) - a*y, Eq(y, x*hyper((a + 1,), (2,), x)), y))
-    None
+    True
     """
     found = check_ode_solution_locally(ode, solution, f, timeout, solve_for_func)
     if found is True and attempt(lambda: _fails_for_negative(ode, solution, f), _limit(timeout), native=True) is True:
@@ -695,6 +697,12 @@ def _checkodesol(ode: Equation, solution: Basic, func: AppliedUndef, timeout: Op
         # where C1 + exp(3*x/2)/3 > 0, was not proved, sqrt((C1 + exp(3*x/2)/3)**2*exp(-x)) left as
         # it is, and solve_ode returned no solution)
         if not residual.has(Derivative) and proved_identically_zero(posify(residual)[0], _QUICK_PROOF_SECONDS):
+            return True
+        # (ODE round, task OD) the special functions differentiated by their own equations: the
+        # derivatives of hyper, whitw, legendre, ... are functions of shifted parameters, which simplify
+        # does not reduce (the solutions of Kummer's equation were all rejected)
+        from .special_check import solves_by_special_odes
+        if solves_by_special_odes(lhs_ode - rhs_ode, func, sol_rhs, _QUICK_PROOF_SECONDS):
             return True
         substituted = besselsimp(residual)
         simplified = simplify(substituted.rewrite(Exp))

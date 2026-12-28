@@ -631,8 +631,12 @@ sympy_extras/
                              exponential parts at irregular finite points (native; number fields of polys.domains)
         irregular_sympy.py   the SymPy face of irregular (alpha as SymPy's CRootOf)
         special.py           special_solutions, bessel_solutions, whittaker_solutions, hypergeometric_solutions,
-                             whittaker_m (native)
+                             whittaker_m, whittaker_w (native; Riemann's equation at any three points, the quadratic
+                             transformation, the named polynomial families and elliptic integrals)
         special_sympy.py     the SymPy face of special
+        special_check.py     solves_by_special_odes, second_order_equation: a solution with hyper, meijerg, Bessel,
+                             Whittaker, orthogonal polynomial or elliptic functions checked through their own
+                             differential equations (native; the hook of ode._checkodesol)
         _special_values.py   the isolated values of the parameters of ODE solutions: general_solution_cases, basis_cases,
                              solution_cases, solution_jacobian, ode_order (native, with the native
                              sympy_extras._special_values)
