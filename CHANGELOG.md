@@ -79,6 +79,27 @@ remove public functions. Breaking changes are listed here when they happen.
   `k*x**k*binomial(n, k)` was `nan` at `x = -1`, `n = 0`; that of
   `(-1)**k*binomial(a, k)` was `nan` at every negative integer `a`.
 
+### Summation round, task SF
+
+- `Sum.doit` sums q-hypergeometric terms (the new module
+  `concrete/qsums.py`, registered in `concrete/_sum_methods.py`): finite
+  sums by q-Gosper and by q-Zeilberger with a recurrence of order one,
+  solved as a product of q-Pochhammer symbols (the finite q-binomial
+  theorem, the two q-Chu–Vandermonde sums, the q-Pfaff–Saalschütz sum,
+  `sum [n, k]**2 q**(k**2) = [2n, n]`, the q-Vandermonde sum in q-binomial
+  coefficients, the q-hockey stick, `sum (-1)**k [n, k] q**(k*(k - 1)/2)`);
+  infinite sums by the q-binomial theorem, Euler's two identities, the
+  q-Gauss, q-Kummer (Bailey–Daum) and `1phi1(a; c; q, c/a)` sums and the
+  Rogers–Ramanujan identities, as `Piecewise((value, condition), (Sum,
+  True))`. Every closed form is checked against the sums of its terms.
+- `QPochhammer` has numerical values: the infinite product for `|q| < 1`
+  and the lengths which are not integers.
+- `qzeilberger` found no recurrence for terms with `q**n` and `q**(n - 1)`
+  (the sum of the squares of the q-binomial coefficients times
+  `q**(k**2)`), and refused the power `(c*q**n/b)**k` of the second
+  q-Chu–Vandermonde sum and q-Pochhammer symbols whose first argument is
+  shifted by a power of `q` (`(a*q; q)_k` against `(a; q)_k`).
+
 ### Fixed
 
 - Operations of two `Poly` in different generators unify their domains:

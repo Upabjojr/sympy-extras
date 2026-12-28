@@ -296,6 +296,8 @@ sympy_extras/
         zeilberger_sympy.py  the SymPy face of zeilberger: zeilberger_sum, wz_certificate, wz_prove
         qhyper.py            q-Pochhammer symbols (QPochhammer node, qpochhammer), q-Gosper, q-Zeilberger (native)
         qhyper_sympy.py      the SymPy face of qhyper: QPochhammer as a SymPy function, qgosper_sum, qzeilberger, ...
+        qsums.py             q_sum: the sums of q-hypergeometric terms in Sum.doit (q-Gosper, q-Zeilberger of order one
+                             solved by q-Pochhammer products, the summation theorems of basic hypergeometric series; native)
         convergence.py       sum_convergence, product_convergence, is_convergent: the conditions on the parameters for
                              convergence by the ratio, Raabe, Bertrand, root, power, Leibniz, Dirichlet and integral
                              tests (native: the integral test by the native Risch and heuristic integrators, a port of

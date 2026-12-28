@@ -47,12 +47,15 @@ from __future__ import annotations
 
 from typing import Final, Optional, Sequence
 
+import mpmath
+
 from sympy_extras.core.add import add
+from sympy_extras.core._precision import working_precision
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import DefinedFunction, Function, diff, expand
-from sympy_extras.core.mul import mul
-from sympy_extras.core.numbers import ComplexInfinity, Integer, NaN
+from sympy_extras.core.mul import Mul, mul
+from sympy_extras.core.numbers import ComplexInfinity, Infinity, Integer, NaN
 from sympy_extras.core.power import Pow
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.polys.polyerrors import BasePolynomialError
@@ -82,11 +85,43 @@ class QPochhammer(DefinedFunction):
     (QPochhammer(a, q, 2), (1 - a)*(-a*q + 1))
     >>> qpochhammer(a, q, k), qpochhammer(0, q, k), qpochhammer(a, q, -1)
     (QPochhammer(a, q, k), 1, 1/(-a/q + 1))
+
+    ``k = oo`` is the infinite product ``(a; q)_oo``, which converges for
+    ``|q| < 1``; numerically the symbol is the product for an integer
+    ``k``, and ``(a; q)_oo/(a q**k; q)_oo`` for another ``k`` and ``|q| <
+    1`` (no value for ``|q| >= 1``):
+
+    >>> from sympy_extras.core import Rational, oo
+    >>> QPochhammer(Rational(1, 2), Rational(1, 3), oo).evalf(15)
+    0.382663196679033
     """
 
     function_name = 'QPochhammer'
     nargs = frozenset({3})
     call_nargs = frozenset({3})
+
+    def _numeric_node(self, prec: int) -> Optional[mpmath.mpc]:
+        from sympy_extras.core.evalf import numeric_value
+        a_, q_, k_ = (_expr(e) for e in self.args)
+        a, q = numeric_value(a_, prec), numeric_value(q_, prec)
+        if a is None or q is None:
+            return None
+        with working_precision(prec):
+            if isinstance(k_, Infinity):
+                return mpmath.mpc(mpmath.qp(a, q)) if abs(q) < 1 else None
+            k = numeric_value(k_, prec)
+            if k is None:
+                return None
+            if mpmath.im(k) == 0 and mpmath.re(k) == mpmath.floor(mpmath.re(k)) and abs(k) < 10**4:
+                m = int(mpmath.re(k))
+                if m >= 0:
+                    return mpmath.mpc(mpmath.fprod([1 - a*q**i for i in range(m)]))
+                denominator = mpmath.fprod([1 - a*q**(-i) for i in range(1, -m + 1)])
+                return None if denominator == 0 else mpmath.mpc(1/denominator)
+            if abs(q) >= 1:
+                return None
+            denominator = mpmath.qp(a*q**k, q)
+            return None if denominator == 0 else mpmath.mpc(mpmath.qp(a, q)/denominator)
 
     @classmethod
     def eval(cls, *args: Expr) -> Optional[Expr]:
@@ -155,11 +190,50 @@ def _step(symbol: QPochhammer, a: Expr, q: Expr, m: Expr, c: int) -> Expr:
     return symbol/mul(*[1 - a*q**(m - i) for i in range(1, -c + 1)])
 
 
+def _q_exponent(e: Expr, q: Expr) -> Optional[int]:
+    """``j`` with ``e == q**j`` for an integer ``j``, the powers of ``q``
+    combined first (``q**(-n - 1)/q**(-n)`` is ``q**(-1)``), or ``None``.
+    ``q`` is a symbol or an integer power of one."""
+    base, scale = q, 1
+    if isinstance(q, Pow) and isinstance(q.exp, Integer) and isinstance(q.base, Symbol):
+        base, scale = _expr(q.base), q.exp.p
+    if not isinstance(base, Symbol):
+        return None
+    combined = cancel(powsimp(e))
+    if combined == ONE:
+        return 0
+    numerator, denominator = combined.as_numer_denom()
+    power = _monomial_exponent(numerator, base)
+    lower = _monomial_exponent(denominator, base)
+    if power is None or lower is None or (power - lower) % scale:
+        return None
+    return (power - lower)//scale
+
+
+def _monomial_exponent(e: Expr, q: Symbol) -> Optional[int]:
+    """``j`` with ``e == q**j``, ``j`` a nonnegative integer, or ``None``."""
+    if e == ONE:
+        return 0
+    if e == q:
+        return 1
+    if isinstance(e, Pow) and e.base == q and isinstance(e.exp, Integer) and e.exp.p > 0:
+        return e.exp.p
+    return None
+
+
+def _shifted_symbol(base: QPochhammer, j: int, s: int) -> Expr:
+    """``(a q**j; q)_{m + s}`` through the symbol ``base = (a; q)_m``:
+    ``(a q**j; q)_{m+s} = (a; q)_{m+s+j}/(a; q)_j``."""
+    a, q, m = _arguments(base)
+    return _step(base, a, q, m, s + j)/qpochhammer(a, q, j)
+
+
 def _shift_qpochhammer(e: Expr, k: Symbol) -> Expr:
     """``e`` with ``k`` replaced by ``k + 1``, the q-Pochhammer symbols
     with arguments linear in ``k`` rewritten through
     ``(a; q)_{m+1} = (a; q)_m (1 - a q**m)`` (with ``m`` at the original
-    ``k``)."""
+    ``k``), and those whose first argument is multiplied by an integer
+    power ``q**j`` through ``(a q**j; q)_m = (a; q)_{m+j}/(a; q)_j``."""
     opaque: dict[Basic, Basic] = {}
     back: dict[Basic, Basic] = {}
     for symbol in _symbols(e):
@@ -167,11 +241,196 @@ def _shift_qpochhammer(e: Expr, k: Symbol) -> Expr:
         step = m.subs(k, k + 1) - m
         if not isinstance(step, Integer):
             raise ValueError("%s is not linear in %s with an integer coefficient" % (symbol, k))
+        j = 0
+        if a.has(k):
+            found = _q_exponent(_expr(a.subs(k, k + 1))/a, q)
+            if found is None:
+                raise ValueError("the first argument of %s is not shifted by a power of %s" % (symbol, q))
+            j = found
         d = Dummy('P')
         opaque[symbol] = d
-        back[d] = _step(symbol, a, q, m, step.p)
+        back[d] = _shifted_symbol(symbol, j, step.p)
     shifted = _expr(_evaluated(e, opaque).subs(k, k + 1))
     return _evaluated(shifted, back)
+
+
+class _Powers:
+    """The powers ``q**(c_1 v_1 + ... + c_r v_r + d)`` of ``q`` (integer
+    ``c_i``, a number ``d``) written ``V_1**c_1 ... V_r**c_r q**d``, with a
+    symbol ``V_i`` for ``q**v_i``: the given ones for the variables (``Q``
+    for ``q**k``, ``N`` for ``q**n``), new ones for the other symbols met
+    (the parameters), so that the powers of ``q`` become polynomial
+    generators which cancel (``q**(-n - 1)/q**(-n)`` was not cancelled, and
+    ``q**n*q**(n - 1)`` was not ``q**(2*n - 1)``: the q-Zeilberger
+    algorithm found no recurrence for the sum of ``qbinomial(n, k, q)**2*
+    q**(k**2)``).
+
+    With ``normal`` (for a normal form, not for the ratios, where a symbol
+    for ``q**(k*(k - 1)/2)`` or ``x**k`` would hide the index) the powers of
+    every base are written so, and a square ``s**2`` in an exponent with a
+    symbol ``T`` for ``B**(s*(s - 1)/2)``: ``q**(n*(n + 1)/2)`` is ``T*V``,
+    ``x**(n + 1)`` is ``x*V`` (the core keeps ``x*x**n`` as ``x**(n +
+    1)``)."""
+
+    def __init__(self, q: Symbol, variables: Sequence[tuple[Symbol, Dummy]], normal: bool = False) -> None:
+        self.q: Final[Symbol] = q
+        self.symbols: Final[dict[Symbol, Dummy]] = dict(variables)
+        #: the variables (integers: the index of the sum, the variable of the recurrence)
+        self.variables: Final[list[Symbol]] = [v for v, _ in variables]
+        self.normal: Final[bool] = normal
+        #: the symbols of the powers of the other bases, and of the
+        #: triangular powers ``B**(s*(s - 1)/2)``, by base and symbol
+        self.others: Final[dict[tuple[Expr, Symbol], Dummy]] = {}
+        self.triangular: Final[dict[tuple[Expr, Symbol], Dummy]] = {}
+
+    def rational(self, e: Expr) -> Expr:
+        """``e`` with the powers of the same base combined and the powers
+        of ``q`` written with the symbols."""
+        q, normal = self.q, self.normal
+
+        def is_power(p: Basic) -> bool:
+            if not isinstance(p, Pow) or not p.exp.free_symbols:
+                return False
+            return p.base == q or (normal and not p.base.free_symbols & p.exp.free_symbols)
+
+        def split(p: Basic) -> Basic:
+            return self._split(_expr(p))
+
+        # the powers with their whole exponents (q**(n*(n + 1)/2) split into
+        # q**(n**2/2)*q**(n/2) has no integer exponents); no product
+        # multiplied out (which made the cancellation slow); the bases not
+        # joined (c**n/b**n as (c/b)**n would be a third power)
+        return _expr(powsimp(e, combine='exp').replace(is_power, split))
+
+    def _symbol(self, base: Expr, s: Symbol, triangular: bool) -> Dummy:
+        if base == self.q and not triangular:
+            if s not in self.symbols:
+                self.symbols[s] = Dummy('q_' + s.name)
+            return self.symbols[s]
+        table = self.triangular if triangular else self.others
+        if (base, s) not in table:
+            table[base, s] = Dummy(('T_' if triangular else 'V_') + s.name)
+        return table[base, s]
+
+    def _split(self, e: Expr) -> Expr:
+        if not isinstance(e, Pow):
+            return e
+        base = _expr(e.base)
+        exponent = expand(e.exp)
+        symbols = sorted(exponent.free_symbols, key=lambda s: s.sort_key())
+        if not all(isinstance(s, Symbol) for s in symbols):
+            return e
+        try:
+            poly = Poly(exponent, *symbols)
+        except BasePolynomialError:
+            return e
+        linear: dict[int, Expr] = {}
+        quadratic: dict[int, Expr] = {}
+        constant: Expr = ZERO
+        for monomial, coefficient in poly.terms():
+            powers = [(i, d) for i, d in enumerate(monomial) if d]
+            if not powers:
+                constant = coefficient
+                continue
+            if len(powers) > 1:
+                return e
+            i, d = powers[0]
+            if d == 1:
+                linear[i] = coefficient
+            elif d == 2 and self.normal:
+                quadratic[i] = coefficient
+            else:
+                return e
+        factors: list[Expr] = []
+        for i, s in enumerate(symbols):
+            assert isinstance(s, Symbol)
+            # c2 s**2 + c1 s = 2 c2 s(s - 1)/2 + (c1 + c2) s
+            square = 2*quadratic.get(i, ZERO)
+            line = linear.get(i, ZERO) + quadratic.get(i, ZERO)
+            if not isinstance(square, Integer) or not isinstance(line, Integer):
+                return e
+            if square != ZERO:
+                factors.append(self._symbol(base, s, True)**square.p)
+            if line != ZERO:
+                factors.append(self._symbol(base, s, False)**line.p)
+        return mul(*factors)*base**constant
+
+    def back(self, e: Expr, keep: Sequence[Dummy] = ()) -> Expr:
+        """``e`` with the symbols but ``keep`` written as the powers of
+        ``q`` again."""
+        rule: dict[Basic, Basic] = {V: self.q**s for s, V in self.symbols.items() if V not in keep}
+        for (base, s), V in self.others.items():
+            rule[V] = base**s
+        for (base, s), T in self.triangular.items():
+            rule[T] = base**(s*(s - 1)/2)
+        return _evaluated(e, rule)
+
+
+def _integer_valued(e: Expr, variables: Sequence[Symbol]) -> bool:
+    """Whether ``e`` is an integer at the integer values of the
+    ``variables``: a polynomial in them with integer coefficients, or an
+    integer by its assumptions."""
+    if e.is_integer is True:
+        return True
+    try:
+        poly = Poly(e, *variables)
+    except BasePolynomialError:
+        return False
+    return all(isinstance(c, Integer) for c in poly.coeffs())
+
+
+def _expanded_powers(e: Expr, variables: Sequence[Symbol]) -> Expr:
+    """``e`` with each power ``B**E`` whose exponent depends on the
+    ``variables`` and is an integer at their integer values written as the
+    product of the powers of the factors of ``B``, a power ``c**d`` among
+    them as ``c**(d*E)`` (both hold for an integer ``E``): ``(c*q**n/b)**k``
+    as ``c**k*q**(n*k)*b**(-k)``, whose quotients by the same power at
+    ``k + 1`` combine (the sum of ``(c*q**n/b)**k`` times q-Pochhammer
+    symbols was not q-hypergeometric, ``(c*q**n/b)**(k + 1)`` and
+    ``(b/(c*q**n))**k`` having different bases)."""
+
+    def is_power(p: Basic) -> bool:
+        return isinstance(p, Pow) and isinstance(p.base, (Mul, Pow)) and any(p.exp.has(v) for v in variables) \
+            and _integer_valued(p.exp, variables)
+
+    def split(p: Basic) -> Basic:
+        if not isinstance(p, Pow):
+            return p
+        factors: list[Expr] = []
+        for f in Mul.make_args(p.base):
+            if isinstance(f, Pow):
+                factors.append(_expr(f.base)**(f.exp*p.exp))
+            else:
+                factors.append(f**p.exp)
+        return mul(*factors)
+
+    return _expr(e.replace(is_power, split))
+
+
+def _k_ratio(t: Expr, k: Symbol, powers: _Powers) -> Optional[Expr]:
+    """``t(k+1)/t(k)`` as a rational function of the symbol of ``q**k`` in
+    ``powers``, or ``None``."""
+    t = _expanded_powers(t, powers.variables)
+    try:
+        shifted = _shift_qpochhammer(t, k)
+    except ValueError:
+        return None
+    opaque: dict[Basic, Basic] = {s: Dummy('P') for s in _symbols(t)}
+    quotient = _evaluated(shifted/t, opaque)
+    return _rational_in(quotient, k, powers, opaque)
+
+
+def _rational_in(e: Expr, k: Symbol, powers: _Powers, opaque: dict[Basic, Basic]) -> Optional[Expr]:
+    """``e`` as a rational function of the symbol ``Q`` of ``q**k``, or
+    ``None`` when it is not one (``k`` or the symbols ``opaque`` stands for
+    left)."""
+    Q = powers.symbols[k]
+    rational = cancel(powers.rational(e))
+    if rational.atoms(Dummy) & set(opaque.values()):
+        return None
+    if rational.has(k) or rational.is_rational_function(Q) is not True:
+        return None
+    return rational
 
 
 def q_ratio(term: ExprLike, k: Symbol, q: Symbol) -> Optional[tuple[Expr, Symbol]]:
@@ -185,35 +444,12 @@ def q_ratio(term: ExprLike, k: Symbol, q: Symbol) -> Optional[tuple[Expr, Symbol
     >>> ratio
     -_Q*a*q + q
     """
-    t = to_expr(term)
-    try:
-        shifted = _shift_qpochhammer(t, k)
-    except ValueError:
-        return None
-    opaque: dict[Basic, Basic] = {s: Dummy('P') for s in _symbols(t)}
     Q = Dummy('Q')
-    quotient = _evaluated(shifted/t, opaque)
-    rational = cancel(_in_Q(quotient, k, q, Q))
-    if rational.atoms(Dummy) & set(opaque.values()):
+    powers = _Powers(q, [(k, Q)])
+    rational = _k_ratio(to_expr(term), k, powers)
+    if rational is None:
         return None
-    if rational.has(k) or rational.is_rational_function(Q) is not True:
-        return None
-    return rational, Q
-
-
-def _in_Q(e: Expr, k: Symbol, q: Symbol, Q: Symbol) -> Expr:
-    """``e`` with the powers of the same base combined and every
-    ``q**(c k + d)`` written as ``Q**c q**d``."""
-    combined = powsimp(e)
-    expanded = expand(combined, power_exp=True, power_base=False)
-
-    def is_power(p: Basic) -> bool:
-        return isinstance(p, Pow) and p.base == q and p.exp.has(k)
-
-    def split(p: Basic) -> Basic:
-        return _split_power(_expr(p), k, q, Q)
-
-    return _expr(expanded.replace(is_power, split))
+    return powers.back(rational, [Q]), Q
 
 
 def normal_in(e: ExprLike, k: Symbol, q: Symbol) -> Expr:
@@ -226,39 +462,16 @@ def normal_in(e: ExprLike, k: Symbol, q: Symbol) -> Expr:
     >>> normal_in((q*q**n*x + q*q**n - q**(n + 1) - q**(n + 1)*x)/(q*q**n - 1), n, q)
     0
     """
-    Q = Dummy('Q')
-    rational = cancel(_in_Q(to_expr(e), k, q, Q))
-    return _expr(factor(rational).subs(Q, q**k))
-
-
-def _split_power(e: Expr, k: Symbol, q: Symbol, Q: Symbol) -> Expr:
-    """``q**(c*k + d)`` as ``Q**c q**d`` for an integer ``c``."""
-    if not isinstance(e, Pow):
-        return e
-    try:
-        poly = Poly(e.exp, k)
-    except BasePolynomialError:
-        return e
-    if poly.degree() != 1:
-        return e
-    c, d = poly.all_coeffs()
-    if not isinstance(c, Integer):
-        return e
-    return Q**c.p*q**d
+    powers = _Powers(q, [(k, Dummy('Q'))])
+    rational = cancel(powers.rational(to_expr(e)))
+    return powers.back(factor(rational))
 
 
 def _q_power(e: Expr, q: Symbol, bound: int = 30) -> Optional[int]:
     """``n`` with ``e == q**n`` for an integer ``n`` in ``[-bound, bound]``,
     or ``None``."""
-    e = cancel(e)
-    if e == ONE:
-        return 0
-    if isinstance(e, Pow) and e.base == q and isinstance(e.exp, Integer):
-        return e.exp.p
-    for n in range(-bound, bound + 1):
-        if cancel(e - q**n) == ZERO:
-            return n
-    return None
+    found = _q_exponent(e, q)
+    return found if found is not None and abs(found) <= bound else None
 
 
 def _scaled(p: _UPoly, s: Expr) -> _UPoly:
@@ -429,15 +642,16 @@ def qgosper_term(term: ExprLike, k: Symbol, q: Symbol, special_values: bool = Tr
     q**k/(q - 1)
     """
     t = to_expr(term)
-    data = q_ratio(t, k, q)
-    if data is None:
+    Q = Dummy('Q')
+    powers = _Powers(q, [(k, Q)])
+    ratio = _k_ratio(t, k, powers)
+    if ratio is None:
         raise ValueError("%s is not q-hypergeometric in %s" % (t, k))
-    ratio, Q = data
     solved = _solve_qgosper(ratio, Q, q, ONE, [])
     if solved is None:
         return None
     certificate, _ = solved
-    z = _expr(certificate.subs(Q, q**k))*t
+    z = powers.back(certificate)*t
     # SymPy's is_rational_function(q**k) holds for every expression but nan and zoo
     if not isinstance(z, (NaN, ComplexInfinity)):
         z = factor(z)
@@ -520,14 +734,15 @@ def qzeilberger(term: ExprLike, n: Symbol, k: Symbol, q: Symbol, max_order: int 
     [-q**n*x - 1, 1]
     """
     t = to_expr(term)
-    data = q_ratio(t, k, q)
-    if data is None:
+    Q, N = Dummy('Q'), Dummy('N')
+    powers = _Powers(q, [(k, Q), (n, N)])
+    ratio = _k_ratio(t, k, powers)
+    if ratio is None:
         raise ValueError("%s is not q-hypergeometric in %s" % (t, k))
-    ratio, Q = data
     ratios: list[Expr] = []
     for j in range(max_order + 1):
         shifted = _expr(t.subs(n, n + j))
-        pair = _ratio_in_Q(shifted, t, k, q, Q)
+        pair = _ratio_in_Q(shifted, t, k, powers)
         if pair is None:
             raise ValueError("%s is not q-hypergeometric in %s" % (t, n))
         ratios.append(pair)
@@ -540,33 +755,34 @@ def qzeilberger(term: ExprLike, n: Symbol, k: Symbol, q: Symbol, max_order: int 
         if solved is None:
             continue
         certificate, assignment = solved
-        coefficients = [normal_in(_expr(assignment[u]), n, q) for u in unknowns]
+        coefficients = [normal_in(powers.back(_expr(assignment[u])), n, q) for u in unknowns]
         # G = certificate * T = certificate * P/D * t
         R = cancel(certificate*_evaluated(P, assignment)/D)
-        return QTelescoper(t, n, k, q, coefficients, _expr(R.subs(Q, q**k)))
+        return QTelescoper(t, n, k, q, coefficients, powers.back(R))
     return None
 
 
-def _ratio_in_Q(f: Expr, g: Expr, k: Symbol, q: Symbol, Q: Symbol) -> Optional[Expr]:
+def _ratio_in_Q(f: Expr, g: Expr, k: Symbol, powers: _Powers) -> Optional[Expr]:
     """``f/g`` as a rational function of ``Q = q**k`` (the q-Pochhammer
-    symbols cancelled through their shift rules)."""
+    symbols cancelled through their shift rules: ``(a q**j; q)_{m + s}``
+    through ``(a; q)_m``)."""
+    f, g = _expanded_powers(f, powers.variables), _expanded_powers(g, powers.variables)
     bases = _symbols(g)
     opaque: dict[Basic, Basic] = {s: Dummy('P') for s in bases}
-    # express the symbols of f through those of g: (a; q)_{m + c} = (a; q)_m * ...
     replacements: dict[Basic, Basic] = {}
     for symbol in _symbols(f):
+        if symbol in opaque:
+            continue
         a, qq, m = _arguments(symbol)
         for base in bases:
             a2, qq2, m2 = _arguments(base)
-            if a2 == a and qq2 == qq:
-                step = m - m2
-                if isinstance(step, Integer):
-                    replacements[symbol] = _step(base, a, qq, m2, step.p)
-                    break
+            step = expand(m - m2)
+            if qq2 != qq or not isinstance(step, Integer):
+                continue
+            j = 0 if a == a2 else _q_exponent(a/a2, qq)
+            if j is None:
+                continue
+            replacements[symbol] = _shifted_symbol(base, j, step.p)
+            break
     f_ = _evaluated(f, replacements)
-    rational = cancel(_in_Q(_evaluated(f_/g, opaque), k, q, Q))
-    if rational.atoms(Dummy) & set(opaque.values()):
-        return None
-    if rational.has(k) or rational.is_rational_function(Q) is not True:
-        return None
-    return rational
+    return _rational_in(_evaluated(f_/g, opaque), k, powers, opaque)

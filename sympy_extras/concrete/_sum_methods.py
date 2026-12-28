@@ -40,6 +40,9 @@ def methods() -> list[SumMethod]:
     # task SE: a Piecewise with conditions in the index (the cases an inner sum leaves in the index of a double sum)
     from .multisums import piecewise_sum
     found.append(piecewise_sum)
+    # task SF of the summation round: q-hypergeometric terms (q-Gosper, q-Zeilberger, the q-summation theorems)
+    from .qsums import q_sum
+    found.append(q_sum)
     return found
 
 

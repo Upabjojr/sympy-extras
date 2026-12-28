@@ -2489,3 +2489,66 @@ argument on the Riemann surface of the logarithm (`exp(x)` is the
 G-function of `exp_polar(I*pi)*x`, of argument `pi`). The inverse Laplace
 transforms of functions of irrational powers of `s` are Wright,
 Mittag-Leffler or H-functions (`as_wright` is tried first).
+
+## Sums of q-hypergeometric terms (summation round, task SF)
+
+### Which sums are q-sums
+
+`Sum.doit` tries `concrete.qsums.q_sum` after SymPy's methods, on a term
+whose shape names a base `q` (`q_bases`): a q-Pochhammer symbol whose
+arguments have the index, a power `q**e(k)` with `e` of degree two or more,
+or a power `q**(c*k + d)` inside a sum (`1 - q**k`). A product of powers
+`x**k` and polynomials has no base, so the sums of `q**k` and `k*q**k` stay
+with SymPy's geometric sums and keep their case at `q = 1`. Each base gets
+20 seconds; a finite sum is tried by q-Gosper, then by q-Zeilberger with a
+recurrence of order one in the symbol of the upper limit, an infinite one
+by the summation theorems of basic hypergeometric series.
+
+### Finite closed forms
+
+A finite closed form is written with q-Pochhammer symbols, as few as the
+rules below give: `(q; q**2)_n (q**2; q**2)_n` is `(q; q)_{2n}`, a symbol
+`(q**(-m - n); q)_N` is reflected into the q-binomial coefficient, and a
+factor `1 - a*q**n` next to `(a; q)_n` is taken into it. It is checked
+against the sums of the terms at six values of the upper limit, exactly,
+at two rational points of `q` and the other parameters (integers for those
+in exponents and lengths); a value that fails is not returned. Where the
+certificate of q-Zeilberger has a pole at the first values of `n`, the
+closed form starts later and those values get cases of their own,
+computed term by term. The cases of the other parameters (`b = 0`,
+`c = 0`, `q = 1`) are those `eval_sum` adds to every method; at `q = 1` a
+q-binomial coefficient written with q-Pochhammer symbols is `0/0`, so its
+sums get no case there.
+
+```python
+>>> from sympy_extras.core import Symbol, oo
+>>> from sympy_extras.concrete.expr_with_limits import Sum
+>>> from sympy_extras.concrete.qhyper import qbinomial, qpochhammer
+>>> q, x, z = Symbol('q'), Symbol('x'), Symbol('z')
+>>> k = Symbol('k', integer=True)
+>>> n = Symbol('n', integer=True, nonnegative=True)
+>>> Sum(q**(k*(k - 1)/2)*qbinomial(n, k, q)*x**k, (k, 0, n)).doit()
+QPochhammer(-x, q, n)
+>>> Sum((-1)**k*qbinomial(n, k, q)*q**(k*(k - 1)/2), (k, 0, n)).doit()
+Piecewise((1, Eq(n, 0)), (0, True))
+
+```
+
+### Infinite sums and their conditions
+
+An infinite sum is `Piecewise((value, condition), (Sum(...), True))`: the
+condition is the one under which the summation theorem holds (`|q| < 1`,
+and `|z| < 1` for the q-binomial theorem, `|c/(a*b)| < 1` for the q-Gauss
+sum), sufficient rather than necessary, so that the sum outside it stays
+unevaluated rather than being called divergent. Each value is checked
+against the partial sums at a sample point inside the condition. A sum
+from `k = 2` is the theorem's value less the first terms. The numerical
+value of `QPochhammer(a, q, oo)` is mpmath's `qp` for `|q| < 1`, none
+otherwise; a length which is not an integer is
+`(a; q)_oo/(a*q**L; q)_oo`.
+
+```python
+>>> Sum(z**k/qpochhammer(q, q, k), (k, 0, oo)).doit()
+Piecewise((1/QPochhammer(z, q, oo), (Abs(q) < 1) & (Abs(z) < 1)), (Sum(z**k/QPochhammer(q, q, k), (k, 0, oo)), True))
+
+```
