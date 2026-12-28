@@ -48,6 +48,9 @@ def methods() -> list[SumMethod]:
     # depth where needed; powers and harmonic numbers of a symbolic order
     from .karr import difference_field_sum
     found.append(difference_field_sum)
+    # task SG: sums of C-finite terms (Fibonacci, Lucas, tribonacci numbers, Chebyshev polynomials of the index)
+    from .cfinite import cfinite_sum_method
+    found.append(cfinite_sum_method)
     return found
 
 

@@ -320,6 +320,11 @@ sympy_extras/
                              harmonic_series: series of harmonic numbers and polygamma functions with rational, alternating,
                              geometric and exponential weights in zeta values (native; a method of _sum_methods)
         zetasums.py          zeta_value_series: series of zeta values at integers by exchanging the sums (native)
+                             quotients of gamma functions of the roots (original); plain_factorials, telescoping_product,
+                             mahler_telescoper: rising factorials over factorials as rational functions, products of
+                             cos(x/2**k), 1 + x**(2**k), ... (original)
+        cfinite.py           cfinite_sum: sums of polynomials, geometric terms and products of Fibonacci, Lucas,
+                             tribonacci numbers and polynomials, Chebyshev polynomials of the index (native, original)
         tests/
     integrals/               definite integration extending sympy.integrals (exports nothing: import the modules)
         mellin.py            Mellin transforms as gamma quotients (GammaQuotient), the table of kernels, the matching of
