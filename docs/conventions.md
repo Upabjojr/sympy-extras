@@ -134,6 +134,7 @@ function (see AGENTS.md).
 | [Products of factors, in `dsolve`](#products-of-factors-in-dsolve) | solved when every factor with a derivative is, else `[]`; the zeros of the factors polynomial in `y`, not at poles | solve the factors one by one |
 | [Equations not linear in the leading derivative, in `dsolve_lie`](#equations-not-linear-in-the-leading-derivative) | every branch of the leading derivative, or `[]` | solve one branch `y' = g_k` |
 | [Integro-differential equations](#integro-differential-equations) | `[]` from the symmetry method | none |
+| [The indices of a tensor by components](#the-indices-of-a-tensor-by-components) | `0, ..., rank - 1`; a negative index raises `IndexError` | none |
 
 ## Undefined points
 
@@ -3904,3 +3905,33 @@ An equation with `y` inside an integral is no differential equation in
 0, 1)), x)`, of which only `C1 = -1/2` solves the equation (its
 solutions are `C1*(2*x + 1)`; sympy/sympy#32046 DF3). `dsolve_lie`, and
 so `solve_ode`, return `[]`. A value `y(1)` is a parameter.
+
+## Tensors by components (SymPy #32077-#32081)
+
+### The indices of a tensor by components
+
+The indices of a `diffgeom.tensors.Tensor` are numbered from `0` to
+`rank - 1` in every method (`contract`, `transpose`, `symmetrize`,
+`raise_index`, `divergence`, `T[i, j]`); a negative number raises
+`IndexError` instead of counting from the end as for Python lists. The
+contraction did not check its indices, and `contract(0, -1)` of a tensor
+of rank 2 kept the index `-1` as a free one: a tensor of rank 1 instead of
+the trace (sympy/sympy#32077 TI3, the same defect as `tensorcontraction`
+with a negative axis). One rule for every method, and the one the metric
+operations already followed; to count from the end, write `T.rank - 1`.
+
+```python
+>>> from sympy_extras.core import symbols
+>>> from sympy_extras.diffgeom import Metric
+>>> from sympy_extras.diffgeom.tensors import Tensor
+>>> tx, ty, ta, tb, tc, td = symbols('x y a b c d')
+>>> T = Tensor(Metric([[1, 0], [0, 1]], [tx, ty]), [ta, tb, tc, td], 'ud')
+>>> T.contract(0, T.rank - 1).components
+(a + d,)
+>>> try:
+...     T.contract(0, -1)
+... except IndexError as error:
+...     print(error)
+no index -1 in a tensor of rank 2
+
+```
