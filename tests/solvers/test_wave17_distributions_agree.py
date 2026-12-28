@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from types import ModuleType
-from typing import Callable, Mapping, Optional, Sequence, TypeVar, Union
+from typing import Any, Callable, Mapping, Optional, Sequence, TypeVar, Union
 
 import pytest
 
@@ -160,16 +160,19 @@ def the_laplace_system(equations: Sequence[Basic], functions: Sequence[AppliedUn
     return None if found is None else [e for e in found.args if isinstance(e, Eq)]
 
 
-def the_solutions(equation: Union[Expr, Eq], f: AppliedUndef) -> list[Eq]:
+def the_solutions(equation: Union[Expr, Eq], f: AppliedUndef, *options: Any, **named: Any) -> list[Eq]:
+    # (the options: solve_ode calls itself with them for the special values of the parameters)
     if REFERENCE.running:
-        return solve_ode(equation, f)
+        return solve_ode(equation, f, *options, **named)
+    assert not options and not named
     return the_equations('solve_ode', REFERENCE.value(lambda: solve_ode(equation, f)), equation, f, Integer(2), YES,
                          YES)
 
 
-def the_check(equation: Expr, solution: Basic, f: AppliedUndef) -> Optional[bool]:
+def the_check(equation: Expr, solution: Basic, f: AppliedUndef, *options: Any, **named: Any) -> Optional[bool]:
     if REFERENCE.running:
-        return check_ode_solution(equation, solution, f)
+        return check_ode_solution(equation, solution, f, *options, **named)
+    assert not options and not named
     expected = REFERENCE.value(lambda: check_ode_solution(equation, solution, f))
     found = call('check_ode_solution', equation, solution, f, YES)
     value = None if found is None else found == true
