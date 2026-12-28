@@ -630,6 +630,9 @@ sympy_extras/
         irregular.py         Place, irregular_places, local_exponential_parts, finite_exponential_parts, conjugate_sum:
                              exponential parts at irregular finite points (native; number fields of polys.domains)
         irregular_sympy.py   the SymPy face of irregular (alpha as SymPy's CRootOf)
+        series_ode.py        series_solution, SeriesSolution, CoefficientRecurrence, classify_point: series solutions
+                             at a point (Taylor, Frobenius with logarithms, irregular formal series, nonlinear
+                             Taylor and singular power series, hypergeometric sums; native)
         special.py           special_solutions, bessel_solutions, whittaker_solutions, hypergeometric_solutions,
                              whittaker_m (native)
         special_sympy.py     the SymPy face of special

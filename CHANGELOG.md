@@ -8,6 +8,26 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Added (ODE round, task OG)
+
+- `series_solution` (new module `sympy_extras.solvers.series_ode`): the
+  general solution of an ODE as a series at a point (a number, a
+  parameter, `oo`, `-oo`) with its order term. Linear equations of any
+  order, homogeneous or not: the Taylor series at ordinary points,
+  Frobenius' method at regular singular points (exponents which coincide
+  or differ by integers, logarithms where needed, a forcing term at an
+  exponent), the formal series at irregular singular points
+  (`complete=False`); the recurrence of the coefficients
+  (`CoefficientRecurrence`) and, when it has two terms, the sum as
+  hypergeometric functions expanded and checked numerically
+  (`closed_form()`); cases for the isolated values of the parameters.
+  Nonlinear equations: the Taylor series by the equation at ordinary
+  points (one for each branch of the highest derivative), the power
+  series solutions at singular points (Lane-Emden). Initial values.
+  `classify_point` classifies a point. SymPy's power series hints drop
+  terms, miss the logarithmic solutions, mistake the order of series in
+  fractional powers and work at 0 for order 1 and 2 only.
+
 ### Fixed (after the summation round)
 
 - The sum of a rational function with two complex poles from a start far

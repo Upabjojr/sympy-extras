@@ -1158,6 +1158,63 @@ Eq(u(x, y), a*b + a*x + b*y)
 
 ```
 
+## Series solutions at a point
+
+`series_solution(eq, y, x0=0, n=6, ics=None)` (in
+`sympy_extras.solvers.series_ode`, outside the default path of
+`solve_ode`, since a series is truncated) gives the general solution at
+a point as a series in the constants with its order term:
+
+- **linear equations of any order**, homogeneous or not, at ordinary
+  points (the Taylor series), at regular singular points (Frobenius'
+  method with all its cases: exponents which coincide or differ by
+  integers, with the logarithms exactly where they are needed, a
+  forcing term at an exponent) and at irregular singular points (the
+  formal series of that form, `complete=False`), at a finite point,
+  a parameter, `oo` or `-oo`; with polynomial coefficients the
+  recurrence of the coefficients (`CoefficientRecurrence`) and, when it
+  has two terms, the series summed as hypergeometric functions and
+  expanded (`closed_form()`, checked numerically); non-polynomial
+  analytic coefficients are expanded in series;
+- **nonlinear equations** at an ordinary point by the Taylor series of
+  the equation solved for the highest derivative (one series for each
+  branch), at a singular point by undetermined coefficients (the power
+  series solutions, as for the Lane-Emden equation);
+- **initial values** at an ordinary point (the constants are the Taylor
+  coefficients) or at a nonlinear singular point;
+- isolated values of the parameters get cases (see below).
+
+`classify_point` tells ordinary, regular singular and irregular
+singular points apart. Compared with SymPy's hints `1st_power_series`,
+`2nd_power_series_ordinary` and `2nd_power_series_regular`: SymPy drops
+the last term of the odd series while claiming the order, keeps
+non-polynomial coefficients unexpanded (wrong series for `y'' +
+exp(x)*y`), misses the logarithmic solutions at regular singular points
+(one constant only for Bessel's equation of order 0), writes `O(x**6)`
+for series in `x**(-1/2)` and has no method for higher orders,
+inhomogeneous equations, nonlinear equations of order 2 or more and
+points other than ordinary or regular singular at 0.
+
+```python
+>>> from sympy_extras.core import Function, Symbol, Integer
+>>> from sympy_extras.solvers.series_ode import series_solution
+>>> x = Symbol('x')
+>>> y = Function('y')(x)
+>>> s, = series_solution(x**2*y.diff(x, 2) + x*y.diff(x) + x**2*y, y)
+>>> s.series
+C2*(-3*x**4/128 + x**2/4 + (x**4/64 - x**2/4 + 1)*log(x)) + C1*(x**4/64 - x**2/4 + 1) + O(x**6*log(x))
+>>> s, = series_solution(y.diff(x, 2) - x*y, y, n=7)
+>>> s.recurrence
+CoefficientRecurrence(s*(s - 1)*a(s) - a(s - 3) = 0)
+>>> series_solution(y.diff(x) - 1 - y**2, y, n=8, ics={y.func(Integer(0)): Integer(0)})[0].series
+x + x**3/3 + 2*x**5/15 + 17*x**7/315 + O(x**8)
+
+```
+
+The truncation, the meaning of the constants, the cases of the
+parameters and the irregular and nonlinear singular points are
+described in docs/conventions.md.
+
 ## Isolated values of the parameters
 
 A general solution of an ODE with parameters, found for generic values

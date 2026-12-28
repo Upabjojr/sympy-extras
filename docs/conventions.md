@@ -107,6 +107,10 @@ function (see AGENTS.md).
 | [Sums of C-finite sequences](#sums-of-c-finite-sequences) | the same functions at the limit; a sufficient condition from the dominant root; no cases on curves of two parameters | `cfinite_sum` for the finite sums of tribonacci numbers |
 | [Products of doubling arguments](#products-of-doubling-arguments) | the meromorphic value; finite ones where their denominator is not 0 | none |
 | [Rising factorials over factorials in products](#rising-factorials-over-factorials-in-products) | a rational function when the exponents of a class add up to 0, kept otherwise | none |
+| [The truncation of a series solution](#the-truncation-of-a-series-solution) | every term below `t**(n + rho_min)`; per class of exponents when they are not real | none |
+| [The constants of a series solution](#the-constants-of-a-series-solution) | the coefficient of `t**rho` at each exponent: `y^(i)(x0)/i!` at an ordinary point | substitute |
+| [Parameters in series solutions](#parameters-in-series-solutions) | generic exponents, cases where a computed term is undefined or two exponents meet | `special_values=False` |
+| [Series solutions at irregular and nonlinear singular points](#series-solutions-at-irregular-and-nonlinear-singular-points) | the formal (or power) series found, `complete=False` | `local_exponential_parts` |
 
 ## Undefined points
 
@@ -2961,5 +2965,99 @@ the quotient is `0*zoo`, at a pole of a factorial.
 >>> k, n = Symbol('k', integer=True), Symbol('n', integer=True)
 >>> product(1 + 1/k, (k, 1, n)), product(1 - 1/k**2, (k, 2, n))
 (n + 1, (n + 1)/(2*n))
+
+```
+
+## Series solutions of differential equations (ODE round, task OG)
+
+`series_solution` (`sympy_extras.solvers.series_ode`) gives the general
+solution of an ordinary differential equation as a series at a point,
+with `t = x - x0` (`1/x` at `oo`, `-1/x` at `-oo`).
+
+### The truncation of a series solution
+
+When the exponents at the point are real, the series has every term
+below `t**N` and the order term `O(t**N*log(t)**L)` (`L` the highest
+power of the logarithm), with `N = n + rho_min` for the least exponent
+`rho_min`, raised to `rho_max + 1` when that is needed to keep the
+leading term of every solution: at an ordinary point `n = 6` gives
+`O(x**6)`, the Taylor polynomial of degree 5 (SymPy's
+`2nd_power_series_ordinary` drops its last term). Complex exponents, or
+exponents with parameters, cannot be compared: each class `rho` of
+exponents modulo the integers is written `t**rho*(... + O(t**K))` with
+`K = n` (more when another exponent of the class lies further). The
+orders are not checked against the residual by the function: the tests
+substitute the series into the equation and check that the residual
+starts at the right power.
+
+```python
+>>> from sympy_extras.core import Function, Rational, Symbol
+>>> from sympy_extras.solvers.series_ode import series_solution
+>>> x = Symbol('x')
+>>> y = Function('y')(x)
+>>> series_solution(x**2*y.diff(x, 2) + x*y.diff(x) + (x**2 - Rational(1, 4))*y, y)[0].series
+C2*sqrt(x)*(x**4/120 - x**2/6 + 1) + C1*(x**4/24 - x**2/2 + 1)/sqrt(x) + O(x**(11/2))
+>>> series_solution(x**2*y.diff(x, 2) + x*y.diff(x) + y, y, n=4)[0].series
+x**I*(C2 + O(x**4)) + (C1 + O(x**4))/x**I
+
+```
+
+### The constants of a series solution
+
+The constant of the exponent `rho + k` (of a root of the indicial
+polynomial) is the coefficient of `t**(rho + k)` in the solution, the
+coefficient being zero in the other basis series; for the `l`-th
+constant of a repeated exponent it is the coefficient of
+`t**(rho + k)*log(t)**l/l!`. At an ordinary point `C1 = y(x0)`,
+`C2 = y'(x0)`, `C3 = y''(x0)/2`, ...: initial values are the constants.
+For a nonlinear equation at an ordinary point the constants are the
+same Taylor coefficients; at a singular point they are the coefficients
+`c_k` which the equation leaves free.
+
+### Parameters in series solutions
+
+The exponents are grouped for generic values of the parameters (`nu`
+and `-nu` are two classes for Bessel's equation). The isolated values
+at which a computed coefficient is undefined (a denominator
+`P_0(rho + k)` of the terms up to the truncation vanishes) or at which
+the series is no longer general (two exponents coincide) get cases of
+their own, computed again at the value: which values are special
+depends on `n`, since only the computed terms are looked at
+(`special_values=False` turns the cases off).
+
+```python
+>>> nu = Symbol('nu')
+>>> series_solution(x**2*y.diff(x, 2) + x*y.diff(x) + (x**2 - nu**2)*y, y, n=3)[0].series.args[1]
+(C2*(x**2/4 + (1 - x**2/4)*log(x)) + C1*(1 - x**2/4) + O(x**3*log(x)), Eq(nu, 0))
+
+```
+
+### Series solutions at irregular and nonlinear singular points
+
+At an irregular singular point of a linear equation the series of the
+Frobenius form `t**rho*sum(c_k t**k log(t)**l)` are formal (divergent
+in general) and fewer than the order: they are given with
+`complete=False`, the others have exponential parts
+(`sympy_extras.solvers.irregular.local_exponential_parts`). A nonlinear
+equation at a point where it cannot be solved for an analytic highest
+derivative gets its power series solutions by undetermined
+coefficients, kind `'singular'`, with `complete=False` when they have
+fewer constants than the order (the Lane-Emden equation at 0: the
+solutions finite there); no series is given when the leading
+coefficient is restricted to finitely many values (`x*y' = y + y**2`)
+or a coefficient has no solution (a logarithm would be needed).
+Initial values are taken at an ordinary point, or at such a singular
+point, where they set the free coefficients and must agree with the
+coefficients the equation fixes; at a singular point of a linear
+equation they raise `ValueError` (which solutions are finite there is
+not decided).
+
+```python
+>>> from sympy_extras.core import Integer
+>>> series_solution(x**2*y.diff(x) + y - x, y)[0].complete
+False
+>>> lane_emden = y.diff(x, 2) + 2*y.diff(x)/x + y**5
+>>> series_solution(lane_emden, y, ics={y.func(Integer(0)): Integer(1)})[0].series
+1 - x**2/6 + x**4/24 + O(x**6)
 
 ```
