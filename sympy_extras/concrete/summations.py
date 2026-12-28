@@ -765,7 +765,9 @@ def eval_sum_symbolic(f: Expr, limits: Limits) -> Optional[Expr]:
     h = eval_sum_hyper(f_orig, (i, a, b))
     if h is not None:
         return h
-    rr = eval_sum_residue(f_orig, (i, a, b))
+    # (not SymPy's, summation round task SA: eval_sum_residue, the cotangents of complex poles in real functions)
+    from .rational import residue_sum
+    rr = residue_sum(f_orig, i, a, b)
     if rr is not None:
         return rr
     factored = factor(f_orig)

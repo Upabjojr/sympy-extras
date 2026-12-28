@@ -104,6 +104,37 @@ remove public functions. Breaking changes are listed here when they happen.
   (sympy/sympy#5677), `sqrt(1 - sin(2*x))` over `(0, pi)` is `2*sqrt(2)` and
   `sqrt(1 + sin(x))` over `(-2, 5)` is evaluated.
 
+### Summation round, task SA
+
+- Sums of rational functions whose denominators have irrational or complex
+  roots, finite and infinite, are evaluated (they were left unevaluated):
+  `concrete.rational.polygamma_sum`, a method of `Sum.doit` tried after
+  SymPy's. The rational part is split off by Abramov's decomposition. The
+  remainder is written in polygamma functions at `a - r` for its poles `r`.
+  For an integer lower end, the pairs of poles whose sum is an integer are
+  reflected to `pi*cot`, `pi*coth`, `pi*tanh` and `pi*csc`. For a real
+  summand without parameters these are written in real functions.
+  Examples: `Sum(1/(k**2 + k + 1), (k, 0, oo))` is
+  `sqrt(3)*pi*tanh(sqrt(3)*pi/2)/3`, `Sum(1/(k**2 + 1), (k, 0, n))` has
+  `polygamma(0, n + 1 +- I)`, and `Sum(1/(k**2 + a**2), (k, 1, oo))` is
+  `pi*coth(pi*a)/(2*a) - 1/(2*a**2)` with the case `pi**2/6` at `a = 0`.
+  Alternating sums `(-1)**k*R(k)`, double poles, sums from `-oo` and over
+  all the integers are covered too. Roots that are not found in radicals
+  (other than by Cardano's or Ferrari's formulas) give a `RootSum`. Each
+  value is compared with the sum (mpmath's `nsum`, or the terms added) at
+  real and complex values of the parameters, and is not returned when they
+  disagree.
+- The values of SymPy's residue method that keep `I` for a real summand
+  are written in real functions. `Sum(1/(k**4 + 1), (k, 1, oo))` was
+  `-1/2 - pi*(sqrt(2)*(-2 + 2*I)/(16*tan(sqrt(2)*pi*(1 - I)/2)) - ...)/2`,
+  computed in 10 seconds. It is now
+  `-1/2 + sqrt(2)*pi*(sin(sqrt(2)*pi) + sinh(sqrt(2)*pi))/(4*(cosh(sqrt(2)*pi) - cos(sqrt(2)*pi)))`,
+  in 0.2 seconds. The `CRootOf` poles of `1/(k**6 + 1)` are written in
+  radicals.
+- `abramov_decomposition(f, k, sign=-1)` decomposes the alternating
+  summand `(-1)**k*f` as `f = -g(k + 1) - g(k) + h`, with the polynomial
+  part included.
+
 ### Risch algorithm, task 4
 
 - The Risch differential equation over a hypertangent monomial no longer

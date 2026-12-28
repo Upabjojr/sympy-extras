@@ -24,6 +24,7 @@ function (see AGENTS.md).
 | [First values of a recurrence](#the-first-values-of-a-recurrence) | free | none |
 | [Satisfiable with nothing to assign](#satisfiable-with-nothing-to-assign) | `True` | none |
 | [Sums over reversed ranges](#sums-over-reversed-ranges) | Karr's convention | none |
+| [Sums of rational functions with irrational or complex poles](#sums-of-rational-functions-with-irrational-or-complex-poles) | polygamma functions at `a - r`, pairs of poles of integer sum reflected to `pi*cot`, real functions without parameters | none |
 | [Divergent integrals](#divergent-integrals) | `oo` or `-oo` when of one sign | none |
 | [Jumps of antiderivatives](#antiderivatives-may-jump) | allowed at poles of `tan` | the definite integral |
 | [A delta at an end of the range](#a-delta-at-an-end-of-the-range) | half of it counts | move the end |
@@ -2139,6 +2140,53 @@ would leave the sum unevaluated for a plain symbol, as SymPy does
 >>> k, m = Symbol('k'), Symbol('m')
 >>> summation(binomial(6, k), (k, 0, m))
 Piecewise((0, m < 0), (1, m < 1), (7, m < 2), (22, m < 3), (42, m < 4), (57, m < 5), (63, m < 6), (64, True))
+
+```
+
+### Sums of rational functions with irrational or complex poles
+
+A sum of a rational function `R(k)`, or of `(-1)**k*R(k)`, whose poles are
+not rational is written in the polygamma functions of `a - r` at its poles
+`r` (`a` the lower end; `digamma(z/2)` and `digamma((z + 1)/2)` for the
+alternating sums), after Abramov's decomposition has taken out its
+rational part. When `a` is an integer, two poles whose sum is an integer
+(the conjugate poles of real part `0` or `1/2`, the opposite poles of an
+even summand) are reflected: the part of the pair symmetric under
+`z -> 1 - z` is `pi*cot(pi*z)` (`pi*csc(pi*z)` for the alternating sums,
+their derivatives for the double poles), the antisymmetric part stays in
+polygamma functions (`1/(k**3 + 1)` keeps `digamma(-1/2 +- sqrt(3)*I/2)`).
+A real summand without parameters gets a real value: the cotangents of
+complex numbers are written by the sines, cosines, hyperbolic sines and
+cosines of their real and imaginary parts, as Mathematica writes them,
+and SymPy's residue method, which left them complex
+(`tan(sqrt(2)*pi*(1 - I)/2)` for `1/(k**4 + 1)`), gives way to this form.
+The roots are written in radicals when `roots` finds them without
+Cardano's or Ferrari's formulas; the other factors keep a `RootSum` over
+their roots. A sum to a symbolic end keeps the polygamma functions at
+`b + 1 - r`; a sum of a given number of terms is added term by term. The
+value is generic in the parameters, with the cases of the isolated values
+of `eval_sum` (`a = 0` for `1/(k**2 + a**2)` from 1, none from 0 where the
+term `k = 0` is `1/0`), and it is returned only when it agrees with the sum
+(mpmath's `nsum`, the terms added) at real and complex values of the
+parameters. The alternative, the polygamma functions everywhere, hides the
+elementary values of the reflected pairs.
+
+```python
+>>> from sympy_extras.core import Symbol, oo
+>>> from sympy_extras.concrete.summations import summation
+>>> k, n, a = Symbol('k'), Symbol('n'), Symbol('a')
+>>> summation(1/(k**2 + k + 1), (k, 0, oo))
+sqrt(3)*pi*tanh(sqrt(3)*pi/2)/3
+>>> summation(1/(k**4 + 1), (k, 1, oo))
+-1/2 + sqrt(2)*pi*(sin(sqrt(2)*pi) + sinh(sqrt(2)*pi))/(4*(-cos(sqrt(2)*pi) + cosh(sqrt(2)*pi)))
+>>> summation(1/(k**2 + 1), (k, 0, n))
+-I*polygamma(0, n + 1 - I)/2 + I*polygamma(0, n + 1 + I)/2 + 1/2 + pi*coth(pi)/2
+>>> summation(1/(k**2 + a**2), (k, 1, oo))
+Piecewise((pi**2/6, Eq(a, 0)), (pi*coth(pi*a)/(2*a) - 1/(2*a**2), True))
+>>> summation((-1)**k/(k**2 + 1), (k, 0, oo))
+pi/(2*sinh(pi)) + 1/2
+>>> summation(1/(k**3 + k + 1), (k, 0, oo))
+RootSum(_a**3 + _a + 1, Lambda(_a, -(6*_a**2/31 - 9*_a/31 + 4/31)*polygamma(0, -_a)))
 
 ```
 

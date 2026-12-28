@@ -31,6 +31,9 @@ def methods() -> list[SumMethod]:
     """The methods of summation in the order they are tried (one import
     and one append for each)."""
     found: list[SumMethod] = []
+    # task SA: rational functions (and (-1)**k times one) by the polygamma functions of their poles
+    from .rational import polygamma_sum
+    found.append(polygamma_sum)
     return found
 
 
