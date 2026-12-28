@@ -66,7 +66,7 @@ from sympy_extras._timeout import attempt
 from sympy_extras.core.add import Add
 from sympy_extras.core.basic import Basic, preorder_traversal
 from sympy_extras.core.expr import Expr
-from sympy_extras.core.function import Application, AppliedUndef, Derivative, Function, count_ops, diff, expand
+from sympy_extras.core.function import Application, AppliedUndef, Derivative, Function, Subs, count_ops, diff, expand
 from sympy_extras.core.logic import And, BooleanFalse, BooleanTrue, Or, not_, true
 from sympy_extras.core.numbers import Integer, Rational, nan, zoo
 from sympy_extras.core.order import Order
@@ -88,7 +88,7 @@ from .undefinedpartials import UndefinedPartials
 from .ivp import ConditionsLike
 
 __all__ = ['ode_symmetries', 'canonical_coordinates', 'reduce_order', 'dsolve_lie', 'solve_ode',
-           'check_ode_solution', 'ReducedODE']
+           'check_ode_solution', 'ReducedODE', 'at_other_arguments']
 
 #: the default ``timeout`` argument: the value of
 #: :data:`sympy_extras.settings.settings.timeout` at call time
@@ -452,15 +452,23 @@ def reduce_order(ode: Equation, y: AppliedUndef, symmetry: Symmetry,
 # PORTED FROM SYMPY: sympy/solvers/ode/subscheck.py:sub_func_doit
 def _sub_func_doit(eq: Expr, func: Expr, new: Expr) -> Expr:
     """``eq`` with ``func`` replaced by ``new`` and its derivatives by the
-    derivatives of ``new``."""
-    reps: dict[Basic, Basic] = {func: new}
+    derivatives of ``new``; the function at other arguments, ``f(1)``, by
+    ``new`` there (sympy/sympy#32046 DD4: ``C1*sin(x) + C2*cos(x) + f(1)``
+    was found to solve ``f'' + f = f(1)``, ``f(1)`` left as a coefficient)."""
+    values: dict[Basic, Basic] = {func: new}
+    if isinstance(func, AppliedUndef):
+        for node in eq.atoms(AppliedUndef):
+            if isinstance(node, AppliedUndef) and node.func == func.func and node != func \
+                    and len(node.args) == len(func.args):
+                values[node] = new._xreplace_evaluated(dict(zip(func.args, node.args)))
+    reps: dict[Basic, Basic] = dict(values)
     for d in eq.atoms(Derivative):
         if not isinstance(d, Derivative):
             continue
         if d.expr == func:
             reps[d] = diff(new, *d.variable_count)
         else:
-            reps[d] = _replaced(d, {func: new}).doit()
+            reps[d] = _replaced(d, values).doit()
     return _replaced(eq, reps)
 
 
@@ -1119,6 +1127,15 @@ def solve_ode(ode: Equation, y: AppliedUndef, degree: int = 2, check: bool = Tru
     integral, as the orbits of
     :func:`~sympy_extras.solvers.ode_systems.solve_ode_system` want them).
 
+    An equation in which ``y`` appears at another argument than ``x``
+    (``y(1)``, ``y(x - 1)``, ``Subs(y(x).diff(x), x, 0)``: a functional,
+    delay or boundary value equation) is not an ordinary differential
+    equation the solvers take: ``[]`` (no solution found) is returned,
+    not a family in which ``y(1)`` stands for a coefficient (see
+    ``docs/conventions.md``, "The unknown at another argument"). A
+    substitution which gives a derivative at ``x``, ``Subs(Derivative(y(s),
+    s), s, x)``, is done first.
+
     Examples
     ========
 
@@ -1131,11 +1148,20 @@ def solve_ode(ode: Equation, y: AppliedUndef, degree: int = 2, check: bool = Tru
     [Eq(y(x), Piecewise(((C1 + x)*exp(x), Eq(k, 1)), (C1*exp(k*x) - exp(x)/(k - 1), True)))]
     >>> solve_ode(y.diff(x) - k*y - exp(x), y, ics={y.subs(x, 0): 0})
     [Eq(y(x), Piecewise((x*exp(x), Eq(k, 1)), ((-exp(x) + exp(k*x))/(k - 1), True)))]
+    >>> solve_ode(y.diff(x, 2) + y - y.subs(x, 1), y)
+    []
     """
+    # (sympy/sympy#32046 DD9) a derivative written as a substitution, Subs(Derivative(y(s), s), s, x), done
+    ode = _substitutions_done(ode)
     if ics is not None:
         from .ivp import apply_conditions
         return apply_conditions(solve_ode(ode, y, degree, check, timeout, special_values, explicit=explicit), ode,
                                 y, ics, _limit(timeout), special_values)
+    # (sympy/sympy#32046 DD4) the unknown at another argument, y(1), y(x - 1), Subs(y', x, 0): a functional,
+    # delay or boundary value equation, which the solvers took for an ODE with y(1) a coefficient (the bug:
+    # C1*sin(x) + C2*cos(x) + y(1) for y'' + y = y(1), which solves it only where C1*sin(1) + C2*cos(1) = 0)
+    if at_other_arguments(ode, y):
+        return []
     # (the bug: y' = C1*y + x lost its case C1 = 0, a symbol C1 being taken
     # for a constant of the solution)
     aside = Aside([ode, y])
@@ -1179,6 +1205,49 @@ def _solve_ode(ode: Equation, y: AppliedUndef, degree: int, check: bool, timeout
     if reduced:
         return reduced
     return dsolve_lie(ode, y, degree=degree, check=check, timeout=timeout, special_values=False)
+
+
+def at_other_arguments(e: Basic, y: AppliedUndef) -> bool:
+    """Whether the unknown function ``y`` appears in ``e`` at other
+    arguments than its own (``y(1)``, ``y(x - 1)``, ``Subs(y'(x), x, 0)``):
+    then ``e`` is no ordinary differential equation in ``y``.
+
+    >>> from sympy_extras.core import Function, Subs, symbols
+    >>> from sympy_extras.solvers.ode import at_other_arguments
+    >>> x = symbols('x')
+    >>> f = Function('f')
+    >>> at_other_arguments(f(x).diff(x) - f(x), f(x)), at_other_arguments(f(x).diff(x) - f(1), f(x))
+    (False, True)
+    >>> at_other_arguments(f(x).diff(x) - Subs(f(x).diff(x), x, 0), f(x))
+    True
+    """
+    for node in preorder_traversal(e):
+        if isinstance(node, AppliedUndef) and node.func == y.func and node != y:
+            return True
+        if isinstance(node, Subs) and any(isinstance(a, AppliedUndef) and a.func == y.func
+                                          for a in preorder_traversal(node.expr)):
+            return True
+    return False
+
+
+def _substitutions_done(ode: Equation) -> Equation:
+    """The equation with every substitution ``Subs`` done which
+    ``doit`` removes (``Subs(Derivative(y(s), s), s, x)`` is ``y'(x)``;
+    the bug: it was taken for a function of order 0, and ``[]`` was
+    returned for ``Subs(Derivative(y(s), s), s, x) - y(x)``)."""
+    sides = [ode.lhs, ode.rhs] if isinstance(ode, Eq) else [ode]
+    rule: dict[Basic, Basic] = {}
+    for side in sides:
+        for node in preorder_traversal(side):
+            if isinstance(node, Subs) and node not in rule:
+                done = node.doit()
+                if not any(isinstance(n, Subs) for n in preorder_traversal(done)):
+                    rule[node] = done
+    if not rule:
+        return ode
+    if isinstance(ode, Eq):
+        return Eq(_replaced(_expr(ode.lhs), rule), _replaced(_expr(ode.rhs), rule))
+    return _replaced(ode, rule)
 
 
 def _has_foreign(e: Basic, name: str) -> bool:

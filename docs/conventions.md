@@ -3223,6 +3223,65 @@ solution absorbing the difference, and is `0` at `x0`.
 
 ```
 
+## The driver and the checkers of ODEs (sympy/sympy#32046)
+
+### The unknown at another argument
+
+An equation in which the unknown `y(x)` also appears at another argument,
+`y(1)`, `y(x - 1)` or `Subs(y'(x), x, 0)`, is a functional, delay or
+boundary value equation, not an ordinary differential equation:
+`solve_ode` returns `[]` for it (no solution found), and `pdsolve_lie`
+does the same for `u(x, 0)` or `u(y, x)` in a PDE. SymPy's `dsolve` takes
+`y(1)` for a coefficient and returns `C1*sin(x) + C2*cos(x) + y(1)` for
+`y'' + y = y(1)`, which solves it only where `C1*sin(1) + C2*cos(1) = 0`.
+The alternative, `y(1)` replaced by an unknown constant `K` and the
+condition `K = y(1)` applied to the solution, would solve the boundary
+value problems among them; it is not done. The checkers substitute the
+solution at the other arguments too, so `check_ode_solution` and
+`check_pde_solution` reject such families. A substitution which gives a
+derivative at `x`, `Subs(Derivative(y(s), s), s, x)`, is done first.
+
+```python
+>>> from sympy_extras.core import Eq, Function, Integer, Symbol
+>>> from sympy_extras.functions import cos, sin
+>>> from sympy_extras.solvers.ode import check_ode_solution, solve_ode
+>>> x, C1, C2 = Symbol('x'), Symbol('C1'), Symbol('C2')
+>>> y = Function('y')
+>>> solve_ode(y(x).diff(x, 2) + y(x) - y(Integer(1)), y(x))
+[]
+>>> check_ode_solution(y(x).diff(x, 2) + y(x) - y(Integer(1)), Eq(y(x), C1 + C2*sin(x - 1)), y(x))
+True
+
+```
+
+### Checking the families of a system
+
+`check_ode_system(equations, family)` checks a family, an `Eq(f(t), ...)`
+for every function; a list of several families one after the other (as
+SymPy's `dsolve` flattens the solutions of a nonlinear system) is checked
+family by family, `False` when one fails (SymPy's `checksysodesol` keeps the
+last equation of each function and checks that one only). A list which is
+not made of such blocks is not decided (`None`), and an equation not
+solved for its function, `Eq(2*x(t), ...)`, is solved for it when it is
+linear in it. As `check_ode_solution`, the answer is `None`, not `True`,
+for a family whose residuals vanish for `t > 0` only (`f = 2*t*log(t) -
+2*t` for `f' = log(t**2)`, wrong by `2*pi*I` for `t < 0`): SymPy answers
+`True` after expanding the logarithms with `force=True`; `False` would
+call a solution on the positive axis no solution.
+
+```python
+>>> from sympy_extras.core import Eq, Function, Symbol
+>>> from sympy_extras.functions import log
+>>> from sympy_extras.solvers.ode_systems import check_ode_system
+>>> t = Symbol('t')
+>>> f, g = Function('f')(t), Function('g')(t)
+>>> print(check_ode_system([f.diff(t) - log(t**2), g.diff(t) - 1], [Eq(f, 2*t*log(t) - 2*t), Eq(g, t)]))
+None
+>>> check_ode_system([f.diff(t) - log(t**2), g.diff(t) - 1], [Eq(f, t*log(t**2) - 2*t), Eq(g, t)])
+True
+
+```
+
 ## Discontinuous and distributional right-hand sides (ODE round, task OC)
 
 ### Steps and point masses in linear ODEs

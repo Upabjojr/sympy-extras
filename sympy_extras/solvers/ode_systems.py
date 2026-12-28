@@ -104,9 +104,11 @@ from __future__ import annotations
 from random import Random
 from typing import Final, Optional, Sequence, Union
 
+from sympy_extras._numeric import reliable_complex
+from sympy_extras.core.add import Add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr
-from sympy_extras.core.function import AppliedUndef, Function, diff, expand
+from sympy_extras.core.function import AppliedUndef, Derivative, Function, diff, expand
 from sympy_extras.core.numbers import Integer, Rational
 from sympy_extras.core.power import sqrt
 from sympy_extras.core.relational import Eq
@@ -1270,11 +1272,24 @@ def check_ode_system(equations: Sequence[Equation], family: Family,
     zero or is zero at the sample points, ``False`` when one is not,
     ``None`` for a family which is not explicit.
 
+    ``family`` may hold several families one after the other, each with an
+    equation for every function (SymPy's ``dsolve`` flattens the families
+    of a nonlinear system so): every one is checked, and the answer is
+    ``False`` when one fails, ``None`` when one is not decided. An
+    equation not solved for its function (``Eq(2*x(t), ...)``) is solved
+    for it when it is linear in it.
+
+    As :func:`~sympy_extras.solvers.ode.check_ode_solution`, ``None`` (not
+    ``True``) when a residual vanishes for the positive values of the
+    variable only (``f = 2*t*log(t) - 2*t`` for ``f' = log(t**2)``, which
+    is wrong for ``t < 0`` by ``2*pi*I``; see ``docs/conventions.md``,
+    "Checking the families of a system").
+
     Examples
     ========
 
     >>> from sympy_extras.core import Function, Eq, symbols
-    >>> from sympy_extras.functions import exp
+    >>> from sympy_extras.functions import exp, log
     >>> from sympy_extras.solvers.ode_systems import check_ode_system
     >>> t, C1 = symbols('t C1')
     >>> x, y = Function('x')(t), Function('y')(t)
@@ -1283,19 +1298,148 @@ def check_ode_system(equations: Sequence[Equation], family: Family,
     True
     >>> check_ode_system(system, [Eq(x, C1*exp(t)), Eq(y, exp(t))])
     False
+
+    Two families, the second wrong:
+
+    >>> check_ode_system(system, [Eq(x, C1*exp(t)), Eq(y, C1*exp(t)), Eq(x, C1*exp(t)), Eq(y, exp(t))])
+    False
+
+    A solution on the positive axis only:
+
+    >>> print(check_ode_system([Eq(x.diff(t), log(t**2)), Eq(y.diff(t), 1)], [Eq(x, 2*t*log(t) - 2*t), Eq(y, t)]))
+    None
     """
     expressions = [_as_zero(e) for e in equations]
-    found_functions = list(functions) if functions is not None else [_function(s.lhs) for s in family]
-    if not _explicit(family, found_functions):
+    found_functions = list(functions) if functions is not None else _family_functions(family, expressions)
+    solved: list[Eq] = []
+    for s in family:
+        one = _solved_equation(s, found_functions)
+        if one is None:
+            return None
+        solved.append(one)
+    families = _split_families(solved, found_functions)
+    if families is None:
         return None
     x = _variable(found_functions)
+    verdict: Optional[bool] = True
+    for one_family in families:
+        found = _check_family(expressions, one_family, x)
+        if found is False:
+            return False
+        if found is None:
+            verdict = None
+    return verdict
+
+
+def _family_functions(family: Family, expressions: Sequence[Expr]) -> list[AppliedUndef]:
+    """The unknown functions of a family, in the order of their equations:
+    the left-hand sides, or the function of the system in an equation not
+    solved for its function."""
+    system = _functions_of(expressions)
+    out: list[AppliedUndef] = []
+    for s in family:
+        candidates = [s.lhs] if isinstance(s.lhs, AppliedUndef) else [f for f in system if s.has(f)]
+        if not candidates:
+            raise ValueError("%s is not an unknown function" % (s.lhs,))
+        for f in candidates:
+            if f not in out:
+                out.append(f)
+    return out
+
+
+def _solved_equation(s: Eq, functions: Sequence[AppliedUndef]) -> Optional[Eq]:
+    """``Eq(f, value)`` for the equation ``s`` of one of the ``functions``:
+    ``s`` itself, its sides exchanged, or ``s`` solved for the only function
+    in it when it is linear in it (``Eq(2*x(t), ...)``; the bug:
+    ``ValueError`` for an equation not solved for its function); ``None``
+    otherwise."""
+    lhs, rhs = _expr(s.lhs), _expr(s.rhs)
+    if lhs in functions and not any(rhs.has(f) for f in functions):
+        return Eq(lhs, rhs)
+    if rhs in functions and not any(lhs.has(f) for f in functions):
+        return Eq(rhs, lhs)
+    difference = lhs - rhs
+    present = [f for f in functions if difference.has(f)]
+    if len(present) != 1:
+        return None
+    f = present[0]
+    if any(isinstance(d, Derivative) and d.has(f) for d in difference.atoms(Derivative)):
+        return None
+    d = Dummy('f')
+    linear = _replaced(difference, {f: d})
+    if linear.has(f):
+        return None
+    a = _normal(diff(linear, d))
+    if a == _ZERO or a.has(d):
+        return None
+    b = _replaced(linear, {d: _ZERO})
+    return Eq(f, _normal(-b/a))
+
+
+def _split_families(solved: list[Eq], functions: Sequence[AppliedUndef]) -> Optional[list[Family]]:
+    """The families of a list of solved equations: consecutive blocks with
+    an equation for every function (the bug: a list with two families was
+    checked by the first equation of each function only); ``None`` when it
+    is not made of such blocks."""
+    n = len(functions)
+    if n == 0 or not solved or len(solved) % n:
+        return None
+    out: list[Family] = []
+    for start in range(0, len(solved), n):
+        block = solved[start:start + n]
+        by_function: dict[AppliedUndef, Eq] = {}
+        for s in block:
+            lhs = s.lhs
+            if not isinstance(lhs, AppliedUndef) or lhs not in functions or lhs in by_function:
+                return None
+            by_function[lhs] = s
+        out.append([by_function[f] for f in functions])
+    return out
+
+
+def _check_family(expressions: Sequence[Expr], family: Family, x: Symbol) -> Optional[bool]:
+    """The verdict of :func:`check_ode_system` on one explicit family."""
+    positive_only = False
     for e in expressions:
         residual = e
         for s in family:
             residual = _expr(residual.subs(s.lhs, s.rhs))
-        if not solves_identically(residual.doit(), x):
+        residual = residual.doit()
+        if not solves_identically(residual, x):
             return False
-    return True
+        if not positive_only and _nonzero_for_negative(residual, x):
+            positive_only = True
+    return None if positive_only else True
+
+
+#: the sample points of the negative axis at which a residual is evaluated
+_NEGATIVE_SAMPLES: Final[int] = 4
+
+
+def _nonzero_for_negative(residual: Expr, x: Symbol) -> bool:
+    """Whether the residual (proved zero, or zero at the samples of the
+    positive axis) has a reliable nonzero value at a negative ``x`` (the
+    other symbols positive). (The bug: ``f = 2*t*log(t) - 2*t`` was said
+    to solve ``f' = log(t**2)``, which it does for ``t > 0`` only.)"""
+    if not settings.numerical_checks or x.is_nonnegative is True or residual == _ZERO:
+        return False
+    terms = list(residual.args) if isinstance(residual, Add) else [residual]
+    symbols = sorted((s for s in residual.free_symbols if isinstance(s, Symbol)), key=lambda s: s.name)
+    if x not in symbols:
+        return False
+    rng = Random(str(residual))
+    for _ in range(_NEGATIVE_SAMPLES):
+        point: dict[Symbol, Expr] = {s: Rational(rng.randint(3, 19), 4)*(-1 if s == x else 1) for s in symbols}
+        try:
+            r = reliable_complex(residual, 30, point)
+            sizes = [reliable_complex(_expr(term), 30, point) for term in terms]
+        except (ArithmeticError, ValueError, TypeError, NotImplementedError, RecursionError):
+            continue
+        if r is None or any(z is None for z in sizes):
+            continue
+        if abs(r) > 1e-12*max([1.0] + [abs(z) for z in sizes if z is not None]):
+            return True
+    return False
 
 
 def _function(e: Basic) -> AppliedUndef:
