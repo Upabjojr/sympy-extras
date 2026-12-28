@@ -26,6 +26,9 @@ function (see AGENTS.md).
 | [Sums over reversed ranges](#sums-over-reversed-ranges) | Karr's convention | none |
 | [Sums of rational functions with irrational or complex poles](#sums-of-rational-functions-with-irrational-or-complex-poles) | polygamma functions at `a - r`, pairs of poles of integer sum reflected to `pi*cot`, real functions without parameters | none |
 | [Euler sums and series of zeta values](#euler-sums-and-series-of-zeta-values) | closed forms on `Abs(w) < 1` and where every part converges; zeta series without parameters | none |
+| [A definite sum without a closed form](#a-definite-sum-without-a-closed-form) | `sum_recurrence`: the recurrence (holding for `n >= 0` as written) and the first values; an identity in the parameters | `holonomic_sequence` of the pair, `homogeneous=True` |
+| [Multiple sums](#multiple-sums) | the given order, then the exchanged one where no range can be reversed; a `Piecewise` in the index summed by points and ranges | exchange the limits by hand |
+| [WZ proofs with parameters](#wz-proofs-with-parameters) | generic parameters, checked at `n0`, `n0 + 1`, `n0 + 2` | substitute the values |
 | [Divergent integrals](#divergent-integrals) | `oo` or `-oo` when of one sign | none |
 | [Jumps of antiderivatives](#antiderivatives-may-jump) | allowed at poles of `tan` | the definite integral |
 | [A delta at an end of the range](#a-delta-at-an-end-of-the-range) | half of it counts | move the end |
@@ -606,6 +609,102 @@ Sum(polygamma(1, j) - 1/j, (j, 1, oo))
 Sum(harmonic(j, 2)/j**6, (j, 1, oo))
 >>> summation(zeta(j) - 1, (j, 2, oo)), summation(w**j*zeta(j), (j, 2, oo))
 (1, Sum(w**j*zeta(j), (j, 2, oo)))
+
+### A definite sum without a closed form
+
+`definite_sum` returns `None` for a sum which has no closed form in its
+field, such as the Franel numbers `Sum(binomial(n, k)**3, (k, 0, n))`, and
+`Sum.doit` keeps the sum (or its hypergeometric form). `sum_recurrence`
+gives what is known of it instead: the pair `(recurrence, initial)` of an
+equation `c_0(n)*S(n) + ... + c_r(n)*S(n + r) = g(n)` with polynomial
+coefficients, found by creative telescoping, and the first values `S(0),
+..., S(m - 1)` computed term by term, as many as the recurrence needs to
+determine every later value (past the integer zeros of `c_r`). The
+recurrence holds for every integer `n >= 0` as it is written, the
+convention of `rsolve_linear` and `holonomic_sequence` (one which holds
+from `n = s` on is written with `n + s` in place of `n`); it is checked
+against the sums at the first values of `n`.
+
+A pair rather than a `HolonomicSequence`: the sequences of
+`solvers/holonomic_sequences.py` have rational values and coefficients
+over `QQ[n]`, while a sum may have parameters (`binomial(n, k)**2*x**k`)
+and an inhomogeneous part where the limits cut the support of the summand
+(`binomial(2*n, k)` up to `n`). The pair is the input of
+`holonomic_sequence`, which makes the sequence of a sum without
+parameters; `homogeneous=True` removes a right-hand side which is a
+hypergeometric term or a polynomial (`q(n)*L(n + 1) - p(n)*L(n) = 0` for
+`g(n + 1)/g(n) = p(n)/q(n)`). With parameters the recurrence is an
+identity in them, and the first values determine the sum wherever the
+leading coefficient has no zero at an integer `n >= m - r`; a zero which
+depends on a parameter (`n + a + 2`) gives no case. A summand with an
+inner sum is taken with that sum in closed form (on the range of the
+outer index: `binomial(2*k, k)` for `Sum(binomial(k, j)**2, (j, 0, k))`
+with `0 <= k <= n`), and there is no recurrence where the inner sum has
+none; the first values and the check add up the inner sums term by term.
+
+```python
+>>> from sympy_extras.core import Function
+>>> from sympy_extras.functions import binomial
+>>> from sympy_extras.concrete.creative import sum_recurrence
+>>> from sympy_extras.solvers.holonomic_sequences import holonomic_sequence
+>>> recurrence, initial = sum_recurrence(binomial(n, k)**3, (k, 0, n))
+>>> recurrence, initial
+(Eq(-8*(n + 1)**2*S(n) + (n + 2)**2*S(n + 2) + (-7*n**2 - 21*n - 16)*S(n + 1), 0), {S(0): 1, S(1): 2})
+>>> print(*holonomic_sequence(recurrence, Function('S')(n), list(initial.values())).terms(8))
+1 2 10 56 346 2252 15184 104960
+
+```
+
+### Multiple sums
+
+A double sum is summed in the order of its limits, by all the methods of a
+single sum. Where that leaves a sum, the summation order is exchanged
+(`sympy_extras.concrete.multisums`), for limits linear in the outer index
+with slopes -1, 0 or 1, and only when no range of either order can be
+reversed: Karr's convention gives a reversed range a negative sum, which is
+no sum over the lattice points of a region, so the exchange is an identity
+only for ordered ranges. A summand symmetric in the two indices over a
+triangle `a <= j <= k <= b` is half the sum over the square plus (or, for
+`j < k`, minus) the sum over the diagonal. The value of the exchanged order
+is returned only when it has no sum left; otherwise the given order's.
+
+The inner sum may leave cases in the outer index: a closed form on a
+condition such as `k <= n`, or a value at a single point `Eq(k, 0)`. A
+condition which holds (or fails) on the whole range of the outer index
+keeps (or drops) its branch; a point `c` adds the difference of its branch
+and the others at `c` when `a <= c <= b`, subtracts it when `b < c < a`
+(Karr's convention) and nothing otherwise. Other conditions are left.
+
+```python
+>>> from sympy_extras.concrete.expr_with_limits import Sum
+>>> N = Symbol('N', integer=True, nonnegative=True)
+>>> i, j = Symbol('i', integer=True), Symbol('j', integer=True)
+>>> Sum(Sum(binomial(N, i)*binomial(i, j)*(-1)**j, (j, 0, i)), (i, 0, N)).doit()
+1
+>>> Sum(binomial(N, j), (j, 0, i), (i, 0, N)).doit()
+2**N*(N + 2)/2
+
+```
+
+### WZ proofs with parameters
+
+`wz_prove(term, closed_form, n, k)` proves `sum_k term = closed_form` for
+generic values of the other symbols: the certificate is a rational
+function of them and may have poles at isolated values (`a + b = n` for
+Vandermonde's identity), where the identity still holds when, as for the
+binomial coefficients of a parameter, both sides are rational functions of
+the parameters at each `n`. The base case is summed over the support of
+the term with expressions in the parameters, and the sums at `n0 + 1` and
+`n0 + 2` are compared too: a certificate does not see a boundary term which
+does not vanish, and `False` is returned when the identity fails there.
+
+```python
+>>> from sympy_extras.concrete.zeilberger import wz_prove
+>>> a, b, x = Symbol('a'), Symbol('b'), Symbol('x')
+>>> wz_prove(binomial(a, k)*binomial(b, n - k), binomial(a + b, n), n, k)
+True
+>>> wz_prove(binomial(n, k)*x**k, 2*(1 + x)**n, n, k)
+False
 
 ```
 

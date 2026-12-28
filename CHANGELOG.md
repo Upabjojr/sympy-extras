@@ -36,6 +36,49 @@ remove public functions. Breaking changes are listed here when they happen.
   whose parts diverge separately is in docs/conventions.md (*Euler sums
   and series of zeta values*).
 
+### Summation round, task SE
+
+- `sum_recurrence(f, (k, a, b))` (`concrete/creative.py`): the recurrence
+  of a definite sum which has no closed form, with the first values which
+  determine the sum through it, as the pair `(recurrence, initial)`: the
+  Franel numbers `Sum(binomial(n, k)**3, (k, 0, n))`, the central Delannoy
+  numbers, the Apéry numbers `Sum(binomial(n, k)**2*binomial(n + k,
+  k)**2, (k, 0, n))`, sums with parameters (`binomial(n, k)**2*x**k`).
+  The recurrence holds for `n >= 0` as it is written and is checked
+  against the sums; `holonomic_sequence(recurrence, S(n),
+  list(initial.values()))` makes it a `HolonomicSequence`, and
+  `homogeneous=True` removes a hypergeometric right-hand side. An inner
+  sum with a closed form is allowed: the sum over `k <= n` of
+  `binomial(n, k)*Sum(binomial(k, j)**2, (j, 0, k))` gets
+  `(n + 2)*S(n + 2) - 3*(2*n + 3)*S(n + 1) + 5*(n + 1)*S(n) = 0`.
+- Multiple sums (`concrete/multisums.py`, tried first by `Sum.doit`): a
+  double sum whose given order leaves a sum is summed in the exchanged
+  order (limits with slopes -1, 0, 1, no reversed range), and a symmetric
+  summand over a triangle as half the square and the diagonal:
+  `Sum(binomial(n, j), (j, 0, k), (k, 0, n))` is `2**n*(n + 2)/2` and
+  `Sum(binomial(n, j)*binomial(n, k), (j, 0, k), (k, 0, n))` is `(4**n +
+  binomial(2*n, n))/2`. A `Piecewise` with conditions in the index, as an
+  inner sum leaves it, is summed: `Sum(Sum(binomial(n, k)*binomial(k,
+  j)*(-1)**j, (j, 0, k)), (k, 0, n))` is `1` (it stayed
+  `Sum(Piecewise((1, Eq(k, 0)), (0, True)), (k, 0, n))`), and the sums of
+  `binomial(n, k)*binomial(n - k, j)` over `j <= n - k` and `k <= n` are
+  `3**n`.
+- `wz_prove` proves identities with parameters: the WZ identity is
+  checked through the rational shift quotients (the powers `x**k` and
+  `(1 + x)**n` were not combined, and `binomial(n, k)*x**k` summing to
+  `(1 + x)**n` was not proved), the base case is summed with terms which
+  are expressions in the parameters (`(-1)**k*binomial(n, k)/(k + a)` had
+  no base case), and the sums at `n0 + 1` and `n0 + 2` are compared too
+  (`False` when they differ). A base case whose support is not found is
+  no longer summed over its first 400 terms only.
+- `definite_sum` gives the cases of the joint points of a parameter and
+  the limit and of the zero bases of powers in the limit, as
+  `zeilberger_sum` does, and writes quotients of gamma functions as rising
+  factorials: the sum of `(-1)**k*binomial(n, k)/binomial(a + k, k)` was
+  `a/(a + n)`, 0 at `a = 0`, `n = 0` where the sum is 1; that of
+  `k*x**k*binomial(n, k)` was `nan` at `x = -1`, `n = 0`; that of
+  `(-1)**k*binomial(a, k)` was `nan` at every negative integer `a`.
+
 ### Fixed
 
 - Operations of two `Poly` in different generators unify their domains:

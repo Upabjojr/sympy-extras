@@ -37,6 +37,9 @@ def methods() -> list[SumMethod]:
     # task SC: Euler sums (harmonic numbers and polygamma functions) and series of zeta values
     from .eulersums import euler_series_method
     found.append(euler_series_method)
+    # task SE: a Piecewise with conditions in the index (the cases an inner sum leaves in the index of a double sum)
+    from .multisums import piecewise_sum
+    found.append(piecewise_sum)
     return found
 
 
