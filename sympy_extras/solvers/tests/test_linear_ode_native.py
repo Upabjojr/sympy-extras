@@ -157,8 +157,13 @@ def test_special_functions() -> None:
         assert simplify(z.diff(x, 2) + x*z) == ZERO
     t = Symbol('t')
     assert str(whittaker_m(ZERO, Rational(1, 2), t)) == 't*exp(-t/2)*hyper((1,), (2,), t)'
-    found = hypergeometric_solutions(-1/(4*x**2) - 1/(4*(x - 1)**2) + 1/(x*(x - 1)), x)
-    assert found is not None and len(found) == 1
+    r = -1/(4*x**2) - 1/(4*(x - 1)**2) + 1/(x*(x - 1))
+    found = hypergeometric_solutions(r, x)
+    # logarithmic at 0 and 1: the second solution is the one at infinity
+    assert found is not None and len(found) == 2
+    for z in found:
+        residual = z.diff(x, 2) - r*z
+        assert all(abs(complex(residual.subs(x, v).evalf(30))) < 1e-20 for v in (Rational(1, 3), Rational(2, 3)))
 
 
 def test_upoly() -> None:

@@ -525,6 +525,18 @@ def _common_prefix(lists: list[list[Boolean]]) -> list[Boolean]:
     return prefix
 
 
+def _bound_variables(expr: Basic) -> set[Symbol]:
+    """The symbols which a condition must not have to leave ``expr``: its
+    bound symbols, and the variable of an indefinite integral (the
+    antiderivative of a ``Piecewise`` is continuous, its branches folded
+    out are not)."""
+    from sympy_extras.integrals.integral import Integral
+    found = set(expr.bound_symbols)
+    if isinstance(expr, Integral):
+        found.add(expr.variable)
+    return found
+
+
 # PORTED FROM SYMPY: sympy/functions/elementary/piecewise.py:piecewise_fold
 def piecewise_fold(expr: Expr, evaluate: Optional[bool] = True) -> Expr:
     """The ``Piecewise`` parts of ``expr`` brought to the top: ``x +
@@ -596,9 +608,17 @@ def piecewise_fold(expr: Expr, evaluate: Optional[bool] = True) -> Expr:
         parts: list[Basic] = list(args) if len(args) == len(expr.args) or isinstance(expr, (Add, Mul)) \
             else list(expr.args)
         options: list[list[tuple[Basic, Boolean]]] = []
+        bound = _bound_variables(expr)
         for part in parts:
             f = piecewise_fold(part) if isinstance(part, Expr) else part
-            options.append([(pair.expr, pair.cond) for pair in f.args] if isinstance(f, Piecewise) else [(f, true)])
+            # (not SymPy's: a Piecewise whose conditions have a variable bound by the node stays inside it:
+            # Integral(Piecewise((exp(x), x < 1), (0, True)), (x, 0, 2)) was folded into Piecewise((-1 +
+            # exp(2), x < 1), (0, True)), not -1 + E, and the indefinite integral into an antiderivative
+            # which jumps at 1, a wrong particular solution of y' + y = Piecewise((1, x < 1), (0, True)))
+            if isinstance(f, Piecewise) and not any(pair.cond.free_symbols & bound for pair in f.args):
+                options.append([(pair.expr, pair.cond) for pair in f.args])
+            else:
+                options.append([(f, true)])
         for combination in product(*options):
             expressions = tuple(e for e, _ in combination)
             conditions: list[Boolean] = [c for _, c in combination]
