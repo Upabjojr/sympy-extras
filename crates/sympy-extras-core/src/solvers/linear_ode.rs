@@ -1752,7 +1752,7 @@ pub fn dsolve_linear(
     special_values: bool,
 ) -> PolyResult<Vec<Basic>> {
     let l: LinearOperator = LinearOperator::from_equation(equation, f)?;
-    let found: Vec<Basic> = solve_operator(&l, f, use_kovacic, use_dsolve, true)?;
+    let found: Vec<Basic> = real_forms(solve_operator(&l, f, use_kovacic, use_dsolve, true)?, &l)?;
     if !special_values {
         return Ok(found);
     }
@@ -1760,6 +1760,57 @@ pub fn dsolve_linear(
         Ok(Some(dsolve_linear(at, f, use_kovacic, use_dsolve, true)?))
     };
     crate::solvers::ode_cases::basis_cases(&found, &crate::solvers::ode_cases::as_zero(equation)?, f, &solve_at)
+}
+
+/// `found` with each pair of solutions conjugate to each other (the one with
+/// `I` replaced by `-I`) replaced by the real and imaginary parts `(u + v)/2`,
+/// `(u - v)/(2 I)` of an operator without `I`, written with sines and cosines
+/// (`sin(x)/x` and `cos(x)/x` for `exp(-I*x)/x` and `exp(I*x)/x`):
+/// combinations of solutions, so solutions for any values of the parameters,
+/// and real for real ones. A pair whose parts still have `I` is kept
+/// (`_real_forms`).
+fn real_forms(found: Vec<Basic>, l: &LinearOperator) -> PolyResult<Vec<Basic>> {
+    use crate::core::rewriting::{rewrite, RewriteHints};
+    let i_unit: Basic = Basic::atom(Head::ImaginaryUnit);
+    if l.coefficients.iter().any(|c| c.has(&i_unit)) {
+        return Ok(found);
+    }
+    let x: &Basic = &l.x;
+    let mut result: Vec<Basic> = found;
+    let conjugation: [(Basic, Basic); 1] = [(i_unit.clone(), neg(&i_unit)?)];
+    for i in 0..result.len() {
+        let u: Basic = result[i].clone();
+        if !u.has(&i_unit) {
+            continue;
+        }
+        for j in i + 1..result.len() {
+            let v: Basic = result[j].clone();
+            if !v.has(&i_unit) || normal(&sub(&replaced(&u, &conjugation)?, &v)?)? != Basic::zero() {
+                continue;
+            }
+            let mut parts: Vec<Basic> = Vec::new();
+            for combination in [
+                div(&add(&[u.clone(), v.clone()])?, &int(2))?,
+                div(&sub(&u, &v)?, &mul(&[int(2), i_unit.clone()])?)?,
+            ] {
+                let rewritten: Basic = rewrite(&combination, &[], "cos", &RewriteHints::default())?;
+                let part: Basic = normal(&expand(&rewritten)?)?;
+                // without a numerical factor or a leading minus sign
+                let (n, d) = numer_denom(&part)?;
+                let mut n: Basic = content(&n)?.1;
+                if crate::core::printing::could_extract_minus_sign(&n) {
+                    n = neg(&n)?;
+                }
+                parts.push(div(&n, &d)?);
+            }
+            if parts.iter().all(|p| !p.has(&i_unit) && *p != Basic::zero() && p.has(x)) {
+                result[i] = parts[0].clone();
+                result[j] = parts[1].clone();
+            }
+            break;
+        }
+    }
+    Ok(result)
 }
 
 /// The equation `L(y) = 0` in the function `y` of `x` (`_equation`).
@@ -1787,12 +1838,15 @@ pub(crate) fn solve_operator(
     if n == 1 {
         // y' = -a_0/a_1 y
         let rho: Basic = normal(&neg(&div(&l.coefficients[0], &l.coefficients[1])?)?)?;
-        return Ok(vec![
-            match crate::integrals::indefinite::closed_antiderivative(&rho, x, true, false, None)? {
-                Some(integral) => exp(&integral)?,
-                None => exp(&crate::integrals::integral::integral(&rho, x, None)?)?,
-            },
-        ]);
+        let (powers, rest) = logarithmic_part(&rho, x)?;
+        if rest == Basic::zero() {
+            return Ok(vec![powers]);
+        }
+        let exponent: Basic = match crate::integrals::indefinite::closed_antiderivative(&rest, x, true, false, None)? {
+            Some(integral) => integral,
+            None => crate::integrals::integral::integral(&rest, x, None)?,
+        };
+        return Ok(vec![mul(&[powers, exp(&exponent)?])?]);
     }
     let mut found: Vec<Basic> = Vec::new();
     found.extend(rational_solutions(l)?);
@@ -1816,6 +1870,20 @@ pub(crate) fn solve_operator(
             }
         }
     }
+    let mut special: Option<Vec<Basic>> = None;
+    if found.is_empty() && n == 2 {
+        // the classical orthogonal polynomials and the complete elliptic
+        // integrals are preferred to the Liouvillian forms of Kovacic's
+        // algorithm (chebyshevt(n, x), not exp(n*log(x + sqrt(x**2 - 1))))
+        let equation: Basic = equation_of(l)?;
+        let y: Basic = function_of("y", x)?;
+        special = attempt(|| special_solutions(&equation, &y))?.flatten();
+        if let Some(special) = special.as_ref().filter(|v| v.len() == 2) {
+            if special.iter().all(named_only) {
+                return Ok(special.clone());
+            }
+        }
+    }
     if found.len() < n && n == 2 && use_kovacic {
         let equation: Basic = equation_of(l)?;
         let y: Basic = function_of("y", x)?;
@@ -1828,9 +1896,11 @@ pub(crate) fn solve_operator(
         }
     }
     if found.len() < n && n == 2 {
-        let equation: Basic = equation_of(l)?;
-        let y: Basic = function_of("y", x)?;
-        let special: Option<Vec<Basic>> = attempt(|| special_solutions(&equation, &y))?.flatten();
+        if special.is_none() {
+            let equation: Basic = equation_of(l)?;
+            let y: Basic = function_of("y", x)?;
+            special = attempt(|| special_solutions(&equation, &y))?.flatten();
+        }
         if let Some(special) = special.filter(|v| !v.is_empty()) {
             let mut all: Vec<Basic> = found.clone();
             all.extend(special);
@@ -1871,8 +1941,45 @@ fn solution_parts(equation: &Basic, y: &Basic) -> PolyResult<Option<Vec<Basic>>>
     crate::solvers::dsolve::solution_parts(equation, y)
 }
 
+/// Whether the only functions of `e` are elementary ones and the classical
+/// orthogonal polynomials or complete elliptic integrals (`_named_only`).
+fn named_only(e: &Basic) -> bool {
+    let elementary = |f: &Head| matches!(f, Head::Function(Function::Exp | Function::Log));
+    let named = |f: &Head| {
+        matches!(
+            f,
+            Head::Function(
+                Function::EllipticE
+                    | Function::EllipticK
+                    | Function::AssocLegendre
+                    | Function::ChebyshevT
+                    | Function::ChebyshevU
+                    | Function::Gegenbauer
+                    | Function::Jacobi
+                    | Function::Legendre
+            )
+        )
+    };
+    let nodes: Vec<Basic> = e.preorder();
+    let applications: Vec<&Basic> = nodes.iter().filter(|n| is_application(n)).collect();
+    applications.iter().all(|n| elementary(n.head()) || named(n.head()))
+        && applications.iter().any(|n| !elementary(n.head()))
+}
+
+/// Whether the node is an applied function (Python's class `Application`:
+/// not `Hyper`, `MeijerG` or `Piecewise`).
+fn is_application(node: &Basic) -> bool {
+    matches!(node.head(), Head::Function(_) | Head::Undefined(_))
+}
+
 /// `found` extended by the solutions of the operator reduced by the first
-/// solution (`_by_reduction`).
+/// solution (`y1 * Integral(v)` for its solutions `v`), `None` when the first
+/// one is not a solution. A hyperexponential `v` with poles at ordinary points
+/// (the zeros of `y1`) is integrated after the Hermite reduction of those
+/// poles ([`hermite_split`]), and the product is written as an elementary part
+/// plus `y1` times the special functions (`(2*x**2 - 1)*erfi(x) -
+/// 2*x*exp(x**2)/sqrt(pi)`, not `y1` times a quotient by `8*x**2 - 4`)
+/// (`_by_reduction`).
 fn by_reduction(
     l: &LinearOperator,
     f: &Basic,
@@ -1891,6 +1998,20 @@ fn by_reduction(
     let reduced: Vec<Basic> = solve_operator(&m, f, use_kovacic, use_dsolve, factorize)?;
     let mut found: Vec<Basic> = found.to_vec();
     for v in reduced {
+        if let Some((u, s, t)) = attempt(|| hermite_split(&v, l.leading_coefficient(), x))?.flatten() {
+            let remainder: Basic = normal(&mul(&[u.clone(), t])?)?;
+            let rest: Basic = if remainder == Basic::zero() {
+                Basic::zero()
+            } else {
+                match crate::integrals::indefinite::closed_antiderivative(&remainder, x, false, true, None)? {
+                    Some(rest) => rest,
+                    None => crate::integrals::integral::integral(&remainder, x, None)?,
+                }
+            };
+            found.push(split_product(y1, &u, &s, &rest, x)?);
+            found = independent(&found, x)?;
+            continue;
+        }
         let w: Basic = match crate::integrals::indefinite::closed_antiderivative(&v, x, false, true, None)? {
             Some(w) => w,
             // the quadrature is left unevaluated
@@ -1906,6 +2027,295 @@ fn by_reduction(
         found = independent(&found, x)?;
     }
     Ok(Some(found))
+}
+
+/// The polynomial of an expression, `None` when it is none (Python's `except
+/// ValueError`).
+fn polynomial_or_none(e: &Basic, x: &Basic) -> PolyResult<Option<UPoly>> {
+    match UPoly::of(e, x) {
+        Ok(p) => Ok(Some(p)),
+        Err(PolyError::Value(_)) => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+/// `(prod g**c, rest)` with `rho = sum c*g'/g + rest` over the simple
+/// irreducible factors `g` of the denominator of `rho` at which its residues
+/// are a number `c`: `exp(Integral(rho))` is `prod g**c * exp(Integral(rest))`
+/// without the `RootSum` of the integration of `c*g'/g` over the roots of `g`
+/// (`_logarithmic_part`).
+fn logarithmic_part(rho: &Basic, x: &Basic) -> PolyResult<(Basic, Basic)> {
+    let nothing = || (Basic::one(), rho.clone());
+    let (num, den) = numer_denom(&normal(rho)?)?;
+    let Some(num_poly) = polynomial_or_none(&num, x)? else {
+        return Ok(nothing());
+    };
+    let Some(den_poly) = polynomial_or_none(&den, x)? else {
+        return Ok(nothing());
+    };
+    if den_poly.degree() < 1 {
+        return Ok(nothing());
+    }
+    let mut powers: Vec<Basic> = Vec::new();
+    let mut logarithmic: Vec<Basic> = Vec::new();
+    for (g_expr, multiplicity) in factor_list(&den, x)? {
+        if multiplicity != 1 {
+            continue;
+        }
+        let Some(g) = polynomial_or_none(&g_expr, x)?.filter(|g| g.degree() >= 1) else {
+            continue;
+        };
+        let (cofactor, remainder) = den_poly.div(&g)?;
+        if !remainder.is_zero() {
+            continue;
+        }
+        // num = c*cofactor*g' modulo g for a constant c
+        let target: UPoly = num_poly.rem(&g)?;
+        let dg: Basic = g.diff()?.as_expr()?;
+        let unit: UPoly = UPoly::of(&normal(&expand(&mul(&[cofactor.as_expr()?, dg.clone()])?)?)?, x)?.rem(&g)?;
+        if target.is_zero() || unit.is_zero() || target.degree() != unit.degree() {
+            continue;
+        }
+        let c: Basic = normal(&div(&target.lc(), &unit.lc())?)?;
+        // a symbolic residue stays in the rest: the integration of x**(a - 1)
+        // needs the case a = 0, that of exp((a - 1)*log(x)) is generic
+        if !crate::core::assumptions::is_number(&c) || !target.sub_poly(&unit.scaled(&c)?)?.is_zero() {
+            continue;
+        }
+        powers.push(pow(&g_expr, &c)?);
+        logarithmic.push(div(&mul(&[c, dg])?, &g_expr)?);
+    }
+    if powers.is_empty() {
+        return Ok(nothing());
+    }
+    Ok((product(&powers)?, normal(&sub(rho, &sum(&logarithmic)?)?)?))
+}
+
+/// `exp(Integral(omega))` for a rational `omega`, up to a constant, as powers
+/// of polynomials times an exponential (`None` when the integral is not
+/// found) (`_exp_integral`).
+fn exp_integral(omega: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    let (powers, rest) = logarithmic_part(omega, x)?;
+    if rest == Basic::zero() {
+        return Ok(Some(powers));
+    }
+    match crate::integrals::indefinite::closed_antiderivative(&rest, x, false, false, None)? {
+        Some(integral) => Ok(Some(mul(&[powers, exp(&integral)?])?)),
+        None => Ok(None),
+    }
+}
+
+/// Whether `t` is built of powers, products and exponentials only
+/// (`_hyperexponential_term`).
+fn hyperexponential_term(t: &Basic) -> bool {
+    t.preorder()
+        .iter()
+        .all(|n| n.is_function(Function::Exp) || !is_application(n))
+}
+
+/// `y1*(U*S + rest)` written as `U*R + y1*others`: the terms of `rest` which
+/// are `U` times a rational function joined to `y1*U*S` (`R` rational), `y1`
+/// times the other terms (the special functions) as a product, without a
+/// rational content (`_split_product`).
+fn split_product(y1: &Basic, u: &Basic, s: &Basic, rest: &Basic, x: &Basic) -> R {
+    let terms: Vec<Basic> = crate::core::expr::terms_of(rest);
+    let mut plain: Vec<Basic> = Vec::new();
+    let mut others: Vec<Basic> = Vec::new();
+    for t in terms {
+        let ratio: Option<Basic> = if hyperexponential_term(&t) {
+            Some(normal(&div(&t, u)?)?)
+        } else {
+            None
+        };
+        match ratio.filter(|r| is_rational_function(r, x)) {
+            Some(ratio) => plain.push(ratio),
+            None => others.push(t),
+        }
+    }
+    // the rational factors of U go into R
+    let (rational, transcendental): (Vec<Basic>, Vec<Basic>) = crate::core::expr::factors_of(u)
+        .into_iter()
+        .partition(|f| is_rational_function(f, x));
+    let u: Basic = product(&transcendental)?;
+    let sums: Basic = add(&[s.clone(), sum(&plain)?])?;
+    let r: Basic = normal(&mul(&[mul(&[y1.clone(), sums])?, product(&rational)?])?)?;
+    let mut joined: Basic = Basic::zero();
+    if r != Basic::zero() {
+        let (n, d) = numer_denom(&r)?;
+        let (cn, n1) = content(&n)?;
+        let (cd, d1) = content(&d)?;
+        joined = mul(&[div(&cn, &cd)?, div(&mul(&[u, n1])?, &d1)?])?;
+    }
+    let mut special: Basic = Basic::zero();
+    if !others.is_empty() {
+        let (cy, y1p) = content(y1)?;
+        let (co, op) = content(&sum(&others)?)?;
+        special = mul(&[mul(&[cy, co])?, mul(&[y1p, op])?])?;
+    }
+    let result: Basic = add(&[joined, special])?;
+    if result.is_add() {
+        let (content, primitive) = crate::core::expr::primitive(&result)?;
+        if content != Basic::zero() {
+            return Ok(primitive);
+        }
+    }
+    Ok(result)
+}
+
+/// The rational content of a sum, or the numerical coefficient of a product,
+/// and the rest (`_content`).
+fn content(e: &Basic) -> PolyResult<(Basic, Basic)> {
+    if e.is_add() {
+        return crate::core::expr::primitive(e);
+    }
+    Ok(crate::core::expr::as_coeff_mul(e))
+}
+
+/// `(U, S, T)` with `Integral(v) = c*(U*S + Integral(U*T))` for a constant `c`
+/// (`S`, `T` rational) for a hyperexponential `v` (`v'/v` rational) with poles
+/// of order `k >= 2` at points which are not zeros of `leading` (the zeros of
+/// the first solution of a reduction of order): `v = c*U/Q`, `Q` the product
+/// of those (primitive) factors `g**k`, `S = N/prod g**(k - 1)` with the
+/// polynomial `N` of degree below that of the denominator such that `T = 1/Q -
+/// S' - (U'/U) S` has no pole at the zeros of `Q` (Hermite's reduction for
+/// hyperexponential integrands; a linear system, solvable when the residues
+/// there vanish, as they do at the ordinary points of a linear equation).
+/// `None` when `v` is not hyperexponential, has no such pole, or the system
+/// has no solution (`_hermite_split`).
+pub fn hermite_split(v: &Basic, leading: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Basic, Basic)>> {
+    if !v.has(x) {
+        return Ok(None);
+    }
+    let omega: Basic = normal(&log_derivative(v, x)?)?;
+    if !is_rational_function(&omega, x) {
+        return Ok(None);
+    }
+    let (num, den) = numer_denom(&omega)?;
+    let (Some(num_poly), Some(den_poly), Some(leading_poly)) = (
+        polynomial_or_none(&num, x)?,
+        polynomial_or_none(&den, x)?,
+        polynomial_or_none(&normal(leading)?, x)?,
+    ) else {
+        return Ok(None);
+    };
+    let mut pieces: Vec<(UPoly, i64)> = Vec::new();
+    for (g_expr, multiplicity) in factor_list(&den, x)? {
+        let Some(g) = polynomial_or_none(&g_expr, x)? else {
+            return Ok(None);
+        };
+        if g.degree() < 1 || g.gcd(&leading_poly)?.degree() > 0 {
+            continue;
+        }
+        if multiplicity != 1 {
+            return Ok(None);
+        }
+        let (cofactor, remainder) = den_poly.div(&g)?;
+        if !remainder.is_zero() {
+            return Ok(None);
+        }
+        let derived: Basic = mul(&[cofactor.as_expr()?, g.diff()?.as_expr()?])?;
+        let slope: UPoly = UPoly::of(&normal(&expand(&derived)?)?, x)?;
+        for k in 2..12 {
+            if num_poly.sub_poly(&slope.scaled(&int(-k))?)?.rem(&g)?.is_zero() {
+                pieces.push((g, k));
+                break;
+            }
+        }
+    }
+    if pieces.is_empty() {
+        return Ok(None);
+    }
+    let mut full: Vec<Basic> = Vec::new();
+    let mut lowered: Vec<Basic> = Vec::new();
+    let mut simple: Vec<Basic> = Vec::new();
+    let mut logarithmic: Vec<Basic> = Vec::new();
+    for (g, k) in &pieces {
+        let e: Basic = g.as_expr()?;
+        full.push(pow(&e, &int(*k))?);
+        lowered.push(pow(&e, &int(k - 1))?);
+        logarithmic.push(div(&mul(&[int(*k), g.diff()?.as_expr()?])?, &e)?);
+        simple.push(e);
+    }
+    let q: Basic = product(&full)?;
+    let q_red: Basic = product(&lowered)?;
+    let big_g: Basic = product(&simple)?;
+    let omega_u: Basic = normal(&add(&[omega, sum(&logarithmic)?])?)?;
+    // U up to a constant (as a solution of the reduction of order is)
+    let mut u: Option<Basic> = exp_integral(&omega_u, x)?;
+    if let Some(found) = &u {
+        if normal(&sub(&log_derivative(found, x)?, &omega_u)?)? != Basic::zero() {
+            u = None;
+        }
+    }
+    let u: Basic = match u {
+        Some(u) => u,
+        None => normal(&mul(&[v.clone(), q.clone()])?)?,
+    };
+    let (a, b) = numer_denom(&omega_u)?;
+    let mut weights: Vec<Basic> = Vec::new();
+    for ((g, k), e) in pieces.iter().zip(&simple) {
+        let slope: Basic = mul(&[int(k - 1), g.diff()?.as_expr()?])?;
+        weights.push(mul(&[slope, normal(&div(&big_g, e)?)?])?);
+    }
+    let weights: Basic = sum(&weights)?;
+    let Some(q_poly) = polynomial_or_none(&expand(&q)?, x)? else {
+        return Ok(None);
+    };
+    let Some(degree) = polynomial_or_none(&expand(&q_red)?, x)?.map(|p| p.degree()) else {
+        return Ok(None);
+    };
+    let reduced = |e: &Basic| -> PolyResult<UPoly> { UPoly::of(&expand(e)?, x)?.rem(&q_poly) };
+    let monomial = |j: i64| if j == 0 { Ok(Basic::one()) } else { pow(x, &int(j)) };
+    // the numerator of T*Q*B for N: B - B G N' + B N weights - G A N, linear in N
+    let mut columns: Vec<UPoly> = Vec::new();
+    for j in 0..degree {
+        let m: Basic = monomial(j)?;
+        columns.push(reduced(&add(&[
+            mul(&[neg(&b)?, big_g.clone(), diff(&m, x, 1)?])?,
+            mul(&[b.clone(), m.clone(), weights.clone()])?,
+            neg(&mul(&[big_g.clone(), a.clone(), m])?)?,
+        ])?)?);
+    }
+    let constant: UPoly = reduced(&b)?;
+    let rows: Vec<Vec<Basic>> = (0..q_poly.degree())
+        .map(|i| {
+            columns
+                .iter()
+                .map(|c| c.coeff(i))
+                .chain(std::iter::once(constant.coeff(i)))
+                .collect()
+        })
+        .collect();
+    let last: usize = columns.len();
+    let mut chosen: Option<Vec<Basic>> = None;
+    for vector in nullspace(&rows, last + 1)? {
+        if normal(&vector[last])? != Basic::zero() {
+            chosen = Some(vector);
+            break;
+        }
+    }
+    let Some(vector) = chosen else {
+        return Ok(None);
+    };
+    let mut terms: Vec<Basic> = Vec::new();
+    for j in 0..degree {
+        let c: Basic = normal(&div(&vector[j as usize], &vector[last])?)?;
+        terms.push(mul(&[c, monomial(j)?])?);
+    }
+    let s: Basic = normal(&div(&sum(&terms)?, &q_red)?)?;
+    let t: Basic = normal(&sub(
+        &sub(&pow(&q, &int(-1))?, &diff(&s, x, 1)?)?,
+        &mul(&[omega_u, s.clone()])?,
+    )?)?;
+    let t_den: Basic = numer_denom(&t)?.1;
+    let (Some(t_poly), Some(g_poly)) = (polynomial_or_none(&t_den, x)?, polynomial_or_none(&expand(&big_g)?, x)?)
+    else {
+        return Ok(None);
+    };
+    if t_poly.gcd(&g_poly)?.degree() > 0 {
+        return Ok(None);
+    }
+    Ok(Some((u, s, t)))
 }
 
 /// Independent solutions of `L` through a factorisation into at least two
@@ -1926,4 +2336,110 @@ fn solve_by_factorization(
         solve_operator(&m.primitive()?, f, use_kovacic, use_dsolve, false)
     };
     independent(&solve_factored(&factorization.factors, &solver)?, &l.x)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unknown(x: &Basic) -> Basic {
+        function_of("y", x).unwrap()
+    }
+
+    /// The doctest of `_hermite_split`.
+    #[test]
+    fn hermite_reduction_at_the_ordinary_points() {
+        let x: Basic = crate::core::symbol::Symbol::new("x", &[]).0;
+        let x2: Basic = pow(&x, &int(2)).unwrap();
+        let shifted: Basic = sub(&x2, &Basic::half()).unwrap();
+        let v: Basic = div(&exp(&x2).unwrap(), &pow(&shifted, &int(2)).unwrap()).unwrap();
+        let (u, s, t) = hermite_split(&v, &int(1), &x).unwrap().unwrap();
+        assert_eq!(
+            [u.to_string(), s.to_string(), t.to_string()],
+            ["exp(x**2)", "-x/(4*x**2 - 2)", "1/2"]
+        );
+    }
+
+    /// `y'' + 2 y'/x + y = 0` (it gave `exp(-I*x)/x`, `exp(I*x)/x`), and the
+    /// second solution of `y'' - 2 x y' + 6 y = 0` (it was `y1` times a quotient
+    /// by `y1**2`).
+    #[test]
+    fn real_forms_and_the_reduction_of_order() {
+        let x: Basic = crate::core::symbol::Symbol::new("x", &[]).0;
+        let y: Basic = unknown(&x);
+        let d = |k: u64| diff(&y, &x, k).unwrap();
+        let spherical: Basic = add(&[d(2), div(&mul(&[int(2), d(1)]).unwrap(), &x).unwrap(), y.clone()]).unwrap();
+        let texts = |equation: &Basic| -> Vec<String> {
+            dsolve_linear(equation, &y, true, true, false)
+                .unwrap()
+                .iter()
+                .map(|s| s.to_string())
+                .collect()
+        };
+        assert_eq!(texts(&spherical), ["cos(x)/x", "sin(x)/x"]);
+        let hermite: Basic = add(&[
+            d(2),
+            mul(&[int(-2), x.clone(), d(1)]).unwrap(),
+            mul(&[int(6), y.clone()]).unwrap(),
+        ])
+        .unwrap();
+        assert_eq!(
+            texts(&hermite)[1],
+            "2*(1 - x**2)*exp(x**2) + sqrt(pi)*(2*x**3 - 3*x)*erfi(x)"
+        );
+    }
+
+    /// `sum_i sum_k rows[i][k] x**k y^(i) / d`.
+    fn equation_of(rows: &[&[i64]], d: i64, x: &Basic, y: &Basic) -> Basic {
+        let mut terms: Vec<Basic> = Vec::new();
+        for (i, row) in rows.iter().enumerate() {
+            let derivative: Basic = if i == 0 {
+                y.clone()
+            } else {
+                crate::core::function::diff(y, &[(x.clone(), i as u64)]).unwrap()
+            };
+            for (k, c) in row.iter().enumerate() {
+                let c: Basic = Basic::from_rational(crate::numbers::Rat::from(*c) / crate::numbers::Rat::from(d));
+                let power: Basic = crate::core::power::pow(x, &Basic::int(k as i64)).unwrap();
+                let term: Basic = crate::core::mul::mul(&[c, power]).unwrap();
+                terms.push(crate::core::mul::mul(&[term, derivative.clone()]).unwrap());
+            }
+        }
+        crate::core::add::add(&terms).unwrap()
+    }
+
+    /// The values of the Python function: the second solutions of Laguerre's and
+    /// Legendre's equations, a first order equation without a `RootSum`, and an
+    /// equation of the third order.
+    #[test]
+    fn solutions_of_the_reference() {
+        let x: Basic = crate::core::symbol::Symbol::new("x", &[]).0;
+        let y: Basic = unknown(&x);
+        let cases: [(&[&[i64]], i64, &str); 4] = [
+            (
+                &[&[3], &[1, -1], &[0, 1]],
+                1,
+                "[x**3 - 9*x**2 + 18*x - 6, (-x**2 + 8*x - 11)*exp(x) + (x**3 - 9*x**2 + 18*x - 6)*Ei(x)]",
+            ),
+            (
+                &[&[12], &[0, -2], &[1, 0, -1]],
+                1,
+                "[x**3 - 3*x/5, 30*x**2 + 3*(5*x**3 - 3*x)*(log(x - 1) - log(x + 1)) - 8]",
+            ),
+            (&[&[-1, 0, -3], &[1, 1, 0, 1]], 1, "[x**3 + x + 1]"),
+            (
+                &[&[-1], &[], &[], &[1]],
+                1,
+                "[exp(x), exp(x*(-1/2 - sqrt(3)*I/2)), exp(x*(-1/2 + sqrt(3)*I/2))]",
+            ),
+        ];
+        for (rows, d, expected) in cases {
+            let found: Vec<String> = dsolve_linear(&equation_of(rows, d, &x, &y), &y, true, true, true)
+                .unwrap()
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
+            assert_eq!(format!("[{}]", found.join(", ")), expected);
+        }
+    }
 }

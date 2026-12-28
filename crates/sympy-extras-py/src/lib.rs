@@ -29,6 +29,7 @@ mod factor;
 mod galois;
 mod gaussian;
 mod lattice;
+mod linear_calls;
 mod ntheory;
 mod numberfields;
 mod polyerrors;
