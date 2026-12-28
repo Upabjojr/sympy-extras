@@ -62,6 +62,7 @@ function (see AGENTS.md).
 | [The gamma form of `binomial`](#the-gamma-form-of-binomial) | generic, `nan` at its poles | evaluate `binomial` first |
 | [Symbols and points](#symbols-and-points) | a symbol is no point | none |
 | [The order in `srepr`](#the-order-in-srepr) | the printing order | none |
+| [Strings without evaluation, and Python's names](#strings-without-evaluation-and-pythons-names) | the native parser in both modes; `abs`, `max`, `min`, `pow` as `parse_expr` binds them, the other builtins outside the grammar | `parse(text, evaluate=False)` for a call's own `evaluate=True` |
 | [Only exact solutions](#only-exact-solutions) | `solve` returns no decimals | SymPy's `nsolve`, mpmath's `findroot` |
 | [Infinitely many integer solutions](#infinitely-many-integer-solutions) | families in `k, p, q` | none |
 | [Signs and order in `diophantine`](#signs-and-order-in-diophantine) | only the sign changes the equation allows, per factor too; sets of tuples; the zeros of even powers; assumptions on points and representatives, families kept whole; PQa exact | none |
@@ -1968,6 +1969,51 @@ to it after `doit`, not before.
 >>> from sympy_extras.core import srepr
 >>> print(srepr(x + 1))
 Add(Symbol('x'), Integer(1))
+
+```
+
+### Strings without evaluation, and Python's names
+
+`sympify` reads a string with the native parser (`core.parsing`) with and
+without evaluation; SymPy's `parse_expr`, behind the bridge of
+`sympy_extras.interop`, reads only what is outside that grammar (`x!`,
+`lambda`, sets, keyword arguments other than `evaluate=`, Python's `if` and
+`and`). Under `evaluate(False)` the operands of `%` and `//` stay as
+written, a double negation stays, a chain `x + y + z` is one `Add` (a group
+in parentheses stays a group) and a repeated decimal is one rational. SymPy's
+`parse_expr(..., evaluate=False)`, which `sympify` used there before, gave
+`Mod(2*x, y)` for `(x + x) % y`, `x` for `-(-x)`, `0 + 0 + 1/3` for `0.[3]`,
+`5` for the statement `x[0] = 5`, and recursed too deep on 500 terms
+(sympy/sympy#32051).
+
+An imaginary literal is one number (`1/2j` is `-I/2`, Python's value;
+SymPy read `1/2*I`). `x // y` is `floor(x/y)`, SymPy's `Expr.__floordiv__`,
+so `1 // 0` is `zoo` as `1/0` is, while `x % 0` is an error, as `Mod(x, 0)`.
+
+A call may say `evaluate=True` or `evaluate=False` for itself, but within
+`evaluate(False)` no function evaluates, so `sin(0, evaluate=True)` stays
+`sin(0)` there; `parse(text, evaluate=False)` of `core.parsing`, which does
+not set the global flag, gives `0`.
+
+The names of Python's builtin functions are symbols (`id`, `sum`, `len`:
+SymPy's `parse_expr` gives the builtin, which is no expression). Called,
+`abs(x)` is `Abs(x)`, `max` and `min` are `Max` and `Min` (as `parse_expr`
+binds them) and `pow(x, y)` is `x**y`; the others (`round(x)`, `len(x)`)
+are outside the native grammar, so that they have Python's meaning through
+the bridge and are no undefined functions of those names (`abs(x)` was one).
+
+Behind the bridge a `lambda` with a second `:` in its body (a dict, a slice,
+a nested lambda) is refused, since `parse_expr` turned `{1: x}` into the set
+`{1, x}`; the operand of `!` is the primary before it (`f(x)!`, `S.Half!`,
+`not pi!` is `not factorial(pi)`, no expression); a statement is refused.
+
+```python
+>>> from sympy_extras.core import evaluate, sympify
+>>> with evaluate(False):
+...     print(sympify('-(-x) + (x + x) % y'), sympify('0.[3]'), sympify('sin(0, evaluate=True)'))
+-(-x) + Mod(x + x, y) 1/3 sin(0)
+>>> sympify('1/2j'), sympify('abs(x)'), sympify('id'), sympify('7 // 2'), sympify('1 // 0')
+(-I/2, Abs(x), id, 3, zoo)
 
 ```
 

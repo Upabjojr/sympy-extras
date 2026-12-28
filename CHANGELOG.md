@@ -30,6 +30,32 @@ remove public functions. Breaking changes are listed here when they happen.
 - `Metric.geodesic_equations` raises `ValueError` when the parameter is a
   coordinate or a symbol of the metric (the equations had `t(t)`).
 
+### Fixed (SymPy #32051, group E)
+
+- `sympify` of a string (the native parser, and SymPy's `parse_expr`
+  behind the bridge for the rest): an imaginary literal is one number
+  (`1/2j` was `I/2`, `2j**2` was `-2`, `2j!` was `2*factorial(I)`); `%`
+  and `//` are read natively (`Mod`, `floor` of the quotient), so that under
+  `evaluate(False)` `(x + x) % y` is `Mod(x + x, y)` (it was `Mod(2*x, y)`);
+  repeated decimals are exact rationals (`1.5[0]` raised, `0.[3]` without
+  evaluation was `0 + 0 + 1/3`); `evaluate(False)` reads with the native
+  parser too (`-(-x)` was `x`, `x[0] = 5` was `5`, `x + x; y` was `x + x`,
+  `'1\n2'` was `1`) and a chain of 500 terms is one `Add` (RecursionError);
+  `sin(0, evaluate=False)` is read natively (`keyword argument repeated`
+  without evaluation); `abs(x)` is `Abs(x)`, `max`/`min` are `Max`/`Min`
+  and `pow(x, y)` is `x**y` (they were undefined functions named `abs`,
+  `max`, `pow`), the other builtins called (`round(x)`) go to the bridge, and
+  `id`, `sum` are symbols also without evaluation; behind the bridge the
+  operand of `!` is the primary before it (`not pi!` was `factorial(False)`;
+  `f(x)!`, `x.subs(x, 3)!`, `S.Half!`, `[3][0]!` are factorials), a
+  `lambda` with a dict, slice or nested lambda in its body is refused
+  (`lambda x: len({1: x})` was `Lambda(x, 2)`), statements are refused,
+  matrix powers under `evaluate(False)` are refused (the scalar `Pow` of a
+  `MatrixSymbol`), and any error of the evaluated code is a `SympifyError`
+  (`AttributeError`, `NotImplementedError`, `RecursionError` escaped).
+  New module `sympy_extras.interop.parsing` (`parse_with_sympy`). See
+  docs/conventions.md, "Strings without evaluation, and Python's names".
+
 ### Fixed (after the summation round)
 
 - The sum of a rational function with two complex poles from a start far
