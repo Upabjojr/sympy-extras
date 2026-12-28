@@ -39,7 +39,7 @@ from sympy_extras.core.symbol import Dummy, Symbol
 
 __all__ = ['partial_fraction_sum', 'checked_closed_form', 'with_pole_cases', 'with_point_cases',
            'with_cases_at_zero_powers', 'with_cases_below_a_bound', 'with_range_condition', 'with_cases_at_the_ends',
-           'joined_cases', 'sum_of_zero_powers', 'zero_powers', 'without_redundant_cases']
+           'joined_cases', 'sum_of_zero_powers', 'zero_powers', 'without_redundant_cases', 'with_constant_below']
 
 #: the small integers at which the symbols of the condition of a pole are sampled
 _SMALL = (3, 4, 5, 2, 1, 0, -1, -2, -3, -4)
@@ -1598,6 +1598,26 @@ def _joint_candidates(closed: Expr, parameters: list[Symbol], end: tuple[Symbol,
     return points
 
 
+def _taken_branch(value: Expr, rule: dict[Basic, Basic]) -> Optional[Expr]:
+    """The branch of the ``Piecewise`` ``value`` taken at the point
+    ``rule`` (the first whose condition is true there, the earlier ones
+    false); ``value`` itself when it is no ``Piecewise``; ``None`` when a
+    condition is not decided there."""
+    from sympy_extras.functions.elementary.piecewise import Piecewise
+    if not isinstance(value, Piecewise):
+        return value
+    for pair in value.args:
+        try:
+            held = pair.cond._xreplace_evaluated(rule)
+        except (TypeError, ValueError):
+            return None
+        if isinstance(held, BooleanTrue):
+            return pair.expr
+        if not isinstance(held, BooleanFalse):
+            return None
+    return None
+
+
 def with_cases_at_the_ends(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr) -> Expr:
     """``value``, a closed form of the sum of ``f`` from ``a`` to ``b``,
     with a case for each value of a symbol of ``b`` at which the range has
@@ -1631,9 +1651,13 @@ def with_cases_at_the_ends(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr) ->
             continue
         rule: dict[Basic, Basic] = {end[0]: end[1]}
         at = value_at(value, rule)
-        if not at.has(NaN, ComplexInfinity) and not lower_gamma_pole(value, {end[0]: end[1]}):
+        taken = _taken_branch(value, rule)
+        if not at.has(NaN, ComplexInfinity) and not lower_gamma_pole(value if taken is None else taken,
+                                                                    {end[0]: end[1]}):
             # (also at a pole of an incomplete gamma function times a factor which vanishes there: see
-            # lower_gamma_pole)
+            # lower_gamma_pole; in the branch taken there, when it is known: the case n <= -2 of the sum of
+            # 2**k*k/factorial(k + 1) from 0 to n got the cases Eq(n, -3) | Eq(n, -2) of its own value, for
+            # the incomplete gamma function of another branch)
             continue
         direct = _sum_at(f, i, low, high, rule)
         if direct is not None:
@@ -1642,6 +1666,202 @@ def with_cases_at_the_ends(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr) ->
         return value
     branches = [(pair.expr, pair.cond) for pair in value.args] if isinstance(value, Piecewise) else [(value, and_())]
     return piecewise(*cases, *branches)
+
+
+#: the terms of the reversed range at the end of which a constant sum below the range is computed
+_CONSTANT_TERMS = 60
+#: the upper limits below the range at which a closed form is compared with the constant sum there
+_CONSTANT_CHECKS = 6
+
+
+def _linear_in(e: Expr, i: Symbol) -> Optional[tuple[Integer, Expr]]:
+    """The integer slope and the intercept of ``e`` as a linear function of
+    ``i`` with an integer slope, ``None`` otherwise."""
+    slope = e.diff(i)
+    if not isinstance(slope, Integer) or slope.p == 0:
+        return None
+    intercept = (e - slope*i).expand()
+    return None if intercept.has(i) else (slope, intercept)
+
+
+def _gamma_threshold(slope: Integer, intercept: Expr, threshold: int) -> Optional[tuple[str, int]]:
+    """Where ``u = slope*i + intercept`` is an integer at most ``threshold``
+    (a pole of ``gamma(u)`` for ``0``, of ``factorial(u)`` for ``-1``) at an
+    integer ``i``: ``('below', p)`` for every ``i <= p`` (a positive slope),
+    ``('above', q)`` for every ``i >= q`` (a negative one), ``('never',
+    0)`` for an intercept which is a rational number and no integer;
+    ``None`` for another intercept."""
+    from math import ceil, floor
+    if isinstance(intercept, Integer):
+        bound = Rational(threshold - intercept.p, slope.p)
+        if slope.p > 0:
+            return ('below', floor(bound.as_fraction()))
+        return ('above', ceil(bound.as_fraction()))
+    if isinstance(intercept, Rational):
+        # (slope*i + p/q with q > 1 and an integer slope is no integer)
+        return ('never', 0)
+    return None
+
+
+def _vanishing_below(f: Expr, i: Symbol) -> Optional[int]:
+    """The greatest integer ``c`` such that every term of ``f`` at an
+    integer ``i <= c`` is 0, as the term is evaluated (the index substituted
+    first), proved from its factors; ``None`` when it is not proved.
+
+    A term vanishes for every ``i <= p`` when it has a factor
+    ``1/gamma(u)`` or ``1/factorial(u)`` of an argument ``u = s*i + m``
+    with a positive integer slope and an integer intercept, at a pole for
+    every ``i <= p``, and no factor which is infinite at an ``i <= c``:
+    the other factors are free of ``i``; powers ``z**(s*i + m)`` of a
+    ``z`` known nonzero; polynomials in ``i`` with rational coefficients,
+    in the denominator without an integer zero at most ``c``; gamma
+    functions and factorials of ``s*i + m`` with a rational ``m`` which is
+    no integer, or a negative slope and no pole at most ``c``; rising and
+    falling factorials ``rf(x, s*i + m)``, ``ff(x, s*i + m)`` of a rational
+    ``x`` which is no integer. The terms of ``rf(1/2, k)/factorial(k + 1)``
+    vanish for ``k <= -2``.
+
+    >>> from sympy_extras.core import Rational, Symbol
+    >>> from sympy_extras.functions import factorial, gamma, rf
+    >>> from sympy_extras.concrete._sum_checks import _vanishing_below
+    >>> k = Symbol('k', integer=True)
+    >>> _vanishing_below(rf(Rational(1, 2), k)/factorial(k + 1), k), _vanishing_below(2**k/gamma(2*k + 3), k)
+    (-2, -2)
+    >>> _vanishing_below(gamma(k + 3)/factorial(k + 1), k) is None, _vanishing_below(1/factorial(k + 1)/k, k)
+    (True, -2)
+    """
+    from sympy_extras.functions.combinatorial.factorials import Factorial, FallingFactorial, RisingFactorial
+    from sympy_extras.functions.special.gamma_functions import Gamma
+    from sympy_extras.polys.polyerrors import CoercionFailed, PolynomialError
+    from sympy_extras.polys.polytools import factor_list
+    found: Optional[int] = None
+    for term in Add.make_args(f):
+        if not term.has(i):
+            if term.is_zero is True:
+                continue
+            return None
+        zero: Optional[int] = None
+        # (c is below every pole of a factor at a negative slope, and below every integer zero of a denominator)
+        ceiling: Optional[int] = None
+        for factor in Mul.make_args(term):
+            base, exponent = factor.as_base_exp()
+            if not factor.has(i):
+                continue
+            if not base.has(i):
+                if _linear_in(exponent, i) is None or base.is_zero is not False:
+                    return None
+                continue
+            if not isinstance(exponent, Integer) or exponent.p == 0:
+                return None
+            if isinstance(base, (Gamma, Factorial)):
+                form = _linear_in(as_expr(base.args[0]), i)
+                if form is None:
+                    return None
+                poles = _gamma_threshold(form[0], form[1], 0 if isinstance(base, Gamma) else -1)
+                if poles is None:
+                    return None
+                kind, at = poles
+                if kind == 'below':
+                    if exponent.p > 0:
+                        return None
+                    zero = at if zero is None else max(zero, at)
+                elif kind == 'above':
+                    ceiling = at - 1 if ceiling is None else min(ceiling, at - 1)
+                continue
+            if isinstance(base, (RisingFactorial, FallingFactorial)):
+                x, m = as_expr(base.args[0]), as_expr(base.args[1])
+                if not isinstance(x, Rational) or isinstance(x, Integer) or _linear_in(m, i) is None:
+                    return None
+                continue
+            if base.is_polynomial(i) is not True or base.free_symbols - {i}:
+                return None
+            if exponent.p > 0:
+                continue
+            try:
+                _, factors = factor_list(base, i)
+            except (PolynomialError, CoercionFailed, ValueError, NotImplementedError):
+                return None
+            for part, _multiplicity in factors:
+                form = _linear_in(part, i) if part.diff(i).diff(i) == 0 else None
+                if form is None:
+                    continue
+                root = -form[1]/form[0]
+                if isinstance(root, Integer):
+                    ceiling = root.p - 1 if ceiling is None else min(ceiling, root.p - 1)
+        if zero is None:
+            return None
+        bound = zero if ceiling is None else min(zero, ceiling)
+        found = bound if found is None else min(found, bound)
+    return found
+
+
+def with_constant_below(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr) -> Expr:
+    """``value``, a closed form of the sum of ``f`` from the integer ``a``
+    to ``b`` (an integer, linear in an integer symbol), with the case ``b
+    <= c`` of the constant value of the sum there when every term of ``f``
+    at an integer ``i <= c`` is 0 (:func:`_vanishing_below`) and ``value``
+    is not that number at the upper limits ``c``, ``c - 1``, ...: by Karr's
+    convention the sum up to ``b < a - 1`` is ``-(f(b + 1) + ... + f(a -
+    1))``, the same number for every ``b <= c``. The sum of
+    ``rf(1/2, k)/factorial(k + 1)`` from 0 to ``n`` is ``2 - (2*n +
+    1)*rf(1/2, n)/(n + 1)!`` in a form which was ``nan`` for every ``n <=
+    -2`` (``zoo/zoo``), where the sum is 2 (known bugs, batch 30).
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import Rational, Symbol
+    >>> from sympy_extras.functions import factorial, rf
+    >>> from sympy_extras.concrete._sum_checks import with_constant_below
+    >>> k, n = Symbol('k', integer=True), Symbol('n', integer=True)
+    >>> f = rf(Rational(1, 2), k)/factorial(k + 1)
+    >>> with_constant_below((2*factorial(n + 1) - (2*n + 1)*rf(Rational(1, 2), n))/factorial(n + 1), f, k, 0, n)
+    Piecewise((2, n <= -2), ((-(2*n + 1)*RisingFactorial(1/2, n) + 2*factorial(n + 1))/factorial(n + 1), True))
+    """
+    from sympy_extras.core.relational import Equality, le
+    from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
+    low, high = to_expr(a), to_expr(b)
+    if not isinstance(low, Integer) or high.is_integer is not True or not high.free_symbols \
+            or isinstance(high, Infinity):
+        return value
+    c = _vanishing_below(f, i)
+    if c is None:
+        return value
+    c = min(c, low.p - 1)
+    if low.p - 1 - c > _CONSTANT_TERMS:
+        return value
+    # (the index first, as term_at)
+    terms = [term_at(f, i, Integer(j)) for j in range(c + 1, low.p)]
+    if any(t.has(NaN, ComplexInfinity) for t in terms) \
+            or any(not term_at(f, i, Integer(c - j)).is_zero for j in range(_CONSTANT_CHECKS)):
+        return value
+    constant = -add(*terms)
+    same = True
+    for j in range(_CONSTANT_CHECKS):
+        end = _last_of_the_sum(low, high, c - j - low.p + 1)
+        if end is None:
+            same = False
+            break
+        at = value_at(value, {end[0]: end[1]})
+        if at.has(NaN, ComplexInfinity) or (at - constant).expand() != 0:
+            same = False
+            break
+    if same:
+        return value
+    branches = [(pair.expr, pair.cond) for pair in value.args] if isinstance(value, Piecewise) else [(value, and_())]
+
+    def within(condition: Boolean) -> bool:
+        # (a case at points of the range b <= c, Eq(n, -3) | Eq(n, -2), which the new case covers)
+        equations = condition.args if isinstance(condition, Or) else (condition,)
+        for e in equations:
+            if not isinstance(e, Equality) or not isinstance(e.lhs, Symbol) or e.lhs not in high.free_symbols:
+                return False
+            last = value_at(high, {e.lhs: e.rhs})
+            if not isinstance(last, Integer) or last.p > c:
+                return False
+        return True
+    return piecewise((constant, le(high, Integer(c))), *[(e, condition) for e, condition in branches
+                                                         if not within(condition)])
 
 
 def with_point_cases(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr, undefined: bool = True) -> Expr:

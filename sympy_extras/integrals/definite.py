@@ -9510,10 +9510,46 @@ class _Integrator:
         """The integral by the theorems on Meijer G-functions, with their
         convergence condition."""
         from .meijerint import meijerint_definite
-        found = meijerint_definite(f, x, a, b)
+        g, lower, upper, back = self._with_signed_parameters(f, x, a, b)
+        found = meijerint_definite(g, x, lower, upper)
         if found is None or isinstance(found[1], BooleanFalse):
             return None
-        return ConditionalValue(found[0], found[1])
+        if not back:
+            return ConditionalValue(found[0], found[1])
+        return ConditionalValue(_xr(found[0], back), _xr_boolean(found[1], back))
+
+    def _with_signed_parameters(self, f: Expr, x: Symbol, a: Expr, b: Expr
+                                ) -> tuple[Expr, Expr, Expr, dict[Symbol, Expr]]:
+        """``f``, ``a`` and ``b`` with the parameters whose properties
+        (``real``, ``positive``, ``integer``, ...) follow from the
+        assumptions replaced by dummies carrying them, and the substitution
+        back: the theorems on Meijer G-functions read the assumptions of
+        the symbols only (the bug: the integral of ``sin(a*sqrt(x**2 +
+        b**2))/sqrt(x**2 + b**2)`` over ``(0, oo)`` under ``a > 0`` and ``b
+        > 0`` was unevaluated, ``pi*besselj(0, a*b)/2`` for positive
+        symbols)."""
+        from sympy_extras.assumptions.ask import _facts
+        from sympy_extras.assumptions.refine import _Refiner
+        statements = _items(self.assumptions)
+        parameters = sorted((s for s in (f.free_symbols | a.free_symbols | b.free_symbols) - {x}
+                             if isinstance(s, Symbol)), key=lambda s: s.name)
+        if not statements or not parameters:
+            return f, a, b, {}
+        mentioned = {s for statement in statements for s in statement.free_symbols}
+        refiner = _Refiner(_facts(statements, None, parameters))
+        forward: dict[Symbol, Expr] = {}
+        back: dict[Symbol, Expr] = {}
+        for s in parameters:
+            if s not in mentioned:
+                continue
+            dummy = refiner.dummy_for(s)
+            if dummy is None or dummy.assumptions0 == s.assumptions0:
+                continue
+            forward[s] = dummy
+            back[dummy] = s
+        if not forward:
+            return f, a, b, {}
+        return _xr(f, forward), _xr(a, forward), _xr(b, forward), back
 
     def _endpoint_value(self, f: Expr, x: Symbol, a: Expr, b: Expr) -> Optional[ConditionalValue]:
         """An antiderivative (the verified methods of :mod:`.indefinite`,

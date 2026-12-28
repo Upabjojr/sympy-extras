@@ -250,6 +250,44 @@ def _nonnegative_integer_roots(r: Expr, h: Symbol) -> list[int]:
     return sorted(roots)
 
 
+def _dispersion_set(A: _UPoly, B: _UPoly, n: Symbol) -> Optional[list[int]]:
+    """The nonnegative integers ``h`` with ``gcd(A(n), B(n + h)) != 1``
+    (the nonnegative integer roots of the resultant of ``A(n)`` and ``B(n
+    + h)``), from the irreducible factors of ``A`` and ``B``: ``r(n + h)``
+    is ``p(n)`` for monic factors ``p`` of ``A`` and ``r`` of ``B`` of one
+    degree ``d``, which gives ``h`` from the coefficients of ``n**(d - 1)``;
+    ``None`` when they cannot be factored. The resultant of two
+    polynomials of degree 3 with four parameters took a minute (known bugs,
+    batch 30: the symbolic Pfaff-Saalschütz sum spent most of its time
+    there).
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.concrete.gosper import _UPoly, _dispersion_set
+    >>> n, a = symbols('n a')
+    >>> _dispersion_set(_UPoly.of((n + a)*(n + 3), n), _UPoly.of((n + a - 2)*(n - 1), n), n)
+    [2, 4]
+    """
+    from sympy_extras.polys.polyerrors import BasePolynomialError
+    from sympy_extras.polys.polytools import factor_list
+    try:
+        parts = [[f for f, _ in factor_list(_cleared(p, n))[1] if f.has(n)] for p in (A, B)]
+        factors = [[_UPoly.of(f, n).monic() for f in fs] for fs in parts]
+    except (BasePolynomialError, ValueError, TypeError, NotImplementedError):
+        return None
+    found: set[int] = set()
+    for p in factors[0]:
+        d = p.degree()
+        for r in factors[1]:
+            if r.degree() != d or d < 1:
+                continue
+            h = _c((p.nth(d - 1) - r.nth(d - 1))/d)
+            if not isinstance(h, Integer) or h.p < 0 or h.p in found:
+                continue
+            if all(_c(u - v) == ZERO for u, v in zip(r.shift(h).c, p.c)):
+                found.add(h.p)
+    return sorted(found)
+
+
 # PORTED FROM SYMPY: sympy/concrete/gosper.py:gosper_normal
 def gosper_normal(f: Expr, g: Expr, n: Symbol) -> tuple[_UPoly, _UPoly, _UPoly]:
     """The Gosper normal form ``f/g = Z*A*C(n + 1)/(B*C(n))`` of two
@@ -260,10 +298,11 @@ def gosper_normal(f: Expr, g: Expr, n: Symbol) -> tuple[_UPoly, _UPoly, _UPoly]:
     b, B = q.lc(), q.monic()
     C = _UPoly([ONE])
     Z = _c(a / b)
-    h = Dummy('h')
-    shifted = B.shift(h)
-    R = _resultant(A, shifted)
-    for i in _nonnegative_integer_roots(R, h):
+    dispersion = _dispersion_set(A, B, n)
+    if dispersion is None:
+        h = Dummy('h')
+        dispersion = _nonnegative_integer_roots(_resultant(A, B.shift(h)), h)
+    for i in dispersion:
         d = A.gcd(B.shift(Integer(i)))
         A = A.quo(d)
         B = B.quo(d.shift(Integer(-i)))

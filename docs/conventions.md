@@ -23,9 +23,10 @@ function (see AGENTS.md).
 | [Special values of hypergeometric functions](#special-values-of-hypergeometric-functions) | generic gamma form, cases where a polynomial factor of its denominator vanishes | substitute the parameters first |
 | [First values of a recurrence](#the-first-values-of-a-recurrence) | free | none |
 | [Satisfiable with nothing to assign](#satisfiable-with-nothing-to-assign) | `True` | none |
-| [Sums over reversed ranges](#sums-over-reversed-ranges) | Karr's convention; a closed form down to the first undefined term | none |
+| [Sums over reversed ranges](#sums-over-reversed-ranges) | Karr's convention; a closed form down to the first undefined term; a constant case where the terms vanish | none |
 | [Sums of rational functions with irrational or complex poles](#sums-of-rational-functions-with-irrational-or-complex-poles) | polygamma functions at `a - r`, pairs of poles of integer sum reflected to `pi*cot`, real functions without parameters | none |
 | [Euler sums and series of zeta values](#euler-sums-and-series-of-zeta-values) | closed forms on `Abs(w) < 1` and where every part converges; zeta series without parameters | none |
+| [Creative telescoping in `Sum.doit`](#creative-telescoping-in-sumdoit) | tried last, order at most 2, a tenth of the time limit, closed forms checked at `n = 0..10` | `zeilberger_sum` |
 | [A definite sum without a closed form](#a-definite-sum-without-a-closed-form) | `sum_recurrence`: the recurrence (holding for `n >= 0` as written) and the first values; an identity in the parameters | `holonomic_sequence` of the pair, `homogeneous=True` |
 | [Multiple sums](#multiple-sums) | the given order, then the exchanged one where no range can be reversed; a `Piecewise` in the index summed by points and ranges | exchange the limits by hand |
 | [WZ proofs with parameters](#wz-proofs-with-parameters) | generic parameters, checked at `n0`, `n0 + 1`, `n0 + 2` | substitute the values |
@@ -59,7 +60,7 @@ function (see AGENTS.md).
 | [The numbering of `motzkin`](#the-numbering-of-motzkin) | `motzkin(n)` is `M_n` | none |
 | [The Hurwitz zeta at `a = 0, -1, ...`](#the-hurwitz-zeta-at-nonpositive-integers) | the limit from the right in `a` | none |
 | [The gamma form of `binomial`](#the-gamma-form-of-binomial) | generic, `nan` at its poles | evaluate `binomial` first |
-| [Symbols and points](#symbols-and-points) | a symbol is no point | none |
+| [Symbols and points](#symbols-and-points) | a plain symbol may be a point: left open; a real or complex one is no point | declare the symbol `real` |
 | [The order in `srepr`](#the-order-in-srepr) | the printing order | none |
 | [Only exact solutions](#only-exact-solutions) | `solve` returns no decimals | SymPy's `nsolve`, mpmath's `findroot` |
 | [Infinitely many integer solutions](#infinitely-many-integer-solutions) | families in `k, p, q` | none |
@@ -310,6 +311,18 @@ not added or multiplied as if they were independent: the oscillations may
 cancel (`x*(Si(x) - pi/2) + cos(x)` at `oo`, whose limit is 0, was
 `AccumBounds(-2, 2)`). When the parts are not written in one phase the
 limit stays unevaluated (SymPy adds the bounds).
+
+At a symbolic point `c` the limit is that of `f(x + c)` at 0, so that the
+assumptions on `c` reach the computation as on any other parameter; an
+unevaluated result is written back at `c` (known bugs, batch 30: the limit
+of `1/(x - c)` at `c` from the right was left unevaluated, so the integral
+of `atan(1/(x - c))` over `(0, 1)` had no value for `0 < c < 1`).
+
+```python
+>>> limit_under(1/(x - c), x, c, '+', assumptions=c < 1)
+oo
+
+```
 
 ### Limits of functions of unknown growth
 
@@ -800,6 +813,21 @@ Piecewise((1 - 1/(m + 2), m >= -1), (Sum(1/((i + 1)*(i + 2)), (i, 0, m)), True))
 
 ```
 
+Where the terms vanish from some index down (a factor `1/factorial(k +
+1)` at `k <= -2`), the reversed sums below it are all one constant, minus
+the terms between: that is a case of its own, `n <= -2`, also when the
+closed form of the range gives another value there or none (known bugs,
+batch 30: the sum of `rf(1/2, k)/factorial(k + 1)` from 0 to `n` had no
+value at `n <= -4`; it is 2). The constant is taken only when the terms
+just below are seen to vanish and those above it are defined.
+
+```python
+>>> from sympy_extras.functions import factorial, rf
+>>> summation(rf(Rational(1, 2), i)/factorial(i + 1), (i, 0, m))
+Piecewise((2, m <= -2), (-(2*m*RisingFactorial(1/2, m) + RisingFactorial(1/2, m) - 2*factorial(m + 1))/factorial(m + 1), True))
+
+```
+
 ### Euler sums and series of zeta values
 
 A series of harmonic numbers or polygamma functions times a power `w**k`
@@ -835,6 +863,28 @@ Sum(polygamma(1, j) - 1/j, (j, 1, oo))
 Sum(harmonic(j, 2)/j**6, (j, 1, oo))
 >>> summation(zeta(j) - 1, (j, 2, oo)), summation(w**j*zeta(j), (j, 2, oo))
 (1, Sum(w**j*zeta(j), (j, 2, oo)))
+
+```
+
+### Creative telescoping in `Sum.doit`
+
+`Sum.doit` tries Zeilberger's algorithm after every other method has found
+nothing, on a summand hypergeometric in the index and in the symbol `n`
+of the upper limit `s*n + c` (an integer lower limit): a recurrence of
+order at most 2, solved in closed form, within a tenth of the time limit
+of the settings, so that a sum without one gives up fast. The closed form
+is computed for `n >= 0` and kept only when it equals the sum of the terms
+at `n = 0, ..., 10` at two points of the other parameters; the cases of
+the parameters and of the reversed ranges are added as for the other
+methods. A recurrence without a closed form is not an answer of `doit`:
+`zeilberger_sum` gives it (known bugs, batch 30: the sum of `rf(a,
+k)*rf(b, n - k)*binomial(n, k)` stayed unevaluated).
+
+```python
+>>> from sympy_extras.functions import binomial, rf
+>>> p = Symbol('p', integer=True, nonnegative=True)
+>>> Sum(rf(a, k)*rf(b, p - k)*binomial(p, k), (k, 0, p)).doit()
+RisingFactorial(a + b, p)
 
 ```
 
@@ -2108,13 +2158,21 @@ finite. Substitute in `binomial` for the value.
 
 ### Symbols and points
 
-A symbol stands for a number, never for a tuple, so a set of points does not
-contain it: the answer is `False`. SymPy leaves the question open.
+A plain symbol (or an undefined function `f(x)`) may stand for a tuple, as
+in SymPy, so whether a set of points contains it, or a set containing it
+is a subset of one, is left open: an unevaluated `Contains`. A symbol
+declared `real` or `complex` is a number, no point, and the answer is
+`False`. The same holds for products of sets and for a `ConditionSet` of
+points over them (known bugs, batch 30: `PowerSet(FiniteSet(Tuple(1, 2),
+Tuple(3, 4))).contains(FiniteSet(x))` was `False`; until then a symbol was
+never a point here).
 
 ```python
 >>> from sympy_extras.sets import point_set
 >>> from sympy_extras.core import Tuple
 >>> point_set(Tuple(1, 2), Tuple(3, 4)).contains(x)
+Contains(x, {(1, 2), (3, 4)})
+>>> point_set(Tuple(1, 2), Tuple(3, 4)).contains(Symbol('r', real=True))
 False
 
 ```
