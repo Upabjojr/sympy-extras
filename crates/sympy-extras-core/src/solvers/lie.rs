@@ -498,7 +498,7 @@ fn prepare(equations: &[Basic], functions: &[Basic]) -> PolyResult<(Rc<JetSpace>
     Ok((jets, eqs))
 }
 
-fn solve_for(eq: &Basic, s: &Basic) -> PolyResult<Vec<Basic>> {
+pub(crate) fn solve_for(eq: &Basic, s: &Basic) -> PolyResult<Vec<Basic>> {
     if let Ok(poly) = crate::polys::polytools::Poly::new(eq, std::slice::from_ref(s)) {
         if poly.degree(0)? == 2 {
             return crate::polys::polyroots::roots_quadratic(&poly);
@@ -851,7 +851,7 @@ fn reduced_by(eq: &Basic, solved: &[(Basic, Basic)]) -> R {
 }
 
 /// A highest derivative `eq` is linear in, or `None` (`_linear_leading`).
-fn linear_leading(jets: &JetSpace, eq: &Basic) -> PolyResult<Option<Basic>> {
+pub(crate) fn linear_leading(jets: &JetSpace, eq: &Basic) -> PolyResult<Option<Basic>> {
     for s in top_jets(jets, eq) {
         let coefficient: Basic = diff1(eq, &s)?;
         if diff1(&coefficient, &s)? == Basic::zero() && !vanishes(&coefficient)? {

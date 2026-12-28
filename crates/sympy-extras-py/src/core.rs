@@ -8869,7 +8869,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             // second_order, ode and darboux; results as Tuples of their
             // fields, NONE for None, True/False for booleans; flags yes/no
             use sympy_extras_core::solvers::{
-                abel as ab, darboux as db, first_order as fo, ode as od, second_order as so,
+                abel as ab, darboux as db, first_order as fo, ivp as iv, ode as od, second_order as so,
             };
             let none = || sympy_extras_core::core::Symbol::new("NONE", &[]).0;
             let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
@@ -8888,6 +8888,21 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 (c[0].clone(), c[1].clone(), c[2].clone(), c[3].clone())
             };
             let extension = |b: &Basic| if b.to_string() == "NONE" { None } else { Some(b.clone()) };
+            // the initial conditions as Tuple(Tuple(key, value), ...)
+            let conditions = |b: &Basic| -> Vec<(Basic, Basic)> {
+                b.args()
+                    .iter()
+                    .map(|p| (p.args()[0].clone(), p.args()[1].clone()))
+                    .collect()
+            };
+            let shown_condition = |c: &iv::Condition| {
+                tuple(vec![
+                    c.point.clone(),
+                    Basic::int(c.order as i64),
+                    c.value.clone(),
+                    boolean(c.side == iv::Side::Right),
+                ])
+            };
             let timeout = od::default_timeout();
             match a[0].to_string().as_str() {
                 "riccati_ode" => opt(fo::riccati_ode(&a[1], &a[2], flag(&a[3])).map_err(e)?),
@@ -8976,9 +8991,57 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     )
                     .map_err(e)?,
                 ),
-                "solve_ode" => tuple(
-                    od::solve_ode(&a[1], &a[2], number(&a[3]) as u32, flag(&a[4]), timeout, flag(&a[5])).map_err(e)?,
+                // (equation, y, degree, check, special_values[, Tuple(Tuple(key, value), ...) | NONE[, explicit]])
+                "solve_ode" => {
+                    let ics: Option<Vec<(Basic, Basic)>> = a.get(6).filter(|b| b.to_string() != "NONE").map(conditions);
+                    tuple(
+                        od::solve_ode(
+                            &a[1],
+                            &a[2],
+                            number(&a[3]) as u32,
+                            flag(&a[4]),
+                            timeout,
+                            flag(&a[5]),
+                            ics.as_deref(),
+                            a.get(7).map_or(true, flag),
+                        )
+                        .map_err(e)?,
+                    )
+                }
+                "at_other_arguments" => boolean(od::at_other_arguments(&a[1], &a[2])),
+                // (ics, y): Tuple(Tuple(point, order, value, right), ...)
+                "initial_conditions" => tuple(
+                    iv::initial_conditions(&conditions(&a[1]), &a[2])
+                        .map_err(e)?
+                        .iter()
+                        .map(shown_condition)
+                        .collect(),
                 ),
+                // (ics, Tuple(functions)): Tuple(Tuple(index, condition), ...)
+                "system_conditions" => tuple(
+                    iv::system_conditions(&conditions(&a[1]), a[2].args())
+                        .map_err(e)?
+                        .iter()
+                        .map(|(i, c)| tuple(vec![Basic::int(*i as i64), shown_condition(c)]))
+                        .collect(),
+                ),
+                // (Tuple(solutions), equation, y, ics, cases)
+                "apply_conditions" => tuple(
+                    iv::apply_conditions(a[1].args(), &a[2], &a[3], &conditions(&a[4]), timeout, flag(&a[5]))
+                        .map_err(e)?,
+                ),
+                // (Tuple(Tuple(family), ...), Tuple(equations), Tuple(functions), ics, cases)
+                "apply_system_conditions" => {
+                    let families: Vec<Vec<Basic>> = a[1].args().iter().map(|f| f.args().to_vec()).collect();
+                    let ics: Vec<(Basic, Basic)> = conditions(&a[4]);
+                    tuple(
+                        iv::apply_system_conditions(&families, a[2].args(), a[3].args(), &ics, timeout, flag(&a[5]))
+                            .map_err(e)?
+                            .into_iter()
+                            .map(tuple)
+                            .collect(),
+                    )
+                }
                 "prelle_singer" => {
                     opt(db::prelle_singer(&a[1], &a[2], number(&a[3]), extension(&a[4]).as_ref()).map_err(e)?)
                 }

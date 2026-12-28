@@ -20,6 +20,7 @@ pub mod first_order;
 pub mod inequalities;
 pub mod integers;
 pub mod irregular;
+pub mod ivp;
 pub mod isolation;
 pub mod kovacic;
 pub mod lie;

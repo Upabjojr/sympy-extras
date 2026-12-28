@@ -438,10 +438,13 @@ fn eliminate(
     Ok(None)
 }
 
-/// Whether `u = value` solves the equation (`check_pde_solution`).
+/// Whether `u = value` solves the equation; the unknown at other arguments
+/// (`u(x, 0)`) is replaced by `value` there (`check_pde_solution`).
 pub fn check_pde_solution(pde: &Basic, u: &Basic, value: &Basic, timeout: Timeout) -> PolyResult<bool> {
     let equation: Basic = as_zero(pde)?;
-    let mut replacements: Vec<(Basic, Basic)> = Vec::new();
+    // (sympy/sympy#32046 DD5) the unknown at other arguments, u(x, 0), is the solution there (the bug:
+    // F(y - x)*exp(-x) - u(0, 0) was found to solve u_x + u_y + u + u(0, 0) = 0, u(0, 0) left a coefficient)
+    let mut replacements: Vec<(Basic, Basic)> = crate::solvers::ode::at_the_other_arguments(&equation, u, value)?;
     for d in equation.preorder() {
         if matches!(d.head(), Head::Derivative) && d.args()[0] == *u && !replacements.iter().any(|(k, _)| *k == d) {
             let variables: Vec<(Basic, u64)> = d.args()[1..]
@@ -468,7 +471,9 @@ pub fn check_pde_solution(pde: &Basic, u: &Basic, value: &Basic, timeout: Timeou
 /// Group invariant solutions of a partial differential equation; a
 /// reduction to `0 = 0` (every function of the invariant is a solution, as
 /// along the characteristics of a first order equation) gives the solution
-/// with an arbitrary function `F` of the invariant (`pdsolve_lie`).
+/// with an arbitrary function `F` of the invariant. An equation with the
+/// unknown at other arguments (`u(x, 0)`, `u(y, x)`: a functional equation)
+/// gives `[]` (`pdsolve_lie`).
 pub fn pdsolve_lie(
     pde: &Basic,
     u: &Basic,
@@ -477,6 +482,11 @@ pub fn pdsolve_lie(
     check: bool,
     timeout: Timeout,
 ) -> PolyResult<Vec<Basic>> {
+    // (sympy/sympy#32046 DD5) the unknown at other arguments, u(x, 0), u(y, x): no equation the reductions take
+    // (the bug: C1 + Integral(-u(x, 0), x) for u_x + u_y + u(x, 0) = 0, the unknown taken for a source)
+    if crate::solvers::ode::at_other_arguments(pde, u) {
+        return Ok(Vec::new());
+    }
     if given.is_none() {
         let aside = Aside::new(&[pde.clone(), u.clone()], &[], 1);
         if aside.clashing() {
