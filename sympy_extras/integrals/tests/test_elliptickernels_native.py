@@ -10,7 +10,7 @@ from typing import Callable, Mapping, Optional, Sequence
 import mpmath
 
 from sympy_extras._timeout import clock, remaining_time
-from sympy_extras.core import I, Integer, Rational, Symbol, oo, pi, sqrt
+from sympy_extras.core import Catalan, I, Integer, Rational, Symbol, oo, pi, sqrt
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, as_expr
@@ -128,8 +128,10 @@ def test_beta_weights() -> None:
     found = beta_weight_integral(3 * t * elliptic_e(t), t, zero, one)
     assert found is not None
     assert abs(_number(found) - complex(mpmath.quad(lambda u: 3 * u * mpmath.ellipe(u), [0, 1]))) < 1e-12
-    # no closed form of the series at one, another range, another kernel
-    assert beta_weight_integral(elliptic_k(t) / sqrt(t), t, zero, one) is None
+    # the series at one is a G-function value since the summation round:
+    # 4*Catalan, which is 2*Integral(elliptic_k(k**2), (k, 0, 1)) = 2*(2*Catalan)
+    assert beta_weight_integral(elliptic_k(t) / sqrt(t), t, zero, one) == 4 * Catalan
+    # another range, another kernel
     assert beta_weight_integral(elliptic_e(t) / sqrt(1 - t), t, zero, Rational(1, 2)) is None
     assert beta_weight_integral(elliptic_e(2 * t) / sqrt(1 - t), t, zero, one) is None
     # the closed form of hyper((1/2, 1/2, 3), (1, 4), 1) which hyperexpand

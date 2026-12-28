@@ -348,6 +348,11 @@ def _create_lookup_table(table: Table) -> None:
     # [P], Section 8.4.2
     add(heaviside(t - b) * (t - b)**(a - 1), [a], [], [], [0], t / b, gamma(a) * b**(a - 1), gt(b, 0))
     add(heaviside(b - t) * (b - t)**(a - 1), [], [a], [0], [], t / b, gamma(a) * b**(a - 1), gt(b, 0))
+    # not SymPy's: the matcher of the core binds Heaviside(1 - 2*z) to the first pattern with b = -1, p = -2 (not
+    # to the second with b = 1, p = 2), whose condition b > 0 fails: the same step written with b < 0, p < 0, where
+    # t - b > 0 is t/b < 1 (Heaviside(1 - 2*x)*besselj(0, x) and Heaviside(1 - c*x) for a number c had no form)
+    add(heaviside(t - b) * (t - b)**(a - 1), [], [a], [0], [], t / b, gamma(a) * abs_(b)**(a - 1),
+        and_(lt(b, 0), lt(p, 0)))
     add(heaviside(z - (b / p)**(1 / q)) * (t - b)**(a - 1), [a], [], [], [0], t / b, gamma(a) * b**(a - 1),
         gt(b, 0))
     add(heaviside((b / p)**(1 / q) - z) * (b - t)**(a - 1), [], [a], [0], [], t / b, gamma(a) * b**(a - 1),
@@ -1225,10 +1230,64 @@ def _unpolarify_boolean(cond: Boolean) -> Boolean:
 # PORTED FROM SYMPY: sympy/integrals/meijerint.py:_my_unpolarify
 def _my_unpolarify(f: Expr) -> Expr:
     """``f`` without polar numbers, the conditions of its ``Piecewise``
-    simplified."""
+    simplified; the polar arguments of branched functions which are on
+    the principal sheet are plain numbers (:func:`_principal_arguments`)."""
     e = unpolarify(f).doit()
+    if e.has(ExpPolar):
+        e = _principal_arguments(e)
     replaced = e.replace(lambda node: isinstance(node, Relational), _canonical_coeff)
     return _expr(replaced)
+
+
+def _polar_angle(e: Expr) -> Optional[Expr]:
+    """The argument of ``e``, a product of a positive factor and powers of
+    ``exp_polar(I*t)`` with numerical ``t``, on the Riemann surface of the
+    logarithm: the sum of the ``t`` times their exponents; ``None`` for
+    another expression."""
+    angle: Expr = ZERO
+    for term in Mul.make_args(e):
+        # (not as_base_exp, which writes exp_polar(I*t) as exp_polar(1)**(I*t))
+        base, exponent = (term.base, term.exp) if isinstance(term, Pow) else (term, ONE)
+        if isinstance(base, ExpPolar):
+            t = _expr(base.args[0]) / I
+            if not (t.is_extended_real is True and t.is_number and exponent.is_number
+                    and exponent.is_extended_real is True):
+                return None
+            angle = angle + t * exponent
+        elif term.is_extended_positive is not True:
+            return None
+    return angle
+
+
+def _principal_arguments(e: Expr) -> Expr:
+    """``e`` with each argument of a function which is a polar number of
+    argument in ``(-pi, pi)`` written as the plain number: the same point
+    of the principal sheet (the bug: ``cos(x**2)*besselj(0, x)`` over
+    ``(0, oo)`` had ``besseli(1/2, exp_polar(I*pi/2)/8)`` in its value,
+    which ``unpolarify`` keeps in a branched function). A polar number on
+    another sheet (``exp_polar(3*I*pi/2)``) or on the cut
+    (``exp_polar(I*pi)``, a side of it) stays."""
+    from sympy_extras.core.function import DefinedFunction
+
+    def principal(argument: Expr) -> Expr:
+        if not argument.has(ExpPolar):
+            return argument
+        angle = _polar_angle(argument)
+        if angle is None:
+            return argument
+        inside = (-pi < angle) & (angle < pi)
+        return _expr(unpolarify(argument)) if inside is true else argument
+
+    def query(node: Basic) -> bool:
+        return isinstance(node, DefinedFunction) and not isinstance(node, ExpPolar) and node.has(ExpPolar)
+
+    def value(node: Basic) -> Basic:
+        assert isinstance(node, DefinedFunction)
+        arguments = [principal(_expr(a)) if isinstance(a, Expr) else a for a in node.args]
+        if all(new is old for new, old in zip(arguments, node.args)):
+            return node
+        return _expr(node.func(*arguments))
+    return _expr(e.replace(query, value))
 
 
 def _my_unpolarify_cond(cond: Boolean) -> Boolean:
@@ -3120,6 +3179,10 @@ def meijerint_definite(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
     :func:`.meijer_substitutions.sign_cases`; see ``docs/conventions.md``);
     each case is kept when its integral is found within a tenth of the time
     limit. ``cases=False`` gives the generic value with its condition.
+
+    The value has no polar numbers on the principal sheet, off the cut,
+    inside branched functions (:func:`_principal_arguments`); those on
+    other sheets stay (``docs/conventions.md``).
 
     Examples
     ========

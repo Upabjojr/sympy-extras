@@ -649,6 +649,13 @@ def add_formulae(formulae: list[Formula]) -> None:
          _col(HyperRep_power1(HALF, z), HyperRep_log2(z), 1),
          _rows([Rational(4, 9) - 16/(9*z), 4/(3*z), 16/(9*z)]),
          _rows([z/2/(z - 1), 0, 0], [1/(2*(z - 1)), 0, HALF], [0, 0, 0]))
+    # not SymPy's: the square of the arcsine (Borwein and Chamberland, "Integer powers of arcsin", 2007,
+    # https://doi.org/10.1155/2007/19381): z*3F2(1, 1, 1; 3/2, 2; z) = asin(sqrt(z))**2, the generating
+    # function of 1/(k**2*binomial(2*k, k)); with z*d/dz of the square HyperRep_asin2 - HyperRep_asin1**2
+    addb([1, 1, 1], [Rational(3, 2), 2],
+         _col(HyperRep_asin1(z)**2, HyperRep_asin2(z), 1),
+         _rows([1, 0, 0]),
+         _rows([-1, 1, 0], [0, (z - HALF)/(1 - z), 1/(1 - z)/2], [0, 0, 0]))
     # 1F1
     addb([1], [b], _col(z**(1 - b) * exp(z) * lowergamma(b - 1, z), 1),
          _rows([b - 1, 0]), _rows([1 - b + z, 1], [0, 0]))
@@ -1703,7 +1710,9 @@ def hyperexpand_special(ap: Sequence[Expr], bq: Sequence[Expr], z: Expr) -> Expr
     if p == 2 and q == 1:
         a, b, c = list(ap) + list(bq)
         if z == 1:
-            return gamma(c - a - b)*gamma(c)/gamma(c - a)/gamma(c - b)
+            value = gamma(c - a - b)*gamma(c)/gamma(c - a)/gamma(c - b)
+            terminating = _chu_vandermonde(a, b, c) if _poles_of_gamma(value) else None
+            return value if terminating is None else terminating
         if z == -1 and simplify(b - a + c) == 1:
             b, a = a, b
         if z == -1 and simplify(a - b + c) == 1:
@@ -1712,6 +1721,34 @@ def hyperexpand_special(ap: Sequence[Expr], bq: Sequence[Expr], z: Expr) -> Expr
                 return 2*cos(pi*b/2)*gamma(-b)*gamma(b - a + 1)/gamma(-b/2)/gamma(b/2 - a + 1)
             return gamma(b/2 + 1)*gamma(b - a + 1)/gamma(b + 1)/gamma(b/2 - a + 1)
     return hyper(ap, bq, z_)
+
+
+def _poles_of_gamma(value: Expr) -> bool:
+    """Whether ``value`` is undefined (``nan``, ``zoo``) or has a gamma
+    function at a nonpositive integer (``gamma(-n)`` for a nonnegative
+    integer ``n``)."""
+    from sympy_extras.functions.special.gamma_functions import Gamma
+    if value.has(NaN, ComplexInfinity):
+        return True
+    return any(isinstance(node, Gamma) and _expr(node.args[0]).is_integer is True
+               and _expr(node.args[0]).is_nonpositive is True for node in value.atoms(Gamma))
+
+
+def _chu_vandermonde(a: Expr, b: Expr, c: Expr) -> Optional[Expr]:
+    """``2F1(-n, b; c; 1) = (c - b)_n/(c)_n`` for an upper parameter ``-n``
+    which is a nonpositive integer (the Chu–Vandermonde identity, DLMF
+    15.4.24), the parameters in either order; ``None`` when neither is
+    one. Not SymPy's: Gauss's formula, which holds for the terminating
+    series too, is undefined where ``c - a - b`` is a nonpositive integer:
+    ``2F1(-n, n + 1; 1; 1)``, the sum of ``(-1)**k*binomial(n,
+    k)*binomial(n + k, k)``, which is ``(-1)**n``, was ``zoo/gamma(-n)``.
+    The quotient of the rising factorials is the series wherever the
+    series is defined (``(c)_n`` vanishes where a term divides by 0)."""
+    from sympy_extras.functions.combinatorial.factorials import rf
+    for top, other in ((a, b), (b, a)):
+        if top.is_integer is True and top.is_nonpositive is True:
+            return rf(c - other, -top)/rf(c, -top)
+    return None
 
 
 def _replace_hyper_special(e: Expr) -> Expr:
@@ -2217,7 +2254,12 @@ def _branched(z: Expr, expanded: Expr) -> bool:
     arguments of the symbols, not on that of ``z``; or an absolute value,
     a sign or an argument of them: ``sqrt(x**2)`` of a real ``x`` is
     ``Abs(x)``, on the principal sheet, while the powers next to it were
-    taken on that of ``x``."""
+    taken on that of ``x``; or a function with a branch cut (a logarithm,
+    an incomplete gamma function, a Bessel function of an order which is
+    not an integer, ...) of a product of the symbols other than a positive
+    multiple of one of them: ``lowergamma(2/3, x**6)`` is on the
+    principal sheet of ``x**6``, the power ``x**(-4)`` next to it on that
+    of ``x``."""
     from sympy_extras.core.basic import preorder_traversal
     from sympy_extras.core.power import Pow
     from sympy_extras.functions.elementary.complexes import Abs, Arg, PolarLift, Sign
@@ -2227,22 +2269,75 @@ def _branched(z: Expr, expanded: Expr) -> bool:
     symbols = z.free_symbols
     return any((isinstance(node, Pow) and node.base.free_symbols & symbols and node.exp.is_integer is not True)
                or (isinstance(node, (Abs, Sign, Arg)) and node.free_symbols & symbols)
+               or (isinstance(node, Expr) and _cut_off_the_sheet(node, symbols))
                for node in preorder_traversal(expanded))
+
+
+def _cut_off_the_sheet(node: Expr, symbols: set[Symbol]) -> bool:
+    """Whether ``node`` is a function whose values on the sheets of a polar
+    argument differ (a logarithm, an incomplete gamma function, ...) and
+    whose argument is a product of the ``symbols`` (with a numerical
+    factor) which is not a positive multiple of one symbol: the argument
+    of a polar symbol is then not that of the argument
+    (``lowergamma(a, x**6)``, ``log(-x)``)."""
+    from sympy_extras.core.add import Add
+    from sympy_extras.functions.elementary.exponential import Log
+    from sympy_extras.functions.special.bessel import BesselBase
+    from sympy_extras.functions.special.error_functions import ChiNode, CiNode, EiNode, Expint, LiNode
+    from sympy_extras.functions.special.gamma_functions import LowerGamma, UpperGamma
+    from sympy_extras.functions.special.hyper import Hyper, MeijerG
+    if isinstance(node, (Log, EiNode, CiNode, ChiNode, LiNode)):
+        argument = _expr(node.args[0])
+    elif isinstance(node, (LowerGamma, UpperGamma, Expint)):
+        argument = _expr(node.args[1])
+    elif isinstance(node, BesselBase):
+        if _expr(node.args[0]).is_integer is True:
+            return False
+        argument = _expr(node.args[1])
+    elif isinstance(node, (Hyper, MeijerG)):
+        argument = _expr(node.args[-1])
+    else:
+        return False
+    if not argument.free_symbols & symbols or isinstance(argument, Add):
+        return False
+    coefficient, rest = argument.as_coeff_Mul()
+    return not (isinstance(rest, Symbol) and coefficient.is_positive is True)
+
+
+def _sample_values(s: Symbol, index: int) -> list[Expr]:
+    """Sample values of the symbol ``s`` of index ``index`` among the
+    symbols of an expression: real ones for a real symbol, else complex
+    ones on rays of different arguments, so that the sheets of the powers
+    ``x**k`` (``k <= 12``) of every sector are met."""
+    values: list[Expr]
+    if s.is_real is True:
+        values = [Rational(-7, 5), Rational(3, 5), Rational(-3, 10), Rational(11, 5)]
+    else:
+        values = [Rational(-7, 5) + I*Rational(1, 7), Rational(3, 5) + I*Rational(1, 7),
+                  Rational(1, 2) + I*Rational(3, 5), Rational(-1, 5) + I*Rational(4, 5),
+                  Rational(-3, 5) - I*Rational(2, 5), Rational(2, 5) - I*Rational(3, 5),
+                  Rational(1, 10) + I*Rational(9, 10), Rational(-9, 10) - I*Rational(1, 3)]
+    return values[index % len(values):] + values[:index % len(values)]
 
 
 def _same_values(u: Expr, v: Expr) -> bool:
     """Whether ``u`` and ``v`` have the same reliable numerical values at
-    two sample points of their symbols, one with negative real parts."""
+    sample points of their symbols, with negative real parts and, for the
+    symbols which may be complex, on rays of arguments in every sector."""
     from sympy_extras._numeric import reliable_complex
     from sympy_extras.core.sorting import default_sort_key
     symbols = sorted(u.free_symbols | v.free_symbols, key=default_sort_key)
-    for start in (-7, 3):
+    samples: list[list[Expr]] = []
+    for index, s in enumerate(symbols):
+        if not isinstance(s, Symbol):
+            return False
+        samples.append(_sample_values(s, index))
+    count = max((len(values) for values in samples), default=1)
+    for point in range(count):
         values: dict[Symbol, Expr] = {}
-        for index, s in enumerate(symbols):
-            if not isinstance(s, Symbol):
-                return False
-            values[s] = Rational(start - 2*index, 5) + I*Rational(1 + index, 7) if s.is_real is not True \
-                else Rational(start - 2*index, 5)
+        for s, sample in zip(symbols, samples):
+            assert isinstance(s, Symbol)
+            values[s] = sample[point % len(sample)]
         first, second = reliable_complex(u, 20, values), reliable_complex(v, 20, values)
         if first is None or second is None or abs(first - second) > 1e-12*max(1.0, abs(first), abs(second)):
             return False
@@ -2304,6 +2399,118 @@ def _meijerg_at_zero(an: Sequence[Expr], aother: Sequence[Expr], bm: Sequence[Ex
     if value is None or value.has(Limit, NaN, AccumBounds, z) or value.is_finite is not True:
         return None
     return value
+
+
+def _meijerg_at_one(an: Sequence[Expr], aother: Sequence[Expr], bm: Sequence[Expr], bother: Sequence[Expr],
+                    allow_hyper: bool) -> Optional[Expr]:
+    """The value at ``z = 1`` of a Meijer G-function with ``p = q``, ``c* =
+    m + n - p > 0`` and numerical parameters; ``None`` where it is not
+    found.
+
+    The Mellin-Barnes integral of such a function converges in the sector
+    ``|arg z| < c*pi``, which holds the point 1: the function is analytic
+    there, even when 1 is the singular point of its differential equation
+    (``p - m - n`` even), whose singularities are on the other sheets.
+    Slater's series of hypergeometric functions of ``z`` (or ``-z``) need
+    not converge at 1, but their sum tends to the value. It is found as
+
+    - the limit ``z -> 1-`` of the expansion at a positive ``z``, where
+      that is a closed form;
+    - else, for ``G^{2,3}_{3,3}`` (and ``G^{3,2}_{3,3}``, its inversion
+      ``z -> 1/z``), one series at 1: the factor ``Gamma(1 - a_3 +
+      s)/Gamma(1 - b_3 + s)`` of the integrand is Euler's integral of a
+      power, which leaves ``G^{2,2}_{2,2}(t)``, a Gauss function of ``1 -
+      t``, and the integral over ``(0, 1)`` of that function times powers
+      is a ``3F2`` at 1,
+
+      ``G^{2,3}_{3,3}(1 | a_1, a_2, a_3; b_1, b_2; b_3) = Gamma(1 - a_1 +
+      b_1)*Gamma(1 - a_1 + b_2)*Gamma(1 - a_2 + b_1)*Gamma(1 - a_2 +
+      b_2)/Gamma(2 - a_1 - a_2 + b_1 + b_2)*Gamma(1 + b_1 - a_3)/Gamma(1 +
+      b_1 - b_3)*3F2(1 - a_1 + b_1, 1 - a_2 + b_1, a_3 - b_3; 2 - a_1 -
+      a_2 + b_1 + b_2, 1 + b_1 - b_3; 1)``
+
+      for ``re(a_3 - b_3) > 0`` and ``re(1 + b_j - a_3) > 0`` (the excess
+      of the ``3F2`` is ``1 + b_2 - a_3``), whose value comes from the
+      summation theorems and the special values of
+      :mod:`sympy_extras.simplify.hypersum`; with ``allow_hyper`` the
+      ``3F2`` itself, a convergent series, is accepted.
+
+    With the numerical checks of the settings on, a value which does not
+    agree with the numerical value of the function at 1 (at ``1 -
+    10**-9`` where mpmath has none there: ``nan`` at the singular point)
+    is refused, and so is a value which cannot be compared."""
+    from sympy_extras._numeric import reliable_complex
+    from sympy_extras._timeout import attempt
+    from sympy_extras.core.accumbounds import AccumBounds
+    from sympy_extras.core.limits import Limit, limit
+    from sympy_extras.core.numbers import NaN
+    from sympy_extras.functions.special.hyper import Hyper, MeijerG, meijerg
+    from sympy_extras.settings import settings
+    parameters = [*an, *aother, *bm, *bother]
+    p = len(an) + len(aother)
+    if p != len(bm) + len(bother) or len(an) + len(bm) - p <= 0 or not all(e.is_number for e in parameters):
+        return None
+    value: Optional[Expr] = None
+    t, d = Dummy('t', positive=True), Dummy('d', positive=True)
+    e = _meijergexpand(GFunction(an, aother, bm, bother), t)
+    if not e.has(Hyper, MeijerG):
+        found = attempt(lambda: limit(_expr(e.subs(t, 1 - d)), d, ZERO, '+'), 10, native=True)
+        if found is not None and not found.has(Limit, NaN, AccumBounds, d) and found.is_finite is True:
+            value = found
+    if value is None:
+        value = _single_series_at_one(an, aother, bm, bother, allow_hyper)
+    if value is None:
+        return None
+    if settings.numerical_checks:
+        # (mpmath has no value at 1 where p - m - n is even, the singular
+        # point: the value is compared with that at 1 - 10**-9 then)
+        expected = reliable_complex(meijerg(an, aother, bm, bother, ONE), 10)
+        tolerance = 1e-8
+        if expected is None:
+            expected = reliable_complex(meijerg(an, aother, bm, bother, 1 - Rational(1, 10**9)), 12)
+            tolerance = 1e-6
+        found_value = reliable_complex(value, 10)
+        if expected is None or found_value is None or \
+                abs(expected - found_value) > tolerance*max(1.0, abs(expected)):
+            return None
+    return value
+
+
+def _single_series_at_one(an: Sequence[Expr], aother: Sequence[Expr], bm: Sequence[Expr], bother: Sequence[Expr],
+                          allow_hyper: bool) -> Optional[Expr]:
+    """``G^{2,3}_{3,3}(1)`` (or ``G^{3,2}_{3,3}(1)``) as one ``3F2`` at 1,
+    expanded (:func:`_meijerg_at_one`); ``None`` where no ordering of the
+    parameters meets the conditions, or the ``3F2`` has no closed form
+    and ``allow_hyper`` is false."""
+    from sympy_extras.functions.elementary.complexes import re
+    from sympy_extras.functions.special.gamma_functions import gamma
+    from sympy_extras.functions.special.hyper import Hyper, hyper
+    if (len(an), len(aother), len(bm), len(bother)) == (2, 1, 3, 0):
+        # G^{m,n}_{p,q}(1 | a; b) = G^{n,m}_{q,p}(1 | 1 - b; 1 - a)
+        an, aother, bm, bother = [1 - b for b in bm], [], [1 - a for a in an], [1 - a for a in aother]
+    if (len(an), len(aother), len(bm), len(bother)) != (3, 0, 2, 1):
+        return None
+    b3 = bother[0]
+    best: Optional[Expr] = None
+    for i in range(3):
+        a3 = an[i]
+        a1, a2 = [a for j, a in enumerate(an) if j != i]
+        for b1, b2 in ((bm[0], bm[1]), (bm[1], bm[0])):
+            if not all(re(c).is_positive is True for c in (a3 - b3, 1 + b1 - a3, 1 + b2 - a3)):
+                continue
+            arguments = [1 - a1 + b1, 1 - a1 + b2, 1 - a2 + b1, 1 - a2 + b2, 1 + b1 - a3]
+            lower = [2 - a1 - a2 + b1 + b2, 1 + b1 - b3]
+            if any(c.is_integer is True and c.is_nonpositive is True for c in arguments + lower):
+                continue
+            prefactor = gamma(arguments[0])*gamma(arguments[1])*gamma(arguments[2])*gamma(arguments[3]) \
+                / gamma(lower[0])*gamma(arguments[4])/gamma(lower[1])
+            series = hyper([1 - a1 + b1, 1 - a2 + b1, a3 - b3], lower, ONE)
+            expanded = hyperexpand(series)
+            if not expanded.has(Hyper):
+                return prefactor*expanded
+            if allow_hyper and best is None:
+                best = prefactor*series
+    return best
 
 
 _PARAMETER_FACTS = ('integer', 'rational', 'real', 'finite', 'nonnegative', 'positive', 'nonpositive', 'negative', 'zero')
@@ -2370,6 +2577,14 @@ def hyperexpand(f: ExprLike, allow_hyper: bool = False, rewrite: Rewrite = 'defa
     unevaluated, not SymPy's ``oo``; with ``n = m`` it ends at its term
     ``z**m`` (``docs/conventions.md``).
 
+    A function of ``c*x**k`` whose expansion in ``x`` is branched is
+    compared at points of every sector with the expansion at the whole
+    argument, which is taken where they differ (``(x**6)**(-2/3)``, not
+    ``x**(-4)``). A Meijer G-function with ``p = q`` and ``c* > 0`` at 1,
+    its singular point, has its value (``nan`` in SymPy and mpmath) from
+    the limit from inside or from one ``3F2`` at 1, checked numerically
+    (:func:`_meijerg_at_one`); both in ``docs/conventions.md``.
+
     Examples
     ========
 
@@ -2381,9 +2596,15 @@ def hyperexpand(f: ExprLike, allow_hyper: bool = False, rewrite: Rewrite = 'defa
     (exp(z), -log(1 - z)/z)
     >>> hyperexpand(meijerg([1], [], [], [], z))
     exp(-1/z)
+    >>> hyperexpand(hyper([Rational(2, 3)], [Rational(5, 3)], -z**6))
+    2*lowergamma(2/3, z**6)/(3*(z**6)**(2/3))
+    >>> h = Rational(1, 2)
+    >>> hyperexpand(meijerg([h, h, h], [], [0, h], [0], 1))
+    8*Catalan
     """
     from sympy_extras.core.containers import Tuple
     from sympy_extras.core.numbers import nan, oo, zoo
+    from sympy_extras.functions.elementary.exponential import ExpPolar
     from sympy_extras.functions.special.hyper import Hyper, MeijerG, hyper, meijerg
     e = to_expr(f)
 
@@ -2405,8 +2626,11 @@ def hyperexpand(f: ExprLike, allow_hyper: bool = False, rewrite: Rewrite = 'defa
             # x**(2 - 2*a)*exp(x**2)*lowergamma(a - 1, x**2), whose power is on another sheet than the
             # incomplete gamma function: of the wrong sign at x = -1, a = 1/2. The argument is expanded as a
             # whole, on the principal sheet, unless the two expansions agree at sample points)
+            # (a numerical factor stays in the argument: the expansion of hyper((2/3,), (5/3,), -w) is
+            # 2*w**(-2/3)*lowergamma(2/3, w)/3, of w = x**6 too, where that of w = -x**6 has exp_polar)
             w = Dummy('z')
-            whole = _expr(_hyperexpand(func, w, rewrite=rewrite).subs(w, z))
+            factor, rest = z.as_coeff_Mul()
+            whole = _expr(_hyperexpand(func, factor*w, rewrite=rewrite).subs(w, rest))
             if not _same_values(expanded, whole):
                 return whole
         return expanded
@@ -2417,6 +2641,13 @@ def hyperexpand(f: ExprLike, allow_hyper: bool = False, rewrite: Rewrite = 'defa
         if z.is_zero is True:
             at_zero = _meijerg_at_zero(an, aother, bm, bother)
             return meijerg(an, aother, bm, bother, z) if at_zero is None else at_zero
+        if z == 1 or (isinstance(z, ExpPolar) and z.args[0] == 0):
+            # (not SymPy's, which gives a sum of divergent series or leaves the
+            # function, whose numerical value is nan there; exp_polar(0) is
+            # 1 on the principal sheet)
+            at_one = _meijerg_at_one(an, aother, bm, bother, allow_hyper)
+            if at_one is not None:
+                return at_one
         r = _meijergexpand(GFunction(an, aother, bm, bother), z, allow_hyper, rewrite=rewrite, place=place)
         if not (r.has(nan) or r.has(zoo) or r.has(oo) or r.has(-oo)):
             return r

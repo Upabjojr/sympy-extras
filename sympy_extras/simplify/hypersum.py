@@ -40,6 +40,20 @@ theorem): the points are taken with an excess ``sum(bq) - sum(ap)`` at
 least that of the target, so that their series converge where the
 target's does, and ``w`` must be finite at 1.
 
+**Special values.** A few ``3F2`` at 1 with half-integer parameters
+have values which are not products of gamma functions (Catalan's
+constant, ``log(2)``); they are a table of their own (:func:`special_constants`),
+matched as they are (no contiguous versions):
+
+- ``3F2(1/2, 1/2, 1/2; 1, 3/2; 1) = 4*Catalan/pi``, the integral of
+  the complete elliptic integral ``K(k)`` of modulus ``k`` over ``(0, 1)``,
+  which is ``2*Catalan`` [GR]_ 6.141.1, termwise;
+- ``3F2(1/2, 1, 1; 3/2, 3/2; 1) = 2*Catalan``, its image by Thomae's
+  transformation (DLMF 16.4.11) and the integral of ``x/sin(x)`` over
+  ``(0, pi/2)`` [GR]_ 3.747.1;
+- ``3F2(1/2, 1/2, 1/2; 3/2, 3/2; 1) = pi*log(2)/2``, the integral of
+  ``asin(x)/x`` over ``(0, 1)`` [GR]_ 4.521.1, termwise.
+
 Every value returned is the value of the series where it converges and
 its analytic continuation (the principal branch, cut along ``[1, oo)``)
 elsewhere; for symbolic parameters the closed form is the generic one,
@@ -54,6 +68,8 @@ References
    15.8 and 16.4, https://dlmf.nist.gov/15.4, https://dlmf.nist.gov/16.4.
 .. [Bailey] W. N. Bailey, *Generalized hypergeometric series*, Cambridge
    University Press, 1935, chapters 2 and 3.
+.. [GR] I. S. Gradshteyn, I. M. Ryzhik, *Table of Integrals, Series, and
+   Products*, 7th edition, Academic Press, 2007.
 .. [Wilson] J. A. Wilson, Three-term contiguous relations and some new
    orthogonal polynomials, in *Padé and rational approximation*,
    Academic Press, 1977 (the contiguity of ``3F2(1)``).
@@ -83,10 +99,11 @@ from sympy_extras.core.function import expand
 from sympy_extras.core.numbers import (ComplexInfinity, I, Infinity, Integer, NaN, NegativeInfinity,
                                        Rational, pi)
 from sympy_extras.core.power import sqrt
+from sympy_extras.core.sorting import default_sort_key
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.matrices.dense import ExprMatrix
 
-__all__ = ['special_value', 'summation_theorems']
+__all__ = ['special_constants', 'special_value', 'summation_theorems']
 
 ZERO: Final = Integer(0)
 ONE: Final = Integer(1)
@@ -209,6 +226,36 @@ def _build_theorems() -> list[_Theorem]:
                  / (gamma(a + 1)*gamma(a - b - c + 1)*gamma(a - b - d + 1)*gamma(a - c - d + 1)), (0, 2, 3, 4)),
     ]
     return t
+
+
+_constants: Optional[list[tuple[tuple[Expr, ...], tuple[Expr, ...], Expr]]] = None
+
+
+def special_constants() -> list[tuple[tuple[Expr, ...], tuple[Expr, ...], Expr]]:
+    """The table of the special values at 1 which are not products of
+    gamma functions (module docstring): the upper and lower parameters,
+    sorted, and the value.
+
+    >>> from sympy_extras.simplify.hypersum import special_constants
+    >>> special_constants()[0]
+    ((1/2, 1/2, 1/2), (1, 3/2), 4*Catalan/pi)
+    """
+    global _constants
+    if _constants is None:
+        from sympy_extras.core.numbers import Catalan
+        from sympy_extras.functions.elementary.exponential import log
+        three_halves = Rational(3, 2)
+        _constants = [
+            # [GR] 6.141.1: the integral of K(k) over (0, 1) is 2*Catalan
+            ((HALF, HALF, HALF), (ONE, three_halves), 4*Catalan/pi),
+            # [GR] 3.747.1 (Thomae's transformation of the first)
+            ((HALF, ONE, ONE), (three_halves, three_halves), 2*Catalan),
+            # [GR] 4.521.1: the integral of asin(x)/x over (0, 1)
+            ((HALF, HALF, HALF), (three_halves, three_halves), pi*log(Integer(2))/2),
+        ]
+        _constants = [(tuple(sorted(upper, key=default_sort_key)), tuple(sorted(lower, key=default_sort_key)), value)
+                      for upper, lower, value in _constants]
+    return _constants
 
 
 def _is_infinite(e: Expr) -> bool:
@@ -549,6 +596,11 @@ def special_value(ap: Sequence[ExprLike], bq: Sequence[ExprLike], z: ExprLike, _
         if excess.is_number and re(excess).is_positive is not True:
             return None
     symbolic = any(e.free_symbols for e in aps + bqs)
+    if z0 == 1 and not symbolic:
+        key = (tuple(sorted(aps, key=default_sort_key)), tuple(sorted(bqs, key=default_sort_key)))
+        for upper, lower, constant in special_constants():
+            if (upper, lower) == key:
+                return constant
     candidates = [t for t in summation_theorems() if len(t.ap) == p and len(t.bq) == q]
     matches: list[tuple[Expr, _Match]] = []
     for prefactor, tap, tbq, w in _transforms(aps, bqs, z0):

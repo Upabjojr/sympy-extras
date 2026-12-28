@@ -43,6 +43,12 @@ def same(ours: object, theirs: object) -> bool:
     whose tail vanishes for every ``n >= 0``)."""
     if str(ours) == str(theirs):
         return True
+    if isinstance(ours, sympy.Expr) and isinstance(theirs, sympy.Expr) and not ours.has(sympy.Sum) \
+            and not theirs.has(sympy.Sum) and ours.free_symbols == theirs.free_symbols == {m}:
+        # (the closed forms of the hypergeometric method are written with factorials and binomials here
+        # (concrete.presentation, summation round SD): binomial(2*m, m) for SymPy's gamma(2*m + 1)/gamma(m + 1)**2;
+        # the values at the positive integers m are compared)
+        return all(ours.subs(m, value) == theirs.subs(m, value) for value in range(1, 8))
     if isinstance(theirs, sympy.Sum) and [s.name for s in theirs.free_symbols] == ['n']:
         [size] = theirs.free_symbols
         return all(abs(sympy.N(sympy.sympify(ours).subs(size, value) - theirs.subs(size, value).doit(), 30)) < 1e-25
@@ -154,7 +160,19 @@ def test_residue_sums_match_sympy() -> None:
         ours = eval_sum_residue(expr_from_sympy(f), limits)
         theirs = sympy_eval_sum_residue(f, (v, sympy.sympify(lo), sympy.sympify(hi)))
         assert (None if ours is None else str(to_sympy(ours, evaluate=False))) == (None if theirs is None else str(theirs))
-        assert str(to_sympy(summation(expr_from_sympy(f), limits), evaluate=False)) == str(sympy.summation(f, (v, lo, hi)))
+        whole = sympy.summation(f, (v, lo, hi))
+        summed = to_sympy(summation(expr_from_sympy(f), limits), evaluate=False)
+        if whole.has(sympy.I):
+            # (summation round, task SA: SymPy's residues at the complex poles keep I, as
+            # tan(sqrt(2)*pi*(1 - I)/2) for 1/(i**4 + 1); summation writes them in real functions, the
+            # same number)
+            assert not summed.has(sympy.I) and abs(sympy.N(summed - whole, 30)) < 1e-25, (f, summed)
+        elif isinstance(whole, sympy.Sum) and not summed.has(sympy.Sum):
+            # (summation round, task SA: SymPy leaves 1/(i**3 + 2) unevaluated; summation gives the
+            # polygamma functions at its three poles)
+            assert summed.has(sympy.polygamma) and abs(complex(sympy.N(summed - whole.evalf(30), 30))) < 1e-20, (f, summed)
+        else:
+            assert str(summed) == str(whole)
 
 
 def test_residue_sums_at_crootof_poles() -> None:

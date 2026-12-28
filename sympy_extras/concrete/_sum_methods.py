@@ -31,6 +31,26 @@ def methods() -> list[SumMethod]:
     """The methods of summation in the order they are tried (one import
     and one append for each)."""
     found: list[SumMethod] = []
+    # task SA: rational functions (and (-1)**k times one) by the polygamma functions of their poles
+    from .rational import polygamma_sum
+    found.append(polygamma_sum)
+    # task SC: Euler sums (harmonic numbers and polygamma functions) and series of zeta values
+    from .eulersums import euler_series_method
+    found.append(euler_series_method)
+    # task SE: a Piecewise with conditions in the index (the cases an inner sum leaves in the index of a double sum)
+    from .multisums import piecewise_sum
+    found.append(piecewise_sum)
+    # task SF of the summation round: q-hypergeometric terms (q-Gosper, q-Zeilberger, the q-summation theorems)
+    from .qsums import q_sum
+    found.append(q_sum)
+    # task SB of the summation round: harmonic numbers and nested sums by
+    # Karr's algorithm in difference fields, with new sums of a smaller
+    # depth where needed; powers and harmonic numbers of a symbolic order
+    from .karr import difference_field_sum
+    found.append(difference_field_sum)
+    # task SG: sums of C-finite terms (Fibonacci, Lucas, tribonacci numbers, Chebyshev polynomials of the index)
+    from .cfinite import cfinite_sum_method
+    found.append(cfinite_sum_method)
     return found
 
 

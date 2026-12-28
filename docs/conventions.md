@@ -24,6 +24,13 @@ function (see AGENTS.md).
 | [First values of a recurrence](#the-first-values-of-a-recurrence) | free | none |
 | [Satisfiable with nothing to assign](#satisfiable-with-nothing-to-assign) | `True` | none |
 | [Sums over reversed ranges](#sums-over-reversed-ranges) | Karr's convention | none |
+| [Sums of rational functions with irrational or complex poles](#sums-of-rational-functions-with-irrational-or-complex-poles) | polygamma functions at `a - r`, pairs of poles of integer sum reflected to `pi*cot`, real functions without parameters | none |
+| [Euler sums and series of zeta values](#euler-sums-and-series-of-zeta-values) | closed forms on `Abs(w) < 1` and where every part converges; zeta series without parameters | none |
+| [A definite sum without a closed form](#a-definite-sum-without-a-closed-form) | `sum_recurrence`: the recurrence (holding for `n >= 0` as written) and the first values; an identity in the parameters | `holonomic_sequence` of the pair, `homogeneous=True` |
+| [Multiple sums](#multiple-sums) | the given order, then the exchanged one where no range can be reversed; a `Piecewise` in the index summed by points and ranges | exchange the limits by hand |
+| [WZ proofs with parameters](#wz-proofs-with-parameters) | generic parameters, checked at `n0`, `n0 + 1`, `n0 + 2` | substitute the values |
+| [Hypergeometric sums in factorials and binomials](#hypergeometric-sums-in-factorials-and-binomials) | factorials and binomials of integers known nonnegative, gamma elsewhere | `.rewrite(Gamma)` |
+| [Terminating hypergeometric series at numbers](#hypergeometric-sums-in-factorials-and-binomials) | their rational value | `Hyper(ap, bq, z)` (the node) |
 | [Divergent integrals](#divergent-integrals) | `oo` or `-oo` when of one sign | none |
 | [Jumps of antiderivatives](#antiderivatives-may-jump) | allowed at poles of `tan` | the definite integral |
 | [A delta at an end of the range](#a-delta-at-an-end-of-the-range) | half of it counts | move the end |
@@ -86,10 +93,20 @@ function (see AGENTS.md).
 | [Recurrences in two indices](#recurrences-in-two-indices) | hold for `n, k >= 0`; generalised binomials, Karr's sums | none |
 | [Struve, Kelvin, Whittaker and parabolic cylinder functions](#struve-kelvin-whittaker-and-parabolic-cylinder-functions) | mpmath's names and branches; half-integer Struve orders evaluated; `pcfu` is a `pcfd` | `rewrite`, `expand_func` |
 | [Meijer G and hypergeometric functions at 0 and infinity](#meijer-g-and-hypergeometric-functions-at-0-and-infinity) | generic parameters; on the cut the value from below; `0` where no residue; the exponential kept | none |
+| [Meijer G-functions at 1](#meijer-g-functions-at-1) | for `p = q` and `c* > 0`, the limit from inside or one `3F2` at 1, checked numerically; else unexpanded | none |
+| [Hypergeometric expansions at a power of the variable](#hypergeometric-expansions-at-a-power-of-the-variable) | the expansion at the whole argument, right on every sheet | none |
+| [Polar numbers in the values of `meijerint`](#polar-numbers-in-the-values-of-meijerint) | plain numbers on the principal sheet off the cut, kept elsewhere | none |
+| [The numerical check of oscillating integrands](#the-numerical-check-of-oscillating-integrands) | the period of the asymptotically linear argument of `sin` or `cos` | none |
 | [Integrals of series of exponentials](#integrals-of-series-of-exponentials) | Abel sums where the termwise series diverges; sufficient conditions; `lerchphi` for a symbolic exponent | none |
 | [Inverse Laplace transforms of growing exponentials](#inverse-laplace-transforms-of-growing-exponentials) | no inverse; a condition `c >= 0` for `exp(-c*x)` | none |
 | [The inverse Mellin transform at a jump](#the-inverse-mellin-transform-at-a-jump) | the mean of the one-sided limits | none |
 | [The normalisation of the sine, cosine and Hankel transforms](#the-normalisation-of-the-sine-cosine-and-hankel-transforms) | SymPy's, symmetric | multiply by the factor |
+| [A sum which needs a new sum](#a-sum-which-needs-a-new-sum) | a sum of a summand with fewer nested sums, over a new index `j`, in `Sum.doit` | `karr_sum` without `new_sums` (`None`) |
+| [Harmonic numbers of a symbolic order](#harmonic-numbers-of-a-symbolic-order) | harmonic numbers of the orders `r - m`, from an integer lower limit | none |
+| [The empty range of a definite sum with harmonic numbers](#the-empty-range-of-a-definite-sum-with-harmonic-numbers) | a case `0` where the closed form is not the empty sum | none |
+| [Sums of C-finite sequences](#sums-of-c-finite-sequences) | the same functions at the limit; a sufficient condition from the dominant root; no cases on curves of two parameters | `cfinite_sum` for the finite sums of tribonacci numbers |
+| [Products of doubling arguments](#products-of-doubling-arguments) | the meromorphic value; finite ones where their denominator is not 0 | none |
+| [Rising factorials over factorials in products](#rising-factorials-over-factorials-in-products) | a rational function when the exponents of a class add up to 0, kept otherwise | none |
 
 ## Undefined points
 
@@ -569,6 +586,197 @@ Piecewise((-1, n <= 0), (0, True))
 
 ```
 
+### Euler sums and series of zeta values
+
+A series of harmonic numbers or polygamma functions times a power `w**k`
+(`sympy_extras.concrete.eulersums.harmonic_series`) has its closed form on
+`Abs(w) < 1` and stays a `Sum` elsewhere, also on the circle `Abs(w) = 1`
+where it may converge (the alternating series, `w = -1`, are summed on
+their own); a number `w` outside the disk gives no value. The series with
+`w**k/k!` is `exp(w)*(EulerGamma + log(w) + expint(1, w))`, written with
+`Ei(-w)` and `log(Abs(w))` for a `w` of known sign, with a case at `w = 0`
+(the sum is 0 there, the closed form undefined). A summand is split into a
+rational function times each monomial of harmonic numbers (`H_k`,
+`zeta(p) - H_k^(p)`, `H_k**2`): a series whose parts diverge on their own
+is left unevaluated, even when the whole converges
+(`polygamma(1, k) - 1/k`), and so is an Euler sum of even weight at least
+eight such as `harmonic(k, 2)/k**6`, which needs a multiple zeta value not
+written in zeta values. A series of zeta values `c(k)*zeta(a*k + b)` is
+summed only for numeric coefficients: with a parameter the condition of
+convergence of the inner series `Sum(c(k)*n**(-a*k), (k, ...))` would be a
+condition of the answer.
+
+```python
+>>> from sympy_extras.functions import factorial, harmonic, polygamma, zeta
+>>> j, w = Symbol('j', integer=True), Symbol('w')
+>>> summation(harmonic(j)*w**j, (j, 1, oo))
+Piecewise((-log(1 - w)/(1 - w), Abs(w) < 1), (Sum(w**j*harmonic(j), (j, 1, oo)), True))
+>>> summation(harmonic(j)*w**j/factorial(j), (j, 1, oo))
+Piecewise((0, Eq(w, 0)), (exp(w)*log(w) + exp(w)*expint(1, w) + EulerGamma*exp(w), True))
+>>> summation(harmonic(j)/factorial(j), (j, 1, oo))
+-E*Ei(-1) + EulerGamma*E
+>>> summation(polygamma(1, j) - 1/j, (j, 1, oo))
+Sum(polygamma(1, j) - 1/j, (j, 1, oo))
+>>> summation(harmonic(j, 2)/j**6, (j, 1, oo))
+Sum(harmonic(j, 2)/j**6, (j, 1, oo))
+>>> summation(zeta(j) - 1, (j, 2, oo)), summation(w**j*zeta(j), (j, 2, oo))
+(1, Sum(w**j*zeta(j), (j, 2, oo)))
+
+```
+
+### A definite sum without a closed form
+
+`definite_sum` returns `None` for a sum which has no closed form in its
+field, such as the Franel numbers `Sum(binomial(n, k)**3, (k, 0, n))`, and
+`Sum.doit` keeps the sum (or its hypergeometric form). `sum_recurrence`
+gives what is known of it instead: the pair `(recurrence, initial)` of an
+equation `c_0(n)*S(n) + ... + c_r(n)*S(n + r) = g(n)` with polynomial
+coefficients, found by creative telescoping, and the first values `S(0),
+..., S(m - 1)` computed term by term, as many as the recurrence needs to
+determine every later value (past the integer zeros of `c_r`). The
+recurrence holds for every integer `n >= 0` as it is written, the
+convention of `rsolve_linear` and `holonomic_sequence` (one which holds
+from `n = s` on is written with `n + s` in place of `n`); it is checked
+against the sums at the first values of `n`.
+
+A pair rather than a `HolonomicSequence`: the sequences of
+`solvers/holonomic_sequences.py` have rational values and coefficients
+over `QQ[n]`, while a sum may have parameters (`binomial(n, k)**2*x**k`)
+and an inhomogeneous part where the limits cut the support of the summand
+(`binomial(2*n, k)` up to `n`). The pair is the input of
+`holonomic_sequence`, which makes the sequence of a sum without
+parameters; `homogeneous=True` removes a right-hand side which is a
+hypergeometric term or a polynomial (`q(n)*L(n + 1) - p(n)*L(n) = 0` for
+`g(n + 1)/g(n) = p(n)/q(n)`). With parameters the recurrence is an
+identity in them, and the first values determine the sum wherever the
+leading coefficient has no zero at an integer `n >= m - r`; a zero which
+depends on a parameter (`n + a + 2`) gives no case. A summand with an
+inner sum is taken with that sum in closed form (on the range of the
+outer index: `binomial(2*k, k)` for `Sum(binomial(k, j)**2, (j, 0, k))`
+with `0 <= k <= n`), and there is no recurrence where the inner sum has
+none; the first values and the check add up the inner sums term by term.
+
+```python
+>>> from sympy_extras.core import Function
+>>> from sympy_extras.functions import binomial
+>>> from sympy_extras.concrete.creative import sum_recurrence
+>>> from sympy_extras.solvers.holonomic_sequences import holonomic_sequence
+>>> recurrence, initial = sum_recurrence(binomial(n, k)**3, (k, 0, n))
+>>> recurrence, initial
+(Eq(-8*(n + 1)**2*S(n) + (n + 2)**2*S(n + 2) + (-7*n**2 - 21*n - 16)*S(n + 1), 0), {S(0): 1, S(1): 2})
+>>> print(*holonomic_sequence(recurrence, Function('S')(n), list(initial.values())).terms(8))
+1 2 10 56 346 2252 15184 104960
+
+```
+
+### Multiple sums
+
+A double sum is summed in the order of its limits, by all the methods of a
+single sum. Where that leaves a sum, the summation order is exchanged
+(`sympy_extras.concrete.multisums`), for limits linear in the outer index
+with slopes -1, 0 or 1, and only when no range of either order can be
+reversed: Karr's convention gives a reversed range a negative sum, which is
+no sum over the lattice points of a region, so the exchange is an identity
+only for ordered ranges. A summand symmetric in the two indices over a
+triangle `a <= j <= k <= b` is half the sum over the square plus (or, for
+`j < k`, minus) the sum over the diagonal. The value of the exchanged order
+is returned only when it has no sum left; otherwise the given order's.
+
+The inner sum may leave cases in the outer index: a closed form on a
+condition such as `k <= n`, or a value at a single point `Eq(k, 0)`. A
+condition which holds (or fails) on the whole range of the outer index
+keeps (or drops) its branch; a point `c` adds the difference of its branch
+and the others at `c` when `a <= c <= b`, subtracts it when `b < c < a`
+(Karr's convention) and nothing otherwise. Other conditions are left.
+
+```python
+>>> from sympy_extras.concrete.expr_with_limits import Sum
+>>> N = Symbol('N', integer=True, nonnegative=True)
+>>> i, j = Symbol('i', integer=True), Symbol('j', integer=True)
+>>> Sum(Sum(binomial(N, i)*binomial(i, j)*(-1)**j, (j, 0, i)), (i, 0, N)).doit()
+1
+>>> Sum(binomial(N, j), (j, 0, i), (i, 0, N)).doit()
+2**N*(N + 2)/2
+
+```
+
+### WZ proofs with parameters
+
+`wz_prove(term, closed_form, n, k)` proves `sum_k term = closed_form` for
+generic values of the other symbols: the certificate is a rational
+function of them and may have poles at isolated values (`a + b = n` for
+Vandermonde's identity), where the identity still holds when, as for the
+binomial coefficients of a parameter, both sides are rational functions of
+the parameters at each `n`. The base case is summed over the support of
+the term with expressions in the parameters, and the sums at `n0 + 1` and
+`n0 + 2` are compared too: a certificate does not see a boundary term which
+does not vanish, and `False` is returned when the identity fails there.
+
+```python
+>>> from sympy_extras.concrete.zeilberger import wz_prove
+>>> a, b, x = Symbol('a'), Symbol('b'), Symbol('x')
+>>> wz_prove(binomial(a, k)*binomial(b, n - k), binomial(a + b, n), n, k)
+True
+>>> wz_prove(binomial(n, k)*x**k, 2*(1 + x)**n, n, k)
+False
+
+```
+
+### Hypergeometric sums in factorials and binomials
+
+The hypergeometric method gives a sum as a quotient of gamma functions
+(Gauss's theorem). Where the arguments are integers the closed form is
+written with factorials and binomials (`concrete.presentation`):
+`binomial(2*n, n)`, not SymPy's `gamma(2*n + 1)/gamma(n + 1)**2`. Only
+factorials of integers known to be nonnegative are written or combined,
+from the assumptions of the symbols or the condition of the branch, so
+that the value does not change anywhere and no pole is hidden: a gamma
+function whose argument may be a pole stays, and so do the cases of the
+isolated values of the parameters. `combsimp` gives the same forms where
+they are defined, but also cancels the poles (it is defined where the
+closed form is not, and can be wrong there).
+
+Not SymPy's either: a sum of an integer number of terms whose series from
+the lower limit has a condition (a lower parameter which is a nonpositive
+integer for some parameters: the first terms are 0) is summed in the
+reverse order too, and that closed form is taken when it holds for all the
+parameters, so that Vandermonde's sum is `binomial(m + n, n)` for every
+nonnegative `m` (it was a sum for `m < n`); a terminating series in the
+reverse order is not taken instead of a closed form with a condition;
+a terminating `2F1` at 1 whose Gauss formula is undefined is the
+Chu–Vandermonde quotient of rising factorials; a sum whose series ends at
+the upper limit is that series, whatever the terms beyond (0/0 for
+`binomial(n, k)**2/binomial(2*n, 2*k)`).
+
+A terminating series with rational parameters and a rational argument is
+its value, the rational number, as soon as `hyper` is built (SymPy keeps
+`hyper((-3, -3, -3), (1, 1), -1)` until `hyperexpand`): the sum of
+`binomial(n, k)**3`, which has no closed form, is a `hyper` which is the
+Franel number at every integer `n`. The node `Hyper` keeps the function
+unevaluated.
+
+```python
+>>> from sympy_extras.core import Symbol, oo
+>>> from sympy_extras.concrete.summations import summation
+>>> from sympy_extras.functions import Gamma, binomial
+>>> from sympy_extras.functions.special.hyper import Hyper
+>>> k = Symbol('k', integer=True)
+>>> n, m = Symbol('n', integer=True, nonnegative=True), Symbol('m', integer=True, nonnegative=True)
+>>> summation(binomial(n, k)**2, (k, 0, n)), summation(binomial(n, k)*binomial(m, n - k), (k, 0, n))
+(binomial(2*n, n), binomial(m + n, n))
+>>> j = Symbol('j', integer=True)
+>>> summation(binomial(j, k)**2, (k, 0, j))
+Piecewise((binomial(2*j, j), (j >= -1) & (j > -1/2)), (Sum(binomial(j, k)**2, (k, 0, j)), True))
+>>> summation(binomial(n, k)**2, (k, 0, n)).rewrite(Gamma)
+gamma(2*n + 1)/gamma(n + 1)**2
+>>> franel = summation(binomial(n, k)**3, (k, 0, n))
+>>> franel, [franel.subs(n, v) for v in range(5)], Hyper((-3, -3, -3), (1, 1), -1)
+(hyper((-n, -n, -n), (1, 1), -1), [1, 2, 10, 56, 346], hyper((-3, -3, -3), (1, 1), -1))
+>>> summation(1/(k**2*binomial(2*k, k)), (k, 1, oo))
+pi**2/18
+
+```
+
 ## Integrals
 
 ### Divergent integrals
@@ -966,6 +1174,20 @@ value wrong; nothing in an undefined function says where it has one.
 
 ```
 
+### The numerical check of oscillating integrands
+
+A value of a definite integral over an infinite range from the Meijer G
+route (and from the others which are checked) is kept only when a
+quadrature confirms it. The integrand `sin(g(x))*h(x)` or `cos(g(x))*h(x)`
+is integrated by mpmath's `quadosc` with the period `2*pi/k` of its
+asymptotically linear argument, `g(x) ~ k*x` (a slope which settles at
+`x = 10**6, 10**9, 10**12`): `sin(a*sqrt(x**2 + b**2))/sqrt(x**2 + b**2)`
+over `(0, oo)` is `pi*besselj(0, a*b)/2` for `a, b > 0`, a value the check
+had no quadrature for, so that it was refused. Several such functions need
+commensurate frequencies; a power of an oscillating factor, or an argument
+which is not asymptotically linear (`sin(sqrt(x))`, `sin(x**2)` has its own
+quadrature), gives no check and no value from these routes.
+
 ### Square roots of one plus a sine
 
 `sqrt(A + A*sin(u))` and `sqrt(A - A*sin(u))`, `sqrt(A + A*cos(u))`,
@@ -979,7 +1201,11 @@ the radicand.
 
 The kinks of such an integrand are nodes of the quadrature which checks a
 definite value, found numerically when no exact point is known: the
-integral over `(0, 2*pi)` is `8`.
+integral over `(0, 2*pi)` is `8`. Over a real range the antiderivative has
+`re(x)` written `x`, the same function there, so that the jumps of the floor
+are located and the antiderivative is evaluated between them; the definite
+integral takes this route first (it took a minute through the quarter
+periods).
 
 ```python
 >>> from sympy_extras.functions import sin
@@ -1630,6 +1856,28 @@ Piecewise((hyper((b, b), (b + 1,), 1/2), Eq(a, b)), (2**(a + b - 1)*(-gamma(a/2)
 
 ```
 
+### Hypergeometric expansions at a power of the variable
+
+`hyperexpand` of a function of `z = c*x**k` (`hyper([2/3], [5/3], -x**6)`)
+whose expansion in `x` is branched (a power, a logarithm, an incomplete
+gamma function, a Bessel function of an order which is not an integer, ...
+of a power of `x`) is compared, at sample points in every sector of the
+plane, with the expansion of the function of the whole argument `c*w` with
+`w = x**k` put back, and the latter is taken where they differ: its powers
+are those of `x**k` itself, `(x**6)**(-2/3)`, right for every complex `x`.
+The expansion in `x` had `x**(-4)`, which agrees on the sector
+`|arg(x)| < pi/6` only.
+
+```python
+>>> from sympy_extras.core import Rational, Symbol
+>>> from sympy_extras.functions import hyper
+>>> from sympy_extras.simplify.hyperexpand import hyperexpand
+>>> x = Symbol('x')
+>>> hyperexpand(hyper([Rational(2, 3)], [Rational(5, 3)], -x**6))
+2*lowergamma(2/3, x**6)/(3*(x**6)**(2/3))
+
+```
+
 ### The gamma form of `binomial`
 
 `binomial(n, k).rewrite(Gamma)` is the formula with three gamma functions,
@@ -2143,6 +2391,53 @@ Piecewise((0, m < 0), (1, m < 1), (7, m < 2), (22, m < 3), (42, m < 4), (57, m <
 
 ```
 
+### Sums of rational functions with irrational or complex poles
+
+A sum of a rational function `R(k)`, or of `(-1)**k*R(k)`, whose poles are
+not rational is written in the polygamma functions of `a - r` at its poles
+`r` (`a` the lower end; `digamma(z/2)` and `digamma((z + 1)/2)` for the
+alternating sums), after Abramov's decomposition has taken out its
+rational part. When `a` is an integer, two poles whose sum is an integer
+(the conjugate poles of real part `0` or `1/2`, the opposite poles of an
+even summand) are reflected: the part of the pair symmetric under
+`z -> 1 - z` is `pi*cot(pi*z)` (`pi*csc(pi*z)` for the alternating sums,
+their derivatives for the double poles), the antisymmetric part stays in
+polygamma functions (`1/(k**3 + 1)` keeps `digamma(-1/2 +- sqrt(3)*I/2)`).
+A real summand without parameters gets a real value: the cotangents of
+complex numbers are written by the sines, cosines, hyperbolic sines and
+cosines of their real and imaginary parts, as Mathematica writes them,
+and SymPy's residue method, which left them complex
+(`tan(sqrt(2)*pi*(1 - I)/2)` for `1/(k**4 + 1)`), gives way to this form.
+The roots are written in radicals when `roots` finds them without
+Cardano's or Ferrari's formulas; the other factors keep a `RootSum` over
+their roots. A sum to a symbolic end keeps the polygamma functions at
+`b + 1 - r`; a sum of a given number of terms is added term by term. The
+value is generic in the parameters, with the cases of the isolated values
+of `eval_sum` (`a = 0` for `1/(k**2 + a**2)` from 1, none from 0 where the
+term `k = 0` is `1/0`), and it is returned only when it agrees with the sum
+(mpmath's `nsum`, the terms added) at real and complex values of the
+parameters. The alternative, the polygamma functions everywhere, hides the
+elementary values of the reflected pairs.
+
+```python
+>>> from sympy_extras.core import Symbol, oo
+>>> from sympy_extras.concrete.summations import summation
+>>> k, n, a = Symbol('k'), Symbol('n'), Symbol('a')
+>>> summation(1/(k**2 + k + 1), (k, 0, oo))
+sqrt(3)*pi*tanh(sqrt(3)*pi/2)/3
+>>> summation(1/(k**4 + 1), (k, 1, oo))
+-1/2 + sqrt(2)*pi*(sin(sqrt(2)*pi) + sinh(sqrt(2)*pi))/(4*(-cos(sqrt(2)*pi) + cosh(sqrt(2)*pi)))
+>>> summation(1/(k**2 + 1), (k, 0, n))
+-I*polygamma(0, n + 1 - I)/2 + I*polygamma(0, n + 1 + I)/2 + 1/2 + pi*coth(pi)/2
+>>> summation(1/(k**2 + a**2), (k, 1, oo))
+Piecewise((pi**2/6, Eq(a, 0)), (pi*coth(pi*a)/(2*a) - 1/(2*a**2), True))
+>>> summation((-1)**k/(k**2 + 1), (k, 0, oo))
+pi/(2*sinh(pi)) + 1/2
+>>> summation(1/(k**3 + k + 1), (k, 0, oo))
+RootSum(_a**3 + _a + 1, Lambda(_a, -(6*_a**2/31 - 9*_a/31 + 4/31)*polygamma(0, -_a)))
+
+```
+
 ### The image of an interval with symbolic ends
 
 The image of a closed interval, or of an intersection of closed intervals,
@@ -2260,6 +2555,50 @@ True
 
 ```
 
+### Meijer G-functions at 1
+
+A G-function with `p = q` is singular at `z = (-1)**(p - m - n)`, but its
+Mellin-Barnes integral converges for `|arg(z)| < c*pi`, `c* = m + n - p`:
+with `c* > 0` the function on the principal sheet is analytic at 1 even
+where 1 is the singular point (the singularity is on other sheets), and
+Slater's series, which diverge there, have a finite sum. SymPy and mpmath
+give `nan`; `hyperexpand` gives the value at 1 for numerical parameters,
+from the limit `z -> 1-` of the closed form of the function where there is
+one, else, for `G^{2,3}_{3,3}` and `G^{3,2}_{3,3}`, from one `3F2` at 1
+(Euler's integral of the factor `Gamma(1 - a3 + s)/Gamma(1 - b3 + s)`, see
+`sympy_extras.simplify.hyperexpand._meijerg_at_one`), whose value comes
+from the summation theorems and the constants `4*Catalan/pi`, `2*Catalan`
+and `pi*log(2)/2` of three `3F2` at 1 (Gradshteyn and Ryzhik 6.141.1,
+3.747.1, 4.521.1). With the numerical checks of the settings on, the value
+is compared with the function at 1 (at `1 - 10**-9` where mpmath has `nan`)
+and refused when they differ or cannot be compared. Otherwise the function
+stays (with `allow_hyper` the `3F2` itself where it has no closed form).
+
+```python
+>>> from sympy_extras.core import Integer, Rational, Symbol, oo
+>>> from sympy_extras.functions import atan, meijerg
+>>> from sympy_extras.integrals.meijerint import meijerint_definite
+>>> from sympy_extras.simplify.hyperexpand import hyperexpand
+>>> h = Rational(1, 2)
+>>> hyperexpand(meijerg([h, h, h], [], [0, h], [0], 1))
+8*Catalan
+>>> x = Symbol('x')
+>>> meijerint_definite(atan(x)/(x*(1 + x**2)), x, Integer(0), oo)
+(pi*log(2)/2, True)
+
+```
+
+### Polar numbers in the values of `meijerint`
+
+The values of `meijerint_definite` are unpolarified: polar numbers leave
+the functions which are not branched, and those inside a branched function
+whose argument is on the principal sheet away from the cut (`arg` in
+`(-pi, pi)`, from the angles of the `exp_polar` factors and positive
+factors) become plain numbers, the same point: `besseli(1/2,
+exp_polar(I*pi/2)/8)` is `besseli(1/2, I/8)`. A polar number on another
+sheet, on the cut (`exp_polar(I*pi)`, which is one side of it), or with a
+factor of unknown sign stays.
+
 ## Fox H-functions (Meijer G, task MJ)
 
 ### When `foxh` returns a G-function
@@ -2304,3 +2643,276 @@ argument on the Riemann surface of the logarithm (`exp(x)` is the
 G-function of `exp_polar(I*pi)*x`, of argument `pi`). The inverse Laplace
 transforms of functions of irrational powers of `s` are Wright,
 Mittag-Leffler or H-functions (`as_wright` is tried first).
+
+## Sums of q-hypergeometric terms (summation round, task SF)
+
+### Which sums are q-sums
+
+`Sum.doit` tries `concrete.qsums.q_sum` after SymPy's methods, on a term
+whose shape names a base `q` (`q_bases`): a q-Pochhammer symbol whose
+arguments have the index, a power `q**e(k)` with `e` of degree two or more,
+or a power `q**(c*k + d)` inside a sum (`1 - q**k`). A product of powers
+`x**k` and polynomials has no base, so the sums of `q**k` and `k*q**k` stay
+with SymPy's geometric sums and keep their case at `q = 1`. Each base gets
+20 seconds; a finite sum is tried by q-Gosper, then by q-Zeilberger with a
+recurrence of order one in the symbol of the upper limit, an infinite one
+by the summation theorems of basic hypergeometric series.
+
+### Finite closed forms
+
+A finite closed form is written with q-Pochhammer symbols, as few as the
+rules below give: `(q; q**2)_n (q**2; q**2)_n` is `(q; q)_{2n}`, a symbol
+`(q**(-m - n); q)_N` is reflected into the q-binomial coefficient, and a
+factor `1 - a*q**n` next to `(a; q)_n` is taken into it. It is checked
+against the sums of the terms at six values of the upper limit, exactly,
+at two rational points of `q` and the other parameters (integers for those
+in exponents and lengths); a value that fails is not returned. Where the
+certificate of q-Zeilberger has a pole at the first values of `n`, the
+closed form starts later and those values get cases of their own,
+computed term by term. The cases of the other parameters (`b = 0`,
+`c = 0`, `q = 1`) are those `eval_sum` adds to every method; at `q = 1` a
+q-binomial coefficient written with q-Pochhammer symbols is `0/0`, so its
+sums get no case there.
+
+```python
+>>> from sympy_extras.core import Symbol, oo
+>>> from sympy_extras.concrete.expr_with_limits import Sum
+>>> from sympy_extras.concrete.qhyper import qbinomial, qpochhammer
+>>> q, x, z = Symbol('q'), Symbol('x'), Symbol('z')
+>>> k = Symbol('k', integer=True)
+>>> n = Symbol('n', integer=True, nonnegative=True)
+>>> Sum(q**(k*(k - 1)/2)*qbinomial(n, k, q)*x**k, (k, 0, n)).doit()
+QPochhammer(-x, q, n)
+>>> Sum((-1)**k*qbinomial(n, k, q)*q**(k*(k - 1)/2), (k, 0, n)).doit()
+Piecewise((1, Eq(n, 0)), (0, True))
+
+```
+
+### Infinite sums and their conditions
+
+An infinite sum is `Piecewise((value, condition), (Sum(...), True))`: the
+condition is the one under which the summation theorem holds (`|q| < 1`,
+and `|z| < 1` for the q-binomial theorem, `|c/(a*b)| < 1` for the q-Gauss
+sum), sufficient rather than necessary, so that the sum outside it stays
+unevaluated rather than being called divergent. Each value is checked
+against the partial sums at a sample point inside the condition. A sum
+from `k = 2` is the theorem's value less the first terms. The numerical
+value of `QPochhammer(a, q, oo)` is mpmath's `qp` for `|q| < 1`, none
+otherwise; a length which is not an integer is
+`(a; q)_oo/(a*q**L; q)_oo`.
+
+```python
+>>> Sum(z**k/qpochhammer(q, q, k), (k, 0, oo)).doit()
+Piecewise((1/QPochhammer(z, q, oo), (Abs(q) < 1) & (Abs(z) < 1)), (Sum(z**k/QPochhammer(q, q, k), (k, 0, oo)), True))
+
+```
+
+## Nested sums in difference fields (summation round, task SB)
+
+`Sum.doit` evaluates sums with harmonic numbers, sums or products with the
+index in their limits by Karr's algorithm in $\Pi\Sigma$-fields
+(`sympy_extras.concrete.karr.difference_field_sum`, a method of
+`sympy_extras.concrete._sum_methods`), by creative telescoping when the
+summand depends on a limit, and powers and harmonic numbers of a symbolic
+order by parts. Each value is compared with the sum computed term by term
+at seven values of the limits before it is returned.
+
+### A sum which needs a new sum
+
+A sum without a closed form in the field of its summand is given in terms
+of a sum of a *simpler* summand when one exists (Schneider's reduction of
+the depth): `f = g(k + 1) - g(k) + h` with `h` free of the deepest sum of
+`f` (`PiSigmaField.reduce`), so that the sum is `g(b + 1) - g(a)` plus the
+sum of `h`, whose nesting depth of sums is smaller than that of `f` (a
+harmonic number is one level, a hypergeometric term none). The sum of `h`
+is a closed form where Karr's algorithm finds one; else `h` is split into
+partial fractions in `k`, the sums and hypergeometric terms taken as
+constants, and grouped by their product of those (`(2*binomial(2*k, k)/4**k
+- 1)/(k + 1)` has the groups `2*binomial(2*k, k)/(4**k*(k + 1))` and
+`-1/(k + 1)`), each group summed whole or term by term, and the terms
+which have no closed form are one unevaluated `Sum` per group over a new
+index: an integer symbol named `j` (else `i`, `l`, `m`, `p`, `q`, the
+first one not in use, as in `definite_sum`), the summand factored and
+shifted to its simplest form (`2**j/j` rather than `2**(j + 1)/(j + 1)`,
+`binomial(2*j, j)` rather than `binomial(2*(j - 1), j - 1)`), the upper
+limit the one of the sum and the lower one too when the shifted summand
+is defined there, the factors free of `j` outside. Creative telescoping gives its new sums in the
+same form. A sum whose reduction has as many nested sums stays unevaluated
+(`harmonic(k)/k**2`, whose sum needs the sum of `harmonic(k, 2)/k`), and
+`karr_sum` keeps returning `None` for a sum without a closed form unless
+`new_sums=True` is given. The alternative, leaving such sums unevaluated,
+hides an answer whose remaining sum has no harmonic number in it.
+
+```python
+>>> from sympy_extras.core import symbols
+>>> from sympy_extras.functions import harmonic, binomial
+>>> from sympy_extras.concrete.expr_with_limits import Sum
+>>> k, n, r = symbols('k n r')
+>>> Sum(2**k*harmonic(k), (k, 1, n)).doit()
+Piecewise((0, Eq(n, -1)), (2*2**n*harmonic(n) - Sum(2**j/j, (j, 1, n)), True))
+>>> Sum(binomial(n, k)*harmonic(k), (k, 0, n)).doit()
+Piecewise((0, Eq(n, -1)), (2**n*(harmonic(n) - Sum(1/(2**j*j), (j, 1, n))), True))
+>>> Sum(harmonic(k)/k**2, (k, 1, n)).doit()
+Sum(harmonic(k)/k**2, (k, 1, n))
+
+```
+
+### Harmonic numbers of a symbolic order
+
+A polynomial times a power `(k + c)**s` or a harmonic number
+`harmonic(k + c, s)` of an order `s` which is no integer (a symbol, a
+fraction) sums to harmonic numbers of the orders `s - m` (`-s - m` for the
+powers): `harmonic(n, s)` is the sum of `j**(-s)` for every `s`. The lower
+limit must be an integer at which the powers are defined (`k + c >= 1`;
+`harmonic(0, s)` is 0): `k**(-r)` from `k = 0` stays unevaluated, `0**(-r)`
+being undefined for most `r`. The value has no case at the integer values
+of `s`, where it holds as well. A power of a positive fractional exponent
+stays unevaluated: `harmonic(n, -1/2)` is the sum of `sqrt(k)` from 1 to
+`n` for `n >= -2` only, the reversed ranges below having defined terms
+(Karr's convention, `-I - sqrt(2)*I` at `n = -3`) where `harmonic(n, -1/2)`
+is undefined; with a negative exponent the term at 0 is undefined, and so
+are those sums.
+
+```python
+>>> Sum(harmonic(k, r), (k, 1, n)).doit()
+(n + 1)*harmonic(n, r) - harmonic(n, r - 1)
+>>> Sum(k**(-r), (k, 1, n)).doit()
+harmonic(n, r)
+>>> from sympy_extras.functions import sqrt
+>>> Sum(1/sqrt(k), (k, 1, n)).doit(), Sum(sqrt(k), (k, 1, n)).doit()
+(harmonic(n, 1/2), Sum(sqrt(k), (k, 1, n)))
+
+```
+
+### The empty range of a definite sum with harmonic numbers
+
+The closed form of creative telescoping holds for the nonempty ranges; at
+the value of the limit where the range is empty (`n = -1` for a sum from 0
+to `n`) the sum is 0 by Karr's convention, and the closed form, defined
+there, may differ: it gets the case `0`. The alternative, a value for the
+nonempty ranges only, would make `Sum.doit` wrong at a point where the sum
+is defined.
+
+```python
+>>> Sum((-1)**k*binomial(n, k)*harmonic(k), (k, 0, n)).doit()
+Piecewise((0, Eq(n, -1) | Eq(n, 0)), (-1/n, True))
+
+```
+
+With a symbol in both limits the closed form may be undefined on a whole
+line, at one value of a limit whatever the other: the sum of
+`harmonic(k)` from `m` to `n` at `n = -1`. That value of the limit (from
+-3 to 3) gets a case, the closed form moved by the additivity of the sums
+under Karr's convention (the sum up to `-1` is the value up to `0` minus
+the term at `0`); the values of the other limit at which that case is
+undefined get the sum term by term, and the empty ranges `n = m - 1` the
+case `0` when the closed form is undefined at one of them. The
+alternative, the closed form alone, is undefined at points where the sum
+is defined.
+
+```python
+>>> m = symbols('m')
+>>> Sum(harmonic(k), (k, m, n)).doit()
+Piecewise((0, Eq(n, m - 1)), (-m*harmonic(m) + m, Eq(n, -1)), (-m*harmonic(m) + m + n*harmonic(n) - n + harmonic(n), True))
+
+```
+
+## Products and sums of C-finite sequences (summation round, task SG)
+
+### Sums of C-finite sequences
+
+A sum of polynomials times geometric terms times products of Fibonacci,
+Lucas and tribonacci numbers, Fibonacci and tribonacci polynomials or
+Chebyshev polynomials of the index, at arguments `alpha*k + beta`, is
+written with the same functions at the upper limit
+(`concrete.cfinite.cfinite_sum`, a method of `summation`): the
+antidifference is found in the space spanned by the shifts of the terms,
+and verified by its construction. In a form of degree 2 in a function of
+order 2 the multiple of Cassini's identity which leaves the fewest
+products is taken out: the sum of `fibonacci(k)*fibonacci(k + 1)` is
+`-(-1)**n/2 + fibonacci(n + 1)**2 - 1/2`, not `fibonacci(n + 1)**2/2 +
+fibonacci(n)*fibonacci(n + 2)/2 - 1/2`.
+
+An infinite sum is given under the condition that every root of the
+recurrence of its terms has a modulus below 1: `|x| < 1/GoldenRatio` for
+`fibonacci(k)*x**k`, decided when the ratio is a number. The condition is
+sufficient, not necessary: when the dominant root cancels in the summand
+(`(fibonacci(k + 1) - GoldenRatio*fibonacci(k))*x**k`) the sum converges
+on a larger disk, where it stays unevaluated.
+
+The closed forms with two parameters may be undefined on a curve of them
+(`chebyshevt(2*k, y)*x**k` where the denominator `1 - 2*x*(2*y**2 - 1) +
+x**2` vanishes): no case is made for a curve, only for the isolated
+values of one parameter. The tribonacci numbers and the Fibonacci and
+tribonacci polynomials are defined from 0 or 1 on, and `summation` takes
+the summand below the range in its checks, so their finite sums are only
+given by `cfinite_sum`; their infinite sums go through `summation`.
+
+```python
+>>> from sympy_extras.core import Symbol, oo
+>>> from sympy_extras.functions import fibonacci, tribonacci
+>>> from sympy_extras.concrete.summations import summation
+>>> from sympy_extras.concrete.cfinite import cfinite_sum
+>>> k, n, x = Symbol('k', integer=True), Symbol('n', integer=True), Symbol('x')
+>>> summation(fibonacci(k)*fibonacci(k + 1), (k, 0, n))
+-(-1)**n/2 + fibonacci(n + 1)**2 - 1/2
+>>> summation(fibonacci(k)*x**k, (k, 0, oo))
+Piecewise((-x/(x**2 + x - 1), Abs(x) < -1/2 + sqrt(5)/2), (Sum(x**k*fibonacci(k), (k, 0, oo)), True))
+>>> cfinite_sum(tribonacci(k), k, 0, n)
+-tribonacci(n + 1)/2 + tribonacci(n + 3)/2 - 1/2
+
+```
+
+### Products of doubling arguments
+
+A product whose term is `c*G(k + 1)/G(k)` for a function `G` of `Q**k`
+telescopes (`concrete.products.telescoping_product`): `cos(x/2**k)`,
+`(1 + 2*cos(x/3**k))/3`, `1 + x**(2**k)`, `(1 + x**(1/2**k))/2`. To
+infinity the value is that of a meromorphic function of the parameters,
+`sin(x)/x` for the product of `cos(x/2**k)` from 1, with the case where
+the argument of the functions is 0 (every factor is 1 there); at a value
+where a factor is undefined (`x = pi` for `1/cos(x/2**k)`) the product is
+undefined and the closed form need not be. A finite product is given
+where the denominator of its closed form, in the upper limit or
+trigonometric, is not 0, and stays a product elsewhere. The isolated
+values of the parameters get their cases as for the other products, the
+real ones only (`x = 1` and `x = -1`, not `x = I`, for the product of
+`1 + x**(2**k)` from 2).
+
+A constant factor of an infinite product is not taken out when the
+product of the rest is not found: `(1/2)**oo` times an unevaluated product
+was 0, also for `(1 + x**(1/2**k))/2`, whose product is `(x - 1)/log(x)`.
+
+```python
+>>> from sympy_extras.core import Symbol, oo
+>>> from sympy_extras.functions import cos
+>>> from sympy_extras.concrete.products import product
+>>> k, n, x = Symbol('k', integer=True), Symbol('n', integer=True), Symbol('x')
+>>> product(cos(x/2**k), (k, 1, oo))
+Piecewise((1, Eq(x, 0)), (sin(x)/x, True))
+>>> product(1 + x**(2**k), (k, 0, oo))
+Piecewise((1/(1 - x), Abs(x) < 1), (Product(x**(2**k) + 1, (k, 0, oo)), True))
+>>> product(cos(x/2**k), (k, 1, n))
+Piecewise((sin(x)/(2**n*sin(x/2**n)), Ne(sin(x/2**n), 0)), (Product(cos(x/2**k), (k, 1, n)), True))
+
+```
+
+### Rising factorials over factorials in products
+
+The product of a rational function is a quotient of rising factorials
+(SymPy's form). Those whose first arguments and lengths differ by
+integers form a class, and a class whose exponents add up to 0 is the
+rational function it is: the product of `1 + 1/k` from 1 to `n` is `n +
+1`, not `RisingFactorial(2, n)/factorial(n)`. The other classes are
+kept, without gamma functions: `RisingFactorial(3/2, n)/factorial(n)` for
+the product of `(k + 1/2)/k`. The rational function may be defined where
+the quotient is `0*zoo`, at a pole of a factorial.
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.concrete.products import product
+>>> k, n = Symbol('k', integer=True), Symbol('n', integer=True)
+>>> product(1 + 1/k, (k, 1, n)), product(1 - 1/k**2, (k, 2, n))
+(n + 1, (n + 1)/(2*n))
+
+```

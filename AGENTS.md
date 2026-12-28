@@ -285,9 +285,12 @@ sympy_extras/
         _sum_checks.py       with_pole_cases (a term 1/0 for some parameters), with_point_cases (the isolated values where the closed form is undefined, or a factor 0 hides a zero denominator), partial_fraction_sum (partial fractions), checked_closed_form: the closed forms of hypergeometric sums at
                              the integers against the sums of their terms, gamma functions reflected
                              (Sum.euler_maclaurin) (native), PORTED FROM SYMPY
-        pisigma.py           PiSigmaField: the tower, sigma, the parameterized first order solver (typed, no SymPy)
-        karr.py              summand analysis (build_pisigma_field), karr_sum, karr_term, summation, the cases of the
-                             isolated values of the parameters of sums (_sum_special_values_native) (native)
+        pisigma.py           PiSigmaField: the tower, sigma, the parameterized first order solver, reduce (Schneider's
+                             reduction of the depth), sum_depth (typed, no SymPy)
+        karr.py              summand analysis (build_pisigma_field), karr_sum (new_sums), karr_term, summation, the cases
+                             of the isolated values of the parameters of sums (_sum_special_values_native),
+                             difference_field_sum (the method of Sum.doit in _sum_methods: harmonic numbers, nested
+                             sums, symbolic orders) (native)
         karr_sympy.py        the SymPy face of karr: karr_sum, karr_term, summation, with_sum_special_values
         creative.py          creative telescoping in PiSigma-fields: creative_telescoping, definite_sum (native)
         guess.py             guess_recurrence, guess_differential_equation, guess_algebraic_equation, guess_closed_form: equations from the first terms (native)
@@ -296,6 +299,8 @@ sympy_extras/
         zeilberger_sympy.py  the SymPy face of zeilberger: zeilberger_sum, wz_certificate, wz_prove
         qhyper.py            q-Pochhammer symbols (QPochhammer node, qpochhammer), q-Gosper, q-Zeilberger (native)
         qhyper_sympy.py      the SymPy face of qhyper: QPochhammer as a SymPy function, qgosper_sum, qzeilberger, ...
+        qsums.py             q_sum: the sums of q-hypergeometric terms in Sum.doit (q-Gosper, q-Zeilberger of order one
+                             solved by q-Pochhammer products, the summation theorems of basic hypergeometric series; native)
         convergence.py       sum_convergence, product_convergence, is_convergent: the conditions on the parameters for
                              convergence by the ratio, Raabe, Bertrand, root, power, Leibniz, Dirichlet and integral
                              tests (native: the integral test by the native Risch and heuristic integrators, a port of
@@ -305,12 +310,23 @@ sympy_extras/
                              PORTED FROM SYMPY; the residues at CRootOf poles by the formula of a pole of order m, the
                              roots over EX by ex_roots, the equations by solvers.solvers.solve_equation; not SymPy's: the
                              cases of the poles of the Gosper certificate in the parameters, issue #75)
+        presentation.py      combinatorial_form: the gamma quotients of the hypergeometric closed forms as factorials and
+                             binomials of integers known nonnegative (native, original)
         delta.py             deltasummation, deltaproduct: sums and products of Kronecker deltas (native, PORTED FROM SYMPY;
                              the equations by linsolve, assumptions.solve, solve_equation and solve_system)
         products.py          product, product_doit, eval_product: SymPy's Product.doit, with_product_special_values: the
                              cases of the isolated values of the parameters (native, PORTED FROM SYMPY; the
                              polynomials over EX by ex_roots); infinite_rational_product: products of rational terms to infinity as
                              quotients of gamma functions of the roots (original)
+        eulersums.py         euler_sum, quadratic_euler_sum, alternating_euler_sum, zeta_ones (Drinfeld), polygamma_series,
+                             harmonic_series: series of harmonic numbers and polygamma functions with rational, alternating,
+                             geometric and exponential weights in zeta values (native; a method of _sum_methods)
+        zetasums.py          zeta_value_series: series of zeta values at integers by exchanging the sums (native)
+                             quotients of gamma functions of the roots (original); plain_factorials, telescoping_product,
+                             mahler_telescoper: rising factorials over factorials as rational functions, products of
+                             cos(x/2**k), 1 + x**(2**k), ... (original)
+        cfinite.py           cfinite_sum: sums of polynomials, geometric terms and products of Fibonacci, Lucas,
+                             tribonacci numbers and polynomials, Chebyshev polynomials of the index (native, original)
         tests/
     integrals/               definite integration extending sympy.integrals (exports nothing: import the modules)
         mellin.py            Mellin transforms as gamma quotients (GammaQuotient), the table of kernels, the matching of

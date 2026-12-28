@@ -18,7 +18,7 @@ from sympy_extras._numeric import reliable_value
 from sympy_extras.core import I, Integer, Rational, S, Symbol, oo, pi
 from sympy_extras.core.basic import MatchDict
 from sympy_extras.core.expr import Expr
-from sympy_extras.core.logic import Boolean, true
+from sympy_extras.core.logic import Boolean, false, true
 from sympy_extras.functions import (Chi, Ci, Shi, Si, besseli, besselj, cos, cosh, erf, erfc, exp, expint, gamma,
                                     log, meijerg, polygamma, sin, sinc, sinh, sqrt)
 from sympy_extras.functions.elementary.complexes import abs_
@@ -373,29 +373,36 @@ def _hint_values(entry: TableEntry) -> dict[Symbol, Expr]:
     entries of Ei and polylog hold for a negative coefficient ``p``, those
     with a step ``Heaviside(c - z)`` when the argument is 1 or 2 at the
     step, those with an exponential ``exp(e)`` for ``e`` the opposite of
-    the argument or of its square)."""
+    the argument or of its square), and its condition where some do (the
+    step ``Heaviside(t - b)`` for ``b < 0`` and ``p < 0``)."""
     wilds = sorted((v for v in entry.formula.free_symbols if isinstance(v, Symbol)), key=str)
     base: dict[Symbol, Expr] = {w: Integer(3) if _has_properties(w) else Rational(17, 10) for w in wilds}
     base[z_dummy] = Rational(17, 10)
     by_name = {str(w): w for w in wilds}
     candidates: list[dict[Symbol, Expr]] = []
-    for sign in (1, -1):
-        for level in (1, 2):
-            for power in (1, 2):
-                values = dict(base)
-                p_, q_ = by_name.get('p_'), by_name.get('q_')
-                if p_ is not None:
-                    values[p_] = sign * base[p_]
-                if p_ is not None and q_ is not None:
-                    argument = values[p_] * z_dummy**values[q_]
-                    if 'c_' in by_name:
-                        values[by_name['c_']] = (level / values[p_])**(1 / values[q_])
-                    if 'e_' in by_name:
-                        values[by_name['e_']] = -(argument.subs(z_dummy, base[z_dummy]))**power
-                candidates.append(values)
-    for values in candidates:
-        if entry.hint({k: v for k, v in values.items()}):
+    for b_sign in (1, -1):
+        for sign in (1, -1):
+            for level in (1, 2):
+                for power in (1, 2):
+                    values = dict(base)
+                    p_, q_, b_ = by_name.get('p_'), by_name.get('q_'), by_name.get('b_')
+                    if b_ is not None:
+                        values[b_] = b_sign * base[b_]
+                    if p_ is not None:
+                        values[p_] = sign * base[p_]
+                    if p_ is not None and q_ is not None:
+                        argument = values[p_] * z_dummy**values[q_]
+                        if 'c_' in by_name:
+                            values[by_name['c_']] = (level / values[p_])**(1 / values[q_])
+                        if 'e_' in by_name:
+                            values[by_name['e_']] = -(argument.subs(z_dummy, base[z_dummy]))**power
+                    candidates.append(values)
+    hinted = [values for values in candidates if entry.hint({k: v for k, v in values.items()})]
+    for values in hinted:
+        if entry.cond.subs(values) is not false:
             return values
+    if hinted:
+        return hinted[0]
     raise AssertionError("no sample values satisfy the hint of %s" % (entry,))
 
 

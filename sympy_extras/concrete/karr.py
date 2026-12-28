@@ -43,6 +43,23 @@ True
 
 The last example is a *proof* that $\sum_{k=1}^n 2^k/k$ has no closed form
 in terms of rational functions of $n$ and $2^n$.
+
+A sum without a closed form may still be written with a sum of a simpler
+summand, one with fewer nested sums (Schneider's reduction of the depth
+[Schneider2008]_, :meth:`~sympy_extras.concrete.pisigma.PiSigmaField.reduce`):
+``karr_sum(2**k*harmonic(k), (k, 1, n), new_sums=True)`` is
+``2*2**n*harmonic(n) - Sum(2**j/j, (j, 1, n))``.
+:func:`difference_field_sum` is the method through which
+:class:`~sympy_extras.concrete.expr_with_limits.Sum` reaches all this
+(with creative telescoping for a summand depending on a limit and the
+harmonic numbers of a symbolic order summed by parts).
+
+References
+==========
+
+.. [Karr1981] M. Karr, Summation in finite terms, J. ACM 28 (1981) 305-350.
+.. [Schneider2008] C. Schneider, A refined difference field theory for
+   symbolic summation, J. Symbolic Comput. 43 (2008) 611-644.
 """
 from __future__ import annotations
 
@@ -54,16 +71,16 @@ from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.exprtools import factor_terms
 from sympy_extras.core.logic import And, Boolean, and_, true
-from sympy_extras.core.mul import Mul
+from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import ComplexInfinity, Infinity, Integer, NaN, NegativeInfinity, Rational, nan, zoo
 from sympy_extras.core.power import Pow
 from sympy_extras.core.relational import Eq, GreaterThan, StrictGreaterThan
-from sympy_extras.core.symbol import Symbol
+from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.combinatorial.numbers import Harmonic, harmonic
 from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polyroots import roots
-from sympy_extras.polys.polytools import Poly, cancel
+from sympy_extras.polys.polytools import Poly, cancel, factor
 from sympy_extras.polys.rationaltools import together
 from sympy_extras.settings import settings
 
@@ -74,7 +91,7 @@ from .gosper import difference_at_bounds, hypersimp
 from .pisigma import PiSigmaElement, PiSigmaTower, parametric_pisigma_field, rational_pisigma_field
 from .summations import summation as _native_summation
 
-__all__ = ['karr_term', 'karr_sum', 'summation', 'build_pisigma_field', 'SumPoint', 'SumCompute']
+__all__ = ['karr_term', 'karr_sum', 'summation', 'build_pisigma_field', 'difference_field_sum', 'SumPoint', 'SumCompute']
 
 #: a point of the parameters: their values
 SumPoint = dict[Symbol, Expr]
@@ -486,7 +503,7 @@ def karr_term(f: ExprLike, k: Symbol, extensions: Sequence[Expr] = (), auto: boo
 
 
 def karr_sum(f: ExprLike, k: SumSpec, extensions: Sequence[Expr] = (), auto: bool = True,
-             special_values: bool = True) -> Optional[Expr]:
+             special_values: bool = True, new_sums: bool = False) -> Optional[Expr]:
     r"""Definite sum $\sum_{k=a}^{b} f(k)$ by Karr's algorithm.
 
     ``k`` is ``(k, a, b)``; the result is $g(b + 1) - g(a)$ where ``g`` is
@@ -499,6 +516,18 @@ def karr_sum(f: ExprLike, k: SumSpec, extensions: Sequence[Expr] = (), auto: boo
     parameters of the summand at which the closed form is undefined get
     cases of their own
     (:func:`~sympy_extras.concrete.karr_sympy.with_sum_special_values`).
+
+    With ``new_sums`` a sum without a closed form in the field may be given
+    in terms of sums of fewer nested sums (Schneider's reduction of the
+    depth): $f = g(k + 1) - g(k) + h$ with $h$ free of the deepest sum of
+    $f$ (:meth:`~sympy_extras.concrete.pisigma.PiSigmaField.reduce`), and
+    the sum is $g(b + 1) - g(a)$ plus the sum of $h$, a closed form where
+    Karr's algorithm finds one, else ``Sum(h(j), (j, a, b))`` with a new
+    index ``j`` (an integer symbol named ``j``, ``i``, ``l``, ... after the
+    names in use), the summand shifted to its simplest form and the
+    range moved back to ``(a, b)`` by the terms at its ends. ``None`` when
+    no such reduction exists either (no sum of $h$ has fewer nested sums
+    than that of $f$).
 
     Examples
     ========
@@ -515,6 +544,13 @@ def karr_sum(f: ExprLike, k: SumSpec, extensions: Sequence[Expr] = (), auto: boo
     2*(2**n*n**2 - 2*2**n*n + 3*2**n - 3)
     >>> karr_sum(y**k, (k, 0, n))
     Piecewise((n + 1, Eq(y, 1)), ((y*y**n - 1)/(y - 1), True))
+
+    A sum which needs a sum of a simpler summand:
+
+    >>> karr_sum(2**k*harmonic(k), (k, 1, n)) is None
+    True
+    >>> karr_sum(2**k*harmonic(k), (k, 1, n), new_sums=True)
+    2*2**n*harmonic(n) - Sum(2**j/j, (j, 1, n))
     """
     f_ = to_expr(f)
     index, bounds = _limits(k)
@@ -523,20 +559,208 @@ def karr_sum(f: ExprLike, k: SumSpec, extensions: Sequence[Expr] = (), auto: boo
     a, b = bounds
     field, element, g = _telescope(f_, index, extensions, auto)
     if g is None:
-        return None
-    # g(b + 1) is sigma(g) at b, which keeps the generators unshifted
-    difference = difference_at_bounds(field.to_expr(field.sigma(g)), field.to_expr(g), (index, a, b))
-    if difference is None:
-        return None
-    closed = factor_terms(cancel(difference.doit()))
-    repaired = _repaired_at_poles(closed, field.to_expr(g), f_, index, a, b)
+        if not new_sums:
+            return None
+        reduced = _reduced_sum(f_, index, a, b, extensions, auto)
+        if reduced is None:
+            return None
+        value, antidifference = reduced
+    else:
+        # g(b + 1) is sigma(g) at b, which keeps the generators unshifted
+        difference = difference_at_bounds(field.to_expr(field.sigma(g)), field.to_expr(g), (index, a, b))
+        if difference is None:
+            return None
+        value, antidifference = factor_terms(cancel(difference.doit())), field.to_expr(g)
+    repaired = _repaired_at_poles(value, antidifference, f_, index, a, b)
     if not special_values:
         return repaired
 
     def at_point(point: SumPoint) -> Optional[Expr]:
-        return karr_sum(f_.xreplace(point), (index, a, b), [e.xreplace(point) for e in extensions], auto)
+        return karr_sum(f_.xreplace(point), (index, a, b), [e.xreplace(point) for e in extensions], auto,
+                        new_sums=new_sums)
 
     return _with_special_values(repaired, f_, [index], [a, b], at_point)
+
+
+# ----------------------------------------------------------------------
+# new sums in the answer: the reduction of the depth
+
+
+def _reduced(f: Expr, k: Symbol, extensions: Sequence[Expr]
+             ) -> Optional[tuple[PiSigmaTower, PiSigmaElement, PiSigmaElement]]:
+    r"""``(field, g, h)`` with $f = \sigma(g) - g + h$ and $h$ of a smaller
+    nesting depth of sums than ``f``
+    (:meth:`~sympy_extras.concrete.pisigma.PiSigmaTower.sum_depth`), or
+    ``None``. The field is built with the hypergeometric terms first, so
+    that the sums are the top generators, and the top $\Sigma$-generators
+    are reduced one after the other
+    (:meth:`~sympy_extras.concrete.pisigma.PiSigmaField.reduce`)."""
+    atoms = sorted(_atoms(f, k), key=lambda e: (_ops(e), str(e)))
+    first = [e for e in atoms if not isinstance(e, (Harmonic, Sum))]
+    try:
+        field, element, _ = _build(f, k, first + list(extensions))
+    except ValueError:
+        return None
+    depth = field.sum_depth(element)
+    if depth == 0:
+        return None
+    g = field.zero
+    h = element
+    while h:
+        level = field.level_of(h)
+        if level < 1:
+            break
+        reduced = field.reduce(h, level)
+        if reduced is None:
+            break
+        step, h = reduced
+        g = g + step
+    if h and field.sum_depth(h) >= depth:
+        return None
+    return field, g, h
+
+
+def _reduced_sum(f: Expr, k: Symbol, a: Expr, b: Expr, extensions: Sequence[Expr], auto: bool
+                 ) -> Optional[tuple[Expr, Expr]]:
+    """The sum of ``f`` from ``a`` to ``b`` with new sums of fewer nested
+    sums (:func:`_reduced`), and the antidifference of its closed part;
+    ``None`` when there is no reduction."""
+    found = _reduced(f, k, extensions)
+    if found is None:
+        return None
+    field, g, h = found
+    antidifference = field.to_expr(g)
+    difference = difference_at_bounds(field.to_expr(field.sigma(g)), antidifference, (k, a, b))
+    if difference is None:
+        return None
+    closed, sums = _sum_of(field.to_expr(h), _partial_fractions(field, h), k, a, b, auto)
+    return factor_terms(cancel(as_expr(difference.doit()) + closed) + sums), antidifference
+
+
+def _partial_fractions(field: PiSigmaTower, h: PiSigmaElement) -> list[list[Expr]]:
+    """The terms of the partial fractions of ``h`` in the index, the
+    generators of the field taken as constants, grouped by their product
+    of generators, the generators then replaced by their sequences:
+    ``-2**(k + 1)*(k - 1)/(k + 1)`` is ``-2*2**k + 4*2**k/(k + 1)``, whose
+    first term has a closed sum, and ``(2*binomial(2*k, k)/4**k - 1)/(k +
+    1)`` has the groups ``2*binomial(2*k, k)/(4**k*(k + 1))`` and ``-1/(k +
+    1)``."""
+    from sympy_extras.polys.partfrac import apart
+    symbolic = field.to_expr(h, substitute=False)
+    found = attempt(lambda: apart(symbolic, field.k), _CHECK_SECONDS, native=True)
+    generators = [e.symbol for e in field.extensions]
+    groups: dict[Expr, list[Expr]] = {}
+    for fraction in Add.make_args(found if found is not None else symbolic):
+        for term in Add.make_args(fraction.expand()):
+            # (a generator in the denominator, 4**k, cancelled from -4**k/(4**k*k + 4**k))
+            term = factor_terms(cancel(term))
+            groups.setdefault(term.as_independent(*generators, as_Add=False)[1], []).append(term)
+    images: dict[Basic, Basic] = {e.symbol: e.expr for e in field.extensions}
+    return [[as_expr(t._xreplace_evaluated(images)) for t in group] for group in groups.values()]
+
+
+def _karr_closed(f: Expr, k: Symbol, a: Expr, b: Expr, auto: bool) -> Optional[Expr]:
+    """:func:`karr_sum` without cases, ``None`` also for a summand out of
+    its scope."""
+    try:
+        return karr_sum(f, (k, a, b), auto=auto, special_values=False)
+    except (ValueError, TypeError, ZeroDivisionError, BasePolynomialError):
+        return None
+
+
+def _sum_of(h: Expr, groups: Sequence[Sequence[Expr]], k: Symbol, a: Expr, b: Expr, auto: bool) -> tuple[Expr, Expr]:
+    """The sum of ``h``, whose terms are ``groups``
+    (:func:`_partial_fractions`), from ``a`` to ``b`` as a closed part and
+    new sums: the closed form of Karr's algorithm for the whole, else for
+    each group, else for each term; the terms of a group without one in a
+    new sum (:func:`_new_sum`)."""
+    if h == ZERO:
+        return ZERO, ZERO
+    whole = _karr_closed(h, k, a, b, auto)
+    if whole is not None:
+        return whole, ZERO
+    closed: Expr = ZERO
+    sums: Expr = ZERO
+    for group in groups:
+        together_ = _karr_closed(add(*group), k, a, b, auto)
+        if together_ is not None:
+            closed = closed + together_
+            continue
+        left: Expr = ZERO
+        for term in group:
+            value = _karr_closed(term, k, a, b, auto)
+            if value is None:
+                left = left + term
+            else:
+                closed = closed + value
+        if left != ZERO:
+            boundary, new = _new_sum(left, k, a, b)
+            closed, sums = closed + boundary, sums + new
+    return closed, sums
+
+
+#: the shifts of the index tried for the simplest summand of a new sum
+_SHIFTS = (0, 1, -1, 2, -2)
+
+
+def _new_index(e: Expr, k: Symbol) -> Symbol:
+    """A summation index for a new sum in an expression with the symbols
+    of ``e`` (``k`` aside): an integer symbol named ``j``, ``i``, ``l``,
+    ``m``, ``p`` or ``q``, the first one free (the convention of
+    :func:`~sympy_extras.concrete.creative.definite_sum`)."""
+    names = {s.name for s in _symbols_of(e) - {k}}
+    for name in ('j', 'i', 'l', 'm', 'p', 'q'):
+        if name not in names:
+            return Symbol(name, integer=True)
+    return Dummy('j', integer=True)
+
+
+def _finite_terms(q: Expr, j: Symbol, first: Expr, count: int) -> Optional[Expr]:
+    """The sum of ``q`` at ``j = first, ..., first + count - 1``, ``None``
+    if a term is undefined."""
+    total: Expr = ZERO
+    for d in range(count):
+        term = as_expr(q._xreplace_evaluated({j: first + d})).doit()
+        if term.has(nan, zoo):
+            return None
+        total = total + term
+    return total
+
+
+def _new_sum(h: Expr, k: Symbol, a: Expr, b: Expr) -> tuple[Expr, Expr]:
+    """The sum of ``h`` from ``a`` to ``b`` as an unevaluated sum over a new
+    index, with the terms at the ends: ``(boundary, sum)``. The summand is
+    shifted to its simplest form (``2**j/j`` rather than
+    ``2**(j + 1)/(j + 1)``), the upper limit kept at ``b`` and the lower
+    one moved back to ``a`` when ``a`` is an integer and the shifted
+    summand defined there; the factors free of the index are outside."""
+    j = _new_index(h + a + b, k)
+    candidates: list[tuple[tuple[int, int, int, int], int, Expr, Expr]] = []
+    for d in _SHIFTS:
+        shifted = cancel(as_expr(h._xreplace_evaluated({k: j - d})))
+        factored = attempt(lambda: factor(shifted), _CHECK_SECONDS, native=True)
+        shifted = factor_terms(shifted) if factored is None else factored
+        # the sum over (a + d, b + d) with the upper limit moved back to b
+        if d > 0:
+            upper = _finite_terms(shifted, j, b + 1, d)
+        else:
+            moved = _finite_terms(shifted, j, b + d + 1, -d)
+            upper = None if moved is None else -moved
+        if upper is not None:
+            # (the arguments of the factorials and binomials first: binomial(2*j, j) rather than
+            # binomial(2*(j - 1), j - 1))
+            arguments = sum(_ops(e) for atom in _atoms(shifted, j) for e in _expr_args(atom))
+            candidates.append(((arguments, _ops(shifted), len(str(shifted)), abs(d)), d, shifted, upper))
+    _, d, q, boundary = min(candidates, key=lambda c: c[0])
+    lower = a + d
+    if isinstance(a, Integer) and d:
+        # the lower limit moved back to a where the shifted summand is defined
+        ends = _finite_terms(q, j, a, d) if d > 0 else _finite_terms(q, j, a + d, -d)
+        if ends is not None:
+            boundary = boundary - ends if d > 0 else boundary + ends
+            lower = a
+    coefficient, summand = q.as_independent(j, as_Add=False)
+    return boundary, coefficient*Sum(summand, (j, lower, b))
 
 
 #: the seconds given to the search for the poles of a summand at a point
@@ -806,7 +1030,11 @@ def summation(f: ExprLike, *symbols: tuple[Symbol, ExprLike, ExprLike],
     >>> summation(k**2, (k, 1, n))
     n**3/3 + n**2/2 + n/6
     >>> summation(harmonic(k), (k, 1, n))
-    n*harmonic(n) - n + harmonic(n)
+    Piecewise((0, Eq(n, -1)), (n*harmonic(n) - n + harmonic(n), True))
+
+    (The empty sum at ``n = -1``, Karr's convention, is a case of its own:
+    ``harmonic(-1)`` is undefined.)
+
     >>> summation(harmonic(k)/k, (k, 1, n))
     (harmonic(n)**2 + harmonic(n, 2))/2
     >>> summation(harmonic(k)/(n + 1 - k), (k, 1, n))
@@ -903,3 +1131,393 @@ def _covers(weaker: Boolean, stronger: Boolean) -> bool:
             isinstance(g, (StrictGreaterThan, GreaterThan)) and g.lhs == c.lhs and isinstance(g.rhs, Rational)
             and g.rhs > c.rhs for g in given)
     return all(follows(c) for c in (weaker.args if isinstance(weaker, And) else (weaker,)))
+
+
+# ----------------------------------------------------------------------
+# the method of Sum.doit (sympy_extras.concrete._sum_methods)
+
+
+def _is_sequence_atom(atom: Expr, k: Symbol) -> bool:
+    """Whether ``atom`` is a harmonic number of an argument in ``k``, a
+    sum or a product with ``k`` in its limits, or a power or harmonic
+    number of a non-integer order (:func:`_order_atom`)."""
+    if isinstance(atom, Harmonic):
+        return atom.args[0].has(k)
+    if isinstance(atom, (Sum, Product)):
+        return any(e.has(k) for limit in atom.limits for e in limit[1:])
+    return _order_atom(atom, k) is not None
+
+
+def _order_atom(e: Expr, k: Symbol) -> Optional[tuple[int, Expr, bool]]:
+    """``(c, s, True)`` for ``harmonic(k + c, s)`` and ``(c, s, False)``
+    for ``(k + c)**s``, ``c`` an integer and ``s`` free of ``k`` and no
+    integer (a symbol, a fraction), else ``None``.
+
+    A power of a number exponent must be a negative fraction: the sum of
+    ``sqrt(k)`` from 1 to ``n`` is ``harmonic(n, -1/2)`` for ``n >= -2``
+    only, the terms of the reversed ranges below (Karr's convention) being
+    defined, ``-I - sqrt(2)*I`` at ``n = -3``, and ``harmonic(-3, -1/2)``
+    not (with a negative exponent the term at ``k + c = 0`` is undefined,
+    and so are the sums over the ranges which reach it)."""
+    if isinstance(e, Harmonic) and len(e.args) == 2:
+        c, s = _linear_shift(e.args[0], k), e.args[1]
+        if c is not None and not s.has(k) and not isinstance(s, Integer):
+            return c, s, True
+    if isinstance(e, Pow):
+        c, s = _linear_shift(e.base, k), e.exp
+        if c is not None and not s.has(k) and not isinstance(s, Integer) and (
+                bool(s.free_symbols) or isinstance(s, Rational) and s.p < 0):
+            return c, s, False
+    return None
+
+
+def _order_terms(f: Expr, k: Symbol) -> Optional[tuple[dict[Expr, Expr], Expr]]:
+    """The terms of ``f`` with a power or a harmonic number of a
+    non-integer order (:func:`_order_atom`), as a polynomial weight in
+    ``k`` for each such atom, and the other terms; ``None`` when a term
+    has two of them or a weight which is no polynomial."""
+    weights: dict[Expr, Expr] = {}
+    rest: Expr = ZERO
+    for term in Add.make_args(f.expand()):
+        factors = Mul.make_args(term)
+        special = [x for x in factors if _order_atom(x, k) is not None]
+        if not special:
+            rest = rest + term
+            continue
+        if len(special) != 1:
+            return None
+        atom = special[0]
+        weight = mul(*[x for x in factors if x is not atom])
+        if weight.is_polynomial(k) is not True:
+            return None
+        weights[atom] = weights.get(atom, ZERO) + weight
+    return weights, rest
+
+
+def _order_sum(weights: dict[Expr, Expr], k: Symbol, a: Expr, b: Expr) -> Optional[Expr]:
+    r"""The sum from ``a`` (an integer) to ``b`` of the polynomials times
+    powers or harmonic numbers of a non-integer order $s$ of
+    :func:`_order_terms`, in harmonic numbers of the orders $s - m$:
+    $\sum_k P(k) (k + c)^s$ with $P$ in powers of $k + c$ from
+    $H^{(-s-m)}_{b+c} - H^{(-s-m)}_{a-1+c}$, and $\sum_k P(k) H^{(s)}_{k+c}$
+    by parts, $Q(k) H^{(s)}_{k-1+c} - \sum_m q_m H^{(s-m)}_{k-1+c}$ being
+    an antidifference for $Q(k + 1) - Q(k) = P(k)$ and
+    $Q(k + 1) = \sum_m q_m (k + 1 + c)^m$. ``None`` for a lower limit
+    which is no integer or below the first term at which the powers are
+    defined."""
+    if not isinstance(a, Integer):
+        return None
+    u = Dummy('u')
+    #: the coefficient of each harmonic number of the value, and the rest
+    parts: dict[Expr, Expr] = {}
+    constant: Expr = ZERO
+
+    def put(coefficient: Expr, h: Expr) -> None:
+        if isinstance(h, Harmonic):
+            parts[h] = parts.get(h, ZERO) + coefficient
+        else:
+            nonlocal constant
+            constant = constant + coefficient*h
+
+    for atom, weight in weights.items():
+        found = _order_atom(atom, k)
+        if found is None:
+            return None
+        c, s, is_harmonic = found
+        start = a.p
+        if start + c < 1:
+            if not (is_harmonic and start + c == 0):
+                return None
+            # (the term at a is weight*harmonic(0, s) = 0)
+            start += 1
+        first = Integer(start)
+        if is_harmonic:
+            Q = karr_term(weight, k, auto=False, special_values=False)
+            if Q is None or Q.is_polynomial(k) is not True:
+                return None
+            Q = Q.expand()
+            coefficients = Poly(as_expr(Q._xreplace_evaluated({k: u - c})).expand(), u).all_coeffs()
+            degree = len(coefficients) - 1
+
+            for point, sign in ((b + 1, ONE), (first, -ONE)):
+                put(sign*as_expr(Q._xreplace_evaluated({k: point})), harmonic(point - 1 + c, s))
+                for m, q in enumerate(coefficients):
+                    put(-sign*q, harmonic(point - 1 + c, s - (degree - m)))
+        else:
+            coefficients = Poly(as_expr(weight._xreplace_evaluated({k: u - c})).expand(), u).all_coeffs()
+            degree = len(coefficients) - 1
+            for m, p in enumerate(coefficients):
+                order = -s - (degree - m)
+                put(p, harmonic(b + c, order))
+                put(-p, harmonic(first - 1 + c, order))
+    terms = [factor(coefficient.expand())*h for h, coefficient in parts.items()]
+    return add(*terms) + constant
+
+
+def _value(f: Expr, i: Symbol, a: Expr, b: Expr) -> Optional[Expr]:
+    """The sum of :func:`difference_field_sum`, unchecked."""
+    split = _order_terms(f, i)
+    if split is None:
+        return None
+    weights, rest = split
+    total: Expr = ZERO
+    if weights:
+        found = _order_sum(weights, i, a, b)
+        if found is None:
+            return None
+        total = found
+    if rest == ZERO:
+        return total
+    value = _karr_closed(rest, i, a, b, True)
+    if value is None and _symbols_of(rest) & (_symbols_of(a) | _symbols_of(b)):
+        # the summand depends on a limit: creative telescoping, before the
+        # new sums of the reduction, whose sums may have a closed form
+        # together only (imported here: creative is built on this module)
+        from .creative import definite_sum
+        value = definite_sum(rest, (i, a, b), special_values=False)
+    if value is None:
+        try:
+            value = karr_sum(rest, (i, a, b), special_values=False, new_sums=True)
+        except (ValueError, TypeError, ZeroDivisionError, BasePolynomialError):
+            value = None
+    return None if value is None else total + value
+
+
+#: the values of the limits at which a value of :func:`difference_field_sum` is compared with the sum term by term
+_CONFIRMATIONS = 7
+#: the fewest of them at which the two must be found equal
+_CONFIRMED = 4
+
+
+def _limit_points(symbols: Sequence[Symbol], a: Expr, b: Expr) -> list[tuple[SumPoint, int, int]]:
+    """The values of the symbols of the limits (one or two), the first
+    ones first, at which the limits are integers with ``b >= a - 1``, with
+    the limits there."""
+    points: list[tuple[SumPoint, int, int]] = []
+    if len(symbols) == 1:
+        values: list[SumPoint] = [{symbols[0]: Integer(v)} for v in range(-3, 40)]
+    elif len(symbols) == 2:
+        values = [{symbols[0]: Integer(u), symbols[1]: Integer(u + d)} for u in range(0, 8) for d in range(-1, 4)]
+    else:
+        return points
+    for point in values:
+        lower = as_expr(a._xreplace_evaluated(_rule(point)))
+        upper = as_expr(b._xreplace_evaluated(_rule(point)))
+        if isinstance(lower, Integer) and isinstance(upper, Integer) and upper.p >= lower.p - 1:
+            points.append((point, lower.p, upper.p))
+    return points
+
+
+def _equal(value: Expr, direct: Expr) -> Optional[bool]:
+    """Whether two numbers are equal: exactly, else numerically
+    (:func:`~sympy_extras._numeric.reliable_value`); ``None`` when it
+    cannot be told."""
+    from sympy_extras._numeric import reliable_value
+    if cancel(value - direct) == ZERO:
+        return True
+    if isinstance(value, Rational) and isinstance(direct, Rational):
+        return False
+    difference = reliable_value(value - direct, 15)
+    size = reliable_value(direct, 15)
+    if difference is None or size is None:
+        return None
+    return abs(complex(difference)) <= _TOLERANCE*(1 + abs(complex(size)))
+
+
+def _confirmed(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr) -> Optional[Expr]:
+    """``value`` if it is the sum of ``f`` from ``a`` to ``b`` at the first
+    :data:`_CONFIRMATIONS` integers of the limits
+    (:func:`_limit_points`), the parameters at sample values: equal at
+    :data:`_CONFIRMED` of them at least and different at none (a point
+    where the value or a term is undefined is left out and the next one
+    taken: the cases of the isolated values are added afterwards),
+    else ``None``. Different at the empty range alone, a value of
+    creative telescoping, which holds for nonempty ranges, gets the case
+    ``0`` there: the sum of ``(-1)**k*binomial(n, k)*harmonic(k)`` from
+    ``0`` to ``n`` is ``-1/n`` for ``n >= 1``, which is ``1`` at ``n = -1``."""
+    from sympy_extras.core.relational import eq
+    limit_symbols = _by_name((_symbols_of(a) | _symbols_of(b)) - {i})
+    parameters = _by_name((_symbols_of(f) | _symbols_of(value)) - {i} - set(limit_symbols))
+    samples: SumPoint = {s: _SAMPLES[m % len(_SAMPLES)] + m//len(_SAMPLES) for m, s in enumerate(parameters)}
+    confirmed = compared = 0
+    empty: list[tuple[Expr, Boolean]] = []
+    for point, lower, upper in _limit_points(limit_symbols, a, b):
+        if compared == _CONFIRMATIONS:
+            break
+        rule = _rule({**point, **samples})
+        term = as_expr(f._xreplace_evaluated(rule))
+        direct: Optional[Expr] = ZERO
+        for m in range(lower, upper + 1):
+            t = as_expr(term._xreplace_evaluated({i: Integer(m)})).doit()
+            if t.has(nan, zoo, Infinity, NegativeInfinity) or direct is None:
+                direct = None
+                break
+            direct = direct + t
+        if direct is None:
+            continue
+        at = as_expr(value._xreplace_evaluated(rule)).doit()
+        if at.has(nan, zoo, Infinity, NegativeInfinity):
+            continue
+        equal = _equal(at, direct)
+        compared += 1
+        if equal is False:
+            if upper != lower - 1 or len(point) != 1:
+                return None
+            [(symbol, v)] = point.items()
+            empty.append((ZERO, eq(symbol, v)))
+        elif equal:
+            confirmed += 1
+    if confirmed < _CONFIRMED:
+        return None
+    if not empty:
+        return value
+    branches = [(pair.expr, pair.cond) for pair in value.args] if isinstance(value, Piecewise) else [(value, true)]
+    return piecewise(*empty, *branches)
+
+
+#: the values of a limit at which :func:`_cases_of_one_end` looks for an undefined value
+_ENDS = range(-3, 4)
+#: the most terms by which :func:`_cases_of_one_end` moves a limit to a point where the value is defined
+_MOVES = 6
+
+
+def _karr_terms(f: Expr, i: Symbol, lower: int, upper: int) -> Optional[Expr]:
+    """The sum of ``f`` from ``lower`` to ``upper`` term by term, under
+    Karr's convention below ``lower - 1``; ``None`` if a term is
+    undefined."""
+    if upper >= lower - 1:
+        return _finite_terms(f, i, Integer(lower), upper - lower + 1)
+    found = _finite_terms(f, i, Integer(upper + 1), lower - upper - 1)
+    return None if found is None else -found
+
+
+def _cases_of_one_end(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr) -> Expr:
+    """``value``, the sum of ``f`` from ``a`` to ``b``, two limits with a
+    symbol each, with a case for each value of the symbol of one limit
+    (from -3 to 3) at which ``value`` is undefined whatever the other
+    limit, from the additivity of the sums under Karr's convention: the
+    sum up to ``e`` is the value up to ``e + d`` minus the terms from ``e
+    + 1`` to ``e + d`` (the sum from ``e`` the value from ``e + d`` plus
+    the terms from ``e`` to ``e + d - 1``), the first ``d`` at which those
+    are defined. The sum of ``harmonic(k)`` from ``m`` to ``n`` is
+    ``-m*harmonic(m) + m + (n + 1)*harmonic(n) - n``, undefined at ``n =
+    -1``, where it is ``-m*harmonic(m) + m``. The values of the other
+    limit (from -3 to 3) at which such a case is undefined get the sum
+    term by term, and the empty ranges, ``b = a - 1``, the case ``0`` when
+    ``value`` is undefined at one of them (at ``m = n + 1 = -1``, for
+    instance). (With one limit with symbols
+    :func:`~sympy_extras.concrete.summations.eval_sum` adds those cases.)"""
+    from sympy_extras.core.relational import eq
+    lower_symbols, upper_symbols = _symbols_of(a) - {i}, _symbols_of(b) - {i}
+    if len(lower_symbols) != 1 or len(upper_symbols) != 1 or lower_symbols == upper_symbols:
+        return value
+    [s], [t] = lower_symbols, upper_symbols
+    lower_shift, upper_shift = _linear_shift(a, s), _linear_shift(b, t)
+    if lower_shift is None or upper_shift is None:
+        return value
+
+    def at(e: Expr, rule: dict[Basic, Basic]) -> Expr:
+        return as_expr(e._xreplace_evaluated(rule))
+
+    points: list[tuple[Expr, Boolean]] = []
+    empty: list[tuple[Expr, Boolean]] = []
+    ends: list[tuple[Expr, Boolean]] = []
+    if any(at(value, {s: Integer(e - lower_shift), t: Integer(e - 1 - upper_shift)}).has(nan, zoo) for e in _ENDS):
+        empty.append((ZERO, eq(t, a - 1 - upper_shift)))
+    for symbol, shift, other, other_shift, upper in ((t, upper_shift, s, lower_shift, True),
+                                                     (s, lower_shift, t, upper_shift, False)):
+        for e in _ENDS:
+            point = Integer(e - shift)
+            if not at(value, {symbol: point}).has(nan, zoo):
+                continue
+            for d in range(1, _MOVES + 1):
+                moved = at(value, {symbol: Integer(e - shift + d)})
+                # (the terms from e + 1 to e + d above an upper end, from e to e + d - 1 from a lower one)
+                terms = _finite_terms(f, i, Integer(e + 1 if upper else e), d)
+                if terms is None or moved.has(nan, zoo):
+                    continue
+                case = moved - terms if upper else moved + terms
+                ends.append((case, eq(symbol, point)))
+                for e2 in _ENDS:
+                    other_point = Integer(e2 - other_shift)
+                    if at(case, {other: other_point}).has(nan, zoo):
+                        direct = _karr_terms(f, i, e2, e) if upper else _karr_terms(f, i, e, e2)
+                        if direct is not None:
+                            points.append((direct, and_(eq(symbol, point), eq(other, other_point))))
+                break
+    cases = points + empty + ends
+    if not cases:
+        return value
+    branches = [(pair.expr, pair.cond) for pair in value.args] if isinstance(value, Piecewise) else [(value, true)]
+    return piecewise(*cases, *branches)
+
+
+def difference_field_sum(f: ExprLike, i: Symbol, a: ExprLike, b: ExprLike) -> Optional[Expr]:
+    r"""The sum of ``f`` from ``a`` to ``b`` for a summand with harmonic
+    numbers, sums or products with the index in their limits, or powers
+    and harmonic numbers of a non-integer order: the method of
+    :class:`~sympy_extras.concrete.expr_with_limits.Sum` (``doit``)
+    registered in :mod:`sympy_extras.concrete._sum_methods`. ``None``
+    for any other summand (at once), for an infinite limit and when no
+    value is found.
+
+    - Powers $(k + c)^s$ and harmonic numbers $H^{(s)}_{k+c}$ of an order
+      $s$ which is no integer (a symbol, a fraction; a negative one for a
+      power, see :func:`_order_atom`), times polynomials, sum to harmonic
+      numbers of the orders $s - m$ (:func:`_order_sum`), from an integer
+      lower limit at which they are defined;
+    - the other terms by Karr's algorithm (:func:`karr_sum`); when the
+      summand depends on a limit and Karr's algorithm finds no closed
+      form, by creative telescoping
+      (:func:`~sympy_extras.concrete.creative.definite_sum`), whose answer
+      may carry new sums; else with ``new_sums``: a sum without a closed
+      form in the $\Pi\Sigma$-field may come with sums of a smaller
+      nesting depth, ``Sum(h(j), (j, a, b))`` over a new index.
+
+    The value is checked against the sum term by term at
+    :data:`_CONFIRMATIONS` values of the limits (the other parameters at
+    sample values); a value refuted at one of them is not returned. The
+    cases of the isolated values of the parameters are added by
+    :func:`~sympy_extras.concrete.summations.eval_sum`, those of the
+    values of one of two limits with symbols here
+    (:func:`_cases_of_one_end`). Limits without
+    symbols are summed with a symbolic upper limit, then substituted.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.functions import harmonic, binomial
+    >>> from sympy_extras.concrete.karr import difference_field_sum
+    >>> k, n, r = symbols('k n r')
+    >>> difference_field_sum(harmonic(k)/k, k, 1, n)
+    (harmonic(n)**2 + harmonic(n, 2))/2
+    >>> difference_field_sum(harmonic(k, r), k, 1, n)
+    (n + 1)*harmonic(n, r) - harmonic(n, r - 1)
+    >>> difference_field_sum(2**k*harmonic(k), k, 1, n)
+    2*2**n*harmonic(n) - Sum(2**j/j, (j, 1, n))
+    >>> difference_field_sum(binomial(n, k)*harmonic(k), k, 0, n)
+    2**n*(harmonic(n) - Sum(1/(2**j*j), (j, 1, n)))
+    >>> difference_field_sum(harmonic(k)/k**2, k, 1, n) is None
+    True
+    """
+    f, a, b = to_expr(f), to_expr(a), to_expr(b)
+    if not any(_is_sequence_atom(atom, i) for atom in _atoms(f, i)):
+        return None
+    if any(e.has(Infinity, NegativeInfinity, ComplexInfinity, NaN) for e in (a, b)):
+        return None
+    upper = b
+    numeric = not (_symbols_of(a) | _symbols_of(b))
+    if numeric:
+        # (the limits are integers far apart: eval_sum sums few terms directly)
+        upper = Dummy('n', integer=True)
+    limit = upper
+    found = attempt(lambda: _value(f, i, a, limit), settings.timeout, native=True)
+    if found is None or found.has(nan, zoo):
+        return None
+    value = _confirmed(found, f, i, a, upper)
+    if value is None:
+        return None
+    if numeric:
+        return as_expr(value._xreplace_evaluated({upper: b})).doit()
+    return _cases_of_one_end(value, f, i, a, b)

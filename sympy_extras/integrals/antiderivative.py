@@ -99,7 +99,7 @@ from sympy_extras.core.relational import Eq, Ne, Relational
 from sympy_extras.core.singleton import S
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.combinatorial.factorials import Factorial
-from sympy_extras.functions.elementary.complexes import Abs, Im, Sign, abs_, im
+from sympy_extras.functions.elementary.complexes import Abs, Im, Re, Sign, abs_, im
 from sympy_extras.functions.elementary.exponential import Exp, Log, exp, log
 from sympy_extras.functions.elementary.hyperbolic import (Acoth, Acsch, Asech, Asinh, Atanh, Cosh, Coth, Csch, Sech,
                                                           Sinh, Tanh, cosh, sinh)
@@ -395,16 +395,28 @@ def quick_shape(f: Expr, x: Symbol) -> bool:
     """Whether ``f`` is of a shape the antiderivative comes at once for: a
     polynomial in ``x`` and in elementary functions of linear arguments,
     or such a polynomial with exponentials times ``log(x)`` or times one
-    error function.
+    error function, or the square root ``c*sqrt(A + B*sin(u))`` (or with
+    ``cos``) with ``B = +-A`` of the half-angle formula.
 
     >>> from sympy_extras.core import Symbol
-    >>> from sympy_extras.functions import exp, log, sin
+    >>> from sympy_extras.functions import exp, log, sin, sqrt
     >>> from sympy_extras.integrals.antiderivative import quick_shape
     >>> x = Symbol('x')
-    >>> quick_shape(x**3*exp(-x)*log(x), x), quick_shape(sin(x)/x, x)
-    (True, False)
+    >>> quick_shape(x**3*exp(-x)*log(x), x), quick_shape(sin(x)/x, x), quick_shape(sqrt(2 + 2*sin(x)), x)
+    (True, False, True)
     """
-    return elementary_polynomial(f, x) or by_parts_shape(f, x) or _error_function_shape(f, x)
+    return elementary_polynomial(f, x) or by_parts_shape(f, x) or _error_function_shape(f, x) \
+        or _half_angle_shape(f, x)
+
+
+def _half_angle_shape(f: Expr, x: Symbol) -> bool:
+    """Whether the half-angle method of :mod:`.indefinite` integrates
+    ``f`` (the bug: ``sqrt(2 + 2*sin(x))`` over ``(0, 2*pi)``, whose
+    antiderivative that method has at once, went through the quarter
+    periods first, where the methods spent a minute on the substituted
+    forms)."""
+    from .indefinite import _half_angle_radical
+    return f.has(Sin, Cos) and _half_angle_radical(f, x, None) is not None
 
 
 def _error_functions(f: Expr) -> list[Expr]:
@@ -1258,7 +1270,7 @@ def antiderivative_integral(f: Expr, x: Symbol, a: ExprLike, b: ExprLike,
     prepared = _prepared(f, x, a_, b_, assumptions, late, known, step)
     if prepared is None:
         return None
-    F = real_logarithms(prepared, x)
+    F = real_logarithms(_on_the_real_line(prepared, x, a_, b_), x)
     more = _cut_points(f, F, x, a_, b_, assumptions)
     if more is None:
         return None
@@ -1286,6 +1298,31 @@ def antiderivative_integral(f: Expr, x: Symbol, a: ExprLike, b: ExprLike,
         # u*log(1 - u**2)*atanh(u) at 1 from below is log(2)/2 - I*pi)
         return None
     return ConditionalValue(_absorbed(total))
+
+
+def _on_the_real_line(F: Expr, x: Symbol, a: Expr, b: Expr) -> Expr:
+    """``F`` with ``re(x)`` written ``x`` and ``im(x)`` written 0 when the
+    range ``(a, b)`` is real: the same function on the range, whose jumps
+    the solver finds (the bug: the ``floor((re(x)/2 + pi/4)/pi)`` of the
+    antiderivative of ``sqrt(2 + 2*sin(x))`` was not solved, the
+    antiderivative was refused after four seconds on every piece of the
+    range, and the driver spent a minute before the endpoint values gave
+    8 over ``(0, 2*pi)``).
+
+    >>> from sympy_extras.core import Symbol, Integer, pi
+    >>> from sympy_extras.functions import floor, re, im
+    >>> from sympy_extras.integrals.antiderivative import _on_the_real_line
+    >>> x = Symbol('x')
+    >>> _on_the_real_line(floor(re(x)/pi) + im(x), x, Integer(0), 2*pi)
+    floor(x/pi)
+    """
+    if not (a.is_extended_real is True and b.is_extended_real is True) or not F.has(Re, Im):
+        return F
+    rule: dict[Basic, Basic] = {}
+    for node in F.atoms(Re, Im):
+        if isinstance(node, (Re, Im)) and node.args[0] == x:
+            rule[node] = x if isinstance(node, Re) else S.Zero
+    return as_expr(F.subs(rule)) if rule else F
 
 
 def _real_on_range(f: Expr, x: Symbol, bounds: list[Expr]) -> bool:
