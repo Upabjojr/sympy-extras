@@ -1475,9 +1475,7 @@ fn algebraic_zeros(g: &Basic, f: &Basic) -> PolyResult<Option<Vec<Basic>>> {
     if found.iter().map(|(_, k)| *k as i64).sum::<i64>() != degree {
         return Ok(None);
     }
-    Ok(Some(
-        found.iter().map(|(r, _)| r.clone()).filter(|r| is_expr(r)).collect(),
-    ))
+    Ok(Some(found.iter().map(|(r, _)| r.clone()).filter(is_expr).collect()))
 }
 
 /// Whether the equation `e = 0` holds for `y = z(x)`: its left-hand side, with
