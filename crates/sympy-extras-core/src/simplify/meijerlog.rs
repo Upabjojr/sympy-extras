@@ -11,9 +11,10 @@
 //!   coincident parameters are all congruent modulo 1 (the matchers below),
 //!   every member being reached by the shift operators: Macdonald's function
 //!   `K_0` (already in SymPy's table), Tricomi's function `U(1/2 + k, 1 + n, z)`
-//!   written with `K_0` and `K_1`, and the products `K_0(x)**2`, `I_0(x)*K_0(x)`
-//!   and `J_0(x)*Y_0(x)` of Bessel functions, with their integer-order members
-//!   `K_n(x)**2`, `I_n(x)*K_n(x)` and `J_n(x)*Y_n(x)`;
+//!   written with `K_0` and `K_1`, the products `K_0(x)**2`, `I_0(x)*K_0(x)` and
+//!   `J_0(x)*Y_0(x)` of Bessel functions, with their integer-order members
+//!   `K_n(x)**2`, `I_n(x)*K_n(x)` and `J_n(x)*Y_n(x)`, and Bessel's function of
+//!   the second kind `Y_0(2*x)` with its members `Y_n`;
 //! - for `p = q = 2` by the representation of `G^{2,2}_{2,2}` and `G^{2,0}_{2,2}`
 //!   as one Gauss function of `1 - z` ([`second_kind_2f1`]), whose expansion
 //!   knows nothing of the coincident poles at `z = 0`.
@@ -28,6 +29,9 @@
 //!   `I_nu(x)*K_nu(x) = G^{2,1}_{1,3}(x**2 | 1/2; 0, nu; -nu)/(2*sqrt(pi))`,
 //!   `J_nu(x)*Y_nu(x) = -G^{2,0}_{1,3}(x**2 | 1/2; 0, nu; -nu)/sqrt(pi)` ([PBM3]
 //!   8.4.23, 8.4.19);
+//! - `G^{2,0}_{1,3}(z | rho + 1/2; rho, rho; rho + 1/2) = -z**rho*Y_0(2*x)`, from
+//!   the case `nu = 0` of `Y_nu(2*x) = G^{2,0}_{1,3}(z | -nu/2 - 1/2; nu/2, -nu/2;
+//!   -nu/2 - 1/2)`, with the basis `z**rho*Y_0(2*x), z**(rho + 1/2)*Y_1(2*x)`;
 //! - `G^{2,2}_{2,2}(z | a1, a2; b1, b2) = Gamma(1 - a1 + b1)*Gamma(1 - a1 +
 //!   b2)*Gamma(1 - a2 + b1)*Gamma(1 - a2 + b2)/Gamma(2 - a1 - a2 + b1 + b2) *
 //!   z**b1*2F1(1 - a1 + b1, 1 - a2 + b1; 2 - a1 - a2 + b1 + b2; 1 - z)` and, for `|z|
@@ -83,6 +87,11 @@ fn lowest(values: &[&Basic]) -> PolyResult<Option<Basic>> {
     Ok(Some(low))
 }
 
+/// Whether `u - v` is an integer plus one half (`_half_apart`).
+fn half_apart(u: &Basic, v: &Basic) -> PolyResult<bool> {
+    Ok(mod1_pub(&expand_default(&(ex(u) - v).get()?)?)? == Basic::half())
+}
+
 /// The function of a family with the lower parameters all `rho` and the upper
 /// one `rho + 1/2` (in `an` or in `ap`) (`_family`).
 fn family(sizes: Sizes, rho: &Basic) -> PolyResult<GFunction> {
@@ -111,8 +120,7 @@ pub(super) fn match_family(
     let Some(y) = lowest(&lower)? else {
         return Ok(None);
     };
-    // (the upper parameter is an integer plus one half away)
-    if mod1_pub(&expand_default(&(ex(upper) - &y).get()?)?)? != Basic::half() {
+    if !half_apart(upper, &y)? {
         return Ok(None);
     }
     let member: GFunction = family(sizes, &y)?;
@@ -214,7 +222,53 @@ pub(super) fn add_logarithmic_meijerg_formulae(formulae: &mut Vec<MeijerFormula>
             vec![ex(&z), r(), ex(-1)],
             vec![zero(), ex(&h), r()],
         ],
+    )?;
+    // G^{2,0}_{1,3}(z | rho + 1/2; rho, rho; rho + 1/2) = -z**rho*Y_0(2*sqrt(z))
+    let w: Basic = (ex(2) * &x).get()?;
+    let zr: Basic = ex(&z).pow(&rho).get()?;
+    formulae.push(MeijerFormula::new(
+        bessely_member(&rho)?,
+        &z,
+        std::slice::from_ref(&rho),
+        ExprMatrix::column(vec![
+            (ex(&zr) * bessel(y, 0, &w)?).get()?,
+            (ex(&zr) * &x * bessel(y, 1, &w)?).get()?,
+        ]),
+        ExprMatrix::from_rows(&[vec![Basic::int(-1), Basic::zero()]])?,
+        ExprMatrix::from_rows(&[vec![rho.clone(), Basic::int(-1)], vec![z.clone(), rho.clone()]])?,
+        Some(Matcher::BesselY),
+    ));
+    Ok(())
+}
+
+/// `G^{2,0}_{1,3}(z | rho + 1/2; rho, rho; rho + 1/2)`.
+fn bessely_member(rho: &Basic) -> PolyResult<GFunction> {
+    let upper: Basic = (ex(rho) + Basic::half()).get()?;
+    GFunction::new(
+        &[],
+        std::slice::from_ref(&upper),
+        &[rho.clone(), rho.clone()],
+        std::slice::from_ref(&upper),
     )
+}
+
+/// The matcher of `G^{2,0}_{1,3}(z | a; b1, b2; b3)` with `b1 - b2` an integer and
+/// `a` and `b3` half an integer away from them (the Bessel function `Y_n`, DLMF
+/// 10.9 with 16.18): the member of the formula has the lower parameters `b1, b2`
+/// at the lowest of them, which the shift operators raise (`_bessely_matcher`).
+pub(super) fn match_bessely(
+    func: &GFunction,
+    symbols: &[Basic],
+) -> PolyResult<Option<(Vec<(Basic, Basic)>, GFunction)>> {
+    let lower: Vec<&Basic> = func.bm.iter().collect();
+    let Some(y) = lowest(&lower)? else {
+        return Ok(None);
+    };
+    if !half_apart(&func.ap[0], &y)? || !half_apart(&func.bq[0], &y)? {
+        return Ok(None);
+    }
+    let member: GFunction = bessely_member(&y)?;
+    Ok(Some((vec![(symbols[0].clone(), y)], member)))
 }
 
 /// `G^{2,2}_{2,2}(z)` (every `z` off the cut) or `G^{2,0}_{2,2}(z)` (`|z| < 1`) as
@@ -271,5 +325,12 @@ mod tests {
             .unwrap();
         let expanded: Basic = hyperexpand(&g, false, Rewrite::Default, None).unwrap();
         assert_eq!(expanded.to_string(), "exp(-z/2)*besselk(0, z/2)/sqrt(pi)");
+        let half: [Basic; 1] = [Basic::half()];
+        let g: Basic = GFunction::new(&[], &half, &zeros, &half)
+            .unwrap()
+            .call(&positive)
+            .unwrap();
+        let expanded: Basic = hyperexpand(&g, false, Rewrite::Default, None).unwrap();
+        assert_eq!(expanded.to_string(), "-bessely(0, 2*sqrt(z))");
     }
 }
