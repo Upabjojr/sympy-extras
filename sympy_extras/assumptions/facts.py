@@ -530,7 +530,10 @@ def _relational_of_atom(atom: Boolean, real: set[Symbol]) -> Optional[Boolean]:
     """Polynomial relation with rational coefficients between the real
     variables ``real`` equivalent to the atom, or ``None``."""
     if isinstance(atom, Relational):
-        if _is_polynomial(atom.lhs - atom.rhs, real):
+        # (the sides as well as their difference: the terms 1/x of 1/x < 1 + 1/x cancel in it, which is not
+        # defined at x = 0, sympy/sympy#32063 IT2)
+        if _is_polynomial(atom.lhs - atom.rhs, real) and _polynomial_as_written(atom.lhs) \
+                and _polynomial_as_written(atom.rhs):
             return atom
         return None
     if isinstance(atom, Contains):

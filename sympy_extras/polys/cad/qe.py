@@ -1,7 +1,12 @@
 """Quantifier elimination over the reals by cylindrical algebraic
 decomposition.
 
-A formula is a Boolean combination of polynomial relations. Given a prefix
+A formula is a Boolean combination of polynomial relations: each side of
+a relation is a polynomial with rational coefficients as written, in sums,
+products and nonnegative integer powers of the variables
+(``PolynomialError`` otherwise: the difference of the sides of
+``1/x < 1 + 1/x`` is the polynomial ``-1``, but the relation is not
+defined at ``x = 0``, sympy/sympy#32063 IT2). Given a prefix
 of quantifiers over some of its variables, the truth of the formula on a
 cell of the decomposition of the space of the free variables is obtained by
 propagating the truth values of the cells of the full decomposition
@@ -42,6 +47,7 @@ from sympy_extras.core.logic import (And, Boolean, BooleanFalse, BooleanFunction
 from sympy_extras.core.numbers import Infinity, Integer, NegativeInfinity, oo
 from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne, Relational, eq, ge, gt, le, lt, ne
 from sympy_extras.core.symbol import Symbol
+from sympy_extras.polys.polyerrors import PolynomialError
 from sympy_extras.polys.polytools import Poly
 from sympy_extras.sets.sets import EmptySet, FiniteSet, Interval, Set, Union as SetUnion, finite_set, interval, union
 
@@ -187,6 +193,32 @@ _CONNECTIVES: dict[type[BooleanFunction], str] = {And: 'and', Or: 'or', Xor: 'xo
     Implies: 'implies', Equivalent: 'equivalent'}
 
 
+def _polynomial_as_written(e: Expr, gens: Sequence[Expr]) -> bool:
+    """Whether the generators occur in ``e`` in sums, products and
+    nonnegative integer powers only: ``Poly`` expands ``x*(1/x + 1)`` to
+    ``x + 1``, which is defined at ``x = 0``, and the difference of the
+    sides of ``1/x < 1 + 1/x`` is the number ``-1`` (sympy/sympy#32063
+    IT2: such a relation was true at the pole)."""
+    from sympy_extras.core.add import Add
+    from sympy_extras.core.mul import Mul
+    from sympy_extras.core.power import Pow
+    generators = set(gens)
+    free: set[Symbol] = set()
+    for g in gens:
+        free |= {s for s in g.free_symbols if isinstance(s, Symbol)}
+
+    def written(u: Expr) -> bool:
+        if u in generators or not (u.free_symbols & free):
+            return True
+        if isinstance(u, (Add, Mul)):
+            return all(isinstance(a, Expr) and written(a) for a in u.args)
+        if isinstance(u, Pow):
+            return isinstance(u.exp, Integer) and u.exp.p >= 0 and written(u.base)
+        return False
+
+    return written(e)
+
+
 def _compile(formula: BooleanLike, gens: Sequence[Expr], polys: list[Poly], index: dict[Poly, int]) -> _Compiled:
     """Compile ``formula`` into a :class:`_Compiled` tree, collecting the
     polynomials of the atoms into ``polys`` (``index`` maps them to their
@@ -198,6 +230,9 @@ def _compile(formula: BooleanLike, gens: Sequence[Expr], polys: list[Poly], inde
         test = _RELATIONS.get(type(formula_))
         if test is None:
             raise ValueError("unsupported relation %s" % formula_)
+        for side in (formula_.lhs, formula_.rhs):
+            if not _polynomial_as_written(side, gens):
+                raise PolynomialError("polynomial with rational coefficients expected, got %s" % (side,))
         [p] = to_polys([formula_.lhs - formula_.rhs], gens)
         if p not in index:
             index[p] = len(polys)

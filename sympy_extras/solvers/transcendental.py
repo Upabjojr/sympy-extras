@@ -965,6 +965,23 @@ def _polynomial(formula: Boolean, x: Symbol) -> bool:
     return True
 
 
+def _cad_set(formula: Boolean, x: Symbol) -> Set:
+    """The solution set by the CAD of a formula which is polynomial in
+    ``x`` with rational coefficients once the sides of its relations are
+    subtracted and expanded (:func:`_polynomial`): its relations as
+    ``lhs - rhs op 0``, expanded. The CAD reads the sides as they are
+    written, and refuses ``1/x < 1 + 1/x``, whose difference is a number
+    (sympy/sympy#32063 IT2); the domain of the sides is the caller's
+    (:func:`_where_defined`, the conditions of the domain rule)."""
+    def difference(atom: Relational) -> Boolean:
+        coefficients = _coefficients(atom.lhs - atom.rhs, x)
+        if coefficients is None:
+            return atom
+        return _relation(atom.rel_op, _polynomial_expr(coefficients, x), Integer(0))
+
+    return solution_set(_map_atoms(formula, difference), x)
+
+
 def _linear_solution(relation: Relational, x: Symbol) -> Optional[Set]:
     """The real solutions of a relation linear in ``x``, the leading
     coefficient a real number of known sign, the other one real (SymPy's
@@ -1133,7 +1150,7 @@ def _solved_condition(condition: Boolean, parameter: Symbol) -> Set:
     polynomial relations with rational coefficients in it, in radicals
     (kept: the same conditions are met again and again, in the cases of
     one inequality and from one inequality to the next)."""
-    return in_radicals(solution_set(condition, parameter))
+    return in_radicals(_cad_set(condition, parameter))
 
 
 def truth_alone(condition: Boolean) -> tuple[bool, Truth]:
@@ -1226,7 +1243,7 @@ def _real_zeros(e: Expr) -> Optional[tuple[Symbol, list[Expr]]]:
     equation = eq(e, Integer(0))
     if parameter.is_real is not True or not isinstance(equation, Relational) or not _polynomial(equation, parameter):
         return None
-    solved = in_radicals(solution_set(equation, parameter))
+    solved = in_radicals(_cad_set(equation, parameter))
     if isinstance(solved, EmptySetClass):
         return parameter, []
     if not isinstance(solved, FiniteSet):
@@ -1618,7 +1635,7 @@ def _solve_real(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
     if not formula.has(x):
         return None
     if _polynomial(formula, x):
-        return in_radicals(solution_set(formula, x))
+        return in_radicals(_cad_set(formula, x))
     if all((a.lhs - a.rhs).is_polynomial(x) for a in _atoms(formula)):
         # polynomial in x with transcendental constants or parameters
         quadratic = _quadratic_inequality(formula, x, ctx)
@@ -2403,11 +2420,11 @@ def _solve_reduced(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
         return _where_defined(Reals, original, x, ctx)
     if _polynomial(formula, x):
         # (polynomial once expanded: the logarithms of log(2*x) - log(x) - log(2) + x + 1 cancel)
-        return _where_defined(in_radicals(solution_set(formula, x)), original, x, ctx)
+        return _where_defined(in_radicals(_cad_set(formula, x)), original, x, ctx)
     rational = _cleared(formula, x)
     if rational is not None and _polynomial(rational, x):
         # a rational formula (after the absolute values): 1/c > 1
-        return _where_defined(in_radicals(solution_set(rational, x)), original, x, ctx)
+        return _where_defined(in_radicals(_cad_set(rational, x)), original, x, ctx)
     reduction = polynomialize(formula, x)
     if reduction is None:
         composed = _composed(formula, x, ctx)
@@ -2928,7 +2945,7 @@ def _empty_region(region: Boolean, x: Symbol) -> bool:
     if isinstance(region, BooleanTrue) or not _relations_only(region) or region.free_symbols != {x} \
             or not _polynomial(region, x):
         return False
-    return isinstance(solution_set(region, x), EmptySetClass)
+    return isinstance(_cad_set(region, x), EmptySetClass)
 
 
 def _leaves(formula: Boolean, x: Symbol) -> Optional[list[tuple[Boolean, Boolean]]]:
@@ -3064,7 +3081,7 @@ def _at_element(region: Boolean, x: Symbol, e: Expr, real: bool) -> Boolean:
         coefficients = _coefficients(a.lhs - a.rhs, x)
         if a.free_symbols != {x} or coefficients is None or max(coefficients) < 2 or not _polynomial(a, x):
             return a
-        solved = in_radicals(solution_set(a, x))
+        solved = in_radicals(_cad_set(a, x))
         if isinstance(solved, EmptySetClass):
             return false
         if isinstance(solved, RealsClass):
