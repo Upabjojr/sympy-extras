@@ -1058,7 +1058,7 @@ pub fn eval_sum_symbolic(f: &Basic, limits: &Limit) -> OptR {
         return Ok(Some(h));
     }
     // (not SymPy's, summation round task SA: eval_sum_residue, the cotangents of complex poles in real functions)
-    if let Some(rr) = residue_sum(&f_orig, limits)? {
+    if let Some(rr) = super::rational::residue_sum(&f_orig, &limits.0, &limits.1, &limits.2)? {
         return Ok(Some(rr));
     }
     let factored: Basic = crate::polys::polytools::factor(&f_orig, &[], false, true)?;
@@ -1066,13 +1066,6 @@ pub fn eval_sum_symbolic(f: &Basic, limits: &Limit) -> OptR {
         return eval_sum_symbolic(&factored, limits);
     }
     Ok(None)
-}
-
-// WAVE14: owned by creative (`rational.residue_sum`): the values of
-// `polygamma_sum` which replace those with `I` or `CRootOf` come with its port;
-// here only SymPy's residues.
-fn residue_sum(f: &Basic, limits: &Limit) -> OptR {
-    eval_sum_residue(f, limits)
 }
 
 fn signed_infinity(negative: bool) -> Basic {
@@ -2498,13 +2491,6 @@ fn inner_sums_termwise(s: &Basic, lims: &[Limit]) -> OptR {
     add_all(&terms).map(Some)
 }
 
-// WAVE14: owned by creative (`multisums.multiple_sum`): the double sums and the
-// sums of a `Piecewise` in the index come with the port of `multisums`; here the
-// sum goes on by its limits in turn.
-fn multiple_sum(_s: &Basic, _special_values: bool) -> OptR {
-    Ok(None)
-}
-
 /// [`sum_doit`], the closed forms with a case for the isolated values of the
 /// parameters at which they are undefined when `special_values`.
 pub fn sum_doit_with(s: &Basic, deep: bool, special_values: bool) -> R {
@@ -2524,7 +2510,7 @@ pub fn sum_doit_with(s: &Basic, deep: bool, special_values: bool) -> R {
     if deep && (lims.len() == 2 || matches!(s.args()[0].head(), Head::Sum | Head::Piecewise)) {
         // (not SymPy's: the cases in the index which an inner sum leaves, and a double sum in the exchanged order where
         // its order leaves a sum, concrete.multisums)
-        if let Some(multiple) = multiple_sum(s, special_values)? {
+        if let Some(multiple) = super::multisums::multiple_sum(s, special_values)? {
             return Ok(multiple);
         }
     }
