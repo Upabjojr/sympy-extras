@@ -234,7 +234,7 @@ def solve_ode(ode: Equation, y: AppliedUndef, degree: int = 2, check: bool = Tru
     >>> x, k = symbols('x k')
     >>> y = Function('y')(x)
     >>> solve_ode(y.diff(x, 2) - y.diff(x)**2/y - y.diff(x)/x, y)
-    [Eq(y(x), exp(C1*x**2/2 + C2))]
+    [Eq(y(x), C2*exp(C1*x**2/2))]
     >>> solve_ode(y.diff(x) - k*y - exp(x), y)
     [Eq(y(x), Piecewise(((C1 + x)*exp(x), Eq(k, 1)), (C1*exp(k*x) - exp(x)/(k - 1), True)))]
     >>> solve_ode(y.diff(x, 2) + y, y, ics={y.subs(x, 0): 0, y.diff(x).subs(x, 0): 1})
