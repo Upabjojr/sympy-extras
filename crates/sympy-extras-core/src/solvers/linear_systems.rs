@@ -2,10 +2,33 @@
 //! systems `Y' = A Y + b` with `A` rational in `x`: cyclic vectors and the
 //! scalar equation, rational solutions by Barkatou's method,
 //! hyperexponential solutions, the matrix exponential for constant
-//! coefficients and for `A = g'(x) M`, and variation of constants.
+//! coefficients and for `A = g'(x) M`, and variation of constants; systems
+//! with other coefficients when they are block triangular or commute with
+//! their antiderivative.
+//!
+//! **Real forms.** A real system (no `I` in `A` or `b`) gets a real
+//! fundamental matrix: a column `exp(I*w*x)*(u + I*v)` and its conjugate
+//! partner become `exp(...)*(cos(w*x)*u - sin(w*x)*v)` and
+//! `exp(...)*(sin(w*x)*u + cos(w*x)*v)`, the real and imaginary parts
+//! (split formally, the symbols taken real), which span the same solutions.
+//! The particular solution follows from the real fundamental matrix.
+//!
+//! **Coefficients which are not rational** (`cos(x)`, `exp(x)`, `sqrt(x)`):
+//! the cyclic vectors and the rational solutions need the field of rational
+//! functions, and are skipped. The system is split into the strongly
+//! connected components of the graph of its coefficients and, when it is
+//! block triangular, solved block after block (a block of size one by
+//! `exp(Integral(a))`, the others by the methods below, the coupling terms as
+//! inhomogeneous terms); a system whose matrix commutes with its
+//! antiderivative `B` has the fundamental matrix `exp(B)`, by Putzer's
+//! algorithm with the transcendental functions of `B` taken as symbols. Every
+//! column is checked by substitution; the `reduction` of the result is
+//! `None`.
 
 #![allow(clippy::mutable_key_type, clippy::needless_range_loop)]
 
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::core::basic::{Basic, Function, Head, UndefinedFunction};
@@ -82,9 +105,15 @@ const CYCLIC_SEED: i64 = 2002;
 /// (`_CYCLIC_TRIALS`).
 const CYCLIC_TRIALS: usize = 24;
 
-/// The entries of the square matrix, rational in `x` and normalised
-/// (`_entries`).
+/// The entries of the square matrix, checked to be rational in `x` and
+/// normalised (`_entries`).
 fn entries(a: &ExprMatrix, x: &Basic) -> PolyResult<Rows> {
+    entries_with(a, x, true)
+}
+
+/// [`entries`]; without `rational` any functions of `x`, the rational ones
+/// normalised (`_entries(A, x, rational)`).
+fn entries_with(a: &ExprMatrix, x: &Basic, rational: bool) -> PolyResult<Rows> {
     if a.rows != a.cols || a.rows == 0 {
         return Err(PolyError::Value(
             "the matrix of the system must be square and nonempty".to_string(),
@@ -96,10 +125,14 @@ fn entries(a: &ExprMatrix, x: &Basic) -> PolyResult<Rows> {
         for j in 0..a.cols {
             let e: &Basic = a.at(i, j);
             if !is_rational_function(e, x) {
-                return Err(PolyError::Value(format!(
-                    "the entry {} is not a rational function of {}",
-                    e, x
-                )));
+                if rational {
+                    return Err(PolyError::Value(format!(
+                        "the entry {} is not a rational function of {}",
+                        e, x
+                    )));
+                }
+                row.push(e.clone());
+                continue;
             }
             row.push(normal(e)?);
         }
@@ -1077,14 +1110,491 @@ fn variation_of_constants(a: &Rows, fundamental: &ExprMatrix, b: &[Basic], x: &B
     total.iter().map(simplified).collect()
 }
 
+// ---------------------------------------------------------------------------
+// real forms of the complex exponential solutions
+
+/// The size (`count_ops`) of an entry from which the real form is not looked
+/// for (its expansion grows with the number of terms) (`_REAL_FORM_SIZE`).
+const REAL_FORM_SIZE: i64 = 600;
+
+/// `(r, s)` with `e = r + I*s` and neither containing `I`, read off the terms
+/// of the expanded `e`: a formal split, which takes no symbol for real;
+/// `None` when `I` is left inside a function or a power
+/// (`_imaginary_split`).
+fn imaginary_split(e: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
+    let i: Basic = Basic::imaginary_unit();
+    let mut real: Vec<Basic> = Vec::new();
+    let mut imaginary: Vec<Basic> = Vec::new();
+    for term in crate::core::expr::terms_of(&expand(e)?) {
+        let factors: Vec<Basic> = crate::core::expr::factors_of(&term);
+        let rest: Vec<Basic> = factors.iter().filter(|f| **f != i).cloned().collect();
+        let count: usize = factors.len() - rest.len();
+        if count > 1 || rest.iter().any(|f| f.has(&i)) {
+            return Ok(None);
+        }
+        if count > 0 {
+            imaginary.push(if rest.is_empty() { Basic::one() } else { mul(&rest)? });
+        } else {
+            real.push(term);
+        }
+    }
+    Ok(Some((sum(&real)?, sum(&imaginary)?)))
+}
+
+/// `e` with each `exp(a + I*b)` written `exp(a)*(cos(b) + I*sin(b))` (an
+/// identity for all complex `a` and `b`), `None` when the imaginary part of
+/// an exponent is not split off (`_trigonometric_exponentials`).
+fn trigonometric_exponentials(e: &Basic) -> PolyResult<Option<Basic>> {
+    use crate::functions::elementary::exponential::exp;
+    use crate::functions::elementary::trigonometric::{cos, sin};
+    let i: Basic = Basic::imaginary_unit();
+    let failed: Cell<bool> = Cell::new(false);
+    let rewritten = |node: &Basic| -> R {
+        let Some((r, s)) = imaginary_split(&node.args()[0])? else {
+            failed.set(true);
+            return Ok(node.clone());
+        };
+        mul(&[exp(&r)?, add(&[cos(&s)?, mul(&[i.clone(), sin(&s)?])?])?])
+    };
+    let result: Basic = crate::core::function::replace_where(
+        e,
+        &|node: &Basic| node.is_function(Function::Exp) && node.args()[0].has(&i),
+        &rewritten,
+    )?;
+    if failed.get() || !crate::core::expr::is_expr(&result) {
+        return Ok(None);
+    }
+    Ok(Some(result))
+}
+
+/// (`_vanishing`)
+fn vanishing(e: &Basic) -> PolyResult<bool> {
+    if expand(e)? == Basic::zero() {
+        return Ok(true);
+    }
+    Ok(attempt(|| simplify(e))? == Some(Basic::zero()))
+}
+
+/// A constant `c` with `u = c v`, `None` when none is found
+/// (`_conjugate_ratio`).
+fn conjugate_ratio(u: &[Basic], v: &[Basic], x: &Basic) -> PolyResult<Option<Basic>> {
+    let mut equal: bool = true;
+    for (a, b) in u.iter().zip(v) {
+        if expand(&sub(a, b)?)? != Basic::zero() {
+            equal = false;
+            break;
+        }
+    }
+    if equal {
+        return Ok(Some(Basic::one()));
+    }
+    for (ui, vi) in u.iter().zip(v) {
+        if vanishing(vi)? {
+            continue;
+        }
+        let Some(ratio) = attempt(|| simplify(&div(ui, vi)?))? else {
+            return Ok(None);
+        };
+        if ratio.has(x) || ratio == Basic::zero() {
+            return Ok(None);
+        }
+        for (a, b) in u.iter().zip(v) {
+            if !vanishing(&sub(a, &mul(&[ratio.clone(), b.clone()])?)?)? {
+                return Ok(None);
+            }
+        }
+        return Ok(Some(ratio));
+    }
+    Ok(None)
+}
+
+/// The solutions `columns` of a system whose coefficients do not contain
+/// `I`, each pair of complex conjugate ones replaced by the real and
+/// imaginary parts of one of them, `(c + conj(c))/2` and `(c -
+/// conj(c))/(2*I)`, after `exp(a + I*b) = exp(a)*(cos(b) + I*sin(b))`
+/// (`exp(I*x), exp(-I*x)` become `cos(x), sin(x)`). The conjugate `conj(c)`,
+/// `I` replaced by `-I`, must be a constant multiple of another column, so
+/// that both parts are combinations of the columns with constant
+/// coefficients: they are solutions, and independent as the pair was. The
+/// columns are returned unchanged when a complex column has no partner, or
+/// `I` is left inside a function (`_real_columns`).
+fn real_columns(columns: &Rows, x: &Basic) -> PolyResult<Rows> {
+    let i: Basic = Basic::imaginary_unit();
+    let mut forms: Vec<Vec<(Basic, Basic)>> = Vec::new();
+    for column in columns {
+        let mut parts: Vec<(Basic, Basic)> = Vec::new();
+        for e in column {
+            if !e.has(&i) {
+                parts.push((e.clone(), Basic::zero()));
+                continue;
+            }
+            if ops(e) > REAL_FORM_SIZE {
+                return Ok(columns.clone());
+            }
+            let split: Option<(Basic, Basic)> = match trigonometric_exponentials(e)? {
+                None => None,
+                Some(rewritten) => imaginary_split(&rewritten)?,
+            };
+            let Some(split) = split else {
+                return Ok(columns.clone());
+            };
+            parts.push(split);
+        }
+        forms.push(parts);
+    }
+    let complex_columns: Vec<usize> = (0..forms.len())
+        .filter(|j| forms[*j].iter().any(|(_, s)| *s != Basic::zero()))
+        .collect();
+    if complex_columns.is_empty() {
+        return Ok(columns.clone());
+    }
+    let combined = |parts: &[(Basic, Basic)], conjugate: bool| -> PolyResult<Vec<Basic>> {
+        parts
+            .iter()
+            .map(|(r, s)| {
+                let imaginary: Basic = mul(&[i.clone(), s.clone()])?;
+                if conjugate {
+                    sub(r, &imaginary)
+                } else {
+                    add(&[r.clone(), imaginary])
+                }
+            })
+            .collect()
+    };
+    let factored = |e: &Basic| -> R { crate::core::exprtools::factor_terms(e, false, false, false, true) };
+    let mut result: Rows = columns.clone();
+    let mut used: BTreeSet<usize> = BTreeSet::new();
+    for &j in &complex_columns {
+        if used.contains(&j) {
+            continue;
+        }
+        let conjugate: Vec<Basic> = combined(&forms[j], true)?;
+        let mut partner: Option<usize> = None;
+        for &k in &complex_columns {
+            if k == j || used.contains(&k) {
+                continue;
+            }
+            if conjugate_ratio(&conjugate, &combined(&forms[k], false)?, x)?.is_some() {
+                partner = Some(k);
+                break;
+            }
+        }
+        let Some(partner) = partner else {
+            return Ok(columns.clone());
+        };
+        used.insert(j);
+        used.insert(partner);
+        result[j] = forms[j].iter().map(|(r, _)| factored(r)).collect::<PolyResult<_>>()?;
+        result[partner] = forms[j].iter().map(|(_, s)| factored(s)).collect::<PolyResult<_>>()?;
+    }
+    Ok(result)
+}
+
+// ---------------------------------------------------------------------------
+// coefficients which are not rational functions
+
+/// The state of Tarjan's algorithm (the variables of `_components`).
+struct Tarjan<'a> {
+    successors: &'a [Vec<usize>],
+    index: Vec<Option<usize>>,
+    low: Vec<usize>,
+    stack: Vec<usize>,
+    on_stack: Vec<bool>,
+    components: Vec<Vec<usize>>,
+    counter: usize,
+}
+
+impl Tarjan<'_> {
+    /// (`visit` of `_components`)
+    fn visit(&mut self, v: usize) {
+        let own: usize = self.counter;
+        self.index[v] = Some(own);
+        self.low[v] = own;
+        self.counter += 1;
+        self.stack.push(v);
+        self.on_stack[v] = true;
+        let successors: &[Vec<usize>] = self.successors;
+        for &w in &successors[v] {
+            if w == v {
+                continue;
+            }
+            match self.index[w] {
+                None => {
+                    self.visit(w);
+                    self.low[v] = self.low[v].min(self.low[w]);
+                }
+                Some(of_w) if self.on_stack[w] => self.low[v] = self.low[v].min(of_w),
+                Some(_) => {}
+            }
+        }
+        if self.low[v] == own {
+            let mut component: Vec<usize> = Vec::new();
+            while let Some(w) = self.stack.pop() {
+                self.on_stack[w] = false;
+                component.push(w);
+                if w == v {
+                    break;
+                }
+            }
+            component.sort_unstable();
+            self.components.push(component);
+        }
+    }
+}
+
+/// The strongly connected components of the graph `v -> w` for `w` in
+/// `successors[v]` (Tarjan's algorithm), each after those it can reach
+/// (`_components`).
+pub(crate) fn components(successors: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    let n: usize = successors.len();
+    let mut state = Tarjan {
+        successors,
+        index: vec![None; n],
+        low: vec![0; n],
+        stack: Vec::new(),
+        on_stack: vec![false; n],
+        components: Vec::new(),
+        counter: 0,
+    };
+    for v in 0..n {
+        if state.index[v].is_none() {
+            state.visit(v);
+        }
+    }
+    state.components
+}
+
+/// The diagonal blocks of the block triangular form of `A`: the strongly
+/// connected components of the graph `i -> j` for `A[i][j] != 0`, each after
+/// those it depends on (`_blocks`).
+fn blocks(a: &Rows) -> Vec<Vec<usize>> {
+    let n: usize = a.len();
+    let successors: Vec<Vec<usize>> = (0..n)
+        .map(|i| (0..n).filter(|j| *j != i && a[i][*j] != Basic::zero()).collect())
+        .collect();
+    components(&successors)
+}
+
+/// Whether `Y' = A Y + b`: the residuals proved zero, or zero at the sample
+/// points ([`crate::solvers::ode_cases::solves_identically`])
+/// (`_solves_system`).
+fn solves_system(a: &Rows, y: &[Basic], b: Option<&[Basic]>, x: &Basic) -> PolyResult<bool> {
+    let n: usize = a.len();
+    for i in 0..n {
+        let mut terms: Vec<Basic> = Vec::new();
+        for j in 0..n {
+            if a[i][j] != Basic::zero() {
+                terms.push(mul(&[a[i][j].clone(), y[j].clone()])?);
+            }
+        }
+        let mut residual: Basic = sub(&diff(&y[i], x, 1)?, &sum(&terms)?)?;
+        if let Some(b) = b {
+            residual = sub(&residual, &b[i])?;
+        }
+        if !crate::solvers::ode_cases::solves_identically(&crate::core::function::doit(&residual)?, x)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The fundamental columns and a particular solution of a block triangular
+/// system `Y' = A Y + b`, the diagonal blocks solved in turn (each by
+/// [`dsolve_system_with`], the solutions of the blocks before it in its
+/// inhomogeneous term, with the constants of their general solutions as
+/// symbols); `None` when `A` is one block or a block is not solved
+/// (`_triangular_solution`).
+#[allow(clippy::type_complexity)]
+fn triangular_solution(
+    a: &Rows,
+    b: Option<&[Basic]>,
+    x: &Basic,
+) -> PolyResult<Option<(Rows, Option<Vec<Basic>>)>> {
+    let of_a: Vec<Vec<usize>> = blocks(a);
+    if of_a.len() < 2 {
+        return Ok(None);
+    }
+    let n: usize = a.len();
+    let constants: Vec<Basic> = (0..n)
+        .map(|j| crate::core::symbol::Dummy::new(&format!("K{}", j + 1), &[]).0)
+        .collect();
+    let mut found: BTreeMap<usize, Basic> = BTreeMap::new();
+    let mut used: usize = 0;
+    for block in &of_a {
+        let inner: Rows = block
+            .iter()
+            .map(|i| block.iter().map(|j| a[*i][*j].clone()).collect())
+            .collect();
+        let mut forcing: Vec<Basic> = Vec::new();
+        for &i in block {
+            let mut terms: Vec<Basic> = Vec::new();
+            for j in 0..n {
+                if !block.contains(&j) && a[i][j] != Basic::zero() {
+                    terms.push(mul(&[a[i][j].clone(), found[&j].clone()])?);
+                }
+            }
+            if let Some(b) = b {
+                terms.push(b[i].clone());
+            }
+            forcing.push(sum(&terms)?);
+        }
+        let rhs: Option<ExprMatrix> = if forcing.iter().all(|e| *e == Basic::zero()) {
+            None
+        } else {
+            Some(ExprMatrix::column(forcing))
+        };
+        let s: LinearSystemSolution = dsolve_system_with(&matrix(&inner)?, x, rhs.as_ref(), false, false)?;
+        if s.complete != Some(true) {
+            return Ok(None);
+        }
+        let general: ExprMatrix = s.general_solution(&constants[used..used + block.len()])?;
+        used += block.len();
+        for (k, i) in block.iter().enumerate() {
+            found.insert(*i, general.at(k, 0).clone());
+        }
+    }
+    let zero: Vec<(Basic, Basic)> = constants.iter().map(|c| (c.clone(), Basic::zero())).collect();
+    let general_solution: Vec<Basic> = (0..n).map(|i| found[&i].clone()).collect();
+    let columns: Rows = constants
+        .iter()
+        .map(|c| {
+            general_solution
+                .iter()
+                .map(|e| simplified(&diff(&expand(e)?, c, 1)?))
+                .collect()
+        })
+        .collect::<PolyResult<_>>()?;
+    let particular: Vec<Basic> = general_solution
+        .iter()
+        .map(|e| simplified(&replaced(e, &zero)?))
+        .collect::<PolyResult<_>>()?;
+    Ok(Some((columns, b.map(|_| particular))))
+}
+
+/// `rows` with `x` and the functions of `x` other than its powers replaced by
+/// symbols (so that the entries are polynomials in symbols for the
+/// eigenvalues), and the rule which puts them back
+/// (`_transcendental_dummies`).
+fn transcendental_dummies(rows: &Rows, x: &Basic) -> PolyResult<(Rows, Vec<(Basic, Basic)>)> {
+    let mut back: Vec<(Basic, Basic)> = Vec::new();
+    let mut forward: Vec<(Basic, Basic)> = Vec::new();
+    for e in rows.iter().flatten() {
+        for node in e.preorder() {
+            // (Python's Application)
+            if matches!(node.head(), Head::Function(_) | Head::Undefined(_))
+                && node.has(x)
+                && !forward.iter().any(|(known, _)| *known == node)
+            {
+                let d: Basic = crate::core::symbol::Dummy::new("g", &[]).0;
+                forward.push((node.clone(), d.clone()));
+                back.push((d, node));
+            }
+        }
+    }
+    let s: Basic = crate::core::symbol::Dummy::new("x", &[]).0;
+    forward.push((x.clone(), s.clone()));
+    back.push((s, x.clone()));
+    let symbolic: Rows = rows
+        .iter()
+        .map(|row| row.iter().map(|e| replaced(e, &forward)).collect())
+        .collect::<PolyResult<_>>()?;
+    Ok((symbolic, back))
+}
+
+/// The columns of `exp(B)`, `B` an antiderivative of `A`, when `A` commutes
+/// with `B` (then `exp(B)` is a fundamental matrix: `A = g'(x) M + h'(x) N`
+/// with `M`, `N` commuting constants, `cos(x)*[[0, 1], [-1, 0]]`, `[[1, x],
+/// [0, 1]]`); the exponential by Putzer's algorithm with the functions of `x`
+/// in `B` as symbols, each column checked; none when `B` or the eigenvalues
+/// are not found or the check fails (`_antiderivative_exponential`).
+fn antiderivative_exponential(a: &Rows, x: &Basic) -> PolyResult<Rows> {
+    let n: usize = a.len();
+    let mut b: Rows = Vec::new();
+    for row in a {
+        let mut integrated: Vec<Basic> = Vec::new();
+        for e in row {
+            if *e == Basic::zero() {
+                integrated.push(Basic::zero());
+                continue;
+            }
+            let Some(found) = crate::integrals::indefinite::closed_antiderivative(e, x, false, true, None)? else {
+                return Ok(Vec::new());
+            };
+            integrated.push(found);
+        }
+        b.push(integrated);
+    }
+    for i in 0..n {
+        for j in 0..n {
+            let terms: Vec<Basic> = (0..n)
+                .map(|k| {
+                    sub(
+                        &mul(&[a[i][k].clone(), b[k][j].clone()])?,
+                        &mul(&[b[i][k].clone(), a[k][j].clone()])?,
+                    )
+                })
+                .collect::<PolyResult<_>>()?;
+            if !vanishing(&sum(&terms)?)? {
+                return Ok(Vec::new());
+            }
+        }
+    }
+    let (symbolic, mut put_back) = transcendental_dummies(&b, x)?;
+    let s: Basic = crate::core::symbol::Dummy::new("s", &[]).0;
+    let phi: ExprMatrix = match crate::solvers::dae::putzer(&matrix(&symbolic)?, &s) {
+        Ok(phi) => phi,
+        Err(e) if is_genuine_not_implemented(&e) => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    put_back.push((s, Basic::one()));
+    let mut columns: Rows = Vec::new();
+    for j in 0..n {
+        let column: Vec<Basic> = (0..n)
+            .map(|i| simplified(&replaced(phi.at(i, j), &put_back)?))
+            .collect::<PolyResult<_>>()?;
+        if !solves_system(a, &column, None, x)? {
+            return Ok(Vec::new());
+        }
+        columns.push(column);
+    }
+    Ok(columns)
+}
+
+/// The solution `exp(Integral(a))` of `y' = a y`, the integral left
+/// unevaluated when it is not found (`_scalar_columns`).
+fn scalar_columns(a: &Basic, x: &Basic) -> PolyResult<Rows> {
+    if *a == Basic::zero() {
+        return Ok(vec![vec![Basic::one()]]);
+    }
+    let integral: Basic = match crate::integrals::indefinite::closed_antiderivative(a, x, false, true, None)? {
+        Some(found) => found,
+        None => crate::integrals::integral::integral(a, x, None)?,
+    };
+    Ok(vec![vec![simplified(
+        &crate::functions::elementary::exponential::exp(&integral)?,
+    )?]])
+}
+
+/// The fundamental columns of an irreducible system `Y' = A Y` whose
+/// coefficients are not all rational functions: the quadrature of a scalar
+/// equation, or the exponential of an antiderivative commuting with `A`
+/// (`_general_columns`).
+fn general_columns(a: &Rows, x: &Basic) -> PolyResult<Rows> {
+    if a.len() == 1 {
+        return scalar_columns(&a[0][0], x);
+    }
+    antiderivative_exponential(a, x)
+}
+
 /// The solutions of `Y' = A Y + b` found by [`dsolve_system`]
-/// (`LinearSystemSolution`).
+/// (`LinearSystemSolution`). `reduction` is the cyclic vector reduction used
+/// (`None` for coefficients which are not all rational functions).
 #[derive(Clone, Debug)]
 pub struct LinearSystemSolution {
     pub fundamental: ExprMatrix,
     pub particular: Option<ExprMatrix>,
     pub complete: Option<bool>,
-    pub reduction: CyclicReduction,
+    pub reduction: Option<CyclicReduction>,
 }
 
 impl LinearSystemSolution {
@@ -1126,8 +1636,16 @@ impl LinearSystemSolution {
     }
 }
 
-/// The solutions of `Y' = A Y + b` with `A` rational in `x`
-/// (`dsolve_system`).
+/// The solutions of `Y' = A Y + b`. With `A` rational in `x`: a fundamental
+/// matrix from the scalar equation of a cyclic vector, then the matrix
+/// exponential for constant coefficients and for `A = g'(x) M`, `M` constant;
+/// a rational particular solution by Barkatou's method on the augmented
+/// system, or one by variation of constants. With other coefficients
+/// (`cos(x)`, `exp(x)`): block triangular systems block after block, and the
+/// exponential of the antiderivative when it commutes with `A`; the
+/// `reduction` of the result is then `None`. A real system (no `I` in `A` and
+/// `b`) gets a real fundamental matrix: `cos(x)` and `sin(x)` for `exp(I*x)`
+/// and `exp(-I*x)` (`dsolve_system`).
 pub fn dsolve_system(a: &ExprMatrix, x: &Basic, b: Option<&ExprMatrix>) -> PolyResult<LinearSystemSolution> {
     dsolve_system_with(a, x, b, true, true)
 }
@@ -1143,7 +1661,7 @@ fn dsolve_system_with(
     fundamental_cases: bool,
     particular_cases: bool,
 ) -> PolyResult<LinearSystemSolution> {
-    let rows: Rows = entries(a, x)?;
+    let rows: Rows = entries_with(a, x, false)?;
     let n: usize = rows.len();
     let mut vector: Option<Vec<Basic>> = None;
     if let Some(b) = b {
@@ -1152,46 +1670,70 @@ fn dsolve_system_with(
             vector = Some(v);
         }
     }
-    let r: CyclicReduction = reduction(&rows, x)?;
+    let rational: bool = rows.iter().flatten().all(|e| is_rational_function(e, x));
+    let r: Option<CyclicReduction> = if rational { Some(reduction(&rows, x)?) } else { None };
     let mut columns: Vec<ExprMatrix> = Vec::new();
-    if is_constant(&rows, x) && r.vector.entries.iter().any(|e| e.has(x)) {
-        // a constant matrix without a constant cyclic vector (its minimal polynomial a proper factor of the
-        // characteristic one, as for [[0, 1, 1], [0, b, 0], [0, 0, b]]): the scalar equation of a polynomial
-        // vector has rational coefficients, slow to solve, and its solutions mapped back carry spurious
-        // denominators (3*b - 8); the exponential is direct
-        columns = exponential_columns(&rows, x)?
-            .into_iter()
-            .map(ExprMatrix::column)
-            .collect();
+    if let Some(r) = &r {
+        if is_constant(&rows, x) && r.vector.entries.iter().any(|e| e.has(x)) {
+            // a constant matrix without a constant cyclic vector (its minimal polynomial a proper factor of the
+            // characteristic one, as for [[0, 1, 1], [0, b, 0], [0, 0, b]]): the scalar equation of a polynomial
+            // vector has rational coefficients, slow to solve, and its solutions mapped back carry spurious
+            // denominators (3*b - 8); the exponential is direct
+            columns = exponential_columns(&rows, x)?
+                .into_iter()
+                .map(ExprMatrix::column)
+                .collect();
+        }
+        if columns.len() < n {
+            let y: Basic = Arc::new(UndefinedFunction::new("y", None, &[])).apply(vec![x.clone()])?;
+            let scalar: Vec<Basic> = solve_operator(&r.operator, &y, true, true, true)?;
+            columns = scalar.iter().map(|u| r.to_system(u)).collect::<PolyResult<_>>()?;
+        }
     }
-    if columns.len() < n {
-        let y: Basic = Arc::new(UndefinedFunction::new("y", None, &[])).apply(vec![x.clone()])?;
-        let scalar: Vec<Basic> = solve_operator(&r.operator, &y, true, true, true)?;
-        columns = scalar.iter().map(|u| r.to_system(u)).collect::<PolyResult<_>>()?;
-    }
+    let mut particular: Option<ExprMatrix> = Some(ExprMatrix::zeros(n, 1));
+    let mut triangular_particular: Option<Vec<Basic>> = None;
     if columns.len() < n {
         let mut found: Rows = if is_constant(&rows, x) {
             exponential_columns(&rows, x)?
         } else {
             Vec::new()
         };
-        if found.len() < n {
+        if found.len() < n && r.is_some() {
             found = commuting_columns(&rows, x)?;
+        }
+        if found.len() < n {
+            // a block triangular system (any coefficients): its blocks in turn, which gives the particular
+            // solution too
+            if let Some((of_blocks, of_forcing)) = triangular_solution(&rows, vector.as_deref(), x)? {
+                found = of_blocks;
+                triangular_particular = of_forcing;
+            }
+        }
+        if found.len() < n {
+            found = general_columns(&rows, x)?;
         }
         if found.len() > columns.len() {
             columns = found.into_iter().map(ExprMatrix::column).collect();
         }
     }
+    if !columns.is_empty() && columns.len() == n && !has_imaginary(&rows, vector.as_deref()) {
+        // the real and imaginary parts of the complex exponentials of a real system: cos(x), sin(x) for
+        // exp(I*x), exp(-I*x)
+        let entries_of: Rows = columns.into_iter().map(|c| c.entries).collect();
+        columns = real_columns(&entries_of, x)?
+            .into_iter()
+            .map(ExprMatrix::column)
+            .collect();
+    }
     let mut fundamental: ExprMatrix = columns_matrix(&columns, n)?;
-    let mut particular: Option<ExprMatrix> = Some(ExprMatrix::zeros(n, 1));
     if let Some(v) = &vector {
-        let rational: Option<Vec<Basic>> = if v.iter().all(|e| is_rational_function(e, x)) {
+        let of_field: Option<Vec<Basic>> = if rational && v.iter().all(|e| is_rational_function(e, x)) {
             rational_particular(&rows, v, x)?
         } else {
             None
         };
-        particular = if let Some(rational) = rational {
-            Some(ExprMatrix::column(rational))
+        particular = if let Some(found) = triangular_particular.or(of_field) {
+            Some(ExprMatrix::column(found))
         } else if columns.len() == n {
             Some(ExprMatrix::column(variation_of_constants(&rows, &fundamental, v, x)?))
         } else {
@@ -1216,6 +1758,13 @@ fn dsolve_system_with(
         complete,
         reduction: r,
     })
+}
+
+/// Whether the coefficients or the inhomogeneous term contain `I`
+/// (`_has_imaginary`).
+fn has_imaginary(rows: &Rows, vector: Option<&[Basic]>) -> bool {
+    let i: Basic = Basic::imaginary_unit();
+    rows.iter().flatten().chain(vector.unwrap_or_default()).any(|e| e.has(&i))
 }
 
 /// (`_parameters`)
@@ -1379,4 +1928,17 @@ fn parameter_cases(
 /// Independent solution vectors of `Y' = A Y` (`dsolve_linear_system`).
 pub fn dsolve_linear_system(a: &ExprMatrix, x: &Basic) -> PolyResult<Vec<ExprMatrix>> {
     Ok(dsolve_system(a, x, None)?.columns())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::components;
+
+    #[test]
+    fn components_after_those_they_reach() {
+        // 0 <-> 1 -> 2, 3 alone, a loop at 2
+        let graph: Vec<Vec<usize>> = vec![vec![1], vec![0, 2], vec![2], vec![]];
+        assert_eq!(components(&graph), vec![vec![2], vec![0, 1], vec![3]]);
+        assert!(components(&[]).is_empty());
+    }
 }
