@@ -642,6 +642,27 @@ fn unwieldy(value: &Basic) -> PolyResult<bool> {
         .any(|n| n.is_function(crate::core::basic::Function::Log) && n.args()[0].preorder().iter().any(|m| m.is_pow())))
 }
 
+/// `1` or `-1` when `f` is positive, or negative, at every point of the cell
+/// of the stack (by `ask`), `0` when that is not known (`_sign_on_cell`).
+fn sign_on_cell(f: &Basic, variables: &[Basic], stack: &Stack, assumptions: &[Basic]) -> PolyResult<i64> {
+    let mut facts: Vec<Basic> = assumptions.to_vec();
+    for (v, (lo, hi)) in variables.iter().zip(&stack.bounds) {
+        if *lo != neg_oo() {
+            facts.push(gt(v, lo)?);
+        }
+        if *hi != oo() {
+            facts.push(lt(v, hi)?);
+        }
+    }
+    if ask(&gt(f, &Basic::zero())?, &facts)? == Some(true) {
+        return Ok(1);
+    }
+    if ask(&lt(f, &Basic::zero())?, &facts)? == Some(true) {
+        return Ok(-1);
+    }
+    Ok(0)
+}
+
 /// The iterated integral over the stack, innermost variable first; a
 /// sector between opposite bounds `(-h, h)` rescaled to `(-1, 1)` by `x =
 /// h*u` when the integrator does not answer (`_iterated`).
@@ -666,8 +687,21 @@ fn iterated(
             }
         }
         if !value.has(x) {
+            if value == oo() || value == neg_oo() {
+                // upper > lower on a cell: an infinity keeps its sign
+                continue;
+            }
             if lower == neg_oo() || upper == oo() {
-                return Ok(None);
+                // an integrand of one sign on the cell diverges with that sign over an infinite range (Tonelli;
+                // the length of the line x + y = 1, sympy/sympy#32050 VI6, was left unevaluated); otherwise the
+                // inner integrals may vanish by cancellation and the integral is not defined: unevaluated
+                // (docs/conventions.md, "Divergent integrals over regions")
+                value = match sign_on_cell(integrand, variables, stack, assumptions)? {
+                    0 => return Ok(None),
+                    sign if sign > 0 => oo(),
+                    _ => neg_oo(),
+                };
+                continue;
             }
             value = mul(&[value, sub(&upper, &lower)?])?;
             continue;
@@ -2429,7 +2463,7 @@ fn decomposed(
             None => values.push((base, value)),
         }
     }
-    Ok(Some(cases(&values, &cad, m, assumptions)?))
+    cases(&values, &cad, m, assumptions)
 }
 
 /// Whether `f` is not absolutely integrable over the region because on some
@@ -2476,10 +2510,20 @@ fn all_odd(index: &[usize]) -> bool {
 
 /// The sum of the values of the cells over the parameter cells, as a
 /// `Piecewise` over the conditions of the parameter cells (the plain sum
-/// without parameters) (`_cases`).
-fn cases(values: &[(std::sync::Arc<CadCell>, Basic)], cad: &Cad, m: usize, assumptions: &[Basic]) -> R {
+/// without parameters); `None` when infinities of both signs meet (the
+/// integral is not defined) (`_cases`).
+fn cases(
+    values: &[(std::sync::Arc<CadCell>, Basic)],
+    cad: &Cad,
+    m: usize,
+    assumptions: &[Basic],
+) -> PolyResult<Option<Basic>> {
+    if values.iter().any(|(_, v)| *v == Basic::nan()) {
+        return Ok(None);
+    }
     if m == 0 {
-        return add(&values.iter().map(|(_, v)| v.clone()).collect::<Vec<Basic>>());
+        let total: Basic = add(&values.iter().map(|(_, v)| v.clone()).collect::<Vec<Basic>>())?;
+        return Ok((total != Basic::nan()).then_some(total));
     }
     let mut found: Vec<(Basic, Basic, std::sync::Arc<CadCell>)> = Vec::new();
     for base in cad.cells_at(m)? {
@@ -2494,13 +2538,13 @@ fn cases(values: &[(std::sync::Arc<CadCell>, Basic)], cad: &Cad, m: usize, assum
         found.push((value, condition, base.clone()));
     }
     if found.is_empty() {
-        return Ok(Basic::zero());
+        return Ok(Some(Basic::zero()));
     }
     if found.len() == 1 {
-        return Ok(found[0].0.clone());
+        return Ok(Some(found[0].0.clone()));
     }
     if let Some(whole) = one_expression(&found)? {
-        return Ok(whole);
+        return Ok(Some(whole));
     }
     let mut grouped: Vec<(Basic, Vec<Basic>)> = Vec::new();
     for (value, condition, _) in &found {
@@ -2521,7 +2565,7 @@ fn cases(values: &[(std::sync::Arc<CadCell>, Basic)], cad: &Cad, m: usize, assum
         };
         branches.push((value, condition));
     }
-    crate::functions::elementary::piecewise::piecewise(&branches)
+    crate::functions::elementary::piecewise::piecewise(&branches).map(Some)
 }
 
 /// The common value of the cases when the full-dimensional parameter cells
@@ -2794,7 +2838,7 @@ fn hausdorff(
             None => values.push((base, value)),
         }
     }
-    Ok(Some(cases(&values, &cad, m, assumptions)?))
+    cases(&values, &cad, m, assumptions)
 }
 
 // -- the node

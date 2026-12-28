@@ -52,7 +52,8 @@ impl OrthogonalCoordinates {
         OrthogonalCoordinates::oriented(coordinates, scale_factors, simplifier, int(1))
     }
 
-    /// A system with an orientation.
+    /// A system with an orientation; a `Value` error for a scale factor which
+    /// is zero: the operators divide by them.
     pub fn oriented(
         coordinates: &[Basic],
         scale_factors: &[Basic],
@@ -71,6 +72,12 @@ impl OrthogonalCoordinates {
                 return Err(value_error("the coordinates are not distinct".to_string()));
             }
         }
+        for (q, h) in coordinates.iter().zip(scale_factors) {
+            if *h == int(0) {
+                // every operator divides by the scale factors (sympy/sympy#32050 VC14: nan and zoo before)
+                return Err(value_error(format!("the scale factor of {} is zero", q)));
+            }
+        }
         Ok(OrthogonalCoordinates {
             coordinates: coordinates.to_vec(),
             scale_factors: scale_factors.to_vec(),
@@ -81,7 +88,9 @@ impl OrthogonalCoordinates {
     }
 
     /// The coordinates of `x = f(q)`, checked orthogonal
-    /// (`from_transformation`). In three dimensions the orientation is the
+    /// (`from_transformation`); a `Value` error too when a tangent vector is
+    /// identically zero (the map is not a change of coordinates: `(u, v, 0)`
+    /// in `u, v, w`) and when there are fewer functions than coordinates. In three dimensions the orientation is the
     /// Jacobian determinant divided by the product of the scale factors.
     pub fn from_transformation(
         coordinates: &[Basic],
@@ -89,6 +98,14 @@ impl OrthogonalCoordinates {
         simplifier: Option<Simplifier>,
     ) -> PolyResult<OrthogonalCoordinates> {
         let tidy: Simplifier = simplifier.unwrap_or(default_simplifier);
+        let n: usize = coordinates.len();
+        if cartesian_coordinates.len() < n {
+            return Err(value_error(format!(
+                "{} Cartesian coordinates for {} coordinates",
+                cartesian_coordinates.len(),
+                n
+            )));
+        }
         let tangents: Vec<Vec<Basic>> = coordinates
             .iter()
             .map(|q| {
@@ -98,7 +115,21 @@ impl OrthogonalCoordinates {
                     .collect::<PolyResult<_>>()
             })
             .collect::<PolyResult<_>>()?;
-        let n: usize = coordinates.len();
+        let mut lengths: Vec<Basic> = Vec::new();
+        for tangent in &tangents {
+            let squares: Vec<Basic> = tangent.iter().map(|a| m2(a, a)).collect::<PolyResult<_>>()?;
+            lengths.push(tidy(&crate::core::add::add(&squares)?)?);
+        }
+        for (q, length) in coordinates.iter().zip(&lengths) {
+            if *length == int(0) {
+                // a coordinate along which the point does not move (sympy/sympy#32050 VC14: the scale factor 0
+                // gave nan and zoo in every operator)
+                return Err(value_error(format!(
+                    "the tangent vector of {} is zero: not a change of coordinates",
+                    q
+                )));
+            }
+        }
         for i in 0..n {
             for j in 0..i {
                 let products: Vec<Basic> = tangents[i]
@@ -114,11 +145,10 @@ impl OrthogonalCoordinates {
                 }
             }
         }
-        let mut factors: Vec<Basic> = Vec::new();
-        for tangent in &tangents {
-            let squares: Vec<Basic> = tangent.iter().map(|a| m2(a, a)).collect::<PolyResult<_>>()?;
-            factors.push(crate::matrices::eigen::sqrt(&tidy(&crate::core::add::add(&squares)?)?)?);
-        }
+        let factors: Vec<Basic> = lengths
+            .iter()
+            .map(crate::matrices::eigen::sqrt)
+            .collect::<PolyResult<_>>()?;
         // the curl formula is that of a right-handed system: the sign of the Jacobian decides
         let orientation: Basic = if n == 3 {
             let jacobian: Basic =

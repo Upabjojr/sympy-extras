@@ -511,8 +511,19 @@ impl Metric {
         Ok(self.riemann_components()?.is_empty())
     }
 
-    /// `x_i'' + Gamma^i_jk x_j' x_k' = 0` along `x(t)` (`geodesic_equations`).
+    /// `x_i'' + Gamma^i_jk x_j' x_k' = 0` along `x(t)`; a `Value` error when
+    /// the parameter is a coordinate or a symbol of the metric (the
+    /// substitution of the coordinates would reach into the functions of the
+    /// parameter: `t(t)`) (`geodesic_equations`).
     pub fn geodesic_equations(&self, parameter: &Basic) -> PolyResult<Vec<Basic>> {
+        if self.coordinates.contains(parameter) || self.g.as_tuple().free_symbols().contains(parameter) {
+            // the coordinates are substituted one after the other (the pattern of sympy/sympy#32050 DG4, DG8):
+            // with the parameter t a coordinate the equations had t(t) and a(t(t))
+            return Err(value_error(format!(
+                "the parameter {} is a coordinate or a symbol of the metric",
+                parameter
+            )));
+        }
         let n: usize = self.dimension;
         let gamma: Rank3 = self.connection()?;
         let paths: Vec<Basic> = self

@@ -27,7 +27,7 @@ fn triple<'py>(py: Python<'py>, v: &[Int; 3]) -> PyResult<Bound<'py, PyAny>> {
 /// `cone_point(form)`.
 #[pyfunction]
 fn cone_point<'py>(py: Python<'py>, form: &Bound<'py, PyAny>) -> PyResult<(bool, Option<Bound<'py, PyAny>>)> {
-    let (decided, point) = co::cone_point(&form_of(form)?);
+    let (decided, point) = co::cone_point(&form_of(form)?).map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok((decided, point.map(|p| triple(py, &p)).transpose()?))
 }
 

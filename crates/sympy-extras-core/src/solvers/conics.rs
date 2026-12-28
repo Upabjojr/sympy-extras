@@ -20,12 +20,24 @@
 //! The first point is found by Legendre's normal form `a*x**2 + b*y**2 +
 //! c*z**2` (`a, b, c` squarefree and coprime in pairs) and Holzer's bounds
 //! `x**2 <= |b*c|, y**2 <= |a*c|, z**2 <= |a*b|`: the search is finite and
-//! also proves that there is none.
+//! also proves that there is none. When the search is too long, the Hilbert
+//! symbols decide whether there is a zero (Hasse-Minkowski,
+//! `ntheory::quadratic_forms::is_isotropic`) and Lagrange's descent with
+//! Gaussian lattice reduction finds one (J. E. Cremona, D. Rusin, *Efficient
+//! solution of rational conics*, Mathematics of Computation 72 (2003), pp.
+//! 1417-1441), ported from SymPy's `descent`.
+
+// PORTED FROM SYMPY: sympy/solvers/diophantine/diophantine.py (descent, gaussian_reduce) (SymPy 1.14.0)
+// Copyright (c) 2006-2023 SymPy Development Team. BSD 3-clause license,
+// see sympy_extras/LICENSE-SymPy.
 
 use std::collections::BTreeSet;
 
 use crate::core::intfunc::igcdex;
+use crate::error::{value_error, PolyResult};
 use crate::ntheory::factor_::factorint;
+use crate::ntheory::quadratic_forms::is_isotropic;
+use crate::ntheory::residue_ntheory::sqrt_mod;
 use crate::numbers::{abs, denom, div_floor, div_mod_floor, gcd, is_negative, isqrt, lcm, mod_floor, numer};
 use crate::numbers::{rat_from_int, rat_from_parts, Int, Rat};
 
@@ -130,14 +142,111 @@ fn squarefree(n: &Int) -> (Int, Int) {
     (n / (&s * &s), s)
 }
 
+/// The deepest recursion of the descent (`_DESCENT_DEPTH`).
+const DESCENT_DEPTH: usize = 400;
+
+/// A short solution `(x, z)` of `x**2 = a*z**2` modulo `b` (`w**2 = a` modulo
+/// `b`): the shortest vector of the lattice of the solutions for the norm
+/// `x**2 + |a|*z**2` (Gauss' reduction) (`_gaussian_reduce`).
+fn gaussian_reduce(w: &Int, a: &Int, b: &Int) -> (Int, Int) {
+    type Pair = (Int, Int);
+    let a: Int = abs(a);
+    let dot = |u: &Pair, v: &Pair| -> Int { &u.0 * &v.0 + &a * &u.1 * &v.1 };
+    let mut u: Pair = (b.clone(), Int::ZERO);
+    let mut v: Pair = if is_negative(&(b * w)) {
+        (-w.clone(), -Int::ONE)
+    } else {
+        (w.clone(), Int::ONE)
+    };
+    if b * b < w * w + &a {
+        std::mem::swap(&mut u, &mut v);
+    }
+    loop {
+        let dv: Int = dot(&v, &v);
+        if dot(&u, &u) <= dv {
+            break;
+        }
+        let k: Int = div_floor(&dot(&u, &v), &dv);
+        let next: Pair = (&u.0 - &k * &v.0, &u.1 - &k * &v.1);
+        u = std::mem::replace(&mut v, next);
+    }
+    let c: Pair = (&v.0 - &u.0, &v.1 - &u.1);
+    let du: Int = dot(&u, &u);
+    if dot(&c, &c) <= du && du <= Int::from(2) * dot(&u, &v) {
+        return c;
+    }
+    u
+}
+
+/// A nonzero `(x, y, z)` with `x**2 = a*y**2 + b*z**2` for squarefree `a`, `b`
+/// for which one exists (Lagrange's descent); `None` when a step fails
+/// (`_descent`).
+fn descent(a: &Int, b: &Int, depth: usize) -> PolyResult<Option<Vector>> {
+    if depth > DESCENT_DEPTH {
+        return Ok(None);
+    }
+    if abs(a) > abs(b) {
+        return Ok(descent(b, a, depth + 1)?.map(|[x, y, z]| [x, z, y]));
+    }
+    if b.is_one() {
+        return Ok(Some([Int::ONE, Int::ZERO, Int::ONE]));
+    }
+    if a.is_one() {
+        return Ok(Some([Int::ONE, Int::ONE, Int::ZERO]));
+    }
+    if *b == -a.clone() {
+        return Ok(Some([Int::ZERO, Int::ONE, Int::ONE]));
+    }
+    if b == a {
+        return Ok(descent(&-Int::ONE, a, depth + 1)?.map(|[x, z, y]| [a * y, z, x]));
+    }
+    let Some(w) = sqrt_mod(a, &abs(b))? else {
+        return Ok(None);
+    };
+    let (x0, z0) = gaussian_reduce(&w, a, b);
+    let t: Int = div_floor(&(&x0 * &x0 - a * &z0 * &z0), b);
+    if t.is_zero() {
+        return Ok(None);
+    }
+    let (t1, t2) = squarefree(&t);
+    let Some([x1, z1, y1]) = descent(a, &t1, depth + 1)? else {
+        return Ok(None);
+    };
+    let found: Vector = [&x0 * &x1 + a * &z0 * &z1, &z0 * &x1 + &x0 * &z1, t1 * t2 * y1];
+    let content: Int = gcd_of(&found);
+    if content.is_zero() {
+        return Ok(None);
+    }
+    Ok(Some(found.map(|c| c / &content)))
+}
+
+/// The zeros of `a[0]*x**2 + a[1]*y**2 + a[2]*z**2` (squarefree, coprime in
+/// pairs, not all of one sign) decided by the Hilbert symbols, and one found
+/// by the descent on `(a[2]*z)**2 = -a[0]*a[2]*x**2 - a[1]*a[2]*y**2`;
+/// multiplied by `factor` (`_descended`).
+fn descended(a: &[Int; 3], factor: &Fractions) -> PolyResult<(bool, Option<Fractions>)> {
+    if !is_isotropic(a)? {
+        return Ok((true, None));
+    }
+    let Some([x, y, z]) = descent(&-(&a[0] * &a[2]), &-(&a[1] * &a[2]), 0)? else {
+        return Ok((false, None));
+    };
+    let v: Vector = [&a[2] * y, &a[2] * z, x];
+    let zero: Int = v.iter().zip(a).fold(Int::ZERO, |s, (c, k)| s + k * c * c);
+    if v.iter().all(|c| c.is_zero()) || !zero.is_zero() {
+        return Ok((false, None));
+    }
+    Ok((true, Some(std::array::from_fn(|i| &factor[i] * rat_from_int(&v[i])))))
+}
+
 /// Whether the zeros of the diagonal form are decided, and a nonzero one, if
 /// any.
-fn diagonal_point(form: &Fractions) -> (bool, Option<Fractions>) {
+fn diagonal_point(form: &Fractions) -> PolyResult<(bool, Option<Fractions>)> {
     let scale: Int = form.iter().fold(Int::ONE, |s, d| lcm(&s, &denom(d)));
     let mut a: [Int; 3] = std::array::from_fn(|i| numer(&form[i]) * (&scale / denom(&form[i])));
     let largest: Int = Int::from(FACTORED);
     if a.iter().any(|c| abs(c) > largest) {
-        return (false, None);
+        return Ok((false, None));
     }
     // a zero v of the form with the coefficients a gives the zero factor*v of the first one
     let mut factor: Fractions = [Rat::ONE, Rat::ONE, Rat::ONE];
@@ -168,7 +277,7 @@ fn diagonal_point(form: &Fractions) -> (bool, Option<Fractions>) {
     }
     if a.iter().all(|c| !is_negative(c)) || a.iter().all(is_negative) {
         // (no coefficient is 0: the determinant is not)
-        return (true, None);
+        return Ok((true, None));
     }
     let bounds: [Int; 3] = std::array::from_fn(|i| isqrt(&abs(&(&a[(i + 1) % 3] * &a[(i + 2) % 3]))));
     // (the first of the largest bounds)
@@ -180,7 +289,8 @@ fn diagonal_point(form: &Fractions) -> (bool, Option<Fractions>) {
     }
     let (i, j) = ((k + 1) % 3, (k + 2) % 3);
     if (&bounds[i] + Int::ONE) * (&bounds[j] + Int::ONE) > Int::from(SEARCH) {
-        return (false, None);
+        // sympy/sympy#32050 VI10: x**2 + y**2 = (1 + 10**-14)*z**2 was undecided
+        return descended(&a, &factor);
     }
     let mut u: Int = Int::ZERO;
     while u <= bounds[i] {
@@ -195,28 +305,39 @@ fn diagonal_point(form: &Fractions) -> (bool, Option<Fractions>) {
                     found[i] = &factor[i] * rat_from_int(&u);
                     found[j] = &factor[j] * rat_from_int(&v);
                     found[k] = &factor[k] * rat_from_int(&w);
-                    return (true, Some(found));
+                    return Ok((true, Some(found)));
                 }
             }
             v += Int::ONE;
         }
         u += Int::ONE;
     }
-    (true, None)
+    Ok((true, None))
 }
 
 /// Whether the zeros of a form of nonzero determinant are decided, and a
-/// primitive one: `(true, None)` when 0 is the only one (`cone_point`).
-pub fn cone_point(form: &TernaryForm) -> (bool, Option<Vector>) {
+/// primitive one: `(true, None)` when 0 is the only one; a `Value` error for
+/// a form of determinant 0 (a pair of lines or a double line, whose zeros are
+/// not those of a conic: its kernel is a zero, a singular point)
+/// (`cone_point`).
+pub fn cone_point(form: &TernaryForm) -> PolyResult<(bool, Option<Vector>)> {
+    if determinant(form).is_zero() {
+        // sympy/sympy#32050 VI14: the diagonalisation divided by zero
+        let shown: Vec<String> = form.iter().map(|c| c.to_string()).collect();
+        return Err(value_error(format!(
+            "the form ({}) has determinant 0",
+            shown.join(", ")
+        )));
+    }
     let (form_, t) = diagonal(form);
-    let (decided, w) = diagonal_point(&form_);
+    let (decided, w) = diagonal_point(&form_)?;
     let Some(w) = w else {
-        return (decided, None);
+        return Ok((decided, None));
     };
     let image: Fractions = std::array::from_fn(|i| &t[i][0] * &w[0] + &t[i][1] * &w[1] + &t[i][2] * &w[2]);
     let point: Vector = primitive(&image);
     assert!(value(form, &point).is_zero(), "a point of the cone");
-    (true, Some(point))
+    Ok((true, Some(point)))
 }
 
 /// The second point `Q(D)*P - B(P, D)*D` of the line through `P` with the
@@ -409,9 +530,9 @@ pub fn cone_families(form: &TernaryForm) -> Option<Vec<Family>> {
     let point: Vector = match small_point(form) {
         Some(point) => point,
         None => match cone_point(form) {
-            (false, _) => return None,
-            (true, None) => return Some(Vec::new()),
-            (true, Some(point)) => point,
+            Err(_) | Ok((false, _)) => return None,
+            Ok((true, None)) => return Some(Vec::new()),
+            Ok((true, Some(point))) => point,
         },
     };
     let family: Family = lines(form, &point);
@@ -492,10 +613,44 @@ mod tests {
 
     #[test]
     fn only_the_zero_vector() {
-        assert_eq!(cone_point(&form([1, 1, -3, 0, 0, 0])), (true, None));
+        assert_eq!(cone_point(&form([1, 1, -3, 0, 0, 0])).unwrap(), (true, None));
         assert_eq!(cone_families(&form([1, 1, -3, 0, 0, 0])), Some(Vec::new()));
         assert_eq!(cone_families(&form([1, 1, 1, 0, 0, 0])), Some(Vec::new()));
         // a pair of planes
         assert_eq!(cone_families(&form([0, 0, 0, 1, 0, 0])), None);
+        assert!(cone_point(&form([0, 0, 0, 1, 0, 0])).is_err());
+        assert!(cone_point(&form([1, 1, 0, -2, 0, 0])).is_err());
+    }
+
+    /// sympy/sympy#32050 VI10: beyond Holzer's search.
+    #[test]
+    fn large_coefficients() {
+        let n: i64 = 100_000_000_000_000;
+        for c in [[n, n, -(n + 1)], [n, n, -100_000_020_000_001]] {
+            let large: TernaryForm = form([c[0], c[1], c[2], 0, 0, 0]);
+            let (decided, point) = cone_point(&large).unwrap();
+            assert!(decided && value(&large, &point.unwrap()).is_zero());
+        }
+        assert_eq!(cone_point(&form([1, 1, -2_000_006, 0, 0, 0])).unwrap(), (true, None));
+    }
+
+    /// The descent and the Hilbert symbols against Holzer's complete search,
+    /// on diagonal forms which are reduced.
+    #[test]
+    fn descent_and_search() {
+        let ones: Fractions = [Rat::ONE, Rat::ONE, Rat::ONE];
+        let mut compared: usize = 0;
+        for (a, b, c) in (1..14i64).flat_map(|a| (1..14i64).flat_map(move |b| (1..14i64).map(move |c| (a, b, -c)))) {
+            let v: [Int; 3] = [a, b, c].map(Int::from);
+            let coprime: bool = (0..3).all(|i| gcd(&v[i], &v[(i + 1) % 3]).is_one());
+            if !coprime || v.iter().any(|n| !squarefree(n).1.is_one()) {
+                continue;
+            }
+            let (decided, searched) = diagonal_point(&v.clone().map(|n| rat_from_int(&n))).unwrap();
+            let (found, point) = descended(&v, &ones).unwrap();
+            assert!(decided && found && searched.is_none() == point.is_none(), "{v:?}");
+            compared += 1;
+        }
+        assert!(compared > 100);
     }
 }

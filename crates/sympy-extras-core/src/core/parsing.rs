@@ -13,6 +13,15 @@
 //! `Integral`, `Sum`, `Product`, `Limit` and `Derivative` take SymPy's
 //! argument forms (tuples and lists of limits, the direction of a limit).
 //!
+//! An imaginary literal is one number (`2j` is `2*I`, so that `1/2j` is
+//! `-I/2`), and so is a repeated decimal (`0.[3]` is `1/3`). `%` is `Mod` and
+//! `//` the floor of the quotient. Python's builtin functions are symbols as
+//! names and, called, what `parse_expr` makes of them (`abs(x)` is `Abs(x)`,
+//! `max`, `min`, `pow(x, y)`) or outside the grammar (`round(x)`). A call may
+//! say `evaluate=True` or `evaluate=False`, which decides for that call.
+//! Without evaluation a chain `x + y + z` or `x*y/z` is one `Add` or `Mul`,
+//! and a group in parentheses stays one term.
+//!
 //! `transpose`, `adjoint`, `Rem`, `rem` and `real_root`, which have no node in
 //! the Rust core, are `NotImplemented`. Outside the grammar:
 //! `ParseUnsupported`, a `Value` error.
@@ -24,7 +33,62 @@ use crate::core::expr::is_expr;
 use crate::core::logic::{self, is_boolean};
 use crate::core::symbol::Symbol;
 use crate::error::{PolyError, PolyResult};
-use crate::numbers::Int;
+use crate::numbers::{rat_from_parts, Int, Rat};
+
+/// Python's builtin functions, which SymPy's `parse_expr` puts in its
+/// namespace: called, they are not undefined functions of those names
+/// (`abs(x)` is `Abs(x)`; sympy/sympy#32051 PS26); as names alone they are
+/// symbols (`_PYTHON_BUILTINS`).
+const PYTHON_BUILTINS: &[&str] = &[
+    "abs",
+    "aiter",
+    "all",
+    "anext",
+    "any",
+    "ascii",
+    "bin",
+    "breakpoint",
+    "callable",
+    "chr",
+    "compile",
+    "delattr",
+    "dir",
+    "divmod",
+    "eval",
+    "exec",
+    "format",
+    "getattr",
+    "globals",
+    "hasattr",
+    "hash",
+    "hex",
+    "id",
+    "input",
+    "isinstance",
+    "issubclass",
+    "iter",
+    "len",
+    "locals",
+    "max",
+    "min",
+    "next",
+    "oct",
+    "open",
+    "ord",
+    "pow",
+    "print",
+    "repr",
+    "round",
+    "setattr",
+    "sorted",
+    "sum",
+    "vars",
+];
+
+/// The deepest nesting: about where Python's recursion limit stops the
+/// parser of the Python (five calls for a parenthesis, one for a sign), a
+/// `RecursionError` which `sympify` reports as "too deeply nested".
+const MAX_DEPTH: usize = 900;
 
 /// The function heads with SymPy's names.
 const FUNCTIONS: &[(Function, &str)] = &[
@@ -271,6 +335,27 @@ fn quoted(chars: &[char], i: usize) -> Option<usize> {
     (chars[end] == quote).then_some(end)
 }
 
+/// The end of the repeated decimal `pre.post[repetend]` which starts at `i`,
+/// if one does.
+fn repeated_decimal(chars: &[char], i: usize) -> Option<usize> {
+    let digits = |mut k: usize| -> usize {
+        while k < chars.len() && chars[k].is_ascii_digit() {
+            k += 1;
+        }
+        k
+    };
+    let point: usize = digits(i);
+    if chars.get(point) != Some(&'.') {
+        return None;
+    }
+    let bracket: usize = digits(point + 1);
+    if chars.get(bracket) != Some(&'[') {
+        return None;
+    }
+    let end: usize = digits(bracket + 1);
+    (end > bracket + 1 && chars.get(end) == Some(&']')).then_some(end + 1)
+}
+
 fn tokens(text: &str) -> PolyResult<Vec<Token>> {
     let chars: Vec<char> = text.trim_end().chars().collect();
     let mut out: Vec<Token> = Vec::new();
@@ -303,7 +388,10 @@ fn tokens(text: &str) -> PolyResult<Vec<Token>> {
             break;
         }
         let c: char = chars[i];
-        if c.is_ascii_digit() || (c == '.' && i + 1 < chars.len() && chars[i + 1].is_ascii_digit()) {
+        if let Some(end) = repeated_decimal(&chars, i) {
+            out.push(Token::Number(chars[i..end].iter().collect()));
+            i = end;
+        } else if c.is_ascii_digit() || (c == '.' && i + 1 < chars.len() && chars[i + 1].is_ascii_digit()) {
             let start: usize = i;
             let mut k: usize = digits(&chars, i);
             if k < chars.len() && chars[k] == '.' {
@@ -313,6 +401,10 @@ fn tokens(text: &str) -> PolyResult<Vec<Token>> {
                 }
             } else if let Some(e) = exponent(&chars, k) {
                 k = e;
+            }
+            if k < chars.len() && matches!(chars[k], 'j' | 'J') {
+                // an imaginary literal is one number (1/2j is 1/(2*I), sympy/sympy#32051 PS1)
+                k += 1;
             }
             out.push(Token::Number(chars[start..k].iter().collect()));
             i = k;
@@ -328,10 +420,13 @@ fn tokens(text: &str) -> PolyResult<Vec<Token>> {
         } else if c == '*' && i + 1 < chars.len() && chars[i + 1] == '*' {
             out.push(Token::Op("**".to_string()));
             i += 2;
+        } else if c == '/' && i + 1 < chars.len() && chars[i + 1] == '/' {
+            out.push(Token::Op("//".to_string()));
+            i += 2;
         } else if (c == '<' || c == '>') && i + 1 < chars.len() && chars[i + 1] == '=' {
             out.push(Token::Op(chars[i..i + 2].iter().collect()));
             i += 2;
-        } else if "-+*/(),=[]<>&|^~".contains(c) {
+        } else if "-+*/%(),=[]<>&|^~".contains(c) {
             out.push(Token::Op(c.to_string()));
             i += 1;
         } else {
@@ -426,6 +521,8 @@ struct Parser<'a> {
     position: usize,
     evaluate: bool,
     text: &'a str,
+    /// the nesting so far, at most `MAX_DEPTH`
+    depth: usize,
 }
 
 fn op(s: &str) -> Token {
@@ -441,6 +538,17 @@ impl<'a> Parser<'a> {
         let t: Token = self.tokens[self.position].clone();
         self.position += 1;
         t
+    }
+
+    /// `parse` `weight` deeper in the nesting.
+    fn deeper(&mut self, weight: usize, parse: fn(&mut Parser<'a>) -> PolyResult<Basic>) -> PolyResult<Basic> {
+        if self.depth + weight > MAX_DEPTH {
+            return Err(unsupported("too deeply nested".to_string()));
+        }
+        self.depth += weight;
+        let found: PolyResult<Basic> = parse(self);
+        self.depth -= weight;
+        found
     }
 
     fn expect(&mut self, s: &str) -> PolyResult<()> {
@@ -459,32 +567,43 @@ impl<'a> Parser<'a> {
     }
 
     fn sum(&mut self) -> PolyResult<Basic> {
-        let mut e: Basic = self.product()?;
+        let mut terms: Vec<Basic> = vec![self.product()?];
         while *self.peek() == op("+") || *self.peek() == op("-") {
             let plus: bool = self.take() == op("+");
             let right: Basic = self.product()?;
-            let right: Basic = if plus { right } else { self.negate(&right)? };
-            e = self.add(&e, &right)?;
+            terms.push(if plus { right } else { self.negate(&right)? });
         }
-        Ok(e)
+        self.add(terms)
     }
 
     fn product(&mut self) -> PolyResult<Basic> {
-        let mut e: Basic = self.unary()?;
-        while *self.peek() == op("*") || *self.peek() == op("/") {
-            let times: bool = self.take() == op("*");
+        let mut factors: Vec<Basic> = vec![self.unary()?];
+        while ["*", "/", "%", "//"].iter().any(|o| *self.peek() == op(o)) {
+            let operator: Token = self.take();
             let right: Basic = self.unary()?;
-            let right: Basic = if times {
-                right
+            if operator == op("*") {
+                factors.push(right);
+            } else if operator == op("/") {
+                factors.push(self.pow(&right, &Basic::int(-1))?);
             } else {
-                self.pow(&right, &Basic::int(-1))?
-            };
-            e = self.mul(&e, &right)?;
+                // % and // bind as * and / do, from the left: x*y % z is (x*y) % z; their operands are read as
+                // the rest (without evaluation (x + x) % y is Mod(x + x, y), sympy/sympy#32051 PS11)
+                let left: Basic = self.mul(std::mem::take(&mut factors))?;
+                factors.push(if operator == op("%") {
+                    self.modulo(&left, &right)?
+                } else {
+                    self.floor_quotient(&left, &right)?
+                });
+            }
         }
-        Ok(e)
+        self.mul(factors)
     }
 
     fn unary(&mut self) -> PolyResult<Basic> {
+        self.deeper(1, Parser::signed)
+    }
+
+    fn signed(&mut self) -> PolyResult<Basic> {
         if *self.peek() == op("-") {
             self.take();
             let a: Basic = self.unary()?;
@@ -498,7 +617,7 @@ impl<'a> Parser<'a> {
     }
 
     fn power(&mut self) -> PolyResult<Basic> {
-        let base: Basic = self.call()?;
+        let base: Basic = self.deeper(4, Parser::call)?;
         if *self.peek() == op("**") {
             self.take();
             let exponent: Basic = self.unary()?;
@@ -509,7 +628,7 @@ impl<'a> Parser<'a> {
 
     fn call(&mut self) -> PolyResult<Basic> {
         match self.take() {
-            Token::Number(text) => number(&text),
+            Token::Number(text) => self.number(&text),
             Token::Op(o) if o == "(" => {
                 // Python's tuples: `()`, `(a,)`, `(a, b)` (the parameters of
                 // a printed hyper); `(a)` is `a`
@@ -561,15 +680,31 @@ impl<'a> Parser<'a> {
                 if *self.peek() == op("(") {
                     self.take();
                     let mut args: Vec<Basic> = Vec::new();
+                    let mut evaluate: Option<bool> = None;
                     if *self.peek() != op(")") {
-                        args.push(self.sum()?);
-                        while *self.peek() == op(",") {
+                        loop {
+                            if *self.peek() == Token::Name("evaluate".to_string())
+                                && self.tokens.get(self.position + 1) == Some(&op("="))
+                            {
+                                evaluate = Some(self.evaluate_keyword()?);
+                            } else if evaluate.is_some() {
+                                return Err(unsupported(format!("an argument after evaluate= in {:?}", self.text)));
+                            } else {
+                                args.push(self.sum()?);
+                            }
+                            if *self.peek() != op(",") {
+                                break;
+                            }
                             self.take();
-                            args.push(self.sum()?);
                         }
                     }
                     self.expect(")")?;
-                    return self.function(&name, args);
+                    // the caller's choice for that call
+                    let outer: bool = self.evaluate;
+                    self.evaluate = evaluate.unwrap_or(outer);
+                    let found: PolyResult<Basic> = self.function(&name, args, evaluate.is_some());
+                    self.evaluate = outer;
+                    return found;
                 }
                 if crate::core::foreign_names::is_sympy_constant(&name) && !is_native_constant(&name) {
                     // true, Reals: not symbols of that name
@@ -578,6 +713,18 @@ impl<'a> Parser<'a> {
                 Ok(named(&name))
             }
             other => Err(unsupported(format!("unexpected {:?} in {:?}", other, self.text))),
+        }
+    }
+
+    /// The value of `evaluate=True` or `evaluate=False` in a call (`sin(0,
+    /// evaluate=False)` is the node, also without evaluation;
+    /// sympy/sympy#32051 PS17).
+    fn evaluate_keyword(&mut self) -> PolyResult<bool> {
+        self.take();
+        self.take();
+        match self.take() {
+            Token::Name(value) if value == "True" || value == "False" => Ok(value == "True"),
+            other => Err(unsupported(format!("evaluate={:?} in {:?}", other, self.text))),
         }
     }
 
@@ -943,7 +1090,7 @@ impl<'a> Parser<'a> {
     fn negation(&mut self) -> PolyResult<Basic> {
         if *self.peek() == op("~") {
             self.take();
-            let inner: Basic = self.negation()?;
+            let inner: Basic = self.deeper(1, Parser::negation)?;
             return self.connective("Not", vec![inner]);
         }
         self.operand()
@@ -995,10 +1142,10 @@ impl<'a> Parser<'a> {
                 self.take();
                 let mut arguments: Vec<Basic> = Vec::new();
                 if *self.peek() != op(")") {
-                    arguments.push(self.comparison()?);
+                    arguments.push(self.deeper(5, Parser::comparison)?);
                     while *self.peek() == op(",") {
                         self.take();
-                        arguments.push(self.comparison()?);
+                        arguments.push(self.deeper(5, Parser::comparison)?);
                     }
                 }
                 self.expect(")")?;
@@ -1009,7 +1156,10 @@ impl<'a> Parser<'a> {
             // a formula in parentheses; an expression in parentheses is a factor of a larger one
             let start: usize = self.position;
             self.take();
-            let inner: Option<Basic> = match self.comparison().and_then(|e| self.expect(")").map(|()| e)) {
+            let inner: Option<Basic> = match self
+                .deeper(5, Parser::comparison)
+                .and_then(|e| self.expect(")").map(|()| e))
+            {
                 Ok(e) => Some(e),
                 Err(error) if is_unsupported(&error) => None,
                 Err(error) => return Err(error),
@@ -1050,8 +1200,28 @@ impl<'a> Parser<'a> {
     }
 
     /// The function `name` at `args`: `ParseUnsupported` for a wrong number of
-    /// arguments (`sin(x, 2)`, issue #78).
-    fn function(&self, name: &str, args: Vec<Basic>) -> PolyResult<Basic> {
+    /// arguments (`sin(x, 2)`, issue #78); `keyword`: the call says
+    /// `evaluate=`, which only SymPy's functions take.
+    fn function(&self, name: &str, args: Vec<Basic>, keyword: bool) -> PolyResult<Basic> {
+        let name: &str = if PYTHON_BUILTINS.contains(&name) {
+            if keyword {
+                return Err(unsupported(format!("{}(..., evaluate=...) in {:?}", name, self.text)));
+            }
+            match (name, args.as_slice()) {
+                ("pow", [a, b]) => return self.pow(a, b),
+                ("abs", _) => "Abs",
+                ("max", _) => "Max",
+                ("min", _) => "Min",
+                // round(x), len(x), sum(x), id(x): Python's functions, not undefined functions named so
+                // (sympy/sympy#32051 PS26)
+                _ => return Err(unsupported(format!("{}(...) in {:?}", name, self.text))),
+            }
+        } else {
+            name
+        };
+        if keyword && matches!(name, "Rational" | "Integer") {
+            return Err(unsupported(format!("{} of {:?} in {:?}", name, args, self.text)));
+        }
         // the callables of any number of arguments (`*args`): the TypeError or
         // the ValueError is raised inside them, and escapes
         const ANY_NUMBER: [&str; 14] = [
@@ -1071,7 +1241,7 @@ impl<'a> Parser<'a> {
             "_airybis",
         ];
         let given: usize = args.len();
-        self.function_at(name, args).map_err(|error| {
+        self.function_at(name, args, keyword).map_err(|error| {
             if crate::functions::is_wrong_number_of_arguments(&error) && !ANY_NUMBER.contains(&name) {
                 self.wrong_number(name, given)
             } else {
@@ -1088,7 +1258,7 @@ impl<'a> Parser<'a> {
         unsupported(format!("{:?} is not an expression", self.text))
     }
 
-    fn function_at(&self, name: &str, args: Vec<Basic>) -> PolyResult<Basic> {
+    fn function_at(&self, name: &str, args: Vec<Basic>, keyword: bool) -> PolyResult<Basic> {
         if name == "Rational" || name == "Integer" {
             let bound: usize = if name == "Rational" { 2 } else { 1 };
             let integers: Option<Vec<Int>> = args
@@ -1111,10 +1281,7 @@ impl<'a> Parser<'a> {
         if name == "Mod" && args.len() == 2 {
             // Mod is an application of the core, not a defined function:
             // without this it would be read as an undefined function
-            if self.evaluate {
-                return crate::core::modulo::modulo(&args[0], &args[1]);
-            }
-            return Ok(Basic::new(Head::Function(Function::Mod), args));
+            return self.modulo(&args[0], &args[1]);
         }
         if !self.evaluate {
             // the roots are functions which build powers: unevaluated ones here
@@ -1193,7 +1360,7 @@ impl<'a> Parser<'a> {
         if let Some(result) = self.plain(name, &args)? {
             return Ok(result);
         }
-        if crate::core::foreign_names::is_sympy_callable(name) {
+        if keyword || crate::core::foreign_names::is_sympy_callable(name) {
             // Eq(x, y), Derivative(f(x), x), O(x), S(1): a class or a function
             // of SymPy which this parser has not, no undefined function
             return Err(unsupported(format!("{}(...) in {:?}", name, self.text)));
@@ -1305,27 +1472,74 @@ impl<'a> Parser<'a> {
         }))
     }
 
-    fn add(&self, a: &Basic, b: &Basic) -> PolyResult<Basic> {
-        if self.evaluate {
-            crate::core::add::add(&[a.clone(), b.clone()])
-        } else {
-            Ok(Basic::new(Head::Add, vec![a.clone(), b.clone()]))
+    /// The sum of `terms`; without evaluation one node for a chain `x + y + z`
+    /// (as SymPy's `parse_expr` builds it: binary nodes nested 500 deep made
+    /// the printer recurse too deep, sympy/sympy#32051 PS16), a group in
+    /// parentheses stays one term.
+    fn add(&self, terms: Vec<Basic>) -> PolyResult<Basic> {
+        self.joined(terms, Head::Add, crate::core::add::add)
+    }
+
+    /// The product of `factors`, as `add` for the sums.
+    fn mul(&self, factors: Vec<Basic>) -> PolyResult<Basic> {
+        self.joined(factors, Head::Mul, crate::core::mul::mul)
+    }
+
+    fn joined(
+        &self,
+        mut items: Vec<Basic>,
+        head: Head,
+        evaluated: fn(&[Basic]) -> PolyResult<Basic>,
+    ) -> PolyResult<Basic> {
+        if items.len() == 1 {
+            return Ok(items.remove(0));
+        }
+        if !self.evaluate {
+            return Ok(Basic::new(head, items));
+        }
+        let mut rest = items.into_iter();
+        let mut e: Basic = rest.next().expect("an item");
+        for item in rest {
+            e = evaluated(&[e, item])?;
+        }
+        Ok(e)
+    }
+
+    fn modulo(&self, a: &Basic, b: &Basic) -> PolyResult<Basic> {
+        if !self.evaluate {
+            return Ok(Basic::new(Head::Function(Function::Mod), vec![a.clone(), b.clone()]));
+        }
+        match crate::core::modulo::modulo(a, b) {
+            // Mod(x, 0), x % 0: Python's error, which escaped sympify
+            Err(PolyError::ZeroDivision(_)) => Err(unsupported(format!("modulo by zero in {:?}", self.text))),
+            other => other,
         }
     }
 
-    fn mul(&self, a: &Basic, b: &Basic) -> PolyResult<Basic> {
+    /// `a // b`: the floor of the quotient, as SymPy's `Expr.__floordiv__`.
+    fn floor_quotient(&self, a: &Basic, b: &Basic) -> PolyResult<Basic> {
+        let quotient: Basic = self.mul(vec![a.clone(), self.pow(b, &Basic::int(-1))?])?;
         if self.evaluate {
-            crate::core::mul::mul(&[a.clone(), b.clone()])
+            crate::functions::apply_function(Function::Floor, &[quotient])
         } else {
-            Ok(Basic::new(Head::Mul, vec![a.clone(), b.clone()]))
+            Ok(Basic::new(Head::Function(Function::Floor), vec![quotient]))
         }
+    }
+
+    fn number(&self, text: &str) -> PolyResult<Basic> {
+        if let Some(real) = text.strip_suffix(['j', 'J']) {
+            // one number, 2*I as parse_expr writes it: 1/2j is 1/(2*I) = -I/2 and 2j**2 is -4
+            // (sympy/sympy#32051 PS1: SymPy read 1/2*I and 2*I**2)
+            return self.mul(vec![number(real)?, Basic::imaginary_unit()]);
+        }
+        number(text)
     }
 
     fn negate(&self, a: &Basic) -> PolyResult<Basic> {
         if !self.evaluate && a.is_number_class() {
             return crate::core::mul::neg(a);
         }
-        self.mul(&Basic::negative_one(), a)
+        self.mul(vec![Basic::negative_one(), a.clone()])
     }
 
     fn pow(&self, a: &Basic, b: &Basic) -> PolyResult<Basic> {
@@ -1337,7 +1551,31 @@ impl<'a> Parser<'a> {
     }
 }
 
+/// A repeated decimal `pre.post[repetend]`, an exact number: `0.[3]` is 1/3,
+/// `1.5[0]` is 3/2 (SymPy raised a `TypeError` for a repetend of zeros,
+/// sympy/sympy#32051 PS15), one number also without evaluation (PS31).
+fn repeated(text: &str) -> Option<Basic> {
+    let (decimal, repetend) = text.strip_suffix(']')?.split_once('[')?;
+    let (pre, post) = decimal.split_once('.')?;
+    let integer = |digits: &str| -> Option<Int> {
+        if digits.is_empty() {
+            Some(Int::ZERO)
+        } else {
+            digits.parse::<Int>().ok()
+        }
+    };
+    let ten: Int = Int::from(10);
+    let scale: Int = ten.pow(post.len());
+    let nines: Int = ten.pow(repetend.len()) - Int::ONE;
+    let value: Rat = rat_from_parts(integer(pre)? * &scale + integer(post)?, scale.clone())
+        + rat_from_parts(integer(repetend)?, scale * nines);
+    Some(Basic::from_rational(value))
+}
+
 fn number(text: &str) -> PolyResult<Basic> {
+    if text.ends_with(']') {
+        return repeated(text).ok_or_else(|| unsupported(text.to_string()));
+    }
     if text.chars().all(|c| c.is_ascii_digit()) {
         return Ok(Basic::integer(
             text.parse::<Int>().map_err(|_| unsupported(text.to_string()))?,
@@ -1377,6 +1615,7 @@ pub fn parse(text: &str, evaluate: bool) -> PolyResult<Basic> {
         position: 0,
         evaluate,
         text,
+        depth: 0,
     }
     .parse()?;
     if matches!(e.head(), Head::Tuple) {
@@ -1397,6 +1636,7 @@ pub fn parse_boolean(text: &str, evaluate: bool) -> PolyResult<Basic> {
         position: 0,
         evaluate,
         text,
+        depth: 0,
     }
     .formula()
 }
@@ -1446,5 +1686,56 @@ mod tests {
         assert_eq!(shown("Acos(x)"), "Acos(x)");
         // a parenthesised expression is no tuple
         assert_eq!(parse("(x + 1)*2", true).unwrap(), parse("2*x + 2", true).unwrap());
+    }
+
+    /// sympy/sympy#32051.
+    #[test]
+    fn numbers_operators_and_builtins() {
+        let shown = |text: &str| parse(text, true).unwrap().to_string();
+        for (text, expected) in [
+            ("1/2j", "-I/2"),
+            ("2j**2", "-4"),
+            ("0.[3]", "1/3"),
+            ("1.2[34]", "611/495"),
+            (".[1]", "1/9"),
+            ("2.[9]", "3"),
+            ("1.5[0]", "3/2"),
+            ("7 // 2 // 2", "1"),
+            ("-7 % 3", "2"),
+            ("7 % 4 * 2", "6"),
+            ("7.5 % 2", "1.50000000000000"),
+            ("-7 % 1.5", "0.500000000000000"),
+            ("x % 0.5", "Mod(x, 0.5)"),
+            ("abs(x)", "Abs(x)"),
+            ("max(1, 2) + pow(x, 2)", "x**2 + 2"),
+            ("sin(0, evaluate=False)", "sin(0)"),
+        ] {
+            assert_eq!(shown(text), expected, "{text}");
+        }
+        let kept = |text: &str| parse(text, false).unwrap();
+        assert_eq!(kept("(x + x) % y").to_string(), "Mod(x + x, y)");
+        assert_eq!(kept("sin(0, evaluate=True)"), Basic::zero());
+        assert_eq!(kept("x + y - x").args().len(), 3);
+        assert_eq!(kept("x + (y + x)").args().len(), 2);
+        assert_eq!(kept(&vec!["x"; 500].join("*")).args().len(), 500);
+        for text in [
+            "x % 0",
+            "round(x)",
+            "pow(x, 2, 3)",
+            "sin(evaluate=False, x)",
+            "sin(x, evaluate=1)",
+            "abs(x, evaluate=False)",
+            "Rational(1, 2, evaluate=False)",
+            "1\n2",
+        ] {
+            assert!(is_unsupported(&parse(text, true).unwrap_err()), "{text}");
+        }
+        let nested = |n: usize| format!("{}x{}", "(".repeat(n), ")".repeat(n));
+        assert!(parse(&nested(100), true).is_ok());
+        assert!(is_unsupported(&parse(&nested(100_000), true).unwrap_err()));
+        assert!(is_unsupported(&parse_boolean(&nested(400), true).unwrap_err()));
+        assert!(is_unsupported(
+            &parse(&format!("{}x", "-".repeat(100_000)), true).unwrap_err()
+        ));
     }
 }

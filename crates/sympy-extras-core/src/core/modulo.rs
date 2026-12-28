@@ -386,13 +386,18 @@ pub fn modulo(a: &Basic, b: &Basic) -> PolyResult<Basic> {
     if !evaluate() {
         return Ok(node(a, b));
     }
-    let exact = |e: &Basic| e.as_rational().cloned();
+    let rational = |e: &Basic| e.as_rational().cloned();
+    let exact = |e: &Basic| e.exact_value().cloned();
     if b.is_number_node() && exact(b).is_some_and(|v| v == Rat::ZERO) {
         return Err(zero_division("Modulo by zero"));
     }
     if a.is_number_node() && b.is_number_node() {
         return match (exact(a), exact(b)) {
-            (Some(va), Some(vb)) => number(&rat_mod(&va, &vb)),
+            // exact, and rounded once when one of them is a float (`_number_mod`)
+            (Some(va), Some(vb)) => match super::numbers::float_operand_precision(a, b) {
+                Some(prec) => Ok(Basic::float(&rat_mod(&va, &vb), prec)),
+                None => number(&rat_mod(&va, &vb)),
+            },
             _ => Ok(Basic::nan()),
         };
     }
@@ -405,12 +410,12 @@ pub fn modulo(a: &Basic, b: &Basic) -> PolyResult<Basic> {
     if a.is_number_node() && exact(a).is_some_and(|v| v == Rat::ZERO) {
         return Ok(Basic::zero());
     }
-    if exact(b).is_some_and(|v| v == Rat::ONE) && is_true(a, Predicate::integer) {
+    if rational(b).is_some_and(|v| v == Rat::ONE) && is_true(a, Predicate::integer) {
         return Ok(Basic::zero());
     }
     if matches!(a.head(), Head::Function(Function::Mod)) {
         let (inner_p, inner_q) = (&a.args()[0], &a.args()[1]);
-        if let (Some(vi), Some(vb)) = (exact(inner_q), exact(b)) {
+        if let (Some(vi), Some(vb)) = (rational(inner_q), rational(b)) {
             let ratio: Rat = &vi / &vb;
             if denom(&ratio) == Int::ONE {
                 return modulo(inner_p, b);
@@ -445,7 +450,7 @@ pub fn modulo(a: &Basic, b: &Basic) -> PolyResult<Basic> {
     if let Some(reduced) = reduce_terms(a, b)? {
         return Ok(reduced);
     }
-    if exact(b).is_some_and(|v| v == Rat::from(Int::from(2))) && has_consecutive_factors(a)? {
+    if rational(b).is_some_and(|v| v == Rat::from(Int::from(2))) && has_consecutive_factors(a)? {
         return Ok(Basic::zero());
     }
     Ok(node(a, b))

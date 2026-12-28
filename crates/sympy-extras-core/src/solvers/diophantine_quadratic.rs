@@ -1110,7 +1110,11 @@ pub fn quadratic_point(eq: &DiophantineEquation, bound: i64) -> PolyResult<Optio
 /// the `parameters` (`d_0, d_1, ...`). Every rational point other than `P` is
 /// the value at a rational `d` with `Q(d) != 0` (`d` its direction from `P`),
 /// except the points of the lines through `P` in the quadric (`Q(d) = L(d) =
-/// 0`).
+/// 0`): of a pair of lines through `P` only the other line is parametrised.
+/// The default names `d_i` avoid those of the unknowns (`d_0_` when `d_0` is
+/// one). A `Value` error when `P` is not on the quadric and when it is a
+/// singular point (`grad F(P) = 0`: the vertex of a cone, a point of a double
+/// line), where the formula gives the constant `P`.
 pub fn rational_parametrization(
     eq: &DiophantineEquation,
     point: &[Rat],
@@ -1136,17 +1140,38 @@ pub fn rational_parametrization(
             coordinates.join(", ")
         )));
     }
+    let gradient: Vec<Rat> = image.iter().zip(&q.b).map(|(x, b)| x + rat_from_int(b)).collect();
+    if gradient.iter().all(|g| g.is_zero()) {
+        // sympy/sympy#32050 VI14: the parametrisation was the constant P
+        let coordinates: Vec<String> = point.iter().map(|v| v.to_string()).collect();
+        return Err(value_error(format!(
+            "({}) is a singular point of the quadric: no line through it meets the quadric again",
+            coordinates.join(", ")
+        )));
+    }
     let d: Vec<Basic> = match parameters {
         Some(parameters) => parameters.to_vec(),
-        None => (0..n)
-            .map(|i| crate::core::symbol::Symbol::new(&format!("d_{}", i), &[]).0)
-            .collect(),
+        None => {
+            // sympy/sympy#32050 VI3: an equation in d_0, d_1 had the parameters d_0, d_1
+            let taken: Vec<String> = eq.symbols.iter().map(|s| s.to_string()).collect();
+            (0..n)
+                .map(|i| {
+                    let mut name: String = format!("d_{}", i);
+                    while taken.contains(&name) {
+                        name.push('_');
+                    }
+                    crate::core::symbol::Symbol::new(&name, &[]).0
+                })
+                .collect()
+        }
     };
+    if d.len() != n {
+        return Err(value_error(format!("{} parameters for {} unknowns", d.len(), n)));
+    }
     let mut linear: Vec<Basic> = Vec::new();
     let mut quadratic: Vec<Basic> = Vec::new();
     for i in 0..n {
-        let gradient: Rat = &image[i] + rat_from_int(&q.b[i]);
-        linear.push(mul(&[fraction_expr(&gradient)?, d[i].clone()])?);
+        linear.push(mul(&[fraction_expr(&gradient[i])?, d[i].clone()])?);
         quadratic.push(mul(&[integer(&halved(&q.a[i][i])), square(&d[i])?])?);
     }
     for i in 0..n {
