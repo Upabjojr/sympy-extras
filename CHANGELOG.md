@@ -8,6 +8,33 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (SymPy #32046, group B)
+
+- `solve_ode_system(..., ics=...)` applies initial and boundary
+  conditions (new `apply_system_conditions`, `system_conditions` in
+  `sympy_extras.solvers.ivp`): linear algebra with the cases of the
+  parameters for families affine in their constants, the integrals made
+  definite before the constants are solved for (SymPy's `dsolve` returns
+  `x(0) = -1/2` for `x(0) = 0`, leaves constants or raises `NotAlgebraic`,
+  DY1).
+- `check_ode_system` checks every family of a list with several families
+  (DY9: a wrong family after a right one passed), solves `Eq(2*x(t), ...)`
+  for its function (DY16: `ValueError`), and answers `None` for a family
+  which solves the system for `t > 0` only (DD10: `True`).
+- `solve_ode` returns `[]` for an equation with the unknown at another
+  argument (`y(1)`, `y(x - 1)`, `Subs(y', x, 0)`), which was taken for a
+  constant (DD4); `pdsolve_lie` the same (DD5); the checkers substitute
+  the solution at the other arguments. A derivative written as a `Subs` at
+  `x` is done first (DD9: no solution).
+- Initial conditions of nonlinear equations: the translates of a family by
+  a period of the equation in `y` are tried (`y' = cos(y)**2`, `y(0) = pi`
+  gives `pi + atan(x)`, was `[]`, DD17); an implicit solution with a hidden
+  `log(0)` at the point is not used, and when the solution of the initial
+  value problem is unique (Picard-Lindelöf) the constant or translated
+  solution which satisfies the conditions is returned (`y' = y**2 - y - 1`,
+  `y(0) = GoldenRatio` gave a relation with `log(0)` and
+  `NotImplementedError` for `(1 + sqrt(5))/2`, DD18).
+
 ### Added (ODE round, task OG)
 
 - `series_solution` (new module `sympy_extras.solvers.series_ode`): the

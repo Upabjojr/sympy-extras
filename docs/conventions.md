@@ -3171,7 +3171,10 @@ conditions:
 - `[]` when none does. For a linear equation this is a proof (its general
   solution has all the solutions); for a nonlinear one it says that no
   member of the families found, no limit of a family with one constant as
-  the constant grows, and no constant solution satisfies them;
+  the constant grows, no constant solution, and no member translated by a
+  period of the equation in `y` satisfies them (`y' = cos(y)**2` with
+  `y(0) = pi` has `pi + atan(x)`, which the family `atan(C1 + x)` does not
+  reach);
 - a case `nan` of a `Piecewise` where the parameters take values for
   which no solution satisfies the conditions (as `solve_equation` gives
   `nan` cases), and a case for each value at which the solution changes:
@@ -3186,8 +3189,15 @@ conditions:
   solution in several ways (Clairaut's `y = C1*x + C1**2` with `y(0) = 1`:
   `C1 = 1` and `C1 = -1`); an implicit solution stays implicit;
 - `NotImplementedError` when a condition cannot be applied (a limit not
-  found, a system not solved) or a case fails the check against the
-  conditions; no partial result is returned.
+  found, a system not solved, an implicit solution undefined at the point
+  of the condition) or a case fails the check against the conditions; no
+  partial result is returned. Except when the solution of the initial
+  value problem is unique, by the theorem of Picard and Lindelöf (the
+  conditions give `y, ..., y^(n-1)` at one point, where the equation
+  solved for `y^(n)` is analytic): a solution found which satisfies them
+  is then the solution (`y' = y**2 - y - 1` with `y(0) = (1 + sqrt(5))/2`,
+  where the implicit general solution has `log(0)`, is the constant
+  `(1 + sqrt(5))/2`).
 
 With `special_values=False` only the generic solution is returned, without
 the cases of the parameters.
@@ -3201,6 +3211,9 @@ the cases of the parameters.
 [Eq(y(x), Piecewise((0, Eq(k, 0)), (C1*sin(k*x), Contains(k, Integers)), (0, True)))]
 >>> solve_ode(y(x).diff(x, 2) + y(x), y(x), ics={y(0): 0, y(pi): 1})
 []
+>>> from sympy_extras.functions import cos
+>>> solve_ode(y(x).diff(x) - cos(y(x))**2, y(x), ics={y(0): pi})
+[Eq(y(x), atan(x) + pi)]
 
 ```
 
@@ -3220,6 +3233,101 @@ solution absorbing the difference, and is `0` at `x0`.
 >>> y = Function('y')
 >>> solve_ode(y(x).diff(x) - sin(sin(x)), y(x), ics={y(0): 0})
 [Eq(y(x), Integral(sin(sin(_t)), (_t, 0, x)))]
+
+```
+
+## The driver and the checkers of ODEs (sympy/sympy#32046)
+
+### The unknown at another argument
+
+An equation in which the unknown `y(x)` also appears at another argument,
+`y(1)`, `y(x - 1)` or `Subs(y'(x), x, 0)`, is a functional, delay or
+boundary value equation, not an ordinary differential equation:
+`solve_ode` returns `[]` for it (no solution found), and `pdsolve_lie`
+does the same for `u(x, 0)` or `u(y, x)` in a PDE. SymPy's `dsolve` takes
+`y(1)` for a coefficient and returns `C1*sin(x) + C2*cos(x) + y(1)` for
+`y'' + y = y(1)`, which solves it only where `C1*sin(1) + C2*cos(1) = 0`.
+The alternative, `y(1)` replaced by an unknown constant `K` and the
+condition `K = y(1)` applied to the solution, would solve the boundary
+value problems among them; it is not done. The checkers substitute the
+solution at the other arguments too, so `check_ode_solution` and
+`check_pde_solution` reject such families. A substitution which gives a
+derivative at `x`, `Subs(Derivative(y(s), s), s, x)`, is done first.
+
+```python
+>>> from sympy_extras.core import Eq, Function, Integer, Symbol
+>>> from sympy_extras.functions import cos, sin
+>>> from sympy_extras.solvers.ode import check_ode_solution, solve_ode
+>>> x, C1, C2 = Symbol('x'), Symbol('C1'), Symbol('C2')
+>>> y = Function('y')
+>>> solve_ode(y(x).diff(x, 2) + y(x) - y(Integer(1)), y(x))
+[]
+>>> check_ode_solution(y(x).diff(x, 2) + y(x) - y(Integer(1)), Eq(y(x), C1 + C2*sin(x - 1)), y(x))
+True
+
+```
+
+### Checking the families of a system
+
+`check_ode_system(equations, family)` checks a family, an `Eq(f(t), ...)`
+for every function; a list of several families one after the other (as
+SymPy's `dsolve` flattens the solutions of a nonlinear system) is checked
+family by family, `False` when one fails (SymPy's `checksysodesol` keeps the
+last equation of each function and checks that one only). A list which is
+not made of such blocks is not decided (`None`), and an equation not
+solved for its function, `Eq(2*x(t), ...)`, is solved for it when it is
+linear in it. As `check_ode_solution`, the answer is `None`, not `True`,
+for a family whose residuals vanish for `t > 0` only (`f = 2*t*log(t) -
+2*t` for `f' = log(t**2)`, wrong by `2*pi*I` for `t < 0`): SymPy answers
+`True` after expanding the logarithms with `force=True`; `False` would
+call a solution on the positive axis no solution.
+
+```python
+>>> from sympy_extras.core import Eq, Function, Symbol
+>>> from sympy_extras.functions import log
+>>> from sympy_extras.solvers.ode_systems import check_ode_system
+>>> t = Symbol('t')
+>>> f, g = Function('f')(t), Function('g')(t)
+>>> print(check_ode_system([f.diff(t) - log(t**2), g.diff(t) - 1], [Eq(f, 2*t*log(t) - 2*t), Eq(g, t)]))
+None
+>>> check_ode_system([f.diff(t) - log(t**2), g.diff(t) - 1], [Eq(f, t*log(t**2) - 2*t), Eq(g, t)])
+True
+
+```
+
+### Initial conditions of a system
+
+`solve_ode_system(equations, functions, ics=...)` takes the conditions as
+SymPy's `dsolve` does (`{x(0): 1, y(t).diff(t).subs(t, 0): 0}`) and returns
+the members of its families which satisfy them, by the rules of `ics` for
+one equation: linear algebra with the cases of the parameters for a family
+affine in its constants (the cases are those of the whole vector, the same
+in every component), the native `solve_system` otherwise; the constants the
+conditions leave free are kept, renamed `C1, C2, ...` in every component;
+`[]` when no member satisfies them (a proof for a linear system);
+`NotImplementedError` when they cannot be applied (a family given by
+relations, as the first integrals of a nonlinear system). The indefinite
+integrals of a solution become definite integrals from the point of the
+first condition, the same integral in every component, before the constants
+are solved for: SymPy solves for them while the integrals are not done and
+evaluates the pieces afterwards with antiderivatives which differ by a
+constant, so its `x(0)` can be `-1/2` for the condition `x(0) = 0`
+(sympy/sympy#32046 DY1). An alternative is to return the general solution
+with the conditions as equations on its constants; this would leave the
+work to the caller.
+
+```python
+>>> from sympy_extras.core import Integer, pi, symbols
+>>> from sympy_extras.functions import cos, sin
+>>> from sympy_extras.solvers.ode_systems import solve_ode_system
+>>> x, y = Function('x'), Function('y')
+>>> solve_ode_system([Eq(x(t).diff(t), sin(t) - y(t)), Eq(y(t).diff(t), x(t) + cos(2*t))], [x(t), y(t)],
+...                  ics={x(Integer(0)): Integer(0), y(Integer(0)): Integer(0)})
+[[Eq(x(t), t*sin(t)/2 - cos(t)/3 + cos(2*t)/3), Eq(y(t), -t*cos(t)/2 + 4*sin(t)*cos(t)/3 + sin(t)/6)]]
+>>> k = symbols('k')
+>>> solve_ode_system([Eq(x(t).diff(t), y(t)), Eq(y(t).diff(t), -k**2*x(t))], [x(t), y(t)],
+...                  ics={x(Integer(0)): Integer(0), x(pi): Integer(0)})[0][0]
+Eq(x(t), Piecewise((0, Eq(k, 0)), (-C1*sin(k*t), Contains(k, Integers)), (0, True)))
 
 ```
 

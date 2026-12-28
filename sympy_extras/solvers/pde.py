@@ -368,7 +368,8 @@ def check_pde_solution(pde: Equation, u: AppliedUndef, value: Expr, timeout: Opt
                        ) -> bool:
     """Whether ``u = value`` solves the partial differential equation:
     the derivatives are substituted and the result simplified to zero
-    within the time limit (``False`` when it is not proven).
+    within the time limit (``False`` when it is not proven). The unknown
+    at other arguments (``u(x, 0)``) is replaced by ``value`` there.
 
     Examples
     ========
@@ -387,6 +388,11 @@ def check_pde_solution(pde: Equation, u: AppliedUndef, value: Expr, timeout: Opt
     timeout = _limit(timeout)
     equation = _as_zero(pde)
     replacements: dict[Basic, Basic] = {}
+    # (sympy/sympy#32046 DD5) the unknown at other arguments, u(x, 0), is the solution there (the bug:
+    # F(y - x)*exp(-x) - u(0, 0) was found to solve u_x + u_y + u + u(0, 0) = 0, u(0, 0) left a coefficient)
+    for node in equation.atoms(AppliedUndef):
+        if isinstance(node, AppliedUndef) and node.func == u.func and node != u and len(node.args) == len(u.args):
+            replacements[node] = value._xreplace_evaluated(dict(zip(u.args, node.args)))
     for d in equation.atoms(Derivative):
         if isinstance(d, Derivative) and d.expr == u:
             replacements[d] = diff(value, *d.variables)
@@ -412,7 +418,9 @@ def pdsolve_lie(pde: Equation, u: AppliedUndef, symmetries_: Optional[Sequence[S
     (every function of the invariant is a solution, as along the
     characteristics of a first order equation) gives the solution with an
     arbitrary function ``F`` of the invariant. Every step is abandoned
-    after ``timeout`` seconds.
+    after ``timeout`` seconds. An equation with the unknown at other
+    arguments (``u(x, 0)``, ``u(y, x)``: a functional equation) gives
+    ``[]``.
 
     Examples
     ========
@@ -427,6 +435,11 @@ def pdsolve_lie(pde: Equation, u: AppliedUndef, symmetries_: Optional[Sequence[S
     >>> pdsolve_lie(u.diff(t) + x*u.diff(x), u)
     [Eq(u(x, t), C1), Eq(u(x, t), F(x*exp(-t)))]
     """
+    # (sympy/sympy#32046 DD5) the unknown at other arguments, u(x, 0), u(y, x): no equation the reductions take
+    # (the bug: C1 + Integral(-u(x, 0), x) for u_x + u_y + u(x, 0) = 0, the unknown taken for a source)
+    from .ode import at_other_arguments
+    if at_other_arguments(pde, u):
+        return []
     if symmetries_ is None:
         aside = Aside([pde, u])
         if aside.clashing:
