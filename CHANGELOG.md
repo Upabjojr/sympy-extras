@@ -54,6 +54,18 @@ remove public functions. Breaking changes are listed here when they happen.
   unevaluated pieces), reads the dependency on the sign of `-sign(t)`,
   and skips candidate values which the assumptions of a parameter
   exclude.
+- Bounds of oscillations are a limit only when they are the values the
+  expression accumulates on: `x*(Si(x) - pi/2) + cos(x)` at `oo` was
+  `AccumBounds(-2, 2)` (the bound of each oscillating part added; the
+  limit is 0), it stays unevaluated; two arguments with bounds as limits
+  are no longer combined by the heuristics, nor two terms with bounds as
+  leading terms. A sum of oscillations written in one phase keeps its
+  exact bounds, and a product of an infinity with an oscillation which
+  takes both signs in every period is `AccumBounds(-oo, oo)` (new
+  `series.oscillation.takes_both_signs`).
+- A special function at an infinity off the real axis is no value:
+  `airyai(I*x)` and `gamma(I*x)` at `oo` were `airyai(oo*I)` and
+  `gamma(oo*I)`, they stay unevaluated.
 - Behaviour in docs/conventions.md, *Limits with unevaluated objects,
   pieces and cuts*.
 

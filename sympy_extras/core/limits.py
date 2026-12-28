@@ -184,7 +184,8 @@ def _partial_to_infinity(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Exp
         k, lower, upper = rest.limits[0]
         if upper != z or lower.has(z):
             return None
-        infinite = Sum(rest.function, (k, lower, oo)) if isinstance(rest, Sum) else Product(rest.function, (k, lower, oo))
+        infinite = Sum(rest.function, (k, lower, oo)) if isinstance(rest, Sum) \
+            else Product(rest.function, (k, lower, oo))
     elif isinstance(rest, Integral) and rest.bounds is not None and not rest.function.has(z):
         lower, upper = rest.bounds
         if upper != z or lower.has(z):
@@ -423,8 +424,8 @@ def _cases_of_the_parameters(e: Expr, z: Symbol) -> Optional[Expr]:
     parameters only, whose limit is the ``Piecewise`` of the limits of the
     pieces; ``None`` otherwise."""
     from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise_fold
-    if not any(isinstance(node, Piecewise) and node.has(z) and not any(z in pair.cond.free_symbols for pair in node.args)
-               for node in e.atoms(Piecewise)):
+    if not any(isinstance(node, Piecewise) and node.has(z)
+               and not any(z in pair.cond.free_symbols for pair in node.args) for node in e.atoms(Piecewise)):
         return None
     folded = piecewise_fold(e)
     if not isinstance(folded, Piecewise) or len(folded.args) < 2 \
@@ -582,6 +583,10 @@ def heuristics(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
     elif isinstance(e, (Mul, Add, Pow)) or (isinstance(e, Application) and not isinstance(e, AppliedUndef)):
         r: list[Expr] = []
         from sympy_extras.polys.rationaltools import together
+        if isinstance(e, Mul) and _has_waves(e, z):
+            swung = _infinity_times_both_signs(e, z, z0, dir)
+            if swung is not None:
+                return swung
         for a in e.args:
             if not isinstance(a, Expr):
                 return None
@@ -626,6 +631,17 @@ def heuristics(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
             if isinstance(lim, NaN):
                 return None
             r.append(lim)
+        if sum(1 for b in r if b.has(AccumBounds)) >= 2:
+            if isinstance(e, Add):
+                # (the exact bounds when the terms are written in one phase: sin(1/x) + cos(1/x) at 0)
+                from sympy_extras.series.oscillation import oscillation_limit
+                exact = oscillation_limit(e, z, z0, dir)
+                if exact is not None:
+                    return exact
+            # the bounds of two arguments combined as if they were independent: a bound of the values, not the
+            # values on which the expression accumulates (the oscillations may cancel: x*(Si(x) - pi/2) + cos(x)
+            # at oo had AccumBounds(-2, 2), the limit is 0; sin(x) + cos(x) accumulates on [-sqrt(2), sqrt(2)])
+            return None
         if r and isinstance(e, Pow) and len(r) == 2 and r[1].is_zero is True \
                 and (r[0].is_zero is True or r[0].is_infinite is True or r[0].has(oo)):
             # not SymPy's: oo**0 and 0**0 are 1 by evaluation, no limit: lucas(1/z)**z at 0, and so the limit
@@ -847,8 +863,10 @@ class Limit(Expr):
                     through = limit(without, self._z, self._z0, self._dir)
                     # bounds of the rewritten form are found term by term, so they can be looser than
                     # those of the Min or Max itself (Max(0, sin(x)) at oo: AccumBounds(-1/2, 1), not
-                    # AccumBounds(0, 1)): those go to the general code below
-                    if not through.has(AccumBounds):
+                    # AccumBounds(0, 1)): those go to the general code below, and so does a sum of bounds which
+                    # is refused (the parts of Max(0, sin(x)) both oscillate)
+                    if not through.has(AccumBounds) \
+                            and not (isinstance(through, Limit) and _has_waves(self._expr, self._z)):
                         return self if isinstance(through, Limit) or through.has(self._z) else through
             if _NESTING.depth == 1 and self._dir != '+-':
                 from sympy_extras.series.branchcuts import limit_on_cut
@@ -1379,6 +1397,8 @@ class Limit(Expr):
         else:
             from .accumbounds import AccumBounds
             if isinstance(coeff, AccumBounds) and _is_number(ex, 0):
+                if _bounds_of_several_terms(newe, newz, cdir):
+                    return self
                 return coeff
             if coeff.has(oo, -oo, zoo, nan) and _has_infinite_value(coeff):
                 return self
@@ -1538,8 +1558,74 @@ def _function_at_infinity(e: Expr) -> bool:
     argument."""
     from .function import DefinedFunction
     return any(isinstance(node, DefinedFunction) and type(node).__module__.startswith('sympy_extras.functions.')
-               and any(isinstance(a, (Infinity, NegativeInfinity, ComplexInfinity)) for a in node.args)
+               and any(isinstance(a, (Infinity, NegativeInfinity, ComplexInfinity)) or _directed_infinity(a)
+                       for a in node.args)
                for node in e.atoms(DefinedFunction))
+
+
+def _infinity_times_both_signs(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
+    """``AccumBounds(-oo, oo)`` when the product ``e`` is a factor which
+    oscillates and takes both signs in every period
+    (:func:`sympy_extras.series.oscillation.takes_both_signs`) times the
+    rest, which tends to an infinity; ``None`` otherwise. (The bounds of
+    the oscillating factor, a sum of two oscillating terms, are not added
+    to find it: the limit of ``log(x)*(Abs(sin(1/x)) - Abs(sin(1 + 1/x)))``
+    at 0 came from them.)"""
+    from .accumbounds import AccumBounds
+    from .add import Add
+    from .mul import Mul, div
+    from sympy_extras.series.oscillation import takes_both_signs
+    for factor in Mul.make_args(e):
+        if not _has_waves(factor, z) or not isinstance(factor, Add):
+            continue
+        rest = div(e, factor)
+        if _has_waves(rest, z):
+            continue
+        try:
+            at = limit(rest, z, z0, dir)
+        except (NotImplementedError, ValueError, TypeError, PoleError):
+            return None
+        if isinstance(at, (Infinity, NegativeInfinity)) and takes_both_signs(factor, z, z0, dir):
+            return AccumBounds(-oo, oo)
+        return None
+    return None
+
+
+def _bounds_of_several_terms(e: Expr, z: Symbol, cdir: Expr) -> bool:
+    """Whether a sum in ``e`` has two terms whose leading terms in ``z``
+    are bounds (``AccumBounds``): the leading term of the sum adds them as
+    if they were independent, a bound of its values and not the values on
+    which it accumulates, the oscillations may cancel (the limit of
+    ``x*(Si(x) - pi/2) + cos(x)`` at ``oo`` was ``AccumBounds(-2, 2)``,
+    it is 0). ``True`` too when a leading term is not found."""
+    from .accumbounds import AccumBounds
+    from .add import Add
+    for node in e.atoms(Add):
+        if not isinstance(node, Add) or not node.has(z):
+            continue
+        oscillating = 0
+        for term in node.args:
+            if not isinstance(term, Expr) or not term.has(z):
+                continue
+            try:
+                lead = term.as_leading_term(z, cdir=cdir)
+            except (ValueError, NotImplementedError, PoleError):
+                return True
+            if lead.has(AccumBounds):
+                oscillating += 1
+        if oscillating >= 2:
+            return True
+    return False
+
+
+def _directed_infinity(a: Basic) -> bool:
+    """Whether ``a`` is an infinity in a direction off the real axis,
+    ``oo*I`` or ``oo*exp(I*pi/4)`` (a function there, ``airyai(oo*I)``,
+    is no value: the limit of ``airyai(I*x)`` at ``oo`` was that)."""
+    from .mul import Mul
+    return isinstance(a, Mul) and any(isinstance(f, (Infinity, NegativeInfinity)) for f in a.args) \
+        and all(isinstance(f, (Infinity, NegativeInfinity)) or (isinstance(f, Expr) and f.is_number)
+                for f in a.args)
 
 
 def _special_function_at_infinity(e: Expr, z: Symbol, z0: Expr) -> bool:

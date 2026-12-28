@@ -157,3 +157,22 @@ def test_heuristics_at_infinity_forget_the_assumptions_of_the_variable() -> None
     m = Symbol('m', integer=True, positive=True)
     assert heuristics(m*sin(pi/m), m, oo, '-') == pi
     assert _near(m*sin(pi/m), m, Integer(10**8), {}).real == pytest.approx(math.pi)
+
+
+def test_bounds_of_oscillations_which_cancel_are_no_limit() -> None:
+    # x*(Si(x) - pi/2) + cos(x) at oo was AccumBounds(-2, 2): the bound of x*(Si(x) - pi/2), which is
+    # -cos(x) + O(1/x), plus that of cos(x), as if they were independent; the limit is 0 (not found: it stays)
+    from sympy_extras.functions import Si, cos
+    e = x*(Si(x) - pi/2) + cos(x)
+    assert limit(e, x, oo) == Limit(e, x, oo)
+    assert abs(float(mpmath.mpf(10)**6*(mpmath.si(10**6) - mpmath.pi/2) + mpmath.cos(10**6))) < 1e-5
+    # (one oscillation, or the sum written in one phase: the bounds are exact)
+    assert str(limit(sin(x) + cos(x), x, oo)) == 'AccumBounds(-sqrt(2), sqrt(2))'
+
+
+def test_special_functions_at_a_directed_infinity_are_no_value() -> None:
+    # airyai(I*x) at oo was airyai(oo*I), gamma(I*x) gamma(oo*I): a function at an infinity off the real axis
+    # which does not evaluate is no value; the limit stays
+    from sympy_extras.functions import airyai, gamma
+    for e in (airyai(I*x), gamma(I*x)):
+        assert limit(e, x, oo) == Limit(e, x, oo)

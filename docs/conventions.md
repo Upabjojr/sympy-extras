@@ -295,6 +295,13 @@ parameters from one side take the one-sided values which hold at every
 point, `ceiling(r) - 1` for `floor(x + r)` from the left, not `floor(r)`,
 which is wrong at the integers.
 
+An `AccumBounds` limit is the set of the values on which the expression
+accumulates, not a bound of them. The bounds of two oscillating parts are
+not added or multiplied as if they were independent: the oscillations may
+cancel (`x*(Si(x) - pi/2) + cos(x)` at `oo`, whose limit is 0, was
+`AccumBounds(-2, 2)`). When the parts are not written in one phase the
+limit stays unevaluated (SymPy adds the bounds).
+
 ### Limits of functions of unknown growth
 
 Gruntz's algorithm compares the growth of the parts of an expression. SymPy's

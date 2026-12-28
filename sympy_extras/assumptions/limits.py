@@ -658,8 +658,8 @@ def limit(expr: ExprLike, x: Symbol, x0: ExprLike, direction: str = '+', assumpt
         # (in a dummy without the assumptions of x, which would not hold for the distance: a positive x minus
         # the point goes to 0 from either side)
         distance = Dummy(x.name)
-        result = _limit_under(_replaced(expr_, {x: distance + x0_}), distance, Integer(0), direction, facts, assumptions,
-                              depth=0)
+        result = _limit_under(_replaced(expr_, {x: distance + x0_}), distance, Integer(0), direction, facts,
+                              assumptions, depth=0)
         # (the unevaluated limits in the distance, cases which are not found, are the limit asked for)
         result = _replaced(result, {node: Limit(expr_, x, x0_, direction) for node in result.atoms(Limit)
                                     if isinstance(node, Limit) and node.variable == distance})
