@@ -1405,11 +1405,7 @@ fn solves_system(a: &Rows, y: &[Basic], b: Option<&[Basic]>, x: &Basic) -> PolyR
 /// symbols); `None` when `A` is one block or a block is not solved
 /// (`_triangular_solution`).
 #[allow(clippy::type_complexity)]
-fn triangular_solution(
-    a: &Rows,
-    b: Option<&[Basic]>,
-    x: &Basic,
-) -> PolyResult<Option<(Rows, Option<Vec<Basic>>)>> {
+fn triangular_solution(a: &Rows, b: Option<&[Basic]>, x: &Basic) -> PolyResult<Option<(Rows, Option<Vec<Basic>>)>> {
     let of_a: Vec<Vec<usize>> = blocks(a);
     if of_a.len() < 2 {
         return Ok(None);
@@ -1764,7 +1760,10 @@ fn dsolve_system_with(
 /// (`_has_imaginary`).
 fn has_imaginary(rows: &Rows, vector: Option<&[Basic]>) -> bool {
     let i: Basic = Basic::imaginary_unit();
-    rows.iter().flatten().chain(vector.unwrap_or_default()).any(|e| e.has(&i))
+    rows.iter()
+        .flatten()
+        .chain(vector.unwrap_or_default())
+        .any(|e| e.has(&i))
 }
 
 /// (`_parameters`)

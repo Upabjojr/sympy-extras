@@ -70,7 +70,8 @@ def _shown(value: Any) -> Any:
     if isinstance(value, dae.DAESolution):
         return Tuple(_matrix(value.solution), Tuple(*value.constants), Integer(value.index))
     if isinstance(value, linear_systems.LinearSystemSolution):
-        return Tuple(_matrix(value.fundamental), _shown(value.particular), _shown(value.complete))
+        return Tuple(_matrix(value.fundamental), _shown(value.particular), _shown(value.complete),
+                     _shown(value.reduction is not None))
     if hasattr(value, 'coefficients') and hasattr(value, 'x'):
         return Tuple(*value.coefficients)
     if hasattr(value, 'xi') and hasattr(value, 'eta'):

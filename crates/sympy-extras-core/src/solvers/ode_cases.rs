@@ -1360,7 +1360,7 @@ fn has_derivative(e: &Basic) -> bool {
 /// is explicit, the inversion of an implicit relation `F = G` by elementary
 /// steps (`x + log(x - y - 1) = C1` is `y = x - 1 - exp(C1 - x)`), none when
 /// it is not inverted so (`_inverted`).
-fn inverted(solution: &Basic, f: &Basic) -> PolyResult<Vec<Basic>> {
+pub(crate) fn inverted(solution: &Basic, f: &Basic) -> PolyResult<Vec<Basic>> {
     if !is_equation(solution) {
         return Ok(Vec::new());
     }

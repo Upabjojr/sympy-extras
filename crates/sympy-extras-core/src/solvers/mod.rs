@@ -29,6 +29,7 @@ pub mod linsolve;
 pub mod names;
 pub mod ode;
 pub mod ode_cases;
+pub mod ode_systems;
 pub mod parametric;
 pub mod pde;
 pub mod qrecurr;
