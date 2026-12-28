@@ -111,6 +111,8 @@ function (see AGENTS.md).
 | [The constants of a series solution](#the-constants-of-a-series-solution) | the coefficient of `t**rho` at each exponent: `y^(i)(x0)/i!` at an ordinary point | substitute |
 | [Parameters in series solutions](#parameters-in-series-solutions) | generic exponents, cases where a computed term is undefined or two exponents meet | `special_values=False` |
 | [Series solutions at irregular and nonlinear singular points](#series-solutions-at-irregular-and-nonlinear-singular-points) | the formal (or power) series found, `complete=False` | `local_exponential_parts` |
+| [Complex solutions of real linear systems](#complex-solutions-of-real-linear-systems) | real forms: `cos`, `sin` for `exp(+-I*w*x)` | `rewrite('exp')` on the entries |
+| [What `solve_ode_system` returns](#what-solve_ode_system-returns) | always a list of families; relations (first integrals, a quadrature) when not explicit; `[]` for a dependent system | none |
 
 ## Undefined points
 
@@ -3059,5 +3061,58 @@ False
 >>> lane_emden = y.diff(x, 2) + 2*y.diff(x)/x + y**5
 >>> series_solution(lane_emden, y, ics={y.func(Integer(0)): Integer(1)})[0].series
 1 - x**2/6 + x**4/24 + O(x**6)
+
+## Systems of differential equations (ODE round, task OF)
+
+### Complex solutions of real linear systems
+
+The eigenvalues of a real matrix come in conjugate pairs, and so do the
+solutions `exp(I*w*x)*(u + I*v)` of `Y' = A Y`. When neither `A` nor `b`
+contains `I`, `dsolve_system` replaces each such column and its conjugate
+partner by their real and imaginary parts, `exp(...)*(cos(w*x)*u -
+sin(w*x)*v)` and `exp(...)*(sin(w*x)*u + cos(w*x)*v)` (the parts split
+formally, the symbols taken real), which span the same solutions; the
+particular solution is computed from the real matrix. SymPy's `dsolve`
+does the same for constant coefficients. A system with `I` keeps its
+exponentials. `rewrite('exp')` on the entries gives the exponential
+form back.
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.matrices.dense import ExprMatrix
+>>> from sympy_extras.solvers.linear_systems import dsolve_system
+>>> t = Symbol('t')
+>>> dsolve_system(ExprMatrix.from_rows([[1, -1], [1, 1]]), t).fundamental
+ExprMatrix([[exp(t)*cos(t), -exp(t)*sin(t)], [exp(t)*sin(t), exp(t)*cos(t)]])
+
+```
+
+### What `solve_ode_system` returns
+
+`solve_ode_system(equations, functions)` takes SymPy's arguments, but
+its result is always a list of families, where `dsolve` returns one
+family as a list of equations and several as a list of lists: one shape
+is easier to use. A family is an `Eq(f(t), ...)` for every function, in
+the order given, with the constants `C1, C2, ...`, the constants of
+independent components named apart. When the solutions are found only
+implicitly, a family is a list of relations: the first integrals
+`Eq(F(x, y), C1)` alone when the motion along the orbits is not found
+(Lotka–Volterra), or the orbit `Eq(y(t), g(x(t)))` of each branch with the
+time `Eq(C2 + t, Integral(x'(t)/P(x(t), g), t))` when the quadrature has
+no closed form, as `dsolve` writes implicit solutions. A system whose
+equations are dependent (an underdetermined system: some function is
+free) has no family, `[]`, as has a system nothing solves.
+
+```python
+>>> from sympy_extras.core import Eq, Function, Symbol
+>>> from sympy_extras.solvers.ode_systems import solve_ode_system
+>>> t = Symbol('t')
+>>> x, y = Function('x')(t), Function('y')(t)
+>>> solve_ode_system([Eq(x.diff(t), x**2), Eq(y.diff(t), -y**2)], [x, y])
+[[Eq(x(t), 1/(-C1 - t)), Eq(y(t), 1/(-C2 + t))]]
+>>> solve_ode_system([Eq(x.diff(t), x - x*y), Eq(y.diff(t), -y + x*y)], [x, y])
+[[Eq(x(t) + y(t) - log(x(t)) - log(y(t)), C1)]]
+>>> solve_ode_system([Eq(x.diff(t, 2) + y.diff(t), 0), Eq(x.diff(t) + y, 0)], [x, y])
+[]
 
 ```

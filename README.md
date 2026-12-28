@@ -1499,6 +1499,8 @@ sympy_extras/
         special_sympy.py     the SymPy face of special
         linear_systems.py    systems Y' = A Y + b: cyclic vectors, rational solutions, variation of constants (native)
         linear_systems_sympy.py the SymPy face of linear_systems
+        ode_systems.py       systems written as equations: linear of any order, differential-algebraic, nonlinear (native)
+        ode_systems_sympy.py the SymPy face of ode_systems
         first_order.py       Riccati, Abel, Chini, d'Alembert-Lagrange equations (native)
         first_order_sympy.py the SymPy face of first_order
         abel.py              invariants, equivalence classes and the AIR class of Abel equations (native)

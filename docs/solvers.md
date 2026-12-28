@@ -686,6 +686,18 @@ fundamental matrix, SymPy's `linodesolve` of a matrix `A = g'(x) M` with
 - **Inhomogeneous systems**: a rational particular solution first, then
   variation of constants `Y = Phi Integral(Phi^-1 b)` by Cramer's rule, with
   `det Phi` from Liouville's formula.
+- **Real forms**: a real system (no `I` in `A` or `b`) gets a real
+  fundamental matrix, the real and imaginary parts of the columns
+  `exp(I*w*x)*(u + I*v)` with a conjugate partner: `cos(x), sin(x)` for
+  `exp(I*x), exp(-I*x)`. SymPy's `dsolve` does the same for constant
+  coefficients.
+- **Coefficients which are not rational** (`cos(x)`, `exp(x)`,
+  `sqrt(x)`, where the cyclic vectors and the rational solutions do not
+  apply): block triangular systems, split by the strongly connected
+  components of the graph of the coefficients, are solved block after
+  block (`exp(Integral(a))` for a block of one function); a matrix which
+  commutes with its antiderivative `B` gives `exp(B)` by Putzer's
+  algorithm. The `reduction` of the result is `None`.
 
 ```python
 >>> from sympy import Matrix, symbols, simplify, exp
@@ -715,6 +727,65 @@ and large coefficients; Barkatou's companion block diagonal form for
 systems that decompose; exponential solutions computed on the system
 itself (the generalised exponents of a system); and the local data at
 irregular points (formal solutions, Stokes phenomena).
+
+## Systems of differential equations written as equations
+
+`sympy_extras.solvers.ode_systems` (native; the face `ode_systems_sympy`)
+takes a system with SymPy's calling convention, `solve_ode_system([Eq(x(t).diff(t),
+y(t)), ...], [x(t), y(t)])`, with equations of any order which need not
+be solved for the derivatives, and returns a list of families (one list of
+`Eq(f(t), ...)` per branch, or relations when the solutions are implicit).
+SymPy's `dsolve` rejects most of these systems: equations of order two
+with a forcing term, systems not in normal form, differential-algebraic
+systems, nonlinear systems beyond a few types.
+
+- **Linear systems** (any coefficients): while the leading matrix of the
+  highest derivatives is singular, a function appearing without
+  derivatives is eliminated through its equation, or a vector of the left
+  kernel of the leading matrix combines the equations into one of lower
+  order (row reduction of a matrix of differential operators). Then the
+  system is solved for its leading derivatives, written as a first order
+  system and solved by `dsolve_system`, with the cases of the
+  parameters. Differential-algebraic systems with variable coefficients
+  (`x' = t*y, y = x`) are reduced so; a system whose equations are
+  dependent has no family (`[]`).
+- **Nonlinear systems** in normal form are split into the strongly
+  connected components of the graph of their dependencies and solved
+  component after component (a triangular system needs only scalar
+  equations, solved by `solve_ode`); the constants of the components are
+  named apart.
+- **Planar autonomous systems** `x' = P(x, y), y' = Q(x, y)`: in polar
+  coordinates when the field commutes with the rotations; otherwise by
+  the orbits of `dy/dx = Q/P` and a quadrature for the motion along them
+  (left as an `Integral` when it has no closed form, as in `dsolve`).
+- **First integrals**: `polynomial_first_integrals(field, variables,
+  degree)` finds the polynomial first integrals of an autonomous system
+  up to a degree by undetermined coefficients; `n - 1` independent ones
+  reduce a system of `n` equations (the free rigid body) to a quadrature.
+- `check_ode_system(equations, family)`: `True` when an explicit family
+  solves the system (proved, or at sample points), `False` when it does
+  not, `None` for relations.
+
+```python
+>>> from sympy import Eq, Function, sin, symbols
+>>> from sympy_extras.solvers.ode_systems_sympy import solve_ode_system, polynomial_first_integrals
+>>> T, K, U, V, W = symbols('t k u v w')
+>>> X, Y = Function('x')(T), Function('y')(T)
+>>> solve_ode_system([Eq(X.diff(T, 2), -2*X + Y), Eq(Y.diff(T, 2), X - 2*Y)], [X, Y])
+[[Eq(x(t), C1*cos(t) - C2*sin(t) + C3*cos(sqrt(3)*t) - C4*sin(sqrt(3)*t)), Eq(y(t), C1*cos(t) - C2*sin(t) - C3*cos(sqrt(3)*t) + C4*sin(sqrt(3)*t))]]
+>>> solve_ode_system([Eq(X.diff(T), Y), Eq(X, sin(T))], [X, Y])
+[[Eq(x(t), sin(t)), Eq(y(t), cos(t))]]
+>>> solve_ode_system([Eq(X.diff(T), X - X*Y), Eq(Y.diff(T), -Y + X*Y)], [X, Y])
+[[Eq(x(t) + y(t) - log(x(t)) - log(y(t)), C1)]]
+>>> polynomial_first_integrals([V*W, -U*W, -K**2*U*V], [U, V, W], 2)
+[u**2 + v**2, k**2*u**2 + w**2]
+
+```
+
+Not done: first integrals which are not polynomial (Darboux polynomials
+of systems of more than two equations), nonlinear systems not in normal
+form (the leading derivatives not linear), and nonlinear
+differential-algebraic systems.
 
 ## First order equations of Riccati, Abel, Chini and d'Alembert–Lagrange type
 
