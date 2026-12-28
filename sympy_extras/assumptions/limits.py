@@ -494,6 +494,11 @@ def _sign_dependency(message: str, back: dict[Basic, Basic]) -> Optional[Expr]:
         return None
     names: dict[Basic, Basic] = {Symbol(str(d)): d for d in back if isinstance(d, Symbol)}
     e = _replaced(e, names)
+    # (the sign of -sign(t), which Gruntz's algorithm asks for at -oo, is that of t: it was split on -sign(t),
+    # and the limit of exp(t*x) at -oo stayed)
+    coefficient, rest = e.as_coeff_Mul()
+    if isinstance(rest, Sign) and coefficient.is_extended_real is True and coefficient != 0:
+        e = rest
     if isinstance(e, Sign):
         e = e.args[0]
     return _replaced(e, back)
@@ -646,7 +651,20 @@ def limit(expr: ExprLike, x: Symbol, x0: ExprLike, direction: str = '+', assumpt
     if cases:
         assumptions = items
     facts = _facts(assumptions, Reals if domain is None else domain, expr_.free_symbols | {x})
-    result = _limit_under(expr_, x, x0_, direction, facts, assumptions, depth=0)
+    if x0_.free_symbols and x0_.is_finite is True:
+        # a point with parameters: the limit at 0 of the expression written in the distance from it, so that the
+        # parameters are in the expression only and the dummies of their cases replace them there (the point
+        # kept them: the limit of x/(x - t) at t for t > 0 stayed unevaluated)
+        # (in a dummy without the assumptions of x, which would not hold for the distance: a positive x minus
+        # the point goes to 0 from either side)
+        distance = Dummy(x.name)
+        result = _limit_under(_replaced(expr_, {x: distance + x0_}), distance, Integer(0), direction, facts, assumptions,
+                              depth=0)
+        # (the unevaluated limits in the distance, cases which are not found, are the limit asked for)
+        result = _replaced(result, {node: Limit(expr_, x, x0_, direction) for node in result.atoms(Limit)
+                                    if isinstance(node, Limit) and node.variable == distance})
+    else:
+        result = _limit_under(expr_, x, x0_, direction, facts, assumptions, depth=0)
     if not cases:
         return result
     from sympy_extras._special_values import point_assumptions
@@ -778,6 +796,10 @@ def _limit_under(expr: Expr, x: Symbol, x0: Expr, direction: str, facts: Facts, 
             powers: dict[Basic, Basic] = {atom: oo if decided == 1 else Integer(1 if decided == 0 else 0)
                                           for atom in result.atoms(Pow) if isinstance(atom, Pow)
                                           and isinstance(atom.base, Infinity) and atom.exp == undecided}
+            # (0**u: 0 for u > 0, 1 at u = 0, an infinity of a direction the engine did not say for u < 0)
+            powers.update({atom: Integer(0) if decided == 1 else Integer(1) if decided == 0 else zoo
+                           for atom in result.atoms(Pow) if isinstance(atom, Pow) and atom.base == 0
+                           and atom.exp == undecided})
             result = _replaced(result, {Sign(undecided): decided, **powers})
             if decided == 0 and result.has(nan):
                 # oo*sign(u) where u vanishes says nothing: the leading term the engine found is not there
@@ -1073,12 +1095,13 @@ def _is_infinity(e: Basic) -> bool:
 
 def _undecided(result: Expr) -> Optional[Expr]:
     """An expression whose sign the result depends on: the argument of a
-    ``sign`` or the exponent of a power of infinity."""
+    ``sign`` or the exponent of a power of infinity or of 0 (``0**t``, the
+    limit of ``x**t`` at 0 from the left, was left as it is)."""
     for atom in result.atoms(Sign):
         if isinstance(atom, Sign):
             return atom.args[0]
     for atom in result.atoms(Pow):
-        if isinstance(atom, Pow) and _is_infinity(atom.base) and atom.exp.free_symbols:
+        if isinstance(atom, Pow) and (_is_infinity(atom.base) or atom.base == 0) and atom.exp.free_symbols:
             return atom.exp
     for atom in result.atoms(Mul):
         if isinstance(atom, Mul) and any(_is_infinity(a) for a in atom.args) and atom.free_symbols:
@@ -1315,6 +1338,15 @@ def _vanishing_leading_coefficient(expr: Expr, x: Symbol, point: dict[Basic, Bas
     return min(found, key=lambda e: (len(e.free_symbols), str(e)))
 
 
+def _admissible(parameter: Symbol, value: Expr) -> bool:
+    """Whether the assumptions of the symbol ``parameter`` allow the
+    rational ``value``."""
+    checks = ((parameter.is_positive, value.is_positive), (parameter.is_negative, value.is_negative),
+              (parameter.is_nonnegative, value.is_nonnegative), (parameter.is_nonpositive, value.is_nonpositive),
+              (parameter.is_nonzero, value.is_nonzero), (parameter.is_integer, value.is_integer))
+    return all(holds is not True or value_holds is True for holds, value_holds in checks)
+
+
 def _points_of(case: Boolean, parameters: list[Symbol], count: int) -> list[dict[Basic, Basic]]:
     """Up to ``count`` rational points of the parameters at which the case
     holds, spread over the candidate values."""
@@ -1322,6 +1354,10 @@ def _points_of(case: Boolean, parameters: list[Symbol], count: int) -> list[dict
                               Integer(1), Integer(5), Integer(-3), Integer(-2), Integer(-4)]
     found: list[dict[Basic, Basic]] = []
     for choice in itertools.product(candidates, repeat=len(parameters)):
+        if not all(_admissible(parameter, value) for parameter, value in zip(parameters, choice)):
+            # (a point which the assumptions of a symbol exclude: p = -1 for a positive p, where (-1)**x has no
+            # limit, made the piece 0 of p**x under p < 1 an unevaluated limit)
+            continue
         point: dict[Basic, Basic] = dict(zip(parameters, choice))
         try:
             holds = isinstance(case._xreplace_evaluated(point), BooleanTrue)

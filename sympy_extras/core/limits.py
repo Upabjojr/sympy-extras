@@ -83,6 +83,28 @@ def limit(e: ExprLike, z: Symbol, z0: ExprLike, dir: str = "+", cases: bool = Fa
     unevaluated ``Limit`` as the last case when a parameter may be
     complex. With nothing special found, the generic value alone.
 
+    Unevaluated sums, integrals, products and limits in ``z`` are
+    evaluated first, ``z`` taken with the sign it has next to ``z0``, or
+    taken at the point when ``z`` is a bound (``Integral(sin(s)/s, s, 0,
+    x)`` at ``oo`` is the improper integral); when that fails the limit
+    stays unevaluated, it raises no error. ``Piecewise`` is replaced by
+    the piece which holds next to ``z0``; when that depends on the sign
+    of an expression of the parameters, and the limit with it,
+    ``UnknownSignError`` is raised, which ``cases=True`` splits; a
+    ``Piecewise`` whose conditions are in the parameters only gives the
+    ``Piecewise`` of the limits of its pieces. ``floor``, ``ceiling``
+    and ``frac`` of an argument which tends to a point with parameters
+    from one side take their one-sided values at every point:
+    ``floor(x + r)`` at ``0`` from the left is ``ceiling(r) - 1``. A
+    function whose argument tends with real parameters to a real point
+    from off the real axis, where a cut may lie for some of their values
+    (``log(r + I*x)`` at ``0`` from the left, ``log(r)`` for ``r > 0``
+    and ``log(-r) - I*pi`` for ``r < 0``), raises ``UnknownSignError``
+    for the expression whose sign decides, and stays unevaluated when the
+    value found is the one from the other side of the cut for every sign
+    (docs/conventions.md, *Limits with unevaluated objects, pieces and
+    cuts*).
+
     Examples
     ========
 
@@ -103,46 +125,430 @@ def limit(e: ExprLike, z: Symbol, z0: ExprLike, dir: str = "+", cases: bool = Fa
     >>> r = Symbol('r', real=True)
     >>> limit(x**r, x, 0, cases=True)
     Piecewise((0, r > 0), (1, Eq(r, 0)), (oo, r < 0))
+    >>> from sympy_extras.concrete.expr_with_limits import Sum
+    >>> from sympy_extras.functions import factorial, floor, log
+    >>> from sympy_extras.functions.elementary.piecewise import Piecewise
+    >>> k = Symbol('k', integer=True)
+    >>> limit(Sum(x**k/factorial(k), (k, 0, oo)), x, 0), limit(floor(x + r), x, 0, '-')
+    (1, ceiling(r) - 1)
+    >>> limit(Piecewise((1, x < r), (2, True)), x, 0, '+', cases=True)
+    Piecewise((1, r > 0), (2, True))
     """
     return Limit(e, z, z0, dir).doit(deep=False, cases=cases)
 
 
-def _sums_in_the_variable(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
-    """The limit of an expression with sums whose limits have the
-    variable ``z`` (Gruntz's algorithm has no mrv set for a ``Sum``,
-    sympy/sympy#6491): a constant times ``Sum(f, (k, a, z))`` with ``f``
-    and ``a`` free of ``z`` at ``z0 = oo`` is the series ``Sum(f, (k, a,
-    oo))``, the limit of its partial sums by definition; otherwise the
-    sums are evaluated and the limit is that of the closed forms.
-    ``None`` when there is no such sum or a sum stays unevaluated."""
-    from sympy_extras.concrete.expr_with_limits import Sum
-    nodes = [node for node in e.atoms(Sum) if isinstance(node, Sum) and any(
-        bound.has(z) for _, lower, upper in node.limits for bound in (lower, upper))]
-    if not nodes:
+def _unevaluated_nodes(e: Basic, z: Symbol) -> list[Expr]:
+    """The outermost unevaluated sums, products, integrals and limits of
+    ``e`` in which ``z`` is free (Gruntz's algorithm has no mrv set for
+    them)."""
+    from sympy_extras.concrete.expr_with_limits import ExprWithLimits
+    from sympy_extras.integrals.integral import Integral
+    found: list[Expr] = []
+
+    def visit(node: Basic) -> None:
+        if z not in node.free_symbols:
+            return
+        if isinstance(node, (ExprWithLimits, Integral, Limit)):
+            if node not in found:
+                found.append(node)
+            return
+        for a in node.args:
+            visit(a)
+
+    visit(e)
+    return found
+
+
+#: the unevaluated nodes which :func:`_unevaluated_in_the_variable` is evaluating (their values may hold them again,
+#: in the case of a ``Piecewise`` where a series is not found to converge)
+_EVALUATING: set[Expr] = set()
+
+
+def _partial_to_infinity(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
+    """The limit of a constant times ``Sum(f, (k, a, z))``, ``Product(f,
+    (k, a, z))`` or ``Integral(f, s, a, z)`` with ``f`` and ``a`` free of
+    ``z`` at ``z0 = oo``: the series, the infinite product or the improper
+    integral to ``oo``, the limit of the partial sums, products or
+    integrals by definition (sympy/sympy#6491). ``None`` for another
+    expression, or when the series, product or integral is not found or
+    is not found to converge."""
+    from sympy_extras.concrete.expr_with_limits import Product, Sum
+    from sympy_extras.integrals.integral import Integral
+    from sympy_extras._timeout import attempt
+    from sympy_extras.settings import settings
+    if not isinstance(z0, Infinity):
         return None
     constant, rest = e.as_independent(z, as_Add=False)
-    if isinstance(z0, Infinity) and isinstance(rest, Sum) and len(rest.limits) == 1 and not rest.function.has(z):
+    infinite: Expr
+    if isinstance(rest, (Sum, Product)) and len(rest.limits) == 1 and not rest.function.has(z):
         k, lower, upper = rest.limits[0]
-        if upper == z and not lower.has(z):
-            infinite = Sum(rest.function, (k, lower, oo))
-            series = infinite.doit()
-            # (the series unevaluated where it is not found to converge, a case of a Piecewise: this limit there)
-            dropped: dict[Basic, Basic] = {infinite: Integer(0)}
-            unevaluated: dict[Basic, Basic] = {infinite: Limit(rest, z, z0, dir)}
-            if not series.xreplace(dropped).has(Sum) and series != infinite:
-                return constant * as_expr(series.xreplace(unevaluated))
-    rule: dict[Basic, Basic] = {}
-    for node in nodes:
-        done = node.doit()
-        if done.has(Sum):
+        if upper != z or lower.has(z):
             return None
-        rule[node] = done
-    replaced = as_expr(e.xreplace(rule))
+        infinite = Sum(rest.function, (k, lower, oo)) if isinstance(rest, Sum) else Product(rest.function, (k, lower, oo))
+    elif isinstance(rest, Integral) and rest.bounds is not None and not rest.function.has(z):
+        lower, upper = rest.bounds
+        if upper != z or lower.has(z):
+            return None
+        infinite = Integral(rest.function, rest.variable, lower, oo)
+    else:
+        return None
+    total = attempt(infinite.doit, settings.timeout, native=True)
+    if total is None or total == infinite:
+        return None
+    # (the series unevaluated where it is not found to converge, a case of a Piecewise: this limit there)
+    dropped: dict[Basic, Basic] = {infinite: Integer(0)}
+    unevaluated: dict[Basic, Basic] = {infinite: Limit(rest, z, z0, dir)}
+    if _unevaluated_nodes(total.xreplace(dropped), z) or total.xreplace(dropped).has(type(infinite)):
+        return None
+    if isinstance(infinite, Integral) and total.is_finite is not True:
+        # (an improper integral which the integrator does not find to converge says nothing of the limit)
+        return None
+    return constant * as_expr(total.xreplace(unevaluated))
+
+
+def _unevaluated_in_the_variable(e: Expr, z: Symbol, z0: Expr, dir: str, deep: bool) -> Optional[Expr]:
+    """The limit of an expression with unevaluated sums, products,
+    integrals or limits in which the variable ``z`` is free (Gruntz's
+    algorithm has no mrv set for them: SymPy raises
+    ``NotImplementedError``): the nodes evaluated (within the time limit
+    of the settings) and the limit of the closed forms; the series, the
+    infinite product or the improper integral for the partial sums,
+    products or integrals to ``z`` at infinity
+    (:func:`_partial_to_infinity`). ``None`` when there is no such node
+    or none is evaluated; an unevaluated ``Limit`` when the limit of the
+    closed forms is not found.
+
+    ``limit(Sum(x**k/factorial(k), (k, 0, oo)), x, 0)`` (``exp(x)``) and
+    ``limit(Integral(sin(s)/s, s, 0, x), x, oo)`` raised
+    ``NotImplementedError``; they are 1 and ``pi/2``."""
+    from sympy_extras._timeout import attempt
+    from sympy_extras.settings import settings
+    nodes = [node for node in _unevaluated_nodes(e, z) if node not in _EVALUATING]
+    if not nodes:
+        return None
+    at_infinity = _partial_to_infinity(e, z, z0, dir)
+    if at_infinity is not None:
+        return at_infinity
+    rule: dict[Basic, Basic] = {}
+    # (the variable with the sign it has next to z0: the integral of exp(-x*s) over (0, oo) is 1/x for x > 0, the
+    # inner limit of x**y at 0 is 0 for y > 0)
+    signed = _signed_variable(z, z0, dir)
+    for node in nodes:
+        written = as_expr(node._xreplace_evaluated({z: signed}))
+        done = attempt(written.doit, settings.timeout, native=True)
+        if done is None or done == written or (isinstance(done, Limit) and done.has(signed)):
+            continue
+        rule[node] = as_expr(done._xreplace_evaluated({signed: z}))
+    if not rule:
+        return None
+    replaced = as_expr(e._xreplace_evaluated(rule))
+    _EVALUATING.update(nodes)
     try:
-        found = limit(replaced, z, z0, dir)
+        return Limit(replaced, z, z0, dir)._doit_with_rules(deep)
+    except NotImplementedError as error:
+        if _depends_on_a_sign(error):
+            raise
+        return Limit(e, z, z0, dir)
+    except (ValueError, TypeError, PoleError):
+        return Limit(e, z, z0, dir)
+    finally:
+        _EVALUATING.difference_update(nodes)
+
+
+def _signs_undecided(value: Expr) -> bool:
+    """Whether the limit ``value`` holds a sign which its parameters
+    decide: a power of ``oo`` or of 0 with a parameter in the exponent
+    (``oo**t``, ``0**t``), or ``sign(u)`` and ``oo*u`` for an expression
+    ``u`` of real parameters (``oo*sign(t)``; for complex ones they are a
+    direction, not cases)."""
+    from sympy_extras.functions.elementary.complexes import Sign
+    from .mul import Mul
+    from .power import Pow
+    infinities = (Infinity, NegativeInfinity, ComplexInfinity)
+    for node in value.atoms(Pow):
+        if isinstance(node, Pow) and node.exp.free_symbols and (
+                isinstance(node.base, infinities) or (node.base.is_zero is True and node.base.is_number)):
+            return True
+    for node in value.atoms(Sign):
+        if isinstance(node, Sign) and node.free_symbols and all(s.is_extended_real for s in node.free_symbols):
+            return True
+    for node in value.atoms(Mul):
+        if isinstance(node, Mul) and any(isinstance(a, infinities) for a in node.args) and node.free_symbols \
+                and all(s.is_extended_real for s in node.free_symbols):
+            return True
+    return False
+
+
+def _two_sided(whole: Limit, right: Expr, left: Expr) -> Expr:
+    """The limit from both sides of the limits ``right`` and ``left``
+    from the two sides: their common value, ``zoo`` for two infinities,
+    ``whole`` (the unevaluated limit) when one side is not found;
+    ``ValueError`` when they differ."""
+    if isinstance(right, Limit) or isinstance(left, Limit):
+        # (one side not found is no proof that the sides differ: limit(x*loggamma(1/x), x, 0, '+-') raised
+        # "The limit does not exist" with the unevaluated limit from the left in the message; SymPy too)
+        return whole
+    if right == left:
+        return left
+    if right.is_infinite is True and left.is_infinite is True:
+        return zoo
+    raise ValueError("The limit does not exist since left hand limit = %s and right hand limit = %s"
+                     % (left, right))
+
+
+def _conditions_in_the_variable(e: Basic, z: Symbol) -> bool:
+    """Whether ``e`` has a ``Piecewise`` with ``z`` in a condition."""
+    from sympy_extras.functions.elementary.piecewise import Piecewise
+    return any(isinstance(node, Piecewise) and any(z in pair.cond.free_symbols for pair in node.args)
+               for node in e.atoms(Piecewise))
+
+
+def _sign_of_a_number(error: Exception) -> bool:
+    """Whether the expression whose sign ``error`` asks for (its text
+    after "sign of") has no symbols."""
+    from .parsing import ParseUnsupported, parse
+    text = str(error)
+    at = text.find('sign of ')
+    if at < 0:
+        return False
+    try:
+        e = parse(text[at + len('sign of '):].strip())
+    except (ParseUnsupported, ValueError, TypeError, SyntaxError, NameError):
+        return False
+    return isinstance(e, Expr) and not e.free_symbols
+
+
+def _depends_on_a_sign(error: Exception) -> bool:
+    """Whether ``error`` says that the limit depends on the sign of an
+    expression (``UnknownSignError``, Gruntz's "Result depends on the sign
+    of ..."), which ``cases=True`` splits."""
+    return isinstance(error, UnknownSignError) or 'depends on the sign' in str(error)
+
+
+class _SignNeeded(Exception):
+    """Whether a condition holds next to the limit point depends on the
+    sign of ``expression``, an expression of the parameters."""
+
+    def __init__(self, expression: Expr) -> None:
+        Exception.__init__(self, str(expression))
+        self.expression: Final[Expr] = expression
+
+
+def _signed_variable(z: Symbol, z0: Expr, dir: str) -> Symbol:
+    """A dummy for ``z`` with the sign it has next to the real point
+    ``z0`` on the side ``dir`` (and its other assumptions: integer);
+    ``z`` itself when the point is not real or the sign is not known."""
+    if _has_sign(z) or dir not in ('+', '-'):
+        return z
+    positive: Optional[bool] = None
+    if isinstance(z0, Infinity):
+        positive = True
+    elif isinstance(z0, NegativeInfinity):
+        positive = False
+    elif z0.is_zero is True:
+        positive = dir == '+'
+    elif z0.is_extended_positive is True:
+        positive = True
+    elif z0.is_extended_negative is True:
+        positive = False
+    if positive is None:
+        return z
+    if z.is_integer is True:
+        return Dummy(z.name, integer=True, positive=True) if positive else Dummy(z.name, integer=True, negative=True)
+    return Dummy(z.name, positive=True) if positive else Dummy(z.name, negative=True)
+
+
+def _condition_near(condition: Basic, z: Symbol, z0: Expr, dir: str) -> Optional[bool]:
+    """Whether ``condition`` holds at every point next to ``z0`` on the
+    side ``dir`` (``None`` when this is not decided): a relation by the
+    limit of the sign of the difference of its sides, which is that of
+    their limits where these differ (``x < a`` is false next to ``oo``,
+    ``Abs(x) < 1`` true next to 0) and that of the leading term where they
+    are the same (``x > 0`` true next to 0 from the right).
+    :class:`_SignNeeded` when that limit is the sign of an expression of
+    the parameters (``x < t`` next to 0)."""
+    from sympy_extras.functions.elementary.complexes import Sign, sign
+    from .logic import And, BooleanFalse, BooleanTrue, Not, Or
+    from .relational import Eq, Ge, Gt, Le, Lt, Ne, Relational
+    if isinstance(condition, BooleanTrue):
+        return True
+    if isinstance(condition, BooleanFalse):
+        return False
+    if z not in condition.free_symbols:
+        return None
+    if isinstance(condition, (And, Or)):
+        values = [_condition_near(a, z, z0, dir) for a in condition.args]
+        if isinstance(condition, And):
+            return False if False in values else True if all(v is True for v in values) else None
+        return True if True in values else False if all(v is False for v in values) else None
+    if isinstance(condition, Not):
+        inner = _condition_near(condition.args[0], z, z0, dir)
+        return None if inner is None else not inner
+    if not isinstance(condition, Relational):
+        return None
+    difference = condition.lhs - condition.rhs
+    if difference.is_extended_real is False:
+        return None
+    try:
+        found = limit(sign(difference), z, z0, dir)
     except (NotImplementedError, ValueError, TypeError, PoleError):
         return None
-    return None if isinstance(found, Limit) else found
+    if not (isinstance(found, Integer) and found.p in (-1, 0, 1)):
+        coefficient, rest = found.as_coeff_Mul()
+        if isinstance(rest, Sign) and rest.free_symbols and coefficient in (Integer(1), Integer(-1)) \
+                and not isinstance(condition, (Eq, Ne)):
+            # (x < t next to 0: the sign of -t; an equation which holds there at isolated values of the
+            # parameters, Eq(exp(a/x), 1) next to oo at a = 0, is left to the series: the limit stays)
+            raise _SignNeeded(as_expr(rest.args[0]))
+        return None
+    s = found.p
+    if isinstance(condition, Lt):
+        return s < 0
+    if isinstance(condition, Le):
+        return s <= 0
+    if isinstance(condition, Gt):
+        return s > 0
+    if isinstance(condition, Ge):
+        return s >= 0
+    if isinstance(condition, Eq):
+        return s == 0
+    if isinstance(condition, Ne):
+        return s != 0
+    return None
+
+
+def _cases_of_the_parameters(e: Expr, z: Symbol) -> Optional[Expr]:
+    """``e`` as one ``Piecewise`` (``piecewise_fold``) when it has a
+    ``Piecewise`` with ``z`` in its pieces and conditions on the
+    parameters only, whose limit is the ``Piecewise`` of the limits of the
+    pieces; ``None`` otherwise."""
+    from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise_fold
+    if not any(isinstance(node, Piecewise) and node.has(z) and not any(z in pair.cond.free_symbols for pair in node.args)
+               for node in e.atoms(Piecewise)):
+        return None
+    folded = piecewise_fold(e)
+    if not isinstance(folded, Piecewise) or len(folded.args) < 2 \
+            or any(z in pair.cond.free_symbols or pair.expr.has(Piecewise) for pair in folded.args):
+        return None
+    return folded
+
+
+def _rounded_at_parameters(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
+    """``e`` with its ``floor``, ``ceiling`` and ``frac`` of a real
+    argument ``a`` which tends to a point ``a0`` with parameters from one
+    side written by their values next to ``z0``, which hold for every
+    ``a0``: from below ``floor(a) = ceiling(a0) - 1`` and ``ceiling(a) =
+    ceiling(a0)``, from above ``floor(a) = floor(a0)`` and ``ceiling(a) =
+    floor(a0) + 1``, and ``frac(a) = a - floor(a)``. ``None`` when there
+    is no such function. The limit of ``floor(x + t)`` at 0 from the left
+    was ``floor(t)``, which is ``t`` at an integer ``t``, where the limit
+    is ``t - 1``."""
+    from sympy_extras.functions.elementary.complexes import sign
+    from sympy_extras.functions.elementary.integers import Ceiling, Floor, Frac, ceiling, floor
+    real = Dummy('x', real=True)
+    rules: dict[Basic, Basic] = {}
+    for node in e.atoms(Floor, Ceiling, Frac):
+        if not isinstance(node, (Floor, Ceiling, Frac)) or not node.has(z):
+            continue
+        a = as_expr(node.args[0])
+        if as_expr(a.subs(z, real)).is_extended_real is not True:
+            continue
+        try:
+            a0 = limit(a, z, z0, dir)
+            if isinstance(a0, Limit) or not a0.free_symbols or a0.has(z) or a0.is_extended_real is not True \
+                    or a0.is_finite is not True:
+                continue
+            side = limit(sign(a - a0), z, z0, dir)
+        except (NotImplementedError, ValueError, TypeError, PoleError):
+            continue
+        if not (isinstance(side, Integer) and side.p in (-1, 1)):
+            continue
+        below = floor(a0) if side.p == 1 else ceiling(a0) - 1
+        if isinstance(node, Floor):
+            rules[node] = below
+        elif isinstance(node, Ceiling):
+            rules[node] = floor(a0) + 1 if side.p == 1 else ceiling(a0)
+        else:
+            rules[node] = a - below
+    if not rules:
+        return None
+    return as_expr(e._xreplace_evaluated(rules))
+
+
+def _same_whatever_the_sign(e: Expr, node: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
+    """A piece of the ``Piecewise`` ``node`` of ``e`` with which ``e`` has
+    the same limit as with each of the others, when which of them holds
+    next to ``z0`` depends on the sign of an expression of the parameters
+    (so that the limit does not); ``None`` otherwise."""
+    from sympy_extras.functions.elementary.piecewise import Piecewise
+    if not isinstance(node, Piecewise):
+        return None
+    common: Optional[Expr] = None
+    for pair in node.args:
+        try:
+            found = limit(as_expr(e._xreplace_evaluated({node: pair.expr})), z, z0, dir)
+        except (NotImplementedError, ValueError, TypeError, PoleError):
+            return None
+        if isinstance(found, Limit) or (common is not None and found != common):
+            return None
+        common = found
+    return node.args[0].expr if common is not None else None
+
+
+def _piecewise_near(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
+    """``e`` with each ``Piecewise`` whose conditions have the variable
+    ``z`` written as the piece which holds next to ``z0`` on the side
+    ``dir`` (:func:`_condition_near`; the conditions on the parameters
+    only are kept as cases); ``None`` when there is none or no piece is
+    decided. ``limit(Piecewise((x, x < a), (x**2, True)), x, oo)`` raised
+    an invalid comparison of ``zoo``. ``UnknownSignError`` when the piece
+    which holds depends on the sign of an expression of the parameters
+    and the limit with it too (``Piecewise((1, x < t), (2, True))`` next to
+    0: 1 for ``t > 0``, 2 for ``t <= 0``, where the limit was 2)."""
+    from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
+    from .logic import Boolean, BooleanTrue, true
+    rules: dict[Basic, Basic] = {}
+
+    def visit(node: Basic) -> None:
+        if z not in node.free_symbols:
+            return
+        if isinstance(node, Piecewise) and any(z in pair.cond.free_symbols for pair in node.args):
+            pieces: list[tuple[Expr, Boolean]] = []
+            decided = False
+            for pair in node.args:
+                if z not in pair.cond.free_symbols:
+                    pieces.append((pair.expr, pair.cond))
+                    if isinstance(pair.cond, BooleanTrue):
+                        decided = True
+                        break
+                    continue
+                try:
+                    holds = _condition_near(pair.cond, z, z0, dir)
+                except _SignNeeded as needed:
+                    piece = _same_whatever_the_sign(e, node, z, z0, dir)
+                    if piece is not None:
+                        rules[node] = piece
+                        return
+                    raise UnknownSignError("Not sure of sign of %s" % (needed.expression,))
+                if holds is None:
+                    break
+                if holds:
+                    pieces.append((pair.expr, true))
+                    decided = True
+                    break
+            if decided:
+                rules[node] = piecewise(*pieces)
+                return
+            for pair in node.args:
+                visit(pair.expr)
+            return
+        for a in node.args:
+            visit(a)
+
+    visit(e)
+    if not rules:
+        return None
+    return as_expr(e._xreplace_evaluated(rules))
 
 
 #: the sums which :func:`heuristics` is taking the limit of as products of their factors
@@ -164,7 +570,12 @@ def heuristics(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
     from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, Sin, Tan
     rv: Optional[Expr] = None
     if isinstance(z0, Infinity):
-        found = limit(e.subs(z, 1 / z), z, Integer(0), "+")
+        # (an integer z in a dummy without that assumption, which 1/z has not: sin(pi/z) became sin(pi*z) = 0,
+        # so that the limit of m*sin(pi/m) for an integer m was 0, not pi)
+        inverse = z
+        if z.is_integer is True:
+            inverse = Dummy(z.name, positive=True) if z.is_positive is True else Dummy(z.name)
+        found = limit(e.subs(z, 1 / inverse), inverse, Integer(0), "+")
         if isinstance(found, Limit):
             return None
         rv = found
@@ -488,6 +899,18 @@ class Limit(Expr):
                 from sympy_extras.series.branchcuts import contradicted
                 if contradicted(self._expr, found, self._z, self._z0, self._dir):
                     return self
+            if _NESTING.depth == 1 and not isinstance(found, Limit):
+                from sympy_extras.series.branchcuts import undecided_cut
+                undecided = undecided_cut(self._expr, found, self._z, self._z0, self._dir)
+                if isinstance(undecided, NaN):
+                    # the value found is the limit from the other side of a cut for every sign of the points of
+                    # the arguments (asin(1 + v + I*x) at 0 from the right, v > 0, was asin(1 + v)): unevaluated
+                    return self
+                if undecided is not None:
+                    # an argument tends to a point which lies on a cut for some real values of the parameters,
+                    # where the value found is the limit from the other side (log(t + I*x) at 0 from the left was
+                    # log(t)): the limit depends on the sign of that point, which cases=True splits
+                    raise UnknownSignError("Not sure of sign of %s" % (undecided,))
             return found
         finally:
             _NESTING.depth = outside
@@ -498,6 +921,8 @@ class Limit(Expr):
         from sympy_extras.series.limitcases import limit_cases
         from .logic import true
         e, z, z0, dir = self._expr, self._z, self._z0, self._dir
+        from sympy_extras.assumptions.limits import limit as limit_under
+        parameters = (e.free_symbols | z0.free_symbols) - {z}
         generic: Expr
         try:
             generic = self.doit(deep)
@@ -505,13 +930,22 @@ class Limit(Expr):
             # the limit depends on the sign of a parameter (UnknownSignError, "Result depends on the sign of
             # sign(a)"): split by the signs (the conditions are those of real parameters, so the unevaluated limit
             # stays for the others); the error stays when they do not decide it either
-            from sympy_extras.assumptions.limits import limit as limit_under
             generic = limit_under(e, z, z0, dir)
             if isinstance(generic, Limit):
                 raise
-            parameters = (e.free_symbols | z0.free_symbols) - {z}
             if isinstance(generic, Piecewise) and not all(s.is_extended_real for s in parameters):
                 generic = piecewise(*[(pair.expr, pair.cond) for pair in generic.args], (Limit(e, z, z0, dir), true))
+        else:
+            if _signs_undecided(generic):
+                # a value which holds the sign of a parameter, oo**t or 0**t (the limits of x**t at oo and at 0 from
+                # the left for a real t were these), oo*sign(t) for a real t: split by the signs as above
+                split = limit_under(e, z, z0, dir)
+                # (a split with a case left unevaluated says less than the value with the sign in it)
+                if not split.has(Limit):
+                    if isinstance(split, Piecewise) and not all(s.is_extended_real for s in parameters):
+                        split = piecewise(*[(pair.expr, pair.cond) for pair in split.args],
+                                          (Limit(e, z, z0, dir), true))
+                    generic = split
 
         def at(point: dict[Symbol, Expr]) -> Optional[Expr]:
             rule: dict[Basic, Basic] = {p: v for p, v in point.items()}
@@ -528,14 +962,30 @@ class Limit(Expr):
         :mod:`sympy_extras.series.limitrules` when the algorithms below do
         not find it."""
         from sympy_extras.functions.combinatorial.factorials import Factorial2
+        from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
         from sympy_extras.series.limitrules import (dominant_modulus_limit, equivalent_limit, limit_by_gammas,
                                                     modulus_limit, with_cases_at_poles, without_catalan)
         z, z0, dir = self._z, self._z0, self._dir
         if isinstance(z0, ComplexInfinity) or not self._expr.has(z):
             return self.doit(deep)
-        summed = _sums_in_the_variable(self._expr, z, z0, dir)
-        if summed is not None:
-            return summed
+        nodes = _unevaluated_nodes(self._expr, z)
+        if dir == '+-' and (nodes or _conditions_in_the_variable(self._expr, z)):
+            # each side by the steps below (the pieces which hold there, the nodes evaluated)
+            right = Limit(self._expr, z, z0, '+')._doit_with_rules(deep)
+            left = Limit(self._expr, z, z0, '-')._doit_with_rules(deep)
+            return _two_sided(self, right, left)
+        near = _piecewise_near(self._expr, z, z0, dir)
+        if near is None:
+            near = _rounded_at_parameters(self._expr, z, z0, dir)
+        if near is not None:
+            through = Limit(near, z, z0, dir)._doit_with_rules(deep)
+            return self if isinstance(through, Limit) else through
+        folded = _cases_of_the_parameters(self._expr, z)
+        if isinstance(folded, Piecewise):
+            # the limit of each piece under its condition (the limit of Piecewise((x, Eq(t, 0)), (sin(x)/x, True))
+            # at 0 stayed unevaluated)
+            return piecewise(*[(Limit(pair.expr, z, z0, dir)._doit_with_rules(deep), pair.cond)
+                               for pair in folded.args])
         e = without_catalan(self._expr, z, z0)
         cases = with_cases_at_poles(e, z, z0, dir)
         if cases is not None:
@@ -552,8 +1002,18 @@ class Limit(Expr):
             found = (self if e == self._expr else Limit(e, z, z0, dir)).doit(deep)
         except NotImplementedError as error:
             refused = error
+        except (ValueError, TypeError, PoleError):
+            if not nodes:
+                raise
+            found = self
         if not isinstance(found, Limit):
             return found
+        if nodes:
+            # the sums, products, integrals and limits evaluated (after the algorithms, which find the limits of
+            # some integrals by their series, at once where the integrator takes seconds to give up)
+            evaluated = _unevaluated_in_the_variable(self._expr, z, z0, dir, deep)
+            if evaluated is not None and not isinstance(evaluated, Limit):
+                return evaluated
         if dir != '+-':
             for rule in (modulus_limit, dominant_modulus_limit, equivalent_limit, limit_by_gammas):
                 try:
@@ -563,6 +1023,14 @@ class Limit(Expr):
                 if value is not None:
                     return value
         if refused is not None:
+            if _depends_on_a_sign(refused) and _sign_of_a_number(refused):
+                # the sign of a number which is not real (exp(I/x) at 0, exp(I*x) at oo: "Result depends on the sign
+                # of I"): no parameter decides it, the values turn on a circle; the limit stays
+                return self
+            if nodes and not _depends_on_a_sign(refused):
+                # (Gruntz's algorithm has no mrv set for a sum, product, integral or limit which is not evaluated:
+                # limit(Sum(1/(k**k + x), (k, 1, oo)), x, 0) raised NotImplementedError; it stays)
+                return self
             raise refused
         return found if e == self._expr else self
 
@@ -744,18 +1212,7 @@ class Limit(Expr):
         from .numbers import Exp1
         e, z, z0, dir = self._expr, self._z, self._z0, self._dir
         if dir == '+-':
-            r = limit(e, z, z0, dir='+')
-            left = limit(e, z, z0, dir='-')
-            if isinstance(r, Limit) or isinstance(left, Limit):
-                # (one side not found is no proof that the sides differ: limit(x*loggamma(1/x), x, 0, '+-') raised
-                # "The limit does not exist" with the unevaluated limit from the left in the message; SymPy too)
-                return self
-            if r == left:
-                return left
-            if r.is_infinite is True and left.is_infinite is True:
-                return zoo
-            raise ValueError("The limit does not exist since left hand limit = %s and right hand limit = %s"
-                             % (left, r))
+            return _two_sided(self, limit(e, z, z0, dir='+'), limit(e, z, z0, dir='-'))
         if isinstance(z0, ComplexInfinity):
             raise NotImplementedError("Limits at complex infinity are not implemented")
         if z0.is_infinite is True:
@@ -941,6 +1398,17 @@ class Limit(Expr):
                     if _is_number(cdir, -1):
                         return -oo * sign(coeff) * Integer(-1)**(Integer(1) + ex)
                     return zoo
+                if ex.is_number and ex.is_extended_real is False and coeff.is_zero is False:
+                    # an exponent which is not real: the modulus of c*t**ex is |c|*t**re(ex) and its argument
+                    # turns with im(ex)*log(t), so the limit is 0, zoo or none (on a circle) by the sign of re(ex)
+                    # (the limit of x**(1 + I) at 0 raised "Not sure of sign of 1 + I")
+                    real_part = re(ex)
+                    if real_part.is_positive is True:
+                        return Integer(0)
+                    if real_part.is_negative is True:
+                        return zoo
+                    if real_part.is_zero is True:
+                        return self
                 raise UnknownSignError("Not sure of sign of %s" % (ex,))
 
         if z0.is_finite is True and cdir != 0:

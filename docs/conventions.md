@@ -238,6 +238,63 @@ number. The alternative, the generic value only, is `core.limits.limit`.
 
 ```
 
+### Limits with unevaluated objects, pieces and cuts
+
+`limit` evaluates the sums, integrals, products and limits in its variable
+first, with the variable taken with its sign next to the point (`x**y` at
+`y = 0` is `1` for `x > 0`), or takes them at the point when the variable
+is a bound (`Integral(sin(s)/s, (s, 0, x))` at `oo` is the improper
+integral). When that fails the limit stays unevaluated: it raises no error
+(SymPy raises). The alternative, an error, would stop every integral or
+sum whose value holds such a limit.
+
+A `Piecewise` is replaced by the piece which holds next to the point. When
+that piece depends on the sign of an expression of the parameters, and the
+limit with it, `UnknownSignError` is raised, as for a power of unknown
+sign, and `cases=True` splits it. Conditions in the parameters only keep
+their cases, with the limit of each piece.
+
+A function whose argument tends with real parameters to a real point from
+off the real axis may meet its cut there for some values of them: the value
+at the point is the limit from one side of the cut only. The generic limit
+is then not given: `UnknownSignError` for the expression whose sign
+decides (SymPy 1.14 gives the value at the point, `log(t)` and `sqrt(t)`
+for `log(t + I*x)` and `sqrt(t + I*x)` at `0` from the left, wrong for
+`t < 0`). When that value is wrong whatever the sign of that expression
+(`asin(1 + v + I*x)` at `0` from the right with `v > 0`), the limit stays
+unevaluated.
+
+```python
+>>> from sympy_extras.core import I, Symbol
+>>> from sympy_extras.functions import factorial, floor, log, sin
+>>> from sympy_extras.functions.elementary.piecewise import Piecewise
+>>> from sympy_extras.concrete.expr_with_limits import Sum
+>>> from sympy_extras.integrals.integral import Integral
+>>> r, s, j = Symbol('r', real=True), Symbol('s'), Symbol('j', integer=True)
+>>> limit(Sum(x**j/factorial(j), (j, 0, oo)), x, 0), limit(Integral(sin(s)/s, s, 0, x), x, oo)
+(1, pi/2)
+>>> limit(Sum(1/(j**j + x), (j, 1, oo)), x, 0)
+Limit(Sum(1/(j**j + x), (j, 1, oo)), x, 0, dir='+')
+>>> limit(Piecewise((1, x < r), (2, True)), x, 0, '+', cases=True)
+Piecewise((1, r > 0), (2, True))
+>>> limit(Piecewise((x, Eq(r, 0)), (sin(x)/x, True)), x, 0)
+Piecewise((0, Eq(r, 0)), (1, True))
+>>> limit(floor(x + r), x, 0, '-'), limit(x**r, x, oo, cases=True)
+(ceiling(r) - 1, Piecewise((oo, r > 0), (1, Eq(r, 0)), (0, r < 0)))
+>>> limit(log(r + I*x), x, 0, '-')
+Traceback (most recent call last):
+...
+sympy_extras.core.coreerrors.UnknownSignError: Not sure of sign of r
+>>> limit(log(r + I*x), x, 0, '-', cases=True)
+Piecewise((log(r), r > 0), (-oo, Eq(r, 0)), (log(r) - 2*I*pi, r < 0))
+
+```
+
+`floor`, `ceiling` and `frac` of an argument which tends to a point with
+parameters from one side take the one-sided values which hold at every
+point, `ceiling(r) - 1` for `floor(x + r)` from the left, not `floor(r)`,
+which is wrong at the integers.
+
 ### Limits of functions of unknown growth
 
 Gruntz's algorithm compares the growth of the parts of an expression. SymPy's
