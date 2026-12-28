@@ -834,7 +834,11 @@ class Limit(Expr):
         if e.is_meromorphic(z, z0):
             mz = z
             if isinstance(z0, Infinity):
-                newe = e.subs(z, 1 / z)
+                # not SymPy's: 1/z in a variable of its own (with the assumptions of an integer z, sin(pi/z) became
+                # sin(pi*z), which is 0: the limit of m*sin(pi/m) at oo for an integer m was 0, and that of
+                # sin(pi/(2*m)) for an odd m was -I; SymPy has both)
+                mz = Dummy('z', positive=True)
+                newe = e.subs(z, 1 / mz)
                 cdir = -cdir
             else:
                 mz = _shifted_variable(z, z0, dir)
