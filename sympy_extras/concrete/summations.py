@@ -31,7 +31,10 @@ Examples
 >>> summation(i**2, (i, 1, n)), summation(x**i, (i, 0, n))
 (n**3/3 + n**2/2 + n/6, Piecewise((n + 1, Eq(x, 1)), ((1 - x**(n + 1))/(1 - x), True)))
 >>> summation(1/(i*(i + 1)), (i, 1, n)), summation(i, (i, 1, 4))
-(1 - 1/(n + 1), 10)
+(Piecewise((1 - 1/(n + 1), n >= 0), (Sum(1/(i*(i + 1)), (i, 1, n)), True)), 10)
+
+(below ``n = 0`` the reversed range has the term at ``i = 0``, ``1/0``:
+the closed form, 2 at ``n = -2``, is not the sum there.)
 """
 # ---------------------------------------------------------------------
 # PORTED FROM SYMPY: sympy/concrete/summations.py (Sum.doit, summation,
@@ -296,18 +299,13 @@ def eval_sum(f: Expr, limits: Limits, special_values: bool = True) -> Optional[E
         from ._sum_methods import sum_by_methods
         value = sum_by_methods(f, i, a, b)
     if value is not None:
-        from ._sum_checks import (joined_cases, with_cases_at_joint_points, with_cases_at_the_ends, with_cases_at_zero_powers,
-                                  with_cases_below_a_bound, with_cases_on_reversed_ranges, with_point_cases,
-                                  with_pole_cases, with_range_condition)
-        # (the sum of z**k*(k + 1)*binomial(n, k) from 2 was the sum of two Piecewise, without a case at z = 0)
-        value = joined_cases(_merge_point_cases(value), f, i, a, b)
-        value = with_range_condition(with_cases_below_a_bound(value, f, i, a, b), f, i, a, b)
-        value = with_pole_cases(value, f, i, a, b, special_values)
-        value = with_point_cases(value, f, i, a, b, special_values)
-        if special_values:
-            value = with_cases_on_reversed_ranges(with_cases_at_zero_powers(value, f, i, a, b), f, i, a, b)
-            value = with_cases_at_joint_points(value, f, i, a, b)
-        value = _without_undefined_branches(with_cases_at_the_ends(value, f, i, a, b), f, (i, a, b))
+        try:
+            value = _checked_value(value, f, i, a, b, special_values)
+        except ValueError:
+            # (a function evaluated by a check at a point where it raises: the checks take tribonacci(-1),
+            # fibonacci(0, x), ... as undefined, see _sum_checks.term_at; another such point leaves the sum
+            # unevaluated rather than unchecked, or an error)
+            return None
         # (a pole in the range whatever the parameters: not evaluated)
         return None if value == sum_(f, (i, a, b)) else value
     powers = _exponentials_as_powers(f, i)
@@ -318,6 +316,27 @@ def eval_sum(f: Expr, limits: Limits, special_values: bool = True) -> Optional[E
     if definite:
         return eval_sum_direct(f, (i, a, b))
     return None
+
+
+def _checked_value(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr, special_values: bool) -> Expr:
+    """``value``, the sum of ``f`` from ``a`` to ``b`` found by a method of
+    :func:`eval_sum`, with the cases of :mod:`~sympy_extras.concrete._sum_checks`:
+    the limits below the range, the poles, the isolated values of the
+    parameters, the ends of the range, the redundant cases dropped."""
+    from ._sum_checks import (joined_cases, with_cases_at_joint_points, with_cases_at_the_ends,
+                              with_cases_at_zero_powers, with_cases_below_a_bound, with_cases_on_reversed_ranges,
+                              with_point_cases, with_pole_cases, with_range_condition, without_redundant_cases)
+    # (the sum of z**k*(k + 1)*binomial(n, k) from 2 was the sum of two Piecewise, without a case at z = 0)
+    value = joined_cases(_merge_point_cases(value), f, i, a, b)
+    value = with_range_condition(with_cases_below_a_bound(value, f, i, a, b), f, i, a, b)
+    value = with_pole_cases(value, f, i, a, b, special_values)
+    value = with_point_cases(value, f, i, a, b, special_values)
+    if special_values:
+        value = with_cases_on_reversed_ranges(with_cases_at_zero_powers(value, f, i, a, b), f, i, a, b)
+        value = with_cases_at_joint_points(value, f, i, a, b)
+    value = _without_undefined_branches(with_cases_at_the_ends(value, f, i, a, b), f, (i, a, b))
+    # (the cases of the q-Chu-Vandermonde sum at c = 0, n = 1 and n = 2 had the value of the general branch)
+    return without_redundant_cases(value)
 
 
 def _exponentials_as_powers(f: Expr, i: Symbol) -> Optional[tuple[Expr, dict[Basic, Basic]]]:

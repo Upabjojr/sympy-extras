@@ -105,7 +105,6 @@ from typing import Callable, Final, Generic, Optional, TypeVar
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
-from sympy_extras.core.function import DefinedFunction
 from sympy_extras.core.logic import Boolean, and_, true
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import (ComplexInfinity, GoldenRatio, ImaginaryUnit, Infinity, Integer, NaN, Rational,
@@ -896,12 +895,11 @@ def cfinite_sum_method(f: Expr, i: Symbol, a: Expr, b: Expr) -> Optional[Expr]:
     """The method of :mod:`~sympy_extras.concrete._sum_methods`: the sums
     of C-finite terms (a cheap test first: the term has one of the
     functions). The functions defined from an index on (``tribonacci``,
-    ``fibonacci(m, x)``) are taken in infinite sums only: the cases of
-    :func:`~sympy_extras.concrete.summations.eval_sum` evaluate a finite
-    sum below its range (Karr's convention), where they raise
-    ``ValueError``; :func:`cfinite_sum` sums them."""
+    ``fibonacci(m, x)``) are summed over finite ranges too: the checks of
+    :func:`~sympy_extras.concrete.summations.eval_sum`, which evaluate the
+    summand below the range (Karr's convention), take a term which raises
+    ``ValueError`` there as undefined (they had vetoed these sums, known
+    bugs, batch 29)."""
     if not _has_atoms(f):
-        return None
-    if not isinstance(b, Infinity) and any(_family_of(_e(node)) in _LOWEST for node in f.atoms(DefinedFunction)):
         return None
     return cfinite_sum(f, i, a, b)

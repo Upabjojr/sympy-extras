@@ -23,7 +23,7 @@ function (see AGENTS.md).
 | [Special values of hypergeometric functions](#special-values-of-hypergeometric-functions) | generic gamma form, cases where a polynomial factor of its denominator vanishes | substitute the parameters first |
 | [First values of a recurrence](#the-first-values-of-a-recurrence) | free | none |
 | [Satisfiable with nothing to assign](#satisfiable-with-nothing-to-assign) | `True` | none |
-| [Sums over reversed ranges](#sums-over-reversed-ranges) | Karr's convention | none |
+| [Sums over reversed ranges](#sums-over-reversed-ranges) | Karr's convention; a closed form down to the first undefined term | none |
 | [Sums of rational functions with irrational or complex poles](#sums-of-rational-functions-with-irrational-or-complex-poles) | polygamma functions at `a - r`, pairs of poles of integer sum reflected to `pi*cot`, real functions without parameters | none |
 | [Euler sums and series of zeta values](#euler-sums-and-series-of-zeta-values) | closed forms on `Abs(w) < 1` and where every part converges; zeta series without parameters | none |
 | [A definite sum without a closed form](#a-definite-sum-without-a-closed-form) | `sum_recurrence`: the recurrence (holding for `n >= 0` as written) and the first values; an identity in the parameters | `holonomic_sequence` of the pair, `homogeneous=True` |
@@ -191,6 +191,13 @@ Piecewise((n + 1, Eq(a, 1)), ((1 - a**(n + 1))/(1 - a), True))
 
 The powers `M**n` of a singular matrix follow the same rule at the small
 values of `n`, which Mathematica leaves out.
+
+A case is made only where the closed form after it fails: `summation` drops
+a case at a point whose value the later branches have there, after checking
+that they are defined at the point and give the same value (known bugs,
+batch 29: the q-Chu–Vandermonde sum had four cases at `c = 0` and `n = 1, 2`
+with the values of the general branch, unsimplified). A case whose point is
+a pole of a later branch stays.
 
 The solutions of an equation are generic unless `cases=True` is given:
 
@@ -583,6 +590,27 @@ Piecewise((-1, n <= 0), (0, True))
 >>> from sympy_extras.core import Rational
 >>> summation(1, (k, 0, Rational(1, 2)))
 3/2
+
+```
+
+A closed form found for the sums over the range holds below it only as far
+as the terms of the reversed ranges are defined, and as far as it agrees
+with them: for an integer symbol `n` the sum keeps its closed form down to
+the first undefined term (or the first value which differs), and stays a
+`Sum` below. The sum of `1/((k + 1)*(k + 2))` from 0 to `n` is `1 - 1/(n +
+2)` for `n >= -1`; at `n = -3` it is minus the terms at `k = -2` and `k =
+-1`, which divide by 0, not the value 2 of the closed form (known bugs,
+batch 29: the sum of `(-1)**k*binomial(n, k)/(k + 1)` was `-1` at `n =
+-2`). A symbol which is no integer takes these values only at isolated
+points where the sum is undefined: no case is made for them
+([isolated values](#isolated-values-of-the-parameters)).
+
+```python
+>>> m = Symbol("m", integer=True)
+>>> summation(1/((i + 1)*(i + 2)), (i, 0, m))
+Piecewise((1 - 1/(m + 2), m >= -1), (Sum(1/((i + 1)*(i + 2)), (i, 0, m)), True))
+>>> summation(1/((i + 1)*(i + 2)), (i, 0, Symbol("w")))
+1 - 1/(w + 2)
 
 ```
 
@@ -2572,6 +2600,13 @@ and `pi*log(2)/2` of three `3F2` at 1 (Gradshteyn and Ryzhik 6.141.1,
 is compared with the function at 1 (at `1 - 10**-9` where mpmath has `nan`)
 and refused when they differ or cannot be compared. Otherwise the function
 stays (with `allow_hyper` the `3F2` itself where it has no closed form).
+Slater's sum itself is no value at 1: its series diverge there one by one,
+and only their sum has a limit. `hyperexpand` refuses a result with a
+series which diverges at its argument (a `pFq` with `p = q + 1` at 1 whose
+lower parameters exceed the upper ones by a number of real part at most 0,
+or one with `p > q + 1` which does not end), also with `allow_hyper`
+(known bugs, batch 29: `G^{3,2}_{3,3}(1)` was a sum of three divergent
+`3F2(1)`).
 
 ```python
 >>> from sympy_extras.core import Integer, Rational, Symbol, oo
@@ -2581,6 +2616,9 @@ stays (with `allow_hyper` the `3F2` itself where it has no closed form).
 >>> h = Rational(1, 2)
 >>> hyperexpand(meijerg([h, h, h], [], [0, h], [0], 1))
 8*Catalan
+>>> G = meijerg([0, 0], [-h], [Rational(1, 5), Rational(1, 4), Rational(1, 3)], [], 1)
+>>> hyperexpand(G, allow_hyper=True) == G
+True
 >>> x = Symbol('x')
 >>> meijerint_definite(atan(x)/(x*(1 + x**2)), x, Integer(0), oo)
 (pi*log(2)/2, True)
@@ -2600,13 +2638,6 @@ factor of unknown sign stays.
 
 ## Fox H-functions (Meijer G, task MJ)
 
-Slater's sum itself is no value at 1: its series diverge there one by one,
-and only their sum has a limit. `hyperexpand` refuses a result with a
-series which diverges at its argument (a `pFq` with `p = q + 1` at 1 whose
-lower parameters exceed the upper ones by a number of real part at most 0,
-or one with `p > q + 1` which does not end), also with `allow_hyper`
-(known bugs, batch 29: `G^{3,2}_{3,3}(1)` was a sum of three divergent
-`3F2(1)`).
 ### When `foxh` returns a G-function
 
 `foxh` returns a `meijerg` when every scale is 1, and an unevaluated
@@ -2616,9 +2647,6 @@ of Gauss' multiplication formula has many more parameters and a power
 `z` is positive or the exponent is 1), so it is asked for with
 `as_meijerg()`. A scale which is not positive is refused (`ValueError`).
 `H^{m,n}_{p,q}` is zero when `m = 0` and `Delta > 0`, or `n = 0` and
->>> G = meijerg([0, 0], [-h], [Rational(1, 5), Rational(1, 4), Rational(1, 3)], [], 1)
->>> hyperexpand(G, allow_hyper=True) == G
-True
 `Delta < 0` (no poles on the side of the series): its value is 0, as the
 Mellin–Barnes integral gives.
 
@@ -2853,9 +2881,14 @@ The closed forms with two parameters may be undefined on a curve of them
 (`chebyshevt(2*k, y)*x**k` where the denominator `1 - 2*x*(2*y**2 - 1) +
 x**2` vanishes): no case is made for a curve, only for the isolated
 values of one parameter. The tribonacci numbers and the Fibonacci and
-tribonacci polynomials are defined from 0 or 1 on, and `summation` takes
-the summand below the range in its checks, so their finite sums are only
-given by `cfinite_sum`; their infinite sums go through `summation`.
+tribonacci polynomials are defined from 0 on, the Fibonacci polynomials from
+1 on (below, they raise `ValueError`, as in SymPy). The checks of
+`summation`, which take the summand below the range, read such a term as
+undefined: a finite sum from where the terms are defined has its closed
+form, down to the first undefined term of the reversed ranges, and a sum
+over a range with an undefined term (`fibonacci(k, x)` from 0) stays a
+`Sum` (known bugs, batch 29: the finite sums were only given by
+`cfinite_sum`).
 
 ```python
 >>> from sympy_extras.core import Symbol, oo
@@ -2869,6 +2902,10 @@ given by `cfinite_sum`; their infinite sums go through `summation`.
 Piecewise((-x/(x**2 + x - 1), Abs(x) < -1/2 + sqrt(5)/2), (Sum(x**k*fibonacci(k), (k, 0, oo)), True))
 >>> cfinite_sum(tribonacci(k), k, 0, n)
 -tribonacci(n + 1)/2 + tribonacci(n + 3)/2 - 1/2
+>>> summation(tribonacci(k), (k, 0, n))
+-tribonacci(n + 1)/2 + tribonacci(n + 3)/2 - 1/2
+>>> summation(fibonacci(k, x), (k, 0, n))
+Sum(fibonacci(k, x), (k, 0, n))
 
 ```
 

@@ -126,11 +126,13 @@ def test_infinite_fibonacci_sums() -> None:
 
 def test_cfinite_sum_of_sequences_defined_from_zero_on() -> None:
     # tribonacci numbers are defined from 0 on only: the post-processing of summation takes the summand below the
-    # range, where they raise, so those finite sums are given by cfinite_sum, not summation
+    # range, where they raise, and reads those terms as undefined (known bugs, batch 29: the sum was vetoed)
     value = cfinite_sum(tribonacci(k), k, 0, n)
     assert value == tribonacci(n + 3)/2 - tribonacci(n + 1)/2 - Rational(1, 2)
     _exact_sums(_e(value), tribonacci(k), 0, range(0, 21))
-    assert summation(tribonacci(k), (k, 0, n)) == Sum(tribonacci(k), (k, 0, n))
+    assert summation(tribonacci(k), (k, 0, n)) == value
+    # a range with the undefined term tribonacci(-1) has no sum
+    assert summation(tribonacci(k), (k, -1, n)) == Sum(tribonacci(k), (k, -1, n))
 
 
 def test_cfinite_sum_declines_other_terms() -> None:
