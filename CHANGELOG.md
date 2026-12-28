@@ -136,6 +136,41 @@ remove public functions. Breaking changes are listed here when they happen.
   `Sum(harmonic(k), (k, m, n)).doit()` has `-m*harmonic(m) + m` at
   `n = -1` and `0` at the empty ranges `n = m - 1`.
 
+### Summation round, task SD
+
+- The closed forms of the hypergeometric method of summation are written
+  with factorials and binomials where their arguments are integers known
+  to be nonnegative (`sympy_extras.concrete.presentation.combinatorial_form`,
+  new): `Sum(binomial(n, k)**2, (k, 0, n))` is `binomial(2*n, n)` (was
+  `gamma(2*n + 1)/gamma(n + 1)**2`), the alternating cubes of Dixon
+  `(-1)**n*factorial(3*n)/factorial(n)**3`; a gamma function whose
+  argument may be a pole stays.
+- Vandermonde's sum `Sum(binomial(n, k)*binomial(m, n - k), (k, 0, n))` is
+  `binomial(m + n, n)` for every nonnegative `m` (it was a sum for
+  `m < n`: the series from `k = 0` has a lower parameter `m - n + 1`
+  which is a nonpositive integer there, the first terms being 0); a sum
+  of an integer number of terms whose series has a condition is summed in
+  the reverse order too, and that closed form is taken when it holds for
+  all the parameters.
+- Terminating `2F1` at 1 where Gauss's formula is undefined: the
+  Chu–Vandermonde quotient (`hyperexpand`); `Sum((-1)**k*binomial(n,
+  k)*binomial(n + k, k), (k, 0, n))` is `(-1)**n`, and a series which ends
+  at the upper limit is the sum whatever the terms beyond:
+  `Sum(binomial(n, k)**2/binomial(2*n, 2*k), (k, 0, n))` is
+  `4**n/binomial(2*n, n)` (both were left unevaluated).
+- `hyperexpand` knows `3F2(1, 1, 1; 3/2, 2; z) = asin(sqrt(z))**2/z` and its
+  contiguous functions: `Sum(1/(k**2*binomial(2*k, k)), (k, 1, oo))` is
+  `pi**2/18` (was `hyper((1, 1, 1), (3/2, 2), 1/4)/2`), the alternating
+  one `-2*asinh(1/2)**2`.
+- Terms with a power `c**k` and rising factorials of symbols were not
+  hypergeometric (`is_hypergeometric` was `False`): the sums of Gauss's
+  second theorem and of Bailey's are evaluated (SymPy's `hypersimp` has
+  the same bug).
+- `hyper` of a terminating series with rational parameters and argument
+  is its rational value: `Sum(binomial(n, k)**3, (k, 0, n))`, which stays
+  `hyper((-n, -n, -n), (1, 1), -1)`, is 56 at `n = 3` (SymPy keeps the
+  function until `hyperexpand`; the node `Hyper` does too).
+
 ### Fixed
 
 - Operations of two `Poly` in different generators unify their domains:

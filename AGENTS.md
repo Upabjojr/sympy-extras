@@ -310,6 +310,8 @@ sympy_extras/
                              PORTED FROM SYMPY; the residues at CRootOf poles by the formula of a pole of order m, the
                              roots over EX by ex_roots, the equations by solvers.solvers.solve_equation; not SymPy's: the
                              cases of the poles of the Gosper certificate in the parameters, issue #75)
+        presentation.py      combinatorial_form: the gamma quotients of the hypergeometric closed forms as factorials and
+                             binomials of integers known nonnegative (native, original)
         delta.py             deltasummation, deltaproduct: sums and products of Kronecker deltas (native, PORTED FROM SYMPY;
                              the equations by linsolve, assumptions.solve, solve_equation and solve_system)
         products.py          product, product_doit, eval_product: SymPy's Product.doit, with_product_special_values: the

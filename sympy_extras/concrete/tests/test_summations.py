@@ -43,6 +43,12 @@ def same(ours: object, theirs: object) -> bool:
     whose tail vanishes for every ``n >= 0``)."""
     if str(ours) == str(theirs):
         return True
+    if isinstance(ours, sympy.Expr) and isinstance(theirs, sympy.Expr) and not ours.has(sympy.Sum) \
+            and not theirs.has(sympy.Sum) and ours.free_symbols == theirs.free_symbols == {m}:
+        # (the closed forms of the hypergeometric method are written with factorials and binomials here
+        # (concrete.presentation, summation round SD): binomial(2*m, m) for SymPy's gamma(2*m + 1)/gamma(m + 1)**2;
+        # the values at the positive integers m are compared)
+        return all(ours.subs(m, value) == theirs.subs(m, value) for value in range(1, 8))
     if isinstance(theirs, sympy.Sum) and [s.name for s in theirs.free_symbols] == ['n']:
         [size] = theirs.free_symbols
         return all(abs(sympy.N(sympy.sympify(ours).subs(size, value) - theirs.subs(size, value).doit(), 30)) < 1e-25
