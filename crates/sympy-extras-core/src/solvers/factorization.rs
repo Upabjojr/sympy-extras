@@ -663,6 +663,14 @@ fn ops(e: &Basic) -> PolyResult<i64> {
 /// `Integral(integrand, x)`, evaluated when possible within the time limit
 /// (`_quadrature`).
 pub(crate) fn quadrature(integrand: &Basic, x: &Basic) -> R {
+    if crate::solvers::distributional::has_steps(integrand, x) {
+        // jumps and point masses (Heaviside, DiracDelta, sign, Abs, Min, Max, Piecewise in x): the antiderivative
+        // in the sense of distributions, continuous at the jumps (the bug: the Piecewise was integrated branch by
+        // branch into a discontinuous antiderivative, and the deltas not at all)
+        if let Some(stepped) = crate::solvers::distributional::step_antiderivative(integrand, x)? {
+            return Ok(stepped);
+        }
+    }
     let mut limit: Option<f64> = timeout();
     if limit.is_some() && !elementary(integrand) {
         limit = limit.map(|l| l / 6.0);

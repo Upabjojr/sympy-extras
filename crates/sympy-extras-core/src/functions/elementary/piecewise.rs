@@ -367,6 +367,18 @@ fn as_expression(e: Basic) -> PolyResult<Basic> {
     Ok(e)
 }
 
+/// The symbols which a condition must not have to leave `expr`: its bound
+/// symbols, and the variable of an indefinite integral (the antiderivative of a
+/// `Piecewise` is continuous, its branches folded out are not)
+/// (`_bound_variables`).
+fn bound_variables(expr: &Basic) -> Vec<Basic> {
+    let mut found: Vec<Basic> = crate::core::traversal::bound_symbols(expr);
+    if matches!(expr.head(), Head::Integral | Head::NonElementaryIntegral) {
+        found.push(crate::integrals::integral::parts(expr).1.clone());
+    }
+    found
+}
+
 /// `piecewise_fold(expr, evaluate)`: the `Piecewise` parts of `expr`
 /// brought to the top (`evaluate` `Some(true)` evaluates the result,
 /// `Some(false)` keeps the node, `None` also drops the repeated conditions
@@ -449,13 +461,22 @@ pub fn piecewise_fold(expr: &Basic, evaluate: Option<bool>) -> PolyResult<Basic>
             expr.args().to_vec()
         };
         let mut options: Vec<Vec<(Basic, Basic)>> = Vec::new();
+        let bound: Vec<Basic> = bound_variables(expr);
         for part in &parts {
             let f: Basic = if is_expression(part) {
                 piecewise_fold(part, Some(true))?
             } else {
                 part.clone()
             };
-            if is_piecewise(&f) {
+            // (not SymPy's: a Piecewise whose conditions have a variable bound by the node stays inside it:
+            // Integral(Piecewise((exp(x), x < 1), (0, True)), (x, 0, 2)) was folded into Piecewise((-1 +
+            // exp(2), x < 1), (0, True)), not -1 + E, and the indefinite integral into an antiderivative
+            // which jumps at 1, a wrong particular solution of y' + y = Piecewise((1, x < 1), (0, True)))
+            let kept_inside = |p: &Basic| {
+                let free = pair_cond(p).free_symbols();
+                bound.iter().any(|s| free.contains(s))
+            };
+            if is_piecewise(&f) && !f.args().iter().any(kept_inside) {
                 options.push(
                     f.args()
                         .iter()
