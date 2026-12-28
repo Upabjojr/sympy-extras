@@ -1493,6 +1493,48 @@ is `u'' = F(u')`, solvable by quadratures.
 
 ```
 
+## Nonlinear equations of order two and more: reductions
+
+`sympy_extras.solvers.nonlinear_ode` (ODE round, task OB) lowers the
+order of a nonlinear equation by the substitutions of the textbooks
+(Kamke, Polyanin–Zaitsev): `p = y^(k)` when `y, ..., y^(k-1)` are
+missing; a first integral when the equation is exact, after one of the
+multipliers `1/x, 1/y**2, 1/y'**2, ...` or an integrating factor
+`mu(x, y)`, `mu(y')` of `second_order` (Liouville's equations
+`y'' + g(y) y'^2 + f(x) y' = 0`); `y' = p(y)` when `x` is missing; the
+inversion `x = 1/t, y = u/t` when it makes the equation autonomous
+(`y'' = y**2/x**5` becomes `u'' = u**2`); and
+`x = exp(t), y = exp(b t) u(t)` (or `y = u(t) + c t`, or `w = y'/y`) for
+an equation invariant under a scaling (equidimensional equations,
+Emden–Fowler and Lane–Emden equations with the symmetry). Each reduced
+equation goes back to `solve_ode`, the quadratures are inverted when the
+native `solve` can, and every solution is checked by substitution.
+`solve_ode` tries the reductions after the classical hints and the first
+order solvers and before the point symmetries; `dsolve_nonlinear` runs
+them alone, `total_antiderivative` and `scaling_symmetry` are the tests.
+
+```python
+>>> from sympy_extras.core import Function as NativeFunction, Symbol as NativeSymbol
+>>> from sympy_extras.solvers.ode import solve_ode as native_solve_ode
+>>> from sympy_extras.solvers.nonlinear_ode import scaling_symmetry, total_antiderivative
+>>> t = NativeSymbol('t')
+>>> u = NativeFunction('u')(t)
+>>> native_solve_ode(u*u.diff(t, 2) + u.diff(t)**2 - 1, u)          # (u**2)'' = 2
+[Eq(u(t), sqrt(2*C1*t + 2*C2 + t**2)), Eq(u(t), -sqrt(2*C1*t + 2*C2 + t**2))]
+>>> native_solve_ode(u.diff(t, 2) - u.diff(t)**2 - 1, u)            # u missing
+[Eq(u(t), C2 - log(cos(C1 + t)))]
+>>> total_antiderivative(u*u.diff(t, 3) + 3*u.diff(t)*u.diff(t, 2), u)
+u(t)*Derivative(u(t), (t, 2)) + Derivative(u(t), t)**2
+>>> scaling_symmetry(u.diff(t, 2) + 2*u.diff(t)/t + u**5, u)
+Scaling('power', -1/2)
+
+```
+
+When the quadrature `x = int dy/p(y)` has no elementary antiderivative
+(`y'' = 2 y**3`, the pendulum, Lane–Emden of index 5) the solution is the
+implicit relation with the unevaluated integral; the Painlevé equations
+and Blasius' equation get no solution.
+
 ## Abel equations: invariants and equivalence classes
 
 `sympy_extras.solvers.abel` computes the relative invariants `s3`, `s5`

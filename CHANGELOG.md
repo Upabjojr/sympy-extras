@@ -182,6 +182,39 @@ remove public functions. Breaking changes are listed here when they happen.
   complex solutions of a real equation become `cos` and `sin` forms.
   See [the conventions](docs/conventions.md#special-function-solutions-of-linear-equations-ode-round-task-od).
 
+### Added (ODE round, task OB)
+
+- New module `sympy_extras.solvers.nonlinear_ode`: nonlinear equations of
+  order two and more reduced by their form, tried by `solve_ode` after the
+  first order solvers and before the point symmetries: the dependent
+  variable missing (`p = y^(k)`); exact equations and integrating factors
+  (the first integral built from the top derivative down,
+  `total_antiderivative`; the multipliers `1/x, 1/x**2, x, 1/y**2,
+  1/y'**2, ...` and the factors `mu(x, y)`, `mu(y')` of `second_order`,
+  which cover Liouville's equations); the independent variable missing
+  (`y' = p(y)` and the quadrature, inverted when the native `solve` can);
+  the inversion `x = 1/t, y = u/t` when it makes the equation autonomous
+  (`y'' = A*x**n*y**m` with `n + m + 3 = 0`); and scaling symmetries
+  (`scaling_symmetry`: equidimensional equations, equations homogeneous in
+  `y`, Emden–Fowler and Lane–Emden equations, `y -> y + c*log(x)` with
+  `exp(y)`). `dsolve_nonlinear` runs them alone.
+- `y*y'' + y'^2 - 1`, `y'' - y'^2 - 1`, `y*y''' + 3*y'*y''`, `y''' -
+  y''^2`, the catenary `y*y'' - y'^2 - 1`, the circles `y'' = (1 +
+  y'^2)**(3/2)` and Lane–Emden of index 5 had no solution; `y'' - y*y'`,
+  `y'' = exp(y)`, `x**2*y'' + x*y' + x*y*y'` and others had an implicit
+  `Piecewise` of logarithms and now have an explicit solution; `y'' =
+  2*y**3`, `y'' = 6*y**2`, `y'' = y**2/x**5` and `y'' = y**3/x**6` get
+  their implicit solution with an elliptic integral instead of running for
+  more than 400 seconds. In the probe of the round (63 nonlinear equations
+  of order two to four, `probe_OB.py` in the drafts of the round, each
+  solution substituted at random points): 26 explicit solutions before, 50
+  after; 4 runs over 400 seconds before, none after; none wrong before or
+  after.
+- A constant of an explicit solution which occurs in a root of constants
+  alone (`sqrt(-1/C1)`) is renamed `-C1`, `C1**2` or `-C1**2`, one which
+  occurs in exponentials only `log(C1)`, when the solution is shorter so
+  (`docs/conventions.md`).
+
 ### Fixed (after the summation round)
 
 - The sum of a rational function with two complex poles from a start far
