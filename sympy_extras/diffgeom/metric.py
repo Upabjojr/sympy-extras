@@ -394,7 +394,9 @@ class Metric:
         .. math:: \ddot x^i + \Gamma^i_{jk}\, \dot x^j \dot x^k = 0
 
         with each coordinate replaced by the function of ``parameter`` of
-        the same name.
+        the same name. ``ValueError`` when the parameter is a coordinate or
+        a symbol of the metric (the substitution of the coordinates would
+        reach into the functions of the parameter: ``t(t)``).
 
         >>> from sympy_extras.core import Symbol
         >>> from sympy_extras.diffgeom import Metric
@@ -402,6 +404,10 @@ class Metric:
         >>> Metric([[1, 0], [0, r**2]], [r, phi]).geodesic_equations(s)
         [-r(s)*Derivative(phi(s), s)**2 + Derivative(r(s), (s, 2)), Derivative(phi(s), (s, 2)) + 2*Derivative(phi(s), s)*Derivative(r(s), s)/r(s)]
         """
+        if parameter in self.coordinates or any(parameter in e.free_symbols for e in self.g.entries):
+            # the coordinates are substituted one after the other (the pattern of sympy/sympy#32050 DG4, DG8):
+            # with the parameter t a coordinate the equations had t(t) and a(t(t))
+            raise ValueError('the parameter %s is a coordinate or a symbol of the metric' % (parameter,))
         n = self.dimension
         gamma = self._connection()
         paths: list[Expr] = [Function(coordinate.name)(parameter) for coordinate in self.coordinates]

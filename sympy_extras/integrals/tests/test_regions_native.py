@@ -172,3 +172,30 @@ def test_no_order_is_tried_for_a_divergent_integrand() -> None:
     assert _diverges_exponentially(exp(-x**2/y), disc, [x, y], [])
     assert not _diverges_exponentially(exp(-x**2/y), and_(disc, y > 0), [x, y], [])
     assert not _diverges_exponentially(exp(-x**2 - y**2), disc, [x, y], [])
+
+
+def test_hausdorff_sympy_32050() -> None:
+    # sympy/sympy#32050 VI6: the length of a line was left unevaluated (a constant over an infinite range of a
+    # cell gave up); it diverges with the sign of an integrand of one sign, and stays unevaluated otherwise
+    assert integrate_by_ranges(Integer(1), eq(x + y, 1), [x, y], measure='hausdorff') == oo
+    assert integrate_by_ranges(Integer(1), eq(y, 0) & (x > 0), [x, y], measure='hausdorff') == oo
+    assert integrate_by_ranges(Integer(-1), eq(y, 0), [x, y], measure='hausdorff') == -oo
+    assert integrate_by_ranges(Symbol('c', positive=True), eq(y, 0), [x, y], measure='hausdorff') == oo
+    assert isinstance(integrate_by_ranges(Symbol('c'), eq(y, 0), [x, y], measure='hausdorff'), IntegralByRanges)
+    assert isinstance(integrate_by_ranges(y, eq(x, 0), [x, y], measure='hausdorff'), IntegralByRanges)
+    # the Gaussian along the x axis, by hand sqrt(pi); a vertical segment of length 2
+    assert integrate_by_ranges(exp(-x**2), eq(y, 0), [x, y], measure='hausdorff') == sqrt(pi)
+    assert integrate_by_ranges(Integer(1), eq(x - 3, 0) & (y > 0) & (y < 2), [x, y], measure='hausdorff') == 2
+    # VI7: a real symbol t of the integrand is a constant: t times the length, t times the integral of x
+    t = Symbol('t', real=True)
+    assert integrate_by_ranges(t, eq(x**2 + y**2, 4), [x, y], measure='hausdorff') == 4*pi*t
+    assert integrate_by_ranges(t*x, eq(y, 0) & (x > 0) & (x < 1), [x, y], measure='hausdorff') == t/2
+    # VI14: degenerate conics, lengths by hand: two diagonals of the unit square, two diameters, one diagonal
+    assert integrate_by_ranges(Integer(1), eq(x**2 - y**2, 0) & (x > 0) & (x < 1), [x, y],
+                               measure='hausdorff') == 2*sqrt(2)
+    assert integrate_by_ranges(Integer(1), eq(x*y, 0) & (x**2 + y**2 < 1), [x, y], measure='hausdorff') == 4
+    assert integrate_by_ranges(Integer(1), eq((x - y)**2, 0) & (x > 0) & (x < 1), [x, y],
+                               measure='hausdorff') == sqrt(2)
+    # VI15: the cylinder x**2 + y**2 = 4 of height 1 in three variables, area 4*pi
+    assert integrate_by_ranges(Integer(1), eq(x**2 + y**2, 4) & (z > 0) & (z < 1), [x, y, z],
+                               measure='hausdorff') == 4*pi

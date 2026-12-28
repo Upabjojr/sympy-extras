@@ -8,6 +8,28 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (SymPy #32050, group D)
+
+- `OrthogonalCoordinates.from_transformation` raises `ValueError` for a
+  coordinate whose tangent vector is identically zero (`(u, v, 0)` in
+  `u, v, w`: every operator gave `nan` or `zoo`) and for fewer Cartesian
+  functions than coordinates; the constructor rejects a zero scale factor
+  (VC14).
+- `cone_point` raises `ValueError` for a form of determinant 0 (was
+  `ZeroDivisionError`) (VI14), and decides the forms beyond Holzer's search
+  by the Hilbert symbols and Lagrange's descent, ported from SymPy
+  (`x**2 + y**2 = (1 + 10**-14)*z**2` was undecided) (VI10).
+- `rational_parametrization` raises `ValueError` from a singular point of
+  the quadric (it returned the constant point), checks the number of the
+  parameters, and its default parameters `d_i` avoid the names of the
+  unknowns (VI14, VI3).
+- `integrate_by_ranges` gives `oo` or `-oo` for an integrand of one sign
+  which is constant over an infinite range of a cell (the length of the
+  line `x + y = 1` with `measure='hausdorff'` was left unevaluated), and
+  leaves unevaluated a sum of infinities of both signs (VI6).
+- `Metric.geodesic_equations` raises `ValueError` when the parameter is a
+  coordinate or a symbol of the metric (the equations had `t(t)`).
+
 ### Fixed (after the summation round)
 
 - The sum of a rational function with two complex poles from a start far

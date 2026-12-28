@@ -805,6 +805,22 @@ def _split_roots(expr: Expr, assumptions: list[Boolean]) -> Expr:
     return as_expr(expr.replace(lambda n: isinstance(n, Pow), rewrite))
 
 
+def _sign_on_cell(f: Expr, variables: Sequence[Symbol], stack: _Stack, assumptions: list[Boolean]) -> int:
+    """``1`` or ``-1`` when ``f`` is positive, or negative, at every point
+    of the cell of the stack (by ``ask``), ``0`` when that is not known."""
+    facts: list[Boolean] = list(assumptions)
+    for v, (lo, hi) in zip(variables, stack.bounds):
+        if lo != -oo:
+            facts.append(v > lo)
+        if hi != oo:
+            facts.append(v < hi)
+    if _ask(f > 0, facts) is True:
+        return 1
+    if _ask(f < 0, facts) is True:
+        return -1
+    return 0
+
+
 def _iterated(integrand: Expr, variables: Sequence[Symbol], stack: _Stack,
               assumptions: list[Boolean], integrator: Integrator) -> Optional[Expr]:
     """The iterated integral over the stack, innermost variable first.
@@ -826,8 +842,18 @@ def _iterated(integrand: Expr, variables: Sequence[Symbol], stack: _Stack,
             if hi != oo:
                 outer.append(variables[j] < hi)
         if not value.has(x):
+            if value == oo or value == -oo:
+                continue                                    # upper > lower on a cell: an infinity keeps its sign
             if lower == -oo or upper == oo:
-                return None
+                # an integrand of one sign on the cell diverges with that sign over an infinite range (Tonelli;
+                # the length of the line x + y = 1, sympy/sympy#32050 VI6, was left unevaluated); otherwise the
+                # inner integrals may vanish by cancellation and the integral is not defined: unevaluated
+                # (docs/conventions.md, "Divergent integrals over regions")
+                sign = _sign_on_cell(integrand, variables, stack, assumptions)
+                if sign == 0:
+                    return None
+                value = oo if sign > 0 else -oo
+                continue
             value = value * (upper - lower)
             continue
         inner = list(outer)
@@ -1959,7 +1985,10 @@ def integrate_by_ranges(integrand: ExprLike, condition: BooleanLike,
 
     The value, a ``Piecewise`` over the cases of the parameters, or the
     unevaluated :class:`IntegralByRanges` when a bound has no explicit
-    form or an inner integral is not computed.
+    form or an inner integral is not computed. A divergent integral is
+    ``oo`` or ``-oo`` when the integrand has one sign on the cells where
+    it diverges (the length of the line ``x + y = 1``), unevaluated
+    otherwise (docs/conventions.md, "Divergent integrals over regions").
 
     Examples
     ========
@@ -2162,15 +2191,18 @@ def _diverges_exponentially(f: Expr, formula: Boolean, names: Sequence[Symbol], 
     return False
 
 
-def _cases(values: dict[CADCell, Expr], cad: CAD, m: int, assumptions: list[Boolean]) -> Expr:
+def _cases(values: dict[CADCell, Expr], cad: CAD, m: int, assumptions: list[Boolean]) -> Optional[Expr]:
     """The sum of the values of the cells over the parameter cells, as a
     ``Piecewise`` over the sign conditions of the parameter cells (the
-    plain sum without parameters, ``m == 0``)."""
+    plain sum without parameters, ``m == 0``); ``None`` when infinities of
+    both signs meet (the integral is not defined)."""
+    if any(value is S.NaN for value in values.values()):
+        return None
     if m == 0:
         total: Expr = S.Zero
         for value in values.values():
             total = total + value
-        return total
+        return None if total is S.NaN else total
     cases: list[tuple[Expr, Boolean, CADCell]] = []
     for base in cad.cells_at(m):
         cond = _parameter_condition(base, cad, m, explicit=True)

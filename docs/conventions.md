@@ -38,6 +38,7 @@ function (see AGENTS.md).
 | [The quadrature of a delta function](#the-quadrature-of-a-delta-function) | no value | `doit` |
 | [Powers of exponentials in antiderivatives](#powers-of-exponentials-in-antiderivatives) | checked for a complex variable (and the Meijer G antiderivatives for negative parameters) | a real variable, positive parameters |
 | [Powers of exponentials in antiderivatives](#powers-of-exponentials-in-antiderivatives) | checked for a complex variable | a real variable |
+| [Divergent integrals over regions](#divergent-integrals-over-regions) | `oo` or `-oo` for an integrand of one sign, unevaluated otherwise | none |
 | [Integrals over a set](#integrals-over-a-set) | Lebesgue measure: points weigh nothing, overlaps count once | `definite_integral` per interval |
 | [A pole of a linear denominator in the range](#a-pole-of-a-linear-denominator-in-the-range) | no value, unless the numerator vanishes there | none |
 | [The series of an indefinite integral](#the-series-of-an-indefinite-integral) | the terms integrated, no constant at the point | the series of `doit()` |
@@ -65,6 +66,8 @@ function (see AGENTS.md).
 | [Infinitely many integer solutions](#infinitely-many-integer-solutions) | families in `k, p, q` | none |
 | [Signs and order in `diophantine`](#signs-and-order-in-diophantine) | only the sign changes the equation allows, per factor too; sets of tuples; the zeros of even powers; assumptions on points and representatives, families kept whole; PQa exact | none |
 | [Quadratic equations in three or more unknowns](#quadratic-equations-in-three-or-more-unknowns) | all solutions or `NotImplementedError`, the empty set only with a proof | `integer_points`, `quadratic_point` |
+| [Rational parametrisations of quadrics](#rational-parametrisations-of-quadrics) | from a regular point: the other line of a pair; `ValueError` from a singular point and for a degenerate `cone_point` | none |
+| [Degenerate orthogonal coordinates](#degenerate-orthogonal-coordinates) | `ValueError` for a zero tangent vector or scale factor | none |
 | [Class numbers and Hilbert symbols](#class-numbers-and-hilbert-symbols) | wide class number; `p = 0` is the real place | `narrow=True` |
 | [Systems of Diophantine equations](#systems-of-diophantine-equations) | all the solutions as points and families; unresolved inequalities kept as a condition; half-lines over `Naturals0` | none |
 | [Free values of a nonlinear recurrence](#free-values-of-a-nonlinear-recurrence) | constants `C0, C1, ...`, no logarithm taken | give `init` |
@@ -816,6 +819,27 @@ silently.
 ```python
 >>> definite_integral(1/x**2, (x, -1, 1)), definite_integral(1/x, (x, -1, 1))
 (oo, Integral(1/x, (x, -1, 1)))
+
+```
+
+### Divergent integrals over regions
+
+`integrate_by_ranges` follows the same rule cell by cell: an integrand which
+is positive (or negative) on a cell of the decomposition and constant along
+an infinite range of it gives `oo` (`-oo`), so the length of a line with the
+Hausdorff measure is `oo`. An integrand without a known sign on the cell is
+left unevaluated there, because its inner integrals may vanish by
+cancellation while the integral is not defined (`y` over `x > 0`,
+`-1 < y < 1`), and so is a sum of cells with infinities of both signs.
+
+```python
+>>> from sympy_extras.core import Integer, Symbol, eq
+>>> from sympy_extras.integrals.regions import integrate_by_ranges
+>>> rx, ry = Symbol('x'), Symbol('y')
+>>> integrate_by_ranges(Integer(1), eq(rx + ry, 1), [rx, ry], measure='hausdorff')
+oo
+>>> integrate_by_ranges(ry, eq(rx, 0), [rx, ry], measure='hausdorff')
+IntegralByRanges(y, Eq(x, 0), (x, y), hausdorff)
 
 ```
 
@@ -2203,6 +2227,58 @@ a prime power (`local_obstruction`) has the empty set.
 {(t_0, t_1, -t_0**2 - t_1**2 + 7)}
 >>> sorted(integer_points(qx*qy + qy*qz + qz*qx - 1, 1))
 [(-1, -1, 0), (-1, 0, -1), (0, -1, -1), (0, 1, 1), (1, 0, 1), (1, 1, 0)]
+
+```
+
+### Rational parametrisations of quadrics
+
+`rational_parametrization(eq, P)` gives the second intersection of the
+lines through the rational point `P` with the quadric. The points of the
+lines through `P` which lie in the quadric are not reached: of a pair of
+lines (`x**2 - y**2` from `(1, 1)`) only the other line is parametrised.
+From a singular point (`grad F(P) = 0`: the vertex of a cone, a point of a
+double line, the crossing of two lines) every line through `P` lies in the
+quadric or meets it only at `P`, and the formula is the constant `P`: it
+raises `ValueError` instead. The default parameters `d_0, d_1, ...` avoid
+the names of the unknowns (`d_0_` for an equation in `d_0`). `cone_point`
+takes forms of nonzero determinant and raises `ValueError` for the others,
+whose zeros include the kernel, a singular point.
+
+```python
+>>> from sympy_extras.core import symbols
+>>> from sympy_extras.solvers.diophantine_quadratic import rational_parametrization
+>>> pa, pb = symbols('a b')
+>>> X = rational_parametrization(pa**2 - pb**2, (1, 1))
+>>> (X[0] + X[1]).cancel()
+0
+>>> try:
+...     rational_parametrization(pa**2 - pb**2, (0, 0))
+... except ValueError as error:
+...     print(error)
+(0, 0) is a singular point of the quadric: no line through it meets the quadric again
+
+```
+
+### Degenerate orthogonal coordinates
+
+`OrthogonalCoordinates.from_transformation` refuses a map in which a
+coordinate moves no point (its tangent vector is identically zero, as `w`
+in `(u, v, 0)`): every operator divides by the scale factors, and the
+results were `nan` and `zoo`. A tangent vector which vanishes at isolated
+points only (polar coordinates at the origin) is accepted, and the scale
+factors are kept as the square roots of the squared lengths
+(`sqrt(rho**2)`), with the orientation in three dimensions the sign of the
+Jacobian determinant, which multiplies the curl.
+
+```python
+>>> from sympy_extras.core import symbols
+>>> from sympy_extras.vector import OrthogonalCoordinates
+>>> ou, ov, ow = symbols('u v w')
+>>> try:
+...     OrthogonalCoordinates.from_transformation([ou, ov, ow], [ou, ov, 0])
+... except ValueError as error:
+...     print(error)
+the tangent vector of w is zero: not a change of coordinates
 
 ```
 

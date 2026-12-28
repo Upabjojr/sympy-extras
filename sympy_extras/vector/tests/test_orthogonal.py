@@ -116,3 +116,48 @@ def test_curl_in_left_handed_coordinates() -> None:
     assert cylindrical(rho, phi, z).orientation == 1
     right = OrthogonalCoordinates.from_transformation([u, v, z], [(u**2 - v**2)/2, u*v, z])
     assert right.orientation == 1 and right.curl([-u*v, (u**2 - v**2)/2, 0])[2] != 0
+
+
+def test_zero_tangent_vector_rejected() -> None:
+    # sympy/sympy#32050 VC14: SymPy's orthogonality check meant to reject a zero tangent vector; ours
+    # did not check it at all, and the scale factor 0 of (u, v, 0) gave gradient(w) = [0, 0, zoo]
+    w = Symbol('w')
+    with pytest.raises(ValueError, match='tangent vector of w is zero'):
+        OrthogonalCoordinates.from_transformation([u, v, w], [u, v, 0])
+    with pytest.raises(ValueError, match='tangent vector of v is zero'):
+        OrthogonalCoordinates.from_transformation([u, v, w], [u*(cos(v)**2 + sin(v)**2 - 1) + u, w, 1])
+    # fewer Cartesian coordinates than coordinates (was: ValueError 'a 3 x 2 matrix is not square')
+    with pytest.raises(ValueError, match='2 Cartesian coordinates for 3 coordinates'):
+        OrthogonalCoordinates.from_transformation([u, v, w], [u, v])
+    with pytest.raises(ValueError, match='scale factor of v is zero'):
+        OrthogonalCoordinates([u, v, w], [1, 0, 1])
+    # a tangent vector vanishing at isolated points only (polar coordinates at the origin) is accepted
+    polar = OrthogonalCoordinates.from_transformation([rho, phi, z], [rho*cos(phi), rho*sin(phi), z])
+    assert polar.scale_factors == (1, sqrt(rho**2), 1)
+
+
+def test_sympy_32050_vector_items() -> None:
+    # sympy/sympy#32050 VC14: orthogonal maps whose tangent vectors have components summing to 0
+    assert OrthogonalCoordinates.from_transformation([x, y, z], [x - y, x + y, z]).scale_factors == (sqrt(2), sqrt(2), 1)
+    rotation = OrthogonalCoordinates.from_transformation([x, y, z], [(x - y)/sqrt(2), (x + y)/sqrt(2), z])
+    assert rotation.scale_factors == (1, 1, 1) and rotation.orientation == 1
+    assert OrthogonalCoordinates.from_transformation([x, y, z], [2*x + y, x - 2*y, z]).orientation == -1
+    # VC3: a constant stretch x = 2 u keeps unit vectors: grad(x/2) = i/2, div((x/2) i) = 1/2, curl((x/2) j) = k/2
+    w = Symbol('w')
+    stretch = OrthogonalCoordinates.from_transformation([u, v, w], [2*u, v, w])
+    assert stretch.scale_factors == (2, 1, 1)
+    assert stretch.gradient(u) == [Integer(1)/2, 0, 0]
+    assert stretch.divergence([u, 0, 0]) == Integer(1)/2
+    assert stretch.curl([0, u, 0]) == [0, 0, Integer(1)/2]
+    # VC4: the left-handed system x = u sin(v), y = u cos(v) of SymPy's documentation; u**2 e_v is u*(y, -x, 0)
+    # in Cartesian components, whose curl is -3*sqrt(x**2 + y**2) e_z (computed with SymPy below)
+    up = Symbol('u', positive=True)
+    D = OrthogonalCoordinates.from_transformation([up, v, w], [up*sin(v), up*cos(v), w])
+    assert D.orientation == -1 and D.curl([0, up**2, 0]) == [0, 0, -3*up]
+    sx, sy = sympy.symbols('x y', real=True)
+    s_u = sympy.sqrt(sx**2 + sy**2)
+    assert sympy.simplify(sympy.diff(-s_u*sx, sx) - sympy.diff(s_u*sy, sy) + 3*s_u) == 0
+    L = OrthogonalCoordinates.from_transformation([phi, up, z], [up*cos(phi), up*sin(phi), z])
+    assert L.orientation == -1 and L.curl([up**2, 0, 0]) == [0, 0, 3*up]
+    # VC22: the Laplacian of a constant
+    assert spherical(r, theta, phi).laplacian(5) == 0 and spherical(r, theta, phi).gradient(5) == [0, 0, 0]

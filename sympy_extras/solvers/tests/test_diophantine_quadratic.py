@@ -290,6 +290,60 @@ def test_rational_parametrization() -> None:
         rational_parametrization(x*y + y*z + z*x - 1, (1, 1, 1))
 
 
+
+def _on_quadric(eq: Expr, unknowns: list[Symbol], X: tuple[Expr, ...], parameters: list[Symbol],
+                seed: int) -> None:
+    """The parametrisation substituted at random rational parameters is a
+    zero of ``eq``."""
+    rng = random.Random(seed)
+    checked = 0
+    for _ in range(20):
+        values = {s: Rational(rng.randint(-9, 9), rng.randint(1, 5)) for s in parameters}
+        try:
+            point = [to_expr(v.subs(values)) for v in X]
+        except ZeroDivisionError:
+            continue
+        if any(not isinstance(v, Rational) for v in point):
+            continue
+        assert to_expr(eq.subs(dict(zip(unknowns, point)))) == 0
+        checked += 1
+    assert checked >= 10
+
+
+def test_rational_parametrization_sympy_32050() -> None:
+    # sympy/sympy#32050 VI1: the sphere of radius 3 and a hyperboloid, from a rational point
+    a, b, c = Symbol('a'), Symbol('b'), Symbol('c')
+    spheres: list[tuple[Expr, tuple[int, ...]]] = [(a**2 + b**2 + c**2 - 9, (1, 2, 2)),
+                                                   (a**2 + b**2 - c**2 - 1, (1, 0, 0))]
+    for eq, point in spheres:
+        X = rational_parametrization(eq, point)
+        _on_quadric(eq, [a, b, c], X, [Symbol('d_%d' % i) for i in range(3)], 1)
+    # VI3: the unknowns d_0, d_1 were also the default parameters
+    d0, d1 = Symbol('d_0'), Symbol('d_1')
+    X = rational_parametrization(d0**2 + 2*d1**2 - 4, (2, 0))
+    assert X[0].free_symbols == {Symbol('d_0_'), Symbol('d_1_')}
+    _on_quadric(d0**2 + 2*d1**2 - 4, [d0, d1], X, [Symbol('d_0_'), Symbol('d_1_')], 2)
+    # VI3: real parameters named r, s, t give a surface (three independent parameters)
+    r, s, t_ = (Symbol(n, real=True) for n in 'rst')
+    X = rational_parametrization(a**2 + b**2 + c**2 - 4, (2, 0, 0), parameters=(r, s, t_))
+    assert X[1].free_symbols == {r, s, t_}
+    _on_quadric(a**2 + b**2 + c**2 - 4, [a, b, c], X, [r, s, t_], 3)
+    with pytest.raises(ValueError):
+        rational_parametrization(a**2 + b**2 - 4, (2, 0), parameters=(r,))
+    # VI14: reducible conics from a regular point: the other line
+    X = rational_parametrization(a**2 - b**2, (1, 1))
+    assert to_expr(X[0] + X[1]).cancel() == 0
+    X = rational_parametrization(a*b, (1, 0))
+    assert X[0] == 0
+    # VI14: from a singular point the formula was the constant point
+    singular: list[tuple[Expr, tuple[int, ...]]] = [(a**2 - b**2, (0, 0)), ((a - b)**2, (1, 1)),
+                                                    (a**2 + b**2 - c**2, (0, 0, 0)),
+                                                    ((a + 2)*(3*a - b - 6), (-2, -12))]
+    for eq, point in singular:
+        with pytest.raises(ValueError, match='singular point'):
+            rational_parametrization(eq, point)
+
+
 def test_quadratic_point() -> None:
     assert quadratic_point(x**2 + y**2 + z**2 - 7) is None
     assert quadratic_point(x**2 + y**2 - 3*z**2 - 3) is None
