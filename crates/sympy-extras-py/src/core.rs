@@ -8443,9 +8443,22 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
             match a[0].to_string().as_str() {
                 "abramov_decomposition" => {
-                    let d = ra::abramov_decomposition(&a[1], &a[2]).map_err(e)?;
+                    // (.., f, k[, sign])
+                    let sign: i64 = a.get(3).and_then(|b| b.to_string().parse().ok()).unwrap_or(1);
+                    let d = ra::abramov_decomposition(&a[1], &a[2], sign).map_err(e)?;
                     tuple(vec![d.g, d.h])
                 }
+                // (polygamma_sum | residue_sum, f, k, a, b) -> expr | NONE
+                "polygamma_sum" => ra::polygamma_sum(&a[1], &a[2], &a[3], &a[4])
+                    .map_err(e)?
+                    .unwrap_or_else(none),
+                "residue_sum" => ra::residue_sum(&a[1], &a[2], &a[3], &a[4])
+                    .map_err(e)?
+                    .unwrap_or_else(none),
+                // (confirmed, value, f, k, a, b) -> True | False
+                "confirmed" => sympy_extras_core::core::logic::boolean(
+                    ra::confirmed(&a[1], &a[2], &a[3], &a[4], &a[5]).map_err(e)?,
+                ),
                 "rational_sum" => {
                     ra::rational_sum(&a[1], &a[2], &a[3], &a[4], a[5].to_string() == "special").map_err(e)?
                 }
@@ -8622,10 +8635,35 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 _ => cv(se::series_integral(&a[1], &a[2], &a[3], &a[4], &assumptions, expand).map_err(e)?),
             }
         }
+        "multisums" => {
+            // (piecewise_sum | on_range, f, i, a, b) -> expr | NONE; (exchanged_limits, Tuple(j, c, d),
+            // Tuple(k, a, b)) -> Tuple(limit, limit) | NONE; (double_sum | multiple_sum, sum) -> expr |
+            // NONE
+            use sympy_extras_core::concrete::multisums as ms;
+            let none = || sympy_extras_core::core::Symbol::new("NONE", &[]).0;
+            let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
+            let limit = |l: &Basic| (l.args()[0].clone(), l.args()[1].clone(), l.args()[2].clone());
+            match a[0].to_string().as_str() {
+                "piecewise_sum" => ms::piecewise_sum(&a[1], &a[2], &a[3], &a[4])
+                    .map_err(e)?
+                    .unwrap_or_else(none),
+                "on_range" => ms::on_range(&a[1], &a[2], &a[3], &a[4]).map_err(e)?,
+                "exchanged_limits" => match ms::exchanged_limits(&limit(&a[1]), &limit(&a[2])).map_err(e)? {
+                    Some((inner, outer)) => tuple(vec![
+                        tuple(vec![inner.0, inner.1, inner.2]),
+                        tuple(vec![outer.0, outer.1, outer.2]),
+                    ]),
+                    None => none(),
+                },
+                "double_sum" => ms::double_sum(&a[1], true).map_err(e)?.unwrap_or_else(none),
+                _ => ms::multiple_sum(&a[1], true).map_err(e)?.unwrap_or_else(none),
+            }
+        }
         "creative" => {
             // (creative_telescoping, f, k, n, order, Tuple(extensions), _) -> Tuple(Tuple(c_i), g) | NONE;
             // (definite_sum, f, Tuple(k, a, b), n | NONE, order, Tuple(extensions), special | nospecial)
-            // -> expr | NONE
+            // -> expr | NONE; (sum_recurrence, f, Tuple(k, a, b), n | NONE, order, name of the
+            // sequence, homogeneous | inhomogeneous) -> Tuple(Eq, Tuple(Tuple(S(v), value)...)) | NONE
             use sympy_extras_core::concrete::creative as ct;
             let none = || sympy_extras_core::core::Symbol::new("NONE", &[]).0;
             let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
@@ -8635,6 +8673,17 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 "creative_telescoping" => {
                     match ct::creative_telescoping(&a[1], &a[2], &a[3], order, &extensions).map_err(e)? {
                         Some(z) => tuple(vec![tuple(z.coefficients.clone()), z.certificate.clone()]),
+                        None => none(),
+                    }
+                }
+                "sum_recurrence" => {
+                    let n: Option<&Basic> = if a[3] == none() { None } else { Some(&a[3]) };
+                    let homogeneous: bool = a[6].to_string() == "homogeneous";
+                    match ct::sum_recurrence(&a[1], a[2].args(), n, order, &a[5].to_string(), homogeneous).map_err(e)? {
+                        Some((recurrence, initial)) => {
+                            let values: Vec<Basic> = initial.into_iter().map(|(s, v)| tuple(vec![s, v])).collect();
+                            tuple(vec![recurrence, tuple(values)])
+                        }
                         None => none(),
                     }
                 }

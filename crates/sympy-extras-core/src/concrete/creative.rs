@@ -1561,10 +1561,7 @@ pub fn sum_recurrence(
                 subs(&c[i - 1], &big_n, &next)?
             };
             let same: Basic = c.get(i).cloned().unwrap_or_else(Basic::zero);
-            combined.push(cancel(&sub(
-                &mul(&[q.clone(), shifted])?,
-                &mul(&[p.clone(), same])?,
-            )?)?);
+            combined.push(cancel(&sub(&mul(&[q.clone(), shifted])?, &mul(&[p.clone(), same])?)?)?);
         }
         (c, _) = normalized(&combined, &big_n)?;
         rhs = Basic::zero();

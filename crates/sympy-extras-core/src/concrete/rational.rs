@@ -130,8 +130,7 @@ fn alternating_antidifference(p: &Poly, k: &Basic) -> R {
     for m in (0..coefficients.len()).rev() {
         let mut total: Basic = coefficients[m].clone();
         for l in m + 1..coefficients.len() {
-            let choose: Basic =
-                crate::functions::combinatorial::factorials::binomial(&int(l as i64), &int(m as i64))?;
+            let choose: Basic = crate::functions::combinatorial::factorials::binomial(&int(l as i64), &int(m as i64))?;
             total = add(&[total, mul(&[choose, g[l].clone()])?])?;
         }
         g[m] = cancel(&mul(&[int(-1), total, Basic::half()])?)?;
@@ -605,20 +604,14 @@ fn tail(order: i64, z: &Basic, alternating: bool) -> R {
         if j == 1 {
             return mul(&[int(-1), polygamma(&Basic::zero(), z)?]);
         }
-        return mul(&[
-            Basic::rational(sign, factorial_of(j - 1))?,
-            polygamma(&int(j - 1), z)?,
-        ]);
+        return mul(&[Basic::rational(sign, factorial_of(j - 1))?, polygamma(&int(j - 1), z)?]);
     }
     let halved = |e: &Basic| -> R { expand(&mul(&[Basic::half(), e.clone()])?) };
     mul(&[
         Basic::rational(sign, power_of_two(j) * factorial_of(j - 1))?,
         add(&[
             polygamma(&int(j - 1), &halved(z)?)?,
-            mul(&[
-                int(-1),
-                polygamma(&int(j - 1), &halved(&add(&[z.clone(), int(1)])?)?)?,
-            ])?,
+            mul(&[int(-1), polygamma(&int(j - 1), &halved(&add(&[z.clone(), int(1)])?)?)?])?,
         ])?,
     ])
 }
@@ -755,17 +748,14 @@ fn real_form(e: &Basic) -> R {
         return Ok(e.clone());
     }
     // (the query of the Python, which may fail, asked with the replacement: a node it refuses is kept)
-    let replaced: Basic = crate::core::function::replace_where(
-        e,
-        &|node| is_cot(node) || node.is_function(Function::Csc),
-        &|node| {
+    let replaced: Basic =
+        crate::core::function::replace_where(e, &|node| is_cot(node) || node.is_function(Function::Csc), &|node| {
             if complex_argument(node)? {
                 real_and_imaginary(node)
             } else {
                 Ok(node.clone())
             }
-        },
-    )?;
+        })?;
     let (real_part, imaginary_part) = crate::functions::elementary::complexes::real_imag_parts(&replaced)?;
     if !is_zero(&imaginary_part)? || has_imaginary_unit(&real_part) {
         return Ok(e.clone());
@@ -1069,14 +1059,12 @@ pub fn residue_sum(f: &Basic, k: &Basic, a: &Basic, b: &Basic) -> R2 {
                 )
             })
         });
-        let of_complex_poles =
-            |v: &Basic| has_head(v, &|h| matches!(h, Head::Function(Function::Sin | Function::Cos)));
+        let of_complex_poles = |v: &Basic| has_head(v, &|h| matches!(h, Head::Function(Function::Sin | Function::Cos)));
         if reflected.as_ref().is_some_and(of_complex_poles) {
             return Ok(reflected);
         }
     }
-    let value: Option<Basic> =
-        crate::concrete::summations::eval_sum_residue(f, &(k.clone(), a.clone(), b.clone()))?;
+    let value: Option<Basic> = crate::concrete::summations::eval_sum_residue(f, &(k.clone(), a.clone(), b.clone()))?;
     if let (Some(v), Some(_)) = (&value, &reflected) {
         if has_head(v, &|h| matches!(h, Head::ImaginaryUnit | Head::ComplexRootOf(_))) {
             return Ok(reflected);

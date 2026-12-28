@@ -534,8 +534,7 @@ fn tidy(value: &Basic) -> R {
         return Ok(value.clone());
     }
     let mut candidates: Vec<Basic> = vec![value.clone()];
-    let simplified: Option<Basic> =
-        attempt_within(Some(10.0), || crate::simplify::gammasimp::combsimp_generic(value))?;
+    let simplified: Option<Basic> = attempt_within(Some(10.0), || crate::simplify::gammasimp::combsimp_generic(value))?;
     if let Some(simplified) = simplified {
         let factored: Option<Basic> = attempt_within(Some(10.0), || {
             crate::core::exprtools::factor_terms(&simplified, false, false, false, true)
