@@ -140,3 +140,21 @@ def test_vanishing_tensors_with_exponentials_of_sums() -> None:
     assert metric_tensor(metric).covariant_derivative().is_zero
     assert einstein_tensor(metric).divergence(0).is_zero
     assert metric.christoffel(0, 0, 0) == -z/2 and metric.christoffel(0, 0, 2) == -x/2
+
+
+def test_divergence_of_a_dyadic_sympy_32050() -> None:
+    # sympy/sympy#32050 VC6: sympy.vector dropped the derivatives of the base vectors in the divergence of
+    # e_theta e_theta and e_phi e_phi; physical components (-1/r, +-cot(theta)/r, 0), found from the
+    # Cartesian 3x3 matrices (d_a T_ab at (0.7, -0.4, 1.1): (-0.733236, +-1.00041, 0)); coordinate
+    # components divide the theta component by r once more
+    from sympy_extras.functions import cos
+    spherical = Metric([[1, 0, 0], [0, r**2, 0], [0, 0, r**2*sin(theta)**2]], [r, theta, phi])
+    zero = Integer(0)
+    theta_theta = Tensor(spherical, [zero]*4 + [1/r**2] + [zero]*4, 'uu')
+    assert theta_theta.divergence(0).components == (-1/r, cos(theta)/(r**2*sin(theta)), 0)
+    phi_phi = Tensor(spherical, [zero]*8 + [1/(r**2*sin(theta)**2)], 'uu')
+    assert phi_phi.divergence(0).components == (-1/r, -cos(theta)/(r**2*sin(theta)), 0)
+    # VC20: the product with the zero tensor keeps the positions; VC19: no division by a tensor
+    d = Tensor(spherical, [zero, Integer(1)] + [zero]*7, 'ud')
+    product = (d*Tensor(spherical, [zero]*9, 'ud')).contract(1, 2)
+    assert product.positions == 'ud' and product.is_zero and d + Tensor(spherical, [zero]*9, 'ud') == d

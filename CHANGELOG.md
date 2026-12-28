@@ -27,6 +27,8 @@ remove public functions. Breaking changes are listed here when they happen.
   which is constant over an infinite range of a cell (the length of the
   line `x + y = 1` with `measure='hausdorff'` was left unevaluated), and
   leaves unevaluated a sum of infinities of both signs (VI6).
+- `Metric.geodesic_equations` raises `ValueError` when the parameter is a
+  coordinate or a symbol of the metric (the equations had `t(t)`).
 
 ### Fixed (after the summation round)
 
