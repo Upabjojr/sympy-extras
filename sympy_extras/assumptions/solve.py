@@ -66,6 +66,7 @@ from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.power import Pow, sqrt
 from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne, Relational, eq, ne
 from sympy_extras.core.symbol import Dummy, Symbol
+from sympy_extras.polys.polytools import Poly
 from sympy_extras.functions.elementary.complexes import Im, Re, abs_, im
 from sympy_extras.functions.elementary.integers import floor
 from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, Sin, Tan, atan, cos, sin
@@ -76,7 +77,7 @@ from sympy_extras.sets.sets import (Complement, Contains, EmptySet, EmptySetClas
     Interval, PointSet, Reals, RealsClass, Set, Union as SetUnion, complement, finite_set, intersection, interval,
     point_set, product_set, union)
 from sympy_extras._timeout import attempt
-from sympy_extras.solvers.domainrule import DomainRule, check_domain_rule, pieces_by_domain_rule
+from sympy_extras.solvers.domainrule import DomainRule, check_domain_rule, lost_conditions, pieces_by_domain_rule
 from sympy_extras.settings import settings
 
 from .analysis import _continuous_on, _pieces, certified_sign, domain_of
@@ -86,9 +87,9 @@ from .refine import _Refiner
 
 __all__ = ['solve', 'Statement']
 
-#: an equation or inequality to solve: an expression (equated to zero), a
-#: relation or a Boolean combination of relations
-Statement = Union[Expr, Boolean, bool]
+#: an equation or inequality to solve: an expression or a polynomial
+#: (equated to zero), a relation or a Boolean combination of relations
+Statement = Union[Expr, Boolean, bool, Poly]
 
 def _sorted_symbols(symbols: set[Symbol]) -> list[Symbol]:
     return sorted(symbols, key=lambda s: s.name)
@@ -99,6 +100,9 @@ def _as_statement(item: Statement) -> Boolean:
         return to_boolean(item)
     if isinstance(item, Expr):
         return eq(item, 0)
+    if isinstance(item, Poly):
+        # (as SymPy's solve: a polynomial is equated to zero, before or after a relation, sympy/sympy#32063 IA10)
+        return eq(item.as_expr(), 0)
     if isinstance(item, Boolean):
         return item
     raise TypeError("an equation or a Boolean is expected, got %s" % (item,))
@@ -3213,8 +3217,12 @@ def solve(equations: Union[Statement, Sequence[Statement]],
     ==========
 
     equations : expression, relation, Boolean combination, or a list of them
-        An expression is equated to zero. Inequalities and Boolean
-        combinations are accepted for one unknown.
+        An expression (or a ``Poly``, as in SymPy) is equated to zero.
+        Inequalities and Boolean combinations are accepted for one
+        unknown. Over the reals a relation holds only where its sides
+        are defined, also when terms cancel in their difference
+        (``1/x < 1 + 1/x`` excludes 0, ``tan(x) < oo`` the poles of
+        ``tan``; :func:`~sympy_extras.solvers.domainrule.lost_conditions`).
     symbols : Symbol or list of Symbols, optional
         The unknowns; by default all the free symbols.
     assumptions : Boolean or list of Booleans, optional
@@ -3451,7 +3459,7 @@ def _solve(equations: Union[Statement, Sequence[Statement]],
            assumptions: Assumptions = None, domain: Optional[Set] = None, cases: bool = False,
            domain_rule: Optional[DomainRule] = 'formula') -> Set:
     """:func:`solve` before the bounded integer bases are enumerated."""
-    items: list[Statement] = [equations] if isinstance(equations, (Basic, bool)) else list(equations)
+    items: list[Statement] = [equations] if isinstance(equations, (Basic, bool, Poly)) else list(equations)
     statements = [_as_statement(item) for item in items]
     all_symbols: set[Symbol] = set()
     for s in statements:
@@ -3801,7 +3809,10 @@ def _pieces_by_domain_rule(statements: Sequence[Boolean], unknowns: Sequence[Sym
     if rule is None:
         return None
     formula = and_(*statements)
-    if formula.free_symbols == set() or not isinstance(formula, (And, Or, Not, Xor, Implies, Equivalent, ITE, Ne)):
+    # (a single relation when terms with conditions of definition cancelled in its difference, or a side is
+    # infinite: 1/x < 1 + 1/x was all the real numbers, tan(x) < oo too, sympy/sympy#32063 IT2)
+    if formula.free_symbols == set() or not isinstance(formula, (And, Or, Not, Xor, Implies, Equivalent, ITE, Ne)) \
+            and not (isinstance(formula, Relational) and lost_conditions(formula, set(unknowns))):
         return None
     real: set[Symbol] = set(unknowns) | {s for s in facts.real if isinstance(s, Symbol)}
     if domain is not None:
