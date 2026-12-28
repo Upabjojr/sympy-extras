@@ -31,6 +31,9 @@ def methods() -> list[SumMethod]:
     """The methods of summation in the order they are tried (one import
     and one append for each)."""
     found: list[SumMethod] = []
+    # task SF of the summation round: q-hypergeometric terms (q-Gosper, q-Zeilberger, the q-summation theorems)
+    from .qsums import q_sum
+    found.append(q_sum)
     return found
 
 
