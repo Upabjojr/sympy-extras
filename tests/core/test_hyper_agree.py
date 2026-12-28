@@ -101,6 +101,10 @@ def test_hyper(rust: Any, seed: int) -> None:
         except Exception:
             continue
         r = rc.logic_call('hyper', args)
+        if not isinstance(e, hy.Hyper):
+            # a series which ends, with rational data, is its value
+            assert e == r, args
+            continue
         check(rc, e, r, variables)
         assert outcome(lambda: rc.logic_call('hyper_radius', [r])) == outcome(lambda: e.radius_of_convergence), e
         assert outcome(lambda: rc.logic_call('hyper_eta', [r])) == outcome(lambda: e.eta), e

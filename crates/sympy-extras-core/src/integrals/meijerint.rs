@@ -2572,7 +2572,8 @@ pub fn principal_arguments(e: &Basic) -> R {
         if arguments.as_slice() == node.args() {
             return Ok(node.clone());
         }
-        crate::core::function::rebuild_evaluated(node, arguments)
+        // (not evaluated, as the classes of Python: besselj(1/3, -I*u) stays)
+        Ok(node.rebuild(arguments))
     })
 }
 
