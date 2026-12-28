@@ -292,6 +292,7 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
         Head::Piecewise => crate::functions::elementary::piecewise::numeric_node(e, prec),
         Head::Integral => crate::integrals::evalf::integral_value(e, prec),
         Head::Sum => crate::concrete::evalf::sum_value(e, prec),
+        Head::Function(super::basic::Function::QPochhammer) => crate::concrete::qhyper::numeric_node(e, prec),
         Head::Product => crate::concrete::evalf::product_value(e, prec),
         Head::Rational { value, .. } | Head::Float { value, .. } => real(real_rat(value, wp)),
         Head::IndexedRoot => crate::polys::cad::indexedroot::indexed_root_value(e, wp),
@@ -851,7 +852,7 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
                 | super::basic::Function::MittagLeffler => return None,
                 // evaluated above with its six arguments
                 super::basic::Function::AppellF1 => return None,
-                // no numeric value in Python either (a DefinedFunction without mpmath)
+                // evaluated above; no numeric value in Python either (a DefinedFunction without mpmath)
                 super::basic::Function::QPochhammer | super::basic::Function::Coeff => return None,
                 // evaluated above
                 super::basic::Function::BesselJ
