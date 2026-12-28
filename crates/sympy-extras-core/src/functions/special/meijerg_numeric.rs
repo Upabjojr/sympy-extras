@@ -344,6 +344,17 @@ mod tests {
         absolute(&(a - b), 80) < two_to(-40, 80)
     }
 
+    /// On the edge of the sector the gamma functions leave the exponents of
+    /// the floats far out: no value, as in Python, where dashu panicked.
+    #[test]
+    fn no_value_on_the_edge_of_the_sector() {
+        let half: Complex = complex_real(real_rat(&rat(1, 2), 80), 80);
+        for (bm, turns) in [(vec![c_int(0, 80)], rat(1, 2)), (vec![c_int(0, 80), half], rat(1, 1))] {
+            let angle: Real = Real::pi(80) * real_rat(&turns, 80);
+            assert!(mellin_barnes_value([&[], &[], &bm, &[]], &number(1, 80), &angle, 53).is_none());
+        }
+    }
+
     /// The examples of the docstrings.
     #[test]
     fn values_on_the_unit_circle() {
