@@ -13,6 +13,7 @@ pub mod gosper;
 pub mod guess;
 pub mod karr;
 pub mod pisigma;
+pub mod presentation;
 pub mod products;
 pub mod qhyper;
 pub mod rational;

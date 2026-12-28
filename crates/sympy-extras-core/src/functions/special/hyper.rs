@@ -101,7 +101,10 @@ pub fn hyper_bq(e: &Basic) -> &[Basic] {
 /// SymPy cancels too: the series ends there, the terms beyond being 0/0, and
 /// `hyper((0,), (0,), z)` is 1, not `exp(z)`, the value of the sum of
 /// `(-1)**k*binomial(n, k)/RisingFactorial(a, k)` at `a = 0, n = 0`, where it
-/// was `e`.
+/// was `e`. Not as SymPy, a series which ends (an upper parameter `-m`, a
+/// nonpositive integer, and no lower one from `-m + 1` to 0) with rational
+/// parameters and a rational argument is its value, a rational number (up to
+/// `m = 1000`): `hyper((-3, -3, -3), (1, 1), -1)` is 56.
 pub fn hyper(ap: &[Basic], bq: &[Basic], z: &Basic) -> PolyResult<Basic> {
     if !evaluate() {
         return Ok(hyper_node(ordered(ap.to_vec()), ordered(bq.to_vec()), z.clone()));
@@ -117,6 +120,12 @@ pub fn hyper(ap: &[Basic], bq: &[Basic], z: &Basic) -> PolyResult<Basic> {
         }
     }
     let (top, bottom) = (ordered(top), ordered(bottom));
+    // (not SymPy's: a terminating series with rational parameters and argument is its rational value, the polynomial at
+    // the argument: hyper((-n, -n, -n), (1, 1), -1), the sum of binomial(n, k)**3, is 56 at n = 3, as the sum; SymPy
+    // keeps hyper((-3, -3, -3), (1, 1), -1) until hyperexpand)
+    if let Some(exact) = exact_terminating_value(&top, &bottom, z) {
+        return Ok(Basic::from_rational(exact));
+    }
     let z: Basic = unpolarified_argument(&top, &bottom, z)?;
     Ok(hyper_node(top, bottom, z))
 }

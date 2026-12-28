@@ -338,13 +338,19 @@ pub fn consecutive_ratio(f: &Basic, k: &Basic) -> PolyResult<Option<Basic>> {
     let shifted: Basic = crate::core::subs::subs(f, k, &add(k, &Basic::one())?)?;
     let mut g: Basic = div(&shifted, f)?;
     g = crate::core::rewriting::rewrite(&g, &[], "gamma", &crate::core::rewriting::RewriteHints::default())?;
-    if g.preorder().iter().any(|n| matches!(n.head(), Head::Piecewise)) {
-        g = crate::functions::elementary::piecewise::piecewise_fold(&g, None)?;
-        let last: &Basic = g
-            .args()
-            .last()
-            .ok_or_else(|| PolyError::Type("a Piecewise is expected".to_string()))?;
-        g = last.args()[0].clone();
+    let mut branches: Vec<Basic> = vec![g.clone()];
+    if has_piecewise(&g) {
+        // (the cases of rewritten factorials: the last one is the generic one; the first one too, each case being an
+        // identity for the integers k. In the last one the signs (-1)**k of the rising factorials and a power 2**(-k -
+        // 1) were (-2)**(-k - 1), which powsimp does not combine with 2**k: the ratio of RisingFactorial(a,
+        // k)*RisingFactorial(b, k)/(RisingFactorial(c, k)*factorial(k)*2**k) was no rational function and the sum of
+        // the term, Gauss's second theorem, was left alone; SymPy's hypersimp has the same)
+        let folded: Basic = crate::functions::elementary::piecewise::piecewise_fold(&g, None)?;
+        let (Head::Piecewise, Some(first), Some(last)) = (folded.head(), folded.args().first(), folded.args().last())
+        else {
+            return Err(PolyError::Type("a Piecewise is expected".to_string()));
+        };
+        branches = vec![last.args()[0].clone(), first.args()[0].clone()];
     }
     let hints = crate::core::function::Hints {
         mul: false,
@@ -357,18 +363,21 @@ pub fn consecutive_ratio(f: &Basic, k: &Basic) -> PolyResult<Option<Basic>> {
         trig: false,
         func: true,
     };
-    g = crate::core::function::expand_with(&g, true, hints)?;
-    g = crate::simplify::powsimp::powsimp(
-        &g,
-        true,
-        crate::simplify::powsimp::Combine::Exp,
-        false,
-        &crate::simplify::powsimp::count_ops,
-    )?;
-    let rational: bool =
-        crate::core::expr::polynomial_like(&g, std::slice::from_ref(k), crate::core::expr::PolynomialKind::Rational)
-            == Some(true);
-    Ok(if rational { Some(g) } else { None })
+    for branch in branches {
+        let expanded: Basic = crate::core::function::expand_with(&branch, true, hints)?;
+        let combined: Basic = crate::simplify::powsimp::powsimp(
+            &expanded,
+            true,
+            crate::simplify::powsimp::Combine::Exp,
+            false,
+            &crate::simplify::powsimp::count_ops,
+        )?;
+        let kind = crate::core::expr::PolynomialKind::Rational;
+        if crate::core::expr::polynomial_like(&combined, std::slice::from_ref(k), kind) == Some(true) {
+            return Ok(Some(combined));
+        }
+    }
+    Ok(None)
 }
 
 fn has_piecewise(e: &Basic) -> bool {

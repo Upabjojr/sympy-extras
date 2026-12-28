@@ -38,6 +38,20 @@
 //! least that of the target, so that their series converge where the target's
 //! does, and `w` must be finite at 1.
 //!
+//! **Special values.** A few `3F2` at 1 with half-integer parameters have values
+//! which are not products of gamma functions (Catalan's constant, `log(2)`);
+//! they are a table of their own ([`special_constants`]), matched as they are (no
+//! contiguous versions):
+//!
+//! - `3F2(1/2, 1/2, 1/2; 1, 3/2; 1) = 4*Catalan/pi`, the integral of the complete
+//!   elliptic integral `K(k)` of modulus `k` over `(0, 1)`, which is `2*Catalan`
+//!   \[GR\] 6.141.1, termwise;
+//! - `3F2(1/2, 1, 1; 3/2, 3/2; 1) = 2*Catalan`, its image by Thomae's
+//!   transformation (DLMF 16.4.11) and the integral of `x/sin(x)` over `(0,
+//!   pi/2)` \[GR\] 3.747.1;
+//! - `3F2(1/2, 1/2, 1/2; 3/2, 3/2; 1) = pi*log(2)/2`, the integral of
+//!   `asin(x)/x` over `(0, 1)` \[GR\] 4.521.1, termwise.
+//!
 //! Every value returned is the value of the series where it converges and its
 //! analytic continuation (the principal branch, cut along `[1, oo)`) elsewhere;
 //! for symbolic parameters the closed form is the generic one, as Gauss's
@@ -52,6 +66,8 @@
 //!   and 16.4, <https://dlmf.nist.gov/15.4>, <https://dlmf.nist.gov/16.4>.
 //! - [Bailey] W. N. Bailey, Generalized hypergeometric series, Cambridge
 //!   University Press, 1935, chapters 2 and 3.
+//! - \[GR\] I. S. Gradshteyn, I. M. Ryzhik, Table of Integrals, Series, and
+//!   Products, 7th edition, Academic Press, 2007.
 //! - [Wilson] J. A. Wilson, Three-term contiguous relations and some new
 //!   orthogonal polynomials, in Pade and rational approximation, Academic Press,
 //!   1977 (the contiguity of `3F2(1)`).
@@ -345,6 +361,41 @@ fn build_theorems() -> PolyResult<Vec<Theorem>> {
         &[],
     )?;
     Ok(t)
+}
+
+/// The table of the special values at 1 which are not products of gamma
+/// functions (module documentation): the upper and lower parameters, sorted, and
+/// the value (`special_constants`).
+pub fn special_constants() -> PolyResult<Vec<(Vec<Basic>, Vec<Basic>, Basic)>> {
+    use crate::core::sorting::ordered;
+    use crate::functions::elementary::exponential::log;
+    let (one, half, three_halves): (Basic, Basic, Basic) = (
+        Basic::one(),
+        Basic::half(),
+        Basic::from_rational(crate::numbers::rat(3, 2)),
+    );
+    let catalan: Basic = Basic::catalan();
+    let halves = || vec![half.clone(), half.clone(), half.clone()];
+    Ok(vec![
+        // [GR] 6.141.1: the integral of K(k) over (0, 1) is 2*Catalan
+        (
+            ordered(halves()),
+            ordered(vec![one.clone(), three_halves.clone()]),
+            (ex(4) * &catalan / Basic::pi()).get()?,
+        ),
+        // [GR] 3.747.1 (Thomae's transformation of the first)
+        (
+            ordered(vec![half.clone(), one.clone(), one]),
+            ordered(vec![three_halves.clone(), three_halves.clone()]),
+            (ex(2) * &catalan).get()?,
+        ),
+        // [GR] 4.521.1: the integral of asin(x)/x over (0, 1)
+        (
+            ordered(halves()),
+            ordered(vec![three_halves.clone(), three_halves]),
+            (ex(Basic::pi()) * log(&Basic::int(2)) / 2).get()?,
+        ),
+    ])
 }
 
 fn is_infinite(e: &Basic) -> bool {
@@ -773,6 +824,16 @@ fn special_value_at(ap: &[Basic], bq: &[Basic], z: &Basic, depth: usize) -> Poly
         }
     }
     let symbolic: bool = aps.iter().chain(&bqs).any(|e| !e.free_symbols().is_empty());
+    if at_one && !symbolic {
+        let ordered = |list: &[Basic]| crate::core::sorting::ordered(list.to_vec());
+        let (upper, lower): (Vec<Basic>, Vec<Basic>) = (ordered(&aps), ordered(&bqs));
+        if let Some((_, _, constant)) = special_constants()?
+            .into_iter()
+            .find(|(known_upper, known_lower, _)| *known_upper == upper && *known_lower == lower)
+        {
+            return Ok(Some(constant));
+        }
+    }
     let theorems: Rc<Vec<Theorem>> = summation_theorems()?;
     let mut found: Vec<(Basic, Match)> = Vec::new();
     for (prefactor, tap, tbq, w) in transforms(&aps, &bqs, &z0)? {

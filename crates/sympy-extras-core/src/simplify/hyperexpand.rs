@@ -1728,7 +1728,13 @@ pub fn hyperexpand_special(ap: &[Basic], bq: &[Basic], z: &Basic) -> R {
         let (mut a, mut b, c) = (ap[0].clone(), ap[1].clone(), bq[0].clone());
         if z == int(1) {
             let top: Basic = m2(&gamma(&s2(&s2(&c, &a)?, &b)?)?, &gamma(&c)?)?;
-            return d2(&d2(&top, &gamma(&s2(&c, &a)?)?)?, &gamma(&s2(&c, &b)?)?);
+            let value: Basic = d2(&d2(&top, &gamma(&s2(&c, &a)?)?)?, &gamma(&s2(&c, &b)?)?)?;
+            if poles_of_gamma(&value) {
+                if let Some(terminating) = chu_vandermonde(&a, &b, &c)? {
+                    return Ok(terminating);
+                }
+            }
+            return Ok(value);
         }
         if z == int(-1) && simplify(&a2(&s2(&b, &a)?, &c)?)? == int(1) {
             std::mem::swap(&mut a, &mut b);
@@ -1747,6 +1753,37 @@ pub fn hyperexpand_special(ap: &[Basic], bq: &[Basic], z: &Basic) -> R {
         }
     }
     crate::functions::special::hyper::hyper(ap, bq, &z_)
+}
+
+/// Whether `value` is undefined (`nan`, `zoo`) or has a gamma function at a
+/// nonpositive integer (`gamma(-n)` for a nonnegative integer `n`)
+/// (`_poles_of_gamma`).
+fn poles_of_gamma(value: &Basic) -> bool {
+    value.preorder().iter().any(|n| {
+        matches!(n.head(), Head::NaN | Head::ComplexInfinity)
+            || (n.is_function(Function::Gamma)
+                && yes(&n.args()[0], Predicate::integer)
+                && yes(&n.args()[0], Predicate::nonpositive))
+    })
+}
+
+/// `2F1(-n, b; c; 1) = (c - b)_n/(c)_n` for an upper parameter `-n` which is a
+/// nonpositive integer (the Chu-Vandermonde identity, DLMF 15.4.24), the
+/// parameters in either order; `None` when neither is one. Not SymPy's: Gauss's
+/// formula, which holds for the terminating series too, is undefined where `c -
+/// a - b` is a nonpositive integer: `2F1(-n, n + 1; 1; 1)`, the sum of
+/// `(-1)**k*binomial(n, k)*binomial(n + k, k)`, which is `(-1)**n`, was
+/// `zoo/gamma(-n)`. The quotient of the rising factorials is the series wherever
+/// the series is defined (`(c)_n` vanishes where a term divides by 0)
+/// (`_chu_vandermonde`).
+fn chu_vandermonde(a: &Basic, b: &Basic, c: &Basic) -> PolyResult<Option<Basic>> {
+    for (top, other) in [(a, b), (b, a)] {
+        if yes(top, Predicate::integer) && yes(top, Predicate::nonpositive) {
+            let n: Basic = neg(top)?;
+            return d2(&rf(&s2(c, other)?, &n)?, &rf(c, &n)?).map(Some);
+        }
+    }
+    Ok(None)
 }
 
 fn hyper_parts(node: &Basic) -> (Vec<Basic>, Vec<Basic>, Basic) {
@@ -2512,7 +2549,12 @@ fn meijergexpand(func0: &GFunction, z0: &Basic, allow_hyper: bool, rewrite: Rewr
 /// for polar, and that power may be on the sheet of the arguments of the
 /// symbols, not on that of `z`; or an absolute value, a sign or an argument
 /// of them: `sqrt(x**2)` of a real `x` is `Abs(x)`, on the principal sheet,
-/// while the powers next to it were taken on that of `x` (`_branched`).
+/// while the powers next to it were taken on that of `x`; or a function with a
+/// branch cut (a logarithm, an incomplete gamma function, a Bessel function of
+/// an order which is not an integer, ...) of a product of the symbols other than
+/// a positive multiple of one of them: `lowergamma(2/3, x**6)` is on the
+/// principal sheet of `x**6`, the power `x**(-4)` next to it on that of `x`
+/// (`_branched`).
 fn branched(z: &Basic, expanded: &Basic) -> bool {
     let symbols = z.free_symbols();
     let polar = |n: &Basic| matches!(n.head(), Head::Function(Function::PolarLift | Function::ExpPolar));
@@ -2526,30 +2568,95 @@ fn branched(z: &Basic, expanded: &Basic) -> bool {
                 node.head(),
                 Head::Function(Function::Abs | Function::Sign | Function::Arg)
             ) && of_z(node))
+            || cut_off_the_sheet(node, &symbols)
     })
 }
 
-/// Whether `u` and `v` have the same reliable numerical values at two sample
-/// points of their symbols, one with negative real parts (`_same_values`).
+/// Whether `node` is a function whose values on the sheets of a polar argument
+/// differ (a logarithm, an incomplete gamma function, ...) and whose argument is
+/// a product of the `symbols` (with a numerical factor) which is not a positive
+/// multiple of one symbol: the argument of a polar symbol is then not that of
+/// the argument (`lowergamma(a, x**6)`, `log(-x)`) (`_cut_off_the_sheet`).
+fn cut_off_the_sheet(node: &Basic, symbols: &std::collections::BTreeSet<Basic>) -> bool {
+    let args: &[Basic] = node.args();
+    let argument: &Basic = match node.head() {
+        Head::Function(Function::Log | Function::Ei | Function::Ci | Function::Chi | Function::LogIntegral) => &args[0],
+        Head::Function(Function::LowerGamma | Function::UpperGamma | Function::Expint) => &args[1],
+        Head::Function(f) if crate::functions::special::bessel::is_bessel(*f) => {
+            if yes(&args[0], Predicate::integer) {
+                return false;
+            }
+            &args[1]
+        }
+        Head::Hyper | Head::MeijerG => match args.last() {
+            Some(argument) => argument,
+            None => return false,
+        },
+        _ => return false,
+    };
+    if argument.is_add() || !argument.free_symbols().iter().any(|s| symbols.contains(s)) {
+        return false;
+    }
+    let (coefficient, rest) = crate::core::expr::as_coeff_mul(argument);
+    !(rest.is_symbol() && yes(&coefficient, Predicate::positive))
+}
+
+/// The sample values `re + I*im` of a symbol which may be complex: on rays of
+/// different arguments, so that the sheets of the powers `x**k` (`k <= 12`) of
+/// every sector are met.
+const COMPLEX_SAMPLES: [((i64, i64), (i64, i64)); 8] = [
+    ((-7, 5), (1, 7)),
+    ((3, 5), (1, 7)),
+    ((1, 2), (3, 5)),
+    ((-1, 5), (4, 5)),
+    ((-3, 5), (-2, 5)),
+    ((2, 5), (-3, 5)),
+    ((1, 10), (9, 10)),
+    ((-9, 10), (-1, 3)),
+];
+
+/// The sample values of a real symbol.
+const REAL_SAMPLES: [(i64, i64); 4] = [(-7, 5), (3, 5), (-3, 10), (11, 5)];
+
+/// Sample values of the symbol `s` of index `index` among the symbols of an
+/// expression: real ones for a real symbol, else complex ones
+/// (`_sample_values`).
+fn sample_values(s: &Basic, index: usize) -> PolyResult<Vec<Basic>> {
+    let q = |(p, q): (i64, i64)| Basic::from_rational(crate::numbers::rat(p, q));
+    let mut values: Vec<Basic> = if yes(s, Predicate::real) {
+        REAL_SAMPLES.iter().map(|v| q(*v)).collect()
+    } else {
+        COMPLEX_SAMPLES
+            .iter()
+            .map(|(re, im)| a2(&q(*re), &m2(&Basic::imaginary_unit(), &q(*im))?))
+            .collect::<PolyResult<_>>()?
+    };
+    let shift: usize = index % values.len();
+    values.rotate_left(shift);
+    Ok(values)
+}
+
+/// Whether `u` and `v` have the same reliable numerical values at sample points
+/// of their symbols, with negative real parts and, for the symbols which may be
+/// complex, on rays of arguments in every sector (`_same_values`).
 fn same_values(u: &Basic, v: &Basic) -> PolyResult<bool> {
     let mut symbols: std::collections::BTreeSet<Basic> = u.free_symbols().into_iter().collect();
     symbols.extend(v.free_symbols());
     let symbols: Vec<Basic> = crate::core::sorting::ordered(symbols.into_iter().collect());
-    for start in [-7_i64, 3] {
-        let mut values: Vec<(Basic, Basic)> = Vec::new();
-        for (index, s) in symbols.iter().enumerate() {
-            if !s.is_symbol() {
-                return Ok(false);
-            }
-            let real: Basic = Basic::from_rational(crate::numbers::rat(start - 2 * index as i64, 5));
-            let value: Basic = if yes(s, Predicate::real) {
-                real
-            } else {
-                let imaginary: Basic = Basic::from_rational(crate::numbers::rat(1 + index as i64, 7));
-                crate::core::add::add(&[real, crate::core::mul::mul(&[Basic::imaginary_unit(), imaginary])?])?
-            };
-            values.push((s.clone(), value));
+    let mut samples: Vec<Vec<Basic>> = Vec::new();
+    for (index, s) in symbols.iter().enumerate() {
+        if !s.is_symbol() {
+            return Ok(false);
         }
+        samples.push(sample_values(s, index)?);
+    }
+    let count: usize = samples.iter().map(Vec::len).max().unwrap_or(1);
+    for point in 0..count {
+        let values: Vec<(Basic, Basic)> = symbols
+            .iter()
+            .zip(&samples)
+            .map(|(s, sample)| (s.clone(), sample[point % sample.len()].clone()))
+            .collect();
         let (Some(first), Some(second)) = (
             crate::numeric::reliable_complex(u, 20, &values),
             crate::numeric::reliable_complex(v, 20, &values),
@@ -2641,6 +2748,184 @@ fn meijerg_at_zero(an: &[Basic], aother: &[Basic], bm: &[Basic], bother: &[Basic
     }))
 }
 
+/// The value at `z = 1` of a Meijer G-function with `p = q`, `c* = m + n - p >
+/// 0` and numerical parameters; `None` where it is not found.
+///
+/// The Mellin-Barnes integral of such a function converges in the sector `|arg
+/// z| < c*pi`, which holds the point 1: the function is analytic there, even
+/// when 1 is the singular point of its differential equation (`p - m - n` even),
+/// whose singularities are on the other sheets. Slater's series of
+/// hypergeometric functions of `z` (or `-z`) need not converge at 1, but their
+/// sum tends to the value. It is found as
+///
+/// - the limit `z -> 1-` of the expansion at a positive `z`, where that is a
+///   closed form;
+/// - else, for `G^{2,3}_{3,3}` (and `G^{3,2}_{3,3}`, its inversion `z -> 1/z`),
+///   one series at 1: the factor `Gamma(1 - a_3 + s)/Gamma(1 - b_3 + s)` of the
+///   integrand is Euler's integral of a power, which leaves `G^{2,2}_{2,2}(t)`, a
+///   Gauss function of `1 - t`, and the integral over `(0, 1)` of that function
+///   times powers is a `3F2` at 1,
+///
+///   `G^{2,3}_{3,3}(1 | a_1, a_2, a_3; b_1, b_2; b_3) = Gamma(1 - a_1 +
+///   b_1)*Gamma(1 - a_1 + b_2)*Gamma(1 - a_2 + b_1)*Gamma(1 - a_2 + b_2)/Gamma(2 -
+///   a_1 - a_2 + b_1 + b_2)*Gamma(1 + b_1 - a_3)/Gamma(1 + b_1 - b_3)*3F2(1 - a_1 +
+///   b_1, 1 - a_2 + b_1, a_3 - b_3; 2 - a_1 - a_2 + b_1 + b_2, 1 + b_1 - b_3; 1)`
+///
+///   for `re(a_3 - b_3) > 0` and `re(1 + b_j - a_3) > 0` (the excess of the `3F2`
+///   is `1 + b_2 - a_3`), whose value comes from the summation theorems and the
+///   special values of [`super::hypersum`]; with `allow_hyper` the `3F2` itself, a
+///   convergent series, is accepted.
+///
+/// With the numerical checks of the settings on, a value which does not agree
+/// with the numerical value of the function at 1 (at `1 - 10**-9` where the
+/// function has none there) is refused, and so is a value which cannot be
+/// compared (`_meijerg_at_one`).
+fn meijerg_at_one(
+    an: &[Basic],
+    aother: &[Basic],
+    bm: &[Basic],
+    bother: &[Basic],
+    allow_hyper: bool,
+) -> PolyResult<Option<Basic>> {
+    use crate::functions::special::hyper::meijerg;
+    use crate::numeric::reliable_complex;
+    let p: usize = an.len() + aother.len();
+    let mut parameters = an.iter().chain(aother).chain(bm).chain(bother);
+    if p != bm.len() + bother.len()
+        || an.len() + bm.len() <= p
+        || !parameters.all(crate::core::assumptions::is_number)
+    {
+        return Ok(None);
+    }
+    let positive = |name: &str| crate::core::symbol::Dummy::new(name, &[(Predicate::positive, true)]).0;
+    let (t, d): (Basic, Basic) = (positive("t"), positive("d"));
+    let e: Basic = meijergexpand(
+        &GFunction::new(an, aother, bm, bother)?,
+        &t,
+        false,
+        Rewrite::Default,
+        None,
+    )?;
+    let mut value: Option<Basic> = None;
+    if !e
+        .preorder()
+        .iter()
+        .any(|n| matches!(n.head(), Head::Hyper | Head::MeijerG))
+    {
+        let found: Option<Basic> = crate::timeout::attempt_within(Some(10.0), || {
+            crate::core::limits::limit(&subs(&e, &t, &s2(&int(1), &d)?)?, &d, &int(0), "+")
+        })?;
+        value = found.filter(|v| {
+            yes(v, Predicate::finite)
+                && !v.has(&d)
+                && !v
+                    .preorder()
+                    .iter()
+                    .any(|n| matches!(n.head(), Head::Limit | Head::NaN) || crate::core::accumbounds::is_bounds(n))
+        });
+    }
+    if value.is_none() {
+        value = single_series_at_one(an, aother, bm, bother, allow_hyper)?;
+    }
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if crate::settings::settings().numerical_checks {
+        // (mpmath has no value at 1 where p - m - n is even, the singular point: the value is compared with that at 1 -
+        // 10**-9 then)
+        let mut expected: Option<(f64, f64)> = reliable_complex(&meijerg(an, aother, bm, bother, &int(1))?, 10, &[]);
+        let mut tolerance: f64 = 1e-8;
+        if expected.is_none() {
+            let near: Basic = Basic::from_rational(crate::numbers::rat(999_999_999, 1_000_000_000));
+            expected = reliable_complex(&meijerg(an, aother, bm, bother, &near)?, 12, &[]);
+            tolerance = 1e-6;
+        }
+        let (Some(expected), Some(found)) = (expected, reliable_complex(&value, 10, &[])) else {
+            return Ok(None);
+        };
+        let gap: f64 = (expected.0 - found.0).hypot(expected.1 - found.1);
+        if gap > tolerance * expected.0.hypot(expected.1).max(1.0) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(value))
+}
+
+/// `G^{2,3}_{3,3}(1)` (or `G^{3,2}_{3,3}(1)`) as one `3F2` at 1, expanded
+/// ([`meijerg_at_one`]); `None` where no ordering of the parameters meets the
+/// conditions, or the `3F2` has no closed form and `allow_hyper` is false
+/// (`_single_series_at_one`).
+pub fn single_series_at_one(
+    an: &[Basic],
+    aother: &[Basic],
+    bm: &[Basic],
+    bother: &[Basic],
+    allow_hyper: bool,
+) -> PolyResult<Option<Basic>> {
+    use crate::functions::elementary::complexes::re;
+    use crate::integrals::expression::ex;
+    if (an.len(), aother.len(), bm.len(), bother.len()) == (2, 1, 3, 0) {
+        // G^{m,n}_{p,q}(1 | a; b) = G^{n,m}_{q,p}(1 | 1 - b; 1 - a)
+        let one_less = |list: &[Basic]| -> PolyResult<Vec<Basic>> { list.iter().map(|c| s2(&int(1), c)).collect() };
+        return single_series_at_one(&one_less(bm)?, &[], &one_less(an)?, &one_less(aother)?, allow_hyper);
+    }
+    if (an.len(), aother.len(), bm.len(), bother.len()) != (3, 0, 2, 1) {
+        return Ok(None);
+    }
+    let b3: &Basic = &bother[0];
+    let mut best: Option<Basic> = None;
+    for i in 0..3 {
+        let a3: &Basic = &an[i];
+        let others: Vec<&Basic> = an.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, a)| a).collect();
+        let (a1, a2_): (&Basic, &Basic) = (others[0], others[1]);
+        for (b1, b2) in [(&bm[0], &bm[1]), (&bm[1], &bm[0])] {
+            let conditions: [Basic; 3] = [
+                s2(a3, b3)?,
+                (ex(1) + b1 - a3).get()?,
+                (ex(1) + b2 - a3).get()?,
+            ];
+            let mut holds: bool = true;
+            for c in &conditions {
+                holds = holds && yes(&re(c)?, Predicate::positive);
+            }
+            if !holds {
+                continue;
+            }
+            let arguments: [Basic; 5] = [
+                (ex(1) - a1 + b1).get()?,
+                (ex(1) - a1 + b2).get()?,
+                (ex(1) - a2_ + b1).get()?,
+                (ex(1) - a2_ + b2).get()?,
+                (ex(1) + b1 - a3).get()?,
+            ];
+            let lower: [Basic; 2] = [(ex(2) - a1 - a2_ + b1 + b2).get()?, (ex(1) + b1 - b3).get()?];
+            if arguments
+                .iter()
+                .chain(&lower)
+                .any(|c| yes(c, Predicate::integer) && yes(c, Predicate::nonpositive))
+            {
+                continue;
+            }
+            let prefactor: Basic = (ex(gamma(&arguments[0])) * gamma(&arguments[1]) * gamma(&arguments[2])
+                * gamma(&arguments[3])
+                / gamma(&lower[0])
+                * gamma(&arguments[4])
+                / gamma(&lower[1]))
+            .get()?;
+            let upper: [Basic; 3] = [arguments[0].clone(), arguments[2].clone(), conditions[0].clone()];
+            let series: Basic = crate::functions::special::hyper::hyper(&upper, &lower, &int(1))?;
+            let expanded: Basic = hyperexpand(&series, false, Rewrite::Default, None)?;
+            if !expanded.preorder().iter().any(|n| matches!(n.head(), Head::Hyper)) {
+                return m2(&prefactor, &expanded).map(Some);
+            }
+            if allow_hyper && best.is_none() {
+                best = Some(m2(&prefactor, &series)?);
+            }
+        }
+    }
+    Ok(best)
+}
+
 const PARAMETER_FACTS: [Predicate; 9] = [
     Predicate::integer,
     Predicate::rational,
@@ -2718,6 +3003,13 @@ fn with_opaque_parameters(expand_node: &dyn Fn(&Basic, &Basic, &Basic) -> R, ap:
 /// upper `-n`, `n <= m`, ends it) is undefined and stays unevaluated, not
 /// SymPy's `oo`; with `n = m` it ends at its term `z**m`
 /// (`docs/conventions.md`).
+///
+/// A function of `c*x**k` whose expansion in `x` is branched is compared at
+/// points of every sector with the expansion at the whole argument, which is
+/// taken where they differ (`(x**6)**(-2/3)`, not `x**(-4)`). A Meijer
+/// G-function with `p = q` and `c* > 0` at 1, its singular point, has its value
+/// (`nan` in SymPy and mpmath) from the limit from inside or from one `3F2` at 1,
+/// checked numerically ([`meijerg_at_one`]); both in `docs/conventions.md`.
 pub fn hyperexpand(f: &Basic, allow_hyper: bool, rewrite: Rewrite, place: Option<&Basic>) -> R {
     let expand_hyper = |ap: &Basic, bq: &Basic, z: &Basic| -> R {
         let function: HyperFunction = HyperFunction::new(ap.args(), bq.args())?;
@@ -2735,11 +3027,15 @@ pub fn hyperexpand(f: &Basic, allow_hyper: bool, rewrite: Rewrite, place: Option
             // - 2*a)*exp(x**2)*lowergamma(a - 1, x**2), whose power is on another sheet than the incomplete gamma
             // function: of the wrong sign at x = -1, a = 1/2. The argument is expanded as a whole, on the principal
             // sheet, unless the two expansions agree at sample points)
+            // (a numerical factor stays in the argument: the expansion of hyper((2/3,), (5/3,), -w) is
+            // 2*w**(-2/3)*lowergamma(2/3, w)/3, of w = x**6 too, where that of w = -x**6 has exp_polar)
             let w: Basic = crate::core::symbol::Dummy::new("z", &[]).0;
+            let (factor, rest) = crate::core::expr::as_coeff_mul(z);
+            let argument: Basic = m2(&factor, &w)?;
             let whole: Basic = subs(
-                &hyperexpand_hyper(&function, &w, &[], None, &int(1), &int(0), rewrite)?,
+                &hyperexpand_hyper(&function, &argument, &[], None, &int(1), &int(0), rewrite)?,
                 &w,
-                z,
+                &rest,
             )?;
             if !same_values(&expanded, &whole)? {
                 return Ok(whole);
@@ -2755,6 +3051,13 @@ pub fn hyperexpand(f: &Basic, allow_hyper: bool, rewrite: Rewrite, place: Option
                 Some(value) => Ok(value),
                 None => crate::functions::special::hyper::meijerg(&an, &aother, &bm, &bother, z),
             };
+        }
+        if *z == int(1) || (z.is_function(Function::ExpPolar) && z.args()[0] == int(0)) {
+            // (not SymPy's, which gives a sum of divergent series or leaves the function, whose numerical value is nan
+            // there; exp_polar(0) is 1 on the principal sheet)
+            if let Some(at_one) = meijerg_at_one(&an, &aother, &bm, &bother, allow_hyper)? {
+                return Ok(at_one);
+            }
         }
         let r: Basic = meijergexpand(
             &GFunction::new(&an, &aother, &bm, &bother)?,
