@@ -31,6 +31,11 @@ pub fn methods() -> Vec<SumMethod> {
         super::multisums::piecewise_sum,
         // q-hypergeometric terms (q-Gosper, q-Zeilberger, the q-summation theorems)
         super::qsums::q_sum,
+        // task SB of the summation round: harmonic numbers and nested sums by Karr's algorithm in difference fields,
+        // with new sums of a smaller depth where needed; powers and harmonic numbers of a symbolic order
+        super::karr::difference_field_sum,
+        // task SG: sums of C-finite terms (Fibonacci, Lucas, tribonacci numbers, Chebyshev polynomials of the index)
+        super::cfinite::cfinite_sum_method,
     ]
 }
 

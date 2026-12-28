@@ -2105,6 +2105,19 @@ fn pisigma_report<'py, Cs: sympy_extras_core::concrete::pisigma::Constants>(
     d.set_item("sigma", expression_list(py, &shifted)?)?;
     d.set_item("level_of", levels)?;
     d.set_item("telescope", telescoped)?;
+    // the nesting depths of sums, and (g, h) with f = sigma(g) - g + h by the reduction at the top
+    d.set_item(
+        "sum_depth",
+        elements.iter().map(|f| field.sum_depth(f)).collect::<Vec<usize>>(),
+    )?;
+    let mut reduced: Vec<Option<Bound<'py, PyList>>> = Vec::new();
+    for f in &elements {
+        reduced.push(match field.reduce(f, None).map_err(e_)? {
+            Some((g, h)) => Some(expression_list(py, &[shown(&g)?, shown(&h)?])?),
+            None => None,
+        });
+    }
+    d.set_item("reduce", reduced)?;
     match field.solve(&a, &elements, None).map_err(e_)? {
         None => d.set_item("solve", py.None())?,
         Some(sols) => {
@@ -3940,6 +3953,25 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 }
                 "infinite_rational_product" => {
                     sympy_extras_core::concrete::products::infinite_rational_product(&a[1], &a[2], &a[3])
+                        .map_err(e)?
+                        .unwrap_or_else(|| sympy_extras_core::core::symbol::Symbol::new("NONE", &[]).0)
+                }
+                "plain_factorials" => sympy_extras_core::concrete::products::plain_factorials(&a[1]).map_err(e)?,
+                // (mahler_telescoper, R, u, q) -> Tuple(c, g) or NONE
+                "mahler_telescoper" => {
+                    let q: i64 = a[3]
+                        .to_string()
+                        .parse()
+                        .map_err(|_| pyo3::exceptions::PyValueError::new_err("the power q"))?;
+                    sympy_extras_core::concrete::products::mahler_telescoper(&a[1], &a[2], q)
+                        .map_err(e)?
+                        .map(|(c, g)| tuple(vec![c, g]))
+                        .unwrap_or_else(|| sympy_extras_core::core::symbol::Symbol::new("NONE", &[]).0)
+                }
+                // (telescoping_product, term, k, a, n) -> an expression or NONE
+                "telescoping_product" => {
+                    let limits = (a[2].clone(), a[3].clone(), a[4].clone());
+                    sympy_extras_core::concrete::products::telescoping_product(&a[1], &limits)
                         .map_err(e)?
                         .unwrap_or_else(|| sympy_extras_core::core::symbol::Symbol::new("NONE", &[]).0)
                 }
@@ -8413,10 +8445,20 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
         }
         "karr" => {
             // (karr_sum | karr_term | summation, f, k, a | NONE, b | NONE, auto | noauto,
-            // special | nospecial) -> an expression or NONE
+            // special | nospecial[, newsums]) -> an expression or NONE;
+            // (difference_field_sum | cfinite_sum | cfinite_sum_method, f, k, a, b) likewise
             use sympy_extras_core::concrete::karr as kr;
             let none = || sympy_extras_core::core::Symbol::new("NONE", &[]).0;
             let (f, k) = (&a[1], &a[2]);
+            let method: Option<sympy_extras_core::concrete::sum_methods::SumMethod> = match a[0].to_string().as_str() {
+                "difference_field_sum" => Some(kr::difference_field_sum),
+                "cfinite_sum" => Some(sympy_extras_core::concrete::cfinite::cfinite_sum),
+                "cfinite_sum_method" => Some(sympy_extras_core::concrete::cfinite::cfinite_sum_method),
+                _ => None,
+            };
+            if let Some(method) = method {
+                return to_python(py, &method(f, k, &a[3], &a[4]).map_err(e)?.unwrap_or_else(none));
+            }
             let bounds: Option<(&Basic, &Basic)> = if a[3] == none() { None } else { Some((&a[3], &a[4])) };
             let auto: bool = a[5].to_string() == "auto";
             let special: bool = a[6].to_string() == "special";
@@ -8426,7 +8468,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     kr::summation(f, &[(k.clone(), lo.clone(), hi.clone())], &[], auto, special).map_err(e)?
                 }
                 "karr_term" => kr::karr_term(f, k, &[], auto, special).map_err(e)?.unwrap_or_else(none),
-                _ => kr::karr_sum(f, k, bounds, &[], auto, special)
+                _ => kr::karr_sum_with(f, k, bounds, &[], auto, special, a.get(7).is_some())
                     .map_err(e)?
                     .unwrap_or_else(none),
             }

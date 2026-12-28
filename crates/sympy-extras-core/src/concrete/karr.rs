@@ -6,6 +6,18 @@
 //! isolated values of the parameters at which the closed form is undefined
 //! get cases of their own ([`crate::special_values`]). The last resort of
 //! [`summation`] is creative telescoping ([`crate::concrete::creative`]).
+//!
+//! A sum without a closed form may still be written with a sum of a simpler
+//! summand, one with fewer nested sums (Schneider's reduction of the depth,
+//! [`PiSigmaField::reduce`]): the sum of `2**k*harmonic(k)` from 1 to `n` is
+//! `2*2**n*harmonic(n) - Sum(2**j/j, (j, 1, n))` ([`karr_sum_with`]).
+//! [`difference_field_sum`] is the method through which `Sum.doit` reaches all
+//! this (with creative telescoping for a summand depending on a limit and the
+//! harmonic numbers of a symbolic order summed by parts).
+//!
+//! M. Karr, Summation in finite terms, J. ACM 28 (1981) 305-350; C. Schneider,
+//! A refined difference field theory for symbolic summation, J. Symbolic
+//! Comput. 43 (2008) 611-644.
 
 #![allow(clippy::mutable_key_type)]
 
@@ -63,6 +75,9 @@ fn cancel(e: &Basic) -> R {
 }
 fn doit(e: &Basic) -> R {
     crate::core::function::doit(e)
+}
+fn factor(e: &Basic) -> R {
+    crate::polys::polytools::factor(e, &[], false, true)
 }
 fn integer_of(e: &Basic) -> Option<i64> {
     let r = e.as_rational()?;
@@ -660,28 +675,61 @@ pub fn karr_sum(
     auto: bool,
     special_values: bool,
 ) -> R2 {
+    karr_sum_with(f, index, bounds, extensions, auto, special_values, false)
+}
+
+/// [`karr_sum`]; with `new_sums` a sum without a closed form in the field may
+/// be given in terms of sums of fewer nested sums (Schneider's reduction of the
+/// depth): `f = g(k + 1) - g(k) + h` with `h` free of the deepest sum of `f`
+/// ([`PiSigmaField::reduce`]), and the sum is `g(b + 1) - g(a)` plus the sum of
+/// `h`, a closed form where Karr's algorithm finds one, else `Sum(h(j), (j, a,
+/// b))` with a new index `j` (an integer symbol named `j`, `i`, `l`, ... after
+/// the names in use), the summand shifted to its simplest form and the range
+/// moved back to `(a, b)` by the terms at its ends. `None` when no such
+/// reduction exists either (no sum of `h` has fewer nested sums than that of
+/// `f`).
+pub fn karr_sum_with(
+    f: &Basic,
+    index: &Basic,
+    bounds: Option<(&Basic, &Basic)>,
+    extensions: &[Basic],
+    auto: bool,
+    special_values: bool,
+    new_sums: bool,
+) -> R2 {
     let Some((a, b)) = bounds else {
         return karr_term(f, index, extensions, auto, special_values);
     };
     if !index.is_symbol() {
         return Err(PolyError::Type(format!("{} is not a symbol", index)));
     }
-    let Some(found) = telescope(f, index, extensions, auto)? else {
-        return Ok(None);
+    let (value, antidifference): (Basic, Basic) = match telescope(f, index, extensions, auto)? {
+        None => {
+            if !new_sums {
+                return Ok(None);
+            }
+            let Some(found) = reduced_sum(f, index, a, b, extensions, auto)? else {
+                return Ok(None);
+            };
+            found
+        }
+        Some(found) => {
+            // g(b + 1) is sigma(g) at b, which keeps the generators unshifted
+            let difference = crate::concrete::gosper::difference_at_bounds(&found.shifted, &found.g, index, a, b)?;
+            let Some(difference) = difference else {
+                return Ok(None);
+            };
+            (common_factors(&cancel(&doit(&difference)?)?)?, found.g)
+        }
     };
-    // g(b + 1) is sigma(g) at b, which keeps the generators unshifted
-    let Some(difference) = crate::concrete::gosper::difference_at_bounds(&found.shifted, &found.g, index, a, b)? else {
-        return Ok(None);
-    };
-    let closed: Basic = crate::core::exprtools::factor_terms(&cancel(&doit(&difference)?)?, false, false, true, false)?;
-    let repaired: Basic = repaired_at_poles(&closed, &found.g, f, index, a, b)?;
+    let repaired: Basic = repaired_at_poles(&value, &antidifference, f, index, a, b)?;
     if !special_values {
         return Ok(Some(repaired));
     }
     let at_point = |point: &SumPoint| -> R2 {
         let rule: HashMap<Basic, Basic> = point.iter().cloned().collect();
         let shifted: Vec<Basic> = extensions.iter().map(|e| e.xreplace(&rule)).collect();
-        karr_sum(&f.xreplace(&rule), index, Some((a, b)), &shifted, auto, true)
+        karr_sum_with(&f.xreplace(&rule), index, Some((a, b)), &shifted, auto, true, new_sums)
     };
     Ok(Some(with_special_values_sum(
         &repaired,
@@ -692,6 +740,303 @@ pub fn karr_sum(
         true,
         None,
     )?))
+}
+
+// ----------------------------------------------------------------------
+// new sums in the answer: the reduction of the depth
+
+/// `f = σ(g) - g + h` in a field, as expressions: `g` and `σ(g)`, `h` with
+/// the sequences of the generators and with the generators as symbols, and
+/// the generators with their sequences.
+struct Reduced {
+    g: Basic,
+    shifted: Basic,
+    rest: Basic,
+    symbolic: Basic,
+    generators: Vec<(Basic, Basic)>,
+}
+
+struct ReduceJob<'a> {
+    f: &'a Basic,
+    extensions: Vec<Basic>,
+}
+
+impl WithField for ReduceJob<'_> {
+    type Out = Option<Reduced>;
+    fn run<Cs: Constants>(&self, builder: Builder<Cs>) -> PolyResult<Self::Out> {
+        let (field, element) = match built(builder, self.f, &self.extensions) {
+            Ok(found) => found,
+            Err(PolyError::Value(_)) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let depth: usize = field.sum_depth(&element);
+        if depth == 0 {
+            return Ok(None);
+        }
+        let mut g: PiSigmaElement = field.zero.clone();
+        let mut h: PiSigmaElement = element;
+        while h.is_nonzero() {
+            let level: i64 = field.level_of(&h);
+            if level < 1 {
+                break;
+            }
+            let Some((step, rest)) = field.reduce(&h, Some(level as usize))? else {
+                break;
+            };
+            h = rest;
+            g = field.add(&g, &step);
+        }
+        if h.is_nonzero() && field.sum_depth(&h) >= depth {
+            return Ok(None);
+        }
+        Ok(Some(Reduced {
+            g: field.to_expr(&g, true, false)?,
+            shifted: field.to_expr(&field.sigma(&g, 1)?, true, false)?,
+            rest: field.to_expr(&h, true, false)?,
+            symbolic: field.to_expr(&h, false, false)?,
+            generators: field
+                .extensions
+                .iter()
+                .map(|e| (e.symbol.clone(), e.expr.clone()))
+                .collect(),
+        }))
+    }
+}
+
+/// `(g, h)` with `f = σ(g) - g + h` and `h` of a smaller nesting depth of
+/// sums than `f` ([`PiSigmaField::sum_depth`]), or `None`. The field is built
+/// with the hypergeometric terms first, so that the sums are the top
+/// generators, and the top Σ-generators are reduced one after the other
+/// ([`PiSigmaField::reduce`]) (`_reduced`).
+fn reduced(f: &Basic, k: &Basic, extensions: &[Basic]) -> PolyResult<Option<Reduced>> {
+    let mut found: Vec<(i64, String, Basic)> = Vec::new();
+    for e in atoms(f, k) {
+        found.push((ops(&e)?, e.to_string(), e));
+    }
+    found.sort_by(|p, q| (p.0, &p.1).cmp(&(q.0, &q.1)));
+    let mut first: Vec<Basic> = found
+        .into_iter()
+        .map(|(_, _, e)| e)
+        .filter(|e| !is_harmonic(e) && !matches!(e.head(), Head::Sum))
+        .collect();
+    first.extend(extensions.iter().cloned());
+    let parameters: Vec<Basic> = parameters_of(f, k, &first);
+    with_field(k, &parameters, &ReduceJob { f, extensions: first })
+}
+
+/// The sum of `f` from `a` to `b` with new sums of fewer nested sums
+/// ([`reduced`]), and the antidifference of its closed part; `None` when
+/// there is no reduction (`_reduced_sum`).
+fn reduced_sum(
+    f: &Basic,
+    k: &Basic,
+    a: &Basic,
+    b: &Basic,
+    extensions: &[Basic],
+    auto: bool,
+) -> PolyResult<Option<(Basic, Basic)>> {
+    let Some(found) = reduced(f, k, extensions)? else {
+        return Ok(None);
+    };
+    let Some(difference) = crate::concrete::gosper::difference_at_bounds(&found.shifted, &found.g, k, a, b)? else {
+        return Ok(None);
+    };
+    let groups: Vec<Vec<Basic>> = partial_fractions(&found, k)?;
+    let (closed, sums) = sum_of(&found.rest, &groups, k, a, b, auto)?;
+    let value: Basic = add(&[cancel(&add(&[doit(&difference)?, closed])?)?, sums])?;
+    Ok(Some((common_factors(&value)?, found.g)))
+}
+
+/// `factor_terms(e)` with the default options.
+fn common_factors(e: &Basic) -> R {
+    crate::core::exprtools::factor_terms(e, false, false, false, true)
+}
+
+/// The part of `term` (a product) which depends on one of the `symbols`
+/// (`term.as_independent(*symbols, as_Add=False)[1]`).
+fn dependent_part(term: &Basic, symbols: &[(Basic, Basic)]) -> R {
+    if crate::core::expr::is_zero_number(term) {
+        return Ok(term.clone());
+    }
+    let kept: Vec<Basic> = crate::core::expr::factors_of(term)
+        .into_iter()
+        .filter(|x| {
+            let free: BTreeSet<Basic> = x.free_symbols();
+            symbols.iter().any(|(s, _)| free.contains(s))
+        })
+        .collect();
+    mul(&kept)
+}
+
+/// The terms of the partial fractions of the rest `h` in the index, the
+/// generators of the field taken as constants, grouped by their product of
+/// generators, the generators then replaced by their sequences:
+/// `-2**(k + 1)*(k - 1)/(k + 1)` is `-2*2**k + 4*2**k/(k + 1)`, whose first
+/// term has a closed sum, and `(2*binomial(2*k, k)/4**k - 1)/(k + 1)` has the
+/// groups `2*binomial(2*k, k)/(4**k*(k + 1))` and `-1/(k + 1)`
+/// (`_partial_fractions`).
+fn partial_fractions(found: &Reduced, k: &Basic) -> PolyResult<Vec<Vec<Basic>>> {
+    let symbolic: &Basic = &found.symbolic;
+    let decomposed: Option<Basic> = crate::timeout::attempt_within(Some(CHECK_SECONDS), || {
+        crate::polys::partfrac::apart(symbolic, Some(k), false)
+    })?;
+    let mut groups: Vec<(Basic, Vec<Basic>)> = Vec::new();
+    for fraction in crate::core::expr::terms_of(decomposed.as_ref().unwrap_or(symbolic)) {
+        for term in crate::core::expr::terms_of(&crate::core::function::expand_method(&fraction)?) {
+            // (a generator in the denominator, 4**k, cancelled from -4**k/(4**k*k + 4**k))
+            let term: Basic = common_factors(&cancel(&term)?)?;
+            let key: Basic = dependent_part(&term, &found.generators)?;
+            match groups.iter_mut().find(|(g, _)| *g == key) {
+                Some((_, group)) => group.push(term),
+                None => groups.push((key, vec![term])),
+            }
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(_, group)| group.iter().map(|t| replaced(t, &found.generators)).collect())
+        .collect()
+}
+
+/// [`karr_sum`] without cases, `None` also for a summand out of its scope
+/// (`_karr_closed`).
+fn karr_closed(f: &Basic, k: &Basic, a: &Basic, b: &Basic, auto: bool) -> R2 {
+    match karr_sum(f, k, Some((a, b)), &[], auto, false) {
+        Err(e) if conversion_failure(&e) => Ok(None),
+        found => found,
+    }
+}
+
+/// The sum of `h`, whose terms are `groups` ([`partial_fractions`]), from `a`
+/// to `b` as a closed part and new sums: the closed form of Karr's algorithm
+/// for the whole, else for each group, else for each term; the terms of a
+/// group without one in a new sum ([`new_sum`]) (`_sum_of`).
+fn sum_of(h: &Basic, groups: &[Vec<Basic>], k: &Basic, a: &Basic, b: &Basic, auto: bool) -> PolyResult<(Basic, Basic)> {
+    let zero: Basic = Basic::zero();
+    if *h == zero {
+        return Ok((zero.clone(), zero));
+    }
+    if let Some(whole) = karr_closed(h, k, a, b, auto)? {
+        return Ok((whole, zero));
+    }
+    let (mut closed, mut sums) = (zero.clone(), zero.clone());
+    for group in groups {
+        if let Some(together) = karr_closed(&add(group)?, k, a, b, auto)? {
+            closed = add(&[closed, together])?;
+            continue;
+        }
+        let mut left: Basic = zero.clone();
+        for term in group {
+            match karr_closed(term, k, a, b, auto)? {
+                None => left = add(&[left, term.clone()])?,
+                Some(value) => closed = add(&[closed, value])?,
+            }
+        }
+        if left != zero {
+            let (boundary, new) = new_sum(&left, k, a, b)?;
+            closed = add(&[closed, boundary])?;
+            sums = add(&[sums, new])?;
+        }
+    }
+    Ok((closed, sums))
+}
+
+/// The shifts of the index tried for the simplest summand of a new sum
+/// (`_SHIFTS`).
+const SHIFTS: [i64; 5] = [0, 1, -1, 2, -2];
+
+/// A summation index for a new sum in an expression with the symbols of `e`
+/// (`k` aside): an integer symbol named `j`, `i`, `l`, `m`, `p` or `q`, the
+/// first one free (the convention of
+/// [`definite_sum`](crate::concrete::creative::definite_sum)) (`_new_index`).
+fn new_index(e: &Basic, k: &Basic) -> Basic {
+    let integer = [(crate::core::assumptions::Predicate::integer, true)];
+    let names: BTreeSet<String> = symbols_of(e).iter().filter(|s| *s != k).map(symbol_name).collect();
+    for name in ["j", "i", "l", "m", "p", "q"] {
+        if !names.contains(name) {
+            return crate::core::Symbol::new(name, &integer).0;
+        }
+    }
+    crate::core::Dummy::new("j", &integer).0
+}
+
+/// The sum of `q` at `j = first, ..., first + count - 1`, `None` if a term is
+/// undefined (`_finite_terms`).
+fn finite_terms(q: &Basic, j: &Basic, first: &Basic, count: i64) -> R2 {
+    let mut total: Basic = Basic::zero();
+    for d in 0..count {
+        let term: Basic = doit(&replaced(q, &[(j.clone(), add(&[first.clone(), int(d)])?)])?)?;
+        if has_nan_or_zoo(&term) {
+            return Ok(None);
+        }
+        total = add(&[total, term])?;
+    }
+    Ok(Some(total))
+}
+
+/// The sum of `h` from `a` to `b` as an unevaluated sum over a new index, with
+/// the terms at the ends: `(boundary, sum)`. The summand is shifted to its
+/// simplest form (`2**j/j` rather than `2**(j + 1)/(j + 1)`), the upper limit
+/// kept at `b` and the lower one moved back to `a` when `a` is an integer and
+/// the shifted summand defined there; the factors free of the index are
+/// outside (`_new_sum`).
+fn new_sum(h: &Basic, k: &Basic, a: &Basic, b: &Basic) -> PolyResult<(Basic, Basic)> {
+    let j: Basic = new_index(&add(&[h.clone(), a.clone(), b.clone()])?, k);
+    type Candidate = ((i64, i64, usize, i64), i64, Basic, Basic);
+    let mut candidates: Vec<Candidate> = Vec::new();
+    for d in SHIFTS {
+        let moved_index: Basic = sub(&j, &int(d))?;
+        let shifted: Basic = cancel(&replaced(h, &[(k.clone(), moved_index)])?)?;
+        let factored: Option<Basic> = crate::timeout::attempt_within(Some(CHECK_SECONDS), || factor(&shifted))?;
+        let shifted: Basic = match factored {
+            Some(factored) => factored,
+            None => common_factors(&shifted)?,
+        };
+        // the sum over (a + d, b + d) with the upper limit moved back to b
+        let upper: Option<Basic> = if d > 0 {
+            finite_terms(&shifted, &j, &add(&[b.clone(), int(1)])?, d)?
+        } else {
+            finite_terms(&shifted, &j, &add(&[b.clone(), int(d + 1)])?, -d)?
+                .map(|moved| crate::core::mul::neg(&moved))
+                .transpose()?
+        };
+        if let Some(upper) = upper {
+            // (the arguments of the factorials and binomials first: binomial(2*j, j) rather than
+            // binomial(2*(j - 1), j - 1))
+            let mut arguments: i64 = 0;
+            for atom in atoms(&shifted, &j) {
+                for e in atom.args().iter().filter(|e| crate::core::expr::is_expr(e)) {
+                    arguments += ops(e)?;
+                }
+            }
+            let key = (arguments, ops(&shifted)?, shifted.to_string().chars().count(), d.abs());
+            candidates.push((key, d, shifted, upper));
+        }
+    }
+    let (_, d, q, mut boundary) = candidates
+        .into_iter()
+        .min_by_key(|c| c.0)
+        .ok_or_else(|| value_error("min() arg is an empty sequence".to_string()))?;
+    let mut lower: Basic = add(&[a.clone(), int(d)])?;
+    if crate::core::expr::is_integer_class(a) && d != 0 {
+        // the lower limit moved back to a where the shifted summand is defined
+        let ends: Option<Basic> = if d > 0 {
+            finite_terms(&q, &j, a, d)?
+        } else {
+            finite_terms(&q, &j, &lower, -d)?
+        };
+        if let Some(ends) = ends {
+            boundary = if d > 0 {
+                sub(&boundary, &ends)?
+            } else {
+                add(&[boundary, ends])?
+            };
+            lower = a.clone();
+        }
+    }
+    let (coefficient, summand) = crate::core::expr::as_independent(&q, &j, false)?;
+    let sum: Basic = unevaluated_sum(&summand, &j, &lower, b)?;
+    Ok((boundary, mul(&[coefficient, sum])?))
 }
 
 /// The sample values of the parameters left free by a point
@@ -1207,4 +1552,544 @@ fn karr_evaluated(expr: &Basic, extensions: &[Basic], auto: bool, by_cases: bool
     // (beside a closed form on the range the sum may stay for the limits below it)
     let conditioned: Basic = with_range_condition(&value, &function, k, a, b, by_cases)?;
     with_pole_cases(&conditioned, &function, k, a, b, true)
+}
+
+// ----------------------------------------------------------------------
+// the method of Sum.doit (`_sum_methods`)
+
+/// Whether `atom` is a harmonic number of an argument in `k`, a sum or a
+/// product with `k` in its limits, or a power or harmonic number of a
+/// non-integer order ([`order_atom`]) (`_is_sequence_atom`).
+fn is_sequence_atom(atom: &Basic, k: &Basic) -> PolyResult<bool> {
+    if is_harmonic(atom) {
+        return Ok(atom.args()[0].has(k));
+    }
+    if matches!(atom.head(), Head::Sum | Head::Product) {
+        return Ok(sum_limits(atom).iter().any(|(_, a, b)| a.has(k) || b.has(k)));
+    }
+    Ok(order_atom(atom, k)?.is_some())
+}
+
+/// `(c, s, true)` for `harmonic(k + c, s)` and `(c, s, false)` for `(k +
+/// c)**s`, `c` an integer and `s` free of `k` and no integer (a symbol, a
+/// fraction), else `None`.
+///
+/// A power of a number exponent must be a negative fraction: the sum of
+/// `sqrt(k)` from 1 to `n` is `harmonic(n, -1/2)` for `n >= -2` only, the
+/// terms of the reversed ranges below (Karr's convention) being defined, `-I -
+/// sqrt(2)*I` at `n = -3`, and `harmonic(-3, -1/2)` not (with a negative
+/// exponent the term at `k + c = 0` is undefined, and so are the sums over the
+/// ranges which reach it) (`_order_atom`).
+fn order_atom(e: &Basic, k: &Basic) -> PolyResult<Option<(i64, Basic, bool)>> {
+    use crate::core::expr::is_integer_class;
+    if is_harmonic(e) && e.args().len() == 2 {
+        let s: &Basic = &e.args()[1];
+        if let Some(c) = linear_shift(&e.args()[0], k)? {
+            if !s.has(k) && !is_integer_class(s) {
+                return Ok(Some((c, s.clone(), true)));
+            }
+        }
+    }
+    if e.is_pow() {
+        let s: &Basic = &e.args()[1];
+        if let Some(c) = linear_shift(&e.args()[0], k)? {
+            let negative: bool = s.is_rational_class() && s.as_rational().is_some_and(crate::numbers::rat_is_negative);
+            if !s.has(k) && !is_integer_class(s) && (!s.free_symbols().is_empty() || negative) {
+                return Ok(Some((c, s.clone(), false)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The atoms of a non-integer order with their weights, and the other terms.
+type OrderTerms = (Vec<(Basic, Basic)>, Basic);
+
+/// The terms of `f` with a power or a harmonic number of a non-integer order
+/// ([`order_atom`]), as a polynomial weight in `k` for each such atom, and the
+/// other terms; `None` when a term has two of them or a weight which is no
+/// polynomial (`_order_terms`).
+fn order_terms(f: &Basic, k: &Basic) -> PolyResult<Option<OrderTerms>> {
+    let mut weights: Vec<(Basic, Basic)> = Vec::new();
+    let mut rest: Basic = Basic::zero();
+    for term in crate::core::expr::terms_of(&crate::core::function::expand_method(f)?) {
+        let mut special: Vec<Basic> = Vec::new();
+        let mut others: Vec<Basic> = Vec::new();
+        for x in crate::core::expr::factors_of(&term) {
+            if order_atom(&x, k)?.is_some() {
+                special.push(x);
+            } else {
+                others.push(x);
+            }
+        }
+        if special.is_empty() {
+            rest = add(&[rest, term])?;
+            continue;
+        }
+        if special.len() != 1 {
+            return Ok(None);
+        }
+        let atom: Basic = special.remove(0);
+        let weight: Basic = mul(&others)?;
+        if !is_polynomial_in(&weight, k) {
+            return Ok(None);
+        }
+        match weights.iter_mut().find(|(known, _)| *known == atom) {
+            Some((_, total)) => *total = add(&[total.clone(), weight])?,
+            None => weights.push((atom, weight)),
+        }
+    }
+    Ok(Some((weights, rest)))
+}
+
+/// The coefficients of `polynomial`, a polynomial in `k`, in powers of `u = k +
+/// c`, the highest first.
+fn shifted_coefficients(polynomial: &Basic, k: &Basic, u: &Basic, c: i64) -> PolyResult<Vec<Basic>> {
+    let moved: Basic = replaced(polynomial, &[(k.clone(), sub(u, &int(c))?)])?;
+    crate::polys::polytools::Poly::new(&crate::core::function::expand_method(&moved)?, std::slice::from_ref(u))?
+        .all_coeffs()
+}
+
+/// The sum from `a` (an integer) to `b` of the polynomials times powers or
+/// harmonic numbers of a non-integer order `s` of [`order_terms`], in harmonic
+/// numbers of the orders `s - m`: `sum_k P(k) (k + c)^s` with `P` in powers of
+/// `k + c` from `H^{(-s-m)}_{b+c} - H^{(-s-m)}_{a-1+c}`, and `sum_k P(k)
+/// H^{(s)}_{k+c}` by parts, `Q(k) H^{(s)}_{k-1+c} - sum_m q_m
+/// H^{(s-m)}_{k-1+c}` being an antidifference for `Q(k + 1) - Q(k) = P(k)` and
+/// `Q(k + 1) = sum_m q_m (k + 1 + c)^m`. `None` for a lower limit which is no
+/// integer or below the first term at which the powers are defined
+/// (`_order_sum`).
+fn order_sum(weights: &[(Basic, Basic)], k: &Basic, a: &Basic, b: &Basic) -> R2 {
+    use crate::functions::combinatorial::numbers::harmonic;
+    if !crate::core::expr::is_integer_class(a) {
+        return Ok(None);
+    }
+    let Some(low) = integer_of(a) else {
+        return Ok(None);
+    };
+    let u: Basic = crate::core::Dummy::new("u", &[]).0;
+    // the coefficient of each harmonic number of the value, and the rest
+    let mut parts: Vec<(Basic, Basic)> = Vec::new();
+    let mut constant: Basic = Basic::zero();
+    let mut put = |coefficient: Basic, h: Basic| -> PolyResult<()> {
+        if !is_harmonic(&h) {
+            constant = add(&[constant.clone(), mul(&[coefficient, h])?])?;
+            return Ok(());
+        }
+        match parts.iter_mut().find(|(known, _)| *known == h) {
+            Some((_, total)) => *total = add(&[total.clone(), coefficient])?,
+            None => parts.push((h, coefficient)),
+        }
+        Ok(())
+    };
+    for (atom, weight) in weights {
+        let Some((c, s, of_harmonic)) = order_atom(atom, k)? else {
+            return Ok(None);
+        };
+        let mut start: i64 = low;
+        if start + c < 1 {
+            if !(of_harmonic && start + c == 0) {
+                return Ok(None);
+            }
+            // (the term at a is weight*harmonic(0, s) = 0)
+            start += 1;
+        }
+        let first: Basic = int(start);
+        if of_harmonic {
+            let q: Basic = match karr_term(weight, k, &[], false, false)? {
+                Some(q) if is_polynomial_in(&q, k) => crate::core::function::expand_method(&q)?,
+                _ => return Ok(None),
+            };
+            let coefficients: Vec<Basic> = shifted_coefficients(&q, k, &u, c)?;
+            let degree: i64 = coefficients.len() as i64 - 1;
+            for (point, sign) in [(add(&[b.clone(), int(1)])?, 1i64), (first, -1)] {
+                let at: Basic = add(&[point.clone(), int(c - 1)])?;
+                let value: Basic = replaced(&q, &[(k.clone(), point)])?;
+                put(mul(&[int(sign), value])?, harmonic(&at, Some(&s))?)?;
+                for (m, q_m) in coefficients.iter().enumerate() {
+                    let order: Basic = sub(&s, &int(degree - m as i64))?;
+                    put(mul(&[int(-sign), q_m.clone()])?, harmonic(&at, Some(&order))?)?;
+                }
+            }
+        } else {
+            let coefficients: Vec<Basic> = shifted_coefficients(weight, k, &u, c)?;
+            let degree: i64 = coefficients.len() as i64 - 1;
+            for (m, p) in coefficients.iter().enumerate() {
+                let order: Basic = sub(&crate::core::mul::neg(&s)?, &int(degree - m as i64))?;
+                put(p.clone(), harmonic(&add(&[b.clone(), int(c)])?, Some(&order))?)?;
+                put(
+                    crate::core::mul::neg(p)?,
+                    harmonic(&add(&[first.clone(), int(c - 1)])?, Some(&order))?,
+                )?;
+            }
+        }
+    }
+    let mut terms: Vec<Basic> = Vec::new();
+    for (h, coefficient) in &parts {
+        let factored: Basic = factor(&crate::core::function::expand_method(coefficient)?)?;
+        terms.push(mul(&[factored, h.clone()])?);
+    }
+    Ok(Some(add(&[add(&terms)?, constant])?))
+}
+
+/// The sum of [`difference_field_sum`], unchecked (`_value`).
+fn unchecked_value(f: &Basic, i: &Basic, a: &Basic, b: &Basic) -> R2 {
+    let Some((weights, rest)) = order_terms(f, i)? else {
+        return Ok(None);
+    };
+    let mut total: Basic = Basic::zero();
+    if !weights.is_empty() {
+        let Some(found) = order_sum(&weights, i, a, b)? else {
+            return Ok(None);
+        };
+        total = found;
+    }
+    if rest == Basic::zero() {
+        return Ok(Some(total));
+    }
+    let mut value: Option<Basic> = karr_closed(&rest, i, a, b, true)?;
+    if value.is_none() {
+        let mut limit_symbols: BTreeSet<Basic> = symbols_of(a);
+        limit_symbols.extend(symbols_of(b));
+        if !symbols_of(&rest).is_disjoint(&limit_symbols) {
+            // the summand depends on a limit: creative telescoping, before the
+            // new sums of the reduction, whose sums may have a closed form
+            // together only
+            let limits: [Basic; 3] = [i.clone(), a.clone(), b.clone()];
+            value = crate::concrete::creative::definite_sum(&rest, &limits, None, 4, &[], false)?;
+        }
+    }
+    if value.is_none() {
+        value = match karr_sum_with(&rest, i, Some((a, b)), &[], true, false, true) {
+            Err(e) if conversion_failure(&e) => None,
+            found => found?,
+        };
+    }
+    value.map(|v| add(&[total, v])).transpose()
+}
+
+/// The values of the limits at which a value of [`difference_field_sum`] is
+/// compared with the sum term by term (`_CONFIRMATIONS`).
+const CONFIRMATIONS: usize = 7;
+/// The fewest of them at which the two must be found equal (`_CONFIRMED`).
+const CONFIRMED: usize = 4;
+
+/// The values of the symbols of the limits (one or two), the first ones first,
+/// at which the limits are integers with `b >= a - 1`, with the limits there
+/// (`_limit_points`).
+fn limit_points(symbols: &[Basic], a: &Basic, b: &Basic) -> PolyResult<Vec<(SumPoint, i64, i64)>> {
+    let values: Vec<SumPoint> = match symbols {
+        [s] => (-3..40).map(|v| vec![(s.clone(), int(v))]).collect(),
+        [s, t] => (0..8)
+            .flat_map(|u| (-1..4).map(move |d| (u, u + d)))
+            .map(|(u, v)| vec![(s.clone(), int(u)), (t.clone(), int(v))])
+            .collect(),
+        _ => return Ok(Vec::new()),
+    };
+    let mut points: Vec<(SumPoint, i64, i64)> = Vec::new();
+    for point in values {
+        let (lower, upper) = (replaced(a, &point)?, replaced(b, &point)?);
+        if let (Some(lower), Some(upper)) = (integer_of(&lower), integer_of(&upper)) {
+            if upper >= lower - 1 {
+                points.push((point, lower, upper));
+            }
+        }
+    }
+    Ok(points)
+}
+
+/// Whether two numbers are equal: exactly, else numerically
+/// ([`crate::numeric::reliable_value`]); `None` when it cannot be told
+/// (`_equal`).
+fn equal_numbers(value: &Basic, direct: &Basic) -> PolyResult<Option<bool>> {
+    if cancel(&sub(value, direct)?)? == Basic::zero() {
+        return Ok(Some(true));
+    }
+    if value.is_rational_class() && direct.is_rational_class() {
+        return Ok(Some(false));
+    }
+    let (Some(difference), Some(size)) = (magnitude(&sub(value, direct)?), magnitude(direct)) else {
+        return Ok(None);
+    };
+    Ok(Some(difference <= TOLERANCE * (1.0 + size)))
+}
+
+/// `value` if it is the sum of `f` from `a` to `b` at the first
+/// [`CONFIRMATIONS`] integers of the limits ([`limit_points`]), the parameters
+/// at sample values: equal at [`CONFIRMED`] of them at least and different at
+/// none (a point where the value or a term is undefined is left out and the
+/// next one taken: the cases of the isolated values are added afterwards),
+/// else `None`. Different at the empty range alone, a value of creative
+/// telescoping, which holds for nonempty ranges, gets the case `0` there: the
+/// sum of `(-1)**k*binomial(n, k)*harmonic(k)` from `0` to `n` is `-1/n` for
+/// `n >= 1`, which is `1` at `n = -1` (`_confirmed`).
+fn confirmed(value: &Basic, f: &Basic, i: &Basic, a: &Basic, b: &Basic) -> R2 {
+    let mut found: BTreeSet<Basic> = symbols_of(a);
+    found.extend(symbols_of(b));
+    found.remove(i);
+    let mut others: BTreeSet<Basic> = symbols_of(f);
+    others.extend(symbols_of(value));
+    others.remove(i);
+    others.retain(|s| !found.contains(s));
+    let limit_symbols: Vec<Basic> = by_name(found);
+    let mut samples: SumPoint = Vec::new();
+    for (m, s) in by_name(others).into_iter().enumerate() {
+        samples.push((s, sample(m)?));
+    }
+    let (mut agreed, mut compared): (usize, usize) = (0, 0);
+    let mut empty: Vec<(Basic, Basic)> = Vec::new();
+    for (point, lower, upper) in limit_points(&limit_symbols, a, b)? {
+        if compared == CONFIRMATIONS {
+            break;
+        }
+        let mut rule: SumPoint = point.clone();
+        rule.extend(samples.iter().cloned());
+        let term: Basic = replaced(f, &rule)?;
+        let mut direct: Option<Basic> = Some(Basic::zero());
+        for m in lower..=upper {
+            let t: Basic = doit(&replaced(&term, &[(i.clone(), int(m))])?)?;
+            direct = match direct {
+                Some(total) if !has_bad(&t) => Some(add(&[total, t])?),
+                _ => None,
+            };
+            if direct.is_none() {
+                break;
+            }
+        }
+        let Some(direct) = direct else {
+            continue;
+        };
+        let at: Basic = doit(&replaced(value, &rule)?)?;
+        if has_bad(&at) {
+            continue;
+        }
+        compared += 1;
+        match equal_numbers(&at, &direct)? {
+            Some(false) => {
+                let [(symbol, v)] = point.as_slice() else {
+                    return Ok(None);
+                };
+                if upper != lower - 1 {
+                    return Ok(None);
+                }
+                empty.push((Basic::zero(), crate::core::relational::eq(symbol, v)?));
+            }
+            Some(true) => agreed += 1,
+            None => {}
+        }
+    }
+    if agreed < CONFIRMED {
+        return Ok(None);
+    }
+    if empty.is_empty() {
+        return Ok(Some(value.clone()));
+    }
+    empty.extend(branches_of(value));
+    crate::functions::elementary::piecewise::piecewise(&empty).map(Some)
+}
+
+/// The values of a limit at which [`cases_of_one_end`] looks for an undefined
+/// value (`_ENDS`).
+const ENDS: std::ops::Range<i64> = -3..4;
+/// The most terms by which [`cases_of_one_end`] moves a limit to a point where
+/// the value is defined (`_MOVES`).
+const MOVES: i64 = 6;
+
+/// The sum of `f` from `lower` to `upper` term by term, under Karr's
+/// convention below `lower - 1`; `None` if a term is undefined
+/// (`_karr_terms`).
+fn karr_terms(f: &Basic, i: &Basic, lower: i64, upper: i64) -> R2 {
+    if upper >= lower - 1 {
+        return finite_terms(f, i, &int(lower), upper - lower + 1);
+    }
+    finite_terms(f, i, &int(upper + 1), lower - upper - 1)?
+        .map(|found| crate::core::mul::neg(&found))
+        .transpose()
+}
+
+/// `value`, the sum of `f` from `a` to `b`, two limits with a symbol each, with
+/// a case for each value of the symbol of one limit (from -3 to 3) at which
+/// `value` is undefined whatever the other limit, from the additivity of the
+/// sums under Karr's convention: the sum up to `e` is the value up to `e + d`
+/// minus the terms from `e + 1` to `e + d` (the sum from `e` the value from
+/// `e + d` plus the terms from `e` to `e + d - 1`), the first `d` at which
+/// those are defined. The sum of `harmonic(k)` from `m` to `n` is
+/// `-m*harmonic(m) + m + (n + 1)*harmonic(n) - n`, undefined at `n = -1`, where
+/// it is `-m*harmonic(m) + m`. The values of the other limit (from -3 to 3) at
+/// which such a case is undefined get the sum term by term, and the empty
+/// ranges, `b = a - 1`, the case `0` when `value` is undefined at one of them
+/// (at `m = n + 1 = -1`, for instance). (With one limit with symbols
+/// [`eval_sum`](crate::concrete::summations::eval_sum) adds those cases.)
+/// (`_cases_of_one_end`)
+fn cases_of_one_end(value: &Basic, f: &Basic, i: &Basic, a: &Basic, b: &Basic) -> R {
+    use crate::core::relational::eq;
+    let (mut lower_symbols, mut upper_symbols) = (symbols_of(a), symbols_of(b));
+    lower_symbols.remove(i);
+    upper_symbols.remove(i);
+    if lower_symbols.len() != 1 || upper_symbols.len() != 1 || lower_symbols == upper_symbols {
+        return Ok(value.clone());
+    }
+    let (Some(s), Some(t)) = (lower_symbols.into_iter().next(), upper_symbols.into_iter().next()) else {
+        return Ok(value.clone());
+    };
+    let (Some(lower_shift), Some(upper_shift)) = (linear_shift(a, &s)?, linear_shift(b, &t)?) else {
+        return Ok(value.clone());
+    };
+    let mut points: Vec<(Basic, Basic)> = Vec::new();
+    let mut empty: Vec<(Basic, Basic)> = Vec::new();
+    let mut ends: Vec<(Basic, Basic)> = Vec::new();
+    for e in ENDS {
+        let rule = [(s.clone(), int(e - lower_shift)), (t.clone(), int(e - 1 - upper_shift))];
+        if has_nan_or_zoo(&replaced(value, &rule)?) {
+            empty.push((Basic::zero(), eq(&t, &sub(a, &int(1 + upper_shift))?)?));
+            break;
+        }
+    }
+    for (symbol, shift, other, other_shift, upper) in [
+        (&t, upper_shift, &s, lower_shift, true),
+        (&s, lower_shift, &t, upper_shift, false),
+    ] {
+        for e in ENDS {
+            let point: Basic = int(e - shift);
+            if !has_nan_or_zoo(&replaced(value, &[(symbol.clone(), point.clone())])?) {
+                continue;
+            }
+            for d in 1..=MOVES {
+                let moved: Basic = replaced(value, &[(symbol.clone(), int(e - shift + d))])?;
+                // (the terms from e + 1 to e + d above an upper end, from e to e + d - 1 from a lower one)
+                let terms: Option<Basic> = finite_terms(f, i, &int(if upper { e + 1 } else { e }), d)?;
+                let Some(terms) = terms.filter(|_| !has_nan_or_zoo(&moved)) else {
+                    continue;
+                };
+                let case: Basic = if upper {
+                    sub(&moved, &terms)?
+                } else {
+                    add(&[moved, terms])?
+                };
+                ends.push((case.clone(), eq(symbol, &point)?));
+                for e2 in ENDS {
+                    let other_point: Basic = int(e2 - other_shift);
+                    if has_nan_or_zoo(&replaced(&case, &[(other.clone(), other_point.clone())])?) {
+                        let direct: Option<Basic> = if upper {
+                            karr_terms(f, i, e2, e)?
+                        } else {
+                            karr_terms(f, i, e, e2)?
+                        };
+                        if let Some(direct) = direct {
+                            let both: Basic =
+                                crate::core::logic::and_(&[eq(symbol, &point)?, eq(other, &other_point)?]);
+                            points.push((direct, both));
+                        }
+                    }
+                }
+                break;
+            }
+        }
+    }
+    let mut cases: Vec<(Basic, Basic)> = points;
+    cases.extend(empty);
+    cases.extend(ends);
+    if cases.is_empty() {
+        return Ok(value.clone());
+    }
+    cases.extend(branches_of(value));
+    crate::functions::elementary::piecewise::piecewise(&cases)
+}
+
+/// The sum of `f` from `a` to `b` for a summand with harmonic numbers, sums or
+/// products with the index in their limits, or powers and harmonic numbers of
+/// a non-integer order: the method of `Sum.doit` registered in
+/// [`crate::concrete::sum_methods`]. `None` for any other summand (at once),
+/// for an infinite limit and when no value is found.
+///
+/// - Powers `(k + c)^s` and harmonic numbers `H^{(s)}_{k+c}` of an order `s`
+///   which is no integer (a symbol, a fraction; a negative one for a power, see
+///   [`order_atom`]), times polynomials, sum to harmonic numbers of the orders
+///   `s - m` ([`order_sum`]), from an integer lower limit at which they are
+///   defined;
+/// - the other terms by Karr's algorithm ([`karr_sum`]); when the summand
+///   depends on a limit and Karr's algorithm finds no closed form, by creative
+///   telescoping ([`definite_sum`](crate::concrete::creative::definite_sum)),
+///   whose answer may carry new sums; else with `new_sums`: a sum without a
+///   closed form in the ΠΣ-field may come with sums of a smaller nesting depth,
+///   `Sum(h(j), (j, a, b))` over a new index.
+///
+/// The value is checked against the sum term by term at [`CONFIRMATIONS`]
+/// values of the limits (the other parameters at sample values); a value
+/// refuted at one of them is not returned. The cases of the isolated values of
+/// the parameters are added by
+/// [`eval_sum`](crate::concrete::summations::eval_sum), those of the values of
+/// one of two limits with symbols here ([`cases_of_one_end`]). Limits without
+/// symbols are summed with a symbolic upper limit, then substituted
+/// (`difference_field_sum`).
+pub fn difference_field_sum(f: &Basic, i: &Basic, a: &Basic, b: &Basic) -> R2 {
+    let mut applies: bool = false;
+    for atom in atoms(f, i) {
+        if is_sequence_atom(&atom, i)? {
+            applies = true;
+            break;
+        }
+    }
+    if !applies || has_bad(a) || has_bad(b) {
+        return Ok(None);
+    }
+    let numeric: bool = symbols_of(a).is_empty() && symbols_of(b).is_empty();
+    let upper: Basic = if numeric {
+        // (the limits are integers far apart: eval_sum sums few terms directly)
+        crate::core::Dummy::new("n", &[(crate::core::assumptions::Predicate::integer, true)]).0
+    } else {
+        b.clone()
+    };
+    let found: Option<Basic> =
+        crate::timeout::attempt_within(crate::settings::settings().timeout, || unchecked_value(f, i, a, &upper))?
+            .flatten();
+    let Some(found) = found.filter(|v| !has_nan_or_zoo(v)) else {
+        return Ok(None);
+    };
+    let Some(value) = confirmed(&found, f, i, a, &upper)? else {
+        return Ok(None);
+    };
+    if numeric {
+        return doit(&replaced(&value, &[(upper, b.clone())])?).map(Some);
+    }
+    cases_of_one_end(&value, f, i, a, b).map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::printing::sstr;
+    use crate::functions::combinatorial::numbers::harmonic;
+
+    fn symbol(name: &str) -> Basic {
+        crate::core::Symbol::new(name, &[]).0
+    }
+
+    fn shown(found: Option<Basic>) -> String {
+        found.map_or_else(|| "None".to_string(), |value| sstr(&value))
+    }
+
+    /// The answers of `test_sum_round_SB.py`.
+    #[test]
+    fn sums_of_the_difference_field_method() {
+        let (k, n, r): (Basic, Basic, Basic) = (symbol("k"), symbol("n"), symbol("r"));
+        let one: Basic = int(1);
+        let sum = |f: &Basic| shown(difference_field_sum(f, &k, &one, &n).unwrap());
+        let h: Basic = harmonic(&k, None).unwrap();
+        let hr: Basic = harmonic(&k, Some(&r)).unwrap();
+        assert_eq!(sum(&h), "n*harmonic(n) - n + harmonic(n)");
+        assert_eq!(sum(&hr), "(n + 1)*harmonic(n, r) - harmonic(n, r - 1)");
+        let power: Basic = crate::core::power::pow(&k, &crate::core::mul::neg(&r).unwrap()).unwrap();
+        assert_eq!(sum(&power), "harmonic(n, r)");
+        let root: Basic = crate::core::power::pow(&k, &Basic::rational(1.into(), 2.into()).unwrap()).unwrap();
+        assert_eq!(sum(&root), "None");
+        let square: Basic = crate::core::power::pow(&k, &int(2)).unwrap();
+        assert_eq!(sum(&crate::core::mul::div(&h, &square).unwrap()), "None");
+        let doubled: Basic = crate::core::power::pow(&int(2), &k).unwrap();
+        assert_eq!(
+            sum(&mul(&[doubled.clone(), h]).unwrap()),
+            "2*2**n*harmonic(n) - Sum(2**j/j, (j, 1, n))"
+        );
+        assert_eq!(sum(&crate::core::mul::div(&doubled, &k).unwrap()), "None");
+    }
 }

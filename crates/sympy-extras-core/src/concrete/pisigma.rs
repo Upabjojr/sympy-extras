@@ -20,7 +20,7 @@
 #![allow(clippy::mutable_key_type, clippy::needless_range_loop)]
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -259,6 +259,11 @@ type Rhs<'a, C> =
     Box<dyn Fn(&[Vec<C>], &HashMap<i64, Vec<PiSigmaElement>>, usize) -> PolyResult<Vec<PiSigmaElement>> + 'a>;
 
 type Elem<Cs> = <<Cs as Constants>::D as Domain>::Elem;
+
+/// The state of the coefficientwise recursion: the original constants in
+/// terms of the unknowns, the coefficients per unknown and their number
+/// (`Steps`).
+type Steps<C> = (Vec<Vec<C>>, HashMap<i64, Vec<PiSigmaElement>>, usize);
 
 /// A ΠΣ-field `C(k)(t_1, ..., t_m)` with its shift and Karr's solver
 /// (`PiSigmaTower` and `PiSigmaField`).
@@ -741,6 +746,34 @@ impl<Cs: Constants> PiSigmaField<Cs> {
 
     pub fn is_constant(&self, f: &PiSigmaElement) -> bool {
         self.level_of(f) == -1
+    }
+
+    /// The levels of the generators occurring in `f` (`0` for `k`)
+    /// (`_levels_in`).
+    fn levels_in(&self, f: &Rep) -> BTreeSet<usize> {
+        let mut levels: BTreeSet<usize> = BTreeSet::new();
+        for p in [&f.numer, &f.denom] {
+            for m in p.terms.keys() {
+                levels.extend((self.p..m.len()).filter(|i| m[*i] > 0).map(|i| i - self.p));
+            }
+        }
+        levels
+    }
+
+    /// The nesting depth of the sums in `f`: that of its deepest generator,
+    /// `0` for `k` and the constants, one more than the depth of `β` for a
+    /// Σ-extension and the depth of `α` for a Π-extension (a hypergeometric
+    /// term is no sum) (`sum_depth`).
+    pub fn sum_depth(&self, f: &PiSigmaElement) -> usize {
+        let deepest = |rep: &Rep, depths: &[usize]| -> usize {
+            self.levels_in(rep).into_iter().map(|i| depths[i]).max().unwrap_or(0)
+        };
+        let mut depths: Vec<usize> = vec![0];
+        for (e, v) in self.extensions.iter().zip(&self.values) {
+            let inner: usize = deepest(v, &depths);
+            depths.push(if e.kind == Kind::Sigma { inner + 1 } else { inner });
+        }
+        deepest(&f.rep, &depths)
     }
 
     /// `f` as a (Laurent) polynomial in the generator of the given level
@@ -1254,6 +1287,31 @@ impl<Cs: Constants> PiSigmaField<Cs> {
         steps: Vec<(i64, PiSigmaElement, Rhs<'_, Elem<Cs>>)>,
         r: usize,
     ) -> PolyResult<Solutions<Elem<Cs>>> {
+        let Some((cmap, g, s)) = self.run_steps(level, steps, r)? else {
+            return Ok(None);
+        };
+        let t: &PiSigmaElement = &self.gens[level];
+        let mut result: Vec<(Vec<Elem<Cs>>, PiSigmaElement)> = Vec::new();
+        for m in 0..s {
+            let mut total: PiSigmaElement = self.zero.clone();
+            for (j, coeffs) in &g {
+                total = self.add(&total, &self.mul(&coeffs[m], &self.pow(t, *j)?));
+            }
+            result.push(((0..r).map(|i| cmap[i][m].clone()).collect(), total));
+        }
+        Ok(Some(result))
+    }
+
+    /// The steps of [`Self::solve_steps`]: the matrix of the original
+    /// constants in terms of the unknowns left, the coefficients of the
+    /// powers of the generator per unknown and the number of unknowns, or
+    /// `None` when a step is out of scope (`_run_steps`).
+    fn run_steps(
+        &self,
+        level: usize,
+        steps: Vec<(i64, PiSigmaElement, Rhs<'_, Elem<Cs>>)>,
+        r: usize,
+    ) -> PolyResult<Option<Steps<Elem<Cs>>>> {
         let k = self.c();
         let (one, zero) = (k.one(), k.zero());
         let mut s: usize = r;
@@ -1299,20 +1357,55 @@ impl<Cs: Constants> PiSigmaField<Cs> {
             s = p;
             self.normalize_basis(&mut cmap, &mut g, s, r)?;
         }
-        let t: &PiSigmaElement = &self.gens[level];
-        let mut result: Vec<(Vec<Elem<Cs>>, PiSigmaElement)> = Vec::new();
-        for m in 0..s {
-            let mut total: PiSigmaElement = self.zero.clone();
-            for (j, coeffs) in &g {
-                total = self.add(&total, &self.mul(&coeffs[m], &self.pow(t, *j)?));
+        Ok(Some((cmap, g, s)))
+    }
+
+    /// The right hand sides of the coefficient of `t^j` in a Σ-extension
+    /// `t` (`level`) for the right hand sides `polys` (polynomials in `t`):
+    /// the coefficients of `t^j` in the `f_i` less those which
+    /// `σ(g_{j'}) (t + β)^{j'}`, `j' > j`, give. `betas` caches the powers of
+    /// `β` (`_sigma_rhs`).
+    fn sigma_rhs<'a>(
+        &'a self,
+        level: usize,
+        polys: &'a [Vec<(i64, PiSigmaElement)>],
+        j: i64,
+        betas: &'a RefCell<HashMap<i64, PiSigmaElement>>,
+    ) -> Rhs<'a, Elem<Cs>> {
+        let beta: PiSigmaElement = self.element(self.values[level - 1].clone());
+        Box::new(move |cmap, g, s| {
+            let k = self.c();
+            let mut right: Vec<PiSigmaElement> = Vec::new();
+            for l in 0..s {
+                let mut value: PiSigmaElement = self.zero.clone();
+                for (i, poly) in polys.iter().enumerate() {
+                    if let Some((_, fij)) = poly.iter().find(|(e, _)| *e == j) {
+                        if !k.is_zero(&cmap[i][l]) {
+                            value = self.add(&value, &self.mul(&self.from_constant(&cmap[i][l]), fij));
+                        }
+                    }
+                }
+                for (jj, coeffs) in g {
+                    if *jj > j {
+                        let gap: i64 = jj - j;
+                        if !betas.borrow().contains_key(&gap) {
+                            let power: PiSigmaElement = self.pow(&beta, gap)?;
+                            betas.borrow_mut().insert(gap, power);
+                        }
+                        let factor: PiSigmaElement = betas.borrow()[&gap].clone();
+                        let shifted: PiSigmaElement = self.sigma(&coeffs[l], 1)?;
+                        let term: PiSigmaElement =
+                            self.scale_int(&binomial(*jj as u32, j as u32), &self.mul(&factor, &shifted));
+                        value = self.sub(&value, &term);
+                    }
+                }
+                right.push(value);
             }
-            result.push(((0..r).map(|i| cmap[i][m].clone()).collect(), total));
-        }
-        Ok(Some(result))
+            Ok(right)
+        })
     }
 
     fn solve_sigma(&self, level: usize, a: &PiSigmaElement, fs: &[PiSigmaElement]) -> PolyResult<Solutions<Elem<Cs>>> {
-        let beta: PiSigmaElement = self.element(self.values[level - 1].clone());
         let mut polys: Vec<Vec<(i64, PiSigmaElement)>> = Vec::new();
         for f in fs {
             let Some(p) = self.as_poly_in(f, level, false)? else {
@@ -1332,46 +1425,100 @@ impl<Cs: Constants> PiSigmaField<Cs> {
             } else {
                 0
             };
-        let r: usize = fs.len();
         let betas: RefCell<HashMap<i64, PiSigmaElement>> = RefCell::new(HashMap::new());
-        let polys = &polys;
-        let beta = &beta;
-        let betas = &betas;
-        let mut steps: Vec<(i64, PiSigmaElement, Rhs<'_, Elem<Cs>>)> = Vec::new();
-        for j in (0..=degree).rev() {
-            let rhs: Rhs<'_, Elem<Cs>> = Box::new(move |cmap, g, s| {
-                let k = self.c();
-                let mut right: Vec<PiSigmaElement> = Vec::new();
-                for l in 0..s {
-                    let mut value: PiSigmaElement = self.zero.clone();
-                    for i in 0..r {
-                        if let Some((_, fij)) = polys[i].iter().find(|(e, _)| *e == j) {
-                            if !k.is_zero(&cmap[i][l]) {
-                                value = self.add(&value, &self.mul(&self.from_constant(&cmap[i][l]), fij));
-                            }
-                        }
-                    }
-                    for (jj, coeffs) in g {
-                        if *jj > j {
-                            let gap: i64 = jj - j;
-                            if !betas.borrow().contains_key(&gap) {
-                                let power: PiSigmaElement = self.pow(beta, gap)?;
-                                betas.borrow_mut().insert(gap, power);
-                            }
-                            let factor: PiSigmaElement = betas.borrow()[&gap].clone();
-                            let shifted: PiSigmaElement = self.sigma(&coeffs[l], 1)?;
-                            let term: PiSigmaElement =
-                                self.scale_int(&binomial(*jj as u32, j as u32), &self.mul(&factor, &shifted));
-                            value = self.sub(&value, &term);
-                        }
-                    }
-                    right.push(value);
-                }
-                Ok(right)
-            });
-            steps.push((j, a.clone(), rhs));
+        let steps: Vec<(i64, PiSigmaElement, Rhs<'_, Elem<Cs>>)> = (0..=degree)
+            .rev()
+            .map(|j| (j, a.clone(), self.sigma_rhs(level, &polys, j, &betas)))
+            .collect();
+        self.solve_steps(level, steps, fs.len())
+    }
+
+    /// `f` reduced by a difference: `(g, h)` with `f = σ(g) - g + h` and `h`
+    /// free of the Σ-generator `t` of `level` (by default the top
+    /// generator); `h = 0` when `f` telescopes (`reduce`).
+    ///
+    /// Then `sum_{k=a}^{b} f = g(b + 1) - g(a) + sum_{k=a}^{b} h`, a sum
+    /// whose summand lies in the field below `t`. Karr's recursion is run on
+    /// the coefficients of the powers of `t` in `f` (a polynomial in `t`):
+    /// those of `t^j`, `j >= 1`, must be solved, and what is left of the
+    /// coefficient of `t^0`, where no combination of the free constants
+    /// telescopes, is `h`; of the choices of the free constants the one with
+    /// the smallest `h` (the fewest terms) is taken, the others giving the
+    /// same sum. `None` when `t` is no Σ-generator, `f` no polynomial in it
+    /// or a coefficient of a positive power has no solution: the sum then
+    /// needs a sum over `t` itself, as `sum_k H_k/k^2` does (no harmonic
+    /// number of a lower nesting solves `σ(g_1) - g_1 = 1/k^2` in the
+    /// field).
+    pub fn reduce(
+        &self,
+        f: &PiSigmaElement,
+        level: Option<usize>,
+    ) -> PolyResult<Option<(PiSigmaElement, PiSigmaElement)>> {
+        let level: usize = level.unwrap_or_else(|| self.level());
+        if level < 1
+            || level > self.level()
+            || self.extensions[level - 1].kind != Kind::Sigma
+            || self.level_of(f) > level as i64
+        {
+            return Ok(None);
         }
-        self.solve_steps(level, steps, r)
+        let Some(p) = self.as_poly_in(f, level, false)? else {
+            return Ok(None);
+        };
+        let degree: i64 = p.iter().map(|(e, _)| *e).max().unwrap_or(0).max(0) + 1;
+        let polys: Vec<Vec<(i64, PiSigmaElement)>> = vec![p];
+        let betas: RefCell<HashMap<i64, PiSigmaElement>> = RefCell::new(HashMap::new());
+        let steps: Vec<(i64, PiSigmaElement, Rhs<'_, Elem<Cs>>)> = (1..=degree)
+            .rev()
+            .map(|j| (j, self.one.clone(), self.sigma_rhs(level, &polys, j, &betas)))
+            .collect();
+        let Some((cmap, g, s)) = self.run_steps(level, steps, 1)? else {
+            return Ok(None);
+        };
+        let r0: Vec<PiSigmaElement> = self.sigma_rhs(level, &polys, 0, &betas)(&cmap, &g, s)?;
+        let Some(sols) = self.solve(&self.one, &r0, Some(level as i64 - 1))? else {
+            return Ok(None);
+        };
+        let k = self.c();
+        let t: &PiSigmaElement = &self.gens[level];
+        let lifted = |u: &[Elem<Cs>], g0: &PiSigmaElement| -> PolyResult<PiSigmaElement> {
+            let mut total: PiSigmaElement = g0.clone();
+            for (j, coeffs) in &g {
+                total = self.add(&total, &self.mul(&self.combination(u, coeffs), &self.pow(t, *j)?));
+            }
+            Ok(total)
+        };
+        let mut candidates: Vec<(PiSigmaElement, PiSigmaElement)> = Vec::new();
+        for (c, g0) in &sols {
+            let mut original: Elem<Cs> = k.zero();
+            for l in 0..s {
+                original = k.add(&original, &k.mul(&cmap[0][l], &c[l]));
+            }
+            if !k.is_zero(&original) {
+                let scale: PiSigmaElement = self.from_constant(&k.exquo(&k.one(), &original)?);
+                candidates.push((self.mul(&lifted(c, g0)?, &scale), self.zero.clone()));
+                break;
+            }
+        }
+        if candidates.is_empty() {
+            for l in 0..s {
+                if k.is_zero(&cmap[0][l]) {
+                    continue;
+                }
+                let scale: PiSigmaElement = self.from_constant(&k.exquo(&k.one(), &cmap[0][l])?);
+                let u: Vec<Elem<Cs>> = (0..s).map(|m| if m == l { k.one() } else { k.zero() }).collect();
+                candidates.push((self.mul(&lifted(&u, &self.zero)?, &scale), self.mul(&r0[l], &scale)));
+            }
+        }
+        let smallest = candidates
+            .into_iter()
+            .min_by_key(|(_, h)| h.numer().terms.len() + h.denom().terms.len());
+        let Some((g, h)) = smallest else {
+            return Ok(None);
+        };
+        // (the identity checked in the field, a wrong value being worse than none)
+        let back: PiSigmaElement = self.add(&self.sub(&self.sigma(&g, 1)?, &g), &h);
+        Ok(if back == *f { Some((g, h)) } else { None })
     }
 
     fn pi_exponents(&self, a: &PiSigmaElement, alpha: &PiSigmaElement) -> PolyResult<Vec<i64>> {
@@ -1500,5 +1647,32 @@ mod tests {
         let (f2, t) = f.add_pi(&Basic::int(2), &two_k, None).unwrap();
         let g2 = f2.telescope(&f2.from_expr(&t).unwrap()).unwrap().unwrap();
         assert_eq!(sstr(&f2.to_expr(&g2, true, false).unwrap()), "2**k");
+    }
+
+    /// The doctest of `reduce` and `test_reduce`, `test_sum_depth`.
+    #[test]
+    fn reduction_of_the_depth() {
+        use crate::functions::combinatorial::numbers::harmonic;
+        let k: Basic = Symbol::new("k", &[]).0;
+        let two_k: Basic = pow(&Basic::int(2), &k).unwrap();
+        let next: Basic = pow(&add(&[k.clone(), Basic::one()]).unwrap(), &Basic::negative_one()).unwrap();
+        let (f, p) = rational_pisigma_field(&k)
+            .unwrap()
+            .add_pi(&Basic::int(2), &two_k, None)
+            .unwrap();
+        let (f, h) = f.add_sigma(&next, &harmonic(&k, None).unwrap(), None).unwrap();
+        let summand = f.from_expr(&mul(&[p, h.clone()]).unwrap()).unwrap();
+        assert!(f.telescope(&summand).unwrap().is_none());
+        assert_eq!(f.sum_depth(&summand), 1);
+        let (g, rest) = f.reduce(&summand, None).unwrap().unwrap();
+        assert_eq!(sstr(&f.to_expr(&g, true, false).unwrap()), "2**k*harmonic(k)");
+        assert_eq!(sstr(&f.to_expr(&rest, true, false).unwrap()), "-2*2**k/(k + 1)");
+        assert_eq!(f.sum_depth(&rest), 0);
+        // a summand which telescopes has no rest
+        let (_, rest) = f.reduce(&f.from_expr(&h).unwrap(), None).unwrap().unwrap();
+        assert!(!rest.is_nonzero());
+        // the coefficient of harmonic(k) in harmonic(k)/k**2 does not telescope
+        let over = mul(&[h, pow(&k, &Basic::int(-2)).unwrap()]).unwrap();
+        assert!(f.reduce(&f.from_expr(&over).unwrap(), None).unwrap().is_none());
     }
 }
