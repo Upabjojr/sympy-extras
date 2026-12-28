@@ -8,6 +8,8 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+- Documentation: examples use the native API (README, docs and the docstrings of the native modules; SymPy only where the conversion or a face is the subject).
+
 ### Fixed (SymPy #32050, group D)
 
 - `OrthogonalCoordinates.from_transformation` raises `ValueError` for a

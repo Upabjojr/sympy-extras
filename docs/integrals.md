@@ -879,8 +879,8 @@ left undone is the node `sympy_extras.integrals.integral.Integral`), and
 its native methods, checks and special values load no SymPy; SymPy's
 heuristic Risch integrator, Meijer G route and `integrate` are the last
 methods, reached through the face
-`sympy_extras.integrals.indefinite_sympy` (the functions on SymPy objects,
-used below), so that SymPy loads only when every native method failed. Powers times exponentials of powers,
+`sympy_extras.integrals.indefinite_sympy` (the functions on SymPy objects),
+so that SymPy loads only when every native method failed. Powers times exponentials of powers,
 `x**(v - 1)*exp(a*x**n + b)` with a symbolic `v`, go through the
 incomplete gamma function (`sympy_extras.integrals.exponential`, native,
 with its SymPy face `exponential_sympy`), in the real form
