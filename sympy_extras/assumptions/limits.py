@@ -641,6 +641,18 @@ def limit(expr: ExprLike, x: Symbol, x0: ExprLike, direction: str = '+', assumpt
     """
     expr_ = to_expr(expr)
     x0_ = to_expr(x0)
+    if x0_.free_symbols and not x0_.has(oo, -oo, zoo) \
+            and not any(x in to_boolean(a).free_symbols for a in _with(true, assumptions)):
+        # a symbolic point: the limit of expr(x0 + x) at 0, so that the
+        # parameters of the point are those of the expression (the bug:
+        # the parameters of the expression were replaced by dummies
+        # carrying their assumptions and those of the point were not, and
+        # limit(1/(x - c), x, c, '+') under c < 1 was zoo, that of
+        # atan(1/(x - b)) at b from above AccumBounds(-pi/2, pi/2), and the
+        # integral of atan(1/(x - c)) over (0, 1) for 0 < c < 1 found no
+        # limit of its antiderivative at the jump)
+        shifted = limit(_replaced(expr_, {x: x + x0_}), x, Integer(0), direction, assumptions, domain, cases)
+        return _unshifted(shifted, x, x0_)
     # (the statements listed once: the cases substitute their points in them)
     items = [to_boolean(a) for a in _with(true, assumptions)][1:] if cases else []
     if cases:
@@ -662,6 +674,16 @@ def limit(expr: ExprLike, x: Symbol, x0: ExprLike, direction: str = '+', assumpt
         except (NotImplementedError, ValueError, TypeError, PoleError, ZeroDivisionError):
             return None
     return limit_cases(result, expr_, x, x0_, at, items)
+
+
+def _unshifted(result: Expr, x: Symbol, x0: Expr) -> Expr:
+    """The limit at ``0`` of ``expr(x0 + x)`` (:func:`limit` at a symbolic
+    point) with its unevaluated limits written back at ``x0``."""
+    rule: dict[Basic, Basic] = {}
+    for node in result.atoms(Limit):
+        if isinstance(node, Limit) and node.variable == x and node.point == 0:
+            rule[node] = Limit(_replaced(node.expr, {x: x - x0}), x, x0, node.direction)
+    return as_expr(result.xreplace(rule)) if rule else result
 
 
 def _continuous(x0: Expr, direction: str) -> Engine:
@@ -765,7 +787,14 @@ def _limit_under(expr: Expr, x: Symbol, x0: Expr, direction: str, facts: Facts, 
         value, back = pinned
     except (ValueError, TypeError, PoleError):
         return Limit(expr, x, x0, direction)
-    result = _unimodular_signs_apart(_replaced(value, back), facts)
+    try:
+        replaced = _replaced(value, back)
+    except ValueError:
+        # (bounds whose ends are not known real once the dummies are the
+        # parameters again: AccumBounds(-b**b, b**b), the limit of
+        # x**b*sin(1/(x - b)) at b under b > 0, raised)
+        return Limit(expr, x, x0, direction)
+    result = _unimodular_signs_apart(replaced, facts)
     # signs the engine could not decide, and powers of infinity with a
     # parameter in the exponent, are decided from the assumptions or
     # split into cases

@@ -325,7 +325,8 @@ def _checked_value(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr, special_va
     parameters, the ends of the range, the redundant cases dropped."""
     from ._sum_checks import (joined_cases, with_cases_at_joint_points, with_cases_at_the_ends,
                               with_cases_at_zero_powers, with_cases_below_a_bound, with_cases_on_reversed_ranges,
-                              with_point_cases, with_pole_cases, with_range_condition, without_redundant_cases)
+                              with_constant_below, with_point_cases, with_pole_cases, with_range_condition,
+                              without_redundant_cases)
     # (the sum of z**k*(k + 1)*binomial(n, k) from 2 was the sum of two Piecewise, without a case at z = 0)
     value = joined_cases(_merge_point_cases(value), f, i, a, b)
     value = with_range_condition(with_cases_below_a_bound(value, f, i, a, b), f, i, a, b)
@@ -334,6 +335,8 @@ def _checked_value(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr, special_va
     if special_values:
         value = with_cases_on_reversed_ranges(with_cases_at_zero_powers(value, f, i, a, b), f, i, a, b)
         value = with_cases_at_joint_points(value, f, i, a, b)
+    # (the sum of rf(1/2, k)/factorial(k + 1) from 0 to n had cases at n = -2 and n = -3 only, nan below)
+    value = with_constant_below(value, f, i, a, b)
     value = _without_undefined_branches(with_cases_at_the_ends(value, f, i, a, b), f, (i, a, b))
     # (the cases of the q-Chu-Vandermonde sum at c = 0, n = 1 and n = 2 had the value of the general branch)
     return without_redundant_cases(value)

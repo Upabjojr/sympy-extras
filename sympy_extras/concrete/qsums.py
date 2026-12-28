@@ -21,9 +21,14 @@ two or more, or a power `q^{ck + d}` inside a sum, `1 - q^k`) and then:
   q-binomial coefficient ``(q; q)_{m + n}/((q; q)_N (q; q)_{m + n - N})``
   for a symbol ``(q^{-m - n}; q)_N``). This gives the finite q-binomial
   theorem, the q-Chu–Vandermonde and q-Pfaff–Saalschütz sums and the sums
-  of the q-binomial coefficients which have a closed form (not the q-Dixon
-  sum, whose recurrence the q-Zeilberger algorithm of
-  :mod:`~sympy_extras.concrete.qhyper` does not find);
+  of the q-binomial coefficients which have a closed form. When no
+  recurrence is found and the term at the reflected index ``lo + hi - k``
+  is the term times a rational function of `q^k`, the half sum of the two
+  (a q-hypergeometric term with the same sum) is tried: Paule's creative
+  symmetrizing [Paule]_, which gives the q-Dixon sum (no recurrence of
+  order 1 or 2 for its term, one of order 1 for the symmetrized term).
+  A lower limit `-n` (`lo` an integer minus a multiple of `n`) is moved to
+  0 first;
 * for a sum from an integer to infinity, the term is written as a basic
   hypergeometric series `{}_r\phi_s` (its ratio factored into
   `(1 - \alpha q^k)` factors and a power of `q^k`) and the classical
@@ -60,6 +65,9 @@ References
    Appendix II (II.5), the Rogers–Ramanujan identities (section 2.7).
 .. [Koornwinder] T. H. Koornwinder, On Zeilberger's algorithm and its
    q-analogue, Journal of Computational and Applied Mathematics 48 (1993).
+.. [Paule] P. Paule, Short and easy computer proofs of the Rogers-Ramanujan
+   identities and of identities of similar type, Electronic Journal of
+   Combinatorics 1 (1994), R10.
 """
 from __future__ import annotations
 
@@ -88,7 +96,7 @@ from sympy_extras.simplify.powsimp import powsimp
 from .expr_with_limits import Sum
 from .gosper import _UPoly
 from .qhyper import (QPochhammer, _arguments, _evaluated, _expanded_powers, _expr, _k_ratio, _Powers, _q_exponent,
-                     _shifted_symbol, _symbols, qgosper_sum, qpochhammer, qzeilberger)
+                     _ratio_in_Q, _shifted_symbol, _symbols, qgosper_sum, qpochhammer, qzeilberger)
 
 __all__ = ['q_sum', 'q_bases', 'q_product', 'q_normal', 'qzeilberger_sum', 'q_infinite_sum']
 
@@ -221,10 +229,25 @@ def _terms(f: Expr, N: Dummy) -> Optional[tuple[list[tuple[int, Expr]], Expr]]:
     return [(i, c) for i, c in enumerate(poly.c) if c != ZERO], poly.lc()
 
 
+def _geometric(terms: list[tuple[int, Expr]]) -> Optional[tuple[Expr, Expr, int, int]]:
+    """``(c0, r, d, m)`` with the polynomial of the ``terms`` ``(i, c_i)``
+    equal to ``c0*(1 + r*N**d + ... + (r*N**d)**(m - 1))``, ``m >= 3``, or
+    ``None``."""
+    (first, c0), (d, c1) = terms[0], terms[1]
+    if first != 0 or len(terms) < 3:
+        return None
+    r = cancel(c1/c0)
+    for j, (i, c) in enumerate(terms):
+        if i != j*d or cancel(c - c0*r**j) != ZERO:
+            return None
+    return c0, r, d, len(terms)
+
+
 def q_product(ratio: ExprLike, n: Symbol, q: Symbol, start: int = 0) -> Optional[Expr]:
     """``prod_{j=start}^{n-1} ratio(j)`` for ``ratio`` a rational function
-    of ``q**n`` whose irreducible factors are binomials ``c0 + c1*q**(d*n)``
-    or powers of ``q**n``: a constant to the power ``n - start``, a power
+    of ``q**n`` whose irreducible factors are binomials ``c0 + c1*q**(d*n)``,
+    geometric sums ``c0*(1 + r*q**(d*n) + ... + (r*q**(d*n))**(m - 1))``
+    (the quotients of two binomials) or powers of ``q**n``: a constant to the power ``n - start``, a power
     ``q**(s*(n - start)*(n + start - 1)/2)`` and q-Pochhammer symbols
     ``(alpha*q**(d*start); q**d)_{n - start}``; ``None`` for another
     ratio.
@@ -241,6 +264,8 @@ def q_product(ratio: ExprLike, n: Symbol, q: Symbol, start: int = 0) -> Optional
     QPochhammer(a*q, q, n - 1)/QPochhammer(c*q, q, n - 1)
     >>> q_product(2*q**n, n, q)
     2**n*q**(n*(n - 1)/2)
+    >>> q_product(1 + q**(n + 1) + q**(2*n + 2), n, q)
+    QPochhammer(q**3, q**3, n)/QPochhammer(q, q, n)
     """
     N = Dummy('N')
     powers = _Powers(q, [(n, N)])
@@ -274,7 +299,15 @@ def q_product(ratio: ExprLike, n: Symbol, q: Symbol, start: int = 0) -> Optional
                 constant = constant*c0**e
                 symbols.append((cancel(-cd/c0), d, e))
             else:
-                return None
+                geometric = _geometric(terms)
+                if geometric is None:
+                    return None
+                # c0*(1 - (r*N**d)**m)/(1 - r*N**d) (known bugs, batch 30: the q-Dixon sum has the factor
+                # 1 + q*q**n + q**2*q**(2*n))
+                c0, r, d, m = geometric
+                constant = constant*c0**e
+                symbols.append((cancel(r**m), d*m, e))
+                symbols.append((r, d, -e))
     length = n - start
     factors: list[Expr] = []
     constant = cancel(constant)
@@ -540,7 +573,8 @@ def _duplicated(symbols: dict[_Key, int], q: Symbol) -> None:
     """``(-a; q)_L/(a; q)_L`` as ``(a**2; q**2)_L/(a; q)_L**2`` where it
     completes a pair ``(c; q**2)_L (c q; q**2)_L``, which is ``(c;
     q)_{2L}`` (``[2n, n]``, the sum of the squares of the q-binomial
-    coefficients times ``q**(k**2)``)."""
+    coefficients times ``q**(k**2)``), and the triples ``(c; q**3)_L (c q;
+    q**3)_L (c q**2; q**3)_L`` as ``(c; q)_{3L}``."""
     square = q**2
     for (beta, b, L), e in list(symbols.items()):
         if b != q or e <= 0:
@@ -554,15 +588,19 @@ def _duplicated(symbols: dict[_Key, int], q: Symbol) -> None:
         symbols[beta, q, L] -= 1
         symbols[alpha, q, L] -= 1
         symbols[c, square, L] = symbols.get((c, square, L), 0) + 1
-    for (c, b, L), e in list(symbols.items()):
-        if b != square or e <= 0:
-            continue
-        partner = (cancel(c*q), square, L)
-        count = min(symbols.get((c, b, L), 0), symbols.get(partner, 0))
-        if count > 0:
-            symbols[c, b, L] -= count
-            symbols[partner] -= count
-            symbols[c, q, 2*L] = symbols.get((c, q, 2*L), 0) + count
+    # (c; q**m)_L (c q; q**m)_L ... (c q**(m - 1); q**m)_L is (c; q)_{m L} (m = 3: the q-Dixon sum, known bugs,
+    # batch 30)
+    for m in (2, 3):
+        base = q**m
+        for (c, b, L), e in list(symbols.items()):
+            if b != base or e <= 0:
+                continue
+            members: list[_Key] = [(cancel(c*q**j), base, L) for j in range(m)]
+            count = min(symbols.get(member, 0) for member in members)
+            if count > 0:
+                for member in members:
+                    symbols[member] -= count
+                symbols[c, q, m*L] = symbols.get((c, q, m*L), 0) + count
 
 
 def _absorbed(symbols: dict[_Key, int], factors: list[_Factor], powers: _Powers) -> bool:
@@ -1019,10 +1057,41 @@ def _q_sum(f: Expr, k: Symbol, a: Expr, b: Expr, q: Symbol) -> Optional[Expr]:
     value = _gosper(f, k, a, b, q)
     if value is not None:
         return value
+    if not isinstance(a, Integer):
+        # (the sum from -n to n from 0 to 2*n)
+        f, a, b = _evaluated(f, {k: k + a}), ZERO, expand(b - a)
     n = _recurrence_variable(f, a, b)
     if n is None:
         return None
-    return qzeilberger_sum(f, (k, a, b), q, n)
+    value = qzeilberger_sum(f, (k, a, b), q, n)
+    if value is not None:
+        return value
+    return _symmetrized_sum(f, k, a, b, q, n)
+
+
+def _symmetrized_sum(f: Expr, k: Symbol, lo: Expr, hi: Expr, q: Symbol, n: Symbol) -> Optional[Expr]:
+    """The sum of ``f`` from ``lo`` to ``hi`` as that of ``F = (f(k) +
+    f(lo + hi - k))/2`` (Paule's creative symmetrizing), a q-hypergeometric
+    term when ``f(lo + hi - k)/f(k)`` is a rational function of ``q**k``,
+    by :func:`qzeilberger_sum`; the closed form is checked against the
+    sums of ``f`` itself. ``None`` when ``f`` is symmetric already, the
+    ratio is no rational function or no closed form is found (known bugs,
+    batch 30: the q-Dixon sum ``sum_k (-1)**k*q**(k*(3*k + 1)/2)*[2n, n +
+    k]**3`` had none; its symmetrized term has a recurrence of order 1)."""
+    Q, N = Dummy('Q'), Dummy('N')
+    powers = _Powers(q, [(k, Q), (n, N)])
+    try:
+        ratio = _ratio_in_Q(_evaluated(f, {k: lo + hi - k}), f, k, powers)
+    except _Failures:
+        return None
+    if ratio is None or ratio == ONE:
+        return None
+    F = f*(ONE + powers.back(ratio))/2
+    value = qzeilberger_sum(F, (k, lo, hi), q, n)
+    first = _first_value(lo, hi, n)
+    if value is None or first is None or not _checked(f, k, lo, hi, n, q, value, first):
+        return None
+    return value
 
 
 def q_sum(f: Expr, k: Symbol, a: Expr, b: Expr) -> Optional[Expr]:

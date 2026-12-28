@@ -196,6 +196,59 @@ remove public functions. Breaking changes are listed here when they happen.
   inverse functions too: the antiderivative of `acos(-x)*asin(x)` was
   collected in `asin(x)` or expanded.
 
+### Fixed (known bugs, batch 30)
+
+- `definite_integral(atan(1/(x - c)), (x, 0, 1))` for a positive `c` has
+  its value on `0 < c < 1` too (`c*atan(c) - c*atan(c - 1) - log(c**2 +
+  1)/2 + log(c**2 - 2*c + 2)/2 - atan(1/(c - 1)) - pi*c`, 0 at `c = 1/2`):
+  `assumptions.limits.limit` at a symbolic point `c` takes the limit of
+  `f(x + c)` at 0, so that the assumptions on `c` are used; the one-sided
+  limits of the antiderivative at its jump were unevaluated.
+- A plain symbol may stand for a tuple: `PowerSet(FiniteSet(Tuple(1, 2),
+  Tuple(3, 4))).contains(FiniteSet(x))` is left open (it was `False`), and
+  so are the membership of a symbol in a set of points, in a product of
+  sets and in a `ConditionSet` of points over them, and the subsets of a
+  set of points with such a symbol. A symbol declared `real` or `complex`
+  is still no point.
+- `Sum(rf(1/2, k)/factorial(k + 1), (k, 0, n)).doit()` is 2 for `n <= -2`
+  (Karr's reversed sums, whose terms vanish below `k = -1`); it had no value
+  at `n <= -4`. Every sum whose terms are seen to vanish from an index down
+  gets that constant case.
+- `definite_integral(sin(a*sqrt(x**2 + b**2))/sqrt(x**2 + b**2), (x, 0,
+  oo), [a > 0, b > 0])` is `pi*besselj(0, a*b)/2` (and the cosine
+  `-pi*bessely(0, a*b)/2`): the theorems on G-functions read the
+  statements through dummies with the assumptions they imply, and a sum of
+  hypergeometric functions of one argument which is one series is
+  combined and expanded (`marichev.combined_hypergeometric`); it was
+  unevaluated, or a sum of two `1F2`.
+- `Sum.doit` tries creative telescoping last (the new method
+  `zeilberger.creative_telescoping_sum`, registered in
+  `concrete._sum_methods`): a recurrence of order at most 2 from
+  Zeilberger's algorithm solved in closed form, within a tenth of the time
+  limit, the closed form compared with the sums of the terms at `n = 0, ...,
+  10`. `Sum(rf(a, k)*rf(b, n - k)*binomial(n, k), (k, 0, n)).doit()` is
+  `RisingFactorial(a + b, n)`, and its variants with `k` as a factor,
+  `1/(k!*(n - k)!)` or `2*n` in place of `n` have their closed forms; they
+  stayed unevaluated.
+- The q-Dixon sum `Sum((-1)**k*q**(k*(3*k + 1)/2)*qbinomial(2*n, n + k,
+  q)**3, (k, -n, n)).doit()` is `QPochhammer(q, q, 3*n)/QPochhammer(q, q,
+  n)**3` (also from 0 to `2*n`): when the q-Zeilberger algorithm finds no
+  recurrence for the term, `q_sum` tries the half sum of the term and of
+  the term at the reflected index (Paule's creative symmetrizing), which
+  has one of order 1; a lower limit `-n` is moved to 0. `q_product`
+  takes geometric factors `1 + r*q**n + (r*q**n)**2 + ...`, and the
+  triples `(c; q**3)_n (c*q; q**3)_n (c*q**2; q**3)_n` are written
+  `(c; q)_{3n}`. The sum had no closed form.
+- Gosper's normal form takes its dispersion set from the irreducible
+  factors of the two polynomials instead of a resultant in a shift
+  variable: the symbolic Pfaff–Saalschütz sum `Sum(rf(-n, k)*rf(a, k)*rf(b,
+  k)/(k!*rf(c, k)*rf(1 + a + b - c - n, k)), (k, 0, n)).doit()` went from
+  116 s to 29 s on a loaded machine, with the same result. So does the
+  q-normal form of the q-Gosper and q-Zeilberger algorithms (the gcds of
+  `a(Q)` and `b(q**j*Q)` only at the shifts `j` the factors give): the
+  q-Pfaff–Saalschütz sum went from 15 s to 7 s in `Sum.doit`, 4.3 s to 2.4
+  s in `qzeilberger_sum`.
+
 ### Fixed (known bugs, batch 29)
 
 - The closed form of a sum over its range was taken below it whatever the
