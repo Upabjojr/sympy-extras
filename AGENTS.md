@@ -627,12 +627,23 @@ sympy_extras/
                              integrator, indefinite integration and RootSum; exp(M g(x)) for A = g'(x) M, SymPy's
                              linodesolve of type 3, by the native matrix exponential)
         linear_systems_sympy.py the SymPy face of linear_systems (SymPy matrices)
+        ode_systems.py       solve_ode_system, check_ode_system, polynomial_first_integrals: systems written as equations
+                             (SymPy's calling convention; any order, not in normal form, differential-algebraic; nonlinear
+                             by components, polar coordinates, orbits, polynomial first integrals) (native)
+        ode_systems_sympy.py the SymPy face of ode_systems
         irregular.py         Place, irregular_places, local_exponential_parts, finite_exponential_parts, conjugate_sum:
                              exponential parts at irregular finite points (native; number fields of polys.domains)
         irregular_sympy.py   the SymPy face of irregular (alpha as SymPy's CRootOf)
+        series_ode.py        series_solution, SeriesSolution, CoefficientRecurrence, classify_point: series solutions
+                             at a point (Taylor, Frobenius with logarithms, irregular formal series, nonlinear
+                             Taylor and singular power series, hypergeometric sums; native)
         special.py           special_solutions, bessel_solutions, whittaker_solutions, hypergeometric_solutions,
-                             whittaker_m (native)
+                             whittaker_m, whittaker_w (native; Riemann's equation at any three points, the quadratic
+                             transformation, the named polynomial families and elliptic integrals)
         special_sympy.py     the SymPy face of special
+        special_check.py     solves_by_special_odes, second_order_equation: a solution with hyper, meijerg, Bessel,
+                             Whittaker, orthogonal polynomial or elliptic functions checked through their own
+                             differential equations (native; the hook of ode._checkodesol)
         _special_values.py   the isolated values of the parameters of ODE solutions: general_solution_cases, basis_cases,
                              solution_cases, solution_jacobian, ode_order (native, with the native
                              sympy_extras._special_values)
@@ -656,11 +667,18 @@ sympy_extras/
                              reduction in canonical coordinates, and the dispatcher solve_ode (native; the classical hints
                              of dsolve.py; the native solve_equation and indefinite integration)
         ode_sympy.py         the SymPy face of ode (ReducedODE with SymPy attributes, the symmetries of lie_sympy)
+        ivp.py               Condition, initial_conditions, apply_conditions: the ics of solve_ode (initial and boundary
+                             value problems): the constants by parametric linear algebra with cases, limits at singular
+                             points and at infinity, solve_system otherwise (native)
         second_order.py      second_order_rhs, integrating_factor_xy, integrating_factor_p, is_linearizable, linearize,
                              rectify_symmetries, commuting_pair, transformed_rhs, dsolve_second_order, FirstIntegral,
                              Linearization: integrating factors and linearisations of y'' = Phi (native; the native
                              indefinite integration and solvers; the classical hints of dsolve.py)
         second_order_sympy.py the SymPy face of second_order
+        nonlinear_ode.py     dsolve_nonlinear, reduced_solutions, total_antiderivative, scaling_symmetry, Scaling:
+                             nonlinear ODEs of order >= 2 reduced by their form (y missing, exact and integrating
+                             factors, autonomous, inversion, scaling), tried by solve_ode before the point symmetries
+                             (native; the native indefinite integration and solve_equation)
         pde.py               pde_symmetries, similarity_reduction, pdsolve_lie, check_pde_solution: similarity
                              reductions of PDEs (native; the classical hints of dsolve.py; the native solve_equation)
         pde_sympy.py         the SymPy face of pde

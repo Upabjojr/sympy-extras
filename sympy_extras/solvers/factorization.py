@@ -564,6 +564,14 @@ def _quadrature(integrand: Expr, x: Symbol) -> Expr:
     integrates."""
     from sympy_extras.integrals.indefinite import closed_antiderivative
     from sympy_extras.integrals.integral import Integral
+    from .distributional import has_steps, step_antiderivative
+    if has_steps(integrand, x):
+        # jumps and point masses (Heaviside, DiracDelta, sign, Abs, Min, Max, Piecewise in x): the
+        # antiderivative in the sense of distributions, continuous at the jumps (the bug: the Piecewise
+        # was integrated branch by branch into a discontinuous antiderivative, and the deltas not at all)
+        stepped = step_antiderivative(integrand, x)
+        if stepped is not None:
+            return stepped
     limit = settings.timeout
     if limit is not None and not _elementary(integrand):
         limit = limit/6

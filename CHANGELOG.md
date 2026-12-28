@@ -56,6 +56,274 @@ remove public functions. Breaking changes are listed here when they happen.
   New module `sympy_extras.interop.parsing` (`parse_with_sympy`). See
   docs/conventions.md, "Strings without evaluation, and Python's names".
 
+### Fixed (SymPy #32046, group B)
+
+- `solve_ode_system(..., ics=...)` applies initial and boundary
+  conditions (new `apply_system_conditions`, `system_conditions` in
+  `sympy_extras.solvers.ivp`): linear algebra with the cases of the
+  parameters for families affine in their constants, the integrals made
+  definite before the constants are solved for (SymPy's `dsolve` returns
+  `x(0) = -1/2` for `x(0) = 0`, leaves constants or raises `NotAlgebraic`,
+  DY1).
+- `check_ode_system` checks every family of a list with several families
+  (DY9: a wrong family after a right one passed), solves `Eq(2*x(t), ...)`
+  for its function (DY16: `ValueError`), and answers `None` for a family
+  which solves the system for `t > 0` only (DD10: `True`).
+- `solve_ode` returns `[]` for an equation with the unknown at another
+  argument (`y(1)`, `y(x - 1)`, `Subs(y', x, 0)`), which was taken for a
+  constant (DD4); `pdsolve_lie` the same (DD5); the checkers substitute
+  the solution at the other arguments. A derivative written as a `Subs` at
+  `x` is done first (DD9: no solution).
+- Initial conditions of nonlinear equations: the translates of a family by
+  a period of the equation in `y` are tried (`y' = cos(y)**2`, `y(0) = pi`
+  gives `pi + atan(x)`, was `[]`, DD17); an implicit solution with a hidden
+  `log(0)` at the point is not used, and when the solution of the initial
+  value problem is unique (Picard-Lindelöf) the constant or translated
+  solution which satisfies the conditions is returned (`y' = y**2 - y - 1`,
+  `y(0) = GoldenRatio` gave a relation with `log(0)` and
+  `NotImplementedError` for `(1 + sqrt(5))/2`, DD18).
+
+### Fixed (SymPy #32046, group A)
+
+- `dsolve`: floats in an equation are the rational numbers they store,
+  the solution written back with floats; `y'' + 2.0*y' + 1.0*y` has
+  `C1*exp(-x) + C2*x*exp(-x)` (it had a family without `exp(-x)`, and the
+  equations of order 3 and 4 had no solution; DH5).
+- `dsolve`: the undetermined coefficients of a resonant right-hand side
+  `exp(s*x)` with `s` a root written as `GoldenRatio`, `exp(2*I*pi/3)` or
+  `1/(sqrt(2) - 1)` gave a division by a hidden zero; the zero is now
+  proved and the term multiplied by `x` (DH11).
+- `dsolve`: a product of factors gave the solutions of the factors it
+  solved as the general solution; it is now `[]` unless every factor with
+  a derivative is solved (DF8). The zeros of the factors without
+  derivatives which are polynomials in `y` are solutions, not where the
+  equation has a pole: `(x + y)*y'` has `y = -x` and `y = C1` (DF5, DF13).
+- `dsolve`: an equation `M + N*y' = 0` which is exact after multiplying
+  by a function of `x` or of `y` alone is solved
+  (`cos(y)*y' + sin(y)/x + sin(x)`, which took minutes and gave nothing;
+  DF1).
+- `dsolve_lie`: an equation not linear in its leading derivative is solved
+  branch by branch, `[]` unless every branch is solved: `y'**(3/2) + 1 = 0`
+  has both families `C1 + x*(-1 -+ sqrt(3)*I)/2` (it had one; DF4).
+- `dsolve_lie` (and so `solve_ode`): an integro-differential equation, with
+  `y` inside an integral, gives `[]`; `y' = Integral(y, (x, 0, 1))` gave a
+  relation taking the integral for a parameter (DF3).
+
+### Added (ODE round, task OG)
+
+- `series_solution` (new module `sympy_extras.solvers.series_ode`): the
+  general solution of an ODE as a series at a point (a number, a
+  parameter, `oo`, `-oo`) with its order term. Linear equations of any
+  order, homogeneous or not: the Taylor series at ordinary points,
+  Frobenius' method at regular singular points (exponents which coincide
+  or differ by integers, logarithms where needed, a forcing term at an
+  exponent), the formal series at irregular singular points
+  (`complete=False`); the recurrence of the coefficients
+  (`CoefficientRecurrence`) and, when it has two terms, the sum as
+  hypergeometric functions expanded and checked numerically
+  (`closed_form()`); cases for the isolated values of the parameters.
+  Nonlinear equations: the Taylor series by the equation at ordinary
+  points (one for each branch of the highest derivative), the power
+  series solutions at singular points (Lane-Emden). Initial values.
+  `classify_point` classifies a point. SymPy's power series hints drop
+  terms, miss the logarithmic solutions, mistake the order of series in
+  fractional powers and work at 0 for order 1 and 2 only.
+
+### Added (ODE round, task OF)
+
+- New module `sympy_extras.solvers.ode_systems` (native, face
+  `ode_systems_sympy`): `solve_ode_system(equations, functions)` solves
+  systems written as equations with SymPy's calling convention, which
+  had no entry point: linear systems of any order and with any
+  coefficients, not solved for the derivatives (row reduction of the
+  leading matrix), differential-algebraic systems with variable
+  coefficients (`x' = t*y, y = x`, which `dae_matrices` refused);
+  nonlinear systems by strongly connected components (triangular systems,
+  constants named apart), planar autonomous systems in polar coordinates
+  or by their orbits and a quadrature (Duffing, the pendulum, Kepler's
+  radial equation), first integrals (Lotka–Volterra) and the rigid body
+  by its polynomial first integrals. The result is always a list of
+  families; `[]` for a dependent system. New `check_ode_system` and
+  `polynomial_first_integrals`.
+- `dsolve_system` gives a real fundamental matrix and particular solution
+  for a real system: `cos(t), sin(t)` where it gave `exp(I*t),
+  exp(-I*t)` (also for parameters, `exp(I*k*t)`, and for Euler systems,
+  `cos(log(t))`), and no `RootSum` of complex exponentials in the
+  particular solution of `[[0, 1], [-1, 0]]` forced by `tan(t)`.
+- `dsolve_system` solves systems whose coefficients are not rational
+  functions, which raised `ValueError`: block triangular systems
+  (`[[cos(t), 0], [1, 1]]`), and matrices commuting with their
+  antiderivative (`[[0, cos(t)], [-cos(t), 0]]` gives `cos(sin(t))`,
+  `sin(sin(t))`); `LinearSystemSolution.reduction` is then `None`.
+
+### Added (ODE round, task OE)
+
+- `solve_ode(ode, y, ics=...)` (and its SymPy face) solves initial and
+  boundary value problems, with the conditions in the format of SymPy's
+  `dsolve`: `{y(0): 1, y(x).diff(x).subs(x, 0): 0}`, at finite points or at
+  `oo`; before, there was no way to give conditions. The new module
+  `sympy_extras.solvers.ivp` (`apply_conditions`, `initial_conditions`,
+  `Condition`) solves for the constants:
+  - by linear algebra with the cases of the parameters when the solution
+    is affine in its constants: the eigenvalues of `y'' + k**2*y = 0`,
+    `y(0) = y(pi) = 0` are the case `Contains(k, Integers)` with the
+    solutions `C1*sin(k*x)`, a case without solution is `nan`, and the
+    constants left free stay;
+  - at points where the solution is not defined and at infinity by limits
+    (divergent parts compared by their orders of growth, periodic parts
+    at infinity): `x*y' + y = cos(x)` with `y(0) = 1` is `sin(x)/x`, and
+    with `y(0) = 2` has no solution (SymPy's `dsolve` gives `sin(x)/x`);
+    `y'' + y = 0` with `y(oo) = 0` is `0` (SymPy: `C2*(cos(x) - sin(x))`);
+  - for nonlinear solutions by the native `solve_system`, with several
+    solutions when there are several, implicit solutions kept implicit,
+    and the limits of a family and the constant solutions when no member
+    fits (`y' = y**2`, `y(0) = 0`: `0`);
+  - every case is checked against the conditions at a value of the
+    parameters inside it; `NotImplementedError` when they cannot be
+    applied.
+
+### Added (ODE round, task OC)
+
+- Linear ODEs with discontinuous or distributional right-hand sides:
+  `Heaviside`, `DiracDelta` and its derivatives, `sign`, `Abs`, `Min`,
+  `Max` and `Piecewise` with conditions in `x` (nested too:
+  `Max(1 - Abs(x), 0)`). The quadratures of variation of parameters
+  integrate them in the sense of distributions (new module
+  `sympy_extras.solvers.distributional`: `step_form`, `StepForm`,
+  `step_antiderivative`, `in_family`, `distributional_check`), so that
+  `solve_ode` and `dsolve` give the solution on the whole line, Green's
+  function for a delta (`y'' + y = DiracDelta(x - 1)` gives `sin(x -
+  1)*Heaviside(x - 1)`), written in the family of the right-hand side:
+  `y' = sign(x)` gives `C1 + Abs(x)`, `y' = Abs(x)` gives `C1 +
+  x*Abs(x)/2`, `y'' - y = Abs(x)` has `sinh(Abs(x)) - Abs(x)`. These were
+  unevaluated `Integral`s, or no solution for a `Heaviside` (47 equations
+  of the round's probe: 4 solved before and 5 wrong, 47 solved after).
+- Fixed: wrong solutions of equations with a `Piecewise` right-hand side,
+  which jumped where the equation does not allow it (`y' + y =
+  Piecewise((1, x < 1), (0, True))` gave `C1*exp(-x) + Piecewise((1, x <
+  1), (0, True))`, and the same for second order equations):
+  `check_ode_solution` checks a solution of an equation with steps across
+  the jumps (the deltas of its derivatives), and `piecewise_fold` no
+  longer takes a `Piecewise` out of an `Integral` of its variable (SymPy
+  does, also out of a definite integral, whose value it changes).
+- New module `sympy_extras.solvers.laplace_ode`: `dsolve_laplace`,
+  `dsolve_laplace_system` (the Laplace transform method for linear
+  equations and normal systems with constant coefficients, initial values
+  at `0-`, the solution on `t > 0`), `laplace_transform_steps` (the
+  transform of a right-hand side with steps as `sum exp(-a*s)*R_a(s)`),
+  `inverse_laplace_rational`.
+- The conventions (a real `x`, the family of the answer, the initial
+  values at `0-`, `piecewise_fold` and bound variables) are in
+  docs/conventions.md.
+
+### Added (ODE round, task OA)
+
+- `solve_ode` makes the implicit solutions of first order equations
+  explicit when every branch solves the equation wherever it is real
+  (new module `solvers.implicit_forms`): `y' = cos(y)**2` gives
+  `atan(C1 + x)` (was `tan(y) = C1 + x`), `y' = 1 + y**2` gives `tan(C1 +
+  x)`, `y' = y/(x*(1 + y))` both real branches of `LambertW(C1*x)`, the
+  Riccati `y' = exp(-x)*y**2 + y + exp(x)` gives `exp(x)*tan(C1 + x)`, the
+  homogeneous `x*y' = y + x*tan(y/x)` gives `x*asin(C1*x)` and `x*(pi -
+  asin(C1*x))`. `asin(y) = C1 + x` from `y' = sqrt(1 - y**2)` stays
+  implicit (`sin(C1 + x)` solves it only where `cos(C1 + x) >= 0`); see
+  docs/conventions.md, "Implicit solutions made explicit".
+- First order equations of higher degree in `y'`
+  (`solvers.first_order.higher_degree_ode`): Clairaut's equation with its
+  envelope (`clairaut_ode`; `y = x*y' + y'**2` gives `-x**2/4` besides the
+  lines), d'Alembert-Lagrange equations as relations through the branches
+  of `y'` with the lines `y = p0*x + G(p0)` (`dalembert_ode`; nothing was
+  returned for `y = x*y'**2 + y'`), equations solvable for `y` or for `x`
+  (`solvable_for_y_ode`, `solvable_for_x_ode`), and the singular
+  solutions of the `p`-discriminant (`singular_solutions`: `y = 0` for
+  `y'**2 = 4*y`, `y = 4*x**3/27` for `y'**3 - 4*x*y*y' + 8*y**2 = 0`).
+- Bernoulli's equation with a fractional power is solved as the relation
+  `y**(1 - n) = v` (`bernoulli_relation`; `y' + y = x*sqrt(y)` had no
+  solution, as `y = v**2` holds only where `v >= 0`), and Riccati
+  equations whose coefficients are rational in `exp(k*x)`, `sin(x)`,
+  `cos(x)`, `tan(x)`, `log(x)` or `x**(1/q)` after division by its
+  derivative (`riccati_by_substitution`: `y' + y**2*sin(x) =
+  2*sin(x)/cos(x)**2` had no solution).
+
+### Fixed (ODE round, task OA)
+
+- The homogeneous `x*y' = y + sqrt(x**2 + y**2)` solution did not solve
+  the equation at `x < 0` (`log(x)` of a negative `x`, multiplied by the
+  sign of `x`, in the inversion of `dsolve`'s homogeneous hint).
+- An implicit solution made explicit on the principal branch of
+  `LambertW` alone, when the branch -1 was real at too few sample points
+  to be checked, lost a family: `y + (x*log(y/x) - 2*x)*y' = 0` now has
+  both branches (sympy/sympy#31275 V246), and a relation whose branch -1
+  cannot be checked stays implicit. `solve_ode(..., explicit=False)`
+  keeps the relations; `solve_ode_system` uses it for its orbits, so the
+  Lotka–Volterra system has its first integral again instead of two
+  LambertW families with a quadrature.
+
+### Added (ODE round, task OD)
+
+- `solve_ode` checks solutions with `hyper`, `meijerg`, Bessel,
+  Whittaker, parabolic cylinder, orthogonal polynomial and complete
+  elliptic functions through their own differential equations (the new
+  `solvers.special_check`, called by `ode._checkodesol`): the solutions
+  of Kummer's, Hermite's, Laguerre's, Gauss's, Gegenbauer's and Jacobi's
+  equations were found by `dsolve_linear` and then dropped, unproved.
+- `special_solutions` solves the general Legendre equation
+  (`legendre(n, x)` and a `2F1` at infinity, of the other exponent there
+  at `n = -1, -3/2, -2, ...`, where the first is undefined or the
+  polynomial `legendre(n, x)`; it gave one solution), the
+  equations of the complete elliptic integrals (`elliptic_k(x**2)`,
+  `elliptic_k(1 - x**2)`, `elliptic_e(x**2)` and `K' - E'`; nothing
+  before), Riemann's equation at any three points with a logarithmic
+  point (the second solution at another point), an invariant symmetric
+  about a point by `x -> (x - c)**2`, and the Whittaker equations with
+  `2*mu` an integer (Kummer's with an integer `b`, Laguerre's, Coulomb's)
+  with Whittaker's `W` as a Meijer G-function (`whittaker_w`) and the
+  lattice of the other parameter as a case. Solutions are written with
+  `hermite`, `legendre`, `assoc_legendre`, `chebyshevt`, `chebyshevu`,
+  `gegenbauer`, `jacobi` and the elliptic integrals where they are such,
+  preferred to Kovacic's Liouvillian forms; powers of `c - x` at the
+  positive singular points, without `(x**2)**(3/4)/sqrt(x)` or `exp(-b*log(x)/2)`.
+  The probe of 57 equations went from 24 solved to 57, none wrong.
+- `dsolve_linear`: the second solution from a polynomial one comes from
+  Hermite's reduction at its zeros (`(-x**2 + 8*x - 11)*exp(x) + (x**3 -
+  9*x**2 + 18*x - 6)*Ei(x)` for Laguerre's equation of index 3, which
+  took 190 s and gave `Ei` at the roots of the polynomial); two conjugate
+  complex solutions of a real equation become `cos` and `sin` forms.
+  See [the conventions](docs/conventions.md#special-function-solutions-of-linear-equations-ode-round-task-od).
+
+### Added (ODE round, task OB)
+
+- New module `sympy_extras.solvers.nonlinear_ode`: nonlinear equations of
+  order two and more reduced by their form, tried by `solve_ode` after the
+  first order solvers and before the point symmetries: the dependent
+  variable missing (`p = y^(k)`); exact equations and integrating factors
+  (the first integral built from the top derivative down,
+  `total_antiderivative`; the multipliers `1/x, 1/x**2, x, 1/y**2,
+  1/y'**2, ...` and the factors `mu(x, y)`, `mu(y')` of `second_order`,
+  which cover Liouville's equations); the independent variable missing
+  (`y' = p(y)` and the quadrature, inverted when the native `solve` can);
+  the inversion `x = 1/t, y = u/t` when it makes the equation autonomous
+  (`y'' = A*x**n*y**m` with `n + m + 3 = 0`); and scaling symmetries
+  (`scaling_symmetry`: equidimensional equations, equations homogeneous in
+  `y`, Emden–Fowler and Lane–Emden equations, `y -> y + c*log(x)` with
+  `exp(y)`). `dsolve_nonlinear` runs them alone.
+- `y*y'' + y'^2 - 1`, `y'' - y'^2 - 1`, `y*y''' + 3*y'*y''`, `y''' -
+  y''^2`, the catenary `y*y'' - y'^2 - 1`, the circles `y'' = (1 +
+  y'^2)**(3/2)` and Lane–Emden of index 5 had no solution; `y'' - y*y'`,
+  `y'' = exp(y)`, `x**2*y'' + x*y' + x*y*y'` and others had an implicit
+  `Piecewise` of logarithms and now have an explicit solution; `y'' =
+  2*y**3`, `y'' = 6*y**2`, `y'' = y**2/x**5` and `y'' = y**3/x**6` get
+  their implicit solution with an elliptic integral instead of running for
+  more than 400 seconds. In the probe of the round (63 nonlinear equations
+  of order two to four, `probe_OB.py` in the drafts of the round, each
+  solution substituted at random points): 26 explicit solutions before, 50
+  after; 4 runs over 400 seconds before, none after; none wrong before or
+  after.
+- A constant of an explicit solution which occurs in a root of constants
+  alone (`sqrt(-1/C1)`) is renamed `-C1`, `C1**2` or `-C1**2`, one which
+  occurs in exponentials only `log(C1)`, when the solution is shorter so
+  (`docs/conventions.md`).
+
 ### Fixed (after the summation round)
 
 - The sum of a rational function with two complex poles from a start far

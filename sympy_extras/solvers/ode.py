@@ -66,7 +66,7 @@ from sympy_extras._timeout import attempt
 from sympy_extras.core.add import Add
 from sympy_extras.core.basic import Basic, preorder_traversal
 from sympy_extras.core.expr import Expr
-from sympy_extras.core.function import Application, AppliedUndef, Derivative, Function, count_ops, diff, expand
+from sympy_extras.core.function import Application, AppliedUndef, Derivative, Function, Subs, count_ops, diff, expand
 from sympy_extras.core.logic import And, BooleanFalse, BooleanTrue, Or, not_, true
 from sympy_extras.core.numbers import Integer, Rational, nan, zoo
 from sympy_extras.core.order import Order
@@ -82,12 +82,14 @@ from sympy_extras.simplify.trigsimp import trigsimp
 
 from ._names import Aside, free_name, is_constant_name, names_in
 from ._special_values import ode_order, proved_identically_zero, solution_cases
-from .lie import Equation, JetSpace, Symmetry, symmetries, _as_zero, _leading_derivatives, _replaced
+from .lie import Equation, JetSpace, Symmetry, symmetries, _as_zero, _leading_derivatives, _linear_leading, _replaced, \
+    _solve_for
 from .linear_ode import has_integral
 from .undefinedpartials import UndefinedPartials
+from .ivp import ConditionsLike
 
 __all__ = ['ode_symmetries', 'canonical_coordinates', 'reduce_order', 'dsolve_lie', 'solve_ode',
-           'check_ode_solution', 'ReducedODE']
+           'check_ode_solution', 'ReducedODE', 'at_other_arguments']
 
 #: the default ``timeout`` argument: the value of
 #: :data:`sympy_extras.settings.settings.timeout` at call time
@@ -451,15 +453,23 @@ def reduce_order(ode: Equation, y: AppliedUndef, symmetry: Symmetry,
 # PORTED FROM SYMPY: sympy/solvers/ode/subscheck.py:sub_func_doit
 def _sub_func_doit(eq: Expr, func: Expr, new: Expr) -> Expr:
     """``eq`` with ``func`` replaced by ``new`` and its derivatives by the
-    derivatives of ``new``."""
-    reps: dict[Basic, Basic] = {func: new}
+    derivatives of ``new``; the function at other arguments, ``f(1)``, by
+    ``new`` there (sympy/sympy#32046 DD4: ``C1*sin(x) + C2*cos(x) + f(1)``
+    was found to solve ``f'' + f = f(1)``, ``f(1)`` left as a coefficient)."""
+    values: dict[Basic, Basic] = {func: new}
+    if isinstance(func, AppliedUndef):
+        for node in eq.atoms(AppliedUndef):
+            if isinstance(node, AppliedUndef) and node.func == func.func and node != func \
+                    and len(node.args) == len(func.args):
+                values[node] = new._xreplace_evaluated(dict(zip(func.args, node.args)))
+    reps: dict[Basic, Basic] = dict(values)
     for d in eq.atoms(Derivative):
         if not isinstance(d, Derivative):
             continue
         if d.expr == func:
             reps[d] = diff(new, *d.variable_count)
         else:
-            reps[d] = _replaced(d, {func: new}).doit()
+            reps[d] = _replaced(d, values).doit()
     return _replaced(eq, reps)
 
 
@@ -544,12 +554,14 @@ def check_ode_solution(ode: Equation, solution: Basic, f: AppliedUndef,
     False
 
     A correct solution whose residual is not simplified to zero is not
-    rejected:
+    rejected (``None``); one with special functions is proved through
+    their own differential equations (:mod:`.special_check`), here
+    Kummer's:
 
     >>> from sympy_extras.functions import hyper
     >>> a = symbols('a')
     >>> print(check_ode_solution(x*y.diff(x, 2) - x*y.diff(x) - a*y, Eq(y, x*hyper((a + 1,), (2,), x)), y))
-    None
+    True
     """
     found = check_ode_solution_locally(ode, solution, f, timeout, solve_for_func)
     if found is True and attempt(lambda: _fails_for_negative(ode, solution, f), _limit(timeout), native=True) is True:
@@ -649,6 +661,14 @@ def _checkodesol(ode: Equation, solution: Basic, func: AppliedUndef, timeout: Op
         by_cases = _piecewise_verdict(lhs_ode - rhs_ode, sol_rhs, func, x, timeout)
         if not isinstance(by_cases, _NotCases):
             return by_cases
+        # (ODE round, task OC) an equation with jumps or point masses in x: the check in the sense of
+        # distributions, across the jumps (the bug: a Piecewise solution which jumps where the equation
+        # does not allow it was proved branch by branch)
+        from .distributional import distributional_check, has_steps
+        if has_steps(lhs_ode - rhs_ode, x):
+            verdict = distributional_check(lhs_ode - rhs_ode, sol_rhs, func)
+            if verdict is not None:
+                return verdict
     relation = sol_lhs - sol_rhs
     implicit: Optional[Expr] = None
     if not solved and not relation.has(Order):
@@ -695,6 +715,12 @@ def _checkodesol(ode: Equation, solution: Basic, func: AppliedUndef, timeout: Op
         # where C1 + exp(3*x/2)/3 > 0, was not proved, sqrt((C1 + exp(3*x/2)/3)**2*exp(-x)) left as
         # it is, and solve_ode returned no solution)
         if not residual.has(Derivative) and proved_identically_zero(posify(residual)[0], _QUICK_PROOF_SECONDS):
+            return True
+        # (ODE round, task OD) the special functions differentiated by their own equations: the
+        # derivatives of hyper, whitw, legendre, ... are functions of shifted parameters, which simplify
+        # does not reduce (the solutions of Kummer's equation were all rejected)
+        from .special_check import solves_by_special_odes
+        if solves_by_special_odes(lhs_ode - rhs_ode, func, sol_rhs, _QUICK_PROOF_SECONDS):
             return True
         substituted = besselsimp(residual)
         simplified = simplify(substituted.rewrite(Exp))
@@ -996,6 +1022,122 @@ def _solve_reduced(ode: Equation, y: AppliedUndef, reduction: ReducedODE, check:
     return results
 
 
+def _integro_differential(ode: Equation, y: AppliedUndef) -> bool:
+    """Whether ``y`` occurs inside an integral of the equation: a
+    functional of ``y``, which the symmetries would take for a parameter
+    (the bug, sympy/sympy#32046 DF3: ``y' = Integral(y, (x, 0, 1))`` gave
+    ``x = C1 + Integral(y'/Integral(y, (x, 0, 1)), x)``, a family of which
+    only ``C1 = -1/2`` solves the equation)."""
+    from sympy_extras.integrals.integral import Integral
+    return any(isinstance(g, AppliedUndef) and g.func == y.func
+               for i in _as_zero(ode).atoms(Integral) for g in i.atoms(AppliedUndef))
+
+
+def _branch_equations(ode: Equation, y: AppliedUndef) -> Optional[list[Expr]]:
+    """The branches ``y^(n) - g_k = 0`` of an equation which is not linear
+    in its leading derivative ``y^(n)``, from its solutions ``g_k`` for
+    it; ``None`` when it is linear in it (a single branch) or when no
+    solution for it is found."""
+    jets = JetSpace([y])
+    eq = jets.to_jet(_as_zero(ode))
+    n = jets.order(eq)
+    if n == 0 or _linear_leading(jets, eq) is not None:
+        return None
+    leading = jets.jet(0, (n,))
+    if leading not in eq.free_symbols:
+        return None
+    try:
+        values = _solve_for(eq, leading)
+    except _FAILURES:
+        return None
+    values = [value for value in values if not _not_a_branch(eq, leading, value)]
+    if not values:
+        return None
+    return [jets.from_jet(leading - value) for value in values]
+
+
+def _not_a_branch(eq: Expr, leading: Symbol, value: Expr) -> bool:
+    """Whether ``value`` is shown not to solve ``eq = 0`` for ``leading``:
+    a reliable nonzero residual at two points of positive coordinates (a
+    candidate of ``solve`` which squaring brought in)."""
+    if not settings.numerical_checks:
+        return False
+    residual = _replaced(eq, {leading: value})
+    symbols = sorted((v for v in residual.free_symbols if isinstance(v, Symbol)), key=lambda v: v.name)
+    rng = random.Random(str(residual))
+    for _ in range(2):
+        point: dict[Symbol, Expr] = {v: Rational(rng.randint(3, 19), 4) for v in symbols}
+        try:
+            r = reliable_complex(residual, 30, point)
+        except _CHECK_FAILURES:
+            return False
+        if r is None or abs(r) < 1e-12:
+            return False
+    return True
+
+
+def _covers(ode: Equation, branch: Expr, solution: Eq, y: AppliedUndef) -> bool:
+    """Whether the ``solution`` of ``ode`` solves its ``branch`` on a
+    region: a residual reliably zero at three at least of twelve real
+    sample points of the variable, the constants and the parameters (an
+    implicit solution through its explicit forms, when it has them)."""
+    if not settings.numerical_checks:
+        return False
+    if solution.lhs != y:
+        from .implicit_forms import explicit_forms
+        forms = [form for form in explicit_forms(ode, [solution], y) if form != solution]
+        return any(_covers(ode, branch, form, y) for form in forms)
+    rhs = _expr(solution.rhs)
+    if rhs.has(y):
+        return False
+    rule: dict[Basic, Basic] = {}
+    for d in branch.atoms(Derivative):
+        if isinstance(d, Derivative) and d.expr == y:
+            rule[d] = rhs.diff(*d.variable_count)
+    residual = _expr(branch.xreplace(rule).subs(y, rhs))
+    symbols = sorted((v for v in residual.free_symbols if isinstance(v, Symbol)), key=lambda v: v.name)
+    rng = random.Random(str(residual))
+    zeros = 0
+    for _ in range(12):
+        point: dict[Symbol, Expr] = {v: Rational(rng.randint(-19, 19), 4) for v in symbols}
+        try:
+            r = reliable_complex(residual, 30, point)
+        except _CHECK_FAILURES:
+            continue
+        if r is not None and abs(r) < 1e-12:
+            zeros += 1
+    return zeros >= 3
+
+
+def _branch_solutions(ode: Equation, y: AppliedUndef, branches: list[Expr], degree: int, check: bool,
+                      timeout: Optional[float], special_values: bool) -> list[Eq]:
+    """The solutions of an equation which is not linear in its leading
+    derivative: those of each of its branches (:func:`_branch_equations`)
+    which solve the equation, ``[]`` when a branch gives none; a branch
+    which a solution of another one solves is not solved again (the bug,
+    sympy/sympy#32046 DF4: the reduction kept the first root of the
+    leading derivative only, and ``y'**(3/2) + 1 = 0`` lost its family
+    ``C1 + x*(-1 + sqrt(3)*I)/2``)."""
+    solutions: list[Eq] = []
+    for branch in branches:
+        # a family of another branch which solves this one where it is real covers it (sin(C1 + x) for
+        # y' = +-sqrt(1 - y**2): sin(C1 - x) would be the same family again)
+        if any(_covers(ode, branch, s, y) for s in solutions):
+            continue
+        found = [s for s in _solve_ode(branch, y, degree, check, timeout)
+                 if not check or _verified(ode, s, y, timeout)]
+        if not found:
+            return []
+        for s in found:
+            if s not in solutions:
+                solutions.append(s)
+    if special_values:
+        cased = solution_cases(solutions, ode, y, lambda at: dsolve_lie(at, y, degree, (), None, check, timeout))
+        if cased is not None:
+            return cased
+    return solutions
+
+
 def dsolve_lie(ode: Equation, y: AppliedUndef, degree: int = 2, basis: Sequence[Expr] = (),
                symmetries_: Optional[Sequence[Symmetry]] = None, check: bool = True,
                timeout: Optional[float] = DEFAULT_TIMEOUT, special_values: bool = True) -> list[Eq]:
@@ -1015,6 +1157,17 @@ def dsolve_lie(ode: Equation, y: AppliedUndef, degree: int = 2, basis: Sequence[
     isolated values of the parameters at which they are undefined or no
     longer general, as in :func:`solve_ode`.
 
+    An equation which is not linear in its leading derivative is solved
+    for it, and each branch ``y^(n) = g_k`` on its own: the solutions are
+    those of all the branches which solve the equation, ``[]`` when a
+    branch has none, a branch which a family of another one solves where
+    it is real being left out (``sin(C1 + x)`` solves both branches of
+    ``y'**2 + y**2 = 1``; ``y'**(3/2) + 1 = 0`` has the two families ``y = C1 +
+    x*(-1 -+ sqrt(3)*I)/2``; a single branch would be an incomplete
+    answer). An equation with ``y`` inside an integral (an
+    integro-differential equation) gives ``[]``: the integral is no
+    parameter.
+
     Examples
     ========
 
@@ -1031,7 +1184,13 @@ def dsolve_lie(ode: Equation, y: AppliedUndef, degree: int = 2, basis: Sequence[
         if aside.clashing:
             return aside.back(dsolve_lie(aside.out(ode), aside.out(y), degree, [aside.out(b) for b in basis], None,
                                          check, timeout, special_values))
+    if _integro_differential(ode, y):
+        return []
     limit = _limit(timeout)
+    if symmetries_ is None:
+        branches = _branch_equations(ode, y)
+        if branches is not None:
+            return _branch_solutions(ode, y, branches, degree, check, limit, special_values)
     syms: list[Symmetry]
     if symmetries_ is None:
         syms = ode_symmetries(ode, y, degree=degree, basis=basis)
@@ -1060,12 +1219,16 @@ def dsolve_lie(ode: Equation, y: AppliedUndef, degree: int = 2, basis: Sequence[
 
 
 def solve_ode(ode: Equation, y: AppliedUndef, degree: int = 2, check: bool = True,
-              timeout: Optional[float] = DEFAULT_TIMEOUT, special_values: bool = True) -> list[Eq]:
+              timeout: Optional[float] = DEFAULT_TIMEOUT, special_values: bool = True,
+              ics: Optional[ConditionsLike] = None, explicit: bool = True) -> list[Eq]:
     """Solve an ordinary differential equation with SymPy's ``dsolve``
     and, when that fails or takes more than ``timeout`` seconds, with the
     first order solvers of the package for an equation of first order
     (:func:`~sympy_extras.solvers.first_order.dsolve_first_order`: the
-    Riccati, Abel and Chini classes and the Prelle–Singer procedure) and
+    Riccati, Abel and Chini classes and the Prelle–Singer procedure), by
+    the reductions of a nonlinear equation of order two or more
+    (:func:`~sympy_extras.solvers.nonlinear_ode.reduced_solutions`: the
+    variables missing, first integrals, inversion and scaling) and
     through its point symmetries (:func:`dsolve_lie`).
 
     With ``special_values``, each explicit general solution of an
@@ -1082,6 +1245,31 @@ def solve_ode(ode: Equation, y: AppliedUndef, degree: int = 2, check: bool = Tru
     undefined. A point where the order of the equation drops gets no
     case.
 
+    ``ics`` gives initial or boundary conditions as SymPy's ``dsolve``
+    takes them, ``{y(0): 1, y(x).diff(x).subs(x, 0): 0}`` (a point may be
+    ``oo``): the solutions which satisfy them are returned, with the cases
+    of the parameters, by :func:`~sympy_extras.solvers.ivp.apply_conditions`
+    (``[]`` when none does; ``NotImplementedError`` when they cannot be
+    applied).
+
+    An implicit solution ``F(x, y) = C1`` of a first order equation is
+    replaced by its explicit branches when every branch solves the
+    equation wherever it is real
+    (:func:`~sympy_extras.solvers.implicit_forms.explicit_forms`; see
+    ``docs/conventions.md``, "Implicit solutions made explicit"); with
+    ``explicit=False`` the relations are returned as they are (a first
+    integral, as the orbits of
+    :func:`~sympy_extras.solvers.ode_systems.solve_ode_system` want them).
+
+    An equation in which ``y`` appears at another argument than ``x``
+    (``y(1)``, ``y(x - 1)``, ``Subs(y(x).diff(x), x, 0)``: a functional,
+    delay or boundary value equation) is not an ordinary differential
+    equation the solvers take: ``[]`` (no solution found) is returned,
+    not a family in which ``y(1)`` stands for a coefficient (see
+    ``docs/conventions.md``, "The unknown at another argument"). A
+    substitution which gives a derivative at ``x``, ``Subs(Derivative(y(s),
+    s), s, x)``, is done first.
+
     Examples
     ========
 
@@ -1092,22 +1280,40 @@ def solve_ode(ode: Equation, y: AppliedUndef, degree: int = 2, check: bool = Tru
     >>> y = Function('y')(x)
     >>> solve_ode(y.diff(x) - k*y - exp(x), y)
     [Eq(y(x), Piecewise(((C1 + x)*exp(x), Eq(k, 1)), (C1*exp(k*x) - exp(x)/(k - 1), True)))]
+    >>> solve_ode(y.diff(x) - k*y - exp(x), y, ics={y.subs(x, 0): 0})
+    [Eq(y(x), Piecewise((x*exp(x), Eq(k, 1)), ((-exp(x) + exp(k*x))/(k - 1), True)))]
+    >>> solve_ode(y.diff(x, 2) + y - y.subs(x, 1), y)
+    []
     """
+    # (sympy/sympy#32046 DD9) a derivative written as a substitution, Subs(Derivative(y(s), s), s, x), done
+    ode = _substitutions_done(ode)
+    if ics is not None:
+        from .ivp import apply_conditions
+        return apply_conditions(solve_ode(ode, y, degree, check, timeout, special_values, explicit=explicit), ode,
+                                y, ics, _limit(timeout), special_values)
+    # (sympy/sympy#32046 DD4) the unknown at another argument, y(1), y(x - 1), Subs(y', x, 0): a functional,
+    # delay or boundary value equation, which the solvers took for an ODE with y(1) a coefficient (the bug:
+    # C1*sin(x) + C2*cos(x) + y(1) for y'' + y = y(1), which solves it only where C1*sin(1) + C2*cos(1) = 0)
+    if at_other_arguments(ode, y):
+        return []
     # (the bug: y' = C1*y + x lost its case C1 = 0, a symbol C1 being taken
     # for a constant of the solution)
     aside = Aside([ode, y])
     if aside.clashing:
-        return aside.back(solve_ode(aside.out(ode), aside.out(y), degree, check, timeout, special_values))
+        return aside.back(solve_ode(aside.out(ode), aside.out(y), degree, check, timeout, special_values,
+                                    explicit=explicit))
     limit = _limit(timeout)
-    found = _solve_ode(ode, y, degree, check, limit)
+    from .first_order import completed_solutions
+    found = completed_solutions(ode, _solve_ode(ode, y, degree, check, limit), y, explicit)
     if special_values:
-        cased = solution_cases(found, ode, y, lambda at: solve_ode(at, y, degree, check, limit))
+        cased = solution_cases(found, ode, y, lambda at: solve_ode(at, y, degree, check, limit, explicit=explicit))
         if cased is not None:
             return cased
     return found
 
 
-def _solve_ode(ode: Equation, y: AppliedUndef, degree: int, check: bool, timeout: Optional[float]) -> list[Eq]:
+def _solve_ode(ode: Equation, y: AppliedUndef, degree: int, check: bool, timeout: Optional[float],
+               depth: int = 0) -> list[Eq]:
     found = _dsolve(ode, y, timeout) or []
     # ``check`` applies to this branch as well as to the fallback: SymPy's
     # dsolve returns truncated series (with an O term), answers carrying
@@ -1124,10 +1330,58 @@ def _solve_ode(ode: Equation, y: AppliedUndef, degree: int, check: bool, timeout
         accepted.append(candidate)
     if accepted:
         return accepted
-    first = _first_order(ode, y, check, timeout)
-    if first is not None:
-        return [first]
+    first = _first_order_solutions(ode, y, check, timeout)
+    if first:
+        return first
+    # the reductions of nonlinear equations of order two and more (depth: their nesting)
+    from .nonlinear_ode import reduced_solutions
+    reduced = reduced_solutions(ode, y, check, timeout, depth)
+    if reduced:
+        return reduced
     return dsolve_lie(ode, y, degree=degree, check=check, timeout=timeout, special_values=False)
+
+
+def at_other_arguments(e: Basic, y: AppliedUndef) -> bool:
+    """Whether the unknown function ``y`` appears in ``e`` at other
+    arguments than its own (``y(1)``, ``y(x - 1)``, ``Subs(y'(x), x, 0)``):
+    then ``e`` is no ordinary differential equation in ``y``.
+
+    >>> from sympy_extras.core import Function, Subs, symbols
+    >>> from sympy_extras.solvers.ode import at_other_arguments
+    >>> x = symbols('x')
+    >>> f = Function('f')
+    >>> at_other_arguments(f(x).diff(x) - f(x), f(x)), at_other_arguments(f(x).diff(x) - f(1), f(x))
+    (False, True)
+    >>> at_other_arguments(f(x).diff(x) - Subs(f(x).diff(x), x, 0), f(x))
+    True
+    """
+    for node in preorder_traversal(e):
+        if isinstance(node, AppliedUndef) and node.func == y.func and node != y:
+            return True
+        if isinstance(node, Subs) and any(isinstance(a, AppliedUndef) and a.func == y.func
+                                          for a in preorder_traversal(node.expr)):
+            return True
+    return False
+
+
+def _substitutions_done(ode: Equation) -> Equation:
+    """The equation with every substitution ``Subs`` done which
+    ``doit`` removes (``Subs(Derivative(y(s), s), s, x)`` is ``y'(x)``;
+    the bug: it was taken for a function of order 0, and ``[]`` was
+    returned for ``Subs(Derivative(y(s), s), s, x) - y(x)``)."""
+    sides = [ode.lhs, ode.rhs] if isinstance(ode, Eq) else [ode]
+    rule: dict[Basic, Basic] = {}
+    for side in sides:
+        for node in preorder_traversal(side):
+            if isinstance(node, Subs) and node not in rule:
+                done = node.doit()
+                if not any(isinstance(n, Subs) for n in preorder_traversal(done)):
+                    rule[node] = done
+    if not rule:
+        return ode
+    if isinstance(ode, Eq):
+        return Eq(_replaced(_expr(ode.lhs), rule), _replaced(_expr(ode.rhs), rule))
+    return _replaced(ode, rule)
 
 
 def _has_foreign(e: Basic, name: str) -> bool:
@@ -1136,18 +1390,22 @@ def _has_foreign(e: Basic, name: str) -> bool:
 
 
 def _first_order(ode: Equation, y: AppliedUndef, check: bool, timeout: Optional[float]) -> Optional[Eq]:
-    """The solution of a first order equation by the first order solvers
-    (an ``Eq``, explicit or implicit; a parametric solution is left to
-    the symmetry method), verified when ``check``."""
-    from .first_order import dsolve_first_order
+    """The first solution of a first order equation by the first order
+    solvers (:func:`_first_order_solutions`), ``None`` when there is none."""
+    found = _first_order_solutions(ode, y, check, timeout)
+    return found[0] if found else None
+
+
+def _first_order_solutions(ode: Equation, y: AppliedUndef, check: bool, timeout: Optional[float]) -> list[Eq]:
+    """The solutions of a first order equation by the first order solvers
+    (:func:`~sympy_extras.solvers.first_order.first_order_solutions`:
+    explicit or implicit ``Eq``; a parametric solution is left to the
+    symmetry method), verified when ``check``."""
+    from .first_order import first_order_solutions
     equation = _as_zero(ode)
     orders = [max((int(n) for _, n in d.variable_count), default=0) for d in equation.atoms(Derivative)
               if isinstance(d, Derivative) and d.expr == y]
     if not orders or max(orders) != 1:
-        return None
-    found = attempt(lambda: dsolve_first_order(ode, y, special_values=False), timeout, native=True)
-    if not isinstance(found, Eq):
-        return None
-    if check and not _verified(ode, found, y, timeout):
-        return None
-    return found
+        return []
+    found = attempt(lambda: first_order_solutions(ode, y), timeout, native=True) or []
+    return [s for s in found if not check or _verified(ode, s, y, timeout)]

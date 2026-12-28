@@ -198,12 +198,14 @@ def test_unproved_correct_solutions_are_not_rejected() -> None:
     # issue #25: SymPy's checkodesol answers False for these correct
     # solutions (residuals in hyper and besselj which simplify does not
     # reduce to zero); the verdict is None, False only for a residual
-    # shown nonzero numerically
+    # shown nonzero numerically. Since the ODE round (task OD) the
+    # residuals in hyper are proved zero by the equations of the 2F1
+    # (solvers.special_check): True
     a, b = Symbol('a'), Symbol('b')
     weber = (x**2)**Rational(3, 4)*exp(-x**2/2)*hyper((a/4 + Rational(3, 4),), (Rational(3, 2),), x**2)/sqrt(x)
-    assert check_ode_solution(y.diff(x, 2) - (x**2 + a)*y, Eq(y, weber), y) is None
+    assert check_ode_solution(y.diff(x, 2) - (x**2 + a)*y, Eq(y, weber), y) is True
     kummer = x*y.diff(x, 2) - x*y.diff(x) - a*y
-    assert check_ode_solution(kummer, Eq(y, x*hyper((a + 1,), (2,), x)), y) is None
+    assert check_ode_solution(kummer, Eq(y, x*hyper((a + 1,), (2,), x)), y) is True
     assert check_ode_solution(kummer, Eq(y, x*hyper((a + 2,), (2,), x)), y) is False
     bessel = sqrt(x)*x**(-a/2)*besselj(a/2 - Rational(1, 2), sqrt(b)*x)
     # (proved since the residual is first tried by the normal forms with its
