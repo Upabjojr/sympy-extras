@@ -45,7 +45,14 @@ difference is not known to be an integer; where it is one (a logarithmic
 point: the elliptic integrals, Legendre's equation at `\\pm 1`), the
 solution of the larger exponent there and one at another singular point
 (Kummer's connection: they are independent unless the monodromy is
-reducible, where Kovacic's algorithm finds elementary solutions). An
+reducible, where Kovacic's algorithm finds elementary solutions). When
+the exponent difference `\\lambda` of that other point is a symbolic
+polynomial, its solution of exponent `(1 + \\lambda)/2` is replaced by the
+one of exponent `(1 - \\lambda)/2` where `1 + \\lambda` is a nonpositive
+integer (a ``Piecewise`` on ``Contains(-1 - lambda, Naturals0)``): there
+its ``2F1`` is not defined, and its limit is the first solution
+(Legendre's equation at `n = -1, -2, \\ldots`, where the solution at
+infinity of exponent `n + 1` is the polynomial ``legendre(-n - 1, x)``). An
 invariant symmetric about a point `c`, `r(c + u) = r(c - u)`, with more
 than three singular points is reduced by the quadratic transformation `t =
 (x - c)^2` first, which halves them (the complete elliptic integrals,
@@ -113,12 +120,12 @@ from sympy_extras.core.add import Add
 from sympy_extras.core.basic import Basic, preorder_traversal
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import AppliedUndef, expand
-from sympy_extras.core.logic import true
+from sympy_extras.core.logic import Boolean, false, true
 from sympy_extras.core.numbers import Integer, Rational
-from sympy_extras.core.power import sqrt
+from sympy_extras.core.power import Pow, sqrt
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import exp
-from sympy_extras.functions.elementary.piecewise import piecewise
+from sympy_extras.functions.elementary.piecewise import ExprCondPair, Piecewise, piecewise
 from sympy_extras.functions.special.bessel import besseli, besselj, besselk, bessely
 from sympy_extras.functions.special.hyper import Hyper, hyper, meijerg
 from sympy_extras.functions.special.polynomials import chebyshevt, chebyshevu, gegenbauer, hermite, jacobi, legendre
@@ -208,6 +215,29 @@ def _point_key(c: Expr) -> tuple[int, int, str]:
     return (0 if c == _ZERO else 1, 0 if c.is_positive is True else 1, str(default_sort_key(c)))
 
 
+def _linear_factor(c: Expr, x: Symbol) -> Expr:
+    """The base of the powers at the singular point ``c``."""
+    return c - x if c.is_positive is True else x - c
+
+
+def _cases(special: _Solution, generic: _Solution, condition: Boolean, x: Symbol) -> _Solution:
+    """One solution, ``special`` where ``condition`` holds and ``generic``
+    elsewhere: the powers and exponential of ``generic`` outside, those of
+    ``special`` relative to them inside a ``Piecewise``."""
+    relative: Expr = special.function
+    for c in sorted(set(special.powers) | set(generic.powers), key=_point_key):
+        e = _normal(special.powers.get(c, _ZERO) - generic.powers.get(c, _ZERO))
+        if e != _ZERO:
+            relative = relative*_linear_factor(c, x)**e
+    exponent = _normal(expand(special.exponent - generic.exponent))
+    if exponent != _ZERO:
+        relative = relative*exp(exponent)
+    found = _Solution(dict(generic.powers), generic.exponent, piecewise((relative, condition), (generic.function, true)))
+    if special.alternative is not None and generic.alternative is not None:
+        found.alternative = _cases(special.alternative, generic.alternative, condition, x)
+    return found
+
+
 def _assembled(s: _Solution, x: Symbol) -> Expr:
     """The expression of a solution: the bases ``c - x`` at the positive
     points, ``x - c`` at the others (positive between the largest point
@@ -218,7 +248,7 @@ def _assembled(s: _Solution, x: Symbol) -> Expr:
     powers = {c: e for c, e in powers.items() if e != _ZERO}
     value: Expr = s.function
     for c in sorted(powers, key=_point_key):
-        value = value*(c - x if c.is_positive is True else x - c)**powers[c]
+        value = value*_linear_factor(c, x)**powers[c]
     exponent = _normal(expand(s.exponent))
     if exponent != _ZERO:
         value = value*exp(exponent)
@@ -226,6 +256,12 @@ def _assembled(s: _Solution, x: Symbol) -> Expr:
         value = piecewise_fold(value)
     except _FAILURES:
         pass
+    if isinstance(value, Piecewise):
+        # each branch on its own: powsimp does not enter a Piecewise
+        pairs = [(_without_constant(_tidy(pair.expr), x), pair.cond) for pair in value.args
+                 if isinstance(pair, ExprCondPair)]
+        if len(pairs) == len(value.args):
+            return piecewise(*pairs)
     return _without_constant(_tidy(value), x)
 
 
@@ -667,7 +703,24 @@ def _riemann(points: list[tuple[_Point, Expr]], x: Symbol, outer: dict[Expr, Exp
         if isinstance(total, Integer) and int(total) % 2:
             return [local(first, 1)]
     others = [i for i in order[1:] if not _is_integer(lams[i])] or order[1:]
-    return [local(first, 1), local(others[0], 1)]
+    j = others[0]
+    second = local(j, 1)
+    lam = lams[j]
+    if lam.free_symbols and not _principal_root(lam):
+        # where 1 + lam is a nonpositive integer the 2F1 of exponent
+        # (1 + lam)/2 is not defined, and where it is the limit, it is the
+        # first solution (Legendre's equation at n = -1, -2, ...: the
+        # solution at infinity of exponent n + 1 is the polynomial
+        # legendre(-n - 1, x)); there it is the one of exponent (1 - lam)/2
+        lower = contains(_normal(-1 - lam), Naturals0)
+        if lower is not false:
+            second = _cases(local(j, -1), second, lower, x)
+    return [local(first, 1), second]
+
+
+def _principal_root(e: Expr) -> bool:
+    """Whether ``e`` is a square root (never a negative number)."""
+    return isinstance(e, Pow) and e.exp == _HALF
 
 
 def _expr_point(c: _Point) -> Expr:

@@ -107,7 +107,7 @@ function (see AGENTS.md).
 | [Sums of C-finite sequences](#sums-of-c-finite-sequences) | the same functions at the limit; a sufficient condition from the dominant root; no cases on curves of two parameters | `cfinite_sum` for the finite sums of tribonacci numbers |
 | [Products of doubling arguments](#products-of-doubling-arguments) | the meromorphic value; finite ones where their denominator is not 0 | none |
 | [Rising factorials over factorials in products](#rising-factorials-over-factorials-in-products) | a rational function when the exponents of a class add up to 0, kept otherwise | none |
-| [Parameters in special function solutions of linear equations](#parameters-in-special-function-solutions-of-linear-equations) | generic in a symbolic exponent difference; cases of the lattice when it is a known integer | substitute the values first |
+| [Parameters in special function solutions of linear equations](#parameters-in-special-function-solutions-of-linear-equations) | generic in a symbolic exponent difference; cases of the lattice when it is a known integer, and where the `2F1` at the other point is undefined | substitute the values first |
 | [Which functions write the solutions](#which-functions-write-the-solutions) | named polynomials and elliptic integrals before Liouvillian forms; `1F1` for Laguerre; `W` as a Meijer G | `hyperexpand` |
 | [Second solutions by reduction of order](#second-solutions-by-reduction-of-order) | an elementary part plus the first solution times the special functions | none |
 | [Real forms of complex solutions](#real-forms-of-complex-solutions) | sines and cosines for a real equation | none |
@@ -2989,6 +2989,17 @@ lattice is a case: the second solution of Laguerre's equation is
 Whittaker's `W_{-kappa, 0}(-x)` where `n` is a nonnegative integer (where
 `W_{kappa, 0}(x)` is a multiple of the polynomial), and the second of
 Hermite's equation is the odd `1F1` where `n/2` is a nonnegative integer.
+The solution at the other point has the exponent `(1 + lambda)/2` there,
+except where `1 + lambda` is a nonpositive integer: its `2F1` is not
+defined there, and its limit is the first solution. For Legendre's
+equation (`lambda = 2*n + 1` at infinity) the case is `2*n + 2` a
+nonpositive integer, `n = -1, -3/2, -2, ...`, where the second solution is
+the one of exponent `-n` at infinity: at `n = -1, -2, ...` the solution of
+exponent `n + 1` is the polynomial `legendre(-n - 1, x)`, which is
+`legendre(n, x)`. `solve_ode` adds the isolated values at which a `2F1`
+of one of the branches is undefined (`n = 1/2` and `n = -3/2`, with
+complete elliptic integrals), although the branch which holds there is
+defined.
 
 ```python
 >>> from sympy_extras.core import Function, Symbol, symbols
@@ -3039,7 +3050,7 @@ SymPy's raises at negative numbers).
 ```python
 >>> from sympy_extras.solvers.linear_ode import dsolve_linear
 >>> special_solutions((1 - x**2)*y.diff(x, 2) - 2*x*y.diff(x) + n*(n + 1)*y, y)
-[legendre(n, x), (x + 1)**(-n - 1)*hyper((n + 1, n + 1), (2*n + 2,), 2/(x + 1))]
+[legendre(n, x), Piecewise(((x + 1)**n*hyper((-n, -n), (-2*n,), 2/(x + 1)), Contains(-2*n - 2, Naturals0)), ((x + 1)**(-n - 1)*hyper((n + 1, n + 1), (2*n + 2,), 2/(x + 1)), True))]
 >>> special_solutions(x*(1 - x**2)*y.diff(x, 2) + (1 - 3*x**2)*y.diff(x) - x*y, y)
 [elliptic_k(x**2), elliptic_k(1 - x**2)]
 >>> dsolve_linear((1 - x**2)*y.diff(x, 2) - x*y.diff(x) + n**2*y, y, special_values=False)

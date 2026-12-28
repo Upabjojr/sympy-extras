@@ -17,7 +17,9 @@ remove public functions. Breaking changes are listed here when they happen.
   of Kummer's, Hermite's, Laguerre's, Gauss's, Gegenbauer's and Jacobi's
   equations were found by `dsolve_linear` and then dropped, unproved.
 - `special_solutions` solves the general Legendre equation
-  (`legendre(n, x)` and a `2F1` at infinity; it gave one solution), the
+  (`legendre(n, x)` and a `2F1` at infinity, of the other exponent there
+  at `n = -1, -3/2, -2, ...`, where the first is undefined or the
+  polynomial `legendre(n, x)`; it gave one solution), the
   equations of the complete elliptic integrals (`elliptic_k(x**2)`,
   `elliptic_k(1 - x**2)`, `elliptic_e(x**2)` and `K' - E'`; nothing
   before), Riemann's equation at any three points with a logarithmic

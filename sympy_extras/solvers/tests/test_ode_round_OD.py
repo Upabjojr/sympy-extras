@@ -23,13 +23,14 @@ a, b, c, k, m, n = (Symbol(name) for name in ('a', 'b', 'c', 'k', 'm', 'n'))
 _POINTS = (Rational(3, 10), Rational(7, 10))
 
 
-def _vanishes(equation: Expr, solution: Expr, values: Optional[list[dict[Basic, Basic]]] = None) -> bool:
+def _vanishes(equation: Expr, solution: Expr, values: Optional[list[dict[Basic, Basic]]] = None,
+              points: tuple[Rational, ...] = _POINTS) -> bool:
     """The residual is 0 at the points, for each assignment of the
     parameters."""
     residual = equation.subs(y, solution).doit()
     scale = solution
     for assignment in values or [{}]:
-        for point in _POINTS:
+        for point in points:
             at: dict[Basic, Basic] = dict(assignment)
             at[x] = point
             value = complex(residual.subs(at).evalf(30))
@@ -39,12 +40,12 @@ def _vanishes(equation: Expr, solution: Expr, values: Optional[list[dict[Basic, 
     return True
 
 
-def _independent(equation: Expr, found: list[Expr], at: dict[Basic, Basic]) -> bool:
+def _independent(equation: Expr, found: list[Expr], at: dict[Basic, Basic], where: Rational = Rational(2, 5)) -> bool:
     """The Wronskian at a point is not 0."""
     u, v = found
     w = (u*v.diff(x) - v*u.diff(x)).doit()
     point: dict[Basic, Basic] = dict(at)
-    point[x] = Rational(2, 5)
+    point[x] = where
     return abs(complex(w.subs(point).evalf(30))) > 1e-8
 
 
@@ -67,6 +68,35 @@ def test_legendre_of_general_degree() -> None:
     found = special_solutions(equation, y)
     _check(equation, found, _GENERIC)
     assert found is not None and found[0] == legendre(n, x)
+
+
+def test_legendre_where_the_solution_at_infinity_fails() -> None:
+    # at n = -1, -2, ... the solution at infinity of exponent n + 1 was the
+    # polynomial legendre(-n - 1, x) = legendre(n, x) (one solution only),
+    # and at n = -3/2, -5/2, ... its 2F1 had the lower parameter 2*n + 2 a
+    # nonpositive integer: there the other exponent, -n, is taken
+    equation = (1 - x**2)*y.diff(x, 2) - 2*x*y.diff(x) + n*(n + 1)*y
+    found = special_solutions(equation, y)
+    assert found is not None and len(found) == 2 and isinstance(found[1], Piecewise)
+    # at x > 1, where 2/(x + 1) is inside the disc of the 2F1 (fast to evaluate)
+    points = (Rational(3, 2), Rational(3))
+    for value in (Integer(-1), Integer(-2), Integer(-3), Rational(-5, 2), Rational(-3, 2), Rational(-1, 2), Integer(0),
+                  Integer(2), Rational(2, 5)):
+        at = equation.subs(n, value)
+        pair = [s.subs(n, value) for s in found]
+        assert all(_vanishes(at, s, None, points) for s in pair), (value, pair)
+        assert _independent(at, pair, {}, Rational(2)), (value, pair)
+    # the general solution of solve_ode, at those values too (its case at
+    # n = 1/2 and n = -3/2 in elliptic integrals comes from the isolated
+    # values of the generic branch)
+    general = solve_ode(equation, y)[0].rhs
+    C1, C2 = Symbol('C1'), Symbol('C2')
+    for value in (Integer(-1), Integer(-2), Rational(1, 2)):
+        at = equation.subs(n, value)
+        g = general.subs(n, value)
+        pair = [g.diff(C1), g.diff(C2)]
+        assert all(_vanishes(at, s, None, points) for s in pair), (value, pair)
+        assert _independent(at, pair, {}, Rational(2)), (value, pair)
 
 
 def test_complete_elliptic_integrals() -> None:

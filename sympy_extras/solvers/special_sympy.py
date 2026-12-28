@@ -13,7 +13,7 @@ Examples
 >>> special_solutions(y.diff(x, 2) + x*y, y)
 [sqrt(x)*besselj(1/3, 2*x**(3/2)/3), sqrt(x)*besselj(-1/3, 2*x**(3/2)/3)]
 >>> special_solutions((1 - x**2)*y.diff(x, 2) - 2*x*y.diff(x) + n*(n + 1)*y, y)
-[legendre(n, x), (x + 1)**(-n - 1)*hyper((n + 1, n + 1), (2*n + 2,), 2/(x + 1))]
+[legendre(n, x), Piecewise(((x + 1)**n*hyper((-n, -n), (-2*n,), 2/(x + 1)), Contains(-2*n - 2, Naturals0)), ((x + 1)**(-n - 1)*hyper((n + 1, n + 1), (2*n + 2,), 2/(x + 1)), True))]
 >>> special_solutions(x*y.diff(x, 2) + y.diff(x) + a*y, y)
 [besselj(0, 2*sqrt(a)*sqrt(x)), bessely(0, 2*sqrt(a)*sqrt(x))]
 """
