@@ -2337,3 +2337,55 @@ fn solve_by_factorization(
     };
     independent(&solve_factored(&factorization.factors, &solver)?, &l.x)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unknown(x: &Basic) -> Basic {
+        function_of("y", x).unwrap()
+    }
+
+    /// The doctest of `_hermite_split`.
+    #[test]
+    fn hermite_reduction_at_the_ordinary_points() {
+        let x: Basic = crate::core::symbol::Symbol::new("x", &[]).0;
+        let x2: Basic = pow(&x, &int(2)).unwrap();
+        let shifted: Basic = sub(&x2, &Basic::half()).unwrap();
+        let v: Basic = div(&exp(&x2).unwrap(), &pow(&shifted, &int(2)).unwrap()).unwrap();
+        let (u, s, t) = hermite_split(&v, &int(1), &x).unwrap().unwrap();
+        assert_eq!(
+            [u.to_string(), s.to_string(), t.to_string()],
+            ["exp(x**2)", "-x/(4*x**2 - 2)", "1/2"]
+        );
+    }
+
+    /// `y'' + 2 y'/x + y = 0` (it gave `exp(-I*x)/x`, `exp(I*x)/x`), and the
+    /// second solution of `y'' - 2 x y' + 6 y = 0` (it was `y1` times a quotient
+    /// by `y1**2`).
+    #[test]
+    fn real_forms_and_the_reduction_of_order() {
+        let x: Basic = crate::core::symbol::Symbol::new("x", &[]).0;
+        let y: Basic = unknown(&x);
+        let d = |k: u64| diff(&y, &x, k).unwrap();
+        let spherical: Basic = add(&[d(2), div(&mul(&[int(2), d(1)]).unwrap(), &x).unwrap(), y.clone()]).unwrap();
+        let texts = |equation: &Basic| -> Vec<String> {
+            dsolve_linear(equation, &y, true, true, false)
+                .unwrap()
+                .iter()
+                .map(|s| s.to_string())
+                .collect()
+        };
+        assert_eq!(texts(&spherical), ["cos(x)/x", "sin(x)/x"]);
+        let hermite: Basic = add(&[
+            d(2),
+            mul(&[int(-2), x.clone(), d(1)]).unwrap(),
+            mul(&[int(6), y.clone()]).unwrap(),
+        ])
+        .unwrap();
+        assert_eq!(
+            texts(&hermite)[1],
+            "2*(1 - x**2)*exp(x**2) + sqrt(pi)*(2*x**3 - 3*x)*erfi(x)"
+        );
+    }
+}

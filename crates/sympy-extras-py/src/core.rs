@@ -8781,8 +8781,8 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             // (dsolve_linear, equation, f, kovacic, dsolve, special) -> Tuple of solutions;
             // (dsolve_kovacic, equation, f, _, _, special) -> Tuple | NONE;
             // (liouvillian_solution, r, x) -> Tuple(case, omega | NONE, polynomial, solution) | NONE;
-            // (special_solutions, equation, f) -> Tuple | NONE
-            use sympy_extras_core::solvers::{kovacic as kv, linear_ode as lo, special as sp};
+            // the special functions and the series: see linear_calls.rs
+            use sympy_extras_core::solvers::{kovacic as kv, linear_ode as lo};
             let none = || sympy_extras_core::core::Symbol::new("NONE", &[]).0;
             let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
             let flag = |b: &Basic| b.to_string() == "yes";
@@ -8803,10 +8803,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     ]),
                     None => none(),
                 },
-                _ => match sp::special_solutions(&a[1], &a[2]).map_err(e)? {
-                    Some(v) => tuple(v),
-                    None => none(),
-                },
+                _ => crate::linear_calls::call(&a).map_err(e)?,
             }
         }
         "telescoping" => {

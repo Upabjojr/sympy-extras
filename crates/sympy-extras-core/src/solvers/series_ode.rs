@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use crate::core::basic::{Basic, Function, Head, RelOp};
-use crate::core::expr::{factors_of, is_integer_class, is_rational_value, terms_of};
+use crate::core::expr::{factors_of, is_integer_class, terms_of};
 use crate::error::{value_error, PolyError, PolyResult};
 use crate::numbers::{numer, Int, Rat};
 use crate::solvers::dsolve::linear_coefficients;
@@ -2232,5 +2232,66 @@ mod tests {
         assert!(terminates(&coefficients, 0, 0, 2));
         assert!(!terminates(&coefficients, 0, 0, 1));
         assert!(!terminates(&coefficients, 0, 0, 7));
+    }
+
+    fn symbol(name: &str) -> Basic {
+        crate::core::symbol::Symbol::new(name, &[]).0
+    }
+
+    fn unknown(x: &Basic) -> Basic {
+        std::sync::Arc::new(crate::core::basic::UndefinedFunction::new("y", None, &[]))
+            .apply(vec![x.clone()])
+            .unwrap()
+    }
+
+    /// The doctests of `series_solution`: the harmonic oscillator, and Bessel's
+    /// equation of order 0 at its singular point.
+    #[test]
+    fn ordinary_and_regular_singular_points() {
+        let x: Basic = symbol("x");
+        let y: Basic = unknown(&x);
+        let y2: Basic = diff(&y, &x, 2).unwrap();
+        let oscillator: Basic = add(&[y2.clone(), y.clone()]).unwrap();
+        let found = series_solution(&oscillator, &y, None, 6, &[], true).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            found[0].equation().to_string(),
+            "Eq(y(x), C2*(x**5/120 - x**3/6 + x) + C1*(x**4/24 - x**2/2 + 1) + O(x**6))"
+        );
+        assert_eq!(
+            found[0].recurrence.as_ref().unwrap().repr().unwrap(),
+            "CoefficientRecurrence(s*(s - 1)*a(s) + a(s - 2) = 0)"
+        );
+        assert_eq!(
+            found[0].closed_form().unwrap().unwrap().to_string(),
+            "C1*cos(x) + C2*sin(x)"
+        );
+        let x2: Basic = pow(&x, &int(2)).unwrap();
+        let bessel: Basic = add(&[
+            mul(&[x2.clone(), y2]).unwrap(),
+            mul(&[x.clone(), diff(&y, &x, 1).unwrap()]).unwrap(),
+            mul(&[x2, y.clone()]).unwrap(),
+        ])
+        .unwrap();
+        let found = series_solution(&bessel, &y, None, 6, &[], true).unwrap();
+        assert_eq!(found[0].kind, PointKind::RegularSingular);
+        assert_eq!(found[0].exponents, vec![(int(0), 2)]);
+        assert_eq!(
+            found[0].basis[1].to_string(),
+            "-3*x**4/128 + x**2/4 + (x**4/64 - x**2/4 + 1)*log(x)"
+        );
+    }
+
+    /// The Taylor series of `y' = y**2`, `y(0) = 1`.
+    #[test]
+    fn nonlinear_equation_with_an_initial_value() {
+        let x: Basic = symbol("x");
+        let y: Basic = unknown(&x);
+        let equation: Basic = less(&diff(&y, &x, 1).unwrap(), &pow(&y, &int(2)).unwrap()).unwrap();
+        let found = series_solution(&equation, &y, None, 6, &[(unknown(&int(0)), int(1))], true).unwrap();
+        assert_eq!(
+            found[0].series.to_string(),
+            "1 + x + x**2 + x**3 + x**4 + x**5 + O(x**6)"
+        );
     }
 }

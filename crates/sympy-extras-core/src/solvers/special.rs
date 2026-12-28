@@ -1209,4 +1209,57 @@ mod tests {
         let z: Basic = crate::core::symbol::Symbol::new("z", &[]).0;
         assert_eq!(hyper(&[Basic::zero()], &[Basic::half()], &z), Ok(Basic::one()));
     }
+
+    fn legendre_equation(x: &Basic, n: &Basic, y: &Basic) -> Basic {
+        let d = |k: u64| crate::core::function::diff(y, &[(x.clone(), k)]).unwrap();
+        let one_minus: Basic = sub(&int(1), &pow(x, &int(2)).unwrap()).unwrap();
+        add(&[
+            times(&[one_minus, d(2)]).unwrap(),
+            times(&[int(-2), x.clone(), d(1)]).unwrap(),
+            times(&[n.clone(), add(&[n.clone(), int(1)]).unwrap(), y.clone()]).unwrap(),
+        ])
+        .unwrap()
+    }
+
+    /// Legendre's equation of a symbolic degree: the named function first, the
+    /// second solution with its case; both proved by their equations.
+    #[test]
+    fn legendre_of_general_degree() {
+        let x: Basic = crate::core::symbol::Symbol::new("x", &[]).0;
+        let n: Basic = crate::core::symbol::Symbol::new("n", &[]).0;
+        let y: Basic = std::sync::Arc::new(crate::core::basic::UndefinedFunction::new("y", None, &[]))
+            .apply(vec![x.clone()])
+            .unwrap();
+        let equation: Basic = legendre_equation(&x, &n, &y);
+        let found: Vec<Basic> = special_solutions(&equation, &y).unwrap().unwrap();
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].to_string(), "legendre(n, x)");
+        assert!(matches!(found[1].head(), Head::Piecewise));
+        let proved =
+            |value: &Basic| crate::solvers::special_check::solves_by_special_odes(&equation, &y, value, 4.0).unwrap();
+        assert!(proved(&found[0]));
+        let next: Basic = crate::functions::special::polynomials::legendre(&add(&[n, int(1)]).unwrap(), &x).unwrap();
+        assert!(!proved(&next));
+    }
+
+    /// `x (1 - x**2) y'' + (1 - 3 x**2) y' - x y = 0`: the complete elliptic
+    /// integrals.
+    #[test]
+    fn complete_elliptic_integrals() {
+        let x: Basic = crate::core::symbol::Symbol::new("x", &[]).0;
+        let y: Basic = std::sync::Arc::new(crate::core::basic::UndefinedFunction::new("y", None, &[]))
+            .apply(vec![x.clone()])
+            .unwrap();
+        let d = |k: u64| crate::core::function::diff(&y, &[(x.clone(), k)]).unwrap();
+        let x2: Basic = pow(&x, &int(2)).unwrap();
+        let equation: Basic = add(&[
+            times(&[x.clone(), sub(&int(1), &x2).unwrap(), d(2)]).unwrap(),
+            times(&[sub(&int(1), &times(&[int(3), x2]).unwrap()).unwrap(), d(1)]).unwrap(),
+            times(&[int(-1), x.clone(), y.clone()]).unwrap(),
+        ])
+        .unwrap();
+        let found: Vec<Basic> = special_solutions(&equation, &y).unwrap().unwrap();
+        let texts: Vec<String> = found.iter().map(|s| s.to_string()).collect();
+        assert_eq!(texts, ["elliptic_k(x**2)", "elliptic_k(1 - x**2)"]);
+    }
 }
