@@ -729,6 +729,16 @@ solutions), and d'Alembert–Lagrange equations `y = x F(y') + G(y')`
 parametrically. SymPy has hints for Bernoulli, Riccati (rational
 particular solutions) and Clairaut equations only.
 
+Equations of higher degree in `y'` (`higher_degree_ode`, reached by
+`solve_ode`) are solved as Clairaut's equation with its envelope,
+d'Alembert–Lagrange equations as relations through the branches of `y'`
+(with the lines the parametric solution loses), equations solvable for
+`y` or for `x`, and their singular solutions from the `p`-discriminant
+(`singular_solutions`). `solve_ode` makes an implicit solution explicit
+when every branch of its inverse solves the equation wherever it is real
+(`sympy_extras.solvers.implicit_forms`; the convention is in
+`docs/conventions.md`, "Implicit solutions made explicit").
+
 ```python
 >>> from sympy_extras.solvers.first_order_sympy import lagrange_ode, abel_ode, riccati_ode
 >>> riccati_ode(y.diff(x) + y**2 - 2/x**2, y)

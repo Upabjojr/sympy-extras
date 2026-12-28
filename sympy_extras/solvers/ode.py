@@ -1099,7 +1099,8 @@ def solve_ode(ode: Equation, y: AppliedUndef, degree: int = 2, check: bool = Tru
     if aside.clashing:
         return aside.back(solve_ode(aside.out(ode), aside.out(y), degree, check, timeout, special_values))
     limit = _limit(timeout)
-    found = _solve_ode(ode, y, degree, check, limit)
+    from .first_order import completed_solutions
+    found = completed_solutions(ode, _solve_ode(ode, y, degree, check, limit), y)
     if special_values:
         cased = solution_cases(found, ode, y, lambda at: solve_ode(at, y, degree, check, limit))
         if cased is not None:
@@ -1124,9 +1125,9 @@ def _solve_ode(ode: Equation, y: AppliedUndef, degree: int, check: bool, timeout
         accepted.append(candidate)
     if accepted:
         return accepted
-    first = _first_order(ode, y, check, timeout)
-    if first is not None:
-        return [first]
+    first = _first_order_solutions(ode, y, check, timeout)
+    if first:
+        return first
     return dsolve_lie(ode, y, degree=degree, check=check, timeout=timeout, special_values=False)
 
 
@@ -1136,18 +1137,22 @@ def _has_foreign(e: Basic, name: str) -> bool:
 
 
 def _first_order(ode: Equation, y: AppliedUndef, check: bool, timeout: Optional[float]) -> Optional[Eq]:
-    """The solution of a first order equation by the first order solvers
-    (an ``Eq``, explicit or implicit; a parametric solution is left to
-    the symmetry method), verified when ``check``."""
-    from .first_order import dsolve_first_order
+    """The first solution of a first order equation by the first order
+    solvers (:func:`_first_order_solutions`), ``None`` when there is none."""
+    found = _first_order_solutions(ode, y, check, timeout)
+    return found[0] if found else None
+
+
+def _first_order_solutions(ode: Equation, y: AppliedUndef, check: bool, timeout: Optional[float]) -> list[Eq]:
+    """The solutions of a first order equation by the first order solvers
+    (:func:`~sympy_extras.solvers.first_order.first_order_solutions`:
+    explicit or implicit ``Eq``; a parametric solution is left to the
+    symmetry method), verified when ``check``."""
+    from .first_order import first_order_solutions
     equation = _as_zero(ode)
     orders = [max((int(n) for _, n in d.variable_count), default=0) for d in equation.atoms(Derivative)
               if isinstance(d, Derivative) and d.expr == y]
     if not orders or max(orders) != 1:
-        return None
-    found = attempt(lambda: dsolve_first_order(ode, y, special_values=False), timeout, native=True)
-    if not isinstance(found, Eq):
-        return None
-    if check and not _verified(ode, found, y, timeout):
-        return None
-    return found
+        return []
+    found = attempt(lambda: first_order_solutions(ode, y), timeout, native=True) or []
+    return [s for s in found if not check or _verified(ode, s, y, timeout)]

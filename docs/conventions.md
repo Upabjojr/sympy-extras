@@ -107,6 +107,9 @@ function (see AGENTS.md).
 | [Sums of C-finite sequences](#sums-of-c-finite-sequences) | the same functions at the limit; a sufficient condition from the dominant root; no cases on curves of two parameters | `cfinite_sum` for the finite sums of tribonacci numbers |
 | [Products of doubling arguments](#products-of-doubling-arguments) | the meromorphic value; finite ones where their denominator is not 0 | none |
 | [Rising factorials over factorials in products](#rising-factorials-over-factorials-in-products) | a rational function when the exponents of a class add up to 0, kept otherwise | none |
+| [Implicit solutions of first order equations](#implicit-solutions-made-explicit) | explicit when every branch solves the equation wherever it is real (both real branches of `LambertW`, no translates by a period); `asin(y) = C1 + x` stays implicit | `dsolve_first_order`: the relation |
+| [Singular solutions of first order equations](#singular-solutions-of-equations-of-higher-degree) | listed after the general solutions, when real somewhere and no member of a family | the first solution only |
+| [Bernoulli's equation with a fractional power](#bernoullis-equation-with-a-fractional-power) | the relation `y**(1 - n) = v` | `y = v**(1/(1 - n))` where `v` is on the branch |
 
 ## Undefined points
 
@@ -2961,5 +2964,91 @@ the quotient is `0*zoo`, at a pole of a factorial.
 >>> k, n = Symbol('k', integer=True), Symbol('n', integer=True)
 >>> product(1 + 1/k, (k, 1, n)), product(1 - 1/k**2, (k, 2, n))
 (n + 1, (n + 1)/(2*n))
+
+```
+
+## First order equations (ODE round, task OA)
+
+### Implicit solutions made explicit
+
+The first order solvers often end with a relation `F(x, y) = C1`:
+`tan(y) = C1 + x` for `y' = cos(y)**2`, `y + log(y) = C1 + log(x)` for
+`y' = y/(x*(1 + y))`. `solve_ode` solves the relation for `y`
+(`solvers.implicit_forms.explicit_forms`) and returns the explicit
+solutions instead **only when every branch solves the equation wherever
+it is real**: each branch is substituted into the equation at real
+points of the variable, the constants and the parameters, of both signs
+and beyond the principal ranges of the inverse functions, and one real
+value with a residual reliably not zero keeps the relation (the
+symbolic check must not refute a branch either). `asin(y) = C1 + x` from
+`y' = sqrt(1 - y**2)` stays implicit: `sin(C1 + x)` solves the equation
+only where `cos(C1 + x) >= 0`, which the relation says and the formula
+would not.
+
+When a branch has the principal `LambertW(z)`, the branch
+`LambertW(z, -1)` (real for `-1/e < z < 0`) is listed after it if it
+passes the same checks: `y' = y/(x*(1 + y))` has `LambertW(C1*x)` and
+`LambertW(C1*x, -1)`. The translates of a branch by a period are not
+listed: `atan(C1 + x)` stands for `atan(C1 + x) + k*pi`, as `solve`
+gives the principal branch of `atan` alone. A relation polynomial of
+degree three or more in `y` (or in the roots of expressions in `y`)
+stays implicit, as the formulas of its roots are longer than it; so does
+every relation when `settings.numerical_checks` is off, as the decision
+is numerical. The constants are tidied: `exp(C1)` becomes `C1`.
+`dsolve_first_order` returns the relation itself.
+
+Known inconsistency: the square of a root kept from SymPy's forms,
+`y = (C1/2 + x/2)**2` for `y' = sqrt(y)`, solves the equation for `x +
+C1 >= 0` only, and is still returned explicitly (it is no relation
+inverted here).
+
+```python
+>>> from sympy_extras.core import Function, Symbol
+>>> from sympy_extras.functions import cos, sqrt
+>>> from sympy_extras.solvers.ode import solve_ode
+>>> x = Symbol('x')
+>>> y = Function('y')(x)
+>>> solve_ode(y.diff(x) - cos(y)**2, y)
+[Eq(y(x), atan(C1 + x))]
+>>> solve_ode(y.diff(x) - y/(x*(1 + y)), y)
+[Eq(y(x), LambertW(C1*x)), Eq(y(x), LambertW(C1*x, -1))]
+
+```
+
+### Singular solutions of equations of higher degree
+
+An equation `F(x, y, y') = 0` of degree two or more in `y'` has, besides
+its general solutions, the singular solutions which no value of the
+constant gives: the envelope of Clairaut's lines `y = C1*x + g(C1)`,
+the lines `y = p0*x + G(p0)` of d'Alembert's equation `y = x*F(y') +
+G(y')` for the roots of `p0 = F(p0)`, the curves of the `p`-discriminant
+(the resultant of `F` and `dF/dp` in `p = y'`) which solve the equation.
+`solve_ode` lists them after the general solutions, each checked where
+it is real (the envelope `sqrt(1 - x**2)` of `y = x*y' + sqrt(1 +
+y'**2)` on `[-1, 1]` only); a curve which is a member of a family (`y =
+0` in `y = C1*(x - C1)**2`) is not listed again. The general solutions of
+d'Alembert's equation are relations `Phi(x, P(x, y)) = C1`, one for each
+branch `y' = P(x, y)` of the equation, made explicit when they can be
+(above).
+
+```python
+>>> solve_ode(y - x*y.diff(x) - y.diff(x)**2, y)
+[Eq(y(x), C1**2 + C1*x), Eq(y(x), -x**2/4)]
+>>> solve_ode(y.diff(x)**2 - 4*y, y)
+[Eq(y(x), (C1 + 2*x)**2/4), Eq(y(x), 0)]
+
+```
+
+### Bernoulli's equation with a fractional power
+
+`y' = P(x)*y + Q(x)*y**n` with `n` a rational number which is no
+integer is solved as the relation `y**(1 - n) = v`, `v` the solution of
+the linear `v' = (1 - n)*(P*v + Q)`: the explicit `y = v**(1/(1 - n))`
+solves the equation only where `v` is on the branch of the power (`v >=
+0` for `n = 1/2`), which the relation says.
+
+```python
+>>> solve_ode(y.diff(x) + y - x*sqrt(y), y)
+[Eq(sqrt(y(x)), C1*exp(-x/2) + x - 2)]
 
 ```
