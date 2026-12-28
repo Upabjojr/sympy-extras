@@ -449,31 +449,70 @@ def _hensel_lifting(f: Poly, H0: Sequence[list[int]], LC: Sequence[Poly], A: Seq
     return H
 
 
+def _lifting_prime(H: Sequence[list[int]], bound: int) -> int:
+    """The least prime above ``bound`` modulo which the univariate factors
+    ``H`` keep their degrees and stay pairwise coprime, as the Hensel
+    lifting needs: SymPy took the next prime above the Mignotte bound
+    without this test (sympy/sympy#32061 FZ6: for ``(x - 131)*(x**2 - 2*x +
+    y**2 + 2)`` the prime is 16901 and the images ``x - 131`` and ``x**2 -
+    2*x + 2`` share the root 131 modulo it, so that every lifting failed and
+    the restarts ended in a RecursionError)."""
+    p = nextprime(bound)
+    while True:
+        K = GF(p)
+        images = [densebasic.dup_strip([c % p for c in h], K) for h in H]
+        if (all(densebasic.dup_degree(g) == densebasic.dup_degree(h) for g, h in zip(images, H))
+                and all(densebasic.dup_degree(euclidtools.dup_gcd(images[i], images[j], K)) == 0
+                        for i in range(len(images)) for j in range(i + 1, len(images)))):
+            return p
+        p = nextprime(p)
+
+
 # PORTED FROM SYMPY: sympy/polys/factortools.py:dmp_zz_wang
 def zz_wang(f: Poly, mod: Optional[int] = None, seed: int = 0) -> list[Poly]:
     """The irreducible factors of a square-free primitive polynomial over
-    ``ZZ`` of positive degree in ``x0`` with at least two variables."""
+    ``ZZ`` of positive degree in ``x0`` with at least two variables.
+
+    When the lifting fails (``ExtraneousFactors``), SymPy starts again with
+    a larger range of evaluation points, where the point ``0`` comes first
+    and is chosen again whenever its image has the smallest norm; here the
+    points of the failed attempts are not taken again, and the attempts are
+    a loop rather than a recursion."""
+    failed: set[tuple[int, ...]] = set()
+    if mod is None:
+        mod = 2 if f.ring.ngens == 2 else 1
+    while True:
+        factors = _zz_wang_attempt(f, mod, seed, failed)
+        if factors is not None:
+            return factors
+        mod, seed = mod + 1, seed + 1
+
+
+def _zz_wang_attempt(f: Poly, mod: int, seed: int, failed: set[tuple[int, ...]]) -> Optional[list[Poly]]:
+    """One attempt of Wang's algorithm with evaluation points in ``[-mod,
+    mod]`` other than those in ``failed`` (to which the point used is added
+    when the lifting fails, the result then ``None``)."""
     ring = f.ring
     rng = random.Random(seed)
     u = ring.ngens - 1
     inner = PolyRing(ZZ, ring.names[1:])
     ct, T_inner = zz_factor(_drop_first(_lc_first(f), inner))
     T = [_add_first(t, ring) for t, _ in T_inner]
-    if mod is None:
-        mod = 2 if u == 1 else 1
-    history: set[tuple[int, ...]] = set()
+    history: set[tuple[int, ...]] = set(failed)
     configs: list[tuple[list[int], int, list[int], list[list[int]], list[int]]] = []
     A = [0] * u
     r: Optional[int] = None
-    try:
-        cs, s, E = _test_points(f, T, ct, A)
-        _, H = factortools.dup_zz_factor_sqf(s, ZZ)
-        r = len(H)
-        if r == 1:
-            return [f]
-        configs = [(s, cs, E, H, A)]
-    except EvaluationFailed:
-        pass
+    if tuple(A) not in failed:
+        history.add(tuple(A))
+        try:
+            cs, s, E = _test_points(f, T, ct, A)
+            _, H = factortools.dup_zz_factor_sqf(s, ZZ)
+            r = len(H)
+            if r == 1:
+                return [f]
+            configs = [(s, cs, E, H, A)]
+        except EvaluationFailed:
+            pass
     while len(configs) < EEZ_NUMBER_OF_CONFIGS:
         for _ in range(EEZ_NUMBER_OF_TRIES):
             A = [rng.randint(-mod, mod) for _ in range(u)]
@@ -513,10 +552,11 @@ def zz_wang(f: Poly, mod: Optional[int] = None, seed: int = 0) -> list[Poly]:
         # the prime above the Mignotte bound only when there is something to
         # lift: nextprime of a bound of hundreds of digits takes seconds, and
         # an irreducible polynomial is recognised before (issue #25)
-        p = nextprime(_mignotte_bound(f))
+        p = _lifting_prime(HH, _mignotte_bound(f))
         factors = _hensel_lifting(g, HH, LC, A, p)
     except ExtraneousFactors:
-        return zz_wang(f, mod + 1, seed + 1)
+        failed.add(tuple(A))
+        return None
     result: list[Poly] = []
     for h in factors:
         _, h = _primitive(h)
