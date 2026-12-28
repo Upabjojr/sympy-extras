@@ -38,6 +38,7 @@ function (see AGENTS.md).
 | [The quadrature of a delta function](#the-quadrature-of-a-delta-function) | no value | `doit` |
 | [Powers of exponentials in antiderivatives](#powers-of-exponentials-in-antiderivatives) | checked for a complex variable (and the Meijer G antiderivatives for negative parameters) | a real variable, positive parameters |
 | [Powers of exponentials in antiderivatives](#powers-of-exponentials-in-antiderivatives) | checked for a complex variable | a real variable |
+| [Divergent integrals over regions](#divergent-integrals-over-regions) | `oo` or `-oo` for an integrand of one sign, unevaluated otherwise | none |
 | [Integrals over a set](#integrals-over-a-set) | Lebesgue measure: points weigh nothing, overlaps count once | `definite_integral` per interval |
 | [A pole of a linear denominator in the range](#a-pole-of-a-linear-denominator-in-the-range) | no value, unless the numerator vanishes there | none |
 | [The series of an indefinite integral](#the-series-of-an-indefinite-integral) | the terms integrated, no constant at the point | the series of `doit()` |
@@ -818,6 +819,27 @@ silently.
 ```python
 >>> definite_integral(1/x**2, (x, -1, 1)), definite_integral(1/x, (x, -1, 1))
 (oo, Integral(1/x, (x, -1, 1)))
+
+```
+
+### Divergent integrals over regions
+
+`integrate_by_ranges` follows the same rule cell by cell: an integrand which
+is positive (or negative) on a cell of the decomposition and constant along
+an infinite range of it gives `oo` (`-oo`), so the length of a line with the
+Hausdorff measure is `oo`. An integrand without a known sign on the cell is
+left unevaluated there, because its inner integrals may vanish by
+cancellation while the integral is not defined (`y` over `x > 0`,
+`-1 < y < 1`), and so is a sum of cells with infinities of both signs.
+
+```python
+>>> from sympy_extras.core import Integer, Symbol, eq
+>>> from sympy_extras.integrals.regions import integrate_by_ranges
+>>> rx, ry = Symbol('x'), Symbol('y')
+>>> integrate_by_ranges(Integer(1), eq(rx + ry, 1), [rx, ry], measure='hausdorff')
+oo
+>>> integrate_by_ranges(ry, eq(rx, 0), [rx, ry], measure='hausdorff')
+IntegralByRanges(y, Eq(x, 0), (x, y), hausdorff)
 
 ```
 

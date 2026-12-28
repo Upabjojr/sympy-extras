@@ -23,6 +23,10 @@ remove public functions. Breaking changes are listed here when they happen.
   the quadric (it returned the constant point), checks the number of the
   parameters, and its default parameters `d_i` avoid the names of the
   unknowns (VI14, VI3).
+- `integrate_by_ranges` gives `oo` or `-oo` for an integrand of one sign
+  which is constant over an infinite range of a cell (the length of the
+  line `x + y = 1` with `measure='hausdorff'` was left unevaluated), and
+  leaves unevaluated a sum of infinities of both signs (VI6).
 
 ### Fixed (after the summation round)
 
