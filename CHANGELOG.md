@@ -8,6 +8,14 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (SymPy #32050, group D)
+
+- `OrthogonalCoordinates.from_transformation` raises `ValueError` for a
+  coordinate whose tangent vector is identically zero (`(u, v, 0)` in
+  `u, v, w`: every operator gave `nan` or `zoo`) and for fewer Cartesian
+  functions than coordinates; the constructor rejects a zero scale factor
+  (VC14).
+
 ### Fixed (after the summation round)
 
 - The sum of a rational function with two complex poles from a start far
