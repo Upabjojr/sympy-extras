@@ -194,6 +194,16 @@ def _sign(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Optio
     x0 = _e(arg0.subs(x, ZERO))
     if x0 != 0:
         return _e(f._evaluated((x0,)))
+    if cdir.is_extended_real is True:
+        # the side of a real argument, 0 where it is 0 near the point (not SymPy's, which takes the sign of
+        # arg.dir: sign(floor(x)) at 0 from the right was 1, where floor(x) is 0; sympy/sympy#32055 LF10)
+        from sympy_extras.core.symbol import Dummy
+        from sympy_extras.functions.elementary._series import moving_side
+        t = Dummy('t', positive=True)
+        moving = _e(arg0.subs(x, (Integer(1) if cdir == 0 else cdir) * t))
+        side = moving_side(moving, t) if moving.is_extended_real is True else None
+        if side is not None:
+            return Integer(side)
     # (SymPy's sign is 1 without a direction, for sign(-x) too)
     d = arg0.dir(x, cdir if cdir != 0 else Integer(1))
     return Integer(-1) if re(d).is_negative is True else Integer(1)
@@ -487,6 +497,14 @@ def _round(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr, up: boo
         if n <= 0:
             return s + order(Integer(1), (x, ZERO))
         return s + (AccumBounds(ZERO, Integer(1)) if up else AccumBounds(Integer(-1), ZERO))
+    if cdir.is_extended_real is True and (arg0 == r or arg0.free_symbols):
+        # the side of each part of the argument (not SymPy's arg.dir, which never ends for exp(-1/x) and takes a
+        # complex direction for a real sign; sympy/sympy#32055 LG21, LF15)
+        from sympy_extras.functions.elementary._series import rounded_one_sided
+        found = rounded_one_sided(r, arg, arg0, x, cdir, up)
+        if found is None:
+            raise NotImplementedError('Not sure of the side from which %s tends to %s' % (arg, arg0))
+        return found
     if arg0 == r:
         ndir = arg.dir(x, cdir if cdir != 0 else Integer(1))
         if ndir.is_negative is True:
@@ -510,6 +528,14 @@ def _frac(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Optio
         return AccumBounds(ZERO, Integer(1)) + order(x**n, (x, ZERO))
     res = _ns(arg - arg0, x, n, logx, cdir)
     if r.is_zero is True:
+        if cdir.is_extended_real is True:
+            from sympy_extras.core.symbol import Dummy
+            from sympy_extras.functions.elementary._series import moving_side
+            t = Dummy('t', positive=True)
+            moving = _e((arg - arg0).subs(x, (Integer(1) if cdir == 0 else cdir) * t))
+            side = moving_side(moving, t) if moving.is_extended_real is True else None
+            if side is not None:
+                return res + (Integer(1) if side == -1 else ZERO)
         ndir = arg.dir(x, cdir if cdir != 0 else Integer(1))
         return res + (Integer(1) if ndir.is_negative is True else ZERO)
     return res + r

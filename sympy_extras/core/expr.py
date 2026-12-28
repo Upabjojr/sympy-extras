@@ -1575,11 +1575,14 @@ class Expr(Basic):
         return e.subs(_x, Integer(0)) * x**n / factorial(Integer(n))
 
     # PORTED FROM SYMPY: sympy/core/expr.py:Expr.dir
-    def dir(self, x: Symbol, cdir: Expr) -> Expr:
+    def dir(self, x: Symbol, cdir: Expr, most: int = 10) -> Expr:
         """The direction from which ``self`` approaches its value at
         ``x = 0`` along ``cdir`` (the first nonzero derivative times a
-        power of ``cdir``)."""
-        from .numbers import ComplexInfinity, Integer, NaN
+        power of ``cdir``); ``nan`` when the first ``most`` derivatives vanish
+        at 0 (not SymPy's, whose loop has no end for a function flat at the
+        point, ``exp(-1/x)``, each limit longer than the one before:
+        sympy/sympy#32055 LG21)."""
+        from .numbers import ComplexInfinity, Integer, NaN, nan
         from sympy_extras.functions.elementary.exponential import log
         if self.is_zero is True:
             return Integer(0)
@@ -1587,6 +1590,8 @@ class Expr(Basic):
         arg: Expr = self
         coeff: Expr = Integer(0)
         while not (arg.is_Number and arg == 0):
+            if minexp == most:
+                return nan
             minexp = minexp + Integer(1)
             arg = arg.diff(x)
             coeff = arg.subs(x, Integer(0))

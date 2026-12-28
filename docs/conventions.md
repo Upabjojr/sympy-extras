@@ -20,6 +20,7 @@ function (see AGENTS.md).
 | [Powers of sines and cosines with symbolic exponents](#powers-of-sines-and-cosines-with-symbolic-exponents) | `2F1` in `sin(u)**2`, cases for negative odd exponents | none |
 | [Limits of functions growing faster than their argument](#limits-of-functions-of-unknown-growth) | unevaluated | none |
 | [Order terms at another point, in `gruntz`](#limits-of-functions-of-unknown-growth) | `NotImplementedError` | none |
+| [Limits in an integer variable of its integer parts, without a limit](#integer-parts-and-powers-of-zero-in-limits) | unevaluated | `limit_seq` |
 | [Parameters in matrices](#matrices-are-generic) | generic value | `parametric_cases` |
 | [Special values of hypergeometric functions](#special-values-of-hypergeometric-functions) | generic gamma form, cases where a polynomial factor of its denominator vanishes | substitute the parameters first |
 | [First values of a recurrence](#the-first-values-of-a-recurrence) | free | none |
@@ -398,6 +399,38 @@ bounded function. SymPy drops the term and returns 0 (sympy/sympy#2865).
 Limit((2*pi)**(2*k)*bernoulli(2*k)/factorial(2*k), k, oo, dir='-')
 >>> limit(airybi(x)*x**Rational(1, 4)*exp(-2*x**Rational(3, 2)/3), x, oo)
 1/sqrt(pi)
+
+```
+
+### Integer parts and powers of zero in limits
+
+The limit at `oo` of an expression in an integer variable with `floor`,
+`ceiling`, `frac` or `Mod` of it, which has no limit, stays unevaluated.
+The bounds found for the function of a real variable are not those of the
+integers: `2*floor(m/2) - m` takes the values 0 and -1, while the function
+fills `[-2, 0]`, and `Mod(m, 2)` takes 0 and 1, not `[0, 2)`. `limit_seq`
+gives the bounds of the terms. SymPy gives `-oo` for the first one. An
+expression in which Gruntz's algorithm finds no leading term
+(`besselj(0, frac(x))` at `oo`) stays unevaluated too; SymPy raises or
+returns an expression in its internal variable (sympy/sympy#32055 LG6,
+LG10).
+
+`0**g` tends to 0 where the real part of `g` is positive next to the point
+and to `zoo` where it is negative, the values of `0**z` (SymPy gives `nan`
+from `exp(limit(g*log(0)))`). Where the real part of `g` is 0 the power is
+`nan` next to the point, and so is its limit (sympy/sympy#32055 LF20).
+
+```python
+>>> from sympy_extras.core import Integer, Symbol, mod, oo
+>>> from sympy_extras.functions import floor
+>>> from sympy_extras.series.limitseq import limit_seq
+>>> m = Symbol('m', integer=True, positive=True)
+>>> limit(2*floor(m/2) - m, m, oo), limit_seq(2*floor(m/2) - m, m)
+(Limit(-m + 2*floor(m/2), m, oo, dir='-'), AccumBounds(-1, 0))
+>>> limit(2*floor(x/2) - x, x, oo), limit(mod(m, 2)/m, m, oo)
+(AccumBounds(-2, 0), 0)
+>>> limit(Integer(0)**x, x, 1), limit(Integer(0)**x, x, -1), limit(Integer(0)**x, x, 0, '-')
+(0, zoo, zoo)
 
 ```
 

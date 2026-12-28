@@ -27,7 +27,7 @@ import mpmath
 
 from .parameters import evaluating
 from .basic import Basic, NodePrinter
-from .coreerrors import PoleError, UnknownSignError
+from .coreerrors import NoLeadingTerm, PoleError, UnknownSignError
 from .expr import Expr, ExprLike, as_expr, to_expr
 from .kind import Kind, NumberKind
 from .numbers import ComplexInfinity, Float, I, Infinity, Integer, NaN, NegativeInfinity, Number, Rational, nan, oo, zoo
@@ -106,6 +106,16 @@ def limit(e: ExprLike, z: Symbol, z0: ExprLike, dir: str = "+", cases: bool = Fa
     value found is the one from the other side of the cut for every sign
     (docs/conventions.md, *Limits with unevaluated objects, pieces and
     cuts*).
+
+    An integer variable with ``floor``, ``ceiling``, ``frac`` or ``Mod``
+    of it and no limit leaves the limit unevaluated: the bounds of the
+    function of a real variable are not those of the integers
+    (``2*floor(m/2) - m`` is 0 or -1, the function fills ``[-2, 0]``);
+    ``limit_seq`` gives the bounds of the terms. So does an expression
+    in which Gruntz's algorithm finds no leading term. ``0**g`` tends to
+    0 where the real part of ``g`` is positive next to ``z0``, to ``zoo``
+    where it is negative (docs/conventions.md, *Integer parts and powers
+    of zero in limits*; sympy/sympy#32055 LG6, LG10, LF20).
 
     Examples
     ========
@@ -823,8 +833,13 @@ class Limit(Expr):
             return None
         z, z0 = self._z, self._z0
         b1, e1 = e.base, e.exp
+        if b1.is_zero is True:
+            # 0**g: 0 where re(g) > 0, zoo where re(g) < 0, by the limit of g and the side from which it comes
+            # to 0 (not SymPy's exp(limit(g*log(0))), which is exp(Limit(zoo*x, ...)) and nan here; its limit
+            # of 0**x at 1 was that, sympy/sympy#32055 LF20)
+            return _zero_to_the(e1, z, z0, self._dir)
         if not b1.has(z):
-            return exp(limit(e1 * log(b1), z, z0))
+            return exp(limit(e1 * log(b1), z, z0, self._dir))
         ex_lim = limit(e1, z, z0)
         base_lim = limit(b1, z, z0)
         if _is_number(base_lim, 1):
@@ -916,6 +931,11 @@ class Limit(Expr):
             if _NESTING.depth == 1 and self._dir != '+-' and found.has(oo, -oo, AccumBounds) \
                     and _complex_waves(self._expr, self._z, self._z0, self._dir):
                 return self  # (the bounds of cos(x + I) are those of its modulus)
+            if _NESTING.depth == 1 and found.has(AccumBounds) and self._z.is_integer is True \
+                    and _rounded_in_the_variable(self._expr, self._z):
+                # the bounds of a real variable, which an integer one may not reach: Mod(n, 2) takes the values
+                # 0 and 1, its bounds at oo are not AccumBounds(0, 2) (sympy/sympy#32055 LG6)
+                return self
             if _NESTING.depth == 1 and self._dir != '+-' and not isinstance(found, Limit):
                 from sympy_extras.series.branchcuts import contradicted
                 if contradicted(self._expr, found, self._z, self._z0, self._dir):
@@ -1471,7 +1491,12 @@ class Limit(Expr):
             if found_h is None:
                 return self
             return found_h
-        except NotImplementedError:
+        except NotImplementedError as error:
+            if isinstance(error, NoLeadingTerm):
+                # (a coefficient which still oscillates in w: besselj(0, x - floor(x)) at oo raised; SymPy returned
+                # it with its dummy w, sympy/sympy#32055 LG10)
+                found_h = heuristics(e, z, z0, dir)
+                return self if found_h is None else found_h
             # a function with the variable in a tuple of parameters (hyper,
             # meijerg) which has no leading term there: Gruntz's algorithm
             # has no mrv set for it, and the limit is not found (it raised)
@@ -1537,6 +1562,37 @@ def _rounded_parts(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[tuple[Opt
     if not rules:
         return None
     return as_expr(e._xreplace_evaluated(rules).subs(z, z0 + t if dir == '+' else z0 - t)), t
+
+
+def _zero_to_the(g: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
+    """The limit of ``0**g`` as ``z`` goes to ``z0`` from ``dir``: ``0``
+    where the real part of ``g`` is positive next to ``z0``, ``zoo`` where
+    it is negative; ``None`` when that is not known (``g`` tends to a point
+    of real part 0 from an undecided side, or oscillates)."""
+    from sympy_extras.functions.elementary.complexes import re, sign
+    found = limit(re(g), z, z0, dir)
+    if isinstance(found, Limit) or found.has(z):
+        return None
+    if found.is_extended_positive is True:
+        return Integer(0)
+    if found.is_extended_negative is True:
+        return zoo
+    if found.is_zero is not True:
+        return None
+    side = limit(sign(re(g)), z, z0, dir)
+    if _is_number(side, 1):
+        return Integer(0)
+    if _is_number(side, -1):
+        return zoo
+    return None
+
+
+def _rounded_in_the_variable(e: Expr, z: Symbol) -> bool:
+    """Whether ``e`` has ``floor``, ``ceiling``, ``frac`` or ``Mod`` of an
+    expression in ``z``."""
+    from sympy_extras.functions.elementary.integers import Ceiling, Floor, Frac
+    from .mod import Mod
+    return any(node.has(z) for node in e.atoms(Floor, Ceiling, Frac, Mod))
 
 
 def _min_max_as_abs(e: Expr, z: Symbol) -> Optional[Expr]:

@@ -495,6 +495,17 @@ class Sign(DefinedFunction):
                     return sign(c)
                 if cdir == -1 and isinstance(e, Integer):
                     return mul(sign(c), pow(MINUS_ONE, e))
+            if c.is_zero is True and cdir.is_extended_real is True:
+                # an argument whose leading term is 0: 0 near the point, or flat there (not SymPy's, for which the
+                # limit of sign(floor(x)) at 1/2 was 1; sympy/sympy#32055 LF10)
+                from sympy_extras.core.symbol import Dummy
+                from sympy_extras.functions.elementary._series import moving_side
+                t = Dummy('t', positive=True)
+                moving = argument.subs(x, mul(Integer(1) if cdir == 0 else cdir, t))
+                if isinstance(moving, Expr) and moving.is_extended_real is True:
+                    side = moving_side(moving, t)
+                    if side is not None:
+                        return Integer(side)
         return DefinedFunction._eval_as_leading_term(self, x, logx, cdir)
 
     def _eval_derivative(self, s: Symbol) -> Optional[Expr]:

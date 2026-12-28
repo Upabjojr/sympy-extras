@@ -638,6 +638,11 @@ def _ceiling_int(e: Expr) -> int:
             # exp(x*sin(x)): the order of the leading term oscillates (the limit at oo raised TypeError)
             from .coreerrors import PoleError
             raise PoleError("no expansion to the order %s" % (e,))
+        if e.is_extended_real is False:
+            # a complex order: (x + 1)**(1/3 + I) - x**(1/3 + I) at oo, whose terms cancel to the order 2/3 - I,
+            # raised TypeError (sympy/sympy#32055 LG19)
+            from .coreerrors import PoleError
+            raise PoleError("no expansion to the complex order %s" % (e,))
         raise TypeError("the order %s is not a number" % (e,))
     return c.p
 

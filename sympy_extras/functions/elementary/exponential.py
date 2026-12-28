@@ -83,6 +83,30 @@ def _multiplicity(base: int, n: int) -> int:
 
 
 # PORTED FROM SYMPY: sympy/functions/elementary/exponential.py:exp
+def _power_of_x_apart(arg: Expr, x: Symbol, logx: Optional[Expr]) -> Optional[tuple[Rational, Expr]]:
+    """``(c, r)`` with ``arg = c*log(x) + r`` (``c*logx`` when ``logx`` is
+    given), ``c`` a nonzero rational number and ``r`` with a finite limit
+    at ``x = 0``; ``None`` otherwise."""
+    lx = log(x) if logx is None else logx
+    ks: list[Rational] = []
+    rest: list[Expr] = []
+    for term in Add.make_args(arg.expand()):
+        k = (term / lx).cancel()
+        if isinstance(k, Rational) and k != 0:
+            ks.append(k)
+        else:
+            rest.append(term)
+    c = add(*ks)
+    if not isinstance(c, Rational) or c == 0:
+        return None
+    r = add(*rest)
+    if r.has(x):
+        limit_r = r.limit(x, Integer(0))
+        if limit_r.is_finite is not True or limit_r.has(x):
+            return None
+    return c, r
+
+
 class Exp(DefinedFunction):
     """The exponential function ``exp(x)``, unevaluated (``exp`` evaluates).
 
@@ -275,8 +299,27 @@ class Exp(DefinedFunction):
         arg = self.args[0]
         arg_series = arg._eval_nseries(x, n, logx, Integer(0))
         if arg_series.is_Order:
-            return add(Integer(1), arg_series)
+            vanishing = arg_series.getn()
+            if vanishing is not None and vanishing.is_Number and _less(Integer(0), vanishing):
+                return add(Integer(1), arg_series)
+            # (an argument of the order O(log(x)), which does not vanish: exp(-(x + 1)*log(x)) to O(1) was
+            # 1 + O(log(x)), and it is 1/x + O(log(x)); sympy/sympy#32055 LG4)
+            arg_series = arg._eval_nseries(x, max(n, 0) + 1, logx, Integer(0))
+            if arg_series.is_Order:
+                return add(Integer(1), arg_series)
         arg0 = arg_series.removeO().limit(x, Integer(0))
+        if isinstance(arg0, (Infinity, NegativeInfinity)):
+            # not SymPy's: an argument c*log(x) + r with r finite is x**c*exp(r) (exp((-x - 1)*log(x)), which is
+            # x**(-x - 1), was its own series, and the leading term of x**(-x - 1) - log(1/x) - 1/x, which is
+            # x*log(x)**2/2, was -1/x; sympy/sympy#32055 LG4)
+            split = _power_of_x_apart(arg_series.removeO(), x, logx)
+            if split is not None:
+                c, rest = split
+                remainder = arg_series.getO()
+                if remainder is not None:
+                    rest = add(rest, remainder)
+                order_left = _ceiling_int(add(Integer(n), mul(Integer(-1), c)))
+                return mul(pow(x, c), Exp(rest)._eval_nseries(x, order_left, logx, cdir)).expand()
         if isinstance(arg0, NegativeInfinity):
             return order(pow(x, Integer(n)), x)
         if isinstance(arg0, Infinity):
@@ -333,6 +376,13 @@ class Exp(DefinedFunction):
         # (the leading term of the argument from the side cdir: exp(acot(x)) and exp(floor(x)) at 0 from the
         # left were exp(pi/2) and 1, the leading terms of acot(x) and floor(x) from the right; SymPy has the same)
         arg = self.args[0].cancel().as_leading_term(x, logx=logx, cdir=cdir)
+        if logx is not None and arg.has(logx) and not arg.has(x):
+            # not SymPy's: exp(c*logx + r) is x**c*exp(r), a power of x and no constant (the leading term of
+            # x**(-x - 1) - 1/x was -1/x with the sum of logarithms, its exp(-logx) taken for a constant;
+            # sympy/sympy#32055 LG4)
+            split = _power_of_x_apart(arg, x, logx)
+            if split is not None and not split[1].has(logx):
+                return mul(pow(x, split[0]), exp(split[1]))
         arg0 = arg.subs(x, Integer(0))
         if isinstance(arg, NaN):
             return nan
@@ -685,7 +735,9 @@ class Log(DefinedFunction):
                 raise PoleError("Cannot expand %s around 0" % (self,))
             return log(c)
         if c == Integer(1) and e == Integer(0):
-            return add(arg0, Integer(-1)).as_leading_term(x, logx=logx)
+            # (from the side cdir: log(ceiling(x)) at 1 from the left was 1, the leading term of ceiling(x) - 1
+            # from the right; sympy/sympy#32055 LF3)
+            return add(arg0, Integer(-1)).as_leading_term(x, logx=logx, cdir=cdir)
         res = add(log(c), mul(Integer(-1), e, log(cdir)), mul(e, log(x) if logx is None else logx))
         if c.is_negative is True and im(z) != Integer(0):
             res = add(res, _branch_jump(z, t))

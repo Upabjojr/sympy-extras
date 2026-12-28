@@ -8,6 +8,42 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (SymPy #32055, group F)
+
+Limits at infinity, Gruntz's algorithm, `limit_seq` and limits at finite
+points (items LG1-LG22, LF3-LF20 of sympy/sympy#32055); every value checked
+with mpmath.
+
+- Functions of `log(x)` at `oo` (LG1): the leading terms of `digamma`,
+  `polygamma`, `harmonic`, `loggamma` and `_eis` of an argument whose
+  leading term is in `logx` only are taken at it, and `Ei`/`li` of it are
+  `x**k*exp(-k*logx)*Ei(...)`: `li(x)*log(x)/x - 1` at `oo` was -1, it is 0;
+  `digamma(log(x)) - log(log(x))` was `oo`, it is 0; `harmonic(log(x)) -
+  log(log(x))` is `EulerGamma`.
+- Powers with exponents in `log(x)` (LG4): Gruntz's rewrite takes the
+  logarithms of the rewritten exponentials apart, `exp(c*log(x) + r)` has the
+  series `x**c*exp(r)` and that leading term: `x**(1 + 1/x) - x - log(x)` at
+  `oo` was `-oo`, it is 0 (five such limits).
+- `floor`/`ceiling`/`frac` (LF7, LF15, LF17, LG21): one-sided values at a
+  symbolic point (`floor(x)` at `a` was `a`, it is `floor(a)`), the side of
+  a flat or oscillating argument (`floor(exp(-x))` at `oo` did not return,
+  `floor(x**x)` at 0 raised), `floor(sqrt(x))` at -1 from the right did not
+  return. `Expr.dir` gives `nan` after `most` vanishing derivatives.
+- `Mod(p, q)` has the leading term and series of `q*frac(p/q)`:
+  `exp(Mod(x, 2))` at 2 from the left was 1, it is `exp(2)`; the leading
+  term of `log` keeps the direction: `log(ceiling(x))` at 1 from the left was
+  1, it is 0 (LF3).
+- `sign` of an argument which is 0 next to the point is 0 (LF10):
+  `sign(floor(x))` at 0 from the right and at 1/2 was 1.
+- `0**g` (LF20): 0 or `zoo` by the real part of `g`, it was `nan`.
+- An integer variable with integer parts of it and no limit leaves `limit`
+  unevaluated (LG6: `2*floor(m/2) - m` raised), `Mod(m, 2)/m` at `oo` is 0
+  and `limit_seq(Mod(n, 2)/n, n)` is 0; Gruntz's "no leading term" leaves
+  the limit unevaluated (LG10); an expansion to a complex order raises
+  `PoleError`, not `TypeError` (LG19); an imaginary leading coefficient in
+  the variable gives `oo*I` with the sign of its real factor (LG8:
+  `I*exp(x)*(1 - x)` at `oo` stayed unevaluated).
+
 ### Fixed (known bugs, batch 31)
 
 - The algorithms called inside `with evaluate(False):` compute with

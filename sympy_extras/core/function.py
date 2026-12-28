@@ -3271,6 +3271,44 @@ _SYMPY_OWN_LEADING_TERM: Final[frozenset[str]] = frozenset({
 
 
 # PORTED FROM SYMPY: sympy/core/function.py:Function._eval_as_leading_term
+#: the functions which grow at most like a power of their argument at
+#: infinity (on the log scale, below: of the order of a power of ``logx``
+#: there, never of a power of ``x``)
+_SLOW_AT_INFINITY: Final = frozenset({'harmonic', 'loggamma', 'polygamma', 'digamma', 'trigamma'})
+
+
+def on_the_log_scale(f: DefinedFunction, x: Symbol, logx: Expr, cdir: Expr) -> Optional[Expr]:
+    """``f`` at the leading terms of its arguments when these are free of
+    ``x`` and in ``logx`` (``digamma(log(1/x))`` is ``digamma(-logx)``, a
+    coefficient of ``x**0``), for a function in ``_SLOW_AT_INFINITY``;
+    ``None`` otherwise. Not SymPy's: the leading term kept the argument
+    ``-log(x)`` while the other terms of a sum had ``logx``, and the term of
+    the order of ``log(x)`` won over the constant ``log(-logx)``: the limit
+    of ``digamma(log(x)) - log(log(x))`` at ``oo`` was ``oo``, it is 0
+    (sympy/sympy#32055 LG1)."""
+    from .symbol import Dummy
+    # (a symbol of its own for logx, which Gruntz's algorithm gives as -X)
+    lx = Dummy('logx')
+    found: list[Basic] = []
+    on_scale = False
+    for a in f.args:
+        if isinstance(a, Expr) and a.has(x):
+            try:
+                lead = a.as_leading_term(x, logx=lx, cdir=cdir)
+            except (NotImplementedError, PoleError, ValueError):
+                return None
+            if lead.has(x) or not lead.has(lx):
+                return None
+            on_scale = True
+            back: dict[Basic, Basic] = {lx: logx}
+            found.append(lead.xreplace(back))
+        else:
+            found.append(a)
+    if not on_scale:
+        return None
+    return as_expr(f._evaluated(tuple(found)))
+
+
 def _generic_leading_term(f: DefinedFunction, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
     """The function itself, unless an argument vanishes at ``x = 0`` (an
     argument in ``O(1)`` depending on ``x``): then SymPy raises, the class
@@ -3280,6 +3318,18 @@ def _generic_leading_term(f: DefinedFunction, x: Symbol, logx: Optional[Expr], c
     from the left was ``zeta(13/3)``, SymPy has the same)."""
     from sympy_extras.functions.elementary._series import one_sided_value
     from .order import Order
+    if logx is not None and f.function_name in _SLOW_AT_INFINITY:
+        slow = on_the_log_scale(f, x, logx, cdir)
+        if slow is not None:
+            return slow
+    if logx is not None and f.function_name == 'li':
+        # li(z) = Ei(log(z)) on the log scale (sympy/sympy#32055 LG1)
+        from sympy_extras.functions._leading_terms import li_on_the_log_scale
+        arg = f.args[0]
+        if isinstance(arg, Expr):
+            found_li = li_on_the_log_scale(arg, x, logx, cdir)
+            if found_li is not None:
+                return found_li
     args = [a.as_leading_term(x, logx=logx) for a in f.args if isinstance(a, Expr)]
     o = Order(Integer(1), x)
     if any(x in a.free_symbols and o.contains(a) for a in args):
