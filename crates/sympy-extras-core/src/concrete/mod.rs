@@ -12,6 +12,7 @@ pub mod fouriersums;
 pub mod gosper;
 pub mod guess;
 pub mod karr;
+pub mod multisums;
 pub mod pisigma;
 pub mod products;
 pub mod qhyper;

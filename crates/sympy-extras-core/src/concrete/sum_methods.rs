@@ -22,7 +22,12 @@ pub type SumMethod = fn(&Basic, &Basic, &Basic, &Basic) -> PolyResult<Option<Bas
 
 /// The methods of summation in the order they are tried (one line for each).
 pub fn methods() -> Vec<SumMethod> {
-    Vec::new()
+    vec![
+        // rational functions (and (-1)**k times one) by the polygamma functions of their poles
+        super::rational::polygamma_sum,
+        // a Piecewise with conditions in the index (the cases an inner sum leaves in the index of a double sum)
+        super::multisums::piecewise_sum,
+    ]
 }
 
 /// The value of the first method of [`methods`] which finds one.

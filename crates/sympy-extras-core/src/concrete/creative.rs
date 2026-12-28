@@ -12,7 +12,7 @@
 
 #![allow(clippy::mutable_key_type)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use crate::concrete::karr::{SumPoint, WithField};
@@ -132,6 +132,10 @@ fn has_head(e: &Basic, pred: &dyn Fn(&Basic) -> bool) -> bool {
 }
 fn has_sum(e: &Basic) -> bool {
     has_head(e, &|n| matches!(n.head(), Head::Sum))
+}
+/// `factor(e)`.
+fn factored(e: &Basic) -> R {
+    crate::polys::polytools::factor(e, &[], false, true)
 }
 fn has_harmonic(e: &Basic) -> bool {
     has_head(e, &|n| n.is_function(Function::Harmonic))
@@ -1391,6 +1395,9 @@ pub fn definite_sum(
             return Ok(None);
         }
     }
+    // gamma(a)/gamma(a - n) as RisingFactorial(a - n, n), defined at the integers a <= 0: the sum of
+    // (-1)**k*binomial(a, k) from 0 to n was nan at every negative integer a
+    let closed: Basic = crate::concrete::sum_checks::with_rising_factorials(&closed, b)?;
     if !special_values {
         return Ok(Some(closed));
     }
@@ -1402,7 +1409,7 @@ pub fn definite_sum(
             .collect::<PolyResult<_>>()?;
         definite_sum(&subs_mapping(f, point)?, &shifted_limits, Some(&n), order, &moved, true)
     };
-    Ok(Some(crate::concrete::karr::with_special_values_sum(
+    let found: Basic = crate::concrete::karr::with_special_values_sum(
         &closed,
         f,
         &[k.clone(), n.clone()],
@@ -1410,7 +1417,217 @@ pub fn definite_sum(
         &at_point,
         true,
         None,
-    )?))
+    )?;
+    // the points of a parameter and the limit, and the zero bases of powers in the limit, as zeilberger_sum: a/(a + n),
+    // the sum of (-1)**k*binomial(n, k)/binomial(a + k, k) from 0 to n, was 0 at a = 0, n = 0, where the sum is 1;
+    // n*x*(x + 1)**(n - 1), that of k*x**k*binomial(n, k), was nan at x = -1, n = 0, where it is 0. For the n >= 0
+    // of the result only: (y*y**n - 1)/(y - 1), the sum of y**k from 0 to n, got a case at y = 0, n = -1
+    let m: Basic = dummy(
+        &name_of(&n),
+        &[(Predicate::integer, true), (Predicate::nonnegative, true)],
+    );
+    let on: HashMap<Basic, Basic> = std::iter::once((n.clone(), m.clone())).collect();
+    let back: HashMap<Basic, Basic> = std::iter::once((m, n)).collect();
+    let (f_m, a_m, b_m) = (f.xreplace(&on), a.xreplace(&on), b.xreplace(&on));
+    let cased: Basic =
+        crate::concrete::sum_checks::with_cases_at_zero_powers(&found.xreplace(&on), &f_m, k, &a_m, &b_m)?;
+    Ok(Some(
+        crate::concrete::sum_checks::with_cases_at_joint_points(&cased, &f_m, k, &a_m, &b_m)?.xreplace(&back),
+    ))
+}
+
+/// The recurrence `Eq(sum_i c_i(n) S(n + i), g(n))` of a definite sum and its
+/// first values `(S(v), value)`, `v = 0, ..., m - 1`.
+pub type SumRecurrence = (Basic, Vec<(Basic, Basic)>);
+
+/// The recurrence of the definite sum `S(n) = sum_{k=a}^{b} f(n, k)` and the
+/// initial values which determine the sum through it: the answer for the sums
+/// which have no closed form ([`definite_sum`] gives `None`), as the Franel
+/// numbers `sum_k binomial(n, k)**3` (`sum_recurrence`).
+///
+/// `limits` is `(k, a, b)` as for [`definite_sum`]. The result is a pair
+/// `(recurrence, initial)`:
+///
+/// * `recurrence` is an equation `sum_{i=0}^{r} c_i(n) S(n + i) = g(n)` with
+///   coefficients polynomial in `n` (and the other parameters), found by
+///   [`creative_telescoping`] (orders up to `order`) and completed with the
+///   boundary terms (the inhomogeneous part `g`). It holds for every integer
+///   `n >= 0` as it is written, the convention of
+///   [`rsolve_linear`](crate::solvers::recurr::rsolve_linear) and of the
+///   holonomic sequences (a recurrence which holds only from `n = s` on is
+///   written with `n` replaced by `n + s`).
+/// * `initial` is `S(0), ..., S(m - 1)`, the sums computed term by term (by
+///   Karr's convention where the range is reversed, as `Sum.doit`): past the
+///   values the recurrence leaves free (the integer zeros of the leading
+///   coefficient `c_r` included), so that it determines every later value.
+///
+/// With `homogeneous` a right-hand side `g(n)` which is a hypergeometric term
+/// (or a polynomial), `g(n + 1)/g(n) = p(n)/q(n)`, is removed by the recurrence
+/// of one more order `q(n) L(n + 1) - p(n) L(n) = 0` (`L` the left-hand side),
+/// `None` when it is another expression.
+///
+/// A summand with an inner sum (a double sum) is taken with the inner sum in
+/// closed form. The recurrence is checked against the sums computed term by
+/// term at the first values of `n` (the inner sums too). With parameters it is
+/// an identity in them (for the summands rational in the parameters at each
+/// integer `n` and `k`); the initial values determine the sum at the values of
+/// the parameters where the leading coefficient has no zero at an integer `n >=
+/// m - r`, and a zero of the leading coefficient which depends on a parameter
+/// (`n + a + 1`) is no case of the result. `None` when no recurrence is found.
+pub fn sum_recurrence(
+    f: &Basic,
+    limits: &[Basic],
+    n: Option<&Basic>,
+    order: usize,
+    name: &str,
+    homogeneous: bool,
+) -> PolyResult<Option<SumRecurrence>> {
+    let f: Basic = to_expr(f)?;
+    if limits.len() != 3 {
+        let shown: Vec<String> = limits.iter().map(|l| l.to_string()).collect();
+        return Err(PolyError::Value(format!(
+            "the limits are (k, a, b), not ({})",
+            shown.join(", ")
+        )));
+    }
+    let k: &Basic = &limits[0];
+    if !k.is_symbol() {
+        return Err(PolyError::Type(format!("{} is not a symbol", k)));
+    }
+    let (a, b) = (to_expr(&limits[1])?, to_expr(&limits[2])?);
+    let n: Basic = match n {
+        Some(n) => n.clone(),
+        None => {
+            let mut free: BTreeSet<Basic> = a.free_symbols();
+            free.extend(b.free_symbols());
+            free.remove(k);
+            let candidates: Vec<Basic> = sorted_symbols(free);
+            if candidates.len() != 1 {
+                return Ok(None);
+            }
+            candidates[0].clone()
+        }
+    };
+    let big_n: Basic = dummy(
+        &name_of(&n),
+        &[(Predicate::integer, true), (Predicate::nonnegative, true)],
+    );
+    let big_k: Basic = dummy(&name_of(k), &[(Predicate::integer, true)]);
+    let g: Basic = subs_mapping(&f, &[(n.clone(), big_n.clone()), (k.clone(), big_k.clone())])?;
+    let lower: Option<(i64, i64)> = linear(&subs_mapping(&a, &[(n.clone(), big_n.clone())])?, &big_n)?;
+    let upper: Option<(i64, i64)> = linear(&subs_mapping(&b, &[(n.clone(), big_n.clone())])?, &big_n)?;
+    let (Some(lower), Some(upper)) = (lower, upper) else {
+        return Ok(None);
+    };
+    if lower.0 > upper.0 || (lower.0 == 0 && upper.0 == 0) {
+        return Ok(None);
+    }
+    let mut summand: Basic = g.clone();
+    if has_sum(&g) {
+        // an inner sum (a double sum): its closed form in the index; the first values and the check below sum the
+        // given summand, the inner sums term by term
+        let Some(inner) = within(|| doit(&g), 4.0 * STEP_SECONDS)? else {
+            return Ok(None);
+        };
+        summand = crate::concrete::multisums::on_range(&inner, &big_k, &at(lower, &big_n)?, &at(upper, &big_n)?)?;
+        if has_sum(&summand) {
+            return Ok(None);
+        }
+    }
+    let Some(relation) = relation_of(&summand, &big_k, &big_n, lower, upper, order, &[])? else {
+        return Ok(None);
+    };
+    let Relation {
+        coefficients: mut c,
+        mut rhs,
+        valid,
+        ..
+    } = relation;
+    if homogeneous && rhs != Basic::zero() {
+        let mut free: BTreeSet<Basic> = rhs.free_symbols();
+        free.remove(&big_n);
+        let mut symbols: Vec<Basic> = vec![big_n.clone()];
+        symbols.extend(sorted_symbols(free));
+        let next: Basic = add(&[big_n.clone(), int(1)])?;
+        let Some(ratio) = rational_ratio(&subs(&rhs, &big_n, &next)?, &rhs, &symbols)? else {
+            return Ok(None);
+        };
+        let (p, q) = numer_denom(&together(&ratio)?)?;
+        let mut combined: Vec<Basic> = Vec::new();
+        for i in 0..=c.len() {
+            let shifted: Basic = if i == 0 {
+                Basic::zero()
+            } else {
+                subs(&c[i - 1], &big_n, &next)?
+            };
+            let same: Basic = c.get(i).cloned().unwrap_or_else(Basic::zero);
+            combined.push(cancel(&sub(
+                &mul(&[q.clone(), shifted])?,
+                &mul(&[p.clone(), same])?,
+            )?)?);
+        }
+        (c, _) = normalized(&combined, &big_n)?;
+        rhs = Basic::zero();
+    }
+    let r: i64 = c.len() as i64 - 1;
+    // the first value determined by the recurrence: past the integer zeros of the leading coefficient from valid on
+    let mut first: i64 = valid;
+    for root in integer_roots(c.last().expect("nonempty"), &big_n)? {
+        first = first.max(root + 1);
+    }
+    let m: i64 = first + r;
+    let mut values: Vec<Basic> = Vec::new();
+    for v in 0..m + r + CHECKS {
+        let (lo, hi) = (lower.0 * v + lower.1, upper.0 * v + upper.1);
+        let Some(term) = direct(&subs(&g, &big_n, &int(v))?, &big_k, lo, hi)? else {
+            return Ok(None);
+        };
+        values.push(if crate::core::assumptions::is_number(&term) {
+            term
+        } else {
+            within(|| cancel(&together(&term)?), STEP_SECONDS)?.unwrap_or(term)
+        });
+    }
+    // the recurrence checked at the values (a proof of it would not see a wrong boundary term)
+    for v in valid..values.len() as i64 - r {
+        let mut terms: Vec<Basic> = Vec::new();
+        for (i, ci) in c.iter().enumerate() {
+            terms.push(mul(&[subs(ci, &big_n, &int(v))?, values[v as usize + i].clone()])?);
+        }
+        let residue: Basic = sub(&add(&terms)?, &subs(&rhs, &big_n, &int(v))?)?;
+        if !finite(&residue)
+            || (residue != Basic::zero()
+                && within(|| cancel(&together(&residue)?), STEP_SECONDS)? != Some(Basic::zero()))
+        {
+            return Ok(None);
+        }
+    }
+    let function: Arc<UndefinedFunction> = Arc::new(UndefinedFunction::new(name, None, &[]));
+    let start: Basic = add(&[big_n.clone(), int(valid)])?;
+    let mut terms: Vec<Basic> = Vec::new();
+    for (i, ci) in c.iter().enumerate() {
+        terms.push(mul(&[
+            factored(&subs(ci, &big_n, &start)?)?,
+            function.apply(vec![add(&[start.clone(), int(i as i64)])?])?,
+        ])?);
+    }
+    let lhs: Basic = add(&terms)?;
+    let mut right: Basic = subs(&rhs, &big_n, &start)?;
+    if right != Basic::zero() {
+        if let Some(nicer_right) = within(|| simplest(&right, &big_n), STEP_SECONDS)? {
+            right = nicer_right;
+        }
+    }
+    let recurrence: Basic = crate::core::relational::rel(
+        crate::core::basic::RelOp::Eq,
+        &subs(&lhs, &big_n, &n)?,
+        &subs(&right, &big_n, &n)?,
+    );
+    let mut initial: Vec<(Basic, Basic)> = Vec::new();
+    for (v, value) in values.into_iter().take(m as usize).enumerate() {
+        initial.push((function.apply(vec![int(v as i64)])?, value));
+    }
+    Ok(Some((recurrence, initial)))
 }
 
 /// `(m, s)` evaluated at `v`: `m*v + s`.
@@ -1418,8 +1635,20 @@ fn at(limit: (i64, i64), v: &Basic) -> R {
     add(&[mul(&[int(limit.0), v.clone()])?, int(limit.1)])
 }
 
-/// [`definite_sum`] of one summand (`_definite_sum`).
-fn definite_sum_terms(
+/// The recurrence `sum_i c_i(n) S(n + i) = rhs(n)` of the sums of a summand
+/// over `[m1*n + s1, m2*n + s2]`, which holds for every integer `n >= valid`;
+/// from `n0 >= valid` on its leading coefficient (and, for a recurrence of order
+/// one, its trailing one) has no more integer zeros (`_Relation`).
+struct Relation {
+    coefficients: Vec<Basic>,
+    rhs: Basic,
+    valid: i64,
+    n0: i64,
+}
+
+/// The recurrence of creative telescoping completed with the boundary terms, or
+/// `None` (`_relation`).
+fn relation_of(
     f: &Basic,
     k: &Basic,
     n: &Basic,
@@ -1427,7 +1656,7 @@ fn definite_sum_terms(
     upper: (i64, i64),
     order: usize,
     extensions: &[Basic],
-) -> R2 {
+) -> PolyResult<Option<Relation>> {
     let z: CreativeTelescoper = match creative_telescoping(f, k, n, order, extensions) {
         Ok(Some(z)) => z,
         Ok(None) | Err(PolyError::Value(_)) => return Ok(None),
@@ -1470,22 +1699,41 @@ fn definite_sum_terms(
     if !finite(&rhs) {
         return Ok(None);
     }
-    let mut starts: Vec<i64> = vec![n_min, 0];
-    starts.extend(poles_in_n.iter().map(|v| v + 1));
-    starts.extend(
-        integer_roots(c.last().expect("nonempty"), n)?
-            .into_iter()
-            .map(|v| v + 1),
-    );
-    starts.extend(
-        integer_roots(&numer_denom(&together(&rhs)?)?.1, n)?
-            .into_iter()
-            .map(|v| v + 1),
-    );
-    if r == 1 {
-        starts.extend(integer_roots(&c[0], n)?.into_iter().map(|v| v + 1));
+    let mut valid: i64 = n_min.max(0);
+    for v in poles_in_n
+        .into_iter()
+        .chain(integer_roots(&numer_denom(&together(&rhs)?)?.1, n)?)
+    {
+        valid = valid.max(v + 1);
     }
-    let n0: i64 = *starts.iter().max().expect("nonempty");
+    let mut zeros: Vec<i64> = integer_roots(c.last().expect("nonempty"), n)?;
+    if r == 1 {
+        zeros.extend(integer_roots(&c[0], n)?);
+    }
+    let n0: i64 = zeros.into_iter().map(|v| v + 1).fold(valid, i64::max);
+    Ok(Some(Relation {
+        coefficients: z.coefficients,
+        rhs,
+        valid,
+        n0,
+    }))
+}
+
+/// [`definite_sum`] of one summand (`_definite_sum`).
+fn definite_sum_terms(
+    f: &Basic,
+    k: &Basic,
+    n: &Basic,
+    lower: (i64, i64),
+    upper: (i64, i64),
+    order: usize,
+    extensions: &[Basic],
+) -> R2 {
+    let Some(relation) = relation_of(f, k, n, lower, upper, order, extensions)? else {
+        return Ok(None);
+    };
+    let (c, rhs, n0) = (&relation.coefficients, relation.rhs, relation.n0);
+    let r: i64 = c.len() as i64 - 1;
     let direct_at = |v: i64| -> R2 {
         let value: Basic = int(v);
         let lo: i64 = int_of(&at(lower, &value)?)?;

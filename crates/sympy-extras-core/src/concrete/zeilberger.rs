@@ -466,48 +466,99 @@ pub fn wz_certificate(term: &Basic, closed_form: &Basic, n: &Basic, k: &Basic) -
 }
 
 /// Prove `sum_k term(n, k) == closed_form(n)` for `n >= n0` with a WZ
-/// certificate: `Some(true)` when a certificate exists and the identity
-/// holds at `n0`, `None` when no certificate is found (`wz_prove`).
+/// certificate (the sum over all integers `k`, the term vanishing outside a
+/// finite range): `Some(true)` when a certificate exists and the identity holds
+/// at `n0`, `None` when no certificate is found, `Some(false)` when the identity
+/// fails at `n0` or at one of the next two values (where the sums are compared
+/// too: the certificate does not see a boundary term which does not vanish)
+/// (`wz_prove`).
+///
+/// The other symbols are parameters: the identity is proved for their generic
+/// values, and holds wherever both sides are defined when, as for the binomials
+/// of a parameter, the sums are rational functions of them (the certificate may
+/// have poles at isolated values of the parameters, `a + b = n` for
+/// Vandermonde's identity, where the identity still holds).
 pub fn wz_prove(term: &Basic, closed_form: &Basic, n: &Basic, k: &Basic, n0: i64) -> PolyResult<Option<bool>> {
     let Some(r) = wz_certificate(term, closed_form, n, k)? else {
         return Ok(None);
     };
     let f: Basic = div(term, closed_form)?;
-    let g: Basic = mul(&[r, f.clone()])?;
-    let identity: Basic = simplify(&combsimp(&div(
-        &add(&[
-            subs(&f, n, &add(&[n.clone(), int(1)])?)?,
-            neg(&f)?,
-            neg(&subs(&g, k, &add(&[k.clone(), int(1)])?)?)?,
-            g.clone(),
-        ])?,
-        &f,
-    )?)?)?;
-    if identity != Basic::zero() {
+    if !wz_identity(&f, &r, n, k)? {
         return Ok(None);
     }
-    // the base case, summed over the support
-    let Some(base) = finite_sum(term, k, n, n0)? else {
-        return Ok(None);
-    };
-    Ok(Some(
-        simplify(&sub(&base, &subs(closed_form, n, &int(n0))?)?)? == Basic::zero(),
-    ))
+    // the base case, and the two next values, summed over the support
+    for v in n0..n0 + 3 {
+        let Some(base) = finite_sum(term, k, n, v)? else {
+            if v == n0 {
+                return Ok(None);
+            }
+            continue;
+        };
+        let difference: Basic = sub(&base, &subs(closed_form, n, &int(v))?)?;
+        if cancel(&difference)? != Basic::zero() && simplify(&difference)? != Basic::zero() {
+            return Ok(Some(false));
+        }
+    }
+    Ok(Some(true))
 }
 
+/// Whether `F(n + 1, k) - F(n, k) = G(n, k + 1) - G(n, k)` for `G = R*F`:
+/// divided by `F`, an identity of rational functions in the shift quotients of
+/// `F` (the powers `x**k` and `(x + 1)**n` of a parameter are not combined by the
+/// simplification of the whole difference), else by simplification
+/// (`_wz_identity`).
+fn wz_identity(f: &Basic, r: &Basic, n: &Basic, k: &Basic) -> PolyResult<bool> {
+    let next = |x: &Basic| add(&[x.clone(), int(1)]);
+    let quotients = || -> PolyResult<(Basic, Basic)> {
+        Ok((
+            cancel(&combsimp(&div(&subs(f, n, &next(n)?)?, f)?)?)?,
+            cancel(&combsimp(&div(&subs(f, k, &next(k)?)?, f)?)?)?,
+        ))
+    };
+    let (in_n, in_k) = match quotients() {
+        Ok(found) => found,
+        Err(e) if failure(&e) => (Basic::zero(), Basic::zero()),
+        Err(e) => return Err(e),
+    };
+    let rational = |e: &Basic| polynomial_like(e, &[n.clone(), k.clone()], PolynomialKind::Rational) == Some(true);
+    if rational(&in_n) && rational(&in_k) {
+        let moved: Basic = mul(&[subs(r, k, &next(k)?)?, in_k])?;
+        if cancel(&add(&[in_n, int(-1), neg(&moved)?, r.clone()])?)? == Basic::zero() {
+            return Ok(true);
+        }
+    }
+    let g: Basic = mul(&[r.clone(), f.clone()])?;
+    let difference: Basic = add(&[
+        subs(f, n, &next(n)?)?,
+        neg(f)?,
+        neg(&subs(&g, k, &next(k)?)?)?,
+        g.clone(),
+    ])?;
+    Ok(simplify(&combsimp(&div(&difference, f)?)?)? == Basic::zero())
+}
+
+/// The most terms of a base case of [`wz_prove`] with parameters (each term an
+/// expression in them) (`_SYMBOLIC_TERMS`).
+const SYMBOLIC_TERMS: i64 = 60;
+
 /// `sum_k term(value, k)` over the support of the term, found by expanding
-/// from `k = 0` in both directions while the terms are nonzero
-/// (`_finite_sum`).
+/// from `k = 0` in both directions while the terms are nonzero (at most a few
+/// hundred terms, or [`SYMBOLIC_TERMS`] when they are expressions in
+/// parameters) (`_finite_sum`).
 fn finite_sum(term: &Basic, k: &Basic, n: &Basic, value: i64) -> R2 {
     let f: Basic = subs(term, n, &int(value))?;
     let mut total: Basic = Basic::zero();
+    let mut symbolic: bool = false;
     for direction in [1i64, -1] {
         let mut i: i64 = if direction == 1 { 0 } else { -1 };
         let mut zeros: i64 = 0;
-        while zeros < 3 && i.abs() < 400 {
+        while zeros < 3 && i.abs() < (if symbolic { SYMBOLIC_TERMS } else { 400 }) {
             let t: Basic = subs(&f, k, &int(i))?;
-            if t.has(k) || !crate::core::assumptions::is_number(&t) {
+            if t.has(k) || has_nan_or_zoo(&t) {
                 return Ok(None);
+            }
+            if !crate::core::assumptions::is_number(&t) {
+                symbolic = true;
             }
             if t == Basic::zero() {
                 zeros += 1;
@@ -517,6 +568,9 @@ fn finite_sum(term: &Basic, k: &Basic, n: &Basic, value: i64) -> R2 {
             }
             i += direction;
         }
+        if zeros < 3 {
+            return Ok(None);
+        }
     }
     Ok(Some(total))
 }
@@ -524,7 +578,8 @@ fn finite_sum(term: &Basic, k: &Basic, n: &Basic, value: i64) -> R2 {
 /// A closed form of the definite sum `sum_{k=lo}^{hi} term` with `lo` an
 /// integer and `hi` either `n` (plus an integer) or `oo`, through the
 /// recurrence of Zeilberger's algorithm solved by `rsolve_linear`; the
-/// recurrence itself (an equation in `S(n)`) when it finds no closed form;
+/// recurrence itself (an equation in `S(n)`) when it finds no closed form (with
+/// its first values: [`sum_recurrence`](crate::concrete::creative::sum_recurrence));
 /// `None` when there is no recurrence (`zeilberger_sum`).
 pub fn zeilberger_sum(term: &Basic, limits: &[Basic], n: Option<&Basic>, max_order: usize, special_values: bool) -> R2 {
     if limits.len() != 3 {
