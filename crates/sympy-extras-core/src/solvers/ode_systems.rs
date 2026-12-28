@@ -62,6 +62,7 @@ use crate::core::expr::{is_expr, polynomial_like, PolynomialKind};
 use crate::error::{PolyError, PolyResult};
 use crate::matrices::dense::ExprMatrix;
 use crate::polys::polytools::Poly;
+use crate::solvers::ivp::apply_system_conditions;
 use crate::solvers::linear_ode::{inverse, nullspace};
 use crate::solvers::linear_systems::{components, dsolve_system, LinearSystemSolution};
 use crate::solvers::names::{is_constant_name, name_of, names_in};
@@ -172,23 +173,8 @@ fn is_constant_symbol(c: &Basic) -> bool {
 /// `solve_ode` with its option `explicit` (its `degree` and `check` the
 /// default ones, no `special_values`): without it the implicit solutions are
 /// not made explicit.
-// WAVE17: owned by ivp (solvers/ode.rs): solve_ode(ode, y, degree, check, timeout, special_values, ics: Option<&[(Basic,
-// Basic)]>, explicit: bool); until it has the option, no solution is made explicit there.
-fn solve_ode(ode: &Basic, y: &Basic, timeout: Timeout, _explicit: bool) -> PolyResult<Vec<Basic>> {
-    crate::solvers::ode::solve_ode(ode, y, 2, true, timeout, false)
-}
-
-/// The solutions which satisfy the conditions `ics`.
-// WAVE17: owned by ivp (solvers/ivp.rs)
-fn apply_system_conditions(
-    _families: &[Family],
-    _equations: &[Basic],
-    _functions: &[Basic],
-    _ics: &[(Basic, Basic)],
-    _timeout: Timeout,
-    _cases: bool,
-) -> PolyResult<Vec<Family>> {
-    Err(crate::error::not_ported("apply_system_conditions (solvers/ivp)"))
+fn solve_ode(ode: &Basic, y: &Basic, timeout: Timeout, explicit: bool) -> PolyResult<Vec<Basic>> {
+    crate::solvers::ode::solve_ode(ode, y, 2, true, timeout, false, None, explicit)
 }
 
 fn expr(e: &Basic) -> R {
