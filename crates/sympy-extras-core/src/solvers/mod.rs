@@ -32,6 +32,7 @@ pub mod names;
 pub mod nonlinear_ode;
 pub mod ode;
 pub mod ode_cases;
+pub mod ode_systems;
 pub mod parametric;
 pub mod pde;
 pub mod qrecurr;

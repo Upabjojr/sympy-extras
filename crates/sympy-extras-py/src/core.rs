@@ -9140,9 +9140,10 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
         }
         "systems" => {
             // (name, args...): solvers/charpit, dae, pde, linear_systems; matrices
-            // as Tuple(rows, cols, Tuple(entries)), NONE for None, flags yes/no
+            // as Tuple(rows, cols, Tuple(entries)), NONE for None, flags yes/no;
+            // and ode_systems, whose families are Tuples of equations
             use sympy_extras_core::matrices::dense::ExprMatrix;
-            use sympy_extras_core::solvers::{charpit as ch, dae, linear_systems as ls, pde};
+            use sympy_extras_core::solvers::{charpit as ch, dae, linear_systems as ls, ode_systems as os, pde};
             let none = || sympy_extras_core::core::Symbol::new("NONE", &[]).0;
             let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
             let boolean = |b: bool| {
@@ -9225,8 +9226,41 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         s.fundamental.as_tuple(),
                         s.particular.map(|p| p.as_tuple()).unwrap_or_else(none),
                         s.complete.map(boolean).unwrap_or_else(none),
+                        // whether it has a cyclic vector reduction
+                        boolean(s.reduction.is_some()),
                     ])
                 }
+                // (Tuple(equations), Tuple(functions)|NONE, special_values, Tuple(Tuple(key, value), ...)|NONE)
+                "solve_ode_system" => {
+                    let functions = (!is_none(&a[2])).then(|| a[2].args());
+                    let conditions: Option<Vec<(Basic, Basic)>> = (!is_none(&a[4])).then(|| {
+                        a[4].args()
+                            .iter()
+                            .map(|pair| (pair.args()[0].clone(), pair.args()[1].clone()))
+                            .collect()
+                    });
+                    let special: bool = a[3].to_string() == "yes";
+                    tuple(
+                        os::solve_ode_system(a[1].args(), functions, timeout, special, conditions.as_deref())
+                            .map_err(e)?
+                            .into_iter()
+                            .map(tuple)
+                            .collect(),
+                    )
+                }
+                // (Tuple(equations), Tuple(family), Tuple(functions)|NONE)
+                "check_ode_system" => {
+                    let functions = (!is_none(&a[3])).then(|| a[3].args());
+                    os::check_ode_system(a[1].args(), a[2].args(), functions)
+                        .map_err(e)?
+                        .map(boolean)
+                        .unwrap_or_else(none)
+                }
+                // (Tuple(field), Tuple(variables), degree)
+                "polynomial_first_integrals" => tuple(
+                    os::polynomial_first_integrals(a[1].args(), a[2].args(), a[3].to_string().parse().unwrap_or(2))
+                        .map_err(e)?,
+                ),
                 "dsolve_linear_system" => tuple(
                     ls::dsolve_linear_system(&matrix(&a[1])?, &a[2])
                         .map_err(e)?

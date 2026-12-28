@@ -81,10 +81,10 @@ def _dsolve_dae(A: ExprMatrix, B: ExprMatrix, f: Optional[ExprMatrix], x: Symbol
 
 
 def _dsolve_system(A: ExprMatrix, x: Symbol, b: Optional[ExprMatrix] = None) -> LinearSystemSolution:
-    fundamental, particular, complete = _call('systems', 'dsolve_system', _matrix(A), x, _matrix(b)).args
+    fundamental, particular, complete, reduced = _call('systems', 'dsolve_system', _matrix(A), x, _matrix(b)).args
     return LinearSystemSolution(_read(fundamental), None if str(particular) == 'NONE' else _read(particular),
                                 None if str(complete) == 'NONE' else str(complete).lower() == 'true',
-                                cyclic_reduction(A, x))
+                                cyclic_reduction(A, x) if str(reduced).lower() == 'true' else None)
 
 
 def _solveset(relation: Any, x: Any, domain: Any = Complexes, generic: bool = False) -> Any:
