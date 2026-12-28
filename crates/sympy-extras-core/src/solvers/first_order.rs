@@ -1269,11 +1269,18 @@ fn solved_slopes(
     Ok(Some((found, big_p)).filter(|(v, _)| !v.is_empty()))
 }
 
-// WAVE17: owned by ivp. The Python call is `solve_ode(ode, y,
-// special_values=False)`; `ode::solve_ode` gets the arguments `ics` (`None`)
-// and `explicit` (`true`) there.
+/// `solve_ode(ode, y, special_values=False)`.
 fn solve_ode(ode: &Basic, y: &Basic) -> PolyResult<Vec<Basic>> {
-    crate::solvers::ode::solve_ode(ode, y, 2, true, crate::solvers::ode::default_timeout(), false)
+    crate::solvers::ode::solve_ode(
+        ode,
+        y,
+        2,
+        true,
+        crate::solvers::ode::default_timeout(),
+        false,
+        None,
+        true,
+    )
 }
 
 /// The general solution of an equation solvable for `y`, `y = phi(x, y')`,

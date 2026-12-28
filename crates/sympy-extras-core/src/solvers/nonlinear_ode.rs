@@ -92,6 +92,7 @@ use crate::solvers::implicit_forms::{derivatives_in, variable_counts};
 use crate::solvers::kovacic::replaced;
 use crate::solvers::linear_ode::normal;
 use crate::solvers::names::{free_name, is_constant_name, name_of, names_in, Aside};
+use crate::solvers::ode::solve_ode_inner;
 
 type R = PolyResult<Basic>;
 type R2 = PolyResult<Option<Basic>>;
@@ -700,61 +701,6 @@ fn new_constant(taken: &BTreeSet<String>, e: &Basic) -> Basic {
 /// (`_inner`).
 fn inner(equation: &Basic, g: &Basic, check: bool, timeout: Timeout, depth: usize) -> PolyResult<Vec<Basic>> {
     Ok(within(timeout, || solve_ode_inner(equation, g, 2, check, timeout, depth + 1))?.unwrap_or_default())
-}
-
-// WAVE17: owned by ivp: `ode::solve_ode_inner(ode, y, degree, check, timeout,
-// depth)` (`_solve_ode` of ode.py, with the reductions of this module and the
-// nesting `depth`), to be made `pub(crate)` there; this copy is dropped then.
-fn solve_ode_inner(
-    ode: &Basic,
-    y: &Basic,
-    degree: u32,
-    check: bool,
-    timeout: Timeout,
-    depth: usize,
-) -> PolyResult<Vec<Basic>> {
-    let proved = |s: &Basic| -> PolyResult<bool> {
-        Ok(crate::solvers::ode::check_ode_solution_locally(ode, s, y, timeout, true)? == Some(true))
-    };
-    let mut accepted: Vec<Basic> = Vec::new();
-    for candidate in within(timeout, || crate::solvers::dsolve::dsolve(ode, y))?.unwrap_or_default() {
-        let refused: bool = candidate
-            .preorder()
-            .iter()
-            .any(|n| matches!(n.head(), Head::Order | Head::NaN));
-        if accepted.contains(&candidate) || refused || (check && !proved(&candidate)?) {
-            continue;
-        }
-        accepted.push(candidate);
-    }
-    if !accepted.is_empty() {
-        return Ok(accepted);
-    }
-    // (`_first_order_solutions`)
-    let mut highest: u64 = 0;
-    for d in derivatives_in(&as_zero(ode)?) {
-        if d.args()[0] == *y {
-            highest = variable_counts(&d)?.iter().map(|(_, n)| *n).fold(highest, u64::max);
-        }
-    }
-    if highest == 1 {
-        let found: Vec<Basic> = within(timeout, || crate::solvers::first_order::first_order_solutions(ode, y))?
-            .flatten()
-            .unwrap_or_default();
-        for s in found {
-            if !check || proved(&s)? {
-                accepted.push(s);
-            }
-        }
-        if !accepted.is_empty() {
-            return Ok(accepted);
-        }
-    }
-    let reduced: Vec<Basic> = reduced_solutions(ode, y, check, timeout, depth)?;
-    if !reduced.is_empty() {
-        return Ok(reduced);
-    }
-    crate::solvers::ode::dsolve_lie(ode, y, degree, &[], None, check, timeout, false)
 }
 
 /// Whether `candidate` is proved to solve `ode` or, failing that, the equation

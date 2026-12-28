@@ -6,15 +6,20 @@
 
 #![allow(clippy::mutable_key_type)]
 
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::core::basic::{Basic, Head, RelOp, UndefinedFunction};
 use crate::error::{PolyError, PolyResult};
+use crate::solvers::first_order::{completed_solutions, first_order_solutions};
+use crate::solvers::implicit_forms::explicit_forms;
+use crate::solvers::ivp::{apply_conditions, Conditions};
 use crate::solvers::kovacic::{failure, replaced};
 use crate::solvers::lie::{JetSpace, Symmetry};
 use crate::solvers::linear_ode::{has_integral, normal};
 use crate::solvers::names::{free_name, is_constant_name, name_of, names_in, Aside};
+use crate::solvers::nonlinear_ode::reduced_solutions;
 use crate::solvers::second_order::ode_symmetries;
 use crate::solvers::undefinedpartials::UndefinedPartials;
 
@@ -449,20 +454,53 @@ fn derivatives_in(e: &Basic) -> Vec<Basic> {
 }
 
 /// `eq` with `func` replaced by `new` and its derivatives by those of
-/// `new` (SymPy's `sub_func_doit`).
+/// `new` (SymPy's `sub_func_doit`); the function at other arguments, `f(1)`,
+/// by `new` there (sympy/sympy#32046 DD4: `C1*sin(x) + C2*cos(x) + f(1)` was
+/// found to solve `f'' + f = f(1)`, `f(1)` left as a coefficient)
+/// (`_sub_func_doit`).
 fn sub_func_doit(e: &Basic, func: &Basic, new: &Basic) -> R {
-    let mut reps: Vec<(Basic, Basic)> = vec![(func.clone(), new.clone())];
+    let mut values: Vec<(Basic, Basic)> = vec![(func.clone(), new.clone())];
+    values.extend(at_the_other_arguments(e, func, new)?);
+    let mut reps: Vec<(Basic, Basic)> = values.clone();
     for d in derivatives_in(e) {
         let value: Basic = if d.args()[0] == *func {
             crate::core::function::diff(new, &variable_counts(&d))?
         } else {
-            crate::core::function::doit(&replaced(&d, &[(func.clone(), new.clone())])?)?
+            crate::core::function::doit(&replaced(&d, &values)?)?
         };
         if !reps.iter().any(|(k, _)| *k == d) {
             reps.push((d, value));
         }
     }
     replaced(e, &reps)
+}
+
+/// The applications in `e` of the undefined function of `func` at other
+/// arguments, `f(1)`, each with the value there of the solution `func =
+/// value`.
+pub(crate) fn at_the_other_arguments(e: &Basic, func: &Basic, value: &Basic) -> PolyResult<Vec<(Basic, Basic)>> {
+    let mut found: Vec<(Basic, Basic)> = Vec::new();
+    for node in e.preorder() {
+        if !same_function(&node, func)
+            || node == *func
+            || node.args().len() != func.args().len()
+            || found.iter().any(|(k, _)| *k == node)
+        {
+            continue;
+        }
+        let there: HashMap<Basic, Basic> = func.args().iter().cloned().zip(node.args().iter().cloned()).collect();
+        let at: Basic = crate::core::function::xreplace_evaluated(value, &there)?;
+        found.push((node, at));
+    }
+    Ok(found)
+}
+
+/// Whether `e` is an application of the undefined function of `y`.
+fn same_function(e: &Basic, y: &Basic) -> bool {
+    match (e.head(), y.head()) {
+        (Head::Undefined(f), Head::Undefined(g)) => f == g,
+        _ => false,
+    }
 }
 
 /// The solutions of `e = 0` for `target` (`_solved_for`).
@@ -496,8 +534,10 @@ fn linear_solution(e: &Basic, target: &Basic) -> PolyResult<Option<Vec<Basic>>> 
 
 /// Whether `solution` solves the equation, as SymPy's `checkodesol` proves
 /// it; `None` when it is not shown, or when the residual vanishes for the
-/// positive `x` only (`y = x**2/2` for `y' = sqrt(x**2)`)
-/// (`check_ode_solution`).
+/// positive `x` only (`y = x**2/2` for `y' = sqrt(x**2)`). A solution with
+/// special functions is proved through their own differential equations
+/// (`special_check`): `x*hyper((a + 1,), (2,), x)` solves Kummer's `x*y'' -
+/// x*y' - a*y = 0` (`check_ode_solution`).
 pub fn check_ode_solution(
     ode: &Basic,
     solution: &Basic,
@@ -667,6 +707,14 @@ fn checkodesol(
         if let Some(verdict) = piecewise_verdict(&whole, &sol_rhs, func, &x, timeout)? {
             return Ok(Some(verdict));
         }
+        // (ODE round, task OC) an equation with jumps or point masses in x: the check in the sense of
+        // distributions, across the jumps (the bug: a Piecewise solution which jumps where the equation
+        // does not allow it was proved branch by branch)
+        if has_steps(&whole, &x) {
+            if let Some(verdict) = distributional_check(&whole, &sol_rhs, func, None)? {
+                return Ok(Some(verdict));
+            }
+        }
     }
     let relation: Basic = sub(&sol_lhs, &sol_rhs)?;
     if !solved && !has_order(&relation) {
@@ -720,6 +768,12 @@ fn checkodesol(
             if proved_identically_zero(&crate::simplify::simplify::posify(&r)?.0, QUICK_PROOF_SECONDS)? {
                 return Ok(Some(true));
             }
+        }
+        // (ODE round, task OD) the special functions differentiated by their own equations: the
+        // derivatives of hyper, whitw, legendre, ... are functions of shifted parameters, which simplify
+        // does not reduce (the solutions of Kummer's equation were all rejected)
+        if solves_by_special_odes(&whole, func, &sol_rhs, QUICK_PROOF_SECONDS)? {
+            return Ok(Some(true));
         }
         let substituted: Basic = crate::simplify::simplify::besselsimp(&r)?;
         let rewritten: Basic = crate::core::rewriting::rewrite(
@@ -1156,8 +1210,186 @@ fn solve_reduced(
     Ok(results)
 }
 
-/// Solve an ordinary differential equation through its point symmetries
-/// (`dsolve_lie`).
+/// Whether `y` occurs inside an integral of the equation: a functional of
+/// `y`, which the symmetries would take for a parameter (the bug,
+/// sympy/sympy#32046 DF3: `y' = Integral(y, (x, 0, 1))` gave `x = C1 +
+/// Integral(y'/Integral(y, (x, 0, 1)), x)`, a family of which only `C1 = -1/2`
+/// solves the equation) (`_integro_differential`).
+fn integro_differential(ode: &Basic, y: &Basic) -> PolyResult<bool> {
+    Ok(as_zero(ode)?
+        .preorder()
+        .iter()
+        .any(|i| matches!(i.head(), Head::Integral) && i.preorder().iter().any(|g| same_function(g, y))))
+}
+
+/// The free symbols of `e`, sorted by their names.
+fn symbols_by_name(e: &Basic) -> Vec<Basic> {
+    let mut symbols: Vec<Basic> = e.free_symbols().into_iter().filter(|s| s.is_symbol()).collect();
+    symbols.sort_by(|a, b| name_of(a).cmp(name_of(b)));
+    symbols
+}
+
+/// The branches `y^(n) - g_k = 0` of an equation which is not linear in its
+/// leading derivative `y^(n)`, from its solutions `g_k` for it; `None` when it
+/// is linear in it (a single branch) or when no solution for it is found
+/// (`_branch_equations`).
+fn branch_equations(ode: &Basic, y: &Basic) -> PolyResult<Option<Vec<Basic>>> {
+    let jets: Rc<JetSpace> = JetSpace::new(std::slice::from_ref(y))?;
+    let equation: Basic = jets.to_jet(&as_zero(ode)?)?;
+    let n: u32 = jets.order(&equation);
+    if n == 0 || crate::solvers::lie::linear_leading(&jets, &equation)?.is_some() {
+        return Ok(None);
+    }
+    let leading: Basic = jets.jet(0, &[n]);
+    if !equation.free_symbols().contains(&leading) {
+        return Ok(None);
+    }
+    let values: Vec<Basic> = match crate::solvers::lie::solve_for(&equation, &leading) {
+        Ok(values) => values,
+        Err(e) if failure(&e) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut branches: Vec<Basic> = Vec::new();
+    for value in values {
+        if !not_a_branch(&equation, &leading, &value)? {
+            branches.push(jets.from_jet(&sub(&leading, &value)?)?);
+        }
+    }
+    Ok(if branches.is_empty() { None } else { Some(branches) })
+}
+
+/// Whether `value` is shown not to solve `equation = 0` for `leading`: a
+/// reliable nonzero residual at two points of positive coordinates (a
+/// candidate of `solve` which squaring brought in) (`_not_a_branch`).
+fn not_a_branch(equation: &Basic, leading: &Basic, value: &Basic) -> PolyResult<bool> {
+    if !crate::settings::settings().numerical_checks {
+        return Ok(false);
+    }
+    let residual: Basic = replaced(equation, &[(leading.clone(), value.clone())])?;
+    let symbols: Vec<Basic> = symbols_by_name(&residual);
+    let mut rng = crate::random::PyRandom::from_string(&residual.to_string());
+    for _ in 0..2 {
+        let point: Vec<(Basic, Basic)> = sample_point(&symbols, &mut rng, None)?;
+        match crate::numeric::reliable_complex(&residual, 30, &point) {
+            Some(r) if r.0.hypot(r.1) >= 1e-12 => {}
+            _ => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
+/// Whether the `solution` of `ode` solves its `branch` on a region: a residual
+/// reliably zero at three at least of twelve real sample points of the
+/// variable, the constants and the parameters (an implicit solution through
+/// its explicit forms, when it has them) (`_covers`).
+fn covers(ode: &Basic, branch: &Basic, solution: &Basic, y: &Basic) -> PolyResult<bool> {
+    if !crate::settings::settings().numerical_checks {
+        return Ok(false);
+    }
+    let (lhs, rhs) = (&solution.args()[0], &solution.args()[1]);
+    if lhs != y {
+        for form in explicit_forms(ode, std::slice::from_ref(solution), y)? {
+            if form != *solution && covers(ode, branch, &form, y)? {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
+    }
+    if rhs.has(y) {
+        return Ok(false);
+    }
+    let mut rule: HashMap<Basic, Basic> = HashMap::new();
+    for d in derivatives_in(branch) {
+        if d.args()[0] == *y {
+            let value: Basic = crate::core::function::diff(rhs, &variable_counts(&d))?;
+            rule.insert(d, value);
+        }
+    }
+    let residual: Basic = subs(&branch.xreplace(&rule), y, rhs)?;
+    let symbols: Vec<Basic> = symbols_by_name(&residual);
+    let mut rng = crate::random::PyRandom::from_string(&residual.to_string());
+    let mut zeros: usize = 0;
+    for _ in 0..12 {
+        let mut point: Vec<(Basic, Basic)> = Vec::new();
+        for v in &symbols {
+            let p: i64 = rng.randint(-19, 19);
+            point.push((
+                v.clone(),
+                Basic::rational(crate::numbers::Int::from(p), crate::numbers::Int::from(4))?,
+            ));
+        }
+        if crate::numeric::reliable_complex(&residual, 30, &point).is_some_and(|r| r.0.hypot(r.1) < 1e-12) {
+            zeros += 1;
+        }
+    }
+    Ok(zeros >= 3)
+}
+
+/// The solutions of an equation which is not linear in its leading
+/// derivative: those of each of its branches ([`branch_equations`]) which
+/// solve the equation, `[]` when a branch gives none; a branch which a
+/// solution of another one solves is not solved again (the bug,
+/// sympy/sympy#32046 DF4: the reduction kept the first root of the leading
+/// derivative only, and `y'**(3/2) + 1 = 0` lost its family `C1 + x*(-1 +
+/// sqrt(3)*I)/2`) (`_branch_solutions`).
+fn branch_solutions(
+    ode: &Basic,
+    y: &Basic,
+    branches: &[Basic],
+    degree: u32,
+    check: bool,
+    timeout: Timeout,
+    special_values: bool,
+) -> PolyResult<Vec<Basic>> {
+    let mut solutions: Vec<Basic> = Vec::new();
+    for branch in branches {
+        // a family of another branch which solves this one where it is real covers it (sin(C1 + x) for
+        // y' = +-sqrt(1 - y**2): sin(C1 - x) would be the same family again)
+        let mut covered: bool = false;
+        for s in &solutions {
+            if covers(ode, branch, s, y)? {
+                covered = true;
+                break;
+            }
+        }
+        if covered {
+            continue;
+        }
+        let mut found: Vec<Basic> = Vec::new();
+        for s in solve_ode_inner(branch, y, degree, check, timeout, 0)? {
+            if !check || verified(ode, &s, y, timeout)? {
+                found.push(s);
+            }
+        }
+        if found.is_empty() {
+            return Ok(Vec::new());
+        }
+        for s in found {
+            if !solutions.contains(&s) {
+                solutions.push(s);
+            }
+        }
+    }
+    if special_values {
+        let solve = |at: &Basic| dsolve_lie(at, y, degree, &[], None, check, timeout, true);
+        if let Some(cased) = crate::solvers::ode_cases::solution_cases(&solutions, ode, y, &solve)? {
+            return Ok(cased);
+        }
+    }
+    Ok(solutions)
+}
+
+/// Solve an ordinary differential equation through its point symmetries.
+///
+/// An equation which is not linear in its leading derivative is solved for
+/// it, and each branch `y^(n) = g_k` on its own: the solutions are those of
+/// all the branches which solve the equation, `[]` when a branch has none, a
+/// branch which a family of another one solves where it is real being left
+/// out (`sin(C1 + x)` solves both branches of `y'**2 + y**2 = 1`; `y'**(3/2) +
+/// 1 = 0` has the two families `y = C1 + x*(-1 -+ sqrt(3)*I)/2`; a single
+/// branch would be an incomplete answer). An equation with `y` inside an
+/// integral (an integro-differential equation) gives `[]`: the integral is no
+/// parameter (`dsolve_lie`).
 #[allow(clippy::too_many_arguments)]
 pub fn dsolve_lie(
     ode: &Basic,
@@ -1185,6 +1417,14 @@ pub fn dsolve_lie(
                 timeout,
                 special_values,
             )?);
+        }
+    }
+    if integro_differential(ode, y)? {
+        return Ok(Vec::new());
+    }
+    if given.is_none() {
+        if let Some(branches) = branch_equations(ode, y)? {
+            return branch_solutions(ode, y, &branches, degree, check, timeout, special_values);
         }
     }
     let syms: Vec<Symmetry> = match given {
@@ -1224,8 +1464,32 @@ pub fn dsolve_lie(
     Ok(solutions)
 }
 
-/// Solve an ordinary differential equation: the classical methods, the
-/// first order solvers, the symmetry method (`solve_ode`).
+/// Solve an ordinary differential equation: the classical methods (`dsolve`)
+/// and, when they fail or take more than `timeout` seconds, the first order
+/// solvers for an equation of first order, the reductions of a nonlinear
+/// equation of order two or more (`nonlinear_ode::reduced_solutions`: the
+/// variables missing, first integrals, inversion and scaling) and the point
+/// symmetries ([`dsolve_lie`]).
+///
+/// `ics` gives initial or boundary conditions as SymPy's `dsolve` takes them,
+/// the pairs of `{y(0): 1, y(x).diff(x).subs(x, 0): 0}` (a point may be `oo`):
+/// the solutions which satisfy them are returned, with the cases of the
+/// parameters, by [`apply_conditions`] (`[]` when none does;
+/// `NotImplementedError` when they cannot be applied).
+///
+/// An implicit solution `F(x, y) = C1` of a first order equation is replaced
+/// by its explicit branches when every branch solves the equation wherever it
+/// is real (`implicit_forms::explicit_forms`); with `explicit` false the
+/// relations are returned as they are (a first integral, as the orbits of
+/// `solve_ode_system` want them).
+///
+/// An equation in which `y` appears at another argument than `x` (`y(1)`, `y(x
+/// - 1)`, `Subs(y(x).diff(x), x, 0)`: a functional, delay or boundary value
+/// equation) is not an ordinary differential equation the solvers take: `[]`
+/// (no solution found) is returned, not a family in which `y(1)` stands for a
+/// coefficient. A substitution which gives a derivative at `x`,
+/// `Subs(Derivative(y(s), s), s, x)`, is done first (`solve_ode`).
+#[allow(clippy::too_many_arguments)]
 pub fn solve_ode(
     ode: &Basic,
     y: &Basic,
@@ -1233,7 +1497,22 @@ pub fn solve_ode(
     check: bool,
     timeout: Timeout,
     special_values: bool,
+    ics: Option<&Conditions>,
+    explicit: bool,
 ) -> PolyResult<Vec<Basic>> {
+    // (sympy/sympy#32046 DD9) a derivative written as a substitution, Subs(Derivative(y(s), s), s, x), done
+    let done: Basic = substitutions_done(ode)?;
+    let ode: &Basic = &done;
+    if let Some(ics) = ics {
+        let general: Vec<Basic> = solve_ode(ode, y, degree, check, timeout, special_values, None, explicit)?;
+        return apply_conditions(&general, ode, y, ics, timeout, special_values);
+    }
+    // (sympy/sympy#32046 DD4) the unknown at another argument, y(1), y(x - 1), Subs(y', x, 0): a functional,
+    // delay or boundary value equation, which the solvers took for an ODE with y(1) a coefficient (the bug:
+    // C1*sin(x) + C2*cos(x) + y(1) for y'' + y = y(1), which solves it only where C1*sin(1) + C2*cos(1) = 0)
+    if at_other_arguments(ode, y) {
+        return Ok(Vec::new());
+    }
     // (the bug: y' = C1*y + x lost its case C1 = 0, a symbol C1 being taken
     // for a constant of the solution)
     let aside: Aside = Aside::new(&[ode.clone(), y.clone()], &[], 1);
@@ -1245,11 +1524,14 @@ pub fn solve_ode(
             check,
             timeout,
             special_values,
+            None,
+            explicit,
         )?);
     }
-    let found: Vec<Basic> = solve_ode_inner(ode, y, degree, check, timeout)?;
+    let general: Vec<Basic> = solve_ode_inner(ode, y, degree, check, timeout, 0)?;
+    let found: Vec<Basic> = completed_solutions(ode, &general, y, explicit)?;
     if special_values {
-        let solve = |at: &Basic| solve_ode(at, y, degree, check, timeout, true);
+        let solve = |at: &Basic| solve_ode(at, y, degree, check, timeout, true, None, explicit);
         if let Some(cased) = crate::solvers::ode_cases::solution_cases(&found, ode, y, &solve)? {
             return Ok(cased);
         }
@@ -1257,7 +1539,16 @@ pub fn solve_ode(
     Ok(found)
 }
 
-fn solve_ode_inner(ode: &Basic, y: &Basic, degree: u32, check: bool, timeout: Timeout) -> PolyResult<Vec<Basic>> {
+/// The chain of the methods of [`solve_ode`]; `depth` is the nesting of the
+/// reductions of nonlinear equations (`_solve_ode`).
+pub(crate) fn solve_ode_inner(
+    ode: &Basic,
+    y: &Basic,
+    degree: u32,
+    check: bool,
+    timeout: Timeout,
+    depth: usize,
+) -> PolyResult<Vec<Basic>> {
     let found: Vec<Basic> = dsolve(ode, y, timeout)?.unwrap_or_default();
     let mut accepted: Vec<Basic> = Vec::new();
     for candidate in found {
@@ -1272,15 +1563,58 @@ fn solve_ode_inner(ode: &Basic, y: &Basic, degree: u32, check: bool, timeout: Ti
     if !accepted.is_empty() {
         return Ok(accepted);
     }
-    if let Some(first) = first_order(ode, y, check, timeout)? {
-        return Ok(vec![first]);
+    let first: Vec<Basic> = verified_first_order_solutions(ode, y, check, timeout)?;
+    if !first.is_empty() {
+        return Ok(first);
+    }
+    // the reductions of nonlinear equations of order two and more (depth: their nesting)
+    let reduced: Vec<Basic> = reduced_solutions(ode, y, check, timeout, depth)?;
+    if !reduced.is_empty() {
+        return Ok(reduced);
     }
     dsolve_lie(ode, y, degree, &[], None, check, timeout, false)
 }
 
-/// The solution of a first order equation by the first order solvers
-/// (`_first_order`).
-fn first_order(ode: &Basic, y: &Basic, check: bool, timeout: Timeout) -> PolyResult<Option<Basic>> {
+/// Whether the unknown function `y` appears in `e` at other arguments than its
+/// own (`y(1)`, `y(x - 1)`, `Subs(y'(x), x, 0)`): then `e` is no ordinary
+/// differential equation in `y` (`at_other_arguments`).
+pub fn at_other_arguments(e: &Basic, y: &Basic) -> bool {
+    e.preorder().iter().any(|node| {
+        (same_function(node, y) && node != y)
+            || (matches!(node.head(), Head::Subs) && node.args()[0].preorder().iter().any(|a| same_function(a, y)))
+    })
+}
+
+/// The equation with every substitution `Subs` done which `doit` removes
+/// (`Subs(Derivative(y(s), s), s, x)` is `y'(x)`; the bug: it was taken for a
+/// function of order 0, and `[]` was returned for `Subs(Derivative(y(s), s), s,
+/// x) - y(x)`) (`_substitutions_done`).
+fn substitutions_done(ode: &Basic) -> R {
+    let is_subs = |h: &Head| matches!(h, Head::Subs);
+    let mut rule: Vec<(Basic, Basic)> = Vec::new();
+    for node in ode.preorder() {
+        if !is_subs(node.head()) || rule.iter().any(|(k, _)| *k == node) {
+            continue;
+        }
+        let done: Basic = crate::core::function::doit(&node)?;
+        if !has_head(&done, is_subs) {
+            rule.push((node, done));
+        }
+    }
+    if rule.is_empty() {
+        return Ok(ode.clone());
+    }
+    if is_eq(ode) {
+        return Ok(eq(&replaced(&ode.args()[0], &rule)?, &replaced(&ode.args()[1], &rule)?));
+    }
+    replaced(ode, &rule)
+}
+
+/// The solutions of a first order equation by the first order solvers
+/// (`first_order::first_order_solutions`: explicit or implicit equations; a
+/// parametric solution is left to the symmetry method), verified when `check`
+/// (`_first_order_solutions`).
+fn verified_first_order_solutions(ode: &Basic, y: &Basic, check: bool, timeout: Timeout) -> PolyResult<Vec<Basic>> {
     let equation: Basic = as_zero(ode)?;
     let orders: Vec<u64> = derivatives_in(&equation)
         .iter()
@@ -1288,17 +1622,108 @@ fn first_order(ode: &Basic, y: &Basic, check: bool, timeout: Timeout) -> PolyRes
         .map(|d| variable_counts(d).iter().map(|(_, n)| *n).max().unwrap_or(0))
         .collect();
     if orders.iter().max() != Some(&1) {
-        return Ok(None);
+        return Ok(Vec::new());
     }
-    let found: Option<Basic> = attempt(timeout, || {
-        crate::solvers::first_order::dsolve_first_order(ode, y, false)
-    })?
-    .flatten();
-    let Some(found) = found.filter(is_eq) else {
-        return Ok(None);
-    };
-    if check && !verified(ode, &found, y, timeout)? {
-        return Ok(None);
+    let found: Vec<Basic> = attempt(timeout, || first_order_solutions(ode, y))?
+        .flatten()
+        .unwrap_or_default();
+    let mut kept: Vec<Basic> = Vec::new();
+    for s in found {
+        if !check || verified(ode, &s, y, timeout)? {
+            kept.push(s);
+        }
     }
-    Ok(Some(found))
+    Ok(kept)
+}
+
+// ---------------------------------------------------------------------------
+// the functions of the modules which the other areas of the wave port
+
+// WAVE17: owned by distributions (crate::solvers::distributional::has_steps)
+fn has_steps(_e: &Basic, _x: &Basic) -> bool {
+    false
+}
+
+// WAVE17: owned by distributions (crate::solvers::distributional::distributional_check)
+fn distributional_check(
+    _equation: &Basic,
+    _solution: &Basic,
+    _f: &Basic,
+    _after: Option<&Basic>,
+) -> PolyResult<Option<bool>> {
+    Ok(None)
+}
+
+// WAVE17: owned by linear (crate::solvers::special_check::solves_by_special_odes)
+fn solves_by_special_odes(_equation: &Basic, _f: &Basic, _value: &Basic, _seconds: f64) -> PolyResult<bool> {
+    Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::add::add;
+    use crate::core::basic::UndefinedFunction;
+    use crate::core::mul::mul;
+    use std::sync::Arc;
+
+    fn symbol(name: &str) -> Basic {
+        crate::core::symbol::Symbol::new(name, &[]).0
+    }
+
+    fn y_at(argument: &Basic) -> Basic {
+        Arc::new(UndefinedFunction::new("y", None, &[]))
+            .apply(vec![argument.clone()])
+            .unwrap()
+    }
+
+    fn slope(y: &Basic, x: &Basic) -> Basic {
+        crate::core::function::diff(y, &[(x.clone(), 1)]).unwrap()
+    }
+
+    #[test]
+    fn unknown_at_another_argument() {
+        // (sympy/sympy#32046 DD4) y' - y + x*y(0) = 0: C1*(x + 1) solves it, C1*exp(x) + (x + 1)*y(0) does not
+        let (x, c1) = (symbol("x"), symbol("C1"));
+        let (y, there) = (y_at(&x), y_at(&Basic::zero()));
+        let ode: Basic = add(&[
+            slope(&y, &x),
+            crate::core::mul::neg(&y).unwrap(),
+            mul(&[x.clone(), there.clone()]).unwrap(),
+        ])
+        .unwrap();
+        assert!(at_other_arguments(&ode, &y));
+        assert!(!at_other_arguments(&slope(&y, &x), &y));
+        assert!(solve_ode(&ode, &y, 2, true, Some(10.0), true, None, true)
+            .unwrap()
+            .is_empty());
+        let next: Basic = add(&[x.clone(), Basic::one()]).unwrap();
+        let right: Basic = mul(&[c1.clone(), next.clone()]).unwrap();
+        let exponential: Basic = crate::functions::elementary::exponential::exp(&x).unwrap();
+        let wrong: Basic = add(&[mul(&[c1, exponential]).unwrap(), mul(&[next, there]).unwrap()]).unwrap();
+        let verdict = |value: &Basic| check_ode_solution(&ode, &eq(&y, value), &y, Some(10.0), true).unwrap();
+        assert_eq!(verdict(&right), Some(true));
+        assert_eq!(verdict(&wrong), Some(false));
+    }
+
+    #[test]
+    fn every_branch_of_the_leading_derivative() {
+        // (sympy/sympy#32046 DF4) y'**(3/2) + 1 = 0 has two families; (DF3) an integral of y is no parameter
+        let x: Basic = symbol("x");
+        let y: Basic = y_at(&x);
+        let power: Basic = crate::core::power::pow(
+            &slope(&y, &x),
+            &Basic::rational(crate::numbers::Int::from(3), crate::numbers::Int::from(2)).unwrap(),
+        )
+        .unwrap();
+        let ode: Basic = add(&[power, Basic::one()]).unwrap();
+        let found: Vec<Basic> = dsolve_lie(&ode, &y, 2, &[], None, true, Some(10.0), true).unwrap();
+        assert_eq!(found.len(), 2);
+        let area: Basic = crate::integrals::integral::integral(&y, &x, Some((&Basic::zero(), &Basic::one()))).unwrap();
+        let ode: Basic = sub(&slope(&y, &x), &area).unwrap();
+        assert!(integro_differential(&ode, &y).unwrap());
+        assert!(dsolve_lie(&ode, &y, 2, &[], None, true, Some(10.0), true)
+            .unwrap()
+            .is_empty());
+    }
 }
