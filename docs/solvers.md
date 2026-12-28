@@ -1438,7 +1438,7 @@ from its expansion at infinity (`inverse_laplace_rational`).
 >>> u, v = Function('u')(t), Function('v')(t)
 >>> dsolve_laplace(u.diff(t, 2) + 2*u.diff(t) + 2*u - DiracDelta(t - pi), u,
 ...                {u.subs(t, 0): 1, u.diff(t).subs(t, 0): 0})
-Eq(u(t), (sin(t) + cos(t))*exp(-t) - exp(pi - t)*sin(t)*Heaviside(t - pi))
+Eq(u(t), -exp(pi - t)*sin(t)*Heaviside(t - pi) + sqrt(2)*exp(-t)*sin(t + pi/4))
 >>> dsolve_laplace_system([u.diff(t) - v, v.diff(t) + u - Heaviside(t - 1)], [u, v],
 ...                       {u.subs(t, 0): 0, v.subs(t, 0): 0})
 [Eq(u(t), (1 - cos(t - 1))*Heaviside(t - 1)), Eq(v(t), sin(t - 1)*Heaviside(t - 1))]

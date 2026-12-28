@@ -23,7 +23,7 @@ remove public functions. Breaking changes are listed here when they happen.
   `y' = sign(x)` gives `C1 + Abs(x)`, `y' = Abs(x)` gives `C1 +
   x*Abs(x)/2`, `y'' - y = Abs(x)` has `sinh(Abs(x)) - Abs(x)`. These were
   unevaluated `Integral`s, or no solution for a `Heaviside` (47 equations
-  of the round's probe: 10 solved before, 47 after).
+  of the round's probe: 4 solved before and 5 wrong, 47 solved after).
 - Fixed: wrong solutions of equations with a `Piecewise` right-hand side,
   which jumped where the equation does not allow it (`y' + y =
   Piecewise((1, x < 1), (0, True))` gave `C1*exp(-x) + Piecewise((1, x <

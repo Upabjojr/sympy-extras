@@ -15,12 +15,12 @@ jump instead).
 from __future__ import annotations
 
 import random
-from typing import Optional
+from typing import Mapping, Optional, Sequence
 
 from sympy_extras.core import E, Eq, Function, Integer, Rational, Symbol, pi
 from sympy_extras.core.basic import Basic, preorder_traversal
 from sympy_extras.core.expr import Expr
-from sympy_extras.core.function import AppliedUndef, Derivative, diff
+from sympy_extras.core.function import diff
 from sympy_extras.functions import (Abs, DiracDelta, Heaviside, Max, Min, Piecewise, cos, exp, sign, sin,
                                     sinh)
 from sympy_extras.functions.elementary.piecewise import piecewise_fold
@@ -48,7 +48,7 @@ def _constants(e: Expr) -> list[Symbol]:
                   key=lambda s: s.name)
 
 
-def _verified(equation: Expr, solution: Eq, points: list[Expr], jumps: dict[int, list[Expr]],
+def _verified(equation: Expr, solution: Eq, points: Sequence[Expr], jumps: Mapping[int, Sequence[Expr]],
               left: Optional[Expr] = None) -> None:
     """Assert that ``solution`` solves the linear ``equation`` on the line
     (on ``x > left`` with ``left``): the residual at sample points around
@@ -92,9 +92,9 @@ def _verified(equation: Expr, solution: Eq, points: list[Expr], jumps: dict[int,
         for i, p in enumerate(points):
             expected = jumps.get(i, [])
             for j in range(n):
-                d = derivatives[j]._xreplace_evaluated(values)
-                assert isinstance(d, Expr)
-                measured = _number(d.subs(xr, p + epsilon) - d.subs(xr, p - epsilon))
+                derivative = derivatives[j]._xreplace_evaluated(values)
+                assert isinstance(derivative, Expr)
+                measured = _number(derivative.subs(xr, p + epsilon) - derivative.subs(xr, p - epsilon))
                 want = _number(expected[j]) if j < len(expected) else 0j
                 assert abs(measured - want) < 1e-12, (p, j, measured, want)
 
@@ -175,22 +175,24 @@ def test_piecewise_right_hand_side_gives_a_continuous_solution() -> None:
     equation = y.diff(x) + y - P
     solution = _solved(equation)
     _verified(equation, solution, [Integer(1)], {})
-    for equation, points in [
+    pairs: list[tuple[Expr, list[Expr]]] = [
             (y.diff(x) + 2*y - Piecewise((x, x < 1), (1, True)), [Integer(1)]),
             (y.diff(x) + y - Piecewise((exp(-x), x < 2), (0, True)), [Integer(2)]),
             (y.diff(x, 2) + 4*y - Piecewise((sin(x), x < pi), (0, True)), [pi]),
             (y.diff(x, 2) - 3*y.diff(x) + 2*y - Piecewise((1, x < 1), (x, x < 2), (0, True)), [Integer(1), Integer(2)]),
-            (y.diff(x, 3) - Piecewise((1, x < 0), (-1, True)), [Integer(0)])]:
+            (y.diff(x, 3) - Piecewise((1, x < 0), (-1, True)), [Integer(0)])]
+    for equation, points in pairs:
         _verified(equation, _solved(equation), points, {})
 
 
 def test_min_max_right_hand_sides() -> None:
     # unevaluated Integral(exp(x)*Max(0, x), x) and the like
-    for equation, points in [
+    pairs: list[tuple[Expr, list[Expr]]] = [
             (y.diff(x) + y - Max(x, 0), [Integer(0)]),
             (y.diff(x) - Min(x, 1), [Integer(1)]),
             (y.diff(x, 2) - y.diff(x) - Min(x, 0), [Integer(0)]),
-            (y.diff(x, 2) + y - Max(1 - Abs(x), 0), [Integer(-1), Integer(0), Integer(1)])]:
+            (y.diff(x, 2) + y - Max(1 - Abs(x), 0), [Integer(-1), Integer(0), Integer(1)])]
+    for equation, points in pairs:
         solution = _solved(equation)
         _verified(equation, solution, points, {})
         assert solution.rhs.has(Piecewise)
@@ -200,13 +202,14 @@ def test_heaviside_family() -> None:
     # no solution before (the solver's check did not prove them): steps of negative slope, products of steps,
     # symbolic points, resonant pieces, third and fourth order
     a = Symbol('a', positive=True)
-    for equation, points in [
+    pairs: list[tuple[Expr, list[Expr]]] = [
             (y.diff(x) + y - Heaviside(1 - x), [Integer(1)]),
             (y.diff(x) - Heaviside(x - 1)*Heaviside(2 - x), [Integer(1), Integer(2)]),
             (y.diff(x, 2) + 4*y - (Heaviside(x - pi) - Heaviside(x - 2*pi)), [pi, 2*pi]),
             (y.diff(x, 2) + y - Heaviside(x - 1)*sin(x), [Integer(1)]),
             (y.diff(x, 2) - 4*y - exp(x)*Heaviside(x - 2), [Integer(2)]),
-            (y.diff(x, 3) - y.diff(x) - Heaviside(x - 1), [Integer(1)])]:
+            (y.diff(x, 3) - y.diff(x) - Heaviside(x - 1), [Integer(1)])]
+    for equation, points in pairs:
         solution = _solved(equation)
         _verified(equation, solution, points, {})
         assert solution.rhs.has(Heaviside)
@@ -231,13 +234,14 @@ def test_heaviside_with_a_parameter_has_its_case() -> None:
 def test_variable_coefficients() -> None:
     # Euler's equations and others with steps: no solution or unevaluated integrals before; the jump of y' is the
     # weight of the delta over the leading coefficient
-    for equation, points, jumps in [
+    cases: list[tuple[Expr, list[Expr], dict[int, list[Expr]]]] = [
             (x*y.diff(x) + y - Heaviside(x - 1), [Integer(1)], {}),
             (x**2*y.diff(x, 2) - 2*y - Heaviside(x - 1), [Integer(1)], {}),
             (x**2*y.diff(x, 2) + x*y.diff(x) - y - DiracDelta(x - 2), [Integer(2)],
              {0: [Integer(0), Rational(1, 4)]}),
             (x*y.diff(x, 2) + y.diff(x) - DiracDelta(x - 1), [Integer(1)], {0: [Integer(0), Integer(1)]}),
-            (x**2*y.diff(x, 2) + x*y.diff(x) - y - sign(x - 1), [Integer(1)], {})]:
+            (x**2*y.diff(x, 2) + x*y.diff(x) - y - sign(x - 1), [Integer(1)], {})]
+    for equation, points, jumps in cases:
         _verified(equation, _solved(equation), points, jumps, left=Integer(0))
 
 
@@ -306,7 +310,7 @@ def test_laplace_initial_value_problems() -> None:
     from sympy_extras.solvers.laplace_ode import dsolve_laplace
     t = Symbol('t')
     u = Function('y')(t)
-    zero = {u.subs(t, 0): 0, u.diff(t).subs(t, 0): 0}
+    zero: dict[Basic, Expr] = {u.subs(t, 0): Integer(0), u.diff(t).subs(t, 0): Integer(0)}
     # (1 - cos(t - 1))*Heaviside(t - 1): Boyce-DiPrima, section 6.4
     found = dsolve_laplace(u.diff(t, 2) + u - Heaviside(t - 1), u, zero)
     assert found == Eq(u, (1 - cos(t - 1))*Heaviside(t - 1))
