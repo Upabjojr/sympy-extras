@@ -8869,7 +8869,8 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             // second_order, ode and darboux; results as Tuples of their
             // fields, NONE for None, True/False for booleans; flags yes/no
             use sympy_extras_core::solvers::{
-                abel as ab, darboux as db, first_order as fo, ode as od, second_order as so,
+                abel as ab, darboux as db, first_order as fo, implicit_forms as im, nonlinear_ode as nl, ode as od,
+                second_order as so,
             };
             let none = || sympy_extras_core::core::Symbol::new("NONE", &[]).0;
             let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
@@ -8892,6 +8893,60 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             match a[0].to_string().as_str() {
                 "riccati_ode" => opt(fo::riccati_ode(&a[1], &a[2], flag(&a[3])).map_err(e)?),
                 "dsolve_first_order" => opt(fo::dsolve_first_order(&a[1], &a[2], flag(&a[3])).map_err(e)?),
+                "bernoulli_relation" => opt(fo::bernoulli_relation(&a[1], &a[2]).map_err(e)?),
+                "riccati_by_substitution" => opt(fo::riccati_by_substitution(&a[1], &a[2]).map_err(e)?),
+                "clairaut_ode"
+                | "dalembert_ode"
+                | "solvable_for_y_ode"
+                | "solvable_for_x_ode"
+                | "higher_degree_ode"
+                | "first_order_solutions" => {
+                    let solver = match a[0].to_string().as_str() {
+                        "clairaut_ode" => fo::clairaut_ode,
+                        "dalembert_ode" => fo::dalembert_ode,
+                        "solvable_for_y_ode" => fo::solvable_for_y_ode,
+                        "solvable_for_x_ode" => fo::solvable_for_x_ode,
+                        "higher_degree_ode" => fo::higher_degree_ode,
+                        _ => fo::first_order_solutions,
+                    };
+                    solver(&a[1], &a[2]).map_err(e)?.map(tuple).unwrap_or_else(none)
+                }
+                // (equation, f, Tuple(general solutions))
+                "singular_solutions" => tuple(fo::singular_solutions(&a[1], &a[2], a[3].args()).map_err(e)?),
+                // (equation, Tuple(solutions), f, explicit)
+                "completed_solutions" => {
+                    tuple(fo::completed_solutions(&a[1], a[2].args(), &a[3], flag(&a[4])).map_err(e)?)
+                }
+                "explicit_forms" => tuple(im::explicit_forms(&a[1], a[2].args(), &a[3]).map_err(e)?),
+                // (relation, equation, f, the sample points of the lower branch of LambertW)
+                "explicit_branches" => {
+                    let samples: usize = a.get(4).map_or(im::LOWER_SAMPLES, |n| number(n) as usize);
+                    im::explicit_branches(&a[1], &a[2], &a[3], samples)
+                        .map_err(e)?
+                        .map(tuple)
+                        .unwrap_or_else(none)
+                }
+                "holds_wherever_real" => boolean(im::holds_wherever_real(&a[1], &a[2], &a[3]).map_err(e)?),
+                "real_verdict" => im::real_verdict(&a[1], &a[2], &a[3], im::SAMPLES)
+                    .map_err(e)?
+                    .map(boolean)
+                    .unwrap_or_else(none),
+                "total_antiderivative" => opt(nl::total_antiderivative(&a[1], &a[2], None).map_err(e)?),
+                // Tuple(kind, weight)
+                "scaling_symmetry" => match nl::scaling_symmetry(&a[1], &a[2]).map_err(e)? {
+                    Some(found) => tuple(vec![
+                        sympy_extras_core::core::Symbol::new(found.kind.name(), &[]).0,
+                        Basic::rational(
+                            sympy_extras_core::numbers::numer(&found.weight),
+                            sympy_extras_core::numbers::denom(&found.weight),
+                        )
+                        .map_err(e)?,
+                    ]),
+                    None => none(),
+                },
+                "dsolve_nonlinear" => {
+                    tuple(nl::dsolve_nonlinear(&a[1], &a[2], flag(&a[3]), timeout, flag(&a[4])).map_err(e)?)
+                }
                 "dsolve" => tuple(sympy_extras_core::solvers::dsolve::dsolve(&a[1], &a[2]).map_err(e)?),
                 // (Tuple(solutions), equation, f, Tuple(solutions at every point))
                 "solution_cases" => {
