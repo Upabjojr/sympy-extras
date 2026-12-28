@@ -82,6 +82,7 @@ from __future__ import annotations
 
 from typing import Final, Optional, Sequence
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic, preorder_traversal
 from sympy_extras.core.expr import Expr, as_expr
@@ -1064,6 +1065,7 @@ def solution_parts(equation: Basic, f: AppliedUndef) -> Optional[list[Expr]]:
     return parts or None
 
 
+@evaluating
 def dsolve(equation: Basic, f: AppliedUndef) -> list[Eq]:
     """The general solution of an ordinary differential equation in
     ``f`` by the classical methods (see the module docstring), as a list

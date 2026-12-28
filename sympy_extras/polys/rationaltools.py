@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from typing import Final
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.core.add import Add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.exprtools import gcd_terms
@@ -57,6 +58,7 @@ def _expr(b: Basic) -> Expr:
 
 
 # PORTED FROM SYMPY: sympy/polys/rationaltools.py:together
+@evaluating
 def together(expr: ExprLike, deep: bool = False, fraction: bool = True) -> Expr:
     """The sums of ``expr`` over common denominators, bottom up, with the
     common factors of their terms taken out (``gcd_terms``), not expanded;

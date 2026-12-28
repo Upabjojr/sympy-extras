@@ -41,6 +41,7 @@ from ._precision import working_precision
 from .basic import Atom, Basic, RefineArg, ReplacementRule, SubsArg, SubsMapping
 from .cache import cacheit
 from .kind import Kind, NumberKind, UndefinedKind
+from .parameters import evaluating
 from .sorting import ArgsKey, ClassKey, SortKey
 
 __all__ = ['Expr', 'AtomicExpr', 'ExprLike', 'as_expr', 'to_expr', 'terms_of',
@@ -1016,6 +1017,7 @@ class Expr(Basic):
             return None
         return None
 
+    @evaluating
     def equals(self, other: ExprLike, failing_expression: bool = False) -> Optional[bool]:
         """Whether ``self - other`` simplifies to zero: SymPy's steps,
         native (the structural rules, a value at a point, the simplified
@@ -1350,6 +1352,7 @@ class Expr(Basic):
         from .series import series
         return series(self, x, to_expr(x0), n, dir, logx, to_expr(cdir))
 
+    @evaluating
     def nseries(self, x: Optional[Symbol] = None, x0: ExprLike = 0, n: int = 6, dir: str = '+',
                 logx: Optional[Expr] = None, cdir: ExprLike = 0) -> Expr:
         """The series computed by the ``_eval_nseries`` of the classes (at
@@ -1805,6 +1808,7 @@ class Expr(Basic):
         from sympy_extras.simplify.simplify import nsimplify
         return nsimplify(self, tuple(constants), tolerance, full, rational)
 
+    @evaluating
     def integrate(self, *args: IntegrationSpec) -> Expr:
         """SymPy's ``integrate``: the integrals in the variables in turn, by
         :func:`~sympy_extras.integrals.indefinite.indefinite_integral` and

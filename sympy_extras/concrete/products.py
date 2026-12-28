@@ -32,6 +32,7 @@ import math
 from dataclasses import dataclass
 from typing import Optional
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.core.add import Add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
@@ -599,6 +600,7 @@ def _through_delta(term: Expr, limits: Limits) -> Optional[Expr]:
 
 
 # PORTED FROM SYMPY: sympy/concrete/products.py:Product.doit
+@evaluating
 def product_doit(p: Product, deep: bool = True, special_values: bool = True) -> Expr:
     """The product evaluated: each limit by :func:`eval_product`, the
     product kept where no method works; with ``special_values`` a case for
@@ -652,6 +654,7 @@ def product_doit(p: Product, deep: bool = True, special_values: bool = True) -> 
     return powsimp(f)
 
 
+@evaluating
 def product(f: ExprLike, *limits: LimitLike, special_values: bool = True) -> Expr:
     """The product of ``f`` over the limits (SymPy's ``product``:
     ``Product(f, *limits).doit(deep=False)``), with a case for the

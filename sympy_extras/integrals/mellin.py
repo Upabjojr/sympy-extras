@@ -79,6 +79,7 @@ from __future__ import annotations
 
 from typing import Final, Optional, Sequence
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.assumptions.ask import Assumptions, ask
 from sympy_extras.assumptions.facts import element
 from sympy_extras.core.add import Add, add
@@ -1187,6 +1188,7 @@ def mellin_kernel(f: Expr, x: Symbol, cutoff: Optional[str] = None) -> Optional[
     return _match_function(f, x, cutoff)
 
 
+@evaluating
 def mellin_transform(f: ExprLike, x: Symbol, s: Symbol) -> Optional[MellinTransform]:
     """The Mellin transform of ``f`` looked up in the table, with its strip
     of convergence: ``f`` must be a constant times a power of ``x`` times

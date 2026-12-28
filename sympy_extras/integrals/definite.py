@@ -117,6 +117,7 @@ from typing import Callable, Final, Iterator, Mapping, Optional, Sequence, TypeV
 
 import mpmath
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.core._precision import ambient_precision, working_digits
 
 from sympy_extras._numeric import reliable_value
@@ -156,8 +157,8 @@ from sympy_extras.functions.elementary.hyperbolic import (Acosh, Acoth, Acsch, A
 from sympy_extras.functions.elementary.integers import Ceiling, Floor, Frac, floor
 from sympy_extras.functions.elementary.miscellaneous import Max, Min
 from sympy_extras.functions.elementary.piecewise import ExprCondPair, Piecewise, piecewise, piecewise_fold
-from sympy_extras.functions.elementary.trigonometric import (Asin, Atan, Cos, Cot, Csc, Sec, Sin, Tan, asin, cos,
-                                                             sin, tan)
+from sympy_extras.functions.elementary.trigonometric import (Asin, Atan, Cos, Cot, Csc, Sec, Sin, Tan, asin, atan,
+                                                             cos, sin, tan)
 from sympy_extras.functions.special.delta_functions import DiracDelta, Heaviside
 from sympy_extras.functions.special.elliptic_integrals import EllipticE, EllipticF, EllipticK, EllipticPi
 from sympy_extras.functions.special.error_functions import ChiNode, CiNode
@@ -292,6 +293,7 @@ def _has_trigonometric(f: Expr) -> bool:
     return f.has(*_TRIGONOMETRIC)
 
 
+@evaluating
 def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = None,
                       conds: str = 'piecewise', recognize: bool = False,
                       principal_value: bool = False, finite_part: bool = False,
@@ -8369,7 +8371,9 @@ class _Integrator:
         """``atan(u) + atan(1/u)`` written ``pi/2`` where ``u`` is positive
         on the range (``-pi/2`` where negative): ``(atan(x**(1/3)) +
         atan(x**(-1/3)))*log(x)/(x**2 + 1)`` over ``(0, oo)`` is
-        ``pi/2*log(x)/(x**2 + 1)``, which is 0 (Maxima's ``rtestint`` 75)."""
+        ``pi/2*log(x)/(x**2 + 1)``, which is 0 (Maxima's ``rtestint`` 75).
+        On a finite range ``atan(1/u)`` alone, ``u`` a polynomial of one
+        sign there, is written ``pi/2 - atan(u)`` (``-pi/2 - atan(u)``)."""
         if not f.has(Atan):
             return f
         sign_: Optional[int] = None
@@ -8401,7 +8405,31 @@ class _Integrator:
                     return add(*rest, pi / 2 if positive else -pi / 2)
             return node
 
-        return as_expr(f.replace(lambda node: isinstance(node, Add) and node.has(Atan), pairs))
+        paired = as_expr(f.replace(lambda node: isinstance(node, Add) and node.has(Atan), pairs))
+        if a in (-oo, oo) or b in (-oo, oo):
+            return paired
+
+        def reciprocal(node: Basic) -> bool:
+            argument = node.args[0] if isinstance(node, Atan) else None
+            return isinstance(argument, Pow) and argument.exp == -1 and argument.base.has(x) \
+                and argument.base.is_polynomial(x) is True
+
+        def complement(node: Basic) -> Basic:
+            # (known bugs, batch 31) atan(1/u) of a polynomial u of one sign on a finite range: pi/2 - atan(u) (or
+            # -pi/2 - atan(u)), bounded terms which the antiderivatives take at once: atan(1/x) over (0, 1), the
+            # case c = 0 of atan(1/(x - c)), spent 10 s on the Mellin route, beyond the budget of the case
+            argument = node.args[0]
+            if not isinstance(argument, Pow):
+                return node
+            u = argument.base
+            inside = _subs(u, x, orientation * signed)
+            if inside.is_positive is True:
+                return pi / 2 - atan(u)
+            if inside.is_negative is True:
+                return -pi / 2 - atan(u)
+            return node
+
+        return as_expr(paired.replace(reciprocal, complement))
 
     def _quick_antiderivative(self, f: Expr, x: Symbol, a: Expr, b: Expr,
                               depth: int) -> Optional[ConditionalValue]:

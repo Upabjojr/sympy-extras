@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from typing import Optional
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.logic import (And, Boolean, BooleanAtom, BooleanFalse, BooleanLike, BooleanTrue, and_, false,
     to_boolean, true)
@@ -43,6 +44,7 @@ def _is_membership_in(c: Boolean, s: Set) -> bool:
     return isinstance(c, Contains) and c.args[1] == s
 
 
+@evaluating
 def resolve(formula: BooleanLike, domain: Optional[Set] = Reals, assumptions: Assumptions = None,
             method: Optional[str] = None) -> Boolean:
     """Eliminate the quantifiers of a formula over the real numbers, the

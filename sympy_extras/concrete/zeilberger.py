@@ -50,6 +50,7 @@ from __future__ import annotations
 from fractions import Fraction
 from typing import Final, Optional, Sequence, Union
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras._numeric import reliable_complex
 from sympy_extras._timeout import attempt
 from sympy_extras.core.add import add
@@ -441,6 +442,7 @@ def _finite_sum(term: Expr, k: Symbol, n: Symbol, value: int) -> Optional[Expr]:
     return total
 
 
+@evaluating
 def zeilberger_sum(term: ExprLike, limits: Sequence[ExprLike], n: Optional[Symbol] = None,
                    max_order: int = 4, special_values: bool = True) -> Optional[Basic]:
     """A closed form of the definite sum ``sum_{k=lo}^{hi} term`` with
@@ -550,7 +552,6 @@ def _zeilberger_sum(F: Expr, k: Symbol, lo: Expr, hi: Expr, n: Symbol, max_order
     # G in a form which is finite where the term vanishes (the certificate
     # may have a pole there)
     G = gammasimp(combsimp(Z.certificate*F, generic=True), generic=True)
-    Sfun = Function('S')
     # the telescoping identity summed over k from lo to K = hi(n + J),
     # beyond the range of every S(n + j):
     # sum_j a_j S(n+j) = G(n, K+1) - G(n, lo) - sum_j a_j sum_{k=hi(n+j)+1}^{K} F(n+j, k)
@@ -571,21 +572,47 @@ def _zeilberger_sum(F: Expr, k: Symbol, lo: Expr, hi: Expr, n: Symbol, max_order
             for i in range(1, count.p + 1):
                 rhs = rhs - a*F.subs(n, n + j).subs(k, upper + i)
     rhs = simplify(combsimp(rhs, generic=True))
+    found = _solved(F, k, lo, hi, n, Z, rhs, infinite, 0)
+    if isinstance(found, Expr) or infinite:
+        return found
+    # known bugs, batch 31: the recurrence summed over the range of S(n) itself (natural boundaries), when the
+    # values of G and F beyond it are no help: the sum of binomial(n - k, k) from 0 to n, whose terms vanish for
+    # k > n/2, got G(n, n + 3) = -2*(-1)**n*(n + 3) from a limit of gamma functions where binomial(-2, n + 2) is
+    # (-1)**n*(n + 3), and no recurrence
+    natural = _natural_boundaries(F, G, Z, k, lo, hi, n)
+    if natural is None:
+        return found
+    again = _solved(F, k, lo, hi, n, Z, natural[0], False, natural[1])
+    return again if isinstance(again, Expr) or found is None else found
+
+
+def _solved(F: Expr, k: Symbol, lo: Expr, hi: Expr, n: Symbol, Z: Telescoper, rhs: Expr, infinite: bool,
+            least: int) -> Optional[Basic]:
+    """The sum of ``F`` from ``lo`` to ``hi`` (in ``n``) as the solution of
+    the recurrence of ``Z`` with the right-hand side ``rhs``, holding from
+    ``n = least`` (the first values computed directly); the recurrence
+    when it has no closed form, ``None`` when it is no equation."""
+    J = Z.order
+    Sfun = Function('S')
     recurrence = add(*[a*Sfun(n + j) for j, a in enumerate(Z.coefficients)]) - rhs
     # initial values, from the first n at which the leading coefficient
     # of the recurrence does not vanish any more
     initial: dict[AppliedUndef, Union[Expr, int]] = {}
-    n0 = _start(Z.coefficients[-1], n)
+    n0 = max(_start(Z.coefficients[-1], n), least)
     for i in range(J):
         value = _direct_sum(F.subs(n, Integer(n0 + i)), k, lo, hi.subs(n, Integer(n0 + i)))
         if isinstance(value, Sum) or (infinite and not value.is_number):
             return _Recurrence(recurrence)
         initial[Sfun(Integer(n0 + i))] = value
     solution: Optional[Expr] = None
-    if J == 0:
+    if J == 2 and rhs == ZERO and len(initial) == 2:
+        # S(n + 2) = S(n + 1) + S(n): Fibonacci numbers rather than their Binet form (known bugs, batch 31)
+        solution = _fibonacci_solution(Z.coefficients, [to_expr(initial[Sfun(Integer(n0 + i))]) for i in range(2)],
+                                       n, n0)
+    if solution is None and J == 0:
         # the term is Gosper-summable: a_0 S(n) = rhs
         solution = cancel(rhs/Z.coefficients[0])
-    elif J == 1 and rhs == ZERO and initial:
+    elif solution is None and J == 1 and rhs == ZERO and initial:
         # a first order homogeneous recurrence: a product of its ratio
         a0, a1 = Z.coefficients
         idx = Dummy('i', integer=True)
@@ -745,6 +772,118 @@ def _start(leading: Expr, n: Symbol) -> int:
         if isinstance(root, Integer) and root.p >= start:
             start = root.p + 1
     return start
+
+
+#: the values of ``n`` at which the right-hand side of :func:`_natural_boundaries` is compared with the sums
+_NATURAL_CHECKS: Final = 6
+
+
+def _natural_boundaries(F: Expr, G: Expr, Z: Telescoper, k: Symbol, lo: Expr, hi: Expr, n: Symbol
+                        ) -> Optional[tuple[Expr, int]]:
+    """The right-hand side of the recurrence of ``Z`` for the sum of ``F``
+    from ``lo`` to ``hi(n)``, with the telescoping identity summed over the
+    range of ``S(n)`` itself, ``lo <= k <= hi(n)``, and the terms of ``S(n
+    + j)`` beyond ``hi(n)`` added:
+
+    ``sum_j a_j S(n + j) = G(n, hi(n) + 1) - G(n, lo) + sum_j a_j sum_{k=hi(n)+1}^{hi(n+j)} F(n + j, k)``
+
+    (the natural boundaries of a term which vanishes in the range beyond
+    its support, ``binomial(n - k, k)`` for ``k > n/2``, rather than the
+    values beyond the range, which the gamma form of ``G`` gives as limits
+    in ``k``, not as the binomials of negative integers). The values are
+    taken at ``n = m + n1``, ``m >= 0``, from the first ``n1 >= 0`` at which
+    they are written without a pole (the reciprocal of a gamma function at
+    a nonpositive integer is 0), and the right-hand side is compared with
+    the sums themselves at ``n = n1, ..., n1 + 5``. ``(rhs, n1)``, the
+    recurrence holding for ``n >= n1``; ``None`` when no such ``n1 <= J +
+    1`` is found (known bugs, batch 31)."""
+    J = Z.order
+    extra: list[int] = []
+    for j in range(J + 1):
+        count = simplify(hi.subs(n, n + j) - hi)
+        if not (isinstance(count, Integer) and count.p >= 0):
+            return None
+        extra.append(count.p)
+    m = Dummy('m', integer=True, nonnegative=True)
+    for least in range(J + 2):
+        at = m + least
+        top = hi.subs(n, at)
+        try:
+            Gm = G.subs(n, at)
+            rhs = _natural_value(_value(Gm, k, top + 1)) - _natural_value(_value(Gm, k, lo))
+            for j, a in enumerate(Z.coefficients):
+                Fj = F.subs(n, at + j)
+                for i in range(1, extra[j] + 1):
+                    rhs = rhs + a.subs(n, at)*_natural_value(term_at(Fj, k, top + i))
+            rhs = simplify(rhs)
+        except _Failures:
+            continue
+        if rhs.has(NaN, ComplexInfinity) or rhs.has(Gamma, Factorial):
+            continue
+        back = rhs.subs(m, n - least)
+        if _natural_rhs_holds(F, k, lo, hi, n, Z, back, least):
+            return back, least
+    return None
+
+
+def _natural_value(e: Expr) -> Expr:
+    """``e`` with the gamma functions at the nonpositive integers and the
+    factorials at the negative integers written ``zoo`` (so that their
+    reciprocals vanish)."""
+    def at_pole(node: Basic) -> bool:
+        if isinstance(node, Gamma):
+            z = node.args[0]
+            return isinstance(z, Expr) and z.is_integer is True and z.is_nonpositive is True
+        if isinstance(node, Factorial):
+            z = node.args[0]
+            return isinstance(z, Expr) and z.is_integer is True and z.is_negative is True
+        return False
+
+    def pole(node: Basic) -> Basic:
+        return ComplexInfinity()
+    return _expr(e.replace(at_pole, pole))
+
+
+def _natural_rhs_holds(F: Expr, k: Symbol, lo: Expr, hi: Expr, n: Symbol, Z: Telescoper, rhs: Expr,
+                       least: int) -> bool:
+    """Whether ``sum_j a_j(v) S(v + j) = rhs(v)`` at ``v = least, ...,
+    least + 5``, the sums ``S`` computed term by term."""
+    for v in range(least, least + _NATURAL_CHECKS):
+        total: Expr = ZERO
+        for j, a in enumerate(Z.coefficients):
+            direct = _direct_sum(F.subs(n, Integer(v + j)), k, lo, hi.subs(n, Integer(v + j)))
+            if isinstance(direct, Sum) or direct.has(NaN, ComplexInfinity):
+                return False
+            total = total + a.subs(n, Integer(v))*direct
+        if simplify(total - rhs.subs(n, Integer(v))) != ZERO:
+            return False
+    return True
+
+
+def _fibonacci_solution(coefficients: list[Expr], values: list[Expr], n: Symbol, n0: int) -> Optional[Expr]:
+    """The solution of ``a*(S(n + 2) - S(n + 1) - S(n)) = 0`` with
+    ``S(n0)``, ``S(n0 + 1)`` given, in Fibonacci numbers: ``c*fibonacci(n +
+    t)`` or ``c*lucas(n + t)`` (``|t| <= 3``) when the first values are
+    proportional to those of one of them (for every solution ``X`` of the
+    recurrence, ``X(m + s) = X(s - 1)*fibonacci(m) + X(s)*fibonacci(m +
+    1)`` at every integer ``m``), else ``A*fibonacci(n - n0) +
+    B*fibonacci(n - n0 + 1)``; ``None`` for another recurrence."""
+    from sympy_extras.functions.combinatorial.numbers import fibonacci, lucas
+    a0, a1, a2 = coefficients
+    if a2.has(n) or a2 == ZERO or cancel(a0/a2) != -1 or cancel(a1/a2) != -1:
+        return None
+    s0, s1 = values
+    A, B = cancel(s1 - s0), s0
+    for offset in (0, 1, -1, 2, -2, 3, -3):
+        # (X(n + offset) = X(m + s) for m = n - n0, s = n0 + offset)
+        shift = n0 + offset
+        for function in (fibonacci, lucas):
+            before, here = function(Integer(shift - 1)), function(Integer(shift))
+            if cancel(A*here - B*before) != ZERO:
+                continue
+            c = cancel(B/here) if here != ZERO else cancel(A/before)
+            return c*function(n + offset)
+    return A*fibonacci(n - n0) + B*fibonacci(n - n0 + 1)
 
 
 def _value(G: Expr, k: Symbol, at: Expr) -> Expr:
@@ -915,6 +1054,12 @@ def creative_telescoping_sum(f: Expr, i: Symbol, a: Expr, b: Expr) -> Optional[E
     n = symbols[0]
     slope = diff(b, n)
     if not isinstance(slope, Integer) or slope.p < 1 or not isinstance(expand(b - slope*n), Integer):
+        return None
+    if slope.p == 1 and not f.has(n):
+        # an indefinite sum: the recurrence is S(n + 1) - S(n) = f(n + c + 1), whose hypergeometric solutions are
+        # those of Gosper's algorithm, which eval_sum has tried (known bugs, batch 31: the sum of
+        # 2**k*k*factorial(k + 2) solved that recurrence again in rsolve_linear, whose closed form tries the sum,
+        # and the solution of a recurrence at a = -1 ran out of the time of its cases)
         return None
     m = Dummy('n', integer=True, nonnegative=True)
     term, top = f.xreplace({n: m}), b.xreplace({n: m})

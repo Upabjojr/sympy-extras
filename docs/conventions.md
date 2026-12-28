@@ -14,6 +14,7 @@ function (see AGENTS.md).
 | [A single relation with an undefined side](#a-relation-with-an-undefined-side) | it does not hold | substitute the point |
 | [A disjunction with an undefined part, in `simplify`](#simplify-reads-each-relation-on-its-own) | each relation on its own | `solve` |
 | [Isolated values of the parameters](#isolated-values-of-the-parameters) | cases in the answer | `special_values=False` (`indefinite_integral`) |
+| [Special values not reached in time, in `rsolve_linear`](#isolated-values-of-the-parameters) | no solution (`None`) | a larger `timeout` |
 | [Parameters in limits](#limits-are-generic) | generic value | `cases=True` |
 | [Limits under assumptions with no assumption on a parameter](#limits-under-assumptions-with-parameters-of-unknown-sign) | real parameters, cases of every sign and of the degenerate values | state the assumptions |
 | [Powers of sines and cosines with symbolic exponents](#powers-of-sines-and-cosines-with-symbolic-exponents) | `2F1` in `sin(u)**2`, cases for negative odd exponents | none |
@@ -110,6 +111,10 @@ function (see AGENTS.md).
 | [Sums of C-finite sequences](#sums-of-c-finite-sequences) | the same functions at the limit; a sufficient condition from the dominant root; no cases on curves of two parameters | `cfinite_sum` for the finite sums of tribonacci numbers |
 | [Products of doubling arguments](#products-of-doubling-arguments) | the meromorphic value; finite ones where their denominator is not 0 | none |
 | [Rising factorials over factorials in products](#rising-factorials-over-factorials-in-products) | a rational function when the exponents of a class add up to 0, kept otherwise | none |
+| [Algorithms inside `evaluate(False)`](#algorithms-inside-evaluatefalse) | computed with evaluation on, the same result as outside | build the result inside the block by hand |
+| [Bell numbers with shifted indices in `limit_seq`](#combinatorial-numbers-in-limits-of-sequences) | `bell(m + j) ~ bell(m)*(m/W(m))**j` where they are factors | none |
+| [Airy functions along a ray off the real axis](#limits-of-special-functions) | 0 or `zoo` with the modulus, as `exp(I*x)*exp(x)` | none |
+| [Sums whose terms vanish beyond the range](#natural-boundaries-in-creative-telescoping) | the recurrence of the natural range, its Fibonacci form | none |
 
 ## Undefined points
 
@@ -195,12 +200,36 @@ Piecewise((n + 1, Eq(a, 1)), ((1 - a**(n + 1))/(1 - a), True))
 The powers `M**n` of a singular matrix follow the same rule at the small
 values of `n`, which Mathematica leaves out.
 
+The cases have a time of their own (a tenth of the time limit of the
+settings), and the values not reached in it are left out: an integral or a
+sum keeps its generic formula there. A linear recurrence (`rsolve_linear`)
+is not solved instead when that time runs out before its special values
+are all found and solved (`None`): its generic solution may be `0*zoo` at
+a value not reached (known bugs, batch 31: the solution of `a*(a +
+n)*y(n) + (n - a + 2)*(n + a + 2)*y(n + 1) = 2**n` with `y(0) = 1` at `a =
+-1`, where it was 0 from `n = 2` on instead of `1/4, 17/60, ...`).
+
 A case is made only where the closed form after it fails: `summation` drops
 a case at a point whose value the later branches have there, after checking
 that they are defined at the point and give the same value (known bugs,
 batch 29: the q-Chu–Vandermonde sum had four cases at `c = 0` and `n = 1, 2`
 with the values of the general branch, unsimplified). A case whose point is
 a pole of a later branch stays.
+
+The candidates of a definite integral include the ends of the open
+intervals of its cases: the integral of `atan(1/(x - c))` over `(0, 1)` for
+a real `c` has the cases `c < 0`, `0 < c < 1` and `c > 1`, and the value at
+`c = 0`, between two of them, is a case of its own, `pi/4 + log(2)/2`
+(known bugs, batch 31: it was the unevaluated integral).
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.functions import atan
+>>> cr = Symbol('cr', real=True)
+>>> definite_integral(atan(1/(x - cr)), (x, 0, 1)).args[1]
+(log(2)/2 + pi/4, Eq(cr, 0))
+
+```
 
 The solutions of an equation are generic unless `cases=True` is given:
 
@@ -310,7 +339,21 @@ accumulates, not a bound of them. The bounds of two oscillating parts are
 not added or multiplied as if they were independent: the oscillations may
 cancel (`x*(Si(x) - pi/2) + cos(x)` at `oo`, whose limit is 0, was
 `AccumBounds(-2, 2)`). When the parts are not written in one phase the
-limit stays unevaluated (SymPy adds the bounds).
+limit stays unevaluated (SymPy adds the bounds). `Si(u)` and `Ci(u)` of a
+real argument going to `oo` are written in one phase with the
+trigonometric functions of `u`, `Si(u) = pi/2 - f(u)*cos(u) - g(u)*sin(u)`
+and `Ci(u) = f(u)*sin(u) - g(u)*cos(u)` with the auxiliary functions cut
+after `N` terms (DLMF 6.2.17, 6.12.3), `N` large enough for the remainder,
+bounded by the first omitted term, to vanish in the expression: the limit
+above is that of `-sin(x)/x`, 0 (known bugs, batch 31).
+
+```python
+>>> from sympy_extras.core import oo, pi
+>>> from sympy_extras.functions import Si, cos, sin
+>>> limit(x*(Si(x) - pi/2) + cos(x), x, oo), limit(x*(Si(x) - pi/2) + sin(x), x, oo)
+(0, AccumBounds(-sqrt(2), sqrt(2)))
+
+```
 
 At a symbolic point `c` the limit is that of `f(x + c)` at 0, so that the
 assumptions on `c` reach the computation as on any other parameter; an
@@ -396,6 +439,14 @@ exponentials and helpers with asymptotic series. Here:
 - `erf(z)` and `erfc(z)` along a ray `z = c*x` with `|arg(c)| <= pi/4` tend to
   1 and 0, along the opposite rays to -1 and 2 (DLMF 7.12.1); along the other
   rays they grow and the limit stays unevaluated.
+- `airyai(w)` and `airyaiprime(w)` along a ray `w = c*v`, `v` real going to
+  `oo`, `0 < |arg(c)| = theta < pi`, behave as `exp(-2*w**(3/2)/3)` (DLMF
+  9.7.5, 9.7.6): for `theta < pi/3` the modulus goes to 0 and the limit is 0;
+  for `pi/3 < theta < pi` it goes to infinity while the phase turns, and the
+  limit is `zoo`, as that of `exp(I*x)*exp(x)` (known bugs, batch 31:
+  `airyai(I*x)` at `oo` stayed unevaluated). On the rays `theta = pi/3`
+  and `2*pi/3` (where the phase stops turning), and for `airybi`, the limit
+  stays unevaluated.
 - In a result, a product `gamma(u)*gamma(v)` of complex constants with `u + v`
   an integer is replaced by the reflection formula: the limit of the product
   of `1 + 1/k**2` is `sinh(pi)/pi`, not `1/(gamma(1 - I)*gamma(1 + I))`. The
@@ -412,6 +463,9 @@ exponentials and helpers with asymptotic series. Here:
 1/2
 >>> limit(gamma(I*x), x, oo), limit(erf((1 + I)*x), x, oo)
 (0, 1)
+>>> from sympy_extras.functions import airyai
+>>> limit(airyai(I*x), x, oo), limit(airyai((1 + I)*x), x, oo)
+(zoo, 0)
 
 ```
 
@@ -500,12 +554,22 @@ is replaced by the infinite product when that converges to a number other
 than 0 (positive factors, `f(k) - 1` of one sign with a convergent sum): the
 limit is then that unevaluated product.
 
+Bell numbers whose indices differ by integers are first written with one of
+them, `bell(m + j) ~ bell(m)*(m/W(m))**j` with Lambert's function `W`
+(the derivative of the logarithm of the equivalent of Moser and Wyman is
+`log(m) - log(W(m)) + O(1/m) = W(m) + O(1/m)`), again only where they are
+factors: the quotient `bell(n + 1)/bell(n)` is `n/W(n)`, whose limit `oo`
+comes at once, where the quotient of the two equivalents took 50 s to give
+nothing (known bugs, batch 31).
+
 ```python
 >>> from sympy_extras.functions import bell, bernoulli, euler
 >>> limit_seq(bernoulli(2*m)*(2*pi)**(2*m)/(factorial(2*m)*(-1)**(m + 1)), m)
 2
 >>> limit_seq(euler(2*m + 2)/(euler(2*m)*m**2), m), limit_seq(bell(m)/factorial(m), m)
 (-16/pi**2, 0)
+>>> limit_seq(bell(m + 1)/bell(m), m), limit_seq(bell(m - 1)*bell(m + 1)/bell(m)**2, m)
+(oo, 1)
 
 ```
 
@@ -888,6 +952,33 @@ RisingFactorial(a + b, p)
 
 ```
 
+### Natural boundaries in creative telescoping
+
+The terms of `binomial(n - k, k)` vanish beyond `k = n/2`, before the upper
+limit `n`: the right-hand side of Zeilberger's recurrence, made of the
+certificate at the ends of the range, is then taken from the gamma form of
+the binomial beyond the range, where it is not the binomial
+(`binomial(-2, n + 2)` is `(-1)**n*(n + 3)`, its gamma form has a pole),
+and the recurrence had no closed form. When the standard right-hand side
+gives none, the sum is taken over its natural range, where the terms vanish
+on both sides: the telescoped identity is summed with the terms which the
+shifts of `n` add at the upper end, the values of the certificate there are
+computed with the binomial itself, and the right-hand side found is kept
+only when it agrees with the sums of the terms at six values of `n`. The
+recurrence `S(n + 2) = S(n + 1) + S(n)` is written with Fibonacci or Lucas
+numbers when its first values are those of one of them up to a constant
+factor (known bugs, batch 31). Below the range, for `n <= -1`, the sum of
+`binomial(n - k, k)` is 0 by Karr's convention, a case of its own
+([reversed ranges](#sums-over-reversed-ranges)).
+
+```python
+>>> from sympy_extras.functions import binomial
+>>> q = Symbol('q', integer=True)
+>>> Sum(binomial(q - k, k), (k, 0, q)).doit()
+Piecewise((0, q <= -1), (fibonacci(q + 1), True))
+
+```
+
 ### A definite sum without a closed form
 
 `definite_sum` returns `None` for a sum which has no closed form in its
@@ -1030,7 +1121,7 @@ unevaluated.
 (binomial(2*n, n), binomial(m + n, n))
 >>> j = Symbol('j', integer=True)
 >>> summation(binomial(j, k)**2, (k, 0, j))
-Piecewise((binomial(2*j, j), (j >= -1) & (j > -1/2)), (Sum(binomial(j, k)**2, (k, 0, j)), True))
+Piecewise((0, j <= -1), (binomial(2*j, j), True))
 >>> summation(binomial(n, k)**2, (k, 0, n)).rewrite(Gamma)
 gamma(2*n + 1)/gamma(n + 1)**2
 >>> franel = summation(binomial(n, k)**3, (k, 0, n))
@@ -1955,6 +2046,34 @@ sympy/sympy#6236).
 ```
 
 ## Functions and polynomials
+
+### Algorithms inside `evaluate(False)`
+
+`with evaluate(False):` (and `distribute(False)`) is a way to build an
+expression as written. The algorithms called inside the block (`simplify`,
+`factor`, `expand`, `limit`, `solve`, `Sum.doit`, `integrate`, ... about
+eighty public entry points, marked with the decorator `evaluating` of
+`sympy_extras.core.parameters`) compute with evaluation on and return what
+they return outside it: an algorithm is written for evaluated expressions,
+and inside the block it gave unevaluated rebuilds, wrong polynomials
+(`Poly(x*x, x)` was `Poly(x)`, the gcd of `2*x**2 + 2*x + 3` and `x**2 + x
++ 3/2` with an unevaluated `3/2` was 1) or never returned (SymPy raises
+`RecursionError` in `simplify`, sympy/sympy#32043, GP17). The result is
+not built again unevaluated; the switches are restored afterwards, also
+after an error. Outside the block the decorator costs one reading of the
+two switches. The constructors and `subs`, `doit` without an algorithm
+behind it and the printing keep the switches as they are.
+
+```python
+>>> from sympy_extras.core import Integer, evaluate
+>>> from sympy_extras.simplify.simplify import simplify
+>>> from sympy_extras.polys.polytools import factor
+>>> with evaluate(False):
+...     e = (Integer(1) + 1)*x*x + x + x
+...     simplify(e), factor(e)
+(2*x*(x + 1), 2*x*(x + 1))
+
+```
 
 ### The derivative of a `Piecewise` at a point
 

@@ -24,6 +24,7 @@ by that double negation.
 # ---------------------------------------------------------------------
 from __future__ import annotations
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic, preorder_traversal
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
@@ -93,6 +94,7 @@ def _undo(e: Basic) -> Basic:
 
 
 # PORTED FROM SYMPY: sympy/simplify/simplify.py:signsimp
+@evaluating
 def signsimp(expr: ExprLike, evaluate: bool = True) -> Expr:
     """``expr`` with the sums which can extract a minus sign written with
     it outside, which cancels opposite sums; with ``evaluate=False`` a sum

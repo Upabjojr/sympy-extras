@@ -35,6 +35,7 @@ from __future__ import annotations
 from fractions import Fraction
 from typing import Callable, Final, Optional, Sequence, Union, overload
 
+from .parameters import evaluating
 from .add import Add, add
 from .basic import Basic
 from .containers import Tuple
@@ -488,6 +489,7 @@ def gcd_terms(terms: Basic, isprimitive: bool = False, clear: bool = True, fract
 def gcd_terms(terms: Sequence[ExprLike], isprimitive: bool = False, clear: bool = True,
               fraction: bool = True) -> Expr: ...
 # PORTED FROM SYMPY: sympy/core/exprtools.py:gcd_terms
+@evaluating
 def gcd_terms(terms: Terms, isprimitive: bool = False, clear: bool = True, fraction: bool = True) -> Basic:
     """The terms put over a common denominator with their content and
     their common factors taken out (SymPy's ``gcd_terms``); a list of
@@ -534,6 +536,7 @@ def factor_terms(expr: Basic, radical: bool = False, clear: bool = False, fracti
 def factor_terms(expr: Sequence[ExprLike], radical: bool = False, clear: bool = False, fraction: bool = False,
                  sign: bool = True) -> list[Basic]: ...
 # PORTED FROM SYMPY: sympy/core/exprtools.py:factor_terms
+@evaluating
 def factor_terms(expr: Terms, radical: bool = False, clear: bool = False, fraction: bool = False,
                  sign: bool = True) -> Union[Basic, list[Basic]]:
     """The common factors of the terms taken out, in every node (SymPy's
@@ -674,6 +677,7 @@ def _mask_nc(eq: Expr, name: str = 'mask') -> tuple[Expr, dict[Basic, Basic], li
 
 
 # PORTED FROM SYMPY: sympy/core/exprtools.py:factor_nc
+@evaluating
 def factor_nc(expr: ExprLike) -> Expr:
     """The common factors of a noncommutative sum taken out: the commutative
     gcd, the common noncommutative prefix and suffix (or common powers),

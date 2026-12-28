@@ -7,7 +7,7 @@ import mpmath
 import pytest
 
 from sympy_extras.concrete.expr_with_limits import Product, Sum
-from sympy_extras.core import Eq, I, Integer, Rational, Symbol, oo, pi
+from sympy_extras.core import Eq, I, Integer, Rational, Symbol, oo, pi, zoo
 from sympy_extras.core.coreerrors import UnknownSignError
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.evalf import numeric_value
@@ -161,10 +161,11 @@ def test_heuristics_at_infinity_forget_the_assumptions_of_the_variable() -> None
 
 def test_bounds_of_oscillations_which_cancel_are_no_limit() -> None:
     # x*(Si(x) - pi/2) + cos(x) at oo was AccumBounds(-2, 2): the bound of x*(Si(x) - pi/2), which is
-    # -cos(x) + O(1/x), plus that of cos(x), as if they were independent; the limit is 0 (not found: it stays)
+    # -cos(x) + O(1/x), plus that of cos(x), as if they were independent; the limit is 0 (it stayed unevaluated
+    # until known bugs, batch 31, which writes Si(x) in waves of x: -sin(x)/x)
     from sympy_extras.functions import Si, cos
     e = x*(Si(x) - pi/2) + cos(x)
-    assert limit(e, x, oo) == Limit(e, x, oo)
+    assert limit(e, x, oo) == 0
     assert abs(float(mpmath.mpf(10)**6*(mpmath.si(10**6) - mpmath.pi/2) + mpmath.cos(10**6))) < 1e-5
     # (one oscillation, or the sum written in one phase: the bounds are exact)
     assert str(limit(sin(x) + cos(x), x, oo)) == 'AccumBounds(-sqrt(2), sqrt(2))'
@@ -172,8 +173,9 @@ def test_bounds_of_oscillations_which_cancel_are_no_limit() -> None:
 
 def test_special_functions_at_a_directed_infinity_are_no_value() -> None:
     # airyai(I*x) at oo was airyai(oo*I), gamma(I*x) gamma(oo*I): a function at an infinity off the real axis
-    # which does not evaluate is no value; the limit stays (gamma(I*x) has the value 0 from the asymptotics
-    # of task LA: |gamma(I*x)| ~ sqrt(2*pi/x)*exp(-pi*x/2))
+    # which does not evaluate is no value (gamma(I*x) has the value 0 from the asymptotics of task LA:
+    # |gamma(I*x)| ~ sqrt(2*pi/x)*exp(-pi*x/2)); airyai(I*x) is zoo since known bugs, batch 31 (its modulus
+    # grows as exp(sqrt(2)*x**(3/2)/3) while its phase turns, as exp(I*x)*exp(x))
     from sympy_extras.functions import airyai, gamma
-    assert limit(airyai(I*x), x, oo) == Limit(airyai(I*x), x, oo)
+    assert limit(airyai(I*x), x, oo) == zoo
     assert limit(gamma(I*x), x, oo) == 0

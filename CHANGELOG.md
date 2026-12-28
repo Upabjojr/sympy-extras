@@ -8,6 +8,61 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (known bugs, batch 31)
+
+- The algorithms called inside `with evaluate(False):` compute with
+  evaluation on and return what they return outside the block
+  (sympy/sympy#32043 GP17): about eighty public entry points (`simplify`,
+  `factor`, `cancel`, `apart`, `expand`, `diff`, `limit`, `series`, `solve`,
+  `solveset`, `dsolve`, `rsolve`, `summation`, `Sum.doit`, `integrate`,
+  `definite_integral`, `limit_seq`, ...) carry the new decorator
+  `sympy_extras.core.parameters.evaluating`, which turns `evaluate` and
+  `distribute` on for the call and restores them afterwards. They gave
+  unevaluated rebuilds, `ConditionSet`s of the written equation or never
+  returned. Two wrong polynomials of expressions built in the block are fixed
+  too: `Poly(x*x, x)` was `Poly(x)` and `2**(-1)` was taken for a generator
+  (the gcd of `2*x**2 + 2*x + 3` and `x**2 + x + 3/2` was 1).
+- `Sum(binomial(n - k, k), (k, 0, n)).doit()` is `fibonacci(n + 1)` (0 for
+  `n <= -1`, Karr's convention); it stayed unevaluated. Zeilberger's
+  recurrence is solved on the natural range of the summand when the
+  right-hand side of the standard one is not defined, and `S(n + 2) = S(n +
+  1) + S(n)` is written with Fibonacci or Lucas numbers. The terms of
+  `binomial(u, s*k + m)` are seen to vanish below the range, and a branch
+  which holds at every integer above the constant case ends the
+  `Piecewise` (`summation(binomial(j, k)**2, (k, 0, j))` lost its
+  unreachable `Sum`).
+- `definite_integral(atan(1/(x - c)), (x, 0, 1))` for a real `c` has its
+  value `pi/4 + log(2)/2` at `c = 0`, between the cases `c < 0` and `0 < c <
+  1` (the ends of strict inequalities are candidates of the special values
+  of a definite integral); it was the unevaluated integral. `atan(1/u)` is
+  written `pi/2 - atan(u)` (or `-pi/2 - atan(u)`) where `u` keeps its sign
+  on the range, and a polynomial plus a polynomial times `atan` of a linear
+  argument has its antiderivative at once (`atan(1/x)` over `(0, 1)`: 10 s
+  to 0.6 s).
+- `limit(x*(Si(x) - pi/2) + cos(x), x, oo)` is 0 (it stayed unevaluated
+  after 6 s): `Si(u)` and `Ci(u)` of a real argument going to `oo` are
+  written in waves of `u` with the auxiliary functions cut where the
+  remainder vanishes (`series.oscillation.sine_integrals_in_waves`).
+- `limit(airyai(I*x), x, oo)` is `zoo`, as `exp(I*x)*exp(x)`: `airyai` and
+  `airyaiprime` along a ray off the real axis tend to 0 or `zoo` with their
+  modulus (`series.limitrules.airy_ray_limit`); it stayed unevaluated.
+- `limit_seq(bell(n + 1)/bell(n), n)` is `oo` in 0.5 s (it gave `None`
+  after 55 s): Bell numbers with indices which differ by integers are
+  written with one of them, `bell(m + j) ~ bell(m)*(m/W(m))**j`.
+- `limit(erfinv(x), x, 1, '-')` and `limit(erfinv(x), x, -1, '+')` were
+  already `oo` and `-oo`; a regression test guards them.
+- `rsolve_linear` returns `None` when the time of the cases of its
+  parameters runs out before every special value is found and solved
+  (`with_special_values(..., complete=True)` raises `CasesIncomplete`): the
+  generic solution of `a*(a + n)*y(n) + (n - a + 2)*(n + a + 2)*y(n + 1) =
+  2**n`, `y(0) = 1`, was returned with the case `a = -1` missing, `0*zoo`
+  there, 0 from `n = 2` on. Creative telescoping in `Sum.doit` leaves the
+  indefinite sums (a summand free of `n`, upper limit `n + c`) to Gosper's
+  algorithm: it solved `S(n + 1) - S(n) = f(n)` again through
+  `rsolve_linear`, whose closed form tries the sum, and made that
+  recurrence twice as slow as on batch 29 (the case `a = -1` above was not
+  reached in time).
+
 ### Added (limits round, task LA)
 
 - Wrong limits fixed: `(x**x/gamma(x + 1))**(1/x)` at `oo` was `oo` and is

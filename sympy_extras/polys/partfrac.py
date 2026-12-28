@@ -75,6 +75,7 @@ from fractions import Fraction
 from math import factorial
 from typing import Callable, Optional, TypeVar
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
@@ -408,6 +409,7 @@ def _monic_denominators(term: Expr, x: Symbol) -> Expr:
     return mul(numerator/scale, *[pow(b, Integer(-1)) for b in bases])
 
 
+@evaluating
 def apart(f: ExprLike, x: Optional[ExprLike] = None, full: bool = False, extension: Extension = None,
           gaussian: bool = False) -> Expr:
     """The partial fraction decomposition of ``f`` in ``x`` (the only

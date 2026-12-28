@@ -73,6 +73,7 @@ from fractions import Fraction
 from math import gcd as integer_gcd
 from typing import Final, Optional, Sequence, TypeVar, Union
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
@@ -528,6 +529,7 @@ def _dummy_of(symbol: Union[str, Symbol]) -> Symbol:
     return Dummy(symbol)
 
 
+@evaluating
 def ratint(f: Union[Expr, tuple[Expr, Expr]], x: Symbol, symbol: Union[str, Symbol] = 't',
            real: Optional[bool] = None) -> Expr:
     """An antiderivative of the rational function ``f`` (or ``p/q`` given

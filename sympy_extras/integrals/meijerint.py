@@ -106,6 +106,7 @@ from fractions import Fraction
 from math import gcd, lcm
 from typing import Callable, Final, Optional, Sequence
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras._numeric import reliable_value
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Atom, Basic, MatchDict, preorder_traversal
@@ -2621,6 +2622,7 @@ _PARTS_DEPTH: Final = 3
 
 
 # PORTED FROM SYMPY: sympy/integrals/meijerint.py:meijerint_indefinite
+@evaluating
 def meijerint_indefinite(f: ExprLike, x: Symbol) -> Optional[ConditionalExpr]:
     """An antiderivative of ``f`` by rewriting it as G-functions, with the
     condition under which it holds; ``None`` when ``f`` cannot be
@@ -3154,6 +3156,7 @@ def _with_parameters(found: Optional[ConditionalExpr], back: dict[Symbol, Symbol
 
 
 # PORTED FROM SYMPY: sympy/integrals/meijerint.py:meijerint_definite
+@evaluating
 def meijerint_definite(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
                        cases: bool = True) -> Optional[ConditionalExpr]:
     """The integral of ``f`` over ``[a, b]`` by rewriting it as a product

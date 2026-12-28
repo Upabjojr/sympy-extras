@@ -32,6 +32,14 @@ the two expressions tends to 1; in a sum the equivalents are not enough):
 * ``partition(m) ~ exp(pi*sqrt(2*m/3))/(4*sqrt(3)*m)`` (Hardy and
   Ramanujan, [DLMF]_ 27.14.6).
 
+Bell numbers whose indices differ by integers are written with one of
+them first, ``bell(m + j) ~ bell(m)*(m/W(m))**j``: with ``A(m)`` the
+equivalent above, the derivative of ``log(A(m)) - log(m!)`` is ``-log(W(m))
++ O(1/m)``, so that ``A(m + 1)/A(m) ~ (m + 1)/W(m) ~ exp(W(m))``. The
+quotient ``bell(n + 1)/bell(n)`` is then ``n/W(n)``, whose limit is found
+at once, where the quotient of the two equivalents took the algorithm of
+Gruntz 50 s to give up (known bugs, batch 31).
+
 References
 ==========
 
@@ -132,6 +140,37 @@ def _equivalent(node: Expr, n: Symbol) -> Optional[Expr]:
     return None
 
 
+def _bell_shifts(e: Expr, n: Symbol) -> Expr:
+    """``e`` with the Bell numbers of ``n`` whose indices differ from the
+    index of another one by a nonzero integer written with that one,
+    ``bell(m + j) -> bell(m)*(m/W(m))**j`` (an asymptotic equivalent, see
+    the module); ``e`` itself without such pairs.
+
+    >>> from sympy_extras.core import Symbol
+    >>> from sympy_extras.functions import bell
+    >>> from sympy_extras.series.sequencenumbers import _bell_shifts
+    >>> n = Symbol('n', integer=True, positive=True)
+    >>> _bell_shifts(bell(n + 2)/bell(n), n)
+    n**2/LambertW(n)**2
+    """
+    from sympy_extras.functions.combinatorial.numbers import Bell, bell
+    from sympy_extras.functions.elementary.exponential import lambertw
+    first: list[Expr] = []
+    rules: dict[Basic, Basic] = {}
+    for node in sorted(e.atoms(Bell), key=lambda node: node.sort_key()):
+        m = _index(node, n)
+        if m is None:
+            continue
+        for m0 in first:
+            j = m - m0
+            if isinstance(j, Integer):
+                rules[node] = bell(m0)*(m0/lambertw(m0))**j
+                break
+        else:
+            first.append(m)
+    return as_expr(e._xreplace_evaluated(rules)) if rules else e
+
+
 def _number_kinds() -> tuple[type, ...]:
     from sympy_extras.functions.combinatorial.numbers import Andre, Bell, Euler, Partition, Tribonacci
     return (Euler, Andre, Bell, Tribonacci, Partition)
@@ -179,6 +218,19 @@ def number_equivalents(e: Expr, n: Symbol) -> Optional[Expr]:
     kinds = _number_kinds()
     if not any(node.has(n) for node in e.atoms(*kinds)):
         return e
+    shifted = _bell_shifts(e, n)
+    if shifted == e:
+        return _equivalents(e, n)
+    # (the shifts only where the numbers are factors: a sum of equivalents is no equivalent of the sum)
+    return None if _equivalents(e, n) is None else _equivalents(shifted, n)
+
+
+def _equivalents(e: Expr, n: Symbol) -> Optional[Expr]:
+    """:func:`number_equivalents` without the shifts of the Bell
+    numbers."""
+    kinds = _number_kinds()
+    if not any(node.has(n) for node in e.atoms(*kinds)):
+        return e
     if isinstance(e, kinds):
         m = _index(e, n)
         if m is None or not _tends_to_infinity(m, n):
@@ -189,7 +241,7 @@ def number_equivalents(e: Expr, n: Symbol) -> Optional[Expr]:
         for factor in e.args:
             if not isinstance(factor, Expr):
                 return None
-            found = number_equivalents(factor, n)
+            found = _equivalents(factor, n)
             if found is None:
                 return None
             factors.append(found)
@@ -197,6 +249,6 @@ def number_equivalents(e: Expr, n: Symbol) -> Optional[Expr]:
     if isinstance(e, Pow):
         if any(node.has(n) for node in e.exp.atoms(*kinds)) or not _bounded_exponent(e.exp, n):
             return None
-        base = number_equivalents(e.base, n)
+        base = _equivalents(e.base, n)
         return None if base is None else base**e.exp
     return None

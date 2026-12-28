@@ -30,6 +30,7 @@ from __future__ import annotations
 
 from typing import Callable, Literal, Optional
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.core.add import Add
 from sympy_extras.core.basic import Basic, _node_count
 from sympy_extras.core.exprtools import factor_terms
@@ -140,6 +141,7 @@ def _futrig(e: Expr) -> Expr:
 
 
 # PORTED FROM SYMPY: sympy/simplify/trigsimp.py:futrig
+@evaluating
 def futrig(e: ExprLike, hyper: bool = True) -> Expr:
     """``_futrig`` bottom up (and on the hyperbolic functions through their
     trigonometric forms)."""
@@ -158,6 +160,7 @@ def futrig(e: ExprLike, hyper: bool = True) -> Expr:
 
 
 # PORTED FROM SYMPY: sympy/simplify/trigsimp.py:trigsimp
+@evaluating
 def trigsimp(expr: ExprLike, method: Method = 'matching') -> Expr:
     """The expression simplified with trigonometric identities
     (``method='matching'``: :func:`futrig`; ``'fu'``: :func:`~.fu.fu`).
@@ -194,6 +197,7 @@ def _exp_powers(rv: Expr) -> dict[Expr, Expr]:
 
 
 # PORTED FROM SYMPY: sympy/simplify/trigsimp.py:exptrigsimp
+@evaluating
 def exptrigsimp(expr: ExprLike) -> Expr:
     """Exponential and trigonometric forms chosen by the number of
     operations; ``cosh``/``sinh``/``tanh`` recognised in products with

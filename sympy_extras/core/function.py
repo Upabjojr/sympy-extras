@@ -41,6 +41,7 @@ import mpmath
 from fractions import Fraction
 from typing import Callable, Final, Iterable, Iterator, Mapping, Optional, Sequence, Union, overload
 
+from .parameters import evaluating
 from .accumbounds import AccumBounds
 from .add import Add, add
 from .basic import Basic, NodePrinter, preorder_traversal
@@ -1556,6 +1557,7 @@ def _substituted(expr: Expr, variables: tuple[Symbol, ...], point: tuple[Expr, .
     return Subs(inner, tuple(v for v, _ in blocked), tuple(p for _, p in blocked))
 
 
+@evaluating
 def diff(expr: ExprLike, *symbols: DiffSpec) -> Expr:
     """The derivative of ``expr`` with respect to the symbols.
 
@@ -1919,6 +1921,7 @@ def _derivative(e: Expr, s: Symbol) -> Expr:
     return Derivative(e, s)
 
 
+@evaluating
 def expand(expr: ExprLike, deep: bool = True, mul: bool = True, multinomial: bool = True, power_base: bool = True,
            power_exp: bool = True, log: bool = True, func: bool = False, trig: bool = False,
            complex: bool = False, force: bool = False) -> Expr:
@@ -2457,6 +2460,7 @@ def _compositions(n: int, parts: int) -> Iterator[tuple[int, ...]]:
             yield (first,) + rest
 
 
+@evaluating
 def expand_mul(expr: ExprLike, deep: bool = True) -> Expr:
     """Products distributed over sums only.
 
@@ -2471,6 +2475,7 @@ def expand_mul(expr: ExprLike, deep: bool = True) -> Expr:
     return expand(expr, deep=deep, mul=True, multinomial=False, power_base=False, power_exp=False, log=False)
 
 
+@evaluating
 def expand_multinomial(expr: ExprLike, deep: bool = True) -> Expr:
     """Integer powers of sums expanded only.
 
@@ -2485,6 +2490,7 @@ def expand_multinomial(expr: ExprLike, deep: bool = True) -> Expr:
     return expand(expr, deep=deep, mul=False, multinomial=True, power_base=False, power_exp=False, log=False)
 
 
+@evaluating
 def expand_power_base(expr: ExprLike, deep: bool = True, force: bool = False) -> Expr:
     """Powers of products distributed (``force`` lets SymPy distribute
     without regard to the assumptions).
@@ -2501,6 +2507,7 @@ def expand_power_base(expr: ExprLike, deep: bool = True, force: bool = False) ->
                   force=force)
 
 
+@evaluating
 def expand_power_exp(expr: ExprLike, deep: bool = True) -> Expr:
     """Powers with a sum in the exponent split into products.
 
@@ -2516,6 +2523,7 @@ def expand_power_exp(expr: ExprLike, deep: bool = True) -> Expr:
 
 
 # PORTED FROM SYMPY: sympy/core/function.py:expand_log
+@evaluating
 def expand_log(expr: ExprLike, deep: bool = True, force: bool = False, factor: bool = False) -> Expr:
     """SymPy's ``expand_log``: logarithms of products and powers split
     where valid (positive factors and bases, real exponents; anything with
@@ -2654,6 +2662,7 @@ def _expand_log_node(node: Expr, force: bool, factor: bool) -> Expr:
     return log(arg)
 
 
+@evaluating
 def expand_func(expr: ExprLike, deep: bool = True) -> Expr:
     """SymPy's ``expand_func``: the special functions rewritten.
 
@@ -2668,6 +2677,7 @@ def expand_func(expr: ExprLike, deep: bool = True) -> Expr:
                   func=True)
 
 
+@evaluating
 def expand_trig(expr: ExprLike, deep: bool = True) -> Expr:
     """SymPy's ``expand_trig``.
 
@@ -2682,6 +2692,7 @@ def expand_trig(expr: ExprLike, deep: bool = True) -> Expr:
                   trig=True)
 
 
+@evaluating
 def expand_complex(expr: ExprLike, deep: bool = True) -> Expr:
     """SymPy's ``expand_complex``: the expression as real and imaginary parts.
 
@@ -2858,6 +2869,7 @@ def nfloat(expr: Basic, n: int = 15, exponent: bool = False) -> Basic: ...
 def nfloat(expr: Sequence[Basic], n: int = 15, exponent: bool = False) -> list[Basic]: ...
 
 
+@evaluating
 def nfloat(expr: Union[Basic, Sequence[Basic]], n: int = 15, exponent: bool = False) -> Union[Basic, list[Basic]]:
     """The numbers of the expression (or of each expression of a sequence)
     turned into floats of ``n`` digits, the exponents of powers too when

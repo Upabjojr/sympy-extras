@@ -25,6 +25,7 @@ from __future__ import annotations
 
 from typing import Iterator, Optional
 
+from .parameters import evaluating
 from .basic import Basic
 from .coreerrors import PoleError, UnknownSignError
 from .expr import Expr
@@ -111,6 +112,7 @@ def _in_the_variable(s: Expr, x: Symbol, value: Expr) -> Expr:
         return _as_expr(s._xreplace_evaluated(rules)).subs(x, value)
 
 
+@evaluating
 def series(e: Expr, x: Optional[Symbol], x0: Expr, n: int, dir: str, logx: Optional[Expr], cdir: Expr) -> Expr:
     """The series of ``e`` at ``x = x0`` up to ``O((x - x0)**n, (x, x0))``
     (``Expr.series``).
@@ -409,6 +411,7 @@ def _yield_lseries(s: Iterator[Expr], x: Symbol) -> Iterator[Expr]:
 
 
 # PORTED FROM SYMPY: sympy/core/expr.py:Expr.aseries
+@evaluating
 def aseries(e: Expr, x: Symbol, n: int = 6, bound: int = 0, hir: bool = False) -> Expr:
     """The asymptotic series of ``e`` as ``x`` goes to ``oo``, in terms of
     the most rapidly varying subexpressions (Gruntz's mrv sets), the

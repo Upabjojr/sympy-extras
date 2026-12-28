@@ -25,6 +25,7 @@ from typing import Final, Iterable, Mapping, Optional, Union
 
 import mpmath
 
+from .parameters import evaluating
 from .basic import Basic, NodePrinter
 from .coreerrors import PoleError, UnknownSignError
 from .expr import Expr, ExprLike, as_expr, to_expr
@@ -65,6 +66,7 @@ def _positive_number(e: Expr) -> bool:
 
 
 # PORTED FROM SYMPY: sympy/series/limits.py:limit
+@evaluating
 def limit(e: ExprLike, z: Symbol, z0: ExprLike, dir: str = "+", cases: bool = False) -> Expr:
     """The limit of ``e`` as ``z`` goes to ``z0`` (from the right with
     ``dir='+'``, from the left with ``'-'``, both with ``'+-'``); the
@@ -833,6 +835,7 @@ class Limit(Expr):
         return None
 
     # PORTED FROM SYMPY: sympy/series/limits.py:Limit.doit
+    @evaluating
     def doit(self, deep: bool = True, cases: bool = False) -> Expr:
         """The limit (the node itself when it is not found); with
         ``cases=True`` the cases of the isolated values of the parameters
@@ -981,8 +984,9 @@ class Limit(Expr):
         not find it."""
         from sympy_extras.functions.combinatorial.factorials import Factorial2
         from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
-        from sympy_extras.series.limitrules import (dominant_modulus_limit, equivalent_limit, limit_by_gammas,
-                                                    modulus_limit, with_cases_at_poles, without_catalan)
+        from sympy_extras.series.limitrules import (airy_ray_limit, dominant_modulus_limit, equivalent_limit,
+                                                    limit_by_gammas, modulus_limit, with_cases_at_poles,
+                                                    without_catalan)
         z, z0, dir = self._z, self._z0, self._dir
         if isinstance(z0, ComplexInfinity) or not self._expr.has(z):
             return self.doit(deep)
@@ -1033,7 +1037,7 @@ class Limit(Expr):
             if evaluated is not None and not isinstance(evaluated, Limit):
                 return evaluated
         if dir != '+-':
-            for rule in (modulus_limit, dominant_modulus_limit, equivalent_limit, limit_by_gammas):
+            for rule in (modulus_limit, dominant_modulus_limit, equivalent_limit, limit_by_gammas, airy_ray_limit):
                 try:
                     value = rule(e, z, z0, dir)
                 except (NotImplementedError, ValueError, TypeError, PoleError):
@@ -1060,7 +1064,7 @@ class Limit(Expr):
         ``sin(x)**2 + cos(x)**2`` at infinity is 1, not ``AccumBounds(0,
         2)``), and are not an answer where a pole at their end is crossed."""
         from sympy_extras.series.oscillation import (evaluated_bounds, leaves_the_bounds, misses_the_waves, one_sided,
-                                                     oscillation_limit)
+                                                     oscillation_limit, sine_integrals_in_waves)
         from sympy_extras.functions.elementary._bounds import function_of_bounds
         from sympy_extras.functions.elementary.exponential import Exp, exp, log
         from sympy_extras.functions.elementary.hyperbolic import Asinh, Tanh
@@ -1071,6 +1075,18 @@ class Limit(Expr):
         refused: Optional[NotImplementedError] = None
         found: Expr = self
         e = self._expr.doit() if deep else self._expr
+        waves = sine_integrals_in_waves(e, self._z, self._z0, self._dir)
+        if waves is not None:
+            # (the oscillations of Si(x) and cos(x) cancel in one phase: x*(Si(x) - pi/2) + cos(x) at oo is
+            # -sin(x)/x there, the limit 0, which the terms by themselves, AccumBounds(-1, 1) each, did not give)
+            moved = Limit(waves, self._z, self._z0, self._dir)
+            try:
+                rewritten = moved._doit_with_waves(False) if _has_waves(waves, self._z) \
+                    else moved._doit_or_rewrite(False, True)
+            except (NotImplementedError, ValueError, PoleError):
+                rewritten = self
+            if not isinstance(rewritten, Limit) and not rewritten.has(self._z):
+                return rewritten
         if isinstance(e, DefinedFunction) and len(e.args) == 1 and isinstance(e.args[0], Expr) \
                 and _has_waves(e.args[0], self._z):
             # through the function (the series of atan(x*(sin(x) + 1)) at oo mixes the logarithms of the bounds)

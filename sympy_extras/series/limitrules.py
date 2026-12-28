@@ -23,6 +23,8 @@
 - :func:`modulus_limit`: a product with ``exp(w)``, ``w`` with an
   imaginary part which is not bounded, tends to 0 or to the complex
   infinity with its modulus.
+- :func:`airy_ray_limit`: ``airyai`` and ``airyaiprime`` along a ray off
+  the real axis tend to 0 or to the complex infinity with their modulus.
 
 >>> from sympy_extras.core import Symbol, oo
 >>> from sympy_extras.functions import gamma, lambertw
@@ -51,7 +53,8 @@ from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras._timeout import attempt
 from sympy_extras.settings import settings
 
-__all__ = ['with_cases_at_poles', 'equivalent_limit', 'modulus_limit', 'dominant_modulus_limit', 'limit_by_gammas', 'without_catalan']
+__all__ = ['with_cases_at_poles', 'equivalent_limit', 'modulus_limit', 'dominant_modulus_limit', 'limit_by_gammas', 'without_catalan',
+           'airy_ray_limit']
 
 #: the errors by which the search for a limit says that it fails
 _FAILURES: Final = (NotImplementedError, ValueError, PoleError)
@@ -313,6 +316,60 @@ def _modulus(term: Expr, t: Symbol) -> Optional[tuple[Expr, bool]]:
             turns = turns or exponent.has(t)
             factors.append((real**2 + imaginary**2)**(exponent/2))
     return mul(*factors), turns
+
+
+#: how far from the boundaries of the sectors of the Airy function the direction must be
+_AIRY_MARGIN: Final = 1e-12
+
+
+def airy_ray_limit(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
+    """The limit of ``A*airyai(c*v)`` or ``A*airyaiprime(c*v)``, ``A`` and
+    ``c`` nonzero numbers, ``c`` not real, ``v`` real tending to ``oo`` or
+    ``-oo``: along the ray ``|arg(c*v)| = theta < pi``, ``airyai(w) ~
+    exp(-zeta)/(2*sqrt(pi)*w**(1/4))`` and ``airyaiprime(w) ~
+    -w**(1/4)*exp(-zeta)/(2*sqrt(pi))``, ``zeta = 2*w**(3/2)/3`` (DLMF
+    9.7.5, 9.7.6), whose modulus tends to 0 for ``theta < pi/3`` and to
+    infinity for ``pi/3 < theta < pi``, where the phase turns too
+    (``theta != 2*pi/3``): the limit is ``zoo``, as that of ``exp(I*x)*
+    exp(x)`` at ``oo`` (known bugs, batch 31: ``airyai(I*x)`` at ``oo``
+    stayed unevaluated). ``None`` for another expression, and on the
+    boundaries ``pi/3`` and ``2*pi/3``.
+
+    >>> from sympy_extras.core import I, Symbol, oo, sqrt
+    >>> from sympy_extras.functions import airyai, airyaiprime
+    >>> x = Symbol('x')
+    >>> airy_ray_limit(airyai(I*x), x, oo, '-'), airy_ray_limit(airyaiprime((2 + I)*x), x, oo, '-')
+    (zoo, 0)
+    """
+    import cmath
+    import math
+    from sympy_extras._numeric import reliable_complex
+    from sympy_extras.functions.special.bessel import AiryAi, AiryAiPrime
+    moved, t, point = _on_the_way(e, z, z0, dir)
+    constant, node = moved.as_independent(t, as_Add=False)
+    if not isinstance(node, (AiryAi, AiryAiPrime)) or not constant.is_number or constant.is_zero is not False:
+        return None
+    c, v = as_expr(node.args[0]).as_independent(t, as_Add=False)
+    if not c.is_number or v.is_extended_real is not True:
+        return None
+    try:
+        end = limit(v, t, point, '+') if point == 0 else limit(v, t, oo)
+    except _FAILURES:
+        return None
+    if isinstance(end, NegativeInfinity):
+        c = -c
+    elif not isinstance(end, Infinity):
+        return None
+    direction = reliable_complex(c, 30)
+    if direction is None or direction == 0:
+        return None
+    theta = abs(cmath.phase(direction))
+    if theta < _AIRY_MARGIN or theta > math.pi - _AIRY_MARGIN:
+        return None  # (on the real axis: the other rules)
+    grows, turns = -math.cos(1.5*theta), math.sin(1.5*theta)
+    if abs(grows) < _AIRY_MARGIN or abs(turns) < _AIRY_MARGIN:
+        return None
+    return Integer(0) if grows < 0 else zoo
 
 
 def modulus_limit(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:

@@ -113,9 +113,13 @@ def test_integer_of_unknown_sign() -> None:
     i = Symbol('i', integer=True)
     s = summation(binomial(i, k)**2, (k, 0, i))
     assert isinstance(s, Piecewise)
-    assert s.args[0].expr == binomial(2*i, i)
+    # (known bugs, batch 31: the terms vanish below k = 0, so that Karr's sums for i <= -1 are the case 0 before
+    # it, and the branch of the closed form holds at every other integer)
+    assert s.args[0].expr == 0 and s.args[-1].expr == binomial(2*i, i)
     for v in range(0, 6):
         assert s.subs(i, v) == direct(binomial(Integer(v), k)**2, 0, v)
+    for v in range(-4, 0):
+        assert s.subs(i, v) == -direct(binomial(Integer(v), k)**2, v + 1, -1)
 
 
 def test_combinatorial_form_keeps_values() -> None:

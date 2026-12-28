@@ -52,6 +52,7 @@ from fractions import Fraction
 from functools import partial
 from typing import Final, Optional, Sequence, Union
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.core.add import add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.containers import Tuple
@@ -3202,6 +3203,7 @@ def _integer_linear_system(equations: Sequence[Expr], conditions: Sequence[Boole
     return condition_set(Tuple(*names), condition, solutions)
 
 
+@evaluating
 def solve(equations: Union[Statement, Sequence[Statement]],
           symbols: Union[None, Symbol, Sequence[Symbol]] = None,
           assumptions: Assumptions = None, domain: Optional[Set] = None, cases: bool = False,

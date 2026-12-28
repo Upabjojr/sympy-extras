@@ -29,6 +29,7 @@ import itertools
 import re
 from typing import AbstractSet, Callable, Optional
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.core.accumbounds import AccumBounds
 from sympy_extras.core.add import Add
 from sympy_extras.core.basic import Basic
@@ -610,6 +611,7 @@ def _with(case: Boolean, assumptions: Assumptions) -> list[BooleanLike]:
     return extra
 
 
+@evaluating
 def limit(expr: ExprLike, x: Symbol, x0: ExprLike, direction: str = '+', assumptions: Assumptions = None,
           domain: Optional[Set] = None, cases: bool = False) -> Expr:
     """The limit of ``expr`` as ``x`` tends to ``x0`` under assumptions on
@@ -1480,6 +1482,7 @@ def _condition(formula: Boolean) -> Boolean:
     return simplified
 
 
+@evaluating
 def limit_seq(expr: ExprLike, n: Symbol, assumptions: Assumptions = None, domain: Optional[Set] = None) -> Expr:
     """The limit of the sequence ``expr`` as the integer ``n`` tends to
     infinity under assumptions on the parameters (SymPy's ``limit_seq``
@@ -1551,6 +1554,7 @@ def _limit_seq_under(expr: Expr, n: Symbol, facts: Facts, assumptions: Assumptio
     return _limit_under(expr, n, oo, '-', facts, assumptions, depth, _sequence)
 
 
+@evaluating
 def series(expr: ExprLike, x: Symbol, x0: ExprLike = 0, n: int = 6, assumptions: Assumptions = None,
            domain: Optional[Set] = None) -> Expr:
     """The series expansion of ``expr`` about ``x0`` with the parameters

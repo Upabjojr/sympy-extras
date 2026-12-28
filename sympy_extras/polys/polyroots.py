@@ -70,6 +70,7 @@ from typing import Callable, Final, Optional, Sequence, Union
 
 import mpmath
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.exprtools import factor_terms
@@ -774,6 +775,7 @@ RootsResult = dict[Expr, int]
 
 
 # PORTED FROM SYMPY: sympy/polys/polyroots.py:roots
+@evaluating
 def roots(f: Union[Poly, ExprLike], *gens: ExprLike, cubics: bool = True, quartics: bool = True,
           multiple: bool = False, filter: Optional[str] = None,
           predicate: Optional[RootFilter] = None) -> Union[RootsResult, list[Expr]]:

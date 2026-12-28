@@ -34,6 +34,7 @@ from __future__ import annotations
 
 from typing import Optional, Sequence, Union
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.core.accumbounds import AccumBounds
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
@@ -475,6 +476,7 @@ def gosper_term(f: ExprLike, n: Symbol) -> Optional[Expr]:
 
 
 # PORTED FROM SYMPY: sympy/concrete/gosper.py:gosper_sum
+@evaluating
 def gosper_sum(f: ExprLike, k: Union[Symbol, tuple[Symbol, Expr, Expr]]) -> Optional[Expr]:
     """The sum of the hypergeometric term ``f`` by Gosper's algorithm:
     indefinite for a symbol, definite over ``(k, a, b)``; ``None`` when

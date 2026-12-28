@@ -51,6 +51,7 @@ from __future__ import annotations
 
 from typing import Final, Optional, Union
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
@@ -1826,6 +1827,7 @@ def _rounded_parts(s: Sum) -> dict[Basic, Basic]:
 
 
 # PORTED FROM SYMPY: sympy/concrete/summations.py:Sum.doit
+@evaluating
 def sum_doit(s: Sum, deep: bool = True, special_values: bool = True) -> Expr:
     """The sum evaluated: each limit summed by :func:`eval_sum`, the sum
     kept where no method works."""
@@ -1969,6 +1971,7 @@ def _where_converging(s: Expr, f: Expr, limits: Limits, special_values: bool,
     return piecewise(*pairs, (s if otherwise is None else otherwise, true))
 
 
+@evaluating
 def summation(f: ExprLike, *limits: LimitLike, special_values: bool = True) -> Expr:
     """The sum of ``f`` over the limits (SymPy's ``summation``:
     ``Sum(f, *limits).doit(deep=False)``), with a case for the isolated

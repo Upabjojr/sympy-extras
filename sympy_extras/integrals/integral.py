@@ -43,6 +43,7 @@ from typing import Final, Iterable, Mapping, Optional
 
 import mpmath
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.core.basic import Basic, NodePrinter
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import Subs
@@ -238,6 +239,7 @@ class Integral(Expr):
             result = result - self._function.subs(self._variable, lower) * lower.diff(s)
         return result
 
+    @evaluating
     def doit(self) -> Expr:
         """The integral by
         :func:`~sympy_extras.integrals.indefinite.indefinite_integral` or

@@ -30,6 +30,7 @@ from __future__ import annotations
 from fractions import Fraction
 from typing import Callable, Optional
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic, preorder_traversal
 from sympy_extras.core.expr import Expr, ExprLike, factors_of, to_expr
@@ -465,6 +466,7 @@ def _gammasimp(expr: Expr, as_comb: bool) -> Expr:
 
 
 # PORTED FROM SYMPY: sympy/simplify/gammasimp.py:gammasimp
+@evaluating
 def gammasimp(expr: ExprLike, generic: bool = False) -> Expr:
     """The expression with its gamma functions (and the functions
     rewritten as gamma) simplified.
@@ -570,6 +572,7 @@ def _gamma_as_comb(expr: Expr) -> Expr:
 
 
 # PORTED FROM SYMPY: sympy/simplify/combsimp.py:combsimp
+@evaluating
 def combsimp(expr: ExprLike, generic: bool = False) -> Expr:
     """The combinatorial expression (factorials, binomials, rising and
     falling factorials) simplified, as factorials and binomials; through

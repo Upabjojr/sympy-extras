@@ -27,6 +27,7 @@ from __future__ import annotations
 
 from typing import Optional
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
@@ -155,6 +156,7 @@ def _subsets(n: int) -> list[list[int]]:
 
 
 # PORTED FROM SYMPY: sympy/simplify/sqrtdenest.py:sqrtdenest
+@evaluating
 def sqrtdenest(expr: ExprLike, max_iter: int = 3) -> Expr:
     """The square roots of ``expr`` denested where possible (at most
     ``max_iter`` passes)."""

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 from typing import TypeVar
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.core.add import add
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.mul import mul
@@ -88,6 +89,7 @@ def _quotient_and_remainder(gens: tuple[Expr, ...], f: dict[Monomial, T], g: dic
 
 
 # PORTED FROM SYMPY: sympy/simplify/ratsimp.py:ratsimp
+@evaluating
 def ratsimp(expr: ExprLike) -> Expr:
     """The cancelled expression as the quotient of its numerator by its
     denominator plus the cancelled remainder over the denominator."""

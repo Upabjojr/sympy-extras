@@ -50,6 +50,7 @@ from __future__ import annotations
 
 from typing import Final, Optional
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.core.accumbounds import AccumBounds, accum_bounds
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
@@ -2240,6 +2241,7 @@ def _fibonacci_as_golden_ratio(e: Expr) -> Expr:
 
 
 # PORTED FROM SYMPY: sympy/series/limitseq.py:limit_seq
+@evaluating
 def limit_seq(expr: ExprLike, n: Optional[Symbol] = None, trials: int = 5) -> Optional[Expr]:
     """The limit of the sequence ``expr`` as the integer ``n`` tends to
     positive infinity, ``None`` when it is not found (the algorithm is

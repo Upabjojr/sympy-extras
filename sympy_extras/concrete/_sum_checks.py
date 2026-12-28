@@ -1718,19 +1718,24 @@ def _vanishing_below(f: Expr, i: Symbol) -> Optional[int]:
     functions and factorials of ``s*i + m`` with a rational ``m`` which is
     no integer, or a negative slope and no pole at most ``c``; rising and
     falling factorials ``rf(x, s*i + m)``, ``ff(x, s*i + m)`` of a rational
-    ``x`` which is no integer. The terms of ``rf(1/2, k)/factorial(k + 1)``
-    vanish for ``k <= -2``.
+    ``x`` which is no integer. A factor ``binomial(u, s*i + m)`` (``s > 0``)
+    vanishes where its lower argument is negative, and is finite at the
+    integers, as is one of an integer lower argument free of ``i`` or of a
+    negative slope. The terms of ``rf(1/2, k)/factorial(k + 1)`` vanish for
+    ``k <= -2``, those of ``binomial(n - k, k)`` for ``k <= -1``.
 
     >>> from sympy_extras.core import Rational, Symbol
-    >>> from sympy_extras.functions import factorial, gamma, rf
+    >>> from sympy_extras.functions import binomial, factorial, gamma, rf
     >>> from sympy_extras.concrete._sum_checks import _vanishing_below
     >>> k = Symbol('k', integer=True)
     >>> _vanishing_below(rf(Rational(1, 2), k)/factorial(k + 1), k), _vanishing_below(2**k/gamma(2*k + 3), k)
     (-2, -2)
     >>> _vanishing_below(gamma(k + 3)/factorial(k + 1), k) is None, _vanishing_below(1/factorial(k + 1)/k, k)
     (True, -2)
+    >>> _vanishing_below(binomial(Symbol('n', integer=True) - k, k), k)
+    -1
     """
-    from sympy_extras.functions.combinatorial.factorials import Factorial, FallingFactorial, RisingFactorial
+    from sympy_extras.functions.combinatorial.factorials import Binomial, Factorial, FallingFactorial, RisingFactorial
     from sympy_extras.functions.special.gamma_functions import Gamma
     from sympy_extras.polys.polyerrors import CoercionFailed, PolynomialError
     from sympy_extras.polys.polytools import factor_list
@@ -1772,6 +1777,23 @@ def _vanishing_below(f: Expr, i: Symbol) -> Optional[int]:
                 x, m = as_expr(base.args[0]), as_expr(base.args[1])
                 if not isinstance(x, Rational) or isinstance(x, Integer) or _linear_in(m, i) is None:
                     return None
+                continue
+            if isinstance(base, Binomial):
+                # (known bugs, batch 31: binomial(n - k, k), 0 for k <= -1) binomial(u, s*i + m) of an integer
+                # lower argument: 0 where it is negative, a polynomial in u elsewhere (finite)
+                lower = as_expr(base.args[1])
+                if exponent.p < 0:
+                    return None
+                if not lower.has(i):
+                    if not isinstance(lower, Integer):
+                        return None
+                    continue
+                form = _linear_in(lower, i)
+                if form is None or not isinstance(form[1], Integer):
+                    return None
+                poles = _gamma_threshold(form[0], form[1], -1)
+                if poles is not None and poles[0] == 'below':
+                    zero = poles[1] if zero is None else max(zero, poles[1])
                 continue
             if base.is_polynomial(i) is not True or base.free_symbols - {i}:
                 return None
@@ -1860,8 +1882,44 @@ def with_constant_below(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr) -> Ex
             if not isinstance(last, Integer) or last.p > c:
                 return False
         return True
-    return piecewise((constant, le(high, Integer(c))), *[(e, condition) for e, condition in branches
-                                                         if not within(condition)])
+    kept: list[tuple[Expr, Boolean]] = []
+    for e, condition in branches:
+        if within(condition):
+            continue
+        if _above(condition, high, c):
+            # (the rest of the integers: the branches after it are never reached; known bugs, batch 31, the sum
+            # of binomial(n - k, k) from 0 to n kept its unevaluated sum after 0 for n <= -1 and the
+            # Fibonacci numbers for n >= 0)
+            kept.append((e, and_()))
+            break
+        kept.append((e, condition))
+    return piecewise((constant, le(high, Integer(c))), *kept)
+
+
+def _above(condition: Boolean, high: Expr, c: int) -> bool:
+    """Whether ``condition`` is a conjunction of lower bounds of the
+    integer ``high`` by numbers which every integer above ``c`` satisfies
+    (``(n >= -1) & (n > -1/2)`` for ``c = -1``).
+
+    >>> from sympy_extras.core import Rational, Symbol
+    >>> from sympy_extras.concrete._sum_checks import _above
+    >>> n = Symbol('n', integer=True)
+    >>> _above((n >= -1) & (n > -Rational(1, 2)), n, -1), _above(n > 0, n, -1), _above(n < 5, n, -1)
+    (True, False, False)
+    """
+    from sympy_extras.core.relational import GreaterThan, LessThan, StrictGreaterThan, StrictLessThan
+    for part in (condition.args if isinstance(condition, And) else (condition,)):
+        if isinstance(part, (GreaterThan, StrictGreaterThan)) and part.lhs == high:
+            bound, strict = part.rhs, isinstance(part, StrictGreaterThan)
+        elif isinstance(part, (LessThan, StrictLessThan)) and part.rhs == high:
+            bound, strict = part.lhs, isinstance(part, StrictLessThan)
+        else:
+            return False
+        if not isinstance(bound, Rational):
+            return False
+        if not (bound.p < (c + 1)*bound.q if strict else bound.p <= (c + 1)*bound.q):
+            return False
+    return True
 
 
 def with_point_cases(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr, undefined: bool = True) -> Expr:
