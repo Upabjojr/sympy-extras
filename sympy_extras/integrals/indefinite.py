@@ -1089,6 +1089,73 @@ def _term_by_term(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr
     return constant*Sum(as_expr(term.subs(index, n)), (n, lower, upper))
 
 
+def order_integral(o: Expr, x: Symbol) -> Optional[Expr]:
+    """The integral of an order term in ``x`` alone: ``O(x**(n + 1))`` for
+    ``O(x**n)`` at 0 with ``n > -1``, ``O(x**(n + 1), (x, oo))`` for
+    ``O(x**n, (x, oo))`` with ``n < -1`` (``n`` rational). It is the order
+    of the antiderivative of the remainder which vanishes at the point:
+    ``|r(t)| <= C*|t|**n`` near the point gives ``|int_0^x r| <=
+    C*|x|**(n + 1)/(n + 1)``, and ``int_x^oo |r| <= C*x**(n + 1)/(-n - 1)``.
+    ``None`` elsewhere: where the integral of the remainder diverges at the
+    point (``O(1/x)`` and ``O(x**-2)`` at 0, ``O(1/x)`` and ``O(1)`` at
+    ``oo``) no antiderivative of it vanishes there, and the order of
+    another point or variable, or of another function, is not integrated.
+
+    >>> from sympy_extras.core import Symbol, O, oo
+    >>> from sympy_extras.integrals.indefinite import order_integral
+    >>> x = Symbol('x')
+    >>> order_integral(O(x**2), x), order_integral(O(x**-3, (x, oo)), x)
+    (O(x**3), O(x**(-2), (x, oo)))
+    >>> order_integral(O(1/x, (x, oo)), x) is None, order_integral(O(x**-2), x) is None
+    (True, True)
+    """
+    from sympy_extras.core.order import Order, order
+    if not isinstance(o, Order) or o.variables != (x,) or len(o.point) != 1:
+        return None
+    base = o.expr
+    n: Optional[Rational] = None
+    if isinstance(base, Rational) and base.p == 1 and base.q == 1:
+        n = Integer(0)
+    elif base == x:
+        n = Integer(1)
+    elif isinstance(base, Pow) and base.base == x and isinstance(base.exp, Rational):
+        n = base.exp
+    if n is None:
+        return None
+    point = o.point[0]
+    if point == 0 and bool(n > -1):
+        return order(x**(n + 1), (x, Integer(0)))
+    if point == oo and bool(n < -1):
+        return order(x**(n + 1), (x, oo))
+    return None
+
+
+def _with_order_term(f: Expr, x: Symbol, assumptions: Assumptions, special_values: bool,
+                     sympy_style: bool) -> Optional[Expr]:
+    """The integral of a sum with an order term in ``x`` (a series): that
+    of the other terms plus that of the order term
+    (:func:`order_integral`), the unevaluated ``Integral`` of the whole
+    when either is not found (SymPy moved an order term at ``oo`` to 0,
+    where it absorbed the integrated terms: ``integrate(1/x + O(x**-3, (x,
+    oo)), x)`` was ``O(x**(-2))``, sympy/sympy#32055 LO5). ``None`` without
+    an order term in ``x``."""
+    from sympy_extras.core.order import Order
+    terms = f.args if isinstance(f, Add) else (f,)
+    orders = [t for t in terms if isinstance(t, Order) and t.has(x)]
+    if not orders:
+        return None
+    if len(orders) != 1:
+        return Integral(f, x)
+    rest = add(*[as_expr(t) for t in terms if t is not orders[0]])
+    integrated = order_integral(orders[0], x)
+    if integrated is None or rest.has(Order):
+        return Integral(f, x)
+    antiderivative = _indefinite(rest, x, assumptions, special_values, sympy_style) if rest.has(x) else rest*x
+    if is_unevaluated(antiderivative):
+        return Integral(f, x)
+    return antiderivative + integrated
+
+
 def _undone_derivative(d: Expr, x: Symbol) -> Optional[Expr]:
     """An antiderivative in ``x`` of ``d``, a ``Derivative`` with a
     positive integer order in ``x`` (one order less) or ``Subs(Derivative(
@@ -1397,7 +1464,12 @@ def indefinite_integral(f: ExprLike, x: Symbol, assumptions: Assumptions = None,
     integrand with ``exp(u)**v`` or ``log(exp(u))`` and an ``x`` not known
     real has its antiderivative checked at complex points too, where
     ``log(exp(x))`` is not ``x`` (``x*exp(x)**x`` stays unevaluated, its
-    ``exp(x**2)/2`` holds for a real ``x``). See ``docs/conventions.md``.
+    ``exp(x**2)/2`` holds for a real ``x``). A series with an order term
+    in ``x`` is integrated term by term: ``O(x**n)`` at 0 gives
+    ``O(x**(n + 1))`` for ``n > -1``, ``O(x**n, (x, oo))`` gives
+    ``O(x**(n + 1), (x, oo))`` for ``n < -1``, and the integral of any other
+    order term is left unevaluated (:func:`order_integral`). See
+    ``docs/conventions.md``.
 
     Parameters
     ==========
@@ -1473,6 +1545,9 @@ def _indefinite(f: Expr, x: Symbol, assumptions: Assumptions, special_values: bo
     termwise = _term_by_term(f, x, assumptions)
     if termwise is not None:
         return termwise
+    with_order = _with_order_term(f, x, assumptions, special_values, sympy_style)
+    if with_order is not None:
+        return with_order
     found = verified_antiderivative(f, x, assumptions)
     if found is None:
         return Integral(f, x)
