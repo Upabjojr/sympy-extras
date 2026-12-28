@@ -50,7 +50,6 @@ References
 Examples
 ========
 
->>> import sympy_extras.interop  # SymPy's routes of indefinite, if reached
 >>> from sympy_extras.core import Function, Symbol
 >>> from sympy_extras.solvers.first_order import riccati_ode
 >>> x = Symbol('x')
@@ -195,7 +194,6 @@ def chini_ode(equation: Basic, f: AppliedUndef) -> Optional[Basic]:
     Examples
     ========
 
-    >>> import sympy_extras.interop  # SymPy's routes of indefinite, if reached
     >>> from sympy_extras.core import Function, Symbol
     >>> from sympy_extras.solvers.first_order import chini_ode
     >>> x = Symbol('x')
@@ -278,7 +276,6 @@ def abel_ode(equation: Basic, f: AppliedUndef) -> Optional[Basic]:
     Examples
     ========
 
-    >>> import sympy_extras.interop  # SymPy's routes of indefinite, if reached
     >>> from sympy_extras.core import Function, Symbol
     >>> from sympy_extras.solvers.first_order import abel_ode
     >>> x = Symbol('x')
@@ -434,7 +431,6 @@ def riccati_ode(equation: Basic, f: AppliedUndef, special_values: bool = True) -
     Examples
     ========
 
-    >>> import sympy_extras.interop  # SymPy's routes of indefinite, if reached
     >>> from sympy_extras.core import Function, Symbol
     >>> from sympy_extras.solvers.first_order import riccati_ode
     >>> x = Symbol('x')
@@ -588,7 +584,6 @@ def riccati_by_substitution(equation: Basic, f: AppliedUndef) -> Optional[Basic]
     Examples
     ========
 
-    >>> import sympy_extras.interop  # SymPy's routes of indefinite, if reached
     >>> from sympy_extras.core import Function, Symbol
     >>> from sympy_extras.functions import cos, sin
     >>> from sympy_extras.solvers.first_order import riccati_by_substitution
@@ -678,7 +673,6 @@ def bernoulli_relation(equation: Basic, f: AppliedUndef) -> Optional[Basic]:
     Examples
     ========
 
-    >>> import sympy_extras.interop  # SymPy's routes of indefinite, if reached
     >>> from sympy_extras.core import Function, Symbol, sqrt
     >>> from sympy_extras.solvers.first_order import bernoulli_relation
     >>> x = Symbol('x')
@@ -741,7 +735,6 @@ def dsolve_first_order(equation: Basic, f: AppliedUndef, special_values: bool = 
     Examples
     ========
 
-    >>> import sympy_extras.interop  # SymPy's integrate and dsolve (the *_of_core functions)
     >>> from sympy_extras.core import Function, Symbol, Eq
     >>> from sympy_extras.solvers.first_order import dsolve_first_order
     >>> x = Symbol('x')
@@ -1192,7 +1185,6 @@ def solvable_for_y_ode(equation: Basic, f: AppliedUndef) -> Optional[list[Eq]]:
     Examples
     ========
 
-    >>> import sympy_extras.interop  # SymPy's routes of indefinite, if reached
     >>> from sympy_extras.core import Function, Symbol, Eq
     >>> from sympy_extras.functions import cos, sin
     >>> from sympy_extras.solvers.first_order import solvable_for_y_ode

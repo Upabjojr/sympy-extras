@@ -321,27 +321,22 @@ of the generic formula), as `definite_integral` and the ODE solvers do
 off (the functions pass it to one another for their inner sums).
 
 ```python
->>> from sympy import symbols, binomial, log
+>>> from sympy_extras.core import symbols
+>>> from sympy_extras.functions import binomial
 >>> from sympy_extras.concrete.dirichlet import dirichlet_series
 >>> from sympy_extras.concrete.qhyper import qgosper_term
->>> y, s = symbols('y s')
->>> k, n = symbols('k n')
->>> from sympy_extras.core import Symbol as CoreSymbol
->>> from sympy_extras.functions import binomial as core_binomial
->>> y_, k_, n_ = CoreSymbol('y'), CoreSymbol('k'), CoreSymbol('n')
->>> zeilberger_sum(k_*y_**k_, (k_, 0, n_), n_)
+>>> y, s, k, n, q = symbols('y s k n q')
+>>> zeilberger_sum(k*y**k, (k, 0, n), n)
 Piecewise((n*(n + 1)/2, Eq(y, 1)), ((-n*y**(n + 1) + n*y**(n + 2) + y - y**(n + 1))/(y - 1)**2, True))
->>> karr_term(y_**k_, k_)
+>>> karr_term(y**k, k)
 Piecewise((k, Eq(y, 1)), (y**k/(y - 1), True))
->>> q_ = CoreSymbol('q')
->>> qgosper_sum(q_**(2*k_), (k_, 0, n_), q_)
+>>> qgosper_sum(q**(2*k), (k, 0, n), q)
 Piecewise((n + 1, Eq(q, -1) | Eq(q, 1)), (q**(2*n + 2)/((q - 1)*(q + 1)) - 1/((q - 1)*(q + 1)), True))
->>> qgosper_term(q_**k_, k_, q_)
+>>> qgosper_term(q**k, k, q)
 Piecewise((k, Eq(q, 1)), (q**k/(q - 1), True))
->>> definite_sum(core_binomial(n_, k_)*y_**k_/(k_ + 1), (k_, 0, n_))
+>>> definite_sum(binomial(n, k)*y**k/(k + 1), (k, 0, n))
 Piecewise((1, Eq(y, 0) & (re(n) >= 0)), (Sum(0**k*binomial(n, k)/(k + 1), (k, 0, n)), Eq(y, 0)), ((y*(y + 1)**n + (y + 1)**n - 1)/(y*(n + 1)), True))
->>> s_ = CoreSymbol('s')
->>> dirichlet_series((-1)**(n_ + 1)/n_**s_, n_)
+>>> dirichlet_series((-1)**(n + 1)/n**s, n)
 (Piecewise((log(2), Eq(s, 1)), ((1 - 2**(1 - s))*zeta(s), True)), re(s) > 0)
 
 ```

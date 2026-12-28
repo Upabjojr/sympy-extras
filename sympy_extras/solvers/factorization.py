@@ -592,7 +592,6 @@ def variation_of_parameters(L: LinearOperator, basis: list[Expr], rhs: Expr) -> 
     Examples
     ========
 
-    >>> import sympy_extras.interop  # SymPy's routes of indefinite, if reached
     >>> from sympy_extras.core import Integer, Symbol
     >>> from sympy_extras.functions import exp
     >>> from sympy_extras.simplify.simplify import simplify
@@ -667,7 +666,6 @@ def solve_factored(factors: Sequence[LinearOperator], solver: Solver) -> list[Ex
     Examples
     ========
 
-    >>> import sympy_extras.interop  # SymPy's routes of indefinite, if reached
     >>> from sympy_extras.core import Integer, Symbol
     >>> from sympy_extras.solvers.linear_ode import LinearOperator, hyperexponential_solutions
     >>> from sympy_extras.solvers.factorization import solve_factored

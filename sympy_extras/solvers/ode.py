@@ -39,7 +39,6 @@ References
 Examples
 ========
 
->>> import sympy_extras.interop  # SymPy's dsolve, solve and integrate (the *_of_core functions)
 >>> from sympy_extras.core import Function, symbols
 >>> from sympy_extras.solvers.ode import dsolve_lie
 >>> x = symbols('x')
@@ -261,7 +260,6 @@ def canonical_coordinates(symmetry: Symmetry, timeout: Optional[float] = DEFAULT
     Examples
     ========
 
-    >>> import sympy_extras.interop  # SymPy's routes of indefinite, if reached
     >>> from sympy_extras.core import Function, symbols
     >>> from sympy_extras.solvers.ode import canonical_coordinates, ode_symmetries
     >>> x = symbols('x')
@@ -369,7 +367,6 @@ def reduce_order(ode: Equation, y: AppliedUndef, symmetry: Symmetry,
     Examples
     ========
 
-    >>> import sympy_extras.interop  # SymPy's integrate (the *_of_core functions)
     >>> from sympy_extras.core import Function, symbols
     >>> from sympy_extras.solvers.ode import reduce_order
     >>> from sympy_extras.solvers.lie import JetSpace, Symmetry
@@ -1171,7 +1168,6 @@ def dsolve_lie(ode: Equation, y: AppliedUndef, degree: int = 2, basis: Sequence[
     Examples
     ========
 
-    >>> import sympy_extras.interop  # SymPy's dsolve, solve and integrate (the *_of_core functions)
     >>> from sympy_extras.core import Function, symbols
     >>> from sympy_extras.solvers.ode import dsolve_lie
     >>> x = symbols('x')

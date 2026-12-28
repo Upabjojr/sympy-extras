@@ -72,9 +72,10 @@ The package implements the four pieces:
 The strips of the transforms are the convergence conditions:
 
 ```python
->>> from sympy import symbols, exp, sin, log, sqrt, Abs, oo, pi, cos, S
->>> from sympy_extras.integrals.definite_sympy import definite_integral
->>> from sympy_extras.integrals.mellin_sympy import mellin_transform
+>>> from sympy_extras.core import symbols, sqrt, oo, pi, S
+>>> from sympy_extras.functions import exp, sin, log, Abs, cos
+>>> from sympy_extras.integrals.definite import definite_integral
+>>> from sympy_extras.integrals.mellin import mellin_transform
 >>> x, k, s = symbols('x k s')
 >>> a, b = symbols('a b', positive=True)
 >>> mellin_transform(1/(1 + x), x, s)
@@ -113,7 +114,8 @@ Hadamard's finite part of a divergent Mellin-type integral (Marichev's
 regularisation).
 
 ```python
->>> from sympy import besselj, I
+>>> from sympy_extras.core import I
+>>> from sympy_extras.functions import besselj
 >>> definite_integral(exp(-a*x)*sin(b*x)*besselj(0, x), (x, 0, oo))
 I/(2*sqrt((a + I*b)**2 + 1)) - I/(2*sqrt((a - I*b)**2 + 1))
 >>> definite_integral(exp(-2*x)*cos(x)*besselj(0, x), (x, 0, oo))
@@ -137,7 +139,7 @@ excision dropped, so a double pole is regularised); symbolic endpoints go
 through the antiderivative with limits under the assumptions.
 
 ```python
->>> from sympy import sinh, atanh
+>>> from sympy_extras.functions import sinh, atanh
 >>> definite_integral(exp(-a*x)*sinh(b*x), (x, 0, oo), a > b)
 b/((a - b)*(a + b))
 >>> definite_integral(x*atanh(x), (x, 0, 1))
@@ -732,17 +734,16 @@ The driver tries, after the Mellin method and the residues:
   off by default.
 
 ```python
->>> from sympy import symbols, exp, sin, log, atan, cos, oo, pi
->>> from sympy_extras.integrals.definite_sympy import definite_integral
->>> from sympy_extras.integrals.telescoping_sympy import holonomic_ode
->>> from sympy_extras.integrals.parametric_sympy import parametric_integral
+>>> from sympy_extras.functions import atan
+>>> from sympy_extras.integrals.telescoping import holonomic_ode
+>>> from sympy_extras.integrals.parametric import parametric_integral
 >>> x = symbols('x')
 >>> p, t = symbols('p t', positive=True)
 >>> holonomic_ode(exp(-x**2)*cos(2*t*x), x, 0, oo, t)
 Eq(2*t*I(t) + Derivative(I(t), t), 0)
 >>> definite_integral(exp(-x**2)*cos(2*t*x), (x, 0, oo))
 sqrt(pi)*exp(-t**2)/2
->>> from sympy import besselj, gamma
+>>> from sympy_extras.functions import gamma
 >>> definite_integral(exp(-t*x)*besselj(0, x), (x, 0, oo))
 1/sqrt(t**2 + 1)
 >>> definite_integral(log(gamma(x)), (x, 0, 1))
@@ -763,7 +764,7 @@ log(p + 1)
 2*pi
 >>> definite_integral(exp(-(x - 1/x)**2), (x, 0, oo))
 sqrt(pi)/2
->>> from sympy import cosh, Abs
+>>> from sympy_extras.functions import cosh
 >>> definite_integral(x**2/cosh(x), (x, -oo, oo))
 pi**3/4
 >>> s = symbols('s', positive=True)
@@ -772,14 +773,14 @@ pi**3/4
 >>> n = symbols('n', positive=True)
 >>> definite_integral(1/(1 + x**n), (x, 0, oo), n > 1)
 pi/(n*sin(pi/n))
->>> from sympy_extras.integrals.brackets_sympy import ramanujan_master_theorem
->>> from sympy_extras.integrals.recognize_sympy import recognize_integral
+>>> from sympy_extras.integrals.brackets import ramanujan_master_theorem
+>>> from sympy_extras.integrals.recognize import recognize_integral
 >>> s = symbols('s')
 >>> ramanujan_master_theorem(exp(-x**2), x, s)
 MellinTransform(gamma(s/2)/2, (0, oo))
 >>> recognize_integral(1/(x**3 + 1), (x, 0, 1))
 log(2)/3 + sqrt(3)*pi/9
->>> from sympy_extras.integrals.asymptotic_sympy import asymptotic_integral
+>>> from sympy_extras.integrals.asymptotic import asymptotic_integral
 >>> asymptotic_integral(exp(-t*x)/(1 + x), x, 0, oo, t)
 2/t**3 - 1/t**2 + 1/t + O(t**(-4), (t, oo))
 >>> definite_integral(x**x, (x, 0, 1), numeric=True, digits=6)
@@ -811,19 +812,22 @@ elements (exact canonical fractions over `ZZ` in the generators, with
 denominators), the matrices of the parametric problems `FieldMatrix`;
 `risch/risch_sympy.py` is the face on SymPy objects
 (`risch_integrate`, `risch_antiderivative`, `is_nonelementary`,
-`rational_risch_de`).
+`rational_risch_de`). The native `risch_integrate` of `risch/risch.py`
+returns the antiderivative, a proven nonelementary part being a
+`NonElementaryIntegral` (the face's `risch_antiderivative` answers `None`
+and `is_nonelementary` `True` then; they have no native counterpart).
 
 ```python
->>> from sympy import symbols, tan, exp, log
->>> from sympy_extras.integrals.risch.risch_sympy import risch_antiderivative, is_nonelementary
+>>> from sympy_extras.functions import tan
+>>> from sympy_extras.integrals.risch.risch import risch_integrate, NonElementaryIntegral
 >>> x = symbols('x')
->>> risch_antiderivative(tan(x)**5, x)
+>>> risch_integrate(tan(x)**5, x)
 log(tan(x)**2 + 1)/2 + tan(x)**4/4 - tan(x)**2/2
->>> risch_antiderivative(exp(x)/((exp(x) + 1)**2 + 1), x)
+>>> risch_integrate(exp(x)/((exp(x) + 1)**2 + 1), x)
 atan(exp(x) + 1)
->>> risch_antiderivative(1/(x*(log(x)**2 + 1)), x)
+>>> risch_integrate(1/(x*(log(x)**2 + 1)), x)
 atan(log(x))
->>> is_nonelementary(exp(-x**2), x)
+>>> isinstance(risch_integrate(exp(-x**2), x), NonElementaryIntegral)
 True
 
 ```
@@ -844,15 +848,14 @@ What remains of the algebraic case is the general one (`sqrt(x + exp(x))`,
 `log(x)/sqrt(x**3 + 1)`: integral bases over `k[t]` for the derivation).
 
 ```python
->>> from sympy import sqrt
->>> risch_antiderivative(exp(x)*sqrt(exp(x) + 1), x)
+>>> risch_integrate(exp(x)*sqrt(exp(x) + 1), x)
 2*(exp(x) + 1)**(3/2)/3
->>> risch_antiderivative(log(x)/sqrt(x), x)
+>>> risch_integrate(log(x)/sqrt(x), x)
 2*sqrt(x)*log(x) - 4*sqrt(x)
->>> risch_antiderivative(x*exp(sqrt(x))/sqrt(x), x)
+>>> risch_integrate(x*exp(sqrt(x))/sqrt(x), x)
 (-4*sqrt(x) + 2*x + 4)*exp(sqrt(x))
->>> is_nonelementary(exp(x)/sqrt(x), x), is_nonelementary(x*sqrt(1 + exp(x)), x)
-(True, True)
+>>> [isinstance(risch_integrate(f, x), NonElementaryIntegral) for f in (exp(x)/sqrt(x), x*sqrt(1 + exp(x)))]
+[True, True]
 
 ```
 
@@ -876,8 +879,8 @@ left undone is the node `sympy_extras.integrals.integral.Integral`), and
 its native methods, checks and special values load no SymPy; SymPy's
 heuristic Risch integrator, Meijer G route and `integrate` are the last
 methods, reached through the face
-`sympy_extras.integrals.indefinite_sympy` (the functions on SymPy objects,
-used below), so that SymPy loads only when every native method failed. Powers times exponentials of powers,
+`sympy_extras.integrals.indefinite_sympy` (the functions on SymPy objects),
+so that SymPy loads only when every native method failed. Powers times exponentials of powers,
 `x**(v - 1)*exp(a*x**n + b)` with a symbolic `v`, go through the
 incomplete gamma function (`sympy_extras.integrals.exponential`, native,
 with its SymPy face `exponential_sympy`), in the real form
@@ -970,8 +973,7 @@ and mapped (which hide the binomial), cut where `z = 1`:
 1/2), (-3/4,), 4/5))/280 = 0.14558…`.
 
 ```python
->>> from sympy import symbols, sqrt, log, tan
->>> from sympy_extras.integrals.indefinite_sympy import indefinite_integral, verified_antiderivative
+>>> from sympy_extras.integrals.indefinite import indefinite_integral, verified_antiderivative
 >>> x = symbols('x')
 >>> indefinite_integral(sqrt(1 - x**2), x)
 x*sqrt(1 - x**2)/2 + asin(x)/2
@@ -983,7 +985,7 @@ atan(log(x))
 x*hyper((-1/2, 1/3), (4/3,), -x**3)
 >>> indefinite_integral(sqrt(x**7/(1 - 5*x**2)), x)
 Piecewise((2*sqrt(5)*x*sqrt(x**7/(1 - 5*x**2))*sqrt(5 - 1/x**2)*hyper((-7/4, 1/2), (-3/4,), 1/(5*x**2))/35, x < -sqrt(5)/5), (2*x*sqrt(x**7/(1 - 5*x**2))*sqrt(1 - 5*x**2)*hyper((1/2, 9/4), (13/4,), 5*x**2)/9, True))
->>> from sympy import Rational
+>>> from sympy_extras.core import Rational
 >>> a = symbols('a')
 >>> indefinite_integral((a + x**3)**Rational(-2, 3), x)
 Piecewise((-x/(x**3)**(2/3), Eq(a, 0)), (-x*(a/x**3 + 1)**(2/3)*hyper((1/3, 2/3), (4/3,), -a/x**3)/(a + x**3)**(2/3), x**3/a < -1), (x*(1 + x**3/a)**(2/3)*hyper((1/3, 2/3), (4/3,), -x**3/a)/(a + x**3)**(2/3), True))
@@ -1001,7 +1003,6 @@ returned alone. `verified_antiderivative` returns the generic
 antiderivative alone.
 
 ```python
->>> from sympy import exp, sin
 >>> a, b, k = symbols('a b k')
 >>> indefinite_integral(exp(k*x), x)
 Piecewise((exp(k*x)/k, Ne(k, 0)), (x, True))
@@ -1095,16 +1096,15 @@ the bound is left undecided, never answered. The module is native
 (objects of the core, no SymPy imported: dense polynomials over `QQ`,
 over the number field of a primitive element of the constants, over the
 fields of rational functions of the parameters, or `EX`);
-`sympy_extras.integrals.trager_sympy` is its face on SymPy objects, used
-below, which reaches the general curve through `curves_sympy` (the
-residues of a field without radicals written with `CRootOf`). A perfect square under the root keeps its root
+`sympy_extras.integrals.trager_sympy` is its face on SymPy objects,
+which reaches the general curve through `curves_sympy` (the residues of a
+field without radicals written with `CRootOf`); the examples below are
+native. A perfect square under the root keeps its root
 in the answer, `sqrt(x**2 + 2*x + 1)/(x + 1)` rather than `sign(x + 1)`,
 which is wrong for a complex `x` (sympy/sympy#30236).
 
 ```python
->>> from sympy import symbols, sqrt, log, Rational
->>> from sympy_extras.integrals.trager_sympy import trager_antiderivative, is_nonelementary_algebraic
->>> from sympy_extras.integrals.definite_sympy import definite_integral
+>>> from sympy_extras.integrals.trager import trager_antiderivative, is_nonelementary_algebraic
 >>> x = symbols('x')
 >>> trager_antiderivative(x/sqrt(x**4 + 1), x)
 log(x**2 + sqrt(x**4 + 1))/2
@@ -1172,12 +1172,11 @@ radicals through the monomial basis of the radicals, and
 `trager_antiderivative`, `trager_reduce` and `is_nonelementary_algebraic`
 fall back to this route for the integrands beyond one radical. The
 module is native (objects of the core, no SymPy imported);
-`sympy_extras.integrals.curves_sympy` is its face on SymPy objects,
-used below.
+`sympy_extras.integrals.curves_sympy` is its face on SymPy objects; the
+examples below are native.
 
 ```python
->>> from sympy import symbols, sqrt, cbrt
->>> from sympy_extras.integrals.curves_sympy import curve_antiderivative, is_nonelementary_on_curve
+>>> from sympy_extras.integrals.curves import curve_antiderivative, is_nonelementary_on_curve
 >>> x = symbols('x')
 >>> curve_antiderivative(1/(sqrt(x + 1) + sqrt(x - 1)), x)
 -x*sqrt(x - 1)/3 + x*sqrt(x + 1)/3 + sqrt(x - 1)/3 + sqrt(x + 1)/3
@@ -1223,13 +1222,12 @@ bounds found by `solve`, and unbounded outer variables allowed.
 
 The module `sympy_extras.integrals.regions` is native (core objects, no
 SymPy); the one-dimensional integrals are a typed `Integrator` given as
-`integrator=`, by default `definite_integral` on SymPy's side. The
-functions on SymPy objects, used below, are in
-`sympy_extras.integrals.regions_sympy`.
+`integrator=`, by default the native `definite_integral`. The
+functions on SymPy objects are in `sympy_extras.integrals.regions_sympy`;
+the examples below are native.
 
 ```python
->>> from sympy import symbols, exp
->>> from sympy_extras.integrals.regions_sympy import IntegralByRanges, integrate_by_ranges
+>>> from sympy_extras.integrals.regions import IntegralByRanges, integrate_by_ranges
 >>> x, y, z, r = symbols('x y z r')
 >>> IntegralByRanges(1, x**2 + y**2 < 1).doit()
 pi
@@ -1262,7 +1260,7 @@ not polynomial but monotone in the last variable (`y**2 < exp(x)`) are
 solved for it.
 
 ```python
->>> from sympy import Eq, log
+>>> from sympy_extras.core import Eq
 >>> integrate_by_ranges(1, Eq(x**2 + y**2, 1), measure='hausdorff')
 2*pi
 >>> integrate_by_ranges(y, Eq(x**2 + y**2, 1) & (y > 0), measure='hausdorff')
@@ -1360,14 +1358,13 @@ through the moments of the harmonics (Parseval's theorem justifies the
 interchange for two square-integrable factors):
 
 ```python
->>> from sympy import log
 >>> definite_integral(log(sin(x)), (x, 0, pi))
 -pi*log(2)
 >>> definite_integral(x*log(sin(x)), (x, 0, pi/2))
 -pi**2*log(2)/8 + 7*zeta(3)/16
 >>> definite_integral(log(sin(x))*log(cos(x)), (x, 0, pi/2))
 pi*(-pi**2 + 24*log(2)**2)/48
->>> from sympy_extras.integrals.series_sympy import fourier_integral
+>>> from sympy_extras.integrals.series import fourier_integral
 >>> a = symbols('a', positive=True)
 >>> fourier_integral(x**2/(1 - 2*a*cos(x) + a**2), x, 0, pi, [a < 1]).value
 pi*(-12*polylog(2, -a) - pi**2)/(3*(a**2 - 1))

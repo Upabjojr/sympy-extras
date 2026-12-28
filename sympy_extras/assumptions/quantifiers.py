@@ -173,7 +173,6 @@ class Quantifier(Boolean):
         Examples
         ========
 
-        >>> import sympy_extras.interop  # SymPy's simplify (core.bridge)
         >>> from sympy_extras.core import symbols, true
         >>> from sympy_extras.assumptions.quantifiers import ForAll
         >>> x, y, z = symbols('x y z')

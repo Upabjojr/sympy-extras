@@ -22,11 +22,11 @@ sympy-extras is becoming a standalone library.
 | Systems of polynomial equations: Gröbner bases | `groebner`, `solve_poly_system`, `nonlinsolve` | `Ideal` (elimination, saturation, radicals; `polys.ideals`) |
 | Non-polynomial equations: change of variables and polynomial side conditions | `solveset` (`_transolve`, `_solve_trig`, `_solve_radical`) | `solvers.transcendental`: kernels with side conditions, inverse-image database, assumptions on parameters, Lambert W fallback (both real branches) |
 | `Reduce` over the reals: cylindrical algebraic decomposition | — | `polys.cad`, `resolve`; the cylindrical output of `Reduce` and `CylindricalDecomposition` (bounds which are root functions, parametric `Root` objects): `cylindrical_formula`, `cylindrical_set`, `IndexedRoot`, and `solve` for systems of inequalities in several unknowns |
-| `Reduce` over the complex numbers: Gröbner bases | — | `polys.comprehensive`: comprehensive Gröbner systems (Kapur–Sun–Wang), `resolve(domain=S.Complexes)`; the solutions with the cases of the parameters: `solvers.parametric.parametric_cases` (triangular decomposition with the parameters as the smallest variables), `solve(..., cases=True)` |
+| `Reduce` over the complex numbers: Gröbner bases | — | `polys.comprehensive`: comprehensive Gröbner systems (Kapur–Sun–Wang), `resolve(domain=Complexes)`; the solutions with the cases of the parameters: `solvers.parametric.parametric_cases` (triangular decomposition with the parameters as the smallest variables), `solve(..., cases=True)` |
 | Linear and quadratic quantifier elimination (Loos–Weispfenning and Weispfenning virtual substitution) | — | `polys.virtual_substitution` (linear and quadratic cases), used first by `resolve` |
 | Linear Diophantine equations: Hermite normal form | `diophantine` (single equations), `hermite_normal_form` | `solvers.integers.linear_diophantine_system` (systems, with parameters) |
 | Linear Diophantine inequalities: Contejean–Devie | — | `solvers.integers.hilbert_basis`, `minimal_nonnegative_solutions` |
-| Presburger arithmetic (quantified linear integer formulas) | — | `solvers.integers.cooper`, `resolve(domain=S.Integers)` |
+| Presburger arithmetic (quantified linear integer formulas) | — | `solvers.integers.cooper`, `resolve(domain=Integers)` |
 | Univariate polynomial equations over the integers: Cucker–Koiran–Smale | `solveset(..., S.Integers)`, `diophantine` (integer roots by factorisation) | — |
 | Binary quadratic Diophantine equations: Hardy–Muskat–Williams, Gauss/Dirichlet/Lagrange (Pell) | `diophantine` (`diop_quadratic`, `diop_DN`) | — |
 | Thue equations (Tzanakis–de Weger, Bilu–Hanrot) | — | `solvers.thue_equation`: units of the order by enumeration and saturation, Baker–Wüstholz bound, de Weger's LLL reduction, enumeration |
@@ -83,10 +83,10 @@ condition describing the atom's truth there. No decomposition of the
 space is needed, so parameters do not slow it down.
 
 ```python
->>> from sympy import Eq, symbols
->>> from sympy_extras.assumptions.resolve_sympy import resolve
->>> from sympy_extras.assumptions.quantifiers_sympy import Exists, ForAll
->>> from sympy_extras.polys.virtual_substitution_sympy import eliminate_linear
+>>> from sympy_extras.core import Eq, symbols
+>>> from sympy_extras.assumptions.resolve import resolve
+>>> from sympy_extras.assumptions.quantifiers import Exists, ForAll
+>>> from sympy_extras.polys.virtual_substitution import eliminate_linear
 >>> a, b, x, y, z = symbols('a b x y z')
 >>> eliminate_linear((x > y) & (x < 1), x)
 y < 1
@@ -103,10 +103,10 @@ decomposition, which also simplifies the result when at most two free
 variables remain.
 
 ```python
->>> from sympy.abc import c
+>>> c = symbols('c')
 >>> resolve(ForAll(x, x**2 + b*x + c > 0))
 b**2 < 4*c
->>> from sympy_extras.polys.virtual_substitution_sympy import eliminate_quadratic
+>>> from sympy_extras.polys.virtual_substitution import eliminate_quadratic
 >>> eliminate_quadratic((x**2 < a) & (x > 1), x)
 a > 1
 
@@ -125,20 +125,21 @@ formulas are simplified with reduced Gröbner bases and radical
 membership.
 
 ```python
->>> from sympy import S, Ne
->>> from sympy_extras.polys.comprehensive_sympy import comprehensive_groebner_system
+>>> from sympy_extras.core import Ne
+>>> from sympy_extras.sets import Complexes, Integers, Reals
+>>> from sympy_extras.polys.comprehensive import comprehensive_groebner_system
 >>> for branch in comprehensive_groebner_system([a*x - b], [x], [a, b]):
 ...     print(branch)
 Branch([], [a], [a*x - b])
 Branch([a], [b], [1])
 Branch([a, b], [], [])
->>> resolve(Exists(x, Eq(a*x, 1)), domain=S.Complexes)
+>>> resolve(Exists(x, Eq(a*x, 1)), domain=Complexes)
 Ne(a, 0)
->>> resolve(Exists(x, Eq(x**2 + a*x + b, 0) & Eq(2*x + a, 0)), domain=S.Complexes)
+>>> resolve(Exists(x, Eq(x**2 + a*x + b, 0) & Eq(2*x + a, 0)), domain=Complexes)
 Eq(a**2 - 4*b, 0)
->>> resolve(ForAll(x, Exists(y, Eq(y**2, x))), domain=S.Complexes)
+>>> resolve(ForAll(x, Exists(y, Eq(y**2, x))), domain=Complexes)
 True
->>> resolve(Eq(x**2, 0) & Ne(x, 0), domain=S.Complexes)
+>>> resolve(Eq(x**2, 0) & Ne(x, 0), domain=Complexes)
 False
 
 ```
@@ -146,18 +147,17 @@ False
 ## Integers: linear systems, nonnegative solutions, Presburger arithmetic
 
 ```python
->>> from sympy import Mod
->>> from sympy_extras.assumptions.solve_sympy import solve
->>> from sympy_extras.solvers.integers_sympy import linear_diophantine_system, minimal_nonnegative_solutions, cooper
+>>> from sympy_extras.assumptions.solve import solve
+>>> from sympy_extras.solvers.integers import linear_diophantine_system, minimal_nonnegative_solutions, cooper
 >>> linear_diophantine_system([Eq(3*x + 5*y, 7)], [x, y])
 ([14 - 5*t0, 3*t0 - 7], [t0])
 >>> minimal_nonnegative_solutions([[3, -5]], [1])
 ([[2, 1]], [[5, 3]])
->>> solve(Eq(3*x + 5*y, 22), [x, y], (x >= 0) & (y >= 0), domain=S.Integers)
+>>> solve(Eq(3*x + 5*y, 22), [x, y], (x >= 0) & (y >= 0), domain=Integers)
 {(4, 2)}
 >>> cooper((3*x > y) & (3*x < y + 3), x)
 Eq(Mod(y + 1, 3), 0) | Eq(Mod(y + 2, 3), 0)
->>> resolve(ForAll(x, Exists(y, Eq(3*y, x) | Eq(3*y, x + 1) | Eq(3*y, x + 2))), domain=S.Integers)
+>>> resolve(ForAll(x, Exists(y, Eq(3*y, x) | Eq(3*y, x + 1) | Eq(3*y, x + 2))), domain=Integers)
 True
 
 ```
@@ -183,18 +183,18 @@ parameters, the conditions met along the way (`v > 0` when inverting
 `ConditionSet`.
 
 ```python
->>> from sympy import exp, sin, cos, log, sqrt, cbrt
+>>> from sympy_extras.functions import exp, sin, cos, log, sqrt, cbrt
 >>> solve(exp(2*x) - 3*exp(x) + 2, x, x > 0)
 {log(2)}
 >>> solve(Eq(sin(x) + cos(x), 1), x, (x > 0) & (x < 3))
 {pi/2}
->>> solve(Eq(log(x) + log(x - 1), log(2)), x, domain=S.Reals)
+>>> solve(Eq(log(x) + log(x - 1), log(2)), x, domain=Reals)
 {2}
->>> solve(Eq(exp(x), a), x, a > 0, domain=S.Reals)
+>>> solve(Eq(exp(x), a), x, a > 0, domain=Reals)
 {log(a)}
->>> solve(Eq(exp(x), a), x, domain=S.Reals)
+>>> solve(Eq(exp(x), a), x, domain=Reals)
 ConditionSet(x, a > 0, {log(a)})
->>> solve(Eq(sqrt(x + 1) + cbrt(x + 1), 2), x, domain=S.Reals)
+>>> solve(Eq(sqrt(x + 1) + cbrt(x + 1), 2), x, domain=Reals)
 {0}
 
 ```
@@ -207,13 +207,14 @@ tiled over the region asked for: explicitly when the region meets a few
 periods, and as a condition on `Mod(x, T)` when it meets infinitely many.
 
 ```python
->>> from sympy import Rational, Union, Interval, expand_trig
+>>> from sympy_extras.core import Rational
+>>> from sympy_extras.simplify.structure import is_zero
 >>> solve(sin(x) > 0, x, (x > 0) & (x < 10))
 Union(Interval.open(0, pi), Interval.open(2*pi, 3*pi))
 >>> below = solve(cos(x) < Rational(1, 3), x, (x > 0) & (x < 2))
->>> below, expand_trig(cos(below.start))
-(Interval.open(2*atan(sqrt(2)/2), 2), 1/3)
->>> solve(sin(x) > 0, x, domain=S.Reals)
+>>> below, is_zero(cos(below.start) - Rational(1, 3))
+(Interval.open(2*atan(sqrt(2)/2), 2), True)
+>>> solve(sin(x) > 0, x, domain=Reals)
 ConditionSet(x, Contains(Mod(x, 2*pi), Interval.open(0, pi)), Reals)
 
 ```
@@ -237,15 +238,14 @@ Mathematica's transcendental `Root` objects. Inequalities are solved
 through the same roots and the signs between them.
 
 ```python
->>> from sympy import cos, exp
->>> from sympy_extras.solvers.isolation_sympy import isolate_real_roots
+>>> from sympy_extras.solvers.isolation import isolate_real_roots
 >>> isolate_real_roots(x - cos(x), x)
 [TranscendentalRoot(x - cos(x), x, 5/8, 3/4)]
->>> solve(Eq(x, cos(x)), x, domain=S.Reals)
+>>> solve(Eq(x, cos(x)), x, domain=Reals)
 {TranscendentalRoot(x - cos(x), x, 5/8, 3/4)}
->>> solve(x**2 + cos(x) > 1, x, domain=S.Reals)
+>>> solve(x**2 + cos(x) > 1, x, domain=Reals)
 Union(Interval.open(-oo, 0), Interval.open(0, oo))
->>> solve(exp(x) - x - 2, x, domain=S.Reals)
+>>> solve(exp(x) - x - 2, x, domain=Reals)
 {-2 - LambertW(-exp(-2)), -2 - LambertW(-exp(-2), -1)}
 >>> _.args[1].evalf(20)
 1.1461932206205825852
@@ -266,28 +266,25 @@ of a parametric ratio examined one by one.
 parameters like `limit`.
 
 ```python
->>> from sympy import factorial, log
->>> from sympy.abc import n, p
->>> from sympy_extras.concrete.convergence_sympy import sum_convergence, product_convergence
+>>> from sympy_extras.functions import factorial
+>>> from sympy_extras.concrete.convergence import sum_convergence, product_convergence
 >>> from sympy_extras.concrete.dirichlet import dirichlet_series
->>> from sympy_extras.assumptions.limits_sympy import limit_seq
+>>> from sympy_extras.assumptions.limits import limit_seq
+>>> n, p = symbols('n p')
 >>> sum_convergence(x**n/n, n)
 (x >= -1) & (x < 1)
 >>> sum_convergence(1/n**p, n)
 p > 1
 >>> sum_convergence((-1)**n*n**p, n)
 p < 0
->>> from sympy import sin
 >>> sum_convergence(sin(n)/n, n)                # Dirichlet's test
 True
 >>> product_convergence(1 + x/n**2, n)
 True
 >>> limit_seq(a**n, n, assumptions=a > 0)
 Piecewise((oo, a > 1), (1, Eq(a, 1)), (0, a < 1))
->>> from sympy_extras.core import Symbol as CoreSymbol
 >>> from sympy_extras.functions import mobius
->>> n_, p_ = CoreSymbol('n'), CoreSymbol('p')
->>> dirichlet_series(mobius(n_)/n_**p_, n_)
+>>> dirichlet_series(mobius(n)/n**p, n)
 (1/zeta(p), re(p) > 1)
 
 ```
@@ -311,7 +308,7 @@ Piecewise((oo, a > 1), (1, Eq(a, 1)), (0, a < 1))
 ## Thue equations
 
 ```python
->>> from sympy_extras.solvers.thue_equation_sympy import thue
+>>> from sympy_extras.solvers.thue_equation import thue
 >>> thue(x**3 - 2*y**3, 1, x, y)
 [(-1, -1), (1, 0)]
 >>> thue(x**3 + x**2*y - 2*x*y**2 - y**3, 1, x, y)

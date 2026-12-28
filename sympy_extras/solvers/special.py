@@ -884,7 +884,6 @@ def special_solutions(equation: Basic, f: AppliedUndef) -> Optional[list[Expr]]:
     Examples
     ========
 
-    >>> import sympy_extras.interop  # SymPy's routes of indefinite, if reached
     >>> from sympy_extras.core import Function, Symbol, symbols
     >>> from sympy_extras.solvers.special import special_solutions
     >>> x, n = symbols('x n')

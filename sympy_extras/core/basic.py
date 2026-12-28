@@ -998,12 +998,11 @@ class Basic:
         Examples
         ========
 
-        >>> import sympy
         >>> from sympy_extras.core import Symbol
-        >>> from sympy_extras.interop import SymPyFunction
+        >>> from sympy_extras.functions import Exp, sin
         >>> x = Symbol('x')
-        >>> SymPyFunction(sympy.sin)(x).rewrite(sympy.exp)
-        -I*(exp(I*x) - exp(-I*x))/2
+        >>> sin(x).rewrite(Exp), sin(x).rewrite('exp')
+        (-I*(exp(I*x) - exp(-I*x))/2, -I*(exp(I*x) - exp(-I*x))/2)
         """
         if not args:
             return self

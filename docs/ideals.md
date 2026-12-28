@@ -67,12 +67,20 @@ coefficients to the rationals).
 
 ## Examples
 
+The examples are native: the `Ideal` of `sympy_extras.polys.ideals` is
+given its coefficient field (`domain=QQ`), and its bases and polynomials
+are typed ring elements and `DensePoly` objects, shown as expressions by
+`to_expr()` (the face `ideals_sympy` takes and returns SymPy's objects, see
+*The native ideals and the SymPy face* below).
+
 ```python
->>> from sympy.abc import x, y, z, t, d
->>> from sympy_extras.polys.ideals_sympy import Ideal
->>> I = Ideal([x*z - y**2, x**2 - y*z], x, y, z)
->>> I.groebner_basis()
-[Poly(x**2 - y*z, x, y, z, domain='QQ'), Poly(-x*z + y**2, x, y, z, domain='QQ')]
+>>> from sympy_extras.core import symbols
+>>> from sympy_extras.polys.domains import QQ
+>>> from sympy_extras.polys.ideals import Ideal
+>>> x, y, z, t, d = symbols('x y z t d')
+>>> I = Ideal([x*z - y**2, x**2 - y*z], x, y, z, domain=QQ)
+>>> [g.to_expr() for g in I.groebner_basis()]
+[x**2 - y*z, -x*z + y**2]
 >>> I.contains(x**3 - z**3), I.reduce(x**3)
 (False, x*y*z)
 >>> I.dimension(), I.degree()
@@ -89,16 +97,16 @@ which `x**3 = y**3`) and the `z` axis (where `x = y = 0`), four lines in
 all, hence degree 4. Saturating by `y` removes the axis:
 
 ```python
->>> lines = I.saturate(Ideal([y], x, y, z))
+>>> lines = I.saturate(Ideal([y], x, y, z, domain=QQ))
 >>> lines
 Ideal([x**2 - y*z, x*y - z**2, -x*z + y**2], x, y, z)
 >>> lines.degree(), lines.hilbert_polynomial(d)
 (3, 3)
 >>> I.quotient(lines)
 Ideal([x, y], x, y, z)
->>> Ideal([x], x, y).intersect(Ideal([y], x, y))
+>>> Ideal([x], x, y, domain=QQ).intersect(Ideal([y], x, y, domain=QQ))
 Ideal([x*y], x, y)
->>> Ideal([x**2, y**3], x, y).radical_contains(x*y)
+>>> Ideal([x**2, y**3], x, y, domain=QQ).radical_contains(x*y)
 True
 
 ```
@@ -106,18 +114,18 @@ True
 Zero-dimensional ideals:
 
 ```python
->>> J = Ideal([x**2 + y**2 - 1, x - y**2], x, y)
+>>> J = Ideal([x**2 + y**2 - 1, x - y**2], x, y, domain=QQ)
 >>> J.vector_space_dimension(), J.standard_monomials()
 (4, [1, y, x, x*y])
->>> J.univariate(y)
-Poly(y**4 + y**2 - 1, y, domain='QQ')
->>> J.minimal_polynomial(x + y, t)
-Poly(t**4 + 2*t**3 - 6*t - 1, t, domain='QQ')
->>> J.multiplication_matrix(y)
-Matrix([[0, 0, 0, 1], [1, 0, 0, 0], [0, 1, 0, -1], [0, 0, 1, 0]])
+>>> J.univariate(y).to_expr()
+y**4 + y**2 - 1
+>>> J.minimal_polynomial(x + y, t).to_expr()
+t**4 + 2*t**3 - 6*t - 1
+>>> J.multiplication_matrix(y) == [[0, 0, 0, 1], [1, 0, 0, 0], [0, 1, 0, -1], [0, 0, 1, 0]]
+True
 >>> J.is_radical(), J.is_maximal()
 (True, True)
->>> Ideal([x**2, y**2 - 2*y + 1], x, y).radical()
+>>> Ideal([x**2, y**2 - 2*y + 1], x, y, domain=QQ).radical()
 Ideal([x, y - 1], x, y)
 
 ```
@@ -136,8 +144,7 @@ solutions; the queries of `1`, `g` and `g**2` give the numbers of real
 solutions at which `g` is zero, positive and negative.
 
 ```python
->>> from sympy.abc import x, y
->>> from sympy_extras.polys.hermite_sympy import (count_real_solutions,
+>>> from sympy_extras.polys.hermite import (count_real_solutions,
 ...     count_complex_solutions, real_sign_counts, tarski_query)
 >>> count_real_solutions([x**2 + y**2 - 1, x - y], x, y)
 2
@@ -161,7 +168,7 @@ realizable conditions so far, and the conditions of count zero are
 dropped.
 
 ```python
->>> from sympy_extras.polys.hermite_sympy import sign_determination
+>>> from sympy_extras.polys.hermite import sign_determination
 >>> sign_determination([x**2 - 1, y**2 - 1], [x + y, x], x, y)
 {(-1, -1): 1, (0, -1): 1, (0, 1): 1, (1, 1): 1}
 
@@ -177,8 +184,8 @@ two seconds) to answer `False` before building a cylindrical algebraic
 decomposition, which must visit every cell to prove that there is none.
 
 ```python
->>> from sympy import Eq
->>> from sympy_extras.polys.hermite_sympy import decide_zero_dimensional
+>>> from sympy_extras.core import Eq
+>>> from sympy_extras.polys.hermite import decide_zero_dimensional
 >>> decide_zero_dimensional(Eq(x**2 + y**2, 1) & Eq(x*y, 1), [x, y])
 False
 
@@ -207,18 +214,17 @@ the real roots of `f`, and the multiplicities are those of the roots of
 the characteristic polynomial.
 
 ```python
->>> from sympy.abc import x, y, t
->>> from sympy_extras.polys.rur_sympy import rur
+>>> from sympy_extras.polys.rur import rur
 >>> R = rur([x**2 + y**2 - 1, x*y], x, y, t=t)
->>> R.form, R.polynomial
-(x + 2*y, Poly(t**4 - 5*t**2 + 4, t, domain='QQ'))
->>> R.denominator, R.numerators
-(Poly(4*t**3 - 10*t, t, domain='QQ'), [Poly(2*t**2 - 8, t, domain='QQ'), Poly(4*t**2 - 4, t, domain='QQ')])
->>> R.polynomials()
-[Poly(-1/3*t**3 + 4/3*t, t, domain='QQ'), Poly(1/6*t**3 - 1/6*t, t, domain='QQ')]
+>>> R.form, R.polynomial.to_expr()
+(x + 2*y, t**4 - 5*t**2 + 4)
+>>> R.denominator.to_expr(), [p.to_expr() for p in R.numerators]
+(4*t**3 - 10*t, [2*t**2 - 8, 4*t**2 - 4])
+>>> [p.to_expr() for p in R.polynomials()]
+[-t**3/3 + 4*t/3, t**3/6 - t/6]
 >>> R.solutions()
 [{x: 0, y: -1}, {x: -1, y: 0}, {x: 1, y: 0}, {x: 0, y: 1}]
->>> Ideal([x**2 - 2, y - x**3], x, y).rur(t).solutions()
+>>> Ideal([x**2 - 2, y - x**3], x, y, domain=QQ).rur(t).solutions()
 [{x: -sqrt(2), y: -2*sqrt(2)}, {x: sqrt(2), y: 2*sqrt(2)}]
 
 ```
@@ -242,7 +248,7 @@ dimension, are the equidimensional parts. No Gröbner basis of the ideal
 itself is needed.
 
 ```python
->>> K = Ideal([x**2*z - y**2*z, x**3*y - x*y**3, z**2*(x - y)], x, y, z)
+>>> K = Ideal([x**2*z - y**2*z, x**3*y - x*y**3, z**2*(x - y)], x, y, z, domain=QQ)
 >>> K.radical()
 Ideal([x**3*y - x*y**3, x*z - y*z], x, y, z)
 >>> K.equidimensional_parts()
@@ -265,9 +271,9 @@ factor answers the prime which is the saturation by the other factors.
 The primes are those over the rationals: `x**2 - 2*y**2` is one.
 
 ```python
->>> Ideal([x**2 - z, y**2 - z], x, y, z).minimal_primes()
+>>> Ideal([x**2 - z, y**2 - z], x, y, z, domain=QQ).minimal_primes()
 [Ideal([y**2 - z, x + y], x, y, z), Ideal([y**2 - z, x - y], x, y, z)]
->>> Ideal([x**2 - 2*y**2], x, y).is_prime()
+>>> Ideal([x**2 - 2*y**2], x, y, domain=QQ).is_prime()
 True
 
 ```
@@ -282,14 +288,14 @@ embedded point at the origin, and a plane with an embedded line and an
 embedded point on it:
 
 ```python
->>> Ideal([x**2, x*y], x, y).primary_decomposition()
+>>> Ideal([x**2, x*y], x, y, domain=QQ).primary_decomposition()
 [(Ideal([x], x, y), Ideal([x], x, y)), (Ideal([x**2, y], x, y), Ideal([x, y], x, y))]
->>> L = Ideal([x], x, y, z).intersect(Ideal([x**2, y], x, y, z)).intersect(Ideal([x**3, y**3, z], x, y, z))
+>>> L = Ideal([x], x, y, z, domain=QQ).intersect(Ideal([x**2, y], x, y, z, domain=QQ)).intersect(Ideal([x**3, y**3, z], x, y, z, domain=QQ))
 >>> L.associated_primes()
 [Ideal([x], x, y, z), Ideal([x, y], x, y, z), Ideal([x, y, z], x, y, z)]
 >>> L.minimal_primes()
 [Ideal([x], x, y, z)]
->>> L.is_primary(), Ideal([x**2, y**3], x, y).is_primary()
+>>> L.is_primary(), Ideal([x**2, y**3], x, y, domain=QQ).is_primary()
 (False, True)
 
 ```
@@ -317,7 +323,7 @@ embedded component at the origin; its primary component is the symbolic
 square, which contains a quintic not in `P**2`:
 
 ```python
->>> P = Ideal([x - t**3, y - t**4, z - t**5], t, x, y, z).eliminate([t])
+>>> P = Ideal([x - t**3, y - t**4, z - t**5], t, x, y, z, domain=QQ).eliminate([t])
 >>> (Q, prime), (E, M) = (P**2).primary_decomposition()
 >>> prime == P, M
 (True, Ideal([x, y, z], x, y, z))
@@ -341,8 +347,8 @@ The twisted cubic in `P^3` has the classical invariants (Macaulay2's
 documentation examples):
 
 ```python
->>> from sympy.abc import w
->>> C = Ideal([x*z - y**2, y*w - z**2, x*w - y*z], x, y, z, w)
+>>> w = symbols('w')
+>>> C = Ideal([x*z - y**2, y*w - z**2, x*w - y*z], x, y, z, w, domain=QQ)
 >>> C.dimension(), C.degree(), C.hilbert_series(t), C.hilbert_polynomial(d)
 (2, 3, (2*t + 1)/(1 - t)**2, 3*d + 1)
 
@@ -352,21 +358,21 @@ Changing the order (the walk for the positive-dimensional `I`, FGLM for
 `J`):
 
 ```python
->>> I.change_order('lex')
-[Poly(x**2 - y*z, x, y, z, domain='QQ'), Poly(x*y**2 - y*z**2, x, y, z, domain='QQ'), Poly(x*z - y**2, x, y, z, domain='QQ'), Poly(y**4 - y*z**3, x, y, z, domain='QQ')]
->>> J.change_order('lex')
-[Poly(x - y**2, x, y, domain='QQ'), Poly(y**4 + y**2 - 1, x, y, domain='QQ')]
+>>> [g.to_expr() for g in I.change_order('lex')]
+[x**2 - y*z, x*y**2 - y*z**2, x*z - y**2, y**4 - y*z**3]
+>>> [g.to_expr() for g in J.change_order('lex')]
+[x - y**2, y**4 + y**2 - 1]
 
 ```
 
-Orders with SymPy's own `groebner`:
+Block and weight orders (`sympy_extras.polys.orderings`; its face
+`orderings_sympy` gives the same orders to SymPy's own `groebner`):
 
 ```python
->>> from sympy import groebner
->>> from sympy_extras.polys.orderings_sympy import BlockOrder, WeightOrder
->>> list(groebner([t - x**2, t - y], t, x, y, order=BlockOrder([('grevlex', 1), ('grevlex', 2)])))
+>>> from sympy_extras.polys.orderings import BlockOrder, WeightOrder, grevlex, lex
+>>> [g.to_expr() for g in Ideal([t - x**2, t - y], t, x, y, domain=QQ).groebner_basis(BlockOrder([(grevlex, 1), (grevlex, 2)]))]
 [t - y, x**2 - y]
->>> list(groebner([x**2 - y, x*y - 1], x, y, order=WeightOrder((1, 3), 'lex')))
+>>> [g.to_expr() for g in Ideal([x**2 - y, x*y - 1], x, y, domain=QQ).groebner_basis(WeightOrder((1, 3), lex))]
 [x**3 - 1, -x**2 + y]
 
 ```
@@ -388,16 +394,14 @@ otherwise, and Bigatti's algorithm (`sympy_extras.polys.bigatti`) gives
 the Hilbert series.
 
 ```python
->>> from sympy_extras.core import symbols
->>> from sympy_extras.polys.domains import QQ, GF
->>> from sympy_extras.polys.ideals import Ideal as NativeIdeal
+>>> from sympy_extras.polys.domains import GF
 >>> a, b, c = symbols('a b c')
->>> J = NativeIdeal([a*c - b**2, a**2 - b*c], a, b, c, domain=QQ)
+>>> J = Ideal([a*c - b**2, a**2 - b*c], a, b, c, domain=QQ)
 >>> J.dimension(), J.degree(), J.eliminate([a])
 (1, 4, Ideal([b**4 - b*c**3], b, c))
 >>> [str(g) for g in J.change_order('lex')]
 ['a**2 - b*c', 'a*b**2 - b*c**2', 'a*c - b**2', 'b**4 - b*c**3']
->>> NativeIdeal([a**3 + 2*a + 1, b**2 - a], a, b, domain=GF(7)).is_maximal()
+>>> Ideal([a**3 + 2*a + 1, b**2 - a], a, b, domain=GF(7)).is_maximal()
 True
 
 ```
@@ -461,12 +465,11 @@ reduced basis being unique.
 >>> from sympy_extras.polys.rings import PolyRing, grevlex as tgrevlex, lex as tlex
 >>> from sympy_extras.polys.f4 import f4
 >>> T = PolyRing(TQQ, ['x', 'y', 'z'], tgrevlex)
->>> from sympy_extras.polys.interop import ring_from_sympy
->>> F = [ring_from_sympy(T, e) for e in (x**2 + y**2 + z**2 - 1, x + y + z, x*y*z - 1)]
+>>> F = [T.from_expr(e) for e in (x**2 + y**2 + z**2 - 1, x + y + z, x*y*z - 1)]
 >>> [str(g) for g in f4(F, T)]
 ['z**3 - 1/2*z - 1', 'y**2 + y*z + z**2 - 1/2', 'x + y + z']
 >>> P = PolyRing(TGF(7), ['x', 'y'], tlex)
->>> [str(g) for g in f4([ring_from_sympy(P, x**2 - y), ring_from_sympy(P, 3*y**2 - x)], P)]
+>>> [str(g) for g in f4([P.from_expr(x**2 - y), P.from_expr(3*y**2 - x)], P)]
 ['x + 4*y**2', 'y**4 + 3*y']
 
 ```
@@ -556,10 +559,9 @@ the exponent of `1 - t`) and `minimal_generators` are in
 `degree` and `hilbert_polynomial` use them.
 
 ```python
->>> from sympy.abc import t
->>> from sympy_extras.polys.hilbert_sympy import hilbert_numerator, hilbert_series
->>> hilbert_numerator([(2, 0, 0), (0, 3, 0), (0, 0, 5)], t)
-Poly(-t**10 + t**8 + t**7 - t**3 - t**2 + 1, t, domain='ZZ')
+>>> from sympy_extras.polys.hilbert import hilbert_numerator, hilbert_series
+>>> hilbert_numerator([(2, 0, 0), (0, 3, 0), (0, 0, 5)], t).to_expr()
+-t**10 + t**8 + t**7 - t**3 - t**2 + 1
 >>> hilbert_series([(1, 0, 1, 0), (0, 1, 0, 1)], 4, t)
 (t**2 + 2*t + 1)/(1 - t)**2
 
@@ -596,14 +598,14 @@ leading coefficients); `is_strong_groebner` checks the definition.
 >>> from sympy_extras.polys.domains import ZZ as TZZ
 >>> from sympy_extras.polys.stronggroebner import strong_groebner, strong_reduce, is_strong_groebner
 >>> Z = PolyRing(TZZ, ['x', 'y'], tlex)
->>> [str(g) for g in strong_groebner([ring_from_sympy(Z, 2*x), ring_from_sympy(Z, 3*y)], Z)]
+>>> [str(g) for g in strong_groebner([Z.from_expr(2*x), Z.from_expr(3*y)], Z)]
 ['x*y', '2*x', '3*y']
->>> [str(g) for g in strong_groebner([4, ring_from_sympy(Z, 2*x + 1)], Z)]   # 2x - 1, then 2, then 1 are in the ideal
+>>> [str(g) for g in strong_groebner([4, Z.from_expr(2*x + 1)], Z)]   # 2x - 1, then 2, then 1 are in the ideal
 ['1']
->>> G = strong_groebner([ring_from_sympy(Z, 2*x**2 + y), ring_from_sympy(Z, 3*x*y + 1)], Z)
+>>> G = strong_groebner([Z.from_expr(2*x**2 + y), Z.from_expr(3*x*y + 1)], Z)
 >>> [str(g) for g in G]
 ['x*y + 3*y**3 + 1', '2*x - 3*y**2', '9*y**3 + 2']
->>> str(strong_reduce(ring_from_sympy(Z, 2*x - 3*y**2), G)), str(strong_reduce(ring_from_sympy(Z, x), G)), is_strong_groebner(G)
+>>> str(strong_reduce(Z.from_expr(2*x - 3*y**2), G)), str(strong_reduce(Z.from_expr(x), G)), is_strong_groebner(G)
 ('0', 'x', True)
 
 ```
@@ -622,17 +624,18 @@ its images modulo primes after E. Arnold. The algorithm is native
 (`sympy_extras.polys.modulargroebner`, on the typed rings over `QQ` and
 `ZZ`, with F4 or Buchberger's algorithm over the typed `GF(p)` for the
 images); its SymPy face `sympy_extras.polys.modulargroebner_sympy` takes
-SymPy's ring elements, as below:
+SymPy's ring elements. The basis is that of Buchberger's algorithm
+(`sympy_extras.polys.buchberger`, a typed port of SymPy's):
 
 ```python
->>> from sympy import QQ, ring, lex
->>> from sympy.polys.groebnertools import groebner
->>> from sympy_extras.polys.modulargroebner_sympy import modular_groebner, ModularTrace
->>> R, u, v, w = ring("u,v,w", QQ, lex)
->>> F = [u**2 + v**2 + w**2 - 1, u*v - w/3, u + v - 2*w]
->>> modular_groebner(F, R)
-[u + v - 2*w, v**2 - 2*v*w + 1/3*w, w**2 - 2/15*w - 1/5]
->>> _ == groebner(F, R)
+>>> from sympy_extras.polys.buchberger import buchberger
+>>> from sympy_extras.polys.modulargroebner import modular_groebner, ModularTrace
+>>> R = PolyRing(TQQ, ['u', 'v', 'w'], tlex)
+>>> u, v, w = symbols('u v w')
+>>> F = [R.from_expr(e) for e in (u**2 + v**2 + w**2 - 1, u*v - w/3, u + v - 2*w)]
+>>> [str(g) for g in modular_groebner(F, R)]
+['u + v - 2*w', 'v**2 - 2*v*w + 1/3*w', 'w**2 - 2/15*w - 1/5']
+>>> modular_groebner(F, R) == buchberger(F, R)
 True
 
 ```
@@ -681,11 +684,13 @@ infinity modulo these primes. On the homogenisation the same primes give a
 candidate which fails the first test, and 11 discards them:
 
 ```python
->>> from sympy import primerange
->>> R, x, z, y = ring("x,z,y", QQ, lex)
+>>> from sympy_extras.ntheory.generate import primerange
+>>> R = PolyRing(TQQ, ['x', 'z', 'y'], tlex)
 >>> trace = ModularTrace()
->>> modular_groebner([x*(z + 210*y + 1), x*(z + 420*y + 2)], R, primes=primerange(2, 100), trace=trace)
-[x*z, x*y + 1/210*x]
+>>> G = modular_groebner([R.from_expr(x*(z + 210*y + 1)), R.from_expr(x*(z + 420*y + 2))], R,
+...                      primes=primerange(2, 100), trace=trace)
+>>> [str(g) for g in G]
+['x*z', 'x*y + 1/210*x']
 >>> trace.unlucky, trace.failed_verifications
 ([2, 3, 5, 7], 1)
 
