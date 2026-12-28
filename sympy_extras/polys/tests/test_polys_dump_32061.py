@@ -10,6 +10,7 @@ from sympy_extras.core import I, Integer, Rational, Symbol, sqrt
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import expand
 from sympy_extras.polys.domains import QQ, ZZ
+from sympy_extras.polys.domains.sparsepolynomialring import IntegerPolynomialRing
 from sympy_extras.polys.multifactor import zz_factor
 from sympy_extras.polys.polytools import Poly, cancel, factor, factor_list, gcd, gcd_list, lcm_list, sqf, sqf_list
 from sympy_extras.polys.rings import PolyRing
@@ -128,6 +129,22 @@ def test_wang_lifting_prime_keeps_the_images_coprime() -> None:
     R = PolyRing(ZZ, ['x', 'y'])
     c, ring_factors = zz_factor(R.from_expr(x**3 - 133*x**2 + x*y**2 + 264*x - 131*y**2 - 262))
     assert c == 1 and len(ring_factors) == 2
+
+
+def test_heuristic_gcd_has_a_positive_leading_coefficient() -> None:
+    # sympy/sympy#32061 FE7: when the gcd was found from an interpolated
+    # cofactor it had the sign of the argument: gcd(-h, h*(x + 1)) was -h
+    h = 5000*x + 5001*y + 1
+    f, g = -h, expand(h*(x + 1))
+    assert gcd(f, g) == gcd(g, f) == gcd(-f, g) == h
+    assert gcd_list([f, g]) == h
+    d, cf, cg = Poly(f, x, y).cofactors(Poly(g, x, y))
+    assert d.as_expr() == h and expand(d.as_expr()*cf.as_expr() - f) == 0 and expand(d.as_expr()*cg.as_expr() - g) == 0
+    p, q = -(5000*x + 5001), expand((5000*x + 5001)*(x + 1))
+    assert gcd(p, q) == gcd(q, p) == 5000*x + 5001
+    assert Poly(p, x).gcd(Poly(q, x)).as_expr() == 5000*x + 5001
+    R = IntegerPolynomialRing(['x', 'y'])
+    assert R.to_expr(R.gcd(R.from_expr(f), R.from_expr(g))) == h
 
 
 def test_gcd_and_lcm_of_one_element() -> None:
