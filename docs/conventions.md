@@ -122,6 +122,10 @@ function (see AGENTS.md).
 | [Implicit solutions of first order equations](#implicit-solutions-made-explicit) | explicit when every branch solves the equation wherever it is real (both real branches of `LambertW`, no translates by a period); `asin(y) = C1 + x` stays implicit | `dsolve_first_order`: the relation |
 | [Singular solutions of first order equations](#singular-solutions-of-equations-of-higher-degree) | listed after the general solutions, when real somewhere and no member of a family | the first solution only |
 | [Bernoulli's equation with a fractional power](#bernoullis-equation-with-a-fractional-power) | the relation `y**(1 - n) = v` | `y = v**(1/(1 - n))` where `v` is on the branch |
+| [Parameters in special function solutions of linear equations](#parameters-in-special-function-solutions-of-linear-equations) | generic in a symbolic exponent difference; cases of the lattice when it is a known integer, and where the `2F1` at the other point is undefined | substitute the values first |
+| [Which functions write the solutions](#which-functions-write-the-solutions) | named polynomials and elliptic integrals before Liouvillian forms; `1F1` for Laguerre; `W` as a Meijer G | `hyperexpand` |
+| [Second solutions by reduction of order](#second-solutions-by-reduction-of-order) | an elementary part plus the first solution times the special functions | none |
+| [Real forms of complex solutions](#real-forms-of-complex-solutions) | sines and cosines for a real equation | none |
 
 ## Undefined points
 
@@ -3388,5 +3392,129 @@ solves the equation only where `v` is on the branch of the power (`v >=
 ```python
 >>> solve_ode(y.diff(x) + y - x*sqrt(y), y)
 [Eq(sqrt(y(x)), C1*exp(-x/2) + x - 2)]
+
+```
+
+## Special function solutions of linear equations (ODE round, task OD)
+
+### Parameters in special function solutions of linear equations
+
+`special_solutions` (`solvers.special`, which `dsolve_linear` and
+`solve_ode` call) writes the solutions of the Bessel, Whittaker and
+Riemann (Gauss) equations. At a singular point the two solutions have
+exponents differing by `lambda`; when `lambda` is a symbol (`1 - c` for
+the Gauss equation, `2*mu` for Whittaker's, `m` for the associated
+Legendre equation), the answer is generic, as Mathematica's: the two
+solutions of the point, `hyper((a, b), (c,), x)` and `x**(1 - c)*hyper((a
+- c + 1, b - c + 1), (2 - c,), x)`, which coincide (or are undefined) at
+the integers `c`; substitute the value first to get the solutions there.
+When `lambda` is a known integer (a logarithmic point: Legendre's equation
+at `x = 1`, Laguerre's and Hermite's equations), the solution of the
+larger exponent there is taken with one at another singular point, and
+where a symbolic parameter makes the two coincide on a lattice, the
+lattice is a case: the second solution of Laguerre's equation is
+Whittaker's `W_{-kappa, 0}(-x)` where `n` is a nonnegative integer (where
+`W_{kappa, 0}(x)` is a multiple of the polynomial), and the second of
+Hermite's equation is the odd `1F1` where `n/2` is a nonnegative integer.
+The solution at the other point has the exponent `(1 + lambda)/2` there,
+except where `1 + lambda` is a nonpositive integer: its `2F1` is not
+defined there, and its limit is the first solution. For Legendre's
+equation (`lambda = 2*n + 1` at infinity) the case is `2*n + 2` a
+nonpositive integer, `n = -1, -3/2, -2, ...`, where the second solution is
+the one of exponent `-n` at infinity: at `n = -1, -2, ...` the solution of
+exponent `n + 1` is the polynomial `legendre(-n - 1, x)`, which is
+`legendre(n, x)`. `solve_ode` adds the isolated values at which a `2F1`
+of one of the branches is undefined (`n = 1/2` and `n = -3/2`, with
+complete elliptic integrals), although the branch which holds there is
+defined.
+
+```python
+>>> from sympy_extras.core import Function, Symbol, symbols
+>>> from sympy_extras.solvers.special import special_solutions
+>>> x = Symbol('x')
+>>> a, b, n = symbols('a b n')
+>>> y = Function('y')(x)
+>>> special_solutions(x*y.diff(x, 2) + (b - x)*y.diff(x) - a*y, y)
+[hyper((a,), (b,), x), x**(1 - b)*hyper((a - b + 1,), (2 - b,), x)]
+>>> special_solutions(x*y.diff(x, 2) + (1 - x)*y.diff(x) + n*y, y)
+[hyper((-n,), (1,), x), Piecewise((meijerg(((), (n + 3/2,)), ((1/2, 1/2), ()), -x)/sqrt(x), Contains(n, Naturals0)), (exp(x)*meijerg(((), (1/2 - n,)), ((1/2, 1/2), ()), x)/sqrt(x), True))]
+>>> special_solutions(y.diff(x, 2) - 2*x*y.diff(x) + 2*n*y, y)
+[hermite(n, x), Piecewise((x*hyper((1/2 - n/2,), (3/2,), x**2), Contains(n/2, Naturals0)), (hyper((-n/2,), (1/2,), x**2), True))]
+
+```
+
+The powers of the linear factors at the singular points are written `c -
+x` at the positive points `c` and `x - c` at the others, so that they are
+positive between the largest singular point below 0 and the smallest
+above: `(1 - x)**(5/12)`, not `(x - 1)**(5/12)`, for the Gauss equation
+on `(0, 1)`.
+
+### Which functions write the solutions
+
+A `2F1` of `(1 - u)/2` whose parameters are those of a classical family is
+written `legendre`, `chebyshevt`, `chebyshevu` (for any parameters),
+`gegenbauer` or `jacobi` (for symbolic ones) of `u`, of the degree `-a`
+(the functions of non-integer degree included); of Euler's two forms of a
+solution (the two exponents at the point sent to 1) the shorter is taken,
+so that the second solution of Chebyshev's equation is `sqrt(1 - x)*sqrt(x
++ 1)*chebyshevu(n - 1, x)`. A `2F1` with numbers which the native
+`hyperexpand` writes with complete elliptic integrals is written so. When
+an equation of the second order has no hyperexponential solution and
+these named functions give both solutions, they are taken before
+Kovacic's algorithm, whose Liouvillian forms of the same solutions
+(`exp(n*log(x + sqrt(x**2 - 1)))`) are longer.
+
+The confluent `1F1` is kept for Kummer's and Laguerre's equations:
+`laguerre(n, x)` and `assoc_laguerre` raise `ValueError` at a non-integer
+`n`, so a solution with a symbolic `n` could not be evaluated after a
+substitution. Whittaker's `W_{kappa, mu}(t)` is written `exp(t/2)*meijerg([],
+[1 - kappa], [mu + 1/2, 1/2 - mu], [], t)` (the Mellin–Barnes integral of DLMF
+§13.16), not `whitw`,
+which has no SymPy counterpart. The parabolic cylinder equations get
+`hermite(nu, s)`, of any index (the native `hermite` takes them all;
+SymPy's raises at negative numbers).
+
+```python
+>>> from sympy_extras.solvers.linear_ode import dsolve_linear
+>>> special_solutions((1 - x**2)*y.diff(x, 2) - 2*x*y.diff(x) + n*(n + 1)*y, y)
+[legendre(n, x), Piecewise(((x + 1)**n*hyper((-n, -n), (-2*n,), 2/(x + 1)), Contains(-2*n - 2, Naturals0)), ((x + 1)**(-n - 1)*hyper((n + 1, n + 1), (2*n + 2,), 2/(x + 1)), True))]
+>>> special_solutions(x*(1 - x**2)*y.diff(x, 2) + (1 - 3*x**2)*y.diff(x) - x*y, y)
+[elliptic_k(x**2), elliptic_k(1 - x**2)]
+>>> dsolve_linear((1 - x**2)*y.diff(x, 2) - x*y.diff(x) + n**2*y, y, special_values=False)
+[chebyshevt(n, x), sqrt(1 - x)*sqrt(x + 1)*chebyshevu(n - 1, x)]
+
+```
+
+### Second solutions by reduction of order
+
+With one solution `y1` known (a polynomial), the second is `y1*Integral(v)`
+for the hyperexponential solution `v` of the reduced equation, whose poles
+at the zeros of `y1` are ordinary points. Their part is integrated by
+Hermite's reduction, `Integral(v) = U*S + Integral(U*T)` with `S, T`
+rational and `U*T` without those poles, and the answer is written as
+`U` times a rational function plus `y1` times the special functions of
+the rest, without a rational content: for Hermite's equation of index 3
+`2*(1 - x**2)*exp(x**2) + sqrt(pi)*(2*x**3 - 3*x)*erfi(x)`, not
+`x**3 - 3*x/2` times a quotient by `8*x**2 - 4` with four terms, and no
+`Ei` at the roots of a Laguerre polynomial.
+
+```python
+>>> dsolve_linear(y.diff(x, 2) - 2*x*y.diff(x) + 6*y, y)
+[x**3 - 3*x/2, 2*(1 - x**2)*exp(x**2) + sqrt(pi)*(2*x**3 - 3*x)*erfi(x)]
+
+```
+
+### Real forms of complex solutions
+
+For an equation whose coefficients do not contain `I`, two solutions
+conjugate to each other (`I` replaced by `-I`) are replaced by their real
+and imaginary parts written with sines and cosines, without a numerical
+factor or a leading minus sign; they are combinations of the solutions, so
+solutions for all the values of the parameters, and real for real ones. A
+pair whose parts still contain `I` is kept.
+
+```python
+>>> dsolve_linear(y.diff(x, 2) + 2*y.diff(x)/x + y, y)
+[cos(x)/x, sin(x)/x]
 
 ```

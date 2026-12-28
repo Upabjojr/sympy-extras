@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from sympy import Eq, Function, Piecewise, Symbol, symbols, N, besselj, bessely, hyper, log, sqrt, Rational, Basic, S, exp
+from sympy import Eq, Function, Piecewise, Symbol, symbols, besselj, bessely, hyper, legendre, log, sqrt, Rational, Basic, S, exp
 from sympy.core.expr import Expr
 
 from sympy_extras.solvers.special_sympy import (special_solutions, bessel_solutions, whittaker_solutions,
@@ -14,8 +14,13 @@ _VALUES: dict[Basic, Basic] = {a: Rational(3, 10), b: Rational(17, 10), c: Ratio
 
 
 def _residual(equation: Expr, solution: Expr) -> float:
-    e = equation.subs(y, solution).doit().subs(_VALUES)
-    return max(float(abs(N(e.subs(x, v), 20))) for v in (Rational(7, 10), Rational(13, 10), Rational(21, 10)))
+    # evaluated natively: SymPy's hermite and jacobi raise at negative
+    # numerical indices, which the native functions take
+    from sympy_extras.interop import expr_from_sympy
+    native = expr_from_sympy(equation.subs(y, solution).doit())
+    e = native.subs({expr_from_sympy(k): expr_from_sympy(v) for k, v in _VALUES.items()})
+    return max(abs(complex(e.subs(expr_from_sympy(x), expr_from_sympy(v)).evalf(20)))
+               for v in (Rational(7, 10), Rational(13, 10), Rational(21, 10)))
 
 
 def _solved(equation: Expr, count: int = 2) -> list[Expr]:
@@ -46,17 +51,19 @@ def test_whittaker() -> None:
     _solved(y.diff(x, 2) + a*y.diff(x) + (-b**2*x**2 - c)*y)
     _solved(x*y.diff(x, 2) + (b - x)*y.diff(x) - a*y)              # Kummer
     _solved(y.diff(x, 2) + x*y.diff(x) + (n + 1)*y)
-    _solved(x*y.diff(x, 2) + (a + x)*y, count=1)                   # 2 mu integer: one solution
+    # 2 mu integer: M_{k,-mu} is not defined, W_{k,mu} (a Meijer G) is the second solution
+    _solved(x*y.diff(x, 2) + (a + x)*y)
     assert whittaker_m(S.Zero, Rational(1, 2), x) == x*exp(-x/2)*hyper((1,), (2,), x)
     assert whittaker_solutions(-x, x) is None
 
 
 def test_hypergeometric() -> None:
-    found = _solved((1 - x**2)*y.diff(x, 2) - 2*x*y.diff(x) + n*(n + 1)*y, count=1)   # Legendre
-    assert found[0].has(hyper((-n, n + 1), (1,), Rational(1, 2) - x/2))
+    found = _solved((1 - x**2)*y.diff(x, 2) - 2*x*y.diff(x) + n*(n + 1)*y)   # Legendre
+    assert found[0] == legendre(n, x)
     _solved(x*(1 - x)*y.diff(x, 2) + (c - (a + b + 1)*x)*y.diff(x) - a*b*y)             # Gauss
     _solved((1 - x**2)*y.diff(x, 2) - x*y.diff(x) + n**2*y)                             # Chebyshev
-    _solved(x*(x - 1)*y.diff(x, 2) + (2*x - 1)*y.diff(x) + a*y, count=1)
+    # logarithmic at 0 and 1: the second solution is the one at infinity
+    _solved(x*(x - 1)*y.diff(x, 2) + (2*x - 1)*y.diff(x) + a*y)
     # three finite regular singular points with infinity regular
     _solved(4*x**2*(x - 1)**2*(x - 2)**2*y.diff(x, 2) - y)
     # four singular points (Heun) are not hypergeometric
