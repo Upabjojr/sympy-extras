@@ -3,10 +3,12 @@ inequalities with the inverse hyperbolic (and trigonometric) functions,
 inverted on the pieces of their real domain where they are monotone
 (sympy/sympy#32063 IT3), and the rational solutions of a Riccati equation
 whose local exponents are in the field of the constants
-(sympy/sympy#32046 DR5), and the general solution of a Riccati equation
-with a single rational solution (sympy/sympy#32046 DR9). Every solution
-set is checked by sampling points inside, outside and at its ends with
-mpmath, every Riccati solution by substitution."""
+(sympy/sympy#32046 DR5), the general solution of a Riccati equation with
+a single rational solution (sympy/sympy#32046 DR9), and the equations
+and the inequality of cos(x/2)*cos(x + pi/4)*cot(x/2) (sympy/sympy#32063
+IT15). Every solution set is checked by sampling points inside, outside
+and at its ends with mpmath, every root against the changes of sign on a
+grid, every Riccati solution by substitution."""
 from __future__ import annotations
 
 from typing import Callable, Optional
@@ -18,11 +20,13 @@ from sympy_extras.assumptions.solve import solve
 from sympy_extras.core import E, Eq, Function, Integer, Rational, Symbol, oo, pi
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, as_expr
+from sympy_extras.core.function import expand
 from sympy_extras.core.logic import Boolean
-from sympy_extras.functions import abs_, acosh, acot, acoth, asec, asech, asinh, atanh
+from sympy_extras.functions import abs_, acosh, acot, acoth, asec, asech, asinh, atanh, cos, cot
 from sympy_extras.integrals.integral import Integral
 from sympy_extras.polys.polytools import cancel
 from sympy_extras.sets import ConditionSet, FiniteSet, Interval, Reals, Set, Union
+from sympy_extras.sets.fancysets import ImageSet, Integers
 from sympy_extras.settings import configure
 from sympy_extras.solvers.first_order import riccati_ode
 from sympy_extras.solvers.kovacic import rational_riccati
@@ -171,3 +175,73 @@ def test_riccati_with_a_single_hyperexponential_solution() -> None:
     residual = as_expr(as_expr(z.diff(X) - z - 2*z**2 - c).subs(derivative))
     assert cancel(residual) == 0
 
+
+def _value(e: Expr) -> mpmath.mpf:
+    value = reliable_complex(e, 30)
+    assert value is not None
+    return mpmath.mpf(value.real)
+
+
+def _sign_changes(g: Callable[[mpmath.mpf], mpmath.mpf], low: mpmath.mpf, high: mpmath.mpf,
+                  n: int) -> list[mpmath.mpf]:
+    found: list[mpmath.mpf] = []
+    previous = 0
+    for i in range(1, n):
+        v = low + (high - low)*i/n
+        s = int(mpmath.sign(g(v)))
+        if previous != 0 and s != 0 and s != previous:
+            found.append(v)
+        previous = s
+    return found
+
+
+def test_trigonometric_product_with_a_shifted_angle() -> None:
+    # cos(x/2)*cos(x + pi/4)*cot(x/2): the inequality took 9-13 s to give a
+    # ConditionSet, the equation and the equation of the derivative on [0,
+    # 4*pi] were ConditionSets (sympy/sympy#32063 IT15). cos(x + pi/4) is
+    # expanded, the half-angle substitution w = tan(x/4) gives a polynomial
+    # over QQ(sqrt(2)), and its real roots are those of its norm which it
+    # shares
+    f = cos(x/2)*cos(x + pi/4)*cot(x/2)
+
+    def F(v: mpmath.mpf) -> mpmath.mpf:
+        return mpmath.cos(v/2)*mpmath.cos(v + mpmath.pi/4)*mpmath.cot(v/2)
+
+    window = Interval(Integer(0), 4*pi)
+    four_pi = 4*mpmath.pi
+    roots = solve(Eq(f, 2), x, domain=window)
+    assert isinstance(roots, FiniteSet) and len(roots.args) == 2
+    values = sorted(_value(as_expr(r)) for r in roots.args)
+    # (the change of sign at 2*pi is the pole)
+    changes = _sign_changes(lambda v: F(v) - 2, mpmath.mpf(0), four_pi, 2000)
+    assert len(changes) == 3 and abs(changes[2] - 2*mpmath.pi) < 0.01
+    for value, change in zip(values, changes):
+        assert abs(F(value) - 2) < 1e-10 and abs(value - change) < 0.01
+    # the periodic family over the reals: the roots in [0, 4*pi) plus 4*pi*k
+    family = solve(Eq(f, 2), x)
+    assert isinstance(family, Union) and len(family.args) == 2
+    starts: list[mpmath.mpf] = []
+    for member in family.args:
+        assert isinstance(member, ImageSet) and member.base_sets == (Integers,)
+        k = member.variables[0]
+        image = as_expr(member.image)
+        assert expand(image.diff(k)) == 4*pi
+        starts.append(_value(as_expr(image.subs(k, 0))))
+    assert all(abs(a - b) < 1e-20 for a, b in zip(sorted(starts), values))
+    critical = solve(Eq(f.diff(x), 0), x, domain=window)
+    assert isinstance(critical, FiniteSet) and len(critical.args) == 6
+    derivative = lambda v: mpmath.diff(F, v)
+    changes = _sign_changes(derivative, mpmath.mpf(0), four_pi, 2000)
+    for value, change in zip(sorted(_value(as_expr(r)) for r in critical.args), changes):
+        assert abs(derivative(value)) < 1e-10 and abs(value - change) < 0.01
+    below = solve(f < 2, x)
+    checked = 0
+    for i in range(-60, 60):
+        v = Rational(i*7, 23)
+        member = below.contains(v)
+        if i == 0:
+            continue
+        assert member in (True, False)
+        assert bool(member) == bool(F(mpmath.mpf(i*7)/23) < 2), v
+        checked += 1
+    assert checked > 100

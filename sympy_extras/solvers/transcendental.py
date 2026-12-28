@@ -388,6 +388,11 @@ def polynomialize(formula: Boolean, x: Symbol) -> Optional[Reduction]:
         return Reduction(reduced, variable, u, 'log')
     common = _common_argument([as_expr(k.args[0]) for k in kernels])
     if common is None:
+        if family == 'trig':
+            # (cos(x/2)*cos(x + pi/4)*cot(x/2) < 2 was a ConditionSet, sympy/sympy#32063 IT15)
+            shifted = _shifts_expanded(rewritten, kernels, x)
+            if shifted is not None:
+                return polynomialize(shifted, x)
         return None
     u, multiples = common
     if family == 'exp':
@@ -418,6 +423,32 @@ def polynomialize(formula: Boolean, x: Symbol) -> Optional[Reduction]:
         return None
     reduced = _xreplace(reduced, {c: (1 - w**2)/(1 + w**2), s: 2*w/(1 + w**2)})
     return _clear(reduced, w, 'trig', u, special=special)
+
+
+def _shifts_expanded(formula: Boolean, kernels: list[Expr], x: Symbol) -> Optional[Boolean]:
+    """The sines and cosines of ``q*x + c``, with ``c`` a rational multiple
+    of ``pi`` whose sine and cosine are written in radicals, expanded into
+    those of ``q*x`` (``cos(x + pi/4)`` is ``sqrt(2)*(cos(x) - sin(x))/2``),
+    so that their arguments become proportional; ``None`` when there is no
+    such shift, or another one."""
+    rule: dict[Basic, Basic] = {}
+    for k in kernels:
+        line = _coefficients(as_expr(k.args[0]), x)
+        if line is None or set(line) - {0, 1} or 1 not in line:
+            return None
+        shift = line.get(0, Integer(0))
+        if shift == 0:
+            continue
+        if not isinstance(cancel(shift/pi), Rational):
+            return None
+        c, s = cos(shift), sin(shift)
+        if c.has(Sin, Cos) or s.has(Sin, Cos):
+            return None
+        angle = line[1]*x
+        rule[k] = sin(angle)*c + cos(angle)*s if isinstance(k, Sin) else cos(angle)*c - sin(angle)*s
+    if not rule:
+        return None
+    return _xreplace(formula, rule)
 
 
 def _polynomialize_roots(formula: Boolean, kernels: list[Expr], x: Symbol) -> Optional[Reduction]:

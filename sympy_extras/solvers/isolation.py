@@ -14,7 +14,12 @@ isolating intervals are proved:
    exactly (in radicals for the factors of degree at most two and the
    binomials, as SymPy's ``real_roots`` writes them, SymPy's ``CRootOf``
    otherwise), and an equation whose zeros are listed exactly keeps its
-   exact roots;
+   exact roots; on a bounded interval, a rational function of the sines
+   and cosines of multiples of one linear argument has its roots exact
+   too, through the half-angle substitution: the real roots of a
+   polynomial over a field of square roots, from those of its norm over
+   the rationals (``4*atan(r)`` for ``cos(x/2)*cos(x + pi/4)*cot(x/2) =
+   2``);
 2. otherwise the roots of `f'` on the interval are isolated first
    (recursively); between two consecutive critical points `f` is strictly
    monotone (Rolle's theorem), so it has one root there exactly when its
@@ -70,6 +75,7 @@ References
 # ---------------------------------------------------------------------
 from __future__ import annotations
 
+import math
 from fractions import Fraction
 from typing import Final, Optional, Union
 
@@ -79,8 +85,10 @@ from sympy_extras.core._precision import ambient_precision, interval_precision, 
 
 from sympy_extras.core.basic import Basic, NodePrinter, ReplacementRule
 from sympy_extras.core.expr import Expr, as_expr
+from sympy_extras.core.function import expand
 from sympy_extras.core.mul import mul
-from sympy_extras.core.numbers import Float, Infinity, Integer, NegativeInfinity, Rational, number_from_fraction
+from sympy_extras.core.numbers import Float, Infinity, Integer, NegativeInfinity, Rational, number_from_fraction, pi
+from sympy_extras.core.power import Pow
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.polys.numberfields.qqbar import Algebraic
 from sympy_extras.polys.polyerrors import BasePolynomialError
@@ -585,6 +593,165 @@ def _polynomial_roots(f: Expr, x: Symbol, a: Point, b: Point) -> Optional[list[E
     return [r for r in _real_roots(poly, x.name) if _strictly_inside(r, a, b)]
 
 
+def _trigonometric_roots(f: Expr, x: Symbol, a: Point, b: Point) -> Optional[list[Expr]]:
+    """The roots in the bounded ``(a, b)`` of a rational function of the
+    sines and cosines of multiples of ``u = p*x + q`` (``p`` rational, and
+    shifts by rational multiples of ``pi``), exact: the half-angle
+    substitution ``w = tan(u/2)`` of
+    :func:`~sympy_extras.solvers.transcendental.polynomialize` gives a
+    polynomial in ``w`` whose real roots (:func:`_algebraic_real_roots`)
+    are mapped back to ``x = (2*atan(w) + 2*pi*k - q)/p``, with the points
+    ``u = pi (mod 2*pi)`` which the substitution misses. The recursion on
+    the derivatives was slow to give up on them (``cos(x/2)*cos(x +
+    pi/4)*cot(x/2) < 2``, sympy/sympy#32063 IT15). ``None`` for another
+    function or an unbounded interval, or when a root is not decided."""
+    from sympy_extras.core.logic import And, BooleanFalse, BooleanTrue
+    from sympy_extras.core.relational import Eq, Ne
+    from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, Sin, Tan, atan
+    from sympy_extras.polys.rationaltools import together
+    from sympy_extras.solvers.transcendental import _rewrite, polynomialize
+    if isinstance(a, TranscendentalRoot) or isinstance(b, TranscendentalRoot) or a.is_finite is not True \
+            or b.is_finite is not True or not f.has(Sin, Cos, Tan, Cot, Sec, Csc):
+        return None
+    # the numerator in sines and cosines: its value at the points u = pi (mod 2*pi), where the denominator
+    # of the derivative of cot(x/2) vanishes, is decided (the roots at the zeros of the denominator are
+    # left out below)
+    numerator, denominator = together(_rewrite(f, x)).as_numer_denom()
+    reduction = polynomialize(Eq(numerator, Integer(0)), x)
+    if reduction is None or reduction.family != 'trig' \
+            or not isinstance(reduction.special, (BooleanTrue, BooleanFalse)):
+        return None
+    u = reduction.argument
+    p = u.diff(x)
+    q = expand(u - p*x)
+    if not isinstance(p, Rational) or p == 0 or q.has(x) or q.is_real is not True:
+        return None
+    w = reduction.variable
+    equations: list[Expr] = []
+    avoided: list[Expr] = []
+    formula = reduction.formula
+    if not isinstance(formula, BooleanFalse):
+        for c in (formula.args if isinstance(formula, And) else (formula,)):
+            if isinstance(c, Eq):
+                equations.append(as_expr(c.lhs - c.rhs))
+            elif isinstance(c, Ne):
+                avoided.append(as_expr(c.lhs - c.rhs))
+            else:
+                return None
+        if len(equations) != 1:
+            return None
+    found = _algebraic_real_roots(equations[0], w, avoided) if equations else []
+    if found is None:
+        return None
+    angles = [2*atan(r) for r in found] + ([pi] if isinstance(reduction.special, BooleanTrue) else [])
+    step = 2*pi/p
+    low, high = float(as_expr(a).evalf(20)), float(as_expr(b).evalf(20))
+    period = abs(float(step.evalf(20)))
+    roots: list[Expr] = []
+    for angle in angles:
+        first = as_expr((angle - q)/p)
+        start = float(first.evalf(20))
+        sign = 1 if p > 0 else -1
+        # (the ks whose point is near the interval; the exact test decides)
+        for k in range(math.floor(sign*(low - start)/period) - 1, math.ceil(sign*(high - start)/period) + 2):
+            candidate = expand(first + k*step)
+            if not _strictly_inside(candidate, a, b) or candidate in roots:
+                continue
+            if denominator.has(x):
+                at_pole = certified_sign(as_expr(denominator.subs(x, candidate)))
+                if at_pole is None:
+                    return None
+                if at_pole == 0:
+                    continue
+            roots.append(candidate)
+    return _sorted_constants(roots)
+
+
+def _algebraic_real_roots(P: Expr, w: Symbol, avoided: list[Expr]) -> Optional[list[Expr]]:
+    """The distinct real roots of the polynomial ``P`` in ``w`` with
+    coefficients in a field of square roots of rationals (``sqrt(2)``), at
+    which none of the polynomials ``avoided`` vanishes: the real roots of
+    the norm (the product of the conjugates of ``P``, by the signs of the
+    square roots), exact over the rationals, each kept when ``P`` does
+    not have a certified nonzero sign there and the other conjugates do
+    (their product vanishes at the root, so ``P`` does). ``None`` for
+    other coefficients, or when a root is not decided."""
+    from itertools import product
+    radicals: list[Expr] = []
+    for node in P.atoms(Pow):
+        if not isinstance(node, Pow) or node.has(w):
+            continue
+        if not (isinstance(node.base, Rational) and node.base > 0 and node.exp == Rational(1, 2)):
+            return None
+        if node not in radicals:
+            radicals.append(node)
+    conjugates: list[Expr] = []
+    for signs in product((1, -1), repeat=len(radicals)):
+        rule: dict[Basic, Basic] = {r: s*r for r, s in zip(radicals, signs)}
+        conjugates.append(expand(as_expr(P._xreplace_evaluated(rule))))
+    try:
+        norm = Poly(expand(mul(*conjugates)), w)
+    except BasePolynomialError:
+        return None
+    if not all(isinstance(c, Rational) for c in norm.coeffs()):
+        return None
+    if norm.degree() <= 0:
+        return [] if not norm.is_zero else None
+    common = _common_roots(P, radicals, w)
+    if common is None:
+        return None
+    roots: list[Expr] = []
+    for r in _real_roots(norm, w.name):
+        if r in roots:
+            continue
+        if r not in common:
+            sign = certified_sign(as_expr(P.subs(w, r)))
+            if sign is not None and sign != 0:
+                continue
+            if sign is None and not all(certified_sign(as_expr(c.subs(w, r))) in (1, -1) for c in conjugates[1:]):
+                return None
+        at_avoided = [certified_sign(as_expr(g.subs(w, r))) for g in avoided]
+        if any(s is None for s in at_avoided):
+            return None
+        if all(s != 0 for s in at_avoided):
+            roots.append(r)
+    return roots
+
+
+def _common_roots(P: Expr, radicals: list[Expr], w: Symbol) -> Optional[list[Expr]]:
+    """The real roots of all the conjugates of ``P`` at once (roots of
+    ``P``, which no sign decides): ``P = sum_m m*A_m(w)`` over the products
+    ``m`` of distinct square roots, ``A_m`` with rational coefficients,
+    and the real roots of the gcd of the ``A_m`` (``sqrt(2)*Q(w)`` has all
+    the roots of ``Q``)."""
+    from sympy_extras.core.symbol import Dummy
+    stand_ins = [Dummy('r') for _ in radicals]
+    rule: dict[Basic, Basic] = {r: d for r, d in zip(radicals, stand_ins)}
+    try:
+        generic = Poly(expand(as_expr(P._xreplace_evaluated(rule))), w, *stand_ins)
+    except BasePolynomialError:
+        return None
+    parts: dict[tuple[int, ...], Expr] = {}
+    for monomial, coefficient in generic.terms():
+        factor: Expr = coefficient*w**monomial[0]
+        for radical, e in zip(radicals, monomial[1:]):
+            factor = factor*radical**(2*(e//2))
+        key = tuple(e % 2 for e in monomial[1:])
+        parts[key] = parts.get(key, Integer(0)) + factor
+    common: Optional[Poly] = None
+    for part in parts.values():
+        try:
+            poly = Poly(expand(part), w)
+        except BasePolynomialError:
+            return None
+        if not all(isinstance(c, Rational) for c in poly.coeffs()):
+            return None
+        common = poly if common is None else common.gcd(poly)
+    if common is None or common.degree() <= 0:
+        return []
+    return _real_roots(common, w.name)
+
+
 def _strictly_inside(r: Expr, a: Point, b: Point) -> bool:
     return _compare(r, a) == 1 and _compare(b, r) == 1
 
@@ -653,6 +820,9 @@ def _roots_between(f: Expr, x: Symbol, a: Point, b: Point, depth: int) -> Option
     polynomial = _polynomial_roots(f, x, a, b)
     if polynomial is not None:
         return polynomial
+    trigonometric = _trigonometric_roots(f, x, a, b)
+    if trigonometric is not None:
+        return trigonometric
     exact = _exact_zeros(f, x, a, b)
     if exact is not None:
         return exact
