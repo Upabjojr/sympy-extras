@@ -10,6 +10,53 @@ remove public functions. Breaking changes are listed here when they happen.
 
 - Documentation: examples use the native API (README, docs and the docstrings of the native modules; SymPy only where the conversion or a face is the subject).
 
+### Fixed (known bugs, batch 32)
+
+- `rewrite` takes the evaluating functions of `sympy_extras.functions` as
+  targets (`sin(x).rewrite(exp)` returned `sin(x)`: the target is the
+  class `Exp`), SymPy's functions by their names, and raises `TypeError`
+  for anything else (a lambda, `polarify`) instead of returning the
+  expression unchanged.
+- The trigonometric functions of `asin`, `acos`, `atan`, `acot`, `asec`,
+  `acsc` and `atan2`, and the hyperbolic functions of the inverse
+  hyperbolic ones, evaluate as in SymPy (`cos(atan(x))` is
+  `1/sqrt(x**2 + 1)`; `expand_trig(cos(2*atan(sqrt(2)/2)))` is `1/3`);
+  `sinh(acoth(x))` and `cosh(acoth(x))` are `1/(x*sqrt(1 - 1/x**2))` and
+  `1/sqrt(1 - 1/x**2)`, right on the whole plane (SymPy's forms have the
+  wrong sign for `-1 < x < 0`).
+- `Eq(CRootOf(p, k), z).doit()` and `eq` are decided exactly when `z` is
+  an algebraic number written with radicals or `CRootOf`
+  (`Eq(CRootOf(x**3 - 2, 1), -5/8 - I)` stayed unevaluated) (#32061 FR2).
+- Inequalities with inverse trigonometric and hyperbolic functions are
+  solved on the pieces of the real line where the function is monotone,
+  without the points where it is infinite: `acoth(x) > 0` is `(1, oo)`,
+  `atanh(x**2 - 1) < 0` and `asech(Abs(x)) >= 5` were `ConditionSet`s
+  (#32063 IT3).
+- `cos(x/2)*cos(x + pi/4)*cot(x/2) < 2` is solved (the residues modulo
+  `4*pi`, in about 2 s; it took 9-13 s to give a `ConditionSet`), and so
+  are the equation `= 2` (a periodic family of
+  `4*atan(IndexedRoot(...)) + 4*pi*k`) and the equation of the derivative
+  on `[0, 4*pi]`: the sines and cosines of `q*x + c`, `c` a rational
+  multiple of `pi`, are expanded, and the root isolation finds the roots
+  of a rational function of sines and cosines exactly, through the
+  half-angle substitution and the norm of a polynomial over a field of
+  square roots (#32063 IT15).
+- `rational_riccati((pi**2 - pi)/x**2, x)` finds `pi/x` and `(1 - pi)/x`:
+  local exponents in the field of the constants are taken when the
+  indicial polynomial factors over it (#32046 DR5).
+- `riccati_ode` of an equation whose linear equation has a single
+  hyperexponential solution gives the general solution with the
+  unevaluated integral of the reduction of order when it has no closed
+  form (`y' = y + 2*y**2 + c(x)` with the rational solution
+  `-2*x - 2 - 1/(x - 2)` gave no solution after 274 s) (#32046 DR9).
+- `integrate` of a series with an order term at 0 or at `oo`:
+  `O(x**(n + 1))` for `O(x**n)` at 0 with `n > -1`,
+  `O(x**(n + 1), (x, oo))` for `O(x**n, (x, oo))` with `n < -1`;
+  unevaluated for any other order term (#32055 LO5).
+- `docs/assumptions.md` describes the native engines (it still said that
+  SymPy's `ask`, `refine`, SAT solver, `continuous_domain` and `solveset`
+  did the work).
+
 ### Fixed (SymPy #32050, group D)
 
 - `OrthogonalCoordinates.from_transformation` raises `ValueError` for a
