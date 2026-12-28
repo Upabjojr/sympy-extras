@@ -82,14 +82,19 @@ class FunctionClass:
     Examples
     ========
 
-    >>> import sympy
     >>> from sympy_extras.core import Function, FunctionClass
-    >>> from sympy_extras.interop import SymPyFunction
     >>> f = Function('f')
-    >>> isinstance(f, FunctionClass), isinstance(SymPyFunction(sympy.sin), FunctionClass), f.nargs
-    (True, True, None)
-    >>> SymPyFunction(sympy.sin).nargs, SymPyFunction(sympy.log).nargs == frozenset({1, 2})
-    (frozenset({1}), True)
+    >>> isinstance(f, FunctionClass), f.nargs, Function('g', nargs=2).nargs
+    (True, None, frozenset({2}))
+
+    The wrapper of a SymPy function (:mod:`sympy_extras.interop`) is one too:
+
+    >>> import sympy
+    >>> from sympy_extras.interop import SymPyFunction
+    >>> isinstance(SymPyFunction(sympy.sin), FunctionClass), SymPyFunction(sympy.sin).nargs
+    (True, frozenset({1}))
+    >>> SymPyFunction(sympy.log).nargs == frozenset({1, 2})
+    True
     """
 
     __slots__ = ()
@@ -896,10 +901,9 @@ def arity(cls: Union[FunctionClass, Callable[..., object]]) -> Union[int, tuple[
     Examples
     ========
 
-    >>> import sympy
     >>> from sympy_extras.core import Function, arity
-    >>> from sympy_extras.interop import SymPyFunction
-    >>> arity(SymPyFunction(sympy.sin)), arity(SymPyFunction(sympy.log)), arity(Function('f')), arity(lambda a, b: 0)
+    >>> from sympy_extras.functions import Log, Sin
+    >>> arity(Sin), arity(Log), arity(Function('f')), arity(lambda a, b: 0)
     (1, (1, 2), None, 2)
     """
     if isinstance(cls, type) and issubclass(cls, DefinedFunction):

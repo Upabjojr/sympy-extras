@@ -1123,7 +1123,6 @@ class Expr(Basic):
         Examples
         ========
 
-        >>> import sympy_extras.interop  # SymPy for what is not ported (core.bridge)
         >>> from sympy_extras.core import symbols, sqrt, sympify
         >>> x, y = symbols('x y')
         >>> (x**2 + 1).is_polynomial(), (x + 1/y).is_polynomial(x), (x + 1/y).is_polynomial(), sqrt(x).is_polynomial(x)
@@ -1433,7 +1432,6 @@ class Expr(Basic):
         Examples
         ========
 
-        >>> import sympy_extras.interop  # SymPy for what is not ported (core.bridge)
         >>> from sympy_extras.core import Symbol
         >>> from sympy_extras.functions import exp
         >>> x = Symbol('x')
@@ -1695,11 +1693,9 @@ class Expr(Basic):
         Examples
         ========
 
-        >>> import sympy
         >>> from sympy_extras.core import Symbol
-        >>> from sympy_extras.interop import SymPyFunction
+        >>> from sympy_extras.functions import sin, cos
         >>> x = Symbol('x')
-        >>> sin, cos = SymPyFunction(sympy.sin), SymPyFunction(sympy.cos)
         >>> (sin(x)**2 + cos(x)**2).simplify()
         1
         """
