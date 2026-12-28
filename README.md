@@ -237,9 +237,13 @@ n*harmonic(n)**2 - 2*n*harmonic(n) + 2*n + harmonic(n)**2 - harmonic(n)
 n*factorial(n) + factorial(n) - 1
 >>> karr_sum(2**k/k, (k, 1, n)) is None
 True
+>>> karr_sum(2**k*harmonic(k), (k, 1, n), new_sums=True)
+2*2**n*harmonic(n) - Sum(2**j/j, (j, 1, n))
 
 ```
 
+`Sum.doit` reaches all this (with the new sums of a simpler summand, as in
+the last example, and harmonic numbers of a symbolic order).
 `summation` runs SymPy's summation (ported) first and Karr's algorithm on what is
 left. Definite sums whose summand depends on the upper limit are evaluated
 by creative telescoping in the same ΠΣ-fields (`definite_sum`, Schneider's

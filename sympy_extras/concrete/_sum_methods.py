@@ -43,6 +43,11 @@ def methods() -> list[SumMethod]:
     # task SF of the summation round: q-hypergeometric terms (q-Gosper, q-Zeilberger, the q-summation theorems)
     from .qsums import q_sum
     found.append(q_sum)
+    # task SB of the summation round: harmonic numbers and nested sums by
+    # Karr's algorithm in difference fields, with new sums of a smaller
+    # depth where needed; powers and harmonic numbers of a symbolic order
+    from .karr import difference_field_sum
+    found.append(difference_field_sum)
     return found
 
 

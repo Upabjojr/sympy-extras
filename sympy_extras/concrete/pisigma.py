@@ -620,6 +620,33 @@ class PiSigmaTower(ABC):
     def is_constant(self, f: PiSigmaElement) -> bool:
         return self.level_of(f) == -1
 
+    def _levels_in(self, f: Rep) -> set[int]:
+        """The levels of the generators occurring in ``f`` (``0`` for
+        ``k``)."""
+        P = self._P
+        return {i - P for p in (f.numer, f.denom) for m in p.terms for i in range(P, len(m)) if m[i]}
+
+    def sum_depth(self, f: PiSigmaElement) -> int:
+        r"""The nesting depth of the sums in ``f``: that of its deepest
+        generator, ``0`` for ``k`` and the constants, one more than the
+        depth of $\beta$ for a $\Sigma$-extension and the depth of $\alpha$
+        for a $\Pi$-extension (a hypergeometric term is no sum).
+
+        >>> from sympy_extras.core import Symbol
+        >>> from sympy_extras.functions import harmonic, factorial
+        >>> from sympy_extras.concrete.pisigma import rational_pisigma_field
+        >>> k = Symbol('k')
+        >>> F, p = rational_pisigma_field(k).add_pi(k + 1, factorial(k))
+        >>> F, h = F.add_sigma(1/(k + 1), harmonic(k))
+        >>> [F.sum_depth(F.from_expr(e)) for e in (k, p, h*p, h**2/k)]
+        [0, 0, 1, 1]
+        """
+        depths = [0]
+        for e, v in zip(self.extensions, self._values):
+            inner = max([depths[i] for i in self._levels_in(v)] + [0])
+            depths.append(inner + 1 if e.kind == 'sigma' else inner)
+        return max([depths[i] for i in self._levels_in(f.rep)] + [0])
+
     def as_poly_in(self, f: PiSigmaElement, level: int, laurent: bool = False) -> Optional[dict[int, PiSigmaElement]]:
         """Decompose ``f`` as a polynomial in the generator of the given
         level with coefficients in the field without it: a dict mapping
@@ -687,6 +714,12 @@ class PiSigmaTower(ABC):
     def telescope(self, f: PiSigmaElement) -> Optional[PiSigmaElement]:
         r"""A solution $g$ of $\sigma(g) - g = f$, or ``None``."""
 
+    @abstractmethod
+    def reduce(self, f: PiSigmaElement, level: Optional[int] = None
+               ) -> Optional[tuple[PiSigmaElement, PiSigmaElement]]:
+        r"""``(g, h)`` with $f = \sigma(g) - g + h$, $h$ free of the
+        $\Sigma$-generator of ``level``, see :meth:`PiSigmaField.reduce`."""
+
 
 Solution = tuple[list[C], PiSigmaElement]
 """a solution (c_1, ..., c_r, g) of the parameterized first order equation"""
@@ -695,6 +728,9 @@ Solutions = Optional[list[tuple[list[C], PiSigmaElement]]]
 #: the right hand sides of a step of the coefficientwise recursion, as a
 #: function of the current expression of the constants and coefficients
 Rhs = Callable[[list[list[C]], dict[int, list[PiSigmaElement]], int], list[PiSigmaElement]]
+#: the state of the coefficientwise recursion: the original constants in
+#: terms of the unknowns, the coefficients per unknown and their number
+Steps = tuple[list[list[C]], dict[int, list[PiSigmaElement]], int]
 
 
 class PiSigmaField(PiSigmaTower, Generic[C]):
@@ -1054,6 +1090,24 @@ class PiSigmaField(PiSigmaTower, Generic[C]):
         of the current unknowns and ``G`` maps the exponents already
         processed to the coefficients of $g_j$ per unknown.
         """
+        state = self._run_steps(level, steps, r)
+        if state is None:
+            return None
+        cmap, G, s = state
+        t = self.gens[level]
+        result: list[Solution[C]] = []
+        for m in range(s):
+            g = self.zero
+            for j, coeffs in G.items():
+                g = g + coeffs[m]*t**j
+            result.append(([cmap[i][m] for i in range(r)], g))
+        return result
+
+    def _run_steps(self, level: int, steps: Sequence[tuple[int, PiSigmaElement, Rhs[C]]], r: int) -> Optional[Steps[C]]:
+        """The steps of :meth:`_solve_steps`: the matrix ``cmap`` of the
+        original constants in terms of the unknowns left, the coefficients
+        ``G`` of the powers of the generator per unknown and the number of
+        unknowns, or ``None`` when a step is out of scope."""
         K = self.C
         one, zero = K.one, K.zero
         s = r
@@ -1087,18 +1141,37 @@ class PiSigmaField(PiSigmaTower, Generic[C]):
             cmap = new_cmap
             s = p
             self._normalize_basis(cmap, G, s, r)
-        t = self.gens[level]
-        result: list[Solution[C]] = []
-        for m in range(s):
-            g = self.zero
-            for j, coeffs in G.items():
-                g = g + coeffs[m]*t**j
-            result.append(([cmap[i][m] for i in range(r)], g))
-        return result
+        return cmap, G, s
 
-    def _solve_sigma(self, level: int, a: PiSigmaElement, fs: Sequence[PiSigmaElement]) -> Solutions[C]:
+    def _sigma_rhs(self, level: int, polys: Sequence[dict[int, PiSigmaElement]], j: int,
+                   betas: dict[int, PiSigmaElement]) -> Rhs[C]:
+        """The right hand sides of the coefficient of $t^j$ in a
+        $\\Sigma$-extension $t$ (``level``) for the right hand sides
+        ``polys`` (polynomials in $t$): the coefficients of $t^j$ in the
+        $f_i$ less those which $\\sigma(g_{j'}) (t + \\beta)^{j'}$, $j' > j$,
+        give. ``betas`` caches the powers of $\\beta$."""
         K = self.C
         beta = self._element(self._values[level - 1])
+        r = len(polys)
+
+        def rhs(cmap: list[list[C]], G: dict[int, list[PiSigmaElement]], s: int) -> list[PiSigmaElement]:
+            R: list[PiSigmaElement] = []
+            for l in range(s):
+                value = self.zero
+                for i in range(r):
+                    fij = polys[i].get(j)
+                    if fij is not None and not K.is_zero(cmap[i][l]):
+                        value = value + self.from_constant(cmap[i][l])*fij
+                for jj, coeffs in G.items():
+                    if jj > j:
+                        if jj - j not in betas:
+                            betas[jj - j] = beta**(jj - j)
+                        value = value - comb(jj, j)*betas[jj - j]*self.sigma(coeffs[l])
+                R.append(value)
+            return R
+        return rhs
+
+    def _solve_sigma(self, level: int, a: PiSigmaElement, fs: Sequence[PiSigmaElement]) -> Solutions[C]:
         polys: list[dict[int, PiSigmaElement]] = []
         for f in fs:
             p = self.as_poly_in(f, level)
@@ -1107,29 +1180,97 @@ class PiSigmaField(PiSigmaTower, Generic[C]):
             polys.append(p)
         maxdeg = max([max(p) for p in polys if p] + [0])
         D = maxdeg + (1 if self._is_sigma_ratio(a, level - 1) else 0)
-        r = len(fs)
         betas: dict[int, PiSigmaElement] = {}
+        steps: list[tuple[int, PiSigmaElement, Rhs[C]]] = [(j, a, self._sigma_rhs(level, polys, j, betas))
+                                                          for j in range(D, -1, -1)]
+        return self._solve_steps(level, steps, len(fs))
 
-        def make_rhs(j: int) -> Rhs[C]:
-            def rhs(cmap: list[list[C]], G: dict[int, list[PiSigmaElement]], s: int) -> list[PiSigmaElement]:
-                R: list[PiSigmaElement] = []
-                for l in range(s):
-                    value = self.zero
-                    for i in range(r):
-                        fij = polys[i].get(j)
-                        if fij is not None and not K.is_zero(cmap[i][l]):
-                            value = value + self.from_constant(cmap[i][l])*fij
-                    for jj, coeffs in G.items():
-                        if jj > j:
-                            if jj - j not in betas:
-                                betas[jj - j] = beta**(jj - j)
-                            value = value - comb(jj, j)*betas[jj - j]*self.sigma(coeffs[l])
-                    R.append(value)
-                return R
-            return rhs
+    def reduce(self, f: PiSigmaElement, level: Optional[int] = None
+               ) -> Optional[tuple[PiSigmaElement, PiSigmaElement]]:
+        r"""Reduce ``f`` by a difference: ``(g, h)`` with
+        $f = \sigma(g) - g + h$ and $h$ free of the $\Sigma$-generator $t$
+        of ``level`` (by default the top generator); $h = 0$ when ``f``
+        telescopes.
 
-        steps: list[tuple[int, PiSigmaElement, Rhs[C]]] = [(j, a, make_rhs(j)) for j in range(D, -1, -1)]
-        return self._solve_steps(level, steps, r)
+        Then $\sum_{k=a}^{b} f = g(b + 1) - g(a) + \sum_{k=a}^{b} h$, a
+        sum whose summand lies in the field below $t$. Karr's recursion
+        is run on the coefficients of the powers of $t$ in ``f`` (a
+        polynomial in $t$): those of $t^j$, $j \ge 1$, must be solved, and
+        what is left of the coefficient of $t^0$, where no combination of
+        the free constants telescopes, is $h$; of the choices of the free
+        constants the one with the smallest $h$ (the fewest terms) is
+        taken, the others giving the same sum. ``None`` when $t$ is no
+        $\Sigma$-generator, ``f`` no polynomial in it or a coefficient of a
+        positive power has no solution: the sum then needs a sum over $t$
+        itself, as $\sum_k H_k/k^2$ does (no harmonic number of a lower
+        nesting solves $\sigma(g_1) - g_1 = 1/k^2$ in the field).
+
+        Examples
+        ========
+
+        >>> from sympy_extras.core import Symbol
+        >>> from sympy_extras.functions import harmonic
+        >>> from sympy_extras.concrete.pisigma import rational_pisigma_field
+        >>> k = Symbol('k')
+        >>> F, p = rational_pisigma_field(k).add_pi(2, 2**k)
+        >>> F, h = F.add_sigma(1/(k + 1), harmonic(k))
+        >>> f = F.from_expr(p*h)
+        >>> F.telescope(f) is None
+        True
+        >>> g, rest = F.reduce(f)
+        >>> F.to_expr(g), F.to_expr(rest)
+        (2**k*harmonic(k), -2*2**k/(k + 1))
+        >>> F.sigma(g) - g + rest == f
+        True
+        """
+        if level is None:
+            level = self.level
+        if level < 1 or level > self.level or self.extensions[level - 1].kind != 'sigma' or self.level_of(f) > level:
+            return None
+        p = self.as_poly_in(f, level)
+        if p is None:
+            return None
+        polys = [p]
+        betas: dict[int, PiSigmaElement] = {}
+        steps: list[tuple[int, PiSigmaElement, Rhs[C]]] = [(j, self.one, self._sigma_rhs(level, polys, j, betas))
+                                                          for j in range(max(list(p) + [0]) + 1, 0, -1)]
+        state = self._run_steps(level, steps, 1)
+        if state is None:
+            return None
+        cmap, G, s = state
+        R0 = self._sigma_rhs(level, polys, 0, betas)(cmap, G, s)
+        sols = self.solve(self.one, R0, level=level - 1)
+        if sols is None:
+            return None
+        K = self.C
+        t = self.gens[level]
+
+        def lifted(u: Sequence[C], g0: PiSigmaElement) -> PiSigmaElement:
+            g = g0
+            for j, coeffs in G.items():
+                g = g + self._combination(u, coeffs)*t**j
+            return g
+
+        candidates: list[tuple[PiSigmaElement, PiSigmaElement]] = []
+        for c, g0 in sols:
+            original = K.zero
+            for l in range(s):
+                original = K.add(original, K.mul(cmap[0][l], c[l]))
+            if not K.is_zero(original):
+                candidates.append((lifted(c, g0)*self.from_constant(K.exquo(K.one, original)), self.zero))
+                break
+        if not candidates:
+            for l in range(s):
+                if K.is_zero(cmap[0][l]):
+                    continue
+                scale = self.from_constant(K.exquo(K.one, cmap[0][l]))
+                u = [K.one if m == l else K.zero for m in range(s)]
+                candidates.append((lifted(u, self.zero)*scale, R0[l]*scale))
+        if not candidates:
+            return None
+        g, h = min(candidates, key=lambda pair: len(pair[1].numer.terms) + len(pair[1].denom.terms))
+        # (the identity checked in the field, a wrong value being worse than none)
+        return (g, h) if self.sigma(g) - g + h == f else None
 
     def _pi_exponents(self, a: PiSigmaElement, alpha: PiSigmaElement) -> set[int]:
         r"""Candidate exponents ``j`` such that $\sigma(c)\, \alpha^j = a\, c$

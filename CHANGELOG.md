@@ -100,6 +100,42 @@ remove public functions. Breaking changes are listed here when they happen.
   q-Chu–Vandermonde sum and q-Pochhammer symbols whose first argument is
   shifted by a power of `q` (`(a*q; q)_k` against `(a; q)_k`).
 
+### Summation round, task SB
+
+- `Sum.doit` evaluates sums with harmonic numbers, and sums or products
+  with the index in their limits, by Karr's algorithm
+  (`concrete.karr.difference_field_sum`, registered in
+  `concrete._sum_methods`): `Sum(harmonic(k), (k, 1, n))`,
+  `Sum(harmonic(k)/k, (k, 1, n))` (`(harmonic(n)**2 + harmonic(n, 2))/2`),
+  `Sum(harmonic(k)**2, ...)`, `Sum(harmonic(k)*harmonic(k, 2), ...)` and
+  products with rational functions stayed unevaluated although `karr_sum`
+  found them. A summand depending on a limit goes to creative telescoping:
+  `Sum(binomial(n, k)*harmonic(k), (k, 0, n))` is `2**n*(harmonic(n) -
+  Sum(1/(j*2**j), (j, 1, n)))`, `Sum((-1)**k*binomial(n, k)*harmonic(k),
+  (k, 0, n))` is `-1/n` with the cases `n = 0` and `n = -1`, the empty
+  sum, where the closed form is not 0. Every value is compared with the
+  sum term by term at seven values of the limits.
+- New sums of a simpler summand (Schneider's reduction of the depth):
+  `PiSigmaField.reduce(f)` gives `(g, h)` with `f = sigma(g) - g + h` and
+  `h` free of the top sum, `PiSigmaTower.sum_depth` the nesting depth of
+  the sums, and `karr_sum(..., new_sums=True)` the sum as `g(b + 1) - g(a)`
+  plus the sum of `h`, a closed form or a `Sum` over a new index `j`:
+  `Sum(2**k*harmonic(k), (k, 1, n))` is `2*2**n*harmonic(n) -
+  Sum(2**j/j, (j, 1, n))` (also `harmonic(k)/2**k`, `3**k*harmonic(k, 2)`,
+  `k*factorial(k)*harmonic(k)`); `Sum.doit` uses it. A reduction which
+  does not lower the depth is refused (`harmonic(k)/k**2` stays).
+- Powers and harmonic numbers of a symbolic or fractional order times
+  polynomials: `Sum(harmonic(k, r), (k, 1, n))` is `(n + 1)*harmonic(n, r)
+  - harmonic(n, r - 1)`, `Sum(k**(-r), (k, 1, n))` is `harmonic(n, r)`,
+  `Sum(1/sqrt(k), (k, 1, n))` is `harmonic(n, 1/2)` (not `sqrt(k)`, whose
+  sums over the reversed ranges are not `harmonic(n, -1/2)`).
+- `concrete.karr.summation` of a harmonic sum has the case of the empty
+  sum at `n = -1` now (`harmonic(-1)` is undefined), as `Sum.doit` does.
+- With a symbol in both limits, the values of one limit at which the
+  closed form is undefined whatever the other get cases:
+  `Sum(harmonic(k), (k, m, n)).doit()` has `-m*harmonic(m) + m` at
+  `n = -1` and `0` at the empty ranges `n = m - 1`.
+
 ### Fixed
 
 - Operations of two `Poly` in different generators unify their domains:
