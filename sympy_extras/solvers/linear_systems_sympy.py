@@ -207,7 +207,8 @@ class LinearSystemSolution:
     when none was found), and ``complete`` is ``True`` when ``k = n`` and
     the particular solution was found, so that every solution is
     ``fundamental * C + particular``, and ``None`` otherwise. ``reduction``
-    is the cyclic vector reduction used.
+    is the cyclic vector reduction used (``None`` for coefficients which
+    are not all rational functions).
 
     Examples
     ========
@@ -223,7 +224,7 @@ class LinearSystemSolution:
     """
 
     def __init__(self, fundamental: MutableDenseMatrix, particular: Optional[MutableDenseMatrix],
-                 complete: Truth, reduction: CyclicReduction) -> None:
+                 complete: Truth, reduction: Optional[CyclicReduction]) -> None:
         self.fundamental = fundamental
         self.particular = particular
         self.complete = complete
@@ -234,7 +235,7 @@ class LinearSystemSolution:
         """The solution of the native module with SymPy matrices."""
         return LinearSystemSolution(sympy_matrix(S.fundamental),
                                     None if S.particular is None else sympy_matrix(S.particular), S.complete,
-                                    CyclicReduction(S.reduction))
+                                    None if S.reduction is None else CyclicReduction(S.reduction))
 
     @property
     def rank(self) -> int:
@@ -264,9 +265,11 @@ class LinearSystemSolution:
 
 def dsolve_system(A: MutableDenseMatrix, x: Symbol, b: Optional[MutableDenseMatrix] = None
                   ) -> LinearSystemSolution:
-    """The solutions of ``Y' = A Y + b`` with ``A`` rational in ``x``
+    """The solutions of ``Y' = A Y + b``
     (:func:`sympy_extras.solvers.linear_systems.dsolve_system` on SymPy
-    matrices; ``b`` is a column of any functions of ``x``).
+    matrices: ``A`` rational in ``x``, or block triangular, or commuting
+    with its antiderivative; ``b`` is a column of any functions of ``x``;
+    a real system gets a real fundamental matrix).
 
     Examples
     ========
@@ -302,7 +305,7 @@ def dsolve_linear_system(A: MutableDenseMatrix, x: Symbol) -> list[MutableDenseM
     >>> from sympy.abc import x
     >>> from sympy_extras.solvers.linear_systems_sympy import dsolve_linear_system
     >>> sorted((list(Y) for Y in dsolve_linear_system(Matrix([[0, 1], [-1, 0]]), x)), key=str)
-    [[exp(-I*x), -I*exp(-I*x)], [exp(I*x), I*exp(I*x)]]
+    [[-sin(x), -cos(x)], [cos(x), -sin(x)]]
     >>> dsolve_linear_system(Matrix([[1/x, 1], [0, 1/x]]), x)
     [Matrix([
     [x],

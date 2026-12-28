@@ -627,6 +627,10 @@ sympy_extras/
                              integrator, indefinite integration and RootSum; exp(M g(x)) for A = g'(x) M, SymPy's
                              linodesolve of type 3, by the native matrix exponential)
         linear_systems_sympy.py the SymPy face of linear_systems (SymPy matrices)
+        ode_systems.py       solve_ode_system, check_ode_system, polynomial_first_integrals: systems written as equations
+                             (SymPy's calling convention; any order, not in normal form, differential-algebraic; nonlinear
+                             by components, polar coordinates, orbits, polynomial first integrals) (native)
+        ode_systems_sympy.py the SymPy face of ode_systems
         irregular.py         Place, irregular_places, local_exponential_parts, finite_exponential_parts, conjugate_sum:
                              exponential parts at irregular finite points (native; number fields of polys.domains)
         irregular_sympy.py   the SymPy face of irregular (alpha as SymPy's CRootOf)

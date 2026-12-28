@@ -8,6 +8,33 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Added (ODE round, task OF)
+
+- New module `sympy_extras.solvers.ode_systems` (native, face
+  `ode_systems_sympy`): `solve_ode_system(equations, functions)` solves
+  systems written as equations with SymPy's calling convention, which
+  had no entry point: linear systems of any order and with any
+  coefficients, not solved for the derivatives (row reduction of the
+  leading matrix), differential-algebraic systems with variable
+  coefficients (`x' = t*y, y = x`, which `dae_matrices` refused);
+  nonlinear systems by strongly connected components (triangular systems,
+  constants named apart), planar autonomous systems in polar coordinates
+  or by their orbits and a quadrature (Duffing, the pendulum, Kepler's
+  radial equation), first integrals (Lotka–Volterra) and the rigid body
+  by its polynomial first integrals. The result is always a list of
+  families; `[]` for a dependent system. New `check_ode_system` and
+  `polynomial_first_integrals`.
+- `dsolve_system` gives a real fundamental matrix and particular solution
+  for a real system: `cos(t), sin(t)` where it gave `exp(I*t),
+  exp(-I*t)` (also for parameters, `exp(I*k*t)`, and for Euler systems,
+  `cos(log(t))`), and no `RootSum` of complex exponentials in the
+  particular solution of `[[0, 1], [-1, 0]]` forced by `tan(t)`.
+- `dsolve_system` solves systems whose coefficients are not rational
+  functions, which raised `ValueError`: block triangular systems
+  (`[[cos(t), 0], [1, 1]]`), and matrices commuting with their
+  antiderivative (`[[0, cos(t)], [-cos(t), 0]]` gives `cos(sin(t))`,
+  `sin(sin(t))`); `LinearSystemSolution.reduction` is then `None`.
+
 ### Fixed (after the summation round)
 
 - The sum of a rational function with two complex poles from a start far
