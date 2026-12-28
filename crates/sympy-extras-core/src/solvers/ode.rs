@@ -1682,3 +1682,72 @@ fn distributional_check(
 fn solves_by_special_odes(_equation: &Basic, _f: &Basic, _value: &Basic, _seconds: f64) -> PolyResult<bool> {
     Ok(false)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::add::add;
+    use crate::core::basic::UndefinedFunction;
+    use crate::core::mul::mul;
+    use std::sync::Arc;
+
+    fn symbol(name: &str) -> Basic {
+        crate::core::symbol::Symbol::new(name, &[]).0
+    }
+
+    fn y_at(argument: &Basic) -> Basic {
+        Arc::new(UndefinedFunction::new("y", None, &[]))
+            .apply(vec![argument.clone()])
+            .unwrap()
+    }
+
+    fn slope(y: &Basic, x: &Basic) -> Basic {
+        crate::core::function::diff(y, &[(x.clone(), 1)]).unwrap()
+    }
+
+    #[test]
+    fn unknown_at_another_argument() {
+        // (sympy/sympy#32046 DD4) y' - y + x*y(0) = 0: C1*(x + 1) solves it, C1*exp(x) + (x + 1)*y(0) does not
+        let (x, c1) = (symbol("x"), symbol("C1"));
+        let (y, there) = (y_at(&x), y_at(&Basic::zero()));
+        let ode: Basic = add(&[
+            slope(&y, &x),
+            crate::core::mul::neg(&y).unwrap(),
+            mul(&[x.clone(), there.clone()]).unwrap(),
+        ])
+        .unwrap();
+        assert!(at_other_arguments(&ode, &y));
+        assert!(!at_other_arguments(&slope(&y, &x), &y));
+        assert!(solve_ode(&ode, &y, 2, true, Some(10.0), true, None, true)
+            .unwrap()
+            .is_empty());
+        let next: Basic = add(&[x.clone(), Basic::one()]).unwrap();
+        let right: Basic = mul(&[c1.clone(), next.clone()]).unwrap();
+        let exponential: Basic = crate::functions::elementary::exponential::exp(&x).unwrap();
+        let wrong: Basic = add(&[mul(&[c1, exponential]).unwrap(), mul(&[next, there]).unwrap()]).unwrap();
+        let verdict = |value: &Basic| check_ode_solution(&ode, &eq(&y, value), &y, Some(10.0), true).unwrap();
+        assert_eq!(verdict(&right), Some(true));
+        assert_eq!(verdict(&wrong), Some(false));
+    }
+
+    #[test]
+    fn every_branch_of_the_leading_derivative() {
+        // (sympy/sympy#32046 DF4) y'**(3/2) + 1 = 0 has two families; (DF3) an integral of y is no parameter
+        let x: Basic = symbol("x");
+        let y: Basic = y_at(&x);
+        let power: Basic = crate::core::power::pow(
+            &slope(&y, &x),
+            &Basic::rational(crate::numbers::Int::from(3), crate::numbers::Int::from(2)).unwrap(),
+        )
+        .unwrap();
+        let ode: Basic = add(&[power, Basic::one()]).unwrap();
+        let found: Vec<Basic> = dsolve_lie(&ode, &y, 2, &[], None, true, Some(10.0), true).unwrap();
+        assert_eq!(found.len(), 2);
+        let area: Basic = crate::integrals::integral::integral(&y, &x, Some((&Basic::zero(), &Basic::one()))).unwrap();
+        let ode: Basic = sub(&slope(&y, &x), &area).unwrap();
+        assert!(integro_differential(&ode, &y).unwrap());
+        assert!(dsolve_lie(&ode, &y, 2, &[], None, true, Some(10.0), true)
+            .unwrap()
+            .is_empty());
+    }
+}

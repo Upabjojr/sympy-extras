@@ -3159,4 +3159,68 @@ mod tests {
             .collect();
         assert_eq!(values, ["1", "-1"]);
     }
+
+    fn parsed_function() -> (Basic, Basic) {
+        let x: Basic = symbol("x");
+        let y: Basic = at("y", &x);
+        (x, y)
+    }
+
+    fn applied(u: &Basic, ode: &Basic, ics: &Conditions) -> PolyResult<Vec<String>> {
+        let (_, y) = parsed_function();
+        let found: Vec<Basic> = apply_conditions(&[equation(&y, u)], ode, &y, ics, Some(10.0), true)?;
+        Ok(found.iter().map(|s| s.args()[1].to_string()).collect())
+    }
+
+    #[test]
+    fn eigenvalues_are_a_family_of_integers() {
+        // y'' + k**2*y = 0 with y(0) = y(pi) = 0
+        let (x, y) = parsed_function();
+        let k: Basic = symbol("k");
+        let (c1, c2): (Basic, Basic) = (symbol("C1"), symbol("C2"));
+        let kx: Basic = mul(&[k.clone(), x.clone()]).unwrap();
+        let sin: Basic = crate::functions::elementary::trigonometric::sin(&kx).unwrap();
+        let cos: Basic = crate::functions::elementary::trigonometric::cos(&kx).unwrap();
+        let u: Basic = add(&[mul(&[c1, sin]).unwrap(), mul(&[c2, cos]).unwrap()]).unwrap();
+        let square: Basic = pow(&k, &Basic::int(2)).unwrap();
+        let ode: Basic = add(&[derivative(&y, &x, 2).unwrap(), mul(&[square, y.clone()]).unwrap()]).unwrap();
+        let ics: Vec<(Basic, Basic)> = vec![
+            (at("y", &Basic::zero()), Basic::zero()),
+            (at("y", &Basic::pi()), Basic::zero()),
+        ];
+        assert_eq!(
+            applied(&u, &ode, &ics).unwrap(),
+            ["Piecewise((C1*sin(k*x), Contains(k, Integers)), (0, True))"]
+        );
+    }
+
+    #[test]
+    fn conditions_at_singular_points_and_outside_the_family() {
+        let (x, y) = parsed_function();
+        let (c1, c2): (Basic, Basic) = (symbol("C1"), symbol("C2"));
+        let slope: Basic = derivative(&y, &x, 1).unwrap();
+        // C1/x + C2*x with y(0) = 0 and y(1) = 1: C1 = 0 by the limit at 0
+        let u: Basic = add(&[div(&c1, &x).unwrap(), mul(&[c2, x.clone()]).unwrap()]).unwrap();
+        let ode: Basic = add(&[
+            mul(&[pow(&x, &Basic::int(2)).unwrap(), derivative(&y, &x, 2).unwrap()]).unwrap(),
+            mul(&[x.clone(), slope.clone()]).unwrap(),
+            neg(&y).unwrap(),
+        ])
+        .unwrap();
+        let ics: Vec<(Basic, Basic)> = vec![
+            (at("y", &Basic::zero()), Basic::zero()),
+            (at("y", &Basic::one()), Basic::one()),
+        ];
+        assert_eq!(applied(&u, &ode, &ics).unwrap(), ["x"]);
+        // y' = y**2 with y(0) = 0: the limit of 1/(-C1 - x) as C1 grows
+        let u: Basic = div(&Basic::one(), &neg(&add(&[c1, x]).unwrap()).unwrap()).unwrap();
+        let ode: Basic = sub(&slope, &pow(&y, &Basic::int(2)).unwrap()).unwrap();
+        let zero: Vec<(Basic, Basic)> = vec![(at("y", &Basic::zero()), Basic::zero())];
+        assert_eq!(applied(&u, &ode, &zero).unwrap(), ["0"]);
+        // no solution to apply the conditions to
+        assert!(matches!(
+            apply_conditions(&[], &ode, &y, &zero, Some(10.0), true),
+            Err(PolyError::NotImplemented(_))
+        ));
+    }
 }
