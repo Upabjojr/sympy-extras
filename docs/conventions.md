@@ -41,6 +41,7 @@ function (see AGENTS.md).
 | [Powers of exponentials in antiderivatives](#powers-of-exponentials-in-antiderivatives) | checked for a complex variable | a real variable |
 | [Integrals over a set](#integrals-over-a-set) | Lebesgue measure: points weigh nothing, overlaps count once | `definite_integral` per interval |
 | [A pole of a linear denominator in the range](#a-pole-of-a-linear-denominator-in-the-range) | no value, unless the numerator vanishes there | none |
+| [Creative telescoping across a singular point](#creative-telescoping-across-a-singular-point) | the certificate cut where it may jump; no value when it is infinite there; a point which moves with the parameter not cut | `definite_integral` |
 | [The series of an indefinite integral](#the-series-of-an-indefinite-integral) | the terms integrated, no constant at the point | the series of `doit()` |
 | [Antiderivatives off the real line](#antiderivatives-off-the-real-line) | right for complex `x`, or refused | a real variable |
 | [Hyperbolic answers of `risch_integrate`](#hyperbolic-and-inverse-functions-in-the-risch-algorithm) | written through `cosh`, `sinh`, `tanh` when shorter, up to a constant | `rewrite_complex=True` |
@@ -1236,6 +1237,33 @@ value is a case of its own (sympy/sympy#30448).
 ```python
 >>> definite_integral(cos(x)/(x + a), (x, 0, pi))
 Piecewise((-2*Si(pi/2), Eq(a + pi/2, 0)), ((I*(-Si(a) + Si(a + pi)) + (I*(Si(a) - Si(a + pi)) - Ci(a) + Ci(a + pi))*exp(2*I*a) - Ci(a) + Ci(a + pi))*exp(-I*a)/2, ~(Eq(im(a), 0) & (re(a) <= 0) & (re(a) >= -pi))), (Integral(cos(x)/(a + x), (x, 0, pi)), True))
+
+```
+
+### Creative telescoping across a singular point
+
+`holonomic_integral`, `reduction_integral`, `dfinite_integral` and their
+`*_ode` functions take the right-hand side `[G]_a^b` of the equation of the
+integral from the certificate `G`. The range is cut at the points inside it
+where `G` may be discontinuous (its poles, the zeros of the arguments of its
+logarithms), and the one-sided limits are taken there. An infinite limit
+means that the integral diverges: these functions give `None` for it, not
+`oo`, and `definite_integral` gives `oo` or `-oo` when the sign is known
+(sympy/sympy#32047 HA6: `t/(1 - x)**2` over `(0, 2)` was `-2*t`, the
+certificate taken at the ends only). A point whose position against the
+range depends on the parameter (`x = t` for `1/(x - t)**2`) is not cut:
+the value holds where the integral converges, as the docstrings say. The
+other behaviour would be a condition on the parameter, which these
+functions do not compute: use `definite_integral`.
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.integrals.telescoping import holonomic_integral
+>>> s = Symbol('s', positive=True)
+>>> print(holonomic_integral(s/(1 - x)**2, x, 0, 2, s))
+None
+>>> definite_integral(s/(1 - x)**2, (x, 0, 2))
+oo
 
 ```
 

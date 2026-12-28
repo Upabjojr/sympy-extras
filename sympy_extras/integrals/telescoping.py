@@ -766,17 +766,37 @@ def _boundary(G: Expr, x: Symbol, point: Expr, direction: str, assumptions: Assu
     return value
 
 
+def _cuts(G: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions) -> list[Expr]:
+    """The points of ``(a, b)``, sorted, where the certificate ``G`` may be
+    discontinuous (its poles, the zeros of the arguments of its logarithms,
+    ...: :func:`~sympy_extras.integrals.antiderivative.discontinuities`);
+    none when they cannot be placed, a position depending on the
+    parameter (the value then holds where the integral converges, as
+    documented)."""
+    from .antiderivative import discontinuities
+    found = attempt(lambda: discontinuities(G, x, a, b, assumptions), settings.timeout, native=True)
+    return [] if found is None else found
+
+
 def _equation(coefficients: Sequence[Expr], G: Expr, x: Symbol, a: Expr, b: Expr, t: Symbol,
               assumptions: Assumptions, name: str) -> Optional[Eq]:
-    """``sum_j a_j I^(j) = [G]_a^b`` (the boundary values as limits),
-    ``None`` when one of them is not finite."""
-    upper = _boundary(G, x, b, '-', assumptions)
-    lower = _boundary(G, x, a, '+', assumptions)
-    if upper is None or lower is None:
-        return None
+    """``sum_j a_j I^(j) = [G]_a^b`` (the boundary values as limits, the
+    range cut at the points inside it where ``G`` may be discontinuous
+    and the one-sided limits taken there), ``None`` when one of them is
+    not finite: the integral then diverges (the bug, sympy/sympy#32047
+    HA6: ``t/(1 - x)**2`` over ``(0, 2)`` was ``-2*t``, the certificate
+    taken at the ends only)."""
+    ends = [a] + _cuts(G, x, a, b, assumptions) + [b]
+    total: Expr = _ZERO
+    for left, right in zip(ends, ends[1:]):
+        upper = _boundary(G, x, right, '-', assumptions)
+        lower = _boundary(G, x, left, '+', assumptions)
+        if upper is None or lower is None:
+            return None
+        total = add(total, upper, -lower)
     f = Function(name)(t)
     operator = add(*[mul(c, diff(f, (t, j))) for j, c in enumerate(coefficients)])
-    return Eq(operator, simplify(upper - lower))
+    return Eq(operator, simplify(total))
 
 
 def holonomic_ode(F: ExprLike, x: Symbol, a: ExprLike, b: ExprLike, t: Symbol,
@@ -784,7 +804,14 @@ def holonomic_ode(F: ExprLike, x: Symbol, a: ExprLike, b: ExprLike, t: Symbol,
     """The linear differential equation ``sum_j a_j(t) I^(j)(t) = [R F]_a^b``
     satisfied by ``I(t) = Integral(F, (x, a, b))``, with the boundary
     values taken as limits under the assumptions; ``None`` when no
-    telescoper is found or a boundary limit is not finite.
+    telescoper is found or a boundary limit is not finite. The range is
+    cut at the points inside it where the certificate ``R F`` may be
+    discontinuous (its poles, the zeros of the arguments of its
+    logarithms), with one-sided limits there: an infinite one means that
+    the integral diverges, and gives ``None`` (``definite_integral``
+    gives ``oo`` or ``-oo`` for it); a point whose position against the
+    range depends on the parameter is not cut, the equation holding
+    where the integral converges (see ``docs/conventions.md``).
 
     Examples
     ========
@@ -924,7 +951,10 @@ def holonomic_integral(F: ExprLike, x: Symbol, a: ExprLike, b: ExprLike, t: Symb
 
     The value holds where the integral converges and may be
     differentiated under the integral sign; it is checked numerically
-    when ``settings.numerical_checks`` is on. ``None`` when a step fails.
+    when ``settings.numerical_checks`` is on. ``None`` when a step fails,
+    and when the integral diverges at a point inside the range whose
+    position does not depend on the parameter (see :func:`holonomic_ode`:
+    ``t/(1 - x)**2`` over ``(0, 2)``).
 
     Examples
     ========

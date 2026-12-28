@@ -8,6 +8,16 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (SymPy #32047, group C)
+
+- `holonomic_integral`, `reduction_integral`, `dfinite_integral` and their
+  `*_ode` functions cut the range at the points inside it where the
+  certificate may be discontinuous and take one-sided limits there: a
+  divergent integral gives `None`, not a finite value (`t/(1 - x)**2` over
+  `(0, 2)` was `-2*t`, `t/(1 - x)**3` was `0`, `exp(-t/x)/x**2` over
+  `(-1, 1)` was `-2*sinh(t)/t`; `dfinite_ode(exp(t*x)/(1 - x)**2, x, 0, 2,
+  t)` was an equation) (HA6).
+
 ### Added (limits round, task LA)
 
 - Wrong limits fixed: `(x**x/gamma(x + 1))**(1/x)` at `oo` was `oo` and is
