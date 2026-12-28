@@ -87,6 +87,8 @@ function (see AGENTS.md).
 | [Functions of the Meijer G table on part of their range](#the-range-of-a-meijer-g-representation) | the formula on the range where it is the principal value, refused elsewhere | none |
 | [Cases of the parameters in `meijerint_definite`](#cases-of-the-parameters-in-meijerint_definite) | isolated values and the other sign of a real parameter computed, `Eq` first | `cases=False`: the generic value with its condition |
 | [The limit of partial sums](#the-limit-of-partial-sums) | the series, unevaluated where it diverges | none |
+| [Bounds of a sequence without a limit](#bounds-of-a-sequence-without-a-limit) | the bounds of the terms: classes of the index, dense oscillations; `None` where the values modulo the period are not known | none |
+| [Combinatorial numbers in limits of sequences](#combinatorial-numbers-in-limits-of-sequences) | exact forms; asymptotic equivalents of factors | none |
 | [A symbolic power in a series](#a-symbolic-power-in-a-series) | `1/(x**D - 1)` kept as a coefficient | none |
 | [Parameters in the Risch algorithm](#parameters-in-the-risch-algorithm) | generic: transcendental over the rationals | substitute the value first |
 | [Systems of linear recurrences](#systems-of-linear-recurrences) | free values below the highest shifts which no constraint fixes; cases where the structure changes, `None` if one is not solved | give `init` |
@@ -300,6 +302,68 @@ limit, unevaluated: a sum which diverges has no limit to give
 >>> r = Symbol('r', positive=True)
 >>> limit(Sum(1/(1 + r)**k, (k, 1, n)), n, oo).cancel()
 1/r
+
+```
+
+### Bounds of a sequence without a limit
+
+`limit_seq` gives `AccumBounds(a, b)` when the terms have no limit. The terms
+are the values of a function at the integers, and the bounds of the limit of
+that function are not always theirs: `sin(pi*sqrt(n**2 + 1))` tends to 0 (it
+is `(-1)**n*sin(pi*(sqrt(n**2 + 1) - n))`), `n*sin(2*pi*E*n!)` tends to
+`2*pi` (`E*n!` is an integer plus `1/(n + 1) + 1/((n + 1)*(n + 2)) + ...`),
+`frac(n/2)` takes the values 0 and 1/2 only. Here the bounds of the function
+are taken only when every trigonometric function, `floor`, `ceiling` and
+`frac` of `n` has values dense modulo its period at the integers: an
+argument with a coefficient of a power of `n` which is no rational multiple
+of the period, by Weyl's theorem (a symbol, and a number whose rationality is
+not known as `E/pi`, counts as irrational), or an argument which tends to
+infinity with steps tending to 0 (`sqrt(n)`, `log(n)`). A rational multiple
+of `pi`, with a remainder of lower growth, and `floor`, `ceiling`, `frac` of
+rational multiples of `n` are split into the classes of `n` modulo their
+period; `sin` and `cos` of `pi` times `E`, `exp(-1)`, `sinh(1)`, `cosh(1)`,
+`sin(1)` or `cos(1)` (and their rational combinations) times a factorial by
+the integer part of the series and its tail. Other arguments give `None`:
+the values of `2**n` and `n!` modulo `2*pi` are not known. SymPy returns the
+bounds of the function. For dense oscillations the bounds come from the
+arithmetic of the bounds and may be wider than those of the terms, as for
+functions.
+
+```python
+>>> from sympy_extras.core import E, pi, sqrt
+>>> from sympy_extras.functions import factorial, frac, sin
+>>> from sympy_extras.series.limitseq import limit_seq
+>>> m = Symbol('m', integer=True, positive=True)
+>>> limit_seq(sin(pi*sqrt(m**2 + 1)), m), limit_seq(frac(m/2), m)
+(0, AccumBounds(0, 1/2))
+>>> limit_seq(m*sin(2*pi*E*factorial(m)), m), limit_seq(sin(2**m), m) is None
+(2*pi, True)
+>>> limit_seq(sin(m**2), m)
+AccumBounds(-1, 1)
+
+```
+
+### Combinatorial numbers in limits of sequences
+
+`limit_seq` writes the Lucas, Genocchi and Bernoulli numbers of the index
+in exact forms (Binet's formula; `bernoulli(2*m)` with `zeta(2*m)`), and
+replaces the Euler, Andre, Bell, tribonacci and partition numbers by
+asymptotic equivalents where they are factors of a product, or bases of
+powers with bounded exponents: there the quotient of the two expressions
+tends to 1. In a sum an equivalent says nothing of the difference, and the
+limit is not found. `limit`, for a function of a real variable, keeps these
+numbers unevaluated ([above](#limits-of-functions-of-unknown-growth)). In
+the same way a product up to `n` without a closed form, which is a factor,
+is replaced by the infinite product when that converges to a number other
+than 0 (positive factors, `f(k) - 1` of one sign with a convergent sum): the
+limit is then that unevaluated product.
+
+```python
+>>> from sympy_extras.functions import bell, bernoulli, euler
+>>> limit_seq(bernoulli(2*m)*(2*pi)**(2*m)/(factorial(2*m)*(-1)**(m + 1)), m)
+2
+>>> limit_seq(euler(2*m + 2)/(euler(2*m)*m**2), m), limit_seq(bell(m)/factorial(m), m)
+(-16/pi**2, 0)
 
 ```
 

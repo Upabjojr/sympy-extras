@@ -8,6 +8,55 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Added (limits round, task LC)
+
+- `limit_seq` takes the bounds of the limit of a function of a real
+  variable only when the oscillations of the sequence are dense at the
+  integers (Weyl's theorem, slowly varying arguments). It splits into the
+  classes of the index the trigonometric functions of a rational multiple
+  of `pi` times a polynomial plus a remainder of lower growth, `floor`,
+  `ceiling` and `frac` of rational multiples of `n`, `(-1)**p(n)`, and the
+  Bernoulli, Euler and Genocchi numbers of an odd multiple of `n`
+  (`sympy_extras.series.sequenceclasses`). Wrong bounds before:
+  `sin(pi*sqrt(n**2 + 1))` tends to 0, not `AccumBounds(-1, 1)`;
+  `frac(n/2)` has the bounds `AccumBounds(0, 1/2)`; `sin(2**n)` gives
+  `None`.
+- `sin` and `cos` of `pi` times a rational combination of `E`, `exp(-1)`,
+  `sinh(1)`, `cosh(1)`, `sin(1)`, `cos(1)` times a factorial: the integer
+  part of the series and its tail on the classes of the index.
+  `n*sin(2*pi*E*factorial(n))` tends to `2*pi` (it was `AccumBounds(-oo,
+  oo)`), `n*sin(pi*E*factorial(n))` has the bounds `AccumBounds(-pi, pi)`.
+- The Lucas, Genocchi and Bernoulli numbers in exact forms, the Euler,
+  Andre, Bell, tribonacci and partition numbers which are factors by
+  asymptotic equivalents (`sympy_extras.series.sequencenumbers`):
+  `limit_seq(bernoulli(2*n)*(2*pi)**(2*n)/(factorial(2*n)*(-1)**(n + 1)), n)`
+  is 2 in 0.2 s (`None` after 38 s before).
+- n-th roots of gamma functions by the quotients of consecutive terms:
+  `(n**n/factorial(n))**(1/n)` tends to `E` (it was `oo`, Gruntz's
+  algorithm on `exp(loggamma)`, SymPy too), `Product(1 + k/n, (k, 1,
+  n))**(1/n)` to `4/E` (it was 0). Products over a range in `n` are taken
+  in closed form first, rising and falling factorials as gamma functions.
+- Limits which are numbers with `GoldenRatio`, `I` or gamma functions in
+  their shortest simplified form: `sinh(pi)/pi` for `Product(1 + 1/k**2,
+  (k, 1, n))`, `sqrt(5)` for `lucas(n)/fibonacci(n)`.
+- Powers of negative numbers in the even and the odd terms with the
+  positive base (`fibonacci(n)**(1/n)` tends to `GoldenRatio`; it was
+  `None`).
+- Products over `(k, a, u(n))`, `u` tending to infinity, without a closed
+  form tend to the infinite product when the factors are positive and the
+  sum of `f(k) - 1`, of one sign, converges (they are factors only):
+  `Product(1 + 1/2**k, (k, 1, n))` gives `Product(1 + 1/2**k, (k, 1, oo))`.
+- Sums of a polynomial in `frac(alpha*k + beta)` up to `n`: the mean over
+  `[0, 1]` for an irrational `alpha` (Weyl), over a period for a rational
+  one; `Sum(frac(k*sqrt(2)), (k, 1, n))/n` tends to 1/2.
+
+### Fixed (limits round, task LC)
+
+- `limit(m*sin(pi/m), m, oo)` for an integer `m` was 0 (it is `pi`), and
+  `limit(sin(pi/(2*m)), m, oo)` for an odd `m` was `-I`: `1/m` was written
+  in `m`, whose assumptions made `sin(pi*m)` 0 (`core/limits.py`; SymPy
+  too).
+
 ### Fixed (after the summation round)
 
 - The sum of a rational function with two complex poles from a start far
