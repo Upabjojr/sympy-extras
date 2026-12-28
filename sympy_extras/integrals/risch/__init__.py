@@ -40,8 +40,11 @@ in: ``risch-typing`` (sympy/sympy#30282, annotations written against
 ``risch-algebraic`` (sympy/sympy#30239, radicals as ``exp(log(x)/2)``
 handled by the transcendental algorithm, which its author calls
 experimental and which rewrites the same functions).
+The native entry point is :func:`.risch.risch_integrate`, which returns a
+:class:`.risch.NonElementaryIntegral` for the part proven nonelementary;
 :mod:`.risch_sympy` is the face on SymPy objects (``risch_integrate``,
-``risch_antiderivative``, ``is_nonelementary``).
+and the wrappers ``risch_antiderivative`` and ``is_nonelementary``, which
+have no native counterpart).
 
 The package exports nothing, so that importing its native modules does
 not load SymPy: import the modules.
@@ -49,19 +52,19 @@ not load SymPy: import the modules.
 Examples
 ========
 
->>> from sympy import symbols, tan, exp, log
->>> from sympy_extras.integrals.risch.risch_sympy import risch_antiderivative, is_nonelementary
+>>> from sympy_extras.core import symbols
+>>> from sympy_extras.functions import tan, exp, log
+>>> from sympy_extras.integrals.risch.risch import risch_integrate, NonElementaryIntegral
 >>> x = symbols('x')
->>> risch_antiderivative(tan(x)**2, x)
+>>> risch_integrate(tan(x)**2, x)
 -x + tan(x)
->>> risch_antiderivative(exp(x)*log(exp(x) + 1), x)
+>>> risch_integrate(exp(x)*log(exp(x) + 1), x)
 exp(x)*log(exp(x) + 1) - exp(x) + log(exp(x) + 1)
->>> risch_antiderivative(exp(x)/((exp(x) + 1)**2 + 1), x)
+>>> risch_integrate(exp(x)/((exp(x) + 1)**2 + 1), x)
 atan(exp(x) + 1)
->>> is_nonelementary(exp(x**2), x)
-True
->>> risch_antiderivative(exp(x**2), x) is None
-True
+>>> F = risch_integrate(exp(x**2), x)
+>>> F, isinstance(F, NonElementaryIntegral)
+(Integral(exp(x**2), x), True)
 
 References
 ==========
