@@ -35,6 +35,32 @@ remove public functions. Breaking changes are listed here when they happen.
   `y(0) = GoldenRatio` gave a relation with `log(0)` and
   `NotImplementedError` for `(1 + sqrt(5))/2`, DD18).
 
+### Fixed (SymPy #32046, group A)
+
+- `dsolve`: floats in an equation are the rational numbers they store,
+  the solution written back with floats; `y'' + 2.0*y' + 1.0*y` has
+  `C1*exp(-x) + C2*x*exp(-x)` (it had a family without `exp(-x)`, and the
+  equations of order 3 and 4 had no solution; DH5).
+- `dsolve`: the undetermined coefficients of a resonant right-hand side
+  `exp(s*x)` with `s` a root written as `GoldenRatio`, `exp(2*I*pi/3)` or
+  `1/(sqrt(2) - 1)` gave a division by a hidden zero; the zero is now
+  proved and the term multiplied by `x` (DH11).
+- `dsolve`: a product of factors gave the solutions of the factors it
+  solved as the general solution; it is now `[]` unless every factor with
+  a derivative is solved (DF8). The zeros of the factors without
+  derivatives which are polynomials in `y` are solutions, not where the
+  equation has a pole: `(x + y)*y'` has `y = -x` and `y = C1` (DF5, DF13).
+- `dsolve`: an equation `M + N*y' = 0` which is exact after multiplying
+  by a function of `x` or of `y` alone is solved
+  (`cos(y)*y' + sin(y)/x + sin(x)`, which took minutes and gave nothing;
+  DF1).
+- `dsolve_lie`: an equation not linear in its leading derivative is solved
+  branch by branch, `[]` unless every branch is solved: `y'**(3/2) + 1 = 0`
+  has both families `C1 + x*(-1 -+ sqrt(3)*I)/2` (it had one; DF4).
+- `dsolve_lie` (and so `solve_ode`): an integro-differential equation, with
+  `y` inside an integral, gives `[]`; `y' = Integral(y, (x, 0, 1))` gave a
+  relation taking the integral for a parameter (DF3).
+
 ### Added (ODE round, task OG)
 
 - `series_solution` (new module `sympy_extras.solvers.series_ode`): the

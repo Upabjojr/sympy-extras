@@ -126,6 +126,10 @@ function (see AGENTS.md).
 | [Which functions write the solutions](#which-functions-write-the-solutions) | named polynomials and elliptic integrals before Liouvillian forms; `1F1` for Laguerre; `W` as a Meijer G | `hyperexpand` |
 | [Second solutions by reduction of order](#second-solutions-by-reduction-of-order) | an elementary part plus the first solution times the special functions | none |
 | [Real forms of complex solutions](#real-forms-of-complex-solutions) | sines and cosines for a real equation | none |
+| [Floats in differential equations](#floats-in-differential-equations) | the rational numbers they store, the solution written back with floats | `nsimplify` the input |
+| [Products of factors, in `dsolve`](#products-of-factors-in-dsolve) | solved when every factor with a derivative is, else `[]`; the zeros of the factors polynomial in `y`, not at poles | solve the factors one by one |
+| [Equations not linear in the leading derivative, in `dsolve_lie`](#equations-not-linear-in-the-leading-derivative) | every branch of the leading derivative, or `[]` | solve one branch `y' = g_k` |
+| [Integro-differential equations](#integro-differential-equations) | `[]` from the symmetry method | none |
 
 ## Undefined points
 
@@ -3711,3 +3715,70 @@ points at which it is real: `-X/sqrt(1 - X**2)` solves `p/sqrt(1 + p**2) =
 X` off the real line and at `X = 0` only, and is dropped; `t = X**2` solves
 `sqrt(t) = X` for `X > 0`, and is kept. With the numerical checks off
 (`settings.numerical_checks`) every root is kept.
+
+## First order and linear equations (SymPy #32046, group A)
+
+### Floats in differential equations
+
+A float in a differential equation is the rational number it stores, as
+in the recurrences (above), `apart`, the matrices and `solve`: `dsolve`
+solves the equation of these numbers and writes the numbers of the
+solutions back as floats of the largest precision of the input
+(sympy/sympy#32046 DH5: the characteristic roots of a polynomial with
+float coefficients were not found, and `y'' + 2.0*y' + 1.0*y` gave a
+family without `exp(-x)`). `0.1` is not `1/10`: `y'' + 0.2*y' + 0.01*y`
+has two close exponentials, not `exp(-x/10)` and `x*exp(-x/10)`;
+`nsimplify` the input to solve with the decimal fractions.
+
+```python
+>>> from sympy_extras.core import Float, Function, Symbol
+>>> from sympy_extras.solvers.dsolve import dsolve
+>>> x = Symbol('x')
+>>> g = Function('g')(x)
+>>> dsolve(g.diff(x, 2) + Float(2.0)*g.diff(x) + Float(1.0)*g, g)
+[Eq(g(x), C1*exp(-x) + C2*x*exp(-x))]
+>>> dsolve(g.diff(x, 2) + Float(0.2)*g.diff(x) + Float(0.01)*g, g)
+[Eq(g(x), C1*exp(-0.100000000949766*x) + C2*exp(-0.0999999990502336*x))]
+
+```
+
+### Products of factors in `dsolve`
+
+An equation which is a product is solved factor by factor only when every
+factor with a derivative is solved: the solutions of some of them are no
+general solution (sympy/sympy#32046 DF8: `(y' - y)*(y' - sin(x*y) -
+cos(y))` gave `C1*exp(x)` alone), and the answer is `[]` instead. A
+factor without derivatives adds its zeros `y = r(x)` when it is a
+polynomial in `y` whose roots are found and the whole equation vanishes
+there (not at a pole: `y = x` is no solution of `(y**2 - x**2)*y'/(y -
+x)**2`); the zeros of other factors (`y = k*pi` for `sin(y)`) are not
+given.
+
+```python
+>>> dsolve((g**2 - x**2)*g.diff(x)/(g - x)**2, g)
+[Eq(g(x), -x), Eq(g(x), C1)]
+
+```
+
+### Equations not linear in the leading derivative
+
+`dsolve_lie` solves an equation which is not linear in its leading
+derivative `y^(n)` for it, and each branch `y^(n) = g_k` on its own; the
+answer is the solutions of the branches which solve the equation, `[]`
+when a branch has none. A branch which a family of another branch solves
+where it is real is not solved again: `sin(C1 + x)` solves both `y' =
+sqrt(1 - y**2)` and `y' = -sqrt(1 - y**2)`, and `sin(C1 - x)` would be the
+same family. A single branch is an incomplete answer:
+`y'**(3/2) + 1 = 0` has the two families `C1 + x*(-1 -+ sqrt(3)*I)/2`
+(sympy/sympy#32046 DF4: the reduction by a symmetry kept the first root
+of `y'`). A root which `solve` brings in by squaring and which does not
+solve the equation (`y' = 1` for `sqrt(y') + 1`) is no branch.
+
+### Integro-differential equations
+
+An equation with `y` inside an integral is no differential equation in
+`y`: the symmetry method would take the integral for a parameter, and
+`y' = Integral(y, (x, 0, 1))` gave `x = C1 + Integral(y'/Integral(y, (x,
+0, 1)), x)`, of which only `C1 = -1/2` solves the equation (its
+solutions are `C1*(2*x + 1)`; sympy/sympy#32046 DF3). `dsolve_lie`, and
+so `solve_ode`, return `[]`. A value `y(1)` is a parameter.
