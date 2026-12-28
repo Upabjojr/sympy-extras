@@ -122,6 +122,7 @@ from sympy_extras._timeout import attempt
 
 from ._names import is_constant_name, names_in
 from ._special_values import determinant, ode_order, solves_identically
+from .ivp import ConditionsLike
 
 __all__ = ['solve_ode_system', 'polynomial_first_integrals', 'check_ode_system']
 
@@ -688,8 +689,8 @@ class _Problem:
 
 
 def solve_ode_system(equations: Sequence[Equation], functions: Optional[Sequence[AppliedUndef]] = None,
-                     timeout: Optional[float] = DEFAULT_TIMEOUT, special_values: bool = True
-                     ) -> list[Family]:
+                     timeout: Optional[float] = DEFAULT_TIMEOUT, special_values: bool = True,
+                     ics: Optional[ConditionsLike] = None) -> list[Family]:
     """The solutions of a system of ordinary differential equations, given
     as equations with SymPy's calling convention (``dsolve(equations,
     functions)``): ``Eq`` or expressions equal to zero, in the
@@ -712,6 +713,15 @@ def solve_ode_system(equations: Sequence[Equation], functions: Optional[Sequence
     gets ``Piecewise`` cases at the isolated values of the parameters where
     it is undefined or no longer general (the system solved again there
     and checked; see :mod:`sympy_extras.solvers._special_values`).
+
+    ``ics`` gives initial or boundary conditions as SymPy's ``dsolve``
+    takes them, ``{x(0): 1, y(t).diff(t).subs(t, 0): 0}``: the members of
+    the families which satisfy them are returned, with the cases of the
+    parameters, by :func:`~sympy_extras.solvers.ivp.apply_system_conditions`
+    (``[]`` when none does; ``NotImplementedError`` when they cannot be
+    applied). (sympy/sympy#32046 DY1: SymPy solves for the constants before
+    the integrals of the solution are done, and returns functions which
+    violate the conditions.)
 
     ``ValueError`` is raised when the numbers of equations and functions
     differ, or the functions are not of one variable.
@@ -737,6 +747,13 @@ def solve_ode_system(equations: Sequence[Equation], functions: Optional[Sequence
     >>> solve_ode_system([Eq(x.diff(t), x - x*y), Eq(y.diff(t), -y + x*y)], [x, y])
     [[Eq(x(t) + y(t) - log(x(t)) - log(y(t)), C1)]]
 
+    Initial conditions:
+
+    >>> from sympy_extras.functions import cos
+    >>> solve_ode_system([Eq(x.diff(t), sin(t) - y), Eq(y.diff(t), x + cos(2*t))], [x, y],
+    ...                  ics={x.func(0): 0, y.func(0): 0})
+    [[Eq(x(t), t*sin(t)/2 - cos(t)/3 + cos(2*t)/3), Eq(y(t), -t*cos(t)/2 + 4*sin(t)*cos(t)/3 + sin(t)/6)]]
+
     A Hamiltonian system: the orbits, two branches, and the motion along
     them by a quadrature which has no elementary closed form:
 
@@ -749,6 +766,10 @@ def solve_ode_system(equations: Sequence[Equation], functions: Optional[Sequence
         raise ValueError("no unknown function")
     if len(expressions) != len(found_functions):
         raise ValueError("%d equations for %d functions" % (len(expressions), len(found_functions)))
+    if ics is not None:
+        from .ivp import apply_system_conditions
+        general = solve_ode_system(expressions, found_functions, timeout, special_values)
+        return apply_system_conditions(general, expressions, found_functions, ics, _limit(timeout), special_values)
     x = _variable(found_functions)
     jets = _Jets(found_functions, x)
     in_jets = [jets.into(e) for e in expressions]

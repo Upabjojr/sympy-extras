@@ -4,12 +4,15 @@ solver. Every solution is checked here by substitution at sample points,
 independently of the checks of the solvers."""
 from __future__ import annotations
 
-from sympy_extras.core import Derivative, Eq, Function, Integer, Rational, Subs, Symbol
+import pytest
+
+from sympy_extras.core import Derivative, E, Eq, Function, GoldenRatio, Integer, Rational, Subs, Symbol, pi
+from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import AppliedUndef
-from sympy_extras.functions import cos, exp, log, sin, sqrt
+from sympy_extras.functions import Ei, Piecewise, atan, cos, exp, log, sin, sqrt
 from sympy_extras.solvers.ode import check_ode_solution, solve_ode
-from sympy_extras.solvers.ode_systems import check_ode_system
+from sympy_extras.solvers.ode_systems import check_ode_system, solve_ode_system
 from sympy_extras.solvers.pde import check_pde_solution, pdsolve_lie
 
 t = Symbol('t')
@@ -123,3 +126,116 @@ def test_pde_unknown_at_other_arguments() -> None:
     # a solution: u(0, 0) = C1/2
     assert check_pde_solution(pde, u, C1*exp(-p) - C1/2) is True
 
+
+def test_conditions_on_translates_of_a_family() -> None:
+    # sympy/sympy#32046 DD17: y' = cos(y)**2 with y(0) = pi had no solution
+    # ([]), the family atan(C1 + x) taking the values of (-pi/2, pi/2) only:
+    # the translates by the period pi of the equation in y are solutions too
+    s = Symbol('s')
+    f = Function('f')
+    F = f(s)
+    zero = Integer(0)
+    ode = F.diff(s) - cos(F)**2
+    found = solve_ode(ode, F, ics={f(zero): pi})
+    assert len(found) == 1 and _solves(ode, F, found[0].rhs)
+    assert abs(_value(found[0].rhs.subs(s, zero)) - _value(pi)) < 1e-25
+    assert abs(_value(found[0].rhs.subs(s, Integer(1))) - _value(pi + atan(Integer(1)))) < 1e-25
+    ode = cos(F)*F.diff(s) - 1
+    found = solve_ode(ode, F, ics={f(zero): 2*pi})
+    assert len(found) == 1 and _solves(ode, F, found[0].rhs, (Rational(1, 3), Rational(-1, 2)))
+    assert abs(_value(found[0].rhs.subs(s, zero)) - _value(2*pi)) < 1e-25
+    # the values the family takes are found as before
+    assert [e.rhs for e in solve_ode(F.diff(s) - cos(F)**2, F, ics={f(zero): zero})] == [atan(s)]
+
+
+def test_conditions_on_constant_solutions() -> None:
+    # sympy/sympy#32046 DD18: y' = y**2 - y - 1 with y(0) = GoldenRatio gave
+    # the implicit general solution with log(GoldenRatio - 1/2 - sqrt(5)/2), a
+    # logarithm of 0, and raised NotImplementedError for y(0) = (1 + sqrt(5))/2:
+    # the solution is the constant one, unique (Picard-Lindelof)
+    s = Symbol('s')
+    f = Function('f')
+    F = f(s)
+    zero = Integer(0)
+    ode = F.diff(s) - (F**2 - F - 1)
+    for value in (GoldenRatio, (1 + sqrt(5))/2):
+        found = solve_ode(ode, F, ics={f(zero): value})
+        assert len(found) == 1 and found[0].lhs == F
+        assert abs(_value(found[0].rhs) - _value(GoldenRatio)) < 1e-25 and not found[0].rhs.has(s)
+    found = solve_ode(F.diff(s) - (F**2 - 2), F, ics={f(zero): sqrt(3 - 2*sqrt(2)) + 1})
+    assert len(found) == 1 and not found[0].rhs.has(s)
+    assert abs(_value(found[0].rhs) - _value(sqrt(2))) < 1e-25
+
+
+def _system_holds(equations: list[Eq], family: list[Eq], ics: dict[Basic, Expr]) -> bool:
+    """Whether ``family`` solves the equations at sample points (exactly
+    zero residuals or below 1e-20) and takes the values of ``ics``."""
+    values = {s.lhs: s.rhs for s in family}
+    for e in equations:
+        residual = e.lhs - e.rhs
+        for f, v in values.items():
+            residual = residual.subs(f.diff(t), v.diff(t))
+        for f, v in values.items():
+            residual = residual.subs(f, v)
+        if any(abs(_value(residual.subs(t, p))) > 1e-20 for p in (Rational(1, 3), Rational(7, 5))):
+            return False
+    for key, value in ics.items():
+        f = [s.lhs for s in family if s.lhs.func == key.func][0]
+        if abs(_value(values[f].subs(t, key.args[0]) - value)) > 1e-25:
+            return False
+    return True
+
+
+def test_system_initial_conditions() -> None:
+    # sympy/sympy#32046 DY1: solve_ode_system had no initial conditions; SymPy's
+    # dsolve applies them before the integrals of the solution are done and
+    # returns x(0) = -1/2 for x(0) = 0, a constant left, or NotAlgebraic
+    z = Function('z')(t)
+    zero = Integer(0)
+    eqs = [Eq(x.diff(t), sin(t) - y), Eq(y.diff(t), x + cos(2*t))]
+    ics: dict[Basic, Expr] = {X(zero): zero, Y(zero): zero}
+    found = solve_ode_system(eqs, [x, y], ics=ics)
+    assert len(found) == 1 and _system_holds(eqs, found[0], ics)
+    assert abs(_value(found[0][0].rhs.subs(t, Integer(1)) - (sin(1)/2 - cos(1)/3 + cos(2)/3))) < 1e-25
+    eqs = [Eq(x.diff(t), x - y), Eq(y.diff(t), z + 1/(t + 1)), Eq(z.diff(t), 0)]
+    ics = {X(zero): Integer(1), Y(zero): zero, z.func(zero): zero}
+    found = solve_ode_system(eqs, [x, y, z], ics=ics)
+    assert len(found) == 1 and _system_holds(eqs, found[0], ics)
+    expected = (E*Ei(-1) + 1)*exp(t) - exp(t + 1)*Ei(-t - 1) + log(t + 1)
+    assert not found[0][0].rhs.free_symbols - {t}
+    assert abs(_value((found[0][0].rhs - expected).subs(t, Rational(3, 2)))) < 1e-25
+    eqs = [Eq(x.diff(t), y + t), Eq(y.diff(t), z + 1), Eq(z.diff(t), 0)]
+    found = solve_ode_system(eqs, [x, y, z], ics={X(zero): Integer(1), Y(zero): zero, z.func(zero): Integer(2)})
+    assert [s.rhs for s in found[0]] == [2*t**2 + 1, 3*t, Integer(2)]
+    eqs = [Eq(x.diff(t), t + x + y), Eq(y.diff(t), y + exp(t))]
+    ics = {X(zero): Integer(1), Y(zero): Integer(2)}
+    found = solve_ode_system(eqs, [x, y], ics=ics)
+    assert len(found) == 1 and _system_holds(eqs, found[0], ics)
+
+
+def test_system_conditions_cases_and_free_constants() -> None:
+    # sympy/sympy#32046 DY1: the conditions of a system, with the cases of a
+    # parameter (the eigenvalues of x'' = -k**2*x on [0, pi]) and the constants
+    # the conditions leave free
+    k = Symbol('k')
+    zero = Integer(0)
+    eqs = [Eq(x.diff(t), y), Eq(y.diff(t), -k**2*x)]
+    found = solve_ode_system(eqs, [x, y], ics={X(zero): zero, X(pi): zero})
+    assert len(found) == 1
+    u = found[0][0].rhs
+    assert isinstance(u, Piecewise)
+    # k = 3: a multiple of sin(3*t), not zero; k = 1/2: zero
+    at_three = u.subs(k, Integer(3))
+    assert at_three != 0 and (at_three/sin(3*t)).diff(t).simplify() == 0
+    assert u.subs(k, Rational(1, 2)) == 0
+    eqs = [Eq(x.diff(t), y), Eq(y.diff(t), -x)]
+    found = solve_ode_system(eqs, [x, y], ics={X(zero): Integer(1)})
+    member = [Eq(s.lhs, s.rhs.subs(C1, Rational(2, 3))) for s in found[0]]
+    assert len(found) == 1 and _system_holds(eqs, member, {X(zero): Integer(1)})
+    assert found[0][0].rhs.has(C1) and not found[0][0].rhs.has(C2)
+    # no solution: x = C1*cos(t) + C2*sin(t) has x(pi) = -x(0)
+    assert solve_ode_system(eqs, [x, y], ics={X(zero): zero, X(pi): Integer(1)}) == []
+    # a family given by a first integral (Lotka-Volterra): not applied
+    with pytest.raises(NotImplementedError):
+        solve_ode_system([Eq(x.diff(t), x - x*y), Eq(y.diff(t), -y + x*y)], [x, y],
+                         ics={X(zero): Integer(1), Y(zero): Integer(2)})

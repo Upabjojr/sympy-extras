@@ -3171,7 +3171,10 @@ conditions:
 - `[]` when none does. For a linear equation this is a proof (its general
   solution has all the solutions); for a nonlinear one it says that no
   member of the families found, no limit of a family with one constant as
-  the constant grows, and no constant solution satisfies them;
+  the constant grows, no constant solution, and no member translated by a
+  period of the equation in `y` satisfies them (`y' = cos(y)**2` with
+  `y(0) = pi` has `pi + atan(x)`, which the family `atan(C1 + x)` does not
+  reach);
 - a case `nan` of a `Piecewise` where the parameters take values for
   which no solution satisfies the conditions (as `solve_equation` gives
   `nan` cases), and a case for each value at which the solution changes:
@@ -3186,8 +3189,15 @@ conditions:
   solution in several ways (Clairaut's `y = C1*x + C1**2` with `y(0) = 1`:
   `C1 = 1` and `C1 = -1`); an implicit solution stays implicit;
 - `NotImplementedError` when a condition cannot be applied (a limit not
-  found, a system not solved) or a case fails the check against the
-  conditions; no partial result is returned.
+  found, a system not solved, an implicit solution undefined at the point
+  of the condition) or a case fails the check against the conditions; no
+  partial result is returned. Except when the solution of the initial
+  value problem is unique, by the theorem of Picard and Lindelöf (the
+  conditions give `y, ..., y^(n-1)` at one point, where the equation
+  solved for `y^(n)` is analytic): a solution found which satisfies them
+  is then the solution (`y' = y**2 - y - 1` with `y(0) = (1 + sqrt(5))/2`,
+  where the implicit general solution has `log(0)`, is the constant
+  `(1 + sqrt(5))/2`).
 
 With `special_values=False` only the generic solution is returned, without
 the cases of the parameters.
@@ -3201,6 +3211,9 @@ the cases of the parameters.
 [Eq(y(x), Piecewise((0, Eq(k, 0)), (C1*sin(k*x), Contains(k, Integers)), (0, True)))]
 >>> solve_ode(y(x).diff(x, 2) + y(x), y(x), ics={y(0): 0, y(pi): 1})
 []
+>>> from sympy_extras.functions import cos
+>>> solve_ode(y(x).diff(x) - cos(y(x))**2, y(x), ics={y(0): pi})
+[Eq(y(x), atan(x) + pi)]
 
 ```
 
@@ -3279,6 +3292,42 @@ call a solution on the positive axis no solution.
 None
 >>> check_ode_system([f.diff(t) - log(t**2), g.diff(t) - 1], [Eq(f, t*log(t**2) - 2*t), Eq(g, t)])
 True
+
+```
+
+### Initial conditions of a system
+
+`solve_ode_system(equations, functions, ics=...)` takes the conditions as
+SymPy's `dsolve` does (`{x(0): 1, y(t).diff(t).subs(t, 0): 0}`) and returns
+the members of its families which satisfy them, by the rules of `ics` for
+one equation: linear algebra with the cases of the parameters for a family
+affine in its constants (the cases are those of the whole vector, the same
+in every component), the native `solve_system` otherwise; the constants the
+conditions leave free are kept, renamed `C1, C2, ...` in every component;
+`[]` when no member satisfies them (a proof for a linear system);
+`NotImplementedError` when they cannot be applied (a family given by
+relations, as the first integrals of a nonlinear system). The indefinite
+integrals of a solution become definite integrals from the point of the
+first condition, the same integral in every component, before the constants
+are solved for: SymPy solves for them while the integrals are not done and
+evaluates the pieces afterwards with antiderivatives which differ by a
+constant, so its `x(0)` can be `-1/2` for the condition `x(0) = 0`
+(sympy/sympy#32046 DY1). An alternative is to return the general solution
+with the conditions as equations on its constants; this would leave the
+work to the caller.
+
+```python
+>>> from sympy_extras.core import Integer, pi, symbols
+>>> from sympy_extras.functions import cos, sin
+>>> from sympy_extras.solvers.ode_systems import solve_ode_system
+>>> x, y = Function('x'), Function('y')
+>>> solve_ode_system([Eq(x(t).diff(t), sin(t) - y(t)), Eq(y(t).diff(t), x(t) + cos(2*t))], [x(t), y(t)],
+...                  ics={x(Integer(0)): Integer(0), y(Integer(0)): Integer(0)})
+[[Eq(x(t), t*sin(t)/2 - cos(t)/3 + cos(2*t)/3), Eq(y(t), -t*cos(t)/2 + 4*sin(t)*cos(t)/3 + sin(t)/6)]]
+>>> k = symbols('k')
+>>> solve_ode_system([Eq(x(t).diff(t), y(t)), Eq(y(t).diff(t), -k**2*x(t))], [x(t), y(t)],
+...                  ics={x(Integer(0)): Integer(0), x(pi): Integer(0)})[0][0]
+Eq(x(t), Piecewise((0, Eq(k, 0)), (-C1*sin(k*t), Contains(k, Integers)), (0, True)))
 
 ```
 

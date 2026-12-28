@@ -62,9 +62,17 @@ that an empty list (or a ``nan`` case) proves that the conditions cannot
 hold. A nonlinear equation may have solutions outside its general
 solution: when no member of the families satisfies the conditions, the
 limits of a family with one constant as the constant grows (``y' = y**2``
-has ``y = 1/(-C1 - x)``, whose limit ``0`` solves ``y(0) = 0``) and the
-constant solutions are tried; an empty list then means that none of these
-satisfies the conditions.
+has ``y = 1/(-C1 - x)``, whose limit ``0`` solves ``y(0) = 0``), the
+constant solutions and the members translated by a period of the equation
+in ``y`` (``y' = cos(y)**2`` is the same for ``y + pi``: ``pi + atan(x)``
+with ``y(0) = pi``, which the family ``atan(C1 + x)`` does not reach) are
+tried; an empty list then means that none of these satisfies the
+conditions. When the conditions cannot be applied to a solution (an
+implicit solution undefined at their point) and the initial value problem
+has one solution only, by the theorem of Picard and Lindelöf [Coddington]_
+(the conditions give ``y, ..., y^(n-1)`` at one point, where the equation
+solved for ``y^(n)`` is analytic), a solution found among these which
+satisfies the conditions is the solution.
 
 Every answer is checked: each condition by substitution (or by its limit),
 exactly or at a sample point by
@@ -113,10 +121,11 @@ from fractions import Fraction
 from math import lcm
 from typing import Final, Mapping, Optional, Sequence
 
-from sympy_extras._numeric import reliable_complex
+from sympy_extras._numeric import proved_zero, reliable_complex
 from sympy_extras._special_values import replaced_at_point, undefined_at
 from sympy_extras._timeout import attempt
 from sympy_extras.core.accumbounds import AccumBounds
+from sympy_extras.core.add import Add
 from sympy_extras.core.basic import Basic, preorder_traversal
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import AppliedUndef, Derivative, Subs, count_ops, diff
@@ -128,9 +137,10 @@ from sympy_extras.core.power import Pow, sqrt
 from sympy_extras.core.relational import Eq, Equality, Unequality, eq
 from sympy_extras.core.sorting import default_sort_key
 from sympy_extras.core.symbol import Dummy, Symbol
-from sympy_extras.functions.elementary.exponential import Exp, exp
+from sympy_extras.functions.elementary.exponential import Exp, Log, exp
 from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
-from sympy_extras.functions.elementary.trigonometric import Cos, Sin, cos, sin
+from sympy_extras.functions.elementary.hyperbolic import Cosh, Sinh, Tanh
+from sympy_extras.functions.elementary.trigonometric import Cos, Sin, Tan, cos, sin
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polytools import cancel
 from sympy_extras.sets.conditionset import ConditionSet
@@ -141,7 +151,8 @@ from ._names import is_constant_name
 from ._special_values import as_zero, ode_order, proved_identically_zero
 from .lie import Equation
 
-__all__ = ['Condition', 'initial_conditions', 'apply_conditions']
+__all__ = ['Condition', 'initial_conditions', 'apply_conditions', 'system_conditions',
+           'apply_system_conditions']
 
 #: the conditions as SymPy's ``dsolve`` takes them: ``{y(0): 1,
 #: y(x).diff(x).subs(x, 0): 0}``
@@ -309,6 +320,20 @@ def _infinite(e: Expr) -> bool:
 
 def _undefined(e: Expr) -> bool:
     return e.has(nan, zoo, oo, -oo) or e.has(Limit, AccumBounds, Subs, Derivative)
+
+
+def _hidden_singularity(e: Expr) -> bool:
+    """Whether ``e`` has a logarithm, or a negative power, of a number which
+    is zero but not written ``0`` (``log(GoldenRatio - 1/2 - sqrt(5)/2)``)."""
+    for node in preorder_traversal(e):
+        base: Optional[Expr] = None
+        if isinstance(node, Log):
+            base = _expr(node.args[0])
+        elif isinstance(node, Pow) and node.exp.is_negative is True:
+            base = node.base
+        if base is not None and not base.free_symbols and base.is_number and proved_zero(base):
+            return True
+    return False
 
 
 def _constants(solution: Basic, given: set[Symbol]) -> list[Symbol]:
@@ -1211,7 +1236,10 @@ def _implicit_solutions(relation: Expr, y: AppliedUndef, constants: Sequence[Sym
             e = _expr(e._xreplace_evaluated(rule))
             e = _expr(e._xreplace_evaluated({y: values[0]}))
             at = _at(e, x, point)
-            if at is None or _has_function(at, y):
+            # (sympy/sympy#32046 DD18: the relation of y' = y**2 - y - 1 at y(0) = GoldenRatio has
+            # log(GoldenRatio - 1/2 - sqrt(5)/2), a logarithm of 0 which was not seen, and the relation with
+            # its constant fixed by it was returned)
+            if at is None or _has_function(at, y) or _hidden_singularity(at):
                 return None
             equations.append(at)
     found = _solved_constants(equations, unknowns, seconds)
@@ -1251,6 +1279,9 @@ def _rescued(ode: Expr, y: AppliedUndef, families: Sequence[Expr], conditions: S
         v = next(iter(values))
         if v not in candidates:
             candidates.append(v)
+    for w in _translates(ode, y, families, conditions, constant_sets, seconds):
+        if w not in candidates:
+            candidates.append(w)
     found: list[Expr] = []
     for w in candidates:
         if any(_holds(w, c, x, {}) is not True for c in conditions):
@@ -1259,6 +1290,118 @@ def _rescued(ode: Expr, y: AppliedUndef, families: Sequence[Expr], conditions: S
             continue
         found.append(w)
     return found
+
+
+def _jets(ode: Expr, y: AppliedUndef) -> Optional[tuple[Expr, list[Symbol]]]:
+    """The equation with ``y, y', ..., y^(n)`` replaced by symbols, and the
+    symbols; ``None`` when ``y`` is left (at another argument)."""
+    x = _variable(y)
+    n = ode_order(ode, y)
+    symbols: list[Symbol] = [Dummy('Y%d' % k) for k in range(n + 1)]
+    rule: dict[Basic, Basic] = {}
+    for d in ode.atoms(Derivative):
+        if isinstance(d, Derivative) and d.expr == y and all(v == x for v, _ in d.variable_count):
+            rule[d] = symbols[sum(int(c) for _, c in d.variable_count)]
+    e = _expr(ode._xreplace_evaluated(rule))
+    e = _expr(e._xreplace_evaluated({y: symbols[0]}))
+    if _has_function(e, y) or e.has(Derivative):
+        return None
+    return e, symbols
+
+
+def _translates(ode: Expr, y: AppliedUndef, families: Sequence[Expr], conditions: Sequence[Condition],
+                constant_sets: Sequence[Sequence[Symbol]], seconds: Optional[float]) -> list[Expr]:
+    """The members of the families translated by a period ``P`` of the
+    equation in ``y`` (``y' = cos(y)**2`` is the same for ``y + pi``): the
+    member ``u`` with ``u(x0) = v - k*P``, plus ``k*P``, for the integers
+    ``k`` near ``v/P``. (The bug, sympy/sympy#32046 DD17: ``y' = cos(y)**2``
+    with ``y(0) = pi`` had no solution, its family ``atan(C1 + x)`` taking
+    the values of ``(-pi/2, pi/2)`` only, and ``pi + atan(x)`` was lost.)"""
+    from sympy_extras.calculus.util import periodicity
+    x = _variable(y)
+    given = [c for c in conditions if c.order == 0]
+    if len(given) != 1 or not families:
+        return []
+    jets = _jets(ode, y)
+    if jets is None:
+        return []
+    e, symbols = jets
+    period = attempt(lambda: periodicity(e, symbols[0]), seconds, native=True)
+    if not isinstance(period, Expr) or period == 0 or period.free_symbols or _undefined(period):
+        return []
+    v = given[0].value
+    ratio = reliable_complex(v/period, _DIGITS) if v.is_number and not v.free_symbols else None
+    if ratio is None or abs(ratio.imag) > _TOLERANCE:
+        return []
+    k0 = round(ratio.real)
+    found: list[Expr] = []
+    for k in (k0, k0 - 1, k0 + 1):
+        if k == 0:
+            continue
+        shift = mul(Integer(k), period)
+        shifted = [Condition(c.point, c.order, _normal(c.value - shift), c.side) if c.order == 0 else c
+                   for c in conditions]
+        for u, constants in zip(families, constant_sets):
+            if not constants:
+                continue
+            members = _nonlinear_solutions(u, constants, shifted, x, seconds)
+            for m in members or []:
+                w = m + shift
+                if w not in found:
+                    found.append(w)
+    return found
+
+
+#: the classes of the nodes analytic wherever they are finite (the branch
+#: cuts of the logarithms and roots are looked at apart)
+_ANALYTIC: Final[tuple[type[Basic], ...]] = (Add, Mul, Pow, Exp, Log, Sin, Cos, Tan, Sinh, Cosh, Tanh)
+
+
+def _unique_solution(ode: Expr, y: AppliedUndef, conditions: Sequence[Condition]) -> bool:
+    """Whether the initial value problem has one solution at most, by the
+    theorem of Picard and Lindelöf: the conditions give ``y, ..., y^(n-1)``
+    at one point ``x0``, the equation is ``a*y^(n) = b`` with ``a`` not zero
+    there and ``R = b/a`` analytic at the point (made of the elementary
+    functions analytic where they are finite, finite with its derivatives
+    in ``y, ..., y^(n-1)``, no logarithm or root on its cut)."""
+    x = _variable(y)
+    n = ode_order(ode, y)
+    points = {c.point for c in conditions}
+    if n < 1 or len(points) != 1 or sorted(c.order for c in conditions) != list(range(n)):
+        return False
+    x0 = next(iter(points))
+    if not x0.is_number or x0.free_symbols or x0.has(oo, -oo, zoo):
+        return False
+    jets = _jets(ode, y)
+    if jets is None:
+        return False
+    e, symbols = jets
+    top = symbols[n]
+    a = diff(e, top)
+    if a.has(top):
+        return False
+    rhs = _normal(-_expr(e._xreplace_evaluated({top: _ZERO}))/a)
+    at: dict[Symbol, Expr] = {x: x0}
+    for c in conditions:
+        if not c.value.is_number or c.value.free_symbols:
+            return False
+        at[symbols[c.order]] = c.value
+    for node in preorder_traversal(rhs):
+        if not node.args:
+            continue
+        if not isinstance(node, _ANALYTIC):
+            return False
+        if isinstance(node, Log) or isinstance(node, Pow) and not node.exp.is_integer:
+            argument = _expr(node.args[0])
+            z = reliable_complex(argument, _DIGITS, at)
+            if z is None or abs(z.imag) <= _TOLERANCE and z.real <= _TOLERANCE:
+                return False
+    for g in [a, rhs] + [diff(rhs, s) for s in symbols[:n]]:
+        z = attempt(lambda: reliable_complex(g, _DIGITS, at), _ZERO_SECONDS, native=True)
+        if not isinstance(z, complex):
+            return False
+    z = reliable_complex(a, _DIGITS, at)
+    return z is not None and abs(z) > _TOLERANCE
 
 
 def _renumbered(solutions: list[Eq], taken: set[str]) -> list[Eq]:
@@ -1356,18 +1499,7 @@ def _explicit_cases(u: Expr, constants: Sequence[Symbol], conditions: Sequence[C
             if found is None:
                 return None
             rows.extend(found)
-        kernel = _radical_kernel(rows, parameters)
-        if kernel is None:
-            linear_cases = _Eliminator(constants, parameters, cases, seconds).solve(rows)
-        else:
-            # the system in the square root s = sqrt(a*p + b) of a parameter p: its exponentials are
-            # periodic in s (the eigenvalues of y'' + lam*y = 0 are those of s = sqrt(-lam))
-            forward, back, renamed = kernel
-            in_kernel = [[_expr(e._xreplace_evaluated(forward)) for e in line] for line in rows]
-            solved = _Eliminator(constants, renamed, cases, seconds).solve(in_kernel)
-            linear_cases = [(None if a is None else {c: _expr(v._xreplace_evaluated(back)) for c, v in a.items()},
-                             _kernel_condition(cond, forward, back)) for a, cond in solved]
-        for assignment, condition in linear_cases:
+        for assignment, condition in _linear_cases(rows, constants, parameters, cases, seconds):
             if _shadowed(condition, earlier):
                 continue
             if assignment is None:
@@ -1379,6 +1511,22 @@ def _explicit_cases(u: Expr, constants: Sequence[Symbol], conditions: Sequence[C
         earlier.append(branch_condition)
     combined = _combined(pairs)
     return [] if combined is None else [combined]
+
+
+def _linear_cases(rows: list[Row], constants: Sequence[Symbol], parameters: Sequence[Symbol], cases: bool,
+                  seconds: Optional[float]) -> list[LinearCase]:
+    """The solutions of the linear equations ``rows`` in the constants,
+    with the cases of the parameters."""
+    kernel = _radical_kernel(rows, parameters)
+    if kernel is None:
+        return _Eliminator(constants, parameters, cases, seconds).solve(rows)
+    # the system in the square root s = sqrt(a*p + b) of a parameter p: its exponentials are
+    # periodic in s (the eigenvalues of y'' + lam*y = 0 are those of s = sqrt(-lam))
+    forward, back, renamed = kernel
+    in_kernel = [[_expr(e._xreplace_evaluated(forward)) for e in line] for line in rows]
+    solved = _Eliminator(constants, renamed, cases, seconds).solve(in_kernel)
+    return [(None if a is None else {c: _expr(v._xreplace_evaluated(back)) for c, v in a.items()},
+             _kernel_condition(cond, forward, back)) for a, cond in solved]
 
 
 def _boolean(b: Basic) -> Boolean:
@@ -1500,9 +1648,11 @@ def apply_conditions(solutions: Sequence[Eq], ode: Equation, y: AppliedUndef, ic
     relation with its constants. With ``cases=False`` the parameters are
     generic. ``[]`` when no solution satisfies the conditions (for a
     nonlinear equation: no member of its families, no limit of a family of
-    one constant, no constant solution); ``NotImplementedError`` when the
-    conditions cannot be applied (as SymPy's ``dsolve``) or a solution
-    fails the final check.
+    one constant, no constant solution, no member translated by a period of
+    the equation in ``y``); ``NotImplementedError`` when the conditions
+    cannot be applied (as SymPy's ``dsolve``) or a solution fails the final
+    check, unless the solution of the initial value problem is unique and
+    one of these was found (see the module).
 
     Examples
     ========
@@ -1582,6 +1732,15 @@ def _apply(solutions: Sequence[Eq], ode: Equation, y: AppliedUndef, conditions: 
             if candidate not in found:
                 found.append(candidate)
     if failed:
+        # (sympy/sympy#32046 DD18: y' = y**2 - y - 1 with y(0) = (1 + sqrt(5))/2, where the implicit general
+        # solution is not defined, raised; its solution is the constant one) a solution which satisfies the
+        # conditions of an initial value problem whose solution is unique is the solution
+        if not linear and _unique_solution(equation, y, conditions):
+            explicit = [s for s in found if s.lhs == y and not _has_function(s.rhs, y)]
+            if not explicit:
+                explicit = [Eq(y, w) for w in _rescued(equation, y, families, conditions, constant_sets, seconds)]
+            if explicit:
+                return _renumbered(explicit[:1], taken)
         # (a part of the solutions not looked into: what was found need not be all)
         raise NotImplementedError("the conditions %s could not be applied to %s" % (conditions, list(solutions)))
     if not found and not linear:
@@ -1598,10 +1757,18 @@ def _definite_integrals(u: Expr, x: Symbol, conditions: Sequence[Condition]) -> 
     (the indefinite one is a function up to a constant only). The
     integral is evaluated when it has a closed form; ``None`` when no
     point fits."""
+    rule = _definite_rule(u, x, conditions)
+    if rule is None:
+        return None
+    return _expr(u._xreplace_evaluated(rule)) if rule else u
+
+
+def _definite_rule(u: Expr, x: Symbol, conditions: Sequence[Condition]) -> Optional[dict[Basic, Basic]]:
+    """The indefinite integrals of ``u`` with their definite integrals of
+    :func:`_definite_integrals` (the same for the same integral in every
+    component of the solution of a system); ``None`` when no point fits."""
     from sympy_extras.integrals.integral import Integral
     nodes = [n for n in preorder_traversal(u) if isinstance(n, Integral) and n.bounds is None and n.variable == x]
-    if not nodes:
-        return u
     rule: dict[Basic, Basic] = {}
     for node in nodes:
         base: Optional[Expr] = None
@@ -1617,7 +1784,7 @@ def _definite_integrals(u: Expr, x: Symbol, conditions: Sequence[Condition]) -> 
         done = attempt(definite.doit, _ZERO_SECONDS, native=True)
         rule[node] = done if isinstance(done, Expr) and not done.has(Integral) and not _undefined(done) \
             else definite
-    return _expr(u._xreplace_evaluated(rule))
+    return rule
 
 
 def _equation(b: Basic) -> Eq:
@@ -1637,3 +1804,248 @@ def _relation_equation(relation: Expr, solution: Eq) -> Eq:
 def _all_checked(values: Sequence[Expr], conditions: Sequence[Condition], x: Symbol,
                  parameters: Sequence[Symbol], constants: Sequence[Symbol]) -> bool:
     return all(_check_cases(v, conditions, x, parameters, constants) for v in values)
+
+
+# ---------------------------------------------------------------------------
+# systems
+
+def system_conditions(ics: ConditionsLike, functions: Sequence[AppliedUndef]) -> list[tuple[int, Condition]]:
+    """The conditions of ``ics`` on the functions of a system, written as
+    SymPy's ``dsolve`` takes them (``{x(0): 1, y(t).diff(t).subs(t, 0): 0}``),
+    with the index of their function; ``ValueError`` for a condition on
+    none of them.
+
+    >>> from sympy_extras.core import Function, Symbol
+    >>> from sympy_extras.solvers.ivp import system_conditions
+    >>> t = Symbol('t')
+    >>> x, y = Function('x'), Function('y')
+    >>> system_conditions({x(0): 1, y(t).diff(t).subs(t, 0): 2}, [x(t), y(t)])
+    [(0, Condition(point=0, order=0, value=1)), (1, Condition(point=0, order=1, value=2))]
+    """
+    found: list[tuple[int, Condition]] = []
+    for key, value in ics.items():
+        for i, f in enumerate(functions):
+            if not any(isinstance(a, AppliedUndef) and a.func == f.func for a in preorder_traversal(key)):
+                continue
+            found.append((i, initial_conditions({key: value}, f)[0]))
+            break
+        else:
+            raise ValueError("%s is not a condition on %s" % (key, list(functions)))
+    return found
+
+
+def apply_system_conditions(families: Sequence[Sequence[Eq]], equations: Sequence[Expr],
+                            functions: Sequence[AppliedUndef], ics: ConditionsLike,
+                            timeout: Optional[float] = None, cases: bool = True) -> list[list[Eq]]:
+    """The solutions of a system of ordinary differential equations which
+    satisfy the conditions ``ics`` (SymPy's format, :func:`system_conditions`),
+    from its families of solutions (those of
+    :func:`~sympy_extras.solvers.ode_systems.solve_ode_system`, an
+    ``Eq(f(x), ...)`` for each function): the constants of the families
+    are solved for as in :func:`apply_conditions`, by linear algebra with
+    the cases of the parameters for a family affine in its constants (the
+    solutions of a linear system), by the native ``solve_system``
+    otherwise. The indefinite integrals become definite integrals from the
+    point of the first condition where they are defined, the same in every
+    component. The constants which the conditions leave free are kept,
+    renamed ``C1, C2, ...``.
+
+    ``[]`` when no family satisfies the conditions (for a linear system a
+    proof); ``NotImplementedError`` when they cannot be applied (a family
+    given by relations, a limit not found) or a result fails the check of
+    the conditions.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import Eq, Function, Symbol, symbols
+    >>> from sympy_extras.functions import cos, sin
+    >>> from sympy_extras.solvers.ivp import apply_system_conditions
+    >>> t, C1, C2 = symbols('t C1 C2')
+    >>> x, y = Function('x')(t), Function('y')(t)
+    >>> family = [Eq(x, C1*cos(t) - C2*sin(t)), Eq(y, C1*sin(t) + C2*cos(t))]
+    >>> apply_system_conditions([family], [x.diff(t) + y, y.diff(t) - x], [x, y], {x.func(0): 1})
+    [[Eq(x(t), -C1*sin(t) + cos(t)), Eq(y(t), C1*cos(t) + sin(t))]]
+    """
+    x = _variable(functions[0])
+    indexed = system_conditions(ics, functions)
+    if not indexed:
+        return [list(f) for f in families]
+    sided = _with_sides([c for _, c in indexed])
+    indexed = [(i, c) for (i, _), c in zip(indexed, sided)]
+    if not families:
+        raise NotImplementedError("no solution of the system was found to apply the conditions to")
+    in_equations: set[Symbol] = set()
+    for e in equations:
+        in_equations |= {s for s in e.free_symbols if isinstance(s, Symbol)}
+    in_equations -= {x}
+    in_conditions: set[Symbol] = set()
+    for _, c in indexed:
+        in_conditions |= {s for s in c.point.free_symbols | c.value.free_symbols if isinstance(s, Symbol)}
+    # (a symbol of the conditions named as a constant, C1, is kept apart while the constants are solved for)
+    aside: dict[Basic, Basic] = {}
+    for s in sorted(in_conditions - in_equations, key=lambda s: s.name):
+        if not isinstance(s, Dummy) and is_constant_name(s.name):
+            aside[s] = Dummy(s.name)
+    if aside:
+        back: dict[Basic, Basic] = {v: k for k, v in aside.items()}
+        renamed_ics: dict[Basic, ExprLike] = {}
+        for key, value in ics.items():
+            renamed_ics[key._xreplace_evaluated(aside)] = _expr(to_expr(value)._xreplace_evaluated(aside))
+        kept = apply_system_conditions(families, equations, functions, renamed_ics, timeout, cases)
+        return [[_equation(s._xreplace_evaluated(back)) for s in family] for family in kept]
+    given = in_equations | in_conditions
+    taken = {s.name for s in given} | {x.name}
+    parameters = sorted(given, key=lambda s: s.name)
+    conditions = [c for _, c in indexed]
+    found: list[list[Eq]] = []
+    for family in families:
+        if len(family) != len(functions) or any(
+                s.lhs != f or any(_has_function(s.rhs, g) for g in functions) for s, f in zip(family, functions)):
+            raise NotImplementedError("the conditions cannot be applied to the relations %s" % (list(family),))
+        components = [_expr(s.rhs) for s in family]
+        constants: list[Symbol] = []
+        for u in components:
+            constants += [c for c in _constants(u, given) if c not in constants]
+        constants.sort(key=lambda c: int(c.name[1:]))
+        rule: dict[Basic, Basic] = {}
+        for u in components:
+            more = _definite_rule(u, x, conditions)
+            if more is None:
+                raise NotImplementedError("the conditions %s could not be applied to %s" % (conditions, list(family)))
+            rule.update(more)
+        components = [_expr(u._xreplace_evaluated(rule)) for u in components]
+        for values in _system_cases(components, constants, indexed, x, parameters, cases, timeout):
+            members = [Eq(f, v) for f, v in zip(functions, values)]
+            for (i, c) in indexed:
+                if not _check_cases(values[i], [c], x, parameters, constants):
+                    raise NotImplementedError("a solution of the conditions failed the check: %s" % (members,))
+            if members not in found:
+                found.append(members)
+    return [_renumbered_family(family, taken) for family in found]
+
+
+def _system_cases(components: list[Expr], constants: list[Symbol], indexed: list[tuple[int, Condition]],
+                  x: Symbol, parameters: list[Symbol], cases: bool, seconds: Optional[float]) -> list[list[Expr]]:
+    """The members of the family ``components`` which satisfy the
+    conditions: one family with the cases of the parameters (the same in
+    every component) when it is affine in the constants, several
+    otherwise; ``NotImplementedError`` when the conditions are not
+    applied."""
+    # (the linear systems write the cases of the parameters in the factors of the fundamental matrix)
+    branch_lists = [_parameter_branches(_folded(u), x, constants) for u in components]
+    # (the cases of the parameters are those of the components which have them, the same in each)
+    signatures = {tuple(c for _, c in branches) for branches in branch_lists if len(branches) > 1}
+    if len(signatures) > 1:
+        raise NotImplementedError("the components of the family have different cases of the parameters")
+    signature: tuple[Boolean, ...] = signatures.pop() if signatures else (true,)
+    branches: list[tuple[list[Expr], Boolean]] = [
+        ([b[k][0] if len(b) > 1 else b[0][0] for b in branch_lists], condition)
+        for k, condition in enumerate(signature)]
+    pairs: list[list[tuple[Expr, Boolean]]] = [[] for _ in components]
+    earlier: list[Boolean] = []
+    for values, branch_condition in branches:
+        parts = [_affine_parts(v, constants) for v in values]
+        if any(p is None for p in parts):
+            if len(branches) > 1:
+                raise NotImplementedError("a family with cases which is not affine in its constants")
+            return _system_members(values, constants, indexed, x, seconds)
+        rows: list[Row] = []
+        for i, c in indexed:
+            part = parts[i]
+            assert part is not None
+            more = _condition_rows(part, c, x)
+            if more is None:
+                raise NotImplementedError("the condition %s could not be applied to %s" % (c, values[i]))
+            rows.extend(more)
+        for assignment, condition in _linear_cases(rows, constants, parameters, cases, seconds):
+            if _shadowed(condition, earlier):
+                continue
+            for i, v in enumerate(values):
+                if assignment is None:
+                    pairs[i].append((nan, and_(branch_condition, condition)))
+                    continue
+                substituted: dict[Basic, Basic] = {c: w for c, w in assignment.items()}
+                pairs[i].append((_normal_component(_expr(v._xreplace_evaluated(substituted)), constants),
+                                 and_(branch_condition, condition)))
+        earlier.append(branch_condition)
+    combined = [_combined(p) for p in pairs]
+    if any(c is None for c in combined):
+        return []
+    return [[c for c in combined if c is not None]]
+
+
+def _folded(u: Expr) -> Expr:
+    """``u`` with its ``Piecewise`` factors made one ``Piecewise``."""
+    from sympy_extras.functions.elementary.piecewise import piecewise_fold
+    if not u.has(Piecewise):
+        return u
+    folded = attempt(lambda: piecewise_fold(u), _SIMPLIFY_SECONDS, native=True)
+    return folded if isinstance(folded, Expr) else u
+
+
+def _system_members(values: list[Expr], constants: list[Symbol], indexed: list[tuple[int, Condition]], x: Symbol,
+                    seconds: Optional[float]) -> list[list[Expr]]:
+    """The members of a family not affine in its constants which satisfy
+    the conditions, by the native ``solve_system``."""
+    equations: list[Expr] = []
+    for i, c in indexed:
+        at = _at(_derivative(values[i], x, c.order), x, c.point)
+        if at is None:
+            raise NotImplementedError("the condition %s could not be applied to %s" % (c, values[i]))
+        equations.append(at - c.value)
+    if not constants:
+        return [values] if all(_is_zero(e) for e in equations) else []
+    solved = _solved_constants(equations, constants, seconds)
+    if solved is None:
+        raise NotImplementedError("the conditions could not be solved for the constants of %s" % (values,))
+    out: list[list[Expr]] = []
+    for assignment in solved:
+        if any(_undefined(v) or v.has(Piecewise) for v in assignment.values()):
+            continue
+        rule: dict[Basic, Basic] = {c: v for c, v in assignment.items()}
+        member = [_expr(v._xreplace_evaluated(rule)) for v in values]
+        if any(_undefined(m) for m in member):
+            continue
+        symbols = sorted({s for m in member for s in m.free_symbols if isinstance(s, Symbol) and s != x},
+                         key=lambda s: s.name)
+        sample = _sample(symbols, 5)
+        if any(_holds(member[i], c, x, sample) is False for i, c in indexed):
+            continue
+        if member not in out:
+            out.append(member)
+    return out
+
+
+def _normal_component(u: Expr, constants: Sequence[Symbol]) -> Expr:
+    """A component of the solution of a system with the coefficient of each
+    constant in lowest terms (no factor dropped: the constants are shared
+    by the components)."""
+    parts = _affine_parts(u, constants)
+    if parts is None:
+        return u
+    total: Expr = _ZERO
+    for j, p in enumerate(parts):
+        if p == 0:
+            continue
+        q = _normal(p)
+        total = total + (q if j == 0 else constants[j - 1]*q)
+    return total
+
+
+def _renumbered_family(family: list[Eq], taken: set[str]) -> list[Eq]:
+    """The constants of a family named ``C1, C2, ...`` in the order of their
+    indices, skipping the names of the problem, the same in every
+    component."""
+    constants: list[Symbol] = []
+    for s in family:
+        constants += [c for c in _constants_in(s, taken) if c not in constants]
+    constants.sort(key=lambda c: int(c.name[1:]))
+    rule: dict[Basic, Basic] = {}
+    index = 1
+    for c in constants:
+        while 'C%d' % index in taken:
+            index += 1
+        rule[c] = Symbol('C%d' % index)
+        index += 1
+    return [_equation(s._xreplace_evaluated(rule)) for s in family]
