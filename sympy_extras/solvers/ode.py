@@ -82,7 +82,8 @@ from sympy_extras.simplify.trigsimp import trigsimp
 
 from ._names import Aside, free_name, is_constant_name, names_in
 from ._special_values import ode_order, proved_identically_zero, solution_cases
-from .lie import Equation, JetSpace, Symmetry, symmetries, _as_zero, _leading_derivatives, _replaced
+from .lie import Equation, JetSpace, Symmetry, symmetries, _as_zero, _leading_derivatives, _linear_leading, _replaced, \
+    _solve_for
 from .linear_ode import has_integral
 from .undefinedpartials import UndefinedPartials
 from .ivp import ConditionsLike
@@ -1013,6 +1014,122 @@ def _solve_reduced(ode: Equation, y: AppliedUndef, reduction: ReducedODE, check:
     return results
 
 
+def _integro_differential(ode: Equation, y: AppliedUndef) -> bool:
+    """Whether ``y`` occurs inside an integral of the equation: a
+    functional of ``y``, which the symmetries would take for a parameter
+    (the bug, sympy/sympy#32046 DF3: ``y' = Integral(y, (x, 0, 1))`` gave
+    ``x = C1 + Integral(y'/Integral(y, (x, 0, 1)), x)``, a family of which
+    only ``C1 = -1/2`` solves the equation)."""
+    from sympy_extras.integrals.integral import Integral
+    return any(isinstance(g, AppliedUndef) and g.func == y.func
+               for i in _as_zero(ode).atoms(Integral) for g in i.atoms(AppliedUndef))
+
+
+def _branch_equations(ode: Equation, y: AppliedUndef) -> Optional[list[Expr]]:
+    """The branches ``y^(n) - g_k = 0`` of an equation which is not linear
+    in its leading derivative ``y^(n)``, from its solutions ``g_k`` for
+    it; ``None`` when it is linear in it (a single branch) or when no
+    solution for it is found."""
+    jets = JetSpace([y])
+    eq = jets.to_jet(_as_zero(ode))
+    n = jets.order(eq)
+    if n == 0 or _linear_leading(jets, eq) is not None:
+        return None
+    leading = jets.jet(0, (n,))
+    if leading not in eq.free_symbols:
+        return None
+    try:
+        values = _solve_for(eq, leading)
+    except _FAILURES:
+        return None
+    values = [value for value in values if not _not_a_branch(eq, leading, value)]
+    if not values:
+        return None
+    return [jets.from_jet(leading - value) for value in values]
+
+
+def _not_a_branch(eq: Expr, leading: Symbol, value: Expr) -> bool:
+    """Whether ``value`` is shown not to solve ``eq = 0`` for ``leading``:
+    a reliable nonzero residual at two points of positive coordinates (a
+    candidate of ``solve`` which squaring brought in)."""
+    if not settings.numerical_checks:
+        return False
+    residual = _replaced(eq, {leading: value})
+    symbols = sorted((v for v in residual.free_symbols if isinstance(v, Symbol)), key=lambda v: v.name)
+    rng = random.Random(str(residual))
+    for _ in range(2):
+        point: dict[Symbol, Expr] = {v: Rational(rng.randint(3, 19), 4) for v in symbols}
+        try:
+            r = reliable_complex(residual, 30, point)
+        except _CHECK_FAILURES:
+            return False
+        if r is None or abs(r) < 1e-12:
+            return False
+    return True
+
+
+def _covers(ode: Equation, branch: Expr, solution: Eq, y: AppliedUndef) -> bool:
+    """Whether the ``solution`` of ``ode`` solves its ``branch`` on a
+    region: a residual reliably zero at three at least of twelve real
+    sample points of the variable, the constants and the parameters (an
+    implicit solution through its explicit forms, when it has them)."""
+    if not settings.numerical_checks:
+        return False
+    if solution.lhs != y:
+        from .implicit_forms import explicit_forms
+        forms = [form for form in explicit_forms(ode, [solution], y) if form != solution]
+        return any(_covers(ode, branch, form, y) for form in forms)
+    rhs = _expr(solution.rhs)
+    if rhs.has(y):
+        return False
+    rule: dict[Basic, Basic] = {}
+    for d in branch.atoms(Derivative):
+        if isinstance(d, Derivative) and d.expr == y:
+            rule[d] = rhs.diff(*d.variable_count)
+    residual = _expr(branch.xreplace(rule).subs(y, rhs))
+    symbols = sorted((v for v in residual.free_symbols if isinstance(v, Symbol)), key=lambda v: v.name)
+    rng = random.Random(str(residual))
+    zeros = 0
+    for _ in range(12):
+        point: dict[Symbol, Expr] = {v: Rational(rng.randint(-19, 19), 4) for v in symbols}
+        try:
+            r = reliable_complex(residual, 30, point)
+        except _CHECK_FAILURES:
+            continue
+        if r is not None and abs(r) < 1e-12:
+            zeros += 1
+    return zeros >= 3
+
+
+def _branch_solutions(ode: Equation, y: AppliedUndef, branches: list[Expr], degree: int, check: bool,
+                      timeout: Optional[float], special_values: bool) -> list[Eq]:
+    """The solutions of an equation which is not linear in its leading
+    derivative: those of each of its branches (:func:`_branch_equations`)
+    which solve the equation, ``[]`` when a branch gives none; a branch
+    which a solution of another one solves is not solved again (the bug,
+    sympy/sympy#32046 DF4: the reduction kept the first root of the
+    leading derivative only, and ``y'**(3/2) + 1 = 0`` lost its family
+    ``C1 + x*(-1 + sqrt(3)*I)/2``)."""
+    solutions: list[Eq] = []
+    for branch in branches:
+        # a family of another branch which solves this one where it is real covers it (sin(C1 + x) for
+        # y' = +-sqrt(1 - y**2): sin(C1 - x) would be the same family again)
+        if any(_covers(ode, branch, s, y) for s in solutions):
+            continue
+        found = [s for s in _solve_ode(branch, y, degree, check, timeout)
+                 if not check or _verified(ode, s, y, timeout)]
+        if not found:
+            return []
+        for s in found:
+            if s not in solutions:
+                solutions.append(s)
+    if special_values:
+        cased = solution_cases(solutions, ode, y, lambda at: dsolve_lie(at, y, degree, (), None, check, timeout))
+        if cased is not None:
+            return cased
+    return solutions
+
+
 def dsolve_lie(ode: Equation, y: AppliedUndef, degree: int = 2, basis: Sequence[Expr] = (),
                symmetries_: Optional[Sequence[Symmetry]] = None, check: bool = True,
                timeout: Optional[float] = DEFAULT_TIMEOUT, special_values: bool = True) -> list[Eq]:
@@ -1032,6 +1149,17 @@ def dsolve_lie(ode: Equation, y: AppliedUndef, degree: int = 2, basis: Sequence[
     isolated values of the parameters at which they are undefined or no
     longer general, as in :func:`solve_ode`.
 
+    An equation which is not linear in its leading derivative is solved
+    for it, and each branch ``y^(n) = g_k`` on its own: the solutions are
+    those of all the branches which solve the equation, ``[]`` when a
+    branch has none, a branch which a family of another one solves where
+    it is real being left out (``sin(C1 + x)`` solves both branches of
+    ``y'**2 + y**2 = 1``; ``y'**(3/2) + 1 = 0`` has the two families ``y = C1 +
+    x*(-1 -+ sqrt(3)*I)/2``; a single branch would be an incomplete
+    answer). An equation with ``y`` inside an integral (an
+    integro-differential equation) gives ``[]``: the integral is no
+    parameter.
+
     Examples
     ========
 
@@ -1048,7 +1176,13 @@ def dsolve_lie(ode: Equation, y: AppliedUndef, degree: int = 2, basis: Sequence[
         if aside.clashing:
             return aside.back(dsolve_lie(aside.out(ode), aside.out(y), degree, [aside.out(b) for b in basis], None,
                                          check, timeout, special_values))
+    if _integro_differential(ode, y):
+        return []
     limit = _limit(timeout)
+    if symmetries_ is None:
+        branches = _branch_equations(ode, y)
+        if branches is not None:
+            return _branch_solutions(ode, y, branches, degree, check, limit, special_values)
     syms: list[Symmetry]
     if symmetries_ is None:
         syms = ode_symmetries(ode, y, degree=degree, basis=basis)

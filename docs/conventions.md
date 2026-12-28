@@ -128,6 +128,8 @@ function (see AGENTS.md).
 | [Real forms of complex solutions](#real-forms-of-complex-solutions) | sines and cosines for a real equation | none |
 | [Floats in differential equations](#floats-in-differential-equations) | the rational numbers they store, the solution written back with floats | `nsimplify` the input |
 | [Products of factors, in `dsolve`](#products-of-factors-in-dsolve) | solved when every factor with a derivative is, else `[]`; the zeros of the factors polynomial in `y`, not at poles | solve the factors one by one |
+| [Equations not linear in the leading derivative, in `dsolve_lie`](#equations-not-linear-in-the-leading-derivative) | every branch of the leading derivative, or `[]` | solve one branch `y' = g_k` |
+| [Integro-differential equations](#integro-differential-equations) | `[]` from the symmetry method | none |
 
 ## Undefined points
 
@@ -3649,3 +3651,26 @@ given.
 [Eq(g(x), -x), Eq(g(x), C1)]
 
 ```
+
+### Equations not linear in the leading derivative
+
+`dsolve_lie` solves an equation which is not linear in its leading
+derivative `y^(n)` for it, and each branch `y^(n) = g_k` on its own; the
+answer is the solutions of the branches which solve the equation, `[]`
+when a branch has none. A branch which a family of another branch solves
+where it is real is not solved again: `sin(C1 + x)` solves both `y' =
+sqrt(1 - y**2)` and `y' = -sqrt(1 - y**2)`, and `sin(C1 - x)` would be the
+same family. A single branch is an incomplete answer:
+`y'**(3/2) + 1 = 0` has the two families `C1 + x*(-1 -+ sqrt(3)*I)/2`
+(sympy/sympy#32046 DF4: the reduction by a symmetry kept the first root
+of `y'`). A root which `solve` brings in by squaring and which does not
+solve the equation (`y' = 1` for `sqrt(y') + 1`) is no branch.
+
+### Integro-differential equations
+
+An equation with `y` inside an integral is no differential equation in
+`y`: the symmetry method would take the integral for a parameter, and
+`y' = Integral(y, (x, 0, 1))` gave `x = C1 + Integral(y'/Integral(y, (x,
+0, 1)), x)`, of which only `C1 = -1/2` solves the equation (its
+solutions are `C1*(2*x + 1)`; sympy/sympy#32046 DF3). `dsolve_lie`, and
+so `solve_ode`, return `[]`. A value `y(1)` is a parameter.

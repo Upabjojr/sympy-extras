@@ -19,8 +19,9 @@ from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import AppliedUndef, Derivative, diff
 from sympy_extras.core.numbers import GoldenRatio, nan, zoo
 from sympy_extras.functions import cos, exp, sin
+from sympy_extras.integrals.integral import Integral
 from sympy_extras.solvers.dsolve import dsolve
-from sympy_extras.solvers.ode import check_ode_solution
+from sympy_extras.solvers.ode import check_ode_solution, dsolve_lie, solve_ode
 
 x = Symbol('x')
 f = Function('f')
@@ -132,6 +133,38 @@ def test_df1_integrating_factor_of_x() -> None:
     # the same relation up to the sign of the constant
     difference = (lhs - rhs - expected).subs({C1: Integer(0)})
     assert difference == 0 or (lhs - rhs + expected).subs({C1: Integer(0)}) == 0
+
+
+def test_df3_integro_differential_equation() -> None:
+    # sympy/sympy#32046 DF3: y' = Integral(y, (x, 0, 1)) gave x = C1 +
+    # Integral(y'/Integral(y, (x, 0, 1)), x), the integral taken for a
+    # parameter: y = I*(x - C1) with I = Integral(y, (x, 0, 1)) holds for
+    # C1 = -1/2 only (the solutions are C1*(2*x + 1))
+    equation = d - Integral(y, x, 0, 1)
+    assert dsolve_lie(equation, y) == []
+    assert solve_ode(equation, y) == []
+
+
+def test_df12_quadrature_of_a_separable_equation() -> None:
+    # sympy/sympy#32046 DF12: SymPy raised TypeError; the implicit
+    # quadrature x = C1 + Integral(-y'/(y - y**n), x) is a relation between
+    # x and y (the integral of g(y)*y' is a function of y)
+    n = Symbol('n')
+    equation = d + y - y**n
+    [relation] = solve_ode(equation, y)
+    assert relation.lhs == x and len(_constants(relation)) == 1
+    assert check_ode_solution(equation, relation, y) is True
+
+
+def test_df4_every_branch_of_the_derivative() -> None:
+    # sympy/sympy#32046 DF4: y'**(3/2) + 1 = 0 has the two families
+    # C1 + x*(-1 -+ sqrt(3)*I)/2; the reduction by a symmetry kept the first
+    # root of y' only
+    equation = d**Rational(3, 2) + 1
+    found = solve_ode(equation, y)
+    assert len(found) == 2 and all(_vanishes(equation, s) for s in found)
+    slopes = {s.rhs.diff(x) for s in found if isinstance(s.rhs, Expr)}
+    assert len(slopes) == 2
 
 
 # ---------------------------------------------------------------------------

@@ -27,6 +27,12 @@ remove public functions. Breaking changes are listed here when they happen.
   by a function of `x` or of `y` alone is solved
   (`cos(y)*y' + sin(y)/x + sin(x)`, which took minutes and gave nothing;
   DF1).
+- `dsolve_lie`: an equation not linear in its leading derivative is solved
+  branch by branch, `[]` unless every branch is solved: `y'**(3/2) + 1 = 0`
+  has both families `C1 + x*(-1 -+ sqrt(3)*I)/2` (it had one; DF4).
+- `dsolve_lie` (and so `solve_ode`): an integro-differential equation, with
+  `y` inside an integral, gives `[]`; `y' = Integral(y, (x, 0, 1))` gave a
+  relation taking the integral for a parameter (DF3).
 
 ### Added (ODE round, task OG)
 
