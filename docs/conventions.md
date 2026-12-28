@@ -3214,12 +3214,12 @@ solution absorbing the difference, and is `0` at `x0`.
 
 ```python
 >>> from sympy_extras.core import Function, Symbol
->>> from sympy_extras.functions import sign
+>>> from sympy_extras.functions import sin
 >>> from sympy_extras.solvers.ode import solve_ode
 >>> x = Symbol('x')
 >>> y = Function('y')
->>> solve_ode(y(x).diff(x) - sign(x), y(x), ics={y(0): 0})
-[Eq(y(x), Integral(sign(_t), (_t, 0, x)))]
+>>> solve_ode(y(x).diff(x) - sin(sin(x)), y(x), ics={y(0): 0})
+[Eq(y(x), Integral(sin(sin(_t)), (_t, 0, x)))]
 
 ```
 
