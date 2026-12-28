@@ -32,7 +32,7 @@ from typing import Optional
 from .add import Add
 from .basic import Basic
 from .cache import cacheit
-from .coreerrors import PoleError
+from .coreerrors import NoLeadingTerm, PoleError
 from .expr import Expr, as_expr, factors_of
 from .function import AppliedUndef, Application, Derivative
 from .intfunc import ilcm
@@ -613,6 +613,13 @@ def limitinf(e: Expr, x: Symbol) -> Expr:
             raise NotImplementedError("the argument of %s has no limit" % (e,))
         a = Wild("a", exclude=[I])
         if c0.match(I * a) is not None:
+            if c0.has(x):
+                # not SymPy's, which returned c0*oo with c0 in x: the limit of I*exp(x)*(1 - x) at oo was
+                # oo*I*(1 - _p) (sympy/sympy#32055 LG8); the sign of the real factor next to oo
+                s = sign((c0 / I).expand(), x)
+                if not (_is_number(s, 1) or _is_number(s, -1)):
+                    raise NotImplementedError("the sign of %s is not known" % (c0,))
+                return I * s * oo
             return c0 * oo
         s = sign(c0, x)
         if _is_number(s, 0):
@@ -793,7 +800,7 @@ def mrv_leadterm(e: Expr, x: Symbol) -> tuple[Expr, Expr]:
     c0 = lt[0].subs(_log(w), logw)
     if c0.has(w):
         # (-w**(-pi/4) as a coefficient: the limit had the dummy w in it)
-        raise NotImplementedError('%s has no leading term in %s' % (f, w))
+        raise NoLeadingTerm('%s has no leading term in %s' % (f, w))
     return _with_hidden_powers(c0, lt[1], logw, x, f, w)
 
 
@@ -830,6 +837,7 @@ def _heights(omega: list[tuple[Expr, Dummy]], rewrites: dict[Dummy, Expr]) -> di
 def rewrite(e: Expr, Omega: SubsSet, x: Symbol, wsym: Expr) -> tuple[Expr, Expr]:
     """``e`` rewritten in terms of the most rapidly varying ``wsym``, with
     the value of ``log(wsym)``."""
+    from sympy_extras.functions.elementary.exponential import Log
     from sympy_extras.simplify.powsimp import powsimp
     from .accumbounds import AccumBounds
     from .traversal import bottom_up
@@ -854,6 +862,7 @@ def rewrite(e: Expr, Omega: SubsSet, x: Symbol, wsym: Expr) -> tuple[Expr, Expr]
     g_exp = _exponent(g)
     O2: list[tuple[Dummy, Expr]] = []
     denominators: list[int] = []
+    exponents: dict[Basic, Expr] = {var: _exponent(f) for f, var in omega}
     for f, var in omega:
         c = limitinf(_exponent(f) / g_exp, x)
         if isinstance(c, Rational):
@@ -866,6 +875,16 @@ def rewrite(e: Expr, Omega: SubsSet, x: Symbol, wsym: Expr) -> tuple[Expr, Expr]
             if not isinstance(rewritten_arg, Expr):
                 raise TypeError("an expression is expected")
             arg = rewritten_arg
+            # not SymPy's: the logarithm of another element of omega is its exponent, a function of x, so that
+            # the part c*g_exp cancels in the exponent below; left as log(v) it became log(1/w) next to the x
+            # of c*g_exp, and the series took exp(x - log(1/w)), which is 1, for exp(x) times w (sympy/sympy#32055
+            # LG4: the limit of x**(1 + 1/x) - x - log(x) at oo was oo, and is 0)
+            logs: dict[Basic, Basic] = {node: exponents[node.args[0]] for node in arg.atoms(Log)
+                                        if node.args[0] in exponents}
+            if logs:
+                arg = (arg.xreplace(logs) - c * g_exp).expand()
+                O2.append((var, _exp(arg) * wsym**c))
+                continue
         O2.append((var, _exp(arg - c * g_exp) * wsym**c))
     # the elements of omega replaced by their expressions in w (whose
     # rewrites contain other elements of omega come first: sorted above)
