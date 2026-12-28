@@ -1628,7 +1628,13 @@ def update_sets(seq: Iterable[Expr], atoms: set[Expr], func: Callable[[Expr], bo
     ``-2*atan(exp(-x))``."""
     s = atoms.intersection(seq)
     s.update(filter(func, atoms - s))
-    return sorted(s, key=lambda e: (_ops(e), default_sort_key(e)))
+    return smaller_first(s)
+
+
+def smaller_first(nodes: Iterable[Expr]) -> list[Expr]:
+    """``nodes`` by the number of operations, then by
+    ``default_sort_key``: an order which does not depend on that of a set."""
+    return sorted(nodes, key=lambda e: (_ops(e), default_sort_key(e)))
 
 
 def _ops(e: Expr) -> int:

@@ -36,6 +36,7 @@ pub mod assumptions;
 pub mod basic;
 pub mod containers;
 pub mod evalf;
+pub mod fixed_point;
 pub mod expr;
 pub mod exprtools;
 pub mod float;

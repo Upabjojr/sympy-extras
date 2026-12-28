@@ -504,8 +504,10 @@ def integrate_by_conic(f: Expr, x: Symbol, handle_first: str = 'log', rewrite_co
     >>> integrate_by_conic(exp(asinh(x)), x)
     (x**2/2 + x*sqrt(x**2 + 1)/2 + asinh(x)/2, 0)
     """
-    from .risch import NonElementaryIntegral, risch_integrate_separate
-    arcs = [_arc(as_expr(a)) for a in f.atoms(*ARCS) if a.has(x)]
+    from .risch import NonElementaryIntegral, risch_integrate_separate, smaller_first
+    # in the order of the set the conic of acos(-x)*asin(x) was that of x or of -x from one run to another, and
+    # the antiderivative was collected in asin(x) or expanded
+    arcs = [_arc(a) for a in smaller_first(as_expr(a) for a in f.atoms(*ARCS) if a.has(x))]
     if not arcs:
         raise ValueError('no inverse function with an algebraic derivative in %s' % (f,))
     families = {a.family for a in arcs}
@@ -608,10 +610,10 @@ def _degenerate_case(f: Expr, x: Symbol, ans: Expr, det: Expr, handle_first: str
     with its inverse functions and square roots constant (``v`` is constant
     there, and so are the square roots matched to its conic), when that is
     elementary; else ``ans``."""
-    from .risch import risch_integrate_separate
+    from .risch import risch_integrate_separate, smaller_first
     consts: dict[Basic, Basic] = {}
-    for node in f.atoms(*ARCS) | f.atoms(Pow):
-        if node.has(x) and (isinstance(node, ARCS) or _radical(as_expr(node), x) is not None):
+    for node in smaller_first(as_expr(n) for n in f.atoms(*ARCS) | f.atoms(Pow)):
+        if node.has(x) and (isinstance(node, ARCS) or _radical(node, x) is not None):
             consts[node] = Dummy('c')
     try:
         G, rest = risch_integrate_separate(as_expr(f._xreplace_evaluated(consts)), x, None, handle_first,

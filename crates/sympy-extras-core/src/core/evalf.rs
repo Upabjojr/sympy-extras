@@ -248,6 +248,26 @@ fn tangent_by_parts(z: &Complex, inverse: bool, wp: usize) -> Option<Complex> {
     Some(complex(sin / &denominator, sinh / &denominator))
 }
 
+/// `exp(z)` at `wp` bits: in fixed point, by dashu for the arguments of an
+/// extreme magnitude.
+fn exponential(z: &Complex, wp: usize) -> Complex {
+    let (re, im) = parts(z);
+    let size: Option<Real> = if is_null(&re) {
+        Some(real_int(&Int::ONE, wp))
+    } else {
+        super::fixed_point::exp(&re, wp)
+    };
+    let turn: Option<(Real, Real)> = if is_null(&im) {
+        Some((real_zero(wp), real_int(&Int::ONE, wp)))
+    } else {
+        super::fixed_point::sin_cos(&im, wp)
+    };
+    match (size, turn) {
+        (Some(size), Some((s, c))) => complex(&size * c, &size * s),
+        _ => z.exp(),
+    }
+}
+
 /// The value of a numerical expression at the working precision `prec`
 /// (bits), `None` when `e` contains a symbol or something not evaluable (an
 /// infinity, `nan`; the function classes until they are ported).
@@ -620,7 +640,7 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
                     if beyond_reach(&v) {
                         return None;
                     }
-                    v.exp()
+                    exponential(&v, wp)
                 }
                 super::basic::Function::Log => {
                     if is_zero(&v) {
@@ -645,12 +665,23 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
                         }
                     }
                     // sin z = (e^(iz) - e^(-iz))/(2i), cos z = (e^(iz) + e^(-iz))/2
-                    let i: Complex = complex(real_zero(wp), real_int(&Int::ONE, wp));
-                    let iz: Complex = &i * &v;
-                    let (a, b) = (iz.exp(), (-&iz).exp());
-                    let two: Complex = complex_real(real_int(&Int::from(2u8), wp), wp);
-                    let s: Complex = &(&a - &b) / &(&two * &i);
-                    let c: Complex = &(&a + &b) / &two;
+                    // (a real argument by the series of the sine: mpmath's speed)
+                    let (re, im) = parts(&v);
+                    let real_values: Option<(Real, Real)> = if is_null(&im) {
+                        super::fixed_point::sin_cos(&re, wp)
+                    } else {
+                        None
+                    };
+                    let (s, c): (Complex, Complex) = match real_values {
+                        Some((s, c)) => (complex_real(s, wp), complex_real(c, wp)),
+                        None => {
+                            let i: Complex = complex(real_zero(wp), real_int(&Int::ONE, wp));
+                            let iz: Complex = &i * &v;
+                            let (a, b) = (exponential(&iz, wp), exponential(&-&iz, wp));
+                            let two: Complex = complex_real(real_int(&Int::from(2u8), wp), wp);
+                            (&(&a - &b) / &(&two * &i), &(&a + &b) / &two)
+                        }
+                    };
                     match f {
                         F::Sin => s,
                         // sinc: 1 at 0, sin(x)/x elsewhere

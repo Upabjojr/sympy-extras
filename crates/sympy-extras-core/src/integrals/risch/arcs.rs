@@ -57,7 +57,7 @@
 use super::hyperbolic::{dependent_factor, independent_factors};
 use super::risch::{
     add, atan, atoms, int, is_fn, is_rational_function, log, mul, non_elementary_integral, pw,
-    risch_integrate_separate, small_rational, unsupported_constant, xrep,
+    risch_integrate_separate, small_rational, smaller_first, unsupported_constant, xrep,
 };
 use super::tower::{RationalFunction, TowerPoly};
 use crate::core::assumptions::Predicate;
@@ -612,7 +612,7 @@ pub fn integrate_by_conic(
     rewrite_complex: Option<bool>,
     conds: &str,
 ) -> PolyResult<(Basic, Basic)> {
-    let mut arcs: Vec<Arc> = atoms(f, &|a| is_fn(a, &ARCS) && a.has(x))
+    let mut arcs: Vec<Arc> = smaller_first(atoms(f, &|a| is_fn(a, &ARCS) && a.has(x)))
         .iter()
         .map(Arc::new)
         .collect::<PolyResult<_>>()?;
@@ -767,10 +767,11 @@ fn degenerate_case(
     handle_first: &str,
     rewrite_complex: Option<bool>,
 ) -> R {
-    let consts: Vec<(Basic, Basic)> = atoms(f, &|n| n.has(x) && (is_fn(n, &ARCS) || radical(n, x).is_some()))
-        .into_iter()
-        .map(|n| (n, dummy("c")))
-        .collect();
+    let consts: Vec<(Basic, Basic)> =
+        smaller_first(atoms(f, &|n| n.has(x) && (is_fn(n, &ARCS) || radical(n, x).is_some())))
+            .into_iter()
+            .map(|n| (n, dummy("c")))
+            .collect();
     let constant: Basic = xrep(f, &consts)?;
     let g: Basic = match risch_integrate_separate(&constant, x, None, handle_first, rewrite_complex, "piecewise") {
         Ok((g, rest)) if rest == Basic::zero() => g,

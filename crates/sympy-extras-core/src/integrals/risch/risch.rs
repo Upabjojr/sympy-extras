@@ -299,13 +299,19 @@ fn update_sets(seq: &[Basic], atoms_: &[Basic], func: &dyn Fn(&Basic) -> bool) -
             out.push(a.clone());
         }
     }
-    out.sort_by_cached_key(|e| {
+    smaller_first(out)
+}
+
+/// `nodes` by the number of operations, then by the sort key
+/// (`smaller_first`).
+pub(crate) fn smaller_first(mut nodes: Vec<Basic>) -> Vec<Basic> {
+    nodes.sort_by_cached_key(|e| {
         (
             crate::core::function::count_ops(e).unwrap_or(i64::MAX),
             crate::core::sorting::sort_key(e),
         )
     });
-    out
+    nodes
 }
 
 fn cancel_expr(e: &Basic) -> R {

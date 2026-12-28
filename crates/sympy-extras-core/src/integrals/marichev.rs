@@ -357,7 +357,9 @@ pub fn factored_radicands(value: &Basic) -> PolyResult<Option<Basic>> {
     if rule.is_empty() {
         return Ok(None);
     }
-    replaced(value, &rule).map(Some)
+    // without evaluation, as Python's xreplace: a merged product is smaller and `tidy` preferred it
+    // (Integral(1/(x**2 - 34/5), (x, 0, 1)) came out in another form than Python's)
+    Ok(Some(value.xreplace(&rule.into_iter().collect())))
 }
 
 /// The size (`_size`) from which a value in Legendre's elliptic integrals

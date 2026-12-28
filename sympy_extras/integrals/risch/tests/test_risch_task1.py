@@ -18,7 +18,7 @@ import sympy
 from pytest import raises
 
 from sympy_extras._numeric import reliable_complex
-from sympy_extras.core import I, Integer, Rational, Symbol
+from sympy_extras.core import I, Integer, Rational, Symbol, pi
 from sympy_extras.core.relational import Ne
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import diff
@@ -28,7 +28,7 @@ from sympy_extras.functions.elementary.exponential import Exp
 from sympy_extras.integrals.risch.arcs import has_arcs, integrate_by_conic
 from sympy_extras.integrals.risch.hyperbolic import exp_to_hyperbolic, hyperbolic_exp_form
 from sympy_extras.integrals.risch.risch import (DifferentialExtension, NonElementaryIntegral, get_case, risch_integrate,
-    risch_integrate_separate, update_sets)
+    risch_integrate_separate, smaller_first, update_sets)
 from sympy_extras.integrals.risch.tower import TowerPoly
 from sympy_extras.interop import to_sympy
 
@@ -271,3 +271,13 @@ def test_order_of_the_exponentials() -> None:
     assert expected[0] == exp(x) and set(expected) == atoms
     assert update_sets(reversed(expected), atoms, lambda e: False) == expected
     assert risch_integrate(1/cosh(x), x) == 2*atan(exp(x))
+
+
+def test_order_of_the_inverse_functions() -> None:
+    # the conic was that of the first inverse function of a set: x or -x
+    nodes: list[Expr] = [acos(-x), asin(x), sqrt(1 - x**2)]
+    assert smaller_first(nodes) == smaller_first(reversed(nodes))
+    assert smaller_first(nodes)[0] == asin(x)
+    root = sqrt(1 - x**2)
+    assert risch_integrate(acos(-x)*asin(x), x) == \
+        x*asin(x)**2 - 2*x + pi*root/2 + (pi*x/2 + 2*root)*asin(x)
