@@ -188,7 +188,27 @@ class Add(AssocOp):
                 if on_side.is_zero is True:
                     # the leading term of the sum on that side, in x again
                     return old.subs(x, side).as_leading_term(side, logx=logx, cdir=cdir).subs(side, x)
+                if on_side.is_zero is None and logx is None:
+                    # roots of x and -x together (I*sqrt(x)*sqrt(-x) - x, from the series of
+                    # sqrt(x)*log(1 + sqrt(x)) - x from the left), which cancel for x < 0 but not
+                    # structurally: x = -t**2 (t**2 on the right) with a positive t makes them powers of t.
+                    # The two terms were returned as the leading term, a function which is 0 on that side
+                    # (sympy/sympy#32055 LS16)
+                    from .power import pow, sqrt
+                    from .mul import mul
+                    t = Dummy('t', positive=True)
+                    sign = Integer(-1) if side.is_negative is True else Integer(1)
+                    square = mul(sign, pow(t, Integer(2)))
+                    squared = new_expr.subs(x, square).expand()
+                    if squared.is_zero is None:
+                        squared = squared.cancel()
+                    if squared.is_zero is True:
+                        lead = old.subs(x, square).as_leading_term(t, cdir=Integer(1))
+                        return lead.subs(t, sqrt(mul(sign, x)))
         if is_zero is True:
+            through_logarithms = _leading_term_in_logarithm(old, x, logx, cdir)
+            if through_logarithms is not None:
+                return through_logarithms
             # the simple analysis cancelled the terms, but a term must be
             # returned: the leading term of the series
             n0: Expr
@@ -640,6 +660,40 @@ def _ceiling_int(e: Expr) -> int:
             raise PoleError("no expansion to the order %s" % (e,))
         raise TypeError("the order %s is not a number" % (e,))
     return c.p
+
+
+def _leading_term_in_logarithm(e: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Optional[Expr]:
+    """The leading term of a sum ``e`` in which ``x`` occurs only in
+    ``log(x)``, as ``x`` goes to 0 from the right: the leading term in
+    ``u = -1/log(x)``, which goes to 0 from the right, written with
+    ``log(x)`` again; ``None`` for another sum. The series of such a sum is
+    itself (its coefficients may have ``log(x)``), so that the leading
+    term of ``cos(1/log(x)) - 1`` asked for the series of the sum without
+    end (RecursionError; SymPy's was -1, sympy/sympy#32055 LS5); it is
+    ``-1/(2*log(x)**2)``."""
+    from .coreerrors import PoleError
+    from .mul import mul
+    from .power import pow
+    from .symbol import Dummy
+    from sympy_extras.functions.elementary.exponential import log
+    if not (x.is_positive is True or cdir == Integer(1) or cdir == Integer(0)) or x.is_negative is True:
+        return None
+    logarithm = log(x)
+    marker = Dummy('L')
+    marked = e.subs(logarithm, marker)
+    if logx is not None:
+        marked = marked.subs(logx, marker)
+    if marked.has(x) or not marked.has(marker):
+        return None
+    u = Dummy('u', positive=True)
+    in_u = marked.subs(marker, mul(Integer(-1), pow(u, Integer(-1))))
+    try:
+        lead = in_u.as_leading_term(u, cdir=Integer(1))
+    except (NotImplementedError, PoleError, ValueError):
+        return None
+    if lead.has(Order) or lead == in_u:
+        return None
+    return lead.subs(u, mul(Integer(-1), pow(logarithm if logx is None else logx, Integer(-1))))
 
 
 def _vanishing(e: Expr, x: Symbol) -> bool:

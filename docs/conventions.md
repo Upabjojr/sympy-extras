@@ -92,8 +92,9 @@ function (see AGENTS.md).
 | [Bounds of a sequence without a limit](#bounds-of-a-sequence-without-a-limit) | the bounds of the terms: classes of the index, dense oscillations; `None` where the values modulo the period are not known | none |
 | [Combinatorial numbers in limits of sequences](#combinatorial-numbers-in-limits-of-sequences) | exact forms; asymptotic equivalents of factors | none |
 | [A symbolic power in a series](#a-symbolic-power-in-a-series) | `1/(x**D - 1)` kept as a coefficient | none |
+| [Order terms after a substitution](#order-terms-after-a-substitution) | the one symbol which moves the variable to its point; `NotImplementedError` when its sign decides the point | declare the sign of the symbols |
 | [Exponentials of slowly diverging exponents in a series](#exponentials-of-slowly-diverging-exponents-in-a-series) | `x**c*exp(r)` expanded; the function itself when slower than every power | none |
-| [Branches, signs and symbolic exponents in series](#branches-signs-and-symbolic-exponents-in-series) | `sign(z) = z/abs(z)` expanded | none |
+| [Branches, signs and symbolic exponents in series](#branches-signs-and-symbolic-exponents-in-series) | the side of the cut from the next term; `sign(z) = z/abs(z)` expanded; a negative symbol taken as plain; the remainder `x**(n + m*e)` of a symbolic power | none |
 | [Parameters in the Risch algorithm](#parameters-in-the-risch-algorithm) | generic: transcendental over the rationals | substitute the value first |
 | [Systems of linear recurrences](#systems-of-linear-recurrences) | free values below the highest shifts which no constraint fixes; cases where the structure changes, `None` if one is not solved | give `init` |
 | [Recurrences in two indices](#recurrences-in-two-indices) | hold for `n, k >= 0`; generalised binomials, Karr's sums | none |
@@ -2047,6 +2048,35 @@ sympy/sympy#6236).
 
 ```
 
+### Order terms after a substitution
+
+`O(f(x), (x, x0)).subs(x, g)` needs the variable of the new order term and
+its point. When `g` has several symbols and not `x`, the variable is the
+one symbol which alone moves `x` to `x0` (solved for it, a definite limit):
+`y` for `p*y` with a positive `p` at `oo`, since `p` goes to `oo*sign(y)`.
+SymPy dropped the point and made an order term at 0 in all the symbols,
+which absorbed every term of the asymptotic series with a symbolic rate. When no
+symbol or several qualify (and `g` does not vanish with all its symbols
+at the point 0), or the new point is decided by the sign of a symbol
+(`x*y` at `oo`), `NotImplementedError` is raised: the order term was 0
+before, SymPy raised `ValueError` on a `nan` (sympy/sympy#32055 LO4, LO15).
+The other behaviour: declare the sign of the symbols.
+
+```python
+>>> from sympy_extras.core import O, Symbol, oo
+>>> from sympy_extras.functions import atan, exp
+>>> x, y, p = Symbol('x'), Symbol('y'), Symbol('p', positive=True)
+>>> atan(x).series(x, oo, 3).subs(x, p*y)
+-1/(p*y) + pi/2 + O(y**(-3), (y, oo))
+>>> (1/(1 + exp(p*x))).series(x, oo, 2)
+exp(-p*x) + O(exp(-2*p*x), (x, oo))
+>>> O(1/x**2, (x, oo)).subs(x, x*y)
+Traceback (most recent call last):
+...
+NotImplementedError: the point of O(x**(-2), (x, oo)) after replacing x by x*y is not known: oo*sign(1/y)
+
+```
+
 ### Exponentials of slowly diverging exponents in a series
 
 The series of `exp(a)` at `x = 0` where `a` goes to `-oo` is the order
@@ -2070,16 +2100,41 @@ exp(-sqrt(-log(x)))
 
 ### Branches, signs and symbolic exponents in series
 
+- A base whose leading term `c*x**m` is negative (`c < 0`) is on the cut
+  of a non-integer power: the next term decides the side (`-x - I*x**2`
+  is below the axis, `sqrt` of it `-I*sqrt(x) + ...`). SymPy decided it
+  only for `m = 0`. A leading term asked for without a direction
+  (`cdir=0`) is taken from the right, as `series` and `limit` are
+  (sympy/sympy#32055 LS6).
 - The series of `sign(z)` for an argument which is not real for real `x`
   is that of `z/abs(z)`; a real argument has a constant sign near the
   point (sympy/sympy#32055 LS14).
+- A symbol declared negative (or nonpositive) is replaced by a plain one in
+  `series` and `lseries`: the expression is already written with what its
+  sign gave, and the substitutions `x -> -x`, `x -> -1/x` of a series from
+  the left make the symbol tend to 0 from the right (sympy/sympy#32055 LS7).
+- A power `b**e` with a symbolic exponent and a leading term `x**m` of
+  the base is expanded to the relative order `n`: its remainder is
+  `O(x**(n + m*e))`, added to `O(x**n)` unless `m*e >= 0` is known
+  (sympy/sympy#32055 LO16). Order terms at `oo` do not contain `x**a`
+  for a symbol `a` of unknown range (sympy/sympy#32055 LO1).
+- A sum in which `x` occurs only in `log(x)` has its leading term in
+  powers of `1/log(x)` (sympy/sympy#32055 LS5).
 
 ```python
 >>> from sympy_extras.core import I, Symbol
->>> from sympy_extras.functions import sign
->>> x = Symbol('x')
+>>> from sympy_extras.functions import cos, sign
+>>> x, xn, p = Symbol('x'), Symbol('xn', negative=True), Symbol('p', positive=True)
+>>> sqrt(-x - I*x**2).series(x, 0, 2)
+-I*sqrt(x) + x**(3/2)/2 + O(x**2)
 >>> sign(1 + I*x).series(x, 0, 3)
 1 + I*x - x**2/2 + O(x**3)
+>>> sqrt(xn**2 + 1).series(xn, -oo, 3)
+-1/(2*xn) - xn + O(-1/xn**3, (xn, -oo))
+>>> ((x + 1)**p).series(x, oo, 3).getO()
+O(x**(p - 3), (x, oo))
+>>> (cos(1/log(x)) - 1).as_leading_term(x)
+-1/(2*log(x)**2)
 
 ```
 

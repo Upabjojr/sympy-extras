@@ -1412,7 +1412,9 @@ class Expr(Basic):
         orders."""
         k = 0
         series = self._eval_nseries(x, k, logx, cdir)
-        while series.is_Order:
+        # (a sum of order terms has no term either: O(1) + O(x**(a + 1)) for log(1 + x)*x**a, whose first
+        # term was taken to be 0, sympy/sympy#32055 LO1)
+        while series.is_Order or (series.getO() is not None and series.removeO() == 0):
             k += 1
             series = self._eval_nseries(x, k, logx, cdir)
         e = series.removeO()
