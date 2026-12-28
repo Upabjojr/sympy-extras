@@ -520,7 +520,10 @@ fn linear(coefficients: &[Basic], b: &Basic, f: &Basic, taken: &BTreeSet<Basic>)
         let Some(found) = found else {
             return Ok(None);
         };
-        particular = reduced_particular(&tidy(&found)?, &basis, &x)?;
+        // a right-hand side with jumps or point masses: the particular solution in its family (Heaviside, Abs,
+        // Piecewise), each piece simplified
+        let stepped: Option<Basic> = in_family(&found, &x, b)?;
+        particular = reduced_particular(&stepped.map_or_else(|| tidy(&found), Ok)?, &basis, &x)?;
     }
     let cs: Vec<Basic> = constants(taken, n);
     let mut parts: Vec<Basic> = vec![particular.clone()];
@@ -528,7 +531,7 @@ fn linear(coefficients: &[Basic], b: &Basic, f: &Basic, taken: &BTreeSet<Basic>)
         parts.push(mul(&[c.clone(), s.clone()])?);
     }
     let mut general: Basic = add(&parts)?;
-    if n == 1 && particular != Basic::zero() {
+    if n == 1 && particular != Basic::zero() && !crate::solvers::distributional::has_steps(b, &x) {
         // SymPy's form of the first order (C1 + Integral(Q/y1)) y1 when shorter
         let quotient: Basic = tidy(&div(&particular, &basis[0])?)?;
         let factored: Basic = mul(&[add(&[cs[0].clone(), quotient])?, basis[0].clone()])?;
@@ -537,6 +540,15 @@ fn linear(coefficients: &[Basic], b: &Basic, f: &Basic, taken: &BTreeSet<Basic>)
         }
     }
     Ok(Some(vec![eq(f, &general)]))
+}
+
+/// `e` written as [`crate::solvers::distributional::in_family`] does when `like`
+/// has steps in `x`, `None` otherwise (`_in_family`).
+fn in_family(e: &Basic, x: &Basic, like: &Basic) -> PolyResult<Option<Basic>> {
+    if !crate::solvers::distributional::has_steps(like, x) {
+        return Ok(None);
+    }
+    crate::solvers::distributional::in_family(e, x, like)
 }
 
 fn ops(e: &Basic) -> PolyResult<i64> {
@@ -595,13 +607,13 @@ fn without_number(b: &Basic, _x: &Basic) -> R {
 
 /// A term `c x**j exp(s x) cos(w x + phi)` (`sin` when `is_sin`, no
 /// trigonometric factor when `w` is 0) of a right-hand side (`_ForcingTerm`).
-struct ForcingTerm {
-    c: Basic,
-    j: usize,
-    s: Basic,
-    w: Basic,
-    phi: Basic,
-    is_sin: bool,
+pub(crate) struct ForcingTerm {
+    pub(crate) c: Basic,
+    pub(crate) j: usize,
+    pub(crate) s: Basic,
+    pub(crate) w: Basic,
+    pub(crate) phi: Basic,
+    pub(crate) is_sin: bool,
 }
 
 /// `(slope, rest)` with `argument = slope x + rest`, both free of `x`, when it
@@ -630,7 +642,7 @@ fn positive_integer(e: &Basic) -> Option<usize> {
 /// equation, `t = log(x)`, `g(s) = x**s`; `None` when it is not of that form
 /// (two trigonometric factors, a power of one, a negative power of `t`)
 /// (`_forcing_term`).
-fn forcing_term(term: &Basic, x: &Basic, euler: bool) -> PolyResult<Option<ForcingTerm>> {
+pub(crate) fn forcing_term(term: &Basic, x: &Basic, euler: bool) -> PolyResult<Option<ForcingTerm>> {
     let t: Basic = if euler { dummy("t") } else { x.clone() };
     let term: Basic = if euler {
         replaced(term, &[(log(x)?, t.clone())])?
@@ -712,6 +724,43 @@ fn shifted_derivative(a: &[Basic], b: &[Basic], s: &Basic, w: &Basic) -> PolyRes
     Ok((part(a, b, w)?, part(b, a, &neg(w)?)?))
 }
 
+/// The seconds of the proof that a number is zero (a root of the characteristic
+/// polynomial) (`_ZERO_PROOF_SECONDS`).
+const ZERO_PROOF_SECONDS: f64 = 0.5;
+
+/// Whether the number `value`, which is not written `0`, is proved zero
+/// (`GoldenRatio**2 - GoldenRatio - 1`, `1 + exp(2*I*pi/3) + exp(-2*I*pi/3)`)
+/// (`_hidden_zero`).
+fn hidden_zero(value: &Basic) -> PolyResult<bool> {
+    if value.is_number_class() || !crate::core::assumptions::is_number(value) {
+        return Ok(false);
+    }
+    crate::solvers::ode_cases::proved_identically_zero(value, ZERO_PROOF_SECONDS)
+}
+
+/// The linear form `e` in the `unknowns` with its coefficients which are proved
+/// zero ([`hidden_zero`]) written `0` (`_without_hidden_zeros`).
+fn without_hidden_zeros(e: &Basic, unknowns: &[Basic]) -> R {
+    let mut rest: Basic = e.clone();
+    let mut terms: Vec<Basic> = Vec::new();
+    for u in unknowns {
+        let c: Basic = crate::core::expr::coeff(&rest, u)?;
+        if c == Basic::zero() {
+            continue;
+        }
+        rest = expand(&sub(&rest, &mul(&[c.clone(), u.clone()])?)?)?;
+        let c: Basic = normal(&c)?;
+        if !hidden_zero(&c)? {
+            terms.push(mul(&[c, u.clone()])?);
+        }
+    }
+    let constant: Basic = normal(&rest)?;
+    if !hidden_zero(&constant)? {
+        terms.push(constant);
+    }
+    sum(&terms)
+}
+
 /// A solution of `sum p_i y^(i) = c x**j exp(s x) cos(w x + phi)` (or `sin`),
 /// constant `p_i`, by undetermined coefficients: `exp(s x) x**m (A cos + B
 /// sin)` with polynomials `A`, `B` of degree `j`, `m` the multiplicity of `s +
@@ -735,7 +784,8 @@ fn undetermined_term(p: &[Basic], term: &ForcingTerm, x: &Basic, euler: bool) ->
                 a.clone()
             });
         }
-        if normal(&expand(&sum(&parts)?)?)? != Basic::zero() {
+        let value: Basic = normal(&expand(&sum(&parts)?)?)?;
+        if value != Basic::zero() && !hidden_zero(&value)? {
             break;
         }
         derivative.remove(0);
@@ -781,6 +831,12 @@ fn undetermined_term(p: &[Basic], term: &ForcingTerm, x: &Basic, euler: bool) ->
         }
     }
     let unknowns: Vec<Basic> = us.iter().chain(&vs).cloned().collect();
+    // (sympy/sympy#32046 DH11: the coefficient GoldenRatio**2 - GoldenRatio - 1 of u0, which is zero, made the
+    // system of y'' - y' - y = exp(GoldenRatio*x) inconsistent and the particular solution zoo*exp(GoldenRatio*x))
+    let equations: Vec<Basic> = equations
+        .iter()
+        .map(|e| without_hidden_zeros(e, &unknowns))
+        .collect::<PolyResult<_>>()?;
     let (generic, back) = placeholders(&equations, &unknowns)?;
     let solution: Option<Vec<Basic>> = match crate::solvers::linsolve::solve_linear_unique(&generic, &unknowns) {
         Ok(found) => found,
@@ -844,7 +900,7 @@ fn rational_numbers(e: &Basic) -> bool {
 /// `pi`) and the functions of the parameters (`sqrt(a)`) replaced by symbols,
 /// the same in every equation, so that their coefficients are rational
 /// functions; and the replacements back (`_placeholders`).
-fn placeholders(equations: &[Basic], unknowns: &[Basic]) -> PolyResult<(Vec<Basic>, Vec<(Basic, Basic)>)> {
+pub(crate) fn placeholders(equations: &[Basic], unknowns: &[Basic]) -> PolyResult<(Vec<Basic>, Vec<(Basic, Basic)>)> {
     fn walk(node: &Basic, unknowns: &[Basic], back: &mut Vec<(Basic, Basic)>) -> R {
         if node.is_symbol() || node.is_rational_class() {
             return Ok(node.clone());
@@ -1158,15 +1214,45 @@ fn bernoulli(r: &Basic, x: &Basic, u: &Basic, f: &Basic, c: &Basic) -> PolyResul
     Ok(Some(branches.iter().map(|w| eq(f, w)).collect()))
 }
 
-/// `M + N y' = 0` with `M_y = N_x` (`_exact`).
-fn exact(m: &Basic, n: &Basic, x: &Basic, u: &Basic, f: &Basic, c: &Basic) -> PolyResult<Option<Vec<Basic>>> {
-    if normal(&sub(&diff(m, u, 1)?, &diff(n, x, 1)?)?)? != Basic::zero() {
-        return Ok(None);
+/// An integrating factor of `M + N y' = 0` which depends on `x` alone (when
+/// `(M_y - N_x)/N` is free of `y`) or on `y` alone (when `(N_x - M_y)/M` is free
+/// of `x`), as SymPy's `1st_exact` finds them; `None` otherwise
+/// (`_integrating_factor`).
+fn integrating_factor(m: &Basic, n: &Basic, difference: &Basic, x: &Basic, u: &Basic) -> PolyResult<Option<Basic>> {
+    let in_x: Basic = normal(&div(difference, n)?)?;
+    if !in_x.has(u) {
+        return closed_integral(&in_x, x)?.as_ref().map(simplified_exp).transpose();
     }
-    let Some(first) = closed_integral(m, x)? else {
+    let in_y: Basic = normal(&div(&neg(difference)?, m)?)?;
+    if !in_y.has(x) {
+        return closed_integral(&in_y, u)?.as_ref().map(simplified_exp).transpose();
+    }
+    Ok(None)
+}
+
+/// `M + N y' = 0` with `M_y = N_x`: the potential `F` with `F_x = M`, `F_y = N`
+/// is constant. An equation which is not exact is made exact by an integrating
+/// factor of `x` or of `y` alone ([`integrating_factor`]) (`_exact`).
+fn exact(m: &Basic, n: &Basic, x: &Basic, u: &Basic, f: &Basic, c: &Basic) -> PolyResult<Option<Vec<Basic>>> {
+    let mut m: Basic = m.clone();
+    let mut n: Basic = n.clone();
+    let difference: Basic = normal(&sub(&diff(&m, u, 1)?, &diff(&n, x, 1)?)?)?;
+    if difference != Basic::zero() {
+        // (sympy/sympy#32046 DF1: cos(y)*y' + sin(y)/x + sin(x) = 0, exact once multiplied by x, was not solved,
+        // and solve_ode spent 384 seconds in the symmetry method to find nothing)
+        let Some(mu) = integrating_factor(&m, &n, &difference, x, u)? else {
+            return Ok(None);
+        };
+        m = normal(&mul(&[m, mu.clone()])?)?;
+        n = normal(&mul(&[n, mu])?)?;
+        if normal(&sub(&diff(&m, u, 1)?, &diff(&n, x, 1)?)?)? != Basic::zero() {
+            return Ok(None);
+        }
+    }
+    let Some(first) = closed_integral(&m, x)? else {
         return Ok(None);
     };
-    let rest: Basic = normal(&sub(n, &diff(&first, u, 1)?)?)?;
+    let rest: Basic = normal(&sub(&n, &diff(&first, u, 1)?)?)?;
     if rest.has(x) {
         return Ok(None);
     }
@@ -1218,8 +1304,11 @@ fn homogeneous(r: &Basic, x: &Basic, u: &Basic, f: &Basic, c: &Basic) -> PolyRes
         return Ok(None);
     };
     if let Some(side) = side {
+        // log(s*x) = log(|x|): the I*pi of log(x) at x < 0 is no constant once multiplied by the sign s in the
+        // inversion (y = x*sinh((C1 + log(x))*sqrt(x**2)/x) did not solve x*y' = y + sqrt(x**2 + y**2) at x < 0)
+        let logarithm: Basic = log(&mul(&[side.clone(), x.clone()])?)?;
+        let values: Vec<Basic> = invert(&left, &w, &add(&[c.clone(), logarithm])?)?;
         let sign: (Basic, Basic) = (side, div(&sqrt(&pow(x, &int(2))?)?, x)?);
-        let values: Vec<Basic> = invert(&left, &w, &add(&[c.clone(), log(x)?])?)?;
         if !values.is_empty() {
             let found: Vec<Basic> = values
                 .iter()
@@ -1300,9 +1389,10 @@ fn first_order(e: &Basic, f: &Basic, taken: &BTreeSet<Basic>) -> PolyResult<Opti
 // ---------------------------------------------------------------------------
 // the dispatcher
 
-/// The factors of `e` with `f` in them, when `e` is a product of several
-/// (`_factors`).
-fn factors(e: &Basic, f: &Basic) -> PolyResult<Vec<Basic>> {
+/// The factors of `e` with `f` in them and their exponents (a negative one for a
+/// factor of the denominator), when `e` is a product of several (SymPy's hint
+/// `factorable`) (`_factors`).
+fn factors(e: &Basic, f: &Basic) -> PolyResult<Vec<(Basic, crate::numbers::Int)>> {
     let x: Basic = variable(f)?;
     let n: u64 = order(e, f)?;
     let jets: Vec<Basic> = (0..=n).map(|i| dummy(&format!("y{}", i))).collect();
@@ -1326,13 +1416,168 @@ fn factors(e: &Basic, f: &Basic) -> PolyResult<Vec<Basic>> {
     let back: Vec<(Basic, Basic)> = (0..=n)
         .map(|i| Ok((jets[i as usize].clone(), diff(f, &x, i)?)))
         .collect::<PolyResult<_>>()?;
-    let mut found: Vec<Basic> = Vec::new();
+    let mut found: Vec<(Basic, crate::numbers::Int)> = Vec::new();
     for g in factored.args() {
-        if jets.iter().any(|j| g.has(j)) {
-            found.push(replaced(g, &back)?);
+        if !jets.iter().any(|j| g.has(j)) {
+            continue;
         }
+        let exponent: Option<crate::numbers::Int> = if g.is_pow() && crate::core::expr::is_integer_class(&g.args()[1]) {
+            g.args()[1].as_rational().map(crate::numbers::numer)
+        } else {
+            None
+        };
+        found.push(match exponent {
+            Some(k) => (replaced(&g.args()[0], &back)?, k),
+            None => (replaced(g, &back)?, crate::numbers::int(1)),
+        });
     }
     Ok(if found.len() > 1 { found } else { Vec::new() })
+}
+
+/// Whether `g` has no zeros: an exponential, a power of a positive number
+/// (`_never_zero`).
+fn never_zero(g: &Basic) -> bool {
+    if g.is_function(Function::Exp) {
+        return true;
+    }
+    g.is_pow()
+        && !g.args()[1].free_symbols().iter().any(|s| g.args()[0].has(s))
+        && is(&g.args()[0], Predicate::positive) == Some(true)
+}
+
+/// The functions `y = z(x)` at which the factor `g(x, y)` (no derivative in it)
+/// vanishes, when it is a polynomial in `y` whose roots are all found, empty when
+/// it has no zeros; `None` otherwise (`_algebraic_zeros`).
+fn algebraic_zeros(g: &Basic, f: &Basic) -> PolyResult<Option<Vec<Basic>>> {
+    if never_zero(g) {
+        return Ok(Some(Vec::new()));
+    }
+    let u: Basic = dummy("u");
+    let numerator: Basic = crate::core::expr::as_numer_denom(&normal(&replaced(g, &[(f.clone(), u.clone())])?)?)?.0;
+    let terms: BTreeMap<i64, Basic> = match poly_coefficients(&numerator, &u) {
+        Ok(terms) => terms,
+        Err(PolyError::Value(_)) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let degree: i64 = terms.keys().next_back().copied().unwrap_or(0);
+    if degree == 0 {
+        return Ok(Some(Vec::new()));
+    }
+    if degree == 1 {
+        let constant: Basic = terms.get(&0).cloned().unwrap_or_else(Basic::zero);
+        return Ok(Some(vec![normal(&div(&neg(&constant)?, &terms[&1])?)?]));
+    }
+    let found = match crate::polys::polyroots::generic_roots(&numerator, std::slice::from_ref(&u), true, true) {
+        Ok(found) => found,
+        Err(e) if failure(&e) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if found.iter().map(|(_, k)| *k as i64).sum::<i64>() != degree {
+        return Ok(None);
+    }
+    Ok(Some(found.iter().map(|(r, _)| r.clone()).filter(is_expr).collect()))
+}
+
+/// Whether the equation `e = 0` holds for `y = z(x)`: its left-hand side, with
+/// `y` and its derivatives replaced, is exactly zero (no pole of another factor
+/// there) (`_vanishes_at`).
+fn vanishes_at(e: &Basic, f: &Basic, z: &Basic) -> PolyResult<bool> {
+    let x: Basic = variable(f)?;
+    let mut rule: Vec<(Basic, Basic)> = vec![(f.clone(), z.clone())];
+    for i in 1..=order(e, f)? {
+        rule.push((
+            crate::core::function::derivative_node(f, &[(x.clone(), i)]),
+            diff(z, &x, i)?,
+        ));
+    }
+    let value: Basic = match replaced(e, &rule) {
+        Ok(value) => value,
+        Err(err) if failure(&err) => return Ok(false),
+        Err(err) => return Err(err),
+    };
+    if value
+        .preorder()
+        .iter()
+        .any(|n| matches!(n.head(), Head::NaN | Head::ComplexInfinity))
+    {
+        return Ok(false);
+    }
+    Ok(value == Basic::zero() || normal(&value)? == Basic::zero())
+}
+
+/// The solutions of a product: the general solutions of each factor of the
+/// numerator with a derivative, and the zeros `y = z(x)` of the algebraic factors
+/// of the numerator at which the whole equation vanishes (not the poles of
+/// another factor); `None` when a factor with a derivative is not solved
+/// (sympy/sympy#32046 DF8: the solutions of the other factors alone are not the
+/// general solution), or when there are none. The zeros of a factor which is no
+/// polynomial in `y` (`sin(y)`) are not looked for: such a factor is left out, as
+/// the first order hints divide by it (`_factorable`).
+fn factorable(e: &Basic, factors: &[(Basic, crate::numbers::Int)], f: &Basic) -> PolyResult<Option<Vec<Basic>>> {
+    let mut solutions: Vec<Basic> = Vec::new();
+    for (g, k) in factors {
+        if *k < crate::numbers::Int::ZERO {
+            continue;
+        }
+        if order(g, f)? > 0 {
+            let found: Vec<Basic> = dsolve(g, f)?;
+            if found.is_empty() {
+                return Ok(None);
+            }
+            for s in found {
+                if !solutions.contains(&s) {
+                    solutions.push(s);
+                }
+            }
+            continue;
+        }
+        let Some(zeros) = algebraic_zeros(g, f)? else {
+            // (sin(y)*(y' - 1): the constant solutions k*pi are not found)
+            continue;
+        };
+        // (sympy/sympy#32046 DF5, DF13: the zero y = -x of the factor y + x of (y**2 - x**2)*y'/(y - x)**2 and (x
+        // + y)*y' was missing; y = x, a pole of the first equation, is no solution)
+        for z in &zeros {
+            let candidate: Basic = eq(f, z);
+            if !solutions.contains(&candidate) && vanishes_at(e, f, z)? {
+                solutions.push(candidate);
+            }
+        }
+    }
+    Ok(if solutions.is_empty() { None } else { Some(solutions) })
+}
+
+/// `e` with its numbers which are not integers written as floats of `digits`
+/// digits, inside the functions as well (`evalf` leaves the arguments of
+/// `exp(x*(-1/2 + sqrt(5)/2))`); the integer exponents stay (`_floated`).
+fn floated(e: &Basic, digits: usize) -> R {
+    if e.args().is_empty() {
+        return Ok(e.clone());
+    }
+    if crate::core::assumptions::is_number(e) {
+        return crate::core::evalf::evalf(e, digits, &[]);
+    }
+    let args: Vec<Basic> = if e.is_pow() && crate::core::expr::is_integer_class(&e.args()[1]) {
+        vec![floated(&e.args()[0], digits)?, e.args()[1].clone()]
+    } else {
+        e.args()
+            .iter()
+            .map(|a| if is_expr(a) { floated(a, digits) } else { Ok(a.clone()) })
+            .collect::<PolyResult<_>>()?
+    };
+    let value: Basic = crate::core::function::rebuild_evaluated(e, args)?;
+    if !is_expr(&value) {
+        return Err(PolyError::Type(format!("{} is not an expression", value)));
+    }
+    Ok(value)
+}
+
+/// The solution with its numbers written as floats of `digits` digits (`f`
+/// stays) (`_with_floats`).
+fn with_floats(solution: &Basic, f: &Basic, digits: usize) -> R {
+    let (lhs, rhs) = (&solution.args()[0], &solution.args()[1]);
+    let left: Basic = if lhs == f { lhs.clone() } else { floated(lhs, digits)? };
+    Ok(eq(&left, &floated(rhs, digits)?))
 }
 
 /// The right hand side of the explicit general solution of [`dsolve`] and
@@ -1386,6 +1631,20 @@ pub fn solution_parts(equation: &Basic, f: &Basic) -> PolyResult<Option<Vec<Basi
 /// The general solution of an ordinary differential equation in `f` by the
 /// classical methods, as a list of equations; `[]` when none applies
 /// (`dsolve`).
+///
+/// A float is the rational number it stores, as in the recurrences, the matrices
+/// and `solve`: the equation of these numbers is solved and the numbers of its
+/// solutions are written back as floats of the largest precision of the input.
+/// `0.1` is not `1/10`, and `y'' + 0.2*y' + 0.01*y` has two close exponentials,
+/// not `exp(-x/10)` and `x*exp(-x/10)`; `nsimplify` the input for the decimal
+/// fractions.
+///
+/// A product of factors is solved factor by factor only when every factor with a
+/// derivative is solved (else `[]`: the solutions of some factors are no general
+/// solution); a factor free of derivatives adds its zeros when it is a polynomial
+/// in `f` whose roots are found and which make the whole equation vanish, not
+/// where it has a pole. The zeros of other factors (`sin(f)`: `f = k*pi`) are not
+/// given.
 pub fn dsolve(equation: &Basic, f: &Basic) -> PolyResult<Vec<Basic>> {
     let e: Basic = as_zero(equation)?;
     variable(f)?;
@@ -1393,24 +1652,33 @@ pub fn dsolve(equation: &Basic, f: &Basic) -> PolyResult<Vec<Basic>> {
     if n == 0 {
         return Ok(Vec::new());
     }
+    let floats: Vec<Basic> = e.atoms(Some(&|a: &Basic| a.is_float()));
+    if let Some(digits) = floats
+        .iter()
+        .filter_map(Basic::float_precision)
+        .map(crate::core::float::prec_to_dps)
+        .max()
+    {
+        // (sympy/sympy#32046 DH5: with the coefficients 2.0 and 1.0 the characteristic roots were not found and y''
+        // + 2.0*y' + 1.0*y gave a family without its solution exp(-x)) a float is the rational number it stores, as
+        // in the recurrences, the matrices and solve: the equation of these numbers is solved, the numbers of the
+        // solutions are written back as floats of the largest precision
+        let rule: Vec<(Basic, Basic)> = floats
+            .iter()
+            .filter_map(|a| Some((a.clone(), Basic::from_rational(a.exact_value()?.clone()))))
+            .collect();
+        return dsolve(&replaced(&e, &rule)?, f)?
+            .iter()
+            .map(|s| with_floats(s, f, digits as usize))
+            .collect();
+    }
     let taken: BTreeSet<Basic> = symbols_of(&e);
     if let Some((coefficients, b)) = linear_coefficients(&e, f)? {
         return Ok(linear(&coefficients, &b, f, &taken)?.unwrap_or_default());
     }
-    let found_factors: Vec<Basic> = factors(&e, f)?;
+    let found_factors = factors(&e, f)?;
     if !found_factors.is_empty() {
-        let mut solutions: Vec<Basic> = Vec::new();
-        for g in &found_factors {
-            if order(g, f)? == 0 {
-                continue;
-            }
-            for s in dsolve(g, f)? {
-                if !solutions.contains(&s) {
-                    solutions.push(s);
-                }
-            }
-        }
-        if !solutions.is_empty() {
+        if let Some(solutions) = factorable(&e, &found_factors, f)? {
             return Ok(solutions);
         }
     }
@@ -1418,4 +1686,67 @@ pub fn dsolve(equation: &Basic, f: &Basic) -> PolyResult<Vec<Basic>> {
         return Ok(first_order(&e, f, &taken)?.unwrap_or_default());
     }
     Ok(Vec::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::parsing::parse;
+
+    fn e(text: &str) -> Basic {
+        parse(text, true).expect("an expression")
+    }
+
+    /// The solutions of the equation in `x`, `y`, `p = y'`, `q = y''`.
+    fn solved(text: &str) -> Vec<String> {
+        let x: Basic = e("x");
+        let y: Basic = std::sync::Arc::new(crate::core::basic::UndefinedFunction::new("y", None, &[]))
+            .apply(vec![x.clone()])
+            .expect("a function");
+        let rule: Vec<(Basic, Basic)> = vec![
+            (e("y"), y.clone()),
+            (e("p"), diff(&y, &x, 1).expect("a derivative")),
+            (e("q"), diff(&y, &x, 2).expect("a derivative")),
+        ];
+        let equation: Basic = replaced(&e(text), &rule).expect("an equation");
+        dsolve(&equation, &y)
+            .expect("no error")
+            .iter()
+            .map(|s| s.args()[1].to_string())
+            .collect()
+    }
+
+    #[test]
+    fn zeros_of_algebraic_factors() {
+        // sympy/sympy#32046 DF5, DF13, DF8
+        assert_eq!(solved("(x + y)*p"), ["-x", "C1"]);
+        assert_eq!(solved("(y**2 - x**2)*p/(y - x)**2"), ["-x", "C1"]);
+        assert!(solved("(p - y)*(p - sin(x*y) - cos(y))").is_empty());
+    }
+
+    #[test]
+    fn hidden_zeros() {
+        // sympy/sympy#32046 DH11
+        let golden: Basic = Basic::golden_ratio();
+        let square: Basic = pow(&golden, &int(2)).unwrap();
+        assert!(hidden_zero(&add(&[square, neg(&golden).unwrap(), int(-1)]).unwrap()).unwrap());
+        assert!(!hidden_zero(&golden).unwrap() && !hidden_zero(&int(0)).unwrap());
+    }
+
+    #[test]
+    fn right_hand_sides_with_steps() {
+        assert_eq!(
+            solved("p + y - Heaviside(x - 1)"),
+            ["C1*exp(-x) + (1 - exp(1 - x))*Heaviside(x - 1)"]
+        );
+        assert_eq!(solved("p - sign(x)"), ["C1 + Abs(x)"]);
+    }
+
+    #[test]
+    fn floats_are_the_numbers_they_store() {
+        let x: Basic = e("x");
+        let value: Basic = floated(&e("exp(x*(-1/2 + sqrt(5)/2)) + x**2"), 15).unwrap();
+        assert_eq!(value.to_string(), "x**2 + exp(0.618033988749895*x)");
+        assert_eq!(floated(&x, 15).unwrap(), x);
+    }
 }

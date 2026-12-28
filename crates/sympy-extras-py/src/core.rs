@@ -8963,6 +8963,62 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     tuple(nl::dsolve_nonlinear(&a[1], &a[2], flag(&a[3]), timeout, flag(&a[4])).map_err(e)?)
                 }
                 "dsolve" => tuple(sympy_extras_core::solvers::dsolve::dsolve(&a[1], &a[2]).map_err(e)?),
+                // solvers/distributional: step_form(e, x) -> Tuple(points, pieces, Tuple of (point, order, weight))
+                "step_form" => sympy_extras_core::solvers::distributional::step_form(&a[1], &a[2])
+                    .map_err(e)?
+                    .map(|form| {
+                        let masses: Vec<Basic> = form
+                            .masses
+                            .into_iter()
+                            .map(|m| tuple(vec![m.point, Basic::integer(m.order.into()), m.weight]))
+                            .collect();
+                        tuple(vec![tuple(form.points), tuple(form.pieces), tuple(masses)])
+                    })
+                    .unwrap_or_else(none),
+                "step_antiderivative" => {
+                    opt(sympy_extras_core::solvers::distributional::step_antiderivative(&a[1], &a[2]).map_err(e)?)
+                }
+                "in_family" => {
+                    opt(sympy_extras_core::solvers::distributional::in_family(&a[1], &a[2], &a[3]).map_err(e)?)
+                }
+                // (equation, solution, f, after or NONE)
+                "distributional_check" => sympy_extras_core::solvers::distributional::distributional_check(
+                    &a[1],
+                    &a[2],
+                    &a[3],
+                    extension(&a[4]).as_ref(),
+                )
+                .map_err(e)?
+                .map(boolean)
+                .unwrap_or_else(none),
+                // solvers/laplace_ode: the transforms as Tuple(shift, rational function)
+                "laplace_transform_steps" => {
+                    sympy_extras_core::solvers::laplace_ode::laplace_transform_steps(&a[1], &a[2], &a[3])
+                        .map_err(e)?
+                        .map(|terms| tuple(terms.into_iter().map(|(p, r)| tuple(vec![p, r])).collect()))
+                        .unwrap_or_else(none)
+                }
+                "inverse_laplace_rational" => opt(sympy_extras_core::solvers::laplace_ode::inverse_laplace_rational(
+                    &a[1], &a[2], &a[3],
+                )
+                .map_err(e)?),
+                // (equation, f, ics) and (Tuple(equations), Tuple(functions), ics), ics a Tuple of Tuple(key, value)
+                "dsolve_laplace" | "dsolve_laplace_system" => {
+                    use sympy_extras_core::solvers::laplace_ode as lo;
+                    let ics: Vec<(Basic, Basic)> = a[3]
+                        .args()
+                        .iter()
+                        .map(|p| (p.args()[0].clone(), p.args()[1].clone()))
+                        .collect();
+                    if a[0].to_string() == "dsolve_laplace" {
+                        opt(lo::dsolve_laplace(&a[1], &a[2], &ics).map_err(e)?)
+                    } else {
+                        lo::dsolve_laplace_system(a[1].args(), a[2].args(), &ics)
+                            .map_err(e)?
+                            .map(tuple)
+                            .unwrap_or_else(none)
+                    }
+                }
                 // (Tuple(solutions), equation, f, Tuple(solutions at every point))
                 "solution_cases" => {
                     let at_points: Vec<Basic> = a[4].args().to_vec();
