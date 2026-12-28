@@ -1574,3 +1574,59 @@ at which the degree drops are part of the answer.
 [(a > 1/4, 0), (Eq(a, 0) | Eq(a, 1/4), 1), ((a < 0) | ((a > 0) & (a < 1/4)), 2)]
 
 ```
+
+## Discontinuous and distributional right-hand sides; the Laplace transform
+
+`sympy_extras.solvers.distributional` writes a function with jumps and
+point masses on the real line as a *step form*: sorted points, a smooth
+piece on each interval and the masses `c*DiracDelta(x - p, j)`. The
+right-hand sides built from `Heaviside`, `DiracDelta` and its
+derivatives, `sign`, `Abs`, `Min`, `Max` and `Piecewise` (conditions in
+`x`) have one, also when they are nested (`Max(1 - Abs(x), 0)`) or have
+symbolic points whose order is known. The quadratures of variation of
+parameters integrate them in the sense of distributions (continuous at
+the jumps, a jump `c` at a mass `c*DiracDelta(x - p)`), so `solve_ode`
+gives the solution on the whole line, with Green's function for a delta,
+written in the family of the right-hand side (`Heaviside`, `Abs` or
+`Piecewise`); `check_ode_solution` checks a solution across the jumps.
+
+```python
+>>> from sympy_extras.core import Function, Symbol, pi
+>>> from sympy_extras.functions import DiracDelta, Heaviside, Max, Abs
+>>> from sympy_extras.solvers.ode import solve_ode
+>>> x = Symbol('x')
+>>> y = Function('y')(x)
+>>> solve_ode(y.diff(x, 2) + 4*y - (Heaviside(x - pi) - Heaviside(x - 2*pi)), y)
+[Eq(y(x), C1*sin(2*x) + C2*cos(2*x) - sin(x)**2*Heaviside(x - 2*pi)/2 + sin(x)**2*Heaviside(x - pi)/2)]
+>>> solve_ode(y.diff(x, 4) - DiracDelta(x - 1), y)
+[Eq(y(x), C1 + C2*x + C3*x**2 + C4*x**3 + (x**3/6 - x**2/2 + x/2 - 1/6)*Heaviside(x - 1))]
+>>> solve_ode(y.diff(x, 2) - y - Abs(x), y)
+[Eq(y(x), C1*exp(-x) + C2*exp(x) + sinh(x) + sinh(Abs(x)) - Abs(x))]
+
+```
+
+`sympy_extras.solvers.laplace_ode` solves linear equations and normal
+systems with constant coefficients by the Laplace transform, with the
+initial values at `0-`: the right-hand side on `t > 0` is shifted piece
+by piece (`exp(-a*s)` for a step at `a`, `s**j*exp(-a*s)` for
+`DiracDelta(t - a, j)`), the transforms of exponential polynomials are
+written down and the others asked of
+`sympy_extras.integrals.laplace.laplace_rules`; the inverse of a rational
+function is the solution of `Q(D) r = 0` whose initial values are read
+from its expansion at infinity (`inverse_laplace_rational`).
+
+```python
+>>> from sympy_extras.solvers.laplace_ode import dsolve_laplace, dsolve_laplace_system
+>>> t = Symbol('t')
+>>> u, v = Function('u')(t), Function('v')(t)
+>>> dsolve_laplace(u.diff(t, 2) + 2*u.diff(t) + 2*u - DiracDelta(t - pi), u,
+...                {u.subs(t, 0): 1, u.diff(t).subs(t, 0): 0})
+Eq(u(t), -exp(pi - t)*sin(t)*Heaviside(t - pi) + sqrt(2)*exp(-t)*sin(t + pi/4))
+>>> dsolve_laplace_system([u.diff(t) - v, v.diff(t) + u - Heaviside(t - 1)], [u, v],
+...                       {u.subs(t, 0): 0, v.subs(t, 0): 0})
+[Eq(u(t), (1 - cos(t - 1))*Heaviside(t - 1)), Eq(v(t), sin(t - 1)*Heaviside(t - 1))]
+
+```
+
+The conventions (a real `x`, the family of the answer, the initial values
+at `0-`) are in docs/conventions.md.

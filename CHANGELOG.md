@@ -81,6 +81,40 @@ remove public functions. Breaking changes are listed here when they happen.
     parameters inside it; `NotImplementedError` when they cannot be
     applied.
 
+### Added (ODE round, task OC)
+
+- Linear ODEs with discontinuous or distributional right-hand sides:
+  `Heaviside`, `DiracDelta` and its derivatives, `sign`, `Abs`, `Min`,
+  `Max` and `Piecewise` with conditions in `x` (nested too:
+  `Max(1 - Abs(x), 0)`). The quadratures of variation of parameters
+  integrate them in the sense of distributions (new module
+  `sympy_extras.solvers.distributional`: `step_form`, `StepForm`,
+  `step_antiderivative`, `in_family`, `distributional_check`), so that
+  `solve_ode` and `dsolve` give the solution on the whole line, Green's
+  function for a delta (`y'' + y = DiracDelta(x - 1)` gives `sin(x -
+  1)*Heaviside(x - 1)`), written in the family of the right-hand side:
+  `y' = sign(x)` gives `C1 + Abs(x)`, `y' = Abs(x)` gives `C1 +
+  x*Abs(x)/2`, `y'' - y = Abs(x)` has `sinh(Abs(x)) - Abs(x)`. These were
+  unevaluated `Integral`s, or no solution for a `Heaviside` (47 equations
+  of the round's probe: 4 solved before and 5 wrong, 47 solved after).
+- Fixed: wrong solutions of equations with a `Piecewise` right-hand side,
+  which jumped where the equation does not allow it (`y' + y =
+  Piecewise((1, x < 1), (0, True))` gave `C1*exp(-x) + Piecewise((1, x <
+  1), (0, True))`, and the same for second order equations):
+  `check_ode_solution` checks a solution of an equation with steps across
+  the jumps (the deltas of its derivatives), and `piecewise_fold` no
+  longer takes a `Piecewise` out of an `Integral` of its variable (SymPy
+  does, also out of a definite integral, whose value it changes).
+- New module `sympy_extras.solvers.laplace_ode`: `dsolve_laplace`,
+  `dsolve_laplace_system` (the Laplace transform method for linear
+  equations and normal systems with constant coefficients, initial values
+  at `0-`, the solution on `t > 0`), `laplace_transform_steps` (the
+  transform of a right-hand side with steps as `sum exp(-a*s)*R_a(s)`),
+  `inverse_laplace_rational`.
+- The conventions (a real `x`, the family of the answer, the initial
+  values at `0-`, `piecewise_fold` and bound variables) are in
+  docs/conventions.md.
+
 ### Fixed (after the summation round)
 
 - The sum of a rational function with two complex poles from a start far

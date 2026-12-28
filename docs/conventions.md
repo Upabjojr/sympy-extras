@@ -116,6 +116,9 @@ function (see AGENTS.md).
 | [Conditions at singular points and at infinity](#conditions-at-singular-points-and-at-infinity) | the limit of the solution, from the side of the other conditions; periodic parts at infinity must vanish | none |
 | [What `ics` returns](#what-ics-returns) | `[]` only with a proof for linear equations; `nan` cases; free constants kept, renumbered, numeric factors dropped; `NotImplementedError` when not applied | none |
 | [Antiderivatives in a solution with conditions](#antiderivatives-in-a-solution-with-conditions) | from the point of the first condition | none |
+| [Steps and point masses in linear ODEs](#steps-and-point-masses-in-linear-odes) | `x` real, the solution in the sense of distributions, in the family of the right-hand side | `step_form(...).as_piecewise()` |
+| [The Laplace transform method](#the-laplace-transform-method) | initial values at `0-`, the solution on `t > 0`, generic parameters | `solve_ode` for the whole line |
+| [`piecewise_fold` and bound variables](#piecewise_fold-and-bound-variables) | a condition on a bound variable stays inside | none |
 
 ## Undefined points
 
@@ -3208,5 +3211,89 @@ solution absorbing the difference, and is `0` at `x0`.
 >>> y = Function('y')
 >>> solve_ode(y(x).diff(x) - sign(x), y(x), ics={y(0): 0})
 [Eq(y(x), Integral(sign(_t), (_t, 0, x)))]
+
+## Discontinuous and distributional right-hand sides (ODE round, task OC)
+
+### Steps and point masses in linear ODEs
+
+A linear ODE whose right-hand side has `Heaviside`, `DiracDelta` (and its
+derivatives), `sign`, `Abs`, `Min`, `Max` or a `Piecewise` with the
+variable in a condition is solved on the **real line**, with `x` taken
+real (these functions of `x` have no other meaning as distributions), and
+in the sense of distributions: the quadratures of variation of parameters
+are continuous at the jumps and jump by `c` at a mass `c*DiracDelta(x -
+p)` (`sympy_extras.solvers.distributional`), so `y, ..., y^(n-2)` are
+continuous and `y^(n-1)` jumps by the weight of a delta over the leading
+coefficient there (Green's function). A solution which solves the
+equation on each interval but jumps elsewhere is not one: `check_ode_solution`
+rejects it. The value at a jump (`Heaviside(0) = 1/2`) is not part of the
+answer, whose functions are defined almost everywhere.
+
+The answer is written in the family of the right-hand side: with
+`Heaviside` for a right-hand side with `Heaviside` or `DiracDelta`; with
+`Abs` for one with only `sign` and `Abs` when every jump can be written
+so (`sign(x - p)*B(x)` is `B(p + Abs(x - p))` for `B` odd about `p`, and
+`Abs(x - p)*B(x)/(x - p)` when `x - p` divides `B`); as a `Piecewise`
+otherwise. The points must be ordered: numbers, or symbols whose order
+the assumptions decide; otherwise the quadratures stay unevaluated.
+
+```python
+>>> from sympy_extras.core import Function, Symbol
+>>> from sympy_extras.functions import DiracDelta, Heaviside, Piecewise, sign, Abs
+>>> from sympy_extras.solvers.ode import solve_ode
+>>> x = Symbol('x')
+>>> y = Function('y')(x)
+>>> solve_ode(y.diff(x, 2) + y - DiracDelta(x - 1), y)
+[Eq(y(x), C1*sin(x) + C2*cos(x) + sin(x - 1)*Heaviside(x - 1))]
+>>> solve_ode(y.diff(x) + y - Piecewise((1, x < 1), (0, True)), y)
+[Eq(y(x), C1*exp(-x) + Piecewise((1, x < 1), (exp(1 - x), True)))]
+>>> solve_ode(y.diff(x) - sign(x), y), solve_ode(y.diff(x) - Abs(x), y)
+([Eq(y(x), C1 + Abs(x))], [Eq(y(x), C1 + x*Abs(x)/2)])
+
+```
+
+The other way of writing a solution: its step form,
+`step_form(solution, x).as_piecewise()` or `.as_heaviside()`.
+
+### The Laplace transform method
+
+`dsolve_laplace` and `dsolve_laplace_system`
+(`sympy_extras.solvers.laplace_ode`) take the initial values at `0-`, so
+that a delta at `t = 0` acts on them, and give the solution on `t > 0`
+(at `t = 0` too when the right-hand side has no mass there); the
+right-hand side is read on `t >= 0` only. The missing initial values are
+the constants `C1, C2, ...` in the order of the functions and their
+derivatives. The parameters get no cases (the generic solution, as
+SymPy's `inverse_laplace_transform` gives it), and a system must be
+normal (the degree of `det A(s)` the number of initial values): the
+others get `None`. `solve_ode` gives the general solution on the whole
+line, with the cases of the parameters.
+
+```python
+>>> from sympy_extras.solvers.laplace_ode import dsolve_laplace
+>>> t = Symbol('t')
+>>> u = Function('u')(t)
+>>> dsolve_laplace(u.diff(t, 2) + u - DiracDelta(t), u, {u.subs(t, 0): 0, u.diff(t).subs(t, 0): 0})
+Eq(u(t), sin(t))
+
+```
+
+### `piecewise_fold` and bound variables
+
+`piecewise_fold` does not take a `Piecewise` out of a node which binds a
+variable of its conditions (a definite `Integral`, a `Sum`), nor out of
+an indefinite `Integral` of the variable: SymPy's folds
+`Integral(Piecewise((exp(x), x < 1), (0, True)), (x, 0, 2))` into a
+`Piecewise` in `x` whose value is `-1 + exp(2)` for `x < 1`, not `-1 + E`
+(issue #25), and the indefinite one into an antiderivative which jumps
+at 1.
+
+```python
+>>> from sympy_extras.core import Integer
+>>> from sympy_extras.functions import exp
+>>> from sympy_extras.functions.elementary.piecewise import piecewise_fold
+>>> from sympy_extras.integrals.integral import Integral
+>>> piecewise_fold(Integral(Piecewise((exp(x), x < 1), (0, True)), x, Integer(0), Integer(2))).doit()
+-1 + E
 
 ```

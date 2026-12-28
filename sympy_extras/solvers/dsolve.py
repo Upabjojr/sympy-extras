@@ -451,10 +451,13 @@ def _linear(coefficients: list[Expr], b: Expr, f: AppliedUndef, taken: set[Symbo
             return None
         if found is None:
             return None
-        particular = _reduced_particular(_tidy(found, x), basis, x)
+        # a right-hand side with jumps or point masses: the particular solution in its family (Heaviside,
+        # Abs, Piecewise), each piece simplified
+        stepped = _in_family(found, x, b)
+        particular = _reduced_particular(_tidy(found, x) if stepped is None else stepped, basis, x)
     constants = _constants(taken, n)
     general = add(particular, *[mul(c, s) for c, s in zip(constants, basis)])
-    if n == 1 and particular != _ZERO:
+    if n == 1 and particular != _ZERO and not _has_steps(b, x):
         # SymPy's form of the first order (C1 + Integral(Q/y1)) y1 when it
         # is shorter: (C1 + x) exp(x) rather than C1 exp(x) + x exp(x)
         quotient = _tidy(particular/basis[0], x)
@@ -462,6 +465,20 @@ def _linear(coefficients: list[Expr], b: Expr, f: AppliedUndef, taken: set[Symbo
         if _ops(factored) < _ops(general):
             general = factored
     return [Eq(f, general)]
+
+
+def _has_steps(e: Expr, x: Symbol) -> bool:
+    from .distributional import has_steps
+    return has_steps(e, x)
+
+
+def _in_family(e: Expr, x: Symbol, like: Expr) -> Optional[Expr]:
+    """``e`` written as :func:`~sympy_extras.solvers.distributional.in_family`
+    does when ``like`` has steps in ``x``, ``None`` otherwise."""
+    from .distributional import has_steps, in_family
+    if not has_steps(like, x):
+        return None
+    return in_family(e, x, like)
 
 
 def _ops(e: Expr) -> int:

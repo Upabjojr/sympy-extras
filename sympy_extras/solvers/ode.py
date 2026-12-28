@@ -650,6 +650,14 @@ def _checkodesol(ode: Equation, solution: Basic, func: AppliedUndef, timeout: Op
         by_cases = _piecewise_verdict(lhs_ode - rhs_ode, sol_rhs, func, x, timeout)
         if not isinstance(by_cases, _NotCases):
             return by_cases
+        # (ODE round, task OC) an equation with jumps or point masses in x: the check in the sense of
+        # distributions, across the jumps (the bug: a Piecewise solution which jumps where the equation
+        # does not allow it was proved branch by branch)
+        from .distributional import distributional_check, has_steps
+        if has_steps(lhs_ode - rhs_ode, x):
+            verdict = distributional_check(lhs_ode - rhs_ode, sol_rhs, func)
+            if verdict is not None:
+                return verdict
     relation = sol_lhs - sol_rhs
     implicit: Optional[Expr] = None
     if not solved and not relation.has(Order):
