@@ -1408,10 +1408,12 @@ mod tests {
         ];
         for (term, hi, expected) in cases {
             let parsed: Basic = crate::core::parsing::parse(&term, true).expect("an expression");
-            let f: Basic = cancel(&evaluated(&parsed, &rule).expect("a substitution")).expect("a term");
-            let start = std::time::Instant::now();
+            // (the parser reads QPochhammer as an undefined function)
+            let is_symbol = |e: &Basic| matches!(e.head(), Head::Undefined(_));
+            let nodes = |e: &Basic| qpochhammer(&e.args()[0], &e.args()[1], &e.args()[2]);
+            let term_: Basic = crate::core::function::replace_where(&parsed, &is_symbol, &nodes).expect("a term");
+            let f: Basic = evaluated(&term_, &rule).expect("a substitution");
             let found: Option<Basic> = q_sum(&f, &k, &int(0), &hi).expect("no error");
-            println!("{:?} {}", start.elapsed(), term);
             assert_eq!(
                 found.map_or("None".to_string(), |e| e.to_string()),
                 expected,
