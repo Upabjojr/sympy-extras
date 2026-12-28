@@ -2087,6 +2087,51 @@ mod tests {
         assert_eq!(found[0].to_string(), "u**2 + v**2");
     }
 
+    /// The solutions of `f' = e` for the functions of `t`, as text.
+    fn shown(equations: &[Basic], functions: &[Basic]) -> Vec<Vec<String>> {
+        solve_ode_system(equations, Some(functions), Some(10.0), true, None)
+            .unwrap()
+            .iter()
+            .map(|family| family.iter().map(|s| s.to_string()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn systems_of_the_docstring() {
+        let t: Basic = symbol("t");
+        let (x, y) = (function_of("x", &t).unwrap(), function_of("y", &t).unwrap());
+        let of = |f: &Basic, e: Basic| eq(&derivative(f, &t, 1).unwrap(), &e);
+        let functions: Vec<Basic> = vec![x.clone(), y.clone()];
+        // the real form of exp(+-I*t)
+        assert_eq!(
+            shown(&[of(&x, y.clone()), of(&y, neg(&x).unwrap())], &functions),
+            vec![vec![
+                "Eq(x(t), C1*cos(t) - C2*sin(t))",
+                "Eq(y(t), -C1*sin(t) - C2*cos(t))"
+            ]]
+        );
+        // a differential-algebraic system
+        let sine: Basic = crate::functions::elementary::trigonometric::sin(&t).unwrap();
+        assert_eq!(
+            shown(&[of(&x, y.clone()), eq(&x, &sine)], &functions),
+            vec![vec!["Eq(x(t), sin(t))", "Eq(y(t), cos(t))"]]
+        );
+        // first integrals of the Lotka-Volterra equations
+        let xy: Basic = product(&x, &y).unwrap();
+        assert_eq!(
+            shown(
+                &[of(&x, sub(&x, &xy).unwrap()), of(&y, sub(&xy, &y).unwrap())],
+                &functions
+            ),
+            vec![vec!["Eq(x(t) + y(t) - log(x(t)) - log(y(t)), C1)"]]
+        );
+        // two components, their constants apart
+        let square = |f: &Basic| pow(f, &int(2)).unwrap();
+        let found = shown(&[of(&x, square(&x)), of(&y, neg(&square(&y)).unwrap())], &functions);
+        assert_eq!(found.len(), 1);
+        assert!(found[0][0].contains("C1") && found[0][1].contains("C2"));
+    }
+
     #[test]
     fn families_split_and_checked() {
         // sympy/sympy#32046 DY9: a wrong family after a right one was accepted

@@ -1931,7 +1931,7 @@ pub fn dsolve_linear_system(a: &ExprMatrix, x: &Basic) -> PolyResult<Vec<ExprMat
 
 #[cfg(test)]
 mod tests {
-    use super::components;
+    use super::*;
 
     #[test]
     fn components_after_those_they_reach() {
@@ -1939,5 +1939,23 @@ mod tests {
         let graph: Vec<Vec<usize>> = vec![vec![1], vec![0, 2], vec![2], vec![]];
         assert_eq!(components(&graph), vec![vec![2], vec![0, 1], vec![3]]);
         assert!(components(&[]).is_empty());
+    }
+    #[test]
+    fn coefficients_which_are_not_rational() {
+        let x: Basic = crate::core::symbol::Symbol::new("x", &[]).0;
+        let c: Basic = crate::functions::elementary::trigonometric::cos(&x).unwrap();
+        // commuting with its antiderivative
+        let a =
+            ExprMatrix::from_rows(&[vec![Basic::zero(), c.clone()], vec![neg(&c).unwrap(), Basic::zero()]]).unwrap();
+        let s: LinearSystemSolution = dsolve_system(&a, &x, None).unwrap();
+        assert!(s.complete == Some(true) && s.reduction.is_none());
+        assert_eq!(
+            s.fundamental.repr(),
+            "ExprMatrix([[cos(sin(x)), sin(sin(x))], [-sin(sin(x)), cos(sin(x))]])"
+        );
+        // block triangular
+        let a = ExprMatrix::from_rows(&[vec![c, Basic::zero()], vec![Basic::one(), Basic::one()]]).unwrap();
+        let s: LinearSystemSolution = dsolve_system(&a, &x, None).unwrap();
+        assert!(s.complete == Some(true) && s.reduction.is_none());
     }
 }
