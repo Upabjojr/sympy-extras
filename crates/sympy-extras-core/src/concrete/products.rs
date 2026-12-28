@@ -1273,7 +1273,7 @@ fn constant_ratio(r: &Basic, base: &Basic, z: &Basic) -> OptR {
         let (up, down) = (pw(x, &j)?, pw(x, &crate::core::mul::neg(&j)?)?);
         let two: Basic = int(2);
         let value: Basic = match node.head() {
-            Head::Function(Function::Sin) => d2(&s2(&up, &down)?, &m2(&two, &Basic::i())?)?,
+            Head::Function(Function::Sin) => d2(&s2(&up, &down)?, &m2(&two, &Basic::imaginary_unit())?)?,
             Head::Function(Function::Sinh) => d2(&s2(&up, &down)?, &two)?,
             _ => d2(&a2(&up, &down)?, &two)?,
         };

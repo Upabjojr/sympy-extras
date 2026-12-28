@@ -1,5 +1,6 @@
 //! Port of `sympy_extras/concrete`, so far [`pisigma`].
 
+pub mod cfinite;
 pub mod common_zeros;
 pub mod convergence;
 pub mod creative;

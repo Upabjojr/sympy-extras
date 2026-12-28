@@ -22,7 +22,13 @@ pub type SumMethod = fn(&Basic, &Basic, &Basic, &Basic) -> PolyResult<Option<Bas
 
 /// The methods of summation in the order they are tried (one line for each).
 pub fn methods() -> Vec<SumMethod> {
-    Vec::new()
+    vec![
+        // task SB of the summation round: harmonic numbers and nested sums by Karr's algorithm in difference fields,
+        // with new sums of a smaller depth where needed; powers and harmonic numbers of a symbolic order
+        super::karr::difference_field_sum,
+        // task SG: sums of C-finite terms (Fibonacci, Lucas, tribonacci numbers, Chebyshev polynomials of the index)
+        super::cfinite::cfinite_sum_method,
+    ]
 }
 
 /// The value of the first method of [`methods`] which finds one.
