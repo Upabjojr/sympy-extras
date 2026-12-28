@@ -48,7 +48,7 @@ function (see AGENTS.md).
 | [Inverse functions with a square root in `risch_integrate`](#hyperbolic-and-inverse-functions-in-the-risch-algorithm) | the parameter of the conic, a case where the argument is constant | none |
 | [G-function antiderivatives off the positive axis](#antiderivatives-off-the-real-line) | the continuation of the positive axis if the integrand is unchanged by it, else the principal branches and the constants of the axis | a positive variable |
 | [Parameters in G-function antiderivatives](#parameters-in-g-function-antiderivatives) | `x**a`: the case `a = -1`; otherwise generic, the cases from `indefinite_integral` | none |
-| [The derivative with respect to `f(x)`](#the-derivative-with-respect-to-a-function) | `f(x)` is independent | none |
+| [The derivative with respect to `f(x)`](#the-derivative-with-respect-to-a-function) | `f(x)` is independent; sums and products over at most 1000 integers written out | none |
 | [Special polynomials of other monomials, in the Risch algorithm](#special-polynomials-of-other-monomials) | computed for linear and some Riccati monomials, else `NotImplementedError` | none |
 | [Which solution of a Risch differential equation](#which-solution-of-a-risch-differential-equation) | any one; `sqrt(-1)` in the field only when `I` is in the data | the parametric form for all of them |
 | [Sums of extended real numbers](#sums-of-extended-real-numbers) | `ask` leaves them open | none |
@@ -1671,6 +1671,21 @@ and is refused.
 >>> f = Function('f')
 >>> (a*f(x)**2 + f(x).diff(x)).diff(f(x))
 2*a*f(x)
+
+```
+
+A sum or a product over at most 1000 integers which applies `f` to its
+index is written out first, and a substitution into `f` is made: `f(2)` is
+then one of its terms (sympy/sympy#32058 SC8; SymPy's derivatives are 0).
+Over a symbolic range `f(2)` is a term for some values of the limits only,
+and the derivative is refused.
+
+```python
+>>> from sympy_extras.concrete.expr_with_limits import Product, Sum
+>>> from sympy_extras.core import Subs
+>>> kk = Symbol('kk', integer=True)
+>>> Sum(x*f(kk)**2, (kk, 1, 3)).diff(f(2)), Product(f(kk), (kk, 1, 3)).diff(f(2)), Subs(f(x), x, 2).diff(f(2))
+(2*x*f(2), f(1)*f(3), 1)
 
 ```
 
