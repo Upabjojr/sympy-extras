@@ -684,6 +684,10 @@ def _subs_variable(self: Order, old: Symbol, new: Expr) -> Optional[Expr]:
                                               % (self, old, new, point))
             newvars[i] = var
             newpt[i] = point
+        elif not syms:
+            # a constant: the variable goes away, as SymPy has it (O(x - 1, (x, 1)) at x = 1 is the order of
+            # 0, which is 0, sympy/sympy#31282 O10)
+            del newvars[i], newpt[i]
         elif old not in syms:
             found = _variable_of_replacement(old, new, self.point[i])
             if found is not None:

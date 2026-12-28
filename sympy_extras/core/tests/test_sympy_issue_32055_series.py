@@ -172,6 +172,9 @@ def test_lo15_order_terms_at_a_point_the_sign_decides() -> None:
     positive = Symbol('w', positive=True)
     assert O(1/x**2, (x, oo)).subs(x, x*positive) == Order(x**-2, (x, oo))
     assert O((x - 1)**2, (x, 1)).subs(x, x*y) == Order((x - 1/y)**2, (x, 1/y))
+    # a constant still removes the variable (sympy/sympy#31282 O10): O(0) is 0
+    assert O(x - 1, (x, 1)).subs(x, 1) == 0
+    assert O(x**2).subs(x, 0) == 0
 
 
 def test_lo6_an_exponentially_small_coefficient() -> None:
