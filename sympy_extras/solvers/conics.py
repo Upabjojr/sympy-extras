@@ -21,8 +21,24 @@ integers ``k, p, q``.
 The first point is found by Legendre's normal form ``a*x**2 + b*y**2 +
 c*z**2`` (``a, b, c`` squarefree and coprime in pairs) and Holzer's bounds
 ``x**2 <= |b*c|, y**2 <= |a*c|, z**2 <= |a*b|``: the search is finite and
-also proves that there is none.
+also proves that there is none. When the search is too long, the Hilbert
+symbols decide whether there is a zero (Hasse–Minkowski,
+:func:`~sympy_extras.ntheory.quadratic_forms.is_isotropic`) and Lagrange's
+descent with Gaussian lattice reduction finds one [CR]_, ported from
+SymPy's ``descent`` (``sympy.solvers.diophantine.diophantine``).
+
+References
+==========
+
+.. [CR] J. E. Cremona, D. Rusin, *Efficient solution of rational conics*,
+   Mathematics of Computation 72 (2003), pp. 1417-1441.
 """
+# ---------------------------------------------------------------------
+# PORTED FROM SYMPY: sympy/solvers/diophantine/diophantine.py (descent, gaussian_reduce) (SymPy 1.14.0)
+# Copyright (c) 2006-2023 SymPy Development Team. BSD 3-clause license,
+# see sympy_extras/LICENSE-SymPy.
+# Changes: typed, on Python integers, None when the descent fails; the rest of the module is original code.
+# ---------------------------------------------------------------------
 from __future__ import annotations
 
 import math
@@ -31,6 +47,8 @@ from typing import Final, Optional
 
 from sympy_extras.core.intfunc import igcdex
 from sympy_extras.ntheory.factor_ import factorint
+from sympy_extras.ntheory.quadratic_forms import is_isotropic
+from sympy_extras.ntheory.residue_ntheory import sqrt_mod
 
 __all__ = ['TernaryForm', 'Vector', 'BinaryForm', 'Family', 'cone_point', 'cone_families']
 
@@ -109,6 +127,96 @@ def _squarefree(n: int) -> tuple[int, int]:
     return n//(s*s), s
 
 
+#: the deepest recursion of the descent
+_DESCENT_DEPTH: Final = 400
+
+
+# PORTED FROM SYMPY: sympy/solvers/diophantine/diophantine.py:gaussian_reduce
+def _gaussian_reduce(w: int, a: int, b: int) -> tuple[int, int]:
+    """A short solution ``(x, z)`` of ``x**2 = a*z**2`` modulo ``b`` (``w**2
+    = a`` modulo ``b``): the shortest vector of the lattice of the
+    solutions for the norm ``x**2 + |a|*z**2`` (Gauss' reduction)."""
+    a = abs(a)
+
+    def dot(u: tuple[int, int], v: tuple[int, int]) -> int:
+        return u[0]*v[0] + a*u[1]*v[1]
+
+    u = (b, 0)
+    v = (w, 1) if b*w >= 0 else (-w, -1)
+    if b**2 < w**2 + a:
+        u, v = v, u
+    while True:
+        dv = dot(v, v)
+        if dot(u, u) <= dv:
+            break
+        k = dot(u, v)//dv
+        u, v = v, (u[0] - k*v[0], u[1] - k*v[1])
+    c = (v[0] - u[0], v[1] - u[1])
+    if dot(c, c) <= dot(u, u) <= 2*dot(u, v):
+        return c
+    return u
+
+
+# PORTED FROM SYMPY: sympy/solvers/diophantine/diophantine.py:descent
+def _descent(A: int, B: int, depth: int = 0) -> Optional[Vector]:
+    """A nonzero ``(x, y, z)`` with ``x**2 = A*y**2 + B*z**2`` for
+    squarefree ``A``, ``B`` for which one exists (Lagrange's descent);
+    ``None`` when a step fails."""
+    if depth > _DESCENT_DEPTH:
+        return None
+    if abs(A) > abs(B):
+        swapped = _descent(B, A, depth + 1)
+        if swapped is None:
+            return None
+        return swapped[0], swapped[2], swapped[1]
+    if B == 1:
+        return 1, 0, 1
+    if A == 1:
+        return 1, 1, 0
+    if B == -A:
+        return 0, 1, 1
+    if B == A:
+        found = _descent(-1, A, depth + 1)
+        if found is None:
+            return None
+        x, z, y = found
+        return A*y, z, x
+    w = sqrt_mod(A, abs(B))
+    if w is None:
+        return None
+    x0, z0 = _gaussian_reduce(w, A, B)
+    t = (x0**2 - A*z0**2)//B
+    if t == 0:
+        return None
+    t1, t2 = _squarefree(t)
+    found = _descent(A, t1, depth + 1)
+    if found is None:
+        return None
+    x1, z1, y1 = found
+    x, y, z = x0*x1 + A*z0*z1, z0*x1 + x0*z1, t1*t2*y1
+    g = math.gcd(x, y, z)
+    if g == 0:
+        return None
+    return x//g, y//g, z//g
+
+
+def _descended(a: tuple[int, int, int], factor: list[Fraction]) -> tuple[bool, Optional[_Fractions]]:
+    """The zeros of ``a[0]*x**2 + a[1]*y**2 + a[2]*z**2`` (squarefree,
+    coprime in pairs, not all of one sign) decided by the Hilbert symbols,
+    and one found by the descent on ``(a[2]*z)**2 = -a[0]*a[2]*x**2 -
+    a[1]*a[2]*y**2``; multiplied by ``factor``."""
+    if not is_isotropic(list(a)):
+        return True, None
+    found = _descent(-a[0]*a[2], -a[1]*a[2])
+    if found is None:
+        return False, None
+    X, Y, Z = found
+    x, y, z = a[2]*Y, a[2]*Z, X
+    if (x, y, z) == (0, 0, 0) or a[0]*x*x + a[1]*y*y + a[2]*z*z != 0:
+        return False, None
+    return True, (factor[0]*x, factor[1]*y, factor[2]*z)
+
+
 def _diagonal_point(diagonal: _Fractions) -> tuple[bool, Optional[_Fractions]]:
     """Whether the zeros of the diagonal form are decided, and a nonzero
     one, if any."""
@@ -139,7 +247,8 @@ def _diagonal_point(diagonal: _Fractions) -> tuple[bool, Optional[_Fractions]]:
     k = max(range(3), key=lambda i: bounds[i])
     i, j = (k + 1) % 3, (k + 2) % 3
     if (bounds[i] + 1)*(bounds[j] + 1) > _SEARCH:
-        return False, None
+        # sympy/sympy#32050 VI10: x**2 + y**2 = (1 + 10**-14)*z**2 was undecided
+        return _descended((a[0], a[1], a[2]), factor)
     for u in range(bounds[i] + 1):
         for v in range(bounds[j] + 1):
             square, remainder = divmod(-(a[i]*u*u + a[j]*v*v), a[k])
@@ -155,7 +264,10 @@ def _diagonal_point(diagonal: _Fractions) -> tuple[bool, Optional[_Fractions]]:
 
 def cone_point(form: TernaryForm) -> tuple[bool, Optional[Vector]]:
     """Whether the zeros of a form of nonzero determinant are decided, and
-    a primitive one: ``(True, None)`` when 0 is the only one.
+    a primitive one: ``(True, None)`` when 0 is the only one;
+    ``ValueError`` for a form of determinant 0 (a pair of lines or a
+    double line, whose zeros are not those of a conic: its kernel is a
+    zero, a singular point).
 
     Examples
     ========
@@ -164,6 +276,9 @@ def cone_point(form: TernaryForm) -> tuple[bool, Optional[Vector]]:
     >>> cone_point((2, 1, -2, 0, 0, 0)), cone_point((1, 1, -3, 0, 0, 0))
     ((True, (1, 0, 1)), (True, None))
     """
+    if _determinant(form) == 0:
+        # sympy/sympy#32050 VI14: the diagonalisation divided by zero (ZeroDivisionError)
+        raise ValueError('the form %s has determinant 0' % (form,))
     diagonal, T = _diagonal(form)
     decided, w = _diagonal_point(diagonal)
     if w is None:

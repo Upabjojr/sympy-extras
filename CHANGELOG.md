@@ -15,6 +15,14 @@ remove public functions. Breaking changes are listed here when they happen.
   `u, v, w`: every operator gave `nan` or `zoo`) and for fewer Cartesian
   functions than coordinates; the constructor rejects a zero scale factor
   (VC14).
+- `cone_point` raises `ValueError` for a form of determinant 0 (was
+  `ZeroDivisionError`) (VI14), and decides the forms beyond Holzer's search
+  by the Hilbert symbols and Lagrange's descent, ported from SymPy
+  (`x**2 + y**2 = (1 + 10**-14)*z**2` was undecided) (VI10).
+- `rational_parametrization` raises `ValueError` from a singular point of
+  the quadric (it returned the constant point), checks the number of the
+  parameters, and its default parameters `d_i` avoid the names of the
+  unknowns (VI14, VI3).
 
 ### Fixed (after the summation round)
 
