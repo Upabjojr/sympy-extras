@@ -1065,7 +1065,10 @@ def solve_ode(ode: Equation, y: AppliedUndef, degree: int = 2, check: bool = Tru
     and, when that fails or takes more than ``timeout`` seconds, with the
     first order solvers of the package for an equation of first order
     (:func:`~sympy_extras.solvers.first_order.dsolve_first_order`: the
-    Riccati, Abel and Chini classes and the Prelle–Singer procedure) and
+    Riccati, Abel and Chini classes and the Prelle–Singer procedure), by
+    the reductions of a nonlinear equation of order two or more
+    (:func:`~sympy_extras.solvers.nonlinear_ode.reduced_solutions`: the
+    variables missing, first integrals, inversion and scaling) and
     through its point symmetries (:func:`dsolve_lie`).
 
     With ``special_values``, each explicit general solution of an
@@ -1107,7 +1110,8 @@ def solve_ode(ode: Equation, y: AppliedUndef, degree: int = 2, check: bool = Tru
     return found
 
 
-def _solve_ode(ode: Equation, y: AppliedUndef, degree: int, check: bool, timeout: Optional[float]) -> list[Eq]:
+def _solve_ode(ode: Equation, y: AppliedUndef, degree: int, check: bool, timeout: Optional[float],
+               depth: int = 0) -> list[Eq]:
     found = _dsolve(ode, y, timeout) or []
     # ``check`` applies to this branch as well as to the fallback: SymPy's
     # dsolve returns truncated series (with an O term), answers carrying
@@ -1127,6 +1131,11 @@ def _solve_ode(ode: Equation, y: AppliedUndef, degree: int, check: bool, timeout
     first = _first_order(ode, y, check, timeout)
     if first is not None:
         return [first]
+    # the reductions of nonlinear equations of order two and more (depth: their nesting)
+    from .nonlinear_ode import reduced_solutions
+    reduced = reduced_solutions(ode, y, check, timeout, depth)
+    if reduced:
+        return reduced
     return dsolve_lie(ode, y, degree=degree, check=check, timeout=timeout, special_values=False)
 
 

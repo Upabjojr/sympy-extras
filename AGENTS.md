@@ -661,6 +661,10 @@ sympy_extras/
                              Linearization: integrating factors and linearisations of y'' = Phi (native; the native
                              indefinite integration and solvers; the classical hints of dsolve.py)
         second_order_sympy.py the SymPy face of second_order
+        nonlinear_ode.py     dsolve_nonlinear, reduced_solutions, total_antiderivative, scaling_symmetry, Scaling:
+                             nonlinear ODEs of order >= 2 reduced by their form (y missing, exact and integrating
+                             factors, autonomous, inversion, scaling), tried by solve_ode before the point symmetries
+                             (native; the native indefinite integration and solve_equation)
         pde.py               pde_symmetries, similarity_reduction, pdsolve_lie, check_pde_solution: similarity
                              reductions of PDEs (native; the classical hints of dsolve.py; the native solve_equation)
         pde_sympy.py         the SymPy face of pde

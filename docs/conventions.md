@@ -2963,3 +2963,79 @@ the quotient is `0*zoo`, at a pole of a factorial.
 (n + 1, (n + 1)/(2*n))
 
 ```
+
+## Nonlinear ODEs of order two and more (ODE round, task OB)
+
+### The order of the reductions
+
+`solve_ode` tries the reductions of `sympy_extras.solvers.nonlinear_ode`
+after the classical hints and the first order solvers and before the point
+symmetries, in a fixed order: the dependent variable missing, an exact
+equation (a first integral), the independent variable missing, the
+inversion `x = 1/t, y = u/t` when it makes the equation autonomous, a
+scaling symmetry. The inversion comes before the scaling: `y'' =
+y**2/x**5` is invariant under both, the inversion gives `u'' = u**2`, the
+scaling an Abel equation. The first reduction which gives a solution is
+taken: `y y'' + y'^2 - 1` is exact and autonomous, and its first integral `y y' - x = C1` gives `y =
++-sqrt(x**2 + 2*C1*x + 2*C2)`, the autonomous reduction the same family in
+another form. Among the first integrals of an exact equation, those whose
+equation is linear come first: `y y''' = y' y''` has `y y'' - y'^2 = C1`
+(multiplier 1) and `y''/y = C1` (multiplier `1/y**2`), and the second gives
+the exponentials `C2*exp(-C1*x) + C3*exp(C1*x)`. Trying every reduction and
+keeping the shortest answer would cost the time of all of them.
+
+```python
+>>> from sympy_extras.core import Function, Symbol
+>>> from sympy_extras.solvers.ode import solve_ode
+>>> t = Symbol('t')
+>>> u = Function('u')(t)
+>>> solve_ode(u*u.diff(t, 2) + u.diff(t)**2 - 1, u)
+[Eq(u(t), sqrt(2*C1*t + 2*C2 + t**2)), Eq(u(t), -sqrt(2*C1*t + 2*C2 + t**2))]
+
+```
+
+### Constants under a root are renamed
+
+An explicit solution in which a constant `C` occurs under a root of the
+constants alone (`sqrt(-1/C1)`, which the inversion of a logarithm gives)
+is written with `C` replaced by `C`, `-C`, `C**2` or `-C**2` taken
+positive, whichever simplifies to the fewest operations, and checked again
+by substitution: `y'' = y y'` gives `-sqrt(2)*C1/tan(sqrt(2)*C1*(C2 +
+x)/2)` rather than a quotient of exponentials in `sqrt(-1/C1)`. The family
+is the same, the constants being arbitrary complex numbers; Mathematica
+writes `sqrt(2)*sqrt(C1)*tan(...)`, without the rename. A constant
+which occurs only in the arguments of exponentials is replaced by
+`log(C)` in the same way: `(C1**2 + exp(2*C1*(C2 + x))/4)*exp(-C1*(C2 +
+x))/C1**2` for the catenary `y y'' = y'^2 + 1`, rather than
+`(exp(2*(C1*exp(C1) + C2 + x)*exp(-C1)) + 4)*exp(-(C2 + x)*exp(-C1))/4`.
+
+```python
+>>> solve_ode(u.diff(t, 2) - u*u.diff(t), u)
+[Eq(u(t), -sqrt(2)*C1/tan(sqrt(2)*C1*(C2 + t)/2))]
+
+```
+
+### Singular solutions are left out
+
+The reductions give the general solution only: the constant solutions `y
+= c` of `y'' = y y'` (from `p = y' = 0`) and the other singular solutions
+are not returned, as in SymPy's `dsolve`.
+
+### Quadratures without an elementary antiderivative
+
+When the quadrature `x = int dy/p(y)` of an autonomous equation has no
+elementary antiderivative, the solution is the implicit relation with the
+unevaluated integral, `Integral(Derivative(y(x), x)/sqrt(2*C1 + y(x)**4),
+x) = C2 + x` for `y'' = 2*y**3` (SymPy's form), not a hypergeometric
+function with the conditions of its convergence; Mathematica writes an
+inverse function of an elliptic integral.
+
+### Roots introduced by squaring
+
+When the reductions invert an implicit relation (`p/sqrt(1 + p**2) = x +
+C1` for the curvature equation `y'' = (1 + y'^2)**(3/2)`), a root is kept
+only when it solves the relation at a quarter at least of the real sample
+points at which it is real: `-X/sqrt(1 - X**2)` solves `p/sqrt(1 + p**2) =
+X` off the real line and at `X = 0` only, and is dropped; `t = X**2` solves
+`sqrt(t) = X` for `X > 0`, and is kept. With the numerical checks off
+(`settings.numerical_checks`) every root is kept.
