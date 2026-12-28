@@ -2113,11 +2113,18 @@ exp(-sqrt(-log(x)))
   `series` and `lseries`: the expression is already written with what its
   sign gave, and the substitutions `x -> -x`, `x -> -1/x` of a series from
   the left make the symbol tend to 0 from the right (sympy/sympy#32055 LS7).
-- A power `b**e` with a symbolic exponent and a leading term `x**m` of
-  the base is expanded to the relative order `n`: its remainder is
-  `O(x**(n + m*e))`, added to `O(x**n)` unless `m*e >= 0` is known
-  (sympy/sympy#32055 LO16). Order terms at `oo` do not contain `x**a`
-  for a symbol `a` of unknown range (sympy/sympy#32055 LO1).
+- The series of a power `b**e` with a symbolic exponent and a leading
+  term `x**m` of the base is its binomial series to the relative order
+  `n`: `series` adds its remainder `O(x**(n + m*e))` to `O(x**n)` unless
+  `m*e >= 0` is known (sympy/sympy#32055 LO16). Inside a larger
+  expression (a product, a sum, a limit) the symbolic power stays a
+  coefficient of the order term, as in SymPy: the expansions of the
+  singular part of `polylog(a, x)` at 1 and of the
+  `gamma(1 - a)*(-log(x))**(a - 1)` subtracted from it, truncated alike,
+  cancel term by term, and the difference has the limit `zeta(a)` for a
+  symbolic `a < 1`; with the remainders it had none. Order terms at `oo`
+  do not contain `x**a` for a symbol `a` of unknown range
+  (sympy/sympy#32055 LO1).
 - A sum in which `x` occurs only in `log(x)` has its leading term in
   powers of `1/log(x)` (sympy/sympy#32055 LS5).
 

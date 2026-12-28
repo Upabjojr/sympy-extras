@@ -132,6 +132,21 @@ def test_lo16_the_remainder_of_a_power_with_a_symbolic_exponent() -> None:
     assert remainder_scales(s.subs(p, Rational(1, 2)), lambda t: mpmath.sqrt(t + 1), x, large, -2.5)
 
 
+def test_lo16_symbolic_powers_inside_a_sum_stay_coefficients() -> None:
+    # the remainder of the binomial series is added for the power itself only: the singular expansions of
+    # polylog(a, x) at 1 and of gamma(1 - a)*(-log(x))**(a - 1), truncated alike, cancel term by term (with
+    # the remainders, UnknownSignError and no limit; the limit zeta(a) is checked numerically in
+    # assumptions/tests/test_limits_native.py)
+    from sympy_extras.functions import gamma, polylog, zeta
+    an = Symbol('an', negative=True)
+    f = polylog(an, x) - gamma(1 - an)*(-log(x))**(an - 1)
+    assert limit(f, x, 1, '-') == zeta(an)
+    t = Symbol('t', positive=True)
+    assert f.subs(x, 1 - t).series(t, S(0), 2) == zeta(an) - t*zeta(an - 1) + O(t**2)
+    s = ((-log(1 - t))**(a - 1)).series(t, S(0), 2)
+    assert s.getO() == O(t**2) + Order(t**(a + 1), t)
+
+
 def test_lo4_order_terms_replaced_by_a_symbolic_rate() -> None:
     # the point was dropped and an order at 0 in p and y made, which absorbed every term
     assert O(1/x, (x, oo)).subs(x, p*y) == Order(1/y, (y, oo))

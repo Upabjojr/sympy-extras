@@ -289,15 +289,10 @@ class Pow(Expr):
         if not m.is_number:
             raise NotImplementedError()
         maxpow = add(Integer(n), mul(Integer(-1), m, e))
-        # the order term of the result when the exponent of the leading power has a symbol: the binomial
-        # series kept to the relative order n leaves out a remainder x**(n + m*e), which O(x**n) contains
-        # only for m*e >= 0 (not SymPy's: the series at oo of (x + 1)**p for a positive p claimed
-        # O(x**(-3)) for the remainder x**(p - 3), sympy/sympy#32055 LO16)
-        symbolic_order: Optional[Expr] = None
         if maxpow.has(_Symbol):
+            # (the binomial series kept to the relative order n, as SymPy: the remainder x**(n + m*e) is
+            # added by Expr.series for the power itself, see core.series._with_remainder_of_symbolic_power)
             maxpow = Integer(n)
-            if mul(m, e).is_nonnegative is not True:
-                symbolic_order = order(pow(x, add(Integer(n), mul(m, e))), x)
         if maxpow.is_negative is True:
             return order(pow(x, mul(m, e)), x)
         if g.is_zero is True:
@@ -433,8 +428,6 @@ class Pow(Expr):
                     res = add(res, order(pow(x, add(maxpow, mul(m, e))), x))
                 else:
                     res = add(res, order(pow(x, Integer(n)), x))
-                    if symbolic_order is not None and not short:
-                        res = add(res, symbolic_order)
             except NotImplementedError:
                 return exp(mul(e, log(b)))._eval_nseries(x, n, logx, cdir)
         return res

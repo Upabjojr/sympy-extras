@@ -539,9 +539,11 @@ Series, leading terms and order terms (the series half of sympy/sympy#32055).
 - `O(x**-3, (x, oo))` no longer contains `x**a` for a symbol `a`: the series
   at `oo` of `x**a*atan(x)`, `x**a*(1 + 1/x)` and `(x + 1)**q` were bare order
   terms (LO1, LO2); the first term of `lseries` of `log(1 + x)*x**a` was 0
-  (LO1). A power with a symbolic exponent carries the remainder
-  `O(x**(n + m*e))` of its binomial series (`(x + 1)**p` at `oo` claimed
-  `O(x**-3)`); `aseries` of it raised `TypeError` (LO16).
+  (LO1). The series of a power with a symbolic exponent carries the
+  remainder `O(x**(n + m*e))` of its binomial series (`(x + 1)**p` at `oo`
+  claimed `O(x**-3)`); inside larger expressions the symbolic power stays a
+  coefficient of the order term, as in SymPy; `aseries` of it raised
+  `TypeError` (LO16).
 - Non-integer powers of a base whose leading term `c*x**m` is negative take
   the side of the cut from the next term: `sqrt(-x - I*x**2)` is
   `-I*sqrt(x) + ...`, its limit over `sqrt(x)` `-I` (was `I`) (LS6).
