@@ -28,23 +28,27 @@ Examples
 # ---------------------------------------------------------------------
 from __future__ import annotations
 
+import math
+from dataclasses import dataclass
 from typing import Optional
 
 from sympy_extras.core.add import Add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
-from sympy_extras.core.logic import Boolean, and_, true
+from sympy_extras.core.logic import Boolean, and_, false, true
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import ComplexInfinity, Infinity, Integer, NaN, NegativeInfinity, Rational, oo
 from sympy_extras.core.power import Pow
-from sympy_extras.core.symbol import Symbol
+from sympy_extras.core.symbol import Dummy, Symbol
 
 from .expr_with_limits import LimitLike, Limits, Product, product_
 from .gosper import _UPoly
 
-__all__ = ['product', 'product_doit', 'eval_product', 'with_product_special_values', 'infinite_rational_product']
+__all__ = ['product', 'product_doit', 'eval_product', 'with_product_special_values', 'infinite_rational_product',
+           'plain_factorials', 'mahler_telescoper', 'telescoping_product']
 
 ONE = Integer(1)
+ZERO = Integer(0)
 
 
 def _e(b: Basic) -> Expr:
@@ -145,6 +149,12 @@ def eval_product(term: Expr, limits: Limits) -> Optional[Expr]:
             if M < poly.degree():
                 B = _doit(poly.quo(Poly(D, k)).monic().as_expr(), (k, a, n))
             return poly.LC()**(n - a + 1) * A * B
+    if not (isinstance(term, Pow) and not term.base.has(k)):
+        # (not SymPy's: cos(x/2**k), 1 + x**(2**k), telescoping by the doubling of their arguments; x**(2**k) is
+        # x**(sum of 2**k) below)
+        telescoped = telescoping_product(term, limits)
+        if telescoped is not None:
+            return telescoped
     if isinstance(term, Add):
         factored = factor_terms(term, fraction=True)
         if isinstance(factored, Mul):
@@ -165,10 +175,18 @@ def eval_product(term: Expr, limits: Limits) -> Optional[Expr]:
             if not exclude:
                 return None
             arg = mul(*include)
-            return without_k**(n - a + 1) * mul(*exclude) * _doit(arg, (k, a, n))
+            rest = _doit(arg, (k, a, n))
+            if isinstance(n, Infinity) and rest.has(Product):
+                # (the products of the factors to infinity may be 0 and oo, the product of all of them is
+                # not: SymPy gives 0 for that of (1 + x**(1/2**k))/2, which is (x - 1)/log(x))
+                return None
+            return without_k**(n - a + 1) * mul(*exclude) * rest
         p1 = eval_product(with_k[0], (k, a, n))
         if p1 is None:
             p1 = _doit(with_k[0], (k, a, n))
+        if isinstance(n, Infinity) and without_k != ONE and p1.has(Product):
+            # (as above: 0*Product(...) for the constant factor 1/2)
+            return None
         return without_k**(n - a + 1) * p1
     elif isinstance(term, Pow):
         base, exponent = _e(term.args[0]), _e(term.args[1])
@@ -616,6 +634,9 @@ def product_doit(p: Product, deep: bool = True, special_values: bool = True) -> 
             # (the factor before it was inverted for the reversed limits, which are not swapped here: SymPy returns
             # the reciprocal of the product, sympy/sympy#31288 P2)
             return product_(powsimp(given), *p.limits[index:])
+        if not (isinstance(a, Integer) and isinstance(b, Integer)):
+            # (not SymPy's: RisingFactorial(2, n)/factorial(n) is n + 1)
+            g = plain_factorials(g)
         if special_values:
             g = with_product_special_values(g, f, (i, a, b))
         f = g
@@ -623,6 +644,10 @@ def product_doit(p: Product, deep: bool = True, special_values: bool = True) -> 
         # (a Piecewise with the unevaluated product as its last case: Product((k**2 + a*k)/(k**2 + 1), (k, 1,
         # oo)).doit() evaluated it again and again, a Piecewise nested 200 deep)
         return f.doit()
+    if not any(isinstance(node, Pow) and not isinstance(node.exp, Integer) for node in f.atoms(Pow)):
+        # (no powers to combine: powsimp would rebuild (n + 1)/(2*n), the product of 1 - 1/k**2, as
+        # (n/2 + 1/2)/n)
+        return f
     return powsimp(f)
 
 
@@ -678,3 +703,585 @@ def with_product_special_values(value: Expr, term: Expr, limits: Limits) -> Expr
         found = eval_product(factor, (k, a, n))
         return product_(factor, (k, a, n)) if found is None else found
     return with_special_values(value, parameters, None, compute, defined)
+
+
+# ---------------------------------------------------------------------
+# rising factorials over factorials (not SymPy's)
+
+def plain_factorials(e: Expr) -> Expr:
+    """``e`` with the rising factorials and factorials of each class whose
+    exponents add up to 0 written as the rational function they are:
+    ``rf(x, N)`` and ``rf(y, M)`` are in one class when ``x - y`` and ``N -
+    M`` are integers (``factorial(N)`` is ``rf(1, N)``), and then
+    ``rf(y, M) = rf(x, N)*rf(x + N, (y + M) - (x + N))/rf(x, y - x)`` with
+    the rising factorials of integer lengths written as products. The
+    factors of the other classes are kept: ``rf(2, n)/factorial(n)`` is
+    ``n + 1``, ``rf(1/2, n)/factorial(n)`` stays.
+
+    The two are equal wherever ``e`` is defined (the identity of
+    ``Gamma(z + d)/Gamma(z)`` with the finite products); the rational
+    function may be defined where ``e`` is not, ``0*zoo`` at a pole of a
+    factorial.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import Symbol
+    >>> from sympy_extras.functions import rf, factorial
+    >>> from sympy_extras.concrete.products import plain_factorials
+    >>> n = Symbol('n', integer=True)
+    >>> plain_factorials(rf(2, n)/factorial(n)), plain_factorials(rf(3, n - 1)*factorial(n - 1)/rf(2, n - 1)**2)
+    (n + 1, (n + 1)/(2*n))
+    >>> from sympy_extras.core import Rational
+    >>> plain_factorials(rf(Rational(1, 2), n)/factorial(n))
+    RisingFactorial(1/2, n)/factorial(n)
+    """
+    from sympy_extras.functions.combinatorial.factorials import Factorial, RisingFactorial
+    from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
+    from sympy_extras.polys.polytools import factor
+    if isinstance(e, Piecewise):
+        return piecewise(*[(plain_factorials(pair.expr), pair.cond) for pair in e.args])
+    if not e.has(RisingFactorial, Factorial):
+        return e
+    pieces: list[tuple[Expr, Expr, int]] = []
+    others: list[Expr] = []
+    for factor_ in Mul.make_args(e):
+        base, exponent = (factor_.base, factor_.exp) if isinstance(factor_, Pow) else (factor_, ONE)
+        if isinstance(exponent, Integer) and isinstance(base, RisingFactorial):
+            pieces.append((_e(base.args[0]), _e(base.args[1]), exponent.p))
+        elif isinstance(exponent, Integer) and isinstance(base, Factorial):
+            pieces.append((ONE, _e(base.args[0]), exponent.p))
+        else:
+            others.append(factor_)
+    classes: list[list[tuple[Expr, Expr, int]]] = []
+    for piece in pieces:
+        for group in classes:
+            x0, N0, _ = group[0]
+            if isinstance(piece[0] - x0, Integer) and isinstance(piece[1] - N0, Integer):
+                group.append(piece)
+                break
+        else:
+            classes.append([piece])
+    changed = False
+    for group in classes:
+        x0, N0, _ = group[0]
+        if sum(p for _, _, p in group) != 0:
+            others.extend(_rf_or_factorial(x, N)**p for x, N, p in group)
+            continue
+        changed = True
+        for x, N, p in group:
+            top = (x + N) - (x0 + N0)
+            bottom = x - x0
+            assert isinstance(top, Integer) and isinstance(bottom, Integer)
+            others.append((_shifted_product(x0 + N0, top.p)/_shifted_product(x0, bottom.p))**p)
+    if not changed:
+        return e
+    return factor(mul(*others))
+
+
+def _rf_or_factorial(x: Expr, N: Expr) -> Expr:
+    from sympy_extras.functions.combinatorial.factorials import factorial, rf
+    return factorial(N) if x == ONE else rf(x, N)
+
+
+def _shifted_product(z: Expr, d: int) -> Expr:
+    """``Gamma(z + d)/Gamma(z)`` for an integer ``d``: ``z*(z + 1)*...*(z +
+    d - 1)``, or ``1/((z - 1)*...*(z + d))`` below 0."""
+    if d >= 0:
+        return mul(*[z + j for j in range(d)])
+    return ONE/mul(*[z - j for j in range(1, -d + 1)])
+
+
+# ---------------------------------------------------------------------
+# telescoping products of doubling arguments (not SymPy's)
+
+#: the steps of the solution of a Mahler equation
+_MAHLER_STEPS = 16
+
+
+def mahler_telescoper(R: Expr, u: Symbol, q: int) -> Optional[tuple[Expr, Expr]]:
+    """``(c, g)`` with ``R(u) = c*g(u**q)/g(u)``, ``g`` a rational function
+    of ``u`` (the solution of the Mahler equation of order 1 with a
+    rational right-hand side), ``None`` when none is found: ``R`` is a
+    rational function of ``u`` with rational coefficients, ``q >= 2``.
+
+    The zeros and poles of ``R`` are those of ``g(u**q)`` and ``g(u)``. A
+    zero ``h`` of ``R`` is matched with the pole ``h(u**q)`` when there is
+    one (a factor ``h`` of the denominator of ``g``), else it comes from a
+    factor ``p`` of the numerator of ``g`` with ``h | p(u**q)``, ``p`` the
+    minimal polynomial of ``alpha**q`` for the roots ``alpha`` of ``h``
+    (a resultant), the poles the other way round; the powers of ``u`` give
+    ``u**m`` with ``(q - 1)*m`` their exponent. The orbits ``alpha ->
+    alpha**q`` of the roots of unity end in cycles, the others need the
+    matching pair: at most ``16`` steps are made, none of which may raise
+    the degree of what is left above that of ``R`` plus ``q`` (a step
+    which does introduces the poles ``p(u**q)`` of an unmatched zero, and
+    the next ones grow ``q`` times as fast), and the solution is checked.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import Symbol
+    >>> from sympy_extras.concrete.products import mahler_telescoper
+    >>> u = Symbol('u')
+    >>> mahler_telescoper(1 + u, u, 2)
+    (1, u - 1)
+    >>> mahler_telescoper(1 - u + u**2, u, 2)
+    (1, u**2 + u + 1)
+    >>> mahler_telescoper(1 + u + u**2, u, 3)
+    (1, u - 1)
+
+    References
+    ==========
+
+    .. [1] K. Mahler, *Arithmetische Eigenschaften der Lösungen einer
+       Klasse von Funktionalgleichungen*, Math. Ann. 101 (1929), 342-366.
+    """
+    from sympy_extras.polys.polytools import Poly, cancel, factor_list, resultant
+    numerator, denominator = cancel(R).as_numer_denom()
+    if numerator == ZERO or not all(not c.free_symbols - {u} for c in (numerator, denominator)):
+        return None
+    try:
+        P, Q = Poly(numerator, u), Poly(denominator, u)
+    except (ValueError, TypeError, NotImplementedError):
+        return None
+    if not all(isinstance(c, Rational) for c in P.all_coeffs() + Q.all_coeffs()):
+        return None
+
+    def order_at_zero(p: Poly) -> int:
+        coefficients = p.all_coeffs()[::-1]
+        return next(i for i, c in enumerate(coefficients) if c != ZERO)
+    e = order_at_zero(P) - order_at_zero(Q)
+    if e % (q - 1):
+        return None
+    m = e // (q - 1)
+    c = cancel(P.LC()/Q.LC())
+    M = cancel(R/(c*u**e))
+    v = Dummy('v')
+    upper: list[Expr] = []
+    lower: list[Expr] = []
+
+    def irreducible(e: Expr) -> list[Expr]:
+        return [f for f, _ in factor_list(e, u)[1] if f.has(u)]
+
+    def image(h: Expr) -> Optional[Expr]:
+        """The minimal polynomial of ``alpha**q``, ``alpha`` a root of the
+        irreducible ``h``."""
+        found = [f for f, _ in factor_list(resultant(h, v - u**q, u), v)[1] if f.has(v)]
+        if len(found) != 1:
+            return None
+        return Poly(_e(found[0].subs(v, u)), u).monic().as_expr()
+    first = P.degree() + Q.degree() + q
+    for _ in range(_MAHLER_STEPS):
+        top, bottom = M.as_numer_denom()
+        if top.free_symbols == bottom.free_symbols == set():
+            break
+        if Poly(top, u).degree() + Poly(bottom, u).degree() > first:
+            return None
+        zeros = irreducible(top)
+        if zeros:
+            h = zeros[0]
+            power = _e(h.subs(u, u**q))
+            if Poly(bottom, u).rem(Poly(power, u)).is_zero:
+                lower.append(h)
+                M = cancel(M*power/h)
+                continue
+            p = image(h)
+            if p is None:
+                return None
+            upper.append(p)
+            M = cancel(M*p/_e(p.subs(u, u**q)))
+            continue
+        h = irreducible(bottom)[0]
+        power = _e(h.subs(u, u**q))
+        if Poly(top, u).rem(Poly(power, u)).is_zero:
+            upper.append(h)
+            M = cancel(M*h/power)
+            continue
+        p = image(h)
+        if p is None:
+            return None
+        lower.append(p)
+        M = cancel(M*_e(p.subs(u, u**q))/p)
+    else:
+        return None
+    if M.free_symbols:
+        return None
+    c = cancel(c*M)
+    g = cancel(u**m*mul(*upper)/mul(*lower))
+    if cancel(c*_e(g.subs(u, u**q))/g - R) != ZERO:
+        return None
+    return c, g
+
+
+def _kernel(term: Expr, k: Symbol) -> Optional[tuple[int, Expr, Dummy]]:
+    """``(Q, t, Z)``: ``term`` written in ``Z = Q**k`` (``Q >= 2``) as ``t``,
+    free of ``k``, from its powers ``q**(sigma*k + tau)`` of one integer
+    ``q``, ``sigma`` an integer; ``None`` when there are none or ``k`` is
+    left."""
+    from math import gcd
+    from sympy_extras.core.function import diff, expand
+    slopes: list[tuple[Pow, int, tuple[Expr, int]]] = []
+    for p in term.atoms(Pow):
+        if not (isinstance(p, Pow) and isinstance(p.base, Rational) and p.exp.has(k)):
+            continue
+        # ((1/q)**k is q**(-k))
+        sign = 1 if p.base.q == 1 else -1
+        q = p.base.p if sign == 1 else p.base.q
+        if (sign == -1 and p.base.p != 1) or q < 2:
+            continue
+        slope = diff(p.exp, k)
+        rest = expand(p.exp - slope*k)
+        if isinstance(slope, Integer) and slope != ZERO and not rest.has(k):
+            slopes.append((p, sign*slope.p, (sign*rest, q)))
+    bases = {q for _, _, (_, q) in slopes}
+    if len(bases) != 1:
+        return None
+    base = Integer(bases.pop())
+    g = 0
+    for _, s, _ in slopes:
+        g = gcd(g, abs(s))
+    Z = Dummy('Z', positive=True)
+    rule: dict[Basic, Basic] = {p: base**rest*Z**(s // g) for p, s, (rest, _) in slopes}
+    t = _e(term._xreplace_evaluated(rule))
+    if t.has(k):
+        return None
+    return base.p**g, t, Z
+
+
+def _trig_nodes(e: Expr) -> list[Expr]:
+    from sympy_extras.functions.elementary.hyperbolic import Cosh, Sinh
+    from sympy_extras.functions.elementary.trigonometric import Cos, Sin
+    return [node for node in e.atoms(Sin, Cos, Sinh, Cosh) if isinstance(node, Expr)]
+
+
+def _apply(name: str, x: Expr) -> Expr:
+    from sympy_extras.functions.elementary.hyperbolic import cosh, sinh
+    from sympy_extras.functions.elementary.trigonometric import cos, sin
+    return {'sin': sin, 'sinh': sinh, 'cos': cos, 'cosh': cosh}[name](x)
+
+
+def _constant_ratio(r: Expr, base: Expr, Z: Dummy) -> Optional[Expr]:
+    """``r`` with each ``sin``, ``cos`` (``sinh``, ``cosh``) of an integer
+    multiple ``j`` of ``base`` written in ``E**j`` and ``E**(-j)``, ``E`` a
+    symbol for ``exp(I*base)`` (``F`` for ``exp(base)``), cancelled:
+    the constant it is, ``None`` when it depends on ``E``, ``F`` or ``Z``."""
+    from sympy_extras.core.numbers import I
+    from sympy_extras.functions.elementary.hyperbolic import Cosh, Sinh
+    from sympy_extras.functions.elementary.trigonometric import Cos, Sin
+    from sympy_extras.polys.polytools import cancel
+    E, F = Dummy('E'), Dummy('F')
+    rule: dict[Basic, Basic] = {}
+    for node in _trig_nodes(r):
+        j = cancel(_e(node.args[0])/base)
+        if not isinstance(j, Integer):
+            return None
+        if isinstance(node, Sin):
+            rule[node] = (E**j - E**(-j))/(2*I)
+        elif isinstance(node, Cos):
+            rule[node] = (E**j + E**(-j))/2
+        elif isinstance(node, Sinh):
+            rule[node] = (F**j - F**(-j))/2
+        elif isinstance(node, Cosh):
+            rule[node] = (F**j + F**(-j))/2
+    value = cancel(_e(r._xreplace_evaluated(rule)))
+    if value.has(E, F, Z) or _trig_nodes(value):
+        return None
+    return value
+
+
+@dataclass(frozen=True)
+class _Telescoped:
+    """``term(k) = c*G(k + 1)/G(k)`` with ``G(k) = G_Z(Z = Q**k)``; the
+    data of the limit of ``c**N*G(N + 1)``: ``G_Z`` is ``name(scale*w)**e``
+    of the argument ``w`` (``trig``), or ``g(u)`` of ``u = b**w``, and ``w``
+    tends to 0 (``down``) or to infinity."""
+    c: Expr
+    G: Expr
+    Q: int
+    Z: Dummy
+    down: bool
+    trig: Optional[tuple[str, Expr, int, Expr]]
+    power: Optional[tuple[Expr, Expr, Expr, Dummy]]
+
+
+def _trig_telescoped(t: Expr, Z: Dummy, Q: int) -> Optional[_Telescoped]:
+    """``t(Z) = c*G(Q*Z)/G(Z)`` with ``G = f(scale*w)**e`` (``f`` among
+    ``sin``, ``cos`` or ``sinh``, ``cosh``, ``scale`` among ``1``, ``Q``,
+    ``1/2``, ``Q/2``, ``e = +-1``), ``w`` the argument of whose integer
+    multiples the functions of ``t`` are: ``cos(w) = sin(2*w)/(2*sin(w))``,
+    checked as an identity of rational functions of ``exp(I*w/2)``."""
+    from sympy_extras.functions.elementary.hyperbolic import Cosh, Sinh
+    from sympy_extras.functions.elementary.trigonometric import Cos, Sin
+    from sympy_extras.polys.polytools import cancel
+    nodes = _trig_nodes(t)
+    if not nodes:
+        return None
+    w = _e(nodes[0].args[0])
+    common = 1
+    for node in nodes:
+        multiple = cancel(_e(node.args[0])/w)
+        if not isinstance(multiple, Rational):
+            return None
+        common = common*multiple.q//math.gcd(common, multiple.q)
+    # (w the argument of which the others are integer multiples: x/Z of x/Z and 2*x/Z)
+    w = w/common
+    ratio = cancel(_e(w._xreplace_evaluated({Z: Q*Z}))/w)
+    if ratio not in (Integer(Q), Rational(1, Q)):
+        return None
+    down = ratio == Rational(1, Q)
+    # (the arguments of the candidates are w*Q**j/2, j = 0, 1)
+    base = w/2
+    hyperbolic = any(isinstance(node, (Sinh, Cosh)) for node in nodes)
+    names = ('sinh', 'cosh') if hyperbolic else ('sin', 'cos')
+    if hyperbolic and any(isinstance(node, (Sin, Cos)) for node in nodes):
+        return None
+    # G(k + 1)/G(k) is f(r*Q*w)**e/f(r*w)**e, r = 1, 1/2 (1 + 2*cos(2*y) = sin(3*y)/sin(y))
+    for name in names:
+        for scale in (ONE, Integer(Q), Rational(1, 2), Rational(Q, 2)):
+            for e in (1, -1):
+                G = _apply(name, scale*w)**e
+                c = _constant_ratio(t*G/_e(G._xreplace_evaluated({Z: Q*Z})), base, Z)
+                if c is not None and c != ZERO:
+                    return _Telescoped(c, G, Q, Z, down, (name, scale, e, w), None)
+    return None
+
+
+def _power_telescoped(t: Expr, Z: Dummy, Q: int) -> Optional[_Telescoped]:
+    """``t(Z) = c*G(Q*Z)/G(Z)`` with ``G = g(u)``, ``u = b**w(Z)`` the power
+    of ``t`` whose exponent ``w`` has ``Z`` (the others integer powers of
+    it), ``t`` a rational function ``R`` of ``u``: ``R(u) = c*g(u**Q)/g(u)``
+    when ``w`` grows with ``Z`` (:func:`mahler_telescoper`), ``1/R(v**Q) =
+    g(v**Q)/(c*g(v))`` when it decreases (``u = v**Q``)."""
+    from sympy_extras.polys.polytools import cancel
+    nodes = [p for p in t.atoms(Pow) if isinstance(p, Pow) and p.exp.has(Z) and not p.base.has(Z)]
+    if not nodes:
+        return None
+    first = nodes[0]
+    assert isinstance(first, Pow)
+    b, w = first.base, first.exp
+    # (w the exponent of which the others are integer multiples: x**Z of x**(2*Z))
+    multiples: list[Rational] = []
+    for p in nodes:
+        assert isinstance(p, Pow)
+        multiple = cancel(p.exp/w)
+        if p.base != b or not isinstance(multiple, Rational):
+            return None
+        multiples.append(multiple)
+    common = 1
+    for m in multiples:
+        common = common*m.q//math.gcd(common, m.q)
+    w = w/common
+    ratio = cancel(_e(w._xreplace_evaluated({Z: Q*Z}))/w)
+    if ratio not in (Integer(Q), Rational(1, Q)):
+        return None
+    down = ratio == Rational(1, Q)
+    U = Dummy('u')
+    rule: dict[Basic, Basic] = {p: U**(m*common) for p, m in zip(nodes, multiples)}
+    R = cancel(_e(t._xreplace_evaluated(rule)))
+    if R.has(Z):
+        return None
+    if down:
+        V = Dummy('v')
+        found = mahler_telescoper(cancel(1/_e(R.subs(U, V**Q))), V, Q)
+        if found is None:
+            return None
+        c, g = cancel(1/found[0]), _e(found[1].subs(V, U))
+    else:
+        solved = mahler_telescoper(R, U, Q)
+        if solved is None:
+            return None
+        c, g = solved
+    return _Telescoped(c, _e(g.subs(U, b**w)), Q, Z, down, None, (g, b, _e(w.subs(Z, ONE)), U))
+
+
+def _telescoped(term: Expr, k: Symbol) -> Optional[_Telescoped]:
+    if isinstance(term, Pow) and isinstance(term.exp, Integer) and term.base.has(k):
+        # (cos(x/2**k)**2: the base telescopes, its power too)
+        p = term.exp.p
+        found = _telescoped(term.base, k)
+        if found is None:
+            return None
+        trig = None if found.trig is None else (found.trig[0], found.trig[1], found.trig[2]*p, found.trig[3])
+        power = None if found.power is None else (found.power[0]**p, found.power[1], found.power[2], found.power[3])
+        return _Telescoped(found.c**p, found.G**p, found.Q, found.Z, found.down, trig, power)
+    kernel = _kernel(term, k)
+    if kernel is None:
+        return None
+    Q, t, Z = kernel
+    found = _trig_telescoped(t, Z, Q)
+    return found if found is not None else _power_telescoped(t, Z, Q)
+
+
+def telescoping_product(term: Expr, limits: Limits) -> Optional[Expr]:
+    """The product of ``term`` over ``limits`` when ``term(k) =
+    c*G(k + 1)/G(k)`` for a function ``G`` of a power ``Q**k`` (``Q >=
+    2``): the partial products are ``c**(n - a + 1)*G(n + 1)/G(a)``.
+    ``None`` when ``term`` is no such quotient.
+
+    Two kinds of ``G`` are found: a power of ``sin``, ``sinh``, ``cos`` or
+    ``cosh`` of a multiple of the argument of the functions of ``term``,
+    the argument being multiplied or divided by ``Q`` from one factor to the
+    next (``cos(y) = sin(2*y)/(2*sin(y))``, ``1 + 2*cos(2*y) =
+    sin(3*y)/sin(y)``), checked as an identity of rational functions of
+    ``exp(I*y)``; a rational function ``g(u)`` of the power ``u = b**w(k)``
+    whose exponent is multiplied or divided by ``Q``, ``term`` a rational
+    function ``R(u)`` with ``R(u) = c*g(u**Q)/g(u)``
+    (:func:`mahler_telescoper`: ``1 + u = (1 - u**2)/(1 - u)``).
+
+    To infinity, ``c**N*G(N + 1)`` has a limit ``L`` in three cases:
+    the argument ``w`` of the functions tends to 0 (``G ~ (scale*w)**mu``,
+    ``mu = e`` for ``sin**e``, ``sinh**e``, 0 for ``cos``, ``cosh``) and ``c
+    = Q**mu``; ``u = b**w`` with ``w`` growing, ``|b**w(0)| < 1`` (a
+    condition, ``u -> 0``), ``c = 1`` and ``g(0)`` finite and not 0; ``u``
+    with ``w`` decreasing (``u -> 1``, ``u - 1 ~ w*log(b)``), ``g ~
+    kappa*(u - 1)**mu`` and ``c = Q**mu``. The product is
+    ``c**(1 - a)*L/G(a)``: ``sin(x)/x`` for the product of ``cos(x/2**k)``
+    from 1, ``1/(1 - x)`` for that of ``1 + x**(2**k)`` from 0, ``(x -
+    1)/log(x)`` for that of ``(1 + x**(1/2**k))/2`` from 1. Otherwise
+    ``None``. Where ``w`` is 0 (``x = 0`` for ``cos(x/2**k)``) every factor
+    is the term at ``w = 0``, 1, and so is the product: that case is given
+    when ``L`` is undefined there (``mu != 0``). The value is that of the
+    meromorphic function of the parameters: at a value where a factor is
+    undefined (``x = pi`` for ``1/cos(x/2**k)``) the product is, the
+    closed form need not be.
+
+    A finite product whose closed form has a denominator with the upper
+    limit or with a trigonometric function is given where they do not
+    vanish, the product unevaluated elsewhere: ``sin(x)/(2**n*sin(x/2**n))``
+    for the product of ``cos(x/2**k)`` from 1 to ``n``, where ``sin(x/2**n)
+    != 0``. When ``G(a)`` is 0 or undefined the closed form is not used:
+    ``u`` at a fixed point of ``u -> u**Q`` from ``a`` on makes the term
+    constant, its power for ``n >= a - 1`` (``1 + (-1)**(2**k)`` from 2,
+    the case ``x = -1`` of ``1 + x**(2**k)``); otherwise ``None``. The other
+    isolated values of the parameters get their cases from
+    :func:`with_product_special_values`, through ``product``.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import Symbol, oo
+    >>> from sympy_extras.functions import cos
+    >>> from sympy_extras.concrete.products import telescoping_product
+    >>> k, x = Symbol('k', integer=True), Symbol('x')
+    >>> telescoping_product(cos(x/2**k), (k, 1, oo))
+    Piecewise((1, Eq(x, 0)), (sin(x)/x, True))
+    >>> telescoping_product(1 + x**(2**k), (k, 0, oo))
+    Piecewise((1/(1 - x), Abs(x) < 1), (Product(x**(2**k) + 1, (k, 0, oo)), True))
+    >>> n = Symbol('n', integer=True)
+    >>> telescoping_product(1 + x**(2**k), (k, 0, n))
+    (x**(2**(n + 1)) - 1)/(x - 1)
+    >>> telescoping_product(cos(x/2**k), (k, 1, n))
+    Piecewise((sin(x)/(2**n*sin(x/2**n)), Ne(sin(x/2**n), 0)), (Product(cos(x/2**k), (k, 1, n)), True))
+
+    References
+    ==========
+
+    .. [1] I. S. Gradshteyn, I. M. Ryzhik, *Table of Integrals, Series, and
+       Products*, 7th ed., Academic Press, 2007, section 1.43.
+    """
+    from sympy_extras.core.logic import and_
+    from sympy_extras.core.relational import eq, lt, ne
+    from sympy_extras.functions.elementary.complexes import abs_
+    from sympy_extras.functions.elementary.hyperbolic import Sinh
+    from sympy_extras.functions.elementary.trigonometric import Sin
+    from sympy_extras.functions.elementary.exponential import log
+    from sympy_extras.functions.elementary.piecewise import piecewise
+    from sympy_extras.polys.polytools import Poly, cancel, factor
+    from sympy_extras.simplify.powsimp import powsimp
+    k, a, n = limits
+    if isinstance(a, (NegativeInfinity, Infinity)) or isinstance(n, NegativeInfinity):
+        return None
+    found = _telescoped(term, k)
+    if found is None:
+        return None
+    Q, Z = found.Q, found.Z
+
+    def G(at: Expr) -> Expr:
+        return powsimp(_e(found.G.subs(Z, Integer(Q)**at)), deep=True)
+    start = G(a)
+    if start == ZERO or start.has(NaN, ComplexInfinity):
+        # (1 + x**(2**k) from 2 at x = -1: u = 1 from the start on, a fixed point of u -> u**Q, where g is 0;
+        # the term is constant there, the product its power from the start on)
+        if found.power is None or found.down or isinstance(n, Infinity):
+            return None
+        _, b, w1, _ = found.power
+        if _e(b**(w1*Integer(Q)**a)) != _e(b**(w1*Integer(Q)**(a + 1))):
+            return None
+        constant = _e(term._xreplace_evaluated({k: a}))
+        if constant.has(NaN, ComplexInfinity):
+            return None
+        from sympy_extras.core.relational import ge
+        return piecewise((constant**(n - a + 1), ge(n, a - 1)), (product_(term, limits), true))
+    if not isinstance(n, Infinity):
+        value = _tidy(found.c**(n - a + 1)*G(n + 1)/start)
+        numerator, denominator = value.as_numer_denom()
+        conditions = [ne(d, ZERO) for d in Mul.make_args(denominator)
+                      if d.has(*n.free_symbols) or _trig_nodes(d)]
+        if any(c is false for c in conditions):
+            return None
+        conditions = [c for c in conditions if c is not true]
+        if not conditions:
+            return value
+        return piecewise((value, and_(*conditions)), (product_(term, limits), true))
+    c = found.c
+    if found.trig is not None:
+        name, scale, e, w = found.trig
+        if not found.down:
+            return None
+        mu = e*(1 if name in ('sin', 'sinh') else 0)
+        if cancel(c - Integer(Q)**mu) != ZERO:
+            return None
+        # w = A/Z: G(Q**(N + 1)) ~ (scale*A/Q**(N + 1))**mu
+        A = cancel(w*Z)
+        L = (scale*A)**mu*Integer(Q)**(-mu)
+        value = cancel(c**(1 - a))*L/G(a)
+        if not A.free_symbols or mu == 0:
+            return value
+        # (at A = 0 every factor is the term at w = 0, 1 where the product converges: x/sin(x) for the
+        # product of 1/cos(x/2**k) has no case there)
+        at_zero = _e(term._xreplace_evaluated({node: ZERO if isinstance(node, (Sin, Sinh)) else ONE
+                                    for node in _trig_nodes(term)}))
+        if at_zero != ONE:
+            return value
+        return piecewise((ONE, eq(A, ZERO)), (value, true))
+    assert found.power is not None
+    g, b, w1, U = found.power
+    base = b**w1
+    if not found.down:
+        if cancel(c - ONE) != ZERO:
+            return None
+        at_zero = cancel(_e(g.subs(U, ZERO)))
+        if at_zero.has(NaN, ComplexInfinity) or at_zero == ZERO:
+            return None
+        value = _tidy(at_zero/G(a))
+        condition = lt(abs_(base), ONE)
+        if condition is true:
+            return value
+        if condition is false:
+            return None
+        return piecewise((value, condition), (product_(term, limits), true))
+    top, bottom = g.as_numer_denom()
+    mu = 0
+    T, B = Poly(top, U), Poly(bottom, U)
+    divisor = Poly(U - 1, U)
+    while T.degree() > 0 and T.rem(divisor).is_zero:
+        T, mu = T.quo(divisor), mu + 1
+    while B.degree() > 0 and B.rem(divisor).is_zero:
+        B, mu = B.quo(divisor), mu - 1
+    kappa = cancel(_e(T.as_expr().subs(U, ONE))/_e(B.as_expr().subs(U, ONE)))
+    if cancel(c - Integer(Q)**mu) != ZERO or kappa == ZERO:
+        return None
+    # u = b**(w1/Q**k): u - 1 ~ w1*log(b)/Q**k
+    L = kappa*(w1*log(b))**mu*Integer(Q)**(-mu)
+    return _tidy(factor(cancel(c**(1 - a))*L/G(a)))
+
+
+def _tidy(e: Expr) -> Expr:
+    """``e`` with the sign of a negative numerator moved into a
+    denominator which is a sum: ``1/(1 - x)`` for ``-1/(x - 1)``."""
+    from sympy_extras.core.function import expand
+    numerator, denominator = e.as_numer_denom()
+    if isinstance(denominator, Add) and numerator.could_extract_minus_sign():
+        return (-numerator)/expand(-denominator)
+    return e

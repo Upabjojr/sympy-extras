@@ -31,6 +31,9 @@ def methods() -> list[SumMethod]:
     """The methods of summation in the order they are tried (one import
     and one append for each)."""
     found: list[SumMethod] = []
+    # task SG: sums of C-finite terms (Fibonacci, Lucas, tribonacci numbers, Chebyshev polynomials of the index)
+    from .cfinite import cfinite_sum_method
+    found.append(cfinite_sum_method)
     return found
 
 

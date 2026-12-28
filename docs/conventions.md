@@ -90,6 +90,9 @@ function (see AGENTS.md).
 | [Inverse Laplace transforms of growing exponentials](#inverse-laplace-transforms-of-growing-exponentials) | no inverse; a condition `c >= 0` for `exp(-c*x)` | none |
 | [The inverse Mellin transform at a jump](#the-inverse-mellin-transform-at-a-jump) | the mean of the one-sided limits | none |
 | [The normalisation of the sine, cosine and Hankel transforms](#the-normalisation-of-the-sine-cosine-and-hankel-transforms) | SymPy's, symmetric | multiply by the factor |
+| [Sums of C-finite sequences](#sums-of-c-finite-sequences) | the same functions at the limit; a sufficient condition from the dominant root; no cases on curves of two parameters | `cfinite_sum` for the finite sums of tribonacci numbers |
+| [Products of doubling arguments](#products-of-doubling-arguments) | the meromorphic value; finite ones where their denominator is not 0 | none |
+| [Rising factorials over factorials in products](#rising-factorials-over-factorials-in-products) | a rational function when the exponents of a class add up to 0, kept otherwise | none |
 
 ## Undefined points
 
@@ -2303,3 +2306,103 @@ argument on the Riemann surface of the logarithm (`exp(x)` is the
 G-function of `exp_polar(I*pi)*x`, of argument `pi`). The inverse Laplace
 transforms of functions of irrational powers of `s` are Wright,
 Mittag-Leffler or H-functions (`as_wright` is tried first).
+
+## Products and sums of C-finite sequences (summation round, task SG)
+
+### Sums of C-finite sequences
+
+A sum of polynomials times geometric terms times products of Fibonacci,
+Lucas and tribonacci numbers, Fibonacci and tribonacci polynomials or
+Chebyshev polynomials of the index, at arguments `alpha*k + beta`, is
+written with the same functions at the upper limit
+(`concrete.cfinite.cfinite_sum`, a method of `summation`): the
+antidifference is found in the space spanned by the shifts of the terms,
+and verified by its construction. In a form of degree 2 in a function of
+order 2 the multiple of Cassini's identity which leaves the fewest
+products is taken out: the sum of `fibonacci(k)*fibonacci(k + 1)` is
+`-(-1)**n/2 + fibonacci(n + 1)**2 - 1/2`, not `fibonacci(n + 1)**2/2 +
+fibonacci(n)*fibonacci(n + 2)/2 - 1/2`.
+
+An infinite sum is given under the condition that every root of the
+recurrence of its terms has a modulus below 1: `|x| < 1/GoldenRatio` for
+`fibonacci(k)*x**k`, decided when the ratio is a number. The condition is
+sufficient, not necessary: when the dominant root cancels in the summand
+(`(fibonacci(k + 1) - GoldenRatio*fibonacci(k))*x**k`) the sum converges
+on a larger disk, where it stays unevaluated.
+
+The closed forms with two parameters may be undefined on a curve of them
+(`chebyshevt(2*k, y)*x**k` where the denominator `1 - 2*x*(2*y**2 - 1) +
+x**2` vanishes): no case is made for a curve, only for the isolated
+values of one parameter. The tribonacci numbers and the Fibonacci and
+tribonacci polynomials are defined from 0 or 1 on, and `summation` takes
+the summand below the range in its checks, so their finite sums are only
+given by `cfinite_sum`; their infinite sums go through `summation`.
+
+```python
+>>> from sympy_extras.core import Symbol, oo
+>>> from sympy_extras.functions import fibonacci, tribonacci
+>>> from sympy_extras.concrete.summations import summation
+>>> from sympy_extras.concrete.cfinite import cfinite_sum
+>>> k, n, x = Symbol('k', integer=True), Symbol('n', integer=True), Symbol('x')
+>>> summation(fibonacci(k)*fibonacci(k + 1), (k, 0, n))
+-(-1)**n/2 + fibonacci(n + 1)**2 - 1/2
+>>> summation(fibonacci(k)*x**k, (k, 0, oo))
+Piecewise((-x/(x**2 + x - 1), Abs(x) < -1/2 + sqrt(5)/2), (Sum(x**k*fibonacci(k), (k, 0, oo)), True))
+>>> cfinite_sum(tribonacci(k), k, 0, n)
+-tribonacci(n + 1)/2 + tribonacci(n + 3)/2 - 1/2
+
+```
+
+### Products of doubling arguments
+
+A product whose term is `c*G(k + 1)/G(k)` for a function `G` of `Q**k`
+telescopes (`concrete.products.telescoping_product`): `cos(x/2**k)`,
+`(1 + 2*cos(x/3**k))/3`, `1 + x**(2**k)`, `(1 + x**(1/2**k))/2`. To
+infinity the value is that of a meromorphic function of the parameters,
+`sin(x)/x` for the product of `cos(x/2**k)` from 1, with the case where
+the argument of the functions is 0 (every factor is 1 there); at a value
+where a factor is undefined (`x = pi` for `1/cos(x/2**k)`) the product is
+undefined and the closed form need not be. A finite product is given
+where the denominator of its closed form, in the upper limit or
+trigonometric, is not 0, and stays a product elsewhere. The isolated
+values of the parameters get their cases as for the other products, the
+real ones only (`x = 1` and `x = -1`, not `x = I`, for the product of
+`1 + x**(2**k)` from 2).
+
+A constant factor of an infinite product is not taken out when the
+product of the rest is not found: `(1/2)**oo` times an unevaluated product
+was 0, also for `(1 + x**(1/2**k))/2`, whose product is `(x - 1)/log(x)`.
+
+```python
+>>> from sympy_extras.core import Symbol, oo
+>>> from sympy_extras.functions import cos
+>>> from sympy_extras.concrete.products import product
+>>> k, n, x = Symbol('k', integer=True), Symbol('n', integer=True), Symbol('x')
+>>> product(cos(x/2**k), (k, 1, oo))
+Piecewise((1, Eq(x, 0)), (sin(x)/x, True))
+>>> product(1 + x**(2**k), (k, 0, oo))
+Piecewise((1/(1 - x), Abs(x) < 1), (Product(x**(2**k) + 1, (k, 0, oo)), True))
+>>> product(cos(x/2**k), (k, 1, n))
+Piecewise((sin(x)/(2**n*sin(x/2**n)), Ne(sin(x/2**n), 0)), (Product(cos(x/2**k), (k, 1, n)), True))
+
+```
+
+### Rising factorials over factorials in products
+
+The product of a rational function is a quotient of rising factorials
+(SymPy's form). Those whose first arguments and lengths differ by
+integers form a class, and a class whose exponents add up to 0 is the
+rational function it is: the product of `1 + 1/k` from 1 to `n` is `n +
+1`, not `RisingFactorial(2, n)/factorial(n)`. The other classes are
+kept, without gamma functions: `RisingFactorial(3/2, n)/factorial(n)` for
+the product of `(k + 1/2)/k`. The rational function may be defined where
+the quotient is `0*zoo`, at a pole of a factorial.
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.concrete.products import product
+>>> k, n = Symbol('k', integer=True), Symbol('n', integer=True)
+>>> product(1 + 1/k, (k, 1, n)), product(1 - 1/k**2, (k, 2, n))
+(n + 1, (n + 1)/(2*n))
+
+```

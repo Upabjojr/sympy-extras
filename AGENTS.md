@@ -310,7 +310,11 @@ sympy_extras/
         products.py          product, product_doit, eval_product: SymPy's Product.doit, with_product_special_values: the
                              cases of the isolated values of the parameters (native, PORTED FROM SYMPY; the
                              polynomials over EX by ex_roots); infinite_rational_product: products of rational terms to infinity as
-                             quotients of gamma functions of the roots (original)
+                             quotients of gamma functions of the roots (original); plain_factorials, telescoping_product,
+                             mahler_telescoper: rising factorials over factorials as rational functions, products of
+                             cos(x/2**k), 1 + x**(2**k), ... (original)
+        cfinite.py           cfinite_sum: sums of polynomials, geometric terms and products of Fibonacci, Lucas,
+                             tribonacci numbers and polynomials, Chebyshev polynomials of the index (native, original)
         tests/
     integrals/               definite integration extending sympy.integrals (exports nothing: import the modules)
         mellin.py            Mellin transforms as gamma quotients (GammaQuotient), the table of kernels, the matching of

@@ -104,6 +104,36 @@ remove public functions. Breaking changes are listed here when they happen.
   (sympy/sympy#5677), `sqrt(1 - sin(2*x))` over `(0, pi)` is `2*sqrt(2)` and
   `sqrt(1 + sin(x))` over `(-2, 5)` is evaluated.
 
+### Summation round, task SG
+
+- Sums of C-finite sequences: new module `concrete.cfinite` (`cfinite_sum`,
+  a method of `summation`). Polynomials times geometric terms times
+  products of `fibonacci`, `lucas`, `tribonacci` (numbers and polynomials)
+  and `chebyshevt`, `chebyshevu` of `alpha*k + beta` are summed in the same
+  functions: `Sum(fibonacci(k), (k, 0, n))` is `fibonacci(n + 2) - 1`, the
+  sum of `fibonacci(k)**2` is `fibonacci(n)*fibonacci(n + 1)`, that of
+  `k*fibonacci(k)` is `n*fibonacci(n + 2) - fibonacci(n + 3) + 2`, the sum
+  of `fibonacci(k)/2**k` to infinity is `2`, and that of
+  `fibonacci(k)*x**k` is `-x/(x**2 + x - 1)` for `Abs(x) < -1/2 +
+  sqrt(5)/2`. The finite sums of tribonacci numbers and of Fibonacci and
+  tribonacci polynomials, which are defined from 0 or 1 on, are given by
+  `cfinite_sum` only.
+- Telescoping products of doubling (tripling, ...) arguments:
+  `Product(cos(x/2**k), (k, 1, oo))` is `sin(x)/x` (with the case
+  `x = 0`), `Product(1 + x**(2**k), (k, 0, oo))` is `1/(1 - x)` for
+  `Abs(x) < 1`, the product of `(1 + x**(1/2**k))/2` from 1 is
+  `(x - 1)/log(x)`, and the finite ones are closed forms such as
+  `(x**(2**(n + 1)) - 1)/(x - 1)` (`concrete.products.telescoping_product`,
+  with `mahler_telescoper` for the rational functions of `x**(Q**k)`).
+- The rising factorials over factorials of a product are written as the
+  rational function they are when their exponents add up to 0
+  (`concrete.products.plain_factorials`): `Product(1 + 1/k, (k, 1, n))` is
+  `n + 1`, not `RisingFactorial(2, n)/factorial(n)` (SymPy's form), and the
+  product of `1 - 1/k**2` from 2 is `(n + 1)/(2*n)`.
+- An infinite product with a constant factor no longer is
+  `0*Product(...)` = `0` when the product of the rest is not found:
+  the product of `(1 + x**(1/2**k))/2` from 1 was `0`.
+
 ### Risch algorithm, task 4
 
 - The Risch differential equation over a hypertangent monomial no longer
