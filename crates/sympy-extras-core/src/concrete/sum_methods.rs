@@ -22,7 +22,12 @@ pub type SumMethod = fn(&Basic, &Basic, &Basic, &Basic) -> PolyResult<Option<Bas
 
 /// The methods of summation in the order they are tried (one line for each).
 pub fn methods() -> Vec<SumMethod> {
-    Vec::new()
+    vec![
+        // Euler sums (harmonic numbers and polygamma functions) and series of zeta values
+        super::eulersums::euler_series_method,
+        // q-hypergeometric terms (q-Gosper, q-Zeilberger, the q-summation theorems)
+        super::qsums::q_sum,
+    ]
 }
 
 /// The value of the first method of [`methods`] which finds one.

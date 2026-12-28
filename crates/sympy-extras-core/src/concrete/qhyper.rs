@@ -195,7 +195,7 @@ fn expand(e: &Basic) -> R {
 pub(crate) fn dummy(name: &str) -> Basic {
     Dummy::new(name, &[]).0
 }
-fn is_qpochhammer(e: &Basic) -> bool {
+pub(crate) fn is_qpochhammer(e: &Basic) -> bool {
     matches!(e.head(), Head::Function(Function::QPochhammer))
 }
 pub(crate) fn has_nan_or_zoo(e: &Basic) -> bool {
