@@ -71,6 +71,35 @@ def _undecided_side(e: Expr, imaginary: Expr) -> Expr:
     return exp(mul(Integer(-2), pi, I, e, heaviside(mul(Integer(-1), imaginary), Integer(0))))
 
 
+def _side_of_negative_power(b: Expr, f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Optional[Expr]:
+    """For a base ``b`` whose leading term ``f = c*x**m`` (``m != 0``) is
+    negative for ``x`` going to ``0`` from the right (``c < 0``): the
+    leading coefficient of ``b - f``, whose imaginary part tells the side
+    of the negative real axis on which ``b`` lies (below it when negative,
+    where ``b**e`` is ``f**e*exp(-2*pi*I*e)``); ``None`` when ``f`` is not
+    such a term or the side is not known. SymPy corrected the side only for
+    a constant ``f`` (``m = 0``): ``sqrt(-x - I*x**2)`` came out as
+    ``I*sqrt(x) + ...`` where the function is ``-I*sqrt(x) + ...``
+    (sympy/sympy#32055 LS6)."""
+    if x.is_negative is True or not (x.is_positive is True or cdir == Integer(1) or cdir == Integer(0)):
+        return None
+    c, m = f.as_coeff_exponent(x)
+    if c.has(x) or m.is_zero is not False or m.is_real is not True or c.is_negative is not True:
+        return None
+    if mul(c, pow(x, m)) != f:
+        return None
+    try:
+        rest = add(b, mul(Integer(-1), f)).cancel()
+        if rest.is_zero is True:
+            return None
+        c1, _ = rest.leadterm(x, logx=logx, cdir=cdir)
+    except (ValueError, NotImplementedError):
+        return None
+    if c1.has(x):
+        return None
+    return c1
+
+
 class Pow(Expr):
     """An unevaluated power.
 
@@ -260,8 +289,15 @@ class Pow(Expr):
         if not m.is_number:
             raise NotImplementedError()
         maxpow = add(Integer(n), mul(Integer(-1), m, e))
+        # the order term of the result when the exponent of the leading power has a symbol: the binomial
+        # series kept to the relative order n leaves out a remainder x**(n + m*e), which O(x**n) contains
+        # only for m*e >= 0 (not SymPy's: the series at oo of (x + 1)**p for a positive p claimed
+        # O(x**(-3)) for the remainder x**(p - 3), sympy/sympy#32055 LO16)
+        symbolic_order: Optional[Expr] = None
         if maxpow.has(_Symbol):
             maxpow = Integer(n)
+            if mul(m, e).is_nonnegative is not True:
+                symbolic_order = order(pow(x, add(Integer(n), mul(m, e))), x)
         if maxpow.is_negative is True:
             return order(pow(x, mul(m, e)), x)
         if g.is_zero is True:
@@ -378,7 +414,14 @@ class Pow(Expr):
             else:
                 inco, inex = coeff_exp(pow(f, e))
         else:
-            inco, inex = coeff_exp(pow(f, e))
+            side = None if e.is_integer is True or m.is_zero is not False else _side_of_negative_power(
+                b, f, x, logx, cdir)
+            if side is not None and im(side).is_negative is True:
+                inco, inex = coeff_exp(mul(pow(f, e), pow(Integer(-1), mul(Integer(-2), e))))
+            elif side is not None and im(side).is_negative is None and im(side).is_zero is not True:
+                inco, inex = coeff_exp(mul(pow(f, e), _undecided_side(e, im(side))))
+            else:
+                inco, inex = coeff_exp(pow(f, e))
         res: Expr = Integer(0)
         for e1 in terms:
             ex = add(e1, inex)
@@ -390,6 +433,8 @@ class Pow(Expr):
                     res = add(res, order(pow(x, add(maxpow, mul(m, e))), x))
                 else:
                     res = add(res, order(pow(x, Integer(n)), x))
+                    if symbolic_order is not None and not short:
+                        res = add(res, symbolic_order)
             except NotImplementedError:
                 return exp(mul(e, log(b)))._eval_nseries(x, n, logx, cdir)
         return res
@@ -427,6 +472,12 @@ class Pow(Expr):
                     return exp(mul(e, log_leadterm))
             elif im(ndir).is_negative is None:
                 return mul(Pow(f, e).doit(), _undecided_side(e, im(ndir)))
+        elif e.is_integer is not True:
+            side = _side_of_negative_power(b, f, x, logx, cdir)
+            if side is not None and im(side).is_negative is True:
+                return mul(pow(f, e), pow(Integer(-1), mul(Integer(-2), e)))
+            if side is not None and im(side).is_negative is None and im(side).is_zero is not True:
+                return mul(pow(f, e), _undecided_side(e, im(side)))
         return pow(f, e)
 
     # PORTED FROM SYMPY: sympy/core/power.py:Pow.as_content_primitive

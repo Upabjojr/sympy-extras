@@ -129,6 +129,19 @@ def series(e: Expr, x: Optional[Symbol], x0: Expr, n: int, dir: str, logx: Optio
     1 - x**2/6 + O(x**4)
     >>> series(1/(x + 1), x, oo, 3, '+', None, Integer(0))
     -1/x**2 + 1/x + O(x**(-3), (x, oo))
+
+    A symbol declared negative is expanded as a plain one (the expression
+    is already written with what its sign gave); an exponential whose
+    exponent goes to ``-oo`` more slowly than a power is ``x**c*exp(r)``
+    expanded or the function itself, not ``O(x**n)``; the series of
+    ``sign`` of a complex argument is that of ``z/abs(z)`` (see
+    docs/conventions.md, "Branches, signs and symbolic exponents in
+    series").
+
+    >>> xn = Symbol('xn', negative=True)
+    >>> from sympy_extras.functions import sqrt
+    >>> series(sqrt(xn**2 + 1), xn, -oo, 3, '+', None, Integer(0))
+    -1/(2*xn) - xn + O(-1/xn**3, (xn, -oo))
     """
     from .order import Order, order
     from .power import pow
@@ -138,6 +151,13 @@ def series(e: Expr, x: Optional[Symbol], x0: Expr, n: int, dir: str, logx: Optio
     x = v
     if n < 0:
         raise ValueError("Number of terms should be nonnegative")
+    if x.is_nonpositive is True and x.is_zero is not True:
+        # the substitutions below (x -> -x, x -> -1/x, x -> x0 + x) keep the symbol, which tends to 0 from the
+        # right after them: a negative symbol would make sqrt(x**2) -x there, and the series of
+        # sqrt(x**2 + 1) at -oo came out as x + 1/(2*x) (sympy/sympy#32055 LS7). The expression is
+        # already written with what the sign gave; a plain symbol takes its place
+        plain = Dummy(x.name)
+        return series(e.subs(x, plain), plain, x0, n, dir, logx, cdir).subs(plain, x)
     dir, cdir = _direction(x0, dir, cdir)
     if not _is_zero_number(x0) and x0.is_infinite is True:
         from .numbers import Infinity
@@ -363,6 +383,12 @@ def lseries(e: Expr, x: Optional[Symbol], x0: Expr, dir: str, logx: Optional[Exp
         yield e
         return
     x = v
+    if x.is_nonpositive is True and x.is_zero is not True:
+        # a plain symbol for a negative one, as in series (sympy/sympy#32055 LS7)
+        plain = Dummy(x.name)
+        for si in lseries(e.subs(x, plain), plain, x0, dir, logx, cdir):
+            yield si.subs(plain, x)
+        return
     dir, cdir = _direction(x0, dir, cdir)
     if not _is_zero_number(x0) and x0.is_infinite is True:
         try:
@@ -429,7 +455,7 @@ def aseries(e: Expr, x: Symbol, n: int = 6, bound: int = 0, hir: bool = False) -
     >>> aseries(exp(1/x + exp(-x**2)), x, 3)
     1/(2*x**2) + 1/x + 1 + O(x**(-3), (x, oo))
     """
-    from .add import Add
+    from .add import Add, add
     from .function import expand_mul
     from .gruntz import mrv, rewrite
     from .numbers import oo
@@ -449,6 +475,10 @@ def aseries(e: Expr, x: Symbol, n: int = 6, bound: int = 0, hir: bool = False) -
         om, exps = mrv(e, x)
     except PoleError:
         return e
+    if len(om) == 0:
+        # free of x, or so once simplified (x**(1/log(x)) is E): the expression is its own expansion, as
+        # series gives it (ValueError('Length cannot be 0') from rewrite, sympy/sympy#32055 LO18)
+        return exps
     # one level up, x replaced by exp(x), the series of f(exp(x)) taken
     # and moved back with x replaced by log(x)
     if x in om:
@@ -481,11 +511,14 @@ def aseries(e: Expr, x: Symbol, n: int = 6, bound: int = 0, hir: bool = False) -
     s = expand_mul(s)
     # the hierarchical series
     if hir:
-        return s.subs(k, exp(logw))
+        return add(s.removeO().subs(k, exp(logw)), _order_at_infinity(s.getO(), k, logw, x))
     o = s.getO()
     removed = s.removeO()
-    terms = sorted(removed.args if isinstance(removed, Add) else (removed,),
-                   key=lambda t: _int_exponent(_as_expr(t), k))
+    unsorted = [_as_expr(t) for t in (removed.args if isinstance(removed, Add) else (removed,))]
+    if len({t.as_coeff_exponent(k)[1].as_coeff_Add()[1] for t in unsorted}) > 1:
+        # exponents of k which differ by symbols (k**(-p) and k**(1 - q)): no order is known
+        raise NotImplementedError('the exponents of the terms of %s are not comparable' % (removed,))
+    terms = sorted(unsorted, key=lambda t: _int_exponent(t, k))
     result: Expr = Integer(0)
     has_ord = False
     # the coefficients expanded recursively in their own mrv sets
@@ -494,6 +527,17 @@ def aseries(e: Expr, x: Symbol, n: int = 6, bound: int = 0, hir: bool = False) -
         coeff, expo = t.as_coeff_exponent(k)
         if coeff.has(x):
             snew = aseries(coeff, x, n, bound=bound - 1)
+            if snew.is_Order and not _is_zero_number(expo):
+                # a coefficient below every power (erfc(x) for exp(x**2)*erfc(x)): its bare order term
+                # times k**expo is the order term alone, the factor k free of x being dropped as a
+                # constant, and exp(x**2)*erfc(x) came out as O(x**(-n)) (sympy/sympy#32055 LO6). Its
+                # series at oo keeps the exponential scale, which k**expo then cancels; the coefficient
+                # stays unexpanded when that series is a bare order term too
+                snew = _with_scale(coeff, x, n, k, expo, logw)
+                result = result + snew
+                if snew.getO() is not None:
+                    has_ord = True
+                continue
             if has_ord and snew.getO() is not None:
                 break
             if snew.getO() is not None:
@@ -503,7 +547,47 @@ def aseries(e: Expr, x: Symbol, n: int = 6, bound: int = 0, hir: bool = False) -
             result = result + t
     if o is None or has_ord:
         return result.subs(k, exp(logw))
-    return (result + o).subs(k, exp(logw))
+    return add(result.subs(k, exp(logw)), _order_at_infinity(o, k, logw, x))
+
+
+def _order_at_infinity(o: Optional[Expr], k: Symbol, logw: Expr, x: Symbol) -> Expr:
+    """The order term ``O(k**n)`` of the series in the mrv variable ``k``
+    (at 0) as an order term at ``x = oo``, ``k`` being ``exp(logw)``. The
+    substitution in the order term cannot tell which symbol of ``logw``
+    is the variable when it has others (``-p*x``): ``O(1, p, x)`` was made
+    of it, an order at 0 in ``p`` and ``x`` which absorbed every term
+    (sympy/sympy#32055 LO4)."""
+    from .numbers import oo
+    from .order import Order, order
+    from .containers import Tuple
+    from sympy_extras.functions.elementary.exponential import exp
+    if o is None:
+        return Integer(0)
+    if isinstance(o, Order) and o.variables == (k,) and _is_zero_number(o.point[0]):
+        return order(o.expr.subs(k, exp(logw)), Tuple(x, oo))
+    return o.subs(k, exp(logw))
+
+
+def _with_scale(coeff: Expr, x: Symbol, n: int, k: Symbol, expo: Expr, logw: Expr) -> Expr:
+    """``coeff*k**expo`` with ``k = exp(logw)``, for a coefficient whose
+    asymptotic series is a bare order term: the series of the coefficient
+    at ``oo`` (``(1/x + ...)*exp(-x**2)/sqrt(pi)`` for ``erfc(x)``) times
+    the scale, or the product itself."""
+    from .function import expand_mul
+    from .numbers import oo
+    from sympy_extras.functions.elementary.exponential import exp
+    scale = exp(expo * logw)
+    exact = coeff * scale
+    try:
+        s = coeff.series(x, oo, n)
+    except (PoleError, NotImplementedError, ValueError, TypeError):
+        return exact
+    if s.is_Order:
+        return exact
+    product = expand_mul(s * scale)
+    if product.is_Order or product.getO() is None or product.has(k):
+        return exact
+    return product
 
 
 def _as_expr(b: object) -> Expr:
@@ -515,7 +599,9 @@ def _as_expr(b: object) -> Expr:
 def _int_exponent(t: Expr, k: Symbol) -> int:
     """``int`` of the exponent of ``k`` in the term (SymPy's sort key)."""
     from .numbers import Rational
-    e = t.as_coeff_exponent(k)[1]
+    # (the part of the exponent which is a number: the terms k**(-p), k**(1 - p) of (1/k + 1)**p differ by it,
+    # and a TypeError was raised for them, sympy/sympy#32055 LO16)
+    e = t.as_coeff_exponent(k)[1].as_coeff_Add()[0]
     if isinstance(e, Integer):
         return e.p
     if isinstance(e, Rational):

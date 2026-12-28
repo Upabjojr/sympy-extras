@@ -570,6 +570,54 @@ with mpmath.
   has the leading term `I/sqrt(x)` (SymPy has none) and the asymptotic
   series of `hyper([1, 2], [3], 1/x)` exists.
 
+### Fixed (SymPy #32055, group G)
+
+Series, leading terms and order terms (the series half of sympy/sympy#32055).
+
+- `exp(f)` of an `f` starting with a fractional power gave too weak an order
+  term, which `log` and `Pow` then took for `O(x**n)`: the series of
+  `log(1 + exp(sqrt(x)))` had `-x/8` for `x/8`, a limit was -1/8 for 1/8 (LS1).
+- The series of `exp(a)` with `a` going to `-oo` is `O(x**n)` only when `a`
+  does so like a negative power of `x` or faster than every multiple of
+  `log(x)`; `c*log(x) + r` gives `x**c*exp(r)` expanded and the leading term
+  `x**c*exp(r0)`, slower exponents the function itself: `x**(x + 1)` and
+  `x**(1 + 1/log(x))` (= `E*x`) were `O(x**3)`, a limit `oo` for 1 (LO2).
+- `O(x**-3, (x, oo))` no longer contains `x**a` for a symbol `a`: the series
+  at `oo` of `x**a*atan(x)`, `x**a*(1 + 1/x)` and `(x + 1)**q` were bare order
+  terms (LO1, LO2); the first term of `lseries` of `log(1 + x)*x**a` was 0
+  (LO1). A power with a symbolic exponent carries the remainder
+  `O(x**(n + m*e))` of its binomial series (`(x + 1)**p` at `oo` claimed
+  `O(x**-3)`); `aseries` of it raised `TypeError` (LO16).
+- Non-integer powers of a base whose leading term `c*x**m` is negative take
+  the side of the cut from the next term: `sqrt(-x - I*x**2)` is
+  `-I*sqrt(x) + ...`, its limit over `sqrt(x)` `-I` (was `I`) (LS6).
+- A symbol declared negative is expanded as a plain one in `series` and
+  `lseries`: the series of `sqrt(xn**2 + 1)` at `-oo` had the wrong sign (LS7).
+- `atan` of an argument with several poles going to `-oo`
+  (`atan(1/x - 1/x**2)` at 0) has the constant `-pi/2` (LS11); `atan2(y, b)`
+  on its cut takes the side of `y` (`atan2(-x, x - 1)` is `-pi + x + ...`)
+  (LS12); `sign` of a complex argument is expanded as `z/abs(z)` (it was the
+  constant `sign(z(0))`) (LS14).
+- Leading terms: a sum in which `x` occurs only in `log(x)` has its leading
+  term in powers of `1/log(x)` (`cos(1/log(x)) - 1` raised `RecursionError`,
+  its limit with `log(x)**2` was unevaluated) (LS5); terms which cancel on
+  the side of the expansion but not structurally (`I*sqrt(x)*sqrt(-x) - x`)
+  are compared at `x = -t**2` (LS16).
+- `Order.subs` of the variable by an expression of several symbols takes the
+  one symbol which moves it to its point (`O(1/x, (x, oo)).subs(x, p*y)` is
+  `O(1/y, (y, oo))` for a positive `p`; it was an order at 0 in `p` and `y`,
+  which absorbed the terms of every asymptotic series with a symbolic rate),
+  and raises `NotImplementedError` when the sign of a symbol decides the point
+  (`O(1/x**2, (x, oo)).subs(x, x*y)` was 0) (LO4, LO15).
+- `aseries` keeps the exponential scale of a coefficient smaller than every
+  power (`exp(x**2)*erfc(x)` was `O(x**-3)`, now `1/(sqrt(pi)*x) + ...`) (LO6),
+  and returns a constant itself (`ValueError: Length cannot be 0`) (LO18).
+- `f(a*x)` at `oo` with `a` of unknown sign raises `PoleError` instead of
+  returning terms with `zoo` (LO7).
+- Behaviour decisions in `docs/conventions.md`: "Order terms after a
+  substitution", "Exponentials of slowly diverging exponents in a series",
+  "Branches, signs and symbolic exponents in series".
+
 ### Fixed (SymPy #32025, group D)
 
 - `diophantine(..., permute=True)` applies the symmetries of each factor, not

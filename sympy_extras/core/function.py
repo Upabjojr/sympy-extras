@@ -276,7 +276,10 @@ class Application(Expr):
                 if len(e.args) == 1 and isinstance(e, Application):
                     e = e._rebuilt([e._args[0].cancel()])
                 term = e.subs(x, Integer(0))
-                if term.is_finite is False or isinstance(term, _NaN):
+                if term.is_finite is False or isinstance(term, _NaN) or (
+                        term.is_finite is not True and term.has(oo, neg(oo), zoo, nan)):
+                    # (an argument going to oo*sign(a) for a symbol a of unknown sign: the terms were
+                    # atan(zoo*a) + zoo*a/(zoo*a**2 + 1), not a series, sympy/sympy#32055 LO7)
                     raise PoleError("Cannot expand %s around 0" % (self,))
                 if _not_power_series(self, x, n, logx, cdir):
                     # (not SymPy's: sin(1 + x**(3/2)) was sin(1) + O(x**2), see _generic_function_nseries)
