@@ -3981,6 +3981,20 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 "with_regular_gammas" => {
                     sympy_extras_core::concrete::sum_checks::with_regular_gammas(&a[1], &a[2]).map_err(e)?
                 }
+                // (without_redundant_cases, value); (with_range_condition, value, f, i, a, b);
+                // (divergent_series, e) -> true | false; (term_at, f, i, j)
+                "without_redundant_cases" => {
+                    sympy_extras_core::concrete::sum_checks::without_redundant_cases(&a[1]).map_err(e)?
+                }
+                "with_range_condition" => {
+                    use sympy_extras_core::concrete::sum_checks::with_range_condition;
+                    with_range_condition(&a[1], &a[2], &a[3], &a[4], &a[5], false).map_err(e)?
+                }
+                "divergent_series" => {
+                    let found: bool = sympy_extras_core::simplify::hyperexpand::divergent_series(&a[1]).map_err(e)?;
+                    sympy_extras_core::core::logic::boolean(found)
+                }
+                "term_at" => sympy_extras_core::concrete::sum_checks::term_at(&a[1], &a[2], &a[3]).map_err(e)?,
                 "joined_cases" => {
                     sympy_extras_core::concrete::sum_checks::joined_cases(&a[1], &a[2], &a[3], &a[4], &a[5])
                         .map_err(e)?

@@ -135,13 +135,18 @@ fn exponent_of_or_zero(x: &Real) -> i64 {
     }
 }
 
-/// `1/gamma(u)`, 0 at a pole of the gamma function.
+/// `1/gamma(u)`, 0 at a pole of the gamma function; `None` where the value of
+/// gamma is beyond the exponents of the floats.
 pub(super) fn rgamma(u: &Complex, wp: usize) -> Option<Complex> {
     let (re, im) = parts(u);
     if im == Real::ZERO && re <= Real::ZERO && re == re.floor() {
         return Some(c_int(0, wp));
     }
-    Some(&c_int(1, wp) / &gamma(u, wp)?)
+    let value: Complex = gamma(u, wp)?;
+    if value == c_int(0, wp) {
+        return None;
+    }
+    Some(&c_int(1, wp) / &value)
 }
 
 fn digamma(u: &Complex, wp: usize) -> Option<Complex> {

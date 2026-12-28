@@ -478,22 +478,13 @@ pub fn eval_sum(f: &Basic, limits: &Limit, special_values: bool) -> OptR {
         },
     };
     if let Some(value) = found {
-        use crate::concrete::sum_checks::{
-            joined_cases, with_cases_at_joint_points, with_cases_at_the_ends, with_cases_at_zero_powers,
-            with_cases_below_a_bound, with_cases_on_reversed_ranges, with_point_cases, with_pole_cases,
-            with_range_condition,
+        let value: Basic = match checked_value(&value, &f, limits, special_values) {
+            // (a function evaluated by a check at a point where it raises: the checks take tribonacci(-1),
+            // fibonacci(0, x), ... as undefined, see sum_checks::term_at; another such point leaves the sum
+            // unevaluated rather than unchecked, or an error)
+            Err(PolyError::Value(_)) => return Ok(None),
+            other => other?,
         };
-        // (the sum of z**k*(k + 1)*binomial(n, k) from 2 was the sum of two Piecewise, without a case at z = 0)
-        let mut value: Basic = joined_cases(&merge_point_cases(&value)?, &f, i, a, b)?;
-        value = with_range_condition(&with_cases_below_a_bound(&value, &f, i, a, b)?, &f, i, a, b, false)?;
-        value = with_pole_cases(&value, &f, i, a, b, special_values)?;
-        value = with_point_cases(&value, &f, i, a, b, special_values)?;
-        if special_values {
-            value = with_cases_at_zero_powers(&value, &f, i, a, b)?;
-            value = with_cases_on_reversed_ranges(&value, &f, i, a, b)?;
-            value = with_cases_at_joint_points(&value, &f, i, a, b)?;
-        }
-        value = without_undefined_branches(&with_cases_at_the_ends(&value, &f, i, a, b)?, &f, limits)?;
         // (a pole in the range whatever the parameters: not evaluated)
         let unevaluated: Basic = crate::concrete::expr_with_limits::sum_(&f, &[tuple(limits)])?;
         return Ok(if value == unevaluated { None } else { Some(value) });
@@ -507,6 +498,32 @@ pub fn eval_sum(f: &Basic, limits: &Limit, special_values: bool) -> OptR {
         return eval_sum_direct(&f, limits);
     }
     Ok(None)
+}
+
+/// `value`, the sum of `f` over `limits` found by a method of [`eval_sum`], with
+/// the cases of [`crate::concrete::sum_checks`]: the limits below the range, the
+/// poles, the isolated values of the parameters, the ends of the range, the
+/// redundant cases dropped (`_checked_value`).
+fn checked_value(value: &Basic, f: &Basic, limits: &Limit, special_values: bool) -> R {
+    use crate::concrete::sum_checks::{
+        joined_cases, with_cases_at_joint_points, with_cases_at_the_ends, with_cases_at_zero_powers,
+        with_cases_below_a_bound, with_cases_on_reversed_ranges, with_point_cases, with_pole_cases,
+        with_range_condition, without_redundant_cases,
+    };
+    let (i, a, b) = limits;
+    // (the sum of z**k*(k + 1)*binomial(n, k) from 2 was the sum of two Piecewise, without a case at z = 0)
+    let mut value: Basic = joined_cases(&merge_point_cases(value)?, f, i, a, b)?;
+    value = with_range_condition(&with_cases_below_a_bound(&value, f, i, a, b)?, f, i, a, b, false)?;
+    value = with_pole_cases(&value, f, i, a, b, special_values)?;
+    value = with_point_cases(&value, f, i, a, b, special_values)?;
+    if special_values {
+        value = with_cases_at_zero_powers(&value, f, i, a, b)?;
+        value = with_cases_on_reversed_ranges(&value, f, i, a, b)?;
+        value = with_cases_at_joint_points(&value, f, i, a, b)?;
+    }
+    value = without_undefined_branches(&with_cases_at_the_ends(&value, f, i, a, b)?, f, limits)?;
+    // (the cases of the q-Chu-Vandermonde sum at c = 0, n = 1 and n = 2 had the value of the general branch)
+    without_redundant_cases(&value)
 }
 
 /// `f` with its exponentials of the index written as powers of new symbols,
@@ -1863,13 +1880,29 @@ fn difference_of_series(f: &Basic, i: &Basic, a: &Basic, b: &Basic) -> PolyResul
     };
     // (the short sums below the range by the terms, then the closed form where its tail is the series)
     let short: Vec<(Basic, Basic)> = short_sum_cases(f, i, a, b, &closed, &cond)?;
-    let cond: Basic = and_(&[
-        cond,
-        tail_from(f, i, a, true)?,
-        tail_from(f, i, &after, true)?,
-        no_zero_inside(f, i, a, b)?,
-    ]);
+    let cond: Basic = and_(&[cond, terms_condition(f, i, a, b)?]);
     Ok(Some(SeriesDifference { short, closed, cond }))
+}
+
+/// The part of the condition of [`difference_of_series`] which needs no series:
+/// the series from `a` and from `b + 1` are the sums of their terms
+/// ([`tail_from`]) and no term from `a` to `b` is a zero which ends them
+/// ([`no_zero_inside`]). The whole condition is `true` only when this part is
+/// (`_terms_condition`).
+fn terms_condition(f: &Basic, i: &Basic, a: &Basic, b: &Basic) -> R {
+    Ok(crate::core::logic::and_(&[
+        tail_from(f, i, a, true)?,
+        tail_from(f, i, &a2(b, &int(1))?, true)?,
+        no_zero_inside(f, i, a, b)?,
+    ]))
+}
+
+/// Whether [`terms_condition`] is `true`: its parts one by one, the cheapest
+/// first (no ratio of the terms), until one is not (`_terms_hold`).
+fn terms_hold(f: &Basic, i: &Basic, a: &Basic, b: &Basic) -> PolyResult<bool> {
+    Ok(is_true(&no_zero_inside(f, i, a, b)?)
+        && is_true(&tail_from(f, i, &a2(b, &int(1))?, true)?)
+        && is_true(&tail_from(f, i, a, true)?))
 }
 
 /// Whether the ratio `f(i + 1)/f(i)` of the terms has the factor `i - b` in its
@@ -1931,7 +1964,12 @@ fn hyperexpanded_sum(f: &Basic, limits: &Limit) -> OptR {
             // number of terms b - a + 1 only: for another b the two series are two continuations of the sum which
             // differ, and Karr's sum over a reversed range is minus the sum of the reversed terms there too)
             let backwards: Basic = subs(f, i, &s2(&a2(a, b)?, i)?)?;
-            let other: Option<SeriesDifference> = if backwards == *f {
+            let no_sum: bool = found.as_ref().map_or(true, |d| d.cond == false_());
+            // (beside a series from a with a condition, the reversed one is taken only under no condition: its
+            // series are summed only when the conditions which need no series hold, and they are a part of its
+            // condition: the reversed series of every sum whose condition was not True took a third of the time of
+            // the sums of z**k*p(k)*binomial(n, k), and were never taken)
+            let other: Option<SeriesDifference> = if backwards == *f || !(no_sum || terms_hold(&backwards, i, a, b)?) {
                 None
             } else {
                 difference_of_series(&backwards, i, a, b)?
@@ -1939,7 +1977,6 @@ fn hyperexpanded_sum(f: &Basic, limits: &Limit) -> OptR {
             // (when the series from a has no sum, or the reversed one is a closed form for all the parameters: a
             // terminating series in the reverse order is no better, and the two closed forms side by side as branches
             // lose the cases of the isolated values of the parameters (with_point_cases))
-            let no_sum: bool = found.as_ref().map_or(true, |d| d.cond == false_());
             if let Some(other) = other
                 .filter(|d| no_sum || (is_true(&d.cond) && !has_head(&d.closed, &|n| matches!(n.head(), Head::Hyper))))
             {

@@ -3,14 +3,27 @@ syntax, as SymPy's ``parse_expr`` reads them with its standard
 transformations.
 
 Numbers are integers or decimals (``Integer``, ``Float``; ``1/2`` is the
-quotient of two integers, ``Rational(1, 2)``); names are the constants
+quotient of two integers, ``Rational(1, 2)``), imaginary literals, each one
+number (``2j`` is ``2*I``, so that ``1/2j`` is ``-I/2``), and repeated
+decimals (``0.[3]`` is ``1/3``, ``1.2[34]`` is ``611/495``, one rational
+also without evaluation); names are the constants
 (``pi``, ``E``, ``I``, ``oo``, ...), the functions (``sin(x)``,
 ``log(x, 2)``, ``besselj(n, x)``: SymPy's names) and otherwise symbols, or
 undefined functions when called (``f(x)``), except the other names which
 SymPy calls (``Eq(x, y)``, ``O(x)``, ``S(1)``, ``diff(x**2, x)``) and the names of the Booleans and of the sets (``true``,
-``Reals``), which are outside the grammar; the operators are ``+``,
-``-``, ``*``, ``/``, ``**`` (right associative, binding tighter than a
-unary sign: ``-x**2`` is ``-(x**2)``), with parentheses and calls. The
+``Reals``), which are outside the grammar. Python's builtin functions are
+symbols as names (``id``, ``sum``) and, called, what ``parse_expr`` makes
+of them: ``abs(x)`` is ``Abs(x)``, ``max`` and ``min`` are ``Max`` and
+``Min``, ``pow(x, y)`` is ``x**y``; the others (``round(x)``, ``len(x)``)
+are outside the grammar. A call may say ``evaluate=True`` or
+``evaluate=False``, which decides for that call (``sin(0,
+evaluate=False)`` is the node ``sin(0)``; within ``evaluate(False)`` no
+function evaluates). The operators are ``+``,
+``-``, ``*``, ``/``, ``%`` (``Mod``), ``//`` (``floor`` of the quotient, as
+SymPy's ``Expr.__floordiv__``), ``**`` (right associative, binding tighter than a
+unary sign: ``-x**2`` is ``-(x**2)``), with parentheses and calls; without
+evaluation a chain ``x + y + z`` or ``x*y/z`` is one ``Add`` or ``Mul`` and a
+group in parentheses stays one term. The
 unevaluated nodes ``Integral``, ``Sum``, ``Product``, ``Limit`` and
 ``Derivative`` are read with SymPy's argument forms (``(x, 0, 1)``,
 ``x, 2``, ``(x, 2)``, ``dir='-'``) as far as the native nodes have them: an
@@ -44,6 +57,8 @@ x + x
 (Integral(x**2, (x, 0, 1)), Sum(k**(-2), (k, 1, oo)), Derivative(f(x), (x, 2)))
 >>> parse("Limit(1/x, x, 0, dir='-')"), parse('Integral(x*y, x, (y, 0, 1))')
 (Limit(1/x, x, 0, dir='-'), Integral(Integral(x*y, x), (y, 0, 1)))
+>>> parse('1/2j'), parse('0.[3]'), parse('(x + x) % y', evaluate=False), parse('7 // 2'), parse('abs(x)')
+(-I/2, 1/3, Mod(x + x, y), 3, Abs(x))
 """
 from __future__ import annotations
 
@@ -68,16 +83,32 @@ class ParseUnsupported(ValueError):
     """The text is outside the grammar of the native parser."""
 
 
-_TOKEN = re.compile(r'\s*(?:(?P<number>\d+\.\d*(?:[eE][-+]?\d+)?|\.\d+(?:[eE][-+]?\d+)?|\d+[eE][-+]?\d+|\d+)'
+# a number is one token: a repeated decimal (0.2[1]), or an integer or a decimal with an optional
+# imaginary suffix (2j, 2.5j: 1/2j is 1/(2*I), sympy/sympy#32051 PS1)
+_TOKEN = re.compile(r'\s*(?:(?P<number>(?:\d+\.\d*|\.\d*)\[\d+\]'
+                    r'|(?:\d+\.\d*(?:[eE][-+]?\d+)?|\.\d+(?:[eE][-+]?\d+)?|\d+[eE][-+]?\d+|\d+)[jJ]?)'
                     r'|(?P<name>[A-Za-z_][A-Za-z_0-9]*)'
                     r"""|(?P<string>'[^'\\]*'|"[^"\\]*")"""
-                    r'|(?P<op>\*\*|<=|>=|[-+*/(),=\[\]<>&|^~]))')
+                    r'|(?P<op>\*\*|//|<=|>=|[-+*/%(),=\[\]<>&|^~]))')
 
 #: a token: its kind ('number', 'name', 'string', 'op', 'end') and its text
 Token = tuple[str, str]
 
 #: the unevaluated nodes read with SymPy's argument forms
 _NODE_NAMES = frozenset({'Integral', 'Sum', 'Product', 'Limit', 'Derivative'})
+
+#: Python's builtin functions (``types.BuiltinFunctionType`` in ``builtins``, Python 3.10-3.12), which
+#: SymPy's ``parse_expr`` puts in its namespace: called, they are not undefined functions of those names
+#: (``abs(x)`` is ``Abs(x)``; sympy/sympy#32051 PS26); as names alone they are symbols
+_PYTHON_BUILTINS = frozenset({
+    'abs', 'aiter', 'all', 'anext', 'any', 'ascii', 'bin', 'breakpoint', 'callable', 'chr', 'compile', 'delattr',
+    'dir', 'divmod', 'eval', 'exec', 'format', 'getattr', 'globals', 'hasattr', 'hash', 'hex', 'id', 'input',
+    'isinstance', 'issubclass', 'iter', 'len', 'locals', 'max', 'min', 'next', 'oct', 'open', 'ord', 'pow', 'print',
+    'repr', 'round', 'setattr', 'sorted', 'sum', 'vars'})
+
+#: the builtins which name a function of the core (``parse_expr`` binds ``max`` and ``min`` to
+#: ``Max`` and ``Min``, and Python's ``abs`` calls ``Abs``)
+_BUILTIN_FUNCTIONS: dict[str, str] = {'abs': 'Abs', 'max': 'Max', 'min': 'Min'}
 
 
 @dataclass(frozen=True)
@@ -138,20 +169,28 @@ class _Parser:
         return e
 
     def sum(self) -> Expr:
-        e = self.product()
+        terms = [self.product()]
         while self.peek() in (('op', '+'), ('op', '-')):
             op = self.take()[1]
             right = self.product()
-            e = self.add(e, right if op == '+' else self.negate(right))
-        return e
+            terms.append(right if op == '+' else self.negate(right))
+        return self.add(*terms)
 
     def product(self) -> Expr:
-        e = self.unary()
-        while self.peek() in (('op', '*'), ('op', '/')):
+        factors = [self.unary()]
+        while self.peek() in (('op', '*'), ('op', '/'), ('op', '%'), ('op', '//')):
             op = self.take()[1]
             right = self.unary()
-            e = self.mul(e, right if op == '*' else self.power_of(right, -1))
-        return e
+            if op == '*':
+                factors.append(right)
+            elif op == '/':
+                factors.append(self.power_of(right, -1))
+            else:
+                # % and // bind as * and / do, from the left: x*y % z is (x*y) % z; their operands are
+                # read as the rest (without evaluation (x + x) % y is Mod(x + x, y), sympy/sympy#32051 PS11)
+                left = self.mul(*factors)
+                factors = [self.modulo(left, right) if op == '%' else self.floor_quotient(left, right)]
+        return self.mul(*factors)
 
     def unary(self) -> Expr:
         if self.peek() == ('op', '-'):
@@ -201,14 +240,32 @@ class _Parser:
         if self.peek() == ('op', '('):
             self.take()
             args: list[Expr] = []
+            evaluate: Optional[bool] = None
             if self.peek() != ('op', ')'):
-                args.append(self.sum())
-                while self.peek() == ('op', ','):
+                while True:
+                    if self.peek() == ('name', 'evaluate') and self.tokens[self.position + 1] == ('op', '='):
+                        evaluate = self.evaluate_keyword()
+                    elif evaluate is not None:
+                        raise ParseUnsupported('an argument after evaluate= in %r' % (self.text,))
+                    else:
+                        args.append(self.sum())
+                    if self.peek() != ('op', ','):
+                        break
                     self.take()
-                    args.append(self.sum())
             self.expect(')')
-            return self.function(value, args)
+            return self.function(value, args, self.evaluate if evaluate is None else evaluate, evaluate is not None)
         return self.name(value)
+
+    def evaluate_keyword(self) -> bool:
+        """The value of ``evaluate=True`` or ``evaluate=False`` in a call:
+        the caller's choice for that call (``sin(0, evaluate=False)`` is
+        the node, also without evaluation; sympy/sympy#32051 PS17)."""
+        self.take()
+        self.take()
+        kind, value = self.take()
+        if kind != 'name' or value not in ('True', 'False'):
+            raise ParseUnsupported('evaluate=%s in %r' % (value, self.text))
+        return value == 'True'
 
     # -- Piecewise: pairs of an expression and a Boolean formula
 
@@ -400,7 +457,23 @@ class _Parser:
     # -- the leaves and the nodes
 
     def number(self, text: str) -> Expr:
-        from .numbers import Float, Integer
+        from fractions import Fraction
+
+        from .numbers import Float, I, Integer, number_from_fraction
+        if text[-1] in 'jJ':
+            # an imaginary literal is one number, 2*I as parse_expr writes it: 1/2j is 1/(2*I) = -I/2 and
+            # 2j**2 is -4 (sympy/sympy#32051 PS1: SymPy read 1/2*I and 2*I**2)
+            return self.mul(self.number(text[:-1]), I)
+        if text[-1] == ']':
+            # a repeated decimal pre.post[repetend], an exact number: 0.[3] is 1/3, 1.5[0] is 3/2 (SymPy
+            # raised TypeError for a repetend of zeros, PS15) and one number also without evaluation
+            # (SymPy's was the unevaluated sum 0 + 0 + 1/3, PS31)
+            decimal, repetend = text[:-1].split('[')
+            pre, post = decimal.split('.')
+            scale = 10**len(post)
+            value = Fraction(int(pre or '0')) + Fraction(int(post or '0'), scale) \
+                + Fraction(int(repetend), scale*(10**len(repetend) - 1))
+            return number_from_fraction(value)
         if text.isdigit():
             return Integer(int(text))
         return Float(text)
@@ -415,20 +488,32 @@ class _Parser:
             raise ParseUnsupported('%s in %r' % (text, self.text))  # true, Reals: not symbols of that name
         return found if found is not None else Symbol(text)
 
-    def function(self, text: str, args: list[Expr]) -> Expr:
+    def function(self, text: str, args: list[Expr], evaluate: bool, keyword: bool = False) -> Expr:
+        """The call of ``text`` on ``args``, evaluated or not (``keyword``:
+        the call says ``evaluate=``, which only SymPy's functions take)."""
         from .function import Function
         from .numbers import Integer, Rational
+        if text in _PYTHON_BUILTINS:
+            if keyword:
+                raise ParseUnsupported('%s(..., evaluate=...) in %r' % (text, self.text))
+            if text == 'pow' and len(args) == 2:
+                return self.pow(args[0], args[1])
+            if text not in _BUILTIN_FUNCTIONS:
+                # round(x), len(x), sum(x), id(x): Python's functions, not undefined functions
+                # named so (sympy/sympy#32051 PS26); the bridge, if any, has Python's meaning
+                raise ParseUnsupported('%s(...) in %r' % (text, self.text))
+            text = _BUILTIN_FUNCTIONS[text]
         if text in ('Rational', 'Integer'):
-            if not all(isinstance(a, Integer) for a in args) or not 1 <= len(args) <= (2 if text == 'Rational' else 1):
+            if keyword or not all(isinstance(a, Integer) for a in args) \
+                    or not 1 <= len(args) <= (2 if text == 'Rational' else 1):
                 raise ParseUnsupported('%s of %s in %r' % (text, args, self.text))
             p, q = int(args[0]), (int(args[1]) if len(args) == 2 else 1)
             return Rational(p, q) if q != 1 else Integer(p)
         if text == 'Mod' and len(args) == 2:
             # Mod is an Application of the core, not a DefinedFunction: without
             # this it would be read as an undefined function named Mod
-            from .mod import Mod, mod
-            return mod(args[0], args[1]) if self.evaluate else Mod(args[0], args[1])
-        if not self.evaluate:
+            return self.modulo(args[0], args[1], evaluate)
+        if not evaluate:
             # the roots are functions which build powers: unevaluated ones here
             from .power import Pow
             if text == 'sqrt' and len(args) == 1:
@@ -437,9 +522,9 @@ class _Parser:
                 return Pow(args[0], Rational(1, 3))
             if text == 'root' and len(args) == 2 and isinstance(args[1], Integer) and int(args[1]) != 0:
                 return Pow(args[0], Rational(1, int(args[1])))
-        f = _function_of(text, self.evaluate, len(args))
+        f = _function_of(text, evaluate, len(args))
         if f is None:
-            if text in SYMPY_CALLABLE_NAMES:
+            if text in SYMPY_CALLABLE_NAMES or keyword:
                 # Eq(x, y), Derivative(f(x), x), O(x), S(1), diff(x**2, x): a class or
                 # a function of SymPy which this parser has not, not an undefined
                 # function of that name
@@ -455,13 +540,48 @@ class _Parser:
             pass  # no signature to check
         return as_expr_checked(f(*args), self.text)
 
-    def add(self, a: Expr, b: Expr) -> Expr:
+    def add(self, *terms: Expr) -> Expr:
+        """The sum of ``terms``; without evaluation one node for a chain
+        ``x + y + z`` (as SymPy's ``parse_expr`` builds it: the binary nodes
+        nested 500 deep made the printer recurse too deep, sympy/sympy#32051
+        PS16), a group in parentheses stays one term."""
         from .add import Add, add
-        return add(a, b) if self.evaluate else Add(a, b)
+        if len(terms) == 1:
+            return terms[0]
+        if not self.evaluate:
+            return Add(*terms)
+        e = terms[0]
+        for t in terms[1:]:
+            e = add(e, t)
+        return e
 
-    def mul(self, a: Expr, b: Expr) -> Expr:
+    def mul(self, *factors: Expr) -> Expr:
+        """The product of ``factors``, as :meth:`add` for the sums."""
         from .mul import Mul, mul
-        return mul(a, b) if self.evaluate else Mul(a, b)
+        if len(factors) == 1:
+            return factors[0]
+        if not self.evaluate:
+            return Mul(*factors)
+        e = factors[0]
+        for f in factors[1:]:
+            e = mul(e, f)
+        return e
+
+    def modulo(self, a: Expr, b: Expr, evaluate: Optional[bool] = None) -> Expr:
+        from .mod import Mod, mod
+        if not (self.evaluate if evaluate is None else evaluate):
+            return Mod(a, b)
+        try:
+            return mod(a, b)
+        except ZeroDivisionError:
+            # Mod(x, 0), x % 0: Python's error, which escaped sympify
+            raise ParseUnsupported('modulo by zero in %r' % (self.text,)) from None
+
+    def floor_quotient(self, a: Expr, b: Expr) -> Expr:
+        """``a // b``: the floor of the quotient, as SymPy's ``Expr.__floordiv__``."""
+        from sympy_extras.functions.elementary.integers import Floor, floor
+        quotient = self.mul(a, self.power_of(b, -1))
+        return floor(quotient) if self.evaluate else Floor(quotient)
 
     def negate(self, a: Expr) -> Expr:
         from .numbers import Integer, Number

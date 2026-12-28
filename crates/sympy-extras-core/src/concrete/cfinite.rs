@@ -1366,16 +1366,12 @@ pub fn cfinite_sum(f: &Basic, k: &Basic, a: &Basic, b: &Basic) -> R2 {
 
 /// The method of [`super::sum_methods`]: the sums of C-finite terms (a cheap
 /// test first: the term has one of the functions). The functions defined from
-/// an index on (`tribonacci`, `fibonacci(m, x)`) are taken in infinite sums
-/// only: the cases of [`eval_sum`](super::summations::eval_sum) evaluate a
-/// finite sum below its range (Karr's convention), where they raise
-/// `ValueError`; [`cfinite_sum`] sums them (`cfinite_sum_method`).
+/// an index on (`tribonacci`, `fibonacci(m, x)`) are summed over finite ranges
+/// too: the checks of [`eval_sum`](super::summations::eval_sum), which evaluate
+/// the summand below the range (Karr's convention), take a term which raises
+/// `ValueError` there as undefined (`cfinite_sum_method`).
 pub fn cfinite_sum_method(f: &Basic, i: &Basic, a: &Basic, b: &Basic) -> R2 {
     if !has_atoms(f) {
-        return Ok(None);
-    }
-    let bounded_below = |node: &Basic| family_of(node).is_some_and(|family| family.lowest().is_some());
-    if !matches!(b.head(), Head::Infinity) && f.preorder().iter().any(bounded_below) {
         return Ok(None);
     }
     cfinite_sum(f, i, a, b)

@@ -740,6 +740,8 @@ pub enum Matcher {
     BesselK,
     /// A family with coincident poles (`meijerlog.py`).
     Family(super::meijerlog::Sizes),
+    /// `G^{2,0}_{1,3}` of Bessel's `Y_n` (`meijerlog.py`).
+    BesselY,
 }
 
 /// A closed form of a Meijer G-function (`MeijerFormula`).
@@ -789,6 +791,7 @@ impl MeijerFormula {
             Matcher::ThreeOneOneThree => super::hyperexpand_tables::detect_3113(func_, &self.symbols)?,
             Matcher::BesselK => super::hyperexpand_tables::detect_besselk(func_, &self.symbols)?,
             Matcher::Family(sizes) => super::meijerlog::match_family(func_, &self.symbols, sizes)?,
+            Matcher::BesselY => super::meijerlog::match_bessely(func_, &self.symbols)?,
         };
         let Some((repl, newfunc)) = found else { return Ok(None) };
         Ok(Some(MeijerFormula::new(
@@ -2696,6 +2699,33 @@ fn diverges_at_one(function: &HyperFunction, z: &Basic) -> PolyResult<bool> {
     ))
 }
 
+/// Whether `e` has a function `hyper(ap, bq, z)` whose series diverges at its
+/// argument, a number: at 1 with one upper parameter more than lower ones and an
+/// excess of the lower parameters over the upper ones which is not positive
+/// ([`diverges_at_one`]), or with two upper parameters more or still more, at a
+/// `z` other than 0, unless the series ends (an upper parameter a nonpositive
+/// integer). Slater's theorem at such a point is no value: its series are
+/// infinite one by one and only their sum near the point has a limit
+/// (`_divergent_series`).
+pub fn divergent_series(e: &Basic) -> PolyResult<bool> {
+    for node in e.atoms(Some(&|n: &Basic| matches!(n.head(), Head::Hyper))) {
+        let (ap, bq, z) = hyper_parts(&node);
+        let function: HyperFunction = HyperFunction::new(&ap, &bq)?;
+        if diverges_at_one(&function, &z)? {
+            return Ok(true);
+        }
+        let ends = |a: &Basic| yes(a, Predicate::integer) && yes(a, Predicate::nonpositive);
+        if function.ap.len() > function.bq.len() + 1
+            && crate::core::assumptions::is_number(&z)
+            && crate::core::expr::is(&z, Predicate::zero) == Some(false)
+            && !function.ap.iter().any(ends)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Whether a coefficient of the series of `function` divides by zero: a lower
 /// parameter is a nonpositive integer `-m` and no upper one is a nonpositive
 /// integer `-n` with `n <= m`, which would end the series first (DLMF
@@ -3003,7 +3033,10 @@ fn with_opaque_parameters(expand_node: &dyn Fn(&Basic, &Basic, &Basic) -> R, ap:
 /// taken where they differ (`(x**6)**(-2/3)`, not `x**(-4)`). A Meijer
 /// G-function with `p = q` and `c* > 0` at 1, its singular point, has its value
 /// (`nan` in SymPy and mpmath) from the limit from inside or from one `3F2` at 1,
-/// checked numerically ([`meijerg_at_one`]); both in `docs/conventions.md`.
+/// checked numerically ([`meijerg_at_one`]); both in `docs/conventions.md`. Where
+/// it has neither, the function stays, also with `allow_hyper`: Slater's sum is
+/// refused when one of its series diverges at its argument
+/// ([`divergent_series`]).
 pub fn hyperexpand(f: &Basic, allow_hyper: bool, rewrite: Rewrite, place: Option<&Basic>) -> R {
     let expand_hyper = |ap: &Basic, bq: &Basic, z: &Basic| -> R {
         let function: HyperFunction = HyperFunction::new(ap.args(), bq.args())?;
@@ -3031,7 +3064,8 @@ pub fn hyperexpand(f: &Basic, allow_hyper: bool, rewrite: Rewrite, place: Option
                 &w,
                 &rest,
             )?;
-            if !same_values(&expanded, &whole)? {
+            // (the same expression either way when the two expansions are one: no numerical comparison)
+            if whole != expanded && !same_values(&expanded, &whole)? {
                 return Ok(whole);
             }
         }
@@ -3060,9 +3094,11 @@ pub fn hyperexpand(f: &Basic, allow_hyper: bool, rewrite: Rewrite, place: Option
             rewrite,
             place,
         )?;
-        if !has_infinity(&r) {
+        if !has_infinity(&r) && !divergent_series(&r)? {
             return Ok(r);
         }
+        // (the node stays; also where Slater's theorem leaves series which diverge at their argument, which
+        // allow_hyper let through)
         crate::functions::special::hyper::meijerg(&an, &aother, &bm, &bother, z)
     };
     // The planner signals that no chain of shift operators reaches a function

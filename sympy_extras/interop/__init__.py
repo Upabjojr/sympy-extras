@@ -1954,11 +1954,9 @@ class SymPyBridge(Bridge):
         return from_sympy(a)
 
     def parse(self, text: str, evaluate: bool) -> Basic:
-        from sympy.parsing.sympy_parser import parse_expr
-        parsed = parse_expr(text, evaluate=evaluate)
-        if not isinstance(parsed, SymPyBasic):
-            raise ValueError("cannot parse %r" % (text,))
-        return from_sympy(parsed)
+        # parse_expr with the standard transformations corrected (sympy/sympy#32051)
+        from sympy_extras.interop.parsing import parse_with_sympy
+        return from_sympy(parse_with_sympy(text, evaluate))
 
     def numeric(self, e: Expr, dps: int) -> Optional[mpmath.mpc]:
         return _sympy_numeric(e, dps)

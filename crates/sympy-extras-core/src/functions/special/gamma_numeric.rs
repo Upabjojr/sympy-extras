@@ -47,7 +47,8 @@ fn c_int(n: i64, wp: usize) -> Complex {
     complex_real(real_int(&Int::from(n), wp), wp)
 }
 
-/// `gamma(z)` to `prec` bits, `None` at a pole.
+/// `gamma(z)` to `prec` bits, `None` at a pole and beyond the exponents of
+/// the floats (mpmath's are unbounded).
 pub fn gamma(z: &Complex, prec: usize) -> Option<Complex> {
     if is_pole(z) {
         return None;
@@ -64,8 +65,19 @@ pub fn gamma(z: &Complex, prec: usize) -> Option<Complex> {
         let pz: Complex = &pi * &z;
         let i: Complex = complex(real_int(&Int::ZERO, wp), real_int(&Int::ONE, wp));
         let (a, b) = ((&i * &pz).exp(), (-(&i * &pz)).exp());
+        if [&a, &b].iter().any(|e| {
+            let (er, ei) = parts(e);
+            er.repr().is_infinite() || ei.repr().is_infinite()
+        }) {
+            // far from the real axis: dashu panics on arithmetic with an infinity
+            return None;
+        }
         let sin: Complex = &(&a - &b) / &(&c_int(2, wp) * &i);
-        &pi / &(&sin * &g)
+        let below: Complex = &sin * &g;
+        if is_zero_complex(&below) {
+            return None;
+        }
+        &pi / &below
     } else {
         gamma_shifted(&z, wp)?
     };
@@ -624,4 +636,20 @@ pub fn upper_gamma(a: &Complex, x: &Complex, prec: usize) -> Option<Complex> {
         &gamma(&aa, wp)? - &lower
     };
     Some(finish(&value, prec, real))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Far from the real axis `sin(pi*z)` is beyond the exponents of the
+    /// floats: no value, where dashu panicked.
+    #[test]
+    fn no_gamma_beyond_the_exponents_of_the_floats() {
+        let far = |sign: i64| complex(real_rat(&rat(1, 4), 100), real_int(&(Int::from(sign) << 70), 100));
+        assert!(gamma(&far(1), 80).is_none());
+        assert!(gamma(&far(-1), 80).is_none());
+        assert!(gamma(&c_int(-3, 100), 80).is_none());
+        assert!(gamma(&complex_real(real_rat(&rat(-1, 2), 100), 100), 80).is_some());
+    }
 }

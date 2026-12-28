@@ -251,3 +251,32 @@ def test_line_element_and_rejections() -> None:
         Metric([[1, 1], [1, 1]], [x, y]).inverse
     with pytest.raises(ValueError):
         Metric([[1, 0], [0, 0]], [x, y]).inverse
+
+
+def test_geodesic_parameter_is_not_a_coordinate() -> None:
+    # the pattern of sympy/sympy#32050 DG4 and DG8 (coordinates substituted one after the other): with the
+    # parameter t one of the coordinates, the equations had t(t) and a(t(t)); a symbol of the metric (the
+    # mass m) would be mixed with the parameter in the same way
+    A = Function('a')
+    with pytest.raises(ValueError, match='parameter t'):
+        Metric([[-1, 0], [0, A(t)**2]], [t, x]).geodesic_equations(t)
+    with pytest.raises(ValueError, match='parameter m'):
+        _schwarzschild().geodesic_equations(m)
+    assert len(Metric([[-1, 0], [0, A(t)**2]], [t, x]).geodesic_equations(s)) == 2
+
+
+def test_sympy_32050_diffgeom_items() -> None:
+    # DG6: the derivative of Abs, re, conjugate of a real coordinate was 0 in sympy.diffgeom; by hand
+    xr, yr = Symbol('x', real=True), Symbol('y', real=True)
+    plane = Metric([[1, 0], [0, 1]], [xr, yr])
+    from sympy_extras.functions import Abs, conjugate, re, sign
+    assert plane.gradient(Abs(xr)) == [sign(xr), 0]
+    assert plane.gradient(re(xr)) == [1, 0] and plane.gradient(conjugate(xr)) == [1, 0]
+    assert plane.gradient(Abs(xr*yr)) == [yr*sign(xr*yr), xr*sign(xr*yr)]
+    assert plane.gradient(Abs(xr)**2) == [2*xr, 0]
+    derivative = plane.gradient(Abs(xr)*xr)[0]                     # x*sign(x) + Abs(x) = 2*Abs(x)
+    assert [derivative.subs(xr, Integer(v)) for v in (3, -2, 0)] == [6, 4, 0]
+    # DG12: the zero vector field is valid input
+    spherical = Metric([[1, 0, 0], [0, r**2, 0], [0, 0, r**2*sin(theta)**2]], [r, theta, phi])
+    assert spherical.lower([0, 0, 0]) == [0, 0, 0] and spherical.divergence([0, 0, 0]) == 0
+    assert spherical.covariant_derivative([0, 0, 0]) == ExprMatrix.zeros(3, 3)

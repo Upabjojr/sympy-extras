@@ -72,6 +72,29 @@ fn together(e: &Basic) -> R {
     crate::polys::rationaltools::together(e, false, true)
 }
 
+/// `nan` for a `ValueError`: a function which is not defined at a point.
+fn undefined_soft(r: R) -> R {
+    match r {
+        Err(PolyError::Value(_)) => Ok(Basic::nan()),
+        other => other,
+    }
+}
+
+/// The term of `f` at `i = j`: `nan` where a function of it is not defined and
+/// raises `ValueError` (`tribonacci(-1)`, `fibonacci(0, x)`), as for a term
+/// `1/0`. The checks evaluate the summand and the closed forms below the range
+/// (Karr's convention), where the sum of such a summand is not defined
+/// (`term_at`).
+pub fn term_at(f: &Basic, i: &Basic, j: &Basic) -> R {
+    undefined_soft(subs(f, i, j))
+}
+
+/// `e` after the substitution `rule`, evaluated: `nan` where a function of it
+/// is not defined and raises `ValueError` ([`term_at`]) (`value_at`).
+pub fn value_at(e: &Basic, rule: &HashMap<Basic, Basic>) -> R {
+    undefined_soft(xreplace_evaluated(e, rule))
+}
+
 /// A value of a symbol which is no integer: `(7*(3 + index) + 2)/5`.
 fn sample(index: usize) -> R {
     Basic::rational(Int::from(7 * (3 + index as i64) + 2), Int::from(5))
@@ -1177,12 +1200,12 @@ fn gamma_poles(f: &Basic, i: &Basic, a: &Basic) -> PolyResult<Vec<Basic>> {
 /// `0/0`; the index first gives `0`, and the point first `binomial(n, k)`,
 /// the factor `k` cancelled) (`_undefined_term`).
 fn undefined_term(f: &Basic, i: &Basic, j: &Basic, point: &Rule) -> PolyResult<bool> {
-    if undefined_in(&xreplace_evaluated(&subs(f, i, j)?, point)?) {
+    if undefined_in(&value_at(&term_at(f, i, j)?, point)?) {
         return Ok(true);
     }
     let mut together: Rule = point.clone();
     together.insert(i.clone(), j.clone());
-    Ok(undefined_in(&xreplace_evaluated(f, &together)?))
+    Ok(undefined_in(&value_at(f, &together)?))
 }
 
 /// Whether `value` is a number at one of a few small values of the symbols
@@ -1287,7 +1310,7 @@ fn undefined_before_the_pole(
         }
         let mut defined: bool = true;
         for j in first..=last {
-            defined = defined && !undefined_in(&xreplace_evaluated(&subs(f, i, &int(j))?, &point)?);
+            defined = defined && !undefined_in(&value_at(&term_at(f, i, &int(j))?, &point)?);
         }
         if defined {
             return Ok(true);
@@ -1549,10 +1572,10 @@ fn wrong_below_the_range(
         let at_end: Rule = Rule::from([end.clone()]);
         let mut terms: Vec<Basic> = Vec::new();
         for t in 1..=below {
-            terms.push(subs(f, i, &sub(a, &int(t))?)?);
+            terms.push(term_at(f, i, &sub(a, &int(t))?)?);
         }
-        let direct: Basic = xreplace_evaluated(&neg(&add(&terms)?)?, &at_end)?;
-        let at: Basic = xreplace_evaluated(value, &at_end)?;
+        let direct: Basic = value_at(&neg(&add(&terms)?)?, &at_end)?;
+        let at: Basic = value_at(value, &at_end)?;
         if !undefined_in(&direct)
             && (undefined || !undefined_in(&at))
             && at != direct
@@ -1575,7 +1598,7 @@ fn wrong_below_the_range(
                 }
                 let rule: Rule = Rule::from([(s.clone(), number)]);
                 let at_both: Rule = Rule::from([(end.0.clone(), xreplace_evaluated(&end.1, &rule)?)]);
-                let at: Basic = xreplace_evaluated(&xreplace_evaluated(value, &rule)?, &at_both)?;
+                let at: Basic = value_at(&value_at(value, &rule)?, &at_both)?;
                 if !undefined_in(&at) && numerically_different(&at, &Basic::zero()) {
                     return Ok(true);
                 }
@@ -1585,27 +1608,120 @@ fn wrong_below_the_range(
     Ok(false)
 }
 
+/// The terms below the lower limit at which a summand is looked at for one which
+/// is undefined whatever the parameters (`_TERMS_BELOW`).
+const TERMS_BELOW: i64 = 12;
+
+/// The farthest integer pole of a summand below the lower limit which is looked
+/// at (`_FARTHEST_POLE_BELOW`).
+const FARTHEST_POLE_BELOW: i64 = 40;
+
+/// The least `t >= 1` such that the term of `f` at `i = a - t` is undefined
+/// (`nan` or `zoo`, the index substituted first) for every value of the
+/// parameters, among the first terms below `a` and the integer poles of `f` not
+/// far below it; `None` when none is found (`_first_undefined_below`).
+fn first_undefined_below(f: &Basic, i: &Basic, a: &Basic) -> PolyResult<Option<i64>> {
+    let mut candidates: BTreeSet<i64> = (1..=TERMS_BELOW).collect();
+    if let Some(start) = as_int(a) {
+        for root in linear_poles(f, i)? {
+            let distance: Option<i64> = as_int(&root).and_then(|r| start.checked_sub(r));
+            candidates.extend(distance.filter(|d| (1..=FARTHEST_POLE_BELOW).contains(d)));
+        }
+    }
+    for t in candidates {
+        if undefined_in(&term_at(f, i, &sub(a, &int(t))?)?) {
+            return Ok(Some(t));
+        }
+    }
+    Ok(None)
+}
+
+/// The condition `b >= c` under which `value`, a closed form of the sum of `f`
+/// from `a` to `b`, has the value of the sum, when it is a number at an upper
+/// limit below `a` where a term of the reversed range is undefined whatever the
+/// parameters, so that the sum is: by Karr's convention the sum up to `b < a -
+/// 1` is `-(f(b + 1) + ... + f(a - 1))`. `c` is the first undefined term `a - t`
+/// when `value` has the value of the sum at every upper limit from `a - 1` down
+/// to it (or is undefined there, a point which gets a case of its own
+/// afterwards), the first limit where it has another value otherwise. Only for
+/// an integer symbol of `b`: a symbol which is no integer has these values at
+/// isolated points where the sum is not defined, which get no case. `None` when
+/// `value` is not shown to be a number there (`_defined_down_to`).
+fn defined_down_to(value: &Basic, f: &Basic, i: &Basic, a: &Basic, b: &Basic) -> OptR {
+    use crate::concrete::summations::numerically_different;
+    use crate::core::relational::ge;
+    let Some(t) = first_undefined_below(f, i, a)? else {
+        return Ok(None);
+    };
+    let mut shown: bool = false;
+    for further in 0..3i64 {
+        let Some(end) = last_of_the_sum(a, b, -t - further)?.filter(|end| yes(&end.0, Predicate::integer)) else {
+            return Ok(None);
+        };
+        if !undefined_in(&value_at(value, &Rule::from([end]))?) {
+            shown = true;
+            break;
+        }
+    }
+    if !shown {
+        return Ok(None);
+    }
+    for below in 0..t {
+        // (the upper limit a - 1 - below, whose reversed range has the terms from a - below on, all defined)
+        let Some(end) = last_of_the_sum(a, b, -below)? else {
+            return ge(b, a).map(Some);
+        };
+        let at_end: Rule = Rule::from([end]);
+        let mut terms: Vec<Basic> = Vec::new();
+        for u in 1..=below {
+            terms.push(term_at(f, i, &sub(a, &int(u))?)?);
+        }
+        let direct: Basic = value_at(&neg(&add(&terms)?)?, &at_end)?;
+        let at: Basic = value_at(value, &at_end)?;
+        if undefined_in(&at) {
+            // (an isolated value where the closed form is undefined and the sum is not gets a case of its own
+            // afterwards: the empty sum at n = 0 of (-1)**k*binomial(n, k)/(k + 2) from 0 to n - 1)
+            continue;
+        }
+        if at != direct && expand_method(&sub(&at, &direct)?)? != Basic::zero() && numerically_different(&at, &direct) {
+            return ge(b, &sub(a, &int(below))?).map(Some);
+        }
+    }
+    ge(b, &sub(a, &int(t))?).map(Some)
+}
+
 /// `value`, a closed form of the sum of `f` from `a` to `b`, on the condition
 /// `b >= a` and the unevaluated sum elsewhere, when it is shown not to be the
 /// sum for an upper limit below the lower one (the empty sum, 0, or one of
 /// Karr's convention); with `undefined` also when it is no number there and
-/// the sum is one (`with_range_condition`).
+/// the sum is one.
+///
+/// A closed form which is a number where a term of the reversed range is
+/// undefined whatever the parameters, so that the sum is, is not its value there
+/// either: for an integer symbol of `b` it is given on the condition `b >= c`,
+/// `c` the first such term (or `a`), and the unevaluated sum below
+/// ([`defined_down_to`]). The sum of `(-1)**k*binomial(n, k)/(k + 1)` from 0 to
+/// `n` was `1/(n + 1)`, `-1` at `n = -2`, where it is minus the term at `k =
+/// -1`, `0/0` (`with_range_condition`).
 pub fn with_range_condition(value: &Basic, f: &Basic, i: &Basic, a: &Basic, b: &Basic, undefined: bool) -> R {
-    let reached: Basic = reaches(a, b)?;
+    let mut reached: Basic = reaches(a, b)?;
     let branches: Branches = branches_of(value);
-    if is_true(&reached)
-        || is_false(&reached)
-        || (branches.len() > 1 && has_sum(&branches[branches.len() - 1].0))
-        || !wrong_below_the_range(value, f, i, a, b, undefined)?
-    {
+    if is_true(&reached) || is_false(&reached) || (branches.len() > 1 && has_sum(&branches[branches.len() - 1].0)) {
         // (a value by cases on the upper limit has those of eval_sum_hyper)
         return Ok(value.clone());
+    }
+    if !wrong_below_the_range(value, f, i, a, b, undefined)? {
+        let Some(down_to) = defined_down_to(value, f, i, a, b)? else {
+            return Ok(value.clone());
+        };
+        reached = down_to;
     }
     let of_limit = b.free_symbols();
     let mut pieces: Branches = Vec::new();
     for (e, condition) in branches {
-        // (the cases Eq(n, 0), ... were computed there)
-        let kept: bool = is_equality(&condition) && !condition.free_symbols().is_disjoint(&of_limit);
+        // (the cases Eq(n, 0), ... were computed there, also those Eq(n, -2) | Eq(n, -1) of several points)
+        let kept: bool =
+            disjuncts(&condition).iter().all(is_equality) && !condition.free_symbols().is_disjoint(&of_limit);
         let condition: Basic = if kept {
             condition
         } else {
@@ -1630,7 +1746,7 @@ fn sum_at(f: &Basic, i: &Basic, a: &Basic, b: &Basic, rule: &Rule) -> OptR {
     let mut terms: Vec<Basic> = Vec::new();
     for j in if reversed { 1..-length } else { 0..length + 1 } {
         let at: Basic = add(&[if reversed { high.clone() } else { low.clone() }, int(j)])?;
-        terms.push(xreplace_evaluated(&subs(f, i, &at)?, rule)?);
+        terms.push(value_at(&term_at(f, i, &at)?, rule)?);
     }
     let total: Basic = add(&terms)?;
     let value: Basic = if reversed { neg(&total)? } else { total };
@@ -2277,7 +2393,7 @@ pub fn with_cases_at_the_ends(value: &Basic, f: &Basic, i: &Basic, a: &Basic, b:
             continue;
         };
         let rule: Rule = Rule::from([end.clone()]);
-        if !undefined_in(&xreplace_evaluated(value, &rule)?)
+        if !undefined_in(&value_at(value, &rule)?)
             && !crate::special_values::lower_gamma_pole(value, &vec![end.clone()])?
         {
             // (also at a pole of an incomplete gamma function times a factor which vanishes there: see
@@ -2432,4 +2548,207 @@ fn may_be_taken(branches: &[(Basic, Basic)], position: usize, rule: &Rule) -> Po
         }
     }
     Ok(true)
+}
+
+/// The factors with a symbol of the denominator of `e` as written (not
+/// cancelled); `None` when they are not found (`_denominator_factors`).
+fn denominator_factors(e: &Basic) -> PolyResult<Option<Vec<Basic>>> {
+    let den: Basic = crate::core::expr::as_numer_denom(e)?.1;
+    if den.free_symbols().is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    let found = polynomial_soft(crate::polys::polytools::factor_list(&den, &[]))?;
+    Ok(found.map(|(_, factors)| {
+        factors
+            .into_iter()
+            .map(|(factor, _)| factor)
+            .filter(|factor| !factor.free_symbols().is_empty())
+            .collect()
+    }))
+}
+
+/// Whether `u - v` cancels to 0; `false` when it cannot be cancelled.
+fn cancels(u: &Basic, v: &Basic) -> PolyResult<bool> {
+    let difference = polynomial_soft(crate::polys::polytools::cancel(&sub(u, v)?, &[]))?;
+    Ok(difference == Some(Basic::zero()))
+}
+
+/// Whether `v` is the function `u` of its symbols (their difference cancels to
+/// 0) and is defined wherever `u` is: each factor of its denominator divides
+/// that of `u` (up to the sign) (`_same_function`).
+fn same_function(u: &Basic, v: &Basic) -> PolyResult<bool> {
+    if undefined_in(v) || has_sum(v) || (u != v && !cancels(u, v)?) {
+        return Ok(false);
+    }
+    let (Some(of_u), Some(of_v)) = (denominator_factors(u)?, denominator_factors(v)?) else {
+        return Ok(false);
+    };
+    for f in &of_v {
+        let mut divides: bool = false;
+        for g in &of_u {
+            divides = divides
+                || expand_method(&sub(f, g)?)? == Basic::zero()
+                || expand_method(&add(&[f.clone(), g.clone()])?)? == Basic::zero();
+        }
+        if !divides {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether the branches `later` of a `Piecewise` have the value `e` wherever the
+/// `point` (equations for some of the symbols) holds: each branch which may be
+/// taken there has the value of `e` where its condition holds (at the point of
+/// an equation, as a function of the symbols elsewhere), and one of them holds
+/// whatever the other symbols (`_given_by_the_others`).
+fn given_by_the_others(e: &Basic, later: &[(Basic, Basic)], point: &Rule) -> PolyResult<bool> {
+    let at: Basic = value_at(e, point)?;
+    if undefined_in(&at) || has_sum(&at) {
+        return Ok(false);
+    }
+    // (the points of the branches before: a branch at one of them is not taken there)
+    let mut taken: Vec<Rule> = Vec::new();
+    for (x, condition) in later {
+        let held: Basic = match xreplace_evaluated(condition, point) {
+            Err(PolyError::Type(_) | PolyError::Value(_)) => return Ok(false),
+            other => other?,
+        };
+        if is_false(&held) {
+            continue;
+        }
+        let there: Basic = value_at(x, point)?;
+        if is_true(&held) {
+            return same_function(&at, &there);
+        }
+        let inner: Vec<Option<Point>> = disjuncts(&held)
+            .iter()
+            .map(crate::special_values::condition_point)
+            .collect::<PolyResult<_>>()?;
+        if let Some(points) = inner.into_iter().collect::<Option<Vec<Point>>>() {
+            for p in points {
+                let rule: Rule = p.into_iter().collect();
+                if taken
+                    .iter()
+                    .any(|before| before.iter().all(|(s, v)| rule.get(s) == Some(v)))
+                {
+                    continue;
+                }
+                if !same_function(&value_at(&at, &rule)?, &value_at(&there, &rule)?)? {
+                    return Ok(false);
+                }
+                taken.push(rule);
+            }
+        } else if !same_function(&at, &there)? {
+            return Ok(false);
+        }
+    }
+    Ok(false)
+}
+
+/// Values of the other symbols at which a case to drop is compared with the
+/// branches after it (`_SAMPLE_RATIONALS`, `_SAMPLE_INTEGERS`).
+const SAMPLE_RATIONALS: [(i64, i64); 3] = [(3, 7), (-5, 11), (13, 5)];
+const SAMPLE_INTEGERS: [(i64, i64); 3] = [(3, 1), (5, 1), (2, 1)];
+
+/// Three points of the `symbols` (integers for an integer symbol), allowed by
+/// their facts; `None` when a symbol allows none (`_samples`).
+fn samples_of(symbols: &[Basic]) -> PolyResult<Option<Vec<Rule>>> {
+    let mut found: Vec<Rule> = Vec::new();
+    for j in 0..3 {
+        let mut point: Rule = Rule::new();
+        for (index, s) in symbols.iter().enumerate() {
+            let values: &[(i64, i64); 3] = if yes(s, Predicate::integer) {
+                &SAMPLE_INTEGERS
+            } else {
+                &SAMPLE_RATIONALS
+            };
+            let mut allowed: Option<Basic> = None;
+            for shift in 0..3 {
+                let (p, q) = values[(j + index + shift) % 3];
+                let value: Basic = Basic::rational(Int::from(p), Int::from(q))?;
+                if allowed.is_none() && allowed_value(s, &value) {
+                    allowed = Some(value);
+                }
+            }
+            let Some(value) = allowed else { return Ok(None) };
+            point.insert(s.clone(), value);
+        }
+        found.push(point);
+    }
+    Ok(Some(found))
+}
+
+/// Whether the `Piecewise` `current` and `candidate` (without a case) have the
+/// same defined values at the `point`, the other symbols given sample values
+/// first: the comparison of [`given_by_the_others`] substitutes the point first,
+/// and `x*x**(-a - 1)` is 0 at `x = 0` then, `nan` at `x = 0` for every number `a
+/// > -1` (`_same_at_samples`).
+fn same_at_samples(current: &Basic, candidate: &Basic, point: &Rule) -> PolyResult<bool> {
+    let mut symbols: BTreeSet<Basic> = symbols_of(current);
+    symbols.extend(symbols_of(candidate));
+    symbols.retain(|s| !point.contains_key(s));
+    let Some(samples) = samples_of(&by_sort_key(symbols))? else {
+        return Ok(false);
+    };
+    for sample in samples {
+        let u: Basic = value_at(&value_at(current, &sample)?, point)?;
+        let v: Basic = value_at(&value_at(candidate, &sample)?, point)?;
+        let unusable = |e: &Basic| undefined_in(e) || has_sum(e) || !e.free_symbols().is_empty();
+        if unusable(&u) || unusable(&v) || (u != v && !cancels(&u, &v)?) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// `value` without the cases at points (a condition of equations `Eq(s, c)`, or
+/// a disjunction of them) where the branches after them are shown to have the
+/// same value: the case at the point is dropped when every later branch which
+/// may be taken there has its value, as a function of the symbols the point
+/// leaves free, and is defined wherever it is ([`given_by_the_others`]), and the
+/// values with the case and without it agree at the point when the other symbols
+/// are given sample values first ([`same_at_samples`]). A case is kept where
+/// this is not shown. The cases at `c = 0, n = 1` and `n = 2` of the
+/// q-Chu-Vandermonde sum, whose values were those of the general branch,
+/// unsimplified, were left (`without_redundant_cases`).
+pub fn without_redundant_cases(value: &Basic) -> R {
+    if !is_piecewise(value) {
+        return Ok(value.clone());
+    }
+    let branches: Branches = branches_of(value);
+    let mut kept: Branches = Vec::new();
+    for (position, (e, condition)) in branches.iter().enumerate() {
+        let mut points: Vec<Rule> = Vec::new();
+        let mut solved: bool = true;
+        for c in disjuncts(condition) {
+            match crate::special_values::condition_point(&c)? {
+                Some(p) if !p.is_empty() => points.push(p.into_iter().collect()),
+                _ => solved = false,
+            }
+        }
+        if solved && position < branches.len() - 1 {
+            let mut redundant: bool = true;
+            for p in &points {
+                redundant = redundant && given_by_the_others(e, &branches[position + 1..], p)?;
+            }
+            if redundant {
+                // (and the same values with the other symbols given first)
+                let current: Basic = piecewise(&[&kept[..], &branches[position..]].concat())?;
+                let candidate: Basic = piecewise(&[&kept[..], &branches[position + 1..]].concat())?;
+                for p in &points {
+                    redundant = redundant && same_at_samples(&current, &candidate, p)?;
+                }
+                if redundant {
+                    continue;
+                }
+            }
+        }
+        kept.push((e.clone(), condition.clone()));
+    }
+    if kept.len() == branches.len() {
+        Ok(value.clone())
+    } else {
+        piecewise(&kept)
+    }
 }

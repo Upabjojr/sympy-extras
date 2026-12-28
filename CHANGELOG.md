@@ -280,6 +280,54 @@ with mpmath.
 - Behaviour in docs/conventions.md, *Limits with unevaluated objects,
   pieces and cuts*.
 
+### Fixed (SymPy #32050, group D)
+
+- `OrthogonalCoordinates.from_transformation` raises `ValueError` for a
+  coordinate whose tangent vector is identically zero (`(u, v, 0)` in
+  `u, v, w`: every operator gave `nan` or `zoo`) and for fewer Cartesian
+  functions than coordinates; the constructor rejects a zero scale factor
+  (VC14).
+- `cone_point` raises `ValueError` for a form of determinant 0 (was
+  `ZeroDivisionError`) (VI14), and decides the forms beyond Holzer's search
+  by the Hilbert symbols and Lagrange's descent, ported from SymPy
+  (`x**2 + y**2 = (1 + 10**-14)*z**2` was undecided) (VI10).
+- `rational_parametrization` raises `ValueError` from a singular point of
+  the quadric (it returned the constant point), checks the number of the
+  parameters, and its default parameters `d_i` avoid the names of the
+  unknowns (VI14, VI3).
+- `integrate_by_ranges` gives `oo` or `-oo` for an integrand of one sign
+  which is constant over an infinite range of a cell (the length of the
+  line `x + y = 1` with `measure='hausdorff'` was left unevaluated), and
+  leaves unevaluated a sum of infinities of both signs (VI6).
+- `Metric.geodesic_equations` raises `ValueError` when the parameter is a
+  coordinate or a symbol of the metric (the equations had `t(t)`).
+
+### Fixed (SymPy #32051, group E)
+
+- `sympify` of a string (the native parser, and SymPy's `parse_expr`
+  behind the bridge for the rest): an imaginary literal is one number
+  (`1/2j` was `I/2`, `2j**2` was `-2`, `2j!` was `2*factorial(I)`); `%`
+  and `//` are read natively (`Mod`, `floor` of the quotient), so that under
+  `evaluate(False)` `(x + x) % y` is `Mod(x + x, y)` (it was `Mod(2*x, y)`);
+  repeated decimals are exact rationals (`1.5[0]` raised, `0.[3]` without
+  evaluation was `0 + 0 + 1/3`); `evaluate(False)` reads with the native
+  parser too (`-(-x)` was `x`, `x[0] = 5` was `5`, `x + x; y` was `x + x`,
+  `'1\n2'` was `1`) and a chain of 500 terms is one `Add` (RecursionError);
+  `sin(0, evaluate=False)` is read natively (`keyword argument repeated`
+  without evaluation); `abs(x)` is `Abs(x)`, `max`/`min` are `Max`/`Min`
+  and `pow(x, y)` is `x**y` (they were undefined functions named `abs`,
+  `max`, `pow`), the other builtins called (`round(x)`) go to the bridge, and
+  `id`, `sum` are symbols also without evaluation; behind the bridge the
+  operand of `!` is the primary before it (`not pi!` was `factorial(False)`;
+  `f(x)!`, `x.subs(x, 3)!`, `S.Half!`, `[3][0]!` are factorials), a
+  `lambda` with a dict, slice or nested lambda in its body is refused
+  (`lambda x: len({1: x})` was `Lambda(x, 2)`), statements are refused,
+  matrix powers under `evaluate(False)` are refused (the scalar `Pow` of a
+  `MatrixSymbol`), and any error of the evaluated code is a `SympifyError`
+  (`AttributeError`, `NotImplementedError`, `RecursionError` escaped).
+  New module `sympy_extras.interop.parsing` (`parse_with_sympy`). See
+  docs/conventions.md, "Strings without evaluation, and Python's names".
+
 ### Fixed (after the summation round)
 
 - The sum of a rational function with two complex poles from a start far

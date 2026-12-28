@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import math
 import random
+from fractions import Fraction
+
+import pytest
 
 from sympy_extras.assumptions.solve import solve
 from sympy_extras.core import Eq, Integer, Symbol, Tuple
@@ -11,7 +14,8 @@ from sympy_extras.core.expr import as_expr
 from sympy_extras.core.numbers import Float
 from sympy_extras.sets import Integers, ImageSet, Union
 from sympy_extras.sets.sets import PointSet
-from sympy_extras.solvers.conics import Family, TernaryForm, cone_families, cone_point
+from sympy_extras.solvers.conics import (Family, TernaryForm, _descended, _diagonal_point, _squarefree,
+                                         cone_families, cone_point)
 
 x, y, z = Symbol('x'), Symbol('y'), Symbol('z')
 
@@ -66,6 +70,72 @@ def test_only_the_zero_vector() -> None:
 def test_degenerate_forms_are_refused() -> None:
     # a pair of planes (x*y = 0) has the determinant 0
     assert cone_families((0, 0, 0, 1, 0, 0)) is None
+    # sympy/sympy#32050 VI14: cone_point divided by zero (ZeroDivisionError) on the degenerate conics
+    # x**2 - y**2, x*y, (x - y)**2 and x**2 - z**2
+    for form in [(1, -1, 0, 0, 0, 0), (0, 0, 0, 1, 0, 0), (1, 1, 0, -2, 0, 0), (1, 0, -1, 0, 0, 0)]:
+        with pytest.raises(ValueError, match='determinant 0'):
+            cone_point(form)
+
+
+def test_large_coefficients_are_exact() -> None:
+    # sympy/sympy#32050 VI10: SymPy rounded the invariants of the conic and found a point off it; Holzer's
+    # search was too long for x**2 + y**2 = (1 + 10**-14)*z**2 (undecided): the descent finds a zero
+    N = 10**7
+    decided, point = cone_point((N**2, N**2, -(N + 1)**2, 0, 0, 0))
+    assert decided and point is not None and _value((N**2, N**2, -(N + 1)**2, 0, 0, 0), point) == 0
+    form = (10**14, 10**14, -(10**14 + 1), 0, 0, 0)            # (10**7, 1, 10**7) is a zero
+    decided, point = cone_point(form)
+    assert decided and point is not None and _value(form, point) == 0
+    # no zero: 2000006 = 2*1000003 with the prime 1000003 = 3 modulo 4
+    assert cone_point((1, 1, -2000006, 0, 0, 0)) == (True, None)
+    rng = random.Random(32050)
+    for _ in range(40):
+        large = (rng.choice([-1, 1])*rng.randint(10**9, 10**12), rng.choice([-1, 1])*rng.randint(10**9, 10**12),
+                 rng.choice([-1, 1])*rng.randint(10**9, 10**12), 0, 0, 0)
+        decided, point = cone_point(large)
+        assert decided
+        if point is not None:
+            assert _value(large, point) == 0 and point != (0, 0, 0)
+
+
+def test_descent_agrees_with_the_search() -> None:
+    # the descent and the Hilbert symbols against Holzer's complete search, on reduced diagonal forms
+    rng = random.Random(7)
+    compared = 0
+    for _ in range(400):
+        a = [rng.choice([-1, 1])*rng.randint(1, 60) for _ in range(3)]
+        b, factor = _reduced_diagonal(a)
+        if all(c > 0 for c in b) or all(c < 0 for c in b):
+            continue
+        decided, searched = _diagonal_point((Fraction(a[0]), Fraction(a[1]), Fraction(a[2])))
+        assert decided
+        decided, descended = _descended((b[0], b[1], b[2]), factor)
+        assert decided and (searched is None) == (descended is None), a
+        if descended is not None:
+            assert sum(c*v*v for c, v in zip(a, descended)) == 0
+        compared += 1
+    assert compared > 100
+
+
+def _reduced_diagonal(a: list[int]) -> tuple[list[int], list[Fraction]]:
+    """Legendre's normal form of the diagonal form, as in _diagonal_point."""
+    b = list(a)
+    factor = [Fraction(1)]*3
+    while True:
+        content = math.gcd(*b)
+        b = [c//content for c in b]
+        for i in range(3):
+            b[i], s = _squarefree(b[i])
+            factor[i] /= s
+        for i in range(3):
+            j, k = (i + 1) % 3, (i + 2) % 3
+            common = math.gcd(b[i], b[j])
+            if common > 1:
+                b[i], b[j], b[k] = b[i]//common, b[j]//common, b[k]*common
+                factor[k] *= common
+                break
+        else:
+            return b, factor
 
 
 def test_random_forms() -> None:

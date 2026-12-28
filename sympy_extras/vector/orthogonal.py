@@ -84,7 +84,9 @@ class OrthogonalCoordinates:
     components, along the unit tangent vectors. ``orientation`` is ``1``
     for a right-handed system (the default), ``-1`` for a left-handed
     one, or an expression in the coordinates with these values (the sign
-    of the Jacobian determinant): the curl is multiplied by it."""
+    of the Jacobian determinant): the curl is multiplied by it. A scale
+    factor which is zero raises ``ValueError``: the operators divide by
+    them."""
 
     def __init__(self, coordinates: Sequence[Symbol], scale_factors: Sequence[ExprLike],
                  simplifier: Optional[Callable[[Expr], Expr]] = None, orientation: ExprLike = 1) -> None:
@@ -92,8 +94,13 @@ class OrthogonalCoordinates:
             raise ValueError('%d scale factors for %d coordinates' % (len(scale_factors), len(coordinates)))
         if len(set(coordinates)) != len(coordinates):
             raise ValueError('the coordinates are not distinct')
+        factors = tuple(to_expr(h) for h in scale_factors)
+        for q, h in zip(coordinates, factors):
+            if h == 0:
+                # every operator divides by the scale factors (sympy/sympy#32050 VC14: nan and zoo before)
+                raise ValueError('the scale factor of %s is zero' % (q,))
         self.coordinates: Final[tuple[Symbol, ...]] = tuple(coordinates)
-        self.scale_factors: Final[tuple[Expr, ...]] = tuple(to_expr(h) for h in scale_factors)
+        self.scale_factors: Final[tuple[Expr, ...]] = factors
         self.dimension: Final[int] = len(coordinates)
         self.simplifier: Final[Callable[[Expr], Expr]] = _default_simplifier if simplifier is None else simplifier
         self.orientation: Final[Expr] = to_expr(orientation)
@@ -103,7 +110,10 @@ class OrthogonalCoordinates:
                             simplifier: Optional[Callable[[Expr], Expr]] = None) -> OrthogonalCoordinates:
         """The system in which the Cartesian coordinates are the given
         functions of ``coordinates``; ``ValueError`` when the coordinate
-        lines are not orthogonal. The scale factors are the square roots
+        lines are not orthogonal, when a tangent vector is identically
+        zero (the map is not a change of coordinates: ``(u, v, 0)`` in
+        ``u, v, w``) and when there are fewer functions than coordinates.
+        The scale factors are the square roots
         of the squared lengths of the tangent vectors, as they come (the
         square root of a square is not taken). In three dimensions the
         orientation is the Jacobian determinant divided by the product of
@@ -120,13 +130,21 @@ class OrthogonalCoordinates:
         """
         tidy = _default_simplifier if simplifier is None else simplifier
         functions = [to_expr(f) for f in cartesian_coordinates]
-        tangents = [[f.diff(q) for f in functions] for q in coordinates]
         n = len(coordinates)
+        if len(functions) < n:
+            raise ValueError('%d Cartesian coordinates for %d coordinates' % (len(functions), n))
+        tangents = [[f.diff(q) for f in functions] for q in coordinates]
+        lengths = [tidy(add(*[a*a for a in tangent])) for tangent in tangents]
+        for q, length in zip(coordinates, lengths):
+            if length == 0:
+                # a coordinate along which the point does not move (sympy/sympy#32050 VC14: the scale factor 0
+                # gave nan and zoo in every operator)
+                raise ValueError('the tangent vector of %s is zero: not a change of coordinates' % (q,))
         for i in range(n):
             for j in range(i):
                 if tidy(add(*[a*b for a, b in zip(tangents[i], tangents[j])])) != 0:
                     raise ValueError('the coordinates %s and %s are not orthogonal' % (coordinates[j], coordinates[i]))
-        scale_factors = [sqrt(tidy(add(*[a*a for a in tangent]))) for tangent in tangents]
+        scale_factors = [sqrt(length) for length in lengths]
         orientation: Expr = Integer(1)
         if n == 3:
             from sympy_extras.matrices.dense import ExprMatrix

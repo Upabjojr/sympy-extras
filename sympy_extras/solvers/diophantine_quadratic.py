@@ -782,7 +782,14 @@ def rational_parametrization(eq: Union[ExprLike, DiophantineEquation], point: Se
     quadratic part; ``d`` are the ``parameters`` (``d_0, d_1, ...``). Every
     rational point other than ``P`` is the value at a rational ``d`` with
     ``Q(d) != 0`` (``d`` its direction from ``P``), except the points of
-    the lines through ``P`` in the quadric (``Q(d) = L(d) = 0``).
+    the lines through ``P`` in the quadric (``Q(d) = L(d) = 0``): of a
+    pair of lines through ``P`` only the other line is parametrised.
+    The default names ``d_i`` avoid those of the unknowns (``d_0_``
+    when ``d_0`` is one). ``ValueError`` when ``P`` is not on the quadric
+    and when it is a singular point (``grad F(P) = 0``: the vertex of a
+    cone, a point of a double line), where every line through ``P`` lies
+    in the quadric or meets it only at ``P``, so that the formula gives
+    the constant ``P``.
 
     Examples
     ========
@@ -793,6 +800,8 @@ def rational_parametrization(eq: Union[ExprLike, DiophantineEquation], point: Se
     >>> X = rational_parametrization(x*y + y*z + z*x - 1, (1, 1, 0))
     >>> X[2]
     -d_2*(d_0 + d_1 + 2*d_2)/(d_0*d_1 + d_0*d_2 + d_1*d_2)
+    >>> rational_parametrization(x**2 - y**2, (1, 1))         # the line x = -y
+    (-d_0*(2*d_0 - 2*d_1)/(d_0**2 - d_1**2) + 1, -d_1*(2*d_0 - 2*d_1)/(d_0**2 - d_1**2) + 1)
     """
     equation = _equation(eq)
     if equation.total_degree != 2:
@@ -806,8 +815,24 @@ def rational_parametrization(eq: Union[ExprLike, DiophantineEquation], point: Se
         sum((q.b[i]*P[i] for i in range(n)), Fraction(0)) + q.c
     if value != 0:
         raise ValueError('%s is not a point of the quadric' % (tuple(point),))
-    d = list(parameters) if parameters is not None else [Symbol('d_%d' % i) for i in range(n)]
     gradient = [sum((q.A[i][j]*P[j] for j in range(n)), Fraction(0)) + q.b[i] for i in range(n)]
+    if not any(gradient):
+        # sympy/sympy#32050 VI14: the parametrisation was the constant P
+        raise ValueError('%s is a singular point of the quadric: no line through it meets the quadric again'
+                         % (tuple(point),))
+    d: list[Symbol] = []
+    if parameters is not None:
+        d = list(parameters)
+    else:
+        # sympy/sympy#32050 VI3: an equation in d_0, d_1 had the parameters d_0, d_1
+        taken = {s.name for s in equation.symbols}
+        for i in range(n):
+            name = 'd_%d' % i
+            while name in taken:
+                name += '_'
+            d.append(Symbol(name))
+    if len(d) != n:
+        raise ValueError('%d parameters for %d unknowns' % (len(d), n))
     L = add(*[mul(_fraction_expr(gradient[i]), d[i]) for i in range(n)])
     Q = add(*[mul(Integer(q.A[i][i]//2), power(d[i], Integer(2))) for i in range(n)],
             *[mul(Integer(q.A[i][j]), d[i], d[j]) for i in range(n) for j in range(i + 1, n)])
