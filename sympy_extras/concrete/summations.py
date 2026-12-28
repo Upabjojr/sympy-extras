@@ -13,7 +13,14 @@ there does not simplify: its ``Sum(1/(i**4 + i + 1), (i, -oo, oo))`` is
 the native ``ex_roots`` (SymPy raises ``NotImplementedError`` for the
 sorted roots over ``EX``); the equations of the denominators and the
 deltas are solved by the native port of SymPy's ``solve``
-(:func:`~sympy_extras.solvers.solvers.solve_equation`).
+(:func:`~sympy_extras.solvers.solvers.solve_equation`). Not SymPy's
+either, in the hypergeometric method: a sum of an integer number of terms
+whose series from the lower limit has a condition (its first terms 0 for
+some parameters) is summed in the reverse order too, a series which ends
+at the upper limit is the sum whatever the terms beyond, and the closed
+forms are written with factorials and binomials
+(:mod:`~sympy_extras.concrete.presentation`): Vandermonde's sum is
+``binomial(m + n, n)`` for every nonnegative ``m``.
 
 Examples
 ========
@@ -1151,7 +1158,12 @@ def eval_sum_hyper(f: Expr, limits: Limits) -> Optional[Expr]:
     if isinstance(a, NegativeInfinity):
         return _hyperexpanded_sum(f, limits)
     closed = checked_closed_form(f, i, a, b, _hyperexpanded_sum(f, limits))
-    return closed if closed is None else with_rising_factorials(with_regular_gammas(closed, b), b)
+    if closed is None:
+        return None
+    # (not SymPy's: the quotients of gamma functions at integers as factorials and binomials, gamma(2*n + 1)/
+    # gamma(n + 1)**2 as binomial(2*n, n), concrete.presentation)
+    from .presentation import combinatorial_form
+    return combinatorial_form(with_rising_factorials(with_regular_gammas(closed, b), b))
 
 
 def _under_the_condition(head: Expr, tail: Expr, b: Expr, of_head: Boolean, cond: Boolean) -> tuple[Expr, Boolean]:
@@ -1312,10 +1324,67 @@ def _no_zero_inside(f: Expr, i: Symbol, a: Expr, b: Expr) -> Boolean:
     return and_(*holds)
 
 
+def _difference_of_series(f: Expr, i: Symbol, a: Expr, b: Expr) -> Optional[tuple[list[tuple[Expr, Boolean]], Expr,
+                                                                                  Boolean]]:
+    """The finite sum of ``f`` from ``a`` to ``b`` (a symbolic number of
+    terms) as the series from ``a`` less the series from ``b + 1``: the
+    cases of the short sums below the range (:func:`_short_sum_cases`),
+    the closed form and the condition under which it is the sum; ``None``
+    when a series is not found, or with an infinity which ``f`` has not, or
+    never converges (SymPy's ``eval_sum_hyper`` for a finite range)."""
+    from sympy_extras.core.logic import and_, false
+    from sympy_extras.core.relational import ge
+    had = _count_illegal(f)
+    res1 = _eval_sum_hyper(f, i, a)
+    if res1 is None or _count_illegal(res1[0]) > had:
+        return None
+    res2 = _eval_sum_hyper(f, i, b + 1)
+    if (res2 is None or _count_illegal(res2[0]) > had) and (b - a).is_integer is True and _ends_at(f, i, b):
+        # (not SymPy's: the series from a ends at b, the ratio of the terms being 0 there, and is the sum for
+        # b >= a whatever the terms beyond: those of binomial(n, k)**2/binomial(2*n, 2*k) are 0/0, the series from
+        # n + 1 nan, and the sum from 0 to n, 4**n/binomial(2*n, n), was left alone. Only for an integer b - a: the
+        # series from a reaches b then)
+        closed, cond = res1[0], and_(_cond(res1[1]), ge(b, a))
+    elif res2 is None or _count_illegal(res2[0]) > had:
+        return None
+    else:
+        cond = and_(_cond(res1[1]), _cond(res2[1]))
+        if cond is false:
+            return None
+        closed, cond = _under_the_condition(res1[0], res2[0], b, _cond(res1[1]), cond)
+    # (the short sums below the range by the terms, then the closed form where its tail is the series)
+    short = _short_sum_cases(f, i, a, b, closed, cond)
+    return short, closed, and_(cond, _tail_from(f, i, a, True), _tail_from(f, i, b + 1, True),
+                               _no_zero_inside(f, i, a, b))
+
+
+def _ends_at(f: Expr, i: Symbol, b: Expr) -> bool:
+    """Whether the ratio ``f(i + 1)/f(i)`` of the terms has the factor ``i -
+    b`` in its numerator, ``b`` symbolic: the series of the terms by their
+    ratio has no term after ``f(b)``."""
+    from sympy_extras.polys.polytools import factor
+    from sympy_extras.simplify.radsimp import fraction
+    from .gosper import hypersimp
+    if not b.free_symbols:
+        return False
+    ratio = hypersimp(f, i)
+    if ratio is None:
+        return False
+    numerator = fraction(factor(ratio))[0]
+    for fac in Mul.make_args(numerator):
+        base = fac.as_base_exp()[0]
+        if base.has(i) and ((base - (i - b)).expand() == 0 or (base + (i - b)).expand() == 0):
+            return True
+    return False
+
+
 # PORTED FROM SYMPY: sympy/concrete/summations.py:eval_sum_hyper
 def _hyperexpanded_sum(f: Expr, limits: Limits) -> Optional[Expr]:
     """An infinite (or symbolic) sum of a hypergeometric term by
-    hyperexpand, as a ``Piecewise`` on the condition of convergence."""
+    hyperexpand, as a ``Piecewise`` on the condition of convergence; a
+    sum of an integer number of terms whose series from the lower limit has
+    a condition is summed in the reverse order too (not SymPy's), and that
+    closed form is taken when it holds for all the parameters."""
     from sympy_extras.core.logic import and_, false
     from sympy_extras.functions.elementary.piecewise import piecewise
     i, a, b = limits
@@ -1330,22 +1399,30 @@ def _hyperexpanded_sum(f: Expr, limits: Limits) -> Optional[Expr]:
             if res is not None:
                 return piecewise((res[0], _cond(res[1])), (old_sum, true))
             return None
-        had = _count_illegal(f)
-        res1 = _eval_sum_hyper(f, i, a)
-        if res1 is None or _count_illegal(res1[0]) > had:
+        found = _difference_of_series(f, i, a, b)
+        if (found is None or found[2] is not true) and (b - a).is_integer is True:
+            # (not SymPy's: the terms in the reverse order, f(a + b - i), where the condition of the series from a
+            # is not always met. The sum of binomial(n, k)*binomial(m, n - k) from 0 to n, Vandermonde's
+            # binomial(m + n, n) for all nonnegative integers m, n, was left a sum for m < n: its series from 0
+            # has the lower parameter m - n + 1, a nonpositive integer there, its first terms being 0 up to
+            # k = n - m, and only the series of hypergeometric terms which start at their first nonzero term are
+            # their sums. In the reverse order the series starts at binomial(n, n)*binomial(m, 0) = 1. The order
+            # is reversed for an integer number of terms b - a + 1 only: for another b the two series are two
+            # continuations of the sum which differ, and Karr's sum over a reversed range is minus the sum of the
+            # reversed terms there too)
+            backwards = _e(f.subs(i, a + b - i))
+            other = _difference_of_series(backwards, i, a, b) if backwards != f else None
+            from sympy_extras.functions.special.hyper import Hyper
+            if other is not None and (found is None or found[2] is false or (other[2] is true
+                                                                            and not other[1].has(Hyper))):
+                # (when the series from a has no sum, or the reversed one is a closed form for all the parameters:
+                # a terminating series in the reverse order is no better, and the two closed forms side by side
+                # as branches lose the cases of the isolated values of the parameters (with_point_cases))
+                found = other
+        if found is None:
             return None
-        res2 = _eval_sum_hyper(f, i, b + 1)
-        if res2 is None or _count_illegal(res2[0]) > had:
-            return None
-        cond = and_(_cond(res1[1]), _cond(res2[1]))
-        if cond is false:
-            return None
-        closed, cond = _under_the_condition(res1[0], res2[0], b, _cond(res1[1]), cond)
-        # (the short sums below the range by the terms, then the closed form where its tail is the series)
-        short = _short_sum_cases(f, i, a, b, closed, cond)
-        return piecewise(*short, (closed, and_(cond, _tail_from(f, i, a, True), _tail_from(f, i, b + 1, True),
-                                                  _no_zero_inside(f, i, a, b))),
-                         (old_sum, true))
+        short, closed, cond = found
+        return piecewise(*short, (closed, cond), (old_sum, true))
     if isinstance(a, NegativeInfinity):
         r1 = _eval_sum_hyper(_e(f.subs(i, -i)), i, ONE)
         r2 = _eval_sum_hyper(f, i, ZERO)

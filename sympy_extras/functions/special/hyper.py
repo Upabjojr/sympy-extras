@@ -1661,7 +1661,19 @@ def _radius_of_convergence(ap: list[Expr], bq: list[Expr]) -> Expr:
 
 def hyper(ap: Parameters, bq: Parameters, z: ExprLike) -> Expr:
     """``hyper(ap, bq, z)`` as SymPy builds it: the parameters common to
-    ``ap`` and ``bq`` cancelled, both lists ordered."""
+    ``ap`` and ``bq`` cancelled, both lists ordered; not as SymPy, a series
+    which ends (an upper parameter ``-m``, a nonpositive integer, and no
+    lower one from ``-m + 1`` to 0) with rational parameters and a
+    rational argument is its value, a rational number (up to ``m =
+    1000``).
+
+    >>> from sympy_extras.core import Symbol
+    >>> from sympy_extras.functions.special.hyper import hyper
+    >>> n = Symbol('n', integer=True, nonnegative=True)
+    >>> h = hyper((-n, -n, -n), (1, 1), -1)
+    >>> h, [h.subs(n, j) for j in range(5)]
+    (hyper((-n, -n, -n), (1, 1), -1), [1, 2, 10, 56, 346])
+    """
     from sympy_extras.core.parameters import global_parameters
     top, bottom = _parameters(ap), _parameters(bq)
     if not global_parameters.evaluate:
@@ -1675,7 +1687,14 @@ def hyper(ap: Parameters, bq: Parameters, z: ExprLike) -> Expr:
     counted_bottom -= common
     new_top = [k for k in sorted(counted_top, key=default_sort_key) for _ in range(counted_top[k])]
     new_bottom = [k for k in sorted(counted_bottom, key=default_sort_key) for _ in range(counted_bottom[k])]
-    return Hyper(new_top, new_bottom, _unpolarified_argument(new_top, new_bottom, to_expr(z)))
+    argument = to_expr(z)
+    # (not SymPy's: a terminating series with rational parameters and argument is its rational value, the
+    # polynomial at the argument: hyper((-n, -n, -n), (1, 1), -1), the sum of binomial(n, k)**3, is 56 at n = 3,
+    # as the sum; SymPy keeps hyper((-3, -3, -3), (1, 1), -1) until hyperexpand)
+    exact = _exact_terminating_value(new_top, new_bottom, argument)
+    if exact is not None:
+        return Rational(exact[0], exact[1])
+    return Hyper(new_top, new_bottom, _unpolarified_argument(new_top, new_bottom, argument))
 
 
 # PORTED FROM SYMPY: sympy/functions/special/hyper.py:hyper.eval

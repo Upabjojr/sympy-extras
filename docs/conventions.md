@@ -24,6 +24,8 @@ function (see AGENTS.md).
 | [First values of a recurrence](#the-first-values-of-a-recurrence) | free | none |
 | [Satisfiable with nothing to assign](#satisfiable-with-nothing-to-assign) | `True` | none |
 | [Sums over reversed ranges](#sums-over-reversed-ranges) | Karr's convention | none |
+| [Hypergeometric sums in factorials and binomials](#hypergeometric-sums-in-factorials-and-binomials) | factorials and binomials of integers known nonnegative, gamma elsewhere | `.rewrite(Gamma)` |
+| [Terminating hypergeometric series at numbers](#hypergeometric-sums-in-factorials-and-binomials) | their rational value | `Hyper(ap, bq, z)` (the node) |
 | [Divergent integrals](#divergent-integrals) | `oo` or `-oo` when of one sign | none |
 | [Jumps of antiderivatives](#antiderivatives-may-jump) | allowed at poles of `tan` | the definite integral |
 | [A delta at an end of the range](#a-delta-at-an-end-of-the-range) | half of it counts | move the end |
@@ -566,6 +568,61 @@ Piecewise((-1, n <= 0), (0, True))
 >>> from sympy_extras.core import Rational
 >>> summation(1, (k, 0, Rational(1, 2)))
 3/2
+
+```
+
+### Hypergeometric sums in factorials and binomials
+
+The hypergeometric method gives a sum as a quotient of gamma functions
+(Gauss's theorem). Where the arguments are integers the closed form is
+written with factorials and binomials (`concrete.presentation`):
+`binomial(2*n, n)`, not SymPy's `gamma(2*n + 1)/gamma(n + 1)**2`. Only
+factorials of integers known to be nonnegative are written or combined,
+from the assumptions of the symbols or the condition of the branch, so
+that the value does not change anywhere and no pole is hidden: a gamma
+function whose argument may be a pole stays, and so do the cases of the
+isolated values of the parameters. `combsimp` gives the same forms where
+they are defined, but also cancels the poles (it is defined where the
+closed form is not, and can be wrong there).
+
+Not SymPy's either: a sum of an integer number of terms whose series from
+the lower limit has a condition (a lower parameter which is a nonpositive
+integer for some parameters: the first terms are 0) is summed in the
+reverse order too, and that closed form is taken when it holds for all the
+parameters, so that Vandermonde's sum is `binomial(m + n, n)` for every
+nonnegative `m` (it was a sum for `m < n`); a terminating series in the
+reverse order is not taken instead of a closed form with a condition;
+a terminating `2F1` at 1 whose Gauss formula is undefined is the
+Chu–Vandermonde quotient of rising factorials; a sum whose series ends at
+the upper limit is that series, whatever the terms beyond (0/0 for
+`binomial(n, k)**2/binomial(2*n, 2*k)`).
+
+A terminating series with rational parameters and a rational argument is
+its value, the rational number, as soon as `hyper` is built (SymPy keeps
+`hyper((-3, -3, -3), (1, 1), -1)` until `hyperexpand`): the sum of
+`binomial(n, k)**3`, which has no closed form, is a `hyper` which is the
+Franel number at every integer `n`. The node `Hyper` keeps the function
+unevaluated.
+
+```python
+>>> from sympy_extras.core import Symbol, oo
+>>> from sympy_extras.concrete.summations import summation
+>>> from sympy_extras.functions import Gamma, binomial
+>>> from sympy_extras.functions.special.hyper import Hyper
+>>> k = Symbol('k', integer=True)
+>>> n, m = Symbol('n', integer=True, nonnegative=True), Symbol('m', integer=True, nonnegative=True)
+>>> summation(binomial(n, k)**2, (k, 0, n)), summation(binomial(n, k)*binomial(m, n - k), (k, 0, n))
+(binomial(2*n, n), binomial(m + n, n))
+>>> j = Symbol('j', integer=True)
+>>> summation(binomial(j, k)**2, (k, 0, j))
+Piecewise((binomial(2*j, j), (j >= -1) & (j > -1/2)), (Sum(binomial(j, k)**2, (k, 0, j)), True))
+>>> summation(binomial(n, k)**2, (k, 0, n)).rewrite(Gamma)
+gamma(2*n + 1)/gamma(n + 1)**2
+>>> franel = summation(binomial(n, k)**3, (k, 0, n))
+>>> franel, [franel.subs(n, v) for v in range(5)], Hyper((-3, -3, -3), (1, 1), -1)
+(hyper((-n, -n, -n), (1, 1), -1), [1, 2, 10, 56, 346], hyper((-3, -3, -3), (1, 1), -1))
+>>> summation(1/(k**2*binomial(2*k, k)), (k, 1, oo))
+pi**2/18
 
 ```
 

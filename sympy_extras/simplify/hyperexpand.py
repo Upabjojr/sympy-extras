@@ -649,6 +649,13 @@ def add_formulae(formulae: list[Formula]) -> None:
          _col(HyperRep_power1(HALF, z), HyperRep_log2(z), 1),
          _rows([Rational(4, 9) - 16/(9*z), 4/(3*z), 16/(9*z)]),
          _rows([z/2/(z - 1), 0, 0], [1/(2*(z - 1)), 0, HALF], [0, 0, 0]))
+    # not SymPy's: the square of the arcsine (Borwein and Chamberland, "Integer powers of arcsin", 2007,
+    # https://doi.org/10.1155/2007/19381): z*3F2(1, 1, 1; 3/2, 2; z) = asin(sqrt(z))**2, the generating
+    # function of 1/(k**2*binomial(2*k, k)); with z*d/dz of the square HyperRep_asin2 - HyperRep_asin1**2
+    addb([1, 1, 1], [Rational(3, 2), 2],
+         _col(HyperRep_asin1(z)**2, HyperRep_asin2(z), 1),
+         _rows([1, 0, 0]),
+         _rows([-1, 1, 0], [0, (z - HALF)/(1 - z), 1/(1 - z)/2], [0, 0, 0]))
     # 1F1
     addb([1], [b], _col(z**(1 - b) * exp(z) * lowergamma(b - 1, z), 1),
          _rows([b - 1, 0]), _rows([1 - b + z, 1], [0, 0]))
@@ -1703,7 +1710,9 @@ def hyperexpand_special(ap: Sequence[Expr], bq: Sequence[Expr], z: Expr) -> Expr
     if p == 2 and q == 1:
         a, b, c = list(ap) + list(bq)
         if z == 1:
-            return gamma(c - a - b)*gamma(c)/gamma(c - a)/gamma(c - b)
+            value = gamma(c - a - b)*gamma(c)/gamma(c - a)/gamma(c - b)
+            terminating = _chu_vandermonde(a, b, c) if _poles_of_gamma(value) else None
+            return value if terminating is None else terminating
         if z == -1 and simplify(b - a + c) == 1:
             b, a = a, b
         if z == -1 and simplify(a - b + c) == 1:
@@ -1712,6 +1721,34 @@ def hyperexpand_special(ap: Sequence[Expr], bq: Sequence[Expr], z: Expr) -> Expr
                 return 2*cos(pi*b/2)*gamma(-b)*gamma(b - a + 1)/gamma(-b/2)/gamma(b/2 - a + 1)
             return gamma(b/2 + 1)*gamma(b - a + 1)/gamma(b + 1)/gamma(b/2 - a + 1)
     return hyper(ap, bq, z_)
+
+
+def _poles_of_gamma(value: Expr) -> bool:
+    """Whether ``value`` is undefined (``nan``, ``zoo``) or has a gamma
+    function at a nonpositive integer (``gamma(-n)`` for a nonnegative
+    integer ``n``)."""
+    from sympy_extras.functions.special.gamma_functions import Gamma
+    if value.has(NaN, ComplexInfinity):
+        return True
+    return any(isinstance(node, Gamma) and _expr(node.args[0]).is_integer is True
+               and _expr(node.args[0]).is_nonpositive is True for node in value.atoms(Gamma))
+
+
+def _chu_vandermonde(a: Expr, b: Expr, c: Expr) -> Optional[Expr]:
+    """``2F1(-n, b; c; 1) = (c - b)_n/(c)_n`` for an upper parameter ``-n``
+    which is a nonpositive integer (the Chu–Vandermonde identity, DLMF
+    15.4.24), the parameters in either order; ``None`` when neither is
+    one. Not SymPy's: Gauss's formula, which holds for the terminating
+    series too, is undefined where ``c - a - b`` is a nonpositive integer:
+    ``2F1(-n, n + 1; 1; 1)``, the sum of ``(-1)**k*binomial(n,
+    k)*binomial(n + k, k)``, which is ``(-1)**n``, was ``zoo/gamma(-n)``.
+    The quotient of the rising factorials is the series wherever the
+    series is defined (``(c)_n`` vanishes where a term divides by 0)."""
+    from sympy_extras.functions.combinatorial.factorials import rf
+    for top, other in ((a, b), (b, a)):
+        if top.is_integer is True and top.is_nonpositive is True:
+            return rf(c - other, -top)/rf(c, -top)
+    return None
 
 
 def _replace_hyper_special(e: Expr) -> Expr:

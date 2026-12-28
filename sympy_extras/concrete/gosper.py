@@ -310,15 +310,21 @@ def consecutive_ratio(f: ExprLike, k: Symbol) -> Optional[Expr]:
     rewritten = g.rewrite(Gamma)
     assert isinstance(rewritten, Expr)
     g = rewritten
+    branches = [g]
     if g.has(Piecewise):
-        # (the cases of rewritten factorials: the last one is the generic one)
-        g = piecewise_fold(g)
-        assert isinstance(g, Piecewise)
-        g = g.args[-1].expr
-    g = expand_func(g)
-    g = powsimp(g, deep=True, combine='exp')
-    if g.is_rational_function(k):
-        return g
+        # (the cases of rewritten factorials: the last one is the generic one; the first one too, each case being
+        # an identity for the integers k. In the last one the signs (-1)**k of the rising factorials and a power
+        # 2**(-k - 1) were (-2)**(-k - 1), which powsimp does not combine with 2**k: the ratio of
+        # RisingFactorial(a, k)*RisingFactorial(b, k)/(RisingFactorial(c, k)*factorial(k)*2**k) was no rational
+        # function and the sum of the term, Gauss's second theorem, was left alone; SymPy's hypersimp has the same)
+        folded = piecewise_fold(g)
+        assert isinstance(folded, Piecewise)
+        branches = [folded.args[-1].expr, folded.args[0].expr]
+    for g in branches:
+        g = expand_func(g)
+        g = powsimp(g, deep=True, combine='exp')
+        if g.is_rational_function(k):
+            return g
     return None
 
 
