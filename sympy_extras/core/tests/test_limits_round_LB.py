@@ -172,7 +172,8 @@ def test_bounds_of_oscillations_which_cancel_are_no_limit() -> None:
 
 def test_special_functions_at_a_directed_infinity_are_no_value() -> None:
     # airyai(I*x) at oo was airyai(oo*I), gamma(I*x) gamma(oo*I): a function at an infinity off the real axis
-    # which does not evaluate is no value; the limit stays
+    # which does not evaluate is no value; the limit stays (gamma(I*x) has the value 0 from the asymptotics
+    # of task LA: |gamma(I*x)| ~ sqrt(2*pi/x)*exp(-pi*x/2))
     from sympy_extras.functions import airyai, gamma
-    for e in (airyai(I*x), gamma(I*x)):
-        assert limit(e, x, oo) == Limit(e, x, oo)
+    assert limit(airyai(I*x), x, oo) == Limit(airyai(I*x), x, oo)
+    assert limit(gamma(I*x), x, oo) == 0
