@@ -3071,6 +3071,8 @@ False
 >>> series_solution(lane_emden, y, ics={y.func(Integer(0)): Integer(1)})[0].series
 1 - x**2/6 + x**4/24 + O(x**6)
 
+```
+
 ## Systems of differential equations (ODE round, task OF)
 
 ### Complex solutions of real linear systems
@@ -3215,6 +3217,8 @@ solution absorbing the difference, and is `0` at `x0`.
 >>> solve_ode(y(x).diff(x) - sign(x), y(x), ics={y(0): 0})
 [Eq(y(x), Integral(sign(_t), (_t, 0, x)))]
 
+```
+
 ## Discontinuous and distributional right-hand sides (ODE round, task OC)
 
 ### Steps and point masses in linear ODEs
@@ -3298,6 +3302,8 @@ at 1.
 >>> from sympy_extras.integrals.integral import Integral
 >>> piecewise_fold(Integral(Piecewise((exp(x), x < 1), (0, True)), x, Integer(0), Integer(2))).doit()
 -1 + E
+
+```
 
 ## First order equations (ODE round, task OA)
 
