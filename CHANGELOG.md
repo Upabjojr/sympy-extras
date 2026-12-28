@@ -8,6 +8,34 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (SymPy #32061, group I)
+
+- `Poly.sqf_list` over `QQ[a]` gives factors whose product is the
+  polynomial: the factors over `ZZ[a]` and the denominators in the constant
+  (`Poly((x + 1)*(x - y)**2/2, x)`: `(1/2, [(x + 1, 1), (x - y, 2)])`, was
+  `(1, [(x/2 + 1/2, 1), (x - y, 2)])`, half of it) (FZ1).
+- `sqf_list` and `sqf` of a product split off a factor shared by two
+  arguments: `(x**2 - 1)*(x - 1)` gives `(x + 1)*(x - 1)**2`, was the
+  single factor `x**3 - x**2 - x + 1` of multiplicity 1 (FZ5); bases are
+  merged only for an integer multiplicity: `sqf(sqrt(x - 1)*sqrt(x - 2))`
+  is `sqrt(x - 2)*sqrt(x - 1)`, was `sqrt((x - 2)*(x - 1))`, wrong for
+  `x < 1` (FZ2).
+- `factor` of `(x - 131)*(x**2 - 2*x + y**2 + 2)` and similar products
+  raised `RecursionError`: Wang's lifting prime keeps the univariate images
+  of the factors coprime and of their degrees, and the points of a failed
+  lifting are not tried again (FZ6).
+- The heuristic gcd over `ZZ` has a positive leading coefficient in every
+  order of the arguments (`gcd(-h, h*(x + 1))` was `-h`) (FE7).
+- `gcd_list([a])` and `lcm_list([a])` are normalised as `gcd(a, a)`:
+  `gcd_list([-2])` is 2, was -2 (FE8).
+- `dup_count_real_roots(f, inf, sup)` is 0 for `inf >= sup` (an empty
+  interval), was minus a count (FR6).
+- `rootof` of a composite polynomial gives the root in the form of `rootof`
+  of its irreducible factor: `4*CRootOf(x**4 - 2*x**2 + 5, 0)`, was
+  `CRootOf(x**4 - 32*x**2 + 1280, 0)`, so that `all_roots((x**2 +
+  1)*(x**2 + 4), radicals=False)` now ends with `2*CRootOf(x**2 + 1, k)`
+  where SymPy has `CRootOf(x**2 + 4, k)` (FR19).
+
 ### Fixed (after the summation round)
 
 - The sum of a rational function with two complex poles from a start far
