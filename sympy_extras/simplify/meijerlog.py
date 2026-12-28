@@ -12,9 +12,13 @@ in two ways:
   (the matchers below), every member being reached by the shift
   operators: Macdonald's function ``K_0`` (already in SymPy's table),
   Tricomi's function ``U(1/2 + k, 1 + n, z)`` written with ``K_0`` and
-  ``K_1``, and the products ``K_0(x)**2``, ``I_0(x)*K_0(x)`` and
+  ``K_1``, the products ``K_0(x)**2``, ``I_0(x)*K_0(x)`` and
   ``J_0(x)*Y_0(x)`` of Bessel functions, with their integer-order
-  members ``K_n(x)**2``, ``I_n(x)*K_n(x)`` and ``J_n(x)*Y_n(x)``;
+  members ``K_n(x)**2``, ``I_n(x)*K_n(x)`` and ``J_n(x)*Y_n(x)``, and
+  Bessel's function of the second kind ``Y_0(2*x)`` with its members
+  ``Y_n`` (known bugs, batch 29: the integral of
+  ``cos(sqrt(x**2 + 1))/sqrt(x**2 + 1)`` over ``(0, oo)`` was left a
+  G-function);
 - for ``p = q = 2`` by the representation of ``G^{2,2}_{2,2}`` and
   ``G^{2,0}_{2,2}`` as one Gauss function of ``1 - z``
   (:func:`second_kind_2f1`), whose expansion knows nothing of the
@@ -30,6 +34,13 @@ The formulas, with ``x = sqrt(z)``:
   ``I_nu(x)*K_nu(x) = G^{2,1}_{1,3}(x**2 | 1/2; 0, nu; -nu)/(2*sqrt(pi))``,
   ``J_nu(x)*Y_nu(x) = -G^{2,0}_{1,3}(x**2 | 1/2; 0, nu; -nu)/sqrt(pi)``
   ([PBM3]_ 8.4.23, 8.4.19);
+- ``G^{2,0}_{1,3}(z | rho + 1/2; rho, rho; rho + 1/2) =
+  -z**rho*Y_0(2*x)``, from the case ``nu = 0`` of ``Y_nu(2*x) =
+  G^{2,0}_{1,3}(z | -nu/2 - 1/2; nu/2, -nu/2; -nu/2 - 1/2)`` (checked
+  against ``mpmath.meijerg``; the parameters ``1/2`` in place of
+  ``-1/2`` change the sign), with the basis ``z**rho*Y_0(2*x),
+  z**(rho + 1/2)*Y_1(2*x)`` (``theta`` of it is ``[[rho, -1], [z,
+  rho]]`` times it);
 - ``G^{2,2}_{2,2}(z | a1, a2; b1, b2) = Gamma(1 - a1 + b1)*Gamma(1 - a1 +
   b2)*Gamma(1 - a2 + b1)*Gamma(1 - a2 + b2)/Gamma(2 - a1 - a2 + b1 + b2)
   * z**b1*2F1(1 - a1 + b1, 1 - a2 + b1; 2 - a1 - a2 + b1 + b2; 1 - z)``
@@ -63,6 +74,8 @@ Examples
 >>> z = Symbol('z', positive=True)
 >>> hyperexpand(meijerg([], [Rational(1, 2)], [0, 0], [], z))
 exp(-z/2)*besselk(0, z/2)/sqrt(pi)
+>>> hyperexpand(meijerg([], [Rational(1, 2)], [0, 0], [Rational(1, 2)], z))
+-bessely(0, 2*sqrt(z))
 """
 from __future__ import annotations
 
@@ -172,6 +185,27 @@ def add_logarithmic_meijerg_formulae(formulae: list[MeijerFormula]) -> None:
     j0, j1, y0, y1 = besselj(0, x), besselj(1, x), bessely(0, x), bessely(1, x)
     add((0, 1, 2, 1), [zr*j0*y0, zr*x*(j1*y0 + j0*y1), zr*z*j1*y1], [-sqrt(pi), Integer(0), Integer(0)],
         [[rho, -HALF, Integer(0)], [z, rho, Integer(-1)], [Integer(0), z/2, rho]])
+    # G^{2,0}_{1,3}(z | rho + 1/2; rho, rho; rho + 1/2) = -z**rho*Y_0(2*sqrt(z)) (known bugs, batch 29: the
+    # cosine of sqrt(x**2 + 1) over its argument stayed a G-function)
+    w = 2*x
+    formulae.append(MeijerFormula([], [rho + HALF], [rho, rho], [rho + HALF], z, [rho],
+                                  ExprMatrix.column([zr*bessely(0, w), zr*x*bessely(1, w)]),
+                                  ExprMatrix.from_rows([[Integer(-1), Integer(0)]]),
+                                  ExprMatrix.from_rows([[rho, Integer(-1)], [z, rho]]), _bessely_matcher(rho)))
+
+
+def _bessely_matcher(rho: Symbol) -> Matcher:
+    """The matcher of ``G^{2,0}_{1,3}(z | a; b1, b2; b3)`` with ``b1 - b2``
+    an integer and ``a`` and ``b3`` half an integer away from them (the
+    Bessel function ``Y_n``, DLMF 10.9 with 16.18): the member of the
+    formula has the lower parameters ``b1, b2`` at the lowest of them,
+    which the shift operators raise."""
+    def match(func: GFunction) -> Optional[tuple[Repl, GFunction]]:
+        y = _lowest(list(func.bm))
+        if y is None or not _half_apart(func.ap[0], y) or not _half_apart(func.bq[0], y):
+            return None
+        return {rho: y}, GFunction([], [y + HALF], [y, y], [y + HALF])
+    return match
 
 
 def second_kind_2f1(an: Sequence[Expr], ap: Sequence[Expr], bm: Sequence[Expr], bq: Sequence[Expr],

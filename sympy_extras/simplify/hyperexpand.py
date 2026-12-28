@@ -2362,6 +2362,29 @@ def _diverges_at_one(func: HyperFunction, z: Expr) -> bool:
     return re(add(*func.bq) - add(*func.ap)).is_nonpositive is True
 
 
+def _divergent_series(e: Expr) -> bool:
+    """Whether ``e`` has a function ``hyper(ap, bq, z)`` whose series
+    diverges at its argument, a number: at 1 with one upper parameter more
+    than lower ones and an excess of the lower parameters over the upper
+    ones which is not positive (:func:`_diverges_at_one`), or with two
+    upper parameters more or still more, at a ``z`` other than 0, unless the
+    series ends (an upper parameter a nonpositive integer). Slater's
+    theorem at such a point is no value: its series are infinite one by one
+    and only their sum near the point has a limit (known bugs, batch 29:
+    ``G^{3,2}_{3,3}(1)`` was a sum of three divergent ``3F2(1)``)."""
+    from sympy_extras.functions.special.hyper import Hyper
+    for node in e.atoms(Hyper):
+        if not isinstance(node, Hyper):
+            continue
+        func = HyperFunction(node.ap, node.bq)
+        if _diverges_at_one(func, node.argument):
+            return True
+        if len(func.ap) > len(func.bq) + 1 and node.argument.is_number and node.argument.is_zero is False \
+                and not any(a.is_integer is True and a.is_nonpositive is True for a in func.ap):
+            return True
+    return False
+
+
 def _series_has_pole(func: HyperFunction) -> bool:
     """Whether a coefficient of the series of ``func`` divides by zero: a
     lower parameter is a nonpositive integer ``-m`` and no upper one is a
@@ -2583,7 +2606,11 @@ def hyperexpand(f: ExprLike, allow_hyper: bool = False, rewrite: Rewrite = 'defa
     ``x**(-4)``). A Meijer G-function with ``p = q`` and ``c* > 0`` at 1,
     its singular point, has its value (``nan`` in SymPy and mpmath) from
     the limit from inside or from one ``3F2`` at 1, checked numerically
-    (:func:`_meijerg_at_one`); both in ``docs/conventions.md``.
+    (:func:`_meijerg_at_one`); both in ``docs/conventions.md``. Where it
+    has neither, the function stays, also with ``allow_hyper``: Slater's
+    sum is refused when one of its series diverges at its argument
+    (:func:`_divergent_series`; the series ``3F2(1)`` of ``G^{3,2}_{3,3}(1)``
+    are infinite one by one, only their sum has a limit at 1).
 
     Examples
     ========
@@ -2649,9 +2676,11 @@ def hyperexpand(f: ExprLike, allow_hyper: bool = False, rewrite: Rewrite = 'defa
             if at_one is not None:
                 return at_one
         r = _meijergexpand(GFunction(an, aother, bm, bother), z, allow_hyper, rewrite=rewrite, place=place)
-        if not (r.has(nan) or r.has(zoo) or r.has(oo) or r.has(-oo)):
+        if not (r.has(nan) or r.has(zoo) or r.has(oo) or r.has(-oo) or _divergent_series(r)):
             return r
-        return meijerg(an, aother, bm, bother, z)   # SymPy's None: the node stays
+        # (SymPy's None: the node stays; also where Slater's theorem leaves series which diverge at their
+        # argument, which allow_hyper let through)
+        return meijerg(an, aother, bm, bother, z)
 
     # The planner signals that no chain of shift operators reaches a function
     # with ValueError ('Non-suitable parameters.', 'not reachable', an index

@@ -178,6 +178,17 @@ remove public functions. Breaking changes are listed here when they happen.
   `Poly(x, x) + Poly(pi*y, y)` the `pi`), and raised `CoercionFailed` with
   algebraic numbers.
 
+### Fixed (known bugs, batch 29)
+
+- `hyperexpand` writes `G^{2,0}_{1,3}(z | rho + 1/2; rho, rho; rho + 1/2)`
+  with Bessel's `Y_0` and `Y_1`, and the members reached by the shifts
+  (`Y_n`): `definite_integral(cos(a*sqrt(x**2 + b**2))/sqrt(x**2 + b**2),
+  (x, 0, oo))` is `-pi*bessely(0, a*b)/2`; it was a G-function.
+- `hyperexpand(G, allow_hyper=True)` of a Meijer G-function at 1 without a
+  closed form no longer gives Slater's sum of `3F2(1)` whose series diverge
+  (`nan` as a number): a result with a series divergent at its argument is
+  refused and the G-function stays.
+
 ### Fixed (known bugs, batch 28)
 
 - `hyperexpand(hyper([2/3], [5/3], -x**6))` is

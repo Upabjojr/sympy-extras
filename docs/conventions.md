@@ -2600,6 +2600,13 @@ factor of unknown sign stays.
 
 ## Fox H-functions (Meijer G, task MJ)
 
+Slater's sum itself is no value at 1: its series diverge there one by one,
+and only their sum has a limit. `hyperexpand` refuses a result with a
+series which diverges at its argument (a `pFq` with `p = q + 1` at 1 whose
+lower parameters exceed the upper ones by a number of real part at most 0,
+or one with `p > q + 1` which does not end), also with `allow_hyper`
+(known bugs, batch 29: `G^{3,2}_{3,3}(1)` was a sum of three divergent
+`3F2(1)`).
 ### When `foxh` returns a G-function
 
 `foxh` returns a `meijerg` when every scale is 1, and an unevaluated
@@ -2609,6 +2616,9 @@ of Gauss' multiplication formula has many more parameters and a power
 `z` is positive or the exponent is 1), so it is asked for with
 `as_meijerg()`. A scale which is not positive is refused (`ValueError`).
 `H^{m,n}_{p,q}` is zero when `m = 0` and `Delta > 0`, or `n = 0` and
+>>> G = meijerg([0, 0], [-h], [Rational(1, 5), Rational(1, 4), Rational(1, 3)], [], 1)
+>>> hyperexpand(G, allow_hyper=True) == G
+True
 `Delta < 0` (no poles on the side of the series): its value is 0, as the
 Mellin–Barnes integral gives.
 
