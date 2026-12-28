@@ -35,7 +35,11 @@ The branches of Lambert's function: when a branch has the principal
 ``LambertW(z)``, the branch ``LambertW(z, -1)`` is a solution too where
 ``-1/e < z < 0`` (``y = -x - 1 - LambertW(C1*exp(-x))`` for ``y' = 1/(x +
 y)``: the relation ``log(x + y + 1) - y = C1`` holds on both), and it is
-listed when it passes the same checks. The translates of a branch by the
+listed when it passes the same checks (on up to 240 sample points, as it
+is real on a narrow region only); when it fails at a real point it is no
+solution and the principal branch is listed alone, and when fewer than
+three sample points make it real it was not checked and the relation
+stays implicit. The translates of a branch by the
 period of a periodic function are not listed: ``tan(y) = C1 + x`` gives
 ``y = atan(C1 + x)``, whose translates ``atan(C1 + x) + k*pi`` solve the
 equation as well, as SymPy's ``solve`` gives the principal branch of
@@ -82,7 +86,7 @@ from sympy_extras.settings import settings
 
 from ._names import is_constant_name
 
-__all__ = ['explicit_forms', 'explicit_branches', 'holds_wherever_real']
+__all__ = ['explicit_forms', 'explicit_branches', 'holds_wherever_real', 'real_verdict']
 
 _ZERO: Final[Expr] = Integer(0)
 
@@ -95,6 +99,8 @@ _EVALUATION_FAILURES = _FAILURES + (ArithmeticError, RecursionError, OverflowErr
 _SAMPLES = 60
 _REAL_SAMPLES = 3
 _ENOUGH = 12
+#: the sample points at most of the branch -1 of Lambert's function, real on a narrow region only
+_LOWER_SAMPLES = 240
 #: the least seconds of the symbolic check of a branch
 _CHECK_SECONDS = 2.0
 #: the digits of the numerical check
@@ -179,7 +185,9 @@ def _absorbed(g: Expr, C: Symbol) -> Expr:
                 rule[node] = C**power*exp(rest)
     if rule:
         g = _replaced(g, rule)
-    exponentials = {node for node in preorder_traversal(g) if isinstance(node, Exp) and node.args[0].has(C)}
+    # the exponentials exp(k*C) themselves (exp(1 - LambertW(x*exp(C1))) holds one inside)
+    exponentials = {node for node in preorder_traversal(g) if isinstance(node, Exp) and node.args[0].has(C)
+                    and isinstance(node.args[0], Expr) and isinstance(_normal(node.args[0]/C), Number)}
     if len(exponentials) == 1:
         [node] = exponentials
         T = Dummy('T')
@@ -252,6 +260,24 @@ def holds_wherever_real(equation: Basic, f: AppliedUndef, g: Expr, samples: int 
     >>> holds_wherever_real(y.diff(x) - sqrt(1 - y**2), y, sin(C1 + x))
     False
     """
+    return real_verdict(equation, f, g, samples) is True
+
+
+def real_verdict(equation: Basic, f: AppliedUndef, g: Expr, samples: int = _SAMPLES) -> Optional[bool]:
+    """:func:`holds_wherever_real` with three answers: ``True`` when ``f =
+    g`` solves ``equation`` at the real sample points (three at least),
+    ``False`` when it fails at one of them (or cannot be substituted, or
+    numerical checks are off), ``None`` when fewer than three of the
+    ``samples`` points are real: the branch was not checked.
+
+    >>> from sympy_extras.core import Function, Symbol
+    >>> from sympy_extras.functions import LambertW, sqrt
+    >>> from sympy_extras.solvers.implicit_forms import real_verdict
+    >>> x = Symbol('x')
+    >>> y = Function('y')(x)
+    >>> real_verdict(y.diff(x) - y/(x*(1 + y)), y, LambertW(x - 1000, -1)) is None
+    True
+    """
     x = f.args[0]
     if not isinstance(x, Symbol) or not settings.numerical_checks:
         return False
@@ -284,7 +310,7 @@ def holds_wherever_real(equation: Basic, f: AppliedUndef, g: Expr, samples: int 
             return False
         if real >= _ENOUGH:
             break
-    return real >= _REAL_SAMPLES
+    return True if real >= _REAL_SAMPLES else None
 
 
 def _not_refuted(equation: Expr, f: AppliedUndef, g: Expr) -> bool:
@@ -377,8 +403,14 @@ def explicit_branches(relation: Expr, equation: Basic, f: AppliedUndef) -> Optio
             branches.append(chosen)
     for branch in list(branches):
         lower = _lower_branches(branch)
-        if lower is not None and lower not in branches and holds_wherever_real(e, f, lower) and \
-                _not_refuted(e, f, lower):
+        if lower is None or lower in branches:
+            continue
+        verdict = real_verdict(e, f, lower, _LOWER_SAMPLES)
+        if verdict is None:
+            # a branch which may be a real family but was not checked: the principal one alone would
+            # not be the general solution, the relation stays
+            return None
+        if verdict and _not_refuted(e, f, lower):
             branches.append(lower)
     return branches
 

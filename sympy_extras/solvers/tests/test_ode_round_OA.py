@@ -17,6 +17,8 @@ import subprocess
 import sys
 from typing import Optional
 
+import pytest
+
 from sympy_extras.core import Dummy, Eq, Function, Rational, Symbol
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.evalf import evalf, to_complex
@@ -24,7 +26,7 @@ from sympy_extras.core.expr import Expr
 from sympy_extras.functions import LambertW, atan, cos, exp, log, sin, sqrt, tan
 from sympy_extras.solvers.first_order import (_derivative_polynomial, _replaced, bernoulli_relation, clairaut_ode,
     dalembert_ode, riccati_by_substitution, singular_solutions, solvable_for_x_ode, solvable_for_y_ode)
-from sympy_extras.solvers.implicit_forms import explicit_branches, explicit_forms, holds_wherever_real
+from sympy_extras.solvers.implicit_forms import explicit_branches, explicit_forms, holds_wherever_real, real_verdict
 from sympy_extras.solvers.ode import solve_ode
 
 x, C1 = Symbol('x'), Symbol('C1')
@@ -304,6 +306,64 @@ def test_solvable_for_x() -> None:
 def test_the_helpers_refute_wrong_solutions() -> None:
     assert not _explicit(yp - cos(y)**2, Eq(y, tan(C1 + x)))
     assert not _implicit(y - x*yp**2 - yp, Eq(y - x, C1))
+
+
+# follow-up after the merge of the ODE round
+
+
+def _at_points(equation: Expr, solution: Eq, points: list[tuple[Rational, Rational]]) -> int:
+    """How many of the ``points`` ``(x, C1)`` make the explicit ``solution``
+    real; it must solve ``equation`` at each of them."""
+    g = solution.rhs
+    assert solution.lhs == y and isinstance(g, Expr)
+    residual = _replaced(_replaced(equation, {yp: g.diff(x)}), {y: g})
+    real = 0
+    for x0, c0 in points:
+        value = _value(g, {x: x0, C1: c0})
+        if not _real(value):
+            continue
+        r = _value(residual, {x: x0, C1: c0})
+        assert value is not None and r is not None and abs(r) < 1e-15*max(1.0, abs(value)), (solution, x0, c0)
+        real += 1
+    return real
+
+
+def test_both_real_lambert_branches_of_a_homogeneous_equation() -> None:
+    # sympy/sympy#31275 V246: only the principal branch was returned, as the
+    # branch -1 (real for -1/e**2 <= C1*x < 0) was real at two sample points only
+    equation = y + (x*log(y/x) - 2*x)*yp
+    solutions = _found(equation)
+    assert len(solutions) == 2 and solutions[1].has(LambertW) and solutions[1] != solutions[0]
+    assert all(isinstance(s.rhs, Expr) and not s.rhs.has(exp(C1)) for s in solutions)
+    points = [(Rational(1, 2), Rational(-1, 5)), (Rational(2), Rational(-1, 20)), (Rational(-1), Rational(1, 10)),
+              (Rational(3), Rational(-1, 30)), (Rational(1, 3), Rational(2)), (Rational(-2), Rational(-1, 7))]
+    assert all(_at_points(equation, s, points) >= 3 for s in solutions)
+
+
+def test_unchecked_lower_branch_keeps_the_relation(monkeypatch: pytest.MonkeyPatch) -> None:
+    # the branch -1 could not be checked (no real sample point): the
+    # principal branch alone is not returned, the relation stays
+    import sympy_extras.solvers.implicit_forms as implicit_forms
+    relation = y + log(y) - C1 - log(x)
+    equation = yp - y/(x*(1 + y))
+    assert explicit_branches(relation, equation, y) == [LambertW(C1*x), LambertW(C1*x, -1)]
+    monkeypatch.setattr(implicit_forms, '_LOWER_SAMPLES', 0)
+    assert explicit_branches(relation, equation, y) is None
+    assert real_verdict(equation, y, LambertW(x - 1000, -1)) is None
+    assert real_verdict(equation, y, LambertW(C1*x, -1)) is True
+    assert real_verdict(equation, y, LambertW(C1*x, -1) + 1) is False
+
+
+def test_orbits_of_planar_systems_stay_first_integrals() -> None:
+    # the Lotka-Volterra orbit x - log(x) + y - log(y) = C1 became two
+    # LambertW families with a quadrature once orbits were made explicit
+    from sympy_extras.solvers.ode_systems import solve_ode_system
+    t = Symbol('t')
+    u, v = Function('x')(t), Function('y')(t)
+    families = solve_ode_system([Eq(u.diff(t), u - u*v), Eq(v.diff(t), -v + u*v)], [u, v])
+    assert families == [[Eq(u + v - log(u) - log(v), C1)]]
+    # solve_ode keeps a relation on request
+    assert solve_ode(yp - cos(y)**2, y, explicit=False) == [Eq(tan(y), C1 + x)]
 
 
 _NATIVE_IMPLICIT_FORMS = r'''

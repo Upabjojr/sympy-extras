@@ -1408,11 +1408,13 @@ def first_order_solutions(equation: Basic, f: AppliedUndef) -> Optional[list[Eq]
     return [found] if isinstance(found, Eq) else None
 
 
-def completed_solutions(equation: Basic, solutions: Sequence[Eq], f: AppliedUndef) -> list[Eq]:
+def completed_solutions(equation: Basic, solutions: Sequence[Eq], f: AppliedUndef,
+                        explicit: bool = True) -> list[Eq]:
     """The solutions of a first order equation as :func:`~sympy_extras.solvers.ode.solve_ode`
     returns them: the implicit ones made explicit where every branch
     solves the equation wherever it is defined
-    (:func:`~sympy_extras.solvers.implicit_forms.explicit_forms`), and,
+    (:func:`~sympy_extras.solvers.implicit_forms.explicit_forms`; not
+    with ``explicit=False``), and,
     for an equation not of degree one in ``y'``, its singular solutions
     after the general ones (:func:`singular_solutions`). Solutions of
     another order, and an empty list, are returned as they are."""
@@ -1423,7 +1425,7 @@ def completed_solutions(equation: Basic, solutions: Sequence[Eq], f: AppliedUnde
         F, x, u, p = _derivative_polynomial(equation, f)
     except ValueError:
         return list(solutions)
-    found = explicit_forms(equation, solutions, f)
+    found = explicit_forms(equation, solutions, f) if explicit else list(solutions)
     # (the singular solutions are looked for once: the solvers of this module list them already)
     if _not_solved_for_derivative(F, p) and all(_constants_of(s) for s in found):
         for singular in singular_solutions(equation, f, found):
