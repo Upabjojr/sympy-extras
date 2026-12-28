@@ -1687,3 +1687,66 @@ pub fn dsolve(equation: &Basic, f: &Basic) -> PolyResult<Vec<Basic>> {
     }
     Ok(Vec::new())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::parsing::parse;
+
+    fn e(text: &str) -> Basic {
+        parse(text, true).expect("an expression")
+    }
+
+    /// The solutions of the equation in `x`, `y`, `p = y'`, `q = y''`.
+    fn solved(text: &str) -> Vec<String> {
+        let x: Basic = e("x");
+        let y: Basic = std::sync::Arc::new(crate::core::basic::UndefinedFunction::new("y", None, &[]))
+            .apply(vec![x.clone()])
+            .expect("a function");
+        let rule: Vec<(Basic, Basic)> = vec![
+            (e("y"), y.clone()),
+            (e("p"), diff(&y, &x, 1).expect("a derivative")),
+            (e("q"), diff(&y, &x, 2).expect("a derivative")),
+        ];
+        let equation: Basic = replaced(&e(text), &rule).expect("an equation");
+        dsolve(&equation, &y)
+            .expect("no error")
+            .iter()
+            .map(|s| s.args()[1].to_string())
+            .collect()
+    }
+
+    #[test]
+    fn zeros_of_algebraic_factors() {
+        // sympy/sympy#32046 DF5, DF13, DF8
+        assert_eq!(solved("(x + y)*p"), ["-x", "C1"]);
+        assert_eq!(solved("(y**2 - x**2)*p/(y - x)**2"), ["-x", "C1"]);
+        assert!(solved("(p - y)*(p - sin(x*y) - cos(y))").is_empty());
+    }
+
+    #[test]
+    fn hidden_zeros() {
+        // sympy/sympy#32046 DH11
+        let golden: Basic = Basic::golden_ratio();
+        let square: Basic = pow(&golden, &int(2)).unwrap();
+        assert!(hidden_zero(&add(&[square, neg(&golden).unwrap(), int(-1)]).unwrap()).unwrap());
+        assert!(!hidden_zero(&golden).unwrap() && !hidden_zero(&int(0)).unwrap());
+    }
+
+    #[test]
+    fn right_hand_sides_with_steps() {
+        assert_eq!(
+            solved("p + y - Heaviside(x - 1)"),
+            ["C1*exp(-x) + (1 - exp(1 - x))*Heaviside(x - 1)"]
+        );
+        assert_eq!(solved("p - sign(x)"), ["C1 + Abs(x)"]);
+    }
+
+    #[test]
+    fn floats_are_the_numbers_they_store() {
+        let x: Basic = e("x");
+        let value: Basic = floated(&e("exp(x*(-1/2 + sqrt(5)/2)) + x**2"), 15).unwrap();
+        assert_eq!(value.to_string(), "x**2 + exp(0.618033988749895*x)");
+        assert_eq!(floated(&x, 15).unwrap(), x);
+    }
+}
