@@ -6354,10 +6354,11 @@ def _axis_crossings(g: Expr, t: Symbol) -> list[Expr]:
 
 def _oscillatory_quadrature(f: Expr, x: Symbol, lo: mpmath.mpf, hi: mpmath.mpf) -> Optional[complex]:
     """``Integral(f, (x, lo, hi))`` over a half-line by mpmath's
-    ``quadosc`` when ``f`` oscillates (a sine or cosine of ``k*x``): the
-    integral summed period by period with Richardson extrapolation,
-    trusted when two choices of the period agree (``sin(x)/x`` over
-    ``(2, oo)``, where the plain rules do not converge)."""
+    ``quadosc`` when ``f`` oscillates (a sine or cosine of ``k*x``, or of
+    an argument which grows as ``k*x``, ``sqrt(x**2 + 1)``): the integral
+    summed period by period with Richardson extrapolation, trusted when
+    two choices of the period agree (``sin(x)/x`` over ``(2, oo)``, where
+    the plain rules do not converge)."""
     if lo == mpmath.mpf('-inf') and hi == mpmath.mpf('inf'):
         left = _oscillatory_quadrature(_subs(f, x, -x), x, mpmath.mpf(0), hi)
         right = _oscillatory_quadrature(f, x, mpmath.mpf(0), hi)
@@ -6367,30 +6368,50 @@ def _oscillatory_quadrature(f: Expr, x: Symbol, lo: mpmath.mpf, hi: mpmath.mpf) 
     if hi != mpmath.mpf('inf'):
         return None
     frequencies: list[Rational] = []
+    # the frequencies of the arguments which are not monomials, numbers:
+    # sin(sqrt(x**2 + 1))/sqrt(x**2 + 1) oscillates as sin(x)/x (the bug:
+    # its value pi*besselj(0, 1)/2 was not checked, and the driver left
+    # the integral)
+    approximate: list[mpmath.mpf] = []
     powers: set[Expr] = set()
     for node in f.atoms(Sin, Cos):
         argument = node.args[0]
         if not isinstance(argument, Expr):
             return None
         found = monomial(argument, x)
-        if found is None or not isinstance(found[0], Rational):
+        if found is None:
+            frequency = _asymptotic_frequency(argument, x)
+            if frequency is None:
+                return None
+            approximate.append(frequency)
+            continue
+        if not isinstance(found[0], Rational):
             return None
         if found[1] != 1:
             powers.add(found[1])
             continue
         frequencies.append(found[0])
     if powers:
-        return _chirp_quadrature(f, x, lo)
-    if not frequencies:
+        return None if approximate else _chirp_quadrature(f, x, lo)
+    if not frequencies and not approximate:
         return None
     numerator, denominator = 0, 1
     for k in frequencies:
         numerator = gcd(numerator, abs(int(k.p)))
         denominator = lcm(denominator, int(k.q))
+    if approximate:
+        # one common period: every frequency an integer multiple of the least
+        with working_digits(20):
+            every = approximate + [mpmath.mpf(int(k.p)) / int(k.q) for k in frequencies if k != 0]
+            least = min(abs(k) for k in every)
+            if least == 0 or any(abs(abs(k) / least - mpmath.nint(abs(k) / least)) > mpmath.mpf('1e-12')
+                                 for k in every):
+                return None
+            numerator, denominator = 1, 1
     try:
         with working_digits(20):
             g = _numeric_function(f, x)
-            period = 2 * mpmath.pi * denominator / numerator
+            period = 2 * mpmath.pi * denominator / numerator if not approximate else 2 * mpmath.pi / least
             # the integrand must decay for the integral to converge: quadosc sums the periods of
             # cos(x) - cos(2*x) to 0 (the bug: its integral over (0, oo), which oscillates without
             # converging, came out 0 from the regularised Mellin method, which this check confirmed)
@@ -6406,6 +6427,35 @@ def _oscillatory_quadrature(f: Expr, x: Symbol, lo: mpmath.mpf, hi: mpmath.mpf) 
     if abs(first - second) > 1e-8 * (1 + abs(first)):
         return _split_oscillatory_quadrature(f, x, lo, period)
     return first
+
+
+def _asymptotic_frequency(argument: Expr, x: Symbol) -> Optional[mpmath.mpf]:
+    """The limit ``k`` of ``argument/x`` at infinity, numerically, when the
+    argument is real and grows as ``k*x + c + O(1/x)`` (``sqrt(x**2 +
+    1)``, ``a*sqrt(x**2 + b**2)``, ``x + 1/x``): its differences over
+    ``(X, 2*X)`` divided by ``X`` agree at three far points ``X``;
+    ``None`` otherwise (``sqrt(x)``, ``x*log(x)``, ``x + log(x)``)."""
+    try:
+        with working_digits(30):
+            g = _numeric_function(argument, x)
+            slopes: list[mpmath.mpf] = []
+            for X in (mpmath.mpf(10)**6, mpmath.mpf(10)**9, mpmath.mpf(10)**12):
+                lower, upper = g(mpmath.mpc(X)), g(mpmath.mpc(2 * X))
+                if not (mpmath.isfinite(lower) and mpmath.isfinite(upper)) \
+                        or abs(mpmath.im(lower)) > abs(lower) * mpmath.mpf('1e-20') \
+                        or abs(mpmath.im(upper)) > abs(upper) * mpmath.mpf('1e-20'):
+                    return None
+                slopes.append((mpmath.re(upper) - mpmath.re(lower)) / X)
+    except (ValueError, TypeError, ZeroDivisionError, OverflowError, NameError, AttributeError,
+            NotImplementedError, mpmath.libmp.NoConvergence):
+        return None
+    k = slopes[-1]
+    if k == 0 or not mpmath.isfinite(k):
+        return None
+    # (k*x + c + O(1/x): the slopes differ by O(1/X**2); a logarithm, by log(2)/X)
+    if abs(slopes[0] - k) > abs(k) * mpmath.mpf('1e-9') or abs(slopes[1] - k) > abs(k) * mpmath.mpf('1e-15'):
+        return None
+    return mpmath.mpf(abs(k))
 
 
 def _chirp_quadrature(f: Expr, x: Symbol, lo: mpmath.mpf) -> Optional[complex]:

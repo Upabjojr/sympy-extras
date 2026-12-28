@@ -86,6 +86,10 @@ function (see AGENTS.md).
 | [Recurrences in two indices](#recurrences-in-two-indices) | hold for `n, k >= 0`; generalised binomials, Karr's sums | none |
 | [Struve, Kelvin, Whittaker and parabolic cylinder functions](#struve-kelvin-whittaker-and-parabolic-cylinder-functions) | mpmath's names and branches; half-integer Struve orders evaluated; `pcfu` is a `pcfd` | `rewrite`, `expand_func` |
 | [Meijer G and hypergeometric functions at 0 and infinity](#meijer-g-and-hypergeometric-functions-at-0-and-infinity) | generic parameters; on the cut the value from below; `0` where no residue; the exponential kept | none |
+| [Meijer G-functions at 1](#meijer-g-functions-at-1) | for `p = q` and `c* > 0`, the limit from inside or one `3F2` at 1, checked numerically; else unexpanded | none |
+| [Hypergeometric expansions at a power of the variable](#hypergeometric-expansions-at-a-power-of-the-variable) | the expansion at the whole argument, right on every sheet | none |
+| [Polar numbers in the values of `meijerint`](#polar-numbers-in-the-values-of-meijerint) | plain numbers on the principal sheet off the cut, kept elsewhere | none |
+| [The numerical check of oscillating integrands](#the-numerical-check-of-oscillating-integrands) | the period of the asymptotically linear argument of `sin` or `cos` | none |
 | [Integrals of series of exponentials](#integrals-of-series-of-exponentials) | Abel sums where the termwise series diverges; sufficient conditions; `lerchphi` for a symbolic exponent | none |
 | [Inverse Laplace transforms of growing exponentials](#inverse-laplace-transforms-of-growing-exponentials) | no inverse; a condition `c >= 0` for `exp(-c*x)` | none |
 | [The inverse Mellin transform at a jump](#the-inverse-mellin-transform-at-a-jump) | the mean of the one-sided limits | none |
@@ -966,6 +970,20 @@ value wrong; nothing in an undefined function says where it has one.
 
 ```
 
+### The numerical check of oscillating integrands
+
+A value of a definite integral over an infinite range from the Meijer G
+route (and from the others which are checked) is kept only when a
+quadrature confirms it. The integrand `sin(g(x))*h(x)` or `cos(g(x))*h(x)`
+is integrated by mpmath's `quadosc` with the period `2*pi/k` of its
+asymptotically linear argument, `g(x) ~ k*x` (a slope which settles at
+`x = 10**6, 10**9, 10**12`): `sin(a*sqrt(x**2 + b**2))/sqrt(x**2 + b**2)`
+over `(0, oo)` is `pi*besselj(0, a*b)/2` for `a, b > 0`, a value the check
+had no quadrature for, so that it was refused. Several such functions need
+commensurate frequencies; a power of an oscillating factor, or an argument
+which is not asymptotically linear (`sin(sqrt(x))`, `sin(x**2)` has its own
+quadrature), gives no check and no value from these routes.
+
 ### Square roots of one plus a sine
 
 `sqrt(A + A*sin(u))` and `sqrt(A - A*sin(u))`, `sqrt(A + A*cos(u))`,
@@ -979,7 +997,11 @@ the radicand.
 
 The kinks of such an integrand are nodes of the quadrature which checks a
 definite value, found numerically when no exact point is known: the
-integral over `(0, 2*pi)` is `8`.
+integral over `(0, 2*pi)` is `8`. Over a real range the antiderivative has
+`re(x)` written `x`, the same function there, so that the jumps of the floor
+are located and the antiderivative is evaluated between them; the definite
+integral takes this route first (it took a minute through the quarter
+periods).
 
 ```python
 >>> from sympy_extras.functions import sin
@@ -1630,6 +1652,28 @@ Piecewise((hyper((b, b), (b + 1,), 1/2), Eq(a, b)), (2**(a + b - 1)*(-gamma(a/2)
 
 ```
 
+### Hypergeometric expansions at a power of the variable
+
+`hyperexpand` of a function of `z = c*x**k` (`hyper([2/3], [5/3], -x**6)`)
+whose expansion in `x` is branched (a power, a logarithm, an incomplete
+gamma function, a Bessel function of an order which is not an integer, ...
+of a power of `x`) is compared, at sample points in every sector of the
+plane, with the expansion of the function of the whole argument `c*w` with
+`w = x**k` put back, and the latter is taken where they differ: its powers
+are those of `x**k` itself, `(x**6)**(-2/3)`, right for every complex `x`.
+The expansion in `x` had `x**(-4)`, which agrees on the sector
+`|arg(x)| < pi/6` only.
+
+```python
+>>> from sympy_extras.core import Rational, Symbol
+>>> from sympy_extras.functions import hyper
+>>> from sympy_extras.simplify.hyperexpand import hyperexpand
+>>> x = Symbol('x')
+>>> hyperexpand(hyper([Rational(2, 3)], [Rational(5, 3)], -x**6))
+2*lowergamma(2/3, x**6)/(3*(x**6)**(2/3))
+
+```
+
 ### The gamma form of `binomial`
 
 `binomial(n, k).rewrite(Gamma)` is the formula with three gamma functions,
@@ -2258,6 +2302,50 @@ bounds on one expression are merged.
 True
 
 ```
+
+### Meijer G-functions at 1
+
+A G-function with `p = q` is singular at `z = (-1)**(p - m - n)`, but its
+Mellin-Barnes integral converges for `|arg(z)| < c*pi`, `c* = m + n - p`:
+with `c* > 0` the function on the principal sheet is analytic at 1 even
+where 1 is the singular point (the singularity is on other sheets), and
+Slater's series, which diverge there, have a finite sum. SymPy and mpmath
+give `nan`; `hyperexpand` gives the value at 1 for numerical parameters,
+from the limit `z -> 1-` of the closed form of the function where there is
+one, else, for `G^{2,3}_{3,3}` and `G^{3,2}_{3,3}`, from one `3F2` at 1
+(Euler's integral of the factor `Gamma(1 - a3 + s)/Gamma(1 - b3 + s)`, see
+`sympy_extras.simplify.hyperexpand._meijerg_at_one`), whose value comes
+from the summation theorems and the constants `4*Catalan/pi`, `2*Catalan`
+and `pi*log(2)/2` of three `3F2` at 1 (Gradshteyn and Ryzhik 6.141.1,
+3.747.1, 4.521.1). With the numerical checks of the settings on, the value
+is compared with the function at 1 (at `1 - 10**-9` where mpmath has `nan`)
+and refused when they differ or cannot be compared. Otherwise the function
+stays (with `allow_hyper` the `3F2` itself where it has no closed form).
+
+```python
+>>> from sympy_extras.core import Integer, Rational, Symbol, oo
+>>> from sympy_extras.functions import atan, meijerg
+>>> from sympy_extras.integrals.meijerint import meijerint_definite
+>>> from sympy_extras.simplify.hyperexpand import hyperexpand
+>>> h = Rational(1, 2)
+>>> hyperexpand(meijerg([h, h, h], [], [0, h], [0], 1))
+8*Catalan
+>>> x = Symbol('x')
+>>> meijerint_definite(atan(x)/(x*(1 + x**2)), x, Integer(0), oo)
+(pi*log(2)/2, True)
+
+```
+
+### Polar numbers in the values of `meijerint`
+
+The values of `meijerint_definite` are unpolarified: polar numbers leave
+the functions which are not branched, and those inside a branched function
+whose argument is on the principal sheet away from the cut (`arg` in
+`(-pi, pi)`, from the angles of the `exp_polar` factors and positive
+factors) become plain numbers, the same point: `besseli(1/2,
+exp_polar(I*pi/2)/8)` is `besseli(1/2, I/8)`. A polar number on another
+sheet, on the cut (`exp_polar(I*pi)`, which is one side of it), or with a
+factor of unknown sign stays.
 
 ## Fox H-functions (Meijer G, task MJ)
 

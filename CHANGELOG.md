@@ -15,6 +15,36 @@ remove public functions. Breaking changes are listed here when they happen.
   `Poly(x, x) + Poly(pi*y, y)` the `pi`), and raised `CoercionFailed` with
   algebraic numbers.
 
+### Fixed (known bugs, batch 28)
+
+- `hyperexpand(hyper([2/3], [5/3], -x**6))` is
+  `2*lowergamma(2/3, x**6)/(3*(x**6)**(2/3))`, right for every complex `x`;
+  it had `x**(-4)`, right for `|arg(x)| < pi/6` only. The expansion at the
+  whole argument keeps its numerical factor, and the check of a branched
+  expansion samples every sector of the plane.
+- Meijer G-functions with `p = q` and `c* > 0` have their value at 1, the
+  singular point, where SymPy and mpmath give `nan`: the limit from inside,
+  or one `3F2` at 1 for `G^{2,3}_{3,3}` and `G^{3,2}_{3,3}`, checked
+  numerically. `meijerint_definite(elliptic_k(-x**2)/(1 + x**2), x, 0, oo)`
+  is `2*Catalan` and that of `atan(x)/(x*(1 + x**2))` is `pi*log(2)/2`; they
+  were G-functions at 1. `hyperexpand` knows the three `3F2` at 1 of
+  `4*Catalan/pi`, `2*Catalan` and `pi*log(2)/2`.
+- The values of `meijerint_definite` have no polar number on the principal
+  sheet inside a branched function: `cos(x**2)*besselj(0, x)` over `(0, oo)`
+  had `besseli(1/2, exp_polar(I*pi/2)/8)`.
+- The Meijer G table has `Heaviside(1 - c*x)` for `c != 1`: the integrals of
+  `Heaviside(1 - 2*x)*besselj(0, x)` and `Heaviside(1 - x/2)*besselj(0, x)`
+  over `(0, oo)` had no value.
+- `definite_integral(sin(sqrt(x**2 + 1))/sqrt(x**2 + 1), (x, 0, oo))` is
+  `pi*besselj(0, 1)/2` (and `pi*besselj(0, a*b)/2` for
+  `sin(a*sqrt(x**2 + b**2))/sqrt(x**2 + b**2)`): the numerical check had no
+  oscillatory quadrature for an argument of `sin` that is asymptotically
+  linear, and refused the value.
+- `definite_integral(sqrt(2 + 2*sin(x)), (x, 0, 2*pi))` takes two seconds
+  instead of a minute: the `floor(re(x)...)` of its antiderivative is
+  located on the real range, and the half-angle shape takes the
+  antiderivative route first.
+
 ### Fixed (merging round 27)
 
 - The value of a definite integral which is a number has the constant
