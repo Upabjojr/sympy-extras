@@ -196,7 +196,9 @@ def _polygamma(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
         # terms of a sum once log(x) is a symbol of its own (digamma(3/x) is log(3) - log(x) + o(1)): the
         # limit of 1 - digamma(3*x) + digamma(x) at oo was 1 (SymPy 1.14 too), it is 1 - log(3)
         c, ex = z.as_coeff_exponent(x)
-        if c.is_positive is True and ex == n_o:
+        # (and of a coefficient off the real axis, where Stirling's series holds: the limit of
+        # x*(digamma(I*x) - log(x) - I*pi/2) at oo was -oo*I, it is I/2)
+        if (c.is_positive is True or (c.is_number and c.is_extended_real is False)) and ex == n_o:
             return log(c) + n_o * lx
         return n_o * lx
     at = _at_zero(_arg(f, 1), x, cdir)
@@ -244,6 +246,15 @@ def _erf(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
         arg0 = _limit_dir(arg, x, cdir == -1)
     if x in arg.free_symbols and arg0.is_zero is True:
         return 2 * arg / sqrt(pi)
+    from sympy_extras.core.numbers import Rational
+    from sympy_extras.functions.special.gamma_functions import infinite_direction, within_sector
+    if infinite_direction(arg0) is not None:
+        # not SymPy's (erf((1 + I)*oo) unevaluated): along a ray of |arg(z)| <= pi/4, erf(z) = 1 - erfc(z) tends
+        # to 1, erfc(z) ~ exp(-z**2)/(sqrt(pi)*z) tending to 0 (DLMF 7.12.1), and to -1 along the opposite rays
+        if within_sector(arg0, Rational(1, 4), closed=True):
+            return Integer(1)
+        if within_sector(-arg0, Rational(1, 4), closed=True):
+            return Integer(-1)
     return _same(f, arg0)
 
 
@@ -260,6 +271,17 @@ def _erfc(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
         from sympy_extras.core.power import sqrt
         from sympy_extras.functions.elementary.exponential import exp
         return exp(-_arg(f)**2) / (sqrt(pi) * arg)
+    from sympy_extras.core.numbers import Rational
+    from sympy_extras.functions.special.gamma_functions import infinite_direction, within_sector
+    if infinite_direction(arg0) is not None and x in arg.free_symbols:
+        # not SymPy's (erfc((1 + I)*oo) unevaluated): the first term of the asymptotic series along the rays of
+        # |arg(z)| < 3*pi/4 (DLMF 7.12.1), and 2 along the rays opposite to those where erf tends to 1
+        if within_sector(arg0, Rational(3, 4)):
+            from sympy_extras.core.power import sqrt
+            from sympy_extras.functions.elementary.exponential import exp
+            return exp(-_arg(f)**2) / (sqrt(pi) * arg)
+        if within_sector(-arg0, Rational(1, 4), closed=True):
+            return Integer(2)
     return _same(f, arg0)
 
 

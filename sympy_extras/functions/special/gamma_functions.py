@@ -161,11 +161,13 @@ class LogGamma(DefinedFunction):
     # PORTED FROM SYMPY: sympy/functions/special/gamma_functions.py:loggamma._eval_aseries
     def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
         """Stirling's series at an argument going to ``oo``:
-        ``(z - 1/2)*log(z) - z + log(2*pi)/2 + sum B_2k/(2k(2k - 1) z**(2k - 1))``."""
-        from sympy_extras.core.numbers import oo
+        ``(z - 1/2)*log(z) - z + log(2*pi)/2 + sum B_2k/(2k(2k - 1) z**(2k - 1))``;
+        not SymPy's along another ray off the negative axis too (``z``
+        going to ``c*oo``, ``c`` not a negative number: the series holds
+        for ``|arg(z)| < pi``, DLMF 5.11.1; ``loggamma(I*x)`` had none)."""
         from sympy_extras.core.order import order
         from sympy_extras.functions.combinatorial.numbers import bernoulli
-        if args0[0] != oo:
+        if not _stirling_ray(args0[0]):
             return DefinedFunction._eval_aseries(self, n, args0, x, logx)
         z = self.args[0]
         assert isinstance(z, Expr)
@@ -217,6 +219,60 @@ class LogGamma(DefinedFunction):
         elif a.get('nonpositive'):
             facts['real'] = False
         return facts
+
+
+def infinite_direction(point: Expr) -> Optional[Expr]:
+    """The number ``c`` of a point ``c*oo`` (``1`` for ``oo``, ``-1`` for
+    ``-oo``); ``None`` for another point."""
+    if isinstance(point, Infinity):
+        return ONE
+    if isinstance(point, NegativeInfinity):
+        return Integer(-1)
+    from sympy_extras.core.mul import Mul
+    infinite = [f for f in point.args if isinstance(f, (Infinity, NegativeInfinity))] if isinstance(point, Mul) else []
+    if len(infinite) != 1:
+        return None
+    from sympy_extras.functions.elementary.complexes import Sign
+    c: Expr = ONE
+    for f in point.args:
+        if isinstance(f, Sign) and isinstance(f.args[0], Expr) and f.args[0].is_zero is False:
+            # (sign(u) is u divided by its modulus: the direction of oo*sign(1 + I) is 1 + I)
+            c = mul(c, f.args[0])
+        elif isinstance(f, Expr) and f not in infinite:
+            c = mul(c, f)
+    if isinstance(infinite[0], NegativeInfinity):
+        c = mul(Integer(-1), c)
+    if not c.is_number or c.is_zero is not False or c.is_finite is not True:
+        return None
+    return c
+
+
+def within_sector(point: Expr, angle: Rational, closed: bool = False) -> bool:
+    """Whether ``point`` is ``c*oo`` with ``|arg(c)| < angle*pi`` (``<=``
+    with ``closed``: an exact boundary, ``arg(c) = angle*pi`` proved, is
+    inside then, a numerical one outside)."""
+    c = infinite_direction(point)
+    if c is None:
+        return False
+    if c.is_positive is True:
+        return True
+    from sympy_extras.core.evalf import numeric_value
+    value = numeric_value(c, 60)
+    if value is None or value == 0:
+        return False
+    bound = mpmath.mpf(angle.p) / angle.q * mpmath.pi
+    if closed:
+        from sympy_extras.functions.elementary.complexes import abs_, arg
+        edge = sub(abs_(arg(c)), mul(angle, pi)).expand()
+        if edge.is_zero is True:
+            return True
+    return bool(abs(mpmath.arg(value)) < bound - mpmath.mpf(10)**-12)
+
+
+def _stirling_ray(point: Expr) -> bool:
+    """Whether ``point`` is ``oo`` or ``c*oo`` with a number ``c`` off the
+    negative real axis (the directions of Stirling's series)."""
+    return within_sector(point, ONE)
 
 
 def _off_negative_axis(z: Expr) -> bool:
@@ -274,13 +330,15 @@ class PolyGamma(DefinedFunction):
     # PORTED FROM SYMPY: sympy/functions/special/gamma_functions.py:polygamma._eval_aseries
     def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
         """The asymptotic series at an argument going to ``oo`` of a
-        nonnegative integer order (Abramowitz & Stegun 6.3.18, 6.4.10)."""
-        from sympy_extras.core.numbers import oo
+        nonnegative integer order (Abramowitz & Stegun 6.3.18, 6.4.10);
+        not SymPy's along the other rays off the negative axis too, where
+        it holds (DLMF 5.11.2, 5.15.8; ``digamma(I*x) - log(x)`` had no
+        limit)."""
         from sympy_extras.core.order import order
         from sympy_extras.functions.combinatorial.numbers import bernoulli
         order_, z = self.args
         assert isinstance(order_, Expr) and isinstance(z, Expr)
-        if args0[1] != oo or not (isinstance(order_, Integer) and order_.p >= 0):
+        if not _stirling_ray(args0[1]) or not (isinstance(order_, Integer) and order_.p >= 0):
             return DefinedFunction._eval_aseries(self, n, args0, x, logx)
         N = order_
         if N.p == 0:

@@ -377,6 +377,11 @@ def rewrite_tractable(e: Basic, limitvar: Optional[Symbol], intractable: bool = 
         gamma_form = _tractable_special(e, args, limitvar)
         if gamma_form is not None:
             return gamma_form
+        # (the forms at an argument going to infinity first: SymPy's of uppergamma has lowergamma)
+        from sympy_extras.functions.special._tractable import tractable_at_infinity
+        at_infinity = tractable_at_infinity(e, args, limitvar)
+        if at_infinity is not None:
+            return at_infinity
         special = _tractable_error_and_bessel(e, args, limitvar)
         if special is not None:
             return special
@@ -393,7 +398,8 @@ def rewrite_tractable(e: Basic, limitvar: Optional[Symbol], intractable: bool = 
             return log(gamma(args[0])) if args[0].is_positive is True else e._evaluated(args)
         if isinstance(e, Exp) and isinstance(args[0], Expr) and args[0].has(LogGamma):
             return _exponential_of_loggamma(args[0])
-        if isinstance(e, (Erfs, Eis, BesselIs, BesselKs, AiryAis, AiryBis)):
+        from sympy_extras.functions.special._tractable import TractableHelper
+        if isinstance(e, (Erfs, Eis, BesselIs, BesselKs, AiryAis, AiryBis, TractableHelper)):
             expr_args = tuple(a for a in args if isinstance(a, Expr))
             if len(expr_args) == len(args):
                 return e.rewrite_intractable(expr_args)
