@@ -193,6 +193,7 @@ def series(e: Expr, x: Optional[Symbol], x0: Expr, n: int, dir: str, logx: Optio
         # as for exp(1/w)), instead of NotImplementedError('Not sure of sign of b')
         kept = _with_bounded_power_factors(e, x, n, logx, cdir)
         return e if kept is None else kept
+    s1 = _with_remainder_of_symbolic_power(e, s1, x, n)
     o: Optional[Expr] = s1.getO()
     from .add import Add
     if isinstance(o, Add):
@@ -221,7 +222,7 @@ def series(e: Expr, x: Optional[Symbol], x0: Expr, n: int, dir: str, logx: Optio
             from sympy_extras.functions.elementary.integers import ceiling
             first = s1
             for more in range(1, 9):
-                s1 = e._eval_nseries(x, n + more, logx, cdir)
+                s1 = _with_remainder_of_symbolic_power(e, e._eval_nseries(x, n + more, logx, cdir), x, n + more)
                 newn = s1.getn()
                 if newn is None:
                     raise NotImplementedError('not sure of order of %s' % (s1,))
@@ -234,9 +235,9 @@ def series(e: Expr, x: Optional[Symbol], x0: Expr, n: int, dir: str, logx: Optio
                         # TypeError, then NotImplementedError before)
                         return first
                     ndo = n + predicted.p
-                    s1 = e._eval_nseries(x, ndo, logx, cdir)
+                    s1 = _with_remainder_of_symbolic_power(e, e._eval_nseries(x, ndo, logx, cdir), x, ndo)
                     while _less(_getn_or_raise(s1), Integer(n)):
-                        s1 = e._eval_nseries(x, ndo, logx, cdir)
+                        s1 = _with_remainder_of_symbolic_power(e, e._eval_nseries(x, ndo, logx, cdir), x, ndo)
                         ndo += 1
                     break
             else:
@@ -548,6 +549,44 @@ def aseries(e: Expr, x: Symbol, n: int = 6, bound: int = 0, hir: bool = False) -
     if o is None or has_ord:
         return result.subs(k, exp(logw))
     return add(result.subs(k, exp(logw)), _order_at_infinity(o, k, logw, x))
+
+
+def _with_remainder_of_symbolic_power(e: Expr, s1: Expr, x: Symbol, n: int) -> Expr:
+    """The series ``s1`` of a power ``e = b**p`` to ``O(x**n)`` with the
+    remainder ``O(x**(n + m*p))`` of its binomial series, ``x**m`` being
+    the leading power of ``b``, when the exponent ``m*p`` has a symbol and
+    is not known to be nonnegative.
+
+    ``Pow._eval_nseries`` keeps such a binomial series to the relative
+    order ``n`` (the terms ``x**(m*p + k)``, ``k < n``) and claims
+    ``O(x**n)``, as SymPy does: the series at ``oo`` of ``(x + 1)**p`` for
+    a positive ``p`` claimed ``O(x**(-3))`` for the remainder ``x**(p - 3)``
+    (sympy/sympy#32055 LO16). The remainder is added here, for the power
+    itself, and not inside ``_eval_nseries``: in a larger expression the
+    symbolic power is a coefficient of the order term, as in ``Mul``, and
+    the expansions of the singular part of ``polylog(a, x)`` at 1 and of
+    the ``gamma(1 - a)*(-log(x))**(a - 1)`` taken from it, truncated alike,
+    cancel term by term (with the remainder their difference had no limit
+    for a symbolic ``a < 1``, which is ``zeta(a)``; see docs/conventions.md,
+    "Branches, signs and symbolic exponents in series")."""
+    from .add import add
+    from .mul import mul
+    from .order import order
+    from .power import Pow, pow
+    if not isinstance(e, Pow) or s1.getO() is None:
+        return s1
+    b, p = e.base, e.exp
+    if p.is_number or p.has(x) or not b.has(x):
+        return s1
+    try:
+        _, m = b.leadterm(x)
+    except (ValueError, NotImplementedError, PoleError):
+        return s1
+    if not m.is_number or m.is_zero is not False:
+        return s1
+    if mul(m, p).is_nonnegative is True:
+        return s1
+    return add(s1, order(pow(x, add(Integer(n), mul(m, p))), x))
 
 
 def _order_at_infinity(o: Optional[Expr], k: Symbol, logw: Expr, x: Symbol) -> Expr:
