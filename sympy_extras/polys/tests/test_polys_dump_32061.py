@@ -9,8 +9,10 @@ from fractions import Fraction
 from sympy_extras.core import I, Integer, Rational, Symbol, sqrt
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import expand
-from sympy_extras.polys.domains import QQ
-from sympy_extras.polys.polytools import Poly, cancel, factor, gcd, gcd_list, lcm_list, sqf, sqf_list
+from sympy_extras.polys.domains import QQ, ZZ
+from sympy_extras.polys.multifactor import zz_factor
+from sympy_extras.polys.polytools import Poly, cancel, factor, factor_list, gcd, gcd_list, lcm_list, sqf, sqf_list
+from sympy_extras.polys.rings import PolyRing
 from sympy_extras.polys.sqfreetools import dup_sqf_p
 
 x, y, z, n = Symbol('x'), Symbol('y'), Symbol('z'), Symbol('n')
@@ -106,6 +108,26 @@ def test_sqf_list_of_a_product_of_factors_with_a_common_root() -> None:
     e = (1 - x)*(x**2 - 1)
     c, factors = sqf_list(e)
     assert expand(_product(c, factors) - e) == 0 and [k for _, k in factors] == [1, 2]
+
+
+def test_wang_lifting_prime_keeps_the_images_coprime() -> None:
+    # sympy/sympy#32061 FZ6: the prime above the Mignotte bound (16901) made the
+    # images x - 131 and x**2 - 2*x + 2 share a root, every lifting failed and
+    # the restarts at the same point ended in a RecursionError
+    for c, g, k in [(131, -2, 2), (196, -3, 3), (578, -2, 3), (573, 3, 3), (1348, -3, 3)]:
+        linear, quadratic = x - c, x**2 + g*x + k + y**2
+        f = expand(linear*quadratic)
+        coefficient, factors = factor_list(f)
+        assert coefficient == 1
+        # the quadratic is irreducible: monic in x and x**2 + g*x + k has no rational root
+        assert sorted((expand(h) for h, _ in factors), key=str) == sorted([linear, quadratic], key=str)
+        assert expand(factor(f) - f) == 0
+    f = expand((x - 196 - y**2)*(x**3 - 4*x**2 + 7 + y**2))
+    coefficient, factors = factor_list(f)
+    assert len(factors) == 2 and expand(_product(coefficient, factors) - f) == 0
+    R = PolyRing(ZZ, ['x', 'y'])
+    c, ring_factors = zz_factor(R.from_expr(x**3 - 133*x**2 + x*y**2 + 264*x - 131*y**2 - 262))
+    assert c == 1 and len(ring_factors) == 2
 
 
 def test_gcd_and_lcm_of_one_element() -> None:
