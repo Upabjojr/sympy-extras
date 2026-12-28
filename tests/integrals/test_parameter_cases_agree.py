@@ -9,6 +9,7 @@ compared."""
 from __future__ import annotations
 
 import re
+from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
 import mpmath
@@ -32,6 +33,7 @@ from sympy_extras.integrals.elliptickernels import beta_weight_integral, kernel_
 from sympy_extras.integrals.integral import Integral
 from sympy_extras.integrals.logarithmic import (limit_at_infinity, limit_at_point, logarithm_times_rational,
                                                 rational_antiderivative)
+from sympy_extras.settings import settings
 from ..conftest import load
 
 rc = load("sympy_extras_rs.core")
@@ -153,11 +155,24 @@ DEFINITE: list[tuple[Expr, Expr, Expr, list[Boolean]]] = [
 ]
 
 
+#: 1/((t**2 + b**2)*(a*t**2 + 1)): the form of the value on the wall a*b**2 = 1 (pi/(4*Abs(b)), or a case for each
+#: sign of b) depends on the time left, in both languages: they are compared with time enough to finish
+NEEDS_TIME: frozenset[int] = frozenset({60})
+
+
 @pytest.mark.parametrize('case', range(len(DEFINITE)))
-def test_definite_integral(case: int) -> None:
+def test_definite_integral(case: int, monkeypatch: pytest.MonkeyPatch) -> None:
     f, lower, upper, assumptions = DEFINITE[case]
     variable = x if f.has(x) else t
-    found = _rust('definite', [Symbol('integral'), f, variable, lower, upper, Tuple(*assumptions), Tuple()])
+    call: list[Basic] = [Symbol('integral'), f, variable, lower, upper, Tuple(*assumptions), Tuple()]
+    if case in NEEDS_TIME:
+        monkeypatch.setattr(settings, 'time_scale', 40.0)
+        monkeypatch.setenv('SYMPY_EXTRAS_TIME_SCALE', '40')
+        # (the settings of the Rust belong to the thread, which reads the environment at its start)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            found = pool.submit(_rust, 'definite', call).result()
+    else:
+        found = _rust('definite', call)
     expected = _norm(definite_integral(f, (variable, lower, upper), assumptions or None))
     assert found == expected
 
