@@ -196,6 +196,37 @@ remove public functions. Breaking changes are listed here when they happen.
   inverse functions too: the antiderivative of `acos(-x)*asin(x)` was
   collected in `asin(x)` or expanded.
 
+### Fixed (known bugs, batch 29)
+
+- The closed form of a sum over its range was taken below it whatever the
+  terms of the reversed ranges: `Sum((-1)**k*binomial(n, k)/(k + 1), (k, 0,
+  n)).doit()` was `-1` at `n = -2`, where the term at `k = -1` is `0/0`.
+  For an integer symbol `n` the closed form is now kept down to the first
+  undefined term (`Piecewise((0, Eq(n, -1)), (1/(n + 1), n >= -1), (Sum(...),
+  True))`), for every method of `eval_sum`.
+- `hyperexpand` writes `G^{2,0}_{1,3}(z | rho + 1/2; rho, rho; rho + 1/2)`
+  with Bessel's `Y_0` and `Y_1`, and the members reached by the shifts
+  (`Y_n`): `definite_integral(cos(a*sqrt(x**2 + b**2))/sqrt(x**2 + b**2),
+  (x, 0, oo))` is `-pi*bessely(0, a*b)/2`; it was a G-function.
+- `summation` drops a case whose value the branches after it are shown to
+  have at its point: the q-Chu–Vandermonde sum had four cases at `c = 0`,
+  `n = 1, 2` equal to the general branch.
+- The finite sums of tribonacci numbers and of Fibonacci and tribonacci
+  polynomials are given by `summation` (`summation(tribonacci(k), (k, 0,
+  n))` is `-tribonacci(n + 1)/2 + tribonacci(n + 3)/2 - 1/2`): the checks
+  below the range read a term which raises `ValueError` as undefined
+  instead of vetoing the sum.
+- `hyperexpand(G, allow_hyper=True)` of a Meijer G-function at 1 without a
+  closed form no longer gives Slater's sum of `3F2(1)` whose series diverge
+  (`nan` as a number): a result with a series divergent at its argument is
+  refused and the G-function stays.
+- Hypergeometric sums with a condition no longer sum the series of the
+  reversed terms when the conditions which need no series already rule them
+  out, and `hyperexpand` no longer compares numerically two expansions of a
+  `hyper` which are the same expression: the test of the sums of
+  `z**k*p(k)*binomial(n, k)` went from about 450 s to 330 s on a loaded
+  machine (395 s before the summation round), with the same results.
+
 ### Fixed (known bugs, batch 28)
 
 - `hyperexpand(hyper([2/3], [5/3], -x**6))` is

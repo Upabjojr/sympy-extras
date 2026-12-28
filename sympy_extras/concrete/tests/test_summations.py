@@ -40,7 +40,9 @@ def same(ours: object, theirs: object) -> bool:
     ``n = -2``, where the sum is ``-x**(-1)/factorial(-1) = 0``. The numbers are compared where SymPy
     leaves the sum alone (``Sum(1/(2*i + 1), (i, 0, n))``, which has polygamma functions here), and
     at the integers where only SymPy's condition leaves a sum (``n = 1`` for ``i**2*binomial(n, i)``,
-    whose tail vanishes for every ``n >= 0``)."""
+    whose tail vanishes for every ``n >= 0``). Below the first undefined term of a reversed range
+    the sum stays here (known bugs, batch 29): at ``n = -1`` and ``n = 0`` its terms (``-1/0`` for
+    ``1/(i*(i + 1))`` from 1) are compared with SymPy's closed form there, ``zoo``."""
     if str(ours) == str(theirs):
         return True
     if isinstance(ours, sympy.Expr) and isinstance(theirs, sympy.Expr) and not ours.has(sympy.Sum) \
@@ -60,6 +62,8 @@ def same(ours: object, theirs: object) -> bool:
         if mine.has(sympy.Sum) and other.has(sympy.Sum):
             # (one sum here for the sums of the terms there)
             mine, other = mine.doit(), other.doit()
+        elif mine.has(sympy.Sum) and value > -2:
+            mine = mine.doit()
         if str(mine) != str(other) and not (value <= -2 and mine.has(sympy.Sum) and not other.has(sympy.Sum)):
             return False
     return True
