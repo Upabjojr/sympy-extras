@@ -598,7 +598,11 @@ hypergeometric term or a polynomial (`q(n)*L(n + 1) - p(n)*L(n) = 0` for
 `g(n + 1)/g(n) = p(n)/q(n)`). With parameters the recurrence is an
 identity in them, and the first values determine the sum wherever the
 leading coefficient has no zero at an integer `n >= m - r`; a zero which
-depends on a parameter (`n + a + 2`) gives no case.
+depends on a parameter (`n + a + 2`) gives no case. A summand with an
+inner sum is taken with that sum in closed form (on the range of the
+outer index: `binomial(2*k, k)` for `Sum(binomial(k, j)**2, (j, 0, k))`
+with `0 <= k <= n`), and there is no recurrence where the inner sum has
+none; the first values and the check add up the inner sums term by term.
 
 ```python
 >>> from sympy_extras.core import Function

@@ -65,9 +65,9 @@ def _check_recurrence(f: Expr, lower: Expr, upper: Expr, last: int = 15) -> tupl
         at = lhs.subs(n, v)
         rule: dict[Expr, Expr] = {}
         for t in at.atoms(AppliedUndef):
-            index = t.args[0]
-            assert isinstance(t, AppliedUndef) and isinstance(index, Integer)
-            rule[t] = exact[index.p]
+            place = t.args[0]
+            assert isinstance(t, AppliedUndef) and isinstance(place, Integer)
+            rule[t] = exact[place.p]
         assert cancel(at.xreplace(rule)) == 0, (f, v)
     return recurrence, initial
 
@@ -129,7 +129,8 @@ def test_recurrence_from_a_later_start() -> None:
     recurrence, initial = _check_recurrence(f, Integer(1), n - 1)
     assert initial == {S(0): -1, S(1): 0, S(2): 8}
     assert recurrence.rhs != 0
-    assert min(_shift(t) for t in (recurrence.lhs - recurrence.rhs).atoms(AppliedUndef)) == 1
+    assert min(_shift(t) for t in (recurrence.lhs - recurrence.rhs).atoms(AppliedUndef)
+               if isinstance(t, AppliedUndef)) == 1
 
 
 def test_homogeneous_recurrence() -> None:

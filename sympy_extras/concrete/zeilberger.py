@@ -445,7 +445,9 @@ def zeilberger_sum(term: ExprLike, limits: Sequence[ExprLike], n: Optional[Symbo
     :func:`~sympy_extras.solvers.recurr.rsolve_linear` (hypergeometric
     and d'Alembertian solutions) with the initial values computed
     directly; the recurrence itself (an equation in ``S(n)``) when it
-    finds no closed form; ``None`` when there is no recurrence.
+    finds no closed form (with its first values:
+    :func:`~sympy_extras.concrete.creative.sum_recurrence`); ``None`` when
+    there is no recurrence.
 
     Examples
     ========

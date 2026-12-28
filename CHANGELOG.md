@@ -19,7 +19,10 @@ remove public functions. Breaking changes are listed here when they happen.
   The recurrence holds for `n >= 0` as it is written and is checked
   against the sums; `holonomic_sequence(recurrence, S(n),
   list(initial.values()))` makes it a `HolonomicSequence`, and
-  `homogeneous=True` removes a hypergeometric right-hand side.
+  `homogeneous=True` removes a hypergeometric right-hand side. An inner
+  sum with a closed form is allowed: the sum over `k <= n` of
+  `binomial(n, k)*Sum(binomial(k, j)**2, (j, 0, k))` gets
+  `(n + 2)*S(n + 2) - 3*(2*n + 3)*S(n + 1) + 5*(n + 1)*S(n) = 0`.
 - Multiple sums (`concrete/multisums.py`, tried first by `Sum.doit`): a
   double sum whose given order leaves a sum is summed in the exchanged
   order (limits with slopes -1, 0, 1, no reversed range), and a symmetric

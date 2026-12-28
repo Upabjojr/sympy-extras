@@ -409,7 +409,12 @@ def multiple_sum(s: Sum, special_values: bool = True) -> Optional[Expr]:
     """
     if len(s.limits) == 1 and isinstance(s.function, Piecewise):
         i, a, b = s.limits[0]
-        return piecewise_sum(s.function, i, a.doit(), b.doit())
+        a, b = a.doit(), b.doit()
+        terms = b - a
+        if isinstance(terms, Integer) and terms.p < 100:
+            # (a few terms: added up by eval_sum)
+            return None
+        return piecewise_sum(s.function, i, a, b)
     if len(s.limits) == 2 or isinstance(s.function, Sum):
         return double_sum(s, special_values)
     return None
