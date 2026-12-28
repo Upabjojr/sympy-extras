@@ -1378,7 +1378,13 @@ class Eis(DefinedFunction):
 
     # PORTED FROM SYMPY: sympy/functions/special/error_functions.py:_eis._eval_as_leading_term
     def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
-        from sympy_extras.core.function import Application
+        from sympy_extras.core.function import Application, on_the_log_scale
+        if logx is not None:
+            # (_eis(log(1/x)) is _eis(-logx), of the order of 1/logx: the limit of li(x)*log(x)/x - 1 at oo,
+            # whose tractable form is log(x)*_eis(log(x)) - 1, was -1; sympy/sympy#32055 LG1)
+            slow = on_the_log_scale(self, x, logx, cdir)
+            if slow is not None:
+                return slow
         x0 = self._args[0].limit(x, ZERO)
         if x0.is_zero:
             return self.rewrite_intractable(self._args)._eval_as_leading_term(x, logx, cdir)

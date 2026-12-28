@@ -25,7 +25,7 @@ from typing import Callable, Optional
 
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr
-from sympy_extras.core.numbers import ComplexInfinity, EulerGamma, I, Infinity, Integer, NaN, NegativeInfinity, pi
+from sympy_extras.core.numbers import ComplexInfinity, EulerGamma, I, Infinity, Integer, NaN, NegativeInfinity, Rational, pi
 from sympy_extras.core.symbol import Symbol
 
 __all__ = ['rules']
@@ -185,6 +185,12 @@ def _polygamma(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
     from sympy_extras.core.order import Order, order
     from sympy_extras.functions.combinatorial.factorials import factorial
     from sympy_extras.functions.elementary.exponential import log
+    if logx is not None:
+        from sympy_extras.core.function import DefinedFunction, on_the_log_scale
+        assert isinstance(f, DefinedFunction)
+        slow = on_the_log_scale(f, x, logx, cdir)
+        if slow is not None:
+            return slow
     n, z = [a.as_leading_term(x, cdir=cdir) for a in f.args if isinstance(a, Expr)]
     o = order(z, x)
     assert isinstance(o, Order)
@@ -212,13 +218,13 @@ def _polygamma(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
 # PORTED FROM SYMPY: sympy/functions/special/gamma_functions.py:digamma._eval_as_leading_term
 def _digamma(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
     from sympy_extras.functions.special.gamma_functions import polygamma
-    return polygamma(Integer(0), _arg(f)).as_leading_term(x, cdir=cdir)
+    return polygamma(Integer(0), _arg(f)).as_leading_term(x, logx=logx, cdir=cdir)
 
 
 # PORTED FROM SYMPY: sympy/functions/special/gamma_functions.py:trigamma._eval_as_leading_term
 def _trigamma(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
     from sympy_extras.functions.special.gamma_functions import polygamma
-    return polygamma(Integer(1), _arg(f)).as_leading_term(x, cdir=cdir)
+    return polygamma(Integer(1), _arg(f)).as_leading_term(x, logx=logx, cdir=cdir)
 
 
 # PORTED FROM SYMPY: sympy/functions/special/zeta_functions.py:zeta._eval_as_leading_term
@@ -297,12 +303,61 @@ def _erfi(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
     return _same(f, arg)
 
 
+def li_on_the_log_scale(arg: Expr, x: Symbol, logx: Expr, cdir: Expr) -> Optional[Expr]:
+    """The leading term of ``li(arg)`` for an argument ``c*x**k + ...``
+    with ``c > 0`` and ``k`` other than 0: that of ``Ei(log(arg))``
+    (``_ei_on_the_log_scale``); ``None`` otherwise."""
+    from sympy_extras.functions.elementary.exponential import log
+    from sympy_extras.core.coreerrors import PoleError
+    try:
+        c, k = arg.leadterm(x, logx=logx, cdir=cdir)
+    except (NotImplementedError, PoleError, ValueError):
+        return None
+    if c.has(x) or c.is_positive is not True or not isinstance(k, Rational) or k == 0:
+        return None
+    return _ei_on_the_log_scale(log(arg), x, logx, cdir)
+
+
+def _ei_on_the_log_scale(arg: Expr, x: Symbol, logx: Expr, cdir: Expr) -> Optional[Expr]:
+    """The leading term of ``Ei(arg)`` for an argument whose leading term
+    is ``k*logx + r``, free of ``x`` with a rational ``k`` other than 0
+    (``Ei(log(1/x))``, which is ``li(1/x)``): ``x**k`` times the
+    coefficient ``exp(-k*logx)*Ei(k*logx + r)``, of the order of
+    ``1/logx`` (not SymPy's, which had ``Ei(-logx)`` itself, a coefficient
+    of ``x**0`` growing like ``1/x``: the limit of
+    ``li(x)*log(x)/x - 1`` at ``oo`` was -1, it is 0; sympy/sympy#32055
+    LG1)."""
+    from sympy_extras.core.mul import mul
+    from sympy_extras.core.power import pow
+    from sympy_extras.functions.elementary.exponential import exp
+    from sympy_extras.core.coreerrors import PoleError
+    from sympy_extras.core.symbol import Dummy
+    from sympy_extras.functions.special.error_functions import Ei
+    # (a symbol of its own for logx, which Gruntz's algorithm gives as -X)
+    lx = Dummy('logx')
+    try:
+        lead = arg.as_leading_term(x, logx=lx, cdir=cdir)
+    except (NotImplementedError, PoleError, ValueError):
+        return None
+    if lead.has(x) or not lead.has(lx):
+        return None
+    k = lead.expand().coeff(lx)
+    if not (isinstance(k, Rational) and k != 0) or (lead - k * lx).expand().has(lx):
+        return None
+    back: dict[Basic, Basic] = {lx: logx}
+    return mul(pow(x, k), exp(mul(-k, logx)), Ei(lead.xreplace(back)))
+
+
 # PORTED FROM SYMPY: sympy/functions/special/error_functions.py:Ei._eval_as_leading_term
 def _ei(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
     from sympy_extras.core.function import DefinedFunction, _generic_leading_term
     from sympy_extras.core.limits import limit
     from sympy_extras.functions.elementary.complexes import PolarLift, abs_
     from sympy_extras.functions.elementary.exponential import ExpPolar, log
+    if logx is not None:
+        on_scale = _ei_on_the_log_scale(_arg(f), x, logx, cdir)
+        if on_scale is not None:
+            return on_scale
     x0 = limit(_arg(f), x, Integer(0))
     if cdir == 0:
         # (no direction is the positive one: the limit of log(x) + expint(1, x) at 0, by Ei(-w) and Gruntz's
@@ -440,16 +495,31 @@ def _round(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr, up: bool) -> Ex
     if isinstance(arg0, (NaN, AccumBounds)):
         arg0 = _limit_dir(arg, x, _re_negative(cdir))
         r = _same(f, arg0)
-    if arg0.is_finite is True:
+    if arg0.has(AccumBounds):
+        if arg0.is_finite is True:
+            return r
+        return _lead(arg, x, logx, cdir)
+    if arg0.is_infinite is True or (arg0.is_finite is not True and not arg0.free_symbols):
+        return _lead(arg, x, logx, cdir)
+    if cdir.is_extended_real is not True:
+        # (SymPy's rule along a direction off the real axis)
+        if arg0.is_finite is not True:
+            return _lead(arg, x, logx, cdir)
         if arg0 == r:
-            ndir = arg.dir(x, cdir if cdir != 0 else Integer(1))
+            ndir = arg.dir(x, cdir)
             if ndir.is_negative is True:
                 return r if up else r - 1
             if ndir.is_positive is True:
                 return r + 1 if up else r
             raise NotImplementedError('Not sure of sign of %s' % ndir)
         return r
-    return _lead(arg, x, logx, cdir)
+    # a finite point, or one with parameters (not SymPy's, which took the argument itself for a point whose
+    # finiteness is not known: the limit of floor(x) at a was a; sympy/sympy#32055 LF7)
+    from sympy_extras.functions.elementary._series import rounded_one_sided
+    found = rounded_one_sided(r, arg, arg0, x, cdir, up)
+    if found is None:
+        raise NotImplementedError('Not sure of the side from which %s tends to %s' % (arg, arg0))
+    return found
 
 
 # PORTED FROM SYMPY: sympy/functions/elementary/integers.py:frac._eval_as_leading_term
@@ -463,13 +533,34 @@ def _frac(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
     if one_sided != arg0 and not isinstance(arg0, (NaN, AccumBounds)):
         # (frac(acot(x)) at 0 from the left was frac(pi/2))
         arg0, r = one_sided, frac(one_sided)
-    if arg0.is_finite is True:
-        if r.is_zero is True:
-            # (frac(2 - x) + exp(-1/x) had the limit 0 at 0: no direction is the positive one)
-            ndir = arg.dir(x, cdir if cdir != 0 else Integer(1))
-            if ndir.is_negative is True:
+    if arg0.is_finite is True and r.is_zero is True:
+        # (frac(2 - x) + exp(-1/x) had the limit 0 at 0: no direction is the positive one)
+        if cdir.is_extended_real is True:
+            from sympy_extras.functions.elementary._series import moving_side
+            from sympy_extras.core.symbol import Dummy
+            t = Dummy('t', positive=True)
+            moving = _e((arg - arg0).subs(x, (Integer(1) if cdir == 0 else cdir) * t))
+            side = moving_side(moving, t) if moving.is_extended_real is True else None
+            if side == -1:
                 return Integer(1)
-            return _lead(arg - arg0, x, logx, cdir)
+            if side is not None:
+                return _lead(arg - arg0, x, logx, cdir)
+        ndir = arg.dir(x, cdir if cdir != 0 else Integer(1))
+        if ndir.is_negative is True:
+            return Integer(1)
+        return _lead(arg - arg0, x, logx, cdir)
+    if arg0.free_symbols and not arg0.has(AccumBounds) and arg0.is_infinite is not True \
+            and cdir.is_extended_real is True:
+        # a point with parameters: frac(a) = a - floor(a) by the value of floor from the side (not SymPy's, which
+        # took the argument when the point is not known finite: the limit of frac(x) at a was a, and that at a real
+        # r from the left frac(r), which is 0 for an integer r; sympy/sympy#32055 LF7)
+        from sympy_extras.functions.elementary._series import rounded_one_sided
+        from sympy_extras.functions.elementary.integers import floor
+        below = rounded_one_sided(floor(arg0), arg, arg0, x, cdir, False)
+        if below is None:
+            raise NotImplementedError('Not sure of the side from which %s tends to %s' % (arg, arg0))
+        return arg0 - below
+    if arg0.is_finite is True:
         return r
     if isinstance(arg0, (ComplexInfinity, Infinity, NegativeInfinity)):
         return AccumBounds(Integer(0), Integer(1))
