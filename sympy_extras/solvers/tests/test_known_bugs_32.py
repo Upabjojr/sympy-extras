@@ -1,0 +1,125 @@
+"""Regression tests of the known bugs of batch 32 in the solvers:
+inequalities with the inverse hyperbolic (and trigonometric) functions,
+inverted on the pieces of their real domain where they are monotone
+(sympy/sympy#32063 IT3). Every solution set is checked by sampling points
+inside, outside and at its ends with mpmath."""
+from __future__ import annotations
+
+from typing import Callable, Optional
+
+import mpmath
+
+from sympy_extras._numeric import reliable_complex
+from sympy_extras.assumptions.solve import solve
+from sympy_extras.core import Integer, Rational, Symbol, oo
+from sympy_extras.core.expr import Expr
+from sympy_extras.core.logic import Boolean
+from sympy_extras.functions import abs_, acosh, acot, acoth, asec, asech, asinh, atanh
+from sympy_extras.sets import ConditionSet, FiniteSet, Interval, Reals, Set, Union
+from sympy_extras.solvers.solveset import solveset
+
+x = Symbol('x', real=True)
+
+def _real(f: Callable[[mpmath.mpf], mpmath.mpc]) -> Callable[[mpmath.mpf], Optional[mpmath.mpf]]:
+    """A real function at a real point: its value, ``None`` where it is
+    not defined or not real (mpmath's principal values)."""
+    def value(v: mpmath.mpf) -> Optional[mpmath.mpf]:
+        try:
+            w = mpmath.mpc(f(v))
+        except (ZeroDivisionError, ValueError):
+            return None
+        if abs(w.imag) > mpmath.mpf(10)**-25 or not mpmath.isfinite(w.real):
+            return None
+        return w.real
+    return value
+
+
+def _where(f: Callable[[mpmath.mpf], Optional[mpmath.mpf]],
+           test: Callable[[mpmath.mpf], bool]) -> Callable[[mpmath.mpf], bool]:
+    """The relation ``test(f(v))``, false where ``f`` is not defined."""
+    def holds(v: mpmath.mpf) -> bool:
+        value = f(v)
+        return value is not None and test(value)
+    return holds
+
+
+def _ends(s: Set) -> list[Expr]:
+    if isinstance(s, Interval):
+        return [e for e in (s.start, s.end) if e.is_finite is True]
+    if isinstance(s, FiniteSet):
+        return [e for e in s.args if isinstance(e, Expr)]
+    if isinstance(s, Union):
+        return [e for a in s.args if isinstance(a, Set) for e in _ends(a)]
+    return []
+
+
+def _check(found: Set, holds: Callable[[mpmath.mpf], bool]) -> int:
+    """The membership of sample points (around the ends of the set, at
+    them, and at fixed points) against the relation evaluated by mpmath."""
+    assert not found.has(ConditionSet), found
+    points: list[Rational] = [Rational(k, 8) for k in range(-40, 41)]
+    for end in _ends(found):
+        value = reliable_complex(end, 30)
+        assert value is not None
+        for offset in (0, 10**-9, -10**-9, 10**-3, -10**-3):
+            q = mpmath.mpf(value.real) + offset
+            points.append(Rational(int(q*10**15), 10**15))
+    checked = 0
+    for p in points:
+        member = found.contains(p)
+        if member not in (True, False):
+            continue
+        assert bool(member) == holds(mpmath.mpf(p.p)/p.q), (found, p)
+        checked += 1
+    return checked
+
+
+def _both(relation: Boolean) -> list[Set]:
+    return [solve(relation, x), solveset(relation, x, Reals)]
+
+
+def test_acoth_inequalities() -> None:
+    # acoth(x) > 0 and the others were ConditionSets; SymPy gives [1, oo):
+    # acoth(1) is oo, and 1 is no solution
+    f = _real(lambda v: mpmath.atanh(1/v))
+    for found in _both(acoth(x) > 0):
+        assert found == Interval(Integer(1), oo, True, True)
+        assert _check(found, _where(f, lambda w: w > 0)) > 80
+    for found in _both(acoth(x) < 0):
+        assert _check(found, _where(f, lambda w: w < 0)) > 80
+        assert found.contains(Integer(-1)) == False
+    for found in _both(1/acoth(x) >= 0):
+        assert _check(found, _where(f, lambda w: 1/w >= 0)) > 80
+        assert found.contains(Integer(-1)) == False and found.contains(Integer(1)) == False
+
+
+def test_atanh_and_asech_inequalities() -> None:
+    # (atanh(v**2 - 1) as log(v**2/(2 - v**2))/2: 1 + (v**2 - 1) loses v**2 at
+    # small v in floating point)
+    f = _real(lambda v: mpmath.log(v*v/(2 - v*v))/2 if 0 < v*v < 2 else mpmath.mpc(0, 1))
+    for found in _both(atanh(x**2 - 1) < 0):
+        assert _check(found, _where(f, lambda w: w < 0)) > 80
+        assert found.contains(Integer(0)) == False
+    g = _real(lambda v: mpmath.acosh(1/abs(v)))
+    for found in _both(asech(abs_(x)) >= 5):
+        assert _check(found, _where(g, lambda w: w >= 5)) > 80
+        assert found.contains(Integer(0)) == False
+
+
+def test_other_inverse_function_inequalities() -> None:
+    # acosh(x) < 2, atanh(x) > 1, acot(x) > 0 and asec(x) > 1 were ConditionSets
+    cases: list[tuple[Boolean, Callable[[mpmath.mpf], bool]]] = []
+    a = _real(mpmath.acosh)
+    cases.append((acosh(x) < 2, _where(a, lambda w: w < 2)))
+    t = _real(mpmath.atanh)
+    cases.append((atanh(x) > 1, _where(t, lambda w: w > 1)))
+    c = _real(lambda v: mpmath.pi/2 if v == 0 else mpmath.atan(1/v))
+    cases.append((acot(x) > 0, _where(c, lambda w: w > 0)))
+    s = _real(lambda v: mpmath.acos(1/v))
+    cases.append((asec(x) > 1, _where(s, lambda w: w > 1)))
+    h = _real(mpmath.asinh)
+    cases.append((asinh(1 - 2*x) <= Rational(1, 2), _where(lambda v: h(1 - 2*v), lambda w: w <= 0.5)))
+    for relation, holds in cases:
+        for found in _both(relation):
+            assert _check(found, holds) > 80
+

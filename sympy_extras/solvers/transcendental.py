@@ -1653,7 +1653,90 @@ def _solve_real(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
 
 
 #: the functions which :func:`_composed` takes for the variable of a formula
-_COMPOSED = (Sin, Cos, Tan, Cot, Sinh, Cosh, Tanh, Coth, Asin, Acos, Atan, Acot, Asinh, Acosh, Atanh, Acoth)
+_COMPOSED = (Sin, Cos, Tan, Cot, Sinh, Cosh, Tanh, Coth, Asin, Acos, Atan, Acot, Asinh, Acosh, Atanh, Acoth, Asec, Acsc,
+             Asech, Acsch)
+
+#: a piece of the real domain of a real inverse function on which it is
+#: monotone: the ends of the piece and whether they belong to it, the ends
+#: of the range on the piece and whether they are taken, and whether the
+#: function increases there
+_MonotonePiece = tuple[Expr, Expr, bool, bool, Expr, Expr, bool, bool, bool]
+
+
+def _monotone_pieces(g: Expr) -> Optional[tuple[Callable[[Expr], Expr], list[_MonotonePiece]]]:
+    """The inverse of the real inverse trigonometric or hyperbolic function
+    of ``g`` and the pieces of its real domain on which it is monotone.
+    The ends at which the function is infinite are no points of the
+    domain (``acoth(1)``, ``atanh(-1)`` and ``asech(0)`` are infinite:
+    SymPy's ``solve_univariate_inequality`` gave them as solutions,
+    sympy/sympy#32063 IT3); ``acot(0) = pi/2``, ``asec(1) = 0`` and
+    ``acsc(-1) = -pi/2`` are taken, as SymPy defines them."""
+    half, zero, one, minus_one = pi/2, Integer(0), Integer(1), Integer(-1)
+    minus_oo = NegativeInfinity()
+    if isinstance(g, Asin):
+        return sin, [(minus_one, one, False, False, -half, half, False, False, True)]
+    if isinstance(g, Acos):
+        return cos, [(minus_one, one, False, False, zero, pi, False, False, False)]
+    if isinstance(g, Atan):
+        return tan, [(minus_oo, oo, True, True, -half, half, True, True, True)]
+    if isinstance(g, Acot):
+        return cot, [(zero, oo, False, True, zero, half, True, False, False),
+                     (minus_oo, zero, True, True, -half, zero, True, True, False)]
+    if isinstance(g, Asec):
+        return sec, [(one, oo, False, True, zero, half, False, True, True),
+                     (minus_oo, minus_one, True, False, half, pi, True, False, True)]
+    if isinstance(g, Acsc):
+        return csc, [(one, oo, False, True, zero, half, True, False, False),
+                     (minus_oo, minus_one, True, False, -half, zero, False, True, False)]
+    if isinstance(g, Asinh):
+        return sinh, [(minus_oo, oo, True, True, minus_oo, oo, True, True, True)]
+    if isinstance(g, Acosh):
+        return cosh, [(one, oo, False, True, zero, oo, False, True, True)]
+    if isinstance(g, Atanh):
+        return tanh, [(minus_one, one, True, True, minus_oo, oo, True, True, True)]
+    if isinstance(g, Acoth):
+        return coth, [(one, oo, True, True, zero, oo, True, True, False),
+                      (minus_oo, minus_one, True, True, minus_oo, zero, True, True, False)]
+    if isinstance(g, Asech):
+        return sech, [(zero, one, True, False, zero, oo, False, True, False)]
+    if isinstance(g, Acsch):
+        return csch, [(zero, oo, True, True, zero, oo, True, True, False),
+                      (minus_oo, zero, True, True, minus_oo, zero, True, True, False)]
+    return None
+
+
+def _monotone_preimage(g: Expr, values: Interval) -> Optional[Set]:
+    """The real ``u`` at which ``g = f(u)``, a real inverse trigonometric
+    or hyperbolic function, takes a value in the interval: on each piece
+    of its real domain where ``f`` is monotone, the values in its range
+    there, mapped back by the inverse of ``f`` (the ends swapped where
+    ``f`` decreases), an end of the range to the end of the piece where
+    ``f`` takes it (``acoth(u) > 0`` at ``u > 1``: ``acoth(1)`` is
+    infinite). ``None`` when an intersection is not decided (an end with
+    a parameter)."""
+    found = _monotone_pieces(g)
+    if found is None:
+        return None
+    inverse, pieces = found
+    members: list[Set] = []
+    for low, high, low_open, high_open, bottom, top, bottom_open, top_open, increasing in pieces:
+        met = intersection(values, interval(bottom, top, bottom_open, top_open))
+        if isinstance(met, EmptySetClass):
+            continue
+        if isinstance(met, FiniteSet) and len(met.args) == 1:
+            start, end, start_open, end_open = as_expr(met.args[0]), as_expr(met.args[0]), False, False
+        elif isinstance(met, Interval):
+            start, end, start_open, end_open = met.start, met.end, met.left_open, met.right_open
+        else:
+            return None
+        # the ends of the values mapped back: an end of the range to the end of the piece where f takes it
+        at_start = (low if increasing else high) if start == bottom else inverse(start)
+        at_end = (high if increasing else low) if end == top else inverse(end)
+        if increasing:
+            members.append(interval(at_start, at_end, start_open, end_open))
+        else:
+            members.append(interval(at_end, at_start, end_open, start_open))
+    return union(*members) if members else EmptySet
 
 
 def _taken_at(g: Expr, v: Expr) -> list[Boolean]:
@@ -1707,6 +1790,14 @@ def _composed(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
                 for v in piece.args:
                     relations.extend(_taken_at(g, as_expr(v)))
             elif isinstance(piece, Interval):
+                # a monotone inverse function: its argument in an interval (acoth(x) > 0 at x > 1)
+                arguments = _monotone_preimage(g, piece)
+                if arguments is not None:
+                    pulled = _pulled_back(as_expr(g.args[0]), x, [(arguments, true)], ctx.deeper())
+                    if pulled is None:
+                        return None
+                    pieces.append(pulled)
+                    continue
                 relations = [_xreplace(piece.as_relational(t), {t: g})]
             else:
                 return None
