@@ -58,7 +58,7 @@ References
 from __future__ import annotations
 
 import math
-from typing import NamedTuple, Optional, Sequence
+from typing import Final, NamedTuple, Optional, Sequence
 
 import mpmath
 
@@ -594,6 +594,12 @@ def _real_form(e: Expr) -> Expr:
     return factor_terms(together(real_part))
 
 
+#: the rational terms a pair of poles may leave when it is reflected: far
+#: from its centre the pair stays in polygamma functions (the sum of
+#: 1/(k**2 + 1) from k = 1000 took 15 s, that from k = 10**5 had no end)
+_REFLECTED_TERMS: Final = 100
+
+
 def _start_terms(poles: list[_Pole], a: Expr, alternating: bool, real: bool) -> Expr:
     """``sum_{k >= a} s**k*sum c/(k - r)**m`` over the poles: ``s**a`` times
     the tails at ``a - r``; for an integer ``a`` the pairs of poles whose
@@ -622,7 +628,7 @@ def _start_terms(poles: list[_Pole], a: Expr, alternating: bool, real: bool) -> 
                     continue
                 r2, c2 = by_root[second]
                 centre = add(r1, r2).expand()
-                if not isinstance(centre, Integer):
+                if not isinstance(centre, Integer) or abs(2*a.p - centre.p - 1) > _REFLECTED_TERMS:
                     continue
                 paired[first] = paired[second] = True
                 z = add(a, mul(Integer(-1), r1)).expand()

@@ -641,6 +641,12 @@ fn is_zero(e: &Basic) -> PolyResult<bool> {
     Ok(expanded.free_symbols().is_empty() && crate::numeric::proved_zero(&expanded))
 }
 
+/// The rational terms a pair of poles may leave when it is reflected: far
+/// from its centre the pair stays in polygamma functions (the sum of
+/// `1/(k**2 + 1)` from `k = 1000` took 15 s, that from `k = 10**5` had no
+/// end) (`_REFLECTED_TERMS`).
+const REFLECTED_TERMS: i64 = 100;
+
 /// `c1*T(z) + c2*T(N - z)`, `T` the tail of [`tail`], as `(tails, whole,
 /// rational)`: the reflection `T(z) + kappa*T(1 - z) = W(z)`
 /// ([`whole_line`]) takes the part of the pair which is symmetric under it to
@@ -804,6 +810,15 @@ fn start_terms(poles: &[Pole], a: &Basic, alternating: bool, real: bool) -> R {
                 let Some(centre) = integer_of(&expand(&add(&[r1.clone(), r2.clone()])?)?) else {
                     continue;
                 };
+                if start
+                    .saturating_mul(2)
+                    .saturating_sub(centre)
+                    .saturating_sub(1)
+                    .saturating_abs()
+                    > REFLECTED_TERMS
+                {
+                    continue;
+                }
                 paired[first] = true;
                 paired[second] = true;
                 let z: Basic = expand(&sub(a, r1)?)?;

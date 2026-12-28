@@ -21,8 +21,9 @@ from sympy_extras.concrete.rational import (_confirmed, abramov_decomposition, p
 from sympy_extras.concrete.summations import summation
 from sympy_extras.core import Add, Expr, I, Integer, Rational, Symbol, add, oo, pi, sqrt
 from sympy_extras.core.numbers import NegativeInfinity
-from sympy_extras.functions import tanh
+from sympy_extras.functions import coth, tanh
 from sympy_extras.functions.elementary.piecewise import Piecewise
+from sympy_extras.functions.elementary.trigonometric import Cot
 from sympy_extras.functions.special.gamma_functions import PolyGamma
 from sympy_extras.interop import to_sympy
 from sympy_extras.polys.complexrootof import ComplexRootOf
@@ -229,6 +230,16 @@ def test_refused_sums() -> None:
     finite = summation(1/(k**2 + 1), (k, 0, n))
     assert _confirmed(finite, 1/(k**2 + 1), k, Integer(0), n)
     assert not _confirmed(finite + Rational(1, 10**8), 1/(k**2 + 1), k, Integer(0), n)
+
+
+def test_a_start_far_from_the_poles() -> None:
+    # the reflection of the poles added one rational term for each step to their centre: 15 s from k = 1000
+    for start in (1000, 10**5, 10**30):
+        for term in (1/(k**2 + 1), (-1)**k/(k**2 + 1), 1/(k**2 + k + 1)):
+            value = polygamma_sum(term, k, Integer(start), oo)
+            assert value is None or not value.has(Cot), (term, start)
+    near = polygamma_sum(1/(k**2 + 1), k, Integer(10), oo)
+    assert near == pi*coth(pi)/2 - Rational(12336551, 8381425)
 
 
 def test_alternating_abramov_decomposition() -> None:

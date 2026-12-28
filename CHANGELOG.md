@@ -8,6 +8,12 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (after the summation round)
+
+- The sum of a rational function with two complex poles from a start far
+  from them ends at once: `1/(k**2 + 1)` from `k = 1000` took 15 s, from
+  `k = 10**5` it had no end.
+
 ### Summation round, task SC
 
 - `Sum.doit` and `summation` sum the series of harmonic numbers and
