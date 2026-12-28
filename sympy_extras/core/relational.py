@@ -236,6 +236,12 @@ def _decide_equal(a: Expr, b: Expr) -> Boolean:
             return true if value == 0 else false
         if not isinstance(difference, NaN):
             return false
+    # an exact rule of the class of a side (Eq(CRootOf(x**3 - 2, 1), -5/8 -
+    # I) is false: the polynomial does not vanish there)
+    for side, other in ((a, b), (b, a)):
+        decided = side._eval_is_eq(other)
+        if decided is not None:
+            return true if decided else false
     zero = difference.is_zero
     if zero is not None:
         return true if zero else false

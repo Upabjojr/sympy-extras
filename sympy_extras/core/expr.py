@@ -1016,6 +1016,13 @@ class Expr(Basic):
             return None
         return None
 
+    def _eval_is_eq(self, other: Expr) -> Optional[bool]:
+        """Whether the node equals ``other``, decided by a rule of its
+        class (SymPy's ``_eval_is_eq`` dispatch), for the equations which
+        the difference of the sides leaves undecided: ``ComplexRootOf``
+        compares algebraic numbers exactly. ``None``: no rule."""
+        return None
+
     def equals(self, other: ExprLike, failing_expression: bool = False) -> Optional[bool]:
         """Whether ``self - other`` simplifies to zero: SymPy's steps,
         native (the structural rules, a value at a point, the simplified

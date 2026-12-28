@@ -820,6 +820,35 @@ class ComplexRootOf(Expr):
     def _numeric_node(self, prec: int) -> Optional[mpmath.mpc]:
         return _complex_value(self.algebraic(), prec)
 
+    def _eval_is_eq(self, other: Expr) -> Optional[bool]:
+        """Whether the root is the algebraic number ``other``, decided
+        exactly (``None`` for a number which is not built from rationals,
+        ``I``, radicals and roots of polynomials, or not a number): not
+        equal when the minimal polynomial of ``other`` is not that of the
+        root (``f(other) != 0``), else equal when the isolating regions of
+        the two numbers, refined, leave one root of that polynomial between
+        them (:class:`~sympy_extras.polys.numberfields.qqbar.Algebraic`).
+        Never a numerical comparison alone, unlike SymPy, whose answer was
+        ``True`` for any number inside the current isolating rectangle
+        (``Eq(CRootOf(x**3 - 2, 1), -5/8 - I)``, SymPy issue 32061).
+
+        Examples
+        ========
+
+        >>> from sympy_extras.core import Symbol, Rational, I, sqrt, eq
+        >>> from sympy_extras.polys.complexrootof import ComplexRootOf
+        >>> x = Symbol('x')
+        >>> r = ComplexRootOf(x**3 - 2, 1)
+        >>> eq(r, -Rational(5, 8) - I), eq(r, -2**Rational(1, 3)/2 - 2**Rational(1, 3)*sqrt(3)*I/2)
+        (False, True)
+        """
+        if not other.is_number or other.free_symbols:
+            return None
+        value = exact_algebraic(other)
+        if value is None:
+            return None
+        return self.algebraic() == value
+
     def _sympystr(self, printer: NodePrinter) -> str:
         return "CRootOf(%s, %d)" % (printer.doprint(self._polynomial), self._index)
 
@@ -874,6 +903,76 @@ def _complex_value(a: Algebraic, prec: int) -> mpmath.mpc:
     with working_precision(prec):
         return mpmath.mpc(mpmath.mpf(re_mid.numerator)/re_mid.denominator,
                           mpmath.mpf(im_mid.numerator)/im_mid.denominator)
+
+
+def exact_algebraic(e: Expr) -> Optional[Algebraic]:
+    """The algebraic number of an expression built from rationals, ``I``,
+    principal radicals and :class:`ComplexRootOf` nodes by sums, products
+    and powers with rational exponents, exactly; ``None`` for any other
+    expression (a float, ``pi``, a symbol).
+
+    >>> from sympy_extras.core import Symbol, Rational, I, sqrt
+    >>> from sympy_extras.polys.complexrootof import ComplexRootOf, exact_algebraic
+    >>> x = Symbol('x')
+    >>> exact_algebraic(1 + sqrt(2)*I).minpoly, exact_algebraic(ComplexRootOf(x**3 - 2, 0)**3)
+    ([1, -2, 3], Algebraic([1, -2], 2))
+    >>> exact_algebraic(Rational(1, 3) + 0.5) is None
+    True
+    """
+    from sympy_extras.core.add import Add
+    from sympy_extras.core.mul import Mul
+    from sympy_extras.core.power import Pow
+    from sympy_extras.polys.numberfieldpolys import algebraic_value
+    if isinstance(e, ComplexRootOf):
+        return e.algebraic()
+    if not e.has(ComplexRootOf):
+        if not _radical_expression(e):
+            return None
+        try:
+            return algebraic_value(e)
+        except (ValueError, ArithmeticError, TypeError):
+            return None
+    try:
+        if isinstance(e, (Add, Mul)):
+            parts: list[Algebraic] = []
+            for a in e.args:
+                if not isinstance(a, Expr):
+                    return None
+                part = exact_algebraic(a)
+                if part is None:
+                    return None
+                parts.append(part)
+            result = parts[0]
+            for part in parts[1:]:
+                result = result + part if isinstance(e, Add) else result*part
+            return result
+        if isinstance(e, Pow) and isinstance(e.exp, Rational):
+            base = exact_algebraic(e.base)
+            if base is None:
+                return None
+            n, q = e.exp.p, e.exp.q
+            if base.is_zero:
+                return base if n > 0 else None
+            root = base.nth_root(q) if q > 1 else base
+            return root**n if n >= 0 else root.inverse()**(-n)
+    except (ValueError, ArithmeticError):
+        return None
+    return None
+
+
+def _radical_expression(e: Basic) -> bool:
+    """Whether ``e`` is built from rationals and ``I`` by sums, products
+    and powers with rational exponents (what ``algebraic_value`` takes)."""
+    from sympy_extras.core.add import Add
+    from sympy_extras.core.mul import Mul
+    from sympy_extras.core.power import Pow
+    if isinstance(e, (Rational, ImaginaryUnit)):
+        return True
+    if isinstance(e, (Add, Mul)):
+        return all(_radical_expression(a) for a in e.args)
+    if isinstance(e, Pow):
+        return isinstance(e.exp, Rational) and _radical_expression(e.base)
+    return False
 
 
 def algebraic_number(e: Expr) -> Optional[Algebraic]:
