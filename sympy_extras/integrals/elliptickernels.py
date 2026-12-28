@@ -279,7 +279,9 @@ def beta_weight_integral(f: Expr, x: Symbol, a: Expr, b: Expr) -> Optional[Expr]
     >>> x = symbols('x')
     >>> beta_weight_integral(elliptic_e(x)/sqrt(1 - x), x, Integer(0), Integer(1))
     pi**2/4
-    >>> beta_weight_integral(elliptic_k(x)/sqrt(x), x, Integer(0), Integer(1)) is None
+    >>> beta_weight_integral(elliptic_k(x)/sqrt(x), x, Integer(0), Integer(1))
+    4*Catalan
+    >>> beta_weight_integral(elliptic_e(x)/sqrt(1 - x), x, Integer(0), Integer(1)/2) is None
     True
     """
     if a != 0 or b != 1:

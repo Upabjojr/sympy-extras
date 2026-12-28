@@ -621,6 +621,7 @@ Sum(polygamma(1, j) - 1/j, (j, 1, oo))
 Sum(harmonic(j, 2)/j**6, (j, 1, oo))
 >>> summation(zeta(j) - 1, (j, 2, oo)), summation(w**j*zeta(j), (j, 2, oo))
 (1, Sum(w**j*zeta(j), (j, 2, oo)))
+
 ```
 
 ### A definite sum without a closed form
@@ -718,6 +719,7 @@ does not vanish, and `False` is returned when the identity fails there.
 True
 >>> wz_prove(binomial(n, k)*x**k, 2*(1 + x)**n, n, k)
 False
+
 ```
 
 ### Hypergeometric sums in factorials and binomials
@@ -2701,6 +2703,7 @@ otherwise; a length which is not an integer is
 ```python
 >>> Sum(z**k/qpochhammer(q, q, k), (k, 0, oo)).doit()
 Piecewise((1/QPochhammer(z, q, oo), (Abs(q) < 1) & (Abs(z) < 1)), (Sum(z**k/QPochhammer(q, q, k), (k, 0, oo)), True))
+
 ```
 
 ## Nested sums in difference fields (summation round, task SB)
@@ -2810,6 +2813,7 @@ is defined.
 >>> m = symbols('m')
 >>> Sum(harmonic(k), (k, m, n)).doit()
 Piecewise((0, Eq(n, m - 1)), (-m*harmonic(m) + m, Eq(n, -1)), (-m*harmonic(m) + m + n*harmonic(n) - n + harmonic(n), True))
+
 ```
 
 ## Products and sums of C-finite sequences (summation round, task SG)

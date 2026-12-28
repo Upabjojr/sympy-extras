@@ -3024,7 +3024,7 @@ def rsolve_linear(equation: Union[Expr, Eq], y: AppliedUndef,
     >>> rsolve_linear(y(n + 2) - (n + 1)*y(n + 1) + y(n), y(n)) is None
     True
     >>> rsolve_linear(y(n + 1) - y(n) - harmonic(n), y(n), {y(0): 0})
-    Sum(harmonic(k), (k, 0, n - 1))
+    n*(harmonic(n) - 1)
     >>> rsolve_linear(y(n + 2) - (n + 1)*y(n), y(n), {y(0): 1, y(1): 1})
     2**(n/2)*((-1)**n/2 + 1/2)*RisingFactorial(1/2, n/2) + 2**(n/2 - 1/2)*((-1)**(n - 1)/2 + 1/2)*factorial(n/2 - 1/2)
     >>> rsolve_linear(y(n + 1) - 1, y(n), {y(0): 5})
