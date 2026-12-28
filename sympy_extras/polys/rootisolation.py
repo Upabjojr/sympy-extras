@@ -166,8 +166,13 @@ def _variations_at(sequence: list[list[Fraction]], a: Optional[Fraction], at_inf
 def dup_count_real_roots(f: list[Fraction], inf: Optional[Fraction] = None, sup: Optional[Fraction] = None) -> int:
     """The number of distinct real roots in ``(inf, sup]`` (the whole line
     when the bounds are ``None``), by Sturm's theorem on the square-free
-    part."""
+    part. The interval is empty when ``inf >= sup``, and the count then
+    0: the difference of the sign variations would be minus the number of
+    roots in ``(sup, inf]`` (sympy/sympy#32061 FR6: SymPy's count is -1 or
+    more than the degree there; it could raise ``ValueError`` instead)."""
     if dup_degree(f) < 1:
+        return 0
+    if inf is not None and sup is not None and inf >= sup:
         return 0
     g = dup_sqf_part(f, QQ)
     sequence = dup_sturm(g)

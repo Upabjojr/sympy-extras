@@ -80,6 +80,7 @@ function (see AGENTS.md).
 | [`expand` and `Piecewise`](#expand-and-piecewise) | branches left alone | none |
 | [Square-free decompositions of products](#square-free-decompositions-of-products) | a factor shared by two arguments split off; bases merged for an integer multiplicity only; over `QQ[a]` the factors over `ZZ[a]` | `sqf_list` of the expanded polynomial |
 | [The gcd of one polynomial](#the-gcd-of-one-polynomial) | `gcd(a, a)` | none |
+| [Counting the real roots in an empty interval](#counting-the-real-roots-in-an-empty-interval) | 0 | none |
 | [The derivative of a `RootSum` with moving roots](#the-derivative-of-a-rootsum-with-moving-roots) | through the simple roots; unevaluated for repeated ones | none |
 | [Derivatives in a tower of the Risch algorithm](#derivatives-in-a-tower-of-the-risch-algorithm) | `recognize_derivative`: up to a polynomial in `t` | none |
 | [Laurent series in a tower](#laurent-series-in-a-tower) | in powers of `t - alpha`, at all the zeros | none |
@@ -2036,6 +2037,23 @@ normalisation of every other gcd: `gcd_list([-2])` is 2, as
 >>> from sympy_extras.polys.polytools import gcd_list, lcm_list
 >>> gcd_list([-2]), gcd_list([-x]), lcm_list([-x])
 (2, x, x)
+
+```
+
+### Counting the real roots in an empty interval
+
+`dup_count_real_roots(f, inf, sup)` counts the distinct real roots in
+`(inf, sup]`; when `inf >= sup` the interval is empty and the count 0.
+SymPy's `count_roots` gave minus a count, or a count above the degree, for
+such bounds (sympy/sympy#32061 FR6); a `ValueError` would be the other
+choice.
+
+```python
+>>> from fractions import Fraction
+>>> from sympy_extras.polys.rootisolation import dup_count_real_roots
+>>> f = [Fraction(1), Fraction(-2)]
+>>> dup_count_real_roots(f, Fraction(1), Fraction(2)), dup_count_real_roots(f, Fraction(2), Fraction(1))
+(1, 0)
 
 ```
 

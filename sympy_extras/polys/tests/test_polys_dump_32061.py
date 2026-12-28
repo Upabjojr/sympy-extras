@@ -14,6 +14,7 @@ from sympy_extras.polys.domains.sparsepolynomialring import IntegerPolynomialRin
 from sympy_extras.polys.multifactor import zz_factor
 from sympy_extras.polys.polytools import Poly, cancel, factor, factor_list, gcd, gcd_list, lcm_list, sqf, sqf_list
 from sympy_extras.polys.rings import PolyRing
+from sympy_extras.polys.rootisolation import dup_count_real_roots
 from sympy_extras.polys.sqfreetools import dup_sqf_p
 
 x, y, z, n = Symbol('x'), Symbol('y'), Symbol('z'), Symbol('n')
@@ -156,6 +157,16 @@ def test_gcd_and_lcm_of_one_element() -> None:
     assert lcm_list([-2]) == lcm_list([-2, -2]) == 2
     assert lcm_list([-x]) == lcm_list([-x, -x]) == x
     assert gcd_list([]) == 0 and lcm_list([]) == 1
+
+
+def test_count_real_roots_of_an_empty_interval() -> None:
+    # sympy/sympy#32061 FR6: inf > sup gave minus the number of roots in (sup, inf]:
+    # -1 for x - 2 on (2, 1], -2 for (x - 2)*(x - 3) on (4, 1]
+    f = [Fraction(1), Fraction(-2)]
+    assert dup_count_real_roots(f, Fraction(1), Fraction(2)) == 1
+    assert dup_count_real_roots(f, Fraction(2), Fraction(1)) == 0
+    assert dup_count_real_roots(f, Fraction(2), Fraction(2)) == 0
+    assert dup_count_real_roots([Fraction(1), Fraction(-5), Fraction(6)], Fraction(4), Fraction(1)) == 0
 
 
 def test_unchanged_neighbours() -> None:
