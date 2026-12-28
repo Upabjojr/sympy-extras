@@ -85,6 +85,7 @@ from ._special_values import ode_order, proved_identically_zero, solution_cases
 from .lie import Equation, JetSpace, Symmetry, symmetries, _as_zero, _leading_derivatives, _replaced
 from .linear_ode import has_integral
 from .undefinedpartials import UndefinedPartials
+from .ivp import ConditionsLike
 
 __all__ = ['ode_symmetries', 'canonical_coordinates', 'reduce_order', 'dsolve_lie', 'solve_ode',
            'check_ode_solution', 'ReducedODE']
@@ -1060,7 +1061,8 @@ def dsolve_lie(ode: Equation, y: AppliedUndef, degree: int = 2, basis: Sequence[
 
 
 def solve_ode(ode: Equation, y: AppliedUndef, degree: int = 2, check: bool = True,
-              timeout: Optional[float] = DEFAULT_TIMEOUT, special_values: bool = True) -> list[Eq]:
+              timeout: Optional[float] = DEFAULT_TIMEOUT, special_values: bool = True,
+              ics: Optional[ConditionsLike] = None) -> list[Eq]:
     """Solve an ordinary differential equation with SymPy's ``dsolve``
     and, when that fails or takes more than ``timeout`` seconds, with the
     first order solvers of the package for an equation of first order
@@ -1082,6 +1084,13 @@ def solve_ode(ode: Equation, y: AppliedUndef, degree: int = 2, check: bool = Tru
     undefined. A point where the order of the equation drops gets no
     case.
 
+    ``ics`` gives initial or boundary conditions as SymPy's ``dsolve``
+    takes them, ``{y(0): 1, y(x).diff(x).subs(x, 0): 0}`` (a point may be
+    ``oo``): the solutions which satisfy them are returned, with the cases
+    of the parameters, by :func:`~sympy_extras.solvers.ivp.apply_conditions`
+    (``[]`` when none does; ``NotImplementedError`` when they cannot be
+    applied).
+
     Examples
     ========
 
@@ -1092,7 +1101,13 @@ def solve_ode(ode: Equation, y: AppliedUndef, degree: int = 2, check: bool = Tru
     >>> y = Function('y')(x)
     >>> solve_ode(y.diff(x) - k*y - exp(x), y)
     [Eq(y(x), Piecewise(((C1 + x)*exp(x), Eq(k, 1)), (C1*exp(k*x) - exp(x)/(k - 1), True)))]
+    >>> solve_ode(y.diff(x) - k*y - exp(x), y, ics={y.subs(x, 0): 0})
+    [Eq(y(x), Piecewise((x*exp(x), Eq(k, 1)), ((-exp(x) + exp(k*x))/(k - 1), True)))]
     """
+    if ics is not None:
+        from .ivp import apply_conditions
+        return apply_conditions(solve_ode(ode, y, degree, check, timeout, special_values), ode, y, ics,
+                                _limit(timeout), special_values)
     # (the bug: y' = C1*y + x lost its case C1 = 0, a symbol C1 being taken
     # for a constant of the solution)
     aside = Aside([ode, y])

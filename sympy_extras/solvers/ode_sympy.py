@@ -22,7 +22,7 @@ Examples
 """
 from __future__ import annotations
 
-from typing import Final, Optional, Sequence
+from typing import Final, Mapping, Optional, Sequence
 
 from sympy.core.basic import Basic
 from sympy.core.expr import Expr
@@ -30,7 +30,7 @@ from sympy.core.function import AppliedUndef
 from sympy.core.relational import Eq
 from sympy.core.symbol import Symbol
 
-from sympy_extras._typing_sympy import as_symbol
+from sympy_extras._typing_sympy import ExprLike, as_expr, as_symbol
 from sympy_extras.core.basic import Basic as CoreBasic
 from sympy_extras.core.relational import Eq as CoreEq
 from sympy_extras.interop import from_sympy, to_sympy
@@ -220,7 +220,8 @@ def dsolve_lie(ode: Equation, y: AppliedUndef, degree: int = 2, basis: Sequence[
 
 
 def solve_ode(ode: Equation, y: AppliedUndef, degree: int = 2, check: bool = True,
-              timeout: Optional[float] = DEFAULT_TIMEOUT, special_values: bool = True) -> list[Eq]:
+              timeout: Optional[float] = DEFAULT_TIMEOUT, special_values: bool = True,
+              ics: Optional[Mapping[Basic, ExprLike]] = None) -> list[Eq]:
     """Solve an ordinary differential equation with SymPy's ``dsolve``,
     the first order solvers of the package and the point symmetries
     (:func:`sympy_extras.solvers.ode.solve_ode` on SymPy objects).
@@ -236,9 +237,12 @@ def solve_ode(ode: Equation, y: AppliedUndef, degree: int = 2, check: bool = Tru
     [Eq(y(x), exp(C1*x**2/2 + C2))]
     >>> solve_ode(y.diff(x) - k*y - exp(x), y)
     [Eq(y(x), Piecewise(((C1 + x)*exp(x), Eq(k, 1)), (C1*exp(k*x) - exp(x)/(k - 1), True)))]
+    >>> solve_ode(y.diff(x, 2) + y, y, ics={y.subs(x, 0): 0, y.diff(x).subs(x, 0): 1})
+    [Eq(y(x), sin(x))]
     """
+    conditions = None if ics is None else {_core_basic(key): _core_expr(as_expr(value)) for key, value in ics.items()}
     return _sympy_eqs(native.solve_ode(_core_equation(ode), _core_function(y), degree, check, timeout,
-                                       special_values))
+                                       special_values, conditions))
 
 
 def _first_order(ode: Equation, y: AppliedUndef, check: bool, timeout: Optional[float]) -> Optional[Eq]:

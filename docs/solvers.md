@@ -1336,6 +1336,61 @@ Piecewise((x**2*log(x), Eq(a, -3)), (log(x)/x**2, Eq(a, 5)), (exp(-(a + sqrt(a**
 
 ```
 
+## Initial and boundary value problems
+
+`solve_ode(ode, y, ics=...)` takes conditions as SymPy's `dsolve` does,
+`{y(0): 1, y(x).diff(x).subs(x, 0): 0}`, at one point (an initial value
+problem) or at several (a boundary value problem), and returns the
+solutions which satisfy them (`sympy_extras.solvers.ivp`):
+
+- a solution affine in its constants (every solution of a linear
+  equation) gives a linear system in the constants, solved with the
+  **cases of the parameters** at which a pivot vanishes, as a parametric
+  linear system: the zeros of the pivot (points, and families `k = v +
+  p*n` of the integers `n`, on which the exponentials and the
+  trigonometric functions of `k` with a commensurate period are
+  constants) are substituted and the system solved again there. The
+  eigenvalue problems of Sturm–Liouville type come out with their
+  eigenvalues; a case without solution is `nan`; the constants left free
+  are kept (infinitely many solutions). A parameter under a square root
+  (`exp(x*sqrt(-lam))`) is solved for through the root;
+- another solution gives the members of its family which satisfy the
+  conditions, by the native `solve_system` (several when there are
+  several), each checked; an implicit solution gives its relation with the
+  constants found;
+- a condition at a point where the solution is not defined, or at `oo`,
+  is a condition on the limit (at a finite point from the side of the other
+  conditions, from the right when there are some on both sides): the
+  parts of the solution are compared by their orders of growth, the
+  divergent combinations must vanish, and periodic parts at infinity too;
+- for a nonlinear equation, when no member of the families fits, the
+  limits of a family as its constant grows and the constant solutions are
+  tried (`y' = y**2` with `y(0) = 0` has the solution `0`, the limit of
+  `1/(-C1 - x)`).
+
+Every case is checked against the conditions at a value of the parameters
+inside it. `[]` says that no solution satisfies the conditions (for a
+linear equation, a proof, on an interval without singular points of the
+equation between the points of the conditions); a condition which cannot
+be applied raises `NotImplementedError`, as with SymPy's `dsolve`.
+
+```python
+>>> from sympy_extras.core import Function, Symbol, oo, pi
+>>> from sympy_extras.functions import cos
+>>> from sympy_extras.solvers.ode import solve_ode
+>>> x, k, lam = Symbol('x'), Symbol('k'), Symbol('lam')
+>>> y = Function('y')
+>>> solve_ode(y(x).diff(x, 2) - y(x), y(x), ics={y(0): 1, y(oo): 0})
+[Eq(y(x), exp(-x))]
+>>> solve_ode(x*y(x).diff(x) + y(x) - cos(x), y(x), ics={y(0): 1})
+[Eq(y(x), sin(x)/x)]
+>>> solve_ode(y(x).diff(x, 2) + lam*y(x), y(x), ics={y(x).diff(x).subs(x, 0): 0, y(x).diff(x).subs(x, pi): 0})
+[Eq(y(x), Piecewise((C1, Eq(lam, 0)), (C1*cosh(x*sqrt(-lam)), Contains(I*sqrt(-lam), Integers)), (0, True)))]
+>>> solve_ode(y(x) - x*y(x).diff(x) - y(x).diff(x)**2, y(x), ics={y(0): 1})
+[Eq(y(x), 1 - x), Eq(y(x), x + 1)]
+
+```
+
 ## Limitations
 
 - The ansatz is polynomial (plus the functions given in `basis`). Linear

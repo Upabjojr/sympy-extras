@@ -55,6 +55,32 @@ remove public functions. Breaking changes are listed here when they happen.
   antiderivative (`[[0, cos(t)], [-cos(t), 0]]` gives `cos(sin(t))`,
   `sin(sin(t))`); `LinearSystemSolution.reduction` is then `None`.
 
+### Added (ODE round, task OE)
+
+- `solve_ode(ode, y, ics=...)` (and its SymPy face) solves initial and
+  boundary value problems, with the conditions in the format of SymPy's
+  `dsolve`: `{y(0): 1, y(x).diff(x).subs(x, 0): 0}`, at finite points or at
+  `oo`; before, there was no way to give conditions. The new module
+  `sympy_extras.solvers.ivp` (`apply_conditions`, `initial_conditions`,
+  `Condition`) solves for the constants:
+  - by linear algebra with the cases of the parameters when the solution
+    is affine in its constants: the eigenvalues of `y'' + k**2*y = 0`,
+    `y(0) = y(pi) = 0` are the case `Contains(k, Integers)` with the
+    solutions `C1*sin(k*x)`, a case without solution is `nan`, and the
+    constants left free stay;
+  - at points where the solution is not defined and at infinity by limits
+    (divergent parts compared by their orders of growth, periodic parts
+    at infinity): `x*y' + y = cos(x)` with `y(0) = 1` is `sin(x)/x`, and
+    with `y(0) = 2` has no solution (SymPy's `dsolve` gives `sin(x)/x`);
+    `y'' + y = 0` with `y(oo) = 0` is `0` (SymPy: `C2*(cos(x) - sin(x))`);
+  - for nonlinear solutions by the native `solve_system`, with several
+    solutions when there are several, implicit solutions kept implicit,
+    and the limits of a family and the constant solutions when no member
+    fits (`y' = y**2`, `y(0) = 0`: `0`);
+  - every case is checked against the conditions at a value of the
+    parameters inside it; `NotImplementedError` when they cannot be
+    applied.
+
 ### Fixed (after the summation round)
 
 - The sum of a rational function with two complex poles from a start far
