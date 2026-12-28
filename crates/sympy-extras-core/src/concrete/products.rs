@@ -1,7 +1,10 @@
 //! Port of `sympy_extras/concrete/products.py`: the evaluation of
 //! `Product(f, (k, a, n))` (`eval_product`, `product_doit`, `product`):
 //! direct products, the roots of a polynomial term as rising factorials,
-//! products of products, powers with a summed exponent, deltas.
+//! products of products, powers with a summed exponent, deltas; not SymPy's:
+//! the products telescoping by the doubling of their arguments
+//! ([`telescoping_product`]) and the rising factorials over factorials which
+//! are rational functions ([`plain_factorials`]).
 
 #![allow(clippy::mutable_key_type)]
 
@@ -186,6 +189,14 @@ pub fn eval_product(term: &Basic, limits: &Limit) -> OptR {
             return Ok(Some(m2(&m2(&pw(&lc, &count_of(n, a)?)?, &big_a)?, &big_b)?));
         }
     }
+    if !(term.is_pow() && !term.args()[0].has(k)) {
+        // (not SymPy's: cos(x/2**k), 1 + x**(2**k), telescoping by the doubling of their arguments; x**(2**k) is
+        // x**(sum of 2**k) below)
+        let found: Option<Basic> = telescoping_product(term, limits)?;
+        if found.is_some() {
+            return Ok(found);
+        }
+    }
     if term.is_add() {
         let factored: Basic = crate::core::exprtools::factor_terms(term, false, false, true, true)?;
         if factored.is_mul() {
@@ -208,12 +219,21 @@ pub fn eval_product(term: &Basic, limits: &Limit) -> OptR {
                 return Ok(None);
             }
             let rest: Basic = doit_of(&mul_all(&include)?, limits)?;
+            if is_infinity(n) && has_product(&rest) {
+                // (the products of the factors to infinity may be 0 and oo, the product of all of them is
+                // not: SymPy gives 0 for that of (1 + x**(1/2**k))/2, which is (x - 1)/log(x))
+                return Ok(None);
+            }
             return Ok(Some(m2(&m2(&pw(&without_k, &count)?, &mul_all(&exclude)?)?, &rest)?));
         }
         let p1: Basic = match eval_product(&with_k[0], limits)? {
             Some(p) => p,
             None => doit_of(&with_k[0], limits)?,
         };
+        if is_infinity(n) && without_k != int(1) && has_product(&p1) {
+            // (as above: 0*Product(...) for the constant factor 1/2)
+            return Ok(None);
+        }
         return Ok(Some(m2(&pw(&without_k, &count)?, &p1)?));
     } else if term.is_pow() {
         let (base, exponent) = (&term.args()[0], &term.args()[1]);
@@ -789,7 +809,12 @@ pub fn product_doit_with(p: &Basic, deep: bool, special_values: bool) -> R {
         }
         let limit: Limit = (i.clone(), a, b);
         match eval_product(&f, &limit)? {
-            Some(g) if !matches!(g.head(), Head::NaN) => {
+            Some(mut g) if !matches!(g.head(), Head::NaN) => {
+                use crate::core::expr::is_integer_class;
+                if !(is_integer_class(&limit.1) && is_integer_class(&limit.2)) {
+                    // (not SymPy's: RisingFactorial(2, n)/factorial(n) is n + 1)
+                    g = plain_factorials(&g)?;
+                }
                 f = if special_values {
                     with_product_special_values(&g, &f, &limit)?
                 } else {
@@ -808,6 +833,15 @@ pub fn product_doit_with(p: &Basic, deep: bool, special_values: bool) -> R {
         // (a Piecewise with the unevaluated product as its last case: Product((k**2 + a*k)/(k**2 + 1), (k, 1,
         // oo)).doit() evaluated it again and again, a Piecewise nested 200 deep)
         return crate::core::function::doit(&f);
+    }
+    if !f
+        .preorder()
+        .iter()
+        .any(|node| node.is_pow() && !crate::core::expr::is_integer_class(&node.args()[1]))
+    {
+        // (no powers to combine: powsimp would rebuild (n + 1)/(2*n), the product of 1 - 1/k**2, as
+        // (n/2 + 1/2)/n)
+        return Ok(f);
     }
     crate::simplify::powsimp::powsimp_default(&f)
 }
@@ -876,4 +910,824 @@ pub fn with_product_special_values(value: &Basic, term: &Basic, limits: &Limit) 
         false,
         &[],
     )
+}
+
+// ---------------------------------------------------------------------
+// rising factorials over factorials (not SymPy's)
+
+/// `e` with the rising factorials and factorials of each class whose exponents
+/// add up to 0 written as the rational function they are: `rf(x, N)` and
+/// `rf(y, M)` are in one class when `x - y` and `N - M` are integers
+/// (`factorial(N)` is `rf(1, N)`), and then `rf(y, M) = rf(x, N)*rf(x + N, (y +
+/// M) - (x + N))/rf(x, y - x)` with the rising factorials of integer lengths
+/// written as products. The factors of the other classes are kept: `rf(2,
+/// n)/factorial(n)` is `n + 1`, `rf(1/2, n)/factorial(n)` stays.
+///
+/// The two are equal wherever `e` is defined (the identity of `Gamma(z +
+/// d)/Gamma(z)` with the finite products); the rational function may be defined
+/// where `e` is not, `0*zoo` at a pole of a factorial (`plain_factorials`).
+pub fn plain_factorials(e: &Basic) -> R {
+    use crate::core::expr::{factors_of, is_integer_class};
+    if matches!(e.head(), Head::Piecewise) {
+        let pairs: Vec<(Basic, Basic)> = e
+            .args()
+            .iter()
+            .map(|pair| Ok((plain_factorials(&pair.args()[0])?, pair.args()[1].clone())))
+            .collect::<PolyResult<_>>()?;
+        return crate::functions::elementary::piecewise::piecewise(&pairs);
+    }
+    let factorial_like = |n: &Basic| {
+        matches!(
+            n.head(),
+            Head::Function(Function::RisingFactorial | Function::Factorial)
+        )
+    };
+    if !e.preorder().iter().any(factorial_like) {
+        return Ok(e.clone());
+    }
+    /// The argument, the length and the exponent of a rising factorial.
+    type Piece = (Basic, Basic, i64);
+    let mut pieces: Vec<Piece> = Vec::new();
+    let mut others: Vec<Basic> = Vec::new();
+    for factor in factors_of(e) {
+        let (base, exponent) = base_and_exponent(&factor);
+        match as_int(&exponent) {
+            Some(p) if base.is_function(Function::RisingFactorial) => {
+                pieces.push((base.args()[0].clone(), base.args()[1].clone(), p));
+            }
+            Some(p) if base.is_function(Function::Factorial) => pieces.push((int(1), base.args()[0].clone(), p)),
+            _ => others.push(factor),
+        }
+    }
+    let mut classes: Vec<Vec<Piece>> = Vec::new();
+    for piece in pieces {
+        let mut place: Option<usize> = None;
+        for (index, group) in classes.iter().enumerate() {
+            let (x0, n0, _) = &group[0];
+            if is_integer_class(&s2(&piece.0, x0)?) && is_integer_class(&s2(&piece.1, n0)?) {
+                place = Some(index);
+                break;
+            }
+        }
+        match place {
+            Some(index) => classes[index].push(piece),
+            None => classes.push(vec![piece]),
+        }
+    }
+    let mut changed: bool = false;
+    for group in classes {
+        let (x0, n0) = (group[0].0.clone(), group[0].1.clone());
+        if group.iter().map(|(_, _, p)| p).sum::<i64>() != 0 {
+            for (x, n, p) in &group {
+                others.push(pw(&rf_or_factorial(x, n)?, &int(*p))?);
+            }
+            continue;
+        }
+        changed = true;
+        let end: Basic = a2(&x0, &n0)?;
+        for (x, n, p) in &group {
+            let (Some(top), Some(bottom)) = (as_int(&s2(&a2(x, n)?, &end)?), as_int(&s2(x, &x0)?)) else {
+                return Err(PolyError::Arithmetic("the class of a rising factorial".to_string()));
+            };
+            let quotient: Basic = d2(&shifted_product(&end, top)?, &shifted_product(&x0, bottom)?)?;
+            others.push(pw(&quotient, &int(*p))?);
+        }
+    }
+    if !changed {
+        return Ok(e.clone());
+    }
+    crate::polys::polytools::factor(&mul_all(&others)?, &[], false, true)
+}
+
+/// The base and the exponent of a power, `(e, 1)` of anything else.
+fn base_and_exponent(e: &Basic) -> (Basic, Basic) {
+    if e.is_pow() {
+        (e.args()[0].clone(), e.args()[1].clone())
+    } else {
+        (e.clone(), int(1))
+    }
+}
+
+fn rf_or_factorial(x: &Basic, n: &Basic) -> R {
+    if *x == int(1) {
+        return crate::functions::combinatorial::factorials::factorial(n);
+    }
+    rf(x, n)
+}
+
+/// `Gamma(z + d)/Gamma(z)` for an integer `d`: `z*(z + 1)*...*(z + d - 1)`, or
+/// `1/((z - 1)*...*(z + d))` below 0 (`_shifted_product`).
+fn shifted_product(z: &Basic, d: i64) -> R {
+    if d >= 0 {
+        return mul_all(&(0..d).map(|j| a2(z, &int(j))).collect::<PolyResult<Vec<_>>>()?);
+    }
+    let below: Vec<Basic> = (1..=-d).map(|j| s2(z, &int(j))).collect::<PolyResult<_>>()?;
+    d2(&int(1), &mul_all(&below)?)
+}
+
+// ---------------------------------------------------------------------
+// telescoping products of doubling arguments (not SymPy's)
+
+/// The steps of the solution of a Mahler equation (`_MAHLER_STEPS`).
+const MAHLER_STEPS: usize = 16;
+
+fn cancel(e: &Basic) -> R {
+    crate::polys::polytools::cancel(e, &[])
+}
+fn replaced(e: &Basic, old: &Basic, new: &Basic) -> R {
+    let rule: std::collections::HashMap<Basic, Basic> = [(old.clone(), new.clone())].into_iter().collect();
+    crate::core::function::xreplace_evaluated(e, &rule)
+}
+fn is_infinity(e: &Basic) -> bool {
+    matches!(e.head(), Head::Infinity)
+}
+fn has_product(e: &Basic) -> bool {
+    e.preorder().iter().any(|n| matches!(n.head(), Head::Product))
+}
+
+/// The factors of `e` which contain `x` (the irreducible ones of
+/// `factor_list(e, x)`).
+fn factors_with(e: &Basic, x: &Basic) -> PolyResult<Vec<Basic>> {
+    let (_, factors) = crate::polys::polytools::factor_list(e, std::slice::from_ref(x))?;
+    Ok(factors.into_iter().map(|(f, _)| f).filter(|f| f.has(x)).collect())
+}
+
+/// `(c, g)` with `R(u) = c*g(u**q)/g(u)`, `g` a rational function of `u` (the
+/// solution of the Mahler equation of order 1 with a rational right-hand
+/// side), `None` when none is found: `R` is a rational function of `u` with
+/// rational coefficients, `q >= 2`.
+///
+/// The zeros and poles of `R` are those of `g(u**q)` and `g(u)`. A zero `h` of
+/// `R` is matched with the pole `h(u**q)` when there is one (a factor `h` of
+/// the denominator of `g`), else it comes from a factor `p` of the numerator of
+/// `g` with `h | p(u**q)`, `p` the minimal polynomial of `alpha**q` for the
+/// roots `alpha` of `h` (a resultant), the poles the other way round; the
+/// powers of `u` give `u**m` with `(q - 1)*m` their exponent. The orbits `alpha
+/// -> alpha**q` of the roots of unity end in cycles, the others need the
+/// matching pair: at most `16` steps are made, none of which may raise the
+/// degree of what is left above that of `R` plus `q` (a step which does
+/// introduces the poles `p(u**q)` of an unmatched zero, and the next ones grow
+/// `q` times as fast), and the solution is checked.
+///
+/// K. Mahler, *Arithmetische Eigenschaften der Lösungen einer Klasse von
+/// Funktionalgleichungen*, Math. Ann. 101 (1929), 342-366
+/// (`mahler_telescoper`).
+pub fn mahler_telescoper(r: &Basic, u: &Basic, q: i64) -> PolyResult<Option<(Basic, Basic)>> {
+    use crate::core::expr::as_numer_denom;
+    use crate::polys::polytools::Poly;
+    let zero: Basic = int(0);
+    let (numerator, denominator) = as_numer_denom(&cancel(r)?)?;
+    let only_u = |e: &Basic| e.free_symbols().iter().all(|s| s == u);
+    if numerator == zero || !only_u(&numerator) || !only_u(&denominator) {
+        return Ok(None);
+    }
+    let poly = |e: &Basic| Poly::new(e, std::slice::from_ref(u));
+    let (p, d): (Poly, Poly) = match poly(&numerator).and_then(|p| Ok((p, poly(&denominator)?))) {
+        Ok(found) => found,
+        Err(PolyError::NotImplemented(m)) if m.starts_with(crate::error::NOT_PORTED_PREFIX) => {
+            return Err(PolyError::NotImplemented(m))
+        }
+        Err(PolyError::Value(_) | PolyError::Type(_) | PolyError::NotImplemented(_)) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let (above, below): (Vec<Basic>, Vec<Basic>) = (p.all_coeffs()?, d.all_coeffs()?);
+    if !above.iter().chain(&below).all(Basic::is_rational_class) {
+        return Ok(None);
+    }
+    let order_at_zero = |coefficients: &[Basic]| -> i64 {
+        coefficients.iter().rev().take_while(|c| **c == int(0)).count() as i64
+    };
+    let e: i64 = order_at_zero(&above) - order_at_zero(&below);
+    if e.rem_euclid(q - 1) != 0 {
+        return Ok(None);
+    }
+    let m: i64 = e.div_euclid(q - 1);
+    let mut c: Basic = cancel(&d2(&p.LC()?, &d.LC()?)?)?;
+    let mut left: Basic = cancel(&d2(r, &m2(&c, &pw(u, &int(e))?)?)?)?;
+    let v: Basic = crate::core::symbol::Dummy::new("v", &[]).0;
+    let mut upper: Vec<Basic> = Vec::new();
+    let mut lower: Vec<Basic> = Vec::new();
+    let u_q: Basic = pw(u, &int(q))?;
+    // the minimal polynomial of alpha**q, alpha a root of the irreducible h
+    let image = |h: &Basic| -> OptR {
+        let resultant: Basic = crate::polys::polytools::resultant_expr(h, &s2(&v, &u_q)?, std::slice::from_ref(u))?;
+        let found: Vec<Basic> = factors_with(&resultant, &v)?;
+        let [found] = found.as_slice() else {
+            return Ok(None);
+        };
+        Ok(Some(poly(&subs(found, &v, u)?)?.monic()?.as_expr()?))
+    };
+    let divides =
+        |power: &Basic, whole: &Basic| -> PolyResult<bool> { Ok(poly(whole)?.rem(&poly(power)?)?.is_zero()) };
+    let first: i64 = p.degree(0)? + d.degree(0)? + q;
+    let mut settled: bool = false;
+    for _ in 0..MAHLER_STEPS {
+        let (top, bottom) = as_numer_denom(&left)?;
+        if top.free_symbols().is_empty() && bottom.free_symbols().is_empty() {
+            settled = true;
+            break;
+        }
+        if poly(&top)?.degree(0)? + poly(&bottom)?.degree(0)? > first {
+            return Ok(None);
+        }
+        if let Some(h) = factors_with(&top, u)?.into_iter().next() {
+            let power: Basic = subs(&h, u, &u_q)?;
+            if divides(&power, &bottom)? {
+                left = cancel(&d2(&m2(&left, &power)?, &h)?)?;
+                lower.push(h);
+                continue;
+            }
+            let Some(p) = image(&h)? else {
+                return Ok(None);
+            };
+            left = cancel(&d2(&m2(&left, &p)?, &subs(&p, u, &u_q)?)?)?;
+            upper.push(p);
+            continue;
+        }
+        let Some(h) = factors_with(&bottom, u)?.into_iter().next() else {
+            return Err(PolyError::Index("list index out of range".to_string()));
+        };
+        let power: Basic = subs(&h, u, &u_q)?;
+        if divides(&power, &top)? {
+            left = cancel(&d2(&m2(&left, &h)?, &power)?)?;
+            upper.push(h);
+            continue;
+        }
+        let Some(p) = image(&h)? else {
+            return Ok(None);
+        };
+        left = cancel(&d2(&m2(&left, &subs(&p, u, &u_q)?)?, &p)?)?;
+        lower.push(p);
+    }
+    if !settled || !left.free_symbols().is_empty() {
+        return Ok(None);
+    }
+    c = cancel(&m2(&c, &left)?)?;
+    let g: Basic = cancel(&d2(&m2(&pw(u, &int(m))?, &mul_all(&upper)?)?, &mul_all(&lower)?)?)?;
+    let quotient: Basic = d2(&m2(&c, &subs(&g, u, &u_q)?)?, &g)?;
+    if cancel(&s2(&quotient, r)?)? != zero {
+        return Ok(None);
+    }
+    Ok(Some((c, g)))
+}
+
+/// `(Q, t, Z)`: `term` written in `Z = Q**k` (`Q >= 2`) as `t`, free of `k`,
+/// from its powers `q**(sigma*k + tau)` of one integer `q`, `sigma` an integer;
+/// `None` when there are none or `k` is left (`_kernel`).
+fn kernel(term: &Basic, k: &Basic) -> PolyResult<Option<(crate::numbers::Int, Basic, Basic)>> {
+    use crate::core::function::{diff, expand_default, xreplace_evaluated};
+    use crate::numbers::{denom, numer, Int};
+    // the power, the slope and the rest of its exponent for the integer base
+    let mut slopes: Vec<(Basic, i64, Basic)> = Vec::new();
+    let mut base: Option<Int> = None;
+    for p in term.atoms(Some(&|n: &Basic| n.is_pow())) {
+        let (b, exponent) = (&p.args()[0], &p.args()[1]);
+        let Some(value) = b.as_rational().filter(|_| b.is_rational_class()) else {
+            continue;
+        };
+        if !exponent.has(k) {
+            continue;
+        }
+        // ((1/q)**k is q**(-k))
+        let sign: i64 = if value.is_int() { 1 } else { -1 };
+        let q: Int = if sign == 1 { numer(value) } else { denom(value) };
+        if (sign == -1 && numer(value) != Int::ONE) || q < Int::from(2) {
+            continue;
+        }
+        let slope: Basic = diff(exponent, &[(k.clone(), 1)])?;
+        let rest: Basic = expand_default(&s2(exponent, &m2(&slope, k)?)?)?;
+        let Some(slope) = as_int(&slope).filter(|s| *s != 0 && !rest.has(k)) else {
+            continue;
+        };
+        if base.as_ref().is_some_and(|known| *known != q) {
+            return Ok(None);
+        }
+        base = Some(q);
+        slopes.push((p, sign * slope, m2(&int(sign), &rest)?));
+    }
+    let Some(base) = base else {
+        return Ok(None);
+    };
+    let g: i64 = slopes.iter().fold(0, |g, (_, s, _)| gcd(g, s.abs()));
+    let z: Basic = crate::core::symbol::Dummy::new("Z", &[(Predicate::positive, true)]).0;
+    let whole: Basic = Basic::integer(base.clone());
+    let mut rule: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
+    for (p, s, rest) in &slopes {
+        rule.insert(p.clone(), m2(&pw(&whole, rest)?, &pw(&z, &int(s / g))?)?);
+    }
+    let t: Basic = xreplace_evaluated(term, &rule)?;
+    if t.has(k) {
+        return Ok(None);
+    }
+    // (the power of the base as an exact number: a slope which does not fit is no kernel)
+    let Some(q) = u32::try_from(g).ok().filter(|g| *g < 4096) else {
+        return Ok(None);
+    };
+    Ok(Some(((0..q).fold(Int::ONE, |power, _| power * &base), t, z)))
+}
+
+fn gcd(a: i64, b: i64) -> i64 {
+    let (mut a, mut b) = (a, b);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
+fn is_circular(n: &Basic) -> bool {
+    matches!(n.head(), Head::Function(Function::Sin | Function::Cos))
+}
+fn is_hyperbolic(n: &Basic) -> bool {
+    matches!(n.head(), Head::Function(Function::Sinh | Function::Cosh))
+}
+
+fn trig_nodes(e: &Basic) -> Vec<Basic> {
+    e.atoms(Some(&|n: &Basic| is_circular(n) || is_hyperbolic(n)))
+}
+
+fn apply(f: Function, x: &Basic) -> R {
+    use crate::functions::elementary::hyperbolic::{cosh, sinh};
+    use crate::functions::elementary::trigonometric::{cos, sin};
+    match f {
+        Function::Sin => sin(x),
+        Function::Sinh => sinh(x),
+        Function::Cos => cos(x),
+        _ => cosh(x),
+    }
+}
+
+/// `r` with each `sin`, `cos` (`sinh`, `cosh`) of an integer multiple `j` of
+/// `base` written in `E**j` and `E**(-j)`, `E` a symbol for `exp(I*base)` (`F`
+/// for `exp(base)`), cancelled: the constant it is, `None` when it depends on
+/// `E`, `F` or `Z` (`_constant_ratio`).
+fn constant_ratio(r: &Basic, base: &Basic, z: &Basic) -> OptR {
+    let e: Basic = crate::core::symbol::Dummy::new("E", &[]).0;
+    let f: Basic = crate::core::symbol::Dummy::new("F", &[]).0;
+    let mut rule: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
+    for node in trig_nodes(r) {
+        let j: Basic = cancel(&d2(&node.args()[0], base)?)?;
+        if !crate::core::expr::is_integer_class(&j) {
+            return Ok(None);
+        }
+        let x: &Basic = if is_circular(&node) { &e } else { &f };
+        let (up, down) = (pw(x, &j)?, pw(x, &crate::core::mul::neg(&j)?)?);
+        let two: Basic = int(2);
+        let value: Basic = match node.head() {
+            Head::Function(Function::Sin) => d2(&s2(&up, &down)?, &m2(&two, &Basic::i())?)?,
+            Head::Function(Function::Sinh) => d2(&s2(&up, &down)?, &two)?,
+            _ => d2(&a2(&up, &down)?, &two)?,
+        };
+        rule.insert(node, value);
+    }
+    let value: Basic = cancel(&crate::core::function::xreplace_evaluated(r, &rule)?)?;
+    if [&e, &f, z].into_iter().any(|s| value.has(s)) || !trig_nodes(&value).is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(value))
+}
+
+/// The function `name(scale*w)**e` of a trigonometric telescoper.
+#[derive(Debug, Clone)]
+struct TrigForm {
+    name: Function,
+    scale: Basic,
+    e: i64,
+    w: Basic,
+}
+
+/// The function `g(u)`, `u = b**w`, of a telescoper in a power: `w1` is `w` at
+/// `Z = 1`, `u` the symbol of `g`.
+#[derive(Debug, Clone)]
+struct PowerForm {
+    g: Basic,
+    b: Basic,
+    w1: Basic,
+    u: Basic,
+}
+
+/// The data of the limit of `c**N*G(N + 1)`.
+#[derive(Debug, Clone)]
+enum Form {
+    Trig(TrigForm),
+    Power(PowerForm),
+}
+
+/// `term(k) = c*G(k + 1)/G(k)` with `G(k) = G_Z(Z = Q**k)`; the data of the
+/// limit of `c**N*G(N + 1)`: `G_Z` is `name(scale*w)**e` of the argument `w`
+/// ([`Form::Trig`]), or `g(u)` of `u = b**w`, and `w` tends to 0 (`down`) or to
+/// infinity (`_Telescoped`).
+#[derive(Debug, Clone)]
+struct Telescoped {
+    c: Basic,
+    g: Basic,
+    q: crate::numbers::Int,
+    z: Basic,
+    down: bool,
+    form: Form,
+}
+
+/// Whether the argument is divided (`Some(true)`) or multiplied (`Some(false)`)
+/// by `q` when `Z` is multiplied by it; `None` when it is neither.
+fn direction(w: &Basic, z: &Basic, q: &crate::numbers::Int) -> PolyResult<Option<bool>> {
+    let whole: Basic = Basic::integer(q.clone());
+    let ratio: Basic = cancel(&d2(&replaced(w, z, &m2(&whole, z)?)?, w)?)?;
+    if ratio == d2(&int(1), &whole)? {
+        return Ok(Some(true));
+    }
+    Ok(if ratio == whole { Some(false) } else { None })
+}
+
+/// The least common multiple of the denominators of `multiples`.
+fn common_denominator(multiples: &[Basic]) -> Basic {
+    let mut common: crate::numbers::Int = crate::numbers::Int::ONE;
+    for m in multiples {
+        if let Some(value) = m.as_rational() {
+            common = crate::numbers::lcm(&common, &crate::numbers::denom(value));
+        }
+    }
+    Basic::integer(common)
+}
+
+/// `t(Z) = c*G(Q*Z)/G(Z)` with `G = f(scale*w)**e` (`f` among `sin`, `cos` or
+/// `sinh`, `cosh`, `scale` among `1`, `Q`, `1/2`, `Q/2`, `e = +-1`), `w` the
+/// argument of whose integer multiples the functions of `t` are: `cos(w) =
+/// sin(2*w)/(2*sin(w))`, checked as an identity of rational functions of
+/// `exp(I*w/2)` (`_trig_telescoped`).
+fn trig_telescoped(t: &Basic, z: &Basic, q: &crate::numbers::Int) -> PolyResult<Option<Telescoped>> {
+    let nodes: Vec<Basic> = trig_nodes(t);
+    let Some(first) = nodes.first() else {
+        return Ok(None);
+    };
+    let w: Basic = first.args()[0].clone();
+    let mut multiples: Vec<Basic> = Vec::new();
+    for node in &nodes {
+        let multiple: Basic = cancel(&d2(&node.args()[0], &w)?)?;
+        if !multiple.is_rational_class() {
+            return Ok(None);
+        }
+        multiples.push(multiple);
+    }
+    // (w the argument of which the others are integer multiples: x/Z of x/Z and 2*x/Z)
+    let w: Basic = d2(&w, &common_denominator(&multiples))?;
+    let Some(down) = direction(&w, z, q)? else {
+        return Ok(None);
+    };
+    // (the arguments of the candidates are w*Q**j/2, j = 0, 1)
+    let base: Basic = d2(&w, &int(2))?;
+    let hyperbolic: bool = nodes.iter().any(is_hyperbolic);
+    if hyperbolic && nodes.iter().any(is_circular) {
+        return Ok(None);
+    }
+    let names: [Function; 2] = if hyperbolic {
+        [Function::Sinh, Function::Cosh]
+    } else {
+        [Function::Sin, Function::Cos]
+    };
+    let whole: Basic = Basic::integer(q.clone());
+    let q_z: Basic = m2(&whole, z)?;
+    let scales: [Basic; 4] = [
+        int(1),
+        whole.clone(),
+        Basic::rational(1.into(), 2.into())?,
+        d2(&whole, &int(2))?,
+    ];
+    // G(k + 1)/G(k) is f(r*Q*w)**e/f(r*w)**e, r = 1, 1/2 (1 + 2*cos(2*y) = sin(3*y)/sin(y))
+    for name in names {
+        for scale in &scales {
+            for e in [1, -1] {
+                let g: Basic = pw(&apply(name, &m2(scale, &w)?)?, &int(e))?;
+                let quotient: Basic = d2(&m2(t, &g)?, &replaced(&g, z, &q_z)?)?;
+                if let Some(c) = constant_ratio(&quotient, &base, z)?.filter(|c| *c != int(0)) {
+                    return Ok(Some(Telescoped {
+                        c,
+                        g,
+                        q: q.clone(),
+                        z: z.clone(),
+                        down,
+                        form: Form::Trig(TrigForm {
+                            name,
+                            scale: scale.clone(),
+                            e,
+                            w,
+                        }),
+                    }));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// `t(Z) = c*G(Q*Z)/G(Z)` with `G = g(u)`, `u = b**w(Z)` the power of `t` whose
+/// exponent `w` has `Z` (the others integer powers of it), `t` a rational
+/// function `R` of `u`: `R(u) = c*g(u**Q)/g(u)` when `w` grows with `Z`
+/// ([`mahler_telescoper`]), `1/R(v**Q) = g(v**Q)/(c*g(v))` when it decreases
+/// (`u = v**Q`) (`_power_telescoped`).
+fn power_telescoped(t: &Basic, z: &Basic, q: &crate::numbers::Int) -> PolyResult<Option<Telescoped>> {
+    let nodes: Vec<Basic> = t.atoms(Some(&|p: &Basic| {
+        p.is_pow() && p.args()[1].has(z) && !p.args()[0].has(z)
+    }));
+    let Some(first) = nodes.first() else {
+        return Ok(None);
+    };
+    let (b, w) = (first.args()[0].clone(), first.args()[1].clone());
+    // (w the exponent of which the others are integer multiples: x**Z of x**(2*Z))
+    let mut multiples: Vec<Basic> = Vec::new();
+    for p in &nodes {
+        let multiple: Basic = cancel(&d2(&p.args()[1], &w)?)?;
+        if p.args()[0] != b || !multiple.is_rational_class() {
+            return Ok(None);
+        }
+        multiples.push(multiple);
+    }
+    let common: Basic = common_denominator(&multiples);
+    let w: Basic = d2(&w, &common)?;
+    let Some(down) = direction(&w, z, q)? else {
+        return Ok(None);
+    };
+    let u: Basic = crate::core::symbol::Dummy::new("u", &[]).0;
+    let mut rule: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
+    for (p, m) in nodes.iter().zip(&multiples) {
+        rule.insert(p.clone(), pw(&u, &m2(m, &common)?)?);
+    }
+    let r: Basic = cancel(&crate::core::function::xreplace_evaluated(t, &rule)?)?;
+    if r.has(z) {
+        return Ok(None);
+    }
+    // (a polynomial of a degree which does not fit is out of reach)
+    let Ok(small) = i64::try_from(q) else {
+        return Ok(None);
+    };
+    let solved: Option<(Basic, Basic)> = if down {
+        let v: Basic = crate::core::symbol::Dummy::new("v", &[]).0;
+        let inverse: Basic = cancel(&d2(&int(1), &subs(&r, &u, &pw(&v, &int(small))?)?)?)?;
+        match mahler_telescoper(&inverse, &v, small)? {
+            Some((c, g)) => Some((cancel(&d2(&int(1), &c)?)?, subs(&g, &v, &u)?)),
+            None => None,
+        }
+    } else {
+        mahler_telescoper(&r, &u, small)?
+    };
+    let Some((c, g)) = solved else {
+        return Ok(None);
+    };
+    Ok(Some(Telescoped {
+        c,
+        g: subs(&g, &u, &pw(&b, &w)?)?,
+        q: q.clone(),
+        z: z.clone(),
+        down,
+        form: Form::Power(PowerForm {
+            g,
+            b,
+            w1: subs(&w, z, &int(1))?,
+            u,
+        }),
+    }))
+}
+
+/// `term` as the quotient of consecutive values of a function of a power
+/// (`_telescoped`).
+fn telescoped(term: &Basic, k: &Basic) -> PolyResult<Option<Telescoped>> {
+    if term.is_pow() && term.args()[0].has(k) {
+        if let Some(p) = as_int(&term.args()[1]) {
+            // (cos(x/2**k)**2: the base telescopes, its power too)
+            let Some(found) = telescoped(&term.args()[0], k)? else {
+                return Ok(None);
+            };
+            let form: Form = match found.form {
+                Form::Trig(trig) => Form::Trig(TrigForm { e: trig.e * p, ..trig }),
+                Form::Power(power) => Form::Power(PowerForm {
+                    g: pw(&power.g, &int(p))?,
+                    ..power
+                }),
+            };
+            return Ok(Some(Telescoped {
+                c: pw(&found.c, &int(p))?,
+                g: pw(&found.g, &int(p))?,
+                q: found.q,
+                z: found.z,
+                down: found.down,
+                form,
+            }));
+        }
+    }
+    let Some((q, t, z)) = kernel(term, k)? else {
+        return Ok(None);
+    };
+    let found: Option<Telescoped> = trig_telescoped(&t, &z, &q)?;
+    if found.is_some() {
+        return Ok(found);
+    }
+    power_telescoped(&t, &z, &q)
+}
+
+/// The product of `term` over `limits` when `term(k) = c*G(k + 1)/G(k)` for a
+/// function `G` of a power `Q**k` (`Q >= 2`): the partial products are `c**(n -
+/// a + 1)*G(n + 1)/G(a)`. `None` when `term` is no such quotient.
+///
+/// Two kinds of `G` are found: a power of `sin`, `sinh`, `cos` or `cosh` of a
+/// multiple of the argument of the functions of `term`, the argument being
+/// multiplied or divided by `Q` from one factor to the next (`cos(y) =
+/// sin(2*y)/(2*sin(y))`, `1 + 2*cos(2*y) = sin(3*y)/sin(y)`), checked as an
+/// identity of rational functions of `exp(I*y)`; a rational function `g(u)` of
+/// the power `u = b**w(k)` whose exponent is multiplied or divided by `Q`,
+/// `term` a rational function `R(u)` with `R(u) = c*g(u**Q)/g(u)`
+/// ([`mahler_telescoper`]: `1 + u = (1 - u**2)/(1 - u)`).
+///
+/// To infinity, `c**N*G(N + 1)` has a limit `L` in three cases: the argument
+/// `w` of the functions tends to 0 (`G ~ (scale*w)**mu`, `mu = e` for `sin**e`,
+/// `sinh**e`, 0 for `cos`, `cosh`) and `c = Q**mu`; `u = b**w` with `w` growing,
+/// `|b**w(0)| < 1` (a condition, `u -> 0`), `c = 1` and `g(0)` finite and not 0;
+/// `u` with `w` decreasing (`u -> 1`, `u - 1 ~ w*log(b)`), `g ~ kappa*(u -
+/// 1)**mu` and `c = Q**mu`. The product is `c**(1 - a)*L/G(a)`: `sin(x)/x` for
+/// the product of `cos(x/2**k)` from 1, `1/(1 - x)` for that of `1 + x**(2**k)`
+/// from 0, `(x - 1)/log(x)` for that of `(1 + x**(1/2**k))/2` from 1. Otherwise
+/// `None`. Where `w` is 0 (`x = 0` for `cos(x/2**k)`) every factor is the term
+/// at `w = 0`, 1, and so is the product: that case is given when `L` is
+/// undefined there (`mu != 0`). The value is that of the meromorphic function of
+/// the parameters: at a value where a factor is undefined (`x = pi` for
+/// `1/cos(x/2**k)`) the product is, the closed form need not be.
+///
+/// A finite product whose closed form has a denominator with the upper limit or
+/// with a trigonometric function is given where they do not vanish, the product
+/// unevaluated elsewhere: `sin(x)/(2**n*sin(x/2**n))` for the product of
+/// `cos(x/2**k)` from 1 to `n`, where `sin(x/2**n) != 0`. When `G(a)` is 0 or
+/// undefined the closed form is not used: `u` at a fixed point of `u -> u**Q`
+/// from `a` on makes the term constant, its power for `n >= a - 1` (`1 +
+/// (-1)**(2**k)` from 2, the case `x = -1` of `1 + x**(2**k)`); otherwise
+/// `None`. The other isolated values of the parameters get their cases from
+/// [`with_product_special_values`], through `product`.
+///
+/// I. S. Gradshteyn, I. M. Ryzhik, *Table of Integrals, Series, and Products*,
+/// 7th ed., Academic Press, 2007, section 1.43 (`telescoping_product`).
+pub fn telescoping_product(term: &Basic, limits: &Limit) -> OptR {
+    use crate::concrete::expr_with_limits::product_;
+    use crate::core::logic::{and_, false_, true_};
+    use crate::core::relational::{eq, ge, lt, ne};
+    use crate::functions::elementary::piecewise::piecewise;
+    let (k, a, n) = limits;
+    if matches!(a.head(), Head::NegativeInfinity | Head::Infinity) || matches!(n.head(), Head::NegativeInfinity) {
+        return Ok(None);
+    }
+    let Some(found) = telescoped(term, k)? else {
+        return Ok(None);
+    };
+    let whole: Basic = Basic::integer(found.q.clone());
+    let one: Basic = int(1);
+    let zero: Basic = int(0);
+    let g_at = |at: &Basic| -> R {
+        use crate::simplify::powsimp::{count_ops, powsimp, Combine};
+        powsimp(
+            &subs(&found.g, &found.z, &pw(&whole, at)?)?,
+            true,
+            Combine::All,
+            false,
+            &count_ops,
+        )
+    };
+    let unevaluated = || product_(term, &[tuple(limits)]);
+    let start: Basic = g_at(a)?;
+    if start == zero || undefined(&start) {
+        // (1 + x**(2**k) from 2 at x = -1: u = 1 from the start on, a fixed point of u -> u**Q, where g is 0;
+        // the term is constant there, the product its power from the start on)
+        let Form::Power(power) = &found.form else {
+            return Ok(None);
+        };
+        if found.down || is_infinity(n) {
+            return Ok(None);
+        }
+        let u_at = |at: &Basic| -> R { pw(&power.b, &m2(&power.w1, &pw(&whole, at)?)?) };
+        if u_at(a)? != u_at(&a2(a, &one)?)? {
+            return Ok(None);
+        }
+        let constant: Basic = replaced(term, k, a)?;
+        if undefined(&constant) {
+            return Ok(None);
+        }
+        let value: Basic = pw(&constant, &count_of(n, a)?)?;
+        return piecewise(&[(value, ge(n, &s2(a, &one)?)?), (unevaluated()?, true_())]).map(Some);
+    }
+    if !is_infinity(n) {
+        let end: Basic = g_at(&a2(n, &one)?)?;
+        let value: Basic = tidy(&d2(&m2(&pw(&found.c, &count_of(n, a)?)?, &end)?, &start)?)?;
+        let (_, denominator) = crate::core::expr::as_numer_denom(&value)?;
+        let limit_symbols = n.free_symbols();
+        let mut conditions: Vec<Basic> = Vec::new();
+        for d in crate::core::expr::factors_of(&denominator) {
+            if limit_symbols.iter().any(|s| d.has(s)) || !trig_nodes(&d).is_empty() {
+                conditions.push(ne(&d, &zero)?);
+            }
+        }
+        if conditions.contains(&false_()) {
+            return Ok(None);
+        }
+        conditions.retain(|c| *c != true_());
+        if conditions.is_empty() {
+            return Ok(Some(value));
+        }
+        return piecewise(&[(value, and_(&conditions)), (unevaluated()?, true_())]).map(Some);
+    }
+    let c: &Basic = &found.c;
+    // (c**(1 - a))
+    let constant = || -> R { cancel(&pw(c, &s2(&one, a)?)?) };
+    match &found.form {
+        Form::Trig(trig) => {
+            if !found.down {
+                return Ok(None);
+            }
+            let mu: i64 = if matches!(trig.name, Function::Sin | Function::Sinh) {
+                trig.e
+            } else {
+                0
+            };
+            if cancel(&s2(c, &pw(&whole, &int(mu))?)?)? != zero {
+                return Ok(None);
+            }
+            // w = A/Z: G(Q**(N + 1)) ~ (scale*A/Q**(N + 1))**mu
+            let big_a: Basic = cancel(&m2(&trig.w, &found.z)?)?;
+            let limit: Basic = m2(&pw(&m2(&trig.scale, &big_a)?, &int(mu))?, &pw(&whole, &int(-mu))?)?;
+            let value: Basic = d2(&m2(&constant()?, &limit)?, &start)?;
+            if big_a.free_symbols().is_empty() || mu == 0 {
+                return Ok(Some(value));
+            }
+            // (at A = 0 every factor is the term at w = 0, 1 where the product converges: x/sin(x) for the
+            // product of 1/cos(x/2**k) has no case there)
+            let rule: std::collections::HashMap<Basic, Basic> = trig_nodes(term)
+                .into_iter()
+                .map(|node| {
+                    let odd: bool = matches!(node.head(), Head::Function(Function::Sin | Function::Sinh));
+                    (node, int(i64::from(!odd)))
+                })
+                .collect();
+            if crate::core::function::xreplace_evaluated(term, &rule)? != one {
+                return Ok(Some(value));
+            }
+            piecewise(&[(one, eq(&big_a, &zero)?), (value, true_())]).map(Some)
+        }
+        Form::Power(power) if !found.down => {
+            if cancel(&s2(c, &one)?)? != zero {
+                return Ok(None);
+            }
+            let at_zero: Basic = cancel(&subs(&power.g, &power.u, &zero)?)?;
+            if undefined(&at_zero) || at_zero == zero {
+                return Ok(None);
+            }
+            let value: Basic = tidy(&d2(&at_zero, &start)?)?;
+            let base: Basic = pw(&power.b, &power.w1)?;
+            let condition: Basic = lt(&crate::functions::elementary::complexes::abs_(&base)?, &one)?;
+            if condition == true_() {
+                return Ok(Some(value));
+            }
+            if condition == false_() {
+                return Ok(None);
+            }
+            piecewise(&[(value, condition), (unevaluated()?, true_())]).map(Some)
+        }
+        Form::Power(power) => {
+            use crate::polys::polytools::Poly;
+            let u: &Basic = &power.u;
+            let poly = |e: &Basic| Poly::new(e, std::slice::from_ref(u));
+            let divisor: Poly = poly(&s2(u, &one)?)?;
+            // the polynomial without its factors u - 1, their number
+            let stripped = |e: &Basic| -> PolyResult<(Poly, i64)> {
+                let (mut p, mut count) = (poly(e)?, 0i64);
+                while p.degree(0)? > 0 && p.rem(&divisor)?.is_zero() {
+                    p = p.quo(&divisor)?;
+                    count += 1;
+                }
+                Ok((p, count))
+            };
+            let (top, bottom) = crate::core::expr::as_numer_denom(&power.g)?;
+            let ((top, zeros), (bottom, poles)) = (stripped(&top)?, stripped(&bottom)?);
+            let mu: i64 = zeros - poles;
+            let kappa: Basic = cancel(&d2(
+                &subs(&top.as_expr()?, u, &one)?,
+                &subs(&bottom.as_expr()?, u, &one)?,
+            )?)?;
+            if cancel(&s2(c, &pw(&whole, &int(mu))?)?)? != zero || kappa == zero {
+                return Ok(None);
+            }
+            // u = b**(w1/Q**k): u - 1 ~ w1*log(b)/Q**k
+            let slope: Basic = m2(
+                &power.w1,
+                &crate::functions::elementary::exponential::log(&power.b)?,
+            )?;
+            let limit: Basic = m2(&m2(&kappa, &pw(&slope, &int(mu))?)?, &pw(&whole, &int(-mu))?)?;
+            let value: Basic = d2(&m2(&constant()?, &limit)?, &start)?;
+            tidy(&crate::polys::polytools::factor(&value, &[], false, true)?).map(Some)
+        }
+    }
+}
+
+/// `e` with the sign of a negative numerator moved into a denominator which is
+/// a sum: `1/(1 - x)` for `-1/(x - 1)` (`_tidy`).
+fn tidy(e: &Basic) -> R {
+    use crate::core::mul::neg;
+    let (numerator, denominator) = crate::core::expr::as_numer_denom(e)?;
+    if denominator.is_add() && crate::core::printing::could_extract_minus_sign(&numerator) {
+        let opposite: Basic = crate::core::function::expand_default(&neg(&denominator)?)?;
+        return d2(&neg(&numerator)?, &opposite);
+    }
+    Ok(e.clone())
 }
