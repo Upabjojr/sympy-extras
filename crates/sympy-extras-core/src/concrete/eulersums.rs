@@ -540,10 +540,7 @@ pub fn alternating_euler_sum(p: i64, q: i64) -> R2 {
         return Ok(Some(expand(&total)?));
     }
     if (p, q) == (1, 3) {
-        let logs: Basic = sub(
-            &mul(&[pi_power(2)?, pow(&l2, &int(2))?])?,
-            &pow(&l2, &int(4))?,
-        )?;
+        let logs: Basic = sub(&mul(&[pi_power(2)?, pow(&l2, &int(2))?])?, &pow(&l2, &int(4))?)?;
         let total: Basic = add(&[
             mul(&[rational(11, 360)?, pi_power(4)?])?,
             div(&logs, &int(12))?,
@@ -553,10 +550,7 @@ pub fn alternating_euler_sum(p: i64, q: i64) -> R2 {
         return Ok(Some(expand(&total)?));
     }
     if (p, q) == (2, 1) {
-        return Ok(Some(sub(
-            &zeta_k(3)?,
-            &div(&mul(&[pi_power(2)?, l2])?, &int(12))?,
-        )?));
+        return Ok(Some(sub(&zeta_k(3)?, &div(&mul(&[pi_power(2)?, l2])?, &int(12))?)?));
     }
     Ok(None)
 }
@@ -874,7 +868,11 @@ fn finite_sum(first: i64, last: i64, term: impl Fn(i64) -> Rat) -> Basic {
 fn faulhaber(r: i64) -> PolyResult<Vec<Rat>> {
     let mut coefficients: Vec<Rat> = vec![Rat::ZERO; r as usize + 2];
     for i in 0..=r {
-        let b: Rat = if i == 1 { rat(-1, 2) } else { bernoulli_number(i as u64)? };
+        let b: Rat = if i == 1 {
+            rat(-1, 2)
+        } else {
+            bernoulli_number(i as u64)?
+        };
         coefficients[(r + 1 - i) as usize] += rat_from_int(&small_comb(r + 1, i)?) * b / rat(r + 1, 1);
     }
     Ok(coefficients)
@@ -925,7 +923,11 @@ fn harmonic_tail(fr: &Fractions, start: i64) -> R2 {
         if first < 1 {
             return Ok(None);
         }
-        let base: Option<Basic> = if *m >= 2 { euler_sum(1, *m)? } else { Some(Basic::zero()) };
+        let base: Option<Basic> = if *m >= 2 {
+            euler_sum(1, *m)?
+        } else {
+            Some(Basic::zero())
+        };
         let Some(base) = base else { return Ok(None) };
         let h: Vec<Rat> = harmonic_numbers(first, 1);
         let finite: Basic = finite_sum(1, first - 1, |n| &h[n as usize] * reciprocal_power(n, *m));
@@ -977,10 +979,7 @@ fn zeta_tail_tail(fr: &Fractions, start: i64, p: i64) -> R2 {
         };
         let h: Vec<Rat> = harmonic_numbers(first, p);
         let finite: Basic = sub(
-            &mul(&[
-                zeta_k(p)?,
-                finite_sum(1, first - 1, |n| reciprocal_power(n, *m)),
-            ])?,
+            &mul(&[zeta_k(p)?, finite_sum(1, first - 1, |n| reciprocal_power(n, *m))])?,
             &finite_sum(1, first - 1, |n| &h[n as usize] * reciprocal_power(n, *m)),
         )?;
         let Some(correction) = tail(&delta(*a, p)?.times(&pole(0, *m))?.fractions()?, first)? else {
@@ -1060,9 +1059,10 @@ fn alternating_tail(fr: &Fractions, start: i64) -> R2 {
     Ok(Some(total))
 }
 
-/// `sum_{k >= start} (-1)**k H_k^(p) R(k)` for `R = O(1/k)`: each pole `c/(k
-/// + a)**m` gives `(-1)**a (-A(p, m) - sum_{n < N} (-1)**n H_n^(p) n**(-m) -
-/// sum_{n >= N} (-1)**n delta_a(n) n**(-m))` (`_alternating_harmonic_tail`).
+/// `sum_{k >= start} (-1)**k H_k^(p) R(k)` for `R = O(1/k)`: a pole
+/// `c/(k + a)**m` gives `(-1)**a` times `-A(p, m)` less the sum of `(-1)**n
+/// H_n^(p) n**(-m)` for `n < N` and that of `(-1)**n delta_a(n) n**(-m)` for
+/// `n >= N` (`_alternating_harmonic_tail`).
 fn alternating_harmonic_tail(fr: &Fractions, start: i64, p: i64) -> R2 {
     if fr.degree() >= 0 {
         return Ok(None);
@@ -1380,8 +1380,7 @@ fn harmonic_factor(g: &Basic, k: &Basic) -> PolyResult<Option<Factor>> {
 /// The coefficients of a polynomial, the constant first
 /// (`_polynomial_coefficients`).
 fn polynomial_coefficients(e: &Basic, k: &Basic) -> PolyResult<Vec<Basic>> {
-    let mut coefficients: Vec<Basic> =
-        crate::polys::polytools::Poly::new(e, std::slice::from_ref(k))?.all_coeffs()?;
+    let mut coefficients: Vec<Basic> = crate::polys::polytools::Poly::new(e, std::slice::from_ref(k))?.all_coeffs()?;
     coefficients.reverse();
     Ok(coefficients)
 }
@@ -1444,11 +1443,8 @@ const ANY_INDEX: i64 = -1_000_000_000;
 const MOST_PRODUCTS: usize = 200;
 
 fn is_rational_in(e: &Basic, k: &Basic) -> bool {
-    crate::core::expr::polynomial_like(
-        e,
-        std::slice::from_ref(k),
-        crate::core::expr::PolynomialKind::Rational,
-    ) == Some(true)
+    crate::core::expr::polynomial_like(e, std::slice::from_ref(k), crate::core::expr::PolynomialKind::Rational)
+        == Some(true)
 }
 fn is_polynomial_in(e: &Basic, k: &Basic) -> bool {
     crate::core::expr::polynomial_like(
@@ -1491,7 +1487,11 @@ fn products(e: &Basic, k: &Basic) -> PolyResult<Option<Vec<Vec<Basic>>>> {
             };
             terms.extend(found);
         }
-        return Ok(if terms.len() <= MOST_PRODUCTS { Some(terms) } else { None });
+        return Ok(if terms.len() <= MOST_PRODUCTS {
+            Some(terms)
+        } else {
+            None
+        });
     }
     if let Some(n) = power_of_a_sum(e) {
         if 1 < n && n <= 4 && !is_rational_in(&e.args()[0], k) {
@@ -1663,10 +1663,7 @@ fn weight_factor(weight: &Weight, k: &Basic) -> R {
     let (kind, w) = weight;
     match kind {
         WeightKind::One => Ok(Basic::one()),
-        WeightKind::Exponential => div(
-            &pow(w, k)?,
-            &crate::functions::combinatorial::factorials::factorial(k)?,
-        ),
+        WeightKind::Exponential => div(&pow(w, k)?, &crate::functions::combinatorial::factorials::factorial(k)?),
         WeightKind::Alternating | WeightKind::Geometric => pow(w, k),
     }
 }
@@ -1688,12 +1685,7 @@ pub(crate) fn single_finite_value(value: Option<Basic>) -> Option<Basic> {
     let refused = |e: &Basic| {
         matches!(
             e.head(),
-            Head::Sum
-                | Head::Piecewise
-                | Head::Infinity
-                | Head::NegativeInfinity
-                | Head::ComplexInfinity
-                | Head::NaN
+            Head::Sum | Head::Piecewise | Head::Infinity | Head::NegativeInfinity | Head::ComplexInfinity | Head::NaN
         )
     };
     value.filter(|v| !v.preorder().iter().any(refused))
@@ -1863,12 +1855,14 @@ pub fn harmonic_series(f: &Basic, k: &Basic, lower: &Basic) -> R2 {
     }
     for w in &symbolic {
         let mut parts: Vec<Basic> = vec![total.clone()];
-        parts.extend(exponential.iter().filter(|(v, _)| *v != w).map(|(_, value)| value.clone()));
+        parts.extend(
+            exponential
+                .iter()
+                .filter(|(v, _)| *v != w)
+                .map(|(_, value)| value.clone()),
+        );
         parts.extend(at_zero.get(w).cloned());
-        cases.push((
-            expand(&add(&parts)?)?,
-            crate::core::relational::eq(w, &Basic::zero())?,
-        ));
+        cases.push((expand(&add(&parts)?)?, crate::core::relational::eq(w, &Basic::zero())?));
     }
     let mut parts: Vec<Basic> = vec![total];
     parts.extend(exponential.iter().map(|(_, value)| value.clone()));
@@ -1918,6 +1912,46 @@ mod tests {
         assert_eq!(text(quadratic_euler_sum(2)), "17*pi**4/360");
         assert_eq!(text(alternating_euler_sum(1, 2)), "5*zeta(3)/8");
         assert_eq!(text(alternating_euler_sum(2, 2)), "None");
+    }
+
+    fn read(text: &str, k: &Basic) -> Basic {
+        let parsed: Basic = crate::core::parsing::parse(text, true).expect("an expression");
+        crate::core::subs::subs(&parsed, &crate::core::symbol::Symbol::new("k", &[]).0, k).expect("a substitution")
+    }
+
+    /// The examples of the docstrings of `harmonic_series` and
+    /// `zeta_value_series`.
+    #[test]
+    fn series_of_the_docstrings() {
+        let k: Basic = crate::core::symbol::Symbol::new("k", &[(Predicate::integer, true)]).0;
+        let cases: [(&str, i64, &str); 14] = [
+            ("harmonic(k)/(k*(k + 1))", 1, "pi**2/6"),
+            ("(-1)**(k + 1)*harmonic(k)/k", 1, "-log(2)**2/2 + pi**2/12"),
+            ("harmonic(k)**2/k**2", 1, "17*pi**4/360"),
+            ("harmonic(k, 2)/k**3", 1, "-9*zeta(5)/2 + pi**2*zeta(3)/2"),
+            ("polygamma(2, k)", 1, "-pi**2/3"),
+            (
+                "harmonic(k)*x**k",
+                1,
+                "Piecewise((-log(1 - x)/(1 - x), Abs(x) < 1), (Sum(x**k*harmonic(k), (k, 1, oo)), True))",
+            ),
+            ("harmonic(k)/factorial(k)", 1, "-E*Ei(-1) + EulerGamma*E"),
+            (
+                "harmonic(k)*x**k/factorial(k)",
+                1,
+                "Piecewise((0, Eq(x, 0)), (exp(x)*log(x) + exp(x)*expint(1, x) + EulerGamma*exp(x), True))",
+            ),
+            ("harmonic(k)/k", 1, "None"),
+            ("harmonic(k)*2**k", 1, "None"),
+            ("zeta(k) - 1", 2, "1"),
+            ("zeta(2*k) - 1", 1, "3/4"),
+            ("(-1)**k*(zeta(k) - 1)", 2, "1/2"),
+            ("zeta(2*k)/4**k", 1, "1/2"),
+        ];
+        for (term, lower, expected) in cases {
+            let found: PolyResult<Option<Basic>> = euler_series_method(&read(term, &k), &k, &int(lower), &Basic::oo());
+            assert_eq!(text(found), expected, "{}", term);
+        }
     }
 
     #[test]

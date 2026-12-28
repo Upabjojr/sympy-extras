@@ -52,6 +52,8 @@
 //!    q-analogue*, Journal of Computational and Applied Mathematics 48
 //!    (1993).
 
+#![allow(clippy::mutable_key_type)]
+
 use std::collections::BTreeSet;
 
 use super::gosper::UPoly;
@@ -230,9 +232,10 @@ fn terms(f: &Basic, n: &Basic) -> PolyResult<Option<Vec<(i64, Basic)>>> {
 
 /// `prod_{j=start}^{n-1} ratio(j)` for `ratio` a rational function of `q**n`
 /// whose irreducible factors are binomials `c0 + c1*q**(d*n)` or powers of
-/// `q**n`: a constant to the power `n - start`, a power `q**(s*(n - start)*(n
-/// + start - 1)/2)` and q-Pochhammer symbols `(alpha*q**(d*start);
-/// q**d)_{n - start}`; `None` for another ratio (`q_product`).
+/// `q**n`: a constant to the power `n - start`, a power of `q` with the
+/// exponent `s*(n - start)*(n + start - 1)/2` and q-Pochhammer symbols
+/// `(alpha*q**(d*start); q**d)_{n - start}`; `None` for another ratio
+/// (`q_product`).
 pub fn q_product(ratio: &Basic, n: &Basic, q: &Basic, start: i64) -> R2 {
     let big_n: Basic = dummy("N");
     let powers = Powers::new(q, &[(n.clone(), big_n.clone())], false);
@@ -381,12 +384,7 @@ impl FiniteSum<'_> {
     /// The sum of the terms at `n = m` (`_sum_of_terms` at a value).
     fn direct(&self, m: i64) -> R2 {
         let at: [(Basic, Basic); 1] = [(self.n.clone(), int(m))];
-        sum_of_terms(
-            &evaluated(self.f, &at)?,
-            self.k,
-            self.lo,
-            &evaluated(self.hi, &at)?,
-        )
+        sum_of_terms(&evaluated(self.f, &at)?, self.k, self.lo, &evaluated(self.hi, &at)?)
     }
 
     /// Whether `value` is the sum at the first [`CHECKS`] values of `n` from
@@ -619,7 +617,7 @@ fn negative_power(a: &Basic, q: &Basic) -> R2 {
     }
     let m: Basic = expand(&neg(&a.args()[1])?)?;
     if crate::core::expr::is_integer_class(&m) {
-        return Ok(Some(m.clone()).filter(|_| m.number_sign() > 0));
+        return Ok(if m.number_sign() > 0 { Some(m) } else { None });
     }
     let symbols: Vec<Basic> = m.free_symbols().into_iter().collect();
     if symbols.is_empty() || !symbols.iter().all(Basic::is_symbol) {
@@ -634,7 +632,11 @@ fn negative_power(a: &Basic, q: &Basic) -> R2 {
         linear.push(mul(&[slope, s.clone()])?);
     }
     let rest: Basic = expand(&sub(&m, &add(&linear)?)?)?;
-    Ok(Some(m).filter(|_| crate::core::expr::is_integer_class(&rest)))
+    Ok(if crate::core::expr::is_integer_class(&rest) {
+        Some(m)
+    } else {
+        None
+    })
 }
 
 /// `(q**(-M); q)_L` as `(-1)**L q**(L*(L - 1)/2 - M*L) (q; q)_M/(q; q)_{M -
@@ -693,11 +695,7 @@ fn duplicate(symbols: &mut SymbolPowers, q: &Basic) -> PolyResult<()> {
             continue;
         }
         let key: Key = (c.clone(), b, length.clone());
-        let partner: Key = (
-            cancel(&mul(&[c.clone(), q.clone()])?)?,
-            square.clone(),
-            length.clone(),
-        );
+        let partner: Key = (cancel(&mul(&[c.clone(), q.clone()])?)?, square.clone(), length.clone());
         let count: i64 = power_of(symbols, &key).min(power_of(symbols, &partner));
         if count > 0 {
             raise(symbols, key, -count);
@@ -846,10 +844,7 @@ fn tidied(value: &Basic, q: &Basic) -> R {
 pub fn qzeilberger_sum(term: &Basic, limits: (&Basic, &Basic, &Basic), q: &Basic, n: Option<&Basic>) -> R2 {
     let (k, lo, hi) = limits;
     if !k.is_symbol() {
-        return Err(PolyError::Value(format!(
-            "the index of a sum is a symbol, not {}",
-            k
-        )));
+        return Err(PolyError::Value(format!("the index of a sum is a symbol, not {}", k)));
     }
     let n: Basic = match n {
         Some(n) => n.clone(),
@@ -866,7 +861,14 @@ pub fn qzeilberger_sum(term: &Basic, limits: (&Basic, &Basic, &Basic), q: &Basic
         Ok(None) | Err(PolyError::Value(_)) => return Ok(None),
         Err(error) => return Err(error),
     };
-    let sum = FiniteSum { f: term, k, lo, hi, n: &n, q };
+    let sum = FiniteSum {
+        f: term,
+        k,
+        lo,
+        hi,
+        n: &n,
+        q,
+    };
     let mut coefficients: Vec<Basic> = z.coefficients.clone();
     while coefficients.len() > 1 && coefficients.last().is_some_and(|c| *c == Basic::zero()) {
         coefficients.pop();
@@ -1023,10 +1025,7 @@ fn q_gauss(s: &BasicSeries) -> Summed {
         return Ok(None);
     };
     let (z, q) = (&s.constant, &s.q);
-    if s.power != 0
-        || *a == Basic::zero()
-        || *b == Basic::zero()
-        || !same(z, &div(c, &mul(&[a.clone(), b.clone()])?)?)?
+    if s.power != 0 || *a == Basic::zero() || *b == Basic::zero() || !same(z, &div(c, &mul(&[a.clone(), b.clone()])?)?)?
     {
         return Ok(None);
     }
@@ -1198,8 +1197,7 @@ fn numerically_checked(t: &Basic, k: &Basic, lo: i64, q: &Basic, closed: &Closed
     let parameters: Vec<Basic> = by_name(t.free_symbols(), &[k, q]);
     let small_term: Real = ten_to_minus(40, PREC);
     for trial in 0..SAMPLES.len() {
-        let mut point: Vec<(Basic, Basic)> =
-            vec![(q.clone(), Basic::rational(Q_SAMPLE.0.into(), Q_SAMPLE.1.into())?)];
+        let mut point: Vec<(Basic, Basic)> = vec![(q.clone(), Basic::rational(Q_SAMPLE.0.into(), Q_SAMPLE.1.into())?)];
         for (index, s) in parameters.iter().enumerate() {
             let (a, b) = SAMPLES[(trial + 5 * index) % SAMPLES.len()];
             point.push((s.clone(), Basic::rational(a.into(), b.into())?));
@@ -1252,10 +1250,7 @@ fn numerically_checked(t: &Basic, k: &Basic, lo: i64, q: &Basic, closed: &Closed
 pub fn q_infinite_sum(t: &Basic, limits: (&Basic, &Basic, &Basic), q: &Basic) -> R2 {
     let (k, lo_, hi) = limits;
     if !k.is_symbol() {
-        return Err(PolyError::Value(format!(
-            "the index of a sum is a symbol, not {}",
-            k
-        )));
+        return Err(PolyError::Value(format!("the index of a sum is a symbol, not {}", k)));
     }
     let Some(lo) = integer_class(lo_).filter(|_| is_infinity(hi)) else {
         return Ok(None);
@@ -1276,8 +1271,7 @@ pub fn q_infinite_sum(t: &Basic, limits: (&Basic, &Basic, &Basic), q: &Basic) ->
     if !numerically_checked(t, k, lo, q, &closed)? {
         return Ok(None);
     }
-    let unevaluated: Basic =
-        super::expr_with_limits::node(Head::Sum, t, &[(k.clone(), lo_.clone(), hi.clone())])?;
+    let unevaluated: Basic = super::expr_with_limits::node(Head::Sum, t, &[(k.clone(), lo_.clone(), hi.clone())])?;
     crate::functions::elementary::piecewise::piecewise(&[
         (closed.value, closed.condition),
         (unevaluated, crate::core::logic::true_()),
@@ -1342,6 +1336,89 @@ mod tests {
         assert_eq!(q_bases(&term, &k).expect("bases"), vec![q]);
         let other: Basic = mul(&[k.clone(), pow(&x, &k).expect("a power")]).expect("a product");
         assert!(q_bases(&other, &k).expect("bases").is_empty());
+    }
+
+    /// The sums of the docstrings and of the Python tests, by [`q_sum`].
+    #[test]
+    fn sums_of_the_docstrings() {
+        use crate::core::assumptions::Predicate;
+        use crate::core::symbol::Symbol;
+        let k: Basic = Symbol::new("k", &[(Predicate::integer, true)]).0;
+        let assumptions = [(Predicate::integer, true), (Predicate::nonnegative, true)];
+        let of = |name: &str| (symbol(name), Symbol::new(name, &assumptions).0);
+        let rule: Vec<(Basic, Basic)> = vec![(symbol("k"), k.clone()), of("n"), of("m"), of("N")];
+        let n: Basic = rule[1].1.clone();
+        let big_n: Basic = rule[3].1.clone();
+        let p = |a: &str, l: &str| format!("QPochhammer({}, q, {})", a, l);
+        let binomial = |n: &str, k: &str| {
+            format!(
+                "QPochhammer(q, q, {})/(QPochhammer(q, q, {})*QPochhammer(q, q, {} - ({})))",
+                n, k, n, k
+            )
+        };
+        let vandermonde: String = format!(
+            "{}*{}/({}*{})",
+            p("q**(-n)", "k"),
+            p("b", "k"),
+            p("q", "k"),
+            p("c", "k")
+        );
+        let cases: Vec<(String, Basic, &str)> = vec![
+            (
+                format!("{}*q**(k*(k - 1)/2)*x**k", binomial("n", "k")),
+                n.clone(),
+                "QPochhammer(-x, q, n)",
+            ),
+            (
+                format!("({})**2*q**(k**2)", binomial("n", "k")),
+                n.clone(),
+                "QPochhammer(q, q, 2*n)/QPochhammer(q, q, n)**2",
+            ),
+            (
+                format!("{}*q**k", vandermonde),
+                n.clone(),
+                "b**n*QPochhammer(c/b, q, n)/QPochhammer(c, q, n)",
+            ),
+            (
+                format!("{}*(c*q**n/b)**k", vandermonde),
+                n.clone(),
+                "QPochhammer(c/b, q, n)/QPochhammer(c, q, n)",
+            ),
+            (
+                format!("{}*{}*q**((m - k)*(N - k))", binomial("m", "k"), binomial("n", "N - k")),
+                big_n,
+                "QPochhammer(q, q, m + n)/(QPochhammer(q, q, N)*QPochhammer(q, q, -N + m + n))",
+            ),
+            (
+                format!("(-1)**k*{}*q**(k*(k - 1)/2)", binomial("n", "k")),
+                n.clone(),
+                "Piecewise((1, Eq(n, 0)), (0, True))",
+            ),
+            (binomial("n", "k"), n, "None"),
+            (
+                "z**k/QPochhammer(q, q, k)".to_string(),
+                Basic::oo(),
+                "Piecewise((1/QPochhammer(z, q, oo), (Abs(q) < 1) & (Abs(z) < 1)), (Sum(z**k/QPochhammer(q, q, k), (k, 0, oo)), True))",
+            ),
+            (
+                "q**(k*(k - 1)/2)*z**k/QPochhammer(q, q, k)".to_string(),
+                Basic::oo(),
+                "Piecewise((QPochhammer(-z, q, oo), Abs(q) < 1), (Sum(q**(k*(k - 1)/2)*z**k/QPochhammer(q, q, k), (k, 0, oo)), True))",
+            ),
+        ];
+        for (term, hi, expected) in cases {
+            let parsed: Basic = crate::core::parsing::parse(&term, true).expect("an expression");
+            let f: Basic = cancel(&evaluated(&parsed, &rule).expect("a substitution")).expect("a term");
+            let start = std::time::Instant::now();
+            let found: Option<Basic> = q_sum(&f, &k, &int(0), &hi).expect("no error");
+            println!("{:?} {}", start.elapsed(), term);
+            assert_eq!(
+                found.map_or("None".to_string(), |e| e.to_string()),
+                expected,
+                "{}",
+                term
+            );
+        }
     }
 
     #[test]

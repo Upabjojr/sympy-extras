@@ -140,8 +140,7 @@ pub fn zeta_value_series(term: &Basic, k: &Basic, lower: &Basic) -> PolyResult<O
         let rule: std::collections::HashMap<Basic, Basic> =
             std::iter::once((y, pow(&n, &Basic::int(-alpha))?)).collect();
         let outer: Basic = g.xreplace(&rule);
-        let summand: Basic =
-            crate::polys::polytools::cancel(&mul(&[pow(&n, &Basic::int(-beta))?, outer])?, &[])?;
+        let summand: Basic = crate::polys::polytools::cancel(&mul(&[pow(&n, &Basic::int(-beta))?, outer])?, &[])?;
         let Some(value) = single_finite_value(sub_sum(&summand, &n, 2)?) else {
             return Ok(None);
         };

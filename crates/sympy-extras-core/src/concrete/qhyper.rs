@@ -4,6 +4,8 @@
 //! q-binomial coefficients, and the q-analogues of Gosper's and
 //! Zeilberger's algorithms.
 
+#![allow(clippy::mutable_key_type)]
+
 use crate::core::basic::{Basic, Function, Head};
 use crate::core::evalf::{complex_real, numeric_value, parts, real_int, Complex, Real};
 use crate::error::PolyResult;
@@ -204,7 +206,6 @@ pub(crate) fn has_nan_or_zoo(e: &Basic) -> bool {
 
 /// `e` with the keys of `rule` replaced, the rebuilt nodes evaluated
 /// (`_evaluated`).
-#[allow(clippy::mutable_key_type)]
 pub(crate) fn evaluated(e: &Basic, rule: &[(Basic, Basic)]) -> R {
     let map: HashMap<Basic, Basic> = rule.iter().cloned().collect();
     crate::core::function::xreplace_evaluated(e, &map)
