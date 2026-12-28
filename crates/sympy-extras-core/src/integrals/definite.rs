@@ -897,7 +897,8 @@ pub fn axis_crossings(g: &Basic, t: &Basic) -> PolyResult<Vec<Basic>> {
 }
 
 /// `Integral(f, (x, lo, hi))` over a half-line by `quadosc` when `f`
-/// oscillates, trusted when two choices of the period agree
+/// oscillates (a sine or cosine of `k*x`, or of an argument which grows as `k*x`,
+/// `sqrt(x**2 + 1)`), trusted when two choices of the period agree
 /// (`_oscillatory_quadrature`).
 fn oscillatory_quadrature(f: &Basic, x: &Basic, lo: &Point, hi: &Point) -> PolyResult<Option<(f64, f64)>> {
     let minus_x = || crate::core::mul::neg(x);
@@ -921,12 +922,19 @@ fn oscillatory_quadrature(f: &Basic, x: &Basic, lo: &Point, hi: &Point) -> PolyR
         return Ok(None);
     };
     let mut frequencies: Vec<Rat> = Vec::new();
+    // the frequencies of the arguments which are not monomials, numbers: sin(sqrt(x**2 + 1))/sqrt(x**2 + 1) oscillates
+    // as sin(x)/x (the bug: its value pi*besselj(0, 1)/2 was not checked, and the driver left the integral)
+    let mut approximate: Vec<Real> = Vec::new();
     let mut chirps: bool = false;
     for node in f.atoms(Some(&|n: &Basic| {
         n.is_function(Function::Sin) || n.is_function(Function::Cos)
     })) {
         let Some((c, e)) = crate::integrals::mellin::monomial(&node.args()[0], x)? else {
-            return Ok(None);
+            let Some(frequency) = asymptotic_frequency(&node.args()[0], x)? else {
+                return Ok(None);
+            };
+            approximate.push(frequency);
+            continue;
         };
         let Some(k) = c.as_rational() else {
             return Ok(None);
@@ -938,9 +946,13 @@ fn oscillatory_quadrature(f: &Basic, x: &Basic, lo: &Point, hi: &Point) -> PolyR
         frequencies.push(k.clone());
     }
     if chirps {
-        return chirp_quadrature(f, x, lo);
+        return if approximate.is_empty() {
+            chirp_quadrature(f, x, lo)
+        } else {
+            Ok(None)
+        };
     }
-    if frequencies.is_empty() {
+    if frequencies.is_empty() && approximate.is_empty() {
         return Ok(None);
     }
     let (mut numerator, mut denominator) = (Int::ZERO, Int::ONE);
@@ -952,10 +964,17 @@ fn oscillatory_quadrature(f: &Basic, x: &Basic, lo: &Point, hi: &Point) -> PolyR
         denominator = &denominator / gcd(&denominator, &q) * &q;
     }
     let pi: Real = Real::pi(PREC + 20);
-    let period: Real = at_prec(
-        &(rreal(2) * pi * crate::core::evalf::real_int(&denominator, PREC)
-            / crate::core::evalf::real_int(&numerator, PREC)),
-    );
+    let period: Real = if approximate.is_empty() {
+        at_prec(
+            &(rreal(2) * pi * crate::core::evalf::real_int(&denominator, PREC)
+                / crate::core::evalf::real_int(&numerator, PREC)),
+        )
+    } else {
+        let Some(least) = common_frequency(&approximate, &frequencies) else {
+            return Ok(None);
+        };
+        at_prec(&(rreal(2) * pi / least))
+    };
     let mut g = |u: &Real, p: usize| -> Option<Value> {
         crate::timeout::check().ok()?;
         value_at(f, x, u, p)
@@ -986,6 +1005,79 @@ fn oscillatory_quadrature(f: &Basic, x: &Basic, lo: &Point, hi: &Point) -> PolyR
         return split_oscillatory_quadrature(f, x, lo, &period);
     }
     Ok(Some(first))
+}
+
+fn magnitude(x: &Real) -> Real {
+    if *x < Real::ZERO {
+        -x.clone()
+    } else {
+        x.clone()
+    }
+}
+
+/// The least of the frequencies when every other one is an integer multiple of
+/// it: `2*pi` divided by it is one common period (in `_oscillatory_quadrature`).
+fn common_frequency(approximate: &[Real], frequencies: &[Rat]) -> Option<Real> {
+    let mut every: Vec<Real> = approximate.iter().map(|k| at_prec(&magnitude(k))).collect();
+    let zero: Rat = Rat::from(Int::ZERO);
+    every.extend(
+        frequencies
+            .iter()
+            .filter(|k| **k != zero)
+            .map(|k| magnitude(&crate::core::evalf::real_rat(k, PREC))),
+    );
+    let mut least: Real = every.first()?.clone();
+    for k in &every {
+        if *k < least {
+            least = k.clone();
+        }
+    }
+    if least == Real::ZERO {
+        return None;
+    }
+    let multiple = |k: &Real| -> bool {
+        let ratio: Real = k / &least;
+        to_f64(&magnitude(&(&ratio - ratio.round()))) <= 1e-12
+    };
+    every.iter().all(multiple).then_some(least)
+}
+
+/// The limit `k` of `argument/x` at infinity, numerically, when the argument is
+/// real and grows as `k*x + c + O(1/x)` (`sqrt(x**2 + 1)`, `a*sqrt(x**2 +
+/// b**2)`, `x + 1/x`): its differences over `(X, 2*X)` divided by `X` agree at
+/// three far points `X`; `None` otherwise (`sqrt(x)`, `x*log(x)`, `x + log(x)`)
+/// (`_asymptotic_frequency`).
+pub fn asymptotic_frequency(argument: &Basic, x: &Basic) -> PolyResult<Option<Real>> {
+    let prec: usize = crate::numeric::dps_to_prec(30);
+    let mut slopes: Vec<Real> = Vec::new();
+    for power in [6_usize, 9, 12] {
+        let place: Int = Int::from(10).pow(power);
+        let at = |place: &Int| -> PolyResult<Option<Real>> {
+            let point: Real = crate::core::evalf::real_int(place, prec);
+            let found: Option<Value> = value_at(argument, x, &point, prec);
+            crate::timeout::check()?;
+            let Some((re, im)) = found else {
+                return Ok(None);
+            };
+            let size: f64 = to_f64(&re).hypot(to_f64(&im));
+            Ok((size.is_finite() && to_f64(&im).abs() <= size * 1e-20).then_some(re))
+        };
+        let (Some(lower), Some(upper)) = (at(&place)?, at(&(&place * Int::from(2)))?) else {
+            return Ok(None);
+        };
+        slopes.push((upper - lower) / crate::core::evalf::real_int(&place, prec));
+    }
+    let k: Real = magnitude(&slopes[2]);
+    let size: f64 = to_f64(&k);
+    if k == Real::ZERO || !size.is_finite() {
+        return Ok(None);
+    }
+    // (k*x + c + O(1/x): the slopes differ by O(1/X**2); a logarithm, by log(2)/X)
+    let gap = |slope: &Real| to_f64(&magnitude(&(slope - &slopes[2])));
+    if gap(&slopes[0]) > size * 1e-9 || gap(&slopes[1]) > size * 1e-15 {
+        return Ok(None);
+    }
+    Ok(Some(k))
 }
 
 /// `Integral(f, (x, lo, oo))` for a sum of terms oscillating as
@@ -8493,4 +8585,33 @@ fn refuted(
     let verdict =
         crate::timeout::attempt_within(budget, || verify_numerically(&found.value, f, x, a, b, &under, 2, &[]))?;
     Ok(verdict == Some(Some(false)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::parsing::parse;
+
+    #[test]
+    fn oscillation_of_asymptotically_linear_arguments() {
+        // Python: test_oscillation_of_asymptotically_linear_arguments
+        let read = |text: &str| parse(text, true).expect("an expression");
+        let x: Basic = read("x");
+        let frequency = |text: &str| {
+            asymptotic_frequency(&read(text), &x)
+                .expect("a frequency")
+                .map(|k| to_f64(&k))
+        };
+        for (text, expected) in [("sqrt(x**2 + 1)", 1.0), ("2*sqrt(x**2 + 9)", 2.0)] {
+            assert!((frequency(text).expect("linear") - expected).abs() < 1e-12, "{text}");
+        }
+        for text in ["x**2", "log(x)", "sqrt(x)", "x*log(x)", "x + log(x)"] {
+            assert_eq!(frequency(text), None, "{text}");
+        }
+        let f: Basic = read("sin(sqrt(x**2 + 1))/sqrt(x**2 + 1)");
+        for (value, agrees) in [("pi*besselj(0, 1)/2", true), ("pi*besselj(0, 1)/3", false)] {
+            let found = verify_numerically(&read(value), &f, &x, &Basic::zero(), &oo(), &[], 2, &[]);
+            assert_eq!(found.expect("a check"), Some(agrees), "{value}");
+        }
+    }
 }

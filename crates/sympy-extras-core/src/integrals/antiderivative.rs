@@ -393,10 +393,21 @@ fn linear(argument: &Basic, x: &Basic) -> PolyResult<bool> {
     Ok(!slope.has(x) && is(&slope, Predicate::zero) != Some(true))
 }
 
-/// Whether `f` is of a shape the antiderivative comes at once for
-/// (`quick_shape`).
+/// Whether `f` is of a shape the antiderivative comes at once for: a polynomial
+/// in `x` and in elementary functions of linear arguments, or such a polynomial
+/// with exponentials times `log(x)` or times one error function, or the square
+/// root `c*sqrt(A + B*sin(u))` (or with `cos`) with `B = +-A` of the half-angle
+/// formula (`quick_shape`).
 pub fn quick_shape(f: &Basic, x: &Basic) -> PolyResult<bool> {
-    Ok(elementary_polynomial(f, x)? || by_parts_shape(f, x)? || error_function_shape(f, x)?)
+    Ok(elementary_polynomial(f, x)? || by_parts_shape(f, x)? || error_function_shape(f, x)? || half_angle_shape(f, x)?)
+}
+
+/// Whether the half-angle method of [`super::indefinite`] integrates `f` (the
+/// bug: `sqrt(2 + 2*sin(x))` over `(0, 2*pi)`, whose antiderivative that method
+/// has at once, went through the quarter periods first, where the methods spent a
+/// minute on the substituted forms) (`_half_angle_shape`).
+fn half_angle_shape(f: &Basic, x: &Basic) -> PolyResult<bool> {
+    Ok(has_fn(f, &[Function::Sin, Function::Cos]) && crate::integrals::indefinite::half_angle_radical(f, x)?.is_some())
 }
 
 fn error_functions(f: &Basic) -> Vec<Basic> {
@@ -1531,7 +1542,7 @@ pub fn antiderivative_integral(
     let Some(ready) = prepared(f, x, a, b, assumptions, late, known, step)? else {
         return Ok(None);
     };
-    let big_f: Basic = real_logarithms(&ready, x)?;
+    let big_f: Basic = real_logarithms(&on_the_real_line(&ready, x, a, b)?, x)?;
     let Some(more) = cut_points(f, &big_f, x, a, b, assumptions)? else {
         return Ok(None);
     };
@@ -1613,6 +1624,36 @@ fn real_on_range(f: &Basic, x: &Basic, bounds: &[Basic]) -> PolyResult<bool> {
 fn not_real_number(total: &Basic) -> PolyResult<bool> {
     let imaginary: Basic = im(total)?;
     Ok(!has_fn(&imaginary, &[Function::Im]) && is(&imaginary, Predicate::zero) == Some(false))
+}
+
+/// `F` with `re(x)` written `x` and `im(x)` written 0 when the range `(a, b)` is
+/// real: the same function on the range, whose jumps the solver finds (the bug:
+/// the `floor((re(x)/2 + pi/4)/pi)` of the antiderivative of `sqrt(2 +
+/// 2*sin(x))` was not solved, the antiderivative was refused after four seconds
+/// on every piece of the range, and the driver spent a minute before the endpoint
+/// values gave 8 over `(0, 2*pi)`) (`_on_the_real_line`).
+pub fn on_the_real_line(big_f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> R {
+    if !yes(a, Predicate::extended_real) || !yes(b, Predicate::extended_real) {
+        return Ok(big_f.clone());
+    }
+    let rule: Vec<(Basic, Basic)> = big_f
+        .atoms(Some(&|n: &Basic| {
+            is_fn(n, &[Function::Re, Function::Im]) && n.args()[0] == *x
+        }))
+        .into_iter()
+        .map(|node| {
+            let value: Basic = if is_fn(&node, &[Function::Re]) {
+                x.clone()
+            } else {
+                zero()
+            };
+            (node, value)
+        })
+        .collect();
+    if rule.is_empty() {
+        return Ok(big_f.clone());
+    }
+    crate::core::subs::subs_mapping(big_f, &rule)
 }
 
 /// `log(u)` written `log(Abs(u))` for the real arguments `u` depending on
@@ -1857,4 +1898,39 @@ pub fn finite_part_integral(
 ) -> PolyResult<Option<ConditionalValue>> {
     let jump = |excised: &Basic, epsilon: &Basic| -> OptR { finite_part(excised, epsilon) };
     regularized(f, x, a, b, assumptions, step, &jump)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::parsing::parse;
+
+    #[test]
+    fn half_angle_example_of_the_conventions() {
+        // Python: test_half_angle_example_of_the_conventions
+        let read = |text: &str| parse(text, true).expect("an expression");
+        let x: Basic = read("x");
+        for (text, quick) in [
+            ("sqrt(2 + 2*sin(x))", true),
+            ("3*sqrt(1 - cos(2*x + 1))", true),
+            ("sqrt(2 + sin(x))", false),
+        ] {
+            assert_eq!(quick_shape(&read(text), &x).expect("a shape"), quick, "{text}");
+        }
+        let f: Basic = read("floor(re(x)/pi) + im(x)");
+        let on = |f: &Basic, a: &str, b: &str| on_the_real_line(f, &x, &read(a), &read(b)).expect("a value");
+        assert_eq!(on(&f, "0", "2*pi"), read("floor(x/pi)"));
+        assert_eq!(on(&f, "I", "1"), f);
+        let found = antiderivative_integral(
+            &read("sqrt(2 + 2*sin(x))"),
+            &x,
+            &zero(),
+            &read("2*pi"),
+            &[],
+            false,
+            None,
+            None,
+        );
+        assert_eq!(found.expect("a value").expect("an integral").value, int(8));
+    }
 }

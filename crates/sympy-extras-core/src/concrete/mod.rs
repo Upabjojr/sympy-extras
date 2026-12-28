@@ -14,6 +14,7 @@ pub mod guess;
 pub mod karr;
 pub mod multisums;
 pub mod pisigma;
+pub mod presentation;
 pub mod products;
 pub mod qhyper;
 pub mod qsums;

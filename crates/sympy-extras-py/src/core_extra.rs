@@ -267,10 +267,13 @@ fn special_call<'py>(py: Python<'py>, name: &str, args: &[Obj<'py>]) -> PyResult
     optional_node(py, found.as_ref()).map(Some)
 }
 
-/// The calls `special_value`, `summation_theorems`, `multisection`, `multisection_expansion`, `second_kind_2f1`:
+/// The calls `special_value`, `summation_theorems`, `special_constants`, `single_series_at_one`, `multisection`, `multisection_expansion`, `second_kind_2f1`:
 /// the modules of `simplify` behind `hyperexpand`; `None` for another name.
 fn summation_call<'py>(py: Python<'py>, name: &str, args: &[Obj<'py>]) -> PyResult<Option<Obj<'py>>> {
-    use sympy_extras_core::simplify::{hyperexpand::HyperFunction, hypersum, meijerlog, multisection};
+    use sympy_extras_core::simplify::{
+        hyperexpand::{self, HyperFunction},
+        hypersum, meijerlog, multisection,
+    };
     let nodes = |i: usize| -> PyResult<Vec<Basic>> {
         args.get(i)
             .ok_or_else(|| PyTypeError::new_err("wrong number of arguments"))?
@@ -288,6 +291,19 @@ fn summation_call<'py>(py: Python<'py>, name: &str, args: &[Obj<'py>]) -> PyResu
             let theorems = hypersum::summation_theorems().map_err(err)?;
             let names: Vec<&str> = theorems.iter().map(|t| t.name).collect();
             return Ok(Some(PyList::new(py, names)?.into_any()));
+        }
+        // the values at 1 which are not products of gamma functions, as (ap, bq, value)
+        "special_constants" => {
+            let rows: Vec<_> = hypersum::special_constants()
+                .map_err(err)?
+                .iter()
+                .map(|(ap, bq, value)| Ok((list(py, ap)?, list(py, bq)?, to_python(py, value)?)))
+                .collect::<PyResult<_>>()?;
+            return Ok(Some(PyList::new(py, rows)?.into_any()));
+        }
+        // (an, aother, bm, bother): the Meijer G-function at 1 by one 3F2 at 1, which may stay (allow_hyper)
+        "single_series_at_one" => {
+            hyperexpand::single_series_at_one(&nodes(0)?, &nodes(1)?, &nodes(2)?, &nodes(3)?, true).map_err(err)?
         }
         "multisection" => {
             let function: HyperFunction = HyperFunction::new(&nodes(0)?, &nodes(1)?).map_err(err)?;

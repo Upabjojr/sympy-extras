@@ -3,7 +3,13 @@
 //! telescoping, powers by Bernoulli polynomials and harmonic numbers,
 //! geometric sums, Gosper's algorithm with the special parameter values,
 //! hypergeometric sums through `hyperexpand`, sums of rational functions
-//! by residues, the Hurwitz zeta function.
+//! by residues, the Hurwitz zeta function. Not SymPy's either, in the
+//! hypergeometric method: a sum of an integer number of terms whose series from
+//! the lower limit has a condition (its first terms 0 for some parameters) is
+//! summed in the reverse order too, a series which ends at the upper limit is
+//! the sum whatever the terms beyond, and the closed forms are written with
+//! factorials and binomials ([`super::presentation`]): Vandermonde's sum is
+//! `binomial(m + n, n)` for every nonnegative `m`.
 
 #![allow(clippy::type_complexity, clippy::mutable_key_type)]
 
@@ -1051,7 +1057,8 @@ pub fn eval_sum_symbolic(f: &Basic, limits: &Limit) -> OptR {
     if let Some(h) = eval_sum_hyper(&f_orig, limits)? {
         return Ok(Some(h));
     }
-    if let Some(rr) = eval_sum_residue(&f_orig, limits)? {
+    // (not SymPy's, summation round task SA: eval_sum_residue, the cotangents of complex poles in real functions)
+    if let Some(rr) = residue_sum(&f_orig, limits)? {
         return Ok(Some(rr));
     }
     let factored: Basic = crate::polys::polytools::factor(&f_orig, &[], false, true)?;
@@ -1059,6 +1066,13 @@ pub fn eval_sum_symbolic(f: &Basic, limits: &Limit) -> OptR {
         return eval_sum_symbolic(&factored, limits);
     }
     Ok(None)
+}
+
+// WAVE14: owned by creative (`rational.residue_sum`): the values of
+// `polygamma_sum` which replace those with `I` or `CRootOf` come with its port;
+// here only SymPy's residues.
+fn residue_sum(f: &Basic, limits: &Limit) -> OptR {
+    eval_sum_residue(f, limits)
 }
 
 fn signed_infinity(negative: bool) -> Basic {
@@ -1536,7 +1550,12 @@ pub fn eval_sum_hyper(f: &Basic, limits: &Limit) -> OptR {
     }
     use crate::concrete::sum_checks::{checked_closed_form, with_regular_gammas, with_rising_factorials};
     match checked_closed_form(f, i, a, b, closed)? {
-        Some(closed) => Ok(Some(with_rising_factorials(&with_regular_gammas(&closed, b)?, b)?)),
+        // (not SymPy's: the quotients of gamma functions at integers as factorials and binomials, gamma(2*n + 1)/
+        // gamma(n + 1)**2 as binomial(2*n, n), concrete.presentation)
+        Some(closed) => {
+            let regular: Basic = with_rising_factorials(&with_regular_gammas(&closed, b)?, b)?;
+            super::presentation::combinatorial_form(&regular).map(Some)
+        }
         None => Ok(None),
     }
 }
@@ -1808,8 +1827,86 @@ fn no_zero_inside(f: &Basic, i: &Basic, a: &Basic, b: &Basic) -> R {
     Ok(and_(&holds))
 }
 
+/// A finite sum found by [`difference_of_series`].
+struct SeriesDifference {
+    /// The cases of the short sums below the range ([`short_sum_cases`]).
+    short: Vec<(Basic, Basic)>,
+    closed: Basic,
+    /// The condition under which `closed` is the sum.
+    cond: Basic,
+}
+
+/// The finite sum of `f` from `a` to `b` (a symbolic number of terms) as the
+/// series from `a` less the series from `b + 1`: the cases of the short sums
+/// below the range ([`short_sum_cases`]), the closed form and the condition
+/// under which it is the sum; `None` when a series is not found, or with an
+/// infinity which `f` has not, or never converges (SymPy's `eval_sum_hyper` for
+/// a finite range) (`_difference_of_series`).
+fn difference_of_series(f: &Basic, i: &Basic, a: &Basic, b: &Basic) -> PolyResult<Option<SeriesDifference>> {
+    use crate::core::logic::{and_, false_};
+    let had: usize = count_illegal(f);
+    let Some((r1, c1)) = sum_hyper_at(f, i, a)?.filter(|(r, _)| count_illegal(r) <= had) else {
+        return Ok(None);
+    };
+    let after: Basic = a2(b, &int(1))?;
+    let tail: Option<(Basic, Basic)> = sum_hyper_at(f, i, &after)?.filter(|(r, _)| count_illegal(r) <= had);
+    let of_head: Basic = without_moduli_in_denominators(&c1)?;
+    let (closed, cond): (Basic, Basic) = match tail {
+        Some((r2, c2)) => {
+            let cond: Basic = and_(&[of_head.clone(), without_moduli_in_denominators(&c2)?]);
+            if cond == false_() {
+                return Ok(None);
+            }
+            under_the_condition(&r1, &r2, b, &of_head, cond)?
+        }
+        // (not SymPy's: the series from a ends at b, the ratio of the terms being 0 there, and is the sum for b >= a
+        // whatever the terms beyond: those of binomial(n, k)**2/binomial(2*n, 2*k) are 0/0, the series from n + 1 nan,
+        // and the sum from 0 to n, 4**n/binomial(2*n, n), was left alone. Only for an integer b - a: the series from a
+        // reaches b then)
+        None if yes(&s2(b, a)?, Predicate::integer) && ends_at(f, i, b)? => {
+            (r1, and_(&[of_head, crate::core::relational::ge(b, a)?]))
+        }
+        None => return Ok(None),
+    };
+    // (the short sums below the range by the terms, then the closed form where its tail is the series)
+    let short: Vec<(Basic, Basic)> = short_sum_cases(f, i, a, b, &closed, &cond)?;
+    let cond: Basic = and_(&[
+        cond,
+        tail_from(f, i, a, true)?,
+        tail_from(f, i, &after, true)?,
+        no_zero_inside(f, i, a, b)?,
+    ]);
+    Ok(Some(SeriesDifference { short, closed, cond }))
+}
+
+/// Whether the ratio `f(i + 1)/f(i)` of the terms has the factor `i - b` in its
+/// numerator, `b` symbolic: the series of the terms by their ratio has no term
+/// after `f(b)` (`_ends_at`).
+fn ends_at(f: &Basic, i: &Basic, b: &Basic) -> PolyResult<bool> {
+    use crate::core::function::expand_method as expand;
+    if b.free_symbols().is_empty() {
+        return Ok(false);
+    }
+    let Some(ratio) = crate::concrete::gosper::hypersimp(f, i)? else {
+        return Ok(false);
+    };
+    let factored: Basic = crate::polys::polytools::factor(&ratio, &[], false, true)?;
+    let (numerator, _) = crate::simplify::radsimp::fraction(&factored)?;
+    let distance: Basic = s2(i, b)?;
+    for fac in crate::core::expr::factors_of(&numerator) {
+        let (base, _) = crate::core::expr::as_base_exp(&fac)?;
+        if base.has(i) && (expand(&s2(&base, &distance)?)? == int(0) || expand(&a2(&base, &distance)?)? == int(0)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// An infinite (or symbolic) sum of a hypergeometric term by hyperexpand,
-/// as a `Piecewise` on the condition of convergence (`_hyperexpanded_sum`).
+/// as a `Piecewise` on the condition of convergence; a sum of an integer number
+/// of terms whose series from the lower limit has a condition is summed in the
+/// reverse order too (not SymPy's), and that closed form is taken when it holds
+/// for all the parameters (`_hyperexpanded_sum`).
 fn hyperexpanded_sum(f: &Basic, limits: &Limit) -> OptR {
     use crate::core::logic::{and_, false_};
     let (i, a, b) = limits;
@@ -1830,33 +1927,36 @@ fn hyperexpanded_sum(f: &Basic, limits: &Limit) -> OptR {
                 None => None,
             });
         }
-        let had: usize = count_illegal(f);
-        let Some((r1, c1)) = sum_hyper_at(f, i, a)? else {
+        let mut found: Option<SeriesDifference> = difference_of_series(f, i, a, b)?;
+        if !found.as_ref().is_some_and(|d| is_true(&d.cond)) && yes(&s2(b, a)?, Predicate::integer) {
+            // (not SymPy's: the terms in the reverse order, f(a + b - i), where the condition of the series from a is
+            // not always met. The sum of binomial(n, k)*binomial(m, n - k) from 0 to n, Vandermonde's binomial(m + n,
+            // n) for all nonnegative integers m, n, was left a sum for m < n: its series from 0 has the lower
+            // parameter m - n + 1, a nonpositive integer there, its first terms being 0 up to k = n - m, and only the
+            // series of hypergeometric terms which start at their first nonzero term are their sums. In the reverse
+            // order the series starts at binomial(n, n)*binomial(m, 0) = 1. The order is reversed for an integer
+            // number of terms b - a + 1 only: for another b the two series are two continuations of the sum which
+            // differ, and Karr's sum over a reversed range is minus the sum of the reversed terms there too)
+            let backwards: Basic = subs(f, i, &s2(&a2(a, b)?, i)?)?;
+            let other: Option<SeriesDifference> = if backwards == *f {
+                None
+            } else {
+                difference_of_series(&backwards, i, a, b)?
+            };
+            // (when the series from a has no sum, or the reversed one is a closed form for all the parameters: a
+            // terminating series in the reverse order is no better, and the two closed forms side by side as branches
+            // lose the cases of the isolated values of the parameters (with_point_cases))
+            let no_sum: bool = found.as_ref().map_or(true, |d| d.cond == false_());
+            if let Some(other) = other
+                .filter(|d| no_sum || (is_true(&d.cond) && !has_head(&d.closed, &|n| matches!(n.head(), Head::Hyper))))
+            {
+                found = Some(other);
+            }
+        }
+        let Some(SeriesDifference { short, closed, cond }) = found else {
             return Ok(None);
         };
-        if count_illegal(&r1) > had {
-            return Ok(None);
-        }
-        let Some((r2, c2)) = sum_hyper_at(f, i, &a2(b, &int(1))?)? else {
-            return Ok(None);
-        };
-        if count_illegal(&r2) > had {
-            return Ok(None);
-        }
-        let of_head: Basic = without_moduli_in_denominators(&c1)?;
-        let cond: Basic = and_(&[of_head.clone(), without_moduli_in_denominators(&c2)?]);
-        if cond == false_() {
-            return Ok(None);
-        }
-        let (closed, cond) = under_the_condition(&r1, &r2, b, &of_head, cond)?;
-        // (the short sums below the range by the terms, then the closed form where its tail is the series)
-        let mut pieces: Vec<(Basic, Basic)> = short_sum_cases(f, i, a, b, &closed, &cond)?;
-        let cond: Basic = and_(&[
-            cond,
-            tail_from(f, i, a, true)?,
-            tail_from(f, i, &a2(b, &int(1))?, true)?,
-            no_zero_inside(f, i, a, b)?,
-        ]);
+        let mut pieces: Vec<(Basic, Basic)> = short;
         pieces.push((closed, cond));
         pieces.push((old_sum, true_()));
         return Ok(Some(piecewise(&pieces)?));
@@ -2398,6 +2498,13 @@ fn inner_sums_termwise(s: &Basic, lims: &[Limit]) -> OptR {
     add_all(&terms).map(Some)
 }
 
+// WAVE14: owned by creative (`multisums.multiple_sum`): the double sums and the
+// sums of a `Piecewise` in the index come with the port of `multisums`; here the
+// sum goes on by its limits in turn.
+fn multiple_sum(_s: &Basic, _special_values: bool) -> OptR {
+    Ok(None)
+}
+
 /// [`sum_doit`], the closed forms with a case for the isolated values of the
 /// parameters at which they are undefined when `special_values`.
 pub fn sum_doit_with(s: &Basic, deep: bool, special_values: bool) -> R {
@@ -2412,6 +2519,13 @@ pub fn sum_doit_with(s: &Basic, deep: bool, special_values: bool) -> R {
     if deep {
         if let Some(termwise) = inner_sums_termwise(s, &lims)? {
             return Ok(termwise);
+        }
+    }
+    if deep && (lims.len() == 2 || matches!(s.args()[0].head(), Head::Sum | Head::Piecewise)) {
+        // (not SymPy's: the cases in the index which an inner sum leaves, and a double sum in the exchanged order where
+        // its order leaves a sum, concrete.multisums)
+        if let Some(multiple) = multiple_sum(s, special_values)? {
+            return Ok(multiple);
         }
     }
     let mut f: Basic = if deep {
@@ -2580,6 +2694,42 @@ mod tests {
     use crate::core::parsing::parse;
     use crate::core::subs::subs_mapping;
     use crate::core::Symbol;
+
+    /// The sum over `k` of an expression in an integer `k` and nonnegative integers `m`, `n`.
+    fn summed(f: &str, low: &str, high: &str) -> String {
+        let whole = (Predicate::integer, true);
+        let mut symbols: Vec<(Basic, Basic)> = vec![(Symbol::new("k", &[]).0, Symbol::new("k", &[whole]).0)];
+        for name in ["m", "n"] {
+            let natural = Symbol::new(name, &[whole, (Predicate::nonnegative, true)]).0;
+            symbols.push((Symbol::new(name, &[]).0, natural));
+        }
+        let read = |text: &str| subs_mapping(&parse(text, true).unwrap(), &symbols).unwrap();
+        super::summation(&read(f), &(read("k"), read(low), read(high)))
+            .unwrap()
+            .to_string()
+    }
+
+    #[test]
+    fn hypergeometric_sums_with_factorials_and_binomials() {
+        // Python: test_sum_round_SD.py
+        for (f, high, expected) in [
+            ("binomial(n, k)**2", "n", "binomial(2*n, n)"),
+            ("binomial(n, k)*binomial(2*n, n - k)", "n", "binomial(3*n, n)"),
+            ("binomial(m, k)*binomial(n, k)", "n", "binomial(m + n, n)"),
+            // the sum in the reverse order
+            ("binomial(n, k)*binomial(m, n - k)", "n", "binomial(m + n, n)"),
+            // the Chu-Vandermonde identity where Gauss's formula is undefined
+            ("(-1)**k*binomial(n, k)*binomial(n + k, k)", "n", "(-1)**n"),
+            // a series which ends at the upper limit, the terms beyond being 0/0
+            ("binomial(n, k)**2/binomial(2*n, 2*k)", "n", "4**n/binomial(2*n, n)"),
+            ("binomial(n, k)**3", "n", "hyper((-n, -n, -n), (1, 1), -1)"),
+        ] {
+            assert_eq!(summed(f, "0", high), expected, "{f}");
+        }
+        assert_eq!(summed("1/(k**2*binomial(2*k, k))", "1", "oo"), "pi**2/18");
+        assert_eq!(summed("4**k/(k**2*binomial(2*k, k))", "1", "oo"), "pi**2/2");
+        assert_eq!(summed("(-1)**k/(k**2*binomial(2*k, k))", "1", "oo"), "-2*asinh(1/2)**2");
+    }
 
     #[test]
     fn inner_sums_are_added_term_by_term() {
