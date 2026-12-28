@@ -656,6 +656,9 @@ sympy_extras/
                              reduction in canonical coordinates, and the dispatcher solve_ode (native; the classical hints
                              of dsolve.py; the native solve_equation and indefinite integration)
         ode_sympy.py         the SymPy face of ode (ReducedODE with SymPy attributes, the symmetries of lie_sympy)
+        ivp.py               Condition, initial_conditions, apply_conditions: the ics of solve_ode (initial and boundary
+                             value problems): the constants by parametric linear algebra with cases, limits at singular
+                             points and at infinity, solve_system otherwise (native)
         second_order.py      second_order_rhs, integrating_factor_xy, integrating_factor_p, is_linearizable, linearize,
                              rectify_symmetries, commuting_pair, transformed_rhs, dsolve_second_order, FirstIntegral,
                              Linearization: integrating factors and linearisations of y'' = Phi (native; the native

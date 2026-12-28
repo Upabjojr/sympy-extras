@@ -107,6 +107,9 @@ function (see AGENTS.md).
 | [Sums of C-finite sequences](#sums-of-c-finite-sequences) | the same functions at the limit; a sufficient condition from the dominant root; no cases on curves of two parameters | `cfinite_sum` for the finite sums of tribonacci numbers |
 | [Products of doubling arguments](#products-of-doubling-arguments) | the meromorphic value; finite ones where their denominator is not 0 | none |
 | [Rising factorials over factorials in products](#rising-factorials-over-factorials-in-products) | a rational function when the exponents of a class add up to 0, kept otherwise | none |
+| [Conditions at singular points and at infinity](#conditions-at-singular-points-and-at-infinity) | the limit of the solution, from the side of the other conditions; periodic parts at infinity must vanish | none |
+| [What `ics` returns](#what-ics-returns) | `[]` only with a proof for linear equations; `nan` cases; free constants kept, renumbered, numeric factors dropped; `NotImplementedError` when not applied | none |
+| [Antiderivatives in a solution with conditions](#antiderivatives-in-a-solution-with-conditions) | from the point of the first condition | none |
 
 ## Undefined points
 
@@ -2961,5 +2964,96 @@ the quotient is `0*zoo`, at a pole of a factorial.
 >>> k, n = Symbol('k', integer=True), Symbol('n', integer=True)
 >>> product(1 + 1/k, (k, 1, n)), product(1 - 1/k**2, (k, 2, n))
 (n + 1, (n + 1)/(2*n))
+
+```
+
+## Initial and boundary value problems (ODE round, task OE)
+
+### Conditions at singular points and at infinity
+
+A condition `y(x0) = v` at a point where the general solution is not
+defined (a singular point of the equation), or at `oo` or `-oo`, is a
+condition on the limit of the solution there; at a finite point from the
+right, or from the left when all the other points of the conditions are
+left of it (the solution is sought between the points). A combination of
+parts which diverge must vanish: `(C1 + sin(x))/x` with `y(0) = 1` is
+`sin(x)/x`, and `y(0) = 2` has no solution. At infinity, parts which
+oscillate without a limit must vanish when they are periodic with a
+common period and linearly independent together with `1` (`C1*sin(x) +
+C2*cos(x)` tends to `0` only for `C1 = C2 = 0`); other oscillating parts
+are not decided (`NotImplementedError`).
+
+```python
+>>> from sympy_extras.core import Function, Symbol, oo
+>>> from sympy_extras.functions import cos
+>>> from sympy_extras.solvers.ode import solve_ode
+>>> x = Symbol('x')
+>>> y = Function('y')
+>>> solve_ode(x*y(x).diff(x) + y(x) - cos(x), y(x), ics={y(0): 1})
+[Eq(y(x), sin(x)/x)]
+>>> solve_ode(x*y(x).diff(x) + y(x) - cos(x), y(x), ics={y(0): 2})
+[]
+>>> solve_ode(y(x).diff(x, 2) + y(x), y(x), ics={y(oo): 0})
+[Eq(y(x), 0)]
+
+```
+
+### What `ics` returns
+
+`solve_ode(ode, y, ics=...)` returns the solutions which satisfy the
+conditions:
+
+- `[]` when none does. For a linear equation this is a proof (its general
+  solution has all the solutions); for a nonlinear one it says that no
+  member of the families found, no limit of a family with one constant as
+  the constant grows, and no constant solution satisfies them;
+- a case `nan` of a `Piecewise` where the parameters take values for
+  which no solution satisfies the conditions (as `solve_equation` gives
+  `nan` cases), and a case for each value at which the solution changes:
+  the eigenvalues of `y'' + k**2*y = 0` with `y(0) = y(pi) = 0` are the
+  integers, a family written `Contains(k, Integers)` (`Contains((k -
+  v)/p, Integers)` for `k = v + p*n`), with the solutions `C1*sin(k*x)`;
+- the constants which the conditions leave free, named `C1, C2, ...` again
+  in each case, and without the numeric factors of their coefficients
+  (`C1*sin(k*x)`, not `2*I*C1*sin(k*x)`); a symbol of the conditions named
+  like a constant stays a parameter;
+- several solutions when the conditions fix the constants of a nonlinear
+  solution in several ways (Clairaut's `y = C1*x + C1**2` with `y(0) = 1`:
+  `C1 = 1` and `C1 = -1`); an implicit solution stays implicit;
+- `NotImplementedError` when a condition cannot be applied (a limit not
+  found, a system not solved) or a case fails the check against the
+  conditions; no partial result is returned.
+
+With `special_values=False` only the generic solution is returned, without
+the cases of the parameters.
+
+```python
+>>> from sympy_extras.core import Function, Symbol, pi
+>>> from sympy_extras.solvers.ode import solve_ode
+>>> x, k = Symbol('x'), Symbol('k')
+>>> y = Function('y')
+>>> solve_ode(y(x).diff(x, 2) + k**2*y(x), y(x), ics={y(0): 0, y(pi): 0})
+[Eq(y(x), Piecewise((0, Eq(k, 0)), (C1*sin(k*x), Contains(k, Integers)), (0, True)))]
+>>> solve_ode(y(x).diff(x, 2) + y(x), y(x), ics={y(0): 0, y(pi): 1})
+[]
+
+```
+
+### Antiderivatives in a solution with conditions
+
+An indefinite integral `Integral(f(x), x)` in a general solution is no
+function of `x` (its constant is not fixed), so the conditions cannot be
+applied to it; it is rewritten as the definite integral from the point of
+the first condition, `Integral(f(t), (t, x0, x))`, the constants of the
+solution absorbing the difference, and is `0` at `x0`.
+
+```python
+>>> from sympy_extras.core import Function, Symbol
+>>> from sympy_extras.functions import sign
+>>> from sympy_extras.solvers.ode import solve_ode
+>>> x = Symbol('x')
+>>> y = Function('y')
+>>> solve_ode(y(x).diff(x) - sign(x), y(x), ics={y(0): 0})
+[Eq(y(x), Integral(sign(_t), (_t, 0, x)))]
 
 ```
