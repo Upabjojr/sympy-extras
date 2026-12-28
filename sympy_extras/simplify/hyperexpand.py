@@ -2658,7 +2658,9 @@ def hyperexpand(f: ExprLike, allow_hyper: bool = False, rewrite: Rewrite = 'defa
             w = Dummy('z')
             factor, rest = z.as_coeff_Mul()
             whole = _expr(_hyperexpand(func, factor*w, rewrite=rewrite).subs(w, rest))
-            if not _same_values(expanded, whole):
+            # (the same expression either way when the two expansions are one: no numerical comparison, known
+            # bugs, batch 29)
+            if whole != expanded and not _same_values(expanded, whole):
                 return whole
         return expanded
 

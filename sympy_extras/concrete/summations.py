@@ -1375,8 +1375,24 @@ def _difference_of_series(f: Expr, i: Symbol, a: Expr, b: Expr) -> Optional[tupl
         closed, cond = _under_the_condition(res1[0], res2[0], b, _cond(res1[1]), cond)
     # (the short sums below the range by the terms, then the closed form where its tail is the series)
     short = _short_sum_cases(f, i, a, b, closed, cond)
-    return short, closed, and_(cond, _tail_from(f, i, a, True), _tail_from(f, i, b + 1, True),
-                               _no_zero_inside(f, i, a, b))
+    return short, closed, and_(cond, _terms_condition(f, i, a, b))
+
+
+def _terms_condition(f: Expr, i: Symbol, a: Expr, b: Expr) -> Boolean:
+    """The part of the condition of :func:`_difference_of_series` which
+    needs no series: the series from ``a`` and from ``b + 1`` are the sums
+    of their terms (:func:`_tail_from`) and no term from ``a`` to ``b`` is
+    a zero which ends them (:func:`_no_zero_inside`). The whole condition
+    is ``true`` only when this part is."""
+    from sympy_extras.core.logic import and_
+    return and_(_tail_from(f, i, a, True), _tail_from(f, i, b + 1, True), _no_zero_inside(f, i, a, b))
+
+
+def _terms_hold(f: Expr, i: Symbol, a: Expr, b: Expr) -> bool:
+    """Whether :func:`_terms_condition` is ``true``: its parts one by
+    one, the cheapest first (no ratio of the terms), until one is not."""
+    return (_no_zero_inside(f, i, a, b) is true and _tail_from(f, i, b + 1, True) is true
+            and _tail_from(f, i, a, True) is true)
 
 
 def _ends_at(f: Expr, i: Symbol, b: Expr) -> bool:
@@ -1432,7 +1448,12 @@ def _hyperexpanded_sum(f: Expr, limits: Limits) -> Optional[Expr]:
             # continuations of the sum which differ, and Karr's sum over a reversed range is minus the sum of the
             # reversed terms there too)
             backwards = _e(f.subs(i, a + b - i))
-            other = _difference_of_series(backwards, i, a, b) if backwards != f else None
+            # (beside a series from a with a condition, the reversed one is taken only under no condition: its
+            # series are summed only when the conditions which need no series hold, and they are a part of its
+            # condition. Known bugs, batch 29: the reversed series of every sum whose condition was not True took a
+            # third of the time of the sums of z**k*p(k)*binomial(n, k), and were never taken)
+            wanted = found is None or found[2] is false or _terms_hold(backwards, i, a, b)
+            other = _difference_of_series(backwards, i, a, b) if backwards != f and wanted else None
             from sympy_extras.functions.special.hyper import Hyper
             if other is not None and (found is None or found[2] is false or (other[2] is true
                                                                             and not other[1].has(Hyper))):

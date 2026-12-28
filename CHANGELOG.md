@@ -202,6 +202,12 @@ remove public functions. Breaking changes are listed here when they happen.
   closed form no longer gives Slater's sum of `3F2(1)` whose series diverge
   (`nan` as a number): a result with a series divergent at its argument is
   refused and the G-function stays.
+- Hypergeometric sums with a condition no longer sum the series of the
+  reversed terms when the conditions which need no series already rule them
+  out, and `hyperexpand` no longer compares numerically two expansions of a
+  `hyper` which are the same expression: the test of the sums of
+  `z**k*p(k)*binomial(n, k)` went from about 450 s to 330 s on a loaded
+  machine (395 s before the summation round), with the same results.
 
 ### Fixed (known bugs, batch 28)
 

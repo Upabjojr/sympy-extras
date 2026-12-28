@@ -2,12 +2,16 @@
 round: the values of a sum over a reversed range with an undefined term,
 the redundant cases of the q-Chu-Vandermonde sum, the finite sums of
 tribonacci numbers and of Fibonacci and tribonacci polynomials, which the
-checks below the range vetoed. Every closed form is compared with the
+checks below the range vetoed, and the time of the sums of the test of
+terms with cases of their own. Every closed form is compared with the
 terms added up one by one (Karr's convention below the range), exactly."""
 from __future__ import annotations
 
-from typing import Optional
+from typing import Callable, Optional
 
+import pytest
+
+from sympy_extras.concrete import summations as summations_module
 from sympy_extras.concrete._sum_checks import term_at, value_at, without_redundant_cases
 from sympy_extras.concrete.expr_with_limits import Sum
 from sympy_extras.concrete.qhyper import QPochhammer, qpochhammer
@@ -17,10 +21,12 @@ from sympy_extras.core.add import add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.numbers import ComplexInfinity, NaN
+from sympy_extras.core.power import Pow
 from sympy_extras.core.relational import Eq
 from sympy_extras.functions import binomial, fibonacci, tribonacci
 from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
 from sympy_extras.polys.polytools import cancel
+from sympy_extras.simplify import hyperexpand as hyperexpand_module
 
 k = Symbol('k', integer=True)
 n = Symbol('n', integer=True)
@@ -144,3 +150,44 @@ def test_sums_of_tribonacci_numbers_and_fibonacci_polynomials() -> None:
     assert summation(fibonacci(k, x), (k, 0, n)).has(Sum)
     assert summation(tribonacci(k), (k, -1, n)).has(Sum)
 
+
+Series = Callable[[Expr, Symbol, Expr, Expr], object]
+
+
+def test_no_reversed_series_where_it_cannot_be_taken(monkeypatch: object) -> None:
+    # the bug: test_a_sum_of_terms_with_cases_of_their_own took about 500 s; the sums of z**k*p(k)*binomial(n, k)
+    # summed the series of the reversed terms f(a + b - k) every time the series from a had a condition, though the
+    # reversed ones are only taken beside it when they hold for all the parameters, which their conditions without
+    # series (a zero of the terms in the range, a pole of their ratio) already ruled out. And hyperexpand compared
+    # two expansions of a hyper which were the same expression at eight points
+    assert isinstance(monkeypatch, pytest.MonkeyPatch)
+    z = Symbol('z')
+    summed: list[Expr] = []
+    compared: list[tuple[Expr, Expr]] = []
+    series: Series = summations_module._difference_of_series
+    same = hyperexpand_module._same_values
+
+    def recorded(f: Expr, i: Symbol, a: Expr, b: Expr) -> object:
+        summed.append(f)
+        return series(f, i, a, b)
+
+    def compared_values(u: Expr, v: Expr) -> bool:
+        compared.append((u, v))
+        return same(u, v)
+    monkeypatch.setattr(summations_module, '_difference_of_series', recorded)
+    monkeypatch.setattr(hyperexpand_module, '_same_values', compared_values)
+    for f, low in ((z**k*(k + 1)*binomial(n, k), 2), (z**k*(k**2 - k)*binomial(n, k), 0)):
+        total = Sum(f, (k, low, n)).doit()
+        point: dict[Basic, Basic] = {n: Integer(5), z: Rational(1, 3)}
+        assert _closed(total, point) == _karr(f, low, 5, point)
+        # (the reversed terms of the parts z**k*k**j*binomial(n, k), z**(low + n - k)*...: a power of z with n)
+        reversed_terms = [g for g in summed if any(isinstance(p, Pow) and p.base == z and p.exp.has(n)
+                                                   for p in g.atoms(Pow))]
+        assert summed and not reversed_terms, (f, reversed_terms)
+        assert all(u != v for u, v in compared), compared
+        summed.clear()
+        compared.clear()
+    # (the reversed terms are still summed where they are taken: Vandermonde's sum for every m)
+    m = Symbol('m', integer=True, nonnegative=True)
+    N = Symbol('N', integer=True, nonnegative=True)
+    assert Sum(binomial(N, k)*binomial(m, N - k), (k, 0, N)).doit() in (binomial(m + N, N), binomial(m + N, m))
