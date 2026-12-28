@@ -745,9 +745,7 @@ fn coordinates(r: &[Basic], s: i64) -> PolyResult<Vec<Basic>> {
         .collect::<PolyResult<_>>()?;
     (0..d)
         .map(|j| {
-            let terms: Vec<Basic> = (1..d)
-                .map(|i| m2(&r[i], &above[i - 1][j]))
-                .collect::<PolyResult<_>>()?;
+            let terms: Vec<Basic> = (1..d).map(|i| m2(&r[i], &above[i - 1][j])).collect::<PolyResult<_>>()?;
             cancel(&d2(&s2(&above[d - 1][j], &add_all(&terms)?)?, &r[0])?)
         })
         .collect()
@@ -763,11 +761,7 @@ fn sibling_coordinates(sibling: Family, r: &[Basic], s: i64) -> PolyResult<Vec<B
     } else {
         Basic::rational(Int::ONE, Int::from(5))?
     };
-    below
-        .iter()
-        .zip(&above)
-        .map(|(u, v)| m2(&scale, &a2(u, v)?))
-        .collect()
+    below.iter().zip(&above).map(|(u, v)| m2(&scale, &a2(u, v)?)).collect()
 }
 
 /// `lambda` with `w = lambda*v`, `None` when there is none (`_proportional`).
@@ -891,9 +885,8 @@ fn form(problem: &Problem, terms: FormTerms, n: &Basic, least: &[Option<i64>]) -
             variables.push((*pair, crate::core::Dummy::new("X", &[]).0));
         }
     }
-    let variable = |pair: (usize, usize)| -> Option<&Basic> {
-        variables.iter().find(|(known, _)| *known == pair).map(|(_, x)| x)
-    };
+    let variable =
+        |pair: (usize, usize)| -> Option<&Basic> { variables.iter().find(|(known, _)| *known == pair).map(|(_, x)| x) };
     let mut products: Vec<Basic> = Vec::new();
     for (monomial, c) in &terms {
         let factors: Vec<Basic> = monomial.iter().filter_map(|pair| variable(*pair).cloned()).collect();
@@ -1121,10 +1114,7 @@ fn algebraic_solution(problem: &Problem, alpha: &Basic, start: i64, numeric: boo
     let Some((unknowns, solution)) = values.antidifference(start)? else {
         return Ok(None);
     };
-    let coefficients: Vec<Basic> = solution
-        .iter()
-        .map(|u| field.to_expr(u))
-        .collect::<PolyResult<_>>()?;
+    let coefficients: Vec<Basic> = solution.iter().map(|u| field.to_expr(u)).collect::<PolyResult<_>>()?;
     let at_start: Option<Basic> = if numeric {
         Some(field.to_expr(&values.at(&unknowns, &solution, start)?)?)
     } else {
@@ -1166,8 +1156,7 @@ fn rational_solution(
     if names.is_empty() {
         names.push("_cf".to_string());
     }
-    let field: SparseFractionField<RationalField> =
-        SparseFractionField::new(SparsePolynomialRing::sympy(QQ, names));
+    let field: SparseFractionField<RationalField> = SparseFractionField::new(SparsePolynomialRing::sympy(QQ, names));
     let values = Values::new(
         problem,
         &field,
@@ -1198,9 +1187,8 @@ fn rational_solution(
 
 /// The sum of `f` over `k` from `a` to `b` (`_sum`).
 fn evaluated(f: &Basic, k: &Basic, a: &Basic, b: &Basic) -> R2 {
-    let unbounded = |e: &Basic| {
-        matches!(e.head(), Head::NaN | Head::ComplexInfinity) || is(e, Predicate::infinite) == Some(true)
-    };
+    let unbounded =
+        |e: &Basic| matches!(e.head(), Head::NaN | Head::ComplexInfinity) || is(e, Predicate::infinite) == Some(true);
     if matches!(a.head(), Head::Infinity) || unbounded(a) {
         return Ok(None);
     }
@@ -1435,10 +1423,7 @@ mod tests {
         let halved: Basic = d2(&fk, &pw(&int(2), &k).unwrap()).unwrap();
         assert_eq!(shown(&halved, &k, 0, &Basic::oo()), "2");
         let weighted: Basic = m2(&k, &fk).unwrap();
-        assert_eq!(
-            shown(&weighted, &k, 0, &n),
-            "n*fibonacci(n + 2) - fibonacci(n + 3) + 2"
-        );
+        assert_eq!(shown(&weighted, &k, 0, &n), "n*fibonacci(n + 2) - fibonacci(n + 3) + 2");
         let next: Basic = fibonacci(&a2(&k, &int(1)).unwrap(), None).unwrap();
         assert_eq!(
             shown(&m2(&fk, &next).unwrap(), &k, 0, &n),

@@ -3959,7 +3959,10 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 "plain_factorials" => sympy_extras_core::concrete::products::plain_factorials(&a[1]).map_err(e)?,
                 // (mahler_telescoper, R, u, q) -> Tuple(c, g) or NONE
                 "mahler_telescoper" => {
-                    let q: i64 = a[3].to_string().parse().map_err(|_| PyValueError::new_err("the power q"))?;
+                    let q: i64 = a[3]
+                        .to_string()
+                        .parse()
+                        .map_err(|_| pyo3::exceptions::PyValueError::new_err("the power q"))?;
                     sympy_extras_core::concrete::products::mahler_telescoper(&a[1], &a[2], q)
                         .map_err(e)?
                         .map(|(c, g)| tuple(vec![c, g]))
@@ -8428,7 +8431,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 _ => None,
             };
             if let Some(method) = method {
-                return Ok(method(f, k, &a[3], &a[4]).map_err(e)?.unwrap_or_else(none));
+                return to_python(py, &method(f, k, &a[3], &a[4]).map_err(e)?.unwrap_or_else(none));
             }
             let bounds: Option<(&Basic, &Basic)> = if a[3] == none() { None } else { Some((&a[3], &a[4])) };
             let auto: bool = a[5].to_string() == "auto";

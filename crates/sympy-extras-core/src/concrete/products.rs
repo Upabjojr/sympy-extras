@@ -1094,9 +1094,8 @@ pub fn mahler_telescoper(r: &Basic, u: &Basic, q: i64) -> PolyResult<Option<(Bas
     if !above.iter().chain(&below).all(Basic::is_rational_class) {
         return Ok(None);
     }
-    let order_at_zero = |coefficients: &[Basic]| -> i64 {
-        coefficients.iter().rev().take_while(|c| **c == int(0)).count() as i64
-    };
+    let order_at_zero =
+        |coefficients: &[Basic]| -> i64 { coefficients.iter().rev().take_while(|c| **c == int(0)).count() as i64 };
     let e: i64 = order_at_zero(&above) - order_at_zero(&below);
     if e.rem_euclid(q - 1) != 0 {
         return Ok(None);
@@ -1117,8 +1116,7 @@ pub fn mahler_telescoper(r: &Basic, u: &Basic, q: i64) -> PolyResult<Option<(Bas
         };
         Ok(Some(poly(&subs(found, &v, u)?)?.monic()?.as_expr()?))
     };
-    let divides =
-        |power: &Basic, whole: &Basic| -> PolyResult<bool> { Ok(poly(whole)?.rem(&poly(power)?)?.is_zero()) };
+    let divides = |power: &Basic, whole: &Basic| -> PolyResult<bool> { Ok(poly(whole)?.rem(&poly(power)?)?.is_zero()) };
     let first: i64 = p.degree(0)? + d.degree(0)? + q;
     let mut settled: bool = false;
     for _ in 0..MAHLER_STEPS {
@@ -1709,10 +1707,7 @@ pub fn telescoping_product(term: &Basic, limits: &Limit) -> OptR {
                 return Ok(None);
             }
             // u = b**(w1/Q**k): u - 1 ~ w1*log(b)/Q**k
-            let slope: Basic = m2(
-                &power.w1,
-                &crate::functions::elementary::exponential::log(&power.b)?,
-            )?;
+            let slope: Basic = m2(&power.w1, &crate::functions::elementary::exponential::log(&power.b)?)?;
             let limit: Basic = m2(&m2(&kappa, &pw(&slope, &int(mu))?)?, &pw(&whole, &int(-mu))?)?;
             let value: Basic = d2(&m2(&constant()?, &limit)?, &start)?;
             tidy(&crate::polys::polytools::factor(&value, &[], false, true)?).map(Some)
@@ -1730,4 +1725,64 @@ fn tidy(e: &Basic) -> R {
         return d2(&neg(&numerator)?, &opposite);
     }
     Ok(e.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::printing::sstr;
+
+    fn symbol(name: &str, integer: bool) -> Basic {
+        let facts = [(Predicate::integer, true)];
+        crate::core::symbol::Symbol::new(name, if integer { &facts } else { &[] }).0
+    }
+
+    /// The equations of `test_mahler_telescoper`.
+    #[test]
+    fn mahler_equations() {
+        let u: Basic = symbol("u", false);
+        let (one, two) = (int(1), int(2));
+        let (square, cube) = (pw(&u, &two).unwrap(), pw(&u, &int(3)).unwrap());
+        let solved = |r: &Basic, q: i64| {
+            mahler_telescoper(r, &u, q)
+                .unwrap()
+                .map(|(c, g)| format!("{} {}", sstr(&c), sstr(&g)))
+        };
+        let plus: Basic = a2(&one, &u).unwrap();
+        assert_eq!(solved(&plus, 2), Some("1 u - 1".to_string()));
+        let minus: Basic = a2(&s2(&one, &u).unwrap(), &square).unwrap();
+        assert_eq!(solved(&minus, 2), Some("1 u**2 + u + 1".to_string()));
+        let cubic: Basic = a2(&plus, &square).unwrap();
+        assert_eq!(solved(&cubic, 3), Some("1 u - 1".to_string()));
+        assert_eq!(solved(&cubic, 2), None);
+        assert_eq!(solved(&a2(&one, &cube).unwrap(), 3), None);
+        assert_eq!(solved(&a2(&one, &m2(&two, &u).unwrap()).unwrap(), 2), None);
+    }
+
+    /// The products of `test_sum_round_SG.py`.
+    #[test]
+    fn telescoping_products() {
+        let (k, n, x) = (symbol("k", true), symbol("n", true), symbol("x", false));
+        let (one, two) = (int(1), int(2));
+        let shown = |f: &Basic, a: &Basic, b: &Basic| sstr(&product(f, &(k.clone(), a.clone(), b.clone())).unwrap());
+        let power: Basic = pw(&two, &k).unwrap();
+        let halved: Basic = apply(Function::Cos, &d2(&x, &power).unwrap()).unwrap();
+        assert_eq!(
+            shown(&halved, &one, &Basic::oo()),
+            "Piecewise((1, Eq(x, 0)), (sin(x)/x, True))"
+        );
+        assert_eq!(
+            shown(&halved, &one, &n),
+            "Piecewise((sin(x)/(2**n*sin(x/2**n)), Ne(sin(x/2**n), 0)), (Product(cos(x/2**k), (k, 1, n)), True))"
+        );
+        let doubled: Basic = a2(&one, &pw(&x, &power).unwrap()).unwrap();
+        assert_eq!(
+            shown(&doubled, &int(0), &Basic::oo()),
+            "Piecewise((1/(1 - x), Abs(x) < 1), (Product(x**(2**k) + 1, (k, 0, oo)), True))"
+        );
+        let quotient: Basic = a2(&one, &d2(&one, &k).unwrap()).unwrap();
+        assert_eq!(shown(&quotient, &one, &n), "n + 1");
+        let squares: Basic = s2(&one, &d2(&one, &pw(&k, &two).unwrap()).unwrap()).unwrap();
+        assert_eq!(shown(&squares, &two, &n), "(n + 1)/(2*n)");
+    }
 }

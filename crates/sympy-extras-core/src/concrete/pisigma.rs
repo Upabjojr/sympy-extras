@@ -1507,10 +1507,7 @@ impl<Cs: Constants> PiSigmaField<Cs> {
                 }
                 let scale: PiSigmaElement = self.from_constant(&k.exquo(&k.one(), &cmap[0][l])?);
                 let u: Vec<Elem<Cs>> = (0..s).map(|m| if m == l { k.one() } else { k.zero() }).collect();
-                candidates.push((
-                    self.mul(&lifted(&u, &self.zero)?, &scale),
-                    self.mul(&r0[l], &scale),
-                ));
+                candidates.push((self.mul(&lifted(&u, &self.zero)?, &scale), self.mul(&r0[l], &scale)));
             }
         }
         let smallest = candidates

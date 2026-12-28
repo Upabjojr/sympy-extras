@@ -729,15 +729,7 @@ pub fn karr_sum_with(
     let at_point = |point: &SumPoint| -> R2 {
         let rule: HashMap<Basic, Basic> = point.iter().cloned().collect();
         let shifted: Vec<Basic> = extensions.iter().map(|e| e.xreplace(&rule)).collect();
-        karr_sum_with(
-            &f.xreplace(&rule),
-            index,
-            Some((a, b)),
-            &shifted,
-            auto,
-            true,
-            new_sums,
-        )
+        karr_sum_with(&f.xreplace(&rule), index, Some((a, b)), &shifted, auto, true, new_sums)
     };
     Ok(Some(with_special_values_sum(
         &repaired,
@@ -919,14 +911,7 @@ fn karr_closed(f: &Basic, k: &Basic, a: &Basic, b: &Basic, auto: bool) -> R2 {
 /// to `b` as a closed part and new sums: the closed form of Karr's algorithm
 /// for the whole, else for each group, else for each term; the terms of a
 /// group without one in a new sum ([`new_sum`]) (`_sum_of`).
-fn sum_of(
-    h: &Basic,
-    groups: &[Vec<Basic>],
-    k: &Basic,
-    a: &Basic,
-    b: &Basic,
-    auto: bool,
-) -> PolyResult<(Basic, Basic)> {
+fn sum_of(h: &Basic, groups: &[Vec<Basic>], k: &Basic, a: &Basic, b: &Basic, auto: bool) -> PolyResult<(Basic, Basic)> {
     let zero: Basic = Basic::zero();
     if *h == zero {
         return Ok((zero.clone(), zero));
@@ -1926,14 +1911,14 @@ fn karr_terms(f: &Basic, i: &Basic, lower: i64, upper: i64) -> R2 {
 /// a case for each value of the symbol of one limit (from -3 to 3) at which
 /// `value` is undefined whatever the other limit, from the additivity of the
 /// sums under Karr's convention: the sum up to `e` is the value up to `e + d`
-/// minus the terms from `e + 1` to `e + d` (the sum from `e` the value from `e
-/// + d` plus the terms from `e` to `e + d - 1`), the first `d` at which those
-/// are defined. The sum of `harmonic(k)` from `m` to `n` is `-m*harmonic(m) + m
-/// + (n + 1)*harmonic(n) - n`, undefined at `n = -1`, where it is
-/// `-m*harmonic(m) + m`. The values of the other limit (from -3 to 3) at which
-/// such a case is undefined get the sum term by term, and the empty ranges, `b
-/// = a - 1`, the case `0` when `value` is undefined at one of them (at `m = n +
-/// 1 = -1`, for instance). (With one limit with symbols
+/// minus the terms from `e + 1` to `e + d` (the sum from `e` the value from
+/// `e + d` plus the terms from `e` to `e + d - 1`), the first `d` at which
+/// those are defined. The sum of `harmonic(k)` from `m` to `n` is
+/// `-m*harmonic(m) + m + (n + 1)*harmonic(n) - n`, undefined at `n = -1`, where
+/// it is `-m*harmonic(m) + m`. The values of the other limit (from -3 to 3) at
+/// which such a case is undefined get the sum term by term, and the empty
+/// ranges, `b = a - 1`, the case `0` when `value` is undefined at one of them
+/// (at `m = n + 1 = -1`, for instance). (With one limit with symbols
 /// [`eval_sum`](crate::concrete::summations::eval_sum) adds those cases.)
 /// (`_cases_of_one_end`)
 fn cases_of_one_end(value: &Basic, f: &Basic, i: &Basic, a: &Basic, b: &Basic) -> R {
@@ -1954,10 +1939,7 @@ fn cases_of_one_end(value: &Basic, f: &Basic, i: &Basic, a: &Basic, b: &Basic) -
     let mut empty: Vec<(Basic, Basic)> = Vec::new();
     let mut ends: Vec<(Basic, Basic)> = Vec::new();
     for e in ENDS {
-        let rule = [
-            (s.clone(), int(e - lower_shift)),
-            (t.clone(), int(e - 1 - upper_shift)),
-        ];
+        let rule = [(s.clone(), int(e - lower_shift)), (t.clone(), int(e - 1 - upper_shift))];
         if has_nan_or_zoo(&replaced(value, &rule)?) {
             empty.push((Basic::zero(), eq(&t, &sub(a, &int(1 + upper_shift))?)?));
             break;
@@ -2058,10 +2040,9 @@ pub fn difference_field_sum(f: &Basic, i: &Basic, a: &Basic, b: &Basic) -> R2 {
     } else {
         b.clone()
     };
-    let found: Option<Basic> = crate::timeout::attempt_within(crate::settings::settings().timeout, || {
-        unchecked_value(f, i, a, &upper)
-    })?
-    .flatten();
+    let found: Option<Basic> =
+        crate::timeout::attempt_within(crate::settings::settings().timeout, || unchecked_value(f, i, a, &upper))?
+            .flatten();
     let Some(found) = found.filter(|v| !has_nan_or_zoo(v)) else {
         return Ok(None);
     };
@@ -2072,4 +2053,43 @@ pub fn difference_field_sum(f: &Basic, i: &Basic, a: &Basic, b: &Basic) -> R2 {
         return doit(&replaced(&value, &[(upper, b.clone())])?).map(Some);
     }
     cases_of_one_end(&value, f, i, a, b).map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::printing::sstr;
+    use crate::functions::combinatorial::numbers::harmonic;
+
+    fn symbol(name: &str) -> Basic {
+        crate::core::Symbol::new(name, &[]).0
+    }
+
+    fn shown(found: Option<Basic>) -> String {
+        found.map_or_else(|| "None".to_string(), |value| sstr(&value))
+    }
+
+    /// The answers of `test_sum_round_SB.py`.
+    #[test]
+    fn sums_of_the_difference_field_method() {
+        let (k, n, r): (Basic, Basic, Basic) = (symbol("k"), symbol("n"), symbol("r"));
+        let one: Basic = int(1);
+        let sum = |f: &Basic| shown(difference_field_sum(f, &k, &one, &n).unwrap());
+        let h: Basic = harmonic(&k, None).unwrap();
+        let hr: Basic = harmonic(&k, Some(&r)).unwrap();
+        assert_eq!(sum(&h), "n*harmonic(n) - n + harmonic(n)");
+        assert_eq!(sum(&hr), "(n + 1)*harmonic(n, r) - harmonic(n, r - 1)");
+        let power: Basic = crate::core::power::pow(&k, &crate::core::mul::neg(&r).unwrap()).unwrap();
+        assert_eq!(sum(&power), "harmonic(n, r)");
+        let root: Basic = crate::core::power::pow(&k, &Basic::rational(1.into(), 2.into()).unwrap()).unwrap();
+        assert_eq!(sum(&root), "None");
+        let square: Basic = crate::core::power::pow(&k, &int(2)).unwrap();
+        assert_eq!(sum(&crate::core::mul::div(&h, &square).unwrap()), "None");
+        let doubled: Basic = crate::core::power::pow(&int(2), &k).unwrap();
+        assert_eq!(
+            sum(&mul(&[doubled.clone(), h]).unwrap()),
+            "2*2**n*harmonic(n) - Sum(2**j/j, (j, 1, n))"
+        );
+        assert_eq!(sum(&crate::core::mul::div(&doubled, &k).unwrap()), "None");
+    }
 }
