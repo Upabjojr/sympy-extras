@@ -943,7 +943,9 @@ def _homogeneous(R: Expr, x: Symbol, u: Symbol, f: AppliedUndef, C: Symbol) -> O
         return None
     if side is not None:
         sign = sqrt(x**2)/x
-        values = _invert(left, w, C + log(x))
+        # log(s*x) = log(|x|): the I*pi of log(x) at x < 0 is no constant once multiplied by the sign s in the
+        # inversion (y = x*sinh((C1 + log(x))*sqrt(x**2)/x) did not solve x*y' = y + sqrt(x**2 + y**2) at x < 0)
+        values = _invert(left, w, C + log(side*x))
         if values:
             return [Eq(f, x*_replaced(v, {side: sign})) for v in values]
         left = _replaced(left, {side: sign})

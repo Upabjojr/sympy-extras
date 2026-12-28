@@ -115,6 +115,41 @@ remove public functions. Breaking changes are listed here when they happen.
   values at `0-`, `piecewise_fold` and bound variables) are in
   docs/conventions.md.
 
+### Added (ODE round, task OA)
+
+- `solve_ode` makes the implicit solutions of first order equations
+  explicit when every branch solves the equation wherever it is real
+  (new module `solvers.implicit_forms`): `y' = cos(y)**2` gives
+  `atan(C1 + x)` (was `tan(y) = C1 + x`), `y' = 1 + y**2` gives `tan(C1 +
+  x)`, `y' = y/(x*(1 + y))` both real branches of `LambertW(C1*x)`, the
+  Riccati `y' = exp(-x)*y**2 + y + exp(x)` gives `exp(x)*tan(C1 + x)`, the
+  homogeneous `x*y' = y + x*tan(y/x)` gives `x*asin(C1*x)` and `x*(pi -
+  asin(C1*x))`. `asin(y) = C1 + x` from `y' = sqrt(1 - y**2)` stays
+  implicit (`sin(C1 + x)` solves it only where `cos(C1 + x) >= 0`); see
+  docs/conventions.md, "Implicit solutions made explicit".
+- First order equations of higher degree in `y'`
+  (`solvers.first_order.higher_degree_ode`): Clairaut's equation with its
+  envelope (`clairaut_ode`; `y = x*y' + y'**2` gives `-x**2/4` besides the
+  lines), d'Alembert-Lagrange equations as relations through the branches
+  of `y'` with the lines `y = p0*x + G(p0)` (`dalembert_ode`; nothing was
+  returned for `y = x*y'**2 + y'`), equations solvable for `y` or for `x`
+  (`solvable_for_y_ode`, `solvable_for_x_ode`), and the singular
+  solutions of the `p`-discriminant (`singular_solutions`: `y = 0` for
+  `y'**2 = 4*y`, `y = 4*x**3/27` for `y'**3 - 4*x*y*y' + 8*y**2 = 0`).
+- Bernoulli's equation with a fractional power is solved as the relation
+  `y**(1 - n) = v` (`bernoulli_relation`; `y' + y = x*sqrt(y)` had no
+  solution, as `y = v**2` holds only where `v >= 0`), and Riccati
+  equations whose coefficients are rational in `exp(k*x)`, `sin(x)`,
+  `cos(x)`, `tan(x)`, `log(x)` or `x**(1/q)` after division by its
+  derivative (`riccati_by_substitution`: `y' + y**2*sin(x) =
+  2*sin(x)/cos(x)**2` had no solution).
+
+### Fixed (ODE round, task OA)
+
+- The homogeneous `x*y' = y + sqrt(x**2 + y**2)` solution did not solve
+  the equation at `x < 0` (`log(x)` of a negative `x`, multiplied by the
+  sign of `x`, in the inversion of `dsolve`'s homogeneous hint).
+
 ### Fixed (after the summation round)
 
 - The sum of a rational function with two complex poles from a start far
