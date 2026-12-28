@@ -2388,4 +2388,58 @@ mod tests {
             "2*(1 - x**2)*exp(x**2) + sqrt(pi)*(2*x**3 - 3*x)*erfi(x)"
         );
     }
+
+    /// `sum_i sum_k rows[i][k] x**k y^(i) / d`.
+    fn equation_of(rows: &[&[i64]], d: i64, x: &Basic, y: &Basic) -> Basic {
+        let mut terms: Vec<Basic> = Vec::new();
+        for (i, row) in rows.iter().enumerate() {
+            let derivative: Basic = if i == 0 {
+                y.clone()
+            } else {
+                crate::core::function::diff(y, &[(x.clone(), i as u64)]).unwrap()
+            };
+            for (k, c) in row.iter().enumerate() {
+                let c: Basic = Basic::from_rational(crate::numbers::Rat::from(*c) / crate::numbers::Rat::from(d));
+                let power: Basic = crate::core::power::pow(x, &Basic::int(k as i64)).unwrap();
+                let term: Basic = crate::core::mul::mul(&[c, power]).unwrap();
+                terms.push(crate::core::mul::mul(&[term, derivative.clone()]).unwrap());
+            }
+        }
+        crate::core::add::add(&terms).unwrap()
+    }
+
+    /// The values of the Python function: the second solutions of Laguerre's and
+    /// Legendre's equations, a first order equation without a `RootSum`, and an
+    /// equation of the third order.
+    #[test]
+    fn solutions_of_the_reference() {
+        let x: Basic = crate::core::symbol::Symbol::new("x", &[]).0;
+        let y: Basic = unknown(&x);
+        let cases: [(&[&[i64]], i64, &str); 4] = [
+            (
+                &[&[3], &[1, -1], &[0, 1]],
+                1,
+                "[x**3 - 9*x**2 + 18*x - 6, (-x**2 + 8*x - 11)*exp(x) + (x**3 - 9*x**2 + 18*x - 6)*Ei(x)]",
+            ),
+            (
+                &[&[12], &[0, -2], &[1, 0, -1]],
+                1,
+                "[x**3 - 3*x/5, 30*x**2 + 3*(5*x**3 - 3*x)*(log(x - 1) - log(x + 1)) - 8]",
+            ),
+            (&[&[-1, 0, -3], &[1, 1, 0, 1]], 1, "[x**3 + x + 1]"),
+            (
+                &[&[-1], &[], &[], &[1]],
+                1,
+                "[exp(x), exp(x*(-1/2 - sqrt(3)*I/2)), exp(x*(-1/2 + sqrt(3)*I/2))]",
+            ),
+        ];
+        for (rows, d, expected) in cases {
+            let found: Vec<String> = dsolve_linear(&equation_of(rows, d, &x, &y), &y, true, true, true)
+                .unwrap()
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
+            assert_eq!(format!("[{}]", found.join(", ")), expected);
+        }
+    }
 }

@@ -181,6 +181,8 @@ fn value_errors_as_none<T>(value: PolyResult<T>) -> PolyResult<Option<T>> {
 fn symbols_of(e: &Basic) -> BTreeSet<Basic> {
     e.free_symbols().into_iter().filter(|s| s.is_symbol()).collect()
 }
+// WAVE17: owned by distributions (`dsolve::constants` is private: this copy goes
+// when it is `pub(crate)`)
 /// `n` constants `C1, C2, ...` not in `taken` (`dsolve._constants`).
 fn new_constants(taken: &BTreeSet<Basic>, n: usize) -> Vec<Basic> {
     let names: BTreeSet<String> = taken.iter().map(|s| s.to_string()).collect();
@@ -2293,5 +2295,180 @@ mod tests {
             found[0].series.to_string(),
             "1 + x + x**2 + x**3 + x**4 + x**5 + O(x**6)"
         );
+    }
+
+    /// `sum_i sum_k rows[i][k] x**k y^(i) / d`.
+    fn equation_of(rows: &[&[i64]], d: i64, x: &Basic, y: &Basic) -> Basic {
+        let mut terms: Vec<Basic> = Vec::new();
+        for (i, row) in rows.iter().enumerate() {
+            let derivative: Basic = if i == 0 {
+                y.clone()
+            } else {
+                crate::core::function::diff(y, &[(x.clone(), i as u64)]).unwrap()
+            };
+            for (k, c) in row.iter().enumerate() {
+                let c: Basic = Basic::from_rational(crate::numbers::Rat::from(*c) / crate::numbers::Rat::from(d));
+                let power: Basic = crate::core::power::pow(x, &Basic::int(k as i64)).unwrap();
+                let term: Basic = crate::core::mul::mul(&[c, power]).unwrap();
+                terms.push(crate::core::mul::mul(&[term, derivative.clone()]).unwrap());
+            }
+        }
+        crate::core::add::add(&terms).unwrap()
+    }
+
+    /// The values of the Python functions at ordinary and singular points:
+    /// exponents which differ by an integer, logarithms, complex exponents, the
+    /// points at infinity, and the sums of the two-term recurrences.
+    #[test]
+    fn series_of_the_reference() {
+        type Case = (&'static [&'static [i64]], Basic, i64, &'static str, &'static str);
+        let x: Basic = symbol("x");
+        let y: Basic = unknown(&x);
+        let cases: Vec<Case> = vec![
+            (
+                &[&[0, -1], &[], &[1]],
+                int(1),
+                4,
+                "C2*(x + (x - 1)**3/6 - 1) + C1*((x - 1)**3/6 + (x - 1)**2/2 + 1) + O((x - 1)**4, (x, 1))",
+                "None",
+            ),
+            (
+                &[&[-1, 0, 4], &[0, 4], &[0, 0, 4]],
+                int(0),
+                6,
+                "C2*sqrt(x)*(x**4/120 - x**2/6 + 1) + C1*(x**4/24 - x**2/2 + 1)/sqrt(x) + O(x**(11/2))",
+                "C1*cos(x)/sqrt(x) + C2*sin(x)/sqrt(x)",
+            ),
+            (
+                &[&[-1, 0, 1], &[0, 1], &[0, 0, 1]],
+                int(0),
+                6,
+                "C2*(-x**3/8 + x) + C1*(-3*x**3/64 + (x**3/16 - x/2)*log(x) + 1/x) + O(x**5*log(x))",
+                "None",
+            ),
+            (
+                &[&[-1], &[0, 1], &[], &[0, 0, 0, 1]],
+                int(0),
+                5,
+                "C3*x*log(x)**2/2 + C2*x*log(x) + C1*x + O(x**6*log(x)**2)",
+                "None",
+            ),
+            (
+                &[&[1], &[0, 1], &[0, 0, 1]],
+                int(0),
+                4,
+                "x**I*(C2 + O(x**4)) + (C1 + O(x**4))/x**I",
+                "None",
+            ),
+            (
+                &[&[6], &[0, -2], &[1, 0, -1]],
+                Basic::atom(Head::Infinity),
+                5,
+                "C2/x**3 + C1*(x**2 - 1/3) + O(x**(-4), (x, oo))",
+                "C1*x**2*(1 - 1/(3*x**2)) + C2*(x**5*(45 - 15/x**2)*atanh(1/x)/4 - 45*x**4/4)/x**3",
+            ),
+            (
+                &[&[2], &[0, -2], &[1, 0, -1]],
+                Basic::atom(Head::NegativeInfinity),
+                4,
+                "C2/x**2 - C1*x + O(-1/x**3, (x, -oo))",
+                "-C1*x + C2*(3*x**3*atanh(1/x) - 3*x**2)/x**2",
+            ),
+            (
+                &[&[2], &[0, -2], &[1, 0, -1]],
+                int(1),
+                3,
+                "C2*(x*log(x - 1) - 5*x/2 - 3*(x - 1)**2/8 + 5/2) + C1*x + O((x - 1)**3*log(x - 1), (x, 1))",
+                "None",
+            ),
+            (
+                &[&[-1], &[1, -2], &[0, 2]],
+                int(0),
+                4,
+                "C2*(x**3/6 + x**2/2 + x + 1) + C1*sqrt(x)*(8*x**3/105 + 4*x**2/15 + 2*x/3 + 1) + O(x**4)",
+                "sqrt(pi)*C1*exp(x)*erf(sqrt(x))/2 + C2*exp(x)",
+            ),
+        ];
+        for (rows, x0, n, series, closed) in cases {
+            let equation: Basic = equation_of(rows, 1, &x, &y);
+            let found = series_solution(&equation, &y, Some(&x0), n, &[], true).unwrap();
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].series.to_string(), series);
+            let summed: Option<Basic> = found[0].closed_form().unwrap();
+            assert_eq!(summed.map_or("None".to_string(), |s| s.to_string()), closed);
+        }
+    }
+
+    /// The values of the Python function: the cases of a parameter, a resonant
+    /// forcing, an irregular point, and nonlinear equations at ordinary and
+    /// singular points, with two branches of the derivative.
+    #[test]
+    fn parameters_forcing_and_nonlinear_equations() {
+        let (x, nu) = (symbol("x"), symbol("nu"));
+        let y: Basic = unknown(&x);
+        let d = |k: u64| diff(&y, &x, k).unwrap();
+        let power = |e: &Basic, k: i64| pow(e, &int(k)).unwrap();
+        let times = |v: &[Basic]| mul(v).unwrap();
+        let x2: Basic = power(&x, 2);
+        let nu2: Basic = less(&x2, &power(&nu, 2)).unwrap();
+        let sine: Basic = crate::functions::elementary::trigonometric::sin(&y).unwrap();
+        let cases: [(Vec<Basic>, i64, &[&str]); 6] = [
+            (
+                vec![
+                    times(&[x2.clone(), d(2)]),
+                    times(&[x.clone(), d(1)]),
+                    times(&[nu2, y.clone()]),
+                ],
+                4,
+                &[
+                    "Piecewise((C2*x + C1*(-x*log(x)/2 + 1/x) + O(x**3*log(x)), Eq(nu, -1) | Eq(nu, 1)), \
+                   (C2*(x**2/4 + (1 - x**2/4)*log(x)) + C1*(1 - x**2/4) + O(x**4*log(x)), Eq(nu, 0)), \
+                   (x**nu*(C2*(-x**2/(4*(nu + 1)) + 1) + O(x**4)) \
+                   + (C1*(x**2/(4*(nu - 1)) + 1) + O(x**4))/x**nu, True))",
+                ],
+            ),
+            (
+                vec![d(2), times(&[int(2), d(1), power(&x, -1)]), power(&y, 5)],
+                6,
+                &["C1 - C1**5*x**2/6 + C1**9*x**4/24 + O(x**6)"],
+            ),
+            (
+                vec![power(&d(1), 2), times(&[int(-4), y.clone()])],
+                4,
+                &[
+                    "x**2 + C1 - 2*sqrt(C1)*x + O(x**4)",
+                    "x**2 + C1 + 2*sqrt(C1)*x + O(x**4)",
+                ],
+            ),
+            (
+                vec![d(2), sine],
+                5,
+                &[
+                    "-x**2*sin(C1)/2 + x**4*(C2**2*sin(C1)/24 + sin(C1)*cos(C1)/24) + C2*x - C2*x**3*cos(C1)/6 \
+                   + C1 + O(x**5)",
+                ],
+            ),
+            (
+                vec![
+                    times(&[x2.clone(), d(2)]),
+                    times(&[int(3), x.clone(), d(1)]),
+                    y.clone(),
+                    times(&[int(-1), power(&x, -1)]),
+                ],
+                3,
+                &["log(x)**2/(2*x) + C2*log(x)/x + C1/x + O(x**2*log(x)**2)"],
+            ),
+            (
+                vec![times(&[x2, d(1)]), y.clone(), times(&[int(-1), x.clone()])],
+                4,
+                &["x - x**2 + 2*x**3 - 6*x**4 + O(x**5)"],
+            ),
+        ];
+        for (terms, n, expected) in cases {
+            let equation: Basic = add(&terms).unwrap();
+            let found = series_solution(&equation, &y, None, n, &[], true).unwrap();
+            let shown: Vec<String> = found.iter().map(|s| s.series.to_string()).collect();
+            assert_eq!(shown, expected);
+        }
     }
 }

@@ -1262,4 +1262,53 @@ mod tests {
         let texts: Vec<String> = found.iter().map(|s| s.to_string()).collect();
         assert_eq!(texts, ["elliptic_k(x**2)", "elliptic_k(1 - x**2)"]);
     }
+
+    /// `sum_i sum_k rows[i][k] x**k y^(i) / d`.
+    fn equation_of(rows: &[&[i64]], d: i64, x: &Basic, y: &Basic) -> Basic {
+        let mut terms: Vec<Basic> = Vec::new();
+        for (i, row) in rows.iter().enumerate() {
+            let derivative: Basic = if i == 0 {
+                y.clone()
+            } else {
+                crate::core::function::diff(y, &[(x.clone(), i as u64)]).unwrap()
+            };
+            for (k, c) in row.iter().enumerate() {
+                let c: Basic = Basic::from_rational(crate::numbers::Rat::from(*c) / crate::numbers::Rat::from(d));
+                let power: Basic = crate::core::power::pow(x, &Basic::int(k as i64)).unwrap();
+                let term: Basic = crate::core::mul::mul(&[c, power]).unwrap();
+                terms.push(crate::core::mul::mul(&[term, derivative.clone()]).unwrap());
+            }
+        }
+        crate::core::add::add(&terms).unwrap()
+    }
+
+    /// The values of the Python function: elliptic integrals, Kummer's and
+    /// Gauss's equations with integer differences, Airy's equation, the symmetric
+    /// four-point equation, none for the equation without a symmetry.
+    #[test]
+    fn solutions_of_the_reference() {
+        let x: Basic = crate::core::symbol::Symbol::new("x", &[]).0;
+        let y: Basic = std::sync::Arc::new(crate::core::basic::UndefinedFunction::new("y", None, &[]))
+            .apply(vec![x.clone()])
+            .unwrap();
+        let cases: [(&[&[i64]], i64, &str); 9] = [
+            (&[&[0, 1], &[1, 0, -1], &[0, 1, 0, -1]], 1, "[elliptic_e(x**2), -elliptic_e(1 - x**2) + elliptic_k(1 - x**2)]"),
+            (&[&[-1], &[4, -8], &[0, 4, -4]], 4, "[elliptic_k(x), elliptic_k(1 - x)]"),
+            (&[&[-1], &[3, -3], &[0, 3]], 3, "[hyper((1/3,), (1,), x), exp(x)*meijerg(((), (5/6,)), ((1/2, 1/2), ()), x)/sqrt(x)]"),
+            (&[&[-1], &[6, -3], &[0, 3]], 3, "[hyper((1/3,), (2,), x), exp(x)*meijerg(((), (1/3,)), ((0, 1), ()), x)/x]"),
+            (&[&[-1], &[12, -19], &[0, 12, -12]], 12, "[hyper((1/4, 1/3), (1,), x), (1 - x)**(5/12)*hyper((2/3, 3/4), (17/12,), 1 - x)]"),
+            (&[&[0, 1], &[], &[1]], 1, "[sqrt(x)*besselj(1/3, 2*x**(3/2)/3), sqrt(x)*besselj(-1/3, 2*x**(3/2)/3)]"),
+            (&[&[0, -2], &[3, 0, -15], &[0, 6, 0, -6]], 6, "[sqrt(x)*hyper((5/8 - sqrt(33)/24, sqrt(33)/24 + 5/8), (5/4,), x**2), hyper((3/8 - sqrt(33)/24, sqrt(33)/24 + 3/8), (3/4,), x**2)]"),
+            (&[&[1], &[], &[0, 3, -4, 1]], 1, "None"),
+            (&[&[1], &[0, 1], &[1]], 1, "[exp(-x**2/2), x*exp(-x**2/2)*hyper((1/2,), (3/2,), x**2/2)]"),
+        ];
+        for (rows, d, expected) in cases {
+            let found: Option<Vec<Basic>> = special_solutions(&equation_of(rows, d, &x, &y), &y).unwrap();
+            let shown: String = found.map_or("None".to_string(), |v| {
+                let texts: Vec<String> = v.iter().map(|s| s.to_string()).collect();
+                format!("[{}]", texts.join(", "))
+            });
+            assert_eq!(shown, expected);
+        }
+    }
 }
