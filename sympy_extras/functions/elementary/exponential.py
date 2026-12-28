@@ -492,9 +492,9 @@ class Exp(DefinedFunction):
             # (sympy/sympy#32055 LO2)
             # (with logx, the symbol which stands for log(x), the leading term of the exponent was taken
             # for a finite constant: x**(x + 1) had the leading term exp(logx), of the order of 1)
-            split = _logarithmic_split(self.args[0], x, logx)
-            if split is not None:
-                return mul(pow(x, split[0]), exp(split[2]))
+            log_split = _logarithmic_split(self.args[0], x, logx)
+            if log_split is not None:
+                return mul(pow(x, log_split[0]), exp(log_split[2]))
         if stands_for_log and (arg0.is_infinite is False or _finite_constant(arg0, x)):
             return exp(arg0)
         raise PoleError("Cannot expand %s around 0" % (self,))
