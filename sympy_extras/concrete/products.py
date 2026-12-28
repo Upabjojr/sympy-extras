@@ -94,6 +94,8 @@ def eval_product(term: Expr, limits: Limits) -> Optional[Expr]:
             if isinstance(cases, Piecewise):
                 return piecewise(*[(pair.expr, pair.cond) for pair in cases.args[:-1]], (term**(n - a + 1), true))
         return term**(n - a + 1)
+    if term.is_commutative is False:
+        return _noncommutative_product(term, limits)
     if isinstance(n, Infinity) and not isinstance(a, NegativeInfinity):
         if _is_rational_in(term, k):
             return infinite_rational_product(term, k, a)
@@ -205,6 +207,37 @@ def eval_product(term: Expr, limits: Limits) -> Optional[Expr]:
         if not isinstance(evaluated, Product):
             return eval_product(evaluated, limits)
     if definite:
+        return _eval_product_direct(term, limits)
+    return None
+
+
+def _noncommutative_product(term: Expr, limits: Limits) -> Optional[Expr]:
+    """The product of a term which does not commute, the factors in the
+    order of the index (as the product of its terms one by one): the
+    product of its commutative factors times its non-commutative part to
+    the number of terms, when that part does not depend on the index, or
+    times its base to the sum of the exponents, when it is a power of one
+    base which does not (the powers of one base commute with one
+    another); term by term over a range of fewer than 100 integers;
+    ``None`` otherwise. The factors were taken apart as if they
+    commuted: the product of ``A**k*B`` from 1 to ``n`` was
+    ``B**n*A**(n**2/2 + n/2)``, ``B**2*A**3`` at ``n = 2`` where it is
+    ``A*B*A**2*B``, and a polynomial in ``k`` with a non-commutative
+    coefficient, ``A*k``, raised a ``PolynomialError``
+    (sympy/sympy#32058 SP3, SP14)."""
+    from .summations import summation
+    k, a, n = limits
+    count = n - a + 1
+    factors = [f for f in term.args if isinstance(f, Expr)] if isinstance(term, Mul) else [term]
+    ordered = [f for f in factors if f.is_commutative is not True]
+    scalar = eval_product(mul(*[f for f in factors if f.is_commutative is True]), limits)
+    if scalar is not None:
+        if all(k not in f.free_symbols for f in ordered):
+            return scalar * mul(*ordered)**count
+        power = ordered[0] if len(ordered) == 1 else None
+        if isinstance(power, Pow) and k not in power.base.free_symbols:
+            return scalar * power.base**summation(power.exp, limits)
+    if isinstance(count, Integer) and 0 <= count.p <= 100:
         return _eval_product_direct(term, limits)
     return None
 
@@ -659,7 +692,10 @@ def product(f: ExprLike, *limits: LimitLike, special_values: bool = True) -> Exp
     """The product of ``f`` over the limits (SymPy's ``product``:
     ``Product(f, *limits).doit(deep=False)``), with a case for the
     isolated values of the parameters at which the closed form is
-    undefined unless ``special_values`` is ``False``."""
+    undefined unless ``special_values`` is ``False``. The factors are
+    multiplied in the order of the index: a factor which does not commute
+    has a closed form only where that order does not matter (see
+    docs/conventions.md, "Products of factors which do not commute")."""
     p = product_(to_expr(f), *limits)
     if not isinstance(p, Product):
         return p

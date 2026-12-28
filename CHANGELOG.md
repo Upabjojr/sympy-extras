@@ -44,6 +44,42 @@ with mpmath.
   the variable gives `oo*I` with the sign of its real factor (LG8:
   `I*exp(x)*(1 - x)` at `oo` stayed unevaluated).
 
+### Fixed (SymPy #32058, group H)
+
+- Hypergeometric series past a zero term or a pole of the term ratio
+  (SE2): the terms up to the last integer pole are added one by one, the
+  series is summed after it. `Sum(k*2**k, (k, -oo, 3))` was 34 (32),
+  `Sum(k*3**k, (k, -oo, 2))` 21 (81/4), `Sum(k**2*2**k, (k, -oo, 1))` 2
+  (8); `Sum(k/2**k, (k, -2, oo))` (-8), `Sum(k*x**k, (k, -1, oo))` and
+  `Sum(k/factorial(k + 3), (k, -3, oo))` (`-2*E`) were not evaluated.
+- Limits which differ by no integer are no longer reversed back and forth
+  (SE11): `Sum(k, (k, 5/2, 1))` raised `RecursionError`, now -7/8 by the
+  closed form.
+- `gosper_sum` at an end where the certificate has a pole (SE4, SE5): the
+  sum of `binomial(n - k, 2)` from 0 to `n - 1` and of `binomial(-k, 2)`
+  from 0 to `N` were 0, the alternating `(-1)**k*binomial(-k, 4)` -1/32;
+  the certificate is cancelled first, and at a pole which holds for every
+  parameter the term is moved by its ratio until the pole cancels.
+- `Sum.evalf` of alternating series (SC2): the decay exponent took the
+  sign of the numerator for positive; the divergent sum of
+  `(-1)**k*(k + 3)/(k + 2)` was 1.30685281944005 (now "Sum diverges"), the
+  convergent ones of `(-1)**k/(k - 1/2)` and `(-1)**k/(2*k - 5)` raised.
+  Terms decaying like a fractional power get no value (Richardson's
+  extrapolation gave wrong digits and its loop never ended).
+- The derivative with respect to `f(2)` of a sum, product or substitution
+  applying `f` to its bound variable (SC8): 0 for each; the terms are
+  written out over at most 1000 integers (`Sum(f(k), (k, 1, 3)).diff(f(2))`
+  is 1), a symbolic range is refused.
+- `deltaproduct` (SP1, SP8, SP11): `Product(1 + x*(1 + KroneckerDelta(k,
+  2)), (k, 1, 3))` was `4*x + 1`; reversed ranges were 1 (now Karr's
+  reciprocal, a case `n >= a - 1` for a symbolic limit); a sum with a
+  delta free of the index raised `AssertionError`.
+- Products of factors which do not commute (SP3, SP14, SP4, SP5): `Product`
+  took them apart as if they commuted (`Product(A**k*B, (k, 1, n))` was
+  `B**n*A**(n**2/2 + n/2)`) and raised `PolynomialError` for `A*k`;
+  `simplify` joined `Product(A, ...)*Product(B, ...)` into `(A*B)**n`; the
+  derivative of `(A + x*B)**2` was `2*(x*B + A)*B`.
+
 ### Fixed (known bugs, batch 31)
 
 - The algorithms called inside `with evaluate(False):` compute with

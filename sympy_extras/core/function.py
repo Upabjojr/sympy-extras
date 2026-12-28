@@ -1664,22 +1664,69 @@ def _derivative_in_function(e: Expr, f: AppliedUndef) -> Expr:
     """The derivative of ``e`` with respect to ``f(x)`` as an independent
     variable: the derivatives of ``f(x)`` are constants. A node which binds
     a variable of ``f(x)`` around it (an integral over ``x``) is refused:
-    its derivative is a functional one."""
+    its derivative is a functional one.
+
+    A sum, a product or a substitution which applies the function of
+    ``f(x)`` to its bound variable (``Sum(f(k), (k, 1, 3))`` for ``f(2)``)
+    has ``f(2)`` among its terms although it does not contain it: a sum or
+    a product over a range of integers is written term by term and a
+    substitution done, the others are refused (the derivative was 0,
+    sympy/sympy#32058 SC8)."""
     from sympy_extras.integrals.integral import Integral
     from .basic import preorder_traversal
+    e = as_expr(e.replace(lambda node: _binds_application(node, f) and _unbound(node) is not None,
+                          lambda node: _unbound_or_same(node)))
     hidden: dict[Basic, Basic] = {}
     for node in preorder_traversal(e):
-        if not node.has(f):
+        binds = _binds_application(node, f)
+        if not node.has(f) and not binds:
             continue
         if isinstance(node, Derivative):
             hidden.setdefault(node, Dummy('d'))
-        elif isinstance(node, Integral) or set(node.bound_symbols) & f.free_symbols:
+        elif isinstance(node, Integral) or set(node.bound_symbols) & f.free_symbols or binds:
             if not any(node in outer.atoms(type(node)) for outer in hidden):
                 raise NotImplementedError("the derivative of %s with respect to %s" % (node, f))
     d = Dummy('f')
     inner = as_expr(e._xreplace_evaluated({**hidden, f: d}))
     shown: dict[Basic, Basic] = {v: k for k, v in hidden.items()}
     return as_expr(_derivative(inner, d).subs(d, f)._xreplace_evaluated(shown))
+
+
+#: the most terms of a sum or a product which :func:`_unbound` writes out
+_UNBOUND_TERMS: Final = 1000
+
+
+def _binds_application(node: Basic, f: AppliedUndef) -> bool:
+    """Whether ``node``, a sum, a product, an integral or a substitution,
+    applies the function of ``f`` to arguments with a variable which it
+    binds."""
+    from sympy_extras.concrete.expr_with_limits import ExprWithLimits
+    from sympy_extras.integrals.integral import Integral
+    if not isinstance(node, (ExprWithLimits, Integral, Subs)):
+        return False
+    bound = set(node.bound_symbols)
+    return any(isinstance(a, AppliedUndef) and a.func == f.func and bool(a.free_symbols & bound)
+               for a in preorder_traversal(node))
+
+
+def _unbound(node: Basic) -> Optional[Expr]:
+    """A sum or a product over one range of at most :data:`_UNBOUND_TERMS`
+    integers term by term, a substitution done; ``None`` otherwise."""
+    from sympy_extras.concrete.expr_with_limits import Product, Sum
+    if isinstance(node, Subs):
+        return _substituted(node.expr, node.variables, node.point)
+    if not isinstance(node, (Sum, Product)) or len(node.limits) != 1:
+        return None
+    i, a, b = node.limits[0]
+    if not (isinstance(a, Integer) and isinstance(b, Integer)) or not -1 <= b.p - a.p < _UNBOUND_TERMS:
+        return None
+    terms = [as_expr(node.function.subs(i, Integer(v))) for v in range(a.p, b.p + 1)]
+    return add(*terms) if isinstance(node, Sum) else mul(*terms)
+
+
+def _unbound_or_same(node: Basic) -> Basic:
+    found = _unbound(node)
+    return node if found is None else found
 
 
 def _point_of(cond: Basic, s: Symbol) -> Optional[Expr]:
@@ -1849,6 +1896,11 @@ def _piecewise_derivative(e: Basic, s: Symbol) -> Expr:
     return piecewise(*[(d, cond) for d, cond in derived])
 
 
+#: the largest integer power of a non-commutative base which
+#: :func:`_derivative` differentiates by the product rule
+_NONCOMMUTATIVE_POWER: Final = 64
+
+
 def _derivative(e: Expr, s: Symbol) -> Expr:
     if e == s:
         return Integer(1)
@@ -1866,6 +1918,16 @@ def _derivative(e: Expr, s: Symbol) -> Expr:
         return add(*terms)
     if isinstance(e, Pow):
         b, ex = e.base, e.exp
+        if b.is_commutative is not True and s in b.free_symbols:
+            # a base which does not commute with its derivative: the product
+            # rule on the factors of the power, the derivative of each in its
+            # place; n*b**(n - 1)*db put it last, the derivative of (A +
+            # x*B)**2 was 2*(x*B + A)*B instead of A*B + B*A + 2*x*B**2
+            # (sympy/sympy#32058 SP5)
+            if not isinstance(ex, Integer) or not 0 < ex.p <= _NONCOMMUTATIVE_POWER:
+                return Derivative(e, s)
+            db = _derivative(b, s)
+            return add(*[mul(pow(b, Integer(j)), db, pow(b, Integer(ex.p - 1 - j))) for j in range(ex.p)])
         if s not in ex.free_symbols:
             # SymPy's form (e*db)*b**e/b: x**(-pi/2)/x stays apart from
             # x**(-pi/2 - 1), and 1/2 is distributed over the inner derivative

@@ -37,4 +37,13 @@ def test_gosper_matches_sympy() -> None:
         assert _s(gosper_term(ot, oi)) == str(sympy_gosper_term(t, i)), t
         for lo in (0, 1):
             got = gosper_sum(ot, (oi, expr_from_sympy(sympy.Integer(lo)), expr_from_sympy(n)))
-            assert _s(got) == str(sympy_gosper_sum(t, (i, lo, n))), (t, lo)
+            expected = sympy_gosper_sum(t, (i, lo, n))
+            if t == binomial(i, 2):
+                # (the certificate is cancelled before its substitution at the lower end (k = 0 or 1), where
+                # SymPy takes the limit of the nan it gives, sympy/sympy#32058 SE5: (n + 1)*binomial(n, 2)/3,
+                # defined for every n, for SymPy's (n + 1)*gamma(n + 1)/(6*gamma(n - 1)), nan for n < 0)
+                assert got is not None
+                for nv in range(2, 9):
+                    assert sympy.simplify(to_sympy(got).subs(n, nv) - expected.subs(n, nv)) == 0, (t, lo, nv)
+                continue
+            assert _s(got) == str(expected), (t, lo)
