@@ -78,6 +78,8 @@ function (see AGENTS.md).
 | [The domain of a `Poly` with irrational coefficients](#the-domain-of-a-poly-with-irrational-coefficients) | SymPy's: `ZZ[pi]`, `EX` for algebraic numbers | `domain='EX'`; `extension=True` in `Poly`, `gcd`, `factor`, `cancel` |
 | [A `Poly` over a number field](#a-poly-over-a-number-field) | equal to the same polynomial over `QQ`; another number joins the fields; a parameter gives `EX` | compare `domain` too; build the `Poly` with the `extension` wanted |
 | [`expand` and `Piecewise`](#expand-and-piecewise) | branches left alone | none |
+| [Square-free decompositions of products](#square-free-decompositions-of-products) | a factor shared by two arguments split off; bases merged for an integer multiplicity only; over `QQ[a]` the factors over `ZZ[a]` | `sqf_list` of the expanded polynomial |
+| [The gcd of one polynomial](#the-gcd-of-one-polynomial) | `gcd(a, a)` | none |
 | [The derivative of a `RootSum` with moving roots](#the-derivative-of-a-rootsum-with-moving-roots) | through the simple roots; unevaluated for repeated ones | none |
 | [Derivatives in a tower of the Risch algorithm](#derivatives-in-a-tower-of-the-risch-algorithm) | `recognize_derivative`: up to a polynomial in `t` | none |
 | [Laurent series in a tower](#laurent-series-in-a-tower) | in powers of `t - alpha`, at all the zeros | none |
@@ -1989,6 +1991,51 @@ sqrt(6)>`, the same field as SymPy's `QQ<sqrt(2) + sqrt(3)>`).
 (True, 'QQ<sqrt(2) + sqrt(3)>')
 >>> (p + Poly(y, x)).domain
 EX
+
+```
+
+### Square-free decompositions of products
+
+`sqf_list` and `sqf` of a product decompose each argument and merge the
+factors by multiplicity, as SymPy does, with two differences. A factor
+shared by two arguments is split off first and gets the sum of their
+multiplicities, so that the factors are square-free and pairwise coprime:
+`(x**2 - 1)*(x - 1)` gives `(x + 1)*(x - 1)**2`, as the expanded
+polynomial does (SymPy: the factor `x**3 - x**2 - x + 1` of multiplicity
+1, which has the double root 1). Bases are merged only when their common
+multiplicity is an integer, since `a**k*b**k = (a*b)**k` fails otherwise:
+`sqrt(x - 1)*sqrt(x - 2)` keeps its two factors (SymPy: `sqrt((x - 2)*(x -
+1))`, which is `sqrt(2)` at `x = 0` where the product is `-sqrt(2)`), and
+`x**k*(x + 1)**k` with an integer `k` is still `(x**2 + x)**k`. Over
+`QQ[a]`, `Poly.sqf_list` gives the factors over `ZZ[a]` (integer
+coefficients, primitive) and puts the denominators into the constant;
+SymPy's factors there keep rational units which its constant does not
+account for, so that their product was not the polynomial
+(sympy/sympy#32061 FZ1, FZ2, FZ5).
+
+```python
+>>> from sympy_extras.core import Symbol, sqrt
+>>> from sympy_extras.polys.polytools import Poly, sqf, sqf_list
+>>> x, y = Symbol('x'), Symbol('y')
+>>> sqf_list((x**2 - 1)*(x - 1))
+(1, [(x + 1, 1), (x - 1, 2)])
+>>> sqf(sqrt(x - 1)*sqrt(x - 2))
+sqrt(x - 2)*sqrt(x - 1)
+>>> Poly((x + 1)*(x - y)**2/2, x).sqf_list()
+(1/2, [(Poly(x + 1, x, domain='QQ[y]'), 1), (Poly(x - y, x, domain='QQ[y]'), 2)])
+
+```
+
+### The gcd of one polynomial
+
+`gcd_list([a])` is `gcd(a, a)` and `lcm_list([a])` is `lcm(a, a)`, with the
+normalisation of every other gcd: `gcd_list([-2])` is 2, as
+`gcd_list([-2, -2])`. SymPy returns `a` itself (sympy/sympy#32061 FE8).
+
+```python
+>>> from sympy_extras.polys.polytools import gcd_list, lcm_list
+>>> gcd_list([-2]), gcd_list([-x]), lcm_list([-x])
+(2, x, x)
 
 ```
 
