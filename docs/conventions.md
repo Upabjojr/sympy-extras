@@ -90,6 +90,9 @@ function (see AGENTS.md).
 | [Inverse Laplace transforms of growing exponentials](#inverse-laplace-transforms-of-growing-exponentials) | no inverse; a condition `c >= 0` for `exp(-c*x)` | none |
 | [The inverse Mellin transform at a jump](#the-inverse-mellin-transform-at-a-jump) | the mean of the one-sided limits | none |
 | [The normalisation of the sine, cosine and Hankel transforms](#the-normalisation-of-the-sine-cosine-and-hankel-transforms) | SymPy's, symmetric | multiply by the factor |
+| [A sum which needs a new sum](#a-sum-which-needs-a-new-sum) | a sum of a summand with fewer nested sums, over a new index `j`, in `Sum.doit` | `karr_sum` without `new_sums` (`None`) |
+| [Harmonic numbers of a symbolic order](#harmonic-numbers-of-a-symbolic-order) | harmonic numbers of the orders `r - m`, from an integer lower limit | none |
+| [The empty range of a definite sum with harmonic numbers](#the-empty-range-of-a-definite-sum-with-harmonic-numbers) | a case `0` where the closed form is not the empty sum | none |
 
 ## Undefined points
 
@@ -2303,3 +2306,113 @@ argument on the Riemann surface of the logarithm (`exp(x)` is the
 G-function of `exp_polar(I*pi)*x`, of argument `pi`). The inverse Laplace
 transforms of functions of irrational powers of `s` are Wright,
 Mittag-Leffler or H-functions (`as_wright` is tried first).
+
+## Nested sums in difference fields (summation round, task SB)
+
+`Sum.doit` evaluates sums with harmonic numbers, sums or products with the
+index in their limits by Karr's algorithm in $\Pi\Sigma$-fields
+(`sympy_extras.concrete.karr.difference_field_sum`, a method of
+`sympy_extras.concrete._sum_methods`), by creative telescoping when the
+summand depends on a limit, and powers and harmonic numbers of a symbolic
+order by parts. Each value is compared with the sum computed term by term
+at seven values of the limits before it is returned.
+
+### A sum which needs a new sum
+
+A sum without a closed form in the field of its summand is given in terms
+of a sum of a *simpler* summand when one exists (Schneider's reduction of
+the depth): `f = g(k + 1) - g(k) + h` with `h` free of the deepest sum of
+`f` (`PiSigmaField.reduce`), so that the sum is `g(b + 1) - g(a)` plus the
+sum of `h`, whose nesting depth of sums is smaller than that of `f` (a
+harmonic number is one level, a hypergeometric term none). The sum of `h`
+is a closed form where Karr's algorithm finds one; else `h` is split into
+partial fractions in `k`, the sums and hypergeometric terms taken as
+constants, and grouped by their product of those (`(2*binomial(2*k, k)/4**k
+- 1)/(k + 1)` has the groups `2*binomial(2*k, k)/(4**k*(k + 1))` and
+`-1/(k + 1)`), each group summed whole or term by term, and the terms
+which have no closed form are one unevaluated `Sum` per group over a new
+index: an integer symbol named `j` (else `i`, `l`, `m`, `p`, `q`, the
+first one not in use, as in `definite_sum`), the summand factored and
+shifted to its simplest form (`2**j/j` rather than `2**(j + 1)/(j + 1)`,
+`binomial(2*j, j)` rather than `binomial(2*(j - 1), j - 1)`), the upper
+limit the one of the sum and the lower one too when the shifted summand
+is defined there, the factors free of `j` outside. Creative telescoping gives its new sums in the
+same form. A sum whose reduction has as many nested sums stays unevaluated
+(`harmonic(k)/k**2`, whose sum needs the sum of `harmonic(k, 2)/k`), and
+`karr_sum` keeps returning `None` for a sum without a closed form unless
+`new_sums=True` is given. The alternative, leaving such sums unevaluated,
+hides an answer whose remaining sum has no harmonic number in it.
+
+```python
+>>> from sympy_extras.core import symbols
+>>> from sympy_extras.functions import harmonic, binomial
+>>> from sympy_extras.concrete.expr_with_limits import Sum
+>>> k, n, r = symbols('k n r')
+>>> Sum(2**k*harmonic(k), (k, 1, n)).doit()
+Piecewise((0, Eq(n, -1)), (2*2**n*harmonic(n) - Sum(2**j/j, (j, 1, n)), True))
+>>> Sum(binomial(n, k)*harmonic(k), (k, 0, n)).doit()
+Piecewise((0, Eq(n, -1)), (2**n*(harmonic(n) - Sum(1/(2**j*j), (j, 1, n))), True))
+>>> Sum(harmonic(k)/k**2, (k, 1, n)).doit()
+Sum(harmonic(k)/k**2, (k, 1, n))
+
+```
+
+### Harmonic numbers of a symbolic order
+
+A polynomial times a power `(k + c)**s` or a harmonic number
+`harmonic(k + c, s)` of an order `s` which is no integer (a symbol, a
+fraction) sums to harmonic numbers of the orders `s - m` (`-s - m` for the
+powers): `harmonic(n, s)` is the sum of `j**(-s)` for every `s`. The lower
+limit must be an integer at which the powers are defined (`k + c >= 1`;
+`harmonic(0, s)` is 0): `k**(-r)` from `k = 0` stays unevaluated, `0**(-r)`
+being undefined for most `r`. The value has no case at the integer values
+of `s`, where it holds as well. A power of a positive fractional exponent
+stays unevaluated: `harmonic(n, -1/2)` is the sum of `sqrt(k)` from 1 to
+`n` for `n >= -2` only, the reversed ranges below having defined terms
+(Karr's convention, `-I - sqrt(2)*I` at `n = -3`) where `harmonic(n, -1/2)`
+is undefined; with a negative exponent the term at 0 is undefined, and so
+are those sums.
+
+```python
+>>> Sum(harmonic(k, r), (k, 1, n)).doit()
+(n + 1)*harmonic(n, r) - harmonic(n, r - 1)
+>>> Sum(k**(-r), (k, 1, n)).doit()
+harmonic(n, r)
+>>> from sympy_extras.functions import sqrt
+>>> Sum(1/sqrt(k), (k, 1, n)).doit(), Sum(sqrt(k), (k, 1, n)).doit()
+(harmonic(n, 1/2), Sum(sqrt(k), (k, 1, n)))
+
+```
+
+### The empty range of a definite sum with harmonic numbers
+
+The closed form of creative telescoping holds for the nonempty ranges; at
+the value of the limit where the range is empty (`n = -1` for a sum from 0
+to `n`) the sum is 0 by Karr's convention, and the closed form, defined
+there, may differ: it gets the case `0`. The alternative, a value for the
+nonempty ranges only, would make `Sum.doit` wrong at a point where the sum
+is defined.
+
+```python
+>>> Sum((-1)**k*binomial(n, k)*harmonic(k), (k, 0, n)).doit()
+Piecewise((0, Eq(n, -1) | Eq(n, 0)), (-1/n, True))
+
+```
+
+With a symbol in both limits the closed form may be undefined on a whole
+line, at one value of a limit whatever the other: the sum of
+`harmonic(k)` from `m` to `n` at `n = -1`. That value of the limit (from
+-3 to 3) gets a case, the closed form moved by the additivity of the sums
+under Karr's convention (the sum up to `-1` is the value up to `0` minus
+the term at `0`); the values of the other limit at which that case is
+undefined get the sum term by term, and the empty ranges `n = m - 1` the
+case `0` when the closed form is undefined at one of them. The
+alternative, the closed form alone, is undefined at points where the sum
+is defined.
+
+```python
+>>> m = symbols('m')
+>>> Sum(harmonic(k), (k, m, n)).doit()
+Piecewise((0, Eq(n, m - 1)), (-m*harmonic(m) + m, Eq(n, -1)), (-m*harmonic(m) + m + n*harmonic(n) - n + harmonic(n), True))
+
+```

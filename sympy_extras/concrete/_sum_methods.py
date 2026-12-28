@@ -31,6 +31,11 @@ def methods() -> list[SumMethod]:
     """The methods of summation in the order they are tried (one import
     and one append for each)."""
     found: list[SumMethod] = []
+    # task SB of the summation round: harmonic numbers and nested sums by
+    # Karr's algorithm in difference fields, with new sums of a smaller
+    # depth where needed; powers and harmonic numbers of a symbolic order
+    from .karr import difference_field_sum
+    found.append(difference_field_sum)
     return found
 
 

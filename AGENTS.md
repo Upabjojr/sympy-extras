@@ -285,9 +285,12 @@ sympy_extras/
         _sum_checks.py       with_pole_cases (a term 1/0 for some parameters), with_point_cases (the isolated values where the closed form is undefined, or a factor 0 hides a zero denominator), partial_fraction_sum (partial fractions), checked_closed_form: the closed forms of hypergeometric sums at
                              the integers against the sums of their terms, gamma functions reflected
                              (Sum.euler_maclaurin) (native), PORTED FROM SYMPY
-        pisigma.py           PiSigmaField: the tower, sigma, the parameterized first order solver (typed, no SymPy)
-        karr.py              summand analysis (build_pisigma_field), karr_sum, karr_term, summation, the cases of the
-                             isolated values of the parameters of sums (_sum_special_values_native) (native)
+        pisigma.py           PiSigmaField: the tower, sigma, the parameterized first order solver, reduce (Schneider's
+                             reduction of the depth), sum_depth (typed, no SymPy)
+        karr.py              summand analysis (build_pisigma_field), karr_sum (new_sums), karr_term, summation, the cases
+                             of the isolated values of the parameters of sums (_sum_special_values_native),
+                             difference_field_sum (the method of Sum.doit in _sum_methods: harmonic numbers, nested
+                             sums, symbolic orders) (native)
         karr_sympy.py        the SymPy face of karr: karr_sum, karr_term, summation, with_sum_special_values
         creative.py          creative telescoping in PiSigma-fields: creative_telescoping, definite_sum (native)
         guess.py             guess_recurrence, guess_differential_equation, guess_algebraic_equation, guess_closed_form: equations from the first terms (native)

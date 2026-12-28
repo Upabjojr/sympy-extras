@@ -126,6 +126,41 @@ summand adjoined (`auto=True`); further sequences can be given with
 $\sum H_k^2/k$, for instance, needs the nested sum $\sum_j H_j^{(2)}/j$,
 which is not a harmonic number.
 
+## New sums of a simpler summand, and `Sum.doit`
+
+A sum without a closed form may be written with the sum of a simpler
+summand, one with fewer nested sums (Schneider's reduction of the depth,
+*A refined difference field theory for symbolic summation*, 2008):
+`PiSigmaField.reduce(f)` gives `g` and `h` with
+$f = \sigma(g) - g + h$ and `h` free of the top Σ-generator, so that
+$\sum_{k=a}^{b} f = g(b + 1) - g(a) + \sum_{k=a}^{b} h$. `karr_sum` does it
+with `new_sums=True`; the remaining sum is over a new index `j`, its
+summand shifted to its simplest form (docs/conventions.md, "A sum which
+needs a new sum").
+
+```python
+>>> karr_sum(2**k*harmonic(k), (k, 1, n), new_sums=True)
+2*2**n*harmonic(n) - Sum(2**j/j, (j, 1, n))
+
+```
+
+`Sum.doit` reaches Karr's algorithm through
+`karr.difference_field_sum`, a method of `concrete._sum_methods`: the
+indefinite sums, the new sums of the reduction, creative telescoping for
+a summand depending on a limit, and the powers and harmonic numbers of a
+symbolic order, summed by parts into harmonic numbers of the orders
+`r - m`. Every value is compared with the sum term by term at seven values
+of the limits before it is returned.
+
+```python
+>>> r = symbols('r')
+>>> Sum(harmonic(k)/k, (k, 1, n)).doit()
+harmonic(n)**2/2 + harmonic(n, 2)/2
+>>> Sum(harmonic(k, r), (k, 1, n)).doit()
+(n + 1)*harmonic(n, r) - harmonic(n, r - 1)
+
+```
+
 ## Definite sums: Zeilberger's algorithm and WZ certificates
 
 `sympy_extras.concrete.zeilberger` adds creative telescoping for

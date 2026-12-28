@@ -7,7 +7,8 @@ from sympy.testing.pytest import raises
 
 from sympy_extras._testing import untyped
 from sympy_extras._typing_sympy import as_expr, as_symbol
-from sympy_extras.core import Eq, Expr, Integer, Rational, Symbol
+from sympy_extras.core import Eq, Expr, Integer, Rational, Symbol, true
+from sympy_extras.functions.elementary.piecewise import Piecewise
 from sympy_extras.core.expr import as_expr as as_native
 from sympy_extras.functions import Binomial, harmonic, factorial, binomial, RisingFactorial, sin, sqrt
 from sympy_extras.polys.polytools import Poly, cancel
@@ -276,12 +277,15 @@ def test_pisigma_field() -> None:
 
 def test_summation() -> None:
     assert summation(k**2, (k, 1, n)) == n**3/3 + n**2/2 + n/6
-    assert summation(harmonic(k), (k, 1, n)) == n*harmonic(n) - n + harmonic(n)
+    # (summation round, task SB: the sum is evaluated by Sum.doit now, whose cases include the empty sum at
+    # n = -1, Karr's convention, where harmonic(-1) is undefined; it was the closed form alone)
+    assert summation(harmonic(k), (k, 1, n)) == Piecewise((ZERO, Eq(n, -1)), (n*harmonic(n) - n + harmonic(n), true))
     assert summation(harmonic(k)/k, (k, 1, n)).expand() == harmonic(n)**2/2 + harmonic(n, 2)/2
     assert summation(2**k/k, (k, 1, n)) == Sum(2**k/k, (k, 1, n))
     assert summation(sin(k), (k, 1, n)).has(Sum)
     assert summation(harmonic(k), (k, 1, 3)) == Rational(13, 3)
-    assert summation(Sum(1/j**2, (j, 1, k)), (k, 1, n)) == n*harmonic(n, 2) - harmonic(n) + harmonic(n, 2)
+    assert summation(Sum(1/j**2, (j, 1, k)), (k, 1, n)) == Piecewise(
+        (ZERO, Eq(n, -1)), (n*harmonic(n, 2) - harmonic(n) + harmonic(n, 2), true))
 
 
 def test_harmonic_sum_gets_its_extension_automatically() -> None:
