@@ -194,6 +194,72 @@ def _grows_beyond_its_argument(e: Application, x: Symbol) -> bool:
     return limit_of_first.is_infinite is True
 
 
+def _limit_of_argument(argument: Basic, x: Symbol) -> Optional[Expr]:
+    """The limit of an argument with ``x`` at ``oo``; ``None`` for an
+    argument without ``x`` or whose limit is not found."""
+    if not isinstance(argument, Expr) or not argument.has(x):
+        return None
+    try:
+        return limitinf(argument, x)
+    except (NotImplementedError, PoleError, ValueError):
+        return None
+
+
+def _off_its_asymptotics(e: Application, x: Symbol) -> bool:
+    """Whether ``e`` is a function which, at an argument going to an
+    infinity there, is not of the comparability class of the argument
+    (``mrv`` puts a function without a tractable form in it): not SymPy's,
+    which gave wrong limits for them (``x*exp(-x/sqrt(2))*ber(0, x)``,
+    ``exp(-x)*sqrt(x)*struvel(0, x)``: 0).
+
+    * The functions which grow or decay exponentially at a real infinite
+      argument (Kelvin, modified Struve, Whittaker, parabolic cylinder,
+      Mittag-Leffler, Wright, Marcum, multivariate gamma, Stieltjes
+      constants, Riemann xi, double factorial; the modified Bessel
+      functions, the hyperbolic integrals and the generalised exponential
+      integrals which have no tractable form there), whatever argument
+      goes to an infinity.
+    * The functions whose expansions at infinity hold along the real axis
+      only (the Bessel, Hankel, spherical Bessel, Anger, Weber, Struve
+      functions, the sine, cosine and Fresnel integrals, the Airy
+      functions): at an argument going to a non-real infinity
+      (``besselj(0, (1 + I)*x)`` grows as ``exp(x)``), or at an order
+      going to an infinity (``besselj(x, 1)`` decays as ``1/gamma(x)``).
+
+    ``mrv`` raises ``PoleError`` for them, and the limit stays unevaluated
+    (docs/conventions.md, "Limits of functions of unknown growth")."""
+    from sympy_extras.functions.combinatorial.factorials import Factorial2
+    from sympy_extras.functions.special.bessel import (AiryAi, AiryAiPrime, AiryBi, AiryBiPrime, BesselI, BesselJ,
+                                                       BesselK, BesselY, Hankel1, Hankel2, MarcumQ, SphericalHankel1,
+                                                       SphericalHankel2, SphericalJ, SphericalY)
+    from sympy_extras.functions.special.error_functions import (ChiNode, CiNode, Expint, FresnelC, FresnelS, ShiNode,
+                                                                SiNode)
+    from sympy_extras.functions.special.foxh import MittagLeffler, WrightPhi
+    from sympy_extras.functions.special.gamma_functions import MultiGamma
+    from sympy_extras.functions.special.kelvin import KelvinBei, KelvinBer, KelvinKei, KelvinKer
+    from sympy_extras.functions.special.parabolic_cylinder import ParabolicCylinderD, ParabolicCylinderV
+    from sympy_extras.functions.special.struve import AngerJ, StruveH, StruveL, WeberE
+    from sympy_extras.functions.special.whittaker import WhittakerM, WhittakerW
+    from sympy_extras.functions.special.zeta_functions import RiemannXi, Stieltjes
+    from .numbers import Infinity, NegativeInfinity
+    exponential = (KelvinBer, KelvinBei, KelvinKer, KelvinKei, StruveL, WhittakerM, WhittakerW, ParabolicCylinderD,
+                   ParabolicCylinderV, MittagLeffler, WrightPhi, MarcumQ, MultiGamma, Stieltjes, RiemannXi, ShiNode,
+                   ChiNode, Expint, Factorial2, BesselI, BesselK)
+    real_axis = (BesselJ, BesselY, Hankel1, Hankel2, SphericalJ, SphericalY, SphericalHankel1,
+                 SphericalHankel2, AngerJ, WeberE, StruveH, SiNode, CiNode, FresnelS, FresnelC, AiryAi, AiryAiPrime,
+                 AiryBi, AiryBiPrime)
+    if not isinstance(e, exponential + real_axis):
+        return False
+    last = len(e.args) - 1
+    for index, argument in enumerate(e.args):
+        found = _limit_of_argument(argument, x)
+        if found is None or found.is_infinite is not True:
+            continue
+        if isinstance(e, exponential) or index != last or not isinstance(found, (Infinity, NegativeInfinity)):
+            return True
+    return False
+
+
 # PORTED FROM SYMPY: sympy/series/gruntz.py:mrv
 def mrv(e: Expr, x: Symbol) -> tuple[SubsSet, Expr]:
     """The mrv set of ``e`` and ``e`` with its elements replaced by their
@@ -248,7 +314,8 @@ def mrv(e: Expr, x: Symbol) -> tuple[SubsSet, Expr]:
     if isinstance(e, AppliedUndef):
         raise ValueError("MRV set computation for UndefinedFunction is not allowed")
     if isinstance(e, Application):
-        if _grows_beyond_its_argument(e, x):
+        from sympy_extras.functions.special._tractable import unbounded_order
+        if _grows_beyond_its_argument(e, x) or unbounded_order(e, x) or _off_its_asymptotics(e, x):
             raise PoleError("%s varies faster than its argument" % (e,))
         found = [mrv(a, x) for a in e.args]
         nonempty = [s for (s, _) in found if not s.is_empty()]
@@ -297,12 +364,18 @@ def _mrv_of_several_arguments(e: Application, x: Symbol) -> tuple[SubsSet, Expr]
     from sympy_extras.functions.special.beta_functions import Beta
     from sympy_extras.functions.special.error_functions import Erf2, erf
     from sympy_extras.functions.special.gamma_functions import gamma
+    from .rewriting import rewrite_tractable
     a, b = (as_expr(t) for t in e.args[:2]) if len(e.args) == 2 else (Integer(0), Integer(0))
+    form: Optional[Expr] = None
     if isinstance(e, Erf2):
-        return mrv(erf(b) - erf(a), x)
-    if isinstance(e, Beta) and len(e.args) == 2:
-        return mrv(gamma(a)*gamma(b)/gamma(a + b), x)
-    raise NotImplementedError("MRV set computation for functions in several variables not implemented.")
+        form = erf(b) - erf(a)
+    elif isinstance(e, Beta) and len(e.args) == 2:
+        form = gamma(a)*gamma(b)/gamma(a + b)
+    if form is None:
+        raise NotImplementedError("MRV set computation for functions in several variables not implemented.")
+    # (the form in its tractable functions, as limitinf writes the expression: gamma(x)**2/gamma(2*x), whose
+    # gamma functions were of the class of x, made the limit of beta(x, x)*4**x*sqrt(x) at oo oo, not 2*sqrt(pi))
+    return mrv(as_expr(rewrite_tractable(form, x)), x)
 
 
 def _powers_of_w_apart(f: Expr, w: Dummy) -> Expr:
@@ -612,7 +685,14 @@ def _with_hidden_powers(c0: Expr, e0: Expr, logw: Expr, x: Symbol, f: Expr, w: D
     (the bug: ``x**p`` is ``exp(p*x)`` once ``x`` is written ``exp(x)``,
     a coefficient of the powers of ``w = exp(-x)``, and
     ``exp(loggamma(x + p) - loggamma(x)) - x**p`` had the leading term
-    ``p*(p - 1)/2*exp(p*x)*w`` and the limit 0 for every ``p > 0``)"""
+    ``p*(p - 1)/2*exp(p*x)*w`` and the limit 0 for every ``p > 0``)
+
+    A factor ``exp(a)`` whose exponent is ``k*log(w) + r`` with ``r`` of a
+    lower order (the limit ``k`` of ``a/log(w)`` finite and not zero) is
+    ``w**k*exp(r)``: ``exp(1 - x)``, ``E*w`` with ``log(w) = -x``, which
+    the series of ``loggamma(1 + 1/w)`` leaves in the coefficient (the
+    limit of ``(x**x/gamma(x + 1))**(1/x)`` at ``oo`` was ``oo``, the
+    leading term ``exp(1 - x)/w``, and is ``E``; SymPy 1.14 too)."""
     from .exprtools import factor_terms
     from sympy_extras.functions.elementary.exponential import Exp
 
@@ -620,7 +700,15 @@ def _with_hidden_powers(c0: Expr, e0: Expr, logw: Expr, x: Symbol, f: Expr, w: D
         if not isinstance(node, Exp) or not node.has(x):
             return None
         ratio = (_exponent(node) / logw).cancel()
-        return None if ratio.has(x) else ratio
+        if not ratio.has(x):
+            return ratio
+        try:
+            k = limitinf(ratio, x)
+        except (NotImplementedError, PoleError, ValueError):
+            return None
+        if k.has(x) or k.is_finite is not True or k.is_zero is not False:
+            return None
+        return k
 
     prefix = [part for part in Mul.make_args(f) if isinstance(part, Pow) and part.base == w]
     hidden = any(power(node) is not None for node in c0.atoms(Exp))
@@ -637,6 +725,7 @@ def _with_hidden_powers(c0: Expr, e0: Expr, logw: Expr, x: Symbol, f: Expr, w: D
             factors.append(factor)
         else:
             e0 = e0 + k
+            factors.append(_exp((_exponent(factor) - k * logw).expand()))
     rest = mul(*factors)
     if any(power(node) is not None for node in rest.atoms(Exp)):
         raise NotImplementedError('the terms of %s are not ordered' % (c0,))
@@ -820,6 +909,82 @@ def _check_orders(e: Expr, z: Symbol, z0: Expr, dir: str) -> None:
             raise NotImplementedError("%s does not tend to 0 at %s = %s" % (o, z, z0))
 
 
+def _reflected_gamma_pairs(e: Expr) -> Expr:
+    """``e`` with the factors ``gamma(u)**c*gamma(v)**c`` of a product,
+    ``u`` and ``v`` constants which are not real and add up to an integer
+    (conjugates ``1 + I*b``, ``1 - I*b``), reduced by the reflection
+    formula ``gamma(z)*gamma(1 - z) = pi/sin(pi*z)`` (DLMF 5.5.3, by
+    ``gammasimp``): the limit of the product of ``1 + 1/k**2`` was
+    ``1/(gamma(1 - I)*gamma(1 + I))``, which is ``sinh(pi)/pi``. The
+    other factors, and the gamma functions of real arguments, are left
+    as they are."""
+    from sympy_extras.functions.special.gamma_functions import Gamma
+    from sympy_extras.simplify.gammasimp import gammasimp
+    if not isinstance(e, Mul) or not e.has(Gamma):
+        return e
+    factors = list(Mul.make_args(e))
+    done = False
+    for i, first in enumerate(factors):
+        base, exponent = first.as_base_exp()
+        if not isinstance(base, Gamma) or not isinstance(exponent, Integer) or base.args[0].free_symbols \
+                or base.args[0].is_extended_real is not False:
+            continue
+        u = as_expr(base.args[0])
+        for j in range(i + 1, len(factors)):
+            other, other_exponent = factors[j].as_base_exp()
+            if not isinstance(other, Gamma) or other_exponent != exponent \
+                    or not isinstance((u + as_expr(other.args[0])).expand(), Integer):
+                continue
+            reduced = gammasimp(base * other)
+            if reduced.has(Gamma):
+                continue
+            factors[i] = reduced.expand()**exponent
+            factors[j] = Integer(1)
+            done = True
+            break
+    return mul(*factors) if done else e
+
+
+def _without_vanishing_terms(e: Expr, x: Symbol) -> Optional[Expr]:
+    """The limit at ``x = oo`` of ``e``, which the algorithm did not find,
+    without its terms (in the tractable form) whose modulus tends to 0:
+    0 when that of ``e`` does; ``None`` when there is no such term or the
+    rest has no limit either. (``erf((1 + I)*x)`` is ``1 -
+    _erfs(z)*exp(-z**2)``, whose second term turns without end and tends
+    to 0.)"""
+    from .add import add
+    from .rewriting import rewrite_tractable
+    if _vanishing_modulus(e, x):
+        return Integer(0)
+    rewritten = rewrite_tractable(e, x)
+    if not isinstance(rewritten, Expr):
+        return None
+    terms = Add.make_args(rewritten.expand())
+    if len(terms) < 2:
+        return None
+    kept = [t for t in terms if not _vanishing_modulus(t, x)]
+    if len(kept) == len(terms):
+        return None
+    try:
+        return limitinf(add(*kept), x)
+    except (NotImplementedError, PoleError, ValueError):
+        return None
+
+
+def _vanishing_modulus(e: Expr, x: Symbol) -> bool:
+    """Whether the modulus of ``e``, not known to be real, tends to 0 at
+    ``x = oo``: then ``e`` does (``gamma(I*x)``, whose exponential of a
+    complex exponent has no sign for the algorithm, and whose modulus is
+    ``exp((loggamma(I*x) + loggamma(-I*x))/2)``)."""
+    from sympy_extras.functions.elementary.complexes import Abs
+    if e.is_extended_real is True:
+        return False
+    try:
+        return _is_number(limitinf(Abs(e), x), 0)
+    except (NotImplementedError, PoleError, ValueError):
+        return False
+
+
 # PORTED FROM SYMPY: sympy/series/gruntz.py:gruntz
 def gruntz(e: Expr, z: Symbol, z0: Expr, dir: str = "+") -> Expr:
     """The limit of ``e`` as ``z`` goes to ``z0`` from ``dir`` by Gruntz's
@@ -832,7 +997,16 @@ def gruntz(e: Expr, z: Symbol, z0: Expr, dir: str = "+") -> Expr:
     tractable form (``bernoulli``, ``bell``, ``subfactorial``, ...) raises
     ``PoleError`` at an argument going to an infinity, so that ``limit``
     leaves the limit unevaluated (docs/conventions.md, "Limits of
-    functions of unknown growth").
+    functions of unknown growth"). So does a function which grows
+    exponentially in its argument (Kelvin, Struve L, Whittaker, ...) or
+    is taken off the rays of its asymptotic series, unless it has a
+    tractable form there (incomplete gamma, Shi/Chi, Struve, the zeta
+    functions of an order going to ``oo``, ``polylog`` at ``-oo``); when
+    the sign of a complex exponent is unknown but the modulus goes to 0
+    the limit is 0; in the result, the gamma functions of a pair of
+    complex constants adding up to an integer are replaced by the
+    reflection formula (docs/conventions.md, "Limits of special
+    functions").
 
     Examples
     ========
@@ -865,8 +1039,14 @@ def gruntz(e: Expr, z: Symbol, z0: Expr, dir: str = "+") -> Expr:
         e0 = e.subs(z, z0 + 1 / ahead)
     else:
         raise NotImplementedError("dir must be '+' or '-'")
-    r = limitinf(e0, ahead)
+    try:
+        r = limitinf(e0, ahead)
+    except NotImplementedError:
+        without = _without_vanishing_terms(e0, ahead)
+        if without is None:
+            raise
+        r = without
     back = rewrite_tractable(r, None, intractable=True)
     if not isinstance(back, Expr):
         raise TypeError("an expression is expected")
-    return back
+    return _reflected_gamma_pairs(back)

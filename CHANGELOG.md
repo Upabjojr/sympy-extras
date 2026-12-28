@@ -8,6 +8,31 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Added (limits round, task LA)
+
+- Wrong limits fixed: `(x**x/gamma(x + 1))**(1/x)` at `oo` was `oo` and is
+  `E`, `(gamma(2*x + 1)/(gamma(x + 1)*x**x))**(1/x)` was 0 and is `4/E`
+  (a power of the expansion variable hidden in the leading coefficient,
+  `exp(1 - x)`, is now folded into the exponent; `limit_seq((n**n/
+  factorial(n))**(1/n), n)` is `E`); `zeta(x, 1/4)/4**x`,
+  `(zeta(x, 1/4) - zeta(x, 3/4))/4**x` and `lerchphi(-1, x, 1/2)/2**x` were 0
+  and are 1; `beta(x, x)*4**x*sqrt(x)` was `oo` and is `2*sqrt(pi)`;
+  `Shi(x)*x*exp(-x)` was 0 and is 1/2; `struvel(0, x)*sqrt(x)*exp(-x)` was
+  0 and is `1/sqrt(2*pi)`; `ber(0, x)*sqrt(x)*exp(-x/sqrt(2))` and
+  `whitm(0, 1/2, x)*exp(-x/2)` were 0 and stay unevaluated (functions which
+  are not in the growth class of their argument).
+- New limits: `4**x*(zeta(2*x) - 1)` (1), the zeta, Hurwitz, Lerch, eta and
+  polylog functions as the order goes to `oo`; `lowergamma(a, x)`,
+  `uppergamma(a, x)*exp(x)/x**(a - 1)` and `expint` at `oo`; `Shi`, `Chi`;
+  `struveh` and `struvel` at `oo`; `polylog(n, -x)` at `oo` beyond the
+  leading term (`polylog(2, -x) + log(x)**2/2` is `-pi**2/6`);
+  `Abs(gamma(I*x))*exp(pi*x/2)*sqrt(x)` (`sqrt(2*pi)`), `loggamma` and
+  `polygamma` along rays off the negative axis; `gamma(I*x)` (0, was
+  `gamma(oo*I)`); `erf` and `erfc` along complex rays; `limit_seq(Product(1 + 1/k**2,
+  (k, 1, n)), n)` is `sinh(pi)/pi` (reflection formula on conjugate gamma
+  pairs in results). The rules are in docs/conventions.md, "Limits of
+  special functions".
+
 ### Fixed (after the summation round)
 
 - The sum of a rational function with two complex poles from a start far

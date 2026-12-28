@@ -222,8 +222,10 @@ def test_generic_leading_terms_match_sympy() -> None:
     assert checked > 100
     # the leading terms from the series where an argument vanishes, where the function is infinite and
     # where an argument goes to an infinity and the function has an asymptotic series (DLMF): SymPy has
-    # NotImplementedError or the function itself (elliptic_k on the side of m below its cut, as mpmath)
+    # NotImplementedError or the function itself (elliptic_k on the side of m below its cut, as mpmath; the
+    # helper _erfs, 1/(sqrt(pi)*z) at an infinite z, limits round LA)
     assert differences == {
+        '_erfs(1/x)': ('_erfs(1/x)', 'x/sqrt(pi)'),
         'airyai(1/x)': ('airyai(1/x)', 'x**(1/4)*exp(-2/(3*x**(3/2)))/(2*sqrt(pi))'),
         'airybi(1/x)': ('airybi(1/x)', 'x**(1/4)*exp(2/(3*x**(3/2)))/sqrt(pi)'),
         'elliptic_e(1/x)': ('elliptic_e(1/x)', 'I/sqrt(x)'),

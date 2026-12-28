@@ -278,6 +278,64 @@ Limit((2*pi)**(2*k)*bernoulli(2*k)/factorial(2*k), k, oo, dir='-')
 
 ```
 
+### Limits of special functions
+
+Gruntz's algorithm needs, for each function, either the growth class of its
+argument (a function which stays between two powers of it) or a form in
+exponentials and helpers with asymptotic series. Here:
+
+- A function whose growth is exponential in its argument, or which is taken
+  off the rays where its asymptotic series holds, is not put in the class of
+  its argument: the limit stays unevaluated. These are the Kelvin functions,
+  `struvel`, the Whittaker and parabolic cylinder functions, `besseli` and
+  `besselk` of complex arguments, `Shi`, `Chi`, `expint` and others when no
+  form below applies, and the Bessel, Hankel, Airy, Struve H, Anger-Weber,
+  sine/cosine and Fresnel integrals at an argument going to a complex
+  infinity. SymPy's rule put them in that class, and the limits of
+  `ber(0, x)*sqrt(x)*exp(-x/sqrt(2))`, which oscillates, and of
+  `whitm(0, 1/2, x)*exp(-x/2)`, which is 1, were 0 (SymPy returns 0 for
+  `Shi(x)*x*exp(-x)`, whose limit is 1/2).
+- At infinity the forms are: `uppergamma(a, z)`, `expint(nu, z)` and, for a
+  positive `a`, `lowergamma(a, z)` through the series of `z**(1 - a)*exp(z)*
+  uppergamma(a, z)` (DLMF 8.11.2); `Shi` and `Chi` through `Ei` (`Chi(-oo)` is
+  `oo`, its real part); `struveh` and `struvel` of rational order through
+  `bessely` and `besseli` and the series of DLMF 11.6.1-2; `zeta(s, a)`,
+  `dirichlet_eta(s)`, `lerchphi(z, s, a)` and `polylog(s, z)` as `s` goes to
+  `oo`, for a positive constant `a` and a constant `z` with `|z| <= 1` or real
+  `z <= 1`, through their first terms `a**(-s) + z*(a + 1)**(-s)`; and
+  `polylog(n, z)` for a positive integer `n` and real `z` going to `-oo`, by
+  the inversion formula (a polynomial in `log(-z)`). The zeta functions of an
+  order going to infinity otherwise stay unevaluated.
+- `Abs`, `re` and `im` of a function whose conjugate is known are written
+  with the conjugate (`Abs(gamma(I*x))**2 = gamma(I*x)*gamma(-I*x)`), and
+  Stirling's series of `loggamma` and the series of `polygamma` are used
+  along every ray off the negative real axis (`digamma(I*x) - log(x)` tends
+  to `I*pi/2`).
+- When the algorithm cannot tell the sign of a complex exponent but the
+  modulus of the expression goes to 0, the limit is 0 (`gamma(I*x)` at `oo`;
+  it was `gamma(oo*I)`). Terms whose modulus goes to 0 are dropped likewise.
+- `erf(z)` and `erfc(z)` along a ray `z = c*x` with `|arg(c)| <= pi/4` tend to
+  1 and 0, along the opposite rays to -1 and 2 (DLMF 7.12.1); along the other
+  rays they grow and the limit stays unevaluated.
+- In a result, a product `gamma(u)*gamma(v)` of complex constants with `u + v`
+  an integer is replaced by the reflection formula: the limit of the product
+  of `1 + 1/k**2` is `sinh(pi)/pi`, not `1/(gamma(1 - I)*gamma(1 + I))`. The
+  gamma functions of real arguments are left as they are.
+
+```python
+>>> from sympy_extras.core import I
+>>> from sympy_extras.functions import Shi, erf, gamma, polylog, log, zeta
+>>> limit(zeta(x, Rational(1, 4))/4**x, x, oo)
+1
+>>> limit(polylog(2, -x) + log(x)**2/2, x, oo)
+-pi**2/6
+>>> limit(Shi(x)*x*exp(-x), x, oo)
+1/2
+>>> limit(gamma(I*x), x, oo), limit(erf((1 + I)*x), x, oo)
+(0, 1)
+
+```
+
 ### Matrices are generic
 
 `rank`, `rref`, `linear_solve`, the decompositions and the eigenvalues give
