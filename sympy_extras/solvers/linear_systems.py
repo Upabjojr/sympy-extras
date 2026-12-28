@@ -150,7 +150,6 @@ References
 Examples
 ========
 
->>> import sympy_extras.interop  # SymPy's integrate (the *_of_core functions)
 >>> from sympy_extras.core import Symbol
 >>> from sympy_extras.matrices.dense import ExprMatrix
 >>> from sympy_extras.solvers.linear_systems import dsolve_system
@@ -1326,7 +1325,6 @@ class LinearSystemSolution:
     Examples
     ========
 
-    >>> import sympy_extras.interop  # SymPy's integrate (the *_of_core functions)
     >>> from sympy_extras.core import Symbol, symbols
     >>> from sympy_extras.matrices.dense import ExprMatrix
     >>> from sympy_extras.solvers.linear_systems import dsolve_system
@@ -1407,7 +1405,6 @@ def dsolve_system(A: ExprMatrix, x: Symbol, b: Optional[ExprMatrix] = None) -> L
     Examples
     ========
 
-    >>> import sympy_extras.interop  # SymPy's integrate (the *_of_core functions)
     >>> from sympy_extras.core import Symbol
     >>> from sympy_extras.matrices.dense import ExprMatrix
     >>> from sympy_extras.solvers.linear_systems import dsolve_system
@@ -1592,7 +1589,6 @@ def dsolve_linear_system(A: ExprMatrix, x: Symbol) -> list[ExprMatrix]:
     Examples
     ========
 
-    >>> import sympy_extras.interop  # SymPy's integrate (the *_of_core functions)
     >>> from sympy_extras.core import Symbol
     >>> from sympy_extras.matrices.dense import ExprMatrix
     >>> from sympy_extras.solvers.linear_systems import dsolve_linear_system

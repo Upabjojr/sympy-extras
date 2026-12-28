@@ -80,7 +80,6 @@ References
 Examples
 ========
 
->>> import sympy_extras.interop  # the routes of the native solvers which reach SymPy, if any
 >>> from sympy_extras.core import Function, Symbol
 >>> from sympy_extras.solvers.nonlinear_ode import dsolve_nonlinear
 >>> x = Symbol('x')
@@ -564,7 +563,6 @@ def total_antiderivative(expression: Basic, f: AppliedUndef, timeout: Optional[f
     Examples
     ========
 
-    >>> import sympy_extras.interop  # the routes of the native integration which reach SymPy, if any
     >>> from sympy_extras.core import Function, Symbol
     >>> from sympy_extras.solvers.nonlinear_ode import total_antiderivative
     >>> x = Symbol('x')
@@ -1146,7 +1144,6 @@ def dsolve_nonlinear(ode: Basic, f: AppliedUndef, check: bool = True, timeout: O
     Examples
     ========
 
-    >>> import sympy_extras.interop  # the routes of the native solvers which reach SymPy, if any
     >>> from sympy_extras.core import Function, Symbol
     >>> from sympy_extras.solvers.nonlinear_ode import dsolve_nonlinear
     >>> x = Symbol('x')

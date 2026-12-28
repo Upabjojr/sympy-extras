@@ -1451,7 +1451,6 @@ def dsolve_linear(equation: Basic, f: AppliedUndef, use_kovacic: bool = True,
     Examples
     ========
 
-    >>> import sympy_extras.interop  # SymPy's integrate and dsolve (the *_of_core functions)
     >>> from sympy_extras.core import Function, Symbol, symbols
     >>> from sympy_extras.solvers.linear_ode import dsolve_linear
     >>> x = Symbol('x')
