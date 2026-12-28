@@ -12,6 +12,8 @@ function (see AGENTS.md).
 | --- | --- | --- |
 | [A disjunction with an undefined part, in `solve`](#a-disjunction-with-an-undefined-part) | the point is no solution | `domain_rule='branch'` |
 | [A single relation with an undefined side](#a-relation-with-an-undefined-side) | it does not hold | substitute the point |
+| [Terms which cancel in a relation](#terms-which-cancel-in-a-relation) | their conditions of definition stay | solve the difference of the sides |
+| [A coefficient of unknown sign in `solve_inequality`](#a-coefficient-of-unknown-sign-in-solve_inequality) | not divided out | state its sign |
 | [A disjunction with an undefined part, in `simplify`](#simplify-reads-each-relation-on-its-own) | each relation on its own | `solve` |
 | [Isolated values of the parameters](#isolated-values-of-the-parameters) | cases in the answer | `special_values=False` (`indefinite_integral`) |
 | [Parameters in limits](#limits-are-generic) | generic value | `cases=True` |
@@ -144,6 +146,56 @@ substitution compares the value `zoo` of `1/0` with -1.
 Ne(x, -1) & Ne(x, 0)
 >>> Ne(1/x, -1).subs(x, 0)
 True
+
+```
+
+### Terms which cancel in a relation
+
+A term of a relation which is undefined at a point makes the relation
+undefined there, also when it cancels in the difference of the sides:
+`1/x < 1 + 1/x` does not hold at 0, `sqrt(x) + x > sqrt(x) - 1` does not
+hold for `x < 0`, and `tan(x) < oo` holds where `tan(x)` is defined. This is
+the rule of the previous section; the solvers read a relation as
+`lhs - rhs op 0`, so the conditions of definition which that difference lost
+(`sympy_extras.solvers.domainrule.lost_conditions`) are written beside it, in
+`solve`, `solveset`, `solve_transcendental` and `solve_inequality`. SymPy
+returns all the real numbers, or `True`, for these (sympy/sympy#32063 IT2).
+To get its answer, solve the difference of the sides.
+
+```python
+>>> from sympy_extras.functions import log
+>>> solve(1/x < 1 + 1/x, x, domain=Reals)
+Union(Interval.open(-oo, 0), Interval.open(0, oo))
+>>> solve(sqrt(x) + x > sqrt(x) - 1, x, domain=Reals), solve(log(x) < oo, x, domain=Reals)
+(Interval(0, oo), Interval.open(0, oo))
+>>> solve(1/x - (1 + 1/x) < 0, x, domain=Reals)
+Interval(-oo, oo)
+
+```
+
+### A coefficient of unknown sign in `solve_inequality`
+
+`solve_inequality` (SymPy's `_solve_inequality`, used by `Piecewise` for its
+conditions) divides an inequality by the coefficient of the unknown only
+when the coefficient is known positive or known negative, which also makes
+it finite. Otherwise the relation is returned as it is: `x/y**2 > 1` for a
+real `y` (the coefficient `1/y**2` is infinite at `y = 0`), `p*x > 1` for an
+`extended_positive` `p`. SymPy took a coefficient which is not known
+positive for a negative one and reversed the relation (sympy/sympy#32063
+IA1). A value of the unknown where a denominator which the result lost
+vanishes is excluded unless it is known not to satisfy the result
+(sympy/sympy#32063 IA5). To have the relation solved, state the sign
+(`positive=True`).
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.solvers.inequalities import solve_inequality
+>>> u, v = Symbol('u', real=True), Symbol('v', real=True)
+>>> p, q = Symbol('p', extended_positive=True), Symbol('q', positive=True)
+>>> solve_inequality(u/v**2 > 1, u), solve_inequality(p*u > 1, u), solve_inequality(q*u > 1, u)
+(u/v**2 > 1, p*u > 1, u > 1/q)
+>>> solve_inequality(u*(v/u - 1) < 0, u)
+(u > v) & Ne(u, 0)
 
 ```
 

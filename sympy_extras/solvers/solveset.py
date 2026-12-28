@@ -2116,6 +2116,13 @@ def solveset(relation: Boolean, x: Symbol, domain: Set, *, generic: bool = False
     >>> solveset(Eq(log(x) + log(x - 1), log(2)), x, Reals)
     {2}
 
+    Over the reals a relation holds only where its sides are defined,
+    also when terms cancel in their difference (sympy/sympy#32063 IT2):
+
+    >>> from sympy_extras.core import sqrt
+    >>> solveset(sqrt(x) + x > sqrt(x) - 1, x, Reals)
+    Interval(0, oo)
+
     The values of the parameters at which a formula fails get cases of
     their own: a vanishing leading coefficient, a slope ``c`` of
     ``g(c*x + d) = r`` which vanishes, the degenerate values of Cardano's
@@ -2146,6 +2153,16 @@ def solveset(relation: Boolean, x: Symbol, domain: Set, *, generic: bool = False
         found = _solve_real(relation, x, generic)
         if found is None:
             return unsolved
+        from .domainrule import lost_conditions
+        lost = lost_conditions(relation, {x} | {s for s in relation.free_symbols
+                                                if isinstance(s, Symbol) and s.is_real is True})
+        if lost:
+            # (the conditions of definition of the terms which cancelled in the difference of the sides, which
+            # _solve_real solves: sqrt(x) + x > sqrt(x) - 1 was Interval.open(-1, oo), sympy/sympy#32063 IT2)
+            defined = _formula_solver(and_(*lost), x)
+            if defined is None:
+                return unsolved
+            found = intersection(found, defined)
         return found if isinstance(domain, RealsClass) else intersection(found, domain)
     if relation.rel_op != '==':
         return unsolved
