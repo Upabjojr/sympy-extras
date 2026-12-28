@@ -325,8 +325,13 @@ def test_classify_point() -> None:
     points: list[Expr] = [ONE, ZERO, oo, -oo, a]
     for equation in (BESSEL, AIRY, y.diff(x, 2) + exp(x)*y, x**2*y.diff(x) + y):
         for point in points:
-            expected = Symbol(series_ode.classify_point(equation, y, point))
-            assert call('classify_point', equation, y, point) == expected, (equation, point)
+            try:
+                expected = series_ode.classify_point(equation, y, point)
+            except ValueError as error:  # exp(x) has no Laurent series at oo
+                with pytest.raises(ValueError, match=re.escape(str(error))):
+                    call('classify_point', equation, y, point)
+                continue
+            assert call('classify_point', equation, y, point) == Symbol(expected), (equation, point)
     for bad in (y.diff(x) - y**2, y - x):
         with pytest.raises(ValueError):
             series_ode.classify_point(bad, y)

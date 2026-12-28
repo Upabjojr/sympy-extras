@@ -22,6 +22,7 @@ use crate::solvers::linear_ode::{has_integral, normal};
 use crate::solvers::names::{free_name, is_constant_name, name_of, names_in, Aside};
 use crate::solvers::nonlinear_ode::reduced_solutions;
 use crate::solvers::second_order::ode_symmetries;
+use crate::solvers::special_check::solves_by_special_odes;
 use crate::solvers::undefinedpartials::UndefinedPartials;
 
 type R = PolyResult<Basic>;
@@ -1635,14 +1636,6 @@ fn verified_first_order_solutions(ode: &Basic, y: &Basic, check: bool, timeout: 
         }
     }
     Ok(kept)
-}
-
-// ---------------------------------------------------------------------------
-// the functions of the modules which the other areas of the wave port
-
-// WAVE17: owned by linear (crate::solvers::special_check::solves_by_special_odes)
-fn solves_by_special_odes(_equation: &Basic, _f: &Basic, _value: &Basic, _seconds: f64) -> PolyResult<bool> {
-    Ok(false)
 }
 
 #[cfg(test)]

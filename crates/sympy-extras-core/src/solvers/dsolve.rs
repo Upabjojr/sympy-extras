@@ -158,7 +158,7 @@ fn order(e: &Basic, f: &Basic) -> PolyResult<u64> {
 }
 
 /// `n` constants `C1, C2, ...` not in `taken` (`_constants`).
-fn constants(taken: &BTreeSet<Basic>, n: usize) -> Vec<Basic> {
+pub(crate) fn constants(taken: &BTreeSet<Basic>, n: usize) -> Vec<Basic> {
     let names: BTreeSet<String> = taken.iter().map(|s| s.to_string()).collect();
     let mut result: Vec<Basic> = Vec::new();
     let mut k: usize = 1;

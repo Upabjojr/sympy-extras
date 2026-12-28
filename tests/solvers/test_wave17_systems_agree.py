@@ -223,8 +223,8 @@ def test_errors_agree() -> None:
             with pytest.raises(ValueError):
                 solve(equations, functions)
     for check in (_check_ode_system, ode_systems.check_ode_system):
-        with pytest.raises(ValueError):
-            check([Eq(x.diff(t), x)], [Eq(z, C1)])
+        # (a family of another function is no solution)
+        assert check([Eq(x.diff(t), x)], [Eq(z, C1)]) is False
 
 
 def test_polynomial_first_integrals_agree() -> None:

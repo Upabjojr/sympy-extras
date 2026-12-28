@@ -16,6 +16,7 @@ from sympy_extras.core import Eq, Function, Integer, Rational, Symbol, Tuple, oo
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.functions import cos, exp, log, sin
+from sympy_extras.settings import settings
 from sympy_extras.solvers import ivp, ode, pde
 from sympy_extras.solvers.ivp import Condition
 from sympy_extras.solvers.tests import (test_ode_native, test_ode_round_OE, test_sympy_issue_31275_sweep_v216_v311,
@@ -88,8 +89,10 @@ def _dsolve_lie(equation: Any, y: Any, degree: int = 2, check: bool = True, spec
                       _flag(special_values)).args)
 
 
-def _check(equation: Any, solution: Any, y: Any) -> Optional[bool]:
-    found = _call('first_order', 'check_ode_solution', equation, solution, y, _flag(True))
+def _check(equation: Any, solution: Any, y: Any, solve_for_func: bool = True) -> Optional[bool]:
+    # (the settings of Python are not those of the port: the numerical checks are passed on)
+    found = _call('first_order', 'check_ode_solution', equation, solution, y, _flag(solve_for_func),
+                  _flag(settings.numerical_checks))
     return None if found is None else str(found).lower() == 'true'
 
 

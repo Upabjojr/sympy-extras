@@ -9082,10 +9082,18 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     .map_err(e)?
                     .map(tuple)
                     .unwrap_or_else(none),
-                "check_ode_solution" => od::check_ode_solution(&a[1], &a[2], &a[3], timeout, flag(&a[4]))
-                    .map_err(e)?
-                    .map(boolean)
-                    .unwrap_or_else(none),
+                // (equation, solution, y, solve_for_func[, numerical_checks])
+                "check_ode_solution" => {
+                    let changes = sympy_extras_core::settings::Changes {
+                        numerical_checks: a.get(5).map(flag),
+                        ..Default::default()
+                    };
+                    let _guard = sympy_extras_core::settings::configure(&changes).map_err(e)?;
+                    od::check_ode_solution(&a[1], &a[2], &a[3], timeout, flag(&a[4]))
+                        .map_err(e)?
+                        .map(boolean)
+                        .unwrap_or_else(none)
+                }
                 "dsolve_lie" => tuple(
                     od::dsolve_lie(
                         &a[1],

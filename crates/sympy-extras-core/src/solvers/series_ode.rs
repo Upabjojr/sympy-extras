@@ -181,18 +181,7 @@ fn value_errors_as_none<T>(value: PolyResult<T>) -> PolyResult<Option<T>> {
 fn symbols_of(e: &Basic) -> BTreeSet<Basic> {
     e.free_symbols().into_iter().filter(|s| s.is_symbol()).collect()
 }
-// WAVE17: owned by distributions (`dsolve::constants` is private: this copy goes
-// when it is `pub(crate)`)
-/// `n` constants `C1, C2, ...` not in `taken` (`dsolve._constants`).
-fn new_constants(taken: &BTreeSet<Basic>, n: usize) -> Vec<Basic> {
-    let names: BTreeSet<String> = taken.iter().map(|s| s.to_string()).collect();
-    (1..)
-        .map(|k| format!("C{}", k))
-        .filter(|name| !names.contains(name))
-        .take(n)
-        .map(|name| crate::core::symbol::Symbol::new(&name, &[]).0)
-        .collect()
-}
+
 fn has_derivative(e: &Basic) -> bool {
     e.preorder().iter().any(|n| matches!(n.head(), Head::Derivative))
 }
@@ -1402,7 +1391,8 @@ fn linear_series(
             symbols: Vec::new(),
         });
     }
-    let symbols: Vec<Basic> = new_constants(taken, computed.iter().map(|c| c.constants.len()).sum());
+    let symbols: Vec<Basic> =
+        crate::solvers::dsolve::constants(taken, computed.iter().map(|c| c.constants.len()).sum());
     // the series
     let mut basis: Vec<Basic> = Vec::new();
     let mut used: Vec<Basic> = Vec::new();
@@ -2014,7 +2004,7 @@ fn taylor_series(
     if branches.is_empty() {
         return Ok(Vec::new());
     }
-    let constants: Vec<Basic> = new_constants(taken, r);
+    let constants: Vec<Basic> = crate::solvers::dsolve::constants(taken, r);
     let mut found: Vec<SeriesSolution> = Vec::new();
     for right in &branches {
         let (terms, used, kind) = match taylor_terms(right, t, &jets, &constants, n.max(r))? {
