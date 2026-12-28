@@ -641,6 +641,41 @@ def _boundary_parts(condition: Boolean, parameters: set[Symbol]) -> list[Expr]:
     return parts
 
 
+def _between_cases(branches: Sequence[tuple[Expr, Boolean]], point: Point) -> bool:
+    """Whether the condition of every evaluated branch is false at the
+    point: it lies between the cases, and the value there is the
+    fallback's."""
+    for e, condition in branches:
+        if _unevaluated(e):
+            continue
+        try:
+            at = _replaced_boolean(condition, point)
+        except TypeError:
+            return False
+        if not isinstance(at, BooleanFalse):
+            return False
+    return True
+
+
+def _same_point(first: Point, second: Point) -> bool:
+    """Whether two points of the same parameters have the same numerical
+    values (``CRootOf(a**3 - 3*a + 1, 1)`` and ``2*cos(2*pi/9)``); points
+    with symbols in their values only when they are equal."""
+    from sympy_extras._numeric import reliable_complex
+    if set(first) != set(second):
+        return False
+    for p, v in first.items():
+        w = second[p]
+        if v == w:
+            continue
+        if v.free_symbols or w.free_symbols:
+            return False
+        x, y = reliable_complex(v, 20), reliable_complex(w, 20)
+        if x is None or y is None or abs(x - y) > 1e-12*max(1.0, abs(x)):
+            return False
+    return True
+
+
 #: the key of the zeros of a part: the part, the parameters, the windows
 _ZerosKey = tuple[Expr, frozenset[Symbol], tuple[tuple[Symbol, tuple[float, float]], ...]]
 
@@ -1688,9 +1723,10 @@ def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: 
     *condition* of a branch is undefined or excludes a point (a zero of
     the base of a negative power in it, ``a**(-2) > 0`` at ``a = 0``;
     the point of ``Ne(a, 0)``; the end of a strict inequality, ``c = 0``
-    of ``c > 0``, between two open cases) are candidates as well: the
-    value is left to the fallback there, and the problem at the point
-    decides.
+    of ``c > 0``, between two open cases, when every evaluated branch
+    leaves it out and it is no other candidate in another form) are
+    candidates as well: the value is left to the fallback there, and the
+    problem at the point decides.
 
     ``settled`` are the conditions of branches whose points the caller
     has found: they are not looked into. At most ``max_points`` points
@@ -1737,9 +1773,15 @@ def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: 
             if point not in points:
                 points.append(point)
         if condition_points:
-            ends = _condition_parts(holds, set(parameters)) + _boundary_parts(holds, set(parameters))
-            for point in _points_of(ends, parameters, assumptions, deadline):
+            for point in _points_of(_condition_parts(holds, set(parameters)), parameters, assumptions, deadline):
                 if point not in points:
+                    points.append(point)
+            for point in _points_of(_boundary_parts(holds, set(parameters)), parameters, assumptions, deadline):
+                # (only a point which every case leaves out, and not again in another form: the end q = 0 of q > 0
+                # in the cases of Abs(x) over (p, q), which p <= 0 and p >= 0 cover, was a case of its own, and
+                # a = CRootOf(a**3 - 3*a + 1, 1) repeated a = 2*cos(2*pi/9))
+                if point not in points and _between_cases(branches, point) \
+                        and not any(_same_point(point, other) for other in points):
                     points.append(point)
         # the zeros of the coefficients on which the roots by the formulas of Cardano and Ferrari in the branch
         # may be 0/0 (the bug: the general solution of y(4) + 2*a*y(1) - 3*y = 0 by the Ferrari roots of its
