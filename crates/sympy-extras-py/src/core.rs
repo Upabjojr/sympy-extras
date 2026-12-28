@@ -4823,7 +4823,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 }
                 "qhyper" => {
                     // (qhyper, name, args...): the functions of concrete/qhyper.rs
-                    use sympy_extras_core::concrete::qhyper as qh;
+                    use sympy_extras_core::concrete::{qhyper as qh, qsums as qs};
                     let label = |t: &str| sympy_extras_core::core::Symbol::new(t, &[]).0;
                     let flag = |b: &Basic| b.to_string() == "True";
                     let number = |b: &Basic| -> PyResult<usize> {
@@ -4850,6 +4850,23 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                                 Some(z) => tuple(vec![tuple(z.coefficients), z.certificate]),
                             }
                         }
+                        // the functions of concrete/qsums.rs
+                        "q_bases" => tuple(qs::q_bases(&a[2], &a[3]).map_err(e)?),
+                        "q_normal" => qs::q_normal(&a[2], &a[3], &a[4..]).map_err(e)?,
+                        "q_product" => {
+                            let start: i64 = a[5]
+                                .to_string()
+                                .parse::<i64>()
+                                .map_err(|_| pyo3::exceptions::PyValueError::new_err("a start"))?;
+                            optional(qs::q_product(&a[2], &a[3], &a[4], start).map_err(e)?)
+                        }
+                        "qzeilberger_sum" => {
+                            optional(qs::qzeilberger_sum(&a[2], (&a[3], &a[4], &a[5]), &a[6], None).map_err(e)?)
+                        }
+                        "q_infinite_sum" => {
+                            optional(qs::q_infinite_sum(&a[2], (&a[3], &a[4], &a[5]), &a[6]).map_err(e)?)
+                        }
+                        "q_sum" => optional(qs::q_sum(&a[2], &a[3], &a[4], &a[5]).map_err(e)?),
                         other => {
                             return Err(pyo3::exceptions::PyValueError::new_err(format!(
                                 "unknown qhyper call {}",
@@ -8354,13 +8371,21 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
         }
         "eulersums" => {
             // (euler_sum, p, q) | (polygamma_series, term, n, lower) |
-            // (polygamma_integral_representation, term, n) -> an expression or NONE
+            // (polygamma_integral_representation, term, n) | (zeta_ones | alternating_euler_sum, p, q) |
+            // (quadratic_euler_sum, q) | (harmonic_series | zeta_value_series, term, k, lower) |
+            // (euler_series_method, term, k, a, b) -> an expression or NONE
             use sympy_extras_core::concrete::eulersums as eu;
             let none = || sympy_extras_core::core::Symbol::new("NONE", &[]).0;
             let small = |b: &Basic| -> i64 { b.to_string().parse().unwrap_or(0) };
             let found = match a[0].to_string().as_str() {
                 "euler_sum" => eu::euler_sum(small(&a[1]), small(&a[2])),
                 "polygamma_series" => eu::polygamma_series(&a[1], &a[2], &a[3]),
+                "zeta_ones" => eu::zeta_ones(small(&a[1]), small(&a[2])).map(Some),
+                "alternating_euler_sum" => eu::alternating_euler_sum(small(&a[1]), small(&a[2])),
+                "quadratic_euler_sum" => eu::quadratic_euler_sum(small(&a[1])),
+                "harmonic_series" => eu::harmonic_series(&a[1], &a[2], &a[3]),
+                "euler_series_method" => eu::euler_series_method(&a[1], &a[2], &a[3], &a[4]),
+                "zeta_value_series" => sympy_extras_core::concrete::zetasums::zeta_value_series(&a[1], &a[2], &a[3]),
                 _ => eu::polygamma_integral_representation(&a[1], &a[2]),
             }
             .map_err(e)?;

@@ -25,8 +25,12 @@ pub fn methods() -> Vec<SumMethod> {
     vec![
         // rational functions (and (-1)**k times one) by the polygamma functions of their poles
         super::rational::polygamma_sum,
+        // Euler sums (harmonic numbers and polygamma functions) and series of zeta values
+        super::eulersums::euler_series_method,
         // a Piecewise with conditions in the index (the cases an inner sum leaves in the index of a double sum)
         super::multisums::piecewise_sum,
+        // q-hypergeometric terms (q-Gosper, q-Zeilberger, the q-summation theorems)
+        super::qsums::q_sum,
     ]
 }
 
