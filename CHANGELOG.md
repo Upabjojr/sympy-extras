@@ -149,6 +149,14 @@ remove public functions. Breaking changes are listed here when they happen.
 - The homogeneous `x*y' = y + sqrt(x**2 + y**2)` solution did not solve
   the equation at `x < 0` (`log(x)` of a negative `x`, multiplied by the
   sign of `x`, in the inversion of `dsolve`'s homogeneous hint).
+- An implicit solution made explicit on the principal branch of
+  `LambertW` alone, when the branch -1 was real at too few sample points
+  to be checked, lost a family: `y + (x*log(y/x) - 2*x)*y' = 0` now has
+  both branches (sympy/sympy#31275 V246), and a relation whose branch -1
+  cannot be checked stays implicit. `solve_ode(..., explicit=False)`
+  keeps the relations; `solve_ode_system` uses it for its orbits, so the
+  Lotka–Volterra system has its first integral again instead of two
+  LambertW families with a quadrature.
 
 ### Added (ODE round, task OD)
 

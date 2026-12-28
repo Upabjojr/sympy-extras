@@ -1068,7 +1068,8 @@ def _orbits(problem: _Problem, P: Expr, Q: Expr, u: Symbol, v: Symbol, first: in
     s = Dummy('s')
     g = Function(jets.functions[second].name)(s)
     slope = _tidied(_replaced(Q/P, {u: s, v: g}))
-    orbits = solve_ode(g.diff(s) - slope, g, timeout=problem.timeout, special_values=False)
+    # (an implicit orbit is a first integral: kept as it is, not made explicit on branches)
+    orbits = solve_ode(g.diff(s) - slope, g, timeout=problem.timeout, special_values=False, explicit=False)
     found: list[_BlockSolution] = []
     fu, fv = jets.functions[first], jets.functions[second]
     quadratures = _Quadratures()

@@ -119,7 +119,7 @@ function (see AGENTS.md).
 | [Steps and point masses in linear ODEs](#steps-and-point-masses-in-linear-odes) | `x` real, the solution in the sense of distributions, in the family of the right-hand side | `step_form(...).as_piecewise()` |
 | [The Laplace transform method](#the-laplace-transform-method) | initial values at `0-`, the solution on `t > 0`, generic parameters | `solve_ode` for the whole line |
 | [`piecewise_fold` and bound variables](#piecewise_fold-and-bound-variables) | a condition on a bound variable stays inside | none |
-| [Implicit solutions of first order equations](#implicit-solutions-made-explicit) | explicit when every branch solves the equation wherever it is real (both real branches of `LambertW`, no translates by a period); `asin(y) = C1 + x` stays implicit | `dsolve_first_order`: the relation |
+| [Implicit solutions of first order equations](#implicit-solutions-made-explicit) | explicit when every branch solves the equation wherever it is real (both real branches of `LambertW`, the relation kept when the branch -1 cannot be checked; no translates by a period); `asin(y) = C1 + x` stays implicit | `solve_ode(..., explicit=False)`, `dsolve_first_order`: the relation |
 | [Singular solutions of first order equations](#singular-solutions-of-equations-of-higher-degree) | listed after the general solutions, when real somewhere and no member of a family | the first solution only |
 | [Bernoulli's equation with a fractional power](#bernoullis-equation-with-a-fractional-power) | the relation `y**(1 - n) = v` | `y = v**(1/(1 - n))` where `v` is on the branch |
 | [Parameters in special function solutions of linear equations](#parameters-in-special-function-solutions-of-linear-equations) | generic in a symbolic exponent difference; cases of the lattice when it is a known integer, and where the `2F1` at the other point is undefined | substitute the values first |
@@ -3330,7 +3330,16 @@ would not.
 When a branch has the principal `LambertW(z)`, the branch
 `LambertW(z, -1)` (real for `-1/e < z < 0`) is listed after it if it
 passes the same checks: `y' = y/(x*(1 + y))` has `LambertW(C1*x)` and
-`LambertW(C1*x, -1)`. The translates of a branch by a period are not
+`LambertW(C1*x, -1)`. As that branch is real on a narrow region only, up
+to 240 sample points are tried for it; when it fails at a real point it
+is no solution and the principal branch is the whole inversion, and
+when fewer than three points make it real it was not checked and the
+relation stays implicit, as the principal branch alone would not be the
+general solution (`y + (x*log(y/x) - 2*x)*y' = 0` lost its family on the
+branch -1 so, sympy/sympy#31275 V246; it now has both). With
+`solve_ode(..., explicit=False)` the relations are kept as they are:
+`solve_ode_system` keeps its orbits so, as first integrals (the
+Lotka–Volterra orbit `x + y - log(x) - log(y) = C1`). The translates of a branch by a period are not
 listed: `atan(C1 + x)` stands for `atan(C1 + x) + k*pi`, as `solve`
 gives the principal branch of `atan` alone. A relation polynomial of
 degree three or more in `y` (or in the roots of expressions in `y`)

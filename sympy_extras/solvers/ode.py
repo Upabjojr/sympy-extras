@@ -1078,7 +1078,7 @@ def dsolve_lie(ode: Equation, y: AppliedUndef, degree: int = 2, basis: Sequence[
 
 def solve_ode(ode: Equation, y: AppliedUndef, degree: int = 2, check: bool = True,
               timeout: Optional[float] = DEFAULT_TIMEOUT, special_values: bool = True,
-              ics: Optional[ConditionsLike] = None) -> list[Eq]:
+              ics: Optional[ConditionsLike] = None, explicit: bool = True) -> list[Eq]:
     """Solve an ordinary differential equation with SymPy's ``dsolve``
     and, when that fails or takes more than ``timeout`` seconds, with the
     first order solvers of the package for an equation of first order
@@ -1110,6 +1110,15 @@ def solve_ode(ode: Equation, y: AppliedUndef, degree: int = 2, check: bool = Tru
     (``[]`` when none does; ``NotImplementedError`` when they cannot be
     applied).
 
+    An implicit solution ``F(x, y) = C1`` of a first order equation is
+    replaced by its explicit branches when every branch solves the
+    equation wherever it is real
+    (:func:`~sympy_extras.solvers.implicit_forms.explicit_forms`; see
+    ``docs/conventions.md``, "Implicit solutions made explicit"); with
+    ``explicit=False`` the relations are returned as they are (a first
+    integral, as the orbits of
+    :func:`~sympy_extras.solvers.ode_systems.solve_ode_system` want them).
+
     Examples
     ========
 
@@ -1125,18 +1134,19 @@ def solve_ode(ode: Equation, y: AppliedUndef, degree: int = 2, check: bool = Tru
     """
     if ics is not None:
         from .ivp import apply_conditions
-        return apply_conditions(solve_ode(ode, y, degree, check, timeout, special_values), ode, y, ics,
-                                _limit(timeout), special_values)
+        return apply_conditions(solve_ode(ode, y, degree, check, timeout, special_values, explicit=explicit), ode,
+                                y, ics, _limit(timeout), special_values)
     # (the bug: y' = C1*y + x lost its case C1 = 0, a symbol C1 being taken
     # for a constant of the solution)
     aside = Aside([ode, y])
     if aside.clashing:
-        return aside.back(solve_ode(aside.out(ode), aside.out(y), degree, check, timeout, special_values))
+        return aside.back(solve_ode(aside.out(ode), aside.out(y), degree, check, timeout, special_values,
+                                    explicit=explicit))
     limit = _limit(timeout)
     from .first_order import completed_solutions
-    found = completed_solutions(ode, _solve_ode(ode, y, degree, check, limit), y)
+    found = completed_solutions(ode, _solve_ode(ode, y, degree, check, limit), y, explicit)
     if special_values:
-        cased = solution_cases(found, ode, y, lambda at: solve_ode(at, y, degree, check, limit))
+        cased = solution_cases(found, ode, y, lambda at: solve_ode(at, y, degree, check, limit, explicit=explicit))
         if cased is not None:
             return cased
     return found
