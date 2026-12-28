@@ -39,10 +39,31 @@ from sympy_extras.core.symbol import Dummy, Symbol
 
 __all__ = ['partial_fraction_sum', 'checked_closed_form', 'with_pole_cases', 'with_point_cases',
            'with_cases_at_zero_powers', 'with_cases_below_a_bound', 'with_range_condition', 'with_cases_at_the_ends',
-           'joined_cases', 'sum_of_zero_powers', 'zero_powers']
+           'joined_cases', 'sum_of_zero_powers', 'zero_powers', 'without_redundant_cases']
 
 #: the small integers at which the symbols of the condition of a pole are sampled
 _SMALL = (3, 4, 5, 2, 1, 0, -1, -2, -3, -4)
+
+
+def term_at(f: Expr, i: Symbol, j: Expr) -> Expr:
+    """The term of ``f`` at ``i = j``: ``nan`` where a function of it is
+    not defined and raises ``ValueError`` (``tribonacci(-1)``,
+    ``fibonacci(0, x)``), as for a term ``1/0``. The checks evaluate the
+    summand and the closed forms below the range (Karr's convention), where
+    the sum of such a summand is not defined (known bugs, batch 29)."""
+    try:
+        return as_expr(f.subs(i, j))
+    except ValueError:
+        return nan
+
+
+def value_at(e: Expr, rule: dict[Basic, Basic]) -> Expr:
+    """``e`` after the substitution ``rule``, evaluated: ``nan`` where a
+    function of it is not defined and raises ``ValueError`` (:func:`term_at`)."""
+    try:
+        return as_expr(e._xreplace_evaluated(rule))
+    except ValueError:
+        return nan
 
 
 def partial_fraction_sum(f: Expr, i: Symbol, low: ExprLike, high: ExprLike) -> Optional[Expr]:
@@ -617,11 +638,11 @@ def _undefined_term(f: Expr, i: Symbol, j: Expr, point: dict[Basic, Basic]) -> b
     and the point substituted together (``k*binomial(n, k)/(k + z)`` at
     ``k = 0``, ``z = 0`` is ``0/0``; the index first gives ``0``, and the
     point first ``binomial(n, k)``, the factor ``k`` cancelled)."""
-    if as_expr(as_expr(f.subs(i, j))._xreplace_evaluated(point)).has(NaN, ComplexInfinity):
+    if value_at(term_at(f, i, j), point).has(NaN, ComplexInfinity):
         return True
     together: dict[Basic, Basic] = dict(point)
     together[i] = j
-    return as_expr(f._xreplace_evaluated(together)).has(NaN, ComplexInfinity)
+    return value_at(f, together).has(NaN, ComplexInfinity)
 
 
 def _hidden_at(value: Expr, condition: Boolean, f: Expr, i: Symbol, a: Expr, b: Expr) -> bool:
@@ -702,7 +723,7 @@ def _undefined_before_the_pole(value: Expr, condition: Boolean, f: Expr, i: Symb
             continue
         at = as_expr(value._xreplace_evaluated(point))
         if at.has(NaN, ComplexInfinity) and not at.has(Sum) and not any(
-                as_expr(as_expr(f.subs(i, j))._xreplace_evaluated(point)).has(NaN, ComplexInfinity)
+                value_at(term_at(f, i, Integer(j)), point).has(NaN, ComplexInfinity)
                 for j in range(a.p, last.p + 1)):
             return True
     return False
@@ -923,8 +944,8 @@ def _wrong_below_the_range(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr, un
         if end is None:
             return False
         at_end: dict[Basic, Basic] = {end[0]: end[1]}
-        direct = as_expr((-add(*[as_expr(f.subs(i, a - t)) for t in range(1, below + 1)]))._xreplace_evaluated(at_end))
-        at = as_expr(value._xreplace_evaluated(at_end))
+        direct = value_at(-add(*[term_at(f, i, a - t) for t in range(1, below + 1)]), at_end)
+        at = value_at(value, at_end)
         if not direct.has(NaN, ComplexInfinity) and (undefined or not at.has(NaN, ComplexInfinity)) and at != direct \
                 and _numerically_different(at, direct):
             return True
@@ -936,10 +957,78 @@ def _wrong_below_the_range(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr, un
                 if _allowed_value(s, number):
                     rule: dict[Basic, Basic] = {s: number}
                     at_both: dict[Basic, Basic] = {end[0]: end[1]._xreplace_evaluated(rule)}
-                    at = as_expr(as_expr(value._xreplace_evaluated(rule))._xreplace_evaluated(at_both))
+                    at = value_at(value_at(value, rule), at_both)
                     if not at.has(NaN, ComplexInfinity) and _numerically_different(at, Integer(0)):
                         return True
     return False
+
+
+#: the terms below the lower limit at which a summand is looked at for one which is undefined whatever the parameters
+_TERMS_BELOW = 12
+#: the farthest integer pole of a summand below the lower limit which is looked at
+_FARTHEST_POLE_BELOW = 40
+
+
+def _first_undefined_below(f: Expr, i: Symbol, a: Expr) -> Optional[int]:
+    """The least ``t >= 1`` such that the term of ``f`` at ``i = a - t``
+    is undefined (``nan`` or ``zoo``, the index substituted first) for
+    every value of the parameters, among the first terms below ``a`` and
+    the integer poles of ``f`` not far below it; ``None`` when none is
+    found."""
+    candidates = set(range(1, _TERMS_BELOW + 1))
+    if isinstance(a, Integer):
+        for root in _linear_poles(f, i):
+            if isinstance(root, Integer) and 0 < a.p - root.p <= _FARTHEST_POLE_BELOW:
+                candidates.add(a.p - root.p)
+    for t in sorted(candidates):
+        if term_at(f, i, a - t).has(NaN, ComplexInfinity):
+            return t
+    return None
+
+
+def _defined_down_to(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr) -> Optional[Boolean]:
+    """The condition ``b >= c`` under which ``value``, a closed form of the
+    sum of ``f`` from ``a`` to ``b``, has the value of the sum, when it is a
+    number at an upper limit below ``a`` where a term of the reversed range
+    is undefined whatever the parameters, so that the sum is: by Karr's
+    convention the sum up to ``b < a - 1`` is ``-(f(b + 1) + ... + f(a -
+    1))``. ``c`` is the first undefined term ``a - t`` when ``value`` has the
+    value of the sum at every upper limit from ``a - 1`` down to it (or is
+    undefined there, a point which gets a case of its own afterwards), the
+    first limit where it has another value otherwise. Only for an integer symbol of ``b``: a symbol which is no
+    integer has these values at isolated points where the sum is not
+    defined, which get no case (:mod:`sympy_extras._special_values`).
+    ``None`` when ``value`` is not shown to be a number there."""
+    from sympy_extras.concrete.summations import _numerically_different
+    from sympy_extras.core.relational import ge
+    t = _first_undefined_below(f, i, a)
+    if t is None:
+        return None
+    shown = False
+    for further in range(3):
+        end = _last_of_the_sum(a, b, -t - further)
+        if end is None or end[0].is_integer is not True:
+            return None
+        if not value_at(value, {end[0]: end[1]}).has(NaN, ComplexInfinity):
+            shown = True
+            break
+    if not shown:
+        return None
+    for below in range(t):
+        # (the upper limit a - 1 - below, whose reversed range has the terms from a - below on, all defined)
+        end = _last_of_the_sum(a, b, -below)
+        if end is None:
+            return ge(b, a)
+        at_end: dict[Basic, Basic] = {end[0]: end[1]}
+        direct = value_at(-add(*[term_at(f, i, a - u) for u in range(1, below + 1)]), at_end)
+        at = value_at(value, at_end)
+        if at.has(NaN, ComplexInfinity):
+            # (an isolated value where the closed form is undefined and the sum is not gets a case of its own
+            # afterwards: the empty sum at n = 0 of (-1)**k*binomial(n, k)/(k + 2) from 0 to n - 1)
+            continue
+        if at != direct and (at - direct).expand() != 0 and _numerically_different(at, direct):
+            return ge(b, a - below)
+    return ge(b, a - t)
 
 
 def with_range_condition(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr, undefined: bool = False) -> Expr:
@@ -949,10 +1038,18 @@ def with_range_condition(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr, unde
     empty sum, 0, or one of Karr's convention); with ``undefined`` also
     when it is no number there and the sum is one.
 
+    A closed form which is a number where a term of the reversed range is
+    undefined whatever the parameters, so that the sum is, is not its
+    value there either: for an integer symbol of ``b`` it is given on the
+    condition ``b >= c``, ``c`` the first such term (or ``a``), and the
+    unevaluated sum below (:func:`_defined_down_to`). The sum of
+    ``(-1)**k*binomial(n, k)/(k + 1)`` from 0 to ``n`` was ``1/(n + 1)``,
+    ``-1`` at ``n = -2``, where it is minus the term at ``k = -1``, ``0/0``.
+
     Examples
     ========
 
-    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.core import Symbol, symbols
     >>> from sympy_extras.functions import binomial
     >>> from sympy_extras.concrete._sum_checks import with_range_condition
     >>> k, n, z = symbols('k n z')
@@ -960,6 +1057,9 @@ def with_range_condition(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr, unde
     Piecewise((z/(n + z), re(n) >= 0), (Sum((-1)**k*binomial(n, k)/binomial(k + z, k), (k, 0, n)), True))
     >>> with_range_condition(n**2/2 + n/2, k, k, 1, n)
     n**2/2 + n/2
+    >>> m = Symbol('m', integer=True)
+    >>> with_range_condition(1 - 1/(m + 2), 1/((k + 1)*(k + 2)), k, 0, m)
+    Piecewise((1 - 1/(m + 2), m >= -1), (Sum(1/((k + 1)*(k + 2)), (k, 0, m)), True))
     """
     from sympy_extras.concrete.expr_with_limits import Sum, sum_
     from sympy_extras.core.logic import true
@@ -971,13 +1071,21 @@ def with_range_condition(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr, unde
     if isinstance(value, Piecewise):
         branches = [(pair.expr, pair.cond) for pair in value.args]
     if isinstance(reached, (BooleanTrue, BooleanFalse)) \
-            or (len(branches) > 1 and branches[-1][0].has(Sum)) \
-            or not _wrong_below_the_range(value, f, i, low, high, undefined):
+            or (len(branches) > 1 and branches[-1][0].has(Sum)):
         # (a value by cases on the upper limit has those of eval_sum_hyper)
         return value
-    # (the cases Eq(n, 0), ... were computed there)
-    return piecewise(*[(e, condition if isinstance(condition, Equality) and condition.free_symbols & high.free_symbols
-                        else and_(condition, reached)) for e, condition in branches], (sum_(f, (i, low, high)), true))
+    if not _wrong_below_the_range(value, f, i, low, high, undefined):
+        down_to = _defined_down_to(value, f, i, low, high)
+        if down_to is None:
+            return value
+        reached = down_to
+
+    def at_points(condition: Boolean) -> bool:
+        # (the cases Eq(n, 0), ... were computed there, also those Eq(n, -2) | Eq(n, -1) of several points)
+        equations = condition.args if isinstance(condition, Or) else (condition,)
+        return all(isinstance(c, Equality) for c in equations) and bool(condition.free_symbols & high.free_symbols)
+    return piecewise(*[(e, condition if at_points(condition) else and_(condition, reached))
+                       for e, condition in branches], (sum_(f, (i, low, high)), true))
 
 
 def _sum_at(f: Expr, i: Symbol, a: Expr, b: Expr, rule: dict[Basic, Basic]) -> Optional[Expr]:
@@ -989,7 +1097,7 @@ def _sum_at(f: Expr, i: Symbol, a: Expr, b: Expr, rule: dict[Basic, Basic]) -> O
     if not isinstance(length, Integer) or not -10 <= length.p <= 20:
         return None
     # (the index first: binomial(-1, k) is zoo for a symbol k)
-    terms = [as_expr(as_expr(f.subs(i, high + j if length.p < -1 else low + j))._xreplace_evaluated(rule))
+    terms = [value_at(term_at(f, i, high + j if length.p < -1 else low + j), rule)
              for j in (range(1, -length.p) if length.p < -1 else range(length.p + 1))]
     value = -add(*terms) if length.p < -1 else add(*terms)
     return None if value.has(NaN, ComplexInfinity) else value
@@ -1522,7 +1630,7 @@ def with_cases_at_the_ends(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr) ->
         if end is None:
             continue
         rule: dict[Basic, Basic] = {end[0]: end[1]}
-        at = as_expr(value._xreplace_evaluated(rule))
+        at = value_at(value, rule)
         if not at.has(NaN, ComplexInfinity) and not lower_gamma_pole(value, {end[0]: end[1]}):
             # (also at a pole of an incomplete gamma function times a factor which vanishes there: see
             # lower_gamma_pole)
@@ -1652,3 +1760,177 @@ def _may_be_taken(branches: list[tuple[Expr, Boolean]], position: int, rule: dic
         if index == position and isinstance(at, BooleanFalse):
             return False
     return True
+
+
+def _denominator_factors(e: Expr) -> Optional[list[Expr]]:
+    """The factors with a symbol of the denominator of ``e`` as written
+    (not cancelled); ``None`` when they are not found."""
+    from sympy_extras.polys.polyerrors import CoercionFailed, PolynomialError
+    from sympy_extras.polys.polytools import factor_list
+    den = e.as_numer_denom()[1]
+    if not den.free_symbols:
+        return []
+    try:
+        _, found = factor_list(den)
+    except (PolynomialError, CoercionFailed, NotImplementedError, ValueError):
+        return None
+    return [factor for factor, _ in found if factor.free_symbols]
+
+
+def _same_function(u: Expr, v: Expr) -> bool:
+    """Whether ``v`` is the function ``u`` of its symbols (their difference
+    cancels to 0) and is defined wherever ``u`` is: each factor of its
+    denominator divides that of ``u`` (up to the sign)."""
+    from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras.polys.polyerrors import CoercionFailed, PolynomialError
+    from sympy_extras.polys.polytools import cancel
+    if v.has(NaN, ComplexInfinity, Sum):
+        return False
+    if u != v:
+        try:
+            difference = cancel(u - v)
+        except (PolynomialError, CoercionFailed, NotImplementedError, ValueError):
+            return False
+        if difference != 0:
+            return False
+    of_u, of_v = _denominator_factors(u), _denominator_factors(v)
+    if of_u is None or of_v is None:
+        return False
+    return all(any((f - g).expand() == 0 or (f + g).expand() == 0 for g in of_u) for f in of_v)
+
+
+def _given_by_the_others(e: Expr, later: list[tuple[Expr, Boolean]], point: dict[Basic, Basic]) -> bool:
+    """Whether the branches ``later`` of a ``Piecewise`` have the value ``e``
+    wherever the ``point`` (equations for some of the symbols) holds: each
+    branch which may be taken there has the value of ``e`` where its
+    condition holds (at the point of an equation, as a function of the
+    symbols elsewhere), and one of them holds whatever the other symbols."""
+    from sympy_extras._special_values import condition_point
+    from sympy_extras.concrete.expr_with_limits import Sum
+    at = value_at(e, point)
+    if at.has(NaN, ComplexInfinity, Sum):
+        return False
+    # (the points of the branches before: a branch at one of them is not taken there)
+    taken: list[dict[Basic, Basic]] = []
+    for x, condition in later:
+        try:
+            held = condition._xreplace_evaluated(point)
+        except (TypeError, ValueError):
+            return False
+        if isinstance(held, BooleanFalse):
+            continue
+        there = value_at(x, point)
+        if isinstance(held, BooleanTrue):
+            return _same_function(at, there)
+        if not isinstance(held, Boolean):
+            return False
+        inner = [condition_point(c) for c in (held.args if isinstance(held, Or) else (held,))]
+        if all(p is not None for p in inner):
+            for p in inner:
+                assert p is not None
+                rule: dict[Basic, Basic] = {s: v for s, v in p.items()}
+                if any(all(rule.get(s) == v for s, v in before.items()) for before in taken):
+                    continue
+                if not _same_function(value_at(at, rule), value_at(there, rule)):
+                    return False
+                taken.append(rule)
+        elif not _same_function(at, there):
+            return False
+    return False
+
+
+#: values of the other symbols at which a case to drop is compared with the branches after it
+_SAMPLE_RATIONALS = (Rational(3, 7), Rational(-5, 11), Rational(13, 5))
+_SAMPLE_INTEGERS = (Integer(3), Integer(5), Integer(2))
+
+
+def _samples(symbols: list[Symbol]) -> Optional[list[dict[Basic, Basic]]]:
+    """Three points of the ``symbols`` (integers for an integer symbol),
+    allowed by their facts; ``None`` when a symbol allows none."""
+    from sympy_extras.concrete.summations import _allowed_value
+    found: list[dict[Basic, Basic]] = []
+    for j in range(3):
+        point: dict[Basic, Basic] = {}
+        for index, s in enumerate(symbols):
+            values = _SAMPLE_INTEGERS if s.is_integer is True else _SAMPLE_RATIONALS
+            allowed = [v for v in values[(j + index) % 3:] + values[:(j + index) % 3] if _allowed_value(s, v)]
+            if not allowed:
+                return None
+            point[s] = allowed[0]
+        found.append(point)
+    return found
+
+
+def _same_at_samples(current: Expr, candidate: Expr, point: dict[Basic, Basic]) -> bool:
+    """Whether the ``Piecewise`` ``current`` and ``candidate`` (without a
+    case) have the same defined values at the ``point``, the other symbols
+    given sample values first: the comparison of :func:`_given_by_the_others`
+    substitutes the point first, and ``x*x**(-a - 1)`` is 0 at ``x = 0``
+    then, ``nan`` at ``x = 0`` for every number ``a > -1``."""
+    from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras.core.sorting import default_sort_key
+    from sympy_extras.polys.polyerrors import CoercionFailed, PolynomialError
+    from sympy_extras.polys.polytools import cancel
+    symbols = sorted((x for x in current.free_symbols | candidate.free_symbols
+                      if isinstance(x, Symbol) and x not in point), key=default_sort_key)
+    samples = _samples(symbols)
+    if samples is None:
+        return False
+    for sample in samples:
+        u, v = value_at(value_at(current, sample), point), value_at(value_at(candidate, sample), point)
+        if u.has(NaN, ComplexInfinity, Sum) or v.has(NaN, ComplexInfinity, Sum) or u.free_symbols or v.free_symbols:
+            return False
+        if u != v:
+            try:
+                if cancel(u - v) != 0:
+                    return False
+            except (PolynomialError, CoercionFailed, NotImplementedError, ValueError):
+                return False
+    return True
+
+
+def without_redundant_cases(value: Expr) -> Expr:
+    """``value`` without the cases at points (a condition of equations
+    ``Eq(s, c)``, or a disjunction of them) where the branches after them
+    are shown to have the same value: the case at the point is dropped
+    when every later branch which may be taken there has its value, as a
+    function of the symbols the point leaves free, and is defined wherever
+    it is (:func:`_given_by_the_others`), and the values with the case and
+    without it agree at the point when the other symbols are given sample
+    values first (:func:`_same_at_samples`). A case is kept where this is
+    not shown. The cases at ``c = 0, n = 1`` and ``n = 2`` of the
+    q-Chu–Vandermonde sum, whose values were those of the general branch,
+    unsimplified, were left (known bugs, batch 29).
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.core.relational import Eq
+    >>> from sympy_extras.functions.elementary.piecewise import piecewise
+    >>> from sympy_extras.concrete._sum_checks import without_redundant_cases
+    >>> b, c, n = symbols('b c n')
+    >>> without_redundant_cases(piecewise((b*(1 - c) + c*b, Eq(n, 1)), (b**n, True)))
+    b**n
+    >>> without_redundant_cases(piecewise((1, Eq(b, 0)), (1/(b + 1) + b/(b + 1), True)))
+    b/(b + 1) + 1/(b + 1)
+    >>> without_redundant_cases(piecewise((1, Eq(b, -1)), (1/(b + 1) + b/(b + 1), True)))
+    Piecewise((1, Eq(b, -1)), (b/(b + 1) + 1/(b + 1), True))
+    """
+    from sympy_extras._special_values import condition_point
+    from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
+    if not isinstance(value, Piecewise):
+        return value
+    branches = [(pair.expr, pair.cond) for pair in value.args]
+    kept: list[tuple[Expr, Boolean]] = []
+    for position, (e, condition) in enumerate(branches):
+        points = [condition_point(c) for c in (condition.args if isinstance(condition, Or) else (condition,))]
+        found: list[dict[Basic, Basic]] = [{s: v for s, v in p.items()} for p in points if p]
+        if len(found) == len(points) and position < len(branches) - 1 \
+                and all(_given_by_the_others(e, branches[position + 1:], p) for p in found):
+            # (and the same values with the other symbols given first)
+            current, candidate = piecewise(*kept, *branches[position:]), piecewise(*kept, *branches[position + 1:])
+            if all(_same_at_samples(current, candidate, p) for p in found):
+                continue
+        kept.append((e, condition))
+    return value if len(kept) == len(branches) else piecewise(*kept)
