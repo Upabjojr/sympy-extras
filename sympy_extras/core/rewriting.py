@@ -20,6 +20,7 @@ foreign object is rewritten by the foreign system (the bridge).
 # ---------------------------------------------------------------------
 from __future__ import annotations
 
+import types
 from typing import Callable, Optional, Union
 
 from .basic import Basic
@@ -27,7 +28,7 @@ from .expr import Expr
 from .function import DefinedFunction, FunctionClass
 from .symbol import Symbol
 
-__all__ = ['rewrite', 'RewriteHints', 'RewriteTarget', 'target_name']
+__all__ = ['rewrite', 'RewriteArg', 'RewriteHints', 'RewriteTarget', 'resolve_pattern', 'resolve_target', 'target_name']
 
 
 class RewriteHints:
@@ -50,6 +51,11 @@ NodeRule = Callable[[Basic, tuple[Basic, ...], RewriteHints], Optional[Basic]]
 #: the target of a rewrite: a class (native or foreign), a function
 #: object, a node (its class) or a SymPy name
 RewriteTarget = Union[Basic, FunctionClass, type, str]
+#: what ``Basic.rewrite`` accepts as a target or a pattern: a
+#: :data:`RewriteTarget` or an evaluating function of
+#: :mod:`sympy_extras.functions` (``exp`` for ``Exp``), which
+#: :func:`resolve_target` turns into its class
+RewriteArg = Union[Basic, FunctionClass, type, str, Callable[..., Basic]]
 #: the key of a rule table: the class of the node and the target, a class
 #: or the SymPy name of a target without a native class
 RuleKey = tuple[type, Union[type, str]]
@@ -163,6 +169,102 @@ def has_rule(cls: type, target: RewriteTarget) -> bool:
 #: a pattern of a rewrite: a class (native: by ``isinstance``; foreign:
 #: by its name), or a function object
 Pattern = Union[type, FunctionClass]
+
+#: the evaluating functions of :mod:`sympy_extras.functions` whose name is
+#: not that of their class (``abs_`` evaluates ``Abs``): the name of the
+#: class there
+_FUNCTION_CLASS_NAMES: dict[str, str] = {
+    'abs_': 'Abs', 'ff': 'FallingFactorial', 'rf': 'RisingFactorial', 'lambertw': 'LambertW', 'max_': 'Max',
+    'min_': 'Min', 'rem': 'Rem', 'piecewise': 'Piecewise', 'dirac_delta': 'DiracDelta', 'heaviside': 'Heaviside',
+    'hyper': 'Hyper', 'meijerg': 'MeijerG', 'foxh': 'FoxH'}
+#: the evaluating functions without a class of their own which SymPy's
+#: rules name as targets (``cos(x).rewrite(sqrt)``)
+_NAMED_FUNCTIONS: frozenset[str] = frozenset({'sqrt', 'cbrt', 'root'})
+
+_FUNCTION_TARGETS: dict[types.FunctionType, Union[type, str]] = {}
+
+
+def _function_targets() -> dict[types.FunctionType, Union[type, str]]:
+    """The class (or the SymPy name) of each evaluating function of
+    :mod:`sympy_extras.functions`: ``exp`` to ``Exp``, ``sin`` to ``Sin``,
+    ``abs_`` to ``Abs``, ``sqrt`` to ``'sqrt'``."""
+    if not _FUNCTION_TARGETS:
+        import sympy_extras.functions as functions
+        from .parsing import _classes_by_name
+        classes = _classes_by_name()
+        namespace: dict[str, object] = dict(vars(functions))
+        found: dict[types.FunctionType, Union[type, str]] = {}
+        for name, value in namespace.items():
+            if not isinstance(value, types.FunctionType):
+                continue
+            if name in _NAMED_FUNCTIONS:
+                found[value] = name
+                continue
+            cls: Optional[type] = classes.get(name)
+            if cls is None:
+                other = namespace.get(_FUNCTION_CLASS_NAMES.get(name, ''))
+                if isinstance(other, type) and issubclass(other, Basic):
+                    cls = other
+            if cls is not None:
+                found[value] = cls
+        _FUNCTION_TARGETS.update(found)
+    return _FUNCTION_TARGETS
+
+
+def resolve_target(target: RewriteArg) -> RewriteTarget:
+    """The target of ``Basic.rewrite`` as the rules know it: an evaluating
+    function of :mod:`sympy_extras.functions` is its class (``exp`` is
+    ``Exp``; ``sqrt``, ``cbrt`` and ``root``, without a class, their
+    names), a function of SymPy its name (SymPy's own rule); a class, a
+    node, a foreign object or a name is kept. Any other function (a
+    ``lambda``, ``polarify``) raises ``TypeError``: no rule could be meant,
+    and returning the expression unchanged hid the mistake.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core.rewriting import resolve_target
+    >>> from sympy_extras.functions import exp, abs_, sqrt
+    >>> resolve_target(exp), resolve_target(abs_), resolve_target(sqrt)
+    (<class 'sympy_extras.functions.elementary.exponential.Exp'>, <class 'sympy_extras.functions.elementary.complexes.Abs'>, 'sqrt')
+    >>> resolve_target(lambda t: t)
+    Traceback (most recent call last):
+    ...
+    TypeError: the target of rewrite is a class, a node, a name or an evaluating function of sympy_extras.functions, not <function <lambda> at ...>
+    """
+    if isinstance(target, (str, Basic, FunctionClass, type)):
+        return target
+    if isinstance(target, types.FunctionType):
+        known = _function_targets().get(target)
+        if known is not None:
+            return known
+        module: str = target.__module__
+        if module == 'sympy' or module.startswith('sympy.'):
+            # a function of SymPy (sympy.sqrt): SymPy's rule of that name
+            name: str = target.__name__
+            return name
+    else:
+        from .bridge import bridge
+        if bridge().is_foreign(target):
+            # a foreign object (SymPy's S.GoldenRatio): its class
+            return type(target)
+    raise TypeError('the target of rewrite is a class, a node, a name or an evaluating function of '
+                    'sympy_extras.functions, not %r' % (target,))
+
+
+def resolve_pattern(pattern: RewriteArg) -> Pattern:
+    """A pattern of ``Basic.rewrite`` as a class: that of a node, of an
+    evaluating function of :mod:`sympy_extras.functions` (``sin`` is
+    ``Sin``); ``TypeError`` for a name or another function."""
+    if isinstance(pattern, (FunctionClass, type)):
+        return pattern
+    if isinstance(pattern, Basic):
+        return type(pattern)
+    if isinstance(pattern, types.FunctionType):
+        known = _function_targets().get(pattern)
+        if isinstance(known, type):
+            return known
+    raise TypeError('a pattern of rewrite is a class, not %r' % (pattern,))
 
 
 def _matches(e: Basic, p: Pattern) -> bool:

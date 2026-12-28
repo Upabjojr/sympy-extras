@@ -31,7 +31,7 @@ The methods marked so (``coeff``, ``as_coeff_mul``, ``normal``,
 from __future__ import annotations
 
 from fractions import Fraction
-from typing import AbstractSet, Final, Iterator, Literal, Optional, Protocol, Sequence, Union, overload
+from typing import AbstractSet, Callable, Final, Iterator, Literal, Optional, Protocol, Sequence, Union, overload
 
 import mpmath
 
@@ -1957,7 +1957,8 @@ class Expr(Basic):
             res = res * exp_polar(newexp)
         return res, n
 
-    def rewrite(self, *args: Union[Basic, FunctionClass, type, str], piecewise: bool = True) -> Expr:
+    def rewrite(self, *args: Union[Basic, FunctionClass, type, str, Callable[..., Basic]], piecewise: bool = True
+                ) -> Expr:
         """``Basic.rewrite``, whose result is an expression; a rewrite into
         a node which is not one (``Piecewise`` into ``ITE``) is
         ``Basic.rewrite(e, ITE)``.
