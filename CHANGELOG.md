@@ -82,6 +82,67 @@ remove public functions. Breaking changes are listed here when they happen.
   in `m`, whose assumptions made `sin(pi*m)` 0 (`core/limits.py`; SymPy
   too).
 
+### Added (limits round, task LB)
+
+- `limit` evaluates unevaluated `Sum`, `Integral`, `Product` and `Limit`
+  in its variable, with the variable taken with its sign next to the
+  point, or takes a series, product or integral whose bound is the
+  variable at `oo`: `Sum(x**k/k!, (k, 0, oo))` at 0 is 1,
+  `Integral(sin(s)/s, (s, 0, x))` at `oo` is `pi/2`,
+  `Product(1 + x/k**2, (k, 1, oo))` at 0 is 1, `Limit(sin(s*x)/x, x,
+  0)/s` at `s = 0` is 1; these raised NotImplementedError. When no value
+  is found the limit stays unevaluated instead of raising.
+- `cases=True` splits by signs the limits whose generic value is a
+  power of an infinity with a parameter exponent: `x**t` at `oo` is
+  `Piecewise((oo, t > 0), (1, Eq(t, 0)), (0, t < 0))` (was `oo**t`),
+  `p**x` at `oo` gets `p > 1`, `p = 1` and `p < 1`; `x**2*exp(t*x)` at
+  `-oo` (it raised) is `Piecewise((0, t > 0), (oo, True))`; the
+  coefficients of the terms of the sums are candidate isolated values
+  (`exp(x)/(exp(x) + t)` at `-oo` has the case `t = 0`, value 1).
+- `Piecewise` conditions with parameters next to the point: the piece
+  which holds there, `UnknownSignError` when it depends on a sign of the
+  parameters (`Piecewise((1, x < t), (2, True))` at `0+` was 2, wrong
+  for `t > 0`; `cases=True` gives `Piecewise((1, t > 0), (2, True))`),
+  and the `Piecewise` of the limits of the pieces when the conditions
+  are in the parameters only (it stayed unevaluated); an invalid
+  comparison of `zoo` at an infinite point is gone.
+- `floor`, `ceiling` and `frac` at a point with parameters take the
+  one-sided values: `floor(x + t)` at `0-` is `ceiling(t) - 1` (was
+  `floor(t)`, wrong at integer `t`).
+- Wrong values at branch cuts fixed: `log(t + I*x)`, `sqrt(t + I*x)`,
+  `(t + I*x)**(1/3)` at `0-` and `asin`, `acos`, `atanh` of `t + I*x` at
+  `0+` were the value at the point, from the other side of the cut for
+  some real `t`. They raise `UnknownSignError` for the expression whose
+  sign decides (new `series.branchcuts.undecided_cut`), `cases=True`
+  splits them, and the limit stays unevaluated when the value is wrong
+  for every sign.
+- `x**(1 + I)` at 0 is 0 (it raised "Not sure of sign of 1 + I"), and a
+  complex exponent with a negative real part gives `zoo`.
+- The leading term of `sign` is the sign of the leading coefficient of
+  its argument: `sign(exp(a/x) - 1)` at `oo` was 1 for a real `a`, it
+  is `sign(a)`.
+- `heuristics` at `oo` writes `1/z` in a new variable: for an integer
+  `m`, `m*sin(pi/m)` gave 0 (`sin(pi*m)`), it gives `pi`.
+- `assumptions.limits.limit` at a point with parameters computes the
+  limit in the distance to the point (`x/(x - t)` at `t` kept
+  unevaluated pieces), reads the dependency on the sign of `-sign(t)`,
+  and skips candidate values which the assumptions of a parameter
+  exclude.
+- Bounds of oscillations are a limit only when they are the values the
+  expression accumulates on: `x*(Si(x) - pi/2) + cos(x)` at `oo` was
+  `AccumBounds(-2, 2)` (the bound of each oscillating part added; the
+  limit is 0), it stays unevaluated; two arguments with bounds as limits
+  are no longer combined by the heuristics, nor two terms with bounds as
+  leading terms. A sum of oscillations written in one phase keeps its
+  exact bounds, and a product of an infinity with an oscillation which
+  takes both signs in every period is `AccumBounds(-oo, oo)` (new
+  `series.oscillation.takes_both_signs`).
+- A special function at an infinity off the real axis is no value:
+  `airyai(I*x)` and `gamma(I*x)` at `oo` were `airyai(oo*I)` and
+  `gamma(oo*I)`, they stay unevaluated.
+- Behaviour in docs/conventions.md, *Limits with unevaluated objects,
+  pieces and cuts*.
+
 ### Fixed (after the summation round)
 
 - The sum of a rational function with two complex poles from a start far

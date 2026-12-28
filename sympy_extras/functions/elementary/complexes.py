@@ -475,6 +475,28 @@ class Sign(DefinedFunction):
     def _eval_conjugate(self) -> Optional[Expr]:
         return sign(conjugate(self.args[0]))
 
+    def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
+        """The sign of the leading term ``c*x**e`` of the argument (``e``
+        real): ``sign(c)`` from the right, ``sign(c)*(-1)**e`` for an
+        integer ``e`` from the left; otherwise the rule of every function.
+        (That rule went through the series of the argument, and the
+        leading term of ``sign(exp(a*x) - 1)`` was 1 for a real ``a``,
+        the limit of ``sign(exp(a/x) - 1)`` at ``oo`` too, where it is
+        ``sign(a)``; SymPy 1.14 has no rule and raises.)"""
+        from sympy_extras.core.coreerrors import PoleError
+        argument = self.args[0]
+        if isinstance(argument, Expr) and argument.has(x):
+            try:
+                c, e = argument.leadterm(x, logx=logx, cdir=cdir)
+            except (ValueError, NotImplementedError, PoleError):
+                c, e = argument, Integer(0)
+            if not c.has(x) and e.is_extended_real is True and c.is_zero is not True:
+                if cdir == 1 or x.is_positive is True:
+                    return sign(c)
+                if cdir == -1 and isinstance(e, Integer):
+                    return mul(sign(c), pow(MINUS_ONE, e))
+        return DefinedFunction._eval_as_leading_term(self, x, logx, cdir)
+
     def _eval_derivative(self, s: Symbol) -> Optional[Expr]:
         from sympy_extras.functions.special.delta_functions import dirac_delta
         a = self.args[0]
