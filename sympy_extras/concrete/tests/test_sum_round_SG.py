@@ -12,7 +12,7 @@ import mpmath
 from sympy_extras._numeric import reliable_complex
 from sympy_extras.concrete.cfinite import cfinite_sum
 from sympy_extras.concrete.expr_with_limits import Product, Sum
-from sympy_extras.concrete.products import mahler_telescoper, plain_factorials, product
+from sympy_extras.concrete.products import _trig_nodes, mahler_telescoper, plain_factorials, product
 from sympy_extras.concrete.summations import summation
 from sympy_extras.core import I, Integer, Rational, Symbol, oo, pi, sqrt
 from sympy_extras.core.add import add
@@ -21,6 +21,7 @@ from sympy_extras.core.function import expand
 from sympy_extras.core.mul import mul
 from sympy_extras.core.numbers import ComplexInfinity, NaN
 from sympy_extras.core.relational import Eq, Lt, Ne
+from sympy_extras.core.sorting import default_sort_key
 from sympy_extras.functions import cos, cosh, factorial, log, rf, sin, sinh
 from sympy_extras.functions.combinatorial.factorials import Factorial, RisingFactorial
 from sympy_extras.functions.combinatorial.numbers import fibonacci, lucas, tribonacci
@@ -237,3 +238,11 @@ def test_constant_factor_of_an_infinite_product() -> None:
     assert product((1 + x**(Rational(1, 2)**k))/2, (k, 1, oo)) == Piecewise((1, Eq(x, 1)), ((x - 1)/log(x), True))
     found = product((1 + x**(2**k))/2, (k, 1, oo))
     assert found != 0 and found.has(Product)
+
+
+def test_the_order_of_the_functions_of_a_product() -> None:
+    # the reference argument was that of the first node of a set, another from one run to another
+    e = cos(2*x)*sin(x)*sin(3*x)*cosh(x)*sinh(2*x)
+    nodes = _trig_nodes(e)
+    assert len(nodes) == 5
+    assert nodes == sorted(nodes, key=default_sort_key)

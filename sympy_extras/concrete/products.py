@@ -39,6 +39,7 @@ from sympy_extras.core.logic import Boolean, and_, false, true
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import ComplexInfinity, Infinity, Integer, NaN, NegativeInfinity, Rational, oo
 from sympy_extras.core.power import Pow
+from sympy_extras.core.sorting import default_sort_key
 from sympy_extras.core.symbol import Dummy, Symbol
 
 from .expr_with_limits import LimitLike, Limits, Product, product_
@@ -950,9 +951,12 @@ def _kernel(term: Expr, k: Symbol) -> Optional[tuple[int, Expr, Dummy]]:
 
 
 def _trig_nodes(e: Expr) -> list[Expr]:
+    """The sines and cosines of ``e``, sorted: the first of them gives the
+    form of the telescoped product, which must not depend on the order of a
+    set."""
     from sympy_extras.functions.elementary.hyperbolic import Cosh, Sinh
     from sympy_extras.functions.elementary.trigonometric import Cos, Sin
-    return [node for node in e.atoms(Sin, Cos, Sinh, Cosh) if isinstance(node, Expr)]
+    return sorted((node for node in e.atoms(Sin, Cos, Sinh, Cosh) if isinstance(node, Expr)), key=default_sort_key)
 
 
 def _apply(name: str, x: Expr) -> Expr:
@@ -1054,7 +1058,8 @@ def _power_telescoped(t: Expr, Z: Dummy, Q: int) -> Optional[_Telescoped]:
     when ``w`` grows with ``Z`` (:func:`mahler_telescoper`), ``1/R(v**Q) =
     g(v**Q)/(c*g(v))`` when it decreases (``u = v**Q``)."""
     from sympy_extras.polys.polytools import cancel
-    nodes = [p for p in t.atoms(Pow) if isinstance(p, Pow) and p.exp.has(Z) and not p.base.has(Z)]
+    nodes = sorted((p for p in t.atoms(Pow) if isinstance(p, Pow) and p.exp.has(Z) and not p.base.has(Z)),
+                   key=default_sort_key)
     if not nodes:
         return None
     first = nodes[0]

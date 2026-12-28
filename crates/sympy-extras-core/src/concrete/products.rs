@@ -1239,8 +1239,12 @@ fn is_hyperbolic(n: &Basic) -> bool {
     matches!(n.head(), Head::Function(Function::Sinh | Function::Cosh))
 }
 
+/// The sines and cosines of `e`, sorted: the first of them gives the form of
+/// the telescoped product (`_trig_nodes`).
 fn trig_nodes(e: &Basic) -> Vec<Basic> {
-    e.atoms(Some(&|n: &Basic| is_circular(n) || is_hyperbolic(n)))
+    let mut nodes: Vec<Basic> = e.atoms(Some(&|n: &Basic| is_circular(n) || is_hyperbolic(n)));
+    nodes.sort_by_cached_key(crate::core::sorting::sort_key);
+    nodes
 }
 
 fn apply(f: Function, x: &Basic) -> R {
@@ -1422,9 +1426,10 @@ fn trig_telescoped(t: &Basic, z: &Basic, q: &crate::numbers::Int) -> PolyResult<
 /// ([`mahler_telescoper`]), `1/R(v**Q) = g(v**Q)/(c*g(v))` when it decreases
 /// (`u = v**Q`) (`_power_telescoped`).
 fn power_telescoped(t: &Basic, z: &Basic, q: &crate::numbers::Int) -> PolyResult<Option<Telescoped>> {
-    let nodes: Vec<Basic> = t.atoms(Some(&|p: &Basic| {
+    let mut nodes: Vec<Basic> = t.atoms(Some(&|p: &Basic| {
         p.is_pow() && p.args()[1].has(z) && !p.args()[0].has(z)
     }));
+    nodes.sort_by_cached_key(crate::core::sorting::sort_key);
     let Some(first) = nodes.first() else {
         return Ok(None);
     };
