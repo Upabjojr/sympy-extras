@@ -492,7 +492,8 @@ def gosper_sum(f: ExprLike, k: Union[Symbol, tuple[Symbol, Expr, Expr]]) -> Opti
     g = gosper_term(e, var)
     if g is None:
         return None
-    return gosper_definite(e, g, (var, a, b))
+    # (the limits as expressions: the doctests give integers)
+    return gosper_definite(e, g, (var, to_expr(a), to_expr(b)))
 
 
 def difference_at_bounds(upper: Expr, lower: Expr, limits: tuple[Symbol, Expr, Expr]) -> Optional[Expr]:
@@ -537,6 +538,68 @@ def _limit_at(e: Expr, var: Symbol, point: Expr) -> Optional[Expr]:
     return found
 
 
+#: the most steps by which :func:`_times_certificate` moves away from an end
+_SHIFTS = 6
+
+
+def _identically_zero(e: Expr) -> bool:
+    from sympy_extras.core.function import expand
+    return expand(e) == 0
+
+
+def _times_certificate(e: Expr, g: Expr, var: Symbol, point: Expr) -> Optional[Expr]:
+    """``e*g`` at ``var = point`` where the rational certificate ``g`` has a
+    pole for all the parameters (``None`` elsewhere, the substitution
+    being right there): the term at ``point`` written as ``e(point - d)``
+    times the ratios ``e(k + 1)/e(k)`` in between (or ``e(point + d)``
+    divided by them), whose zero cancels the pole of ``g``; ``d`` is the
+    first shift for which the term there is a number neither 0 nor
+    infinite, no ratio in between has a pole and the cancelled product has
+    none at ``point``. ``None`` when there is none."""
+    from sympy_extras.polys.polytools import cancel
+    gn, gd = cancel(g).as_numer_denom()
+    if not gd.has(var) or not _identically_zero(as_expr(gd.subs(var, point))):
+        return None
+    ratio = hypersimp(e, var)
+    if ratio is None:
+        return None
+    rn, rd = cancel(ratio).as_numer_denom()
+
+    def regular(p: Expr, at: Expr) -> bool:
+        return not _identically_zero(as_expr(p.subs(var, at)))
+
+    for d in range(1, _SHIFTS + 1):
+        for down in (True, False):
+            if down:
+                # e(point) = e(point - d)*r(point - d)*...*r(point - 1)
+                steps = [point - j for j in range(1, d + 1)]
+                if not all(regular(rd, s) for s in steps):
+                    continue
+                factor = _mul_all([as_expr(ratio.subs(var, var - j)) for j in range(1, d + 1)])
+                start = point - d
+            else:
+                # e(point) = e(point + d)/(r(point)*...*r(point + d - 1))
+                steps = [point + j for j in range(d)]
+                if not all(regular(rd, s) and regular(rn, s) for s in steps):
+                    continue
+                factor = ONE / _mul_all([as_expr(ratio.subs(var, var + j)) for j in range(d)])
+                start = point + d
+            term = as_expr(e.subs(var, start))
+            if term.has(NaN, ComplexInfinity, Infinity, NegativeInfinity) or term.is_zero is True or term == 0:
+                continue
+            cn, cd = cancel(gn * factor / gd).as_numer_denom()
+            if not regular(cd, point):
+                continue
+            return as_expr(cn.subs(var, point)) / as_expr(cd.subs(var, point)) * term
+    return None
+
+
+def _mul_all(factors: list[Expr]) -> Expr:
+    """The product of ``factors``."""
+    from sympy_extras.core.mul import mul
+    return mul(*factors)
+
+
 # PORTED FROM SYMPY: sympy/concrete/gosper.py:gosper_sum (its definite part)
 def gosper_definite(e: Expr, g: Expr, limits: tuple[Symbol, Expr, Expr]) -> Optional[Expr]:
     """The definite sum of ``e`` over ``(var, a, b)`` from its Gosper
@@ -547,9 +610,25 @@ def gosper_definite(e: Expr, g: Expr, limits: tuple[Symbol, Expr, Expr]) -> Opti
     cases of the others)."""
     from sympy_extras.functions.combinatorial.factorials import Factorial, RisingFactorial
     from sympy_extras.functions.special.gamma_functions import Gamma
-    from sympy_extras.polys.polytools import factor
+    from sympy_extras.polys.polytools import cancel, factor
     var, a, b = limits
-    result = difference_at_bounds(e * (g + 1), e * g, limits)
+    # (the certificate cancelled: (k**3/3 - k/3)/(k**2 + k) for binomial(-k, 2) has no pole at k = 0, where its
+    # substitution gave nan, and the limit taken instead was 0 at a symbolic upper end: the sum from 0 to N was 0
+    # instead of N*(N + 1)*(N + 2)/6, sympy/sympy#32058 SE5)
+    g = cancel(g)
+    upper, lower = e * (g + 1), e * g
+    # (an end where the certificate has a pole for all the parameters and the term is 0, as a 0*oo: the
+    # substitution gave 0, and the sum of binomial(n - k, 2) from 0 to n - 1 was 0 instead of binomial(n + 1, 3),
+    # sympy/sympy#32058 SE4)
+    if b.is_finite is True:
+        at_b = _times_certificate(e, g, var, b)
+        if at_b is not None:
+            upper = at_b + as_expr(e.subs(var, b))
+    if a.is_finite is True:
+        at_a = _times_certificate(e, g, var, a)
+        if at_a is not None:
+            lower = at_a
+    result = difference_at_bounds(upper, lower, limits)
     if isinstance(result, NaN):
         from sympy_extras.core.limits import limit
         try:

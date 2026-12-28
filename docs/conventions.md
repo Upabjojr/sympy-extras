@@ -24,7 +24,9 @@ function (see AGENTS.md).
 | [Special values of hypergeometric functions](#special-values-of-hypergeometric-functions) | generic gamma form, cases where a polynomial factor of its denominator vanishes | substitute the parameters first |
 | [First values of a recurrence](#the-first-values-of-a-recurrence) | free | none |
 | [Satisfiable with nothing to assign](#satisfiable-with-nothing-to-assign) | `True` | none |
-| [Sums over reversed ranges](#sums-over-reversed-ranges) | Karr's convention; a closed form down to the first undefined term; a constant case where the terms vanish | none |
+| [Sums over reversed ranges](#sums-over-reversed-ranges) | Karr's convention (products: the reciprocal); a closed form down to the first undefined term; a constant case where the terms vanish; limits which differ by no integer in the closed form | none |
+| [Products of factors which do not commute](#products-of-factors-which-do-not-commute) | in the order of the index; a closed form only where the order does not matter | none |
+| [Numerical values of slowly converging alternating series](#numerical-values-of-slowly-converging-alternating-series) | none for terms decaying like a fractional power | none |
 | [Sums of rational functions with irrational or complex poles](#sums-of-rational-functions-with-irrational-or-complex-poles) | polygamma functions at `a - r`, pairs of poles of integer sum reflected to `pi*cot`, real functions without parameters | none |
 | [Euler sums and series of zeta values](#euler-sums-and-series-of-zeta-values) | closed forms on `Abs(w) < 1` and where every part converges; zeta series without parameters | none |
 | [Creative telescoping in `Sum.doit`](#creative-telescoping-in-sumdoit) | tried last, order at most 2, a tenth of the time limit, closed forms checked at `n = 0..10` | `zeilberger_sum` |
@@ -856,6 +858,17 @@ Piecewise((-1, n <= 0), (0, True))
 
 ```
 
+Limits which differ by no integer are not reversed at all: the closed form
+`S(b) - S(a - 1)` is taken, also when the lower limit is the larger one.
+The sum of `k` from `5/2` to 1 is `1 - 15/8 = -7/8`; SymPy reversed such
+limits back and forth without end (sympy/sympy#32058 SE11).
+
+```python
+>>> summation(k, (k, Rational(5, 2), 1))
+-7/8
+
+```
+
 A closed form found for the sums over the range holds below it only as far
 as the terms of the reversed ranges are defined, and as far as it agrees
 with them: for an integer symbol `n` the sum keeps its closed form down to
@@ -889,6 +902,77 @@ just below are seen to vanish and those above it are defined.
 >>> from sympy_extras.functions import factorial, rf
 >>> summation(rf(Rational(1, 2), i)/factorial(i + 1), (i, 0, m))
 Piecewise((2, m <= -2), (-(2*m*RisingFactorial(1/2, m) + RisingFactorial(1/2, m) - 2*factorial(m + 1))/factorial(m + 1), True))
+
+```
+
+A product over a reversed range is the reciprocal of the product over the
+terms in between, also for the products of Kronecker deltas, where a
+symbolic upper limit gets a case of its own. SymPy's `deltaproduct` is 1
+there, and its product of `2*KroneckerDelta(k, j)` from 1 to `n` is 0 at
+`n = -1`, `j = 0`, for `1/2` (sympy/sympy#32058 SP8).
+
+```python
+>>> from sympy_extras.concrete.expr_with_limits import Product
+>>> j = Symbol("j", integer=True)
+>>> found = Product(2*KroneckerDelta(i, j), (i, 1, m)).doit()
+>>> found
+Piecewise((KroneckerDelta(0, m) + 2*KroneckerDelta(1, j)*KroneckerDelta(1, m), m >= 0), (1/(2*KroneckerDelta(-1, m)*KroneckerDelta(0, j) + KroneckerDelta(0, m)), True))
+>>> found.subs({m: -1, j: 0})
+1/2
+
+```
+
+### Products of factors which do not commute
+
+`Product(f, (k, a, n))` is `f(a)*f(a + 1)*...*f(n)`, in this order. When
+`f` does not commute, a closed form is given only where the order does not
+matter: the part of `f` which does not commute is constant (`Product(k*A,
+(k, 1, n))` is `factorial(n)*A**n`) or a power of one constant base
+(`A**k`, whose powers commute with one another). Over at most 100 integers
+the factors are multiplied one by one; otherwise the product stays. SymPy
+takes the factors apart as if they commuted: `Product(A**k*B, (k, 1, n))`
+is `B**n*A**(n**2/2 + n/2)` there, `B**2*A**3` at `n = 2` for `A*B*A**2*B`
+(sympy/sympy#32058 SP3, SP14). `simplify` joins two products only when they
+stand next to each other in that order, over adjacent ranges or, when both
+commute, over the same limits (SP4). The derivative of a power `U**m` of a
+base which does not commute is the sum of the products
+`U**i*Derivative(U)*U**(m - 1 - i)` for an integer `0 < m <= 64`, and stays
+a `Derivative` for the other exponents (SP5).
+
+```python
+>>> A, B = Symbol('A', commutative=False), Symbol('B', commutative=False)
+>>> Product(A**i*B, (i, 1, 2)).doit()
+A*B*A**2*B
+>>> Product(A**i*B, (i, 1, m)).doit()
+Product(A**i*B, (i, 1, m))
+>>> Product(i*A, (i, 1, m)).doit(), Product(A**i, (i, 1, m)).doit()
+(factorial(m)*A**m, A**(m**2/2 + m/2))
+>>> x0 = Symbol('x0')
+>>> ((A + x0*B)**2).diff(x0)
+B*(x0*B + A) + (x0*B + A)*B
+
+```
+
+### Numerical values of slowly converging alternating series
+
+`Sum.evalf` sums an alternating series whose terms decay like a power of
+`1/n` by Richardson's extrapolation, which assumes integer powers: for
+terms like `n**(-1/2)` (`(-1)**k*binomial(2*k, k)/4**k`) its values are
+wrong in the third digit and never agree, so no value is given. SymPy's
+test of convergence took the sign of the leading coefficient of the
+numerator for positive: its value of the divergent `Sum((-1)**k*(k +
+3)/(k + 2), (k, 0, oo))` was 1.30685281944005, and the convergent
+`Sum((-1)**k/(k - 1/2), (k, 0, oo))` raised "Sum diverges" (sympy/sympy#32058
+SC2). The terms of an alternating series need only tend to 0.
+
+```python
+>>> from sympy_extras.core import oo
+>>> from sympy_extras.functions import binomial
+>>> from sympy_extras.concrete.expr_with_limits import Sum
+>>> Sum((-1)**i/(i - Rational(1, 2)), (i, 0, oo)).evalf()
+-3.57079632679490
+>>> Sum((-1)**i*binomial(2*i, i)/4**i, (i, 0, oo)).evalf().has(Sum)
+True
 
 ```
 
