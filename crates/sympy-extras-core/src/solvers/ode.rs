@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use crate::core::basic::{Basic, Head, RelOp, UndefinedFunction};
 use crate::error::{PolyError, PolyResult};
+use crate::solvers::distributional::{distributional_check, has_steps};
 use crate::solvers::first_order::{completed_solutions, first_order_solutions};
 use crate::solvers::implicit_forms::explicit_forms;
 use crate::solvers::ivp::{apply_conditions, Conditions};
@@ -1638,21 +1639,6 @@ fn verified_first_order_solutions(ode: &Basic, y: &Basic, check: bool, timeout: 
 
 // ---------------------------------------------------------------------------
 // the functions of the modules which the other areas of the wave port
-
-// WAVE17: owned by distributions (crate::solvers::distributional::has_steps)
-fn has_steps(_e: &Basic, _x: &Basic) -> bool {
-    false
-}
-
-// WAVE17: owned by distributions (crate::solvers::distributional::distributional_check)
-fn distributional_check(
-    _equation: &Basic,
-    _solution: &Basic,
-    _f: &Basic,
-    _after: Option<&Basic>,
-) -> PolyResult<Option<bool>> {
-    Ok(None)
-}
 
 // WAVE17: owned by linear (crate::solvers::special_check::solves_by_special_odes)
 fn solves_by_special_odes(_equation: &Basic, _f: &Basic, _value: &Basic, _seconds: f64) -> PolyResult<bool> {
