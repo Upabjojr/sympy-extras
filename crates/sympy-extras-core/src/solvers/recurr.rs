@@ -4260,7 +4260,12 @@ pub(crate) type Points = BTreeMap<i64, Basic>;
 /// again at the point, as do the values at which the leading coefficient
 /// vanishes at one of the indices `0, ..., d`, `d` the order (the order drops,
 /// or the first values of the sequence are free): at most `MAX_POINTS` of them within the time given to
-/// the cases (see `special_values`). The values which are not isolated (the
+/// the cases (see `special_values`); when that time runs out before the
+/// values are all found and solved, the solution is not found (`None`): the
+/// generic one may be wrong at a value not reached (known bugs, batch 31: the
+/// solution of `a*(a + n)*y(n) + (n - a + 2)*(n + a + 2)*y(n + 1) = 2**n`,
+/// `y(0) = 1`, was `0*zoo` at `a = -1`, the time spent on `a = 2` and `a =
+/// -2`). The values which are not isolated (the
 /// poles of `1/RisingFactorial(a + 1, k)` in a sum, at every negative
 /// integer) are not listed: there the factors multiplying such a sum are
 /// inside it, the quotients of rising factorials and of products cancelled,
