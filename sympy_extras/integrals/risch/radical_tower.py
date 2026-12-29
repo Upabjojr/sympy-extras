@@ -56,11 +56,17 @@ Q`).
    of `V` is `(A/DV)(\theta)\,z(P)` with `z(P)^{N'} = (z^{N'})(\theta)`.
    Residues of an elementary integral are constants (Liouville's theorem):
    **a residue which is not a constant proves the integral nonelementary**.
-   Nonzero constant residues need a function with that divisor (not
-   implemented: the integral is not decided). When all residues are zero,
-   every `v_i` has order zero at every normal place: the `v_i` are
-   `S`-units, `S` the places above the special polynomials and above
-   infinity.
+   Nonzero constant residues (`N' = 2` only: the residues come in pairs
+   `\pm r` at the two places above `\theta`) need functions with these
+   divisors: for each rational value `\rho` of `r^2`, with `V_\rho =
+   \gcd(V, R - \rho)`, the residue `r(\theta) = r_0` at the place where
+   `z = \beta(\theta)`, `\beta = r_0 DV/A \bmod V_\rho`; when `\beta^2 -
+   z^2 = V_\rho Q` with `Q` a unit at the normal places, `u_\rho = w -
+   b\beta` vanishes at these places only (among the normal ones). Other
+   cases (an irrational `\rho`, another `Q`) are refused. After the
+   logarithms of the `u_\rho`, the residues are zero: every remaining
+   `v_i` has order zero at every normal place, an `S`-unit, `S` the places
+   above the special polynomials and above infinity.
 2. *The logarithmic part.* The group `U` of `S`-units modulo `\bar C^*`
    embeds `\sigma`-equivariantly into the divisors supported on `S`, and the
    component of the logarithmic part lies in the image of the
@@ -71,23 +77,33 @@ Q`).
    completely in `L_j` (unramified, `f/p^\mu` an `N'`-th power at it). **If
    no place of `S` splits completely, the logarithmic part of the
    component is zero**, and the Risch differential equation without
-   solution proves the integral nonelementary. If exactly one place splits
-   completely and `f - \gamma^{N'} s^{N'}` is a unit outside `S` for the
-   `N'`-th root `\gamma s` of the leading (at infinity) or trailing (at a
-   special root) term of `f`, the `S`-unit `u = w - \gamma s` has a divisor
-   whose eigencomponent on that orbit is not zero, so the logarithmic part
-   is `c\,\pi_{j'}(Du/u)`, and the parametric Risch differential equation
-   `Dh + \frac{j}{N}\frac{Df}{f} h + c\,q_u = g_j` (`q_u w^{j'} =
-   \pi_{j'}(Du/u)`, :func:`.prde.param_rischDE`) decides the component: no
-   solution, a nonelementary integral; a solution, the antiderivative `h
-   w^{j'} + \frac{c}{2}\log\frac{\gamma s - w}{\gamma s + w}` (written for
-   `N' = 2` only).
+   solution proves the integral nonelementary. At a place which splits
+   completely, `w` has an expansion `\gamma s + \dots` (`s = t^m` at
+   infinity or at `t = 0`); when a truncation `p` of it (completing the
+   square for `N' = 2`) makes `f - p^{N'}` a unit outside `S`, the
+   `S`-unit `u = w - p` vanishes at the one place of the orbit where `p` is
+   the expansion of `w`, so its divisor has a nonzero eigencomponent on that
+   orbit. One free orbit, or the two of an exponential (`t = 0` and
+   infinity) when the unit of one of them has the same order at the two
+   places of the other (a triangular matrix), give units whose
+   eigencomponents span the eigenspace; for `N' = 2` the component
+   `\pi_1(Du/u)` of an `S`-unit depends only on the eigencomponent of its
+   divisor (a product with the zero component is a constant), so the
+   logarithmic part is `\sum c_u \pi_1(Du/u)` over these units and the
+   `u_\rho`, and the parametric Risch differential equation `Dh +
+   \frac{j}{N}\frac{Df}{f} h + \sum c_u q_u = g_j` (`q_u w = \pi_1(Du/u)`,
+   :func:`.prde.param_rischDE`) decides the component: no solution, a
+   nonelementary integral; a solution, the antiderivative `h w +
+   \sum \frac{c_u}{2}\log\frac{w - p_u}{w + p_u}`, with `I c_u
+   \operatorname{atan}(w/r)` for `p_u = I r`.
 
 Everything else is refused (``None``): radicands not involving the top
 generator of the tower (an algebraic base below a transcendental monomial),
 several radicands, radicals inside exponentials and logarithms, monomials
-other than primitive, hyperexponential and hypertangent ones, nonzero
-constant residues, several free orbits.
+other than primitive, hyperexponential and hypertangent ones, logarithms
+when `N' > 2`, irrational squares of residues, free orbits whose units are
+not found or not known to be independent (the places above `t = \pm I` of
+a tangent: `\sqrt{\tan x}`).
 
 The answers are written with the radicals of the integrand: `\tilde y^j =
 b_d^j B^{j/N}` with the principal power `B^{j/N} = (B^{1/N})^j`, so that
@@ -488,10 +504,15 @@ def _nth_root(beta: RationalFunction, n: int, gens: Sequence[Symbol]) -> tuple[b
 
 @dataclass(frozen=True)
 class _Orbit:
-    """A place of ``S`` which splits completely in ``K(w)``; ``gs`` is
-    ``gamma*s`` of the ``S``-unit ``w - gamma*s`` (``None`` when it was not
-    found)."""
-    gs: Optional[RationalFunction]
+    """A place of ``S`` which splits completely in ``K(w)``: above a root
+    of a special polynomial (``order`` the order of ``s``, ``beta`` the
+    coefficient of ``s**Np`` in ``ft``) or above infinity (``order`` the
+    degree of ``s``); ``gs`` is the polynomial of the ``S``-unit ``w - gs``
+    (``None`` when none was found)."""
+    at_infinity: bool
+    order: int
+    beta: RationalFunction
+    gs: Optional[TowerPoly]
 
 
 def _is_S_unit(p: TowerPoly, DE: DifferentialExtension) -> bool:
@@ -503,19 +524,79 @@ def _is_S_unit(p: TowerPoly, DE: DifferentialExtension) -> bool:
     return normal.degree() <= 0
 
 
-def _orbit(ft: TowerPoly, Np: int, beta: RationalFunction, s: TowerPoly, DE: DifferentialExtension,
-           gens: Sequence[Symbol]) -> Optional[_Orbit]:
+def _truncated_roots(ft: TowerPoly, Np: int, gamma: RationalFunction, order: int, at_infinity: bool,
+                     steps: int) -> list[TowerPoly]:
+    """The truncations ``p`` of the expansion of one branch ``w`` of
+    ``ft**(1/Np)`` at infinity (``gamma*t**order`` and the next lower
+    powers) or at ``t = 0`` (``gamma*t**order`` and the next higher
+    powers): each step makes ``ft - p**Np`` vanish to one more order
+    there, as completing the square does for ``Np = 2``."""
+    t = ft.gen
+    p = TowerPoly.monomial(t, order, gamma)
+    found = [p]
+    scale = (gamma**(Np - 1)*_rf(Np)).invert()
+    top = Np*order
+    for i in range(1, steps + 1):
+        if at_infinity and order - i < 0:
+            break
+        r = ft - p**Np
+        if at_infinity:
+            c = r.nth(top - i)
+            p = p + TowerPoly.monomial(t, order - i, c*scale)
+        else:
+            c = r.nth(top + i)
+            p = p + TowerPoly.monomial(t, order + i, c*scale)
+        found.append(p)
+    return found
+
+
+def _orbit(ft: TowerPoly, Np: int, beta: RationalFunction, order: int, at_infinity: bool, special_root: bool,
+           DE: DifferentialExtension, gens: Sequence[Symbol]) -> Optional[_Orbit]:
     """The free orbit above a place where ``ft`` is ``beta*s**Np`` to the
-    first order, ``None`` when the place does not split completely."""
+    first order (``s = t**order``, or ``(t - root)**order`` for a root of
+    a special polynomial other than ``0``), ``None`` when the place does
+    not split completely; its ``S``-unit ``w - p`` for a truncation ``p``
+    of the expansion of ``w`` there with ``ft - p**Np`` a unit at the
+    normal places."""
     is_power, gamma = _nth_root(beta, Np, gens)
     if not is_power:
         return None
     if gamma is None:
-        return _Orbit(None)
-    gs = s.mul_ground(gamma)
+        return _Orbit(at_infinity, order, beta, None)
+    if special_root:
+        # the roots +-I of t**2 + 1: only the first truncation
+        return _Orbit(at_infinity, order, beta, None)
+    for p in _truncated_roots(ft, Np, gamma, order, at_infinity, ft.degree()):
+        if _is_S_unit(ft - p**Np, DE):
+            return _Orbit(at_infinity, order, beta, p)
+    return _Orbit(at_infinity, order, beta, None)
+
+
+def _special_orbit(ft: TowerPoly, Np: int, root: RationalFunction, DE: DifferentialExtension,
+                   gens: Sequence[Symbol]) -> Optional[_Orbit]:
+    """The free orbit above the root ``+-I`` of ``t**2 + 1`` (the
+    candidate ``w - gamma*(t - root)**(mu/Np)`` only)."""
+    t = DE.t
+    linear = TowerPoly.from_list([_rf(1), -root], t)
+    mu = 0
+    rest = ft
+    while True:
+        q, r = rest.div(linear)
+        if not r.is_zero:
+            break
+        rest = q
+        mu += 1
+    if mu % Np:
+        return None
+    is_power, gamma = _nth_root(rest.eval(root), Np, gens)
+    if not is_power:
+        return None
+    if gamma is None:
+        return _Orbit(False, mu//Np, rest.eval(root), None)
+    gs = (linear**(mu//Np)).mul_ground(gamma)
     if not _is_S_unit(ft - gs**Np, DE):
-        return _Orbit(None)
-    return _Orbit(gs.as_element())
+        return _Orbit(False, mu//Np, rest.eval(root), None)
+    return _Orbit(False, mu//Np, rest.eval(root), gs)
 
 
 def _free_orbits(ft: TowerPoly, Np: int, DE: DifferentialExtension) -> list[_Orbit]:
@@ -526,33 +607,63 @@ def _free_orbits(ft: TowerPoly, Np: int, DE: DifferentialExtension) -> list[_Orb
     t = DE.t
     gens = [v for v in DE.T if v != t]
     orbits: list[_Orbit] = []
-    roots: list[RationalFunction] = []
+    found: Optional[_Orbit]
     if DE.case == 'exp':
-        roots = [_rf(0)]
+        mu = 0
+        while ft.nth(mu).is_zero:
+            mu += 1
+        if mu % Np == 0:
+            found = _orbit(ft, Np, ft.nth(mu), mu//Np, False, False, DE, gens)
+            if found is not None:
+                orbits.append(found)
     elif DE.case == 'tan':
         i = RationalFunction.from_expr(I)
-        roots = [i, -i]
-    for root in roots:
-        linear = TowerPoly.from_list([_rf(1), -root], t)
-        mu = 0
-        rest = ft
-        while True:
-            q, r = rest.div(linear)
-            if not r.is_zero:
-                break
-            rest = q
-            mu += 1
-        if mu % Np:
-            continue
-        found = _orbit(ft, Np, rest.eval(root), linear**(mu//Np), DE, gens)
-        if found is not None:
-            orbits.append(found)
+        for root in (i, -i):
+            found = _special_orbit(ft, Np, root, DE, gens)
+            if found is not None:
+                orbits.append(found)
     delta = ft.degree()
     if delta % Np == 0:
-        found = _orbit(ft, Np, ft.LC(), TowerPoly.monomial(t, delta//Np), DE, gens)
+        found = _orbit(ft, Np, ft.LC(), delta//Np, True, False, DE, gens)
         if found is not None:
             orbits.append(found)
     return orbits
+
+
+def _leading(p: TowerPoly, at_infinity: bool) -> tuple[int, RationalFunction]:
+    """The order and the coefficient of the leading term of ``p`` at
+    infinity (the degree) or at ``t = 0`` (the lowest power)."""
+    if at_infinity:
+        return p.degree(), p.LC()
+    k = 0
+    while p.nth(k).is_zero:
+        k += 1
+    return k, p.nth(k)
+
+
+def _independent(orbits: list[_Orbit], Np: int, case: str) -> bool:
+    """Whether the ``S``-units ``w - gs`` of the free orbits have divisors
+    whose ``zeta``-components span the ``zeta``-eigenspace of the divisors
+    on these orbits. On its own orbit ``w - gs`` vanishes at the one place
+    where ``gs`` is the expansion of ``w`` and has the order of ``s`` at the
+    others, a nonzero component; on another orbit, where ``w`` is ``zeta**k
+    gamma s'`` to the first order, its order is the same at every place
+    (a zero component) unless the leading term of ``gs`` there is one of
+    these. One free orbit, or the two of an exponential (``t = 0`` and
+    infinity) with one of the two components zero (a triangular matrix);
+    the orbits above ``t = +-I`` of a tangent are not compared."""
+    if len(orbits) <= 1:
+        return True
+    if case != 'exp' or len(orbits) != 2 or orbits[0].at_infinity == orbits[1].at_infinity:
+        return False
+    for this, other in ((orbits[0], orbits[1]), (orbits[1], orbits[0])):
+        gs = this.gs
+        if gs is None:
+            return False
+        order, c = _leading(gs, other.at_infinity)
+        if order != other.order or c**Np != other.beta:
+            return True
+    return False
 
 
 # ---------------------------------------------------------------------
@@ -671,12 +782,12 @@ def _component(tower: _Tower, j: int) -> Optional[_Answer]:
             return None
         units.extend(found)
     orbits = _free_orbits(ft, Np, DE)
-    if len(orbits) > 1:
-        return None
     for orbit in orbits:
         if orbit.gs is None:
             return None
-        units.append(orbit.gs)
+        units.append(orbit.gs.as_element())
+    if not _independent(orbits, Np, DE.case):
+        return None
     if not units:
         # Theorem (module docstring): no residue at a normal place and no
         # completely split place of S, so the logarithmic part of the

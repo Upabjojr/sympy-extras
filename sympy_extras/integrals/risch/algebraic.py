@@ -80,16 +80,22 @@ Several radicands are removed one after the other, the innermost first
 (each change of variable keeps the other radicals as radicals of rational
 functions of `u`).
 
-What is not done: radicands which are not rational in one such `\theta`
-(`\sqrt{x + e^x}`), curves of positive genus over a transcendental tower
-(`\log(x)/\sqrt{x^3 + 1}`), square roots of quadratics whose Euler
-substitution needs an irrational number, and radicals hidden in
-exponentials or tangents (`e^{\log(x)/2}` the tower builder cannot
-rewrite, `\tan(\arctan(x)/2)`): the general algorithm (Risch, Davenport,
-Bronstein: integral bases over `K[t]` for the derivation, the residue
-criterion at the places above `t`, the Risch differential equation on an
-algebraic curve over `K`) is not implemented, and these raise
-``NotImplementedError`` as before.
+One radicand which is not rational in one such `\theta` but depends on the
+top generator `t` of the tower (`\sqrt{x + e^x}`, `(x + \log x)^{1/3}`)
+goes to :mod:`.radical_tower`: the components of the integrand in the
+powers of the radical, each one decided by a Risch differential equation
+and the residues and units of the curve `w^{N'} = f(t)`.
+
+What is not done: curves of positive genus over a transcendental tower
+whose radicand is below its top (`\log(x)/\sqrt{x^3 + 1}`), several
+radicands which mix the generators, square roots of quadratics whose Euler
+substitution needs an irrational number, the cases refused by
+:mod:`.radical_tower`, and radicals hidden in exponentials or tangents
+(`e^{\log(x)/2}` the tower builder cannot rewrite, `\tan(\arctan(x)/2)`):
+the general algorithm (Risch, Davenport, Bronstein: integral bases over
+`K[t]` for the derivation, the residue criterion at the places above `t`,
+the Risch differential equation on an algebraic curve over `K`) is not
+implemented, and these raise ``NotImplementedError`` as before.
 
 Examples
 ========

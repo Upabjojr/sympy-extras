@@ -151,6 +151,37 @@ def test_logarithms_of_residues() -> None:
     _nonelementary(y + (1 + E)/((x + E)*y))
 
 
+def test_logarithms_of_completed_squares() -> None:
+    # y**2 = t**2 + t + x (t = exp(x)): the place at infinity splits
+    # completely, and the S-unit is y - (t + 1/2) (completing the square:
+    # its norm x - 1/4 is in k), not y - t
+    y = sqrt(exp(2*x) + E + x)
+    for F in [log(y + E + Rational(1, 2)), E*y + log(y + E + Rational(1, 2))]:
+        found = integrate_radical_tower(diff(F, x), x)
+        assert found is not None and found[1] == 0, F
+        assert _is_antiderivative(found[0], diff(F, x)), (F, found)
+    y = sqrt(L**2 + L + x)
+    found = integrate_radical_tower(diff(log(y + L + Rational(1, 2)), x), x)
+    assert found is not None and found[1] == 0
+    # no elementary integral: the parametric equation has no solution
+    _nonelementary(sqrt(exp(2*x) + E + x))
+    _nonelementary(sqrt(L**2 + x))
+
+
+def test_two_free_orbits() -> None:
+    # y**2 = t**2 + 1 (t = exp(x)) splits completely above t = 0 (y = +-1)
+    # and above infinity (y = +-t): the S-units y - 1 and y - t, whose
+    # divisors are independent on the two orbits (y - t has the same order
+    # at the two places above t = 0)
+    for f in [sqrt(exp(2*x) + 1), 1/sqrt(exp(2*x) + 1), sqrt(exp(2*x) - 1), E*sqrt(exp(2*x) + 1),
+              diff(log(sqrt(exp(2*x) + x*E + 1) - 1) + log(sqrt(exp(2*x) + x*E + 1) - E - x/2), x)]:
+        found = integrate_radical_tower(f, x)
+        assert found is not None and found[1] == 0, f
+        assert _is_antiderivative(found[0], f), (f, found)
+    # the two places above t = +-I of a tangent are not compared: refused
+    assert integrate_radical_tower(sqrt(tan(x)), x) is None
+
+
 def test_nonelementary() -> None:
     # No residue at a normal place, no place over t = 0 or t = oo which
     # splits completely in QQ(x, t, y) (x is not a square in C(x); deg_t is
@@ -207,13 +238,11 @@ def test_refused() -> None:
     # nonzero constant residues of a cube root (the logarithms need the
     # roots of unity of order 3 and functions of divisors on a curve of
     # index 3); several radicands; a radical inside an exponential; a
-    # radicand below the top of the tower; two free orbits (t = +-I for
-    # sqrt(tan(x)))
+    # radicand below the top of the tower
     assert integrate_radical_tower((1 + E)/((x + E)*(x + E + 1)**Rational(1, 3)), x) is None
     assert integrate_radical_tower(sqrt(x + E)*sqrt(x + L), x) is None
     assert integrate_radical_tower(exp(sqrt(x + E)), x) is None
     assert integrate_radical_tower(sqrt(x + E)*exp(x**2), x) is None
-    assert integrate_radical_tower(sqrt(tan(x)), x) is None
 
 
 def test_stand_in_of_an_odd_arc_tangent() -> None:
