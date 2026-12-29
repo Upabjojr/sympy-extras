@@ -156,6 +156,11 @@ function (see AGENTS.md).
 | [Equations not linear in the leading derivative, in `dsolve_lie`](#equations-not-linear-in-the-leading-derivative) | every branch of the leading derivative, or `[]` | solve one branch `y' = g_k` |
 | [Integro-differential equations](#integro-differential-equations) | `[]` from the symmetry method | none |
 | [The indices of a tensor by components](#the-indices-of-a-tensor-by-components) | `0, ..., rank - 1`; a negative index raises `IndexError` | none |
+| [Ends where an inverse function is infinite, in inequalities](#inequalities-with-inverse-functions) | no solution: `acoth(x) > 0` is `(1, oo)` | none |
+| [The integral of an order term](#the-integral-of-an-order-term) | `O(x**(n + 1))` at 0 for `n > -1` and at `oo` for `n < -1`; unevaluated otherwise | none |
+| [The target of `rewrite`](#the-target-of-rewrite) | a class, a node, a name or an evaluating function; `TypeError` for anything else | none |
+| [`sinh` and `cosh` of `acoth`](#compositions-with-inverse-functions) | forms right on the whole plane (SymPy's have the wrong sign on `(-1, 0)`) | none |
+| [`Eq` with a `CRootOf`](#equality-with-a-crootof) | decided exactly against algebraic numbers | none |
 
 ## Undefined points
 
@@ -243,6 +248,27 @@ vanishes is excluded unless it is known not to satisfy the result
 (u/v**2 > 1, p*u > 1, u > 1/q)
 >>> solve_inequality(u*(v/u - 1) < 0, u)
 (u > v) & Ne(u, 0)
+
+```
+
+### Inequalities with inverse functions
+
+An inequality `g(u) > c` with an inverse function `g` (`asin`, `acos`,
+`atan`, `acot`, `asec`, `acsc` and their hyperbolic counterparts) is
+inverted on each piece of the real line where `g` is real and monotone,
+the image of the piece intersected with the relation. A point where `g` is
+infinite is an end of a piece and no solution: `acoth(1)` is `oo`, which
+is no real number, so `acoth(x) > 0` is `(1, oo)` (SymPy: `[1, oo)`), and
+`atanh(x) >= 1` stops before 1. The values of the real functions are the
+principal ones: `acot(0)` is `pi/2`, `acoth(x)` is `atanh(1/x)` and is not
+real on `[-1, 1]`.
+
+```python
+>>> from sympy_extras.functions import acoth, atanh
+>>> solve(acoth(x) > 0, x, domain=Reals), solve(acoth(x) < 0, x, domain=Reals)
+(Interval.open(1, oo), Interval.open(-oo, -1))
+>>> solve(atanh(x) >= 1, x, domain=Reals)
+Interval.Ropen(tanh(1), 1)
 
 ```
 
@@ -1647,6 +1673,28 @@ one symbol for the variable is the change of variable,
 
 ```
 
+### The integral of an order term
+
+The integral of a series with an order term `O(x**n)` at 0 has the order
+term `O(x**(n + 1))` when `n > -1`, and that of `O(x**n, (x, oo))` is
+`O(x**(n + 1), (x, oo))` when `n < -1`: it is the order of the integral
+of the remainder from the point, which converges there. Elsewhere (`O(1/x)`
+or `O(x**-2)` at 0, `O(1/x)` or `O(1)` at `oo`) the integral of the
+remainder diverges at the point, no antiderivative of it is small there,
+and the whole integral is left unevaluated; so is an order term at another
+point or in several variables. SymPy moved an order term at `oo` to 0, where
+it absorbed the integrated terms (`integrate(1/x + O(x**-3, (x, oo)), x)`
+was `O(x**(-2))`, sympy/sympy#32055 LO5).
+
+```python
+>>> from sympy_extras.core import O
+>>> (x + O(x**3)).integrate(x), (1/x**2 + O(x**-4, (x, oo))).integrate(x)
+(x**2/2 + O(x**4), -1/x + O(x**(-3), (x, oo)))
+>>> O(1/x).integrate(x)
+Integral(O(1/x), x)
+
+```
+
 ### Antiderivatives off the real line
 
 An antiderivative in a variable not declared real must have the integrand as
@@ -2479,6 +2527,65 @@ behind it and the printing keep the switches as they are.
 ...     e = (Integer(1) + 1)*x*x + x + x
 ...     simplify(e), factor(e)
 (2*x*(x + 1), 2*x*(x + 1))
+
+```
+
+### The target of `rewrite`
+
+`expr.rewrite(target)` takes a class (`Exp`), a node, a name (`'exp'`) or
+an evaluating function of `sympy_extras.functions` (`exp`, `sin`, `sqrt`,
+...), which stands for its class; a function of SymPy stands for its name.
+Anything else, a lambda or a function which builds no expression of its
+name (`polarify`), raises `TypeError` as in SymPy, instead of returning the
+expression unchanged.
+
+```python
+>>> from sympy_extras.functions import exp, sin, polarify
+>>> from sympy_extras.functions.elementary.exponential import Exp
+>>> sin(x).rewrite(exp) == sin(x).rewrite(Exp)
+True
+>>> try:
+...     sin(x).rewrite(polarify)
+... except TypeError as error:
+...     print(str(error).split(', not')[0])
+the target of rewrite is a class, a node, a name or an evaluating function of sympy_extras.functions
+
+```
+
+### Compositions with inverse functions
+
+A trigonometric or hyperbolic function of an inverse function evaluates
+as in SymPy (`sin(acos(x))` is `sqrt(1 - x**2)`, `tan(atan2(y, x))` is
+`y/x`), except `sinh` and `cosh` of `acoth`: they are
+`1/(x*sqrt(1 - 1/x**2))` and `1/sqrt(1 - 1/x**2)`, the compositions of the
+principal branches on the whole plane. SymPy's `1/(sqrt(x - 1)*sqrt(x + 1))`
+and `x/(sqrt(x - 1)*sqrt(x + 1))` have the wrong sign for `-1 < x < 0`
+(`sinh(acoth(-2/5))` is `5*sqrt(21)*I/21`).
+
+```python
+>>> from sympy_extras.core import Rational
+>>> from sympy_extras.functions import acoth, cosh, sinh
+>>> sinh(acoth(x)), cosh(acoth(x))
+(1/(x*sqrt(1 - 1/x**2)), 1/sqrt(1 - 1/x**2))
+>>> sinh(acoth(x)).subs(x, Rational(-2, 5))
+5*sqrt(21)*I/21
+
+```
+
+### Equality with a `CRootOf`
+
+`eq(CRootOf(p, k), z)` (and `Eq(...).doit()`, `==` in a `FiniteSet`) is
+decided exactly when `z` is an algebraic number written with radicals or
+other `CRootOf`: the two are compared as algebraic numbers (minimal
+polynomial and isolating region), not numerically, so a root which only
+looks like `z` to many digits is not equal to it. A float or a
+transcendental `z` is left to the numerical test of the difference.
+
+```python
+>>> from sympy_extras.core import eq, I
+>>> from sympy_extras.polys.complexrootof import CRootOf
+>>> eq(CRootOf(x**3 - 2, 0), 2**Rational(1, 3)), eq(CRootOf(x**3 - 2, 1), -Rational(5, 8) - I)
+(True, False)
 
 ```
 

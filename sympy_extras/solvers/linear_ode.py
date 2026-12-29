@@ -1136,18 +1136,20 @@ def _is_fuchsian(L: LinearOperator) -> bool:
     return True
 
 
-def _exponents(L: LinearOperator, q: UPoly) -> list[Rational]:
-    """The rational local exponents at the roots of ``q``."""
+def _exponents(L: LinearOperator, q: UPoly) -> list[Expr]:
+    """The local exponents at the roots of ``q`` (rational, or in the
+    field of the constants: :func:`_exponents_status`)."""
     return _exponents_status(L, q)[0]
 
 
-def _exponents_status(L: LinearOperator, q: UPoly) -> tuple[list[Rational], bool]:
-    """The rational local exponents at the roots of ``q``, and whether
-    they are all the exponents there: every root of the indicial
-    polynomial found and rational, and all of them congruent modulo the
-    integers when ``q`` is not linear (conjugate points could otherwise
-    take exponents of different classes; integer differences are taken
-    by the polynomial of the ansatz)."""
+def _exponents_status(L: LinearOperator, q: UPoly) -> tuple[list[Expr], bool]:
+    """The local exponents at the roots of ``q``, and whether they are all
+    the exponents there: every root of the indicial polynomial found and
+    rational (or, at a point ``c`` rational, in the field of the constants
+    of the coefficients: :func:`_constant_field_exponents`), and all of
+    them congruent modulo the integers when ``q`` is not linear (conjugate
+    points could otherwise take exponents of different classes; integer
+    differences are taken by the polynomial of the ansatz)."""
     indicial = _indicial_at(L, q)
     if indicial.is_zero:
         return [], False
@@ -1156,11 +1158,49 @@ def _exponents_status(L: LinearOperator, q: UPoly) -> tuple[list[Rational], bool
     complete = sum(found.values()) == indicial.degree() and len(rational) == len(found)
     if q.degree() > 1 and any(not _integer_difference(e, rational[0]) for e in rational):
         complete = False
-    return rational, complete
+    exponents: list[Expr] = list(rational)
+    if q.degree() == 1 and not complete:
+        constant = _constant_field_exponents(indicial)
+        if constant is not None:
+            others, all_found = constant
+            exponents.extend(e for e in others if e not in exponents)
+            complete = all_found
+    return exponents, complete
 
 
-def _integer_difference(a: Rational, b: Rational) -> bool:
-    return Fraction(a.p, a.q) - Fraction(b.p, b.q) == int(Fraction(a.p, a.q) - Fraction(b.p, b.q))
+def _constant_field_exponents(indicial: UPoly) -> Optional[tuple[list[Expr], bool]]:
+    """The roots of an indicial polynomial with coefficients in a field of
+    constants beyond the rationals (``pi``: ``m**2 - m - pi**2 + pi =
+    (m - pi)*(m + pi - 1)``), from its linear factors over the polynomials
+    in those constants, and whether they are all its roots. The roots
+    which the native ``roots`` writes with radicals
+    (``1/2 + sqrt(4*pi**2 - 4*pi + 1)/2``, the radicand a square) were not
+    taken as local exponents, and the solutions ``x**pi`` and ``x**(1 -
+    pi)`` of ``x**2*y'' = (pi**2 - pi)*y`` were missed (sympy/sympy#32046
+    DR5). ``None`` when the coefficients are rational or not constants."""
+    m = indicial.x
+    coefficients = indicial.all_coeffs()
+    if any(c.free_symbols for c in coefficients) or all(isinstance(c, Rational) for c in coefficients):
+        return None
+    roots: list[Expr] = []
+    degree = 0
+    for f, multiplicity in _factor_list(indicial.as_expr(), m):
+        linear = UPoly.of(f, m)
+        if linear.degree() != 1:
+            continue
+        degree += multiplicity
+        root = _normal(-linear.coeff(0)/linear.coeff(1))
+        if root not in roots:
+            roots.append(root)
+    return roots, degree == indicial.degree()
+
+
+def _integer_difference(a: Expr, b: Expr) -> bool:
+    """Whether ``a - b`` is an integer (exponents in the field of the
+    constants too: ``pi - (pi - 1)``)."""
+    if isinstance(a, Rational) and isinstance(b, Rational):
+        return Fraction(a.p, a.q) - Fraction(b.p, b.q) == int(Fraction(a.p, a.q) - Fraction(b.p, b.q))
+    return isinstance(_normal(a - b), Integer)
 
 
 def _newton_polygon_parts(L: LinearOperator) -> tuple[list[Expr], bool]:
@@ -1255,8 +1295,10 @@ def hyperexponential_solutions(L: LinearOperator, max_combinations: int = 200) -
     polygon), ``F`` a rational function (the exponential parts at the
     irregular finite singular points, from the local Newton polygons:
     :mod:`sympy_extras.solvers.irregular`), rational exponents at the
-    finite singular points and a polynomial ``Q``. Solutions with
-    distinct exponent combinations are independent.
+    finite singular points (or exponents in the field of the constants,
+    ``pi`` for ``x**2*y'' = (pi**2 - pi)*y``, at a rational point whose
+    indicial polynomial factors over it) and a polynomial ``Q``. Solutions
+    with distinct exponent combinations are independent.
 
     Examples
     ========
@@ -1338,7 +1380,7 @@ def _hyperexponential_regular(L: LinearOperator, max_combinations: int) -> tuple
     polynomial ``Q`` takes the integer shifts), and a combination is kept
     only when the exponents at infinity allow a polynomial ``Q``."""
     x = L.x
-    places: list[tuple[Expr, int, list[Rational]]] = []
+    places: list[tuple[Expr, int, list[Expr]]] = []
     complete = True
     for q, _ in _places(L.coefficients[-1], x):
         # a common exponent for conjugate roots: the factor itself
@@ -1346,7 +1388,7 @@ def _hyperexponential_regular(L: LinearOperator, max_combinations: int) -> tuple
         complete = complete and exponents_complete
         if not exponents:
             return [], complete
-        representatives: list[Rational] = []
+        representatives: list[Expr] = []
         for e in exponents:
             if not any(_integer_difference(e, r) for r in representatives):
                 representatives.append(e)
