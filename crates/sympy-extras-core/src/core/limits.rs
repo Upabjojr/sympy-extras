@@ -3665,7 +3665,7 @@ fn gsign(e: &Basic, x: &Basic) -> R {
 }
 
 /// The limit of `e` as `x` goes to `oo` (`limitinf`).
-fn limitinf(e: &Basic, x: &Basic) -> R {
+pub(crate) fn limitinf(e: &Basic, x: &Basic) -> R {
     let old: Basic = e.clone();
     if !e.has(x) {
         return Ok(e.clone());

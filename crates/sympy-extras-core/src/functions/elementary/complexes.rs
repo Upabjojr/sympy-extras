@@ -250,6 +250,9 @@ fn function_conjugate(e: &Basic, f: Function) -> PolyResult<Option<Basic>> {
         | Function::Rem
         | Function::Erfs
         | Function::Eis
+        | Function::LerchTail
+        | Function::UpperGammaTail
+        | Function::StruveTail
         | Function::AiryAis
         | Function::AiryBis
         | Function::KroneckerDelta
@@ -849,6 +852,9 @@ fn function_real_imag(
         | Function::Rem
         | Function::Erfs
         | Function::Eis
+        | Function::LerchTail
+        | Function::UpperGammaTail
+        | Function::StruveTail
         | Function::AiryAis
         | Function::AiryBis
         | Function::KroneckerDelta

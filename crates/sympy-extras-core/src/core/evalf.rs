@@ -494,6 +494,13 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
             }
             crate::functions::special::bessel::airy_value(*g, &[v], prec)
         }
+        Head::Function(g) if crate::functions::special::tractable::is_tractable_helper(*g) => {
+            let mut values: Vec<Complex> = Vec::new();
+            for a in e.args() {
+                values.push(argument_value(a, prec + 40)?);
+            }
+            crate::functions::special::tractable::helper_value(e, &values, prec)
+        }
         Head::Function(g @ (super::basic::Function::AiryAis | super::basic::Function::AiryBis)) => {
             // airyai(z)*exp(zeta), airybi(z)*exp(-zeta) (_AiryScaled.numeric)
             let product: Basic = crate::functions::special::bessel::airy_scaled_intractable(*g, &e.args()[0]).ok()?;
@@ -892,6 +899,10 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
                 super::basic::Function::Erfs | super::basic::Function::Eis => return None,
                 // evaluated above
                 super::basic::Function::AiryAis | super::basic::Function::AiryBis => return None,
+                // evaluated above
+                super::basic::Function::LerchTail
+                | super::basic::Function::UpperGammaTail
+                | super::basic::Function::StruveTail => return None,
                 // no value of its own (Python asks SymPy)
                 super::basic::Function::Mod
                 | super::basic::Function::Rem

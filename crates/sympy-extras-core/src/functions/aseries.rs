@@ -93,6 +93,12 @@ pub fn aseries_rule(f: &Basic, n: i64, args0: &[Basic], x: &Basic, logx: Option<
         }
         Function::AiryAi | Function::AiryBi => airy_aseries(f, *g == Function::AiryAi, false, n, args0, x)?,
         Function::AiryAis | Function::AiryBis => airy_aseries(f, *g == Function::AiryAis, true, n, args0, x)?,
+        f_ if crate::functions::special::tractable::is_tractable_helper(*f_) => {
+            return match crate::functions::special::tractable::helper_aseries(f, n, args0, x, logx)? {
+                Some(found) => Ok(Some(found)),
+                None => Err(default(f, args0)),
+            };
+        }
         _ => return Ok(None),
     }))
 }

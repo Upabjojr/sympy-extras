@@ -362,6 +362,9 @@ pub fn from_python(ob: &Bound<'_, PyAny>) -> PyResult<Basic> {
         "BesselIs" => Basic::new(Head::Function(Function::BesselIs), args()?),
         "Erfs" => Basic::new(Head::Function(Function::Erfs), args()?),
         "Eis" => Basic::new(Head::Function(Function::Eis), args()?),
+        "LerchTail" => Basic::new(Head::Function(Function::LerchTail), args()?),
+        "UpperGammaTail" => Basic::new(Head::Function(Function::UpperGammaTail), args()?),
+        "StruveTail" => Basic::new(Head::Function(Function::StruveTail), args()?),
         "AiryAis" => Basic::new(Head::Function(Function::AiryAis), args()?),
         "AiryBis" => Basic::new(Head::Function(Function::AiryBis), args()?),
         "BesselKs" => Basic::new(Head::Function(Function::BesselKs), args()?),
@@ -934,6 +937,7 @@ pub fn to_python<'py>(py: Python<'py>, e: &Basic) -> PyResult<Bound<'py, PyAny>>
                 | Function::FresnelC
                 | Function::Erfs
                 | Function::Eis => "error_functions",
+                f if sympy_extras_core::functions::special::tractable::is_tractable_helper(*f) => "_tractable",
                 f if sympy_extras_core::functions::special::mb_common::is_mb_function(*f) => {
                     sympy_extras_core::functions::special::mb_common::module_of(*f)
                 }
@@ -1006,6 +1010,7 @@ pub fn to_python<'py>(py: Python<'py>, e: &Basic) -> PyResult<Bound<'py, PyAny>>
                 || sympy_extras_core::functions::special::error_functions::is_error_function(*f)
                 || sympy_extras_core::functions::special::error_functions::is_integral_function(*f)
                 || matches!(f, Function::Erfs | Function::Eis)
+                || sympy_extras_core::functions::special::tractable::is_tractable_helper(*f)
             {
                 "special"
             } else if sympy_extras_core::functions::combinatorial::factorials::is_combinatorial(*f)

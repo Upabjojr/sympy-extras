@@ -118,6 +118,9 @@ pub fn fdiff(f: Function, e: &Basic, argindex: usize) -> PolyResult<Basic> {
         | Function::LeviCivita => crate::core::modulo::modulo_fdiff(e, argindex),
         Function::SingularityFunction => special::singularity_functions::singularity_fdiff(e, argindex),
         g @ (Function::Erfs | Function::Eis) => special::error_functions::helper_fdiff(g, e),
+        Function::LerchTail | Function::UpperGammaTail | Function::StruveTail => {
+            special::tractable::helper_fdiff(e, argindex)
+        }
         g @ (Function::StruveH
         | Function::StruveL
         | Function::AngerJ
@@ -465,6 +468,7 @@ pub fn arity(f: Function) -> Option<(usize, usize)> {
         | F::KelvinBei
         | F::KelvinKer
         | F::KelvinKei
+        | F::UpperGammaTail
         | F::ParabolicCylinderD
         | F::ParabolicCylinderV
         | F::Expint => (2, 2),
@@ -484,6 +488,8 @@ pub fn arity(f: Function) -> Option<(usize, usize)> {
         | F::LommelS2
         | F::WhittakerM
         | F::WhittakerW
+        | F::LerchTail
+        | F::StruveTail
         | F::WrightPhi => (3, 3),
         // mittag_leffler(alpha, z) = mittag_leffler(alpha, 1, z)
         F::MittagLeffler => (2, 3),
@@ -722,6 +728,9 @@ pub fn apply_function(f: Function, args: &[Basic]) -> PolyResult<Basic> {
         g @ (Function::Floor | Function::Ceiling | Function::Frac) => elementary::integers::rounding(g, x),
         Function::Erfs => special::error_functions::erfs(x),
         Function::Eis => special::error_functions::eis(x),
+        g @ (Function::LerchTail | Function::UpperGammaTail | Function::StruveTail) => {
+            special::tractable::helper(g, args)
+        }
         g @ (Function::AiryAis | Function::AiryBis) => Ok(special::bessel::airy_scaled(g, x)),
         Function::Erf
         | Function::Erfc
