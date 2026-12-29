@@ -70,7 +70,7 @@ References
 """
 from __future__ import annotations
 
-from typing import Callable, Final, Optional
+from typing import Callable, Final, Optional, Sequence
 
 from sympy_extras._numeric import reliable_complex
 from sympy_extras._timeout import attempt, clock
@@ -92,6 +92,7 @@ from sympy_extras.core.power import Pow, pow as pow_
 from sympy_extras.core.relational import Relational, lt, ne
 from sympy_extras.core.singleton import S
 from sympy_extras.core.symbol import Dummy, Symbol
+from sympy_extras.functions.combinatorial.factorials import factorial, rf
 from sympy_extras.functions.elementary.complexes import Abs, Im, PolarLift, PrincipalBranch, Re, re, unpolarify
 from sympy_extras.functions.elementary.exponential import Exp, ExpPolar, Log, exp, log
 from sympy_extras.functions.elementary.hyperbolic import Cosh, Sinh
@@ -100,13 +101,15 @@ from sympy_extras.functions.elementary.trigonometric import Asin, Atan, Cos, Sin
 from sympy_extras.functions.special.bessel import BesselI, besseli, besselk
 from sympy_extras.functions.special.elliptic_integrals import EllipticE, EllipticF, EllipticK, EllipticPi
 from sympy_extras.functions.special.gamma_functions import LowerGamma, PolyGamma
-from sympy_extras.functions.special.hyper import MeijerG as MeijerGFunction, hyper
+from sympy_extras.functions.special.hyper import Hyper, MeijerG as MeijerGFunction, hyper
 from sympy_extras.functions.special.zeta_functions import DirichletEta, LerchPhi, PolyLog, polylog
 from sympy_extras.polys.complexrootof import ComplexRootOf
-from sympy_extras.polys.polytools import cancel, factor
+from sympy_extras.polys.polyerrors import BasePolynomialError
+from sympy_extras.polys.polytools import cancel, factor, factor_list
 from sympy_extras.sets.sets import Reals
 from sympy_extras.settings import settings
 from sympy_extras.simplify.gammasimp import gammasimp
+from sympy_extras.simplify.hyperexpand import hyperexpand
 from sympy_extras.simplify.simplify import simplify
 from .conditions import ConditionalValue, decide, numerical_verdict
 from .mellin import BETA_LOWER, GammaQuotient, Match, Product, _beta_kernel, decompose_integrand, monomial
@@ -279,6 +282,12 @@ def tidy(value: Expr, assumptions: Assumptions = None, condition: Boolean = true
         expanded = within(lambda: simplify(expand_func(current)))
         if expanded is not None and not expanded.has(LerchPhi, DirichletEta):
             result = expanded
+    if result.has(Hyper):
+        # (a sum of hypergeometric functions of one argument which is one)
+        current = result
+        combined = within(lambda: combined_hypergeometric(current))
+        if combined is not None:
+            result = combined
     current = result
     simpler = within(lambda: simplify(gammasimp(current)))
     if simpler is not None and _size(simpler) <= _size(result):
@@ -439,6 +448,123 @@ def _legendre_reduction(value: Expr) -> bool:
     what the factorisation and the refinement did within theirs changed
     with the load of the machine."""
     return value.has(EllipticF, EllipticPi, EllipticE, EllipticK) and _size(value) >= _LEGENDRE_SIZE
+
+
+#: the highest power of the argument which a coefficient of a combined hypergeometric function may have
+_MAX_ARGUMENT_POWER: Final = 4
+
+
+def _series_term(ap: Sequence[Expr], bq: Sequence[Expr], k: Expr) -> Expr:
+    """The coefficient of ``z**k`` in ``hyper(ap, bq, z)``."""
+    return mul(*[rf(a, k) for a in ap]) / mul(*[rf(b, k) for b in bq]) / factorial(k)
+
+
+def combined_hypergeometric(value: Expr) -> Expr:
+    """``value``, a sum of hypergeometric functions of one argument ``z``
+    times constants and powers of ``z`` (and of such powers alone), as one
+    hypergeometric function when the series of the sum is one: its
+    coefficient of ``z**k`` is a hypergeometric term in ``k``, the sum of
+    those of the parts, which differ from one of them by rational factors
+    (parameters which differ by integers). The parameters of the sum come
+    from the linear factors of that rational function; the coefficients of
+    the first powers, where the parts begin, are compared exactly. The
+    function is then expanded by :func:`~sympy_extras.simplify.hyperexpand.hyperexpand`.
+    ``value`` itself otherwise (known bugs, batch 30: the integral of
+    ``sin(a*sqrt(x**2 + b**2))/sqrt(x**2 + b**2)`` over ``(0, oo)`` came as
+    ``pi*(2*1F2(-1/2; 1/2, 1; -a**2*b**2/4) - a**2*b**2*1F2(1/2; 3/2, 2;
+    -a**2*b**2/4))/4``, which is ``pi*besselj(0, a*b)/2``).
+
+    >>> from sympy_extras.core import Rational, Symbol
+    >>> from sympy_extras.functions import hyper
+    >>> from sympy_extras.integrals.marichev import combined_hypergeometric
+    >>> w = Symbol('w', positive=True)
+    >>> h = Rational(1, 2)
+    >>> combined_hypergeometric(2*hyper([-h], [h, 1], -w**2/4) - w**2*hyper([h], [3*h, 2], -w**2/4))
+    2*besselj(0, w)
+    """
+    nodes = [node for node in value.atoms(Hyper) if isinstance(node, Hyper)]
+    if len(nodes) < 2:
+        return value
+    z = nodes[0].argument
+    if not z.free_symbols or any(node.argument != z for node in nodes):
+        return value
+    # the parts: (constant, power of z, parameters or None for a power of z alone)
+    parts: list[tuple[Expr, int, Optional[tuple[tuple[Expr, ...], tuple[Expr, ...]]]]] = []
+    for term in Add.make_args(expand(value)):
+        found = [f for f in Mul.make_args(term) if isinstance(f, Hyper)]
+        if len(found) > 1 or any(f.has(Hyper) for f in Mul.make_args(term) if not isinstance(f, Hyper)):
+            return value
+        coefficient = term / found[0] if found else term
+        for j in range(_MAX_ARGUMENT_POWER + 1):
+            constant = cancel(coefficient / z**j)
+            if not constant.free_symbols & z.free_symbols:
+                break
+        else:
+            return value
+        parts.append((constant, j, (found[0].ap, found[0].bq) if found else None))
+    series = [(c, j, params) for c, j, params in parts if params is not None]
+    if not series:
+        return value
+    lowest = min(j for _, j, _ in parts)
+    reference = min(series, key=lambda part: part[1])
+    if reference[1] != lowest:
+        return value
+    k = Dummy('k', integer=True, nonnegative=True)
+    ap, bq = reference[2] if reference[2] is not None else ((), ())
+    t_reference = _series_term(ap, bq, k)
+    # the coefficient of z**(k + lowest) over that of the reference, for k beyond the powers alone
+    ratio: Expr = Integer(0)
+    for c, j, params in series:
+        if params is None:
+            continue
+        shifted = _series_term(params[0], params[1], k - (j - lowest))
+        quotient = gammasimp(shifted / t_reference)
+        if not quotient.is_rational_function(k):
+            return value
+        ratio = ratio + c*quotient
+    ratio = cancel(ratio)
+    if ratio == 0:
+        return value
+    numerator, denominator = ratio.as_numer_denom()
+    upper, lower = list(ap), list(bq)
+    scale: Expr = Integer(1)
+    for polynomial, into_upper in ((numerator, True), (denominator, False)):
+        try:
+            leading, factors = factor_list(polynomial, k)
+        except (BasePolynomialError, ValueError, NotImplementedError):
+            return value
+        scale = scale*leading if into_upper else scale/leading
+        for factor_, multiplicity in factors:
+            slope = factor_.diff(k)
+            if slope.has(k) or slope == 0:
+                return value
+            root = cancel(factor_/slope - k)
+            if root.has(k) or root.is_zero is not False or (root.is_integer is True and root.is_nonpositive is True):
+                return value
+            if not isinstance(multiplicity, Integer):
+                return value
+            for _ in range(int(multiplicity)):
+                # k + r = r*(r + 1)_k/(r)_k
+                scale = scale*slope*root if into_upper else scale/(slope*root)
+                (upper if into_upper else lower).append(root + 1)
+                (lower if into_upper else upper).append(root)
+    for e in list(upper):
+        if e in lower:
+            upper.remove(e)
+            lower.remove(e)
+    # the coefficients from z**lowest on: the formula against the parts added up
+    highest = max(j for _, j, _ in parts)
+    for m in range(highest - lowest + 3):
+        direct = add(*[c*_series_term(params[0], params[1], Integer(m - (j - lowest))) if params is not None
+                       else c for c, j, params in parts
+                       if m - (j - lowest) >= 0 and (params is not None or m == j - lowest)])
+        formula = scale*_series_term(upper, lower, Integer(m))
+        if cancel(direct - formula) != 0:
+            return value
+    combined = scale*z**lowest*hyper(upper, lower, z)
+    expanded = attempt(lambda: hyperexpand(combined), None if settings.timeout is None else settings.timeout / 8,
+                       native=True)
+    return combined if expanded is None else expanded
 
 
 def checked_tidy(value: Expr, assumptions: Assumptions = None, condition: Boolean = true,

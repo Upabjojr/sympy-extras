@@ -35,6 +35,7 @@ from __future__ import annotations
 from itertools import product
 from typing import Callable, Final, Optional, Union
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.core.assume import AppliedPredicate
 from sympy_extras.core.assumptions import is_consistent
 from sympy_extras.core.add import Add, add
@@ -703,6 +704,7 @@ def _resolve_quantified(formula: Boolean, assumptions: Assumptions, domain: Opti
     return resolve(formula, assumptions=assumptions, domain=domain)
 
 
+@evaluating
 def refine(expr: Union[Basic, bool], assumptions: Assumptions = None, domain: Optional[Set] = None) -> Basic:
     """Refine an expression using assumptions, the counterpart of
     Mathematica's ``Refine[expr, assum]``.
@@ -952,6 +954,7 @@ def _simplify_boolean(formula: Boolean, refiner: _Refiner, assumptions: Assumpti
     return refiner.refine_boolean(to_boolean(simplified))
 
 
+@evaluating
 def simplify(expr: Union[Basic, bool], assumptions: Assumptions = None, domain: Optional[Set] = None,
              ratio: float = 1.7, rational: Optional[bool] = False, inverse: bool = False,
              doit: bool = True) -> Basic:

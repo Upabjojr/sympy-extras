@@ -83,6 +83,7 @@ from fractions import Fraction
 from math import gcd
 from typing import Final, Optional, Sequence
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.mul import Mul, mul
@@ -431,6 +432,7 @@ def _moved(f: PolyElement[int], source: _QuotientLift, target: _QuotientLift) ->
     return target.ring.ring.from_dict(terms).rem(target.divisors)
 
 
+@evaluating
 def normal_form(e: ExprLike) -> Expr:
     """The expression as a quotient of two expanded polynomials in its
     kernels, in lowest terms, reduced modulo the relations of sines and

@@ -16,18 +16,23 @@ function (see AGENTS.md).
 | [A coefficient of unknown sign in `solve_inequality`](#a-coefficient-of-unknown-sign-in-solve_inequality) | not divided out | state its sign |
 | [A disjunction with an undefined part, in `simplify`](#simplify-reads-each-relation-on-its-own) | each relation on its own | `solve` |
 | [Isolated values of the parameters](#isolated-values-of-the-parameters) | cases in the answer | `special_values=False` (`indefinite_integral`) |
+| [Special values not reached in time, in `rsolve_linear`](#isolated-values-of-the-parameters) | no solution (`None`) | a larger `timeout` |
 | [Parameters in limits](#limits-are-generic) | generic value | `cases=True` |
 | [Limits under assumptions with no assumption on a parameter](#limits-under-assumptions-with-parameters-of-unknown-sign) | real parameters, cases of every sign and of the degenerate values | state the assumptions |
 | [Powers of sines and cosines with symbolic exponents](#powers-of-sines-and-cosines-with-symbolic-exponents) | `2F1` in `sin(u)**2`, cases for negative odd exponents | none |
 | [Limits of functions growing faster than their argument](#limits-of-functions-of-unknown-growth) | unevaluated | none |
 | [Order terms at another point, in `gruntz`](#limits-of-functions-of-unknown-growth) | `NotImplementedError` | none |
+| [Limits in an integer variable of its integer parts, without a limit](#integer-parts-and-powers-of-zero-in-limits) | unevaluated | `limit_seq` |
 | [Parameters in matrices](#matrices-are-generic) | generic value | `parametric_cases` |
 | [Special values of hypergeometric functions](#special-values-of-hypergeometric-functions) | generic gamma form, cases where a polynomial factor of its denominator vanishes | substitute the parameters first |
 | [First values of a recurrence](#the-first-values-of-a-recurrence) | free | none |
 | [Satisfiable with nothing to assign](#satisfiable-with-nothing-to-assign) | `True` | none |
-| [Sums over reversed ranges](#sums-over-reversed-ranges) | Karr's convention; a closed form down to the first undefined term | none |
+| [Sums over reversed ranges](#sums-over-reversed-ranges) | Karr's convention (products: the reciprocal); a closed form down to the first undefined term; a constant case where the terms vanish; limits which differ by no integer in the closed form | none |
+| [Products of factors which do not commute](#products-of-factors-which-do-not-commute) | in the order of the index; a closed form only where the order does not matter | none |
+| [Numerical values of slowly converging alternating series](#numerical-values-of-slowly-converging-alternating-series) | none for terms decaying like a fractional power | none |
 | [Sums of rational functions with irrational or complex poles](#sums-of-rational-functions-with-irrational-or-complex-poles) | polygamma functions at `a - r`, pairs of poles of integer sum reflected to `pi*cot`, real functions without parameters | none |
 | [Euler sums and series of zeta values](#euler-sums-and-series-of-zeta-values) | closed forms on `Abs(w) < 1` and where every part converges; zeta series without parameters | none |
+| [Creative telescoping in `Sum.doit`](#creative-telescoping-in-sumdoit) | tried last, order at most 2, a tenth of the time limit, closed forms checked at `n = 0..10` | `zeilberger_sum` |
 | [A definite sum without a closed form](#a-definite-sum-without-a-closed-form) | `sum_recurrence`: the recurrence (holding for `n >= 0` as written) and the first values; an identity in the parameters | `holonomic_sequence` of the pair, `homogeneous=True` |
 | [Multiple sums](#multiple-sums) | the given order, then the exchanged one where no range can be reversed; a `Piecewise` in the index summed by points and ranges | exchange the limits by hand |
 | [WZ proofs with parameters](#wz-proofs-with-parameters) | generic parameters, checked at `n0`, `n0 + 1`, `n0 + 2` | substitute the values |
@@ -43,13 +48,14 @@ function (see AGENTS.md).
 | [Divergent integrals over regions](#divergent-integrals-over-regions) | `oo` or `-oo` for an integrand of one sign, unevaluated otherwise | none |
 | [Integrals over a set](#integrals-over-a-set) | Lebesgue measure: points weigh nothing, overlaps count once | `definite_integral` per interval |
 | [A pole of a linear denominator in the range](#a-pole-of-a-linear-denominator-in-the-range) | no value, unless the numerator vanishes there | none |
+| [Creative telescoping across a singular point](#creative-telescoping-across-a-singular-point) | the certificate cut where it may jump; no value when it is infinite there; a point which moves with the parameter not cut | `definite_integral` |
 | [The series of an indefinite integral](#the-series-of-an-indefinite-integral) | the terms integrated, no constant at the point | the series of `doit()` |
 | [Antiderivatives off the real line](#antiderivatives-off-the-real-line) | right for complex `x`, or refused | a real variable |
 | [Hyperbolic answers of `risch_integrate`](#hyperbolic-and-inverse-functions-in-the-risch-algorithm) | written through `cosh`, `sinh`, `tanh` when shorter, up to a constant | `rewrite_complex=True` |
 | [Inverse functions with a square root in `risch_integrate`](#hyperbolic-and-inverse-functions-in-the-risch-algorithm) | the parameter of the conic, a case where the argument is constant | none |
 | [G-function antiderivatives off the positive axis](#antiderivatives-off-the-real-line) | the continuation of the positive axis if the integrand is unchanged by it, else the principal branches and the constants of the axis | a positive variable |
 | [Parameters in G-function antiderivatives](#parameters-in-g-function-antiderivatives) | `x**a`: the case `a = -1`; otherwise generic, the cases from `indefinite_integral` | none |
-| [The derivative with respect to `f(x)`](#the-derivative-with-respect-to-a-function) | `f(x)` is independent | none |
+| [The derivative with respect to `f(x)`](#the-derivative-with-respect-to-a-function) | `f(x)` is independent; sums and products over at most 1000 integers written out | none |
 | [Special polynomials of other monomials, in the Risch algorithm](#special-polynomials-of-other-monomials) | computed for linear and some Riccati monomials, else `NotImplementedError` | none |
 | [Which solution of a Risch differential equation](#which-solution-of-a-risch-differential-equation) | any one; `sqrt(-1)` in the field only when `I` is in the data | the parametric form for all of them |
 | [Sums of extended real numbers](#sums-of-extended-real-numbers) | `ask` leaves them open | none |
@@ -62,7 +68,7 @@ function (see AGENTS.md).
 | [The numbering of `motzkin`](#the-numbering-of-motzkin) | `motzkin(n)` is `M_n` | none |
 | [The Hurwitz zeta at `a = 0, -1, ...`](#the-hurwitz-zeta-at-nonpositive-integers) | the limit from the right in `a` | none |
 | [The gamma form of `binomial`](#the-gamma-form-of-binomial) | generic, `nan` at its poles | evaluate `binomial` first |
-| [Symbols and points](#symbols-and-points) | a symbol is no point | none |
+| [Symbols and points](#symbols-and-points) | a plain symbol may be a point: left open; a real or complex one is no point | declare the symbol `real` |
 | [The order in `srepr`](#the-order-in-srepr) | the printing order | none |
 | [Strings without evaluation, and Python's names](#strings-without-evaluation-and-pythons-names) | the native parser in both modes; `abs`, `max`, `min`, `pow` as `parse_expr` binds them, the other builtins outside the grammar | `parse(text, evaluate=False)` for a call's own `evaluate=True` |
 | [Only exact solutions](#only-exact-solutions) | `solve` returns no decimals | SymPy's `nsolve`, mpmath's `findroot` |
@@ -97,7 +103,12 @@ function (see AGENTS.md).
 | [Functions of the Meijer G table on part of their range](#the-range-of-a-meijer-g-representation) | the formula on the range where it is the principal value, refused elsewhere | none |
 | [Cases of the parameters in `meijerint_definite`](#cases-of-the-parameters-in-meijerint_definite) | isolated values and the other sign of a real parameter computed, `Eq` first | `cases=False`: the generic value with its condition |
 | [The limit of partial sums](#the-limit-of-partial-sums) | the series, unevaluated where it diverges | none |
+| [Bounds of a sequence without a limit](#bounds-of-a-sequence-without-a-limit) | the bounds of the terms: classes of the index, dense oscillations; `None` where the values modulo the period are not known | none |
+| [Combinatorial numbers in limits of sequences](#combinatorial-numbers-in-limits-of-sequences) | exact forms; asymptotic equivalents of factors | none |
 | [A symbolic power in a series](#a-symbolic-power-in-a-series) | `1/(x**D - 1)` kept as a coefficient | none |
+| [Order terms after a substitution](#order-terms-after-a-substitution) | the one symbol which moves the variable to its point; `NotImplementedError` when its sign decides the point | declare the sign of the symbols |
+| [Exponentials of slowly diverging exponents in a series](#exponentials-of-slowly-diverging-exponents-in-a-series) | `x**c*exp(r)` expanded; the function itself when slower than every power | none |
+| [Branches, signs and symbolic exponents in series](#branches-signs-and-symbolic-exponents-in-series) | the side of the cut from the next term; `sign(z) = z/abs(z)` expanded; a negative symbol taken as plain; the remainder `x**(n + m*e)` of a symbolic power | none |
 | [Parameters in the Risch algorithm](#parameters-in-the-risch-algorithm) | generic: transcendental over the rationals | substitute the value first |
 | [Systems of linear recurrences](#systems-of-linear-recurrences) | free values below the highest shifts which no constraint fixes; cases where the structure changes, `None` if one is not solved | give `init` |
 | [Recurrences in two indices](#recurrences-in-two-indices) | hold for `n, k >= 0`; generalised binomials, Karr's sums | none |
@@ -117,6 +128,10 @@ function (see AGENTS.md).
 | [Sums of C-finite sequences](#sums-of-c-finite-sequences) | the same functions at the limit; a sufficient condition from the dominant root; no cases on curves of two parameters | `cfinite_sum` for the finite sums of tribonacci numbers |
 | [Products of doubling arguments](#products-of-doubling-arguments) | the meromorphic value; finite ones where their denominator is not 0 | none |
 | [Rising factorials over factorials in products](#rising-factorials-over-factorials-in-products) | a rational function when the exponents of a class add up to 0, kept otherwise | none |
+| [Algorithms inside `evaluate(False)`](#algorithms-inside-evaluatefalse) | computed with evaluation on, the same result as outside | build the result inside the block by hand |
+| [Bell numbers with shifted indices in `limit_seq`](#combinatorial-numbers-in-limits-of-sequences) | `bell(m + j) ~ bell(m)*(m/W(m))**j` where they are factors | none |
+| [Airy functions along a ray off the real axis](#limits-of-special-functions) | 0 or `zoo` with the modulus, as `exp(I*x)*exp(x)` | none |
+| [Sums whose terms vanish beyond the range](#natural-boundaries-in-creative-telescoping) | the recurrence of the natural range, its Fibonacci form | none |
 | [The truncation of a series solution](#the-truncation-of-a-series-solution) | every term below `t**(n + rho_min)`; per class of exponents when they are not real | none |
 | [The constants of a series solution](#the-constants-of-a-series-solution) | the coefficient of `t**rho` at each exponent: `y^(i)(x0)/i!` at an ordinary point | substitute |
 | [Parameters in series solutions](#parameters-in-series-solutions) | generic exponents, cases where a computed term is undefined or two exponents meet | `special_values=False` |
@@ -275,12 +290,36 @@ Piecewise((n + 1, Eq(a, 1)), ((1 - a**(n + 1))/(1 - a), True))
 The powers `M**n` of a singular matrix follow the same rule at the small
 values of `n`, which Mathematica leaves out.
 
+The cases have a time of their own (a tenth of the time limit of the
+settings), and the values not reached in it are left out: an integral or a
+sum keeps its generic formula there. A linear recurrence (`rsolve_linear`)
+is not solved instead when that time runs out before its special values
+are all found and solved (`None`): its generic solution may be `0*zoo` at
+a value not reached (known bugs, batch 31: the solution of `a*(a +
+n)*y(n) + (n - a + 2)*(n + a + 2)*y(n + 1) = 2**n` with `y(0) = 1` at `a =
+-1`, where it was 0 from `n = 2` on instead of `1/4, 17/60, ...`).
+
 A case is made only where the closed form after it fails: `summation` drops
 a case at a point whose value the later branches have there, after checking
 that they are defined at the point and give the same value (known bugs,
 batch 29: the q-Chu–Vandermonde sum had four cases at `c = 0` and `n = 1, 2`
 with the values of the general branch, unsimplified). A case whose point is
 a pole of a later branch stays.
+
+The candidates of a definite integral include the ends of the open
+intervals of its cases: the integral of `atan(1/(x - c))` over `(0, 1)` for
+a real `c` has the cases `c < 0`, `0 < c < 1` and `c > 1`, and the value at
+`c = 0`, between two of them, is a case of its own, `pi/4 + log(2)/2`
+(known bugs, batch 31: it was the unevaluated integral).
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.functions import atan
+>>> cr = Symbol('cr', real=True)
+>>> definite_integral(atan(1/(x - cr)), (x, 0, 1)).args[1]
+(log(2)/2 + pi/4, Eq(cr, 0))
+
+```
 
 The solutions of an equation are generic unless `cases=True` is given:
 
@@ -328,6 +367,96 @@ number. The alternative, the generic value only, is `core.limits.limit`.
 
 ```
 
+### Limits with unevaluated objects, pieces and cuts
+
+`limit` evaluates the sums, integrals, products and limits in its variable
+first, with the variable taken with its sign next to the point (`x**y` at
+`y = 0` is `1` for `x > 0`), or takes them at the point when the variable
+is a bound (`Integral(sin(s)/s, (s, 0, x))` at `oo` is the improper
+integral). When that fails the limit stays unevaluated: it raises no error
+(SymPy raises). The alternative, an error, would stop every integral or
+sum whose value holds such a limit.
+
+A `Piecewise` is replaced by the piece which holds next to the point. When
+that piece depends on the sign of an expression of the parameters, and the
+limit with it, `UnknownSignError` is raised, as for a power of unknown
+sign, and `cases=True` splits it. Conditions in the parameters only keep
+their cases, with the limit of each piece.
+
+A function whose argument tends with real parameters to a real point from
+off the real axis may meet its cut there for some values of them: the value
+at the point is the limit from one side of the cut only. The generic limit
+is then not given: `UnknownSignError` for the expression whose sign
+decides (SymPy 1.14 gives the value at the point, `log(t)` and `sqrt(t)`
+for `log(t + I*x)` and `sqrt(t + I*x)` at `0` from the left, wrong for
+`t < 0`). When that value is wrong whatever the sign of that expression
+(`asin(1 + v + I*x)` at `0` from the right with `v > 0`), the limit stays
+unevaluated.
+
+```python
+>>> from sympy_extras.core import I, Symbol
+>>> from sympy_extras.functions import factorial, floor, log, sin
+>>> from sympy_extras.functions.elementary.piecewise import Piecewise
+>>> from sympy_extras.concrete.expr_with_limits import Sum
+>>> from sympy_extras.integrals.integral import Integral
+>>> r, s, j = Symbol('r', real=True), Symbol('s'), Symbol('j', integer=True)
+>>> limit(Sum(x**j/factorial(j), (j, 0, oo)), x, 0), limit(Integral(sin(s)/s, s, 0, x), x, oo)
+(1, pi/2)
+>>> limit(Sum(1/(j**j + x), (j, 1, oo)), x, 0)
+Limit(Sum(1/(j**j + x), (j, 1, oo)), x, 0, dir='+')
+>>> limit(Piecewise((1, x < r), (2, True)), x, 0, '+', cases=True)
+Piecewise((1, r > 0), (2, True))
+>>> limit(Piecewise((x, Eq(r, 0)), (sin(x)/x, True)), x, 0)
+Piecewise((0, Eq(r, 0)), (1, True))
+>>> limit(floor(x + r), x, 0, '-'), limit(x**r, x, oo, cases=True)
+(ceiling(r) - 1, Piecewise((oo, r > 0), (1, Eq(r, 0)), (0, r < 0)))
+>>> limit(log(r + I*x), x, 0, '-')
+Traceback (most recent call last):
+...
+sympy_extras.core.coreerrors.UnknownSignError: Not sure of sign of r
+>>> limit(log(r + I*x), x, 0, '-', cases=True)
+Piecewise((log(r), r > 0), (-oo, Eq(r, 0)), (log(r) - 2*I*pi, r < 0))
+
+```
+
+`floor`, `ceiling` and `frac` of an argument which tends to a point with
+parameters from one side take the one-sided values which hold at every
+point, `ceiling(r) - 1` for `floor(x + r)` from the left, not `floor(r)`,
+which is wrong at the integers.
+
+An `AccumBounds` limit is the set of the values on which the expression
+accumulates, not a bound of them. The bounds of two oscillating parts are
+not added or multiplied as if they were independent: the oscillations may
+cancel (`x*(Si(x) - pi/2) + cos(x)` at `oo`, whose limit is 0, was
+`AccumBounds(-2, 2)`). When the parts are not written in one phase the
+limit stays unevaluated (SymPy adds the bounds). `Si(u)` and `Ci(u)` of a
+real argument going to `oo` are written in one phase with the
+trigonometric functions of `u`, `Si(u) = pi/2 - f(u)*cos(u) - g(u)*sin(u)`
+and `Ci(u) = f(u)*sin(u) - g(u)*cos(u)` with the auxiliary functions cut
+after `N` terms (DLMF 6.2.17, 6.12.3), `N` large enough for the remainder,
+bounded by the first omitted term, to vanish in the expression: the limit
+above is that of `-sin(x)/x`, 0 (known bugs, batch 31).
+
+```python
+>>> from sympy_extras.core import oo, pi
+>>> from sympy_extras.functions import Si, cos, sin
+>>> limit(x*(Si(x) - pi/2) + cos(x), x, oo), limit(x*(Si(x) - pi/2) + sin(x), x, oo)
+(0, AccumBounds(-sqrt(2), sqrt(2)))
+
+```
+
+At a symbolic point `c` the limit is that of `f(x + c)` at 0, so that the
+assumptions on `c` reach the computation as on any other parameter; an
+unevaluated result is written back at `c` (known bugs, batch 30: the limit
+of `1/(x - c)` at `c` from the right was left unevaluated, so the integral
+of `atan(1/(x - c))` over `(0, 1)` had no value for `0 < c < 1`).
+
+```python
+>>> limit_under(1/(x - c), x, c, '+', assumptions=c < 1)
+oo
+
+```
+
 ### Limits of functions of unknown growth
 
 Gruntz's algorithm compares the growth of the parts of an expression. SymPy's
@@ -361,6 +490,107 @@ Limit((2*pi)**(2*k)*bernoulli(2*k)/factorial(2*k), k, oo, dir='-')
 
 ```
 
+### Integer parts and powers of zero in limits
+
+The limit at `oo` of an expression in an integer variable with `floor`,
+`ceiling`, `frac` or `Mod` of it, which has no limit, stays unevaluated.
+The bounds found for the function of a real variable are not those of the
+integers: `2*floor(m/2) - m` takes the values 0 and -1, while the function
+fills `[-2, 0]`, and `Mod(m, 2)` takes 0 and 1, not `[0, 2)`. `limit_seq`
+gives the bounds of the terms. SymPy gives `-oo` for the first one. An
+expression in which Gruntz's algorithm finds no leading term
+(`besselj(0, frac(x))` at `oo`) stays unevaluated too; SymPy raises or
+returns an expression in its internal variable (sympy/sympy#32055 LG6,
+LG10).
+
+`0**g` tends to 0 where the real part of `g` is positive next to the point
+and to `zoo` where it is negative, the values of `0**z` (SymPy gives `nan`
+from `exp(limit(g*log(0)))`). Where the real part of `g` is 0 the power is
+`nan` next to the point, and so is its limit (sympy/sympy#32055 LF20).
+
+```python
+>>> from sympy_extras.core import Integer, Symbol, mod, oo
+>>> from sympy_extras.functions import floor
+>>> from sympy_extras.series.limitseq import limit_seq
+>>> m = Symbol('m', integer=True, positive=True)
+>>> limit(2*floor(m/2) - m, m, oo), limit_seq(2*floor(m/2) - m, m)
+(Limit(-m + 2*floor(m/2), m, oo, dir='-'), AccumBounds(-1, 0))
+>>> limit(2*floor(x/2) - x, x, oo), limit(mod(m, 2)/m, m, oo)
+(AccumBounds(-2, 0), 0)
+>>> limit(Integer(0)**x, x, 1), limit(Integer(0)**x, x, -1), limit(Integer(0)**x, x, 0, '-')
+(0, zoo, zoo)
+
+```
+
+### Limits of special functions
+
+Gruntz's algorithm needs, for each function, either the growth class of its
+argument (a function which stays between two powers of it) or a form in
+exponentials and helpers with asymptotic series. Here:
+
+- A function whose growth is exponential in its argument, or which is taken
+  off the rays where its asymptotic series holds, is not put in the class of
+  its argument: the limit stays unevaluated. These are the Kelvin functions,
+  `struvel`, the Whittaker and parabolic cylinder functions, `besseli` and
+  `besselk` of complex arguments, `Shi`, `Chi`, `expint` and others when no
+  form below applies, and the Bessel, Hankel, Airy, Struve H, Anger-Weber,
+  sine/cosine and Fresnel integrals at an argument going to a complex
+  infinity. SymPy's rule put them in that class, and the limits of
+  `ber(0, x)*sqrt(x)*exp(-x/sqrt(2))`, which oscillates, and of
+  `whitm(0, 1/2, x)*exp(-x/2)`, which is 1, were 0 (SymPy returns 0 for
+  `Shi(x)*x*exp(-x)`, whose limit is 1/2).
+- At infinity the forms are: `uppergamma(a, z)`, `expint(nu, z)` and, for a
+  positive `a`, `lowergamma(a, z)` through the series of `z**(1 - a)*exp(z)*
+  uppergamma(a, z)` (DLMF 8.11.2); `Shi` and `Chi` through `Ei` (`Chi(-oo)` is
+  `oo`, its real part); `struveh` and `struvel` of rational order through
+  `bessely` and `besseli` and the series of DLMF 11.6.1-2; `zeta(s, a)`,
+  `dirichlet_eta(s)`, `lerchphi(z, s, a)` and `polylog(s, z)` as `s` goes to
+  `oo`, for a positive constant `a` and a constant `z` with `|z| <= 1` or real
+  `z <= 1`, through their first terms `a**(-s) + z*(a + 1)**(-s)`; and
+  `polylog(n, z)` for a positive integer `n` and real `z` going to `-oo`, by
+  the inversion formula (a polynomial in `log(-z)`). The zeta functions of an
+  order going to infinity otherwise stay unevaluated.
+- `Abs`, `re` and `im` of a function whose conjugate is known are written
+  with the conjugate (`Abs(gamma(I*x))**2 = gamma(I*x)*gamma(-I*x)`), and
+  Stirling's series of `loggamma` and the series of `polygamma` are used
+  along every ray off the negative real axis (`digamma(I*x) - log(x)` tends
+  to `I*pi/2`).
+- When the algorithm cannot tell the sign of a complex exponent but the
+  modulus of the expression goes to 0, the limit is 0 (`gamma(I*x)` at `oo`;
+  it was `gamma(oo*I)`). Terms whose modulus goes to 0 are dropped likewise.
+- `erf(z)` and `erfc(z)` along a ray `z = c*x` with `|arg(c)| <= pi/4` tend to
+  1 and 0, along the opposite rays to -1 and 2 (DLMF 7.12.1); along the other
+  rays they grow and the limit stays unevaluated.
+- `airyai(w)` and `airyaiprime(w)` along a ray `w = c*v`, `v` real going to
+  `oo`, `0 < |arg(c)| = theta < pi`, behave as `exp(-2*w**(3/2)/3)` (DLMF
+  9.7.5, 9.7.6): for `theta < pi/3` the modulus goes to 0 and the limit is 0;
+  for `pi/3 < theta < pi` it goes to infinity while the phase turns, and the
+  limit is `zoo`, as that of `exp(I*x)*exp(x)` (known bugs, batch 31:
+  `airyai(I*x)` at `oo` stayed unevaluated). On the rays `theta = pi/3`
+  and `2*pi/3` (where the phase stops turning), and for `airybi`, the limit
+  stays unevaluated.
+- In a result, a product `gamma(u)*gamma(v)` of complex constants with `u + v`
+  an integer is replaced by the reflection formula: the limit of the product
+  of `1 + 1/k**2` is `sinh(pi)/pi`, not `1/(gamma(1 - I)*gamma(1 + I))`. The
+  gamma functions of real arguments are left as they are.
+
+```python
+>>> from sympy_extras.core import I
+>>> from sympy_extras.functions import Shi, erf, gamma, polylog, log, zeta
+>>> limit(zeta(x, Rational(1, 4))/4**x, x, oo)
+1
+>>> limit(polylog(2, -x) + log(x)**2/2, x, oo)
+-pi**2/6
+>>> limit(Shi(x)*x*exp(-x), x, oo)
+1/2
+>>> limit(gamma(I*x), x, oo), limit(erf((1 + I)*x), x, oo)
+(0, 1)
+>>> from sympy_extras.functions import airyai
+>>> limit(airyai(I*x), x, oo), limit(airyai((1 + I)*x), x, oo)
+(zoo, 0)
+
+```
+
 ### Matrices are generic
 
 `rank`, `rref`, `linear_solve`, the decompositions and the eigenvalues give
@@ -390,6 +620,78 @@ limit, unevaluated: a sum which diverges has no limit to give
 >>> r = Symbol('r', positive=True)
 >>> limit(Sum(1/(1 + r)**k, (k, 1, n)), n, oo).cancel()
 1/r
+
+```
+
+### Bounds of a sequence without a limit
+
+`limit_seq` gives `AccumBounds(a, b)` when the terms have no limit. The terms
+are the values of a function at the integers, and the bounds of the limit of
+that function are not always theirs: `sin(pi*sqrt(n**2 + 1))` tends to 0 (it
+is `(-1)**n*sin(pi*(sqrt(n**2 + 1) - n))`), `n*sin(2*pi*E*n!)` tends to
+`2*pi` (`E*n!` is an integer plus `1/(n + 1) + 1/((n + 1)*(n + 2)) + ...`),
+`frac(n/2)` takes the values 0 and 1/2 only. Here the bounds of the function
+are taken only when every trigonometric function, `floor`, `ceiling` and
+`frac` of `n` has values dense modulo its period at the integers: an
+argument with a coefficient of a power of `n` which is no rational multiple
+of the period, by Weyl's theorem (a symbol, and a number whose rationality is
+not known as `E/pi`, counts as irrational), or an argument which tends to
+infinity with steps tending to 0 (`sqrt(n)`, `log(n)`). A rational multiple
+of `pi`, with a remainder of lower growth, and `floor`, `ceiling`, `frac` of
+rational multiples of `n` are split into the classes of `n` modulo their
+period; `sin` and `cos` of `pi` times `E`, `exp(-1)`, `sinh(1)`, `cosh(1)`,
+`sin(1)` or `cos(1)` (and their rational combinations) times a factorial by
+the integer part of the series and its tail. Other arguments give `None`:
+the values of `2**n` and `n!` modulo `2*pi` are not known. SymPy returns the
+bounds of the function. For dense oscillations the bounds come from the
+arithmetic of the bounds and may be wider than those of the terms, as for
+functions.
+
+```python
+>>> from sympy_extras.core import E, pi, sqrt
+>>> from sympy_extras.functions import factorial, frac, sin
+>>> from sympy_extras.series.limitseq import limit_seq
+>>> m = Symbol('m', integer=True, positive=True)
+>>> limit_seq(sin(pi*sqrt(m**2 + 1)), m), limit_seq(frac(m/2), m)
+(0, AccumBounds(0, 1/2))
+>>> limit_seq(m*sin(2*pi*E*factorial(m)), m), limit_seq(sin(2**m), m) is None
+(2*pi, True)
+>>> limit_seq(sin(m**2), m)
+AccumBounds(-1, 1)
+
+```
+
+### Combinatorial numbers in limits of sequences
+
+`limit_seq` writes the Lucas, Genocchi and Bernoulli numbers of the index
+in exact forms (Binet's formula; `bernoulli(2*m)` with `zeta(2*m)`), and
+replaces the Euler, Andre, Bell, tribonacci and partition numbers by
+asymptotic equivalents where they are factors of a product, or bases of
+powers with bounded exponents: there the quotient of the two expressions
+tends to 1. In a sum an equivalent says nothing of the difference, and the
+limit is not found. `limit`, for a function of a real variable, keeps these
+numbers unevaluated ([above](#limits-of-functions-of-unknown-growth)). In
+the same way a product up to `n` without a closed form, which is a factor,
+is replaced by the infinite product when that converges to a number other
+than 0 (positive factors, `f(k) - 1` of one sign with a convergent sum): the
+limit is then that unevaluated product.
+
+Bell numbers whose indices differ by integers are first written with one of
+them, `bell(m + j) ~ bell(m)*(m/W(m))**j` with Lambert's function `W`
+(the derivative of the logarithm of the equivalent of Moser and Wyman is
+`log(m) - log(W(m)) + O(1/m) = W(m) + O(1/m)`), again only where they are
+factors: the quotient `bell(n + 1)/bell(n)` is `n/W(n)`, whose limit `oo`
+comes at once, where the quotient of the two equivalents took 50 s to give
+nothing (known bugs, batch 31).
+
+```python
+>>> from sympy_extras.functions import bell, bernoulli, euler
+>>> limit_seq(bernoulli(2*m)*(2*pi)**(2*m)/(factorial(2*m)*(-1)**(m + 1)), m)
+2
+>>> limit_seq(euler(2*m + 2)/(euler(2*m)*m**2), m), limit_seq(bell(m)/factorial(m), m)
+(-16/pi**2, 0)
+>>> limit_seq(bell(m + 1)/bell(m), m), limit_seq(bell(m - 1)*bell(m + 1)/bell(m)**2, m)
+(oo, 1)
 
 ```
 
@@ -676,6 +978,17 @@ Piecewise((-1, n <= 0), (0, True))
 
 ```
 
+Limits which differ by no integer are not reversed at all: the closed form
+`S(b) - S(a - 1)` is taken, also when the lower limit is the larger one.
+The sum of `k` from `5/2` to 1 is `1 - 15/8 = -7/8`; SymPy reversed such
+limits back and forth without end (sympy/sympy#32058 SE11).
+
+```python
+>>> summation(k, (k, Rational(5, 2), 1))
+-7/8
+
+```
+
 A closed form found for the sums over the range holds below it only as far
 as the terms of the reversed ranges are defined, and as far as it agrees
 with them: for an integer symbol `n` the sum keeps its closed form down to
@@ -694,6 +1007,92 @@ points where the sum is undefined: no case is made for them
 Piecewise((1 - 1/(m + 2), m >= -1), (Sum(1/((i + 1)*(i + 2)), (i, 0, m)), True))
 >>> summation(1/((i + 1)*(i + 2)), (i, 0, Symbol("w")))
 1 - 1/(w + 2)
+
+```
+
+Where the terms vanish from some index down (a factor `1/factorial(k +
+1)` at `k <= -2`), the reversed sums below it are all one constant, minus
+the terms between: that is a case of its own, `n <= -2`, also when the
+closed form of the range gives another value there or none (known bugs,
+batch 30: the sum of `rf(1/2, k)/factorial(k + 1)` from 0 to `n` had no
+value at `n <= -4`; it is 2). The constant is taken only when the terms
+just below are seen to vanish and those above it are defined.
+
+```python
+>>> from sympy_extras.functions import factorial, rf
+>>> summation(rf(Rational(1, 2), i)/factorial(i + 1), (i, 0, m))
+Piecewise((2, m <= -2), (-(2*m*RisingFactorial(1/2, m) + RisingFactorial(1/2, m) - 2*factorial(m + 1))/factorial(m + 1), True))
+
+```
+
+A product over a reversed range is the reciprocal of the product over the
+terms in between, also for the products of Kronecker deltas, where a
+symbolic upper limit gets a case of its own. SymPy's `deltaproduct` is 1
+there, and its product of `2*KroneckerDelta(k, j)` from 1 to `n` is 0 at
+`n = -1`, `j = 0`, for `1/2` (sympy/sympy#32058 SP8).
+
+```python
+>>> from sympy_extras.concrete.expr_with_limits import Product
+>>> j = Symbol("j", integer=True)
+>>> found = Product(2*KroneckerDelta(i, j), (i, 1, m)).doit()
+>>> found
+Piecewise((KroneckerDelta(0, m) + 2*KroneckerDelta(1, j)*KroneckerDelta(1, m), m >= 0), (1/(2*KroneckerDelta(-1, m)*KroneckerDelta(0, j) + KroneckerDelta(0, m)), True))
+>>> found.subs({m: -1, j: 0})
+1/2
+
+```
+
+### Products of factors which do not commute
+
+`Product(f, (k, a, n))` is `f(a)*f(a + 1)*...*f(n)`, in this order. When
+`f` does not commute, a closed form is given only where the order does not
+matter: the part of `f` which does not commute is constant (`Product(k*A,
+(k, 1, n))` is `factorial(n)*A**n`) or a power of one constant base
+(`A**k`, whose powers commute with one another). Over at most 100 integers
+the factors are multiplied one by one; otherwise the product stays. SymPy
+takes the factors apart as if they commuted: `Product(A**k*B, (k, 1, n))`
+is `B**n*A**(n**2/2 + n/2)` there, `B**2*A**3` at `n = 2` for `A*B*A**2*B`
+(sympy/sympy#32058 SP3, SP14). `simplify` joins two products only when they
+stand next to each other in that order, over adjacent ranges or, when both
+commute, over the same limits (SP4). The derivative of a power `U**m` of a
+base which does not commute is the sum of the products
+`U**i*Derivative(U)*U**(m - 1 - i)` for an integer `0 < m <= 64`, and stays
+a `Derivative` for the other exponents (SP5).
+
+```python
+>>> A, B = Symbol('A', commutative=False), Symbol('B', commutative=False)
+>>> Product(A**i*B, (i, 1, 2)).doit()
+A*B*A**2*B
+>>> Product(A**i*B, (i, 1, m)).doit()
+Product(A**i*B, (i, 1, m))
+>>> Product(i*A, (i, 1, m)).doit(), Product(A**i, (i, 1, m)).doit()
+(factorial(m)*A**m, A**(m**2/2 + m/2))
+>>> x0 = Symbol('x0')
+>>> ((A + x0*B)**2).diff(x0)
+B*(x0*B + A) + (x0*B + A)*B
+
+```
+
+### Numerical values of slowly converging alternating series
+
+`Sum.evalf` sums an alternating series whose terms decay like a power of
+`1/n` by Richardson's extrapolation, which assumes integer powers: for
+terms like `n**(-1/2)` (`(-1)**k*binomial(2*k, k)/4**k`) its values are
+wrong in the third digit and never agree, so no value is given. SymPy's
+test of convergence took the sign of the leading coefficient of the
+numerator for positive: its value of the divergent `Sum((-1)**k*(k +
+3)/(k + 2), (k, 0, oo))` was 1.30685281944005, and the convergent
+`Sum((-1)**k/(k - 1/2), (k, 0, oo))` raised "Sum diverges" (sympy/sympy#32058
+SC2). The terms of an alternating series need only tend to 0.
+
+```python
+>>> from sympy_extras.core import oo
+>>> from sympy_extras.functions import binomial
+>>> from sympy_extras.concrete.expr_with_limits import Sum
+>>> Sum((-1)**i/(i - Rational(1, 2)), (i, 0, oo)).evalf()
+-3.57079632679490
+>>> Sum((-1)**i*binomial(2*i, i)/4**i, (i, 0, oo)).evalf().has(Sum)
+True
 
 ```
 
@@ -732,6 +1131,55 @@ Sum(polygamma(1, j) - 1/j, (j, 1, oo))
 Sum(harmonic(j, 2)/j**6, (j, 1, oo))
 >>> summation(zeta(j) - 1, (j, 2, oo)), summation(w**j*zeta(j), (j, 2, oo))
 (1, Sum(w**j*zeta(j), (j, 2, oo)))
+
+```
+
+### Creative telescoping in `Sum.doit`
+
+`Sum.doit` tries Zeilberger's algorithm after every other method has found
+nothing, on a summand hypergeometric in the index and in the symbol `n`
+of the upper limit `s*n + c` (an integer lower limit): a recurrence of
+order at most 2, solved in closed form, within a tenth of the time limit
+of the settings, so that a sum without one gives up fast. The closed form
+is computed for `n >= 0` and kept only when it equals the sum of the terms
+at `n = 0, ..., 10` at two points of the other parameters; the cases of
+the parameters and of the reversed ranges are added as for the other
+methods. A recurrence without a closed form is not an answer of `doit`:
+`zeilberger_sum` gives it (known bugs, batch 30: the sum of `rf(a,
+k)*rf(b, n - k)*binomial(n, k)` stayed unevaluated).
+
+```python
+>>> from sympy_extras.functions import binomial, rf
+>>> p = Symbol('p', integer=True, nonnegative=True)
+>>> Sum(rf(a, k)*rf(b, p - k)*binomial(p, k), (k, 0, p)).doit()
+RisingFactorial(a + b, p)
+
+```
+
+### Natural boundaries in creative telescoping
+
+The terms of `binomial(n - k, k)` vanish beyond `k = n/2`, before the upper
+limit `n`: the right-hand side of Zeilberger's recurrence, made of the
+certificate at the ends of the range, is then taken from the gamma form of
+the binomial beyond the range, where it is not the binomial
+(`binomial(-2, n + 2)` is `(-1)**n*(n + 3)`, its gamma form has a pole),
+and the recurrence had no closed form. When the standard right-hand side
+gives none, the sum is taken over its natural range, where the terms vanish
+on both sides: the telescoped identity is summed with the terms which the
+shifts of `n` add at the upper end, the values of the certificate there are
+computed with the binomial itself, and the right-hand side found is kept
+only when it agrees with the sums of the terms at six values of `n`. The
+recurrence `S(n + 2) = S(n + 1) + S(n)` is written with Fibonacci or Lucas
+numbers when its first values are those of one of them up to a constant
+factor (known bugs, batch 31). Below the range, for `n <= -1`, the sum of
+`binomial(n - k, k)` is 0 by Karr's convention, a case of its own
+([reversed ranges](#sums-over-reversed-ranges)).
+
+```python
+>>> from sympy_extras.functions import binomial
+>>> q = Symbol('q', integer=True)
+>>> Sum(binomial(q - k, k), (k, 0, q)).doit()
+Piecewise((0, q <= -1), (fibonacci(q + 1), True))
 
 ```
 
@@ -877,7 +1325,7 @@ unevaluated.
 (binomial(2*n, n), binomial(m + n, n))
 >>> j = Symbol('j', integer=True)
 >>> summation(binomial(j, k)**2, (k, 0, j))
-Piecewise((binomial(2*j, j), (j >= -1) & (j > -1/2)), (Sum(binomial(j, k)**2, (k, 0, j)), True))
+Piecewise((0, j <= -1), (binomial(2*j, j), True))
 >>> summation(binomial(n, k)**2, (k, 0, n)).rewrite(Gamma)
 gamma(2*n + 1)/gamma(n + 1)**2
 >>> franel = summation(binomial(n, k)**3, (k, 0, n))
@@ -1104,6 +1552,33 @@ value is a case of its own (sympy/sympy#30448).
 ```python
 >>> definite_integral(cos(x)/(x + a), (x, 0, pi))
 Piecewise((-2*Si(pi/2), Eq(a + pi/2, 0)), ((I*(-Si(a) + Si(a + pi)) + (I*(Si(a) - Si(a + pi)) - Ci(a) + Ci(a + pi))*exp(2*I*a) - Ci(a) + Ci(a + pi))*exp(-I*a)/2, ~(Eq(im(a), 0) & (re(a) <= 0) & (re(a) >= -pi))), (Integral(cos(x)/(a + x), (x, 0, pi)), True))
+
+```
+
+### Creative telescoping across a singular point
+
+`holonomic_integral`, `reduction_integral`, `dfinite_integral` and their
+`*_ode` functions take the right-hand side `[G]_a^b` of the equation of the
+integral from the certificate `G`. The range is cut at the points inside it
+where `G` may be discontinuous (its poles, the zeros of the arguments of its
+logarithms), and the one-sided limits are taken there. An infinite limit
+means that the integral diverges: these functions give `None` for it, not
+`oo`, and `definite_integral` gives `oo` or `-oo` when the sign is known
+(sympy/sympy#32047 HA6: `t/(1 - x)**2` over `(0, 2)` was `-2*t`, the
+certificate taken at the ends only). A point whose position against the
+range depends on the parameter (`x = t` for `1/(x - t)**2`) is not cut:
+the value holds where the integral converges, as the docstrings say. The
+other behaviour would be a condition on the parameter, which these
+functions do not compute: use `definite_integral`.
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.integrals.telescoping import holonomic_integral
+>>> s = Symbol('s', positive=True)
+>>> print(holonomic_integral(s/(1 - x)**2, x, 0, 2, s))
+None
+>>> definite_integral(s/(1 - x)**2, (x, 0, 2))
+oo
 
 ```
 
@@ -1448,6 +1923,21 @@ and is refused.
 >>> f = Function('f')
 >>> (a*f(x)**2 + f(x).diff(x)).diff(f(x))
 2*a*f(x)
+
+```
+
+A sum or a product over at most 1000 integers which applies `f` to its
+index is written out first, and a substitution into `f` is made: `f(2)` is
+then one of its terms (sympy/sympy#32058 SC8; SymPy's derivatives are 0).
+Over a symbolic range `f(2)` is a term for some values of the limits only,
+and the derivative is refused.
+
+```python
+>>> from sympy_extras.concrete.expr_with_limits import Product, Sum
+>>> from sympy_extras.core import Subs
+>>> kk = Symbol('kk', integer=True)
+>>> Sum(x*f(kk)**2, (kk, 1, 3)).diff(f(2)), Product(f(kk), (kk, 1, 3)).diff(f(2)), Subs(f(x), x, 2).diff(f(2))
+(2*x*f(2), f(1)*f(3), 1)
 
 ```
 
@@ -1822,7 +2312,132 @@ sympy/sympy#6236).
 
 ```
 
+### Order terms after a substitution
+
+`O(f(x), (x, x0)).subs(x, g)` needs the variable of the new order term and
+its point. When `g` has several symbols and not `x`, the variable is the
+one symbol which alone moves `x` to `x0` (solved for it, a definite limit):
+`y` for `p*y` with a positive `p` at `oo`, since `p` goes to `oo*sign(y)`.
+SymPy dropped the point and made an order term at 0 in all the symbols,
+which absorbed every term of the asymptotic series with a symbolic rate. When no
+symbol or several qualify (and `g` does not vanish with all its symbols
+at the point 0), or the new point is decided by the sign of a symbol
+(`x*y` at `oo`), `NotImplementedError` is raised: the order term was 0
+before, SymPy raised `ValueError` on a `nan` (sympy/sympy#32055 LO4, LO15).
+The other behaviour: declare the sign of the symbols.
+
+```python
+>>> from sympy_extras.core import O, Symbol, oo
+>>> from sympy_extras.functions import atan, exp
+>>> x, y, p = Symbol('x'), Symbol('y'), Symbol('p', positive=True)
+>>> atan(x).series(x, oo, 3).subs(x, p*y)
+-1/(p*y) + pi/2 + O(y**(-3), (y, oo))
+>>> (1/(1 + exp(p*x))).series(x, oo, 2)
+exp(-p*x) + O(exp(-2*p*x), (x, oo))
+>>> O(1/x**2, (x, oo)).subs(x, x*y)
+Traceback (most recent call last):
+...
+NotImplementedError: the point of O(x**(-2), (x, oo)) after replacing x by x*y is not known: oo*sign(1/y)
+
+```
+
+### Exponentials of slowly diverging exponents in a series
+
+The series of `exp(a)` at `x = 0` where `a` goes to `-oo` is the order
+term alone only when `a` does so as a negative power of `x` (`exp(-1/x)`
+is smaller than every power) or faster than every multiple of `log(x)`
+(`exp(-log(x)**2)`). An exponent `c*log(x) + r` with a part `r`
+which has a limit gives `x**c*exp(r)` expanded; any other exponent going to
+`-oo` more slowly than a power gives the function itself, which is its own
+series (the coefficients of the series may have `log(x)`). SymPy gave
+`O(x**n)` for all of them: `x**(x + 1)` was `O(x**3)` (sympy/sympy#32055 LO2).
+
+```python
+>>> from sympy_extras.functions import log, sqrt
+>>> x = Symbol('x')
+>>> (x**(x + 1)).series(x, 0, 3)
+x + x**2*log(x) + O(x**3*log(x)**2)
+>>> exp(-sqrt(-log(x))).series(x, 0, 2)
+exp(-sqrt(-log(x)))
+
+```
+
+### Branches, signs and symbolic exponents in series
+
+- A base whose leading term `c*x**m` is negative (`c < 0`) is on the cut
+  of a non-integer power: the next term decides the side (`-x - I*x**2`
+  is below the axis, `sqrt` of it `-I*sqrt(x) + ...`). SymPy decided it
+  only for `m = 0`. A leading term asked for without a direction
+  (`cdir=0`) is taken from the right, as `series` and `limit` are
+  (sympy/sympy#32055 LS6).
+- The series of `sign(z)` for an argument which is not real for real `x`
+  is that of `z/abs(z)`; a real argument has a constant sign near the
+  point (sympy/sympy#32055 LS14).
+- A symbol declared negative (or nonpositive) is replaced by a plain one in
+  `series` and `lseries`: the expression is already written with what its
+  sign gave, and the substitutions `x -> -x`, `x -> -1/x` of a series from
+  the left make the symbol tend to 0 from the right (sympy/sympy#32055 LS7).
+- The series of a power `b**e` with a symbolic exponent and a leading
+  term `x**m` of the base is its binomial series to the relative order
+  `n`: `series` adds its remainder `O(x**(n + m*e))` to `O(x**n)` unless
+  `m*e >= 0` is known (sympy/sympy#32055 LO16). Inside a larger
+  expression (a product, a sum, a limit) the symbolic power stays a
+  coefficient of the order term, as in SymPy: the expansions of the
+  singular part of `polylog(a, x)` at 1 and of the
+  `gamma(1 - a)*(-log(x))**(a - 1)` subtracted from it, truncated alike,
+  cancel term by term, and the difference has the limit `zeta(a)` for a
+  symbolic `a < 1`; with the remainders it had none. Order terms at `oo`
+  do not contain `x**a` for a symbol `a` of unknown range
+  (sympy/sympy#32055 LO1).
+- A sum in which `x` occurs only in `log(x)` has its leading term in
+  powers of `1/log(x)` (sympy/sympy#32055 LS5).
+
+```python
+>>> from sympy_extras.core import I, Symbol
+>>> from sympy_extras.functions import cos, sign
+>>> x, xn, p = Symbol('x'), Symbol('xn', negative=True), Symbol('p', positive=True)
+>>> sqrt(-x - I*x**2).series(x, 0, 2)
+-I*sqrt(x) + x**(3/2)/2 + O(x**2)
+>>> sign(1 + I*x).series(x, 0, 3)
+1 + I*x - x**2/2 + O(x**3)
+>>> sqrt(xn**2 + 1).series(xn, -oo, 3)
+-1/(2*xn) - xn + O(-1/xn**3, (xn, -oo))
+>>> ((x + 1)**p).series(x, oo, 3).getO()
+O(x**(p - 3), (x, oo))
+>>> (cos(1/log(x)) - 1).as_leading_term(x)
+-1/(2*log(x)**2)
+
+```
+
 ## Functions and polynomials
+
+### Algorithms inside `evaluate(False)`
+
+`with evaluate(False):` (and `distribute(False)`) is a way to build an
+expression as written. The algorithms called inside the block (`simplify`,
+`factor`, `expand`, `limit`, `solve`, `Sum.doit`, `integrate`, ... about
+eighty public entry points, marked with the decorator `evaluating` of
+`sympy_extras.core.parameters`) compute with evaluation on and return what
+they return outside it: an algorithm is written for evaluated expressions,
+and inside the block it gave unevaluated rebuilds, wrong polynomials
+(`Poly(x*x, x)` was `Poly(x)`, the gcd of `2*x**2 + 2*x + 3` and `x**2 + x
++ 3/2` with an unevaluated `3/2` was 1) or never returned (SymPy raises
+`RecursionError` in `simplify`, sympy/sympy#32043, GP17). The result is
+not built again unevaluated; the switches are restored afterwards, also
+after an error. Outside the block the decorator costs one reading of the
+two switches. The constructors and `subs`, `doit` without an algorithm
+behind it and the printing keep the switches as they are.
+
+```python
+>>> from sympy_extras.core import Integer, evaluate
+>>> from sympy_extras.simplify.simplify import simplify
+>>> from sympy_extras.polys.polytools import factor
+>>> with evaluate(False):
+...     e = (Integer(1) + 1)*x*x + x + x
+...     simplify(e), factor(e)
+(2*x*(x + 1), 2*x*(x + 1))
+
+```
 
 ### The derivative of a `Piecewise` at a point
 
@@ -2026,13 +2641,21 @@ finite. Substitute in `binomial` for the value.
 
 ### Symbols and points
 
-A symbol stands for a number, never for a tuple, so a set of points does not
-contain it: the answer is `False`. SymPy leaves the question open.
+A plain symbol (or an undefined function `f(x)`) may stand for a tuple, as
+in SymPy, so whether a set of points contains it, or a set containing it
+is a subset of one, is left open: an unevaluated `Contains`. A symbol
+declared `real` or `complex` is a number, no point, and the answer is
+`False`. The same holds for products of sets and for a `ConditionSet` of
+points over them (known bugs, batch 30: `PowerSet(FiniteSet(Tuple(1, 2),
+Tuple(3, 4))).contains(FiniteSet(x))` was `False`; until then a symbol was
+never a point here).
 
 ```python
 >>> from sympy_extras.sets import point_set
 >>> from sympy_extras.core import Tuple
 >>> point_set(Tuple(1, 2), Tuple(3, 4)).contains(x)
+Contains(x, {(1, 2), (3, 4)})
+>>> point_set(Tuple(1, 2), Tuple(3, 4)).contains(Symbol('r', real=True))
 False
 
 ```

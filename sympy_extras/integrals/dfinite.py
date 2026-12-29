@@ -826,8 +826,11 @@ def dfinite_ode(F: ExprLike, x: Symbol, a: ExprLike, b: ExprLike, t: Symbol,
                 assumptions: Assumptions = None, name: str = 'I') -> Optional[Eq]:
     """The linear differential equation ``sum_k a_k(t) I^(k)(t) = [G]_a^b``
     satisfied by ``I(t) = Integral(F, (x, a, b))``, the boundary values
-    of the certificate taken as limits under the assumptions; ``None``
-    when no telescoper is found or a limit is not finite.
+    of the certificate taken as limits under the assumptions, the range
+    cut where the certificate may be discontinuous inside it (as in
+    :func:`~sympy_extras.integrals.telescoping.holonomic_ode`); ``None``
+    when no telescoper is found or a limit is not finite (the integral
+    diverges).
 
     Examples
     ========

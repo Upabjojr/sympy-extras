@@ -7,6 +7,12 @@ differences of numerator and denominator (Stolz–Cesàro), reduced to the
 dominant terms, a few times over. A sequence with a power of a negative
 number or a sine or cosine in the index is split into its even and odd
 terms; two different limits give the accumulation bounds between them.
+Not SymPy's: the oscillating terms with a simple form on the classes of
+``n`` modulo a period, the density of the other oscillations
+(:mod:`~sympy_extras.series.sequenceclasses`), the combinatorial numbers
+(:mod:`~sympy_extras.series.sequencenumbers`), n-th roots by the quotients
+of consecutive terms (Cauchy), and the sums over ranges which move with
+``n`` (Riemann sums, poles inside the range).
 
 This module is a typed port of SymPy's ``sympy/series/limitseq.py``; the
 differences of sums, products and powers (SymPy's ``_eval_difference_delta``
@@ -44,6 +50,7 @@ from __future__ import annotations
 
 from typing import Final, Optional
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.core.accumbounds import AccumBounds, accum_bounds
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
@@ -56,7 +63,7 @@ from sympy_extras.core.numbers import (ComplexInfinity, GoldenRatio, Infinity, I
 from sympy_extras.core.power import Pow
 from sympy_extras.core.relational import eq
 from sympy_extras.core.symbol import Dummy, Symbol
-from sympy_extras.functions.combinatorial.factorials import Factorial, Subfactorial
+from sympy_extras.functions.combinatorial.factorials import Factorial, FallingFactorial, RisingFactorial, Subfactorial
 from sympy_extras.functions.combinatorial.numbers import Fibonacci
 from sympy_extras.functions.elementary.complexes import abs_
 from sympy_extras.functions.elementary.exponential import Exp
@@ -193,7 +200,16 @@ def _limit_inf(expr: Expr, n: Symbol) -> Optional[Expr]:
     except (NotImplementedError, PoleError):
         return None
     # not SymPy's: a limit which stays is not found (it would leave with the dummy index of the caller)
-    return None if found.has(Limit) else found
+    if found.has(Limit):
+        return None
+    # not SymPy's: the bounds of a function of a real variable are those of the sequence only when its
+    # oscillations are dense at the integers (sin(pi*sqrt(n**2 + 1)) tends to 0, and AccumBounds(-1, 1) was
+    # returned; n*sin(2*pi*E*n!) tends to 2*pi)
+    if found.has(AccumBounds):
+        from sympy_extras.series.sequenceclasses import dense_oscillations
+        if not dense_oscillations(expr, n):
+            return None
+    return found
 
 
 class _Sums:
@@ -1694,6 +1710,11 @@ def _asymptotic_factors(expr: Expr, n: Symbol, depth: int) -> Optional[Expr]:
         f = expr.function
         if upper != n or lower.has(n) or f.has(n) or _has_sum(f):
             return None
+        # not SymPy's: a function of frac(alpha*k + beta) has the mean of the function over [0, 1) (Weyl), and the
+        # sum is that mean times the number of terms, when the mean is not 0
+        mean = _mean_of_fractional_parts(f, k)
+        if mean is not None:
+            return mean*(n - lower + 1) if mean.is_zero is False else None
         last = as_expr(f.subs(k, n))
         ratio = _limit_inf((as_expr(f.subs(k, n + 1))/last).gammasimp(generic=True), n)
         if ratio is None:
@@ -1705,6 +1726,37 @@ def _asymptotic_factors(expr: Expr, n: Symbol, depth: int) -> Optional[Expr]:
         c = ratio/(ratio - 1)
         return c*last
     return None
+
+
+def _mean_of_fractional_parts(f: Expr, k: Symbol) -> Optional[Expr]:
+    """The mean over the integers ``k`` of ``f = F(frac(alpha*k + beta))``,
+    ``F`` a polynomial, ``alpha`` and ``beta`` real: with an irrational
+    ``alpha`` (a symbol counts as irrational) the values of the fractional
+    part are equidistributed in ``[0, 1)`` (Weyl) and the mean is the
+    integral of ``F`` over ``[0, 1]``; with ``alpha = p/q`` the mean of the
+    ``q`` values of a period. ``None`` for another summand."""
+    from sympy_extras.functions.elementary.integers import Frac, frac
+    nodes = [node for node in f.atoms(Frac) if isinstance(node, Frac)]
+    if len(nodes) != 1:
+        return None
+    argument = as_expr(nodes[0].args[0])
+    alpha = argument.diff(k)
+    beta = as_expr(argument.subs(k, Integer(0)))
+    if alpha.has(k) or beta.has(k) or alpha.is_extended_real is not True or beta.is_extended_real is not True \
+            or alpha.is_zero is not False or (argument - alpha*k - beta).expand() != 0:
+        return None
+    t = Dummy('t', real=True)
+    polynomial = as_expr(f._xreplace_evaluated({nodes[0]: t}))
+    if polynomial.has(k) or polynomial.is_polynomial(t) is not True:
+        return None
+    if isinstance(alpha, Rational):
+        values = [as_expr(polynomial.subs(t, frac(alpha*j + beta))) for j in range(alpha.q)]
+        return add(*values)/alpha.q
+    if alpha.is_rational is True:
+        return None
+    from sympy_extras.polys.polytools import Poly
+    coefficients = Poly(polynomial, t).all_coeffs()[::-1]
+    return add(*[c/(i + 1) for i, c in enumerate(coefficients)])
 
 
 def _trigonometric_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr) -> Optional[Expr]:
@@ -1941,7 +1993,38 @@ def _summed(expr: Expr) -> Expr:
         return expr
 
 
+def _root_by_ratio(expr: Expr, n: Symbol, trials: int, depth: int) -> Optional[Expr]:
+    """The limit of ``a(n)**x(n)`` with ``n*x(n)`` tending to a number
+    ``c`` (not 0) and ``a(n) > 0``, by the quotients of consecutive terms:
+    when ``a(n + 1)/a(n)`` tends to ``r``, ``a(n)**(1/n)`` tends to ``r``
+    (Cauchy's theorem on the n-th roots, d'Alembert's quotients), and the
+    sequence to ``r**c``. ``None`` when it is not of this form or the
+    limit of the quotients is not found. The quotient of gamma functions
+    loses the exponential of ``loggamma`` which made Gruntz's algorithm give
+    ``oo`` for ``(n**n/n!)**(1/n)``, whose limit is ``E``."""
+    if not isinstance(expr, Pow) or not expr.exp.has(n) or not expr.base.has(n) or expr.base.is_positive is not True:
+        return None
+    c = _limit_inf(n*expr.exp, n)
+    if c is None or not c.is_number or c.is_finite is not True or c.is_zero is not False:
+        return None
+    a = expr.base
+    ratio = (as_expr(a.subs(n, n + 1))/a).gammasimp(generic=True)
+    r = _limit_seq_of(ratio, n, trials, depth + 1)
+    if r is None or r.has(AccumBounds) or r.is_number is not True or r.is_extended_nonnegative is not True:
+        return None
+    if isinstance(r, Infinity):
+        return r if c.is_positive is True else Integer(0) if c.is_negative is True else None
+    if r.is_zero is True:
+        return Integer(0) if c.is_positive is True else Infinity() if c.is_negative is True else None
+    return r**c
+
+
 def _limit_seq(expr: Expr, n: Symbol, trials: int, depth: int) -> Optional[Expr]:
+    if not _has_sum(expr) and expr.has(Gamma):
+        # not SymPy's: n-th roots of gamma functions by the quotients of consecutive terms
+        root = _root_by_ratio(expr, n, trials, depth)
+        if root is not None:
+            return root
     if _has_sum(expr):
         # not SymPy's: a trigonometric series by itself, with the cases where it diverges
         series = _fourier_series(expr, n)
@@ -2062,6 +2145,91 @@ def _bounds_of_the_classes(values: list[Expr]) -> Optional[Expr]:
     return accum_bounds(min_(*lows), max_(*highs))
 
 
+def _products_evaluated(e: Expr, n: Symbol) -> Expr:
+    """``e`` with the products over a range which depends on ``n`` in
+    their closed forms where they have one (``Product(1 + k/n, (k, 1, n))``
+    is ``RisingFactorial(n + 1, n)/n**n``: its n-th root is then found by
+    the quotients of consecutive terms, :func:`_root_by_ratio`)."""
+    from sympy_extras.concrete.expr_with_limits import Product
+    rules: dict[Basic, Basic] = {}
+    for node in e.atoms(Product):
+        if not isinstance(node, Product) or not node.has(n):
+            continue
+        closed = attempt(lambda: node.doit(), settings.timeout, native=True)
+        if closed is not None and not closed.has(Product):
+            rules[node] = closed
+    return as_expr(e._xreplace_evaluated(rules)) if rules else e
+
+
+def _infinite_product(node: Basic, n: Symbol) -> Optional[Expr]:
+    """``Product(f(k), (k, a, oo))`` for ``Product(f(k), (k, a, u(n)))``
+    with ``u`` tending to infinity, ``f`` free of ``n``, positive from
+    ``a`` on, and ``f(k) - 1`` of one sign with a convergent sum: then the
+    partial products tend to that infinite product, which is not 0.
+    ``None`` for another node."""
+    from sympy_extras.concrete.convergence import is_convergent
+    from sympy_extras.concrete.expr_with_limits import Product
+    if not isinstance(node, Product) or len(node.limits) != 1:
+        return None
+    k, lower, upper = node.limits[0]
+    f = node.function
+    if f.has(n) or lower.has(n) or lower.is_integer is not True or not isinstance(_limit_inf(upper, n), Infinity):
+        return None
+    j = Dummy('j', integer=True, nonnegative=True)
+    shifted = as_expr(f.subs(k, lower + j))
+    step = shifted - 1
+    if shifted.is_positive is not True or (step.is_positive is not True and step.is_negative is not True):
+        return None
+    if attempt(lambda: is_convergent(f - 1, k, None, lower), settings.timeout, native=True) is not True:
+        return None
+    return Product(f, (k, lower, Infinity()))
+
+
+def _products_as_factors(e: Expr, n: Symbol) -> Optional[Expr]:
+    """``e`` with the convergent products of :func:`_infinite_product`
+    which are factors (or bases of powers with bounded exponents) replaced
+    by the infinite products (asymptotically equivalent factors); ``None``
+    when a product of ``n`` stands elsewhere or does not converge."""
+    from sympy_extras.concrete.expr_with_limits import Product
+    if not any(node.has(n) for node in e.atoms(Product)):
+        return e
+    if isinstance(e, Product):
+        return _infinite_product(e, n)
+    if isinstance(e, Mul):
+        factors: list[Expr] = []
+        for a in e.args:
+            if not isinstance(a, Expr):
+                return None
+            found = _products_as_factors(a, n)
+            if found is None:
+                return None
+            factors.append(found)
+        return mul(*factors)
+    if isinstance(e, Pow) and not e.exp.has(Product):
+        bound = _limit_inf(e.exp, n) if e.exp.has(n) else e.exp
+        if bound is None or not bound.is_number or bound.is_finite is not True:
+            return None
+        base = _products_as_factors(e.base, n)
+        return None if base is None else base**e.exp
+    return None
+
+
+def _powers_of_a_parity(e: Expr) -> Expr:
+    """``e`` with the powers of negative numbers to an even or odd
+    exponent written with the positive base: ``(-b)**m = (-1)**m*b**m``
+    (the core keeps ``(-GoldenRatio)**(-n)`` for an odd ``n``, and the limit
+    of ``fibonacci(n)**(1/n)`` met a logarithm of a negative number)."""
+    rules: dict[Basic, Basic] = {}
+    for node in e.atoms(Pow):
+        if not isinstance(node, Pow) or node.base.is_negative is not True or not node.base.is_number:
+            continue
+        if node.exp.is_even is True:
+            rules[node] = (-node.base)**node.exp
+        elif node.exp.is_odd is True:
+            rules[node] = -(-node.base)**node.exp
+    return as_expr(e._xreplace_evaluated(rules)) if rules else e
+
+
 def _fibonacci_as_golden_ratio(e: Expr) -> Expr:
     """SymPy's ``rewrite(fibonacci, GoldenRatio)``: Binet's formula."""
     rules: dict[Basic, Basic] = {}
@@ -2073,17 +2241,34 @@ def _fibonacci_as_golden_ratio(e: Expr) -> Expr:
 
 
 # PORTED FROM SYMPY: sympy/series/limitseq.py:limit_seq
+@evaluating
 def limit_seq(expr: ExprLike, n: Optional[Symbol] = None, trials: int = 5) -> Optional[Expr]:
     """The limit of the sequence ``expr`` as the integer ``n`` tends to
     positive infinity, ``None`` when it is not found (the algorithm is
     designed for rational functions, indefinite sums and products, and
     terms of alternating sign).
 
+    A sequence without a limit gives the bounds of its terms,
+    ``AccumBounds(a, b)``: on the classes of ``n`` modulo a period where
+    an oscillating term has a simple form there (``sin(pi*sqrt(n**2 +
+    1))`` tends to 0, ``frac(n/2)`` takes the values 0 and 1/2,
+    ``n*sin(2*pi*E*n!)`` tends to ``2*pi``:
+    :mod:`~sympy_extras.series.sequenceclasses`); the bounds of the limit
+    of the function of a real variable only when its oscillations are
+    dense at the integers (``sin(n**2)``, ``sin(sqrt(n))``; a symbol or a
+    number whose rationality is not known counts as irrational), else
+    ``None`` (``sin(2**n)``). The Lucas, Genocchi and Bernoulli numbers are
+    written in exact forms, the Euler, Andre, Bell, tribonacci and partition
+    numbers which are factors by asymptotic equivalents
+    (:mod:`~sympy_extras.series.sequencenumbers`), and a convergent product
+    up to ``n`` without a closed form which is a factor by the infinite
+    product, unevaluated. See ``docs/conventions.md``.
+
     Examples
     ========
 
-    >>> from sympy_extras.core import Symbol, oo
-    >>> from sympy_extras.functions import cos, harmonic, log
+    >>> from sympy_extras.core import Symbol, oo, pi, sqrt
+    >>> from sympy_extras.functions import bernoulli, cos, factorial, harmonic, log, sin
     >>> from sympy_extras.series.limitseq import limit_seq
     >>> n = Symbol('n')
     >>> limit_seq((5*n**3 + 3*n**2 + 4) / (3*n**3 + 4*n - 5), n)
@@ -2092,6 +2277,9 @@ def limit_seq(expr: ExprLike, n: Optional[Symbol] = None, trials: int = 5) -> Op
     (0, 0)
     >>> limit_seq(n**3/2**n, n)
     0
+    >>> m = Symbol('m', integer=True, positive=True)
+    >>> limit_seq(sin(pi*sqrt(m**2 + 1)), m), limit_seq(bernoulli(m)/factorial(m), m)
+    (0, 0)
     """
     e = to_expr(expr)
     # not SymPy's: within the time limit of the settings (the differences of Abs(sin(n))*log(n)/n grow
@@ -2108,7 +2296,34 @@ def limit_seq(expr: ExprLike, n: Optional[Symbol] = None, trials: int = 5) -> Op
     if found is not None and not isinstance(found, AccumBounds) and found.has(AccumBounds):
         found = _combined_bounds(found)
     # (oo times the sign of a constant which is a zero that is not seen: no limit was found)
-    return None if isinstance(found, NaN) else found
+    if found is None or isinstance(found, NaN):
+        return None
+    return _tidy_number(found)
+
+
+def _tidy_number(found: Expr) -> Expr:
+    """A limit which is a number with ``GoldenRatio``, the imaginary unit
+    or a gamma function in its shortest form among itself and its
+    simplifications (with ``GoldenRatio`` written as ``(1 + sqrt(5))/2``):
+    ``sqrt(5)/(2*GoldenRatio - 1)`` is 1, ``1/(gamma(1 - I)*gamma(1 + I))``
+    is ``sinh(pi)/pi``, ``8/((sqrt(3) - 3*I)*(sqrt(3) + 3*I))`` is 2/3."""
+    from sympy_extras.core.function import count_ops
+    from sympy_extras.core.numbers import I
+    from sympy_extras.core.power import sqrt
+    from sympy_extras.simplify.simplify import simplify
+    if isinstance(found, AccumBounds) or found.free_symbols or not found.has(GoldenRatio, I, Gamma):
+        return found
+    candidates: list[Expr] = [found]
+    for form in (found, as_expr(found.subs(GoldenRatio, (1 + sqrt(5))/2))):
+        simpler = attempt(lambda: simplify(form), 2.0, native=True)
+        if simpler is not None and not simpler.free_symbols:
+            candidates.append(simpler)
+
+    def size(c: Expr) -> tuple[int, int]:
+        operations = count_ops(c)
+        return (operations.p if isinstance(operations, Integer) else 0, len(str(c)))
+
+    return min(candidates, key=size)
 
 
 def _combined_bounds(e: Expr) -> Expr:
@@ -2165,7 +2380,18 @@ def _limit_seq_of(e: Expr, n: Optional[Symbol], trials: int, depth: int) -> Opti
         return e
 
     e = _fibonacci_as_golden_ratio(e)
-    e = as_expr(e.rewrite(Factorial, Subfactorial, Gamma))
+    # not SymPy's: the Lucas, Genocchi and Bernoulli numbers in exact forms, and the Euler, Bell, ... numbers
+    # which are factors by asymptotic equivalents (sequencenumbers)
+    from sympy_extras.series.sequencenumbers import exact_number_forms, number_equivalents
+    e = exact_number_forms(e, n)
+    equivalent = number_equivalents(e, n)
+    if equivalent is not None:
+        e = equivalent
+    e = _products_evaluated(e, n)
+    as_factors = _products_as_factors(e, n)
+    if as_factors is not None:
+        e = as_factors
+    e = as_expr(e.rewrite(Factorial, Subfactorial, RisingFactorial, FallingFactorial, Gamma))
     from math import lcm
     of_roots = _classes_of_the_roots(e, n) if _has_sum(e) else 1
     # not SymPy's: sin, cos, tan, ... of pi*n*p/q + c take finitely many values over the integers, one for
@@ -2173,24 +2399,33 @@ def _limit_seq_of(e: Expr, n: Optional[Symbol], trials: int, depth: int) -> Opti
     # function of a real variable, AccumBounds(-oo, oo), was returned; the even and the odd terms alone do
     # not separate the values of sin(pi*n/2))
     waves = _periodic_waves(e, n)
-    classes = lcm(of_roots, *[wave.period for wave in waves])
+    # not SymPy's: and the nodes with a form on each class of n (sequenceclasses): sin(pi*sqrt(n**2 + 1)) is
+    # (-1)**n*sin(pi*(sqrt(n**2 + 1) - n)), frac(n/2) takes the values 0 and 1/2, sin(2*pi*E*n!) is
+    # sin(2*pi*(1/(n + 1) + ...)), bernoulli(n) is 0 at the odd n
+    from sympy_extras.series.sequenceclasses import class_forms
+    forms = class_forms(e, n, {wave.node for wave in waves})
+    classes = lcm(of_roots, *[wave.period for wave in waves], *[form.period for form in forms])
     if classes > _MAX_CLASSES:
         waves = []
+        forms = []
         classes = of_roots
-    if classes > 1 or waves:
+    if classes > 1 or waves or forms:
         # a pole of the summand at k = n/2 - 1/3: the position of the points with respect to it depends on
         # the class of n modulo 2, and each class has its limit
         index = Dummy('n', integer=True, positive=True)
+        errors = {error for form in forms for error in form.errors}
         values: list[Expr] = []
         for j in range(classes):
             rules: dict[Basic, Basic] = {wave.node: wave.at(j) for wave in waves}
+            rules.update({form.node: form.at(j) for form in forms})
             of_class = as_expr(e._xreplace_evaluated(rules)) if rules else e
             if any(isinstance(node, (NaN, ComplexInfinity)) for node in rules.values()):
                 # a pole of a wave at every term of the class: the sequence is not defined
                 return None
             value = _limit_seq_of(as_expr(of_class._xreplace_evaluated({n: classes*index + j})), index, trials,
                                   depth + (1 if of_roots > 1 else 0))
-            if value is None or isinstance(value, Limit):
+            if value is None or isinstance(value, Limit) or any(value.has(error) for error in errors):
+                # (a limit which depends on the error term of a form is not found)
                 return None
             values.append(value)
         return _bounds_of_the_classes(values)
@@ -2203,9 +2438,9 @@ def _limit_seq_of(e: Expr, n: Optional[Symbol], trials: int, depth: int) -> Opti
     powers = [(p.base, p.exp) for p in e.atoms(Pow) if isinstance(p, Pow)]
     first: Optional[Expr]
     if any(b.is_negative is True and x.has(n) for b, x in powers) or e.has(Cos, Sin):
-        first = _limit_seq(as_expr(e._xreplace_evaluated({n: n1})), n1, trials, depth)
+        first = _limit_seq(_powers_of_a_parity(as_expr(e._xreplace_evaluated({n: n1}))), n1, trials, depth)
         if first is not None:
-            second = _limit_seq(as_expr(e._xreplace_evaluated({n: n2})), n2, trials, depth)
+            second = _limit_seq(_powers_of_a_parity(as_expr(e._xreplace_evaluated({n: n2}))), n2, trials, depth)
             if second is None or not _same_value(first, second):
                 if second is not None and first.is_comparable and second.is_comparable:
                     return accum_bounds(min_(first, second), max_(first, second))

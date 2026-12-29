@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from typing import Optional
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.core.add import Add
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.mul import Mul, mul
@@ -120,6 +121,7 @@ def _residue_of_symbolic_order(e: Expr, x: Symbol) -> Optional[Expr]:
 
 
 # PORTED FROM SYMPY: sympy/series/residues.py:residue
+@evaluating
 def residue(expr: ExprLike, x: Symbol, x0: ExprLike) -> Expr:
     """The residue of ``expr`` at ``x = x0``: the coefficient of
     ``1/(x - x0)`` in the Laurent series (``NotImplementedError`` for a

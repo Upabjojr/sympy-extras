@@ -92,6 +92,7 @@ from typing import Final, Optional, Sequence, Union
 
 import mpmath
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.core._precision import working_precision
 
 from sympy_extras.core.basic import Basic, NodePrinter, ReplacementRule
@@ -624,6 +625,7 @@ def all_roots(f: ExprLike, x: Optional[Symbol] = None, radicals: bool = True) ->
     return polynomial_roots(coefficients, gen, radicals)
 
 
+@evaluating
 def real_roots(f: ExprLike, x: Optional[Symbol] = None, radicals: bool = True) -> list[Expr]:
     """The real roots of ``f`` with multiplicities, in increasing order
     (SymPy's ``Poly(f, x).real_roots``).

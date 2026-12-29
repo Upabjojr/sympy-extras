@@ -2,7 +2,9 @@
 and ``deltaproduct``): a delta linear in the index picks the term at its
 solution, as a ``Piecewise`` on the solution lying in the range; with a
 symbolic limit also minus that term when it lies in a reversed range
-(Karr's convention, as ``Sum``; not SymPy's, sympy/sympy#31252).
+(Karr's convention, as ``Sum``; not SymPy's, sympy/sympy#31252), and a
+product over a reversed range is the reciprocal of the product over the
+range between (sympy/sympy#32058 SP8).
 
 Ported from SymPy's ``sympy.concrete.delta``. The equation of a delta in
 the index is solved natively (by
@@ -25,7 +27,14 @@ Examples
 >>> deltasummation(KroneckerDelta(i, k), (k, 0, n)), deltasummation(k*KroneckerDelta(i, k), (k, 1, 3))
 (Piecewise((1, (i >= 0) & (i <= n)), (-1, (i <= -1) & (i >= n + 1)), (0, True)), Piecewise((i, (i >= 1) & (i <= 3)), (0, True)))
 >>> deltaproduct(KroneckerDelta(i, k), (k, 1, n))
-KroneckerDelta(0, n) + KroneckerDelta(1, i)*KroneckerDelta(1, n)
+Piecewise((KroneckerDelta(0, n) + KroneckerDelta(1, i)*KroneckerDelta(1, n), n >= 0), (1/(KroneckerDelta(-1, n)*KroneckerDelta(0, i) + KroneckerDelta(0, n)), True))
+
+A product over a reversed range is the reciprocal of the product over the
+range between (Karr's convention, as ``Product``; SymPy's is 1 there,
+sympy/sympy#32058 SP8): at ``n = -1`` the factor at ``k = 0`` is divided.
+
+>>> deltaproduct(KroneckerDelta(i, k), (k, 1, n)).subs(n, -1)
+1/KroneckerDelta(0, i)
 """
 # ---------------------------------------------------------------------
 # PORTED FROM SYMPY: sympy/concrete/delta.py (SymPy 1.14)
@@ -238,33 +247,71 @@ def _simplify_delta(expr: Expr) -> Expr:
     return expr
 
 
+def _has_delta_factor(expr: Expr, index: Symbol) -> bool:
+    """Whether ``expr`` is a simple delta or a product with one among its
+    factors: a term which is 0 for all the values of the index but one."""
+    if _is_simple_delta(expr, index):
+        return True
+    return isinstance(expr, Mul) and any(_is_simple_delta(a, index) for a in expr.args if isinstance(a, Expr))
+
+
 # PORTED FROM SYMPY: sympy/concrete/delta.py:deltaproduct
-def deltaproduct(f: Expr, limit: Limits) -> Expr:
-    """The product of ``f`` with Kronecker deltas over ``limit``."""
+def deltaproduct(f: Expr, limit: Limits, reversed_ranges: bool = True) -> Expr:
+    """The product of ``f`` with Kronecker deltas over ``limit``. A range
+    from ``a`` to ``b < a - 1`` is the reciprocal of the product from ``b
+    + 1`` to ``a - 1`` (Karr's convention, as ``Product``; with a symbolic
+    limit a case of its own), unless ``reversed_ranges`` is ``False``,
+    when it is empty (the products on either side of the position of a
+    delta)."""
+    from sympy_extras.core.function import expand
+    from sympy_extras.core.relational import ge
     from sympy_extras.core.sorting import default_sort_key
+    from sympy_extras.functions.elementary.piecewise import piecewise
     from sympy_extras.polys.polytools import factor
     from .products import product
     i, a, b = limit
+    if reversed_ranges and _decided_true((b - a) < -1):
+        # (SymPy's product over a reversed range is 1: deltaproduct(1 + KroneckerDelta(k, j), (k, 1, -2)) was 1
+        # instead of 1/(1 + KroneckerDelta(j, 0))/(1 + KroneckerDelta(j, -1)), sympy/sympy#32058 SP8)
+        return ONE / deltaproduct(f, (i, b + 1, a - 1), False)
     if _decided_true((b - a) < 0):
         return ONE
     if not f.has(_kd()):
         return product(f, limit)
+    if reversed_ranges and not _decided_true((b - a) >= -1):
+        # (a symbolic limit: the closed form of the range ends at b = a - 1, the product of 2*KroneckerDelta(k, j)
+        # from 1 to n was 0 at n = -1, j = 0, instead of 1/2, SP8)
+        forward = deltaproduct(f, limit, False)
+        backward = deltaproduct(f, (i, b + 1, a - 1), False)
+        return piecewise((forward, ge(b - a, -ONE)), (ONE / backward, true))
     if isinstance(f, Add):
+        # the product of N + D, D a term with a delta factor (0 for all the values of the index but one): the
+        # product of N and, at each position of the delta, the products of N on either side of it. Not a term which
+        # only contains a delta, x*(1 + KroneckerDelta(k, j)): SymPy's choice, its product of 1 + x*(1 +
+        # KroneckerDelta(k, 2)) from 1 to 3 was 4*x + 1 (sympy/sympy#32058 SP1)
         delta: Optional[Expr] = None
         terms: list[Expr] = []
         for arg in sorted((t for t in f.args if isinstance(t, Expr)), key=default_sort_key):
-            if delta is None and _has_simple_delta(arg, i):
+            if delta is None and _has_delta_factor(arg, i):
                 delta = arg
             else:
                 terms.append(arg)
-        assert delta is not None
+        if delta is None:
+            # (no such term: the terms expanded, or the product without the deltas, which do not depend on the
+            # index; SymPy called itself with the same arguments, a RecursionError, here an AssertionError, for
+            # KroneckerDelta(j, k) + KroneckerDelta(j, m) + k, whose rest after the delta of k is KroneckerDelta(j, m)
+            # + k, sympy/sympy#32058 SP11)
+            expanded = expand(f)
+            if expanded != f and _has_simple_delta(expanded, i):
+                return deltaproduct(expanded, limit, reversed_ranges)
+            return product(f, limit)
         newexpr = add(*terms)
         k = Dummy('kprime', integer=True)
         # SymPy's isinstance(limit[1], int) never holds for its Integers:
         # the sum over the position of the delta
-        result = deltaproduct(newexpr, limit) + deltasummation(
-            deltaproduct(newexpr, (i, a, k - 1)) * _e(delta.subs(i, k)) * deltaproduct(newexpr, (i, k + 1, b)),
-            (k, a, b), reversed_ranges=False)
+        result = deltaproduct(newexpr, limit, False) + deltasummation(
+            deltaproduct(newexpr, (i, a, k - 1), False) * _e(delta.subs(i, k))
+            * deltaproduct(newexpr, (i, k + 1, b), False), (k, a, b), reversed_ranges=False)
         # (the position of the delta is a term only when it lies in the range: SymPy leaves the condition out when
         # the other terms have a delta too, sympy/sympy#31288 G1)
         return _remove_multiple_delta(result)
@@ -272,7 +319,7 @@ def deltaproduct(f: Expr, limit: Limits) -> Expr:
     if found is None:
         g = _expand_delta(f, i)
         if f != g:
-            return factor(deltaproduct(g, limit))
+            return factor(deltaproduct(g, limit, False))
         return product(f, limit)
     return _remove_multiple_delta(_e(f.subs(i, a)) * _delta(b, a)) + ONE * _simplify_delta(_delta(b, a - 1))
 

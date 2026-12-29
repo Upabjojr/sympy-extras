@@ -21,6 +21,7 @@ small ``x > 0``.
 """
 from __future__ import annotations
 
+import itertools
 from typing import Optional
 
 import mpmath
@@ -33,11 +34,11 @@ from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.function import DefinedFunction
 from sympy_extras.core.limits import Limit
 from sympy_extras.core.mul import Mul
-from sympy_extras.core.numbers import ComplexInfinity, Exp1, I, Infinity, Integer, NaN, NegativeInfinity, pi
+from sympy_extras.core.numbers import ComplexInfinity, Exp1, I, Infinity, Integer, NaN, NegativeInfinity, nan, pi
 from sympy_extras.core.power import Pow
 from sympy_extras.core.symbol import Dummy, Symbol
 
-__all__ = ['contradicted', 'jumps_on_cuts', 'limit_on_cut']
+__all__ = ['contradicted', 'jumps_on_cuts', 'limit_on_cut', 'undecided_cut']
 
 #: the bits of the values compared
 _PREC = 160
@@ -338,3 +339,173 @@ def contradicted(e: Expr, found: Expr, z: Symbol, z0: Expr, dir: str) -> bool:
         return False
     errors = [abs(value - limit_value) for value in values]
     return bool(errors[3] > 1 + abs(limit_value) and errors[3] > 10*errors[1])
+
+
+#: the values of the real parameters at which :func:`undecided_cut` compares the limit with the values of the
+#: expression (both signs, inside and outside of (-1, 1): the cuts of the logarithm and the powers, of asin, acos,
+#: atanh, acosh, acoth, asec, acsc)
+_PARAMETER_VALUES: tuple[tuple[int, int], ...] = ((-3, 1), (-1, 3), (1, 3), (3, 1), (-7, 5), (7, 5))
+
+
+def _admissible(parameter: Symbol, value: Expr) -> bool:
+    """Whether the assumptions of ``parameter`` allow the number ``value``."""
+    checks = ((parameter.is_positive, value.is_positive), (parameter.is_negative, value.is_negative),
+              (parameter.is_nonnegative, value.is_nonnegative), (parameter.is_nonpositive, value.is_nonpositive),
+              (parameter.is_nonzero, value.is_nonzero), (parameter.is_integer, value.is_integer))
+    return all(holds is not True or value_holds is True for holds, value_holds in checks)
+
+
+def _critical(node: Basic, at: Expr) -> Expr:
+    """The expression whose sign says whether the limit ``at`` of an
+    argument of ``node`` lies on its cut: ``at`` for the logarithm, the
+    powers and the other functions, ``at - 1`` (or ``at + 1``) for the
+    inverse functions whose cuts end at 1 and -1."""
+    from sympy_extras.functions.elementary.hyperbolic import Acosh, Acoth, Atanh
+    from sympy_extras.functions.elementary.trigonometric import Acos, Acsc, Asec, Asin
+    if isinstance(node, Acosh):
+        return at - 1
+    if isinstance(node, (Asin, Acos, Atanh, Acoth, Asec, Acsc)):
+        return at - 1 if (at - 1).is_extended_positive is None else at + 1
+    return at
+
+
+def _numerical_limit(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[mpmath.mpc]:
+    """The values of ``e`` at two points next to ``z0`` on the side ``dir``
+    when they agree (to ``10**-12``); ``None`` otherwise."""
+    near: list[mpmath.mpc] = []
+    for digits in (24, 36):
+        step = Integer(10)**digits
+        point: Expr
+        if isinstance(z0, (Infinity, NegativeInfinity)):
+            point = step if isinstance(z0, Infinity) else -step
+        else:
+            point = z0 + 1/step if dir == '+' else z0 - 1/step
+        value = number_near(e, z, point)
+        if value is None:
+            return None
+        near.append(value)
+    with working_precision(_PREC):
+        if abs(near[1] - near[0]) > mpmath.mpf(10)**-12*(1 + abs(near[1])):
+            return None
+    return near[1]
+
+
+def undecided_cut(e: Expr, found: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
+    """The expression of the parameters whose sign decides the limit of
+    ``e``, when ``found``, the limit computed for the parameters in
+    general position, is not the limit at some real values of them: a
+    function of ``e`` (a logarithm, a power, an inverse function, another
+    function with a cut) has an argument which tends to a real value
+    with real parameters from off the real axis, and the cut of the
+    function may lie there. ``found`` is the value of the function at
+    that point, the limit from one side of the cut only, and it is
+    compared with the values of ``e`` next to ``z0`` (mpmath) at a few
+    values of the parameters. ``None`` when no such argument is seen or
+    ``found`` agrees everywhere; ``nan`` when it disagrees at every value
+    tried, with the same signs of the expressions there (``found`` is
+    wrong whatever their sign).
+
+    The limit of ``log(t + I*x)`` at 0 from the left was ``log(t)`` for
+    a real ``t``, which is ``log(-t) + I*pi`` for ``t < 0`` where the
+    limit is ``log(-t) - I*pi``; that of ``asin(t + I*x)`` from the right
+    was ``asin(t)``, whose imaginary part has the other sign for ``t >
+    1`` (SymPy 1.14 answers the same). :meth:`Limit.doit` raises
+    ``UnknownSignError`` for the expression returned (the limit depends
+    on its sign), so that ``cases=True`` splits it.
+
+    >>> from sympy_extras.core import I, Integer, Symbol
+    >>> from sympy_extras.functions import log
+    >>> from sympy_extras.series.branchcuts import undecided_cut
+    >>> t, x = Symbol('t', real=True), Symbol('x')
+    >>> undecided_cut(log(t + I*x), log(t), x, Integer(0), '-'), undecided_cut(log(t + I*x), log(t), x, Integer(0), '+')
+    (t, None)
+    """
+    from sympy_extras.functions.elementary.complexes import Abs, Arg, Im, Re, Sign
+    parameters = sorted((e.free_symbols | z0.free_symbols) - {z}, key=lambda s: s.name)
+    if not parameters or not all(p.is_extended_real is True for p in parameters) or len(parameters) > 2:
+        return None
+    if found.has(Limit) or not found.free_symbols <= set(parameters) or found.has(NaN):
+        return None
+    sides = ['+', '-'] if dir == '+-' else [dir]
+    real = Dummy('x', real=True)
+    critical: list[Expr] = []
+    nodes = sorted((node for node in e.atoms(DefinedFunction) | e.atoms(Pow) if node.has(z)), key=str)
+    for node in nodes:
+        arguments: list[Expr]
+        if isinstance(node, Pow):
+            if node.exp.is_integer is True or not node.base.has(z):
+                continue
+            arguments = [node.base]
+        elif isinstance(node, DefinedFunction) and not isinstance(node, (Abs, Arg, Re, Im, Sign)):
+            # (Abs, arg, re, im and sign of a complex argument are continuous or jump by the side, which the
+            # algorithm sees)
+            arguments = [a for a in node.args if isinstance(a, Expr) and a.has(z)]
+        else:
+            continue
+        for argument in arguments:
+            if as_expr(argument.subs(z, real)).is_extended_real is True:
+                continue
+            for side in sides:
+                try:
+                    at = Limit(argument, z, z0, side).doit(deep=False)
+                except (NotImplementedError, ValueError, TypeError, PoleError):
+                    continue
+                if isinstance(at, Limit) or not at.free_symbols or at.is_extended_real is not True \
+                        or at.is_finite is not True:
+                    continue
+                critical.append(_critical(node, at))
+    if not critical:
+        return None
+    choices = [[Integer(p)/q for p, q in _PARAMETER_VALUES if _admissible(parameter, Integer(p)/q)]
+               for parameter in parameters]
+    # (two disagreements: the cut is an interval of the parameters, and one point could be an isolated value at
+    # which the limit is another one, x/(x + t - 3) at t = 3)
+    agree: list[dict[Basic, Basic]] = []
+    disagree: list[dict[Basic, Basic]] = []
+    points = list(itertools.product(*choices))
+    for values in points[::max(1, len(points)//12)]:
+        rule: dict[Basic, Basic] = dict(zip(parameters, values))
+        value = _number(as_expr(found._xreplace_evaluated(rule)))
+        if value is None:
+            continue
+        try:
+            instance = as_expr(e._xreplace_evaluated(rule))
+            point = as_expr(z0._xreplace_evaluated(rule))
+        except (ValueError, TypeError, ZeroDivisionError, PoleError):
+            continue
+        verdict: Optional[bool] = None
+        for side in sides:
+            near = _numerical_limit(instance, z, point, side)
+            if near is None:
+                continue
+            with working_precision(_PREC):
+                if abs(near - value) > mpmath.mpf(10)**-8*(1 + abs(value)):
+                    verdict = False
+                    break
+                verdict = True
+        if verdict is True:
+            agree.append(rule)
+        elif verdict is False:
+            disagree.append(rule)
+    if len(disagree) < 2:
+        return None
+    # the expression whose sign changes between the values of the parameters: where the found value is the limit
+    # and where it is not (asin(1 + v + I*x) for v > 0 from above was asin(1 + v): wrong at every v, and the
+    # sign of v + 2 was asked)
+    for c in critical:
+        signs = {_sign_at(c, rule) for rule in agree + disagree}
+        if None not in signs and len(signs) > 1:
+            return c
+    return nan if not agree else critical[0]
+
+
+def _sign_at(e: Expr, rule: dict[Basic, Basic]) -> Optional[int]:
+    """The sign of the number ``e`` at the values ``rule`` of its
+    symbols, ``None`` when it is not real or not known."""
+    value = _number(as_expr(e._xreplace_evaluated(rule)))
+    if value is None:
+        return None
+    with working_precision(_PREC):
+        if abs(mpmath.im(value)) > mpmath.mpf(10)**-20 or abs(value) < mpmath.mpf(10)**-20:
+            return None if abs(value) >= mpmath.mpf(10)**-20 else 0
+        return 1 if mpmath.re(value) > 0 else -1

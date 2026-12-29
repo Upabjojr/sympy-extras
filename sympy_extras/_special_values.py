@@ -166,7 +166,7 @@ from sympy_extras.sets.sets import EmptySetClass, FiniteSet, Reals, Set, Union
 from sympy_extras.settings import settings
 
 __all__ = ['Point', 'Compute', 'special_points', 'with_special_values', 'with_kernel_values', 'point_condition', 'condition_point',
-           'point_assumptions', 'undefined_at', 'equality_points', 'defined_problem']
+           'point_assumptions', 'undefined_at', 'equality_points', 'defined_problem', 'CasesIncomplete']
 
 #: the values of some parameters, ``{a: b, b: 0}``
 Point = dict[Symbol, Expr]
@@ -198,6 +198,12 @@ _MAX_RADICAL_OPS = 8
 #: the names of the unevaluated integrals, sums and products of SymPy
 #: (wrapped in nodes of the core), which are not looked into
 _UNEVALUATED_FOREIGN = ('Integral', 'Sum', 'Product')
+
+
+class CasesIncomplete(Exception):
+    """Raised by :func:`with_special_values` with ``complete=True`` when its
+    budget ran out before every candidate point was found and decided: the
+    value may be wrong at a point it did not get to."""
 
 
 class _Deadline:
@@ -614,6 +620,60 @@ def _condition_parts(condition: Boolean, parameters: set[Symbol]) -> list[Expr]:
             if _symbols(part) & parameters and part not in parts:
                 parts.append(part)
     return parts
+
+
+def _boundary_parts(condition: Boolean, parameters: set[Symbol]) -> list[Expr]:
+    """The differences of the sides of the strict inequalities of a
+    condition which are polynomials in the parameters: their zeros are the
+    ends of the region of the branch which it leaves out (``c = 0`` of ``c
+    > 0``), where the value may fall to the fallback between two open
+    cases (known bugs, batch 31: the integral of ``atan(1/(x - c))`` over
+    ``(0, 1)`` for a real ``c`` had the cases ``c < 0 | c > 1``, ``0 < c <
+    1``, ``Eq(c, 1)`` and the unevaluated integral at ``c = 0``)."""
+    parts: list[Expr] = []
+    for atom in condition.atoms(Relational):
+        if not isinstance(atom, (Lt, Gt)):
+            continue
+        part = atom.lhs - atom.rhs
+        found = _symbols(part) & parameters
+        if found and part.is_polynomial(*_sorted(found)) is True and part not in parts:
+            parts.append(part)
+    return parts
+
+
+def _between_cases(branches: Sequence[tuple[Expr, Boolean]], point: Point) -> bool:
+    """Whether the condition of every evaluated branch is false at the
+    point: it lies between the cases, and the value there is the
+    fallback's."""
+    for e, condition in branches:
+        if _unevaluated(e):
+            continue
+        try:
+            at = _replaced_boolean(condition, point)
+        except TypeError:
+            return False
+        if not isinstance(at, BooleanFalse):
+            return False
+    return True
+
+
+def _same_point(first: Point, second: Point) -> bool:
+    """Whether two points of the same parameters have the same numerical
+    values (``CRootOf(a**3 - 3*a + 1, 1)`` and ``2*cos(2*pi/9)``); points
+    with symbols in their values only when they are equal."""
+    from sympy_extras._numeric import reliable_complex
+    if set(first) != set(second):
+        return False
+    for p, v in first.items():
+        w = second[p]
+        if v == w:
+            continue
+        if v.free_symbols or w.free_symbols:
+            return False
+        x, y = reliable_complex(v, 20), reliable_complex(w, 20)
+        if x is None or y is None or abs(x - y) > 1e-12*max(1.0, abs(x)):
+            return False
+    return True
 
 
 #: the key of the zeros of a part: the part, the parameters, the windows
@@ -1625,7 +1685,7 @@ def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: 
                         degenerate: Optional[Callable[[Expr], list[Expr]]] = None,
                         condition_points: bool = False,
                         settled: Sequence[Boolean] = (), max_points: int = _MAX_POINTS,
-                        algebraic_points: bool = False) -> Expr:
+                        algebraic_points: bool = False, complete: bool = False) -> Expr:
     """``value`` with a case for each isolated value of the ``parameters``
     at which the branch it takes there is undefined (see the module
     documentation), computed by ``compute(point, assumptions at the
@@ -1644,7 +1704,13 @@ def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: 
     ``_BUDGET_SHARE`` of the time limit of the settings, and never more
     than ``_REMAINING_SHARE`` of what is left of an enclosing time limit.
     The points not reached in time, those whose problem takes longer and
-    those which ``compute`` cannot solve are left out.
+    those which ``compute`` cannot solve are left out; with ``complete``
+    :class:`CasesIncomplete` is raised instead when the budget runs out
+    before the candidates are all found and every point where the branch
+    taken is (or may be) undefined is decided, so that the caller does not
+    return a value which is wrong at a point not reached (known bugs, batch
+    31: the solution of a recurrence was ``0*zoo`` at ``a = -1``, the budget
+    spent on the points before it).
 
     ``degenerate(e)``, for a branch ``e`` of ``value``, gives expressions
     whose zeros in the parameters are points where ``e`` is defined but
@@ -1656,8 +1722,11 @@ def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: 
     With ``condition_points`` the isolated values at which the
     *condition* of a branch is undefined or excludes a point (a zero of
     the base of a negative power in it, ``a**(-2) > 0`` at ``a = 0``;
-    the point of ``Ne(a, 0)``) are candidates as well: the value is
-    left to the fallback there, and the problem at the point decides.
+    the point of ``Ne(a, 0)``; the end of a strict inequality, ``c = 0``
+    of ``c > 0``, between two open cases, when every evaluated branch
+    leaves it out and it is no other candidate in another form) are
+    candidates as well: the value is left to the fallback there, and the
+    problem at the point decides.
 
     ``settled`` are the conditions of branches whose points the caller
     has found: they are not looked into. At most ``max_points`` points
@@ -1707,6 +1776,13 @@ def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: 
             for point in _points_of(_condition_parts(holds, set(parameters)), parameters, assumptions, deadline):
                 if point not in points:
                     points.append(point)
+            for point in _points_of(_boundary_parts(holds, set(parameters)), parameters, assumptions, deadline):
+                # (only a point which every case leaves out, and not again in another form: the end q = 0 of q > 0
+                # in the cases of Abs(x) over (p, q), which p <= 0 and p >= 0 cover, was a case of its own, and
+                # a = CRootOf(a**3 - 3*a + 1, 1) repeated a = 2*cos(2*pi/9))
+                if point not in points and _between_cases(branches, point) \
+                        and not any(_same_point(point, other) for other in points):
+                    points.append(point)
         # the zeros of the coefficients on which the roots by the formulas of Cardano and Ferrari in the branch
         # may be 0/0 (the bug: the general solution of y(4) + 2*a*y(1) - 3*y = 0 by the Ferrari roots of its
         # characteristic polynomial was nan at a = 0, with no case); kept as degenerate points (the problem
@@ -1728,6 +1804,8 @@ def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: 
             degenerate_at.append((point, index))
             if point not in points:
                 points.append(point)
+    if complete and deadline.up():
+        raise CasesIncomplete("the candidates of the special values were not all found in time")
     if not algebraic_points:
         points = [point for point in points if not any(algebraic_value(v) for v in point.values())]
     # the points where the branch taken is undefined first, those left to
@@ -1739,6 +1817,8 @@ def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: 
     sorted_points: list[tuple[Point, Optional[list[Boolean]], str, int]] = []
     for index, point in enumerate(points):
         if deadline.up():
+            if complete:
+                raise CasesIncomplete("the special values were not all decided in time")
             break
         at = _point_assumptions(point, assumptions, deadline)
         failing = None if at is None else _taken_undefined(branches, point)
@@ -1750,16 +1830,23 @@ def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: 
     cases: list[tuple[Expr, Boolean, int]] = []
     places: list[int] = []
     listed = 0
-    for point, at, failing, index in sorted_points:
+    for place, (point, at, failing, index) in enumerate(sorted_points):
         if listed >= max_points or deadline.up():
+            if complete and deadline.up() and any(item[2] != 'fallback' for item in sorted_points[place:]):
+                raise CasesIncomplete("the special values were not all decided in time")
             break
         if defined is not None and not defined(point):
             continue
         remaining = deadline.left()
         if remaining is not None and remaining <= 0:
+            if complete and any(item[2] != 'fallback' for item in sorted_points[place:]):
+                raise CasesIncomplete("the special values were not all decided in time")
             break
         at_point = point
         special = attempt(lambda: compute(at_point, at), remaining, native=True)
+        if special is None and complete and failing != 'fallback' and deadline.up():
+            # (the problem at the point not solved in time, not proved to have no value)
+            raise CasesIncomplete("the problem at a special value was not solved in time")
         if special is None or special.has(nan, zoo):
             # (the problem at the point has no value either: the sum of
             # 1/((k + a)*(k + a + 1)) from k = 0 has the term 1/0 at a = 0)

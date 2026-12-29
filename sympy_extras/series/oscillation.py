@@ -39,11 +39,12 @@ from sympy_extras.core.basic import Basic
 from sympy_extras.core.coreerrors import PoleError
 from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.mul import Mul, mul
-from sympy_extras.core.numbers import Infinity, Integer, NegativeInfinity, Rational, nan, oo, zoo
+from sympy_extras.core.numbers import Infinity, Integer, NegativeInfinity, Rational, nan, oo, pi, zoo
 from sympy_extras.core.power import Pow, pow, sqrt
 from sympy_extras.core.symbol import Dummy, Symbol
 
-__all__ = ['oscillation_limit', 'leaves_the_bounds', 'one_sided', 'evaluated_bounds']
+__all__ = ['oscillation_limit', 'leaves_the_bounds', 'one_sided', 'evaluated_bounds', 'takes_both_signs',
+           'sine_integrals_in_waves']
 
 #: the largest multiple of the common phase
 _LARGEST_HARMONIC = 12
@@ -209,8 +210,11 @@ def _uniform(e: Expr, z: Symbol, z0: Expr, dir: str, theta: Symbol) -> Optional[
     if not e.has(z):
         return e if _bounded(e, theta) is not None else None
     if not e.has(theta):
+        # (a part which oscillates in another phase, the bound of its values no limit: x*(Si(x) - pi/2) + cos(x)
+        # at oo had AccumBounds(-1, 1) + cos(theta), whose range AccumBounds(-2, 2) was its limit, which is 0)
         at = _limit(e, z, z0, dir)
-        return at if at is not None and at.is_finite is True and at.is_real is True else None
+        return at if at is not None and at.is_finite is True and at.is_real is True and not at.has(AccumBounds) \
+            else None
     if isinstance(e, (Add, Mul)):
         parts = [_uniform(a, z, z0, dir, theta) if isinstance(a, Expr) else None for a in e.args]
         known = [p for p in parts if p is not None]
@@ -222,7 +226,8 @@ def _uniform(e: Expr, z: Symbol, z0: Expr, dir: str, theta: Symbol) -> Optional[
         total: list[Expr] = []
         for constant, wave in waves:
             at = _limit(constant, z, z0, dir)
-            if at is None or at.is_finite is not True or at.is_real is not True or _bounded(wave, theta) is None:
+            if at is None or at.is_finite is not True or at.is_real is not True or at.has(AccumBounds) \
+                    or _bounded(wave, theta) is None:
                 return None
             total.append(at*wave)
         return add(*total)
@@ -533,6 +538,128 @@ def oscillation_limit(e: Expr, z: Symbol, z0: Expr, dir: str, exact: bool = True
         return None
     found = _range(g, theta)
     return _enclosure(g, theta) if found is None and not exact else found
+
+
+#: the largest number of terms of the auxiliary functions of ``Si`` and ``Ci``
+_AUXILIARY_TERMS = 4
+
+
+def _auxiliary(u: Expr, terms: int) -> tuple[Expr, Expr]:
+    """The first ``terms`` terms of the asymptotic expansions of the
+    auxiliary functions ``f(u)`` and ``g(u)`` of the sine and cosine
+    integrals at infinity (DLMF 6.12.3, 6.12.4)."""
+    from sympy_extras.functions.combinatorial.factorials import factorial
+    f = add(*[Integer(-1)**k*factorial(Integer(2*k))/u**(2*k + 1) for k in range(terms)])
+    g = add(*[Integer(-1)**k*factorial(Integer(2*k + 1))/u**(2*k + 2) for k in range(terms)])
+    return f, g
+
+
+def sine_integrals_in_waves(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
+    """``e`` with the sine and cosine integrals of real arguments which tend
+    to infinity (as ``z`` tends to ``oo`` or ``-oo``) written in waves of
+    their arguments, ``Si(u) = pi/2 - f(u)*cos(u) - g(u)*sin(u)`` and
+    ``Ci(u) = f(u)*sin(u) - g(u)*cos(u)`` (DLMF 6.2.17, 6.2.18), the
+    auxiliary functions ``f`` and ``g`` cut after ``N`` terms; ``None``
+    when there is none, or when a remainder is not proved to vanish in
+    ``e``.
+
+    For ``u > 0`` the remainders of ``f`` and ``g`` are less in absolute
+    value than their first omitted terms, ``(2*N)!/u**(2*N + 1)`` and
+    ``(2*N + 1)!/u**(2*N + 2)`` (DLMF 6.12(ii)); ``e`` is linear in the
+    node, ``A + B*Si(u)``, and the remainder vanishes when ``B/u**(2*N +
+    1)`` tends to 0. ``e`` and the rewritten expression then differ by a
+    term which tends to 0, and have the same limit, or the same points of
+    accumulation: the oscillations of ``Si`` cancel against those of the
+    trigonometric functions of the same argument (known bugs, batch 31:
+    ``x*(Si(x) - pi/2) + cos(x)`` tends to 0, ``-sin(x)/x``, where the
+    bounds of the terms, ``AccumBounds(-1, 1)`` each, cancel nothing).
+
+    >>> from sympy_extras.core import Symbol, oo, pi
+    >>> from sympy_extras.functions import Si, cos
+    >>> from sympy_extras.series.oscillation import sine_integrals_in_waves
+    >>> x = Symbol('x')
+    >>> sine_integrals_in_waves(x*(Si(x) - pi/2) + cos(x), x, oo, '-')
+    -sin(x)/x
+    """
+    from sympy_extras.functions.elementary.trigonometric import cos, sin
+    from sympy_extras.functions.special.error_functions import CiNode, SiNode
+    if not isinstance(z0, (Infinity, NegativeInfinity)):
+        return None
+    nodes = sorted((node for node in e.atoms(SiNode, CiNode) if node.has(z)), key=lambda node: node.sort_key())
+    if not nodes:
+        return None
+    positive = Dummy('p', positive=True)
+    along = positive if isinstance(z0, Infinity) else -positive
+    for node in nodes:
+        u = as_expr(node.args[0])
+        if as_expr(u._xreplace_evaluated({z: along})).is_extended_real is not True:
+            return None
+        at = _limit(u, z, z0, dir)
+        if isinstance(at, NegativeInfinity) and isinstance(node, SiNode):
+            sign, u = Integer(-1), -u
+        elif isinstance(at, Infinity):
+            sign = Integer(1)
+        else:
+            return None
+        s = Dummy('s')
+        linear = as_expr(e._xreplace_evaluated({node: s}))
+        if linear.is_polynomial(s) is not True:
+            return None
+        B = linear.diff(s)
+        if B.has(s):
+            return None
+        for terms in range(1, _AUXILIARY_TERMS + 1):
+            if _limit(B/u**(2*terms + 1), z, z0, dir) == 0:
+                break
+        else:
+            return None
+        f, g = _auxiliary(u, terms)
+        waves = pi/2 - f*cos(u) - g*sin(u) if isinstance(node, SiNode) else f*sin(u) - g*cos(u)
+        e = as_expr(linear._xreplace_evaluated({s: sign*waves})).expand()
+    return e
+
+
+def takes_both_signs(e: Expr, z: Symbol, z0: Expr, dir: str) -> bool:
+    """Whether ``e``, which oscillates in one phase next to ``z0``, takes
+    a positive and a negative value in every period, with a limit uniform
+    in the phase: the values on which it accumulates contain an interval
+    around 0, so that its product with a factor which tends to an
+    infinity accumulates on the whole real line. Proved by the values of
+    the limit at the points of a period, whose signs are reliable.
+
+    >>> from sympy_extras.core import Integer, Symbol
+    >>> from sympy_extras.functions import Abs, sin
+    >>> from sympy_extras.series.oscillation import takes_both_signs
+    >>> x = Symbol('x', positive=True)
+    >>> takes_both_signs(Abs(sin(1/x)) - Abs(sin(1/x + 1)), x, Integer(0), '+')
+    True
+    >>> takes_both_signs(sin(1/x)**2, x, Integer(0), '+')
+    False
+    """
+    from sympy_extras._numeric import reliable_value
+    from sympy_extras.core.numbers import pi
+    nodes = _oscillating(e, z, z0, dir)
+    if not nodes:
+        return False
+    theta = Dummy('theta', real=True)
+    written = _in_one_phase(e, nodes, z, z0, dir, theta)
+    if written is None:
+        return False
+    g = _uniform(written, z, z0, dir, theta) if written.has(z) else written
+    if g is None or g.has(z) or _bounded(g, theta) is None:
+        return False
+    signs: set[int] = set()
+    for k in range(24):
+        value = reliable_value(g, 30, {theta: k*pi/12 + Rational(1, 7)})
+        if value is None or value.is_extended_real is not True:
+            continue
+        if value.is_extended_positive is True:
+            signs.add(1)
+        elif value.is_extended_negative is True:
+            signs.add(-1)
+        if len(signs) == 2:
+            return True
+    return False
 
 
 def leaves_the_bounds(e: Expr, found: Expr, z: Symbol, z0: Expr, dir: str) -> bool:

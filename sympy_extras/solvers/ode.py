@@ -59,6 +59,7 @@ from __future__ import annotations
 import random
 from typing import Callable, Final, Optional, Sequence, TypeVar, Union
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras._numeric import reliable_complex
 from sympy_extras._special_values import Point, condition_point
 from sympy_extras._timeout import attempt
@@ -1214,6 +1215,7 @@ def dsolve_lie(ode: Equation, y: AppliedUndef, degree: int = 2, basis: Sequence[
     return solutions
 
 
+@evaluating
 def solve_ode(ode: Equation, y: AppliedUndef, degree: int = 2, check: bool = True,
               timeout: Optional[float] = DEFAULT_TIMEOUT, special_values: bool = True,
               ics: Optional[ConditionsLike] = None, explicit: bool = True) -> list[Eq]:

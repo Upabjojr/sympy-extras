@@ -51,6 +51,7 @@ from __future__ import annotations
 
 from typing import Final, Optional, Union
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
@@ -240,11 +241,14 @@ def eval_sum(f: Expr, limits: Limits, special_values: bool = True) -> Optional[E
     if a == b:
         return _e(f.subs(i, a))
     f = _binomials_as_polynomials(f, i)
-    if a.is_comparable and b.is_comparable and _is_true(a > b):
+    if a.is_comparable and b.is_comparable and _is_true(a > b) and _whole_or_infinite(a - b):
         # Karr's convention: the sum over (i, a, b) with a > b is minus the
         # sum over (i, b + 1, a - 1). SymPy forgets the sign here, where the
         # reversed infinite sums arrive: Sum(2**(-x), (x, oo, 0)) was 1
-        # instead of -1 (sympy/sympy#31275, V46)
+        # instead of -1 (sympy/sympy#31275, V46). Limits which differ by no
+        # integer are taken in the closed form, in either order: reversed,
+        # (5/2, 1) went to (2, 3/2) and back, a RecursionError
+        # (sympy/sympy#32058 SE11)
         if a - b == ONE:
             return ZERO
         reversed_sum = eval_sum(f, (i, b + ONE, a - ONE), special_values)
@@ -318,6 +322,11 @@ def eval_sum(f: Expr, limits: Limits, special_values: bool = True) -> Optional[E
     return None
 
 
+def _whole_or_infinite(d: Expr) -> bool:
+    """Whether the difference ``d`` of two limits is an integer or infinite."""
+    return isinstance(d, (Integer, Infinity, NegativeInfinity)) or d.is_integer is True
+
+
 def _checked_value(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr, special_values: bool) -> Expr:
     """``value``, the sum of ``f`` from ``a`` to ``b`` found by a method of
     :func:`eval_sum`, with the cases of :mod:`~sympy_extras.concrete._sum_checks`:
@@ -325,7 +334,8 @@ def _checked_value(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr, special_va
     parameters, the ends of the range, the redundant cases dropped."""
     from ._sum_checks import (joined_cases, with_cases_at_joint_points, with_cases_at_the_ends,
                               with_cases_at_zero_powers, with_cases_below_a_bound, with_cases_on_reversed_ranges,
-                              with_point_cases, with_pole_cases, with_range_condition, without_redundant_cases)
+                              with_constant_below, with_point_cases, with_pole_cases, with_range_condition,
+                              without_redundant_cases)
     # (the sum of z**k*(k + 1)*binomial(n, k) from 2 was the sum of two Piecewise, without a case at z = 0)
     value = joined_cases(_merge_point_cases(value), f, i, a, b)
     value = with_range_condition(with_cases_below_a_bound(value, f, i, a, b), f, i, a, b)
@@ -334,6 +344,8 @@ def _checked_value(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr, special_va
     if special_values:
         value = with_cases_on_reversed_ranges(with_cases_at_zero_powers(value, f, i, a, b), f, i, a, b)
         value = with_cases_at_joint_points(value, f, i, a, b)
+    # (the sum of rf(1/2, k)/factorial(k + 1) from 0 to n had cases at n = -2 and n = -3 only, nan below)
+    value = with_constant_below(value, f, i, a, b)
     value = _without_undefined_branches(with_cases_at_the_ends(value, f, i, a, b), f, (i, a, b))
     # (the cases of the q-Chu-Vandermonde sum at c = 0, n = 1 and n = 2 had the value of the general branch)
     return without_redundant_cases(value)
@@ -1432,7 +1444,16 @@ def _hyperexpanded_sum(f: Expr, limits: Limits) -> Optional[Expr]:
     old_sum = sum_(f, (i, a, b))
     if not isinstance(b, Infinity):
         if isinstance(a, NegativeInfinity):
-            res = _eval_sum_hyper(_e(f.subs(i, -i)), i, -b)
+            reflected = _e(f.subs(i, -i))
+            if isinstance(b, Integer):
+                # (the reflected series from -b is the sum of its terms only up to a zero of the term which ends
+                # it: the sum of k*2**k from -oo to 3 was 34, the terms from 3 down to 1, instead of 32,
+                # sympy/sympy#32058 SE2)
+                series = _series_of_terms(reflected, i, -b)
+                if series is None or series[1] is false:
+                    return None
+                return piecewise((series[0], series[1]), (old_sum, true))
+            res = _eval_sum_hyper(reflected, i, -b)
             if res is not None:
                 return piecewise((res[0], _cond(res[1])), (old_sum, true))
             return None
@@ -1466,22 +1487,19 @@ def _hyperexpanded_sum(f: Expr, limits: Limits) -> Optional[Expr]:
         short, closed, cond = found
         return piecewise(*short, (closed, cond), (old_sum, true))
     if isinstance(a, NegativeInfinity):
-        r1 = _eval_sum_hyper(_e(f.subs(i, -i)), i, ONE)
-        r2 = _eval_sum_hyper(f, i, ZERO)
+        # (each half is the sum of its terms up to a zero of the term which ends it, as from a number)
+        r1 = _series_of_terms(_e(f.subs(i, -i)), i, ONE)
+        r2 = _series_of_terms(f, i, ZERO)
         if r1 is None or r2 is None:
             return None
-        cond = and_(_cond(r1[1]), _cond(r2[1]))
+        cond = and_(r1[1], r2[1])
         if cond is false or _as_set_is_empty(cond):
             return None
         return piecewise((r1[0] + r2[0], cond), (old_sum, true))
-    res = _eval_sum_hyper(f, i, a)
-    if res is None:
+    found_series = _series_of_terms(f, i, a)
+    if found_series is None:
         return None
-    r, c = res
-    head = _tail_from(f, i, a)
-    if head is false:
-        return None
-    c = and_(_cond(c), head, _no_zero_inside(f, i, a, b))
+    r, c = found_series
     if c is false:
         if r.is_number:
             shifted = _e(f.subs(i, Dummy('i', integer=True, positive=True) + a))
@@ -1491,6 +1509,73 @@ def _hyperexpanded_sum(f: Expr, limits: Limits) -> Optional[Expr]:
                 return -oo
         return None
     return piecewise((r, _cond(c)), (old_sum, true))
+
+
+#: the most terms before the last integer pole of the ratio of the terms
+#: which :func:`_series_of_terms` adds one by one
+_TERMS_BEFORE_POLE: Final = 100
+
+
+def _series_of_terms(f: Expr, i: Symbol, a: Expr) -> Optional[tuple[Expr, Boolean]]:
+    """The sum of ``f`` from ``a`` to ``oo`` by the hypergeometric series
+    of its terms (:func:`_eval_sum_hyper`) and the condition under which it
+    is the sum: convergence, no pole of the ratio of the terms past ``a``
+    (:func:`_tail_from`), no zero of the term which ends the series
+    (:func:`_no_zero_inside`); ``false`` for a series which does not
+    converge, ``None`` when there is no series. From an integer ``a`` the
+    terms up to the last integer pole of the ratio ``f(i + 1)/f(i)`` are
+    added one by one and the series starts after it: past a zero term the
+    terms start again, which the series written by the ratio from ``a``
+    does not see (the sum of ``k/2**k`` from -2 was left unevaluated, and
+    the one of ``k*2**k`` from -oo to 3, the reflected series from -3, was
+    34, the terms down to 1, instead of 32, sympy/sympy#32058 SE2)."""
+    from sympy_extras.core.logic import and_, false
+    if isinstance(a, Integer):
+        last = _last_integer_pole(f, i, a)
+        if last is not None:
+            if last - a.p >= _TERMS_BEFORE_POLE:
+                return None
+            terms = [_e(f.subs(i, Integer(k))) for k in range(a.p, last + 1)]
+            if any(_count_illegal(t) for t in terms):
+                return None
+            rest = _series_of_terms(f, i, Integer(last + 1))
+            if rest is None or _count_illegal(_e(f.subs(i, Integer(last + 1)))):
+                return None
+            return add(*terms) + rest[0], rest[1]
+    res = _eval_sum_hyper(f, i, a)
+    if res is None:
+        return None
+    head = _tail_from(f, i, a)
+    if head is false:
+        return None
+    return res[0], and_(_cond(res[1]), head, _no_zero_inside(f, i, a, oo))
+
+
+def _last_integer_pole(f: Expr, i: Symbol, a: Integer) -> Optional[int]:
+    """The largest integer ``p >= a`` at which the ratio ``f(i + 1)/f(i)``
+    of the terms of ``f`` has a pole, ``None`` when there is none."""
+    from sympy_extras.polys.polytools import factor
+    from sympy_extras.simplify.radsimp import fraction
+    from .gosper import hypersimp, _UPoly
+    ratio = hypersimp(f, i)
+    if ratio is None:
+        return None
+    denominator = fraction(factor(ratio))[1]
+    poles: list[int] = []
+    for fac in Mul.make_args(denominator):
+        base = fac.as_base_exp()[0]
+        if not base.has(i):
+            continue
+        try:
+            p = _UPoly.of(base, i)
+        except ValueError:
+            continue
+        if p.degree() != 1:
+            continue
+        pole = -p.nth(0)/p.nth(1)
+        if isinstance(pole, Integer) and pole.p >= a.p:
+            poles.append(pole.p)
+    return max(poles) if poles else None
 
 
 def _as_set_is_empty(cond: Boolean) -> bool:
@@ -1823,6 +1908,7 @@ def _rounded_parts(s: Sum) -> dict[Basic, Basic]:
 
 
 # PORTED FROM SYMPY: sympy/concrete/summations.py:Sum.doit
+@evaluating
 def sum_doit(s: Sum, deep: bool = True, special_values: bool = True) -> Expr:
     """The sum evaluated: each limit summed by :func:`eval_sum`, the sum
     kept where no method works."""
@@ -1966,11 +2052,16 @@ def _where_converging(s: Expr, f: Expr, limits: Limits, special_values: bool,
     return piecewise(*pairs, (s if otherwise is None else otherwise, true))
 
 
+@evaluating
 def summation(f: ExprLike, *limits: LimitLike, special_values: bool = True) -> Expr:
     """The sum of ``f`` over the limits (SymPy's ``summation``:
     ``Sum(f, *limits).doit(deep=False)``), with a case for the isolated
     values of the parameters at which the closed form is undefined
-    unless ``special_values`` is ``False``."""
+    unless ``special_values`` is ``False``. A range from ``a`` to ``b <
+    a - 1`` is minus the sum from ``b + 1`` to ``a - 1`` (Karr's
+    convention); limits which differ by no integer are taken in the
+    closed form, in either order (see docs/conventions.md, "Sums over
+    reversed ranges")."""
     s = sum_(to_expr(f), *limits)
     if not isinstance(s, Sum):
         return s

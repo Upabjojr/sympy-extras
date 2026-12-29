@@ -63,6 +63,17 @@ class Order(Expr):
     (x**2, (x,), (0,), 2)
     >>> x + Order(x**2) + x**2
     x + O(x**2)
+
+    A substitution of the variable by an expression of other symbols
+    takes the one symbol which alone moves the variable to its point
+    (``y`` for ``p*y`` with a positive ``p``), and raises
+    ``NotImplementedError`` when the point is decided by the sign of a
+    symbol (``x*y`` at ``oo``) or the symbol is not known (see
+    docs/conventions.md, "Order terms after a substitution").
+
+    >>> p = symbols('p', positive=True)
+    >>> Order(1/x, (x, oo)).subs(x, p*y)
+    O(1/y, (y, oo))
     """
 
     __slots__ = ('_expr', '_limits')
@@ -475,6 +486,7 @@ def _limit_is_nonzero(ratio: Expr, s: Symbol, point: Expr) -> Optional[bool]:
     when the limit is not found."""
     from .limits import Limit
     from .accumbounds import AccumBounds
+    from .numbers import ComplexInfinity, Infinity, NegativeInfinity
     try:
         value = Limit(ratio, s, point).doit()
     except NotImplementedError:
@@ -503,6 +515,11 @@ def _limit_is_nonzero(ratio: Expr, s: Symbol, point: Expr) -> Optional[bool]:
                 return True
         elif not isinstance(inverse, Limit) and inverse.is_finite is True:
             return True
+        return None
+    if value.is_zero is None and value.has(Infinity, NegativeInfinity, ComplexInfinity):
+        # oo**(-a - 3), the limit of x**(-3)/x**a at oo, is 0, 1 or oo as a symbol decides: undecided (not
+        # SymPy's, for which any limit but 0 meant True: x**a + O(x**(-3), (x, oo)) was O(x**(-3), (x, oo)),
+        # and the series at oo of every product with x**a a bare order term, sympy/sympy#32055 LO1, LO2)
         return None
     return not (isinstance(value, Integer) and value.p == 0)
 
@@ -659,10 +676,31 @@ def _subs_variable(self: Order, old: Symbol, new: Expr) -> Optional[Expr]:
                 if solution is None:
                     return None
                 point = solution.limit(old, self.point[i])
+                if not _definite_point(point, var):
+                    # O(1/x**2, (x, oo)).subs(x, x*y): x goes to oo*sign(y), a point which the sign of y
+                    # decides; the order term became 0 (SymPy raised ValueError on the nan it made of it,
+                    # sympy/sympy#32055 LO15)
+                    raise NotImplementedError("the point of %s after replacing %s by %s is not known: %s"
+                                              % (self, old, new, point))
             newvars[i] = var
             newpt[i] = point
-        elif old not in syms:
+        elif not syms:
+            # a constant: the variable goes away, as SymPy has it (O(x - 1, (x, 1)) at x = 1 is the order of
+            # 0, which is 0, sympy/sympy#31282 O10)
             del newvars[i], newpt[i]
+        elif old not in syms:
+            found = _variable_of_replacement(old, new, self.point[i])
+            if found is not None:
+                # O(1/x, (x, oo)).subs(x, p*y) for a positive p is O(1/y, (y, oo)): y is the only symbol
+                # which moves x to its point alone. SymPy dropped the point and made an order at 0 in p and
+                # y, which absorbed the terms of every series at oo with a symbolic rate (sympy/sympy#32055 LO4)
+                newvars[i], newpt[i] = found
+            elif _is_zero_number(self.point[i]) and _vanishes_at_zero(new):
+                # O(x).subs(x, y*z): the order as y and z go to 0 together, as SymPy gives it
+                del newvars[i], newpt[i]
+            else:
+                raise NotImplementedError("the point of %s after replacing %s by %s is not known"
+                                          % (self, old, new))
         else:
             return None
     merged: dict[Symbol, Expr] = {}
@@ -672,6 +710,55 @@ def _subs_variable(self: Order, old: Symbol, new: Expr) -> Optional[Expr]:
         if merged.setdefault(v, p) != p:
             raise NotImplementedError("Mixing Order at different points is not supported.")
     return order(newexpr, *[Tuple(v, p) for v, p in merged.items()])
+
+
+def _is_zero_number(e: Expr) -> bool:
+    return e.is_Number and e == 0
+
+
+def _definite_point(point: Expr, var: Symbol) -> bool:
+    """Whether ``point`` can be the point of an order term in ``var``: a
+    finite expression or a signed infinity, not ``oo*sign(y)``, ``nan``,
+    ``zoo`` or an unevaluated limit."""
+    from .numbers import ComplexInfinity, Infinity, NaN, NegativeInfinity
+    from .limits import Limit
+    if point.has(var):
+        return False
+    if isinstance(point, (Infinity, NegativeInfinity)):
+        return True
+    return point.is_finite is not False and not point.has(Infinity, NegativeInfinity, ComplexInfinity, NaN, Limit)
+
+
+def _variable_of_replacement(old: Symbol, new: Expr, p0: Expr) -> Optional[tuple[Symbol, Expr]]:
+    """The symbol of ``new`` (which has several, and not ``old``) that alone
+    moves ``old`` to ``p0``, with its point: the one symbol ``s`` for which
+    ``old = new`` solved for ``s`` has a definite limit as ``old`` goes to
+    ``p0`` (``y`` for ``p*y`` with a positive ``p`` at ``oo``, ``y`` going
+    to ``oo``; ``p`` goes to ``oo*sign(y)``, which is not definite);
+    ``None`` when there is no such symbol or several."""
+    from .symbol import Dummy
+    from .sorting import default_sort_key
+    found: list[tuple[Symbol, Expr]] = []
+    for s in sorted(new.free_symbols, key=default_sort_key):
+        if not isinstance(s, Symbol):
+            continue
+        d = Dummy()
+        try:
+            solution = _solve_for(add_neg(old, new.subs(s, d)), d)
+            if solution is None:
+                continue
+            point = solution.limit(old, p0)
+        except (NotImplementedError, PoleError, ValueError, TypeError):
+            continue
+        if _definite_point(point, s) and not point.has(old):
+            found.append((s, point))
+    return found[0] if len(found) == 1 else None
+
+
+def _vanishes_at_zero(e: Expr) -> bool:
+    """Whether ``e`` is ``0`` when all its symbols are."""
+    value = e.subs({s: Integer(0) for s in e.free_symbols})
+    return isinstance(value, Expr) and _is_zero_number(value)
 
 
 def add_neg(a: Expr, b: Expr) -> Expr:

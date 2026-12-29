@@ -29,6 +29,7 @@ import itertools
 import re
 from typing import AbstractSet, Callable, Optional
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.core.accumbounds import AccumBounds
 from sympy_extras.core.add import Add
 from sympy_extras.core.basic import Basic
@@ -494,6 +495,11 @@ def _sign_dependency(message: str, back: dict[Basic, Basic]) -> Optional[Expr]:
         return None
     names: dict[Basic, Basic] = {Symbol(str(d)): d for d in back if isinstance(d, Symbol)}
     e = _replaced(e, names)
+    # (the sign of -sign(t), which Gruntz's algorithm asks for at -oo, is that of t: it was split on -sign(t),
+    # and the limit of exp(t*x) at -oo stayed)
+    coefficient, rest = e.as_coeff_Mul()
+    if isinstance(rest, Sign) and coefficient.is_extended_real is True and coefficient != 0:
+        e = rest
     if isinstance(e, Sign):
         e = e.args[0]
     return _replaced(e, back)
@@ -605,6 +611,7 @@ def _with(case: Boolean, assumptions: Assumptions) -> list[BooleanLike]:
     return extra
 
 
+@evaluating
 def limit(expr: ExprLike, x: Symbol, x0: ExprLike, direction: str = '+', assumptions: Assumptions = None,
           domain: Optional[Set] = None, cases: bool = False) -> Expr:
     """The limit of ``expr`` as ``x`` tends to ``x0`` under assumptions on
@@ -641,12 +648,37 @@ def limit(expr: ExprLike, x: Symbol, x0: ExprLike, direction: str = '+', assumpt
     """
     expr_ = to_expr(expr)
     x0_ = to_expr(x0)
+    if x0_.free_symbols and not x0_.has(oo, -oo, zoo) \
+            and not any(x in to_boolean(a).free_symbols for a in _with(true, assumptions)):
+        # a symbolic point: the limit of expr(x0 + x) at 0, so that the
+        # parameters of the point are those of the expression (the bug:
+        # the parameters of the expression were replaced by dummies
+        # carrying their assumptions and those of the point were not, and
+        # limit(1/(x - c), x, c, '+') under c < 1 was zoo, that of
+        # atan(1/(x - b)) at b from above AccumBounds(-pi/2, pi/2), and the
+        # integral of atan(1/(x - c)) over (0, 1) for 0 < c < 1 found no
+        # limit of its antiderivative at the jump)
+        shifted = limit(_replaced(expr_, {x: x + x0_}), x, Integer(0), direction, assumptions, domain, cases)
+        return _unshifted(shifted, x, x0_)
     # (the statements listed once: the cases substitute their points in them)
     items = [to_boolean(a) for a in _with(true, assumptions)][1:] if cases else []
     if cases:
         assumptions = items
     facts = _facts(assumptions, Reals if domain is None else domain, expr_.free_symbols | {x})
-    result = _limit_under(expr_, x, x0_, direction, facts, assumptions, depth=0)
+    if x0_.free_symbols and x0_.is_finite is True:
+        # a point with parameters: the limit at 0 of the expression written in the distance from it, so that the
+        # parameters are in the expression only and the dummies of their cases replace them there (the point
+        # kept them: the limit of x/(x - t) at t for t > 0 stayed unevaluated)
+        # (in a dummy without the assumptions of x, which would not hold for the distance: a positive x minus
+        # the point goes to 0 from either side)
+        distance = Dummy(x.name)
+        result = _limit_under(_replaced(expr_, {x: distance + x0_}), distance, Integer(0), direction, facts,
+                              assumptions, depth=0)
+        # (the unevaluated limits in the distance, cases which are not found, are the limit asked for)
+        result = _replaced(result, {node: Limit(expr_, x, x0_, direction) for node in result.atoms(Limit)
+                                    if isinstance(node, Limit) and node.variable == distance})
+    else:
+        result = _limit_under(expr_, x, x0_, direction, facts, assumptions, depth=0)
     if not cases:
         return result
     from sympy_extras._special_values import point_assumptions
@@ -662,6 +694,16 @@ def limit(expr: ExprLike, x: Symbol, x0: ExprLike, direction: str = '+', assumpt
         except (NotImplementedError, ValueError, TypeError, PoleError, ZeroDivisionError):
             return None
     return limit_cases(result, expr_, x, x0_, at, items)
+
+
+def _unshifted(result: Expr, x: Symbol, x0: Expr) -> Expr:
+    """The limit at ``0`` of ``expr(x0 + x)`` (:func:`limit` at a symbolic
+    point) with its unevaluated limits written back at ``x0``."""
+    rule: dict[Basic, Basic] = {}
+    for node in result.atoms(Limit):
+        if isinstance(node, Limit) and node.variable == x and node.point == 0:
+            rule[node] = Limit(_replaced(node.expr, {x: x - x0}), x, x0, node.direction)
+    return as_expr(result.xreplace(rule)) if rule else result
 
 
 def _continuous(x0: Expr, direction: str) -> Engine:
@@ -765,7 +807,14 @@ def _limit_under(expr: Expr, x: Symbol, x0: Expr, direction: str, facts: Facts, 
         value, back = pinned
     except (ValueError, TypeError, PoleError):
         return Limit(expr, x, x0, direction)
-    result = _unimodular_signs_apart(_replaced(value, back), facts)
+    try:
+        replaced = _replaced(value, back)
+    except ValueError:
+        # (bounds whose ends are not known real once the dummies are the
+        # parameters again: AccumBounds(-b**b, b**b), the limit of
+        # x**b*sin(1/(x - b)) at b under b > 0, raised)
+        return Limit(expr, x, x0, direction)
+    result = _unimodular_signs_apart(replaced, facts)
     # signs the engine could not decide, and powers of infinity with a
     # parameter in the exponent, are decided from the assumptions or
     # split into cases
@@ -778,6 +827,10 @@ def _limit_under(expr: Expr, x: Symbol, x0: Expr, direction: str, facts: Facts, 
             powers: dict[Basic, Basic] = {atom: oo if decided == 1 else Integer(1 if decided == 0 else 0)
                                           for atom in result.atoms(Pow) if isinstance(atom, Pow)
                                           and isinstance(atom.base, Infinity) and atom.exp == undecided}
+            # (0**u: 0 for u > 0, 1 at u = 0, an infinity of a direction the engine did not say for u < 0)
+            powers.update({atom: Integer(0) if decided == 1 else Integer(1) if decided == 0 else zoo
+                           for atom in result.atoms(Pow) if isinstance(atom, Pow) and atom.base == 0
+                           and atom.exp == undecided})
             result = _replaced(result, {Sign(undecided): decided, **powers})
             if decided == 0 and result.has(nan):
                 # oo*sign(u) where u vanishes says nothing: the leading term the engine found is not there
@@ -1073,12 +1126,13 @@ def _is_infinity(e: Basic) -> bool:
 
 def _undecided(result: Expr) -> Optional[Expr]:
     """An expression whose sign the result depends on: the argument of a
-    ``sign`` or the exponent of a power of infinity."""
+    ``sign`` or the exponent of a power of infinity or of 0 (``0**t``, the
+    limit of ``x**t`` at 0 from the left, was left as it is)."""
     for atom in result.atoms(Sign):
         if isinstance(atom, Sign):
             return atom.args[0]
     for atom in result.atoms(Pow):
-        if isinstance(atom, Pow) and _is_infinity(atom.base) and atom.exp.free_symbols:
+        if isinstance(atom, Pow) and (_is_infinity(atom.base) or atom.base == 0) and atom.exp.free_symbols:
             return atom.exp
     for atom in result.atoms(Mul):
         if isinstance(atom, Mul) and any(_is_infinity(a) for a in atom.args) and atom.free_symbols:
@@ -1315,6 +1369,15 @@ def _vanishing_leading_coefficient(expr: Expr, x: Symbol, point: dict[Basic, Bas
     return min(found, key=lambda e: (len(e.free_symbols), str(e)))
 
 
+def _admissible(parameter: Symbol, value: Expr) -> bool:
+    """Whether the assumptions of the symbol ``parameter`` allow the
+    rational ``value``."""
+    checks = ((parameter.is_positive, value.is_positive), (parameter.is_negative, value.is_negative),
+              (parameter.is_nonnegative, value.is_nonnegative), (parameter.is_nonpositive, value.is_nonpositive),
+              (parameter.is_nonzero, value.is_nonzero), (parameter.is_integer, value.is_integer))
+    return all(holds is not True or value_holds is True for holds, value_holds in checks)
+
+
 def _points_of(case: Boolean, parameters: list[Symbol], count: int) -> list[dict[Basic, Basic]]:
     """Up to ``count`` rational points of the parameters at which the case
     holds, spread over the candidate values."""
@@ -1322,6 +1385,10 @@ def _points_of(case: Boolean, parameters: list[Symbol], count: int) -> list[dict
                               Integer(1), Integer(5), Integer(-3), Integer(-2), Integer(-4)]
     found: list[dict[Basic, Basic]] = []
     for choice in itertools.product(candidates, repeat=len(parameters)):
+        if not all(_admissible(parameter, value) for parameter, value in zip(parameters, choice)):
+            # (a point which the assumptions of a symbol exclude: p = -1 for a positive p, where (-1)**x has no
+            # limit, made the piece 0 of p**x under p < 1 an unevaluated limit)
+            continue
         point: dict[Basic, Basic] = dict(zip(parameters, choice))
         try:
             holds = isinstance(case._xreplace_evaluated(point), BooleanTrue)
@@ -1415,6 +1482,7 @@ def _condition(formula: Boolean) -> Boolean:
     return simplified
 
 
+@evaluating
 def limit_seq(expr: ExprLike, n: Symbol, assumptions: Assumptions = None, domain: Optional[Set] = None) -> Expr:
     """The limit of the sequence ``expr`` as the integer ``n`` tends to
     infinity under assumptions on the parameters (SymPy's ``limit_seq``
@@ -1486,6 +1554,7 @@ def _limit_seq_under(expr: Expr, n: Symbol, facts: Facts, assumptions: Assumptio
     return _limit_under(expr, n, oo, '-', facts, assumptions, depth, _sequence)
 
 
+@evaluating
 def series(expr: ExprLike, x: Symbol, x0: ExprLike = 0, n: int = 6, assumptions: Assumptions = None,
            domain: Optional[Set] = None) -> Expr:
     """The series expansion of ``expr`` about ``x0`` with the parameters

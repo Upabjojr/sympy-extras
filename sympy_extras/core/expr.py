@@ -41,6 +41,7 @@ from ._precision import working_precision
 from .basic import Atom, Basic, RefineArg, ReplacementRule, SubsArg, SubsMapping
 from .cache import cacheit
 from .kind import Kind, NumberKind, UndefinedKind
+from .parameters import evaluating
 from .sorting import ArgsKey, ClassKey, SortKey
 
 __all__ = ['Expr', 'AtomicExpr', 'ExprLike', 'as_expr', 'to_expr', 'terms_of',
@@ -1016,6 +1017,7 @@ class Expr(Basic):
             return None
         return None
 
+    @evaluating
     def equals(self, other: ExprLike, failing_expression: bool = False) -> Optional[bool]:
         """Whether ``self - other`` simplifies to zero: SymPy's steps,
         native (the structural rules, a value at a point, the simplified
@@ -1349,6 +1351,7 @@ class Expr(Basic):
         from .series import series
         return series(self, x, to_expr(x0), n, dir, logx, to_expr(cdir))
 
+    @evaluating
     def nseries(self, x: Optional[Symbol] = None, x0: ExprLike = 0, n: int = 6, dir: str = '+',
                 logx: Optional[Expr] = None, cdir: ExprLike = 0) -> Expr:
         """The series computed by the ``_eval_nseries`` of the classes (at
@@ -1408,7 +1411,9 @@ class Expr(Basic):
         orders."""
         k = 0
         series = self._eval_nseries(x, k, logx, cdir)
-        while series.is_Order:
+        # (a sum of order terms has no term either: O(1) + O(x**(a + 1)) for log(1 + x)*x**a, whose first
+        # term was taken to be 0, sympy/sympy#32055 LO1)
+        while series.is_Order or (series.getO() is not None and series.removeO() == 0):
             k += 1
             series = self._eval_nseries(x, k, logx, cdir)
         e = series.removeO()
@@ -1570,11 +1575,14 @@ class Expr(Basic):
         return e.subs(_x, Integer(0)) * x**n / factorial(Integer(n))
 
     # PORTED FROM SYMPY: sympy/core/expr.py:Expr.dir
-    def dir(self, x: Symbol, cdir: Expr) -> Expr:
+    def dir(self, x: Symbol, cdir: Expr, most: int = 10) -> Expr:
         """The direction from which ``self`` approaches its value at
         ``x = 0`` along ``cdir`` (the first nonzero derivative times a
-        power of ``cdir``)."""
-        from .numbers import ComplexInfinity, Integer, NaN
+        power of ``cdir``); ``nan`` when the first ``most`` derivatives vanish
+        at 0 (not SymPy's, whose loop has no end for a function flat at the
+        point, ``exp(-1/x)``, each limit longer than the one before:
+        sympy/sympy#32055 LG21)."""
+        from .numbers import ComplexInfinity, Integer, NaN, nan
         from sympy_extras.functions.elementary.exponential import log
         if self.is_zero is True:
             return Integer(0)
@@ -1582,6 +1590,8 @@ class Expr(Basic):
         arg: Expr = self
         coeff: Expr = Integer(0)
         while not (arg.is_Number and arg == 0):
+            if minexp == most:
+                return nan
             minexp = minexp + Integer(1)
             arg = arg.diff(x)
             coeff = arg.subs(x, Integer(0))
@@ -1801,6 +1811,7 @@ class Expr(Basic):
         from sympy_extras.simplify.simplify import nsimplify
         return nsimplify(self, tuple(constants), tolerance, full, rational)
 
+    @evaluating
     def integrate(self, *args: IntegrationSpec) -> Expr:
         """SymPy's ``integrate``: the integrals in the variables in turn, by
         :func:`~sympy_extras.integrals.indefinite.indefinite_integral` and

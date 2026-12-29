@@ -62,6 +62,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Optional, Sequence, Union
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.core.add import add
 from sympy_extras.core.expr import Expr, to_expr
 from sympy_extras.core.function import AppliedUndef, Function, diff, expand
@@ -154,6 +155,7 @@ def _constant(i: int) -> Symbol:
     return Symbol('C%d' % i)
 
 
+@evaluating
 def rsolve(equation: Equation, y: AppliedUndef, init: Optional[InitLike] = None) -> Optional[Expr]:
     """The solution of a recurrence in ``y(n + i)`` (SymPy's ``rsolve``):
     linear (:func:`~sympy_extras.solvers.recurr.rsolve_linear`),

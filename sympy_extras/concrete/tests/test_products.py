@@ -31,7 +31,12 @@ CASES = [(k, (k, 1, n)), (x**k, (k, 1, n)), (k**2 + k, (k, 1, 3)), (2, (k, 1, n)
 # deliberate differences: the rising factorials over factorials of a class whose exponents add up to 0 are the
 # rational function they are (summation round, task SG): SymPy gives RisingFactorial(2, n)/factorial(n),
 # factorial(n)/RisingFactorial(2, n) and their square
-DIFFERENT = {str(1 + 1/k): 'n + 1', str(k/(k + 1)): '1/(n + 1)', str((k + 1)**2/k**2): '(n + 1)**2'}
+# The product of a delta to a symbolic n follows Karr's convention below n = 0 (the reciprocal of the factor at
+# k = 0 at n = -1, sympy/sympy#32058 SP8), where SymPy's is 1
+DIFFERENT = {str(1 + 1/k): 'n + 1', str(k/(k + 1)): '1/(n + 1)', str((k + 1)**2/k**2): '(n + 1)**2',
+             str(KroneckerDelta(k, j)): 'Piecewise((KroneckerDelta(0, n) + KroneckerDelta(1, j)*KroneckerDelta(1, n), '
+                                        'n >= 0), (1/(KroneckerDelta(-1, n)*KroneckerDelta(0, j) + KroneckerDelta(0, n)), '
+                                        'True))'}
 
 
 def _expected(f: sympy.Expr, sympy_value: sympy.Expr) -> str:
@@ -45,6 +50,22 @@ def test_product_matches_sympy() -> None:
         limits = (var, expr_from_sympy(sympy.sympify(lo)), expr_from_sympy(sympy.sympify(hi)))
         got = product(expr_from_sympy(f), limits)
         assert str(to_sympy(got, evaluate=False)) == _expected(f, sympy.product(f, (v, lo, hi))), (f, v, lo, hi)
+
+
+def test_product_of_a_delta_over_reversed_ranges() -> None:
+    # sympy/sympy#32058 SP8: KroneckerDelta(0, n) + ... was 0 at n = -1, j = 0, for the reciprocal of the factor at
+    # k = 0, 1/KroneckerDelta(0, 0) = 1
+    got = product(expr_from_sympy(KroneckerDelta(k, j)), (from_sympy_symbol(k), expr_from_sympy(sympy.S(1)),
+                                                          expr_from_sympy(n)))
+    found = to_sympy(got)
+    for nv in range(-3, 4):
+        for jv in range(-3, 4):
+            if nv >= 0:
+                expected = sympy.product(KroneckerDelta(k, jv), (k, 1, nv))
+            else:
+                # Karr: the reciprocal of the factors from nv + 1 to 0
+                expected = 1/sympy.prod([KroneckerDelta(t, jv) for t in range(nv + 1, 1)])
+            assert found.subs({n: nv, j: jv}) == expected, (nv, jv)
 
 
 def test_wallis_product() -> None:

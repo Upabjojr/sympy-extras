@@ -44,10 +44,9 @@ def test_powerset_matches_sympy() -> None:
         if base.is_FiniteSet:
             assert len(ours) == len(theirs) and [to_sympy(e) for e in ours] == list(theirs)
         for el in elements:
-            if base.has(s.Tuple) and el == s.FiniteSet(sx):
-                # the PointSet of the core: a symbol is not a point (SymPy
-                # leaves Eq(x, (1, 2)) unevaluated), so {x} is no subset
-                continue
+            # (also {x} in the power set of {(1, 2), (3, 4)}: the PointSet of
+            # the core took a symbol for no point and said False, where a
+            # symbol may stand for a tuple; SymPy leaves it undecided)
             native = from_sympy(el)
             assert isinstance(native, (Expr, Set))
             assert str(to_sympy(ours.contains(native))) == str(theirs.contains(el)), (base, el)

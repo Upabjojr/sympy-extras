@@ -106,7 +106,10 @@ def test_tractable_rewrites_need_no_bridge() -> None:
     # _erfs, _eis, _besseli, _besselk came back wrapped
     from sympy_extras.core.rewriting import rewrite_tractable
     x, y = s.Symbol('x', positive=True), s.Symbol('y')
-    for e in [s.erf(x), -s.erf(x - 1), s.erfc(x), s.erfi(x), s.Ei(x), s.li(x), s.Li(x), s.uppergamma(y, x),
+    # uppergamma has its own tractable form since the limits round (task LA,
+    # functions/special/_tractable.py): exp(-z)*z**(a - 1)*_uppergammas(a, z),
+    # where SymPy writes gamma(a) - lowergamma(a, z); it is checked below
+    for e in [s.erf(x), -s.erf(x - 1), s.erfc(x), s.erfi(x), s.Ei(x), s.li(x), s.Li(x),
               s.besseli(y, x), s.besselk(2, x), s.besseli(1, y), s.fibonacci(x), s.erf(s.sinh(x)), s.Ei(s.erf(x))]:
         native, variable = expr_from_sympy(e), expr_from_sympy(x)
         assert isinstance(variable, Symbol)
@@ -114,6 +117,16 @@ def test_tractable_rewrites_need_no_bridge() -> None:
         _same(theirs, lambda: rewrite_tractable(native, variable))
         back = expr_from_sympy(theirs)
         _same(theirs.rewrite('intractable', deep=True), lambda: rewrite_tractable(back, None, True))
+    native_upper, upper_variable = expr_from_sympy(s.uppergamma(y, x)), expr_from_sympy(x)
+    assert isinstance(upper_variable, Symbol)
+    tractable = rewrite_tractable(native_upper, upper_variable)
+    assert str(tractable) == 'x**(y - 1)*exp(-x)*_uppergammas(y, x)'
+    upper_back = rewrite_tractable(tractable, None, True)
+    assert '_uppergammas' not in str(upper_back)
+    at = {upper_variable: expr_from_sympy(s.Integer(2)), expr_from_sympy(y): expr_from_sympy(s.Rational(1, 3))}
+    value = upper_back.subs(at)
+    assert isinstance(value, Expr)
+    assert abs(complex(value.evalf()) - complex(mpmath.gammainc(mpmath.mpf(1)/3, 2))) < 1e-12
 
 
 def test_asymptotic_series_need_no_bridge() -> None:

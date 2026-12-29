@@ -60,6 +60,10 @@ __all__ = ['evalf_sum', 'hypsum', 'check_convergence', 'Convergence', 'euler_mac
 #: geometric ratio, the polynomial exponent (``None`` when not reached)
 Convergence = tuple[int, Optional[Fraction], Optional[Fraction]]
 
+#: the most times the precision of Richardson's extrapolation in
+#: :func:`hypsum` is doubled for two values which agree
+_RICHARDSON_DOUBLINGS = 6
+
 #: the most terms of a finite sum which are added one by one (SymPy's
 #: Euler–Maclaurin summation takes ``2*prec`` terms first)
 _DIRECT_TERMS = 2
@@ -192,7 +196,13 @@ def check_convergence(numer: list[int], denom: list[int]) -> Convergence:
         return rate, constant, None
     if p == q == 0:
         return rate, constant, Fraction(0)
-    return rate, constant, Fraction(denom[1] - numer[1], denom[0])
+    # the terms decay like n**(-p) with p = d1/d0 - n1/n0, for the ratio
+    # (n0*k**q + n1*k**(q - 1) + ...)/(d0*k**q + d1*k**(q - 1) + ...); SymPy's
+    # (d1 - n1)/d0 takes n0 = d0, and got the sign of n1 wrong for an
+    # alternating series (n0 = -d0): the divergent sum of
+    # (-1)**k*(k + 3)/(k + 2) was 1.30685281944005, and the convergent one
+    # of (-1)**k/(k - 1/2) raised "Sum diverges" (sympy/sympy#32058 SC2)
+    return rate, constant, Fraction(denom[1], denom[0]) - Fraction(numer[1], numer[0])
 
 
 # PORTED FROM SYMPY: sympy/core/evalf.py:hypsum
@@ -200,8 +210,12 @@ def hypsum(expr: Expr, n: Symbol, start: int, prec: int) -> Optional[mpmath.mpf]
     """The sum over ``n >= start`` of the hypergeometric term ``expr`` at
     ``prec`` bits; ``None`` when the ratio of its terms is not a quotient
     of integer polynomials or its first term not rational (SymPy's
-    ``NotImplementedError``). Raises SymPy's ``ValueError`` when the sum
-    diverges."""
+    ``NotImplementedError``), and for terms decaying like a fractional
+    power of ``1/n`` (Richardson's extrapolation, which assumes integer
+    powers, gives wrong digits there: see docs/conventions.md, "Numerical
+    values of slowly converging alternating series"). Raises SymPy's
+    ``ValueError`` when the sum diverges: an alternating series converges
+    when its terms tend to 0."""
     from sympy_extras.concrete.gosper import hypersimp
     if start:
         shifted = expr.subs(n, n + start)
@@ -262,14 +276,22 @@ def hypsum(expr: Expr, n: Symbol, start: int, prec: int) -> Optional[mpmath.mpf]
     if abs(g) < 1:
         raise ValueError("Sum diverges like (%i)^n" % int(abs(1 / g)))
     assert p is not None
-    if p < 1 or (p == 1 and not alt):
+    # (an alternating series converges when its terms tend to 0, p > 0; SymPy
+    # takes p < 1 for divergence in both cases)
+    if p <= 0 or (p <= 1 and not alt):
         raise ValueError("Sum diverges like n^%i" % int(-p))
+    if p.denominator != 1:
+        # Richardson's extrapolation takes the partial sums for a series in
+        # integer powers of 1/n: with terms like n**(-3/2) (binomial(2*n,
+        # n)/(4**n*(n + 1))) the values never agreed and the loop below did
+        # not end; left to the gamma quotients (gamma_quotient_sum)
+        return None
     # polynomial convergence: Richardson extrapolation, at quadruple
     # precision and doubling it until two answers agree to the digits
     vold: Optional[str] = None
     v = mpmath.mpf(0)
     ndig = max(1, int(mpmath.libmp.prec_to_dps(prec)))
-    while True:
+    for _ in range(_RICHARDSON_DOUBLINGS):
         prec2 = 4 * prec
         terms = [(tp << prec2) // tq]
 
@@ -284,10 +306,10 @@ def hypsum(expr: Expr, n: Symbol, start: int, prec: int) -> Optional[mpmath.mpf]
             v = mpmath.nsum(summand, [0, mpmath.inf], method='richardson')
         vf = mpmath.nstr(v, ndig)
         if vold is not None and vold == vf:
-            break
+            return v
         prec += prec
         vold = vf
-    return v
+    return None
 
 
 def _bernoulli_numbers(count: int) -> list[Fraction]:

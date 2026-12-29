@@ -43,8 +43,8 @@ from sympy_extras.core.expr import Expr
 from sympy_extras.core.logic import Boolean, BooleanLike, and_, false, to_boolean, true
 from sympy_extras.core.symbol import Symbol
 
-from .sets import (Contains, EmptySet, EmptySetClass, FiniteSet, PointSet, Set, UniversalSet, finite_set, intersection,
-    point_set, union)
+from .sets import (Contains, EmptySet, EmptySetClass, FiniteSet, PointSet, ProductSet, Set, UniversalSet,
+    _may_be_a_tuple, finite_set, intersection, point_set, union)
 
 __all__ = ['ConditionSet', 'condition_set']
 
@@ -176,8 +176,12 @@ class ConditionSet(Set):
     # PORTED FROM SYMPY: sympy/sets/conditionset.py:ConditionSet._contains
     def _contains(self, other: Expr) -> Optional[Boolean]:
         if not isinstance(self._sym, Symbol):
-            # an expression is not a point
-            return false
+            # an expression is not a point, but a symbol may stand for one
+            # of a set of points (not SymPy's, whose ok_sig says false for
+            # a symbol too, where its Eq of a tuple and a symbol is
+            # undecided)
+            points = isinstance(self._base_set, (PointSet, ProductSet))
+            return None if points and _may_be_a_tuple(other) else false
         # SymPy's Contains(other, base_set): kept unevaluated unless decided
         decided = self._base_set.contains(other)
         base_cond = decided if decided is true or decided is false else Contains(other, self._base_set)
