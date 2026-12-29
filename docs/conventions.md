@@ -162,6 +162,7 @@ function (see AGENTS.md).
 | [`sinh` and `cosh` of `acoth`](#compositions-with-inverse-functions) | forms right on the whole plane (SymPy's have the wrong sign on `(-1, 0)`) | none |
 | [`Eq` with a `CRootOf`](#equality-with-a-crootof) | decided exactly against algebraic numbers | none |
 | [The domain of `Poly.monic` over `ZZ[a]`](#the-domain-of-polymonic) | `QQ[a]` for a numeric leading coefficient (SymPy: `ZZ(a)`) | build the `Poly` over `ZZ(a)` |
+| [`evalf` of a sum with a closed form](#numerical-values-of-sums-with-a-closed-form) | the closed form evaluated; a summed value has no digit below its error (`0` when it stays below it) | none (a sum inside an expression, `2*Sum(...)`, is summed) |
 | [`acot` and `acoth` of an argument which may be zero](#the-sign-of-the-argument-of-acot-and-acoth) | kept as it is: the sign (and `I` in `acoth`) is taken out of a nonzero argument only | state that the argument is nonzero |
 
 ## Undefined points
@@ -1148,8 +1149,10 @@ B*(x0*B + A) + (x0*B + A)*B
 
 `Sum.evalf` sums an alternating series whose terms decay like a power of
 `1/n` by Richardson's extrapolation, which assumes integer powers: for
-terms like `n**(-1/2)` (`(-1)**k*binomial(2*k, k)/4**k`) its values are
-wrong in the third digit and never agree, so no value is given. SymPy's
+terms like `n**(-1/2)` (`(-1)**k/sqrt(k + 1)`) its values are wrong in the
+third digit and never agree, so no value is given (a sum with a closed
+form has the value of the closed form: `(-1)**k*binomial(2*k, k)/4**k`
+gives `sqrt(2)/2`, see the next section). SymPy's
 test of convergence took the sign of the leading coefficient of the
 numerator for positive: its value of the divergent `Sum((-1)**k*(k +
 3)/(k + 2), (k, 0, oo))` was 1.30685281944005, and the convergent
@@ -1157,13 +1160,45 @@ numerator for positive: its value of the divergent `Sum((-1)**k*(k +
 SC2). The terms of an alternating series need only tend to 0.
 
 ```python
->>> from sympy_extras.core import oo
+>>> from sympy_extras.core import oo, sqrt
 >>> from sympy_extras.functions import binomial
 >>> from sympy_extras.concrete.expr_with_limits import Sum
 >>> Sum((-1)**i/(i - Rational(1, 2)), (i, 0, oo)).evalf()
 -3.57079632679490
->>> Sum((-1)**i*binomial(2*i, i)/4**i, (i, 0, oo)).evalf().has(Sum)
+>>> Sum((-1)**i/sqrt(i + 1), (i, 0, oo)).evalf().has(Sum)
 True
+>>> Sum((-1)**i*binomial(2*i, i)/4**i, (i, 0, oo)).evalf()
+0.707106781186548
+
+```
+
+### Numerical values of sums with a closed form
+
+`evalf` (and `N`) of a `Sum` without free symbols evaluates its closed form
+when `doit` finds one within a tenth of the time limit, with no
+unevaluated sum, product, integral or limit left in it; otherwise the sum
+is summed, as SymPy's `evalf` always does. Summing leaves the rounding of
+the method in the last digits, and those of a sum which is 0 were printed:
+our `Sum((i - 1)/2**i, (i, 0, oo)).evalf()` was `-6.70016296167952e-23`
+(SymPy's is `-1.0`, sympy/sympy#32058 SC1). Only the sum itself is
+taken from its closed form: a sum inside another expression is summed
+first, and a sum inside a closed form being computed is summed.
+
+When it is summed by Euler and Maclaurin's formula, a value has no digit
+below the estimated error of the formula. When the error reaches
+`2**-prec`, a value with fewer good bits than asked (a small one: the
+error is absolute) is summed again with the missing bits, twice at most,
+and a value which stays below its error is `0`. A sum which is not 0 but
+smaller than the error at about three times the bits asked is reported as
+`0` too; ask for more digits to see it. When the error does not reach
+`2**-prec` (the corrections converge too slowly), a value below its error
+is no value, the sum is left as it is, and another value is given as
+SymPy gives it.
+
+```python
+>>> zero_sum = Sum((i - 1)/2**i, (i, 0, oo))
+>>> zero_sum.evalf(), (2*zero_sum).evalf(), (zero_sum + 1).evalf()
+(0.0, 0.0, 1.00000000000000)
 
 ```
 

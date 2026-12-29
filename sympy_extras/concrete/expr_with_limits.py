@@ -246,6 +246,28 @@ class Sum(ExprWithLimits):
         from .summations import sum_doit
         return sum_doit(self)
 
+    def _evalf_form(self, prec: int) -> Optional[Expr]:
+        """The closed form of a sum without free symbols, which ``evalf``
+        evaluates instead of summing (not SymPy's ``evalf``, which sums):
+        ``None`` when :func:`~sympy_extras.concrete.summations.sum_doit`
+        leaves an unevaluated sum, product, integral or limit, the closed
+        form has no value at ``prec`` bits, or the work takes more than a
+        tenth of the time limit. Inside the closed form of a sum the sums
+        are summed (``sum_doit`` evaluates sums numerically). The sum of
+        ``(k - 1)/2**k`` from 0 is ``0``; summed it was
+        ``-6.70016296167952e-23``. A sum inside another expression is
+        summed. See ``docs/conventions.md``."""
+        if _closing or not self.is_number:
+            return None
+        from sympy_extras._timeout import attempt
+        from sympy_extras.settings import settings
+        _closing.append(self)
+        try:
+            return attempt(lambda: _closed_form(self, prec), None if settings.timeout is None else settings.timeout/10,
+                           native=True)
+        finally:
+            _closing.pop()
+
     def _numeric_node(self, prec: int) -> Optional[mpmath.mpc]:
         # PORTED FROM SYMPY: sympy/core/evalf.py:evalf_sum (sympy_extras.concrete._evalf)
         from ._evalf import evalf_sum
@@ -284,6 +306,30 @@ class Sum(ExprWithLimits):
         if self._function.is_zero is True:
             facts['zero'] = True
         return facts
+
+
+#: the sums whose closed forms are being computed for ``evalf``
+#: (:meth:`Sum._evalf_form`): no closed form is computed inside one
+_closing: list[Sum] = []
+
+
+def _closed_form(s: Sum, prec: int) -> Optional[Expr]:
+    """The closed form of the sum ``s`` without free symbols when it has
+    no unevaluated sum, product, integral or limit and a value at ``prec``
+    bits; ``None`` otherwise."""
+    from sympy_extras.core.basic import preorder_traversal
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.core.limits import Limit
+    from sympy_extras.integrals.integral import is_unevaluated
+    from .summations import sum_doit
+    found = sum_doit(s)
+    if not found.is_number or is_unevaluated(found):
+        return None
+    if any(isinstance(node, (ExprWithLimits, Limit)) for node in preorder_traversal(found)):
+        return None
+    if numeric_value(found, prec) is None:
+        return None
+    return found
 
 
 # PORTED FROM SYMPY: sympy/concrete/products.py:Product

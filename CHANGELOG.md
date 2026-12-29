@@ -20,6 +20,12 @@ remove public functions. Breaking changes are listed here when they happen.
   polynomial ring (`QQ[a]`), where SymPy goes to the fraction field
   `ZZ(a)`: documented in its docstring and in docs/conventions.md, and
   pinned by a test (Upabjojr/sympy-extras#75).
+- `evalf` and `N` of a `Sum` without free symbols evaluate its closed form
+  when `doit` finds one within a tenth of the time limit, and a value of
+  Euler and Maclaurin's summation has no digit below its estimated error:
+  it is summed again with the bits it lacks, and is `0` when it stays below
+  the error. `Sum((k - 1)/2**k, (k, 0, oo)).evalf()` was
+  `-6.70016296167952e-23` (the sum is 0; sympy/sympy#32058 SC1).
 
 ### Diophantine and recurrences, task RB
 

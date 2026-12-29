@@ -875,8 +875,18 @@ def _euler_maclaurin_value(function: Expr, i: Symbol, a: Expr, b: Expr, prec: in
     """SymPy's Euler-Maclaurin branch of ``evalf_sum``: ``2**k*prec``
     terms directly and as many corrections, ``k = 1, ..., 4``, until the
     estimated error is below ``2**-prec``; ``None`` for a ``NaN`` error
-    (SymPy's ``NotImplementedError``) or a value not evaluable."""
-    from sympy_extras.core.evalf import numeric_value
+    (SymPy's ``NotImplementedError``) or a value not evaluable.
+
+    Not SymPy's: the value has no digit below its error. The error is
+    absolute, so that a small value has fewer good bits than asked: when
+    the error reached ``2**-prec``, it is summed again with as many more
+    bits as are missing, at most :data:`_RESUMMATIONS` times, and a value
+    which stays below its error at every precision is ``0`` to within the
+    last error: it is ``0`` (the sum of ``(k - 1)/2**k`` from 0, which is
+    ``0``, was ``-6.70016296167952e-23``, a rounding of the method printed
+    with digits it has not). When the error did not reach ``2**-prec`` (the
+    corrections do not converge fast enough), a value below its error is
+    ``None`` and another is returned as SymPy does."""
     if isinstance(a, NegativeInfinity):
         return None
     if not _monotone_tail(function, i, a + Integer(2 * prec), b):
@@ -884,6 +894,44 @@ def _euler_maclaurin_value(function: Expr, i: Symbol, a: Expr, b: Expr, prec: in
         # does not oscillate nor peak inside the range (SymPy sums
         # exp(-(i - 3)**2) over (-5000, 5000) as its integral, sqrt(pi))
         return None
+    work = prec
+    for _ in range(_RESUMMATIONS + 1):
+        found = _euler_maclaurin_at(function, i, a, b, work)
+        if found is None:
+            return None
+        value, error, converged = found
+        size = abs(value)
+        below = size <= error
+        if error == 0 or (not below and _good_bits(size, error) >= prec - _SLACK_BITS):
+            return value
+        if not converged:
+            # (summed again with more bits, the error would not reach its bound either)
+            return None if below else value
+        work += (prec if below else prec - _good_bits(size, error)) + 10
+    return mpmath.mpc(0) if below else value
+
+
+#: the most times a sum of Euler and Maclaurin is summed again with more
+#: bits for a value which has fewer good bits than asked
+_RESUMMATIONS = 2
+#: the good bits which a value of Euler and Maclaurin may lack and still be
+#: returned (the last digit or two of the ``n`` asked)
+_SLACK_BITS = 8
+
+
+def _good_bits(size: mpmath.mpf, error: mpmath.mpf) -> int:
+    """The bits of a value of size ``size`` above its absolute error
+    ``error`` (both positive)."""
+    return _fastlog(size) - _fastlog(error)
+
+
+def _euler_maclaurin_at(function: Expr, i: Symbol, a: Expr, b: Expr,
+                        prec: int) -> Optional[tuple[mpmath.mpc, mpmath.mpf, bool]]:
+    """The value of the sum of Euler and Maclaurin at ``prec`` bits, the
+    size of its estimated error (the first correction left out) and
+    whether that error is below ``2**-prec``; ``None`` as
+    :func:`_euler_maclaurin_value`."""
+    from sympy_extras.core.evalf import numeric_value
     eps = Rational(1, 2**prec)
     with working_precision(prec + 10):
         bound = mpmath.mpf(2) ** (-prec)
@@ -903,9 +951,11 @@ def _euler_maclaurin_value(function: Expr, i: Symbol, a: Expr, b: Expr, prec: in
         if abs(err_value) <= bound:
             break
     value = numeric_value(s, prec + 10)
-    if value is None or not (mpmath.isfinite(mpmath.re(value)) and mpmath.isfinite(mpmath.im(value))):
+    if value is None or err_value is None or not (mpmath.isfinite(mpmath.re(value)) and mpmath.isfinite(mpmath.im(value))):
         return None
-    return value
+    with working_precision(prec + 10):
+        error = mpmath.mpf(abs(err_value))
+        return value, error, bool(error <= bound)
 
 
 def _monotone_tail(f: Expr, i: Symbol, lo: Expr, hi: Expr) -> bool:
