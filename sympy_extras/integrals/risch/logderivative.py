@@ -391,15 +391,19 @@ def irreducible_factors(p: TowerPoly, DE: DifferentialExtension, algebraic: Sequ
         try:
             _, factors = ext_factor_list_expr(expand(numer), (), list(algebraic))
         except CoercionFailed as e:
-            raise NotImplementedError('the factorization over QQ(%s) failed: %s' % (
-                ', '.join(str(a) for a in algebraic), e))
+            # (the callers pass the algebraic numbers of the field, see
+            # field_constants(): an algebraic number of p outside
+            # QQ(algebraic), or one which is not I or a square root)
+            raise NotImplementedError('the factorization of %s over QQ(%s) failed: %s' % (
+                p, ', '.join(str(a) for a in algebraic), e))
     else:
         from sympy_extras.polys.polytools import factor_list
         _, found = factor_list(numer)
         factors = []
         for g, kk in found:
             if not isinstance(kk, Integer):
-                raise NotImplementedError('the factorization of %s failed' % (p,))
+                # (factor_list() gives Integer multiplicities)
+                raise TypeError('the multiplicity %s of the factor %s is not an integer' % (kk, g))
             factors.append((g, kk.p))
     out: list[tuple[TowerPoly, int]] = []
     for g, k in factors:
@@ -413,7 +417,11 @@ def irreducible_factors(p: TowerPoly, DE: DifferentialExtension, algebraic: Sequ
     for q, k in out:
         check = check*q**k
     if check != p.monic():
-        raise NotImplementedError('the factorization of %s over the tower failed' % (p,))
+        # a consistency check: the factors over QQ(algebraic) of the
+        # numerator, with the constants of the coefficients as variables,
+        # multiply to the monic p
+        raise NotImplementedError('the factorization of %s over the tower failed: the product of the factors %s '
+                                  'is not the polynomial' % (p, [q.as_expr() for q, _ in out]))
     return out
 
 
@@ -428,6 +436,8 @@ def field_factors(e: Expr) -> tuple[Expr, list[tuple[Expr, Expr]]]:
     >>> x = symbols('x')
     >>> field_factors(x**2 + 2*I*x - 1)
     (1, [(x + I, 2)])
+    >>> field_factors(2*x**2 - 2)
+    (2, [(x - 1, 1), (x + 1, 1)])
     """
     from sympy_extras.core.function import expand
     from sympy_extras.polys.numberfieldpolys import ext_factor_list_expr
@@ -436,6 +446,12 @@ def field_factors(e: Expr) -> tuple[Expr, list[tuple[Expr, Expr]]]:
     for a in e.atoms(ImaginaryUnit, Pow):
         if isinstance(a, Expr) and _is_algebraic(a):
             atoms.add(a)
+    if not atoms:
+        # over QQ (the number field layer refuses a field without an
+        # algebraic number: "no algebraic coefficients")
+        from sympy_extras.polys.polytools import factor_list
+        c, found = factor_list(e)
+        return c, list(found)
     try:
         c, factors = ext_factor_list_expr(expand(e), (), sorted(atoms, key=str))
     except CoercionFailed as error:

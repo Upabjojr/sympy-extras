@@ -481,6 +481,11 @@ sympy_extras/
             logderivative.py the parametric logarithmic derivative problem decided (Bronstein 5.12, 7.3): the rational
                              affine spaces of c with f - Sum(c_j*w_j) in LD_Q(K), rational solutions of constant systems
                              (native)
+            constants.py     the numerical constants in a normal form (log(q) over the primes and I*pi, exponentials on a
+                             lattice basis) and their linear independence over QQ (Baker, Lindemann-Weierstrass,
+                             Gelfond-Schneider; open cases refused) (native)
+            parametric.py    parametric elementary integration (the constants c with f - Sum(c_i*g_i) elementary) and
+                             integrate_unlabeled, the Risch algorithm over towers with nonelementary monomials (native)
             cde.py           the coupled differential systems of the hypertangent cases (native), PORTED FROM SYMPY
             specials.py      the special polynomials of degree one (linear monomials, hypertangent with sqrt(-1), Riccati
                              monomials with a rational special), the special parts of the denominators, the degree

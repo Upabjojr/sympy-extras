@@ -1998,9 +1998,10 @@ def _structure_solve(parts: Sequence[RationalFunction], rhs: RationalFunction, D
     :func:`~sympy_extras.integrals.risch.logderivative.rational_constant_solutions`:
     a coefficient with a parameter in it (the v of exp(v*log(x))) is a
     constant transcendental over QQ for a generic value of it, and a
-    numerical one is decided in a basis over QQ of the constants
-    (NotImplementedError when that needs the linear independence of two
-    transcendental numbers, such as log(2) and log(3); see the discussion
+    numerical one is decided in a basis over QQ of the constants, by the
+    theorems of Baker, Lindemann--Weierstrass and Gelfond--Schneider
+    (:mod:`~sympy_extras.integrals.risch.constants`; NotImplementedError
+    when no theorem decides it, such as for pi and E; see the discussion
     following Corollary 9.3.1 of Bronstein's book).
     """
     if rhs.is_zero:

@@ -2174,10 +2174,61 @@ x*exp(x)*exp(y*log(x))
 ```
 
 The numerical constants are exact: `I` and the square roots of integers are
-written in a basis over the rationals, and so is one transcendental constant
-such as `pi` or `log(2)`. A question which needs two of them to be linearly
-independent over the rationals (`log(2)` and `log(3)`, Schanuel's
-conjecture) raises `NotImplementedError`.
+written in a basis over the rationals, the logarithms of rational numbers
+over the primes and `I*pi` (`log(4)` is `2*log(2)`, `log(-1)` is `I*pi`),
+and the exponentials of algebraic numbers and of polynomials in the
+parameters on a basis of their exponents (`E` is `exp(1/2)**2`). Linear
+independence over the rationals is then decided by the theorems which
+cover it: Baker's (`1`, `pi` and the logarithms of multiplicatively
+independent algebraic numbers), Lindemann–Weierstrass (the exponentials of
+distinct algebraic numbers), Gelfond–Schneider (`2**sqrt(2)`, `exp(pi)`),
+and for the parameters their transcendence (generic values). The open
+cases raise `NotImplementedError` with the reason: `pi` with `E`
+(exponentials with logarithms), Euler's constant (not known to be
+irrational), and degree two or more in several logarithms (`pi**2` with
+`log(2)`). Schanuel's conjecture is not assumed.
+
+```python
+>>> risch_integrate(2**x + 3**x, x)
+2**x/log(2) + 3**x/log(3)
+
+```
+
+### Nonelementary monomials in the Risch algorithm
+
+A tower given by hand (`DifferentialExtension.manual`) may contain monomials
+which are not labeled `'exp'`, `'log'`, `'tan'` or `'atan'` in `DE.exts`,
+such as `erf(x)`, `Ei(x)`, `li(x)` or `Si(x)` with their derivatives
+(`integrals/risch/parametric.py`). By Liouville's theorem, the remainder
+`f` in `k` handed down past such a primitive, hyperexponential or
+hypertangent monomial `t` has an elementary integral over `k(t)` exactly
+when `f - c*Dt` (`Dt/t`, `Dt/(t**2 + 1)`) has one over `k` for some
+constant `c`; `c == 0` is tried first and the space of the `c` is computed
+(parametric elementary integration) only when it fails. The answer then
+has the term `c*t` (`c*log(t)`, `c*atan(t)`). The structure theorems treat
+such a monomial as an exponential or a logarithm when the in-field
+algorithms find its argument, and leave it out when the integral of its
+(logarithmic) derivative is not elementary; the cases in between
+(`atan(x)` unlabeled) raise `NotImplementedError`.
+
+```python
+>>> from sympy_extras.integrals.risch.risch import DifferentialExtension
+>>> from sympy_extras.integrals.risch.tower import TowerPoly
+>>> from sympy_extras.integrals.risch.parametric import integrate_unlabeled
+>>> t1, t2 = symbols('t1 t2')
+>>> DE = DifferentialExtension.manual([TowerPoly.from_expr(1, x), TowerPoly.from_expr(-2*x*t1, t1),
+...     TowerPoly.from_expr(t1, t2)], exts=['exp', None], extargs=[-x**2, None],
+...     fa=TowerPoly.from_expr(x*t2, t2))
+>>> integrate_unlabeled(x*t2, DE)
+(t1*x/4 + t2*x**2/2 - t2/4, 0)
+
+```
+
+With `sqrt(-1)` in the field (`rewrite_complex=False` and `I` in the
+integrand), `tan(g)` may be a rational function of the exponentials of the
+tower (`tan(x/2) == -I*(exp(I*x) - 1)/(exp(I*x) + 1)`), and `exp(I*x)`
+one of `tan(x/2)` but not of `tan(x)`: the tower is then rebuilt with
+`tan(x/2)` in the place of `tan(x)` rather than refused as algebraic.
 
 ### The range of a Meijer G representation
 

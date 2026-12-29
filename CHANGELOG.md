@@ -8,6 +8,46 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Integration round, task R2
+
+- `integrals/risch/constants.py` (new): the constants of the Risch
+  algorithm in a normal form (`log(q)` over the primes and `I*pi`, the
+  exponentials of algebraic numbers and of polynomials in the parameters on
+  a lattice basis of their exponents) and their linear independence over
+  the rationals decided by Baker's, Lindemann–Weierstrass' and
+  Gelfond–Schneider's theorems: `risch_integrate(2**x + 3**x, x)` is
+  `2**x/log(2) + 3**x/log(3)` (was `NotImplementedError`), and so are
+  `exp(x*log(2)) + exp(I*pi*x)`, `exp(E*x) + exp(exp(1/2)*x)`,
+  `exp(2**sqrt(2)*x) + exp(x)`, `exp(x*exp(y)) + exp(x)`. `pi` with `E`,
+  Euler's constant and degree two in several logarithms keep raising
+  `NotImplementedError`, with the reason. The structure theorems check
+  their solutions with the constants normalized (`log(4) == 2*log(2)`
+  failed the check).
+- `integrals/risch/parametric.py` (new): `elementary_space` (the constants
+  `c` for which `f - Sum(c_i*g_i)` has an elementary integral, over
+  primitive, hyperexponential and hypertangent levels) and
+  `integrate_unlabeled`, the Risch algorithm over a tower given by hand
+  with nonelementary monomials (`erf`, `Ei`, `li`, `Si`, ...): the integral
+  of `x*erf(x)` over `QQ(x, exp(-x**2), erf(x))` was a false
+  `NonElementaryIntegral`, now `t1*x/4 + t2*x**2/2 - t2/4`; `exp(x)/x`
+  over `QQ(x, exp(x), Ei(x))` is `Ei(x)`, `sin(x)/x` over
+  `QQ(x, tan(x/2), Si(x))` is `Si(x)`. (`risch_integrate(f, x,
+  extension=DE)` routes to it once the six-line hook of the round is
+  applied in `risch_integrate_separate`.)
+- The structure theorems (`is_deriv_k`, `is_log_deriv_k_t_radical`)
+  accept monomials which are not labeled, or labeled without
+  `DE.extargs`: exponentials and logarithms when their argument is found,
+  left out when their derivative has no elementary integral (they raised
+  `NotImplementedError`).
+- With `sqrt(-1)` in the field, tangents through the exponentials:
+  `risch_integrate(tan(x)*exp(I*x), x, rewrite_complex=False)` (was
+  "Cannot integrate over algebraic extensions") and
+  `is_log_deriv_k_t_radical_tan(x)` over `QQ(I)(x, exp(I*x))` (was
+  `NotImplementedError`); new `tangent_terms` and `exp_radical_tangents`
+  in `risch/prde.py`.
+- `logderivative.field_factors` factors over the rationals when there is
+  no algebraic number (it raised `NotImplementedError`).
+
 ### Fixed (known bugs, batch 34)
 
 - The native `solveset` takes a bare expression as the equation `expr =

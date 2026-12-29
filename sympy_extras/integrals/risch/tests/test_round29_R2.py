@@ -372,3 +372,11 @@ def test_risch_integrate_tangents_and_exponentials() -> None:
             check_antiderivative(risch_integrate(f, x, rewrite_complex=False, handle_first=first), f)
     for f in [tan(x)*exp(2*I*x), tan(x/2) + exp(I*x)]:
         check_antiderivative(risch_integrate(f, x, rewrite_complex=False, handle_first='exp'), f)
+
+
+def test_field_factors_over_qq() -> None:
+    # without an algebraic number the number field layer refused
+    # ("no algebraic coefficients"): the factors over QQ
+    from sympy_extras.integrals.risch.logderivative import field_factors
+    assert field_factors(2*x**2 - 2) == (2, [(x - 1, 1), (x + 1, 1)])
+    assert field_factors(x**2 + pi**2) == (1, [(x**2 + pi**2, 1)])
