@@ -40,6 +40,17 @@ unique solution in ``k`` of the Risch differential equation
 the same field, every special polynomial is of the first kind and the
 hyperexponential theory applies verbatim at ``p == s``.
 
+*Nonlinear monomials.* The roots of a special irreducible polynomial are
+algebraic solutions of ``D(theta) == Dt(theta)``. For a Riccati monomial
+(``deg(Dt) == 2``) there are at most two of them, so ``Sirr`` follows from
+one solution in ``k`` (:func:`riccati_special_primes`), and over ``C(x)``
+it is empty when Kovacic's necessary conditions exclude algebraic solutions
+of degree 1 and 2 (:func:`kovacic_excludes_degree_two`). For ``Dt ==
+eta*P(t)`` with ``P`` of constant coefficients and ``eta == Du``, ``u`` in
+``C(x)``, ``Sirr`` is the set of the irreducible factors of ``P``
+(:func:`constant_coefficient_specials`). The other nonlinear monomials
+raise ``NotImplementedError``.
+
 For the degree bound of a linear monomial (:func:`linear_bound_degree`),
 the coefficient of ``t**n`` in ``Dq`` is ``lambda_n(q_n) == D(q_n) +
 n*eta*q_n`` and the coefficient of ``t**(n - 1)`` is ``lambda_{n-1}(q_{n-1})
@@ -117,7 +128,9 @@ from .tower import RationalFunction, TowerPoly
 __all__ = ['SpecialPrime', 'linear_special_point', 'degree_one_special_primes', 'riccati_special_primes',
            'cancellation_degree',
            'special_orders', 'special_denom_degree_one', 'prde_special_denom_degree_one',
-           'linear_cancellation_degree', 'linear_bound_degree', 'has_sqrt_minus_one']
+           'linear_cancellation_degree', 'linear_bound_degree', 'has_sqrt_minus_one', 'is_base_level',
+           'riccati_normal_form', 'kovacic_excludes_degree_two', 'constant_coefficient_specials',
+           'special_primes_and_others', 'other_cancellation_order']
 
 #: a fraction of the tower (numerator, denominator)
 Fraction2 = tuple[TowerPoly, TowerPoly]
@@ -235,9 +248,14 @@ def degree_one_special_primes(DE: DifferentialExtension, *polys: TowerPoly) -> l
     ``[t - I, t + I]`` for a hypertangent monomial when ``sqrt(-1)`` is in
     the field (in the tower or in ``polys``, the inputs of the caller),
     ``[]`` or ``[t - a0]`` for a linear one (:func:`linear_special_point`),
-    those of a Riccati monomial with a special polynomial of degree one
-    (:func:`riccati_special_primes`). ``NotImplementedError`` for the other
-    nonlinear monomials, whose special polynomials are not known in general,
+    those of a Riccati monomial (:func:`riccati_special_primes`), and for
+    ``Dt == eta*P(t)``, ``P`` with constant coefficients and ``eta`` a
+    derivative over ``C(x)``, the factors of ``P`` of degree one (and two,
+    for rational coefficients: with their square roots)
+    (:func:`constant_coefficient_specials`). ``NotImplementedError`` for
+    the other nonlinear monomials, whose special polynomials are not known
+    in general, when ``P`` has another irreducible factor (its roots are
+    constants outside the field: ``t**3 - 2``, ``t**2 - a``),
     and ``ValueError`` for a hypertangent monomial without ``sqrt(-1)``,
     whose special polynomial ``t**2 + 1`` is irreducible.
     """
@@ -253,7 +271,236 @@ def degree_one_special_primes(DE: DifferentialExtension, *polys: TowerPoly) -> l
     if case == 'other_linear':
         a0 = linear_special_point(DE)
         return [] if a0 is None else [SpecialPrime(a0, DE)]
-    return riccati_special_primes(DE)
+    if _in_t(DE.d, DE).degree() == 2:
+        try:
+            return riccati_special_primes(DE)
+        except NotImplementedError:
+            # Dt == eta*P(t) with constant coefficients involving parameters
+            # (t**2 - a**2, t**2 - a): the factors of P
+            found = constant_coefficient_specials(DE)
+            if found is None:
+                raise
+    else:
+        found = constant_coefficient_specials(DE)
+    if found is None:
+        raise NotImplementedError("The special polynomials of the nonlinear monomial %s with Dt == %s are "
+                                  "not known." % (DE.t, DE.d.as_expr()))
+    else:
+        primes, others = found
+        if others:
+            raise NotImplementedError("The special polynomials %s of the monomial %s are irreducible of degree "
+                                      "%s: their roots are constants outside the field." %
+                                      (', '.join(str(p.as_expr()) for p in others), DE.t,
+                                       ', '.join(str(p.degree()) for p in others)))
+        return primes
+
+
+def is_base_level(DE: DifferentialExtension) -> bool:
+    """Whether the field ``k`` below ``DE.t`` is ``C(x)``: ``DE.t`` is the
+    first monomial above the base field (``Dx == 1``)."""
+    return len(DE.T) + DE.level == 1 and DE.cases[0] == 'base'
+
+
+def riccati_normal_form(DE: DifferentialExtension) -> RationalFunction:
+    """
+    For a Riccati monomial ``t`` over ``C(x)`` (``Dt == a*t**2 + b*t + c``),
+    the ``r`` of the normal form ``z'' == r*z`` of the second order linear
+    equation of the Riccati equation ``y' == a*y**2 + b*y + c``: ``y ==
+    (p/2 - omega)/a`` with ``omega' + omega**2 == r``, ``p == -(b + a'/a)``,
+    ``r == p**2/4 + p'/2 - a*c``. The change of the unknown is affine over
+    ``C(x)``: the algebraic solutions of both Riccati equations have the
+    same degrees over ``C(x)``.
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.integrals.risch.risch import DifferentialExtension
+    >>> from sympy_extras.integrals.risch.tower import TowerPoly
+    >>> from sympy_extras.integrals.risch.specials import riccati_normal_form
+    >>> x, t = symbols('x t')
+    >>> riccati_normal_form(DifferentialExtension.manual([TowerPoly.from_expr(1, x), TowerPoly.from_expr(t**2 + x, t)]))
+    -x
+    """
+    d = _in_t(DE.d, DE)
+    if d.degree() != 2 or not is_base_level(DE):
+        raise ValueError("riccati_normal_form() needs a Riccati monomial over C(x), not Dt == %s" % (d,))
+    x = DE.T[0]
+    a, b, c = d.nth(2), d.nth(1), d.nth(0)
+    p = -(b + a.diff(x)/a)
+    return p*p/4 + p.diff(x)/2 - a*c
+
+
+def kovacic_excludes_degree_two(r: RationalFunction, x: Symbol) -> bool:
+    """
+    Whether the necessary conditions of cases 1 and 2 of Kovacic's algorithm
+    both fail for ``z'' == r*z`` (``r`` in ``C(x)``): then the Riccati
+    equation ``omega' + omega**2 == r`` has no solution algebraic of degree
+    1 or 2 over ``C(x)``.
+
+    Kovacic (1986, Section 2.1; the pole orders are those over the algebraic
+    closure of ``C``, which a square-free decomposition over ``C`` gives):
+    a solution ``omega`` in ``C(x)`` (case 1) needs every pole of ``r`` to
+    have order 1 or an even order, and the order of ``r`` at infinity to be
+    even or larger than 2; a solution of degree 2 and none of degree 1
+    (case 2: the two conjugates span lines which the Galois group permutes)
+    needs a pole of order 2 or of an odd order larger than 2. ``r == 0``
+    has the solutions ``0`` and ``1/(x + c)``. The pole orders are those of
+    generic values of the parameters, as everywhere in the Risch algorithm.
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.integrals.risch.tower import RationalFunction
+    >>> from sympy_extras.integrals.risch.specials import kovacic_excludes_degree_two
+    >>> x = symbols('x')
+    >>> kovacic_excludes_degree_two(RationalFunction.from_expr(-x), x)       # Airy's equation
+    True
+    >>> kovacic_excludes_degree_two(RationalFunction.from_expr(x**2 + 1), x)  # exp(x**2/2) solves it
+    False
+    """
+    if r.is_zero:
+        return False
+    num, den = frac_in(r, x, cancel=True)
+    orders = [m for f, m in den.sqf_list()[1] if f.degree() > 0]
+    at_infinity = den.degree() - num.degree()
+    case1 = all(m == 1 or m % 2 == 0 for m in orders) and (at_infinity % 2 == 0 or at_infinity > 2)
+    case2 = any(m == 2 or (m % 2 == 1 and m > 2) for m in orders)
+    return not case1 and not case2
+
+
+def _is_derivative_over_cx(eta: RationalFunction, DE: DifferentialExtension) -> bool:
+    """Whether ``eta`` in ``C(x)`` (the base field of ``DE``, at its level 0)
+    is the derivative of an element of ``C(x)``: its residues are all 0, the
+    simple part of its Hermite reduction is 0."""
+    from .risch import hermite_reduce
+    level = DE.level
+    try:
+        while len(DE.T) + DE.level > 0:
+            DE.decrement_level()
+        x = DE.T[0]
+        ea, ed = frac_in(eta, x, cancel=True)
+        _, (ha, _), _ = hermite_reduce(ea, ed, DE)
+        return ha.is_zero
+    finally:
+        while DE.level < level:
+            DE.increment_level()
+
+
+#: the answers of constant_coefficient_specials(), by tower
+_CONSTANT_SPECIALS: dict[TowerKey, Optional[tuple[list[RationalFunction], list[TowerPoly]]]] = {}
+
+
+def constant_coefficient_specials(DE: DifferentialExtension
+                                  ) -> Optional[tuple[list[SpecialPrime], list[TowerPoly]]]:
+    """
+    The special irreducible polynomials of a monomial ``t`` over ``C(x)``
+    with ``Dt == eta*P(t)``, ``eta`` in ``C(x)`` the derivative of an
+    element ``u`` of ``C(x)``, and ``P`` square-free with constant
+    coefficients, of degree at least 2: the irreducible factors of ``P``,
+    as ``(primes, others)``, ``primes`` those of degree one (rational
+    roots, and for rational coefficients the roots of the quadratic factors
+    with their square roots, as :func:`~.cancellation.special_points` gives
+    them) and ``others`` the irreducible factors of higher degree (and the
+    quadratic ones with parameters, such as ``t**2 - a``). ``None`` when
+    the hypotheses do not hold (nothing is proved then).
+
+    Proof. A factor ``p`` of ``P`` is special: ``Dp == p'*eta*P`` (its
+    coefficients are constants). Conversely let ``theta`` be a root of a
+    special irreducible polynomial: ``D(theta) == eta*P(theta)``. If
+    ``theta`` were not a constant, then on the curve ``C(x, theta)``
+    ``dtheta/P(theta) == du``; at a place where ``theta`` takes the value of
+    a root ``r`` of ``P`` (``theta`` is not constant, so it takes every
+    value) the residue of the left side is ``e/P'(r) != 0`` (``e`` the order
+    of ``theta - r`` there, ``P`` square-free) and that of ``du`` is 0. So
+    ``theta`` is a constant root of ``P``.
+
+    Every special polynomial of degree one is of the first kind: ``lam ==
+    eta*P'(r)`` and ``m*eta*P'(r)`` (``m != 0``) has no residue and is not
+    0, so it is not the logarithmic derivative of an element of
+    ``C(r)(x)``, which has only simple poles and no polynomial part.
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.integrals.risch.risch import DifferentialExtension
+    >>> from sympy_extras.integrals.risch.tower import TowerPoly
+    >>> from sympy_extras.integrals.risch.specials import constant_coefficient_specials
+    >>> x, t = symbols('x t')
+    >>> constant_coefficient_specials(DifferentialExtension.manual([TowerPoly.from_expr(1, x),
+    ...     TowerPoly.from_expr(2*x*(t**3 - 2)*(t - 1), t)]))
+    ([SpecialPrime(TowerPoly(t - 1, t))], [TowerPoly(t**3 - 2, t)])
+    """
+    d = _in_t(DE.d, DE)
+    if d.degree() < 2 or not is_base_level(DE):
+        return None
+    key = _tower_key(DE)
+    if key in _CONSTANT_SPECIALS:
+        found = _CONSTANT_SPECIALS[key]
+        return None if found is None else ([SpecialPrime(alpha, DE) for alpha in found[0]], list(found[1]))
+    result = _constant_coefficient_specials(d, DE)
+    if len(_CONSTANT_SPECIALS) > 256:
+        _CONSTANT_SPECIALS.clear()
+    _CONSTANT_SPECIALS[key] = None if result is None else ([q.alpha for q in result[0]], result[1])
+    return result
+
+
+def _constant_coefficient_specials(d: TowerPoly, DE: DifferentialExtension
+                                   ) -> Optional[tuple[list[SpecialPrime], list[TowerPoly]]]:
+    from fractions import Fraction
+    from math import lcm
+    from sympy_extras.core.numbers import Integer, Rational
+    from sympy_extras.core.power import Pow
+    from sympy_extras.polys.domains import ZZ
+    from sympy_extras.polys.factortools import dup_zz_factor
+    eta = d.LC()
+    P = d.monic()
+    x = DE.T[0]
+    if any(c.has(x) for c in P.all_coeffs()):
+        return None
+    if P.gcd(P.diff()).degree() > 0 or not _is_derivative_over_cx(eta, DE):
+        return None
+    coefficients: list[Fraction] = []
+    for coefficient in P.all_coeffs():
+        q = coefficient.as_fraction()
+        if q is None:
+            return _parametric_specials(P, DE)
+        coefficients.append(q)
+    scale = lcm(*[q.denominator for q in coefficients])
+    dense = [int(q*scale) for q in coefficients]
+    _, factors = dup_zz_factor(dense, ZZ)
+    t = DE.t
+    primes: list[SpecialPrime] = []
+    others: list[TowerPoly] = []
+    for f, _ in factors:
+        if len(f) == 2:
+            primes.append(SpecialPrime(RationalFunction.from_fraction(Fraction(-f[1], f[0])), DE))
+        elif len(f) == 3:
+            # the roots, with the square root of the discriminant (in the
+            # field or not, as for the Riccati monomials)
+            f2, f1, f0 = f
+            root = RationalFunction.from_expr(Pow(Integer(f1*f1 - 4*f2*f0), Rational(1, 2)))
+            for sign in (-1, 1):
+                primes.append(SpecialPrime((RationalFunction.from_int(-f1) + root*sign)/(2*f2), DE))
+        else:
+            # irreducible over QQ of degree 3 or more (a factor of degree 4 or
+            # more may split over algebraic constants of the field, which
+            # makes no difference: the caller refuses them all)
+            others.append(TowerPoly.from_list([RationalFunction.from_int(e) for e in f], t).monic())
+    return primes, others
+
+
+def _parametric_specials(P: TowerPoly, DE: DifferentialExtension) -> tuple[list[SpecialPrime], list[TowerPoly]]:
+    """The irreducible factors of ``P`` (monic, square-free, with constant
+    coefficients that involve parameters) over the field of the
+    parameters: those of degree one as special primes, the others (a
+    quadratic ``t**2 - a`` too: its roots are not in the field) as they
+    are."""
+    from sympy_extras.polys.polytools import factor_list
+    t = DE.t
+    primes: list[SpecialPrime] = []
+    others: list[TowerPoly] = []
+    for f, _ in factor_list(P.as_expr(), t)[1]:
+        factor = TowerPoly.from_expr(f, t)
+        if factor.degree() == 1:
+            factor = factor.monic()
+            primes.append(SpecialPrime(-factor.nth(0), DE))
+        elif factor.degree() > 1:
+            others.append(factor.monic())
+    return primes, others
 
 
 #: the special primes found by riccati_special_primes(), by tower
@@ -269,11 +516,16 @@ def _riccati_point(DE: DifferentialExtension) -> Optional[RationalFunction]:
     every candidate is checked in the tower. ``None`` when none is found,
     which proves nothing."""
     from .rde import _rational_roots
+    from .cancellation import special_points
     d = _in_t(DE.d, DE)
     for r in _rational_roots(d):
         if d.eval(r).is_zero:
             return r
-    if len(DE.T) + DE.level != 1:
+    for theta, _ in special_points(DE):
+        # a root of a quadratic factor of the constant part of Dt (with its
+        # square root, in the field or not)
+        return theta
+    if not is_base_level(DE):
         return None
     # k == C(x): y' == a*y**2 + b*y + c with y == (p/2 - omega)/a,
     # omega' + omega**2 == r, p == -(b + a'/a), r == p**2/4 + p'/2 - a*c
@@ -315,11 +567,20 @@ def riccati_special_primes(DE: DifferentialExtension) -> list[SpecialPrime]:
     ``t - alpha1`` alone it is of the first kind when no nonzero multiple of
     ``lam == 2*a*alpha1 + b`` is a logarithmic derivative in ``k*``.
 
+    Without a special polynomial of degree one: the roots of the special
+    irreducible polynomials are the solutions algebraic over ``k`` of the
+    Riccati equation ``D(theta) == Dt(theta)``, and there are at most two
+    of them (three would have a constant cross ratio with ``t``, a constant
+    of ``k(t)`` algebraic over ``k`` only if ``t`` is), so ``Sirr`` is empty
+    or one polynomial of degree 2. Over ``k == C(x)``, when the necessary
+    conditions of Kovacic's cases 1 and 2 fail for the normal form
+    (:func:`kovacic_excludes_degree_two`), there is no solution of degree 1
+    or 2 and ``Sirr`` is empty: ``Dt == t**2 + x`` (Airy), ``t**2 + 1/x``.
+
     ``NotImplementedError`` for the other nonlinear monomials, when no
-    special polynomial of degree one is found (the special polynomials of
-    higher degree, which correspond to the algebraic solutions of the
-    Riccati equation, are not computed), and for a special polynomial of the
-    second kind.
+    special polynomial of degree one is found and none is excluded (a
+    special polynomial of degree 2 with nonconstant roots, Kovacic's case 2,
+    is not computed), and for a special polynomial of the second kind.
 
     >>> from sympy_extras.core import symbols
     >>> from sympy_extras.integrals.risch.risch import DifferentialExtension
@@ -339,6 +600,14 @@ def riccati_special_primes(DE: DifferentialExtension) -> list[SpecialPrime]:
         return [SpecialPrime(alpha, DE) for alpha in _RICCATI_PRIMES[key]]
     alpha1 = _riccati_point(DE)
     if alpha1 is None:
+        if is_base_level(DE) and kovacic_excludes_degree_two(riccati_normal_form(DE), DE.T[0]):
+            # no algebraic solution of degree 1 or 2: Sirr is empty (a special
+            # polynomial's roots are algebraic solutions of the Riccati equation,
+            # and at most two of them exist, see the docstring)
+            if len(_RICCATI_PRIMES) > 256:
+                _RICCATI_PRIMES.clear()
+            _RICCATI_PRIMES[key] = []
+            return []
         raise NotImplementedError("The special polynomials of the Riccati monomial %s with Dt == %s are "
                                   "not known: no special polynomial of degree one was found." % (DE.t, d.as_expr()))
     a, b = d.nth(2), d.nth(1)
@@ -424,8 +693,112 @@ def special_orders(a: TowerPoly, ba: TowerPoly, bd: TowerPoly, cs: Sequence[Frac
     return (n, nb, nc)
 
 
+def special_primes_and_others(DE: DifferentialExtension, *polys: TowerPoly
+                              ) -> tuple[list[SpecialPrime], list[TowerPoly]]:
+    """
+    All the special irreducible polynomials of ``DE.t``, all of the first
+    kind: those of degree one (:func:`degree_one_special_primes`) and, for
+    ``Dt == eta*P(t)`` with constant coefficients over ``C(x)``, the factors
+    of ``P`` whose roots are not in the field
+    (:func:`constant_coefficient_specials`). ``NotImplementedError`` when
+    they are not known.
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.integrals.risch.risch import DifferentialExtension
+    >>> from sympy_extras.integrals.risch.tower import TowerPoly
+    >>> from sympy_extras.integrals.risch.specials import special_primes_and_others
+    >>> x, t = symbols('x t')
+    >>> special_primes_and_others(DifferentialExtension.manual([TowerPoly.from_expr(1, x),
+    ...     TowerPoly.from_expr(t**4 - 2*t, t)]))
+    ([SpecialPrime(TowerPoly(t, t))], [TowerPoly(t**3 - 2, t)])
+    """
+    try:
+        return (degree_one_special_primes(DE, *polys), [])
+    except NotImplementedError:
+        found = constant_coefficient_specials(DE) if DE.case == 'other_nonlinear' else None
+        if found is None:
+            raise
+        return found
+
+
+def other_cancellation_order(f: TowerPoly, p: TowerPoly, DE: DifferentialExtension) -> Optional[int]:
+    """
+    For a special irreducible ``p`` of degree 2 or more with constant
+    coefficients, a factor of ``P`` in ``Dt == eta*P(t)`` over ``C(x)``
+    (``eta == Du``, ``u`` in ``C(x)``), and ``f`` in ``k[t]`` read modulo
+    ``p`` (an element of the residue field ``K == C(x)[t]/(p) ==
+    C(theta)(x)``, ``theta`` a constant root of ``p``): the only integer
+    ``m`` for which ``f - m*s`` can be a logarithmic derivative in ``K*``,
+    ``s == (Dp/p) mod p``, or ``None`` when there is none.
+
+    ``D`` acts on ``K`` coefficientwise (``Dt`` is 0 modulo ``p``). A
+    logarithmic derivative in ``K*`` is, at each embedding ``theta ->
+    theta_i`` into ``Cbar(x)``, one in ``Cbar(x)``, which has no part left
+    by the simple part of Hermite's reduction (its integral is a sum of
+    logarithms). The components ``f_j`` (``f == Sum(f_j*theta**j)``) and
+    ``s_j == eta*kappa_j`` (``kappa_j`` constants) give, by the
+    invertibility of Vandermonde's matrix of the ``theta_i``, ``f_j - h_j
+    == m*eta*kappa_j`` for every ``j``, ``h_j`` the simple part of
+    ``f_j``; this determines ``m`` (``s != 0``). It is a necessary
+    condition only: the candidate is used as a bound, which is then looser
+    but sound, as in :func:`cancellation_degree`.
+    """
+    from .risch import hermite_reduce
+    s = derivation(p, DE).exquo(p).rem(p)
+    f = f.rem(p)
+    x = DE.T[0]
+    level = DE.level
+    try:
+        while len(DE.T) + DE.level > 0:
+            DE.decrement_level()
+        candidate: Optional[RationalFunction] = None
+        for j in range(p.degree()):
+            fa, fd = frac_in(f.nth(j), x, cancel=True)
+            _, (ha, hd), _ = hermite_reduce(fa, fd, DE)
+            rest = f.nth(j) - ha.as_element()/hd.as_element()
+            sj = s.nth(j)
+            if sj.is_zero:
+                if not rest.is_zero:
+                    return None
+                continue
+            m = rest/sj
+            if m.has(x):
+                return None
+            if candidate is None:
+                candidate = m
+            elif candidate != m:
+                return None
+    finally:
+        while DE.level < level:
+            DE.increment_level()
+    if candidate is None:
+        return None
+    q = candidate.as_fraction()
+    if q is None or q.denominator != 1:
+        return None
+    return q.numerator
+
+
+def _other_orders(a: TowerPoly, ba: TowerPoly, bd: TowerPoly, cs: Sequence[Fraction2], p: TowerPoly,
+                  DE: DifferentialExtension) -> tuple[Degree, Degree, Degree]:
+    """:func:`special_orders` at a special irreducible ``p`` of degree 2 or
+    more with constant coefficients (:func:`other_cancellation_order`)."""
+    t = DE.t
+    nb = order_at(ba, p, t) - order_at(bd, p, t)
+    nc = min([order_at(ca, p, t) - order_at(cd, p, t) for ca, cd in cs], default=OO)
+    n = min(0, nc - min(0, nb))
+    if nb == 0:
+        # f == -b/a modulo p, through the inverse of bd*a modulo p
+        f = -(ba*(bd*a).invert(p)).rem(p)
+        m = other_cancellation_order(f, p, DE)
+        if m is not None:
+            n = min(n, m)
+    return (n, nb, nc)
+
+
 def special_denom_degree_one(a: TowerPoly, ba: TowerPoly, bd: TowerPoly, ca: TowerPoly, cd: TowerPoly,
-                             primes: Sequence[SpecialPrime], DE: DifferentialExtension
+                             primes: Sequence[SpecialPrime], DE: DifferentialExtension,
+                             others: Sequence[TowerPoly] = ()
                              ) -> tuple[TowerPoly, TowerPoly, TowerPoly, TowerPoly]:
     """
     The special part of the denominator (``RdeSpecialDenomExp`` of Section
@@ -434,7 +807,10 @@ def special_denom_degree_one(a: TowerPoly, ba: TowerPoly, bd: TowerPoly, ca: Tow
     ``a`` in ``k[t]`` prime to them and ``b``, ``c`` in ``k<t>``, return
     ``(A, B, C, h)`` with ``A``, ``B``, ``C``, ``h`` in ``k[t]`` such that
     for any solution ``q`` in ``k<t>`` of ``a*Dq + b*q == c``, ``r == q*h``
-    is in ``k[t]`` and satisfies ``A*Dr + B*r == C``.
+    is in ``k[t]`` and satisfies ``A*Dr + B*r == C``. ``others`` are
+    special irreducible polynomials of higher degree with constant
+    coefficients (:func:`special_primes_and_others`), treated the same way
+    with :func:`other_cancellation_order`.
     """
     a, ba, bd, ca, cd = (_in_t(p, DE) for p in (a, ba, bd, ca, cd))
     one = TowerPoly.one(DE.t)
@@ -445,6 +821,12 @@ def special_denom_degree_one(a: TowerPoly, ba: TowerPoly, bd: TowerPoly, ca: Tow
         pN = pN*prime.p**N
         pn = pn*prime.p**-n
         dsum = dsum + prime.dp_over_p.mul_ground(n)
+    for other in others:
+        n, nb, nc = _other_orders(a, ba, bd, [(ca, cd)], other, DE)
+        N = max(0, -nb, n - nc)
+        pN = pN*other**N
+        pn = pn*other**-n
+        dsum = dsum + derivation(other, DE).exquo(other).mul_ground(n)
     # q == r/h: a*Dr + (b - a*Dh/h)*r == c*h with Dh/h == -Sum(n*Dp/p),
     # multiplied by p**N to clear the denominators of b and c*h
     A = a*pN
@@ -454,7 +836,8 @@ def special_denom_degree_one(a: TowerPoly, ba: TowerPoly, bd: TowerPoly, ca: Tow
 
 
 def prde_special_denom_degree_one(a: TowerPoly, ba: TowerPoly, bd: TowerPoly, G: Sequence[Fraction2],
-                                  primes: Sequence[SpecialPrime], DE: DifferentialExtension
+                                  primes: Sequence[SpecialPrime], DE: DifferentialExtension,
+                                  others: Sequence[TowerPoly] = ()
                                   ) -> tuple[TowerPoly, TowerPoly, list[Fraction2], TowerPoly]:
     """
     The parametric version of :func:`special_denom_degree_one`
@@ -474,6 +857,12 @@ def prde_special_denom_degree_one(a: TowerPoly, ba: TowerPoly, bd: TowerPoly, G:
         pN = pN*prime.p**N
         pn = pn*prime.p**-n
         dsum = dsum + prime.dp_over_p.mul_ground(n)
+    for other in others:
+        n, nb, _ = _other_orders(a, ba, bd, G, other, DE)
+        N = max(0, -nb)
+        pN = pN*other**N
+        pn = pn*other**-n
+        dsum = dsum + derivation(other, DE).exquo(other).mul_ground(n)
     A = a*pN
     B = (ba*pN).exquo(bd) + a*dsum*pN
     GG = [(ga*pN*pn).cancel(gd, include=True) for ga, gd in G]

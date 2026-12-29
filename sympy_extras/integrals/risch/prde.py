@@ -215,8 +215,10 @@ def prde_special_denom(a: TowerPoly, ba: TowerPoly, bd: TowerPoly, G: list[Fract
     with sqrt(-1) in the field and the nonlinear monomials whose special
     polynomials are known to be of degree one and of the first kind, the
     special polynomials are treated as t is in the hyperexponential case
-    (:func:`~.specials.prde_special_denom_degree_one`); a nonlinear monomial
-    whose special polynomials are not known raises ``NotImplementedError``.
+    (:func:`~.specials.prde_special_denom_degree_one`), and so are those of
+    higher degree with constant coefficients (t**3 - 2, t**2 - a over
+    C(x)); a nonlinear monomial whose special polynomials are not known
+    raises ``NotImplementedError``.
 
     This is ``ParamRdeSpecialDenomExp`` and ``ParamRdeSpecialDenomTan``
     from Section 7.1 of Bronstein's book.
@@ -233,11 +235,11 @@ def prde_special_denom(a: TowerPoly, ba: TowerPoly, bd: TowerPoly, G: list[Fract
     if case == 'exp':
         p = TowerPoly.monomial(DE.t, 1)
     elif case in ('tan', 'other_linear', 'other_nonlinear'):
-        from .specials import has_sqrt_minus_one, degree_one_special_primes, prde_special_denom_degree_one
+        from .specials import has_sqrt_minus_one, special_primes_and_others, prde_special_denom_degree_one
         polys = [a, ba, bd] + [g for pair in G for g in pair]
         if case != 'tan' or has_sqrt_minus_one(DE, *polys):
-            primes = degree_one_special_primes(DE, *polys)
-            return prde_special_denom_degree_one(a, ba, bd, G, primes, DE)
+            primes, others = special_primes_and_others(DE, *polys)
+            return prde_special_denom_degree_one(a, ba, bd, G, primes, DE, others)
         p = TowerPoly.from_list([1, 0, 1], DE.t)
     elif case in ('primitive', 'base'):
         B = ba.quo(bd)
@@ -975,19 +977,12 @@ def param_poly_rischDE(a: TowerPoly, b: TowerPoly, q: list[TowerPoly], n: Degree
                 return prde_cancel_tan(TowerPoly.ground(b.nth(0), DE.t), q, n, DE)
             else:
                 # A nonlinear monomial: the projection at a constant root
-                # of Dt (task 5); Section 6.6 has the hypertangent case
-                # only.
-                from .cancellation import prde_cancel_at, special_points
-                points = special_points(DE, b, *q)
-                if points:
-                    return prde_cancel_at(b, q, n, DE, points[0])
-                raise NotImplementedError("The cancellation case of a "
-                    "nonlinear monomial whose derivative has no constant "
-                    "root of degree at most 2 over QQ (no special "
-                    "polynomial t - alpha with a constant alpha) is not "
-                    "implemented in param_poly_rischDE(): it asks for the "
-                    "solutions in k of a linear differential equation of "
-                    "higher order.")
+                # of Dt, the linear differential equation of the leading
+                # coefficient over C(x), the projection at a special point
+                # in k (cancellation.prde_cancel_nonlinear); Section 6.6 has
+                # the hypertangent case only.
+                from .cancellation import prde_cancel_nonlinear
+                return prde_cancel_nonlinear(b, q, n, DE)
 
     # else: deg(a) > 0
 

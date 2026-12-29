@@ -56,6 +56,43 @@ remove public functions. Breaking changes are listed here when they happen.
   extensions"). Parameters, logarithms and radicals of transcendental
   functions are not handled by it.
 
+### Integration round, task R1 (monomials of other kinds in the Risch algorithm)
+
+- `risch_integrate` integrates over towers (given with `extension=`) with
+  monomials that are neither primitive, hyperexponential nor hypertangent:
+  linear ones (`Dt = eta*t + beta`) and nonlinear ones such as the Riccati
+  monomials. With `t = Ai'(x)/Ai(x)` (`Dt = x - t**2`) and `u = Ai(x)`,
+  `x*Ai(x)` gives `airyaiprime(x)` and `x**2*Ai(x)` gives `x*Ai'(x) - Ai(x)`,
+  while `Ai(x)` is proved nonelementary; before, every such tower raised
+  `NotImplementedError: Only exponential, logarithmic, hypertangent and
+  primitive extensions are currently supported.`
+- The special polynomials of a Riccati monomial over `C(x)` are proved
+  absent when Kovacic's necessary conditions fail (`Dt = t**2 + x`), and
+  those of `Dt = eta*P(t)` with constant coefficients (`t**3 - t`,
+  `2*x*(t - 1)*(t**3 - 2)`) are its factors: `special_denom`,
+  `recognize_derivative` and the integration use them instead of raising
+  `NotImplementedError`; with parameters, `t**2 - a**2` has the special
+  polynomials `t - a` and `t + a`. A cubic factor (`t**3 - 2`) or a
+  quadratic one with parameters (`t**2 - a`) is handled in its residue
+  field (special denominators, principal parts of integrals: the integral
+  of `1/(t**3 - 2)` is `-x/3 - t/(6*(t**3 - 2))`), and its logarithms are
+  found (the integral of `t` is `log(t**2 - a)/2` with `Dt = t**2 - a`).
+- `solve_poly_rde` over a nonlinear monomial (the hypertangent too) with
+  `b == 0` solves `Dq0 == c0` in `k` at the degree 0 instead of reporting
+  no solution (Bronstein's `deg(b) != deg(c)` test): `Dq == x` over
+  `Q(x, tan(x))` gives `x**2/2`.
+- The cancellation case of the polynomial (parametric) Risch differential
+  equation over a nonlinear monomial over `C(x)` without a constant root of
+  `Dt` (`t**2 + x`, `t**3 - 2`, `t**2 - a`) is solved through the rational
+  solutions of a linear differential equation for the leading coefficient
+  (new module `risch/ratsols.py`, Abramov's algorithm, with parametric
+  right hand sides); `NotImplementedError` before.
+- The projection at a special point (`prde_cancel_special`) and the
+  reduction at a special prime accept a nonconstant point `alpha` with
+  `D(alpha) = Dt(alpha)` (`t - x` for `Dt = -t**2 + x**2 + 1`); a special
+  factor other than `t` of a hyperexponential monomial raises `ValueError`
+  (the tower is not transcendental) instead of `NotImplementedError`.
+
 ### Fixed (known bugs, batch 34)
 
 - The native `solveset` takes a bare expression as the equation `expr =

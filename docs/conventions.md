@@ -57,7 +57,7 @@ function (see AGENTS.md).
 | [G-function antiderivatives off the positive axis](#antiderivatives-off-the-real-line) | the continuation of the positive axis if the integrand is unchanged by it, else the principal branches and the constants of the axis | a positive variable |
 | [Parameters in G-function antiderivatives](#parameters-in-g-function-antiderivatives) | `x**a`: the case `a = -1`; otherwise generic, the cases from `indefinite_integral` | none |
 | [The derivative with respect to `f(x)`](#the-derivative-with-respect-to-a-function) | `f(x)` is independent; sums and products over at most 1000 integers written out | none |
-| [Special polynomials of other monomials, in the Risch algorithm](#special-polynomials-of-other-monomials) | computed for linear and some Riccati monomials, else `NotImplementedError` | none |
+| [Special polynomials of other monomials, in the Risch algorithm](#special-polynomials-of-other-monomials) | computed for linear monomials, Riccati monomials with one of degree one or none by Kovacic's conditions, and `eta*P(t)` with constant coefficients (parameters too); else `NotImplementedError` | none |
 | [Which solution of a Risch differential equation](#which-solution-of-a-risch-differential-equation) | any one; `sqrt(-1)` in the field only when `I` is in the data | the parametric form for all of them |
 | [Sums of extended real numbers](#sums-of-extended-real-numbers) | `ask` leaves them open | none |
 | [Infinite and generic symbols](#infinite-and-generic-symbols) | a plain symbol is finite, `x - x` of an infinite one `nan` | declare the symbol |
@@ -2173,11 +2173,40 @@ linear monomials `Dt = eta*t + beta` (none, or the one `t - a0` with
 and for the Riccati monomials (`deg(Dt) = 2`) which have one of degree one,
 a rational root of `Dt` or, over `C(x)`, a rational solution of the Riccati
 equation found by Kovacic's algorithm: one of them determines all the
-others. For the other nonlinear monomials, and when a special polynomial is
-of the second kind, the special part of the denominator raises
-`NotImplementedError`. It is never assumed that there is none, as
-Bronstein's `IntegrateNonLinearNoSpecial` does: its proofs of
+others. A Riccati monomial over `C(x)` has none when the necessary
+conditions of Kovacic's cases 1 and 2 both fail for its normal form
+(`Dt = t**2 + x`, Airy's): the roots of special polynomials are algebraic
+solutions of the Riccati equation, and there are at most two of them. For
+`Dt = eta*P(t)` of degree 3 or more, with `P` of rational coefficients and
+`eta` the derivative of an element of `C(x)`, they are the factors of `P`
+(over the field of the parameters when the coefficients have some: `t**2 -
+a**2` gives `t - a` and `t + a`); those of degree one are used, and those
+of degree two with rational coefficients through the roots with their
+square root, as for the Riccati monomials. Another factor `p` (`t**3 - 2`,
+`t**2 - a`) is used without its roots: the special denominators and the
+principal parts of integrals at `p` are computed in the residue field
+`C(x)[t]/(p)`, on which `D` acts coefficientwise (a linear differential
+system over `C(x)`), and the logarithms of its factors over the closure come
+from the rational integral in `t` of `R(t)/p(t)` (`log(t**2 - a)/2` for the
+integral of `t` with `Dt = t**2 - a`). For the other nonlinear monomials (`t**2 - x**2`, where Kovacic's
+case 1 is possible, `t**3 + x`, any monomial above another one), and when a
+special polynomial is of the second kind, the special part of the
+denominator raises `NotImplementedError`. It is never assumed that there is
+none, as Bronstein's `IntegrateNonLinearNoSpecial` does: its proofs of
 nonelementarity hold only when that is true.
+
+`risch_integrate` integrates over these monomials (they come from towers
+given with `extension=`) with the special polynomials found: the
+nonelementary verdicts are proofs (Liouville's theorem, the uniqueness of the
+principal parts at special polynomials of the first kind). The part left in
+`k` is integrated over `k` with any choice of the free constants of the
+logarithms of special polynomials; over `C(x)` every choice gives an
+elementary integral, and over other fields the choice must not matter (the
+free directions are derivatives in `k`), else `NotImplementedError`.
+The cancellation case of the polynomial Risch differential equation over a
+nonlinear monomial without a constant root of `Dt` is solved over `C(x)` by
+the rational solutions of linear differential equations (Abramov's
+algorithm), and raises `NotImplementedError` over other fields.
 
 When the parametric logarithmic derivative problem answers `Q*f = m*w +
 Dv/v` with `Q != 1`, the only integer `n` with `f - n*w` a logarithmic
@@ -2202,9 +2231,11 @@ differential equation to be solved.
 >>> degree_one_special_primes(tower(1 - w**2))
 [SpecialPrime(TowerPoly(w + 1, w)), SpecialPrime(TowerPoly(w - 1, w))]
 >>> degree_one_special_primes(tower(w**2 + v))
+[]
+>>> degree_one_special_primes(tower(w**2 - v**2))
 Traceback (most recent call last):
 ...
-NotImplementedError: The special polynomials of the Riccati monomial w with Dt == v + w**2 are not known: no special polynomial of degree one was found.
+NotImplementedError: The special polynomials of the Riccati monomial w with Dt == -v**2 + w**2 are not known: no special polynomial of degree one was found.
 
 ```
 

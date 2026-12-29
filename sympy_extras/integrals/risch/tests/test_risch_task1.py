@@ -261,7 +261,14 @@ def test_get_case_needs_the_degree() -> None:
     DE = DifferentialExtension.manual([TowerPoly.from_expr(Integer(1), x), TowerPoly.from_expr(t**2, t)],
                                       fa=TowerPoly.from_expr(t, t))
     assert DE.cases == ['base', 'other_nonlinear']
-    raises(NotImplementedError, lambda: risch_integrate_separate(t, x, DE))
+    # integrated since round 29, task R1 (NotImplementedError before; the
+    # tower is not transcendental, t == -1/(x + c), but the answer
+    # log(t*x + 1) is right: d/dx + t**2*d/dt of it is t)
+    ans, rest = risch_integrate_separate(t, x, DE)
+    assert rest == 0
+    for xv, tv in ((Rational(3, 7), Rational(-5, 3)), (Rational(-2, 3), Rational(1, 9))):
+        value = (ans.diff(x) + t**2*ans.diff(t) - t).subs({x: xv, t: tv})
+        assert value == 0
 
 
 def test_order_of_the_exponentials() -> None:

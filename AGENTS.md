@@ -483,10 +483,16 @@ sympy_extras/
                              (native)
             cde.py           the coupled differential systems of the hypertangent cases (native), PORTED FROM SYMPY
             specials.py      the special polynomials of degree one (linear monomials, hypertangent with sqrt(-1), Riccati
-                             monomials with a rational special), the special parts of the denominators, the degree
-                             bounds of the linear monomials (native; Bronstein ch. 6-7)
+                             monomials with a rational special or none by Kovacic's conditions, eta*P(t) with constant
+                             coefficients), the special parts of the denominators, the degree bounds of the linear
+                             monomials (native; Bronstein ch. 6-7)
             cancellation.py  the cancellation cases beyond Bronstein's: the projection at a constant root of Dt (hypertangent
-                             with sqrt(-1) in the field, nonlinear monomials), general linear monomials (native)
+                             with sqrt(-1) in the field, nonlinear monomials), general linear monomials, nonlinear
+                             monomials over C(x) by a linear differential equation (native)
+            ratsols.py       rational solutions of linear differential equations over C(x) with parametric right hand
+                             sides (Abramov), on the field elements of the tower (native)
+            nonlinear.py     integrate_other_monomial: integration over the linear and nonlinear monomials which are not
+                             primitive, hyperexponential or hypertangent (Riccati, t**3 - 2) (native; Bronstein ch. 5)
             algebraic.py     integrate_algebraic: roots of Möbius functions and square roots of quadratics of x, exp(c x),
                              log, atan, tan removed by a change of variable (the derivation D/Du), x as a stand-in
                              primitive mapped back to x; algebraic integrands to trager (native; the hook is in
