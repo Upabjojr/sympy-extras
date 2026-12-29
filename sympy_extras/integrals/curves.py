@@ -119,7 +119,7 @@ from __future__ import annotations
 import random
 from fractions import Fraction
 from math import gcd, lcm
-from typing import Final, Optional
+from typing import Final, Optional, TypeVar
 
 from sympy_extras.core.add import add
 from sympy_extras.core.basic import Basic
@@ -133,6 +133,7 @@ from sympy_extras.integrals.curves_torsion import genus_of_orders, torsion_bound
 from sympy_extras.ntheory.factor_ import factorint
 from sympy_extras.polys import densearith, densebasic, densetools
 from sympy_extras.polys.domains.algebraicfield import AlgebraicField
+from sympy_extras.polys.domains.domain import Domain
 from sympy_extras.polys.domains.fractionfield import FracElement, FractionField
 from sympy_extras.polys.domains.polynomialring import PolynomialRing
 from sympy_extras.polys.domains.rationalfield import QQ
@@ -156,6 +157,10 @@ TORSION_BOUND: Final = 12
 
 #: the degree beyond which the field of the residues is not built
 RESIDUE_FIELD_DEGREE: Final = 24
+
+#: the coefficients of the generic parts of the algorithm (the rationals
+#: and number fields, or the rational functions of the parameters)
+T = TypeVar('T')
 
 #: the exponents of a monomial in the radicals
 Monomial = tuple[int, ...]
@@ -617,9 +622,9 @@ def _element_expr(e: Element[Number], x: Symbol, y: Symbol) -> Expr:
     return cancel(add(*terms)) if terms else Integer(0)
 
 
-def _substituted(p: KPoly, A: KPoly, B: KPoly, d: int, K: AlgebraicField) -> KPoly:
+def _substituted(p: list[T], A: list[T], B: list[T], d: int, K: Domain[T]) -> list[T]:
     """`B^d p(A/B)` for `d \\ge \\deg p`."""
-    total: KPoly = []
+    total: list[T] = []
     n = len(p) - 1
     for i, c in enumerate(p):
         if c:
@@ -733,8 +738,8 @@ class _Reduced:
         self.D: Final[KPoly] = D
 
 
-def _coordinates_over_common_denominator(E: FunctionField[Number], e: Element[Number], basis: list[Element[Number]]
-                                         ) -> tuple[list[KPoly], KPoly]:
+def _coordinates_over_common_denominator(E: FunctionField[T], e: Element[T], basis: list[Element[T]]
+                                         ) -> tuple[list[list[T]], list[T]]:
     """``(A, D)`` with ``e = sum(A_i w_i)/D``, ``A_i`` and ``D`` polynomials,
     ``D`` monic and coprime to the ``A_i`` together."""
     R = E.R
@@ -743,7 +748,7 @@ def _coordinates_over_common_denominator(E: FunctionField[Number], e: Element[Nu
     D = R.one
     for c in coordinates:
         D = R.lcm(D, c.denom)
-    A: list[KPoly] = [R.mul(c.numer, R.exquo(D, c.denom)) for c in coordinates]
+    A: list[list[T]] = [R.mul(c.numer, R.exquo(D, c.denom)) for c in coordinates]
     content = D
     for a in A:
         content = R.gcd(content, a)
@@ -751,18 +756,18 @@ def _coordinates_over_common_denominator(E: FunctionField[Number], e: Element[Nu
         A = [R.exquo(a, content) for a in A]
         D = R.exquo(D, content)
     lc = D[0]
-    if lc != K.one:
+    if not K.is_one(lc):
         inverse = [K.quo(K.one, lc)]
         A = [R.mul(a, inverse) for a in A]
         D = R.mul(D, inverse)
     return A, D
 
 
-def _degree(p: KPoly) -> int:
+def _degree(p: list[T]) -> int:
     return densebasic.dup_degree(p) if p else -1
 
 
-def _derivative_matrix(E: FunctionField[Number], basis: list[Element[Number]]) -> tuple[KPoly, list[list[KPoly]]]:
+def _derivative_matrix(E: FunctionField[T], basis: list[Element[T]]) -> tuple[list[T], list[list[list[T]]]]:
     """``(e, M)`` with `e W' = M W`, `e` a polynomial and `M` a polynomial
     matrix."""
     R = E.R
@@ -777,6 +782,15 @@ def _derivative_matrix(E: FunctionField[Number], basis: list[Element[Number]]) -
 
 def _hermite_reduce(E: FunctionField[Number], basis: list[Element[Number]], f: Element[Number]) -> _Reduced:
     """Trager's Hermite reduction of ``f`` in the integral ``basis``."""
+    g, A, D = _hermite_steps(E, basis, f)
+    return _Reduced(g, A, D)
+
+
+def _hermite_steps(E: FunctionField[T], basis: list[Element[T]], f: Element[T]
+                  ) -> tuple[Element[T], list[list[T]], list[T]]:
+    """Trager's Hermite reduction of ``f`` in the integral ``basis`` over
+    any field of constants: ``(g, A, D)`` with `f = g' + \\sum_i A_i
+    w_i/D`, `D` squarefree (monic, coprime to the `A_i` together)."""
     R = E.R
     Kx = E.Kx
     K = E.K
@@ -815,10 +829,10 @@ def _hermite_reduce(E: FunctionField[Number], basis: list[Element[Number]], f: E
         g = g + term
         remainder = _combination(E, A, D, basis) - term.derivative()
         A, D = _coordinates_over_common_denominator(E, remainder, basis)
-    return _Reduced(g, A, D)
+    return g, A, D
 
 
-def _combination(E: FunctionField[Number], A: list[KPoly], D: KPoly, basis: list[Element[Number]]) -> Element[Number]:
+def _combination(E: FunctionField[T], A: list[list[T]], D: list[T], basis: list[Element[T]]) -> Element[T]:
     Kx = E.Kx
     total = E.zero()
     for a, w in zip(A, basis):
@@ -827,8 +841,8 @@ def _combination(E: FunctionField[Number], A: list[KPoly], D: KPoly, basis: list
     return total
 
 
-def _solve_modulo(Phi: list[list[KPoly]], A: list[KPoly], V: KPoly, R: PolynomialRing[Number],
-                  Kx: FractionField[Number]) -> list[KPoly]:
+def _solve_modulo(Phi: list[list[list[T]]], A: list[list[T]], V: list[T], R: PolynomialRing[T],
+                  Kx: FractionField[T]) -> list[list[T]]:
     """``b`` with ``b Phi = A`` modulo ``V`` (`\\det \\Phi` invertible
     modulo `V`, Trager's theorem for an integral basis)."""
     n = len(A)
@@ -838,7 +852,7 @@ def _solve_modulo(Phi: list[list[KPoly]], A: list[KPoly], V: KPoly, R: Polynomia
         inverse = dup_invert(det, V, R.ground)
     except ValueError:
         raise ValueError("the Hermite reduction step has no solution: not an integral basis") from None
-    b: list[KPoly] = []
+    b: list[list[T]] = []
     for j in range(n):
         total = R.zero
         for i in range(n):
@@ -1427,6 +1441,11 @@ def _regular_integer(integrand: AlgebraicIntegrand) -> int:
 
 # The public functions
 
+def _has_parameters(f: ExprLike, x: Symbol) -> bool:
+    """Whether ``f`` has symbols other than ``x``."""
+    return bool(to_expr(f).free_symbols - {x})
+
+
 def curve_reduce(f: ExprLike, x: Symbol) -> Optional[tuple[Expr, Expr]]:
     """``(F, h)`` with ``f == F' + h``: the elementary part of the integral
     of the algebraic function ``f`` on the curve of its radicals and the
@@ -1441,7 +1460,21 @@ def curve_reduce(f: ExprLike, x: Symbol) -> Optional[tuple[Expr, Expr]]:
     (-log((x**3 - 2*sqrt(1 - x**3) - 2)/(2*x**3))/3, 0)
     >>> curve_reduce(x/sqrt(1 - x**3), x)
     (-2*sqrt(1 - x**3)/x, 2*sqrt(1 - x**3)/(x**5 - x**2))
+
+    With parameters (symbols other than ``x``) the field of constants is
+    that of the rational functions of the parameters and the logarithmic
+    part is not computed: ``F`` is the elementary part of the Hermite
+    reduction, valid for generic values of the parameters
+    (:mod:`sympy_extras.integrals.curves_parametric`).
+
+    >>> from sympy_extras.core import Rational
+    >>> a = symbols('a')
+    >>> curve_reduce((x**3 + a)**Rational(1, 3)/x**2, x)
+    (-(a + x**3)**(1/3)/x, x/(a + x**3)**(2/3))
     """
+    if _has_parameters(f, x):
+        from .curves_parametric import parametric_curve_reduce
+        return parametric_curve_reduce(f, x)
     try:
         result = integrate_on_curve(f, x)
         return result.elementary_part(), result.remainder_expr()
@@ -1461,7 +1494,18 @@ def curve_antiderivative(f: ExprLike, x: Symbol) -> Optional[Expr]:
     >>> x = symbols('x')
     >>> curve_antiderivative(1/(x*sqrt(1 - x**3)), x)
     -log((x**3 - 2*sqrt(1 - x**3) - 2)/(2*x**3))/3
+
+    With parameters, an antiderivative only when the Hermite reduction
+    leaves nothing to integrate (valid for the values of the parameters
+    at which it is defined):
+
+    >>> a = symbols('a')
+    >>> curve_antiderivative(1/(sqrt(x + a) + sqrt(x - a)), x)
+    (a*sqrt(-a + x) + a*sqrt(a + x) - x*sqrt(-a + x) + x*sqrt(a + x))/(3*a)
     """
+    if _has_parameters(f, x):
+        from .curves_parametric import parametric_curve_antiderivative
+        return parametric_curve_antiderivative(f, x)
     try:
         result = integrate_on_curve(f, x)
         if result.nonelementary is not False or result.remainder is not None:
@@ -1484,7 +1528,20 @@ def is_nonelementary_on_curve(f: ExprLike, x: Symbol) -> Optional[bool]:
     >>> x = symbols('x')
     >>> is_nonelementary_on_curve(x/sqrt(1 - x**3), x)
     True
+
+    With parameters the verdict is for generic values of the parameters:
+    ``True`` by the criterion at infinity or a nonzero differential of the
+    first kind, ``None`` when residues are left (the logarithmic part is
+    not computed with parameters).
+
+    >>> from sympy_extras.core import Rational
+    >>> a = symbols('a')
+    >>> is_nonelementary_on_curve((x**2 - a)**Rational(1, 3), x)
+    True
     """
+    if _has_parameters(f, x):
+        from .curves_parametric import is_nonelementary_on_parametric_curve
+        return is_nonelementary_on_parametric_curve(f, x)
     try:
         result = integrate_on_curve(f, x)
     except ValueError:

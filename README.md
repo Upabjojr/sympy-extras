@@ -1466,6 +1466,7 @@ sympy_extras/
         trager_sympy.py      the SymPy face of trager
         curves.py            Trager's algorithm on a general curve (several or nested radicals) (native)
         curves_sympy.py      the SymPy face of curves
+        curves_parametric.py Trager's Hermite reduction and criteria on a general curve with parameters (native)
         curves_torsion.py    the torsion of the Jacobian of a curve by reduction modulo primes (native)
         summability.py       Abel, Cesàro and Gaussian means of divergent oscillatory integrals (native)
         summability_sympy.py the SymPy face of summability

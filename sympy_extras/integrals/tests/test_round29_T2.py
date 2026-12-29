@@ -12,6 +12,8 @@ points."""
 from __future__ import annotations
 
 import random
+import subprocess
+import sys
 from fractions import Fraction
 
 from sympy_extras._numeric import reliable_complex
@@ -22,12 +24,18 @@ from sympy_extras.core.numbers import I
 from sympy_extras.core.power import pow
 from sympy_extras.functions import sqrt
 from sympy_extras.integrals import curves
-from sympy_extras.integrals.curves import curve_antiderivative, integrate_on_curve, is_nonelementary_on_curve
+from sympy_extras.integrals.curves import (curve_antiderivative, curve_reduce, integrate_on_curve,
+                                           is_nonelementary_on_curve)
+from sympy_extras.integrals.curves_parametric import ParametricIntegrand, integrate_on_parametric_curve
 from sympy_extras.integrals.curves_torsion import (LogarithmField, class_number, combined_bound, genus_of_orders,
                                                    l_polynomial, rational_places, reduce_curve, torsion_bound)
 from sympy_extras.polys.domains.galoisfield import GaloisField
 
 x = Symbol('x')
+a = Symbol('a')
+
+#: values of the parameter: positive, negative, complex
+PARAMETER_VALUES = [Rational(3, 2), Rational(-2), Rational(1, 2) + I]
 
 #: y^2 = x^3 + 1
 CUBIC = [[Fraction(1)], [], [Fraction(-1), Fraction(0), Fraction(0), Fraction(-1)]]
@@ -58,13 +66,15 @@ def _brute_force(f: list[int], index: int, p: int, k: int) -> int:
     return count
 
 
-def _vanishes(e: Expr) -> None:
-    """``e`` is zero at real points of both signs and at complex points."""
+def _vanishes(e: Expr, values: dict[Symbol, Expr] | None = None) -> None:
+    """``e`` is zero at real points of both signs and at complex points
+    (with the parameters at ``values``)."""
     rng = random.Random(5)
     checked = 0
+    fixed: dict[Symbol, Expr] = {} if values is None else values
     for _ in range(30):
         point = Rational(rng.randint(-300, 300), 100)
-        value = reliable_complex(e, 30, {x: point})
+        value = reliable_complex(e, 30, {x: point, **fixed})
         if value is None:
             continue
         assert abs(value) < 1e-15, (e, point, value)
@@ -73,7 +83,7 @@ def _vanishes(e: Expr) -> None:
             break
     assert checked > 0, e
     for complex_point in [Rational(1, 3) + I / 2, -Rational(7, 5) + 2 * I]:
-        value = reliable_complex(e, 30, {x: complex_point})
+        value = reliable_complex(e, 30, {x: complex_point, **fixed})
         if value is not None:
             assert abs(value) < 1e-15, (e, complex_point, value)
 
@@ -208,3 +218,96 @@ def test_torsion_divisors_are_still_found() -> None:
         F = curve_antiderivative(f, x)
         assert F is not None, f
         _vanishes(diff(F, x) - f)
+
+
+def _vanishes_for_parameters(e: Expr) -> None:
+    for value in PARAMETER_VALUES:
+        _vanishes(e, {a: value})
+
+
+def test_parametric_antiderivatives() -> None:
+    # Before: None (ValueError "parameters are not supported on a general
+    # curve"). Two square roots of y^4 - 4 x y^2 + 4 a^2 = 0 (genus 0),
+    # and a cube root whose integrand is an exact derivative.
+    for f in [1 / (sqrt(x + a) + sqrt(x - a)), x**2 / pow(x**3 + a, Rational(1, 3))]:
+        F = curve_antiderivative(f, x)
+        assert F is not None, f
+        _vanishes_for_parameters(diff(F, x) - f)
+        assert is_nonelementary_on_curve(f, x) is False
+
+
+def test_parametric_hermite_reduction() -> None:
+    # Before: None. The elementary part of the Hermite reduction over
+    # Q(a) and the integrand left, f = F' + h; the residues of h are left
+    # undecided (the logarithmic part is not computed with parameters).
+    for f in [pow(x**3 + a, Rational(1, 3)) / x**2, pow(x**3 + a, Rational(2, 3)) / x**3,
+              sqrt(a * x**2 + x)]:
+        found = curve_reduce(f, x)
+        assert found is not None, f
+        F, h = found
+        assert F != 0 and h != 0
+        _vanishes_for_parameters(diff(F, x) + h - f)
+        assert is_nonelementary_on_curve(f, x) is None
+        assert curve_antiderivative(f, x) is None
+
+
+def test_parametric_criterion_at_infinity() -> None:
+    # Before: None. x/(x^4 + a)^(1/4): after the Hermite reduction in a
+    # basis normal at infinity, h z^2 is not integral at infinity (z =
+    # 1/(x - N)), so the integral is not elementary for generic a
+    # (Trager's thesis, ch. 2; Bronstein's tutorial, section 2). Chebyshev
+    # agrees: x^m (a + x^n)^p with u = x^2 is u^0 (a + u^2)^(-1/4), and
+    # 1/2, -1/4 and 1/4 are no integers.
+    f = x / pow(x**4 + a, Rational(1, 4))
+    assert is_nonelementary_on_curve(f, x) is True
+    result = integrate_on_parametric_curve(f, x)
+    assert result.reason == 'pole at infinity'
+    _vanishes_for_parameters(diff(result.elementary_part(), x) + result.remainder_expr() - f)
+
+
+def test_parametric_differential_of_the_first_kind() -> None:
+    # Before: None. (x^2 - a)^(1/3) = 3 x y/5 + (-2 a/5)/y^2 with y^3 =
+    # x^2 - a: dx/y^2 = 3 dy/(2 x) on the elliptic curve x^2 = y^3 + a is
+    # holomorphic, a nonzero differential of the first kind, whose integral
+    # is not elementary (Liouville: dv + sum c_i du_i/u_i without poles
+    # forces v and the u_i constant; Risch 1970, Trager's thesis ch. 6).
+    # The test: the residues vanish exactly when A^n lies in D O.
+    # Chebyshev agrees: 1/2, 1/3 and 5/6 are no integers.
+    f = pow(x**2 - a, Rational(1, 3))
+    assert is_nonelementary_on_curve(f, x) is True
+    result = integrate_on_parametric_curve(f, x)
+    assert result.reason == 'first kind'
+    _vanishes_for_parameters(diff(result.elementary_part(), x) + result.remainder_expr() - f)
+
+
+def test_parametric_refusals() -> None:
+    # a radical of the parameter alone, and a curve whose constants are
+    # larger than Q(a) (y^2 = a x^2 is not absolutely irreducible): no
+    # answer rather than one read off the wrong places
+    for f in [sqrt(a) * sqrt(x), sqrt(a * x**2) / (x + 1)]:
+        assert curve_reduce(f, x) is None
+        assert is_nonelementary_on_curve(f, x) is None
+    A = ParametricIntegrand(1 / (sqrt(x + a) + sqrt(x - a)), x)
+    assert A.parameters == [a]
+
+
+_NATIVE = r'''
+import sys
+from sympy_extras.core import symbols, Rational
+from sympy_extras.functions import sqrt
+from sympy_extras.integrals.curves import is_nonelementary_on_curve, curve_antiderivative
+assert 'sympy' not in sys.modules
+x, a = symbols('x a')
+assert is_nonelementary_on_curve((x**2 - a)**Rational(1, 3), x) is True
+assert curve_antiderivative(1/(sqrt(x + a) + sqrt(x - a)), x) is not None
+assert is_nonelementary_on_curve(1/((x - 2)*(x**3 + 1)**Rational(1, 3)), x) is True
+print('SYMPY' if 'sympy' in sys.modules else 'FREE')
+'''
+
+
+def test_native_modules_do_not_load_sympy() -> None:
+    # curves_parametric and curves_torsion are native: the parametric
+    # Hermite reduction and the torsion bound run without SymPy
+    out = subprocess.run([sys.executable, '-c', _NATIVE], capture_output=True, text=True, timeout=900)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip().splitlines()[-1] == 'FREE', out.stdout

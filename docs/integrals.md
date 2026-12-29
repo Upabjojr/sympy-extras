@@ -1206,7 +1206,27 @@ The last integral was undecided before the torsion test: the residue
 divisors at the three places above `x = 2` live over `K = Q(zeta,
 9**(1/3))`, the class numbers of `x**3 + y**3 = 1` modulo 61, 67 and 73
 (63, 63, 81) bound the torsion of `J(K)` by 9, and neither the divisors
-nor their multiples 3 and 9 are principal. Fields of degree eight and more (three square roots, a square root with
+nor their multiples 3 and 9 are principal.
+
+With parameters (symbols other than `x`) the curve is taken over the
+field of the rational functions of the parameters
+(`sympy_extras.integrals.curves_parametric`): the Hermite reduction,
+Trager's criterion at infinity and the test for a differential of the
+first kind give answers for generic values of the parameters; the
+logarithmic part is not computed with parameters, and such integrals are
+undecided (see "Parameters on a general curve" in docs/conventions.md).
+
+```python
+>>> from sympy_extras.integrals.curves import curve_reduce
+>>> a = symbols('a')
+>>> is_nonelementary_on_curve((x**2 - a)**Rational(1, 3), x)
+True
+>>> curve_reduce((x**3 + a)**Rational(1, 3)/x**2, x)
+(-(a + x**3)**(1/3)/x, x/(a + x**3)**(2/3))
+
+```
+
+Fields of degree eight and more (three square roots, a square root with
 a fourth root) are slow: the integral basis by Trager's Round 2
 algorithm and the arithmetic of the branches in large number fields take
 minutes in pure Python, where degree four takes seconds; the answers

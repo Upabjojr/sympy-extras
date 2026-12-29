@@ -24,6 +24,20 @@ remove public functions. Breaking changes are listed here when they happen.
   1)**Rational(1, 3)), x)` is now `True` (it was `None`, undecided after
   twelve multiples, in 5 s; now 1.5 s). The fixed search remains when no
   two good primes are found within the limits (`p**g <= 40000`).
+- Parameters on a general curve: `curve_reduce`, `curve_antiderivative`
+  and `is_nonelementary_on_curve` take integrands with symbols other than
+  `x` (they returned `None`, "parameters are not supported on a general
+  curve"), through the new module
+  `sympy_extras.integrals.curves_parametric`: the Hermite reduction over
+  `Q(a, b, ...)`, Trager's criterion at infinity and the test for a
+  differential of the first kind (`A**n` in `D*O`), for generic values
+  of the parameters (docs/conventions.md, "Parameters on a general
+  curve"). `curve_antiderivative(1/(sqrt(x + a) + sqrt(x - a)), x)` is
+  `((x + a)**(3/2) - (x - a)**(3/2))/(3*a)` and
+  `is_nonelementary_on_curve((x**2 - a)**Rational(1, 3), x)` is `True`.
+  The logarithmic part is not computed with parameters: those integrals
+  stay undecided (`None`), and `integrate_on_curve` still refuses
+  parameters.
 
 ### Fixed (known bugs, batch 34)
 
