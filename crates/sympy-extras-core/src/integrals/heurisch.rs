@@ -1077,6 +1077,9 @@ fn itermonomials(v: &[Basic], bound: i64) -> PolyResult<Vec<Basic>> {
     let mut monomials: Vec<Basic> = Vec::new();
     fn combos(v: &[Basic], start: usize, left: i64, chosen: &mut Vec<Basic>, out: &mut Vec<Basic>) -> PolyResult<()> {
         if left == 0 {
+            // (the Python's alarm interrupts the list: millions of monomials for
+            // exp(-4*x**2 - 7*x)/(x - 2)**4 took all the memory)
+            crate::timeout::check()?;
             out.push(crate::core::mul::mul(chosen)?);
             return Ok(());
         }

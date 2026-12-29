@@ -2487,9 +2487,20 @@ pub(crate) fn permutations(t: &[Int]) -> Vec<Vec<Int>> {
 }
 
 /// The permutations of `t` with the signs of their nonzero entries changed
-/// in every way.
+/// in every way, each tuple once. Two permutations which differ only in signs
+/// (of `(1, -1)`: `(1, -1)` and `(-1, 1)`) have the same sign changes, so only
+/// the first one is expanded (sympy/sympy#32079 UI5: `(1, -1)` gave 8 tuples,
+/// 4 of them repeated).
 pub fn signed_permutations(t: &[Int]) -> Vec<Vec<Int>> {
-    permutations(t).iter().flat_map(|p| permute_signs(p)).collect()
+    let mut seen: HashSet<Vec<Int>> = HashSet::new();
+    let mut result: Vec<Vec<Int>> = Vec::new();
+    for p in permutations(t) {
+        let magnitudes: Vec<Int> = p.iter().map(|v| if sign(v) < 0 { -v } else { v.clone() }).collect();
+        if seen.insert(magnitudes) {
+            result.extend(permute_signs(&p));
+        }
+    }
+    result
 }
 
 /// Whether a value contradicts the assumptions on its unknown
@@ -3110,6 +3121,13 @@ mod tests {
         assert_eq!(
             signed_permutations(&t[..2]),
             [[0, 1], [0, -1], [1, 0], [-1, 0]].map(|v| v.map(int).to_vec()).to_vec()
+        );
+        // sympy/sympy#32079 UI5: 8 tuples, 4 of them repeated
+        assert_eq!(
+            signed_permutations(&[1, -1].map(int)),
+            [[1, -1], [-1, -1], [1, 1], [-1, 1]]
+                .map(|v| v.map(int).to_vec())
+                .to_vec()
         );
     }
 }

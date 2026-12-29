@@ -548,6 +548,18 @@ fn riccati(equation: &Basic, f: &Basic) -> R2 {
     let mut solutions: Option<Vec<Basic>> = attempt(|| crate::solvers::special::special_solutions(&linear, &w))?
         .flatten()
         .filter(|v| !v.is_empty());
+    if solutions.is_none() {
+        // a single hyperexponential solution, found by an exhaustive search: the second solution is not
+        // hyperexponential, it is u1 times an integral (Kovacic's first case), kept unevaluated when it has
+        // no closed form. dsolve_linear tried that integral twice up to the time limit and gave up:
+        // y' = y + 2*y**2 + c(x), with the rational solution -2*x - 2 - 1/(x - 2), gave no solution after
+        // 274 s (sympy/sympy#32046 DR9)
+        if let Some(single) = attempt(|| single_hyperexponential(&linear, &w))?.flatten() {
+            if let Some(unevaluated) = riccati_with_integral(&single, a, b, &x)? {
+                return Ok(Some(eq(f, &unevaluated)));
+            }
+        }
+    }
     if solutions.as_ref().map_or(0, |v| v.len()) < 2 {
         // one special solution only: the basis of dsolve_linear when it has two (at k = -3, y' = x*y**2 -
         // 2*y + 1/(x + 1) has u'' - (1/x - 2)*u' + x*u/(x + 1) = 0, whose only special solution is a
@@ -605,6 +617,77 @@ fn second_solution(u1: &Basic, a: &Basic, b: &Basic, x: &Basic) -> R2 {
         Some(v) if v != Basic::zero() => Ok(Some(mul(&[u1.clone(), v])?)),
         _ => Ok(None),
     }
+}
+
+/// The hyperexponential solution of the second order linear equation `linear`
+/// in `w` when it has exactly one up to constant factors, found by an
+/// exhaustive search ([`crate::solvers::linear_ode::hyperexponential_search`]);
+/// `None` otherwise (none, two, or a search which may have missed one)
+/// (`_single_hyperexponential`).
+fn single_hyperexponential(linear: &Basic, w: &Basic) -> R2 {
+    use crate::solvers::linear_ode::{hyperexponential_search, LinearOperator};
+    let (found, complete) = hyperexponential_search(&LinearOperator::from_equation(linear, w)?, 200)?;
+    if found.len() != 1 || !complete {
+        return Ok(None);
+    }
+    Ok(found.into_iter().next())
+}
+
+/// `(R, E)` with `u = R*exp(E)` for a hyperexponential `u` written as a
+/// product of a rational function and exponentials; `None` for another form
+/// (`_rational_and_exponent`).
+fn rational_and_exponent(u: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
+    let is_exp = |e: &Basic| matches!(e.head(), Head::Function(Function::Exp));
+    let mut rational: Vec<Basic> = Vec::new();
+    let mut exponents: Vec<Basic> = Vec::new();
+    let factors: Vec<Basic> = if u.is_mul() { u.args().to_vec() } else { vec![u.clone()] };
+    for factor in factors {
+        if is_exp(&factor) {
+            exponents.push(factor.args()[0].clone());
+        } else if factor.is_pow() && is_exp(&factor.args()[0]) && factor.args()[1].is_integer_value() {
+            exponents.push(mul(&[factor.args()[1].clone(), factor.args()[0].args()[0].clone()])?);
+        } else if is_rational_function(&factor, x) {
+            rational.push(factor);
+        } else {
+            return Ok(None);
+        }
+    }
+    Ok(Some((normal(&mul(&rational)?)?, expand(&add(&exponents)?)?)))
+}
+
+/// The general solution `y1 - C1*w/(a*(1 + C1*V))` of the Riccati equation
+/// whose linear equation has the single hyperexponential solution `u1`
+/// ([`riccati`]): `y1 = -u1'/(a*u1)` is its rational solution, `w = W/u1**2`
+/// with the Wronskian `W = a*exp(Integral(b))`, and `V = Integral(w)`, the
+/// second solution `u1*V` of the linear equation by reduction of order. Only
+/// when `V` has no closed form, kept unevaluated (with a closed form the basis
+/// of [`riccati`] writes the solution); `None` otherwise
+/// (`_riccati_with_integral`).
+fn riccati_with_integral(u1: &Basic, a: &Basic, b: &Basic, x: &Basic) -> R2 {
+    let closed = |e: &Basic| crate::integrals::indefinite::closed_antiderivative(e, x, false, false, None);
+    let parts: Option<(Basic, Basic)> = rational_and_exponent(u1, x)?;
+    let integral: Option<Basic> = if *b == Basic::zero() {
+        Some(Basic::zero())
+    } else {
+        closed(b)?
+    };
+    let (Some((r, e)), Some(integral)) = (parts, integral) else {
+        return Ok(None);
+    };
+    let slope: Basic = add(&[diff(&r, x, 1)?, mul(&[r.clone(), diff(&e, x, 1)?])?])?;
+    let y1: Basic = normal(&div(&neg(&slope)?, &mul(&[a.clone(), r.clone()])?)?)?;
+    let exponent: Basic = expand(&sub(&integral, &mul(&[int(2), e])?)?)?;
+    let w: Basic = div(
+        &mul(&[a.clone(), exp(&exponent)?])?,
+        &pow(&crate::polys::polytools::factor(&r, &[], false, true)?, &int(2))?,
+    )?;
+    if closed(&w)?.is_some() {
+        return Ok(None);
+    }
+    let c1: Basic = symbol("C1");
+    let v: Basic = crate::integrals::integral::integral(&w, x, None)?;
+    let denominator: Basic = mul(&[a.clone(), add(&[int(1), mul(&[c1.clone(), v])?])?])?;
+    Ok(Some(sub(&y1, &div(&mul(&[c1, w])?, &denominator)?)?))
 }
 
 /// The candidates `(g(x), h(t))` of a new variable `t = g(x)`, with `x =
@@ -1573,6 +1656,32 @@ mod tests {
         assert_eq!(value(Function::Cos), "sqrt(1 - z**2)");
         assert_eq!(value(Function::Tan), "z/sqrt(1 - z**2)");
         assert_eq!(composition(Function::Sin, &z).unwrap(), None);
+    }
+
+    #[test]
+    fn riccati_with_an_integral_without_closed_form() {
+        // y' = y + 2*y**2 + c(x) with the rational solution -2*x - 2 - 1/(x - 2) (sympy/sympy#32046 DR9)
+        let (x, f, p) = unknown();
+        let polynomial = |c: &[i64]| {
+            let terms: Vec<Basic> = (0i64..)
+                .zip(c)
+                .map(|(k, v)| mul(&[int(*v), pow(&x, &int(k)).unwrap()]).unwrap())
+                .collect();
+            add(&terms).unwrap()
+        };
+        let c: Basic = div(&polynomial(&[-19, -15, 8, 18, -8]), &polynomial(&[4, -4, 1])).unwrap();
+        let square: Basic = mul(&[int(2), pow(&f, &int(2)).unwrap()]).unwrap();
+        let equation: Basic = sub(&p, &add(&[f.clone(), square, c]).unwrap()).unwrap();
+        let _guard = crate::settings::configure(&crate::settings::Changes {
+            timeout: Some(3.0),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            riccati_ode(&equation, &f, true).unwrap().unwrap().to_string(),
+            "Eq(y(x), -2*C1*exp(-4*x**2 - 7*x)/((x - 2)**4*(2*C1*Integral(2*exp(-4*x**2 - 7*x)/(x - 2)**4, x) + \
+             2)) + (-2*x**2 + 2*x + 3)/(x - 2))"
+        );
     }
 
     #[test]

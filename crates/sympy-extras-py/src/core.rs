@@ -9097,7 +9097,26 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             };
             let timeout = od::default_timeout();
             match a[0].to_string().as_str() {
-                "riccati_ode" => opt(fo::riccati_ode(&a[1], &a[2], flag(&a[3])).map_err(e)?),
+                // rational_riccati(r, x) -> Tuple of solutions; hyperexponential_search(equation, f) ->
+                // Tuple(Tuple of solutions, whether the search was exhaustive)
+                "rational_riccati" => {
+                    tuple(sympy_extras_core::solvers::kovacic::rational_riccati(&a[1], &a[2]).map_err(e)?)
+                }
+                "hyperexponential_search" => {
+                    use sympy_extras_core::solvers::linear_ode as lo;
+                    let operator = lo::LinearOperator::from_equation(&a[1], &a[2]).map_err(e)?;
+                    let (found, complete) = lo::hyperexponential_search(&operator, 200).map_err(e)?;
+                    tuple(vec![tuple(found), boolean(complete)])
+                }
+                // (equation, y, special_values[, the time limit in seconds, an integer])
+                "riccati_ode" => {
+                    let changes = sympy_extras_core::settings::Changes {
+                        timeout: a.get(4).map(|b| number(b) as f64),
+                        ..Default::default()
+                    };
+                    let _guard = sympy_extras_core::settings::configure(&changes).map_err(e)?;
+                    opt(fo::riccati_ode(&a[1], &a[2], flag(&a[3])).map_err(e)?)
+                }
                 "dsolve_first_order" => opt(fo::dsolve_first_order(&a[1], &a[2], flag(&a[3])).map_err(e)?),
                 "bernoulli_relation" => opt(fo::bernoulli_relation(&a[1], &a[2]).map_err(e)?),
                 "riccati_by_substitution" => opt(fo::riccati_by_substitution(&a[1], &a[2]).map_err(e)?),
