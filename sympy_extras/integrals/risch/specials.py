@@ -129,7 +129,8 @@ __all__ = ['SpecialPrime', 'linear_special_point', 'degree_one_special_primes', 
            'cancellation_degree',
            'special_orders', 'special_denom_degree_one', 'prde_special_denom_degree_one',
            'linear_cancellation_degree', 'linear_bound_degree', 'has_sqrt_minus_one', 'is_base_level',
-           'riccati_normal_form', 'kovacic_excludes_degree_two', 'constant_coefficient_specials']
+           'riccati_normal_form', 'kovacic_excludes_degree_two', 'constant_coefficient_specials',
+           'special_primes_and_others', 'other_cancellation_order']
 
 #: a fraction of the tower (numerator, denominator)
 Fraction2 = tuple[TowerPoly, TowerPoly]
@@ -692,8 +693,112 @@ def special_orders(a: TowerPoly, ba: TowerPoly, bd: TowerPoly, cs: Sequence[Frac
     return (n, nb, nc)
 
 
+def special_primes_and_others(DE: DifferentialExtension, *polys: TowerPoly
+                              ) -> tuple[list[SpecialPrime], list[TowerPoly]]:
+    """
+    All the special irreducible polynomials of ``DE.t``, all of the first
+    kind: those of degree one (:func:`degree_one_special_primes`) and, for
+    ``Dt == eta*P(t)`` with constant coefficients over ``C(x)``, the factors
+    of ``P`` whose roots are not in the field
+    (:func:`constant_coefficient_specials`). ``NotImplementedError`` when
+    they are not known.
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.integrals.risch.risch import DifferentialExtension
+    >>> from sympy_extras.integrals.risch.tower import TowerPoly
+    >>> from sympy_extras.integrals.risch.specials import special_primes_and_others
+    >>> x, t = symbols('x t')
+    >>> special_primes_and_others(DifferentialExtension.manual([TowerPoly.from_expr(1, x),
+    ...     TowerPoly.from_expr(t**4 - 2*t, t)]))
+    ([SpecialPrime(TowerPoly(t, t))], [TowerPoly(t**3 - 2, t)])
+    """
+    try:
+        return (degree_one_special_primes(DE, *polys), [])
+    except NotImplementedError:
+        found = constant_coefficient_specials(DE) if DE.case == 'other_nonlinear' else None
+        if found is None:
+            raise
+        return found
+
+
+def other_cancellation_order(f: TowerPoly, p: TowerPoly, DE: DifferentialExtension) -> Optional[int]:
+    """
+    For a special irreducible ``p`` of degree 2 or more with constant
+    coefficients, a factor of ``P`` in ``Dt == eta*P(t)`` over ``C(x)``
+    (``eta == Du``, ``u`` in ``C(x)``), and ``f`` in ``k[t]`` read modulo
+    ``p`` (an element of the residue field ``K == C(x)[t]/(p) ==
+    C(theta)(x)``, ``theta`` a constant root of ``p``): the only integer
+    ``m`` for which ``f - m*s`` can be a logarithmic derivative in ``K*``,
+    ``s == (Dp/p) mod p``, or ``None`` when there is none.
+
+    ``D`` acts on ``K`` coefficientwise (``Dt`` is 0 modulo ``p``). A
+    logarithmic derivative in ``K*`` is, at each embedding ``theta ->
+    theta_i`` into ``Cbar(x)``, one in ``Cbar(x)``, which has no part left
+    by the simple part of Hermite's reduction (its integral is a sum of
+    logarithms). The components ``f_j`` (``f == Sum(f_j*theta**j)``) and
+    ``s_j == eta*kappa_j`` (``kappa_j`` constants) give, by the
+    invertibility of Vandermonde's matrix of the ``theta_i``, ``f_j - h_j
+    == m*eta*kappa_j`` for every ``j``, ``h_j`` the simple part of
+    ``f_j``; this determines ``m`` (``s != 0``). It is a necessary
+    condition only: the candidate is used as a bound, which is then looser
+    but sound, as in :func:`cancellation_degree`.
+    """
+    from .risch import hermite_reduce
+    s = derivation(p, DE).exquo(p).rem(p)
+    f = f.rem(p)
+    x = DE.T[0]
+    level = DE.level
+    try:
+        while len(DE.T) + DE.level > 0:
+            DE.decrement_level()
+        candidate: Optional[RationalFunction] = None
+        for j in range(p.degree()):
+            fa, fd = frac_in(f.nth(j), x, cancel=True)
+            _, (ha, hd), _ = hermite_reduce(fa, fd, DE)
+            rest = f.nth(j) - ha.as_element()/hd.as_element()
+            sj = s.nth(j)
+            if sj.is_zero:
+                if not rest.is_zero:
+                    return None
+                continue
+            m = rest/sj
+            if m.has(x):
+                return None
+            if candidate is None:
+                candidate = m
+            elif candidate != m:
+                return None
+    finally:
+        while DE.level < level:
+            DE.increment_level()
+    if candidate is None:
+        return None
+    q = candidate.as_fraction()
+    if q is None or q.denominator != 1:
+        return None
+    return q.numerator
+
+
+def _other_orders(a: TowerPoly, ba: TowerPoly, bd: TowerPoly, cs: Sequence[Fraction2], p: TowerPoly,
+                  DE: DifferentialExtension) -> tuple[Degree, Degree, Degree]:
+    """:func:`special_orders` at a special irreducible ``p`` of degree 2 or
+    more with constant coefficients (:func:`other_cancellation_order`)."""
+    t = DE.t
+    nb = order_at(ba, p, t) - order_at(bd, p, t)
+    nc = min([order_at(ca, p, t) - order_at(cd, p, t) for ca, cd in cs], default=OO)
+    n = min(0, nc - min(0, nb))
+    if nb == 0:
+        # f == -b/a modulo p, through the inverse of bd*a modulo p
+        f = -(ba*(bd*a).invert(p)).rem(p)
+        m = other_cancellation_order(f, p, DE)
+        if m is not None:
+            n = min(n, m)
+    return (n, nb, nc)
+
+
 def special_denom_degree_one(a: TowerPoly, ba: TowerPoly, bd: TowerPoly, ca: TowerPoly, cd: TowerPoly,
-                             primes: Sequence[SpecialPrime], DE: DifferentialExtension
+                             primes: Sequence[SpecialPrime], DE: DifferentialExtension,
+                             others: Sequence[TowerPoly] = ()
                              ) -> tuple[TowerPoly, TowerPoly, TowerPoly, TowerPoly]:
     """
     The special part of the denominator (``RdeSpecialDenomExp`` of Section
@@ -702,7 +807,10 @@ def special_denom_degree_one(a: TowerPoly, ba: TowerPoly, bd: TowerPoly, ca: Tow
     ``a`` in ``k[t]`` prime to them and ``b``, ``c`` in ``k<t>``, return
     ``(A, B, C, h)`` with ``A``, ``B``, ``C``, ``h`` in ``k[t]`` such that
     for any solution ``q`` in ``k<t>`` of ``a*Dq + b*q == c``, ``r == q*h``
-    is in ``k[t]`` and satisfies ``A*Dr + B*r == C``.
+    is in ``k[t]`` and satisfies ``A*Dr + B*r == C``. ``others`` are
+    special irreducible polynomials of higher degree with constant
+    coefficients (:func:`special_primes_and_others`), treated the same way
+    with :func:`other_cancellation_order`.
     """
     a, ba, bd, ca, cd = (_in_t(p, DE) for p in (a, ba, bd, ca, cd))
     one = TowerPoly.one(DE.t)
@@ -713,6 +821,12 @@ def special_denom_degree_one(a: TowerPoly, ba: TowerPoly, bd: TowerPoly, ca: Tow
         pN = pN*prime.p**N
         pn = pn*prime.p**-n
         dsum = dsum + prime.dp_over_p.mul_ground(n)
+    for other in others:
+        n, nb, nc = _other_orders(a, ba, bd, [(ca, cd)], other, DE)
+        N = max(0, -nb, n - nc)
+        pN = pN*other**N
+        pn = pn*other**-n
+        dsum = dsum + derivation(other, DE).exquo(other).mul_ground(n)
     # q == r/h: a*Dr + (b - a*Dh/h)*r == c*h with Dh/h == -Sum(n*Dp/p),
     # multiplied by p**N to clear the denominators of b and c*h
     A = a*pN
@@ -722,7 +836,8 @@ def special_denom_degree_one(a: TowerPoly, ba: TowerPoly, bd: TowerPoly, ca: Tow
 
 
 def prde_special_denom_degree_one(a: TowerPoly, ba: TowerPoly, bd: TowerPoly, G: Sequence[Fraction2],
-                                  primes: Sequence[SpecialPrime], DE: DifferentialExtension
+                                  primes: Sequence[SpecialPrime], DE: DifferentialExtension,
+                                  others: Sequence[TowerPoly] = ()
                                   ) -> tuple[TowerPoly, TowerPoly, list[Fraction2], TowerPoly]:
     """
     The parametric version of :func:`special_denom_degree_one`
@@ -742,6 +857,12 @@ def prde_special_denom_degree_one(a: TowerPoly, ba: TowerPoly, bd: TowerPoly, G:
         pN = pN*prime.p**N
         pn = pn*prime.p**-n
         dsum = dsum + prime.dp_over_p.mul_ground(n)
+    for other in others:
+        n, nb, _ = _other_orders(a, ba, bd, G, other, DE)
+        N = max(0, -nb)
+        pN = pN*other**N
+        pn = pn*other**-n
+        dsum = dsum + derivation(other, DE).exquo(other).mul_ground(n)
     A = a*pN
     B = (ba*pN).exquo(bd) + a*dsum*pN
     GG = [(ga*pN*pn).cancel(gd, include=True) for ga, gd in G]

@@ -215,8 +215,10 @@ def prde_special_denom(a: TowerPoly, ba: TowerPoly, bd: TowerPoly, G: list[Fract
     with sqrt(-1) in the field and the nonlinear monomials whose special
     polynomials are known to be of degree one and of the first kind, the
     special polynomials are treated as t is in the hyperexponential case
-    (:func:`~.specials.prde_special_denom_degree_one`); a nonlinear monomial
-    whose special polynomials are not known raises ``NotImplementedError``.
+    (:func:`~.specials.prde_special_denom_degree_one`), and so are those of
+    higher degree with constant coefficients (t**3 - 2, t**2 - a over
+    C(x)); a nonlinear monomial whose special polynomials are not known
+    raises ``NotImplementedError``.
 
     This is ``ParamRdeSpecialDenomExp`` and ``ParamRdeSpecialDenomTan``
     from Section 7.1 of Bronstein's book.
@@ -233,11 +235,11 @@ def prde_special_denom(a: TowerPoly, ba: TowerPoly, bd: TowerPoly, G: list[Fract
     if case == 'exp':
         p = TowerPoly.monomial(DE.t, 1)
     elif case in ('tan', 'other_linear', 'other_nonlinear'):
-        from .specials import has_sqrt_minus_one, degree_one_special_primes, prde_special_denom_degree_one
+        from .specials import has_sqrt_minus_one, special_primes_and_others, prde_special_denom_degree_one
         polys = [a, ba, bd] + [g for pair in G for g in pair]
         if case != 'tan' or has_sqrt_minus_one(DE, *polys):
-            primes = degree_one_special_primes(DE, *polys)
-            return prde_special_denom_degree_one(a, ba, bd, G, primes, DE)
+            primes, others = special_primes_and_others(DE, *polys)
+            return prde_special_denom_degree_one(a, ba, bd, G, primes, DE, others)
         p = TowerPoly.from_list([1, 0, 1], DE.t)
     elif case in ('primitive', 'base'):
         B = ba.quo(bd)

@@ -2091,11 +2091,13 @@ solutions of the Riccati equation, and there are at most two of them. For
 (over the field of the parameters when the coefficients have some: `t**2 -
 a**2` gives `t - a` and `t + a`); those of degree one are used, and those
 of degree two with rational coefficients through the roots with their
-square root, as for the Riccati monomials. Another factor (`t**3 - 2`,
-`t**2 - a`) is refused in the special part of a denominator, but not in the
-logarithmic part of an integral, where the logarithms of its factors over
-the closure come from the rational integral in `t` of `R(t)/p(t)` (`log(t**2
-- a)/2` for the integral of `t` with `Dt = t**2 - a`). For the other nonlinear monomials (`t**2 - x**2`, where Kovacic's
+square root, as for the Riccati monomials. Another factor `p` (`t**3 - 2`,
+`t**2 - a`) is used without its roots: the special denominators and the
+principal parts of integrals at `p` are computed in the residue field
+`C(x)[t]/(p)`, on which `D` acts coefficientwise (a linear differential
+system over `C(x)`), and the logarithms of its factors over the closure come
+from the rational integral in `t` of `R(t)/p(t)` (`log(t**2 - a)/2` for the
+integral of `t` with `Dt = t**2 - a`). For the other nonlinear monomials (`t**2 - x**2`, where Kovacic's
 case 1 is possible, `t**3 + x`, any monomial above another one), and when a
 special polynomial is of the second kind, the special part of the
 denominator raises `NotImplementedError`. It is never assumed that there is

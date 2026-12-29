@@ -392,8 +392,12 @@ def special_denom(a: TowerPoly, ba: TowerPoly, bd: TowerPoly, ca: TowerPoly, cd:
     (``'other_linear'``, Dt == eta*t + beta, whose only possible special
     polynomial is t - a0 with D(a0) == eta*a0 + beta) and the hypertangent
     monomials when sqrt(-1) is in the field (t - sqrt(-1) and
-    t + sqrt(-1)). For a nonlinear monomial whose special polynomials are
-    not known this raises ``NotImplementedError``.
+    t + sqrt(-1)); and the special polynomials of higher degree with
+    constant coefficients of ``Dt == eta*P(t)`` over ``C(x)`` (t**3 - 2,
+    t**2 - a), whose cancellation order is decided in the residue field
+    (:func:`~.specials.other_cancellation_order`). For a nonlinear monomial
+    whose special polynomials are not known this raises
+    ``NotImplementedError``.
 
     This constitutes step 2 of the outline given in the rde.py docstring.
 
@@ -406,10 +410,10 @@ def special_denom(a: TowerPoly, ba: TowerPoly, bd: TowerPoly, ca: TowerPoly, cd:
     if case == 'exp':
         p = _t(DE)
     elif case in ('tan', 'other_linear', 'other_nonlinear'):
-        from .specials import has_sqrt_minus_one, degree_one_special_primes, special_denom_degree_one
+        from .specials import has_sqrt_minus_one, special_primes_and_others, special_denom_degree_one
         if case != 'tan' or has_sqrt_minus_one(DE, a, ba, bd, ca, cd):
-            primes = degree_one_special_primes(DE, a, ba, bd, ca, cd)
-            return special_denom_degree_one(a, ba, bd, ca, cd, primes, DE)
+            primes, others = special_primes_and_others(DE, a, ba, bd, ca, cd)
+            return special_denom_degree_one(a, ba, bd, ca, cd, primes, DE, others)
         p = _t2_1(DE)
     elif case in ('primitive', 'base'):
         B = ba.quo(bd)
@@ -722,6 +726,12 @@ def no_cancel_b_small(b: TowerPoly, c: TowerPoly, n: Degree, DE: DifferentialExt
         if m > 0:
             p = TowerPoly.monomial(DE.t, m, c.LC()/(DE.d.LC()*m))
         else:
+            if b.is_zero and c.degree(DE.t) == 0 and DE.case != 'base':
+                # Dq0 == c0 with q0 and c0 in k: the in-field integration
+                # over k, which Bronstein's "deg(b) != deg(c)" test would
+                # reject (b == 0 reaches here for a nonlinear t, e.g. after
+                # the special denominator t**3 - 2 of Dq + 3*t**2*q == c)
+                return (q, b, c)
             if b.degree(DE.t) != c.degree(DE.t):
                 raise NonElementaryIntegralException("deg(b) != deg(c) in "
                     "the m == 0 case of no_cancel_b_small().")

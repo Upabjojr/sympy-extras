@@ -25,9 +25,14 @@ remove public functions. Breaking changes are listed here when they happen.
   `recognize_derivative` and the integration use them instead of raising
   `NotImplementedError`; with parameters, `t**2 - a**2` has the special
   polynomials `t - a` and `t + a`. A cubic factor (`t**3 - 2`) or a
-  quadratic one with parameters (`t**2 - a`) is refused in a denominator,
-  but its logarithms are found (the integral of `t` is `log(t**2 - a)/2`
-  with `Dt = t**2 - a`).
+  quadratic one with parameters (`t**2 - a`) is handled in its residue
+  field (special denominators, principal parts of integrals: the integral
+  of `1/(t**3 - 2)` is `-x/3 - t/(6*(t**3 - 2))`), and its logarithms are
+  found (the integral of `t` is `log(t**2 - a)/2` with `Dt = t**2 - a`).
+- `solve_poly_rde` over a nonlinear monomial (the hypertangent too) with
+  `b == 0` solves `Dq0 == c0` in `k` at the degree 0 instead of reporting
+  no solution (Bronstein's `deg(b) != deg(c)` test): `Dq == x` over
+  `Q(x, tan(x))` gives `x**2/2`.
 - The cancellation case of the polynomial (parametric) Risch differential
   equation over a nonlinear monomial over `C(x)` without a constant root of
   `Dt` (`t**2 + x`, `t**3 - 2`, `t**2 - a`) is solved through the rational

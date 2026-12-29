@@ -21,12 +21,12 @@ from sympy_extras.core import Integer, Lambda, Rational
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import Function
 from sympy_extras.core.symbol import Symbol
-from sympy_extras.functions import airyai, airyaiprime, tanh
+from sympy_extras.functions import airyai, airyaiprime, exp, tanh
 from sympy_extras.interop import to_sympy
 from sympy_extras.integrals.risch.cancellation import prde_cancel_special
 from sympy_extras.integrals.risch.prde import param_poly_rischDE
 from sympy_extras.integrals.risch.ratsols import apply_operator, rational_solutions
-from sympy_extras.integrals.risch.rde import solve_poly_rde, special_denom
+from sympy_extras.integrals.risch.rde import rischDE, solve_poly_rde, special_denom
 from sympy_extras.integrals.risch.risch import (DifferentialExtension, NonElementaryIntegral,
                                                 NonElementaryIntegralException, _special_part_is_derivative,
                                                 derivation, frac_in, recognize_derivative, risch_integrate,
@@ -323,10 +323,23 @@ def test_integrate_constant_coefficients_of_higher_degree() -> None:
     # eta == 1 (Lagrange's interpolation, module nonlinear.py)
     ans, rest = risch_integrate_separate(x*t, x, tower(t**3 - 2, x*t))
     assert isinstance(rest, NonElementaryIntegral)
-    # a pole at the cubic special polynomial is refused (its Risch
-    # differential equations live in Q(2**(1/3))(x))
-    f = 1/(t**3 - 2)
-    raises(NotImplementedError, lambda: risch_integrate_separate(f, x, tower(t**3 - 2, f)))
+    # poles at the special polynomial t**3 - 2 (or t**2 - a): the principal
+    # parts solve Risch differential equations in the residue field
+    # Q(2**(1/3))(x), as a first order system over Q(x) of size 3 reduced to
+    # one equation of order 3 (NotImplementedError before)
+    for Dt, f in ((t**3 - 2, 1/(t**3 - 2)), (t**3 - 2, x/(t**3 - 2)), (t**2 - a, 1/(t**2 - a)),
+                  (t**2 - a, x/(t**2 - a)), (t**3 - 2, x/(t**3 - 2)**2 + (t**2 - 2*x)/(t**3 - 2))):
+        ans, rest = risch_integrate_separate(f, x, tower(Dt, f))
+        assert rest == 0
+        values = {a: Rational(3, 7)}
+        check_identity(ans.subs(values), f.subs(values), Dt.subs(values))
+    # 1/(x*(t**3 - 2)): the coefficient b of 1/(t**3 - 2) solves b' -
+    # 3*theta**2*b == 1/x at each root theta: a pole of b at 0 has a higher
+    # order on the left, and a polynomial b leaves -3*theta**2*b; no solution
+    # in Q(theta)(x), and it is unique (first kind): not elementary.
+    # Likewise 1/(t**3 - 2) when Dt == x*(t**3 - 2) (b' - 3*x*theta**2*b == 1).
+    for Dt, f in ((t**3 - 2, 1/(x*(t**3 - 2))), (x*(t**3 - 2), 1/(t**3 - 2))):
+        assert isinstance(risch_integrate_separate(f, x, tower(Dt, f))[1], NonElementaryIntegral)
 
 
 def test_constant_coefficients_with_parameters() -> None:
@@ -357,6 +370,49 @@ def test_constant_coefficients_with_parameters() -> None:
     c = derivation(q, DE) + bb*q
     sol = solve_poly_rde(bb, c, 2, DE)
     assert (derivation(sol, DE) + bb*sol - c).is_zero
+
+
+def test_special_denominator_at_higher_degree_special_polynomials() -> None:
+    # Dq + 3*t**2*q == c with Dt == t**3 - 2: D(1/(t**3 - 2)) == -3*t**2/(t**3
+    # - 2), so a solution may have t**3 - 2 in its denominator although c
+    # has it only once; the cancellation order -1 is found in the residue
+    # field Q(2**(1/3))(x) (rde.special_denom raised NotImplementedError
+    # before). Likewise t**2 - a, irreducible over Q(a)(x).
+    for Dt, b, q in ((t**3 - 2, 3*t**2, (x + t)/(t**3 - 2)), (t**3 - 2, 6*t**2, x/(t**3 - 2)**2),
+                     (t**3 - 2, 3*t**2 + x, (t + 1)/(t**3 - 2)), (x*(t**3 - 2), 3*x*t**2 + 1/x, 1/(t**3 - 2)),
+                     (t**2 - a, 2*t, x/(t**2 - a))):
+        DE = tower(Dt)
+        qa, qd = frac_in(F(q), t, cancel=True)
+        c = (qd*derivation(qa, DE) - qa*derivation(qd, DE)).as_element()/(qd*qd).as_element() + F(b)*F(q)
+        ba, bd = frac_in(F(b), t, cancel=True)
+        ca, cd = frac_in(c, t, cancel=True)
+        ya, yd = rischDE(ba, bd, ca, cd, DE)
+        assert (yd*derivation(ya, DE) - ya*derivation(yd, DE)).as_element()/(yd*yd).as_element() + \
+            F(b)*(ya.as_element()/yd.as_element()) == c
+    # integrals with exp(x) above t: u*(g + Dg) == D(u*g)
+    for Dt in (t**3 - 2, t**2 - a):
+        DE0 = tower(Dt)
+        for g in ((x + t)/Dt, x/Dt**2, t/Dt + x):
+            ga, gd = frac_in(F(g), t, cancel=True)
+            dg = (gd*derivation(ga, DE0) - ga*derivation(gd, DE0)).as_element()/(gd*gd).as_element()
+            fe = (F(g) + dg)*F(u)
+            fa, fd = frac_in(fe, u, cancel=True)
+            DE = DifferentialExtension.manual([X, P(Dt), TowerPoly.from_expr(u, u)],
+                                              Tfuncs=[Lambda(i, T(i)), Lambda(i, exp(i))], fa=fa, fd=fd)
+            ans, rest = risch_integrate_separate(fe.as_expr(), x, DE)
+            assert rest == 0
+            values = {a: Rational(3, 7)}
+            check_identity(ans.subs(values), fe.as_expr().subs(u, exp(x)).subs(values), Dt.subs(values))
+
+
+def test_no_cancel_b_small_with_b_zero() -> None:
+    # Dq == c0 with c0 in k at the degree 0, over a nonlinear monomial: the
+    # in-field integration over k. NonElementaryIntegralException ("deg(b)
+    # != deg(c) in the m == 0 case") before, for the hypertangent too.
+    assert solve_poly_rde(P(0), P(1), 0, tower(t**3 - 2)) == P(x)
+    assert solve_poly_rde(P(0), P(x), 0, tower(t**2 + 1)) == P(x**2/2)
+    # 1/x is not a derivative in Q(x)
+    raises(NonElementaryIntegralException, lambda: solve_poly_rde(P(0), P(1/x), 0, tower(t**2 + 1)))
 
 
 def test_integrate_linear_monomials() -> None:

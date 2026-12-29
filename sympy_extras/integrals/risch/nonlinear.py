@@ -164,13 +164,15 @@ def integrate_other_monomial(a: TowerPoly, d: TowerPoly, DE: DifferentialExtensi
                                   "not known." % (DE.t, DE.d.as_expr()))
     if found is not None:
         primes, others = found
-        for other in others:
-            if rd.gcd(other).degree() > 0:
-                raise NotImplementedError("integrate_other_monomial(): a pole at the special polynomial %s of "
-                                          "degree %d (its roots are constants outside the field)"
-                                          % (other.as_expr(), other.degree()))
     else:
         primes = degree_one_special_primes(DE, ra, rd)
+    for other in others:
+        reduced_other = _reduce_at_other_special(ra, rd, other, DE)
+        if reduced_other is None:
+            # as at the primes of degree one: the principal part is unique
+            return (ans, NonElementaryIntegral(_back(_quotient(ra, rd), s), DE.x), False)
+        ra, rd, w = reduced_other
+        ans = add(ans, _back(w, s))
     for prime in primes:
         reduced = _reduce_at_linear_special_prime(ra, rd, prime.alpha, DE)
         if reduced is None:
@@ -185,6 +187,102 @@ def integrate_other_monomial(a: TowerPoly, d: TowerPoly, DE: DifferentialExtensi
     if DE.d.degree() >= 2:
         return _nonlinear_polynomial(poly, primes, others, ans, DE, s)
     return _linear_polynomial(poly, primes, ans, DE, s)
+
+
+def _residue_rde(c: TowerPoly, r: TowerPoly, p: TowerPoly, DE: DifferentialExtension) -> Optional[TowerPoly]:
+    """
+    The solution ``b`` (a polynomial of degree less than ``deg(p)``) of
+    ``D(b) - r*b == c`` in the residue field ``K == C(x)[t]/(p)`` of a
+    special irreducible ``p`` with constant coefficients over ``C(x)``, or
+    ``None`` when there is none; the solution is assumed unique (``p`` of
+    the first kind and ``r == m*(Dp/p)``, ``m != 0``).
+
+    ``D`` acts on ``K`` coefficientwise (``Dt`` is 0 modulo ``p``), so the
+    coefficients ``beta`` of ``b`` solve ``beta' == A*beta + gamma``, ``A``
+    the matrix of the multiplication by ``r`` in the basis ``1, t, ...,
+    t**(deg(p) - 1)``. With the rows ``R_0 == e_0``, ``R_(i + 1) == R_i' +
+    R_i*A`` (``beta_0^(i) == R_i*beta + g_i``), ``R_m == Sum(lam_i*R_i)``
+    gives the scalar equation ``beta_0^(m) - Sum(lam_i*beta_0^(i)) == g_m -
+    Sum(lam_i*g_i)``, equivalent to the system when the ``R_i`` (``i <
+    m``) are independent; its rational solutions
+    (:func:`~.ratsols.rational_solutions`) give ``beta_0``, and ``beta`` is
+    ``W**-1*(beta_0^(i) - g_i)``. ``NotImplementedError`` when the ``R_i``
+    are dependent.
+    """
+    from .ratsols import rational_solutions
+    x = DE.T[0]
+    t = DE.t
+    m = p.degree()
+    A = [[(r*TowerPoly.monomial(t, l)).rem(p).nth(j) for l in range(m)] for j in range(m)]
+    gamma = [c.nth(j) for j in range(m)]
+    rows: list[list[RationalFunction]] = [[_ONE if l == 0 else _ZERO for l in range(m)]]
+    shifts: list[RationalFunction] = [_ZERO]
+    for i in range(m):
+        R, g = rows[-1], shifts[-1]
+        rows.append([R[l].diff(x) + sum((R[j]*A[j][l] for j in range(m)), _ZERO) for l in range(m)])
+        shifts.append(g.diff(x) + sum((R[j]*gamma[j] for j in range(m)), _ZERO))
+    # lam with R_m == Sum(lam_i*R_i): the system W^T*lam == R_m
+    W = FieldMatrix.from_rows(rows[:m], m)
+    augmented = W.transpose().row_join(FieldMatrix.column(rows[m]))
+    reduced, pivots = augmented.rref()
+    if len(pivots) < m or m in pivots:
+        raise NotImplementedError("_residue_rde(): the first coefficient is not a cyclic vector")
+    lam = [reduced[i, m] for i in range(m)]
+    ops = [-lam[i] for i in range(m)] + [_ONE]
+    rhs = shifts[m] - sum((lam[i]*shifts[i] for i in range(m)), _ZERO)
+    for cs, y in rational_solutions([(ops, [rhs])], 1, x):
+        if cs[0].is_zero:
+            continue
+        beta0 = y/cs[0]
+        derivatives = [beta0]
+        for _ in range(m - 1):
+            derivatives.append(derivatives[-1].diff(x))
+        system = W.row_join(FieldMatrix.column([derivatives[i] - shifts[i] for i in range(m)]))
+        solved, _ = system.rref()
+        beta = [solved[i, m] for i in range(m)]
+        b = TowerPoly.from_list(list(reversed(beta)), t)
+        if not (TowerPoly.from_list([e.diff(x) for e in reversed(beta)], t) - (r*b).rem(p) - c.rem(p)).is_zero:
+            raise RuntimeError("_residue_rde(): the solution of the scalar equation does not solve the system")
+        return b
+    return None
+
+
+def _reduce_at_other_special(ra: TowerPoly, rd: TowerPoly, p: TowerPoly, DE: DifferentialExtension
+                             ) -> Optional[tuple[TowerPoly, TowerPoly, RationalFunction]]:
+    """
+    ``(qa, qd, w)`` with ``ra/rd - Dw == qa/qd`` without a pole at the
+    special irreducible ``p`` of degree 2 or more with constant
+    coefficients, ``w`` a sum of terms ``b/p**M`` (``deg(b) < deg(p)``), or
+    ``None`` when there is none: ``D(b/p**M) == (Db - M*(Dp/p)*b)/p**M``,
+    so the coefficient of ``p**-M`` at the highest order ``M`` solves the
+    equation of :func:`_residue_rde` in the residue field, whose
+    homogeneous equation has only 0 (``p`` of the first kind, see
+    :func:`~.specials.constant_coefficient_specials`): the principal part
+    of an integral at ``p`` is unique.
+    """
+    from .risch import derivation
+    s = derivation(p, DE).exquo(p)
+    ra, rd = ra.cancel(rd, include=True)
+    w = _ZERO
+    while True:
+        M = 0
+        rest = rd
+        while rest.degree() > 0:
+            q, r = rest.div(p)
+            if not r.is_zero:
+                break
+            rest, M = q, M + 1
+        if M == 0:
+            return (ra, rd, w)
+        c = (ra*rest.invert(p)).rem(p)
+        b = _residue_rde(c, s.mul_ground(M), p, DE)
+        if b is None:
+            return None
+        bd = p**M
+        w = w + _quotient(b, bd)
+        dba = bd*derivation(b, DE) - b*derivation(bd, DE)
+        dbd = bd**2
+        ra, rd = (ra*dbd - dba*rd).cancel(rd*dbd, include=True)
 
 
 def _nonlinear_polynomial(p: TowerPoly, primes: list[SpecialPrime], others: list[TowerPoly], ans: Expr,
