@@ -134,7 +134,10 @@ from sympy_extras.polys.puiseux import (RATIONALS, Curve, Embedding, LaurentSeri
                                         adjoin_root, degree, expansions_in_field, factor_over, generator,
                                         in_subfield, minimal_polynomial_of)
 from sympy_extras.polys.sqfreetools import dup_sqf_list
+from sympy_extras.polys.polyclasses import DensePoly
 from sympy_extras.simplify.radsimp import fraction
+
+from .logsums import expression_sum, rootsum_choice, rootsum_form, trace_of_fraction, written_explicitly
 
 __all__ = ['curve_antiderivative', 'curve_reduce', 'is_nonelementary_on_curve', 'integrate_on_curve',
            'AlgebraicIntegrand', 'CurveIntegral', 'TORSION_BOUND', 'RESIDUE_FIELD_DEGREE']
@@ -1162,7 +1165,22 @@ class CurveIntegral:
     `z`, with the number field of the residues, the verdict
     ``nonelementary`` (``True`` when the integral is proved not
     elementary, ``False`` when found, ``None`` when undecided) and the
-    integrand left (in `z`, ``None`` when nothing is left)."""
+    integrand left (in `z`, ``None`` when nothing is left).
+
+    The logarithms are written explicitly, with the expression of the
+    generator `\\theta` of the field `K` of the residues, when `K` is
+    the rationals, a quadratic field, or its generator has a short
+    closed form (:func:`~.logsums.written_explicitly` of its minimal
+    polynomial: a binomial, an even quartic of group `V_4` or `C_4`);
+    otherwise, and when `\\theta` has no expression (not real and not in
+    radicals), as the mean of the logarithmic part `\\sum_j \\beta_j(\\theta)
+    \\log u_j(\\theta)` over the conjugates of `\\theta`, ``RootSum(m(t),
+    Lambda(t, ...))/[K:Q]`` (:meth:`summed`): every conjugate is an
+    antiderivative of the same part of the integrand, which has rational
+    coefficients, so their mean is one too. The option of
+    :func:`~.logsums.rootsum_form` (``rootsum`` of the public functions)
+    forces either form; the explicit form of a generator without
+    expression is a ``ValueError``."""
 
     def __init__(self, integrand: AlgebraicIntegrand, transformed: _Transformed, reduced: _Reduced,
                  logs: list[_LogTerm], residue_field: AlgebraicField, nonelementary: Optional[bool],
@@ -1187,17 +1205,30 @@ class CurveIntegral:
                              "real and not in radicals)")
         return K.alpha_expr
 
-    def elementary_part(self, theta: Optional[Expr] = None) -> Expr:
-        """The elementary part found, in `x` and the original radicals;
-        ``theta`` is the expression of the generator of the field of the
-        residues (by default its own: an
-        :class:`~sympy_extras.polys.cad.indexedroot.IndexedRoot` or
-        radicals; ``ValueError`` when it has none)."""
+    def summed(self, theta: Optional[Expr] = None) -> bool:
+        """Whether :meth:`elementary_part` and :meth:`remainder_expr` write
+        the logarithms (and the remainder) as their mean over the
+        conjugates of the generator of the field of the residues: never
+        when the expression ``theta`` of the generator is given or the
+        field is the rationals; when the generator has no expression,
+        unless the explicit form is forced; otherwise by the rule of
+        :func:`~.logsums.written_explicitly` on its minimal polynomial,
+        with the option of :func:`~.logsums.rootsum_form`."""
+        K = self.residue_field
+        if theta is not None or K.degree == 1:
+            return False
+        choice = rootsum_choice()
+        if isinstance(K.alpha_expr, Symbol):
+            return choice is not False
+        return not written_explicitly(K.minpoly, choice)
+
+    def _logarithms(self, generator_expr: Expr) -> Expr:
+        """The logarithmic part with ``generator_expr`` for the generator
+        of the field of the residues."""
         T = self.transformed
-        generator_expr = self._theta(theta)
-        total = T.to_x_expr(self.reduced.g, generator_expr)
         K = self.residue_field
         x = self.integrand.x
+        total: Expr = Integer(0)
         for term in self.logs:
             den = T.to_x(FracElement(term.den, [K.one]), K)
             u = cancel(mul(T.to_x_expr(term.N, generator_expr),
@@ -1206,16 +1237,67 @@ class CurveIntegral:
             total = add(total, mul(coefficient, log(u)))
         return total
 
+    def elementary_part(self, theta: Optional[Expr] = None) -> Expr:
+        """The elementary part found, in `x` and the original radicals;
+        ``theta`` is the expression of the generator of the field of the
+        residues (by default its own: an
+        :class:`~sympy_extras.polys.cad.indexedroot.IndexedRoot` or
+        radicals, or the mean over its conjugates, :meth:`summed`;
+        ``ValueError`` when it has no expression and the explicit form is
+        forced)."""
+        T = self.transformed
+        K = self.residue_field
+        if self.summed(theta):
+            t = Dummy('t')
+            total = T.to_x_expr(self.reduced.g, Integer(0))
+            logarithms = self._logarithms(t)
+            if logarithms == 0:
+                return total
+            return add(total, expression_sum(K.minpoly, t, mul(logarithms, Rational(1, K.degree))))
+        generator_expr = self._theta(theta)
+        return add(T.to_x_expr(self.reduced.g, generator_expr), self._logarithms(generator_expr))
+
     def remainder_expr(self, theta: Optional[Expr] = None) -> Expr:
         """The remaining integrand in `x` (``theta`` as for
-        :meth:`elementary_part`)."""
+        :meth:`elementary_part`; with the logarithms summed over the
+        conjugates, the mean of the remainder over them, a function with
+        rational coefficients)."""
         if self.remainder is None:
             return Integer(0)
         T = self.transformed
         x = self.integrand.x
+        remainder = self.remainder
+        if self.summed(theta):
+            remainder = _mean_over_conjugates(remainder, T.field)
+            generator_expr: Expr = Integer(0)
+        else:
+            generator_expr = self._theta(theta)
         # the remainder is a function of z integrated in dz = -dx/(x - N)^2
-        return cancel(mul(Integer(-1), T.to_x_expr(self.remainder, self._theta(theta)),
+        return cancel(mul(Integer(-1), T.to_x_expr(remainder, generator_expr),
                           pow(add(x, Integer(-T.N)), Integer(-2))))
+
+
+def _mean_over_conjugates(e: Element[Number], E: FunctionField[Number]) -> Element[Number]:
+    """The mean of the element ``e`` of a field over a number field `K`
+    over the conjugates of `K`, an element of the field ``E`` of the same
+    curve over the rationals: its coordinates in the powers of the
+    integral generator (which has rational coefficients) by the trace of
+    :func:`~.logsums.trace_of_fraction`, divided by `[K : Q]`."""
+    K = e.field.K
+    if not isinstance(K, AlgebraicField) or K.degree == 1:
+        return e
+    z = Symbol('z')
+    Kz = E.Kx
+    scale = Fraction(1, K.degree)
+    coefficients: list[Fraction_] = []
+    for c in e.coefficients:
+        if not c.numer:
+            coefficients.append(Kz.zero)
+            continue
+        numerator, denominator = trace_of_fraction(DensePoly(c.numer, K, z), DensePoly(c.denom, K, z), K)
+        coefficients.append(Kz.mul(Kz.from_ring([[q * scale] if q else [] for q in numerator.rep]),
+                                   Kz.invert(Kz.from_ring([[q] if q else [] for q in denominator.rep]))))
+    return Element(E, coefficients)
 
 
 def integrate_on_curve(f: ExprLike, x: Symbol, logarithms: bool = True) -> CurveIntegral:
@@ -1370,11 +1452,14 @@ def _regular_integer(integrand: AlgebraicIntegrand) -> int:
 
 # The public functions
 
-def curve_reduce(f: ExprLike, x: Symbol) -> Optional[tuple[Expr, Expr]]:
+def curve_reduce(f: ExprLike, x: Symbol, rootsum: Optional[bool] = None) -> Optional[tuple[Expr, Expr]]:
     """``(F, h)`` with ``f == F' + h``: the elementary part of the integral
     of the algebraic function ``f`` on the curve of its radicals and the
     remaining integrand (zero when the integral is elementary), or
-    ``None`` when ``f`` is not such a function.
+    ``None`` when ``f`` is not such a function. ``rootsum`` forces the
+    form of the logarithms (``True`` their mean over the conjugates of
+    the generator of the field of the residues, ``False`` explicit,
+    ``None`` the rule of :class:`CurveIntegral`).
 
     >>> from sympy_extras.core import symbols
     >>> from sympy_extras.functions import sqrt
@@ -1385,6 +1470,9 @@ def curve_reduce(f: ExprLike, x: Symbol) -> Optional[tuple[Expr, Expr]]:
     >>> curve_reduce(x/sqrt(1 - x**3), x)
     (-2*sqrt(1 - x**3)/x, 2*sqrt(1 - x**3)/(x**5 - x**2))
     """
+    if rootsum is not None:
+        with rootsum_form(rootsum):
+            return curve_reduce(f, x)
     try:
         result = integrate_on_curve(f, x)
         return result.elementary_part(), result.remainder_expr()
@@ -1392,11 +1480,12 @@ def curve_reduce(f: ExprLike, x: Symbol) -> Optional[tuple[Expr, Expr]]:
         return None
 
 
-def curve_antiderivative(f: ExprLike, x: Symbol) -> Optional[Expr]:
+def curve_antiderivative(f: ExprLike, x: Symbol, rootsum: Optional[bool] = None) -> Optional[Expr]:
     """An antiderivative of the algebraic function ``f`` by Trager's
     algorithm on the curve of its radicals (several or nested radicals,
     any index), or ``None`` when the integral is not elementary, not
-    found, or ``f`` is not such a function.
+    found, or ``f`` is not such a function; ``rootsum`` as for
+    :func:`curve_reduce`.
 
     >>> from sympy_extras.core import symbols
     >>> from sympy_extras.functions import sqrt
@@ -1405,6 +1494,9 @@ def curve_antiderivative(f: ExprLike, x: Symbol) -> Optional[Expr]:
     >>> curve_antiderivative(1/(x*sqrt(1 - x**3)), x)
     -log((x**3 - 2*sqrt(1 - x**3) - 2)/(2*x**3))/3
     """
+    if rootsum is not None:
+        with rootsum_form(rootsum):
+            return curve_antiderivative(f, x)
     try:
         result = integrate_on_curve(f, x)
         if result.nonelementary is not False or result.remainder is not None:

@@ -36,10 +36,12 @@ def test_square_roots() -> None:
         F = trager_antiderivative(f, x)
         assert F is not None and str(F) == expected, (f, F)
         assert _is_antiderivative(F, f)
-    # residues in QQ(sqrt(2), I) and QQ<I>: logarithms with complex coefficients
+    # residues in QQ(sqrt(2), I) and QQ<I>: logarithms with complex
+    # coefficients, written in real form since the integration round of
+    # 2026-12-29 (task T4: arctangents)
     for f in [(x**2 - 1) / ((x**2 + 1) * sqrt(x**4 + 1)), 1 / ((x**2 + 1) * sqrt(x**2 + 2))]:
         F = trager_antiderivative(f, x)
-        assert F is not None and F.has(I) and _is_antiderivative(F, f)
+        assert F is not None and not F.has(I) and _is_antiderivative(F, f)
 
 
 def test_hermite_reduction_and_the_remainder() -> None:

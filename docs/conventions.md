@@ -97,6 +97,7 @@ function (see AGENTS.md).
 | [Counting the real roots in an empty interval](#counting-the-real-roots-in-an-empty-interval) | 0 | none |
 | [The form of a root of a composite polynomial](#the-form-of-a-root-of-a-composite-polynomial) | the form `rootof` gives for its irreducible factor | none |
 | [The derivative of a `RootSum` with moving roots](#the-derivative-of-a-rootsum-with-moving-roots) | through the simple roots; unevaluated for repeated ones | none |
+| [Logarithmic parts of algebraic integrals](#logarithmic-parts-of-algebraic-integrals) | a `RootSum` over residues of degree three or more without short radicals; explicit and real otherwise | `rootsum=True` / `rootsum=False` |
 | [Derivatives in a tower of the Risch algorithm](#derivatives-in-a-tower-of-the-risch-algorithm) | `recognize_derivative`: up to a polynomial in `t` | none |
 | [Laurent series in a tower](#laurent-series-in-a-tower) | in powers of `t - alpha`, at all the zeros | none |
 | [Undefined functions in definite integrals](#undefined-functions-in-definite-integrals) | smooth: `f(b) - f(a)` for `f'` | none |
@@ -1998,6 +1999,63 @@ coefficient a limited integration problem over the curve. The choices:
 (x*asin(x**2), Integral(-2*x**2/sqrt(1 - x**4), x))
 >>> risch_integrate_separate(log(x)/sqrt(x**3 + 1), x)
 (0, Integral(log(x)/sqrt(x**3 + 1), x))
+```
+
+### Logarithmic parts of algebraic integrals
+
+The logarithmic part of an algebraic integral (Trager's algorithm,
+`trager_antiderivative`, `trager_reduce`, `curve_antiderivative`) is a sum
+of `rho*log(v_rho)` over the residues `rho` of the integrand. When the
+residues are the roots of an irreducible polynomial `R` of degree three or
+more, their closed forms are long (Cardano's formulas, nested square
+roots, generators of fields of degree up to 24) or do not exist, and the
+answer is instead the sum over the roots of `R`,
+`RootSum(R(t), Lambda(t, t*log(v(t, x, y))/k))`: the form of the
+Lazard–Rioboo–Trager algorithm (Bronstein, *Symbolic Integration I*,
+2.5–2.6) and of Mathematica's `RootSum`, computed once over the field of a
+generic root. The rule (`written_explicitly` in
+`sympy_extras.integrals.logsums`):
+
+- **explicit** for rational and quadratic residues, for the roots of a
+  binomial `a*z**d + c`, and for those of an even quartic
+  `a*z**4 + b*z**2 + c` whose field has degree four (`a*c` or
+  `a*c*(b**2 - 4*a*c)` a square: two square roots);
+- **a sum over the roots** of every other irreducible factor (an even
+  quartic of group D4, whose roots `+-sqrt(p +- sqrt(q))` generate a field
+  of degree eight, is summed over).
+
+`rootsum=True` writes a sum for every factor of degree two or more,
+`rootsum=False` the explicit form always (no answer when the roots have no
+closed form); the context manager `rootsum_form` sets the same option for
+a block. On a general curve (several or nested radicals,
+`sympy_extras.integrals.curves`) the rule is applied to the minimal
+polynomial of the generator of the field of all the residues, and the sum
+is the mean of the logarithmic part over the conjugates of that generator
+(always when the generator has no expression: not real and not in
+radicals). The derivative of the sum is a rational function of `x` and the
+radicals (`RootSum.diff`, by the trace over the field of the roots), and
+its numerical value the sum over the numerical roots.
+
+Explicit logarithms with complex coefficients of a real integrand (one
+square root of a polynomial with rational coefficients, real somewhere on
+the real line) are written in real form: `c*log(N/d)` becomes
+`re(c)*log(|N|**2/|d|**2)/2 - im(c)*(arg(N) - arg(d))`, the arguments as
+arctangents. Like the complex logarithms and the sums over the roots, the
+real form is an antiderivative on each interval where none of its
+logarithms and arctangents crosses a branch cut, and may jump between them
+(see [Antiderivatives may jump](#antiderivatives-may-jump)).
+
+```python
+>>> from sympy_extras.core import symbols
+>>> from sympy_extras.functions import sqrt
+>>> from sympy_extras.integrals.trager import trager_antiderivative
+>>> x = symbols('x')
+>>> trager_antiderivative(1/((x**3 - 2)*sqrt(x**2 + 1)), x)
+RootSum(58320*_t**6 - 3888*_t**4 + 108*_t**2 - 1, Lambda(_t, _t*log((-19440*_t**5 + 756*_t**3 - 6*_t*x - 12*_t + sqrt(x**2 + 1))/(-3240*_t**4 + 216*_t**2 + x - 4))/2))
+>>> trager_antiderivative(1/((x**2 + 1)*sqrt(x**2 + 2)), x)
+atan(x*sqrt(x**2 + 2))/2
+>>> trager_antiderivative(1/((x**2 + 1)*sqrt(x**2 + 2)), x, rootsum=True)
+RootSum(4*_t**2 + 1, Lambda(_t, _t*log((2*_t + x*sqrt(x**2 + 2))/(x**2 + 1))/2))
 
 ```
 

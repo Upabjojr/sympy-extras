@@ -190,6 +190,9 @@ from sympy_extras.settings import settings
 from sympy_extras.simplify.powsimp import powdenest
 from sympy_extras.simplify.radsimp import fraction
 
+from .logsums import (lifted, logarithm_sum, poly_expr, root_field, rootsum_choice, rootsum_form, smallest_scaling,
+                      trace_of_fraction, written_explicitly)
+
 __all__ = ['trager_antiderivative', 'trager_reduce', 'hermite_reduce_algebraic', 'is_nonelementary_algebraic']
 
 T = TypeVar('T')
@@ -1337,10 +1340,255 @@ def _logarithmic_part(F: _Field[T], reduction: _Reduction[T], Q: DensePoly[T], x
                       w: Expr) -> _Logs:
     """The logarithmic terms of the classes of residues whose divisors
     are torsion, the remainder ``h - sum(dlog)``, the decision, and the
-    residues algebraic over the parameters when they left it undecided."""
+    residues algebraic over the parameters when they left it undecided.
+
+    Over the rationals, the residues of the irreducible factors of the
+    residue polynomial which :func:`~.logsums.written_explicitly` does not
+    write explicitly (degree three or more, by default) are summed over
+    (:func:`_sums_over_roots`); the others are written with their closed
+    forms."""
     r, D = reduction.r, reduction.D
     z = _fresh('z')
     R = _residue_polynomial(r, D, Q, z)
+    sums: list[_LogarithmTerm] = []
+    sums_undecided = False
+    if F.rationals and rootsum_choice() is not False:
+        rationals = _rationals()
+        found = _sums_over_roots(rationals.poly(R), rationals.poly(r), rationals.poly(D), rationals.poly(Q), x, w,
+                                 remainder.Q)
+        if found is not None:
+            explicit, sums, contribution, sums_undecided = found
+            R = F.poly(explicit)
+            remainder = remainder - contribution
+    logs, remainder, decision, generators = _explicit_logarithms(F, reduction, Q, x, remainder, w, R, z)
+    if F.rationals and any(term.coefficient.has(I) or term.u.has(I) or term.v.has(I) or term.denominator.has(I)
+                           for term in logs):
+        logs = _real_logarithms_of(logs, _rationals().poly(Q), w, x)
+    if sums_undecided and decision is True:
+        # a class of the sums without a function found: not a proof
+        decision = None
+    return sums + logs, remainder, decision, generators
+
+
+#: the explicit part of the residue polynomial, the sums over the roots of
+#: the other factors, the sum of their logarithmic derivatives and whether
+#: a class was left undecided
+_Sums = tuple[DensePoly[Fraction], list[_LogarithmTerm], _Pair, bool]
+
+
+class _ExpressionTerm(_LogarithmTerm):
+    """Logarithmic terms given as an expression: a sum over the roots of a
+    polynomial (:func:`~.logsums.logarithm_sum`) or the real form of
+    logarithms with complex coefficients (:func:`_real_logarithms_of`). To
+    the code which joins the logarithms of the algebraic and rational
+    parts, a logarithm without denominator and without ``w`` (``v = 0``),
+    which it leaves alone."""
+
+    def __init__(self, value: Expr, w: Expr) -> None:
+        super().__init__(_ONE, _ONE, _ZERO, w, _ONE)
+        self.value: Final[Expr] = value
+
+    def expr(self) -> Expr:
+        return self.value
+
+
+def _integer_root(p: int, k: int) -> Optional[int]:
+    """The natural number whose ``k``-th power is ``p >= 0``, or ``None``."""
+    low, high = 0, 1
+    while high**k <= p:
+        high *= 2
+    while low < high - 1:
+        middle = (low + high) // 2
+        if middle**k <= p:
+            low = middle
+        else:
+            high = middle
+    return low if low**k == p else None
+
+
+def _real_logarithms_of(logs: list[_LogarithmTerm], Q: DensePoly[Fraction], w: Expr, x: Symbol
+                        ) -> list[_LogarithmTerm]:
+    """The logarithms ``logs`` of a real integrand (rational coefficients)
+    with those which have ``I`` replaced by their real part where ``x``
+    and ``w`` are real (``Q > 0``), written with real logarithms and
+    arctangents: ``c*log(N/d)`` with ``c = c_r + I*c_i``, ``N = u + v*w =
+    N_r + I*N_i`` and ``d = d_r + I*d_i`` gives ``c_r*(log(N_r**2 +
+    N_i**2) - log(d_r**2 + d_i**2))/2 - c_i*(atan(N_i/N_r) - atan(d_i/d_r))``
+    (the arguments up to piecewise constants, an arctangent turned over
+    where its denominator vanishes inside the real domain,
+    :func:`_continuous_arctangent`); the logarithms of the moduli are
+    split into the factors of ``N_r**2 + N_i**2`` reduced modulo ``w**2 ==
+    Q`` (:func:`_log_of_factors`). The real part is an antiderivative:
+    the derivative of the logarithmic part is real where the integrand
+    is (that of the other terms is: sums over conjugate roots, real
+    logarithms), so its imaginary part is locally constant, and the
+    derivatives, algebraic functions of ``x`` and ``w``, agree everywhere
+    once they agree on an interval. The terms are left as they are when
+    ``Q`` is negative on the real line (no interval where ``w`` is real)
+    or a real and an imaginary part are not separated.
+
+    The bug: the logarithmic part of ``(2*x**2 + 1)/((x**2 + 1)*sqrt(x**4
+    + x**2 + 1))`` was ``-I*log((-I*x + sqrt(x**4 + x**2 + 1))/(x**2 +
+    1))/2``, real for real ``x`` but written with ``I``; now
+    ``-atan(x/sqrt(x**4 + x**2 + 1))/2``."""
+    if not (Q.LC > 0 or Q.count_real_roots() > 0):
+        return logs
+    X = _fresh('x', real=True)
+    W = _fresh('w', real=True)
+    Q_X = _replaced(Q.to_expr(), {x: X})
+    back: dict[Basic, Basic] = {X: x, W: w}
+    kept: list[_LogarithmTerm] = []
+    total: Expr = _ZERO
+    for term in logs:
+        if not (term.coefficient.has(I) or term.u.has(I) or term.v.has(I) or term.denominator.has(I)):
+            kept.append(term)
+            continue
+        c_r, c_i = term.coefficient.as_real_imag()
+        u_r, u_i = expand(_replaced(term.u, {x: X})).as_real_imag()
+        v_r, v_i = expand(_replaced(term.v, {x: X})).as_real_imag()
+        d_r, d_i = expand(_replaced(term.denominator, {x: X})).as_real_imag()
+        N_r, N_i = expand(u_r + v_r * W), expand(u_i + v_i * W)
+        if any(part.has(Re, Im, I) for part in (c_r, c_i, N_r, N_i, d_r, d_i)):
+            return logs
+        contribution: Expr = _ZERO
+        if c_r != 0:
+            contribution = contribution + c_r * (_log_of_factors(N_r**2 + N_i**2, X, W, 2, Q_X)
+                                                 - _log_of_factors(d_r**2 + d_i**2, X, W, 2, Q_X)) / 2
+        if c_i != 0:
+            for numerator, denominator, sign_ in ((N_i, N_r, -_ONE), (d_i, d_r, _ONE)):
+                if numerator != 0 and denominator != 0:
+                    contribution = contribution + sign_ * c_i * _continuous_arctangent(numerator, denominator, X, W,
+                                                                                       2, Q_X)
+                elif numerator != 0:
+                    # a purely imaginary factor: its argument is constant
+                    continue
+        total = total + add(*[expand_mul(part, deep=False) for part in Add.make_args(contribution)])
+    if total == 0:
+        return kept
+    return kept + [_ExpressionTerm(_replaced(total, back), w)]
+
+
+def _rational_roots_of(c: Fraction, k: int) -> list[Fraction]:
+    """The rationals ``q`` with ``q**k == c``."""
+    if c == 0:
+        return [Fraction(0)]
+    a, b = _integer_root(abs(c.numerator), k), _integer_root(c.denominator, k)
+    if a is None or b is None:
+        return []
+    root = Fraction(a, b)
+    candidates = [root, -root] if k % 2 == 0 else [root if c > 0 else -root]
+    return [q for q in candidates if q**k == c]
+
+
+def _ratio_of(T: DensePoly[Fraction], S: DensePoly[Fraction]) -> Optional[Fraction]:
+    """The rational ``q`` with ``T(z) == q**d*S(z/q)`` (the roots of ``T``
+    are ``q`` times those of ``S``), both monic of degree ``d``, or
+    ``None``."""
+    if T.degree != S.degree:
+        return None
+    t, s = T.rep, S.rep
+    for i in range(1, len(s)):
+        if s[i] and t[i]:
+            for q in _rational_roots_of(Fraction(t[i]) / Fraction(s[i]), i):
+                if all(t[j] == s[j] * q**j for j in range(len(s))):
+                    return q
+            return None
+        if s[i] or t[i]:
+            return None
+    return None
+
+
+def _sums_over_roots(R: DensePoly[Fraction], r: DensePoly[Fraction], D: DensePoly[Fraction],
+                     Q: DensePoly[Fraction], x: Symbol, w: Expr, Q_expr: Expr) -> Optional[_Sums]:
+    """The classes of the residues which are summed over: for each
+    irreducible factor ``T`` of the residue polynomial ``R`` which is not
+    written explicitly, the logarithmic term
+    ``RootSum(T, Lambda(t, t/(kappa*n)*log((u + v*w)/G**n)))``, ``u``, ``v``
+    and ``G`` polynomials in ``x`` over ``QQ(t) = QQ[t]/(T)``.
+
+    The class of a generic root ``alpha`` of ``T`` is that of
+    :class:`_ResidueClass`: the points of residue ``q*alpha`` and their
+    conjugates ``(a, -w_a)`` of residue ``-q*alpha``, for the rationals
+    ``q`` for which ``q*alpha`` is a residue (the roots of another factor
+    ``q**d*T(z/q)``, whose own sum is left out), ``G`` the polynomial of
+    their abscissae over ``QQ(alpha)``; its divisor ``Delta(alpha)`` has
+    degree zero, and the function of divisor ``n*Delta(alpha)`` found by
+    :func:`_function_with_divisor` over ``QQ(alpha)`` gives the term of
+    every conjugate of ``alpha`` at once, its conjugates being those of
+    ``alpha`` (the integrand has rational coefficients). An even ``T``
+    has ``-alpha`` among its roots, of the same class, so that the sum
+    counts each class twice: ``kappa = 2``, ``1`` otherwise. ``None``
+    when every factor is written explicitly."""
+    choice = rootsum_choice()
+    _, factors = R.factor_list()
+    explicit = R.new([QQ.one])
+    summed: list[DensePoly[Fraction]] = []
+    for factor_, k in factors:
+        monic = factor_.monic()
+        if written_explicitly(monic.rep, choice):
+            explicit = explicit * monic**k
+        else:
+            summed.append(monic)
+    if not summed:
+        return None
+    groups: list[tuple[DensePoly[Fraction], list[Fraction]]] = []
+    for T_ in summed:
+        for S, ratios in groups:
+            q = _ratio_of(T_, S)
+            if q is not None:
+                if abs(q) not in ratios:
+                    ratios.append(abs(q))
+                break
+        else:
+            groups.append((T_, [Fraction(1)]))
+    t = Dummy('t')
+    terms: list[_LogarithmTerm] = []
+    contribution = _Pair(_ZERO, _ZERO, Q_expr, x)
+    undecided = False
+    for T_, ratios in groups:
+        L = root_field(T_.rep, t)
+        alpha = L.alpha
+        D_L, r_L, Q_L = lifted(D, L), lifted(r, L), lifted(Q, L)
+        finite: list[tuple[Rational, DensePoly[Number], DensePoly[Number]]] = []
+        for q in ratios:
+            residue = L.mul(L.from_rational(q), alpha)
+            G = D_L.gcd(r_L * r_L - (D_L.diff()**2 * Q_L).mul_ground(L.mul(residue, residue)))
+            if G.degree == 0:
+                return None
+            W = (r_L * _inverse(D_L.diff().mul_ground(residue), G)).rem(G)
+            finite.append((Rational(q.numerator, q.denominator), G.monic(), W))
+        cls: _ResidueClass[Number] = _ResidueClass(t, finite, Rational(0))
+        found: Optional[tuple[DensePoly[Number], DensePoly[Number]]] = None
+        n = cls.denominator
+        for k in range(1, _TORSION_BOUND + 1):
+            n = k * cls.denominator
+            found = _function_with_divisor(cls, n, Q_L, None, x)
+            if found is not None:
+                break
+        if found is None:
+            undecided = True
+            continue
+        u, v = smallest_scaling([found[0], found[1]], L)
+        denominator = Q_L.new([L.one])
+        for q_, G, _ in cls.finite:
+            denominator = denominator * G**(q_.p * n // q_.q)
+        kappa = 2 if all(not c for c in T_.rep[1::2]) else 1
+        argument = (poly_expr(u, t) + poly_expr(v, t) * w) / poly_expr(denominator, t)
+        terms.append(_ExpressionTerm(logarithm_sum(T_.rep, t, Rational(1, kappa * n), argument), w))
+        # the sum of the logarithmic derivatives: d log((u + v w)/G**n) =
+        # (2 Q (u v' - u' v) + u v Q')/(2 Q (u**2 - v**2 Q)) w, its norm
+        # being a constant times G**(2 n)
+        A = ((u * v.diff() - u.diff() * v) * Q_L.mul_ground(L.from_int(2)) + u * v * Q_L.diff()).mul_ground(alpha)
+        numerator, norm = trace_of_fraction(A, u * u - v * v * Q_L, L)
+        a1 = cancel(numerator.to_expr() / (norm.to_expr() * Q_expr * (2 * kappa * n)))
+        contribution = _Pair(_ZERO, cancel(contribution.a1 + a1), Q_expr, x)
+    return explicit, terms, contribution, undecided
+
+
+def _explicit_logarithms(F: _Field[T], reduction: _Reduction[T], Q: DensePoly[T], x: Symbol, remainder: _Pair,
+                         w: Expr, R: DensePoly[T], z: Symbol) -> _Logs:
+    """The logarithmic terms of the residues which are the roots of ``R``
+    written in closed form (and of the residue at infinity)."""
     values = _residue_values(F, R, z)
     if values is None:
         return [], remainder, None, []
@@ -1352,7 +1600,8 @@ def _logarithmic_part(F: _Field[T], reduction: _Reduction[T], Q: DensePoly[T], x
         if reduction.polynomial.degree == m - 1:
             infinity = -F.expr(reduction.polynomial.LC) / s_value
     if not values and infinity is None:
-        # no residue anywhere: the remainder, with simple poles only, is a
+        # no residue anywhere (or none left by the sums over the roots):
+        # the remainder, with simple poles only and no residue, is a
         # differential of the first kind, whose integral is elementary only
         # when it is zero (its integral would be a function of the field
         # without poles, a constant)
@@ -1502,7 +1751,7 @@ def _curve_reduce(f: Expr, x: Symbol) -> Optional[tuple[Expr, Expr]]:
     return curve_reduce(f, x)
 
 
-def trager_reduce(f: ExprLike, x: Symbol) -> Optional[tuple[Expr, Expr]]:
+def trager_reduce(f: ExprLike, x: Symbol, rootsum: Optional[bool] = None) -> Optional[tuple[Expr, Expr]]:
     """``(F, h)`` with ``f == F' + h``: ``F`` the elementary part of the
     integral of the algebraic function ``f`` (the integral of the
     rational part, the exact part of the Hermite reduction and the
@@ -1512,6 +1761,19 @@ def trager_reduce(f: ExprLike, x: Symbol) -> Optional[tuple[Expr, Expr]]:
     algebraic function of ``x`` (one square root, one root of any index,
     or several and nested radicals, these through
     :mod:`sympy_extras.integrals.curves`).
+
+    The logarithms of the residues which are the roots of an irreducible
+    polynomial over the rationals of degree three or more (for one square
+    root of a polynomial with rational coefficients) are a sum over those
+    roots, ``RootSum(R(z), Lambda(z, z*log(v(z, x, y))/(kappa*n)))``
+    (:mod:`sympy_extras.integrals.logsums`); rational and quadratic
+    residues, and those of an even quartic whose roots are written with
+    two square roots, are written explicitly, the logarithms with complex
+    coefficients of a real integrand in real form (logarithms of moduli
+    and arctangents). ``rootsum=True`` writes a sum for every residue
+    polynomial of degree two or more, ``rootsum=False`` the explicit
+    form always (``None`` when the roots have no closed form); see
+    docs/conventions.md.
 
     >>> from sympy_extras.core import symbols
     >>> from sympy_extras.functions import sqrt
@@ -1525,9 +1787,15 @@ def trager_reduce(f: ExprLike, x: Symbol) -> Optional[tuple[Expr, Expr]]:
     >>> trager_reduce(1/sqrt(x**3 + 1), x)
     (0, 1/sqrt(x**3 + 1))
     >>> trager_reduce((2*x**2 + 1)/((x**2 + 1)*sqrt(x**4 + x**2 + 1)), x)
-    (-I*log((-I*x + sqrt(x**4 + x**2 + 1))/(x**2 + 1))/2, 3/(2*sqrt(x**4 + x**2 + 1)))
+    (-atan(x/sqrt(x**4 + x**2 + 1))/2, 3/(2*sqrt(x**4 + x**2 + 1)))
+    >>> trager_reduce(1/((x**3 - 2)*sqrt(x**2 + 1)), x)[0]
+    RootSum(58320*_t**6 - 3888*_t**4 + 108*_t**2 - 1, Lambda(_t, _t*log((-19440*_t**5 + 756*_t**3 - 6*_t*x - 12*_t + sqrt(x**2 + 1))/(-3240*_t**4 + 216*_t**2 + x - 4))/2))
     """
-    return _trager_reduce(to_expr(f), x, _curve_reduce)
+    f_ = to_expr(f)
+    if rootsum is None:
+        return _trager_reduce(f_, x, _curve_reduce)
+    with rootsum_form(rootsum):
+        return _trager_reduce(f_, x, _curve_reduce)
 
 
 def _trager_reduce(f_: Expr, x: Symbol, curve: CurveReducer) -> Optional[tuple[Expr, Expr]]:
@@ -2874,14 +3142,16 @@ def _original_roots(F: Expr, f: Expr, x: Symbol, P: Expr) -> Expr:
     return as_expr(F.replace(lambda node: isinstance(node, Pow), restore))
 
 
-def trager_antiderivative(f: ExprLike, x: Symbol) -> Optional[Expr]:
+def trager_antiderivative(f: ExprLike, x: Symbol, rootsum: Optional[bool] = None) -> Optional[Expr]:
     """An antiderivative of the algebraic function ``f`` (rational in
     ``x`` and in radicals of rational functions of ``x``: one square
     root, one root of any index, or several and nested radicals through
     the general curve of :mod:`sympy_extras.integrals.curves`) by
     Trager's algorithm, or ``None`` when the integral is not elementary
     or its logarithmic part is not found; see :func:`trager_reduce` for
-    the elementary part alone.
+    the elementary part alone and the form of the logarithmic part
+    (``rootsum``: sums over the roots of the residue polynomial or
+    explicit logarithms).
 
     >>> from sympy_extras.core import symbols, Rational
     >>> from sympy_extras.functions import sqrt
@@ -2897,8 +3167,16 @@ def trager_antiderivative(f: ExprLike, x: Symbol) -> Optional[Expr]:
     True
     >>> trager_antiderivative(1/(x*(x**4 + 1)**Rational(1, 4)), x)
     log((x**4 + 1)**(1/4) - 1)/4 - log((x**4 + 1)**(1/4) + 1)/4 + atan((x**4 + 1)**(1/4))/2
+    >>> trager_antiderivative(1/((x**2 + 1)*sqrt(x**2 + 2)), x)
+    atan(x*sqrt(x**2 + 2))/2
+    >>> trager_antiderivative(1/((x**2 + 1)*sqrt(x**2 + 2)), x, rootsum=True)
+    RootSum(4*_t**2 + 1, Lambda(_t, _t*log((2*_t + x*sqrt(x**2 + 2))/(x**2 + 1))/2))
     """
-    return _trager_antiderivative(to_expr(f), x, _curve_reduce)
+    f_ = to_expr(f)
+    if rootsum is None:
+        return _trager_antiderivative(f_, x, _curve_reduce)
+    with rootsum_form(rootsum):
+        return _trager_antiderivative(f_, x, _curve_reduce)
 
 
 def _trager_antiderivative(f: Expr, x: Symbol, curve: CurveReducer) -> Optional[Expr]:

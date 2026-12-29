@@ -1136,7 +1136,16 @@ leaves a remainder with simple poles only; the logarithmic part is found
 from the Rothstein–Trager resultant of the residues, with a
 logarithm `log(u + v*y)` of prescribed divisor built by Newton lifting
 and a linear system, the torsion orders on a curve of genus one tried
-up to Mazur's bound. `trager_reduce` returns the elementary part and the
+up to Mazur's bound. Residues which are the roots of an irreducible
+polynomial of degree three or more without short radicals are not written
+in closed form: the logarithmic part of such a factor `T` is computed once
+over the field `Q[t]/(T)` of a generic root (the class divisor of that
+root, the function of prescribed divisor over that field) and written as
+the sum over the roots, `RootSum(T(t), Lambda(t, t*log(v(t, x, y))/k))`
+(module `sympy_extras.integrals.logsums`; the rule and the option
+`rootsum=True/False` in docs/conventions.md); the explicit logarithms with
+complex coefficients of a real integrand are written with real logarithms
+and arctangents. `trager_reduce` returns the elementary part and the
 remainder, `is_nonelementary_algebraic` decides the cases it can prove
 (a nonzero remainder without residues is a differential of the first
 kind). `definite_integral` uses the antiderivative through the
