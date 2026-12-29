@@ -388,6 +388,21 @@ pub trait Domain: Clone + PartialEq + Debug {
         panic!("dense_div is not implemented for {}", self.name())
     }
 
+    /// Whether [`Domain::gcd_dense`] computes the gcd of dense polynomials
+    /// in the canonical form of [`crate::polys::euclidtools::dup_gcd`]
+    /// faster than the generic algorithms (number fields and the integers:
+    /// modular arithmetic).
+    fn has_dense_gcd(&self) -> bool {
+        false
+    }
+
+    /// The gcd of two dense polynomials in the canonical form of
+    /// [`crate::polys::euclidtools::dup_gcd`] (monic over a field), for
+    /// domains with `has_dense_gcd`; over a ring both are nonzero.
+    fn gcd_dense(&self, _f: &[Self::Elem], _g: &[Self::Elem]) -> Vec<Self::Elem> {
+        panic!("gcd_dense is not implemented for {}", self.name())
+    }
+
     // -- algorithms which exist for particular domains only: the domain
     // dispatches to the implementation
 

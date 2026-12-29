@@ -35,14 +35,14 @@
 use crate::error::{value_error, PolyResult};
 use crate::numbers::*;
 
-use super::densearith::{dup_add, dup_add_term, dup_div, dup_max_norm, dup_mul, dup_mul_ground, dup_sub};
-use super::densebasic::{dup_LC, dup_convert, dup_degree, dup_strip};
+use super::densearith::{dup_add, dup_div, dup_max_norm, dup_mul, dup_mul_ground, dup_sub};
+use super::densebasic::{dup_LC, dup_convert, dup_degree};
 use super::densetools::{
     dup_clear_denoms, dup_decompose_content, dup_diff, dup_monic, dup_primitive, dup_shift, dup_trunc,
 };
 use super::domains::algebraicfield::{AlgebraicElement, AlgebraicField};
-use super::domains::{Domain, FiniteField, IntegerRing, PolynomialRing, RationalField, QQ, ZZ};
-use super::euclidtools::{dup_gcd, dup_gcdex, dup_resultant};
+use super::domains::{Domain, FiniteField, IntegerRing, RationalField, QQ, ZZ};
+use super::euclidtools::{dup_gcd, dup_gcdex};
 use super::galoistools::gf_factor_sqf;
 use super::lattice::{default_delta, hermite_normal_form, lll_reduction};
 use super::sqfreetools::{dup_sqf_list, dup_sqf_p, Factor};
@@ -772,26 +772,11 @@ pub fn dup_zz_irreducible_p(f: &[Int], k: &IntegerRing) -> PolyResult<bool> {
 
 /// The norm `N(f)` of a polynomial over `QQ(alpha)`: the resultant in
 /// `alpha` of the minimal polynomial and `f`, a polynomial in `x` with
-/// rational coefficients (the product of the conjugates of `f`).
+/// rational coefficients (the product of the conjugates of `f`),
+/// interpolated from the norms of its values at integers
+/// ([`super::numberfields::norms::dup_norm`]).
 pub fn dup_ext_norm(f: &[AlgebraicElement], k: &AlgebraicField) -> Vec<Rat> {
-    let r: PolynomialRing<RationalField> = PolynomialRing::new(QQ, "x");
-    // f as a polynomial in alpha with coefficients in QQ[x]
-    let n: usize = dup_degree(f).max(0) as usize;
-    let mut by_alpha: Vec<Vec<Rat>> = vec![Vec::new(); k.degree];
-    for (i, c) in f.iter().enumerate() {
-        for (j, a) in c.iter().enumerate() {
-            // the coefficient a of alpha**(len(c) - 1 - j) x**(n - i)
-            let power: usize = c.len() - 1 - j;
-            let slot: usize = k.degree - 1 - power;
-            by_alpha[slot] = dup_add_term(&by_alpha[slot], a, n - i, &QQ);
-        }
-    }
-    let m_x: Vec<Vec<Rat>> = k
-        .minpoly
-        .iter()
-        .map(|c| if c.is_zero() { Vec::new() } else { vec![c.clone()] })
-        .collect();
-    dup_resultant(&m_x, &dup_strip(&by_alpha, &r), &r)
+    super::numberfields::norms::dup_norm(f, k)
 }
 
 /// `(s, g, N)` with `g = f(x - s alpha)` and `N = N(g)` square-free (the

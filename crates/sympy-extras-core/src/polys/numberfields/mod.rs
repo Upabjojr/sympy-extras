@@ -4,5 +4,7 @@
 pub mod basis;
 pub mod cyclotomic;
 pub mod minpoly;
+pub mod modgcd;
+pub mod norms;
 pub mod qqbar;
 pub mod recognize;

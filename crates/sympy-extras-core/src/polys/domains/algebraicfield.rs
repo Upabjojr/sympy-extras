@@ -23,6 +23,9 @@
 //! 1. H. Cohen, *A Course in Computational Algebraic Number Theory*,
 //!    Springer, 1993, Section 4.2.
 
+use dashu_base::UnsignedAbs;
+use dashu_int::UBig;
+
 use crate::core::basic::Basic;
 use crate::error::{value_error, zero_division, PolyResult};
 use crate::numbers::*;
@@ -30,7 +33,7 @@ use crate::numbers::*;
 use super::super::densearith::{dup_add, dup_mul, dup_neg, dup_rem, dup_sub};
 use super::super::densebasic::{dup_degree, dup_strip};
 use super::super::densetools::dup_monic;
-use super::super::euclidtools::dup_resultant;
+use super::super::euclidtools::{dup_euclid, dup_qq_gcd, dup_resultant};
 use super::super::sqfreetools::dup_sqf_part;
 use super::domain::{ConvertFrom, Domain};
 use super::integerring::{IntegerRing, ZZ};
@@ -86,6 +89,83 @@ fn divided(f: &[Int], m: &[Int]) -> (Vec<Int>, Vec<Int>, usize) {
         quotient.push(c);
     }
     (stripped(quotient), stripped(rest.split_off(steps)), steps)
+}
+
+/// The integer `sum_(j, i) c_(j,i) 2**(8 s (j w + i))` of
+/// the integer coordinates `c_(j,i)` of `alpha**i` (each coordinate list
+/// highest degree first) in the coefficient at position `j` of `f`: `s` =
+/// `size` bytes per slot, `w` = `width` slots per position (`_packed`).
+fn packed(f: &[Vec<Int>], width: usize, size: usize) -> Int {
+    let mut positive: Vec<u8> = vec![0; size * width * f.len()];
+    let mut negative: Vec<u8> = vec![0; size * width * f.len()];
+    for (j, c) in f.iter().enumerate() {
+        let base: usize = j * width;
+        for (i, v) in c.iter().rev().enumerate() {
+            if v.is_zero() {
+                continue;
+            }
+            let offset: usize = (base + i) * size;
+            let bytes = v.clone().unsigned_abs().to_le_bytes();
+            let target: &mut Vec<u8> = if is_negative(v) { &mut negative } else { &mut positive };
+            target[offset..offset + bytes.len()].copy_from_slice(&bytes);
+        }
+    }
+    Int::from(UBig::from_le_bytes(&positive)) - Int::from(UBig::from_le_bytes(&negative))
+}
+
+/// The first `count` coefficients of the product of two polynomials over
+/// `ZZ[alpha]`, `alpha` of degree `k`, unreduced: each coefficient the list
+/// of its integer coordinates (highest degree first, at most `k` of them in
+/// the factors, `2k - 1` in the product), the positions of the polynomials
+/// in any order shared by both.
+///
+/// Kronecker's substitution: both polynomials packed into integers, slots
+/// of `8 s` bits for the positions and the powers of `alpha` (`2k - 1`
+/// slots per position, so that no product of coordinates overlaps the next
+/// position), one product of integers, the sums read back slot by slot,
+/// each shifted by half the range of a slot so that no carry crosses one (a
+/// sum is bounded by the number of products times the largest coordinates).
+pub fn kronecker_product(f: &[Vec<Int>], g: &[Vec<Int>], k: usize, count: usize) -> Vec<Vec<Int>> {
+    if f.is_empty() || g.is_empty() {
+        return Vec::new();
+    }
+    let width: usize = 2 * k - 1;
+    let largest = |h: &[Vec<Int>]| -> Int { h.iter().flatten().map(abs).max().unwrap_or(Int::ZERO) };
+    let bound: Int = largest(f) * largest(g) * Int::from(f.len().min(g.len()) * k);
+    let size: usize = (bits(&bound) as usize + 2 + 7) / 8;
+    let slots: usize = (f.len() + g.len() - 1) * width;
+    let product: Int = packed(f, width, size) * packed(g, width, size);
+    let half: Int = Int::ONE << (8 * size - 1);
+    let mut offset: Vec<u8> = vec![0; size * slots];
+    for slot in 0..slots {
+        offset[(slot + 1) * size - 1] = 0x80;
+    }
+    let shifted: Int = product + Int::from(UBig::from_le_bytes(&offset));
+    let mut data: Vec<u8> = shifted.unsigned_abs().to_le_bytes().to_vec();
+    data.resize(size * slots, 0);
+    (0..count.min(f.len() + g.len() - 1))
+        .map(|j| {
+            let base: usize = j * width * size;
+            (0..width)
+                .rev()
+                .map(|i| Int::from(UBig::from_le_bytes(&data[base + i * size..base + (i + 1) * size])) - &half)
+                .collect()
+        })
+        .collect()
+}
+
+/// The coefficients of a polynomial over the field as integer coordinates
+/// over one common denominator (`_cleared_polynomial`).
+fn cleared_polynomial(f: &[AlgebraicElement]) -> (Vec<Vec<Int>>, Int) {
+    let mut denominator: Int = Int::ONE;
+    for c in f.iter().flatten() {
+        denominator = lcm(&denominator, &denom(c));
+    }
+    let values: Vec<Vec<Int>> = f
+        .iter()
+        .map(|a| a.iter().map(|c| numer(c) * (&denominator / denom(c))).collect())
+        .collect();
+    (values, denominator)
 }
 
 /// `s` and the integer `c` with `s a = c` modulo `m`, for `0 <= deg a < deg
@@ -185,6 +265,28 @@ impl AlgebraicField {
             return a;
         }
         dup_rem(&a, &self.minpoly, &QQ).expect("a monic modulus")
+    }
+
+    /// The coordinates of `a` as integers over a positive common
+    /// denominator (`([], 1)` for zero), for sums of products accumulated
+    /// over the integers ([`AlgebraicField::from_cleared`]).
+    pub fn cleared(&self, a: &[Rat]) -> (Vec<Int>, Int) {
+        cleared(a)
+    }
+
+    /// The element `f(alpha)/denominator` for integer coefficients `f`
+    /// (highest degree first) of any degree: reduced modulo the minimal
+    /// polynomial once, so that a sum of products of elements over common
+    /// denominators costs one reduction.
+    pub fn from_cleared(&self, f: &[Int], denominator: &Int) -> AlgebraicElement {
+        let mut f: Vec<Int> = stripped(f.to_vec());
+        let mut denominator: Int = denominator.clone();
+        if f.len() > self.degree {
+            let (_, rest, steps) = divided(&f, &self.integral);
+            f = rest;
+            denominator *= self.integral[0].pow(steps);
+        }
+        f.into_iter().map(|c| rat_from_parts(c, denominator.clone())).collect()
     }
 
     pub fn from_rational(&self, q: &Rat) -> AlgebraicElement {
@@ -395,6 +497,15 @@ impl Domain for AlgebraicField {
             return Vec::new();
         }
         if a.len() == 1 || b.len() == 1 {
+            let (c, element): (&Rat, &AlgebraicElement) = if a.len() == 1 { (&a[0], b) } else { (&b[0], a) };
+            if !c.is_zero() && !element[0].is_zero() && element.len() <= self.degree {
+                // a nonzero rational times a reduced element: reduced
+                return if c.is_one() {
+                    element.clone()
+                } else {
+                    element.iter().map(|v| c * v).collect()
+                };
+            }
             return self.reduce(dup_mul(a, b, &QQ));
         }
         let (f, denominator) = cleared(a);
@@ -450,6 +561,97 @@ impl Domain for AlgebraicField {
 
     fn divides_by_inverse(&self) -> bool {
         true
+    }
+
+    fn has_dense_kernels(&self) -> bool {
+        true
+    }
+
+    /// The product of dense polynomials over the field: a scalar multiple
+    /// coefficient by coefficient, otherwise both polynomials over common
+    /// denominators multiplied over the integers at once
+    /// ([`kronecker_product`]) and each coefficient of the product reduced
+    /// once (the same canonical coefficients as the schoolbook product).
+    fn dense_mul(&self, f: &[AlgebraicElement], g: &[AlgebraicElement]) -> Vec<AlgebraicElement> {
+        if f.is_empty() || g.is_empty() {
+            return Vec::new();
+        }
+        if f.len() == 1 || g.len() == 1 {
+            let (c, h) = if f.len() == 1 { (&f[0], g) } else { (&g[0], f) };
+            return h.iter().map(|a| self.mul(c, a)).collect();
+        }
+        let (big_f, a) = cleared_polynomial(f);
+        let (big_g, b) = cleared_polynomial(g);
+        let denominator: Int = a * b;
+        let count: usize = f.len() + g.len() - 1;
+        kronecker_product(&big_f, &big_g, self.degree, count)
+            .iter()
+            .map(|c| self.from_cleared(c, &denominator))
+            .collect()
+    }
+
+    /// The quotient and the remainder of dense polynomials over the field
+    /// (the division of [`super::super::densearith::dup_div`], one inversion
+    /// of the leading coefficient).
+    fn dense_div(
+        &self,
+        f: &[AlgebraicElement],
+        g: &[AlgebraicElement],
+    ) -> PolyResult<(Vec<AlgebraicElement>, Vec<AlgebraicElement>)> {
+        if g.is_empty() {
+            return Err(zero_division("polynomial division by zero"));
+        }
+        if f.len() < g.len() {
+            return Ok((Vec::new(), f.to_vec()));
+        }
+        let steps: usize = f.len() - g.len() + 1;
+        let inverse: AlgebraicElement = self.invert(&g[0])?;
+        let mut quotient: Vec<AlgebraicElement> = vec![Vec::new(); steps];
+        let mut remainder: Vec<AlgebraicElement> = f.to_vec();
+        for i in 0..steps {
+            if remainder[i].is_empty() {
+                continue;
+            }
+            let q: AlgebraicElement = self.mul(&remainder[i], &inverse);
+            for (j, c) in g.iter().enumerate().skip(1) {
+                if !c.is_empty() {
+                    remainder[i + j] = self.sub(&remainder[i + j], &self.mul(&q, c));
+                }
+            }
+            quotient[i] = q;
+        }
+        Ok((dup_strip(&quotient, self), dup_strip(&remainder[steps..], self)))
+    }
+
+    fn has_dense_gcd(&self) -> bool {
+        true
+    }
+
+    /// The monic gcd of two polynomials over the field: modular
+    /// ([`crate::polys::numberfields::modgcd::dup_algebraic_gcd`]), the same
+    /// polynomial as the Euclidean algorithm gives.
+    fn gcd_dense(&self, f: &[AlgebraicElement], g: &[AlgebraicElement]) -> Vec<AlgebraicElement> {
+        if !f.is_empty() && !g.is_empty() {
+            if f.len() == 1 || g.len() == 1 {
+                return vec![self.one()];
+            }
+            if self.degree == 1 {
+                // the rationals: over QQ itself, by the subresultants over ZZ
+                // beyond the smallest degrees
+                let rational = |h: &[AlgebraicElement]| -> Vec<Rat> {
+                    h.iter().map(|c| c.first().cloned().unwrap_or(Rat::ZERO)).collect()
+                };
+                let (f_q, g_q) = (rational(f), rational(g));
+                let h: Vec<Rat> = if f.len().min(g.len()) > 3 {
+                    dup_qq_gcd(&f_q, &g_q)
+                } else {
+                    dup_euclid(&f_q, &g_q, &QQ).expect("the Euclidean algorithm does not fail over a field")
+                };
+                return h.iter().map(|c| self.from_rational(c)).collect();
+            }
+        }
+        crate::polys::numberfields::modgcd::dup_algebraic_gcd(f, g, self)
+            .expect("the Euclidean algorithm does not fail over a field")
     }
 
     fn gcd(&self, a: &AlgebraicElement, b: &AlgebraicElement) -> AlgebraicElement {

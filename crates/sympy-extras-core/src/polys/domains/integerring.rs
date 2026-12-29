@@ -192,6 +192,24 @@ impl Domain for IntegerRing {
         true
     }
 
+    fn has_dense_gcd(&self) -> bool {
+        true
+    }
+
+    /// The gcd of two nonzero polynomials (the gcd of the contents times
+    /// the primitive gcd with a positive leading coefficient): Brown's
+    /// modular algorithm
+    /// ([`crate::polys::numberfields::modgcd::dup_zz_modular_gcd`]) beyond
+    /// the smallest degrees, the subresultants otherwise.
+    fn gcd_dense(&self, f: &[Int], g: &[Int]) -> Vec<Int> {
+        if f.len().min(g.len()) > 3 {
+            if let Some(h) = crate::polys::numberfields::modgcd::dup_zz_modular_gcd(f, g) {
+                return h;
+            }
+        }
+        crate::polys::euclidtools::dup_subresultant_gcd(f, g, self)
+    }
+
     fn dense_mul(&self, f: &[Int], g: &[Int]) -> Vec<Int> {
         if f.is_empty() || g.is_empty() {
             return Vec::new();

@@ -15,15 +15,18 @@
 // Puiseux expansions, Compositio Mathematica 70 (1989); B. M. Trager, Algebraic factoring and
 // rational function integration, SYMSAC 1976.
 
+use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use crate::core::basic::Basic;
 use crate::error::{value_error, zero_division, PolyResult};
-use crate::numbers::{Int, Rat};
+use crate::numbers::{denom, lcm, numer, rat_from_parts, Int, Rat};
 use crate::polys::densearith::{dup_add, dup_mul, dup_pow};
 use crate::polys::densebasic::{dup_degree, dup_strip};
 use crate::polys::densetools::{dup_diff, dup_monic};
-use crate::polys::domains::{AlgebraicField, Domain, PolynomialRing, QQ};
+use crate::polys::domains::algebraicfield::kronecker_product;
+use crate::polys::domains::{AlgebraicField, Domain, PolynomialRing, QQ, ZZ};
 use crate::polys::euclidtools::{dup_gcd, dup_resultant};
 
 /// An element of a number field: its coordinates in the powers of the
@@ -135,17 +138,7 @@ impl LaurentSeries {
             }
             candidates.into_iter().min()
         };
-        let mut terms: BTreeMap<i64, Number> = BTreeMap::new();
-        for (j, c) in &self.terms {
-            for (l, d) in &other.terms {
-                if order.is_some_and(|o| j + l >= o) {
-                    continue;
-                }
-                let sum: Number = k.add(&terms.get(&(j + l)).cloned().unwrap_or_default(), &k.mul(c, d));
-                terms.insert(j + l, sum);
-            }
-        }
-        LaurentSeries::new(k.clone(), terms, order)
+        LaurentSeries::new(k.clone(), product_terms(&self.terms, &other.terms, order, k), order)
     }
 
     pub fn truncated(&self, order: i64) -> LaurentSeries {
@@ -176,25 +169,41 @@ impl LaurentSeries {
         };
         let k = &self.field;
         let unit: LaurentSeries = self.shifted(-v);
-        let a: BTreeMap<i64, Number> = unit
+        // unit = sum a_k t^k with a_0 != 0: the coefficients b_k of the
+        // inverse by the recurrence a_0 b_k = -sum_{j=1..k} a_j b_{k-j}
+        let tail: BTreeMap<i64, Number> = unit
             .terms
             .iter()
-            .filter(|(j, _)| **j < order)
+            .filter(|(j, _)| 0 < **j && **j < order)
             .map(|(j, c)| (*j, c.clone()))
             .collect();
+        let (a, a_denominator) = cleared_terms(&tail);
         let inv0: Number = k.invert(&unit.coefficient(0))?;
         let mut b: BTreeMap<i64, Number> = BTreeMap::from([(0, inv0.clone())]);
+        // the sums accumulated over the integers (the terms of a over one
+        // denominator, each b_k over its own), reduced once
+        let mut cleared_b: BTreeMap<i64, (Vec<Int>, Int)> = BTreeMap::from([(0, k.cleared(&inv0))]);
         for n in 1..order {
-            let mut total: Number = k.zero();
+            crate::timeout::check_infallible();
+            let mut total: Vec<Int> = Vec::new();
+            let mut denominator: Int = Int::ONE;
             for (j, a_j) in &a {
-                if 0 < *j && *j <= n {
-                    if let Some(b_prev) = b.get(&(n - j)) {
-                        total = k.add(&total, &k.mul(a_j, b_prev));
-                    }
+                if *j > n {
+                    break;
+                }
+                if let Some((values, q)) = cleared_b.get(&(n - j)) {
+                    (total, denominator) =
+                        accumulated(total, denominator, ZZ.dense_mul(a_j, values), &a_denominator * q);
                 }
             }
-            if !total.is_empty() {
-                b.insert(n, k.neg(&k.mul(&inv0, &total)));
+            if total.is_empty() {
+                continue;
+            }
+            let value: Number = k.from_cleared(&total, &denominator);
+            if !value.is_empty() {
+                let b_n: Number = k.neg(&k.mul(&inv0, &value));
+                cleared_b.insert(n, k.cleared(&b_n));
+                b.insert(n, b_n);
             }
         }
         let known: i64 = unit.order.map_or(order, |o| o.min(order));
@@ -224,6 +233,154 @@ impl LaurentSeries {
         }
         crate::core::add::add(&parts)
     }
+}
+
+/// The coefficients of a series as integer coordinates over one positive
+/// common denominator, by increasing exponent (`_cleared_terms`).
+fn cleared_terms(terms: &BTreeMap<i64, Number>) -> (Vec<(i64, Vec<Int>)>, Int) {
+    let denominator: Int = common_denominator(terms.values().flatten());
+    let cleared: Vec<(i64, Vec<Int>)> = terms
+        .iter()
+        .map(|(j, c)| (*j, over_denominator(c, &denominator)))
+        .collect();
+    (cleared, denominator)
+}
+
+/// The least common denominator of rational numbers.
+fn common_denominator<'a>(values: impl Iterator<Item = &'a Rat>) -> Int {
+    let mut denominator: Int = Int::ONE;
+    for v in values {
+        let d: Int = denom(v);
+        if !(&denominator % &d).is_zero() {
+            denominator = lcm(&denominator, &d);
+        }
+    }
+    denominator
+}
+
+/// The numerators of rational numbers over a common `denominator`.
+fn over_denominator(values: &[Rat], denominator: &Int) -> Vec<Int> {
+    values.iter().map(|v| numer(v) * (denominator / denom(v))).collect()
+}
+
+/// The sum of two dense integer polynomials (highest degree first, not
+/// stripped) (`_int_sum`).
+fn int_sum(f: Vec<Int>, g: Vec<Int>) -> Vec<Int> {
+    let (mut f, g) = if f.len() < g.len() { (g, f) } else { (f, g) };
+    let shift: usize = f.len() - g.len();
+    for (u, v) in f[shift..].iter_mut().zip(&g) {
+        *u += v;
+    }
+    f
+}
+
+/// `total/denominator + f/q` over a common denominator (`_accumulated`).
+fn accumulated(total: Vec<Int>, denominator: Int, f: Vec<Int>, q: Int) -> (Vec<Int>, Int) {
+    if total.is_empty() {
+        return (f, q);
+    }
+    if q == denominator {
+        return (int_sum(total, f), q);
+    }
+    let common: Int = lcm(&denominator, &q);
+    let scaled = |h: Vec<Int>, factor: Int| -> Vec<Int> {
+        if factor.is_one() {
+            h
+        } else {
+            h.iter().map(|u| u * &factor).collect()
+        }
+    };
+    let sum: Vec<Int> = int_sum(scaled(total, &common / denominator), scaled(f, &common / q));
+    (sum, common)
+}
+
+/// The coefficients below `order` (all when `None`) of the product of two
+/// series with the coefficients `a` and `b`: the coefficients of each
+/// series over a common denominator, the sums of products formed over the
+/// integers (by Kronecker's substitution, one product of integers, when
+/// both series have several terms), each reduced once, the terms beyond the
+/// order left out (`_product_terms`).
+fn product_terms(
+    a: &BTreeMap<i64, Number>,
+    b: &BTreeMap<i64, Number>,
+    order: Option<i64>,
+    k: &AlgebraicField,
+) -> BTreeMap<i64, Number> {
+    let (Some(&first_a), Some(&first_b)) = (a.keys().next(), b.keys().next()) else {
+        return BTreeMap::new();
+    };
+    let below = |terms: &BTreeMap<i64, Number>, other: i64| -> (Vec<(i64, Vec<Int>)>, Int) {
+        match order {
+            None => cleared_terms(terms),
+            Some(o) => cleared_terms(&terms.range(..o - other).map(|(j, c)| (*j, c.clone())).collect()),
+        }
+    };
+    let (ca, da) = below(a, first_b);
+    let (cb, db) = below(b, first_a);
+    if ca.is_empty() || cb.is_empty() {
+        return BTreeMap::new();
+    }
+    let denominator: Int = da * db;
+    if ca.len().min(cb.len()) > 2 {
+        return kronecker_terms(&ca, &cb, &denominator, order, k);
+    }
+    let mut sums: BTreeMap<i64, Vec<Int>> = BTreeMap::new();
+    for (j, f) in &ca {
+        for (l, g) in &cb {
+            let m: i64 = j + l;
+            if order.is_some_and(|o| m >= o) {
+                break;
+            }
+            let product: Vec<Int> = ZZ.dense_mul(f, g);
+            let sum: Vec<Int> = match sums.remove(&m) {
+                None => product,
+                Some(current) => int_sum(current, product),
+            };
+            sums.insert(m, sum);
+        }
+    }
+    sums.into_iter()
+        .map(|(m, sum)| (m, k.from_cleared(&sum, &denominator)))
+        .collect()
+}
+
+/// [`product_terms`] by Kronecker's substitution ([`kronecker_product`]) on
+/// the dense coefficients from the lowest exponents, the terms below the
+/// order read back (`_kronecker_product`).
+fn kronecker_terms(
+    ca: &[(i64, Vec<Int>)],
+    cb: &[(i64, Vec<Int>)],
+    denominator: &Int,
+    order: Option<i64>,
+    k: &AlgebraicField,
+) -> BTreeMap<i64, Number> {
+    let dense = |terms: &[(i64, Vec<Int>)]| -> Vec<Vec<Int>> {
+        let first: i64 = terms[0].0;
+        let mut result: Vec<Vec<Int>> = vec![Vec::new(); (terms[terms.len() - 1].0 - first + 1) as usize];
+        for (j, f) in terms {
+            result[(j - first) as usize] = f.clone();
+        }
+        result
+    };
+    let first: i64 = ca[0].0 + cb[0].0;
+    let (dense_a, dense_b) = (dense(ca), dense(cb));
+    let mut count: i64 = (dense_a.len() + dense_b.len() - 1) as i64;
+    if let Some(o) = order {
+        count = count.min(o - first);
+    }
+    let mut result: BTreeMap<i64, Number> = BTreeMap::new();
+    for (j, coordinates) in kronecker_product(&dense_a, &dense_b, k.degree, count.max(0) as usize)
+        .iter()
+        .enumerate()
+    {
+        if coordinates.iter().any(|v| !v.is_zero()) {
+            let c: Number = k.from_cleared(coordinates, denominator);
+            if !c.is_empty() {
+                result.insert(first + j as i64, c);
+            }
+        }
+    }
+    result
 }
 
 /// The embedding of a number field `source` into a number field `target`
@@ -607,9 +764,59 @@ pub struct PuiseuxExpansion {
     pub y: Basic,
     pub scale: Number,
     pub embedding: Embedding,
+    shifts: ShiftCache,
+}
+
+/// The powers of the point (as integer coordinates, highest degree first,
+/// padded to the degree of the field, over one common denominator) and of
+/// the scale of a [`PuiseuxExpansion`], for the Taylor shifts
+/// (`_point_powers`, `_scale_powers`).
+#[derive(Debug, Clone, Default)]
+struct ShiftCache {
+    point_powers: RefCell<(Int, Vec<Vec<Int>>)>,
+    scale_powers: RefCell<Vec<Number>>,
+}
+
+/// What is cached does not tell two expansions apart.
+impl PartialEq for ShiftCache {
+    fn eq(&self, _other: &ShiftCache) -> bool {
+        true
+    }
+}
+
+fn ceil_div(a: i64, b: i64) -> i64 {
+    -(-a).div_euclid(b)
 }
 
 impl PuiseuxExpansion {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        point: Basic,
+        point_element: Option<Number>,
+        ramification: i64,
+        field: AlgebraicField,
+        series: LaurentSeries,
+        conjugates: usize,
+        x: Basic,
+        y: Basic,
+        scale: Number,
+        embedding: Embedding,
+    ) -> PuiseuxExpansion {
+        PuiseuxExpansion {
+            point,
+            point_element,
+            ramification,
+            field,
+            series,
+            conjugates,
+            x,
+            y,
+            scale,
+            embedding,
+            shifts: ShiftCache::default(),
+        }
+    }
+
     pub fn order(&self) -> Option<i64> {
         self.series.order
     }
@@ -646,21 +853,219 @@ impl PuiseuxExpansion {
     /// The polynomial `p` in `x` and `y` (coefficients in the source of
     /// `embedding`) along the branch, as a series in `t` (`evaluate`).
     pub fn evaluate(&self, p: &Curve, order: Option<i64>) -> PolyResult<LaurentSeries> {
-        let k = &self.field;
-        let xs: LaurentSeries = self.x_series()?;
-        let ys: LaurentSeries = match order {
-            None => self.series.clone(),
-            Some(o) => self.series.truncated(o),
+        let ys: Cow<LaurentSeries> = match order {
+            None => Cow::Borrowed(&self.series),
+            Some(o) => Cow::Owned(self.series.truncated(o)),
         };
-        let mut total: LaurentSeries = LaurentSeries::constant(k, k.zero());
-        let top: i64 = p.keys().next_back().copied().unwrap_or(0).max(0);
         let empty: BTreeMap<i64, Number> = BTreeMap::new();
-        for i in (0..=top).rev() {
-            total = total
-                .mul(&ys)
-                .add(&evaluate_x(p.get(&i).unwrap_or(&empty), &xs, k, &self.embedding));
+        let coefficient = |i: i64| -> &BTreeMap<i64, Number> { p.get(&i).unwrap_or(&empty) };
+        let top: i64 = p.keys().next_back().copied().unwrap_or(0).max(0);
+        if top == 0 {
+            return self.evaluate_x(coefficient(0), None);
+        }
+        // Horner's rule in y; the coefficient of the highest power enters
+        // through its product with ys, known below N + V (N the order of
+        // ys, V the valuation of the coefficient), so that its terms from
+        // N + V - v on (v the valuation of ys) take no part; each lower
+        // coefficient is added to a product known below its order
+        let mut bound: Option<i64> = None;
+        if let (Some(n), Some(v)) = (ys.order, ys.valuation()) {
+            if let Some(valuation) = self.valuation_x(coefficient(top)) {
+                bound = Some(n + valuation - v);
+            }
+        }
+        let mut total: LaurentSeries = self.evaluate_x(coefficient(top), bound)?;
+        for i in (0..top).rev() {
+            let product: LaurentSeries = total.mul(&ys);
+            total = product.add(&self.evaluate_x(coefficient(i), product.order)?);
         }
         Ok(total)
+    }
+
+    /// The polynomial in `x` with the coefficients `p` (`{k: coefficient of
+    /// x**k}`) in the field of the branch, lowest degree first, without
+    /// trailing zeros (`_coefficients_x`).
+    fn coefficients_x(&self, p: &BTreeMap<i64, Number>) -> Vec<Number> {
+        let size: usize = p.keys().next_back().map_or(0, |k| (k + 1).max(0) as usize);
+        let mut coefficients: Vec<Number> = vec![self.field.zero(); size];
+        for (k, c) in p.range(0..) {
+            coefficients[*k as usize] = self.embedding.apply(c);
+        }
+        while coefficients.last().is_some_and(|c| c.is_empty()) {
+            coefficients.pop();
+        }
+        coefficients
+    }
+
+    /// The valuation in `t` of the polynomial in `x` with the coefficients
+    /// `p` along the branch (`None` for zero): `-e` times its degree at
+    /// infinity, `e` times the multiplicity of the point as a root at a
+    /// finite point (`_valuation_x`).
+    fn valuation_x(&self, p: &BTreeMap<i64, Number>) -> Option<i64> {
+        let k = &self.field;
+        let mut coefficients: Vec<Number> = self.coefficients_x(p);
+        if coefficients.is_empty() {
+            return None;
+        }
+        let e: i64 = self.ramification;
+        let Some(point) = &self.point_element else {
+            return Some(-e * (coefficients.len() as i64 - 1));
+        };
+        let mut multiplicity: i64 = 0;
+        loop {
+            // synthetic division by x - point, highest degree first
+            let mut quotient: Vec<Number> = Vec::with_capacity(coefficients.len());
+            let mut remainder: Number = k.zero();
+            for c in coefficients.iter().rev() {
+                remainder = k.add(&k.mul(&remainder, point), c);
+                quotient.push(remainder.clone());
+            }
+            if quotient.pop().is_some_and(|value| !value.is_empty()) {
+                return Some(e * multiplicity);
+            }
+            multiplicity += 1;
+            quotient.reverse();
+            coefficients = quotient;
+        }
+    }
+
+    /// The terms below `t^below` (all for `None`) of the polynomial in `x`
+    /// with the coefficients `p` (`{k: coefficient of x**k}`) along the
+    /// branch, as an exact series: `x = a + lambda t^e` gives `r(lambda
+    /// t^e)`, `r(u) = p(a + u)` the Taylor shift by Horner's rule truncated
+    /// below `u^M`, `M e >= below`; at infinity `x = lambda^(-1) t^(-e)`
+    /// (`_evaluate_x`).
+    fn evaluate_x(&self, p: &BTreeMap<i64, Number>, below: Option<i64>) -> PolyResult<LaurentSeries> {
+        crate::timeout::check_infallible();
+        let k = &self.field;
+        let e: i64 = self.ramification;
+        let coefficients: Vec<Number> = self.coefficients_x(p);
+        let mut terms: BTreeMap<i64, Number> = BTreeMap::new();
+        if coefficients.is_empty() {
+            return Ok(LaurentSeries::new(k.clone(), terms, None));
+        }
+        let Some(point) = &self.point_element else {
+            let mu: Number = k.invert(&self.scale)?;
+            let mut power: Number = k.one();
+            for (j, c) in coefficients.iter().enumerate() {
+                let exponent: i64 = -(j as i64) * e;
+                if below.map_or(true, |b| exponent < b) && !c.is_empty() {
+                    terms.insert(exponent, k.mul(c, &power));
+                }
+                if j + 1 < coefficients.len() {
+                    power = k.mul(&power, &mu);
+                }
+            }
+            return Ok(LaurentSeries::new(k.clone(), terms, None));
+        };
+        let size: usize = match below {
+            None => coefficients.len(),
+            Some(b) => coefficients.len().min(ceil_div(b, e).max(0) as usize),
+        };
+        if size == 0 {
+            return Ok(LaurentSeries::new(k.clone(), terms, None));
+        }
+        if coefficients.iter().all(|c| c.len() <= 1) {
+            // rational coefficients c_k: r_j = sum_i c_(j+i) binomial(j + i, j) a^i
+            // over the integers, the c_k over one denominator, the powers of
+            // the point over another
+            let rational: Vec<Rat> = coefficients
+                .iter()
+                .map(|c| c.first().cloned().unwrap_or(Rat::ZERO))
+                .collect();
+            let mut denominator: Int = common_denominator(rational.iter());
+            let g: Vec<Int> = over_denominator(&rational, &denominator);
+            self.fill_powers_of_point(point, coefficients.len());
+            let cached = self.shifts.point_powers.borrow();
+            let (powers_denominator, powers) = &*cached;
+            denominator *= powers_denominator;
+            for j in 0..size {
+                let mut vector: Vec<Int> = vec![Int::ZERO; k.degree];
+                let mut binomial: Int = Int::ONE; // binomial(j + i, j)
+                for i in 0..coefficients.len() - j {
+                    let a: &Int = &g[j + i];
+                    if !a.is_zero() {
+                        let factor: Int = a * &binomial;
+                        for (entry, v) in vector.iter_mut().zip(&powers[i]) {
+                            if !v.is_zero() {
+                                *entry += &factor * v;
+                            }
+                        }
+                    }
+                    binomial = binomial * Int::from(j + i + 1) / Int::from(i + 1);
+                }
+                let c: Number = k.from_cleared(&vector, &denominator);
+                if !c.is_empty() {
+                    terms.insert(j as i64 * e, k.mul(&c, &self.power_of_scale(j)));
+                }
+            }
+            return Ok(LaurentSeries::new(k.clone(), terms, None));
+        }
+        // r(u) = p(point + u) modulo u^M, lowest degree first
+        let mut r: Vec<Number> = Vec::new();
+        for c in coefficients.iter().rev() {
+            if r.is_empty() {
+                r = vec![c.clone()];
+                continue;
+            }
+            let mut shifted: Vec<Number> = r.iter().map(|a| k.mul(point, a)).collect();
+            if r.len() < size {
+                shifted.push(k.zero());
+            }
+            for j in 0..r.len().min(size - 1) {
+                shifted[j + 1] = k.add(&shifted[j + 1], &r[j]);
+            }
+            shifted[0] = k.add(&shifted[0], c);
+            r = shifted;
+        }
+        for (j, c) in r.iter().enumerate() {
+            if !c.is_empty() {
+                terms.insert(j as i64 * e, k.mul(c, &self.power_of_scale(j)));
+            }
+        }
+        Ok(LaurentSeries::new(k.clone(), terms, None))
+    }
+
+    /// `lambda^j`, cached (`_power_of_scale`).
+    fn power_of_scale(&self, j: usize) -> Number {
+        let k = &self.field;
+        let mut powers = self.shifts.scale_powers.borrow_mut();
+        if powers.is_empty() {
+            powers.push(k.one());
+        }
+        while powers.len() <= j {
+            let next: Number = k.mul(&powers[powers.len() - 1], &self.scale);
+            powers.push(next);
+        }
+        powers[j].clone()
+    }
+
+    /// The powers `a^i`, `i < count` (at least), of the `point` in the
+    /// cache, as integer coordinates (highest degree first, padded to the
+    /// degree of the field) over one positive common denominator
+    /// (`_powers_of_point`).
+    fn fill_powers_of_point(&self, point: &Number, count: usize) {
+        let known: usize = self.shifts.point_powers.borrow().1.len();
+        if known >= count {
+            return;
+        }
+        let k = &self.field;
+        let count: usize = count.max(2 * known);
+        let mut elements: Vec<Number> = vec![k.one()];
+        for _ in 1..count {
+            let next: Number = k.mul(&elements[elements.len() - 1], point);
+            elements.push(next);
+        }
+        let denominator: Int = common_denominator(elements.iter().flatten());
+        let powers: Vec<Vec<Int>> = elements
+            .iter()
+            .map(|c| {
+                let mut padded: Vec<Int> = vec![Int::ZERO; k.degree - c.len()];
+                padded.extend(over_denominator(c, &denominator));
+                padded
+            })
+            .collect();
+        *self.shifts.point_powers.borrow_mut() = (denominator, powers);
     }
 
     /// `evaluate` of a polynomial given as an expression in `x` and `y`
@@ -669,16 +1074,6 @@ impl PuiseuxExpansion {
         let curve: Curve = curve_from_expr(p, &self.x, &self.y, &self.embedding.source)?;
         self.evaluate(&curve, order)
     }
-}
-
-fn evaluate_x(p: &BTreeMap<i64, Number>, xs: &LaurentSeries, k: &AlgebraicField, convert: &Embedding) -> LaurentSeries {
-    let mut total: LaurentSeries = LaurentSeries::constant(k, k.zero());
-    let top: i64 = p.keys().next_back().copied().unwrap_or(0).max(0);
-    for j in (0..=top).rev() {
-        let c: Number = p.get(&j).map_or_else(|| k.zero(), |c| convert.apply(c));
-        total = total.mul(xs).add(&LaurentSeries::constant(k, c));
-    }
-    total
 }
 
 fn symbol_name(s: &Basic) -> String {
@@ -1148,18 +1543,18 @@ pub fn expansions_in_field(
             branch.series.clone()
         };
         let point_element: Option<Number> = point.map(|a| branch.embedding.apply(a));
-        result.push(PuiseuxExpansion {
-            point: expression.clone(),
+        result.push(PuiseuxExpansion::new(
+            expression.clone(),
             point_element,
-            ramification: branch.q,
-            field: branch.field,
+            branch.q,
+            branch.field,
             series,
-            conjugates: branch.conjugates,
-            x: x.clone(),
-            y: y.clone(),
-            scale: branch.scale,
-            embedding: branch.embedding,
-        });
+            branch.conjugates,
+            x.clone(),
+            y.clone(),
+            branch.scale,
+            branch.embedding,
+        ));
     }
     result.sort_by_key(sort_key);
     Ok(result)
@@ -1247,6 +1642,43 @@ mod tests {
         assert_eq!(product.order, Some(5));
         assert_eq!(one_minus_t.power(2).coefficient(1), q(-2));
         assert!(LaurentSeries::new(k, BTreeMap::new(), Some(3)).inverse(2).is_err());
+    }
+
+    /// The products with a common denominator and by Kronecker's
+    /// substitution against the sums of products of the coefficients.
+    #[test]
+    fn products_of_series() {
+        let alpha: Basic = Basic::one();
+        let k = AlgebraicField::new(vec![Rat::ONE, Rat::ZERO, Rat::from(-2)], alpha).unwrap();
+        let series = |s: i64, n: i64, order: Option<i64>| -> LaurentSeries {
+            let terms = (0..n)
+                .map(|i| {
+                    let c: Vec<Int> = vec![Int::from((s + 3 * i) % 7 - 3), Int::from((s * i + 2) % 5 - 2)];
+                    (s % 4 - 2 + i, k.from_cleared(&c, &Int::from(1 + (s + i) % 3)))
+                })
+                .collect();
+            LaurentSeries::new(k.clone(), terms, order)
+        };
+        for s in 0..20 {
+            let a = series(s, 1 + s % 7, if s % 3 == 0 { None } else { Some(4) });
+            let b = series(s + 5, 1 + s % 5, if s % 2 == 0 { None } else { Some(3) });
+            let c = a.mul(&b);
+            let mut expected: BTreeMap<i64, Number> = BTreeMap::new();
+            for (j, u) in &a.terms {
+                for (l, v) in &b.terms {
+                    if c.order.map_or(true, |o| j + l < o) {
+                        let entry = expected.entry(j + l).or_default();
+                        *entry = k.add(entry, &k.mul(u, v));
+                    }
+                }
+            }
+            expected.retain(|_, v| !v.is_empty());
+            assert_eq!(c.terms, expected);
+            if !a.is_zero() {
+                let product = a.mul(&a.inverse(5).unwrap());
+                assert_eq!(product.terms, BTreeMap::from([(0, k.one())]));
+            }
+        }
     }
 
     #[test]

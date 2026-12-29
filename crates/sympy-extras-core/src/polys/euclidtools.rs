@@ -121,12 +121,17 @@ fn psi_update<K: Domain>(minus_lc: &K::Elem, psi: &K::Elem, delta: usize, k: &K)
 /// Euclidean algorithm; [`dup_qq_gcd`] is faster over `QQ`), and over an
 /// integral domain the primitive part of the last subresultant times the
 /// gcd of the contents, with the canonical unit of the domain (positive
-/// leading coefficient over `ZZ`).
+/// leading coefficient over `ZZ`). A domain with `has_dense_gcd` (the
+/// number fields, the integers) computes the same polynomial its own way
+/// (modular algorithms, [`super::numberfields::modgcd`]).
 pub fn dup_gcd<K: Domain>(f: &[K::Elem], g: &[K::Elem], k: &K) -> Vec<K::Elem> {
     if f.is_empty() && g.is_empty() {
         return Vec::new();
     }
     if k.is_field() {
+        if k.has_dense_gcd() {
+            return k.gcd_dense(f, g);
+        }
         return dup_euclid(f, g, k).expect("the Euclidean algorithm does not fail over a field");
     }
     if f.is_empty() {
@@ -135,6 +140,15 @@ pub fn dup_gcd<K: Domain>(f: &[K::Elem], g: &[K::Elem], k: &K) -> Vec<K::Elem> {
     if g.is_empty() {
         return canonical(f, k);
     }
+    if k.has_dense_gcd() {
+        return k.gcd_dense(f, g);
+    }
+    dup_subresultant_gcd(f, g, k)
+}
+
+/// The gcd of two nonzero polynomials over an integral domain in the
+/// canonical form of [`dup_gcd`], by the subresultants.
+pub fn dup_subresultant_gcd<K: Domain>(f: &[K::Elem], g: &[K::Elem], k: &K) -> Vec<K::Elem> {
     let (cf, pf) = dup_primitive(f, k);
     let (cg, pg) = dup_primitive(g, k);
     let content: K::Elem = k.gcd(&cf, &cg);
@@ -174,13 +188,25 @@ pub fn dup_lcm<K: Domain>(f: &[K::Elem], g: &[K::Elem], k: &K) -> Vec<K::Elem> {
     if f.is_empty() || g.is_empty() {
         return Vec::new();
     }
+    if k.is_field() {
+        // the monic lcm, (f/h) g made monic: the shortcuts give the same
+        if f.len() == 1 || f == g {
+            return dup_monic_field(g, k);
+        }
+        if g.len() == 1 {
+            return dup_monic_field(f, k);
+        }
+        let h: Vec<K::Elem> = dup_gcd(f, g, k);
+        let product: Vec<K::Elem> = if h.len() > 1 {
+            dup_mul(&dup_exquo(f, &h, k).expect("the gcd divides the polynomial"), g, k)
+        } else {
+            dup_mul(f, g, k)
+        };
+        return dup_monic_field(&product, k);
+    }
     let h: Vec<K::Elem> = dup_gcd(f, g, k);
     let quotient: Vec<K::Elem> = dup_exquo(&dup_mul(f, g, k), &h, k).expect("the gcd divides the product");
-    if k.is_field() {
-        dup_monic_field(&quotient, k)
-    } else {
-        canonical(&quotient, k)
-    }
+    canonical(&quotient, k)
 }
 
 /// `(s, t, h)` with `s f + t g = h` the monic gcd, over a field (the
