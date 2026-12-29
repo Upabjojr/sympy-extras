@@ -655,6 +655,21 @@ fn rational_and_exponent(u: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Basi
     Ok(Some((normal(&mul(&rational)?)?, expand(&add(&exponents)?)?)))
 }
 
+/// Whether Risch's algorithm proves that `f` has no elementary
+/// antiderivative (a `NonElementaryIntegral` in its answer), within a tenth of
+/// the time limit (`_proved_nonelementary`).
+fn proved_nonelementary(f: &Basic, x: &Basic) -> PolyResult<bool> {
+    let seconds: Option<f64> = crate::settings::settings().timeout.map(|t| t / 10.0);
+    let found: Option<Basic> = crate::timeout::attempt_within(seconds, || {
+        crate::integrals::risch::risch::risch_integrate(f, x, None, "log", None, "piecewise")
+    })?;
+    Ok(found.is_some_and(|e| {
+        e.preorder()
+            .iter()
+            .any(|n| matches!(n.head(), Head::NonElementaryIntegral))
+    }))
+}
+
 /// The general solution `y1 - C1*w/(a*(1 + C1*V))` of the Riccati equation
 /// whose linear equation has the single hyperexponential solution `u1`
 /// ([`riccati`]): `y1 = -u1'/(a*u1)` is its rational solution, `w = W/u1**2`
@@ -664,12 +679,14 @@ fn rational_and_exponent(u: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Basi
 /// of [`riccati`] writes the solution); `None` otherwise
 /// (`_riccati_with_integral`).
 fn riccati_with_integral(u1: &Basic, a: &Basic, b: &Basic, x: &Basic) -> R2 {
-    let closed = |e: &Basic| crate::integrals::indefinite::closed_antiderivative(e, x, false, false, None);
+    let closed = |e: &Basic, seconds: Option<f64>| {
+        crate::integrals::indefinite::closed_antiderivative(e, x, false, false, seconds)
+    };
     let parts: Option<(Basic, Basic)> = rational_and_exponent(u1, x)?;
     let integral: Option<Basic> = if *b == Basic::zero() {
         Some(Basic::zero())
     } else {
-        closed(b)?
+        closed(b, None)?
     };
     let (Some((r, e)), Some(integral)) = (parts, integral) else {
         return Ok(None);
@@ -681,7 +698,14 @@ fn riccati_with_integral(u1: &Basic, a: &Basic, b: &Basic, x: &Basic) -> R2 {
         &mul(&[a.clone(), exp(&exponent)?])?,
         &pow(&crate::polys::polytools::factor(&r, &[], false, true)?, &int(2))?,
     )?;
-    if closed(&w)?.is_some() {
+    // (a short attempt, a tenth of the time limit, at an integral which Risch's algorithm proves not elementary: only a
+    // special function writes it, which the methods which are not heuristic find at once. The heuristic search ran to
+    // the time limit twice for sympy/sympy#32046 DR9, whose integral has no closed form)
+    let seconds: Option<f64> = match crate::settings::settings().timeout {
+        Some(t) if proved_nonelementary(&w, x)? => Some(t / 10.0),
+        _ => None,
+    };
+    if closed(&w, seconds)?.is_some() {
         return Ok(None);
     }
     let c1: Basic = symbol("C1");
@@ -1645,6 +1669,15 @@ mod tests {
 
     fn shown(found: &[Basic]) -> Vec<String> {
         found.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn integrals_proved_not_elementary() {
+        let x: Basic = symbol("x");
+        let proved = |text: &str| proved_nonelementary(&crate::core::parsing::parse(text, true).unwrap(), &x).unwrap();
+        assert!(proved("2*exp(-4*x**2 - 7*x)/(x - 2)**4"));
+        assert!(!proved("x*exp(x**2)"));
+        assert!(!proved("1/(x**2 + 1)"));
     }
 
     #[test]

@@ -99,6 +99,36 @@ pub fn condition_set_contains(s: &Basic, other: &Basic) -> PolyResult<Option<Bas
     }
 }
 
+// PORTED FROM SYMPY: sympy/sets/conditionset.py:ConditionSet._contains (ok_sig, a tuple)
+/// Whether the tuple `other` is an element, `None` when it is not decided
+/// (`_contains_point`).
+pub fn condition_set_contains_point(s: &Basic, other: &Basic) -> PolyResult<Option<Basic>> {
+    let (sym, condition, base) = (&s.args()[0], &s.args()[1], &s.args()[2]);
+    if !matches!(sym.head(), Head::Tuple) || sym.args().len() != other.args().len() {
+        // an unknown which is a symbol stands for an expression, and a tuple
+        // of another length is no element
+        return Ok(Some(false_()));
+    }
+    if !sym.args().iter().all(|u| u.is_symbol()) || !other.args().iter().all(crate::core::expr::is_expr) {
+        return Ok(None);
+    }
+    let decided: Basic = contains(base, other)?;
+    let base_cond: Basic = if truth(&decided).is_some() {
+        decided
+    } else {
+        contains_node(other, base)
+    };
+    if truth(&base_cond) == Some(false) {
+        return Ok(Some(false_()));
+    }
+    let at_point: HashMap<Basic, Basic> = sym.args().iter().cloned().zip(other.args().iter().cloned()).collect();
+    match xreplace_evaluated(condition, &at_point).and_then(|c| asked_of_numbers(&c)) {
+        Ok(holds) => Ok(Some(and_(&[base_cond, holds]))),
+        Err(raised) if is_non_real_comparison(&raised) => Ok(Some(false_())),
+        Err(raised) => Err(raised),
+    }
+}
+
 /// `as_relational`.
 pub fn condition_set_as_relational(s: &Basic, x: &Basic) -> PolyResult<Basic> {
     let (sym, condition, base) = (&s.args()[0], &s.args()[1], &s.args()[2]);

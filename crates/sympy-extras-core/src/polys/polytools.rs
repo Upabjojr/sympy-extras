@@ -3200,8 +3200,12 @@ impl Poly {
         Ok((n.terms.clone(), d.terms.clone()))
     }
 
-    /// The polynomial divided by its leading coefficient (`monic`; over a
-    /// polynomial domain only when that coefficient is a number).
+    /// The polynomial divided by its leading coefficient: over the fraction
+    /// field when that is not a number (SymPy's `to_field`). Over `ZZ[a]` (or
+    /// `QQ[a]`) with a numeric leading coefficient the result stays in the
+    /// polynomial ring, `QQ[a]` (`ZZ[a]` when the polynomial is already monic),
+    /// the smallest domain of the result; SymPy always goes to the fraction
+    /// field (`monic`).
     pub fn monic(&self) -> PolyResult<Poly> {
         if self.is_zero() {
             return Ok(self.clone());

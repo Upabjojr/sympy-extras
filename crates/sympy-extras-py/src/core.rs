@@ -2982,7 +2982,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             let flag = |b: &Basic| sympy_extras_core::core::logic::truth(b) == Some(true);
             st::interval(&a[0], &a[1], a.get(2).is_some_and(flag), a.get(3).is_some_and(flag)).map_err(e)?
         }
-        "finite_set" => st::finite_set(&a),
+        "finite_set" => st::finite_of(&a).map_err(e)?,
         "condition_set" => sympy_extras_core::sets::conditionset::condition_set(&a[0], &a[1], &a[2]).map_err(e)?,
         "union" => st::union(&a).map_err(e)?,
         "intersection" => st::intersection(&a).map_err(e)?,
@@ -10733,7 +10733,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 _ => return Err(pyo3::exceptions::PyTypeError::new_err("wrong arguments")),
             }
         }
-        "set_of_sets" | "power_set" | "powerset" | "power_set_elements" | "finite_elements" => {
+        "set_of_sets" | "power_set" | "powerset" | "power_set_elements" | "finite_elements" | "product_elements" => {
             use sympy_extras_core::sets::sets as st;
             let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
             match (name, a.len()) {
@@ -10742,6 +10742,9 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 ("powerset", 1) => st::powerset(&a[0]).map_err(e)?,
                 ("power_set_elements", 1) if matches!(a[0].head(), Head::PowerSet) => {
                     tuple(st::power_set_elements(&a[0]).map_err(e)?)
+                }
+                ("product_elements", 1) if matches!(a[0].head(), Head::ProductSet) => {
+                    tuple(st::product_elements(&a[0]).map_err(e)?)
                 }
                 ("finite_elements", 1) => match st::finite_elements(&a[0]) {
                     Some(v) => tuple(v),

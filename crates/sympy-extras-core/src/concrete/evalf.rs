@@ -1268,6 +1268,21 @@ fn modulus(z: &Complex) -> Real {
     crate::integrals::quadrature::modulus(&(re, im))
 }
 
+/// The most times a sum of Euler and Maclaurin is summed again with more bits
+/// for a value which has fewer good bits than asked (`_RESUMMATIONS`).
+const RESUMMATIONS: usize = 2;
+/// The good bits which a value of Euler and Maclaurin may lack and still be
+/// returned (`_SLACK_BITS`).
+const SLACK_BITS: i64 = 8;
+
+/// SymPy's Euler-Maclaurin branch of `evalf_sum`. Not SymPy's: the value has no
+/// digit below its error. The error is absolute, so that a small value has
+/// fewer good bits than asked: when the error reached `2**-prec`, it is summed
+/// again with as many more bits as are missing, at most [`RESUMMATIONS`] times,
+/// and a value which stays below its error at every precision is `0` (the sum
+/// of `(k - 1)/2**k` from 0 was `-6.70016296167952e-23`). When the error did not
+/// reach `2**-prec`, a value below its error is `None` and another is returned
+/// as SymPy does (`_euler_maclaurin_value`).
 fn euler_maclaurin_value(function: &Basic, i: &Basic, a: &Basic, b: &Basic, prec: usize) -> Option<Complex> {
     if matches!(a.head(), Head::NegativeInfinity) {
         return None;
@@ -1275,9 +1290,39 @@ fn euler_maclaurin_value(function: &Basic, i: &Basic, a: &Basic, b: &Basic, prec
     if !monotone_tail(function, i, &plus(a, 2 * prec as i64).ok()?, b) {
         return None;
     }
+    let mut work: usize = prec;
+    let mut last: Option<Complex> = None;
+    for _ in 0..=RESUMMATIONS {
+        let (value, error, converged) = euler_maclaurin_at(function, i, a, b, work)?;
+        let size: Real = modulus(&value);
+        let below: bool = size <= error;
+        // the bits of the value above its absolute error (`_good_bits`)
+        let good_bits = || fastlog(&size) - fastlog(&error);
+        if is_zero_real(&error) || (!below && good_bits() >= prec as i64 - SLACK_BITS) {
+            return Some(value);
+        }
+        if !converged {
+            // (summed again with more bits, the error would not reach its bound either)
+            return if below { None } else { Some(value) };
+        }
+        work += if below {
+            prec + 10
+        } else {
+            (prec as i64 - good_bits()).max(0) as usize + 10
+        };
+        last = if below { None } else { Some(value) };
+    }
+    Some(last.unwrap_or_else(|| complex(real(0, prec), real(0, prec))))
+}
+
+/// The value of the sum of Euler and Maclaurin at `prec` bits, the size of its
+/// estimated error (the first correction left out) and whether that error is
+/// below `2**-prec` (`_euler_maclaurin_at`).
+fn euler_maclaurin_at(function: &Basic, i: &Basic, a: &Basic, b: &Basic, prec: usize) -> Option<(Complex, Real, bool)> {
     let eps: Basic = Basic::from_rational(Rat::from_parts(Int::ONE, dashu_int::UBig::ONE << prec));
     let bound: Real = two_pow_neg(prec, prec + 10);
     let mut s: Basic = Basic::zero();
+    let mut error: Real = real(0, prec + 10);
     for k in 1..5u32 {
         let m: i64 = (1i64 << k) * prec as i64;
         let (sum, err) = euler_maclaurin(function, i, a, b, m, m, &eps, false).ok()??;
@@ -1286,7 +1331,8 @@ fn euler_maclaurin_value(function: &Basic, i: &Basic, a: &Basic, b: &Basic, prec
             return None;
         }
         let err_value: Complex = value3(&err)?;
-        if modulus(&err_value) <= bound {
+        error = modulus(&err_value);
+        if error <= bound {
             break;
         }
     }
@@ -1294,7 +1340,8 @@ fn euler_maclaurin_value(function: &Basic, i: &Basic, a: &Basic, b: &Basic, prec
     if !finite(&value) {
         return None;
     }
-    Some(value)
+    let converged: bool = error <= bound;
+    Some((value, error, converged))
 }
 
 /// Whether `|f|` decreases at sample points of `(lo, hi)`, real and of one
@@ -1605,4 +1652,33 @@ pub fn sum_value(e: &Basic, prec: usize) -> Option<Complex> {
     let a: Basic = crate::core::function::doit(a).ok()?;
     let b: Basic = crate::core::function::doit(b).ok()?;
     evalf_sum(&e.args()[0], i, &a, &b, prec)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::parsing::parse;
+
+    fn value(text: &str, prec: usize) -> f64 {
+        let k: Basic = parse("k", true).unwrap();
+        let f: Basic = parse(text, true).unwrap();
+        let found: Complex = euler_maclaurin_value(&f, &k, &Basic::zero(), &Basic::oo(), prec).unwrap();
+        parts(&found).0.to_f64().value()
+    }
+
+    #[test]
+    fn a_value_below_its_error_is_zero() {
+        // the rounding noise of the method, -6.0e-20 at 63 bits, was printed as digits
+        for prec in [53, 63, 100] {
+            assert_eq!(value("(k - 1)/2**k", prec), 0.0);
+        }
+    }
+
+    #[test]
+    fn a_small_sum_keeps_its_digits() {
+        let found: f64 = value("(k - 1)/2**k + 1/(10**25*2**k)", 53);
+        assert!((found - 2e-25).abs() < 2e-39, "{}", found);
+        let found: f64 = value("1/(k**2 + 1)", 53);
+        assert!((found - 2.076674047468581).abs() < 1e-14, "{}", found);
+    }
 }

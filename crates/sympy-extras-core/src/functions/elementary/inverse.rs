@@ -25,7 +25,7 @@ use crate::core::add::add;
 use crate::core::assumptions::{facts_of, is_number, FactList, Predicate};
 use crate::core::basic::{Basic, Function, Head};
 use crate::core::evalf::{numeric_value, parts, Complex};
-use crate::core::expr::{as_coefficient, is_comparable, is_true};
+use crate::core::expr::{as_coefficient, is_comparable, is_false, is_true};
 use crate::core::float::evaluated_floats;
 use crate::core::mul::mul;
 use crate::core::parameters::evaluate;
@@ -667,7 +667,9 @@ fn acot_eval(arg: &Basic) -> PolyResult<Option<Basic>> {
             return Ok(Some(pi_times(q(-1, 4))?));
         }
     }
-    if could_extract_minus_sign(arg) {
+    // (only for an argument which is not zero: acot is not odd at 0, acot(1 - 2*x) was -acot(2*x - 1), -pi/2 at x =
+    // 1/2 where acot(0) = pi/2; SymPy takes the sign out of any argument)
+    if could_extract_minus_sign(arg) && is_false(arg, Predicate::zero) {
         return Ok(Some(odd(Function::Acot, arg)?));
     }
     if is_number(arg) {
@@ -930,10 +932,14 @@ fn acoth_eval(arg: &Basic) -> PolyResult<Option<Basic>> {
         if matches!(arg.head(), Head::ComplexInfinity) {
             return Ok(Some(Basic::zero()));
         }
+        // (only for an argument which is not zero: acoth(0) = I*pi/2, so that acoth(I*w) = -I*acot(w) and acoth(-w) =
+        // -acoth(w) fail at w = 0; SymPy uses both rules on any argument)
         if let Some(c) = imaginary_coefficient(arg)? {
-            return Ok(Some(mul(&[Basic::negative_one(), i(), acot(&c)?])?));
+            if is_false(&c, Predicate::zero) {
+                return Ok(Some(mul(&[Basic::negative_one(), i(), acot(&c)?])?));
+            }
         }
-        if could_extract_minus_sign(arg) {
+        if could_extract_minus_sign(arg) && is_false(arg, Predicate::zero) {
             return Ok(Some(odd(Function::Acoth, arg)?));
         }
     }

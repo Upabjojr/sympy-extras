@@ -1761,6 +1761,10 @@ pub fn evalf(e: &Basic, n: usize, subs: &[(Basic, Basic)]) -> PolyResult<Basic> 
     if e.exact_value().is_some_and(|v| v.is_zero()) {
         return Ok(e); // SymPy keeps an exact zero
     }
+    // (a sum with a closed form is the closed form evaluated: see evalf_form)
+    if let Some(form) = crate::concrete::expr_with_limits::evalf_form(&e, prec)? {
+        e = form;
+    }
     if let Some(value) = value_to(&e, prec) {
         return match from_complex(&value, prec) {
             // a value which is no float of the core, an exact number: its

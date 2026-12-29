@@ -302,6 +302,63 @@ pub fn subs_partial(e: &Basic, old: &Basic, new: &Basic) -> PolyResult<Option<Ba
     Ok(Some(node(e.head().clone(), &func, &lims)?))
 }
 
+thread_local! {
+    /// Whether the closed form of a sum is being computed for `evalf`
+    /// ([`evalf_form`]): no closed form is computed inside one (`_closing`).
+    static CLOSING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// [`CLOSING`] set until dropped (an unwinding too).
+struct Closing;
+
+impl Closing {
+    fn enter() -> Closing {
+        CLOSING.with(|c| c.set(true));
+        Closing
+    }
+}
+
+impl Drop for Closing {
+    fn drop(&mut self) {
+        CLOSING.with(|c| c.set(false));
+    }
+}
+
+/// The closed form of a sum without free symbols, which `evalf` evaluates
+/// instead of summing (not SymPy's `evalf`, which sums): `None` for another
+/// expression, when `sum_doit` leaves an unevaluated sum, product, integral or
+/// limit, the closed form has no value at `prec` bits, or the work takes more
+/// than a tenth of the time limit. Inside the closed form of a sum the sums are
+/// summed (`sum_doit` evaluates sums numerically). The sum of `(k - 1)/2**k`
+/// from 0 is `0`; summed it was `-6.70016296167952e-23`. A sum inside another
+/// expression is summed (`Sum._evalf_form`).
+pub fn evalf_form(e: &Basic, prec: usize) -> PolyResult<Option<Basic>> {
+    if !matches!(e.head(), Head::Sum) || CLOSING.with(|c| c.get()) || !crate::core::assumptions::is_number(e) {
+        return Ok(None);
+    }
+    let _closing: Closing = Closing::enter();
+    let seconds: Option<f64> = crate::settings::settings().timeout.map(|t| t / 10.0);
+    Ok(crate::timeout::attempt_within(seconds, || closed_form(e, prec))?.flatten())
+}
+
+/// The closed form of the sum `s` without free symbols when it has no
+/// unevaluated sum, product, integral or limit and a value at `prec` bits
+/// (`_closed_form`).
+fn closed_form(s: &Basic, prec: usize) -> PolyResult<Option<Basic>> {
+    let found: Basic = super::summations::sum_doit(s, true)?;
+    let open: bool = found.preorder().iter().any(|n| {
+        matches!(
+            n.head(),
+            Head::Sum | Head::Product | Head::Integral | Head::NonElementaryIntegral | Head::Limit
+        )
+    });
+    if open || !crate::core::assumptions::is_number(&found) || crate::core::evalf::numeric_value(&found, prec).is_none()
+    {
+        return Ok(None);
+    }
+    Ok(Some(found))
+}
+
 #[cfg(test)]
 mod tests {
     use super::check_limit;

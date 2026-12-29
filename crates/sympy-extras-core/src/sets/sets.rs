@@ -13,7 +13,7 @@ use crate::core::add::sub;
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Head};
 use crate::core::evalf::{numeric_value, parts};
-use crate::core::expr::{is, is_comparable, is_true};
+use crate::core::expr::{is, is_comparable, is_expr, is_true};
 use crate::core::logic::{and_, boolean, false_, not_, or_, true_, truth};
 use crate::core::relational::{eq, ge, le, lt, rel};
 use crate::core::sorting::{ordered, sort_key, total_key, CompareKey, SortKey};
@@ -254,6 +254,9 @@ pub fn contains(s: &Basic, x: &Basic) -> PolyResult<Basic> {
     if is_set(x) {
         return Ok(contains_set_rule(s, x)?.unwrap_or_else(|| contains_node(x, s)));
     }
+    if matches!(x.head(), Head::Tuple) {
+        return Ok(contains_point_rule(s, x)?.unwrap_or_else(|| contains_node(x, s)));
+    }
     match contains_rule(s, x)? {
         Some(c) => Ok(c),
         None => Ok(contains_node(x, s)),
@@ -400,6 +403,123 @@ fn contains_set_rule(s: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
         Head::PowerSet => is_subset(x, &s.args()[0])?.map(boolean),
         _ => None,
     })
+}
+
+/// Whether the tuple `x` is an element (`_contains_point`, SymPy's `_contains`
+/// of a `Tuple`), `None` when it is not decided; the sets of numbers and of
+/// sets have no tuple as an element.
+fn contains_point_rule(s: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    Ok(match s.head() {
+        Head::EmptySet => Some(false_()),
+        Head::UniversalSet => Some(true_()),
+        // a tuple is not a number, nor a set
+        Head::Interval | Head::Reals | Head::SetOfSets | Head::PowerSet => Some(false_()),
+        _ if super::fancysets::is_named_set(s) => Some(false_()),
+        // SymPy's Eq of an expression and a tuple: false, undecided for an
+        // element which may stand for a tuple (a symbol)
+        Head::FiniteSet => {
+            if s.args().iter().any(may_be_a_tuple) {
+                None
+            } else {
+                Some(false_())
+            }
+        }
+        Head::Union | Head::Intersection => {
+            let mut terms: Vec<Basic> = Vec::new();
+            for t in sets_of(s) {
+                terms.push(contains(&t, x)?);
+            }
+            Some(if matches!(s.head(), Head::Union) {
+                or_(&terms)
+            } else {
+                and_(&terms)
+            })
+        }
+        Head::Complement => {
+            let (a, b) = (&s.args()[0], &s.args()[1]);
+            Some(and_(&[contains(a, x)?, not_(&contains(b, x)?)]))
+        }
+        // PORTED FROM SYMPY: sympy/sets/sets.py:ProductSet._contains
+        Head::ProductSet => {
+            if x.args().len() != s.args().len() {
+                return Ok(Some(false_()));
+            }
+            let mut terms: Vec<Basic> = Vec::new();
+            for (factor, c) in s.args().iter().zip(x.args()) {
+                terms.push(contains(factor, c)?);
+            }
+            Some(and_(&terms))
+        }
+        // PORTED FROM SYMPY: sympy/sets/sets.py:FiniteSet._contains (the equations of tuples, coordinate by coordinate)
+        Head::PointSet => {
+            if s.args().contains(x) {
+                return Ok(Some(true_()));
+            }
+            let mut found: Vec<Option<Basic>> = Vec::new();
+            for p in s.args() {
+                found.push(points_equal(p, x)?);
+            }
+            if found.contains(&Some(true_())) {
+                return Ok(Some(true_()));
+            }
+            let conditions: Option<Vec<Basic>> = found.into_iter().collect();
+            conditions.map(|c| or_(&c))
+        }
+        Head::ConditionSet => super::conditionset::condition_set_contains_point(s, x)?,
+        // an image which is an expression is no tuple, nor a tuple of another
+        // length (SymPy solves the equations of the image: not ported)
+        Head::ImageSet => {
+            let image: &Basic = &s.args()[1];
+            if !matches!(image.head(), Head::Tuple) || image.args().len() != x.args().len() {
+                Some(false_())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    })
+}
+
+/// SymPy's `Eq` of two elements of sets (expressions, tuples, sets): a
+/// condition, `None` when it is not decided (a tuple and a symbol, which may
+/// stand for one) (`_elements_equal`).
+fn elements_equal(u: &Basic, v: &Basic) -> PolyResult<Option<Basic>> {
+    if u == v {
+        return Ok(Some(true_()));
+    }
+    let tuple = |e: &Basic| matches!(e.head(), Head::Tuple);
+    if tuple(u) && tuple(v) {
+        return points_equal(u, v);
+    }
+    if is_set(u) && is_set(v) {
+        return Ok(set_equal(u, v)?.map(boolean));
+    }
+    if is_expr(u) && is_expr(v) {
+        return eq(u, v).map(Some);
+    }
+    if (is_expr(u) && tuple(v) && may_be_a_tuple(u)) || (tuple(u) && is_expr(v) && may_be_a_tuple(v)) {
+        return Ok(None);
+    }
+    // (a set and an expression or a tuple: SymPy's Eq is false)
+    Ok(Some(false_()))
+}
+
+/// SymPy's `Eq` of two tuples: false for tuples of different lengths, the
+/// equations of the coordinates otherwise (`_points_equal`).
+fn points_equal(a: &Basic, b: &Basic) -> PolyResult<Option<Basic>> {
+    if a.args().len() != b.args().len() {
+        return Ok(Some(false_()));
+    }
+    let mut parts_: Vec<Basic> = Vec::new();
+    let mut undecided: bool = false;
+    for (u, v) in a.args().iter().zip(b.args()) {
+        match elements_equal(u, v)? {
+            Some(e) if truth(&e) == Some(false) => return Ok(Some(false_())),
+            Some(e) => parts_.push(e),
+            None => undecided = true,
+        }
+    }
+    Ok(if undecided { None } else { Some(and_(&parts_)) })
 }
 
 /// Whether two sets are equal (each a subset of the other).
@@ -681,32 +801,32 @@ pub fn is_subset(a: &Basic, b: &Basic) -> PolyResult<Truth> {
 fn eval_is_subset(a: &Basic, b: &Basic) -> PolyResult<Truth> {
     match a.head() {
         Head::PointSet => {
-            // a point of rational numbers is in another such set of points
-            // only if it is one of them; a point is not a number, nor an
-            // element of an interval, but an element which is a symbol may
-            // stand for one
-            if matches!(b.head(), Head::Interval | Head::Reals) && !a.args().is_empty() {
-                return Ok(Some(false));
+            // each point an element of the other set; a point is not a number,
+            // nor an element of an interval, but an element which is a symbol
+            // may stand for one
+            let mut results: Vec<Truth> = Vec::new();
+            for p in a.args() {
+                results.push(fuzzy_bool(&contains(b, p)?));
             }
-            if matches!(b.head(), Head::FiniteSet) && !a.args().is_empty() {
-                return Ok(if b.args().iter().any(may_be_a_tuple) {
-                    None
-                } else {
-                    Some(false)
-                });
-            }
-            if !matches!(b.head(), Head::PointSet) {
+            Ok(fuzzy_and(results))
+        }
+        // PORTED FROM SYMPY: sympy/sets/handlers/issubset.py:is_subset_sets (ProductSet, ProductSet)
+        Head::ProductSet => {
+            if !matches!(b.head(), Head::ProductSet) {
                 return Ok(None);
             }
-            if a.args().iter().all(|p| b.args().contains(p)) {
-                return Ok(Some(true));
+            // (not SymPy's, which says False for a product with a factor which may be empty: the empty product is a
+            // subset of any set)
+            let nonempty: bool = is_empty(a)? == Some(false);
+            if a.args().len() != b.args().len() {
+                return Ok(if nonempty { Some(false) } else { None });
             }
-            let numeric: bool = a
-                .args()
-                .iter()
-                .chain(b.args())
-                .all(|q| q.args().iter().all(|c| c.is_number_node() && c.as_rational().is_some()));
-            Ok(if numeric { Some(false) } else { None })
+            let mut results: Vec<Truth> = Vec::new();
+            for (s, t) in a.args().iter().zip(b.args()) {
+                results.push(is_subset(s, t)?);
+            }
+            let found: Truth = fuzzy_and(results);
+            Ok(if found == Some(false) && !nonempty { None } else { found })
         }
         Head::SetOfSets => {
             let mut results: Vec<Truth> = Vec::new();
@@ -875,6 +995,28 @@ fn complement_rule(s: &Basic, other: &Basic) -> PolyResult<Option<Basic>> {
                 return Ok(Some(complement(&finite_set(&left), &finite_set(&subtracted))?));
             }
         }
+        // SymPy's FiniteSet._complement for the points and the sets: with `other` finite, its elements not surely
+        // subtracted minus the subtracted elements which may be in it; when none of these is decided, Set._complement
+        // below ({1, x} - {(1, 2), (3, 4)} is {1} and the complement of {x}) (`_finite_complement`)
+        Head::PointSet | Head::SetOfSets
+            if matches!(other.head(), Head::FiniteSet | Head::PointSet | Head::SetOfSets) =>
+        {
+            let mut left: Vec<Basic> = Vec::new();
+            for i in other.args() {
+                if truth(&contains(s, i)?) != Some(true) {
+                    left.push(i.clone());
+                }
+            }
+            let mut subtracted: Vec<Basic> = Vec::new();
+            for i in s.args() {
+                if truth(&contains(other, i)?) != Some(false) {
+                    subtracted.push(i.clone());
+                }
+            }
+            if left.len() != other.args().len() || subtracted.len() != s.args().len() {
+                return Ok(Some(complement(&finite_of(&left)?, &finite_of(&subtracted)?)?));
+            }
+        }
         _ => {}
     }
     // Set._complement
@@ -897,7 +1039,7 @@ fn complement_rule(s: &Basic, other: &Basic) -> PolyResult<Option<Basic>> {
             Ok(Some(complement_node(&other.args()[0], &inner)))
         }
         Head::EmptySet => Ok(Some(empty_set())),
-        Head::FiniteSet => {
+        Head::FiniteSet | Head::PointSet | Head::SetOfSets => {
             let mut false_part: Vec<Basic> = Vec::new();
             let mut unknown: Vec<Basic> = Vec::new();
             for x in other.args() {
@@ -910,9 +1052,9 @@ fn complement_rule(s: &Basic, other: &Basic) -> PolyResult<Option<Basic>> {
             let rest: Basic = if unknown.is_empty() {
                 empty_set()
             } else {
-                complement_node(&finite_set(&unknown), s)
+                complement_node(&finite_of(&unknown)?, s)
             };
-            Ok(Some(union(&[finite_set(&false_part), rest])?))
+            Ok(Some(union(&[finite_of(&false_part)?, rest])?))
         }
         _ => Ok(None),
     }
@@ -998,8 +1140,9 @@ pub fn interval(a: &Basic, b: &Basic, left_open: bool, right_open: bool) -> Poly
     Ok(interval_node(a, b, lo, ro))
 }
 
-/// The finite set, evaluated: duplicates removed, empty is `EmptySet`
-/// (`finite_set`).
+/// The finite set of expressions, evaluated: duplicates removed, empty is
+/// `EmptySet` (`finite_set` of expressions; [`finite_of`] for elements of any
+/// kind).
 pub fn finite_set(elements: &[Basic]) -> Basic {
     if elements.is_empty() {
         return empty_set();
@@ -1010,6 +1153,11 @@ pub fn finite_set(elements: &[Basic]) -> Basic {
         .collect();
     keyed.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
     finite_node(keyed.into_iter().map(|(_, e)| e).collect())
+}
+
+/// Whether the set is of the kind of `head` (the Python's `type(x) is kind`).
+fn same_kind(s: &Basic, head: &Head) -> bool {
+    std::mem::discriminant(s.head()) == std::mem::discriminant(head)
 }
 
 /// What a union rule gives: one set, or two (`_union_sets`).
@@ -1096,6 +1244,23 @@ fn union_sets(a: &Basic, b: &Basic) -> PolyResult<Option<Unioned>> {
         }
         return Ok(None);
     }
+    // the finite sets of points and of sets as SymPy's finite sets
+    if matches!(a.head(), Head::PointSet | Head::SetOfSets) {
+        if same_kind(a, b.head()) {
+            let mut elements: Vec<Basic> = a.args().to_vec();
+            elements.extend(b.args().iter().filter(|e| !a.args().contains(e)).cloned());
+            return Ok(Some(Unioned::One(finite_of(&elements)?)));
+        }
+        let mut kept: Vec<Basic> = Vec::new();
+        for x in a.args() {
+            if !contains_true(b, x)? {
+                kept.push(x.clone());
+            }
+        }
+        if kept.len() < a.args().len() {
+            return Ok(Some(Unioned::Two(finite_of(&kept)?, b.clone())));
+        }
+    }
     Ok(None)
 }
 
@@ -1125,6 +1290,15 @@ pub fn union(sets: &[Basic]) -> PolyResult<Basic> {
         let mut rest: Vec<Basic> = vec![finite_set(&elements)];
         rest.extend(args.iter().filter(|x| !matches!(x.head(), Head::FiniteSet)).cloned());
         args = rest;
+    }
+    for kind in [Head::PointSet, Head::SetOfSets] {
+        let same: Vec<Basic> = args.iter().filter(|x| same_kind(x, &kind)).cloned().collect();
+        if same.len() > 1 {
+            let elements: Vec<Basic> = same.iter().flat_map(|f| f.args().iter().cloned()).collect();
+            let mut rest: Vec<Basic> = vec![finite_of(&elements)?];
+            rest.extend(args.iter().filter(|x| !same_kind(x, &kind)).cloned());
+            args = rest;
+        }
     }
     let mut work: Vec<Basic> = dedupe(sorted_sets(args));
     'outer: loop {
@@ -1235,6 +1409,17 @@ fn intersection_sets(a: &Basic, b: &Basic) -> PolyResult<Option<Basic>> {
         Head::UniversalSet => return Ok(Some(b.clone())),
         _ => {}
     }
+    // PORTED FROM SYMPY: sympy/sets/handlers/intersection.py:intersection_sets (ProductSet, ProductSet)
+    if matches!(a.head(), Head::ProductSet) && matches!(b.head(), Head::ProductSet) {
+        if a.args().len() != b.args().len() {
+            return Ok(Some(empty_set()));
+        }
+        let mut factors: Vec<Basic> = Vec::new();
+        for (s, t) in a.args().iter().zip(b.args()) {
+            factors.push(intersection(&[s.clone(), t.clone()])?);
+        }
+        return Ok(Some(product_set(&factors)?));
+    }
     if matches!(a.head(), Head::FiniteSet) && matches!(b.head(), Head::FiniteSet) {
         let kept: Vec<Basic> = a.args().iter().filter(|e| b.args().contains(e)).cloned().collect();
         return Ok(Some(finite_set(&kept)));
@@ -1254,14 +1439,13 @@ fn intersection_sets(a: &Basic, b: &Basic) -> PolyResult<Option<Basic>> {
     Ok(None)
 }
 
-/// `Intersection._handle_finite_sets`.
+/// `Intersection._handle_finite_sets`: the elements of the finite sets (of
+/// expressions, of points, of sets) in all the sets, with the undecided ones
+/// kept.
 fn handle_finite_sets(args: &[Basic]) -> PolyResult<Option<Basic>> {
-    let fs_args: Vec<&Basic> = args.iter().filter(|s| matches!(s.head(), Head::FiniteSet)).collect();
-    let mut others: Vec<Basic> = args
-        .iter()
-        .filter(|s| !matches!(s.head(), Head::FiniteSet))
-        .cloned()
-        .collect();
+    let of_elements = |s: &Basic| matches!(s.head(), Head::FiniteSet | Head::PointSet | Head::SetOfSets);
+    let fs_args: Vec<&Basic> = args.iter().filter(|s| of_elements(s)).collect();
+    let mut others: Vec<Basic> = args.iter().filter(|s| !of_elements(s)).cloned().collect();
     if fs_args.is_empty() {
         return Ok(None);
     }
@@ -1300,7 +1484,7 @@ fn handle_finite_sets(args: &[Basic]) -> PolyResult<Option<Basic>> {
             }
         }
     }
-    let mut fs_symsets: Vec<Basic> = fs_sets.iter().map(|fs| finite_set(fs)).collect();
+    let mut fs_symsets: Vec<Basic> = fs_sets.iter().map(|fs| finite_of(fs)).collect::<PolyResult<_>>()?;
     'outer: while !fs_elements.is_empty() {
         for k in 0..fs_elements.len() {
             let e: Basic = fs_elements[k].clone();
@@ -1316,7 +1500,7 @@ fn handle_finite_sets(args: &[Basic]) -> PolyResult<Option<Basic>> {
                 for (n, fs) in fs_sets.iter_mut().enumerate() {
                     if let Some(position) = fs.iter().position(|x| *x == e) {
                         fs.remove(position);
-                        fs_symsets[n] = finite_set(fs);
+                        fs_symsets[n] = finite_of(fs)?;
                     }
                 }
                 fs_elements.remove(k);
@@ -1340,7 +1524,7 @@ fn handle_finite_sets(args: &[Basic]) -> PolyResult<Option<Basic>> {
     if fs_sets.len() == 1 && fs_sets[0].is_empty() {
         return Ok(Some(empty_set()));
     }
-    let mut sets: Vec<Basic> = fs_sets.iter().map(|fs| finite_set(fs)).collect();
+    let mut sets: Vec<Basic> = fs_sets.iter().map(|fs| finite_of(fs)).collect::<PolyResult<_>>()?;
     let every: Vec<Basic> = fs_sets.iter().flat_map(|fs| fs.iter().cloned()).collect();
     let mut kept_others: Vec<Basic> = Vec::new();
     for o in others.drain(..) {
@@ -1487,6 +1671,32 @@ pub fn product_set(sets: &[Basic]) -> PolyResult<Basic> {
     Ok(Basic::new(Head::ProductSet, sets.to_vec()))
 }
 
+// PORTED FROM SYMPY: sympy/sets/sets.py:ProductSet.__iter__ (finite factors)
+/// The tuples of a product of finite sets, in the order of
+/// `itertools.product`; `TypeError` for another factor.
+pub fn product_elements(s: &Basic) -> PolyResult<Vec<Basic>> {
+    let mut found: Vec<Vec<Basic>> = vec![Vec::new()];
+    for factor in s.args() {
+        let Some(elements) = finite_elements(factor) else {
+            return Err(PolyError::Type(format!(
+                "the product {} of a set which is not finite is not iterable",
+                s
+            )));
+        };
+        let mut longer: Vec<Vec<Basic>> = Vec::new();
+        for head in &found {
+            for e in &elements {
+                crate::timeout::check()?;
+                let mut point: Vec<Basic> = head.clone();
+                point.push(e.clone());
+                longer.push(point);
+            }
+        }
+        found = longer;
+    }
+    Ok(found.into_iter().map(|p| Basic::new(Head::Tuple, p)).collect())
+}
+
 /// The finite set of points (tuples), evaluated (`point_set`).
 pub fn point_set(points: &[Basic]) -> PolyResult<Basic> {
     let mut unique: Vec<Basic> = Vec::new();
@@ -1543,18 +1753,42 @@ pub fn finite_elements(s: &Basic) -> Option<Vec<Basic>> {
     }
 }
 
-/// The finite set of `elements`, of their kind (`_finite_of`).
-pub(crate) fn finite_of(elements: &[Basic]) -> PolyResult<Basic> {
-    if elements.is_empty() {
-        return Ok(empty_set());
+/// The finite set of `elements`, of their kind: expressions, tuples (a
+/// `PointSet`) or sets (a `SetOfSets`); elements of several kinds give the union
+/// of a finite set of each kind (`finite_set`, `_finite_of`).
+pub fn finite_of(elements: &[Basic]) -> PolyResult<Basic> {
+    let mut exprs: Vec<Basic> = Vec::new();
+    let mut points: Vec<Basic> = Vec::new();
+    let mut sets: Vec<Basic> = Vec::new();
+    for e in elements {
+        if is_set(e) {
+            sets.push(e.clone());
+        } else if matches!(e.head(), Head::Tuple) {
+            points.push(e.clone());
+        } else if is_expr(e) {
+            exprs.push(e.clone());
+        } else {
+            return Err(PolyError::Type(format!(
+                "an element of a set is an expression, a tuple or a set, got {}",
+                e
+            )));
+        }
     }
-    if elements.iter().all(is_set) {
-        return set_of_sets(elements);
+    let mut kinds: Vec<Basic> = Vec::new();
+    if !exprs.is_empty() {
+        kinds.push(finite_set(&exprs));
     }
-    if elements.iter().all(|e| matches!(e.head(), Head::Tuple)) {
-        return point_set(elements);
+    if !points.is_empty() {
+        kinds.push(point_set(&points)?);
     }
-    Ok(finite_set(elements))
+    if !sets.is_empty() {
+        kinds.push(set_of_sets(&sets)?);
+    }
+    match kinds.len() {
+        0 => Ok(empty_set()),
+        1 => Ok(kinds.remove(0)),
+        _ => union(&kinds),
+    }
 }
 
 /// The `k`-element subsets in `itertools.combinations` order.
@@ -1624,7 +1858,12 @@ pub fn rebuild_set(head: &Head, args: &[Basic]) -> PolyResult<Basic> {
             let flag = |b: &Basic| truth(b) == Some(true);
             interval(&args[0], &args[1], flag(&args[2]), flag(&args[3]))
         }
-        Head::FiniteSet => Ok(finite_set(args)),
+        Head::FiniteSet => {
+            if !args.iter().all(is_expr) {
+                return Err(PolyError::Type("FiniteSet takes expressions".to_string()));
+            }
+            Ok(finite_set(args))
+        }
         Head::Union => union(args),
         Head::Intersection => intersection(args),
         Head::Complement => complement(&args[0], &args[1]),
@@ -1718,5 +1957,34 @@ mod tests {
         assert_eq!(contains(&points, &Basic::int(1)), Ok(false_()));
         assert_eq!(is_subset(&points, &finite_set(&[x])), Ok(None));
         assert_eq!(is_subset(&points, &finite_set(&[t])), Ok(Some(false)));
+    }
+
+    fn point(a: i64, b: i64) -> Basic {
+        Basic::new(Head::Tuple, vec![Basic::int(a), Basic::int(b)])
+    }
+
+    #[test]
+    fn a_tuple_is_an_element_of_a_set() {
+        // A.contains((1, 2)) raised, and the operations of two sets of points stayed unevaluated
+        let a: Basic = finite_of(&[point(1, 2), point(3, 4)]).unwrap();
+        let b: Basic = finite_of(&[point(3, 4), point(5, 6)]).unwrap();
+        assert_eq!(contains(&a, &point(1, 2)), Ok(true_()));
+        assert_eq!(contains(&a, &point(1, 5)), Ok(false_()));
+        assert_eq!(contains(&reals(), &point(1, 2)), Ok(false_()));
+        assert_eq!(union(&[a.clone(), b.clone()]).unwrap().args().len(), 3);
+        assert_eq!(intersection(&[a.clone(), b.clone()]), point_set(&[point(3, 4)]));
+        assert_eq!(complement(&a, &b), point_set(&[point(1, 2)]));
+        let product: Basic = product_set(&[
+            finite_set(&[Basic::int(1), Basic::int(3)]),
+            finite_set(&[Basic::int(2), Basic::int(4)]),
+        ])
+        .unwrap();
+        assert_eq!(product_elements(&product).unwrap().len(), 4);
+        assert_eq!(is_subset(&a, &product), Ok(Some(true)));
+        assert_eq!(intersection(&[product, b]), point_set(&[point(3, 4)]));
+        // elements of several kinds: the union of a finite set of each kind
+        let mixed: Basic = finite_of(&[Basic::int(1), point(1, 2)]).unwrap();
+        assert!(matches!(mixed.head(), Head::Union));
+        assert_eq!(contains(&mixed, &point(2, 1)), Ok(false_()));
     }
 }
