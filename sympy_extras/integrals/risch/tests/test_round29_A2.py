@@ -36,7 +36,7 @@ from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import diff
 from sympy_extras.functions import (acos, acosh, acot, acsch, asec, asech, asin, asinh, atan, atanh, exp, log,
                                     sqrt)
-from sympy_extras.integrals.risch.algebraic_primitive import (integrate_primitive_over_curve,
+from sympy_extras.integrals.risch.algebraic_primitive import (_regular, integrate_primitive_over_curve,
                                                               limited_integrate_on_curve, third_kind_part)
 from sympy_extras.integrals.risch.arcs import integrate_by_conic
 from sympy_extras.integrals.risch.risch import NonElementaryIntegral, risch_integrate, risch_integrate_separate
@@ -264,3 +264,12 @@ def test_refused() -> None:
         raises(NotImplementedError, lambda: risch_integrate(f, x))
     # no function of the kind: not this module's
     assert integrate_primitive_over_curve(Y, x) is None
+    # cbrt(2*x**2 - 2)/cbrt(x**2 - 1) is the constant cbrt(2): the field of
+    # the two cube roots has more constants than the rationals (the linear
+    # algebra over QQ could miss solutions; the integral basis of the
+    # degree-9 algebra ran for minutes), refused at once
+    assert _regular([x*(x**2 - 1)**Rational(1, 3)], x)
+    assert not _regular([(x**2 - 1)**Rational(1, 3)*(2*x**2 - 2)**Rational(1, 3)], x)
+    assert _regular([(2*x**3 + 2)**Rational(1, 3)], x)
+    assert not _regular([(2*x**3 + 6*x**2 + 6*x + 2)**Rational(1, 3)], x)
+    assert integrate_primitive_over_curve(log(x)*((x**2 - 1)**Rational(1, 3)*(2*x**2 - 2)**Rational(1, 3) + 1), x) is None
