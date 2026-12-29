@@ -3837,6 +3837,8 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     None => tuple(vec![]),
                 },
                 "leading" => sr::as_leading_term(&a[1], a[2].args(), None, &Basic::zero()).map_err(e)?,
+                // (leading_logx, e, x, logx)
+                "leading_logx" => sr::as_leading_term(&a[1], &a[2..3], Some(&a[3]), &Basic::zero()).map_err(e)?,
                 "leadterm" => {
                     let (c, ex) = sr::leadterm(&a[1], &a[2], None, &Basic::zero()).map_err(e)?;
                     tuple(vec![c, ex])
@@ -3899,6 +3901,45 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     use sympy_extras_core::series::branchcuts::contradicted;
                     let found: bool = contradicted(&a[1], &a[2], &a[3], &a[4], &a[5].to_string()).map_err(e)?;
                     sympy_extras_core::core::logic::boolean(found)
+                }
+                // (undecided_cut, e, found, z, z0, dir) -> the expression or Tuple()
+                "undecided_cut" => {
+                    use sympy_extras_core::series::branchcuts::undecided_cut;
+                    undecided_cut(&a[1], &a[2], &a[3], &a[4], &a[5].to_string())
+                        .map_err(e)?
+                        .unwrap_or_else(|| tuple(vec![]))
+                }
+                // (tractable_at_infinity, f(args)[, limitvar]), (rewrite_intractable, helper(args)) -> the
+                // expression or Tuple(); (unbounded_order, e, x) -> true | false; (within_sector, point, p, q,
+                // true | false); (infinite_direction, point) -> the number or Tuple()
+                "tractable_at_infinity" => {
+                    use sympy_extras_core::functions::special::tractable::tractable_at_infinity;
+                    tractable_at_infinity(&a[1], a[1].args(), a.get(2))
+                        .map_err(e)?
+                        .unwrap_or_else(|| tuple(vec![]))
+                }
+                "rewrite_intractable" => match a[1].head() {
+                    Head::Function(f) => {
+                        sympy_extras_core::functions::special::tractable::rewrite_intractable(*f, a[1].args())
+                            .map_err(e)?
+                            .unwrap_or_else(|| tuple(vec![]))
+                    }
+                    _ => tuple(vec![]),
+                },
+                "unbounded_order" => {
+                    use sympy_extras_core::functions::special::tractable::unbounded_order;
+                    sympy_extras_core::core::logic::boolean(unbounded_order(&a[1], &a[2]).map_err(e)?)
+                }
+                "within_sector" => {
+                    use sympy_extras_core::functions::special::gamma_functions::within_sector;
+                    let closed: bool = a[4] == sympy_extras_core::core::logic::true_();
+                    let inside: bool = within_sector(&a[1], (small(&a[2])?, small(&a[3])?), closed).map_err(e)?;
+                    sympy_extras_core::core::logic::boolean(inside)
+                }
+                "infinite_direction" => {
+                    sympy_extras_core::functions::special::gamma_functions::infinite_direction(&a[1])
+                        .map_err(e)?
+                        .unwrap_or_else(|| tuple(vec![]))
                 }
                 // (reflected, e, z, z0, dir); (oscillation_limit, e, z, z0, dir, true | false);
                 // (partial_fraction_sum, f, i, low, high) -> the expression or Tuple()
@@ -8172,6 +8213,29 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         count,
                     )
                     .map_err(e)?
+                }
+                // (complete, value, Tuple(params), alt, budget): complete=True, NONE for CasesIncomplete
+                "complete" => {
+                    let compute = |p: &sv::Point, _: &[Basic]| sv::replaced(&a[3], p).map(Some);
+                    let budget: Option<f64> = a[4].to_string().parse().ok();
+                    sv::with_complete_special_values(
+                        &a[1],
+                        a[2].args(),
+                        &[],
+                        &compute,
+                        None,
+                        false,
+                        budget,
+                        true,
+                        None,
+                        true,
+                        &[],
+                        4,
+                        false,
+                        true,
+                    )
+                    .map_err(e)?
+                    .unwrap_or_else(none)
                 }
                 "equality" => tuple(
                     sv::equality_points(&a[1], a[2].args())

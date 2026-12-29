@@ -15,7 +15,7 @@ use crate::core::logic::{and_, false_, truth};
 use crate::core::subs::subs;
 use crate::error::{is_non_real_comparison, value_error, PolyError, PolyResult};
 
-use super::sets::{contains, contains_node, empty_set, finite_set, intersection, point_set, union};
+use super::sets::{contains, contains_node, empty_set, finite_set, intersection, may_be_a_tuple, point_set, union};
 
 /// The symbols of the unknown: a symbol or a tuple of symbols
 /// (`_unknowns`).
@@ -69,11 +69,18 @@ pub fn at_values(e: &Basic, sym: Basic, condition: Basic, base_set: Basic) -> Po
     crate::core::function::rebuild_evaluated(e, vec![sym, condition, base_set])
 }
 
-/// `_contains`.
-pub fn condition_set_contains(s: &Basic, other: &Basic) -> PolyResult<Basic> {
+/// `_contains`: `None` when it is not decided.
+pub fn condition_set_contains(s: &Basic, other: &Basic) -> PolyResult<Option<Basic>> {
     let (sym, condition, base) = (&s.args()[0], &s.args()[1], &s.args()[2]);
     if !sym.is_symbol() {
-        return Ok(false_());
+        // an expression is not a point, but a symbol may stand for one of a set of points (not SymPy's, whose ok_sig
+        // says false for a symbol too, where its Eq of a tuple and a symbol is undecided)
+        let points: bool = matches!(base.head(), Head::PointSet | Head::ProductSet);
+        return Ok(if points && may_be_a_tuple(other) {
+            None
+        } else {
+            Some(false_())
+        });
     }
     let decided: Basic = contains(base, other)?;
     let base_cond: Basic = if truth(&decided).is_some() {
@@ -82,12 +89,12 @@ pub fn condition_set_contains(s: &Basic, other: &Basic) -> PolyResult<Basic> {
         contains_node(other, base)
     };
     if truth(&base_cond) == Some(false) {
-        return Ok(false_());
+        return Ok(Some(false_()));
     }
     // (an inequality holds between real numbers: ConditionSet(x, x > 1, Complexes) does not contain I)
     match subs(condition, sym, other) {
-        Ok(holds) => Ok(and_(&[base_cond, asked_of_numbers(&holds)?])),
-        Err(raised) if is_non_real_comparison(&raised) => Ok(false_()),
+        Ok(holds) => Ok(Some(and_(&[base_cond, asked_of_numbers(&holds)?]))),
+        Err(raised) if is_non_real_comparison(&raised) => Ok(Some(false_())),
         Err(raised) => Err(raised),
     }
 }

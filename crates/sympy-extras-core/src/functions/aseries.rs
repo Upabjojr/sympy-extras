@@ -8,6 +8,7 @@
 
 use crate::core::basic::{Basic, Function, Head};
 use crate::error::{pole_error, PolyError, PolyResult};
+use crate::functions::special::gamma_functions::{stirling_ray, within_sector};
 
 type R = PolyResult<Basic>;
 
@@ -438,7 +439,9 @@ fn erfs_aseries(f: &Basic, n: i64, args0: &[Basic], x: &Basic, logx: Option<&Bas
     let point: &Basic = &args0[0];
     let along_i: bool = crate::core::expr::extract_multiplicatively(point, &Basic::atom(Head::ImaginaryUnit))?
         .is_some_and(|v| is_oo(&v));
-    if !(is_oo(point) || along_i) {
+    // (the expansion at oo, and at I*oo, SymPy: "is the series really correct?"; not SymPy's: along every ray of
+    // |arg(z)| < 3*pi/4, where it holds (DLMF 7.12.1; erf((1 + I)*x) had no limit))
+    if !(is_oo(point) || along_i || within_sector(point, (3, 4), false)?) {
         return Err(default(f, args0));
     }
     let z: &Basic = &f.args()[0];
@@ -484,8 +487,11 @@ fn atan_acot_aseries(f: &Basic, is_acot: bool, n: i64, args0: &[Basic], x: &Basi
 }
 
 // PORTED FROM SYMPY: sympy/functions/special/gamma_functions.py:loggamma._eval_aseries
+/// (Not SymPy's along another ray off the negative axis too, `z` going to
+/// `c*oo`, `c` not a negative number: the series holds for `|arg(z)| < pi`,
+/// DLMF 5.11.1; `loggamma(I*x)` had none.)
 fn loggamma_aseries(f: &Basic, n: i64, args0: &[Basic], x: &Basic, logx: Option<&Basic>) -> R {
-    if !is_oo(&args0[0]) {
+    if !stirling_ray(&args0[0])? {
         return Err(default(f, args0));
     }
     let z: &Basic = &f.args()[0];
@@ -506,6 +512,8 @@ fn loggamma_aseries(f: &Basic, n: i64, args0: &[Basic], x: &Basic, logx: Option<
 }
 
 // PORTED FROM SYMPY: sympy/functions/special/gamma_functions.py:polygamma._eval_aseries
+/// (Not SymPy's along the other rays off the negative axis too, where it
+/// holds, DLMF 5.11.2, 5.15.8; `digamma(I*x) - log(x)` had no limit.)
 fn polygamma_aseries(
     f: &Basic,
     order_: &Basic,
@@ -523,7 +531,7 @@ fn polygamma_aseries(
             .filter(|v| *v >= 0),
         _ => None,
     };
-    let (Some(big_n), true) = (big_n, is_oo(&args0[1])) else {
+    let (Some(big_n), true) = (big_n, stirling_ray(&args0[1])?) else {
         return Err(default(f, args0));
     };
     if big_n == 0 {

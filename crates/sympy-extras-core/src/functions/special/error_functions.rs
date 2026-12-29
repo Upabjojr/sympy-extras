@@ -1470,6 +1470,72 @@ pub fn eis(z: &Basic) -> PolyResult<Basic> {
     Ok(node(Function::Eis, vec![z.clone()]))
 }
 
+/// The class methods `_eval_as_leading_term` of the helpers, `None` for the
+/// rule of the functions. `_erfs`: `1/(sqrt(pi)*z)` where the argument goes
+/// to infinity along a ray of the asymptotic series (not SymPy's, for which
+/// the helper is its own leading term: a power of it had no series, and
+/// `Abs(erf((1 + I)*x) - 1)` no limit). `_eis`: on the scale of `logx`
+/// (`_eis(log(1/x))` is `_eis(-logx)`, of the order of `1/logx`: the limit of
+/// `li(x)*log(x)/x - 1` at `oo`, whose tractable form is
+/// `log(x)*_eis(log(x)) - 1`, was -1; sympy/sympy#32055 LG1).
+pub(crate) fn helper_leading_term(
+    e: &Basic,
+    x: &Basic,
+    logx: Option<&Basic>,
+    cdir: &Basic,
+) -> PolyResult<Option<Basic>> {
+    let z: &Basic = &e.args()[0];
+    if e.is_function(Function::Eis) {
+        return match logx {
+            Some(logx) => on_the_log_scale(e, x, logx, cdir),
+            None => Ok(None),
+        };
+    }
+    if !z.has(x) {
+        return Ok(None);
+    }
+    let point: Basic = crate::core::limits::limit(z, x, &Basic::zero(), "+")?;
+    if !matches!(point.head(), Head::Infinity) && !super::gamma_functions::within_sector(&point, (3, 4), false)? {
+        return Ok(None);
+    }
+    let sqrt_pi: Basic = pow(&Basic::pi(), &Basic::half())?;
+    let leading: Basic = div(&Basic::one(), &mul(&[sqrt_pi, z.clone()])?)?;
+    crate::core::series::as_leading_term(&leading, std::slice::from_ref(x), logx, cdir).map(Some)
+}
+
+// WAVE19: owned by series (core/function.py: on_the_log_scale(f, x, logx, cdir) -> PolyResult<Option<Basic>>)
+/// `f` at the leading terms of its arguments when these are free of `x` and
+/// in `logx` (`digamma(log(1/x))` is `digamma(-logx)`, a coefficient of
+/// `x**0`); `None` otherwise (`on_the_log_scale`).
+#[allow(clippy::mutable_key_type)]
+fn on_the_log_scale(f: &Basic, x: &Basic, logx: &Basic, cdir: &Basic) -> PolyResult<Option<Basic>> {
+    // (a symbol of its own for logx, which Gruntz's algorithm gives as -X)
+    let lx: Basic = crate::core::symbol::Dummy::new("logx", &[]).0;
+    let back: std::collections::HashMap<Basic, Basic> = std::iter::once((lx.clone(), logx.clone())).collect();
+    let mut found: Vec<Basic> = Vec::new();
+    let mut on_scale: bool = false;
+    for a in f.args() {
+        if !crate::core::expr::is_expr(a) || !a.has(x) {
+            found.push(a.clone());
+            continue;
+        }
+        let lead: Basic = match crate::core::series::as_leading_term(a, std::slice::from_ref(x), Some(&lx), cdir) {
+            Ok(lead) => lead,
+            Err(err) if crate::core::series::caught(&err, true, true, false, true) => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        if lead.has(x) || !lead.has(&lx) {
+            return Ok(None);
+        }
+        on_scale = true;
+        found.push(crate::core::function::xreplace_evaluated(&lead, &back)?);
+    }
+    if !on_scale {
+        return Ok(None);
+    }
+    crate::core::function::rebuild_evaluated(f, found).map(Some)
+}
+
 /// The derivatives of the helpers: `-2/sqrt(pi) + 2*z*_erfs(z)` and
 /// `1/z - _eis(z)` (`fdiff`).
 pub fn helper_fdiff(f: Function, e: &Basic) -> PolyResult<Basic> {

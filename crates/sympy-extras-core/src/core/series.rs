@@ -612,6 +612,12 @@ pub(crate) fn eval_as_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, c
                     return Ok(found);
                 }
             }
+            if matches!(e.head(), Head::Function(Function::Erfs | Function::Eis)) {
+                if let Some(found) = crate::functions::special::error_functions::helper_leading_term(e, x, logx, cdir)?
+                {
+                    return Ok(found);
+                }
+            }
             // (and those of the helpers of the tractable forms)
             if let Head::Function(f) = e.head() {
                 if crate::functions::special::tractable::is_tractable_helper(*f) {

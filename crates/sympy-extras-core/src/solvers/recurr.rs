@@ -4798,7 +4798,7 @@ fn solution(
     points: Option<&Points>,
     problem: &Basic,
 ) -> PolyResult<Option<Basic>> {
-    use crate::special_values::{points_of_inner_sums, undefined_at, with_special_values_up_to, Point};
+    use crate::special_values::{points_of_inner_sums, undefined_at, with_complete_special_values, Point};
     let Some(Generic {
         value,
         valid,
@@ -4945,7 +4945,10 @@ fn solution(
     } else {
         add(&[tail.clone(), crate::core::symbol::Dummy::new("generic", &[]).0])?
     };
-    let cases: Basic = with_special_values_up_to(
+    // (complete: when the time of the cases runs out before every special value is decided, no solution rather
+    // than the generic one, which may be wrong at a value not reached; known bugs, batch 31: 0*zoo at a = -1 for
+    // a*(a + n)*y(n) + (n - a + 2)*(n + a + 2)*y(n + 1) = 2**n, y(0) = 1, when the time went to a = 2 and -2)
+    let Some(cases) = with_complete_special_values(
         &marked,
         &parameters,
         &[],
@@ -4958,7 +4961,12 @@ fn solution(
         false,
         &[],
         MAX_POINTS,
-    )?;
+        false,
+        true,
+    )?
+    else {
+        return Ok(None);
+    };
     if heads.is_empty() {
         return Ok(Some(unmasked(&cases)));
     }

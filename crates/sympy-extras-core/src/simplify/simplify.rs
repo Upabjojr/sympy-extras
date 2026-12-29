@@ -1159,6 +1159,27 @@ fn sum_eval_simplify(s: &Basic, o: &Options) -> PolyResult<Basic> {
 /// same limits joined, adjacent ranges merged) (`product_simplify`).
 pub fn product_simplify(s: &Basic, o: &Options) -> PolyResult<Basic> {
     use crate::concrete::expr_with_limits::product_;
+    if is(s, Predicate::commutative) == Some(false) {
+        // (factors which do not commute keep their order: a product is joined only with the one right after it, of
+        // the next range, or with the same limits when both commute. SymPy moved the other factors before the
+        // products and joined any two: Product(A, (k, 1, n))*Product(B, (k, 1, n)) was (A*B)**n, and A*Product(B,
+        // (k, 1, n))*A**2 was A**3*B**n, sympy/sympy#32058 SP4)
+        let mut ordered: Vec<Basic> = Vec::new();
+        for term in make_args(s, false) {
+            let mut term: Basic = term;
+            if is_product(&term) {
+                term = product_(&simplify(&term.args()[0], o)?, &term.args()[1..])?;
+                if let Some(last) = ordered.last_mut() {
+                    if let Some(joined) = ordered_product_mul(last, &term, o)? {
+                        *last = joined;
+                        continue;
+                    }
+                }
+            }
+            ordered.push(term);
+        }
+        return mul(&ordered);
+    }
     let mut p_t: Vec<Basic> = Vec::new();
     let mut o_t: Vec<Basic> = Vec::new();
     for term in make_args(s, false) {
@@ -1197,6 +1218,31 @@ pub fn product_simplify(s: &Basic, o: &Options) -> PolyResult<Basic> {
         }
     }
     Ok(result)
+}
+
+/// `this*other`, two products of which the first stands on the left, as one
+/// product when that keeps the order of factors which do not commute: the
+/// same limits when both commute, or the range of `other` right after the one
+/// of `this`; `None` otherwise (`_ordered_product_mul`).
+fn ordered_product_mul(this: &Basic, other: &Basic, o: &Options) -> PolyResult<Option<Basic>> {
+    use crate::concrete::expr_with_limits::product_;
+    if !is_product(this) || !is_product(other) {
+        return Ok(None);
+    }
+    let (f1, f2) = (&this.args()[0], &other.args()[0]);
+    let (l1, l2) = (&this.args()[1..], &other.args()[1..]);
+    let commutes = |f: &Basic| is(f, Predicate::commutative) == Some(true);
+    if commutes(f1) && commutes(f2) && l1 == l2 {
+        return product_(&mul(&[f1.clone(), f2.clone()])?, l1).map(Some);
+    }
+    if l1.len() == 1 && l2.len() == 1 && simplify(&crate::core::add::sub(f1, f2)?, o)? == Basic::zero() {
+        let (i, x1, y1) = limit_parts(&l1[0]);
+        let (j, x2, y2) = limit_parts(&l2[0]);
+        if i == j && x2 == add_all(&[y1, Basic::one()])? {
+            return product_(f1, &[limit(&i, &x1, &y2)]).map(Some);
+        }
+    }
+    Ok(None)
 }
 
 /// Two products multiplied into one: the same limits (method 0) or
@@ -1719,4 +1765,23 @@ pub fn nc_simplify(e: &Basic, deep: bool) -> PolyResult<Basic> {
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn products_which_do_not_commute_keep_their_order() {
+        use crate::concrete::expr_with_limits::product_;
+        use crate::core::symbol::Symbol;
+        let symbol = |name: &str| Symbol::new(name, &[(Predicate::commutative, false)]).0;
+        let integer = |name: &str| Symbol::new(name, &[(Predicate::integer, true)]).0;
+        let (a, b, k, n) = (symbol("A"), symbol("B"), integer("k"), integer("n"));
+        let power = |base: &Basic| crate::core::power::pow(base, &n).expect("a power");
+        let of = |f: &Basic| Basic::new(Head::Product, vec![f.clone(), limit(&k, &Basic::one(), &n)]);
+        let e: Basic = mul(&[of(&a), of(&b)]).expect("a product");
+        assert!(product_(&a, &[limit(&k, &Basic::one(), &n)]).is_ok());
+        assert_eq!(simplify(&e, &Options::default()), mul(&[power(&a), power(&b)]));
+    }
 }
