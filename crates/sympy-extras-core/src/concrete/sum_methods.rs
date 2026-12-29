@@ -36,6 +36,9 @@ pub fn methods() -> Vec<SumMethod> {
         super::karr::difference_field_sum,
         // task SG: sums of C-finite terms (Fibonacci, Lucas, tribonacci numbers, Chebyshev polynomials of the index)
         super::cfinite::cfinite_sum_method,
+        // known bugs, batch 30: creative telescoping (Zeilberger's recurrence solved in closed form), last as the
+        // slowest, within a tenth of the time limit
+        super::zeilberger::creative_telescoping_sum,
     ]
 }
 

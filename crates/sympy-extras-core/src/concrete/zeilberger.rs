@@ -682,7 +682,6 @@ fn zeilberger_sum_cases_free(f: &Basic, k: &Basic, lo: &Basic, hi: &Basic, n: &B
     let order: usize = z.order();
     // G in a form which is finite where the term vanishes
     let g: Basic = gammasimp(&combsimp(&mul(&[z.certificate.clone(), f.clone()])?)?)?;
-    let s_fun: Arc<UndefinedFunction> = s_function();
     let infinite: bool = matches!(hi.head(), Head::Infinity);
     let shifted_n = |j: usize| add(&[n.clone(), int(j as i64)]);
     let mut rhs: Basic;
@@ -708,15 +707,53 @@ fn zeilberger_sum_cases_free(f: &Basic, k: &Basic, lo: &Basic, hi: &Basic, n: &B
         }
     }
     let rhs: Basic = simplify(&combsimp(&rhs)?)?;
+    let found: Option<Basic> = solved(f, k, lo, hi, n, &z, &rhs, infinite, 0)?;
+    if infinite || found.as_ref().is_some_and(is_expr) {
+        return Ok(found);
+    }
+    // known bugs, batch 31: the recurrence summed over the range of S(n) itself (natural boundaries), when the
+    // values of G and F beyond it are no help: the sum of binomial(n - k, k) from 0 to n, whose terms vanish for
+    // k > n/2, got G(n, n + 3) = -2*(-1)**n*(n + 3) from a limit of gamma functions where binomial(-2, n + 2) is
+    // (-1)**n*(n + 3), and no recurrence
+    let Some((natural, least)) = natural_boundaries(f, &g, &z, k, lo, hi, n)? else {
+        return Ok(found);
+    };
+    let again: Option<Basic> = solved(f, k, lo, hi, n, &z, &natural, false, least)?;
+    Ok(if again.as_ref().is_some_and(is_expr) || found.is_none() {
+        again
+    } else {
+        found
+    })
+}
+
+/// The sum of `F` from `lo` to `hi` (in `n`) as the solution of the recurrence
+/// of `Z` with the right-hand side `rhs`, holding from `n = least` (the first
+/// values computed directly); the recurrence when it has no closed form,
+/// `None` when it is no equation (`_solved`).
+#[allow(clippy::too_many_arguments)]
+fn solved(
+    f: &Basic,
+    k: &Basic,
+    lo: &Basic,
+    hi: &Basic,
+    n: &Basic,
+    z: &Telescoper,
+    rhs: &Basic,
+    infinite: bool,
+    least: i64,
+) -> R2 {
+    let order: usize = z.order();
+    let s_fun: Arc<UndefinedFunction> = s_function();
+    let shifted_n = |j: usize| add(&[n.clone(), int(j as i64)]);
     let mut terms: Vec<Basic> = Vec::new();
     for (j, a) in z.coefficients.iter().enumerate() {
         terms.push(mul(&[a.clone(), s_fun.apply(vec![shifted_n(j)?])?])?);
     }
-    let recurrence: Basic = sub(&add(&terms)?, &rhs)?;
+    let recurrence: Basic = sub(&add(&terms)?, rhs)?;
     // initial values, from the first n at which the leading coefficient of
     // the recurrence does not vanish any more
     let mut initial: Vec<(Basic, Basic)> = Vec::new();
-    let n0: i64 = start(z.coefficients.last().expect("nonempty"), n)?;
+    let n0: i64 = start(z.coefficients.last().expect("nonempty"), n)?.max(least);
     for i in 0..order as i64 {
         let at: Basic = int(n0 + i);
         let v: Basic = direct_sum(&subs(f, n, &at)?, k, lo, &subs(hi, n, &at)?)?;
@@ -726,10 +763,18 @@ fn zeilberger_sum_cases_free(f: &Basic, k: &Basic, lo: &Basic, hi: &Basic, n: &B
         initial.push((s_fun.apply(vec![at])?, v));
     }
     let mut solution: Option<Basic> = None;
-    if order == 0 {
+    if order == 2 && *rhs == Basic::zero() {
+        // S(n + 2) = S(n + 1) + S(n): Fibonacci numbers rather than their Binet form (known bugs, batch 31)
+        if let [(_, s0), (_, s1)] = initial.as_slice() {
+            solution = fibonacci_solution(&z.coefficients, [s0, s1], n, n0)?;
+        }
+    }
+    if solution.is_some() {
+        // (found above)
+    } else if order == 0 {
         // the term is Gosper-summable: a_0 S(n) = rhs
-        solution = Some(cancel(&div(&rhs, &z.coefficients[0])?)?);
-    } else if order == 1 && rhs == Basic::zero() && !initial.is_empty() {
+        solution = Some(cancel(&div(rhs, &z.coefficients[0])?)?);
+    } else if order == 1 && *rhs == Basic::zero() && !initial.is_empty() {
         // a first order homogeneous recurrence: a product of its ratio
         let (a0, a1) = (&z.coefficients[0], &z.coefficients[1]);
         let idx: Basic = dummy("i", &[(Predicate::integer, true)]);
@@ -963,6 +1008,171 @@ fn start(leading: &Basic, n: &Basic) -> PolyResult<i64> {
     Ok(first)
 }
 
+/// The values of `n` at which the right-hand side of [`natural_boundaries`] is
+/// compared with the sums (`_NATURAL_CHECKS`).
+const NATURAL_CHECKS: i64 = 6;
+
+/// The right-hand side of the recurrence of `Z` for the sum of `F` from `lo` to
+/// `hi(n)`, with the telescoping identity summed over the range of `S(n)`
+/// itself, `lo <= k <= hi(n)`, and the terms of `S(n + j)` beyond `hi(n)` added:
+///
+/// `sum_j a_j S(n + j) = G(n, hi(n) + 1) - G(n, lo) + sum_j a_j
+/// sum_{k=hi(n)+1}^{hi(n+j)} F(n + j, k)`
+///
+/// (the natural boundaries of a term which vanishes in the range beyond its
+/// support, `binomial(n - k, k)` for `k > n/2`, rather than the values beyond
+/// the range, which the gamma form of `G` gives as limits in `k`, not as the
+/// binomials of negative integers). The values are taken at `n = m + n1`, `m >=
+/// 0`, from the first `n1 >= 0` at which they are written without a pole (the
+/// reciprocal of a gamma function at a nonpositive integer is 0), and the
+/// right-hand side is compared with the sums themselves at `n = n1, ..., n1 +
+/// 5`. `(rhs, n1)`, the recurrence holding for `n >= n1`; `None` when no such
+/// `n1 <= J + 1` is found (known bugs, batch 31) (`_natural_boundaries`).
+fn natural_boundaries(
+    f: &Basic,
+    g: &Basic,
+    z: &Telescoper,
+    k: &Basic,
+    lo: &Basic,
+    hi: &Basic,
+    n: &Basic,
+) -> PolyResult<Option<(Basic, i64)>> {
+    let order: i64 = z.order() as i64;
+    let mut extra: Vec<i64> = Vec::new();
+    for j in 0..=order {
+        let count: Basic = simplify(&sub(&subs(hi, n, &add(&[n.clone(), int(j)])?)?, hi)?)?;
+        let Some(count) = integer_of(&count).filter(|c| *c >= 0) else {
+            return Ok(None);
+        };
+        extra.push(count);
+    }
+    let m: Basic = dummy("m", &[(Predicate::integer, true), (Predicate::nonnegative, true)]);
+    for least in 0..order + 2 {
+        let at: Basic = add(&[m.clone(), int(least)])?;
+        let top: Basic = subs(hi, n, &at)?;
+        let written = || -> R {
+            let gm: Basic = subs(g, n, &at)?;
+            let mut rhs: Basic = sub(
+                &natural_value(&value(&gm, k, &add(&[top.clone(), int(1)])?)?)?,
+                &natural_value(&value(&gm, k, lo)?)?,
+            )?;
+            for (j, (a, beyond)) in z.coefficients.iter().zip(&extra).enumerate() {
+                let fj: Basic = subs(f, n, &add(&[at.clone(), int(j as i64)])?)?;
+                for i in 1..=*beyond {
+                    let term: Basic = crate::concrete::sum_checks::term_at(&fj, k, &add(&[top.clone(), int(i)])?)?;
+                    rhs = add(&[rhs, mul(&[subs(a, n, &at)?, natural_value(&term)?])?])?;
+                }
+            }
+            simplify(&rhs)
+        };
+        let rhs: Basic = match written() {
+            Ok(rhs) => rhs,
+            Err(e) if failure(&e) => continue,
+            Err(e) => return Err(e),
+        };
+        let gammas = |node: &Basic| node.is_function(Function::Gamma) || node.is_function(Function::Factorial);
+        if has_nan_or_zoo(&rhs) || rhs.preorder().iter().any(gammas) {
+            continue;
+        }
+        let back: Basic = subs(&rhs, &m, &sub(n, &int(least))?)?;
+        if natural_rhs_holds(f, k, lo, hi, n, z, &back, least)? {
+            return Ok(Some((back, least)));
+        }
+    }
+    Ok(None)
+}
+
+/// `e` with the gamma functions at the nonpositive integers and the factorials
+/// at the negative integers written `zoo` (so that their reciprocals vanish)
+/// (`_natural_value`).
+fn natural_value(e: &Basic) -> R {
+    let at_pole = |node: &Basic| -> bool {
+        let sign: Predicate = if node.is_function(Function::Gamma) {
+            Predicate::nonpositive
+        } else if node.is_function(Function::Factorial) {
+            Predicate::negative
+        } else {
+            return false;
+        };
+        let argument: &Basic = &node.args()[0];
+        is_expr(argument) && is_true(argument, Predicate::integer) && is_true(argument, sign)
+    };
+    crate::core::function::replace_where(e, &at_pole, &|_: &Basic| Ok(Basic::zoo()))
+}
+
+/// Whether `sum_j a_j(v) S(v + j) = rhs(v)` at `v = least, ..., least + 5`, the
+/// sums `S` computed term by term (`_natural_rhs_holds`).
+#[allow(clippy::too_many_arguments)]
+fn natural_rhs_holds(
+    f: &Basic,
+    k: &Basic,
+    lo: &Basic,
+    hi: &Basic,
+    n: &Basic,
+    z: &Telescoper,
+    rhs: &Basic,
+    least: i64,
+) -> PolyResult<bool> {
+    for v in least..least + NATURAL_CHECKS {
+        let mut total: Basic = Basic::zero();
+        for (j, a) in z.coefficients.iter().enumerate() {
+            let at: Basic = int(v + j as i64);
+            let direct: Basic = direct_sum(&subs(f, n, &at)?, k, lo, &subs(hi, n, &at)?)?;
+            if matches!(direct.head(), Head::Sum) || has_nan_or_zoo(&direct) {
+                return Ok(false);
+            }
+            total = add(&[total, mul(&[subs(a, n, &int(v))?, direct])?])?;
+        }
+        if simplify(&sub(&total, &subs(rhs, n, &int(v))?)?)? != Basic::zero() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The solution of `a*(S(n + 2) - S(n + 1) - S(n)) = 0` with `S(n0)`, `S(n0 +
+/// 1)` given, in Fibonacci numbers: `c*fibonacci(n + t)` or `c*lucas(n + t)`
+/// (`|t| <= 3`) when the first values are proportional to those of one of them
+/// (for every solution `X` of the recurrence, `X(m + s) = X(s -
+/// 1)*fibonacci(m) + X(s)*fibonacci(m + 1)` at every integer `m`), else
+/// `A*fibonacci(n - n0) + B*fibonacci(n - n0 + 1)`; `None` for another
+/// recurrence (`_fibonacci_solution`).
+pub fn fibonacci_solution(coefficients: &[Basic], values: [&Basic; 2], n: &Basic, n0: i64) -> R2 {
+    use crate::functions::combinatorial::numbers::{fibonacci, lucas};
+    let [a0, a1, a2] = coefficients else {
+        return Err(PolyError::Value("a recurrence of order two is expected".to_string()));
+    };
+    if a2.has(n) || *a2 == Basic::zero() || cancel(&div(a0, a2)?)? != int(-1) || cancel(&div(a1, a2)?)? != int(-1) {
+        return Ok(None);
+    }
+    let [s0, s1] = values;
+    let (a, b): (Basic, Basic) = (cancel(&sub(s1, s0)?)?, s0.clone());
+    let numbers: [fn(&Basic) -> R; 2] = [|x| fibonacci(x, None), lucas];
+    for offset in [0, 1, -1, 2, -2, 3, -3] {
+        // (X(n + offset) = X(m + s) for m = n - n0, s = n0 + offset)
+        let shift: i64 = n0 + offset;
+        for function in numbers {
+            let (before, here): (Basic, Basic) = (function(&int(shift - 1))?, function(&int(shift))?);
+            let difference: Basic = sub(&mul(&[a.clone(), here.clone()])?, &mul(&[b.clone(), before.clone()])?)?;
+            if cancel(&difference)? != Basic::zero() {
+                continue;
+            }
+            let c: Basic = if here != Basic::zero() {
+                cancel(&div(&b, &here)?)?
+            } else {
+                cancel(&div(&a, &before)?)?
+            };
+            return mul(&[c, function(&add(&[n.clone(), int(offset)])?)?]).map(Some);
+        }
+    }
+    let m: Basic = sub(n, &int(n0))?;
+    add(&[
+        mul(&[a, fibonacci(&m, None)?])?,
+        mul(&[b, fibonacci(&add(&[m.clone(), int(1)])?, None)?])?,
+    ])
+    .map(Some)
+}
+
 /// `G` at `k = at`, by a limit when the substitution is not defined
 /// (`_value`).
 fn value(g: &Basic, k: &Basic, at: &Basic) -> R {
@@ -982,10 +1192,304 @@ fn recurrence_equation(recurrence: &Basic) -> Option<Basic> {
     Some(crate::core::relational::rel(RelOp::Eq, recurrence, &Basic::zero()))
 }
 
+/// The share of the time limit of the settings which
+/// [`creative_telescoping_sum`] takes (`Sum.doit` tries it last, on every
+/// hypergeometric sum which nothing else evaluated) (`_TELESCOPING_SHARE`).
+const TELESCOPING_SHARE: f64 = 0.1;
+
+/// The values of the variable of the recurrence at which a closed form of
+/// [`creative_telescoping_sum`] is compared with the sum of the terms
+/// (`_CHECKED_VALUES`).
+const CHECKED_VALUES: std::ops::Range<i64> = 0..11;
+
+/// The values of the other parameters at the points of that comparison:
+/// rationals, and integers (with their signs) for the integer symbols
+/// (`_POINT_RATIONALS`, `_POINT_INTEGERS`).
+const POINT_RATIONALS: [[(i64, i64); 5]; 3] = [
+    [(2, 7), (-5, 11), (13, 3), (-7, 13), (11, 17)],
+    [(-3, 19), (23, 9), (7, 31), (-29, 11), (37, 13)],
+    [(43, 7), (5, 13), (-5, 47), (53, 11), (3, 61)],
+];
+const POINT_INTEGERS: [[i64; 7]; 3] = [
+    [3, 5, 2, -2, 4, 0, -3],
+    [5, 2, 4, -3, 6, 1, -4],
+    [4, 6, 3, -5, 2, 0, -1],
+];
+
+/// Whether a function may be in a summand of [`creative_telescoping_sum`] (with
+/// powers and rational functions): those whose isolated values `eval_sum`
+/// turns into cases (`exp(l*k)` has the values `l = 2*pi*I*j` too, where the
+/// case `Eq(l, 0)` found for the closed form misses them)
+/// (`_TELESCOPED_FUNCTIONS`).
+fn telescoped_function(f: Function) -> bool {
+    matches!(
+        f,
+        Function::Binomial
+            | Function::Factorial
+            | Function::FallingFactorial
+            | Function::RisingFactorial
+            | Function::Gamma
+    )
+}
+
+thread_local! {
+    /// Whether [`creative_telescoping_sum`] is running: the sums it evaluates on
+    /// its way (initial values, sums at points) do not start it again
+    /// (`_Telescoping.active`).
+    static TELESCOPING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// [`TELESCOPING`] set until the value is dropped (at an error and at the
+/// expiry of the time limit too: the `finally` of the Python).
+struct Telescoping;
+
+impl Telescoping {
+    fn start() -> Telescoping {
+        TELESCOPING.with(|active| active.set(true));
+        Telescoping
+    }
+}
+
+impl Drop for Telescoping {
+    fn drop(&mut self) {
+        TELESCOPING.with(|active| active.set(false));
+    }
+}
+
+/// Whether the number `p/q` satisfies the assumptions of `s` which the points
+/// of the check may meet (integer, sign, parity) (`_admissible`).
+fn admissible(s: &Basic, (p, q): (i64, i64)) -> bool {
+    let whole: bool = q == 1;
+    [
+        (Predicate::integer, whole),
+        (Predicate::positive, p > 0),
+        (Predicate::negative, p < 0),
+        (Predicate::nonnegative, p >= 0),
+        (Predicate::nonpositive, p <= 0),
+        (Predicate::zero, p == 0),
+        (Predicate::even, whole && p % 2 == 0),
+        (Predicate::odd, whole && p % 2 != 0),
+    ]
+    .into_iter()
+    .all(|(predicate, holds)| is(s, predicate).map_or(true, |wanted| wanted == holds))
+}
+
+/// Points of the `parameters` which satisfy their assumptions (none when one
+/// of them has no value among the candidates) (`_check_points`).
+fn check_points(parameters: &[Basic]) -> PolyResult<Vec<HashMap<Basic, Basic>>> {
+    let mut points: Vec<HashMap<Basic, Basic>> = Vec::new();
+    for (rationals, integers) in POINT_RATIONALS.iter().zip(&POINT_INTEGERS) {
+        let mut point: HashMap<Basic, Basic> = HashMap::new();
+        for (index, s) in parameters.iter().enumerate() {
+            let whole = |v: &i64| (*v, 1i64);
+            let candidates: Vec<(i64, i64)> = if is_true(s, Predicate::integer) {
+                let (before, after) = integers.split_at(index.min(integers.len()));
+                after.iter().chain(before).map(whole).collect()
+            } else {
+                let (before, after) = rationals.split_at(index % rationals.len());
+                after
+                    .iter()
+                    .chain(before)
+                    .copied()
+                    .chain(integers.iter().map(whole))
+                    .collect()
+            };
+            let Some((p, q)) = candidates.into_iter().find(|v| admissible(s, *v)) else {
+                return Ok(Vec::new());
+            };
+            point.insert(
+                s.clone(),
+                Basic::rational(crate::numbers::Int::from(p), crate::numbers::Int::from(q))?,
+            );
+        }
+        points.push(point);
+    }
+    Ok(points)
+}
+
+/// Whether two values of a sum at a point are equal: exactly, else to 30
+/// digits (gamma functions at half-integers and other constants which the exact
+/// difference keeps) (`_agrees`).
+fn agrees(closed: &Basic, direct: &Basic) -> PolyResult<bool> {
+    let difference: Basic = crate::core::function::expand_default(&sub(closed, direct)?)?;
+    if difference == Basic::zero() {
+        return Ok(true);
+    }
+    let modulus =
+        |e: &Basic| -> Option<f64> { crate::numeric::reliable_complex(e, 30, &[]).map(|(re, im)| re.hypot(im)) };
+    Ok(match (modulus(&difference), modulus(direct)) {
+        (Some(value), Some(size)) => value <= 1e-25 * (1.0 + size),
+        _ => false,
+    })
+}
+
+/// Whether `value` is the sum of the terms of `f` from `a` to `b` at `n = 0,
+/// ..., 10`, at two points of the other parameters where both sides are defined
+/// (of three tried) (`_closed_form_checked`).
+fn closed_form_checked(f: &Basic, i: &Basic, a: i64, b: &Basic, n: &Basic, value: &Basic) -> PolyResult<bool> {
+    use crate::concrete::sum_checks::{term_at, value_at};
+    let mut free = f.free_symbols();
+    free.extend(value.free_symbols());
+    let mut parameters: Vec<Basic> = free.into_iter().filter(|s| s.is_symbol() && s != i && s != n).collect();
+    parameters.sort_by_cached_key(crate::concrete::common_zeros::symbol_name);
+    let mut compared: usize = 0;
+    for point in check_points(&parameters)? {
+        let (f_at, closed_at): (Basic, Basic) = (value_at(f, &point)?, value_at(value, &point)?);
+        let mut defined: bool = true;
+        for v in CHECKED_VALUES {
+            let at: HashMap<Basic, Basic> = HashMap::from([(n.clone(), int(v))]);
+            let top: Basic = value_at(b, &at)?;
+            let Some(top) = integer_of(&top) else {
+                return Ok(false);
+            };
+            // (Karr's convention below the range: minus the terms between)
+            let (reversed, span) = if top >= a - 1 {
+                (false, a..top + 1)
+            } else {
+                (true, top + 1..a)
+            };
+            let mut terms: Vec<Basic> = Vec::new();
+            for j in span {
+                terms.push(term_at(&value_at(&f_at, &at)?, i, &int(j))?);
+            }
+            let closed: Basic = value_at(&closed_at, &at)?;
+            if terms.iter().any(has_nan_or_zoo) || has_nan_or_zoo(&closed) {
+                // (a pole at the point: another one)
+                defined = false;
+                break;
+            }
+            let total: Basic = add(&terms)?;
+            if !agrees(&closed, &if reversed { neg(&total)? } else { total })? {
+                return Ok(false);
+            }
+        }
+        if defined {
+            compared += 1;
+            if compared == 2 {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// The sum of `f` from `a` to `b` by creative telescoping (the method of
+/// [`sum_methods`](super::sum_methods), tried last): the closed form which
+/// [`zeilberger_sum`] finds through a recurrence of order at most 2 in the
+/// symbol `n` of `b = s*n + c` (`s >= 1`, `c` and `a` integers), within a tenth
+/// of the time limit of the settings; `None` when the summand is not
+/// hypergeometric in `i` and `n`, there is no such recurrence, or its solution
+/// is no closed form. The summand is a product of powers, rational functions,
+/// factorials, binomials, rising and falling factorials and gamma functions:
+/// the cases of the isolated values of the parameters which `eval_sum` adds are
+/// those of the zeros of polynomials (not `exp(l) = 1` at `l = 2*pi*I*j`).
+///
+/// The closed form is computed for `n >= 0`, its condition when `n` may be
+/// negative (the sum unevaluated below, where `eval_sum` extends it as far as
+/// Karr's sums agree), and compared with the sum of the terms (Karr's sums for
+/// an empty range) at `n = 0, ..., 10`, at two points of the other parameters
+/// (rationals, integers within their signs for the integer symbols); a value
+/// not compared so is refused. The cases of the parameters are added by
+/// `eval_sum`, as for the other methods.
+///
+/// Known bugs, batch 30: `Sum.doit` did not try creative telescoping, and
+/// `Sum(rf(a, k)*rf(b, n - k)*binomial(n, k), (k, 0, n))` stayed unevaluated
+/// (`creative_telescoping_sum`).
+pub fn creative_telescoping_sum(f: &Basic, i: &Basic, a: &Basic, b: &Basic) -> R2 {
+    let Some(low) = integer_of(a).filter(|_| crate::core::expr::is_integer_class(a)) else {
+        return Ok(None);
+    };
+    if TELESCOPING.with(std::cell::Cell::get) || b.has(&Basic::oo()) || has_sum_or_product(f) {
+        return Ok(None);
+    }
+    // (Mod, a Function of the port, is no DefinedFunction of the Python)
+    let other =
+        |node: &Basic| matches!(node.head(), Head::Function(g) if *g != Function::Mod && !telescoped_function(*g));
+    if f.preorder().iter().any(other) {
+        return Ok(None);
+    }
+    let symbols: Vec<Basic> = b.free_symbols().into_iter().filter(Basic::is_symbol).collect();
+    let [n] = symbols.as_slice() else {
+        return Ok(None);
+    };
+    if is(n, Predicate::integer) == Some(false) {
+        return Ok(None);
+    }
+    let slope: Basic = crate::core::function::derivative(b, n)?;
+    let Some(s) = integer_of(&slope).filter(|s| *s >= 1) else {
+        return Ok(None);
+    };
+    let constant: Basic = crate::core::function::expand_default(&sub(b, &mul(&[slope, n.clone()])?)?)?;
+    if !crate::core::expr::is_integer_class(&constant) {
+        return Ok(None);
+    }
+    if s == 1 && !f.has(n) {
+        // an indefinite sum: the recurrence is S(n + 1) - S(n) = f(n + c + 1), whose hypergeometric solutions are
+        // those of Gosper's algorithm, which eval_sum has tried (known bugs, batch 31: the sum of
+        // 2**k*k*factorial(k + 2) solved that recurrence again in rsolve_linear, whose closed form tries the sum,
+        // and the solution of a recurrence at a = -1 ran out of the time of its cases)
+        return Ok(None);
+    }
+    let m: Basic = dummy("n", &[(Predicate::integer, true), (Predicate::nonnegative, true)]);
+    let there: HashMap<Basic, Basic> = HashMap::from([(n.clone(), m.clone())]);
+    let (term, top): (Basic, Basic) = (f.xreplace(&there), b.xreplace(&there));
+    let compute = || -> R2 {
+        let _telescoping = Telescoping::start();
+        match zeilberger_sum(&term, &[i.clone(), a.clone(), top.clone()], Some(&m), 2, false) {
+            Err(e) if failure(&e) => Ok(None),
+            other => other,
+        }
+    };
+    let budget: Option<f64> = crate::settings::settings().timeout.map(|t| t * TELESCOPING_SHARE);
+    let Some(found) = crate::timeout::attempt_within(budget, compute)?.flatten() else {
+        return Ok(None);
+    };
+    let undefined_function = |node: &Basic| matches!(node.head(), Head::Undefined(_));
+    if !is_expr(&found)
+        || has_sum_or_product(&found)
+        || has_nan_or_zoo(&found)
+        || found.preorder().iter().any(undefined_function)
+    {
+        return Ok(None);
+    }
+    if !closed_form_checked(&term, i, low, &top, &m, &found)? {
+        return Ok(None);
+    }
+    let value: Basic = found.xreplace(&HashMap::from([(m, n.clone())]));
+    if is_true(n, Predicate::nonnegative) {
+        return Ok(Some(value));
+    }
+    // (the sums below n = 0 are left to Karr's convention: the closed form of the sum of rf(a, k)*rf(b, 2*n -
+    // k)*binomial(2*n, k), rf(a + b, 2*n), is not 0 at n = -1)
+    let left: Basic = crate::concrete::expr_with_limits::node(Head::Sum, f, &[(i.clone(), a.clone(), b.clone())])?;
+    crate::functions::elementary::piecewise::piecewise(&[
+        (value, crate::core::relational::ge(n, &int(0))?),
+        (left, crate::core::logic::true_()),
+    ])
+    .map(Some)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::wz_prove;
+    use super::{fibonacci_solution, wz_prove, Basic};
     use crate::core::parsing::parse;
+
+    #[test]
+    fn solutions_in_fibonacci_numbers() {
+        // Python: test_zeilberger_sum_of_binomials_in_fibonacci_numbers
+        let m: Basic = parse("m", true).unwrap();
+        for (coefficients, values, n0, expected) in [
+            ([-1, -1, 1], [2, 1], 0, Some("lucas(m)")),
+            ([-1, -1, 1], [3, 5], 2, Some("fibonacci(m + 2)")),
+            ([-1, -1, 1], [1, 3], 0, Some("lucas(m + 1)")),
+            ([-1, 1, 1], [1, 1], 0, None),
+        ] {
+            let given = coefficients.map(Basic::int);
+            let [s0, s1] = values.map(Basic::int);
+            let found = fibonacci_solution(&given, [&s0, &s1], &m, n0).unwrap();
+            assert_eq!(found, expected.map(|e| parse(e, true).unwrap()));
+        }
+    }
 
     #[test]
     fn wz_proofs_with_parameters() {

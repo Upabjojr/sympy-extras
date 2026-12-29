@@ -19,9 +19,14 @@
 //!   q-binomial coefficient `(q; q)_{m + n}/((q; q)_N (q; q)_{m + n - N})`
 //!   for a symbol `(q**(-m - n); q)_N`). This gives the finite q-binomial
 //!   theorem, the q-Chu–Vandermonde and q-Pfaff–Saalschütz sums and the sums
-//!   of the q-binomial coefficients which have a closed form (not the
-//!   q-Dixon sum, whose recurrence the q-Zeilberger algorithm does not
-//!   find);
+//!   of the q-binomial coefficients which have a closed form. When no
+//!   recurrence is found and the term at the reflected index `lo + hi - k` is
+//!   the term times a rational function of `q**k`, the half sum of the two (a
+//!   q-hypergeometric term with the same sum) is tried: Paule's creative
+//!   symmetrizing \[Paule\], which gives the q-Dixon sum (no recurrence of
+//!   order 1 or 2 for its term, one of order 1 for the symmetrized term). A
+//!   lower limit `-n` (`lo` an integer minus a multiple of `n`) is moved to 0
+//!   first;
 //! * for a sum from an integer to infinity, the term is written as a basic
 //!   hypergeometric series `r phi s` (its ratio factored into `(1 - alpha
 //!   q**k)` factors and a power of `q**k`) and the classical summation
@@ -51,6 +56,9 @@
 //! 2. \[Koornwinder\] T. H. Koornwinder, *On Zeilberger's algorithm and its
 //!    q-analogue*, Journal of Computational and Applied Mathematics 48
 //!    (1993).
+//! 3. \[Paule\] P. Paule, *Short and easy computer proofs of the
+//!    Rogers-Ramanujan identities and of identities of similar type*,
+//!    Electronic Journal of Combinatorics 1 (1994), R10.
 
 #![allow(clippy::mutable_key_type)]
 
@@ -59,8 +67,8 @@ use std::collections::BTreeSet;
 use super::gosper::UPoly;
 use super::qhyper::{
     arguments, cancel, dummy, evaluated, expanded_powers, has_nan_or_zoo, integer_class, is_polynomial_error,
-    is_qpochhammer, k_ratio, modulus, qgosper_sum, qpochhammer, qzeilberger, rational_in, symbols as symbols_of,
-    through_a_base, Powers,
+    is_qpochhammer, k_ratio, modulus, qgosper_sum, qpochhammer, qzeilberger, ratio_in_q, rational_in,
+    symbols as symbols_of, through_a_base, Powers,
 };
 use crate::core::basic::{Basic, Function, Head};
 use crate::core::evalf::{complex_real, numeric_value, real_int, real_rat, Complex, Real};
@@ -230,9 +238,26 @@ fn terms(f: &Basic, n: &Basic) -> PolyResult<Option<Vec<(i64, Basic)>>> {
     ))
 }
 
+/// `(c0, r, d, m)` with the polynomial of the `terms` `(i, c_i)` equal to
+/// `c0*(1 + r*N**d + ... + (r*N**d)**(m - 1))`, `m >= 3`, or `None`
+/// (`_geometric`).
+fn geometric(terms: &[(i64, Basic)]) -> PolyResult<Option<(Basic, Basic, i64, i64)>> {
+    let [(0, c0), (d, c1), _, ..] = terms else {
+        return Ok(None);
+    };
+    let r: Basic = cancel(&div(c1, c0)?)?;
+    for (j, (i, c)) in (0i64..).zip(terms) {
+        if *i != j * d || cancel(&sub(c, &mul(&[c0.clone(), powi(&r, j)?])?)?)? != Basic::zero() {
+            return Ok(None);
+        }
+    }
+    Ok(Some((c0.clone(), r, *d, terms.len() as i64)))
+}
+
 /// `prod_{j=start}^{n-1} ratio(j)` for `ratio` a rational function of `q**n`
-/// whose irreducible factors are binomials `c0 + c1*q**(d*n)` or powers of
-/// `q**n`: a constant to the power `n - start`, a power of `q` with the
+/// whose irreducible factors are binomials `c0 + c1*q**(d*n)`, geometric sums
+/// `c0*(1 + r*q**(d*n) + ... + (r*q**(d*n))**(m - 1))` (the quotients of two
+/// binomials) or powers of `q**n`: a constant to the power `n - start`, a power of `q` with the
 /// exponent `s*(n - start)*(n + start - 1)/2` and q-Pochhammer symbols
 /// `(alpha*q**(d*start); q**d)_{n - start}`; `None` for another ratio
 /// (`q_product`).
@@ -271,7 +296,16 @@ pub fn q_product(ratio: &Basic, n: &Basic, q: &Basic, start: i64) -> R2 {
                     constant = mul(&[constant, powi(c0, e)?])?;
                     symbols.push((cancel(&div(&neg(cd)?, c0)?)?, *d, e));
                 }
-                _ => return Ok(None),
+                found => {
+                    let Some((c0, r, d, m)) = geometric(found)? else {
+                        return Ok(None);
+                    };
+                    // c0*(1 - (r*N**d)**m)/(1 - r*N**d) (known bugs, batch 30: the q-Dixon sum has the factor
+                    // 1 + q*q**n + q**2*q**(2*n))
+                    constant = mul(&[constant, powi(&c0, e)?])?;
+                    symbols.push((cancel(&powi(&r, m)?)?, d * m, e));
+                    symbols.push((r, d, -e));
+                }
             }
         }
     }
@@ -663,7 +697,8 @@ fn reflect(symbols: &mut SymbolPowers, rest: &mut Vec<Basic>, q: &Basic) -> Poly
 
 /// `(-a; q)_L/(a; q)_L` as `(a**2; q**2)_L/(a; q)_L**2` where it completes a
 /// pair `(c; q**2)_L (c q; q**2)_L`, which is `(c; q)_{2L}` (`[2n, n]`, the
-/// sum of the squares of the q-binomial coefficients times `q**(k**2)`)
+/// sum of the squares of the q-binomial coefficients times `q**(k**2)`), and
+/// the triples `(c; q**3)_L (c q; q**3)_L (c q**2; q**3)_L` as `(c; q)_{3L}`
 /// (`_duplicated`).
 fn duplicate(symbols: &mut SymbolPowers, q: &Basic) -> PolyResult<()> {
     let square: Basic = powi(q, 2)?;
@@ -692,17 +727,31 @@ fn duplicate(symbols: &mut SymbolPowers, q: &Basic) -> PolyResult<()> {
         raise(symbols, opposite, -1);
         raise(symbols, (c, square.clone(), length), 1);
     }
-    for ((c, b, length), e) in entries(symbols) {
-        if b != square || e <= 0 {
-            continue;
-        }
-        let key: Key = (c.clone(), b, length.clone());
-        let partner: Key = (cancel(&mul(&[c.clone(), q.clone()])?)?, square.clone(), length.clone());
-        let count: i64 = power_of(symbols, &key).min(power_of(symbols, &partner));
-        if count > 0 {
-            raise(symbols, key, -count);
-            raise(symbols, partner, -count);
-            raise(symbols, (c, q.clone(), mul(&[int(2), length])?), count);
+    // (c; q**m)_L (c q; q**m)_L ... (c q**(m - 1); q**m)_L is (c; q)_{m L} (m = 3: the q-Dixon sum, known bugs,
+    // batch 30)
+    for m in [2, 3] {
+        let base: Basic = powi(q, m)?;
+        for ((c, b, length), e) in entries(symbols) {
+            if b != base || e <= 0 {
+                continue;
+            }
+            let members: Vec<Key> = (0..m)
+                .map(|j| {
+                    let first: Basic = cancel(&mul(&[c.clone(), powi(q, j)?])?)?;
+                    Ok((first, base.clone(), length.clone()))
+                })
+                .collect::<PolyResult<_>>()?;
+            let count: i64 = members
+                .iter()
+                .map(|member| power_of(symbols, member))
+                .min()
+                .unwrap_or(0);
+            if count > 0 {
+                for member in members {
+                    raise(symbols, member, -count);
+                }
+                raise(symbols, (c, q.clone(), mul(&[int(m), length])?), count);
+            }
         }
     }
     Ok(())
@@ -1297,10 +1346,51 @@ fn q_sum_in(f: &Basic, k: &Basic, a: &Basic, b: &Basic, q: &Basic) -> R2 {
     if value.is_some() {
         return Ok(value);
     }
-    let Some(n) = recurrence_variable(f, a, b)? else {
+    let (mut f, mut a, mut b): (Basic, Basic, Basic) = (f.clone(), a.clone(), b.clone());
+    if !crate::core::expr::is_integer_class(&a) {
+        // (the sum from -n to n from 0 to 2*n)
+        f = evaluated(&f, &[(k.clone(), add(&[k.clone(), a.clone()])?)])?;
+        b = expand(&sub(&b, &a)?)?;
+        a = Basic::zero();
+    }
+    let Some(n) = recurrence_variable(&f, &a, &b)? else {
         return Ok(None);
     };
-    qzeilberger_sum(f, (k, a, b), q, Some(&n))
+    let value: Option<Basic> = qzeilberger_sum(&f, (k, &a, &b), q, Some(&n))?;
+    if value.is_some() {
+        return Ok(value);
+    }
+    symmetrized_sum(&f, k, &a, &b, q, &n)
+}
+
+/// The sum of `f` from `lo` to `hi` as that of `F = (f(k) + f(lo + hi -
+/// k))/2` (Paule's creative symmetrizing), a q-hypergeometric term when `f(lo +
+/// hi - k)/f(k)` is a rational function of `q**k`, by [`qzeilberger_sum`]; the
+/// closed form is checked against the sums of `f` itself. `None` when `f` is
+/// symmetric already, the ratio is no rational function or no closed form is
+/// found (known bugs, batch 30: the q-Dixon sum `sum_k (-1)**k*q**(k*(3*k +
+/// 1)/2)*[2n, n + k]**3` had none; its symmetrized term has a recurrence of
+/// order 1) (`_symmetrized_sum`).
+fn symmetrized_sum(f: &Basic, k: &Basic, lo: &Basic, hi: &Basic, q: &Basic, n: &Basic) -> R2 {
+    let powers = Powers::new(q, &[(k.clone(), dummy("Q")), (n.clone(), dummy("N"))], false);
+    let quotient = || -> R2 {
+        let reflected: Basic = sub(&add(&[lo.clone(), hi.clone()])?, k)?;
+        ratio_in_q(&evaluated(f, &[(k.clone(), reflected)])?, f, k, &powers)
+    };
+    let ratio: Basic = match quotient() {
+        Ok(Some(ratio)) if ratio != Basic::one() => ratio,
+        Ok(_) => return Ok(None),
+        Err(error) if is_failure(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let both: Basic = add(&[Basic::one(), powers.back(&ratio, &[])?])?;
+    let half: Basic = div(&mul(&[f.clone(), both])?, &int(2))?;
+    let value: Option<Basic> = qzeilberger_sum(&half, (k, lo, hi), q, Some(n))?;
+    let (Some(value), Some(first)) = (value, first_value(lo, hi, n)?) else {
+        return Ok(None);
+    };
+    let sum = FiniteSum { f, k, lo, hi, n, q };
+    Ok(if sum.checked(&value, first)? { Some(value) } else { None })
 }
 
 /// The sum of `f` from `a` to `b` when `f` is q-hypergeometric in `k` (the

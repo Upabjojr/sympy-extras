@@ -39,6 +39,9 @@ const CANCELLATIONS: usize = 6;
 /// The bits by which the error counted for such a sum may exceed the last one
 /// asked for ([`evalf_sum`] asks for ten more than it needs; `_GUARD`).
 const GUARD: i64 = 8;
+/// The most times the precision of Richardson's extrapolation in [`hypsum`] is
+/// doubled for two values which agree (`_RICHARDSON_DOUBLINGS`).
+const RICHARDSON_DOUBLINGS: usize = 6;
 
 fn real(n: i64, p: usize) -> Real {
     real_int(&Int::from(n), p)
@@ -209,7 +212,8 @@ fn has_natural_root(coeffs: &[Int]) -> bool {
     (0..=limit).any(|k| horner(coeffs, k) == Int::ZERO)
 }
 
-/// SymPy's `(h, g, p)` (`check_convergence`).
+/// SymPy's `(h, g, p)`, with the exponent `p` of the decay of the terms for
+/// alternating series too (`check_convergence`).
 pub fn check_convergence(numer: &[Int], denom: &[Int]) -> (i64, Option<Rat>, Option<Rat>) {
     let (p, q) = (numer.len() as i64 - 1, denom.len() as i64 - 1);
     let rate: i64 = q - p;
@@ -229,7 +233,14 @@ pub fn check_convergence(numer: &[Int], denom: &[Int]) -> (i64, Option<Rat>, Opt
     if p == 0 && q == 0 {
         return (rate, Some(constant), Some(Rat::ZERO));
     }
-    let pp: Rat = Rat::from(&denom[1] - &numer[1]) / Rat::from(denom[0].clone());
+    // the terms decay like n**(-p) with p = d1/d0 - n1/n0, for the ratio
+    // (n0*k**q + n1*k**(q - 1) + ...)/(d0*k**q + d1*k**(q - 1) + ...); SymPy's
+    // (d1 - n1)/d0 takes n0 = d0, and got the sign of n1 wrong for an
+    // alternating series (n0 = -d0): the divergent sum of
+    // (-1)**k*(k + 3)/(k + 2) was 1.30685281944005, and the convergent one
+    // of (-1)**k/(k - 1/2) raised "Sum diverges" (sympy/sympy#32058 SC2)
+    let pp: Rat = Rat::from(denom[1].clone()) / Rat::from(denom[0].clone())
+        - Rat::from(numer[1].clone()) / Rat::from(numer[0].clone());
     (rate, Some(constant), Some(pp))
 }
 
@@ -355,10 +366,30 @@ fn nsum_richardson(summand: &mut dyn FnMut(i64, usize) -> Real, prec: usize) -> 
     at(&best, prec)
 }
 
+/// What [`hypsum`] says of a sum.
+pub enum HypergeometricValue {
+    Value(Real),
+    /// Not decided there (the Python's `None`).
+    Undecided,
+    /// The sum diverges (SymPy's `ValueError`).
+    Diverges,
+}
+
 /// The sum over `n >= start` of a hypergeometric term at `prec` bits
-/// (`hypsum`); `None` when not decided here or when the sum diverges
-/// (SymPy's `ValueError`).
-pub fn hypsum(expr: &Basic, n: &Basic, start: i64, prec: usize) -> Option<Real> {
+/// (`hypsum`); undecided when the ratio of its terms is not a quotient of
+/// integer polynomials or its first term not rational (SymPy's
+/// `NotImplementedError`), and for terms decaying like a fractional power of
+/// `1/n` (Richardson's extrapolation, which assumes integer powers, gives
+/// wrong digits there: see docs/conventions.md, "Numerical values of slowly
+/// converging alternating series"). An alternating series converges when its
+/// terms tend to 0.
+pub fn hypsum(expr: &Basic, n: &Basic, start: i64, prec: usize) -> HypergeometricValue {
+    hypergeometric_value(expr, n, start, prec).unwrap_or(HypergeometricValue::Undecided)
+}
+
+/// [`hypsum`], `None` for an undecided sum.
+fn hypergeometric_value(expr: &Basic, n: &Basic, start: i64, prec: usize) -> Option<HypergeometricValue> {
+    use HypergeometricValue::{Diverges, Value};
     let expr: Basic = if start != 0 {
         subs(expr, n, &plus(n, start).ok()?).ok()?
     } else {
@@ -367,14 +398,14 @@ pub fn hypsum(expr: &Basic, n: &Basic, start: i64, prec: usize) -> Option<Real> 
     let hs: Basic = crate::concrete::gosper::hypersimp(&expr, n).ok()??;
     let (num, den) = crate::core::expr::as_numer_denom(&hs).ok()?;
     let (Some(numer), Some(denom)) = (integer_coefficients(&num, n), integer_coefficients(&den, n)) else {
-        return factorial_rate_sum(&expr, &num, &den, n, prec);
+        return factorial_rate_sum(&expr, &num, &den, n, prec).map(Value);
     };
     if numer.is_empty() || denom.is_empty() || numer[0] == Int::ZERO || denom[0] == Int::ZERO {
         return None;
     }
     let (h, g, p) = check_convergence(&numer, &denom);
     if h < 0 {
-        return None; // diverges like (n!)^-h
+        return Some(Diverges); // like (n!)^-h
     }
     if has_natural_root(&denom) {
         return None;
@@ -434,21 +465,31 @@ pub fn hypsum(expr: &Basic, n: &Basic, start: i64, prec: usize) -> Option<Real> 
             }
             work += missing as usize;
         }
-        return Some(rint(&s, prec) * two_pow_neg(summed, prec));
+        return Some(Value(rint(&s, prec) * two_pow_neg(summed, prec)));
     }
     let g: Rat = g?;
     let alt: bool = g < Rat::ZERO;
     if gabs.as_ref().is_some_and(|v| *v < one) {
-        return None; // diverges geometrically
+        return Some(Diverges); // geometrically
     }
     let p: Rat = p?;
-    if p < one || (p == one && !alt) {
-        return None; // diverges like n^-p
+    // (an alternating series converges when its terms tend to 0, p > 0; SymPy takes p < 1 for divergence in both
+    // cases)
+    if p <= Rat::ZERO || (p <= one && !alt) {
+        return Some(Diverges); // like n^-p
+    }
+    if !p.is_int() {
+        // Richardson's extrapolation takes the partial sums for a series in integer powers of 1/n: with terms like
+        // n**(-3/2) (binomial(2*n, n)/(4**n*(n + 1))) the values never agreed and the loop below did not end; left to
+        // the gamma quotients (gamma_quotient_sum)
+        return None;
     }
     let mut prec: usize = prec;
     let ndig: usize = ((prec as f64 / std::f64::consts::LOG2_10).round() as i64 - 1).max(1) as usize;
     let mut vold: Option<String> = None;
-    loop {
+    // polynomial convergence: Richardson extrapolation, at quadruple precision and doubling it until two answers agree
+    // to the digits
+    for _ in 0..RICHARDSON_DOUBLINGS {
         let prec2: usize = 4 * prec;
         let mut current: Int = floor_div(&(&tp << prec2), &tq);
         let mut summand = |k: i64, wp: usize| -> Real {
@@ -461,15 +502,13 @@ pub fn hypsum(expr: &Basic, n: &Basic, start: i64, prec: usize) -> Option<Real> 
         let v: Real = nsum_richardson(&mut summand, prec);
         let vf: String = nstr(&v, ndig);
         if vold.as_ref() == Some(&vf) {
-            return Some(v);
+            return Some(Value(v));
         }
         crate::timeout::check().ok()?;
-        if prec > 1 << 16 {
-            return None;
-        }
         prec += prec;
         vold = Some(vf);
     }
+    None
 }
 
 /// `B_0, ..., B_count` (`B_1 = -1/2`), by their recurrence
@@ -1163,15 +1202,23 @@ pub fn evalf_sum(function: &Basic, i: &Basic, a: &Basic, b: &Basic, prec: usize)
     }
     let (ai, bi) = (as_int(a), as_int(b));
     if let (true, Some(start)) = (matches!(b.head(), Head::Infinity), ai) {
-        if let Some(mut v) = hypsum(function, i, start, prec + 10) {
-            if is_zero_real(&v) {
-                return None;
+        match hypsum(function, i, start, prec + 10) {
+            HypergeometricValue::Value(mut v) => {
+                if is_zero_real(&v) {
+                    return None;
+                }
+                if fastlog(&v) < -10 {
+                    let delta: i64 = prec as i64 - fastlog(&v);
+                    let HypergeometricValue::Value(again) = hypsum(function, i, start, delta.max(1) as usize) else {
+                        return None;
+                    };
+                    v = again;
+                }
+                return Some(complex(at(&v, prec), real(0, prec)));
             }
-            if fastlog(&v) < -10 {
-                let delta: i64 = prec as i64 - fastlog(&v);
-                v = hypsum(function, i, start, delta.max(1) as usize)?;
-            }
-            return Some(complex(at(&v, prec), real(0, prec)));
+            // (a divergent sum: the ValueError of the Python, no value here)
+            HypergeometricValue::Diverges => return None,
+            HypergeometricValue::Undecided => {}
         }
         // not SymPy's: the gamma quotients less their equivalents, by their expansions at infinity
         if let Some(quotients) = gamma_quotient_sum(function, i, start, prec) {

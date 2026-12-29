@@ -3990,6 +3990,17 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     use sympy_extras_core::concrete::sum_checks::with_range_condition;
                     with_range_condition(&a[1], &a[2], &a[3], &a[4], &a[5], false).map_err(e)?
                 }
+                // (vanishing_below, f, i) -> an integer | NONE; (with_constant_below, value, f, i, a, b)
+                "vanishing_below" => sympy_extras_core::concrete::sum_checks::vanishing_below(&a[1], &a[2])
+                    .map_err(e)?
+                    .map_or_else(
+                        || sympy_extras_core::core::symbol::Symbol::new("NONE", &[]).0,
+                        Basic::int,
+                    ),
+                "with_constant_below" => {
+                    use sympy_extras_core::concrete::sum_checks::with_constant_below;
+                    with_constant_below(&a[1], &a[2], &a[3], &a[4], &a[5]).map_err(e)?
+                }
                 "divergent_series" => {
                     let found: bool = sympy_extras_core::simplify::hyperexpand::divergent_series(&a[1]).map_err(e)?;
                     sympy_extras_core::core::logic::boolean(found)
@@ -4073,6 +4084,14 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         b.as_expr(&a[3]).map_err(e)?,
                         c.as_expr(&a[3]).map_err(e)?,
                     ])
+                }
+                // (dispersion, A, B, n) -> the Tuple of the shifts | NONE
+                "dispersion" => {
+                    let monic = |p: &Basic| gs::UPoly::of(p, &a[3]).and_then(|p| p.monic()).map_err(e);
+                    match gs::dispersion_set(&monic(&a[1])?, &monic(&a[2])?, &a[3]).map_err(e)? {
+                        Some(shifts) => tuple(shifts.into_iter().map(Basic::int).collect()),
+                        None => none(),
+                    }
                 }
                 "hypersimp" => gs::hypersimp(&a[1], &a[2]).map_err(e)?.unwrap_or_else(none),
                 "ratio" => gs::consecutive_ratio(&a[1], &a[2]).map_err(e)?.unwrap_or_else(none),
@@ -4888,6 +4907,16 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                             Some((ratio, big_q)) => tuple(vec![ratio, big_q]),
                         },
                         "normal_in" => qh::normal_in(&a[2], &a[3], &a[4]).map_err(e)?,
+                        // (q_shifts, a, b, q, Q, bound) -> the Tuple of the shifts | NONE
+                        "q_shifts" => {
+                            use sympy_extras_core::concrete::gosper::UPoly;
+                            let poly = |p: &Basic| UPoly::of(p, &a[5]).map_err(e);
+                            let bound: i64 = number(&a[6])? as i64;
+                            match qh::q_shifts(&poly(&a[2])?, &poly(&a[3])?, &a[4], &a[5], bound).map_err(e)? {
+                                Some(shifts) => tuple(shifts.into_iter().map(Basic::int).collect()),
+                                None => label("NONE"),
+                            }
+                        }
                         "qgosper_term" => optional(qh::qgosper_term(&a[2], &a[3], &a[4], flag(&a[5])).map_err(e)?),
                         "qgosper_sum" => {
                             optional(qh::qgosper_sum(&a[2], (&a[3], &a[4], &a[5]), &a[6], flag(&a[7])).map_err(e)?)
@@ -7991,7 +8020,11 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 "eval_sum" => opt(summations::eval_sum(&a[0], &lim(&a[1])?, true).map_err(e)?),
                 "eval_product" => opt(products::eval_product(&a[0], &lim(&a[1])?).map_err(e)?),
                 "deltasummation" => delta::deltasummation(&a[0], &lim(&a[1])?, false).map_err(e)?,
-                "deltaproduct" => delta::deltaproduct(&a[0], &lim(&a[1])?).map_err(e)?,
+                "deltaproduct" => {
+                    // (the third argument forward: reversed_ranges=False)
+                    let reversed: bool = !a.get(2).is_some_and(|v| v.to_string() == "forward");
+                    delta::deltaproduct_with(&a[0], &lim(&a[1])?, reversed).map_err(e)?
+                }
                 _ => opt(summations::telescopic(&a[0], &a[1], &lim(&a[2])?).map_err(e)?),
             }
         }
@@ -8651,7 +8684,9 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             // (zeilberger, term, n, k, NONE, max_order, min_order) -> Tuple(Tuple(a_j), R) | NONE;
             // (wz_certificate, term, closed, n, k, _, _) -> R | NONE;
             // (wz_prove, term, closed, n, k, n0, _) -> True | False | NONE;
-            // (zeilberger_sum, term, Tuple(k, lo, hi), n | NONE, NONE, max_order, special) -> expr | NONE
+            // (zeilberger_sum, term, Tuple(k, lo, hi), n | NONE, NONE, max_order, special) -> expr | NONE;
+            // (fibonacci_solution, Tuple(a_j), Tuple(S(n0), S(n0 + 1)), n, n0) -> expr | NONE;
+            // (creative_telescoping_sum, f, i, a, b) -> expr | NONE
             use sympy_extras_core::concrete::zeilberger as zb;
             let none = || sympy_extras_core::core::Symbol::new("NONE", &[]).0;
             let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
@@ -8671,6 +8706,15 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     Some(false) => sympy_extras_core::core::logic::false_(),
                     None => none(),
                 },
+                "fibonacci_solution" => {
+                    let values = a[2].args();
+                    zb::fibonacci_solution(a[1].args(), [&values[0], &values[1]], &a[3], small(&a[4]))
+                        .map_err(e)?
+                        .unwrap_or_else(none)
+                }
+                "creative_telescoping_sum" => zb::creative_telescoping_sum(&a[1], &a[2], &a[3], &a[4])
+                    .map_err(e)?
+                    .unwrap_or_else(none),
                 _ => {
                     let n: Option<&Basic> = if a[3] == none() { None } else { Some(&a[3]) };
                     zb::zeilberger_sum(&a[1], a[2].args(), n, small(&a[5]) as usize, small(&a[6]) != 0)

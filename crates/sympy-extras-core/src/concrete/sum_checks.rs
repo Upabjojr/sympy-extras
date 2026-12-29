@@ -2375,6 +2375,30 @@ fn joint_candidates(closed: &Basic, parameters: &[Basic], end: &(Basic, Basic)) 
     Ok(points)
 }
 
+/// The branch of the `Piecewise` `value` taken at the point `rule` (the first
+/// whose condition is true there, the earlier ones false); `value` itself when
+/// it is no `Piecewise`; `None` when a condition is not decided there
+/// (`_taken_branch`).
+fn taken_branch(value: &Basic, rule: &Rule) -> OptR {
+    if !is_piecewise(value) {
+        return Ok(Some(value.clone()));
+    }
+    for (expr, condition) in branches_of(value) {
+        let held: Basic = match xreplace_evaluated(&condition, rule) {
+            Ok(held) => held,
+            Err(PolyError::Type(_) | PolyError::Value(_)) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        if is_true(&held) {
+            return Ok(Some(expr));
+        }
+        if !is_false(&held) {
+            return Ok(None);
+        }
+    }
+    Ok(None)
+}
+
 /// `value`, a closed form of the sum of `f` from `a` to `b`, with a case for
 /// each value of a symbol of `b` at which the range has -2 to 2 terms (the
 /// negative ones by Karr's convention) and `value` is undefined while the
@@ -2393,11 +2417,14 @@ pub fn with_cases_at_the_ends(value: &Basic, f: &Basic, i: &Basic, a: &Basic, b:
             continue;
         };
         let rule: Rule = Rule::from([end.clone()]);
+        let taken: Option<Basic> = taken_branch(value, &rule)?;
         if !undefined_in(&value_at(value, &rule)?)
-            && !crate::special_values::lower_gamma_pole(value, &vec![end.clone()])?
+            && !crate::special_values::lower_gamma_pole(taken.as_ref().unwrap_or(value), &vec![end.clone()])?
         {
             // (also at a pole of an incomplete gamma function times a factor which vanishes there: see
-            // lower_gamma_pole)
+            // lower_gamma_pole; in the branch taken there, when it is known: the case n <= -2 of the sum of
+            // 2**k*k/factorial(k + 1) from 0 to n got the cases Eq(n, -3) | Eq(n, -2) of its own value, for
+            // the incomplete gamma function of another branch)
             continue;
         }
         if let Some(direct) = sum_at(f, i, a, b, &rule)? {
@@ -2409,6 +2436,329 @@ pub fn with_cases_at_the_ends(value: &Basic, f: &Basic, i: &Basic, a: &Basic, b:
     }
     cases.extend(branches_of(value));
     piecewise(&cases)
+}
+
+/// The terms of the reversed range at the end of which a constant sum below the
+/// range is computed (`_CONSTANT_TERMS`).
+const CONSTANT_TERMS: i64 = 60;
+/// The upper limits below the range at which a closed form is compared with the
+/// constant sum there (`_CONSTANT_CHECKS`).
+const CONSTANT_CHECKS: i64 = 6;
+
+/// The integer slope and the intercept of `e` as a linear function of `i` with
+/// an integer slope, `None` otherwise (`_linear_in`).
+fn linear_in(e: &Basic, i: &Basic) -> PolyResult<Option<(i64, Basic)>> {
+    let slope: Basic = derivative(e, i)?;
+    let Some(s) = integer_of_class(&slope).filter(|s| *s != 0) else {
+        return Ok(None);
+    };
+    let intercept: Basic = expand_method(&sub(e, &mul(&[slope, i.clone()])?)?)?;
+    Ok(if intercept.has(i) { None } else { Some((s, intercept)) })
+}
+
+/// The value of a node of Python's class `Integer`.
+fn integer_of_class(e: &Basic) -> Option<i64> {
+    if crate::core::expr::is_integer_class(e) {
+        as_int(e)
+    } else {
+        None
+    }
+}
+
+/// The floor of the quotient `a/b` of two integers.
+fn floor_quotient(a: i64, b: i64) -> i64 {
+    let (q, r) = (a / b, a % b);
+    if r != 0 && (r < 0) != (b < 0) {
+        q - 1
+    } else {
+        q
+    }
+}
+
+/// Where a function of a linear argument has its poles ([`gamma_threshold`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Threshold {
+    /// at every `i <= p`
+    Below(i64),
+    /// at every `i >= q`
+    Above(i64),
+    Never,
+}
+
+/// Where `u = slope*i + intercept` is an integer at most `threshold` (a pole of
+/// `gamma(u)` for `0`, of `factorial(u)` for `-1`) at an integer `i`: below a
+/// point for a positive slope, above one for a negative one, never for an
+/// intercept which is a rational number and no integer; `None` for another
+/// intercept (`_gamma_threshold`).
+fn gamma_threshold(slope: i64, intercept: &Basic, threshold: i64) -> Option<Threshold> {
+    if let Some(m) = integer_of_class(intercept) {
+        return Some(if slope > 0 {
+            Threshold::Below(floor_quotient(threshold - m, slope))
+        } else {
+            // (the ceiling)
+            Threshold::Above(-floor_quotient(m - threshold, slope))
+        });
+    }
+    // (slope*i + p/q with q > 1 and an integer slope is no integer)
+    if intercept.is_rational_class() && !crate::core::expr::is_integer_class(intercept) {
+        Some(Threshold::Never)
+    } else {
+        None
+    }
+}
+
+/// `max` with a first value.
+fn greatest(known: Option<i64>, value: i64) -> Option<i64> {
+    Some(known.map_or(value, |v| v.max(value)))
+}
+
+/// `min` with a first value.
+fn least(known: Option<i64>, value: i64) -> Option<i64> {
+    Some(known.map_or(value, |v| v.min(value)))
+}
+
+/// The greatest integer `c` such that every term of `f` at an integer `i <= c`
+/// is 0, as the term is evaluated (the index substituted first), proved from
+/// its factors; `None` when it is not proved.
+///
+/// A term vanishes for every `i <= p` when it has a factor `1/gamma(u)` or
+/// `1/factorial(u)` of an argument `u = s*i + m` with a positive integer slope
+/// and an integer intercept, at a pole for every `i <= p`, and no factor which
+/// is infinite at an `i <= c`: the other factors are free of `i`; powers
+/// `z**(s*i + m)` of a `z` known nonzero; polynomials in `i` with rational
+/// coefficients, in the denominator without an integer zero at most `c`; gamma
+/// functions and factorials of `s*i + m` with a rational `m` which is no
+/// integer, or a negative slope and no pole at most `c`; rising and falling
+/// factorials `rf(x, s*i + m)`, `ff(x, s*i + m)` of a rational `x` which is no
+/// integer. A factor `binomial(u, s*i + m)` (`s > 0`) vanishes where its lower
+/// argument is negative, and is finite at the integers, as is one of an integer
+/// lower argument free of `i` or of a negative slope. The terms of `rf(1/2,
+/// k)/factorial(k + 1)` vanish for `k <= -2`, those of `binomial(n - k, k)` for
+/// `k <= -1` (`_vanishing_below`).
+pub fn vanishing_below(f: &Basic, i: &Basic) -> PolyResult<Option<i64>> {
+    use crate::core::expr::{as_base_exp, is_integer_class, polynomial_like, PolynomialKind};
+    let mut found: Option<i64> = None;
+    for term in terms_of(f) {
+        if !term.has(i) {
+            if yes(&term, Predicate::zero) {
+                continue;
+            }
+            return Ok(None);
+        }
+        let mut zero: Option<i64> = None;
+        // (c is below every pole of a factor at a negative slope, and below every integer zero of a denominator)
+        let mut ceiling: Option<i64> = None;
+        for factor in factors_of(&term) {
+            let (base, exponent) = as_base_exp(&factor)?;
+            if !factor.has(i) {
+                continue;
+            }
+            if !base.has(i) {
+                if linear_in(&exponent, i)?.is_none() || is(&base, Predicate::zero) != Some(false) {
+                    return Ok(None);
+                }
+                continue;
+            }
+            if !is_integer_class(&exponent) || exponent == Basic::zero() {
+                return Ok(None);
+            }
+            let positive: bool = yes(&exponent, Predicate::positive);
+            match base.head() {
+                Head::Function(function @ (Function::Gamma | Function::Factorial)) => {
+                    let Some((slope, intercept)) = linear_in(&base.args()[0], i)? else {
+                        return Ok(None);
+                    };
+                    let threshold: i64 = if *function == Function::Gamma { 0 } else { -1 };
+                    match gamma_threshold(slope, &intercept, threshold) {
+                        None => return Ok(None),
+                        Some(Threshold::Below(at)) => {
+                            if positive {
+                                return Ok(None);
+                            }
+                            zero = greatest(zero, at);
+                        }
+                        Some(Threshold::Above(at)) => ceiling = least(ceiling, at - 1),
+                        Some(Threshold::Never) => {}
+                    }
+                    continue;
+                }
+                Head::Function(Function::RisingFactorial | Function::FallingFactorial) => {
+                    let (x, m) = (&base.args()[0], &base.args()[1]);
+                    if !x.is_rational_class() || is_integer_class(x) || linear_in(m, i)?.is_none() {
+                        return Ok(None);
+                    }
+                    continue;
+                }
+                Head::Function(Function::Binomial) => {
+                    // (known bugs, batch 31: binomial(n - k, k), 0 for k <= -1) binomial(u, s*i + m) of an integer
+                    // lower argument: 0 where it is negative, a polynomial in u elsewhere (finite)
+                    let lower: &Basic = &base.args()[1];
+                    if !positive {
+                        return Ok(None);
+                    }
+                    if !lower.has(i) {
+                        if !is_integer_class(lower) {
+                            return Ok(None);
+                        }
+                        continue;
+                    }
+                    let Some((slope, intercept)) = linear_in(lower, i)?.filter(|(_, m)| is_integer_class(m)) else {
+                        return Ok(None);
+                    };
+                    if let Some(Threshold::Below(at)) = gamma_threshold(slope, &intercept, -1) {
+                        zero = greatest(zero, at);
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            let polynomial: Option<bool> = polynomial_like(&base, std::slice::from_ref(i), PolynomialKind::Polynomial);
+            if polynomial != Some(true) || base.free_symbols().iter().any(|s| s != i) {
+                return Ok(None);
+            }
+            if positive {
+                continue;
+            }
+            let listed = polynomial_soft(crate::polys::polytools::factor_list(&base, std::slice::from_ref(i)))?;
+            let Some((_, factors)) = listed else {
+                return Ok(None);
+            };
+            for (part, _) in factors {
+                if derivative(&derivative(&part, i)?, i)? != Basic::zero() {
+                    continue;
+                }
+                let Some((slope, intercept)) = linear_in(&part, i)? else {
+                    continue;
+                };
+                if let Some(root) = integer_of_class(&div(&neg(&intercept)?, &int(slope))?) {
+                    ceiling = least(ceiling, root - 1);
+                }
+            }
+        }
+        let Some(zero) = zero else {
+            return Ok(None);
+        };
+        found = least(found, ceiling.map_or(zero, |c| c.min(zero)));
+    }
+    Ok(found)
+}
+
+/// `value`, a closed form of the sum of `f` from the integer `a` to `b` (an
+/// integer, linear in an integer symbol), with the case `b <= c` of the
+/// constant value of the sum there when every term of `f` at an integer `i <=
+/// c` is 0 ([`vanishing_below`]) and `value` is not that number at the upper
+/// limits `c`, `c - 1`, ...: by Karr's convention the sum up to `b < a - 1` is
+/// `-(f(b + 1) + ... + f(a - 1))`, the same number for every `b <= c`. The sum
+/// of `rf(1/2, k)/factorial(k + 1)` from 0 to `n` is `2 - (2*n + 1)*rf(1/2,
+/// n)/(n + 1)!` in a form which was `nan` for every `n <= -2` (`zoo/zoo`),
+/// where the sum is 2 (known bugs, batch 30) (`with_constant_below`).
+pub fn with_constant_below(value: &Basic, f: &Basic, i: &Basic, a: &Basic, b: &Basic) -> R {
+    let Some(low) = integer_of_class(a) else {
+        return Ok(value.clone());
+    };
+    if !yes(b, Predicate::integer) || b.free_symbols().is_empty() || is_infinity(b) {
+        return Ok(value.clone());
+    }
+    let Some(c) = vanishing_below(f, i)? else {
+        return Ok(value.clone());
+    };
+    let c: i64 = c.min(low - 1);
+    if low - 1 - c > CONSTANT_TERMS {
+        return Ok(value.clone());
+    }
+    // (the index first, as term_at)
+    let terms: Vec<Basic> = (c + 1..low)
+        .map(|j| term_at(f, i, &int(j)))
+        .collect::<PolyResult<_>>()?;
+    if terms.iter().any(undefined_in) {
+        return Ok(value.clone());
+    }
+    for j in 0..CONSTANT_CHECKS {
+        if !yes(&term_at(f, i, &int(c - j))?, Predicate::zero) {
+            return Ok(value.clone());
+        }
+    }
+    let constant: Basic = neg(&add(&terms)?)?;
+    let mut same: bool = true;
+    for j in 0..CONSTANT_CHECKS {
+        let Some(end) = last_of_the_sum(a, b, c - j - low + 1)? else {
+            same = false;
+            break;
+        };
+        let at: Basic = value_at(value, &Rule::from([end]))?;
+        if undefined_in(&at) || expand_method(&sub(&at, &constant)?)? != Basic::zero() {
+            same = false;
+            break;
+        }
+    }
+    if same {
+        return Ok(value.clone());
+    }
+    let mut pieces: Branches = vec![(constant, crate::core::relational::le(b, &int(c))?)];
+    for (e, condition) in branches_of(value) {
+        if equations_within(&condition, b, c)? {
+            continue;
+        }
+        if above(&condition, b, c) {
+            // (the rest of the integers: the branches after it are never reached; known bugs, batch 31, the sum
+            // of binomial(n - k, k) from 0 to n kept its unevaluated sum after 0 for n <= -1 and the Fibonacci
+            // numbers for n >= 0)
+            pieces.push((e, true_()));
+            break;
+        }
+        pieces.push((e, condition));
+    }
+    piecewise(&pieces)
+}
+
+/// Whether `condition` is a case at points of the range `high <= c`, `Eq(n, -3)
+/// | Eq(n, -2)` (`within` in `with_constant_below`).
+fn equations_within(condition: &Basic, high: &Basic, c: i64) -> PolyResult<bool> {
+    let of_limit = high.free_symbols();
+    for e in disjuncts(condition) {
+        if !is_equality(&e) || !symbol_like(&e.args()[0]) || !of_limit.contains(&e.args()[0]) {
+            return Ok(false);
+        }
+        let last: Basic = value_at(high, &Rule::from([(e.args()[0].clone(), e.args()[1].clone())]))?;
+        if !integer_of_class(&last).is_some_and(|v| v <= c) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether `condition` is a conjunction of lower bounds of the integer `high`
+/// by numbers which every integer above `c` satisfies (`(n >= -1) & (n >
+/// -1/2)` for `c = -1`) (`_above`).
+fn above(condition: &Basic, high: &Basic, c: i64) -> bool {
+    let parts: Vec<Basic> = if matches!(condition.head(), Head::And) {
+        condition.args().to_vec()
+    } else {
+        vec![condition.clone()]
+    };
+    let first: Basic = int(c + 1);
+    let first = first.as_rational();
+    parts.iter().all(|part| {
+        let Head::Relational(op) = part.head() else {
+            return false;
+        };
+        let (left, right): (&Basic, &Basic) = (&part.args()[0], &part.args()[1]);
+        let (bound, strict): (&Basic, bool) = match op {
+            RelOp::Ge | RelOp::Gt if left == high => (right, *op == RelOp::Gt),
+            RelOp::Le | RelOp::Lt if right == high => (left, *op == RelOp::Lt),
+            _ => return false,
+        };
+        match (bound.as_rational(), first) {
+            (Some(bound), Some(first)) => {
+                if strict {
+                    bound < first
+                } else {
+                    bound <= first
+                }
+            }
+            _ => false,
+        }
+    })
 }
 
 /// Whether `base` is one of the `parameters` or an integer power of one
@@ -2750,5 +3100,58 @@ pub fn without_redundant_cases(value: &Basic) -> R {
         Ok(value.clone())
     } else {
         piecewise(&kept)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The integer symbols `k` and `n`, and an expression in them.
+    fn read(text: &str) -> Basic {
+        let integers: Rule = ["k", "n"]
+            .iter()
+            .map(|name| {
+                let symbol = |facts: &[(Predicate, bool)]| crate::core::symbol::Symbol::new(name, facts).0;
+                (symbol(&[]), symbol(&[(Predicate::integer, true)]))
+            })
+            .collect();
+        xreplace_evaluated(&crate::core::parsing::parse(text, false).unwrap(), &integers).unwrap()
+    }
+
+    #[test]
+    fn terms_which_vanish_below() {
+        // Python: the docstring of _vanishing_below and test_binomials_vanish_below_the_range
+        for (term, expected) in [
+            ("RisingFactorial(1/2, k)/factorial(k + 1)", Some(-2)),
+            ("2**k/gamma(2*k + 3)", Some(-2)),
+            ("gamma(k + 3)/factorial(k + 1)", None),
+            ("1/factorial(k + 1)/k", Some(-2)),
+            ("binomial(n - k, k)", Some(-1)),
+            ("binomial(n - k, 2*k + 3)", Some(-2)),
+            ("binomial(n, k)/binomial(n + k, k)", None),
+        ] {
+            assert_eq!(vanishing_below(&read(term), &read("k")).unwrap(), expected, "{}", term);
+        }
+    }
+
+    #[test]
+    fn conditions_above_a_number() {
+        // Python: the docstring of _above
+        let n: Basic = read("n");
+        let half: Basic = Basic::half();
+        let ge = |v: &Basic| crate::core::relational::ge(&n, v).unwrap();
+        let gt = |v: &Basic| crate::core::relational::gt(&n, v).unwrap();
+        assert!(above(&and_(&[ge(&int(-1)), gt(&neg(&half).unwrap())]), &n, -1));
+        assert!(!above(&gt(&int(0)), &n, -1));
+        assert!(!above(&crate::core::relational::lt(&n, &int(5)).unwrap(), &n, -1));
+    }
+
+    #[test]
+    fn thresholds() {
+        assert_eq!(gamma_threshold(2, &int(3), 0), Some(Threshold::Below(-2)));
+        assert_eq!(gamma_threshold(-2, &int(3), 0), Some(Threshold::Above(2)));
+        assert_eq!(gamma_threshold(1, &Basic::half(), 0), Some(Threshold::Never));
+        assert_eq!(gamma_threshold(1, &read("n"), 0), None);
     }
 }
