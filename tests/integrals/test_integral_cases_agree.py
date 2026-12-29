@@ -211,7 +211,8 @@ def test_no_unevaluated_limit_of_a_mellin_transform() -> None:
     value = _definite(sin(p*x)*sin(q*x)/x, Z, oo, *REAL)
     assert not value.has(Limit)
     found = value.subs({p: Integer(2), q: Integer(1)})
-    assert found.has(Integral) or found == log(Integer(3))/2
+    # (atanh(1/2) where the time is enough for the G-function)
+    assert found.has(Integral) or abs(_number(found) - math.log(3)/2) < 1e-10
 
 
 def test_isolated_values_of_a_scaled_arctangent() -> None:
