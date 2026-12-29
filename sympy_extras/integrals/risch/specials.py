@@ -248,12 +248,13 @@ def degree_one_special_primes(DE: DifferentialExtension, *polys: TowerPoly) -> l
     the field (in the tower or in ``polys``, the inputs of the caller),
     ``[]`` or ``[t - a0]`` for a linear one (:func:`linear_special_point`),
     those of a Riccati monomial (:func:`riccati_special_primes`), and for
-    ``Dt == eta*P(t)`` of degree 3 or more, ``P`` with rational
-    coefficients and ``eta`` a derivative over ``C(x)``, the factors of
-    degree one and two of ``P`` (:func:`constant_coefficient_specials`).
-    ``NotImplementedError`` for the other nonlinear monomials, whose special
-    polynomials are not known in general, when ``P`` has an irreducible
-    factor of degree 3 or more (its roots are constants outside the field),
+    ``Dt == eta*P(t)``, ``P`` with constant coefficients and ``eta`` a
+    derivative over ``C(x)``, the factors of ``P`` of degree one (and two,
+    for rational coefficients: with their square roots)
+    (:func:`constant_coefficient_specials`). ``NotImplementedError`` for
+    the other nonlinear monomials, whose special polynomials are not known
+    in general, when ``P`` has another irreducible factor (its roots are
+    constants outside the field: ``t**3 - 2``, ``t**2 - a``),
     and ``ValueError`` for a hypertangent monomial without ``sqrt(-1)``,
     whose special polynomial ``t**2 + 1`` is irreducible.
     """
@@ -269,11 +270,21 @@ def degree_one_special_primes(DE: DifferentialExtension, *polys: TowerPoly) -> l
     if case == 'other_linear':
         a0 = linear_special_point(DE)
         return [] if a0 is None else [SpecialPrime(a0, DE)]
-    if _in_t(DE.d, DE).degree() > 2:
+    if _in_t(DE.d, DE).degree() == 2:
+        try:
+            return riccati_special_primes(DE)
+        except NotImplementedError:
+            # Dt == eta*P(t) with constant coefficients involving parameters
+            # (t**2 - a**2, t**2 - a): the factors of P
+            found = constant_coefficient_specials(DE)
+            if found is None:
+                raise
+    else:
         found = constant_coefficient_specials(DE)
-        if found is None:
-            raise NotImplementedError("The special polynomials of the nonlinear monomial %s with Dt == %s are "
-                                      "not known." % (DE.t, DE.d.as_expr()))
+    if found is None:
+        raise NotImplementedError("The special polynomials of the nonlinear monomial %s with Dt == %s are "
+                                  "not known." % (DE.t, DE.d.as_expr()))
+    else:
         primes, others = found
         if others:
             raise NotImplementedError("The special polynomials %s of the monomial %s are irreducible of degree "
@@ -281,7 +292,6 @@ def degree_one_special_primes(DE: DifferentialExtension, *polys: TowerPoly) -> l
                                       (', '.join(str(p.as_expr()) for p in others), DE.t,
                                        ', '.join(str(p.degree()) for p in others)))
         return primes
-    return riccati_special_primes(DE)
 
 
 def is_base_level(DE: DifferentialExtension) -> bool:
@@ -380,13 +390,14 @@ def constant_coefficient_specials(DE: DifferentialExtension
     """
     The special irreducible polynomials of a monomial ``t`` over ``C(x)``
     with ``Dt == eta*P(t)``, ``eta`` in ``C(x)`` the derivative of an
-    element ``u`` of ``C(x)``, and ``P`` square-free with rational
+    element ``u`` of ``C(x)``, and ``P`` square-free with constant
     coefficients, of degree at least 2: the irreducible factors of ``P``,
     as ``(primes, others)``, ``primes`` those of degree one (rational
-    roots, and the roots of the quadratic factors with their square roots,
-    as :func:`~.cancellation.special_points` gives them) and ``others`` the
-    irreducible factors of higher degree. ``None`` when the hypotheses do
-    not hold (nothing is proved then).
+    roots, and for rational coefficients the roots of the quadratic factors
+    with their square roots, as :func:`~.cancellation.special_points` gives
+    them) and ``others`` the irreducible factors of higher degree (and the
+    quadratic ones with parameters, such as ``t**2 - a``). ``None`` when
+    the hypotheses do not hold (nothing is proved then).
 
     Proof. A factor ``p`` of ``P`` is special: ``Dp == p'*eta*P`` (its
     coefficients are constants). Conversely let ``theta`` be a root of a
@@ -436,14 +447,17 @@ def _constant_coefficient_specials(d: TowerPoly, DE: DifferentialExtension
     from sympy_extras.polys.factortools import dup_zz_factor
     eta = d.LC()
     P = d.monic()
+    x = DE.T[0]
+    if any(c.has(x) for c in P.all_coeffs()):
+        return None
+    if P.gcd(P.diff()).degree() > 0 or not _is_derivative_over_cx(eta, DE):
+        return None
     coefficients: list[Fraction] = []
     for coefficient in P.all_coeffs():
         q = coefficient.as_fraction()
         if q is None:
-            return None
+            return _parametric_specials(P, DE)
         coefficients.append(q)
-    if P.gcd(P.diff()).degree() > 0 or not _is_derivative_over_cx(eta, DE):
-        return None
     scale = lcm(*[q.denominator for q in coefficients])
     dense = [int(q*scale) for q in coefficients]
     _, factors = dup_zz_factor(dense, ZZ)
@@ -465,6 +479,26 @@ def _constant_coefficient_specials(d: TowerPoly, DE: DifferentialExtension
             # more may split over algebraic constants of the field, which
             # makes no difference: the caller refuses them all)
             others.append(TowerPoly.from_list([RationalFunction.from_int(e) for e in f], t).monic())
+    return primes, others
+
+
+def _parametric_specials(P: TowerPoly, DE: DifferentialExtension) -> tuple[list[SpecialPrime], list[TowerPoly]]:
+    """The irreducible factors of ``P`` (monic, square-free, with constant
+    coefficients that involve parameters) over the field of the
+    parameters: those of degree one as special primes, the others (a
+    quadratic ``t**2 - a`` too: its roots are not in the field) as they
+    are."""
+    from sympy_extras.polys.polytools import factor_list
+    t = DE.t
+    primes: list[SpecialPrime] = []
+    others: list[TowerPoly] = []
+    for f, _ in factor_list(P.as_expr(), t)[1]:
+        factor = TowerPoly.from_expr(f, t)
+        if factor.degree() == 1:
+            factor = factor.monic()
+            primes.append(SpecialPrime(-factor.nth(0), DE))
+        elif factor.degree() > 1:
+            others.append(factor.monic())
     return primes, others
 
 

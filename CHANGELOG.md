@@ -23,9 +23,11 @@ remove public functions. Breaking changes are listed here when they happen.
   those of `Dt = eta*P(t)` with constant coefficients (`t**3 - t`,
   `2*x*(t - 1)*(t**3 - 2)`) are its factors: `special_denom`,
   `recognize_derivative` and the integration use them instead of raising
-  `NotImplementedError`. A cubic factor (`t**3 - 2`) is refused in a
-  denominator, but its logarithms are found (the integral of `t` with `Dt
-  = t**3 - 2`).
+  `NotImplementedError`; with parameters, `t**2 - a**2` has the special
+  polynomials `t - a` and `t + a`. A cubic factor (`t**3 - 2`) or a
+  quadratic one with parameters (`t**2 - a`) is refused in a denominator,
+  but its logarithms are found (the integral of `t` is `log(t**2 - a)/2`
+  with `Dt = t**2 - a`).
 - The cancellation case of the polynomial (parametric) Risch differential
   equation over a nonlinear monomial over `C(x)` without a constant root of
   `Dt` (`t**2 + x`, `t**3 - 2`, `t**2 - a`) is solved through the rational

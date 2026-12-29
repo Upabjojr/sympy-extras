@@ -17,7 +17,7 @@ import mpmath
 import sympy
 from pytest import raises
 
-from sympy_extras.core import Lambda
+from sympy_extras.core import Integer, Lambda, Rational
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import Function
 from sympy_extras.core.symbol import Symbol
@@ -35,7 +35,7 @@ from sympy_extras.integrals.risch.specials import (constant_coefficient_specials
                                                    kovacic_excludes_degree_two, riccati_normal_form)
 from sympy_extras.integrals.risch.tower import RationalFunction, TowerPoly
 
-x, t, u, e, i = Symbol('x'), Symbol('t'), Symbol('u'), Symbol('e'), Symbol('i')
+x, t, u, e, i, a, b = Symbol('x'), Symbol('t'), Symbol('u'), Symbol('e'), Symbol('i'), Symbol('a'), Symbol('b')
 X = TowerPoly.from_expr(1, x)
 T = Function('T')
 Like = Union[Expr, int]
@@ -59,13 +59,17 @@ def tower(Dt: Like, f: Like = 0) -> DifferentialExtension:
     return DifferentialExtension.manual([X, P(Dt)], Tfuncs=[Lambda(i, T(i))], fa=fa, fd=fd)
 
 
+def _expr(e: Like) -> Expr:
+    return Integer(e) if isinstance(e, int) else e
+
+
 def check_identity(ans: Expr, f: Like, Dt: Like) -> None:
     """``D(ans) == f`` in the tower, ``t == T(x)`` with ``T' == Dt(T)``:
     ``d(ans)/dx + Dt*d(ans)/dt == f`` with ``x`` and ``t`` independent, at
     real, negative and complex points of both."""
     X_, T_ = sympy.Symbol('x'), sympy.Symbol('t')
     g = to_sympy(ans).subs(sympy.Function('T')(X_), T_)
-    expr = sympy.diff(g, X_) + to_sympy(Dt)*sympy.diff(g, T_) - to_sympy(f)
+    expr = sympy.diff(g, X_) + to_sympy(_expr(Dt))*sympy.diff(g, T_) - to_sympy(_expr(f))
     fn = sympy.lambdify((X_, T_), expr, 'mpmath')
     with mpmath.workdps(30):
         for xv, tv in zip(POINTS, T_POINTS):
@@ -323,6 +327,36 @@ def test_integrate_constant_coefficients_of_higher_degree() -> None:
     # differential equations live in Q(2**(1/3))(x))
     f = 1/(t**3 - 2)
     raises(NotImplementedError, lambda: risch_integrate_separate(f, x, tower(t**3 - 2, f)))
+
+
+def test_constant_coefficients_with_parameters() -> None:
+    # Dt == t**2 - a**2: the special polynomials t - a, t + a (the factors of
+    # Dt over Q(a)); Dt == t**2 - a: t**2 - a, irreducible (its roots
+    # +-sqrt(a) are not in Q(a)). NotImplementedError before for both.
+    primes = degree_one_special_primes(tower(t**2 - a**2))
+    assert sorted(str(p.p) for p in primes) == sorted([str(P(t - a)), str(P(t + a))])
+    raises(NotImplementedError, lambda: degree_one_special_primes(tower(t**2 - a)))
+    found = constant_coefficient_specials(tower(t**2 - a))
+    assert found is not None and found[0] == [] and found[1] == [P(t**2 - a)]
+    # integrals: the logarithms of t**2 - a come from the rational integral
+    # of R(t)/(t**2 - a) in t; t**2 - a**2 is handled prime by prime
+    for Dt, f in ((t**2 - a, t), (t**2 - a, t**3), (t**2 - a, 1/(t - 1)), (t**2 - a**2, 1/(t - a)**2),
+                  (t**2 - a**2, t), ((t - a)*(t - b)*(t + 1), t), (t**3 - a, t)):
+        ans, rest = risch_integrate_separate(f, x, tower(Dt, f))
+        assert rest == 0
+        check_identity(ans.subs({a: Rational(3, 7), b: Rational(-5, 2)}),
+                       f.subs({a: Rational(3, 7), b: Rational(-5, 2)}), Dt.subs({a: Rational(3, 7), b: Rational(-5, 2)}))
+    # Dt == x*(t**2 - a): the coefficient of t in q2 == t must be a constant
+    # multiple of eta == x (module nonlinear.py): not elementary
+    assert isinstance(risch_integrate_separate(t, x, tower(x*(t**2 - a), t))[1], NonElementaryIntegral)
+    # the cancellation case over t**2 - a (no constant root in Q(a)): by the
+    # linear differential equation
+    DE = tower(t**2 - a)
+    q = P(t**2 + x*t + a)
+    bb = P(-2*t + x)
+    c = derivation(q, DE) + bb*q
+    sol = solve_poly_rde(bb, c, 2, DE)
+    assert (derivation(sol, DE) + bb*sol - c).is_zero
 
 
 def test_integrate_linear_monomials() -> None:

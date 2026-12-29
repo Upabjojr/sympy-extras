@@ -56,7 +56,7 @@ function (see AGENTS.md).
 | [G-function antiderivatives off the positive axis](#antiderivatives-off-the-real-line) | the continuation of the positive axis if the integrand is unchanged by it, else the principal branches and the constants of the axis | a positive variable |
 | [Parameters in G-function antiderivatives](#parameters-in-g-function-antiderivatives) | `x**a`: the case `a = -1`; otherwise generic, the cases from `indefinite_integral` | none |
 | [The derivative with respect to `f(x)`](#the-derivative-with-respect-to-a-function) | `f(x)` is independent; sums and products over at most 1000 integers written out | none |
-| [Special polynomials of other monomials, in the Risch algorithm](#special-polynomials-of-other-monomials) | computed for linear monomials, Riccati monomials with one of degree one or none by Kovacic's conditions, and `eta*P(t)` with constant coefficients; else `NotImplementedError` | none |
+| [Special polynomials of other monomials, in the Risch algorithm](#special-polynomials-of-other-monomials) | computed for linear monomials, Riccati monomials with one of degree one or none by Kovacic's conditions, and `eta*P(t)` with constant coefficients (parameters too); else `NotImplementedError` | none |
 | [Which solution of a Risch differential equation](#which-solution-of-a-risch-differential-equation) | any one; `sqrt(-1)` in the field only when `I` is in the data | the parametric form for all of them |
 | [Sums of extended real numbers](#sums-of-extended-real-numbers) | `ask` leaves them open | none |
 | [Infinite and generic symbols](#infinite-and-generic-symbols) | a plain symbol is finite, `x - x` of an infinite one `nan` | declare the symbol |
@@ -2087,13 +2087,15 @@ conditions of Kovacic's cases 1 and 2 both fail for its normal form
 (`Dt = t**2 + x`, Airy's): the roots of special polynomials are algebraic
 solutions of the Riccati equation, and there are at most two of them. For
 `Dt = eta*P(t)` of degree 3 or more, with `P` of rational coefficients and
-`eta` the derivative of an element of `C(x)`, they are the factors of `P`;
-those of degree one and two are used (the roots of a quadratic factor with
-their square root, as for the Riccati monomials), and a factor of degree 3
-or more (`t**3 - 2`) is refused in the special part of a denominator, but
-not in the logarithmic part of an integral, where the logarithms of its
-factors over the closure come from the rational integral in `t` of
-`R(t)/p(t)`. For the other nonlinear monomials (`t**2 - x**2`, where Kovacic's
+`eta` the derivative of an element of `C(x)`, they are the factors of `P`
+(over the field of the parameters when the coefficients have some: `t**2 -
+a**2` gives `t - a` and `t + a`); those of degree one are used, and those
+of degree two with rational coefficients through the roots with their
+square root, as for the Riccati monomials. Another factor (`t**3 - 2`,
+`t**2 - a`) is refused in the special part of a denominator, but not in the
+logarithmic part of an integral, where the logarithms of its factors over
+the closure come from the rational integral in `t` of `R(t)/p(t)` (`log(t**2
+- a)/2` for the integral of `t` with `Dt = t**2 - a`). For the other nonlinear monomials (`t**2 - x**2`, where Kovacic's
 case 1 is possible, `t**3 + x`, any monomial above another one), and when a
 special polynomial is of the second kind, the special part of the
 denominator raises `NotImplementedError`. It is never assumed that there is

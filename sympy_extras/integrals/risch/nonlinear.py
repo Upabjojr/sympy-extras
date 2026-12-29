@@ -133,12 +133,12 @@ def integrate_other_monomial(a: TowerPoly, d: TowerPoly, DE: DifferentialExtensi
     >>> integrate_other_monomial(P(x - t**2 + 2*t), P(1), DE)
     (t, Integral(2*t, x), False)
 
-    ``t == tanh(x)``, ``Dt == 1 - t**2``: ``t == 1 - D(log(t + 1))``, and
-    ``1`` is left to integrate over ``Q(x)``:
+    ``t == tanh(x)``, ``Dt == 1 - t**2``: ``t == D(-log(t - 1)) - 1``, and
+    ``-1`` is left to integrate over ``Q(x)``:
 
     >>> DE = DifferentialExtension.manual([TowerPoly.from_expr(1, x), P(1 - t**2)])
     >>> integrate_other_monomial(P(t), P(1), DE)
-    (-log(t + 1), 1, True)
+    (-log(t - 1), -1, True)
     """
     z = z or unique_dummy("z")
     s = DE.backsubstitutions()
@@ -158,11 +158,11 @@ def integrate_other_monomial(a: TowerPoly, d: TowerPoly, DE: DifferentialExtensi
     pe = _quotient(h[0], h[1]) - _residue_derivation_element(g2, DE, z) + _quotient(r[0], r[1])
     ra, rd = frac_in(pe, DE.t, cancel=True)
     others: list[TowerPoly] = []
-    if DE.d.degree() > 2:
-        found = constant_coefficient_specials(DE)
-        if found is None:
-            raise NotImplementedError("The special polynomials of the nonlinear monomial %s with Dt == %s are "
-                                      "not known." % (DE.t, DE.d.as_expr()))
+    found = constant_coefficient_specials(DE) if DE.d.degree() >= 2 else None
+    if found is None and DE.d.degree() > 2:
+        raise NotImplementedError("The special polynomials of the nonlinear monomial %s with Dt == %s are "
+                                  "not known." % (DE.t, DE.d.as_expr()))
+    if found is not None:
         primes, others = found
         for other in others:
             if rd.gcd(other).degree() > 0:
