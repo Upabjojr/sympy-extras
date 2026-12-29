@@ -1486,6 +1486,12 @@ mod tests {
                 n.clone(),
                 "Piecewise((1, Eq(n, 0)), (0, True))",
             ),
+            // (the q-Dixon sum, the range moved to 0 and symmetrized)
+            (
+                format!("(-1)**(k - n)*q**((k - n)*(3*(k - n) + 1)/2)*({})**3", binomial("2*n", "k")),
+                mul(&[int(2), n.clone()]).expect("a product"),
+                "QPochhammer(q, q, 3*n)/QPochhammer(q, q, n)**3",
+            ),
             (binomial("n", "k"), n, "None"),
             (
                 "z**k/QPochhammer(q, q, k)".to_string(),
@@ -1522,6 +1528,15 @@ mod tests {
         let ratio: Basic = plus(&power, 1).expect("a sum");
         let found: Option<Basic> = q_product(&ratio, &n, &q, 0).expect("no error");
         assert_eq!(found.map(|e| e.to_string()).as_deref(), Some("QPochhammer(-x, q, n)"));
+        // 1 + y + y**2 = (1 - y**3)/(1 - y), y = q**(n + 1)
+        let y: Basic = pow(&q, &plus(&n, 1).expect("a sum")).expect("a power");
+        let square: Basic = mul(&[y.clone(), y.clone()]).expect("a product");
+        let geometric: Basic = plus(&add(&[y, square]).expect("a sum"), 1).expect("a sum");
+        let found: Option<Basic> = q_product(&geometric, &n, &q, 0).expect("no error");
+        assert_eq!(
+            found.map(|e| e.to_string()).as_deref(),
+            Some("QPochhammer(q**3, q**3, n)/QPochhammer(q, q, n)")
+        );
     }
 
     #[test]

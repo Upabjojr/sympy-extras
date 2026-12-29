@@ -3116,7 +3116,7 @@ mod tests {
                 (symbol(&[]), symbol(&[(Predicate::integer, true)]))
             })
             .collect();
-        xreplace_evaluated(&crate::core::parsing::parse(text, false).unwrap(), &integers).unwrap()
+        xreplace_evaluated(&crate::core::parsing::parse(text, true).unwrap(), &integers).unwrap()
     }
 
     #[test]

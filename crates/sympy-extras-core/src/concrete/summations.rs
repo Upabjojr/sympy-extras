@@ -2821,18 +2821,109 @@ mod tests {
     use crate::core::subs::subs_mapping;
     use crate::core::Symbol;
 
-    /// The sum over `k` of an expression in an integer `k` and nonnegative integers `m`, `n`.
-    fn summed(f: &str, low: &str, high: &str) -> String {
+    /// An expression in integers `j`, `k`, `z` and nonnegative integers `m`, `n`.
+    fn read(text: &str) -> Basic {
         let whole = (Predicate::integer, true);
-        let mut symbols: Vec<(Basic, Basic)> = vec![(Symbol::new("k", &[]).0, Symbol::new("k", &[whole]).0)];
+        let mut symbols: Vec<(Basic, Basic)> = ["j", "k", "z"]
+            .iter()
+            .map(|name| (Symbol::new(name, &[]).0, Symbol::new(name, &[whole]).0))
+            .collect();
         for name in ["m", "n"] {
             let natural = Symbol::new(name, &[whole, (Predicate::nonnegative, true)]).0;
             symbols.push((Symbol::new(name, &[]).0, natural));
         }
-        let read = |text: &str| subs_mapping(&parse(text, true).unwrap(), &symbols).unwrap();
+        subs_mapping(&parse(text, true).unwrap(), &symbols).unwrap()
+    }
+
+    /// The sum over `k` of an expression of [`read`].
+    fn summed(f: &str, low: &str, high: &str) -> String {
         super::summation(&read(f), &(read("k"), read(low), read(high)))
             .unwrap()
             .to_string()
+    }
+
+    #[test]
+    fn sums_of_the_limits_round() {
+        // Python: test_known_bugs_30.py, test_known_bugs_31.py, test_sympy_issue_32058_h.py (the same answers)
+        for (f, low, high, expected) in [
+            // the series past a zero term
+            ("k*2**k", "-oo", "3", "32"),
+            ("k/2**k", "-2", "oo", "-8"),
+            ("k**2*2**k", "-oo", "1", "8"),
+            // creative telescoping
+            (
+                "RisingFactorial(a, k)*RisingFactorial(b, n - k)*binomial(n, k)",
+                "0",
+                "n",
+                "RisingFactorial(a + b, n)",
+            ),
+            ("binomial(n - k, k)", "0", "n", "fibonacci(n + 1)"),
+            (
+                "binomial(z - k, k)",
+                "0",
+                "z",
+                "Piecewise((0, z <= -1), (fibonacci(z + 1), True))",
+            ),
+            // the removable pole of the certificate
+            (
+                "binomial(n - k, 2)",
+                "0",
+                "n",
+                "n**3/6 + n**2/4 + n/12 + (1/2 - n)*(n**2/2 + n/2) + (n + 1)*(n**2/2 - n/2)",
+            ),
+            // limits which differ by no integer
+            ("k", "5/2", "1", "-7/8"),
+            ("k", "1", "5/2", "35/8"),
+            ("k", "5", "1", "-9"),
+            // the constant value below the range
+            (
+                "RisingFactorial(1/2, k)/factorial(k + 1)",
+                "0",
+                "z",
+                "Piecewise((2, z <= -2), (-(2*z*RisingFactorial(1/2, z) + RisingFactorial(1/2, z) - 2*factorial(z + \
+                 1))/factorial(z + 1), True))",
+            ),
+        ] {
+            assert_eq!(summed(f, low, high), expected, "{f} from {low} to {high}");
+        }
+    }
+
+    #[test]
+    fn products_of_deltas_over_reversed_ranges() {
+        // Python: test_product_of_a_delta_over_reversed_ranges
+        for (f, expected) in [
+            (
+                "KroneckerDelta(k, j)",
+                "Piecewise((KroneckerDelta(0, z) + KroneckerDelta(1, j)*KroneckerDelta(1, z), z >= 0), \
+                 (1/(KroneckerDelta(-1, z)*KroneckerDelta(0, j) + KroneckerDelta(0, z)), True))",
+            ),
+            (
+                "1 + KroneckerDelta(k, j)",
+                "Piecewise((Piecewise((1, (j >= 1) & (j <= z)), (0, True)) + 1, z >= 0), \
+                 (1/(Piecewise((1, (j <= 0) & (j >= z + 1)), (0, True)) + 1), True))",
+            ),
+        ] {
+            let found = crate::concrete::products::product(&read(f), &(read("k"), read("1"), read("z"))).unwrap();
+            assert_eq!(found.to_string(), expected, "{f}");
+        }
+    }
+
+    #[test]
+    fn numerical_values_of_alternating_series() {
+        // Python: test_alternating_series_in_evalf (a divergent sum, a ValueError there, has no value)
+        for (f, expected) in [
+            ("(-1)**k*(k + 3)/(k + 2)", None),
+            ("(-1)**k/(k - 1/2)", Some(-3.5707963267949)),
+            ("(-1)**k/(k + 1)", Some(std::f64::consts::LN_2)),
+        ] {
+            let sum =
+                crate::concrete::expr_with_limits::node(Head::Sum, &read(f), &[(read("k"), read("0"), read("oo"))]);
+            let found = crate::numeric::reliable_complex(&sum.unwrap(), 15, &[]).map(|(re, _)| re);
+            match (found, expected) {
+                (Some(value), Some(wanted)) => assert!((value - wanted).abs() < 1e-12, "{f}: {value}"),
+                (found, expected) => assert_eq!(found, expected, "{f}"),
+            }
+        }
     }
 
     #[test]
