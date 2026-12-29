@@ -206,19 +206,23 @@ fn steps_fixed(d: &Basic, t: &Basic) -> R {
         } else {
             node.clone()
         };
-        let value: Basic =
-            match super::series::as_leading_term(&rounded, std::slice::from_ref(t), None, &Basic::one()) {
-                Ok(value) => value,
-                Err(err) if super::series::caught(&err, true, true, true, true) => continue,
-                Err(err) => return Err(err),
-            };
+        let value: Basic = match super::series::as_leading_term(&rounded, std::slice::from_ref(t), None, &Basic::one())
+        {
+            Ok(value) => value,
+            Err(err) if super::series::caught(&err, true, true, true, true) => continue,
+            Err(err) => return Err(err),
+        };
         if value.has(t) || !yes(&value, Predicate::finite) {
             continue;
         }
         let fixed: Basic = if fractional { sub(a, &value)? } else { value };
         rules.insert(node, fixed);
     }
-    Ok(if rules.is_empty() { d.clone() } else { d.xreplace(&rules) })
+    Ok(if rules.is_empty() {
+        d.clone()
+    } else {
+        d.xreplace(&rules)
+    })
 }
 
 /// The sign (`1`, `0` or `-1`) of the real `d` for `t > 0` next to 0, `0` when
@@ -264,9 +268,7 @@ pub fn moving_side(d: &Basic, t: &Basic) -> PolyResult<Option<i64>> {
     let parts: bool = d.preorder().iter().any(|n| {
         matches!(
             n.head(),
-            Head::Function(
-                F::Abs | F::Arg | F::Atan2 | F::Im | F::Re | F::Sign | F::Ceiling | F::Floor | F::Frac
-            )
+            Head::Function(F::Abs | F::Arg | F::Atan2 | F::Im | F::Re | F::Sign | F::Ceiling | F::Floor | F::Frac)
         )
     });
     if SIDE_DEPTH.with(|depth| depth.get()) < 2 && !parts {

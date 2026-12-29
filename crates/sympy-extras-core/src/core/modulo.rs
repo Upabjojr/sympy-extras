@@ -465,7 +465,8 @@ pub(crate) fn floor_form(e: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
     if q.has(x) || super::expr::is(q, Predicate::zero) != Some(false) {
         return Ok(None);
     }
-    let part: Basic = crate::functions::elementary::integers::frac(&mul(&[p.clone(), pow(q, &Basic::negative_one())?])?)?;
+    let part: Basic =
+        crate::functions::elementary::integers::frac(&mul(&[p.clone(), pow(q, &Basic::negative_one())?])?)?;
     Ok(Some(mul(&[q.clone(), part])?))
 }
 

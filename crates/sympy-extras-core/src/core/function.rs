@@ -1945,7 +1945,10 @@ fn unbound(node: &Basic) -> PolyResult<Option<Basic>> {
     ) else {
         return Ok(None);
     };
-    let Some(count) = i64::try_from(&(&high - &low)).ok().filter(|n| (-1..UNBOUND_TERMS).contains(n)) else {
+    let Some(count) = i64::try_from(&(&high - &low))
+        .ok()
+        .filter(|n| (-1..UNBOUND_TERMS).contains(n))
+    else {
         return Ok(None);
     };
     let mut terms: Vec<Basic> = Vec::new();

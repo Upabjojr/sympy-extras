@@ -129,7 +129,9 @@ NSERIES: list[tuple[Expr, int, Expr, Optional[Symbol]]] = [
 @pytest.mark.parametrize('i', range(len(NSERIES)), ids=lambda i: str(NSERIES[i]))
 def test_eval_nseries(i: int) -> None:
     e, n, cdir, logx = NSERIES[i]
-    given: list[Basic] = [e, x, Integer(n), cdir] + ([] if logx is None else [logx])
+    given: list[Basic] = [e, x, Integer(n), cdir]
+    if logx is not None:
+        given.append(logx)
     agree(lambda: call('eval_nseries', *given), lambda: e._eval_nseries(x, n, logx, cdir), NSERIES[i])
 
 
@@ -175,7 +177,9 @@ LEADING: list[tuple[Expr, Symbol, Expr, Optional[Symbol]]] = [
 @pytest.mark.parametrize('i', range(len(LEADING)), ids=lambda i: str(LEADING[i]))
 def test_leading_terms(i: int) -> None:
     e, v, cdir, logx = LEADING[i]
-    given: list[Basic] = [e, Tuple(v), cdir] + ([] if logx is None else [logx])
+    given: list[Basic] = [e, Tuple(v), cdir]
+    if logx is not None:
+        given.append(logx)
     agree(lambda: call('leading', *given), lambda: e.as_leading_term(v, logx=logx, cdir=cdir), LEADING[i])
 
 
@@ -260,8 +264,10 @@ def test_core_algorithms_inside_the_block() -> None:
         e = (Integer(1) + 3)*S.Half + x*x + (x + 1)**2
         f = (x*x - 1)/(x - 1) + Integer(1)/(x + 1)
 
-    def inside(op: str, *args: Basic) -> object:
-        return rc.logic_call('unevaluated', [Symbol('series'), Symbol(op), *args])
+    def inside(op: str, *args: Basic) -> Expr:
+        found = rc.logic_call('unevaluated', [Symbol('series'), Symbol(op), *args])
+        assert isinstance(found, Expr)
+        return found
 
     plus = Symbol('+')
     assert expand(inside('diff', e, x)) == expand(diff(e, x))

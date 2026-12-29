@@ -272,13 +272,13 @@ pub(crate) fn atan2_regular_form(e: &Basic, x: &Basic) -> PolyResult<Option<Basi
     if is_true(x, Predicate::negative) || !y.has(x) {
         return Ok(None);
     }
-    let zero: Basic = Basic::zero();
-    let b0: Basic = crate::core::subs::subs(b, x, &zero)?;
-    let y0: Basic = crate::core::subs::subs(y, x, &zero)?;
+    let origin: Basic = Basic::zero();
+    let b0: Basic = crate::core::subs::subs(b, x, &origin)?;
+    let y0: Basic = crate::core::subs::subs(y, x, &origin)?;
     if !is_true(&b0, Predicate::negative) || !is_true(&y0, Predicate::zero) {
         return Ok(None);
     }
-    let c: Basic = match crate::core::series::leadterm(y, x, None, &zero) {
+    let c: Basic = match crate::core::series::leadterm(y, x, None, &origin) {
         Ok((c, _)) => c,
         Err(err) if crate::core::series::caught(&err, true, true, false, true) => return Ok(None),
         Err(err) => return Err(err),

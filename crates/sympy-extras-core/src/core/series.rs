@@ -1447,8 +1447,7 @@ const SLOW_AT_INFINITY: &[&str] = &["Harmonic", "LogGamma", "PolyGamma", "DiGamm
 pub(crate) fn on_the_log_scale(f: &Basic, x: &Basic, logx: &Basic, cdir: &Basic) -> PolyResult<Option<Basic>> {
     // (a symbol of its own for logx, which Gruntz's algorithm gives as -X)
     let lx: Basic = Dummy::new("logx", &[]).0;
-    let back: std::collections::HashMap<Basic, Basic> =
-        std::collections::HashMap::from([(lx.clone(), logx.clone())]);
+    let back: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::from([(lx.clone(), logx.clone())]);
     let mut found: Vec<Basic> = Vec::new();
     let mut on_scale: bool = false;
     for a in f.args() {
@@ -2183,8 +2182,7 @@ fn side_of_negative_power(
     logx: Option<&Basic>,
     cdir: &Basic,
 ) -> PolyResult<Option<Basic>> {
-    if yes(x, Predicate::negative)
-        || !(yes(x, Predicate::positive) || *cdir == Basic::one() || *cdir == Basic::zero())
+    if yes(x, Predicate::negative) || !(yes(x, Predicate::positive) || *cdir == Basic::one() || *cdir == Basic::zero())
     {
         return Ok(None);
     }
@@ -2316,10 +2314,7 @@ fn exp_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) ->
     if !stands_for_log && constant {
         return exp(&arg0);
     }
-    if !yes(
-        &crate::functions::elementary::complexes::re(cdir)?,
-        Predicate::negative,
-    ) {
+    if !yes(&crate::functions::elementary::complexes::re(cdir)?, Predicate::negative) {
         // an exponent c*log(x) + (a part with a limit r): the leading term is x**c*exp(r); x**(x + 1)
         // raised PoleError, and limit((x**(x + 1) - x)/(x**2*log(x)), x, 0) was oo for 1
         // (sympy/sympy#32055 LO2)
@@ -2409,14 +2404,7 @@ fn logarithmic_split(a: &Basic, x: &Basic, logx: Option<&Basic>) -> PolyResult<O
 /// came out as `O(x**3)` (sympy/sympy#32055 LO2; docs/conventions.md,
 /// "Exponentials of slowly diverging exponents in a series")
 /// (`_exp_of_negative_infinity`).
-fn exp_of_negative_infinity(
-    f: &Basic,
-    arg_series: &Basic,
-    x: &Basic,
-    n: i64,
-    logx: Option<&Basic>,
-    cdir: &Basic,
-) -> R {
+fn exp_of_negative_infinity(f: &Basic, arg_series: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> R {
     let body: Basic = remove_o(arg_series)?;
     let k: Basic = match leadterm(&body, x, logx, &Basic::zero()) {
         Ok((_, k)) => k,
@@ -3843,10 +3831,7 @@ fn exp_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic)
             }
             let order_left: i64 = ceiling_int(&sub(&int(n), &c)?)?;
             let factor: Basic = Basic::new(Head::Function(Function::Exp), vec![rest]);
-            return expand(&mul(&[
-                pow(x, &c)?,
-                exp_nseries(&factor, x, order_left, logx, cdir)?,
-            ])?);
+            return expand(&mul(&[pow(x, &c)?, exp_nseries(&factor, x, order_left, logx, cdir)?])?);
         }
     }
     if matches!(arg0.head(), Head::NegativeInfinity) {
@@ -4755,10 +4740,7 @@ pub fn aseries(e: &Basic, x: &Basic, n: i64, bound: i64, hir: bool) -> R {
         }
     }
     match o {
-        Some(o) if !has_ord => add(&[
-            subs(&result, &k, &w)?,
-            order_at_infinity(Some(&o), &k, &logw, x)?,
-        ]),
+        Some(o) if !has_ord => add(&[subs(&result, &k, &w)?, order_at_infinity(Some(&o), &k, &logw, x)?]),
         _ => subs(&result, &k, &w),
     }
 }

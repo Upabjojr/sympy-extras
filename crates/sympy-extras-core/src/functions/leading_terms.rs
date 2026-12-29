@@ -253,8 +253,7 @@ fn polygamma(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
         let (c, ex) = crate::solvers::solvers::as_coeff_exponent(&z, x)?;
         // (and of a coefficient off the real axis, where Stirling's series holds: the limit of
         // x*(digamma(I*x) - log(x) - I*pi/2) at oo was -oo*I, it is I/2)
-        let off_axis: bool =
-            crate::core::assumptions::is_number(&c) && is(&c, Predicate::extended_real) == Some(false);
+        let off_axis: bool = crate::core::assumptions::is_number(&c) && is(&c, Predicate::extended_real) == Some(false);
         if (yes(&c, Predicate::positive) || off_axis) && ex == n_o {
             return a2(&log(&c)?, &m2(&n_o, &lx)?);
         }
@@ -328,9 +327,7 @@ fn infinite_direction(point: &Basic) -> PolyResult<Option<Basic>> {
             c = neg(&c)?;
         }
     }
-    if !crate::core::assumptions::is_number(&c)
-        || is(&c, Predicate::zero) != Some(false)
-        || !yes(&c, Predicate::finite)
+    if !crate::core::assumptions::is_number(&c) || is(&c, Predicate::zero) != Some(false) || !yes(&c, Predicate::finite)
     {
         return Ok(None);
     }
@@ -360,9 +357,8 @@ fn within_sector(point: &Basic, angle: (i64, i64), closed: bool) -> PolyResult<b
     }
     let (p, q) = angle;
     if closed {
-        let size: Basic = crate::functions::elementary::complexes::abs_(
-            &crate::functions::elementary::argument::arg(&c)?,
-        )?;
+        let size: Basic =
+            crate::functions::elementary::complexes::abs_(&crate::functions::elementary::argument::arg(&c)?)?;
         let limit: Basic = m2(&d2(&int(p), &int(q))?, &pi())?;
         let edge: Basic = crate::core::function::expand_method(&s2(&size, &limit)?)?;
         if yes(&edge, Predicate::zero) {
@@ -370,7 +366,13 @@ fn within_sector(point: &Basic, angle: (i64, i64), closed: bool) -> PolyResult<b
         }
     }
     // (the parts over the larger of them, which a machine number holds)
-    let modulus = |v: &Real| -> Real { if *v < Real::ZERO { -v.clone() } else { v.clone() } };
+    let modulus = |v: &Real| -> Real {
+        if *v < Real::ZERO {
+            -v.clone()
+        } else {
+            v.clone()
+        }
+    };
     let largest: Real = if modulus(&real) < modulus(&imaginary) {
         modulus(&imaginary)
     } else {
@@ -479,7 +481,7 @@ fn ei_on_the_log_scale(arg: &Basic, x: &Basic, logx: &Basic, cdir: &Basic) -> Po
     Ok(Some(crate::core::mul::mul(&[
         pw(x, &k)?,
         crate::functions::elementary::exponential::exp(&m2(&neg(&k)?, logx)?)?,
-        crate::functions::special::error_functions::ei(&leading.xreplace(&back))?,
+        crate::functions::special::error_functions::integral_function(Function::Ei, &[leading.xreplace(&back)])?,
     ])?))
 }
 
