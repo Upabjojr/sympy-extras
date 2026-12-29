@@ -3745,9 +3745,11 @@ def risch_integrate_separate(f: Expr, x: Symbol, extension: Optional[Differentia
                 raise
             return found
         return risch_integrate_separate(joined, x, extension, handle_first, rewrite_complex, conds)
-    if extension is not None:
-        # a tower given by hand, with monomials which are not labeled
-        # (nonelementary ones such as erf or Ei): parametric.py
+    if extension is not None and not any(c in ('other_linear', 'other_nonlinear') for c in DE.cases):
+        # a tower given by hand, with primitive, hyperexponential or
+        # hypertangent monomials which are not labeled (nonelementary ones
+        # such as erf or Ei): parametric.py; towers with monomials of other
+        # kinds (Riccati, Airy) go to nonlinear.py through the loop below
         from .parametric import has_unlabeled_monomials, integrate_unlabeled
         if has_unlabeled_monomials(DE):
             return integrate_unlabeled(f, DE, conds)
