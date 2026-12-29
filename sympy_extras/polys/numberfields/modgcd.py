@@ -40,14 +40,14 @@ References
 from __future__ import annotations
 
 from fractions import Fraction
-from math import isqrt
+from math import gcd, isqrt
 from typing import Final, Optional
 
 from sympy_extras.ntheory.generate import prevprime
 
 from ..domains.algebraicfield import AlgebraicField
 
-__all__ = ['dup_algebraic_gcd']
+__all__ = ['dup_algebraic_gcd', 'dup_zz_modular_gcd']
 
 #: an element of `\mathbb{F}_p[t]/(\bar m)`: its coordinates, lowest
 #: degree first, of the length of the degree of the field
@@ -334,3 +334,127 @@ def _divides(h: list[list[Fraction]], f: list[list[Fraction]], K: AlgebraicField
             if h[j]:
                 rest[i + j] = K.sub(rest[i + j], K.mul(c, h[j]))
     return all(not c for c in rest[steps:])
+
+
+# The integers: Brown's modular algorithm
+
+#: the number of primes tried before the subresultants take over
+ZZ_PRIME_LIMIT = 400
+
+
+def _gcd_mod(f: list[int], g: list[int], p: int) -> list[int]:
+    """The monic gcd over `\\mathbb{F}_p` of two nonzero polynomials
+    (highest degree first, reduced, without leading zeros)."""
+    a, b = f, g
+    while b:
+        inverse = pow(b[0], -1, p)
+        rest = list(a)
+        n = len(b)
+        for i in range(len(rest) - n + 1):
+            c = rest[i] * inverse % p
+            if c:
+                for j in range(1, n):
+                    rest[i + j] = (rest[i + j] - c * b[j]) % p
+        rest = rest[max(len(rest) - n + 1, 0):]
+        while rest and not rest[0]:
+            rest.pop(0)
+        a, b = b, rest
+    inverse = pow(a[0], -1, p)
+    return [c * inverse % p for c in a]
+
+
+def _stripped_mod(f: list[int], p: int) -> list[int]:
+    """``f`` modulo `p` without its leading zeros (`p` divides at most
+    one of the leading coefficients of the primitive polynomials)."""
+    reduced = [v % p for v in f]
+    i = 0
+    while not reduced[i]:
+        i += 1
+    return reduced[i:]
+
+
+def _content(f: list[int]) -> int:
+    c = 0
+    for v in f:
+        c = gcd(c, v)
+        if c == 1:
+            break
+    return c
+
+
+def _exact_quotient(f: list[int], h: list[int]) -> Optional[list[int]]:
+    """``f/h`` over the integers when ``h`` divides ``f``, else ``None``."""
+    rest = list(f)
+    n = len(h)
+    steps = len(rest) - n + 1
+    if steps <= 0:
+        return None
+    lead = h[0]
+    quotient: list[int] = []
+    for i in range(steps):
+        q, r = divmod(rest[i], lead)
+        if r:
+            return None
+        quotient.append(q)
+        if q:
+            for j in range(1, n):
+                rest[i + j] -= q * h[j]
+    return quotient if not any(rest[steps:]) else None
+
+
+def dup_zz_modular_gcd(f: list[int], g: list[int]) -> Optional[list[int]]:
+    """The gcd of two nonzero polynomials over the integers in the form of
+    :func:`~sympy_extras.polys.euclidtools.dup_gcd` (the gcd of the
+    contents times the primitive gcd with a positive leading coefficient)
+    by Brown's modular algorithm: the monic gcds modulo primes not
+    dividing `\\gamma = \\gcd(\\operatorname{lc} f, \\operatorname{lc} g)`,
+    scaled to the leading coefficient `\\gamma`, combined by the Chinese
+    remainder theorem; a gcd of degree zero modulo such a prime proves
+    that the primitive gcd is one, and a stable candidate is accepted when
+    it divides both (its degree is at least that of the gcd, whose image
+    modulo the prime divides the modular gcd). ``None`` when the primes
+    run out (the caller then uses the subresultants).
+
+    >>> from sympy_extras.polys.numberfields.modgcd import dup_zz_modular_gcd
+    >>> dup_zz_modular_gcd([6, 0, -6], [4, -8, 4])  # 6 (x**2 - 1), 4 (x - 1)**2
+    [2, -2]
+    """
+    c = gcd(_content(f), _content(g))
+    f = [v // _content(f) for v in f]
+    g = [v // _content(g) for v in g]
+    if len(f) == 1 or len(g) == 1:
+        return [c]
+    gamma = gcd(f[0], g[0])
+    degree = min(len(f), len(g)) - 1
+    images: list[int] = []
+    modulus = 1
+    previous: Optional[list[int]] = None
+    for i in range(ZZ_PRIME_LIMIT):
+        p = _prime(i)
+        if gamma % p == 0:
+            continue
+        h = _gcd_mod(_stripped_mod(f, p), _stripped_mod(g, p), p)
+        if len(h) == 1:
+            return [c]
+        if len(h) - 1 > degree:
+            continue
+        scale = gamma % p
+        h = [v * scale % p for v in h]
+        if len(h) - 1 < degree or not images:
+            degree = len(h) - 1
+            images, modulus, previous = h, p, None
+        else:
+            inverse = pow(modulus, -1, p)
+            images = [a + modulus * ((b - a) * inverse % p) for a, b in zip(images, h)]
+            modulus *= p
+        half = modulus // 2
+        candidate = [v - modulus if v > half else v for v in images]
+        content = _content(candidate)
+        candidate = [v // content for v in candidate]
+        if candidate[0] < 0:
+            candidate = [-v for v in candidate]
+        if candidate == previous and _exact_quotient(f, candidate) is not None \
+                and _exact_quotient(g, candidate) is not None:
+            return [c * v for v in candidate]
+        previous = candidate
+    return None

@@ -49,15 +49,14 @@ from itertools import combinations
 from math import isqrt
 from typing import Optional
 
-from .densearith import dup_add, dup_add_term, dup_div, dup_max_norm, dup_mul, dup_mul_ground, dup_sub
-from .densebasic import dup_LC, dup_convert, dup_degree, dup_strip
+from .densearith import dup_add, dup_div, dup_max_norm, dup_mul, dup_mul_ground, dup_sub
+from .densebasic import dup_LC, dup_convert, dup_degree
 from .densetools import dup_clear_denoms, dup_decompose_content, dup_diff, dup_monic, dup_primitive, dup_shift, dup_trunc
 from .domains.algebraicfield import AlgebraicField
 from .domains.finitefield import FiniteField
 from .domains.integerring import IntegerRing, ZZ
-from .domains.polynomialring import PolynomialRing
 from .domains.rationalfield import QQ, RationalField
-from .euclidtools import dup_gcd, dup_gcdex, dup_resultant
+from .euclidtools import dup_gcd, dup_gcdex
 from .galoistools import gf_factor_sqf
 from .lattice import hermite_normal_form, lll_reduction
 from .sqfreetools import dup_sqf_list, dup_sqf_p
@@ -608,18 +607,10 @@ def dup_ext_norm(f: list[list[Fraction]], K: AlgebraicField) -> list[Fraction]:
     """The norm ``N(f)`` of a polynomial over ``QQ(alpha)``: the resultant
     in ``alpha`` of the minimal polynomial and ``f`` (a polynomial in
     ``x`` with rational coefficients, the product of the conjugates of
-    ``f``)."""
-    R = PolynomialRing(QQ, 'x')
-    # f as a polynomial in alpha with coefficients in QQ[x]
-    n = dup_degree(f)
-    by_alpha: list[list[Fraction]] = [[] for _ in range(K.degree)]
-    for i, c in enumerate(f):
-        for j, a in enumerate(c):
-            # coefficient a of alpha**(len(c) - 1 - j) x**(n - i)
-            k = len(c) - 1 - j
-            by_alpha[K.degree - 1 - k] = dup_add_term(by_alpha[K.degree - 1 - k], a, n - i, QQ)
-    m_x: list[list[Fraction]] = [[c] if c else [] for c in K.minpoly]
-    return dup_resultant(m_x, dup_strip(by_alpha, R), R)
+    ``f``), interpolated from the norms of its values at integers
+    (:func:`~sympy_extras.polys.numberfields.norms.dup_norm`)."""
+    from .numberfields.norms import dup_norm
+    return dup_norm(f, K)
 
 
 def dup_ext_sqf_norm(f: list[list[Fraction]], K: AlgebraicField) -> tuple[int, list[list[Fraction]], list[Fraction]]:

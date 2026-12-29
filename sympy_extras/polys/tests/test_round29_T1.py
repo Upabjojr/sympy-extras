@@ -7,8 +7,10 @@ the Puiseux expansions; and the faster arithmetic giving the same results
 as the plain algorithms: the Hermite normal forms modulo a squarefree
 polynomial, products and inverses in a function field, the modular gcd
 over number fields, the products of polynomials and series over number
-fields by Kronecker's substitution, the evaluation of polynomials along
-Puiseux branches. Pure-Python arithmetic, no SymPy."""
+fields by Kronecker's substitution, the norms of polynomials over number
+fields by interpolation, the modular gcd over the integers, the
+evaluation of polynomials along Puiseux branches. Pure-Python arithmetic,
+no SymPy."""
 from __future__ import annotations
 
 import random
@@ -25,7 +27,9 @@ from sympy_extras.polys.domains.fractionfield import FracElement, FractionField
 from sympy_extras.polys.domains.polynomialring import PolynomialRing
 from sympy_extras.polys.functionfields import (Element, FunctionField, _hnf_modulo, _hnf_squarefree, _inverse,
                                                function_field)
-from sympy_extras.polys.numberfields.modgcd import dup_algebraic_gcd
+from sympy_extras.polys.domains.integerring import ZZ
+from sympy_extras.polys.numberfields.modgcd import dup_algebraic_gcd, dup_zz_modular_gcd
+from sympy_extras.polys.numberfields.norms import dup_norm
 from sympy_extras.polys.puiseux import (RATIONALS, LaurentSeries, PuiseuxExpansion, curve_from_expr,
                                         field_from_polynomial, puiseux_expansions)
 from sympy_extras.polys.tests.test_functionfields_native import _is_maximal_at
@@ -43,11 +47,20 @@ SQRT_FOURTH = (x**4 - 4*x**3*y**2 + 2*x**3 + 6*x**2*y**4 - 24*x**2*y**2 + 3*x**2
                - 24*x*y**2 + 2*x + y**8 - 4*y**6 + 6*y**4 - 4*y**2 + 1)
 SQRT_CBRT = (-x**3 + 3*x**2*y**2 - 6*x**2*y + x**2 - 3*x*y**4 - 2*x*y**3 - 6*x*y + 2*x + y**6 - 2*y**3 + 1)
 
-# the bases of the code before the round (computed there in 7 s, ... for
-# the first)
+# the bases of the code before the round, computed there in 7 s, 128 s and
+# 161 s of processor time
 EXPECTED_BASES = {
     'three_sqrt': '[1, y**2, y**3, y**4, y**5, y**6, (-9*x*y**7/256 - 27*x*y**3/16 - 9*y**7/256 + 9*y**5/16'
                   ' - 27*y**3/16 + y)/(x**2 + 2*x - 1/3), y**7]',
+    'sqrt_fourth': '[y**2, y**3, y**4, y**5, (4*x*y**6/5 - 4*x*y**4/5 + 76*x*y**2/25 + 29*y**6/25 - 9*y**4/5'
+                   ' + 19*y**2/5 + 1)/(x**2 + 9*x/4 + 1), y**6, (439*x**3*y**7/500 - 31*x**3*y**5/25'
+                   ' + 76*x**3*y**3/25 + 4427*x**2*y**7/2000 - 359*x**2*y**5/100 + 956*x**2*y**3/125'
+                   ' + 4427*x*y**7/2000 - 96*x*y**5/25 + 3949*x*y**3/500 + 699*y**7/500 - 13*y**5/5'
+                   ' + 576*y**3/125 + y)/(x**4 + 13*x**3/4 + 17*x**2/4 + 13*x/4 + 1), y**7]',
+    'sqrt_cbrt': '[y, y**2, y**3, y**4, (8*x**2*y**5/9 - 128*x**2*y**4/273 + 80*x**2*y**3/91'
+                 ' - 128*x**2*y**2/63 + 424*x**2*y/273 + 81*x*y**5/728 + 10*x*y**4/273 - 185*x*y**3/364'
+                 ' - 6*x*y**2/7 - 1961*x*y/2184 + 657*y**5/728 - 27*y**4/91 + 5*y**3/4 - 12*y**2/7'
+                 ' + 477*y/728 + 1)/(x**3 + 27*x**2/64 + 27*x/32 + 27/64), y**5]',
 }
 
 
@@ -75,8 +88,8 @@ def _check_basis(F: Expr, points: list[Fraction]) -> tuple[FunctionField[Fractio
 
 def test_integral_bases_of_curves_of_degree_six_and_eight() -> None:
     # Trager's algorithm modulo the square factors of the discriminant:
-    # before, its column echelon forms over Q[x] took 7 s on the first
-    # curve and ... on the others; now a fraction of a second
+    # the column echelon forms over Q[x] before took 7 s, 128 s and 161 s;
+    # now a fraction of a second each
     zero, minus_one, minus_two = Fraction(0), Fraction(-1), Fraction(-2)
     total = 0.0
     for name, F, points in [('three_sqrt', THREE_SQRT, [zero, minus_one, minus_two]),
@@ -84,8 +97,7 @@ def test_integral_bases_of_curves_of_degree_six_and_eight() -> None:
                             ('sqrt_cbrt', SQRT_CBRT, [zero, minus_one])]:
         E, elapsed = _check_basis(F, points)
         total += elapsed
-        if name in EXPECTED_BASES:
-            assert str([w.as_expr() for w in E.integral_basis()]) == EXPECTED_BASES[name]
+        assert str([w.as_expr() for w in E.integral_basis()]) == EXPECTED_BASES[name]
     assert total <= 6 * settings.time_scale, total
 
 
@@ -213,6 +225,58 @@ def test_modular_gcd_over_number_fields() -> None:
             assert dup_algebraic_gcd(f, g, K) == expected, (K, f, g)
             lcm = euclidtools.dup_lcm(f, g, K)
             assert lcm == densetools.dup_monic(densearith.dup_exquo(densearith.dup_mul(f, g, K), expected, K), K)
+
+
+def _norm_by_resultant(f: list[Number], K: AlgebraicField) -> list[Fraction]:
+    """The resultant in ``alpha`` over ``QQ[x]`` (the code before the
+    round)."""
+    R = PolynomialRing(QQ, 'x')
+    n = len(f) - 1
+    by_alpha: list[list[Fraction]] = [[] for _ in range(K.degree)]
+    for i, c in enumerate(f):
+        for j, a in enumerate(c):
+            k = len(c) - 1 - j
+            by_alpha[K.degree - 1 - k] = densearith.dup_add_term(by_alpha[K.degree - 1 - k], a, n - i, QQ)
+    m_x: list[list[Fraction]] = [[c] if c else [] for c in K.minpoly]
+    return euclidtools.dup_resultant(m_x, densebasic.dup_strip(by_alpha, R), R)
+
+
+def test_norms_by_interpolation() -> None:
+    rng = random.Random(17)
+    for trial in range(60):
+        K = FIELDS[trial % len(FIELDS)]
+        f = _polynomial(rng, K, rng.randint(1, 5 if K.degree < 8 else 3))
+        assert dup_norm(f, K) == (_norm_by_resultant(f, K) if f else [])
+
+
+def test_modular_gcd_over_the_integers() -> None:
+    # the gcd of the contents times the primitive gcd with a positive
+    # leading coefficient, as by the subresultants
+    rng = random.Random(23)
+
+    def polynomial(length: int, size: int) -> list[int]:
+        return densebasic.dup_strip([rng.randint(-size, size) for _ in range(length)], ZZ)
+
+    for trial in range(300):
+        f, g = polynomial(rng.randint(1, 10), 10**rng.randint(1, 30)), polynomial(rng.randint(1, 10), 10**30)
+        if not f or not g:
+            continue
+        if trial % 2:
+            h = polynomial(rng.randint(2, 6), 10**rng.randint(1, 20))
+            if h:
+                f, g = densearith.dup_mul(f, h, ZZ), densearith.dup_mul(g, h, ZZ)
+        if trial % 5 == 0:
+            f = [rng.randint(2, 10**6) * v for v in f]
+        expected = euclidtools.dup_subresultant_gcd(f, g, ZZ)
+        assert dup_zz_modular_gcd(f, g) == expected, (f, g)
+        assert euclidtools.dup_gcd(f, g, ZZ) == expected
+    # the gcd of a polynomial of degree 60 and its derivative: seconds by
+    # the subresultants, milliseconds now
+    f = [rng.randint(1, 2**300)] + [rng.randint(-2**300, 2**300) for _ in range(60)]
+    derivative = [c * (60 - i) for i, c in enumerate(f[:-1])]
+    started = process_time()
+    assert euclidtools.dup_gcd(f, derivative, ZZ) == [1]
+    assert process_time() - started <= 0.5 * settings.time_scale
 
 
 def test_products_and_divisions_over_number_fields() -> None:

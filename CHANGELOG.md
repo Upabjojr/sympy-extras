@@ -36,7 +36,17 @@ remove public functions. Breaking changes are listed here when they happen.
   the Taylor shift over the integers; products and inverses in a
   function field over common denominators (fraction-free elimination);
   `dup_lcm` over a field skips the gcd with a constant or an equal
-  polynomial. `curve_antiderivative(sqrt(x) + cbrt(x + 1), x)` takes 1 s
+  polynomial.
+- The norm of a polynomial over a number field (`dup_ext_norm`, the first
+  step of the factorisation over the field) is interpolated from the norms
+  of its values at integers (new module
+  `sympy_extras.polys.numberfields.norms`) instead of a resultant over
+  `QQ[x]` with rational coefficients: fifty times as fast, the same
+  polynomial. The gcd over the integers (`dup_gcd` over `ZZ`, hence over
+  `QQ` and in the square-free decompositions) is Brown's modular
+  algorithm beyond degree two (`dup_zz_modular_gcd`), the same
+  polynomial; a degree-60 polynomial and its derivative take a
+  millisecond instead of a second. `curve_antiderivative(sqrt(x) + cbrt(x + 1), x)` takes 1 s
   (more than 15 minutes before), `1/(sqrt(x + 1) + x**(1/4))` 14 s (more
   than ten minutes before), `1/(sqrt(x) + sqrt(x + 1) + sqrt(x + 2))`
   2 s.

@@ -135,7 +135,9 @@ def dup_gcd(f: list[T], g: list[T], K: Domain[T]) -> list[T]:
     and over an integral domain the primitive part of the last
     subresultant times the gcd of the contents, with the canonical unit
     of the domain (positive leading coefficient over ``ZZ``; over a
-    polynomial ring, recursively)."""
+    polynomial ring, recursively). A domain with ``has_dense_gcd`` (the
+    number fields, the integers) computes the same polynomial its own
+    way (modular algorithms, :mod:`~sympy_extras.polys.numberfields.modgcd`)."""
     if not f and not g:
         return []
     if K.is_field:
@@ -144,6 +146,14 @@ def dup_gcd(f: list[T], g: list[T], K: Domain[T]) -> list[T]:
         return _canonical(g, K)
     if not g:
         return _canonical(f, K)
+    if K.has_dense_gcd:
+        return K.gcd_dense(f, g)
+    return dup_subresultant_gcd(f, g, K)
+
+
+def dup_subresultant_gcd(f: list[T], g: list[T], K: Domain[T]) -> list[T]:
+    """The gcd of two nonzero polynomials over an integral domain in the
+    canonical form of :func:`dup_gcd`, by the subresultants."""
     cf, pf = dup_primitive(f, K)
     cg, pg = dup_primitive(g, K)
     content = K.gcd(cf, cg)

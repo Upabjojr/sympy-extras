@@ -297,14 +297,17 @@ class Domain(Generic[T]):
     #: products (a field where an inverse takes much longer than a product)
     divides_by_inverse: bool = False
 
-    #: whether ``gcd_dense`` computes the monic gcd of dense polynomials
-    #: over this field faster than the Euclidean algorithm (number fields:
+    #: whether ``gcd_dense`` computes the gcd of dense polynomials in the
+    #: canonical form of :func:`~sympy_extras.polys.euclidtools.dup_gcd`
+    #: faster than the generic algorithms (number fields and the integers:
     #: modular arithmetic)
     has_dense_gcd: bool = False
 
     def gcd_dense(self, f: list[T], g: list[T]) -> list[T]:
-        """The monic gcd of two dense polynomials, for fields with
-        ``has_dense_gcd``."""
+        """The gcd of two dense polynomials in the canonical form of
+        :func:`~sympy_extras.polys.euclidtools.dup_gcd` (monic over a
+        field), for domains with ``has_dense_gcd``; over a ring both are
+        nonzero."""
         raise NotImplementedError
 
     # -- algorithms which exist for particular domains only: the domain
