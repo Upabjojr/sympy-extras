@@ -121,7 +121,6 @@ from typing import Final, Optional, Sequence
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.numbers import I, ImaginaryUnit, Integer
 from sympy_extras.core.power import Pow
-from sympy_extras.core.symbol import Symbol
 from .polymatrix import FieldMatrix
 from .risch import (DecrementLevel, DifferentialExtension, derivation, frac_in, splitfactor, unique_dummy)
 from .constants import is_algebraic_generator, normalize_constants, rational_equations as _rational_equations

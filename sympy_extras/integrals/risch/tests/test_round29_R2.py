@@ -8,7 +8,7 @@ NotImplementedError, or gave a wrong answer, before."""
 from __future__ import annotations
 
 from fractions import Fraction
-from typing import Sequence, Union
+from typing import Optional, Sequence, Union
 
 from pytest import raises
 
@@ -21,7 +21,7 @@ from sympy_extras.integrals.risch.constants import (generic_obstacle, independen
     rational_equations)
 from sympy_extras.integrals.risch.logderivative import rational_constant_solutions
 from sympy_extras.integrals.risch.prde import is_deriv_k, is_log_deriv_k_t_radical
-from sympy_extras.integrals.risch.risch import DifferentialExtension, NonElementaryIntegral, risch_integrate
+from sympy_extras.integrals.risch.risch import DifferentialExtension, Extension, NonElementaryIntegral, risch_integrate
 from sympy_extras.integrals.risch.tower import RationalFunction, TowerPoly
 from sympy_extras.polys.polytools import cancel
 
@@ -164,3 +164,141 @@ def test_risch_integrate_with_constants() -> None:
     # still open: pi and E, Euler's constant
     raises(NotImplementedError, lambda: risch_integrate(exp(pi*x) + exp(E*x), x))
     raises(NotImplementedError, lambda: risch_integrate(exp(EulerGamma*x) + exp(x), x))
+
+
+# ---------------------------------------------------------------------
+# towers with monomials which are not labeled (nonelementary monomials):
+# the remainder handed down past a primitive, hyperexponential or
+# hypertangent monomial t is f - c*Dt, f - c*Dt/t or f - c*Dt/(t**2 + 1)
+# for the constant c of the parametric elementary integration problem
+# (Liouville's theorem, see the docstring of risch/parametric.py)
+
+from sympy_extras.functions import Ei, Si, atan, erf, li, tan  # noqa: E402
+from sympy_extras.integrals.risch.parametric import (elementary_space, has_unlabeled_monomials,  # noqa: E402
+    integrate_unlabeled)
+
+t3 = Symbol('t3')
+
+
+def _tower(D: Sequence[tuple[Symbol, Expr]], exts: Sequence[Optional[Extension]], extargs: Sequence[Optional[Expr]],
+           f: Expr) -> DifferentialExtension:
+    gen = D[-1][0]
+    num, den = f.as_numer_denom()
+    return DifferentialExtension.manual([P(d, s) for s, d in D], exts=list(exts), extargs=list(extargs),
+                                        fa=P(num, gen), fd=P(den, gen))
+
+
+def check_tower(F: Expr, f: Expr, D: Sequence[tuple[Symbol, Expr]], functions: dict[Symbol, Expr]) -> None:
+    """F' == f in the tower (D the derivatives of its generators), and
+    with the functions the generators stand for, numerically at real,
+    negative and complex points."""
+    assert not F.has(NonElementaryIntegral), F
+    DF = diff(F, x)
+    for s, d in D[1:]:
+        DF = DF + diff(F, s)*d
+    assert cancel(DF - f) == 0, (F, f)
+    real = F.xreplace(functions)
+    d = diff(real, x) - f.xreplace(functions)
+    for point in [Rational(7, 10), Rational(-13, 10), Rational(1, 2) + Rational(3, 4)*I]:
+        assert _close(d, {x: point}), (F, f, point)
+
+
+ERF = [(x, Rational(1)), (t1, -2*x*t1), (t2, t1)]
+ERF_F = {t1: exp(-x**2), t2: sqrt(pi)*erf(x)/2}
+EI = [(x, Rational(1)), (t1, t1), (t2, t1/x)]
+EI_F = {t1: exp(x), t2: Ei(x)}
+LI = [(x, Rational(1)), (t1, 1/x), (t2, 1/t1)]
+LI_F = {t1: log(x), t2: li(x)}
+SI = [(x, Rational(1)), (t1, (1 + t1**2)/2), (t2, 2*t1/(x*(1 + t1**2)))]
+SI_F = {t1: tan(x/2), t2: Si(x)}
+
+
+def test_elementary_space() -> None:
+    DE = DifferentialExtension.manual([P(1, x), P(-2*x*t, t)], exts=['exp'], extargs=[-x**2])
+    # x**2*exp(-x**2) - c*exp(-x**2): c == 1/2; exp(-x**2)/x - c*exp(-x**2): none
+    S = elementary_space(R(x**2*t), [R(t)], DE)
+    assert S is not None and S.point == (R(Rational(1, 2)),) and S.basis == ()
+    assert elementary_space(R(t/x), [R(t)], DE) is None
+    # the whole line: x*exp(-x**2) - c*(2*x*exp(-x**2))
+    S = elementary_space(R(x*t), [R(2*x*t)], DE)
+    assert S is not None and len(S.basis) == 1
+    # over a primitive monomial: log(x)/x**2 - c/x**2 (always elementary),
+    # 1/log(x) - c: never (li)
+    DE = DifferentialExtension.manual([P(1, x), P(1/x, t)], exts=['log'], extargs=[x])
+    S = elementary_space(R(1/t), [R(1)], DE)
+    assert S is None
+    assert has_unlabeled_monomials(_tower(ERF, ['exp', None], [-x**2, None], x*t2))
+    assert not has_unlabeled_monomials(DE)
+
+
+def test_unlabeled_erf() -> None:
+    # Integral(x*erf(x)) used to be Integral(-x**2*exp(-x**2)/2) + ..., a
+    # false proof of nonelementarity
+    for f in [x*t2, x**2*t1, t1, x**3*t2, t2, t1*t2]:
+        DE = _tower(ERF, ['exp', None], [-x**2, None], f)
+        F, i = integrate_unlabeled(f, DE)
+        assert i == 0
+        check_tower(F, f, ERF, ERF_F)
+    # proved nonelementary: exp(-x**2)/x (no c with exp(-x**2)/x -
+    # c*exp(-x**2) elementary over QQ(x, exp(-x**2)), Section 5.9:
+    # Dv - 2*x*v == 1/x - c has no rational solution); erf(x)/x**2
+    for f in [t1/x, t2/x**2, t2**2]:
+        DE = _tower(ERF, ['exp', None], [-x**2, None], f)
+        F, i = integrate_unlabeled(f, DE)
+        assert isinstance(i, NonElementaryIntegral)
+
+
+def test_unlabeled_ei_li() -> None:
+    for f in [t1/x, t1/x**2, t2]:
+        DE = _tower(EI, ['exp', None], [x, None], f)
+        F, i = integrate_unlabeled(f, DE)
+        assert i == 0
+        check_tower(F, f, EI, EI_F)
+    # Ei(2*x) is not in the tower: exp(2*x)/x - c*exp(x)/x has no
+    # elementary integral (the coefficient of exp(2*x): Dv + 2*v == 1/x)
+    DE = _tower(EI, ['exp', None], [x, None], t1**2/x)
+    assert isinstance(integrate_unlabeled(t1**2/x, DE)[1], NonElementaryIntegral)
+    for f in [1/t1, 1/t1**2, t2/x]:
+        DE = _tower(LI, ['log', None], [x, None], f)
+        F, i = integrate_unlabeled(f, DE)
+        assert i == 0
+        check_tower(F, f, LI, LI_F)
+    # x/log(x) (li(x**2)): the residues (c - x)*x at log(x) == 0 are
+    # constant for no c
+    DE = _tower(LI, ['log', None], [x, None], t2)
+    assert isinstance(integrate_unlabeled(t2, DE)[1], NonElementaryIntegral)
+
+
+def test_unlabeled_over_tangents() -> None:
+    # Si over QQ(x, tan(x/2)): the reduced part at t1**2 + 1 with the
+    # unknown c (the coupled system over k(I))
+    for f in [2*t1/(x*(1 + t1**2)), t2, t2*x, 2*t1/(x*(1 + t1**2)) + (1 - t1**2)/(1 + t1**2)]:
+        DE = _tower(SI, ['tan', None], [x/2, None], f)
+        F, i = integrate_unlabeled(f, DE)
+        assert i == 0
+        check_tower(F, f, SI, SI_F)
+    # Ci is not in the tower: sin(x)/x**2 and cos(x)/x
+    for f in [2*t1/(x**2*(1 + t1**2)), (1 - t1**2)/(x*(1 + t1**2))]:
+        DE = _tower(SI, ['tan', None], [x/2, None], f)
+        assert isinstance(integrate_unlabeled(f, DE)[1], NonElementaryIntegral)
+    # a hypertangent monomial which is not labeled: t2 == tan(Ei(x))
+    TAN = [(x, Rational(1)), (t1, t1), (t2, t1/x*(1 + t2**2))]
+    for f, F0 in [(t1/x, atan(t2)), (t1/x*t2**2, t2 - atan(t2))]:
+        DE = _tower(TAN, ['exp', None], [x, None], f)
+        assert integrate_unlabeled(f, DE) == (F0, 0)
+
+
+def test_unlabeled_hyperexponential() -> None:
+    # t2 == exp(Integral(exp(x**2))): Dt2 == exp(x**2)*t2
+    D = [(x, Rational(1)), (t1, 2*x*t1), (t2, t1*t2)]
+    DE = _tower(D, ['exp', None], [x**2, None], t1 + 1)
+    F, i = integrate_unlabeled(t1 + 1, DE)
+    assert i == 0 and F == x + log(t2)
+    DE = _tower(D, ['exp', None], [x**2, None], t1*t2)
+    assert integrate_unlabeled(t1*t2, DE) == (t2, 0)
+    DE = _tower(D, ['exp', None], [x**2, None], x*t1**2)
+    assert integrate_unlabeled(x*t1**2, DE) == (t1**2/4, 0)
+    # proved: exp(x**2)/x - c*exp(x**2) has no elementary integral over
+    # QQ(x, exp(x**2)) (Section 5.9: Dv + 2*x*v == 1/x - c)
+    DE = _tower(D, ['exp', None], [x**2, None], t1/x)
+    assert isinstance(integrate_unlabeled(t1/x, DE)[1], NonElementaryIntegral)
