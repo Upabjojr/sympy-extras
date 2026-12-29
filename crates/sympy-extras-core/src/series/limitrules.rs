@@ -20,6 +20,8 @@
 //! - [`modulus_limit`]: a product with `exp(w)`, `w` with an imaginary part
 //!   which is not bounded, tends to 0 or to the complex infinity with its
 //!   modulus.
+//! - [`airy_ray_limit`]: `airyai` and `airyaiprime` along a ray off the real
+//!   axis tend to 0 or to the complex infinity with their modulus.
 
 #![allow(clippy::mutable_key_type)]
 
@@ -463,6 +465,59 @@ fn modulus(term: &Basic, t: &Basic) -> PolyResult<Option<(Basic, bool)>> {
         }
     }
     Ok(Some((mul(&factors)?, turns)))
+}
+
+/// How far from the boundaries of the sectors of the Airy function the
+/// direction must be (`_AIRY_MARGIN`).
+const AIRY_MARGIN: f64 = 1e-12;
+
+/// The limit of `A*airyai(c*v)` or `A*airyaiprime(c*v)`, `A` and `c` nonzero
+/// numbers, `c` not real, `v` real tending to `oo` or `-oo`: along the ray
+/// `|arg(c*v)| = theta < pi`, `airyai(w) ~ exp(-zeta)/(2*sqrt(pi)*w**(1/4))`
+/// and `airyaiprime(w) ~ -w**(1/4)*exp(-zeta)/(2*sqrt(pi))`, `zeta =
+/// 2*w**(3/2)/3` (DLMF 9.7.5, 9.7.6), whose modulus tends to 0 for `theta <
+/// pi/3` and to infinity for `pi/3 < theta < pi`, where the phase turns too
+/// (`theta != 2*pi/3`): the limit is `zoo`, as that of `exp(I*x)*exp(x)` at
+/// `oo` (known bugs, batch 31: `airyai(I*x)` at `oo` stayed unevaluated).
+/// `None` for another expression, and on the boundaries `pi/3` and `2*pi/3`
+/// (`airy_ray_limit`).
+pub fn airy_ray_limit(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> OptR {
+    use crate::core::assumptions::is_number;
+    let (moved, t, point) = on_the_way(e, z, z0, dir)?;
+    let (constant, node) = crate::core::expr::as_independent(&moved, &t, false)?;
+    if !is_function(&node, &[Function::AiryAi, Function::AiryAiPrime])
+        || !is_number(&constant)
+        || is(&constant, Predicate::zero) != Some(false)
+    {
+        return Ok(None);
+    }
+    let (mut c, v) = crate::core::expr::as_independent(&node.args()[0], &t, false)?;
+    if !is_number(&c) || !yes(&v, Predicate::extended_real) {
+        return Ok(None);
+    }
+    let Some(end) = soft(limit(&v, &t, &point, "+"))? else {
+        return Ok(None);
+    };
+    match end.head() {
+        Head::NegativeInfinity => c = neg(&c)?,
+        Head::Infinity => {}
+        _ => return Ok(None),
+    }
+    let Some((real, imaginary)) = crate::numeric::reliable_complex(&c, 30, &[]) else {
+        return Ok(None);
+    };
+    if real == 0.0 && imaginary == 0.0 {
+        return Ok(None);
+    }
+    let theta: f64 = imaginary.atan2(real).abs();
+    if !(AIRY_MARGIN..=std::f64::consts::PI - AIRY_MARGIN).contains(&theta) {
+        return Ok(None); // (on the real axis: the other rules)
+    }
+    let (grows, turns): (f64, f64) = (-(1.5 * theta).cos(), (1.5 * theta).sin());
+    if grows.abs() < AIRY_MARGIN || turns.abs() < AIRY_MARGIN {
+        return Ok(None);
+    }
+    Ok(Some(if grows < 0.0 { Basic::zero() } else { Basic::zoo() }))
 }
 
 /// The limit of a sum whose terms with `exp(w)`, `w` not real, tend to 0 with

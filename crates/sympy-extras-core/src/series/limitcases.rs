@@ -15,8 +15,10 @@
 //! `t` of the numerator and of the denominator of every sum and product
 //! which is a rational function of `t` (the coefficient which vanishes where
 //! the leading term changes: `b` in `t + b`, in `b*t` and, at infinity, in
-//! `b*x + 2`), the exponents with parameters (`a` in `x**a`), and the zeros
-//! of the denominators of the generic value itself. At each candidate point
+//! `b*x + 2`), the coefficients of the terms of the other sums (`b` in
+//! `exp(x) + b`, whose term `exp(x)` leads at `-oo` where `b = 0`), the
+//! exponents with parameters (`a` in `x**a`), and the zeros of the
+//! denominators of the generic value itself. At each candidate point
 //! the limit of the expression written there is computed (with its own
 //! cases, so that the cases cascade: `x/(x**2 + b*x + c)` at `c = 0`, then `b
 //! = 0`) and compared with the generic value at the point; a case is written
@@ -127,7 +129,8 @@ fn candidate_parts(expr: &Basic, z: &Basic, z0: &Basic, parameters: &[Basic]) ->
             parts.push(c);
         }
     };
-    for (index, node) in shifted.preorder().iter().enumerate() {
+    let nodes: Vec<Basic> = shifted.preorder();
+    for (index, node) in nodes.iter().enumerate() {
         if parts.len() >= MAX_PARTS {
             break;
         }
@@ -143,6 +146,24 @@ fn candidate_parts(expr: &Basic, z: &Basic, z0: &Basic, parameters: &[Basic]) ->
             for p in [&numerator, &denominator] {
                 if let Some(c) = lowest_coefficient(p, &t)? {
                     keep(c, &mut parts);
+                }
+            }
+        }
+    }
+    // the coefficients of the terms of the sums which are no polynomials in t: where one vanishes the term which leads
+    // may be another one (exp(x)/(exp(x) + b) at -oo is 0, and 1 at b = 0, which was not seen)
+    for node in &nodes {
+        use crate::core::expr::{polynomial_like, PolynomialKind};
+        if parts.len() >= MAX_PARTS {
+            break;
+        }
+        if node.is_add()
+            && node.has(&t)
+            && polynomial_like(node, std::slice::from_ref(&t), PolynomialKind::Polynomial) != Some(true)
+        {
+            for term in node.args() {
+                if crate::core::expr::is_expr(term) {
+                    keep(crate::core::expr::as_independent(term, &t, false)?.0, &mut parts);
                 }
             }
         }
