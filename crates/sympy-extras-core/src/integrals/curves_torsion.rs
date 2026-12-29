@@ -456,7 +456,11 @@ pub fn reduce_curve(curve: &[Vec<Rat>], p: u64) -> PolyResult<Option<ReducedCurv
 /// curve in `z` and the coordinates of `1`, `None` unless the curve has the
 /// genus `genus` and the field of constants `GF(p)` (the guarded part of
 /// `_reduce`).
-fn structure_constants(curve: &PrimeCurve, fp: &FiniteField, genus: i64) -> PolyResult<Option<(Table, Vec<PrimePoly>)>> {
+fn structure_constants(
+    curve: &PrimeCurve,
+    fp: &FiniteField,
+    genus: i64,
+) -> PolyResult<Option<(Table, Vec<PrimePoly>)>> {
     let field: FunctionField<FiniteField> =
         FunctionField::new(curve, &Dummy::new("z", &[]).0, &Dummy::new("y", &[]).0, *fp)?;
     let basis: Vec<Element<FiniteField>> = field.normal_basis()?;
@@ -662,11 +666,7 @@ fn fibre_places(table_k: &Table, identity: &[u64], z0: u64, k: &LogarithmField) 
                 .iter()
                 .map(|row| {
                     (0..n)
-                        .map(|j| {
-                            (0..n).fold(0, |total, i| {
-                                k.add(&total, &k.mul(&row[i], &frobenius[i][j]))
-                            })
-                        })
+                        .map(|j| (0..n).fold(0, |total, i| k.add(&total, &k.mul(&row[i], &frobenius[i][j]))))
                         .collect()
                 })
                 .collect();
@@ -674,7 +674,16 @@ fn fibre_places(table_k: &Table, identity: &[u64], z0: u64, k: &LogarithmField) 
         let mut rows: Vec<BTreeMap<usize, u64>> = Vec::new();
         for i in 0..n {
             let row: BTreeMap<usize, u64> = (0..n)
-                .map(|j| (j, if i == j { k.sub(&current[i][j], &1) } else { current[i][j] }))
+                .map(|j| {
+                    (
+                        j,
+                        if i == j {
+                            k.sub(&current[i][j], &1)
+                        } else {
+                            current[i][j]
+                        },
+                    )
+                })
                 .filter(|(_, v)| *v != 0)
                 .collect();
             if !row.is_empty() {
@@ -746,7 +755,9 @@ pub fn l_polynomial(curve: &ReducedCurve) -> PolyResult<Vec<Int>> {
     // (sqrt(p) - 1)^(2g) <= h <= (sqrt(p) + 1)^(2g), with integer roots
     let root: Int = isqrt(&p);
     if h < (&root - Int::ONE).pow(2 * g) || h > (&root + Int::from(2)).pow(2 * g) {
-        return Err(arithmetic_error("the class number violates the Weil bounds".to_string()));
+        return Err(arithmetic_error(
+            "the class number violates the Weil bounds".to_string(),
+        ));
     }
     Ok(a)
 }

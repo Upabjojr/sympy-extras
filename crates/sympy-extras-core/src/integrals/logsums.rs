@@ -349,10 +349,21 @@ mod tests {
 
     #[test]
     fn the_choice_of_the_form() {
-        for explicit in [&[1, -3][..], &[1, 0, 2], &[9, 0, 3, 0, 1], &[1, 0, 4, 0, 2], &[1, 0, 0, 0, 0, 0, 3]] {
+        for explicit in [
+            &[1, -3][..],
+            &[1, 0, 2],
+            &[9, 0, 3, 0, 1],
+            &[1, 0, 4, 0, 2],
+            &[1, 0, 0, 0, 0, 0, 3],
+        ] {
             assert!(written_explicitly(&q(explicit), None));
         }
-        for summed in [&[961, 0, -279, 0, 28, 0, -1][..], &[448, 0, -48, 0, 1], &[1, 0, 1, 1], &[1, 0, -2, 0, -1]] {
+        for summed in [
+            &[961, 0, -279, 0, 28, 0, -1][..],
+            &[448, 0, -48, 0, 1],
+            &[1, 0, 1, 1],
+            &[1, 0, -2, 0, -1],
+        ] {
             assert!(!written_explicitly(&q(summed), None));
         }
         assert!(!written_explicitly(&q(&[1, 0, 2]), Some(true)));
@@ -387,7 +398,12 @@ mod tests {
         assert_eq!(n.to_expr()?.to_string(), "2*x");
         assert_eq!(d.to_expr()?.to_string(), "x**2 - 2");
         let argument = add(&[x.0.clone(), mul(&[Basic::int(-1), t.0.clone()])?])?;
-        let sum = logarithm_sum(&[rat(1, 2), rat(0, 1), rat(1, 3), rat(1, 1)], &t.0, &Rat::ONE, &argument)?;
+        let sum = logarithm_sum(
+            &[rat(1, 2), rat(0, 1), rat(1, 3), rat(1, 1)],
+            &t.0,
+            &Rat::ONE,
+            &argument,
+        )?;
         assert_eq!(sum.to_string(), "RootSum(3*t**3 + 2*t + 6, Lambda(t, t*log(-t + x)))");
         Ok(())
     }

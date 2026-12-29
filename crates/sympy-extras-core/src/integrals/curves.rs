@@ -46,9 +46,7 @@ use crate::polys::functionfields::{inverse_matrix, Element, FunctionField};
 use crate::polys::puiseux::{rationals, Curve, Number};
 
 use super::curves_torsion::{genus_of_orders, torsion_bound as torsion_bound_of_curve};
-use super::logsums::{
-    expression_sum, poly_over, rootsum_choice, rootsum_form, trace_of_fraction, written_explicitly,
-};
+use super::logsums::{expression_sum, poly_over, rootsum_choice, rootsum_form, trace_of_fraction, written_explicitly};
 
 /// A polynomial over a number field, highest degree first.
 pub type KPoly = Vec<Number>;
@@ -984,7 +982,10 @@ fn coordinates_over_common_denominator<K: Domain>(
 /// `(e, M)` with `e W' = M W`, `e` a polynomial and `M` a polynomial
 /// matrix (`_derivative_matrix`).
 #[allow(clippy::type_complexity)]
-fn derivative_matrix<K: Domain>(field: &FunctionField<K>, basis: &[Element<K>]) -> PolyResult<(Poly<K>, Vec<Vec<Poly<K>>>)> {
+fn derivative_matrix<K: Domain>(
+    field: &FunctionField<K>,
+    basis: &[Element<K>],
+) -> PolyResult<(Poly<K>, Vec<Vec<Poly<K>>>)> {
     let r = &field.r;
     let mut rows: Vec<Vec<FracElement<K::Elem>>> = Vec::new();
     for w in basis {
@@ -1008,7 +1009,12 @@ fn derivative_matrix<K: Domain>(field: &FunctionField<K>, basis: &[Element<K>]) 
 }
 
 /// `sum_i A_i w_i/D` (`_combination`).
-pub(crate) fn combination<K: Domain>(field: &FunctionField<K>, a: &[Poly<K>], d: &Poly<K>, basis: &[Element<K>]) -> PolyResult<Element<K>> {
+pub(crate) fn combination<K: Domain>(
+    field: &FunctionField<K>,
+    a: &[Poly<K>],
+    d: &Poly<K>,
+    basis: &[Element<K>],
+) -> PolyResult<Element<K>> {
     let kx = &field.kx;
     let mut total: Element<K> = field.zero();
     for (p, w) in a.iter().zip(basis) {
@@ -1963,9 +1969,12 @@ fn mean_over_conjugates(e: &FieldElement, k: &AlgebraicField, field: &Field) -> 
             coefficients.push(kz.zero());
             continue;
         }
-        let (numerator, denominator) =
-            trace_of_fraction(&poly_over(&c.numer, k, &z), &poly_over(&c.denom, k, &z), k)?;
-        let top: KPoly = numerator.rep.iter().map(|q| field.k.from_rational(&(q * &scale))).collect();
+        let (numerator, denominator) = trace_of_fraction(&poly_over(&c.numer, k, &z), &poly_over(&c.denom, k, &z), k)?;
+        let top: KPoly = numerator
+            .rep
+            .iter()
+            .map(|q| field.k.from_rational(&(q * &scale)))
+            .collect();
         let bottom: KPoly = denominator.rep.iter().map(|q| field.k.from_rational(q)).collect();
         coefficients.push(kz.mul(&kz.from_ring(&top), &kz.invert(&kz.from_ring(&bottom))?));
     }
