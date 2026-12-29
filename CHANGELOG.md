@@ -8,6 +8,46 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Diophantine and recurrences, task RB
+
+- `solvers/nonlinear_recurrences.py` (new): the nonlinear methods of `rsolve`
+  (`rsolve_nonlinear`), `rsolve_multiplicative` and `rsolve_riccati` moved
+  there from `solvers/rsolve.py` (still importable from it):
+  - `rsolve_periodic`: autonomous rational recurrences all of whose
+    solutions are periodic, found by iterating the map on symbols (Möbius
+    maps of finite order, Lyness' `y(n + 2) = (y(n + 1) + 1)/y(n)`, Todd's
+    recurrence), as a `Piecewise` in `Mod(n, p)`;
+  - `rsolve_map`, `iterate_map`: `y(n + 1) = f(y(n))` with `f` rational of
+    degree two or more conjugate to `z**k`, `z**(-k)` or a Chebyshev
+    polynomial up to sign (exceptional points; the affine conjugacy of a
+    polynomial computed from its coefficients): `y(n)**2 - 2`, `2*y(n)**2 -
+    1`, `T_k`, the logistic map at `r = 4` (cosines) and `r = 2`, Newton's
+    iteration for `sqrt(a)`; the initial values at which the closed form is
+    undefined get cases `Eq(C0, value)`, the parameters cases of their own;
+  - `rsolve_multiplicative`: coefficients `c(n)` depending on `n` (powers
+    `b**g(n)` by linear recurrences of the exponents, other factors as
+    products of powers, `y(n)*y(n + 1) = r(n)` by products over the even and
+    the odd indices) and rational exponents (principal powers, only where
+    they are right: first order with `|e| < 1`, or positive initial values);
+  - `rsolve_riccati`: a solution free of `n` (the Bernoulli case `b = 0`)
+    gives a first order linear recurrence, solved by products and sums when
+    `rsolve_linear` does not (`2**n` coefficients); the first values up to a
+    zero of `a*d - b*c` (or of `c`) are cases `Eq(n, k)` (the solution of
+    `y(n + 1) = y(n)/(n*y(n) + 1)` had the constant `C1 = -y(0)/2` instead
+    of `C0 = y(0)`); cases for the values of the parameters at which the
+    map degenerates.
+- `rsolve`: an equation which is linear once `y(n + m)` is written as one
+  cancelled fraction goes to `rsolve_linear`; behaviour changes: periodic
+  solutions are now `Piecewise` in `Mod(n, p)` (`y(n + 1) = -1/(y(n) + 1)`
+  was a quotient of powers of cube roots of unity, `y(n + 1) = 1/y(n)` was
+  `C0**((-1)**n)`), and an initial value at an index `>= m` gives `None`
+  instead of being ignored. Conventions in `docs/conventions.md`.
+- Merged onto master after the limits round: the cases of the parameters of
+  a Riccati recurrence or a map give `None` when their time runs out before
+  they are all decided, as `rsolve_linear` since the known bugs, batch 31
+  (Newton's map `(y(n)**2 + a)/(2*y(n))` was returned without its case
+  `Eq(a, 0)`, `0/0` there).
+
 ### Fixed (SymPy #32055, group F)
 
 Limits at infinity, Gruntz's algorithm, `limit_seq` and limits at finite
@@ -280,6 +320,63 @@ with mpmath.
 - Behaviour in docs/conventions.md, *Limits with unevaluated objects,
   pieces and cuts*.
 - Documentation: examples use the native API (README, docs and the docstrings of the native modules; SymPy only where the conversion or a face is the subject).
+
+### Fixed (SymPy #32077-#32081, group K)
+
+- `signed_permutations` (`solvers.diophantine`) yields each tuple once:
+  `(1, -1)` gave 8 tuples of which 4 were repeated, and `(1, 1)` repeated
+  too (#32079 UI5).
+- `diffgeom.tensors.Tensor`: `contract`, `transpose`, `symmetrize` and
+  `antisymmetrize` raise `IndexError` for an index outside `0, ...,
+  rank - 1`; `contract(0, -1)` returned a tensor of rank 1 instead of the
+  trace (#32077 TI3). Negative indices are refused in every method (see
+  docs/conventions.md).
+### Fixed (known bugs, batch 32)
+
+- `rewrite` takes the evaluating functions of `sympy_extras.functions` as
+  targets (`sin(x).rewrite(exp)` returned `sin(x)`: the target is the
+  class `Exp`), SymPy's functions by their names, and raises `TypeError`
+  for anything else (a lambda, `polarify`) instead of returning the
+  expression unchanged.
+- The trigonometric functions of `asin`, `acos`, `atan`, `acot`, `asec`,
+  `acsc` and `atan2`, and the hyperbolic functions of the inverse
+  hyperbolic ones, evaluate as in SymPy (`cos(atan(x))` is
+  `1/sqrt(x**2 + 1)`; `expand_trig(cos(2*atan(sqrt(2)/2)))` is `1/3`);
+  `sinh(acoth(x))` and `cosh(acoth(x))` are `1/(x*sqrt(1 - 1/x**2))` and
+  `1/sqrt(1 - 1/x**2)`, right on the whole plane (SymPy's forms have the
+  wrong sign for `-1 < x < 0`).
+- `Eq(CRootOf(p, k), z).doit()` and `eq` are decided exactly when `z` is
+  an algebraic number written with radicals or `CRootOf`
+  (`Eq(CRootOf(x**3 - 2, 1), -5/8 - I)` stayed unevaluated) (#32061 FR2).
+- Inequalities with inverse trigonometric and hyperbolic functions are
+  solved on the pieces of the real line where the function is monotone,
+  without the points where it is infinite: `acoth(x) > 0` is `(1, oo)`,
+  `atanh(x**2 - 1) < 0` and `asech(Abs(x)) >= 5` were `ConditionSet`s
+  (#32063 IT3).
+- `cos(x/2)*cos(x + pi/4)*cot(x/2) < 2` is solved (the residues modulo
+  `4*pi`, in about 2 s; it took 9-13 s to give a `ConditionSet`), and so
+  are the equation `= 2` (a periodic family of
+  `4*atan(IndexedRoot(...)) + 4*pi*k`) and the equation of the derivative
+  on `[0, 4*pi]`: the sines and cosines of `q*x + c`, `c` a rational
+  multiple of `pi`, are expanded, and the root isolation finds the roots
+  of a rational function of sines and cosines exactly, through the
+  half-angle substitution and the norm of a polynomial over a field of
+  square roots (#32063 IT15).
+- `rational_riccati((pi**2 - pi)/x**2, x)` finds `pi/x` and `(1 - pi)/x`:
+  local exponents in the field of the constants are taken when the
+  indicial polynomial factors over it (#32046 DR5).
+- `riccati_ode` of an equation whose linear equation has a single
+  hyperexponential solution gives the general solution with the
+  unevaluated integral of the reduction of order when it has no closed
+  form (`y' = y + 2*y**2 + c(x)` with the rational solution
+  `-2*x - 2 - 1/(x - 2)` gave no solution after 274 s) (#32046 DR9).
+- `integrate` of a series with an order term at 0 or at `oo`:
+  `O(x**(n + 1))` for `O(x**n)` at 0 with `n > -1`,
+  `O(x**(n + 1), (x, oo))` for `O(x**n, (x, oo))` with `n < -1`;
+  unevaluated for any other order term (#32055 LO5).
+- `docs/assumptions.md` describes the native engines (it still said that
+  SymPy's `ask`, `refine`, SAT solver, `continuous_domain` and `solveset`
+  did the work).
 
 ### Fixed (SymPy #32050, group D)
 

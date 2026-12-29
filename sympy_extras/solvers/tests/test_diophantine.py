@@ -4,7 +4,7 @@ functions ported from SymPy are compared with SymPy (the oracle) where
 SymPy is right."""
 from __future__ import annotations
 
-from itertools import product
+from itertools import permutations, product
 from math import isqrt, prod
 from typing import Callable, Iterator, Optional
 
@@ -344,6 +344,18 @@ def test_diop_solve_as_sympy() -> None:
 def test_signs_and_permutations() -> None:
     assert list(permute_signs((0, 1, 2))) == [(0, 1, 2), (0, -1, 2), (0, 1, -2), (0, -1, -2)]
     assert sorted(signed_permutations((0, 1))) == [(-1, 0), (0, -1), (0, 1), (1, 0)]
+
+
+def test_signed_permutations_are_unique() -> None:
+    # sympy/sympy#32079 UI5: (1, -1) gave 8 tuples of which 4 distinct, (1, 1) and (-2, 0, 2) repeated
+    # tuples too: x and -x give the same sign changes; the oracle is the set of every permutation of every
+    # sign change, by brute force
+    for t in [(1, -1), (1, 1), (-2, 0, 2), (0, 0), (2, -2, 2), (1, 2, -1, 0), (3,), ()]:
+        result = list(signed_permutations(t))
+        expected = {p for s in permute_signs(t) for p in permutations(s)}
+        assert len(result) == len(set(result)) == len(expected)
+        assert set(result) == expected
+    assert list(signed_permutations((0, 1))) == [(0, 1), (0, -1), (1, 0), (-1, 0)]
 
 
 def test_square_D_with_negative_N() -> None:

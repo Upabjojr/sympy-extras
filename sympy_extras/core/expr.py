@@ -31,7 +31,7 @@ The methods marked so (``coeff``, ``as_coeff_mul``, ``normal``,
 from __future__ import annotations
 
 from fractions import Fraction
-from typing import AbstractSet, Final, Iterator, Literal, Optional, Protocol, Sequence, Union, overload
+from typing import AbstractSet, Callable, Final, Iterator, Literal, Optional, Protocol, Sequence, Union, overload
 
 import mpmath
 
@@ -1017,6 +1017,13 @@ class Expr(Basic):
             return None
         return None
 
+    def _eval_is_eq(self, other: Expr) -> Optional[bool]:
+        """Whether the node equals ``other``, decided by a rule of its
+        class (SymPy's ``_eval_is_eq`` dispatch), for the equations which
+        the difference of the sides leaves undecided: ``ComplexRootOf``
+        compares algebraic numbers exactly. ``None``: no rule."""
+        return None
+
     @evaluating
     def equals(self, other: ExprLike, failing_expression: bool = False) -> Optional[bool]:
         """Whether ``self - other`` simplifies to zero: SymPy's steps,
@@ -1968,7 +1975,8 @@ class Expr(Basic):
             res = res * exp_polar(newexp)
         return res, n
 
-    def rewrite(self, *args: Union[Basic, FunctionClass, type, str], piecewise: bool = True) -> Expr:
+    def rewrite(self, *args: Union[Basic, FunctionClass, type, str, Callable[..., Basic]], piecewise: bool = True
+                ) -> Expr:
         """``Basic.rewrite``, whose result is an expression; a rewrite into
         a node which is not one (``Piecewise`` into ``ITE``) is
         ``Basic.rewrite(e, ITE)``.

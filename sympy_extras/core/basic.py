@@ -989,30 +989,35 @@ class Basic:
             return self
         return self._evaluated(args)
 
-    def rewrite(self, *args: Union[Basic, FunctionClass, type, str], piecewise: bool = True) -> Basic:
+    def rewrite(self, *args: Union[Basic, FunctionClass, type, str, Callable[..., Basic]], piecewise: bool = True
+                ) -> Basic:
         """SymPy's ``rewrite`` of the node, in terms of the last argument
-        (a class, a function object, a node or a SymPy name such as
-        ``'sqrt'``), the others the classes of the nodes to rewrite
-        (:func:`~sympy_extras.core.rewriting.rewrite`).
+        (a class, a function object, a node, a SymPy name such as
+        ``'sqrt'`` or an evaluating function of
+        :mod:`sympy_extras.functions`, ``exp`` meaning ``Exp``), the others
+        the classes (or evaluating functions) of the nodes to rewrite
+        (:func:`~sympy_extras.core.rewriting.rewrite`). A target which is
+        none of these (a ``lambda``, a function without a class such as
+        ``polarify``) raises ``TypeError`` rather than leaving the node
+        unchanged (:func:`~sympy_extras.core.rewriting.resolve_target`).
 
         Examples
         ========
 
         >>> from sympy_extras.core import Symbol
-        >>> from sympy_extras.functions import Exp, sin
+        >>> from sympy_extras.functions import Exp, exp, sin
         >>> x = Symbol('x')
         >>> sin(x).rewrite(Exp), sin(x).rewrite('exp')
         (-I*(exp(I*x) - exp(-I*x))/2, -I*(exp(I*x) - exp(-I*x))/2)
+        >>> sin(x).rewrite(exp) == sin(x).rewrite(Exp)
+        True
         """
         if not args:
             return self
-        from .rewriting import Pattern, RewriteHints, rewrite
-        patterns: list[Pattern] = []
-        for a in args[:-1]:
-            if isinstance(a, str):
-                raise TypeError('a pattern of rewrite is a class, not %r' % (a,))
-            patterns.append(type(a) if isinstance(a, Basic) else a)
-        return rewrite(self, tuple(patterns), args[-1], RewriteHints(piecewise))
+        from .rewriting import RewriteHints, resolve_pattern, resolve_target, rewrite
+        target = resolve_target(args[-1])
+        patterns = tuple(resolve_pattern(a) for a in args[:-1])
+        return rewrite(self, patterns, target, RewriteHints(piecewise))
 
     def refine(self, assumption: RefineArg = True) -> Basic:
         """The node simplified under the assumption (and the global ones):

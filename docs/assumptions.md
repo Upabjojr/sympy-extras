@@ -25,9 +25,9 @@ spirit of Mathematica's user interface but with Python names:
 | `FindInstance[expr, vars, dom]`    | `find_instance(expr, vars, dom)`              |
 | (no direct counterpart)            | `ask(query, assum)`                           |
 
-Predicates of `sympy.assumptions` such as `Q.prime(n)` are still accepted
-wherever an assumption is expected, for the facts which have no
-mathematical notation.
+Predicates of the core's `Q` such as `Q.prime(n)` (SymPy's, in the
+faces) are still accepted wherever an assumption is expected, for the
+facts which have no mathematical notation.
 
 The modules (`ask`, `refine`, `resolve`, `facts`, `quantifiers`,
 `context`, `sat`, `limits`, `analysis`, `intervals`, `bounds`) are
@@ -57,24 +57,30 @@ examples below use them. The modules ending in `_sympy` (`ask_sympy`,
   `True`, `False` or `None` when the answer cannot be established with the
   available methods. `refine` leaves alone what it cannot decide.
 - **Symbols with old style assumptions** (`Symbol('x', positive=True)`) are
-  taken into account through SymPy's own `ask`.
+  taken into account through the core's own `ask`, which knows the facts
+  of its symbols.
 
 ## Backends
 
-Nothing in SymPy is reimplemented: the module translates the assumptions
-and dispatches to two engines, and the CAD engine is the one of this
-package.
+The module translates the assumptions (`sympy_extras.assumptions.facts`)
+and dispatches to the engines of this package, all of them native: no
+step calls SymPy at run time (the faces convert SymPy's objects to the
+core's and back, and only a node wrapping a SymPy object, made by
+`sympy_extras.interop`, is asked about through SymPy).
 
-1. The assumptions are translated to the equivalent predicates of
-   `sympy.assumptions` (`x > 2` becomes `Q.positive(x - 2)`, and its
-   consequences `Q.positive(x)` and `Q.real(x)` are added). SymPy's `ask`,
-   `refine` and its SAT solver answer everything they can: signs of
-   products and sums, integrality, powers, `re`, `im`, and so on.
+1. The assumptions are translated to the equivalent predicates of the
+   core's `Q` (`x > 2` becomes `Q.positive(x - 2)`, and its consequences
+   `Q.positive(x)` and `Q.real(x)` are added). The core's `ask` and
+   `refine` answer everything they can: the facts of the nodes, the
+   handlers of the predicates and the SAT search over the known facts,
+   ported from SymPy's (`sympy_extras.assumptions.handlers` and
+   `sympy_extras.assumptions.satask`): signs of products and sums,
+   integrality, powers, `re`, `im`, and so on.
 2. What remains undecided and is a Boolean combination of polynomial
    relations with rational coefficients between real variables is decided
    exactly by the cylindrical algebraic decomposition of
    `sympy_extras.polys.cad`: `ask(x**2 - 2*x + 1 >= 0, x > 0)` or
-   `ask(x > 1, x > 2)` are beyond SymPy's predicates but are decided by a
+   `ask(x > 1, x > 2)` are beyond the predicates but are decided by a
    decomposition. Quantified statements are handled by the quantifier
    elimination of the same package.
 
@@ -104,8 +110,10 @@ variables.
    `refine(Abs(sin(x)), (x > 0) & (x < pi))` `sin(x)`, and
    `ask(x*exp(x) > 1, x > 1)` `True`. The module is written on the core
    and takes its expressions (`analysis_sympy` is the face on SymPy's);
-   SymPy's `continuous_domain` and `solveset` are still called for the
-   expressions which are not rational in the variable, and the CAD for a
+   the zeros of the expressions which are not rational in the variable
+   are found by the native transcendental solver
+   (`sympy_extras.solvers.transcendental`), the continuity is checked on
+   the signs of the arguments of the functions, and the CAD solves a
    polynomial assumption which is not a bound.
 
 ```python
@@ -220,11 +228,12 @@ with assumptions. They work in two steps. First every symbol, and every
 subexpression whose sign or nature matters (the base of a fractional
 power, the argument of `Abs`, `log`, `floor`, `atan2`, ...), is decided
 against the assumptions and temporarily replaced by a symbol carrying the
-equivalent assumptions of SymPy's core (`positive`, `integer`, `real`,
-...): SymPy's automatic evaluation, `sympy.refine` and `sympy.simplify`
-then apply unchanged, which is how `log(exp(x))`, `sin(n*pi)`,
-`gamma(x + 1)/gamma(x)` or `log(x) + log(y)` get simplified. Second, what
-SymPy cannot decide is rewritten here with the CAD: relations, `Max` and
+equivalent assumptions of the core (`positive`, `integer`, `real`, ...):
+the core's automatic evaluation, its `refine` and the native `simplify`
+(`sympy_extras.simplify`, ports of SymPy's) then apply unchanged, which
+is how `log(exp(x))`, `sin(n*pi)`, `gamma(x + 1)/gamma(x)` or
+`log(x) + log(y)` get simplified. Second, what those cannot decide is
+rewritten here with the CAD: relations, `Max` and
 `Min`, `atan2`, the conditions of `Piecewise`, and powers and logarithms of
 polynomials whose factors have a known sign (`sqrt(x**2 - 2*x + 1)` is
 `x - 1` when `x > 1`). A result is kept only when it is not larger than the
@@ -347,8 +356,9 @@ Ne(a, 0)
 
 ### Limits and series
 
-`limit` and `series` pass the assumptions on the parameters to SymPy
-and, when a limit still depends on the sign of some expression, compute
+`limit` and `series` pass the assumptions on the parameters to the core's
+`limit` and `series` (as symbols carrying the matching assumptions) and,
+when a limit still depends on the sign of some expression, compute
 each case compatible with the assumptions (a `Piecewise`, like
 Mathematica's `GenerateConditions`).
 
@@ -389,8 +399,9 @@ Piecewise((0, r > 0), (1, Eq(r, 0)), (oo, r < 0))
 
 ### Satisfiability and instances
 
-`satisfiable` combines SymPy's SAT solver, for the Boolean structure, with
-the decomposition, for the polynomial relations, in the lazy way of SMT
+`satisfiable` combines a SAT solver (the native port of SymPy's DPLL2,
+`sympy_extras.logic.dpll2`), for the Boolean structure, with the
+decomposition, for the polynomial relations, in the lazy way of SMT
 solvers: each propositional model is checked against the theory, and a
 witness is returned. A formula satisfiable with nothing to assign gives
 `True` (the SymPy face returns `{True: True}`, as SymPy does): never the

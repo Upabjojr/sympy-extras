@@ -517,10 +517,15 @@ harmonic(n)
 ```
 
 `rsolve` (in `solvers/rsolve.py`) dispatches a recurrence to
-`rsolve_linear`, or solves it when it is multiplicative (`y(n + 2) =
-y(n + 1)*y(n)`, by linear recurrences of the exponents) or a Riccati
-recurrence (`y(n + 1) = (a y(n) + b)/(c y(n) + d)`, by a linear recurrence
-of second order); `rsolve_system` solves systems of linear recurrences with
+`rsolve_linear`, or to the nonlinear methods of
+`solvers/nonlinear_recurrences.py`: periodic recurrences (Lyness' `y(n + 2)
+= (y(n + 1) + 1)/y(n)`, a `Piecewise` in `Mod(n, 5)`), multiplicative ones
+(`y(n + 2) = y(n + 1)*y(n)`, `y(n + 1) = n*y(n)**2`, by linear recurrences
+of the exponents), Riccati recurrences (`y(n + 1) = (a y(n) + b)/(c y(n) +
+d)`, by a linear recurrence of the first or the second order) and maps
+conjugate to powers or Chebyshev polynomials (`y(n + 1) = 2*y(n)**2 - 1`,
+the logistic map at `r = 4`, Newton's iteration for a square root);
+`rsolve_system` solves systems of linear recurrences with
 coefficients rational in `n` (singular leading matrices by the shuffle
 algorithm, a scalar recurrence per component by a cyclic vector, cases where
 a parameter changes the structure), and `rsolve_bivariate` (also `rsolve` on
@@ -1504,7 +1509,8 @@ sympy_extras/
         exponential_diophantine.py  Pillai's equation a**x - b**y = c (Baker–Wüstholz, continued fractions), integer zeros of exponential polynomials (native)
         simplex.py           exact linear programming over QQ with certificates (duality, Farkas, rays), strict inequalities (native)
         recurr.py            linear recurrences: polynomial, hypergeometric (Petkovšek), d'Alembertian (Abramov–Petkovšek) solutions (native)
-        rsolve.py            rsolve: linear, multiplicative and Riccati recurrences; systems of linear recurrences with constant coefficients (native)
+        rsolve.py            rsolve: linear and nonlinear recurrences, recurrences in two indices; systems of linear recurrences (native)
+        nonlinear_recurrences.py  periodic, multiplicative and Riccati recurrences, maps conjugate to powers or Chebyshev polynomials (native)
         diophantine.py       diophantine: SymPy's solver ported, with complete families for quadratic cones and binary forms by Thue (native)
         diophantine_quadratic.py  quadratic equations in three or more unknowns: families over congruence classes, ellipsoids, shifted cones; local obstructions (native)
         diophantine_systems.py diophantine_system, integer_points, linear_system_cases: all the integer solutions of systems of

@@ -503,6 +503,17 @@ def _riccati(equation: Basic, f: AppliedUndef) -> Optional[Basic]:
     # (inside dsolve_linear) is slow to fail on equations without
     # Liouvillian solutions
     solutions = attempt(lambda: special_solutions(linear, w), settings.timeout, native=True)
+    if not solutions:
+        # a single hyperexponential solution, found by an exhaustive search: the second solution is not
+        # hyperexponential, it is u1 times an integral (Kovacic's first case), kept unevaluated when it has
+        # no closed form. dsolve_linear tried that integral twice up to the time limit and gave up:
+        # y' = y + 2*y**2 + c(x), with the rational solution -2*x - 2 - 1/(x - 2), gave no solution after
+        # 274 s (sympy/sympy#32046 DR9)
+        single = attempt(lambda: _single_hyperexponential(linear, w), settings.timeout, native=True)
+        if single is not None:
+            unevaluated = _riccati_with_integral(single, a, b, x)
+            if unevaluated is not None:
+                return Eq(f, unevaluated)
     if not solutions or len(solutions) < 2:
         # one special solution only: the basis of dsolve_linear when it has two (at k = -3, y' = x*y**2
         # - 2*y + 1/(x + 1) has u'' - (1/x - 2)*u' + x*u/(x + 1) = 0, whose only special solution is a
@@ -658,6 +669,66 @@ def _second_solution(u1: Expr, a: Expr, b: Expr, x: Symbol) -> Optional[Expr]:
     if V is None or V == _ZERO:
         return None
     return u1*V
+
+
+def _single_hyperexponential(linear: Expr, w: AppliedUndef) -> Optional[Expr]:
+    """The hyperexponential solution of the second order linear equation
+    ``linear`` in ``w`` when it has exactly one up to constant factors,
+    found by an exhaustive search
+    (:func:`~sympy_extras.solvers.linear_ode.hyperexponential_search`);
+    ``None`` otherwise (none, two, or a search which may have missed
+    one)."""
+    from .linear_ode import LinearOperator, hyperexponential_search
+    found, complete = hyperexponential_search(LinearOperator.from_equation(linear, w))
+    if len(found) != 1 or not complete:
+        return None
+    return found[0]
+
+
+def _rational_and_exponent(u: Expr, x: Symbol) -> Optional[tuple[Expr, Expr]]:
+    """``(R, E)`` with ``u = R*exp(E)`` for a hyperexponential ``u`` written
+    as a product of a rational function and exponentials; ``None`` for
+    another form."""
+    from sympy_extras.core.add import add
+    from sympy_extras.core.mul import Mul, mul
+    rational: list[Expr] = []
+    exponents: list[Expr] = []
+    for factor in (u.args if isinstance(u, Mul) else (u,)):
+        assert isinstance(factor, Expr)
+        if isinstance(factor, Exp):
+            exponents.append(factor.exp)
+        elif isinstance(factor, Pow) and isinstance(factor.base, Exp) and isinstance(factor.exp, Integer):
+            exponents.append(factor.exp*factor.base.exp)
+        elif factor.is_rational_function(x):
+            rational.append(factor)
+        else:
+            return None
+    return _normal(mul(*rational)), expand(add(*exponents))
+
+
+def _riccati_with_integral(u1: Expr, a: Expr, b: Expr, x: Symbol) -> Optional[Expr]:
+    """The general solution ``y1 - C1*w/(a*(1 + C1*V))`` of the Riccati
+    equation whose linear equation has the single hyperexponential solution
+    ``u1`` (:func:`_riccati`): ``y1 = -u1'/(a*u1)`` is its rational solution,
+    ``w = W/u1**2`` with the Wronskian ``W = a*exp(Integral(b))``, and
+    ``V = Integral(w)``, the second solution ``u1*V`` of the linear equation
+    by reduction of order. Only when ``V`` has no closed form, kept
+    unevaluated (with a closed form the basis of :func:`_riccati` writes the
+    solution); ``None`` otherwise."""
+    from sympy_extras.integrals.indefinite import closed_antiderivative
+    from sympy_extras.integrals.integral import Integral
+    from sympy_extras.polys.polytools import factor
+    parts = _rational_and_exponent(u1, x)
+    B = closed_antiderivative(b, x) if b != _ZERO else _ZERO
+    if parts is None or B is None:
+        return None
+    R, E = parts
+    y1 = _normal(-(R.diff(x) + R*E.diff(x))/(a*R))
+    w = a*exp(expand(B - 2*E))/factor(R)**2
+    if closed_antiderivative(w, x) is not None:
+        return None
+    C1 = Symbol('C1')
+    return y1 - C1*w/(a*(1 + C1*Integral(w, x)))
 
 
 def bernoulli_relation(equation: Basic, f: AppliedUndef) -> Optional[Basic]:

@@ -12,8 +12,9 @@ The sample points and the reliable numerical values with which a
 difference is shown not to be identically zero are native too
 (:mod:`sympy_extras.integrals.conditions`, :mod:`sympy_extras._numeric`).
 The questions about predicates go to the
-core's :func:`~sympy_extras.core.ask.ask` (which asks SymPy's ``ask``,
-through the bridge, what it cannot answer). The cylindrical algebraic
+core's :func:`~sympy_extras.core.ask.ask` (its handlers and SAT search
+are native; only a question about a node wrapping a SymPy object goes to
+SymPy's ``ask``, through the bridge). The cylindrical algebraic
 decomposition is native (:func:`sympy_extras.polys.cad.qe.truth_tables`).
 """
 from __future__ import annotations

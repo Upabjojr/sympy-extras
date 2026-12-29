@@ -1906,7 +1906,12 @@ def permute_signs(t: Sequence[int]) -> Iterator[tuple[int, ...]]:
 
 def signed_permutations(t: Sequence[int]) -> Iterator[tuple[int, ...]]:
     """The permutations of ``t`` with the signs of their nonzero entries
-    changed in every way.
+    changed in every way, each tuple once.
+
+    Two permutations which differ only in signs (of ``(1, -1)``: ``(1,
+    -1)`` and ``(-1, 1)``) have the same sign changes, so only the first
+    one is expanded (sympy/sympy#32079 UI5: ``(1, -1)`` gave 8 tuples, 4
+    of them repeated).
 
     Examples
     ========
@@ -1914,8 +1919,15 @@ def signed_permutations(t: Sequence[int]) -> Iterator[tuple[int, ...]]:
     >>> from sympy_extras.solvers.diophantine import signed_permutations
     >>> list(signed_permutations((0, 1)))
     [(0, 1), (0, -1), (1, 0), (-1, 0)]
+    >>> list(signed_permutations((1, -1)))
+    [(1, -1), (-1, -1), (1, 1), (-1, 1)]
     """
+    seen: set[tuple[int, ...]] = set()
     for p in permutations(t):
+        magnitudes = tuple(abs(v) for v in p)
+        if magnitudes in seen:
+            continue
+        seen.add(magnitudes)
         yield from permute_signs(p)
 
 
