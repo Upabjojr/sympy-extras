@@ -3030,6 +3030,15 @@ fn intractable_special(f: Function, args: &[Basic]) -> PolyResult<Option<Basic>>
     })
 }
 
+/// The tractable form of a special function at an argument going to infinity
+/// (`functions/special/_tractable.py:tractable_at_infinity`).
+// WAVE19: owned by special (`functions/special/tractable.rs`, the same
+// signature); this stub gives none. The arms of `intractable_special` for the
+// helpers (`TractableHelper`) are theirs too.
+fn tractable_at_infinity(_e: &Basic, _args: &[Basic], _limitvar: Option<&Basic>) -> PolyResult<Option<Basic>> {
+    Ok(None)
+}
+
 /// `e.rewrite('tractable', deep=True, limitvar=...)` (or `'intractable'`):
 /// the hyperbolic functions in exponentials, the inverse trigonometric and
 /// hyperbolic functions in logarithms, the gamma function as
@@ -3066,6 +3075,10 @@ pub fn rewrite_tractable_at(e: &Basic, limitvar: Option<&Basic>, intractable: bo
             }
         }
         if !intractable {
+            // (the forms at an argument going to infinity first: SymPy's of uppergamma has lowergamma)
+            if let Some(r) = tractable_at_infinity(e, &args, limitvar)? {
+                return Ok(r);
+            }
             if let Some(r) = tractable_special(e, *f, &args, limitvar)? {
                 return Ok(r);
             }
@@ -3145,7 +3158,7 @@ impl SubsSet {
     fn rewrite_of(&self, var: &Basic) -> Option<&Basic> {
         self.rewrites.iter().find(|(k, _)| k == var).map(|(_, r)| r)
     }
-    fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
     fn do_subs(&self, e: &Basic) -> Basic {
@@ -3601,7 +3614,7 @@ fn turns(exponent: &Basic, x: &Basic) -> PolyResult<bool> {
 }
 
 /// The sign of `e` for `x` large enough (`sign`).
-fn gsign(e: &Basic, x: &Basic) -> R {
+pub(crate) fn gsign(e: &Basic, x: &Basic) -> R {
     if yes(e, Predicate::positive) {
         return Ok(Basic::one());
     }

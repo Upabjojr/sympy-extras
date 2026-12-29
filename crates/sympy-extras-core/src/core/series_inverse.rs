@@ -144,6 +144,253 @@ pub(crate) fn approach_side(arg: &Basic, x: &Basic, cdir: &Basic, part: fn(&Basi
     })
 }
 
+thread_local! {
+    /// The sides of the arguments of integer parts being found inside one
+    /// another (Gruntz's sign may expand `floor` again) (`_SIDE_DEPTH`).
+    static SIDE_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The depth put back at the end of the scope, a panic of a time limit
+/// included.
+struct SideDepth(usize);
+
+impl SideDepth {
+    fn deeper() -> SideDepth {
+        let depth: usize = SIDE_DEPTH.with(|d| d.get());
+        SIDE_DEPTH.with(|d| d.set(depth + 1));
+        SideDepth(depth)
+    }
+}
+
+impl Drop for SideDepth {
+    fn drop(&mut self) {
+        SIDE_DEPTH.with(|d| d.set(self.0));
+    }
+}
+
+fn positive_dummy(name: &str) -> Basic {
+    crate::core::symbol::Dummy::new(name, &[(Predicate::positive, true)]).0
+}
+
+/// `d` at `t = s/(1 + s)`, which is in `(0, 1)` for `s > 0`, with the
+/// arguments of its functions in lowest terms (`sqrt(1 - t)` becomes
+/// `sqrt(1/(s + 1))`, which is known positive) (`below_one`).
+pub(crate) fn below_one(d: &Basic, t: &Basic, s: &Basic) -> R {
+    let inside: Basic = div(s, &add(s, &Basic::one())?)?;
+    let moved: Basic = subs(d, t, &inside)?;
+    super::traversal::bottom_up(
+        &moved,
+        &|e| {
+            if crate::core::expr::is_expr(e) {
+                super::methods::normal(e)
+            } else {
+                Ok(e.clone())
+            }
+        },
+        false,
+    )
+}
+
+/// `d` with its `floor` and `ceiling` of an argument with a finite limit at `t
+/// = 0+` replaced by their values next to 0 (constant there), `frac(a)` by `a -
+/// floor(a)`: their derivatives are not known, and `sign(floor(x))` at 1/2 was 1
+/// (`_steps_fixed`).
+fn steps_fixed(d: &Basic, t: &Basic) -> R {
+    let mut rules: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
+    let steps = |n: &Basic| matches!(n.head(), Head::Function(F::Floor | F::Ceiling | F::Frac)) && n.has(t);
+    for node in d.atoms(Some(&steps)) {
+        let a: &Basic = &node.args()[0];
+        let fractional: bool = node.is_function(F::Frac);
+        let rounded: Basic = if fractional {
+            crate::functions::elementary::integers::floor(a)?
+        } else {
+            node.clone()
+        };
+        let value: Basic =
+            match super::series::as_leading_term(&rounded, std::slice::from_ref(t), None, &Basic::one()) {
+                Ok(value) => value,
+                Err(err) if super::series::caught(&err, true, true, true, true) => continue,
+                Err(err) => return Err(err),
+            };
+        if value.has(t) || !yes(&value, Predicate::finite) {
+            continue;
+        }
+        let fixed: Basic = if fractional { sub(a, &value)? } else { value };
+        rules.insert(node, fixed);
+    }
+    Ok(if rules.is_empty() { d.clone() } else { d.xreplace(&rules) })
+}
+
+/// The sign (`1`, `0` or `-1`) of the real `d` for `t > 0` next to 0, `0` when
+/// `d` is 0 there; `None` when it is not known.
+///
+/// The assumptions first (also at `t = s/(1 + s)`, `s > 0`, which is below 1:
+/// `cos(atan2(0, t - 1)/2)`, the real part of `sqrt(t - 1)`, is 0 there), then
+/// the first derivative which does not vanish at 0 (among two), then Gruntz's
+/// sign at `t = 1/u`, `u -> oo`, then the derivatives again (at most five). Not
+/// SymPy's `dir`, which takes the derivatives alone: their loop has no end for
+/// an argument flat at the point (`exp(-1/t)`, every derivative 0: the limit of
+/// `floor(exp(-x))` at `oo` did not return), and a derivative which tends to an
+/// infinity (`floor(x**x)` at 0) or the 0 of a constant argument
+/// (`floor(cos(x)**2 + sin(x)**2)`) raised NotImplementedError
+/// (sympy/sympy#32055 LG21, LF17) (`moving_side`).
+pub fn moving_side(d: &Basic, t: &Basic) -> PolyResult<Option<i64>> {
+    let known = |e: &Basic| -> Option<i64> {
+        if yes(e, Predicate::zero) {
+            Some(0)
+        } else if yes(e, Predicate::extended_positive) {
+            Some(1)
+        } else if yes(e, Predicate::extended_negative) {
+            Some(-1)
+        } else {
+            None
+        }
+    };
+    if !d.has(t) {
+        return Ok(if yes(d, Predicate::zero) { Some(0) } else { None });
+    }
+    let d: Basic = steps_fixed(d, t)?;
+    if !d.has(t) {
+        return Ok(known(&d));
+    }
+    let s: Basic = positive_dummy("s");
+    let below: Basic = below_one(&d, t, &s)?;
+    if let Some(side) = known(&d).or_else(|| known(&below)) {
+        return Ok(Some(side));
+    }
+    if let Some(quick) = derivative_side(&d, t, 2)? {
+        return Ok(Some(quick));
+    }
+    let parts: bool = d.preorder().iter().any(|n| {
+        matches!(
+            n.head(),
+            Head::Function(
+                F::Abs | F::Arg | F::Atan2 | F::Im | F::Re | F::Sign | F::Ceiling | F::Floor | F::Frac
+            )
+        )
+    });
+    if SIDE_DEPTH.with(|depth| depth.get()) < 2 && !parts {
+        let u: Basic = positive_dummy("u");
+        let found: PolyResult<Basic> = {
+            let _depth: SideDepth = SideDepth::deeper();
+            subs(&d, t, &pow(&u, &Basic::negative_one())?)
+                .and_then(|far| super::limits::rewrite_tractable_at(&far, Some(&u), false))
+                .and_then(|far| super::limits::gsign(&far, &u))
+        };
+        match found {
+            Ok(v) if is_number(&v, 1) => return Ok(Some(1)),
+            Ok(v) if is_number(&v, -1) => return Ok(Some(-1)),
+            Ok(_) | Err(PolyError::ZeroDivision(_)) => {}
+            Err(err) if super::series::caught(&err, true, true, true, true) => {}
+            Err(err) => return Err(err),
+        }
+    }
+    derivative_side(&d, t, 5)
+}
+
+/// The sign of `d` next to `t = 0+` from its first derivative which does not
+/// vanish there (`0` when one is identically 0: `d` is constant); `None` when
+/// the first `most` give none (`_derivative_side`).
+fn derivative_side(d: &Basic, t: &Basic, most: i64) -> PolyResult<Option<i64>> {
+    let direction: Basic = match super::series::dir_among(d, t, &Basic::one(), most) {
+        Ok(found) => found,
+        Err(err) if super::series::caught(&err, true, true, true, true) => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    Ok(if is_number(&direction, 0) {
+        Some(0)
+    } else if yes(&direction, Predicate::extended_positive) {
+        Some(1)
+    } else if yes(&direction, Predicate::extended_negative) {
+        Some(-1)
+    } else {
+        None
+    })
+}
+
+/// [`moving_side`] of `e`, which goes to 0 as `x` does, at `x = cdir*t`, `t >
+/// 0` (no direction is the positive one); `None` when `e` is not real there or
+/// its side is not known. (The lines common to `Sign._eval_as_leading_term` and
+/// the rules of `sign` and `frac`.)
+pub(crate) fn side_along(e: &Basic, x: &Basic, cdir: &Basic) -> PolyResult<Option<i64>> {
+    let t: Basic = positive_dummy("t");
+    let step: Basic = if is_number(cdir, 0) { Basic::one() } else { cdir.clone() };
+    let moving: Basic = subs(e, x, &mul(&step, &t)?)?;
+    if !yes(&moving, Predicate::extended_real) {
+        return Ok(None);
+    }
+    moving_side(&moving, &t)
+}
+
+/// The limit of `floor(arg)` (`ceiling` with `up`) at `x = 0` from the side
+/// `cdir` (real), `arg` tending to the finite `arg0`: each of the real and the
+/// imaginary parts of `arg` which comes from below and may be an integer has
+/// `ceiling(p0) - 1` (`floor` of the part from above, or constant, `floor(p0)`;
+/// for `ceiling`, `floor(p0) + 1` from above and `ceiling(p0)` otherwise), where
+/// `floor(a + b*I) = floor(a) + floor(b)*I`. `f_value` is the function at
+/// `arg0`, which is the limit when no part needs another value; `None` when a
+/// side is not known.
+///
+/// Not SymPy's, which compares `arg0` with its floor (an integer only when it is
+/// a number) and takes `arg.dir` as a real sign: `floor(x)` at a symbolic `a` was
+/// `a` and at a real `r` from the left `floor(r)` (`ceiling(r) - 1`),
+/// `floor(log(x))` at -1 was `3*I` (`-1 + 3*I`) (sympy/sympy#32055 LF7, LF15)
+/// (`rounded_one_sided`).
+pub(crate) fn rounded_one_sided(
+    f_value: &Basic,
+    arg: &Basic,
+    arg0: &Basic,
+    x: &Basic,
+    cdir: &Basic,
+    up: bool,
+) -> PolyResult<Option<Basic>> {
+    use crate::functions::elementary::complexes::real_imag_parts;
+    use crate::functions::elementary::integers::{ceiling, floor};
+    let mut t: Basic = positive_dummy("t");
+    let step: Basic = if is_number(cdir, 0) { Basic::one() } else { cdir.clone() };
+    if !yes(&step, Predicate::extended_real) {
+        return Ok(None);
+    }
+    let mut d: Basic = subs(&sub(arg, arg0)?, x, &mul(&step, &t)?)?;
+    if !yes(&d, Predicate::extended_real) {
+        // (in t = s/(1 + s) < 1 the parts of log(t - 1) are log(1 - t) and pi, not log(Abs(t - 1)) and arg(t - 1))
+        let s: Basic = positive_dummy("s");
+        d = below_one(&d, &t, &s)?;
+        t = s;
+    }
+    let parts: Vec<(Basic, Basic, Basic)> = if yes(&d, Predicate::extended_real) {
+        vec![(d, arg0.clone(), Basic::one())]
+    } else {
+        let (real, imaginary) = real_imag_parts(&d)?;
+        vec![(real, re(arg0)?, Basic::one()), (imaginary, im(arg0)?, i())]
+    };
+    let mut pieces: Vec<Basic> = Vec::new();
+    let mut changed: bool = false;
+    for (moving, p0, unit) in &parts {
+        let side: i64 = if is(p0, Predicate::integer) == Some(false) {
+            0
+        } else {
+            match moving_side(moving, &t)? {
+                Some(side) => side,
+                None => return Ok(None),
+            }
+        };
+        let value: Basic = match (up, side) {
+            (true, 1) => add(&floor(p0)?, &Basic::one())?,
+            (true, _) => ceiling(p0)?,
+            (false, -1) => sub(&ceiling(p0)?, &Basic::one())?,
+            (false, _) => floor(p0)?,
+        };
+        changed = changed || side == if up { 1 } else { -1 };
+        pieces.push(mul(unit, &value)?);
+    }
+    Ok(Some(if changed {
+        crate::core::add::add(&pieces)?
+    } else {
+        f_value.clone()
+    }))
+}
+
 /// `1` for a vanishing `arg` which comes from the upper half plane or along
 /// the positive axis, `-1` from the lower one or along the negative axis: the
 /// two sides of a cut along the real axis through 0, with the values on it
@@ -501,6 +748,17 @@ pub fn nseries_of(node: &Basic, f: F, x: &Basic, n: i64, logx: Option<&Basic>, c
                         return add(&res, &mul(&Basic::negative_one(), &pi())?);
                     }
                     return Ok(res);
+                }
+                if matches!(arg0.head(), Head::NaN)
+                    && matches!(
+                        super::series::limit_lite(&arg, x, &Basic::zero())?.head(),
+                        Head::NegativeInfinity
+                    )
+                {
+                    // an argument of several poles (1/x - 1/x**2, nan at 0) going to -oo: the asymptotic series is
+                    // pi/2 - atan(1/arg) whatever the sign, and atan(1/x - 1/x**2) came out as pi/2 + x**2 + ... for
+                    // -pi/2 + x**2 + ... (sympy/sympy#32055 LS11)
+                    return add(&res, &mul(&Basic::negative_one(), &pi())?);
                 }
                 if yes(&add(&Basic::one(), &pow(&arg0, &int(2))?)?, Predicate::negative) {
                     let side: Option<i64> = approach_side(&arg, x, cdir, re)?;

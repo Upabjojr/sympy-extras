@@ -456,6 +456,19 @@ pub fn modulo(a: &Basic, b: &Basic) -> PolyResult<Basic> {
     Ok(node(a, b))
 }
 
+/// `q*frac(p/q)`, which is `p - q*floor(p/q)`, for a modulus `q` free of `x`
+/// and not 0 (`None` otherwise): its leading term and series are those of
+/// `frac`, from the side of the direction (bounded, `AccumBounds(0, 1)`, at an
+/// infinite `p`) (`Mod._floor_form`).
+pub(crate) fn floor_form(e: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    let (p, q) = (&e.args()[0], &e.args()[1]);
+    if q.has(x) || super::expr::is(q, Predicate::zero) != Some(false) {
+        return Ok(None);
+    }
+    let part: Basic = crate::functions::elementary::integers::frac(&mul(&[p.clone(), pow(q, &Basic::negative_one())?])?)?;
+    Ok(Some(mul(&[q.clone(), part])?))
+}
+
 /// The facts (`_eval_facts`).
 pub fn modulo_facts(args: &[Basic]) -> FactList {
     let (p, q) = (facts_of(&args[0]), facts_of(&args[1]));

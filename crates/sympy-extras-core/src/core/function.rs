@@ -1583,6 +1583,10 @@ fn piecewise_derivative(e: &Basic, s: &Basic) -> PolyResult<Basic> {
     crate::functions::elementary::piecewise::piecewise(&derived)
 }
 
+/// The largest integer power of a non-commutative base which [`derivative`]
+/// differentiates by the product rule (`_NONCOMMUTATIVE_POWER`).
+const NONCOMMUTATIVE_POWER: i64 = 64;
+
 /// The derivative of `e` with respect to the symbol `s` (`_derivative`).
 pub fn derivative(e: &Basic, s: &Basic) -> PolyResult<Basic> {
     if e == s {
@@ -1615,6 +1619,31 @@ pub fn derivative(e: &Basic, s: &Basic) -> PolyResult<Basic> {
         }
         Head::Pow => {
             let (b, ex) = (&e.args()[0], &e.args()[1]);
+            if !is_true(b, Predicate::commutative) && b.free_symbols().contains(s) {
+                // a base which does not commute with its derivative: the product
+                // rule on the factors of the power, the derivative of each in its
+                // place; n*b**(n - 1)*db put it last, the derivative of (A +
+                // x*B)**2 was 2*(x*B + A)*B instead of A*B + B*A + 2*x*B**2
+                // (sympy/sympy#32058 SP5)
+                let power: Option<i64> = ex
+                    .as_rational()
+                    .filter(|r| r.is_int())
+                    .and_then(|r| i64::try_from(&numer(r)).ok())
+                    .filter(|n| 0 < *n && *n <= NONCOMMUTATIVE_POWER);
+                let Some(n) = power else {
+                    return Ok(derivative_node(e, &[(s.clone(), 1)]));
+                };
+                let db: Basic = derivative(b, s)?;
+                let mut terms: Vec<Basic> = Vec::new();
+                for j in 0..n {
+                    terms.push(mul(&[
+                        pow(b, &Basic::int(j))?,
+                        db.clone(),
+                        pow(b, &Basic::int(n - 1 - j))?,
+                    ])?);
+                }
+                return add(&terms);
+            }
             if !ex.free_symbols().contains(s) {
                 let inner: Basic = mul(&[ex.clone(), derivative(b, s)?])?;
                 return mul(&[inner, e.clone(), pow(b, &Basic::negative_one())?]);
@@ -1827,13 +1856,24 @@ pub fn diff_orders(e: &Basic, orders: &[(Basic, Basic)]) -> PolyResult<Basic> {
 /// The derivative of `e` with respect to `f(x)` as an independent variable:
 /// the derivatives of `f(x)` are constants. A node which binds a variable of
 /// `f(x)` around it (an integral over `x`) is refused: its derivative is a
-/// functional one (`_derivative_in_function`).
+/// functional one.
+///
+/// A sum, a product or a substitution which applies the function of `f(x)` to
+/// its bound variable (`Sum(f(k), (k, 1, 3))` for `f(2)`) has `f(2)` among its
+/// terms although it does not contain it: a sum or a product over a range of
+/// integers is written term by term and a substitution done, the others are
+/// refused (the derivative was 0, sympy/sympy#32058 SC8)
+/// (`_derivative_in_function`).
 fn derivative_in_function(e: &Basic, f: &Basic) -> PolyResult<Basic> {
     use std::collections::HashMap;
+    let e: &Basic = &replace_where(e, &|node| binds_application(node, f), &|node| {
+        Ok(unbound(node)?.unwrap_or_else(|| node.clone()))
+    })?;
     let mut hidden: Vec<(Basic, Basic)> = Vec::new();
     let of_f = f.free_symbols();
     for node in e.preorder() {
-        if !node.has(f) {
+        let binds: bool = binds_application(&node, f);
+        if !node.has(f) && !binds {
             continue;
         }
         if matches!(node.head(), Head::Derivative) {
@@ -1841,7 +1881,8 @@ fn derivative_in_function(e: &Basic, f: &Basic) -> PolyResult<Basic> {
                 hidden.push((node, super::symbol::Dummy::new("d", &[]).0));
             }
         } else if (matches!(node.head(), Head::Integral)
-            || super::traversal::bound_symbols(&node).iter().any(|s| of_f.contains(s)))
+            || super::traversal::bound_symbols(&node).iter().any(|s| of_f.contains(s))
+            || binds)
             && !hidden.iter().any(|(outer, _)| outer.has(&node))
         {
             return Err(PolyError::NotImplemented(format!(
@@ -1856,6 +1897,67 @@ fn derivative_in_function(e: &Basic, f: &Basic) -> PolyResult<Basic> {
     let inner: Basic = xreplace_evaluated(e, &rule)?;
     let shown: HashMap<Basic, Basic> = hidden.into_iter().map(|(k, v)| (v, k)).collect();
     xreplace_evaluated(&super::subs::subs(&derivative(&inner, &d)?, &d, f)?, &shown)
+}
+
+/// The most terms of a sum or a product which [`unbound`] writes out
+/// (`_UNBOUND_TERMS`).
+const UNBOUND_TERMS: i64 = 1000;
+
+/// Whether `node`, a sum, a product, an integral or a substitution, applies
+/// the function of `f` to arguments with a variable which it binds
+/// (`_binds_application`).
+fn binds_application(node: &Basic, f: &Basic) -> bool {
+    if !matches!(node.head(), Head::Sum | Head::Product | Head::Integral | Head::Subs) {
+        return false;
+    }
+    let Head::Undefined(function) = f.head() else {
+        return false;
+    };
+    let bound: Vec<Basic> = super::traversal::bound_symbols(node);
+    node.preorder().iter().any(|a| {
+        matches!(a.head(), Head::Undefined(g) if g == function) && {
+            let free = a.free_symbols();
+            bound.iter().any(|s| free.contains(s))
+        }
+    })
+}
+
+/// A sum or a product over one range of at most [`UNBOUND_TERMS`] integers
+/// term by term, a substitution done; `None` otherwise (`_unbound`).
+fn unbound(node: &Basic) -> PolyResult<Option<Basic>> {
+    if matches!(node.head(), Head::Subs) {
+        return Ok(Some(substituted(
+            &node.args()[0],
+            node.args()[1].args(),
+            node.args()[2].args(),
+        )?));
+    }
+    if !matches!(node.head(), Head::Sum | Head::Product) {
+        return Ok(None);
+    }
+    let limits = crate::concrete::expr_with_limits::limits(node);
+    let [(i, a, b)] = limits.as_slice() else {
+        return Ok(None);
+    };
+    let (Some(low), Some(high)) = (
+        a.as_rational().filter(|r| r.is_int()).map(numer),
+        b.as_rational().filter(|r| r.is_int()).map(numer),
+    ) else {
+        return Ok(None);
+    };
+    let Some(count) = i64::try_from(&(&high - &low)).ok().filter(|n| (-1..UNBOUND_TERMS).contains(n)) else {
+        return Ok(None);
+    };
+    let mut terms: Vec<Basic> = Vec::new();
+    for v in 0..=count {
+        let at: Basic = Basic::integer(&low + Int::from(v));
+        terms.push(super::subs::subs(&node.args()[0], i, &at)?);
+    }
+    Ok(Some(if matches!(node.head(), Head::Sum) {
+        add(&terms)?
+    } else {
+        mul(&terms)?
+    }))
 }
 
 /// The tree evaluated bottom up with the evaluating functions (`doit`).

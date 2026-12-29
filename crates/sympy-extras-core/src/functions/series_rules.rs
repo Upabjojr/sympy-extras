@@ -327,11 +327,72 @@ fn abs_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>) -> OptR {
     )?)?))
 }
 
-fn sign_rule(f: &Basic, x: &Basic, cdir: &Basic) -> OptR {
+/// The series of `sign(a) = a/|a|` for an argument `a` which is not real for
+/// real `x` and has the finite value `a0 != 0` at 0, with `|a| = sqrt(re(a)**2 +
+/// im(a)**2)`; `None` for a real argument (whose sign is constant near the
+/// point) or parts not known. SymPy's `sign(a0)`, a constant without an order
+/// term, claimed that `sign(1 + I*x)` is 1 (sympy/sympy#32055 LS14;
+/// docs/conventions.md, "Branches, signs and symbolic exponents in series")
+/// (`_complex_sign`).
+fn complex_sign(a: &Basic, a0: &Basic, x: &Basic, n: i64, logx: Option<&Basic>) -> OptR {
+    use crate::functions::elementary::complexes::{im, re};
+    if !yes(a0, Predicate::finite) {
+        return Ok(None);
+    }
+    let real_x: Basic = crate::core::symbol::Dummy::new("x", &[(Predicate::real, true)]).0;
+    let on_real: Basic = crate::core::subs::subs(a, x, &real_x)?;
+    if yes(&on_real, Predicate::extended_real) {
+        return Ok(None);
+    }
+    let imaginary_part: Basic = im(&on_real)?;
+    if yes(&imaginary_part, Predicate::zero) {
+        return Ok(None);
+    }
+    let square: Basic = a2(&pw(&re(&on_real)?, &int(2))?, &pw(&imaginary_part, &int(2))?)?;
+    let modulus: Basic = pw(&square, &Basic::half())?;
+    let unknown: bool = modulus
+        .preorder()
+        .iter()
+        .any(|node| matches!(node.head(), Head::Function(Function::Re | Function::Im)) && node.has(&real_x));
+    if unknown {
+        return Ok(None);
+    }
+    let found: Basic = ns0(&d2(&on_real, &modulus)?, &real_x, n, logx)?;
+    Ok(Some(crate::core::subs::subs(&found, &real_x, x)?))
+}
+
+fn sign_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> OptR {
     let arg0: Basic = arg(f, 0);
     let x0: Basic = subs0(&arg0, x)?;
     if x0 != int(0) {
+        if let Some(found) = complex_sign(&arg0, &x0, x, n, logx)? {
+            return Ok(Some(found));
+        }
         return Ok(Some(crate::core::function::rebuild_evaluated(f, vec![x0])?));
+    }
+    if yes(cdir, Predicate::extended_real) {
+        // the side of a real argument, 0 where it is 0 near the point (not SymPy's, which takes the sign of
+        // arg.dir: sign(floor(x)) at 0 from the right was 1, where floor(x) is 0; sympy/sympy#32055 LF10)
+        if let Some(side) = crate::core::series_inverse::side_along(&arg0, x, cdir)? {
+            return Ok(Some(int(side)));
+        }
+    }
+    if yes(x, Predicate::positive) || *cdir == int(1) {
+        // a complex argument vanishing at 0: sign(c*x**k)*sign(a/(c*x**k)), the second factor going to 1
+        // (sign(x + I*x**2) was 1, sympy/sympy#32055 LS14)
+        let (c, k) = match crate::core::series::leadterm(&arg0, x, logx, &int(0)) {
+            Ok(found) => found,
+            Err(err) if crate::core::series::caught(&err, true, true, false, true) => (int(0), int(0)),
+            Err(err) => return Err(err),
+        };
+        if !c.has(x) && is(&c, Predicate::zero) == Some(false) && yes(&k, Predicate::extended_real) {
+            let quotient: Basic = d2(&arg0, &m2(&c, &pw(x, &k)?)?)?;
+            let unit: Basic = crate::polys::polytools::cancel(&crate::core::function::expand_method(&quotient)?, &[])?;
+            if let Some(found) = complex_sign(&unit, &int(1), x, n, logx)? {
+                let product: Basic = m2(&crate::functions::elementary::complexes::sign(&c)?, &found)?;
+                return Ok(Some(crate::core::function::expand_method(&product)?));
+            }
+        }
     }
     // (SymPy's sign is 1 without a direction, for sign(-x) too)
     let d: Basic = crate::core::series::dir(&arg0, x, &if *cdir != int(0) { cdir.clone() } else { int(1) })?;
@@ -675,6 +736,17 @@ fn round_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic, 
         let bounds: Basic = if up { accum(0, 1)? } else { accum(-1, 0)? };
         return Ok(Some(crate::core::accumbounds::ab_add(&bounds, &s)?));
     }
+    if yes(cdir, Predicate::extended_real) && (arg0 == r || !arg0.free_symbols().is_empty()) {
+        // the side of each part of the argument (not SymPy's arg.dir, which never ends for exp(-1/x) and takes a
+        // complex direction for a real sign; sympy/sympy#32055 LG21, LF15)
+        return match crate::core::series_inverse::rounded_one_sided(&r, &a, &arg0, x, cdir, up)? {
+            Some(found) => Ok(Some(found)),
+            None => Err(PolyError::NotImplemented(format!(
+                "Not sure of the side from which {} tends to {}",
+                a, arg0
+            ))),
+        };
+    }
     if arg0 == r {
         let ndir: Basic = crate::core::series::dir(&a, x, &if *cdir != int(0) { cdir.clone() } else { int(1) })?;
         if yes(&ndir, Predicate::negative) {
@@ -699,8 +771,14 @@ fn frac_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -
         let o: Basic = crate::core::order::order(&pw(x, &int(n))?, &[(x.clone(), int(0))])?;
         return Ok(Some(crate::core::accumbounds::ab_add(&accum(0, 1)?, &o)?));
     }
-    let res: Basic = ns(&s2(&a, &arg0)?, x, n, logx, cdir)?;
+    let distance: Basic = s2(&a, &arg0)?;
+    let res: Basic = ns(&distance, x, n, logx, cdir)?;
     if yes(&r, Predicate::zero) {
+        if yes(cdir, Predicate::extended_real) {
+            if let Some(side) = crate::core::series_inverse::side_along(&distance, x, cdir)? {
+                return Ok(Some(a2(&res, &int(if side == -1 { 1 } else { 0 }))?));
+            }
+        }
         let ndir: Basic = crate::core::series::dir(&a, x, &if *cdir != int(0) { cdir.clone() } else { int(1) })?;
         return Ok(Some(a2(
             &res,
@@ -1063,7 +1141,7 @@ pub fn series_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Ba
             Ok(Some(ns0(&quotient, x, n, logx)?))
         }
         "Abs" => abs_rule(f, x, n, logx),
-        "Sign" => sign_rule(f, x, cdir),
+        "Sign" => sign_rule(f, x, n, logx, cdir),
         "Arg" => arg_rule(f, x, n, logx, cdir),
         "Factorial" => factorial_rule(f, x, n, logx, cdir),
         "PolyGamma" => polygamma_rule(f, x, n, logx, cdir),

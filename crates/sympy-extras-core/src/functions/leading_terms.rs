@@ -230,6 +230,11 @@ fn gamma(f: &Basic, x: &Basic, cdir: &Basic) -> R {
 }
 
 fn polygamma(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
+    if let Some(l) = logx {
+        if let Some(slow) = crate::core::series::on_the_log_scale(f, x, l, cdir)? {
+            return Ok(slow);
+        }
+    }
     let (n, z) = (lead(&arg_of(f, 0), x, None, cdir)?, lead(&arg_of(f, 1), x, None, cdir)?);
     let o: Basic = crate::core::order::order_at_zero(&z, x)?;
     if n == int(0)
@@ -246,7 +251,11 @@ fn polygamma(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
         // terms of a sum once log(x) is a symbol of its own (digamma(3/x) is log(3) - log(x) + o(1)): the
         // limit of 1 - digamma(3*x) + digamma(x) at oo was 1 (SymPy 1.14 too), it is 1 - log(3)
         let (c, ex) = crate::solvers::solvers::as_coeff_exponent(&z, x)?;
-        if yes(&c, Predicate::positive) && ex == n_o {
+        // (and of a coefficient off the real axis, where Stirling's series holds: the limit of
+        // x*(digamma(I*x) - log(x) - I*pi/2) at oo was -oo*I, it is I/2)
+        let off_axis: bool =
+            crate::core::assumptions::is_number(&c) && is(&c, Predicate::extended_real) == Some(false);
+        if (yes(&c, Predicate::positive) || off_axis) && ex == n_o {
             return a2(&log(&c)?, &m2(&n_o, &lx)?);
         }
         return m2(&n_o, &lx);
@@ -270,11 +279,11 @@ fn polygamma(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
     same(f, vec![n, z])
 }
 
-fn digamma(f: &Basic, x: &Basic, k: i64, cdir: &Basic) -> R {
+fn digamma(f: &Basic, x: &Basic, k: i64, logx: Option<&Basic>, cdir: &Basic) -> R {
     lead(
         &crate::functions::special::gamma_functions::polygamma(&int(k), &arg_of(f, 0))?,
         x,
-        None,
+        logx,
         cdir,
     )
 }
@@ -293,6 +302,88 @@ fn zeta(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
     generic(f, x, logx, cdir)
 }
 
+/// The number `c` of a point `c*oo` (`1` for `oo`, `-1` for `-oo`); `None`
+/// for another point
+/// (`functions/special/gamma_functions.py:infinite_direction`).
+// WAVE19: owned by special
+// (`special::gamma_functions::infinite_direction(point: &Basic) -> PolyResult<Option<Basic>>`)
+fn infinite_direction(point: &Basic) -> PolyResult<Option<Basic>> {
+    let infinite = |f: &Basic| matches!(f.head(), Head::Infinity | Head::NegativeInfinity);
+    match point.head() {
+        Head::Infinity => return Ok(Some(int(1))),
+        Head::NegativeInfinity => return Ok(Some(int(-1))),
+        _ => {}
+    }
+    if !point.is_mul() || point.args().iter().filter(|f| infinite(f)).count() != 1 {
+        return Ok(None);
+    }
+    let mut c: Basic = int(1);
+    for f in point.args() {
+        if f.is_function(Function::Sign) && is(&f.args()[0], Predicate::zero) == Some(false) {
+            // (sign(u) is u divided by its modulus: the direction of oo*sign(1 + I) is 1 + I)
+            c = m2(&c, &f.args()[0])?;
+        } else if !infinite(f) {
+            c = m2(&c, f)?;
+        } else if matches!(f.head(), Head::NegativeInfinity) {
+            c = neg(&c)?;
+        }
+    }
+    if !crate::core::assumptions::is_number(&c)
+        || is(&c, Predicate::zero) != Some(false)
+        || !yes(&c, Predicate::finite)
+    {
+        return Ok(None);
+    }
+    Ok(Some(c))
+}
+
+/// Whether `point` is `c*oo` with `|arg(c)| < angle*pi` (`<=` with `closed`:
+/// an exact boundary, `arg(c) = angle*pi` proved, is inside then, a numerical
+/// one outside) (`functions/special/gamma_functions.py:within_sector`).
+// WAVE19: owned by special
+// (`special::gamma_functions::within_sector(point: &Basic, angle: (i64, i64), closed: bool) -> PolyResult<bool>`)
+fn within_sector(point: &Basic, angle: (i64, i64), closed: bool) -> PolyResult<bool> {
+    use crate::core::evalf::{numeric_value, parts, Real};
+    let Some(c) = infinite_direction(point)? else {
+        return Ok(false);
+    };
+    if yes(&c, Predicate::positive) {
+        return Ok(true);
+    }
+    // 60 digits
+    let Some(value) = numeric_value(&c, 200) else {
+        return Ok(false);
+    };
+    let (real, imaginary) = parts(&value);
+    if real == Real::ZERO && imaginary == Real::ZERO {
+        return Ok(false);
+    }
+    let (p, q) = angle;
+    if closed {
+        let size: Basic = crate::functions::elementary::complexes::abs_(
+            &crate::functions::elementary::argument::arg(&c)?,
+        )?;
+        let limit: Basic = m2(&d2(&int(p), &int(q))?, &pi())?;
+        let edge: Basic = crate::core::function::expand_method(&s2(&size, &limit)?)?;
+        if yes(&edge, Predicate::zero) {
+            return Ok(true);
+        }
+    }
+    // (the parts over the larger of them, which a machine number holds)
+    let modulus = |v: &Real| -> Real { if *v < Real::ZERO { -v.clone() } else { v.clone() } };
+    let largest: Real = if modulus(&real) < modulus(&imaginary) {
+        modulus(&imaginary)
+    } else {
+        modulus(&real)
+    };
+    let (u, v): (f64, f64) = (
+        (&real / &largest).to_f64().value(),
+        (&imaginary / &largest).to_f64().value(),
+    );
+    let bound: f64 = p as f64 / q as f64 * std::f64::consts::PI;
+    Ok(v.atan2(u).abs() < bound - 1e-12)
+}
+
 fn erf_like(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic, kind: Function) -> R {
     let arg: Basic = lead(&arg_of(f, 0), x, logx, cdir)?;
     let mut arg0: Basic = subs0(&arg, x)?;
@@ -304,18 +395,34 @@ fn erf_like(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic, kind: Func
             if arg.free_symbols().contains(x) && yes(&arg0, Predicate::zero) {
                 return d2(&m2(&int(2), &arg)?, &sqrt(&pi())?);
             }
+            // not SymPy's (erf((1 + I)*oo) unevaluated): along a ray of |arg(z)| <= pi/4, erf(z) = 1 - erfc(z) tends
+            // to 1, erfc(z) ~ exp(-z**2)/(sqrt(pi)*z) tending to 0 (DLMF 7.12.1), and to -1 along the opposite rays
+            if infinite_direction(&arg0)?.is_some() {
+                if within_sector(&arg0, (1, 4), true)? {
+                    return Ok(int(1));
+                }
+                if within_sector(&neg(&arg0)?, (1, 4), true)? {
+                    return Ok(int(-1));
+                }
+            }
             same(f, vec![arg0])
         }
         Function::Erfc => {
             if yes(&arg0, Predicate::zero) {
                 return Ok(int(1));
             }
-            if matches!(arg0.head(), Head::Infinity) {
-                // (DLMF 7.12.1; SymPy has 0, the value at oo)
+            // (DLMF 7.12.1; SymPy has 0, the value at oo); not SymPy's either (erfc((1 + I)*oo) unevaluated): the
+            // first term of the asymptotic series along the rays of |arg(z)| < 3*pi/4, and 2 along the rays
+            // opposite to those where erf tends to 1
+            let ray: bool = infinite_direction(&arg0)?.is_some() && arg.free_symbols().contains(x);
+            if matches!(arg0.head(), Head::Infinity) || (ray && within_sector(&arg0, (3, 4), false)?) {
                 return d2(
                     &crate::functions::elementary::exponential::exp(&neg(&pw(&arg_of(f, 0), &int(2))?)?)?,
                     &m2(&sqrt(&pi())?, &arg)?,
                 );
+            }
+            if ray && within_sector(&neg(&arg0)?, (1, 4), true)? {
+                return Ok(int(2));
             }
             same(f, vec![arg0])
         }
@@ -331,7 +438,57 @@ fn erf_like(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic, kind: Func
     }
 }
 
+/// The leading term of `li(arg)` for an argument `c*x**k + ...` with `c > 0`
+/// and `k` other than 0: that of `Ei(log(arg))` ([`ei_on_the_log_scale`]);
+/// `None` otherwise (`li_on_the_log_scale`).
+pub(crate) fn li_on_the_log_scale(arg: &Basic, x: &Basic, logx: &Basic, cdir: &Basic) -> PolyResult<Option<Basic>> {
+    let (c, k) = match crate::core::series::leadterm(arg, x, Some(logx), cdir) {
+        Ok(found) => found,
+        Err(err) if crate::core::series::caught(&err, true, true, false, true) => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    if c.has(x) || !yes(&c, Predicate::positive) || !k.as_rational().is_some_and(|v| !v.is_zero()) {
+        return Ok(None);
+    }
+    ei_on_the_log_scale(&log(arg)?, x, logx, cdir)
+}
+
+/// The leading term of `Ei(arg)` for an argument whose leading term is `k*logx
+/// + r`, free of `x` with a rational `k` other than 0 (`Ei(log(1/x))`, which is
+/// `li(1/x)`): `x**k` times the coefficient `exp(-k*logx)*Ei(k*logx + r)`, of
+/// the order of `1/logx` (not SymPy's, which had `Ei(-logx)` itself, a
+/// coefficient of `x**0` growing like `1/x`: the limit of `li(x)*log(x)/x - 1`
+/// at `oo` was -1, it is 0; sympy/sympy#32055 LG1) (`_ei_on_the_log_scale`).
+fn ei_on_the_log_scale(arg: &Basic, x: &Basic, logx: &Basic, cdir: &Basic) -> PolyResult<Option<Basic>> {
+    let expand = crate::core::function::expand_method;
+    // (a symbol of its own for logx, which Gruntz's algorithm gives as -X)
+    let lx: Basic = crate::core::symbol::Dummy::new("logx", &[]).0;
+    let leading: Basic = match lead(arg, x, Some(&lx), cdir) {
+        Ok(found) => found,
+        Err(err) if crate::core::series::caught(&err, true, true, false, true) => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    if leading.has(x) || !leading.has(&lx) {
+        return Ok(None);
+    }
+    let k: Basic = crate::core::expr::coeff(&expand(&leading)?, &lx)?;
+    if !k.as_rational().is_some_and(|v| !v.is_zero()) || expand(&s2(&leading, &m2(&k, &lx)?)?)?.has(&lx) {
+        return Ok(None);
+    }
+    let back: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::from([(lx, logx.clone())]);
+    Ok(Some(crate::core::mul::mul(&[
+        pw(x, &k)?,
+        crate::functions::elementary::exponential::exp(&m2(&neg(&k)?, logx)?)?,
+        crate::functions::special::error_functions::ei(&leading.xreplace(&back))?,
+    ])?))
+}
+
 fn ei(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
+    if let Some(l) = logx {
+        if let Some(on_scale) = ei_on_the_log_scale(&arg_of(f, 0), x, l, cdir)? {
+            return Ok(on_scale);
+        }
+    }
     let x0: Basic = crate::core::limits::limit(&arg_of(f, 0), x, &int(0), "+")?;
     // (no direction is the positive one: the limit of log(x) + expint(1, x) at 0, by Ei(-w) and Gruntz's
     // algorithm, was -EulerGamma - I*pi)
@@ -498,9 +655,20 @@ fn rounding(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic, up: bool) 
         arg0 = limit_dir(&arg, x, re_negative(cdir)?)?;
         r = same(f, vec![arg0.clone()])?;
     }
-    if yes(&arg0, Predicate::finite) {
+    let finite: bool = yes(&arg0, Predicate::finite);
+    if arg0.preorder().iter().any(crate::core::accumbounds::is_bounds) {
+        return if finite { Ok(r) } else { lead(&arg, x, logx, cdir) };
+    }
+    if yes(&arg0, Predicate::infinite) || (!finite && arg0.free_symbols().is_empty()) {
+        return lead(&arg, x, logx, cdir);
+    }
+    if !yes(cdir, Predicate::extended_real) {
+        // (SymPy's rule along a direction off the real axis)
+        if !finite {
+            return lead(&arg, x, logx, cdir);
+        }
         if arg0 == r {
-            let ndir: Basic = crate::core::series::dir(&arg, x, &if *cdir != int(0) { cdir.clone() } else { int(1) })?;
+            let ndir: Basic = crate::core::series::dir(&arg, x, cdir)?;
             if yes(&ndir, Predicate::negative) {
                 return if up { Ok(r) } else { s2(&r, &int(1)) };
             }
@@ -511,7 +679,14 @@ fn rounding(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic, up: bool) 
         }
         return Ok(r);
     }
-    lead(&arg, x, logx, cdir)
+    // a finite point, or one with parameters (not SymPy's, which took the argument itself for a point whose
+    // finiteness is not known: the limit of floor(x) at a was a; sympy/sympy#32055 LF7)
+    crate::core::series_inverse::rounded_one_sided(&r, &arg, &arg0, x, cdir, up)?
+        .ok_or_else(|| side_not_known(&arg, &arg0))
+}
+
+fn side_not_known(arg: &Basic, arg0: &Basic) -> PolyError {
+    not_implemented(format!("Not sure of the side from which {} tends to {}", arg, arg0))
 }
 
 fn frac(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
@@ -524,15 +699,34 @@ fn frac(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
         r = crate::functions::elementary::integers::frac(&one_sided)?;
         arg0 = one_sided;
     }
-    if yes(&arg0, Predicate::finite) {
-        if yes(&r, Predicate::zero) {
-            // (frac(2 - x) + exp(-1/x) had the limit 0 at 0: no direction is the positive one)
-            let ndir: Basic = crate::core::series::dir(&arg, x, &if *cdir != int(0) { cdir.clone() } else { int(1) })?;
-            if yes(&ndir, Predicate::negative) {
-                return Ok(int(1));
+    let real_direction: bool = yes(cdir, Predicate::extended_real);
+    if yes(&arg0, Predicate::finite) && yes(&r, Predicate::zero) {
+        // (frac(2 - x) + exp(-1/x) had the limit 0 at 0: no direction is the positive one)
+        let distance: Basic = s2(&arg, &arg0)?;
+        if real_direction {
+            match crate::core::series_inverse::side_along(&distance, x, cdir)? {
+                Some(-1) => return Ok(int(1)),
+                Some(_) => return lead(&distance, x, logx, cdir),
+                None => {}
             }
-            return lead(&s2(&arg, &arg0)?, x, logx, cdir);
         }
+        let ndir: Basic = crate::core::series::dir(&arg, x, &if *cdir != int(0) { cdir.clone() } else { int(1) })?;
+        if yes(&ndir, Predicate::negative) {
+            return Ok(int(1));
+        }
+        return lead(&distance, x, logx, cdir);
+    }
+    let bounded: bool = arg0.preorder().iter().any(crate::core::accumbounds::is_bounds);
+    if !arg0.free_symbols().is_empty() && !bounded && !yes(&arg0, Predicate::infinite) && real_direction {
+        // a point with parameters: frac(a) = a - floor(a) by the value of floor from the side (not SymPy's, which
+        // took the argument when the point is not known finite: the limit of frac(x) at a was a, and that at a real
+        // r from the left frac(r), which is 0 for an integer r; sympy/sympy#32055 LF7)
+        let at: Basic = crate::functions::elementary::integers::floor(&arg0)?;
+        let below: Basic = crate::core::series_inverse::rounded_one_sided(&at, &arg, &arg0, x, cdir, false)?
+            .ok_or_else(|| side_not_known(&arg, &arg0))?;
+        return s2(&arg0, &below);
+    }
+    if yes(&arg0, Predicate::finite) {
         return Ok(r);
     }
     if matches!(
@@ -541,7 +735,7 @@ fn frac(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
     ) {
         return crate::core::accumbounds::accum_bounds(&int(0), &int(1));
     }
-    if arg0.preorder().iter().any(crate::core::accumbounds::is_bounds) {
+    if bounded {
         // (not SymPy's, which takes the argument: the limit of frac(sin(x)) at oo was AccumBounds(-1, 1))
         return crate::functions::elementary::integers::frac(&arg0);
     }
@@ -803,8 +997,8 @@ pub fn leading_term_rule(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basi
         }
         "Gamma" => gamma(f, x, cdir)?,
         "PolyGamma" => polygamma(f, x, logx, cdir)?,
-        "DiGamma" => digamma(f, x, 0, cdir)?,
-        "TriGamma" => digamma(f, x, 1, cdir)?,
+        "DiGamma" => digamma(f, x, 0, logx, cdir)?,
+        "TriGamma" => digamma(f, x, 1, logx, cdir)?,
         "Zeta" => {
             // Zeta._eval_as_leading_term: at the pole s = 1 the leading term of 1/(s - 1), else SymPy's rule
             match crate::functions::special::zeta_functions::zeta_leading_term_at_pole(f, x, logx, cdir)? {
@@ -859,6 +1053,13 @@ pub fn leading_term_rule(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basi
         }
         "Eis" => {
             // PORTED FROM SYMPY: sympy/functions/special/error_functions.py:_eis._eval_as_leading_term
+            if let Some(l) = logx {
+                // (_eis(log(1/x)) is _eis(-logx), of the order of 1/logx: the limit of li(x)*log(x)/x - 1 at oo,
+                // whose tractable form is log(x)*_eis(log(x)) - 1, was -1; sympy/sympy#32055 LG1)
+                if let Some(slow) = crate::core::series::on_the_log_scale(f, x, l, cdir)? {
+                    return Ok(Some(slow));
+                }
+            }
             let z: &Basic = &f.args()[0];
             let x0: Basic = crate::core::limits::limit(z, x, &Basic::zero(), "+")?;
             if crate::core::expr::is(&x0, crate::core::assumptions::Predicate::zero) != Some(true) {
