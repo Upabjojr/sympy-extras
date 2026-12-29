@@ -81,21 +81,47 @@ def test_exact_equation_check_can_fail() -> None:
     assert check_ode_solution(equation, Eq(x*cos(f) + f**3, C1), f) is False
 
 
-def test_lambert_families_are_given_implicitly() -> None:
+def test_lambert_families_are_given_on_both_real_branches() -> None:
     # sympy/sympy#31275 V245
-    # the principal branch of LambertW alone is not the general solution: the implicit one is
+    # the principal branch of LambertW alone is not the general solution of
+    # x**2 + x/f + log(f) = C1: with log(f) = C1 - x**2 + w, w*exp(w) =
+    # -x*exp(x**2 - C1), whose real solutions are w = LambertW(z) and, for
+    # -1/e <= z < 0, w = LambertW(z, -1): both branches together are the
+    # relation (the ODE round, task OA, makes such relations explicit only
+    # with every real branch)
     equation = (2*x*f + 1)/f + (f - x)/f**2*f.diff(x)
     found = solve_ode(equation, f)
-    assert found == [Eq(x**2 + x/f + log(f), C1)]
-    assert check_ode_solution(equation, found[0], f) is True
+    z = -x*exp(-C1)*exp(x**2)
+    assert found == [Eq(f, exp(C1 - x**2 + LambertW(z))), Eq(f, exp(C1 - x**2 + LambertW(z, -1)))]
+    # each branch at points where it is real (z = -0.087, -0.226, 0.013, -0.135; the branch -1 where z < 0)
+    for solution, real in zip(found, (4, 3)):
+        residual = equation.subs(f, solution.rhs).doit()
+        assert isinstance(residual, Expr)
+        checked = 0
+        for x0, c0 in ((Rational(1, 2), Integer(2)), (Rational(1, 3), Rational(1, 2)), (Rational(-1, 4), Integer(3)),
+                       (Integer(1), Integer(3))):
+            value = complex(solution.rhs.subs({x: x0, C1: c0}).evalf(30))
+            if abs(value.imag) > 1e-25:
+                continue
+            assert abs(complex(residual.subs({x: x0, C1: c0}).evalf(30))) < 1e-20
+            checked += 1
+        assert checked == real
 
 
 def test_homogeneous_coefficients_with_a_logarithm() -> None:
     # sympy/sympy#31275 V246
+    # SymPy's principal branch of LambertW alone loses the real family on
+    # the branch -1; the ODE round (task OA) gives both real branches, which
+    # together are the relation (u - 1)*exp(-u) = K*x in u = log(f/x), for
+    # every real K (C1 = -K; K = 0 is f = E*x), or the relation itself
     equation = f + (x*log(f/x) - 2*x)*f.diff(x)
     found = solve_ode(equation, f)
-    assert len(found) == 1 and not found[0].has(LambertW)
-    assert check_ode_solution(equation, found[0], f) is True
+    assert len(found) == 2
+    principal, lower = (s.rhs for s in found)
+    assert isinstance(principal, Expr) and isinstance(lower, Expr)
+    assert [w.args for w in principal.atoms(LambertW)] == [(w.args[0],) for w in lower.atoms(LambertW)]
+    assert all(len(w.args) == 2 and w.args[1] == -1 for w in lower.atoms(LambertW))
+    assert all(check_ode_solution(equation, s, f) is True for s in found)
 
 
 def test_homogeneous_coefficients_of_degree_three() -> None:

@@ -79,7 +79,6 @@ References
 Examples
 ========
 
->>> import sympy_extras.interop  # SymPy's integrate, dsolve and solve (the *_of_core functions)
 >>> from sympy_extras.core import Function, Symbol
 >>> from sympy_extras.solvers.second_order import dsolve_second_order
 >>> x = Symbol('x')
@@ -322,7 +321,6 @@ def integrating_factor_xy(Phi: Expr, x: Symbol, y: Symbol, p: Symbol) -> Optiona
     Examples
     ========
 
-    >>> import sympy_extras.interop  # SymPy's integrate and dsolve (the *_of_core functions)
     >>> from sympy_extras.core import symbols
     >>> from sympy_extras.solvers.second_order import integrating_factor_xy
     >>> x, y, p = symbols('x y p')
@@ -401,7 +399,6 @@ def integrating_factor_p(Phi: Expr, x: Symbol, y: Symbol, p: Symbol) -> Optional
     Examples
     ========
 
-    >>> import sympy_extras.interop  # SymPy's routes of indefinite, if reached
     >>> from sympy_extras.core import symbols
     >>> from sympy_extras.solvers.second_order import integrating_factor_p
     >>> x, y, p = symbols('x y p')
@@ -559,7 +556,6 @@ def linearize(Phi: Expr, x: Symbol, y: Symbol, p: Symbol) -> Optional[Linearizat
     Examples
     ========
 
-    >>> import sympy_extras.interop  # SymPy's integrate and dsolve (the *_of_core functions)
     >>> from sympy_extras.core import symbols
     >>> from sympy_extras.solvers.second_order import linearize
     >>> x, y, p = symbols('x y p')
@@ -740,7 +736,6 @@ def rectify_symmetries(Phi: Expr, x: Symbol, y: Symbol, p: Symbol, f: AppliedUnd
     Examples
     ========
 
-    >>> import sympy_extras.interop  # SymPy's integrate (the *_of_core functions)
     >>> from sympy_extras.core import Function, symbols
     >>> from sympy_extras.solvers.second_order import rectify_symmetries
     >>> x, y, p = symbols('x y p')
@@ -838,7 +833,6 @@ def dsolve_second_order(equation: Basic, f: AppliedUndef, degree: int = 3,
     Examples
     ========
 
-    >>> import sympy_extras.interop  # SymPy's integrate, dsolve and solve (the *_of_core functions)
     >>> from sympy_extras.core import Function, Symbol
     >>> from sympy_extras.solvers.second_order import dsolve_second_order
     >>> x = Symbol('x')

@@ -33,14 +33,15 @@ The module `sympy_extras.simplify.structure` is native: it works on the
 expressions of the core (`sympy_extras.core`, `sympy_extras.functions`) with
 the polynomials of `sympy_extras.polys` and does not import SymPy. The same
 functions on SymPy expressions are in `sympy_extras.simplify.structure_sympy`,
-which converts through `sympy_extras.interop`; the examples below use it.
+which converts through `sympy_extras.interop`; the examples below are native.
 The numerical steps are native too: the sample points of the region of the
 assumptions (`sympy_extras.integrals.conditions.sample_values`) and the
 reliable values of an expression at them (`sympy_extras._numeric`).
 
 ```python
->>> from sympy import symbols, exp, log, sqrt, sin, cos, atan, asin, acos, pi, Rational, I
->>> from sympy_extras.simplify.structure_sympy import is_zero, canonical_form, ElementaryTower
+>>> from sympy_extras.core import symbols, pi, Rational, I
+>>> from sympy_extras.functions import exp, log, sqrt, sin, cos, atan, asin, acos
+>>> from sympy_extras.simplify.structure import is_zero, canonical_form, ElementaryTower
 >>> x, y = symbols('x y')
 >>> is_zero(sin(x + y) - sin(x)*cos(y) - cos(x)*sin(y))
 True
@@ -155,9 +156,9 @@ for every `x`, the factor `2` being positive.
   answers `False` when the tower proves the two expressions different.
 
 ```python
->>> from sympy import Eq
->>> from sympy_extras.assumptions.ask_sympy import ask
->>> from sympy_extras.assumptions.refine_sympy import simplify
+>>> from sympy_extras.core import Eq
+>>> from sympy_extras.assumptions.ask import ask
+>>> from sympy_extras.assumptions.refine import simplify
 >>> ask(Eq(4*atan(Rational(1, 5)) - atan(Rational(1, 239)), pi/4))
 True
 >>> ask(Eq(log(x**2), 2*log(x)), x > 0), ask(Eq(log(x**2), 2*log(x)))

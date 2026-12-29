@@ -126,6 +126,29 @@ function (see AGENTS.md).
 | [Bell numbers with shifted indices in `limit_seq`](#combinatorial-numbers-in-limits-of-sequences) | `bell(m + j) ~ bell(m)*(m/W(m))**j` where they are factors | none |
 | [Airy functions along a ray off the real axis](#limits-of-special-functions) | 0 or `zoo` with the modulus, as `exp(I*x)*exp(x)` | none |
 | [Sums whose terms vanish beyond the range](#natural-boundaries-in-creative-telescoping) | the recurrence of the natural range, its Fibonacci form | none |
+| [The truncation of a series solution](#the-truncation-of-a-series-solution) | every term below `t**(n + rho_min)`; per class of exponents when they are not real | none |
+| [The constants of a series solution](#the-constants-of-a-series-solution) | the coefficient of `t**rho` at each exponent: `y^(i)(x0)/i!` at an ordinary point | substitute |
+| [Parameters in series solutions](#parameters-in-series-solutions) | generic exponents, cases where a computed term is undefined or two exponents meet | `special_values=False` |
+| [Series solutions at irregular and nonlinear singular points](#series-solutions-at-irregular-and-nonlinear-singular-points) | the formal (or power) series found, `complete=False` | `local_exponential_parts` |
+| [Complex solutions of real linear systems](#complex-solutions-of-real-linear-systems) | real forms: `cos`, `sin` for `exp(+-I*w*x)` | `rewrite('exp')` on the entries |
+| [What `solve_ode_system` returns](#what-solve_ode_system-returns) | always a list of families; relations (first integrals, a quadrature) when not explicit; `[]` for a dependent system | none |
+| [Conditions at singular points and at infinity](#conditions-at-singular-points-and-at-infinity) | the limit of the solution, from the side of the other conditions; periodic parts at infinity must vanish | none |
+| [What `ics` returns](#what-ics-returns) | `[]` only with a proof for linear equations; `nan` cases; free constants kept, renumbered, numeric factors dropped; `NotImplementedError` when not applied | none |
+| [Antiderivatives in a solution with conditions](#antiderivatives-in-a-solution-with-conditions) | from the point of the first condition | none |
+| [Steps and point masses in linear ODEs](#steps-and-point-masses-in-linear-odes) | `x` real, the solution in the sense of distributions, in the family of the right-hand side | `step_form(...).as_piecewise()` |
+| [The Laplace transform method](#the-laplace-transform-method) | initial values at `0-`, the solution on `t > 0`, generic parameters | `solve_ode` for the whole line |
+| [`piecewise_fold` and bound variables](#piecewise_fold-and-bound-variables) | a condition on a bound variable stays inside | none |
+| [Implicit solutions of first order equations](#implicit-solutions-made-explicit) | explicit when every branch solves the equation wherever it is real (both real branches of `LambertW`, the relation kept when the branch -1 cannot be checked; no translates by a period); `asin(y) = C1 + x` stays implicit | `solve_ode(..., explicit=False)`, `dsolve_first_order`: the relation |
+| [Singular solutions of first order equations](#singular-solutions-of-equations-of-higher-degree) | listed after the general solutions, when real somewhere and no member of a family | the first solution only |
+| [Bernoulli's equation with a fractional power](#bernoullis-equation-with-a-fractional-power) | the relation `y**(1 - n) = v` | `y = v**(1/(1 - n))` where `v` is on the branch |
+| [Parameters in special function solutions of linear equations](#parameters-in-special-function-solutions-of-linear-equations) | generic in a symbolic exponent difference; cases of the lattice when it is a known integer, and where the `2F1` at the other point is undefined | substitute the values first |
+| [Which functions write the solutions](#which-functions-write-the-solutions) | named polynomials and elliptic integrals before Liouvillian forms; `1F1` for Laguerre; `W` as a Meijer G | `hyperexpand` |
+| [Second solutions by reduction of order](#second-solutions-by-reduction-of-order) | an elementary part plus the first solution times the special functions | none |
+| [Real forms of complex solutions](#real-forms-of-complex-solutions) | sines and cosines for a real equation | none |
+| [Floats in differential equations](#floats-in-differential-equations) | the rational numbers they store, the solution written back with floats | `nsimplify` the input |
+| [Products of factors, in `dsolve`](#products-of-factors-in-dsolve) | solved when every factor with a derivative is, else `[]`; the zeros of the factors polynomial in `y`, not at poles | solve the factors one by one |
+| [Equations not linear in the leading derivative, in `dsolve_lie`](#equations-not-linear-in-the-leading-derivative) | every branch of the leading derivative, or `[]` | solve one branch `y' = g_k` |
+| [Integro-differential equations](#integro-differential-equations) | `[]` from the symmetry method | none |
 
 ## Undefined points
 
@@ -3708,3 +3731,799 @@ the quotient is `0*zoo`, at a pole of a factorial.
 (n + 1, (n + 1)/(2*n))
 
 ```
+
+## Series solutions of differential equations (ODE round, task OG)
+
+`series_solution` (`sympy_extras.solvers.series_ode`) gives the general
+solution of an ordinary differential equation as a series at a point,
+with `t = x - x0` (`1/x` at `oo`, `-1/x` at `-oo`).
+
+### The truncation of a series solution
+
+When the exponents at the point are real, the series has every term
+below `t**N` and the order term `O(t**N*log(t)**L)` (`L` the highest
+power of the logarithm), with `N = n + rho_min` for the least exponent
+`rho_min`, raised to `rho_max + 1` when that is needed to keep the
+leading term of every solution: at an ordinary point `n = 6` gives
+`O(x**6)`, the Taylor polynomial of degree 5 (SymPy's
+`2nd_power_series_ordinary` drops its last term). Complex exponents, or
+exponents with parameters, cannot be compared: each class `rho` of
+exponents modulo the integers is written `t**rho*(... + O(t**K))` with
+`K = n` (more when another exponent of the class lies further). The
+orders are not checked against the residual by the function: the tests
+substitute the series into the equation and check that the residual
+starts at the right power.
+
+```python
+>>> from sympy_extras.core import Function, Rational, Symbol
+>>> from sympy_extras.solvers.series_ode import series_solution
+>>> x = Symbol('x')
+>>> y = Function('y')(x)
+>>> series_solution(x**2*y.diff(x, 2) + x*y.diff(x) + (x**2 - Rational(1, 4))*y, y)[0].series
+C2*sqrt(x)*(x**4/120 - x**2/6 + 1) + C1*(x**4/24 - x**2/2 + 1)/sqrt(x) + O(x**(11/2))
+>>> series_solution(x**2*y.diff(x, 2) + x*y.diff(x) + y, y, n=4)[0].series
+x**I*(C2 + O(x**4)) + (C1 + O(x**4))/x**I
+
+```
+
+### The constants of a series solution
+
+The constant of the exponent `rho + k` (of a root of the indicial
+polynomial) is the coefficient of `t**(rho + k)` in the solution, the
+coefficient being zero in the other basis series; for the `l`-th
+constant of a repeated exponent it is the coefficient of
+`t**(rho + k)*log(t)**l/l!`. At an ordinary point `C1 = y(x0)`,
+`C2 = y'(x0)`, `C3 = y''(x0)/2`, ...: initial values are the constants.
+For a nonlinear equation at an ordinary point the constants are the
+same Taylor coefficients; at a singular point they are the coefficients
+`c_k` which the equation leaves free.
+
+### Parameters in series solutions
+
+The exponents are grouped for generic values of the parameters (`nu`
+and `-nu` are two classes for Bessel's equation). The isolated values
+at which a computed coefficient is undefined (a denominator
+`P_0(rho + k)` of the terms up to the truncation vanishes) or at which
+the series is no longer general (two exponents coincide) get cases of
+their own, computed again at the value: which values are special
+depends on `n`, since only the computed terms are looked at
+(`special_values=False` turns the cases off).
+
+```python
+>>> nu = Symbol('nu')
+>>> series_solution(x**2*y.diff(x, 2) + x*y.diff(x) + (x**2 - nu**2)*y, y, n=3)[0].series.args[1]
+(C2*(x**2/4 + (1 - x**2/4)*log(x)) + C1*(1 - x**2/4) + O(x**3*log(x)), Eq(nu, 0))
+
+```
+
+### Series solutions at irregular and nonlinear singular points
+
+At an irregular singular point of a linear equation the series of the
+Frobenius form `t**rho*sum(c_k t**k log(t)**l)` are formal (divergent
+in general) and fewer than the order: they are given with
+`complete=False`, the others have exponential parts
+(`sympy_extras.solvers.irregular.local_exponential_parts`). A nonlinear
+equation at a point where it cannot be solved for an analytic highest
+derivative gets its power series solutions by undetermined
+coefficients, kind `'singular'`, with `complete=False` when they have
+fewer constants than the order (the Lane-Emden equation at 0: the
+solutions finite there); no series is given when the leading
+coefficient is restricted to finitely many values (`x*y' = y + y**2`)
+or a coefficient has no solution (a logarithm would be needed).
+Initial values are taken at an ordinary point, or at such a singular
+point, where they set the free coefficients and must agree with the
+coefficients the equation fixes; at a singular point of a linear
+equation they raise `ValueError` (which solutions are finite there is
+not decided).
+
+```python
+>>> from sympy_extras.core import Integer
+>>> series_solution(x**2*y.diff(x) + y - x, y)[0].complete
+False
+>>> lane_emden = y.diff(x, 2) + 2*y.diff(x)/x + y**5
+>>> series_solution(lane_emden, y, ics={y.func(Integer(0)): Integer(1)})[0].series
+1 - x**2/6 + x**4/24 + O(x**6)
+
+```
+
+## Systems of differential equations (ODE round, task OF)
+
+### Complex solutions of real linear systems
+
+The eigenvalues of a real matrix come in conjugate pairs, and so do the
+solutions `exp(I*w*x)*(u + I*v)` of `Y' = A Y`. When neither `A` nor `b`
+contains `I`, `dsolve_system` replaces each such column and its conjugate
+partner by their real and imaginary parts, `exp(...)*(cos(w*x)*u -
+sin(w*x)*v)` and `exp(...)*(sin(w*x)*u + cos(w*x)*v)` (the parts split
+formally, the symbols taken real), which span the same solutions; the
+particular solution is computed from the real matrix. SymPy's `dsolve`
+does the same for constant coefficients. A system with `I` keeps its
+exponentials. `rewrite('exp')` on the entries gives the exponential
+form back.
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.matrices.dense import ExprMatrix
+>>> from sympy_extras.solvers.linear_systems import dsolve_system
+>>> t = Symbol('t')
+>>> dsolve_system(ExprMatrix.from_rows([[1, -1], [1, 1]]), t).fundamental
+ExprMatrix([[exp(t)*cos(t), -exp(t)*sin(t)], [exp(t)*sin(t), exp(t)*cos(t)]])
+
+```
+
+### What `solve_ode_system` returns
+
+`solve_ode_system(equations, functions)` takes SymPy's arguments, but
+its result is always a list of families, where `dsolve` returns one
+family as a list of equations and several as a list of lists: one shape
+is easier to use. A family is an `Eq(f(t), ...)` for every function, in
+the order given, with the constants `C1, C2, ...`, the constants of
+independent components named apart. When the solutions are found only
+implicitly, a family is a list of relations: the first integrals
+`Eq(F(x, y), C1)` alone when the motion along the orbits is not found
+(Lotka–Volterra), or the orbit `Eq(y(t), g(x(t)))` of each branch with the
+time `Eq(C2 + t, Integral(x'(t)/P(x(t), g), t))` when the quadrature has
+no closed form, as `dsolve` writes implicit solutions. A system whose
+equations are dependent (an underdetermined system: some function is
+free) has no family, `[]`, as has a system nothing solves.
+
+```python
+>>> from sympy_extras.core import Eq, Function, Symbol
+>>> from sympy_extras.solvers.ode_systems import solve_ode_system
+>>> t = Symbol('t')
+>>> x, y = Function('x')(t), Function('y')(t)
+>>> solve_ode_system([Eq(x.diff(t), x**2), Eq(y.diff(t), -y**2)], [x, y])
+[[Eq(x(t), 1/(-C1 - t)), Eq(y(t), 1/(-C2 + t))]]
+>>> solve_ode_system([Eq(x.diff(t), x - x*y), Eq(y.diff(t), -y + x*y)], [x, y])
+[[Eq(x(t) + y(t) - log(x(t)) - log(y(t)), C1)]]
+>>> solve_ode_system([Eq(x.diff(t, 2) + y.diff(t), 0), Eq(x.diff(t) + y, 0)], [x, y])
+[]
+
+```
+
+## Initial and boundary value problems (ODE round, task OE)
+
+### Conditions at singular points and at infinity
+
+A condition `y(x0) = v` at a point where the general solution is not
+defined (a singular point of the equation), or at `oo` or `-oo`, is a
+condition on the limit of the solution there; at a finite point from the
+right, or from the left when all the other points of the conditions are
+left of it (the solution is sought between the points). A combination of
+parts which diverge must vanish: `(C1 + sin(x))/x` with `y(0) = 1` is
+`sin(x)/x`, and `y(0) = 2` has no solution. At infinity, parts which
+oscillate without a limit must vanish when they are periodic with a
+common period and linearly independent together with `1` (`C1*sin(x) +
+C2*cos(x)` tends to `0` only for `C1 = C2 = 0`); other oscillating parts
+are not decided (`NotImplementedError`).
+
+```python
+>>> from sympy_extras.core import Function, Symbol, oo
+>>> from sympy_extras.functions import cos
+>>> from sympy_extras.solvers.ode import solve_ode
+>>> x = Symbol('x')
+>>> y = Function('y')
+>>> solve_ode(x*y(x).diff(x) + y(x) - cos(x), y(x), ics={y(0): 1})
+[Eq(y(x), sin(x)/x)]
+>>> solve_ode(x*y(x).diff(x) + y(x) - cos(x), y(x), ics={y(0): 2})
+[]
+>>> solve_ode(y(x).diff(x, 2) + y(x), y(x), ics={y(oo): 0})
+[Eq(y(x), 0)]
+
+```
+
+### What `ics` returns
+
+`solve_ode(ode, y, ics=...)` returns the solutions which satisfy the
+conditions:
+
+- `[]` when none does. For a linear equation this is a proof (its general
+  solution has all the solutions); for a nonlinear one it says that no
+  member of the families found, no limit of a family with one constant as
+  the constant grows, no constant solution, and no member translated by a
+  period of the equation in `y` satisfies them (`y' = cos(y)**2` with
+  `y(0) = pi` has `pi + atan(x)`, which the family `atan(C1 + x)` does not
+  reach);
+- a case `nan` of a `Piecewise` where the parameters take values for
+  which no solution satisfies the conditions (as `solve_equation` gives
+  `nan` cases), and a case for each value at which the solution changes:
+  the eigenvalues of `y'' + k**2*y = 0` with `y(0) = y(pi) = 0` are the
+  integers, a family written `Contains(k, Integers)` (`Contains((k -
+  v)/p, Integers)` for `k = v + p*n`), with the solutions `C1*sin(k*x)`;
+- the constants which the conditions leave free, named `C1, C2, ...` again
+  in each case, and without the numeric factors of their coefficients
+  (`C1*sin(k*x)`, not `2*I*C1*sin(k*x)`); a symbol of the conditions named
+  like a constant stays a parameter;
+- several solutions when the conditions fix the constants of a nonlinear
+  solution in several ways (Clairaut's `y = C1*x + C1**2` with `y(0) = 1`:
+  `C1 = 1` and `C1 = -1`); an implicit solution stays implicit;
+- `NotImplementedError` when a condition cannot be applied (a limit not
+  found, a system not solved, an implicit solution undefined at the point
+  of the condition) or a case fails the check against the conditions; no
+  partial result is returned. Except when the solution of the initial
+  value problem is unique, by the theorem of Picard and Lindelöf (the
+  conditions give `y, ..., y^(n-1)` at one point, where the equation
+  solved for `y^(n)` is analytic): a solution found which satisfies them
+  is then the solution (`y' = y**2 - y - 1` with `y(0) = (1 + sqrt(5))/2`,
+  where the implicit general solution has `log(0)`, is the constant
+  `(1 + sqrt(5))/2`).
+
+With `special_values=False` only the generic solution is returned, without
+the cases of the parameters.
+
+```python
+>>> from sympy_extras.core import Function, Symbol, pi
+>>> from sympy_extras.solvers.ode import solve_ode
+>>> x, k = Symbol('x'), Symbol('k')
+>>> y = Function('y')
+>>> solve_ode(y(x).diff(x, 2) + k**2*y(x), y(x), ics={y(0): 0, y(pi): 0})
+[Eq(y(x), Piecewise((0, Eq(k, 0)), (C1*sin(k*x), Contains(k, Integers)), (0, True)))]
+>>> solve_ode(y(x).diff(x, 2) + y(x), y(x), ics={y(0): 0, y(pi): 1})
+[]
+>>> from sympy_extras.functions import cos
+>>> solve_ode(y(x).diff(x) - cos(y(x))**2, y(x), ics={y(0): pi})
+[Eq(y(x), atan(x) + pi)]
+
+```
+
+### Antiderivatives in a solution with conditions
+
+An indefinite integral `Integral(f(x), x)` in a general solution is no
+function of `x` (its constant is not fixed), so the conditions cannot be
+applied to it; it is rewritten as the definite integral from the point of
+the first condition, `Integral(f(t), (t, x0, x))`, the constants of the
+solution absorbing the difference, and is `0` at `x0`.
+
+```python
+>>> from sympy_extras.core import Function, Symbol
+>>> from sympy_extras.functions import sin
+>>> from sympy_extras.solvers.ode import solve_ode
+>>> x = Symbol('x')
+>>> y = Function('y')
+>>> solve_ode(y(x).diff(x) - sin(sin(x)), y(x), ics={y(0): 0})
+[Eq(y(x), Integral(sin(sin(_t)), (_t, 0, x)))]
+
+```
+
+## The driver and the checkers of ODEs (sympy/sympy#32046)
+
+### The unknown at another argument
+
+An equation in which the unknown `y(x)` also appears at another argument,
+`y(1)`, `y(x - 1)` or `Subs(y'(x), x, 0)`, is a functional, delay or
+boundary value equation, not an ordinary differential equation:
+`solve_ode` returns `[]` for it (no solution found), and `pdsolve_lie`
+does the same for `u(x, 0)` or `u(y, x)` in a PDE. SymPy's `dsolve` takes
+`y(1)` for a coefficient and returns `C1*sin(x) + C2*cos(x) + y(1)` for
+`y'' + y = y(1)`, which solves it only where `C1*sin(1) + C2*cos(1) = 0`.
+The alternative, `y(1)` replaced by an unknown constant `K` and the
+condition `K = y(1)` applied to the solution, would solve the boundary
+value problems among them; it is not done. The checkers substitute the
+solution at the other arguments too, so `check_ode_solution` and
+`check_pde_solution` reject such families. A substitution which gives a
+derivative at `x`, `Subs(Derivative(y(s), s), s, x)`, is done first.
+
+```python
+>>> from sympy_extras.core import Eq, Function, Integer, Symbol
+>>> from sympy_extras.functions import cos, sin
+>>> from sympy_extras.solvers.ode import check_ode_solution, solve_ode
+>>> x, C1, C2 = Symbol('x'), Symbol('C1'), Symbol('C2')
+>>> y = Function('y')
+>>> solve_ode(y(x).diff(x, 2) + y(x) - y(Integer(1)), y(x))
+[]
+>>> check_ode_solution(y(x).diff(x, 2) + y(x) - y(Integer(1)), Eq(y(x), C1 + C2*sin(x - 1)), y(x))
+True
+
+```
+
+### Checking the families of a system
+
+`check_ode_system(equations, family)` checks a family, an `Eq(f(t), ...)`
+for every function; a list of several families one after the other (as
+SymPy's `dsolve` flattens the solutions of a nonlinear system) is checked
+family by family, `False` when one fails (SymPy's `checksysodesol` keeps the
+last equation of each function and checks that one only). A list which is
+not made of such blocks is not decided (`None`), and an equation not
+solved for its function, `Eq(2*x(t), ...)`, is solved for it when it is
+linear in it. As `check_ode_solution`, the answer is `None`, not `True`,
+for a family whose residuals vanish for `t > 0` only (`f = 2*t*log(t) -
+2*t` for `f' = log(t**2)`, wrong by `2*pi*I` for `t < 0`): SymPy answers
+`True` after expanding the logarithms with `force=True`; `False` would
+call a solution on the positive axis no solution.
+
+```python
+>>> from sympy_extras.core import Eq, Function, Symbol
+>>> from sympy_extras.functions import log
+>>> from sympy_extras.solvers.ode_systems import check_ode_system
+>>> t = Symbol('t')
+>>> f, g = Function('f')(t), Function('g')(t)
+>>> print(check_ode_system([f.diff(t) - log(t**2), g.diff(t) - 1], [Eq(f, 2*t*log(t) - 2*t), Eq(g, t)]))
+None
+>>> check_ode_system([f.diff(t) - log(t**2), g.diff(t) - 1], [Eq(f, t*log(t**2) - 2*t), Eq(g, t)])
+True
+
+```
+
+### Initial conditions of a system
+
+`solve_ode_system(equations, functions, ics=...)` takes the conditions as
+SymPy's `dsolve` does (`{x(0): 1, y(t).diff(t).subs(t, 0): 0}`) and returns
+the members of its families which satisfy them, by the rules of `ics` for
+one equation: linear algebra with the cases of the parameters for a family
+affine in its constants (the cases are those of the whole vector, the same
+in every component), the native `solve_system` otherwise; the constants the
+conditions leave free are kept, renamed `C1, C2, ...` in every component;
+`[]` when no member satisfies them (a proof for a linear system);
+`NotImplementedError` when they cannot be applied (a family given by
+relations, as the first integrals of a nonlinear system). The indefinite
+integrals of a solution become definite integrals from the point of the
+first condition, the same integral in every component, before the constants
+are solved for: SymPy solves for them while the integrals are not done and
+evaluates the pieces afterwards with antiderivatives which differ by a
+constant, so its `x(0)` can be `-1/2` for the condition `x(0) = 0`
+(sympy/sympy#32046 DY1). An alternative is to return the general solution
+with the conditions as equations on its constants; this would leave the
+work to the caller.
+
+```python
+>>> from sympy_extras.core import Integer, pi, symbols
+>>> from sympy_extras.functions import cos, sin
+>>> from sympy_extras.solvers.ode_systems import solve_ode_system
+>>> x, y = Function('x'), Function('y')
+>>> solve_ode_system([Eq(x(t).diff(t), sin(t) - y(t)), Eq(y(t).diff(t), x(t) + cos(2*t))], [x(t), y(t)],
+...                  ics={x(Integer(0)): Integer(0), y(Integer(0)): Integer(0)})
+[[Eq(x(t), t*sin(t)/2 - cos(t)/3 + cos(2*t)/3), Eq(y(t), -t*cos(t)/2 + 4*sin(t)*cos(t)/3 + sin(t)/6)]]
+>>> k = symbols('k')
+>>> solve_ode_system([Eq(x(t).diff(t), y(t)), Eq(y(t).diff(t), -k**2*x(t))], [x(t), y(t)],
+...                  ics={x(Integer(0)): Integer(0), x(pi): Integer(0)})[0][0]
+Eq(x(t), Piecewise((0, Eq(k, 0)), (-C1*sin(k*t), Contains(k, Integers)), (0, True)))
+
+```
+
+## Discontinuous and distributional right-hand sides (ODE round, task OC)
+
+### Steps and point masses in linear ODEs
+
+A linear ODE whose right-hand side has `Heaviside`, `DiracDelta` (and its
+derivatives), `sign`, `Abs`, `Min`, `Max` or a `Piecewise` with the
+variable in a condition is solved on the **real line**, with `x` taken
+real (these functions of `x` have no other meaning as distributions), and
+in the sense of distributions: the quadratures of variation of parameters
+are continuous at the jumps and jump by `c` at a mass `c*DiracDelta(x -
+p)` (`sympy_extras.solvers.distributional`), so `y, ..., y^(n-2)` are
+continuous and `y^(n-1)` jumps by the weight of a delta over the leading
+coefficient there (Green's function). A solution which solves the
+equation on each interval but jumps elsewhere is not one: `check_ode_solution`
+rejects it. The value at a jump (`Heaviside(0) = 1/2`) is not part of the
+answer, whose functions are defined almost everywhere.
+
+The answer is written in the family of the right-hand side: with
+`Heaviside` for a right-hand side with `Heaviside` or `DiracDelta`; with
+`Abs` for one with only `sign` and `Abs` when every jump can be written
+so (`sign(x - p)*B(x)` is `B(p + Abs(x - p))` for `B` odd about `p`, and
+`Abs(x - p)*B(x)/(x - p)` when `x - p` divides `B`); as a `Piecewise`
+otherwise. The points must be ordered: numbers, or symbols whose order
+the assumptions decide; otherwise the quadratures stay unevaluated.
+
+```python
+>>> from sympy_extras.core import Function, Symbol
+>>> from sympy_extras.functions import DiracDelta, Heaviside, Piecewise, sign, Abs
+>>> from sympy_extras.solvers.ode import solve_ode
+>>> x = Symbol('x')
+>>> y = Function('y')(x)
+>>> solve_ode(y.diff(x, 2) + y - DiracDelta(x - 1), y)
+[Eq(y(x), C1*sin(x) + C2*cos(x) + sin(x - 1)*Heaviside(x - 1))]
+>>> solve_ode(y.diff(x) + y - Piecewise((1, x < 1), (0, True)), y)
+[Eq(y(x), C1*exp(-x) + Piecewise((1, x < 1), (exp(1 - x), True)))]
+>>> solve_ode(y.diff(x) - sign(x), y), solve_ode(y.diff(x) - Abs(x), y)
+([Eq(y(x), C1 + Abs(x))], [Eq(y(x), C1 + x*Abs(x)/2)])
+
+```
+
+The other way of writing a solution: its step form,
+`step_form(solution, x).as_piecewise()` or `.as_heaviside()`.
+
+### The Laplace transform method
+
+`dsolve_laplace` and `dsolve_laplace_system`
+(`sympy_extras.solvers.laplace_ode`) take the initial values at `0-`, so
+that a delta at `t = 0` acts on them, and give the solution on `t > 0`
+(at `t = 0` too when the right-hand side has no mass there); the
+right-hand side is read on `t >= 0` only. The missing initial values are
+the constants `C1, C2, ...` in the order of the functions and their
+derivatives. The parameters get no cases (the generic solution, as
+SymPy's `inverse_laplace_transform` gives it), and a system must be
+normal (the degree of `det A(s)` the number of initial values): the
+others get `None`. `solve_ode` gives the general solution on the whole
+line, with the cases of the parameters.
+
+```python
+>>> from sympy_extras.solvers.laplace_ode import dsolve_laplace
+>>> t = Symbol('t')
+>>> u = Function('u')(t)
+>>> dsolve_laplace(u.diff(t, 2) + u - DiracDelta(t), u, {u.subs(t, 0): 0, u.diff(t).subs(t, 0): 0})
+Eq(u(t), sin(t))
+
+```
+
+### `piecewise_fold` and bound variables
+
+`piecewise_fold` does not take a `Piecewise` out of a node which binds a
+variable of its conditions (a definite `Integral`, a `Sum`), nor out of
+an indefinite `Integral` of the variable: SymPy's folds
+`Integral(Piecewise((exp(x), x < 1), (0, True)), (x, 0, 2))` into a
+`Piecewise` in `x` whose value is `-1 + exp(2)` for `x < 1`, not `-1 + E`
+(issue #25), and the indefinite one into an antiderivative which jumps
+at 1.
+
+```python
+>>> from sympy_extras.core import Integer
+>>> from sympy_extras.functions import exp
+>>> from sympy_extras.functions.elementary.piecewise import piecewise_fold
+>>> from sympy_extras.integrals.integral import Integral
+>>> piecewise_fold(Integral(Piecewise((exp(x), x < 1), (0, True)), x, Integer(0), Integer(2))).doit()
+-1 + E
+
+```
+
+## First order equations (ODE round, task OA)
+
+### Implicit solutions made explicit
+
+The first order solvers often end with a relation `F(x, y) = C1`:
+`tan(y) = C1 + x` for `y' = cos(y)**2`, `y + log(y) = C1 + log(x)` for
+`y' = y/(x*(1 + y))`. `solve_ode` solves the relation for `y`
+(`solvers.implicit_forms.explicit_forms`) and returns the explicit
+solutions instead **only when every branch solves the equation wherever
+it is real**: each branch is substituted into the equation at real
+points of the variable, the constants and the parameters, of both signs
+and beyond the principal ranges of the inverse functions, and one real
+value with a residual reliably not zero keeps the relation (the
+symbolic check must not refute a branch either). `asin(y) = C1 + x` from
+`y' = sqrt(1 - y**2)` stays implicit: `sin(C1 + x)` solves the equation
+only where `cos(C1 + x) >= 0`, which the relation says and the formula
+would not.
+
+When a branch has the principal `LambertW(z)`, the branch
+`LambertW(z, -1)` (real for `-1/e < z < 0`) is listed after it if it
+passes the same checks: `y' = y/(x*(1 + y))` has `LambertW(C1*x)` and
+`LambertW(C1*x, -1)`. As that branch is real on a narrow region only, up
+to 240 sample points are tried for it; when it fails at a real point it
+is no solution and the principal branch is the whole inversion, and
+when fewer than three points make it real it was not checked and the
+relation stays implicit, as the principal branch alone would not be the
+general solution (`y + (x*log(y/x) - 2*x)*y' = 0` lost its family on the
+branch -1 so, sympy/sympy#31275 V246; it now has both). With
+`solve_ode(..., explicit=False)` the relations are kept as they are:
+`solve_ode_system` keeps its orbits so, as first integrals (the
+Lotka–Volterra orbit `x + y - log(x) - log(y) = C1`). The translates of a branch by a period are not
+listed: `atan(C1 + x)` stands for `atan(C1 + x) + k*pi`, as `solve`
+gives the principal branch of `atan` alone. A relation polynomial of
+degree three or more in `y` (or in the roots of expressions in `y`)
+stays implicit, as the formulas of its roots are longer than it; so does
+every relation when `settings.numerical_checks` is off, as the decision
+is numerical. The constants are tidied: `exp(C1)` becomes `C1`.
+`dsolve_first_order` returns the relation itself.
+
+Known inconsistency: the square of a root kept from SymPy's forms,
+`y = (C1/2 + x/2)**2` for `y' = sqrt(y)`, solves the equation for `x +
+C1 >= 0` only, and is still returned explicitly (it is no relation
+inverted here).
+
+```python
+>>> from sympy_extras.core import Function, Symbol
+>>> from sympy_extras.functions import cos, sqrt
+>>> from sympy_extras.solvers.ode import solve_ode
+>>> x = Symbol('x')
+>>> y = Function('y')(x)
+>>> solve_ode(y.diff(x) - cos(y)**2, y)
+[Eq(y(x), atan(C1 + x))]
+>>> solve_ode(y.diff(x) - y/(x*(1 + y)), y)
+[Eq(y(x), LambertW(C1*x)), Eq(y(x), LambertW(C1*x, -1))]
+
+```
+
+### Singular solutions of equations of higher degree
+
+An equation `F(x, y, y') = 0` of degree two or more in `y'` has, besides
+its general solutions, the singular solutions which no value of the
+constant gives: the envelope of Clairaut's lines `y = C1*x + g(C1)`,
+the lines `y = p0*x + G(p0)` of d'Alembert's equation `y = x*F(y') +
+G(y')` for the roots of `p0 = F(p0)`, the curves of the `p`-discriminant
+(the resultant of `F` and `dF/dp` in `p = y'`) which solve the equation.
+`solve_ode` lists them after the general solutions, each checked where
+it is real (the envelope `sqrt(1 - x**2)` of `y = x*y' + sqrt(1 +
+y'**2)` on `[-1, 1]` only); a curve which is a member of a family (`y =
+0` in `y = C1*(x - C1)**2`) is not listed again. The general solutions of
+d'Alembert's equation are relations `Phi(x, P(x, y)) = C1`, one for each
+branch `y' = P(x, y)` of the equation, made explicit when they can be
+(above).
+
+```python
+>>> solve_ode(y - x*y.diff(x) - y.diff(x)**2, y)
+[Eq(y(x), C1**2 + C1*x), Eq(y(x), -x**2/4)]
+>>> solve_ode(y.diff(x)**2 - 4*y, y)
+[Eq(y(x), (C1 + 2*x)**2/4), Eq(y(x), 0)]
+
+```
+
+### Bernoulli's equation with a fractional power
+
+`y' = P(x)*y + Q(x)*y**n` with `n` a rational number which is no
+integer is solved as the relation `y**(1 - n) = v`, `v` the solution of
+the linear `v' = (1 - n)*(P*v + Q)`: the explicit `y = v**(1/(1 - n))`
+solves the equation only where `v` is on the branch of the power (`v >=
+0` for `n = 1/2`), which the relation says.
+
+```python
+>>> solve_ode(y.diff(x) + y - x*sqrt(y), y)
+[Eq(sqrt(y(x)), C1*exp(-x/2) + x - 2)]
+
+```
+
+## Special function solutions of linear equations (ODE round, task OD)
+
+### Parameters in special function solutions of linear equations
+
+`special_solutions` (`solvers.special`, which `dsolve_linear` and
+`solve_ode` call) writes the solutions of the Bessel, Whittaker and
+Riemann (Gauss) equations. At a singular point the two solutions have
+exponents differing by `lambda`; when `lambda` is a symbol (`1 - c` for
+the Gauss equation, `2*mu` for Whittaker's, `m` for the associated
+Legendre equation), the answer is generic, as Mathematica's: the two
+solutions of the point, `hyper((a, b), (c,), x)` and `x**(1 - c)*hyper((a
+- c + 1, b - c + 1), (2 - c,), x)`, which coincide (or are undefined) at
+the integers `c`; substitute the value first to get the solutions there.
+When `lambda` is a known integer (a logarithmic point: Legendre's equation
+at `x = 1`, Laguerre's and Hermite's equations), the solution of the
+larger exponent there is taken with one at another singular point, and
+where a symbolic parameter makes the two coincide on a lattice, the
+lattice is a case: the second solution of Laguerre's equation is
+Whittaker's `W_{-kappa, 0}(-x)` where `n` is a nonnegative integer (where
+`W_{kappa, 0}(x)` is a multiple of the polynomial), and the second of
+Hermite's equation is the odd `1F1` where `n/2` is a nonnegative integer.
+The solution at the other point has the exponent `(1 + lambda)/2` there,
+except where `1 + lambda` is a nonpositive integer: its `2F1` is not
+defined there, and its limit is the first solution. For Legendre's
+equation (`lambda = 2*n + 1` at infinity) the case is `2*n + 2` a
+nonpositive integer, `n = -1, -3/2, -2, ...`, where the second solution is
+the one of exponent `-n` at infinity: at `n = -1, -2, ...` the solution of
+exponent `n + 1` is the polynomial `legendre(-n - 1, x)`, which is
+`legendre(n, x)`. `solve_ode` adds the isolated values at which a `2F1`
+of one of the branches is undefined (`n = 1/2` and `n = -3/2`, with
+complete elliptic integrals), although the branch which holds there is
+defined.
+
+```python
+>>> from sympy_extras.core import Function, Symbol, symbols
+>>> from sympy_extras.solvers.special import special_solutions
+>>> x = Symbol('x')
+>>> a, b, n = symbols('a b n')
+>>> y = Function('y')(x)
+>>> special_solutions(x*y.diff(x, 2) + (b - x)*y.diff(x) - a*y, y)
+[hyper((a,), (b,), x), x**(1 - b)*hyper((a - b + 1,), (2 - b,), x)]
+>>> special_solutions(x*y.diff(x, 2) + (1 - x)*y.diff(x) + n*y, y)
+[hyper((-n,), (1,), x), Piecewise((meijerg(((), (n + 3/2,)), ((1/2, 1/2), ()), -x)/sqrt(x), Contains(n, Naturals0)), (exp(x)*meijerg(((), (1/2 - n,)), ((1/2, 1/2), ()), x)/sqrt(x), True))]
+>>> special_solutions(y.diff(x, 2) - 2*x*y.diff(x) + 2*n*y, y)
+[hermite(n, x), Piecewise((x*hyper((1/2 - n/2,), (3/2,), x**2), Contains(n/2, Naturals0)), (hyper((-n/2,), (1/2,), x**2), True))]
+
+```
+
+The powers of the linear factors at the singular points are written `c -
+x` at the positive points `c` and `x - c` at the others, so that they are
+positive between the largest singular point below 0 and the smallest
+above: `(1 - x)**(5/12)`, not `(x - 1)**(5/12)`, for the Gauss equation
+on `(0, 1)`.
+
+### Which functions write the solutions
+
+A `2F1` of `(1 - u)/2` whose parameters are those of a classical family is
+written `legendre`, `chebyshevt`, `chebyshevu` (for any parameters),
+`gegenbauer` or `jacobi` (for symbolic ones) of `u`, of the degree `-a`
+(the functions of non-integer degree included); of Euler's two forms of a
+solution (the two exponents at the point sent to 1) the shorter is taken,
+so that the second solution of Chebyshev's equation is `sqrt(1 - x)*sqrt(x
++ 1)*chebyshevu(n - 1, x)`. A `2F1` with numbers which the native
+`hyperexpand` writes with complete elliptic integrals is written so. When
+an equation of the second order has no hyperexponential solution and
+these named functions give both solutions, they are taken before
+Kovacic's algorithm, whose Liouvillian forms of the same solutions
+(`exp(n*log(x + sqrt(x**2 - 1)))`) are longer.
+
+The confluent `1F1` is kept for Kummer's and Laguerre's equations:
+`laguerre(n, x)` and `assoc_laguerre` raise `ValueError` at a non-integer
+`n`, so a solution with a symbolic `n` could not be evaluated after a
+substitution. Whittaker's `W_{kappa, mu}(t)` is written `exp(t/2)*meijerg([],
+[1 - kappa], [mu + 1/2, 1/2 - mu], [], t)` (the Mellin–Barnes integral of DLMF
+§13.16), not `whitw`,
+which has no SymPy counterpart. The parabolic cylinder equations get
+`hermite(nu, s)`, of any index (the native `hermite` takes them all;
+SymPy's raises at negative numbers).
+
+```python
+>>> from sympy_extras.solvers.linear_ode import dsolve_linear
+>>> special_solutions((1 - x**2)*y.diff(x, 2) - 2*x*y.diff(x) + n*(n + 1)*y, y)
+[legendre(n, x), Piecewise(((x + 1)**n*hyper((-n, -n), (-2*n,), 2/(x + 1)), Contains(-2*n - 2, Naturals0)), ((x + 1)**(-n - 1)*hyper((n + 1, n + 1), (2*n + 2,), 2/(x + 1)), True))]
+>>> special_solutions(x*(1 - x**2)*y.diff(x, 2) + (1 - 3*x**2)*y.diff(x) - x*y, y)
+[elliptic_k(x**2), elliptic_k(1 - x**2)]
+>>> dsolve_linear((1 - x**2)*y.diff(x, 2) - x*y.diff(x) + n**2*y, y, special_values=False)
+[chebyshevt(n, x), sqrt(1 - x)*sqrt(x + 1)*chebyshevu(n - 1, x)]
+
+```
+
+### Second solutions by reduction of order
+
+With one solution `y1` known (a polynomial), the second is `y1*Integral(v)`
+for the hyperexponential solution `v` of the reduced equation, whose poles
+at the zeros of `y1` are ordinary points. Their part is integrated by
+Hermite's reduction, `Integral(v) = U*S + Integral(U*T)` with `S, T`
+rational and `U*T` without those poles, and the answer is written as
+`U` times a rational function plus `y1` times the special functions of
+the rest, without a rational content: for Hermite's equation of index 3
+`2*(1 - x**2)*exp(x**2) + sqrt(pi)*(2*x**3 - 3*x)*erfi(x)`, not
+`x**3 - 3*x/2` times a quotient by `8*x**2 - 4` with four terms, and no
+`Ei` at the roots of a Laguerre polynomial.
+
+```python
+>>> dsolve_linear(y.diff(x, 2) - 2*x*y.diff(x) + 6*y, y)
+[x**3 - 3*x/2, 2*(1 - x**2)*exp(x**2) + sqrt(pi)*(2*x**3 - 3*x)*erfi(x)]
+
+```
+
+### Real forms of complex solutions
+
+For an equation whose coefficients do not contain `I`, two solutions
+conjugate to each other (`I` replaced by `-I`) are replaced by their real
+and imaginary parts written with sines and cosines, without a numerical
+factor or a leading minus sign; they are combinations of the solutions, so
+solutions for all the values of the parameters, and real for real ones. A
+pair whose parts still contain `I` is kept.
+
+```python
+>>> dsolve_linear(y.diff(x, 2) + 2*y.diff(x)/x + y, y)
+[cos(x)/x, sin(x)/x]
+
+```
+
+## Nonlinear ODEs of order two and more (ODE round, task OB)
+
+### The order of the reductions
+
+`solve_ode` tries the reductions of `sympy_extras.solvers.nonlinear_ode`
+after the classical hints and the first order solvers and before the point
+symmetries, in a fixed order: the dependent variable missing, an exact
+equation (a first integral), the independent variable missing, the
+inversion `x = 1/t, y = u/t` when it makes the equation autonomous, a
+scaling symmetry. The inversion comes before the scaling: `y'' =
+y**2/x**5` is invariant under both, the inversion gives `u'' = u**2`, the
+scaling an Abel equation. The first reduction which gives a solution is
+taken: `y y'' + y'^2 - 1` is exact and autonomous, and its first integral `y y' - x = C1` gives `y =
++-sqrt(x**2 + 2*C1*x + 2*C2)`, the autonomous reduction the same family in
+another form. Among the first integrals of an exact equation, those whose
+equation is linear come first: `y y''' = y' y''` has `y y'' - y'^2 = C1`
+(multiplier 1) and `y''/y = C1` (multiplier `1/y**2`), and the second gives
+the exponentials `C2*exp(-C1*x) + C3*exp(C1*x)`. Trying every reduction and
+keeping the shortest answer would cost the time of all of them.
+
+```python
+>>> from sympy_extras.core import Function, Symbol
+>>> from sympy_extras.solvers.ode import solve_ode
+>>> t = Symbol('t')
+>>> u = Function('u')(t)
+>>> solve_ode(u*u.diff(t, 2) + u.diff(t)**2 - 1, u)
+[Eq(u(t), sqrt(2*C1*t + 2*C2 + t**2)), Eq(u(t), -sqrt(2*C1*t + 2*C2 + t**2))]
+
+```
+
+### Constants under a root are renamed
+
+An explicit solution in which a constant `C` occurs under a root of the
+constants alone (`sqrt(-1/C1)`, which the inversion of a logarithm gives)
+is written with `C` replaced by `C`, `-C`, `C**2` or `-C**2` taken
+positive, whichever simplifies to the fewest operations, and checked again
+by substitution: `y'' = y y'` gives `-sqrt(2)*C1/tan(sqrt(2)*C1*(C2 +
+x)/2)` rather than a quotient of exponentials in `sqrt(-1/C1)`. The family
+is the same, the constants being arbitrary complex numbers; Mathematica
+writes `sqrt(2)*sqrt(C1)*tan(...)`, without the rename. A constant
+which occurs only in the arguments of exponentials is replaced by
+`log(C)` in the same way: `(C1**2 + exp(2*C1*(C2 + x))/4)*exp(-C1*(C2 +
+x))/C1**2` for the catenary `y y'' = y'^2 + 1`, rather than
+`(exp(2*(C1*exp(C1) + C2 + x)*exp(-C1)) + 4)*exp(-(C2 + x)*exp(-C1))/4`.
+
+```python
+>>> solve_ode(u.diff(t, 2) - u*u.diff(t), u)
+[Eq(u(t), -sqrt(2)*C1/tan(sqrt(2)*C1*(C2 + t)/2))]
+
+```
+
+### Singular solutions are left out
+
+The reductions give the general solution only: the constant solutions `y
+= c` of `y'' = y y'` (from `p = y' = 0`) and the other singular solutions
+are not returned, as in SymPy's `dsolve`.
+
+### Quadratures without an elementary antiderivative
+
+When the quadrature `x = int dy/p(y)` of an autonomous equation has no
+elementary antiderivative, the solution is the implicit relation with the
+unevaluated integral, `Integral(Derivative(y(x), x)/sqrt(2*C1 + y(x)**4),
+x) = C2 + x` for `y'' = 2*y**3` (SymPy's form), not a hypergeometric
+function with the conditions of its convergence; Mathematica writes an
+inverse function of an elliptic integral.
+
+### Roots introduced by squaring
+
+When the reductions invert an implicit relation (`p/sqrt(1 + p**2) = x +
+C1` for the curvature equation `y'' = (1 + y'^2)**(3/2)`), a root is kept
+only when it solves the relation at a quarter at least of the real sample
+points at which it is real: `-X/sqrt(1 - X**2)` solves `p/sqrt(1 + p**2) =
+X` off the real line and at `X = 0` only, and is dropped; `t = X**2` solves
+`sqrt(t) = X` for `X > 0`, and is kept. With the numerical checks off
+(`settings.numerical_checks`) every root is kept.
+
+## First order and linear equations (SymPy #32046, group A)
+
+### Floats in differential equations
+
+A float in a differential equation is the rational number it stores, as
+in the recurrences (above), `apart`, the matrices and `solve`: `dsolve`
+solves the equation of these numbers and writes the numbers of the
+solutions back as floats of the largest precision of the input
+(sympy/sympy#32046 DH5: the characteristic roots of a polynomial with
+float coefficients were not found, and `y'' + 2.0*y' + 1.0*y` gave a
+family without `exp(-x)`). `0.1` is not `1/10`: `y'' + 0.2*y' + 0.01*y`
+has two close exponentials, not `exp(-x/10)` and `x*exp(-x/10)`;
+`nsimplify` the input to solve with the decimal fractions.
+
+```python
+>>> from sympy_extras.core import Float, Function, Symbol
+>>> from sympy_extras.solvers.dsolve import dsolve
+>>> x = Symbol('x')
+>>> g = Function('g')(x)
+>>> dsolve(g.diff(x, 2) + Float(2.0)*g.diff(x) + Float(1.0)*g, g)
+[Eq(g(x), C1*exp(-x) + C2*x*exp(-x))]
+>>> dsolve(g.diff(x, 2) + Float(0.2)*g.diff(x) + Float(0.01)*g, g)
+[Eq(g(x), C1*exp(-0.100000000949766*x) + C2*exp(-0.0999999990502336*x))]
+
+```
+
+### Products of factors in `dsolve`
+
+An equation which is a product is solved factor by factor only when every
+factor with a derivative is solved: the solutions of some of them are no
+general solution (sympy/sympy#32046 DF8: `(y' - y)*(y' - sin(x*y) -
+cos(y))` gave `C1*exp(x)` alone), and the answer is `[]` instead. A
+factor without derivatives adds its zeros `y = r(x)` when it is a
+polynomial in `y` whose roots are found and the whole equation vanishes
+there (not at a pole: `y = x` is no solution of `(y**2 - x**2)*y'/(y -
+x)**2`); the zeros of other factors (`y = k*pi` for `sin(y)`) are not
+given.
+
+```python
+>>> dsolve((g**2 - x**2)*g.diff(x)/(g - x)**2, g)
+[Eq(g(x), -x), Eq(g(x), C1)]
+
+```
+
+### Equations not linear in the leading derivative
+
+`dsolve_lie` solves an equation which is not linear in its leading
+derivative `y^(n)` for it, and each branch `y^(n) = g_k` on its own; the
+answer is the solutions of the branches which solve the equation, `[]`
+when a branch has none. A branch which a family of another branch solves
+where it is real is not solved again: `sin(C1 + x)` solves both `y' =
+sqrt(1 - y**2)` and `y' = -sqrt(1 - y**2)`, and `sin(C1 - x)` would be the
+same family. A single branch is an incomplete answer:
+`y'**(3/2) + 1 = 0` has the two families `C1 + x*(-1 -+ sqrt(3)*I)/2`
+(sympy/sympy#32046 DF4: the reduction by a symmetry kept the first root
+of `y'`). A root which `solve` brings in by squaring and which does not
+solve the equation (`y' = 1` for `sqrt(y') + 1`) is no branch.
+
+### Integro-differential equations
+
+An equation with `y` inside an integral is no differential equation in
+`y`: the symmetry method would take the integral for a parameter, and
+`y' = Integral(y, (x, 0, 1))` gave `x = C1 + Integral(y'/Integral(y, (x,
+0, 1)), x)`, of which only `C1 = -1/2` solves the equation (its
+solutions are `C1*(2*x + 1)`; sympy/sympy#32046 DF3). `dsolve_lie`, and
+so `solve_ode`, return `[]`. A value `y(1)` is a parameter.

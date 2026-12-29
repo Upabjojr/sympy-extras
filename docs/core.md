@@ -133,8 +133,10 @@ substitutions and numerical values.
   `core/assumptions.py` and `assumptions0` shows it.
 * **`Function('f')` returns an `UndefinedFunction` object**, not a class
   (SymPy makes a class per name); `f(x)` is an `AppliedUndef`, whose `func`
-  is `f`. The functions of SymPy which have no class here (`sin`, `exp`,
-  `log`, `gamma`, ...) are reached through `SymPyFunction`:
+  is `f`. The functions of SymPy which have no class here are reached
+  through `SymPyFunction` of `sympy_extras.interop` (`sin`, `exp`, `log`,
+  `gamma`, ... have native classes in `sympy_extras.functions`; the
+  example wraps SymPy's `sin` to show the wrapper):
   `SymPyFunction(sympy.sin)(x)` is an unevaluated node, `doit`, `diff`,
   `evalf` and the assumptions of such a node go through SymPy. This is also
   how `from_sympy` represents them, so that the round trip is exact.

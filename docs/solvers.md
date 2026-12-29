@@ -40,9 +40,9 @@ runs under a time limit (`timeout` argument, 30 s by default) so that the
 solvers always return.
 
 ```python
->>> from sympy import Function, symbols
->>> from sympy_extras.solvers.pde_sympy import pde_symmetries, pdsolve_lie
->>> from sympy_extras.solvers.ode_sympy import dsolve_lie
+>>> from sympy_extras.core import Function, symbols
+>>> from sympy_extras.solvers.pde import pde_symmetries, pdsolve_lie
+>>> from sympy_extras.solvers.ode import dsolve_lie
 >>> x, t = symbols('x t')
 >>> u = Function('u')(x, t)
 >>> heat = u.diff(t) - u.diff(x, 2)
@@ -68,9 +68,9 @@ Eq(u(x, t), C1*exp(-x**2/(4*t))/sqrt(t))
 
 ## Solving with assumptions
 
-`sympy_extras.assumptions.solve_sympy.solve(equations, symbols, assumptions, domain)`
-(the native `sympy_extras.assumptions.solve.solve` takes and returns objects
-of the core) is `Solve` with `Assumptions` and a domain. One unknown with polynomial
+`sympy_extras.assumptions.solve.solve(equations, symbols, assumptions, domain)`
+(on the objects of the core; the face `sympy_extras.assumptions.solve_sympy.solve`
+takes and returns SymPy's) is `Solve` with `Assumptions` and a domain. One unknown with polynomial
 equations and inequalities over the reals goes to the cylindrical
 algebraic decomposition (exact intervals and points with algebraic
 endpoints); otherwise `solveset` or `nonlinsolve` solve the equations,
@@ -79,12 +79,12 @@ dropped or put in a `ConditionSet` according to whether the assumptions
 hold at it, fail, or cannot be decided.
 
 ```python
->>> from sympy import S
->>> from sympy.abc import a, y
->>> from sympy_extras.assumptions.solve_sympy import solve
+>>> from sympy_extras.sets import Reals, Integers
+>>> from sympy_extras.assumptions.solve import solve
+>>> a, y = symbols('a y')
 >>> solve(x**2 - 2, x, x > 0)
 {sqrt(2)}
->>> solve((x**2 - 2 > 0) & (x < 3), x, domain=S.Reals)
+>>> solve((x**2 - 2 > 0) & (x < 3), x, domain=Reals)
 Union(Interval.open(-oo, -sqrt(2)), Interval.open(sqrt(2), 3))
 >>> solve(x**2 - a, x, (x > 0) & (a > 0))
 {sqrt(a)}
@@ -119,14 +119,14 @@ keeps the point when another alternative holds. `Implies`, `Xor` and
 `Equivalent` are read through `And`, `Or` and negated relations.
 
 ```python
->>> from sympy import sqrt
->>> solve((1/x > 1) | (x**2 < 1), x, domain=S.Reals)
+>>> from sympy_extras.core import sqrt
+>>> solve((1/x > 1) | (x**2 < 1), x, domain=Reals)
 Union(Interval.open(-1, 0), Interval.open(0, 1))
->>> solve((1/x > 1) | (x**2 < 1), x, domain=S.Reals, domain_rule='branch')
+>>> solve((1/x > 1) | (x**2 < 1), x, domain=Reals, domain_rule='branch')
 Interval.open(-1, 1)
->>> solve((sqrt(x) > 1) | (x < 0), x, domain=S.Reals)
+>>> solve((sqrt(x) > 1) | (x < 0), x, domain=Reals)
 Interval.open(1, oo)
->>> solve((sqrt(x) > 1) | (x < 0), x, domain=S.Reals, domain_rule='branch')
+>>> solve((sqrt(x) > 1) | (x < 0), x, domain=Reals, domain_rule='branch')
 Union(Interval.open(-oo, 0), Interval.open(1, oo))
 
 ```
@@ -139,12 +139,12 @@ on the sign of its radicand (the principal cube root of a negative
 number is not real), the indexed real root of another polynomial.
 
 ```python
->>> from sympy import I, Eq
+>>> from sympy_extras.core import I, Eq
 >>> solve((x > 1) | Eq(x, I), x)
 Union({I}, Interval.open(1, oo))
->>> solve(x**3 - a > 0, x, domain=S.Reals)
+>>> solve(x**3 - a > 0, x, domain=Reals)
 Union(ConditionSet(x, a >= 0, Interval.open(a**(1/3), oo)), ConditionSet(x, a < 0, Interval.open(-(-a)**(1/3), oo)))
->>> solve(x**3 + x - a > 0, x, domain=S.Reals)
+>>> solve(x**3 + x - a > 0, x, domain=Reals)
 Interval.open(IndexedRoot(-a + x**3 + x, x, 0), oo)
 
 ```
@@ -160,11 +160,11 @@ complex numbers). The decomposition has a time limit, after which the
 solution set is a `ConditionSet`.
 
 ```python
->>> solve(x**4 <= a, x, domain=S.Reals)
+>>> solve(x**4 <= a, x, domain=Reals)
 Union(ConditionSet(x, Eq(a, 0), {0}), ConditionSet(x, a > 0, Interval(-a**(1/4), a**(1/4))))
->>> solve(a*x**3 > 1, x, domain=S.Reals)
+>>> solve(a*x**3 > 1, x, domain=Reals)
 Union(ConditionSet(x, a > 0, Interval.open((1/a)**(1/3), oo)), ConditionSet(x, a < 0, Interval.open(-oo, -(-1/a)**(1/3))))
->>> solve(x**3 - x > a, x, x > 1, domain=S.Reals)
+>>> solve(x**3 - x > a, x, x > 1, domain=Reals)
 Union(ConditionSet(x, (a > 0) & (a < 2*sqrt(3)/9), Interval.open(IndexedRoot(a - x**3 + x, x, 2), oo)), ConditionSet(x, Eq(a, 2*sqrt(3)/9), Interval.open(IndexedRoot(-x**3 + x + 2*sqrt(3)/9, x, 1), oo)), ConditionSet(x, a <= 0, Interval.open(1, oo)), ConditionSet(x, a > 2*sqrt(3)/9, Interval.open(IndexedRoot(a - x**3 + x, x, 0), oo)))
 
 ```
@@ -197,13 +197,14 @@ is a root of one of them at some values of the parameters comes under
 the condition that it is none.
 
 ```python
->>> from sympy import Symbol, Eq, Abs
->>> from sympy.abc import c
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.functions import Abs
+>>> c = symbols('c')
 >>> solve(x**2 - a, x, x > 0)
 ConditionSet(x, Eq(im(a), 0) & (re(a) > 0), {sqrt(a)})
->>> solve(x**2 - a, x, x > 0, domain=S.Reals)
+>>> solve(x**2 - a, x, x > 0, domain=Reals)
 ConditionSet(x, a > 0, {sqrt(a)})
->>> solve(x - c, x, (x > 0) & (x < 1), domain=S.Reals)
+>>> solve(x - c, x, (x > 0) & (x < 1), domain=Reals)
 ConditionSet(x, (c > 0) & (c < 1), {c})
 >>> solve(1/x - a, x, x > 0)
 ConditionSet(x, Eq(im(a), 0) & (re(a) > 0), {1/a})
@@ -224,11 +225,11 @@ on each region where these functions are one expression, each solution
 under the condition on the parameters that it lies in its region:
 
 ```python
->>> solve(Eq(Abs(x) + x, a), x, domain=S.Reals)
+>>> solve(Eq(Abs(x) + x, a), x, domain=Reals)
 Union(ConditionSet(x, Eq(a, 0), Interval.open(-oo, 0)), ConditionSet(x, a >= 0, {a/2}))
->>> solve(Eq(x*Abs(x), a), x, domain=S.Reals)
+>>> solve(Eq(x*Abs(x), a), x, domain=Reals)
 Union(ConditionSet(x, a >= 0, {sqrt(a)}), ConditionSet(x, a < 0, {-sqrt(-a)}))
->>> solve(Eq(x*Abs(x), a), x, x > 1, domain=S.Reals)
+>>> solve(Eq(x*Abs(x), a), x, x > 1, domain=Reals)
 ConditionSet(x, a > 1, {sqrt(a)})
 
 ```
@@ -239,9 +240,9 @@ interval whose lower end is above its upper end at some values of the
 parameters is empty there, as `Interval.Ropen(1, a + 1)` for `a <= 0`):
 
 ```python
->>> solve(Abs(x) > a, x, domain=S.Reals)
+>>> solve(Abs(x) > a, x, domain=Reals)
 Union(ConditionSet(x, a >= 0, Interval.open(a, oo)), ConditionSet(x, a <= 0, Interval.open(-oo, 0)), ConditionSet(x, a > 0, Interval.open(-oo, -a)), ConditionSet(x, a < 0, Interval(0, oo)))
->>> solve(Abs(x - 1) < a, x, domain=S.Reals)
+>>> solve(Abs(x - 1) < a, x, domain=Reals)
 Union(Interval.Ropen(1, a + 1), Interval.open(1 - a, 1))
 
 ```
@@ -255,11 +256,11 @@ absolute values are one expression (the regions may depend on the
 parameter, as for `Abs(x**2 - a)`):
 
 ```python
->>> solve(x**2 - 1 < a, x, domain=S.Reals)
+>>> solve(x**2 - 1 < a, x, domain=Reals)
 ConditionSet(x, a > -1, Interval.open(-sqrt(a + 1), sqrt(a + 1)))
->>> solve(x**2 - a*x < 0, x, domain=S.Reals)
+>>> solve(x**2 - a*x < 0, x, domain=Reals)
 Union(ConditionSet(x, a > 0, Interval.open(0, a)), ConditionSet(x, a < 0, Interval.open(a, 0)))
->>> solve(Abs(x**2 - 1) < a, x, domain=S.Reals)
+>>> solve(Abs(x**2 - 1) < a, x, domain=Reals)
 Union(ConditionSet(x, (a > 0) & (a < 1), Interval.open(-1, -sqrt(1 - a))), ConditionSet(x, (a > 0) & (a < 1), Interval.open(sqrt(1 - a), 1)), ConditionSet(x, Eq(a, 1), Interval.open(-1, 0)), ConditionSet(x, Eq(a, 1), Interval.open(0, 1)), ConditionSet(x, a > 0, Interval.Ropen(1, sqrt(a + 1))), ConditionSet(x, a > 0, Interval.Lopen(-sqrt(a + 1), -1)), ConditionSet(x, a > 1, Interval.open(-1, 1)))
 
 ```
@@ -275,11 +276,11 @@ solution sets; with several parameters they are the signs of the
 coefficients and of the discriminant as they are:
 
 ```python
->>> solve(a*x < 1, x, domain=S.Reals)
+>>> solve(a*x < 1, x, domain=Reals)
 Union(ConditionSet(x, Eq(a, 0), Reals), ConditionSet(x, a > 0, Interval.open(-oo, 1/a)), ConditionSet(x, a < 0, Interval.open(1/a, oo)))
->>> solve(a*x**2 - 1 < 0, x, domain=S.Reals)
+>>> solve(a*x**2 - 1 < 0, x, domain=Reals)
 Union(ConditionSet(x, a <= 0, Reals), ConditionSet(x, a > 0, Interval.open(-1/sqrt(a), 1/sqrt(a))))
->>> solve((a - 1)*x**2 + a*x + 1 > 0, x, domain=S.Reals)
+>>> solve((a - 1)*x**2 + a*x + 1 > 0, x, domain=Reals)
 Union(ConditionSet(x, (a >= 1) & (a <= 2), Interval.open(-1, oo)), ConditionSet(x, (a > 1) & (a < 2), Interval.open(-oo, -1/(a - 1))), ConditionSet(x, a >= 2, Interval.open(-oo, -1)), ConditionSet(x, a > 2, Interval.open(-1/(a - 1), oo)), ConditionSet(x, a < 1, Interval.open(-1, -1/(a - 1))))
 
 ```
@@ -289,7 +290,7 @@ empty as well, where the two together are a plain condition on the
 parameter (an interval without a condition keeps the convention above):
 
 ```python
->>> solve(x**2 - Abs(x) - a > 0, x, x >= 0, domain=S.Reals)
+>>> solve(x**2 - Abs(x) - a > 0, x, x >= 0, domain=Reals)
 Union(ConditionSet(x, (a > -1/4) & (a < 0), Interval.Ropen(0, 1/2 - sqrt(a + 1/4))), ConditionSet(x, Eq(a, -1/4), Interval.Ropen(0, 1/2)), ConditionSet(x, Eq(a, -1/4), Interval.open(1/2, oo)), ConditionSet(x, a > -1/4, Interval.open(sqrt(a + 1/4) + 1/2, oo)), ConditionSet(x, a < -1/4, Interval(0, oo)))
 
 ```
@@ -303,13 +304,13 @@ a multiple of `pi/n`, is then read from a numerical value), and the
 statement is a condition on the parameter:
 
 ```python
->>> solve(x**3 - a, x, x > 0, domain=S.Reals)
+>>> solve(x**3 - a, x, x > 0, domain=Reals)
 ConditionSet(x, a > 0, {a**(1/3)})
->>> solve(x**3 - a, x, x < 0, domain=S.Reals)
+>>> solve(x**3 - a, x, x < 0, domain=Reals)
 ConditionSet(x, a < 0, {-(-a)**(1/3)})
->>> solve(x**3 - a, x, x >= 1, domain=S.Reals)
+>>> solve(x**3 - a, x, x >= 1, domain=Reals)
 ConditionSet(x, a >= 1, {a**(1/3)})
->>> solve(x**4 - a, x, x < 0, domain=S.Reals)
+>>> solve(x**4 - a, x, x < 0, domain=Reals)
 ConditionSet(x, a > 0, {-a**(1/4)})
 
 ```
@@ -320,11 +321,11 @@ with `t < 0` or `w > t**2`), and the conditions on one parameter are
 the intervals of their solution set:
 
 ```python
->>> solve(x**3 - a, x, x > a, domain=S.Reals)
+>>> solve(x**3 - a, x, x > a, domain=Reals)
 Union(ConditionSet(x, (a > 0) & (a < 1), {a**(1/3)}), ConditionSet(x, a < -1, {-(-a)**(1/3)}))
->>> solve(x**2 - a, x, x < a - 1, domain=S.Reals)
+>>> solve(x**2 - a, x, x < a - 1, domain=Reals)
 Union(ConditionSet(x, a > 3/2 - sqrt(5)/2, {-sqrt(a)}), ConditionSet(x, a > sqrt(5)/2 + 3/2, {sqrt(a)}))
->>> solve(x**2 - 1, x, x > a, domain=S.Reals)
+>>> solve(x**2 - 1, x, x > a, domain=Reals)
 Union(ConditionSet(x, a < -1, {-1}), ConditionSet(x, a < 1, {1}))
 
 ```
@@ -335,9 +336,9 @@ its solutions are met with the region by cases on the order of the ends
 (`sympy_extras.solvers.transcendental.restricted_to`):
 
 ```python
->>> solve(x**2 < 4, x, x < a, domain=S.Reals)
+>>> solve(x**2 < 4, x, x < a, domain=Reals)
 Union(ConditionSet(x, (a <= 2) & (a > -2), Interval.open(-2, a)), ConditionSet(x, a > 2, Interval.open(-2, 2)))
->>> solve(a*x < 1, x, x > a, domain=S.Reals)
+>>> solve(a*x < 1, x, x > a, domain=Reals)
 Union(ConditionSet(x, (a > -1) & (a < 0), Interval.open(a, oo)), ConditionSet(x, (a > 0) & (a < 1), Interval.open(a, 1/a)), ConditionSet(x, Eq(a, 0), Interval.open(0, oo)), ConditionSet(x, a <= -1, Interval.open(1/a, oo)))
 
 ```
@@ -352,11 +353,11 @@ the second by functions of the first, and so on
 parameters are bounded before the unknowns, within the assumptions.
 
 ```python
->>> solve([x**2 + y**2 <= 1, x + y >= 1], [x, y], domain=S.Reals)
+>>> solve([x**2 + y**2 <= 1, x + y >= 1], [x, y], domain=Reals)
 ConditionSet((x, y), (x >= 0) & (x <= 1) & (y >= 1 - x) & (y <= sqrt(1 - x**2)), ProductSet(Reals, Reals))
->>> solve([x**2 + y**2 < a], [x, y], domain=S.Reals)
+>>> solve([x**2 + y**2 < a], [x, y], domain=Reals)
 ConditionSet((x, y), (a > 0) & (x < sqrt(a)) & (x > -sqrt(a)) & (y < sqrt(a - x**2)) & (y > -sqrt(a - x**2)), ProductSet(Reals, Reals))
->>> solve([x**2 + y**2 <= 0], [x, y], domain=S.Reals)
+>>> solve([x**2 + y**2 <= 0], [x, y], domain=Reals)
 {(0, 0)}
 
 ```
@@ -365,7 +366,7 @@ Inequalities which are not polynomial are solved when every unknown but
 one is bounded by functions of the unknowns before it:
 
 ```python
->>> from sympy import exp, symbols
+>>> from sympy_extras.functions import exp
 >>> m, n = symbols('m n', integer=True)
 >>> solve([exp(m) < n, n < 10], [m, n])
 ConditionSet((m, n), (n < 10) & (n > exp(m)) & (m < log(10)), ProductSet(Integers, Integers))
@@ -375,15 +376,15 @@ ConditionSet((m, n), (n < 10) & (n > exp(m)) & (m < log(10)), ProductSet(Integer
 ### The cases of the parameters
 
 `solve` gives the generic solutions, like `Solve`: `{b/a}` for `a*x = b`.
-Over the reals (`domain=S.Reals`, or a statement which makes the unknown
+Over the reals (`domain=Reals`, or a statement which makes the unknown
 real) the values of the parameters at which the leading coefficient of a
 polynomial equation vanishes are a case of their own:
 
 ```python
->>> from sympy.abc import b
->>> solve(a*x - b, x, domain=S.Reals)
+>>> b = symbols('b')
+>>> solve(a*x - b, x, domain=Reals)
 Union(ConditionSet(x, Eq(a, 0) & Eq(b, 0), Reals), ConditionSet(x, Ne(a, 0), {b/a}))
->>> solve(a*x**2 + x + 1, x, domain=S.Reals)
+>>> solve(a*x**2 + x + 1, x, domain=Reals)
 Union(ConditionSet(x, (a <= 1/4) & Ne(a, 0), {-sqrt(1 - 4*a)/(2*a) - 1/(2*a), sqrt(1 - 4*a)/(2*a) - 1/(2*a)}), ConditionSet(x, Eq(a, 0), {-1}))
 
 ```
@@ -400,7 +401,7 @@ Union(ConditionSet(x, Eq(a, 0) & Eq(b, 0), Complexes), ConditionSet(x, Ne(a, 0),
 {b/a}
 >>> solve([a*x + y - 1, x + a*y - 1], [x, y], cases=True)
 Union(ConditionSet((x, y), Eq(a, 1), {(1 - y, y)}), ConditionSet((x, y), Ne(a + 1, 0), {(1/(a + 1), 1/(a + 1))}))
->>> solve(x**2 <= a, x, domain=S.Reals, cases=True)
+>>> solve(x**2 <= a, x, domain=Reals, cases=True)
 ConditionSet(x, a >= 0, Interval(-sqrt(a), sqrt(a)))
 
 ```
@@ -422,7 +423,7 @@ always is, since the written solution `1/(a + 1)` needs it even when the
 equations imply it. The cases may overlap, and their number depends on the
 order of the variables.
 
-Over the reals (`domain=S.Reals`; the parameters are real too), with
+Over the reals (`domain=Reals`; the parameters are real too), with
 inequalities as well, they are the cells of a cylindrical decomposition
 with the parameters first (`sympy_extras.polys.cad.cylindrical_sympy.cylindrical_cases`):
 the conditions bound the first parameter by numbers and the next ones by
@@ -449,12 +450,12 @@ many, by the completion procedure of Contejean and Devie
 (`sympy_extras.solvers.integers`). See [docs/reduce.md](reduce.md).
 
 ```python
->>> from sympy import exp, sin, cos, Eq, S
+>>> from sympy_extras.functions import sin, cos
 >>> solve(exp(2*x) - 3*exp(x) + 2, x, x > 0)
 {log(2)}
 >>> solve(Eq(sin(x) + cos(x), 1), x, (x > 0) & (x < 3))
 {pi/2}
->>> solve(Eq(3*x + 5*y, 22), [x, y], (x >= 0) & (y >= 0), domain=S.Integers)
+>>> solve(Eq(3*x + 5*y, 22), [x, y], (x >= 0) & (y >= 0), domain=Integers)
 {(4, 2)}
 
 ```
@@ -521,10 +522,31 @@ SymPy lacks:
   Gauss hypergeometric equations are recognised through the invariant
   of the normal form `z'' = r z` under `t = a (x - c)**k` and Möbius
   transformations, and solved with `besselj`/`bessely`
-  (`besseli`/`besselk`), Whittaker's `M` written with `hyper`, and
-  `2F1`. Airy, parabolic cylinder, Hermite, Kummer, Legendre and
-  Chebyshev equations with symbolic parameters are all covered. This is
-  the "solutions through Mellin transforms" of Mathematica's notes.
+  (`besseli`/`besselk`), Whittaker's `M` written with `hyper` and `W`
+  with `meijerg` (`whittaker_w`), and `2F1` at any three singular points
+  (two solutions also at a logarithmic point: the second at another
+  singular point), after the quadratic transformation `t = (x - c)**2`
+  for a symmetric invariant with more points. Airy, parabolic cylinder,
+  Hermite, Kummer, Laguerre, Legendre, associated Legendre, Chebyshev,
+  Gegenbauer and Jacobi equations with symbolic parameters are all
+  covered, and the solutions are written with `hermite`, `legendre`,
+  `chebyshevt`, `chebyshevu`, `gegenbauer`, `jacobi` and the complete
+  elliptic integrals where they are such (`elliptic_k(x**2)` and
+  `elliptic_k(1 - x**2)`); see [Special function solutions of linear
+  equations](conventions.md#special-function-solutions-of-linear-equations-ode-round-task-od)
+  for the choices. This is the "solutions through Mellin transforms" of
+  Mathematica's notes. A solution with these functions is checked by
+  their own differential equations (`solvers.special_check`), which
+  `solve_ode` uses: the derivatives of `hyper`, `meijerg` or `legendre`
+  are functions of shifted parameters, which `simplify` does not reduce.
+- **Second solutions and real forms** (`dsolve_linear`): the second
+  solution from a polynomial one is integrated by Hermite's reduction at
+  the zeros of the first, so that it comes out as an elementary part
+  plus the first solution times `erfi`, `Ei` or logarithms (`2*(1 -
+  x**2)*exp(x**2) + sqrt(pi)*(2*x**3 - 3*x)*erfi(x)` for Hermite's
+  equation of index 3); two conjugate complex solutions of a real
+  equation are replaced by their real and imaginary parts (`cos(x)/x`
+  and `sin(x)/x`, not `exp(-I*x)/x` and `exp(I*x)/x`).
 - **Systems** `Y' = A(x) Y + b(x)` (`sympy_extras.solvers.linear_systems`):
   a cyclic vector turns the system into a scalar equation solved by the
   same machinery, rational solutions by Barkatou's method, variation of
@@ -533,8 +555,8 @@ SymPy lacks:
 `linear_ode`, `factorization`, `irregular` and `special` are native
 (core expressions, the native polynomials, roots, number fields, linear
 algebra and simplification); their SymPy faces are `linear_ode_sympy`,
-`factorization_sympy`, `irregular_sympy` and `special_sympy`, which the
-examples below use. The quadratures come from the native verified
+`factorization_sympy`, `irregular_sympy` and `special_sympy`; the
+examples below are native. The quadratures come from the native verified
 indefinite integration (`sympy_extras.integrals.indefinite.closed_antiderivative`,
 an integral it cannot do left as the unevaluated
 `sympy_extras.integrals.integral.Integral`); the last resort on the
@@ -545,21 +567,17 @@ relations of Beke's method are solved by the native port of SymPy's
 `solve` (`sympy_extras.solvers.solvers.solve_system`).
 
 ```python
->>> from sympy import Matrix, Function
->>> from sympy.abc import n
->>> from sympy_extras.solvers.special_sympy import special_solutions
->>> from sympy_extras.solvers.linear_systems_sympy import dsolve_linear_system
+>>> from sympy_extras.matrices import ExprMatrix
+>>> from sympy_extras.solvers.special import special_solutions
+>>> from sympy_extras.solvers.linear_systems import dsolve_linear_system
+>>> n = symbols('n')
 >>> y = Function('y')(x)
 >>> special_solutions(y.diff(x, 2) + x*y, y)
 [sqrt(x)*besselj(1/3, 2*x**(3/2)/3), sqrt(x)*besselj(-1/3, 2*x**(3/2)/3)]
 >>> special_solutions(x**2*y.diff(x, 2) + x*y.diff(x) + (x**2 - n**2)*y, y)
 [besselj(n, x), bessely(n, x)]
->>> dsolve_linear_system(Matrix([[1/x, 1], [0, 1/x]]), x)
-[Matrix([
-[x],
-[0]]), Matrix([
-[x**2],
-[   x]])]
+>>> dsolve_linear_system(ExprMatrix.from_rows([[1/x, 1], [0, 1/x]]), x)
+[ExprMatrix([[x], [0]]), ExprMatrix([[x**2], [x]])]
 
 ```
 
@@ -594,15 +612,16 @@ the left factor a solution of `R(y) = z` by variation of parameters,
 with the integrals left unevaluated when SymPy cannot evaluate them.
 
 ```python
->>> from sympy import Function
->>> from sympy_extras.solvers.linear_ode_sympy import LinearOperator, gcrd, lclm, dsolve_linear
->>> from sympy_extras.solvers.factorization_sympy import factor_operator, right_factor, left_factor
->>> D = LinearOperator([0, 1], x)
->>> A = LinearOperator([-x, 0, 1], x)          # Airy: y'' - x y
->>> B = LinearOperator([1, 1/x, 1], x)         # Bessel of order 0
+>>> from sympy_extras.core import Integer
+>>> from sympy_extras.solvers.linear_ode import LinearOperator, gcrd, lclm, dsolve_linear
+>>> from sympy_extras.solvers.factorization import factor_operator, right_factor, left_factor
+>>> zero, one = Integer(0), Integer(1)
+>>> D = LinearOperator([zero, one], x)
+>>> A = LinearOperator([-x, zero, one], x)          # Airy: y'' - x y
+>>> B = LinearOperator([one, 1/x, one], x)          # Bessel of order 0
 >>> F = factor_operator(B*A)
 >>> F.factors, F.irreducible
-([LinearOperator([1, 1/x, 1], x), LinearOperator([-x, 0, 1], x)], [True, True])
+((LinearOperator([1, 1/x, 1], x), LinearOperator([-x, 0, 1], x)), (True, True))
 >>> F.expand() == B*A
 True
 >>> right_factor((D - LinearOperator([1/x], x))*A, 2) == A
@@ -611,10 +630,10 @@ True
 True
 >>> gcrd(A*D, B*D)
 LinearOperator([0, 1], x)
->>> lclm(D - LinearOperator([1], x), D).coefficients
-[0, -1, 1]
+>>> lclm(D - LinearOperator([one], x), D).coefficients
+(0, -1, 1)
 >>> y = Function('y')(x)
->>> equation = ((D - LinearOperator([1], x))*A)(y)
+>>> equation = ((D - LinearOperator([one], x))*A)(y)
 >>> equation
 x*y(x) - x*Derivative(y(x), x) - y(x) - Derivative(y(x), (x, 2)) + Derivative(y(x), (x, 3))
 >>> len(dsolve_linear(equation, y))
@@ -641,8 +660,8 @@ antiderivative, and a few special types of two and three equations.
 The module is native: it takes and returns the `ExprMatrix` of core
 expressions, with the native scalar solvers, polynomials, linear algebra
 (over the field of rational functions) and simplification; its SymPy face
-`linear_systems_sympy`, which the examples below use, keeps the API on
-SymPy matrices. The antiderivatives of rational functions are native
+`linear_systems_sympy` keeps the API on SymPy matrices; the examples below
+are native. The antiderivatives of rational functions are native
 (`rational_integral`: `ratint_ratpart` and `ratint_logpart` of
 `integrals.risch.rationaltools`, with the native `RootSum` of
 `polys.rootoftools`). SymPy's `integrate` (Liouville's formula, variation
@@ -686,25 +705,36 @@ fundamental matrix, SymPy's `linodesolve` of a matrix `A = g'(x) M` with
 - **Inhomogeneous systems**: a rational particular solution first, then
   variation of constants `Y = Phi Integral(Phi^-1 b)` by Cramer's rule, with
   `det Phi` from Liouville's formula.
+- **Real forms**: a real system (no `I` in `A` or `b`) gets a real
+  fundamental matrix, the real and imaginary parts of the columns
+  `exp(I*w*x)*(u + I*v)` with a conjugate partner: `cos(x), sin(x)` for
+  `exp(I*x), exp(-I*x)`. SymPy's `dsolve` does the same for constant
+  coefficients.
+- **Coefficients which are not rational** (`cos(x)`, `exp(x)`,
+  `sqrt(x)`, where the cyclic vectors and the rational solutions do not
+  apply): block triangular systems, split by the strongly connected
+  components of the graph of the coefficients, are solved block after
+  block (`exp(Integral(a))` for a block of one function); a matrix which
+  commutes with its antiderivative `B` gives `exp(B)` by Putzer's
+  algorithm. The `reduction` of the result is `None`.
 
 ```python
->>> from sympy import Matrix, symbols, simplify, exp
->>> from sympy_extras.solvers.linear_systems_sympy import dsolve_system, rational_system_solutions
->>> A = Matrix([[0, 1], [2/x**2, 0]])
+>>> from sympy_extras.functions import exp
+>>> from sympy_extras.simplify.simplify import simplify
+>>> from sympy_extras.solvers.linear_systems import dsolve_system, rational_system_solutions
+>>> A = ExprMatrix.from_rows([[0, 1], [2/x**2, 0]])
 >>> S = dsolve_system(A, x)
 >>> S.fundamental
-Matrix([[1/x, x**2], [-1/x**2, 2*x]])
+ExprMatrix([[1/x, x**2], [-1/x**2, 2*x]])
 >>> S.complete
 True
->>> rational_system_solutions(Matrix([[-1/x, 0], [1, 0]]), x)
-[Matrix([
-[0],
-[1]])]
->>> b = Matrix([2*exp(-x), 3*x])
->>> S = dsolve_system(Matrix([[-2, 1], [1, -2]]), x, b)
->>> residual = S.particular.diff(x) - Matrix([[-2, 1], [1, -2]])*S.particular - b
->>> residual.applyfunc(simplify).T
-Matrix([[0, 0]])
+>>> rational_system_solutions(ExprMatrix.from_rows([[-1/x, 0], [1, 0]]), x)
+[ExprMatrix([[0], [1]])]
+>>> b = ExprMatrix.from_rows([[2*exp(-x)], [3*x]])
+>>> S = dsolve_system(ExprMatrix.from_rows([[-2, 1], [1, -2]]), x, b)
+>>> residual = S.particular.diff(x) - ExprMatrix.from_rows([[-2, 1], [1, -2]])*S.particular - b
+>>> residual.applyfunc(simplify).transpose()
+ExprMatrix([[0, 0]])
 
 ```
 
@@ -715,6 +745,65 @@ and large coefficients; Barkatou's companion block diagonal form for
 systems that decompose; exponential solutions computed on the system
 itself (the generalised exponents of a system); and the local data at
 irregular points (formal solutions, Stokes phenomena).
+
+## Systems of differential equations written as equations
+
+`sympy_extras.solvers.ode_systems` (native; the face `ode_systems_sympy`)
+takes a system with SymPy's calling convention, `solve_ode_system([Eq(x(t).diff(t),
+y(t)), ...], [x(t), y(t)])`, with equations of any order which need not
+be solved for the derivatives, and returns a list of families (one list of
+`Eq(f(t), ...)` per branch, or relations when the solutions are implicit).
+SymPy's `dsolve` rejects most of these systems: equations of order two
+with a forcing term, systems not in normal form, differential-algebraic
+systems, nonlinear systems beyond a few types.
+
+- **Linear systems** (any coefficients): while the leading matrix of the
+  highest derivatives is singular, a function appearing without
+  derivatives is eliminated through its equation, or a vector of the left
+  kernel of the leading matrix combines the equations into one of lower
+  order (row reduction of a matrix of differential operators). Then the
+  system is solved for its leading derivatives, written as a first order
+  system and solved by `dsolve_system`, with the cases of the
+  parameters. Differential-algebraic systems with variable coefficients
+  (`x' = t*y, y = x`) are reduced so; a system whose equations are
+  dependent has no family (`[]`).
+- **Nonlinear systems** in normal form are split into the strongly
+  connected components of the graph of their dependencies and solved
+  component after component (a triangular system needs only scalar
+  equations, solved by `solve_ode`); the constants of the components are
+  named apart.
+- **Planar autonomous systems** `x' = P(x, y), y' = Q(x, y)`: in polar
+  coordinates when the field commutes with the rotations; otherwise by
+  the orbits of `dy/dx = Q/P` and a quadrature for the motion along them
+  (left as an `Integral` when it has no closed form, as in `dsolve`).
+- **First integrals**: `polynomial_first_integrals(field, variables,
+  degree)` finds the polynomial first integrals of an autonomous system
+  up to a degree by undetermined coefficients; `n - 1` independent ones
+  reduce a system of `n` equations (the free rigid body) to a quadrature.
+- `check_ode_system(equations, family)`: `True` when an explicit family
+  solves the system (proved, or at sample points), `False` when it does
+  not, `None` for relations.
+
+```python
+>>> from sympy_extras.core import Eq
+>>> from sympy_extras.solvers.ode_systems import solve_ode_system, polynomial_first_integrals
+>>> T, K, U, V, W = symbols('t k u v w')
+>>> X, Y = Function('x')(T), Function('y')(T)
+>>> solve_ode_system([Eq(X.diff(T, 2), -2*X + Y), Eq(Y.diff(T, 2), X - 2*Y)], [X, Y])
+[[Eq(x(t), C1*cos(t) - C2*sin(t) + C3*cos(sqrt(3)*t) - C4*sin(sqrt(3)*t)), Eq(y(t), C1*cos(t) - C2*sin(t) - C3*cos(sqrt(3)*t) + C4*sin(sqrt(3)*t))]]
+>>> solve_ode_system([Eq(X.diff(T), Y), Eq(X, sin(T))], [X, Y])
+[[Eq(x(t), sin(t)), Eq(y(t), cos(t))]]
+>>> solve_ode_system([Eq(X.diff(T), X - X*Y), Eq(Y.diff(T), -Y + X*Y)], [X, Y])
+[[Eq(x(t) + y(t) - log(x(t)) - log(y(t)), C1)]]
+>>> polynomial_first_integrals([V*W, -U*W, -K**2*U*V], [U, V, W], 2)
+[u**2 + v**2, k**2*u**2 + w**2]
+
+```
+
+Not done: first integrals which are not polynomial (Darboux polynomials
+of systems of more than two equations), nonlinear systems not in normal
+form (the leading derivatives not linear), and nonlinear
+differential-algebraic systems.
 
 ## First order equations of Riccati, Abel, Chini and d'Alembert–Lagrange type
 
@@ -729,8 +818,18 @@ solutions), and d'Alembert–Lagrange equations `y = x F(y') + G(y')`
 parametrically. SymPy has hints for Bernoulli, Riccati (rational
 particular solutions) and Clairaut equations only.
 
+Equations of higher degree in `y'` (`higher_degree_ode`, reached by
+`solve_ode`) are solved as Clairaut's equation with its envelope,
+d'Alembert–Lagrange equations as relations through the branches of `y'`
+(with the lines the parametric solution loses), equations solvable for
+`y` or for `x`, and their singular solutions from the `p`-discriminant
+(`singular_solutions`). `solve_ode` makes an implicit solution explicit
+when every branch of its inverse solves the equation wherever it is real
+(`sympy_extras.solvers.implicit_forms`; the convention is in
+`docs/conventions.md`, "Implicit solutions made explicit").
+
 ```python
->>> from sympy_extras.solvers.first_order_sympy import lagrange_ode, abel_ode, riccati_ode
+>>> from sympy_extras.solvers.first_order import lagrange_ode, abel_ode, riccati_ode
 >>> riccati_ode(y.diff(x) + y**2 - 2/x**2, y)
 Eq(y(x), (2*C1*x**3 - 1)/(C1*x**4 + x))
 >>> lagrange_ode(Eq(y, 2*x*y.diff(x) + y.diff(x)**2), y)
@@ -741,10 +840,9 @@ Eq(..., C1 + x)
 ```
 
 ```python
->>> from sympy import Function, Rational
->>> from sympy.abc import n
->>> from sympy_extras.solvers.linear_ode_sympy import dsolve_linear
->>> from sympy_extras.solvers.kovacic_sympy import dsolve_kovacic, liouvillian_solution
+>>> from sympy_extras.core import Rational
+>>> from sympy_extras.solvers.kovacic import dsolve_kovacic, liouvillian_solution
+>>> n = symbols('n')
 >>> y = Function('y')(x)
 >>> dsolve_linear(x*y.diff(x, 2) - (x + 2)*y.diff(x) + 2*y, y)
 [x**2 + 2*x + 2, exp(x)]
@@ -1095,15 +1193,15 @@ and a parametric elimination in the few cofactor coefficients left.
 SymPy's `dsolve` has nothing of the kind; `dsolve_first_order` tries it
 after the Riccati, Abel and Chini classes. The module works on the core
 (the polynomials over `QQ`, number fields and fields of parameters are the
-typed ones, only the quadratures go through SymPy's `integrate`);
-`sympy_extras.solvers.darboux_sympy` is its face on SymPy objects, used here.
+typed ones, the quadratures those of the native indefinite integration);
+`sympy_extras.solvers.darboux_sympy` is its face on SymPy objects; the
+examples below are native.
 
 ```python
->>> from sympy_extras.solvers.darboux_sympy import (darboux_polynomials, darboux_integrating_factor,
+>>> from sympy_extras.solvers.darboux import (darboux_polynomials, darboux_integrating_factor,
 ...     darboux_first_integral, prelle_singer)
->>> from sympy.abc import x
->>> from sympy import Symbol
->>> Y = Symbol('y')
+>>> from sympy_extras.core import Symbol
+>>> x, Y = Symbol('x'), Symbol('y')
 >>> darboux_polynomials(Y*(x - 1), x*(1 - Y), x, Y)             # Lotka–Volterra
 [DarbouxPolynomial(y, x - 1), DarbouxPolynomial(x, 1 - y)]
 >>> darboux_integrating_factor(Y*(x - 1), x*(1 - Y), x, Y)
@@ -1147,8 +1245,8 @@ integrals) and the integration of `du = p dx + q dy`. SymPy's `pdsolve`
 handles first order linear equations only.
 
 ```python
->>> from sympy import Eq, Function, symbols
->>> from sympy_extras.solvers.charpit_sympy import complete_integral
+>>> from sympy_extras.core import Eq, Function, symbols
+>>> from sympy_extras.solvers.charpit import complete_integral
 >>> x, y = symbols('x y')
 >>> u = Function('u')(x, y)
 >>> complete_integral(u.diff(x)*u.diff(y) - 1, u)
@@ -1157,6 +1255,63 @@ Eq(u(x, y), a*x + b + y/a)
 Eq(u(x, y), a*b + a*x + b*y)
 
 ```
+
+## Series solutions at a point
+
+`series_solution(eq, y, x0=0, n=6, ics=None)` (in
+`sympy_extras.solvers.series_ode`, outside the default path of
+`solve_ode`, since a series is truncated) gives the general solution at
+a point as a series in the constants with its order term:
+
+- **linear equations of any order**, homogeneous or not, at ordinary
+  points (the Taylor series), at regular singular points (Frobenius'
+  method with all its cases: exponents which coincide or differ by
+  integers, with the logarithms exactly where they are needed, a
+  forcing term at an exponent) and at irregular singular points (the
+  formal series of that form, `complete=False`), at a finite point,
+  a parameter, `oo` or `-oo`; with polynomial coefficients the
+  recurrence of the coefficients (`CoefficientRecurrence`) and, when it
+  has two terms, the series summed as hypergeometric functions and
+  expanded (`closed_form()`, checked numerically); non-polynomial
+  analytic coefficients are expanded in series;
+- **nonlinear equations** at an ordinary point by the Taylor series of
+  the equation solved for the highest derivative (one series for each
+  branch), at a singular point by undetermined coefficients (the power
+  series solutions, as for the Lane-Emden equation);
+- **initial values** at an ordinary point (the constants are the Taylor
+  coefficients) or at a nonlinear singular point;
+- isolated values of the parameters get cases (see below).
+
+`classify_point` tells ordinary, regular singular and irregular
+singular points apart. Compared with SymPy's hints `1st_power_series`,
+`2nd_power_series_ordinary` and `2nd_power_series_regular`: SymPy drops
+the last term of the odd series while claiming the order, keeps
+non-polynomial coefficients unexpanded (wrong series for `y'' +
+exp(x)*y`), misses the logarithmic solutions at regular singular points
+(one constant only for Bessel's equation of order 0), writes `O(x**6)`
+for series in `x**(-1/2)` and has no method for higher orders,
+inhomogeneous equations, nonlinear equations of order 2 or more and
+points other than ordinary or regular singular at 0.
+
+```python
+>>> from sympy_extras.core import Function, Symbol, Integer
+>>> from sympy_extras.solvers.series_ode import series_solution
+>>> x = Symbol('x')
+>>> y = Function('y')(x)
+>>> s, = series_solution(x**2*y.diff(x, 2) + x*y.diff(x) + x**2*y, y)
+>>> s.series
+C2*(-3*x**4/128 + x**2/4 + (x**4/64 - x**2/4 + 1)*log(x)) + C1*(x**4/64 - x**2/4 + 1) + O(x**6*log(x))
+>>> s, = series_solution(y.diff(x, 2) - x*y, y, n=7)
+>>> s.recurrence
+CoefficientRecurrence(s*(s - 1)*a(s) - a(s - 3) = 0)
+>>> series_solution(y.diff(x) - 1 - y**2, y, n=8, ics={y.func(Integer(0)): Integer(0)})[0].series
+x + x**3/3 + 2*x**5/15 + 17*x**7/315 + O(x**8)
+
+```
+
+The truncation, the meaning of the constants, the cases of the
+parameters and the irregular and nonlinear singular points are
+described in docs/conventions.md.
 
 ## Isolated values of the parameters
 
@@ -1194,9 +1349,10 @@ integrals and the sums do (`sympy_extras._special_values`):
 the cases off.
 
 ```python
->>> from sympy import Function, symbols, exp, sin
->>> from sympy_extras.solvers.ode_sympy import solve_ode
->>> from sympy_extras.solvers.linear_ode_sympy import dsolve_linear
+>>> from sympy_extras.core import Function, symbols
+>>> from sympy_extras.functions import exp, sin
+>>> from sympy_extras.solvers.ode import solve_ode
+>>> from sympy_extras.solvers.linear_ode import dsolve_linear
 >>> x, k, a = symbols('x k a')
 >>> y = Function('y')(x)
 >>> solve_ode(y.diff(x) - k*y - exp(x), y)
@@ -1205,6 +1361,61 @@ the cases off.
 [Eq(y(x), Piecewise((C1*sin(x) + C2*cos(x) - x*cos(x)/2, Eq(k, -1) | Eq(k, 1)), (C1 + C2*x - sin(x), Eq(k, 0)), (C1*exp(-I*k*x) + C2*exp(I*k*x) + sin(x)/(k**2 - 1), True)))]
 >>> dsolve_linear(x**2*y.diff(x, 2) + a*x*y.diff(x) + 4*y, y)[1]
 Piecewise((x**2*log(x), Eq(a, -3)), (log(x)/x**2, Eq(a, 5)), (exp(-(a + sqrt(a**2 - 2*a - 15) - 1)*log(x)/2), True))
+
+```
+
+## Initial and boundary value problems
+
+`solve_ode(ode, y, ics=...)` takes conditions as SymPy's `dsolve` does,
+`{y(0): 1, y(x).diff(x).subs(x, 0): 0}`, at one point (an initial value
+problem) or at several (a boundary value problem), and returns the
+solutions which satisfy them (`sympy_extras.solvers.ivp`):
+
+- a solution affine in its constants (every solution of a linear
+  equation) gives a linear system in the constants, solved with the
+  **cases of the parameters** at which a pivot vanishes, as a parametric
+  linear system: the zeros of the pivot (points, and families `k = v +
+  p*n` of the integers `n`, on which the exponentials and the
+  trigonometric functions of `k` with a commensurate period are
+  constants) are substituted and the system solved again there. The
+  eigenvalue problems of Sturm–Liouville type come out with their
+  eigenvalues; a case without solution is `nan`; the constants left free
+  are kept (infinitely many solutions). A parameter under a square root
+  (`exp(x*sqrt(-lam))`) is solved for through the root;
+- another solution gives the members of its family which satisfy the
+  conditions, by the native `solve_system` (several when there are
+  several), each checked; an implicit solution gives its relation with the
+  constants found;
+- a condition at a point where the solution is not defined, or at `oo`,
+  is a condition on the limit (at a finite point from the side of the other
+  conditions, from the right when there are some on both sides): the
+  parts of the solution are compared by their orders of growth, the
+  divergent combinations must vanish, and periodic parts at infinity too;
+- for a nonlinear equation, when no member of the families fits, the
+  limits of a family as its constant grows and the constant solutions are
+  tried (`y' = y**2` with `y(0) = 0` has the solution `0`, the limit of
+  `1/(-C1 - x)`).
+
+Every case is checked against the conditions at a value of the parameters
+inside it. `[]` says that no solution satisfies the conditions (for a
+linear equation, a proof, on an interval without singular points of the
+equation between the points of the conditions); a condition which cannot
+be applied raises `NotImplementedError`, as with SymPy's `dsolve`.
+
+```python
+>>> from sympy_extras.core import Function, Symbol, oo, pi
+>>> from sympy_extras.functions import cos
+>>> from sympy_extras.solvers.ode import solve_ode
+>>> x, k, lam = Symbol('x'), Symbol('k'), Symbol('lam')
+>>> y = Function('y')
+>>> solve_ode(y(x).diff(x, 2) - y(x), y(x), ics={y(0): 1, y(oo): 0})
+[Eq(y(x), exp(-x))]
+>>> solve_ode(x*y(x).diff(x) + y(x) - cos(x), y(x), ics={y(0): 1})
+[Eq(y(x), sin(x)/x)]
+>>> solve_ode(y(x).diff(x, 2) + lam*y(x), y(x), ics={y(x).diff(x).subs(x, 0): 0, y(x).diff(x).subs(x, pi): 0})
+[Eq(y(x), Piecewise((C1, Eq(lam, 0)), (C1*cosh(x*sqrt(-lam)), Contains(I*sqrt(-lam), Integers)), (0, True)))]
+>>> solve_ode(y(x) - x*y(x).diff(x) - y(x).diff(x)**2, y(x), ics={y(0): 1})
+[Eq(y(x), 1 - x), Eq(y(x), x + 1)]
 
 ```
 
@@ -1249,15 +1460,16 @@ algebraic constraints, solved by differentiating the right-hand side up
 to the index of the equation.
 
 ```python
->>> from sympy import Function, Matrix, Eq, sin, symbols
->>> from sympy_extras.solvers.dae_sympy import dae_matrices, dsolve_dae, dae_index
+>>> from sympy_extras.core import Eq, Function, symbols
+>>> from sympy_extras.functions import sin
+>>> from sympy_extras.solvers.dae import dae_matrices, dsolve_dae, dae_index
 >>> x = symbols('x')
 >>> y1, y2 = Function('y1')(x), Function('y2')(x)
 >>> A, B, f, _ = dae_matrices([Eq(y1.diff(x), y2), Eq(y1, sin(x))], [y1, y2])
 >>> dae_index(A, B)
 2
->>> dsolve_dae(A, B, f, x).solution.T
-Matrix([[sin(x), cos(x)]])
+>>> dsolve_dae(A, B, f, x).solution.transpose()
+ExprMatrix([[sin(x), cos(x)]])
 
 ```
 
@@ -1272,12 +1484,52 @@ commuting point symmetries into translations, after which the equation
 is `u'' = F(u')`, solvable by quadratures.
 
 ```python
->>> from sympy_extras.solvers.second_order_sympy import dsolve_second_order
+>>> from sympy_extras.solvers.second_order import dsolve_second_order
 >>> f = Function('y')(x)
 >>> dsolve_second_order(f.diff(x, 2) + 3*f*f.diff(x) + f**3, f)
 [Eq(y(x), 2*(C2 + x)/(2*C1 + 2*C2*x + x**2))]
 
 ```
+
+## Nonlinear equations of order two and more: reductions
+
+`sympy_extras.solvers.nonlinear_ode` (ODE round, task OB) lowers the
+order of a nonlinear equation by the substitutions of the textbooks
+(Kamke, Polyanin–Zaitsev): `p = y^(k)` when `y, ..., y^(k-1)` are
+missing; a first integral when the equation is exact, after one of the
+multipliers `1/x, 1/y**2, 1/y'**2, ...` or an integrating factor
+`mu(x, y)`, `mu(y')` of `second_order` (Liouville's equations
+`y'' + g(y) y'^2 + f(x) y' = 0`); `y' = p(y)` when `x` is missing; the
+inversion `x = 1/t, y = u/t` when it makes the equation autonomous
+(`y'' = y**2/x**5` becomes `u'' = u**2`); and
+`x = exp(t), y = exp(b t) u(t)` (or `y = u(t) + c t`, or `w = y'/y`) for
+an equation invariant under a scaling (equidimensional equations,
+Emden–Fowler and Lane–Emden equations with the symmetry). Each reduced
+equation goes back to `solve_ode`, the quadratures are inverted when the
+native `solve` can, and every solution is checked by substitution.
+`solve_ode` tries the reductions after the classical hints and the first
+order solvers and before the point symmetries; `dsolve_nonlinear` runs
+them alone, `total_antiderivative` and `scaling_symmetry` are the tests.
+
+```python
+>>> from sympy_extras.solvers.nonlinear_ode import scaling_symmetry, total_antiderivative
+>>> t = Symbol('t')
+>>> u = Function('u')(t)
+>>> solve_ode(u*u.diff(t, 2) + u.diff(t)**2 - 1, u)          # (u**2)'' = 2
+[Eq(u(t), sqrt(2*C1*t + 2*C2 + t**2)), Eq(u(t), -sqrt(2*C1*t + 2*C2 + t**2))]
+>>> solve_ode(u.diff(t, 2) - u.diff(t)**2 - 1, u)            # u missing
+[Eq(u(t), C2 - log(cos(C1 + t)))]
+>>> total_antiderivative(u*u.diff(t, 3) + 3*u.diff(t)*u.diff(t, 2), u)
+u(t)*Derivative(u(t), (t, 2)) + Derivative(u(t), t)**2
+>>> scaling_symmetry(u.diff(t, 2) + 2*u.diff(t)/t + u**5, u)
+Scaling('power', -1/2)
+
+```
+
+When the quadrature `x = int dy/p(y)` has no elementary antiderivative
+(`y'' = 2 y**3`, the pendulum, Lane–Emden of index 5) the solution is the
+implicit relation with the unevaluated integral; the Painlevé equations
+and Blasius' equation get no solution.
 
 ## Abel equations: invariants and equivalence classes
 
@@ -1291,10 +1543,9 @@ equivalence with the representatives of the database. `abel_ode` uses
 it when the invariant is not constant.
 
 ```python
->>> from sympy_extras.solvers.abel_sympy import abel_invariants, abel_equivalence
+>>> from sympy_extras.solvers.abel import abel_invariants, abel_equivalence
 >>> abel_invariants((-1, -2*x, 0, 0), x).I1
 11664*x**6*(8*x**3 - 15)**3/(8*x**3 - 9)**5
->>> from sympy import Symbol
 >>> t = Symbol('t')
 >>> abel_equivalence((-1, -2*(x - 1), 0, 0), x, (-1, -2*t, 0, 0), t)
 AbelTransformation(xi=x - 1, P=1, Q=0)
@@ -1391,3 +1642,59 @@ at which the degree drops are part of the answer.
 [(a > 1/4, 0), (Eq(a, 0) | Eq(a, 1/4), 1), ((a < 0) | ((a > 0) & (a < 1/4)), 2)]
 
 ```
+
+## Discontinuous and distributional right-hand sides; the Laplace transform
+
+`sympy_extras.solvers.distributional` writes a function with jumps and
+point masses on the real line as a *step form*: sorted points, a smooth
+piece on each interval and the masses `c*DiracDelta(x - p, j)`. The
+right-hand sides built from `Heaviside`, `DiracDelta` and its
+derivatives, `sign`, `Abs`, `Min`, `Max` and `Piecewise` (conditions in
+`x`) have one, also when they are nested (`Max(1 - Abs(x), 0)`) or have
+symbolic points whose order is known. The quadratures of variation of
+parameters integrate them in the sense of distributions (continuous at
+the jumps, a jump `c` at a mass `c*DiracDelta(x - p)`), so `solve_ode`
+gives the solution on the whole line, with Green's function for a delta,
+written in the family of the right-hand side (`Heaviside`, `Abs` or
+`Piecewise`); `check_ode_solution` checks a solution across the jumps.
+
+```python
+>>> from sympy_extras.core import Function, Symbol, pi
+>>> from sympy_extras.functions import DiracDelta, Heaviside, Max, Abs
+>>> from sympy_extras.solvers.ode import solve_ode
+>>> x = Symbol('x')
+>>> y = Function('y')(x)
+>>> solve_ode(y.diff(x, 2) + 4*y - (Heaviside(x - pi) - Heaviside(x - 2*pi)), y)
+[Eq(y(x), C1*sin(2*x) + C2*cos(2*x) - sin(x)**2*Heaviside(x - 2*pi)/2 + sin(x)**2*Heaviside(x - pi)/2)]
+>>> solve_ode(y.diff(x, 4) - DiracDelta(x - 1), y)
+[Eq(y(x), C1 + C2*x + C3*x**2 + C4*x**3 + (x**3/6 - x**2/2 + x/2 - 1/6)*Heaviside(x - 1))]
+>>> solve_ode(y.diff(x, 2) - y - Abs(x), y)
+[Eq(y(x), C1*exp(-x) + C2*exp(x) + sinh(x) + sinh(Abs(x)) - Abs(x))]
+
+```
+
+`sympy_extras.solvers.laplace_ode` solves linear equations and normal
+systems with constant coefficients by the Laplace transform, with the
+initial values at `0-`: the right-hand side on `t > 0` is shifted piece
+by piece (`exp(-a*s)` for a step at `a`, `s**j*exp(-a*s)` for
+`DiracDelta(t - a, j)`), the transforms of exponential polynomials are
+written down and the others asked of
+`sympy_extras.integrals.laplace.laplace_rules`; the inverse of a rational
+function is the solution of `Q(D) r = 0` whose initial values are read
+from its expansion at infinity (`inverse_laplace_rational`).
+
+```python
+>>> from sympy_extras.solvers.laplace_ode import dsolve_laplace, dsolve_laplace_system
+>>> t = Symbol('t')
+>>> u, v = Function('u')(t), Function('v')(t)
+>>> dsolve_laplace(u.diff(t, 2) + 2*u.diff(t) + 2*u - DiracDelta(t - pi), u,
+...                {u.subs(t, 0): 1, u.diff(t).subs(t, 0): 0})
+Eq(u(t), -exp(pi - t)*sin(t)*Heaviside(t - pi) + sqrt(2)*exp(-t)*sin(t + pi/4))
+>>> dsolve_laplace_system([u.diff(t) - v, v.diff(t) + u - Heaviside(t - 1)], [u, v],
+...                       {u.subs(t, 0): 0, v.subs(t, 0): 0})
+[Eq(u(t), (1 - cos(t - 1))*Heaviside(t - 1)), Eq(v(t), sin(t - 1)*Heaviside(t - 1))]
+
+```
+
+The conventions (a real `x`, the family of the answer, the initial values
+at `0-`) are in docs/conventions.md.

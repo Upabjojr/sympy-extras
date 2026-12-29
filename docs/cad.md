@@ -39,26 +39,35 @@ lines $x = \pm 1$, the lines themselves split at the circle, and the strip
 in between split by the two arcs of the circle.
 
 ```python
->>> from sympy.abc import x, y
->>> from sympy_extras.polys.cad.lifting_sympy import cylindrical_algebraic_decomposition
+>>> from sympy_extras.core import symbols
+>>> from sympy_extras.polys.cad.lifting import cylindrical_algebraic_decomposition
+>>> x, y = symbols('x y')
 >>> cad = cylindrical_algebraic_decomposition([x**2 + y**2 - 1], [x, y])
 >>> cad
 CAD(13 cells, x, y)
->>> [cell.point for cell in cad if cell.signs == (0,)]
-[(-1, 0), (0, -1), (0, 1), (1, 0)]
+>>> for cell in cad:
+...     if cell.signs == (0,):
+...         print(cell.point)
+(Algebraic([1, 1], -1), Algebraic([1, 0], 0))
+(Algebraic([1, 0], 0), Algebraic([1, 1], -1))
+(Algebraic([1, 0], 0), Algebraic([1, -1], 1))
+(Algebraic([1, -1], 1), Algebraic([1, 0], 0))
 >>> [cell.point for cell in cad if cell.signs == (-1,)]
-[(0, 0)]
+[(Algebraic([1, 0], 0), Algebraic([1, 0], 0))]
 
 ```
 
 Cells are indexed like in Collins' work: the $k$-th entry of the index is
 odd for a sector and even for a section of the cylinder over the parent
-cell. The dimension of a cell is the number of odd entries.
+cell. The dimension of a cell is the number of odd entries. The
+coordinates of the sample points are real algebraic numbers
+(`Algebraic`: a minimal polynomial, highest coefficient first, and the
+value), rational ones here.
 
 ```python
 >>> cell = cad.cells[7]
 >>> cell.index, cell.point, cell.dimension
-((3, 4), (0, 1), 1)
+((3, 4), (Algebraic([1, 0], 0), Algebraic([1, -1], 1)), 1)
 
 ```
 
@@ -67,11 +76,9 @@ point, so a system of polynomial equations and inequalities is satisfiable
 if and only if it holds at one of the sample points:
 
 ```python
->>> from sympy import CRootOf, Interval, Rational
->>> from sympy_extras.polys.cad.qe_sympy import sample_points
->>> r = CRootOf(2*x**2 - 1, 1)     # sqrt(2)/2 (SymPy prints it in the variable it cached first)
->>> sample_points((x**2 + y**2 < 1) & (x > y), [x, y]) == [{x: 0, y: -Rational(1, 2)}, {x: r, y: 0}, {x: Rational(3, 4), y: 0}]
-True
+>>> from sympy_extras.polys.cad.qe import sample_points
+>>> sample_points((x**2 + y**2 < 1) & (x > y), [x, y])     # IndexedRoot(2*x**2 - 1, x, 1) is sqrt(2)/2
+[{x: 0, y: -1/2}, {x: IndexedRoot(2*x**2 - 1, x, 1), y: 0}, {x: 3/4, y: 0}]
 >>> sample_points((x**2 + y**2 < 1) & (x > 1), [x, y])
 []
 
@@ -84,15 +91,15 @@ with exact endpoints; with more free variables it is a formula in the
 polynomials computed by the projection (a *solution formula*, see below).
 
 ```python
->>> from sympy import Eq
->>> from sympy.abc import a, b, c
->>> from sympy_extras.polys.cad.qe_sympy import quantifier_elimination, decide, solution_set
+>>> from sympy_extras.core import Eq
+>>> from sympy_extras.polys.cad.qe import quantifier_elimination, decide, solution_set
+>>> a, b, c = symbols('a b c')
 >>> quantifier_elimination(x**2 + b*x + c > 0, [('forall', x)])
 b**2 - 4*c < 0
 >>> quantifier_elimination(Eq(x**2 + a*x + b, 0), [('exists', x)])
 a**2 - 4*b >= 0
->>> solution_set(Eq(x**2 + y**2, 1) & (y > x), x, [('exists', y)]) == Interval.Ropen(-1, r)
-True
+>>> solution_set(Eq(x**2 + y**2, 1) & (y > x), x, [('exists', y)])
+Interval.Ropen(-1, IndexedRoot(2*x**2 - 1, x, 1))
 >>> decide(Eq(y, x**2), [('forall', x), ('exists', y)])
 True
 >>> decide(Eq(x, y**2), [('forall', x), ('exists', y)])
@@ -126,7 +133,7 @@ first round adds the resultants and discriminants which the reduced
 projection left out. Here the derivative `y` of `x - y**2` does it:
 
 ```python
->>> from sympy.abc import z
+>>> z = symbols('z')
 >>> quantifier_elimination(Eq(z**2, x) & (z > y), [('exists', z)], free=[x, y])
 ((x >= 0) & (y < 0)) | (x - y**2 > 0)
 >>> quantifier_elimination(Eq(z**4, x) & (z > y), [('exists', z)], free=[x, y])
@@ -156,8 +163,8 @@ needs no augmented projection (`quantifier_elimination` writes its answer
 this way only when the augmentation does not end).
 
 ```python
->>> from sympy.abc import z
->>> from sympy_extras.polys.cad.cylindrical_sympy import cylindrical_formula, cylindrical_set, IndexedRoot
+>>> from sympy_extras.polys.cad.cylindrical import cylindrical_formula, cylindrical_set
+>>> from sympy_extras.polys.cad.indexedroot import IndexedRoot
 >>> cylindrical_formula(x**2 + y**2 <= 1, [x, y])
 (x >= -1) & (x <= 1) & (y <= sqrt(1 - x**2)) & (y >= -sqrt(1 - x**2))
 >>> cylindrical_formula(Eq(z**2, x) & (z > y), [x, y], [('exists', z)])
@@ -177,7 +184,7 @@ becomes a number when the other symbols are given values:
 ```python
 >>> cylindrical_formula((y**3 - 3*y + x > 0) & (x > 2), [x, y])
 (x > 2) & (y > IndexedRoot(x + y**3 - 3*y, y, 0))
->>> IndexedRoot(y**3 - 3*y + x, y, 0).subs(x, 3).evalf(10)       # a CRootOf
+>>> IndexedRoot(y**3 - 3*y + x, y, 0).subs(x, 3).evalf(10)       # the root of y**3 - 3*y + 3
 -2.103803403
 
 ```

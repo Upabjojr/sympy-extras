@@ -1451,7 +1451,6 @@ def dsolve_linear(equation: Basic, f: AppliedUndef, use_kovacic: bool = True,
     Examples
     ========
 
-    >>> import sympy_extras.interop  # SymPy's integrate and dsolve (the *_of_core functions)
     >>> from sympy_extras.core import Function, Symbol, symbols
     >>> from sympy_extras.solvers.linear_ode import dsolve_linear
     >>> x = Symbol('x')
@@ -1465,7 +1464,7 @@ def dsolve_linear(equation: Basic, f: AppliedUndef, use_kovacic: bool = True,
     [exp(b*x), Piecewise((x*exp(b*x), Eq(a, b)), (exp(a*x), True))]
     """
     L = LinearOperator.from_equation(equation, f)
-    found = _solve_operator(L, f, use_kovacic, use_dsolve)
+    found = _real_forms(_solve_operator(L, f, use_kovacic, use_dsolve), L)
     if not special_values:
         return found
     from ._special_values import as_zero, basis_cases
@@ -1474,6 +1473,45 @@ def dsolve_linear(equation: Basic, f: AppliedUndef, use_kovacic: bool = True,
         return dsolve_linear(at, f, use_kovacic, use_dsolve)
 
     return basis_cases(found, as_zero(equation), f, solve_at)
+
+
+def _real_forms(found: list[Expr], L: LinearOperator) -> list[Expr]:
+    """``found`` with each pair of solutions conjugate to each other (the
+    one with ``I`` replaced by ``-I``) replaced by the real and imaginary
+    parts ``(u + v)/2``, ``(u - v)/(2 I)`` of an operator without ``I``,
+    written with sines and cosines (``sin(x)/x`` and ``cos(x)/x`` for
+    ``exp(-I*x)/x`` and ``exp(I*x)/x``): combinations of solutions, so
+    solutions for any values of the parameters, and real for real ones.
+    A pair whose parts still have ``I`` is kept."""
+    from sympy_extras.core.numbers import I
+    from sympy_extras.functions.elementary.trigonometric import Cos
+    if any(c.has(I) for c in L.coefficients):
+        return found
+    x = L.x
+    result = list(found)
+    conjugation: dict[Basic, Basic] = {I: -I}
+    for i in range(len(result)):
+        u = result[i]
+        if not u.has(I):
+            continue
+        for j in range(i + 1, len(result)):
+            v = result[j]
+            if not v.has(I) or _normal(_replaced(u, conjugation) - v) != _ZERO:
+                continue
+            parts: list[Expr] = []
+            for combination in ((u + v)/2, (u - v)/(2*I)):
+                rewritten = combination.rewrite(Cos)
+                part = _normal(expand(rewritten)) if isinstance(rewritten, Expr) else combination
+                # without a numerical factor or a leading minus sign
+                n, d = part.as_numer_denom()
+                n = _content(n)[1]
+                if n.could_extract_minus_sign():
+                    n = -n
+                parts.append(n/d)
+            if all(not p.has(I) and p != _ZERO and p.has(x) for p in parts):
+                result[i], result[j] = parts[0], parts[1]
+            break
+    return result
 
 
 def _equation(L: LinearOperator) -> Expr:
@@ -1496,10 +1534,13 @@ def _solve_operator(L: LinearOperator, f: AppliedUndef, use_kovacic: bool, use_d
         from sympy_extras.integrals.integral import Integral
         # y' = -a_0/a_1 y
         rho = _normal(-L.coefficients[0]/L.coefficients[1])
-        integral = closed_antiderivative(rho, x, cases=True)
+        powers, rest = _logarithmic_part(rho, x)
+        if rest == _ZERO:
+            return [powers]
+        integral = closed_antiderivative(rest, x, cases=True)
         if integral is None:
-            return [exp(Integral(rho, x))]
-        return [exp(integral)]
+            return [powers*exp(Integral(rest, x))]
+        return [powers*exp(integral)]
     found: list[Expr] = []
     found.extend(rational_solutions(L))
     if len(found) < n:
@@ -1518,6 +1559,17 @@ def _solve_operator(L: LinearOperator, f: AppliedUndef, use_kovacic: bool, use_d
         reduced_found = _by_reduction(L, f, found, use_kovacic, use_dsolve, factorize)
         if reduced_found is not None and len(reduced_found) == 2 and not has_integral(reduced_found[1]):
             return reduced_found
+    from .special import special_solutions
+    special: Optional[list[Expr]] = None
+    if not found and n == 2:
+        # the classical orthogonal polynomials and the complete elliptic
+        # integrals are preferred to the Liouvillian forms of Kovacic's
+        # algorithm (chebyshevt(n, x), not exp(n*log(x + sqrt(x**2 - 1))))
+        equation = _equation(L)
+        y = Function('y')(x)
+        special = attempt(lambda: special_solutions(equation, y), settings.timeout, native=True)
+        if special and len(special) == 2 and all(_named_only(s) for s in special):
+            return special
     if len(found) < n and n == 2 and use_kovacic:
         from .kovacic import dsolve_kovacic
         equation = _equation(L)
@@ -1527,10 +1579,10 @@ def _solve_operator(L: LinearOperator, f: AppliedUndef, use_kovacic: bool, use_d
         if liouvillian:
             found = _independent(found + liouvillian, x)
     if len(found) < n and n == 2:
-        from .special import special_solutions
-        equation = _equation(L)
-        y = Function('y')(x)
-        special = attempt(lambda: special_solutions(equation, y), settings.timeout, native=True)
+        if special is None:
+            equation = _equation(L)
+            y = Function('y')(x)
+            special = attempt(lambda: special_solutions(equation, y), settings.timeout, native=True)
         if special:
             found = _independent(found + special, x)
     reduced_by_constant = False
@@ -1553,11 +1605,31 @@ def _solve_operator(L: LinearOperator, f: AppliedUndef, use_kovacic: bool, use_d
     return found[:n]
 
 
+def _named_only(e: Expr) -> bool:
+    """Whether the only functions of ``e`` are elementary ones and the
+    classical orthogonal polynomials or complete elliptic integrals."""
+    from sympy_extras.core.basic import preorder_traversal
+    from sympy_extras.core.function import Application
+    from sympy_extras.functions.elementary.exponential import Log
+    from sympy_extras.functions.special.elliptic_integrals import EllipticE, EllipticK
+    from sympy_extras.functions.special.polynomials import (AssocLegendre, ChebyshevT, ChebyshevU, Gegenbauer, Jacobi,
+                                                            Legendre)
+    named = (Exp, Log, EllipticE, EllipticK, AssocLegendre, ChebyshevT, ChebyshevU, Gegenbauer, Jacobi, Legendre)
+    applications = [node for node in preorder_traversal(e) if isinstance(node, Application)]
+    return bool(applications) and all(isinstance(node, named) for node in applications) \
+        and any(not isinstance(node, (Exp, Log)) for node in applications)
+
+
 def _by_reduction(L: LinearOperator, f: AppliedUndef, found: list[Expr], use_kovacic: bool, use_dsolve: bool,
                   factorize: bool) -> Optional[list[Expr]]:
     """``found`` extended by the solutions of the operator reduced by the
     first solution (``y1 * Integral(v)`` for its solutions ``v``), ``None``
-    when the first one is not a solution."""
+    when the first one is not a solution. A hyperexponential ``v`` with
+    poles at ordinary points (the zeros of ``y1``) is integrated after the
+    Hermite reduction of those poles (:func:`_hermite_split`), and the
+    product is written as an elementary part plus ``y1`` times the
+    special functions (``(2*x**2 - 1)*erfi(x) - 2*x*exp(x**2)/sqrt(pi)``,
+    not ``y1`` times a quotient by ``8*x**2 - 4``)."""
     from sympy_extras.integrals.indefinite import closed_antiderivative
     from sympy_extras.integrals.integral import Integral
     x = L.x
@@ -1568,6 +1640,15 @@ def _by_reduction(L: LinearOperator, f: AppliedUndef, found: list[Expr], use_kov
         return None
     reduced = _solve_operator(M, f, use_kovacic, use_dsolve, factorize)
     for v in reduced:
+        split = attempt(lambda: _hermite_split(v, L.leading_coefficient, x), settings.timeout, native=True)
+        if split is not None:
+            U, S, T = split
+            remainder = _normal(U*T)
+            rest = closed_antiderivative(remainder, x, closed=True) if remainder != _ZERO else _ZERO
+            if rest is None:
+                rest = Integral(remainder, x)
+            found = _independent(found + [_split_product(y1, U, S, rest, x)], x)
+            continue
         w = closed_antiderivative(v, x, closed=True)
         if w is None:
             # the quadrature is left unevaluated
@@ -1575,6 +1656,219 @@ def _by_reduction(L: LinearOperator, f: AppliedUndef, found: list[Expr], use_kov
         product = y1*w
         found = _independent(found + [_normal(product) if product.is_rational_function(x) else product], x)
     return found
+
+
+def _logarithmic_part(rho: Expr, x: Symbol) -> tuple[Expr, Expr]:
+    """``(prod g**c, rest)`` with ``rho = sum c*g'/g + rest`` over the
+    simple irreducible factors ``g`` of the denominator of ``rho`` at
+    which its residues are a number ``c``: ``exp(Integral(rho))`` is
+    ``prod g**c * exp(Integral(rest))`` without the ``RootSum`` of the
+    integration of ``c*g'/g`` over the roots of ``g``."""
+    num, den = _normal(rho).as_numer_denom()
+    try:
+        num_poly = UPoly.of(num, x)
+        den_poly = UPoly.of(den, x)
+    except ValueError:
+        return _ONE, rho
+    if den_poly.degree() < 1:
+        return _ONE, rho
+    powers: list[Expr] = []
+    logarithmic: list[Expr] = []
+    for g_expr, multiplicity in _factor_list(den, x):
+        if multiplicity != 1:
+            continue
+        try:
+            g = UPoly.of(g_expr, x)
+        except ValueError:
+            continue
+        if g.degree() < 1:
+            continue
+        cofactor, remainder = den_poly.div(g)
+        if not remainder.is_zero:
+            continue
+        # num = c*cofactor*g' modulo g for a constant c
+        target = num_poly.rem(g)
+        unit = UPoly.of(_normal(expand(cofactor.as_expr()*g.diff().as_expr())), x).rem(g)
+        if target.is_zero or unit.is_zero or target.degree() != unit.degree():
+            continue
+        c = _normal(target.LC()/unit.LC())
+        # a symbolic residue stays in the rest: the integration of x**(a - 1)
+        # needs the case a = 0, that of exp((a - 1)*log(x)) is generic
+        if not c.is_number or not (target - unit.scaled(c)).is_zero:
+            continue
+        powers.append(g_expr**c)
+        logarithmic.append(c*g.diff().as_expr()/g_expr)
+    if not powers:
+        return _ONE, rho
+    return _product(powers), _normal(rho - _sum(logarithmic))
+
+
+def _exp_integral(omega: Expr, x: Symbol) -> Optional[Expr]:
+    """``exp(Integral(omega))`` for a rational ``omega``, up to a constant,
+    as powers of polynomials times an exponential (``None`` when the
+    integral is not found)."""
+    from sympy_extras.integrals.indefinite import closed_antiderivative
+    powers, rest = _logarithmic_part(omega, x)
+    if rest == _ZERO:
+        return powers
+    integral = closed_antiderivative(rest, x)
+    if integral is None:
+        return None
+    return powers*exp(integral)
+
+
+def _hyperexponential_term(t: Expr) -> bool:
+    """Whether ``t`` is built of powers, products and exponentials only."""
+    from sympy_extras.core.basic import preorder_traversal
+    from sympy_extras.core.function import Application
+    return all(isinstance(node, Exp) or not isinstance(node, Application) for node in preorder_traversal(t))
+
+
+def _split_product(y1: Expr, U: Expr, S: Expr, rest: Expr, x: Symbol) -> Expr:
+    """``y1*(U*S + rest)`` written as ``U*R + y1*others``: the terms of
+    ``rest`` which are ``U`` times a rational function joined to
+    ``y1*U*S`` (``R`` rational), ``y1`` times the other terms (the
+    special functions) as a product, without a rational content."""
+    terms = list(rest.args) if isinstance(rest, Add) else [rest]
+    plain: list[Expr] = []
+    others: list[Expr] = []
+    for t in terms:
+        if not isinstance(t, Expr):
+            continue
+        ratio = _normal(t/U) if _hyperexponential_term(t) else None
+        if ratio is not None and ratio.is_rational_function(x):
+            plain.append(ratio)
+        else:
+            others.append(t)
+    # the rational factors of U go into R
+    factors = list(U.args) if isinstance(U, Mul) else [U]
+    rational = [f for f in factors if isinstance(f, Expr) and f.is_rational_function(x)]
+    U = _product([f for f in factors if isinstance(f, Expr) and not f.is_rational_function(x)])
+    R = _normal(y1*(S + _sum(plain))*_product(rational))
+    joined: Expr = _ZERO
+    if R != _ZERO:
+        n, d = R.as_numer_denom()
+        cn, n1 = _content(n)
+        cd, d1 = _content(d)
+        joined = (cn/cd)*(U*n1/d1)
+    special: Expr = _ZERO
+    if others:
+        cy, y1p = _content(y1)
+        co, op = _content(_sum(others))
+        special = (cy*co)*(y1p*op)
+    result = joined + special
+    if isinstance(result, Add):
+        content, primitive = result.primitive()
+        if content != _ZERO:
+            return primitive
+    return result
+
+
+def _content(e: Expr) -> tuple[Expr, Expr]:
+    """The rational content of a sum, or the numerical coefficient of a
+    product, and the rest."""
+    if isinstance(e, Add):
+        content, primitive = e.primitive()
+        return content, primitive
+    coefficient, rest = e.as_coeff_Mul()
+    return coefficient, rest
+
+
+def _hermite_split(v: Expr, leading: Expr, x: Symbol) -> Optional[tuple[Expr, Expr, Expr]]:
+    """``(U, S, T)`` with ``Integral(v) = c*(U*S + Integral(U*T))`` for a
+    constant ``c`` (``S``, ``T`` rational) for a
+    hyperexponential ``v`` (``v'/v`` rational) with poles of order ``k >=
+    2`` at points which are not zeros of ``leading`` (the zeros of the
+    first solution of a reduction of order): ``v = c*U/Q``, ``Q`` the product
+    of those (primitive) factors ``g**k``, ``S = N/prod g**(k - 1)`` with the
+    polynomial ``N`` of degree below that of the denominator such that
+    ``T = 1/Q - S' - (U'/U) S`` has no pole at the zeros of ``Q`` (Hermite's
+    reduction for hyperexponential integrands; a linear system, solvable
+    when the residues there vanish, as they do at the ordinary points of
+    a linear equation). ``None`` when ``v`` is not hyperexponential, has
+    no such pole, or the system has no solution.
+
+    >>> from sympy_extras.core import Rational, Symbol
+    >>> from sympy_extras.functions import exp
+    >>> from sympy_extras.solvers.linear_ode import _hermite_split
+    >>> x = Symbol('x')
+    >>> _hermite_split(exp(x**2)/(x**2 - Rational(1, 2))**2, Rational(1), x)
+    (exp(x**2), -x/(4*x**2 - 2), 1/2)
+    """
+    if not v.has(x):
+        return None
+    omega = _normal(log_derivative(v, x))
+    if not omega.is_rational_function(x):
+        return None
+    num, den = omega.as_numer_denom()
+    try:
+        num_poly = UPoly.of(num, x)
+        den_poly = UPoly.of(den, x)
+        leading_poly = UPoly.of(_normal(leading), x)
+    except ValueError:
+        return None
+    pieces: list[tuple[UPoly, int]] = []
+    for g_expr, multiplicity in _factor_list(den, x):
+        try:
+            g = UPoly.of(g_expr, x)
+        except ValueError:
+            return None
+        if g.degree() < 1 or g.gcd(leading_poly).degree() > 0:
+            continue
+        if multiplicity != 1:
+            return None
+        cofactor, remainder = den_poly.div(g)
+        if not remainder.is_zero:
+            return None
+        product = UPoly.of(_normal(expand(cofactor.as_expr()*g.diff().as_expr())), x)
+        for k in range(2, 12):
+            if (num_poly - product.scaled(Integer(-k))).rem(g).is_zero:
+                pieces.append((g, k))
+                break
+    if not pieces:
+        return None
+    Q = _product([g.as_expr()**k for g, k in pieces])
+    Q_red = _product([g.as_expr()**(k - 1) for g, k in pieces])
+    G = _product([g.as_expr() for g, _ in pieces])
+    omega_U = _normal(omega + _sum([k*g.diff().as_expr()/g.as_expr() for g, k in pieces]))
+    # U up to a constant (as a solution of the reduction of order is)
+    U = _exp_integral(omega_U, x)
+    if U is None or _normal(log_derivative(U, x) - omega_U) != _ZERO:
+        U = _normal(v*Q)
+    A, B = omega_U.as_numer_denom()
+    weights = _sum([(k - 1)*g.diff().as_expr()*_normal(G/g.as_expr()) for g, k in pieces])
+    try:
+        Q_poly = UPoly.of(expand(Q), x)
+        degree = UPoly.of(expand(Q_red), x).degree()
+    except ValueError:
+        return None
+
+    def reduced(e: Expr) -> UPoly:
+        return UPoly.of(expand(e), x).rem(Q_poly)
+
+    # the numerator of T*Q*B for N: B - B G N' + B N weights - G A N, linear in N
+    columns: list[UPoly] = []
+    for j in range(degree):
+        monomial = x**j if j else _ONE
+        columns.append(reduced(-B*G*monomial.diff(x) + B*monomial*weights - G*A*monomial))
+    constant = reduced(B)
+    size = Q_poly.degree()
+    rows = [[c.coeff(i) for c in columns] + [constant.coeff(i)] for i in range(size)]
+    solutions = _nullspace(rows, degree + 1)
+    chosen = [vector for vector in solutions if _normal(vector[degree]) != _ZERO]
+    if not chosen:
+        return None
+    vector = chosen[0]
+    N = _sum([_normal(vector[j]/vector[degree])*(x**j if j else _ONE) for j in range(degree)])
+    S = _normal(N/Q_red)
+    T = _normal(1/Q - S.diff(x) - omega_U*S)
+    _, T_den = T.as_numer_denom()
+    try:
+        if UPoly.of(T_den, x).gcd(UPoly.of(expand(G), x)).degree() > 0:
+            return None
+    except ValueError:
+        return None
+    return U, S, T
 
 
 def _solve_by_factorization(L: LinearOperator, f: AppliedUndef, use_kovacic: bool, use_dsolve: bool) -> list[Expr]:

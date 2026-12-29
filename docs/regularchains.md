@@ -8,7 +8,8 @@ like a linear system in row echelon form.
 The module works on the expressions and symbols of the core
 (`sympy_extras.core`) and imports no SymPy; its face
 `sympy_extras.polys.regularchains_sympy` has the same API on SymPy
-objects, which the examples below use. The exact solutions of a chain
+objects. The examples below are native, except the first, which shows
+SymPy's own solver. The exact solutions of a chain
 without free variables are native too (`regularchains.solutions`: radicals,
 `IndexedRoot` for the real roots, the native `CRootOf` of
 `polys.complexrootof` for the others); those of the face are SymPy's
@@ -52,7 +53,9 @@ Here:
   distinctions they need.
 
 ```python
->>> from sympy_extras.polys.regularchains_sympy import triangularize
+>>> from sympy_extras.core import symbols
+>>> from sympy_extras.polys.regularchains import triangularize
+>>> x, y, z = symbols('x y z')
 >>> triangularize([x*y, x*z], x, y, z)
 [RegularChain([x], x, y, z), RegularChain([z, y], x, y, z)]
 >>> triangularize([x*z - y, y*z - x], x, y, z)
@@ -82,7 +85,7 @@ free, their number is the dimension of `W(T)`, and for every value of them
 solving univariate polynomials one after the other.
 
 ```python
->>> from sympy_extras.polys.regularchains_sympy import RegularChain
+>>> from sympy_extras.polys.regularchains import RegularChain
 >>> T = RegularChain([y**2 - z, (z - 1)*x**2 - y], x, y, z)
 >>> T.main_variables, T.free_variables, T.initials
 ([y, x], [z], [1, z - 1])
@@ -121,7 +124,7 @@ ValueError: the initial y - z is a zero divisor modulo the polynomials below
 ## The two decompositions
 
 ```python
->>> from sympy.abc import p, q
+>>> p, q = symbols('p q')
 >>> f = x**3 + p*x + q
 >>> triangularize([f, f.diff(x)], x, p, q, mode='kalkbrener')
 [RegularChain([4*p**3 + 27*q**2, 2*p*x + 3*q], x, p, q)]
@@ -152,7 +155,7 @@ The symbols which are not given as variables are put below them, and the
 decomposition discusses their values:
 
 ```python
->>> from sympy.abc import a, b, c
+>>> a, b, c = symbols('a b c')
 >>> for chain in triangularize([a*x**2 + b*x + c], x):
 ...     print(chain.polys, chain.initials)
 [a*x**2 + b*x + c] [a]
@@ -215,7 +218,8 @@ False
 `solutions` gives the same points exactly, and with `real=True` the real
 ones, a root object being real or not exactly. The chain is solved from the
 bottom. The roots of a polynomial whose coefficients at the point found so
-far are rational are root objects (`CRootOf`), in radicals where
+far are rational are root objects (`IndexedRoot` for a real root,
+`CRootOf` for the others), in radicals where
 `sympy_extras.polys.roots` writes them so; a polynomial of degree one in its
 main variable gives its coordinate by a division (every coordinate but the
 first one, for a system in shape position), written as a root object of its
@@ -242,10 +246,10 @@ precision). SymPy does not solve the second system below:
 10
 >>> for solution in chain.solutions(real=True):
 ...     print(solution)
-{y: -sqrt(2), x: CRootOf(x**10 - 2*x**6 - 2*x**5 + x**2 + 2*x - 1, 0)}
-{y: -sqrt(2), x: CRootOf(x**10 - 2*x**6 - 2*x**5 + x**2 + 2*x - 1, 1)}
-{y: -sqrt(2), x: CRootOf(x**10 - 2*x**6 - 2*x**5 + x**2 + 2*x - 1, 2)}
-{y: sqrt(2), x: CRootOf(x**10 - 2*x**6 - 2*x**5 + x**2 + 2*x - 1, 3)}
+{y: -sqrt(2), x: IndexedRoot(x**10 - 2*x**6 - 2*x**5 + x**2 + 2*x - 1, x, 0)}
+{y: -sqrt(2), x: IndexedRoot(x**10 - 2*x**6 - 2*x**5 + x**2 + 2*x - 1, x, 1)}
+{y: -sqrt(2), x: IndexedRoot(x**10 - 2*x**6 - 2*x**5 + x**2 + 2*x - 1, x, 2)}
+{y: sqrt(2), x: IndexedRoot(x**10 - 2*x**6 - 2*x**5 + x**2 + 2*x - 1, x, 3)}
 
 ```
 
@@ -284,7 +288,7 @@ both and pseudo-divides both, modulo the saturated ideal; it may differ
 from one part of the chain to another:
 
 ```python
->>> from sympy_extras.polys.regularchains_sympy import regular_gcd
+>>> from sympy_extras.polys.regularchains import regular_gcd
 >>> regular_gcd(x**2 - y, x**2 - 3*x + 2*y, x, RegularChain([y**2 - 1], x, y))
 [(1, RegularChain([y + 1], x, y)), (x - 1, RegularChain([y - 1], x, y))]
 

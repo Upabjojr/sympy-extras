@@ -782,7 +782,6 @@ def dsolve_kovacic(equation: Basic, f: AppliedUndef, special_values: bool = True
     Examples
     ========
 
-    >>> import sympy_extras.interop  # SymPy's routes of indefinite, if reached
     >>> from sympy_extras.core import Function, Symbol
     >>> from sympy_extras.solvers.kovacic import dsolve_kovacic
     >>> x = Symbol('x')

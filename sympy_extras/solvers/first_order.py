@@ -50,7 +50,6 @@ References
 Examples
 ========
 
->>> import sympy_extras.interop  # SymPy's routes of indefinite, if reached
 >>> from sympy_extras.core import Function, Symbol
 >>> from sympy_extras.solvers.first_order import riccati_ode
 >>> x = Symbol('x')
@@ -60,18 +59,18 @@ Eq(y(x), (2*C1*x**3 - 1)/(C1*x**4 + x))
 """
 from __future__ import annotations
 
-from typing import Callable, Final, Optional
+from typing import Callable, Final, Optional, Sequence
 
 from sympy_extras.core.add import Add
-from sympy_extras.core.basic import Basic
+from sympy_extras.core.basic import Basic, preorder_traversal
 from sympy_extras.core.containers import Tuple
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import AppliedUndef, Derivative, Function, expand
-from sympy_extras.core.numbers import Integer
+from sympy_extras.core.numbers import Integer, Rational, nan, zoo
 from sympy_extras.core.power import Pow
 from sympy_extras.core.relational import Eq
 from sympy_extras.core.symbol import Dummy, Symbol
-from sympy_extras.functions.elementary.exponential import exp
+from sympy_extras.functions.elementary.exponential import Exp, Log, exp, log
 from sympy_extras.functions.elementary.miscellaneous import real_root
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polytools import cancel
@@ -85,7 +84,9 @@ from ._special_values import solution_cases
 from .kovacic import _coefficients
 from .linear_ode import has_integral
 
-__all__ = ['riccati_ode', 'chini_ode', 'abel_ode', 'lagrange_ode', 'dsolve_first_order']
+__all__ = ['riccati_ode', 'chini_ode', 'abel_ode', 'lagrange_ode', 'dsolve_first_order', 'bernoulli_relation', 'riccati_by_substitution', 'clairaut_ode', 'dalembert_ode',
+           'solvable_for_y_ode', 'solvable_for_x_ode', 'singular_solutions', 'higher_degree_ode',
+           'first_order_solutions', 'completed_solutions']
 
 _ZERO: Final[Expr] = Integer(0)
 _ONE: Final[Expr] = Integer(1)
@@ -193,7 +194,6 @@ def chini_ode(equation: Basic, f: AppliedUndef) -> Optional[Basic]:
     Examples
     ========
 
-    >>> import sympy_extras.interop  # SymPy's routes of indefinite, if reached
     >>> from sympy_extras.core import Function, Symbol
     >>> from sympy_extras.solvers.first_order import chini_ode
     >>> x = Symbol('x')
@@ -276,7 +276,6 @@ def abel_ode(equation: Basic, f: AppliedUndef) -> Optional[Basic]:
     Examples
     ========
 
-    >>> import sympy_extras.interop  # SymPy's routes of indefinite, if reached
     >>> from sympy_extras.core import Function, Symbol
     >>> from sympy_extras.solvers.first_order import abel_ode
     >>> x = Symbol('x')
@@ -432,7 +431,6 @@ def riccati_ode(equation: Basic, f: AppliedUndef, special_values: bool = True) -
     Examples
     ========
 
-    >>> import sympy_extras.interop  # SymPy's routes of indefinite, if reached
     >>> from sympy_extras.core import Function, Symbol
     >>> from sympy_extras.solvers.first_order import riccati_ode
     >>> x = Symbol('x')
@@ -536,6 +534,116 @@ def _riccati(equation: Basic, f: AppliedUndef) -> Optional[Basic]:
     return Eq(f, value)
 
 
+def _kernels(coefficients: Sequence[Expr], x: Symbol) -> list[tuple[Expr, Expr]]:
+    """The candidates ``(g(x), h(t))`` of a new variable ``t = g(x)``, with
+    ``x = h(t)``, for coefficients rational in ``g``: the exponentials
+    ``exp(k*x)``, the sine, cosine and tangent of ``x``, ``log(x)`` and the
+    roots ``x**(1/q)`` found in the coefficients (``h`` in a placeholder
+    ``t``, :data:`_T`, real)."""
+    from sympy_extras.functions.elementary.trigonometric import Cos, Sin, Tan, acos, asin, atan
+    found: list[tuple[Expr, Expr]] = []
+
+    def add(g: Expr, h: Expr) -> None:
+        if all(g != known for known, _ in found):
+            found.append((g, h))
+
+    nodes = [node for e in coefficients for node in preorder_traversal(e)]
+    for node in nodes:
+        if not isinstance(node, Expr) or not node.has(x):
+            continue
+        if isinstance(node, Exp):
+            argument = node.args[0]
+            if isinstance(argument, Expr):
+                slope = _normal(argument.diff(x))
+                if slope != _ZERO and not slope.has(x) and slope.is_number:
+                    add(exp(x), log(_T))
+        elif isinstance(node, (Sin, Cos, Tan)) and node.args[0] == x:
+            inverse = asin(_T) if isinstance(node, Sin) else acos(_T) if isinstance(node, Cos) else atan(_T)
+            add(node, inverse)
+        elif isinstance(node, Log) and node.args[0] == x:
+            add(node, exp(_T))
+        elif isinstance(node, Pow) and node.base == x and isinstance(node.exp, Rational) and \
+                not node.exp.is_integer:
+            q = Integer(node.exp.q)
+            add(x**(1/q), _T**q)
+    return found
+
+
+#: the placeholder of the new variable of :func:`_kernels`
+_T: Final[Symbol] = Dummy('t', real=True)
+
+
+def riccati_by_substitution(equation: Basic, f: AppliedUndef) -> Optional[Basic]:
+    """The general solution of a Riccati equation ``y' = a y**2 + b y + c``
+    whose coefficients are not rational in ``x`` but become rational in a
+    new variable ``t = g(x)`` (``exp(x)``, ``sin(x)``, ``cos(x)``,
+    ``tan(x)``, ``log(x)``, ``x**(1/q)``): ``dy/dt = (a y**2 + b y +
+    c)/g'(x)`` with rational coefficients in ``t`` is solved by
+    :func:`riccati_ode`; ``None`` otherwise.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import Function, Symbol
+    >>> from sympy_extras.functions import cos, sin
+    >>> from sympy_extras.solvers.first_order import riccati_by_substitution
+    >>> x = Symbol('x')
+    >>> y = Function('y')(x)
+    >>> riccati_by_substitution(y.diff(x) + y**2*sin(x) - 2*sin(x)/cos(x)**2, y)
+    Eq(y(x), (-2*C1*cos(x)**3 + 1)/(C1*cos(x)**4 + cos(x)))
+    """
+    aside = Aside([equation, f])
+    if aside.clashing:
+        return aside.solve(lambda: riccati_by_substitution(aside.out(equation), aside.out(f)))
+    F, x, u, p = _derivative_polynomial(equation, f)
+    rhs = _explicit_rhs(F, p)
+    if rhs is None:
+        return None
+    coefficients = _all_coeffs(expand(rhs), u)
+    if coefficients is None or _degree(coefficients) != 2:
+        return None
+    a, b, c = coefficients
+    if all(coefficient.is_rational_function(x) for coefficient in (a, b, c)):
+        return None
+    return _riccati_transformed(a, b, c, x, f)
+
+
+def _riccati_transformed(a: Expr, b: Expr, c: Expr, x: Symbol, f: AppliedUndef) -> Optional[Basic]:
+    """The general solution of ``y' = a y**2 + b y + c`` whose coefficients
+    divided by ``g'(x)`` are rational functions of ``t = g(x)`` (one of
+    :func:`_kernels`): ``dy/dt = A y**2 + B y + C`` has rational
+    coefficients and is solved by :func:`_riccati`, its solution written
+    back in ``x`` (``y' + y**2*sin(x) = 2*sin(x)/cos(x)**2`` is ``dy/dt =
+    y**2 - 2/t**2`` in ``t = cos(x)``). ``None`` when no kernel makes them
+    rational or the equation in ``t`` is not solved."""
+    from ._names import free_name, names_in
+    taken = names_in([a, b, c, f])
+    t = Symbol(free_name('t', taken), real=True)
+    Y = Function(free_name('Y', taken))(t)
+    for g, h in _kernels([a, b, c], x):
+        inverse = _replaced(h, {_T: t})
+        slope = g.diff(x)
+        transformed: list[Expr] = []
+        for coefficient in (a, b, c):
+            value = _without_compositions(_replaced(coefficient/slope, {x: inverse}))
+            value = _normal(_tidy(value))
+            if value.has(x) or not value.is_rational_function(t):
+                break
+            transformed.append(value)
+        if len(transformed) != 3:
+            continue
+        A, B, C = transformed
+        found = attempt(lambda: _riccati(Eq(Y.diff(t), A*Y**2 + B*Y + C), Y), settings.timeout, native=True)
+        if not isinstance(found, Eq) or found.lhs != Y or not isinstance(found.rhs, Expr):
+            continue
+        value = _replaced(found.rhs, {t: g})
+        if isinstance(g, Exp):
+            # log(exp(x)) is x for the real x of the equation (the solution is checked by the callers)
+            value = _replaced(value, {log(g): x})
+        return Eq(f, _tidy(value))
+    return None
+
+
 def _second_solution(u1: Expr, a: Expr, b: Expr, x: Symbol) -> Optional[Expr]:
     """A second solution of ``u'' - (a'/a + b) u' + a c u = 0`` from the
     solution ``u1`` by reduction of order, ``u1*Integral(W/u1**2)`` with
@@ -550,6 +658,60 @@ def _second_solution(u1: Expr, a: Expr, b: Expr, x: Symbol) -> Optional[Expr]:
     if V is None or V == _ZERO:
         return None
     return u1*V
+
+
+def bernoulli_relation(equation: Basic, f: AppliedUndef) -> Optional[Basic]:
+    """The implicit solution ``y**(1 - n) = v`` of Bernoulli's equation
+    ``y' = P(x) y + Q(x) y**n`` with ``n`` a rational number which is no
+    integer, ``v = (Integral((1 - n) Q mu) + C1)/mu`` the solution of the
+    linear ``v' = (1 - n)(P v + Q)``, ``mu = exp(-(1 - n) Integral(P))``;
+    ``None`` for another equation or when the integrals have no closed
+    form. The explicit ``y = v**(1/(1 - n))`` solves the equation only
+    where ``v`` is on the branch of the root (``v >= 0`` for ``n = 1/2``):
+    the relation says so.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import Function, Symbol, sqrt
+    >>> from sympy_extras.solvers.first_order import bernoulli_relation
+    >>> x = Symbol('x')
+    >>> y = Function('y')(x)
+    >>> bernoulli_relation(y.diff(x) + y - x*sqrt(y), y)
+    Eq(sqrt(y(x)), C1*exp(-x/2) + x - 2)
+    """
+    aside = Aside([equation, f])
+    if aside.clashing:
+        return aside.solve(lambda: bernoulli_relation(aside.out(equation), aside.out(f)))
+    F, x, u, p = _derivative_polynomial(equation, f)
+    rhs = _explicit_rhs(F, p)
+    if rhs is None:
+        return None
+    P: Expr = _ZERO
+    Q: Expr = _ZERO
+    n: Optional[Expr] = None
+    for term in Add.make_args(expand(rhs)):
+        coefficient, part = term.as_independent(u, as_Add=False)
+        if part == u:
+            P = P + coefficient
+        elif isinstance(part, Pow) and part.base == u and isinstance(part.exp, Rational) and \
+                not part.exp.is_integer and (n is None or n == part.exp):
+            n = part.exp
+            Q = Q + coefficient
+        else:
+            return None
+    if n is None or Q == _ZERO:
+        return None
+    k = 1 - n
+    integrating = _integrate(_normal(-k*P), x) if P != _ZERO else _ZERO
+    if has_integral(integrating):
+        return None
+    mu = powdenest(exp(integrating), force=True)
+    quadrature = _integrate(_normal(k*Q*mu), x)
+    if has_integral(quadrature):
+        return None
+    C1 = Symbol('C1')
+    return Eq(f**k, _tidy(expand((quadrature + C1)/mu)))
 
 
 def _prelle_singer(equation: Basic, f: AppliedUndef) -> Optional[Basic]:
@@ -573,7 +735,6 @@ def dsolve_first_order(equation: Basic, f: AppliedUndef, special_values: bool = 
     Examples
     ========
 
-    >>> import sympy_extras.interop  # SymPy's integrate and dsolve (the *_of_core functions)
     >>> from sympy_extras.core import Function, Symbol, Eq
     >>> from sympy_extras.solvers.first_order import dsolve_first_order
     >>> x = Symbol('x')
@@ -584,7 +745,8 @@ def dsolve_first_order(equation: Basic, f: AppliedUndef, special_values: bool = 
     aside = Aside([equation, f], ('p',))
     if aside.clashing:
         return aside.solve(lambda: dsolve_first_order(aside.out(equation), aside.out(f), special_values))
-    methods: tuple[Solver, ...] = (_riccati, abel_ode, chini_ode, _prelle_singer)
+    methods: tuple[Solver, ...] = (bernoulli_relation, _riccati, abel_ode, chini_ode, riccati_by_substitution,
+                                   _prelle_singer)
     for method in methods:
         solution = attempt(lambda: method(equation, f), settings.timeout, native=True)
         if solution is not None:
@@ -598,3 +760,667 @@ def dsolve_first_order(equation: Basic, f: AppliedUndef, special_values: bool = 
     if parametric:
         return Tuple(*parametric)
     return None
+
+
+# ---------------------------------------------------------------------------
+# equations which are not solved for y': Clairaut, d'Alembert-Lagrange,
+# solvable for y or for x, and their singular solutions
+
+def _solve(e: Expr, v: Symbol, seconds: Optional[float] = None) -> list[Expr]:
+    """The solutions of ``e = 0`` for ``v`` by the native port of SymPy's
+    ``solve`` (every branch it knows, without conditions), ``[]`` when it
+    gives up within the time limit."""
+    from .solvers import solve_equation
+    limit = settings.timeout if seconds is None else seconds
+    found = attempt(lambda: solve_equation(e, v, cases=False), limit, native=True)
+    return [] if not found else [s for s in found if not s.has(v) and not s.has(nan, zoo)]
+
+
+def _linear_solution(F: Expr, v: Symbol) -> Optional[Expr]:
+    """``v`` from ``F = 0`` when ``F`` is a polynomial of degree one in
+    ``v`` (its coefficients any expressions free of ``v``)."""
+    coefficients = _all_coeffs(F, v)
+    if coefficients is None or _degree(coefficients) != 1:
+        return None
+    a1, a0 = coefficients
+    return _normal(-a0/a1)
+
+
+def _not_solved_for_derivative(F: Expr, p: Symbol) -> bool:
+    """Whether ``F(x, y, p) = 0`` is not an equation of degree one in
+    ``p = y'`` (degree two or more, or ``p`` under a function)."""
+    return F.has(p) and _explicit_rhs(F, p) is None
+
+
+def _composition(outer: Basic, inner: Expr) -> Optional[Expr]:
+    """``sin``, ``cos`` or ``tan`` of ``asin``, ``acos`` or ``atan`` of
+    ``z`` written without them (SymPy's rules, identities of the principal
+    branches which the core does not apply yet)."""
+    from sympy_extras.core.power import sqrt
+    from sympy_extras.functions.elementary.trigonometric import Acos, Asin, Atan, Cos, Sin, Tan
+    if not isinstance(inner, (Asin, Acos, Atan)):
+        return None
+    z = inner.args[0]
+    if not isinstance(z, Expr):
+        return None
+    table: dict[tuple[type, type], Expr] = {
+        (Sin, Asin): z, (Cos, Asin): sqrt(1 - z**2), (Tan, Asin): z/sqrt(1 - z**2),
+        (Sin, Acos): sqrt(1 - z**2), (Cos, Acos): z, (Tan, Acos): sqrt(1 - z**2)/z,
+        (Sin, Atan): z/sqrt(1 + z**2), (Cos, Atan): 1/sqrt(1 + z**2), (Tan, Atan): z}
+    for (outer_class, inner_class), value in table.items():
+        if isinstance(outer, outer_class) and isinstance(inner, inner_class):
+            return value
+    return None
+
+
+def _without_compositions(e: Expr) -> Expr:
+    """``e`` with the trigonometric functions of inverse trigonometric
+    functions written out (:func:`_composition`)."""
+    from sympy_extras.functions.elementary.trigonometric import Cos, Sin, Tan
+    rule: dict[Basic, Basic] = {}
+    for node in preorder_traversal(e):
+        if isinstance(node, (Sin, Cos, Tan)) and node not in rule:
+            argument = node.args[0]
+            value = _composition(node, argument) if isinstance(argument, Expr) else None
+            if value is not None:
+                rule[node] = value
+    return _replaced(e, rule) if rule else e
+
+
+def _tidy(e: Expr) -> Expr:
+    """``e`` simplified within a tenth of the time limit (``e`` itself
+    when that runs out), the trigonometric functions of inverse ones
+    written out first."""
+    e = _without_compositions(e)
+    limit = None if settings.timeout is None else settings.timeout/10
+    found = attempt(lambda: simplify(e), limit, native=True)
+    return e if found is None else found
+
+
+#: the points of the variable at which two forms of a solution are compared
+_COMPARISON_POINTS: Final[tuple[Expr, ...]] = (Rational(3, 10), Rational(7, 10), Rational(13, 10), Rational(21, 10),
+                                             Rational(-2, 5), Rational(-17, 10))
+
+
+def _real_values(e: Expr, x: Symbol) -> list[Optional[complex]]:
+    """The values of ``e`` at the comparison points (the other symbols at
+    fixed positive values), ``None`` where it is not real and reliable."""
+    from sympy_extras._numeric import reliable_complex
+    others = sorted((s for s in e.free_symbols if isinstance(s, Symbol) and s != x), key=lambda s: s.name)
+    values: list[Optional[complex]] = []
+    for k, point in enumerate(_COMPARISON_POINTS):
+        assignment: dict[Symbol, Expr] = {s: Rational(5 + 2*j + k, 4) for j, s in enumerate(others)}
+        assignment[x] = point
+        try:
+            z = reliable_complex(e, 20, assignment)
+        except (ArithmeticError, RecursionError) + _FAILURES:
+            z = None
+        values.append(z if z is not None and abs(z.imag) <= 1e-12*(1 + abs(z.real)) else None)
+    return values
+
+
+def _same_real_function(a: Expr, b: Expr, x: Symbol) -> bool:
+    """Whether ``a`` and ``b`` agree at the comparison points where both
+    are real (two of them at least), and are real at the same ones: two
+    forms of one real solution (``2*sqrt(x)`` and ``2/sqrt(1/x)``)."""
+    if a == b:
+        return True
+    va, vb = _real_values(a, x), _real_values(b, x)
+    common = 0
+    for za, zb in zip(va, vb):
+        if (za is None) != (zb is None):
+            return False
+        if za is None or zb is None:
+            continue
+        if abs(za - zb) > 1e-10*(1 + abs(za)):
+            return False
+        common += 1
+    return common >= 2
+
+
+def _shorter_real_form(e: Expr, x: Symbol) -> Expr:
+    """``e`` or a shorter form of it with the same real values: ``+-sqrt``
+    of its square simplified (``sqrt(1 - x**2)`` for ``sqrt(-1/(x**2 -
+    1))*(1 - x**2)``), the denominators rationalised."""
+    from sympy_extras.core.power import sqrt
+    from sympy_extras.simplify.radsimp import radsimp
+    candidates: list[Expr] = []
+    if any(isinstance(node, Pow) and not node.exp.is_integer for node in preorder_traversal(e)):
+        square = _tidy(e**2)
+        candidates += [sqrt(square), -sqrt(square)]
+        try:
+            candidates.append(_tidy(radsimp(e)))
+        except _FAILURES:
+            pass
+    best = e
+    for candidate in candidates:
+        if candidate.has(nan, zoo) or _ops(candidate) >= _ops(best):
+            continue
+        if _same_real_function(candidate, e, x):
+            best = candidate
+    return best
+
+
+def _ops(e: Expr) -> int:
+    from sympy_extras.core.function import count_ops
+    ops = count_ops(e)
+    return int(ops) if isinstance(ops, Integer) else 0
+
+
+def _tidy_relation(relation: Expr, x: Symbol, y: Basic) -> Expr:
+    """The side of an implicit solution ``relation = C1`` in ``x`` and
+    ``y`` (the function or a symbol for it), shorter: the additive
+    constants dropped (``C1`` absorbs them), the denominators rationalised
+    when that is shorter."""
+    from sympy_extras.simplify.radsimp import radsimp
+    kept = [t for t in Add.make_args(relation) if t.has(x) or t.has(y)]
+    if kept and len(kept) < len(Add.make_args(relation)):
+        relation = Add(*kept) if len(kept) > 1 else kept[0]
+        relation = _tidy(relation)
+    try:
+        rationalised = _tidy(radsimp(relation))
+    except _FAILURES:
+        return relation
+    if not rationalised.has(nan, zoo) and _ops(rationalised) < _ops(relation):
+        return rationalised
+    return relation
+
+
+def _holds(equation: Basic, solution: Eq, f: AppliedUndef) -> bool:
+    """Whether a solution derived here solves the equation: an explicit
+    one at the real sample points where it is real
+    (:func:`~sympy_extras.solvers.implicit_forms.holds_wherever_real`: the
+    singular ``y = sqrt(1 - x**2)`` of ``y = x*y' + sqrt(1 + y'**2)`` is
+    a solution on ``(-1, 1)``, not for complex values at ``x > 1``), an
+    implicit one when
+    :func:`~sympy_extras.solvers.ode.check_ode_solution_locally` does not
+    refute it."""
+    from .implicit_forms import holds_wherever_real
+    from .ode import check_ode_solution_locally
+    rhs = solution.rhs
+    if solution.lhs == f and isinstance(rhs, Expr) and not rhs.has(f):
+        return holds_wherever_real(equation, f, rhs)
+    if not isinstance(equation, (Expr, Eq)):
+        return False
+    limit = None if settings.timeout is None else settings.timeout/4
+    return check_ode_solution_locally(equation, solution, f, limit) is not False
+
+
+def _member(general: Sequence[Basic], candidate: Expr, f: AppliedUndef) -> bool:
+    """Whether the explicit ``f = candidate`` is a member of one of the
+    families ``general`` (a value of its constant ``C1``, free of the
+    variable, gives it)."""
+    x = f.args[0]
+    for solution in general:
+        if not isinstance(solution, Eq) or not isinstance(solution.lhs, Expr) or \
+                not isinstance(solution.rhs, Expr):
+            continue
+        constants = _constants_of(solution)
+        if len(constants) != 1:
+            continue
+        C = constants[0]
+        if solution.rhs == C and not solution.lhs.has(C):
+            # a relation Eq(R, C1): the value of R on the candidate
+            values = [_replaced(solution.lhs, {f: candidate})]
+        else:
+            values = _solve(_replaced(solution.lhs - solution.rhs, {f: candidate}), C,
+                            None if settings.timeout is None else settings.timeout/10)
+        for value in values:
+            if not _tidy(value).has(x):
+                return True
+    return False
+
+
+def _constants_of(e: Basic) -> list[Symbol]:
+    """The integration constants ``C1, C2, ...`` in ``e``."""
+    from ._names import is_constant_name
+    return sorted((s for s in e.free_symbols if isinstance(s, Symbol) and not isinstance(s, Dummy)
+                   and is_constant_name(s.name)), key=lambda s: s.name)
+
+
+def clairaut_ode(equation: Basic, f: AppliedUndef) -> Optional[list[Eq]]:
+    """The general solution ``y = C1*x + g(C1)`` of Clairaut's equation
+    ``y = x*y' + g(y')``, followed by its singular solutions, the envelope
+    of the family: ``y = x*p + g(p)`` with ``x + g'(p) = 0`` solved for
+    ``p`` (each branch checked); ``None`` for another equation.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import Function, Symbol, Eq, sqrt
+    >>> from sympy_extras.solvers.first_order import clairaut_ode
+    >>> x = Symbol('x')
+    >>> y = Function('y')(x)
+    >>> clairaut_ode(Eq(y, x*y.diff(x) + y.diff(x)**2), y)
+    [Eq(y(x), C1**2 + C1*x), Eq(y(x), -x**2/4)]
+    >>> clairaut_ode(Eq(y, x*y.diff(x) + sqrt(1 + y.diff(x)**2)), y)
+    [Eq(y(x), C1*x + sqrt(C1**2 + 1)), Eq(y(x), sqrt(1 - x**2))]
+    """
+    aside = Aside([equation, f])
+    if aside.clashing:
+        apart = clairaut_ode(aside.out(equation), aside.out(f))
+        return None if apart is None else aside.back(apart)
+    F, x, u, p = _derivative_polynomial(equation, f)
+    g = _clairaut_function(F, x, u, p)
+    if g is None:
+        return None
+    C1 = Symbol('C1')
+    general = Eq(f, C1*x + _replaced(g, {p: C1}))
+    return [general] + singular_solutions(equation, f, [general])
+
+
+def _clairaut_function(F: Expr, x: Symbol, u: Symbol, p: Symbol) -> Optional[Expr]:
+    """``g(p)`` of Clairaut's equation ``F = 0``, ``y = x*p + g(p)``
+    (``None`` for another equation)."""
+    phi = _linear_solution(F, u)
+    if phi is None:
+        return None
+    in_x = _all_coeffs(phi, x)
+    if in_x is None or _degree(in_x) != 1:
+        return None
+    slope, g = in_x
+    if _normal(slope - p) != _ZERO or g.has(x) or not g.has(p):
+        return None
+    return g
+
+
+def _clairaut_envelope(g: Expr, x: Symbol, p: Symbol) -> list[Expr]:
+    """The candidates ``y = x*p + g(p)`` with ``x + g'(p) = 0`` of the
+    envelope of the lines of Clairaut's equation."""
+    found: list[Expr] = []
+    for value in _solve(_normal(x + g.diff(p)), p):
+        candidate = _shorter_real_form(_tidy(x*value + _replaced(g, {p: value})), x)
+        if not candidate.has(nan, zoo) and candidate.has(x):
+            found.append(candidate)
+    return found
+
+
+def _special_lines(Fp: Expr, Gp: Expr, p: Symbol, x: Symbol, f: AppliedUndef) -> list[Eq]:
+    """The lines ``y = p0*x + G(p0)`` of a d'Alembert-Lagrange equation
+    ``y = x*F(y') + G(y')`` for the constant roots ``p0`` of ``p = F(p)``
+    (the solutions with ``y'`` constant, which the linear equation for
+    ``x(p)`` loses)."""
+    lines: list[Eq] = []
+    for p0 in _solve(_normal(p - Fp), p):
+        if p0.has(x) or p0.free_symbols - (Fp.free_symbols | Gp.free_symbols):
+            continue
+        value = _replaced(Gp, {p: p0})
+        if value.has(nan, zoo):
+            continue
+        line = Eq(f, _tidy(p0*x + value))
+        if line not in lines:
+            lines.append(line)
+    return lines
+
+
+def _relations_through_slope(first_integral: Expr, slope: Symbol, F: Expr, p: Symbol, u: Symbol,
+                             f: AppliedUndef, C1: Symbol) -> Optional[list[Eq]]:
+    """The implicit solutions ``Phi(x, P_i(x, y)) = C1`` from a first
+    integral ``Phi(x, p) = C1`` in the slope ``p = y'`` (in the symbol
+    ``slope``) of an equation ``F(x, y, p) = 0``, with the branches
+    ``p = P_i(x, y)`` of ``F = 0`` (one or two of them: three roots or
+    more are not written out); ``None`` when ``F`` is not solved for
+    ``p``."""
+    branches = _solve(F, p, None if settings.timeout is None else settings.timeout/4)
+    if not branches or len(branches) > 2:
+        return None
+    relations: list[Eq] = []
+    for P in branches:
+        relation = _tidy(_replaced(first_integral, {slope: P}))
+        if relation.has(nan, zoo) or not relation.has(u):
+            continue
+        relation = _tidy_relation(relation, _variable_of(f), u)
+        new = Eq(_replaced(relation, {u: f}), C1)
+        if new not in relations:
+            relations.append(new)
+    return relations or None
+
+
+def dalembert_ode(equation: Basic, f: AppliedUndef) -> Optional[list[Eq]]:
+    """The solutions of a d'Alembert-Lagrange equation ``y = x*F(y') +
+    G(y')`` (``F(p) != p``) as implicit relations: the parametric solution
+    ``x = X(p, C1)`` of :func:`lagrange_ode` solved for ``C1``, the first
+    integral ``C1 = Phi(x, p)``, with ``p`` the branches ``P(x, y)`` of
+    ``y = x*F(p) + G(p)`` (``Eq(Phi(x, P(x, y)), C1)``, one relation per
+    branch), followed by the lines ``y = p0*x + G(p0)`` for the constant
+    roots of ``p0 = F(p0)``, which the parametric solution loses. ``None``
+    for another equation, or when the parametric solution is not found or
+    ``y = x*F(p) + G(p)`` is not solved for ``p`` (with three roots or
+    more: the parametric solution of :func:`lagrange_ode` is the answer
+    then).
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import Function, Symbol, Eq
+    >>> from sympy_extras.solvers.first_order import dalembert_ode
+    >>> x = Symbol('x')
+    >>> y = Function('y')(x)
+    >>> for s in dalembert_ode(Eq(y, 2*x*y.diff(x) + y.diff(x)**2), y):
+    ...     print(s)
+    Eq((x - 2*sqrt(x**2 + y(x)))*(x + sqrt(x**2 + y(x)))**2/3, C1)
+    Eq((x - sqrt(x**2 + y(x)))**2*(x + 2*sqrt(x**2 + y(x)))/3, C1)
+    Eq(y(x), 0)
+    """
+    aside = Aside([equation, f], ('p',))
+    if aside.clashing:
+        apart = dalembert_ode(aside.out(equation), aside.out(f))
+        return None if apart is None else aside.back(apart)
+    F, x, u, p = _derivative_polynomial(equation, f)
+    phi = _linear_solution(F, u)
+    if phi is None:
+        return None
+    in_x = _all_coeffs(phi, x)
+    if in_x is None or _degree(in_x) != 1:
+        return None
+    Fp, Gp = in_x
+    if Fp.has(x) or Gp.has(x) or _normal(Fp - p) == _ZERO:
+        return None
+    parametric = lagrange_ode(equation, f)
+    if parametric is None:
+        return None
+    parameter, C1 = Symbol('p'), Symbol('C1')
+    curve = parametric[0]
+    if not isinstance(curve, Eq) or not isinstance(curve.rhs, Expr):
+        return None
+    X = curve.rhs
+    first_integral = _linear_solution(x - X, C1)
+    if first_integral is None:
+        return None
+    relations = _relations_through_slope(first_integral, parameter, F, p, u, f, C1)
+    if relations is None:
+        return None
+    solutions = [r for r in relations if _holds(equation, r, f)]
+    if not solutions:
+        return None
+    for line in _special_lines(Fp, Gp, p, x, f):
+        if line not in solutions and not _member(solutions, _expr_of(line.rhs), f) and _holds(equation, line, f):
+            solutions.append(line)
+    return solutions
+
+
+def _variable_of(f: AppliedUndef) -> Symbol:
+    x = f.args[0]
+    if not isinstance(x, Symbol):
+        raise ValueError("the function must depend on a symbol")
+    return x
+
+
+def _expr_of(e: Basic) -> Expr:
+    if not isinstance(e, Expr):
+        raise TypeError("%s is not an expression" % (e,))
+    return e
+
+
+def _slope_ode(rhs: Expr, p: Symbol, x: Symbol, taken: set[str]) -> tuple[Eq, AppliedUndef]:
+    """The equation ``P' = rhs(x, P)`` with a new function ``P`` of
+    ``x``."""
+    from ._names import free_name
+    P = Function(free_name('P', taken))(x)
+    return Eq(P.diff(x), _replaced(rhs, {p: P})), P
+
+
+def _solved_slopes(rhs: Expr, p: Symbol, t: Symbol, taken: set[str]) -> Optional[tuple[list[Eq], AppliedUndef]]:
+    """The solutions of the first order equation ``P'(t) = rhs(t, P)`` for
+    the slope (by :func:`~sympy_extras.solvers.ode.solve_ode`, checked,
+    without the cases of the parameters)."""
+    from .ode import solve_ode
+    slope_equation, P = _slope_ode(rhs, p, t, taken)
+    found = attempt(lambda: solve_ode(slope_equation, P, special_values=False), settings.timeout, native=True)
+    if not found:
+        return None
+    return found, P
+
+
+def solvable_for_y_ode(equation: Basic, f: AppliedUndef) -> Optional[list[Eq]]:
+    """The general solution of an equation solvable for ``y``, ``y =
+    phi(x, y')``, which is neither Clairaut's nor d'Alembert's: its
+    derivative is the first order equation ``p' = (p - phi_x)/phi_p`` for
+    the slope ``p = y'``, solved by
+    :func:`~sympy_extras.solvers.ode.solve_ode`; an explicit slope ``p =
+    P(x, C1)`` gives ``y = phi(x, P(x, C1))``, an implicit one ``Phi(x, p)
+    = C1`` the relation ``Phi(x, p(x, y)) = C1`` through the branches of
+    ``y = phi(x, p)`` (one or two). ``None`` otherwise.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import Function, Symbol, Eq
+    >>> from sympy_extras.functions import cos, sin
+    >>> from sympy_extras.solvers.first_order import solvable_for_y_ode
+    >>> x = Symbol('x')
+    >>> y = Function('y')(x)
+    >>> p = y.diff(x)
+    >>> for s in solvable_for_y_ode(Eq(y, p*sin(p) + cos(p)), y):
+    ...     print(s)
+    Eq(y(x), -sqrt(1 - (C1 + x)**2) - (C1 + x)*(asin(C1 + x) - pi))
+    Eq(y(x), sqrt(1 - (C1 + x)**2) + (C1 + x)*asin(C1 + x))
+
+    The slope is ``asin(C1 + x)`` or ``pi - asin(C1 + x)``: each branch is
+    real for ``|C1 + x| <= 1`` only.
+    """
+    aside = Aside([equation, f], ('P',))
+    if aside.clashing:
+        apart = solvable_for_y_ode(aside.out(equation), aside.out(f))
+        return None if apart is None else aside.back(apart)
+    F, x, u, p = _derivative_polynomial(equation, f)
+    phi = _linear_solution(F, u)
+    if phi is None or not phi.has(p):
+        return None
+    in_x = _all_coeffs(phi, x)
+    if in_x is not None and _degree(in_x) == 1:
+        return None   # Clairaut's and d'Alembert's equations
+    phi_p = _normal(phi.diff(p))
+    if phi_p == _ZERO:
+        return None
+    from ._names import names_in
+    taken = names_in([_as_zero(equation), f])
+    solved = _solved_slopes(_normal((p - phi.diff(x))/phi_p), p, x, taken)
+    if solved is None:
+        return None
+    slopes, P = solved
+    solutions: list[Eq] = []
+    for slope in slopes:
+        lhs, rhs = slope.lhs, slope.rhs
+        if not isinstance(lhs, Expr) or not isinstance(rhs, Expr):
+            continue
+        if lhs == P and not rhs.has(P):
+            if not rhs.has(Symbol('C1')):
+                continue
+            candidate = Eq(f, _tidy(_replaced(phi, {p: rhs})))
+            if candidate not in solutions and _holds(equation, candidate, f):
+                solutions.append(candidate)
+            continue
+        first_integral = _linear_solution(_replaced(lhs - rhs, {P: p}), Symbol('C1'))
+        if first_integral is None:
+            continue
+        relations = _relations_through_slope(first_integral, p, F, p, u, f, Symbol('C1'))
+        for relation in relations or []:
+            if relation not in solutions and _holds(equation, relation, f):
+                solutions.append(relation)
+    return solutions or None
+
+
+def solvable_for_x_ode(equation: Basic, f: AppliedUndef) -> Optional[list[Eq]]:
+    """The general solution of an equation solvable for ``x``, ``x =
+    psi(y, y')``: its derivative with respect to ``y`` is the first order
+    equation ``dp/dy = (1/p - psi_y)/psi_p`` for the slope ``p``, solved
+    by :func:`~sympy_extras.solvers.ode.solve_ode`; an explicit slope ``p
+    = P(y, C1)`` gives the relation ``x = psi(y, P(y, C1))``, an implicit
+    one ``Phi(y, p) = C1`` the relation ``Phi(y, p(x, y)) = C1`` through
+    the branches of ``x = psi(y, p)`` (one or two). ``None`` otherwise.
+    """
+    aside = Aside([equation, f], ('P', 't'))
+    if aside.clashing:
+        apart = solvable_for_x_ode(aside.out(equation), aside.out(f))
+        return None if apart is None else aside.back(apart)
+    F, x, u, p = _derivative_polynomial(equation, f)
+    psi = _linear_solution(F, x)
+    if psi is None or not psi.has(p):
+        return None
+    psi_p = _normal(psi.diff(p))
+    if psi_p == _ZERO:
+        return None
+    from ._names import free_name, names_in
+    taken = names_in([_as_zero(equation), f])
+    t = Symbol(free_name('t', taken))
+    rhs = _replaced(_normal((1/p - psi.diff(u))/psi_p), {u: t})
+    solved = _solved_slopes(rhs, p, t, taken | {t.name})
+    if solved is None:
+        return None
+    slopes, P = solved
+    C1 = Symbol('C1')
+    solutions: list[Eq] = []
+    for slope in slopes:
+        lhs, rhs_ = slope.lhs, slope.rhs
+        if not isinstance(lhs, Expr) or not isinstance(rhs_, Expr):
+            continue
+        if lhs == P and not rhs_.has(P):
+            if not rhs_.has(C1):
+                continue
+            relation = Eq(x, _tidy(_replaced(_replaced(psi, {p: _replaced(rhs_, {t: u})}), {u: f})))
+            if relation not in solutions and _holds(equation, relation, f):
+                solutions.append(relation)
+            continue
+        first_integral = _linear_solution(_replaced(lhs - rhs_, {P: p}), C1)
+        if first_integral is None:
+            continue
+        relations = _relations_through_slope(_replaced(first_integral, {t: u}), p, F, p, u, f, C1)
+        for relation in relations or []:
+            if relation not in solutions and _holds(equation, relation, f):
+                solutions.append(relation)
+    return solutions or None
+
+
+def singular_solutions(equation: Basic, f: AppliedUndef, general: Sequence[Basic] = ()) -> list[Eq]:
+    """The singular solutions of a first order equation ``F(x, y, y') =
+    0`` which is not of degree one in ``y'``: the curves of its
+    ``p``-discriminant (the resultant of ``F`` and ``dF/dp`` in ``p``, for
+    ``F`` polynomial in ``p``; for Clairaut's equation ``y = x*p + g(p)``
+    with another ``g`` the envelope ``x + g'(p) = 0``), solved for ``y``,
+    which solve the equation where they are real and are no member of the
+    families ``general`` (no value of their constant gives them). Every
+    candidate is checked; ``[]`` when there is none.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import Eq, Function, Symbol
+    >>> from sympy_extras.solvers.first_order import singular_solutions
+    >>> x, C1 = Symbol('x'), Symbol('C1')
+    >>> y = Function('y')(x)
+    >>> singular_solutions(y.diff(x)**2 - 4*y, y, [Eq(y, (C1 + x)**2)])
+    [Eq(y(x), 0)]
+    >>> singular_solutions(y.diff(x)**3 - 4*x*y*y.diff(x) + 8*y**2, y, [Eq(y, C1*(x - C1)**2)])
+    [Eq(y(x), 4*x**3/27)]
+    """
+    from sympy_extras.polys.polytools import factor_list, resultant
+    aside = Aside([equation, f])
+    if aside.clashing:
+        return aside.back(singular_solutions(aside.out(equation), aside.out(f), [aside.out(g) for g in general]))
+    F, x, u, p = _derivative_polynomial(equation, f)
+    if not _not_solved_for_derivative(F, p):
+        return []
+    candidates: list[Expr] = []
+    numerator, _ = _normal(F).as_numer_denom()
+    if _all_coeffs(numerator, p) is not None:
+        try:
+            discriminant = resultant(numerator, numerator.diff(p), p)
+            _, factors = factor_list(discriminant)
+        except _FAILURES:
+            factors = []
+        for factor_, _ in factors:
+            if factor_.has(u):
+                candidates += [_shorter_real_form(_tidy(value), x)
+                               for value in _solve(factor_, u, None if settings.timeout is None else settings.timeout/4)]
+    else:
+        # not polynomial in p (y = x*p + sqrt(1 + p**2)): the envelope of Clairaut's lines
+        g = _clairaut_function(F, x, u, p)
+        if g is not None:
+            candidates = _clairaut_envelope(g, x, p)
+    found: list[Eq] = []
+    for candidate in candidates:
+        if candidate.has(nan, zoo):
+            continue
+        singular = Eq(f, candidate)
+        known = [s.rhs for s in list(general) + found if isinstance(s, Eq) and s.lhs == f
+                 and isinstance(s.rhs, Expr) and not _constants_of(s.rhs)]
+        if any(_same_real_function(candidate, k, x) for k in known):
+            continue
+        if _member(general, candidate, f) or not _holds(equation, singular, f):
+            continue
+        found.append(singular)
+    return found
+
+
+def higher_degree_ode(equation: Basic, f: AppliedUndef) -> Optional[list[Eq]]:
+    """The solutions of a first order equation which is not of degree one
+    in ``y'``: Clairaut's equation (:func:`clairaut_ode`, with the
+    envelope), d'Alembert-Lagrange equations (:func:`dalembert_ode`, with
+    the lines), the equations solvable for ``y``
+    (:func:`solvable_for_y_ode`) or for ``x`` (:func:`solvable_for_x_ode`),
+    then the singular solutions which these miss
+    (:func:`singular_solutions`); ``None`` when none applies.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import Function, Symbol, Eq
+    >>> from sympy_extras.solvers.first_order import higher_degree_ode
+    >>> x = Symbol('x')
+    >>> y = Function('y')(x)
+    >>> higher_degree_ode(Eq(y, x*y.diff(x) + 1/y.diff(x)), y)
+    [Eq(y(x), C1*x + 1/C1), Eq(y(x), -2*sqrt(x)), Eq(y(x), 2*sqrt(x))]
+    """
+    F, x, u, p = _derivative_polynomial(equation, f)
+    if not _not_solved_for_derivative(F, p):
+        return None
+    methods: tuple[Callable[[Basic, AppliedUndef], Optional[list[Eq]]], ...] = (
+        clairaut_ode, dalembert_ode, solvable_for_y_ode, solvable_for_x_ode)
+    for method in methods:
+        found = attempt(lambda: method(equation, f), settings.timeout, native=True)
+        if found:
+            for singular in singular_solutions(equation, f, found):
+                if singular not in found:
+                    found.append(singular)
+            return found
+    return None
+
+
+def first_order_solutions(equation: Basic, f: AppliedUndef) -> Optional[list[Eq]]:
+    """The solutions of a first order equation by the solvers of this
+    module: :func:`higher_degree_ode` for an equation not of degree one in
+    ``y'``, else :func:`dsolve_first_order` without its cases (a
+    parametric solution is left out: it is no ``Eq``). ``None`` when none
+    is found."""
+    F, x, u, p = _derivative_polynomial(equation, f)
+    if _not_solved_for_derivative(F, p):
+        return higher_degree_ode(equation, f)
+    found = dsolve_first_order(equation, f, special_values=False)
+    return [found] if isinstance(found, Eq) else None
+
+
+def completed_solutions(equation: Basic, solutions: Sequence[Eq], f: AppliedUndef,
+                        explicit: bool = True) -> list[Eq]:
+    """The solutions of a first order equation as :func:`~sympy_extras.solvers.ode.solve_ode`
+    returns them: the implicit ones made explicit where every branch
+    solves the equation wherever it is defined
+    (:func:`~sympy_extras.solvers.implicit_forms.explicit_forms`; not
+    with ``explicit=False``), and,
+    for an equation not of degree one in ``y'``, its singular solutions
+    after the general ones (:func:`singular_solutions`). Solutions of
+    another order, and an empty list, are returned as they are."""
+    from .implicit_forms import explicit_forms
+    if not solutions:
+        return list(solutions)
+    try:
+        F, x, u, p = _derivative_polynomial(equation, f)
+    except ValueError:
+        return list(solutions)
+    found = explicit_forms(equation, solutions, f) if explicit else list(solutions)
+    # (the singular solutions are looked for once: the solvers of this module list them already)
+    if _not_solved_for_derivative(F, p) and all(_constants_of(s) for s in found):
+        for singular in singular_solutions(equation, f, found):
+            if singular not in found:
+                found.append(singular)
+    return found

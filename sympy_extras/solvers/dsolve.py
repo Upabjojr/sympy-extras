@@ -88,7 +88,7 @@ from sympy_extras.core.basic import Basic, preorder_traversal
 from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.function import AppliedUndef, Derivative, diff, expand
 from sympy_extras.core.mul import Mul, mul
-from sympy_extras.core.numbers import I, Integer, Number, Rational, nan, zoo
+from sympy_extras.core.numbers import Float, I, Integer, Number, Rational, nan, number_from_fraction, zoo
 from sympy_extras.core.power import Pow, sqrt
 from sympy_extras.core.relational import Eq
 from sympy_extras.core.symbol import Dummy, Symbol
@@ -452,10 +452,13 @@ def _linear(coefficients: list[Expr], b: Expr, f: AppliedUndef, taken: set[Symbo
             return None
         if found is None:
             return None
-        particular = _reduced_particular(_tidy(found, x), basis, x)
+        # a right-hand side with jumps or point masses: the particular solution in its family (Heaviside,
+        # Abs, Piecewise), each piece simplified
+        stepped = _in_family(found, x, b)
+        particular = _reduced_particular(_tidy(found, x) if stepped is None else stepped, basis, x)
     constants = _constants(taken, n)
     general = add(particular, *[mul(c, s) for c, s in zip(constants, basis)])
-    if n == 1 and particular != _ZERO:
+    if n == 1 and particular != _ZERO and not _has_steps(b, x):
         # SymPy's form of the first order (C1 + Integral(Q/y1)) y1 when it
         # is shorter: (C1 + x) exp(x) rather than C1 exp(x) + x exp(x)
         quotient = _tidy(particular/basis[0], x)
@@ -463,6 +466,20 @@ def _linear(coefficients: list[Expr], b: Expr, f: AppliedUndef, taken: set[Symbo
         if _ops(factored) < _ops(general):
             general = factored
     return [Eq(f, general)]
+
+
+def _has_steps(e: Expr, x: Symbol) -> bool:
+    from .distributional import has_steps
+    return has_steps(e, x)
+
+
+def _in_family(e: Expr, x: Symbol, like: Expr) -> Optional[Expr]:
+    """``e`` written as :func:`~sympy_extras.solvers.distributional.in_family`
+    does when ``like`` has steps in ``x``, ``None`` otherwise."""
+    from .distributional import has_steps, in_family
+    if not has_steps(like, x):
+        return None
+    return in_family(e, x, like)
 
 
 def _ops(e: Expr) -> int:
@@ -577,6 +594,39 @@ def _shifted_derivative(A: _Coefficients, B: _Coefficients, s: Expr, w: Expr
             [add(mul(s, b), db, mul(-w, a)) for a, db, b in zip(A, dB, B)])
 
 
+#: the seconds of the proof that a number is zero (a root of the characteristic polynomial)
+_ZERO_PROOF_SECONDS = 0.5
+
+
+def _hidden_zero(value: Expr) -> bool:
+    """Whether the number ``value``, which is not written ``0``, is proved
+    zero (``GoldenRatio**2 - GoldenRatio - 1``, ``1 + exp(2*I*pi/3) +
+    exp(-2*I*pi/3)``)."""
+    if isinstance(value, Number) or not value.is_number:
+        return False
+    from ._special_values import proved_identically_zero
+    return proved_identically_zero(value, _ZERO_PROOF_SECONDS)
+
+
+def _without_hidden_zeros(e: Expr, unknowns: Sequence[Symbol]) -> Expr:
+    """The linear form ``e`` in the ``unknowns`` with its coefficients
+    which are proved zero (:func:`_hidden_zero`) written ``0``."""
+    rest = e
+    terms: list[Expr] = []
+    for u in unknowns:
+        c = rest.coeff(u)
+        if c == _ZERO:
+            continue
+        rest = expand(rest - c*u)
+        c = _normal(c)
+        if not _hidden_zero(c):
+            terms.append(mul(c, u))
+    constant = _normal(rest)
+    if not _hidden_zero(constant):
+        terms.append(constant)
+    return _sum(terms)
+
+
 def _undetermined_term(p: list[Expr], term: _ForcingTerm, x: Symbol, euler: bool) -> Optional[Expr]:
     """A solution of ``sum p_i y^(i) = c x**j exp(s x) cos(w x + phi)``
     (or ``sin``), constant ``p_i``, by undetermined coefficients: ``exp(s
@@ -594,7 +644,7 @@ def _undetermined_term(p: list[Expr], term: _ForcingTerm, x: Symbol, euler: bool
     derivative = list(p)
     while m < len(p) - 1:
         value = _normal(expand(_sum([mul(a, root**i) if i else a for i, a in enumerate(derivative)])))
-        if value != _ZERO:
+        if value != _ZERO and not _hidden_zero(value):
             break
         derivative = [mul(Integer(i), a) for i, a in enumerate(derivative)][1:]
         m += 1
@@ -618,6 +668,9 @@ def _undetermined_term(p: list[Expr], term: _ForcingTerm, x: Symbol, euler: bool
         if trigonometric:
             equations.append(expand(total_B[d] - target_B))
     unknowns: list[Symbol] = list(us) + list(vs)
+    # (sympy/sympy#32046 DH11: the coefficient GoldenRatio**2 - GoldenRatio - 1 of u0, which is zero, made the
+    # system of y'' - y' - y = exp(GoldenRatio*x) inconsistent and the particular solution zoo*exp(GoldenRatio*x))
+    equations = [_without_hidden_zeros(e, unknowns) for e in equations]
     generic, back = _placeholders(equations, set(unknowns))
     try:
         solution = solve_linear_unique(generic, unknowns)
@@ -886,11 +939,38 @@ def _bernoulli(R: Expr, x: Symbol, u: Symbol, f: AppliedUndef, C: Symbol) -> Opt
     return [Eq(f, w) for w in branches] if branches else [Eq(f, v**(1/k))]
 
 
+def _integrating_factor(M: Expr, N: Expr, difference: Expr, x: Symbol, u: Symbol) -> Optional[Expr]:
+    """An integrating factor of ``M + N y' = 0`` which depends on ``x``
+    alone (when ``(M_y - N_x)/N`` is free of ``y``) or on ``y`` alone (when
+    ``(N_x - M_y)/M`` is free of ``x``), as SymPy's ``1st_exact`` finds
+    them; ``None`` otherwise."""
+    in_x = _normal(difference/N)
+    if not in_x.has(u):
+        exponent = _closed_integral(in_x, x)
+        return None if exponent is None else _simplified_exp(exponent)
+    in_y = _normal(-difference/M)
+    if not in_y.has(x):
+        exponent = _closed_integral(in_y, u)
+        return None if exponent is None else _simplified_exp(exponent)
+    return None
+
+
 def _exact(M: Expr, N: Expr, x: Symbol, u: Symbol, f: AppliedUndef, C: Symbol) -> Optional[list[Eq]]:
     """``M + N y' = 0`` with ``M_y = N_x``: the potential ``F`` with
-    ``F_x = M``, ``F_y = N`` is constant."""
-    if _normal(diff(M, u) - diff(N, x)) != _ZERO:
-        return None
+    ``F_x = M``, ``F_y = N`` is constant. An equation which is not exact
+    is made exact by an integrating factor of ``x`` or of ``y`` alone
+    (:func:`_integrating_factor`)."""
+    difference = _normal(diff(M, u) - diff(N, x))
+    if difference != _ZERO:
+        # (sympy/sympy#32046 DF1: cos(y)*y' + sin(y)/x + sin(x) = 0, exact
+        # once multiplied by x, was not solved, and solve_ode spent 384
+        # seconds in the symmetry method to find nothing)
+        mu = _integrating_factor(M, N, difference, x, u)
+        if mu is None:
+            return None
+        M, N = _normal(M*mu), _normal(N*mu)
+        if _normal(diff(M, u) - diff(N, x)) != _ZERO:
+            return None
     first = _closed_integral(M, x)
     if first is None:
         return None
@@ -927,7 +1007,9 @@ def _homogeneous(R: Expr, x: Symbol, u: Symbol, f: AppliedUndef, C: Symbol) -> O
         return None
     if side is not None:
         sign = sqrt(x**2)/x
-        values = _invert(left, w, C + log(x))
+        # log(s*x) = log(|x|): the I*pi of log(x) at x < 0 is no constant once multiplied by the sign s in the
+        # inversion (y = x*sinh((C1 + log(x))*sqrt(x**2)/x) did not solve x*y' = y + sqrt(x**2 + y**2) at x < 0)
+        values = _invert(left, w, C + log(side*x))
         if values:
             return [Eq(f, x*_replaced(v, {side: sign})) for v in values]
         left = _replaced(left, {side: sign})
@@ -994,9 +1076,10 @@ def _first_order(e: Expr, f: AppliedUndef, taken: set[Symbol]) -> Optional[list[
 # ---------------------------------------------------------------------------
 # the dispatcher
 
-def _factors(e: Expr, f: AppliedUndef) -> list[Expr]:
-    """The factors of ``e`` with ``f`` in them, when ``e`` is a product of
-    several (SymPy's hint ``factorable``)."""
+def _factors(e: Expr, f: AppliedUndef) -> list[tuple[Expr, int]]:
+    """The factors of ``e`` with ``f`` in them and their exponents (a
+    negative one for a factor of the denominator), when ``e`` is a product
+    of several (SymPy's hint ``factorable``)."""
     x = _variable(f)
     n = _order(e, f)
     jets = [Dummy('y%d' % i) for i in range(n + 1)]
@@ -1012,8 +1095,127 @@ def _factors(e: Expr, f: AppliedUndef) -> list[Expr]:
     if not isinstance(factored, Mul):
         return []
     back: dict[Basic, Basic] = {jets[i]: (f.diff(x, i) if i else f) for i in range(n + 1)}
-    found = [_replaced(g, back) for g in factored.args if g.has(*jets)]
+    found: list[tuple[Expr, int]] = []
+    for g in factored.args:
+        if not g.has(*jets):
+            continue
+        if isinstance(g, Pow) and isinstance(g.exp, Integer):
+            found.append((_replaced(g.base, back), int(g.exp)))
+        else:
+            found.append((_replaced(g, back), 1))
     return found if len(found) > 1 else []
+
+
+def _never_zero(g: Expr) -> bool:
+    """Whether ``g`` has no zeros: an exponential, a power of a positive
+    number."""
+    if isinstance(g, Exp):
+        return True
+    return isinstance(g, Pow) and not g.base.has(*g.exp.free_symbols) and g.base.is_positive is True
+
+
+def _algebraic_zeros(g: Expr, f: AppliedUndef) -> Optional[list[Expr]]:
+    """The functions ``y = z(x)`` at which the factor ``g(x, y)`` (no
+    derivative in it) vanishes, when it is a polynomial in ``y`` whose
+    roots are all found, ``[]`` when it has no zeros; ``None`` otherwise."""
+    if _never_zero(g):
+        return []
+    u = Dummy('u')
+    numerator = _normal(_replaced(g, {f: u})).as_numer_denom()[0]
+    from .kovacic import _coefficients
+    try:
+        terms = _coefficients(numerator, u)
+    except ValueError:
+        return None
+    degree = max(terms) if terms else 0
+    if degree == 0:
+        return []
+    if degree == 1:
+        return [_normal(-terms.get(0, _ZERO)/terms[1])]
+    from sympy_extras.polys.polyroots import generic_roots
+    try:
+        found = generic_roots(numerator, u)
+    except _FAILURES:
+        return None
+    if not isinstance(found, dict) or sum(found.values()) != degree:
+        return None
+    return [r for r in found if isinstance(r, Expr)]
+
+
+def _vanishes_at(e: Expr, f: AppliedUndef, z: Expr) -> bool:
+    """Whether the equation ``e = 0`` holds for ``y = z(x)``: its left-hand
+    side, with ``y`` and its derivatives replaced, is exactly zero (no
+    pole of another factor there)."""
+    x = _variable(f)
+    n = _order(e, f)
+    rule: dict[Basic, Basic] = {}
+    for i in range(n, 0, -1):
+        rule[Derivative(f, (x, i))] = diff(z, x, i)
+    rule[f] = z
+    try:
+        value = _replaced(e, rule)
+    except _FAILURES:
+        return False
+    if value.has(nan, zoo):
+        return False
+    return value == _ZERO or _normal(value) == _ZERO
+
+
+def _factorable(e: Expr, factors: list[tuple[Expr, int]], f: AppliedUndef) -> Optional[list[Eq]]:
+    """The solutions of a product: the general solutions of each factor of
+    the numerator with a derivative, and the zeros ``y = z(x)`` of the
+    algebraic factors of the numerator at which the whole equation
+    vanishes (not the poles of another factor); ``None`` when a factor
+    with a derivative is not solved (sympy/sympy#32046 DF8: the solutions
+    of the other factors alone are not the general solution), or when the
+    zeros of an algebraic factor are not all found. The zeros of a factor
+    which is no polynomial in ``y`` (``sin(y)``) are not looked for: such a
+    factor is left out, as the first order hints divide by it."""
+    solutions: list[Eq] = []
+    for g, k in factors:
+        if k < 0:
+            continue
+        if _order(g, f) > 0:
+            found = dsolve(g, f)
+            if not found:
+                return None
+            for s in found:
+                if s not in solutions:
+                    solutions.append(s)
+            continue
+        zeros = _algebraic_zeros(g, f)
+        if zeros is None:
+            # (sin(y)*(y' - 1): the constant solutions k*pi are not found)
+            continue
+        # (sympy/sympy#32046 DF5, DF13: the zero y = -x of the factor y + x of
+        # (y**2 - x**2)*y'/(y - x)**2 and (x + y)*y' was missing; y = x, a pole
+        # of the first equation, is no solution)
+        for z in zeros:
+            candidate = Eq(f, z)
+            if candidate not in solutions and _vanishes_at(e, f, z):
+                solutions.append(candidate)
+    return solutions or None
+
+
+def _floated(e: Expr, digits: int) -> Expr:
+    """``e`` with its numbers which are not integers written as floats of
+    ``digits`` digits, inside the functions as well (``evalf`` leaves the
+    arguments of ``exp(x*(-1/2 + sqrt(5)/2))``); the integer exponents
+    stay."""
+    if isinstance(e, Integer) or not e.args:
+        return e
+    if e.is_number:
+        return e.evalf(digits)
+    if isinstance(e, Pow) and isinstance(e.exp, Integer):
+        return as_expr(e._evaluated((_floated(e.base, digits), e.exp)))
+    return as_expr(e._evaluated(tuple(_floated(a, digits) if isinstance(a, Expr) else a for a in e.args)))
+
+
+def _with_floats(solution: Eq, f: AppliedUndef, digits: int) -> Eq:
+    """The solution with its numbers written as floats of ``digits``
+    digits (``f`` stays)."""
+    lhs, rhs = as_expr(solution.lhs), as_expr(solution.rhs)
+    return Eq(lhs if lhs == f else _floated(lhs, digits), _floated(rhs, digits))
 
 
 def explicit_solution(equation: Basic, f: AppliedUndef) -> Optional[tuple[Expr, list[Symbol]]]:
@@ -1080,10 +1282,27 @@ def dsolve(equation: Basic, f: AppliedUndef) -> list[Eq]:
     f : AppliedUndef
         The unknown function ``f(x)``.
 
+    Notes
+    =====
+
+    A float is the rational number it stores, as in the recurrences, the
+    matrices and ``solve``: the equation of these numbers is solved and
+    the numbers of its solutions are written back as floats of the
+    largest precision of the input. ``0.1`` is not ``1/10``, and ``y'' +
+    0.2*y' + 0.01*y`` has two close exponentials, not ``exp(-x/10)`` and
+    ``x*exp(-x/10)``; ``nsimplify`` the input for the decimal fractions.
+
+    A product of factors is solved factor by factor only when every factor
+    with a derivative is solved (else ``[]``: the solutions of some factors
+    are no general solution); a factor free of derivatives adds its zeros
+    when it is a polynomial in ``f`` whose roots are found and which make
+    the whole equation vanish, not where it has a pole. The zeros of other
+    factors (``sin(f)``: ``f = k*pi``) are not given.
+
     Examples
     ========
 
-    >>> from sympy_extras.core import Function, Symbol
+    >>> from sympy_extras.core import Float, Function, Symbol
     >>> from sympy_extras.functions import exp
     >>> from sympy_extras.solvers.dsolve import dsolve
     >>> x = Symbol('x')
@@ -1092,12 +1311,27 @@ def dsolve(equation: Basic, f: AppliedUndef) -> list[Eq]:
     [Eq(y(x), C1*exp(x) + C2*x*exp(x) + exp(2*x))]
     >>> dsolve(y.diff(x) - y/x, y)
     [Eq(y(x), C1*x)]
+    >>> dsolve(y.diff(x, 2) + Float(2.0)*y.diff(x) + Float(1.0)*y, y)
+    [Eq(y(x), C1*exp(-x) + C2*x*exp(-x))]
+    >>> dsolve((x + y)*y.diff(x), y)
+    [Eq(y(x), -x), Eq(y(x), C1)]
     """
     e = _as_zero(equation)
     x = _variable(f)
     n = _order(e, f)
     if n == 0:
         return []
+    floats = [a for a in e.atoms(Float) if isinstance(a, Float)]
+    if floats:
+        # (sympy/sympy#32046 DH5: with the coefficients 2.0 and 1.0 the
+        # characteristic roots were not found and y'' + 2.0*y' + 1.0*y gave a
+        # family without its solution exp(-x)) a float is the rational
+        # number it stores, as in the recurrences, the matrices and solve:
+        # the equation of these numbers is solved, the numbers of the
+        # solutions are written back as floats of the largest precision
+        digits = max(a.dps for a in floats)
+        exact = dsolve(_replaced(e, {a: number_from_fraction(a.as_fraction()) for a in floats}), f)
+        return [_with_floats(s, f, digits) for s in exact]
     taken = _symbols(e)
     linear = linear_coefficients(e, f)
     if linear is not None:
@@ -1106,14 +1340,8 @@ def dsolve(equation: Basic, f: AppliedUndef) -> list[Eq]:
         return [] if found is None else found
     factors = _factors(e, f)
     if factors:
-        solutions: list[Eq] = []
-        for g in factors:
-            if _order(g, f) == 0:
-                continue
-            for s in dsolve(g, f):
-                if s not in solutions:
-                    solutions.append(s)
-        if solutions:
+        solutions = _factorable(e, factors, f)
+        if solutions is not None:
             return solutions
     if n == 1:
         found = _first_order(e, f, taken)

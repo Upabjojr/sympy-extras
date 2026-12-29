@@ -1,6 +1,7 @@
 """First order linear systems ``Y' = A(x) Y + b(x)`` with rational function
 coefficients: cyclic vectors, rational, hyperexponential and general
-solutions.
+solutions; systems with other coefficients when they are block
+triangular or commute with their antiderivative.
 
 **Cyclic vectors.** For a row vector `c_0` the derivatives of `u = c_0 Y`
 along the solutions are `u^{(k)} = c_k Y` with `c_{k+1} = c_k A + c_k'`.
@@ -82,6 +83,25 @@ fundamental matrix by a sample value of its determinant. A value which is
 not a point of one parameter solved for (a zero of ``a*b - 1``) gets no
 case.
 
+**Real forms.** A real system (no ``I`` in ``A`` or ``b``) gets a real
+fundamental matrix: a column ``exp(I*w*x)*(u + I*v)`` and its conjugate
+partner become ``exp(...)*(cos(w*x)*u - sin(w*x)*v)`` and
+``exp(...)*(sin(w*x)*u + cos(w*x)*v)``, the real and imaginary parts
+(split formally, the symbols taken real), which span the same solutions.
+The particular solution follows from the real fundamental matrix.
+
+**Coefficients which are not rational** (``cos(x)``, ``exp(x)``,
+``sqrt(x)``): the cyclic vectors and the rational solutions need the
+field of rational functions, and are skipped. The system is split into
+the strongly connected components of the graph of its coefficients and,
+when it is block triangular, solved block after block (a block of size
+one by ``exp(Integral(a))``, the others by the methods below, the
+coupling terms as inhomogeneous terms); a system whose matrix commutes
+with its antiderivative ``B`` has the fundamental matrix ``exp(B)``, by
+Putzer's algorithm with the transcendental functions of ``B`` taken as
+symbols. Every column is checked by substitution; the
+``reduction`` of the result is ``None``.
+
 SymPy's ``dsolve`` solves linear systems with constant coefficients,
 systems whose coefficient matrix commutes with its antiderivative, and a
 few special types of two and three equations; it has no algorithm for
@@ -130,7 +150,6 @@ References
 Examples
 ========
 
->>> import sympy_extras.interop  # SymPy's integrate (the *_of_core functions)
 >>> from sympy_extras.core import Symbol
 >>> from sympy_extras.matrices.dense import ExprMatrix
 >>> from sympy_extras.solvers.linear_systems import dsolve_system
@@ -144,13 +163,17 @@ from fractions import Fraction
 from random import Random
 from typing import Final, Optional, Sequence
 
+from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic, preorder_traversal
 from sympy_extras.core.expr import Expr
+from sympy_extras.core.exprtools import factor_terms
 from sympy_extras.core.function import Function, count_ops, expand
 from sympy_extras.core.logic import Boolean, BooleanFalse, BooleanTrue
-from sympy_extras.core.numbers import Integer
+from sympy_extras.core.mul import Mul, mul
+from sympy_extras.core.numbers import I, Integer
 from sympy_extras.core.symbol import Dummy, Symbol
-from sympy_extras.functions.elementary.exponential import ExpPolar, exp
+from sympy_extras.functions.elementary.exponential import Exp, ExpPolar, exp
+from sympy_extras.functions.elementary.trigonometric import cos, sin
 from sympy_extras.functions.elementary.piecewise import Piecewise
 from sympy_extras.matrices.dense import ExprMatrix
 from sympy_extras.polys.domains.sparsefractionfield import SparseFracElement, SparseFractionField
@@ -183,9 +206,10 @@ _CYCLIC_SEED: Final[int] = 2002
 _CYCLIC_TRIALS: Final[int] = 24
 
 
-def _entries(A: ExprMatrix, x: Symbol) -> Rows:
+def _entries(A: ExprMatrix, x: Symbol, rational: bool = True) -> Rows:
     """The entries of the square matrix ``A``, checked to be rational in
-    ``x`` and normalised."""
+    ``x`` and normalised (with ``rational=False`` any functions of ``x``,
+    the rational ones normalised)."""
     if A.rows != A.cols or A.rows == 0:
         raise ValueError("the matrix of the system must be square and nonempty")
     rows: Rows = []
@@ -194,7 +218,10 @@ def _entries(A: ExprMatrix, x: Symbol) -> Rows:
         for j in range(A.cols):
             e = A[i, j]
             if e.is_rational_function(x) is not True:
-                raise ValueError("the entry %s is not a rational function of %s" % (e, x))
+                if rational:
+                    raise ValueError("the entry %s is not a rational function of %s" % (e, x))
+                row.append(e)
+                continue
             row.append(_normal(e))
         rows.append(row)
     return rows
@@ -968,6 +995,320 @@ def _variation_of_constants(A: Rows, fundamental: ExprMatrix, b: list[Expr], x: 
     return [_simplified(e) for e in total]
 
 
+# ---------------------------------------------------------------------------
+# real forms of the complex exponential solutions
+
+#: the size (``count_ops``) of an entry from which the real form is not
+#: looked for (its expansion grows with the number of terms)
+_REAL_FORM_SIZE: Final[int] = 600
+
+
+def _imaginary_split(e: Expr) -> Optional[tuple[Expr, Expr]]:
+    """``(r, s)`` with ``e = r + I*s`` and neither containing ``I``, read
+    off the terms of the expanded ``e``: a formal split, which takes no
+    symbol for real; ``None`` when ``I`` is left inside a function or a
+    power."""
+    real: list[Expr] = []
+    imaginary: list[Expr] = []
+    for term in Add.make_args(expand(e)):
+        factors = Mul.make_args(term)
+        rest = [f for f in factors if f != I]
+        count = len(factors) - len(rest)
+        if count > 1 or any(f.has(I) for f in rest):
+            return None
+        if count:
+            imaginary.append(mul(*rest) if rest else _ONE)
+        else:
+            real.append(term)
+    return _sum(real), _sum(imaginary)
+
+
+def _trigonometric_exponentials(e: Expr) -> Optional[Expr]:
+    """``e`` with each ``exp(a + I*b)`` written ``exp(a)*(cos(b) +
+    I*sin(b))`` (an identity for all complex ``a`` and ``b``), ``None``
+    when the imaginary part of an exponent is not split off."""
+    failed: list[Expr] = []
+
+    def rewritten(node: Basic) -> Basic:
+        if not isinstance(node, Exp):
+            return node
+        split = _imaginary_split(node.args[0])
+        if split is None:
+            failed.append(node)
+            return node
+        r, s = split
+        return mul(exp(r), add(cos(s), mul(I, sin(s))))
+
+    result = e.replace(lambda node: isinstance(node, Exp) and node.args[0].has(I), rewritten)
+    if failed or not isinstance(result, Expr):
+        return None
+    return result
+
+
+def _vanishing(e: Expr) -> bool:
+    if expand(e) == _ZERO:
+        return True
+    simplified = attempt(lambda: simplify(e), settings.timeout, native=True)
+    return simplified is not None and simplified == _ZERO
+
+
+def _conjugate_ratio(u: list[Expr], v: list[Expr], x: Symbol) -> Optional[Expr]:
+    """A constant ``c`` with ``u = c v``, ``None`` when none is found."""
+    if all(expand(a - b) == _ZERO for a, b in zip(u, v)):
+        return _ONE
+    for ui, vi in zip(u, v):
+        if _vanishing(vi):
+            continue
+        ratio = attempt(lambda: simplify(ui/vi), settings.timeout, native=True)
+        if ratio is None or ratio.has(x) or ratio == _ZERO:
+            return None
+        if all(_vanishing(a - ratio*b) for a, b in zip(u, v)):
+            return ratio
+        return None
+    return None
+
+
+def _real_columns(columns: Rows, x: Symbol) -> Rows:
+    """The solutions ``columns`` of a system whose coefficients do not
+    contain ``I``, each pair of complex conjugate ones replaced by the
+    real and imaginary parts of one of them, ``(c + conj(c))/2`` and ``(c
+    - conj(c))/(2*I)``, after ``exp(a + I*b) = exp(a)*(cos(b) + I*sin(b))``
+    (``exp(I*x), exp(-I*x)`` become ``cos(x), sin(x)``). The conjugate
+    ``conj(c)``, ``I`` replaced by ``-I``, must be a constant multiple of
+    another column, so that both parts are combinations of the columns
+    with constant coefficients: they are solutions, and independent as the
+    pair was. The columns are returned unchanged when a complex column has
+    no partner, or ``I`` is left inside a function."""
+    forms: list[list[tuple[Expr, Expr]]] = []
+    for column in columns:
+        parts: list[tuple[Expr, Expr]] = []
+        for e in column:
+            if not e.has(I):
+                parts.append((e, _ZERO))
+                continue
+            if _ops(e) > _REAL_FORM_SIZE:
+                return columns
+            rewritten = _trigonometric_exponentials(e)
+            split = None if rewritten is None else _imaginary_split(rewritten)
+            if split is None:
+                return columns
+            parts.append(split)
+        forms.append(parts)
+    complex_columns = [j for j, parts in enumerate(forms) if any(s != _ZERO for _, s in parts)]
+    if not complex_columns:
+        return columns
+    result = [list(column) for column in columns]
+    used: set[int] = set()
+    for j in complex_columns:
+        if j in used:
+            continue
+        conjugate = [r - I*s for r, s in forms[j]]
+        partner: Optional[int] = None
+        for k in complex_columns:
+            if k == j or k in used:
+                continue
+            if _conjugate_ratio(conjugate, [r + I*s for r, s in forms[k]], x) is not None:
+                partner = k
+                break
+        if partner is None:
+            return columns
+        used |= {j, partner}
+        result[j] = [factor_terms(r) for r, _ in forms[j]]
+        result[partner] = [factor_terms(s) for _, s in forms[j]]
+    return result
+
+
+# ---------------------------------------------------------------------------
+# coefficients which are not rational functions
+
+def _components(successors: Sequence[Sequence[int]]) -> list[list[int]]:
+    """The strongly connected components of the graph ``v -> w`` for ``w``
+    in ``successors[v]`` (Tarjan's algorithm), each after those it can
+    reach."""
+    n = len(successors)
+    index: dict[int, int] = {}
+    low: dict[int, int] = {}
+    stack: list[int] = []
+    on_stack: set[int] = set()
+    components: list[list[int]] = []
+    counter = [0]
+
+    def visit(v: int) -> None:
+        index[v] = low[v] = counter[0]
+        counter[0] += 1
+        stack.append(v)
+        on_stack.add(v)
+        for w in successors[v]:
+            if w == v:
+                continue
+            if w not in index:
+                visit(w)
+                low[v] = min(low[v], low[w])
+            elif w in on_stack:
+                low[v] = min(low[v], index[w])
+        if low[v] == index[v]:
+            component: list[int] = []
+            while True:
+                w = stack.pop()
+                on_stack.discard(w)
+                component.append(w)
+                if w == v:
+                    break
+            components.append(sorted(component))
+
+    for v in range(n):
+        if v not in index:
+            visit(v)
+    return components
+
+
+def _blocks(A: Rows) -> list[list[int]]:
+    """The diagonal blocks of the block triangular form of ``A``: the
+    strongly connected components of the graph ``i -> j`` for ``A[i][j] !=
+    0``, each after those it depends on."""
+    n = len(A)
+    return _components([[j for j in range(n) if j != i and A[i][j] != _ZERO] for i in range(n)])
+
+
+def _solves_system(A: Rows, Y: list[Expr], b: Optional[list[Expr]], x: Symbol) -> bool:
+    """Whether ``Y' = A Y + b``: the residuals proved zero, or zero at the
+    sample points (:func:`~._special_values.solves_identically`)."""
+    from ._special_values import solves_identically
+    n = len(A)
+    for i in range(n):
+        residual = Y[i].diff(x) - _sum([A[i][j]*Y[j] for j in range(n) if A[i][j] != _ZERO])
+        if b is not None:
+            residual = residual - b[i]
+        if not solves_identically(residual.doit(), x):
+            return False
+    return True
+
+
+def _triangular_solution(A: Rows, b: Optional[list[Expr]], x: Symbol
+                         ) -> Optional[tuple[Rows, Optional[list[Expr]]]]:
+    """The fundamental columns and a particular solution of a block
+    triangular system ``Y' = A Y + b``, the diagonal blocks solved in turn
+    (each by :func:`_dsolve_system`, the solutions of the blocks before it
+    in its inhomogeneous term, with the constants of their general
+    solutions as symbols); ``None`` when ``A`` is one block or a block is
+    not solved."""
+    blocks = _blocks(A)
+    if len(blocks) < 2:
+        return None
+    n = len(A)
+    constants: list[Symbol] = [Dummy('K%d' % (j + 1)) for j in range(n)]
+    found: dict[int, Expr] = {}
+    used = 0
+    for block in blocks:
+        inner = [[A[i][j] for j in block] for i in block]
+        forcing: list[Expr] = []
+        for i in block:
+            terms = [A[i][j]*found[j] for j in range(n) if j not in block and A[i][j] != _ZERO]
+            if b is not None:
+                terms.append(b[i])
+            forcing.append(_sum(terms))
+        rhs = None if all(e == _ZERO for e in forcing) else ExprMatrix.column(forcing)
+        S = _dsolve_system(_matrix(inner), x, rhs, False, False)
+        if S.complete is not True:
+            return None
+        general = S.general_solution(constants[used:used + len(block)])
+        used += len(block)
+        for k, i in enumerate(block):
+            found[i] = general[k, 0]
+    zero: dict[Basic, Basic] = {c: _ZERO for c in constants}
+    general_solution = [found[i] for i in range(n)]
+    columns = [[_simplified(expand(e).diff(c)) for e in general_solution] for c in constants]
+    particular = [_simplified(_replaced(e, zero)) for e in general_solution]
+    return columns, (particular if b is not None else None)
+
+
+def _transcendental_dummies(rows: Rows, x: Symbol) -> tuple[Rows, dict[Basic, Basic]]:
+    """``rows`` with ``x`` and the functions of ``x`` other than its powers
+    replaced by symbols (so that the entries are polynomials in symbols
+    for the eigenvalues), and the rule which puts them back."""
+    from sympy_extras.core.function import Application
+    back: dict[Basic, Basic] = {}
+    forward: dict[Basic, Basic] = {}
+    for row in rows:
+        for e in row:
+            for node in preorder_traversal(e):
+                if isinstance(node, Application) and node.has(x) and node not in forward:
+                    d = Dummy('g')
+                    forward[node] = d
+                    back[d] = node
+    s = Dummy('x')
+    forward[x] = s
+    back[s] = x
+    return [[_replaced(e, forward) for e in row] for row in rows], back
+
+
+def _antiderivative_exponential(A: Rows, x: Symbol) -> Rows:
+    """The columns of ``exp(B)``, ``B`` an antiderivative of ``A``, when
+    ``A`` commutes with ``B`` (then ``exp(B)`` is a fundamental matrix:
+    ``A = g'(x) M + h'(x) N`` with ``M``, ``N`` commuting constants,
+    ``cos(x)*[[0, 1], [-1, 0]]``, ``[[1, x], [0, 1]]``); the exponential by
+    Putzer's algorithm with the functions of ``x`` in ``B`` as symbols,
+    each column checked; none when ``B`` or the eigenvalues are not found
+    or the check fails."""
+    from sympy_extras.integrals.indefinite import closed_antiderivative
+    from .dae import _putzer
+    n = len(A)
+    B: Rows = []
+    for row in A:
+        integrated: list[Expr] = []
+        for e in row:
+            if e == _ZERO:
+                integrated.append(_ZERO)
+                continue
+            found = closed_antiderivative(e, x, closed=True)
+            if found is None:
+                return []
+            integrated.append(found)
+        B.append(integrated)
+    for i in range(n):
+        for j in range(n):
+            commutator = _sum([A[i][k]*B[k][j] - B[i][k]*A[k][j] for k in range(n)])
+            if not _vanishing(commutator):
+                return []
+    symbolic, back = _transcendental_dummies(B, x)
+    s = Dummy('s')
+    try:
+        Phi = _putzer(_matrix(symbolic), s)
+    except NotImplementedError:
+        return []
+    put_back: dict[Basic, Basic] = dict(back)
+    put_back[s] = _ONE
+    columns: Rows = []
+    for j in range(n):
+        column = [_simplified(_replaced(Phi[i, j], put_back)) for i in range(n)]
+        if not _solves_system(A, column, None, x):
+            return []
+        columns.append(column)
+    return columns
+
+
+def _scalar_columns(a: Expr, x: Symbol) -> Rows:
+    """The solution ``exp(Integral(a))`` of ``y' = a y``, the integral
+    left unevaluated when it is not found."""
+    from sympy_extras.integrals.indefinite import closed_antiderivative
+    from sympy_extras.integrals.integral import Integral
+    if a == _ZERO:
+        return [[_ONE]]
+    found = closed_antiderivative(a, x, closed=True)
+    integral: Expr = Integral(a, x) if found is None else found
+    return [[_simplified(exp(integral))]]
+
+
+def _general_columns(A: Rows, x: Symbol) -> Rows:
+    """The fundamental columns of an irreducible system ``Y' = A Y`` whose
+    coefficients are not all rational functions: the quadrature of a
+    scalar equation, or the exponential of an antiderivative commuting
+    with ``A``."""
+    if len(A) == 1:
+        return _scalar_columns(A[0][0], x)
+    return _antiderivative_exponential(A, x)
+
+
 class LinearSystemSolution:
     """The solutions of ``Y' = A Y + b`` found by :func:`dsolve_system`.
 
@@ -978,12 +1319,12 @@ class LinearSystemSolution:
     the particular solution was found, so that every solution is
     ``fundamental * C + particular``, and ``None`` otherwise (closed forms
     may exist which the solvers did not find). ``reduction`` is the
-    cyclic vector reduction used.
+    cyclic vector reduction used (``None`` for coefficients which are not
+    all rational functions).
 
     Examples
     ========
 
-    >>> import sympy_extras.interop  # SymPy's integrate (the *_of_core functions)
     >>> from sympy_extras.core import Symbol, symbols
     >>> from sympy_extras.matrices.dense import ExprMatrix
     >>> from sympy_extras.solvers.linear_systems import dsolve_system
@@ -996,11 +1337,11 @@ class LinearSystemSolution:
     """
 
     def __init__(self, fundamental: ExprMatrix, particular: Optional[ExprMatrix], complete: Truth,
-                 reduction: CyclicReduction) -> None:
+                 reduction: Optional[CyclicReduction]) -> None:
         self.fundamental: Final[ExprMatrix] = fundamental
         self.particular: Final[Optional[ExprMatrix]] = particular
         self.complete: Final[Truth] = complete
-        self.reduction: Final[CyclicReduction] = reduction
+        self.reduction: Final[Optional[CyclicReduction]] = reduction
 
     @property
     def rank(self) -> int:
@@ -1031,14 +1372,20 @@ class LinearSystemSolution:
 
 
 def dsolve_system(A: ExprMatrix, x: Symbol, b: Optional[ExprMatrix] = None) -> LinearSystemSolution:
-    """The solutions of ``Y' = A Y + b`` with ``A`` rational in ``x``: a
+    """The solutions of ``Y' = A Y + b``. With ``A`` rational in ``x``: a
     fundamental matrix from the scalar equation of a cyclic vector (solved
     by rational and hyperexponential solutions, Beke's factorisation,
     Kovacic's algorithm and special functions, see
     :func:`~.dsolve_linear`), then the matrix exponential for constant
     coefficients and for ``A = g'(x) M``, ``M`` constant; a rational particular
     solution by Barkatou's method on the augmented system, or one by
-    variation of constants.
+    variation of constants. With other coefficients (``cos(x)``,
+    ``exp(x)``): block triangular systems block after block, and the
+    exponential of the antiderivative when it commutes with ``A``; the
+    ``reduction`` of the result is then ``None``.
+
+    A real system (no ``I`` in ``A`` and ``b``) gets a real fundamental
+    matrix: ``cos(x)`` and ``sin(x)`` for ``exp(I*x)`` and ``exp(-I*x)``.
 
     Parameters
     ==========
@@ -1058,7 +1405,6 @@ def dsolve_system(A: ExprMatrix, x: Symbol, b: Optional[ExprMatrix] = None) -> L
     Examples
     ========
 
-    >>> import sympy_extras.interop  # SymPy's integrate (the *_of_core functions)
     >>> from sympy_extras.core import Symbol
     >>> from sympy_extras.matrices.dense import ExprMatrix
     >>> from sympy_extras.solvers.linear_systems import dsolve_system
@@ -1070,6 +1416,9 @@ def dsolve_system(A: ExprMatrix, x: Symbol, b: Optional[ExprMatrix] = None) -> L
     ExprMatrix([[x*log(x)], [0]])
     >>> S.complete
     True
+    >>> from sympy_extras.functions import cos
+    >>> dsolve_system(ExprMatrix.from_rows([[0, cos(x)], [-cos(x), 0]]), x).fundamental
+    ExprMatrix([[cos(sin(x)), sin(sin(x))], [-sin(sin(x)), cos(sin(x))]])
     """
     return _dsolve_system(A, x, b, True, True)
 
@@ -1080,16 +1429,17 @@ def _dsolve_system(A: ExprMatrix, x: Symbol, b: Optional[ExprMatrix], fundamenta
     fundamental matrix and of the particular solution when asked (the
     system solved again at a point needs only those of the part which
     was undefined there)."""
-    rows = _entries(A, x)
+    rows = _entries(A, x, rational=False)
     n = len(rows)
     vector: Optional[list[Expr]] = None
     if b is not None:
         vector = _column(b, n)
         if all(e == _ZERO for e in vector):
             vector = None
-    R = _reduction(rows, x)
+    rational = all(e.is_rational_function(x) is True for row in rows for e in row)
+    R: Optional[CyclicReduction] = _reduction(rows, x) if rational else None
     columns: list[ExprMatrix] = []
-    if _is_constant(rows, x) and R.vector.has(x):
+    if R is not None and _is_constant(rows, x) and R.vector.has(x):
         # a constant matrix without a constant cyclic vector (its minimal
         # polynomial a proper factor of the characteristic one, as for
         # [[0, 1, 1], [0, b, 0], [0, 0, b]]): the scalar equation of a
@@ -1097,22 +1447,37 @@ def _dsolve_system(A: ExprMatrix, x: Symbol, b: Optional[ExprMatrix], fundamenta
         # its solutions mapped back carry spurious denominators (3*b - 8);
         # the exponential is direct
         columns = [ExprMatrix.column(c) for c in _exponential_columns(rows, x)]
-    if len(columns) < n:
+    if R is not None and len(columns) < n:
         scalar = _solve_operator(R.operator, Function('y')(x), True, True)
         columns = [R.to_system(u) for u in scalar]
+    particular: Optional[ExprMatrix] = ExprMatrix.zeros(n, 1)
+    triangular_particular: Optional[list[Expr]] = None
     if len(columns) < n:
         found = _exponential_columns(rows, x) if _is_constant(rows, x) else []
-        if len(found) < n:
+        if len(found) < n and R is not None:
             found = _commuting_columns(rows, x)
+        if len(found) < n:
+            # a block triangular system (any coefficients): its blocks in
+            # turn, which gives the particular solution too
+            triangular = _triangular_solution(rows, vector, x)
+            if triangular is not None:
+                found, triangular_particular = triangular
+        if len(found) < n:
+            found = _general_columns(rows, x)
         if len(found) > len(columns):
             columns = [ExprMatrix.column(c) for c in found]
+    if columns and len(columns) == n and not _has_imaginary(rows, vector):
+        # the real and imaginary parts of the complex exponentials of a
+        # real system: cos(x), sin(x) for exp(I*x), exp(-I*x)
+        columns = [ExprMatrix.column(c) for c in _real_columns([list(c.entries) for c in columns], x)]
     fundamental = _columns_matrix(columns, n)
-    particular: Optional[ExprMatrix] = ExprMatrix.zeros(n, 1)
     if vector is not None:
-        rational = _rational_particular(rows, vector, x) \
-            if all(e.is_rational_function(x) is True for e in vector) else None
-        if rational is not None:
-            particular = ExprMatrix.column(rational)
+        rational_particular = _rational_particular(rows, vector, x) \
+            if rational and all(e.is_rational_function(x) is True for e in vector) else None
+        if triangular_particular is not None:
+            particular = ExprMatrix.column(triangular_particular)
+        elif rational_particular is not None:
+            particular = ExprMatrix.column(rational_particular)
         elif len(columns) == n:
             particular = ExprMatrix.column(_variation_of_constants(rows, fundamental, vector, x))
         else:
@@ -1122,6 +1487,11 @@ def _dsolve_system(A: ExprMatrix, x: Symbol, b: Optional[ExprMatrix], fundamenta
         fundamental, particular = _parameter_cases(A, x, b, fundamental, particular, fundamental_cases,
                                                    particular_cases)
     return LinearSystemSolution(fundamental, particular, complete, R)
+
+
+def _has_imaginary(rows: Rows, vector: Optional[list[Expr]]) -> bool:
+    """Whether the coefficients or the inhomogeneous term contain ``I``."""
+    return any(e.has(I) for row in rows for e in row) or (vector is not None and any(e.has(I) for e in vector))
 
 
 def _parameters(A: ExprMatrix, b: Optional[ExprMatrix], x: Symbol) -> list[Symbol]:
@@ -1219,13 +1589,12 @@ def dsolve_linear_system(A: ExprMatrix, x: Symbol) -> list[ExprMatrix]:
     Examples
     ========
 
-    >>> import sympy_extras.interop  # SymPy's integrate (the *_of_core functions)
     >>> from sympy_extras.core import Symbol
     >>> from sympy_extras.matrices.dense import ExprMatrix
     >>> from sympy_extras.solvers.linear_systems import dsolve_linear_system
     >>> x = Symbol('x')
     >>> dsolve_linear_system(ExprMatrix.from_rows([[0, 1], [-1, 0]]), x)
-    [ExprMatrix([[exp(-I*x)], [-I*exp(-I*x)]]), ExprMatrix([[exp(I*x)], [I*exp(I*x)]])]
+    [ExprMatrix([[cos(x)], [-sin(x)]]), ExprMatrix([[-sin(x)], [-cos(x)]])]
     >>> dsolve_linear_system(ExprMatrix.from_rows([[1/x, 1], [0, 1/x]]), x)
     [ExprMatrix([[x], [0]]), ExprMatrix([[x**2], [x]])]
     """

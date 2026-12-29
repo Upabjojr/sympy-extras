@@ -676,7 +676,6 @@ def qgosper_term(term: ExprLike, k: Symbol, q: Symbol, special_values: bool = Tr
     Examples
     ========
 
-    >>> import sympy_extras.interop  # the cases of the parameters go through SymPy
     >>> from sympy_extras.core import symbols
     >>> from sympy_extras.concrete.qhyper import qgosper_term
     >>> q, k = symbols('q k')
@@ -726,7 +725,6 @@ def qgosper_sum(term: ExprLike, limits: Sequence[ExprLike], q: Symbol,
     Examples
     ========
 
-    >>> import sympy_extras.interop  # the cases of the parameters go through SymPy
     >>> from sympy_extras.core import symbols
     >>> from sympy_extras.polys.polytools import factor
     >>> from sympy_extras.concrete.qhyper import qgosper_sum

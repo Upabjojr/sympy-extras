@@ -20,13 +20,14 @@ here.
 - **SymPy objects are still accepted**, through separate modules: the faces
   named `*_sympy` (`sympy_extras.assumptions.ask_sympy` is the face of
   `sympy_extras.assumptions.ask`), and `to_sympy` and `from_sympy` in
-  `sympy_extras.interop`. Many examples below use the faces.
+  `sympy_extras.interop`.
 - **SymPy is still installed as a dependency**, for the faces and the
   conversions, and because it brings `mpmath`, which the native modules use
   for numerical evaluation. The tests also use it as one of the oracles.
   Removing the dependency is the aim; it is not done yet.
 
-The same example on the native modules, with no SymPy object:
+An example on the native modules, with no SymPy object, as all the
+examples below:
 
 ```python
 >>> from sympy_extras.core import symbols, oo
@@ -104,14 +105,19 @@ at finitely many points. This is the basis of Collins' decision procedure
 and quantifier elimination for the first order theory of the real numbers.
 
 ```python
->>> from sympy import Eq
->>> from sympy.abc import a, b, c, x, y
->>> from sympy_extras.polys.cad.lifting_sympy import cylindrical_algebraic_decomposition
+>>> from sympy_extras.core import Eq
+>>> from sympy_extras.polys.cad.lifting import cylindrical_algebraic_decomposition
+>>> a, b, c, x, y = symbols('a b c x y')
 >>> cad = cylindrical_algebraic_decomposition([x**2 + y**2 - 1], [x, y])
 >>> cad
 CAD(13 cells, x, y)
->>> [cell.point for cell in cad if cell.signs == (0,)]
-[(-1, 0), (0, -1), (0, 1), (1, 0)]
+>>> for cell in cad:            # the coordinates are real algebraic numbers: minimal polynomial, value
+...     if cell.signs == (0,):
+...         print(cell.point)
+(Algebraic([1, 1], -1), Algebraic([1, 0], 0))
+(Algebraic([1, 0], 0), Algebraic([1, 1], -1))
+(Algebraic([1, 0], 0), Algebraic([1, -1], 1))
+(Algebraic([1, -1], 1), Algebraic([1, 0], 0))
 
 ```
 
@@ -120,19 +126,17 @@ sample points of systems of polynomial equations and inequalities are built
 on top of the decomposition:
 
 ```python
->>> from sympy_extras.polys.cad.qe_sympy import quantifier_elimination, decide, solution_set, sample_points
+>>> from sympy_extras.polys.cad.qe import quantifier_elimination, decide, solution_set, sample_points
 >>> quantifier_elimination(x**2 + b*x + c > 0, [('forall', x)])
 b**2 - 4*c < 0
 >>> quantifier_elimination(Eq(x**2 + a*x + b, 0), [('exists', x)])
 a**2 - 4*b >= 0
->>> from sympy import CRootOf, Interval, Rational
->>> r = CRootOf(2*x**2 - 1, 1)     # sqrt(2)/2 (SymPy prints it in the variable it cached first)
->>> solution_set(Eq(x**2 + y**2, 1) & (y > x), x, [('exists', y)]) == Interval.Ropen(-1, r)
-True
+>>> solution_set(Eq(x**2 + y**2, 1) & (y > x), x, [('exists', y)])     # IndexedRoot(2*x**2 - 1, x, 1) is sqrt(2)/2
+Interval.Ropen(-1, IndexedRoot(2*x**2 - 1, x, 1))
 >>> decide(Eq(y, x**2), [('forall', x), ('exists', y)])
 True
->>> sample_points((x**2 + y**2 < 1) & (x > y), [x, y]) == [{x: 0, y: -Rational(1, 2)}, {x: r, y: 0}, {x: Rational(3, 4), y: 0}]
-True
+>>> sample_points((x**2 + y**2 < 1) & (x > y), [x, y])
+[{x: 0, y: -1/2}, {x: IndexedRoot(2*x**2 - 1, x, 1), y: 0}, {x: 3/4, y: 0}]
 
 ```
 
@@ -143,7 +147,7 @@ roots up to degree two, `IndexedRoot` beyond; `solve` answers systems of
 inequalities in several unknowns this way):
 
 ```python
->>> from sympy_extras.polys.cad.cylindrical_sympy import cylindrical_formula
+>>> from sympy_extras.polys.cad.cylindrical import cylindrical_formula
 >>> cylindrical_formula((x**2 + y**2 <= 1) & (x + y >= 1), [x, y])
 (x >= 0) & (x <= 1) & (y >= 1 - x) & (y <= sqrt(1 - x**2))
 
@@ -164,7 +168,7 @@ moderate degrees.
 Assumptions modelled on Mathematica's
 user interface with Python names. Assumptions are written as ordinary
 statements instead of predicates: `x > 0` for `Q.positive(x)`,
-`element(n, S.Integers)` (that is `Contains(n, S.Integers)`) for
+`element(n, Integers)` (that is `Contains(n, Integers)`) for
 `Q.integer(n)`, intervals and other sets, combined with `&`, `|`, `~`, and
 quantified with `ForAll` and `Exists`. The `ask`, `refine` and `simplify`
 of the typed core and a SAT solver are the backends, together with the cylindrical algebraic
@@ -173,18 +177,20 @@ decomposition above for everything polynomial over the reals. `refine` and
 subexpressions, hand the algorithms symbols carrying the equivalent
 assumptions, and rewrite with the CAD what they cannot decide. The
 modules `ask`, `refine` and `resolve` are written on the core (its
-expressions in and out); the examples use their SymPy faces
-`ask_sympy`, `refine_sympy` and `resolve_sympy`.
+expressions in and out; their SymPy faces are `ask_sympy`, `refine_sympy`
+and `resolve_sympy`), and the examples use them.
 
 ```python
->>> from sympy import S, Abs, sqrt, Eq, log
->>> from sympy.abc import b, c, x, y, n
->>> from sympy_extras.assumptions.ask_sympy import ask
->>> from sympy_extras.assumptions.refine_sympy import refine, simplify
->>> from sympy_extras.assumptions.facts_sympy import element
->>> from sympy_extras.assumptions.resolve_sympy import resolve
->>> from sympy_extras.assumptions.sat_sympy import satisfiable
->>> from sympy_extras.assumptions.quantifiers_sympy import ForAll, Exists
+>>> from sympy_extras.core import sqrt
+>>> from sympy_extras.functions import Abs, log
+>>> from sympy_extras.sets import Integers
+>>> from sympy_extras.assumptions.ask import ask
+>>> from sympy_extras.assumptions.refine import refine, simplify
+>>> from sympy_extras.assumptions.facts import element
+>>> from sympy_extras.assumptions.resolve import resolve
+>>> from sympy_extras.assumptions.sat import satisfiable
+>>> from sympy_extras.assumptions.quantifiers import ForAll, Exists
+>>> n = symbols('n')
 >>> ask(x**2 - 2*x + 1 >= 0, x > 0)
 True
 >>> ask(x > 1, x > 2)
@@ -193,12 +199,12 @@ True
 2*x - 1
 >>> simplify(sqrt(x**2 - 2*x + 1) + log(x) + log(y), (x > 1) & (y > 0))
 x + log(x*y) - 1
->>> ask(element(n**2 + n, S.Integers), element(n, S.Integers))
+>>> ask(element(n**2 + n, Integers), element(n, Integers))
 True
 >>> resolve(ForAll(x, x**2 + b*x + c > 0))
 b**2 < 4*c
->>> resolve(Exists(y, Eq(x**2 + y**2, 1) & (y > x))) == (x >= -1) & (x < CRootOf(2*x**2 - 1, 1))
-True
+>>> resolve(Exists(y, Eq(x**2 + y**2, 1) & (y > x)))
+(x >= -1) & (x < IndexedRoot(2*x**2 - 1, x, 1))
 >>> satisfiable((x**2 + y**2 < 1) & (x + y > 1))
 {x: 1/2, y: 2/3}
 
@@ -279,8 +285,9 @@ equidimensional parts, the minimal primes and the tests for radical and
 prime ideals, and the primary decomposition with the embedded primes
 (Gianni–Trager–Zacharias). The Gröbner walk converts bases between orders for ideals of
 any dimension. `sympy_extras.polys.ideals` is native (core expressions and
-the typed domains and rings, no SymPy); `sympy_extras.polys.ideals_sympy`
-is its SymPy face, used below.
+the typed domains and rings, no SymPy; the coefficient field is given,
+and the bases are typed ring elements); `sympy_extras.polys.ideals_sympy`
+is its SymPy face.
 The real solutions of a zero-dimensional system, and the signs of other
 polynomials at them, are counted without solving the system by the
 signature of Hermite's quadratic form on the quotient algebra
@@ -302,41 +309,38 @@ decide membership in ideals of `ZZ[x]`, where SymPy's `groebner` with
 and neither `x` nor `y`.
 
 ```python
->>> from sympy.abc import x, y, z, t
->>> from sympy_extras.polys.ideals_sympy import Ideal
->>> I = Ideal([x*z - y**2, x**2 - y*z], x, y, z)
+>>> from sympy_extras.polys.domains import QQ, ZZ
+>>> from sympy_extras.polys.ideals import Ideal
+>>> z, t = symbols('z t')
+>>> I = Ideal([x*z - y**2, x**2 - y*z], x, y, z, domain=QQ)
 >>> I.dimension(), I.degree(), I.hilbert_series(t)
 (1, 4, (t**2 + 2*t + 1)/(1 - t))
->>> I.saturate(Ideal([y], x, y, z))
+>>> I.saturate(Ideal([y], x, y, z, domain=QQ))
 Ideal([x**2 - y*z, x*y - z**2, -x*z + y**2], x, y, z)
->>> [p.as_expr() for p in I.change_order('lex')]
+>>> [p.to_expr() for p in I.change_order('lex')]
 [x**2 - y*z, x*y**2 - y*z**2, x*z - y**2, y**4 - y*z**3]
->>> Ideal([x**2 + y**2 - 1, x - y**2], x, y).is_maximal()
+>>> Ideal([x**2 + y**2 - 1, x - y**2], x, y, domain=QQ).is_maximal()
 True
->>> Ideal([x**2, x*y], x, y).primary_decomposition()
+>>> Ideal([x**2, x*y], x, y, domain=QQ).primary_decomposition()
 [(Ideal([x], x, y), Ideal([x], x, y)), (Ideal([x**2, y], x, y), Ideal([x, y], x, y))]
->>> from sympy_extras.polys.hermite_sympy import count_real_solutions, sign_determination
+>>> from sympy_extras.polys.hermite import count_real_solutions, sign_determination
 >>> count_real_solutions([x**2 + y**2 - 1, x - y], x, y)
 2
 >>> sign_determination([x**2 - 1, y**2 - 1], [x + y, x], x, y)
 {(-1, -1): 1, (0, -1): 1, (0, 1): 1, (1, 1): 1}
->>> from sympy import QQ, ring, lex, symbols
->>> u, v, w, a, b = symbols('u v w a b')
->>> from sympy_extras.polys.domains import QQ as TQQ, ZZ as TZZ
->>> from sympy_extras.polys.rings import PolyRing, lex as typed_lex
+>>> u, v, w = symbols('u v w')
+>>> from sympy_extras.polys.rings import PolyRing, lex
 >>> from sympy_extras.polys.f4 import f4
->>> from sympy_extras.polys.modulargroebner_sympy import modular_groebner
->>> T = PolyRing(TQQ, ['u', 'v', 'w'], typed_lex)
->>> from sympy_extras.polys.interop import ring_from_sympy, ring_to_sympy
->>> F = [ring_from_sympy(T, e) for e in (u**2 + v**2 + w**2 - 1, u*v - w/3, u + v - 2*w)]
->>> [ring_to_sympy(g) for g in f4(F, T)]
+>>> from sympy_extras.polys.modulargroebner import modular_groebner
+>>> T = PolyRing(QQ, ['u', 'v', 'w'], lex)
+>>> F = [T.from_expr(e) for e in (u**2 + v**2 + w**2 - 1, u*v - w/3, u + v - 2*w)]
+>>> [g.to_expr() for g in f4(F, T)]
 [u + v - 2*w, v**2 - 2*v*w + w/3, w**2 - 2*w/15 - 1/5]
->>> R, U, V, W = ring("u,v,w", QQ, lex)
->>> modular_groebner([U**2 + V**2 + W**2 - 1, U*V - W/3, U + V - 2*W], R)
-[u + v - 2*w, v**2 - 2*v*w + 1/3*w, w**2 - 2/15*w - 1/5]
+>>> [g.to_expr() for g in modular_groebner(F, T)]
+[u + v - 2*w, v**2 - 2*v*w + w/3, w**2 - 2*w/15 - 1/5]
 >>> from sympy_extras.polys.stronggroebner import strong_groebner
->>> Z = PolyRing(TZZ, ['a', 'b'], typed_lex)
->>> [str(g) for g in strong_groebner([ring_from_sympy(Z, 2*a), ring_from_sympy(Z, 3*b)], Z)]
+>>> Z = PolyRing(ZZ, ['a', 'b'], lex)
+>>> [str(g) for g in strong_groebner([Z.from_expr(2*a), Z.from_expr(3*b)], Z)]
 ['a*b', '2*a', '3*b']
 
 ```
@@ -353,9 +357,9 @@ canonical coordinates. SymPy's `dsolve` only has a `lie_group` hint for
 first order equations and `pdsolve` has no symmetry analysis.
 
 ```python
->>> from sympy import Function, symbols
->>> from sympy_extras.solvers.pde_sympy import pde_symmetries, pdsolve_lie
->>> from sympy_extras.solvers.ode_sympy import dsolve_lie
+>>> from sympy_extras.core import Function
+>>> from sympy_extras.solvers.pde import pde_symmetries, pdsolve_lie
+>>> from sympy_extras.solvers.ode import dsolve_lie
 >>> x, t = symbols('x t')
 >>> u = Function('u')(x, t)
 >>> burgers = u.diff(t) + u*u.diff(x) - u.diff(x, 2)
@@ -374,8 +378,8 @@ Eq(u(x, t), C1 + C2*erf(x/(2*sqrt(t))))
 
 ```
 
-`sympy_extras.assumptions.solve_sympy.solve` (the SymPy face of the native
-`sympy_extras.assumptions.solve`) is `Solve` with assumptions: polynomial
+`sympy_extras.assumptions.solve.solve` (its SymPy face is
+`sympy_extras.assumptions.solve_sympy`) is `Solve` with assumptions: polynomial
 equations and inequalities in one real unknown go to the CAD, the rest to
 `solveset`/`nonlinsolve` with the parameters carrying the assumptions and
 the solutions filtered by `ask`. See [docs/solvers.md](docs/solvers.md).
@@ -394,22 +398,21 @@ side conditions and inverted with a database of inverse images, the
 parameters carrying their assumptions.
 
 ```python
->>> from sympy import S, Eq, Mod, exp, sin, cos
->>> from sympy.abc import a, b, x, y
->>> from sympy_extras.assumptions.resolve_sympy import resolve
->>> from sympy_extras.assumptions.solve_sympy import solve
->>> from sympy_extras.assumptions.quantifiers_sympy import Exists, ForAll
+>>> from sympy_extras.functions import exp, sin, cos
+>>> from sympy_extras.sets import Complexes, Reals
+>>> from sympy_extras.assumptions.solve import solve
+>>> a, b, x, y = symbols('a b x y')
 >>> resolve(Exists(y, Eq(a*y + b, 0) & (y > 0)))
 (Eq(a, 0) & Eq(b, 0)) | ((a > 0) & (b < 0)) | ((b > 0) & (a < 0))
->>> resolve(Exists(x, Eq(x**2 + a*x + b, 0) & Eq(2*x + a, 0)), domain=S.Complexes)
+>>> resolve(Exists(x, Eq(x**2 + a*x + b, 0) & Eq(2*x + a, 0)), domain=Complexes)
 Eq(a**2 - 4*b, 0)
->>> resolve(Exists(x, Eq(2*x, y)), domain=S.Integers)
+>>> resolve(Exists(x, Eq(2*x, y)), domain=Integers)
 Eq(Mod(y, 2), 0)
->>> solve(Eq(3*x + 5*y, 22), [x, y], (x >= 0) & (y >= 0), domain=S.Integers)
+>>> solve(Eq(3*x + 5*y, 22), [x, y], (x >= 0) & (y >= 0), domain=Integers)
 {(4, 2)}
 >>> solve(Eq(sin(x) + cos(x), 1), x, (x > 0) & (x < 3))
 {pi/2}
->>> solve(Eq(exp(x), a), x, domain=S.Reals)
+>>> solve(Eq(exp(x), a), x, domain=Reals)
 ConditionSet(x, a > 0, {log(a)})
 
 ```
@@ -428,12 +431,13 @@ certificates for definite hypergeometric sums; limits and series with
 statement assumptions and case distinctions.
 
 ```python
->>> from sympy import Function, binomial, exp, oo, symbols
->>> from sympy_extras.solvers.kovacic_sympy import dsolve_kovacic
->>> from sympy_extras.solvers.linear_ode_sympy import dsolve_linear
->>> from sympy_extras.solvers.charpit_sympy import complete_integral
+>>> from sympy_extras.core import Symbol, oo
+>>> from sympy_extras.functions import binomial
+>>> from sympy_extras.solvers.kovacic import dsolve_kovacic
+>>> from sympy_extras.solvers.linear_ode import dsolve_linear
+>>> from sympy_extras.solvers.charpit import complete_integral
 >>> from sympy_extras.concrete.zeilberger import zeilberger_sum, wz_prove
->>> from sympy_extras.assumptions.limits_sympy import limit
+>>> from sympy_extras.assumptions.limits import limit
 >>> x, y = symbols('x y')
 >>> f = Function('y')(x)
 >>> dsolve_kovacic(f.diff(x, 2) + f.diff(x)/x + (1 - 1/(4*x**2))*f, f)
@@ -443,12 +447,10 @@ statement assumptions and case distinctions.
 >>> u = Function('u')(x, y)
 >>> complete_integral(u.diff(x)*u.diff(y) - 1, u)
 Eq(u(x, y), a*x + b + y/a)
->>> from sympy_extras.core import Symbol as CoreSymbol
->>> from sympy_extras.functions import binomial as core_binomial
->>> n, k = CoreSymbol('n', integer=True, nonnegative=True), CoreSymbol('k', integer=True)
->>> zeilberger_sum((-1)**k*core_binomial(2*n, k)**3, (k, 0, 2*n))
+>>> n, k = Symbol('n', integer=True, nonnegative=True), Symbol('k', integer=True)
+>>> zeilberger_sum((-1)**k*binomial(2*n, k)**3, (k, 0, 2*n))
 (-1)**n*factorial(3*n)/factorial(n)**3
->>> wz_prove(core_binomial(n, k)**2, core_binomial(2*n, n), n, k)
+>>> wz_prove(binomial(n, k)**2, binomial(2*n, n), n, k)
 True
 >>> limit(exp(a*x), x, oo)
 Piecewise((oo, a > 0), (1, Eq(a, 0)), (0, a < 0))
@@ -478,16 +480,14 @@ system for their exponents, and the first integral by quadrature
 [benchmarks/README.md](benchmarks/README.md).
 
 ```python
->>> from sympy import Function
->>> from sympy.abc import x, a, n
->>> from sympy_extras.solvers.linear_ode_sympy import dsolve_linear
->>> from sympy_extras.solvers.special_sympy import special_solutions
+>>> from sympy_extras.solvers.special import special_solutions
+>>> n = symbols('n')
 >>> y = Function('y')(x)
 >>> dsolve_linear(x*y.diff(x, 2) - (x + 2)*y.diff(x) + 2*y, y)
 [x**2 + 2*x + 2, exp(x)]
 >>> special_solutions(x**2*y.diff(x, 2) + x*y.diff(x) + (x**2 - n**2)*y, y)
 [besselj(n, x), bessely(n, x)]
->>> from sympy_extras.solvers.darboux_sympy import prelle_singer
+>>> from sympy_extras.solvers.darboux import prelle_singer
 >>> prelle_singer(x*(1 - y)*y.diff(x) - y*(x - 1), y)          # Lotka–Volterra
 Eq(-x - y(x) + log(x) + log(y(x)), C1)
 
@@ -581,12 +581,11 @@ their invariants, and `polygamma_series` sums Euler sums and series of
 polygamma functions in zeta values.
 
 ```python
->>> from sympy_extras.solvers.thue_equation_sympy import thue
->>> from sympy_extras.solvers.second_order_sympy import dsolve_second_order
+>>> from sympy_extras.solvers.thue_equation import thue
+>>> from sympy_extras.solvers.second_order import dsolve_second_order
 >>> from sympy_extras.concrete.eulersums import polygamma_series
 >>> thue(x**3 + x**2*y - 2*x*y**2 - y**3, 1, x, y)
 [(-9, 5), (-1, -1), (-1, 1), (-1, 2), (0, -1), (1, 0), (2, -1), (4, -9), (5, 4)]
->>> from sympy import Function
 >>> f = Function('y')(x)
 >>> dsolve_second_order(f.diff(x, 2) + 3*f*f.diff(x) + f**3, f)
 [Eq(y(x), 2*(C2 + x)/(2*C1 + 2*C2*x + x**2))]
@@ -616,29 +615,27 @@ decided by virtual substitution and the parity of integer polynomials in
 `refine`.
 
 ```python
->>> from sympy import cos, exp, Eq, S, Matrix, sin, mobius, Mod
->>> from sympy.abc import x, n, p
->>> from sympy_extras.assumptions.solve_sympy import solve
->>> from sympy_extras.assumptions.refine_sympy import refine
->>> from sympy_extras.assumptions.limits_sympy import limit_seq
->>> from sympy_extras.assumptions.facts_sympy import element
->>> from sympy_extras.solvers.dae_sympy import dsolve_dae
->>> from sympy_extras.concrete.convergence_sympy import sum_convergence
->>> solve(Eq(x, cos(x)), x, domain=S.Reals)
+>>> from sympy_extras.functions import mobius
+>>> from sympy_extras.matrices import ExprMatrix
+>>> from sympy_extras.assumptions.limits import limit_seq
+>>> from sympy_extras.solvers.dae import dsolve_dae
+>>> from sympy_extras.concrete.convergence import sum_convergence
+>>> n, p = symbols('n p')
+>>> solve(Eq(x, cos(x)), x, domain=Reals)
 {TranscendentalRoot(x - cos(x), x, 5/8, 3/4)}
->>> dsolve_dae(Matrix([[1, 0], [0, 0]]), Matrix([[0, -1], [1, 0]]), Matrix([0, sin(x)]), x).solution.T
-Matrix([[sin(x), cos(x)]])
+>>> dsolve_dae(ExprMatrix.from_rows([[1, 0], [0, 0]]), ExprMatrix.from_rows([[0, -1], [1, 0]]),
+...            ExprMatrix.column([0, sin(x)]), x).solution.transpose()
+ExprMatrix([[sin(x), cos(x)]])
 >>> sum_convergence(x**n/n, n)
 (x >= -1) & (x < 1)
 >>> sum_convergence(1/n**p, n)
 p > 1
->>> from sympy_extras.interop import expr_from_sympy
 >>> from sympy_extras.concrete.dirichlet import dirichlet_series
->>> dirichlet_series(expr_from_sympy(mobius(n)/n**p), expr_from_sympy(n))
+>>> dirichlet_series(mobius(n)/n**p, n)
 (1/zeta(p), re(p) > 1)
 >>> limit_seq(p**n, n, assumptions=(p > -1) & (p < 0))
 0
->>> refine((-1)**(n**2 + n), element(n, S.Integers))
+>>> refine((-1)**(n**2 + n), element(n, Integers))
 1
 
 ```
@@ -664,18 +661,17 @@ of intervals by the cylindrical algebraic decomposition. See
 [docs/integrals.md](docs/integrals.md).
 
 ```python
->>> from sympy import symbols, exp, sin, cos, sqrt, Abs, log, oo, pi, S
->>> from sympy_extras.assumptions.facts_sympy import element
->>> from sympy_extras.integrals.definite_sympy import definite_integral
->>> from sympy_extras.integrals.regions_sympy import IntegralByRanges
->>> from sympy_extras.integrals.mellin_sympy import mellin_transform
+>>> from sympy_extras.core import S, pi
+>>> from sympy_extras.integrals.definite import definite_integral
+>>> from sympy_extras.integrals.regions import IntegralByRanges
+>>> from sympy_extras.integrals.mellin import mellin_transform
 >>> x, y, k, s = symbols('x y k s')
 >>> a, b = symbols('a b', positive=True)
 >>> definite_integral(x**k/(x + 3), (x, 0, oo))
 Piecewise((-3**k*pi/sin(pi*k), (k > -1) & (k < 0)), (Integral(x**k/(x + 3), (x, 0, oo)), True))
 >>> definite_integral(exp(-a*x)*sin(b*x)/x, (x, 0, oo))
 atan(b/a)
->>> definite_integral(exp(-a*x)*cos(k*x), (x, 0, oo), element(k, S.Reals))
+>>> definite_integral(exp(-a*x)*cos(k*x), (x, 0, oo), element(k, Reals))
 a/(a**2 + k**2)
 >>> definite_integral(x**k*(1 - x)**k, (x, 0, 1), k > -1)
 gamma(k + 1)**2/gamma(2*k + 2)
@@ -715,7 +711,6 @@ MellinTransform(gamma(s)*gamma(1 - s), (0, 1))
 1/24
 >>> IntegralByRanges(1, x**2 + y**2 < b**2, [x, y]).doit()
 pi*b**2
->>> from sympy import Eq
 >>> IntegralByRanges(1, Eq(x**2 + y**2, 1), measure='hausdorff').doit()
 2*pi
 
@@ -727,7 +722,8 @@ divergent Mellin-type integral, and the Fourier series of the classical
 table are integrated termwise:
 
 ```python
->>> from sympy import besselj, I
+>>> from sympy_extras.core import I
+>>> from sympy_extras.functions import besselj
 >>> definite_integral(exp(-2*x)*cos(x)*besselj(0, x), (x, 0, oo))
 2**(3/4)*sqrt(5)*(sin(atan(1/7)/2) + 2*cos(atan(1/7)/2))/20
 >>> definite_integral(x**(-S(3)/2)*exp(-x), (x, 0, oo), regularize=True)
@@ -748,8 +744,9 @@ part of the question: an identity between logarithms or roots holds on the
 region of the assumptions.
 
 ```python
->>> from sympy import symbols, exp, log, sqrt, sin, cos, atan, pi, Rational
->>> from sympy_extras.simplify.structure_sympy import is_zero, canonical_form
+>>> from sympy_extras.core import Rational
+>>> from sympy_extras.functions import atan
+>>> from sympy_extras.simplify.structure import is_zero, canonical_form
 >>> x, y = symbols('x y')
 >>> is_zero(sin(x + y) - sin(x)*cos(y) - cos(x)*sin(y)), is_zero(exp(x) - x - 1)
 (True, False)
@@ -780,11 +777,10 @@ into regular differential systems, which separates the general solution
 from the singular ones, finds the hidden constraints of
 differential-algebraic systems and eliminates unknowns. The package works
 on the objects of the core and imports no SymPy; `differential_sympy` is
-its face on SymPy objects:
+its face on SymPy objects.
 
 ```python
->>> from sympy import Function, symbols
->>> from sympy_extras.polys.differential_sympy import janet_basis, rosenfeld_groebner
+>>> from sympy_extras.polys.differential import janet_basis, rosenfeld_groebner
 >>> x, y, z = symbols('x y z')
 >>> u = Function('u')(x, y, z)
 >>> J = janet_basis([u.diff(z, 2) + y*u.diff(x, 2), u.diff(y, 2)], [u])
@@ -803,7 +799,7 @@ The size of the symmetry algebra of a differential equation follows from
 the Janet basis of its determining equations:
 
 ```python
->>> from sympy_extras.solvers.lie_sympy import symmetry_janet_basis
+>>> from sympy_extras.solvers.lie import symmetry_janet_basis
 >>> symmetry_janet_basis(p.diff(x, 2), p).dimension
 8
 
@@ -820,8 +816,8 @@ in any dimension, separates the components, and discusses the parameters
 (the symbols put last); `solve_poly_system` refuses the first system below.
 
 ```python
->>> from sympy.abc import a, b, c, p, q, x, y, z
->>> from sympy_extras.polys.regularchains_sympy import triangularize
+>>> from sympy_extras.polys.regularchains import triangularize
+>>> a, b, c, p, q, x, y, z = symbols('a b c p q x y z')
 >>> triangularize([x*z - y, y*z - x], x, y, z)
 [RegularChain([y, x], x, y, z), RegularChain([z + 1, x + y], x, y, z), RegularChain([z - 1, x - y], x, y, z)]
 >>> for chain in triangularize([a*x**2 + b*x + c], x, a, b, c):
@@ -896,11 +892,11 @@ polynomials and rings, and in the SymPy face
 representation and rings.
 
 ```python
->>> from sympy import ring, ZZ
->>> from sympy_extras.polys.subresultants_sympy import psc
->>> R, x, y = ring("x,y", ZZ)
->>> psc(x**2*y + x, x + y)
-[y**3 - y, 1]
+>>> from sympy_extras.polys.subresultants import psc
+>>> R = PolyRing(ZZ, ['x', 'y'])
+>>> x, y = R.gens
+>>> [str(c) for c in psc(x**2*y + x, x + y)]
+['y**3 - y', '1']
 
 ```
 
@@ -1499,6 +1495,8 @@ sympy_extras/
         special_sympy.py     the SymPy face of special
         linear_systems.py    systems Y' = A Y + b: cyclic vectors, rational solutions, variation of constants (native)
         linear_systems_sympy.py the SymPy face of linear_systems
+        ode_systems.py       systems written as equations: linear of any order, differential-algebraic, nonlinear (native)
+        ode_systems_sympy.py the SymPy face of ode_systems
         first_order.py       Riccati, Abel, Chini, d'Alembert-Lagrange equations (native)
         first_order_sympy.py the SymPy face of first_order
         abel.py              invariants, equivalence classes and the AIR class of Abel equations (native)

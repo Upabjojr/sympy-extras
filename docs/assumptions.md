@@ -10,7 +10,7 @@ spirit of Mathematica's user interface but with Python names:
 | Mathematica                        | `sympy_extras.assumptions`                    |
 |------------------------------------|-----------------------------------------------|
 | `x > 0`                            | `x > 0`                                       |
-| `Element[n, Integers]`             | `element(n, S.Integers)` (a `Contains`)       |
+| `Element[n, Integers]`             | `element(n, Integers)` (a `Contains`)       |
 | `Element[x, Reals]`                | `element(x, S.Reals)`                         |
 | `0 <= x <= 1`                      | `element(x, Interval(0, 1))` or `(x >= 0) & (x <= 1)` |
 | `a && b`, `a \|\| b`, `!a`          | `a & b`, `a \| b`, `~a` (or `And`, `Or`, `Not`) |
@@ -29,19 +29,13 @@ Predicates of `sympy.assumptions` such as `Q.prime(n)` are still accepted
 wherever an assumption is expected, for the facts which have no
 mathematical notation.
 
-The examples below use SymPy objects, through the modules ending in
-`_sympy` (`ask_sympy`, `refine_sympy`, `resolve_sympy`, `facts_sympy`,
-`quantifiers_sympy`, `context_sympy`). The modules without the suffix
-(`ask`, `refine`, `resolve`, `facts`, `quantifiers`, `context`,
-`analysis`, `intervals`, `bounds`) are written on the typed core of
-`sympy_extras.core` and import no SymPy: they take and return its
-expressions, Booleans and sets. They call SymPy at run time, through the
-faces, only for what is not ported: the cylindrical algebraic
-decomposition, virtual substitution, Cooper's algorithm, the structure
-theorem's proofs, SymPy's `simplify` of Boolean formulas, and the
-predicates the core's `ask` cannot answer (the comprehensive Gröbner
-systems of `resolve` over the complex numbers and Hermite's count of
-`satisfiable` are native).
+The modules (`ask`, `refine`, `resolve`, `facts`, `quantifiers`,
+`context`, `sat`, `limits`, `analysis`, `intervals`, `bounds`) are
+written on the typed core of `sympy_extras.core` and import no SymPy:
+they take and return its expressions, Booleans and sets, and the
+examples below use them. The modules ending in `_sympy` (`ask_sympy`,
+`refine_sympy`, `resolve_sympy`, `facts_sympy`, `quantifiers_sympy`,
+`context_sympy`, ...) are their faces on SymPy objects.
 
 ## Conventions
 
@@ -53,8 +47,10 @@ systems of `resolve` over the complex numbers and Hermite's count of
   Equations `Eq(x, y)` and `Ne(x, y)` do not imply anything about the
   domain.
 - **Variables are complex unless something says otherwise.** `ask(x**2 >= 0)`
-  is `None` because `x` may be imaginary; `ask(x**2 >= 0, domain=S.Reals)` is
-  `True`. Every function takes a `domain` argument, a named SymPy set that
+  is `None` because `x` may be imaginary; `ask(x**2 >= 0, domain=Reals)` is
+  `True`. Every function takes a `domain` argument, a named set
+  (`Reals`, `Integers`, `Complexes` of `sympy_extras.sets`; SymPy's
+  `S.Reals`, ... for the faces) that
   all the variables belong to, like the domain argument of Mathematica's
   `Reduce` and `Resolve`.
 - **Three truth values.** `ask`, `tautology` and `satisfiable` answer
@@ -113,15 +109,17 @@ variables.
    polynomial assumption which is not a bound.
 
 ```python
->>> from sympy import S, sin, exp, log, Abs, Max, pi
->>> from sympy.abc import x
->>> from sympy_extras.assumptions.ask_sympy import ask
->>> from sympy_extras.assumptions.refine_sympy import refine
+>>> from sympy_extras.core import symbols, pi
+>>> from sympy_extras.functions import sin, exp, log, Abs, Max
+>>> from sympy_extras.sets import Reals, Integers, Naturals, Complexes
+>>> from sympy_extras.assumptions.ask import ask
+>>> from sympy_extras.assumptions.refine import refine
+>>> x = symbols('x')
 >>> ask(sin(x) > 0, (x > 0) & (x < pi))
 True
 >>> refine(Abs(exp(x) - 2) + Abs(log(x)), x > 1)
 exp(x) + log(x) - 2
->>> ask(exp(x) >= x + 1, domain=S.Reals)
+>>> ask(exp(x) >= x + 1, domain=Reals)
 True
 
 ```
@@ -146,14 +144,14 @@ True
    `exp(x) >= 1 + x` at `x = 0`) are only reached through the exact bounds.
 
 ```python
->>> from sympy.abc import y
+>>> y = symbols('y')
 >>> ask(exp(x) + y > 1, (x > 0) & (y > 0))
 True
 >>> refine(Abs(sin(x*y)), (x > 0) & (x < 1) & (y > 0) & (y < 3))
 sin(x*y)
 >>> ask(sin(x) < x, x > 0)
 True
->>> refine(Max(exp(x), 1 + x), domain=S.Reals)
+>>> refine(Max(exp(x), 1 + x), domain=Reals)
 exp(x)
 
 ```
@@ -194,10 +192,10 @@ clock.
 ### Asking
 
 ```python
->>> from sympy import S, Eq, Q, Abs, sqrt, sign, Max, floor, Piecewise
->>> from sympy.abc import a, b, c, x, y, n
->>> from sympy_extras.assumptions.ask_sympy import ask
->>> from sympy_extras.assumptions.facts_sympy import element
+>>> from sympy_extras.core import Eq, Q, sqrt
+>>> from sympy_extras.functions import sign, floor, Piecewise
+>>> from sympy_extras.assumptions.facts import element
+>>> a, b, c, n = symbols('a b c n')
 >>> ask(x**3 > 0, x > 0)
 True
 >>> ask(x > 1, x > 2)
@@ -206,9 +204,9 @@ True
 True
 >>> ask(x*y > 0, (x > 0) & (y < 0))
 False
->>> ask(element(n**2 + n, S.Integers), element(n, S.Integers))
+>>> ask(element(n**2 + n, Integers), element(n, Integers))
 True
->>> ask(x**2 + y**2 >= 2*x*y, domain=S.Reals)
+>>> ask(x**2 + y**2 >= 2*x*y, domain=Reals)
 True
 >>> ask(Q.prime(n), Eq(n, 7)) is None
 True
@@ -233,8 +231,8 @@ polynomials whose factors have a known sign (`sqrt(x**2 - 2*x + 1)` is
 input.
 
 ```python
->>> from sympy import log, exp, atan2, gamma
->>> from sympy_extras.assumptions.refine_sympy import refine, simplify
+>>> from sympy_extras.functions import atan2, gamma
+>>> from sympy_extras.assumptions.refine import simplify
 >>> refine(Abs(x - 1) + sqrt(x**2), x > 2)
 2*x - 1
 >>> refine(sqrt(x**2 - 2*x + 1) + log(x**2), x > 1)
@@ -249,11 +247,11 @@ x**2
 -1
 >>> refine(Max(x, x**2), (x > 0) & (x < 1))
 x
->>> refine(floor(n + 1), element(n, S.Integers))
+>>> refine(floor(n + 1), element(n, Integers))
 n + 1
 >>> refine(Piecewise((Abs(x), x > 0), (2, x**2 + y**2 < 1), (3, True)), (x > 1) & (y > 0))
 x
->>> refine(Piecewise((Abs(x), x > 0), (Abs(x) + 1, True)), domain=S.Reals)
+>>> refine(Piecewise((Abs(x), x > 0), (Abs(x) + 1, True)), domain=Reals)
 Piecewise((x, x > 0), (1 - x, True))
 >>> simplify((x**2 - 1)/(x - 1), x > 1)
 x + 1
@@ -271,7 +269,7 @@ y > 0
 True
 >>> simplify(Eq(x**2, 1), x > 0)
 Eq(x, 1)
->>> simplify((x > 1) | (x**2 > 1), domain=S.Reals)
+>>> simplify((x > 1) | (x**2 > 1), domain=Reals)
 (x > 1) | (x < -1)
 
 ```
@@ -282,10 +280,10 @@ substitution of 0 in `Ne(1/x, -1)` gives `True`, because it compares the
 value `zoo` of `1/0` with -1.)
 
 ```python
->>> from sympy import Ne
+>>> from sympy_extras.core import Ne
 >>> simplify(Ne(1/x, -1))
 Ne(x, -1) & Ne(x, 0)
->>> simplify(1/x > -1, domain=S.Reals)
+>>> simplify(1/x > -1, domain=Reals)
 (x > 0) | (x < -1)
 
 ```
@@ -293,38 +291,37 @@ Ne(x, -1) & Ne(x, 0)
 ### Assuming
 
 ```python
->>> from sympy_extras.assumptions.context_sympy import assuming, global_assumptions
+>>> from sympy_extras.assumptions.context import assuming, global_assumptions
 >>> with assuming(x > 1):
 ...     refine(Abs(x - 1))
 x - 1
->>> global_assumptions.add(n > 0, element(n, S.Integers))
->>> ask(element(n, S.Naturals))
+>>> global_assumptions.add(n > 0, element(n, Integers))
+>>> ask(element(n, Naturals))
 True
 >>> global_assumptions.clear()
 
 ```
 
-Inside an `assuming` block SymPy's own `ask` and `refine` also see the
-predicates implied by the assumptions.
+Inside an `assuming` block the core's own `ask` and `refine` also see the
+predicates implied by the assumptions (with the face `context_sympy`,
+SymPy's `ask` and `refine`).
 
 ### Quantifiers and quantifier elimination
 
 ```python
->>> from sympy_extras.assumptions.quantifiers_sympy import ForAll, Exists
->>> from sympy_extras.assumptions.resolve_sympy import resolve
+>>> from sympy_extras.assumptions.quantifiers import ForAll, Exists
+>>> from sympy_extras.assumptions.resolve import resolve
 >>> resolve(ForAll(x, x**2 + b*x + c > 0))
 b**2 < 4*c
 >>> resolve(Exists(x, Eq(x**2 + a*x + b, 0)))
 a**2 >= 4*b
->>> from sympy import CRootOf
->>> r = CRootOf(2*x**2 - 1, 1)     # sqrt(2)/2 (SymPy prints it in the variable it cached first)
->>> resolve(Exists(y, Eq(x**2 + y**2, 1) & (y > x))) == (x >= -1) & (x < r)
-True
+>>> resolve(Exists(y, Eq(x**2 + y**2, 1) & (y > x)))     # IndexedRoot(2*x**2 - 1, x, 1) is sqrt(2)/2
+(x >= -1) & (x < IndexedRoot(2*x**2 - 1, x, 1))
 >>> resolve(ForAll(x, Exists(y, y > x)))
 True
 >>> resolve(~ForAll(x, x**2 > 0))
 True
->>> ask(ForAll(x, x**2 + 2*x*y + y**2 >= 0), domain=S.Reals)
+>>> ask(ForAll(x, x**2 + 2*x*y + y**2 >= 0), domain=Reals)
 True
 
 ```
@@ -333,18 +330,17 @@ Quantifiers may appear anywhere in the formula: it is put in prenex form
 (bound variables are renamed when they clash) before the elimination.
 Variables occurring linearly or quadratically are eliminated first by
 virtual substitution (Loos–Weispfenning, Weispfenning), without any
-decomposition. With `domain=S.Integers`
+decomposition. With `domain=Integers`
 the formula must be one of Presburger arithmetic (linear relations and
 divisibilities `Eq(Mod(e, k), 0)`) and Cooper's algorithm is used; with
-`domain=S.Complexes` it is a combination of equations and inequations and
+`domain=Complexes` it is a combination of equations and inequations and
 comprehensive Gröbner systems are used. See
 [docs/reduce.md](reduce.md).
 
 ```python
->>> from sympy import Mod
->>> resolve(Exists(x, Eq(2*x, y)), domain=S.Integers)
+>>> resolve(Exists(x, Eq(2*x, y)), domain=Integers)
 Eq(Mod(y, 2), 0)
->>> resolve(Exists(x, Eq(a*x, 1)), domain=S.Complexes)
+>>> resolve(Exists(x, Eq(a*x, 1)), domain=Complexes)
 Ne(a, 0)
 
 ```
@@ -357,8 +353,8 @@ each case compatible with the assumptions (a `Piecewise`, like
 Mathematica's `GenerateConditions`).
 
 ```python
->>> from sympy import exp, oo, sqrt
->>> from sympy_extras.assumptions.limits_sympy import limit, series
+>>> from sympy_extras.core import oo
+>>> from sympy_extras.assumptions.limits import limit, series
 >>> limit(exp(a*x), x, oo, assumptions=a < 0)
 0
 >>> limit(exp(a*x), x, oo)
@@ -381,13 +377,12 @@ which depends on the sign of a real parameter is split by the signs.
 ```python
 >>> limit(x/(x - b), x, 1), limit(x/(x - b), x, 1, cases=True)
 (1/(1 - b), Piecewise((oo, Eq(b, 1)), (1/(1 - b), True)))
->>> import sympy_extras.interop
 >>> from sympy_extras.core import Symbol
 >>> from sympy_extras.core.limits import limit as core_limit
->>> B, X, R = Symbol('b'), Symbol('x'), Symbol('r', real=True)
->>> core_limit(X/(X + B), X, 0), core_limit(X/(X + B), X, 0, cases=True)
+>>> r = Symbol('r', real=True)
+>>> core_limit(x/(x + b), x, 0), core_limit(x/(x + b), x, 0, cases=True)
 (0, Piecewise((1, Eq(b, 0)), (0, True)))
->>> core_limit(X**R, X, 0, '+', cases=True)
+>>> core_limit(x**r, x, 0, '+', cases=True)
 Piecewise((0, r > 0), (1, Eq(r, 0)), (oo, r < 0))
 
 ```
@@ -398,12 +393,12 @@ Piecewise((0, r > 0), (1, Eq(r, 0)), (oo, r < 0))
 the decomposition, for the polynomial relations, in the lazy way of SMT
 solvers: each propositional model is checked against the theory, and a
 witness is returned. A formula satisfiable with nothing to assign gives
-`{True: True}`, as in SymPy (the native `satisfiable` returns `True`):
-never the empty model, which is falsy.
+`True` (the SymPy face returns `{True: True}`, as SymPy does): never the
+empty model, which is falsy.
 
 ```python
->>> from sympy import symbols
->>> from sympy_extras.assumptions.sat_sympy import satisfiable, tautology, find_instance
+>>> from sympy_extras.core import true
+>>> from sympy_extras.assumptions.sat import satisfiable, tautology, find_instance
 >>> p, q = symbols('p q')
 >>> satisfiable(p & ~q)
 {p: True, q: False}
@@ -411,17 +406,15 @@ never the empty model, which is falsy.
 {p: False, x: 2}
 >>> satisfiable((x**2 + y**2 < 1) & (x + y > 2))
 False
->>> satisfiable((x > 1) & (x < 3), domain=S.Integers)
+>>> satisfiable((x > 1) & (x < 3), domain=Integers)
 {x: 2}
 >>> tautology((x > 0) | (x <= 0))
 True
->>> satisfiable(S.true)
-{True: True}
->>> from sympy import CRootOf, Rational
->>> find_instance((x**2 + y**2 < 1) & (x > y), [x, y], count=3) == [
-...     {x: 0, y: -Rational(1, 2)}, {x: CRootOf(2*x**2 - 1, 1), y: 0}, {x: Rational(3, 4), y: 0}]
+>>> satisfiable(true)
 True
->>> find_instance((x**2 > 5) & (x < 0), [x], S.Integers)
+>>> find_instance((x**2 + y**2 < 1) & (x > y), [x, y], count=3)
+[{x: 0, y: -1/2}, {x: IndexedRoot(2*x**2 - 1, x, 1), y: 0}, {x: 3/4, y: 0}]
+>>> find_instance((x**2 > 5) & (x < 0), [x], Integers)
 [{x: -3}]
 
 ```
@@ -433,9 +426,11 @@ searched and `None` is returned when nothing is found there.
 
 ## Reference
 
-Everything is importable from `sympy_extras.assumptions`.
+The package `sympy_extras.assumptions` exports nothing: import the names
+from their modules (`ask`, `refine`, `facts`, `quantifiers`, `resolve`,
+`sat`, `context`, `limits`, `solve`).
 
-- `element(x, domain)`: membership in a SymPy set (`Contains`).
+- `element(x, domain)`: membership in a set (`Contains`).
 - `ForAll(variables, formula)`, `Exists(variables, formula)`: quantified
   formulas; `prenex(formula)` gives the quantifier prefix and the matrix.
   The constructors do not evaluate: `ForAll(x, True)` is a `ForAll` and
@@ -446,10 +441,10 @@ Everything is importable from `sympy_extras.assumptions`.
   `simplify(expr, assumptions=None, domain=None, **kwargs)`.
 - `assuming(*assumptions)`: context manager; `global_assumptions`: the
   assumptions in force everywhere (`add`, `remove`, `clear`).
-- `resolve(formula, domain=S.Reals, assumptions=None, method=None)`:
+- `resolve(formula, domain=Reals, assumptions=None, method=None)`:
   quantifier elimination over the reals.
 - `satisfiable(formula, assumptions=None, domain=None, all_models=False)`,
   `tautology(formula, assumptions=None, domain=None)`,
-  `find_instance(formula, variables, domain=S.Reals, assumptions=None, count=1)`.
+  `find_instance(formula, variables, domain=Reals, assumptions=None, count=1)`.
 - `Facts(assumptions, domain, symbols)`: the translation of assumptions to
   predicates and polynomial relations, for those who want to build on it.

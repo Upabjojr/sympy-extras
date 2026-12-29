@@ -13,8 +13,8 @@ degree one) and import no SymPy. Their faces
 `sympy_extras.polys.puiseux_sympy` and
 `sympy_extras.polys.functionfields_sympy` keep the API on SymPy's `Poly`,
 expressions and domains (`QQ`, `AlgebraicField`, `QQ.frac_field(a)`),
-converting to the native modules and back; the integration on curves
-calls the faces. The examples below use the faces; natively:
+converting to the native modules and back. The examples of this page
+are native:
 
 ```python
 >>> from sympy_extras.core import symbols, Integer
@@ -56,14 +56,12 @@ branches) and the recursion continues with the roots sharing the first
 term until one root is left, which Newton's iteration completes.
 
 ```python
->>> from sympy import symbols, oo
->>> from sympy_extras.polys.puiseux_sympy import puiseux_expansions
->>> x, y = symbols('x y')
->>> for b in puiseux_expansions(y**4 + (x**2 + x)*y - x**2, x, y, 0, order=1):
+>>> from sympy_extras.core import oo
+>>> for b in puiseux_expansions(y**4 + (x**2 + x)*y - x**2, x, y, Integer(0), order=1):
 ...     print(b.ramification, b.conjugates, b.as_expr())
 1 1 x
 3 1 -x**(1/3)
->>> [b.as_expr() for b in puiseux_expansions(y**2 - x**3 - x**2, x, y, 0, order=4)]
+>>> [b.as_expr() for b in puiseux_expansions(y**2 - x**3 - x**2, x, y, Integer(0), order=4)]
 [x**3/8 - x**2/2 - x, -x**3/8 + x**2/2 + x]
 >>> [b.as_expr() for b in puiseux_expansions(y**2 - x**3 - 1, x, y, oo, order=3)]
 [x**(3/2) + 1/(2*x**(3/2))]
@@ -91,8 +89,9 @@ binomial polynomials), and by the face as SymPy's
 
 ## Function fields and integral bases (`sympy_extras.polys.functionfields`, face `functionfields_sympy`)
 
-`FunctionField(F, x, y)` is `K(x)[y]/(F)`, `K` the rationals or the
-field of the parameters of `F`; when the leading coefficient `a_n(x)` of
+`function_field(F, x, y, K)` is `K(x)[y]/(F)`, `K` the rationals or the
+field of the parameters of `F` (`FunctionField(F, x, y)` of the face
+finds `K` itself); when the leading coefficient `a_n(x)` of
 `F` in `y` is not constant the generator is `a_n*y`, which is integral.
 Its `Element`s have the arithmetic of the field (products modulo `F`,
 inverses by the extended Euclidean algorithm, derivatives through `y' =
@@ -108,14 +107,16 @@ linear algebra over `K[x]`, so parameters are allowed. The basis is in
 Hermite normal form: the `i`-th element has degree `i` in `y`.
 
 ```python
->>> from sympy import symbols
->>> from sympy_extras.polys.functionfields_sympy import integral_basis, FunctionField
->>> x, y, a = symbols('x y a')
+>>> from sympy_extras.polys.domains.sparsefractionfield import SparseFractionField
+>>> from sympy_extras.polys.domains.sparsepolynomialring import RationalPolynomialRing
+>>> from sympy_extras.polys.functionfields import integral_basis
+>>> a = symbols('a')
 >>> integral_basis(y**3 - x**2*(x + 1), x, y)
 [1, y, y**2/x]
 >>> integral_basis(y**4 + (x**2 + x)*y - x**2, x, y)
 [1, y, y**2, y**3/x]
->>> [w.as_expr() for w in FunctionField(y**2 - (x - a)**2*(x - 1), x, y).integral_basis()]
+>>> K = SparseFractionField(RationalPolynomialRing(['a']))
+>>> [w.as_expr() for w in function_field(y**2 - (x - a)**2*(x - 1), x, y, K).integral_basis()]
 [1, y/(-a + x)]
 
 ```
