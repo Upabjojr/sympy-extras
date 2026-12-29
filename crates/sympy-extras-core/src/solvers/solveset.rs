@@ -2970,6 +2970,9 @@ fn solve_modular_exponential(e: &Basic, x: &Basic) -> PolyResult<Option<Basic>> 
 /// own: a vanishing leading coefficient, a slope `c` of `g(c*x + d) = r`
 /// which vanishes, a degenerate value of Cardano's formula
 /// ([`solveset_with`] for the generic solutions).
+///
+/// A bare expression is the equation `expr = 0`, as in SymPy: a number is an
+/// equation without the unknown (`0` gives the domain, `1` the empty set).
 pub fn solveset(relation: &Basic, x: &Basic, domain: &Basic) -> R {
     let _evaluating = crate::core::parameters::evaluating();
     solveset_with(relation, x, domain, false)
@@ -2980,6 +2983,16 @@ pub fn solveset(relation: &Basic, x: &Basic, domain: &Basic) -> R {
 /// themselves).
 pub fn solveset_with(relation: &Basic, x: &Basic, domain: &Basic, generic: bool) -> R {
     let _evaluating = crate::core::parameters::evaluating();
+    // a bare expression is the equation expr = 0 (SymPy's rule; known bugs, batch 34)
+    let equation: Basic;
+    let relation: &Basic = if crate::core::logic::is_boolean(relation) {
+        relation
+    } else if crate::core::expr::is_expr(relation) {
+        equation = crate::core::relational::eq(relation, &Basic::zero())?;
+        &equation
+    } else {
+        return Err(PolyError::Type(format!("an expression is expected, got {}", relation)));
+    };
     match relation.head() {
         Head::BooleanTrue => return Ok(domain.clone()),
         Head::BooleanFalse => return Ok(empty_set()),
@@ -3033,4 +3046,22 @@ pub fn solveset_with(relation: &Basic, x: &Basic, domain: &Basic, generic: bool)
         return Ok(found);
     }
     intersection(&[found, domain.clone()])
+}
+
+#[cfg(test)]
+mod bare_expression_tests {
+    use super::*;
+
+    #[test]
+    fn a_bare_expression_is_an_equation() {
+        let x: Basic = crate::core::symbol::Symbol::new("x", &[]).0;
+        let f: Basic = sub(&x, &Basic::int(2)).unwrap();
+        let equation: Basic = crate::core::relational::eq(&f, &Basic::zero()).unwrap();
+        let found: Basic = solveset(&f, &x, &reals()).unwrap();
+        assert_eq!(found, solveset(&equation, &x, &reals()).unwrap());
+        assert_eq!(found, finite_set(&[Basic::int(2)]));
+        assert_eq!(solveset(&Basic::zero(), &x, &reals()).unwrap(), reals());
+        assert_eq!(solveset(&Basic::int(1), &x, &reals()).unwrap(), empty_set());
+        assert!(solveset(&reals(), &x, &reals()).is_err());
+    }
 }

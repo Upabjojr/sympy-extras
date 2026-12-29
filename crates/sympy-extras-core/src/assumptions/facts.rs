@@ -191,7 +191,11 @@ pub fn normalize_unbounded(f: &Basic, unbounded: &BTreeSet<Basic>) -> PolyResult
     if matches!(f.head(), Head::Contains) {
         let (member, domain) = (&f.args()[0], &f.args()[1]);
         if !crate::sets::sets::is_set(domain) {
-            return Err(PolyError::Type("Contains takes an expression and a set".to_string()));
+            return Err(PolyError::Type("Contains takes an element and a set".to_string()));
+        }
+        if !is_expr(member) {
+            // the membership of a tuple or of a set is an atom (known bugs, batch 34)
+            return Ok(f.clone());
         }
         return normalize_contains(member, domain);
     }

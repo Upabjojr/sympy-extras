@@ -255,9 +255,13 @@ pub(crate) fn rational_middle(left: &Basic, right: &Basic) -> PolyResult<Option<
 /// Not SymPy's: the image of a closed interval, or of an intersection of
 /// closed intervals, under a polynomial with numerical coefficients monotone
 /// on the numerical part of the intersection is an interval
-/// ([`monotone_image`]) (`image_set`).
+/// ([`monotone_image`]). The variables are a tuple of symbols, or a symbol
+/// (`image_set`).
 pub fn image_set(variables: &Basic, image: &Basic, base_sets: &[Basic]) -> PolyResult<Basic> {
     use crate::sets::sets::{empty_set, finite_set, fuzzy_or, is_empty, point_set};
+    if variables.is_symbol() {
+        return image_set(&Basic::new(Head::Tuple, vec![variables.clone()]), image, base_sets);
+    }
     if variables.args().len() != base_sets.len() {
         return Err(value_error("Incompatible signature".to_string()));
     }
