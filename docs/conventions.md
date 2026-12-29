@@ -114,6 +114,7 @@ function (see AGENTS.md).
 | [Branches, signs and symbolic exponents in series](#branches-signs-and-symbolic-exponents-in-series) | the side of the cut from the next term; `sign(z) = z/abs(z)` expanded; a negative symbol taken as plain; the remainder `x**(n + m*e)` of a symbolic power | none |
 | [Parameters in the Risch algorithm](#parameters-in-the-risch-algorithm) | generic: transcendental over the rationals | substitute the value first |
 | [Parameters on a general curve](#parameters-on-a-general-curve) | generic values; no logarithmic part (undecided) | substitute the value first |
+| [Non-elementary integrals on a curve of index n](#non-elementary-integrals-on-a-curve-of-index-n) | proved by reductions modulo primes; with parameters, generic, proved at one good value | none |
 | [Systems of linear recurrences](#systems-of-linear-recurrences) | free values below the highest shifts which no constraint fixes; cases where the structure changes, `None` if one is not solved | give `init` |
 | [Recurrences in two indices](#recurrences-in-two-indices) | hold for `n, k >= 0`; generalised binomials, Karr's sums | none |
 | [Struve, Kelvin, Whittaker and parabolic cylinder functions](#struve-kelvin-whittaker-and-parabolic-cylinder-functions) | mpmath's names and branches; half-integer Struve orders evaluated; `pcfu` is a `pcfd` | `rewrite`, `expand_func` |
@@ -2057,6 +2058,55 @@ RootSum(58320*_t**6 - 3888*_t**4 + 108*_t**2 - 1, Lambda(_t, _t*log((-19440*_t**
 atan(x*sqrt(x**2 + 2))/2
 >>> trager_antiderivative(1/((x**2 + 1)*sqrt(x**2 + 2)), x, rootsum=True)
 RootSum(4*_t**2 + 1, Lambda(_t, _t*log((2*_t + x*sqrt(x**2 + 2))/(x**2 + 1))/2))
+```
+
+### Non-elementary integrals on a curve of index n
+
+`is_nonelementary_algebraic` answers `True` for an integrand rational in `x`
+and in one root `y = P**(1/n)` (`n >= 3`, `P` squarefree) only when it is
+proved: a pole of order two at infinity after the Hermite reduction, a
+residue divisor which is not torsion in the Jacobian, or a differential of
+the first kind left once the logarithms are taken (Risch, Trager). A
+divisor is proved not torsion through its reductions modulo two primes of
+the field of the residues (unramified, of residue degree one, of good
+reduction): a torsion divisor keeps its order there (Katz), which divides
+the orders of the Jacobians over the prime fields; the order found there
+is the only one tried over the field of the residues. The choices:
+
+- **Undecided rather than answered.** When the order of a reduction is
+  beyond the sizes tried (orders up to 144, linear systems of 240
+  unknowns), or when the points of the curve over the prime fields are
+  too many to count (genus `g` with `p**g` beyond 200000) and no
+  reduction decides, the answer is `None`. When the field of all the
+  residues has degree above 12 (or the norms of the residues are the
+  roots of a cubic), only one orbit of places is tested, over its own
+  field (of degree at most 24), when its residues are independent of the
+  others over the rationals: `True` when its divisor is not torsion,
+  `None` otherwise (the antiderivative is not computed).
+- **Parameters.** With symbolic parameters the Hermite reduction runs
+  over the rational functions of the parameters, and the integral is
+  decided for their generic values. The logarithmic part is found when
+  the norms of the residues are rational functions of the parameters up
+  to the powers of a parameter (`a**(1/3)` in the residues of
+  `1/(x*(x**3 + a)**(1/3))`): the antiderivative is written with the
+  principal roots of the parameters, an antiderivative for every value
+  (`a = 0` excepted, where it divides by zero). Otherwise the answer is
+  `True` when the integral is proved not elementary at one value where
+  the reduced differential specializes well (the curve and the residues
+  have good reduction there, so an elementary generic integral would
+  specialize to an elementary one), and `None` else.
+
+```python
+>>> from sympy_extras.core import Rational
+>>> from sympy_extras.integrals.trager import is_nonelementary_algebraic
+>>> is_nonelementary_algebraic(1/((x - 2)*(x**3 + 1)**Rational(1, 3)), x)
+True
+>>> is_nonelementary_algebraic(1/((x - a)*(x**3 + 1)**Rational(1, 3)), x)
+True
+>>> is_nonelementary_algebraic(1/(x*(x**3 + 1)**Rational(1, 3)), x)
+False
+>>> is_nonelementary_algebraic(x/(x**3 - a)**Rational(2, 3), x)
+False
 
 ```
 

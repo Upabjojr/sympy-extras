@@ -261,6 +261,9 @@ def test_logarithmic_part_of_roots_of_index_n() -> None:
         assert trager_antiderivative(g, x) is None, g
         reduced = trager_reduce(g, x)
         assert reduced is not None and simplify(reduced[1] - g + reduced[0].diff(x)) == 0, g
-    # parameters: the residues would be algebraic over the parameters
-    assert trager_antiderivative(1 / (x * (x**3 + a)**R(1, 3)), x) is None
-    assert trager_antiderivative(a / (x * (x**3 + 1)**R(1, 3)), x) is None
+    # parameters: refused until the integration round of 2026-12-29 (task
+    # T3), now found for the generic values (the residues rational after
+    # a = delta**3)
+    for f in [1 / (x * (x**3 + a)**R(1, 3)), a / (x * (x**3 + 1)**R(1, 3))]:
+        F = trager_antiderivative(f, x)
+        assert F is not None and is_antiderivative(F, f, x) is True, f

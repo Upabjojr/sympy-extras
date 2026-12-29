@@ -221,6 +221,72 @@ remove public functions. Breaking changes are listed here when they happen.
   with residues stay undecided (`None`), and `integrate_on_curve` still
   refuses parameters.
 
+### Integration round, task T3 (the logarithmic part on `y**n = P`)
+
+- New module `sympy_extras.integrals.superelliptic`: the numbers of points
+  of the curve `y**n = P(x)` over the finite fields of `p**i` elements
+  (in the logarithms of a primitive element), the L-polynomial of its
+  zeta function, the orders of its Jacobian over `GF(p**f)`, and
+  `torsion_bound`, a multiple of the order of every torsion point of the
+  Jacobian over a number field from its reductions at two good primes or
+  more (the reduction is injective on the torsion prime to the
+  characteristic).
+- The logarithmic part of `trager.py` on `y**n = P` (`n >= 3`) no longer
+  stops its torsion search at `12*n` multiples: the order of each residue
+  divisor is computed modulo primes of residue degree one of the field of
+  the residues and tried alone over that field; a divisor whose reductions
+  have orders no torsion point has, or which is not principal at that
+  order, is proved not torsion. `is_nonelementary_algebraic` answers
+  `True` for these integrals (`1/(x*(x**3 + x + 1)**(1/3))`,
+  `1/((x - 2)*(x**3 + 1)**(1/3))`, `1/((x**2 + 1)*(x**3 + 1)**(1/3))`,
+  `1/(x*(x**3 + x + 1)**(1/4))` were `None`, the last but one after 17 s;
+  now `True` in under a second), and `risch_integrate` returns a
+  `NonElementaryIntegral` for them. A component of `f = sum(A_k*y**k)`
+  proved not elementary makes the integral of `f` not elementary.
+- The reductions modulo primes decide without a small torsion bound too:
+  a prime `p >= 3` unramified and of residue degree one in the field of the
+  residues keeps the order of every torsion divisor (Katz), so the order
+  found modulo `p` is the only one tried over the field (it was the
+  divisors of the bound, and nothing beyond a bound of 144); the primes
+  are now checked to be unramified.
+- With symbolic parameters, the components on `y**n = P` are reduced by
+  Hermite over the rational functions of the parameters and decided for
+  their generic values (see `docs/conventions.md`, "Non-elementary
+  integrals on a curve of index n"): `1/((x - a)*(x**3 + 1)**(1/3))`,
+  `(x**3 + a)**(1/3)/(x - 1)`, `x/(x**3 + a)**(1/3)` were `None` for
+  `is_nonelementary_algebraic`, now `True`.
+- The logarithmic part with parameters: when the norms of the residues
+  are rational functions of the parameters up to powers of a parameter,
+  `a = delta**N` makes them rational and the logarithms are found over a
+  number field extended by the `delta`, the orders of the residue
+  divisors taken from a good specialization. `trager_antiderivative`
+  finds `x/(x**3 - a)**(2/3)`, `1/(x*(x**3 + a)**(1/3))`,
+  `(x**3 + a)**(-1/3)`, `x**3/(x**3 + a)**(1/3)`,
+  `1/(x*(x**4 + a)**(1/4))`, `1/(x*(a*x**3 + b)**(1/3))` (all `None`
+  before), with the principal roots `a**(1/N)`.
+- A reduced differential without residues on `y**n = P` is of the first
+  kind: `is_nonelementary_algebraic((x**3 + a)**(-2/3), x)` is `True`
+  (was `None`).
+- When the field of all the residues is beyond degree 12 or the norms of
+  the residues are the roots of a cubic, one orbit of places whose
+  residues are independent of the others (Kummer theory, checked modulo a
+  prime that splits completely) is tested over its own field:
+  `1/((x**2 - 2)*(x**3 + 1)**(1/3))`, `1/((x**2 + 2)*(x**3 + 1)**(1/3))`,
+  `1/((x**3 + x + 1)*(x**3 + 2)**(1/3))` were `None` after 10-30 s, now
+  `True` in under a second. Their antiderivatives, when elementary, are
+  still not computed.
+
+### Fixed (integration round, task T3)
+
+- The residue at infinity of the logarithmic part on `y**n = P` took the
+  series of `M/(D*P)` from the constant coefficients instead of the
+  leading ones (right only for palindromic polynomials): the
+  antiderivatives of `1/(x**3 + 2)**(1/3)`, `x**3/(x**3 + 2)**(1/3)`,
+  `(2*x**3 + 3)**(-1/3)`, `x/(2*x**3 - 3)**(2/3)` were refused by
+  `trager_antiderivative`; they are found. A logarithmic part which does
+  not match is now called non-elementary only when the difference is a
+  differential of the first kind.
+
 ### Fixed (known bugs, batch 34)
 
 - The native `solveset` takes a bare expression as the equation `expr =
