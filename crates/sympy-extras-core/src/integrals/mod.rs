@@ -8,6 +8,8 @@ pub mod brackets;
 pub mod conditions;
 pub mod contours;
 pub mod curves;
+pub mod curves_parametric;
+pub mod curves_torsion;
 pub mod definite;
 pub mod deltafunctions;
 pub mod dfinite;
