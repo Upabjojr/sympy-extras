@@ -26,8 +26,13 @@ remove public functions. Breaking changes are listed here when they happen.
   integrated. A square root which depends on the others
   (`sqrt(x**2 - 1)*acosh(x)`, `x*acosh(x)/sqrt(x**2 - 1)`) is written
   through the locally constant `sqrt(x**2 - 1)/(sqrt(x - 1)*sqrt(x +
-  1))`. `arcs.integrate_by_conic` falls back to it outside the conics. Public helpers: `integrate_primitive_over_curve`,
-  `limited_integrate_on_curve`, `third_kind_part`.
+  1))`; constant factors (`I`, `pi`, `sqrt(2)`) are taken out first.
+  `arcs.integrate_by_conic` falls back to it outside the conics. Fields
+  of radicals of degree above 4 over `QQ(x)` (`sqrt(x)*acosh(x**2)`) and
+  fields with irrational constants (`cbrt(2*x**2 - 2)` next to
+  `cbrt(x**2 - 1)`) still raise `NotImplementedError`, at once. Public
+  helpers: `integrate_primitive_over_curve`, `limited_integrate_on_curve`,
+  `third_kind_part`.
 
 ### Fixed (known bugs, batch 34)
 

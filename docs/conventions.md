@@ -1891,7 +1891,11 @@ coefficient a limited integration problem over the curve. The choices:
   `(sqrt(x**2 - 1) + sqrt(x - 1)*sqrt(x + 1))*acosh(x)/x`, zero where
   `sigma == -1`, is refused. Other dependent radicals
   (`cbrt(2*x**2 - 2)` next to `cbrt(x**2 - 1)`, whose field has the
-  constant `cbrt(2)`) are refused.
+  constant `cbrt(2)`) are refused, and so are fields of radicals of
+  degree above 4 (`MAX_DEGREE`; `sqrt(x)*acosh(x**2)`, over `sqrt(x)`,
+  `sqrt(x**2 - 1)` and `sqrt(x**2 + 1)`), whose integral bases take
+  minutes: `risch_integrate` raises `NotImplementedError` at once there,
+  as before.
 - **Refusals.** Parameters, irrational constants, functions in a
   denominator and algebraically dependent functions (`asin(x**2)` with
   `acos(x**2)`, whose relation needs the constant `pi/2`) are refused with
