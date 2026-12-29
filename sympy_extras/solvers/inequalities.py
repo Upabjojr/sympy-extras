@@ -199,16 +199,54 @@ def denominators(b: Basic) -> set[Expr]:
     return found
 
 
+def _solved_condition(c: Boolean, s: Symbol) -> Boolean:
+    """A condition of definition (a relation, or a Boolean combination of
+    relations) solved for ``s`` by :func:`solve_inequality`."""
+    from sympy_extras.core.logic import And, Or, or_
+    if isinstance(c, (And, Or)):
+        parts = [_solved_condition(_boolean(a), s) for a in c.args]
+        return and_(*parts) if isinstance(c, And) else or_(*parts)
+    return solve_inequality(c, s)
+
+
 # PORTED FROM SYMPY: sympy/solvers/inequalities.py:_solve_inequality
 def solve_inequality(ie: Boolean, s: Symbol) -> Boolean:
     """``ie`` solved for ``s``: ``s < c``, ``s >= c``, ..., with the
     conditions SymPy adds (a relational not rational in ``s`` with
     rational coefficients by the transcendental solver;
-    ``NotImplementedError`` when it is not solved)."""
+    ``NotImplementedError`` when it is not solved).
+
+    Departures from SymPy (sympy/sympy#32063): the coefficient of ``s``
+    in an inequality is divided out only when it is known positive or
+    known negative, which makes it finite (``x/y**2 > 1`` for a real
+    ``y`` and ``p*x > 1`` for an ``extended_positive`` ``p`` are returned
+    as they are; SymPy reversed them); a value of ``s`` at which a
+    denominator which the result lost vanishes is excluded unless it is
+    known not to satisfy the result (``x*(y/x - 1) < 0`` is ``(x > y) &
+    Ne(x, 0)``); and the conditions of definition of terms which cancel
+    in ``lhs - rhs`` are kept (``1/x < 1 + 1/x`` is ``Ne(x, 0)``, not
+    ``True``).
+
+    >>> from sympy_extras.core import Symbol
+    >>> from sympy_extras.functions import log
+    >>> from sympy_extras.solvers.inequalities import solve_inequality
+    >>> x, y = Symbol('x', real=True), Symbol('y', real=True)
+    >>> solve_inequality(x*(y/x - 1) < 0, x), solve_inequality(1/x < 1 + 1/x, x)
+    ((x > y) & Ne(x, 0), Ne(x, 0))
+    >>> solve_inequality(log(x) < log(x) + 1, x), solve_inequality(x/y**2 > 1, x)
+    (x > 0, x/y**2 > 1)
+    """
     from sympy_extras.core.exprtools import factor_terms
     from sympy_extras.core.function import expand
     if not isinstance(ie, Relational) or s not in ie.free_symbols:
         return ie
+    from sympy_extras.solvers.domainrule import lost_conditions
+    lost = lost_conditions(ie, {s} | {p for p in ie.free_symbols if isinstance(p, Symbol) and p.is_real is True})
+    if lost:
+        # the relation is solved as lhs - rhs op 0, which lost the conditions of definition of the terms which
+        # cancelled: 1/x < 1 + 1/x is Ne(x, 0), not True (sympy/sympy#32063 IT2)
+        return and_(solve_inequality(_relation(ie.rel_op, ie.lhs - ie.rhs, Integer(0)), s),
+                    *[_solved_condition(c, s) for c in lost])
     if ie.rhs == s:
         ie = ie.reversed
     if ie.lhs == s and s not in ie.rhs.free_symbols:
@@ -229,7 +267,10 @@ def solve_inequality(ie: Boolean, s: Symbol) -> Boolean:
         rhs = rhs - b
         ef = factor_terms(e)
         a, e = ef.as_independent(s, as_Add=False)
-        if a.is_zero is not False or (a.is_negative == a.is_positive is None and ie.rel_op not in ('!=', '==')):
+        # (a coefficient of an inequality is divided out when its sign is known: 1/y**2 is not known positive,
+        # it is infinite at y = 0, and x/y**2 > 1 came back reversed as x < y**2, sympy/sympy#32063 IA1)
+        if a.is_zero is not False or (a.is_positive is not True and a.is_negative is not True
+                                      and ie.rel_op not in ('!=', '==')):
             e = ef
             a = Integer(1)
         rhs = rhs / a
@@ -243,7 +284,8 @@ def solve_inequality(ie: Boolean, s: Symbol) -> Boolean:
         for d in denominators(ie) - current:
             c = solve_inequality(eq(d, 0), s)
             if isinstance(c, Relational) and c.rel_op == '==' and c.lhs == s:
-                if _classify(rv, s, c.rhs) is true:
+                # (also where this is not decided: x*(y/x - 1) < 0 is x > y without x = 0, sympy/sympy#32063 IA5)
+                if _classify(rv, s, c.rhs) is not false:
                     conds.append(not_(c))
         for i in (NegativeInfinity(), oo):
             if _classify(rv, s, i) is true and _classify(ie, s, i) is not true:

@@ -503,7 +503,9 @@ def plain_symbols(symbols: Iterable[Symbol]) -> dict[Symbol, Symbol]:
 
 def symbol_facts(symbols: Iterable[Symbol], plain: dict[Symbol, Symbol]) -> list[Boolean]:
     """The assumptions carried by the flags of the symbols as statements on
-    their plain counterparts.
+    their plain counterparts. The value of a symbol is a number: an
+    ``extended_positive`` one is positive (``_p > 0``), and so on for the
+    other extended signs.
 
     >>> from sympy_extras.core import Symbol
     >>> from sympy_extras.integrals.conditions import plain_symbols, symbol_facts
@@ -524,6 +526,17 @@ def symbol_facts(symbols: Iterable[Symbol], plain: dict[Symbol, Symbol]) -> list
             facts.append(p <= 0)
         elif s.is_nonzero:
             facts.append(ne(p, 0))
+        elif s.is_extended_positive:
+            # (a value of the symbol is a number: an extended positive one is positive; the samples of an
+            # extended_positive p of piecewise((1, p*x > 1), (0, True)) over (0, 5) were negative, and the value
+            # 0 passed the check, sympy/sympy#32063 IA1)
+            facts.append(p > 0)
+        elif s.is_extended_negative:
+            facts.append(p < 0)
+        elif s.is_extended_nonnegative:
+            facts.append(p >= 0)
+        elif s.is_extended_nonpositive:
+            facts.append(p <= 0)
         if s.is_integer:
             facts.append(element(p, Integers))
         elif s.is_real:

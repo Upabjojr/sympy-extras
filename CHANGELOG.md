@@ -326,6 +326,62 @@ remove public functions. Breaking changes are listed here when they happen.
   occurs in exponentials only `log(C1)`, when the solution is shorter so
   (`docs/conventions.md`).
 
+### Fixed (SymPy #32061, group I)
+
+- `Poly.sqf_list` over `QQ[a]` gives factors whose product is the
+  polynomial: the factors over `ZZ[a]` and the denominators in the constant
+  (`Poly((x + 1)*(x - y)**2/2, x)`: `(1/2, [(x + 1, 1), (x - y, 2)])`, was
+  `(1, [(x/2 + 1/2, 1), (x - y, 2)])`, half of it) (FZ1).
+- `sqf_list` and `sqf` of a product split off a factor shared by two
+  arguments: `(x**2 - 1)*(x - 1)` gives `(x + 1)*(x - 1)**2`, was the
+  single factor `x**3 - x**2 - x + 1` of multiplicity 1 (FZ5); bases are
+  merged only for an integer multiplicity: `sqf(sqrt(x - 1)*sqrt(x - 2))`
+  is `sqrt(x - 2)*sqrt(x - 1)`, was `sqrt((x - 2)*(x - 1))`, wrong for
+  `x < 1` (FZ2).
+- `factor` of `(x - 131)*(x**2 - 2*x + y**2 + 2)` and similar products
+  raised `RecursionError`: Wang's lifting prime keeps the univariate images
+  of the factors coprime and of their degrees, and the points of a failed
+  lifting are not tried again (FZ6).
+- The heuristic gcd over `ZZ` has a positive leading coefficient in every
+  order of the arguments (`gcd(-h, h*(x + 1))` was `-h`) (FE7).
+- `gcd_list([a])` and `lcm_list([a])` are normalised as `gcd(a, a)`:
+  `gcd_list([-2])` is 2, was -2 (FE8).
+- `dup_count_real_roots(f, inf, sup)` is 0 for `inf >= sup` (an empty
+  interval), was minus a count (FR6).
+- `rootof` of a composite polynomial gives the root in the form of `rootof`
+  of its irreducible factor: `4*CRootOf(x**4 - 2*x**2 + 5, 0)`, was
+  `CRootOf(x**4 - 32*x**2 + 1280, 0)`, so that `all_roots((x**2 +
+  1)*(x**2 + 4), radicals=False)` now ends with `2*CRootOf(x**2 + 1, k)`
+  where SymPy has `CRootOf(x**2 + 4, k)` (FR19).
+
+### Fixed (SymPy #32063, group J)
+
+- Over the reals a relation holds only where its sides are defined, also
+  when terms cancel in their difference or a side is infinite:
+  `solve(1/x < 1 + 1/x, x)`, `2/x + 1 > 2/x`, `log(x) < log(x) + 1`,
+  `1/(x - sqrt(2)) > 1/(x - sqrt(2)) - 1` and `tan(x) < oo` were all the
+  real numbers (now the reals without the pole, `(0, oo)`, the reals
+  without `cos(x) = 0`), `sqrt(x) + x > sqrt(x) - 1` was `(-1, oo)` in
+  `solve` and `solveset` (now `[0, oo)`), `solve_inequality` gave `True`.
+  New `sympy_extras.solvers.domainrule.lost_conditions`; the domain rule,
+  `solveset` and `solve_inequality` write those conditions beside the
+  relation (IT2, IA11, IT13).
+- The CAD (`solution_set`, `quantifier_elimination`, ...) and
+  `assumptions.facts.to_polynomial` require polynomial sides, not only a
+  polynomial difference: `solution_set(x*(1/x + 1) > 0, x)` was
+  `(-1, oo)`, with the pole; it raises `PolynomialError` now (IT2).
+- `solve_inequality` divides by the coefficient of the unknown only when
+  its sign is known: `x/y**2 > 1` was `x < y**2` and `p*x > 1` for an
+  `extended_positive` `p` was `x < 1/p` (reversed); they are returned
+  unsolved. A lost denominator whose root is undecided stays excluded:
+  `x*(y/x - 1) < 0` is `(x > y) & Ne(x, 0)` (was `x > y`) (IA1, IA5).
+- The numerical checks of the definite integrals take the values of an
+  `extended_positive` (negative, ...) parameter positive (negative, ...):
+  the integral of `Piecewise((1, p*x > 1), (0, True))` over `(0, 5)` was
+  `0`; it is `Piecewise((0, 1/p >= 5), (Integral(...), True))` (IA1).
+- `solve` accepts a `Poly` (native and SymPy face), equated to zero, beside
+  relations in either order; it raised `TypeError` (IA10).
+
 ### Fixed (after the summation round)
 
 - The sum of a rational function with two complex poles from a start far

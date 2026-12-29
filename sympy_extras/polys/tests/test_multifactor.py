@@ -9,11 +9,13 @@ import random
 import pytest
 import sympy
 
+from sympy_extras.core.expr import Expr
+from sympy_extras.core.function import expand
 from sympy_extras.interop import to_sympy
 from sympy_extras.interop import expr_from_sympy
 from sympy_extras.polys.domains import ZZ
 from sympy_extras.polys.multifactor import zz_factor
-from sympy_extras.polys.polytools import Poly, factor, factor_list_fraction
+from sympy_extras.polys.polytools import Poly, cancel, factor, factor_list_fraction
 from sympy_extras.polys.rings import PolyRing
 
 NAMES = ['x', 'y', 'z', 'w']
@@ -119,7 +121,19 @@ def test_sqf_list_matches_sympy(seed: int) -> None:
         if P.is_zero:
             continue
         c, factors = Poly(expr_from_sympy(e), *[expr_from_sympy(g) for g in gens]).sqf_list()
-        if str((to_sympy(c), factors)) != str(P.sqf_list()):
+        if P.domain.is_PolynomialRing and P.domain.domain.is_QQ:
+            # over QQ[a] SymPy's factors keep rational units which its constant does
+            # not account for (sympy/sympy#32061 FZ1), ours are those over ZZ[a]: the
+            # product, the multiplicities and the factors up to rational constants
+            theirs = P.sqf_list()[1]
+            ours: Expr = c
+            for g, k in factors:
+                ours = ours * g.as_expr()**k
+            if not (expand(ours - expr_from_sympy(e)) == 0 and [k for _, k in factors] == [k for _, k in theirs]
+                    and all(cancel(g.as_expr() / expr_from_sympy(h.as_expr())).is_Rational
+                            for (g, _), (h, _) in zip(factors, theirs))):
+                different.append((str(P), str((to_sympy(c), factors)), str(P.sqf_list())))
+        elif str((to_sympy(c), factors)) != str(P.sqf_list()):
             different.append((str(P), str((to_sympy(c), factors)), str(P.sqf_list())))
         q = e / sympy.expand(random_polynomial(variables)**2)
         if q.has(sympy.zoo, sympy.nan):

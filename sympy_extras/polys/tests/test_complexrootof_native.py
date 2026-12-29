@@ -71,9 +71,12 @@ def test_roots_on_the_imaginary_axis() -> None:
 
 
 def test_factors_in_sympys_order() -> None:
-    # the complex roots factor by factor (SymPy: -I, I, -2*I, 2*I), not by value
+    # the complex roots factor by factor (SymPy: -I, I, -2*I, 2*I), not by value;
+    # the roots of x**2 + 4 as rootof(x**2 + 4, k) gives them (sympy/sympy#32061
+    # FR19: SymPy's all_roots has CRootOf(x**2 + 4, 0), its rootof 2*CRootOf(x**2 + 1, 0))
     assert all_roots((x**2 + 4)*(x**2 + 1), radicals=False) == [
-        ComplexRootOf(x**2 + 1, 0), ComplexRootOf(x**2 + 1, 1), ComplexRootOf(x**2 + 4, 0), ComplexRootOf(x**2 + 4, 1)]
+        ComplexRootOf(x**2 + 1, 0), ComplexRootOf(x**2 + 1, 1), 2*ComplexRootOf(x**2 + 1, 0), 2*ComplexRootOf(x**2 + 1, 1)]
+    assert all_roots((x**2 + 4)*(x**2 + 1), radicals=False)[2:] == [rootof(x**2 + 4, k, radicals=False) for k in range(2)]
     # the multiplicities repeat the roots
     assert all_roots((x - 1)**2*(x**2 + 2)**2) == [Integer(1), Integer(1), -sqrt(2)*I, -sqrt(2)*I, sqrt(2)*I, sqrt(2)*I]
     assert real_roots((x**3 - x - 1)*(x**2 - 2)) == [-sqrt(2), ComplexRootOf(x**3 - x - 1, 0), sqrt(2)]

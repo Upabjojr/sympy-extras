@@ -12,6 +12,8 @@ function (see AGENTS.md).
 | --- | --- | --- |
 | [A disjunction with an undefined part, in `solve`](#a-disjunction-with-an-undefined-part) | the point is no solution | `domain_rule='branch'` |
 | [A single relation with an undefined side](#a-relation-with-an-undefined-side) | it does not hold | substitute the point |
+| [Terms which cancel in a relation](#terms-which-cancel-in-a-relation) | their conditions of definition stay | solve the difference of the sides |
+| [A coefficient of unknown sign in `solve_inequality`](#a-coefficient-of-unknown-sign-in-solve_inequality) | not divided out | state its sign |
 | [A disjunction with an undefined part, in `simplify`](#simplify-reads-each-relation-on-its-own) | each relation on its own | `solve` |
 | [Isolated values of the parameters](#isolated-values-of-the-parameters) | cases in the answer | `special_values=False` (`indefinite_integral`) |
 | [Parameters in limits](#limits-are-generic) | generic value | `cases=True` |
@@ -82,6 +84,10 @@ function (see AGENTS.md).
 | [The domain of a `Poly` with irrational coefficients](#the-domain-of-a-poly-with-irrational-coefficients) | SymPy's: `ZZ[pi]`, `EX` for algebraic numbers | `domain='EX'`; `extension=True` in `Poly`, `gcd`, `factor`, `cancel` |
 | [A `Poly` over a number field](#a-poly-over-a-number-field) | equal to the same polynomial over `QQ`; another number joins the fields; a parameter gives `EX` | compare `domain` too; build the `Poly` with the `extension` wanted |
 | [`expand` and `Piecewise`](#expand-and-piecewise) | branches left alone | none |
+| [Square-free decompositions of products](#square-free-decompositions-of-products) | a factor shared by two arguments split off; bases merged for an integer multiplicity only; over `QQ[a]` the factors over `ZZ[a]` | `sqf_list` of the expanded polynomial |
+| [The gcd of one polynomial](#the-gcd-of-one-polynomial) | `gcd(a, a)` | none |
+| [Counting the real roots in an empty interval](#counting-the-real-roots-in-an-empty-interval) | 0 | none |
+| [The form of a root of a composite polynomial](#the-form-of-a-root-of-a-composite-polynomial) | the form `rootof` gives for its irreducible factor | none |
 | [The derivative of a `RootSum` with moving roots](#the-derivative-of-a-rootsum-with-moving-roots) | through the simple roots; unevaluated for repeated ones | none |
 | [Derivatives in a tower of the Risch algorithm](#derivatives-in-a-tower-of-the-risch-algorithm) | `recognize_derivative`: up to a polynomial in `t` | none |
 | [Laurent series in a tower](#laurent-series-in-a-tower) | in powers of `t - alpha`, at all the zeros | none |
@@ -171,6 +177,56 @@ substitution compares the value `zoo` of `1/0` with -1.
 Ne(x, -1) & Ne(x, 0)
 >>> Ne(1/x, -1).subs(x, 0)
 True
+
+```
+
+### Terms which cancel in a relation
+
+A term of a relation which is undefined at a point makes the relation
+undefined there, also when it cancels in the difference of the sides:
+`1/x < 1 + 1/x` does not hold at 0, `sqrt(x) + x > sqrt(x) - 1` does not
+hold for `x < 0`, and `tan(x) < oo` holds where `tan(x)` is defined. This is
+the rule of the previous section; the solvers read a relation as
+`lhs - rhs op 0`, so the conditions of definition which that difference lost
+(`sympy_extras.solvers.domainrule.lost_conditions`) are written beside it, in
+`solve`, `solveset`, `solve_transcendental` and `solve_inequality`. SymPy
+returns all the real numbers, or `True`, for these (sympy/sympy#32063 IT2).
+To get its answer, solve the difference of the sides.
+
+```python
+>>> from sympy_extras.functions import log
+>>> solve(1/x < 1 + 1/x, x, domain=Reals)
+Union(Interval.open(-oo, 0), Interval.open(0, oo))
+>>> solve(sqrt(x) + x > sqrt(x) - 1, x, domain=Reals), solve(log(x) < oo, x, domain=Reals)
+(Interval(0, oo), Interval.open(0, oo))
+>>> solve(1/x - (1 + 1/x) < 0, x, domain=Reals)
+Interval(-oo, oo)
+
+```
+
+### A coefficient of unknown sign in `solve_inequality`
+
+`solve_inequality` (SymPy's `_solve_inequality`, used by `Piecewise` for its
+conditions) divides an inequality by the coefficient of the unknown only
+when the coefficient is known positive or known negative, which also makes
+it finite. Otherwise the relation is returned as it is: `x/y**2 > 1` for a
+real `y` (the coefficient `1/y**2` is infinite at `y = 0`), `p*x > 1` for an
+`extended_positive` `p`. SymPy took a coefficient which is not known
+positive for a negative one and reversed the relation (sympy/sympy#32063
+IA1). A value of the unknown where a denominator which the result lost
+vanishes is excluded unless it is known not to satisfy the result
+(sympy/sympy#32063 IA5). To have the relation solved, state the sign
+(`positive=True`).
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.solvers.inequalities import solve_inequality
+>>> u, v = Symbol('u', real=True), Symbol('v', real=True)
+>>> p, q = Symbol('p', extended_positive=True), Symbol('q', positive=True)
+>>> solve_inequality(u/v**2 > 1, u), solve_inequality(p*u > 1, u), solve_inequality(q*u > 1, u)
+(u/v**2 > 1, p*u > 1, u > 1/q)
+>>> solve_inequality(u*(v/u - 1) < 0, u)
+(u > v) & Ne(u, 0)
 
 ```
 
@@ -2110,6 +2166,87 @@ sqrt(6)>`, the same field as SymPy's `QQ<sqrt(2) + sqrt(3)>`).
 (True, 'QQ<sqrt(2) + sqrt(3)>')
 >>> (p + Poly(y, x)).domain
 EX
+
+```
+
+### Square-free decompositions of products
+
+`sqf_list` and `sqf` of a product decompose each argument and merge the
+factors by multiplicity, as SymPy does, with two differences. A factor
+shared by two arguments is split off first and gets the sum of their
+multiplicities, so that the factors are square-free and pairwise coprime:
+`(x**2 - 1)*(x - 1)` gives `(x + 1)*(x - 1)**2`, as the expanded
+polynomial does (SymPy: the factor `x**3 - x**2 - x + 1` of multiplicity
+1, which has the double root 1). Bases are merged only when their common
+multiplicity is an integer, since `a**k*b**k = (a*b)**k` fails otherwise:
+`sqrt(x - 1)*sqrt(x - 2)` keeps its two factors (SymPy: `sqrt((x - 2)*(x -
+1))`, which is `sqrt(2)` at `x = 0` where the product is `-sqrt(2)`), and
+`x**k*(x + 1)**k` with an integer `k` is still `(x**2 + x)**k`. Over
+`QQ[a]`, `Poly.sqf_list` gives the factors over `ZZ[a]` (integer
+coefficients, primitive) and puts the denominators into the constant;
+SymPy's factors there keep rational units which its constant does not
+account for, so that their product was not the polynomial
+(sympy/sympy#32061 FZ1, FZ2, FZ5).
+
+```python
+>>> from sympy_extras.core import Symbol, sqrt
+>>> from sympy_extras.polys.polytools import Poly, sqf, sqf_list
+>>> x, y = Symbol('x'), Symbol('y')
+>>> sqf_list((x**2 - 1)*(x - 1))
+(1, [(x + 1, 1), (x - 1, 2)])
+>>> sqf(sqrt(x - 1)*sqrt(x - 2))
+sqrt(x - 2)*sqrt(x - 1)
+>>> Poly((x + 1)*(x - y)**2/2, x).sqf_list()
+(1/2, [(Poly(x + 1, x, domain='QQ[y]'), 1), (Poly(x - y, x, domain='QQ[y]'), 2)])
+
+```
+
+### The gcd of one polynomial
+
+`gcd_list([a])` is `gcd(a, a)` and `lcm_list([a])` is `lcm(a, a)`, with the
+normalisation of every other gcd: `gcd_list([-2])` is 2, as
+`gcd_list([-2, -2])`. SymPy returns `a` itself (sympy/sympy#32061 FE8).
+
+```python
+>>> from sympy_extras.polys.polytools import gcd_list, lcm_list
+>>> gcd_list([-2]), gcd_list([-x]), lcm_list([-x])
+(2, x, x)
+
+```
+
+### Counting the real roots in an empty interval
+
+`dup_count_real_roots(f, inf, sup)` counts the distinct real roots in
+`(inf, sup]`; when `inf >= sup` the interval is empty and the count 0.
+SymPy's `count_roots` gave minus a count, or a count above the degree, for
+such bounds (sympy/sympy#32061 FR6); a `ValueError` would be the other
+choice.
+
+```python
+>>> from fractions import Fraction
+>>> from sympy_extras.polys.rootisolation import dup_count_real_roots
+>>> f = [Fraction(1), Fraction(-2)]
+>>> dup_count_real_roots(f, Fraction(1), Fraction(2)), dup_count_real_roots(f, Fraction(2), Fraction(1))
+(1, 0)
+
+```
+
+### The form of a root of a composite polynomial
+
+`rootof(f, k)` of a composite `f` gives the root in the form which `rootof`
+gives for its irreducible factor, the integer basis of the factor taken
+out. SymPy takes out the integer basis of `f` only and keeps the node of
+the factor as it is, so that the same root had two forms:
+`CRootOf(x**4 - 32*x**2 + 1280, 0)` from the product below and `4*CRootOf(x**4
+- 2*x**2 + 5, 0)` from the factor (sympy/sympy#32061 FR19). `all_roots` and
+`real_roots` follow `rootof`.
+
+```python
+>>> from sympy_extras.polys.complexrootof import rootof
+>>> rootof((x**4 - 32*x**2 + 1280)*(4*x**5 - 15*x**4 + 24*x**3 - 6*x**2 + 16*x - 21), 1)
+4*CRootOf(x**4 - 2*x**2 + 5, 0)
+>>> rootof(x**4 - 32*x**2 + 1280, 0)
+4*CRootOf(x**4 - 2*x**2 + 5, 0)
 
 ```
 

@@ -242,6 +242,15 @@ def symbol_facts(symbols: Iterable[Symbol], plain: dict[Symbol, Symbol]) -> list
             facts.append(as_boolean(p <= 0))
         elif s.is_nonzero:
             facts.append(as_boolean(Ne(p, 0)))
+        elif s.is_extended_positive:
+            # (a value of the symbol is a number, as in the native module, sympy/sympy#32063 IA1)
+            facts.append(as_boolean(p > 0))
+        elif s.is_extended_negative:
+            facts.append(as_boolean(p < 0))
+        elif s.is_extended_nonnegative:
+            facts.append(as_boolean(p >= 0))
+        elif s.is_extended_nonpositive:
+            facts.append(as_boolean(p <= 0))
         if s.is_integer:
             facts.append(element(p, S.Integers))
         elif s.is_real:

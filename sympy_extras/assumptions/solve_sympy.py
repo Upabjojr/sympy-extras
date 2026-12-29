@@ -29,6 +29,7 @@ from sympy.core.expr import Expr
 from sympy.core.symbol import Symbol
 from sympy.core.sympify import sympify
 from sympy.logic.boolalg import Boolean
+from sympy.polys.polytools import Poly
 from sympy.sets.sets import FiniteSet, Set
 
 from sympy_extras._typing_sympy import as_set
@@ -45,9 +46,9 @@ from .intervals_sympy import core_expr, core_symbol
 
 __all__ = ['solve', 'Statement']
 
-#: an equation or inequality to solve: an expression (equated to zero), a
-#: relation or a Boolean combination of relations
-Statement = Union[Expr, Boolean, bool]
+#: an equation or inequality to solve: an expression or a polynomial
+#: (equated to zero), a relation or a Boolean combination of relations
+Statement = Union[Expr, Boolean, bool, Poly]
 
 
 # ---------------------------------------------------------------------------
@@ -70,7 +71,8 @@ def _core_symbols(symbols: Sequence[CoreSymbol]) -> list[Symbol]:
 # the face
 
 def _as_statement(item: object) -> native.Statement:
-    e = sympify(item)
+    # (a polynomial is equated to zero, as by SymPy's solve, sympy/sympy#32063 IA10)
+    e = item.as_expr() if isinstance(item, Poly) else sympify(item)
     if isinstance(e, Expr):
         # a Symbol is also a Boolean in SymPy: an expression is equated to zero
         return core_expr(e)
@@ -110,8 +112,12 @@ def solve(equations: Union[Statement, Sequence[Statement]],
     ==========
 
     equations : expression, relation, Boolean combination, or a list of them
-        An expression is equated to zero. Inequalities and Boolean
-        combinations are accepted for one unknown.
+        An expression (or a ``Poly``, as in SymPy) is equated to zero.
+        Inequalities and Boolean combinations are accepted for one
+        unknown. Over the reals a relation holds only where its sides
+        are defined, also when terms cancel in their difference
+        (``1/x < 1 + 1/x`` excludes 0, ``tan(x) < oo`` the poles of
+        ``tan``; :func:`~sympy_extras.solvers.domainrule.lost_conditions`).
     symbols : Symbol or list of Symbols, optional
         The unknowns; by default all the free symbols.
     assumptions : Boolean or list of Booleans, optional

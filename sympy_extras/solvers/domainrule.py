@@ -40,6 +40,13 @@ The solutions of the formula are the union of the solutions of the
 pieces. The conditions of definition are those of
 :func:`defined_where`.
 
+A relation is read by the solving paths as ``lhs - rhs op 0``, in which
+terms may have cancelled (``1/x < 1 + 1/x`` is ``-1 < 0`` there), or
+normalised away (``tan(x) < oo`` is true): under either rule the relation
+holds only where its sides are defined (``x != 0``, ``cos(x) != 0``), so
+the conditions which the difference lost (:func:`lost_conditions`) are
+written beside it, and the relation is replaced by its difference.
+
 The module imports no SymPy.
 
 Examples
@@ -62,7 +69,7 @@ from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import Application
 from sympy_extras.core.logic import (ITE, And, Boolean, BooleanAtom, Equivalent, Implies, Not, Or, Xor, and_,
-    false, not_, or_, true)
+    false, not_, or_, to_boolean, true)
 from sympy_extras.core.mul import Mul
 from sympy_extras.core.numbers import E, Integer
 from sympy_extras.core.power import Pow
@@ -82,7 +89,8 @@ from sympy_extras.integrals.integral import Integral
 from sympy_extras.sets.fancysets import Integers
 from sympy_extras.sets.sets import Contains, contains
 
-__all__ = ['DomainRule', 'DOMAIN_RULES', 'check_domain_rule', 'defined_where', 'pieces_by_domain_rule']
+__all__ = ['DomainRule', 'DOMAIN_RULES', 'check_domain_rule', 'defined_where', 'lost_conditions',
+           'pieces_by_domain_rule']
 
 #: how a Boolean combination is read where one of its relations is
 #: undefined (see the module)
@@ -322,6 +330,63 @@ def defined_where(e: Expr, real: set[Symbol]) -> list[Boolean]:
     return found
 
 
+def _difference(relation: Relational) -> Optional[Boolean]:
+    """The relation as ``lhs - rhs op 0``, evaluated; a relation between
+    an expression and ``oo`` or ``-oo`` as its truth where the expression
+    is a real number (``tan(x) < oo`` is true, ``Eq(1/x, oo)`` false);
+    ``None`` for another infinite side."""
+    from sympy_extras.core.relational import eq
+    from sympy_extras.core.numbers import Infinity, NegativeInfinity
+    lhs, rhs = relation.lhs, relation.rhs
+    op = relation.rel_op
+    if lhs.is_infinite is True and rhs.is_infinite is not True:
+        lhs, rhs = rhs, lhs
+        op = {'<': '>', '<=': '>=', '>': '<', '>=': '<=', '==': '==', '!=': '!='}[op]
+    if rhs.is_infinite is True:
+        if lhs.is_infinite is True or not isinstance(rhs, (Infinity, NegativeInfinity)):
+            return None
+        if op in ('==', '!='):
+            return true if op == '!=' else false
+        below = op in ('<', '<=')
+        return true if below == isinstance(rhs, Infinity) else false
+    relate = {'<': lt, '<=': le, '>': gt, '>=': ge, '==': eq, '!=': ne}[op]
+    return relate(lhs - rhs, Integer(0))
+
+
+def lost_conditions(relation: Boolean, real: set[Symbol]) -> list[Boolean]:
+    """The conditions of definition of the sides of a relation which the
+    solving paths, which read the relation as ``lhs - rhs op 0``, do not
+    see: those which the difference lost because terms cancelled in it
+    (``1/x < 1 + 1/x`` is ``-1 < 0`` there, true at ``x = 0``;
+    ``sqrt(x) + x > sqrt(x) - 1`` is ``x + 1 > 0``, true at ``x = -1/2``;
+    sympy/sympy#32063 IT2), and all of them when a side is infinite
+    (``tan(x) < oo`` holds wherever ``tan(x)`` is defined, and only
+    there). ``[]`` for another formula.
+
+    >>> from sympy_extras.core import Symbol, sqrt, oo
+    >>> from sympy_extras.functions import log, tan
+    >>> from sympy_extras.solvers.domainrule import lost_conditions
+    >>> x = Symbol('x')
+    >>> lost_conditions(sqrt(x) + x > sqrt(x) - 1, {x}), lost_conditions(log(x) < log(x) + 1, {x})
+    ([x >= 0], [x > 0])
+    >>> lost_conditions(tan(x) < oo, {x}), lost_conditions(1/x > 1, {x})
+    ([Ne(cos(x), 0)], [])
+    """
+    if not isinstance(relation, Relational):
+        return []
+    lhs, rhs = relation.lhs, relation.rhs
+    if not isinstance(lhs, Expr) or not isinstance(rhs, Expr):
+        return []
+    own = _atom_conditions(relation, real)
+    if not own:
+        return []
+    if lhs.is_infinite is True or rhs.is_infinite is True:
+        return own
+    difference = lhs - rhs
+    kept = defined_where(difference, real) if isinstance(difference, Expr) else []
+    return [c for c in own if c not in kept]
+
+
 def _atom_conditions(atom: Boolean, real: set[Symbol]) -> list[Boolean]:
     """The conditions under which a relation (or a membership) is
     defined."""
@@ -542,34 +607,49 @@ def pieces_by_domain_rule(formula: Boolean, rule: Optional[DomainRule], real: se
     for literal in literals:
         _add(every, conditions[literal])
     kept = _literals(normal)
+    # (the relations whose difference of the sides lost conditions, by that difference, the conditions beside
+    # them (_inequation_conditions): 1/(x - pi) > 1/(x - pi) - 1 is 1 > 0 where Ne(x - pi, 0), sympy/sympy#32063
+    # IT2)
+    differences: dict[Basic, Basic] = {}
+    for literal in literals:
+        if isinstance(literal, Relational) and lost_conditions(literal, real):
+            difference = _difference(literal)
+            if difference is not None:
+                differences[literal] = difference
+
+    def by_differences(b: Boolean) -> Boolean:
+        return to_boolean(b._xreplace_evaluated(differences)) if differences else b
+
     # (relations whose conditions the negation normal form lost, a pair of complementary ones taken for
     # True or False)
     lost = any(conditions[literal] and literal not in kept for literal in literals)
     first = set(conditions[literals[0]]) if literals else set()
     if not _polar_has_or(expanded, True) or all(set(conditions[literal]) == first for literal in literals):
-        inequations = _inequation_conditions(literals, conditions)
+        inequations = _inequation_conditions(literals, conditions, real)
         if lost:
             # (the relations are defined on the same set, or the formula is a conjunction: it is undefined
             # where one of them is, by either rule)
-            return [and_(normal, *every, *inequations)]
+            return [and_(by_differences(normal), *every, *inequations)]
         # (the relations are defined on the same set, which the conditions of an inequation are)
-        return [and_(normal, *inequations)] if inequations else as_it_is
+        return [and_(by_differences(normal), *inequations)] if inequations else as_it_is
     terms = _polar_dnf(expanded, True)
     if terms is None:
-        return [and_(normal, *every)] if rule == 'formula' else None
+        return [and_(by_differences(normal), *every)] if rule == 'formula' else None
     pieces: list[Boolean] = []
     for term in terms:
         own: set[Boolean] = set()
         for literal in term:
             own.update(conditions[literal])
         guard: list[Boolean] = [c for c in every if c not in own] if rule == 'formula' else []
-        piece = and_(*term, *guard, *_inequation_conditions(term, conditions))
+        piece = and_(*[by_differences(literal) for literal in term], *guard,
+                     *_inequation_conditions(term, conditions, real))
         if piece is not false and piece not in pieces:
             pieces.append(piece)
     return pieces
 
 
-def _inequation_conditions(literals: Sequence[Boolean], conditions: dict[Boolean, list[Boolean]]) -> list[Boolean]:
+def _inequation_conditions(literals: Sequence[Boolean], conditions: dict[Boolean, list[Boolean]],
+                           real: set[Symbol]) -> list[Boolean]:
     """The conditions of definition of the inequations among the
     literals, written beside them: the solving paths take an inequation
     for true where its sides are not real numbers (``Ne(asin(x), 0)`` at
@@ -577,11 +657,18 @@ def _inequation_conditions(literals: Sequence[Boolean], conditions: dict[Boolean
     Eq(sqrt(x), 2)`` was ``{4}``), and those of the relations with a
     function with poles or cases of its own (:data:`_POLES`), which the
     core evaluates at a pole (``loggamma(0)`` is ``oo``, ``gamma(-1)`` is
-    ``zoo``): ``(loggamma(x) >= 0) | (sqrt(x) <= 1)`` had ``0``."""
+    ``zoo``): ``(loggamma(x) >= 0) | (sqrt(x) <= 1)`` had ``0``; and
+    the conditions which the difference of the sides of a relation lost
+    (:func:`lost_conditions`: ``1/x < 1 + 1/x`` was true at ``x = 0``,
+    sympy/sympy#32063 IT2)."""
     found: list[Boolean] = []
     for literal in literals:
         if isinstance(literal, Ne) or literal.has(*_POLES):
-            for c in conditions[literal]:
-                if c not in found:
-                    found.append(c)
+            selected = conditions[literal]
+        else:
+            lost = set(lost_conditions(literal, real))
+            selected = [c for c in conditions[literal] if c in lost]
+        for c in selected:
+            if c not in found:
+                found.append(c)
     return found

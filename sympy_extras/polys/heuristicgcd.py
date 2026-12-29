@@ -261,6 +261,11 @@ def _check_cofactor(a: PolyElement[int], b: PolyElement[int], cofactor: PolyElem
     other = _divides(b, h)
     if other is None:
         return None
+    if h.LC < 0:
+        # the interpolated cofactor is made positive, so that h has the sign
+        # of a: SymPy returned it so (sympy/sympy#32061 FE7: gcd(-h, h*(x + 1))
+        # was -h for h = 5000*x + 5001*y + 1, and gcd(h*(x + 1), -h) was h)
+        h, cofactor, other = -h, -cofactor, -other
     if first:
         return (h.mul_ground(common), cofactor, other)
     return (h.mul_ground(common), other, cofactor)
