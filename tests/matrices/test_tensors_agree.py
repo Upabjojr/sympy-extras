@@ -131,6 +131,13 @@ CASES: list[list[object]] = [
     ['with_positions', [[3, 3, ['x**2 + 1', 'x*y', '0', 'x*y', '2', 'y', '0', 'y', 'z**2 + 1']], ['x', 'y', 'z']], {'tensor': ['ud', ['x', 'y*z', '1', 'x*y', '0', 'z', 'y', 'x + z', 'z**2']]}, ['dd']],
 ]
 
+# (the indices count from 0, none from the end: sympy/sympy#32077 TI3)
+_FLAT: list[object] = [[2, 2, ['1', '0', '0', '1']], ['x', 'y']]
+CASES += [[name, _FLAT, {'tensor': [positions, ['x', 'y', '3', '4']]}, [{'int': i}, {'int': j}]]
+          for name, positions in (('contract', 'ud'), ('transpose', 'ud'), ('symmetrize', 'uu'), ('antisymmetrize', 'dd'))
+          for i, j in ((0, -1), (-2, 1), (0, 2), (2, 0), (0, 1), (1, 0), (0, 0))]
+CASES += [['divergence', _FLAT, {'tensor': ['ud', ['x', 'y', '3', '4']]}, [{'int': k}]] for k in (-1, 0, 2)]
+
 
 @pytest.mark.parametrize('i', range(len(CASES)))
 def test_tensor(i: int) -> None:

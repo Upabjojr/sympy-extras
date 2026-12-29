@@ -957,6 +957,109 @@ pub fn root_value(e: &Basic, prec: usize) -> Option<Complex> {
     complex_value(&a, prec).ok()
 }
 
+/// Whether the root `e` is the algebraic number `other`, decided exactly
+/// (`None` for a number which is not built from rationals, `I`, radicals and
+/// roots of polynomials, or not a number): not equal when the minimal
+/// polynomial of `other` is not that of the root, else equal when the
+/// isolating regions of the two numbers, refined, leave one root of that
+/// polynomial between them. Never a numerical comparison alone, unlike SymPy,
+/// whose answer was `True` for any number inside the current isolating
+/// rectangle (SymPy issue 32061) (`ComplexRootOf._eval_is_eq`).
+pub fn root_is_eq(e: &Basic, other: &Basic) -> PolyResult<Option<bool>> {
+    if !crate::core::assumptions::is_number(other) || !other.free_symbols().is_empty() {
+        return Ok(None);
+    }
+    match exact_algebraic(other)? {
+        Some(value) => Ok(Some(algebraic(e)?.equals(&value)?)),
+        None => Ok(None),
+    }
+}
+
+/// `value`, or `None` for Python's `except (ValueError, ArithmeticError)`.
+fn or_none<T>(value: PolyResult<Option<T>>) -> PolyResult<Option<T>> {
+    match value {
+        Err(PolyError::Value(_) | PolyError::ZeroDivision(_) | PolyError::Arithmetic(_)) => Ok(None),
+        other => other,
+    }
+}
+
+/// The algebraic number of an expression built from rationals, `I`, principal
+/// radicals and `CRootOf` nodes by sums, products and powers with rational
+/// exponents, exactly; `None` for any other expression (a float, `pi`, a
+/// symbol) (`exact_algebraic`).
+pub fn exact_algebraic(e: &Basic) -> PolyResult<Option<Algebraic>> {
+    if matches!(e.head(), Head::ComplexRootOf(_)) {
+        return Ok(Some((*algebraic(e)?).clone()));
+    }
+    if !e
+        .preorder()
+        .into_iter()
+        .any(|n| matches!(n.head(), Head::ComplexRootOf(_)))
+    {
+        if !radical_expression(e) {
+            return Ok(None);
+        }
+        return match super::numberfieldpolys::algebraic_value(e) {
+            Err(PolyError::Type(_)) => Ok(None),
+            value => or_none(value.map(Some)),
+        };
+    }
+    or_none(exact_combination(e))
+}
+
+/// The sums, products and powers of [`exact_algebraic`].
+fn exact_combination(e: &Basic) -> PolyResult<Option<Algebraic>> {
+    if e.is_add() || e.is_mul() {
+        let mut parts: Vec<Algebraic> = Vec::with_capacity(e.args().len());
+        for a in e.args() {
+            match exact_algebraic(a)? {
+                Some(part) => parts.push(part),
+                None => return Ok(None),
+            }
+        }
+        let mut result: Algebraic = parts[0].clone();
+        for part in &parts[1..] {
+            result = if e.is_add() {
+                result.add(part)?
+            } else {
+                result.mul(part)?
+            };
+        }
+        return Ok(Some(result));
+    }
+    if e.is_pow() {
+        let exponent: &Basic = &e.args()[1];
+        let Some(r) = exponent.as_rational().filter(|_| exponent.is_rational_class()) else {
+            return Ok(None);
+        };
+        let Some(base) = exact_algebraic(&e.args()[0])? else {
+            return Ok(None);
+        };
+        let too_large = || value_error(format!("{} is too large", exponent));
+        let n: i64 = i64::try_from(numer(r)).map_err(|_| too_large())?;
+        let q: usize = usize::try_from(denom(r)).map_err(|_| too_large())?;
+        if base.is_zero() {
+            return Ok(if n > 0 { Some(base) } else { None });
+        }
+        let root: Algebraic = if q > 1 { base.nth_root(q)? } else { base };
+        return Ok(Some(if n >= 0 { root.pow(n)? } else { root.inverse()?.pow(-n)? }));
+    }
+    Ok(None)
+}
+
+/// Whether `e` is built from rationals and `I` by sums, products and powers
+/// with rational exponents (what `algebraic_value` takes)
+/// (`_radical_expression`).
+fn radical_expression(e: &Basic) -> bool {
+    if e.is_rational_class() || matches!(e.head(), Head::ImaginaryUnit) {
+        return true;
+    }
+    if e.is_add() || e.is_mul() {
+        return e.args().iter().all(radical_expression);
+    }
+    e.is_pow() && e.args()[1].is_rational_class() && radical_expression(&e.args()[0])
+}
+
 /// The algebraic number of a rational, of `I`, of a `CRootOf` or of an
 /// `IndexedRoot` with rational coefficients (`algebraic_number`).
 pub fn algebraic_number(e: &Basic) -> PolyResult<Option<Arc<Algebraic>>> {

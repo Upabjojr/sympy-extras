@@ -965,6 +965,85 @@ fn term_by_term(f: &Basic, x: &Basic, assumptions: &[Basic]) -> OptR {
     m2(&constant, &total).map(Some)
 }
 
+/// The integral of an order term in `x` alone: `O(x**(n + 1))` for `O(x**n)`
+/// at 0 with `n > -1`, `O(x**(n + 1), (x, oo))` for `O(x**n, (x, oo))` with `n
+/// < -1` (`n` rational). It is the order of the antiderivative of the remainder
+/// which vanishes at the point: `|r(t)| <= C*|t|**n` near the point gives
+/// `|int_0^x r| <= C*|x|**(n + 1)/(n + 1)`, and `int_x^oo |r| <= C*x**(n +
+/// 1)/(-n - 1)`. `None` elsewhere: where the integral of the remainder diverges
+/// at the point (`O(1/x)` and `O(x**-2)` at 0, `O(1/x)` and `O(1)` at `oo`) no
+/// antiderivative of it vanishes there, and the order of another point or
+/// variable, or of another function, is not integrated (`order_integral`).
+pub fn order_integral(o: &Basic, x: &Basic) -> OptR {
+    use crate::numbers::{rat, Rat};
+    if !matches!(o.head(), Head::Order) {
+        return Ok(None);
+    }
+    let (base, limits) = crate::core::order::parts(o);
+    if limits.len() != 1 || limits[0].0 != *x {
+        return Ok(None);
+    }
+    let n: Rat = if base == int(1) {
+        rat(0, 1)
+    } else if base == *x {
+        rat(1, 1)
+    } else if base.is_pow() && base.args()[0] == *x && base.args()[1].is_rational_class() {
+        match base.args()[1].as_rational() {
+            Some(n) => n.clone(),
+            None => return Ok(None),
+        }
+    } else {
+        return Ok(None);
+    };
+    let point: &Basic = &limits[0].1;
+    if (*point == int(0) && n > rat(-1, 1)) || (*point == Basic::oo() && n < rat(-1, 1)) {
+        let power: Basic = crate::core::power::pow(x, &Basic::from_rational(n + rat(1, 1)))?;
+        return crate::core::order::order(&power, &[(x.clone(), point.clone())]).map(Some);
+    }
+    Ok(None)
+}
+
+/// The integral of a sum with an order term in `x` (a series): that of the
+/// other terms plus that of the order term ([`order_integral`]), the
+/// unevaluated `Integral` of the whole when either is not found (SymPy moved an
+/// order term at `oo` to 0, where it absorbed the integrated terms:
+/// `integrate(1/x + O(x**-3, (x, oo)), x)` was `O(x**(-2))`, sympy/sympy#32055
+/// LO5). `None` without an order term in `x` (`_with_order_term`).
+fn with_order_term(f: &Basic, x: &Basic, assumptions: &[Basic], special_values: bool, sympy_style: bool) -> OptR {
+    let is_order = |t: &Basic| matches!(t.head(), Head::Order);
+    let terms: Vec<Basic> = if f.is_add() { f.args().to_vec() } else { vec![f.clone()] };
+    let orders: Vec<usize> = (0..terms.len())
+        .filter(|k| is_order(&terms[*k]) && terms[*k].has(x))
+        .collect();
+    let unevaluated = || crate::integrals::integral::integral(f, x, None).map(Some);
+    if orders.is_empty() {
+        return Ok(None);
+    }
+    if orders.len() != 1 {
+        return unevaluated();
+    }
+    let others: Vec<Basic> = (0..terms.len())
+        .filter(|k| *k != orders[0])
+        .map(|k| terms[k].clone())
+        .collect();
+    let rest: Basic = crate::core::add::add(&others)?;
+    let Some(integrated) = order_integral(&terms[orders[0]], x)? else {
+        return unevaluated();
+    };
+    if has_any(&rest, &is_order) {
+        return unevaluated();
+    }
+    let antiderivative: Basic = if rest.has(x) {
+        indefinite(&rest, x, assumptions, special_values, sympy_style)?
+    } else {
+        crate::core::mul::mul(&[rest, x.clone()])?
+    };
+    if is_unevaluated(&antiderivative) {
+        return unevaluated();
+    }
+    crate::core::add::add(&[antiderivative, integrated]).map(Some)
+}
+
 /// An antiderivative in `x` of `d`, a `Derivative` with a positive integer
 /// order in `x` (one order less) or `Subs(Derivative(g, xi), xi, p*x + q)`
 /// with `p` free of `x` and nonzero (`g` at `p*x + q` with one order less in
@@ -1408,6 +1487,9 @@ pub fn closed_antiderivative(f: &Basic, x: &Basic, cases: bool, closed: bool, se
 fn indefinite(f: &Basic, x: &Basic, assumptions: &[Basic], special_values: bool, sympy_style: bool) -> R {
     if let Some(termwise) = term_by_term(f, x, assumptions)? {
         return Ok(termwise);
+    }
+    if let Some(with_order) = with_order_term(f, x, assumptions, special_values, sympy_style)? {
+        return Ok(with_order);
     }
     let Some(found) = verified_antiderivative(f, x, assumptions, None)? else {
         return crate::integrals::integral::integral(f, x, None);

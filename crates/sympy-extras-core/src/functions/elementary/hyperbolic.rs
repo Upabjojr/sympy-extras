@@ -2,9 +2,9 @@
 //! functions: `sinh`, `cosh`, `tanh`, `coth`, `sech`, `csch` (nodes of
 //! [`Head::Function`]; the lower case functions evaluate): the values at
 //! the numbers, the exchange with the trigonometric functions on imaginary
-//! arguments, the multiples of `I*pi/2` peeled off sums, the facts, values,
-//! conjugates and real and imaginary parts. The inverse functions are not
-//! ported yet.
+//! arguments, the multiples of `I*pi/2` peeled off sums, the compositions
+//! with the inverse functions (`cosh(asinh(x)) = sqrt(x**2 + 1)`), the facts,
+//! values, conjugates and real and imaginary parts.
 
 // PORTED FROM SYMPY: sympy/functions/elementary/hyperbolic.py (SymPy 1.14),
 // through sympy_extras; BSD 3-clause license, see sympy_extras/LICENSE-SymPy.
@@ -14,7 +14,7 @@ use crate::core::assumptions::{facts_of, FactList, Predicate};
 use crate::core::basic::{Basic, Function, Head};
 use crate::core::expr::{as_coefficient, is_true};
 use crate::core::float::evaluated_floats;
-use crate::core::mul::{mul, raw_mul};
+use crate::core::mul::{div, mul, raw_mul};
 use crate::core::parameters::evaluate;
 use crate::core::power::pow;
 use crate::core::printing::could_extract_minus_sign;
@@ -22,7 +22,7 @@ use crate::error::PolyResult;
 use crate::numbers::*;
 
 use super::complexes::{as_real_imag, conjugate, RealImag};
-use super::trigonometric::{cos, cot, sin, tan};
+use super::trigonometric::{cos, cot, root_of_inverse_square, root_of_square, sin, tan};
 
 use Predicate::*;
 
@@ -206,7 +206,72 @@ pub fn eval(f: Function, arg: &Basic) -> PolyResult<Option<Basic>> {
             _ => Basic::zero(),
         }));
     }
-    Ok(None)
+    of_inverse(f, arg)
+}
+
+/// `sinh`, `cosh`, `tanh` or `coth` (`f`) of `asinh`, `acosh`, `atanh` or
+/// `acoth`: SymPy's algebraic forms, which hold on the principal branches
+/// (`sinh(acosh(x)) = sqrt(x - 1)*sqrt(x + 1)`, not `sqrt(x**2 - 1)`, which is
+/// wrong for `re(x) < 0`), but for `sinh(acoth(x)) = 1/(x*sqrt(1 - 1/x**2))`
+/// and `cosh(acoth(x)) = 1/sqrt(1 - 1/x**2)`: SymPy's forms have the wrong
+/// sign for `-1 < x < 0`, on the cut of `acoth`; `None` for another argument
+/// (SymPy has no rule for `asech` and `acsch` there) (`_of_inverse`).
+// PORTED FROM SYMPY: sympy/functions/elementary/hyperbolic.py:sinh.eval, cosh.eval, tanh.eval, coth.eval (the inverse functions)
+fn of_inverse(f: Function, arg: &Basic) -> PolyResult<Option<Basic>> {
+    let Head::Function(inner) = arg.head() else {
+        return Ok(None);
+    };
+    if !matches!(
+        inner,
+        Function::Asinh | Function::Acosh | Function::Atanh | Function::Acoth
+    ) {
+        return Ok(None);
+    }
+    let x: &Basic = &arg.args()[0];
+    let over = |e: &Basic| div(&Basic::one(), e);
+    let value: Basic = match inner {
+        Function::Asinh => {
+            let root: Basic = root_of_square(x, 1)?;
+            match f {
+                Function::Sinh => x.clone(),
+                Function::Cosh => root,
+                Function::Tanh => div(x, &root)?,
+                _ => div(&root, x)?,
+            }
+        }
+        Function::Acosh => {
+            let shifted_root = |c: Basic| pow(&add(&[x.clone(), c])?, &Basic::half());
+            let roots: Basic = mul(&[shifted_root(Basic::negative_one())?, shifted_root(Basic::one())?])?;
+            match f {
+                Function::Sinh => roots,
+                Function::Cosh => x.clone(),
+                Function::Tanh => div(&roots, x)?,
+                _ => div(x, &roots)?,
+            }
+        }
+        Function::Atanh => {
+            let root: Basic = root_of_square(x, -1)?;
+            match f {
+                Function::Sinh => div(x, &root)?,
+                Function::Cosh => over(&root)?,
+                Function::Tanh => x.clone(),
+                _ => over(x)?,
+            }
+        }
+        _ => {
+            // not SymPy's 1/(sqrt(x - 1)*sqrt(x + 1)) and x/(sqrt(x - 1)*sqrt(x + 1)) of sinh and cosh, which have
+            // the wrong sign on -1 < x < 0 (sinh(acoth(-2/5)) is 5*I/sqrt(21), the form gave -5*I/sqrt(21)): those
+            // of atanh(1/x), equal elsewhere
+            let root: Basic = root_of_inverse_square(x, -1)?;
+            match f {
+                Function::Sinh => over(&mul(&[x.clone(), root])?)?,
+                Function::Cosh => over(&root)?,
+                Function::Tanh => over(x)?,
+                _ => x.clone(),
+            }
+        }
+    };
+    Ok(Some(value))
 }
 
 /// `sech` and `csch` through `cosh` and `sinh`
@@ -215,6 +280,12 @@ fn reciprocal_eval(f: Function, partner: Function, even_function: bool, arg: &Ba
     if could_extract_minus_sign(arg) {
         let flipped: Basic = apply(f, &minus(arg.clone())?)?;
         return Ok(Some(if even_function { flipped } else { minus(flipped)? }));
+    }
+    // sech(asech(x)) = x, csch(acsch(x)) = x (SymPy's arg.inverse() == cls)
+    if (f == Function::Sech && arg.is_function(Function::Asech))
+        || (f == Function::Csch && arg.is_function(Function::Acsch))
+    {
+        return Ok(Some(arg.args()[0].clone()));
     }
     match eval(partner, arg)? {
         Some(t) => Ok(Some(pow(&t, &Basic::negative_one())?)),

@@ -5271,7 +5271,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         let idx = |b: &Basic| {
                             b.to_string()
                                 .parse::<usize>()
-                                .map_err(|_| pyo3::exceptions::PyValueError::new_err("an index"))
+                                .map_err(|_| pyo3::exceptions::PyIndexError::new_err("a negative index"))
                         };
                         let other =
                             |b: &Basic| Tensor::new(&metric, b.args()[1].args().to_vec(), &b.args()[0].to_string());
@@ -10592,6 +10592,23 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 piecewise: a[2] != Basic::zero(),
             };
             rewrite(&a[0], &patterns, &a[1].to_string(), &hints).map_err(e)?
+        }
+        "order_integral" | "crootof_minpoly" => {
+            // the integral of an order term; the minimal polynomial of an exact algebraic number (NONE without)
+            let none = || sympy_extras_core::core::Symbol::new("NONE", &[]).0;
+            if a.len() < 2 && name == "order_integral" || a.is_empty() {
+                return Err(pyo3::exceptions::PyTypeError::new_err("wrong arguments"));
+            }
+            if name == "order_integral" {
+                sympy_extras_core::integrals::indefinite::order_integral(&a[0], &a[1])
+                    .map_err(e)?
+                    .unwrap_or_else(none)
+            } else {
+                match sympy_extras_core::polys::complexrootof::exact_algebraic(&a[0]).map_err(e)? {
+                    Some(v) => Basic::new(Head::Tuple, v.minpoly().into_iter().map(Basic::integer).collect()),
+                    None => none(),
+                }
+            }
         }
         "count_ops" | "count_ops_visual" => {
             use sympy_extras_core::core::function as fc;

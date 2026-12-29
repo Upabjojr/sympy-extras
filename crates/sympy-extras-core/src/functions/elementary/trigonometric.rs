@@ -2,8 +2,10 @@
 //! functions: `sin`, `cos`, `tan`, `cot`, `sec`, `csc` (nodes of
 //! [`Head::Function`]; the lower case functions evaluate), with SymPy's
 //! exact values at rational multiples of `pi`, the peeling of multiples of
-//! `pi/2` off sums, the facts, values, conjugates and real and imaginary
-//! parts.
+//! `pi/2` off sums, the compositions with the inverse functions and `atan2`
+//! (`sin(asin(x)) = x`, `cos(atan(x)) = 1/sqrt(x**2 + 1)`: SymPy's forms,
+//! true on the principal branches), the facts, values, conjugates and real
+//! and imaginary parts.
 //!
 //! The arguments `oo`, `-oo` (accumulation bounds) are the error
 //! `NotImplemented` until those are ported, as are the inverse functions,
@@ -19,7 +21,7 @@ use crate::core::basic::{Basic, Function, Head};
 use crate::core::expr::{as_coeff_mul, as_coefficient, is, is_rational_value, is_true};
 use crate::core::float::evaluated_floats;
 use crate::core::function::expand;
-use crate::core::mul::mul;
+use crate::core::mul::{div, mul};
 use crate::core::parameters::evaluate;
 use crate::core::power::pow;
 use crate::core::printing::could_extract_minus_sign;
@@ -393,7 +395,7 @@ fn sin_eval(arg: &Basic) -> PolyResult<Option<Basic>> {
     if is_true(arg, zero) {
         return Ok(Some(Basic::zero()));
     }
-    Ok(None)
+    of_inverse(Function::Sin, arg)
 }
 
 fn cos_eval(arg: &Basic) -> PolyResult<Option<Basic>> {
@@ -502,7 +504,7 @@ fn cos_eval(arg: &Basic) -> PolyResult<Option<Basic>> {
     if is_true(arg, zero) {
         return Ok(Some(Basic::one()));
     }
-    Ok(None)
+    of_inverse(Function::Cos, arg)
 }
 
 /// `tan(n*pi/10)` for `n = 1, ..., 4` (`_tan_table10`).
@@ -618,7 +620,7 @@ fn tan_eval(arg: &Basic) -> PolyResult<Option<Basic>> {
     if is_true(arg, zero) {
         return Ok(Some(Basic::zero()));
     }
-    Ok(None)
+    of_inverse(Function::Tan, arg)
 }
 
 fn cot_eval(arg: &Basic) -> PolyResult<Option<Basic>> {
@@ -706,7 +708,118 @@ fn cot_eval(arg: &Basic) -> PolyResult<Option<Basic>> {
     if is_true(arg, zero) {
         return Ok(Some(Basic::zoo()));
     }
-    Ok(None)
+    of_inverse(Function::Cot, arg)
+}
+
+/// `1 + x**2` (`sign` 1) or `1 - x**2` (`sign` -1), its square root.
+pub(super) fn root_of_square(x: &Basic, sign: i64) -> PolyResult<Basic> {
+    let square: Basic = pow(x, &Basic::int(2))?;
+    let term: Basic = if sign < 0 {
+        mul(&[Basic::negative_one(), square])?
+    } else {
+        square
+    };
+    pow(&add(&[Basic::one(), term])?, &Basic::half())
+}
+
+/// `sqrt(1 + 1/x**2)` (`sign` 1) or `sqrt(1 - 1/x**2)` (`sign` -1).
+pub(super) fn root_of_inverse_square(x: &Basic, sign: i64) -> PolyResult<Basic> {
+    let square: Basic = div(&Basic::int(sign), &pow(x, &Basic::int(2))?)?;
+    pow(&add(&[Basic::one(), square])?, &Basic::half())
+}
+
+/// `sin`, `cos`, `tan` or `cot` (`f`) of an inverse trigonometric function or
+/// of `atan2`: SymPy's algebraic forms, which hold on the principal branches
+/// of the inverse functions (`cos(atan(x)) = 1/sqrt(x**2 + 1)`, `tan(acos(x))
+/// = sqrt(1 - x**2)/x`; `sin(acot(x)) = 1/(x*sqrt(1 + 1/x**2))`, not
+/// `1/sqrt(x**2 + 1)`, which is wrong for `re(x) < 0`); `None` for another
+/// argument (`_of_inverse`).
+// PORTED FROM SYMPY: sympy/functions/elementary/trigonometric.py:sin.eval, cos.eval, tan.eval, cot.eval (the inverse functions)
+fn of_inverse(f: Function, arg: &Basic) -> PolyResult<Option<Basic>> {
+    let Head::Function(inner) = arg.head() else {
+        return Ok(None);
+    };
+    let one: Basic = Basic::one();
+    if *inner == Function::Atan2 {
+        let (y, x) = (&arg.args()[0], &arg.args()[1]);
+        let r = || -> PolyResult<Basic> {
+            pow(
+                &add(&[pow(x, &Basic::int(2))?, pow(y, &Basic::int(2))?])?,
+                &Basic::half(),
+            )
+        };
+        return Ok(Some(match f {
+            Function::Sin => div(y, &r()?)?,
+            Function::Cos => div(x, &r()?)?,
+            Function::Tan => div(y, x)?,
+            _ => div(x, y)?,
+        }));
+    }
+    if !matches!(
+        inner,
+        Function::Asin | Function::Acos | Function::Atan | Function::Acot | Function::Asec | Function::Acsc
+    ) {
+        return Ok(None);
+    }
+    let x: &Basic = &arg.args()[0];
+    let over = |e: &Basic| div(&one, e);
+    let value: Basic = match inner {
+        Function::Asin => {
+            let root: Basic = root_of_square(x, -1)?;
+            match f {
+                Function::Sin => x.clone(),
+                Function::Cos => root,
+                Function::Tan => div(x, &root)?,
+                _ => div(&root, x)?,
+            }
+        }
+        Function::Acos => {
+            let root: Basic = root_of_square(x, -1)?;
+            match f {
+                Function::Sin => root,
+                Function::Cos => x.clone(),
+                Function::Tan => div(&root, x)?,
+                _ => div(x, &root)?,
+            }
+        }
+        Function::Atan => {
+            let root: Basic = root_of_square(x, 1)?;
+            match f {
+                Function::Sin => div(x, &root)?,
+                Function::Cos => over(&root)?,
+                Function::Tan => x.clone(),
+                _ => over(x)?,
+            }
+        }
+        Function::Acot => {
+            let root: Basic = root_of_inverse_square(x, 1)?;
+            match f {
+                Function::Sin => over(&mul(&[root, x.clone()])?)?,
+                Function::Cos => over(&root)?,
+                Function::Tan => over(x)?,
+                _ => x.clone(),
+            }
+        }
+        Function::Asec => {
+            let root: Basic = root_of_inverse_square(x, -1)?;
+            match f {
+                Function::Sin => root,
+                Function::Cos => over(x)?,
+                Function::Tan => mul(&[root, x.clone()])?,
+                _ => over(&mul(&[root, x.clone()])?)?,
+            }
+        }
+        _ => {
+            let root: Basic = root_of_inverse_square(x, -1)?;
+            match f {
+                Function::Sin => over(x)?,
+                Function::Cos => root,
+                Function::Tan => over(&mul(&[root, x.clone()])?)?,
+                _ => mul(&[root, x.clone()])?,
+            }
+        }
+    };
+    Ok(Some(value))
 }
 
 /// `1/t` with `sec` for a cosine and `csc` for a sine (`_reciprocal_value`).
@@ -756,6 +869,12 @@ fn reciprocal_eval(f: Function, partner: Function, even_function: bool, arg: &Ba
                 }
             }
         }
+    }
+    // sec(asec(x)) = x, csc(acsc(x)) = x (SymPy's arg.inverse() == cls)
+    if (f == Function::Sec && arg.is_function(Function::Asec))
+        || (f == Function::Csc && arg.is_function(Function::Acsc))
+    {
+        return Ok(Some(arg.args()[0].clone()));
     }
     match eval(partner, arg)? {
         Some(t) => Ok(Some(reciprocal_value(&t)?)),

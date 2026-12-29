@@ -149,6 +149,15 @@ fn decide_equal(a: &Basic, b: &Basic) -> PolyResult<Option<bool>> {
             return Ok(Some(false));
         }
     }
+    // an exact rule of the class of a side (Eq(CRootOf(x**3 - 2, 1), -5/8 - I) is false: the polynomial does not
+    // vanish there)
+    for (side, other) in [(a, b), (b, a)] {
+        if matches!(side.head(), Head::ComplexRootOf(_)) {
+            if let Some(decided) = crate::polys::complexrootof::root_is_eq(side, other)? {
+                return Ok(Some(decided));
+            }
+        }
+    }
     Ok(super::expr::is(&difference, Predicate::zero))
 }
 

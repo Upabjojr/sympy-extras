@@ -86,6 +86,19 @@ impl Tensor {
         })
     }
 
+    /// `IndexError` for a number which is not that of an index: they count from
+    /// 0 (no counting from the end: `contract(0, -1)` silently contracted the
+    /// wrong pair in Python, sympy/sympy#32077 TI3) (`_check_index`).
+    fn check_index(&self, k: usize) -> PolyResult<()> {
+        if k < self.rank {
+            return Ok(());
+        }
+        Err(PolyError::Index(format!(
+            "no index {} in a tensor of rank {}",
+            k, self.rank
+        )))
+    }
+
     fn position(&self, k: usize) -> char {
         self.positions.as_bytes()[k] as char
     }
@@ -213,6 +226,8 @@ impl Tensor {
     }
 
     pub fn transpose(&self, i: usize, j: usize) -> PolyResult<Tensor> {
+        self.check_index(i)?;
+        self.check_index(j)?;
         let mut positions: Vec<char> = self.positions.chars().collect();
         positions.swap(i, j);
         let mut values: Vec<(Index, Basic)> = Vec::new();
@@ -225,6 +240,8 @@ impl Tensor {
     }
 
     pub fn symmetrize(&self, i: usize, j: usize) -> PolyResult<Tensor> {
+        self.check_index(i)?;
+        self.check_index(j)?;
         if self.position(i) != self.position(j) {
             return Err(value_error(format!(
                 "the indices {} and {} are in different positions",
@@ -236,6 +253,8 @@ impl Tensor {
     }
 
     pub fn antisymmetrize(&self, i: usize, j: usize) -> PolyResult<Tensor> {
+        self.check_index(i)?;
+        self.check_index(j)?;
         if self.position(i) != self.position(j) {
             return Err(value_error(format!(
                 "the indices {} and {} are in different positions",
@@ -248,12 +267,7 @@ impl Tensor {
 
     fn moved(&self, k: usize, up: bool) -> PolyResult<Tensor> {
         let n: usize = self.metric.dimension;
-        if k >= self.rank {
-            return Err(PolyError::Index(format!(
-                "no index {} in a tensor of rank {}",
-                k, self.rank
-            )));
-        }
+        self.check_index(k)?;
         if (self.position(k) == 'u') == up {
             return Ok(self.clone());
         }
@@ -310,11 +324,9 @@ impl Tensor {
     }
 
     pub fn contract(&self, i: usize, j: usize) -> PolyResult<Tensor> {
-        let pair: [char; 2] = if i < self.rank && j < self.rank {
-            [self.position(i), self.position(j)]
-        } else {
-            ['?', '?']
-        };
+        self.check_index(i)?;
+        self.check_index(j)?;
+        let pair: [char; 2] = [self.position(i), self.position(j)];
         if i == j || !(pair.contains(&'u') && pair.contains(&'d')) {
             return Err(value_error(
                 "a contraction takes one upper and one lower index".to_string(),
