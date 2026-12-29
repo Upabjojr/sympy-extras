@@ -1443,9 +1443,14 @@ fn rat_key(r: &Rat) -> (Int, Int) {
     (crate::numbers::numer(r), crate::numbers::denom(r))
 }
 
-/// The rational local exponents at the roots of `q`, and whether they are
-/// all the exponents there (`_exponents_status`).
-fn exponents_status(l: &LinearOperator, q: &UPoly) -> PolyResult<(Vec<Rat>, bool)> {
+/// The local exponents at the roots of `q`, and whether they are all the
+/// exponents there: every root of the indicial polynomial found and rational
+/// (or, at a point `c` rational, in the field of the constants of the
+/// coefficients: [`constant_field_exponents`]), and all of them congruent
+/// modulo the integers when `q` is not linear (conjugate points could
+/// otherwise take exponents of different classes; integer differences are
+/// taken by the polynomial of the ansatz) (`_exponents_status`).
+fn exponents_status(l: &LinearOperator, q: &UPoly) -> PolyResult<(Vec<Basic>, bool)> {
     let indicial: UPoly = indicial_at(l, q)?;
     if indicial.is_zero() {
         return Ok((Vec::new(), false));
@@ -1462,14 +1467,68 @@ fn exponents_status(l: &LinearOperator, q: &UPoly) -> PolyResult<(Vec<Rat>, bool
     rational.sort_by_key(rat_key);
     let total: i64 = found.iter().map(|(_, m)| *m as i64).sum();
     let mut complete: bool = total == indicial.degree() && rational.len() == found.len();
-    if q.degree() > 1 && rational.iter().any(|e| !integer_difference(e, &rational[0])) {
-        complete = false;
+    let mut exponents: Vec<Basic> = rational.into_iter().map(Basic::from_rational).collect();
+    if q.degree() > 1 {
+        for e in &exponents {
+            if !integer_difference(e, &exponents[0])? {
+                complete = false;
+            }
+        }
     }
-    Ok((rational, complete))
+    if q.degree() == 1 && !complete {
+        if let Some((others, all_found)) = constant_field_exponents(&indicial)? {
+            for e in others {
+                if !exponents.contains(&e) {
+                    exponents.push(e);
+                }
+            }
+            complete = all_found;
+        }
+    }
+    Ok((exponents, complete))
 }
 
-fn integer_difference(a: &Rat, b: &Rat) -> bool {
-    (a.clone() - b.clone()).is_int()
+/// The roots of an indicial polynomial with coefficients in a field of
+/// constants beyond the rationals (`pi`: `m**2 - m - pi**2 + pi = (m - pi)*(m +
+/// pi - 1)`), from its linear factors over the polynomials in those constants,
+/// and whether they are all its roots. The roots which the native `roots`
+/// writes with radicals (`1/2 + sqrt(4*pi**2 - 4*pi + 1)/2`, the radicand a
+/// square) were not taken as local exponents, and the solutions `x**pi` and
+/// `x**(1 - pi)` of `x**2*y'' = (pi**2 - pi)*y` were missed
+/// (sympy/sympy#32046 DR5). `None` when the coefficients are rational or not
+/// constants (`_constant_field_exponents`).
+fn constant_field_exponents(indicial: &UPoly) -> PolyResult<Option<(Vec<Basic>, bool)>> {
+    let m: &Basic = &indicial.x;
+    let coefficients: Vec<Basic> = indicial.all_coeffs();
+    if coefficients.iter().any(|c| !c.free_symbols().is_empty())
+        || coefficients.iter().all(|c| rational_of(c).is_some())
+    {
+        return Ok(None);
+    }
+    let mut roots: Vec<Basic> = Vec::new();
+    let mut degree: i64 = 0;
+    for (f, multiplicity) in factor_list(&indicial.as_expr()?, m)? {
+        let linear: UPoly = UPoly::of(&f, m)?;
+        if linear.degree() != 1 {
+            continue;
+        }
+        degree += multiplicity;
+        let root: Basic = normal(&div(&neg(&linear.coeff(0))?, &linear.coeff(1))?)?;
+        if !roots.contains(&root) {
+            roots.push(root);
+        }
+    }
+    let complete: bool = degree == indicial.degree();
+    Ok(Some((roots, complete)))
+}
+
+/// Whether `a - b` is an integer (exponents in the field of the constants
+/// too: `pi - (pi - 1)`) (`_integer_difference`).
+fn integer_difference(a: &Basic, b: &Basic) -> PolyResult<bool> {
+    if let (Some(p), Some(q)) = (rational_of(a), rational_of(b)) {
+        return Ok((p - q).is_int());
+    }
+    Ok(rational_of(&normal(&sub(a, b)?)?).is_some_and(|d| d.is_int()))
 }
 
 /// Candidate leading terms `c x**s` of `rho = y'/y` at infinity from the
@@ -1586,7 +1645,10 @@ fn polynomial_operator(l: &LinearOperator) -> PolyResult<LinearOperator> {
     l.primitive()
 }
 
-/// Hyperexponential solutions (`hyperexponential_solutions`).
+/// Hyperexponential solutions, with rational exponents at the finite singular
+/// points, or exponents in the field of the constants (`pi` for `x**2*y'' =
+/// (pi**2 - pi)*y`) at a rational point whose indicial polynomial factors over
+/// it (`hyperexponential_solutions`).
 pub fn hyperexponential_solutions(l: &LinearOperator, max_combinations: usize) -> PolyResult<Vec<Basic>> {
     Ok(hyperexponential_search(l, max_combinations)?.0)
 }
@@ -1633,7 +1695,7 @@ fn finite_exponential_parts(l: &LinearOperator, max_combinations: usize) -> Poly
 /// (`_hyperexponential_regular`).
 fn hyperexponential_regular(l: &LinearOperator, max_combinations: usize) -> PolyResult<(Vec<Basic>, bool)> {
     let x: &Basic = &l.x;
-    let mut found_places: Vec<(Basic, i64, Vec<Rat>)> = Vec::new();
+    let mut found_places: Vec<(Basic, i64, Vec<Basic>)> = Vec::new();
     let mut complete: bool = true;
     for (q, _) in places(l.leading_coefficient(), x)? {
         let (exponents, exponents_complete) = exponents_status(l, &q)?;
@@ -1641,9 +1703,16 @@ fn hyperexponential_regular(l: &LinearOperator, max_combinations: usize) -> Poly
         if exponents.is_empty() {
             return Ok((Vec::new(), complete));
         }
-        let mut representatives: Vec<Rat> = Vec::new();
+        let mut representatives: Vec<Basic> = Vec::new();
         for e in exponents {
-            if !representatives.iter().any(|r| integer_difference(&e, r)) {
+            let mut represented: bool = false;
+            for r in &representatives {
+                if integer_difference(&e, r)? {
+                    represented = true;
+                    break;
+                }
+            }
+            if !represented {
                 representatives.push(e);
             }
         }
@@ -1652,12 +1721,12 @@ fn hyperexponential_regular(l: &LinearOperator, max_combinations: usize) -> Poly
     let at_infinity: UPoly = indicial_at_infinity(l)?;
     let d: Basic = at_infinity.x.clone();
     let t: Basic = dummy("t");
-    let mut combinations: Vec<Vec<Rat>> = vec![Vec::new()];
+    let mut combinations: Vec<Vec<Basic>> = vec![Vec::new()];
     for (_, _, exponents) in &found_places {
-        let mut next: Vec<Vec<Rat>> = Vec::new();
+        let mut next: Vec<Vec<Basic>> = Vec::new();
         for c in &combinations {
             for e in exponents {
-                let mut n: Vec<Rat> = c.clone();
+                let mut n: Vec<Basic> = c.clone();
                 n.push(e.clone());
                 next.push(n);
             }
@@ -1670,11 +1739,11 @@ fn hyperexponential_regular(l: &LinearOperator, max_combinations: usize) -> Poly
     }
     let mut solutions: Vec<Basic> = Vec::new();
     for combination in combinations {
-        let mut degree: Rat = Rat::ZERO;
+        let mut degrees: Vec<Basic> = Vec::new();
         for ((_, k, _), e) in found_places.iter().zip(&combination) {
-            degree += e.clone() * Rat::from(*k);
+            degrees.push(mul(&[e.clone(), int(*k)])?);
         }
-        let degree_expr: Basic = Basic::from_rational(degree);
+        let degree_expr: Basic = sum(&degrees)?;
         // y ~ x**(degree + deg Q) at infinity
         if !at_infinity.is_zero() {
             let shifted: Basic = replaced(&at_infinity.as_expr()?, &[(d.clone(), add(&[degree_expr, t.clone()])?)])?;
@@ -1684,7 +1753,7 @@ fn hyperexponential_regular(l: &LinearOperator, max_combinations: usize) -> Poly
         }
         let mut factors: Vec<Basic> = Vec::new();
         for ((f, _, _), e) in found_places.iter().zip(&combination) {
-            factors.push(pow(f, &Basic::from_rational(e.clone()))?);
+            factors.push(pow(f, e)?);
         }
         let factor: Basic = product(&factors)?;
         let m: LinearOperator = l.transformed(&factor)?;

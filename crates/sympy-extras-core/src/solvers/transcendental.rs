@@ -223,7 +223,7 @@ fn is_function(a: &Basic, fs: &[Function]) -> bool {
 /// Hyperbolic functions and general powers as exponentials, the other
 /// trigonometric functions as sines and cosines, the exponentials of sums
 /// expanded (`_rewrite`).
-fn rewrite(e: &Basic, x: &Basic) -> R {
+pub(crate) fn rewrite(e: &Basic, x: &Basic) -> R {
     use crate::core::function::replace_where;
     let hyperbolic =
         |a: &Basic| is_function(a, &[Function::Sinh, Function::Cosh, Function::Tanh, Function::Coth]) && a.has(x);
@@ -418,6 +418,12 @@ pub fn polynomialize(formula: &Basic, x: &Basic) -> PolyResult<Option<Reduction>
     }
     let arguments: Vec<Basic> = ks.iter().map(argument).collect();
     let Some((u, multiples)) = common_argument(&arguments)? else {
+        if family == Family::Trig {
+            // (cos(x/2)*cos(x + pi/4)*cot(x/2) < 2 was a ConditionSet, sympy/sympy#32063 IT15)
+            if let Some(shifted) = shifts_expanded(&rewritten, &ks, x)? {
+                return polynomialize(&shifted, x);
+            }
+        }
         return Ok(None);
     };
     if family == Family::Exp {
@@ -467,6 +473,54 @@ pub fn polynomialize(formula: &Basic, x: &Basic) -> PolyResult<Option<Reduction>
     let sv: Basic = div(&mul2(&int(2), &w)?, &one_plus)?;
     reduced = xreplace(&reduced, &rule(&[(c, cv), (s, sv)]))?;
     clear(&reduced, &w, Family::Trig, &u, 1, &special)
+}
+
+/// The sines and cosines of `q*x + c`, with `c` a rational multiple of `pi`
+/// whose sine and cosine are written in radicals, expanded into those of `q*x`
+/// (`cos(x + pi/4)` is `sqrt(2)*(cos(x) - sin(x))/2`), so that their arguments
+/// become proportional; `None` when there is no such shift, or another one
+/// (`_shifts_expanded`).
+fn shifts_expanded(formula: &Basic, ks: &[Basic], x: &Basic) -> PolyResult<Option<Basic>> {
+    let mut replacements: HashMap<Basic, Basic> = HashMap::new();
+    for k in ks {
+        let Some(line) = coefficients(&argument(k), x)? else {
+            return Ok(None);
+        };
+        if line.iter().any(|(d, _)| !matches!(d, 0 | 1)) {
+            return Ok(None);
+        }
+        let Some(slope) = coefficient_at(&line, 1) else {
+            return Ok(None);
+        };
+        // (a zero coefficient is not kept)
+        let Some(shift) = coefficient_at(&line, 0) else {
+            continue;
+        };
+        if !cancel(&div(shift, &Basic::pi())?)?.is_rational_class() {
+            return Ok(None);
+        }
+        let (c, s): (Basic, Basic) = (cos(shift)?, sin(shift)?);
+        let in_radicals = |e: &Basic| {
+            !e.preorder()
+                .iter()
+                .any(|n| is_function(n, &[Function::Sin, Function::Cos]))
+        };
+        if !in_radicals(&c) || !in_radicals(&s) {
+            return Ok(None);
+        }
+        let angle: Basic = mul2(slope, x)?;
+        let (sin_angle, cos_angle): (Basic, Basic) = (sin(&angle)?, cos(&angle)?);
+        let expanded: Basic = if is_function(k, &[Function::Sin]) {
+            add2(&mul2(&sin_angle, &c)?, &mul2(&cos_angle, &s)?)?
+        } else {
+            sub(&mul2(&cos_angle, &c)?, &mul2(&sin_angle, &s)?)?
+        };
+        replacements.insert(k.clone(), expanded);
+    }
+    if replacements.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(xreplace(formula, &replacements)?))
 }
 
 fn polynomialize_roots(formula: &Basic, ks: &[Basic], x: &Basic) -> PolyResult<Option<Reduction>> {
@@ -2599,7 +2653,7 @@ fn real_root(e: &Basic, x: &Basic, v: &Basic) -> PolyResult<Option<bool>> {
 
 /// The functions which [`composed`] takes for the variable of a formula
 /// (`_COMPOSED`).
-const COMPOSED: [Function; 16] = [
+const COMPOSED: [Function; 20] = [
     Function::Sin,
     Function::Cos,
     Function::Tan,
@@ -2616,7 +2670,178 @@ const COMPOSED: [Function; 16] = [
     Function::Acosh,
     Function::Atanh,
     Function::Acoth,
+    Function::Asec,
+    Function::Acsc,
+    Function::Asech,
+    Function::Acsch,
 ];
+
+/// A piece of the real domain of a real inverse function on which it is
+/// monotone (`_MonotonePiece`): the ends of the piece and of the range on it,
+/// with whether each is left out, and whether the function increases there.
+struct MonotonePiece {
+    low: Basic,
+    high: Basic,
+    low_open: bool,
+    high_open: bool,
+    bottom: Basic,
+    top: Basic,
+    bottom_open: bool,
+    top_open: bool,
+    increasing: bool,
+}
+
+/// The piece from its ends, its open ends, the ends of the range, its open
+/// ends and the direction, in the order of the Python tuples.
+fn monotone_piece(
+    (low, high): (&Basic, &Basic),
+    (low_open, high_open): (bool, bool),
+    (bottom, top): (&Basic, &Basic),
+    (bottom_open, top_open): (bool, bool),
+    increasing: bool,
+) -> MonotonePiece {
+    MonotonePiece {
+        low: low.clone(),
+        high: high.clone(),
+        low_open,
+        high_open,
+        bottom: bottom.clone(),
+        top: top.clone(),
+        bottom_open,
+        top_open,
+        increasing,
+    }
+}
+
+/// The inverse of a function of [`monotone_pieces`].
+type Inverse = fn(&Basic) -> R;
+
+/// The inverse of the real inverse trigonometric or hyperbolic function of
+/// `g` and the pieces of its real domain on which it is monotone. The ends at
+/// which the function is infinite are no points of the domain (`acoth(1)`,
+/// `atanh(-1)` and `asech(0)` are infinite: SymPy's
+/// `solve_univariate_inequality` gave them as solutions, sympy/sympy#32063
+/// IT3); `acot(0) = pi/2`, `asec(1) = 0` and `acsc(-1) = -pi/2` are taken, as
+/// SymPy defines them (`_monotone_pieces`).
+fn monotone_pieces(g: &Basic) -> PolyResult<Option<(Inverse, Vec<MonotonePiece>)>> {
+    use crate::functions::elementary::{hyperbolic as hy, trigonometric as tr};
+    let Head::Function(function) = g.head() else {
+        return Ok(None);
+    };
+    let pi: &Basic = &Basic::pi();
+    let half: &Basic = &div(pi, &int(2))?;
+    let minus_half: &Basic = &neg(half)?;
+    let (zero, one, minus_one): (&Basic, &Basic, &Basic) = (&int(0), &int(1), &int(-1));
+    let (oo, minus_oo): (&Basic, &Basic) = (&Basic::oo(), &Basic::negative_oo());
+    let piece = monotone_piece;
+    let (closed, open, right_open, left_open) = ((false, false), (true, true), (false, true), (true, false));
+    let found: (Inverse, Vec<MonotonePiece>) = match function {
+        Function::Asin => (
+            tr::sin,
+            vec![piece((minus_one, one), closed, (minus_half, half), closed, true)],
+        ),
+        Function::Acos => (tr::cos, vec![piece((minus_one, one), closed, (zero, pi), closed, false)]),
+        Function::Atan => (
+            tr::tan,
+            vec![piece((minus_oo, oo), open, (minus_half, half), open, true)],
+        ),
+        Function::Acot => (
+            tr::cot,
+            vec![
+                piece((zero, oo), right_open, (zero, half), left_open, false),
+                piece((minus_oo, zero), open, (minus_half, zero), open, false),
+            ],
+        ),
+        Function::Asec => (
+            tr::sec,
+            vec![
+                piece((one, oo), right_open, (zero, half), right_open, true),
+                piece((minus_oo, minus_one), left_open, (half, pi), left_open, true),
+            ],
+        ),
+        Function::Acsc => (
+            tr::csc,
+            vec![
+                piece((one, oo), right_open, (zero, half), left_open, false),
+                piece((minus_oo, minus_one), left_open, (minus_half, zero), right_open, false),
+            ],
+        ),
+        Function::Asinh => (
+            hy::sinh,
+            vec![piece((minus_oo, oo), open, (minus_oo, oo), open, true)],
+        ),
+        Function::Acosh => (
+            hy::cosh,
+            vec![piece((one, oo), right_open, (zero, oo), right_open, true)],
+        ),
+        Function::Atanh => (
+            hy::tanh,
+            vec![piece((minus_one, one), open, (minus_oo, oo), open, true)],
+        ),
+        Function::Acoth => (
+            hy::coth,
+            vec![
+                piece((one, oo), open, (zero, oo), open, false),
+                piece((minus_oo, minus_one), open, (minus_oo, zero), open, false),
+            ],
+        ),
+        Function::Asech => (
+            hy::sech,
+            vec![piece((zero, one), left_open, (zero, oo), right_open, false)],
+        ),
+        Function::Acsch => (
+            hy::csch,
+            vec![
+                piece((zero, oo), open, (zero, oo), open, false),
+                piece((minus_oo, zero), open, (minus_oo, zero), open, false),
+            ],
+        ),
+        _ => return Ok(None),
+    };
+    Ok(Some(found))
+}
+
+/// The real `u` at which `g = f(u)`, a real inverse trigonometric or
+/// hyperbolic function, takes a value in the interval: on each piece of its
+/// real domain where `f` is monotone, the values in its range there, mapped
+/// back by the inverse of `f` (the ends swapped where `f` decreases), an end of
+/// the range to the end of the piece where `f` takes it (`acoth(u) > 0` at `u >
+/// 1`: `acoth(1)` is infinite). `None` when an intersection is not decided (an
+/// end with a parameter) (`_monotone_preimage`).
+fn monotone_preimage(g: &Basic, values: &Basic) -> PolyResult<Option<Basic>> {
+    let Some((inverse, pieces)) = monotone_pieces(g)? else {
+        return Ok(None);
+    };
+    let mut members: Vec<Basic> = Vec::new();
+    for p in pieces {
+        let range: Basic = interval(&p.bottom, &p.top, p.bottom_open, p.top_open)?;
+        let met: Basic = intersection(&[values.clone(), range])?;
+        let (start, end, start_open, end_open): (Basic, Basic, bool, bool) = match met.head() {
+            Head::EmptySet => continue,
+            Head::FiniteSet if met.args().len() == 1 => (met.args()[0].clone(), met.args()[0].clone(), false, false),
+            Head::Interval | Head::Reals => interval_parts(&met),
+            _ => return Ok(None),
+        };
+        // the ends of the values mapped back: an end of the range to the end of the piece where f takes it
+        let (at_bottom, at_top): (&Basic, &Basic) = if p.increasing { (&p.low, &p.high) } else { (&p.high, &p.low) };
+        let at_start: Basic = if start == p.bottom {
+            at_bottom.clone()
+        } else {
+            inverse(&start)?
+        };
+        let at_end: Basic = if end == p.top { at_top.clone() } else { inverse(&end)? };
+        members.push(if p.increasing {
+            interval(&at_start, &at_end, start_open, end_open)?
+        } else {
+            interval(&at_end, &at_start, end_open, start_open)?
+        });
+    }
+    Ok(Some(if members.is_empty() {
+        empty_set()
+    } else {
+        union(&members)?
+    }))
+}
 
 /// The relations `g = v` for a real value `v`, whose disjunction it is: a
 /// power with a positive integer exponent by its base, `+-v**(1/n)` where the
@@ -2711,6 +2936,15 @@ fn composed(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Basi
                     relations
                 }
                 Head::Interval | Head::Reals => {
+                    // a monotone inverse function: its argument in an interval (acoth(x) > 0 at x > 1)
+                    if let Some(arguments) = monotone_preimage(&g, &piece)? {
+                        let Some(pulled) = pulled_back(&argument(&g), x, vec![(arguments, true_())], &ctx.deeper())?
+                        else {
+                            return Ok(None);
+                        };
+                        pieces.push(pulled);
+                        continue;
+                    }
                     let inside: Basic = crate::sets::sets::as_relational(&piece, &t)?;
                     vec![xreplace(&inside, &rule(&[(t.clone(), g.clone())]))?]
                 }

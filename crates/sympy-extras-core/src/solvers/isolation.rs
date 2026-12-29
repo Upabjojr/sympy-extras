@@ -3,9 +3,16 @@
 //! enclosed in an interval with rational ends containing no other root
 //! (`TranscendentalRoot`, `Head::TranscendentalRoot` with the arguments
 //! `(f, x, a, b)`); the roots of the derivative first (Rolle's theorem),
-//! the signs certified by interval arithmetic or exact evaluation.
+//! the signs certified by interval arithmetic or exact evaluation. On a
+//! bounded interval, a rational function of the sines and cosines of
+//! multiples of one linear argument has its roots exact, through the
+//! half-angle substitution: the real roots of a polynomial over a field of
+//! square roots, from those of its norm over the rationals (`4*atan(r)` for
+//! `cos(x/2)*cos(x + pi/4)*cot(x/2) = 2`).
 
 #![allow(clippy::mutable_key_type)]
+
+use std::collections::HashMap;
 
 use crate::assumptions::analysis::{
     between, certified_compare, certified_sign, continuous_on, endpoint_value, finite_zeros, has_discrete_zeros,
@@ -13,11 +20,15 @@ use crate::assumptions::analysis::{
 };
 use crate::assumptions::intervals::{evaluate, interval_sign, PrecisionGuard};
 use crate::core::assumptions::Predicate;
-use crate::core::basic::{Basic, Head};
+use crate::core::basic::{Basic, Function, Head, RelOp};
+use crate::core::evalf::to_float;
 use crate::core::expr::is;
+use crate::core::function::{expand_default, xreplace_evaluated};
 use crate::error::{value_error, PolyError, PolyResult};
 use crate::numbers::*;
+use crate::polys::polytools::Poly;
 use crate::sets::sets::{interval, interval_parts};
+use crate::solvers::transcendental::{polynomialize, rewrite, Family};
 
 type R = PolyResult<Basic>;
 
@@ -96,14 +107,14 @@ pub fn evaluated(args: &[Basic]) -> R {
 /// value for it leaves the root alone (the solutions of `exp(m) < n +
 /// exp(n)/5`, `n > TranscendentalRoot(n + exp(n)/5, n, -1/4, -1/8)`, raised
 /// `TypeError` at `n = 2`) (`_bound_replaced`).
-pub fn bound_replaced(e: &Basic, rule: &std::collections::HashMap<Basic, Basic>) -> PolyResult<Basic> {
+pub fn bound_replaced(e: &Basic, rule: &HashMap<Basic, Basic>) -> PolyResult<Basic> {
     if let Some(value) = rule.get(e) {
         return Ok(value.clone());
     }
     let args: &[Basic] = e.args();
     match rule.get(&args[1]) {
         Some(renamed) if renamed.is_symbol() && *renamed != args[1] => {
-            let only: std::collections::HashMap<Basic, Basic> =
+            let only: HashMap<Basic, Basic> =
                 [(args[1].clone(), renamed.clone())].into_iter().collect();
             Ok(e.rebuild(vec![
                 crate::core::function::xreplace_evaluated(&args[0], &only)?,
@@ -577,7 +588,7 @@ fn dyadic_bracket(
 
 /// The real roots of a polynomial over the rationals with their
 /// multiplicities, in increasing order (`_real_roots`).
-fn real_roots(poly: &crate::polys::polytools::Poly, name: &str) -> PolyResult<Vec<Basic>> {
+fn real_roots(poly: &Poly, name: &str) -> PolyResult<Vec<Basic>> {
     let (coefficient, reduced) = crate::polys::polyroots::preprocess_roots(poly)?;
     let (_, factors) = reduced.factor_list()?;
     let mut found: Vec<(crate::polys::cad::samplepoints::Real, Basic, usize)> = Vec::new();
@@ -619,10 +630,8 @@ fn real_roots(poly: &crate::polys::polytools::Poly, name: &str) -> PolyResult<Ve
 }
 
 fn polynomial_roots(f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyResult<Option<Vec<Basic>>> {
-    let poly = match crate::polys::polytools::Poly::new(f, std::slice::from_ref(x)) {
-        Ok(p) => p,
-        Err(PolyError::Polys(..)) => return Ok(None),
-        Err(e) => return Err(e),
+    let Some(poly) = polynomial_in(f, std::slice::from_ref(x))? else {
+        return Ok(None);
     };
     if !poly.coeffs()?.iter().all(|c| c.is_rational_class()) {
         return Ok(None);
@@ -630,17 +639,306 @@ fn polynomial_roots(f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyResult<Op
     if poly.degree(0)? <= 0 {
         return Ok(if poly.is_zero() { None } else { Some(vec![]) });
     }
-    let name: String = match x.head() {
-        Head::Symbol(d) | Head::Dummy(d, _) => d.name.clone(),
-        _ => x.to_string(),
-    };
     let mut inside: Vec<Basic> = Vec::new();
-    for r in real_roots(&poly, &name)? {
+    for r in real_roots(&poly, &name_of(x))? {
         if strictly_inside(&r, a, b)? {
             inside.push(r);
         }
     }
     Ok(Some(inside))
+}
+
+/// The name of a symbol, without the underscore of a dummy (`x.name`).
+fn name_of(x: &Basic) -> String {
+    match x.head() {
+        Head::Symbol(d) | Head::Dummy(d, _) => d.name.clone(),
+        _ => x.to_string(),
+    }
+}
+
+/// The polynomial of `e` in `gens`, `None` when it is not one
+/// (`BasePolynomialError`).
+fn polynomial_in(e: &Basic, gens: &[Basic]) -> PolyResult<Option<Poly>> {
+    match Poly::new(e, gens) {
+        Ok(p) => Ok(Some(p)),
+        Err(PolyError::Polys(..)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// The roots in the bounded `(a, b)` of a rational function of the sines and
+/// cosines of multiples of `u = p*x + q` (`p` rational, and shifts by rational
+/// multiples of `pi`), exact: the half-angle substitution `w = tan(u/2)` of
+/// [`polynomialize`] gives a polynomial in `w` whose real roots
+/// ([`algebraic_real_roots`]) are mapped back to `x = (2*atan(w) + 2*pi*k -
+/// q)/p`, with the points `u = pi (mod 2*pi)` which the substitution misses.
+/// The recursion on the derivatives was slow to give up on them
+/// (`cos(x/2)*cos(x + pi/4)*cot(x/2) < 2`, sympy/sympy#32063 IT15). `None` for
+/// another function or an unbounded interval, or when a root is not decided
+/// (`_trigonometric_roots`).
+fn trigonometric_roots(f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyResult<Option<Vec<Basic>>> {
+    use crate::core::add::{add, sub};
+    use crate::core::mul::{div, mul};
+    let trigonometric = |n: &Basic| {
+        matches!(
+            n.head(),
+            Head::Function(
+                Function::Sin | Function::Cos | Function::Tan | Function::Cot | Function::Sec | Function::Csc
+            )
+        )
+    };
+    if is_root(a)
+        || is_root(b)
+        || !yes(a, Predicate::finite)
+        || !yes(b, Predicate::finite)
+        || !f.preorder().iter().any(trigonometric)
+    {
+        return Ok(None);
+    }
+    let zero: Basic = Basic::zero();
+    // the numerator in sines and cosines: its value at the points u = pi (mod 2*pi), where the denominator
+    // of the derivative of cot(x/2) vanishes, is decided (the roots at the zeros of the denominator are
+    // left out below)
+    let (numerator, denominator) = crate::core::expr::as_numer_denom(&crate::polys::rationaltools::together(
+        &rewrite(f, x)?,
+        false,
+        true,
+    )?)?;
+    let equation: Basic = crate::core::relational::rel(RelOp::Eq, &numerator, &zero);
+    let Some(reduction) = polynomialize(&equation, x)? else {
+        return Ok(None);
+    };
+    let at_pi: bool = match reduction.special.head() {
+        Head::BooleanTrue => true,
+        Head::BooleanFalse => false,
+        _ => return Ok(None),
+    };
+    if reduction.family != Family::Trig {
+        return Ok(None);
+    }
+    let u: &Basic = &reduction.argument;
+    let p: Basic = crate::core::function::derivative(u, x)?;
+    let q: Basic = expand_default(&sub(u, &mul(&[p.clone(), x.clone()])?)?)?;
+    if !p.is_rational_class() || p == zero || q.has(x) || !yes(&q, Predicate::real) {
+        return Ok(None);
+    }
+    let w: &Basic = &reduction.variable;
+    let mut equations: Vec<Basic> = Vec::new();
+    let mut avoided: Vec<Basic> = Vec::new();
+    let formula: &Basic = &reduction.formula;
+    if !matches!(formula.head(), Head::BooleanFalse) {
+        let conjuncts: Vec<Basic> = if matches!(formula.head(), Head::And) {
+            formula.args().to_vec()
+        } else {
+            vec![formula.clone()]
+        };
+        for c in conjuncts {
+            match c.head() {
+                Head::Relational(RelOp::Eq) => equations.push(sub(&c.args()[0], &c.args()[1])?),
+                Head::Relational(RelOp::Ne) => avoided.push(sub(&c.args()[0], &c.args()[1])?),
+                _ => return Ok(None),
+            }
+        }
+        if equations.len() != 1 {
+            return Ok(None);
+        }
+    }
+    let found: Vec<Basic> = match equations.first() {
+        Some(polynomial) => match algebraic_real_roots(polynomial, w, &avoided)? {
+            Some(found) => found,
+            None => return Ok(None),
+        },
+        None => vec![],
+    };
+    let mut angles: Vec<Basic> = Vec::new();
+    for r in &found {
+        angles.push(mul(&[
+            Basic::int(2),
+            crate::functions::elementary::inverse::atan(r)?,
+        ])?);
+    }
+    if at_pi {
+        angles.push(Basic::pi());
+    }
+    let step: Basic = div(&mul(&[Basic::int(2), Basic::pi()])?, &p)?;
+    let (low, high): (f64, f64) = (to_float(a)?, to_float(b)?);
+    let period: f64 = to_float(&step)?.abs();
+    let sign: f64 = if rat_is_negative(&rat_of(&p)) { -1.0 } else { 1.0 };
+    let mut roots: Vec<Basic> = Vec::new();
+    for angle in angles {
+        let first: Basic = div(&sub(&angle, &q)?, &p)?;
+        let start: f64 = to_float(&first)?;
+        // (the ks whose point is near the interval; the exact test decides)
+        let from: i64 = (sign * (low - start) / period).floor() as i64 - 1;
+        let to: i64 = (sign * (high - start) / period).ceil() as i64 + 1;
+        for k in from..=to {
+            let candidate: Basic = expand_default(&add(&[first.clone(), mul(&[Basic::int(k), step.clone()])?])?)?;
+            if !strictly_inside(&candidate, a, b)? || roots.contains(&candidate) {
+                continue;
+            }
+            if denominator.has(x) {
+                match certified_sign(&crate::core::subs::subs(&denominator, x, &candidate)?)? {
+                    None => return Ok(None),
+                    Some(0) => continue,
+                    Some(_) => {}
+                }
+            }
+            roots.push(candidate);
+        }
+    }
+    sorted_constants(&roots)
+}
+
+/// The sign changes of `n` square roots, `1` before `-1`, the last one
+/// fastest (`product((1, -1), repeat=n)`).
+fn sign_choices(n: usize) -> Vec<Vec<i64>> {
+    let mut choices: Vec<Vec<i64>> = vec![vec![]];
+    for _ in 0..n {
+        choices = choices
+            .iter()
+            .flat_map(|c| {
+                [1, -1].map(|s| {
+                    let mut longer: Vec<i64> = c.clone();
+                    longer.push(s);
+                    longer
+                })
+            })
+            .collect();
+    }
+    choices
+}
+
+/// The distinct real roots of the polynomial `P` in `w` with coefficients in a
+/// field of square roots of rationals (`sqrt(2)`), at which none of the
+/// polynomials `avoided` vanishes: the real roots of the norm (the product of
+/// the conjugates of `P`, by the signs of the square roots), exact over the
+/// rationals, each kept when `P` does not have a certified nonzero sign there
+/// and the other conjugates do (their product vanishes at the root, so `P`
+/// does). `None` for other coefficients, or when a root is not decided
+/// (`_algebraic_real_roots`).
+fn algebraic_real_roots(p: &Basic, w: &Basic, avoided: &[Basic]) -> PolyResult<Option<Vec<Basic>>> {
+    use crate::core::mul::mul;
+    use crate::core::subs::subs;
+    let half: Rat = Rat::from_parts(Int::ONE, dashu_int::UBig::from(2u8));
+    let mut radicals: Vec<Basic> = Vec::new();
+    for node in p.atoms(Some(&|n: &Basic| n.is_pow())) {
+        if node.has(w) {
+            continue;
+        }
+        let (base, exponent) = (&node.args()[0], &node.args()[1]);
+        let positive: bool = base.is_rational_class() && rat_of(base) > Rat::ZERO;
+        if !(positive && exponent.is_rational_class() && rat_of(exponent) == half) {
+            return Ok(None);
+        }
+        if !radicals.contains(&node) {
+            radicals.push(node);
+        }
+    }
+    let mut conjugates: Vec<Basic> = Vec::new();
+    for signs in sign_choices(radicals.len()) {
+        let mut rule: HashMap<Basic, Basic> = HashMap::new();
+        for (r, s) in radicals.iter().zip(signs) {
+            rule.insert(r.clone(), mul(&[Basic::int(s), r.clone()])?);
+        }
+        conjugates.push(expand_default(&xreplace_evaluated(p, &rule)?)?);
+    }
+    let Some(norm) = polynomial_in(&expand_default(&mul(&conjugates)?)?, std::slice::from_ref(w))? else {
+        return Ok(None);
+    };
+    if !norm.coeffs()?.iter().all(|c| c.is_rational_class()) {
+        return Ok(None);
+    }
+    if norm.is_zero() {
+        return Ok(None);
+    }
+    if norm.degree(0)? <= 0 {
+        return Ok(Some(vec![]));
+    }
+    let Some(common) = common_roots(p, &radicals, w)? else {
+        return Ok(None);
+    };
+    let mut roots: Vec<Basic> = Vec::new();
+    for r in real_roots(&norm, &name_of(w))? {
+        if roots.contains(&r) {
+            continue;
+        }
+        if !common.contains(&r) {
+            match certified_sign(&subs(p, w, &r)?)? {
+                Some(0) => {}
+                Some(_) => continue,
+                None => {
+                    for c in &conjugates[1..] {
+                        if !matches!(certified_sign(&subs(c, w, &r)?)?, Some(1 | -1)) {
+                            return Ok(None);
+                        }
+                    }
+                }
+            }
+        }
+        let mut at_avoided: Vec<Option<i32>> = Vec::new();
+        for g in avoided {
+            at_avoided.push(certified_sign(&subs(g, w, &r)?)?);
+        }
+        if at_avoided.iter().any(|s| s.is_none()) {
+            return Ok(None);
+        }
+        if !at_avoided.contains(&Some(0)) {
+            roots.push(r);
+        }
+    }
+    Ok(Some(roots))
+}
+
+/// The real roots of all the conjugates of `P` at once (roots of `P`, which no
+/// sign decides): `P = sum_m m*A_m(w)` over the products `m` of distinct
+/// square roots, `A_m` with rational coefficients, and the real roots of the
+/// gcd of the `A_m` (`sqrt(2)*Q(w)` has all the roots of `Q`)
+/// (`_common_roots`).
+fn common_roots(p: &Basic, radicals: &[Basic], w: &Basic) -> PolyResult<Option<Vec<Basic>>> {
+    use crate::core::add::add;
+    use crate::core::mul::mul;
+    use crate::core::power::pow;
+    let stand_ins: Vec<Basic> = radicals
+        .iter()
+        .map(|_| crate::core::symbol::Dummy::new("r", &[]).0)
+        .collect();
+    let rule: HashMap<Basic, Basic> = radicals.iter().cloned().zip(stand_ins.iter().cloned()).collect();
+    let mut gens: Vec<Basic> = vec![w.clone()];
+    gens.extend(stand_ins);
+    let Some(generic) = polynomial_in(&expand_default(&xreplace_evaluated(p, &rule)?)?, &gens)? else {
+        return Ok(None);
+    };
+    let mut parts: Vec<(Vec<i64>, Basic)> = Vec::new();
+    for (monomial, coefficient) in generic.terms()? {
+        let degrees: Vec<i64> = monomial.iter().map(|e| i64::from(*e)).collect();
+        let mut factors: Vec<Basic> = vec![coefficient, pow(w, &Basic::int(degrees[0]))?];
+        for (radical, e) in radicals.iter().zip(&degrees[1..]) {
+            factors.push(pow(radical, &Basic::int(2 * (e / 2)))?);
+        }
+        let factor: Basic = mul(&factors)?;
+        let key: Vec<i64> = degrees[1..].iter().map(|e| e % 2).collect();
+        match parts.iter().position(|(k, _)| *k == key) {
+            Some(i) => parts[i].1 = add(&[parts[i].1.clone(), factor])?,
+            None => parts.push((key, factor)),
+        }
+    }
+    let mut common: Option<Poly> = None;
+    for (_, part) in parts {
+        let Some(poly) = polynomial_in(&expand_default(&part)?, std::slice::from_ref(w))? else {
+            return Ok(None);
+        };
+        if !poly.coeffs()?.iter().all(|c| c.is_rational_class()) {
+            return Ok(None);
+        }
+        common = Some(match common {
+            None => poly,
+            Some(c) => c.gcd(&poly)?,
+        });
+    }
+    match common {
+        Some(c) if !c.is_zero() && c.degree(0)? > 0 => Ok(Some(real_roots(&c, &name_of(w))?)),
+        _ => Ok(Some(vec![])),
+    }
 }
 
 fn exact_zeros(f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyResult<Option<Vec<Basic>>> {
@@ -688,6 +986,9 @@ fn roots_between(f: &Basic, x: &Basic, a: &Basic, b: &Basic, depth: usize) -> Po
     }
     if let Some(p) = polynomial_roots(f, x, a, b)? {
         return Ok(Some(p));
+    }
+    if let Some(t) = trigonometric_roots(f, x, a, b)? {
+        return Ok(Some(t));
     }
     if let Some(e) = exact_zeros(f, x, a, b)? {
         return Ok(Some(e));
