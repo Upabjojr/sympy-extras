@@ -1659,6 +1659,32 @@ mod tests {
     }
 
     #[test]
+    fn riccati_with_an_integral_without_closed_form() {
+        // y' = y + 2*y**2 + c(x) with the rational solution -2*x - 2 - 1/(x - 2) (sympy/sympy#32046 DR9)
+        let (x, f, p) = unknown();
+        let polynomial = |c: &[i64]| {
+            let terms: Vec<Basic> = (0i64..)
+                .zip(c)
+                .map(|(k, v)| mul(&[int(*v), pow(&x, &int(k)).unwrap()]).unwrap())
+                .collect();
+            add(&terms).unwrap()
+        };
+        let c: Basic = div(&polynomial(&[-19, -15, 8, 18, -8]), &polynomial(&[4, -4, 1])).unwrap();
+        let square: Basic = mul(&[int(2), pow(&f, &int(2)).unwrap()]).unwrap();
+        let equation: Basic = sub(&p, &add(&[f.clone(), square, c]).unwrap()).unwrap();
+        let _guard = crate::settings::configure(&crate::settings::Changes {
+            timeout: Some(3.0),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            riccati_ode(&equation, &f, true).unwrap().unwrap().to_string(),
+            "Eq(y(x), -2*C1*exp(-4*x**2 - 7*x)/((x - 2)**4*(2*C1*Integral(2*exp(-4*x**2 - 7*x)/(x - 2)**4, x) + \
+             2)) + (-2*x**2 + 2*x + 3)/(x - 2))"
+        );
+    }
+
+    #[test]
     fn clairaut_with_its_envelope() {
         let (x, f, p) = unknown();
         let square: Basic = pow(&p, &int(2)).unwrap();

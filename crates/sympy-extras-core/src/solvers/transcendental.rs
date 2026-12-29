@@ -2677,13 +2677,13 @@ const COMPOSED: [Function; 20] = [
 ];
 
 /// A piece of the real domain of a real inverse function on which it is
-/// monotone (`_MonotonePiece`): the ends of the piece and of the range on it,
-/// with whether each is left out, and whether the function increases there.
+/// monotone (`_MonotonePiece`): the ends of the piece, the ends of the range on
+/// it with whether each is left out, and whether the function increases there.
+/// (The Python tuples also say which ends of the piece are left out, and never
+/// read it: an end is left out exactly where its value is.)
 struct MonotonePiece {
     low: Basic,
     high: Basic,
-    low_open: bool,
-    high_open: bool,
     bottom: Basic,
     top: Basic,
     bottom_open: bool,
@@ -2691,11 +2691,10 @@ struct MonotonePiece {
     increasing: bool,
 }
 
-/// The piece from its ends, its open ends, the ends of the range, its open
-/// ends and the direction, in the order of the Python tuples.
+/// The piece from its ends, the ends of the range, its open ends and the
+/// direction, in the order of the Python tuples.
 fn monotone_piece(
     (low, high): (&Basic, &Basic),
-    (low_open, high_open): (bool, bool),
     (bottom, top): (&Basic, &Basic),
     (bottom_open, top_open): (bool, bool),
     increasing: bool,
@@ -2703,8 +2702,6 @@ fn monotone_piece(
     MonotonePiece {
         low: low.clone(),
         high: high.clone(),
-        low_open,
-        high_open,
         bottom: bottom.clone(),
         top: top.clone(),
         bottom_open,
@@ -2736,64 +2733,46 @@ fn monotone_pieces(g: &Basic) -> PolyResult<Option<(Inverse, Vec<MonotonePiece>)
     let piece = monotone_piece;
     let (closed, open, right_open, left_open) = ((false, false), (true, true), (false, true), (true, false));
     let found: (Inverse, Vec<MonotonePiece>) = match function {
-        Function::Asin => (
-            tr::sin,
-            vec![piece((minus_one, one), closed, (minus_half, half), closed, true)],
-        ),
-        Function::Acos => (tr::cos, vec![piece((minus_one, one), closed, (zero, pi), closed, false)]),
-        Function::Atan => (
-            tr::tan,
-            vec![piece((minus_oo, oo), open, (minus_half, half), open, true)],
-        ),
+        Function::Asin => (tr::sin, vec![piece((minus_one, one), (minus_half, half), closed, true)]),
+        Function::Acos => (tr::cos, vec![piece((minus_one, one), (zero, pi), closed, false)]),
+        Function::Atan => (tr::tan, vec![piece((minus_oo, oo), (minus_half, half), open, true)]),
         Function::Acot => (
             tr::cot,
             vec![
-                piece((zero, oo), right_open, (zero, half), left_open, false),
-                piece((minus_oo, zero), open, (minus_half, zero), open, false),
+                piece((zero, oo), (zero, half), left_open, false),
+                piece((minus_oo, zero), (minus_half, zero), open, false),
             ],
         ),
         Function::Asec => (
             tr::sec,
             vec![
-                piece((one, oo), right_open, (zero, half), right_open, true),
-                piece((minus_oo, minus_one), left_open, (half, pi), left_open, true),
+                piece((one, oo), (zero, half), right_open, true),
+                piece((minus_oo, minus_one), (half, pi), left_open, true),
             ],
         ),
         Function::Acsc => (
             tr::csc,
             vec![
-                piece((one, oo), right_open, (zero, half), left_open, false),
-                piece((minus_oo, minus_one), left_open, (minus_half, zero), right_open, false),
+                piece((one, oo), (zero, half), left_open, false),
+                piece((minus_oo, minus_one), (minus_half, zero), right_open, false),
             ],
         ),
-        Function::Asinh => (
-            hy::sinh,
-            vec![piece((minus_oo, oo), open, (minus_oo, oo), open, true)],
-        ),
-        Function::Acosh => (
-            hy::cosh,
-            vec![piece((one, oo), right_open, (zero, oo), right_open, true)],
-        ),
-        Function::Atanh => (
-            hy::tanh,
-            vec![piece((minus_one, one), open, (minus_oo, oo), open, true)],
-        ),
+        Function::Asinh => (hy::sinh, vec![piece((minus_oo, oo), (minus_oo, oo), open, true)]),
+        Function::Acosh => (hy::cosh, vec![piece((one, oo), (zero, oo), right_open, true)]),
+        Function::Atanh => (hy::tanh, vec![piece((minus_one, one), (minus_oo, oo), open, true)]),
         Function::Acoth => (
             hy::coth,
             vec![
-                piece((one, oo), open, (zero, oo), open, false),
-                piece((minus_oo, minus_one), open, (minus_oo, zero), open, false),
+                piece((one, oo), (zero, oo), open, false),
+                piece((minus_oo, minus_one), (minus_oo, zero), open, false),
             ],
         ),
-        Function::Asech => (
-            hy::sech,
-            vec![piece((zero, one), left_open, (zero, oo), right_open, false)],
-        ),
+        Function::Asech => (hy::sech, vec![piece((zero, one), (zero, oo), right_open, false)]),
         Function::Acsch => (
             hy::csch,
             vec![
-                piece((zero, oo), open, (zero, oo), open, false),
-                piece((minus_oo, zero), open, (minus_oo, zero), open, false),
+                piece((zero, oo), (zero, oo), open, false),
+                piece((minus_oo, zero), (minus_oo, zero), open, false),
             ],
         ),
         _ => return Ok(None),
@@ -2823,7 +2802,11 @@ fn monotone_preimage(g: &Basic, values: &Basic) -> PolyResult<Option<Basic>> {
             _ => return Ok(None),
         };
         // the ends of the values mapped back: an end of the range to the end of the piece where f takes it
-        let (at_bottom, at_top): (&Basic, &Basic) = if p.increasing { (&p.low, &p.high) } else { (&p.high, &p.low) };
+        let (at_bottom, at_top): (&Basic, &Basic) = if p.increasing {
+            (&p.low, &p.high)
+        } else {
+            (&p.high, &p.low)
+        };
         let at_start: Basic = if start == p.bottom {
             at_bottom.clone()
         } else {
@@ -6190,5 +6173,47 @@ fn inverse_function(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Opt
     match solutions {
         None => Ok(None),
         Some(s) => Ok(Some(stand.restored(&s)?)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::functions::elementary::inverse::{acot, acoth, acsch, asec, asech};
+
+    #[test]
+    fn preimages_on_the_monotone_pieces() {
+        // (sympy/sympy#32063 IT3: SymPy gives [1, oo) for acoth(x) > 0)
+        let x: Basic = crate::core::symbol::Symbol::new("x", &[(Predicate::real, true)]).0;
+        let positive: Basic = interval(&int(0), &Basic::oo(), true, true).unwrap();
+        let around: Basic = interval(&neg(&Basic::half()).unwrap(), &int(1), false, false).unwrap();
+        let cases: [(Inverse, &str, &str); 5] = [
+            (
+                acoth,
+                "Interval.open(1, oo)",
+                "Union(Interval(-oo, -coth(1/2)), Interval(coth(1), oo))",
+            ),
+            (
+                acot,
+                "Interval(0, oo)",
+                "Union(Interval(-oo, -cot(1/2)), Interval(cot(1), oo))",
+            ),
+            (
+                asec,
+                "Union(Interval(-oo, -1), Interval.open(1, oo))",
+                "Interval(1, sec(1))",
+            ),
+            (
+                acsch,
+                "Interval.open(0, oo)",
+                "Union(Interval(-oo, -csch(1/2)), Interval(csch(1), oo))",
+            ),
+            (asech, "Interval.open(0, 1)", "Interval(sech(1), 1)"),
+        ];
+        for (f, above, between) in cases {
+            let g: Basic = f(&x).unwrap();
+            assert_eq!(monotone_preimage(&g, &positive).unwrap().unwrap().to_string(), above);
+            assert_eq!(monotone_preimage(&g, &around).unwrap().unwrap().to_string(), between);
+        }
     }
 }

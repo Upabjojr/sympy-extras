@@ -9108,7 +9108,15 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     let (found, complete) = lo::hyperexponential_search(&operator, 200).map_err(e)?;
                     tuple(vec![tuple(found), boolean(complete)])
                 }
-                "riccati_ode" => opt(fo::riccati_ode(&a[1], &a[2], flag(&a[3])).map_err(e)?),
+                // (equation, y, special_values[, the time limit in seconds, an integer])
+                "riccati_ode" => {
+                    let changes = sympy_extras_core::settings::Changes {
+                        timeout: a.get(4).map(|b| number(b) as f64),
+                        ..Default::default()
+                    };
+                    let _guard = sympy_extras_core::settings::configure(&changes).map_err(e)?;
+                    opt(fo::riccati_ode(&a[1], &a[2], flag(&a[3])).map_err(e)?)
+                }
                 "dsolve_first_order" => opt(fo::dsolve_first_order(&a[1], &a[2], flag(&a[3])).map_err(e)?),
                 "bernoulli_relation" => opt(fo::bernoulli_relation(&a[1], &a[2]).map_err(e)?),
                 "riccati_by_substitution" => opt(fo::riccati_by_substitution(&a[1], &a[2]).map_err(e)?),

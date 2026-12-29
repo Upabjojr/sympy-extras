@@ -114,8 +114,7 @@ pub fn bound_replaced(e: &Basic, rule: &HashMap<Basic, Basic>) -> PolyResult<Bas
     let args: &[Basic] = e.args();
     match rule.get(&args[1]) {
         Some(renamed) if renamed.is_symbol() && *renamed != args[1] => {
-            let only: HashMap<Basic, Basic> =
-                [(args[1].clone(), renamed.clone())].into_iter().collect();
+            let only: HashMap<Basic, Basic> = [(args[1].clone(), renamed.clone())].into_iter().collect();
             Ok(e.rebuild(vec![
                 crate::core::function::xreplace_evaluated(&args[0], &only)?,
                 renamed.clone(),
@@ -699,11 +698,8 @@ fn trigonometric_roots(f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyResult
     // the numerator in sines and cosines: its value at the points u = pi (mod 2*pi), where the denominator
     // of the derivative of cot(x/2) vanishes, is decided (the roots at the zeros of the denominator are
     // left out below)
-    let (numerator, denominator) = crate::core::expr::as_numer_denom(&crate::polys::rationaltools::together(
-        &rewrite(f, x)?,
-        false,
-        true,
-    )?)?;
+    let (numerator, denominator) =
+        crate::core::expr::as_numer_denom(&crate::polys::rationaltools::together(&rewrite(f, x)?, false, true)?)?;
     let equation: Basic = crate::core::relational::rel(RelOp::Eq, &numerator, &zero);
     let Some(reduction) = polynomialize(&equation, x)? else {
         return Ok(None);
@@ -752,10 +748,7 @@ fn trigonometric_roots(f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyResult
     };
     let mut angles: Vec<Basic> = Vec::new();
     for r in &found {
-        angles.push(mul(&[
-            Basic::int(2),
-            crate::functions::elementary::inverse::atan(r)?,
-        ])?);
+        angles.push(mul(&[Basic::int(2), crate::functions::elementary::inverse::atan(r)?])?);
     }
     if at_pi {
         angles.push(Basic::pi());
@@ -1129,4 +1122,80 @@ fn roots_with_bounded_tails(
 /// The roots of [`isolate_real_roots`] as a set (`real_roots_of`).
 pub fn real_roots_of(f: &Basic, x: &Basic, domain: &Basic, depth: usize) -> PolyResult<Option<Basic>> {
     Ok(isolate_real_roots(f, x, domain, depth)?.map(|r| crate::sets::sets::finite_set(&r)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::add::{add, sub};
+    use crate::core::mul::{div, mul};
+    use crate::functions::elementary::trigonometric::{cos, cot, sin};
+
+    fn real_symbol() -> Basic {
+        crate::core::symbol::Symbol::new("x", &[(Predicate::real, true)]).0
+    }
+
+    fn shown(found: Option<Vec<Basic>>) -> Option<Vec<String>> {
+        found.map(|roots| roots.iter().map(|r| r.to_string()).collect())
+    }
+
+    #[test]
+    fn signs_in_the_order_of_product() {
+        assert_eq!(sign_choices(0), [vec![0i64; 0]]);
+        assert_eq!(sign_choices(2), [[1, 1], [1, -1], [-1, 1], [-1, -1]]);
+    }
+
+    #[test]
+    fn exact_trigonometric_roots() {
+        let x: Basic = real_symbol();
+        let two: Basic = Basic::int(2);
+        let third: Basic = Basic::rational(Int::ONE, Int::from(3u8)).unwrap();
+        let angle: Basic = sub(&Basic::one(), &mul(&[two, x.clone()]).unwrap()).unwrap();
+        let f: Basic = sub(&sin(&angle).unwrap(), &third).unwrap();
+        assert_eq!(
+            shown(trigonometric_roots(&f, &x, &Basic::zero(), &Basic::int(4)).unwrap()).unwrap(),
+            [
+                "1/2 - atan(3 - 2*sqrt(2))",
+                "-atan(2*sqrt(2) + 3) + 1/2 + pi",
+                "-atan(3 - 2*sqrt(2)) + 1/2 + pi"
+            ]
+        );
+        // (the points u = pi which the substitution misses)
+        let g: Basic = add(&[cos(&x).unwrap(), Basic::one()]).unwrap();
+        assert_eq!(
+            shown(trigonometric_roots(&g, &x, &Basic::int(-10), &Basic::int(10)).unwrap()).unwrap(),
+            ["-3*pi", "-pi", "pi", "3*pi"]
+        );
+    }
+
+    #[test]
+    fn roots_with_a_shifted_angle() {
+        // cos(x/2)*cos(x + pi/4)*cot(x/2) = 2 (sympy/sympy#32063 IT15)
+        let x: Basic = real_symbol();
+        let half: Basic = div(&x, &Basic::int(2)).unwrap();
+        let shifted: Basic = add(&[x.clone(), div(&Basic::pi(), &Basic::int(4)).unwrap()]).unwrap();
+        let product: Basic = mul(&[cos(&half).unwrap(), cos(&shifted).unwrap(), cot(&half).unwrap()]).unwrap();
+        let f: Basic = sub(&product, &Basic::int(2)).unwrap();
+        let end: Basic = mul(&[Basic::int(4), Basic::pi()]).unwrap();
+        let norm: &str = "w**16 + 8*w**15 - 32*w**14 - 88*w**13 - 196*w**12 + 328*w**11 - 480*w**10 - 600*w**9 \
+             - 634*w**8 + 600*w**7 - 480*w**6 - 328*w**5 - 196*w**4 + 88*w**3 - 32*w**2 - 8*w + 1";
+        assert_eq!(
+            shown(trigonometric_roots(&f, &x, &Basic::zero(), &end).unwrap()).unwrap(),
+            [2, 3].map(|k| format!("4*atan(IndexedRoot({}, w, {}))", norm, k))
+        );
+    }
+
+    #[test]
+    fn roots_shared_by_the_conjugates() {
+        // sqrt(2)*(x**2 - 3) without the root sqrt(3)
+        let x: Basic = real_symbol();
+        let root = |n: i64| crate::core::power::pow(&Basic::int(n), &Basic::half()).unwrap();
+        let square: Basic = crate::core::power::pow(&x, &Basic::int(2)).unwrap();
+        let p: Basic = mul(&[root(2), sub(&square, &Basic::int(3)).unwrap()]).unwrap();
+        let avoided: Basic = sub(&x, &root(3)).unwrap();
+        assert_eq!(
+            shown(algebraic_real_roots(&p, &x, &[avoided]).unwrap()).unwrap(),
+            ["-sqrt(3)"]
+        );
+    }
 }

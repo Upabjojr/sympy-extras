@@ -2415,6 +2415,26 @@ mod tests {
         function_of("y", x).unwrap()
     }
 
+    #[test]
+    fn exponents_in_the_field_of_the_constants() {
+        // x**2*y'' = (pi**2 - pi)*y (sympy/sympy#32046 DR5)
+        let x: Basic = crate::core::symbol::Symbol::new("x", &[]).0;
+        let y: Basic = unknown(&x);
+        let pi: Basic = Basic::pi();
+        let c: Basic = sub(&pow(&pi, &int(2)).unwrap(), &pi).unwrap();
+        let second: Basic = crate::core::function::diff(&y, &[(x.clone(), 2)]).unwrap();
+        let equation: Basic = sub(
+            &mul(&[pow(&x, &int(2)).unwrap(), second]).unwrap(),
+            &mul(&[c, y.clone()]).unwrap(),
+        )
+        .unwrap();
+        let l: LinearOperator = LinearOperator::from_equation(&equation, &y).unwrap();
+        let (found, complete) = hyperexponential_search(&l, 200).unwrap();
+        let shown: Vec<String> = found.iter().map(|s| s.to_string()).collect();
+        assert_eq!(shown, ["x**pi", "x**(1 - pi)"]);
+        assert!(complete);
+    }
+
     /// The doctest of `_hermite_split`.
     #[test]
     fn hermite_reduction_at_the_ordinary_points() {
