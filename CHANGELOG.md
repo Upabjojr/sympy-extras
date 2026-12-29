@@ -17,6 +17,15 @@ remove public functions. Breaking changes are listed here when they happen.
   solvers which SymPy lets take a bare expression (`dsolve`, `rsolve`,
   `eliminate`, the Lie symmetry and Diophantine solvers, `solve`) already
   did.
+- `from_sympy` converts SymPy's finite sets of elements of several kinds
+  (`FiniteSet(1, Tuple(1, 2))`) and of tuples with a tuple or a set as a
+  coordinate to the native finite sets made in batch 33 (the union of a
+  `FiniteSet`, a `PointSet` and a `SetOfSets`), and `to_sympy` makes such
+  a union one `FiniteSet` again; they stayed foreign `SymPySetNode`
+  objects. A SymPy `Contains` of a tuple is the native `Contains` (it was
+  a foreign `SymPyBooleanNode`), and `normalize` of the assumptions keeps
+  the membership of a tuple or of a set as an atom (it raised `TypeError:
+  Contains takes an expression and a set`).
 
 ### Fixed (known bugs, batch 33)
 

@@ -237,13 +237,17 @@ def test_native_facts() -> None:
     assert nf.Facts([], domain=CIntegers, symbols=[a]).integer == {a}
     assert nf.Facts(a > 0).with_reals([b]).real == {a, b}
     raises(ValueError, lambda: nf.Facts([a > 0, False]))
-    # unported SymPy memberships are wrapped as Booleans by interop and left
-    # alone, and so are the memberships in a product of sets
-    from sympy import Tuple
+    # unported SymPy Booleans are wrapped as Booleans by interop and left
+    # alone, and so are the memberships of a point in a product of sets
+    # (native since known bugs, batch 34: they were wrapped too)
+    from sympy import Nand, Tuple
     from sympy_extras.core.logic import Boolean as CBoolean
     from sympy_extras.interop import from_sympy, SymPyBooleanNode
+    from sympy_extras.sets import Contains as CContains
+    u = from_sympy(Nand(x > 0, y > 0, evaluate=False))
+    assert isinstance(u, SymPyBooleanNode) and nf.to_predicates(u) is None and nf.normalize(u) == u
     w = from_sympy(Contains(Tuple(x, x), S.Reals**2, evaluate=False))
-    assert isinstance(w, SymPyBooleanNode) and nf.to_predicates(w) is None and nf.normalize(w) == w
+    assert isinstance(w, CContains) and nf.to_predicates(w) is None and nf.normalize(w) == w
     m = from_sympy(Contains(x, S.Reals**2))
     assert isinstance(m, CBoolean)
     assert nf.to_predicates(m) is None and nf.normalize(m) == m

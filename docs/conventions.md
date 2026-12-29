@@ -162,7 +162,7 @@ function (see AGENTS.md).
 | [`sinh` and `cosh` of `acoth`](#compositions-with-inverse-functions) | forms right on the whole plane (SymPy's have the wrong sign on `(-1, 0)`) | none |
 | [`Eq` with a `CRootOf`](#equality-with-a-crootof) | decided exactly against algebraic numbers | none |
 | [Finite sets of tuples](#finite-sets-of-tuples) | built by `finite_set` (a `PointSet`); `FiniteSet` holds expressions and raises `TypeError` for a tuple; elements of several kinds give a union | `finite_set`, `point_set` |
-| [SymPy's spellings of equations, points and sets](#sympys-spellings-of-equations-points-and-sets) | a bare expression in `solveset` is `expr = 0` | write the relation |
+| [SymPy's spellings of equations, points and sets](#sympys-spellings-of-equations-points-and-sets) | a bare expression in `solveset` is `expr = 0`; SymPy's `FiniteSet` of elements of several kinds is the union of a native set of each kind, and back | write the relation |
 | [The domain of `Poly.monic` over `ZZ[a]`](#the-domain-of-polymonic) | `QQ[a]` for a numeric leading coefficient (SymPy: `ZZ(a)`) | build the `Poly` over `ZZ(a)` |
 | [Non-elementary integrals in Riccati solutions](#non-elementary-integrals-in-riccati-solutions) | an integral which Risch's algorithm proves not elementary is tried for a tenth of the time limit | raise `settings.timeout` |
 | [`evalf` of a sum with a closed form](#numerical-values-of-sums-with-a-closed-form) | the closed form evaluated; a summed value has no digit below its error (`0` when it stays below it) | none (a sum inside an expression, `2*Sum(...)`, is summed) |
@@ -2920,6 +2920,24 @@ one.
 >>> from sympy_extras.solvers.solveset import solveset
 >>> solveset(x**2 - 1, x, Reals), solveset(0, x, Reals), solveset(1, x, Reals)
 ({-1, 1}, Reals, EmptySet)
+
+```
+
+SymPy's `FiniteSet` of elements of several kinds (`{1, (1, 2)}`), and of
+tuples with a tuple or a set as a coordinate, is converted by
+`from_sympy` to the native finite sets of [finite sets of
+tuples](#finite-sets-of-tuples): the union of a set of each kind, which
+`to_sympy` makes one `FiniteSet` again; a `Contains` of a tuple is the
+native `Contains` (known bugs, batch 34: they stayed foreign
+`SymPySetNode` and `SymPyBooleanNode` objects, on which the native
+functions could not work).
+
+```python
+>>> import sympy
+>>> from sympy_extras.interop import from_sympy, to_sympy
+>>> s = from_sympy(sympy.FiniteSet(1, sympy.Tuple(1, 2)))
+>>> s, s.contains(Tuple(1, 2)), to_sympy(s, evaluate=False)
+(Union({1}, {(1, 2)}), True, {1, (1, 2)})
 
 ```
 

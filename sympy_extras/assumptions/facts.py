@@ -262,14 +262,25 @@ def normalize(formula: Assumption, unbounded: AbstractSet[Symbol] = frozenset())
     Eq(x, 1) | Eq(x, 2) | ((x > 3) & (x < 4))
     >>> normalize(element(x, interval(0, oo))), normalize(element(x, Integers) & (x > 0))
     (x >= 0, Contains(x, Integers) & (x > 0))
+
+    The membership of a point (a tuple) or of a set is kept as an atom:
+
+    >>> from sympy_extras.core import Tuple
+    >>> from sympy_extras.sets import Contains, Reals, product_set
+    >>> normalize(Contains(Tuple(x, 1), product_set(Reals, Reals)) & (x > 0))
+    (x > 0) & Contains((x, 1), ProductSet(Reals, Reals))
     """
     f = to_boolean(formula)
     if isinstance(f, BooleanAtom):
         return f
     if isinstance(f, Contains):
         member, domain = f.args
-        if not isinstance(member, Expr) or not isinstance(domain, Set):
-            raise TypeError("Contains takes an expression and a set")
+        if not isinstance(domain, Set):
+            raise TypeError("Contains takes an element and a set")
+        if not isinstance(member, Expr):
+            # the membership of a tuple or of a set is an atom (known bugs, batch 34: a point in a product of
+            # sets raised "Contains takes an expression and a set")
+            return f
         return _normalize_contains(member, domain)
     if isinstance(f, ITE):
         c, a, b = [normalize(arg, unbounded) for arg in f.args]
