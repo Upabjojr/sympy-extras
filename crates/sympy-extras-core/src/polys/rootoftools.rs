@@ -16,14 +16,18 @@
 #![allow(clippy::mutable_key_type)]
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::core::basic::{Basic, Head};
 use crate::core::evalf::{Complex, Real};
 use crate::core::symbol::Dummy;
 use crate::error::{value_error, PolyError, PolyResult};
 use crate::numbers::*;
-use crate::polys::domains::{Domain, EX};
+use crate::polys::densearith::dup_rem;
+use crate::polys::densebasic::dup_strip;
+use crate::polys::domains::{Domain, SparsePolynomialRing, EX, QQ};
 use crate::polys::polytools::Poly;
+use crate::polys::rings::PolyElement;
 
 type R = PolyResult<Basic>;
 
@@ -407,8 +411,7 @@ fn linear_denominator_case(p: &Polynomial, var: &Basic, body: &Basic) -> PolyRes
     }
     let (numerator, denominator) = crate::core::expr::as_numer_denom(&mul(&rest)?)?;
     let reduced = || -> PolyResult<(Vec<Basic>, Vec<Basic>)> {
-        use crate::polys::densearith::{dup_mul, dup_rem};
-        use crate::polys::densebasic::dup_strip;
+        use crate::polys::densearith::dup_mul;
         let k = EX;
         let in_ex = |cs: &[Basic]| -> PolyResult<Vec<Basic>> { cs.iter().map(|c| k.from_expr(c)).collect() };
         let big_n: Vec<Basic> = in_ex(&polynomial_coefficients(&numerator, var)?)?;
@@ -444,8 +447,379 @@ fn linear_denominator_case(p: &Polynomial, var: &Basic, body: &Basic) -> PolyRes
     Ok(Some(mul(&[minus_one, value, inverse])?))
 }
 
+fn is_symbol(e: &Basic) -> bool {
+    matches!(e.head(), Head::Symbol(_) | Head::Dummy(..) | Head::Wild(_))
+}
+
+fn symbol_name(s: &Basic) -> String {
+    match s.head() {
+        Head::Symbol(d) | Head::Dummy(d, _) => d.name.clone(),
+        Head::Wild(w) => w.symbol.name.clone(),
+        _ => s.to_string(),
+    }
+}
+
+/// Whether `e` is a power with an `Integer` exponent.
+fn is_integer_power(e: &Basic) -> bool {
+    e.is_pow() && crate::core::expr::is_integer_class(&e.args()[1])
+}
+
+/// Tells the symbols of one [`Generic`] form from those of the others.
+static GENERIC_FORMS: AtomicU64 = AtomicU64::new(0);
+
+/// The new symbols of [`generic_form`].
+struct Generic {
+    form: u64,
+    forward: HashMap<Basic, Basic>,
+    back: HashMap<Basic, Basic>,
+    names: Vec<String>,
+}
+
+impl Generic {
+    fn symbol(&mut self, node: &Basic) -> Basic {
+        if let Some(found) = self.forward.get(node) {
+            return found.clone();
+        }
+        let name: String = format!("_rootsum_{}_{}", self.form, self.names.len());
+        let renamed: Basic = crate::core::Symbol::new(&name, &[]).0;
+        self.forward.insert(node.clone(), renamed.clone());
+        self.back.insert(renamed.clone(), node.clone());
+        self.names.push(name);
+        renamed
+    }
+
+    fn walk(&mut self, node: &Basic, var: &Basic) -> PolyResult<Option<Basic>> {
+        if node.is_rational_class() {
+            return Ok(Some(node.clone()));
+        }
+        if is_symbol(node) {
+            return Ok(Some(self.symbol(node)));
+        }
+        if node.is_add() || node.is_mul() || is_integer_power(node) {
+            let mut parts: Vec<Basic> = Vec::new();
+            for a in node.args() {
+                match self.walk(a, var)? {
+                    Some(found) => parts.push(found),
+                    None => return Ok(None),
+                }
+            }
+            return Ok(Some(if node.is_add() {
+                add(&parts)?
+            } else if node.is_mul() {
+                mul(&parts)?
+            } else {
+                pow(&parts[0], &parts[1])?
+            }));
+        }
+        let free = node.free_symbols();
+        if free.contains(var) || free.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(self.symbol(node)))
+    }
+}
+
+/// `e`, a rational function of `var`, with its symbols and its
+/// subexpressions free of `var` which are not rational operations on
+/// symbols (`sqrt(x**2 + 1)`, `exp(x)`) replaced by new symbols with names
+/// of their own, so that it is a rational function over the rationals of
+/// the new symbols; the map back and the names (`var` first). `None` when
+/// `e` has a number which is not rational (`sqrt(2)`, `I`: the `EX` path) or
+/// `var` inside such a subexpression (`_generic_form`).
+fn generic_form(e: &Basic, var: &Basic) -> PolyResult<Option<(Basic, Generic)>> {
+    let mut generic: Generic = Generic {
+        form: GENERIC_FORMS.fetch_add(1, Ordering::Relaxed),
+        forward: HashMap::new(),
+        back: HashMap::new(),
+        names: Vec::new(),
+    };
+    generic.symbol(var);
+    let found: Option<Basic> = generic.walk(e, var)?;
+    Ok(found.map(|f| (f, generic)))
+}
+
+/// `(a, b)` with `c M**(-1) e_0 = a/b`: by Bareiss' fraction-free
+/// elimination of `[[M, e_0], [c, 0]]`, whose determinant is `-det(M) c
+/// M**(-1) e_0` (the Schur complement), `b = det(M)` the leading minor
+/// reached on the way; `None` when `M` is singular (`_bordered_ratio`).
+fn bordered_ratio<D: Domain>(m: &[Vec<D::Elem>], c: &[D::Elem], r: &D) -> PolyResult<Option<(D::Elem, D::Elem)>> {
+    let d: usize = m.len();
+    let mut a: Vec<Vec<D::Elem>> = m
+        .iter()
+        .enumerate()
+        .map(|(i, row)| {
+            let mut full: Vec<D::Elem> = row.clone();
+            full.push(if i == 0 { r.one() } else { r.zero() });
+            full
+        })
+        .collect();
+    let mut last: Vec<D::Elem> = c.to_vec();
+    last.push(r.zero());
+    a.push(last);
+    let mut previous: D::Elem = r.one();
+    // (a swap changes the sign of both: it cancels in the ratio)
+    for k in 0..d {
+        if r.is_zero(&a[k][k]) {
+            let Some(i) = (k + 1..d).find(|&i| !r.is_zero(&a[i][k])) else {
+                return Ok(None);
+            };
+            a.swap(k, i);
+        }
+        let pivot_row: Vec<D::Elem> = a[k].clone();
+        let pivot: &D::Elem = &pivot_row[k];
+        for row in a.iter_mut().skip(k + 1) {
+            let factor: D::Elem = row[k].clone();
+            for j in k + 1..=d {
+                crate::timeout::check()?;
+                let value: D::Elem = r.sub(&r.mul(&row[j], pivot), &r.mul(&factor, &pivot_row[j]));
+                row[j] = r.exquo(&value, &previous)?;
+            }
+            row[k] = r.zero();
+        }
+        previous = pivot_row[k].clone();
+    }
+    // a[d - 1][d - 1] = +-det(M), a[d][d] = +-det(bordered)
+    Ok(Some((r.neg(&a[d][d]), a[d - 1][d - 1].clone())))
+}
+
+/// The largest number of terms which the determinant of the typed trace may
+/// have (the product over the variables of `n*d_i + 1`, `d_i` the degree of
+/// the matrix in the `i`-th variable): past it, the exact divisions of
+/// Bareiss' elimination over the polynomials do not end in reasonable time
+/// (the derivative of a sum over the roots of a polynomial of degree eight
+/// with `sqrt(x)` and `sqrt(1 - sqrt(x))`, about two million terms, ran for
+/// hours), and the sum stays a `RootSum`.
+const TYPED_TRACE_TERMS: i64 = 20_000;
+
+/// The same bound on the degrees read on the tree of the function before
+/// its fractions are put together ([`degree_bounds`]), which overestimate
+/// them.
+const TYPED_TRACE_ESTIMATE: i64 = 100_000;
+
+/// What [`typed_trace`] finds.
+enum TypedTrace {
+    Found(Basic),
+    /// Another sum: the `EX` path.
+    Other,
+    /// The trace is too large to compute: the sum stays a `RootSum` (the
+    /// `EX` path would be slower still) (`_TraceTooLarge`).
+    TooLarge,
+}
+
+/// Upper bounds of the degrees in each of the symbols `names` of the
+/// numerator and of the denominator of the rational function `e` once its
+/// fractions are put together, read on the tree without putting them
+/// together (`a/b + c/d` is `(a d + c b)/(b d)`); `None` when `e` is not a
+/// rational function of them (`_degree_bounds`).
+fn degree_bounds(e: &Basic, names: &[String]) -> Option<(Vec<i64>, Vec<i64>)> {
+    let size: usize = names.len();
+    if is_symbol(e) {
+        let mut top: Vec<i64> = vec![0; size];
+        let name: String = symbol_name(e);
+        if let Some(i) = names.iter().position(|n| *n == name) {
+            top[i] = 1;
+        }
+        return Some((top, vec![0; size]));
+    }
+    if e.is_rational_class() {
+        return Some((vec![0; size], vec![0; size]));
+    }
+    if e.is_add() || e.is_mul() {
+        let parts: Vec<(Vec<i64>, Vec<i64>)> = e
+            .args()
+            .iter()
+            .map(|a| degree_bounds(a, names))
+            .collect::<Option<_>>()?;
+        let sum = |values: &mut dyn Iterator<Item = i64>| -> i64 { values.fold(0, i64::saturating_add) };
+        let bottom: Vec<i64> = (0..size).map(|i| sum(&mut parts.iter().map(|p| p.1[i]))).collect();
+        let top: Vec<i64> = (0..size)
+            .map(|i| {
+                if e.is_mul() {
+                    sum(&mut parts.iter().map(|p| p.0[i]))
+                } else {
+                    parts
+                        .iter()
+                        .map(|p| p.0[i].saturating_add(bottom[i] - p.1[i]))
+                        .max()
+                        .unwrap_or(0)
+                }
+            })
+            .collect();
+        return Some((top, bottom));
+    }
+    if is_integer_power(e) {
+        let (top, bottom) = degree_bounds(&e.args()[0], names)?;
+        let exponent: &Int = e.args()[1].as_rational()?.numerator();
+        let k: i64 = i64::try_from(&abs(exponent)).unwrap_or(i64::MAX);
+        let scaled = |degrees: Vec<i64>| -> Vec<i64> { degrees.into_iter().map(|d| d.saturating_mul(k)).collect() };
+        return Some(if is_negative(exponent) {
+            (scaled(bottom), scaled(top))
+        } else {
+            (scaled(top), scaled(bottom))
+        });
+    }
+    None
+}
+
+/// The sum of the rational function `body` over the roots of the
+/// irreducible `p` with rational coefficients when the coefficients of
+/// `body` are rational functions of symbols and of subexpressions free of
+/// the variable (`sqrt(x**2 + 1)`, taken as new variables): the trace of
+/// `N/D` in `K[t]/(p)`, `K` the field of these variables, is `c M**(-1)
+/// e_0` with `M` the matrix of the multiplication by `D` in the basis `1, t,
+/// ..., t**(n - 1)` and `c_k` the trace of `N t**k` (Newton's power sums),
+/// computed without fractions over the polynomials in the variables
+/// (Bareiss), where the inverse of `D` modulo `p` over `EX` took minutes
+/// (the derivative of a sum of logarithms of algebraic functions of degree
+/// six over the roots); the variables are put back at the end, and the
+/// value is kept only when its denominator is proved nonzero at a point
+/// (the variables are not independent: `sqrt(x**2 + 1)**2` is `x**2 + 1`)
+/// (`_typed_trace`).
+fn typed_trace(p: &Polynomial, var: &Basic, body: &Basic) -> PolyResult<TypedTrace> {
+    if !p.back.is_empty() || p.coefficients.iter().any(|c| !c.is_rational_class()) {
+        return Ok(TypedTrace::Other);
+    }
+    let Some((e, Generic { back, names, .. })) = generic_form(body, var)? else {
+        return Ok(TypedTrace::Other);
+    };
+    if back.values().all(is_symbol) {
+        // rational functions of symbols: the factored trace of EX
+        return Ok(TypedTrace::Other);
+    }
+    let t: Basic = crate::core::Symbol::new(&names[0], &[]).0;
+    let n: usize = p.degree();
+    if let Some((top, bottom)) = degree_bounds(&e, &names) {
+        // the size of the determinant before the fractions are put
+        // together (which took half a minute on the sum that is too large)
+        let mut estimate: i64 = 1;
+        for i in 1..names.len() {
+            let factor: i64 = (n as i64).saturating_mul(top[i].max(bottom[i])).saturating_add(1);
+            estimate = estimate.saturating_mul(factor);
+        }
+        if estimate > TYPED_TRACE_ESTIMATE {
+            return Ok(TypedTrace::TooLarge);
+        }
+    }
+    let canceled: Basic = crate::polys::polytools::cancel(&e, &[])?;
+    let (numerator, denominator) = crate::core::expr::as_numer_denom(&canceled)?;
+    let r = SparsePolynomialRing::sympy(QQ, names[1..].to_vec());
+    type E = PolyElement<crate::polys::domains::RationalField>;
+    let in_ring =
+        |f: &Basic| -> PolyResult<Vec<E>> { polynomial_coefficients(f, &t)?.iter().map(|c| r.from_expr(c)).collect() };
+    let (big_n, big_d): (Vec<E>, Vec<E>) = match (in_ring(&numerator), in_ring(&denominator)) {
+        (Ok(big_n), Ok(big_d)) => (big_n, big_d),
+        (Err(PolyError::Value(_)), _) | (_, Err(PolyError::Value(_))) => return Ok(TypedTrace::Other),
+        (Err(error), _) | (_, Err(error)) => return Err(error),
+    };
+    // the monic q
+    let rationals: Vec<Rat> = p.coefficients.iter().filter_map(|c| c.as_rational().cloned()).collect();
+    let monic: Vec<Rat> = rationals.iter().map(|a| a / &rationals[0]).collect();
+    let ground = |a: &Rat| -> PolyResult<E> { r.from_expr(&Basic::from_rational(a.clone())) };
+    let q: Vec<E> = monic.iter().map(ground).collect::<PolyResult<_>>()?;
+    // Newton's power sums p_0, ..., p_(2n - 2) of the monic q
+    let mut sums: Vec<Rat> = vec![Rat::from(n as i64)];
+    for k in 1..(2 * n).saturating_sub(1) {
+        let mut total: Rat = if k <= n {
+            Rat::from(k as i64) * &monic[k]
+        } else {
+            Rat::ZERO
+        };
+        for i in 1..k.min(n + 1) {
+            total += &monic[i] * &sums[k - i];
+        }
+        sums.push(-total);
+    }
+    let big_n: Vec<E> = dup_rem(&dup_strip(&big_n, &r), &q, &r)?;
+    let big_d: Vec<E> = dup_rem(&dup_strip(&big_d, &r), &q, &r)?;
+    if big_d.is_empty() {
+        return Ok(TypedTrace::Other);
+    }
+    let mut columns: Vec<Vec<E>> = Vec::with_capacity(n);
+    let mut power: Vec<E> = big_d;
+    for _ in 0..n {
+        let mut reduced: Vec<E> = dup_rem(&power, &q, &r)?;
+        // low degree first
+        let mut coordinates: Vec<E> = reduced.iter().rev().cloned().collect();
+        coordinates.resize(n, r.zero());
+        columns.push(coordinates);
+        reduced.push(r.zero());
+        power = reduced;
+    }
+    let m: Vec<Vec<E>> = (0..n)
+        .map(|i| columns.iter().map(|column| column[i].clone()).collect())
+        .collect();
+    let mut c: Vec<E> = Vec::with_capacity(n);
+    for k in 0..n {
+        let mut total: E = r.zero();
+        for (i, a) in big_n.iter().rev().enumerate() {
+            if !r.is_zero(a) {
+                total = r.add(&total, &r.mul(a, &ground(&sums[i + k])?));
+            }
+        }
+        c.push(total);
+    }
+    let mut bound: i64 = 1;
+    for i in 0..names.len() - 1 {
+        let degree: i64 = m
+            .iter()
+            .flatten()
+            .chain(&c)
+            .filter(|a| !r.is_zero(a))
+            .map(|a| a.degree_in(i))
+            .max()
+            .unwrap_or(0);
+        bound = bound.saturating_mul((n as i64).saturating_mul(degree).saturating_add(1));
+    }
+    if bound > TYPED_TRACE_TERMS {
+        return Ok(TypedTrace::TooLarge);
+    }
+    let Some((a, b)) = bordered_ratio(&m, &c, &r)? else {
+        return Ok(TypedTrace::Other);
+    };
+    let (top, bottom) = r.cancel(&a, &b);
+    let value_bottom: Basic = xreplace(&r.to_expr(&bottom)?, &back)?;
+    if !proved_nonzero(&value_bottom)? {
+        return Ok(TypedTrace::Other);
+    }
+    Ok(TypedTrace::Found(mul(&[
+        xreplace(&r.to_expr(&top)?, &back)?,
+        pow(&value_bottom, &Basic::negative_one())?,
+    ])?))
+}
+
+/// Whether `e` is proved to be no zero function: a nonzero value at one of a
+/// few rational points (a value which no rounding error decides)
+/// (`_proved_nonzero`).
+fn proved_nonzero(e: &Basic) -> PolyResult<bool> {
+    let mut symbols: Vec<Basic> = e.free_symbols().into_iter().collect();
+    if symbols.is_empty() {
+        return Ok(*e != Basic::zero());
+    }
+    symbols.sort_by_key(symbol_name);
+    for (k, point) in [rat(3, 7), rat(-5, 3), rat(11, 13), rat(-2, 9)].iter().enumerate() {
+        let values: Vec<(Basic, Basic)> = symbols
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let value: Rat = point + rat(i as i64, 17 + k as i64);
+                (s.clone(), Basic::from_rational(value))
+            })
+            .collect();
+        if let Some((re, im)) = crate::numeric::reliable_complex(e, 15, &values) {
+            if re.hypot(im) > 1e-10 {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// The sum of a rational function over the roots of an irreducible `p`:
-/// its trace in `K[t]/(p)` by Newton's sums (`_rational_case`).
+/// its trace in `K[t]/(p)` by Newton's sums. A polynomial with rational
+/// coefficients and a function whose coefficients have subexpressions with
+/// symbols which are not rational (`sqrt(x**2 + 1)`) go through the typed
+/// trace of [`typed_trace`] (not factored); `None` too when that trace is
+/// too large (the sum then stays a `RootSum`) (`_rational_case`).
 fn rational_case(p: &Polynomial, var: &Basic, body: &Basic) -> PolyResult<Option<Basic>> {
     // (the bug: the inverse over the coefficients of an antiderivative of 1/((t**2 - a*t + 1)*sqrt(t**2 + b)) went
     // over 10 GB; the sum over the roots is kept instead)
@@ -457,6 +831,11 @@ fn rational_case(p: &Polynomial, var: &Basic, body: &Basic) -> PolyResult<Option
 const MAX_TRACE_TERMS: usize = 200_000;
 
 fn trace_case(p: &Polynomial, var: &Basic, body: &Basic) -> PolyResult<Option<Basic>> {
+    match typed_trace(p, var, body)? {
+        TypedTrace::Found(value) => return Ok(Some(value)),
+        TypedTrace::TooLarge => return Ok(None),
+        TypedTrace::Other => {}
+    }
     if p.coefficients
         .iter()
         .any(|c| c.preorder().iter().any(|n| n.is_pow() && is_radical_number(n)))
@@ -623,6 +1002,16 @@ fn replaced(e: &Basic, f: Basic, body: Basic, evaluated: bool) -> R {
     }
 }
 
+/// The sum with `replace` applied to its polynomial and to its function,
+/// kept a node, not written in the coefficients as the substitution of the
+/// class writes it: for the numerical values, which take the sum at the
+/// numerical roots (`substituted_node`).
+pub fn substituted_node(e: &Basic, replace: &mut dyn FnMut(&Basic) -> R) -> R {
+    let (f, _, body, _) = parts(e);
+    let (f2, body2) = (replace(f)?, replace(body)?);
+    replaced(e, f2, body2, false)
+}
+
 /// A dummy for the bound variable `var` of the `scope` when a substitution
 /// of `new` for `old` in it would capture the free `var` of `new`; `None`
 /// when nothing is to be renamed (`Basic._without_capture`).
@@ -726,7 +1115,10 @@ pub fn doit(e: &Basic) -> R {
 /// depends on it: at a simple root of `P(t, s)`, `r' = -P_s(r)/P_t(r)`, so the
 /// summand is `f_s - f_t P_s/P_t` (SymPy differentiates the summand only,
 /// sympy/sympy#31179); an unevaluated derivative for a polynomial whose roots
-/// are not simple for a generic `s` (`_eval_derivative_node`).
+/// are not simple for a generic `s`. The sum of a rational function is
+/// written in the coefficients unless that is too large (see
+/// [`typed_trace`]): it stays a sum over the roots then
+/// (`_eval_derivative_node`).
 pub fn derivative(e: &Basic, s: &Basic) -> R {
     use crate::polys::polytools::{cancel, gcd_expr};
     let (f, var, body, t) = parts(e);

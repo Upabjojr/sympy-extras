@@ -205,7 +205,11 @@ impl Residues {
     fn inverse(&self, a: &[u64]) -> Option<Residue> {
         let (p, k) = (self.p, self.k);
         if k == 1 {
-            return if a[0] != 0 { Some(vec![inverse_mod(a[0], p)]) } else { None };
+            return if a[0] != 0 {
+                Some(vec![inverse_mod(a[0], p)])
+            } else {
+                None
+            };
         }
         // the extended Euclidean algorithm on m and a over GF(p), polynomials
         // lowest degree first
@@ -665,8 +669,11 @@ mod tests {
             let f = dup_mul(&polynomial(s, 3), &h, &k);
             let g = dup_mul(&polynomial(s + 20, 4), &h, &k);
             assert_eq!(dup_algebraic_gcd(&f, &g, &k).unwrap(), dup_euclid(&f, &g, &k).unwrap());
-            let int_poly =
-                |s: i64, n: i64| -> Vec<Int> { (0..=n).map(|i| int(6 + (s * 7919 + i * i * 104_729) % 10_007)).collect() };
+            let int_poly = |s: i64, n: i64| -> Vec<Int> {
+                (0..=n)
+                    .map(|i| int(6 + (s * 7919 + i * i * 104_729) % 10_007))
+                    .collect()
+            };
             let h = int_poly(s, s % 4);
             let f = dup_mul(&int_poly(s + 1, 5), &h, &ZZ);
             let g = dup_mul(&int_poly(s + 2, 4), &h, &ZZ);

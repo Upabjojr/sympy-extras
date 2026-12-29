@@ -1175,11 +1175,7 @@ fn is_zero_row<T>(row: &[Vec<T>]) -> bool {
 }
 
 /// The rows reduced modulo `d`, without the zero ones.
-fn reduced_rows<K: Domain>(
-    rows: &Matrix<Poly<K>>,
-    d: &Poly<K>,
-    r: &PolynomialRing<K>,
-) -> PolyResult<Matrix<Poly<K>>> {
+fn reduced_rows<K: Domain>(rows: &Matrix<Poly<K>>, d: &Poly<K>, r: &PolynomialRing<K>) -> PolyResult<Matrix<Poly<K>>> {
     let mut result: Matrix<Poly<K>> = Vec::new();
     for row in rows {
         let row: Vec<Poly<K>> = reduced_row(row, d, r)?;
@@ -1436,11 +1432,7 @@ pub fn hnf_modulo<K: Domain>(
 
 /// The polynomial vector `c` with `c B = v` for `B` upper triangular (the
 /// divisions are exact: `Value` otherwise) (`_solve_triangular`).
-fn solve_triangular<K: Domain>(
-    v: &[Poly<K>],
-    b: &Matrix<Poly<K>>,
-    r: &PolynomialRing<K>,
-) -> PolyResult<Vec<Poly<K>>> {
+fn solve_triangular<K: Domain>(v: &[Poly<K>], b: &Matrix<Poly<K>>, r: &PolynomialRing<K>) -> PolyResult<Vec<Poly<K>>> {
     let mut c: Vec<Poly<K>> = Vec::with_capacity(b.len());
     for j in 0..b.len() {
         let mut s: Poly<K> = v[j].clone();
@@ -1753,11 +1745,7 @@ fn valuations<K: Domain>(
 /// yet known to be maximal, the others being dropped as soon as a step does
 /// not enlarge the order there (Trager's criterion holds locally: the
 /// idealizer is formed factor by factor) (`_maximal_order`).
-fn maximal_order<K: Domain>(
-    curve: &[Poly<K>],
-    r: &PolynomialRing<K>,
-    k: &K,
-) -> PolyResult<(Matrix<Poly<K>>, Poly<K>)> {
+fn maximal_order<K: Domain>(curve: &[Poly<K>], r: &PolynomialRing<K>, k: &K) -> PolyResult<(Matrix<Poly<K>>, Poly<K>)> {
     let n: usize = curve.len() - 1;
     let a_n: &Poly<K> = &curve[0];
     let mut c: Poly<K> = r.one();
@@ -1830,7 +1818,13 @@ fn maximal_order<K: Domain>(
         .map(|row| {
             row.iter()
                 .enumerate()
-                .map(|(j, b)| if b.is_empty() { r.zero() } else { r.mul(b, &powers[n - 1 - j]) })
+                .map(|(j, b)| {
+                    if b.is_empty() {
+                        r.zero()
+                    } else {
+                        r.mul(b, &powers[n - 1 - j])
+                    }
+                })
                 .collect()
         })
         .collect();
@@ -1894,10 +1888,8 @@ mod tests {
                     (0..m as i64)
                         .map(|j| {
                             let t: i64 = 31 * s + 7 * i + 3 * j;
-                            let p: Vec<Rat> = dup_strip(
-                                &[rat(t % 5 - 2, 1), rat(t % 7 - 3, 2), rat(t % 3 - 1, 1)],
-                                &QQ,
-                            );
+                            let p: Vec<Rat> =
+                                dup_strip(&[rat(t % 5 - 2, 1), rat(t % 7 - 3, 2), rat(t % 3 - 1, 1)], &QQ);
                             r.rem(&r.mul(&p, &factors[(t % 4) as usize]), &d).unwrap()
                         })
                         .collect()

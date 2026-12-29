@@ -578,7 +578,8 @@ fn rounded(z: &Complex, prec: usize) -> Complex {
 /// tree of four thousand nodes, six hundred of them different, and its
 /// check against a quadrature substitutes each sample of the parameter in
 /// it. The classes with a substitution of their own (the roots,
-/// `ConditionSet`) keep it; a `Piecewise` has the cases which its conditions
+/// `ConditionSet`) keep it, but for the sums over the roots, which stay
+/// nodes (taken at their numerical roots); a `Piecewise` has the cases which its conditions
 /// leave, the conditions first, by the shared subexpressions too (the bug: a
 /// value which holds off an isolated point of its cell, the one case of a
 /// `Piecewise`, was substituted occurrence by occurrence, half a second a
@@ -605,7 +606,14 @@ pub fn substituted(e: &Basic, rule: &HashMap<Basic, Basic>, done: &mut HashMap<B
             None => crate::core::function::xreplace_evaluated(e, rule),
         };
     }
-    if matches!(e.head(), Head::ComplexRootOf(_) | Head::RootSum | Head::ConditionSet) {
+    if matches!(e.head(), Head::RootSum) {
+        // the sum is taken at its numerical roots: the substitution of the
+        // class writes it in the coefficients, which took a minute a sample
+        // on a sum of degree eight over nested radicals (the derivative of
+        // Trager's antiderivative of sqrt(1 - sqrt(x))/(x**2 - 1))
+        return crate::polys::rootoftools::substituted_node(e, &mut |part| substituted(part, rule, done));
+    }
+    if matches!(e.head(), Head::ComplexRootOf(_) | Head::ConditionSet) {
         return crate::core::function::xreplace_evaluated(e, rule);
     }
     if let Some(found) = done.get(e) {
