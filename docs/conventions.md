@@ -163,6 +163,7 @@ function (see AGENTS.md).
 | [`Eq` with a `CRootOf`](#equality-with-a-crootof) | decided exactly against algebraic numbers | none |
 | [Finite sets of tuples](#finite-sets-of-tuples) | built by `finite_set` (a `PointSet`); `FiniteSet` holds expressions and raises `TypeError` for a tuple; elements of several kinds give a union | `finite_set`, `point_set` |
 | [The domain of `Poly.monic` over `ZZ[a]`](#the-domain-of-polymonic) | `QQ[a]` for a numeric leading coefficient (SymPy: `ZZ(a)`) | build the `Poly` over `ZZ(a)` |
+| [Non-elementary integrals in Riccati solutions](#non-elementary-integrals-in-riccati-solutions) | an integral which Risch's algorithm proves not elementary is tried for a tenth of the time limit | raise `settings.timeout` |
 | [`evalf` of a sum with a closed form](#numerical-values-of-sums-with-a-closed-form) | the closed form evaluated; a summed value has no digit below its error (`0` when it stays below it) | none (a sum inside an expression, `2*Sum(...)`, is summed) |
 | [`acot` and `acoth` of an argument which may be zero](#the-sign-of-the-argument-of-acot-and-acoth) | kept as it is: the sign (and `I` in `acoth`) is taken out of a nonzero argument only | state that the argument is nonzero |
 
@@ -4926,6 +4927,19 @@ An equation with `y` inside an integral is no differential equation in
 0, 1)), x)`, of which only `C1 = -1/2` solves the equation (its
 solutions are `C1*(2*x + 1)`; sympy/sympy#32046 DF3). `dsolve_lie`, and
 so `solve_ode`, return `[]`. A value `y(1)` is a parameter.
+
+### Non-elementary integrals in Riccati solutions
+
+A Riccati equation whose linear equation has a single hyperexponential
+solution `u1` has the general solution with the integral `V` of `W/u1**2`
+(`riccati_ode`); when Risch's algorithm proves `V` not elementary, its
+antiderivative is looked for during a tenth of the time limit only (a
+special function, which the methods that are not heuristic find at once,
+or the unevaluated `Integral`). The heuristic search ran to the time limit
+twice: `y' = y + 2*y**2 + c(x)` of sympy/sympy#32046 DR9 took 65 s under a
+limit of 10 s, it takes 5 s with the same solution. A special-function
+antiderivative found only after a longer search is left as the integral;
+raise `settings.timeout` to find it.
 
 ## Tensors by components (SymPy #32077-#32081)
 

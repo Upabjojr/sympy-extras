@@ -38,6 +38,11 @@ remove public functions. Breaking changes are listed here when they happen.
   it is summed again with the bits it lacks, and is `0` when it stays below
   the error. `Sum((k - 1)/2**k, (k, 0, oo)).evalf()` was
   `-6.70016296167952e-23` (the sum is 0; sympy/sympy#32058 SC1).
+- The Riccati solver tries the integral of the second solution of a
+  linear equation with a single hyperexponential solution for a tenth of
+  the time limit when Risch's algorithm proves it not elementary: the test
+  of sympy/sympy#32046 DR9 took 65 s under a limit of 10 s, it takes about
+  6 s, with the same solution.
 
 ### Diophantine and recurrences, task RB
 

@@ -2,7 +2,8 @@
 inequalities of ``acot(1 - 2*x)``, whose argument vanishes at ``x = 1/2``
 where ``acot(0) = pi/2`` (the core wrote it ``-acot(2*x - 1)``, which is
 ``-pi/2`` there). Every solution set is checked by sampling points inside,
-outside and at its ends with mpmath."""
+outside and at its ends with mpmath. And the time of the Riccati solver on
+an equation whose second solution is a non-elementary integral."""
 from __future__ import annotations
 
 from typing import Callable, Optional
@@ -102,3 +103,33 @@ def test_acoth_inequalities_at_the_zero_of_the_argument() -> None:
             for found in (solve(relation, x), solveset(relation, x, Reals)):
                 assert _check(found, _relation(_acoth, op, c)) > 80
                 assert found.contains(Rational(1, 2)) == False
+
+
+def test_riccati_tries_a_nonelementary_integral_briefly() -> None:
+    # sympy/sympy#32046 DR9: the integral of the second solution, which Risch's algorithm proves not elementary,
+    # was searched for by the heuristic methods up to the time limit, twice (65 s under a limit of 10 s, 6.8 s of
+    # the clock under a limit of 10 s at time scale 1); it is tried for a tenth of the limit, with the same
+    # solution
+    from sympy_extras._timeout import clock
+    from sympy_extras.core import Function
+    from sympy_extras.functions import exp
+    from sympy_extras.core.relational import Eq
+    from sympy_extras.integrals.integral import Integral
+    from sympy_extras.settings import configure
+    from sympy_extras.solvers.first_order import _proved_nonelementary, riccati_ode
+    X = Symbol('X')
+    f = Function('f')(X)
+    C1 = Symbol('C1')
+    c = (-8*X**4 + 18*X**3 + 8*X**2 - 15*X - 19)/(X**2 - 4*X + 4)
+    w = 2*exp(-4*X**2 - 7*X)/(X - 2)**4
+    with configure(timeout=10.0, time_scale=1.0):
+        assert _proved_nonelementary(w, X)
+        assert not _proved_nonelementary(X*exp(X**2), X) and not _proved_nonelementary(1/(X**2 + 1), X)
+        start = clock()
+        found = riccati_ode(f.diff(X) - f - 2*f**2 - c, f)
+        elapsed = clock() - start
+    assert isinstance(found, Eq) and found.lhs == f
+    # the solution of batch 32, term by term (y1 - C1*w/(a*(1 + C1*V)) with a = 2)
+    assert found == Eq(f, (-2*X**2 + 2*X + 3)/(X - 2) - 2*C1*exp(-4*X**2 - 7*X)/(
+        (X - 2)**4*(2*C1*Integral(w, X) + 2))), found
+    assert elapsed < 5
