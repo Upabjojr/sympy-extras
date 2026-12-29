@@ -79,7 +79,7 @@ function (see AGENTS.md).
 | [Degenerate orthogonal coordinates](#degenerate-orthogonal-coordinates) | `ValueError` for a zero tangent vector or scale factor | none |
 | [Class numbers and Hilbert symbols](#class-numbers-and-hilbert-symbols) | wide class number; `p = 0` is the real place | `narrow=True` |
 | [Systems of Diophantine equations](#systems-of-diophantine-equations) | all the solutions as points and families; unresolved inequalities kept as a condition; half-lines over `Naturals0` | none |
-| [Free values of a nonlinear recurrence](#free-values-of-a-nonlinear-recurrence) | constants `C0, C1, ...`, no logarithm taken | give `init` |
+| [Free values of a nonlinear recurrence](#free-values-of-a-nonlinear-recurrence) | constants `C0, C1, ...`, no logarithm taken, principal powers only where right, periodic solutions in `Mod(n, p)`, cosines for Chebyshev maps in `[-2, 2]` | give `init` |
 | [Interlaced solutions of a recurrence](#interlaced-solutions-of-a-recurrence) | indicators of the classes modulo `m` times rising factorials, exact at the integers | none |
 | [Complex hypergeometric solutions of a rational recurrence](#complex-hypergeometric-solutions-of-a-rational-recurrence) | over `QQ(sqrt(D))`, `RisingFactorial(I, n)` | none |
 | [Particular solutions for a d'Alembertian right-hand side](#particular-solutions-for-a-dalembertian-right-hand-side) | nested sums, the innermost closed without parameters | none |
@@ -297,7 +297,10 @@ is not solved instead when that time runs out before its special values
 are all found and solved (`None`): its generic solution may be `0*zoo` at
 a value not reached (known bugs, batch 31: the solution of `a*(a +
 n)*y(n) + (n - a + 2)*(n + a + 2)*y(n + 1) = 2**n` with `y(0) = 1` at `a =
--1`, where it was 0 from `n = 2` on instead of `1/4, 17/60, ...`).
+-1`, where it was 0 from `n = 2` on instead of `1/4, 17/60, ...`). The
+Riccati recurrences and the maps of `solvers/nonlinear_recurrences.py`
+follow the same rule: Newton's map `y(n + 1) = (y(n)**2 + a)/(2*y(n))` has
+the case `Eq(a, 0)`, where its general formula is `0/0`, or no answer.
 
 A case is made only where the closed form after it fails: `summation` drops
 a case at a point whose value the later branches have there, after checking
@@ -756,19 +759,48 @@ the parameters.
 
 ### Free values of a nonlinear recurrence
 
-`rsolve` solves a multiplicative recurrence `y(n + m) = c*y(n)**e_0*...*y(n +
-m - 1)**e_(m-1)` as `y(0)**E_0(n)*...*c**W(n)`, with integer exponents found
-by a linear recurrence: no logarithm is taken, so the values may be negative
-or complex. A Riccati recurrence `y(n + 1) = (a*y(n) + b)/(c*y(n) + d)` is
-solved through the linear recurrence of `u` with `c*y(n) + d = u(n + 1)/u(n)`.
-Without initial values the free values are the constants `C0, C1, ...`: the
-values `y(0), ..., y(m - 1)`, and for a system of linear recurrences the
-values of its lower shifts in the order of the functions. A recurrence whose
-least shift is above `y(n)` is not solved, as `y(0)` would be free in a
-different sense (see above).
+`rsolve` solves the nonlinear recurrences by the methods of
+`solvers/nonlinear_recurrences.py`, in this order: periodic autonomous
+recurrences, multiplicative ones, Riccati ones, autonomous maps conjugate to
+powers or Chebyshev polynomials. Without initial values the free values are
+the constants `C0, C1, ...`: the values `y(0), ..., y(m - 1)`, and for a
+system of linear recurrences the values of its lower shifts in the order of
+the functions. A value given at an index `m` or above gives `None` (it would
+have to be solved for). A recurrence whose least shift is above `y(n)` is not
+solved, as `y(0)` would be free in a different sense (see above).
+
+- **Periodic solutions** are written `Piecewise((y(0), Eq(Mod(n, p), 0)),
+  ..., (y(p - 1), True))`, also when another method would give a closed form
+  (`y(n + 1) = 1/y(n)` is `C0**((-1)**n)` as a multiplicative recurrence, and
+  a Möbius map of order 3 a quotient of powers of cube roots of unity).
+- **No logarithm is taken**: a multiplicative recurrence `y(n + m) =
+  c(n)*y(n)**e_0*...` with integer exponents is solved as
+  `y(0)**E_0(n)*...*C(n)` with integer exponents, so the values may be
+  negative or complex. With other rational exponents the powers are the
+  principal ones, and the solution is returned only when it is right: at
+  the first order with `|e| < 1` and the factors of `c(n)` positive (the
+  argument of `y(n)` stays in `(-pi, pi]`, so `y(n + 1) = sqrt(y(n))` is
+  `C0**(2**(-n))` for every complex `C0`), or when the initial values given
+  are positive numbers; `y(n + 1) = y(n)**(3/2)` without initial values gives
+  `None`. A factor of `c(n)` which is no power of a constant base is
+  written as a `Product` of its powers.
+- **Riccati recurrences** with a solution `p` free of `n` are solved through
+  `y = p + 1/v`; when the substitution fails at an integer `n >= 0` (a zero of
+  `a*d - b*c`, or of `c` for the second order linearisation) the solution
+  starts after it and the first values are cases `Eq(n, k)`: `y(n + 1) =
+  (n*y(n) + 1)/(y(n) + n)` is `C0`, `1/C0`, then 1.
+- **The iterates of a map conjugate to a Chebyshev polynomial** are written
+  with a cosine, `2*cos(k**n*acos(w/2))`, when the conjugate initial value
+  `w` is a real number in `[-2, 2]`, and with the powers `t**(k**n) +
+  t**(-k**n)`, `t + 1/t = w`, otherwise; both are right for every value.
+  An initial value at which the closed form is undefined though the
+  sequence is (a fixed point or a 2-cycle which the conjugacy sends to
+  infinity) gets a case `Eq(C0, value)`; isolated values of the parameters
+  at which the closed form fails or the map degenerates (Newton's map
+  `(y**2 + a)/(2*y)` at `a = 0`) get cases too.
 
 ```python
->>> from sympy_extras.core import Eq, Function, Symbol
+>>> from sympy_extras.core import Eq, Function, Rational, Symbol, sqrt
 >>> from sympy_extras.solvers.rsolve import rsolve
 >>> index = Symbol('n')
 >>> seq = Function('y')
@@ -776,6 +808,16 @@ different sense (see above).
 2**(2**n)*3**(2**n - 1)
 >>> rsolve(Eq(seq(index + 1), (2*seq(index) + 1)/(seq(index) + 2)), seq(index))
 (3**n*C0 + 3**n + C0 - 1)/(3**n*C0 + 3**n - C0 + 1)
+>>> rsolve(Eq(seq(index + 1), -1/(seq(index) + 1)), seq(index))
+Piecewise((C0, Eq(Mod(n, 3), 0)), (-1/(C0 + 1), Eq(Mod(n, 3), 1)), ((-C0 - 1)/C0, True))
+>>> rsolve(Eq(seq(index + 1), sqrt(seq(index))), seq(index))
+C0**(2**(-n))
+>>> rsolve(Eq(seq(index + 1), seq(index)**Rational(3, 2)), seq(index)) is None
+True
+>>> rsolve(Eq(seq(index + 1), 2*seq(index)**2 - 1), seq(index), [Rational(1, 2)])
+cos(2**n*pi/3)
+>>> rsolve(Eq(seq(index + 1), 2*seq(index)**2 - 1), seq(index), [2])
+(2 - sqrt(3))**(2**n)/2 + (sqrt(3) + 2)**(2**n)/2
 
 ```
 

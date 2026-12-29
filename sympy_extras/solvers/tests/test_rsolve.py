@@ -57,7 +57,7 @@ def test_multiplicative() -> None:
     assert_values(general, iterate(lambda v, i: c*v[-1]**3, [Symbol('C0')], 4))
     # not of this form
     assert rsolve_multiplicative(Eq(y(n + 1), y(n)**2 + 1), y(n)) is None
-    assert rsolve_multiplicative(Eq(y(n + 1), n*y(n)**2), y(n)) is None
+    assert rsolve_multiplicative(Eq(y(n + 1), y(n)**2*(y(n) + 1)), y(n)) is None
     assert rsolve(Eq(y(n + 1), y(n)**2 + 1), y(n)) is None
 
 

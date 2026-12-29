@@ -8,6 +8,46 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Diophantine and recurrences, task RB
+
+- `solvers/nonlinear_recurrences.py` (new): the nonlinear methods of `rsolve`
+  (`rsolve_nonlinear`), `rsolve_multiplicative` and `rsolve_riccati` moved
+  there from `solvers/rsolve.py` (still importable from it):
+  - `rsolve_periodic`: autonomous rational recurrences all of whose
+    solutions are periodic, found by iterating the map on symbols (Möbius
+    maps of finite order, Lyness' `y(n + 2) = (y(n + 1) + 1)/y(n)`, Todd's
+    recurrence), as a `Piecewise` in `Mod(n, p)`;
+  - `rsolve_map`, `iterate_map`: `y(n + 1) = f(y(n))` with `f` rational of
+    degree two or more conjugate to `z**k`, `z**(-k)` or a Chebyshev
+    polynomial up to sign (exceptional points; the affine conjugacy of a
+    polynomial computed from its coefficients): `y(n)**2 - 2`, `2*y(n)**2 -
+    1`, `T_k`, the logistic map at `r = 4` (cosines) and `r = 2`, Newton's
+    iteration for `sqrt(a)`; the initial values at which the closed form is
+    undefined get cases `Eq(C0, value)`, the parameters cases of their own;
+  - `rsolve_multiplicative`: coefficients `c(n)` depending on `n` (powers
+    `b**g(n)` by linear recurrences of the exponents, other factors as
+    products of powers, `y(n)*y(n + 1) = r(n)` by products over the even and
+    the odd indices) and rational exponents (principal powers, only where
+    they are right: first order with `|e| < 1`, or positive initial values);
+  - `rsolve_riccati`: a solution free of `n` (the Bernoulli case `b = 0`)
+    gives a first order linear recurrence, solved by products and sums when
+    `rsolve_linear` does not (`2**n` coefficients); the first values up to a
+    zero of `a*d - b*c` (or of `c`) are cases `Eq(n, k)` (the solution of
+    `y(n + 1) = y(n)/(n*y(n) + 1)` had the constant `C1 = -y(0)/2` instead
+    of `C0 = y(0)`); cases for the values of the parameters at which the
+    map degenerates.
+- `rsolve`: an equation which is linear once `y(n + m)` is written as one
+  cancelled fraction goes to `rsolve_linear`; behaviour changes: periodic
+  solutions are now `Piecewise` in `Mod(n, p)` (`y(n + 1) = -1/(y(n) + 1)`
+  was a quotient of powers of cube roots of unity, `y(n + 1) = 1/y(n)` was
+  `C0**((-1)**n)`), and an initial value at an index `>= m` gives `None`
+  instead of being ignored. Conventions in `docs/conventions.md`.
+- Merged onto master after the limits round: the cases of the parameters of
+  a Riccati recurrence or a map give `None` when their time runs out before
+  they are all decided, as `rsolve_linear` since the known bugs, batch 31
+  (Newton's map `(y(n)**2 + a)/(2*y(n))` was returned without its case
+  `Eq(a, 0)`, `0/0` there).
+
 ### Fixed (SymPy #32055, group F)
 
 Limits at infinity, Gruntz's algorithm, `limit_seq` and limits at finite
