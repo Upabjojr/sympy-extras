@@ -7902,6 +7902,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 "factored_arguments" => mr::with_factored_arguments(&a[1]).map_err(e)?,
                 "takes_time" => sympy_extras_core::core::logic::boolean(mr::takes_time(&a[1])),
                 "legendre_reduction" => sympy_extras_core::core::logic::boolean(mr::legendre_reduction(&a[1])),
+                "combined_hypergeometric" => mr::combined_hypergeometric(&a[1]).map_err(e)?,
                 "principal_polylogarithms" => mr::principal_polylogarithms(&a[1]).map_err(e)?,
                 _ => mr::checked_tidy(&a[1], a[2].args(), &a[3], shared().as_ref()).map_err(e)?,
             }
@@ -8229,6 +8230,38 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 "dominant" => ls::dominant(&a[1], &a[2]).map_err(e)?.unwrap_or_else(none),
                 "collected_by_constants" => ls::collected_by_constants(&a[1], &a[2]).map_err(e)?,
                 "angle_sums_expanded" => ls::angle_sums_expanded(&a[1], &a[2]).map_err(e)?,
+                // (class_forms, expr, n) -> Tuple(Tuple(node, period, Tuple(the forms at the residues)), ...)
+                "class_forms" => {
+                    let mut found: Vec<Basic> = Vec::new();
+                    let forms =
+                        sympy_extras_core::series::sequenceclasses::class_forms(&a[1], &a[2], &Default::default())
+                            .map_err(e)?;
+                    for form in forms {
+                        let mut values: Vec<Basic> = Vec::new();
+                        for j in 0..i64::try_from(&form.period()).unwrap_or(0) {
+                            values.push(form.at(j).map_err(e)?);
+                        }
+                        found.push(Basic::new(
+                            Head::Tuple,
+                            vec![
+                                form.node().clone(),
+                                Basic::integer(form.period()),
+                                Basic::new(Head::Tuple, values),
+                            ],
+                        ));
+                    }
+                    Basic::new(Head::Tuple, found)
+                }
+                "dense_oscillations" => sympy_extras_core::core::logic::boolean(
+                    sympy_extras_core::series::sequenceclasses::dense_oscillations(&a[1], &a[2]).map_err(e)?,
+                ),
+                "exact_number_forms" => {
+                    sympy_extras_core::series::sequencenumbers::exact_number_forms(&a[1], &a[2]).map_err(e)?
+                }
+                "number_equivalents" => sympy_extras_core::series::sequencenumbers::number_equivalents(&a[1], &a[2])
+                    .map_err(e)?
+                    .unwrap_or_else(none),
+                "bell_shifts" => sympy_extras_core::series::sequencenumbers::bell_shifts(&a[1], &a[2]).map_err(e)?,
                 // (gamma_quotient_sum, f, n, start, prec) -> the real part as a rational number, or NONE
                 "gamma_quotient_sum" => {
                     let start: i64 = a[3].to_string().parse().unwrap_or(1);
@@ -8812,7 +8845,8 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             // (almkvist_zeilberger | reduction_telescoper | chyzak, f, x, t, NONE, NONE, o1, o2) ->
             // Tuple(Tuple(a_j), certificate) | NONE; (annihilators, f, x, t, ...) -> Tuple(Tuple(L_x),
             // Tuple(L_t)) | NONE; (hermite_reduce, p, q, x, t | NONE, ...) -> Tuple(g, r);
-            // (holonomic_ode | holonomic_integral | reduction_integral | dfinite_integral, f, x, a, b, t,
+            // (holonomic_ode | reduction_ode | dfinite_ode | holonomic_integral | reduction_integral |
+            // dfinite_integral, f, x, a, b, t,
             // Tuple(assumptions), _) -> Eq | Tuple(value, condition) | NONE
             use sympy_extras_core::integrals::{dfinite as df, reduction as rd, telescoping as ts};
             let none = || sympy_extras_core::core::Symbol::new("NONE", &[]).0;
@@ -8854,6 +8888,12 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     let (f, x, lo, hi, t) = (&a[1], &a[2], &a[3], &a[4], &a[5]);
                     match name {
                         "holonomic_ode" => ts::holonomic_ode(f, x, lo, hi, t, &assumptions, "I")
+                            .map_err(e)?
+                            .unwrap_or_else(none),
+                        "reduction_ode" => rd::reduction_ode(f, x, lo, hi, t, &assumptions, "I")
+                            .map_err(e)?
+                            .unwrap_or_else(none),
+                        "dfinite_ode" => df::dfinite_ode(f, x, lo, hi, t, &assumptions, "I")
                             .map_err(e)?
                             .unwrap_or_else(none),
                         "holonomic_integral" => cv(ts::holonomic_integral(f, x, lo, hi, t, &assumptions).map_err(e)?),
@@ -9956,13 +9996,15 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     b(ad::quick_shape(&a[1], &a[2]).map_err(e)?),
                     b(ad::by_parts_shape(&a[1], &a[2]).map_err(e)?),
                 ]),
+                "arctangent_shape" => b(ad::arctangent_shape(&a[1], &a[2]).map_err(e)?),
                 "select" => ad::select_branch(&a[1], &a[2], &a[3], &a[4], &[])
                     .map_err(e)?
                     .unwrap_or_else(none),
                 "generic" => ad::generic_antiderivative(&a[1], &a[2]).map_err(e)?,
                 "continuous" => b(ad::continuous_at(&a[1], &a[2], &a[3], &[], false).map_err(e)?),
                 "continuous_generic" => b(ad::continuous_at(&a[1], &a[2], &a[3], &[], true).map_err(e)?),
-                "limit" => ad::one_sided_limit(&a[1], &a[2], &a[3], &a[4].to_string(), &[])
+                // (limit, F, x, point, direction[, assumption, ...])
+                "limit" => ad::one_sided_limit(&a[1], &a[2], &a[3], &a[4].to_string(), &a[5..])
                     .map_err(e)?
                     .unwrap_or_else(none),
                 "cancelled" => ad::cancelled_logarithms(&a[1], &a[2]).map_err(e)?,

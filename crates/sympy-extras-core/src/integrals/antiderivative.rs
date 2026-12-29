@@ -399,7 +399,31 @@ fn linear(argument: &Basic, x: &Basic) -> PolyResult<bool> {
 /// root `c*sqrt(A + B*sin(u))` (or with `cos`) with `B = +-A` of the half-angle
 /// formula (`quick_shape`).
 pub fn quick_shape(f: &Basic, x: &Basic) -> PolyResult<bool> {
-    Ok(elementary_polynomial(f, x)? || by_parts_shape(f, x)? || error_function_shape(f, x)? || half_angle_shape(f, x)?)
+    Ok(elementary_polynomial(f, x)?
+        || by_parts_shape(f, x)?
+        || error_function_shape(f, x)?
+        || half_angle_shape(f, x)?
+        || arctangent_shape(f, x)?)
+}
+
+/// Whether `f` is a polynomial in `x` plus a polynomial in `x` times `atan` of a
+/// linear argument, whose antiderivative comes by parts at once (known bugs,
+/// batch 31: `pi/2 - atan(x)`, the integrand of `atan(1/(x - c))` over `(0, 1)`
+/// at `c = 0`, spent 10 s on the Mellin route before the antiderivative)
+/// (`_arctangent_shape`).
+pub fn arctangent_shape(f: &Basic, x: &Basic) -> PolyResult<bool> {
+    let mut nodes: Vec<Basic> = atoms_where(f, &is_application);
+    nodes.retain(|node| node.has(x));
+    if nodes.len() != 1 || !nodes[0].is_function(Function::Atan) || !linear(&nodes[0].args()[0], x)? {
+        return Ok(false);
+    }
+    let e: Basic = fresh("e", &[]);
+    let substituted: Basic = xreplace(f, &[(nodes[0].clone(), e.clone())])?;
+    if !is_polynomial_in(&substituted, &[x.clone(), e.clone()]) {
+        return Ok(false);
+    }
+    let slope: Basic = crate::core::function::diff(&substituted, &[(e.clone(), 1)])?;
+    Ok(crate::core::function::diff(&slope, &[(e, 1)])? == zero())
 }
 
 /// Whether the half-angle method of [`super::indefinite`] integrates `f` (the

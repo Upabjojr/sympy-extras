@@ -273,6 +273,13 @@ pub fn tidy(value: &Basic, assumptions: &[Basic], condition: &Basic, shared: Opt
             }
         }
     }
+    if has_head(&result, &is_hyper) {
+        // (a sum of hypergeometric functions of one argument which is one)
+        let current: Basic = result.clone();
+        if let Some(combined) = within(&|| combined_hypergeometric(&current))? {
+            result = combined;
+        }
+    }
     let current: Basic = result.clone();
     if let Some(simpler) = within(&|| simplify(&crate::simplify::gammasimp::gammasimp(&current)?))? {
         if size(&simpler) <= size(&result) {
@@ -489,6 +496,210 @@ fn logarithms_at_roots(value: &Basic) -> bool {
         && !has_head(value, &|n| {
             matches!(n.head(), Head::Function(_)) && !matches!(func(n), Some(F::Log | F::Atan | F::Abs))
         })
+}
+
+/// The highest power of the argument which a coefficient of a combined
+/// hypergeometric function may have (`_MAX_ARGUMENT_POWER`).
+const MAX_ARGUMENT_POWER: i64 = 4;
+
+fn is_hyper(e: &Basic) -> bool {
+    matches!(e.head(), Head::Hyper)
+}
+
+/// The coefficient of `z**k` in `hyper(ap, bq, z)` (`_series_term`).
+fn series_term(ap: &[Basic], bq: &[Basic], k: &Basic) -> R {
+    use crate::functions::combinatorial::factorials::{factorial, rf};
+    let rising = |parameters: &[Basic]| -> R {
+        let symbols: Vec<Basic> = parameters.iter().map(|a| rf(a, k)).collect::<PolyResult<_>>()?;
+        mul_all(&symbols)
+    };
+    d2(&d2(&rising(ap)?, &rising(bq)?)?, &factorial(k)?)
+}
+
+/// A part of a sum of hypergeometric functions: `constant*z**power` times
+/// `hyper(ap, bq, z)`, or alone without parameters.
+struct HyperPart {
+    constant: Basic,
+    power: i64,
+    parameters: Option<(Vec<Basic>, Vec<Basic>)>,
+}
+
+/// `value`, a sum of hypergeometric functions of one argument `z` times
+/// constants and powers of `z` (and of such powers alone), as one
+/// hypergeometric function when the series of the sum is one: its coefficient
+/// of `z**k` is a hypergeometric term in `k`, the sum of those of the parts,
+/// which differ from one of them by rational factors (parameters which differ
+/// by integers). The parameters of the sum come from the linear factors of that
+/// rational function; the coefficients of the first powers, where the parts
+/// begin, are compared exactly. The function is then expanded by
+/// [`crate::simplify::hyperexpand::hyperexpand`]. `value` itself otherwise
+/// (known bugs, batch 30: the integral of `sin(a*sqrt(x**2 + b**2))/sqrt(x**2 +
+/// b**2)` over `(0, oo)` came as `pi*(2*1F2(-1/2; 1/2, 1; -a**2*b**2/4) -
+/// a**2*b**2*1F2(1/2; 3/2, 2; -a**2*b**2/4))/4`, which is
+/// `pi*besselj(0, a*b)/2`) (`combined_hypergeometric`).
+pub fn combined_hypergeometric(value: &Basic) -> R {
+    use crate::core::expr::PolynomialKind;
+    use crate::functions::special::hyper::{hyper, hyper_ap, hyper_bq};
+    let cancel = |e: &Basic| -> R { crate::polys::polytools::cancel(e, &[]) };
+    let unchanged = || -> R { Ok(value.clone()) };
+    let nodes: Vec<Basic> = atoms_of(value, &is_hyper);
+    if nodes.len() < 2 {
+        return unchanged();
+    }
+    let z: Basic = nodes[0].args()[2].clone();
+    let symbols = z.free_symbols();
+    if symbols.is_empty() || nodes.iter().any(|node| node.args()[2] != z) {
+        return unchanged();
+    }
+    // the parts: (constant, power of z, parameters or None for a power of z alone)
+    let mut parts: Vec<HyperPart> = Vec::new();
+    for term in terms(&crate::core::function::expand_default(value)?) {
+        let (found, others): (Vec<Basic>, Vec<Basic>) = factors(&term).into_iter().partition(is_hyper);
+        if found.len() > 1 || others.iter().any(|f| has_head(f, &is_hyper)) {
+            return unchanged();
+        }
+        let coefficient: Basic = match found.first() {
+            Some(function) => d2(&term, function)?,
+            None => term.clone(),
+        };
+        let mut free: Option<(Basic, i64)> = None;
+        for j in 0..=MAX_ARGUMENT_POWER {
+            let constant: Basic = cancel(&d2(&coefficient, &pw(&z, &int(j))?)?)?;
+            if constant.free_symbols().is_disjoint(&symbols) {
+                free = Some((constant, j));
+                break;
+            }
+        }
+        let Some((constant, power)) = free else {
+            return unchanged();
+        };
+        parts.push(HyperPart {
+            constant,
+            power,
+            parameters: found
+                .first()
+                .map(|function| (hyper_ap(function).to_vec(), hyper_bq(function).to_vec())),
+        });
+    }
+    let lowest: i64 = parts.iter().map(|part| part.power).min().unwrap_or(0);
+    // (the first of the parts of the lowest power, as Python's min)
+    let reference = parts
+        .iter()
+        .filter_map(|part| part.parameters.as_ref().map(|parameters| (part.power, parameters)))
+        .min_by_key(|(power, _)| *power);
+    let Some((first, (ap, bq))) = reference else {
+        return unchanged();
+    };
+    if first != lowest {
+        return unchanged();
+    }
+    let k: Basic =
+        crate::core::symbol::Dummy::new("k", &[(Predicate::integer, true), (Predicate::nonnegative, true)]).0;
+    let t_reference: Basic = series_term(ap, bq, &k)?;
+    // the coefficient of z**(k + lowest) over that of the reference, for k beyond the powers alone
+    let mut ratio: Basic = int(0);
+    for part in &parts {
+        let Some((ap, bq)) = &part.parameters else {
+            continue;
+        };
+        let shifted: Basic = series_term(ap, bq, &a2(&k, &int(lowest - part.power))?)?;
+        let quotient: Basic = crate::simplify::gammasimp::gammasimp(&d2(&shifted, &t_reference)?)?;
+        if crate::core::expr::polynomial_like(&quotient, std::slice::from_ref(&k), PolynomialKind::Rational)
+            != Some(true)
+        {
+            return unchanged();
+        }
+        ratio = a2(&ratio, &m2(&part.constant, &quotient)?)?;
+    }
+    let ratio: Basic = cancel(&ratio)?;
+    if ratio == int(0) {
+        return unchanged();
+    }
+    let (numerator, denominator) = crate::core::expr::as_numer_denom(&ratio)?;
+    let (mut upper, mut lower): (Vec<Basic>, Vec<Basic>) = (ap.clone(), bq.clone());
+    let mut scale: Basic = int(1);
+    for (polynomial, into_upper) in [(numerator, true), (denominator, false)] {
+        let (leading, found) = match crate::polys::polytools::factor_list(&polynomial, std::slice::from_ref(&k)) {
+            Ok(found) => found,
+            Err(PolyError::Polys(..) | PolyError::HeuristicGCDFailed(_) | PolyError::Value(_)) => return unchanged(),
+            Err(PolyError::NotImplemented(m)) if !m.starts_with(crate::error::NOT_PORTED_PREFIX) => return unchanged(),
+            Err(e) => return Err(e),
+        };
+        scale = if into_upper {
+            m2(&scale, &leading)?
+        } else {
+            d2(&scale, &leading)?
+        };
+        for (factor, multiplicity) in found {
+            let slope: Basic = crate::core::function::derivative(&factor, &k)?;
+            if slope.has(&k) || slope == int(0) {
+                return unchanged();
+            }
+            let root: Basic = cancel(&crate::core::add::sub(&d2(&factor, &slope)?, &k)?)?;
+            if root.has(&k)
+                || is(&root, Predicate::zero) != Some(false)
+                || (yes(&root, Predicate::integer) && yes(&root, Predicate::nonpositive))
+            {
+                return unchanged();
+            }
+            let count: Option<i64> = multiplicity
+                .as_rational()
+                .filter(|m| m.is_int())
+                .and_then(|m| i64::try_from(&crate::numbers::numer(m)).ok());
+            let Some(count) = count else {
+                return unchanged();
+            };
+            for _ in 0..count {
+                // k + r = r*(r + 1)_k/(r)_k
+                let step: Basic = m2(&slope, &root)?;
+                let next: Basic = a2(&root, &int(1))?;
+                if into_upper {
+                    scale = m2(&scale, &step)?;
+                    upper.push(next);
+                    lower.push(root.clone());
+                } else {
+                    scale = d2(&scale, &step)?;
+                    lower.push(next);
+                    upper.push(root.clone());
+                }
+            }
+        }
+    }
+    for e in upper.clone() {
+        if let Some(j) = lower.iter().position(|b| *b == e) {
+            lower.remove(j);
+            if let Some(i) = upper.iter().position(|a| *a == e) {
+                upper.remove(i);
+            }
+        }
+    }
+    // the coefficients from z**lowest on: the formula against the parts added up
+    let highest: i64 = parts.iter().map(|part| part.power).max().unwrap_or(0);
+    for m in 0..highest - lowest + 3 {
+        let mut direct: Vec<Basic> = Vec::new();
+        for part in &parts {
+            let at: i64 = m - (part.power - lowest);
+            match &part.parameters {
+                Some((ap, bq)) if at >= 0 => direct.push(m2(&part.constant, &series_term(ap, bq, &int(at))?)?),
+                None if at == 0 => direct.push(part.constant.clone()),
+                _ => {}
+            }
+        }
+        let formula: Basic = m2(&scale, &series_term(&upper, &lower, &int(m))?)?;
+        if cancel(&crate::core::add::sub(&add_all(&direct)?, &formula)?)? != int(0) {
+            return unchanged();
+        }
+    }
+    let combined: Basic = mul_all(&[scale, pw(&z, &int(lowest))?, hyper(&upper, &lower, &z)?])?;
+    let expanded: Option<Basic> = attempt(timeout().map(|t| t / 8.0), || {
+        crate::simplify::hyperexpand::hyperexpand(
+            &combined,
+            false,
+            crate::simplify::hyperexpand::Rewrite::Default,
+            None,
+        )
+    })?;
+    Ok(expanded.unwrap_or(combined))
 }
 
 /// [`tidy`] with a safety net: the tidied value when it cannot be told
@@ -1391,4 +1602,27 @@ fn mellin_terms(
         return Ok(None);
     }
     Ok(Some(ConditionalValue::new(value, condition)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `2*1F2(-1/2; 1/2, 1; -w**2/4) - w**2*1F2(1/2; 3/2, 2; -w**2/4)` is
+    /// `2*besselj(0, w)`.
+    #[test]
+    fn hypergeometric_functions_of_one_argument() {
+        use crate::functions::special::hyper::hyper;
+        let w: Basic = crate::core::symbol::Symbol::new("w", &[(Predicate::positive, true)]).0;
+        let square: Basic = pw(&w, &int(2)).unwrap();
+        let z: Basic = d2(&neg(&square).unwrap(), &int(4)).unwrap();
+        let half: Basic = Basic::half();
+        let first: Basic = hyper(&[neg(&half).unwrap()], &[half.clone(), int(1)], &z).unwrap();
+        let lower: Basic = d2(&int(3), &int(2)).unwrap();
+        let second: Basic = hyper(&[half], &[lower, int(2)], &z).unwrap();
+        let value: Basic =
+            crate::core::add::sub(&m2(&int(2), &first).unwrap(), &m2(&square, &second).unwrap()).unwrap();
+        assert_eq!(combined_hypergeometric(&value).unwrap().to_string(), "2*besselj(0, w)");
+        assert_eq!(combined_hypergeometric(&first).unwrap(), first);
+    }
 }

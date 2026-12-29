@@ -955,8 +955,11 @@ pub fn chyzak(
     Ok(None)
 }
 
-/// The linear differential equation satisfied by `Integral(F, (x, a, b))`
-/// (`dfinite_ode`).
+/// The linear differential equation satisfied by `Integral(F, (x, a, b))`, the
+/// boundary values of the certificate taken as limits under the assumptions,
+/// the range cut where the certificate may be discontinuous inside it (as in
+/// [`crate::integrals::telescoping::holonomic_ode`]); `None` when no telescoper
+/// is found or a limit is not finite (the integral diverges) (`dfinite_ode`).
 pub fn dfinite_ode(
     f: &Basic,
     x: &Basic,

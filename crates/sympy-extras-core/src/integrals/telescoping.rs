@@ -1020,8 +1020,22 @@ fn boundary(g: &Basic, x: &Basic, point: &Basic, direction: &str, assumptions: &
     }))
 }
 
-/// `sum_j a_j I^(j) = [G]_a^b`, `None` when a boundary value is not finite
-/// (`_equation`).
+/// The points of `(a, b)`, sorted, where the certificate `G` may be
+/// discontinuous (its poles, the zeros of the arguments of its logarithms, ...:
+/// [`crate::integrals::antiderivative::discontinuities`]); none when they cannot
+/// be placed, a position depending on the parameter (the value then holds where
+/// the integral converges, as documented) (`_cuts`).
+fn cuts(g: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions: &[Basic]) -> PolyResult<Vec<Basic>> {
+    let found: Option<Option<Vec<Basic>>> =
+        attempt(|| crate::integrals::antiderivative::discontinuities(g, x, a, b, assumptions))?;
+    Ok(found.flatten().unwrap_or_default())
+}
+
+/// `sum_j a_j I^(j) = [G]_a^b` (the boundary values as limits, the range cut at
+/// the points inside it where `G` may be discontinuous and the one-sided limits
+/// taken there), `None` when one of them is not finite: the integral then
+/// diverges (the bug, sympy/sympy#32047 HA6: `t/(1 - x)**2` over `(0, 2)` was
+/// `-2*t`, the certificate taken at the ends only) (`_equation`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn equation(
     coefficients: &[Basic],
@@ -1033,12 +1047,19 @@ pub(crate) fn equation(
     assumptions: &[Basic],
     name: &str,
 ) -> R2 {
-    let (Some(upper), Some(lower)) = (
-        boundary(g, x, b, "-", assumptions)?,
-        boundary(g, x, a, "+", assumptions)?,
-    ) else {
-        return Ok(None);
-    };
+    let mut ends: Vec<Basic> = vec![a.clone()];
+    ends.extend(cuts(g, x, a, b, assumptions)?);
+    ends.push(b.clone());
+    let mut total: Basic = Basic::zero();
+    for pair in ends.windows(2) {
+        let (Some(upper), Some(lower)) = (
+            boundary(g, x, &pair[1], "-", assumptions)?,
+            boundary(g, x, &pair[0], "+", assumptions)?,
+        ) else {
+            return Ok(None);
+        };
+        total = add(&[total, upper, neg(&lower)?])?;
+    }
     let f: Basic = function_of(name, t)?;
     let mut terms: Vec<Basic> = Vec::new();
     for (j, c) in coefficients.iter().enumerate() {
@@ -1048,12 +1069,19 @@ pub(crate) fn equation(
     Ok(Some(crate::core::relational::rel(
         RelOp::Eq,
         &operator,
-        &simplify(&sub(&upper, &lower)?)?,
+        &simplify(&total)?,
     )))
 }
 
-/// The linear differential equation satisfied by `Integral(F, (x, a, b))`
-/// (`holonomic_ode`).
+/// The linear differential equation satisfied by `Integral(F, (x, a, b))`, with
+/// the boundary values taken as limits under the assumptions; `None` when no
+/// telescoper is found or a boundary limit is not finite. The range is cut at
+/// the points inside it where the certificate `R F` may be discontinuous (its
+/// poles, the zeros of the arguments of its logarithms), with one-sided limits
+/// there: an infinite one means that the integral diverges, and gives `None`
+/// (`definite_integral` gives `oo` or `-oo` for it); a point whose position
+/// against the range depends on the parameter is not cut, the equation holding
+/// where the integral converges (see `docs/conventions.md`) (`holonomic_ode`).
 pub fn holonomic_ode(f: &Basic, x: &Basic, a: &Basic, b: &Basic, t: &Basic, assumptions: &[Basic], name: &str) -> R2 {
     let Some(telescoper) = almkvist_zeilberger(f, x, t, 4, 0)? else {
         return Ok(None);

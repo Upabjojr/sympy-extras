@@ -3212,7 +3212,8 @@ fn infinite_product(node: &Basic, n: &Basic) -> OptR {
     if !limit_inf(&upper, n)?.is_some_and(|bound| matches!(bound.head(), Head::Infinity)) {
         return Ok(None);
     }
-    let j: Basic = crate::core::symbol::Dummy::new("j", &[(Predicate::integer, true), (Predicate::nonnegative, true)]).0;
+    let j: Basic =
+        crate::core::symbol::Dummy::new("j", &[(Predicate::integer, true), (Predicate::nonnegative, true)]).0;
     let shifted: Basic = subs(f, &k, &a2(&lower, &j)?)?;
     let step: Basic = s2(&shifted, &Basic::one())?;
     if is(&shifted, Predicate::positive) != Some(true)
@@ -3223,8 +3224,11 @@ fn infinite_product(node: &Basic, n: &Basic) -> OptR {
     if convergent(&s2(f, &Basic::one())?, &k, &lower)? != Some(true) {
         return Ok(None);
     }
-    let whole: Basic = Basic::new(Head::Tuple, vec![k, lower, Basic::oo()]);
-    Ok(Some(crate::concrete::expr_with_limits::product_(f, &[whole])?))
+    Ok(Some(crate::concrete::expr_with_limits::node(
+        Head::Product,
+        f,
+        &[(k, lower, Basic::oo())],
+    )?))
 }
 
 /// `e` with the convergent products of [`infinite_product`] which are factors
@@ -3285,7 +3289,11 @@ fn powers_of_a_parity(e: &Basic) -> R {
             continue;
         }
         let positive: Basic = pw(&crate::core::mul::neg(base)?, exponent)?;
-        let value: Basic = if even { positive } else { crate::core::mul::neg(&positive)? };
+        let value: Basic = if even {
+            positive
+        } else {
+            crate::core::mul::neg(&positive)?
+        };
         rules.insert(node.clone(), value);
     }
     if rules.is_empty() {
@@ -3609,4 +3617,43 @@ fn limit_seq_of(expr: &Basic, n: Option<&Basic>, trials: usize, depth: usize) ->
         }
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sequence(source: &dyn Fn(&Basic) -> R) -> Option<String> {
+        let n: Basic =
+            crate::core::symbol::Symbol::new("n", &[(Predicate::integer, true), (Predicate::positive, true)]).0;
+        limit_seq(&source(&n).unwrap(), Some(&n), 5)
+            .unwrap()
+            .map(|found| found.to_string())
+    }
+
+    /// `frac(n/2)` takes the values 0 and 1/2, `sin(2**n)` has no limit found.
+    #[test]
+    fn oscillations_on_the_classes() {
+        let half = |n: &Basic| crate::functions::elementary::integers::frac(&m2(&Basic::half(), n)?);
+        assert_eq!(sequence(&half).as_deref(), Some("AccumBounds(0, 1/2)"));
+        let power = |n: &Basic| crate::functions::elementary::trigonometric::sin(&pw(&Basic::int(2), n)?);
+        assert_eq!(sequence(&power), None);
+    }
+
+    /// `(n**n/n!)**(1/n)` tends to `E` (it was `oo`).
+    #[test]
+    fn root_by_consecutive_terms() {
+        let root = |n: &Basic| {
+            let factorial: Basic = crate::functions::combinatorial::factorials::factorial(n)?;
+            pw(&d2(&pw(n, n)?, &factorial)?, &pw(n, &Basic::negative_one())?)
+        };
+        assert_eq!(sequence(&root).as_deref(), Some("E"));
+    }
+
+    #[test]
+    fn simpler_forms_of_numbers() {
+        let root: Basic = pw(&Basic::int(5), &Basic::half()).unwrap();
+        let denominator: Basic = s2(&m2(&Basic::int(2), &Basic::golden_ratio()).unwrap(), &Basic::one()).unwrap();
+        assert_eq!(tidy_number(&d2(&root, &denominator).unwrap()).unwrap(), Basic::one());
+    }
 }

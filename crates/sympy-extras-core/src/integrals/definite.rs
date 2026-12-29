@@ -37,6 +37,8 @@ pub use integrands::set_integral;
 pub use orders::absolute_value_orders;
 
 type R = PolyResult<Basic>;
+/// Substitutions of symbols, for [`xr`].
+type Rules = Vec<(Basic, Basic)>;
 
 /// The precision of the checks: mpmath's `workdps(20)`.
 const PREC: usize = 70;
@@ -4891,7 +4893,14 @@ impl Integrator {
         Ok(true)
     }
 
+    /// `atan(u) + atan(1/u)` written `pi/2` where `u` is positive on the range
+    /// (`-pi/2` where negative): `(atan(x**(1/3)) + atan(x**(-1/3)))*log(x)/(x**2
+    /// + 1)` over `(0, oo)` is `pi/2*log(x)/(x**2 + 1)`, which is 0 (Maxima's
+    /// `rtestint` 75). On a finite range `atan(1/u)` alone, `u` a polynomial of
+    /// one sign there, is written `pi/2 - atan(u)` (`-pi/2 - atan(u)`)
+    /// (`_arctangent_pairs`).
     fn arctangent_pairs(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> R {
+        use crate::core::expr::{polynomial_like, PolynomialKind};
         use crate::core::relational as rl;
         if !has_any_function(f, &[Function::Atan]) {
             return Ok(f.clone());
@@ -4935,11 +4944,41 @@ impl Integrator {
             }
             Ok(node.clone())
         };
-        replace_where(
+        let paired: Basic = replace_where(
             f,
             &|n: &Basic| n.is_add() && has_any_function(n, &[Function::Atan]),
             &pairs_of,
-        )
+        )?;
+        if infinite(a) || infinite(b) {
+            return Ok(paired);
+        }
+        let reciprocal = |node: &Basic| -> bool {
+            if !node.is_function(Function::Atan) {
+                return false;
+            }
+            let argument: &Basic = &node.args()[0];
+            argument.is_pow()
+                && argument.args()[1] == Basic::negative_one()
+                && argument.args()[0].has(x)
+                && polynomial_like(&argument.args()[0], std::slice::from_ref(x), PolynomialKind::Polynomial)
+                    == Some(true)
+        };
+        let complement = |node: &Basic| -> R {
+            // (known bugs, batch 31) atan(1/u) of a polynomial u of one sign on a finite range: pi/2 - atan(u) (or
+            // -pi/2 - atan(u)), bounded terms which the antiderivatives take at once: atan(1/x) over (0, 1), the
+            // case c = 0 of atan(1/(x - c)), spent 10 s on the Mellin route, beyond the budget of the case
+            let u: &Basic = &node.args()[0].args()[0];
+            let inside: Basic = subs(u, x, &m2(&int(orientation), &signed)?)?;
+            let half_pi: Basic = d2(&Basic::pi(), &int(2))?;
+            if is(&inside, Predicate::positive) == Some(true) {
+                return s2(&half_pi, &apply(Function::Atan, std::slice::from_ref(u))?);
+            }
+            if is(&inside, Predicate::negative) == Some(true) {
+                return s2(&ng(&half_pi)?, &apply(Function::Atan, std::slice::from_ref(u))?);
+            }
+            Ok(node.clone())
+        };
+        replace_where(&paired, &reciprocal, &complement)
     }
 
     fn quick_antiderivative(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic, depth: usize) -> OptCV {
@@ -6398,14 +6437,62 @@ impl Integrator {
         Ok(None)
     }
 
+    /// The integral by the theorems on Meijer G-functions, with their
+    /// convergence condition (`_meijer_value`).
     fn meijer_value(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> OptCV {
-        let Some((value, condition)) = crate::integrals::meijerint::meijerint_definite(f, x, a, b)? else {
+        let (forward, back) = self.signed_parameters(f, x, a, b)?;
+        let found = crate::integrals::meijerint::meijerint_definite(
+            &xr(f, &forward)?,
+            x,
+            &xr(a, &forward)?,
+            &xr(b, &forward)?,
+        )?;
+        let Some((value, condition)) = found else {
             return Ok(None);
         };
         if is_false_b(&condition) {
             return Ok(None);
         }
-        Ok(Some(ConditionalValue::new(value, condition)))
+        if back.is_empty() {
+            return Ok(Some(ConditionalValue::new(value, condition)));
+        }
+        Ok(Some(ConditionalValue::new(xr(&value, &back)?, xr(&condition, &back)?)))
+    }
+
+    /// The parameters of `f`, `a` and `b` whose properties (`real`, `positive`,
+    /// `integer`, ...) follow from the assumptions with dummies carrying them,
+    /// and the substitution back (Python returns the replaced `f`, `a` and `b`
+    /// with the latter): the theorems on Meijer G-functions read the assumptions
+    /// of the symbols only (the bug: the integral of `sin(a*sqrt(x**2 +
+    /// b**2))/sqrt(x**2 + b**2)` over `(0, oo)` under `a > 0` and `b > 0` was
+    /// unevaluated, `pi*besselj(0, a*b)/2` for positive symbols)
+    /// (`_with_signed_parameters`).
+    fn signed_parameters(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyResult<(Rules, Rules)> {
+        let mut forward: Rules = Vec::new();
+        let mut back: Rules = Vec::new();
+        let statements: &[Basic] = &self.assumptions;
+        let mut parameters: Vec<Basic> = parameters_of(f, x, a, b);
+        parameters.retain(Basic::is_symbol);
+        if statements.is_empty() || parameters.is_empty() {
+            return Ok((forward, back));
+        }
+        let mentioned: BTreeSet<Basic> = statements.iter().flat_map(Basic::free_symbols).collect();
+        let refiner =
+            crate::assumptions::refine::Refiner::new(crate::assumptions::ask::facts_of(statements, None, &parameters)?);
+        for s in parameters {
+            if !mentioned.contains(&s) {
+                continue;
+            }
+            let Some(dummy) = refiner.dummy_for(&s)? else {
+                continue;
+            };
+            if dummy.symbol_facts() == s.symbol_facts() {
+                continue;
+            }
+            forward.push((s.clone(), dummy.clone()));
+            back.push((dummy, s));
+        }
+        Ok((forward, back))
     }
 
     fn endpoint_value(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> OptCV {

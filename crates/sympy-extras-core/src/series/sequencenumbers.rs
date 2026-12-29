@@ -329,3 +329,39 @@ fn equivalents(e: &Basic, n: &Basic) -> OptR {
     }
     Ok(None)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::functions::combinatorial::numbers::{bell, bernoulli, euler};
+
+    fn index_symbol() -> Basic {
+        crate::core::symbol::Symbol::new("n", &[(Predicate::integer, true), (Predicate::positive, true)]).0
+    }
+
+    #[test]
+    fn shifts_of_bell_numbers() {
+        let n: Basic = index_symbol();
+        let later: Basic = bell(&add(&[n.clone(), int(2)]).unwrap(), None).unwrap();
+        let e: Basic = div(&later, &bell(&n, None).unwrap()).unwrap();
+        assert_eq!(bell_shifts(&e, &n).unwrap().to_string(), "n**2/LambertW(n)**2");
+        // in a sum the equivalents are not enough
+        assert_eq!(number_equivalents(&add(&[e, int(1)]).unwrap(), &n).unwrap(), None);
+    }
+
+    #[test]
+    fn exact_and_asymptotic_forms() {
+        let n: Basic = index_symbol();
+        let twice: Basic = mul(&[int(2), n.clone()]).unwrap();
+        let exact: Basic = exact_number_forms(&bernoulli(&twice, None).unwrap(), &n).unwrap();
+        assert_eq!(
+            exact.to_string(),
+            "2*(-1)**(n + 1)*factorial(2*n)*zeta(2*n)/(2*pi)**(2*n)"
+        );
+        let quotient: Basic = div(&euler(&twice, None).unwrap(), &factorial(&twice).unwrap()).unwrap();
+        assert_eq!(
+            number_equivalents(&quotient, &n).unwrap().unwrap().to_string(),
+            "(-1)**n*2**(2*n + 2)*pi**(-2*n - 1)"
+        );
+    }
+}

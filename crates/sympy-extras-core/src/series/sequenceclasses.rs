@@ -789,4 +789,16 @@ mod tests {
         assert_eq!(forms[0].at(0).unwrap(), Basic::zero());
         assert_eq!(forms[0].at(1).unwrap(), Basic::half());
     }
+
+    #[test]
+    fn density_of_the_values() {
+        use crate::functions::elementary::trigonometric::sin;
+        let n: Basic =
+            crate::core::symbol::Symbol::new("n", &[(Predicate::integer, true), (Predicate::positive, true)]).0;
+        let dense = |argument: Basic| dense_oscillations(&sin(&argument).unwrap(), &n).unwrap();
+        assert!(dense(pow(&n, &Basic::int(2)).unwrap()));
+        assert!(dense(pow(&n, &Basic::half()).unwrap()));
+        assert!(!dense(mul(&[Basic::pi(), n.clone(), Basic::half()]).unwrap()));
+        assert!(!dense(pow(&Basic::int(2), &n).unwrap()));
+    }
 }
