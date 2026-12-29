@@ -8,6 +8,34 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Integration round, task T4 (logarithmic parts of algebraic integrals)
+
+- Trager's algorithm writes the logarithms of residues which are the roots
+  of an irreducible polynomial of degree three or more as a sum over those
+  roots, `RootSum(R(t), Lambda(t, t*log(v(t, x, y))/k))`, computed once
+  over the field of a generic root (new module
+  `sympy_extras.integrals.logsums`). `1/((x**3 + x + 1)*sqrt(x**2 + 1))`,
+  `1/((x**3 - 2)*sqrt(x**2 + 1))`, `x/((x**4 - 2)*sqrt(x**2 + 1))` and
+  `sqrt(x**2 + 1)/(x**4 + 1)` had no answer (30 to 60 s spent on closed
+  forms of the residues) and are now integrated in a fraction of a
+  second; `1/((x**2 - 2)*sqrt(x**2 + x + 1))` was written with nested
+  square roots. Rational, quadratic, binomial and V4/C4 quartic residues
+  stay explicit; `rootsum=True`/`False` on `trager_antiderivative`,
+  `trager_reduce`, `curve_antiderivative` and `curve_reduce` (native and
+  SymPy faces of the first two) forces either form (docs/conventions.md).
+- The explicit logarithms with complex coefficients of real integrands are
+  written in real form: `-I*log((-I*x + sqrt(x**4 + x**2 + 1))/(x**2 +
+  1))/2` is now `-atan(x/sqrt(x**4 + x**2 + 1))/2`.
+- On a general curve the logarithms over a field of residues of degree
+  three or more without short radicals are written as their mean over the
+  conjugates of its generator; a generator without expression (Kauers'
+  example 2 on the curve, a field of degree eight) gave no answer and now
+  gives that sum.
+- `RootSum.diff` of a summand with algebraic functions of the variable
+  (`sqrt(x**2 + 1)`) computes the trace over polynomials (fraction-free
+  elimination) instead of an inverse over `EX`: more than five minutes to
+  0.1 s for a sum over six roots.
+
 ### Fixed (known bugs, batch 34)
 
 - The native `solveset` takes a bare expression as the equation `expr =

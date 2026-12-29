@@ -23,8 +23,8 @@ form:
   factor `R` are written explicitly when `\deg R \le 2`, or when `R` is an
   even quartic `a z^4 + b z^2 + c` whose roots generate a field of degree
   four (Galois group `V_4` or `C_4`: `a c` or `a c (b^2 - 4 a c)` a
-  square), whose roots are written with two square roots; a sum over the
-  roots of every other factor. ``rootsum=True`` writes a sum for every
+  square), whose roots are written with two square roots, or a binomial
+  `a z^d + c`; a sum over the roots of every other factor. ``rootsum=True`` writes a sum for every
   factor of degree two or more, ``rootsum=False`` the explicit form always
   (the closed forms of the roots, which may not exist);
 - the **number field of a generic root** (:func:`root_field`) written in
@@ -95,7 +95,7 @@ from sympy_extras.polys.polyclasses import DensePoly
 from sympy_extras.polys.rootoftools import RootSum
 
 __all__ = ['rootsum_form', 'rootsum_choice', 'written_explicitly', 'root_field', 'trace', 'trace_of_fraction',
-           'element_expr', 'poly_expr', 'logarithm_sum', 'smallest_scaling']
+           'element_expr', 'poly_expr', 'expression_sum', 'logarithm_sum', 'smallest_scaling']
 
 #: an element of a number field: its coordinates in the powers of the
 #: generator, highest first
@@ -144,10 +144,12 @@ def written_explicitly(T: Sequence[Fraction], choice: Optional[bool]) -> bool:
     coefficients, highest degree first) are written explicitly in a
     logarithmic part rather than summed over: always for a linear ``T`` or
     with ``choice`` ``False``; never with ``choice`` ``True``; otherwise
-    (``None``) when ``deg T <= 2`` or ``T`` is an even quartic ``a z**4 +
-    b z**2 + c`` whose roots generate a field of degree four (``a*c`` or
-    ``a*c*(b**2 - 4*a*c)`` a square: the Galois groups ``V4`` and ``C4``,
-    the roots written with two square roots).
+    (``None``) when the roots have short closed forms: ``deg T <= 2``, a
+    binomial ``a z**d + c`` (the roots ``(-c/a)**(1/d)`` times the roots of
+    unity), or an even quartic ``a z**4 + b z**2 + c`` whose roots
+    generate a field of degree four (``a*c`` or ``a*c*(b**2 - 4*a*c)`` a
+    square: the Galois groups ``V4`` and ``C4``, the roots written with two
+    square roots).
 
     >>> from fractions import Fraction as Q
     >>> from sympy_extras.integrals.logsums import written_explicitly
@@ -155,6 +157,8 @@ def written_explicitly(T: Sequence[Fraction], choice: Optional[bool]) -> bool:
     True
     >>> written_explicitly([Q(1), Q(0), Q(-2), Q(0), Q(-1)], None)  # +-sqrt(1 +- sqrt(2)): degree 8
     False
+    >>> written_explicitly([Q(1), Q(0), Q(0), Q(0), Q(0), Q(0), Q(3)], None)  # binomial
+    True
     >>> written_explicitly([Q(1), Q(0), Q(-2)], True)
     False
     """
@@ -163,7 +167,7 @@ def written_explicitly(T: Sequence[Fraction], choice: Optional[bool]) -> bool:
         return True
     if choice is True:
         return False
-    if d == 2:
+    if d == 2 or all(c == 0 for c in T[1:-1]):
         return True
     if d == 4 and T[1] == 0 and T[3] == 0:
         a, b, c = Fraction(T[0]), Fraction(T[2]), Fraction(T[4])
@@ -339,6 +343,34 @@ def smallest_scaling(polys: list[DensePoly[Number]], K: AlgebraicField) -> list[
     return best
 
 
+def expression_sum(T: Sequence[Fraction], t: Symbol, body: Expr) -> Expr:
+    """``RootSum(T(t), Lambda(t, body))``, the sum of ``body`` over the
+    roots ``t`` of ``T`` (rational coefficients, highest first), the
+    polynomial with integer coprime coefficients and a positive leading
+    one.
+
+    >>> from fractions import Fraction as Q
+    >>> from sympy_extras.core import Symbol
+    >>> from sympy_extras.functions import log
+    >>> from sympy_extras.integrals.logsums import expression_sum
+    >>> t, x = Symbol('t'), Symbol('x')
+    >>> expression_sum([Q(1, 2), Q(0), Q(1, 3), Q(1)], t, t**2*log(x - t))
+    RootSum(3*t**3 + 2*t + 6, Lambda(t, t**2*log(-t + x)))
+    """
+    common = 1
+    for c in T:
+        common = math.lcm(common, Fraction(c).denominator)
+    integers = [int(Fraction(c) * common) for c in T]
+    content = 0
+    for a in integers:
+        content = math.gcd(content, a)
+    if integers[0] < 0:
+        content = -content
+    n = len(integers) - 1
+    polynomial = add(*[mul(Integer(a // content), pow(t, Integer(n - i))) for i, a in enumerate(integers) if a])
+    return RootSum(polynomial, Lambda(t, body), t)
+
+
 def logarithm_sum(T: Sequence[Fraction], t: Symbol, scale: Rational, argument: Expr) -> Expr:
     """``RootSum(T(t), Lambda(t, scale*t*log(argument)))``, the sum of
     ``scale*t*log(argument)`` over the roots ``t`` of ``T`` (rational
@@ -352,15 +384,4 @@ def logarithm_sum(T: Sequence[Fraction], t: Symbol, scale: Rational, argument: E
     >>> logarithm_sum([Q(1, 2), Q(0), Q(1, 3), Q(1)], t, Rational(1), x - t)
     RootSum(3*t**3 + 2*t + 6, Lambda(t, t*log(-t + x)))
     """
-    common = 1
-    for c in T:
-        common = math.lcm(common, Fraction(c).denominator)
-    integers = [int(Fraction(c) * common) for c in T]
-    content = 0
-    for a in integers:
-        content = math.gcd(content, a)
-    if integers[0] < 0:
-        content = -content
-    n = len(integers) - 1
-    polynomial = add(*[mul(Integer(a // content), pow(t, Integer(n - i))) for i, a in enumerate(integers) if a])
-    return RootSum(polynomial, Lambda(t, mul(scale, t, log(argument))), t)
+    return expression_sum(T, t, mul(scale, t, log(argument)))

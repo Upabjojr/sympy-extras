@@ -113,7 +113,10 @@ def test_a_generator_without_expression_is_given_one() -> None:
     K = result.residue_field
     assert isinstance(K, AlgebraicField) and result.nonelementary is False
     assert K.degree == 8 and K.alpha_expr.free_symbols
-    assert curve_antiderivative(f, x) is None
+    # with the explicit form forced, no answer; by default (since the
+    # integration round of 2026-12-29, task T4) the mean over the
+    # conjugates of the generator, a RootSum
+    assert curve_antiderivative(f, x, rootsum=False) is None
     theta = Dummy('theta')
     F = result.elementary_part(theta)
     assert theta in F.free_symbols and F.count(Log) == len(result.logs) >= 1

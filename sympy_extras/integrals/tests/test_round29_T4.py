@@ -21,6 +21,7 @@ from sympy_extras.core.function import Lambda, diff
 from sympy_extras.functions import log, sqrt
 from sympy_extras.functions.elementary.exponential import Log
 from sympy_extras.functions.elementary.trigonometric import Atan
+from sympy_extras.integrals.curves import curve_antiderivative, integrate_on_curve
 from sympy_extras.integrals.definite import _numeric_function
 from sympy_extras.integrals.logsums import rootsum_choice, rootsum_form, written_explicitly
 from sympy_extras.integrals.trager import is_nonelementary_algebraic, trager_antiderivative, trager_reduce
@@ -205,3 +206,55 @@ def test_the_derivative_of_a_sum_of_logarithms_of_algebraic_functions() -> None:
             total += r / 2 * (dN / N - 1 / G)
         value = reliable_complex(d, 25, {x: Rational(1, 3)})
         assert value is not None and abs(value - complex(total)) < 1e-15
+
+
+def test_a_field_of_residues_without_generator_expression_on_a_curve() -> None:
+    # Kauers' example 2 on the general curve: the residues generate a field
+    # of degree eight whose generator is not real and not in radicals; the
+    # native integrator gave no answer (None); now the mean of the
+    # logarithmic part over the conjugates of the generator, a RootSum
+    f = sqrt(x**2 + 1) / (x**4 + 1)
+    result = integrate_on_curve(f, x)
+    assert result.residue_field.degree == 8 and result.summed()
+    F = attempt(lambda: curve_antiderivative(f, x), 60)
+    assert F is not None and isinstance(F, RootSum) and F.fun.expr.count(Log) == len(result.logs)
+    _differentiates_back(F, f)
+    # (a logarithm of the sum crosses its branch cut near x = -0.3)
+    _matches_quadrature(F, f, [(Rational(0), Rational(3)), (Rational(-3), Rational(-1, 2))])
+    # the explicit form forced: no expression, no answer
+    assert curve_antiderivative(f, x, rootsum=False) is None
+
+
+def test_short_radicals_stay_explicit_on_a_curve() -> None:
+    # residues in the field of the roots of t**6 + 1/3888 (a binomial):
+    # explicit logarithms with cube roots, as before; forced into a sum
+    f = 1 / ((x**3 - 2) * (x**3 + 1)**Rational(1, 3))
+    result = integrate_on_curve(f, x)
+    assert result.residue_field.degree == 6 and not result.summed()
+    explicit = result.elementary_part()
+    assert not explicit.has(RootSum)
+    with rootsum_form(True):
+        assert result.summed()
+        summed = result.elementary_part()
+    assert isinstance(summed, RootSum)
+    _differentiates_back(summed, f)
+    assert abs(_increase(explicit, Rational(2), Rational(3)) - _increase(summed, Rational(2), Rational(3))) < 1e-12
+    # (the explicit form, logarithms with complex coefficients, jumps by an
+    # imaginary constant on the other interval; the sum is real there)
+    _matches_quadrature(summed, f, [(Rational(2), Rational(3)), (Rational(-1, 2), Rational(1))])
+
+
+def test_the_remainder_summed_over_the_conjugates() -> None:
+    # (the remainder of a sum over the conjugates is its mean over them:
+    # here the remainder has rational coefficients, and the mean, by the
+    # trace over the field of the residues, is the remainder itself)
+    f = 1 / ((x**2 + x + 1) * sqrt(x**3 + 2))
+    result = integrate_on_curve(f, x)
+    assert result.residue_field.degree == 2 and result.remainder is not None
+    h = result.remainder_expr()
+    with rootsum_form(True):
+        assert result.summed()
+        h_summed = result.remainder_expr()
+    for point in _POINTS:
+        value = reliable_complex(h - h_summed, 20, {x: point})
+        assert value is not None and abs(value) < 1e-15
