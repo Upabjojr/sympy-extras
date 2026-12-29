@@ -409,16 +409,21 @@ def limited_integrate_on_curve(g: Expr, etas: Sequence[Expr], x: Symbol) -> Opti
     True
     """
     try:
-        return _limited(g, [third_kind_part(eta, x) for eta in etas], x)
+        return _limited(g, [third_kind_part(eta, x) for eta in etas], x, {})
     except _Refused as e:
         raise NotImplementedError(str(e)) from None
 
 
-def _limited(g: Expr, parts: Sequence[Optional[tuple[Expr, Expr]]], x: Symbol
-             ) -> Optional[tuple[Expr, list[Expr]]]:
+def _limited(g: Expr, parts: Sequence[Optional[tuple[Expr, Expr]]], x: Symbol,
+             cache: dict[Expr, Optional[tuple[Expr, Expr]]]) -> Optional[tuple[Expr, list[Expr]]]:
     """The limited integration problem with the third-kind parts of the
-    parameters given."""
-    own = third_kind_part(g, x)
+    parameters given (those of ``g`` kept in ``cache``: the recursion asks
+    for some twice, and the integral bases are the expensive part)."""
+    if g in cache:
+        own = cache[g]
+    else:
+        own = third_kind_part(g, x)
+        cache[g] = own
     if own is None:
         # the integral of g is not elementary, and a solution would make it so
         return None
@@ -534,6 +539,7 @@ class _Tower:
         self.etas: Final[list[Expr]] = etas
         self.parts: Final[list[tuple[Expr, Expr]]] = parts
         self.zero: Final[_Exponents] = (0,) * len(nodes)
+        self.cache: Final[dict[Expr, Optional[tuple[Expr, Expr]]]] = {}
         self.handle_first: Final[str] = handle_first
         self.conds: Final[str] = conds
 
@@ -549,7 +555,7 @@ class _Tower:
         and ``g`` polynomials in the first ``level`` functions, or
         ``None`` when there is none (proved)."""
         if level == 0:
-            limited = _limited(g.get(self.zero, _ZERO), [self.parts[j] for j in parameters], self.x)
+            limited = _limited(g.get(self.zero, _ZERO), [self.parts[j] for j in parameters], self.x, self.cache)
             if limited is None:
                 return None
             b, numbers = limited
