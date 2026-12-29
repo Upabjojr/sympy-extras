@@ -1892,6 +1892,57 @@ log((sqrt(x + exp(x) + 1) - 1)/(sqrt(x + exp(x) + 1) + 1))
 2*atan(sqrt(x + log(x) - 1))
 >>> risch_integrate(exp(x) + sqrt(x + exp(x)), x)
 exp(x) + Integral(sqrt(x + exp(x)), x)
+```
+
+### Exponentials of algebraic functions in the Risch algorithm
+
+`risch_integrate` integrates `exp`, `sin`, `cos`, `sinh`, `cosh` and
+`tan` of algebraic functions on the curve of the radicals
+(`integrals/risch/algebraic_exponential.py`). The choices:
+
+- **Order of the methods.** One radicand rational in `x`
+  (`sqrt(x**3 + 1)`) goes to the curve first, before the changes of
+  variable of `risch/algebraic.py`, so that the answers are written with
+  the radical itself (`exp(sqrt(x**2 + 1))`, not Euler's parameter);
+  several radicands or nested ones (`sqrt(x) + sqrt(x + 1)`,
+  `sqrt(1 + sqrt(x))`) go to the changes of variable first, whose curve
+  is cheaper (the integral basis of a nested radical takes a minute). The
+  verdict is the same either way.
+- **Real forms.** A real integrand gets a real answer: the coefficients of
+  `exp(I*V)` and `exp(-I*V)` are conjugate and are written back as
+  `cos(V)` and `sin(V)`, those of `exp(V)` and `exp(-V)` from `sinh` and
+  `cosh` as `cosh(V)` and `sinh(V)`; the logarithmic term of `tan(V)` is
+  `log(tan(V)**2 + 1)`, not `-2*log(cos(V))`.
+- **Constant exponents.** The numbers `E` and `exp(c)` (`exp(sqrt(x) +
+  1)` reaches the algorithm as `E*exp(sqrt(x))`) are read as exponentials
+  of the constants `1` and `c`, not as constants of the field, which has
+  only rational numbers (and `I`): exponents differing by a rational
+  number are integrated apart, their `exp(c)` being linearly independent
+  over the algebraic numbers, and the answer keeps the factor
+  (`E*(2*sqrt(x**3 + 1)/3 - 2/3)*exp(sqrt(x**3 + 1))`). When the
+  algebraic part has several such factors and two of its pieces are not
+  elementary (`E*x/sqrt(x**3 + 1) + x/sqrt(x**3 + 1)`, next to an
+  exponential), nothing is answered (`NotImplementedError`): a
+  combination with transcendental coefficients is not proved not
+  elementary. One such piece is enough for a proof.
+- **Exponentials of `atanh`.** `exp(k*atanh(u))`, `k` an integer, is
+  rewritten as `(1 + u)**(k/2)*(1 - u)**(-k/2)` (the same function at
+  every point with the principal powers; `((1 + u)/(1 - u))**(k/2)`
+  differs from it for `u > 1`), so the answer is written with these
+  radicals, in Trager's complex logarithmic form. Other rational `k` are
+  not rewritten (roots of index four or more of two radicands, on which
+  the algebraic integrators spend a minute before refusing).
+- **What a `NonElementaryIntegral` holds.** The components proved not
+  elementary (one Risch differential equation without solution in the
+  function field, or Trager's verdict on the part without exponential);
+  the rest is integrated. A part which is undecided makes the whole
+  integral undecided.
+
+```python
+>>> risch_integrate(exp(sqrt(x**2 + 1))*x/sqrt(x**2 + 1), x)
+exp(sqrt(x**2 + 1))
+>>> risch_integrate(x**2*sinh(sqrt(x**3 + 1)), x)
+2*sqrt(x**3 + 1)*cosh(sqrt(x**3 + 1))/3 - 2*sinh(sqrt(x**3 + 1))/3
 
 ```
 
@@ -2335,6 +2386,8 @@ exchanged). The transform variable is taken positive.
 >>> w, p = Symbol('w', positive=True), Symbol('p', positive=True)
 >>> sine_transform(exp(-p*t), t, w)
 (sqrt(2)*w/(sqrt(pi)*(p**2 + w**2)), True)
+
+```
 
 ```
 

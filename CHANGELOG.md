@@ -33,6 +33,29 @@ remove public functions. Breaking changes are listed here when they happen.
   which the core writes `-atan(u**2)`, was not recognised. It gives
   `-2*x*sqrt(-tan(x)) + ...`.
 
+### Integration round, task A3
+
+- `risch_integrate` integrates exponentials, sines, cosines, hyperbolic
+  functions and tangents of algebraic functions on curves of any genus
+  (new module `integrals/risch/algebraic_exponential.py`): the Risch
+  differential equation `b' + V' b = a` is solved in the function field
+  of the radicals, by linear algebra in the space of its pole bounds, so
+  that no solution proves the integral not elementary (Liouville;
+  Bronstein, sections 5.1, 5.9 and 5.10). `x**2*exp(sqrt(x**3 + 1))`,
+  `x**2*sin(sqrt(x**3 + 1))`, `x**2*tan(sqrt(x**3 + 1))/sqrt(x**3 + 1)`
+  and `x**2/(sqrt(x**3 + 1)*(tan(sqrt(x**3 + 1))**2 + 1))` are integrated,
+  and `x*exp(sqrt(x**3 + 1))`, `exp(x)/sqrt(x**3 + 1)`,
+  `exp(sqrt(x))/sqrt(x**3 + 1)` and `tan(sqrt(x**3 + 1))` are proved not
+  elementary; they raised `NotImplementedError` ("Couldn't find an
+  elementary transcendental extension"). On a conic the answer is written
+  with the radical: `exp(sqrt(x**2 + 1))*x/sqrt(x**2 + 1)` gives
+  `exp(sqrt(x**2 + 1))`, not the expression in Euler's parameter.
+  `exp(atanh(x))`, `x*exp(atanh(x**2))` (an integer multiple of `atanh`)
+  are integrated as the radicals `(1 + u)**(k/2)*(1 - u)**(-k/2)`; they
+  raised `NotImplementedError` ("Cannot integrate over algebraic
+  extensions"). Parameters, logarithms and radicals of transcendental
+  functions are not handled by it.
+
 ### Fixed (known bugs, batch 34)
 
 - The native `solveset` takes a bare expression as the equation `expr =

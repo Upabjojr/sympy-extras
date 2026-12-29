@@ -877,6 +877,40 @@ True
 
 ```
 
+Exponentials and tangents of algebraic functions
+(`risch/algebraic_exponential.py`, original): when the radicals are of
+functions of `x` only, on a curve of any genus (`exp(sqrt(x**3 + 1))`,
+`sin(sqrt(x**3 + 1))`, `tan(sqrt(x**3 + 1))`), the integrand is a Laurent
+polynomial in the exponentials `exp(V)` (`sin`, `cos`, `sinh`, `cosh`
+through `exp(±I*V)`), or a polynomial in one `tan(V)` over a power of
+`1 + tan(V)**2`, with coefficients in the function field `E` of the curve.
+Its integral is elementary exactly when each Risch differential equation
+`b' + V' b = a_V` has a solution `b` in `E` and the part without
+exponential has an elementary integral (Bronstein, sections 5.1 and 5.9);
+the equation is solved by linear algebra in the space of its pole bounds
+(an integral basis normal at infinity), so that no solution proves the
+integral not elementary. For `tan(V)` the polynomial reduction leaves
+`r1*tan(V) + r0`, elementary only when `r1/(2 V')` is a constant (the
+term `log(tan(V)**2 + 1)`), and the poles at `tan(V) = ±I` need the
+solutions of `c' - 2*I*j*V' c = alpha` (Bronstein, section 5.10).
+Answers of real integrands are written with `cos` and `sin` (`cosh` and
+`sinh`). `exp(k*atanh(u))`, `k` an integer, is the algebraic function
+`(1 + u)**(k/2)*(1 - u)**(-k/2)` at every point and is integrated as such.
+Parameters, logarithms and exponentials inside the radicals are not
+handled here.
+
+```python
+>>> risch_integrate(3*x**2*exp(sqrt(x**3 + 1))/(2*sqrt(x**3 + 1)), x)
+exp(sqrt(x**3 + 1))
+>>> risch_integrate(x**2*sin(sqrt(x**3 + 1)), x)
+-2*sqrt(x**3 + 1)*cos(sqrt(x**3 + 1))/3 + 2*sin(sqrt(x**3 + 1))/3
+>>> risch_integrate(x**2*tan(sqrt(x**3 + 1))/sqrt(x**3 + 1), x)
+log(tan(sqrt(x**3 + 1))**2 + 1)/3
+>>> [isinstance(risch_integrate(f, x), NonElementaryIntegral) for f in (x*exp(sqrt(x**3 + 1)), tan(sqrt(x**3 + 1)))]
+[True, True]
+
+```
+
 ## Indefinite integration (`sympy_extras.integrals.indefinite`)
 
 `indefinite_integral(f, x)` is the antiderivative by the typed methods
