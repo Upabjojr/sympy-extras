@@ -512,6 +512,9 @@ sympy_extras/
         curves.py            Trager's algorithm on an arbitrary curve: several or nested radicals through a primitive element, the change of variable x = N + 1/z, Hermite reduction in a normal integral basis, residues by Puiseux expansions, the logarithmic part by linear algebra
                              (native: the native function fields, Puiseux expansions, number fields and cancel)
         curves_sympy.py      the SymPy face of curves (the field of the residues as SymPy's, CRootOf), used by trager_sympy
+        curves_torsion.py    Trager's torsion test: class numbers of the reductions of a curve modulo good primes (zeta
+                             function from the places over GF(p**k), fields by Zech logarithms), the bound on the torsion
+                             order of the Jacobian used by curves (native)
         summability.py       summable_integral, oscillatory_tail: Abel, Cesàro and Gaussian means of divergent
                              oscillatory integrals (native: the native limits; the regularised integrals by definite)
         summability_sympy.py the SymPy face of summability

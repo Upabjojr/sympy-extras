@@ -8,6 +8,23 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Integration round, task T2
+
+- Trager's torsion test on a general curve: the multiples of a residue
+  divisor tried by `integrate_on_curve` (`sympy_extras.integrals.curves`)
+  are the divisors of a proved bound on the order of the torsion of the
+  Jacobian over the field of the residues, instead of `1, ..., 12`. The
+  bound comes from the reductions of the curve modulo two or three good
+  primes (new module `sympy_extras.integrals.curves_torsion`: the number
+  of points of the Jacobian over `F_p` from the zeta function of the
+  reduced curve, its places counted over `F_p, ..., F_p**g` on the
+  integral basis over `F_p`; the reduction is injective on the torsion
+  prime to `p`). A divisor with no principal multiple up to the bound is
+  not torsion, so `is_nonelementary_on_curve(1/((x - 2)*(x**3 +
+  1)**Rational(1, 3)), x)` is now `True` (it was `None`, undecided after
+  twelve multiples, in 5 s; now 1.5 s). The fixed search remains when no
+  two good primes are found within the limits (`p**g <= 40000`).
+
 ### Fixed (known bugs, batch 34)
 
 - The native `solveset` takes a bare expression as the equation `expr =
