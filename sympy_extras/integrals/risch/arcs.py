@@ -59,13 +59,18 @@ when ``conds='piecewise'`` and the integral is elementary, and when ``c`` or
 the conic (``(v - 1)**((k1 - k2)/2)*r**k2``, an identity of principal
 powers).
 
-What is not done (``NotImplementedError``, the general algebraic case of
-the Risch algorithm [Bronstein]_, [Trager]_): arguments which are not
-Moebius functions of ``x`` (``asin(x**2)``: an elliptic curve), several
-conics in one integrand (``asin(x)*asinh(x)``, ``asin(x)*asin(2*x)``), and
-square roots other than the one of the conic (up to a positive constant
-factor; for ``acosh``, a lone ``sqrt(v - 1)`` or ``sqrt(v**2 - 1)``, which
-are not rational on the conic of ``sqrt(v - 1)*sqrt(v + 1)``).
+Outside the conics (the general algebraic case of the Risch algorithm
+[Bronstein]_, [Trager]_): arguments which are not Moebius functions of
+``x`` (``asin(x**2)``: an elliptic curve), several conics in one
+integrand (``asin(x)*asinh(x)``, ``asin(x)*asin(2*x)``), and square roots
+other than the one of the conic (up to a positive constant factor; for
+``acosh``, a lone ``sqrt(v - 1)`` or ``sqrt(v**2 - 1)``, which are not
+rational on the conic of ``sqrt(v - 1)*sqrt(v + 1)``). When the integrand
+is a polynomial in the functions with algebraic coefficients, these go to
+:mod:`~sympy_extras.integrals.risch.algebraic_primitive` (primitive
+monomials over the curve of all the radicals, any genus), which decides
+them or raises ``NotImplementedError`` (the functions in a denominator,
+dependent functions, parameters, an undecided logarithmic part).
 
 Examples
 ========
@@ -484,26 +489,45 @@ def _split_logs(ans: Expr, x: Symbol) -> Expr:
 def integrate_by_conic(f: Expr, x: Symbol, handle_first: str = 'log', rewrite_complex: Optional[bool] = None,
                        conds: str = 'piecewise') -> tuple[Expr, Expr]:
     """The integral of ``f``, with asin, acos, asinh, acosh (asec, acsc,
-    asech, acsch) of one Moebius function of ``x``, as ``(ans, i)``
+    asech, acsch) of algebraic functions of ``x``, as ``(ans, i)``
     (:func:`~sympy_extras.integrals.risch.risch.risch_integrate_separate`):
     ``ans`` elementary and ``i`` a proven nonelementary integral or 0.
 
-    The integrand is integrated in the parameter of the conic of the
+    With one Moebius function of ``x`` (up to sign, for asin, acos and
+    asinh) and no square root other than the one of the conic, the
+    integrand is integrated in the parameter of the conic of the
     functions (see the module docstring) and the answer written back.
-    Raises ``NotImplementedError`` when the arguments are not one Moebius
-    function of ``x`` (up to sign, for asin, acos and asinh), or when the
-    integrand has another square root than the one of the conic, or when
-    the transcendental algorithm gives up.
+    Otherwise (other arguments, several conics, other radicals), or when
+    the transcendental algorithm in the parameter gives up, a polynomial
+    in the functions with algebraic coefficients is integrated by
+    :func:`~sympy_extras.integrals.risch.algebraic_primitive.integrate_primitive_over_curve`
+    (primitive monomials over the curve of the radicals). Raises
+    ``NotImplementedError`` when neither decides.
 
     >>> from sympy_extras.core import symbols
-    >>> from sympy_extras.functions import asinh, acosh, exp
+    >>> from sympy_extras.functions import asin, asinh, acosh, exp, sqrt
     >>> from sympy_extras.integrals.risch.arcs import integrate_by_conic
     >>> x = symbols('x')
     >>> integrate_by_conic(x*acosh(x), x)
     (-x*sqrt(x - 1)*sqrt(x + 1)/4 + (x**2/2 - 1/4)*acosh(x), 0)
     >>> integrate_by_conic(exp(asinh(x)), x)
     (x**2/2 + x*sqrt(x**2 + 1)/2 + asinh(x)/2, 0)
+    >>> integrate_by_conic(asin(x**2), x)
+    (x*asin(x**2), Integral(-2*x**2/sqrt(1 - x**4), x))
     """
+    try:
+        return _by_conic(f, x, handle_first, rewrite_complex, conds)
+    except NotImplementedError:
+        from .algebraic_primitive import integrate_primitive_over_curve
+        found = integrate_primitive_over_curve(f, x, handle_first, conds)
+        if found is None:
+            raise
+        return found
+
+
+def _by_conic(f: Expr, x: Symbol, handle_first: str, rewrite_complex: Optional[bool], conds: str
+              ) -> tuple[Expr, Expr]:
+    """:func:`integrate_by_conic` in the parameter of the conic only."""
     from .risch import NonElementaryIntegral, risch_integrate_separate, smaller_first
     # in the order of the set the conic of acos(-x)*asin(x) was that of x or of -x from one run to another, and
     # the antiderivative was collected in asin(x) or expanded
