@@ -35,9 +35,13 @@ remove public functions. Breaking changes are listed here when they happen.
   curve"). `curve_antiderivative(1/(sqrt(x + a) + sqrt(x - a)), x)` is
   `((x + a)**(3/2) - (x - a)**(3/2))/(3*a)` and
   `is_nonelementary_on_curve((x**2 - a)**Rational(1, 3), x)` is `True`.
-  The logarithmic part is not computed with parameters: those integrals
-  stay undecided (`None`), and `integrate_on_curve` still refuses
-  parameters.
+  On a curve without parameters (the parameters in the rational part
+  only) with one pole moving with them, Trager's torsion test runs at a
+  specialisation of the parameters: `is_nonelementary_on_curve(1/((x -
+  a)*(x**3 + 1)**Rational(1, 3)), x)` is `True` (from `a = 2`). The
+  logarithmic part is not computed with parameters: the other integrals
+  with residues stay undecided (`None`), and `integrate_on_curve` still
+  refuses parameters.
 
 ### Fixed (known bugs, batch 34)
 

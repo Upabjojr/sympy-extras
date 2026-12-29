@@ -38,13 +38,25 @@ field of constants of characteristic zero are run over `C` [Trager]_,
    Then `h\,dz` is a nonzero differential of the first kind and the
    integral is **not elementary**.
 
+4. **Trager's torsion test by specialisation**, on a curve without
+   parameters (they are in the rational part of the integrand only) and
+   with one pole at most which moves with them: at a good specialisation
+   `a_0` of the parameters (the poles of `h\,dz` stay distinct and the
+   moving one unramified) the divisors of the residues of `h(a_0)\,dz`
+   are rational combinations of the specialised divisors of the generic
+   residues, and the specialisation of a principal divisor on the
+   constant family of curves is principal; so a divisor at `a_0` proved
+   not torsion by :mod:`sympy_extras.integrals.curves_torsion` proves the
+   generic integral **not elementary** (Trager's theorem). Two
+   specialisations are tried, each within the time limit of the package.
+
 What is not done with parameters: the logarithmic part. The residues
 are then algebraic over `C`, at places above the roots of `D` defined
 over algebraic extensions of `C` (the Puiseux expansions and the number
 fields of :mod:`sympy_extras.polys.puiseux` are over the rationals), so
-the integral is left **undecided** and the remainder `h` returned: an
-elementary part found by the Hermite reduction with the rest to
-integrate.
+when no criterion applies the integral is left **undecided** and the
+remainder `h` returned: an elementary part found by the Hermite
+reduction with the rest to integrate.
 
 **Generic parameters.** The computation divides by rational functions
 of the parameters: the elementary part is an antiderivative for the
@@ -86,6 +98,7 @@ import random
 from fractions import Fraction
 from typing import Final, Optional
 
+from sympy_extras._timeout import attempt
 from sympy_extras.core.add import add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
@@ -98,12 +111,16 @@ from sympy_extras.polys.domains.fractionfield import FracElement, FractionField
 from sympy_extras.polys.domains.polynomialring import PolynomialRing
 from sympy_extras.polys.domains.sparsefractionfield import SparseFracElement, SparseFractionField
 from sympy_extras.polys.domains.sparsepolynomialring import RationalPolynomialRing
-from sympy_extras.polys.euclidtools import dup_discriminant
+from sympy_extras.polys.euclidtools import dup_discriminant, dup_gcd
+from sympy_extras.polys.puiseux import RATIONALS, Number
+from sympy_extras.polys.rings import PolyElement
 from sympy_extras.polys.functionfields import Element, FunctionField, _inverse
 from sympy_extras.polys.polytools import cancel, degree as poly_degree, factor_list
 from sympy_extras.polys.polyutils import dict_from_expr
+from sympy_extras.settings import settings
 from sympy_extras.simplify.radsimp import fraction
 
+from . import curves
 from .curves import (_combination, _degree, _generators, _Generator, _hermite_steps, _substituted,
                      _unit_monomial)
 
@@ -521,8 +538,9 @@ class ParametricCurveIntegral:
         self.integrand: Final[ParametricIntegrand] = transformed.integrand
         self.g: Final[Element[Constant]] = g
         self.nonelementary: Final[Optional[bool]] = nonelementary
-        #: ``'elementary'``, ``'pole at infinity'``, ``'first kind'`` or
-        #: ``'residues'`` (the logarithmic part with parameters, not done)
+        #: ``'elementary'``, ``'pole at infinity'``, ``'first kind'``,
+        #: ``'not torsion'`` (at a specialisation) or ``'residues'`` (the
+        #: logarithmic part with parameters, not done)
         self.reason: Final[str] = reason
         self.remainder: Final[Optional[Element[Constant]]] = remainder
 
@@ -544,8 +562,9 @@ class ParametricCurveIntegral:
 def integrate_on_parametric_curve(f: ExprLike, x: Symbol) -> ParametricCurveIntegral:
     """The Hermite reduction of an algebraic integrand with parameters on
     the curve of its radicals over `\\mathbb{Q}(\\text{parameters})`, and
-    the two criteria which prove its integral not elementary for generic
-    parameters (a pole at infinity, a differential of the first kind);
+    the criteria which prove its integral not elementary for generic
+    parameters (a pole at infinity, a differential of the first kind, a
+    divisor of the residues not torsion at a specialisation);
     ``ValueError`` when ``f`` is not such an integrand.
 
     >>> from sympy_extras.core import symbols, Rational
@@ -577,6 +596,8 @@ def integrate_on_parametric_curve(f: ExprLike, x: Symbol) -> ParametricCurveInte
         return ParametricCurveIntegral(T, g, True, 'pole at infinity', remainder)
     if _vanishes_above_the_poles(E, A, D, basis):
         return ParametricCurveIntegral(T, g, True, 'first kind', remainder)
+    if _not_torsion_at_a_specialisation(integrand, T, basis, orders, A, D):
+        return ParametricCurveIntegral(T, g, True, 'not torsion', remainder)
     return ParametricCurveIntegral(T, g, None, 'residues', remainder)
 
 
@@ -600,6 +621,211 @@ def _vanishes_above_the_poles(E: FunctionField[Constant], A: list[CPoly], D: CPo
         if R.rem(c.numer, D):
             return False
     return True
+
+
+#: the specialisations of the parameters tried for the torsion test, and
+#: the most taken to the end (each runs the logarithmic part over the
+#: rationals)
+SPECIALISATIONS_TRIED: Final = 12
+SPECIALISATIONS_USED: Final = 2
+
+#: the values of a single parameter tried first
+_VALUES: Final = [2, 3, -2, 5, -3, 7, 4, -5, 11, 6, -7, 13]
+
+
+def _rational_constant(c: Constant) -> Optional[Fraction]:
+    """``c`` as a rational number when it involves no parameter."""
+    if any(any(m) for m in c.numer.terms) or any(any(m) for m in c.denom.terms):
+        return None
+    numerator = c.numer.terms.get(tuple(0 for _ in c.numer.ring.names), Fraction(0)) if c.numer.terms else Fraction(0)
+    denominator = c.denom.terms.get(tuple(0 for _ in c.denom.ring.names), Fraction(0))
+    return Fraction(numerator) / Fraction(denominator)
+
+
+def _polynomial_value(p: PolyElement[Fraction], point: list[Fraction]) -> Fraction:
+    total = Fraction(0)
+    for m, c in p.terms.items():
+        term = Fraction(c)
+        for e, v in zip(m, point):
+            term *= v ** e
+        total += term
+    return total
+
+
+def _specialised(c: Constant, point: list[Fraction]) -> Optional[Fraction]:
+    """The value of ``c`` at ``point`` (``None`` at a pole)."""
+    denominator = _polynomial_value(c.denom, point)
+    if not denominator:
+        return None
+    return _polynomial_value(c.numer, point) / denominator
+
+
+def _specialised_poly(p: CPoly, point: list[Fraction]) -> Optional[list[Number]]:
+    values: list[Number] = []
+    for c in p:
+        v = _specialised(c, point)
+        if v is None:
+            return None
+        values.append(RATIONALS.from_rational(v))
+    return densebasic.dup_strip(values, RATIONALS)
+
+
+def _rational_poly(p: CPoly) -> Optional[list[Number]]:
+    values: list[Number] = []
+    for c in p:
+        v = _rational_constant(c)
+        if v is None:
+            return None
+        values.append(RATIONALS.from_rational(v))
+    return densebasic.dup_strip(values, RATIONALS)
+
+
+def _points(k: int) -> list[list[Fraction]]:
+    """The specialisations tried for ``k`` parameters."""
+    if k == 1:
+        return [[Fraction(v)] for v in _VALUES[:SPECIALISATIONS_TRIED]]
+    rng = random.Random(k)
+    return [[Fraction(rng.choice(_VALUES)) for _ in range(k)] for _ in range(SPECIALISATIONS_TRIED)]
+
+
+def _not_torsion_at_a_specialisation(integrand: ParametricIntegrand, T: _Transformed, basis: list[Element[Constant]],
+                                     orders: list[int], A: list[CPoly], D: CPoly) -> bool:
+    """Whether a divisor of the residues of `h\\,dz = \\sum_i A_i w_i/D\\,dz`
+    is proved not torsion, so that the integral is not elementary for
+    generic parameters, on a curve without parameters (the parameters in
+    the rational part of the integrand only).
+
+    One moving pole at most (the field of the residues of several is too
+    large at every specialisation).
+
+    The proof: if `\\int h` were elementary, every divisor `\\delta_k` of a
+    basis of the residues over the rationals would be torsion (Trager's
+    theorem), `m \\delta_k = (u_k)` with `u_k` over a finite extension of
+    `C`. At a specialisation `a_0` of the parameters where `A` and `D` are
+    defined and `D(a_0)` is squarefree of the same degree, its roots which
+    move with the parameters away from the roots of the discriminant and
+    of the leading coefficient of the curve (the others are rational
+    numbers, roots of `\\gcd(D, \\text{discriminant})`), the places above
+    the moving roots of `D` specialise to the `n` distinct unramified
+    places above each moving root of `D(a_0)`, those above the fixed roots
+    stay, the residues (linear in the `A_i`) specialise to those of
+    `h(a_0)\\,dz`, and the divisor of `u_k` (a function on the
+    constant family `\\text{curve} \\times S`, after a power of a local
+    parameter of `S` at `a_0` is divided out) to a principal divisor: every
+    `\\delta_k(a_0)` is torsion, and so is every divisor of the residues of
+    `h(a_0)\\,dz` (a combination of them with rational coefficients, the
+    residues at `a_0` satisfying the relations of the generic ones). So a
+    divisor of `h(a_0)\\,dz` proved not torsion by the reduction modulo
+    primes (:mod:`sympy_extras.integrals.curves_torsion`) proves the
+    integral not elementary for generic values."""
+    if any(integrand.parameters[i] in g.base.free_symbols
+           for g in integrand.generators for i in range(len(integrand.parameters))):
+        return False
+    E = T.field
+    curve_Q: list[list[Number]] = []
+    for coefficient in E.curve:
+        converted = _rational_poly(coefficient)
+        if converted is None:
+            return False
+        curve_Q.append(converted)
+    try:
+        product = mul(*[g.original for g in integrand.generators])
+        rational_integrand = curves.AlgebraicIntegrand(product, integrand.x)
+        T_Q = curves._Transformed(rational_integrand, T.N)
+    except (ValueError, ZeroDivisionError):
+        return False
+    E_Q = T_Q.field
+    if E_Q.curve != curve_Q:
+        return False
+    # the basis over C(z) is one over Q(z) (the curve is over Q, and so is
+    # every step of Round 2): an integral basis of Q[z], normal at infinity
+    Kz = E_Q.Kx
+    basis_Q: list[Element[Number]] = []
+    for w in basis:
+        coefficients = []
+        for c in w.coefficients:
+            numerator = _rational_poly(c.numer)
+            denominator = _rational_poly(c.denom)
+            if numerator is None or denominator is None:
+                return False
+            coefficients.append(Kz.new(numerator, denominator) if numerator else Kz.zero)
+        basis_Q.append(Element(E_Q, coefficients))
+    if E_Q.pole_orders_at_infinity(basis_Q) != orders:
+        return False
+    R = E_Q.R
+    bad = R.mul(dup_discriminant(E_Q.curve, R), E_Q.curve[0])
+    # the poles above the branch points and the singular fibres stay where
+    # they are: D = D_fixed D_moving, D_fixed = gcd(D, bad) has rational
+    # coefficients (its roots are algebraic numbers)
+    R_C = E.R
+    bad_C = R_C.mul(dup_discriminant(E.curve, R_C), E.curve[0])
+    fixed_C = R_C.gcd(D, bad_C)
+    fixed = _rational_poly(fixed_C)
+    if fixed is None:
+        return False
+    moving = R_C.exquo(D, fixed_C)
+    if _degree(moving) > 1:
+        # several moving poles: the field of their residues is large at
+        # every specialisation (not tried)
+        return False
+    used = 0
+    for point in _points(len(integrand.parameters)):
+        moving_0 = _specialised_poly(moving, point)
+        A0 = [_specialised_poly(a, point) for a in A]
+        if moving_0 is None or any(a is None for a in A0) or _degree(moving_0) != _degree(moving):
+            continue
+        numerators = [a for a in A0 if a is not None]
+        D0 = R.mul(moving_0, fixed)
+        # the moving poles stay distinct, away from the fixed ones, at
+        # unramified places of finite y
+        if _degree(dup_gcd(D0, R.diff(D0), RATIONALS)) > 0 or _degree(dup_gcd(moving_0, bad, RATIONALS)) > 0:
+            continue
+        if not any(numerators):
+            continue
+        used += 1
+        # within the time limit of the package (a field of residues too
+        # large, a timeout: nothing proved at this point)
+        verdict = attempt(lambda: _not_torsion(rational_integrand, T_Q, basis_Q, orders, numerators, D0),
+                          settings.timeout, native=True)
+        if verdict:
+            return True
+        if used == SPECIALISATIONS_USED:
+            break
+    return False
+
+
+def _not_torsion(rational_integrand: curves.AlgebraicIntegrand, T: curves._Transformed,
+                 basis: list[Element[Number]], orders: list[int], A: list[list[Number]], D: list[Number]) -> bool:
+    """Whether a divisor of the residues of `\\sum_i A_i w_i/D\\,dz` on a
+    curve over the rationals has no principal multiple up to the bound on
+    the torsion from the reduction modulo primes (the steps of
+    :func:`sympy_extras.integrals.curves.integrate_on_curve`)."""
+    E = T.field
+    reduced = curves._Reduced(E.zero(), A, D)
+    places = curves._places(T, basis, reduced, RATIONALS, {})
+    K = curves._residue_field(places)
+    E_K = FunctionField(E.curve, E.x, E.y, K) if K.degree > 1 else E
+    divisors, support = curves._divisors(T, basis, reduced, K, {})
+    if not divisors:
+        return False
+    bound = curves._torsion_bound(rational_integrand, orders, K)
+    if bound is None:
+        return False
+    precision: dict[curves.FactorKey, int] = {}
+    for j in range(len(divisors)):
+        principal = False
+        for n in [1] + curves._multiples_after_one(bound):
+            needed = curves._orders_needed(E, basis, support, divisors[j][2], n, K)
+            if any(order > precision.get(G, 0) for G, order in needed.items()):
+                for G, order in needed.items():
+                    precision[G] = max(precision.get(G, 0), order)
+                divisors, support = curves._divisors(T, basis, reduced, K, precision)
+            if curves._function_with_divisor(T, basis, orders, support, divisors[j][2], n, K, E_K) is not None:
+                principal = True
+                break
+        if not principal:
+            return True
+    return False
 
 
 def parametric_curve_reduce(f: ExprLike, x: Symbol) -> Optional[tuple[Expr, Expr]]:
@@ -638,8 +864,10 @@ def parametric_curve_antiderivative(f: ExprLike, x: Symbol) -> Optional[Expr]:
 def is_nonelementary_on_parametric_curve(f: ExprLike, x: Symbol) -> Optional[bool]:
     """Whether the integral of the algebraic function ``f`` with
     parameters is not elementary for generic values of the parameters:
-    ``True`` when proved (Trager's criterion at infinity, or a nonzero
-    differential of the first kind), ``False`` when the Hermite reduction
+    ``True`` when proved (Trager's criterion at infinity, a nonzero
+    differential of the first kind, or a divisor of the residues not
+    torsion at a specialisation of the parameters), ``False`` when the
+    Hermite reduction
     leaves nothing to integrate, ``None`` when undecided (residues) or
     ``f`` is not such a function."""
     try:

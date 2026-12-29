@@ -1530,13 +1530,17 @@ def is_nonelementary_on_curve(f: ExprLike, x: Symbol) -> Optional[bool]:
     True
 
     With parameters the verdict is for generic values of the parameters:
-    ``True`` by the criterion at infinity or a nonzero differential of the
-    first kind, ``None`` when residues are left (the logarithmic part is
-    not computed with parameters).
+    ``True`` by the criterion at infinity, a nonzero differential of the
+    first kind, or (on a curve without parameters) a divisor of the
+    residues not torsion at a specialisation of the parameters; ``None``
+    otherwise when residues are left (the logarithmic part is not computed
+    with parameters).
 
     >>> from sympy_extras.core import Rational
     >>> a = symbols('a')
     >>> is_nonelementary_on_curve((x**2 - a)**Rational(1, 3), x)
+    True
+    >>> is_nonelementary_on_curve(1/((x - a)*(x**3 + 1)**Rational(1, 3)), x)
     True
     """
     if _has_parameters(f, x):

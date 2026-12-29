@@ -291,6 +291,27 @@ def test_parametric_refusals() -> None:
     assert A.parameters == [a]
 
 
+def test_parametric_divisor_not_torsion_at_a_specialisation() -> None:
+    # Before: None. The curve y^3 = x^3 + 1 has no parameter; the pole of
+    # 1/((x - a) y) at x = a moves with a. At a = 2 the divisor of the
+    # residues is not torsion (the reduction modulo 61, 67, 73 bounds the
+    # torsion by 9, and no multiple 1, 3, 9 is principal). If the generic
+    # integral were elementary, the generic divisors would be torsion
+    # (Trager's theorem), and so would their specialisations at a = 2 (a
+    # principal divisor on the constant family of curves specialises to a
+    # principal one; the poles stay distinct and the moving one unramified)
+    # and every rational combination of them, which the divisors at a = 2
+    # are. So the integral is not elementary for generic a.
+    for f in [1 / ((x - a) * pow(x**3 + 1, Rational(1, 3))), x / ((x - a) * pow(x**3 + 1, Rational(1, 3)))]:
+        result = integrate_on_parametric_curve(f, x)
+        assert result.nonelementary is True and result.reason == 'not torsion', f
+        _vanishes_for_parameters(diff(result.elementary_part(), x) + result.remainder_expr() - f)
+    # elementary for every a (a log of the curve plus a times another):
+    # the divisors at the specialisations are torsion, nothing is proved
+    for f in [a / (x * pow(x**3 + 1, Rational(1, 3))), (x + a) / (x * pow(x**3 + 1, Rational(1, 3)))]:
+        assert is_nonelementary_on_curve(f, x) is None, f
+
+
 _NATIVE = r'''
 import sys
 from sympy_extras.core import symbols, Rational

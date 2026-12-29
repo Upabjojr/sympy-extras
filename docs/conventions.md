@@ -2193,8 +2193,13 @@ reduction is an antiderivative wherever it is defined (`1/a` below fails at
 infinity or when what is left is a nonzero differential of the first kind,
 and these verdicts can fail at the special values (`(x**2 - a)**(1/3)` is
 `x**(2/3)` at `a = 0`). The logarithmic part is not computed with
-parameters (its residues are algebraic over the parameters): the integral
-is then undecided (`None`) and `curve_reduce` returns what is left. A
+parameters (its residues are algebraic over the parameters). On a curve
+without parameters and with one pole which moves with them, Trager's
+torsion test runs at two specialisations of the parameters (each within
+the time limit of the package): a divisor of the residues which is not
+torsion there proves the integral not elementary for generic values
+(`1/((x - a)*(x**3 + 1)**(1/3))`, from `a = 2`); otherwise the integral is
+undecided (`None`) and `curve_reduce` returns what is left. A
 radical of the parameters alone, or a curve whose constants are larger
 than the field of the parameters (`sqrt(a*x**2)`), is refused. Substitute
 the value first to integrate at one value.
@@ -2212,6 +2217,8 @@ True
 >>> curve_reduce((x**3 + a)**Rational(1, 3)/x**2, x)
 (-(a + x**3)**(1/3)/x, x/(a + x**3)**(2/3))
 >>> is_nonelementary_on_curve((x**3 + a)**Rational(1, 3)/x**2, x) is None
+True
+>>> is_nonelementary_on_curve(1/((x - a)*(x**3 + 1)**Rational(1, 3)), x)
 True
 
 ```

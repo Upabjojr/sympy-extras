@@ -1212,14 +1212,20 @@ With parameters (symbols other than `x`) the curve is taken over the
 field of the rational functions of the parameters
 (`sympy_extras.integrals.curves_parametric`): the Hermite reduction,
 Trager's criterion at infinity and the test for a differential of the
-first kind give answers for generic values of the parameters; the
-logarithmic part is not computed with parameters, and such integrals are
-undecided (see "Parameters on a general curve" in docs/conventions.md).
+first kind give answers for generic values of the parameters, and so
+does Trager's torsion test at a specialisation of the parameters when
+they are in the rational part only, with one pole moving with them
+(`1/((x - a)*(x**3 + 1)**(1/3))` is not elementary: its divisor at
+`a = 2` is not torsion); the logarithmic part is not computed with
+parameters, and the other such integrals are undecided (see "Parameters
+on a general curve" in docs/conventions.md).
 
 ```python
 >>> from sympy_extras.integrals.curves import curve_reduce
 >>> a = symbols('a')
 >>> is_nonelementary_on_curve((x**2 - a)**Rational(1, 3), x)
+True
+>>> is_nonelementary_on_curve(1/((x - a)*(x**3 + 1)**Rational(1, 3)), x)
 True
 >>> curve_reduce((x**3 + a)**Rational(1, 3)/x**2, x)
 (-(a + x**3)**(1/3)/x, x/(a + x**3)**(2/3))
