@@ -25,8 +25,8 @@
 //!    `v_l(#J_{p_i}(GF(p_i)))` over the good primes `p_i != l`.
 //! 3. **The class number** `#J_p(GF(p)) = L(1)` comes from the numerator
 //!    `L(T) = sum_j a_j T^j` of the zeta function of the reduced curve: with
-//!    `N_k` the number of places of degree one over `GF(p^k)` and `S_k = p^k
-//!    + 1 - N_k`, Newton's identities `j a_j = -sum_{i=1}^j S_i a_{j-i}` give
+//!    `N_k` the number of places of degree one over `GF(p^k)` and
+//!    `S_k = p^k + 1 - N_k`, Newton's identities `j a_j = -sum_{i=1}^j S_i a_{j-i}` give
 //!    `a_1, ..., a_g`, and the functional equation `a_{2g-j} = p^(g-j) a_j`
 //!    the others. The Weil bounds are checked.
 //! 4. **Counting the places.** The curve is moved by `x = N + 1/z` with `N`

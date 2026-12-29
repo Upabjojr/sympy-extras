@@ -7393,7 +7393,6 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             // a - b, a*b, -a); NONE for None
             use sympy_extras_core::integrals::{curves as cu, curves_torsion as ct};
             use sympy_extras_core::polys::domains::Domain;
-            type Rat = sympy_extras_core::numbers::Rat;
             let none = || sympy_extras_core::core::Symbol::new("NONE", &[]).0;
             let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
             let is_none = |b: &Basic| b.to_string() == "NONE";
@@ -7471,7 +7470,6 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             // (trace, T, t, A, B, x) -> Tuple(numerator, denominator) | (scaling, T, t, Tuple(polynomials), x) ->
             // Tuple(expressions)
             use sympy_extras_core::integrals::logsums as ls;
-            type Rat = sympy_extras_core::numbers::Rat;
             let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
             let list = |b: &Basic| -> Vec<Rat> { b.args().iter().filter_map(|c| c.as_rational().cloned()).collect() };
             let coefficients: Vec<Rat> = list(&a[1]);
