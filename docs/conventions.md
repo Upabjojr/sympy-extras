@@ -297,7 +297,10 @@ is not solved instead when that time runs out before its special values
 are all found and solved (`None`): its generic solution may be `0*zoo` at
 a value not reached (known bugs, batch 31: the solution of `a*(a +
 n)*y(n) + (n - a + 2)*(n + a + 2)*y(n + 1) = 2**n` with `y(0) = 1` at `a =
--1`, where it was 0 from `n = 2` on instead of `1/4, 17/60, ...`).
+-1`, where it was 0 from `n = 2` on instead of `1/4, 17/60, ...`). The
+Riccati recurrences and the maps of `solvers/nonlinear_recurrences.py`
+follow the same rule: Newton's map `y(n + 1) = (y(n)**2 + a)/(2*y(n))` has
+the case `Eq(a, 0)`, where its general formula is `0/0`, or no answer.
 
 A case is made only where the closed form after it fails: `summation` drops
 a case at a point whose value the later branches have there, after checking

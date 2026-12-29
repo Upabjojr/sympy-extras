@@ -5,6 +5,9 @@ from __future__ import annotations
 
 from typing import Callable, Optional, Sequence
 
+import pytest
+
+from sympy_extras import _special_values
 from sympy_extras._numeric import proved_zero
 from sympy_extras.concrete.expr_with_limits import Product, Sum
 from sympy_extras.core import And, Eq, Function, I, Integer, N, Rational, Symbol, expand, pi, sqrt
@@ -317,6 +320,16 @@ def test_parameter_cases() -> None:
     newton = rsolve(Eq(y(n + 1), (y(n)**2 + a)/(2*y(n))), y(n))
     assert isinstance(newton, Piecewise) and newton.args[0].cond == Eq(a, 0)
     check(to_expr(newton.subs(a, Integer(0))), lambda v, k: v[0]/2, [[Integer(3)]], 4)
+
+
+def test_parameter_cases_out_of_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    # (merge onto master after the known bugs, batch 31: with no time left for the cases, Newton's map was returned
+    # without its case Eq(a, 0), where the general formula is 0/0; now None, as rsolve_linear)
+    monkeypatch.setattr(_special_values, '_BUDGET_SHARE', 1e-12)
+    assert rsolve(Eq(y(n + 1), (y(n)**2 + a)/(2*y(n))), y(n)) is None
+    # (no parameter: no cases, and the answer does not depend on their time)
+    newton = rsolve(Eq(y(n + 1), (y(n)**2 + 2)/(2*y(n))), y(n))
+    check(newton, lambda v, k: (v[0]**2 + 2)/(2*v[0]), [[Integer(1)]], 4)
 
 
 def test_linear_after_cancellation() -> None:

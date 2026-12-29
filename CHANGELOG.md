@@ -42,6 +42,11 @@ remove public functions. Breaking changes are listed here when they happen.
   was a quotient of powers of cube roots of unity, `y(n + 1) = 1/y(n)` was
   `C0**((-1)**n)`), and an initial value at an index `>= m` gives `None`
   instead of being ignored. Conventions in `docs/conventions.md`.
+- Merged onto master after the limits round: the cases of the parameters of
+  a Riccati recurrence or a map give `None` when their time runs out before
+  they are all decided, as `rsolve_linear` since the known bugs, batch 31
+  (Newton's map `(y(n)**2 + a)/(2*y(n))` was returned without its case
+  `Eq(a, 0)`, `0/0` there).
 
 ### Fixed (SymPy #32055, group F)
 

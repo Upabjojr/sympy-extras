@@ -94,7 +94,13 @@ Behaviour decisions (also in ``docs/conventions.md``):
   in a 2-cycle) gets its own case ``Eq(C0, value)``;
 * a periodic solution is ``Piecewise((y(0), Eq(Mod(n, p), 0)), ..., (y(p -
   1), True))``, also for a multiplicative or a Riccati recurrence which is
-  periodic (``y(n + 1) = 1/y(n)``).
+  periodic (``y(n + 1) = 1/y(n)``);
+* the cases of the isolated values of the parameters (a Riccati recurrence
+  or a map) have the time of
+  :func:`~sympy_extras._special_values.with_special_values`; when it runs
+  out before they are all found and decided the answer is ``None``, as for
+  :func:`~sympy_extras.solvers.recurr.rsolve_linear`, not the general
+  formula, which may be undefined at a value not reached.
 
 The module is written on the core and does not import SymPy.
 
@@ -669,15 +675,20 @@ def _free_of_n_factors(e: Expr, n: Symbol) -> list[Expr]:
 
 
 def _with_parameter_cases(value: Expr, equation: Equation, y: AppliedUndef, values: Mapping[int, Expr],
-                          degenerate_parts: Sequence[Expr]) -> Expr:
+                          degenerate_parts: Sequence[Expr]) -> Optional[Expr]:
     """``value`` with a case for each isolated value of the parameters of
     the equation at which it is undefined, or at which the recurrence
     degenerates (``degenerate_parts`` vanish there: a lower degree, a map
     which is constant), solved again there by
     :func:`~sympy_extras.solvers.rsolve.rsolve`
     (:func:`~sympy_extras._special_values.with_special_values`). The
-    cases of the first values and of the initial values come after them."""
-    from sympy_extras._special_values import Point, undefined_at, with_special_values
+    cases of the first values and of the initial values come after them.
+    ``None`` when the time of the cases runs out before they are all found
+    and decided, as for
+    :func:`~sympy_extras.solvers.recurr.rsolve_linear` (known bugs, batch
+    31): ``value`` may be undefined at a value not reached (Newton's map
+    ``(y**2 + a)/(2*y)`` is ``0/0`` at ``a = 0``)."""
+    from sympy_extras._special_values import CasesIncomplete, Point, undefined_at, with_special_values
     from sympy_extras.assumptions.ask import Assumptions
     from sympy_extras.solvers.rsolve import rsolve
     n = _index(y)
@@ -705,7 +716,10 @@ def _with_parameter_cases(value: Expr, equation: Equation, y: AppliedUndef, valu
 
     marker = Dummy('generic')
     marked = add(tail, marker)
-    found = with_special_values(marked, parameters, None, compute, defined, degenerate=degenerate)
+    try:
+        found = with_special_values(marked, parameters, None, compute, defined, degenerate=degenerate, complete=True)
+    except CasesIncomplete:
+        return None
     if found == marked or not (isinstance(found, Piecewise) and found.args[-1].cond == true
                                and found.args[-1].expr == marked
                                and not any(pair.has(marker) for pair in found.args[:-1])):
@@ -952,8 +966,9 @@ def rsolve_riccati(equation: Equation, y: AppliedUndef, init: Optional[InitLike]
     the coefficients functions of ``n``, through a solution free of ``n``
     and a first order linear recurrence, or the second order linear
     recurrence of ``u`` with ``c(n)*y(n) + d(n) = u(n + 1)/u(n)`` (see the
-    module docstring); ``None`` for another equation, or when the linear
-    recurrence is not solved.
+    module docstring); ``None`` for another equation, when the linear
+    recurrence is not solved, or when the time of the cases of the
+    parameters runs out.
 
     Examples
     ========
@@ -1356,8 +1371,10 @@ def iterate_map(f: Expr, x: Symbol, start: Expr, n: Symbol) -> Optional[Expr]:
 
 def rsolve_map(equation: Equation, y: AppliedUndef, init: Optional[InitLike] = None) -> Optional[Expr]:
     """The solution of ``y(n + 1) = f(y(n))``, ``f`` rational of degree two
-    or more and free of ``n``, by :func:`iterate_map`; ``None`` when it does
-    not apply.
+    or more and free of ``n``, by :func:`iterate_map`, with cases for the
+    isolated values of the parameters at which it fails or the map
+    degenerates; ``None`` when it does not apply, or when the time of those
+    cases runs out.
 
     Examples
     ========
