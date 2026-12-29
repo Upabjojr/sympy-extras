@@ -8,9 +8,9 @@
 //! recurrence is written with `y(n + i)`, its least shift moved to `y(n)`,
 //! and it holds for every `n >= 0`):
 //!
-//! * `rsolve_periodic`: an **autonomous** recurrence `y(n + m) =
-//!   F(y(n), ..., y(n + m - 1))`, `F` rational, whose map `(y_0, ...,
-//!   y_(m-1)) -> (y_1, ..., y_m)` has a finite order `p`: the iterates are
+//! * `rsolve_periodic`: an **autonomous** recurrence `y(n + m) = F(y(n), ..., y(n + m - 1))`,
+//!   `F` rational, whose map `(y_0, ..., y_(m-1)) -> (y_1, ..., y_m)`
+//!   has a finite order `p`: the iterates are
 //!   computed on symbols until they come back to them, an identity of
 //!   rational functions which proves that every solution has the period
 //!   `p`; the solution is a `Piecewise` in `Mod(n, p)`. Möbius maps of
@@ -25,34 +25,33 @@
 //!   `(a*y + b)/(c*y + d)` is searched only when `(a + d)**2/(a*d - b*c)`
 //!   is a number (`2 + 2*cos(2*pi*j/p)` for the order `p`), up to the
 //!   order 6 when it is rational, `_MOBIUS_PERIOD_BOUND` otherwise.
-//! * `rsolve_multiplicative`: `y(n + m) = c(n)*y(n)**e_0*...*y(n + m -
-//!   1)**e_(m-1)` with rational exponents. The logarithms satisfy the linear
-//!   recurrence `w(n + m) = e_0*w(n) + ... + e_(m-1)*w(n + m - 1) + log
-//!   c(n)`, solved without taking a logarithm: `y(n) = y(0)**E_0(n)*...*y(m
-//!   - 1)**E_(m-1)(n)*C(n)`, the exponents `E_j` solving the homogeneous
+//! * `rsolve_multiplicative`: `y(n + m) = c(n)*y(n)**e_0*...*y(n + m - 1)**e_(m-1)`
+//!   with rational exponents. The logarithms satisfy the linear
+//!   recurrence `w(n + m) = e_0*w(n) + ... + e_(m-1)*w(n + m - 1) + log c(n)`,
+//!   solved without taking a logarithm: `y(n) = y(0)**E_0(n)*...*y(m - 1)**E_(m-1)(n)*C(n)`,
+//!   the exponents `E_j` solving the homogeneous
 //!   recurrence from `E_j(i) = [i = j]` (by
 //!   `rsolve_linear`), and `C(n)` the
 //!   solution from `C(0) = ... = C(m - 1) = 1`: a factor `b` free of `n`
 //!   and a power `b**g(n)` of a base free of `n` give `b**G(n)`, `G`
 //!   solving the recurrence with the right-hand side `1` or `g(n)` from
-//!   zeros, and the other factors `r(n)` give `Product(r(j)**h(n - 1 - j),
-//!   (j, 0, n - 1))`, `h = E_(m-1)` the impulse response (with `e_0 =
-//!   -1`, `m = 1`, `y(n)*y(n + 1) = r(n)`, the products over the even and
+//!   zeros, and the other factors `r(n)` give `Product(r(j)**h(n - 1 - j), (j, 0, n - 1))`,
+//!   `h = E_(m-1)` the impulse response (with `e_0 = -1`,
+//!   `m = 1`, `y(n)*y(n + 1) = r(n)`, the products over the even and
 //!   the odd `j` instead, closed by
 //!   `product`).
 //! * `rsolve_riccati`: `y(n + 1) = (a*y(n) + b)/(c*y(n) + d)`, the
 //!   coefficients functions of `n`, `c != 0`, `a*d - b*c != 0` (4).
-//!   With a solution `p` free of `n` (a common root of `c*p**2 + (d -
-//!   a)*p - b` for every `n`; `p = 0` when `b = 0`, the *Bernoulli*
-//!   case `y(n + 1) = a*y(n)/(c*y(n) + d)`) the substitution `y = p +
-//!   1/v` gives the first order linear recurrence `v(n + 1) = (c*p +
-//!   d)**2/(a*d - b*c)*v(n) + c*(c*p + d)/(a*d - b*c)`; otherwise
+//!   With a solution `p` free of `n` (a common root of `c*p**2 + (d - a)*p - b`
+//!   for every `n`; `p = 0` when `b = 0`, the *Bernoulli*
+//!   case `y(n + 1) = a*y(n)/(c*y(n) + d)`) the substitution `y = p + 1/v`
+//!   gives the first order linear recurrence `v(n + 1) = (c*p + d)**2/(a*d - b*c)*v(n) + c*(c*p + d)/(a*d - b*c)`;
+//!   otherwise
 //!   `c(n)*y(n) + d(n) = u(n + 1)/u(n)` gives the second order one `u(n +
 //!   2) - (d(n + 1) + a(n)*c(n + 1)/c(n))*u(n + 1) + c(n + 1)/c(n)*(a(n)*d(n)
-//!   - b(n)*c(n))*u(n) = 0` from `u(0) = 1`, `u(1) = c(0)*y(0) + d(0)`.
-//!   Both are solved by `rsolve_linear`.
-//!   The substitutions fail at the nonnegative integer zeros of `a*d - b*c`
-//!   (and of `c` for the second): the first values up to the last of them
+//!   - b(n)*c(n))*u(n) = 0` from `u(0) = 1`, `u(1) = c(0)*y(0) + d(0)`. Both are solved by `rsolve_linear`. The substitutions fail at the nonnegative integer zeros of `a*d
+//!   - b*c` (and of `c`
+//!   for the second): the first values up to the last of them
 //!   are computed by the recurrence, and the solution starts after it, the
 //!   first values cases `Eq(n, k)`. When `a*d - b*c` vanishes identically
 //!   every step after the first gives `a/c`.
@@ -65,20 +64,20 @@
 //!   infinity conjugates `f` to `c*z**k`; swapped: to `c*z**(-k)`; one
 //!   fixed: `M` sending it to infinity conjugates `f` to a polynomial,
 //!   which is solved when it is affinely conjugate to a monomial or to a
-//!   Chebyshev polynomial up to sign, `A*g(x) + B = s*D_k(A*x + B)`, `s =
-//!   +-1`, `D_k(t + 1/t) = t**k + t**(-k)` the Dickson polynomial
-//!   (`D_k(2*x) = 2*T_k(x)`) (3). Then with `w(0) = t + 1/t`, `w(n) =
-//!   s**n*(t**(k**n) + t**(-k**n))`. Examples: `y(n + 1) = y(n)**2 - 2`,
-//!   `2*y(n)**2 - 1`, the Chebyshev polynomials, the logistic map `r*y*(1 -
-//!   y)` at `r = 4` (Schröder's `sin(2**n*t)**2` (6)) and `r = 2`,
+//!   Chebyshev polynomial up to sign, `A*g(x) + B = s*D_k(A*x + B)`, `s = +-1`,
+//!   `D_k(t + 1/t) = t**k + t**(-k)` the Dickson polynomial
+//!   (`D_k(2*x) = 2*T_k(x)`) (3). Then with `w(0) = t + 1/t`, `w(n) = s**n*(t**(k**n) + t**(-k**n))`.
+//!   Examples: `y(n + 1) = y(n)**2 - 2`,
+//!   `2*y(n)**2 - 1`, the Chebyshev polynomials, the logistic map `r*y*(1 - y)`
+//!   at `r = 4` (Schröder's `sin(2**n*t)**2` (6)) and `r = 2`,
 //!   Newton's iteration `(y**2 + a)/(2*y)` for a square root. The maps
-//!   without an exceptional point (Lattès maps, `y**2 + c` for `c != 0,
-//!   -2`) are not solved.
+//!   without an exceptional point (Lattès maps, `y**2 + c` for `c != 0, -2`)
+//!   are not solved.
 //!
 //! Behaviour decisions (also in `docs/conventions.md`):
 //!
-//! * without initial values the free values are the constants `C0, C1,
-//!   ...` (`y(0), ..., y(m - 1)`); `init` gives values for some of them;
+//! * without initial values the free values are the constants `C0, C1, ...`
+//!   (`y(0), ..., y(m - 1)`); `init` gives values for some of them;
 //!   a value at an index `>= m` gives `None`;
 //! * no logarithm is taken: with integer exponents a multiplicative
 //!   recurrence is solved for every value, negative and complex ones
@@ -90,13 +89,13 @@
 //!   (every value is then positive); otherwise `None`;
 //! * the iterates of a map conjugate to a Chebyshev polynomial are written
 //!   with `2*cos(k**n*acos(w(0)/2))` when `w(0)` is a real number in
-//!   `[-2, 2]`, with `t**(k**n) + t**(-k**n)`, `t = (w(0) + sqrt(w(0)**2
-//!   - 4))/2`, otherwise (both are right for every complex value);
+//!   `[-2, 2]`, with `t**(k**n) + t**(-k**n)`, `t = (w(0) + sqrt(w(0)**2 - 4))/2`,
+//!   otherwise (both are right for every complex value);
 //! * an initial value at which the closed form is undefined though the
 //!   sequence is (the point a conjugacy sends to infinity, which is fixed or
 //!   in a 2-cycle) gets its own case `Eq(C0, value)`;
-//! * a periodic solution is `Piecewise((y(0), Eq(Mod(n, p), 0)), ..., (y(p -
-//!   1), True))`, also for a multiplicative or a Riccati recurrence which is
+//! * a periodic solution is `Piecewise((y(0), Eq(Mod(n, p), 0)), ..., (y(p - 1), True))`,
+//!   also for a multiplicative or a Riccati recurrence which is
 //!   periodic (`y(n + 1) = 1/y(n)`);
 //! * the cases of the isolated values of the parameters (a Riccati recurrence
 //!   or a map) have the time of
@@ -1980,7 +1979,11 @@ mod tests {
         iterates("-1/(y(n) + 1)", "2/3", 8);
         iterates("(y(n) + 1)/(1 - y(n))", "2", 9);
         // a pole of the map is the initial value
-        assert_eq!(solved("-1/(y(n) + 1)", Some("-1")), None);
+        let equation: Basic = read("y(n + 1) + 1/(y(n) + 1)");
+        assert_eq!(
+            rsolve_periodic(&equation, &read("y(n)"), &[(int(0), int(-1))]).unwrap(),
+            None
+        );
     }
 
     #[test]
@@ -2007,7 +2010,7 @@ mod tests {
     fn cases_out_of_time() {
         // (known bugs, batch 31: with no time left for the cases, Newton's map came without its case Eq(a, 0))
         let newton: Basic = solved("(y(n)**2 + a)/(2*y(n))", None).unwrap();
-        assert_eq!(pairs_of(&newton).unwrap()[0].1, read("Eq(a, 0)"));
+        assert_eq!(pairs_of(&newton).unwrap()[0].1, equation_node(&read("a"), &int(0)));
         let _short = configure(&Changes {
             timeout: Some(1e-11),
             ..Changes::default()

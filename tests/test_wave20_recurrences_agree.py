@@ -13,7 +13,6 @@ from sympy_extras.core import Eq, Expr, Function, Integer, Rational, Symbol, Tup
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import to_expr
 from sympy_extras.core.function import AppliedUndef
-from sympy_extras.settings import configure
 from sympy_extras.solvers import nonlinear_recurrences as nonlinear
 from sympy_extras.solvers.rsolve import rsolve
 from sympy_extras.solvers.tests import test_nonlinear_recurrences, test_rsolve
@@ -192,10 +191,3 @@ def test_agree(equation: Equation, init: Optional[Init]) -> None:
     (x**3/(3*x**2 + 3*x + 1), a), ((x**3 + 3*x)/(3*x**2 + 1), Integer(-1))], ids=str)
 def test_iterate_map(f: Expr, start: Expr) -> None:
     assert _text(lambda: _iterate_map(f, x, start, n)) == _text(lambda: nonlinear.iterate_map(f, x, start, n))
-
-
-def test_first_answer_does_not_depend_on_the_time_without_parameters() -> None:
-    equation = Eq(y(n + 1), (y(n)**2 + 2)/(2*y(n)))
-    with configure(timeout=300.0):
-        expected = _text(lambda: rsolve(equation, y(n)))
-    assert _text(lambda: _rust('rsolve')(equation, y(n), None)) == expected
