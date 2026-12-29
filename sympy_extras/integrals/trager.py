@@ -83,7 +83,11 @@ above for `n/\gcd(k, n) = 2`):
    expansion of the differential in `1/x`). The number field of the
    residues (of degree at most twelve, the norms of the residues of
    degree at most two: beyond, the roots are nested radicals) is the
-   field of the linear algebra.
+   field of the linear algebra. Beyond these limits the integral is
+   only proved not elementary when it is not, through one orbit of
+   places whose residues span a direct summand of the residues (Kummer
+   theory, checked modulo a prime), over the field of that orbit alone
+   (:func:`_orbit_verdict`).
 3. **The logarithmic part.** For each orbit `Q_0, \ldots, Q_{n-1}` of
    places under `y \mapsto \zeta y` (the residues `\rho \zeta^{lk}`), a
    function `v` with divisor `m (Q_0 - \sum_l Q_l/n)` is searched for
@@ -2500,11 +2504,12 @@ def _logarithms_index_n(M: DensePoly[Fraction], D: DensePoly[Fraction], P: Dense
     if R.degree >= 1 and max(f.degree for f, _ in R.factor_list()[1]) > 2:
         # the n-th roots of the roots of a cubic are nested radicals of
         # Cardano's formula: their number field is beyond the bound below
-        # and its construction does not finish
-        return None, None
+        # and its construction does not finish; an orbit of places may
+        # still prove the integral not elementary
+        return None, _orbit_verdict(M, D, P, n, k, x, R)
     norms = _residue_values(_rationals(), R, tau) if R.degree >= 1 else []
     if norms is None:
-        return None, None
+        return None, _orbit_verdict(M, D, P, n, k, x, R)
     z = _fresh('z')
     zeta = _primitive_root_of_unity(n, z)
     if zeta is None:
@@ -2527,7 +2532,7 @@ def _logarithms_index_n(M: DensePoly[Fraction], D: DensePoly[Fraction], P: Dense
     distinct = sorted({g for g in generators if not isinstance(g, Rational)}, key=str)
     N = attempt(lambda: _NumberField(distinct, _INDEX_N_FIELD_DEGREE), _FIELD_SECONDS, native=True)
     if N is None or N.degree > _INDEX_N_FIELD_DEGREE:
-        return None, None
+        return None, _orbit_verdict(M, D, P, n, k, x, R) if R.degree >= 1 else None
     L = _algebraic(N)
     K = N.field
     M_, D_, P_ = L.poly(M), L.poly(D), L.poly(P)
@@ -2571,6 +2576,169 @@ def _logarithms_index_n(M: DensePoly[Fraction], D: DensePoly[Fraction], P: Dense
         # else is a contradiction, left undecided)
         return None, True if _is_first_kind(difference, P_, n) else None
     return _real_logarithms(logs, L, P.to_expr(), n, x), False
+
+
+#: the largest degree of the field of one orbit of residues in
+#: :func:`_orbit_verdict`
+_ORBIT_FIELD_DEGREE: Final[int] = 24
+
+
+def _orbit_verdict(M: DensePoly[Fraction], D: DensePoly[Fraction], P: DensePoly[Fraction], n: int, k: int,
+                   x: Symbol, R: DensePoly[Fraction]) -> Optional[bool]:
+    """``True`` when the integral of ``M*y**k/(D*P) dx`` on ``y**n == P`` is
+    proved not elementary by one orbit of finite places, when the field of
+    all the residues is too large (``None`` otherwise).
+
+    The residues at the places above the roots where the norm ``rho**n``
+    is a root ``nu`` of a factor ``f`` of ``R`` are ``zeta**l*alpha``,
+    ``alpha**n == nu``. If ``nu/nu'`` is not an ``n``-th power in the field
+    ``K`` of ``zeta`` and of all the norms for every other norm ``nu'``,
+    then ``alpha`` is not in the ``K``-span of the other roots (Kummer
+    theory: they are eigenvectors of the Galois group of distinct
+    characters), so the rational span of the residues is the direct sum
+    of the span of the orbit and of the others, and the divisors of the
+    coordinates on a basis of the orbit's span are among those which must
+    be torsion if the integral is elementary (Risch, Trager). Not being
+    an ``n``-th power is checked modulo a prime ``p = 1 (mod n)`` where
+    all the norms are distinct roots of ``R`` (``p`` splits completely in
+    ``K``, and an ``n``-th power stays one modulo ``p``); it holds for one
+    root of ``f`` if it holds for one root of ``f`` modulo ``p`` (the
+    Galois group permutes the roots of ``f`` and the other norms). The
+    orbit's divisors are then tested over ``QQ(zeta, alpha)`` alone
+    (:class:`_TorsionSearch`). The norm of the residues at infinity is
+    one of the others."""
+    from sympy_extras.ntheory.generate import nextprime
+    _, factors = R.factor_list()
+    norm_factors = [f.monic() for f, _ in factors if f.degree >= 1 and not f.TC == 0]
+    if not norm_factors:
+        return None
+    product = R.new([Fraction(1)])
+    for f in norm_factors:
+        product = product * f
+    if P.degree % n == 0:
+        # the residues -s**k*kappa*zeta**(l*k) at infinity, of norm
+        # (-kappa)**n*lc(P)**k, are among the others
+        kappa = _residue_at_infinity(M, D, P, n, k)
+        if kappa != 0:
+            product = product * R.new([Fraction(1), -((-kappa)**n * P.LC**k)])
+    common = math.lcm(*[c.denominator for c in product.rep])
+    integral = [int(c * common) for c in product.rep]
+    p = n
+    independent: list[DensePoly[Fraction]] = []
+    for _ in range(_MODULAR_PRIMES):
+        p = nextprime(p)
+        if p % n != 1 or integral[0] % p == 0 or integral[-1] % p == 0:
+            continue
+        roots_p = [r for r in range(1, p) if _value_modulo(integral, r, p) == 0]
+        if len(roots_p) != len(integral) - 1:
+            continue
+        exponent = (p - 1) // n
+        for f in norm_factors:
+            f_common = math.lcm(*[c.denominator for c in f.rep])
+            f_integral = [int(c * f_common) % p for c in f.rep]
+            for r in roots_p:
+                if _value_modulo(f_integral, r, p) != 0:
+                    continue
+                inverse = _modular_inverse(r, p)
+                if all(_power_mod(other * inverse % p, exponent, p) != 1 for other in roots_p if other != r):
+                    independent.append(f)
+                    break
+        break
+    for f in sorted(independent, key=lambda f: f.degree):
+        verdict = attempt(lambda: _orbit_is_torsion(M, D, P, n, k, x, f), _FIELD_SECONDS * 5, native=True)
+        if verdict is False:
+            return True
+    return None
+
+
+def _orbit_is_torsion(M: DensePoly[Fraction], D: DensePoly[Fraction], P: DensePoly[Fraction], n: int, k: int,
+                      x: Symbol, f: DensePoly[Fraction]) -> Optional[bool]:
+    """Whether the divisors of the coordinates of the residues of one orbit
+    of places, those where the norm is a root of ``f`` (on a basis of
+    their rational span), are torsion: ``False`` when one is proved not
+    to be, ``True`` when all are, ``None`` when undecided."""
+    f_common = math.lcm(*[c.denominator for c in f.rep])
+    inner = [0] * (n * f.degree + 1)
+    for i, c in enumerate(f.rep):
+        inner[i * n] = int(c * f_common)
+    found = _orbit_field(inner, n)
+    if found is None:
+        return None
+    K, zeta, alpha = found
+    M_, D_, P_ = (DensePoly([K.from_rational(c) for c in p.rep], K, x) for p in (M, D, P))
+    places = _finite_places(M_, D_, P_, n, k, [alpha], zeta)
+    if places is None:
+        return None
+    search = _TorsionSearch(places, [], K, P, n, x)
+    basis = _rational_basis_of(_number_vectors([place.rho for place in places], K))
+    if basis is None:
+        return None
+    chosen, coordinates = basis
+    torsion: Optional[bool] = True
+    for j in range(len(chosen)):
+        c_finite = [row[j] for row in coordinates]
+        n0 = math.lcm(*[c.denominator for c in c_finite])
+        candidates = search.candidates(c_finite, [], n0)
+        if not any(_function_with_divisor_n(places, c_finite, [], [], t * n0, P_, n, x) is not None
+                   for t in candidates.orders):
+            if candidates.decisive:
+                return False
+            torsion = None
+    return torsion
+
+
+def _orbit_field(inner: list[int], n: int) -> Optional[tuple[AlgebraicField, Number, Number]]:
+    """``QQ(zeta, alpha)`` with ``zeta`` a primitive ``n``-th root of unity
+    and ``alpha`` a root of the integer polynomial ``inner`` (a root of an
+    irreducible factor), and the two as its elements; ``None`` beyond
+    :data:`_ORBIT_FIELD_DEGREE`."""
+    zeta = algebraic_roots(_cyclotomic_polynomial(n))[0]
+    roots_ = algebraic_roots(inner)
+    if not roots_:
+        return None
+    alpha = roots_[0]
+    if alpha.degree > _ORBIT_FIELD_DEGREE:
+        return None
+    theta, p, q = primitive_element(zeta, alpha)
+    if theta.degree > _ORBIT_FIELD_DEGREE:
+        return None
+    minpoly = [Fraction(c, theta.minpoly[0]) for c in theta.minpoly]
+    K = _UnorderedField(minpoly, _fresh('theta'))
+    return K, _horner(p, K.alpha, K), _horner(q, K.alpha, K)
+
+
+def _power_mod(a: int, e: int, p: int) -> int:
+    """``a**e`` modulo ``p``."""
+    result = 1
+    a %= p
+    while e:
+        if e & 1:
+            result = result * a % p
+        a = a * a % p
+        e >>= 1
+    return result
+
+
+def _cyclotomic_polynomial(n: int) -> list[int]:
+    """The ``n``-th cyclotomic polynomial (integer coefficients, highest
+    degree first)."""
+    result = [1] + [0] * (n - 1) + [-1]
+    for d in range(1, n):
+        if n % d == 0:
+            result = _integer_quotient(result, _cyclotomic_polynomial(d))
+    return result
+
+
+def _integer_quotient(f: list[int], g: list[int]) -> list[int]:
+    """The exact quotient of integer polynomials (``g`` monic)."""
+    f = list(f)
+    quotient: list[int] = []
+    for i in range(len(f) - len(g) + 1):
+        c = f[i]
+        quotient.append(c)
+        for j, b in enumerate(g):
+            f[i + j] -= c * b
+    return quotient
 
 
 def _finite_places(M: DensePoly[T], D: DensePoly[T], P: DensePoly[T], n: int, k: int, rhos: list[T], zeta: T

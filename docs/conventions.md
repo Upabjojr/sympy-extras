@@ -1871,10 +1871,14 @@ is the only one tried over the field of the residues. The choices:
 
 - **Undecided rather than answered.** When the order of a reduction is
   beyond the sizes tried (orders up to 144, linear systems of 240
-  unknowns), when the points of the curve over the prime fields are too
-  many to count (genus `g` with `p**g` beyond 200000) and no reduction
-  decides, or when the field of the residues has degree above 12, the
-  answer is `None`.
+  unknowns), or when the points of the curve over the prime fields are
+  too many to count (genus `g` with `p**g` beyond 200000) and no
+  reduction decides, the answer is `None`. When the field of all the
+  residues has degree above 12 (or the norms of the residues are the
+  roots of a cubic), only one orbit of places is tested, over its own
+  field (of degree at most 24), when its residues are independent of the
+  others over the rationals: `True` when its divisor is not torsion,
+  `None` otherwise (the antiderivative is not computed).
 - **Parameters.** With symbolic parameters the Hermite reduction runs
   over the rational functions of the parameters, and the integral is
   decided for their generic values. The logarithmic part is found when

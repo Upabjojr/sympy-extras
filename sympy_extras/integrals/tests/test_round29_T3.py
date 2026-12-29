@@ -383,3 +383,60 @@ def test_good_specializations() -> None:
     _, M2, D2 = reduced2
     met = trager._specialized([M2, D2, P2], F2, {a: Rational(2)}, x)
     assert met is not None and not trager._good_specialization(met, 3, 2)
+
+
+# ---------------------------------------------------------------------------
+# large fields of residues and cubic norms
+
+def _orbit_verdicts(f: Expr) -> list[bool | None]:
+    """:func:`trager._orbit_verdict` of each component of ``f`` with a
+    logarithmic part."""
+    parsed = trager._root_components(f, x)
+    assert parsed is not None
+    base, n, components = parsed
+    P = trager._rationals().from_expr(base, x)
+    verdicts: list[bool | None] = []
+    for k in range(1, n):
+        if components[k] == 0:
+            continue
+        reduced = trager._hermite_index_n(components[k], P, n, k, x)
+        assert reduced is not None
+        _, M, D = reduced
+        tau = Symbol('tau')
+        R_ = trager._resultant_in(D, -(M**n), D.diff()**n * P**(n - k), 1, tau)
+        verdicts.append(trager._orbit_verdict(M, D, P, n, k, x, R_))
+    return verdicts
+
+
+def test_one_orbit_proves_not_elementary() -> None:
+    # the bug: the field of all the residues has degree 36 (zeta_3, sqrt(2),
+    # the cube roots of two conjugate norms), or the norms are the roots of
+    # a cubic, and the integrals were refused after 10-30 s. One orbit of
+    # places whose norm nu is no n-th power times another norm (checked
+    # modulo a prime splitting completely; Kummer theory) spans a direct
+    # summand of the residues, so its divisor must be torsion if the
+    # integral is elementary (Risch, Trager); it is proved not torsion over
+    # QQ(zeta, nu**(1/n)) alone
+    for f in (1 / ((x**2 - 2) * (x**3 + 1)**R(1, 3)), 1 / ((x**3 + x + 1) * (x**3 + 2)**R(1, 3)),
+              1 / ((x**2 + 2) * (x**3 + 1)**R(1, 3))):
+        assert is_nonelementary_algebraic(f, x) is True, f
+
+
+def test_orbit_verdict_never_calls_elementary_integrals_not_elementary() -> None:
+    # the orbit test on integrals known to be elementary (their
+    # antiderivatives are found and checked above): never True
+    for f in (1 / (x * (x**3 + 2)**R(1, 3)), 1 / ((x - 1) * (x**3 + 1)**R(1, 3)),
+              1 / ((x**3 - 2) * (x**3 + 1)**R(1, 3)), 1 / (x * (x**4 + 1)**R(1, 4)), 1 / (x * (x**2 + 1)**R(1, 3)),
+              1 / (x * (x**5 + 1)**R(1, 5))):
+        assert trager_antiderivative(f, x) is not None, f
+        assert True not in _orbit_verdicts(f), f
+    # and on integrals proved not elementary by the whole residue divisor
+    assert _orbit_verdicts(1 / ((x - 2) * (x**3 + 1)**R(1, 3))) == [True]
+    assert _orbit_verdicts(1 / (x * (x**3 + x + 1)**R(1, 3))) == [True]
+
+
+def test_cyclotomic_polynomials() -> None:
+    assert trager._cyclotomic_polynomial(3) == [1, 1, 1]
+    assert trager._cyclotomic_polynomial(4) == [1, 0, 1]
+    assert trager._cyclotomic_polynomial(6) == [1, -1, 1]
+    assert trager._cyclotomic_polynomial(12) == [1, 0, -1, 0, 1]

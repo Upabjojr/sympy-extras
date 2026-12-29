@@ -54,6 +54,14 @@ remove public functions. Breaking changes are listed here when they happen.
 - A reduced differential without residues on `y**n = P` is of the first
   kind: `is_nonelementary_algebraic((x**3 + a)**(-2/3), x)` is `True`
   (was `None`).
+- When the field of all the residues is beyond degree 12 or the norms of
+  the residues are the roots of a cubic, one orbit of places whose
+  residues are independent of the others (Kummer theory, checked modulo a
+  prime that splits completely) is tested over its own field:
+  `1/((x**2 - 2)*(x**3 + 1)**(1/3))`, `1/((x**2 + 2)*(x**3 + 1)**(1/3))`,
+  `1/((x**3 + x + 1)*(x**3 + 2)**(1/3))` were `None` after 10-30 s, now
+  `True` in under a second. Their antiderivatives, when elementary, are
+  still not computed.
 
 ### Fixed (integration round, task T3)
 
