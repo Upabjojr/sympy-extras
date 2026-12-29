@@ -5,6 +5,11 @@
 //! rational coefficients by the CAD, the others by the native
 //! transcendental solver.
 
+// the nodes are immutable: their cached facts do not change the order
+#![allow(clippy::mutable_key_type)]
+
+use std::collections::BTreeSet;
+
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Head, RelOp};
 use crate::core::expr::{factors_of, is, terms_of};
@@ -194,12 +199,58 @@ pub fn denominators(b: &Basic) -> PolyResult<Vec<Basic>> {
     Ok(found)
 }
 
+/// A condition of definition (a relation, or a Boolean combination of
+/// relations) solved for `s` by [`solve_inequality`] (`_solved_condition`).
+fn solved_condition(c: &Basic, s: &Basic) -> R {
+    if matches!(c.head(), Head::And | Head::Or) {
+        let parts: Vec<Basic> = c
+            .args()
+            .iter()
+            .map(|a| solved_condition(a, s))
+            .collect::<PolyResult<_>>()?;
+        return Ok(if matches!(c.head(), Head::And) {
+            crate::core::logic::and_(&parts)
+        } else {
+            crate::core::logic::or_(&parts)
+        });
+    }
+    solve_inequality(c, s)
+}
+
 /// `ie` solved for `s` (`_solve_inequality`); `NotImplemented` when it is
 /// not solved.
+///
+/// Departures from SymPy (sympy/sympy#32063): the coefficient of `s` in an
+/// inequality is divided out only when it is known positive or known negative,
+/// which makes it finite (`x/y**2 > 1` for a real `y` and `p*x > 1` for an
+/// `extended_positive` `p` are returned as they are; SymPy reversed them); a
+/// value of `s` at which a denominator which the result lost vanishes is
+/// excluded unless it is known not to satisfy the result (`x*(y/x - 1) < 0` is
+/// `(x > y) & Ne(x, 0)`); and the conditions of definition of terms which
+/// cancel in `lhs - rhs` are kept (`1/x < 1 + 1/x` is `Ne(x, 0)`, not `True`).
 pub fn solve_inequality(ie: &Basic, s: &Basic) -> R {
     use crate::core::relational as rl;
     if !matches!(ie.head(), Head::Relational(_)) || !ie.free_symbols().contains(s) {
         return Ok(ie.clone());
+    }
+    let real: BTreeSet<Basic> = ie
+        .free_symbols()
+        .into_iter()
+        .filter(|p| p == s || is(p, Predicate::real) == Some(true))
+        .collect();
+    let lost: Vec<Basic> = crate::solvers::domainrule::lost_conditions(ie, &real)?;
+    if !lost.is_empty() {
+        // the relation is solved as lhs - rhs op 0, which lost the conditions of definition of the terms which
+        // cancelled: 1/x < 1 + 1/x is Ne(x, 0), not True (sympy/sympy#32063 IT2)
+        let (op, l, r) = rel_parts(ie);
+        let mut parts: Vec<Basic> = vec![solve_inequality(
+            &relation(op, &crate::core::add::sub(&l, &r)?, &Basic::zero())?,
+            s,
+        )?];
+        for c in &lost {
+            parts.push(solved_condition(c, s)?);
+        }
+        return Ok(crate::core::logic::and_(&parts));
     }
     let mut ie: Basic = ie.clone();
     if ie.args()[1] == *s {
@@ -224,8 +275,10 @@ pub fn solve_inequality(ie: &Basic, s: &Basic) -> R {
         let mut rhs: Basic = crate::core::add::sub(&Basic::zero(), &b)?;
         let ef: Basic = crate::core::exprtools::factor_terms(&e, false, false, false, true)?;
         let (mut a, mut e2) = crate::core::expr::as_independent(&ef, s, false)?;
-        let neg_unknown: bool = is(&a, Predicate::negative).is_none() && is(&a, Predicate::positive).is_none();
-        if is(&a, Predicate::zero) != Some(false) || (neg_unknown && !matches!(op, RelOp::Ne | RelOp::Eq)) {
+        // (a coefficient of an inequality is divided out when its sign is known: 1/y**2 is not known positive, it is
+        // infinite at y = 0, and x/y**2 > 1 came back reversed as x < y**2, sympy/sympy#32063 IA1)
+        let sign_unknown: bool = is(&a, Predicate::positive) != Some(true) && is(&a, Predicate::negative) != Some(true);
+        if is(&a, Predicate::zero) != Some(false) || (sign_unknown && !matches!(op, RelOp::Ne | RelOp::Eq)) {
             e2 = ef.clone();
             a = Basic::one();
         }
@@ -243,7 +296,8 @@ pub fn solve_inequality(ie: &Basic, s: &Basic) -> R {
             let c: Basic = solve_inequality(&rl::eq(&d, &Basic::zero())?, s)?;
             if matches!(c.head(), Head::Relational(RelOp::Eq))
                 && c.args()[0] == *s
-                && classify_is(&rv, s, &c.args()[1], true)?
+                // (also where this is not decided: x*(y/x - 1) < 0 is x > y without x = 0, sympy/sympy#32063 IA5)
+                && !classify_is(&rv, s, &c.args()[1], false)?
             {
                 conds.push(crate::core::logic::not_(&c));
             }

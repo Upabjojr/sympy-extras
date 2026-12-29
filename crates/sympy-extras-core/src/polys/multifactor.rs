@@ -43,7 +43,7 @@ use super::densearith::{dup_add, dup_div, dup_mul, dup_mul_ground, dup_neg, dup_
 use super::densebasic::{dup_from_dict, dup_strip};
 use super::densetools::dup_primitive;
 use super::domains::{BigFiniteField, Domain, IntegerRing, SparsePolynomialRing, ZZ};
-use super::euclidtools::dup_gcdex;
+use super::euclidtools::{dup_gcd, dup_gcdex};
 use super::factortools::{dup_zz_factor, dup_zz_factor_sqf};
 use super::rings::{Monomial, MonomialOrder, PolyElement, PolyRing, Terms};
 use super::sqfreetools::dup_sqf_p;
@@ -635,28 +635,74 @@ fn hensel_lifting(f: &Poly, h0: &[Vec<Int>], lc: &[Poly], a: &[Int], p: &Int) ->
 /// point.
 type Config = (Vec<Int>, Int, Vec<Int>, Vec<Vec<Int>>, Vec<Int>);
 
+/// The least prime above `bound` modulo which the univariate factors `h` keep
+/// their degrees and stay pairwise coprime, as the Hensel lifting needs: SymPy
+/// took the next prime above the Mignotte bound without this test
+/// (sympy/sympy#32061 FZ6: for `(x - 131)*(x**2 - 2*x + y**2 + 2)` the prime is
+/// 16901 and the images `x - 131` and `x**2 - 2*x + 2` share the root 131
+/// modulo it, so that every lifting failed and the restarts ended in a
+/// RecursionError) (`_lifting_prime`).
+fn lifting_prime(h: &[Vec<Int>], bound: &Int) -> Int {
+    let mut p: Int = nextprime(bound);
+    loop {
+        let k: BigFiniteField = BigFiniteField::new(p.clone()).expect("a prime modulus");
+        let images: Vec<Vec<Int>> = h.iter().map(|g| reduce_mod(g, &k)).collect();
+        let degrees_kept: bool = images.iter().zip(h).all(|(g, original)| g.len() == original.len());
+        if degrees_kept
+            && (0..images.len()).all(|i| (i + 1..images.len()).all(|j| dup_gcd(&images[i], &images[j], &k).len() == 1))
+        {
+            return p;
+        }
+        p = nextprime(&p);
+    }
+}
+
 /// The irreducible factors of a square-free primitive polynomial over `ZZ`
 /// of positive degree in `x0` with at least two variables
 /// (`dmp_zz_wang`).
+///
+/// When the lifting fails, SymPy starts again with a larger range of
+/// evaluation points, where the point `0` comes first and is chosen again
+/// whenever its image has the smallest norm; here the points of the failed
+/// attempts are not taken again, and the attempts are a loop rather than a
+/// recursion.
 pub fn zz_wang(f: &Poly, modulus: Option<i64>, seed: u64) -> PolyResult<Vec<Poly>> {
+    let mut failed: HashSet<Vec<Int>> = HashSet::new();
+    let mut modulus: i64 = modulus.unwrap_or(if f.ring.ngens == 2 { 2 } else { 1 });
+    let mut seed: u64 = seed;
+    loop {
+        if let Some(factors) = zz_wang_attempt(f, modulus, seed, &mut failed)? {
+            return Ok(factors);
+        }
+        modulus += 1;
+        seed += 1;
+    }
+}
+
+/// One attempt of Wang's algorithm with evaluation points in `[-modulus,
+/// modulus]` other than those in `failed` (to which the point used is added
+/// when the lifting fails, the result then `None`) (`_zz_wang_attempt`).
+fn zz_wang_attempt(f: &Poly, modulus: i64, seed: u64, failed: &mut HashSet<Vec<Int>>) -> PolyResult<Option<Vec<Poly>>> {
     let ring: Ring = Arc::clone(&f.ring);
     let mut rng: Rng = Rng::new(seed);
     let u: usize = ring.ngens - 1;
     let inner: Ring = PolyRing::new(ZZ, ring.names[1..].to_vec(), MonomialOrder::Lex)?;
     let (ct, t_inner) = zz_factor(&drop_first(&lc_first(f), &inner))?;
     let t: Vec<Poly> = t_inner.iter().map(|(ti, _)| add_first(ti, &ring)).collect();
-    let mut modulus: i64 = modulus.unwrap_or(if u == 1 { 2 } else { 1 });
-    let mut history: HashSet<Vec<Int>> = HashSet::new();
+    let mut modulus: i64 = modulus;
+    let mut history: HashSet<Vec<Int>> = failed.clone();
     let mut configs: Vec<Config> = Vec::new();
     let mut r: Option<usize> = None;
     let zeros: Vec<Int> = vec![Int::ZERO; u];
-    if let Ok((cs, s, e)) = test_points(f, &t, &ct, &zeros) {
-        let (_, h) = dup_zz_factor_sqf(&s, &ZZ)?;
-        r = Some(h.len());
-        if h.len() == 1 {
-            return Ok(vec![f.clone()]);
+    if history.insert(zeros.clone()) {
+        if let Ok((cs, s, e)) = test_points(f, &t, &ct, &zeros) {
+            let (_, h) = dup_zz_factor_sqf(&s, &ZZ)?;
+            r = Some(h.len());
+            if h.len() == 1 {
+                return Ok(Some(vec![f.clone()]));
+            }
+            configs.push((s, cs, e, h, zeros));
         }
-        configs.push((s, cs, e, h, zeros));
     }
     while configs.len() < EEZ_NUMBER_OF_CONFIGS {
         let mut filled: bool = false;
@@ -687,7 +733,7 @@ pub fn zz_wang(f: &Poly, modulus: Option<i64>, seed: u64) -> PolyResult<Vec<Poly
                 None => r = Some(rr),
             }
             if r == Some(1) {
-                return Ok(vec![f.clone()]);
+                return Ok(Some(vec![f.clone()]));
             }
             configs.push((s, cs, e, h, a));
             if configs.len() == EEZ_NUMBER_OF_CONFIGS {
@@ -713,25 +759,30 @@ pub fn zz_wang(f: &Poly, modulus: Option<i64>, seed: u64) -> PolyResult<Vec<Poly
     // lift: nextprime of a bound of hundreds of digits takes seconds, and an
     // irreducible polynomial is recognised before (issue #25)
     let lifted: Result<Vec<Poly>, Failure> = lead_coeffs(f, &t, cs, e, h, a).and_then(|(g, hh, lc)| {
-        let p: Int = nextprime(&mignotte_bound(f));
+        let p: Int = lifting_prime(&hh, &mignotte_bound(f));
         hensel_lifting(&g, &hh, &lc, a, &p)
     });
     let factors: Vec<Poly> = match lifted {
         Ok(factors) => factors,
         Err(Failure::Inexact) => return Err(value_error("inexact division".to_string())),
-        Err(_) => return zz_wang(f, Some(modulus + 1), seed + 1),
+        Err(_) => {
+            failed.insert(a.clone());
+            return Ok(None);
+        }
     };
-    Ok(factors
-        .into_iter()
-        .map(|hi| {
-            let (_, hi) = primitive(&hi);
-            if is_negative(&hi.LC()) {
-                hi.neg()
-            } else {
-                hi
-            }
-        })
-        .collect())
+    Ok(Some(
+        factors
+            .into_iter()
+            .map(|hi| {
+                let (_, hi) = primitive(&hi);
+                if is_negative(&hi.LC()) {
+                    hi.neg()
+                } else {
+                    hi
+                }
+            })
+            .collect(),
+    ))
 }
 
 /// The content (with the sign of the leading coefficient) and the

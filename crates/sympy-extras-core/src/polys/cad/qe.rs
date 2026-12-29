@@ -1,5 +1,9 @@
 //! Port of `sympy_extras/polys/cad/qe.py`: quantifier elimination over the
-//! reals by cylindrical algebraic decomposition. The formula is compiled
+//! reals by cylindrical algebraic decomposition. Each side of a relation is
+//! a polynomial with rational coefficients as written, in sums, products and
+//! nonnegative integer powers of the variables (`PolynomialError` otherwise:
+//! the difference of the sides of `1/x < 1 + 1/x` is the polynomial `-1`, but
+//! the relation is not defined at `x = 0`, sympy/sympy#32063 IT2). The formula is compiled
 //! into a tree evaluated on sign vectors ([`Compiled`]), its truth values
 //! propagated down the cells (on a partial decomposition by default:
 //! Collins and Hong's trial evaluation), and the answer written as a union
@@ -18,7 +22,7 @@ use std::sync::Arc;
 use crate::core::basic::{Basic, Head, RelOp};
 use crate::core::logic::{and_, false_, or_, true_};
 use crate::core::relational::{eq, ge, gt, le, lt, ne};
-use crate::error::{value_error, PolyError, PolyResult, PolysErrorKind};
+use crate::error::{polys_error, value_error, PolyError, PolyResult, PolysErrorKind};
 use crate::polys::polytools::Poly;
 use crate::sets::sets::{finite_set, interval, interval_parts, union};
 
@@ -192,12 +196,45 @@ impl Compiled {
     }
 }
 
+/// Whether the generators occur in `e` in sums, products and nonnegative
+/// integer powers only: `Poly` expands `x*(1/x + 1)` to `x + 1`, which is
+/// defined at `x = 0`, and the difference of the sides of `1/x < 1 + 1/x` is
+/// the number `-1` (sympy/sympy#32063 IT2: such a relation was true at the
+/// pole) (`_polynomial_as_written`).
+fn polynomial_as_written(e: &Basic, gens: &[Basic]) -> bool {
+    fn written(u: &Basic, gens: &[Basic], free: &BTreeSet<Basic>) -> bool {
+        if gens.contains(u) || u.free_symbols().is_disjoint(free) {
+            return true;
+        }
+        match u.head() {
+            Head::Add | Head::Mul => u.args().iter().all(|a| written(a, gens, free)),
+            Head::Pow => {
+                let exponent: &Basic = &u.args()[1];
+                exponent.is_integer_value()
+                    && exponent.as_rational().is_some_and(|k| *k >= crate::numbers::Rat::ZERO)
+                    && written(&u.args()[0], gens, free)
+            }
+            _ => false,
+        }
+    }
+    let free: BTreeSet<Basic> = gens.iter().flat_map(|g| g.free_symbols()).collect();
+    written(e, gens, &free)
+}
+
 /// Compile `formula`, collecting the polynomials of the atoms (`_compile`).
 pub(crate) fn compile(formula: &Basic, gens: &[Basic], polys: &mut Vec<Poly>) -> PolyResult<Compiled> {
     Ok(match formula.head() {
         Head::BooleanTrue => Compiled::Const(true),
         Head::BooleanFalse => Compiled::Const(false),
         Head::Relational(op) => {
+            for side in formula.args() {
+                if !polynomial_as_written(side, gens) {
+                    return Err(polys_error(
+                        PolysErrorKind::PolynomialError,
+                        format!("polynomial with rational coefficients expected, got {}", side),
+                    ));
+                }
+            }
             let difference: Basic = crate::core::add::sub(&formula.args()[0], &formula.args()[1])?;
             let p: Poly = to_polys(&[difference], gens)?.remove(0);
             let i: usize = match polys.iter().position(|q| *q == p) {

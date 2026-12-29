@@ -279,12 +279,20 @@ fn check(f: &IntPoly, g: &IntPoly, h: &IntPoly, common: &Int) -> Option<Cofactor
 /// `h = a / cofactor` checked against `b`; the cofactors in the order `(f,
 /// g)`.
 fn check_cofactor(a: &IntPoly, b: &IntPoly, cofactor: &IntPoly, common: &Int, first: bool) -> Option<Cofactors> {
-    let h: IntPoly = divides(a, cofactor)?;
-    let other: IntPoly = divides(b, &h)?;
+    let mut h: IntPoly = divides(a, cofactor)?;
+    let mut other: IntPoly = divides(b, &h)?;
+    let mut cofactor: IntPoly = cofactor.clone();
+    if h.LC() < Int::ZERO {
+        // the interpolated cofactor is made positive, so that h has the sign of a: SymPy returned it so
+        // (sympy/sympy#32061 FE7: gcd(-h, h*(x + 1)) was -h for h = 5000*x + 5001*y + 1, and gcd(h*(x + 1), -h) was h)
+        h = h.neg();
+        cofactor = cofactor.neg();
+        other = other.neg();
+    }
     if first {
-        Some((h.mul_ground(common), cofactor.clone(), other))
+        Some((h.mul_ground(common), cofactor, other))
     } else {
-        Some((h.mul_ground(common), other, cofactor.clone()))
+        Some((h.mul_ground(common), other, cofactor))
     }
 }
 

@@ -26,10 +26,17 @@
 //! conjunction, and every solving path reads it the same way. The solutions
 //! of the formula are the union of the solutions of the pieces. The
 //! conditions of definition are those of [`defined_where`].
+//!
+//! A relation is read by the solving paths as `lhs - rhs op 0`, in which terms
+//! may have cancelled (`1/x < 1 + 1/x` is `-1 < 0` there), or normalised away
+//! (`tan(x) < oo` is true): under either rule the relation holds only where
+//! its sides are defined (`x != 0`, `cos(x) != 0`), so the conditions which the
+//! difference lost ([`lost_conditions`]) are written beside it, and the
+//! relation is replaced by its difference.
 
 #![allow(clippy::mutable_key_type)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function, Head, RelOp};
@@ -372,6 +379,61 @@ pub fn defined_where(e: &Basic, real: &BTreeSet<Basic>) -> PolyResult<Vec<Basic>
     Ok(found)
 }
 
+/// The relation as `lhs - rhs op 0`, evaluated; a relation between an
+/// expression and `oo` or `-oo` as its truth where the expression is a real
+/// number (`tan(x) < oo` is true, `Eq(1/x, oo)` false); `None` for another
+/// infinite side (`_difference`).
+fn difference(relation: &Basic) -> PolyResult<Option<Basic>> {
+    let Head::Relational(op) = relation.head() else {
+        return Ok(None);
+    };
+    let mut op: RelOp = *op;
+    let (mut lhs, mut rhs) = (&relation.args()[0], &relation.args()[1]);
+    let infinite = |e: &Basic| is(e, Predicate::infinite) == Some(true);
+    if infinite(lhs) && !infinite(rhs) {
+        (lhs, rhs) = (rhs, lhs);
+        op = match op {
+            RelOp::Lt => RelOp::Gt,
+            RelOp::Le => RelOp::Ge,
+            RelOp::Gt => RelOp::Lt,
+            RelOp::Ge => RelOp::Le,
+            same => same,
+        };
+    }
+    if infinite(rhs) {
+        if infinite(lhs) || !matches!(rhs.head(), Head::Infinity | Head::NegativeInfinity) {
+            return Ok(None);
+        }
+        let truth: bool = match op {
+            RelOp::Eq => false,
+            RelOp::Ne => true,
+            _ => matches!(op, RelOp::Lt | RelOp::Le) == matches!(rhs.head(), Head::Infinity),
+        };
+        return Ok(Some(crate::core::logic::boolean(truth)));
+    }
+    crate::solvers::transcendental::relation(op, &crate::core::add::sub(lhs, rhs)?, &Basic::zero()).map(Some)
+}
+
+/// The conditions of definition of the sides of a relation which the solving
+/// paths, which read the relation as `lhs - rhs op 0`, do not see: those which
+/// the difference lost because terms cancelled in it (`1/x < 1 + 1/x` is `-1 <
+/// 0` there, true at `x = 0`; `sqrt(x) + x > sqrt(x) - 1` is `x + 1 > 0`, true
+/// at `x = -1/2`; sympy/sympy#32063 IT2), and all of them when a side is
+/// infinite (`tan(x) < oo` holds wherever `tan(x)` is defined, and only there).
+/// Empty for another formula (`lost_conditions`).
+pub fn lost_conditions(relation: &Basic, real: &BTreeSet<Basic>) -> PolyResult<Vec<Basic>> {
+    if !matches!(relation.head(), Head::Relational(_)) || !relation.args().iter().all(is_expr) {
+        return Ok(Vec::new());
+    }
+    let own: Vec<Basic> = atom_conditions(relation, real)?;
+    if own.is_empty() || relation.args().iter().any(|e| is(e, Predicate::infinite) == Some(true)) {
+        return Ok(own);
+    }
+    let difference: Basic = crate::core::add::sub(&relation.args()[0], &relation.args()[1])?;
+    let kept: Vec<Basic> = defined_where(&difference, real)?;
+    Ok(own.into_iter().filter(|c| !kept.contains(c)).collect())
+}
+
 /// The conditions under which a relation (or a membership) is defined
 /// (`_atom_conditions`).
 fn atom_conditions(atom: &Basic, real: &BTreeSet<Basic>) -> PolyResult<Vec<Basic>> {
@@ -633,15 +695,31 @@ pub fn pieces_by_domain_rule(
     }
     let mut kept: Vec<Basic> = Vec::new();
     literals(&normal, &mut kept);
+    // (the relations whose difference of the sides lost conditions, by that difference, the conditions beside them
+    // (inequation_conditions): 1/(x - pi) > 1/(x - pi) - 1 is 1 > 0 where Ne(x - pi, 0), sympy/sympy#32063 IT2)
+    let mut differences: HashMap<Basic, Basic> = HashMap::new();
+    for literal in &all {
+        if !lost_conditions(literal, real)?.is_empty() {
+            if let Some(found) = difference(literal)? {
+                differences.insert(literal.clone(), found);
+            }
+        }
+    }
+    let by_differences = |b: &Basic| -> PolyResult<Basic> {
+        if differences.is_empty() {
+            return Ok(b.clone());
+        }
+        crate::core::function::xreplace_evaluated(b, &differences)
+    };
     // (relations whose conditions the negation normal form lost, a pair of complementary ones taken for True or
     // False)
     let lost: bool = conditions.iter().any(|(l, own)| !own.is_empty() && !kept.contains(l));
     if !polar_has_or(&expanded, true) || same {
-        let inequations: Vec<Basic> = inequation_conditions(&all, &conditions);
+        let inequations: Vec<Basic> = inequation_conditions(&all, &conditions, real)?;
         if lost {
             // (the relations are defined on the same set, or the formula is a conjunction: it is undefined where one
             // of them is, by either rule)
-            let mut parts: Vec<Basic> = vec![normal];
+            let mut parts: Vec<Basic> = vec![by_differences(&normal)?];
             parts.extend(every);
             parts.extend(inequations);
             return Ok(Some(vec![and_(&parts)]));
@@ -650,14 +728,14 @@ pub fn pieces_by_domain_rule(
         if inequations.is_empty() {
             return Ok(as_it_is);
         }
-        let mut parts: Vec<Basic> = vec![normal];
+        let mut parts: Vec<Basic> = vec![by_differences(&normal)?];
         parts.extend(inequations);
         return Ok(Some(vec![and_(&parts)]));
     }
     let Some(terms) = polar_dnf(&expanded, true) else {
         return Ok(match rule {
             DomainRule::Formula => {
-                let mut parts: Vec<Basic> = vec![normal];
+                let mut parts: Vec<Basic> = vec![by_differences(&normal)?];
                 parts.extend(every);
                 Some(vec![and_(&parts)])
             }
@@ -666,12 +744,12 @@ pub fn pieces_by_domain_rule(
     };
     let mut pieces: Vec<Basic> = Vec::new();
     for term in &terms {
-        let mut parts: Vec<Basic> = term.clone();
+        let mut parts: Vec<Basic> = term.iter().map(by_differences).collect::<PolyResult<_>>()?;
         if rule == DomainRule::Formula {
             let own = |c: &Basic| term.iter().any(|l| conditions_of(&conditions, l).contains(c));
             parts.extend(every.iter().filter(|c| !own(c)).cloned());
         }
-        parts.extend(inequation_conditions(term, &conditions));
+        parts.extend(inequation_conditions(term, &conditions, real)?);
         let piece: Basic = and_(&parts);
         if !matches!(piece.head(), Head::BooleanFalse) {
             push_new(&mut pieces, piece);
@@ -686,16 +764,29 @@ pub fn pieces_by_domain_rule(
 /// `asin(4)` is not real: `Ne(asin(x), 0) & Eq(sqrt(x), 2)` was `{4}`), and
 /// those of the relations with a function with poles or cases of its own
 /// ([`has_own_poles`]), which the core evaluates at a pole (`loggamma(0)` is
-/// `oo`, `gamma(-1)` is `zoo`): `(loggamma(x) >= 0) | (sqrt(x) <= 1)` had `0`
-/// (`_inequation_conditions`).
-fn inequation_conditions(literals: &[Basic], conditions: &Conditions) -> Vec<Basic> {
+/// `oo`, `gamma(-1)` is `zoo`): `(loggamma(x) >= 0) | (sqrt(x) <= 1)` had `0`;
+/// and the conditions which the difference of the sides of a relation lost
+/// ([`lost_conditions`]: `1/x < 1 + 1/x` was true at `x = 0`,
+/// sympy/sympy#32063 IT2) (`_inequation_conditions`).
+fn inequation_conditions(
+    literals: &[Basic],
+    conditions: &Conditions,
+    real: &BTreeSet<Basic>,
+) -> PolyResult<Vec<Basic>> {
     let mut found: Vec<Basic> = Vec::new();
     for literal in literals {
         if matches!(literal.head(), Head::Relational(RelOp::Ne)) || literal.preorder().iter().any(has_own_poles) {
             for c in conditions_of(conditions, literal) {
                 push_new(&mut found, c.clone());
             }
+        } else {
+            let lost: Vec<Basic> = lost_conditions(literal, real)?;
+            for c in conditions_of(conditions, literal) {
+                if lost.contains(c) {
+                    push_new(&mut found, c.clone());
+                }
+            }
         }
     }
-    found
+    Ok(found)
 }

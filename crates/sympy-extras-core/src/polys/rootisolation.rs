@@ -177,10 +177,18 @@ fn variations_at(sequence: &[Vec<Rat>], at: At<'_>) -> i64 {
 }
 
 /// The number of distinct real roots in `(inf, sup]` (the whole line when
-/// the bounds are `None`), by Sturm's theorem on the square-free part.
+/// the bounds are `None`), by Sturm's theorem on the square-free part. The
+/// interval is empty when `inf >= sup`, and the count then 0: the difference
+/// of the sign variations would be minus the number of roots in `(sup, inf]`
+/// (sympy/sympy#32061 FR6: SymPy's count is -1 or more than the degree there).
 pub fn dup_count_real_roots(f: &[Rat], inf: Option<&Rat>, sup: Option<&Rat>) -> i64 {
     if dup_degree(f) < 1 {
         return 0;
+    }
+    if let (Some(a), Some(b)) = (inf, sup) {
+        if a >= b {
+            return 0;
+        }
     }
     let g: Vec<Rat> = dup_sqf_part(f, &QQ);
     let sequence: Vec<Vec<Rat>> = dup_sturm(&g);

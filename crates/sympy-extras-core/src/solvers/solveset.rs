@@ -2962,6 +2962,10 @@ fn solve_modular_exponential(e: &Basic, x: &Basic) -> PolyResult<Option<Basic>> 
 /// The solutions of a relation in `x` in `domain` (`solveset`): the
 /// `ConditionSet` of the relation when it is not solved.
 ///
+/// Over the reals a relation holds only where its sides are defined, also
+/// when terms cancel in their difference (sympy/sympy#32063 IT2): `sqrt(x) +
+/// x > sqrt(x) - 1` is `Interval(0, oo)`.
+///
 /// The values of the parameters at which a formula fails get cases of their
 /// own: a vanishing leading coefficient, a slope `c` of `g(c*x + d) = r`
 /// which vanishes, a degenerate value of Cardano's formula
@@ -2992,9 +2996,25 @@ pub fn solveset_with(relation: &Basic, x: &Basic, domain: &Basic, generic: bool)
     let is_reals: bool = matches!(domain.head(), Head::Reals);
     let real: bool = is_reals || crate::sets::sets::is_subset(domain, &reals())? == Some(true);
     if real {
-        let Some(found) = solve_real(relation, x, generic)? else {
+        let Some(mut found) = solve_real(relation, x, generic)? else {
             return Ok(unsolved);
         };
+        // (the nodes are immutable: their cached facts do not change the order)
+        #[allow(clippy::mutable_key_type)]
+        let symbols: std::collections::BTreeSet<Basic> = relation
+            .free_symbols()
+            .into_iter()
+            .filter(|s| s == x || is(s, Predicate::real) == Some(true))
+            .collect();
+        let lost: Vec<Basic> = crate::solvers::domainrule::lost_conditions(relation, &symbols)?;
+        if !lost.is_empty() {
+            // (the conditions of definition of the terms which cancelled in the difference of the sides, which
+            // solve_real solves: sqrt(x) + x > sqrt(x) - 1 was Interval.open(-1, oo), sympy/sympy#32063 IT2)
+            let Some(defined) = formula_solver(&crate::core::logic::and_(&lost), x)? else {
+                return Ok(unsolved);
+            };
+            found = intersection(&[found, defined])?;
+        }
         return if is_reals {
             Ok(found)
         } else {

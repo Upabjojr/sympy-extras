@@ -4356,12 +4356,14 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             sympy_extras_core::core::function::expand_all(&a).map_err(e)?,
         ),
         "domainrule" => {
-            // op: defined_where(e, Tuple(real)) -> Tuple; pieces(formula, rule, Tuple(real)) -> Tuple or NONE
+            // op: defined_where(e, Tuple(real)) and lost_conditions(relation, Tuple(real)) -> Tuple; pieces(formula, rule, Tuple(real)) -> Tuple or NONE
             use sympy_extras_core::solvers::domainrule as dr;
             let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
             let real = |b: &Basic| b.args().iter().cloned().collect();
             match a[0].to_string().as_str() {
                 "defined_where" => tuple(dr::defined_where(&a[1], &real(&a[2])).map_err(e)?),
+                // lost_conditions(relation, Tuple(real)) -> Tuple
+                "lost_conditions" => tuple(dr::lost_conditions(&a[1], &real(&a[2])).map_err(e)?),
                 "pieces" => match dr::pieces_by_domain_rule(&a[1], domain_rule(Some(&a[2])).map_err(e)?, &real(&a[3]))
                     .map_err(e)?
                 {

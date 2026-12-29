@@ -510,8 +510,14 @@ fn sign_relation(name: &str, x: &Basic) -> PolyResult<Option<Basic>> {
 /// variables, or `None` (`_relational_of_atom`).
 fn relational_of_atom(atom: &Basic, real: &[Basic]) -> PolyResult<Option<Basic>> {
     if rel_op(atom).is_some() {
+        // (the sides as well as their difference: the terms 1/x of 1/x < 1 + 1/x cancel in it, which is not defined at
+        // x = 0, sympy/sympy#32063 IT2)
+        let written = |side: &Basic| {
+            let free = side.free_symbols();
+            free.is_empty() || super::bounds::is_polynomial_in(side, &free)
+        };
         let d: Basic = crate::core::add::sub(&atom.args()[0], &atom.args()[1])?;
-        return Ok(if is_rational_polynomial(&d, real) {
+        return Ok(if is_rational_polynomial(&d, real) && atom.args().iter().all(written) {
             Some(atom.clone())
         } else {
             None

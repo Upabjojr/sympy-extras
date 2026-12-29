@@ -548,10 +548,24 @@ fn matching_radical(candidates: &[Basic], z: &Algebraic) -> PolyResult<Option<Ba
     })
 }
 
+/// The root as [`rootof`] of its irreducible factor gives it: the integer
+/// basis of the factor taken out too (`rootof(f, k)` of a composite `f` takes
+/// out that of `f` only, and SymPy's node of the factor was not the one of
+/// `rootof` of the factor itself: sympy/sympy#32061 FR19,
+/// `CRootOf(x**4 - 32*x**2 + 1280, 0)` for a root of `(x**4 - 32*x**2 +
+/// 1280)*(4*x**5 - ...)` where `rootof(x**4 - 32*x**2 + 1280, 0)` is
+/// `4*CRootOf(x**4 - 2*x**2 + 5, 0)`) (`_root`).
 fn root(address: &Address, x: &Basic, radicals: bool) -> PolyResult<Basic> {
     let (f, index) = address;
     if let Some(t) = trivial(f, *index, x, radicals)? {
         return Ok(t);
+    }
+    let rationals: Vec<Rat> = f.iter().map(rat_from_int).collect();
+    let (coeff, reduced) = preprocessed(&rationals, x)?;
+    if coeff != Basic::one() {
+        // the factor is irreducible, and so is the scaled one (primitive, positive leading coefficient), whose roots
+        // are in the same order
+        return scaled(&coeff, root(&(integer_coefficients(&reduced), *index), x, radicals)?);
     }
     complex_root_of(&factor_expr(f, x)?, &Basic::integer(Int::from(*index)))
 }

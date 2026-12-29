@@ -1855,13 +1855,7 @@ fn real_zeros(e: &Basic) -> PolyResult<Option<RealZeros>> {
     if !yes(&parameter, Predicate::real) || rel_op(&equation).is_none() || !polynomial(&equation, &parameter)? {
         return Ok(None);
     }
-    let solved: Basic = crate::polys::roots::in_radicals(&crate::polys::cad::qe::solution_set(
-        &equation,
-        &parameter,
-        &[],
-        None,
-        true,
-    )?)?;
+    let solved: Basic = cad_solution(&equation, &parameter)?;
     if matches!(solved.head(), Head::EmptySet) {
         return Ok(Some(RealZeros {
             parameter,
@@ -2447,8 +2441,27 @@ fn higher_inequality(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Op
     decomposed_inequality(formula, x, ctx)
 }
 
+/// The solution set by the CAD of a formula which is polynomial in `x` with
+/// rational coefficients once the sides of its relations are subtracted and
+/// expanded ([`polynomial`]): its relations as `lhs - rhs op 0`, expanded. The
+/// CAD reads the sides as they are written, and refuses `1/x < 1 + 1/x`, whose
+/// difference is a number (sympy/sympy#32063 IT2); the domain of the sides is
+/// the caller's ([`where_defined`], the conditions of the domain rule)
+/// (`_cad_set`).
+fn cad_set(formula: &Basic, x: &Basic) -> R {
+    let read: Basic = map_atoms(formula, &mut |atom| {
+        let (op, l, r) = rel_parts(atom);
+        match coefficients(&sub(&l, &r)?, x)? {
+            None => Ok(atom.clone()),
+            Some(cs) => relation(op, &polynomial_expr(&cs, x)?, &Basic::zero()),
+        }
+    })?;
+    crate::polys::cad::qe::solution_set(&read, x, &[], None, true)
+}
+
+/// [`cad_set`] in radicals.
 fn cad_solution(formula: &Basic, x: &Basic) -> R {
-    crate::polys::roots::in_radicals(&crate::polys::cad::qe::solution_set(formula, x, &[], None, true)?)
+    crate::polys::roots::in_radicals(&cad_set(formula, x)?)
 }
 
 /// The real solutions of a formula in `x` (`_solve_real`).
@@ -4791,7 +4804,7 @@ fn empty_region(region: &Basic, x: &Basic) -> PolyResult<bool> {
     if !polynomial(region, x)? {
         return Ok(false);
     }
-    let solved: Basic = crate::polys::cad::qe::solution_set(region, x, &[], None, true)?;
+    let solved: Basic = cad_set(region, x)?;
     Ok(matches!(solved.head(), Head::EmptySet))
 }
 

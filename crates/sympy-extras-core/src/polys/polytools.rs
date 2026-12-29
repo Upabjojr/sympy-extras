@@ -3445,7 +3445,12 @@ impl Poly {
         self.coefficient_expr(&terms)
     }
 
-    /// The square-free decomposition `(coeff, [(g, k)])` (`sqf_list`).
+    /// The square-free decomposition `(coeff, [(g, k)])`. Over `QQ[a]` the
+    /// factors are those over `ZZ[a]` (integer coefficients, primitive, a
+    /// positive leading coefficient) and the constant takes the denominators:
+    /// `Poly((x + 1)*(x - a)**2/2, x)` has `(1/2, [(x + 1, 1), (x - a, 2)])`
+    /// (SymPy's factors keep rational units which its constant does not account
+    /// for) (`sqf_list`).
     pub fn sqf_list(&self) -> PolyResult<(Basic, Vec<(Poly, usize)>)> {
         use super::multisqf::{sqf_list, IntegerSqfDomain, ParameterSqfDomain, RationalSqfDomain};
         use super::sqfreetools::dup_sqf_list;
@@ -3497,9 +3502,19 @@ impl Poly {
                     .collect(),
             ));
         }
-        if self.domain.integral {
+        if self.domain.integral || !self.domain.params.is_empty() {
+            // over QQ[a] the denominators are cleared and the decomposition taken over ZZ[a]: Yun's loop over a ring
+            // takes its units to be +-1, and the rational units of QQ[a] left in the factors were lost
+            // (sympy/sympy#32061 FZ1: (x + 1)*(x - y)**2 gave (1, [(x/2 + 1/2, 1), (x - y, 2)]))
+            let scale: Rat = rat_from_int(&denominators_lcm(&self.rep));
             let to_int = |ring: &Arc<PolyRing<IntegerRing>>| -> PolyElement<IntegerRing> {
-                ring.from_dict(self.rep.terms.iter().map(|(m, c)| (m.clone(), numer(c))).collect())
+                ring.from_dict(
+                    self.rep
+                        .terms
+                        .iter()
+                        .map(|(m, c)| (m.clone(), numer(&(c * &scale))))
+                        .collect(),
+                )
             };
             let (cz, fz) = if self.domain.params.is_empty() {
                 let d = IntegerSqfDomain::new(names);
@@ -3511,24 +3526,18 @@ impl Poly {
                 );
                 sqf_list(&to_int(d.iterated.ring()), &d, false)
             };
-            let c: Terms<Rat> = cz.terms.iter().map(|(m, c)| (m.clone(), rat_from_int(c))).collect();
+            let c: Terms<Rat> = cz
+                .terms
+                .iter()
+                .map(|(m, c)| (m.clone(), rat_from_int(c) / &scale))
+                .collect();
             return Ok((
                 self.coefficient_of_full(&c)?,
                 fz.iter().map(|(g, k)| (self.with_int_coefficients(g), *k)).collect(),
             ));
         }
-        let (cq, fq) = if self.domain.params.is_empty() {
-            let d = RationalSqfDomain::new(names);
-            let f = d.domain.ring.from_dict(self.rep.terms.clone());
-            sqf_list(&f, &d, false)
-        } else {
-            let d = ParameterSqfDomain::new(
-                SparsePolynomialRing::sympy(QQ, names[n..].to_vec()),
-                names[..n].to_vec(),
-            );
-            let f = d.iterated.ring().from_dict(self.rep.terms.clone());
-            sqf_list(&f, &d, false)
-        };
+        let d = RationalSqfDomain::new(names);
+        let (cq, fq) = sqf_list(&d.domain.ring.from_dict(self.rep.terms.clone()), &d, false);
         Ok((
             self.coefficient_of_full(&cq.terms)?,
             fq.iter().map(|(g, k)| (self.from_rationals(g), *k)).collect(),
@@ -4039,11 +4048,16 @@ pub fn lcm_expr(f: &Basic, g: &Basic, gens: &[Basic]) -> PolyResult<Basic> {
     or_over_number_field(true, over_rationals(), f, g, gens)
 }
 
-/// The gcd of a list (`0` of an empty list), folding [`gcd_expr`].
+/// The gcd of a list (`0` of an empty list), folding [`gcd_expr`]; of one
+/// element `a` it is `gcd(a, a)` (`gcd_list([-2])` is 2; SymPy returns `a`
+/// itself, sympy/sympy#32061 FE8).
 pub fn gcd_list(seq: &[Basic], gens: &[Basic]) -> PolyResult<Basic> {
     let Some(first) = seq.first() else {
         return Ok(Basic::zero());
     };
+    if seq.len() == 1 {
+        return gcd_expr(first, first, gens);
+    }
     let mut result: Basic = first.clone();
     for g in &seq[1..] {
         result = gcd_expr(&result, g, gens)?;
@@ -4051,11 +4065,15 @@ pub fn gcd_list(seq: &[Basic], gens: &[Basic]) -> PolyResult<Basic> {
     Ok(result)
 }
 
-/// The lcm of a list (`1` of an empty list), folding [`lcm_expr`].
+/// The lcm of a list (`1` of an empty list), folding [`lcm_expr`]; of one
+/// element `a` it is `lcm(a, a)` (`lcm_list([-x])` is `x`).
 pub fn lcm_list(seq: &[Basic], gens: &[Basic]) -> PolyResult<Basic> {
     let Some(first) = seq.first() else {
         return Ok(Basic::one());
     };
+    if seq.len() == 1 {
+        return lcm_expr(first, first, gens);
+    }
     let mut result: Basic = first.clone();
     for g in &seq[1..] {
         result = lcm_expr(&result, g, gens)?;
@@ -4771,6 +4789,94 @@ fn product_of(bases: &[FactorBase]) -> PolyResult<FactorBase> {
     Ok(result)
 }
 
+/// The square-free `p` with the multiplicity `j` added to the pairwise
+/// coprime square-free `pieces`: a common factor `d = gcd(h, p)` becomes a
+/// piece of multiplicity `m + j`, `h/d` and what is left of `p` keep theirs;
+/// with the constant (a unit left over by the divisions, raised to its
+/// multiplicity) by which the product of the pieces must be multiplied
+/// (`_coprime_pieces`).
+fn coprime_pieces(pieces: Vec<(Poly, i64)>, p: &Poly, j: i64) -> PolyResult<(Basic, Vec<(Poly, i64)>)> {
+    let mut unit: Basic = Basic::one();
+    let mut p: Poly = p.clone();
+    let mut result: Vec<(Poly, i64)> = Vec::new();
+    for (h, m) in pieces {
+        if p.is_ground() {
+            result.push((h, m));
+            continue;
+        }
+        let d: Poly = h.gcd(&p)?;
+        if d.is_ground() {
+            result.push((h, m));
+            continue;
+        }
+        let rest: Poly = h.exquo(&d)?;
+        p = p.exquo(&d)?;
+        if rest.is_ground() {
+            unit = core_mul(&[unit, core_pow(&rest.as_expr()?, &Basic::int(m))?])?;
+        } else {
+            result.push((rest, m));
+        }
+        result.push((d, m + j));
+    }
+    if p.is_ground() {
+        unit = core_mul(&[unit, core_pow(&p.as_expr()?, &Basic::int(j))?])?;
+    } else {
+        result.push((p, j));
+    }
+    Ok((unit, result))
+}
+
+/// SymPy's last step of `sqf_list` of a product: the square-free factors of
+/// its arguments merged by multiplicity, with the constant by which the result
+/// must be multiplied. The polynomials of positive integer multiplicities are
+/// first split into pairwise coprime pieces (a factor shared by two arguments
+/// takes the sum of their multiplicities: `(x**2 - 1)*(x - 1)` is `(x + 1)*(x -
+/// 1)**2`, sympy/sympy#32061 FZ5, SymPy merged it into the factor `x**3 - x**2 -
+/// x + 1` of multiplicity 1); bases with another multiplicity are merged only
+/// when it is an integer, as `a**k*b**k = (a*b)**k` holds only then (`sqrt(x -
+/// 1)*sqrt(x - 2)` keeps its two factors, FZ2: SymPy's `sqrt((x - 2)*(x - 1))`
+/// has the other sign at `x = 0`) (`_sqf_merged`).
+fn sqf_merged(factors: SymbolicFactors) -> PolyResult<(Basic, SymbolicFactors)> {
+    let mut unit: Basic = Basic::one();
+    let mut pieces: Vec<(Poly, i64)> = Vec::new();
+    let mut merged: SymbolicFactors = Vec::new();
+    for (g, k) in factors {
+        let multiplicity: Option<i64> = if k.is_integer_value() {
+            k.as_rational()
+                .and_then(|v| i64::try_from(&numer(v)).ok())
+                .filter(|v| *v > 0)
+        } else {
+            None
+        };
+        match (g, multiplicity) {
+            (FactorBase::Poly(p), Some(j)) => {
+                let (extra, split) = coprime_pieces(pieces, &p, j)?;
+                unit = core_mul(&[unit, extra])?;
+                pieces = split;
+            }
+            (g, _) => merged.push((g, k)),
+        }
+    }
+    merged.extend(pieces.into_iter().map(|(g, k)| (FactorBase::Poly(g), Basic::int(k))));
+    let mut exponents: Vec<Basic> = Vec::new();
+    for (_, k) in &merged {
+        if !exponents.contains(k) {
+            exponents.push(k.clone());
+        }
+    }
+    exponents.sort_by_cached_key(exponent_key);
+    let mut result: SymbolicFactors = Vec::new();
+    for k in exponents {
+        let bases: Vec<FactorBase> = merged.iter().filter(|(_, m)| *m == k).map(|(g, _)| g.clone()).collect();
+        if crate::core::expr::is_true(&k, crate::core::assumptions::Predicate::integer) {
+            result.push((product_of(&bases)?, k));
+        } else {
+            result.extend(bases.into_iter().map(|g| (g, k.clone())));
+        }
+    }
+    Ok((unit, result))
+}
+
 /// `(0, value, "")` for a rational exponent, `(1, 0, str)` otherwise
 /// (`_exponent_key`).
 fn exponent_key(k: &Basic) -> (u8, Rat, String) {
@@ -4989,23 +5095,9 @@ fn symbolic_factor_list(expr: &Basic, gens: &[Basic], method: FactorMethod) -> P
         }
     }
     if method == FactorMethod::Sqf {
-        let mut exponents: Vec<Basic> = Vec::new();
-        for (_, k) in &factors {
-            if !exponents.contains(k) {
-                exponents.push(k.clone());
-            }
-        }
-        exponents.sort_by_cached_key(exponent_key);
-        let mut grouped: SymbolicFactors = Vec::new();
-        for k in exponents {
-            let bases: Vec<FactorBase> = factors
-                .iter()
-                .filter(|(_, m)| *m == k)
-                .map(|(g, _)| g.clone())
-                .collect();
-            grouped.push((product_of(&bases)?, k));
-        }
-        factors = grouped;
+        let (unit, merged) = sqf_merged(factors)?;
+        coefficient = core_mul(&[coefficient, unit])?;
+        factors = merged;
     }
     let mut collected: SymbolicFactors = Vec::new();
     for (g, k) in factors {

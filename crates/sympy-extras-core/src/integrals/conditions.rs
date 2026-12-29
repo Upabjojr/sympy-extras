@@ -601,8 +601,9 @@ fn plain_of(plain: &[(Basic, Basic)], s: &Basic) -> Basic {
         .unwrap_or_else(|| s.clone())
 }
 
-/// The flags of the symbols as statements on their plain counterparts
-/// (`symbol_facts`).
+/// The flags of the symbols as statements on their plain counterparts. The
+/// value of a symbol is a number: an `extended_positive` one is positive
+/// (`_p > 0`), and so on for the other extended signs (`symbol_facts`).
 pub fn symbol_facts(symbols: &[Basic], plain: &[(Basic, Basic)]) -> PolyResult<Vec<Basic>> {
     use Predicate as P;
     let mut facts: Vec<Basic> = Vec::new();
@@ -619,6 +620,17 @@ pub fn symbol_facts(symbols: &[Basic], plain: &[(Basic, Basic)]) -> PolyResult<V
             facts.push(rl::le(&p, &int(0))?);
         } else if yes(P::nonzero) {
             facts.push(rl::ne(&p, &int(0))?);
+        } else if yes(P::extended_positive) {
+            // (a value of the symbol is a number: an extended positive one is positive; the samples of an
+            // extended_positive p of piecewise((1, p*x > 1), (0, True)) over (0, 5) were negative, and the value 0
+            // passed the check, sympy/sympy#32063 IA1)
+            facts.push(rl::gt(&p, &int(0))?);
+        } else if yes(P::extended_negative) {
+            facts.push(rl::lt(&p, &int(0))?);
+        } else if yes(P::extended_nonnegative) {
+            facts.push(rl::ge(&p, &int(0))?);
+        } else if yes(P::extended_nonpositive) {
+            facts.push(rl::le(&p, &int(0))?);
         }
         if yes(P::integer) {
             facts.push(element(&p, &Basic::atom(Head::Integers))?);

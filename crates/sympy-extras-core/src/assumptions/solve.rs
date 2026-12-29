@@ -22,7 +22,7 @@ use crate::error::{PolyError, PolyResult};
 use crate::numbers::{Int, Rat};
 use crate::sets::conditionset::condition_set;
 use crate::sets::sets as st;
-use crate::solvers::domainrule::{pieces_by_domain_rule, DomainRule};
+use crate::solvers::domainrule::{lost_conditions, pieces_by_domain_rule, DomainRule};
 use crate::solvers::solvers::SignOp;
 
 type R = PolyResult<Basic>;
@@ -5346,6 +5346,9 @@ fn by_domain_rule(
     }
     let formula: Basic = and_(statements);
     let symbols: BTreeSet<Basic> = formula.free_symbols();
+    // (a single relation when terms with conditions of definition cancelled in its difference, or a side is infinite:
+    // 1/x < 1 + 1/x was all the real numbers, tan(x) < oo too, sympy/sympy#32063 IT2)
+    let own: BTreeSet<Basic> = unknowns.iter().cloned().collect();
     if symbols.is_empty()
         || !matches!(
             formula.head(),
@@ -5357,7 +5360,7 @@ fn by_domain_rule(
                 | Head::Equivalent
                 | Head::Ite
                 | Head::Relational(RelOp::Ne)
-        )
+        ) && lost_conditions(&formula, &own)?.is_empty()
     {
         return Ok(None);
     }
