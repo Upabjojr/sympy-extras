@@ -487,6 +487,19 @@ def _patched(DE: DifferentialExtension, stand: Expr, target: Expr, kind: Literal
     return accounted
 
 
+def _stand_node(stand: Expr) -> tuple[Optional[Expr], int]:
+    """``(node, sign)`` with ``stand == sign*node`` and ``node`` the ``log``
+    or ``atan`` node the tower sees: the core writes ``atan(-u**2)`` as
+    ``-atan(u**2)`` (an odd function), so the node of the stand-in is
+    ``atan(u**2)`` with the sign -1; ``(None, 0)`` for another form."""
+    if isinstance(stand, (Log, Atan)):
+        return stand, 1
+    coeff, rest = stand.as_coeff_Mul()
+    if coeff == -1 and isinstance(rest, Atan):
+        return rest, -1
+    return None, 0
+
+
 def _back(e: Expr, rule: dict[Basic, Basic], gen: _Generator) -> Expr:
     """``e`` with the parameters replaced by their functions of ``x``; for
     ``theta = atan(L)``, ``tan(atan(L))`` written ``L`` (the core leaves it,
@@ -552,19 +565,24 @@ def _substituted(f: Expr, x: Symbol, plan: _Plan, param: _Parametrisation, handl
     rule = {old: _xrep(as_expr(new), {gen.Theta: s}) for old, new in rule.items()}
     f1 = _xrep(f, rule)
     xs, stand = gen.inverse(s)
-    if stand is not None and f1.has(stand):
-        # the stand-in would be ambiguous
-        return None
+    node: Optional[Expr] = None
+    sign = 1
+    if stand is not None:
+        node, sign = _stand_node(stand)
+        if node is None or f1.has(node):
+            # the stand-in is not a node of its own, or it would be ambiguous
+            return None
     h = _xrep(f1, {x: xs})*gen.dx_dtheta(s)*diff(s, u)
     if h.has(x) or _count(h, u) >= _count(f, x):
         return None
     U = _parameter_of_x(gen, param, plan.base)
     back: dict[Basic, Basic] = {u: U}
-    if stand is not None and h.has(stand):
+    if node is not None and h.has(node):
         kind: Literal['log', 'atan'] = 'log' if gen.kind == 'exp' else 'atan'
         X = unique_dummy('x')
         DE = DifferentialExtension(h, u, handle_first=handle_first, dummy=True, rewrite_complex=rewrite_complex)
-        if not _patched(DE, stand, gen.target(X), kind):
+        # node == sign*stand, and the stand-in stands for the target
+        if not _patched(DE, node, sign*gen.target(X), kind):
             return None
         A, I = risch_integrate_separate(h, u, DE, handle_first, rewrite_complex, conds)
         back[X] = x

@@ -126,6 +126,31 @@ def test_logarithms_of_S_units() -> None:
     assert found is not None and found[0].has(Atan) and not found[0].has(I)
 
 
+def test_logarithms_of_residues() -> None:
+    y = sqrt(x + E + 1)
+    # residues +-1 at the two places over the normal prime x + t (y = +-1
+    # there): u = y - 1 vanishes at the place with residue 1 and nowhere
+    # else outside t = 0 and t = oo (its norm 1 - (x + t + 1) is -(x + t))
+    F = _check((1 + E)/((x + E)*y))
+    assert F.has(Log)
+    _check((1 + 1/x)/((x + L)*sqrt(x + L + 1)))
+    # residues +-I: the logarithm written as an arc-tangent
+    F = _check((1 + 1/x)/((x + L)*sqrt(x + L - 1)))
+    assert F.has(Atan) and not F.has(I)
+    # two values of the squares of the residues (1 at x + t = 0, -2 at
+    # x + t + 3 = 0), and a residue sqrt(2)
+    _check(3*(1 + E)/((x + E)*y) - 2*(1 + E)/((x + E + 3)*y))
+    _check((x + E)*(1 + E)/(((x + E)**2 - 1)*y))
+    # with a part without logarithms
+    _check((1 + E)/y + (1 + E)/((x + E)*y))
+    # residues which are not constants: x + t = 0 gives the residues
+    # +-1/(1 - x), so the integral is not elementary (Liouville's theorem)
+    _nonelementary(1/((x + E)*y))
+    # constant residues but no solution of the parametric equation: the
+    # component of y has no elementary integral with these logarithms
+    _nonelementary(y + (1 + E)/((x + E)*y))
+
+
 def test_nonelementary() -> None:
     # No residue at a normal place, no place over t = 0 or t = oo which
     # splits completely in QQ(x, t, y) (x is not a square in C(x); deg_t is
@@ -179,13 +204,23 @@ def test_agrees_with_changes_of_variable() -> None:
 
 
 def test_refused() -> None:
-    # nonzero constant residues (+-1 at the places over x + exp(x) = 0):
-    # the logarithm log((y - 1)/(y + 1)) needs a function with that divisor
-    # (see the logarithms of the residues); several radicands; a radical
-    # inside an exponential; a radicand below the top of the tower; two
-    # free orbits (t = +-I for sqrt(tan(x)), where log(1 + tan(x)) is needed
-    # with the Gaussian rationals)
+    # nonzero constant residues of a cube root (the logarithms need the
+    # roots of unity of order 3 and functions of divisors on a curve of
+    # index 3); several radicands; a radical inside an exponential; a
+    # radicand below the top of the tower; two free orbits (t = +-I for
+    # sqrt(tan(x)))
+    assert integrate_radical_tower((1 + E)/((x + E)*(x + E + 1)**Rational(1, 3)), x) is None
     assert integrate_radical_tower(sqrt(x + E)*sqrt(x + L), x) is None
     assert integrate_radical_tower(exp(sqrt(x + E)), x) is None
     assert integrate_radical_tower(sqrt(x + E)*exp(x**2), x) is None
     assert integrate_radical_tower(sqrt(tan(x)), x) is None
+
+
+def test_stand_in_of_an_odd_arc_tangent() -> None:
+    # theta = tan(x), u = sqrt(-tan(x)): x is the stand-in atan(-u**2),
+    # which the core writes -atan(u**2); the stand-in was not recognised and
+    # x came back as atan(tan(x)), wrong at x = 23/10 (off |Re x| < pi/2)
+    for f in [x*(1 + tan(x)**2)/sqrt(-tan(x)),
+              diff(-x*tan(x)**2/sqrt(-tan(x)) + atan(sqrt(-tan(x))), x)]:
+        F = _check(f)
+        assert not F.has(atan(tan(x))), F

@@ -139,7 +139,7 @@ from sympy_extras.core.symbol import Symbol
 from sympy_extras.functions.elementary.exponential import log
 from sympy_extras.functions.elementary.trigonometric import atan
 from .prde import param_rischDE
-from .rde import rischDE
+from .rde import _rational_roots, rischDE
 from .risch import (DifferentialExtension, NonElementaryIntegral, NonElementaryIntegralException, derivation,
                     derivation_element, frac_in, risch_integrate_separate, splitfactor, unique_dummy)
 from .tower import RationalFunction, TowerPoly, UnsupportedConstant
@@ -327,8 +327,22 @@ def _polar_part(num: TowerPoly, den: TowerPoly, primes: TowerPoly) -> tuple[Towe
     return P.cancel(E, include=True)
 
 
+@dataclass(frozen=True)
+class _Residues:
+    """The residues of ``H*z`` at the unramified normal places: ``kind``,
+    and for the constant ones the reduced polar part ``P/V`` (``V``
+    square-free), ``rho`` (``rho(theta)`` the ``Np``-th power of the
+    residues above a root ``theta`` of ``V``) and the monic polynomial
+    ``R`` of the values of ``rho`` (constant coefficients)."""
+    kind: Residues
+    P: Optional[TowerPoly] = None
+    V: Optional[TowerPoly] = None
+    rho: Optional[TowerPoly] = None
+    R: Optional[TowerPoly] = None
+
+
 def _normal_residues(H: RationalFunction, a: RationalFunction, ramified: TowerPoly, Fz: TowerPoly, Np: int,
-                     DE: DifferentialExtension) -> Optional[Residues]:
+                     DE: DifferentialExtension) -> Optional[_Residues]:
     """The residues of ``H*z`` (``Dz/z = a``, ``z**Np = Fz``) at the places
     of ``K(z)`` above the normal primes which do not divide ``ramified``
     (unramified there), after the twisted Hermite reduction of ``H`` for the
@@ -340,12 +354,12 @@ def _normal_residues(H: RationalFunction, a: RationalFunction, ramified: TowerPo
     normal, _ = splitfactor(Hd, DE)
     E0 = _without(normal, ramified)
     if E0.degree() <= 0:
-        return 'zero'
+        return _Residues('zero')
     aa, ad = frac_in(a, t)
     P, E = _polar_part(Ha, Hd, E0)
     for _ in range(_MAX_STEPS):
         if P.is_zero:
-            return 'zero'
+            return _Residues('zero')
         _, factors = E.sqf_list()
         m = max(k for _, k in factors)
         if m <= 1:
@@ -364,17 +378,51 @@ def _normal_residues(H: RationalFunction, a: RationalFunction, ramified: TowerPo
     else:
         return None
     if P.is_zero:
-        return 'zero'
-    # the residue at a root theta of E is (P/DE)(theta)*z(P) with
-    # z(P)**Np = Fz(theta): its Np-th power is rho(theta)
+        return _Residues('zero')
+    # the residue at a place above a root theta of E is (P/DE)(theta)*z(P)
+    # with z(P)**Np = Fz(theta): its Np-th power is rho(theta)
     DE_ = derivation(E, DE)
     rho = (P**Np*Fz*(DE_**Np).invert(E)).rem(E)
     z = unique_dummy('z')
-    R = E.resultant(rho - TowerPoly.ground(RationalFunction.generator(z), t))
-    r = TowerPoly.from_element_strict(R, z).monic()
-    if derivation(r, DE).is_zero:
-        return 'constant'
-    return 'nonconstant'
+    R = TowerPoly.from_element_strict(E.resultant(rho - TowerPoly.ground(RationalFunction.generator(z), t)),
+                                      z).monic()
+    if derivation(R, DE).is_zero:
+        return _Residues('constant', P, E, rho, R)
+    return _Residues('nonconstant')
+
+
+def _residue_units(residues: _Residues, b: TowerPoly, Fz: TowerPoly, DE: DifferentialExtension
+                   ) -> Optional[list[RationalFunction]]:
+    """For ``Np = 2``: ``gs = b*beta`` for each value ``r**2`` of the
+    squares of the residues, with ``u = w - gs`` (``z - beta`` up to the
+    factor ``b`` of ``K``) vanishing exactly at the places with the
+    residue ``r`` (``beta(theta) = z(P)`` there) and a unit at the other
+    normal places, so that ``2*r*pi_1(Du/u)`` has the residues of the
+    integrand; ``None`` when a value is not rational, ``r`` is not in the
+    field of the tower or ``beta**2 - Fz`` has other normal factors."""
+    P, V, rho, R = residues.P, residues.V, residues.rho, residues.R
+    if P is None or V is None or rho is None or R is None:
+        return None
+    t = DE.t
+    values = _rational_roots(R)
+    if len(values) != R.degree():
+        return None
+    DV = derivation(V, DE)
+    units: list[RationalFunction] = []
+    for value in dict.fromkeys(values):
+        Vr = V.gcd(rho - TowerPoly.ground(value, t))
+        if Vr.degree() <= 0:
+            continue
+        r = _constant_root(value, 2)
+        if r is None:
+            return None
+        # the residue (P/DV)(theta)*z(P) is r where z(P) = r*DV(theta)/P(theta)
+        beta = (DV.mul_ground(r)*P.invert(Vr)).rem(Vr)
+        Q, remainder = (beta**2 - Fz).div(Vr)
+        if not remainder.is_zero or not _is_S_unit(Q, DE):
+            return None
+        units.append((beta*b).as_element())
+    return units
 
 
 # ---------------------------------------------------------------------
@@ -513,13 +561,16 @@ def _free_orbits(ft: TowerPoly, Np: int, DE: DifferentialExtension) -> list[_Orb
 
 @dataclass(frozen=True)
 class _Answer:
-    """The integral of a component: ``X*w**j'`` plus ``c`` times the
-    integral of the component of ``D(w - gs)/(w - gs)``; ``nonelementary``
-    when it is proved not to be elementary."""
+    """The integral of a component: ``X*w**j'`` plus, for each ``(c, gs)``
+    of ``logs``, ``c`` times the integral of the component of ``Du/u``,
+    ``u = w - gs``; ``nonelementary`` when it is proved not to be
+    elementary."""
     nonelementary: bool
     X: RationalFunction
-    c: RationalFunction
-    gs: Optional[RationalFunction]
+    logs: tuple[tuple[RationalFunction, RationalFunction], ...] = ()
+
+
+_NONELEMENTARY: Final[_Answer] = _Answer(True, RationalFunction.from_int(0))
 
 
 def _fraction(e: RationalFunction, DE: DifferentialExtension) -> tuple[TowerPoly, TowerPoly]:
@@ -543,36 +594,41 @@ def _solve_rde(a: RationalFunction, g: RationalFunction, DE: DifferentialExtensi
 
 
 def _logarithmic_part(a: RationalFunction, g: RationalFunction, ft: TowerPoly, Np: int, jp: int,
-                      orbit: _Orbit, DE: DifferentialExtension) -> Optional[_Answer]:
-    """Decide ``g == Dh + a*h + c*q_u`` for the ``S``-unit ``u = w - gs`` of
-    the only free orbit (``q_u*w**jp`` the component of ``Du/u``)."""
-    if orbit.gs is None:
-        return None
-    gs = orbit.gs
+                      units: list[RationalFunction], DE: DifferentialExtension) -> Optional[_Answer]:
+    """Decide ``g == Dh + a*h + sum_i c_i*q_i`` (``q_i*w**jp`` the
+    component of ``D(u_i)/u_i``, ``u_i = w - gs_i`` for ``gs_i`` in
+    ``units``) by the parametric Risch differential equation."""
     t = DE.t
     f = ft.as_element()
     df = derivation(ft, DE).as_element()
-    # 1/u = sum_i gs**(Np - 1 - i)*w**i/(f - gs**Np) and Du = (Df/(Np*f))*w - D(gs)
-    q = (df/(f*_rf(Np))*gs**(Np - jp) - derivation_element(gs, DE)*gs**(Np - 1 - jp))/(f - gs**Np)
+    qs: list[RationalFunction] = []
+    for gs in units:
+        # 1/u = sum_i gs**(Np - 1 - i)*w**i/(f - gs**Np) and
+        # Du = (Df/(Np*f))*w - D(gs): the coefficient of w**jp of Du/u
+        qs.append((df/(f*_rf(Np))*gs**(Np - jp) - derivation_element(gs, DE)*gs**(Np - 1 - jp))/(f - gs**Np))
     aa, ad = frac_in(a, t)
-    hs, A = param_rischDE(aa, ad, [_fraction(g, DE), _fraction(q, DE)], DE)
+    hs, A = param_rischDE(aa, ad, [_fraction(g, DE)] + [_fraction(q, DE) for q in qs], DE)
     vectors = [v for v in A.nullspace() if v.element(0)]
     if not vectors:
-        # Theorem (module docstring): with the logarithmic part in
-        # C*pi(Du/u), no solution means no elementary integral
-        return _Answer(True, _rf(0), _rf(0), None)
+        # Theorem (module docstring): the logarithmic part of an elementary
+        # integral is a combination of the pi(Du_i/u_i); there is none
+        return _NONELEMENTARY
     v = vectors[0]
     v = v/v.element(0)
-    c = -v.element(1)
+    cs = [-v.element(1 + i) for i in range(len(qs))]
     X = _rf(0)
     for i, (ha, hd) in enumerate(hs):
-        X = X + v.element(2 + i)*(ha.as_element()/hd.as_element())
-    if not (derivation_element(X, DE) + a*X + c*q - g).is_zero:
+        X = X + v.element(1 + len(qs) + i)*(ha.as_element()/hd.as_element())
+    check = derivation_element(X, DE) + a*X - g
+    for c, q in zip(cs, qs):
+        check = check + c*q
+    if not check.is_zero:
         raise NotImplementedError('the parametric Risch differential equation returned a wrong solution')
-    if not c.is_zero and Np != 2:
+    logs = tuple((c, gs) for c, gs in zip(cs, units) if not c.is_zero)
+    if logs and Np != 2:
         # the logarithms need the roots of unity of order Np
         return None
-    return _Answer(False, X, c, gs)
+    return _Answer(False, X, logs)
 
 
 def _component(tower: _Tower, j: int) -> Optional[_Answer]:
@@ -586,8 +642,9 @@ def _component(tower: _Tower, j: int) -> Optional[_Answer]:
     a = _rf(j)*df/(f*_rf(N))
     h = _solve_rde(a, g, DE)
     if h is not None:
-        return _Answer(False, h, _rf(0), None)
-    # no part without logarithms: residues at the normal places
+        return _Answer(False, h)
+    # no part without logarithms: residues at the normal places, for
+    # z = w**jp/b integral over k[t], z**Np = Fz
     _, factors = ft.sqf_list()
     b = TowerPoly.one(DE.t)
     ramified = TowerPoly.one(DE.t)
@@ -599,21 +656,34 @@ def _component(tower: _Tower, j: int) -> Optional[_Answer]:
     belement = b.as_element()
     az = a - derivation_element(belement, DE)/belement
     residues = _normal_residues(g*belement, az, ramified, Fz, Np, DE)
-    if residues is None or residues == 'constant':
+    if residues is None:
         return None
-    if residues == 'nonconstant':
+    if residues.kind == 'nonconstant':
         # Liouville's theorem: the residues of an elementary integral at
         # the normal places are constants
-        return _Answer(True, _rf(0), _rf(0), None)
+        return _NONELEMENTARY
+    units: list[RationalFunction] = []
+    if residues.kind == 'constant':
+        if Np != 2:
+            return None
+        found = _residue_units(residues, b, Fz, DE)
+        if found is None:
+            return None
+        units.extend(found)
     orbits = _free_orbits(ft, Np, DE)
-    if not orbits:
-        # Theorem (module docstring): no completely split place of S, so
-        # the logarithmic part of the component is zero, and the Risch
-        # differential equation has no solution in K
-        return _Answer(True, _rf(0), _rf(0), None)
     if len(orbits) > 1:
         return None
-    return _logarithmic_part(a, g, ft, Np, jp, orbits[0], DE)
+    for orbit in orbits:
+        if orbit.gs is None:
+            return None
+        units.append(orbit.gs)
+    if not units:
+        # Theorem (module docstring): no residue at a normal place and no
+        # completely split place of S, so the logarithmic part of the
+        # component is zero, and the Risch differential equation has no
+        # solution in K
+        return _NONELEMENTARY
+    return _logarithmic_part(a, g, ft, Np, jp, units, DE)
 
 
 def _answer_expr(answer: _Answer, tower: _Tower, j: int, base: Expr) -> Expr:
@@ -621,19 +691,19 @@ def _answer_expr(answer: _Answer, tower: _Tower, j: int, base: Expr) -> Expr:
     DE, N = tower.DE, tower.N
     bd = tower.bd.as_element()
     result = _back(answer.X*bd**j, DE)*pow(base, Rational(j, N))
-    if answer.gs is not None and not answer.c.is_zero:
+    i = RationalFunction.from_expr(I)
+    for c, gs in answer.logs:
         # c*pi_1(Du/u) = (c/2)*D log(u/sigma(u)), u = w - gs, sigma(u) = -w - gs
         w = _back(bd**(N//2), DE)*sqrt(base)
-        i = RationalFunction.from_expr(I)
-        r = answer.gs/i
-        ci = answer.c*i
-        if answer.gs.has(I) and not r.has(I) and not ci.has(I):
+        r = gs/i
+        ci = c*i
+        if gs.has(I) and not r.has(I) and not ci.has(I):
             # gs = I*r: D log((w - I*r)/(w + I*r)) = 2*I*D atan(w/r), so the
             # term is I*c*atan(w/r) up to a constant, real for real w, r
             result = add(result, mul(_back(ci, DE), atan(w/_back(r, DE))))
         else:
-            gs = _back(answer.gs, DE)
-            result = add(result, _back(answer.c, DE)/2*log((w - gs)/(w + gs)))
+            g = _back(gs, DE)
+            result = add(result, _back(c, DE)/2*log((w - g)/(w + g)))
     return result
 
 
