@@ -245,9 +245,13 @@ def test_systems_by_factors_and_substitution() -> None:
     assert solve([Eq(x*exp(y), 0), Eq(x + y, 1), x > 0], [x, y]) == EmptySet
     assert solve([Eq(exp(x) + y, 0), Eq(exp(x) + y, 1)], [x, y]) == EmptySet
     # a factor which is solved and one which is not
-    mixed = solve([Eq(y*(x - exp(y)), 0), Eq(x + y, 1)], [x, y])
+    mixed = solve([Eq(y*(x - exp(y) - 1), 0), Eq(x + y, 1)], [x, y])
     assert isinstance(mixed, Union) and point_set(Tuple(Integer(1), Integer(0))) in mixed.sets
     assert any(isinstance(s, ConditionSet) for s in mixed.sets)
+    # (a point which the set of the other factor contains is in its union with it, as in SymPy's unions of
+    # finite sets: (1, 0) solves x = exp(y) too, known bugs batch 33)
+    absorbed = solve([Eq(y*(x - exp(y)), 0), Eq(x + y, 1)], [x, y])
+    assert isinstance(absorbed, ConditionSet) and absorbed.contains(Tuple(Integer(1), Integer(0))) is true
 
 
 def test_equations_with_float_coefficients_keep_their_solutions() -> None:

@@ -161,6 +161,7 @@ function (see AGENTS.md).
 | [The target of `rewrite`](#the-target-of-rewrite) | a class, a node, a name or an evaluating function; `TypeError` for anything else | none |
 | [`sinh` and `cosh` of `acoth`](#compositions-with-inverse-functions) | forms right on the whole plane (SymPy's have the wrong sign on `(-1, 0)`) | none |
 | [`Eq` with a `CRootOf`](#equality-with-a-crootof) | decided exactly against algebraic numbers | none |
+| [Finite sets of tuples](#finite-sets-of-tuples) | built by `finite_set` (a `PointSet`); `FiniteSet` holds expressions and raises `TypeError` for a tuple; elements of several kinds give a union | `finite_set`, `point_set` |
 | [The domain of `Poly.monic` over `ZZ[a]`](#the-domain-of-polymonic) | `QQ[a]` for a numeric leading coefficient (SymPy: `ZZ(a)`) | build the `Poly` over `ZZ(a)` |
 | [`evalf` of a sum with a closed form](#numerical-values-of-sums-with-a-closed-form) | the closed form evaluated; a summed value has no digit below its error (`0` when it stays below it) | none (a sum inside an expression, `2*Sum(...)`, is summed) |
 | [`acot` and `acoth` of an argument which may be zero](#the-sign-of-the-argument-of-acot-and-acoth) | kept as it is: the sign (and `I` in `acoth`) is taken out of a nonzero argument only | state that the argument is nonzero |
@@ -2868,6 +2869,37 @@ never a point here).
 Contains(x, {(1, 2), (3, 4)})
 >>> point_set(Tuple(1, 2), Tuple(3, 4)).contains(Symbol('r', real=True))
 False
+
+```
+
+### Finite sets of tuples
+
+SymPy's `FiniteSet` takes elements of any kind. Here a class has one type
+of element: `FiniteSet` holds expressions, `PointSet` tuples (points) and
+`SetOfSets` sets, and `finite_set`, which evaluates as SymPy's
+`FiniteSet(...)` does, builds the right one from expressions, tuples
+(`Tuple` or Python tuples) and sets. Elements of several kinds give the
+union of a set of each kind: SymPy's `{1, (1, 2)}` is `Union({1}, {(1,
+2)})`, the same set. `FiniteSet(Tuple(1, 2))` raises `TypeError`, naming
+`finite_set` (known bugs, batch 33: it raised a bare "an expression is
+expected", and SymPy's `PowerSet(FiniteSet((1, 2), (3, 4)))` could not be
+written). A tuple is an element of a set as in SymPy: of a set of points,
+coordinate by coordinate; of a product of sets, factor by factor; never of
+a set of numbers or of sets. Unions, intersections and complements of sets
+of points are evaluated like those of finite sets of numbers, and a
+product of finite sets can be iterated.
+
+```python
+>>> from sympy_extras.sets import PowerSet, finite_set, product_set
+>>> from sympy_extras.core import Tuple
+>>> A = finite_set((1, 2), (3, 4))
+>>> A.contains(Tuple(1, 2)), A.contains(Tuple(x, 2)), A | finite_set((5, 6)), finite_set(1, (1, 2))
+(True, Eq(1, x), {(1, 2), (3, 4), (5, 6)}, Union({1}, {(1, 2)}))
+>>> PowerSet(A).contains(finite_set(x)), PowerSet(A).contains(finite_set((1, 2)))
+(Contains({x}, PowerSet({(1, 2), (3, 4)})), True)
+>>> P = product_set(finite_set(1, 3), finite_set(2, 4))
+>>> P.contains(Tuple(3, 4)), list(P), P & finite_set((3, 4), (5, 6))
+(True, [(1, 2), (1, 4), (3, 2), (3, 4)], {(3, 4)})
 
 ```
 

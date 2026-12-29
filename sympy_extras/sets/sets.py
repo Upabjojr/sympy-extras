@@ -39,7 +39,7 @@ Examples
 # ---------------------------------------------------------------------
 from __future__ import annotations
 
-from itertools import combinations
+from itertools import combinations, product
 from typing import Final, Iterator, Optional, Sequence, Union as TUnion
 
 from sympy_extras.core.basic import Basic, NodePrinter
@@ -130,15 +130,20 @@ class Set(Basic):
         return complement(self, other)
 
     # PORTED FROM SYMPY: sympy/sets/sets.py:Set.contains
-    def contains(self, other: TUnion[ExprLike, Set]) -> Boolean:
-        """Whether ``other`` (an expression or a set) is an element:
-        ``true``, ``false``, a condition or an unevaluated
+    def contains(self, other: TUnion[ExprLike, Set, Tuple]) -> Boolean:
+        """Whether ``other`` (an expression, a tuple or a set) is an
+        element: ``true``, ``false``, a condition or an unevaluated
         :class:`Contains`."""
         if isinstance(other, Set):
             s = self._contains_set(other)
             if s is None:
                 return Contains(other, self)
             return s
+        if isinstance(other, Tuple):
+            p = self._contains_point(other)
+            if p is None:
+                return Contains(other, self)
+            return p
         element = to_expr(other)
         c = self._contains(element)
         if c is None:
@@ -152,6 +157,12 @@ class Set(Basic):
         """Whether the set ``other`` is an element (SymPy's ``_contains``
         of a set), ``None`` when it is not decided; the sets of numbers and
         of points have no set as an element."""
+        return None
+
+    def _contains_point(self, other: Tuple) -> Optional[Boolean]:
+        """Whether the tuple ``other`` is an element (SymPy's ``_contains``
+        of a ``Tuple``), ``None`` when it is not decided; the sets of
+        numbers and of sets have no tuple as an element."""
         return None
 
     # PORTED FROM SYMPY: sympy/sets/sets.py:Set.powerset, Set._eval_powerset
@@ -186,16 +197,16 @@ class Set(Basic):
             return Complement(other.args_sets[0], union(other.args_sets[1], self))
         if other is EmptySet:
             return EmptySet
-        if isinstance(other, FiniteSet):
-            false_part: list[Expr] = []
-            unknown: list[Expr] = []
-            for x in other.elements:
-                c = _fuzzy_bool(self.contains(x))
+        if isinstance(other, (FiniteSet, PointSet, SetOfSets)):
+            false_part: list[Basic] = []
+            unknown: list[Basic] = []
+            for x in other.args:
+                c = _fuzzy_bool(_member(self, x))
                 if c is False:
                     false_part.append(x)
                 elif c is None:
                     unknown.append(x)
-            return union(finite_set(*false_part), Complement(finite_set(*unknown), self) if unknown else EmptySet)
+            return union(_finite_of(false_part), Complement(_finite_of(unknown), self) if unknown else EmptySet)
         return None
 
     # PORTED FROM SYMPY: sympy/sets/sets.py:Set.is_subset
@@ -327,6 +338,9 @@ class EmptySetClass(Set):
     def _contains_set(self, other: Set) -> Optional[Boolean]:
         return false
 
+    def _contains_point(self, other: Tuple) -> Optional[Boolean]:
+        return false
+
     def _complement(self, other: Set) -> Optional[Set]:
         return other
 
@@ -370,6 +384,9 @@ class UniversalSetClass(Set):
         return true
 
     def _contains_set(self, other: Set) -> Optional[Boolean]:
+        return true
+
+    def _contains_point(self, other: Tuple) -> Optional[Boolean]:
         return true
 
     def _complement(self, other: Set) -> Optional[Set]:
@@ -517,6 +534,10 @@ class Interval(Set):
         # PORTED FROM SYMPY: sympy/sets/sets.py:Interval._contains (not an expression)
         return false
 
+    def _contains_point(self, other: Tuple) -> Optional[Boolean]:
+        # a tuple is not a number
+        return false
+
     def _contains(self, other: Expr) -> Optional[Boolean]:
         if isinstance(other, NaN) or other.is_real is False or other.has(ComplexInfinity):
             return false
@@ -597,15 +618,36 @@ def interval(start: ExprLike, end: ExprLike, left_open: BooleanLike = False, rig
 
 # PORTED FROM SYMPY: sympy/sets/sets.py:FiniteSet
 class FiniteSet(Set):
-    """A finite set of elements, in SymPy's order (``finite_set``
-    evaluates: no duplicates, empty is :data:`EmptySet`)."""
+    """A finite set of expressions, in SymPy's order (``finite_set``
+    evaluates: no duplicates, empty is :data:`EmptySet`).
+
+    The class holds expressions only, one type of element: a finite set of
+    tuples is a :class:`PointSet`, a finite set of sets a
+    :class:`SetOfSets`, and :func:`finite_set`, which evaluates as SymPy's
+    ``FiniteSet(...)`` does, builds each of them (the union of them for
+    elements of several kinds). ``FiniteSet(Tuple(1, 2))`` raises
+    ``TypeError``, naming :func:`finite_set`.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import Symbol, Tuple
+    >>> from sympy_extras.sets import FiniteSet, finite_set
+    >>> x = Symbol('x')
+    >>> FiniteSet(1, x), finite_set((1, 2), (3, 4)), finite_set(1, (1, 2))
+    ({1, x}, {(1, 2), (3, 4)}, Union({1}, {(1, 2)}))
+    >>> FiniteSet(Tuple(1, 2))
+    Traceback (most recent call last):
+    ...
+    TypeError: FiniteSet holds expressions, got (1, 2): finite_set builds a finite set of tuples or of sets
+    """
 
     __slots__ = ('_elements',)
 
     is_FiniteSet = True
 
     def __init__(self, *elements: ExprLike) -> None:
-        self._elements: Final[tuple[Expr, ...]] = tuple(to_expr(e) for e in elements)
+        self._elements: Final[tuple[Expr, ...]] = tuple(_expression_element(e) for e in elements)
         Basic.__init__(self)
 
     @property
@@ -663,6 +705,11 @@ class FiniteSet(Set):
         if other in self._elements:
             return true
         return or_(*[eq(e, other) for e in self._elements])
+
+    def _contains_point(self, other: Tuple) -> Optional[Boolean]:
+        # SymPy's Eq of an expression and a tuple: false, undecided for an
+        # element which may stand for a tuple (a symbol)
+        return None if any(_may_be_a_tuple(e) for e in self._elements) else false
 
     def _eval_is_subset(self, other: Set) -> Truth:
         results: list[Truth] = []
@@ -737,14 +784,64 @@ def _dedupe(items: Sequence[Basic]) -> list[Basic]:
     return out
 
 
+def _expression_element(e: ExprLike) -> Expr:
+    """An element of a :class:`FiniteSet`: an expression (a tuple or a set
+    raises ``TypeError``, naming :func:`finite_set`)."""
+    if isinstance(e, Expr):
+        return e
+    try:
+        return to_expr(e)
+    except TypeError:
+        raise TypeError('FiniteSet holds expressions, got %s: finite_set builds a finite set of tuples or of sets'
+                        % (e,)) from None
+
+
+#: an element of :func:`finite_set`: an expression, a tuple (a point; a
+#: Python tuple of expressions too) or a set
+FiniteElement = TUnion[ExprLike, Tuple, Set, tuple[ExprLike, ...]]
+
+
 # PORTED FROM SYMPY: sympy/sets/sets.py:FiniteSet.__new__
-def finite_set(*elements: ExprLike) -> Set:
+def finite_set(*elements: FiniteElement) -> Set:
     """The finite set, evaluated: duplicates removed, empty is
-    :data:`EmptySet`."""
-    items = [to_expr(e) for e in elements]
-    if not items:
+    :data:`EmptySet`. The elements are expressions (a :class:`FiniteSet`),
+    tuples (a :class:`PointSet`) or sets (a :class:`SetOfSets`); elements
+    of several kinds give the union of a finite set of each kind (SymPy's
+    ``FiniteSet`` of elements of any kind).
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import Symbol, Tuple
+    >>> from sympy_extras.sets import finite_set
+    >>> x = Symbol('x')
+    >>> finite_set(2, 1, 2), finite_set((1, 2), Tuple(x, 3)), finite_set(finite_set(1), 3)
+    ({1, 2}, {(1, 2), (x, 3)}, Union({3}, FiniteSet({1})))
+    """
+    exprs: list[Expr] = []
+    points: list[Tuple] = []
+    sets: list[Set] = []
+    for e in elements:
+        if isinstance(e, Set):
+            sets.append(e)
+        elif isinstance(e, Tuple):
+            points.append(e)
+        elif isinstance(e, tuple):
+            points.append(Tuple(*e))
+        else:
+            exprs.append(to_expr(e))
+    if points or sets:
+        parts: list[Set] = []
+        if exprs:
+            parts.append(finite_set(*exprs))
+        if points:
+            parts.append(point_set(*points))
+        if sets:
+            parts.append(set_of_sets(*sets))
+        return parts[0] if len(parts) == 1 else union(*parts)
+    if not exprs:
         return EmptySet
-    unique = _dedupe(items)
+    unique = _dedupe(exprs)
     ordered_items = sorted(unique, key=_infimum_key)
     return FiniteSet(*[e for e in ordered_items if isinstance(e, Expr)])
 
@@ -798,6 +895,9 @@ class Union(Set):
         return or_(*[s.contains(other) for s in self._sets])
 
     def _contains_set(self, other: Set) -> Optional[Boolean]:
+        return or_(*[s.contains(other) for s in self._sets])
+
+    def _contains_point(self, other: Tuple) -> Optional[Boolean]:
         return or_(*[s.contains(other) for s in self._sets])
 
     # PORTED FROM SYMPY: sympy/sets/sets.py:Union.is_subset
@@ -866,6 +966,9 @@ class Intersection(Set):
     def _contains_set(self, other: Set) -> Optional[Boolean]:
         return and_(*[s.contains(other) for s in self._sets])
 
+    def _contains_point(self, other: Tuple) -> Optional[Boolean]:
+        return and_(*[s.contains(other) for s in self._sets])
+
     def as_relational(self, x: Expr) -> Boolean:
         return and_(*[s.as_relational(x) for s in self._sets])
 
@@ -916,19 +1019,22 @@ class Complement(Set):
     def _contains_set(self, other: Set) -> Optional[Boolean]:
         return and_(self._a.contains(other), not_(self._b.contains(other)))
 
+    def _contains_point(self, other: Tuple) -> Optional[Boolean]:
+        return and_(self._a.contains(other), not_(self._b.contains(other)))
+
     def as_relational(self, x: Expr) -> Boolean:
         return and_(self._a.as_relational(x), not_(self._b.as_relational(x)))
 
 
 # PORTED FROM SYMPY: sympy/sets/contains.py:Contains
 class Contains(Boolean):
-    """The unevaluated membership ``x`` in ``s`` (``x`` an expression or a
-    set)."""
+    """The unevaluated membership ``x`` in ``s`` (``x`` an expression, a
+    tuple or a set)."""
 
     __slots__ = ('_x', '_s')
 
-    def __init__(self, x: TUnion[ExprLike, Set], s: Set) -> None:
-        self._x: Final[Basic] = x if isinstance(x, Set) else to_expr(x)
+    def __init__(self, x: TUnion[ExprLike, Set, Tuple], s: Set) -> None:
+        self._x: Final[Basic] = x if isinstance(x, (Set, Tuple)) else to_expr(x)
         self._s: Final[Set] = s
         Basic.__init__(self)
 
@@ -942,17 +1048,25 @@ class Contains(Boolean):
 
     def _evaluated(self, args: tuple[Basic, ...]) -> Basic:
         x, s = args
-        if not isinstance(x, (Expr, Set)) or not isinstance(s, Set):
-            raise TypeError('Contains takes an expression or a set and a set')
+        if not isinstance(x, (Expr, Set, Tuple)) or not isinstance(s, Set):
+            raise TypeError('Contains takes an expression, a tuple or a set and a set')
         return contains(x, s)
 
     def _sympystr(self, printer: NodePrinter) -> str:
         return 'Contains(%s, %s)' % (printer.doprint(self._x), printer.doprint(self._s))
 
 
-def contains(x: TUnion[ExprLike, Set], s: Set) -> Boolean:
+def contains(x: TUnion[ExprLike, Set, Tuple], s: Set) -> Boolean:
     """Whether ``x`` is an element of ``s``, evaluated."""
     return s.contains(x)
+
+
+def _member(s: Set, e: Basic) -> Boolean:
+    """``s.contains(e)`` for an element of a finite set of any kind: an
+    expression, a tuple or a set."""
+    if isinstance(e, (Expr, Tuple, Set)):
+        return s.contains(e)
+    raise TypeError('an element of a set is an expression, a tuple or a set, got %s' % (e,))
 
 
 # ---------------------------------------------------------------------
@@ -1002,6 +1116,21 @@ def _union_sets(a: Set, b: Set) -> TUnion[None, Set, list[Set]]:
         if any(b.contains(x) is true for x in a.elements):
             return [finite_set(*[x for x in a.elements if b.contains(x) is not true]), b]
         return None
+    # the finite sets of points and of sets as SymPy's finite sets
+    a_elements = _finite_kind_elements(a)
+    if a_elements is not None:
+        b_elements = _finite_kind_elements(b)
+        if b_elements is not None and type(a) is type(b):
+            return _finite_of(list(a_elements) + [e for e in b_elements if e not in a_elements])
+        if any(_member(b, x) is true for x in a_elements):
+            return [_finite_of([x for x in a_elements if _member(b, x) is not true]), b]
+    return None
+
+
+def _finite_kind_elements(s: Set) -> Optional[tuple[Basic, ...]]:
+    """The elements of a finite set of points or of sets."""
+    if isinstance(s, (PointSet, SetOfSets)):
+        return s.args
     return None
 
 
@@ -1020,6 +1149,10 @@ def union(*sets: Set) -> Set:
     if len(finite) > 1:
         elements = [e for f in finite for e in f.elements]
         args = [finite_set(*elements)] + [x for x in args if not isinstance(x, FiniteSet)]
+    for kind in (PointSet, SetOfSets):
+        same = [x for x in args if type(x) is kind]
+        if len(same) > 1:
+            args = [_finite_of([e for f in same for e in f.args])] + [x for x in args if type(x) is not kind]
     work = _dedupe_sets(_sorted_sets(args))
     changed = True
     while changed:
@@ -1100,6 +1233,11 @@ def _intersection_sets(a: Set, b: Set) -> Optional[Set]:
         return EmptySet
     if isinstance(a, UniversalSetClass):
         return b
+    # PORTED FROM SYMPY: sympy/sets/handlers/intersection.py:intersection_sets (ProductSet, ProductSet)
+    if isinstance(a, ProductSet) and isinstance(b, ProductSet):
+        if len(a.sets) != len(b.sets):
+            return EmptySet
+        return product_set(*[intersection(i, j) for i, j in zip(a.sets, b.sets)])
     if isinstance(a, FiniteSet) and isinstance(b, FiniteSet):
         return finite_set(*[e for e in a.elements if e in b.elements])
     if isinstance(a, FiniteSet):
@@ -1116,42 +1254,43 @@ def _intersection_sets(a: Set, b: Set) -> Optional[Set]:
 
 def _handle_finite_sets(args: list[Set]) -> Optional[Set]:
     """SymPy's ``Intersection._handle_finite_sets``: the elements of the
-    finite sets in all the sets, with the undecided ones kept."""
-    fs_args = [s for s in args if isinstance(s, FiniteSet)]
-    others = [s for s in args if not isinstance(s, FiniteSet)]
+    finite sets (of expressions, of points, of sets) in all the sets, with
+    the undecided ones kept."""
+    fs_args = [s for s in args if isinstance(s, (FiniteSet, PointSet, SetOfSets))]
+    others = [s for s in args if not isinstance(s, (FiniteSet, PointSet, SetOfSets))]
     if not fs_args:
         return None
-    fs_sets: list[list[Expr]] = [list(fs.elements) for fs in fs_args]
-    all_elements: list[Expr] = []
+    fs_sets: list[list[Basic]] = [list(fs.args) for fs in fs_args]
+    all_elements: list[Basic] = []
     for fs in fs_sets:
         for e in fs:
             if e not in all_elements:
                 all_elements.append(e)
-    definite: list[Expr] = []
+    definite: list[Basic] = []
     for e in all_elements:
-        inall = fuzzy_and(_fuzzy_bool(s.contains(e)) for s in args)
+        inall = fuzzy_and(_fuzzy_bool(_member(s, e)) for s in args)
         if inall is True and e not in definite:
             definite.append(e)
         if inall is not None:
             for fs in fs_sets:
                 if e in fs:
                     fs.remove(e)
-    fs_elements: list[Expr] = []
+    fs_elements: list[Basic] = []
     for fs in fs_sets:
         for e in fs:
             if e not in fs_elements:
                 fs_elements.append(e)
-    fs_symsets: list[Set] = [finite_set(*fs) for fs in fs_sets]
+    fs_symsets: list[Set] = [_finite_of(fs) for fs in fs_sets]
     while fs_elements:
         for e in fs_elements:
-            infs = fuzzy_and(_fuzzy_bool(s.contains(e)) for s in fs_symsets)
+            infs = fuzzy_and(_fuzzy_bool(_member(s, e)) for s in fs_symsets)
             if infs is True and e not in definite:
                 definite.append(e)
             if infs is not None:
                 for n, fs in enumerate(fs_sets):
                     if e in fs:
                         fs.remove(e)
-                        fs_symsets[n] = finite_set(*fs)
+                        fs_symsets[n] = _finite_of(fs)
                 fs_elements.remove(e)
                 break
         else:
@@ -1162,9 +1301,9 @@ def _handle_finite_sets(args: list[Set]) -> Optional[Set]:
         fs_sets = [fs + [d for d in definite if d not in fs] for fs in fs_sets]
     if fs_sets == [[]]:
         return EmptySet
-    sets: list[Set] = [finite_set(*fs) for fs in fs_sets]
-    every: list[Expr] = [e for fs in fs_sets for e in fs]
-    others = [o for o in others if not all(_fuzzy_bool(o.contains(e)) is True for e in every)]
+    sets: list[Set] = [_finite_of(fs) for fs in fs_sets]
+    every: list[Basic] = [e for fs in fs_sets for e in fs]
+    others = [o for o in others if not all(_fuzzy_bool(_member(o, e)) is True for e in every)]
     if others:
         rest = intersection(*others)
         if rest is EmptySet:
@@ -1327,6 +1466,45 @@ class ProductSet(Set):
     def _contains_set(self, other: Set) -> Optional[Boolean]:
         return false
 
+    # PORTED FROM SYMPY: sympy/sets/sets.py:ProductSet._contains
+    def _contains_point(self, other: Tuple) -> Optional[Boolean]:
+        if len(other.args) != len(self._sets):
+            return false
+        return and_(*[_member(s, c) for s, c in zip(self._sets, other.args)])
+
+    # PORTED FROM SYMPY: sympy/sets/handlers/issubset.py:is_subset_sets (ProductSet, ProductSet)
+    def _eval_is_subset(self, other: Set) -> Truth:
+        if not isinstance(other, ProductSet):
+            return None
+        # (not SymPy's, which says False for a product with a factor which
+        # may be empty: the empty product is a subset of any set)
+        if len(self._sets) != len(other.sets):
+            return False if self.is_empty is False else None
+        found = fuzzy_and(s.is_subset(t) for s, t in zip(self._sets, other.sets))
+        return None if found is False and self.is_empty is not False else found
+
+    def _factors(self) -> list[tuple[Basic, ...]]:
+        factors: list[tuple[Basic, ...]] = []
+        for s in self._sets:
+            elements = finite_elements(s)
+            if elements is None:
+                raise TypeError('the product %s of a set which is not finite is not iterable' % (self,))
+            factors.append(elements)
+        return factors
+
+    # PORTED FROM SYMPY: sympy/sets/sets.py:ProductSet.__iter__ (finite factors)
+    def __iter__(self) -> Iterator[Tuple]:
+        """The tuples of a product of finite sets, in the order of
+        ``itertools.product`` (``TypeError`` for another factor)."""
+        for combination in product(*self._factors()):
+            yield Tuple(*combination)
+
+    def __len__(self) -> int:
+        size = 1
+        for f in self._factors():
+            size *= len(f)
+        return size
+
 
 # PORTED FROM SYMPY: sympy/sets/sets.py:ProductSet.__new__
 def product_set(*sets: Set) -> Set:
@@ -1393,22 +1571,26 @@ class PointSet(Set):
     def _contains_set(self, other: Set) -> Optional[Boolean]:
         return false
 
-    def _eval_is_subset(self, other: Set) -> Truth:
-        # SymPy's FiniteSet._eval_is_subset between finite sets of points:
-        # a point of rational numbers is in another such set of points only
-        # if it is one of them; a point is not a number (SymPy's Eq of a
-        # tuple and an expression is false), nor an element of an
-        # interval, but an element which is a symbol may stand for one
-        if isinstance(other, Interval) and self._points:
-            return False
-        if isinstance(other, FiniteSet) and self._points:
-            return None if any(_may_be_a_tuple(e) for e in other.elements) else False
-        if not isinstance(other, PointSet):
+    # PORTED FROM SYMPY: sympy/sets/sets.py:FiniteSet._contains (the equations of tuples, coordinate by coordinate)
+    def _contains_point(self, other: Tuple) -> Optional[Boolean]:
+        if other in self._points:
+            return true
+        found = [_points_equal(p, other) for p in self._points]
+        if any(f is true for f in found):
+            return true
+        if any(f is None for f in found):
             return None
-        if all(p in other.points for p in self._points):
-            return True
-        numeric = all(all(isinstance(c, Expr) and c.is_Rational for c in q.args) for q in self._points + other.points)
-        return False if numeric else None
+        return or_(*[f for f in found if f is not None])
+
+    # PORTED FROM SYMPY: sympy/sets/sets.py:FiniteSet._eval_is_subset
+    def _eval_is_subset(self, other: Set) -> Truth:
+        # (each point an element of the other set; a point is not a number,
+        # nor an element of an interval, but an element which is a symbol
+        # may stand for one)
+        return fuzzy_and(_fuzzy_bool(other.contains(p)) for p in self._points)
+
+    def _complement(self, other: Set) -> Optional[Set]:
+        return _finite_complement(self, other)
 
 
 def _may_be_a_tuple(e: Expr) -> bool:
@@ -1429,6 +1611,64 @@ def _may_be_a_tuple(e: Expr) -> bool:
     if not isinstance(e, (Symbol, AppliedUndef)):
         return False
     return e.is_complex is not True and e.is_extended_real is not True
+
+
+def _elements_equal(u: Basic, v: Basic) -> Optional[Boolean]:
+    """SymPy's ``Eq`` of two elements of sets (expressions, tuples, sets):
+    a condition, ``None`` when it is not decided (a tuple and a symbol,
+    which may stand for one)."""
+    if u == v:
+        return true
+    if isinstance(u, Expr) and isinstance(v, Expr):
+        return _eq(u, v)
+    if isinstance(u, Tuple) and isinstance(v, Tuple):
+        return _points_equal(u, v)
+    if isinstance(u, Set) and isinstance(v, Set):
+        equal = _set_equal(u, v)
+        return None if equal is None else (true if equal else false)
+    if isinstance(u, Tuple) and isinstance(v, Expr):
+        u, v = v, u
+    if isinstance(u, Expr) and isinstance(v, Tuple):
+        return None if _may_be_a_tuple(u) else false
+    # (a set and an expression or a tuple: SymPy's Eq is false)
+    return false
+
+
+def _points_equal(a: Tuple, b: Tuple) -> Optional[Boolean]:
+    """SymPy's ``Eq`` of two tuples: false for tuples of different
+    lengths, the equations of the coordinates otherwise."""
+    if len(a.args) != len(b.args):
+        return false
+    parts: list[Boolean] = []
+    undecided = False
+    for u, v in zip(a.args, b.args):
+        e = _elements_equal(u, v)
+        if e is false:
+            return false
+        if e is None:
+            undecided = True
+        else:
+            parts.append(e)
+    return None if undecided else and_(*parts)
+
+
+def _finite_complement(subtracted_set: Set, other: Set) -> Optional[Set]:
+    """``other - subtracted_set`` for a finite set of points or of sets
+    (SymPy's ``FiniteSet._complement``): with ``other`` finite, the
+    elements of ``other`` not surely subtracted minus the subtracted
+    elements which may be in ``other``; when none of the subtracted
+    elements is decided, the elements of ``other`` which are surely not
+    subtracted apart (``Set._complement``: ``{1, x} - {(1, 2), (3, 4)}`` is
+    ``{1}`` and the complement of ``{x}``)."""
+    mine = finite_elements(subtracted_set)
+    theirs = finite_elements(other)
+    if mine is None or theirs is None or isinstance(other, EmptySetClass):
+        return Set._complement(subtracted_set, other)
+    left = [i for i in theirs if _member(subtracted_set, i) is not true]
+    subtracted = [i for i in mine if _member(other, i) is not false]
+    if len(left) == len(theirs) and len(subtracted) == len(mine):
+        return Set._complement(subtracted_set, other)
+    return complement(_finite_of(left), _finite_of(subtracted))
 
 
 def _as_point(b: Basic) -> Tuple:
@@ -1523,6 +1763,13 @@ class SetOfSets(Set):
         # false (a symbol too)
         return false
 
+    def _contains_point(self, other: Tuple) -> Optional[Boolean]:
+        # a tuple is not a set
+        return false
+
+    def _complement(self, other: Set) -> Optional[Set]:
+        return _finite_complement(self, other)
+
     # PORTED FROM SYMPY: sympy/sets/sets.py:FiniteSet._contains (the equations of sets decided by inclusion)
     def _contains_set(self, other: Set) -> Optional[Boolean]:
         if other in self._elements:
@@ -1573,11 +1820,11 @@ def finite_elements(s: Set) -> Optional[tuple[Basic, ...]]:
 
 def _finite_of(elements: Sequence[Basic]) -> Set:
     """The finite set of ``elements``, of their kind (SymPy's
-    ``self.func(*elements)``)."""
-    if not elements:
-        return EmptySet
-    if all(isinstance(e, Set) for e in elements):
-        return set_of_sets(*[e for e in elements if isinstance(e, Set)])
-    if all(isinstance(e, Tuple) for e in elements):
-        return point_set(*[e for e in elements if isinstance(e, Tuple)])
-    return finite_set(*[e for e in elements if isinstance(e, Expr)])
+    ``self.func(*elements)``; the union of a set of each kind for
+    elements of several kinds)."""
+    items: list[FiniteElement] = []
+    for e in elements:
+        if not isinstance(e, (Expr, Tuple, Set)):
+            raise TypeError('an element of a set is an expression, a tuple or a set, got %s' % (e,))
+        items.append(e)
+    return finite_set(*items)

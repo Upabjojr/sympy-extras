@@ -89,6 +89,10 @@ class _NamedSet(Set):
         # a set is not a number
         return false
 
+    def _contains_point(self, other: Tuple) -> Optional[Boolean]:
+        # a tuple is not a number
+        return false
+
 
 # PORTED FROM SYMPY: sympy/sets/fancysets.py:Naturals
 class NaturalsClass(_NamedSet):
@@ -270,6 +274,14 @@ class ImageSet(Set):
     def _contains_set(self, other: Set) -> Optional[Boolean]:
         # the images are expressions or tuples of them
         return false
+
+    def _contains_point(self, other: Tuple) -> Optional[Boolean]:
+        # an image which is an expression is no tuple, nor a tuple of
+        # another length (SymPy solves the equations of the image: not
+        # ported)
+        if not isinstance(self._image, Tuple) or len(self._image.args) != len(other.args):
+            return false
+        return None
 
 
 def _image_set_args(args: tuple[Basic, ...]) -> tuple[Tuple, Basic, list[Set]]:
