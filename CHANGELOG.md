@@ -321,6 +321,17 @@ with mpmath.
   pieces and cuts*.
 - Documentation: examples use the native API (README, docs and the docstrings of the native modules; SymPy only where the conversion or a face is the subject).
 
+### Fixed (SymPy #32077-#32081, group K)
+
+- `signed_permutations` (`solvers.diophantine`) yields each tuple once:
+  `(1, -1)` gave 8 tuples of which 4 were repeated, and `(1, 1)` repeated
+  too (#32079 UI5).
+- `diffgeom.tensors.Tensor`: `contract`, `transpose`, `symmetrize` and
+  `antisymmetrize` raise `IndexError` for an index outside `0, ...,
+  rank - 1`; `contract(0, -1)` returned a tensor of rank 1 instead of the
+  trace (#32077 TI3). Negative indices are refused in every method (see
+  docs/conventions.md).
+
 ### Fixed (SymPy #32050, group D)
 
 - `OrthogonalCoordinates.from_transformation` raises `ValueError` for a

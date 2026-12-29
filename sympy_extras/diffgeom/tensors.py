@@ -74,7 +74,13 @@ class Tensor:
     """The tensor on ``metric`` with the given ``components`` (in
     row-major order: the last index varies fastest; ``n**rank`` of them)
     and index ``positions``, a string of ``'u'`` and ``'d'`` (empty for a
-    scalar)."""
+    scalar).
+
+    The indices of the tensor are numbered ``0, ..., rank - 1`` in every
+    method; a negative or larger number raises ``IndexError`` (no
+    counting from the end as for Python lists: ``contract(0, -1)``
+    silently contracted the wrong pair, sympy/sympy#32077 TI3).
+    """
 
     __slots__ = ('metric', 'components', 'positions', 'rank')
 
@@ -103,6 +109,10 @@ class Tensor:
 
     def __getitem__(self, indices: Sequence[int]) -> Expr:
         return self.components[self._offset(indices)]
+
+    def _check_index(self, k: int) -> None:
+        if not 0 <= k < self.rank:
+            raise IndexError('no index %d in a tensor of rank %d' % (k, self.rank))
 
     def _indices(self) -> list[_Index]:
         return list(product(range(self.metric.dimension), repeat=self.rank))
@@ -166,6 +176,8 @@ class Tensor:
 
     def transpose(self, i: int, j: int) -> Tensor:
         """The tensor with the indices ``i`` and ``j`` exchanged."""
+        self._check_index(i)
+        self._check_index(j)
         positions = list(self.positions)
         positions[i], positions[j] = positions[j], positions[i]
         values: dict[_Index, Expr] = {}
@@ -177,12 +189,16 @@ class Tensor:
 
     def symmetrize(self, i: int, j: int) -> Tensor:
         """The symmetric part in two indices of the same position."""
+        self._check_index(i)
+        self._check_index(j)
         if self.positions[i] != self.positions[j]:
             raise ValueError('the indices %d and %d are in different positions' % (i, j))
         return (self + self.transpose(i, j)).scale(Integer(1)/2)
 
     def antisymmetrize(self, i: int, j: int) -> Tensor:
         """The antisymmetric part in two indices of the same position."""
+        self._check_index(i)
+        self._check_index(j)
         if self.positions[i] != self.positions[j]:
             raise ValueError('the indices %d and %d are in different positions' % (i, j))
         return (self - self.transpose(i, j)).scale(Integer(1)/2)
@@ -191,8 +207,7 @@ class Tensor:
 
     def _moved(self, k: int, up: bool) -> Tensor:
         n = self.metric.dimension
-        if not 0 <= k < self.rank:
-            raise IndexError('no index %d in a tensor of rank %d' % (k, self.rank))
+        self._check_index(k)
         if (self.positions[k] == 'u') == up:
             return self
         matrix = self.metric.inverse if up else self.metric.g
@@ -232,7 +247,10 @@ class Tensor:
 
     def contract(self, i: int, j: int) -> Tensor:
         """The contraction of an upper with a lower index; the other
-        indices keep their order."""
+        indices keep their order. ``i`` and ``j`` are in ``0, ..., rank -
+        1`` (``IndexError`` otherwise: no counting from the end)."""
+        self._check_index(i)
+        self._check_index(j)
         if i == j or {self.positions[i], self.positions[j]} != {'u', 'd'}:
             raise ValueError('a contraction takes one upper and one lower index')
         n = self.metric.dimension

@@ -158,3 +158,49 @@ def test_divergence_of_a_dyadic_sympy_32050() -> None:
     d = Tensor(spherical, [zero, Integer(1)] + [zero]*7, 'ud')
     product = (d*Tensor(spherical, [zero]*9, 'ud')).contract(1, 2)
     assert product.positions == 'ud' and product.is_zero and d + Tensor(spherical, [zero]*9, 'ud') == d
+
+
+def test_indices_out_of_range_sympy_32077() -> None:
+    # sympy/sympy#32077 TI3 (tensorcontraction with a negative axis returned an array of the wrong shape):
+    # contract(0, -1) of a tensor of rank 2 kept the index -1 as a free index and gave the rank 1 tensor
+    # (a + d, a + d) instead of the scalar a + d; indices count from 0, as in raise_index and T[i, j]
+    a, b, c, d = Symbol('a'), Symbol('b'), Symbol('c'), Symbol('d')
+    metric = Metric([[1, 0], [0, 1]], [x, y])
+    T = Tensor(metric, [a, b, c, d], 'ud')
+    for i, j in [(0, -1), (-2, 1), (0, 2), (2, 0)]:
+        with pytest.raises(IndexError):
+            T.contract(i, j)
+        with pytest.raises(IndexError):
+            T.transpose(i, j)
+    with pytest.raises(IndexError):
+        Tensor(metric, [a, b, c, d], 'uu').symmetrize(0, -1)
+    with pytest.raises(IndexError):
+        T.divergence(-1)
+    assert T.contract(0, 1).components == (a + d,) and T.contract(1, 0).positions == ''
+    assert T.transpose(1, 0).components == (a, c, b, d) and T.transpose(1, 0).positions == 'du'
+
+
+def test_components_of_index_gymnastics_sympy_32077() -> None:
+    # sympy/sympy#32077 TB1, TB3, TB4, TB15 (wrong slots in SymPy's replace_with_arrays and
+    # PartialDerivative), here by components; expected values by hand: g*M, M*g, diff of the components
+    a, b, c, d = Symbol('a'), Symbol('b'), Symbol('c'), Symbol('d')
+    minkowski = Metric([[1, 0], [0, -1]], [x, y])
+    flat = Metric([[1, 0], [0, 1]], [x, y])
+    H = Tensor(minkowski, [a, b, c, d], 'uu')
+    assert H.lower_index(0).components == (a, b, -c, -d) and H.lower_index(1).components == (a, -b, c, -d)
+    t = [Symbol('t%d' % k) for k in range(8)]
+    T3 = Tensor(flat, t, 'uuu')
+    moved = T3.transpose(0, 1).transpose(1, 2)
+    assert all(moved[j, k, i] == T3[i, j, k] for i in range(2) for j in range(2) for k in range(2))
+    # TB3: d_j H^{ij} = (y, 2*y), d_j H^{ji} = (y + 1, 2*y + 1)
+    H2 = Tensor(flat, [x*y, x, y, x + y**2], 'uu')
+    assert H2.covariant_derivative().contract(1, 2).components == (y, 2*y) == H2.divergence(1).components
+    assert H2.covariant_derivative().contract(0, 2).components == (y + 1, 2*y + 1) == H2.divergence(0).components
+    # TB4: d^j A^i in the Minkowski metric: the column of d/dy changes sign
+    A = Tensor(minkowski, [x*y, y**2], 'u')
+    assert A.covariant_derivative().raise_index(1).components == (y, -x, 0, -2*y)
+    # TB15: the gradient of a scalar; d^j A^i = J*g**-1 with g = [[1, 2], [2, -1]], g**-1 = [[1, 2], [2, -1]]/5
+    assert Tensor(flat, [x**2*y], '').covariant_derivative().components == (2*x*y, x**2)
+    g12 = Metric([[1, 2], [2, -1]], [x, y])
+    A12 = Tensor(g12, [x*y, y**2], 'u')
+    assert A12.covariant_derivative().raise_index(1).components == ((y + 2*x)/5, (2*y - x)/5, 4*y/5, -2*y/5)
