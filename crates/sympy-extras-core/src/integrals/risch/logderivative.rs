@@ -37,27 +37,32 @@
 //!
 //! The parameters of the integrand are generic (transcendental over `QQ`).
 //! Numerical constants are written in a basis over `QQ` only when that is a
-//! theorem: `I` and the square roots of the integers, and a single
-//! transcendental number; else `NotImplementedError`.
+//! theorem ([`super::constants`]): `I` and the square roots of the integers
+//! exactly; the exponentials of algebraic numbers (Lindemann--Weierstrass);
+//! `pi` and the logarithms of rational numbers, in linear forms (Baker's
+//! theorem: `log(2)`, `log(3)` and `pi` are linearly independent over the
+//! algebraic numbers, `log(4) == 2*log(2)`); the powers of one transcendental
+//! number. An equation which needs more (`pi` and `E`, whose linear
+//! independence over `QQ` is an open problem, Euler's constant, not known to
+//! be irrational) raises `NotImplementedError`.
 
 #![allow(clippy::mutable_key_type)]
 
 use std::collections::BTreeSet;
 use std::fmt;
 
+use super::constants::{is_algebraic_generator, normalize_constants};
 use super::polymatrix::FieldMatrix;
 use super::prde::{constant_system, is_log_deriv_k_t_radical_in_field, Fraction2};
 use super::rde::{below, rational_roots};
 use super::risch::{derivation, frac_in, splitfactor, unique_dummy, Case, DifferentialExtension};
 use super::tower::{RationalFunction, TowerPoly};
-use crate::core::assumptions::Predicate;
-use crate::core::basic::{Basic, Function, Head};
+use crate::core::basic::Basic;
 use crate::core::function::expand_default;
 use crate::error::{PolyError, PolyResult, PolysErrorKind};
 use crate::numbers::{denom, numer, Int, Rat};
 
-/// A vector of `QQ**n` (`QVector`).
-pub type QVector = Vec<Rat>;
+pub use super::constants::QVector;
 
 fn not_implemented(message: String) -> PolyError {
     PolyError::NotImplemented(message)
@@ -234,121 +239,23 @@ pub(crate) fn integer_of(e: &Basic) -> Option<Int> {
 /// `I` or the square root of an integer: the algebraic generators of the
 /// field (`_is_algebraic`).
 pub(crate) fn is_algebraic(g: &Basic) -> bool {
-    if matches!(g.head(), Head::ImaginaryUnit) {
-        return true;
-    }
-    g.is_pow() && integer_of(&g.args()[0]).is_some() && g.args()[1] == super::risch::small_rational(1, 2)
+    is_algebraic_generator(g)
 }
-
-/// A parameter: a symbol not known to be rational (`_is_generic`).
-fn is_generic(g: &Basic) -> bool {
-    g.is_symbol() && crate::core::expr::is(g, Predicate::rational) != Some(true)
-}
-
-/// A number known to be transcendental (Lindemann--Weierstrass): `pi`, `E`,
-/// `exp(q)` and `log(q)` for rational `q` (`q != 0`, resp. `q > 0`,
-/// `q != 1`) (`_known_transcendental`).
-fn known_transcendental(g: &Basic) -> bool {
-    if matches!(g.head(), Head::Pi | Head::Exp1) {
-        return true;
-    }
-    if g.is_function(Function::Exp) {
-        return matches!(g.args()[0].as_rational(), Some(q) if *q != Rat::ZERO);
-    }
-    if g.is_function(Function::Log) {
-        return matches!(g.args()[0].as_rational(), Some(a) if *a > Rat::ZERO && *a != Rat::ONE);
-    }
-    false
-}
-
-/// A monomial of the constants: the generators with their exponents
-/// (`_monomial_key`).
-type MonomialKey = BTreeSet<(Basic, u32)>;
 
 /// The equations over `QQ` equivalent to `Sum(row[j]*c_j) == rhs` for
 /// rational `c_j`, the entries constants: the coefficients of the monomials
-/// of the constants once the denominators are cleared.
+/// of the constants once the denominators are cleared and the numerical
+/// constants written in the normal form of [`super::constants`].
 ///
 /// The monomials in the parameters, `I` and the square roots of the integers
-/// are independent over `QQ` (the parameters are generic); the powers of a
-/// single known transcendental number too. An equation whose splitting needs
-/// the independence of the powers of two numerical constants raises
-/// `NotImplementedError` (`rational_equations`).
+/// are independent over `QQ` (the parameters are generic); the numerical
+/// constants are split where a theorem proves the linear independence of
+/// their monomials (Lindemann--Weierstrass for the exponentials of algebraic
+/// numbers, Baker for `pi` and the logarithms of rational numbers); otherwise
+/// `NotImplementedError` is raised (see
+/// [`super::constants::independence_obstacle`]) (`rational_equations`).
 pub fn rational_equations(row: &[RationalFunction], rhs: &RationalFunction) -> PolyResult<Vec<(QVector, Rat)>> {
-    let n: usize = row.len();
-    let mut entries: Vec<RationalFunction> = row.to_vec();
-    entries.push(rhs.clone());
-    let mut common: RationalFunction = RationalFunction::one();
-    for e in &entries {
-        if e.is_zero() {
-            continue;
-        }
-        let den: RationalFunction = e.mul(&common)?.denominator()?;
-        if !den.is_rational() {
-            common = common.mul(&den)?;
-        }
-    }
-    let mut groups: Vec<(MonomialKey, QVector)> = Vec::new();
-    for (j, e) in entries.iter().enumerate() {
-        if e.is_zero() {
-            continue;
-        }
-        let s: RationalFunction = e.mul(&common)?;
-        let Some(dq) = s.denominator()?.as_fraction() else {
-            return Err(not_implemented(
-                "a common denominator of the constants was not found".to_string(),
-            ));
-        };
-        for (m, c) in s.numer.terms.iter() {
-            // the unused variable of the ring of the constants has no generator
-            let key: MonomialKey = s
-                .gens
-                .iter()
-                .zip(m.iter())
-                .filter(|(_, k)| **k != 0)
-                .map(|(g, k)| (g.clone(), *k))
-                .collect();
-            let position: usize = match groups.iter().position(|(k, _)| *k == key) {
-                Some(position) => position,
-                None => {
-                    groups.push((key, vec![Rat::ZERO; n + 1]));
-                    groups.len() - 1
-                }
-            };
-            let vector: &mut QVector = &mut groups[position].1;
-            vector[j] = &vector[j] + Rat::from(c.clone()) / &dq;
-        }
-    }
-    let nonzero = |vector: &QVector| vector.iter().any(|q| *q != Rat::ZERO);
-    let kernel_parts: BTreeSet<MonomialKey> = groups
-        .iter()
-        .filter(|(_, vector)| nonzero(vector))
-        .map(|(key, _)| {
-            key.iter()
-                .filter(|(g, _)| !(is_generic(g) || is_algebraic(g)))
-                .cloned()
-                .collect()
-        })
-        .collect();
-    if kernel_parts.len() > 1 {
-        let kernels: BTreeSet<Basic> = kernel_parts.iter().flatten().map(|(g, _)| g.clone()).collect();
-        if kernels.len() != 1 || !kernels.iter().all(known_transcendental) {
-            let mut names: Vec<String> = kernels.iter().map(|g| g.to_string()).collect();
-            names.sort();
-            return Err(not_implemented(format!(
-                "Deciding whether the constants {} are linearly independent over QQ is not implemented.",
-                names.join(", ")
-            )));
-        }
-    }
-    Ok(groups
-        .into_iter()
-        .filter(|(_, vector)| nonzero(vector))
-        .map(|(_, mut vector)| {
-            let last: Rat = vector.pop().unwrap_or(Rat::ZERO);
-            (vector, last)
-        })
-        .collect())
+    super::constants::rational_equations(row, rhs)
 }
 
 /// The rational solutions `c` in `QQ**n` of the linear system
@@ -374,8 +281,14 @@ pub fn rational_constant_solutions(
             None
         });
     }
-    let a: FieldMatrix = FieldMatrix::from_rows(rows, n)?;
-    let u: FieldMatrix = FieldMatrix::column(rhs);
+    // the numerical constants in their normal form (log(4) is 2*log(2), E is
+    // exp(1/2)**2 next to exp(1/2)), so that the elimination does not divide by
+    // a hidden zero
+    let elements: Vec<RationalFunction> = rows.iter().flatten().chain(rhs).cloned().collect();
+    let flat: Vec<RationalFunction> = normalize_constants(&elements, &de.T)?;
+    let normal_rows: Vec<Vec<RationalFunction>> = flat[..rows.len() * n].chunks(n).map(<[_]>::to_vec).collect();
+    let a: FieldMatrix = FieldMatrix::from_rows(&normal_rows, n)?;
+    let u: FieldMatrix = FieldMatrix::column(&flat[rows.len() * n..]);
     let (b, v) = constant_system(&a, &u, de)?;
     if v.flat().iter().any(|e| e.has(&de.T)) {
         // Ax == u has no constant solution
@@ -433,9 +346,13 @@ pub fn irreducible_factors(
         match crate::polys::numberfieldpolys::ext_factor_list_expr(&expand_default(&numerator)?, &[], algebraic) {
             Ok((_, factors)) => factors,
             Err(PolyError::Polys(PolysErrorKind::CoercionFailed, message)) => {
+                // (the callers pass the algebraic numbers of the field, see
+                // field_constants(): an algebraic number of p outside
+                // QQ(algebraic), or one which is not I or a square root)
                 let names: Vec<String> = algebraic.iter().map(|a| a.to_string()).collect();
                 return Err(not_implemented(format!(
-                    "the factorization over QQ({}) failed: {}",
+                    "the factorization of {} over QQ({}) failed: {}",
+                    p,
                     names.join(", "),
                     message
                 )));
@@ -448,7 +365,13 @@ pub fn irreducible_factors(
         for (g, k) in found {
             match integer_of(&k).and_then(|k| usize::try_from(&k).ok()) {
                 Some(k) => factors.push((g, k)),
-                None => return Err(not_implemented(format!("the factorization of {} failed", p))),
+                // (factor_list() gives Integer multiplicities)
+                None => {
+                    return Err(PolyError::Type(format!(
+                        "the multiplicity {} of the factor {} is not an integer",
+                        k, g
+                    )))
+                }
             }
         }
         factors
@@ -469,9 +392,17 @@ pub fn irreducible_factors(
         check = check.mul(&q.pow(*k))?;
     }
     if check != p.monic()? {
+        // a consistency check: the factors over QQ(algebraic) of the numerator,
+        // with the constants of the coefficients as variables, multiply to the
+        // monic p
+        let factors: Vec<String> = out
+            .iter()
+            .map(|(q, _)| Ok(q.as_expr()?.to_string()))
+            .collect::<PolyResult<_>>()?;
         return Err(not_implemented(format!(
-            "the factorization of {} over the tower failed",
-            p
+            "the factorization of {} over the tower failed: the product of the factors [{}] is not the polynomial",
+            p,
+            factors.join(", ")
         )));
     }
     Ok(out)
@@ -483,6 +414,11 @@ pub fn irreducible_factors(
 /// factorization fails (`field_factors`).
 pub fn field_factors(e: &Basic) -> PolyResult<(Basic, Vec<(Basic, Basic)>)> {
     let atoms: BTreeSet<Basic> = e.preorder().into_iter().filter(is_algebraic).collect();
+    if atoms.is_empty() {
+        // over QQ (the number field layer refuses a field without an algebraic
+        // number: "no algebraic coefficients")
+        return crate::polys::polytools::factor_list(e, &[]);
+    }
     match crate::polys::numberfieldpolys::ext_factor_list_expr(&expand_default(e)?, &[], &sorted_by_name(atoms)) {
         Ok((c, factors)) => Ok((c, factors.into_iter().map(|(g, k)| (g, Basic::int(k as i64))).collect())),
         Err(PolyError::Polys(PolysErrorKind::CoercionFailed, message)) => Err(not_implemented(format!(
@@ -496,7 +432,7 @@ pub fn field_factors(e: &Basic) -> PolyResult<(Basic, Vec<(Basic, Basic)>)> {
 /// `Sum(h(tau))` over the roots `tau` of the monic square-free `d`
 /// (Euler--Jacobi: `Sum(g(tau)/d'(tau))` is the coefficient of
 /// `t**(deg(d) - 1)` of `g mod d`) (`_trace`).
-fn trace(h: &TowerPoly, d: &TowerPoly) -> PolyResult<RationalFunction> {
+pub(crate) fn trace(h: &TowerPoly, d: &TowerPoly) -> PolyResult<RationalFunction> {
     Ok(h.mul(&d.diff(None)?)?.rem(d)?.nth(d.degree(None) - 1))
 }
 
