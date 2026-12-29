@@ -31,7 +31,7 @@ import sympy
 from pytest import raises
 
 from sympy_extras._numeric import reliable_complex
-from sympy_extras.core import I, Integer, Rational, Symbol
+from sympy_extras.core import I, Integer, Rational, Symbol, pi
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import diff
 from sympy_extras.functions import (acos, acosh, acot, acsch, asec, asech, asin, asinh, atan, atanh, exp, log,
@@ -209,6 +209,15 @@ def test_dependent_square_roots() -> None:
     # two components: (1 + sigma)*h vanishes where sigma == -1, so no
     # verdict for the whole plane
     raises(NotImplementedError, lambda: risch_integrate((sqrt(x**2 - 1) + sqrt(x - 1)*sqrt(x + 1))*acosh(x)/x, x))
+
+
+def test_constant_factors() -> None:
+    # the curves are over QQ: a constant factor (I, pi, sqrt(2)) was
+    # refused by the field of the curve, it is taken out first
+    assert risch_integrate_separate(I*log(x)/Y, x) == (0, NonElementaryIntegral(I*log(x)/Y, x))
+    assert _elementary(sqrt(2)*diff(log(x)*Y, x)) == sqrt(2)*Y*log(x)
+    F = _elementary(pi*x*asin(x**2))
+    _vanishes(F - pi*(x**2*asin(x**2) + sqrt(1 - x**4))/2)
 
 
 def test_third_kind_part() -> None:

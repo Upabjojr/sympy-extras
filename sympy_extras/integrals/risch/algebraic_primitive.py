@@ -155,6 +155,7 @@ from typing import Final, Optional, Sequence
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, as_expr
+from sympy_extras.core.exprtools import factor_terms
 from sympy_extras.core.function import diff
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import Integer, Rational
@@ -687,6 +688,22 @@ def integrate_primitive_over_curve(f: Expr, x: Symbol, handle_first: str = 'log'
     >>> rest
     Integral(-sqrt(1 - x**2)/sqrt(x**2 + 1) + sqrt(x**2 + 1)/sqrt(1 - x**2), x)
     """
+    constant, g0 = factor_terms(f).as_independent(x, as_Add=False)
+    if constant == Integer(1) or constant == _ZERO or constant.free_symbols:
+        return _integrate(f, x, handle_first, conds)
+    # a constant factor (I, pi, sqrt(2)) out of the curves over QQ
+    found_scaled = _integrate(g0, x, handle_first, conds)
+    if found_scaled is None:
+        return None
+    ans_scaled, rest_scaled = found_scaled
+    if isinstance(rest_scaled, NonElementaryIntegral):
+        return (mul(constant, ans_scaled),
+                NonElementaryIntegral(f if ans_scaled == _ZERO else mul(constant, rest_scaled.function), x))
+    return mul(constant, ans_scaled), _ZERO
+
+
+def _integrate(f: Expr, x: Symbol, handle_first: str, conds: str) -> Optional[tuple[Expr, Expr]]:
+    """:func:`integrate_primitive_over_curve` without a constant factor."""
     try:
         found = _tower(f, x, handle_first, conds)
         if found is None:
