@@ -70,6 +70,7 @@ from .rde import (_rational_roots, order_at, order_at_oo, weak_normalizer, Degre
     bound_degree, _special_denom_cancel_bound, _no_cancel_equal_applies)
 from .risch import (gcdex_diophantine, frac_in, derivation, derivation_element, DifferentialExtension,
     residue_reduce, splitfactor, _residue_derivation_element, DecrementLevel, unique_dummy)
+from .constants import normalize_constants
 from .tower import RationalFunction, TowerPoly, UnsupportedConstant
 
 __all__ = ['prde_normal_denom', 'real_imag', 'prde_special_denom', 'prde_linear_constraints',
@@ -1762,12 +1763,14 @@ def parametric_log_deriv_structure(fa: TowerPoly, fd: TowerPoly, wa: TowerPoly, 
         if k:
             v = v*g.multiplicative_element(DE)**k
     # Defensive check of n*f == Dv/v + m*w (Dv/v is the same QQ-linear
-    # combination of the generator logarithmic derivatives by construction)
+    # combination of the generator logarithmic derivatives by construction;
+    # the numerical constants in their normal form, log(4) == 2*log(2))
+    normal = normalize_constants([f, w] + parts, DE.T)
     lhs_check = _ZERO
-    for part, k in zip(parts, xs[1:]):
+    for part, k in zip(normal[2:], xs[1:]):
         lhs_check = lhs_check + part*k
-    if not (f*n - w*m - lhs_check).is_zero:
-        return None
+    if not (normal[0]*n - normal[1]*m - lhs_check).is_zero:
+        raise RuntimeError("The solution of the structure system failed verification.")
     return (n, m, v)
 
 
@@ -1882,13 +1885,24 @@ def _structure_solve(parts: Sequence[RationalFunction], rhs: RationalFunction, D
     if S is None:
         return None
     result = list(S.point)
+    # (checked with the numerical constants in their normal form:
+    # log(4) == 2*log(2))
+    normal = normalize_constants(list(parts) + [rhs], DE.T)
     total = _ZERO
-    for p, q in zip(parts, result):
+    for p, q in zip(normal, result):
         total = total + p*RationalFunction.from_fraction(q)
-    if not (total - rhs).is_zero:
-        raise NotImplementedError("The candidate solution of the "
+    if not (total - normal[-1]).is_zero:
+        raise RuntimeError("The candidate solution of the "
             "structure system failed verification.")
     return result
+
+
+def _normal_difference(a: RationalFunction, b: RationalFunction, DE: DifferentialExtension) -> RationalFunction:
+    """``a - b`` with the numerical constants in their normal form (see
+    :func:`~sympy_extras.integrals.risch.constants.normalize_constants`),
+    so that a difference which is a constant is seen as one."""
+    na, nb = normalize_constants([a, b], DE.T)
+    return na - nb
 
 
 def _df_over_f(fa: TowerPoly, fd: TowerPoly, DE: DifferentialExtension) -> RationalFunction:
@@ -2122,9 +2136,10 @@ def is_log_deriv_k_t_radical(fa: TowerPoly, fd: TowerPoly, DE: DifferentialExten
     # exp(f) will be the same as result up to a multiplicative
     # constant.  We now find the log of that constant.
     argterms = [g.additive_element(DE) for g in gens]
-    const = _el(fa, fd)
+    combination = _ZERO
     for i, j in zip(argterms, u):
-        const = const - i*RationalFunction.from_fraction(j)
+        combination = combination + i*RationalFunction.from_fraction(j)
+    const = _normal_difference(_el(fa, fd), combination, DE)
 
     return (ans, result, n, const.as_expr())
 
@@ -2351,7 +2366,8 @@ def is_log_deriv_k_t_radical_tan(fa: TowerPoly, fd: TowerPoly, DE: DifferentialE
         result_el_c = _ZERO
         for e, j in zip(elements_c, un_c):
             result_el_c = result_el_c + e*RationalFunction.from_fraction(j)
-        return (ans_c, add(*[mul(i, j) for i, j in ans_c]), n_c, (_el(fa, fd) - result_el_c/n_c).as_expr())
+        return (ans_c, add(*[mul(i, j) for i, j in ans_c]), n_c,
+                _normal_difference(_el(fa, fd), result_el_c/n_c, DE).as_expr())
 
     T_part = [DE.D[i].quo(TowerPoly.from_list([1, 0, 1], DE.T[i])).as_element() for i in T]
     A_part = [DE.D[i].as_element() for i in A]
@@ -2370,7 +2386,7 @@ def is_log_deriv_k_t_radical_tan(fa: TowerPoly, fd: TowerPoly, DE: DifferentialE
     result_el = _ZERO
     for e, j in zip(elements, un):
         result_el = result_el + e*RationalFunction.from_fraction(j)
-    const = _el(fa, fd) - result_el/n
+    const = _normal_difference(_el(fa, fd), result_el/n, DE)
 
     return (ans, result, n, const.as_expr())
 

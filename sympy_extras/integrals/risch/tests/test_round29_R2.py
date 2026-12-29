@@ -1,0 +1,166 @@
+"""Regression tests of the integration round of 2026-12-29, task R2: the
+constants of the Risch algorithm (linear independence over QQ by the
+theorems of Lindemann--Weierstrass, Baker and Gelfond--Schneider), the
+structure theorems over towers with monomials which are not labeled
+(nonelementary ones such as erf, Ei, li), and tan(...) algebraic over the
+tower through its exponentials.  Every case here raised
+NotImplementedError, or gave a wrong answer, before."""
+from __future__ import annotations
+
+from fractions import Fraction
+from typing import Sequence, Union
+
+from pytest import raises
+
+from sympy_extras._numeric import reliable_complex
+from sympy_extras.core import E, EulerGamma, I, Rational, Symbol, pi, sqrt
+from sympy_extras.core.expr import Expr
+from sympy_extras.core.function import diff
+from sympy_extras.functions import exp, log
+from sympy_extras.integrals.risch.constants import (generic_obstacle, independence_obstacle, normalize_constants,
+    rational_equations)
+from sympy_extras.integrals.risch.logderivative import rational_constant_solutions
+from sympy_extras.integrals.risch.prde import is_deriv_k, is_log_deriv_k_t_radical
+from sympy_extras.integrals.risch.risch import DifferentialExtension, NonElementaryIntegral, risch_integrate
+from sympy_extras.integrals.risch.tower import RationalFunction, TowerPoly
+from sympy_extras.polys.polytools import cancel
+
+x, y, t, t1, t2 = Symbol('x'), Symbol('y'), Symbol('t'), Symbol('t1'), Symbol('t2')
+
+
+def R(e: Union[Expr, int]) -> RationalFunction:
+    if isinstance(e, int):
+        return RationalFunction.from_int(e)
+    return RationalFunction.from_expr(e)
+
+
+def P(e: Union[Expr, int], gen: Expr) -> TowerPoly:
+    return TowerPoly.from_element_strict(R(e), gen)
+
+
+def _close(e: Expr, values: dict[Symbol, Expr]) -> bool:
+    z = reliable_complex(e, 15, values)
+    return z is not None and abs(z) < 1e-9
+
+
+def check_antiderivative(F: Expr, f: Expr, parameters: Sequence[Symbol] = ()) -> None:
+    """F is elementary and F' == f, symbolically or at real, negative and
+    complex points."""
+    assert not F.has(NonElementaryIntegral) and not isinstance(F, NonElementaryIntegral), F
+    d = diff(F, x) - f
+    if cancel(d) == 0:
+        return
+    for point in [Rational(7, 10), Rational(-13, 10), Rational(1, 2) + Rational(3, 4)*I]:
+        values: dict[Symbol, Expr] = {x: point}
+        for k, p in enumerate(parameters):
+            values[p] = Rational(2*k + 3, 7)
+        assert _close(d, values), (F, f, point)
+
+
+# ---------------------------------------------------------------------
+# the constants: normal form and linear independence over QQ
+
+
+def test_normalize_constants() -> None:
+    # logarithms of rationals over the primes, the unit as I*pi
+    assert normalize_constants([R(log(4)), R(log(6))]) == [R(2*log(2)), R(log(2) + log(3))]
+    assert normalize_constants([R(log(Rational(9, 4)))]) == [R(2*log(3) - 2*log(2))]
+    # the exponentials of the algebraic numbers on a lattice basis of
+    # their exponents: E == exp(1/2)**2, exp(3/2) == exp(1/2)**3
+    a, b = normalize_constants([R(E), R(exp(Rational(1, 2)))])
+    h = RationalFunction.generator(exp(Rational(1, 2)))
+    assert a == h**2 and b == h
+    a, b = normalize_constants([R(exp(sqrt(2) + 1)), R(E)])
+    assert a.gens == (E, exp(sqrt(2))) and b.gens == (E,)
+    # with a parameter: exp(2*y + 1) == E*exp(y)**2
+    a, b = normalize_constants([R(exp(2*y + 1)), R(exp(y))])
+    g = RationalFunction.generator(exp(y))
+    assert a == R(E)*g**2 and b == g
+
+
+def test_independence_theorems() -> None:
+    one = frozenset[tuple[Expr, int]]()
+    L2 = frozenset({(log(Rational(2)), 1)})
+    L3 = frozenset({(log(Rational(3)), 1)})
+    PI = frozenset({(pi, 1)})
+    # Baker: 1, log(2), log(3), pi
+    assert independence_obstacle([one, L2, L3, PI]) is None
+    # a common factor: pi*log(2), pi*log(3), pi
+    assert independence_obstacle([PI | L2, PI | L3, PI]) is None
+    # the powers of one logarithm
+    assert independence_obstacle([one, L2, frozenset({(log(Rational(2)), 2)})]) is None
+    # degree two in two logarithms: open
+    assert independence_obstacle([L2, frozenset({(pi, 2)})]) is not None
+    # Lindemann--Weierstrass: E, exp(sqrt(2)), 1
+    EE = frozenset({(E, 1)})
+    ES = frozenset({(exp(sqrt(2)), 1)})
+    assert independence_obstacle([one, EE, ES, EE | ES]) is None
+    assert independence_obstacle([L2 | EE, L2 | ES]) is None
+    # exponentials and logarithms together: open (E/pi)
+    assert independence_obstacle([one, EE, PI]) is not None
+    # one opaque number: Gelfond--Schneider for 2**sqrt(2) and exp(pi);
+    # Euler's constant is not known to be irrational
+    assert independence_obstacle([one, frozenset({(2**sqrt(2), 1)})]) is None
+    assert independence_obstacle([one, frozenset({(exp(pi), 1)})]) is None
+    assert independence_obstacle([one, frozenset({(exp(I*pi/3), 1)})]) is not None
+    assert independence_obstacle([one, frozenset({(EulerGamma, 1)})]) is not None
+    # functions of the parameters
+    assert generic_obstacle([exp(y), log(y)]) is None
+    assert generic_obstacle([log(y), log(2*y)]) is not None
+
+
+def test_rational_equations() -> None:
+    # log(3) == c*log(2): none; log(8) == c*log(2): c == 3
+    assert rational_equations([R(log(2))], R(log(3))) == [([Fraction(1)], Fraction(0)), ([Fraction(0)], Fraction(1))]
+    assert rational_equations([R(log(2))], R(log(8))) == [([Fraction(1)], Fraction(3))]
+    # c*(log(2) + I*pi) == log(2): the rationalized denominator
+    # log(2)**2 + pi**2 is divided out again, Baker decides
+    rhs = R(log(2))/R(log(2) + I*pi)
+    equations = rational_equations([R(1)], rhs)
+    assert all(len(row) == 1 for row, _ in equations)
+    # (inconsistent: c == 1 and c == 0)
+    assert {(row[0], b) for row, b in equations} >= {(Fraction(1), Fraction(1)), (Fraction(1), Fraction(0))}
+    # an open problem: pi*c1 + E*c2 == pi + 1
+    raises(NotImplementedError, lambda: rational_equations([R(pi), R(E)], R(pi + 1)))
+    raises(NotImplementedError, lambda: rational_equations([R(EulerGamma)], R(1)))
+    # the solutions over the field of x
+    DE = DifferentialExtension.manual([P(1, x)])
+    S = rational_constant_solutions([[R(x*log(2)), R(x*log(3))]], [R(x*log(12))], 2, DE)
+    assert S is not None and S.point == (Fraction(2), Fraction(1)) and S.basis == ()
+    S = rational_constant_solutions([[R(exp(Rational(1, 2)))]], [R(E)], 1, DE)
+    assert S is None
+
+
+def test_structure_theorems_with_dependent_constants() -> None:
+    # over QQ(x, 2**x): exp(x*log(4)) == (2**x)**2 (the check of the
+    # solution used to fail on log(4) != 2*log(2)), exp(x*log(6)) is a new
+    # monomial (it raised NotImplementedError)
+    DE = DifferentialExtension.manual([P(1, x), P(log(2)*t, t)], exts=['exp'], extargs=[x*log(2)])
+    assert is_log_deriv_k_t_radical(P(x*log(4), t), P(1, t), DE) == ([(t, 2)], t**2, 1, 0)
+    assert is_log_deriv_k_t_radical(P(x*log(6), t), P(1, t), DE) is None
+    assert is_log_deriv_k_t_radical(P(x*log(Rational(1, 8)) + 3, t), P(1, t), DE) == ([(t, -3)], t**-3, 1, 3)
+    DE = DifferentialExtension.manual([P(1, x), P(1/x, t)], exts=['log'], extargs=[x])
+    assert is_deriv_k(P(x**2, t), P(1, t), DE) == ([(t, 2)], 2*t, 1)
+
+
+def test_risch_integrate_with_constants() -> None:
+    # two powers of independent bases (Baker: log(2), log(3))
+    f = 2**x + 3**x
+    check_antiderivative(risch_integrate(f, x), f)
+    f = exp(x*log(2))/(exp(x*log(2)) + exp(x*log(3)))
+    F = risch_integrate(f, x)
+    check_antiderivative(F, f)
+    # pi and log(2) (Baker, with log(-1) == I*pi)
+    for f in (exp(x*log(2)) + exp(I*pi*x), exp(pi*x) + exp(x*log(2)), exp(x/log(2)) + exp(x/log(3))):
+        check_antiderivative(risch_integrate(f, x), f)
+    # E and exp(1/2) (Lindemann--Weierstrass)
+    f = exp(E*x) + exp(exp(Rational(1, 2))*x)
+    check_antiderivative(risch_integrate(f, x), f)
+    # 2**sqrt(2) (Gelfond--Schneider), exp(y) (a generic parameter)
+    f = exp(2**sqrt(2)*x) + exp(x)
+    check_antiderivative(risch_integrate(f, x), f)
+    f = exp(x*exp(y)) + exp(x)
+    check_antiderivative(risch_integrate(f, x), f, [y])
+    # still open: pi and E, Euler's constant
+    raises(NotImplementedError, lambda: risch_integrate(exp(pi*x) + exp(E*x), x))
+    raises(NotImplementedError, lambda: risch_integrate(exp(EulerGamma*x) + exp(x), x))
