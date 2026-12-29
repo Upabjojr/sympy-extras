@@ -30,6 +30,33 @@ remove public functions. Breaking changes are listed here when they happen.
   now `True` in under a second), and `risch_integrate` returns a
   `NonElementaryIntegral` for them. A component of `f = sum(A_k*y**k)`
   proved not elementary makes the integral of `f` not elementary.
+- The reductions modulo primes decide without a small torsion bound too:
+  a prime `p >= 3` unramified and of residue degree one in the field of the
+  residues keeps the order of every torsion divisor (Katz), so the order
+  found modulo `p` is the only one tried over the field (it was the
+  divisors of the bound, and nothing beyond a bound of 144); the primes
+  are now checked to be unramified.
+- With symbolic parameters, the components on `y**n = P` are reduced by
+  Hermite over the rational functions of the parameters and decided for
+  their generic values (see `docs/conventions.md`, "Non-elementary
+  integrals on a curve of index n"): `1/((x - a)*(x**3 + 1)**(1/3))`,
+  `(x**3 + a)**(1/3)/(x - 1)`, `x/(x**3 + a)**(1/3)` were `None` for
+  `is_nonelementary_algebraic`, now `True`. The logarithmic part of a
+  generic elementary integral with parameters is still not computed.
+- A reduced differential without residues on `y**n = P` is of the first
+  kind: `is_nonelementary_algebraic((x**3 + a)**(-2/3), x)` is `True`
+  (was `None`).
+
+### Fixed (integration round, task T3)
+
+- The residue at infinity of the logarithmic part on `y**n = P` took the
+  series of `M/(D*P)` from the constant coefficients instead of the
+  leading ones (right only for palindromic polynomials): the
+  antiderivatives of `1/(x**3 + 2)**(1/3)`, `x**3/(x**3 + 2)**(1/3)`,
+  `(2*x**3 + 3)**(-1/3)`, `x/(2*x**3 - 3)**(2/3)` were refused by
+  `trager_antiderivative`; they are found. A logarithmic part which does
+  not match is now called non-elementary only when the difference is a
+  differential of the first kind.
 
 ### Fixed (known bugs, batch 34)
 

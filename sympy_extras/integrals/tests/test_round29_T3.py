@@ -28,6 +28,7 @@ from sympy_extras.core.function import diff
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.integrals import superelliptic, trager
 from sympy_extras.integrals.trager import is_nonelementary_algebraic, trager_antiderivative, trager_reduce
+from sympy_extras.polys.domains import QQ
 from sympy_extras.polys.domains.finitefield import FiniteField
 from sympy_extras.polys.polyclasses import DensePoly
 
@@ -239,3 +240,125 @@ def test_elementary_integrals_of_index_n_still_found() -> None:
         assert F is not None, f
         assert _is_antiderivative_everywhere(F, f), f
         assert is_nonelementary_algebraic(f, x) is False, f
+
+
+# ---------------------------------------------------------------------------
+# parameters
+
+a, b = Symbol('a'), Symbol('b')
+
+
+def test_parametric_components_proved_not_elementary() -> None:
+    # the bug: a component with parameters was refused at once (None);
+    # its Hermite reduction now runs over QQ(a, b) and the logarithmic part
+    # is decided at values of the parameters where the reduced
+    # differential specializes well. The generic integral is not
+    # elementary when it is not at such a value (if it were, the
+    # differential would be sum(beta_j/m_j*du_j/u_j) with beta_j among its
+    # residues, Risch-Trager, and its specialization too: the curve has
+    # good reduction there; Davenport 1981 for transcendental constants)
+    for f in (1 / ((x - a) * (x**3 + 1)**R(1, 3)), (x**3 + a)**R(1, 3) / (x - 1),
+              1 / ((x - b) * (x**3 + a)**R(1, 3)), 1 / (x * (x**3 + a * x + 1)**R(1, 3))):
+        assert is_nonelementary_algebraic(f, x) is True, f
+        reduced = trager_reduce(f, x)
+        assert reduced is not None and reduced[0] == 0, f
+    # a pole of order two at infinity for the generic values (x/y**1 on
+    # y**3 = x**3 + a; Chebyshev's theorem agrees: m = 1, n = 3, p = -1/3)
+    assert is_nonelementary_algebraic(x / (x**3 + a)**R(1, 3), x) is True
+
+
+def test_parametric_components_elementary_are_not_called_nonelementary() -> None:
+    # elementary for the generic values (Chebyshev: x**3*(x**3 + a)**(-1/3)
+    # has (m + 1)/n + p = 1 an integer; 1/(x*(x**3 + a)**(1/3)) is the
+    # elementary 1/(x*(x**3 + 1)**(1/3)) after x -> a**(1/3)*x): never True
+    for f in (x**3 / (x**3 + a)**R(1, 3), 1 / (x * (x**3 + a)**R(1, 3)), x / (x**3 - a)**R(2, 3)):
+        assert is_nonelementary_algebraic(f, x) is not True, f
+
+
+def test_no_residue_is_a_differential_of_the_first_kind() -> None:
+    # the bug: a reduced differential without residues was left undecided
+    # (None); with simple poles only and no residue it is a nonzero
+    # differential of the first kind, whose integral is not elementary
+    # (Chebyshev agrees for (x**3 + 1)**(-2/3): m = 0, n = 3, p = -2/3)
+    assert is_nonelementary_algebraic((x**3 + a)**R(-2, 3), x) is True
+    assert is_nonelementary_algebraic((x**3 + 1)**R(-2, 3), x) is True
+    # dx/y**2 on y**3 = x**3 + 1 is of the first kind, dx/y has residues at
+    # infinity, dx/(x*y**2) a pole at x = 0
+    P = DensePoly([Fraction(1), Fraction(0), Fraction(0), Fraction(1)], QQ, x)
+    one, zero = DensePoly([Fraction(1)], QQ, x), DensePoly([], QQ, x)
+    D_x = DensePoly([Fraction(1), Fraction(0)], QQ, x)
+    assert trager._is_first_kind(trager._logarithmic_difference([], one, one, P, 3, 1, x), P, 3)
+    assert not trager._is_first_kind(trager._logarithmic_difference([], one, one, P, 3, 2, x), P, 3)
+    assert not trager._is_first_kind(trager._logarithmic_difference([], one, D_x, P, 3, 1, x), P, 3)
+    assert not trager._is_first_kind(trager._logarithmic_difference([], zero, one, P, 3, 1, x), P, 3)
+
+
+def test_residue_at_infinity_against_a_contour_integral() -> None:
+    # the bug: the series of M/(D*P) at infinity was taken from the constant
+    # coefficients instead of the leading ones, right only for palindromic
+    # polynomials: the logarithmic part of 1/(x**3 + 2)**(1/3) did not
+    # match and the integral was refused (and, once a mismatch proved the
+    # integral not elementary, called not elementary). The residue at the
+    # point at infinity where y ~ s*x is -(1/(2*pi*I)) times the integral
+    # of the differential on a large circle, with y = s*x*(P/(lc*x**d))**(1/n)
+    cases = [([Fraction(-2, 3)], [Fraction(1)], [1, 0, 0, 2], 3, 2),
+             ([Fraction(1), Fraction(5)], [Fraction(1), Fraction(-3)], [2, 1, 0, 3], 3, 2),
+             ([Fraction(3), Fraction(-1), Fraction(2)], [Fraction(2), Fraction(1)], [1, -1, 0, 0, 5, 7], 5, 4),
+             ([Fraction(1), Fraction(1)], [Fraction(1)], [3, 0, 1, 0, 0, 0, 2], 3, 1)]
+    for M_, D_, P_, n, k in cases:
+        M = DensePoly(M_, QQ, x)
+        D = DensePoly(D_, QQ, x)
+        P = DensePoly([Fraction(c) for c in P_], QQ, x)
+        kappa = trager._residue_at_infinity(M, D, P, n, k)
+        d = len(P_) - 1
+        with mpmath.workdps(30):
+            s = mpmath.root(mpmath.mpf(P_[0]), n)
+
+            def poly(c: list[Fraction], z: mpmath.mpc) -> mpmath.mpc:
+                total = mpmath.mpc(0)
+                for coefficient in c:
+                    total = total * z + mpmath.mpf(coefficient.numerator) / coefficient.denominator
+                return total
+
+            def omega(theta: mpmath.mpf) -> mpmath.mpc:
+                z = 30 * mpmath.expj(theta)
+                y = s * z**(d // n) * (poly([Fraction(c) for c in P_], z) / (P_[0] * z**d))**(mpmath.mpf(1) / n)
+                return poly(M_, z) * y**k / (poly(D_, z) * poly([Fraction(c) for c in P_], z)) * 1j * z
+
+            integral = mpmath.quad(omega, [0, mpmath.pi / 2, mpmath.pi, 3 * mpmath.pi / 2, 2 * mpmath.pi])
+            residue = -integral / (2j * mpmath.pi)
+            expected = -s**k * (mpmath.mpf(kappa.numerator) / kappa.denominator)
+            assert abs(residue - expected) < 1e-15, (M_, D_, P_, residue, expected)
+
+
+def test_leading_coefficients_not_palindromic() -> None:
+    # the integrals refused because of the residue at infinity (Chebyshev:
+    # elementary binomials); checked at real points of both signs and at
+    # complex points
+    for f in (1 / (x**3 + 2)**R(1, 3), x**3 / (x**3 + 2)**R(1, 3), (2 * x**3 + 3)**R(-1, 3),
+              x / (2 * x**3 - 3)**R(2, 3)):
+        F = trager_antiderivative(f, x)
+        assert F is not None, f
+        assert _is_antiderivative_everywhere(F, f), f
+
+
+def test_good_specializations() -> None:
+    # a value of the parameter where a pole of the differential meets a
+    # ramified point (a = -1: x + 1 divides x**3 + 1), or two poles meet,
+    # is no good specialization
+    F = trager._parametric([a])
+    P = F.from_expr(x**3 + 1, x)
+    reduced = trager._hermite_index_n_over(1 / ((x - a) * (x**3 + 1)), P, 3, 2, x, F)
+    assert reduced is not None
+    _, M, D = reduced
+    bad = trager._specialized([M, D, P], F, {a: Rational(-1)}, x)
+    assert bad is not None and not trager._good_specialization(bad, 3, 1)
+    good = trager._specialized([M, D, P], F, {a: Rational(2)}, x)
+    assert good is not None and trager._good_specialization(good, 3, 1)
+    F2 = trager._parametric([a])
+    P2 = F2.from_expr(x**3 + 1, x)
+    reduced2 = trager._hermite_index_n_over(1 / ((x - a) * (x - 2) * (x**3 + 1)), P2, 3, 2, x, F2)
+    assert reduced2 is not None
+    _, M2, D2 = reduced2
+    met = trager._specialized([M2, D2, P2], F2, {a: Rational(2)}, x)
+    assert met is not None and not trager._good_specialization(met, 3, 2)
