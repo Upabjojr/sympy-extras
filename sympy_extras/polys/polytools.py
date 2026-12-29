@@ -2109,7 +2109,13 @@ class Poly:
         """The square-free decomposition ``(coeff, [(g, k)])`` (SymPy's
         ``Poly.sqf_list``): over ``QQ`` the leading coefficient comes out,
         over ``ZZ`` and a polynomial domain the content with the sign, over
-        a fraction field the leading coefficient and monic factors."""
+        a fraction field the leading coefficient and monic factors. Over
+        ``QQ[a]`` the factors are those over ``ZZ[a]`` (integer
+        coefficients, primitive, a positive leading coefficient) and the
+        constant takes the denominators: ``Poly((x + 1)*(x - a)**2/2,
+        x).sqf_list()`` is ``(1/2, [(x + 1, 1), (x - a, 2)])`` (SymPy's
+        factors keep rational units which its constant does not account
+        for, see docs/conventions.md)."""
         from .multisqf import IntegerSqfDomain, ParameterSqfDomain, RationalSqfDomain, sqf_list
         if self._ex is not None:
             return self._ex_sqf_list()
@@ -2132,15 +2138,20 @@ class Poly:
                                                for g, k in factors])
             rational, factors_q = sqfreetools.dup_sqf_list(f, QQ)
             return (number_from_fraction(rational), [(self._from_univariate(g, False), k) for g, k in factors_q])
-        if self._domain.integral:
+        if self._domain.integral or self._domain.params:
+            # over QQ[a] the denominators are cleared and the decomposition
+            # taken over ZZ[a]: Yun's loop over a ring takes its units to be
+            # +-1, and the rational units of QQ[a] left in the factors were
+            # lost (sympy/sympy#32061 FZ1: (x + 1)*(x - y)**2 gave
+            # (1, [(x/2 + 1/2, 1), (x - y, 2)]))
+            scale = _denominators_lcm(self._rep)
             DZ = (IntegerSqfDomain(names) if not self._domain.params
                   else ParameterSqfDomain(IntegerPolynomialRing(names[n:]), names[:n]))
-            cz, fz = sqf_list(DZ.ring.from_dict({m: int(c) for m, c in self._rep.terms.items()}), DZ)
-            return (self._coefficient_expr({m[n:]: Fraction(c) for m, c in cz.terms.items()}),
+            cz, fz = sqf_list(DZ.ring.from_dict({m: int(c * scale) for m, c in self._rep.terms.items()}), DZ)
+            return (self._coefficient_expr({m[n:]: Fraction(c, scale) for m, c in cz.terms.items()}),
                     [(self._same_ring(self._rep.ring.from_dict({m: Fraction(c) for m, c in g.terms.items()})), k)
                      for g, k in fz])
-        DQ = (RationalSqfDomain(names) if not self._domain.params
-              else ParameterSqfDomain(RationalPolynomialRing(names[n:]), names[:n]))
+        DQ = RationalSqfDomain(names)
         cq, fq = sqf_list(DQ.ring.from_dict(dict(self._rep.terms)), DQ)
         return (self._coefficient_expr({m[n:]: c for m, c in cq.terms.items()}),
                 [(self._same_ring(self._rep.ring.from_dict(dict(g.terms))), k) for g, k in fq])
@@ -2778,7 +2789,9 @@ def lcm(f: PolyLike, g: PolyLike, *gens: ExprLike, extension: Extension = None, 
 def gcd_list(seq: Sequence[PolyLike], *gens: ExprLike) -> Expr:
     """The gcd of a list of polynomial expressions (``0`` of an empty
     list), folding :func:`gcd`: SymPy's results, with its primitive and
-    sign conventions.
+    sign conventions. The gcd of one element ``a`` is ``gcd(a, a)``
+    (``gcd_list([-2])`` is 2; SymPy returns ``a`` itself, see
+    docs/conventions.md).
 
     >>> from sympy_extras.core import symbols
     >>> from sympy_extras.polys.polytools import gcd_list
@@ -2788,6 +2801,10 @@ def gcd_list(seq: Sequence[PolyLike], *gens: ExprLike) -> Expr:
     """
     if not seq:
         return Integer(0)
+    if len(seq) == 1:
+        # normalised as gcd(a, a): SymPy returns the element as it is
+        # (sympy/sympy#32061 FE8: gcd_list([-2]) was -2, gcd_list([-2, -2]) 2)
+        return gcd(seq[0], seq[0], *gens)
     first = seq[0]
     result = first.as_expr() if isinstance(first, Poly) else to_expr(first)
     for g in seq[1:]:
@@ -2798,7 +2815,8 @@ def gcd_list(seq: Sequence[PolyLike], *gens: ExprLike) -> Expr:
 # PORTED FROM SYMPY: sympy/polys/polytools.py:lcm_list (the API; computed by folding lcm)
 def lcm_list(seq: Sequence[PolyLike], *gens: ExprLike) -> Expr:
     """The lcm of a list of polynomial expressions (``1`` of an empty
-    list), folding :func:`lcm`.
+    list), folding :func:`lcm`; of one element ``a`` it is ``lcm(a, a)``
+    (``lcm_list([-x])`` is ``x``).
 
     >>> from sympy_extras.core import symbols
     >>> from sympy_extras.polys.polytools import lcm_list
@@ -2808,6 +2826,9 @@ def lcm_list(seq: Sequence[PolyLike], *gens: ExprLike) -> Expr:
     """
     if not seq:
         return Integer(1)
+    if len(seq) == 1:
+        # normalised as lcm(a, a) (sympy/sympy#32061 FE8: lcm_list([-x]) was -x)
+        return lcm(seq[0], seq[0], *gens)
     first = seq[0]
     result = first.as_expr() if isinstance(first, Poly) else to_expr(first)
     for g in seq[1:]:
@@ -3862,8 +3883,8 @@ def _symbolic_factor_list(expr: Expr, gens: Sequence[ExprLike], method: Method =
                     other.append((g, k))
             factors.append((_factors_product(other), exponent))
     if method == 'sqf':
-        factors = [(_product_of([g for g, m in factors if m == k]), k)
-                   for k in sorted(dict.fromkeys(k for _, k in factors), key=_exponent_key)]
+        unit, factors = _sqf_merged(factors)
+        coefficient = mul(coefficient, unit)
     collected: dict[FactorBase, Expr] = {}
     for g, k in factors:
         collected[g] = add(collected[g], k) if g in collected else k
@@ -3879,6 +3900,69 @@ def _product_of(bases: Sequence[FactorBase]) -> FactorBase:
         else:
             result = mul(_base_expr(result), _base_expr(b))
     return result
+
+
+def _coprime_pieces(pieces: list[tuple[Poly, int]], p: Poly, j: int) -> tuple[Expr, list[tuple[Poly, int]]]:
+    """The square-free ``p`` with the multiplicity ``j`` added to the
+    pairwise coprime square-free ``pieces``: a common factor ``d = gcd(h,
+    p)`` becomes a piece of multiplicity ``m + j``, ``h/d`` and what is left
+    of ``p`` keep theirs; with the constant (a unit left over by the
+    divisions, raised to its multiplicity) by which the product of the
+    pieces must be multiplied."""
+    unit: Expr = Integer(1)
+    result: list[tuple[Poly, int]] = []
+    for h, m in pieces:
+        if p.is_ground:
+            result.append((h, m))
+            continue
+        d = h.gcd(p)
+        if d.is_ground:
+            result.append((h, m))
+            continue
+        rest = h.exquo(d)
+        p = p.exquo(d)
+        if rest.is_ground:
+            unit = mul(unit, pow(rest.as_expr(), Integer(m)))
+        else:
+            result.append((rest, m))
+        result.append((d, m + j))
+    if p.is_ground:
+        unit = mul(unit, pow(p.as_expr(), Integer(j)))
+    else:
+        result.append((p, j))
+    return unit, result
+
+
+def _sqf_merged(factors: SymbolicFactors) -> tuple[Expr, SymbolicFactors]:
+    """SymPy's last step of ``sqf_list`` of a product: the square-free
+    factors of its arguments merged by multiplicity, with the constant by
+    which the result must be multiplied. The polynomials of positive
+    integer multiplicities are first split into pairwise coprime pieces
+    (a factor shared by two arguments takes the sum of their
+    multiplicities: ``(x**2 - 1)*(x - 1)`` is ``(x + 1)*(x - 1)**2``,
+    sympy/sympy#32061 FZ5, SymPy merged it into the factor ``x**3 - x**2
+    - x + 1`` of multiplicity 1); bases with another multiplicity are merged
+    only when it is an integer, as ``a**k*b**k = (a*b)**k`` holds only then
+    (``sqrt(x - 1)*sqrt(x - 2)`` keeps its two factors, FZ2: SymPy's
+    ``sqrt((x - 2)*(x - 1))`` has the other sign at ``x = 0``)."""
+    unit: Expr = Integer(1)
+    pieces: list[tuple[Poly, int]] = []
+    merged: SymbolicFactors = []
+    for g, k in factors:
+        if isinstance(g, Poly) and isinstance(k, Integer) and k.p > 0:
+            extra, pieces = _coprime_pieces(pieces, g, k.p)
+            unit = mul(unit, extra)
+        else:
+            merged.append((g, k))
+    merged.extend((g, Integer(k)) for g, k in pieces)
+    result: SymbolicFactors = []
+    for k in sorted(dict.fromkeys(k for _, k in merged), key=_exponent_key):
+        bases = [g for g, m in merged if m == k]
+        if k.is_integer is True:
+            result.append((_product_of(bases), k))
+        else:
+            result.extend((g, k) for g in bases)
+    return unit, result
 
 
 # PORTED FROM SYMPY: sympy/polys/polytools.py:_factors_product
@@ -4085,6 +4169,15 @@ def _symbolic_factor(e: Expr, gens: Sequence[ExprLike], fraction: bool, method: 
 def sqf_list(f: PolyLike, *gens: ExprLike) -> tuple[Expr, list[tuple[Expr, Expr]]]:
     """The constant and the square-free factors with their
     multiplicities, sorted by multiplicity (SymPy's ``sqf_list``).
+
+    The factors of the arguments of a product are merged by multiplicity
+    as SymPy does, but a factor shared by two arguments first becomes a
+    factor of its own with the sum of their multiplicities, so that the
+    result is a square-free decomposition (``(x**2 - 1)*(x - 1)`` gives
+    ``(x + 1)*(x - 1)**2``, as the expanded polynomial); bases with the
+    same multiplicity are merged only when it is an integer
+    (``sqrt(x - 1)*sqrt(x - 2)`` keeps two factors: ``sqrt((x - 1)*(x -
+    2))`` has the other sign at ``x = 0``). See docs/conventions.md.
 
     >>> from sympy_extras.core import Symbol
     >>> x, y = Symbol('x'), Symbol('y')

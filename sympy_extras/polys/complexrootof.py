@@ -36,7 +36,10 @@ factor is a rational number, a root of a quadratic factor or of a
 binomial is written in radicals with ``radicals=True`` (SymPy's
 ``_roots_trivial``), and any other root is the node of its irreducible
 factor (primitive, positive leading coefficient) with its index among the
-roots of that factor. :func:`all_roots` and :func:`real_roots` list the
+roots of that factor, times the integer basis of the factor which
+``rootof`` of the factor takes out: a root has one form, whichever
+polynomial it is taken from (SymPy takes out the basis of the polynomial
+given only, see docs/conventions.md). :func:`all_roots` and :func:`real_roots` list the
 roots as SymPy's ``Poly.all_roots`` and ``Poly.real_roots`` do. The
 numerical value of a node is that of its algebraic number
 (:func:`algebraic_number`), refined exactly to any precision; a root on
@@ -62,7 +65,7 @@ CRootOf(x**5 - x - 1, 2)
 >>> all_roots(x**3 - 2)
 [2**(1/3), -2**(1/3)/2 - 2**(1/3)*sqrt(3)*I/2, -2**(1/3)/2 + 2**(1/3)*sqrt(3)*I/2]
 >>> all_roots((x**2 + 1)*(x**2 + 4), radicals=False)
-[CRootOf(x**2 + 1, 0), CRootOf(x**2 + 1, 1), CRootOf(x**2 + 4, 0), CRootOf(x**2 + 4, 1)]
+[CRootOf(x**2 + 1, 0), CRootOf(x**2 + 1, 1), 2*CRootOf(x**2 + 1, 0), 2*CRootOf(x**2 + 1, 1)]
 >>> ComplexRootOf(x**2 + 4, 1).evalf()
 2.0*I
 
@@ -512,10 +515,22 @@ def _matching_radical(candidates: Sequence[Expr], z: Algebraic) -> Optional[Expr
 
 
 def _root(address: _Address, x: Symbol, radicals: bool) -> Expr:
+    """The root as :func:`rootof` of its irreducible factor gives it: the
+    integer basis of the factor taken out too (``rootof(f, k)`` of a
+    composite ``f`` takes out that of ``f`` only, and SymPy's node of the
+    factor was not the one of ``rootof`` of the factor itself:
+    sympy/sympy#32061 FR19, ``CRootOf(x**4 - 32*x**2 + 1280, 0)`` for a
+    root of ``(x**4 - 32*x**2 + 1280)*(4*x**5 - ...)`` where ``rootof(x**4
+    - 32*x**2 + 1280, 0)`` is ``4*CRootOf(x**4 - 2*x**2 + 5, 0)``)."""
     f, index = address
     trivial = _trivial(f, index, x, radicals)
     if trivial is not None:
         return trivial
+    coeff, scaled = _preprocessed([Fraction(c) for c in f], x)
+    if not (isinstance(coeff, Integer) and coeff.p == 1):
+        # the factor is irreducible, and so is the scaled one (primitive,
+        # positive leading coefficient), whose roots are in the same order
+        return _scaled(coeff, _root((tuple(_integer_coefficients(scaled)), index), x, radicals))
     return ComplexRootOf(_factor_expr(f, x), index)
 
 

@@ -79,9 +79,22 @@ def test_rectangles_and_order_as_sympy() -> None:
         mine = polynomial_roots([_fraction(c) for c in poly.all_coeffs()], x, radicals=False)
         clear_cache()
         theirs = poly.all_roots(radicals=False)
-        assert mine == [_native(r) for r in theirs], poly
+        assert mine == [_canonical(r) for r in theirs], poly
         clear_cache()
-        assert polynomial_roots([_fraction(c) for c in poly.all_coeffs()], x) == [_native(r) for r in poly.all_roots()]
+        assert polynomial_roots([_fraction(c) for c in poly.all_coeffs()], x) == [_canonical(r) for r in poly.all_roots()]
+
+
+def _canonical(r: sympy.Expr) -> Expr:
+    """SymPy's root in the form of its ``rootof`` of the irreducible factor,
+    ``r.func(*r.args)``: SymPy keeps the factor of a composite polynomial
+    as it is, where ``rootof`` of the factor takes out its integer basis
+    (sympy/sympy#32061 FR19: ``CRootOf(x**2 + 4, 0)`` from ``(x**2 +
+    4)*(x**2 + 1)``, ``2*CRootOf(x**2 + 1, 0)`` from ``x**2 + 4``)."""
+    if isinstance(r, sympy.CRootOf):
+        rebuilt = r.func(*r.args)
+        assert isinstance(rebuilt, sympy.Expr)
+        return _native(rebuilt)
+    return _native(r)
 
 
 def test_values_as_sympy() -> None:

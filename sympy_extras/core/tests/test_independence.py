@@ -2826,8 +2826,9 @@ assert 'sympy' not in sys.modules
 x, y = symbols('x y')
 r = rootof(x**5 - x - 1, 2)
 assert str(r) == 'CRootOf(x**5 - x - 1, 2)' and str(r.evalf(10)) == '-0.7648844336 + 0.352471546*I'
+# the roots of x**2 + 4 in the form of rootof(x**2 + 4, k) (sympy/sympy#32061 FR19)
 assert str(all_roots((x**2 + 4)*(x**2 + 1), radicals=False)) == \
-    '[CRootOf(x**2 + 1, 0), CRootOf(x**2 + 1, 1), CRootOf(x**2 + 4, 0), CRootOf(x**2 + 4, 1)]'
+    '[CRootOf(x**2 + 1, 0), CRootOf(x**2 + 1, 1), 2*CRootOf(x**2 + 1, 0), 2*CRootOf(x**2 + 1, 1)]'
 assert str(minimal_polynomial(r**2, y)) == 'y**5 - 2*y**3 + y - 1' and radical_form(r) is None
 assert r.is_real is False and ComplexRootOf(x**5 - x - 1, 0).is_positive
 # the residues at numerical poles without short radicals: the native CRootOf

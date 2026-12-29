@@ -220,3 +220,15 @@ def test_native_errors() -> None:
     assert _raises(ValueError, qe, x > 0, [('exists', x)], [x])
     assert _raises(PolynomialError, qe, sqrt(x) > 0, [('exists', x)])
     assert _raises(ValueError, qe, Ne(x, 0) ^ (y > 0), [('exists', [x, y])]) is False
+
+
+def test_sides_which_are_not_polynomials() -> None:
+    # sympy/sympy#32063 IT2: the difference of the sides of 1/x < 1 + 1/x is -1, and Poly expands x*(1/x + 1)
+    # to x + 1: both relations were taken as polynomial ones, true at the pole x = 0
+    from sympy_extras.polys.polyerrors import PolynomialError
+    assert _raises(PolynomialError, solution_set, 1/x < 1 + 1/x, x)
+    assert _raises(PolynomialError, solution_set, x*(1/x + 1) > 0, x)
+    assert _raises(PolynomialError, solution_set, (sqrt(x) + x > sqrt(x) - 1) & (x < 5), x)
+    # polynomial sides with rational coefficients, written as products and powers
+    assert solution_set(x*(x/2 + 1) > 0, x) == Union(interval(-oo, -2, True, True), interval(0, oo, True, True))
+    assert solution_set((x + 1)**2 <= Rational(1, 4), x) == interval(Rational(-3, 2), Rational(-1, 2))
