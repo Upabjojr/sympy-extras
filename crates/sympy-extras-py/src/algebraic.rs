@@ -10,10 +10,11 @@ use pyo3::types::{PyList, PyModule};
 
 use sympy_extras_core::core::symbol::Symbol;
 use sympy_extras_core::numbers::Rat;
-use sympy_extras_core::polys::domains::{AlgebraicElement, AlgebraicField, Domain, RationalField};
+use sympy_extras_core::polys::domains::{AlgebraicElement, AlgebraicField, Domain, IntegerRing, RationalField};
+use sympy_extras_core::polys::euclidtools::dup_lcm;
 use sympy_extras_core::polys::factortools as ft;
 
-use crate::convert::{err, out_int, out_poly, tuple, Bridge};
+use crate::convert::{err, extract_int, out_int, out_poly, poly, tuple, Bridge};
 
 fn rationals(ob: &Bound<'_, PyAny>) -> PyResult<Vec<Rat>> {
     crate::convert::poly(&RationalField, ob)
@@ -46,11 +47,11 @@ pub struct PyAlgebraicField {
 }
 
 impl PyAlgebraicField {
-    fn element(&self, ob: &Bound<'_, PyAny>) -> PyResult<AlgebraicElement> {
+    pub(crate) fn element(&self, ob: &Bound<'_, PyAny>) -> PyResult<AlgebraicElement> {
         rationals(ob)
     }
 
-    fn elements(&self, ob: &Bound<'_, PyAny>) -> PyResult<Vec<AlgebraicElement>> {
+    pub(crate) fn elements(&self, ob: &Bound<'_, PyAny>) -> PyResult<Vec<AlgebraicElement>> {
         let mut result: Vec<AlgebraicElement> = Vec::new();
         for item in ob.try_iter()? {
             result.push(self.element(&item?)?);
@@ -58,7 +59,7 @@ impl PyAlgebraicField {
         Ok(result)
     }
 
-    fn out_elements<'py>(&self, py: Python<'py>, f: &[AlgebraicElement]) -> PyResult<Bound<'py, PyAny>> {
+    pub(crate) fn out_elements<'py>(&self, py: Python<'py>, f: &[AlgebraicElement]) -> PyResult<Bound<'py, PyAny>> {
         let items: Vec<Bound<'py, PyAny>> = f.iter().map(|a| out_rationals(py, a)).collect::<PyResult<_>>()?;
         Ok(PyList::new(py, items)?.into_any())
     }
@@ -154,6 +155,65 @@ impl PyAlgebraicField {
 
     fn minimal_polynomial<'py>(&self, py: Python<'py>, a: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
         out_rationals(py, &self.inner.minimal_polynomial(&self.element(a)?))
+    }
+
+    fn cleared<'py>(&self, py: Python<'py>, a: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+        let (values, denominator) = self.inner.cleared(&self.element(a)?);
+        tuple(
+            py,
+            vec![out_poly(&IntegerRing, py, &values)?, out_int(py, &denominator)?],
+        )
+    }
+
+    fn from_cleared<'py>(
+        &self,
+        py: Python<'py>,
+        f: &Bound<'py, PyAny>,
+        denominator: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let values = poly(&IntegerRing, f)?;
+        out_rationals(py, &self.inner.from_cleared(&values, &extract_int(denominator)?))
+    }
+
+    fn dense_mul<'py>(
+        &self,
+        py: Python<'py>,
+        f: &Bound<'py, PyAny>,
+        g: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        self.out_elements(py, &self.inner.dense_mul(&self.elements(f)?, &self.elements(g)?))
+    }
+
+    fn dense_div<'py>(
+        &self,
+        py: Python<'py>,
+        f: &Bound<'py, PyAny>,
+        g: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let (q, r) = self
+            .inner
+            .dense_div(&self.elements(f)?, &self.elements(g)?)
+            .map_err(err)?;
+        tuple(py, vec![self.out_elements(py, &q)?, self.out_elements(py, &r)?])
+    }
+
+    fn gcd_dense<'py>(
+        &self,
+        py: Python<'py>,
+        f: &Bound<'py, PyAny>,
+        g: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        self.out_elements(py, &self.inner.gcd_dense(&self.elements(f)?, &self.elements(g)?))
+    }
+
+    /// `euclidtools.dup_lcm(f, g, K)` over this field.
+    fn lcm_dense<'py>(
+        &self,
+        py: Python<'py>,
+        f: &Bound<'py, PyAny>,
+        g: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        self.out_elements(py, &dup_lcm(&self.elements(f)?, &self.elements(g)?, &self.inner))
     }
 
     fn factor_dense<'py>(&self, py: Python<'py>, f: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {

@@ -132,7 +132,7 @@ pub fn kronecker_product(f: &[Vec<Int>], g: &[Vec<Int>], k: usize, count: usize)
     let width: usize = 2 * k - 1;
     let largest = |h: &[Vec<Int>]| -> Int { h.iter().flatten().map(abs).max().unwrap_or(Int::ZERO) };
     let bound: Int = largest(f) * largest(g) * Int::from(f.len().min(g.len()) * k);
-    let size: usize = (bits(&bound) as usize + 2 + 7) / 8;
+    let size: usize = (bits(&bound) as usize + 2).div_ceil(8);
     let slots: usize = (f.len() + g.len() - 1) * width;
     let product: Int = packed(f, width, size) * packed(g, width, size);
     let half: Int = Int::ONE << (8 * size - 1);

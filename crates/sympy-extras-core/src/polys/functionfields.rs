@@ -1922,7 +1922,7 @@ mod tests {
         assert!(field.invert(&field.zero()).is_err());
         // the product against the arithmetic of fractions
         let kx = &field.kx;
-        let mut product: Vec<Frac<_>> = vec![kx.zero(); 5];
+        let mut product: Vec<Frac<crate::polys::domains::RationalField>> = vec![kx.zero(); 5];
         for (i, u) in e.coefficients.iter().enumerate() {
             for (j, v) in e.coefficients.iter().enumerate() {
                 product[i + j] = kx.add(&product[i + j], &kx.mul(u, v));

@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 
 use crate::core::basic::Basic;
 use crate::error::{value_error, zero_division, PolyResult};
-use crate::numbers::{denom, lcm, numer, rat_from_parts, Int, Rat};
+use crate::numbers::{denom, lcm, numer, Int, Rat};
 use crate::polys::densearith::{dup_add, dup_mul, dup_pow};
 use crate::polys::densebasic::{dup_degree, dup_strip};
 use crate::polys::densetools::{dup_diff, dup_monic};

@@ -194,6 +194,7 @@ binding!(dup_euclid, (f: poly, g: poly), |py, k| out_poly(k, py, &et::dup_euclid
 binding!(dup_prs, (f: poly, g: poly), |py, k| out_polys(k, py, &et::dup_prs(&f, &g, k).map_err(err)?));
 binding!(dup_subresultants, (f: poly, g: poly), |py, k| out_polys(k, py, &et::dup_subresultants(&f, &g, k)));
 binding!(dup_gcd, (f: poly, g: poly), |py, k| out_poly(k, py, &et::dup_gcd(&f, &g, k)));
+binding!(dup_subresultant_gcd, (f: poly, g: poly), |py, k| out_poly(k, py, &et::dup_subresultant_gcd(&f, &g, k)));
 binding!(dup_lcm, (f: poly, g: poly), |py, k| out_poly(k, py, &et::dup_lcm(&f, &g, k)));
 binding!(dup_gcdex, (f: poly, g: poly), |py, k| {
     let (s, t, h) = et::dup_gcdex(&f, &g, k).map_err(err)?;
@@ -318,6 +319,7 @@ pub fn register_densetools(m: &Bound<'_, PyModule>) -> PyResult<()> {
 pub fn register_euclidtools(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(dup_gcd, m)?)?;
     m.add_function(wrap_pyfunction!(dup_qq_gcd, m)?)?;
+    m.add_function(wrap_pyfunction!(dup_subresultant_gcd, m)?)?;
     m.add_function(wrap_pyfunction!(dup_lcm, m)?)?;
     m.add_function(wrap_pyfunction!(dup_gcdex, m)?)?;
     m.add_function(wrap_pyfunction!(dup_half_gcdex, m)?)?;

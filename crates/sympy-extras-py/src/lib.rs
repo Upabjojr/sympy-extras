@@ -36,6 +36,7 @@ mod polyerrors;
 mod qqbar;
 mod regularchains;
 mod rings;
+mod round29_polys;
 mod risch_calls;
 mod simplex;
 mod sparse;
@@ -145,6 +146,22 @@ fn sympy_extras_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "basis",
         "sympy_extras_rs.polys.numberfields.basis",
     )?)?;
+    round29_polys::register_modgcd(&submodule(
+        &numberfields_module,
+        "modgcd",
+        "sympy_extras_rs.polys.numberfields.modgcd",
+    )?)?;
+    round29_polys::register_norms(&submodule(
+        &numberfields_module,
+        "norms",
+        "sympy_extras_rs.polys.numberfields.norms",
+    )?)?;
+    round29_polys::register_functionfields(&submodule(
+        &polys,
+        "functionfields",
+        "sympy_extras_rs.polys.functionfields",
+    )?)?;
+    round29_polys::register_puiseux(&submodule(&polys, "puiseux", "sympy_extras_rs.polys.puiseux")?)?;
     qqbar::register(&submodule(
         &numberfields_module,
         "qqbar",
