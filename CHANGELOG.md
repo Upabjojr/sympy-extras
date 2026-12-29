@@ -8,6 +8,29 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Integration round, task T3 (the logarithmic part on `y**n = P`)
+
+- New module `sympy_extras.integrals.superelliptic`: the numbers of points
+  of the curve `y**n = P(x)` over the finite fields of `p**i` elements
+  (in the logarithms of a primitive element), the L-polynomial of its
+  zeta function, the orders of its Jacobian over `GF(p**f)`, and
+  `torsion_bound`, a multiple of the order of every torsion point of the
+  Jacobian over a number field from its reductions at two good primes or
+  more (the reduction is injective on the torsion prime to the
+  characteristic).
+- The logarithmic part of `trager.py` on `y**n = P` (`n >= 3`) no longer
+  stops its torsion search at `12*n` multiples: the order of each residue
+  divisor is computed modulo primes of residue degree one of the field of
+  the residues and tried alone over that field; a divisor whose reductions
+  have orders no torsion point has, or which is not principal at that
+  order, is proved not torsion. `is_nonelementary_algebraic` answers
+  `True` for these integrals (`1/(x*(x**3 + x + 1)**(1/3))`,
+  `1/((x - 2)*(x**3 + 1)**(1/3))`, `1/((x**2 + 1)*(x**3 + 1)**(1/3))`,
+  `1/(x*(x**3 + x + 1)**(1/4))` were `None`, the last but one after 17 s;
+  now `True` in under a second), and `risch_integrate` returns a
+  `NonElementaryIntegral` for them. A component of `f = sum(A_k*y**k)`
+  proved not elementary makes the integral of `f` not elementary.
+
 ### Fixed (known bugs, batch 34)
 
 - The native `solveset` takes a bare expression as the equation `expr =

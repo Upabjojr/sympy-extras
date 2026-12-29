@@ -509,6 +509,9 @@ sympy_extras/
                              curves and Chebyshev's criterion)
         trager_sympy.py      the SymPy face of trager (the residues of the fields without radicals
                              of the general curve as CRootOf, through curves_sympy)
+        superelliptic.py     the points of y**n = P(x) over finite fields, its L-polynomial, the orders of its
+                             Jacobian and a proved bound on its torsion over a number field (torsion_bound: the
+                             torsion test of the logarithmic part of trager.py on y**n = P; native, no SymPy)
         curves.py            Trager's algorithm on an arbitrary curve: several or nested radicals through a primitive element, the change of variable x = N + 1/z, Hermite reduction in a normal integral basis, residues by Puiseux expansions, the logarithmic part by linear algebra
                              (native: the native function fields, Puiseux expansions, number fields and cancel)
         curves_sympy.py      the SymPy face of curves (the field of the residues as SymPy's, CRootOf), used by trager_sympy

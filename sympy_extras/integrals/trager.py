@@ -87,7 +87,7 @@ above for `n/\gcd(k, n) = 2`):
 3. **The logarithmic part.** For each orbit `Q_0, \ldots, Q_{n-1}` of
    places under `y \mapsto \zeta y` (the residues `\rho \zeta^{lk}`), a
    function `v` with divisor `m (Q_0 - \sum_l Q_l/n)` is searched for
-   `m = n, 2n, \ldots` up to the torsion bound, as `U/G^{m/n}` with `U
+   `m = n t` with `t` a possible order of a torsion point, as `U/G^{m/n}` with `U
    = \sum_i U_i(x) y^i` vanishing to order `m` on the branch of `Q_0`
    (the branch lifted modulo `G^m` by Hensel's iteration) and its poles
    at infinity bounded by the degrees of the `U_i`; the orbit
@@ -102,8 +102,22 @@ above for `n/\gcd(k, n) = 2`):
    contributes `(\beta_j/m_j) \log u_j`. The differential minus the
    logarithmic derivatives found is checked to vanish exactly on the
    curve (what would be left is a differential of the first kind, whose
-   integral is not elementary); a component for which no function is
-   found within the bounds is left undecided, never answered.
+   integral is not elementary).
+
+   **The torsion test.** The order of a torsion point of the Jacobian
+   over the field of the residues divides the bound `M` of
+   :mod:`.superelliptic`, computed from the numbers of points of the
+   curve modulo two good primes or more (the reduction is injective on
+   the torsion prime to the characteristic); a divisor reduced modulo a
+   prime of residue degree one not dividing `M` has the order of the
+   divisor when the divisor is torsion. So the order of `D_j` is found
+   by the linear algebra over the prime field, and only that order is
+   tried over the field of the residues; a reduction of order not
+   dividing `M`, two reductions of different orders, or a divisor not
+   principal at that order prove `D_j` not torsion and the integral not
+   elementary. Without a bound (a curve of large genus, whose points are
+   not counted) the multiples up to twelve are tried and a failure is
+   left undecided, never answered.
 
 The module works on the objects of the core and imports no SymPy: the
 polynomials are the dense ones of :mod:`sympy_extras.polys.polyclasses`
@@ -1596,6 +1610,21 @@ def _rational_risch_de(f: Expr, g: Expr, x: Symbol) -> Optional[Expr]:
     return attempt(solve, settings.timeout, native=True)
 
 
+class _IndexN:
+    """The integral of ``f`` rational in ``x`` and in one root of index
+    ``n >= 3``: the elementary part ``F``, the remainder ``h`` (the
+    components left) and the verdict: ``True`` when a component is proved
+    not elementary (then the integral is not: the component ``A_k*y**k``
+    is ``sum(zeta**(-l*k)*f(x, zeta**l*y))/n``, whose integral would be
+    elementary with that of ``f``), ``False`` when every component is
+    integrated, ``None`` otherwise."""
+
+    def __init__(self, F: Expr, h: Expr, nonelementary: Optional[bool]) -> None:
+        self.F: Final[Expr] = F
+        self.h: Final[Expr] = h
+        self.nonelementary: Final[Optional[bool]] = nonelementary
+
+
 def _index_n(f: Expr, x: Symbol) -> Optional[tuple[Expr, Expr]]:
     """``(F, h)`` for ``f`` rational in ``x`` and in one root ``y = P**(1/n)``
     of index ``n >= 3`` of a squarefree polynomial: ``f`` is
@@ -1606,7 +1635,16 @@ def _index_n(f: Expr, x: Symbol) -> Optional[tuple[Expr, Expr]]:
     k*P'/(n*P)*R = A_k``, or, without one, the Hermite reduction and the
     logarithmic part on the curve ``y**n == P``
     (:func:`_component_with_logarithms`); ``h`` collects the components
-    left undecided."""
+    left (proved not elementary or undecided)."""
+    found = _index_n_integral(f, x)
+    if found is None:
+        return None
+    return found.F, found.h
+
+
+def _index_n_integral(f: Expr, x: Symbol) -> Optional[_IndexN]:
+    """:func:`_index_n` with the verdict (:class:`_IndexN`); ``None`` when
+    ``f`` is not of that kind or the answer does not check."""
     from .risch.rationaltools import ratint
     parsed = _root_components(f, x)
     if parsed is None:
@@ -1614,11 +1652,13 @@ def _index_n(f: Expr, x: Symbol) -> Optional[tuple[Expr, Expr]]:
     P_, n, components = parsed
     linear = _linear_radicand(components, P_, n, x)
     if linear is not None and _verified(linear, f, x, P_):
-        return linear, _ZERO
+        return _IndexN(linear, _ZERO, False)
     rational: Expr = ratint(components[0], x) if components[0] != 0 else _ZERO
     F: Expr = _ZERO
     h: Expr = _ZERO
     square_root_logs: list[_LogarithmTerm] = []
+    proved = False
+    undecided = False
     for k in range(1, n):
         A = components[k]
         if A == 0:
@@ -1626,12 +1666,16 @@ def _index_n(f: Expr, x: Symbol) -> Optional[tuple[Expr, Expr]]:
         y = _rational_risch_de(cancel(k * diff(P_, x) / (n * P_)), cancel(A), x)
         if y is None:
             # no rational solution: the logarithmic part on the curve
-            found = _component_with_logarithms(A, P_, n, k, x)
-            if found is None:
+            component = _component_with_logarithms(A, P_, n, k, x)
+            if component.found is None:
                 h = h + A * pow(P_, Rational(k, n))
+                if component.nonelementary is True:
+                    proved = True
+                else:
+                    undecided = True
             else:
-                F = F + found[0]
-                square_root_logs.extend(found[1])
+                F = F + component.found[0]
+                square_root_logs.extend(component.found[1])
             continue
         F = F + cancel(y) * pow(P_, Rational(k, n))
     # the logarithms of a square root component joined with those of the
@@ -1641,7 +1685,7 @@ def _index_n(f: Expr, x: Symbol) -> Optional[tuple[Expr, Expr]]:
     F = rational + F + add(*[_square_logarithm(term, P_, n, x, others) for term in joined])
     if not _verified(F, f - h, x, P_):
         return None
-    return F, h
+    return _IndexN(F, h, True if proved else (None if undecided else False))
 
 
 def _linear_radicand(components: list[Expr], P: Expr, n: int, x: Symbol) -> Optional[Expr]:
@@ -1685,6 +1729,15 @@ _INDEX_N_FIELD_DEGREE: Final[int] = 12
 #: element of nested radicals may not come within the limit of the
 #: integral)
 _FIELD_SECONDS: Final[float] = 2.0
+
+#: the largest proved bound on the torsion order whose divisors are tried
+#: as the orders of the residue divisors (beyond, the linear systems are
+#: too large)
+_LARGEST_TORSION_BOUND: Final[int] = 144
+
+#: the primes scanned for two of residue degree one of the field of the
+#: residues, modulo which the orders of the residue divisors are computed
+_MODULAR_PRIMES: Final[int] = 300
 
 
 def _rational_square_root(r: Expr) -> Optional[Rational]:
@@ -1787,47 +1840,65 @@ def _square_logarithm(term: _LogarithmTerm, P: Expr, n: int, x: Symbol, others: 
     return 2 * term.coefficient * logs
 
 
-def _component_with_logarithms(A: Expr, base: Expr, n: int, k: int, x: Symbol
-                               ) -> Optional[tuple[Expr, list[_LogarithmTerm]]]:
+class _Component:
+    """The integral of a component ``A*y**k`` on ``y**n == P``: the
+    antiderivative and the logarithms of a square root component to join
+    with those of the rational component (``found``, ``None`` when not
+    found), and the verdict (``True`` proved not elementary, ``False``
+    found, ``None`` undecided)."""
+
+    def __init__(self, found: Optional[tuple[Expr, list[_LogarithmTerm]]], nonelementary: Optional[bool]) -> None:
+        self.found: Final[Optional[tuple[Expr, list[_LogarithmTerm]]]] = found
+        self.nonelementary: Final[Optional[bool]] = nonelementary
+
+
+def _component_with_logarithms(A: Expr, base: Expr, n: int, k: int, x: Symbol) -> _Component:
     """An antiderivative of the component ``A*y**k`` (``A`` rational in
     ``x``, ``y**n == P`` squarefree, ``1 <= k < n``) with logarithms of
-    functions of the curve, verified by differentiation; ``None`` when it
-    is not found. A component with ``gcd(k, n) > 1`` is one of the index
-    ``n/gcd(k, n)`` (``A*y**2`` on ``y**4 == P`` is ``A*sqrt(P)``), whose
-    logarithms on the curve ``w**2 == P`` are returned apart, to be joined
-    with those of the rational component (:func:`_joined_logarithms`)."""
+    functions of the curve, verified by differentiation, or the proof
+    that there is none (a pole of order two at infinity after the
+    Hermite reduction, a residue divisor which is not torsion, or a
+    differential of the first kind left); undecided otherwise. A
+    component with ``gcd(k, n) > 1`` is one of the index ``n/gcd(k, n)``
+    (``A*y**2`` on ``y**4 == P`` is ``A*sqrt(P)``), whose logarithms on the
+    curve ``w**2 == P`` are returned apart, to be joined with those of the
+    rational component (:func:`_joined_logarithms`)."""
     g = math.gcd(k, n)
     if g > 1:
         n, k = n // g, k // g
     if n == 2:
         result = _integrate(A * sqrt(base), x, True)
-        if result is None or not result.remainder.is_zero():
-            return None
-        return result.exact_part() + result.rational_logs, list(result.logs)
+        if result is None:
+            return _Component(None, None)
+        if not result.remainder.is_zero():
+            return _Component(None, True if result.nonelementary is True else None)
+        return _Component((result.exact_part() + result.rational_logs, list(result.logs)), False)
     if [s for s in _symbols(base) + _symbols(A) if s != x]:
         # the residues of a parametric integrand lie in an algebraic
         # extension of the field of the parameters: not this route
-        return None
+        return _Component(None, None)
     try:
         P = _rationals().from_expr(base, x)
     except ValueError:
-        return None
+        return _Component(None, None)
     reduced = _hermite_index_n(A, P, n, k, x)
     if reduced is None:
-        return None
+        # a pole of order two or more at infinity which no function of
+        # the curve removes
+        return _Component(None, True)
     terms, M, D = reduced
     y = pow(base, Rational(1, n))
     exact: Expr = add(*[S_.to_expr() / T_.to_expr() * pow(y, Integer(k)) for S_, T_ in terms])
     if M.is_zero:
         found: Expr = exact
     else:
-        logs = _logarithms_index_n(M, D, P, n, k, x)
+        logs, nonelementary = _logarithms_index_n(M, D, P, n, k, x)
         if logs is None:
-            return None
+            return _Component(None, nonelementary)
         found = exact + logs
     if not _verified(found, A * pow(y, Integer(k)), x, base):
-        return None
-    return found, []
+        return _Component(None, None)
+    return _Component((found, []), False)
 
 
 def _hermite_index_n(A: Expr, P: DensePoly[Fraction], n: int, k: int, x: Symbol
@@ -1933,27 +2004,28 @@ def _hermite_index_n(A: Expr, P: DensePoly[Fraction], n: int, k: int, x: Symbol
     return terms, M, D
 
 
-class _Places:
+class _Places(Generic[T]):
     """The places of the curve ``y**n == P`` above the roots of ``G``
     (unramified: ``G`` coprime to ``P``) on the branch ``y == W`` modulo
     ``G``, where the differential has the residue ``rho``; ``group`` is
     the index of the norm ``rho**n`` of the residue (the places above
-    the same roots on the ``n`` branches share it)."""
+    the same roots on the ``n`` branches share it). Over the field of the
+    residues, or over the residue field of a prime of it
+    (:class:`_Modular`)."""
 
-    def __init__(self, G: DensePoly[Number], W: DensePoly[Number], rho: Number, group: int, P: DensePoly[Number],
-                 n: int) -> None:
-        self.G: Final[DensePoly[Number]] = G
-        self.W: Final[DensePoly[Number]] = W
-        self.rho: Final[Number] = rho
+    def __init__(self, G: DensePoly[T], W: DensePoly[T], rho: T, group: int, P: DensePoly[T], n: int) -> None:
+        self.G: Final[DensePoly[T]] = G
+        self.W: Final[DensePoly[T]] = W
+        self.rho: Final[T] = rho
         self.group: Final[int] = group
-        self.P: Final[DensePoly[Number]] = P
+        self.P: Final[DensePoly[T]] = P
         self.n: Final[int] = n
         #: the branch lifted modulo G**N with the inverse of n*W**(n - 1)
         #: there, for the largest N computed (a cache)
-        self.lifted: tuple[int, DensePoly[Number], DensePoly[Number]] = (
+        self.lifted: tuple[int, DensePoly[T], DensePoly[T]] = (
             1, W, _inverse((W**(n - 1)).mul_ground(P.domain.from_int(n)), G))
 
-    def branch(self, N: int) -> DensePoly[Number]:
+    def branch(self, N: int) -> DensePoly[T]:
         """``W`` with ``W**n == P`` modulo ``G**N``, by Hensel's lifting
         with the precision doubled at each step (``W - (W**n - P)*I`` and
         ``I*(2 - n*W**(n - 1)*I)`` modulo ``G**(2*N)``), continued from
@@ -1965,20 +2037,20 @@ class _Places:
         while precision < N:
             precision = min(2 * precision, N)
             modulus = self.G**precision
-            W = (W - ((W**self.n - self.P) * I_).rem(modulus)).rem(modulus)
-            I_ = (I_ * (two - ((W**(self.n - 1)).mul_ground(n_) * I_).rem(modulus))).rem(modulus)
+            W = (W - ((_power_modulo(W, self.n, modulus) - self.P) * I_).rem(modulus)).rem(modulus)
+            I_ = (I_ * (two - (_power_modulo(W, self.n - 1, modulus).mul_ground(n_) * I_).rem(modulus))).rem(modulus)
         self.lifted = (precision, W, I_)
         return W.rem(self.G**N)
 
 
-class _PlaceAtInfinity:
+class _PlaceAtInfinity(Generic[T]):
     """The point at infinity of the curve ``y**n == P`` with ``n`` dividing
     ``deg P`` where ``y ~ s*x**(deg P/n)``, ``s`` an ``n``-th root of the
     leading coefficient, and the residue ``rho`` there."""
 
-    def __init__(self, s: Number, rho: Number) -> None:
-        self.s: Final[Number] = s
-        self.rho: Final[Number] = rho
+    def __init__(self, s: T, rho: T) -> None:
+        self.s: Final[T] = s
+        self.rho: Final[T] = rho
 
 
 class _LogTermN:
@@ -1997,11 +2069,13 @@ class _LogTermN:
 
 
 def _logarithms_index_n(M: DensePoly[Fraction], D: DensePoly[Fraction], P: DensePoly[Fraction], n: int, k: int,
-                        x: Symbol) -> Optional[Expr]:
+                        x: Symbol) -> tuple[Optional[Expr], Optional[bool]]:
     """The logarithmic part ``sum(beta_j/m_j*log(u_j))`` of the reduced
     differential ``M*y**k/(D*P) dx`` on ``y**n == P`` (``D`` squarefree and
     coprime to ``P``, simple poles at the finite points, ``gcd(k, n) =
-    1``), or ``None`` when it is not found.
+    1``) and ``False``, or ``None`` and the verdict when it is not found:
+    ``True`` when the integral is proved not elementary, ``None`` when
+    it is undecided.
 
     The residue at the place ``(a, y_a)`` above a root ``a`` of ``D`` is
     ``M(a)*y_a**k/(D'(a)*P(a))``, so the norms ``rho**n`` of the residues
@@ -2015,11 +2089,24 @@ def _logarithms_index_n(M: DensePoly[Fraction], D: DensePoly[Fraction], P: Dense
     (:func:`_basis_logarithms`): over a basis ``beta_j`` of the rational
     span of the residues the residue divisor is ``sum(beta_j D_j)`` with
     ``D_j`` of degree zero, and each ``D_j`` with ``m_j*D_j`` principal
-    (``m_j`` searched up to the torsion bound) contributes
-    ``beta_j/m_j*log(u_j)``. The differential minus the logarithmic
-    derivatives found is checked to vanish exactly, which it must when
-    the integral is elementary (what is left is a differential of the
-    first kind).
+    contributes ``beta_j/m_j*log(u_j)``. The differential minus the
+    logarithmic derivatives found is checked to vanish exactly, which it
+    must when the integral is elementary (what is left is a differential
+    of the first kind).
+
+    The orders ``m_j`` tried are the divisors of the torsion bound of
+    :func:`~sympy_extras.integrals.superelliptic.torsion_bound` (the
+    order of a torsion point of the Jacobian over the field of the
+    residues divides it, by the reductions of the curve at two good
+    primes), times the denominator of the coordinates: a ``D_j`` which
+    is not principal at the largest is not torsion, and the integral is
+    not elementary (Risch, Trager: if it were, the residue divisor would
+    be a combination of principal divisors over the basis ``beta_j``).
+    When every ``D_j`` is torsion and the logarithmic derivatives leave a
+    nonzero differential, that differential is of the first kind and
+    the integral is not elementary either. Without a bound (a curve of
+    large genus) the multiples up to twelve are tried and a failure is
+    left undecided.
     """
     d = P.degree
     at_infinity = (d // n) * n == d
@@ -2029,20 +2116,20 @@ def _logarithms_index_n(M: DensePoly[Fraction], D: DensePoly[Fraction], P: Dense
         # the n-th roots of the roots of a cubic are nested radicals of
         # Cardano's formula: their number field is beyond the bound below
         # and its construction does not finish
-        return None
+        return None, None
     norms = _residue_values(_rationals(), R, tau) if R.degree >= 1 else []
     if norms is None:
-        return None
+        return None, None
     z = _fresh('z')
     zeta = _primitive_root_of_unity(n, z)
     if zeta is None:
-        return None
+        return None, None
     generators: list[Expr] = [zeta]
     principal_roots: list[Expr] = []
     for value in norms:
         root = _preferably_real_root(value, n, z)
         if root is None:
-            return None
+            return None, None
         principal_roots.append(root)
         generators.append(root)
     kappa = _residue_at_infinity(M, D, P, n, k) if at_infinity else Fraction(0)
@@ -2050,24 +2137,24 @@ def _logarithms_index_n(M: DensePoly[Fraction], D: DensePoly[Fraction], P: Dense
     if kappa != 0:
         s0 = _preferably_real_root(number_from_fraction(P.LC), n, z)
         if s0 is None:
-            return None
+            return None, None
         generators.append(s0)
     distinct = sorted({g for g in generators if not isinstance(g, Rational)}, key=str)
     N = attempt(lambda: _NumberField(distinct, _INDEX_N_FIELD_DEGREE), _FIELD_SECONDS, native=True)
     if N is None or N.degree > _INDEX_N_FIELD_DEGREE:
-        return None
+        return None, None
     L = _algebraic(N)
     K = N.field
     M_, D_, P_ = L.poly(M), L.poly(D), L.poly(P)
     zeta_ = N.coordinates[zeta]
     a, b = _bezout(k, n)
-    finite: list[_Places] = []
+    finite: list[_Places[Number]] = []
     for group, root in enumerate(principal_roots):
         rho = L.element(root) if isinstance(root, Rational) else N.coordinates[root]
         norm = K.pow(rho, n)
         G = D_.gcd(M_**n - (D_.diff()**n * P_**(n - k)).mul_ground(norm))
         if G.degree == 0:
-            return None
+            return None, None
         for _ in range(n):
             # y**k == rho*D'*P/M on the branch with residue rho, and y is
             # (y**k)**a*P**b with a*k + b*n == 1
@@ -2075,55 +2162,261 @@ def _logarithms_index_n(M: DensePoly[Fraction], D: DensePoly[Fraction], P: Dense
             W = (_power_modulo(W_k, a, G) * _power_modulo(P_, b, G)).rem(G)
             finite.append(_Places(G, W, rho, group, P_, n))
             rho = K.mul(rho, zeta_)
-    infinite: list[_PlaceAtInfinity] = []
+    infinite: list[_PlaceAtInfinity[Number]] = []
     if s0 is not None:
         s = L.element(s0) if isinstance(s0, Rational) else N.coordinates[s0]
         for _ in range(n):
             infinite.append(_PlaceAtInfinity(s, K.neg(K.mul(K.pow(s, k), K.from_rational(kappa)))))
             s = K.mul(s, zeta_)
     if not finite and not infinite:
-        return None
+        return None, None
+    search = _TorsionSearch(finite, infinite, K, P, n, x)
     # the orbit form first (a function of divisor m*(n*Q - sum of the
     # conjugates of Q) for each orbit of places, which has a plain
     # representative), the basis form when an orbit is not torsion by
     # itself or the residues of different orbits are dependent
-    logs = _orbit_logarithms(finite, infinite, zeta_, P_, n, x)
-    if logs is None or not _logarithmic_derivative_matches(logs, M_, D_, P_, n, k, x):
-        # with a single orbit the two searches are equivalent (the
-        # differences of its places are torsion when their sum against
-        # n times one of them is)
-        orbits = len({place.group for place in finite}) + (1 if infinite else 0)
-        if orbits == 1:
-            return None
-        logs = _basis_logarithms(finite, infinite, K, P_, n, x)
-        if logs is None or not _logarithmic_derivative_matches(logs, M_, D_, P_, n, k, x):
-            return None
-    return _real_logarithms(logs, L, P, n, x)
+    logs = _orbit_logarithms(finite, infinite, zeta_, P_, n, x, search)
+    if logs is not None and _logarithmic_derivative_matches(logs, M_, D_, P_, n, k, x):
+        return _real_logarithms(logs, L, P, n, x), False
+    basis = _basis_logarithms(finite, infinite, K, P_, n, x, search)
+    if basis is None:
+        return None, None
+    logs, torsion = basis
+    if not torsion:
+        # a divisor of the basis is not principal at the bound of its
+        # torsion order: not torsion, the integral is not elementary
+        return None, True if search.proved else None
+    if not _logarithmic_derivative_matches(logs, M_, D_, P_, n, k, x):
+        # every divisor torsion: what is left is a nonzero differential
+        # of the first kind, whose integral is not elementary
+        return None, True
+    return _real_logarithms(logs, L, P, n, x), False
 
 
-def _orbit_logarithms(finite: list[_Places], infinite: list[_PlaceAtInfinity], zeta: Number,
-                      P: DensePoly[Number], n: int, x: Symbol) -> Optional[list[_LogTermN]]:
+def _torsion_orders(P: DensePoly[Fraction], n: int, K: AlgebraicField) -> tuple[list[int], bool]:
+    """The possible orders of a point of finite order of the Jacobian of
+    ``y**n == P`` over the number field ``K`` (the divisors of the bound
+    of :func:`~sympy_extras.integrals.superelliptic.torsion_bound`) and
+    ``True``, or the multiples up to :data:`_TORSION_BOUND` and ``False``
+    when no bound is found within the limits (a curve of large genus) or
+    the bound is too large to try its divisors."""
+    from .superelliptic import torsion_bound, torsion_orders
+    minpoly = list(K.minpoly) if K.degree > 1 else None
+    bound = attempt(lambda: torsion_bound(list(P.rep), n, minpoly), _FIELD_SECONDS * 5, native=True)
+    if bound is None or bound > _LARGEST_TORSION_BOUND:
+        return list(range(1, _TORSION_BOUND + 1)), False
+    return torsion_orders(bound), True
+
+
+class _Modular:
+    """The places of the residue divisor reduced modulo a prime ``p`` of
+    residue degree one of the field of the residues, of good reduction
+    for the curve and for the places (the roots of the ``G`` stay simple,
+    distinct and off the ramified points): ``finite``, ``infinite`` in
+    the order of the places over the field, the radicand ``P`` and the
+    order of the Jacobian over the prime field (``None`` when its points
+    are not counted)."""
+
+    def __init__(self, p: int, finite: list[_Places[int]], infinite: list[_PlaceAtInfinity[int]], P: DensePoly[int],
+                 P_rational: DensePoly[Fraction], jacobian: Optional[int]) -> None:
+        self.p: Final[int] = p
+        self.finite: Final[list[_Places[int]]] = finite
+        self.infinite: Final[list[_PlaceAtInfinity[int]]] = infinite
+        self.P: Final[DensePoly[int]] = P
+        self.P_rational: Final[DensePoly[Fraction]] = P_rational
+        self.jacobian: Final[Optional[int]] = jacobian
+
+    def series(self, exponent: Fraction, order: int) -> list[int]:
+        """:func:`_series_of_the_root` of the radicand, over the rationals
+        and reduced (its coefficients are integral at ``p``, the binomial
+        coefficients of a ``p``-adic integer)."""
+        return [_modular_number([c], 0, self.p) for c in _series_of_the_root(self.P_rational, exponent, order)]
+
+
+def _modular_number(c: Number, image: int, p: int) -> int:
+    """The element ``c`` of a number field (coordinates in the powers of its
+    generator, highest first) modulo the prime of degree one at which the
+    generator is ``image``; ``ZeroDivisionError`` when a denominator is
+    divisible by ``p``."""
+    total = 0
+    for a in c:
+        if a.denominator % p == 0:
+            raise ZeroDivisionError('not integral at %d' % p)
+        total = (total * image + a.numerator * _modular_inverse(a.denominator, p)) % p
+    return total
+
+
+def _modular_inverse(a: int, p: int) -> int:
+    """The inverse of ``a`` modulo the prime ``p`` (``a`` not divisible by
+    ``p``)."""
+    r, r_ = a % p, p
+    u, u_ = 1, 0
+    while r_:
+        quotient = r // r_
+        r, r_ = r_, r - quotient * r_
+        u, u_ = u_, u - quotient * u_
+    return u % p
+
+
+def _value_modulo(m: list[int], r: int, p: int) -> int:
+    """The integer polynomial ``m`` (highest degree first) at ``r`` modulo
+    ``p``."""
+    total = 0
+    for c in m:
+        total = (total * r + c) % p
+    return total
+
+
+def _modular_poly(G: DensePoly[Number], image: int, p: int, K: Domain[int]) -> DensePoly[int]:
+    return DensePoly([_modular_number(c, image, p) for c in G.rep], K, G.gen)
+
+
+def _modular_places(finite: list[_Places[Number]], infinite: list[_PlaceAtInfinity[Number]], K: AlgebraicField,
+                    P: DensePoly[Fraction], n: int, avoid: int) -> list[_Modular]:
+    """The reductions of the places modulo two primes of residue degree one
+    of ``K`` (of good reduction, not dividing ``avoid``), as many as are
+    found among the primes scanned."""
+    from sympy_extras.ntheory.generate import nextprime
+    from sympy_extras.polys.domains.finitefield import FiniteField
+    from .superelliptic import FIELD_SIZE_LIMIT, genus, good_reduction, integral_minimal_polynomial, jacobian_order, \
+        l_polynomial
+    rational = [c for c in P.rep]
+    if K.degree > 1:
+        minimal, scale = integral_minimal_polynomial(list(K.minpoly))
+    else:
+        minimal, scale = [1, 0], 1
+    g = genus(n, P.degree)
+    found: list[_Modular] = []
+    p = 2
+    for _ in range(_MODULAR_PRIMES):
+        if len(found) >= 2:
+            break
+        p = nextprime(p)
+        if avoid % p == 0 or scale % p == 0 or good_reduction(rational, n, p) is None:
+            continue
+        m = [c % p for c in minimal]
+        root = next((r for r in range(p) if _value_modulo(m, r, p) == 0), None)
+        if root is None:
+            continue
+        F = FiniteField(p)
+        image = root * _modular_inverse(scale, p) % p
+        try:
+            P_p = DensePoly([_modular_number([c], 0, p) for c in rational], F, P.gen)
+            finite_p: list[_Places[int]] = []
+            product = P_p.new([F.one])
+            seen: set[int] = set()
+            for place in finite:
+                G = _modular_poly(place.G, image, p, F)
+                W = _modular_poly(place.W, image, p, F)
+                if G.degree != place.G.degree or not G.is_squarefree or G.gcd(P_p).degree > 0:
+                    raise ZeroDivisionError('bad reduction of the places')
+                if place.group not in seen:
+                    seen.add(place.group)
+                    product = product * G
+                finite_p.append(_Places(G, W, _modular_number(place.rho, image, p), place.group, P_p, n))
+            if not product.is_squarefree:
+                raise ZeroDivisionError('places meet')
+            infinite_p: list[_PlaceAtInfinity[int]] = []
+            for point in infinite:
+                s_ = _modular_number(point.s, image, p)
+                if s_ == 0:
+                    raise ZeroDivisionError('bad reduction at infinity')
+                infinite_p.append(_PlaceAtInfinity(s_, _modular_number(point.rho, image, p)))
+        except (ZeroDivisionError, NotInvertible, ValueError):
+            continue
+        jacobian: Optional[int] = None
+        if p**g <= FIELD_SIZE_LIMIT:
+            jacobian = jacobian_order(l_polynomial(rational, n, p), p, 1)
+        found.append(_Modular(p, finite_p, infinite_p, P_p, P, jacobian))
+    return found
+
+
+class _TorsionSearch:
+    """The orders tried for the residue divisors on the places ``finite``,
+    ``infinite`` of ``y**n == P`` over the number field ``K``: with a
+    proved bound ``M`` on the order of the torsion points of the Jacobian
+    (:func:`_torsion_orders`, ``proved``), the order of a divisor ``D``
+    reduced modulo primes ``p`` of residue degree one not dividing ``M``
+    (:func:`_modular_places`), which is that of ``D`` when ``D`` is
+    torsion (the reduction is injective on the torsion of order prime to
+    ``p``): a reduction of order not dividing ``M``, or two of different
+    orders, prove ``D`` not torsion, and otherwise only that order is
+    tried over ``K``, where the linear systems are much slower; without
+    such a prime, the divisors of ``M``; without a bound, the multiples
+    up to :data:`_TORSION_BOUND`, unproved."""
+
+    def __init__(self, finite: list[_Places[Number]], infinite: list[_PlaceAtInfinity[Number]], K: AlgebraicField,
+                 P: DensePoly[Fraction], n: int, x: Symbol) -> None:
+        orders, proved = _torsion_orders(P, n, K)
+        self.orders: Final[list[int]] = orders
+        self.proved: Final[bool] = proved
+        self.n: Final[int] = n
+        self.x: Final[Symbol] = x
+        modular: list[_Modular] = []
+        if proved and orders[-1] > 1:
+            found = attempt(lambda: _modular_places(finite, infinite, K, P, n, orders[-1] * n), _FIELD_SECONDS * 5,
+                            native=True)
+            modular = found if found is not None else []
+        self.modular: Final[list[_Modular]] = modular
+
+    def candidates(self, c_finite: list[Fraction], c_infinite: list[Fraction], n0: int) -> list[int]:
+        """The multiples ``t`` of ``n0`` to try for ``t*n0*D`` principal over
+        the field, ``D`` the divisor with the coefficients ``c_finite``,
+        ``c_infinite`` on the places (an empty list when ``D`` is proved
+        not torsion)."""
+        from .superelliptic import torsion_orders
+        if not self.proved or not self.modular:
+            return self.orders
+        bound = self.orders[-1]
+        found: set[int] = set()
+        for modular in self.modular:
+            jacobian = modular.jacobian
+            orders = torsion_orders(math.gcd(bound, jacobian)) if jacobian is not None else self.orders
+            order: Optional[int] = None
+            for t in orders:
+                if _function_with_divisor_n(modular.finite, c_finite, modular.infinite, c_infinite, t * n0, modular.P,
+                                            self.n, self.x, series=modular.series) is not None:
+                    order = t
+                    break
+            if order is None:
+                return []
+            found.add(order)
+        if len(found) > 1:
+            return []
+        return sorted(found)
+
+
+def _orbit_logarithms(finite: list[_Places[Number]], infinite: list[_PlaceAtInfinity[Number]], zeta: Number,
+                      P: DensePoly[Number], n: int, x: Symbol, search: _TorsionSearch) -> Optional[list[_LogTermN]]:
     """The logarithmic terms ``rho_l/m*log(v(x, zeta**l*y))`` over each
     orbit ``Q_0, ..., Q_(n-1)`` of places under ``y -> zeta*y`` (the
     ``n`` places above the same roots, or the ``n`` points at infinity),
     with ``v`` of divisor ``m*(Q_0 - sum(Q_l)/n)`` and ``rho_l`` the
-    residue at the place where ``v(x, zeta**l*y)`` vanishes; ``None``
-    when no such ``v`` is found for an orbit within the torsion bound."""
+    residue at the place where ``v(x, zeta**l*y)`` vanishes, ``m`` ``n``
+    times one of the orders of ``search``; ``None`` when no such ``v`` is
+    found for an orbit."""
     K = P.domain
     logs: list[_LogTermN] = []
-    orbits: list[tuple[list[_Places], list[_PlaceAtInfinity]]] = []
+    orbits: list[tuple[list[int], list[int]]] = []
     for group in sorted({place.group for place in finite}):
-        orbits.append(([place for place in finite if place.group == group], []))
+        orbits.append(([i for i, place in enumerate(finite) if place.group == group], []))
     if infinite:
-        orbits.append(([], infinite))
-    coefficients = [Fraction(n - 1, n)] + [Fraction(-1, n)] * (n - 1)
-    for places, points in orbits:
+        orbits.append(([], list(range(len(infinite)))))
+    for indices, points_ in orbits:
+        # the divisor Q_0 - sum(Q_l)/n of the orbit, nothing elsewhere
+        c_finite = [Fraction(0)] * len(finite)
+        c_infinite = [Fraction(0)] * len(infinite)
+        for position, i in enumerate(indices):
+            c_finite[i] = Fraction(n - 1, n) if position == 0 else Fraction(-1, n)
+        for position, i in enumerate(points_):
+            c_infinite[i] = Fraction(n - 1, n) if position == 0 else Fraction(-1, n)
+        places = [finite[i] for i in indices]
+        points = [infinite[i] for i in points_]
         found: Optional[tuple[list[DensePoly[Number]], DensePoly[Number]]] = None
         m = n
-        for multiple in range(1, _TORSION_BOUND + 1):
+        for multiple in search.candidates(c_finite, c_infinite, n):
             m = multiple * n
-            found = _function_with_divisor_n(places, coefficients if places else [], points,
-                                             coefficients if points else [], m, P, n, x)
+            found = _function_with_divisor_n(finite, c_finite, infinite, c_infinite, m, P, n, x)
             if found is not None:
                 break
         if found is None:
@@ -2149,7 +2442,7 @@ def _orbit_logarithms(finite: list[_Places], infinite: list[_PlaceAtInfinity], z
     return logs
 
 
-def _root_on_the_curve(V: list[DensePoly[Number]], place: _Places, m: int, P: DensePoly[Number], n: int,
+def _root_on_the_curve(V: list[DensePoly[Number]], place: _Places[Number], m: int, P: DensePoly[Number], n: int,
                        x: Symbol) -> tuple[list[DensePoly[Number]], int]:
     """``w, mu`` with ``V == c*w**mu`` on the curve for the largest ``mu``
     dividing ``m`` (``V`` vanishes to order ``m`` at the places of
@@ -2190,13 +2483,16 @@ def _power_on_the_curve(w: list[DensePoly[Number]], mu: int, P: DensePoly[Number
     return result
 
 
-def _basis_logarithms(finite: list[_Places], infinite: list[_PlaceAtInfinity], K: AlgebraicField,
-                      P: DensePoly[Number], n: int, x: Symbol) -> Optional[list[_LogTermN]]:
+def _basis_logarithms(finite: list[_Places[Number]], infinite: list[_PlaceAtInfinity[Number]], K: AlgebraicField,
+                      P: DensePoly[Number], n: int, x: Symbol, search: _TorsionSearch
+                      ) -> Optional[tuple[list[_LogTermN], bool]]:
     """The logarithmic terms ``beta_j/m_j*log(u_j)`` over a basis
     ``beta_j`` of the rational span of the residues, ``u_j`` of divisor
     ``m_j*D_j`` with ``D_j`` the divisor of the coordinates of the
-    residues on ``beta_j``; ``None`` when a ``D_j`` is not found
-    principal within the torsion bound."""
+    residues on ``beta_j`` and ``m_j`` the denominator of the
+    coordinates times one of the orders of ``search``, and ``True``; the
+    terms found and ``False`` when a ``D_j`` is not principal at any of
+    them; ``None`` when the basis is not found."""
     residues = [place.rho for place in finite] + [place.rho for place in infinite]
     basis = _rational_basis(residues, K)
     if basis is None:
@@ -2209,16 +2505,16 @@ def _basis_logarithms(finite: list[_Places], infinite: list[_PlaceAtInfinity], K
         n0 = math.lcm(*[c.denominator for c in c_finite + c_infinite])
         found: Optional[tuple[list[DensePoly[Number]], DensePoly[Number]]] = None
         m = n0
-        for multiple in range(1, _TORSION_BOUND + 1):
+        for multiple in search.candidates(c_finite, c_infinite, n0):
             m = multiple * n0
             found = _function_with_divisor_n(finite, c_finite, infinite, c_infinite, m, P, n, x)
             if found is not None:
                 break
         if found is None:
-            return None
+            return logs, False
         U, denominator = found
         logs.append(_LogTermN(residues[index], m, U, denominator))
-    return logs
+    return logs, True
 
 
 def _preferably_real_root(value: Expr, n: int, z: Symbol) -> Optional[Expr]:
@@ -2421,9 +2717,10 @@ def _rational_basis(values: list[Number], K: AlgebraicField) -> Optional[tuple[l
     return chosen, coordinates
 
 
-def _function_with_divisor_n(finite: list[_Places], c_finite: list[Fraction], infinite: list[_PlaceAtInfinity],
-                             c_infinite: list[Fraction], m: int, P: DensePoly[Number], n: int, x: Symbol,
-                             extra_pole: int = 0) -> Optional[tuple[list[DensePoly[Number]], DensePoly[Number]]]:
+def _function_with_divisor_n(finite: list[_Places[T]], c_finite: list[Fraction], infinite: list[_PlaceAtInfinity[T]],
+                             c_infinite: list[Fraction], m: int, P: DensePoly[T], n: int, x: Symbol,
+                             extra_pole: int = 0, series: Optional[Callable[[Fraction, int], list[T]]] = None
+                             ) -> Optional[tuple[list[DensePoly[T]], DensePoly[T]]]:
     """``U, denominator`` with ``U = sum(U[i]*y**i)`` and ``U/denominator``
     of divisor ``m*sum(c_Q*Q)`` over the places ``Q`` of ``finite`` and
     ``infinite`` on the curve ``y**n == P``, or ``None`` when no such
@@ -2438,7 +2735,10 @@ def _function_with_divisor_n(finite: list[_Places], c_finite: list[Fraction], in
     and, at a point at infinity with a residue, is a condition on the
     expansion; the norm of ``U`` is checked to be the expected product.
     ``extra_pole`` allows ``U`` a further pole of that order at every
-    point at infinity (the root of a function, :func:`_root_on_the_curve`)."""
+    point at infinity (the root of a function, :func:`_root_on_the_curve`);
+    ``series`` gives the expansions of the powers of the root at infinity
+    (:func:`_series_of_the_root` of ``P`` by default; over a finite field,
+    those of the rational radicand reduced, :meth:`_Modular.series`)."""
     K = P.domain
     d = P.degree
     g = math.gcd(n, d)
@@ -2447,7 +2747,7 @@ def _function_with_divisor_n(finite: list[_Places], c_finite: list[Fraction], in
     for place, c in zip(finite, c_finite):
         pole_orders[place.group] = max(pole_orders.get(place.group, 0), int(-c * m) if c < 0 else 0)
     denominator = P.new([K.one])
-    groups: dict[int, DensePoly[Number]] = {place.group: place.G for place in finite}
+    groups: dict[int, DensePoly[T]] = {place.group: place.G for place in finite}
     B = 0
     for group, order_ in pole_orders.items():
         if order_:
@@ -2463,7 +2763,7 @@ def _function_with_divisor_n(finite: list[_Places], c_finite: list[Fraction], in
         unknowns += max(bounds[i] + 1, 0)
     if unknowns == 0:
         return None
-    rows: list[list[Number]] = []
+    rows: list[list[T]] = []
     for place, c in zip(finite, c_finite):
         N = int(c * m) + pole_orders[place.group]
         if N <= 0:
@@ -2474,7 +2774,7 @@ def _function_with_divisor_n(finite: list[_Places], c_finite: list[Fraction], in
         powers = [P.new([K.one])]
         for i in range(1, n):
             powers.append((powers[-1] * W_N).rem(modulus))
-        columns: list[list[Number]] = []
+        columns: list[list[T]] = []
         for i in range(n):
             for a in range(bounds[i] + 1):
                 columns.append(_coefficients((_monomial(K.one, a, K, x) * powers[i]).rem(modulus), size))
@@ -2482,14 +2782,15 @@ def _function_with_divisor_n(finite: list[_Places], c_finite: list[Fraction], in
             rows.append([column[r] for column in columns])
     if infinite and max(required_infinity) > -pole:
         order = pole + max(required_infinity)
-        series = [_series_of_the_root(P, Fraction(i, n), order) for i in range(n)]
+        expansions = [series(Fraction(i, n), order) if series is not None else _series_of_the_root(P, Fraction(i, n), order)
+                      for i in range(n)]
         for point, required in zip(infinite, required_infinity):
             for r in range(required + pole):
-                row: list[Number] = []
+                row: list[T] = []
                 for i in range(n):
                     for a in range(bounds[i] + 1):
                         index = -pole + r + a + i * d // n
-                        value = series[i][index] if 0 <= index <= order else K.zero
+                        value = expansions[i][index] if 0 <= index <= order else K.zero
                         row.append(K.mul(K.pow(point.s, i), value))
                 rows.append(row)
     if not rows:
@@ -2556,14 +2857,14 @@ def _logarithmic_derivative_matches(logs: list[_LogTermN], M: DensePoly[Number],
     return (total - expected).is_zero
 
 
-def _norm(U: list[DensePoly[Number]], P: DensePoly[Number], n: int, x: Symbol) -> DensePoly[Number]:
+def _norm(U: list[DensePoly[T]], P: DensePoly[T], n: int, x: Symbol) -> DensePoly[T]:
     """The norm ``Res_y(y**n - P, sum(U[i]*y**i))`` of a function of the
     curve, a polynomial in ``x``."""
     K = P.domain
-    Kx: PolynomialRing[Number] = PolynomialRing(K, x.name)
-    curve: list[list[Number]] = [[K.one]] + [[] for _ in range(n - 1)] + [(-P).rep]
-    function: list[list[Number]] = densebasic.dup_strip([U_i.rep for U_i in reversed(U)], Kx)
-    resultant: list[Number] = dup_resultant(curve, function, Kx)
+    Kx: PolynomialRing[T] = PolynomialRing(K, x.name)
+    curve: list[list[T]] = [[K.one]] + [[] for _ in range(n - 1)] + [(-P).rep]
+    function: list[list[T]] = densebasic.dup_strip([U_i.rep for U_i in reversed(U)], Kx)
+    resultant: list[T] = dup_resultant(curve, function, Kx)
     return DensePoly(resultant, K, x)
 
 
@@ -2942,12 +3243,16 @@ def hermite_reduce_algebraic(f: ExprLike, x: Symbol) -> Optional[tuple[Expr, Exp
 def is_nonelementary_algebraic(f: ExprLike, x: Symbol) -> Optional[bool]:
     """Whether the integral of the algebraic function ``f`` is not
     elementary: ``True`` when the reduced integrand keeps a pole of order
-    two or more at infinity (which no function of the field removes) or,
-    on a curve of genus one over the rationals with rational residues,
-    when the residue divisor is not torsion (Mazur's bound); ``False``
-    when an antiderivative is found; ``None`` when the question is not
-    settled (residues linearly dependent over the rationals, higher
-    genus, parameters) or ``f`` is not such a function.
+    two or more at infinity (which no function of the field removes),
+    on a curve of genus one over the rationals with rational residues
+    when the residue divisor is not torsion (Mazur's bound), and on a
+    curve ``y**n == P`` (``n >= 3``) when a residue divisor is proved not
+    torsion by the reductions of the curve modulo primes or a
+    differential of the first kind is left (see the module docstring);
+    ``False`` when an antiderivative is found; ``None`` when the question
+    is not settled (residues linearly dependent over the rationals on a
+    square root of higher genus, parameters, fields of residues too
+    large) or ``f`` is not such a function.
 
     >>> from sympy_extras.core import symbols
     >>> from sympy_extras.functions import sqrt
@@ -2960,6 +3265,13 @@ def is_nonelementary_algebraic(f: ExprLike, x: Symbol) -> Optional[bool]:
     >>> is_nonelementary_algebraic(x/sqrt(x**3 + 1), x)
     True
     >>> is_nonelementary_algebraic((2*x**2 + 1)/((x**2 + 1)*sqrt(x**4 + x**2 + 1)), x)
+    True
+
+    On ``y**3 == x**3 + x + 1`` the residue divisor of ``1/(x*y)`` is not
+    torsion:
+
+    >>> from sympy_extras.core import Rational
+    >>> is_nonelementary_algebraic(1/(x*(x**3 + x + 1)**Rational(1, 3)), x)
     True
 
     A binomial differential ``x**m*(a + b*x**n)**p`` with rational
@@ -2986,6 +3298,10 @@ def _is_nonelementary_algebraic(f_: Expr, x: Symbol, curve: CurveReducer) -> Opt
         return not chebyshev_elementary(binomial)
     result = attempt(lambda: _integrate(f_, x, True), settings.timeout, native=True)
     if result is None:
+        # one root of index n >= 3: the verdict of the components
+        index_n = attempt(lambda: _index_n_integral(f_, x), settings.timeout, native=True)
+        if index_n is not None and index_n.nonelementary is not None:
+            return index_n.nonelementary
         verdict = attempt(lambda: is_nonelementary_on_curve(f_, x), settings.timeout, native=True)
         return None if verdict is None else verdict
     if result.nonelementary is False:
