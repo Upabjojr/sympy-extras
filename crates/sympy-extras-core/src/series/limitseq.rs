@@ -1,7 +1,12 @@
 //! Port of `sympy_extras/series/limitseq.py` (SymPy's `limit_seq`): the
 //! limit of a sequence at infinity by the Stolz–Cesàro theorem
 //! (`difference_delta`, `dominant`), separately on the odd and the even
-//! indices for an oscillating term.
+//! indices for an oscillating term. Not SymPy's: the oscillating terms with a
+//! simple form on the classes of `n` modulo a period, the density of the other
+//! oscillations ([`crate::series::sequenceclasses`]), the combinatorial
+//! numbers ([`crate::series::sequencenumbers`]), n-th roots by the quotients
+//! of consecutive terms (Cauchy), and the sums over ranges which move with
+//! `n` (Riemann sums, poles inside the range).
 
 #![allow(clippy::mutable_key_type)]
 
@@ -161,6 +166,10 @@ fn limit_inf(expr: &Basic, n: &Basic) -> OptR {
         // not SymPy's: a limit which stays is not found (it would leave with
         // the dummy index of the caller)
         Ok(v) if has_limit(&v) => Ok(None),
+        // not SymPy's: the bounds of a function of a real variable are those of the sequence only when its
+        // oscillations are dense at the integers (sin(pi*sqrt(n**2 + 1)) tends to 0, and AccumBounds(-1, 1) was
+        // returned; n*sin(2*pi*E*n!) tends to 2*pi)
+        Ok(v) if has_accum_bounds(&v) && !crate::series::sequenceclasses::dense_oscillations(expr, n)? => Ok(None),
         Ok(v) => Ok(Some(v)),
         Err(PolyError::Pole(_)) => Ok(None),
         Err(PolyError::NotImplemented(m)) if !m.starts_with(crate::error::NOT_PORTED_PREFIX) => Ok(None),
@@ -209,6 +218,14 @@ fn asymptotic_factors(expr: &Basic, n: &Basic) -> OptR {
         if upper != *n || lower.has(n) || f.has(n) || has_sum(f) {
             return Ok(None);
         }
+        // not SymPy's: a function of frac(alpha*k + beta) has the mean of the function over [0, 1) (Weyl), and the
+        // sum is that mean times the number of terms, when the mean is not 0
+        if let Some(mean) = mean_of_fractional_parts(f, &k)? {
+            if is(&mean, Predicate::zero) != Some(false) {
+                return Ok(None);
+            }
+            return Ok(Some(m2(&mean, &a2(&s2(n, &lower)?, &Basic::one())?)?));
+        }
         let last: Basic = subs(f, &k, n)?;
         let next: Basic = subs(f, &k, &a2(n, &Basic::one())?)?;
         let Some(ratio) = limit_inf(&crate::simplify::gammasimp::gammasimp_generic(&d2(&next, &last)?)?, n)? else {
@@ -227,6 +244,62 @@ fn asymptotic_factors(expr: &Basic, n: &Basic) -> OptR {
         return Ok(Some(m2(&c, &last)?));
     }
     Ok(None)
+}
+
+/// The mean over the integers `k` of `f = F(frac(alpha*k + beta))`, `F` a
+/// polynomial, `alpha` and `beta` real: with an irrational `alpha` (a symbol
+/// counts as irrational) the values of the fractional part are equidistributed
+/// in `[0, 1)` (Weyl) and the mean is the integral of `F` over `[0, 1]`; with
+/// `alpha = p/q` the mean of the `q` values of a period. `None` for another
+/// summand (`_mean_of_fractional_parts`).
+fn mean_of_fractional_parts(f: &Basic, k: &Basic) -> OptR {
+    let nodes: Vec<Basic> = f.atoms(Some(&|node: &Basic| node.is_function(Function::Frac)));
+    if nodes.len() != 1 {
+        return Ok(None);
+    }
+    let argument: &Basic = &nodes[0].args()[0];
+    let alpha: Basic = crate::core::function::derivative(argument, k)?;
+    let beta: Basic = subs(argument, k, &Basic::zero())?;
+    if alpha.has(k)
+        || beta.has(k)
+        || is(&alpha, Predicate::extended_real) != Some(true)
+        || is(&beta, Predicate::extended_real) != Some(true)
+        || is(&alpha, Predicate::zero) != Some(false)
+        || expanded(&s2(&s2(argument, &m2(&alpha, k)?)?, &beta)?)? != Basic::zero()
+    {
+        return Ok(None);
+    }
+    let t: Basic = crate::core::symbol::Dummy::new("t", &[(Predicate::real, true)]).0;
+    let polynomial: Basic = xreplace(f, &nodes[0], &t)?;
+    if polynomial.has(k) || !is_of_kind(&polynomial, &t, crate::core::expr::PolynomialKind::Polynomial) {
+        return Ok(None);
+    }
+    if let Some(slope) = alpha.as_rational() {
+        let q: crate::numbers::Int = crate::numbers::denom(slope);
+        let mut values: Vec<Basic> = Vec::new();
+        let mut j: crate::numbers::Int = crate::numbers::Int::ZERO;
+        while j < q {
+            crate::timeout::check()?;
+            let at: Basic = a2(&m2(&alpha, &Basic::integer(j.clone()))?, &beta)?;
+            values.push(subs(
+                &polynomial,
+                &t,
+                &crate::functions::elementary::integers::frac(&at)?,
+            )?);
+            j += crate::numbers::Int::ONE;
+        }
+        return Ok(Some(d2(&crate::core::add::add(&values)?, &Basic::integer(q))?));
+    }
+    if is(&alpha, Predicate::rational) == Some(true) {
+        return Ok(None);
+    }
+    let coefficients: Vec<Basic> =
+        crate::polys::polytools::Poly::new(&polynomial, std::slice::from_ref(&t))?.all_coeffs()?;
+    let mut terms: Vec<Basic> = Vec::new();
+    for (i, c) in coefficients.iter().rev().enumerate() {
+        terms.push(d2(c, &Basic::int(i as i64 + 1))?);
+    }
+    Ok(Some(crate::core::add::add(&terms)?))
 }
 
 /// Whether `e` is built from `n` and constants by sums, products, powers with
@@ -2869,8 +2942,72 @@ fn limit_of_closed_form(closed: &Basic, n: &Basic) -> OptR {
     limit_inf(&crate::core::function::xreplace_evaluated(closed, &rules)?, n)
 }
 
+/// The limit of `a(n)**x(n)` with `n*x(n)` tending to a number `c` (not 0) and
+/// `a(n) > 0`, by the quotients of consecutive terms: when `a(n + 1)/a(n)`
+/// tends to `r`, `a(n)**(1/n)` tends to `r` (Cauchy's theorem on the n-th
+/// roots, d'Alembert's quotients), and the sequence to `r**c`. `None` when it
+/// is not of this form or the limit of the quotients is not found. The quotient
+/// of gamma functions loses the exponential of `loggamma` which made Gruntz's
+/// algorithm give `oo` for `(n**n/n!)**(1/n)`, whose limit is `E`
+/// (`_root_by_ratio`).
+fn root_by_ratio(expr: &Basic, n: &Basic, trials: usize, depth: usize) -> OptR {
+    use crate::core::assumptions::is_number;
+    if !expr.is_pow() {
+        return Ok(None);
+    }
+    let (a, x) = (&expr.args()[0], &expr.args()[1]);
+    if !x.has(n) || !a.has(n) || is(a, Predicate::positive) != Some(true) {
+        return Ok(None);
+    }
+    let Some(c) = limit_inf(&m2(n, x)?, n)? else {
+        return Ok(None);
+    };
+    if !is_number(&c) || is(&c, Predicate::finite) != Some(true) || is(&c, Predicate::zero) != Some(false) {
+        return Ok(None);
+    }
+    let next: Basic = subs(a, n, &a2(n, &Basic::one())?)?;
+    let ratio: Basic = crate::simplify::gammasimp::gammasimp_generic(&d2(&next, a)?)?;
+    let Some(r) = limit_seq_of(&ratio, Some(n), trials, depth + 1)? else {
+        return Ok(None);
+    };
+    if has_accum_bounds(&r) || !is_number(&r) || is(&r, Predicate::extended_nonnegative) != Some(true) {
+        return Ok(None);
+    }
+    let positive: bool = is(&c, Predicate::positive) == Some(true);
+    let negative: bool = is(&c, Predicate::negative) == Some(true);
+    if matches!(r.head(), Head::Infinity) {
+        return Ok(if positive {
+            Some(r)
+        } else if negative {
+            Some(Basic::zero())
+        } else {
+            None
+        });
+    }
+    if is(&r, Predicate::zero) == Some(true) {
+        return Ok(if positive {
+            Some(Basic::zero())
+        } else if negative {
+            Some(Basic::oo())
+        } else {
+            None
+        });
+    }
+    Ok(Some(pw(&r, &c)?))
+}
+
+fn has_gamma(e: &Basic) -> bool {
+    e.preorder().iter().any(|node| node.is_function(Function::Gamma))
+}
+
 fn limit_seq_trials(expr: &Basic, n: &Basic, trials: usize, depth: usize) -> OptR {
     let mut expr: Basic = expr.clone();
+    if !has_sum(&expr) && has_gamma(&expr) {
+        // not SymPy's: n-th roots of gamma functions by the quotients of consecutive terms
+        if let Some(root) = root_by_ratio(&expr, n, trials, depth)? {
+            return Ok(Some(root));
+        }
+    }
     if has_sum(&expr) {
         // not SymPy's: a trigonometric series by itself, with the cases where it diverges
         if let Some(series) = fourier_series(&expr, n)? {
@@ -3026,6 +3163,139 @@ fn bounds_of_the_classes(values: &[Basic]) -> OptR {
     Ok(Some(crate::core::accumbounds::accum_bounds(&lo, &hi)?))
 }
 
+fn is_product(node: &Basic) -> bool {
+    matches!(node.head(), Head::Product)
+}
+fn has_product(e: &Basic) -> bool {
+    e.preorder().iter().any(is_product)
+}
+
+/// `e` with the products over a range which depends on `n` in their closed
+/// forms where they have one (`Product(1 + k/n, (k, 1, n))` is
+/// `RisingFactorial(n + 1, n)/n**n`: its n-th root is then found by the
+/// quotients of consecutive terms, [`root_by_ratio`]) (`_products_evaluated`).
+fn products_evaluated(e: &Basic, n: &Basic) -> R {
+    let mut rules: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
+    for node in e.atoms(Some(&is_product)) {
+        if !node.has(n) {
+            continue;
+        }
+        let closed: Option<Basic> = crate::timeout::attempt_within(budget(), || crate::core::function::doit(&node))?;
+        if let Some(closed) = closed.filter(|closed| !has_product(closed)) {
+            rules.insert(node, closed);
+        }
+    }
+    if rules.is_empty() {
+        return Ok(e.clone());
+    }
+    crate::core::function::xreplace_evaluated(e, &rules)
+}
+
+/// `Product(f(k), (k, a, oo))` for `Product(f(k), (k, a, u(n)))` with `u`
+/// tending to infinity, `f` free of `n`, positive from `a` on, and `f(k) - 1`
+/// of one sign with a convergent sum: then the partial products tend to that
+/// infinite product, which is not 0. `None` for another node
+/// (`_infinite_product`).
+fn infinite_product(node: &Basic, n: &Basic) -> OptR {
+    if !is_product(node) {
+        return Ok(None);
+    }
+    let lims = crate::concrete::expr_with_limits::limits(node);
+    if lims.len() != 1 {
+        return Ok(None);
+    }
+    let (k, lower, upper) = lims[0].clone();
+    let f: &Basic = &node.args()[0];
+    if f.has(n) || lower.has(n) || is(&lower, Predicate::integer) != Some(true) {
+        return Ok(None);
+    }
+    if !limit_inf(&upper, n)?.is_some_and(|bound| matches!(bound.head(), Head::Infinity)) {
+        return Ok(None);
+    }
+    let j: Basic = crate::core::symbol::Dummy::new("j", &[(Predicate::integer, true), (Predicate::nonnegative, true)]).0;
+    let shifted: Basic = subs(f, &k, &a2(&lower, &j)?)?;
+    let step: Basic = s2(&shifted, &Basic::one())?;
+    if is(&shifted, Predicate::positive) != Some(true)
+        || (is(&step, Predicate::positive) != Some(true) && is(&step, Predicate::negative) != Some(true))
+    {
+        return Ok(None);
+    }
+    if convergent(&s2(f, &Basic::one())?, &k, &lower)? != Some(true) {
+        return Ok(None);
+    }
+    let whole: Basic = Basic::new(Head::Tuple, vec![k, lower, Basic::oo()]);
+    Ok(Some(crate::concrete::expr_with_limits::product_(f, &[whole])?))
+}
+
+/// `e` with the convergent products of [`infinite_product`] which are factors
+/// (or bases of powers with bounded exponents) replaced by the infinite
+/// products (asymptotically equivalent factors); `None` when a product of `n`
+/// stands elsewhere or does not converge (`_products_as_factors`).
+fn products_as_factors(e: &Basic, n: &Basic) -> OptR {
+    if !e.atoms(Some(&is_product)).iter().any(|node| node.has(n)) {
+        return Ok(Some(e.clone()));
+    }
+    if is_product(e) {
+        return infinite_product(e, n);
+    }
+    if e.is_mul() {
+        let mut factors: Vec<Basic> = Vec::new();
+        for a in e.args() {
+            let Some(found) = products_as_factors(a, n)? else {
+                return Ok(None);
+            };
+            factors.push(found);
+        }
+        return Ok(Some(crate::core::mul::mul(&factors)?));
+    }
+    if e.is_pow() && !has_product(&e.args()[1]) {
+        let exponent: &Basic = &e.args()[1];
+        let bound: Option<Basic> = if exponent.has(n) {
+            limit_inf(exponent, n)?
+        } else {
+            Some(exponent.clone())
+        };
+        let bounded: bool =
+            bound.is_some_and(|b| crate::core::assumptions::is_number(&b) && is(&b, Predicate::finite) == Some(true));
+        if !bounded {
+            return Ok(None);
+        }
+        return Ok(match products_as_factors(&e.args()[0], n)? {
+            None => None,
+            Some(base) => Some(pw(&base, exponent)?),
+        });
+    }
+    Ok(None)
+}
+
+/// `e` with the powers of negative numbers to an even or odd exponent written
+/// with the positive base: `(-b)**m = (-1)**m*b**m` (the core keeps
+/// `(-GoldenRatio)**(-n)` for an odd `n`, and the limit of
+/// `fibonacci(n)**(1/n)` met a logarithm of a negative number)
+/// (`_powers_of_a_parity`).
+fn powers_of_a_parity(e: &Basic) -> R {
+    let mut rules: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
+    for node in e.atoms(Some(&Basic::is_pow)) {
+        let (base, exponent) = (&node.args()[0], &node.args()[1]);
+        if is(base, Predicate::negative) != Some(true) || !crate::core::assumptions::is_number(base) {
+            continue;
+        }
+        let even: bool = is(exponent, Predicate::even) == Some(true);
+        if !even && is(exponent, Predicate::odd) != Some(true) {
+            continue;
+        }
+        let positive: Basic = pw(&crate::core::mul::neg(base)?, exponent)?;
+        let value: Basic = if even { positive } else { crate::core::mul::neg(&positive)? };
+        rules.insert(node.clone(), value);
+    }
+    if rules.is_empty() {
+        return Ok(e.clone());
+    }
+    crate::core::function::xreplace_evaluated(e, &rules)
+}
+
+/// SymPy's `rewrite(fibonacci, GoldenRatio)`: Binet's formula
+/// (`_fibonacci_as_golden_ratio`).
 fn fibonacci_as_golden_ratio(e: &Basic) -> R {
     let mut rules: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
     for node in e.preorder() {
@@ -3040,8 +3310,24 @@ fn fibonacci_as_golden_ratio(e: &Basic) -> R {
     crate::core::function::xreplace_evaluated(e, &rules)
 }
 
-/// The limit of the sequence `expr` at `n -> oo`, `None` when it is not
-/// found (`limit_seq`).
+/// The limit of the sequence `expr` as the integer `n` tends to positive
+/// infinity, `None` when it is not found (the algorithm is designed for
+/// rational functions, indefinite sums and products, and terms of alternating
+/// sign) (`limit_seq`).
+///
+/// A sequence without a limit gives the bounds of its terms, `AccumBounds(a,
+/// b)`: on the classes of `n` modulo a period where an oscillating term has a
+/// simple form there (`sin(pi*sqrt(n**2 + 1))` tends to 0, `frac(n/2)` takes
+/// the values 0 and 1/2, `n*sin(2*pi*E*n!)` tends to `2*pi`:
+/// [`crate::series::sequenceclasses`]); the bounds of the limit of the function
+/// of a real variable only when its oscillations are dense at the integers
+/// (`sin(n**2)`, `sin(sqrt(n))`; a symbol or a number whose rationality is not
+/// known counts as irrational), else `None` (`sin(2**n)`). The Lucas, Genocchi
+/// and Bernoulli numbers are written in exact forms, the Euler, Andre, Bell,
+/// tribonacci and partition numbers which are factors by asymptotic equivalents
+/// ([`crate::series::sequencenumbers`]), and a convergent product up to `n`
+/// without a closed form which is a factor by the infinite product,
+/// unevaluated. See `docs/conventions.md`.
 pub fn limit_seq(expr: &Basic, n: Option<&Basic>, trials: usize) -> OptR {
     let _evaluating = crate::core::parameters::evaluating();
     // not SymPy's: within the time limit of the settings (the differences of Abs(sin(n))*log(n)/n grow
@@ -3054,7 +3340,47 @@ pub fn limit_seq(expr: &Basic, n: Option<&Basic>, trials: usize) -> OptR {
         }
     }
     // (oo times the sign of a constant which is a zero that is not seen: no limit was found)
-    Ok(found.filter(|f| !matches!(f.head(), Head::NaN)))
+    match found.filter(|f| !matches!(f.head(), Head::NaN)) {
+        None => Ok(None),
+        Some(found) => Ok(Some(tidy_number(&found)?)),
+    }
+}
+
+/// A limit which is a number with `GoldenRatio`, the imaginary unit or a gamma
+/// function in its shortest form among itself and its simplifications (with
+/// `GoldenRatio` written as `(1 + sqrt(5))/2`): `sqrt(5)/(2*GoldenRatio - 1)`
+/// is 1, `1/(gamma(1 - I)*gamma(1 + I))` is `sinh(pi)/pi`, `8/((sqrt(3) -
+/// 3*I)*(sqrt(3) + 3*I))` is 2/3 (`_tidy_number`).
+fn tidy_number(found: &Basic) -> R {
+    let concerned: bool = found.preorder().iter().any(|node| {
+        matches!(
+            node.head(),
+            Head::GoldenRatio | Head::ImaginaryUnit | Head::Function(Function::Gamma)
+        )
+    });
+    if crate::core::accumbounds::is_bounds(found) || !found.free_symbols().is_empty() || !concerned {
+        return Ok(found.clone());
+    }
+    let root: Basic = pw(&Basic::int(5), &Basic::half())?;
+    let golden: Basic = d2(&a2(&Basic::one(), &root)?, &Basic::int(2))?;
+    let mut candidates: Vec<Basic> = vec![found.clone()];
+    for form in [found.clone(), subs(found, &Basic::golden_ratio(), &golden)?] {
+        let simpler: Option<Basic> = crate::timeout::attempt_within(Some(2.0), || simplified(&form))?;
+        candidates.extend(simpler.filter(|simpler| simpler.free_symbols().is_empty()));
+    }
+    let mut best: Basic = found.clone();
+    let mut least: Option<(i64, usize)> = None;
+    for candidate in candidates {
+        let size: (i64, usize) = (
+            crate::core::function::count_ops(&candidate)?,
+            candidate.to_string().chars().count(),
+        );
+        if !least.is_some_and(|least| least <= size) {
+            least = Some(size);
+            best = candidate;
+        }
+    }
+    Ok(best)
 }
 
 /// A sum of numbers and of numbers times bounds as bounds: `cos(1/2)*
@@ -3133,9 +3459,20 @@ fn limit_seq_of(expr: &Basic, n: Option<&Basic>, trials: usize, depth: usize) ->
         }
     };
     let e: Basic = fibonacci_as_golden_ratio(expr)?;
+    // not SymPy's: the Lucas, Genocchi and Bernoulli numbers in exact forms, and the Euler, Bell, ... numbers
+    // which are factors by asymptotic equivalents (sequencenumbers)
+    let e: Basic = crate::series::sequencenumbers::exact_number_forms(&e, &n)?;
+    let e: Basic = crate::series::sequencenumbers::number_equivalents(&e, &n)?.unwrap_or(e);
+    let e: Basic = products_evaluated(&e, &n)?;
+    let e: Basic = products_as_factors(&e, &n)?.unwrap_or(e);
     let e: Basic = crate::core::rewriting::rewrite(
         &e,
-        &[Function::Factorial, Function::Subfactorial],
+        &[
+            Function::Factorial,
+            Function::Subfactorial,
+            Function::RisingFactorial,
+            Function::FallingFactorial,
+        ],
         "gamma",
         &crate::core::rewriting::RewriteHints::default(),
     )?;
@@ -3145,18 +3482,28 @@ fn limit_seq_of(expr: &Basic, n: Option<&Basic>, trials: usize, depth: usize) ->
     // function of a real variable, AccumBounds(-oo, oo), was returned; the even and the odd terms alone do
     // not separate the values of sin(pi*n/2))
     let mut waves: Vec<PeriodicWave> = periodic_waves(&e, &n)?;
+    // not SymPy's: and the nodes with a form on each class of n (sequenceclasses): sin(pi*sqrt(n**2 + 1)) is
+    // (-1)**n*sin(pi*(sqrt(n**2 + 1) - n)), frac(n/2) takes the values 0 and 1/2, sin(2*pi*E*n!) is
+    // sin(2*pi*(1/(n + 1) + ...)), bernoulli(n) is 0 at the odd n
+    let handled: std::collections::HashSet<Basic> = waves.iter().map(|wave| wave.node.clone()).collect();
+    let mut forms: Vec<crate::series::sequenceclasses::ClassForm> =
+        crate::series::sequenceclasses::class_forms(&e, &n, &handled)?;
     let mut common: crate::numbers::Int = crate::numbers::int(of_roots);
     for wave in &waves {
         common = crate::numbers::lcm(&common, &crate::numbers::int(wave.period));
+    }
+    for form in &forms {
+        common = crate::numbers::lcm(&common, &form.period());
     }
     let classes: i64 = match i64::try_from(&common) {
         Ok(classes) if classes <= MAX_CLASSES => classes,
         _ => {
             waves.clear();
+            forms.clear();
             of_roots
         }
     };
-    if classes > 1 || !waves.is_empty() {
+    if classes > 1 || !waves.is_empty() || !forms.is_empty() {
         // a pole of the summand at k = n/2 - 1/3: the position of the points with respect to it depends on
         // the class of n modulo 2, and each class has its limit
         let index: Basic =
@@ -3166,6 +3513,9 @@ fn limit_seq_of(expr: &Basic, n: Option<&Basic>, trials: usize, depth: usize) ->
             let mut rules: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
             for wave in &waves {
                 rules.insert(wave.node.clone(), wave.at(j)?);
+            }
+            for form in &forms {
+                rules.insert(form.node().clone(), form.at(j)?);
             }
             let of_class: Basic = if rules.is_empty() {
                 e.clone()
@@ -3187,7 +3537,13 @@ fn limit_seq_of(expr: &Basic, n: Option<&Basic>, trials: usize, depth: usize) ->
                 depth + usize::from(of_roots > 1),
             )?;
             match value {
-                Some(v) if !matches!(v.head(), Head::Limit) => values.push(v),
+                // (a limit which depends on the error term of a form is not found)
+                Some(v)
+                    if !matches!(v.head(), Head::Limit)
+                        && !forms.iter().any(|form| form.errors().iter().any(|error| v.has(error))) =>
+                {
+                    values.push(v)
+                }
                 _ => return Ok(None),
             }
         }
@@ -3205,10 +3561,10 @@ fn limit_seq_of(expr: &Basic, n: Option<&Basic>, trials: usize, depth: usize) ->
             .iter()
             .any(|p| matches!(p.head(), Head::Function(Function::Cos | Function::Sin)));
     let first: Option<Basic> = if oscillating {
-        let mut first = limit_seq_trials(&xreplace(&e, &n, &n1)?, &n1, trials, depth)?;
+        let mut first = limit_seq_trials(&powers_of_a_parity(&xreplace(&e, &n, &n1)?)?, &n1, trials, depth)?;
         if let Some(f) = first.clone() {
             let f: &Basic = &f;
-            let second = limit_seq_trials(&xreplace(&e, &n, &n2)?, &n2, trials, depth)?;
+            let second = limit_seq_trials(&powers_of_a_parity(&xreplace(&e, &n, &n2)?)?, &n2, trials, depth)?;
             let same: bool = match &second {
                 Some(s) => same_value(f, s)?,
                 None => false,

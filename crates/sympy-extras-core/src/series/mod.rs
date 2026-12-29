@@ -12,6 +12,8 @@ pub mod nodes;
 pub mod oscillation;
 pub mod reflection;
 pub mod residues;
+pub mod sequenceclasses;
+pub mod sequencenumbers;
 pub mod sequences;
 pub mod series_class;
 pub mod stirling;
