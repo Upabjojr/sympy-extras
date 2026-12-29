@@ -3688,6 +3688,11 @@ def risch_integrate_separate(f: Expr, x: Symbol, extension: Optional[Differentia
             from .algebraic import integrate_algebraic
             found = integrate_algebraic(f, x, handle_first, rewrite_complex, conds)
             if found is None:
+                # polynomials in logarithms (arcs) of algebraic functions
+                # over the curve of the radicals (algebraic_primitive.py)
+                from .algebraic_primitive import integrate_primitive_over_curve
+                found = integrate_primitive_over_curve(f, x, handle_first, conds)
+            if found is None:
                 raise
             return found
         return risch_integrate_separate(joined, x, extension, handle_first, rewrite_complex, conds)
