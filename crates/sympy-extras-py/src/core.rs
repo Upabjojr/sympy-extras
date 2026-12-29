@@ -3907,6 +3907,12 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         .map_err(e)?
                         .unwrap_or_else(|| tuple(vec![]))
                 }
+                // (takes_both_signs, e, z, z0, dir) -> true | false
+                "takes_both_signs" => {
+                    use sympy_extras_core::series::oscillation::takes_both_signs;
+                    let found: bool = takes_both_signs(&a[1], &a[2], &a[3], &a[4].to_string()).map_err(e)?;
+                    sympy_extras_core::core::logic::boolean(found)
+                }
                 "partial_fraction_sum" => {
                     sympy_extras_core::concrete::sum_checks::partial_fraction_sum(&a[1], &a[2], &a[3], &a[4])
                         .map_err(e)?
@@ -3916,12 +3922,21 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 "without_catalan" => {
                     sympy_extras_core::series::limitrules::without_catalan(&a[1], &a[2], &a[3]).map_err(e)?
                 }
-                "limit_by_gammas" | "with_cases_at_poles" | "modulus_limit" | "equivalent_limit" => {
+                "limit_by_gammas"
+                | "with_cases_at_poles"
+                | "modulus_limit"
+                | "equivalent_limit"
+                | "airy_ray_limit"
+                | "sine_integrals_in_waves"
+                | "heuristics" => {
                     use sympy_extras_core::series::limitrules as lr;
                     let rule = match a[0].to_string().as_str() {
                         "limit_by_gammas" => lr::limit_by_gammas,
                         "with_cases_at_poles" => lr::with_cases_at_poles,
                         "modulus_limit" => lr::modulus_limit,
+                        "airy_ray_limit" => lr::airy_ray_limit,
+                        "sine_integrals_in_waves" => sympy_extras_core::series::oscillation::sine_integrals_in_waves,
+                        "heuristics" => sympy_extras_core::core::limits::heuristics,
                         _ => lr::equivalent_limit,
                     };
                     rule(&a[1], &a[2], &a[3], &a[4].to_string())

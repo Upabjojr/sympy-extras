@@ -756,6 +756,15 @@ fn sign_dependency(message: &str, back: &HashMap<Basic, Basic>) -> PolyResult<Op
         .map(|d| (crate::core::symbol::Symbol::new(&d.to_string(), &[]).0, d.clone()))
         .collect();
     e = replaced(&e, &names)?;
+    // (the sign of -sign(t), which Gruntz's algorithm asks for at -oo, is that of t: it was split on -sign(t), and the
+    // limit of exp(t*x) at -oo stayed)
+    let (coefficient, rest) = crate::core::expr::as_coeff_mul(&e);
+    if rest.is_function(Function::Sign)
+        && is(&coefficient, Predicate::extended_real) == Some(true)
+        && coefficient != zero()
+    {
+        e = rest;
+    }
     if matches!(e.head(), Head::Function(Function::Sign)) {
         e = e.args()[0].clone();
     }
@@ -912,12 +921,7 @@ fn logarithm_bound(e: &Basic) -> PolyResult<Option<LogarithmBound>> {
 /// assumptions (`limit`): a `Piecewise` on the signs of the parameters
 /// it depends on, the unevaluated `Limit` when it is not found.
 pub fn limit(expr: &Basic, x: &Basic, x0: &Basic, direction: &str, assumptions: &[Basic], domain: Option<&Basic>) -> R {
-    let _evaluating = crate::core::parameters::evaluating();
-    let mut symbols: Vec<Basic> = expr.free_symbols().into_iter().collect();
-    symbols.push(x.clone());
-    let domain: Basic = domain.cloned().unwrap_or_else(reals);
-    let facts: Facts = crate::assumptions::ask::facts_of(assumptions, Some(&domain), &symbols)?;
-    limit_under(expr, x, x0, direction, &facts, assumptions, 0, None)
+    limit_or_cases(expr, x, x0, direction, assumptions, domain, false)
 }
 
 /// [`limit`] with a case, before the generic value, for every isolated
@@ -932,8 +936,68 @@ pub fn limit_with_cases(
     assumptions: &[Basic],
     domain: Option<&Basic>,
 ) -> R {
+    limit_or_cases(expr, x, x0, direction, assumptions, domain, true)
+}
+
+/// [`limit`], [`limit_with_cases`] with `with_cases` (`limit`).
+fn limit_or_cases(
+    expr: &Basic,
+    x: &Basic,
+    x0: &Basic,
+    direction: &str,
+    assumptions: &[Basic],
+    domain: Option<&Basic>,
+    with_cases: bool,
+) -> R {
     let _evaluating = crate::core::parameters::evaluating();
-    let result: Basic = limit(expr, x, x0, direction, assumptions, domain)?;
+    let at_an_infinity: bool = has_head(x0, &|n| {
+        matches!(
+            n.head(),
+            Head::Infinity | Head::NegativeInfinity | Head::ComplexInfinity
+        )
+    });
+    let symbolic: bool = !x0.free_symbols().is_empty();
+    if symbolic && !at_an_infinity && !assumptions.iter().any(|a| a.free_symbols().contains(x)) {
+        // a symbolic point: the limit of expr(x0 + x) at 0, so that the parameters of the point are those of the
+        // expression (the bug: the parameters of the expression were replaced by dummies carrying their assumptions
+        // and those of the point were not, and limit(1/(x - c), x, c, '+') under c < 1 was zoo, that of
+        // atan(1/(x - b)) at b from above AccumBounds(-pi/2, pi/2), and the integral of atan(1/(x - c)) over (0, 1)
+        // for 0 < c < 1 found no limit of its antiderivative at the jump)
+        let moved: Basic = replaced_one(expr, x, &crate::core::add::add(&[x.clone(), x0.clone()])?)?;
+        let shifted: Basic = limit_or_cases(&moved, x, &zero(), direction, assumptions, domain, with_cases)?;
+        return unshifted(&shifted, x, x0);
+    }
+    let mut symbols: Vec<Basic> = expr.free_symbols().into_iter().collect();
+    symbols.push(x.clone());
+    let real_domain: Basic = domain.cloned().unwrap_or_else(reals);
+    let facts: Facts = crate::assumptions::ask::facts_of(assumptions, Some(&real_domain), &symbols)?;
+    let result: Basic = if symbolic && is(x0, Predicate::finite) == Some(true) {
+        // a point with parameters: the limit at 0 of the expression written in the distance from it, so that the
+        // parameters are in the expression only and the dummies of their cases replace them there (the point kept
+        // them: the limit of x/(x - t) at t for t > 0 stayed unevaluated)
+        // (in a dummy without the assumptions of x, which would not hold for the distance: a positive x minus the
+        // point goes to 0 from either side)
+        let name: String = match x.head() {
+            Head::Symbol(d) | Head::Dummy(d, _) => d.name.clone(),
+            _ => x.to_string(),
+        };
+        let distance: Basic = crate::core::symbol::Dummy::new(&name, &[]).0;
+        let moved: Basic = replaced_one(expr, x, &crate::core::add::add(&[distance.clone(), x0.clone()])?)?;
+        let found: Basic = limit_under(&moved, &distance, &zero(), direction, &facts, assumptions, 0, None)?;
+        // (the unevaluated limits in the distance, cases which are not found, are the limit asked for)
+        let asked: Basic = crate::core::limits::limit_node(expr, x, x0, direction)?;
+        let rule: HashMap<Basic, Basic> = found
+            .atoms(Some(&|n: &Basic| is_limit(n) && n.args()[1] == distance))
+            .into_iter()
+            .map(|node| (node, asked.clone()))
+            .collect();
+        replaced(&found, &rule)?
+    } else {
+        limit_under(expr, x, x0, direction, &facts, assumptions, 0, None)?
+    };
+    if !with_cases {
+        return Ok(result);
+    }
     let at = |point: &crate::special_values::Point| -> PolyResult<Option<Basic>> {
         let Some(under) = crate::special_values::point_assumptions(point, assumptions)? else {
             return Ok(None);
@@ -963,6 +1027,24 @@ pub fn limit_with_cases(
         }
     };
     crate::series::limitcases::limit_cases(&result, expr, x, x0, &at, assumptions)
+}
+
+/// The limit at `0` of `expr(x0 + x)` ([`limit`] at a symbolic point) with
+/// its unevaluated limits written back at `x0` (`_unshifted`).
+fn unshifted(result: &Basic, x: &Basic, x0: &Basic) -> R {
+    let mut rule: HashMap<Basic, Basic> = HashMap::new();
+    for node in result.atoms(Some(&is_limit)) {
+        let (expr, variable, point, direction) = crate::core::limits::parts(&node);
+        if variable == *x && point == zero() {
+            let back: Basic = replaced_one(&expr, x, &crate::core::add::sub(x, x0)?)?;
+            rule.insert(node, crate::core::limits::limit_node(&back, x, x0, &direction)?);
+        }
+    }
+    Ok(if rule.is_empty() {
+        result.clone()
+    } else {
+        result.xreplace(&rule)
+    })
 }
 
 fn continuous(e: &Basic, x: &Basic, x0: &Basic, direction: &str) -> R {
@@ -1168,7 +1250,14 @@ fn limit_under(
         Err(PolyError::Value(_) | PolyError::Type(_) | PolyError::Pole(_)) => return unevaluated(),
         Err(e) => return Err(e),
     };
-    let mut result: Basic = unimodular_signs_apart(&replaced(&value, &back)?, facts)?;
+    let of_parameters: Basic = match replaced(&value, &back) {
+        Ok(of_parameters) => of_parameters,
+        // (bounds whose ends are not known real once the dummies are the parameters again: AccumBounds(-b**b, b**b),
+        // the limit of x**b*sin(1/(x - b)) at b under b > 0, raised)
+        Err(PolyError::Value(_)) => return unevaluated(),
+        Err(e) => return Err(e),
+    };
+    let mut result: Basic = unimodular_signs_apart(&of_parameters, facts)?;
     let undecided_: Option<Basic> = undecided(&result)?;
     if let Some(u) = &undecided_ {
         if depth <= MAX_DEPTH {
@@ -1184,9 +1273,22 @@ fn limit_under(
                 } else {
                     zero()
                 };
+                // (0**u: 0 for u > 0, 1 at u = 0, an infinity of a direction the engine did not say for u < 0)
+                let power_of_zero: Basic = if decided == Basic::one() {
+                    zero()
+                } else if decided == zero() {
+                    Basic::one()
+                } else {
+                    Basic::zoo()
+                };
                 for atom in result.atoms(Some(&|n: &Basic| n.is_pow())) {
-                    if matches!(atom.args()[0].head(), Head::Infinity) && atom.args()[1] == *u {
+                    if atom.args()[1] != *u {
+                        continue;
+                    }
+                    if matches!(atom.args()[0].head(), Head::Infinity) {
                         rule.insert(atom, power.clone());
+                    } else if atom.args()[0] == zero() {
+                        rule.insert(atom, power_of_zero.clone());
                     }
                 }
                 result = replaced(&result, &rule)?;
@@ -1633,7 +1735,8 @@ fn undecided(result: &Basic) -> PolyResult<Option<Basic>> {
         }
     }
     for n in &nodes {
-        if n.is_pow() && is_infinity(&n.args()[0]) && !n.args()[1].free_symbols().is_empty() {
+        if n.is_pow() && (is_infinity(&n.args()[0]) || n.args()[0] == zero()) && !n.args()[1].free_symbols().is_empty()
+        {
             return Ok(Some(n.args()[1].clone()));
         }
     }
@@ -1931,6 +2034,21 @@ fn vanishing_leading_coefficient(
     Ok(simplest(found))
 }
 
+/// Whether the assumptions of the symbol `parameter` allow the rational
+/// `value` (`_admissible`).
+fn admissible(parameter: &Basic, value: &Basic) -> bool {
+    [
+        Predicate::positive,
+        Predicate::negative,
+        Predicate::nonnegative,
+        Predicate::nonpositive,
+        Predicate::nonzero,
+        Predicate::integer,
+    ]
+    .into_iter()
+    .all(|p| is(parameter, p) != Some(true) || is(value, p) == Some(true))
+}
+
 fn points_of(case: &Basic, params: &[Basic], count: usize) -> PolyResult<Vec<HashMap<Basic, Basic>>> {
     let r = |p: i64, q: i64| crate::core::mul::div(&int(p), &int(q));
     let candidates: Vec<Basic> = vec![
@@ -1956,6 +2074,11 @@ fn points_of(case: &Basic, params: &[Basic], count: usize) -> PolyResult<Vec<Has
         for j in (0..k).rev() {
             choice[j] = rest % candidates.len();
             rest /= candidates.len();
+        }
+        if !params.iter().zip(&choice).all(|(p, c)| admissible(p, &candidates[*c])) {
+            // (a point which the assumptions of a symbol exclude: p = -1 for a positive p, where (-1)**x has no
+            // limit, made the piece 0 of p**x under p < 1 an unevaluated limit)
+            continue;
         }
         let point: HashMap<Basic, Basic> = params
             .iter()
@@ -2230,5 +2353,29 @@ pub fn sign_probe(which: &str, e: &Basic, assumptions: &[Basic]) -> PolyResult<(
         }
         "decide_sign" => Ok((decide_sign(e, &facts)?, None)),
         _ => Ok((bounded_sign(e, &facts)?, None)),
+    }
+}
+
+#[cfg(test)]
+mod wave19_tests {
+    use super::*;
+    use crate::core::parsing::{parse, parse_boolean};
+
+    #[test]
+    fn points_with_parameters_and_powers_of_zero() {
+        let x: Basic = parse("x", true).unwrap();
+        for (text, point, assumption, expected) in [
+            ("1/(x - c)", "c", "c < 1", "oo"),
+            ("atan(1/(x - b))", "b", "b > 0", "pi/2"),
+            ("x/(x - t)", "t", "t > 0", "oo"),
+            ("exp(t*x)", "-oo", "t > 0", "0"),
+            ("x**b", "0", "b > 0", "0"),
+        ] {
+            let e: Basic = parse(text, true).unwrap();
+            let point: Basic = parse(point, true).unwrap();
+            let given: Basic = parse_boolean(assumption, true).unwrap();
+            let found: Basic = limit(&e, &x, &point, "+", &[given], None).unwrap();
+            assert_eq!(found.to_string(), expected, "{text} at {point} under {assumption}");
+        }
     }
 }

@@ -350,7 +350,9 @@ fn is_continuous_function(e: &Basic) -> bool {
 /// The limit of `e` in `z` for every `theta` when it is bounded and proved
 /// to be uniform in `theta`; `None` otherwise (`_uniform`).
 fn uniform(e: &Basic, z: &Basic, z0: &Basic, dir: &str, theta: &Basic) -> OptR {
-    let finite_real = |at: &Basic| yes(at, Predicate::finite) && yes(at, Predicate::real);
+    // (a part which oscillates in another phase, the bound of its values no limit: x*(Si(x) - pi/2) + cos(x) at oo had
+    // AccumBounds(-1, 1) + cos(theta), whose range AccumBounds(-2, 2) was its limit, which is 0)
+    let finite_real = |at: &Basic| yes(at, Predicate::finite) && yes(at, Predicate::real) && !has_any(at, &is_bounds);
     if !e.has(z) {
         return Ok(bounded(e, theta)?.map(|_| e.clone()));
     }
@@ -821,6 +823,161 @@ pub fn oscillation_limit(e: &Basic, z: &Basic, z0: &Basic, dir: &str, exact: boo
         None if !exact => enclosure(&g, &theta),
         found => Ok(found),
     }
+}
+
+/// The largest number of terms of the auxiliary functions of `Si` and `Ci`
+/// (`_AUXILIARY_TERMS`).
+const AUXILIARY_TERMS: i64 = 4;
+
+/// The first `terms` terms of the asymptotic expansions of the auxiliary
+/// functions `f(u)` and `g(u)` of the sine and cosine integrals at infinity
+/// (DLMF 6.12.3, 6.12.4) (`_auxiliary`).
+fn auxiliary(u: &Basic, terms: i64) -> PolyResult<(Basic, Basic)> {
+    use crate::functions::combinatorial::factorials::factorial;
+    let term = |k: i64, n: i64| -> R {
+        let sign: Basic = int(if k % 2 == 0 { 1 } else { -1 });
+        div(&mul(&[sign, factorial(&int(n))?])?, &pow(u, &int(n + 1))?)
+    };
+    let mut f: Vec<Basic> = Vec::new();
+    let mut g: Vec<Basic> = Vec::new();
+    for k in 0..terms {
+        f.push(term(k, 2 * k)?);
+        g.push(term(k, 2 * k + 1)?);
+    }
+    Ok((add(&f)?, add(&g)?))
+}
+
+/// `e` with the sine and cosine integrals of real arguments which tend to
+/// infinity (as `z` tends to `oo` or `-oo`) written in waves of their
+/// arguments, `Si(u) = pi/2 - f(u)*cos(u) - g(u)*sin(u)` and `Ci(u) =
+/// f(u)*sin(u) - g(u)*cos(u)` (DLMF 6.2.17, 6.2.18), the auxiliary functions
+/// `f` and `g` cut after `N` terms; `None` when there is none, or when a
+/// remainder is not proved to vanish in `e`.
+///
+/// For `u > 0` the remainders of `f` and `g` are less in absolute value than
+/// their first omitted terms, `(2*N)!/u**(2*N + 1)` and `(2*N + 1)!/u**(2*N +
+/// 2)` (DLMF 6.12(ii)); `e` is linear in the node, `A + B*Si(u)`, and the
+/// remainder vanishes when `B/u**(2*N + 1)` tends to 0. `e` and the rewritten
+/// expression then differ by a term which tends to 0, and have the same
+/// limit, or the same points of accumulation: the oscillations of `Si` cancel
+/// against those of the trigonometric functions of the same argument (known
+/// bugs, batch 31: `x*(Si(x) - pi/2) + cos(x)` tends to 0, `-sin(x)/x`, where
+/// the bounds of the terms, `AccumBounds(-1, 1)` each, cancel nothing)
+/// (`sine_integrals_in_waves`).
+pub fn sine_integrals_in_waves(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> OptR {
+    use crate::core::expr::{polynomial_like, PolynomialKind};
+    use crate::functions::elementary::trigonometric::{cos, sin};
+    if !is_oo(z0) && !is_moo(z0) {
+        return Ok(None);
+    }
+    let mut nodes: Vec<Basic> = e.atoms(Some(&|n: &Basic| {
+        matches!(n.head(), Head::Function(Function::Si | Function::Ci)) && n.has(z)
+    }));
+    if nodes.is_empty() {
+        return Ok(None);
+    }
+    nodes.sort_by_cached_key(sort_key);
+    let positive: Basic = crate::core::symbol::Dummy::new("p", &[(Predicate::positive, true)]).0;
+    let along: Basic = if is_oo(z0) { positive } else { neg(&positive)? };
+    let ahead: HashMap<Basic, Basic> = [(z.clone(), along)].into_iter().collect();
+    let mut e: Basic = e.clone();
+    for node in nodes {
+        let mut u: Basic = node.args()[0].clone();
+        if !yes(&xreplace_evaluated(&u, &ahead)?, Predicate::extended_real) {
+            return Ok(None);
+        }
+        let Some(at) = limit_of(&u, z, z0, dir)? else {
+            return Ok(None);
+        };
+        let mut sign: Basic = int(1);
+        if is_moo(&at) && node.is_function(Function::Si) {
+            sign = int(-1);
+            u = neg(&u)?;
+        } else if !is_oo(&at) {
+            return Ok(None);
+        }
+        let s: Basic = crate::core::symbol::Dummy::new("s", &[]).0;
+        let apart: HashMap<Basic, Basic> = [(node.clone(), s.clone())].into_iter().collect();
+        let linear: Basic = xreplace_evaluated(&e, &apart)?;
+        if polynomial_like(&linear, std::slice::from_ref(&s), PolynomialKind::Polynomial) != Some(true) {
+            return Ok(None);
+        }
+        let slope: Basic = derivative(&linear, &s)?;
+        if slope.has(&s) {
+            return Ok(None);
+        }
+        let mut enough: Option<i64> = None;
+        for terms in 1..=AUXILIARY_TERMS {
+            let remainder: Basic = div(&slope, &pow(&u, &int(2 * terms + 1))?)?;
+            if limit_of(&remainder, z, z0, dir)?.is_some_and(|end| end == Basic::zero()) {
+                enough = Some(terms);
+                break;
+            }
+        }
+        let Some(terms) = enough else {
+            return Ok(None);
+        };
+        let (f, g) = auxiliary(&u, terms)?;
+        let (sine, cosine) = (sin(&u)?, cos(&u)?);
+        let waves: Basic = if node.is_function(Function::Si) {
+            let half_turn: Basic = div(&Basic::pi(), &int(2))?;
+            sub(&sub(&half_turn, &mul(&[f, cosine])?)?, &mul(&[g, sine])?)?
+        } else {
+            sub(&mul(&[f, sine])?, &mul(&[g, cosine])?)?
+        };
+        let rule: HashMap<Basic, Basic> = [(s, mul(&[sign, waves])?)].into_iter().collect();
+        e = expand_method(&xreplace_evaluated(&linear, &rule)?)?;
+    }
+    Ok(Some(e))
+}
+
+/// Whether `e`, which oscillates in one phase next to `z0`, takes a positive
+/// and a negative value in every period, with a limit uniform in the phase:
+/// the values on which it accumulates contain an interval around 0, so that
+/// its product with a factor which tends to an infinity accumulates on the
+/// whole real line. Proved by the values of the limit at the points of a
+/// period, whose signs are reliable (`takes_both_signs`).
+pub fn takes_both_signs(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> PolyResult<bool> {
+    use crate::core::evalf::{parts, Real};
+    let nodes: Vec<Basic> = oscillating(e, z, z0, dir)?.unwrap_or_default();
+    if nodes.is_empty() {
+        return Ok(false);
+    }
+    let theta: Basic = real_dummy("theta");
+    let Some(written) = in_one_phase(e, &nodes, z, z0, dir, &theta)? else {
+        return Ok(false);
+    };
+    let g: Option<Basic> = if written.has(z) {
+        uniform(&written, z, z0, dir, &theta)?
+    } else {
+        Some(written)
+    };
+    let Some(g) = g.filter(|g| !g.has(z)) else {
+        return Ok(false);
+    };
+    if bounded(&g, &theta)?.is_none() {
+        return Ok(false);
+    }
+    let (mut above, mut below) = (false, false);
+    for k in 0..24 {
+        let point: Basic = add(&[
+            mul(&[Basic::from_rational(crate::numbers::rat(k, 12)), Basic::pi()])?,
+            Basic::from_rational(crate::numbers::rat(1, 7)),
+        ])?;
+        let Some(value) = crate::numeric::reliable_value(&g, 30, &[(theta.clone(), point)]) else {
+            continue;
+        };
+        let (real, imaginary) = parts(&value);
+        if imaginary != Real::ZERO {
+            continue;
+        }
+        above = above || real > Real::ZERO;
+        below = below || real < Real::ZERO;
+        if above && below {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether the value `found` for the limit of `e` is not proved because a
