@@ -2389,8 +2389,6 @@ exchanged). The transform variable is taken positive.
 
 ```
 
-```
-
 ## Logic and assumptions
 
 ### Satisfiable with nothing to assign
