@@ -157,7 +157,8 @@ def test_riccati_with_a_single_hyperexponential_solution() -> None:
     # -2*x - 2 - 1/(x - 2)
     f = Function('f')(X)
     c = (-8*X**4 + 18*X**3 + 8*X**2 - 15*X - 19)/(X**2 - 4*X + 4)
-    # (a short limit: the integral of the second solution has no closed form)
+    # (a short limit: the integral of the second solution has no closed form, which Risch's algorithm proves, and
+    # it is tried for a tenth of the limit: 4.6 s, it was 65 s, test_known_bugs_33)
     with configure(timeout=10.0):
         found = riccati_ode(f.diff(X) - f - 2*f**2 - c, f)
     assert isinstance(found, Eq) and found.lhs == f

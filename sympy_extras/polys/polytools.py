@@ -1649,7 +1649,26 @@ class Poly:
 
     def monic(self) -> Poly:
         """The polynomial divided by its leading coefficient: over the
-        fraction field when that is not a number (SymPy's ``to_field``)."""
+        fraction field when that is not a number (SymPy's ``to_field``).
+
+        Over ``ZZ[a]`` (or ``QQ[a]``) with a numeric leading coefficient the
+        result stays in the polynomial ring: ``QQ[a]`` (``ZZ[a]`` when the
+        polynomial is already monic), the smallest domain of the result.
+        SymPy always goes to the fraction field, ``ZZ(a)``; the polynomial
+        is the same (``==`` holds). For SymPy's domain build the polynomial
+        over the fraction field first (``domain='ZZ(a)'``).
+
+        Examples
+        ========
+
+        >>> from sympy_extras.core import Symbol
+        >>> from sympy_extras.polys.polytools import Poly
+        >>> a, x = Symbol('a'), Symbol('x')
+        >>> Poly(2*x + 2*a, x, domain='ZZ[a]').monic(), Poly(a*x + 1, x, domain='ZZ[a]').monic()
+        (Poly(x + a, x, domain='QQ[a]'), Poly(x + 1/a, x, domain='ZZ(a)'))
+        >>> Poly(2*x + 2*a, x, domain='ZZ(a)').monic()
+        Poly(x + a, x, domain='ZZ(a)')
+        """
         if self.is_zero:
             return self
         if self._ex is not None:

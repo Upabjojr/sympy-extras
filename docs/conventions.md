@@ -161,6 +161,11 @@ function (see AGENTS.md).
 | [The target of `rewrite`](#the-target-of-rewrite) | a class, a node, a name or an evaluating function; `TypeError` for anything else | none |
 | [`sinh` and `cosh` of `acoth`](#compositions-with-inverse-functions) | forms right on the whole plane (SymPy's have the wrong sign on `(-1, 0)`) | none |
 | [`Eq` with a `CRootOf`](#equality-with-a-crootof) | decided exactly against algebraic numbers | none |
+| [Finite sets of tuples](#finite-sets-of-tuples) | built by `finite_set` (a `PointSet`); `FiniteSet` holds expressions and raises `TypeError` for a tuple; elements of several kinds give a union | `finite_set`, `point_set` |
+| [The domain of `Poly.monic` over `ZZ[a]`](#the-domain-of-polymonic) | `QQ[a]` for a numeric leading coefficient (SymPy: `ZZ(a)`) | build the `Poly` over `ZZ(a)` |
+| [Non-elementary integrals in Riccati solutions](#non-elementary-integrals-in-riccati-solutions) | an integral which Risch's algorithm proves not elementary is tried for a tenth of the time limit | raise `settings.timeout` |
+| [`evalf` of a sum with a closed form](#numerical-values-of-sums-with-a-closed-form) | the closed form evaluated; a summed value has no digit below its error (`0` when it stays below it) | none (a sum inside an expression, `2*Sum(...)`, is summed) |
+| [`acot` and `acoth` of an argument which may be zero](#the-sign-of-the-argument-of-acot-and-acoth) | kept as it is: the sign (and `I` in `acoth`) is taken out of a nonzero argument only | state that the argument is nonzero |
 
 ## Undefined points
 
@@ -1146,8 +1151,10 @@ B*(x0*B + A) + (x0*B + A)*B
 
 `Sum.evalf` sums an alternating series whose terms decay like a power of
 `1/n` by Richardson's extrapolation, which assumes integer powers: for
-terms like `n**(-1/2)` (`(-1)**k*binomial(2*k, k)/4**k`) its values are
-wrong in the third digit and never agree, so no value is given. SymPy's
+terms like `n**(-1/2)` (`(-1)**k/sqrt(k + 1)`) its values are wrong in the
+third digit and never agree, so no value is given (a sum with a closed
+form has the value of the closed form: `(-1)**k*binomial(2*k, k)/4**k`
+gives `sqrt(2)/2`, see the next section). SymPy's
 test of convergence took the sign of the leading coefficient of the
 numerator for positive: its value of the divergent `Sum((-1)**k*(k +
 3)/(k + 2), (k, 0, oo))` was 1.30685281944005, and the convergent
@@ -1155,13 +1162,45 @@ numerator for positive: its value of the divergent `Sum((-1)**k*(k +
 SC2). The terms of an alternating series need only tend to 0.
 
 ```python
->>> from sympy_extras.core import oo
+>>> from sympy_extras.core import oo, sqrt
 >>> from sympy_extras.functions import binomial
 >>> from sympy_extras.concrete.expr_with_limits import Sum
 >>> Sum((-1)**i/(i - Rational(1, 2)), (i, 0, oo)).evalf()
 -3.57079632679490
->>> Sum((-1)**i*binomial(2*i, i)/4**i, (i, 0, oo)).evalf().has(Sum)
+>>> Sum((-1)**i/sqrt(i + 1), (i, 0, oo)).evalf().has(Sum)
 True
+>>> Sum((-1)**i*binomial(2*i, i)/4**i, (i, 0, oo)).evalf()
+0.707106781186548
+
+```
+
+### Numerical values of sums with a closed form
+
+`evalf` (and `N`) of a `Sum` without free symbols evaluates its closed form
+when `doit` finds one within a tenth of the time limit, with no
+unevaluated sum, product, integral or limit left in it; otherwise the sum
+is summed, as SymPy's `evalf` always does. Summing leaves the rounding of
+the method in the last digits, and those of a sum which is 0 were printed:
+our `Sum((i - 1)/2**i, (i, 0, oo)).evalf()` was `-6.70016296167952e-23`
+(SymPy's is `-1.0`, sympy/sympy#32058 SC1). Only the sum itself is
+taken from its closed form: a sum inside another expression is summed
+first, and a sum inside a closed form being computed is summed.
+
+When it is summed by Euler and Maclaurin's formula, a value has no digit
+below the estimated error of the formula. When the error reaches
+`2**-prec`, a value with fewer good bits than asked (a small one: the
+error is absolute) is summed again with the missing bits, twice at most,
+and a value which stays below its error is `0`. A sum which is not 0 but
+smaller than the error at about three times the bits asked is reported as
+`0` too; ask for more digits to see it. When the error does not reach
+`2**-prec` (the corrections converge too slowly), a value below its error
+is no value, the sum is left as it is, and another value is given as
+SymPy gives it.
+
+```python
+>>> zero_sum = Sum((i - 1)/2**i, (i, 0, oo))
+>>> zero_sum.evalf(), (2*zero_sum).evalf(), (zero_sum + 1).evalf()
+(0.0, 0.0, 1.00000000000000)
 
 ```
 
@@ -2572,6 +2611,30 @@ and `x/(sqrt(x - 1)*sqrt(x + 1))` have the wrong sign for `-1 < x < 0`
 
 ```
 
+### The sign of the argument of `acot` and `acoth`
+
+`acot(0)` is `pi/2` and `acoth(0)` is `I*pi/2` (SymPy's conventions, and
+Mathematica's for `ArcCot`), so the two functions are odd away from 0 only,
+and `acoth(I*w) = -I*acot(w)` fails at `w = 0`. The minus sign (and, in
+`acoth`, the factor `I`) is taken out of an argument known not to be zero;
+an argument which may be zero stays as it is. SymPy takes the sign out of
+any argument: its `acot(1 - 2*x)` is `-acot(2*x - 1)`, which is `-pi/2` at
+`x = 1/2`, and its `solve(acot(1 - 2*x) > 0, x)` leaves out `x = 1/2`
+(known bugs, batch 33). To get the sign out, state that the argument is
+not zero (a positive symbol, or substitute a nonzero expression). `atan`,
+`atanh`, `asin`, `asinh`, `acsc` and `acsch` are odd on their whole domain
+(their cuts included), and their sign is taken out of any argument.
+
+```python
+>>> from sympy_extras.functions import acot
+>>> p = Symbol('p', positive=True)
+>>> acot(1 - 2*x), acot(1 - 2*x).subs(x, Rational(1, 2)), acot(-p)
+(acot(1 - 2*x), pi/2, -acot(p))
+>>> solve(acot(1 - 2*x) > 0, x, domain=Reals)
+Interval(-oo, 1/2)
+
+```
+
 ### Equality with a `CRootOf`
 
 `eq(CRootOf(p, k), z)` (and `Eq(...).doit()`, `==` in a `FiniteSet`) is
@@ -2810,6 +2873,37 @@ False
 
 ```
 
+### Finite sets of tuples
+
+SymPy's `FiniteSet` takes elements of any kind. Here a class has one type
+of element: `FiniteSet` holds expressions, `PointSet` tuples (points) and
+`SetOfSets` sets, and `finite_set`, which evaluates as SymPy's
+`FiniteSet(...)` does, builds the right one from expressions, tuples
+(`Tuple` or Python tuples) and sets. Elements of several kinds give the
+union of a set of each kind: SymPy's `{1, (1, 2)}` is `Union({1}, {(1,
+2)})`, the same set. `FiniteSet(Tuple(1, 2))` raises `TypeError`, naming
+`finite_set` (known bugs, batch 33: it raised a bare "an expression is
+expected", and SymPy's `PowerSet(FiniteSet((1, 2), (3, 4)))` could not be
+written). A tuple is an element of a set as in SymPy: of a set of points,
+coordinate by coordinate; of a product of sets, factor by factor; never of
+a set of numbers or of sets. Unions, intersections and complements of sets
+of points are evaluated like those of finite sets of numbers, and a
+product of finite sets can be iterated.
+
+```python
+>>> from sympy_extras.sets import PowerSet, finite_set, product_set
+>>> from sympy_extras.core import Tuple
+>>> A = finite_set((1, 2), (3, 4))
+>>> A.contains(Tuple(1, 2)), A.contains(Tuple(x, 2)), A | finite_set((5, 6)), finite_set(1, (1, 2))
+(True, Eq(1, x), {(1, 2), (3, 4), (5, 6)}, Union({1}, {(1, 2)}))
+>>> PowerSet(A).contains(finite_set(x)), PowerSet(A).contains(finite_set((1, 2)))
+(Contains({x}, PowerSet({(1, 2), (3, 4)})), True)
+>>> P = product_set(finite_set(1, 3), finite_set(2, 4))
+>>> P.contains(Tuple(3, 4)), list(P), P & finite_set((3, 4), (5, 6))
+(True, [(1, 2), (1, 4), (3, 2), (3, 4)], {(3, 4)})
+
+```
+
 ### The order in `srepr`
 
 `srepr` lists the terms and the factors in the order in which they are
@@ -2911,6 +3005,25 @@ E)*(1 + E + exp(2))/2`.
 (Poly(x - pi, x, domain='ZZ[pi]'), Poly(x**2 - sqrt(2), x, domain='EX'))
 >>> Poly(x**2 - 2, x, domain='EX').gcd(Poly(x - sqrt(2), x))
 Poly(x - sqrt(2), x, domain='EX')
+
+```
+
+### The domain of `Poly.monic`
+
+`Poly.monic` divides by the leading coefficient. Over `ZZ` the result is
+over `QQ`, and over a polynomial ring `ZZ[a]` with a leading coefficient
+in `a` over the fraction field `ZZ(a)`, as in SymPy. With a numeric
+leading coefficient the result stays in the polynomial ring: `QQ[a]`
+(`ZZ[a]` for a polynomial which is already monic), the smallest domain of
+the result, in which the algorithms which call `monic` go on working.
+SymPy always goes to the fraction field, `ZZ(a)` (Upabjojr/sympy-extras#75);
+the polynomial is the same, and `==` holds. For SymPy's domain build the
+polynomial over the fraction field first.
+
+```python
+>>> a = Symbol('a')
+>>> Poly(2*x + 2*a, x, domain='ZZ[a]').monic(), Poly(2*x + 2*a, x, domain='ZZ(a)').monic()
+(Poly(x + a, x, domain='QQ[a]'), Poly(x + a, x, domain='ZZ(a)'))
 
 ```
 
@@ -4814,6 +4927,19 @@ An equation with `y` inside an integral is no differential equation in
 0, 1)), x)`, of which only `C1 = -1/2` solves the equation (its
 solutions are `C1*(2*x + 1)`; sympy/sympy#32046 DF3). `dsolve_lie`, and
 so `solve_ode`, return `[]`. A value `y(1)` is a parameter.
+
+### Non-elementary integrals in Riccati solutions
+
+A Riccati equation whose linear equation has a single hyperexponential
+solution `u1` has the general solution with the integral `V` of `W/u1**2`
+(`riccati_ode`); when Risch's algorithm proves `V` not elementary, its
+antiderivative is looked for during a tenth of the time limit only (a
+special function, which the methods that are not heuristic find at once,
+or the unevaluated `Integral`). The heuristic search ran to the time limit
+twice: `y' = y + 2*y**2 + c(x)` of sympy/sympy#32046 DR9 took 65 s under a
+limit of 10 s, it takes 5 s with the same solution. A special-function
+antiderivative found only after a longer search is left as the integral;
+raise `settings.timeout` to find it.
 
 ## Tensors by components (SymPy #32077-#32081)
 

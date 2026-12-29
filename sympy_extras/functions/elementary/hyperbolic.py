@@ -869,7 +869,24 @@ class Atanh(DefinedFunction):
 
 # PORTED FROM SYMPY: sympy/functions/elementary/hyperbolic.py:acoth
 class Acoth(DefinedFunction):
-    """The inverse hyperbolic cotangent, unevaluated (``acoth`` evaluates)."""
+    """The inverse hyperbolic cotangent, unevaluated (``acoth`` evaluates).
+
+    ``acoth(0)`` is ``I*pi/2`` (SymPy's convention), so that ``acoth`` is
+    odd away from 0 only and ``acoth(I*w) = -I*acot(w)`` holds away from
+    ``w = 0`` only: ``acoth`` takes the minus sign, or the factor ``I``, out
+    of an argument known not to be zero, and keeps an argument which may be
+    zero as it is (not SymPy's, which writes ``acoth(1 - 2*x)`` as
+    ``-acoth(2*x - 1)``, ``-I*pi/2`` at ``x = 1/2``).
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import I, Symbol
+    >>> from sympy_extras.functions import acoth
+    >>> x, p = Symbol('x'), Symbol('p', positive=True)
+    >>> acoth(-p), acoth(I*p), acoth(1 - 2*x), acoth(I*x)
+    (-acoth(p), -I*acot(p), acoth(1 - 2*x), acoth(I*x))
+    """
 
     function_name = 'acoth'
     elementary_numeric = True
@@ -908,10 +925,13 @@ class Acoth(DefinedFunction):
         else:
             if isinstance(arg, ComplexInfinity):
                 return Integer(0)
+            # (only for an argument which is not zero: acoth(0) = I*pi/2, so that acoth(I*w) = -I*acot(w) and
+            # acoth(-w) = -acoth(w) fail at w = 0; acoth(1 - 2*x) was -acoth(2*x - 1), -I*pi/2 at x = 1/2, and
+            # acoth(I*(1 - 2*x)) was -I*acot(1 - 2*x); SymPy uses both rules on any argument)
             i_coeff = imaginary_coefficient(arg)
-            if i_coeff is not None:
+            if i_coeff is not None and i_coeff.is_zero is False:
                 return mul(Integer(-1), I, acot(i_coeff))
-            if arg.could_extract_minus_sign():
+            if arg.could_extract_minus_sign() and arg.is_zero is False:
                 return mul(Integer(-1), cls.apply(mul(Integer(-1), arg)))
         if arg.is_zero:
             return pi*I/2

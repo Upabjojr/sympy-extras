@@ -1299,6 +1299,13 @@ class Expr(Basic):
         from .evalf import evalf
         return evalf(self, n, subs)
 
+    def _evalf_form(self, prec: int) -> Optional[Expr]:
+        """An expression of the same value which
+        :func:`~sympy_extras.core.evalf.evalf` evaluates to ``prec`` bits
+        instead of this one (the closed form of a ``Sum``), ``None`` for
+        none."""
+        return None
+
     n = evalf
 
     def round(self, n: Optional[int] = None) -> Expr:

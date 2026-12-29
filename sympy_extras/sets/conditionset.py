@@ -196,6 +196,26 @@ class ConditionSet(Set):
             return false
         return and_(base_cond, holds)
 
+    # PORTED FROM SYMPY: sympy/sets/conditionset.py:ConditionSet._contains (ok_sig, a tuple)
+    def _contains_point(self, other: Tuple) -> Optional[Boolean]:
+        if not isinstance(self._sym, Tuple) or len(self._sym.args) != len(other.args):
+            # an unknown which is a symbol stands for an expression, and a
+            # tuple of another length is no element
+            return false
+        if not all(isinstance(u, Symbol) for u in self._sym.args) \
+                or not all(isinstance(c, Expr) for c in other.args):
+            return None
+        decided = self._base_set.contains(other)
+        base_cond = decided if decided is true or decided is false else Contains(other, self._base_set)
+        if base_cond is false:
+            return false
+        at_point: dict[Basic, Basic] = {u: c for u, c in zip(self._sym.args, other.args)}
+        try:
+            holds = _asked_of_numbers(to_boolean(self._condition._xreplace_evaluated(at_point)))
+        except NonRealComparison:
+            return false
+        return and_(base_cond, holds)
+
     # PORTED FROM SYMPY: sympy/sets/conditionset.py:ConditionSet.as_relational
     def as_relational(self, x: Expr) -> Boolean:
         if not isinstance(self._sym, Symbol):
