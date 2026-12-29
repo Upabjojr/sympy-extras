@@ -10,7 +10,7 @@ from typing import Optional, Sequence, Union
 from pytest import raises
 
 from sympy_extras._numeric import reliable_complex
-from sympy_extras.core import I, Rational, Symbol, pi, sqrt
+from sympy_extras.core import E, I, Rational, Symbol, pi, sqrt
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import diff
 from sympy_extras.functions import atan, exp, log, tan
@@ -169,9 +169,14 @@ def test_rational_constant_solutions() -> None:
     # one transcendental constant at a time
     S = rational_constant_solutions([[R(pi), one]], [R(3*pi - 1)], 2, DE)
     assert S is not None and S.point == (Fraction(3), Fraction(-1))
-    # log(2) and log(3) would need their linear independence over QQ
+    # log(2) and log(3) are linearly independent over QQ (Baker's theorem,
+    # integration round of 2026-12-29: this used to raise
+    # NotImplementedError), log(6) == log(2) + log(3)
+    S = rational_constant_solutions([[R(log(2)), R(log(3))]], [R(log(6))], 2, DE)
+    assert S is not None and S.point == (Fraction(1), Fraction(1)) and S.basis == ()
+    # pi and E: their linear independence over QQ is an open problem
     raises(NotImplementedError, lambda: rational_constant_solutions(
-        [[R(log(2)), R(log(3))]], [R(log(6))], 2, DE))
+        [[R(pi), R(E)]], [R(pi + 1)], 2, DE))
 
 
 def test_factors_over_number_fields() -> None:

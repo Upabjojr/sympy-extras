@@ -1029,7 +1029,7 @@ class DifferentialExtension:
         way around an algebraic extension (e.g., exp(log(x)/2)), it will raise
         NotImplementedError.
         """
-        from .prde import is_log_deriv_k_t_radical
+        from .prde import exp_radical_tangents, is_log_deriv_k_t_radical
         new_extension = False
         restart = False
         expargs = [_arg(i) for i in exps]
@@ -1087,6 +1087,26 @@ class DifferentialExtension:
                     # so we give up at that point.  For example, you can never
                     # handle exp(log(x)/2) because it equals sqrt(x).
 
+                    divide = exp_radical_tangents(arga, argd, self)
+                    if divide:
+                        # a radical through the tangents of the tower
+                        # (sqrt(-1) in the field): exp(2*I*a/m) is a
+                        # rational function of tan(a/m), and tan(a) one of
+                        # tan(a/m) (the multiple-angle formula); restart
+                        # with tan(a/m) in the place of tan(a)
+                        self.newf = _subs(self.newf, list(zip(reversed(self.T),
+                            reversed([f(self.x) for f in self.Tfuncs]))))
+                        y = unique_dummy('y')
+                        reps: dict[Basic, Basic] = {}
+                        for index, m in divide:
+                            a = self.extargs[index - 1]
+                            if a is None:
+                                raise NotImplementedError("a tangent without argument")
+                            reps[tan(a)] = _xrep(expand_trig(tan(mul(Integer(m), y))),
+                                                 {tan(y): tan(mul(a, Rational(1, m)))})
+                        self.newf = _xrep(self.newf, reps)
+                        restart = True
+                        break
                     if const != _ZERO or len(ans) > 1:
                         rad = mul(*[pow(term, mul(power, Rational(1, n))) for term, power in ans])
                         self.newf = _xrep(self.newf, {exp(exparg):
@@ -1222,7 +1242,7 @@ class DifferentialExtension:
         greater than one over the existing extension (e.g. tan(atan(x)/2)
         over QQ(x, atan(x))), it raises NotImplementedError.
         """
-        from .prde import is_log_deriv_k_t_radical_tan
+        from .prde import tangent_terms
         new_extension = False
         # tan(n*g + c) is a rational function of tan(g) for any integer n
         # and constant c (multiple-angle and addition formulas), so the
@@ -1238,7 +1258,7 @@ class DifferentialExtension:
             split.setdefault(g, []).append((ti, c))
         for g, others in integer_powers(list(split)):
             ga, gd = frac_in(g, self.t)
-            A = is_log_deriv_k_t_radical_tan(ga, gd, self)
+            A = tangent_terms(ga, gd, self)
             tang: Expr
             if A is None:
                 darg = self._darg(ga, gd)
@@ -1249,25 +1269,19 @@ class DifferentialExtension:
                 tang = self.t
                 new_extension = True
             else:
-                ans, u, n, const = A
+                # tan(g) == tan(Sum(ri*theta_i) + const), where each
+                # tan(theta_i) is in the field (a tangent generator, the
+                # argument of an arc-tangent generator, or, with sqrt(-1) in
+                # the field, -I*(u - 1)/(u + 1) for an exponential u)
+                terms, const = A
+                n = 1
+                for _, r in terms:
+                    n = integer_lcm(n, r.denominator)
                 if n != 1:
                     raise NotImplementedError("Cannot integrate over "
                         "algebraic extensions (tan(%s) is algebraic of "
                         "degree %s over the tower)." % (g, n))
-                # tan(g) == tan(u + const) where u == Sum(ri*termi) with
-                # integer ri; each termi is either the argument of a
-                # tangent generator (tan(termi) is that generator) or an
-                # arc-tangent generator (tan(termi) is its argument).
-                tanterms: list[tuple[Expr, Expr]] = []
-                for term, r in ans:
-                    if isinstance(term, Symbol) and term in self.T:
-                        found = self.extargs[self.T.index(term) - 1]
-                        if found is None:
-                            raise NotImplementedError("a tangent of a generator without argument")
-                        tanterms.append((found, r))
-                    else:
-                        tanterms.append((self.T[self.extargs.index(term) + 1], r))
-                tang = self._tan_combination(tanterms, const)
+                tang = self._tan_combination([(value, Integer(r.numerator)) for value, r in terms], const)
             for gi, p in others:
                 for tanatom, c in split[gi]:
                     self.newf = _xrep(self.newf,

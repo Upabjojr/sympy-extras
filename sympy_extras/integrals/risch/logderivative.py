@@ -74,12 +74,15 @@ Behaviour decisions
   them (``y`` an integer) the answer may differ, as in the rest of the
   Risch algorithm (``ConstantSystem`` divides by expressions in them).
 * Numerical constants are written in a basis over ``QQ`` only when that
-  is a theorem: ``I`` and the square roots of the integers exactly, and a
-  single transcendental number (``pi``, ``E``, ``exp(q)``, ``log(q)`` for a
-  rational ``q``).  An equation which needs the ``QQ``-linear independence
-  of the powers of two such numbers (``log(2)`` and ``log(4)`` are
-  dependent, ``pi`` and ``E`` are not known to be independent) raises
-  ``NotImplementedError``.
+  is a theorem (:mod:`~sympy_extras.integrals.risch.constants`): ``I``
+  and the square roots of the integers exactly; the exponentials of
+  algebraic numbers (Lindemann--Weierstrass); ``pi`` and the logarithms
+  of rational numbers, in linear forms (Baker's theorem: ``log(2)``,
+  ``log(3)`` and ``pi`` are linearly independent over the algebraic
+  numbers, ``log(4) == 2*log(2)``); the powers of one transcendental
+  number.  An equation which needs more (``pi`` and ``E``, whose linear
+  independence over ``QQ`` is an open problem, Euler's constant, not
+  known to be irrational) raises ``NotImplementedError``.
 
 This module is original code (no part of it is ported from SymPy).
 
@@ -116,12 +119,11 @@ from fractions import Fraction
 from typing import Final, Optional, Sequence
 
 from sympy_extras.core.expr import Expr
-from sympy_extras.core.numbers import E, I, ImaginaryUnit, Integer, Rational, pi
+from sympy_extras.core.numbers import I, ImaginaryUnit, Integer
 from sympy_extras.core.power import Pow
-from sympy_extras.core.symbol import Symbol
-from sympy_extras.functions.elementary.exponential import Exp, Log
 from .polymatrix import FieldMatrix
 from .risch import (DecrementLevel, DifferentialExtension, derivation, frac_in, splitfactor, unique_dummy)
+from .constants import is_algebraic_generator, normalize_constants, rational_equations as _rational_equations
 from .tower import RationalFunction, TowerPoly
 
 __all__ = ['QAffine', 'rational_equations', 'rational_constant_solutions', 'field_constants', 'irreducible_factors',
@@ -259,44 +261,24 @@ def _q_solve(equations: Sequence[tuple[Sequence[Fraction], Fraction]], n: int) -
 def _is_algebraic(g: Expr) -> bool:
     """``I`` or the square root of an integer: the algebraic generators of
     the field (see :mod:`~sympy_extras.integrals.risch.tower`)."""
-    return isinstance(g, ImaginaryUnit) or (isinstance(g, Pow) and isinstance(g.base, Integer)
-        and g.exp == Rational(1, 2))
-
-
-def _is_generic(g: Expr) -> bool:
-    """A parameter: a symbol not known to be rational."""
-    return isinstance(g, Symbol) and g.is_rational is not True
-
-
-def _known_transcendental(g: Expr) -> bool:
-    """A number known to be transcendental (Lindemann--Weierstrass):
-    ``pi``, ``E``, ``exp(q)`` and ``log(q)`` for rational ``q`` (``q != 0``,
-    resp. ``q > 0``, ``q != 1``)."""
-    if g == pi or g == E:
-        return True
-    if isinstance(g, Exp) and isinstance(g.args[0], Rational):
-        return g.args[0] != Integer(0)
-    if isinstance(g, Log) and isinstance(g.args[0], Rational):
-        a = g.args[0]
-        return isinstance(a, Rational) and a.p > 0 and a != Integer(1)
-    return False
-
-
-def _monomial_key(e: RationalFunction, m: tuple[int, ...]) -> frozenset[tuple[Expr, int]]:
-    return frozenset((e.gens[i], k) for i, k in enumerate(m) if k)
+    return is_algebraic_generator(g)
 
 
 def rational_equations(row: Sequence[RationalFunction], rhs: RationalFunction
                        ) -> list[tuple[list[Fraction], Fraction]]:
     """The equations over ``QQ`` equivalent to ``Sum(row[j]*c_j) == rhs``
     for rational ``c_j``, the entries constants: the coefficients of the
-    monomials of the constants once the denominators are cleared.
+    monomials of the constants once the denominators are cleared and the
+    numerical constants written in the normal form of
+    :mod:`~sympy_extras.integrals.risch.constants`.
 
     The monomials in the parameters, ``I`` and the square roots of the
     integers are independent over ``QQ`` (the parameters are generic); the
-    powers of a single known transcendental number too.  An equation whose
-    splitting needs the independence of the powers of two numerical
-    constants raises ``NotImplementedError``.
+    numerical constants are split where a theorem proves the linear
+    independence of their monomials (Lindemann--Weierstrass for the
+    exponentials of algebraic numbers, Baker for ``pi`` and the logarithms
+    of rational numbers); otherwise ``NotImplementedError`` is raised
+    (see :func:`~sympy_extras.integrals.risch.constants.independence_obstacle`).
 
     >>> from sympy_extras.core import symbols, sqrt
     >>> from sympy_extras.integrals.risch.tower import RationalFunction
@@ -306,39 +288,7 @@ def rational_equations(row: Sequence[RationalFunction], rhs: RationalFunction
     >>> sorted(rational_equations([R(1 + y), R(sqrt(2))], R(3 + 2*y)))
     [([Fraction(0, 1), Fraction(1, 1)], Fraction(0, 1)), ([Fraction(1, 1), Fraction(0, 1)], Fraction(2, 1)), ([Fraction(1, 1), Fraction(0, 1)], Fraction(3, 1))]
     """
-    n = len(row)
-    entries = list(row) + [rhs]
-    D = _ONE
-    for e in entries:
-        if e.is_zero:
-            continue
-        s = e*D
-        if not s.denominator().is_rational:
-            D = D*s.denominator()
-    groups: dict[frozenset[tuple[Expr, int]], list[Fraction]] = {}
-    for j, e in enumerate(entries):
-        if e.is_zero:
-            continue
-        s = e*D
-        den = s.denominator()
-        dq = den.as_fraction()
-        if dq is None:
-            raise NotImplementedError('a common denominator of the constants was not found')
-        for m, c in s.numer.terms.items():
-            key = _monomial_key(s, m)
-            vec = groups.get(key)
-            if vec is None:
-                vec = [Fraction(0)]*(n + 1)
-                groups[key] = vec
-            vec[j] += Fraction(c)/dq
-    kernel_parts = {frozenset((g, k) for g, k in key if not (_is_generic(g) or _is_algebraic(g)))
-                    for key, vec in groups.items() if any(vec)}
-    if len(kernel_parts) > 1:
-        kernels = {g for part in kernel_parts for g, _ in part}
-        if len(kernels) != 1 or not _known_transcendental(next(iter(kernels))):
-            raise NotImplementedError('Deciding whether the constants %s are linearly independent over QQ '
-                'is not implemented.' % ', '.join(sorted(str(g) for g in kernels)))
-    return [(vec[:n], vec[n]) for vec in groups.values() if any(vec)]
+    return _rational_equations(row, rhs)
 
 
 def rational_constant_solutions(rows: Sequence[Sequence[RationalFunction]], rhs: Sequence[RationalFunction],
@@ -371,8 +321,13 @@ def rational_constant_solutions(rows: Sequence[Sequence[RationalFunction]], rhs:
         return QAffine.full(n)
     if n == 0:
         return QAffine.full(0) if all(v.is_zero for v in rhs) else None
-    A = FieldMatrix.from_rows([list(r) for r in rows], cols=n)
-    u = FieldMatrix.column(list(rhs))
+    # the numerical constants in their normal form (log(4) is 2*log(2),
+    # E is exp(1/2)**2 next to exp(1/2)), so that the elimination does not
+    # divide by a hidden zero
+    flat = normalize_constants([e for r in rows for e in r] + list(rhs), DE.T)
+    normal_rows = [flat[i*n:(i + 1)*n] for i in range(len(rows))]
+    A = FieldMatrix.from_rows(normal_rows, cols=n)
+    u = FieldMatrix.column(flat[len(rows)*n:])
     from .prde import constant_system
     B, v = constant_system(A, u, DE)
     if any(e.has(*DE.T) for e in v):
@@ -436,15 +391,19 @@ def irreducible_factors(p: TowerPoly, DE: DifferentialExtension, algebraic: Sequ
         try:
             _, factors = ext_factor_list_expr(expand(numer), (), list(algebraic))
         except CoercionFailed as e:
-            raise NotImplementedError('the factorization over QQ(%s) failed: %s' % (
-                ', '.join(str(a) for a in algebraic), e))
+            # (the callers pass the algebraic numbers of the field, see
+            # field_constants(): an algebraic number of p outside
+            # QQ(algebraic), or one which is not I or a square root)
+            raise NotImplementedError('the factorization of %s over QQ(%s) failed: %s' % (
+                p, ', '.join(str(a) for a in algebraic), e))
     else:
         from sympy_extras.polys.polytools import factor_list
         _, found = factor_list(numer)
         factors = []
         for g, kk in found:
             if not isinstance(kk, Integer):
-                raise NotImplementedError('the factorization of %s failed' % (p,))
+                # (factor_list() gives Integer multiplicities)
+                raise TypeError('the multiplicity %s of the factor %s is not an integer' % (kk, g))
             factors.append((g, kk.p))
     out: list[tuple[TowerPoly, int]] = []
     for g, k in factors:
@@ -458,7 +417,11 @@ def irreducible_factors(p: TowerPoly, DE: DifferentialExtension, algebraic: Sequ
     for q, k in out:
         check = check*q**k
     if check != p.monic():
-        raise NotImplementedError('the factorization of %s over the tower failed' % (p,))
+        # a consistency check: the factors over QQ(algebraic) of the
+        # numerator, with the constants of the coefficients as variables,
+        # multiply to the monic p
+        raise NotImplementedError('the factorization of %s over the tower failed: the product of the factors %s '
+                                  'is not the polynomial' % (p, [q.as_expr() for q, _ in out]))
     return out
 
 
@@ -473,6 +436,8 @@ def field_factors(e: Expr) -> tuple[Expr, list[tuple[Expr, Expr]]]:
     >>> x = symbols('x')
     >>> field_factors(x**2 + 2*I*x - 1)
     (1, [(x + I, 2)])
+    >>> field_factors(2*x**2 - 2)
+    (2, [(x - 1, 1), (x + 1, 1)])
     """
     from sympy_extras.core.function import expand
     from sympy_extras.polys.numberfieldpolys import ext_factor_list_expr
@@ -481,6 +446,12 @@ def field_factors(e: Expr) -> tuple[Expr, list[tuple[Expr, Expr]]]:
     for a in e.atoms(ImaginaryUnit, Pow):
         if isinstance(a, Expr) and _is_algebraic(a):
             atoms.add(a)
+    if not atoms:
+        # over QQ (the number field layer refuses a field without an
+        # algebraic number: "no algebraic coefficients")
+        from sympy_extras.polys.polytools import factor_list
+        c, found = factor_list(e)
+        return c, list(found)
     try:
         c, factors = ext_factor_list_expr(expand(e), (), sorted(atoms, key=str))
     except CoercionFailed as error:
