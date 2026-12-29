@@ -113,6 +113,7 @@ function (see AGENTS.md).
 | [Exponentials of slowly diverging exponents in a series](#exponentials-of-slowly-diverging-exponents-in-a-series) | `x**c*exp(r)` expanded; the function itself when slower than every power | none |
 | [Branches, signs and symbolic exponents in series](#branches-signs-and-symbolic-exponents-in-series) | the side of the cut from the next term; `sign(z) = z/abs(z)` expanded; a negative symbol taken as plain; the remainder `x**(n + m*e)` of a symbolic power | none |
 | [Parameters in the Risch algorithm](#parameters-in-the-risch-algorithm) | generic: transcendental over the rationals | substitute the value first |
+| [Parameters on a general curve](#parameters-on-a-general-curve) | generic values; no logarithmic part (undecided) | substitute the value first |
 | [Systems of linear recurrences](#systems-of-linear-recurrences) | free values below the highest shifts which no constraint fixes; cases where the structure changes, `None` if one is not solved | give `init` |
 | [Recurrences in two indices](#recurrences-in-two-indices) | hold for `n, k >= 0`; generalised binomials, Karr's sums | none |
 | [Struve, Kelvin, Whittaker and parabolic cylinder functions](#struve-kelvin-whittaker-and-parabolic-cylinder-functions) | mpmath's names and branches; half-integer Struve orders evaluated; `pcfu` is a `pcfd` | `rewrite`, `expand_func` |
@@ -2464,6 +2465,49 @@ integrand), `tan(g)` may be a rational function of the exponentials of the
 tower (`tan(x/2) == -I*(exp(I*x) - 1)/(exp(I*x) + 1)`), and `exp(I*x)`
 one of `tan(x/2)` but not of `tan(x)`: the tower is then rebuilt with
 `tan(x/2)` in the place of `tan(x)` rather than refused as algebraic.
+
+### Parameters on a general curve
+
+Trager's algorithm on the curve of several or nested radicals
+(`sympy_extras.integrals.curves`, integration round, task T2) takes
+parameters as constants: the field of constants is that of the rational
+functions of the parameters, so the answers hold for generic values of the
+parameters, all but those where a polynomial in them vanishes, as in
+`trager.py` and the Risch algorithm. The elementary part of the Hermite
+reduction is an antiderivative wherever it is defined (`1/a` below fails at
+`a = 0` only); an integral is proved not elementary by Trager's criterion at
+infinity or when what is left is a nonzero differential of the first kind,
+and these verdicts can fail at the special values (`(x**2 - a)**(1/3)` is
+`x**(2/3)` at `a = 0`). The logarithmic part is not computed with
+parameters (its residues are algebraic over the parameters). On a curve
+without parameters and with one pole which moves with them, Trager's
+torsion test runs at two specialisations of the parameters (each within
+the time limit of the package): a divisor of the residues which is not
+torsion there proves the integral not elementary for generic values
+(`1/((x - a)*(x**3 + 1)**(1/3))`, from `a = 2`); otherwise the integral is
+undecided (`None`) and `curve_reduce` returns what is left. A
+radical of the parameters alone, or a curve whose constants are larger
+than the field of the parameters (`sqrt(a*x**2)`), is refused. Substitute
+the value first to integrate at one value.
+
+```python
+>>> from sympy_extras.core import Rational
+>>> from sympy_extras.functions import sqrt
+>>> from sympy_extras.integrals.curves import (curve_antiderivative, curve_reduce,
+...     is_nonelementary_on_curve)
+>>> a = symbols('a')
+>>> curve_antiderivative(1/(sqrt(x + a) + sqrt(x - a)), x)
+(a*sqrt(-a + x) + a*sqrt(a + x) - x*sqrt(-a + x) + x*sqrt(a + x))/(3*a)
+>>> is_nonelementary_on_curve((x**2 - a)**Rational(1, 3), x)
+True
+>>> curve_reduce((x**3 + a)**Rational(1, 3)/x**2, x)
+(-(a + x**3)**(1/3)/x, x/(a + x**3)**(2/3))
+>>> is_nonelementary_on_curve((x**3 + a)**Rational(1, 3)/x**2, x) is None
+True
+>>> is_nonelementary_on_curve(1/((x - a)*(x**3 + 1)**Rational(1, 3)), x)
+True
+
+```
 
 ### The range of a Meijer G representation
 

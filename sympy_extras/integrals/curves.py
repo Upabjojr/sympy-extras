@@ -42,7 +42,8 @@ independent), and integrated by the three steps of Trager's algorithm
    = \sum_P c_{jP} P` (`c_{jP}` the coordinates of the residues, made
    integral by a common denominator `m_j`), each of degree zero and
    defined over `K`.
-3. **The logarithmic part.** For `n = 1, 2, \ldots` up to a bound, a
+3. **The logarithmic part.** For `n = 1` and then the divisors `n` of a
+   bound `B` on the order of the torsion of the Jacobian over `K`, a
    function `u_j` with divisor `n \delta_j` is sought as `u_j =
    N/\prod_G G^{k_G}`, `N = \sum_i N_i w_i` with polynomial `N_i` over
    `K` of degree at most `\deg \prod G^{k_G} - k_i` (no pole at infinity,
@@ -53,10 +54,17 @@ independent), and integrated by the three steps of Trager's algorithm
    being zero. Then `\int h = \sum_j \beta_j/(n_j m_j) \log u_j` exactly
    when `h - \sum_j \beta_j/(n_j m_j)\, u_j'/u_j = 0` in the field; a
    nonzero difference proves the integral **not elementary** (Liouville's
-   theorem in Trager's form), and a divisor not found torsion within the
-   bound leaves the question undecided (Trager settles it by reducing
-   the curve modulo primes; the bound is Mazur's for a curve of genus
-   one over the rationals and a heuristic beyond).
+   theorem in Trager's form). The bound `B` is Trager's torsion test
+   ([Trager]_, chapter 6) by reduction modulo primes
+   (:mod:`sympy_extras.integrals.curves_torsion`): at a prime of good
+   reduction with a prime of degree one of `K` above it, the reduction
+   is injective on the torsion prime to `p`, so the order of a torsion
+   divisor divides the class number `\#J(\mathbb{F}_p)` but for its
+   `p`-part, and two or three good primes bound it. A divisor with no
+   principal multiple up to `B` is not torsion, which proves the
+   integral **not elementary**; when no two good primes are found
+   within the limits, the multiples up to :data:`TORSION_BOUND` are
+   tried and a divisor not found torsion leaves the question undecided.
 
 The minimal polynomial `F` is read off the powers of `y` in the monomial
 basis `\prod g_i^{e_i}` of the algebra of the radicals (the relation of
@@ -111,7 +119,7 @@ from __future__ import annotations
 import random
 from fractions import Fraction
 from math import gcd, lcm
-from typing import Final, Optional
+from typing import Final, Optional, TypeVar
 
 from sympy_extras.core.add import add
 from sympy_extras.core.basic import Basic
@@ -121,8 +129,11 @@ from sympy_extras.core.numbers import Integer, Rational
 from sympy_extras.core.power import Pow, pow
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import log
+from sympy_extras.integrals.curves_torsion import genus_of_orders, torsion_bound
+from sympy_extras.ntheory.factor_ import factorint
 from sympy_extras.polys import densearith, densebasic, densetools
 from sympy_extras.polys.domains.algebraicfield import AlgebraicField
+from sympy_extras.polys.domains.domain import Domain
 from sympy_extras.polys.domains.fractionfield import FracElement, FractionField
 from sympy_extras.polys.domains.polynomialring import PolynomialRing
 from sympy_extras.polys.domains.rationalfield import QQ
@@ -142,12 +153,17 @@ from .logsums import expression_sum, rootsum_choice, rootsum_form, trace_of_frac
 __all__ = ['curve_antiderivative', 'curve_reduce', 'is_nonelementary_on_curve', 'integrate_on_curve',
            'AlgebraicIntegrand', 'CurveIntegral', 'TORSION_BOUND', 'RESIDUE_FIELD_DEGREE']
 
-#: the multiples of a residue divisor tried before giving up (Mazur's
-#: bound for a curve of genus one over the rationals)
+#: the multiples of a residue divisor tried before giving up when the
+#: reduction modulo primes gives no bound on the torsion (Mazur's bound
+#: for a curve of genus one over the rationals)
 TORSION_BOUND: Final = 12
 
 #: the degree beyond which the field of the residues is not built
 RESIDUE_FIELD_DEGREE: Final = 24
+
+#: the coefficients of the generic parts of the algorithm (the rationals
+#: and number fields, or the rational functions of the parameters)
+T = TypeVar('T')
 
 #: the exponents of a monomial in the radicals
 Monomial = tuple[int, ...]
@@ -609,9 +625,9 @@ def _element_expr(e: Element[Number], x: Symbol, y: Symbol) -> Expr:
     return cancel(add(*terms)) if terms else Integer(0)
 
 
-def _substituted(p: KPoly, A: KPoly, B: KPoly, d: int, K: AlgebraicField) -> KPoly:
+def _substituted(p: list[T], A: list[T], B: list[T], d: int, K: Domain[T]) -> list[T]:
     """`B^d p(A/B)` for `d \\ge \\deg p`."""
-    total: KPoly = []
+    total: list[T] = []
     n = len(p) - 1
     for i, c in enumerate(p):
         if c:
@@ -725,8 +741,8 @@ class _Reduced:
         self.D: Final[KPoly] = D
 
 
-def _coordinates_over_common_denominator(E: FunctionField[Number], e: Element[Number], basis: list[Element[Number]]
-                                         ) -> tuple[list[KPoly], KPoly]:
+def _coordinates_over_common_denominator(E: FunctionField[T], e: Element[T], basis: list[Element[T]]
+                                         ) -> tuple[list[list[T]], list[T]]:
     """``(A, D)`` with ``e = sum(A_i w_i)/D``, ``A_i`` and ``D`` polynomials,
     ``D`` monic and coprime to the ``A_i`` together."""
     R = E.R
@@ -735,7 +751,7 @@ def _coordinates_over_common_denominator(E: FunctionField[Number], e: Element[Nu
     D = R.one
     for c in coordinates:
         D = R.lcm(D, c.denom)
-    A: list[KPoly] = [R.mul(c.numer, R.exquo(D, c.denom)) for c in coordinates]
+    A: list[list[T]] = [R.mul(c.numer, R.exquo(D, c.denom)) for c in coordinates]
     content = D
     for a in A:
         content = R.gcd(content, a)
@@ -743,18 +759,18 @@ def _coordinates_over_common_denominator(E: FunctionField[Number], e: Element[Nu
         A = [R.exquo(a, content) for a in A]
         D = R.exquo(D, content)
     lc = D[0]
-    if lc != K.one:
+    if not K.is_one(lc):
         inverse = [K.quo(K.one, lc)]
         A = [R.mul(a, inverse) for a in A]
         D = R.mul(D, inverse)
     return A, D
 
 
-def _degree(p: KPoly) -> int:
+def _degree(p: list[T]) -> int:
     return densebasic.dup_degree(p) if p else -1
 
 
-def _derivative_matrix(E: FunctionField[Number], basis: list[Element[Number]]) -> tuple[KPoly, list[list[KPoly]]]:
+def _derivative_matrix(E: FunctionField[T], basis: list[Element[T]]) -> tuple[list[T], list[list[list[T]]]]:
     """``(e, M)`` with `e W' = M W`, `e` a polynomial and `M` a polynomial
     matrix."""
     R = E.R
@@ -769,6 +785,15 @@ def _derivative_matrix(E: FunctionField[Number], basis: list[Element[Number]]) -
 
 def _hermite_reduce(E: FunctionField[Number], basis: list[Element[Number]], f: Element[Number]) -> _Reduced:
     """Trager's Hermite reduction of ``f`` in the integral ``basis``."""
+    g, A, D = _hermite_steps(E, basis, f)
+    return _Reduced(g, A, D)
+
+
+def _hermite_steps(E: FunctionField[T], basis: list[Element[T]], f: Element[T]
+                  ) -> tuple[Element[T], list[list[T]], list[T]]:
+    """Trager's Hermite reduction of ``f`` in the integral ``basis`` over
+    any field of constants: ``(g, A, D)`` with `f = g' + \\sum_i A_i
+    w_i/D`, `D` squarefree (monic, coprime to the `A_i` together)."""
     R = E.R
     Kx = E.Kx
     K = E.K
@@ -807,10 +832,10 @@ def _hermite_reduce(E: FunctionField[Number], basis: list[Element[Number]], f: E
         g = g + term
         remainder = _combination(E, A, D, basis) - term.derivative()
         A, D = _coordinates_over_common_denominator(E, remainder, basis)
-    return _Reduced(g, A, D)
+    return g, A, D
 
 
-def _combination(E: FunctionField[Number], A: list[KPoly], D: KPoly, basis: list[Element[Number]]) -> Element[Number]:
+def _combination(E: FunctionField[T], A: list[list[T]], D: list[T], basis: list[Element[T]]) -> Element[T]:
     Kx = E.Kx
     total = E.zero()
     for a, w in zip(A, basis):
@@ -819,8 +844,8 @@ def _combination(E: FunctionField[Number], A: list[KPoly], D: KPoly, basis: list
     return total
 
 
-def _solve_modulo(Phi: list[list[KPoly]], A: list[KPoly], V: KPoly, R: PolynomialRing[Number],
-                  Kx: FractionField[Number]) -> list[KPoly]:
+def _solve_modulo(Phi: list[list[list[T]]], A: list[list[T]], V: list[T], R: PolynomialRing[T],
+                  Kx: FractionField[T]) -> list[list[T]]:
     """``b`` with ``b Phi = A`` modulo ``V`` (`\\det \\Phi` invertible
     modulo `V`, Trager's theorem for an integral basis)."""
     n = len(A)
@@ -830,7 +855,7 @@ def _solve_modulo(Phi: list[list[KPoly]], A: list[KPoly], V: KPoly, R: Polynomia
         inverse = dup_invert(det, V, R.ground)
     except ValueError:
         raise ValueError("the Hermite reduction step has no solution: not an integral basis") from None
-    b: list[KPoly] = []
+    b: list[list[T]] = []
     for j in range(n):
         total = R.zero
         for i in range(n):
@@ -1339,9 +1364,19 @@ def integrate_on_curve(f: ExprLike, x: Symbol, logarithms: bool = True) -> Curve
     logs: list[_LogTerm] = []
     undecided = False
     precision: dict[FactorKey, int] = {}
+    # the multiples tried: 1 first, then the divisors of the bound on the
+    # order of the torsion of J(K) from the reduction modulo good primes
+    # (computed when a divisor is not principal), the fixed bound when
+    # no good prime is found
+    bound: Optional[int] = None
+    bound_known = False
     for j in range(len(divisors)):
         found: Optional[tuple[Element[Number], KPoly]] = None
-        for n in range(1, TORSION_BOUND + 1):
+        multiples = [1]
+        k = 0
+        while k < len(multiples):
+            n = multiples[k]
+            k += 1
             # the branches known far enough for the vanishing conditions of
             # this multiple (the places recomputed when the precision grows:
             # their order may change, so the residues are taken again)
@@ -1355,8 +1390,17 @@ def integrate_on_curve(f: ExprLike, x: Symbol, logarithms: bool = True) -> Curve
             if found is not None:
                 logs.append(_LogTerm(beta, n, m, found[0], found[1]))
                 break
-        if found is None:
+            if k == len(multiples) and n == 1:
+                if not bound_known:
+                    bound = _torsion_bound(integrand, orders, K)
+                    bound_known = True
+                multiples.extend(_multiples_after_one(bound))
+        if found is None and bound is None:
             undecided = True
+        # otherwise no multiple of the divisor up to the bound B on the
+        # order of the torsion is principal: the divisor is not torsion and
+        # the integral is not elementary (Trager's theorem); the exact check
+        # below then leaves a nonzero remainder
     # the exact check: h - sum beta/(n m) u'/u
     Kz = E_K.Kx
     h_K = _embedded(remainder, E_K)
@@ -1369,6 +1413,33 @@ def integrate_on_curve(f: ExprLike, x: Symbol, logarithms: bool = True) -> Curve
     if undecided:
         return CurveIntegral(integrand, T, reduced, logs, K, None, h_K)
     return CurveIntegral(integrand, T, reduced, logs, K, True, h_K)
+
+
+def _torsion_bound(integrand: AlgebraicIntegrand, orders: list[int], K: AlgebraicField) -> Optional[int]:
+    """A multiple of the order of every torsion point of the Jacobian of
+    the curve over the field of the residues ``K``, from the reductions
+    modulo good primes (:func:`sympy_extras.integrals.curves_torsion.torsion_bound`;
+    ``orders`` the pole orders at infinity of the basis normal there, which
+    give the genus), or ``None`` when the field of constants of the curve
+    is larger than the rationals or fewer than two good primes are found."""
+    genus = genus_of_orders(orders)
+    if genus is None:
+        return None
+    curve = [[c[0] if c else Fraction(0) for c in p] for p in integrand.curve_coefficients]
+    return torsion_bound(curve, genus, list(K.minpoly) if K.degree > 1 else None)
+
+
+def _multiples_after_one(bound: Optional[int]) -> list[int]:
+    """The multiples of a residue divisor tried after `1`: the divisors of
+    the bound on the order of the torsion (the divisor is not torsion when
+    none is principal), `2, \\ldots,` :data:`TORSION_BOUND` without a bound
+    (the search then decides nothing when it fails)."""
+    if bound is None:
+        return list(range(2, TORSION_BOUND + 1))
+    divisors = [1]
+    for prime, exponent in factorint(bound).items():
+        divisors = [d * prime**e for d in divisors for e in range(exponent + 1)]
+    return sorted(d for d in divisors if d > 1)
 
 
 def _divisors(T: _Transformed, basis: list[Element[Number]], reduced: _Reduced, K: AlgebraicField,
@@ -1452,6 +1523,11 @@ def _regular_integer(integrand: AlgebraicIntegrand) -> int:
 
 # The public functions
 
+def _has_parameters(f: ExprLike, x: Symbol) -> bool:
+    """Whether ``f`` has symbols other than ``x``."""
+    return bool(to_expr(f).free_symbols - {x})
+
+
 def curve_reduce(f: ExprLike, x: Symbol, rootsum: Optional[bool] = None) -> Optional[tuple[Expr, Expr]]:
     """``(F, h)`` with ``f == F' + h``: the elementary part of the integral
     of the algebraic function ``f`` on the curve of its radicals and the
@@ -1469,10 +1545,24 @@ def curve_reduce(f: ExprLike, x: Symbol, rootsum: Optional[bool] = None) -> Opti
     (-log((x**3 - 2*sqrt(1 - x**3) - 2)/(2*x**3))/3, 0)
     >>> curve_reduce(x/sqrt(1 - x**3), x)
     (-2*sqrt(1 - x**3)/x, 2*sqrt(1 - x**3)/(x**5 - x**2))
+
+    With parameters (symbols other than ``x``) the field of constants is
+    that of the rational functions of the parameters and the logarithmic
+    part is not computed: ``F`` is the elementary part of the Hermite
+    reduction, valid for generic values of the parameters
+    (:mod:`sympy_extras.integrals.curves_parametric`).
+
+    >>> from sympy_extras.core import Rational
+    >>> a = symbols('a')
+    >>> curve_reduce((x**3 + a)**Rational(1, 3)/x**2, x)
+    (-(a + x**3)**(1/3)/x, x/(a + x**3)**(2/3))
     """
     if rootsum is not None:
         with rootsum_form(rootsum):
             return curve_reduce(f, x)
+    if _has_parameters(f, x):
+        from .curves_parametric import parametric_curve_reduce
+        return parametric_curve_reduce(f, x)
     try:
         result = integrate_on_curve(f, x)
         return result.elementary_part(), result.remainder_expr()
@@ -1493,10 +1583,21 @@ def curve_antiderivative(f: ExprLike, x: Symbol, rootsum: Optional[bool] = None)
     >>> x = symbols('x')
     >>> curve_antiderivative(1/(x*sqrt(1 - x**3)), x)
     -log((x**3 - 2*sqrt(1 - x**3) - 2)/(2*x**3))/3
+
+    With parameters, an antiderivative only when the Hermite reduction
+    leaves nothing to integrate (valid for the values of the parameters
+    at which it is defined):
+
+    >>> a = symbols('a')
+    >>> curve_antiderivative(1/(sqrt(x + a) + sqrt(x - a)), x)
+    (a*sqrt(-a + x) + a*sqrt(a + x) - x*sqrt(-a + x) + x*sqrt(a + x))/(3*a)
     """
     if rootsum is not None:
         with rootsum_form(rootsum):
             return curve_antiderivative(f, x)
+    if _has_parameters(f, x):
+        from .curves_parametric import parametric_curve_antiderivative
+        return parametric_curve_antiderivative(f, x)
     try:
         result = integrate_on_curve(f, x)
         if result.nonelementary is not False or result.remainder is not None:
@@ -1519,7 +1620,24 @@ def is_nonelementary_on_curve(f: ExprLike, x: Symbol) -> Optional[bool]:
     >>> x = symbols('x')
     >>> is_nonelementary_on_curve(x/sqrt(1 - x**3), x)
     True
+
+    With parameters the verdict is for generic values of the parameters:
+    ``True`` by the criterion at infinity, a nonzero differential of the
+    first kind, or (on a curve without parameters) a divisor of the
+    residues not torsion at a specialisation of the parameters; ``None``
+    otherwise when residues are left (the logarithmic part is not computed
+    with parameters).
+
+    >>> from sympy_extras.core import Rational
+    >>> a = symbols('a')
+    >>> is_nonelementary_on_curve((x**2 - a)**Rational(1, 3), x)
+    True
+    >>> is_nonelementary_on_curve(1/((x - a)*(x**3 + 1)**Rational(1, 3)), x)
+    True
     """
+    if _has_parameters(f, x):
+        from .curves_parametric import is_nonelementary_on_parametric_curve
+        return is_nonelementary_on_parametric_curve(f, x)
     try:
         result = integrate_on_curve(f, x)
     except ValueError:

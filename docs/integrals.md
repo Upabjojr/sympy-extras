@@ -1253,14 +1253,26 @@ representative of every class of conjugate places, the denominator
 factored over the field of the residues once that field, the splitting
 field of their minimal polynomials, is built exactly). A basis of the
 residues over the rationals gives the divisors `delta_j`; for each, the
-multiples `n delta_j` with `n` up to twelve (Mazur's bound for a curve
-of genus one over the rationals, a heuristic beyond) are tested for
-being the divisor of a function `u = N/den` with `N` in the integral
-basis of bounded degrees, the vanishing orders imposed on the Puiseux
-expansions as linear equations over the rationals. The logarithms found
-must account for `h` exactly in the field, else the integral is proved
-not elementary (a divisor not found torsion within the bound leaves the
-question open). The answer is written back in `x` and the original
+multiples `n delta_j` are tested for being the divisor of a function
+`u = N/den` with `N` in the integral basis of bounded degrees, the
+vanishing orders imposed on the Puiseux expansions as linear equations
+over the rationals. The multiples tried are `1` and then the divisors
+of a bound `B` on the order of the torsion of the Jacobian over the
+field `K` of the residues, Trager's test by reduction modulo primes
+(`sympy_extras.integrals.curves_torsion`): at a good prime `p` (larger
+than the degree in `y`, the reduction of the same genus with the
+constants `F_p`, a prime of degree one of `K` above `p`) the reduction is
+injective on the torsion of order prime to `p` (Katz), so the order
+divides `#J(F_p)`, the value at `1` of the numerator of the zeta function
+of the reduced curve, counted from its places of degree one over
+`F_p, ..., F_p**g` (the fibres of the integral closure above the
+singular points); two or three good primes give `B`. A divisor none of
+whose multiples up to `B` is principal is not torsion and the integral
+is proved not elementary; without two good primes within the limits
+(`p**g` at most 40000) the multiples up to twelve are tried and a failure
+leaves the question open. The logarithms found must account for `h`
+exactly in the field, else the integral is proved not elementary (what
+is left is a differential of the first kind). The answer is written back in `x` and the original
 radicals through the monomial basis of the radicals, and
 `indefinite_integral` checks it by differentiation as every candidate.
 `trager_antiderivative`, `trager_reduce` and `is_nonelementary_algebraic`
@@ -1278,12 +1290,42 @@ examples below are native.
 -log((x**3 - 2*sqrt(1 - x**3) - 2)/(2*x**3))/3
 >>> is_nonelementary_on_curve(x/sqrt(1 - x**3), x)
 True
+>>> from sympy_extras.core import Rational
+>>> is_nonelementary_on_curve(1/((x - 2)*(x**3 + 1)**Rational(1, 3)), x)
+True
 
 ```
 
-Parameters are not supported on a general curve (the number fields of
-the residues are over the rationals), and the torsion test is bounded
-rather than decided by reduction modulo primes as in Trager's thesis.
+The last integral was undecided before the torsion test: the residue
+divisors at the three places above `x = 2` live over `K = Q(zeta,
+9**(1/3))`, the class numbers of `x**3 + y**3 = 1` modulo 61, 67 and 73
+(63, 63, 81) bound the torsion of `J(K)` by 9, and neither the divisors
+nor their multiples 3 and 9 are principal.
+
+With parameters (symbols other than `x`) the curve is taken over the
+field of the rational functions of the parameters
+(`sympy_extras.integrals.curves_parametric`): the Hermite reduction,
+Trager's criterion at infinity and the test for a differential of the
+first kind give answers for generic values of the parameters, and so
+does Trager's torsion test at a specialisation of the parameters when
+they are in the rational part only, with one pole moving with them
+(`1/((x - a)*(x**3 + 1)**(1/3))` is not elementary: its divisor at
+`a = 2` is not torsion); the logarithmic part is not computed with
+parameters, and the other such integrals are undecided (see "Parameters
+on a general curve" in docs/conventions.md).
+
+```python
+>>> from sympy_extras.integrals.curves import curve_reduce
+>>> a = symbols('a')
+>>> is_nonelementary_on_curve((x**2 - a)**Rational(1, 3), x)
+True
+>>> is_nonelementary_on_curve(1/((x - a)*(x**3 + 1)**Rational(1, 3)), x)
+True
+>>> curve_reduce((x**3 + a)**Rational(1, 3)/x**2, x)
+(-(a + x**3)**(1/3)/x, x/(a + x**3)**(2/3))
+
+```
+
 Fields of degree eight and more (three square roots, a square root with
 a fourth root) are slow: the integral basis by Trager's Round 2
 algorithm and the arithmetic of the branches in large number fields take

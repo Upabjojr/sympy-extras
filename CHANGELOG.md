@@ -186,6 +186,40 @@ remove public functions. Breaking changes are listed here when they happen.
   (`sqrt(x**2 + 1)`) computes the trace over polynomials (fraction-free
   elimination) instead of an inverse over `EX`: more than five minutes to
   0.1 s for a sum over six roots.
+### Integration round, task T2
+
+- Trager's torsion test on a general curve: the multiples of a residue
+  divisor tried by `integrate_on_curve` (`sympy_extras.integrals.curves`)
+  are the divisors of a proved bound on the order of the torsion of the
+  Jacobian over the field of the residues, instead of `1, ..., 12`. The
+  bound comes from the reductions of the curve modulo two or three good
+  primes (new module `sympy_extras.integrals.curves_torsion`: the number
+  of points of the Jacobian over `F_p` from the zeta function of the
+  reduced curve, its places counted over `F_p, ..., F_p**g` on the
+  integral basis over `F_p`; the reduction is injective on the torsion
+  prime to `p`). A divisor with no principal multiple up to the bound is
+  not torsion, so `is_nonelementary_on_curve(1/((x - 2)*(x**3 +
+  1)**Rational(1, 3)), x)` is now `True` (it was `None`, undecided after
+  twelve multiples, in 5 s; now 1.5 s). The fixed search remains when no
+  two good primes are found within the limits (`p**g <= 40000`).
+- Parameters on a general curve: `curve_reduce`, `curve_antiderivative`
+  and `is_nonelementary_on_curve` take integrands with symbols other than
+  `x` (they returned `None`, "parameters are not supported on a general
+  curve"), through the new module
+  `sympy_extras.integrals.curves_parametric`: the Hermite reduction over
+  `Q(a, b, ...)`, Trager's criterion at infinity and the test for a
+  differential of the first kind (`A**n` in `D*O`), for generic values
+  of the parameters (docs/conventions.md, "Parameters on a general
+  curve"). `curve_antiderivative(1/(sqrt(x + a) + sqrt(x - a)), x)` is
+  `((x + a)**(3/2) - (x - a)**(3/2))/(3*a)` and
+  `is_nonelementary_on_curve((x**2 - a)**Rational(1, 3), x)` is `True`.
+  On a curve without parameters (the parameters in the rational part
+  only) with one pole moving with them, Trager's torsion test runs at a
+  specialisation of the parameters: `is_nonelementary_on_curve(1/((x -
+  a)*(x**3 + 1)**Rational(1, 3)), x)` is `True` (from `a = 2`). The
+  logarithmic part is not computed with parameters: the other integrals
+  with residues stay undecided (`None`), and `integrate_on_curve` still
+  refuses parameters.
 
 ### Fixed (known bugs, batch 34)
 
