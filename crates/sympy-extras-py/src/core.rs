@@ -8795,10 +8795,11 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             }
         }
         "rsolve" => {
-            // (rsolve | rsolve_multiplicative | rsolve_riccati | rsolve_bivariate, equation, y,
-            // Tuple(Tuple(key, value)...)) -> expr | NONE; (rsolve_system, Tuple(equations),
+            // (rsolve | rsolve_nonlinear | rsolve_periodic | rsolve_multiplicative | rsolve_riccati | rsolve_map |
+            // rsolve_bivariate, equation, y, Tuple(Tuple(key, value)...)) -> expr | NONE; (iterate_map, f, x,
+            // Tuple(Tuple(start, n))) -> expr | NONE; (rsolve_system, Tuple(equations),
             // Tuple(functions), Tuple(Tuple(key, value)...)) -> Tuple | NONE
-            use sympy_extras_core::solvers::{recurrence_systems as rs, rsolve as rv};
+            use sympy_extras_core::solvers::{nonlinear_recurrences as nr, recurrence_systems as rs, rsolve as rv};
             let none = || sympy_extras_core::core::Symbol::new("NONE", &[]).0;
             let init: Vec<(Basic, Basic)> = a[3]
                 .args()
@@ -8810,6 +8811,16 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     Some(solution) => Basic::new(Head::Tuple, solution),
                     None => none(),
                 },
+                "iterate_map" => nr::iterate_map(&a[1], &a[2], &init[0].0, &init[0].1)
+                    .map_err(e)?
+                    .unwrap_or_else(none),
+                "rsolve_nonlinear" => nr::rsolve_nonlinear(&a[1], &a[2], &init)
+                    .map_err(e)?
+                    .unwrap_or_else(none),
+                "rsolve_periodic" => nr::rsolve_periodic(&a[1], &a[2], &init)
+                    .map_err(e)?
+                    .unwrap_or_else(none),
+                "rsolve_map" => nr::rsolve_map(&a[1], &a[2], &init).map_err(e)?.unwrap_or_else(none),
                 "rsolve_multiplicative" => rv::rsolve_multiplicative(&a[1], &a[2], &init)
                     .map_err(e)?
                     .unwrap_or_else(none),

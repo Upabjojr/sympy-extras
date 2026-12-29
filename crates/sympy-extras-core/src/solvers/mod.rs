@@ -32,6 +32,7 @@ pub mod linear_systems;
 pub mod linsolve;
 pub mod names;
 pub mod nonlinear_ode;
+pub mod nonlinear_recurrences;
 pub mod ode;
 pub mod ode_cases;
 pub mod ode_systems;
