@@ -51,6 +51,10 @@ def methods() -> list[SumMethod]:
     # task SG: sums of C-finite terms (Fibonacci, Lucas, tribonacci numbers, Chebyshev polynomials of the index)
     from .cfinite import cfinite_sum_method
     found.append(cfinite_sum_method)
+    # known bugs, batch 30: creative telescoping (Zeilberger's recurrence solved in closed form), last as the
+    # slowest, within a tenth of the time limit
+    from .zeilberger import creative_telescoping_sum
+    found.append(creative_telescoping_sum)
     return found
 
 

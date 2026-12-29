@@ -45,6 +45,21 @@ def test_delta_sums_and_products_match_sympy() -> None:
                     assert sympy.simplify(ours.subs(values) - expected) == 0, (f, lo, values)
             if lo == -oo:
                 continue
+            if shi.has(n):
+                # a symbolic upper limit: SymPy's deltaproduct drops the
+                # reversed ranges (n < lo - 1, Karr's reciprocal,
+                # sympy/sympy#32058 SP8); the value at each n is compared
+                # with SymPy's product over the numeric range
+                for found in (to_sympy(deltaproduct(of, limits)), to_sympy(product(of, limits))):
+                    for values in ({n: nv, i: iv, j: jv} for nv in range(-3, 4) for iv in range(-2, 3)
+                                   for jv in (-1, 1)):
+                        expected = sympy.product(f.subs(values), (v, slo, shi.subs(values)))
+                        got = found.subs(values)
+                        if expected.has(sympy.zoo, sympy.nan):
+                            assert got.has(sympy.zoo, sympy.nan), (f, lo, values, got)
+                        else:
+                            assert sympy.simplify(got - expected) == 0, (f, lo, values, got, expected)
+                continue
             assert str(to_sympy(deltaproduct(of, limits), evaluate=False)) == str(sympy_deltaproduct(f, (v, slo, shi)))
             assert str(to_sympy(product(of, limits), evaluate=False)) == str(sympy.product(f, (v, slo, shi)))
 

@@ -81,6 +81,7 @@ from itertools import count
 from math import lcm
 from typing import Final, Optional, Sequence, Union, overload
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.containers import Tuple
@@ -1415,6 +1416,7 @@ class FormalPowerSeries(SeriesBase):
                 raise NotImplementedError("%s is no power of %s" % (f, x))
         return total
 
+    @evaluating
     def polynomial(self, n: int = 6) -> Expr:
         """The series truncated before ``x**n``, without the order term.
 
@@ -1507,6 +1509,7 @@ class FormalPowerSeries(SeriesBase):
     @overload
     def truncate(self, n: int = 6) -> Expr: ...
 
+    @evaluating
     def truncate(self, n: Optional[int] = 6) -> Union[Expr, Iterator[Expr]]:
         """The series truncated at ``O(x**n)`` (an iterator over the terms
         for ``n=None``).
@@ -1879,9 +1882,11 @@ class FiniteFormalPowerSeries(SeriesBase):
         raise NotImplementedError("By the current logic, one can get terms upto a certain order, instead of "
                                   "getting term by term.")
 
+    @evaluating
     def polynomial(self, n: int = 6) -> Expr:
         return self._eval_terms(n)
 
+    @evaluating
     def truncate(self, n: int = 6) -> Expr:
         from sympy_extras.core.order import order
         ffps = self._ffps
@@ -2078,6 +2083,7 @@ class FormalPowerSeriesInverse(FiniteFormalPowerSeries):
 
 
 # PORTED FROM SYMPY: sympy/series/formal.py:fps
+@evaluating
 def fps(f: ExprLike, x: Optional[Symbol] = None, x0: ExprLike = 0, dir: Union[int, str, Expr] = 1,
         hyper: bool = True, order: int = 4, rational: bool = True, full: bool = False) -> Expr:
     """The formal power series of ``f`` in ``x`` about ``x0``: a

@@ -51,6 +51,7 @@ from typing import Callable, Optional, Sequence
 
 import mpmath
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras._numeric import proved_zero
 from sympy_extras.core._precision import working_digits, working_precision
 
@@ -88,6 +89,7 @@ LogTerm = tuple[list[Expr], Expr]
 
 
 # PORTED FROM SYMPY: sympy/simplify/simplify.py:logcombine
+@evaluating
 def logcombine(expr: ExprLike, force: bool = False) -> Expr:
     """Logarithms combined (see the module), bottom up."""
     from sympy_extras.functions.elementary.exponential import Log, log
@@ -180,6 +182,7 @@ def _ops(e: Expr) -> int:
 
 
 # PORTED FROM SYMPY: sympy/simplify/simplify.py:posify
+@evaluating
 def posify(eq: ExprLike) -> tuple[Expr, dict[Basic, Basic]]:
     """``eq`` with the symbols of unknown sign replaced by positive
     dummies of the same name, and the mapping back."""
@@ -306,6 +309,7 @@ def _float_atoms(e: Expr) -> list[Expr]:
 
 
 # PORTED FROM SYMPY: sympy/simplify/simplify.py:nsimplify
+@evaluating
 def nsimplify(expr: ExprLike, constants: tuple[ExprLike, ...] = (), tolerance: Optional[float] = None,
               full: bool = False, rational: Optional[bool] = None, rational_conversion: str = 'base10') -> Expr:
     """A simple exact expression whose value is ``expr`` (a number): a
@@ -497,6 +501,7 @@ Measure = Callable[[Expr], int]
 
 
 # PORTED FROM SYMPY: sympy/simplify/radsimp.py:collect_abs
+@evaluating
 def collect_abs(expr: ExprLike) -> Expr:
     """The arguments of several ``Abs`` of a product joined under one:
     ``Abs(x + 1)/Abs(x**2 - 1)`` is ``Abs((x + 1)/(x**2 - 1))``."""
@@ -548,6 +553,7 @@ def _inverse_table() -> dict[type, type]:
 
 
 # PORTED FROM SYMPY: sympy/simplify/simplify.py:inversecombine
+@evaluating
 def inversecombine(expr: ExprLike) -> Expr:
     """Functions of their inverses cancelled: ``log(exp(x))`` and
     ``exp(log(x))`` are ``x``, ``atan(tan(x))`` is ``x``.
@@ -589,6 +595,7 @@ def inversecombine(expr: ExprLike) -> Expr:
 
 
 # PORTED FROM SYMPY: sympy/simplify/simplify.py:kroneckersimp
+@evaluating
 def kroneckersimp(expr: ExprLike) -> Expr:
     """Products of Kronecker deltas which cannot both be 1 set to 0.
 
@@ -749,6 +756,7 @@ def _zero_case_at_a_pole(e: Expr, rewritten: Expr) -> bool:
 
 
 # PORTED FROM SYMPY: sympy/simplify/simplify.py:simplify
+@evaluating
 def simplify(expr: ExprLike, ratio: float = 1.7, measure: Measure = _ops, rational: Optional[bool] = False,
              inverse: bool = False, doit: bool = True) -> Expr:
     """The expression simplified: the shortest of SymPy's heuristics by
@@ -1181,6 +1189,7 @@ def _is_even_number(e: Expr) -> bool:
 
 
 # PORTED FROM SYMPY: sympy/simplify/simplify.py:besselsimp
+@evaluating
 def besselsimp(expr: ExprLike) -> Expr:
     """Bessel functions simplified: the factors ``I`` and ``-1`` of the
     arguments taken out (``besselj(nu, I*z)`` is ``I**nu*besseli(nu, z)``),
@@ -1457,6 +1466,23 @@ def product_simplify(s: Expr, options: _SimplifyOptions) -> Expr:
     same limits joined, adjacent ranges merged)."""
     from sympy_extras.concrete.expr_with_limits import Product, product_
     from sympy_extras.core.mul import Mul, mul
+    if s.is_commutative is False:
+        # (factors which do not commute keep their order: a product is joined only with the one right after it, of
+        # the next range, or with the same limits when both commute. SymPy moved the other factors before the
+        # products and joined any two: Product(A, (k, 1, n))*Product(B, (k, 1, n)) was (A*B)**n, and A*Product(B,
+        # (k, 1, n))*A**2 was A**3*B**n, sympy/sympy#32058 SP4)
+        ordered: list[Expr] = []
+        for term in _make_args(s, Mul):
+            if isinstance(term, Product):
+                term = product_(options.simplify(term.function), *term.limits)
+                last = ordered[-1] if ordered else None
+                if isinstance(last, Product) and isinstance(term, Product):
+                    joined = _ordered_product_mul(last, term, options)
+                    if joined is not None:
+                        ordered[-1] = joined
+                        continue
+            ordered.append(term)
+        return mul(*ordered)
     p_t: list[Expr] = []
     o_t: list[Expr] = []
     for term in _make_args(s, Mul):
@@ -1481,6 +1507,24 @@ def product_simplify(s: Expr, options: _SimplifyOptions) -> Expr:
         if not used[i]:
             result = mul(result, p_term)
     return result
+
+
+def _ordered_product_mul(this: Expr, other: Expr, options: _SimplifyOptions) -> Optional[Expr]:
+    """``this*other``, two products of which the first stands on the left,
+    as one product when that keeps the order of factors which do not
+    commute: the same limits when both commute, or the range of ``other``
+    right after the one of ``this``; ``None`` otherwise."""
+    from sympy_extras.concrete.expr_with_limits import Product, product_
+    if not (isinstance(this, Product) and isinstance(other, Product)):
+        return None
+    if this.function.is_commutative is True and other.function.is_commutative is True and this.limits == other.limits:
+        return product_(this.function * other.function, *this.limits)
+    if len(this.limits) == len(other.limits) == 1 and options.simplify(this.function - other.function) == 0:
+        i, x1, y1 = this.limits[0]
+        j, x2, y2 = other.limits[0]
+        if i == j and x2 == y1 + 1:
+            return product_(this.function, (i, x1, y2))
+    return None
 
 
 # PORTED FROM SYMPY: sympy/simplify/simplify.py:product_mul

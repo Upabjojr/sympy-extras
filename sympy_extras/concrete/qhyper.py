@@ -59,10 +59,10 @@ from sympy_extras.core.numbers import ComplexInfinity, Infinity, Integer, NaN
 from sympy_extras.core.power import Pow
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.polys.polyerrors import BasePolynomialError
-from sympy_extras.polys.polytools import Poly, cancel, factor, gcd, lcm_list
+from sympy_extras.polys.polytools import Poly, cancel, factor, factor_list, gcd, lcm_list
 from sympy_extras.simplify.powsimp import powsimp
 
-from .gosper import _solve_linear, _UPoly
+from .gosper import _cleared, _solve_linear, _UPoly
 from .karr import SumPoint, _with_special_values, karr_term, summation
 from .zeilberger import _nullspace
 
@@ -491,11 +491,55 @@ def _gcd(f: _UPoly, g: _UPoly, Q: Symbol) -> _UPoly:
         return f.gcd(g)
 
 
+def _q_shifts(a: _UPoly, b: _UPoly, q: Symbol, Q: Symbol, bound: int) -> Optional[list[int]]:
+    """The ``j`` in ``[0, bound]`` at which ``a(Q)`` and ``b(q**j Q)`` have
+    a common factor: those at which ``r(q**j Q)`` is a multiple of ``p(Q)``
+    for irreducible factors ``p`` of ``a`` and ``r`` of ``b`` of one degree
+    ``d`` (``q**((d - i)*j)`` from the coefficients of ``Q**i`` and
+    ``Q**d``); ``None`` when they cannot be factored. The gcds of ``a`` and
+    ``b(q**j Q)`` for every ``j`` took half the time of the q-Pfaff-Saalschütz
+    sum (known bugs, batch 30).
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.concrete.qhyper import _UPoly, _q_shifts
+    >>> Q, q, c = symbols('Q q c')
+    >>> _q_shifts(_UPoly.of((Q - c)*(Q - 1), Q), _UPoly.of((Q - c*q**3)*(Q - q**2), Q), q, Q, 20)
+    [2, 3]
+    """
+    try:
+        parts = [[f for f, _ in factor_list(_cleared(p, Q))[1] if f.has(Q)] for p in (a, b)]
+        factors = [[_UPoly.of(f, Q) for f in fs] for fs in parts]
+    except (BasePolynomialError, ValueError, TypeError, NotImplementedError, ZeroDivisionError):
+        return None
+    found: set[int] = set()
+    for p in factors[0]:
+        d = p.degree()
+        for r in factors[1]:
+            if r.degree() != d or d < 1:
+                continue
+            i = next((t for t in range(d) if p.c[t] != ZERO), None)
+            if i is None:
+                # (p is Q**d: so is r, at every j; the first j takes it out)
+                if all(c == ZERO for c in r.c[:d]):
+                    found.add(0)
+                continue
+            power = _q_exponent(cancel(r.c[i]*p.c[d]/(r.c[d]*p.c[i])), q)
+            if power is None or power % (d - i) or not 0 <= power//(d - i) <= bound:
+                continue
+            j = power//(d - i)
+            if all(cancel(r.c[t]*p.c[d] - p.c[t]*r.c[d]*q**((d - t)*j)) == ZERO for t in range(d + 1)):
+                found.add(j)
+    return sorted(found)
+
+
 def _normal_form(num: _UPoly, den: _UPoly, q: Symbol, Q: Symbol, bound: int = 20) -> tuple[_UPoly, _UPoly, _UPoly]:
     """``a, b, c`` with ``num/den == (a/b) c(qQ)/c(Q)`` and
-    ``gcd(a(Q), b(q**j Q)) = 1`` for ``0 <= j <= bound``."""
+    ``gcd(a(Q), b(q**j Q)) = 1`` for ``0 <= j <= bound``: the gcds are
+    taken at the ``j`` of :func:`_q_shifts` (every ``j`` when the
+    polynomials cannot be factored)."""
     a, b, c = num, den, _UPoly([ONE])
-    for j in range(0, bound + 1):
+    shifts = _q_shifts(a, b, q, Q, bound)
+    for j in (range(0, bound + 1) if shifts is None else shifts):
         while True:
             g = _gcd(a, _scaled(b, q**j), Q)
             if g.degree() == 0:

@@ -475,6 +475,39 @@ class Sign(DefinedFunction):
     def _eval_conjugate(self) -> Optional[Expr]:
         return sign(conjugate(self.args[0]))
 
+    def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
+        """The sign of the leading term ``c*x**e`` of the argument (``e``
+        real): ``sign(c)`` from the right, ``sign(c)*(-1)**e`` for an
+        integer ``e`` from the left; otherwise the rule of every function.
+        (That rule went through the series of the argument, and the
+        leading term of ``sign(exp(a*x) - 1)`` was 1 for a real ``a``,
+        the limit of ``sign(exp(a/x) - 1)`` at ``oo`` too, where it is
+        ``sign(a)``; SymPy 1.14 has no rule and raises.)"""
+        from sympy_extras.core.coreerrors import PoleError
+        argument = self.args[0]
+        if isinstance(argument, Expr) and argument.has(x):
+            try:
+                c, e = argument.leadterm(x, logx=logx, cdir=cdir)
+            except (ValueError, NotImplementedError, PoleError):
+                c, e = argument, Integer(0)
+            if not c.has(x) and e.is_extended_real is True and c.is_zero is not True:
+                if cdir == 1 or x.is_positive is True:
+                    return sign(c)
+                if cdir == -1 and isinstance(e, Integer):
+                    return mul(sign(c), pow(MINUS_ONE, e))
+            if c.is_zero is True and cdir.is_extended_real is True:
+                # an argument whose leading term is 0: 0 near the point, or flat there (not SymPy's, for which the
+                # limit of sign(floor(x)) at 1/2 was 1; sympy/sympy#32055 LF10)
+                from sympy_extras.core.symbol import Dummy
+                from sympy_extras.functions.elementary._series import moving_side
+                t = Dummy('t', positive=True)
+                moving = argument.subs(x, mul(Integer(1) if cdir == 0 else cdir, t))
+                if isinstance(moving, Expr) and moving.is_extended_real is True:
+                    side = moving_side(moving, t)
+                    if side is not None:
+                        return Integer(side)
+        return DefinedFunction._eval_as_leading_term(self, x, logx, cdir)
+
     def _eval_derivative(self, s: Symbol) -> Optional[Expr]:
         from sympy_extras.functions.special.delta_functions import dirac_delta
         a = self.args[0]
@@ -876,6 +909,32 @@ class Atan2(DefinedFunction):
 
     def _eval_conjugate(self) -> Optional[Expr]:
         return atan2(conjugate(self.args[0]), conjugate(self.args[1]))
+
+    def _regular_form(self, x: Symbol) -> Optional[Expr]:
+        """``atan(y/b) + pi`` or ``atan(y/b) - pi`` on the cut of ``atan2(y,
+        b)``, where ``b`` goes to a negative number and ``y`` to 0 from
+        above or below (``x`` going to 0 from the right): the expansion by
+        the partial derivatives at ``(0, b(0))``, from the value ``pi``
+        there, ignored the side, and ``atan2(-x, x - 1)`` was ``pi + x +
+        ...`` where it is ``-pi + x + ...`` (sympy/sympy#32055 LS12)."""
+        from sympy_extras.core.coreerrors import PoleError
+        from sympy_extras.core.numbers import pi
+        y, b = self.args
+        if x.is_negative is True or not y.has(x):
+            return None
+        b0 = b.subs(x, Integer(0))
+        y0 = y.subs(x, Integer(0))
+        if not isinstance(b0, Expr) or b0.is_negative is not True or not isinstance(y0, Expr) \
+                or y0.is_zero is not True:
+            return None
+        try:
+            c, _ = y.leadterm(x)
+        except (ValueError, NotImplementedError, PoleError):
+            return None
+        if c.has(x) or c.is_extended_real is not True or c.is_zero is not False:
+            return None
+        side = pi if c.is_positive is True else mul(MINUS_ONE, pi)
+        return add(atan(mul(y, pow(b, MINUS_ONE))), side)
 
     def fdiff(self, argindex: int) -> Expr:
         y, x = self.args

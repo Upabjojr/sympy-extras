@@ -82,6 +82,102 @@ def _multiplicity(base: int, n: int) -> int:
     return k
 
 
+def _power_of_x_apart(arg: Expr, x: Symbol, logx: Optional[Expr]) -> Optional[tuple[Rational, Expr]]:
+    """``(c, r)`` with ``arg = c*log(x) + r`` (``c*logx`` when ``logx`` is
+    given), ``c`` a nonzero rational number and ``r`` with a finite limit
+    at ``x = 0``; ``None`` otherwise."""
+    lx = log(x) if logx is None else logx
+    ks: list[Rational] = []
+    rest: list[Expr] = []
+    for term in Add.make_args(arg.expand()):
+        k = (term / lx).cancel()
+        if isinstance(k, Rational) and k != 0:
+            ks.append(k)
+        else:
+            rest.append(term)
+    c = add(*ks)
+    if not isinstance(c, Rational) or c == 0:
+        return None
+    r = add(*rest)
+    if r.has(x):
+        limit_r = r.limit(x, Integer(0))
+        if limit_r.is_finite is not True or limit_r.has(x):
+            return None
+    return c, r
+
+
+def _logarithmic_split(a: Expr, x: Symbol, logx: Optional[Expr]) -> Optional[tuple[Expr, Expr, Expr]]:
+    """``a`` written ``c*log(x) + rest`` with a number or symbol ``c`` free
+    of ``x`` and a ``rest`` which has a finite limit at ``x = 0`` (from the
+    right): ``(c, rest, limit)``, ``None`` when ``a`` is not of this form
+    (``exp(a)`` is then not ``x**c`` times a function with a limit)."""
+    from sympy_extras.core.coreerrors import PoleError
+    from sympy_extras.core.symbol import Dummy
+    marker = Dummy('L')
+    logarithm = log(x)
+    marked = a.subs(logarithm, marker)
+    if logx is not None:
+        marked = marked.subs(logx, marker)
+    marked = marked.expand()
+    # (the part of the coefficient of log(x) free of x: 1 for (x + 1)*log(x), whose x*log(x) has a limit)
+    c = marked.coeff(marker, 1).as_independent(x, as_Add=True)[0]
+    if c.has(x, marker) or c.is_zero is not False:
+        return None
+    rest = add(marked, mul(Integer(-1), c, marker)).subs(marker, logarithm)
+    try:
+        rest0 = rest.limit(x, Integer(0))
+    except (NotImplementedError, PoleError, ValueError):
+        return None
+    if rest0.is_finite is not True or rest0.has(x):
+        return None
+    return c, rest, rest0
+
+
+def _exp_of_negative_infinity(f: Expr, arg_series: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
+    """The series of ``f = exp(a)`` at ``x = 0`` when ``a`` goes to ``-oo``:
+    ``O(x**n)`` when ``a`` does so as a negative power of ``x`` (``-1/x``),
+    ``x**c*exp(a - c*log(x))`` expanded when ``a`` is ``c*log(x)`` plus a
+    part with a finite limit, the function itself otherwise
+    (``exp(-sqrt(-log(x)))``, which goes to 0 more slowly than every
+    power). SymPy's ``O(x**n)`` for every ``a`` going to ``-oo`` was false
+    for these: ``x**(x + 1)`` and ``x**(1 + 1/log(x))``, which is ``E*x``,
+    came out as ``O(x**3)`` (sympy/sympy#32055 LO2; docs/conventions.md,
+    "Exponentials of slowly diverging exponents in a series")."""
+    from sympy_extras.core.order import order
+    from sympy_extras.core.coreerrors import PoleError
+    body = arg_series.removeO()
+    try:
+        _, k = body.leadterm(x, logx=logx)
+    except (ValueError, NotImplementedError, PoleError):
+        k = Integer(0)
+    if k.is_negative is True:
+        return order(pow(x, Integer(n)), x)
+    # faster than every multiple of log(x) (-exp(1/x), -log(x)**2): smaller than every power too
+    try:
+        ratio = mul(body.subs(logx, log(x)) if logx is not None else body, pow(log(x), Integer(-1))).limit(
+            x, Integer(0))
+    except (NotImplementedError, PoleError, ValueError):
+        ratio = Integer(0)
+    if isinstance(ratio, Infinity):
+        return order(pow(x, Integer(n)), x)
+    split = _logarithmic_split(body, x, logx)
+    if split is None:
+        return f
+    c, rest, _ = split
+    power = pow(x, c)
+    if rest.is_zero is True:
+        return power
+    # the terms of exp(rest) up to x**(n - c), which the power moves to x**n
+    more = n
+    if isinstance(c, Rational):
+        more = max(1, -((c.p - n*c.q)//c.q))
+    try:
+        inner = exp(rest)._eval_nseries(x, more, logx, cdir)
+    except (NotImplementedError, PoleError, ValueError):
+        return f
+    return expand_mul(mul(power, inner))
+
+
 # PORTED FROM SYMPY: sympy/functions/elementary/exponential.py:exp
 class Exp(DefinedFunction):
     """The exponential function ``exp(x)``, unevaluated (``exp`` evaluates).
@@ -275,10 +371,29 @@ class Exp(DefinedFunction):
         arg = self.args[0]
         arg_series = arg._eval_nseries(x, n, logx, Integer(0))
         if arg_series.is_Order:
-            return add(Integer(1), arg_series)
+            vanishing = arg_series.getn()
+            if vanishing is not None and vanishing.is_Number and _less(Integer(0), vanishing):
+                return add(Integer(1), arg_series)
+            # (an argument of the order O(log(x)), which does not vanish: exp(-(x + 1)*log(x)) to O(1) was
+            # 1 + O(log(x)), and it is 1/x + O(log(x)); sympy/sympy#32055 LG4)
+            arg_series = arg._eval_nseries(x, max(n, 0) + 1, logx, Integer(0))
+            if arg_series.is_Order:
+                return add(Integer(1), arg_series)
         arg0 = arg_series.removeO().limit(x, Integer(0))
+        if isinstance(arg0, (Infinity, NegativeInfinity)):
+            # not SymPy's: an argument c*log(x) + r with r finite is x**c*exp(r) (exp((-x - 1)*log(x)), which is
+            # x**(-x - 1), was its own series, and the leading term of x**(-x - 1) - log(1/x) - 1/x, which is
+            # x*log(x)**2/2, was -1/x; sympy/sympy#32055 LG4)
+            split = _power_of_x_apart(arg_series.removeO(), x, logx)
+            if split is not None:
+                c, rest = split
+                remainder = arg_series.getO()
+                if remainder is not None:
+                    rest = add(rest, remainder)
+                order_left = _ceiling_int(add(Integer(n), mul(Integer(-1), c)))
+                return mul(pow(x, c), Exp(rest)._eval_nseries(x, order_left, logx, cdir)).expand()
         if isinstance(arg0, NegativeInfinity):
-            return order(pow(x, Integer(n)), x)
+            return _exp_of_negative_infinity(self, arg_series, x, n, logx, cdir)
         if isinstance(arg0, Infinity):
             return self
         if arg0.is_infinite is True:
@@ -316,6 +431,12 @@ class Exp(DefinedFunction):
         if cf is not None and positive_cf and _less(Integer(1), cf):
             r = add(r, mul(order(pow(shift, Integer(n)), x),
                            pow(x, mul(Integer(-1), add(cf, Integer(-1)), Integer(n)))))
+        elif cf is not None and positive_cf:
+            # the remainder of the nterms Taylor terms in the shift: O(shift**nterms), which is O(x**n) or
+            # smaller. SymPy's O(shift**n) is O(x**(cf*n)), larger for cf < 1: exp(sqrt(x)) to O(x**2) was
+            # 1 + sqrt(x) + O(x), and log(1 + exp(sqrt(x))) took it for O(x**2), so that its series had
+            # -x/8 for x/8 (sympy/sympy#32055 LS1)
+            r = add(r, order(pow(shift, Integer(nterms)), x))
         else:
             r = add(r, order(pow(shift, Integer(n)), x))
         r = r.expand()
@@ -333,6 +454,13 @@ class Exp(DefinedFunction):
         # (the leading term of the argument from the side cdir: exp(acot(x)) and exp(floor(x)) at 0 from the
         # left were exp(pi/2) and 1, the leading terms of acot(x) and floor(x) from the right; SymPy has the same)
         arg = self.args[0].cancel().as_leading_term(x, logx=logx, cdir=cdir)
+        if logx is not None and arg.has(logx) and not arg.has(x):
+            # not SymPy's: exp(c*logx + r) is x**c*exp(r), a power of x and no constant (the leading term of
+            # x**(-x - 1) - 1/x was -1/x with the sum of logarithms, its exp(-logx) taken for a constant;
+            # sympy/sympy#32055 LG4)
+            split = _power_of_x_apart(arg, x, logx)
+            if split is not None and not split[1].has(logx):
+                return mul(pow(x, split[0]), exp(split[1]))
         arg0 = arg.subs(x, Integer(0))
         if isinstance(arg, NaN):
             return nan
@@ -355,7 +483,19 @@ class Exp(DefinedFunction):
                 arg0 = found
             else:
                 raise PoleError("Cannot expand %s around 0" % (self,))
-        if arg0.is_infinite is False or _finite_constant(arg0, x):
+        stands_for_log = logx is not None and bool(logx.free_symbols & arg0.free_symbols)
+        if not stands_for_log and (arg0.is_infinite is False or _finite_constant(arg0, x)):
+            return exp(arg0)
+        if re(cdir).is_negative is not True and isinstance(self.args[0], Expr):
+            # an exponent c*log(x) + (a part with a limit r): the leading term is x**c*exp(r); x**(x + 1)
+            # raised PoleError, and limit((x**(x + 1) - x)/(x**2*log(x)), x, 0) was oo for 1
+            # (sympy/sympy#32055 LO2)
+            # (with logx, the symbol which stands for log(x), the leading term of the exponent was taken
+            # for a finite constant: x**(x + 1) had the leading term exp(logx), of the order of 1)
+            log_split = _logarithmic_split(self.args[0], x, logx)
+            if log_split is not None:
+                return mul(pow(x, log_split[0]), exp(log_split[2]))
+        if stands_for_log and (arg0.is_infinite is False or _finite_constant(arg0, x)):
             return exp(arg0)
         raise PoleError("Cannot expand %s around 0" % (self,))
 
@@ -685,7 +825,9 @@ class Log(DefinedFunction):
                 raise PoleError("Cannot expand %s around 0" % (self,))
             return log(c)
         if c == Integer(1) and e == Integer(0):
-            return add(arg0, Integer(-1)).as_leading_term(x, logx=logx)
+            # (from the side cdir: log(ceiling(x)) at 1 from the left was 1, the leading term of ceiling(x) - 1
+            # from the right; sympy/sympy#32055 LF3)
+            return add(arg0, Integer(-1)).as_leading_term(x, logx=logx, cdir=cdir)
         res = add(log(c), mul(Integer(-1), e, log(cdir)), mul(e, log(x) if logx is None else logx))
         if c.is_negative is True and im(z) != Integer(0):
             res = add(res, _branch_jump(z, t))

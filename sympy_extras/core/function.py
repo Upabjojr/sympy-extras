@@ -41,6 +41,7 @@ import mpmath
 from fractions import Fraction
 from typing import Callable, Final, Iterable, Iterator, Mapping, Optional, Sequence, Union, overload
 
+from .parameters import evaluating
 from .accumbounds import AccumBounds
 from .add import Add, add
 from .basic import Basic, NodePrinter, preorder_traversal
@@ -280,7 +281,10 @@ class Application(Expr):
                 if len(e.args) == 1 and isinstance(e, Application):
                     e = e._rebuilt([e._args[0].cancel()])
                 term = e.subs(x, Integer(0))
-                if term.is_finite is False or isinstance(term, _NaN):
+                if term.is_finite is False or isinstance(term, _NaN) or (
+                        term.is_finite is not True and term.has(oo, neg(oo), zoo, nan)):
+                    # (an argument going to oo*sign(a) for a symbol a of unknown sign: the terms were
+                    # atan(zoo*a) + zoo*a/(zoo*a**2 + 1), not a series, sympy/sympy#32055 LO7)
                     raise PoleError("Cannot expand %s around 0" % (self,))
                 if _not_power_series(self, x, n, logx, cdir):
                     # (not SymPy's: sin(1 + x**(3/2)) was sin(1) + O(x**2), see _generic_function_nseries)
@@ -1560,6 +1564,7 @@ def _substituted(expr: Expr, variables: tuple[Symbol, ...], point: tuple[Expr, .
     return Subs(inner, tuple(v for v, _ in blocked), tuple(p for _, p in blocked))
 
 
+@evaluating
 def diff(expr: ExprLike, *symbols: DiffSpec) -> Expr:
     """The derivative of ``expr`` with respect to the symbols.
 
@@ -1663,22 +1668,69 @@ def _derivative_in_function(e: Expr, f: AppliedUndef) -> Expr:
     """The derivative of ``e`` with respect to ``f(x)`` as an independent
     variable: the derivatives of ``f(x)`` are constants. A node which binds
     a variable of ``f(x)`` around it (an integral over ``x``) is refused:
-    its derivative is a functional one."""
+    its derivative is a functional one.
+
+    A sum, a product or a substitution which applies the function of
+    ``f(x)`` to its bound variable (``Sum(f(k), (k, 1, 3))`` for ``f(2)``)
+    has ``f(2)`` among its terms although it does not contain it: a sum or
+    a product over a range of integers is written term by term and a
+    substitution done, the others are refused (the derivative was 0,
+    sympy/sympy#32058 SC8)."""
     from sympy_extras.integrals.integral import Integral
     from .basic import preorder_traversal
+    e = as_expr(e.replace(lambda node: _binds_application(node, f) and _unbound(node) is not None,
+                          lambda node: _unbound_or_same(node)))
     hidden: dict[Basic, Basic] = {}
     for node in preorder_traversal(e):
-        if not node.has(f):
+        binds = _binds_application(node, f)
+        if not node.has(f) and not binds:
             continue
         if isinstance(node, Derivative):
             hidden.setdefault(node, Dummy('d'))
-        elif isinstance(node, Integral) or set(node.bound_symbols) & f.free_symbols:
+        elif isinstance(node, Integral) or set(node.bound_symbols) & f.free_symbols or binds:
             if not any(node in outer.atoms(type(node)) for outer in hidden):
                 raise NotImplementedError("the derivative of %s with respect to %s" % (node, f))
     d = Dummy('f')
     inner = as_expr(e._xreplace_evaluated({**hidden, f: d}))
     shown: dict[Basic, Basic] = {v: k for k, v in hidden.items()}
     return as_expr(_derivative(inner, d).subs(d, f)._xreplace_evaluated(shown))
+
+
+#: the most terms of a sum or a product which :func:`_unbound` writes out
+_UNBOUND_TERMS: Final = 1000
+
+
+def _binds_application(node: Basic, f: AppliedUndef) -> bool:
+    """Whether ``node``, a sum, a product, an integral or a substitution,
+    applies the function of ``f`` to arguments with a variable which it
+    binds."""
+    from sympy_extras.concrete.expr_with_limits import ExprWithLimits
+    from sympy_extras.integrals.integral import Integral
+    if not isinstance(node, (ExprWithLimits, Integral, Subs)):
+        return False
+    bound = set(node.bound_symbols)
+    return any(isinstance(a, AppliedUndef) and a.func == f.func and bool(a.free_symbols & bound)
+               for a in preorder_traversal(node))
+
+
+def _unbound(node: Basic) -> Optional[Expr]:
+    """A sum or a product over one range of at most :data:`_UNBOUND_TERMS`
+    integers term by term, a substitution done; ``None`` otherwise."""
+    from sympy_extras.concrete.expr_with_limits import Product, Sum
+    if isinstance(node, Subs):
+        return _substituted(node.expr, node.variables, node.point)
+    if not isinstance(node, (Sum, Product)) or len(node.limits) != 1:
+        return None
+    i, a, b = node.limits[0]
+    if not (isinstance(a, Integer) and isinstance(b, Integer)) or not -1 <= b.p - a.p < _UNBOUND_TERMS:
+        return None
+    terms = [as_expr(node.function.subs(i, Integer(v))) for v in range(a.p, b.p + 1)]
+    return add(*terms) if isinstance(node, Sum) else mul(*terms)
+
+
+def _unbound_or_same(node: Basic) -> Basic:
+    found = _unbound(node)
+    return node if found is None else found
 
 
 def _point_of(cond: Basic, s: Symbol) -> Optional[Expr]:
@@ -1848,6 +1900,11 @@ def _piecewise_derivative(e: Basic, s: Symbol) -> Expr:
     return piecewise(*[(d, cond) for d, cond in derived])
 
 
+#: the largest integer power of a non-commutative base which
+#: :func:`_derivative` differentiates by the product rule
+_NONCOMMUTATIVE_POWER: Final = 64
+
+
 def _derivative(e: Expr, s: Symbol) -> Expr:
     if e == s:
         return Integer(1)
@@ -1865,6 +1922,16 @@ def _derivative(e: Expr, s: Symbol) -> Expr:
         return add(*terms)
     if isinstance(e, Pow):
         b, ex = e.base, e.exp
+        if b.is_commutative is not True and s in b.free_symbols:
+            # a base which does not commute with its derivative: the product
+            # rule on the factors of the power, the derivative of each in its
+            # place; n*b**(n - 1)*db put it last, the derivative of (A +
+            # x*B)**2 was 2*(x*B + A)*B instead of A*B + B*A + 2*x*B**2
+            # (sympy/sympy#32058 SP5)
+            if not isinstance(ex, Integer) or not 0 < ex.p <= _NONCOMMUTATIVE_POWER:
+                return Derivative(e, s)
+            db = _derivative(b, s)
+            return add(*[mul(pow(b, Integer(j)), db, pow(b, Integer(ex.p - 1 - j))) for j in range(ex.p)])
         if s not in ex.free_symbols:
             # SymPy's form (e*db)*b**e/b: x**(-pi/2)/x stays apart from
             # x**(-pi/2 - 1), and 1/2 is distributed over the inner derivative
@@ -1923,6 +1990,7 @@ def _derivative(e: Expr, s: Symbol) -> Expr:
     return Derivative(e, s)
 
 
+@evaluating
 def expand(expr: ExprLike, deep: bool = True, mul: bool = True, multinomial: bool = True, power_base: bool = True,
            power_exp: bool = True, log: bool = True, func: bool = False, trig: bool = False,
            complex: bool = False, force: bool = False) -> Expr:
@@ -2461,6 +2529,7 @@ def _compositions(n: int, parts: int) -> Iterator[tuple[int, ...]]:
             yield (first,) + rest
 
 
+@evaluating
 def expand_mul(expr: ExprLike, deep: bool = True) -> Expr:
     """Products distributed over sums only.
 
@@ -2475,6 +2544,7 @@ def expand_mul(expr: ExprLike, deep: bool = True) -> Expr:
     return expand(expr, deep=deep, mul=True, multinomial=False, power_base=False, power_exp=False, log=False)
 
 
+@evaluating
 def expand_multinomial(expr: ExprLike, deep: bool = True) -> Expr:
     """Integer powers of sums expanded only.
 
@@ -2489,6 +2559,7 @@ def expand_multinomial(expr: ExprLike, deep: bool = True) -> Expr:
     return expand(expr, deep=deep, mul=False, multinomial=True, power_base=False, power_exp=False, log=False)
 
 
+@evaluating
 def expand_power_base(expr: ExprLike, deep: bool = True, force: bool = False) -> Expr:
     """Powers of products distributed (``force`` lets SymPy distribute
     without regard to the assumptions).
@@ -2505,6 +2576,7 @@ def expand_power_base(expr: ExprLike, deep: bool = True, force: bool = False) ->
                   force=force)
 
 
+@evaluating
 def expand_power_exp(expr: ExprLike, deep: bool = True) -> Expr:
     """Powers with a sum in the exponent split into products.
 
@@ -2520,6 +2592,7 @@ def expand_power_exp(expr: ExprLike, deep: bool = True) -> Expr:
 
 
 # PORTED FROM SYMPY: sympy/core/function.py:expand_log
+@evaluating
 def expand_log(expr: ExprLike, deep: bool = True, force: bool = False, factor: bool = False) -> Expr:
     """SymPy's ``expand_log``: logarithms of products and powers split
     where valid (positive factors and bases, real exponents; anything with
@@ -2658,6 +2731,7 @@ def _expand_log_node(node: Expr, force: bool, factor: bool) -> Expr:
     return log(arg)
 
 
+@evaluating
 def expand_func(expr: ExprLike, deep: bool = True) -> Expr:
     """SymPy's ``expand_func``: the special functions rewritten.
 
@@ -2672,6 +2746,7 @@ def expand_func(expr: ExprLike, deep: bool = True) -> Expr:
                   func=True)
 
 
+@evaluating
 def expand_trig(expr: ExprLike, deep: bool = True) -> Expr:
     """SymPy's ``expand_trig``.
 
@@ -2686,6 +2761,7 @@ def expand_trig(expr: ExprLike, deep: bool = True) -> Expr:
                   trig=True)
 
 
+@evaluating
 def expand_complex(expr: ExprLike, deep: bool = True) -> Expr:
     """SymPy's ``expand_complex``: the expression as real and imaginary parts.
 
@@ -2862,6 +2938,7 @@ def nfloat(expr: Basic, n: int = 15, exponent: bool = False) -> Basic: ...
 def nfloat(expr: Sequence[Basic], n: int = 15, exponent: bool = False) -> list[Basic]: ...
 
 
+@evaluating
 def nfloat(expr: Union[Basic, Sequence[Basic]], n: int = 15, exponent: bool = False) -> Union[Basic, list[Basic]]:
     """The numbers of the expression (or of each expression of a sequence)
     turned into floats of ``n`` digits, the exponents of powers too when
@@ -3263,6 +3340,44 @@ _SYMPY_OWN_LEADING_TERM: Final[frozenset[str]] = frozenset({
 
 
 # PORTED FROM SYMPY: sympy/core/function.py:Function._eval_as_leading_term
+#: the functions which grow at most like a power of their argument at
+#: infinity (on the log scale, below: of the order of a power of ``logx``
+#: there, never of a power of ``x``)
+_SLOW_AT_INFINITY: Final = frozenset({'harmonic', 'loggamma', 'polygamma', 'digamma', 'trigamma'})
+
+
+def on_the_log_scale(f: DefinedFunction, x: Symbol, logx: Expr, cdir: Expr) -> Optional[Expr]:
+    """``f`` at the leading terms of its arguments when these are free of
+    ``x`` and in ``logx`` (``digamma(log(1/x))`` is ``digamma(-logx)``, a
+    coefficient of ``x**0``), for a function in ``_SLOW_AT_INFINITY``;
+    ``None`` otherwise. Not SymPy's: the leading term kept the argument
+    ``-log(x)`` while the other terms of a sum had ``logx``, and the term of
+    the order of ``log(x)`` won over the constant ``log(-logx)``: the limit
+    of ``digamma(log(x)) - log(log(x))`` at ``oo`` was ``oo``, it is 0
+    (sympy/sympy#32055 LG1)."""
+    from .symbol import Dummy
+    # (a symbol of its own for logx, which Gruntz's algorithm gives as -X)
+    lx = Dummy('logx')
+    found: list[Basic] = []
+    on_scale = False
+    for a in f.args:
+        if isinstance(a, Expr) and a.has(x):
+            try:
+                lead = a.as_leading_term(x, logx=lx, cdir=cdir)
+            except (NotImplementedError, PoleError, ValueError):
+                return None
+            if lead.has(x) or not lead.has(lx):
+                return None
+            on_scale = True
+            back: dict[Basic, Basic] = {lx: logx}
+            found.append(lead.xreplace(back))
+        else:
+            found.append(a)
+    if not on_scale:
+        return None
+    return as_expr(f._evaluated(tuple(found)))
+
+
 def _generic_leading_term(f: DefinedFunction, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
     """The function itself, unless an argument vanishes at ``x = 0`` (an
     argument in ``O(1)`` depending on ``x``): then SymPy raises, the class
@@ -3272,6 +3387,18 @@ def _generic_leading_term(f: DefinedFunction, x: Symbol, logx: Optional[Expr], c
     from the left was ``zeta(13/3)``, SymPy has the same)."""
     from sympy_extras.functions.elementary._series import one_sided_value
     from .order import Order
+    if logx is not None and f.function_name in _SLOW_AT_INFINITY:
+        slow = on_the_log_scale(f, x, logx, cdir)
+        if slow is not None:
+            return slow
+    if logx is not None and f.function_name == 'li':
+        # li(z) = Ei(log(z)) on the log scale (sympy/sympy#32055 LG1)
+        from sympy_extras.functions._leading_terms import li_on_the_log_scale
+        arg = f.args[0]
+        if isinstance(arg, Expr):
+            found_li = li_on_the_log_scale(arg, x, logx, cdir)
+            if found_li is not None:
+                return found_li
     args = [a.as_leading_term(x, logx=logx) for a in f.args if isinstance(a, Expr)]
     o = Order(Integer(1), x)
     if any(x in a.free_symbols and o.contains(a) for a in args):

@@ -2986,7 +2986,12 @@ def rsolve_linear(equation: Union[Expr, Eq], y: AppliedUndef,
     coefficient at the indices ``0, ..., d``, ``d`` the order). The real
     values described by one equation each are listed, at most
     ``_MAX_POINTS`` of them within the time given to the cases (see
-    :mod:`sympy_extras._special_values`); the values which are not
+    :mod:`sympy_extras._special_values`); when that time runs out before
+    the values are all found and solved, the solution is not found
+    (``None``): the generic one may be wrong at a value not reached (known
+    bugs, batch 31: the solution of ``a*(a + n)*y(n) + (n - a + 2)*(n + a +
+    2)*y(n + 1) = 2**n``, ``y(0) = 1``, was ``0*zoo`` at ``a = -1``, the time
+    spent on ``a = 2`` and ``a = -2``). The values which are not
     isolated (the poles of ``1/RisingFactorial(a + 1, k)`` in a sum, at
     every negative integer) are not: there the factors multiplying such a
     sum are inside it, the quotients of rising factorials and of products
@@ -3348,7 +3353,8 @@ def _solution(coefficients: list[Expr], rhs: Expr, n: Symbol, points: Optional[d
                          if isinstance(s, Symbol) and not isinstance(s, Dummy) and s != n}, key=lambda s: s.name)
     if not parameters:
         return value
-    from sympy_extras._special_values import Point, points_of_inner_sums, undefined_at, with_special_values
+    from sympy_extras._special_values import (CasesIncomplete, Point, points_of_inner_sums, undefined_at,
+                                              with_special_values)
     from sympy_extras.assumptions.ask import Assumptions
     given = points
     # the sums and products are closed forms here, not unevaluated
@@ -3427,15 +3433,24 @@ def _solution(coefficients: list[Expr], rhs: Expr, n: Symbol, points: Optional[d
                         parts.append(r.args[0])
         return parts
 
+    # (complete: when the time of the cases runs out before every special value is decided, no solution rather
+    # than the generic one, which may be wrong at a value not reached; known bugs, batch 31: 0*zoo at a = -1 for
+    # a*(a + n)*y(n) + (n - a + 2)*(n + a + 2)*y(n + 1) = 2**n, y(0) = 1, when the time went to a = 2 and -2)
     if not heads:
-        return unmasked(with_special_values(masked, parameters, None, compute, defined, degenerate=degenerate,
-                                            max_points=_MAX_POINTS))
+        try:
+            return unmasked(with_special_values(masked, parameters, None, compute, defined, degenerate=degenerate,
+                                                max_points=_MAX_POINTS, complete=True))
+        except CasesIncomplete:
+            return None
     # (a marker, so that no case equal to the last branch merges with it:
     # the cases of the first values go between them)
     marker = Dummy('generic')
     marked = add(tail, marker)
-    found_cases = with_special_values(marked, parameters, None, compute, defined, degenerate=degenerate,
-                                      max_points=_MAX_POINTS)
+    try:
+        found_cases = with_special_values(marked, parameters, None, compute, defined, degenerate=degenerate,
+                                          max_points=_MAX_POINTS, complete=True)
+    except CasesIncomplete:
+        return None
     if found_cases == marked:
         return unmasked(masked)
     if not (isinstance(found_cases, Piecewise) and found_cases.args[-1].cond == true

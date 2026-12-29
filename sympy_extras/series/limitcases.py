@@ -14,9 +14,11 @@ with the variable written ``x0 + t`` (``1/t`` at infinity), the lowest
 coefficient in ``t`` of the numerator and of the denominator of every
 sum and product which is a rational function of ``t`` (the coefficient
 which vanishes where the leading term changes: ``b`` in ``t + b``, in
-``b*t`` and, at infinity, in ``b*x + 2``), the exponents with parameters
-(``a`` in ``x**a``), and the zeros of the denominators of the generic
-value itself. At each candidate point the limit of the expression
+``b*t`` and, at infinity, in ``b*x + 2``), the coefficients of the terms
+of the other sums (``b`` in ``exp(x) + b``, whose term ``exp(x)`` leads
+at ``-oo`` where ``b = 0``), the exponents with parameters (``a`` in
+``x**a``), and the zeros of the denominators of the generic value
+itself. At each candidate point the limit of the expression
 written there is computed (with its own cases, so that the cases cascade:
 ``x/(x**2 + b*x + c)`` at ``c = 0``, then ``b = 0``) and compared with
 the generic value at the point; a case is written only where they differ
@@ -127,6 +129,15 @@ def _candidate_parts(expr: Expr, z: Symbol, z0: Expr, parameters: set[Symbol]) -
                 c = _lowest_coefficient(p, t)
                 if c is not None:
                     keep(c)
+    # the coefficients of the terms of the sums which are no polynomials in t: where one vanishes the term which
+    # leads may be another one (exp(x)/(exp(x) + b) at -oo is 0, and 1 at b = 0, which was not seen)
+    for node in preorder_traversal(shifted):
+        if len(parts) >= _MAX_PARTS:
+            break
+        if isinstance(node, Add) and node.has(t) and node.is_polynomial(t) is not True:
+            for term in node.args:
+                if isinstance(term, Expr):
+                    keep(term.as_independent(t, as_Add=False)[0])
     return parts
 
 

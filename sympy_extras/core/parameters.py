@@ -15,6 +15,23 @@ one) changed what the other threads built meanwhile, and two blocks
 left in the order they were entered put the value of the other back for
 ever. A new thread starts with the default values.
 
+The blocks change how the user's own expressions are built, not what the
+algorithms compute: a public algorithm (``simplify``, ``expand``,
+``factor``, ``solve``, ``limit``, ``Sum.doit``, ...) is decorated with
+:func:`evaluating`, which runs it with both switches on and puts the
+user's values back afterwards, so that inside ``with evaluate(False):``
+it returns what it returns outside the block for the same (unevaluated)
+argument. Run inside the block, the algorithms built every intermediate
+expression unevaluated: ``simplify`` never returned (each step wrapped
+the terms in ``1*...`` and ``...**1``), ``powsimp`` returned its internal
+``Dummy``, ``factor`` returned ``1*1*(...)`` (known bugs, batch 31;
+sympy/sympy#32043 GP17). SymPy runs its algorithms with the flag of the
+block, and raises ``RecursionError`` there. The decorator costs one
+reading of the two switches when they are on. The results stay what the
+algorithm built: they are not rebuilt unevaluated afterwards (an
+expression the block is to keep unevaluated is built in the block, not
+computed).
+
 References
 ==========
 
@@ -25,9 +42,13 @@ from __future__ import annotations
 
 import threading
 from contextlib import contextmanager
-from typing import Iterator
+from functools import wraps
+from typing import Callable, Iterator, ParamSpec, TypeVar
 
-__all__ = ['GlobalParameters', 'global_parameters', 'evaluate', 'distribute']
+__all__ = ['GlobalParameters', 'global_parameters', 'evaluate', 'distribute', 'evaluating']
+
+P = ParamSpec('P')
+R = TypeVar('R')
 
 
 class GlobalParameters(threading.local):
@@ -85,3 +106,44 @@ def distribute(flag: bool) -> Iterator[None]:
         yield
     finally:
         global_parameters.distribute = old
+
+
+def evaluating(function: Callable[P, R]) -> Callable[P, R]:
+    """``function`` run with evaluation and distribution on, whatever the
+    blocks of :func:`evaluate` and :func:`distribute` around the call say
+    (the decorator of the public algorithms; the switches of the caller
+    are put back afterwards, also after an exception). When both switches
+    are on, the call goes straight through.
+
+    Known bugs, batch 31 (sympy/sympy#32043 GP17): inside ``with
+    evaluate(False):`` the algorithms built their intermediate expressions
+    unevaluated, ``simplify`` never returned and ``factor`` returned
+    ``1*1*(...)``; now an algorithm called inside the block returns what
+    it returns outside it.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import Expr, Symbol, evaluate
+    >>> from sympy_extras.core.parameters import evaluating
+    >>> x = Symbol('x')
+    >>> @evaluating
+    ... def double(e: Expr) -> Expr:
+    ...     return e + e
+    >>> with evaluate(False):
+    ...     inside, plain = double(x), x + x
+    >>> inside, plain
+    (2*x, x + x)
+    """
+    @wraps(function)
+    def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+        parameters = global_parameters
+        if parameters.evaluate and parameters.distribute:
+            return function(*args, **kwargs)
+        old_evaluate, old_distribute = parameters.evaluate, parameters.distribute
+        parameters.evaluate = parameters.distribute = True
+        try:
+            return function(*args, **kwargs)
+        finally:
+            parameters.evaluate, parameters.distribute = old_evaluate, old_distribute
+    return wrapper

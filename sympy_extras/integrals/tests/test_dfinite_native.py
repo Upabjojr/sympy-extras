@@ -134,3 +134,11 @@ def test_integer_parameters_are_refused() -> None:
     assert dfinite_integral(cos(2*x)*cos(n*x), x, -pi, pi, n) is None
     m = Symbol('m')
     assert dfinite_integral(cos(2*x)*cos(m*x), x, -pi, pi, m, [element(m, Naturals)]) is None
+
+
+def test_equations_across_a_pole() -> None:
+    # sympy/sympy#32047 HA6: the integral of exp(t*x)/(1 - x)**2 over
+    # (0, 2) diverges at x = 1; the equation was
+    # t*I' - (t + 1)*I = exp(2*t) + 1, from the certificate at the ends
+    t_ = Symbol('t')
+    assert dfinite_ode(exp(t_*x)/(1 - x)**2, x, 0, 2, t_) is None

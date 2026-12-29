@@ -134,3 +134,27 @@ def test_checks_reject_wrong_certificates() -> None:
     assert found is not None and found._check_by_terms() and found.check()
     wrong = DifferentialTelescoper(G, x, t, found.coefficients, found.certificate + x)
     assert not wrong.check()
+
+
+def test_singularities_inside_the_range() -> None:
+    # sympy/sympy#32047 HA6: the boundary values of the certificate were
+    # taken at the ends only, across a pole inside the range: the
+    # integral of t/(1 - x)**2 over (0, 2), which diverges, was -2*t
+    # (I(t) = [t/(1 - x)]_0^2), that of t/(1 - x)**3 was 0 (a principal
+    # value), that of exp(-t/x)/x**2 over (-1, 1), infinite as x tends
+    # to 0 from below, -2*sinh(t)/t
+    from sympy_extras.integrals.reduction import reduction_integral, reduction_ode
+    assert holonomic_integral(t/(1 - x)**2, x, 0, 2, t) is None
+    assert holonomic_ode(t/(1 - x)**2, x, 0, 2, t) is None
+    assert reduction_integral(t/(1 - x)**2, x, 0, 2, t) is None
+    assert reduction_ode(t/(1 - x)**2, x, 0, 2, t) is None
+    assert holonomic_integral(t/(1 - x)**3, x, 0, 2, t) is None
+    assert holonomic_integral(exp(-t/x)/x**2, x, -1, 1, t) is None
+    assert reduction_integral(exp(-t/x)/x**2, x, -1, 1, t) is None
+    # the certificate continuous at the singular point: the integral is
+    # the sum of the two halves, 2*t*(1 - I) for the principal branch of
+    # x**(-1/2) (-2*I*t over (-1, 0), 2*t over (0, 1))
+    found = holonomic_integral(t/sqrt(x), x, -1, 1, t)
+    assert found is not None and expand(found.value - 2*t*(1 - I)) == 0
+    found = holonomic_integral(exp(-t/x)/x**2, x, 0, 1, t)
+    assert found is not None and expand(found.value - exp(-t)/t) == 0

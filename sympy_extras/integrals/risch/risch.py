@@ -77,6 +77,7 @@ from math import lcm as integer_lcm
 from types import TracebackType
 from typing import Callable, Final, Iterable, Iterator, Literal, Optional, Sequence, TypeVar, Union
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic, NodePrinter
 from sympy_extras.core.expr import Expr, as_expr
@@ -3523,6 +3524,7 @@ def _floated(e: Expr) -> Expr:
     return add(*terms)
 
 
+@evaluating
 def risch_integrate(f: Expr, x: Symbol, extension: Optional[DifferentialExtension] = None,
         handle_first: str = 'log', rewrite_complex: Optional[bool] = None,
         conds: str = 'piecewise') -> Expr:

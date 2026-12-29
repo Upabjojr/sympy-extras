@@ -27,6 +27,7 @@ from __future__ import annotations
 
 from typing import Callable, Optional
 
+from .parameters import evaluating
 from .basic import Basic
 from .expr import Expr
 from .logic import Boolean, BooleanLike, to_boolean
@@ -34,6 +35,7 @@ from .logic import Boolean, BooleanLike, to_boolean
 __all__ = ['refine']
 
 
+@evaluating
 def refine(expr: Basic, assumptions: BooleanLike = True) -> Basic:
     """``expr`` simplified under the assumptions (and the global ones).
 

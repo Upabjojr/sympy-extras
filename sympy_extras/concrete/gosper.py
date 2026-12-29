@@ -34,6 +34,7 @@ from __future__ import annotations
 
 from typing import Optional, Sequence, Union
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.core.accumbounds import AccumBounds
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
@@ -250,6 +251,44 @@ def _nonnegative_integer_roots(r: Expr, h: Symbol) -> list[int]:
     return sorted(roots)
 
 
+def _dispersion_set(A: _UPoly, B: _UPoly, n: Symbol) -> Optional[list[int]]:
+    """The nonnegative integers ``h`` with ``gcd(A(n), B(n + h)) != 1``
+    (the nonnegative integer roots of the resultant of ``A(n)`` and ``B(n
+    + h)``), from the irreducible factors of ``A`` and ``B``: ``r(n + h)``
+    is ``p(n)`` for monic factors ``p`` of ``A`` and ``r`` of ``B`` of one
+    degree ``d``, which gives ``h`` from the coefficients of ``n**(d - 1)``;
+    ``None`` when they cannot be factored. The resultant of two
+    polynomials of degree 3 with four parameters took a minute (known bugs,
+    batch 30: the symbolic Pfaff-Saalschütz sum spent most of its time
+    there).
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.concrete.gosper import _UPoly, _dispersion_set
+    >>> n, a = symbols('n a')
+    >>> _dispersion_set(_UPoly.of((n + a)*(n + 3), n), _UPoly.of((n + a - 2)*(n - 1), n), n)
+    [2, 4]
+    """
+    from sympy_extras.polys.polyerrors import BasePolynomialError
+    from sympy_extras.polys.polytools import factor_list
+    try:
+        parts = [[f for f, _ in factor_list(_cleared(p, n))[1] if f.has(n)] for p in (A, B)]
+        factors = [[_UPoly.of(f, n).monic() for f in fs] for fs in parts]
+    except (BasePolynomialError, ValueError, TypeError, NotImplementedError):
+        return None
+    found: set[int] = set()
+    for p in factors[0]:
+        d = p.degree()
+        for r in factors[1]:
+            if r.degree() != d or d < 1:
+                continue
+            h = _c((p.nth(d - 1) - r.nth(d - 1))/d)
+            if not isinstance(h, Integer) or h.p < 0 or h.p in found:
+                continue
+            if all(_c(u - v) == ZERO for u, v in zip(r.shift(h).c, p.c)):
+                found.add(h.p)
+    return sorted(found)
+
+
 # PORTED FROM SYMPY: sympy/concrete/gosper.py:gosper_normal
 def gosper_normal(f: Expr, g: Expr, n: Symbol) -> tuple[_UPoly, _UPoly, _UPoly]:
     """The Gosper normal form ``f/g = Z*A*C(n + 1)/(B*C(n))`` of two
@@ -260,10 +299,11 @@ def gosper_normal(f: Expr, g: Expr, n: Symbol) -> tuple[_UPoly, _UPoly, _UPoly]:
     b, B = q.lc(), q.monic()
     C = _UPoly([ONE])
     Z = _c(a / b)
-    h = Dummy('h')
-    shifted = B.shift(h)
-    R = _resultant(A, shifted)
-    for i in _nonnegative_integer_roots(R, h):
+    dispersion = _dispersion_set(A, B, n)
+    if dispersion is None:
+        h = Dummy('h')
+        dispersion = _nonnegative_integer_roots(_resultant(A, B.shift(h)), h)
+    for i in dispersion:
         d = A.gcd(B.shift(Integer(i)))
         A = A.quo(d)
         B = B.quo(d.shift(Integer(-i)))
@@ -436,6 +476,7 @@ def gosper_term(f: ExprLike, n: Symbol) -> Optional[Expr]:
 
 
 # PORTED FROM SYMPY: sympy/concrete/gosper.py:gosper_sum
+@evaluating
 def gosper_sum(f: ExprLike, k: Union[Symbol, tuple[Symbol, Expr, Expr]]) -> Optional[Expr]:
     """The sum of the hypergeometric term ``f`` by Gosper's algorithm:
     indefinite for a symbol, definite over ``(k, a, b)``; ``None`` when
@@ -451,7 +492,8 @@ def gosper_sum(f: ExprLike, k: Union[Symbol, tuple[Symbol, Expr, Expr]]) -> Opti
     g = gosper_term(e, var)
     if g is None:
         return None
-    return gosper_definite(e, g, (var, a, b))
+    # (the limits as expressions: the doctests give integers)
+    return gosper_definite(e, g, (var, to_expr(a), to_expr(b)))
 
 
 def difference_at_bounds(upper: Expr, lower: Expr, limits: tuple[Symbol, Expr, Expr]) -> Optional[Expr]:
@@ -496,6 +538,68 @@ def _limit_at(e: Expr, var: Symbol, point: Expr) -> Optional[Expr]:
     return found
 
 
+#: the most steps by which :func:`_times_certificate` moves away from an end
+_SHIFTS = 6
+
+
+def _identically_zero(e: Expr) -> bool:
+    from sympy_extras.core.function import expand
+    return expand(e) == 0
+
+
+def _times_certificate(e: Expr, g: Expr, var: Symbol, point: Expr) -> Optional[Expr]:
+    """``e*g`` at ``var = point`` where the rational certificate ``g`` has a
+    pole for all the parameters (``None`` elsewhere, the substitution
+    being right there): the term at ``point`` written as ``e(point - d)``
+    times the ratios ``e(k + 1)/e(k)`` in between (or ``e(point + d)``
+    divided by them), whose zero cancels the pole of ``g``; ``d`` is the
+    first shift for which the term there is a number neither 0 nor
+    infinite, no ratio in between has a pole and the cancelled product has
+    none at ``point``. ``None`` when there is none."""
+    from sympy_extras.polys.polytools import cancel
+    gn, gd = cancel(g).as_numer_denom()
+    if not gd.has(var) or not _identically_zero(as_expr(gd.subs(var, point))):
+        return None
+    ratio = hypersimp(e, var)
+    if ratio is None:
+        return None
+    rn, rd = cancel(ratio).as_numer_denom()
+
+    def regular(p: Expr, at: Expr) -> bool:
+        return not _identically_zero(as_expr(p.subs(var, at)))
+
+    for d in range(1, _SHIFTS + 1):
+        for down in (True, False):
+            if down:
+                # e(point) = e(point - d)*r(point - d)*...*r(point - 1)
+                steps = [point - j for j in range(1, d + 1)]
+                if not all(regular(rd, s) for s in steps):
+                    continue
+                factor = _mul_all([as_expr(ratio.subs(var, var - j)) for j in range(1, d + 1)])
+                start = point - d
+            else:
+                # e(point) = e(point + d)/(r(point)*...*r(point + d - 1))
+                steps = [point + j for j in range(d)]
+                if not all(regular(rd, s) and regular(rn, s) for s in steps):
+                    continue
+                factor = ONE / _mul_all([as_expr(ratio.subs(var, var + j)) for j in range(d)])
+                start = point + d
+            term = as_expr(e.subs(var, start))
+            if term.has(NaN, ComplexInfinity, Infinity, NegativeInfinity) or term.is_zero is True or term == 0:
+                continue
+            cn, cd = cancel(gn * factor / gd).as_numer_denom()
+            if not regular(cd, point):
+                continue
+            return as_expr(cn.subs(var, point)) / as_expr(cd.subs(var, point)) * term
+    return None
+
+
+def _mul_all(factors: list[Expr]) -> Expr:
+    """The product of ``factors``."""
+    from sympy_extras.core.mul import mul
+    return mul(*factors)
+
+
 # PORTED FROM SYMPY: sympy/concrete/gosper.py:gosper_sum (its definite part)
 def gosper_definite(e: Expr, g: Expr, limits: tuple[Symbol, Expr, Expr]) -> Optional[Expr]:
     """The definite sum of ``e`` over ``(var, a, b)`` from its Gosper
@@ -506,9 +610,25 @@ def gosper_definite(e: Expr, g: Expr, limits: tuple[Symbol, Expr, Expr]) -> Opti
     cases of the others)."""
     from sympy_extras.functions.combinatorial.factorials import Factorial, RisingFactorial
     from sympy_extras.functions.special.gamma_functions import Gamma
-    from sympy_extras.polys.polytools import factor
+    from sympy_extras.polys.polytools import cancel, factor
     var, a, b = limits
-    result = difference_at_bounds(e * (g + 1), e * g, limits)
+    # (the certificate cancelled: (k**3/3 - k/3)/(k**2 + k) for binomial(-k, 2) has no pole at k = 0, where its
+    # substitution gave nan, and the limit taken instead was 0 at a symbolic upper end: the sum from 0 to N was 0
+    # instead of N*(N + 1)*(N + 2)/6, sympy/sympy#32058 SE5)
+    g = cancel(g)
+    upper, lower = e * (g + 1), e * g
+    # (an end where the certificate has a pole for all the parameters and the term is 0, as a 0*oo: the
+    # substitution gave 0, and the sum of binomial(n - k, 2) from 0 to n - 1 was 0 instead of binomial(n + 1, 3),
+    # sympy/sympy#32058 SE4)
+    if b.is_finite is True:
+        at_b = _times_certificate(e, g, var, b)
+        if at_b is not None:
+            upper = at_b + as_expr(e.subs(var, b))
+    if a.is_finite is True:
+        at_a = _times_certificate(e, g, var, a)
+        if at_a is not None:
+            lower = at_a
+    result = difference_at_bounds(upper, lower, limits)
     if isinstance(result, NaN):
         from sympy_extras.core.limits import limit
         try:

@@ -80,6 +80,7 @@ from typing import Callable, Final, Optional
 
 import mpmath
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.core._precision import working_precision
 
 from sympy_extras._numeric import reliable_value
@@ -1384,6 +1385,7 @@ def verified_antiderivative(f: ExprLike, x: Symbol, assumptions: Assumptions = N
     return None
 
 
+@evaluating
 def indefinite_integral(f: ExprLike, x: Symbol, assumptions: Assumptions = None,
                         special_values: bool = True) -> Expr:
     """``Integral(f, x)`` by the methods of the module documentation, each

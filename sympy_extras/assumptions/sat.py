@@ -45,6 +45,7 @@ from fractions import Fraction
 from itertools import product
 from typing import Final, Literal, Optional, Sequence, Union, overload
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.core.ask import Q
 from sympy_extras.core.assume import AppliedPredicate
 from sympy_extras.core.basic import Basic, NonRealComparison
@@ -478,6 +479,7 @@ def satisfiable(formula: BooleanLike, assumptions: Assumptions = None, domain: O
                 all_models: Literal[True]) -> Optional[list[Model]]: ...
 
 
+@evaluating
 def satisfiable(formula: BooleanLike, assumptions: Assumptions = None, domain: Optional[Set] = None,
                 all_models: bool = False) -> Union[Model, bool, None, list[Model]]:
     """Whether a formula can be true, the counterpart of Mathematica's

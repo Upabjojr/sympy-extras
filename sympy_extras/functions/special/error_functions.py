@@ -1300,9 +1300,12 @@ class Erfs(DefinedFunction):
     def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
         from sympy_extras.core.order import order
         from sympy_extras.functions.combinatorial.factorials import factorial
+        from .gamma_functions import within_sector
         point = args0[0]
-        # the expansion at oo, and at I*oo (SymPy: "is the series really correct?")
-        if isinstance(point, Infinity) or isinstance(point.extract_multiplicatively(I), Infinity):
+        # the expansion at oo, and at I*oo (SymPy: "is the series really correct?"); not SymPy's: along every ray
+        # of |arg(z)| < 3*pi/4, where it holds (DLMF 7.12.1; erf((1 + I)*x) had no limit)
+        if isinstance(point, Infinity) or isinstance(point.extract_multiplicatively(I), Infinity) \
+                or within_sector(point, Rational(3, 4)):
             z = self._args[0]
             terms = [div(factorial(Integer(2 * k)) * pow(Integer(-4), Integer(-k)), sqrt(pi) * factorial(Integer(k)))
                      * pow(div(ONE, z), Integer(2 * k + 1)) for k in range(n)]
@@ -1312,6 +1315,25 @@ class Erfs(DefinedFunction):
     def fdiff(self, argindex: int) -> Expr:
         z = self._args[0]
         return -2 / sqrt(pi) + 2 * z * erfs(z)
+
+    def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
+        """``1/(sqrt(pi)*z)`` where the argument goes to infinity along a
+        ray of the asymptotic series (not SymPy's, for which the helper is
+        its own leading term: a power of it had no series, and
+        ``Abs(erf((1 + I)*x) - 1)`` no limit)."""
+        from .gamma_functions import within_sector
+        z = self._args[0]
+        if z.has(x):
+            point = z.limit(x, ZERO)
+            if isinstance(point, Infinity) or within_sector(point, Rational(3, 4)):
+                return div(ONE, mul(sqrt(pi), z)).as_leading_term(x, logx=logx, cdir=cdir)
+        return DefinedFunction._eval_as_leading_term(self, x, logx, cdir)
+
+    def _eval_conjugate(self) -> Optional[Expr]:
+        """``_erfs(conjugate(z))``: ``erfc`` and ``exp`` are real on the
+        real axis and entire."""
+        from sympy_extras.functions.elementary.complexes import conjugate
+        return erfs(conjugate(self._args[0]))
 
     def rewrite_intractable(self, args: tuple[Expr, ...]) -> Expr:
         """SymPy's ``_eval_rewrite_as_intractable``: ``(1 - erf(z))*exp(z**2)``."""
@@ -1356,7 +1378,13 @@ class Eis(DefinedFunction):
 
     # PORTED FROM SYMPY: sympy/functions/special/error_functions.py:_eis._eval_as_leading_term
     def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
-        from sympy_extras.core.function import Application
+        from sympy_extras.core.function import Application, on_the_log_scale
+        if logx is not None:
+            # (_eis(log(1/x)) is _eis(-logx), of the order of 1/logx: the limit of li(x)*log(x)/x - 1 at oo,
+            # whose tractable form is log(x)*_eis(log(x)) - 1, was -1; sympy/sympy#32055 LG1)
+            slow = on_the_log_scale(self, x, logx, cdir)
+            if slow is not None:
+                return slow
         x0 = self._args[0].limit(x, ZERO)
         if x0.is_zero:
             return self.rewrite_intractable(self._args)._eval_as_leading_term(x, logx, cdir)

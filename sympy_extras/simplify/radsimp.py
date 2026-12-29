@@ -32,6 +32,7 @@ from __future__ import annotations
 from fractions import Fraction
 from typing import Callable, Optional, Sequence, Union
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, factors_of, to_expr
@@ -364,6 +365,7 @@ def _as_expr(b: Basic) -> Expr:
     return b
 
 
+@evaluating
 def collect(expr: ExprLike, syms: Symbols, func: Optional[Transform] = None, exact: Optional[bool] = False,
             distribute_order_term: bool = True) -> Expr:
     """The terms of a sum grouped by the powers of ``syms``."""
@@ -373,6 +375,7 @@ def collect(expr: ExprLike, syms: Symbols, func: Optional[Transform] = None, exa
     return result
 
 
+@evaluating
 def collect_dict(expr: ExprLike, syms: Symbols, func: Optional[Transform] = None, exact: Optional[bool] = False,
                  distribute_order_term: bool = True) -> dict[Expr, Expr]:
     """SymPy's ``collect(..., evaluate=False)``: the coefficients of the
@@ -384,6 +387,7 @@ def collect_dict(expr: ExprLike, syms: Symbols, func: Optional[Transform] = None
 
 
 # PORTED FROM SYMPY: sympy/simplify/radsimp.py:rcollect
+@evaluating
 def rcollect(expr: ExprLike, *vars: ExprLike) -> Expr:
     """``collect`` applied to every sum of the tree, bottom up."""
     e = to_expr(expr)
@@ -516,6 +520,7 @@ def split_surds(expr: Expr) -> tuple[Expr, Expr, Expr]:
 
 
 # PORTED FROM SYMPY: sympy/simplify/radsimp.py:rad_rationalize
+@evaluating
 def rad_rationalize(num: Expr, den: Expr) -> tuple[Expr, Expr]:
     """``num/den`` with the square roots of the denominator removed, when
     it is a sum of square roots of rational numbers (the negative ones
@@ -637,6 +642,7 @@ def _conjugate_nonzero(num: Expr) -> bool:
 
 
 # PORTED FROM SYMPY: sympy/simplify/radsimp.py:radsimp
+@evaluating
 def radsimp(expr: ExprLike, symbolic: bool = True, max_terms: int = 4, *, generic: bool = False) -> Expr:
     """The denominator rationalized: square roots (and roots of index a
     power of two) removed from the denominator when it has at most

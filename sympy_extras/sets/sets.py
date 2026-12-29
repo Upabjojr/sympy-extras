@@ -1321,9 +1321,8 @@ class ProductSet(Set):
 
     def _contains(self, other: Expr) -> Optional[Boolean]:
         # the elements are tuples: an expression is not one, but a symbol
-        # may stand for one
-        from sympy_extras.core.symbol import Symbol
-        return None if isinstance(other, Symbol) else false
+        # may stand for one (:func:`_may_be_a_tuple`)
+        return None if _may_be_a_tuple(other) else false
 
     def _contains_set(self, other: Set) -> Optional[Boolean]:
         return false
@@ -1383,9 +1382,13 @@ class PointSet(Set):
     def is_finite_set(self) -> Truth:
         return True
 
+    # PORTED FROM SYMPY: sympy/core/relational.py:_eval_is_eq (Tuple and Expr, Symbol, AppliedUndef)
     def _contains(self, other: Expr) -> Optional[Boolean]:
-        # SymPy's Eq of a tuple and an expression is false
-        return false
+        # SymPy's Eq of a tuple and an expression is false, and undecided
+        # for a symbol or an undefined function, which may stand for a
+        # tuple (the bug: x was no element of {(1, 2), (3, 4)}, and {x} no
+        # element of its power set; SymPy leaves both undecided)
+        return None if _may_be_a_tuple(other) else false
 
     def _contains_set(self, other: Set) -> Optional[Boolean]:
         return false
@@ -1394,15 +1397,38 @@ class PointSet(Set):
         # SymPy's FiniteSet._eval_is_subset between finite sets of points:
         # a point of rational numbers is in another such set of points only
         # if it is one of them; a point is not a number (SymPy's Eq of a
-        # tuple and an expression is false)
-        if isinstance(other, (FiniteSet, Interval)) and self._points:
+        # tuple and an expression is false), nor an element of an
+        # interval, but an element which is a symbol may stand for one
+        if isinstance(other, Interval) and self._points:
             return False
+        if isinstance(other, FiniteSet) and self._points:
+            return None if any(_may_be_a_tuple(e) for e in other.elements) else False
         if not isinstance(other, PointSet):
             return None
         if all(p in other.points for p in self._points):
             return True
         numeric = all(all(isinstance(c, Expr) and c.is_Rational for c in q.args) for q in self._points + other.points)
         return False if numeric else None
+
+
+def _may_be_a_tuple(e: Expr) -> bool:
+    """Whether the expression may stand for a tuple (a point): a symbol
+    or an undefined function applied (SymPy's ``Eq`` of a tuple and one
+    of these is undecided, of a tuple and another expression false),
+    unless its assumptions make it a number (``Symbol('t', real=True)``,
+    which SymPy leaves undecided too).
+
+    >>> from sympy_extras.core import Function, Symbol
+    >>> from sympy_extras.sets.sets import _may_be_a_tuple
+    >>> x, t, f = Symbol('x'), Symbol('t', real=True), Function('f')
+    >>> _may_be_a_tuple(x), _may_be_a_tuple(f(x)), _may_be_a_tuple(t), _may_be_a_tuple(x + 1)
+    (True, True, False, False)
+    """
+    from sympy_extras.core.function import AppliedUndef
+    from sympy_extras.core.symbol import Symbol
+    if not isinstance(e, (Symbol, AppliedUndef)):
+        return False
+    return e.is_complex is not True and e.is_extended_real is not True
 
 
 def _as_point(b: Basic) -> Tuple:

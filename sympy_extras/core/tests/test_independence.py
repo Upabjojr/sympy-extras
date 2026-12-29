@@ -3130,9 +3130,11 @@ i, j, k, n = (Symbol(s, integer=True) for s in 'ijkn')
 x, y = Symbol('x'), Symbol('y')
 assert str(_solve(x*exp(x) - 1, x)) == '[LambertW(1)]'
 assert str(_solve_dicts([x*y - 1, x - y])) == '[{x: -1, y: -1}, {x: 1, y: 1}]'
-# two deltas: an underdetermined system (it went to SymPy's solve(..., dict=True))
+# two deltas: an underdetermined system (it went to SymPy's solve(..., dict=True)); below n = 0 the reciprocal
+# of the factors between (Karr's convention, sympy/sympy#32058 SP8)
 assert str(deltaproduct(KroneckerDelta(i, k)*KroneckerDelta(j, k), (k, 1, n))) == \
-    'KroneckerDelta(0, n) + KroneckerDelta(1, i)*KroneckerDelta(1, j)*KroneckerDelta(1, n)'
+    'Piecewise((KroneckerDelta(0, n) + KroneckerDelta(1, i)*KroneckerDelta(1, j)*KroneckerDelta(1, n), n >= 0), ' \
+    '(1/(KroneckerDelta(-1, n)*KroneckerDelta(0, i)*KroneckerDelta(0, j) + KroneckerDelta(0, n)), True))'
 print('SYMPY' if 'sympy' in sys.modules else 'FREE')
 '''
 

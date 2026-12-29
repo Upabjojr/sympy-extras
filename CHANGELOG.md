@@ -8,6 +8,277 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (SymPy #32055, group F)
+
+Limits at infinity, Gruntz's algorithm, `limit_seq` and limits at finite
+points (items LG1-LG22, LF3-LF20 of sympy/sympy#32055); every value checked
+with mpmath.
+
+- Functions of `log(x)` at `oo` (LG1): the leading terms of `digamma`,
+  `polygamma`, `harmonic`, `loggamma` and `_eis` of an argument whose
+  leading term is in `logx` only are taken at it, and `Ei`/`li` of it are
+  `x**k*exp(-k*logx)*Ei(...)`: `li(x)*log(x)/x - 1` at `oo` was -1, it is 0;
+  `digamma(log(x)) - log(log(x))` was `oo`, it is 0; `harmonic(log(x)) -
+  log(log(x))` is `EulerGamma`.
+- Powers with exponents in `log(x)` (LG4): Gruntz's rewrite takes the
+  logarithms of the rewritten exponentials apart, `exp(c*log(x) + r)` has the
+  series `x**c*exp(r)` and that leading term: `x**(1 + 1/x) - x - log(x)` at
+  `oo` was `-oo`, it is 0 (five such limits).
+- `floor`/`ceiling`/`frac` (LF7, LF15, LF17, LG21): one-sided values at a
+  symbolic point (`floor(x)` at `a` was `a`, it is `floor(a)`), the side of
+  a flat or oscillating argument (`floor(exp(-x))` at `oo` did not return,
+  `floor(x**x)` at 0 raised), `floor(sqrt(x))` at -1 from the right did not
+  return. `Expr.dir` gives `nan` after `most` vanishing derivatives.
+- `Mod(p, q)` has the leading term and series of `q*frac(p/q)`:
+  `exp(Mod(x, 2))` at 2 from the left was 1, it is `exp(2)`; the leading
+  term of `log` keeps the direction: `log(ceiling(x))` at 1 from the left was
+  1, it is 0 (LF3).
+- `sign` of an argument which is 0 next to the point is 0 (LF10):
+  `sign(floor(x))` at 0 from the right and at 1/2 was 1.
+- `0**g` (LF20): 0 or `zoo` by the real part of `g`, it was `nan`.
+- An integer variable with integer parts of it and no limit leaves `limit`
+  unevaluated (LG6: `2*floor(m/2) - m` raised), `Mod(m, 2)/m` at `oo` is 0
+  and `limit_seq(Mod(n, 2)/n, n)` is 0; Gruntz's "no leading term" leaves
+  the limit unevaluated (LG10); an expansion to a complex order raises
+  `PoleError`, not `TypeError` (LG19); an imaginary leading coefficient in
+  the variable gives `oo*I` with the sign of its real factor (LG8:
+  `I*exp(x)*(1 - x)` at `oo` stayed unevaluated).
+
+### Fixed (SymPy #32058, group H)
+
+- Hypergeometric series past a zero term or a pole of the term ratio
+  (SE2): the terms up to the last integer pole are added one by one, the
+  series is summed after it. `Sum(k*2**k, (k, -oo, 3))` was 34 (32),
+  `Sum(k*3**k, (k, -oo, 2))` 21 (81/4), `Sum(k**2*2**k, (k, -oo, 1))` 2
+  (8); `Sum(k/2**k, (k, -2, oo))` (-8), `Sum(k*x**k, (k, -1, oo))` and
+  `Sum(k/factorial(k + 3), (k, -3, oo))` (`-2*E`) were not evaluated.
+- Limits which differ by no integer are no longer reversed back and forth
+  (SE11): `Sum(k, (k, 5/2, 1))` raised `RecursionError`, now -7/8 by the
+  closed form.
+- `gosper_sum` at an end where the certificate has a pole (SE4, SE5): the
+  sum of `binomial(n - k, 2)` from 0 to `n - 1` and of `binomial(-k, 2)`
+  from 0 to `N` were 0, the alternating `(-1)**k*binomial(-k, 4)` -1/32;
+  the certificate is cancelled first, and at a pole which holds for every
+  parameter the term is moved by its ratio until the pole cancels.
+- `Sum.evalf` of alternating series (SC2): the decay exponent took the
+  sign of the numerator for positive; the divergent sum of
+  `(-1)**k*(k + 3)/(k + 2)` was 1.30685281944005 (now "Sum diverges"), the
+  convergent ones of `(-1)**k/(k - 1/2)` and `(-1)**k/(2*k - 5)` raised.
+  Terms decaying like a fractional power get no value (Richardson's
+  extrapolation gave wrong digits and its loop never ended).
+- The derivative with respect to `f(2)` of a sum, product or substitution
+  applying `f` to its bound variable (SC8): 0 for each; the terms are
+  written out over at most 1000 integers (`Sum(f(k), (k, 1, 3)).diff(f(2))`
+  is 1), a symbolic range is refused.
+- `deltaproduct` (SP1, SP8, SP11): `Product(1 + x*(1 + KroneckerDelta(k,
+  2)), (k, 1, 3))` was `4*x + 1`; reversed ranges were 1 (now Karr's
+  reciprocal, a case `n >= a - 1` for a symbolic limit); a sum with a
+  delta free of the index raised `AssertionError`.
+- Products of factors which do not commute (SP3, SP14, SP4, SP5): `Product`
+  took them apart as if they commuted (`Product(A**k*B, (k, 1, n))` was
+  `B**n*A**(n**2/2 + n/2)`) and raised `PolynomialError` for `A*k`;
+  `simplify` joined `Product(A, ...)*Product(B, ...)` into `(A*B)**n`; the
+  derivative of `(A + x*B)**2` was `2*(x*B + A)*B`.
+
+### Fixed (known bugs, batch 31)
+
+- The algorithms called inside `with evaluate(False):` compute with
+  evaluation on and return what they return outside the block
+  (sympy/sympy#32043 GP17): about eighty public entry points (`simplify`,
+  `factor`, `cancel`, `apart`, `expand`, `diff`, `limit`, `series`, `solve`,
+  `solveset`, `dsolve`, `rsolve`, `summation`, `Sum.doit`, `integrate`,
+  `definite_integral`, `limit_seq`, ...) carry the new decorator
+  `sympy_extras.core.parameters.evaluating`, which turns `evaluate` and
+  `distribute` on for the call and restores them afterwards. They gave
+  unevaluated rebuilds, `ConditionSet`s of the written equation or never
+  returned. Two wrong polynomials of expressions built in the block are fixed
+  too: `Poly(x*x, x)` was `Poly(x)` and `2**(-1)` was taken for a generator
+  (the gcd of `2*x**2 + 2*x + 3` and `x**2 + x + 3/2` was 1).
+- `Sum(binomial(n - k, k), (k, 0, n)).doit()` is `fibonacci(n + 1)` (0 for
+  `n <= -1`, Karr's convention); it stayed unevaluated. Zeilberger's
+  recurrence is solved on the natural range of the summand when the
+  right-hand side of the standard one is not defined, and `S(n + 2) = S(n +
+  1) + S(n)` is written with Fibonacci or Lucas numbers. The terms of
+  `binomial(u, s*k + m)` are seen to vanish below the range, and a branch
+  which holds at every integer above the constant case ends the
+  `Piecewise` (`summation(binomial(j, k)**2, (k, 0, j))` lost its
+  unreachable `Sum`).
+- `definite_integral(atan(1/(x - c)), (x, 0, 1))` for a real `c` has its
+  value `pi/4 + log(2)/2` at `c = 0`, between the cases `c < 0` and `0 < c <
+  1` (the ends of strict inequalities are candidates of the special values
+  of a definite integral); it was the unevaluated integral. `atan(1/u)` is
+  written `pi/2 - atan(u)` (or `-pi/2 - atan(u)`) where `u` keeps its sign
+  on the range, and a polynomial plus a polynomial times `atan` of a linear
+  argument has its antiderivative at once (`atan(1/x)` over `(0, 1)`: 10 s
+  to 0.6 s).
+- `limit(x*(Si(x) - pi/2) + cos(x), x, oo)` is 0 (it stayed unevaluated
+  after 6 s): `Si(u)` and `Ci(u)` of a real argument going to `oo` are
+  written in waves of `u` with the auxiliary functions cut where the
+  remainder vanishes (`series.oscillation.sine_integrals_in_waves`).
+- `limit(airyai(I*x), x, oo)` is `zoo`, as `exp(I*x)*exp(x)`: `airyai` and
+  `airyaiprime` along a ray off the real axis tend to 0 or `zoo` with their
+  modulus (`series.limitrules.airy_ray_limit`); it stayed unevaluated.
+- `limit_seq(bell(n + 1)/bell(n), n)` is `oo` in 0.5 s (it gave `None`
+  after 55 s): Bell numbers with indices which differ by integers are
+  written with one of them, `bell(m + j) ~ bell(m)*(m/W(m))**j`.
+- `limit(erfinv(x), x, 1, '-')` and `limit(erfinv(x), x, -1, '+')` were
+  already `oo` and `-oo`; a regression test guards them.
+- `rsolve_linear` returns `None` when the time of the cases of its
+  parameters runs out before every special value is found and solved
+  (`with_special_values(..., complete=True)` raises `CasesIncomplete`): the
+  generic solution of `a*(a + n)*y(n) + (n - a + 2)*(n + a + 2)*y(n + 1) =
+  2**n`, `y(0) = 1`, was returned with the case `a = -1` missing, `0*zoo`
+  there, 0 from `n = 2` on. Creative telescoping in `Sum.doit` leaves the
+  indefinite sums (a summand free of `n`, upper limit `n + c`) to Gosper's
+  algorithm: it solved `S(n + 1) - S(n) = f(n)` again through
+  `rsolve_linear`, whose closed form tries the sum, and made that
+  recurrence twice as slow as on batch 29 (the case `a = -1` above was not
+  reached in time).
+
+### Fixed (SymPy #32047, group C)
+
+- `holonomic_integral`, `reduction_integral`, `dfinite_integral` and their
+  `*_ode` functions cut the range at the points inside it where the
+  certificate may be discontinuous and take one-sided limits there: a
+  divergent integral gives `None`, not a finite value (`t/(1 - x)**2` over
+  `(0, 2)` was `-2*t`, `t/(1 - x)**3` was `0`, `exp(-t/x)/x**2` over
+  `(-1, 1)` was `-2*sinh(t)/t`; `dfinite_ode(exp(t*x)/(1 - x)**2, x, 0, 2,
+  t)` was an equation) (HA6).
+
+### Added (limits round, task LA)
+
+- Wrong limits fixed: `(x**x/gamma(x + 1))**(1/x)` at `oo` was `oo` and is
+  `E`, `(gamma(2*x + 1)/(gamma(x + 1)*x**x))**(1/x)` was 0 and is `4/E`
+  (a power of the expansion variable hidden in the leading coefficient,
+  `exp(1 - x)`, is now folded into the exponent; `limit_seq((n**n/
+  factorial(n))**(1/n), n)` is `E`); `zeta(x, 1/4)/4**x`,
+  `(zeta(x, 1/4) - zeta(x, 3/4))/4**x` and `lerchphi(-1, x, 1/2)/2**x` were 0
+  and are 1; `beta(x, x)*4**x*sqrt(x)` was `oo` and is `2*sqrt(pi)`;
+  `Shi(x)*x*exp(-x)` was 0 and is 1/2; `struvel(0, x)*sqrt(x)*exp(-x)` was
+  0 and is `1/sqrt(2*pi)`; `ber(0, x)*sqrt(x)*exp(-x/sqrt(2))` and
+  `whitm(0, 1/2, x)*exp(-x/2)` were 0 and stay unevaluated (functions which
+  are not in the growth class of their argument).
+- New limits: `4**x*(zeta(2*x) - 1)` (1), the zeta, Hurwitz, Lerch, eta and
+  polylog functions as the order goes to `oo`; `lowergamma(a, x)`,
+  `uppergamma(a, x)*exp(x)/x**(a - 1)` and `expint` at `oo`; `Shi`, `Chi`;
+  `struveh` and `struvel` at `oo`; `polylog(n, -x)` at `oo` beyond the
+  leading term (`polylog(2, -x) + log(x)**2/2` is `-pi**2/6`);
+  `Abs(gamma(I*x))*exp(pi*x/2)*sqrt(x)` (`sqrt(2*pi)`), `loggamma` and
+  `polygamma` along rays off the negative axis; `gamma(I*x)` (0, was
+  `gamma(oo*I)`); `erf` and `erfc` along complex rays; `limit_seq(Product(1 + 1/k**2,
+  (k, 1, n)), n)` is `sinh(pi)/pi` (reflection formula on conjugate gamma
+  pairs in results). The rules are in docs/conventions.md, "Limits of
+  special functions".
+
+### Added (limits round, task LC)
+
+- `limit_seq` takes the bounds of the limit of a function of a real
+  variable only when the oscillations of the sequence are dense at the
+  integers (Weyl's theorem, slowly varying arguments). It splits into the
+  classes of the index the trigonometric functions of a rational multiple
+  of `pi` times a polynomial plus a remainder of lower growth, `floor`,
+  `ceiling` and `frac` of rational multiples of `n`, `(-1)**p(n)`, and the
+  Bernoulli, Euler and Genocchi numbers of an odd multiple of `n`
+  (`sympy_extras.series.sequenceclasses`). Wrong bounds before:
+  `sin(pi*sqrt(n**2 + 1))` tends to 0, not `AccumBounds(-1, 1)`;
+  `frac(n/2)` has the bounds `AccumBounds(0, 1/2)`; `sin(2**n)` gives
+  `None`.
+- `sin` and `cos` of `pi` times a rational combination of `E`, `exp(-1)`,
+  `sinh(1)`, `cosh(1)`, `sin(1)`, `cos(1)` times a factorial: the integer
+  part of the series and its tail on the classes of the index.
+  `n*sin(2*pi*E*factorial(n))` tends to `2*pi` (it was `AccumBounds(-oo,
+  oo)`), `n*sin(pi*E*factorial(n))` has the bounds `AccumBounds(-pi, pi)`.
+- The Lucas, Genocchi and Bernoulli numbers in exact forms, the Euler,
+  Andre, Bell, tribonacci and partition numbers which are factors by
+  asymptotic equivalents (`sympy_extras.series.sequencenumbers`):
+  `limit_seq(bernoulli(2*n)*(2*pi)**(2*n)/(factorial(2*n)*(-1)**(n + 1)), n)`
+  is 2 in 0.2 s (`None` after 38 s before).
+- n-th roots of gamma functions by the quotients of consecutive terms:
+  `(n**n/factorial(n))**(1/n)` tends to `E` (it was `oo`, Gruntz's
+  algorithm on `exp(loggamma)`, SymPy too), `Product(1 + k/n, (k, 1,
+  n))**(1/n)` to `4/E` (it was 0). Products over a range in `n` are taken
+  in closed form first, rising and falling factorials as gamma functions.
+- Limits which are numbers with `GoldenRatio`, `I` or gamma functions in
+  their shortest simplified form: `sinh(pi)/pi` for `Product(1 + 1/k**2,
+  (k, 1, n))`, `sqrt(5)` for `lucas(n)/fibonacci(n)`.
+- Powers of negative numbers in the even and the odd terms with the
+  positive base (`fibonacci(n)**(1/n)` tends to `GoldenRatio`; it was
+  `None`).
+- Products over `(k, a, u(n))`, `u` tending to infinity, without a closed
+  form tend to the infinite product when the factors are positive and the
+  sum of `f(k) - 1`, of one sign, converges (they are factors only):
+  `Product(1 + 1/2**k, (k, 1, n))` gives `Product(1 + 1/2**k, (k, 1, oo))`.
+- Sums of a polynomial in `frac(alpha*k + beta)` up to `n`: the mean over
+  `[0, 1]` for an irrational `alpha` (Weyl), over a period for a rational
+  one; `Sum(frac(k*sqrt(2)), (k, 1, n))/n` tends to 1/2.
+
+### Fixed (limits round, task LC)
+
+- `limit(m*sin(pi/m), m, oo)` for an integer `m` was 0 (it is `pi`), and
+  `limit(sin(pi/(2*m)), m, oo)` for an odd `m` was `-I`: `1/m` was written
+  in `m`, whose assumptions made `sin(pi*m)` 0 (`core/limits.py`; SymPy
+  too).
+
+### Added (limits round, task LB)
+
+- `limit` evaluates unevaluated `Sum`, `Integral`, `Product` and `Limit`
+  in its variable, with the variable taken with its sign next to the
+  point, or takes a series, product or integral whose bound is the
+  variable at `oo`: `Sum(x**k/k!, (k, 0, oo))` at 0 is 1,
+  `Integral(sin(s)/s, (s, 0, x))` at `oo` is `pi/2`,
+  `Product(1 + x/k**2, (k, 1, oo))` at 0 is 1, `Limit(sin(s*x)/x, x,
+  0)/s` at `s = 0` is 1; these raised NotImplementedError. When no value
+  is found the limit stays unevaluated instead of raising.
+- `cases=True` splits by signs the limits whose generic value is a
+  power of an infinity with a parameter exponent: `x**t` at `oo` is
+  `Piecewise((oo, t > 0), (1, Eq(t, 0)), (0, t < 0))` (was `oo**t`),
+  `p**x` at `oo` gets `p > 1`, `p = 1` and `p < 1`; `x**2*exp(t*x)` at
+  `-oo` (it raised) is `Piecewise((0, t > 0), (oo, True))`; the
+  coefficients of the terms of the sums are candidate isolated values
+  (`exp(x)/(exp(x) + t)` at `-oo` has the case `t = 0`, value 1).
+- `Piecewise` conditions with parameters next to the point: the piece
+  which holds there, `UnknownSignError` when it depends on a sign of the
+  parameters (`Piecewise((1, x < t), (2, True))` at `0+` was 2, wrong
+  for `t > 0`; `cases=True` gives `Piecewise((1, t > 0), (2, True))`),
+  and the `Piecewise` of the limits of the pieces when the conditions
+  are in the parameters only (it stayed unevaluated); an invalid
+  comparison of `zoo` at an infinite point is gone.
+- `floor`, `ceiling` and `frac` at a point with parameters take the
+  one-sided values: `floor(x + t)` at `0-` is `ceiling(t) - 1` (was
+  `floor(t)`, wrong at integer `t`).
+- Wrong values at branch cuts fixed: `log(t + I*x)`, `sqrt(t + I*x)`,
+  `(t + I*x)**(1/3)` at `0-` and `asin`, `acos`, `atanh` of `t + I*x` at
+  `0+` were the value at the point, from the other side of the cut for
+  some real `t`. They raise `UnknownSignError` for the expression whose
+  sign decides (new `series.branchcuts.undecided_cut`), `cases=True`
+  splits them, and the limit stays unevaluated when the value is wrong
+  for every sign.
+- `x**(1 + I)` at 0 is 0 (it raised "Not sure of sign of 1 + I"), and a
+  complex exponent with a negative real part gives `zoo`.
+- The leading term of `sign` is the sign of the leading coefficient of
+  its argument: `sign(exp(a/x) - 1)` at `oo` was 1 for a real `a`, it
+  is `sign(a)`.
+- `heuristics` at `oo` writes `1/z` in a new variable: for an integer
+  `m`, `m*sin(pi/m)` gave 0 (`sin(pi*m)`), it gives `pi`.
+- `assumptions.limits.limit` at a point with parameters computes the
+  limit in the distance to the point (`x/(x - t)` at `t` kept
+  unevaluated pieces), reads the dependency on the sign of `-sign(t)`,
+  and skips candidate values which the assumptions of a parameter
+  exclude.
+- Bounds of oscillations are a limit only when they are the values the
+  expression accumulates on: `x*(Si(x) - pi/2) + cos(x)` at `oo` was
+  `AccumBounds(-2, 2)` (the bound of each oscillating part added; the
+  limit is 0), it stays unevaluated; two arguments with bounds as limits
+  are no longer combined by the heuristics, nor two terms with bounds as
+  leading terms. A sum of oscillations written in one phase keeps its
+  exact bounds, and a product of an infinity with an oscillation which
+  takes both signs in every period is `AccumBounds(-oo, oo)` (new
+  `series.oscillation.takes_both_signs`).
+- A special function at an infinity off the real axis is no value:
+  `airyai(I*x)` and `gamma(I*x)` at `oo` were `airyai(oo*I)` and
+  `gamma(oo*I)`, they stay unevaluated.
+- Behaviour in docs/conventions.md, *Limits with unevaluated objects,
+  pieces and cuts*.
 - Documentation: examples use the native API (README, docs and the docstrings of the native modules; SymPy only where the conversion or a face is the subject).
 
 ### Fixed (SymPy #32050, group D)
@@ -570,6 +841,59 @@ remove public functions. Breaking changes are listed here when they happen.
   inverse functions too: the antiderivative of `acos(-x)*asin(x)` was
   collected in `asin(x)` or expanded.
 
+### Fixed (known bugs, batch 30)
+
+- `definite_integral(atan(1/(x - c)), (x, 0, 1))` for a positive `c` has
+  its value on `0 < c < 1` too (`c*atan(c) - c*atan(c - 1) - log(c**2 +
+  1)/2 + log(c**2 - 2*c + 2)/2 - atan(1/(c - 1)) - pi*c`, 0 at `c = 1/2`):
+  `assumptions.limits.limit` at a symbolic point `c` takes the limit of
+  `f(x + c)` at 0, so that the assumptions on `c` are used; the one-sided
+  limits of the antiderivative at its jump were unevaluated.
+- A plain symbol may stand for a tuple: `PowerSet(FiniteSet(Tuple(1, 2),
+  Tuple(3, 4))).contains(FiniteSet(x))` is left open (it was `False`), and
+  so are the membership of a symbol in a set of points, in a product of
+  sets and in a `ConditionSet` of points over them, and the subsets of a
+  set of points with such a symbol. A symbol declared `real` or `complex`
+  is still no point.
+- `Sum(rf(1/2, k)/factorial(k + 1), (k, 0, n)).doit()` is 2 for `n <= -2`
+  (Karr's reversed sums, whose terms vanish below `k = -1`); it had no value
+  at `n <= -4`. Every sum whose terms are seen to vanish from an index down
+  gets that constant case.
+- `definite_integral(sin(a*sqrt(x**2 + b**2))/sqrt(x**2 + b**2), (x, 0,
+  oo), [a > 0, b > 0])` is `pi*besselj(0, a*b)/2` (and the cosine
+  `-pi*bessely(0, a*b)/2`): the theorems on G-functions read the
+  statements through dummies with the assumptions they imply, and a sum of
+  hypergeometric functions of one argument which is one series is
+  combined and expanded (`marichev.combined_hypergeometric`); it was
+  unevaluated, or a sum of two `1F2`.
+- `Sum.doit` tries creative telescoping last (the new method
+  `zeilberger.creative_telescoping_sum`, registered in
+  `concrete._sum_methods`): a recurrence of order at most 2 from
+  Zeilberger's algorithm solved in closed form, within a tenth of the time
+  limit, the closed form compared with the sums of the terms at `n = 0, ...,
+  10`. `Sum(rf(a, k)*rf(b, n - k)*binomial(n, k), (k, 0, n)).doit()` is
+  `RisingFactorial(a + b, n)`, and its variants with `k` as a factor,
+  `1/(k!*(n - k)!)` or `2*n` in place of `n` have their closed forms; they
+  stayed unevaluated.
+- The q-Dixon sum `Sum((-1)**k*q**(k*(3*k + 1)/2)*qbinomial(2*n, n + k,
+  q)**3, (k, -n, n)).doit()` is `QPochhammer(q, q, 3*n)/QPochhammer(q, q,
+  n)**3` (also from 0 to `2*n`): when the q-Zeilberger algorithm finds no
+  recurrence for the term, `q_sum` tries the half sum of the term and of
+  the term at the reflected index (Paule's creative symmetrizing), which
+  has one of order 1; a lower limit `-n` is moved to 0. `q_product`
+  takes geometric factors `1 + r*q**n + (r*q**n)**2 + ...`, and the
+  triples `(c; q**3)_n (c*q; q**3)_n (c*q**2; q**3)_n` are written
+  `(c; q)_{3n}`. The sum had no closed form.
+- Gosper's normal form takes its dispersion set from the irreducible
+  factors of the two polynomials instead of a resultant in a shift
+  variable: the symbolic Pfaff–Saalschütz sum `Sum(rf(-n, k)*rf(a, k)*rf(b,
+  k)/(k!*rf(c, k)*rf(1 + a + b - c - n, k)), (k, 0, n)).doit()` went from
+  116 s to 29 s on a loaded machine, with the same result. So does the
+  q-normal form of the q-Gosper and q-Zeilberger algorithms (the gcds of
+  `a(Q)` and `b(q**j*Q)` only at the shifts `j` the factors give): the
+  q-Pfaff–Saalschütz sum went from 15 s to 7 s in `Sum.doit`, 4.3 s to 2.4
+  s in `qzeilberger_sum`.
+
 ### Fixed (known bugs, batch 29)
 
 - The closed form of a sum over its range was taken below it whatever the
@@ -654,6 +978,56 @@ remove public functions. Breaking changes are listed here when they happen.
   Risch algorithm, a `hyper` limit at `1` is Dixon's value, `elliptic_e(1/x)`
   has the leading term `I/sqrt(x)` (SymPy has none) and the asymptotic
   series of `hyper([1, 2], [3], 1/x)` exists.
+
+### Fixed (SymPy #32055, group G)
+
+Series, leading terms and order terms (the series half of sympy/sympy#32055).
+
+- `exp(f)` of an `f` starting with a fractional power gave too weak an order
+  term, which `log` and `Pow` then took for `O(x**n)`: the series of
+  `log(1 + exp(sqrt(x)))` had `-x/8` for `x/8`, a limit was -1/8 for 1/8 (LS1).
+- The series of `exp(a)` with `a` going to `-oo` is `O(x**n)` only when `a`
+  does so like a negative power of `x` or faster than every multiple of
+  `log(x)`; `c*log(x) + r` gives `x**c*exp(r)` expanded and the leading term
+  `x**c*exp(r0)`, slower exponents the function itself: `x**(x + 1)` and
+  `x**(1 + 1/log(x))` (= `E*x`) were `O(x**3)`, a limit `oo` for 1 (LO2).
+- `O(x**-3, (x, oo))` no longer contains `x**a` for a symbol `a`: the series
+  at `oo` of `x**a*atan(x)`, `x**a*(1 + 1/x)` and `(x + 1)**q` were bare order
+  terms (LO1, LO2); the first term of `lseries` of `log(1 + x)*x**a` was 0
+  (LO1). The series of a power with a symbolic exponent carries the
+  remainder `O(x**(n + m*e))` of its binomial series (`(x + 1)**p` at `oo`
+  claimed `O(x**-3)`); inside larger expressions the symbolic power stays a
+  coefficient of the order term, as in SymPy; `aseries` of it raised
+  `TypeError` (LO16).
+- Non-integer powers of a base whose leading term `c*x**m` is negative take
+  the side of the cut from the next term: `sqrt(-x - I*x**2)` is
+  `-I*sqrt(x) + ...`, its limit over `sqrt(x)` `-I` (was `I`) (LS6).
+- A symbol declared negative is expanded as a plain one in `series` and
+  `lseries`: the series of `sqrt(xn**2 + 1)` at `-oo` had the wrong sign (LS7).
+- `atan` of an argument with several poles going to `-oo`
+  (`atan(1/x - 1/x**2)` at 0) has the constant `-pi/2` (LS11); `atan2(y, b)`
+  on its cut takes the side of `y` (`atan2(-x, x - 1)` is `-pi + x + ...`)
+  (LS12); `sign` of a complex argument is expanded as `z/abs(z)` (it was the
+  constant `sign(z(0))`) (LS14).
+- Leading terms: a sum in which `x` occurs only in `log(x)` has its leading
+  term in powers of `1/log(x)` (`cos(1/log(x)) - 1` raised `RecursionError`,
+  its limit with `log(x)**2` was unevaluated) (LS5); terms which cancel on
+  the side of the expansion but not structurally (`I*sqrt(x)*sqrt(-x) - x`)
+  are compared at `x = -t**2` (LS16).
+- `Order.subs` of the variable by an expression of several symbols takes the
+  one symbol which moves it to its point (`O(1/x, (x, oo)).subs(x, p*y)` is
+  `O(1/y, (y, oo))` for a positive `p`; it was an order at 0 in `p` and `y`,
+  which absorbed the terms of every asymptotic series with a symbolic rate),
+  and raises `NotImplementedError` when the sign of a symbol decides the point
+  (`O(1/x**2, (x, oo)).subs(x, x*y)` was 0) (LO4, LO15).
+- `aseries` keeps the exponential scale of a coefficient smaller than every
+  power (`exp(x**2)*erfc(x)` was `O(x**-3)`, now `1/(sqrt(pi)*x) + ...`) (LO6),
+  and returns a constant itself (`ValueError: Length cannot be 0`) (LO18).
+- `f(a*x)` at `oo` with `a` of unknown sign raises `PoleError` instead of
+  returning terms with `zoo` (LO7).
+- Behaviour decisions in `docs/conventions.md`: "Order terms after a
+  substitution", "Exponentials of slowly diverging exponents in a series",
+  "Branches, signs and symbolic exponents in series".
 
 ### Fixed (SymPy #32025, group D)
 

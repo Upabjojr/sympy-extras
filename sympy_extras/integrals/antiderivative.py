@@ -406,7 +406,34 @@ def quick_shape(f: Expr, x: Symbol) -> bool:
     (True, False, True)
     """
     return elementary_polynomial(f, x) or by_parts_shape(f, x) or _error_function_shape(f, x) \
-        or _half_angle_shape(f, x)
+        or _half_angle_shape(f, x) or _arctangent_shape(f, x)
+
+
+def _arctangent_shape(f: Expr, x: Symbol) -> bool:
+    """Whether ``f`` is a polynomial in ``x`` plus a polynomial in ``x``
+    times ``atan`` of a linear argument, whose antiderivative comes by
+    parts at once (known bugs, batch 31: ``pi/2 - atan(x)``, the integrand
+    of ``atan(1/(x - c))`` over ``(0, 1)`` at ``c = 0``, spent 10 s on the
+    Mellin route before the antiderivative).
+
+    >>> from sympy_extras.core import Symbol, pi
+    >>> from sympy_extras.functions import atan, exp
+    >>> from sympy_extras.integrals.antiderivative import _arctangent_shape
+    >>> x = Symbol('x')
+    >>> _arctangent_shape(pi/2 - x**2*atan(2*x + 1), x), _arctangent_shape(atan(x)**2, x)
+    (True, False)
+    >>> _arctangent_shape(exp(x)*atan(x), x)
+    False
+    """
+    nodes = [node for node in f.atoms(Application) if node.has(x)]
+    if len(nodes) != 1 or not isinstance(nodes[0], Atan) or not _linear(as_expr(nodes[0].args[0]), x):
+        return False
+    e = _fresh('e')
+    replacement: dict[Basic, Basic] = {nodes[0]: e}
+    substituted = as_expr(f._xreplace_evaluated(replacement))
+    if substituted.is_polynomial(x, e) is not True:
+        return False
+    return substituted.diff(e).diff(e) == 0
 
 
 def _half_angle_shape(f: Expr, x: Symbol) -> bool:

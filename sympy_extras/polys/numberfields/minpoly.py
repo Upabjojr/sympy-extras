@@ -71,6 +71,7 @@ from typing import Final, Optional
 
 import mpmath
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.core._precision import working_precision
 
 from sympy_extras.core.add import Add, add
@@ -100,6 +101,7 @@ _FIRST_PRECISION: Final = 64
 _LAST_PRECISION: Final = 1 << 14
 
 
+@evaluating
 def minimal_polynomial(ex: ExprLike, x: Symbol) -> Expr:
     """The minimal polynomial of the algebraic number ``ex`` over the
     rationals, in ``x``, primitive with integer coefficients and a positive

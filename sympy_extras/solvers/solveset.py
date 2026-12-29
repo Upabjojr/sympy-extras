@@ -97,6 +97,7 @@ from __future__ import annotations
 import math
 from typing import Callable, Optional
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras._timeout import attempt
 from sympy_extras.core.add import Add
 from sympy_extras.core.basic import Basic
@@ -2096,6 +2097,7 @@ def _solve_modular_exponential(e: Expr, x: Symbol) -> Optional[Set]:
     return union(finite_set(*points), *families)
 
 
+@evaluating
 def solveset(relation: Boolean, x: Symbol, domain: Set, *, generic: bool = False) -> Set:
     """The solutions of a relation in ``x`` in ``domain`` (SymPy's
     ``solveset(relation, x, domain)``): a set of the core, the

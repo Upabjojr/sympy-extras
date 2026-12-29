@@ -19,11 +19,12 @@ from __future__ import annotations
 from typing import Callable, Optional, Sequence
 
 from sympy_extras.core.add import add
+from sympy_extras.core.basic import Basic
 from sympy_extras.core.coreerrors import PoleError
-from sympy_extras.core.expr import Expr
+from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.function import Application
 from sympy_extras.core.mul import mul
-from sympy_extras.core.numbers import ComplexInfinity, Infinity, Integer, NaN, NegativeInfinity, Rational, nan, pi, zoo
+from sympy_extras.core.numbers import ComplexInfinity, I, Infinity, Integer, NaN, NegativeInfinity, Rational, nan, pi, zoo
 from sympy_extras.core.power import pow
 from sympy_extras.core.symbol import Symbol
 
@@ -564,6 +565,166 @@ def _may_jump(arg: Expr, x: Symbol) -> bool:
                for node in preorder_traversal(arg))
 
 
+#: the sides of the arguments of integer parts being found inside one another (Gruntz's sign may expand
+#: floor again)
+_SIDE_DEPTH: list[int] = [0]
+
+
+def below_one(d: Expr, t: Symbol, s: Symbol) -> Expr:
+    """``d`` at ``t = s/(1 + s)``, which is in ``(0, 1)`` for ``s > 0``,
+    with the arguments of its functions in lowest terms (``sqrt(1 - t)``
+    becomes ``sqrt(1/(s + 1))``, which is known positive)."""
+    from sympy_extras.core.traversal import bottom_up
+    moved = as_expr(d.subs(t, mul(s, pow(add(s, Integer(1)), Integer(-1)))))
+    return as_expr(bottom_up(moved, lambda e: e.normal() if isinstance(e, Expr) else e))
+
+
+def _steps_fixed(d: Expr, t: Symbol) -> Expr:
+    """``d`` with its ``floor`` and ``ceiling`` of an argument with a finite
+    limit at ``t = 0+`` replaced by their values next to 0 (constant
+    there), ``frac(a)`` by ``a - floor(a)``: their derivatives are not
+    known, and ``sign(floor(x))`` at 1/2 was 1."""
+    from sympy_extras.functions.elementary.integers import Ceiling, Floor, Frac, floor
+    rules: dict[Basic, Basic] = {}
+    for node in d.atoms(Floor, Ceiling, Frac):
+        if not isinstance(node, (Floor, Ceiling, Frac)) or not node.has(t):
+            continue
+        a = as_expr(node.args[0])
+        rounded = floor(a) if isinstance(node, Frac) else node
+        try:
+            value = rounded.as_leading_term(t, cdir=Integer(1))
+        except (NotImplementedError, PoleError, ValueError, TypeError):
+            continue
+        if value.has(t) or value.is_finite is not True:
+            continue
+        rules[node] = add(a, mul(Integer(-1), value)) if isinstance(node, Frac) else value
+    return as_expr(d.xreplace(rules)) if rules else d
+
+
+def moving_side(d: Expr, t: Symbol) -> Optional[int]:
+    """The sign (``1``, ``0`` or ``-1``) of the real ``d`` for ``t > 0``
+    next to 0, ``0`` when ``d`` is 0 there; ``None`` when it is not known.
+
+    The assumptions first (also at ``t = s/(1 + s)``, ``s > 0``, which is
+    below 1: ``cos(atan2(0, t - 1)/2)``, the real part of ``sqrt(t - 1)``,
+    is 0 there), then the first derivative which does not vanish at 0
+    (among two), then Gruntz's sign at ``t = 1/u``, ``u -> oo``, then the
+    derivatives again (at most five). Not
+    SymPy's ``dir``, which takes the derivatives alone: their loop has no
+    end for an argument flat at the point (``exp(-1/t)``, every derivative
+    0: the limit of ``floor(exp(-x))`` at ``oo`` did not return), and a
+    derivative which tends to an infinity (``floor(x**x)`` at 0) or the 0
+    of a constant argument (``floor(cos(x)**2 + sin(x)**2)``) raised
+    NotImplementedError (sympy/sympy#32055 LG21, LF17)."""
+    from sympy_extras.core.symbol import Dummy
+    from sympy_extras.functions.elementary.complexes import Abs, Arg, Atan2, Im, Re, Sign
+    from sympy_extras.functions.elementary.integers import Ceiling, Floor, Frac
+    if not d.has(t):
+        return 0 if d.is_zero is True else None
+    d = _steps_fixed(d, t)
+    if not d.has(t):
+        return 0 if d.is_zero is True else 1 if d.is_extended_positive is True \
+            else -1 if d.is_extended_negative is True else None
+    s = Dummy('s', positive=True)
+    for e in (d, below_one(d, t, s)):
+        if e.is_zero is True:
+            return 0
+        if e.is_extended_positive is True:
+            return 1
+        if e.is_extended_negative is True:
+            return -1
+    quick = _derivative_side(d, t, 2)
+    if quick is not None:
+        return quick
+    if _SIDE_DEPTH[0] < 2 and not d.has(Abs, Arg, Atan2, Im, Re, Sign, Ceiling, Floor, Frac):
+        from sympy_extras.core.gruntz import sign as gruntz_sign
+        from sympy_extras.core.rewriting import rewrite_tractable
+        u = Dummy('u', positive=True)
+        _SIDE_DEPTH[0] += 1
+        try:
+            far = rewrite_tractable(as_expr(d.subs(t, pow(u, Integer(-1)))), u)
+            found: Optional[Expr] = gruntz_sign(far, u) if isinstance(far, Expr) else None
+        except (NotImplementedError, PoleError, ValueError, TypeError, ZeroDivisionError):
+            found = None
+        finally:
+            _SIDE_DEPTH[0] -= 1
+        if found is not None and found.is_Number and found in (Integer(1), Integer(-1)):
+            return 1 if found == 1 else -1
+    return _derivative_side(d, t, 5)
+
+
+def _derivative_side(d: Expr, t: Symbol, most: int) -> Optional[int]:
+    """The sign of ``d`` next to ``t = 0+`` from its first derivative which
+    does not vanish there (``0`` when one is identically 0: ``d`` is
+    constant); ``None`` when the first ``most`` give none."""
+    try:
+        direction = d.dir(t, Integer(1), most)
+    except (NotImplementedError, PoleError, ValueError, TypeError):
+        return None
+    if direction.is_Number and direction == 0:
+        return 0
+    if direction.is_extended_positive is True:
+        return 1
+    if direction.is_extended_negative is True:
+        return -1
+    return None
+
+
+def rounded_one_sided(f_value: Expr, arg: Expr, arg0: Expr, x: Symbol, cdir: Expr, up: bool) -> Optional[Expr]:
+    """The limit of ``floor(arg)`` (``ceiling`` with ``up``) at ``x = 0``
+    from the side ``cdir`` (real), ``arg`` tending to the finite ``arg0``:
+    each of the real and the imaginary parts of ``arg`` which comes from
+    below and may be an integer has ``ceiling(p0) - 1`` (``floor`` of the
+    part from above, or constant, ``floor(p0)``; for ``ceiling``,
+    ``floor(p0) + 1`` from above and ``ceiling(p0)`` otherwise), where
+    ``floor(a + b*I) = floor(a) + floor(b)*I``. ``f_value`` is the function
+    at ``arg0``, which is the limit when no part needs another value;
+    ``None`` when a side is not known.
+
+    Not SymPy's, which compares ``arg0`` with its floor (an integer only
+    when it is a number) and takes ``arg.dir`` as a real sign: ``floor(x)``
+    at a symbolic ``a`` was ``a`` and at a real ``r`` from the left
+    ``floor(r)`` (``ceiling(r) - 1``), ``floor(log(x))`` at -1 was ``3*I``
+    (``-1 + 3*I``) (sympy/sympy#32055 LF7, LF15)."""
+    from sympy_extras.core.symbol import Dummy
+    from sympy_extras.functions.elementary.complexes import im, re
+    from sympy_extras.functions.elementary.integers import ceiling, floor
+    t = Dummy('t', positive=True)
+    step = Integer(1) if _is_number(cdir, 0) else cdir
+    if step.is_extended_real is not True:
+        return None
+    d = as_expr(add(arg, mul(Integer(-1), arg0)).subs(x, mul(step, t)))
+    if d.is_extended_real is True:
+        parts: list[tuple[Expr, Expr, Expr]] = [(d, arg0, Integer(1))]
+    else:
+        # (in t = s/(1 + s) < 1 the parts of log(t - 1) are log(1 - t) and pi, not log(Abs(t - 1)) and arg(t - 1))
+        s = Dummy('s', positive=True)
+        d = below_one(d, t, s)
+        t = s
+        if d.is_extended_real is True:
+            parts = [(d, arg0, Integer(1))]
+        else:
+            real, imaginary = d.as_real_imag()
+            parts = [(real, re(arg0), Integer(1)), (imaginary, im(arg0), I)]
+    pieces: list[Expr] = []
+    changed = False
+    for moving, p0, unit in parts:
+        if p0.is_integer is False:
+            side: Optional[int] = 0
+        else:
+            side = moving_side(moving, t)
+        if side is None:
+            return None
+        if up:
+            value = add(floor(p0), Integer(1)) if side == 1 else ceiling(p0)
+            changed = changed or side == 1
+        else:
+            value = add(ceiling(p0), Integer(-1)) if side == -1 else floor(p0)
+            changed = changed or side == -1
+        pieces.append(mul(unit, value))
+    return add(*pieces) if changed else f_value
+
+
 def one_sided_value(arg: Expr, x: Symbol, x0: Expr, cdir: Expr) -> Expr:
     """The value ``x0`` of ``arg`` at ``x = 0`` found by substitution,
     replaced by the constant leading term of ``arg`` from the side
@@ -736,6 +897,11 @@ def atan_nseries(node: Application, x: Symbol, n: int, logx: Optional[Expr], cdi
         if _less(Integer(0), re(_ndir(node.args[0], x, cdir))):
             return add(res, mul(Integer(-1), pi))
         return res
+    if isinstance(arg0, NaN) and isinstance(node.args[0].limit(x, Integer(0)), NegativeInfinity):
+        # an argument of several poles (1/x - 1/x**2, nan at 0) going to -oo: the asymptotic series is
+        # pi/2 - atan(1/arg) whatever the sign, and atan(1/x - 1/x**2) came out as pi/2 + x**2 + ... for
+        # -pi/2 + x**2 + ... (sympy/sympy#32055 LS11)
+        return add(res, mul(Integer(-1), pi))
     # the points on the branch cuts (-I*oo, -I) U (I, I*oo)
     if add(Integer(1), pow(arg0, Integer(2))).is_negative is True:
         side = approach_side(node.args[0], x, cdir, re)

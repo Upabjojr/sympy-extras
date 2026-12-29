@@ -36,6 +36,7 @@ from functools import reduce
 from itertools import product
 from typing import Callable, Optional, Sequence, Union
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import expand
@@ -2587,6 +2588,7 @@ def _with_opaque_parameters(expand_node: Callable[[Basic, Basic, Expr], Expr], a
 
 
 # PORTED FROM SYMPY: sympy/simplify/hyperexpand.py:hyperexpand
+@evaluating
 def hyperexpand(f: ExprLike, allow_hyper: bool = False, rewrite: Rewrite = 'default',
                 place: Optional[Expr] = None) -> Expr:
     """The hypergeometric functions and Meijer G-functions of ``f``

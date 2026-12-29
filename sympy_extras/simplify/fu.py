@@ -30,6 +30,7 @@ from __future__ import annotations
 from collections.abc import Hashable
 from typing import Callable, Optional, Union
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.containers import Tuple
@@ -1409,6 +1410,7 @@ def _fu_measure(e: Expr) -> MeasureKey:
 
 
 # PORTED FROM SYMPY: sympy/simplify/fu.py:fu
+@evaluating
 def fu(rv: ExprLike, measure: Measure = _fu_measure) -> Expr:
     """The trigonometric simplification of Fu, Zhong and Zeng: the rule
     lists RL1 (tangents) and RL2 (sines and cosines) applied greedily for

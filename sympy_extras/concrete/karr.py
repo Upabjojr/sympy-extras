@@ -65,6 +65,7 @@ from __future__ import annotations
 
 from typing import Callable, Optional, Sequence, Union
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras._timeout import attempt
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
@@ -502,6 +503,7 @@ def karr_term(f: ExprLike, k: Symbol, extensions: Sequence[Expr] = (), auto: boo
     return _with_special_values(value, f_, [k_], [], at_point, keep_unevaluated=False)
 
 
+@evaluating
 def karr_sum(f: ExprLike, k: SumSpec, extensions: Sequence[Expr] = (), auto: bool = True,
              special_values: bool = True, new_sums: bool = False) -> Optional[Expr]:
     r"""Definite sum $\sum_{k=a}^{b} f(k)$ by Karr's algorithm.

@@ -88,6 +88,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Callable, Final, Generator, Optional, Sequence
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic, preorder_traversal
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
@@ -2994,6 +2995,7 @@ def integral_steps(integrand: ExprLike, symbol: Symbol) -> Rule:
 
 
 # PORTED FROM SYMPY: sympy/integrals/manualintegrate.py:manualintegrate
+@evaluating
 def manualintegrate(f: ExprLike, var: Symbol) -> Expr:
     """The indefinite integral of ``f`` in ``var`` by an algorithm that
     resembles what a student would do by hand (the evaluation of

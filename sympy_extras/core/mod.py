@@ -43,6 +43,7 @@ from .numbers import Float, Integer, Number, Rational, nan, number_from_fraction
 from .parameters import global_parameters
 from .power import pow
 from .sorting import ClassKey
+from .symbol import Symbol
 
 __all__ = ['Mod', 'mod']
 
@@ -77,6 +78,31 @@ class Mod(Application):
         if not (isinstance(p, Expr) and isinstance(q, Expr)):
             raise TypeError("Mod takes two expressions")
         return mod(p, q)
+
+    def _floor_form(self, x: Symbol) -> Optional[Expr]:
+        """``q*frac(p/q)``, which is ``p - q*floor(p/q)``, for a modulus
+        ``q`` free of ``x`` and not 0 (``None`` otherwise): its leading term
+        and series are those of ``frac``, from the side of the direction
+        (bounded, ``AccumBounds(0, 1)``, at an infinite ``p``)."""
+        from sympy_extras.functions.elementary.integers import frac
+        p, q = self.args
+        if not (isinstance(p, Expr) and isinstance(q, Expr)) or q.has(x) or q.is_zero is not False:
+            return None
+        return mul(q, frac(mul(p, pow(q, Integer(-1)))))
+
+    def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
+        # not SymPy's, whose Mod has no leading term: the limit of Mod(x, 2) at 2 from the left was 0, where
+        # Mod(x, 2) is x (sympy/sympy#32055 LF3)
+        form = self._floor_form(x)
+        if form is None:
+            return Application._eval_as_leading_term(self, x, logx, cdir)
+        return form.as_leading_term(x, logx=logx, cdir=cdir)
+
+    def _eval_nseries(self, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
+        form = self._floor_form(x)
+        if form is None:
+            return Application._eval_nseries(self, x, n, logx, cdir)
+        return form.nseries(x, n=n, logx=logx, cdir=cdir)
 
     def _eval_facts(self) -> dict[str, bool]:
         from .assumptions import facts_of

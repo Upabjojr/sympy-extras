@@ -34,6 +34,7 @@ from __future__ import annotations
 from math import lcm, prod
 from typing import Callable, Literal, Optional
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.exprtools import factor_terms
@@ -224,6 +225,7 @@ def _number_gcd(a: Expr, b: Expr) -> Expr:
 
 
 # PORTED FROM SYMPY: sympy/simplify/powsimp.py:powdenest
+@evaluating
 def powdenest(eq: ExprLike, force: bool = False, polar: bool = False) -> Expr:
     """Powers of powers denested where valid: ``(x**a)**b`` is
     ``x**(a*b)`` for positive ``x`` (any ``x`` with ``force``, by
@@ -268,6 +270,7 @@ def powdenest(eq: ExprLike, force: bool = False, polar: bool = False) -> Expr:
 
 
 # PORTED FROM SYMPY: sympy/simplify/powsimp.py:powsimp
+@evaluating
 def powsimp(expr: ExprLike, deep: bool = False, combine: Combine = 'all', force: bool = False,
             measure: Measure = _count_ops) -> Expr:
     """Powers with equal bases or exponents combined (see the module)."""

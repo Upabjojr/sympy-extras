@@ -130,6 +130,7 @@ from typing import Callable, Final, Literal, Optional, Sequence, TypeVar, Union
 
 import mpmath
 
+from sympy_extras.core.parameters import evaluating
 from sympy_extras.core._precision import working_precision
 
 from sympy_extras.core.add import Add, add
@@ -243,6 +244,17 @@ def _power_generators(gens: Sequence[Expr]) -> dict[Expr, tuple[int, Fraction]]:
     return {base: found for base, found in result.items() if base not in shared}
 
 
+def _evaluated_number(factor: Expr) -> Expr:
+    """An integer power of a rational number written unevaluated (``3/2``
+    built under ``evaluate(False)`` is ``3*2**(-1)``) as the number, which
+    is a coefficient; any other factor as it is. Known bugs, batch 31:
+    ``2**(-1)`` was taken for a generator ``1/2``, and the gcd of ``2*x**2
+    + 2*x + 3`` and ``x**2 + x + 3/2`` was 1."""
+    if isinstance(factor, Pow) and isinstance(factor.base, Rational) and isinstance(factor.exp, Integer):
+        return pow(factor.base, factor.exp)
+    return factor
+
+
 # PORTED FROM SYMPY: sympy/polys/polyutils.py:_parallel_dict_from_expr_if_gens (a generator x**2 added)
 def _decompose_with_gens(e: Expr, gens: Sequence[Expr]) -> Decomposed:
     index = {g: i for i, g in enumerate(gens)}
@@ -252,6 +264,7 @@ def _decompose_with_gens(e: Expr, gens: Sequence[Expr]) -> Decomposed:
         coefficient: list[Expr] = []
         monomial = [0] * len(gens)
         for factor in _factors(term):
+            factor = _evaluated_number(factor)
             if isinstance(factor, Number):
                 coefficient.append(factor)
                 continue
@@ -259,7 +272,8 @@ def _decompose_with_gens(e: Expr, gens: Sequence[Expr]) -> Decomposed:
             if exponent < 0:
                 exponent, base = -exponent, pow(base, Integer(-1))
             if base in index:
-                monomial[index[base]] = exponent
+                # (added up: x*x built under evaluate(False) was the polynomial x)
+                monomial[index[base]] += exponent
                 continue
             root, power = _rational_power(factor)
             if root in powers:
@@ -287,6 +301,7 @@ def _decompose_without_gens_many(exprs: Sequence[Expr], expand: bool = True
             coefficient: list[Expr] = []
             elements: dict[Expr, int] = {}
             for factor in _factors(term):
+                factor = _evaluated_number(factor)
                 if isinstance(factor, Number) or factor == I:
                     coefficient.append(factor)
                     continue
@@ -2698,6 +2713,7 @@ def _ext_gcd_or_lcm(lcm: bool, f: PolyLike, g: PolyLike, gens: Sequence[ExprLike
         return None
 
 
+@evaluating
 def gcd(f: PolyLike, g: PolyLike, *gens: ExprLike, extension: Extension = None, gaussian: bool = False) -> Expr:
     """The gcd of two polynomial expressions, as an expression (of two
     rationals, the gcd of the numerators over the lcm of the denominators;
@@ -2747,6 +2763,7 @@ def gcd(f: PolyLike, g: PolyLike, *gens: ExprLike, extension: Extension = None, 
     return result.as_expr()
 
 
+@evaluating
 def lcm(f: PolyLike, g: PolyLike, *gens: ExprLike, extension: Extension = None, gaussian: bool = False) -> Expr:
     """The lcm of two polynomial expressions, as an expression (of two
     rationals, the lcm of the numerators over the gcd of the
@@ -2786,6 +2803,7 @@ def lcm(f: PolyLike, g: PolyLike, *gens: ExprLike, extension: Extension = None, 
 
 
 # PORTED FROM SYMPY: sympy/polys/polytools.py:gcd_list (the API; computed by folding gcd)
+@evaluating
 def gcd_list(seq: Sequence[PolyLike], *gens: ExprLike) -> Expr:
     """The gcd of a list of polynomial expressions (``0`` of an empty
     list), folding :func:`gcd`: SymPy's results, with its primitive and
@@ -2813,6 +2831,7 @@ def gcd_list(seq: Sequence[PolyLike], *gens: ExprLike) -> Expr:
 
 
 # PORTED FROM SYMPY: sympy/polys/polytools.py:lcm_list (the API; computed by folding lcm)
+@evaluating
 def lcm_list(seq: Sequence[PolyLike], *gens: ExprLike) -> Expr:
     """The lcm of a list of polynomial expressions (``1`` of an empty
     list), folding :func:`lcm`; of one element ``a`` it is ``lcm(a, a)``
@@ -2852,6 +2871,7 @@ def _denominators_lcm(f: PolyElement[Fraction]) -> int:
     return result
 
 
+@evaluating
 def resultant(f: PolyLike, g: PolyLike, *gens: ExprLike) -> Expr:
     """The resultant in the first generator; algebraic coefficients
     (``I``, ``sqrt(2)`` with the generators given) over their number
@@ -2885,6 +2905,7 @@ def resultant(f: PolyLike, g: PolyLike, *gens: ExprLike) -> Expr:
     return r.as_expr() if isinstance(r, Poly) else r
 
 
+@evaluating
 def discriminant(f: PolyLike, *gens: ExprLike) -> Expr:
     d = _as_poly(f, gens).discriminant()
     return d.as_expr() if isinstance(d, Poly) else d
@@ -3601,6 +3622,7 @@ def cancel_fraction(p: ExprLike, q: ExprLike) -> tuple[Expr, Expr]:
 
 
 # PORTED FROM SYMPY: sympy/polys/polytools.py:cancel
+@evaluating
 def cancel(f: ExprLike, *gens: Expr, extension: Extension = None, gaussian: bool = False) -> Expr:
     """A rational function in lowest terms, ``P/Q`` with ``P`` and ``Q``
     expanded polynomials without common factors, the leading coefficient
@@ -4036,6 +4058,7 @@ def _factor_lists(f: ExprLike, gens: Sequence[ExprLike], method: Method = 'facto
 
 
 # PORTED FROM SYMPY: sympy/polys/polytools.py:factor_list, _generic_factor_list
+@evaluating
 def factor_list(f: PolyLike, *gens: ExprLike, extension: Extension = None, gaussian: bool = False
                 ) -> tuple[Expr, list[tuple[Expr, Expr]]]:
     """The constant and the irreducible factors with their multiplicities
@@ -4077,6 +4100,7 @@ def factor_list_fraction(f: ExprLike, *gens: ExprLike) -> tuple[Expr, list[tuple
 
 
 # PORTED FROM SYMPY: sympy/polys/polytools.py:factor, _generic_factor, _symbolic_factor
+@evaluating
 def factor(f: ExprLike, *gens: ExprLike, deep: bool = False, fraction: bool = True, extension: Extension = None,
            gaussian: bool = False) -> Expr:
     """The expression as a product of irreducible factors over ``ZZ``/``QQ``
@@ -4166,6 +4190,7 @@ def _symbolic_factor(e: Expr, gens: Sequence[ExprLike], fraction: bool, method: 
 
 
 # PORTED FROM SYMPY: sympy/polys/polytools.py:sqf_list
+@evaluating
 def sqf_list(f: PolyLike, *gens: ExprLike) -> tuple[Expr, list[tuple[Expr, Expr]]]:
     """The constant and the square-free factors with their
     multiplicities, sorted by multiplicity (SymPy's ``sqf_list``).
@@ -4200,6 +4225,7 @@ def sqf_list_fraction(f: ExprLike, *gens: ExprLike) -> tuple[Expr, list[tuple[Ex
 
 
 # PORTED FROM SYMPY: sympy/polys/polytools.py:sqf
+@evaluating
 def sqf(f: ExprLike, *gens: ExprLike, fraction: bool = True) -> Expr:
     """The square-free factorisation of an expression (SymPy's ``sqf``).
 
