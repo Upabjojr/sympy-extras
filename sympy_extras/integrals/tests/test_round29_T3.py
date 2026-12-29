@@ -267,12 +267,33 @@ def test_parametric_components_proved_not_elementary() -> None:
     assert is_nonelementary_algebraic(x / (x**3 + a)**R(1, 3), x) is True
 
 
-def test_parametric_components_elementary_are_not_called_nonelementary() -> None:
-    # elementary for the generic values (Chebyshev: x**3*(x**3 + a)**(-1/3)
-    # has (m + 1)/n + p = 1 an integer; 1/(x*(x**3 + a)**(1/3)) is the
-    # elementary 1/(x*(x**3 + 1)**(1/3)) after x -> a**(1/3)*x): never True
-    for f in (x**3 / (x**3 + a)**R(1, 3), 1 / (x * (x**3 + a)**R(1, 3)), x / (x**3 - a)**R(2, 3)):
-        assert is_nonelementary_algebraic(f, x) is not True, f
+def _is_parametric_antiderivative(F: Expr, f: Expr, values: list[Expr]) -> bool:
+    """``F' == f`` at real points of both signs and complex points for
+    each value of ``a`` (positive, negative, complex)."""
+    return all(_is_antiderivative_everywhere(F.subs(a, v), f.subs(a, v)) for v in values)
+
+
+def test_parametric_logarithmic_parts() -> None:
+    # the bug: the logarithmic part of a component with parameters was
+    # refused (None). The norms of the residues are rational functions of
+    # the parameters whose n-th roots are rational after a = delta**N; the
+    # logarithms are found over Q(zeta, ...)(delta) with the orders of the
+    # residue divisors of a specialization (injective on the torsion), and
+    # delta = a**(1/N) gives the antiderivative for every a: checked at
+    # a = 2, -3 and 1 + 2*I, at real points of both signs and complex ones
+    # (Chebyshev: all these binomials are elementary)
+    values: list[Expr] = [Rational(2), Rational(-3), 1 + 2 * I]
+    for f in (x / (x**3 - a)**R(2, 3), 1 / (x * (x**3 + a)**R(1, 3)), (x**3 + a)**R(-1, 3),
+              x**3 / (x**3 + a)**R(1, 3), 1 / (x * (x**4 + a)**R(1, 4)), 1 / (x * (x**3 - a**2)**R(1, 3))):
+        F = trager_antiderivative(f, x)
+        assert F is not None, f
+        assert _is_parametric_antiderivative(F, f, values), f
+        assert is_nonelementary_algebraic(f, x) is False, f
+    # two parameters, and a pole whose residue has the parameter in it
+    F = trager_antiderivative(1 / (x * (a * x**3 + b)**R(1, 3)), x)
+    assert F is not None
+    assert _is_parametric_antiderivative(F.subs(b, Rational(5, 2)), 1 / (x * (a * x**3 + Rational(5, 2))**R(1, 3)),
+                                         values)
 
 
 def test_no_residue_is_a_differential_of_the_first_kind() -> None:

@@ -1877,12 +1877,16 @@ is the only one tried over the field of the residues. The choices:
   answer is `None`.
 - **Parameters.** With symbolic parameters the Hermite reduction runs
   over the rational functions of the parameters, and the integral is
-  decided for their generic values: `True` when it is proved not
-  elementary at one value where the reduced differential specializes well
-  (the curve and the residues have good reduction there, so an elementary
-  generic integral would specialize to an elementary one). The
-  logarithmic part of a generic elementary integral with parameters is
-  not computed (`None`).
+  decided for their generic values. The logarithmic part is found when
+  the norms of the residues are rational functions of the parameters up
+  to the powers of a parameter (`a**(1/3)` in the residues of
+  `1/(x*(x**3 + a)**(1/3))`): the antiderivative is written with the
+  principal roots of the parameters, an antiderivative for every value
+  (`a = 0` excepted, where it divides by zero). Otherwise the answer is
+  `True` when the integral is proved not elementary at one value where
+  the reduced differential specializes well (the curve and the residues
+  have good reduction there, so an elementary generic integral would
+  specialize to an elementary one), and `None` else.
 
 ```python
 >>> from sympy_extras.core import Rational
@@ -1892,6 +1896,8 @@ True
 >>> is_nonelementary_algebraic(1/((x - a)*(x**3 + 1)**Rational(1, 3)), x)
 True
 >>> is_nonelementary_algebraic(1/(x*(x**3 + 1)**Rational(1, 3)), x)
+False
+>>> is_nonelementary_algebraic(x/(x**3 - a)**Rational(2, 3), x)
 False
 
 ```

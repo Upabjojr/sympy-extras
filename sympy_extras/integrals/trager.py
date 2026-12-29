@@ -122,11 +122,15 @@ above for `n/\gcd(k, n) = 2`):
    is then left undecided, never answered.
 
    **Parameters.** With symbolic parameters the Hermite reduction runs
-   over `\mathbb{Q}(a, \ldots)` (generic values); the logarithmic part
-   is not computed, but its verdict at values of the parameters where
-   the reduced differential specializes well decides the generic
-   integral when it is not elementary there (see
-   :func:`_parametric_component`).
+   over `\mathbb{Q}(a, \ldots)` (generic values). When the norms of the
+   residues are rational functions of the parameters whose `n`-th roots
+   become rational after `a = \delta^N`, the logarithmic part is found
+   over `K(\delta, \ldots)`, `K` a number field, with the orders of the
+   residue divisors of a good specialization (injective on the torsion),
+   and `\delta = a^{1/N}` gives the antiderivative for every `a`;
+   otherwise the verdict at values of the parameters where the reduced
+   differential specializes well decides the generic integral when it is
+   not elementary there (see :func:`_parametric_component`).
 
 The module works on the objects of the core and imports no SymPy: the
 polynomials are the dense ones of :mod:`sympy_extras.polys.polyclasses`
@@ -207,6 +211,7 @@ from sympy_extras.polys.numberfields.qqbar import Algebraic, algebraic_roots, pr
 from sympy_extras.polys.polyclasses import DensePoly
 from sympy_extras.polys.polyerrors import BasePolynomialError, NotInvertible
 from sympy_extras.polys.polyroots import roots
+from sympy_extras.polys.rings import PolyElement
 from sympy_extras.polys.polytools import Poly, cancel, factor, factor_list
 from sympy_extras.polys.polyutils import dict_from_expr
 from sympy_extras.settings import settings
@@ -1921,6 +1926,10 @@ def _component_with_logarithms(A: Expr, base: Expr, n: int, k: int, x: Symbol) -
 _SPECIAL_VALUES: Final[tuple[int, ...]] = (2, 3, 5, 7, -3, 11, 13, -5)
 _SPECIALIZATIONS: Final[int] = 2
 
+#: the values of the new parameters ``delta`` (positive) at which the
+#: places of a parametric integrand are specialized for the torsion test
+_POSITIVE_VALUES: Final[tuple[int, ...]] = (2, 3, 5, 7, 11, 13)
+
 
 def _parametric_component(A: Expr, base: Expr, n: int, k: int, x: Symbol, parameters: list[Symbol]) -> _Component:
     """The integral of the component ``A*y**k`` on ``y**n == P`` with the
@@ -1943,9 +1952,11 @@ def _parametric_component(A: Expr, base: Expr, n: int, k: int, x: Symbol, parame
     ``a0`` would be ``sum(beta_j(a0)/m_j*du_j(a0)/u_j(a0))``: elementary
     too. So a value ``a0`` at which the integral is proved not elementary
     (:func:`_logarithms_index_n`) proves the generic integral not
-    elementary. The generic logarithmic part itself is not computed (its
-    residues lie in an algebraic extension of the field of the
-    parameters): the integral is otherwise left undecided."""
+    elementary. The generic logarithmic part is computed when the
+    residues are rational in the parameters up to algebraic constants and
+    ``n``-th roots of the parameters (:func:`_parametric_logarithms`);
+    the integral is otherwise left undecided unless a specialization
+    proves it not elementary."""
     F = _parametric(parameters)
     try:
         P = F.from_expr(base, x)
@@ -1956,7 +1967,17 @@ def _parametric_component(A: Expr, base: Expr, n: int, k: int, x: Symbol, parame
         # a pole of order two or more at infinity for the generic values
         return _Component(None, True)
     terms, M, D = reduced
+    y = pow(base, Rational(1, n))
+    exact: Expr = add(*[F.poly_expr(S_) / F.poly_expr(T_) * pow(y, Integer(k)) for S_, T_ in terms])
     if not M.is_zero:
+        logs, verdict = _parametric_logarithms(M, D, P, F, n, k, x, parameters, base)
+        if logs is not None:
+            found = exact + logs
+            if _verified(found, A * pow(y, Integer(k)), x, base):
+                return _Component((found, []), False)
+            return _Component(None, None)
+        if verdict is True:
+            return _Component(None, True)
         tried = 0
         for values in _special_values(parameters):
             special = _specialized([M, D, P], F, values, x)
@@ -1970,11 +1991,234 @@ def _parametric_component(A: Expr, base: Expr, n: int, k: int, x: Symbol, parame
             if tried == _SPECIALIZATIONS:
                 break
         return _Component(None, None)
-    y = pow(base, Rational(1, n))
-    exact: Expr = add(*[F.poly_expr(S_) / F.poly_expr(T_) * pow(y, Integer(k)) for S_, T_ in terms])
     if not _verified(exact, A * pow(y, Integer(k)), x, base):
         return _Component(None, None)
     return _Component((exact, []), False)
+
+
+def _parametric_logarithms(M: DensePoly[SparseFracElement[Fraction]], D: DensePoly[SparseFracElement[Fraction]],
+                           P: DensePoly[SparseFracElement[Fraction]], F: _Field[SparseFracElement[Fraction]], n: int,
+                           k: int, x: Symbol, parameters: list[Symbol], base: Expr
+                           ) -> tuple[Optional[Expr], Optional[bool]]:
+    """The logarithmic part of ``M*y**k/(D*P) dx`` on ``y**n == P`` over
+    ``QQ(a, ...)`` for generic values of the parameters, as
+    :func:`_logarithms_index_n` over the rationals, when the norms
+    ``rho**n`` of the residues are rational functions of the parameters
+    whose ``n``-th roots are rational after ``a = delta**N`` (``N`` the
+    least such power for each parameter ``a`` appearing in a norm with an
+    exponent not divisible by ``n``): the residues are then in ``K(delta,
+    ...)`` with ``K`` the number field of ``zeta`` and of the roots of
+    rational constants, where the places and the functions are found.
+    The antiderivative in ``delta`` holds for every ``delta`` (an identity
+    in ``delta``), so ``delta = a**(1/N)`` gives the antiderivative in
+    ``a``. The orders of the residue divisors are those of their
+    specializations at a value of the ``delta`` where the curve, the
+    differential and the places have good reduction (the specialization
+    is injective on the torsion of the Jacobian, which is étale in
+    characteristic zero), found by :class:`_TorsionSearch` there. Returns
+    the logarithms and ``False``, or ``None`` and ``True`` when proved not
+    elementary, ``None`` and ``None`` otherwise."""
+    d = P.degree
+    tau = _fresh('tau')
+    R = _resultant_in(D, -(M**n), D.diff()**n * P**(n - k), 1, tau)
+    norms: list[Expr] = []
+    if R.degree >= 1:
+        for e in _factor_exprs(F, R, tau):
+            coefficients = _powers_of(e, tau)
+            degree = max(coefficients)
+            if degree == 0:
+                continue
+            if degree > 1:
+                # norms algebraic over the field of the parameters
+                return None, None
+            c0 = coefficients.get(0, _ZERO)
+            if c0 != 0:
+                norms.append(cancel(-c0 / coefficients[1]))
+    kappa = _residue_at_infinity(M, D, P, n, k) if d % n == 0 else F.domain.zero
+    radicands = list(norms)
+    if not F.domain.is_zero(kappa):
+        radicands.append(F.expr(P.LC))
+    splits: list[tuple[Rational, dict[Symbol, int], Expr]] = []
+    for value in radicands:
+        split = _root_parts(value, n, parameters)
+        if split is None:
+            return None, None
+        splits.append(split)
+    powers = {p: math.lcm(1, *[n // math.gcd(exponents.get(p, 0), n) for _, exponents, _ in splits])
+              for p in parameters}
+    deltas = [_fresh(p.name, positive=True) for p in parameters]
+    to_delta: dict[Basic, Basic] = {p: pow(delta, Integer(powers[p])) for p, delta in zip(parameters, deltas)}
+    back: dict[Basic, Basic] = {delta: pow(p, Rational(1, powers[p])) for p, delta in zip(parameters, deltas)}
+    z = _fresh('z')
+    zeta = _primitive_root_of_unity(n, z)
+    if zeta is None:
+        return None, None
+    constant_roots: list[Expr] = []
+    rests: list[Expr] = []
+    for c, exponents, g in splits:
+        root = _preferably_real_root(c, n, z) if c != 1 else _ONE
+        if root is None:
+            return None, None
+        constant_roots.append(root)
+        monomial = mul(*[pow(delta, Integer(powers[p] * exponents.get(p, 0) // n)) for p, delta in zip(parameters, deltas)])
+        rests.append(expand_mul(monomial * _replaced(g, to_delta)))
+    generators = [zeta] + sorted({r for r in constant_roots if not isinstance(r, Rational)}, key=str)
+    N = attempt(lambda: _NumberField(generators, _INDEX_N_FIELD_DEGREE), _FIELD_SECONDS, native=True)
+    if N is None or N.degree > _INDEX_N_FIELD_DEGREE:
+        return None, None
+    ring: SparsePolynomialRing[Number] = SparsePolynomialRing(N.field, [delta.name for delta in deltas])
+    K: SparseFractionField[Number] = SparseFractionField(ring)
+    L: _Field[SparseFracElement[Number]] = _Field(K, N, list(deltas), False)
+    try:
+        M_, D_, P_ = (L.from_expr(_replaced(F.poly_expr(p), to_delta), x) for p in (M, D, P))
+        values = [K.mul(L.element(root), L.element(rest)) for root, rest in zip(constant_roots, rests)]
+        zeta_ = L.element(zeta)
+    except _FAILURES:
+        return None, None
+    finite = _finite_places(M_, D_, P_, n, k, values[:len(norms)], zeta_)
+    if finite is None:
+        return None, None
+    infinite: list[_PlaceAtInfinity[SparseFracElement[Number]]] = []
+    if not F.domain.is_zero(kappa):
+        infinite = _infinite_places(values[-1], L.element(_replaced(F.expr(kappa), to_delta)), n, k, zeta_, K)
+    if not finite and not infinite:
+        return None, True if _is_first_kind(_logarithmic_difference([], M_, D_, P_, n, k, x), P_, n) else None
+    special = _special_places(finite, infinite, M, D, P, F, N.field, parameters, powers, x)
+    if special is None:
+        return None, None
+    finite0, infinite0, P0 = special
+    search = _TorsionSearch(finite0, infinite0, N.field, P0, n, x)
+    P_delta = _replaced(base, to_delta)
+    logs = _orbit_logarithms(finite, infinite, zeta_, P_, n, x, search)
+    if logs is None or not _logarithmic_derivative_matches(logs, M_, D_, P_, n, k, x):
+        residues = [place.rho for place in finite] + [point.rho for point in infinite]
+        basis = _basis_logarithms(finite, infinite, _parametric_vectors(residues, ring, N.field), P_, n, x, search)
+        if basis is None:
+            return None, None
+        logs, torsion = basis
+        if torsion is None:
+            return None, None
+        if not torsion:
+            return None, True
+        difference = _logarithmic_difference(logs, M_, D_, P_, n, k, x)
+        if any(c.numer for c in difference):
+            return None, True if _is_first_kind(difference, P_, n) else None
+    return _replaced(_real_logarithms(logs, L, P_delta, n, x), back), False
+
+
+def _root_parts(value: Expr, n: int, parameters: list[Symbol]) -> Optional[tuple[Rational, dict[Symbol, int], Expr]]:
+    """``c, exponents, g`` with ``value == c*prod(a**exponents[a])*g**n``,
+    ``c`` rational and ``g`` a rational function of the parameters, or
+    ``None`` when a factor other than a parameter has an exponent not
+    divisible by ``n``."""
+    numerator, denominator = fraction(cancel(value))
+    c: Expr = _ONE
+    exponents: dict[Symbol, int] = {}
+    g: Expr = _ONE
+    for part, sign_ in ((numerator, 1), (denominator, -1)):
+        try:
+            coefficient, factors = factor_list(part)
+        except _FAILURES:
+            return None
+        c = c * pow(coefficient, Integer(sign_))
+        for f, multiplicity in factors:
+            if not isinstance(multiplicity, Integer):
+                return None
+            e = multiplicity.p
+            if isinstance(f, Symbol) and f in parameters:
+                exponents[f] = exponents.get(f, 0) + sign_ * e
+            elif e % n == 0:
+                g = g * pow(f, Integer(sign_ * e // n))
+            else:
+                return None
+    if not isinstance(c, Rational):
+        return None
+    return c, exponents, g
+
+
+def _parametric_vectors(values: list[SparseFracElement[Number]], ring: SparsePolynomialRing[Number],
+                        N: AlgebraicField) -> list[list[Fraction]]:
+    """The coordinates over the rationals of elements of ``N(delta, ...)``:
+    over a common denominator, the coordinates in ``N`` of the
+    coefficients of every monomial in the ``delta``."""
+    common = ring.one
+    for value in values:
+        common = ring.mul(common, value.denom)
+    numerators = [ring.mul(value.numer, ring.exquo(common, value.denom)) for value in values]
+    monomials = sorted({m for p in numerators for m in p.terms})
+    vectors: list[list[Fraction]] = []
+    for p in numerators:
+        vector: list[Fraction] = []
+        for row in _number_vectors([p.terms.get(m, N.zero) for m in monomials], N):
+            vector.extend(row)
+        vectors.append(vector)
+    return vectors
+
+
+def _number_at(c: SparseFracElement[Number], N: AlgebraicField, point: list[int]) -> Number:
+    """The element ``c`` of ``N(delta, ...)`` at ``delta = point``;
+    ``ZeroDivisionError`` when its denominator vanishes there."""
+    def value(p: PolyElement[Number]) -> Number:
+        total = N.zero
+        for monomial, coefficient in p.terms.items():
+            power = 1
+            for exponent, v in zip(monomial, point):
+                power *= v**exponent
+            total = N.add(total, N.mul(coefficient, N.from_int(power)))
+        return total
+    denominator = value(c.denom)
+    if N.is_zero(denominator):
+        raise ZeroDivisionError('a pole of the specialization')
+    return N.exquo(value(c.numer), denominator)
+
+
+def _special_places(finite: list[_Places[SparseFracElement[Number]]],
+                    infinite: list[_PlaceAtInfinity[SparseFracElement[Number]]], M: DensePoly[SparseFracElement[Fraction]],
+                    D: DensePoly[SparseFracElement[Fraction]], P: DensePoly[SparseFracElement[Fraction]],
+                    F: _Field[SparseFracElement[Fraction]], N: AlgebraicField, parameters: list[Symbol],
+                    powers: dict[Symbol, int], x: Symbol
+                    ) -> Optional[tuple[list[_Places[Number]], list[_PlaceAtInfinity[Number]], DensePoly[Fraction]]]:
+    """The places at ``delta = delta0`` (``a = delta0**N``) for the first
+    values of :data:`_SPECIAL_VALUES` where the reduced differential
+    specializes well (:func:`_good_specialization`) and the places keep
+    their degrees, stay squarefree, distinct and off the ramified points,
+    with the radicand there; ``None`` without such values."""
+    count = len(_POSITIVE_VALUES)
+    for i in range(count):
+        deltas = [_POSITIVE_VALUES[(i + j) % count] for j in range(len(parameters))]
+        values: dict[Basic, Basic] = {p: Integer(v**powers[p]) for p, v in zip(parameters, deltas)}
+        special = _specialized([M, D, P], F, values, x)
+        if special is None or not _good_specialization(special, P.degree, D.degree):
+            continue
+        P0 = special[2]
+        try:
+            finite0: list[_Places[Number]] = []
+            product = DensePoly([N.one], N, x)
+            P0_ = DensePoly([N.from_rational(c) for c in P0.rep], N, x)
+            seen: set[int] = set()
+            for place in finite:
+                G0 = DensePoly([_number_at(c, N, deltas) for c in place.G.rep], N, x)
+                W0 = DensePoly([_number_at(c, N, deltas) for c in place.W.rep], N, x)
+                rho0 = _number_at(place.rho, N, deltas)
+                if G0.degree != place.G.degree or not G0.is_squarefree or G0.gcd(P0_).degree > 0 \
+                        or N.is_zero(rho0):
+                    raise ZeroDivisionError('bad reduction of the places')
+                if place.group not in seen:
+                    seen.add(place.group)
+                    product = product * G0
+                finite0.append(_Places(G0, W0.rem(G0), rho0, place.group, P0_, place.n))
+            if not product.is_squarefree:
+                raise ZeroDivisionError('places meet')
+            infinite0: list[_PlaceAtInfinity[Number]] = []
+            for point_ in infinite:
+                s0 = _number_at(point_.s, N, deltas)
+                if N.is_zero(s0):
+                    raise ZeroDivisionError('bad reduction at infinity')
+                infinite0.append(_PlaceAtInfinity(s0, _number_at(point_.rho, N, deltas)))
+        except (ZeroDivisionError, NotInvertible, ValueError):
+            continue
+        return finite0, infinite0, P0
+    return None
 
 
 def _special_values(parameters: list[Symbol]) -> list[dict[Basic, Basic]]:
@@ -2288,27 +2532,15 @@ def _logarithms_index_n(M: DensePoly[Fraction], D: DensePoly[Fraction], P: Dense
     K = N.field
     M_, D_, P_ = L.poly(M), L.poly(D), L.poly(P)
     zeta_ = N.coordinates[zeta]
-    a, b = _bezout(k, n)
-    finite: list[_Places[Number]] = []
-    for group, root in enumerate(principal_roots):
-        rho = L.element(root) if isinstance(root, Rational) else N.coordinates[root]
-        norm = K.pow(rho, n)
-        G = D_.gcd(M_**n - (D_.diff()**n * P_**(n - k)).mul_ground(norm))
-        if G.degree == 0:
-            return None, None
-        for _ in range(n):
-            # y**k == rho*D'*P/M on the branch with residue rho, and y is
-            # (y**k)**a*P**b with a*k + b*n == 1
-            W_k = (D_.diff() * P_ * _inverse(M_, G)).mul_ground(rho).rem(G)
-            W = (_power_modulo(W_k, a, G) * _power_modulo(P_, b, G)).rem(G)
-            finite.append(_Places(G, W, rho, group, P_, n))
-            rho = K.mul(rho, zeta_)
+    rhos = [L.element(root) if isinstance(root, Rational) else N.coordinates[root] for root in principal_roots]
+    found_places = _finite_places(M_, D_, P_, n, k, rhos, zeta_)
+    if found_places is None:
+        return None, None
+    finite = found_places
     infinite: list[_PlaceAtInfinity[Number]] = []
     if s0 is not None:
         s = L.element(s0) if isinstance(s0, Rational) else N.coordinates[s0]
-        for _ in range(n):
-            infinite.append(_PlaceAtInfinity(s, K.neg(K.mul(K.pow(s, k), K.from_rational(kappa)))))
-            s = K.mul(s, zeta_)
+        infinite = _infinite_places(s, K.from_rational(kappa), n, k, zeta_, K)
     if not finite and not infinite:
         # no residue and simple poles only: a nonzero differential of the
         # first kind, whose integral is not elementary
@@ -2339,6 +2571,40 @@ def _logarithms_index_n(M: DensePoly[Fraction], D: DensePoly[Fraction], P: Dense
         # else is a contradiction, left undecided)
         return None, True if _is_first_kind(difference, P_, n) else None
     return _real_logarithms(logs, L, P.to_expr(), n, x), False
+
+
+def _finite_places(M: DensePoly[T], D: DensePoly[T], P: DensePoly[T], n: int, k: int, rhos: list[T], zeta: T
+                   ) -> Optional[list[_Places[T]]]:
+    """The places of ``y**n == P`` where ``M*y**k/(D*P) dx`` has the
+    residues ``rhos`` (one for each norm ``rho**n``) and their multiples by
+    the powers of ``zeta``: above the roots of ``G = gcd(D, M**n -
+    rho**n*D'**n*P**(n - k))``, on the branch where ``y**k == rho*D'*P/M``
+    (``y`` is ``(y**k)**a*P**b`` with ``a*k + b*n == 1``); ``None`` when a
+    norm has no roots there."""
+    K = P.domain
+    a, b = _bezout(k, n)
+    finite: list[_Places[T]] = []
+    for group, rho in enumerate(rhos):
+        norm = K.pow(rho, n)
+        G = D.gcd(M**n - (D.diff()**n * P**(n - k)).mul_ground(norm))
+        if G.degree == 0:
+            return None
+        for _ in range(n):
+            W_k = (D.diff() * P * _inverse(M, G)).mul_ground(rho).rem(G)
+            W = (_power_modulo(W_k, a, G) * _power_modulo(P, b, G)).rem(G)
+            finite.append(_Places(G, W, rho, group, P, n))
+            rho = K.mul(rho, zeta)
+    return finite
+
+
+def _infinite_places(s: T, kappa: T, n: int, k: int, zeta: T, K: Domain[T]) -> list[_PlaceAtInfinity[T]]:
+    """The points at infinity ``y ~ s*zeta**l*x**(deg P/n)`` with their
+    residues ``-(s*zeta**l)**k*kappa`` (:func:`_residue_at_infinity`)."""
+    infinite: list[_PlaceAtInfinity[T]] = []
+    for _ in range(n):
+        infinite.append(_PlaceAtInfinity(s, K.neg(K.mul(K.pow(s, k), kappa))))
+        s = K.mul(s, zeta)
+    return infinite
 
 
 def _torsion_bound(P: DensePoly[Fraction], n: int, K: AlgebraicField) -> Optional[int]:
@@ -2806,8 +3072,7 @@ def _series_of_the_root(P: DensePoly[T], exponent: Fraction, order: int) -> list
     return _series_power(list(P.monic().rep), exponent, order, P.domain)
 
 
-def _residue_at_infinity(M: DensePoly[Fraction], D: DensePoly[Fraction], P: DensePoly[Fraction], n: int,
-                         k: int) -> Fraction:
+def _residue_at_infinity(M: DensePoly[T], D: DensePoly[T], P: DensePoly[T], n: int, k: int) -> T:
     """``kappa`` with the residue ``-s**k*kappa`` of ``M*y**k/(D*P) dx`` at
     the point at infinity where ``y ~ s*x**(deg P/n)`` (``n`` dividing
     ``deg P``): with ``x = 1/t`` the differential is ``-h(1/t)*s**k*
@@ -2823,7 +3088,7 @@ def _residue_at_infinity(M: DensePoly[Fraction], D: DensePoly[Fraction], P: Dens
     >>> _residue_at_infinity(one, one, P, 3, 2), _residue_at_infinity(one, DensePoly.from_expr(x, x, QQ), P, 3, 2)
     (Fraction(1, 1), Fraction(0, 1))
     """
-    K = QQ
+    K = P.domain
     d = P.degree
     order = k * d // n + 1
     shift = D.degree + d - M.degree
@@ -3200,6 +3465,10 @@ def _vanishes_inside(e: Expr, X: Symbol, Y: Symbol, n: int, P_X: Expr) -> Option
     from sympy_extras.sets import FiniteSet, Reals
     from sympy_extras.solvers.solveset import solveset
     on_curve = _replaced(e, {Y: pow(P_X, Rational(1, n))})
+    if [s for s in _symbols(on_curve) if s != X]:
+        # parameters (a**(1/N) of a parametric integrand): the zeros move
+        # with them, not decided
+        return None
     found = attempt(lambda: solveset(eq(on_curve, _ZERO), X, Reals), _FIELD_SECONDS, native=True)
     if found is None:
         return None

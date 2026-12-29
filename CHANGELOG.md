@@ -41,8 +41,16 @@ remove public functions. Breaking changes are listed here when they happen.
   their generic values (see `docs/conventions.md`, "Non-elementary
   integrals on a curve of index n"): `1/((x - a)*(x**3 + 1)**(1/3))`,
   `(x**3 + a)**(1/3)/(x - 1)`, `x/(x**3 + a)**(1/3)` were `None` for
-  `is_nonelementary_algebraic`, now `True`. The logarithmic part of a
-  generic elementary integral with parameters is still not computed.
+  `is_nonelementary_algebraic`, now `True`.
+- The logarithmic part with parameters: when the norms of the residues
+  are rational functions of the parameters up to powers of a parameter,
+  `a = delta**N` makes them rational and the logarithms are found over a
+  number field extended by the `delta`, the orders of the residue
+  divisors taken from a good specialization. `trager_antiderivative`
+  finds `x/(x**3 - a)**(2/3)`, `1/(x*(x**3 + a)**(1/3))`,
+  `(x**3 + a)**(-1/3)`, `x**3/(x**3 + a)**(1/3)`,
+  `1/(x*(x**4 + a)**(1/4))`, `1/(x*(a*x**3 + b)**(1/3))` (all `None`
+  before), with the principal roots `a**(1/N)`.
 - A reduced differential without residues on `y**n = P` is of the first
   kind: `is_nonelementary_algebraic((x**3 + a)**(-2/3), x)` is `True`
   (was `None`).
