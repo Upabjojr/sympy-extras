@@ -53,6 +53,7 @@ function (see AGENTS.md).
 | [Antiderivatives off the real line](#antiderivatives-off-the-real-line) | right for complex `x`, or refused | a real variable |
 | [Hyperbolic answers of `risch_integrate`](#hyperbolic-and-inverse-functions-in-the-risch-algorithm) | written through `cosh`, `sinh`, `tanh` when shorter, up to a constant | `rewrite_complex=True` |
 | [Inverse functions with a square root in `risch_integrate`](#hyperbolic-and-inverse-functions-in-the-risch-algorithm) | the parameter of the conic, a case where the argument is constant | none |
+| [Logarithms and inverse functions over a curve in `risch_integrate`](#primitive-functions-over-a-curve-in-the-risch-algorithm) | a polynomial in the user's functions; the nonelementary part the remainder of the last coefficient, or the whole integrand | none |
 | [G-function antiderivatives off the positive axis](#antiderivatives-off-the-real-line) | the continuation of the positive axis if the integrand is unchanged by it, else the principal branches and the constants of the axis | a positive variable |
 | [Parameters in G-function antiderivatives](#parameters-in-g-function-antiderivatives) | `x**a`: the case `a = -1`; otherwise generic, the cases from `indefinite_integral` | none |
 | [The derivative with respect to `f(x)`](#the-derivative-with-respect-to-a-function) | `f(x)` is independent; sums and products over at most 1000 integers written out | none |
@@ -1801,9 +1802,12 @@ of the user's integrand (they differ by `2*pi*I` on a cut). `asin`, `acos`,
 `asinh`, `acosh`, `asec`, `acsc`, `asech`, `acsch` of one Moebius function
 of `x` are integrated in the rational parameter of their conic (the
 module `sympy_extras.integrals.risch.arcs`); the answer is written
-through `asin` unless the integrand has only `acos`, and other arguments,
-two conics or another square root are refused with `NotImplementedError`.
-The values of the parameters where the argument is constant are a case.
+through `asin` unless the integrand has only `acos`. Other arguments,
+two conics or another square root go to the polynomial reduction over the
+curve of the radicals ([primitive functions over a
+curve](#primitive-functions-over-a-curve-in-the-risch-algorithm)), and are
+refused with `NotImplementedError` when it does not decide them. The
+values of the parameters where the argument is constant are a case.
 
 ```python
 >>> from sympy_extras.functions import asin, exp, cosh, sinh, tanh
@@ -1852,6 +1856,43 @@ defensible alternative:
 2*(exp(x) + 1)**(3/2)/3
 >>> risch_integrate(x/sqrt(x**4 + 1), x)
 log(x**2 + sqrt(x**4 + 1))/2
+
+```
+
+### Primitive functions over a curve in the Risch algorithm
+
+A polynomial in logarithms, arc-tangents and inverse trigonometric or
+hyperbolic functions of algebraic functions of `x`, with algebraic
+coefficients on a curve of any genus (`integrals/risch/algebraic_primitive.py`),
+is integrated by the polynomial reduction in the functions, each
+coefficient a limited integration problem over the curve. The choices:
+
+- **The form of the answer.** A polynomial in the user's functions
+  (`asin(x**2)`, `log(x)`) with the algebraic coefficients of the curve
+  algorithm; the last coefficient is first written through the functions
+  themselves when that needs no other logarithm (`asin(x)`, not
+  `I*log(-I*x + sqrt(1 - x**2))`), else through the logarithms of the
+  curve algorithm. The alternative, the user's functions rewritten as
+  logarithms over `QQ(i)`, would make every answer complex.
+- **The nonelementary part.** When the last coefficient has no elementary
+  integral, the answer is the elementary part found and the remainder of
+  that coefficient, proved nonelementary (`x*asin(x**2)` and the integral
+  of `-2*x**2/sqrt(1 - x**4)`); when a coefficient of a positive power has
+  no solution, the whole integrand is the nonelementary part
+  (`log(x)/sqrt(x**3 + 1)`). Both are valid splittings; the second avoids
+  a remainder with the functions in it.
+- **Refusals.** Parameters, irrational constants, functions in a
+  denominator and algebraically dependent functions (`asin(x**2)` with
+  `acos(x**2)`, whose relation needs the constant `pi/2`) are refused with
+  `NotImplementedError` rather than treated for generic values.
+
+```python
+>>> from sympy_extras.functions import asin
+>>> from sympy_extras.integrals.risch.risch import risch_integrate_separate
+>>> risch_integrate_separate(asin(x**2), x)
+(x*asin(x**2), Integral(-2*x**2/sqrt(1 - x**4), x))
+>>> risch_integrate_separate(log(x)/sqrt(x**3 + 1), x)
+(0, Integral(log(x)/sqrt(x**3 + 1), x))
 
 ```
 

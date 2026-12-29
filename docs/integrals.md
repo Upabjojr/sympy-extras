@@ -859,6 +859,34 @@ What remains of the algebraic case is the general one (`sqrt(x + exp(x))`,
 
 ```
 
+Primitive functions over a curve (`risch/algebraic_primitive.py`,
+original): a polynomial in logarithms, arc-tangents and inverse
+trigonometric or hyperbolic functions of algebraic functions of `x`, with
+coefficients algebraic functions of `x` on a curve of any genus
+(`log(x)/sqrt(x**3 + 1)`, `asin(x**2)`, `asin(x)*asinh(x)`,
+`sqrt(x)*asin(x)`), is integrated by Bronstein's polynomial reduction in
+a primitive monomial (Symbolic Integration I, section 5.8): each
+coefficient but the last is a limited integration problem `g == b' +
+c*eta` over the function field, decided by the part of `g` with at most
+simple poles which the Hermite reduction on the curve leaves (unique: a
+pole of order `k` of `w` gives `dw` one of order `k + 1`) and Trager's
+criterion at infinity; the last coefficient is integrated on the curve.
+Both the antiderivatives and the proofs of nonelementarity are exact.
+Not done: the functions in a denominator, algebraically dependent
+functions (`asin(x**2)*acos(x**2)`), parameters, irrational constants.
+
+```python
+>>> from sympy_extras.functions import asin, acosh
+>>> from sympy_extras.integrals.risch.risch import risch_integrate_separate
+>>> risch_integrate_separate(asin(x**2), x)
+(x*asin(x**2), Integral(-2*x**2/sqrt(1 - x**4), x))
+>>> isinstance(risch_integrate(log(x)/sqrt(x**3 + 1), x), NonElementaryIntegral)
+True
+>>> risch_integrate(acosh(x)/sqrt(x - 1), x)
+2*sqrt(x - 1)*acosh(x) - 4*sqrt(x + 1)
+
+```
+
 ## Indefinite integration (`sympy_extras.integrals.indefinite`)
 
 `indefinite_integral(f, x)` is the antiderivative by the typed methods

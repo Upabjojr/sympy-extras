@@ -8,6 +8,25 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Integration round, task A2
+
+- `risch_integrate` decides polynomials in logarithms, arc-tangents and
+  inverse trigonometric or hyperbolic functions of algebraic functions of
+  `x` with algebraic coefficients on a curve of any genus (new module
+  `sympy_extras.integrals.risch.algebraic_primitive`: Bronstein's
+  polynomial reduction in a primitive monomial, the limited integration
+  problems decided by the part with simple poles of the Hermite reduction
+  on the curve and Trager's criterion). They raised `NotImplementedError`:
+  `asin(x**2)` is now `x*asin(x**2)` plus the integral of `-2*x**2/sqrt(1
+  - x**4)`, proved nonelementary; `log(x)/sqrt(x**3 + 1)`,
+  `asin(x)*asinh(x)` and `sqrt(x)*asin(x)` are proved nonelementary (with
+  their elementary parts); `acosh(x)/sqrt(x - 1)` is `2*sqrt(x -
+  1)*acosh(x) - 4*sqrt(x + 1)`; `x*asin(x**2)**2`, `x**3*asinh(x**2)` and
+  the derivatives of products such as `log(x)*sqrt(x**3 + 1)` are
+  integrated. `arcs.integrate_by_conic` falls back to it outside the
+  conics. Public helpers: `integrate_primitive_over_curve`,
+  `limited_integrate_on_curve`, `third_kind_part`.
+
 ### Fixed (known bugs, batch 34)
 
 - The native `solveset` takes a bare expression as the equation `expr =
