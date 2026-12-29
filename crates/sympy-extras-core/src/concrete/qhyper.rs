@@ -172,7 +172,7 @@ pub fn qbinomial(n: &Basic, k: &Basic, q: &Basic) -> R {
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use crate::concrete::gosper::UPoly;
+use crate::concrete::gosper::{irreducible_factors, UPoly};
 use crate::concrete::karr::SumPoint;
 use crate::core::symbol::Dummy;
 use crate::error::PolyError;
@@ -634,11 +634,75 @@ fn upoly_gcd(f: &UPoly, g: &UPoly, big_q: &Basic) -> PolyResult<UPoly> {
     }
 }
 
+/// The `j` in `[0, bound]` at which `a(Q)` and `b(q**j Q)` have a common
+/// factor: those at which `r(q**j Q)` is a multiple of `p(Q)` for irreducible
+/// factors `p` of `a` and `r` of `b` of one degree `d` (`q**((d - i)*j)` from
+/// the coefficients of `Q**i` and `Q**d`); `None` when they cannot be
+/// factored. The gcds of `a` and `b(q**j Q)` for every `j` took half the time
+/// of the q-Pfaff-Saalschütz sum (known bugs, batch 30) (`_q_shifts`).
+pub fn q_shifts(a: &UPoly, b: &UPoly, q: &Basic, big_q: &Basic, bound: i64) -> PolyResult<Option<Vec<i64>>> {
+    let factors = || -> PolyResult<(Vec<UPoly>, Vec<UPoly>)> {
+        Ok((irreducible_factors(a, big_q)?, irreducible_factors(b, big_q)?))
+    };
+    let (of_a, of_b) = match factors() {
+        Ok(found) => found,
+        Err(PolyError::NotImplemented(m)) if m.starts_with(crate::error::NOT_PORTED_PREFIX) => {
+            return Err(PolyError::NotImplemented(m))
+        }
+        Err(PolyError::Value(_) | PolyError::Type(_) | PolyError::NotImplemented(_) | PolyError::ZeroDivision(_)) => {
+            return Ok(None)
+        }
+        Err(e) if is_polynomial_error(&e) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut found: std::collections::BTreeSet<i64> = std::collections::BTreeSet::new();
+    for p in &of_a {
+        let d: i64 = p.degree();
+        for r in &of_b {
+            if r.degree() != d || d < 1 {
+                continue;
+            }
+            let Some(i) = (0..d).find(|t| p.nth(*t) != Basic::zero()) else {
+                // (p is Q**d: so is r, at every j; the first j takes it out)
+                if (0..d).all(|t| r.nth(t) == Basic::zero()) {
+                    found.insert(0);
+                }
+                continue;
+            };
+            let quotient: Basic = cancel(&div(&mul(&[r.nth(i), p.nth(d)])?, &mul(&[r.nth(d), p.nth(i)])?)?)?;
+            let Some(power) = q_exponent(&quotient, q)?.filter(|power| power % (d - i) == 0) else {
+                continue;
+            };
+            let j: i64 = power / (d - i);
+            if !(0..=bound).contains(&j) {
+                continue;
+            }
+            let mut multiple: bool = true;
+            for t in 0..=d {
+                let shifted: Basic = mul(&[p.nth(t), r.nth(d), pow(q, &int((d - t) * j))?])?;
+                if cancel(&sub(&mul(&[r.nth(t), p.nth(d)])?, &shifted)?)? != Basic::zero() {
+                    multiple = false;
+                    break;
+                }
+            }
+            if multiple {
+                found.insert(j);
+            }
+        }
+    }
+    Ok(Some(found.into_iter().collect()))
+}
+
 /// `a, b, c` with `num/den == (a/b) c(qQ)/c(Q)` and `gcd(a(Q), b(q**j Q))
-/// = 1` for `0 <= j <= bound` (`_normal_form`).
+/// = 1` for `0 <= j <= bound`: the gcds are taken at the `j` of [`q_shifts`]
+/// (every `j` when the polynomials cannot be factored) (`_normal_form`).
 fn normal_form(num: &UPoly, den: &UPoly, q: &Basic, big_q: &Basic, bound: i64) -> PolyResult<(UPoly, UPoly, UPoly)> {
     let (mut a, mut b, mut c) = (num.clone(), den.clone(), UPoly::new(&[Basic::one()])?);
-    for j in 0..=bound {
+    let shifts: Vec<i64> = match q_shifts(&a, &b, q, big_q, bound)? {
+        Some(found) => found,
+        None => (0..=bound).collect(),
+    };
+    for j in shifts {
         loop {
             crate::timeout::check()?;
             let g: UPoly = upoly_gcd(&a, &scaled(&b, &pow(q, &int(j))?)?, big_q)?;
@@ -986,7 +1050,7 @@ pub fn qzeilberger(term: &Basic, n: &Basic, k: &Basic, q: &Basic, max_order: usi
 /// `f/g` as a rational function of `Q = q**k`, the q-Pochhammer symbols
 /// cancelled through their shift rules: `(a q**j; q)_{m + s}` through `(a;
 /// q)_m` (`_ratio_in_Q`).
-fn ratio_in_q(f: &Basic, g: &Basic, k: &Basic, powers: &Powers) -> PolyResult<Option<Basic>> {
+pub(crate) fn ratio_in_q(f: &Basic, g: &Basic, k: &Basic, powers: &Powers) -> PolyResult<Option<Basic>> {
     let f: Basic = expanded_powers(f, &powers.variables)?;
     let g: Basic = expanded_powers(g, &powers.variables)?;
     let bases: Vec<Basic> = symbols(&g);

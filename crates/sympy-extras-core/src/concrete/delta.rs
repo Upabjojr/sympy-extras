@@ -3,7 +3,9 @@
 //! the deltas solved for the index: the term at the solution, on the
 //! condition that it lies in the range; with a symbolic limit also minus
 //! that term when it lies in a reversed range (Karr's convention, as
-//! `Sum`; not SymPy's, sympy/sympy#31252).
+//! `Sum`; not SymPy's, sympy/sympy#31252), and a product over a reversed
+//! range is the reciprocal of the product over the range between
+//! (sympy/sympy#32058 SP8).
 
 use crate::core::basic::{Basic, Function, Head};
 use crate::error::{PolyError, PolyResult};
@@ -238,45 +240,102 @@ fn simplify_delta(expr: &Basic) -> R {
     Ok(expr.clone())
 }
 
-/// The product of `f` with Kronecker deltas over the limit (`deltaproduct`).
+/// Whether `expr` is a simple delta or a product with one among its factors: a
+/// term which is 0 for all the values of the index but one
+/// (`_has_delta_factor`).
+fn has_delta_factor(expr: &Basic, index: &Basic) -> PolyResult<bool> {
+    if is_simple_delta(expr, index)? {
+        return Ok(true);
+    }
+    if expr.is_mul() {
+        for a in expr.args() {
+            if is_simple_delta(a, index)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// The product of `f` with Kronecker deltas over the limit; a range from `a`
+/// to `b < a - 1` is the reciprocal of the product from `b + 1` to `a - 1`
+/// (Karr's convention, as `Product`; with a symbolic limit a case of its own)
+/// (`deltaproduct`).
 pub fn deltaproduct(f: &Basic, limit: &Limit) -> R {
+    deltaproduct_with(f, limit, true)
+}
+
+/// [`deltaproduct`]; a reversed range is empty when `reversed_ranges` is
+/// `false` (the products on either side of the position of a delta).
+pub fn deltaproduct_with(f: &Basic, limit: &Limit, reversed_ranges: bool) -> R {
+    use crate::core::relational::ge;
     let (i, a, b) = limit;
+    let between = || -> PolyResult<Limit> { Ok((i.clone(), a2(b, &int(1))?, s2(a, &int(1))?)) };
+    if reversed_ranges && decided_below(&s2(b, a)?, -1)? {
+        // (SymPy's product over a reversed range is 1: deltaproduct(1 + KroneckerDelta(k, j), (k, 1, -2)) was 1
+        // instead of 1/(1 + KroneckerDelta(j, 0))/(1 + KroneckerDelta(j, -1)), sympy/sympy#32058 SP8)
+        return crate::core::mul::div(&int(1), &deltaproduct_with(f, &between()?, false)?);
+    }
     if decided_negative(&s2(b, a)?)? {
         return Ok(int(1));
     }
     if !has_kd(f) {
         return crate::concrete::products::product(f, limit);
     }
+    if reversed_ranges && ge(&s2(b, a)?, &int(-1))? != crate::core::logic::true_() {
+        // (a symbolic limit: the closed form of the range ends at b = a - 1, the product of 2*KroneckerDelta(k, j)
+        // from 1 to n was 0 at n = -1, j = 0, instead of 1/2, SP8)
+        let forward: Basic = deltaproduct_with(f, limit, false)?;
+        let backward: Basic = deltaproduct_with(f, &between()?, false)?;
+        return crate::functions::elementary::piecewise::piecewise(&[
+            (forward, ge(&s2(b, a)?, &int(-1))?),
+            (crate::core::mul::div(&int(1), &backward)?, crate::core::logic::true_()),
+        ]);
+    }
     if f.is_add() {
+        // the product of N + D, D a term with a delta factor (0 for all the values of the index but one): the
+        // product of N and, at each position of the delta, the products of N on either side of it. Not a term which
+        // only contains a delta, x*(1 + KroneckerDelta(k, j)): SymPy's choice, its product of 1 + x*(1 +
+        // KroneckerDelta(k, 2)) from 1 to 3 was 4*x + 1 (sympy/sympy#32058 SP1)
         let mut found: Option<Basic> = None;
         let mut terms: Vec<Basic> = Vec::new();
         let mut sorted: Vec<Basic> = f.args().to_vec();
         sorted.sort_by_cached_key(crate::core::sorting::sort_key);
         for arg in sorted {
-            if found.is_none() && has_simple_delta(&arg, i)? {
+            if found.is_none() && has_delta_factor(&arg, i)? {
                 found = Some(arg);
             } else {
                 terms.push(arg);
             }
         }
-        let found: Basic = found.ok_or_else(|| PolyError::Value("a simple delta".to_string()))?;
+        let Some(found) = found else {
+            // (no such term: the terms expanded, or the product without the deltas, which do not depend on the
+            // index; SymPy called itself with the same arguments, a RecursionError, here an AssertionError, for
+            // KroneckerDelta(j, k) + KroneckerDelta(j, m) + k, whose rest after the delta of k is KroneckerDelta(j, m)
+            // + k, sympy/sympy#32058 SP11)
+            let expanded: Basic = crate::core::function::expand_default(f)?;
+            if expanded != *f && has_simple_delta(&expanded, i)? {
+                return deltaproduct_with(&expanded, limit, reversed_ranges);
+            }
+            return crate::concrete::products::product(f, limit);
+        };
         let newexpr: Basic = add_all(&terms)?;
         let k: Basic =
             crate::core::symbol::Dummy::new("kprime", &[(crate::core::assumptions::Predicate::integer, true)]).0;
-        let left: Basic = deltaproduct(&newexpr, &(i.clone(), a.clone(), s2(&k, &int(1))?))?;
-        let right: Basic = deltaproduct(&newexpr, &(i.clone(), a2(&k, &int(1))?, b.clone()))?;
+        let left: Basic = deltaproduct_with(&newexpr, &(i.clone(), a.clone(), s2(&k, &int(1))?), false)?;
+        let right: Basic = deltaproduct_with(&newexpr, &(i.clone(), a2(&k, &int(1))?, b.clone()), false)?;
         let inner: Basic = m2(&m2(&left, &subs(&found, i, &k)?)?, &right)?;
         // (the position of the delta is a term only when it lies in the range: SymPy leaves the condition out when
         // the other terms have a delta too, sympy/sympy#31288 G1)
         let summed: Basic = deltasummation_with(&inner, &(k, a.clone(), b.clone()), false, false)?;
-        let result: Basic = a2(&deltaproduct(&newexpr, limit)?, &summed)?;
+        let result: Basic = a2(&deltaproduct_with(&newexpr, limit, false)?, &summed)?;
         return remove_multiple_delta(&result);
     }
     let (found, _) = extract_delta(f, i)?;
     if found.is_none() {
         let g: Basic = expand_delta(f, i)?;
         if *f != g {
-            return crate::polys::polytools::factor(&deltaproduct(&g, limit)?, &[], false, true);
+            return crate::polys::polytools::factor(&deltaproduct_with(&g, limit, false)?, &[], false, true);
         }
         return crate::concrete::products::product(f, limit);
     }

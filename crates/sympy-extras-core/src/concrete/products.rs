@@ -102,6 +102,9 @@ pub fn eval_product(term: &Basic, limits: &Limit) -> OptR {
         }
         return Ok(Some(power));
     }
+    if is(term, Predicate::commutative) == Some(false) {
+        return noncommutative_product(term, limits);
+    }
     let rational: bool = is_rational_in(term, k);
     if matches!(n.head(), Head::Infinity) && !matches!(a.head(), Head::NegativeInfinity) && rational {
         return infinite_rational_product(term, k, a);
@@ -256,6 +259,40 @@ pub fn eval_product(term: &Basic, limits: &Limit) -> OptR {
     }
     if definite.is_some() {
         return Ok(Some(eval_product_direct(term, limits)?));
+    }
+    Ok(None)
+}
+
+/// The product of a term which does not commute, the factors in the order of
+/// the index (as the product of its terms one by one): the product of its
+/// commutative factors times its non-commutative part to the number of terms,
+/// when that part does not depend on the index, or times its base to the sum
+/// of the exponents, when it is a power of one base which does not (the powers
+/// of one base commute with one another); term by term over a range of fewer
+/// than 100 integers; `None` otherwise. The factors were taken apart as if
+/// they commuted: the product of `A**k*B` from 1 to `n` was `B**n*A**(n**2/2 +
+/// n/2)`, `B**2*A**3` at `n = 2` where it is `A*B*A**2*B`, and a polynomial in
+/// `k` with a non-commutative coefficient, `A*k`, raised a `PolynomialError`
+/// (sympy/sympy#32058 SP3, SP14; `_noncommutative_product`).
+fn noncommutative_product(term: &Basic, limits: &Limit) -> OptR {
+    let (k, a, n) = limits;
+    let count: Basic = count_of(n, a)?;
+    let commutes = |f: &Basic| is(f, Predicate::commutative) == Some(true);
+    let (scalars, ordered): (Vec<Basic>, Vec<Basic>) =
+        crate::core::expr::factors_of(term).into_iter().partition(commutes);
+    if let Some(scalar) = eval_product(&mul_all(&scalars)?, limits)? {
+        if ordered.iter().all(|f| !f.free_symbols().contains(k)) {
+            return m2(&scalar, &pw(&mul_all(&ordered)?, &count)?).map(Some);
+        }
+        if let [power] = ordered.as_slice() {
+            if power.is_pow() && !power.args()[0].free_symbols().contains(k) {
+                let sum: Basic = crate::concrete::summations::summation(&power.args()[1], limits)?;
+                return m2(&scalar, &pw(&power.args()[0], &sum)?).map(Some);
+            }
+        }
+    }
+    if as_int(&count).is_some_and(|c| (0..=100).contains(&c)) {
+        return eval_product_direct(term, limits).map(Some);
     }
     Ok(None)
 }
@@ -849,7 +886,10 @@ pub fn product_doit_with(p: &Basic, deep: bool, special_values: bool) -> R {
 }
 
 /// `Product(f, *limits)` evaluated, with a case for the isolated values of the
-/// parameters at which the closed form is undefined (`product`).
+/// parameters at which the closed form is undefined (`product`). The factors
+/// are multiplied in the order of the index: a factor which does not commute
+/// has a closed form only where that order does not matter (see
+/// docs/conventions.md, "Products of factors which do not commute").
 pub fn product(f: &Basic, limit: &Limit) -> R {
     let _evaluating = crate::core::parameters::evaluating();
     product_with(f, limit, true)

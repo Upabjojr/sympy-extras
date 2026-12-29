@@ -399,9 +399,11 @@ pub fn eval_sum(f: &Basic, limits: &Limit, special_values: bool) -> OptR {
         return Ok(Some(subs(f, i, a)?));
     }
     let f: &Basic = &binomials_as_polynomials(f, i)?;
-    if a_gt_b(a, b)? {
+    if a_gt_b(a, b)? && whole_or_infinite(&s2(a, b)?) {
         // Karr's convention: minus the sum over (i, b + 1, a - 1)
-        // (sympy/sympy#31275, V46)
+        // (sympy/sympy#31275, V46). Limits which differ by no integer are
+        // taken in the closed form, in either order: reversed, (5/2, 1) went
+        // to (2, 3/2) and back, a RecursionError (sympy/sympy#32058 SE11)
         if s2(a, b)? == int(1) {
             return Ok(Some(int(0)));
         }
@@ -500,6 +502,12 @@ pub fn eval_sum(f: &Basic, limits: &Limit, special_values: bool) -> OptR {
     Ok(None)
 }
 
+/// Whether the difference `d` of two limits is an integer or infinite
+/// (`_whole_or_infinite`).
+fn whole_or_infinite(d: &Basic) -> bool {
+    is_oo(d) || is_neg_oo(d) || crate::core::expr::is_integer_class(d) || yes(d, Predicate::integer)
+}
+
 /// `value`, the sum of `f` over `limits` found by a method of [`eval_sum`], with
 /// the cases of [`crate::concrete::sum_checks`]: the limits below the range, the
 /// poles, the isolated values of the parameters, the ends of the range, the
@@ -507,8 +515,8 @@ pub fn eval_sum(f: &Basic, limits: &Limit, special_values: bool) -> OptR {
 fn checked_value(value: &Basic, f: &Basic, limits: &Limit, special_values: bool) -> R {
     use crate::concrete::sum_checks::{
         joined_cases, with_cases_at_joint_points, with_cases_at_the_ends, with_cases_at_zero_powers,
-        with_cases_below_a_bound, with_cases_on_reversed_ranges, with_point_cases, with_pole_cases,
-        with_range_condition, without_redundant_cases,
+        with_cases_below_a_bound, with_cases_on_reversed_ranges, with_constant_below, with_point_cases,
+        with_pole_cases, with_range_condition, without_redundant_cases,
     };
     let (i, a, b) = limits;
     // (the sum of z**k*(k + 1)*binomial(n, k) from 2 was the sum of two Piecewise, without a case at z = 0)
@@ -521,6 +529,8 @@ fn checked_value(value: &Basic, f: &Basic, limits: &Limit, special_values: bool)
         value = with_cases_on_reversed_ranges(&value, f, i, a, b)?;
         value = with_cases_at_joint_points(&value, f, i, a, b)?;
     }
+    // (the sum of rf(1/2, k)/factorial(k + 1) from 0 to n had cases at n = -2 and n = -3 only, nan below)
+    value = with_constant_below(&value, f, i, a, b)?;
     value = without_undefined_branches(&with_cases_at_the_ends(&value, f, i, a, b)?, f, limits)?;
     // (the cases of the q-Chu-Vandermonde sum at c = 0, n = 1 and n = 2 had the value of the general branch)
     without_redundant_cases(&value)
@@ -1945,7 +1955,17 @@ fn hyperexpanded_sum(f: &Basic, limits: &Limit) -> OptR {
     let old_sum: Basic = crate::concrete::expr_with_limits::sum_(f, &[tuple(limits)])?;
     if !is_oo(b) {
         if is_neg_oo(a) {
-            return Ok(match sum_hyper_at(&subs(f, i, &neg(i)?)?, i, &neg(b)?)? {
+            let reflected: Basic = subs(f, i, &neg(i)?)?;
+            if crate::core::expr::is_integer_class(b) {
+                // (the reflected series from -b is the sum of its terms only up to a zero of the term which ends it:
+                // the sum of k*2**k from -oo to 3 was 34, the terms from 3 down to 1, instead of 32,
+                // sympy/sympy#32058 SE2)
+                return match series_of_terms(&reflected, i, &neg(b)?)?.filter(|(_, c)| *c != false_()) {
+                    Some((r, c)) => piecewise(&[(r, c), (old_sum, true_())]).map(Some),
+                    None => Ok(None),
+                };
+            }
+            return Ok(match sum_hyper_at(&reflected, i, &neg(b)?)? {
                 Some((r, c)) => Some(piecewise(&[
                     (r, without_moduli_in_denominators(&c)?),
                     (old_sum, true_()),
@@ -1992,29 +2012,22 @@ fn hyperexpanded_sum(f: &Basic, limits: &Limit) -> OptR {
         return Ok(Some(piecewise(&pieces)?));
     }
     if is_neg_oo(a) {
+        // (each half is the sum of its terms up to a zero of the term which ends it, as from a number)
         let (Some((r1, c1)), Some((r2, c2))) = (
-            sum_hyper_at(&subs(f, i, &neg(i)?)?, i, &int(1))?,
-            sum_hyper_at(f, i, &int(0))?,
+            series_of_terms(&subs(f, i, &neg(i)?)?, i, &int(1))?,
+            series_of_terms(f, i, &int(0))?,
         ) else {
             return Ok(None);
         };
-        let cond: Basic = and_(&[
-            without_moduli_in_denominators(&c1)?,
-            without_moduli_in_denominators(&c2)?,
-        ]);
+        let cond: Basic = and_(&[c1, c2]);
         if cond == false_() || as_set_is_empty(&cond)? {
             return Ok(None);
         }
         return Ok(Some(piecewise(&[(a2(&r1, &r2)?, cond), (old_sum, true_())])?));
     }
-    let Some((r, c)) = sum_hyper_at(f, i, a)? else {
+    let Some((r, c)) = series_of_terms(f, i, a)? else {
         return Ok(None);
     };
-    let head: Basic = tail_from(f, i, a, false)?;
-    if head == false_() {
-        return Ok(None);
-    }
-    let c: Basic = and_(&[without_moduli_in_denominators(&c)?, head, no_zero_inside(f, i, a, b)?]);
     if c == false_() {
         if crate::core::assumptions::is_number(&r) {
             let positive: Basic =
@@ -2033,6 +2046,89 @@ fn hyperexpanded_sum(f: &Basic, limits: &Limit) -> OptR {
         (r, without_moduli_in_denominators(&c)?),
         (old_sum, true_()),
     ])?))
+}
+
+/// The most terms before the last integer pole of the ratio of the terms which
+/// [`series_of_terms`] adds one by one (`_TERMS_BEFORE_POLE`).
+const TERMS_BEFORE_POLE: i64 = 100;
+
+/// The sum of `f` from `a` to `oo` by the hypergeometric series of its terms
+/// ([`sum_hyper_at`]) and the condition under which it is the sum:
+/// convergence, no pole of the ratio of the terms past `a` ([`tail_from`]), no
+/// zero of the term which ends the series ([`no_zero_inside`]); `false` for a
+/// series which does not converge, `None` when there is no series. From an
+/// integer `a` the terms up to the last integer pole of the ratio `f(i +
+/// 1)/f(i)` are added one by one and the series starts after it: past a zero
+/// term the terms start again, which the series written by the ratio from `a`
+/// does not see (the sum of `k/2**k` from -2 was left unevaluated, and the one
+/// of `k*2**k` from -oo to 3, the reflected series from -3, was 34, the terms
+/// down to 1, instead of 32, sympy/sympy#32058 SE2) (`_series_of_terms`).
+fn series_of_terms(f: &Basic, i: &Basic, a: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
+    use crate::core::logic::{and_, false_};
+    if crate::core::expr::is_integer_class(a) {
+        if let (Some(start), Some(last)) = (as_int(a), last_integer_pole(f, i, a)?) {
+            if last - start >= TERMS_BEFORE_POLE {
+                return Ok(None);
+            }
+            let mut terms: Vec<Basic> = (start..=last).map(|k| subs(f, i, &int(k))).collect::<PolyResult<_>>()?;
+            if terms.iter().any(|t| count_illegal(t) > 0) {
+                return Ok(None);
+            }
+            let after: Basic = int(last + 1);
+            let Some((rest, c)) = series_of_terms(f, i, &after)? else {
+                return Ok(None);
+            };
+            if count_illegal(&subs(f, i, &after)?) > 0 {
+                return Ok(None);
+            }
+            terms = vec![add_all(&terms)?, rest];
+            return Ok(Some((add_all(&terms)?, c)));
+        }
+    }
+    let Some((r, c)) = sum_hyper_at(f, i, a)? else {
+        return Ok(None);
+    };
+    let head: Basic = tail_from(f, i, a, false)?;
+    if head == false_() {
+        return Ok(None);
+    }
+    let holds: Basic = and_(&[
+        without_moduli_in_denominators(&c)?,
+        head,
+        no_zero_inside(f, i, a, &Basic::oo())?,
+    ]);
+    Ok(Some((r, holds)))
+}
+
+/// The largest integer `p >= a` at which the ratio `f(i + 1)/f(i)` of the terms
+/// of `f` has a pole, `None` when there is none (`_last_integer_pole`).
+fn last_integer_pole(f: &Basic, i: &Basic, a: &Basic) -> PolyResult<Option<i64>> {
+    let Some(first) = as_int(a) else {
+        return Ok(None);
+    };
+    let Some(ratio) = crate::concrete::gosper::hypersimp(f, i)? else {
+        return Ok(None);
+    };
+    let factored: Basic = crate::polys::polytools::factor(&ratio, &[], false, true)?;
+    let denominator: Basic = crate::simplify::radsimp::fraction(&factored)?.1;
+    let mut last: Option<i64> = None;
+    for fac in crate::core::expr::factors_of(&denominator) {
+        let base: Basic = crate::core::expr::as_base_exp(&fac)?.0;
+        if !base.has(i) {
+            continue;
+        }
+        let Some(p) = upoly_of(&base, i)?.filter(|p| p.degree() == 1) else {
+            continue;
+        };
+        let pole: Basic = d2(&neg(&p.nth(0))?, &p.nth(1))?;
+        if !crate::core::expr::is_integer_class(&pole) {
+            continue;
+        }
+        if let Some(pole) = as_int(&pole).filter(|p| *p >= first) {
+            last = Some(last.map_or(pole, |known| known.max(pole)));
+        }
+    }
+    Ok(last)
 }
 
 fn as_set_is_empty(cond: &Basic) -> PolyResult<bool> {
@@ -2696,7 +2792,10 @@ fn where_converging(s: &Basic, f: &Basic, limits: &Limit, special_values: bool, 
     Ok(Some(piecewise(&cases)?))
 }
 
-/// `Sum(f, *limits)` evaluated (`summation`).
+/// `Sum(f, *limits)` evaluated. A range from `a` to `b < a - 1` is minus the sum
+/// from `b + 1` to `a - 1` (Karr's convention); limits which differ by no
+/// integer are taken in the closed form, in either order (see
+/// docs/conventions.md, "Sums over reversed ranges") (`summation`).
 pub fn summation(f: &Basic, limit: &Limit) -> R {
     let _evaluating = crate::core::parameters::evaluating();
     summation_with(f, limit, true)
@@ -2722,18 +2821,109 @@ mod tests {
     use crate::core::subs::subs_mapping;
     use crate::core::Symbol;
 
-    /// The sum over `k` of an expression in an integer `k` and nonnegative integers `m`, `n`.
-    fn summed(f: &str, low: &str, high: &str) -> String {
+    /// An expression in integers `j`, `k`, `z` and nonnegative integers `m`, `n`.
+    fn read(text: &str) -> Basic {
         let whole = (Predicate::integer, true);
-        let mut symbols: Vec<(Basic, Basic)> = vec![(Symbol::new("k", &[]).0, Symbol::new("k", &[whole]).0)];
+        let mut symbols: Vec<(Basic, Basic)> = ["j", "k", "z"]
+            .iter()
+            .map(|name| (Symbol::new(name, &[]).0, Symbol::new(name, &[whole]).0))
+            .collect();
         for name in ["m", "n"] {
             let natural = Symbol::new(name, &[whole, (Predicate::nonnegative, true)]).0;
             symbols.push((Symbol::new(name, &[]).0, natural));
         }
-        let read = |text: &str| subs_mapping(&parse(text, true).unwrap(), &symbols).unwrap();
+        subs_mapping(&parse(text, true).unwrap(), &symbols).unwrap()
+    }
+
+    /// The sum over `k` of an expression of [`read`].
+    fn summed(f: &str, low: &str, high: &str) -> String {
         super::summation(&read(f), &(read("k"), read(low), read(high)))
             .unwrap()
             .to_string()
+    }
+
+    #[test]
+    fn sums_of_the_limits_round() {
+        // Python: test_known_bugs_30.py, test_known_bugs_31.py, test_sympy_issue_32058_h.py (the same answers)
+        for (f, low, high, expected) in [
+            // the series past a zero term
+            ("k*2**k", "-oo", "3", "32"),
+            ("k/2**k", "-2", "oo", "-8"),
+            ("k**2*2**k", "-oo", "1", "8"),
+            // creative telescoping
+            (
+                "RisingFactorial(a, k)*RisingFactorial(b, n - k)*binomial(n, k)",
+                "0",
+                "n",
+                "RisingFactorial(a + b, n)",
+            ),
+            ("binomial(n - k, k)", "0", "n", "fibonacci(n + 1)"),
+            (
+                "binomial(z - k, k)",
+                "0",
+                "z",
+                "Piecewise((0, z <= -1), (fibonacci(z + 1), True))",
+            ),
+            // the removable pole of the certificate
+            (
+                "binomial(n - k, 2)",
+                "0",
+                "n",
+                "n**3/6 + n**2/4 + n/12 + (1/2 - n)*(n**2/2 + n/2) + (n + 1)*(n**2/2 - n/2)",
+            ),
+            // limits which differ by no integer
+            ("k", "5/2", "1", "-7/8"),
+            ("k", "1", "5/2", "35/8"),
+            ("k", "5", "1", "-9"),
+            // the constant value below the range
+            (
+                "RisingFactorial(1/2, k)/factorial(k + 1)",
+                "0",
+                "z",
+                "Piecewise((2, z <= -2), (-(2*z*RisingFactorial(1/2, z) + RisingFactorial(1/2, z) - 2*factorial(z + \
+                 1))/factorial(z + 1), True))",
+            ),
+        ] {
+            assert_eq!(summed(f, low, high), expected, "{f} from {low} to {high}");
+        }
+    }
+
+    #[test]
+    fn products_of_deltas_over_reversed_ranges() {
+        // Python: test_product_of_a_delta_over_reversed_ranges
+        for (f, expected) in [
+            (
+                "KroneckerDelta(k, j)",
+                "Piecewise((KroneckerDelta(0, z) + KroneckerDelta(1, j)*KroneckerDelta(1, z), z >= 0), \
+                 (1/(KroneckerDelta(-1, z)*KroneckerDelta(0, j) + KroneckerDelta(0, z)), True))",
+            ),
+            (
+                "1 + KroneckerDelta(k, j)",
+                "Piecewise((Piecewise((1, (j >= 1) & (j <= z)), (0, True)) + 1, z >= 0), \
+                 (1/(Piecewise((1, (j <= 0) & (j >= z + 1)), (0, True)) + 1), True))",
+            ),
+        ] {
+            let found = crate::concrete::products::product(&read(f), &(read("k"), read("1"), read("z"))).unwrap();
+            assert_eq!(found.to_string(), expected, "{f}");
+        }
+    }
+
+    #[test]
+    fn numerical_values_of_alternating_series() {
+        // Python: test_alternating_series_in_evalf (a divergent sum, a ValueError there, has no value)
+        for (f, expected) in [
+            ("(-1)**k*(k + 3)/(k + 2)", None),
+            ("(-1)**k/(k - 1/2)", Some(-3.5707963267949)),
+            ("(-1)**k/(k + 1)", Some(std::f64::consts::LN_2)),
+        ] {
+            let sum =
+                crate::concrete::expr_with_limits::node(Head::Sum, &read(f), &[(read("k"), read("0"), read("oo"))]);
+            let found = crate::numeric::reliable_complex(&sum.unwrap(), 15, &[]).map(|(re, _)| re);
+            match (found, expected) {
+                (Some(value), Some(wanted)) => assert!((value - wanted).abs() < 1e-12, "{f}: {value}"),
+                (found, expected) => assert_eq!(found, expected, "{f}"),
+            }
+        }
     }
 
     #[test]
