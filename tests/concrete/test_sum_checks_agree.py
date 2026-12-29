@@ -16,6 +16,7 @@ from sympy_extras.functions import RisingFactorial, binomial, factorial, gamma
 from sympy_extras.functions.elementary.piecewise import Piecewise
 
 from ..conftest import load
+from .values import has_hidden_zero, same_values
 
 rc = load("sympy_extras_rs.core")
 k = Symbol('k', integer=True)
@@ -115,6 +116,10 @@ def test_sums_with_a_parameter(i: int) -> None:
     got, wanted = outcome(lambda: rc.logic_call('sum_doit', [e])), outcome(lambda: e.doit())
     # (the cases of several Piecewise merged into one are in the order of a set in the Python, and the conditions of
     # convergence of a hypergeometric series have their connectives in another order)
+    if got != wanted and (has_hidden_zero(wanted) or wanted.count('Sum(') > got.count('Sum(')):
+        # (or a case whose sum the Python left when its time was up)
+        assert same_values(rc.logic_call('sum_doit', [e]), e.doit()), e
+        return
     assert got == wanted or _cases(got) == _cases(wanted), e
 
 

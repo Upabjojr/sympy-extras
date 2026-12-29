@@ -43,7 +43,9 @@ def test_nseries_and_leading_terms(rust: Any, index: int) -> None:
     for n in (1, 4):
         assert _call('nseries', e, x, Integer(n)) == outcome(lambda: e.nseries(x, n=n)), (e, n)
     assert _call('leading', e, Tuple(x)) == outcome(lambda: e.as_leading_term(x)), e
-    assert _call('limit', e, x, Integer(0), Symbol('+')) == outcome(lambda: limit(e, x, Integer(0))), e
+    # (an UnknownSignError of the Rust comes through the bridge as its base class)
+    wanted = outcome(lambda: limit(e, x, Integer(0))).replace('UnknownSignError', 'NotImplementedError')
+    assert _call('limit', e, x, Integer(0), Symbol('+')) == wanted, e
 
 
 def test_arguments_going_to_infinity_logarithmically(rust: Any) -> None:

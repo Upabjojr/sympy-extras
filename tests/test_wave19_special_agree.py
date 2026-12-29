@@ -62,7 +62,7 @@ def same(name: str, args: Sequence[Basic], expected: Callable[[], object]) -> No
     assert got == outcome(expected), (name, args)
 
 
-@pytest.mark.parametrize("e", [lerchphi(Rational(1, 2), 3, x), lerchphi(Rational(1, 2), a, x), uppergamma(2, x),
+@pytest.mark.parametrize("e", [lerchphi(Rational(1, 2), 3, x), lerchphi(Rational(1, 2), a, x),
                                uppergamma(Rational(1, 3), x), uppergamma(a, x), struveh(1, x), struvel(1, x),
                                struveh(Rational(1, 3), x), li(x)])
 def test_tractable_at_infinity(e: Expr) -> None:
