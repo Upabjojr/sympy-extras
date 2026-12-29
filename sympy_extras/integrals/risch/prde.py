@@ -57,6 +57,7 @@ import itertools
 from fractions import Fraction
 from functools import reduce
 from math import gcd as igcd, lcm as ilcm
+from types import TracebackType
 from typing import Final, Optional, Sequence
 
 from sympy_extras.core.add import add
@@ -1628,23 +1629,38 @@ class _Generator:
     I*a_i))``, a logarithmic one).  The parts are the logarithmic
     derivatives of the multiplicative terms, i.e. the derivatives of the
     additive ones: ``D(additive) == D(multiplicative)/multiplicative``.
+
+    ``argument`` is the ``a_i`` when ``DE.extargs`` does not give it (a
+    monomial which is not labeled, or labeled without its argument; see
+    :func:`_unlabeled_generator`), and a logarithmic generator with
+    ``scale == n`` stands for ``n*t_i == log(a_i)`` (``n*Dt_i ==
+    Da_i/a_i``).
     """
 
-    __slots__ = ('kind', 'index')
+    __slots__ = ('kind', 'index', 'argument', 'scale')
 
-    def __init__(self, kind: str, index: int) -> None:
+    def __init__(self, kind: str, index: int, argument: Optional[RationalFunction] = None, scale: int = 1) -> None:
         self.kind: Final[str] = kind
         self.index: Final[int] = index
+        self.argument: Final[Optional[RationalFunction]] = argument
+        self.scale: Final[int] = scale
 
     def _argument(self, DE: DifferentialExtension) -> Expr:
-        return _term_expr(DE.extargs[self.index - 1])
+        if self.argument is not None:
+            return self.argument.as_expr()
+        return _term_expr(_extarg(DE, self.index))
+
+    def _argument_element(self, DE: DifferentialExtension) -> RationalFunction:
+        if self.argument is not None:
+            return self.argument
+        return _term_element(_extarg(DE, self.index))
 
     def part(self, DE: DifferentialExtension) -> RationalFunction:
         i = self.index
         if self.kind == 'exp':
             return DE.D[i].quo(TowerPoly.monomial(DE.T[i], 1)).as_element()
         if self.kind == 'log':
-            return DE.D[i].as_element()
+            return DE.D[i].as_element()*self.scale
         if self.kind == 'tan':
             return DE.D[i].quo(TowerPoly.from_list([1, 0, 1], DE.T[i])).as_element()*_I_EL*2
         return DE.D[i].as_element()*_I_EL*2
@@ -1654,18 +1670,18 @@ class _Generator:
         if self.kind == 'exp':
             return self._argument(DE)
         if self.kind == 'log':
-            return DE.T[self.index]
+            return mul(Integer(self.scale), DE.T[self.index])
         if self.kind == 'tan':
             return mul(Integer(2), I, self._argument(DE))
         return mul(Integer(2), I, DE.T[self.index])
 
     def additive_element(self, DE: DifferentialExtension) -> RationalFunction:
         if self.kind == 'exp':
-            return _term_element(DE.extargs[self.index - 1])
+            return self._argument_element(DE)
         if self.kind == 'log':
-            return RationalFunction.generator(DE.T[self.index])
+            return RationalFunction.generator(DE.T[self.index])*self.scale
         if self.kind == 'tan':
-            return _term_element(DE.extargs[self.index - 1])*_I_EL*2
+            return self._argument_element(DE)*_I_EL*2
         return RationalFunction.generator(DE.T[self.index])*_I_EL*2
 
     def multiplicative_element(self, DE: DifferentialExtension) -> RationalFunction:
@@ -1674,9 +1690,9 @@ class _Generator:
         if self.kind == 'exp':
             return RationalFunction.generator(DE.T[self.index])
         if self.kind == 'log':
-            return _term_element(DE.extargs[self.index - 1])
+            return self._argument_element(DE)
         a = RationalFunction.generator(DE.T[self.index]) if self.kind == 'tan' else \
-            _term_element(DE.extargs[self.index - 1])
+            self._argument_element(DE)
         return (a*_I_EL + 1)/(1 - a*_I_EL)
 
     def multiplicative(self, DE: DifferentialExtension) -> Expr:
@@ -1687,6 +1703,97 @@ class _Generator:
         return self.multiplicative_element(DE).as_expr()
 
 
+def _extarg(DE: DifferentialExtension, i: int) -> Optional[Expr]:
+    """The argument of the monomial ``DE.T[i]`` given by ``DE.extargs``."""
+    return DE.extargs[i - 1] if 0 < i <= len(DE.extargs) else None
+
+
+class _AtLevel:
+    """A context manager putting the tower at the level of ``DE.T[i]``
+    (below the current one)."""
+
+    __slots__ = ('DE', 'steps')
+
+    def __init__(self, DE: DifferentialExtension, i: int) -> None:
+        self.DE: Final[DifferentialExtension] = DE
+        self.steps: Final[int] = len(DE.T) + DE.level - i
+
+    def __enter__(self) -> None:
+        for _ in range(self.steps):
+            self.DE.decrement_level()
+
+    def __exit__(self, exc_type: Optional[type[BaseException]], exc_value: Optional[BaseException],
+                 traceback: Optional[TracebackType]) -> None:
+        for _ in range(self.steps):
+            self.DE.increment_level()
+
+
+def _unlabeled_generator(DE: DifferentialExtension, i: int, has_i: bool) -> Optional[_Generator]:
+    """
+    The generator of the structure theorems for the monomial ``t ==
+    DE.T[i]`` whose argument is not known (not labeled in ``DE.exts``, or
+    labeled 'exp' or 'log' without ``DE.extargs``), ``None`` when it does
+    not contribute; ``NotImplementedError`` when that is not decided.
+
+    The structure theorems describe ``D(K) & LD_QQ(K)`` (the elements
+    which are derivatives and logarithmic derivatives of radicals at the
+    same time).  For ``t`` over ``k`` and ``Du == Dv/(n*v)`` with ``u``,
+    ``v`` in ``k(t)``: the normal poles cancel, and
+
+    - ``t`` primitive: ``u == c*t + u0`` with a constant ``c`` and ``u0``,
+      ``v`` in ``k``, so ``c*Dt + Du0`` is in ``LD_QQ(k)``.  When ``n*Dt ==
+      Da/a`` for some ``a`` in ``k`` (Section 5.12, in-field recognition)
+      ``t`` is ``log(a)/n`` up to a constant: a logarithmic generator.
+      When ``Dt`` has no elementary integral over ``k``
+      (:func:`~.parametric.elementary_space`) ``c == 0`` (otherwise ``Dt
+      == (Dv/(n*v) - Du0)/c`` would have one): no contribution.
+    - ``t`` hyperexponential, ``Dt == eta*t``: ``u == u0`` and ``v ==
+      w*t**m`` with ``u0``, ``w`` in ``k``, so ``Du0 - (m/n)*eta`` is in
+      ``LD_QQ(k)``.  When ``eta == Da`` for some ``a`` in ``k`` (Section
+      5.12, :func:`is_deriv_in_field`) ``t`` is ``exp(a)`` up to a
+      constant: an exponential generator.  When ``eta`` has no elementary
+      integral over ``k``, ``m == 0``: no contribution.
+    - ``t`` hypertangent with sqrt(-1) not in the field: no contribution
+      (as in Corollary 9.3.2 of Bronstein's book, ``v == w*(t**2 +
+      1)**m`` and ``Dv/v`` has the term ``2*m*eta*t``).
+
+    The cases in between (an elementary integral which is not of these
+    forms, such as ``Dt == 1/(x**2 + 1)``) raise ``NotImplementedError``.
+    """
+    case = DE.cases[i]
+    t = DE.T[i]
+    if case == 'tan' and not has_i:
+        return None
+    if case == 'primitive':
+        beta = DE.D[i].as_element()
+        with _AtLevel(DE, i - 1):
+            radical = is_log_deriv_k_t_radical_in_field(*frac_in(beta, DE.t, cancel=True), DE)
+            if radical is not None:
+                n, a = radical
+                return _Generator('log', i, argument=a, scale=n)
+            from .parametric import elementary_space
+            if elementary_space(beta, [], DE) is None:
+                return None
+        raise NotImplementedError("The structure theorems over the primitive monomial %s (D%s == %s), whose "
+                                  "derivative has an elementary integral but is not the logarithmic derivative "
+                                  "of a radical, are not implemented." % (t, t, beta.as_expr()))
+    if case == 'exp':
+        eta = DE.D[i].quo(TowerPoly.monomial(t, 1)).as_element()
+        with _AtLevel(DE, i - 1):
+            found = is_deriv_in_field(*frac_in(eta, DE.t, cancel=True), DE)
+            if found is not None:
+                return _Generator('exp', i, argument=_el(*found))
+            from .parametric import elementary_space
+            if elementary_space(eta, [], DE) is None:
+                return None
+        raise NotImplementedError("The structure theorems over the hyperexponential monomial %s (D%s/%s == %s), "
+                                  "whose logarithmic derivative has an elementary integral but is not a "
+                                  "derivative, are not implemented." % (t, t, t, eta.as_expr()))
+    raise NotImplementedError("The structure theorems need every monomial of the tower labeled as 'exp', 'log', "
+                              "'tan' or 'atan' in DE.exts, or primitive or hyperexponential: %s (D%s == %s) is "
+                              "not." % (t, t, DE.D[i].as_expr()))
+
+
 def _log_generators(DE: DifferentialExtension, E: Sequence[int], L: Sequence[int], T: Sequence[int],
                     A: Sequence[int], has_i: bool) -> list[_Generator]:
     """The generators of the structure theorems for logarithmic
@@ -1695,10 +1802,25 @@ def _log_generators(DE: DifferentialExtension, E: Sequence[int], L: Sequence[int
     field in which the hypertangent and arc-tangent monomials are
     replaced by the hyperexponential ``exp(2*I*a_i)`` and the logarithm
     ``2*I*atan(a_i)``; with sqrt(-1) not in the field they do not
-    contribute (Corollary 9.3.2 (i) and (ii))."""
-    gens = [_Generator('exp', i) for i in E] + [_Generator('log', i) for i in L]
+    contribute (Corollary 9.3.2 (i) and (ii)).  Then the monomials which
+    are not labeled, or whose argument is not given, at or below the
+    current level (:func:`_unlabeled_generator`)."""
+    known = [i for i in E if _extarg(DE, i) is not None]
+    gens = [_Generator('exp', i) for i in known] + \
+        [_Generator('log', i) for i in L if _extarg(DE, i) is not None]
     if has_i:
         gens += [_Generator('tan', i) for i in T] + [_Generator('atan', i) for i in A]
+    top = len(DE.T) + DE.level
+    labeled = set(E) | set(L) | set(T) | set(A)
+    for i in range(1, top + 1):
+        if i in labeled and _extarg(DE, i) is not None:
+            continue
+        if i in T or i in A:
+            # labeled without its argument: _term_expr() raises when needed
+            continue
+        g = _unlabeled_generator(DE, i, has_i)
+        if g is not None:
+            gens.append(g)
     return gens
 
 
@@ -1741,7 +1863,7 @@ def parametric_log_deriv_structure(fa: TowerPoly, fd: TowerPoly, wa: TowerPoly, 
     # callers pose this problem inside DecrementLevel, and v must lie in
     # the current field (w itself is usually the log derivative of the
     # monomial one level up, which must not appear in v).
-    E_indices, L_indices, T_indices, A_indices, has_i = _structure_tower(DE, fa, fd, wa, wd)
+    E_indices, L_indices, T_indices, A_indices, has_i = _structure_tower(DE, fa, fd, wa, wd, unlabeled=True)
     gens = _log_generators(DE, E_indices, L_indices, T_indices, A_indices, has_i)
     parts = [g.part(DE) for g in gens]
 
@@ -1826,7 +1948,7 @@ def _tower_has_I(DE: DifferentialExtension, *polys: TowerPoly) -> bool:
         any(d.has(I) for d in DE.D[:top + 1]))
 
 
-def _structure_tower(DE: DifferentialExtension, *polys: TowerPoly
+def _structure_tower(DE: DifferentialExtension, *polys: TowerPoly, unlabeled: bool = False
                      ) -> tuple[list[int], list[int], list[int], list[int], bool]:
     """
     The index sets E, L, T and A of the tower at the current level.
@@ -1844,14 +1966,17 @@ def _structure_tower(DE: DifferentialExtension, *polys: TowerPoly
     the hypertangent and arc-tangent monomials are exponentials and
     logarithms of the complex version (see :class:`_Generator`).
 
-    The structure theorems need every monomial of the tower labeled:
-    raises NotImplementedError otherwise.
+    The structure theorems of the tangents need every monomial of the
+    tower labeled: raises NotImplementedError otherwise, unless
+    ``unlabeled`` (the theorems of the exponentials and logarithms, where
+    :func:`_log_generators` classifies the monomials which are not
+    labeled).
     """
-    if len(DE.exts) != len(DE.D) - 1:
+    top = len(DE.T) + DE.level
+    if not unlabeled and any(i > len(DE.exts) or DE.exts[i - 1] is None for i in range(1, top + 1)):
         raise NotImplementedError("The structure theorems need every "
             "monomial of the tower labeled as 'exp', 'log', 'tan' or 'atan' "
             "in DE.exts; nonelementary extensions are not supported.")
-    top = len(DE.T) + DE.level
     E = [i for i in DE.indices('exp') if i <= top]
     L = [i for i in DE.indices('log') if i <= top]
     T = [i for i in DE.indices('tan') if i <= top]
@@ -2012,6 +2137,16 @@ def is_deriv_k(fa: TowerPoly, fd: TowerPoly, DE: DifferentialExtension) -> Optio
     (transcendental over QQ), see
     :mod:`~sympy_extras.integrals.risch.logderivative`.
 
+    A monomial which is not labeled in ``DE.exts`` (a nonelementary one,
+    such as ``erf(x)`` or ``Ei(x)`` in a tower given by hand), or labeled
+    'exp' or 'log' without its argument in ``DE.extargs``, is an
+    exponential or a logarithm when the in-field algorithms of Section
+    5.12 find its argument, and does not contribute when the integral of
+    its (logarithmic) derivative is not elementary; NotImplementedError
+    otherwise (see :func:`_unlabeled_generator`).  The terms of a
+    monomial whose argument was found refer to that argument (determined
+    up to a constant).
+
     This is an application of the Risch structure theorems from Section 9.3
     of Bronstein's book (neither edition gives it as named pseudocode).
 
@@ -2033,7 +2168,7 @@ def is_deriv_k(fa: TowerPoly, fd: TowerPoly, DE: DifferentialExtension) -> Optio
     df = _df_over_f(fa, fd, DE)
 
     # Our assumption here is that each monomial is recursively transcendental
-    E, L, T, A, has_i = _structure_tower(DE, fa, fd)
+    E, L, T, A, has_i = _structure_tower(DE, fa, fd, unlabeled=True)
     gens = _log_generators(DE, E, L, T, A, has_i)
 
     u = _structure_solve([g.part(DE) for g in gens], df, DE)
@@ -2055,6 +2190,53 @@ def is_deriv_k(fa: TowerPoly, fd: TowerPoly, DE: DifferentialExtension) -> Optio
     const = _cancel_expr(mul(f, pow(mul(*l), Integer(-1))))
 
     return (ans, result, const)
+
+
+def _radical_solution(fa: TowerPoly, fd: TowerPoly, DE: DifferentialExtension, Df: bool = True
+                      ) -> Optional[tuple[list[_Generator], list[Fraction]]]:
+    """The generators and the rational coefficients of the structure
+    equation of :func:`is_log_deriv_k_t_radical`, ``None`` when it has no
+    solution."""
+    df = _df(fa, fd, DE) if Df else _el(fa, fd)
+    # Our assumption here is that each monomial is recursively transcendental
+    E, L, T, A, has_i = _structure_tower(DE, fa, fd, unlabeled=True)
+    gens = _log_generators(DE, E, L, T, A, has_i)
+    u = _structure_solve([g.part(DE) for g in gens], df, DE)
+    if u is None:
+        return None
+    return gens, u
+
+
+def exp_radical_tangents(fa: TowerPoly, fd: TowerPoly, DE: DifferentialExtension) -> list[tuple[int, int]]:
+    """
+    When ``exp(f)`` is algebraic over the tower through its hypertangent
+    monomials (sqrt(-1) in the field): the pairs ``(i, m)`` of the
+    monomials ``t_i == tan(a_i)`` whose coefficient in the solution of the
+    structure theorem of :func:`is_log_deriv_k_t_radical` has the
+    denominator ``m > 1``.  ``exp(2*I*a_i/m)`` is a rational function of
+    ``tan(a_i/m)``, and ``tan(a_i)`` one of ``tan(a_i/m)`` (the
+    multiple-angle formula), so the tower built with ``tan(a_i/m)`` in
+    the place of ``tan(a_i)`` does not need the radical.  Empty when there
+    is no such monomial (or no solution).
+
+    >>> from sympy_extras.core import I, symbols
+    >>> from sympy_extras.integrals.risch.risch import DifferentialExtension
+    >>> from sympy_extras.integrals.risch.prde import exp_radical_tangents
+    >>> from sympy_extras.integrals.risch.tower import TowerPoly
+    >>> x, t = symbols('x t')
+    >>> DE = DifferentialExtension.manual([TowerPoly.from_expr(1, x), TowerPoly.from_expr(1 + t**2, t)],
+    ...     exts=['tan'], extargs=[x])
+
+    ``exp(I*x)`` is ``sqrt((1 + I*tan(x))/(1 - I*tan(x)))``, and
+    ``(1 + I*tan(x/2))/(1 - I*tan(x/2))``:
+
+    >>> exp_radical_tangents(TowerPoly.from_expr(I*x, t), TowerPoly.from_expr(1, t), DE)
+    [(1, 2)]
+    """
+    found = _radical_solution(fa, fd, DE)
+    if found is None:
+        return []
+    return [(g.index, r.denominator) for g, r in zip(*found) if g.kind == 'tan' and r.denominator > 1]
 
 
 def is_log_deriv_k_t_radical(fa: TowerPoly, fd: TowerPoly, DE: DifferentialExtension,
@@ -2108,6 +2290,9 @@ def is_log_deriv_k_t_radical(fa: TowerPoly, fd: TowerPoly, DE: DifferentialExten
     by the logarithm 2*I*atan(a_i) == log((1 + I*a_i)/(1 - I*a_i)): their
     terms in u are (1 + I*t_i)/(1 - I*t_i) and (1 + I*a_i)/(1 - I*a_i).
 
+    The monomials which are not labeled, or labeled without their
+    argument, are classified as in :func:`is_deriv_k`.
+
     This is an application of the structure theorems from Sections 9.3 and
     9.4 of Bronstein's book (neither edition gives it as named pseudocode).
 
@@ -2116,16 +2301,11 @@ def is_log_deriv_k_t_radical(fa: TowerPoly, fd: TowerPoly, DE: DifferentialExten
 
     is_log_deriv_k_t_radical_in_field, is_deriv_k
     """
-    df = _df(fa, fd, DE) if Df else _el(fa, fd)
-
-    # Our assumption here is that each monomial is recursively transcendental
-    E, L, T, A, has_i = _structure_tower(DE, fa, fd)
-    gens = _log_generators(DE, E, L, T, A, has_i)
-
-    u = _structure_solve([g.part(DE) for g in gens], df, DE)
-    if u is None:
+    found = _radical_solution(fa, fd, DE, Df)
+    if found is None:
         # No constant solution
         return None
+    gens, u = found
 
     n = reduce(ilcm, [i.denominator for i in u], 1)
     un = [i*n for i in u]
@@ -2307,8 +2487,10 @@ def is_log_deriv_k_t_radical_tan(fa: TowerPoly, fd: TowerPoly, DE: DifferentialE
     :func:`is_log_deriv_k_t_radical`: the hypertangent and arc-tangent
     monomials then contribute as above, and the exponentials and
     logarithms of the tower may too (tan(-I*x/2) == -I*tanh(x/2) is in
-    QQ(I)(x, exp(x))), a case NotImplementedError is raised for, since
-    such a tan(f) is not a combination of the tangents of the tower.
+    QQ(I)(x, exp(x))): their terms in ans are -I*a_i/2 for exp(a_i) and
+    -I*t_i/2 for a logarithm t_i (the tangent of such a term is
+    -I*(u - 1)/(u + 1) with u == exp(a_i) or the argument of t_i, see
+    :func:`tangent_terms`).
 
     Neither edition of Bronstein's book gives this as named pseudocode;
     it is equation (3) of Bronstein, "Simplification of Real Elementary
@@ -2339,56 +2521,123 @@ def is_log_deriv_k_t_radical_tan(fa: TowerPoly, fd: TowerPoly, DE: DifferentialE
 
     is_log_deriv_k_t_radical, is_deriv_k_atan
     """
-    df = _df(fa, fd, DE)
-
-    E, L, T, A, has_i = _structure_tower(DE, fa, fd)
-    if has_i:
-        # 2*I*Df == Sum(ri*parts_i) over the complex generators: the
-        # hypertangent and arc-tangent ones give f == Sum(ri*a_i) +
-        # Sum(ri*t_i) + const as in the real case
-        gens = _log_generators(DE, E, L, T, A, True)
-        uc = _structure_solve([g.part(DE) for g in gens], df*_I_EL*2, DE)
-        if uc is None:
-            return None
-        if any(r for g, r in zip(gens, uc) if g.kind in ('exp', 'log')):
-            raise NotImplementedError("tan(%s) is algebraic over the tower through its exponential or "
-                "logarithmic monomials (sqrt(-1) is in the field), which is not a combination of the "
-                "tangents of the tower." % _el(fa, fd).as_expr())
-        T_c = [g.index for g in gens if g.kind == 'tan']
-        A_c = [g.index for g in gens if g.kind == 'atan']
-        u_c = [r for g, r in zip(gens, uc) if g.kind in ('tan', 'atan')]
-        n_c = reduce(ilcm, [i.denominator for i in u_c], 1)
-        un_c = [i*n_c for i in u_c]
-        terms_c: list[Expr] = [_term_expr(DE.extargs[i - 1]) for i in T_c] + [DE.T[i] for i in A_c]
-        ans_c = list(zip(terms_c, _exprs(un_c)))
-        elements_c = [_term_element(DE.extargs[i - 1]) for i in T_c] + \
-            [RationalFunction.generator(DE.T[i]) for i in A_c]
-        result_el_c = _ZERO
-        for e, j in zip(elements_c, un_c):
-            result_el_c = result_el_c + e*RationalFunction.from_fraction(j)
-        return (ans_c, add(*[mul(i, j) for i, j in ans_c]), n_c,
-                _normal_difference(_el(fa, fd), result_el_c/n_c, DE).as_expr())
-
-    T_part = [DE.D[i].quo(TowerPoly.from_list([1, 0, 1], DE.T[i])).as_element() for i in T]
-    A_part = [DE.D[i].as_element() for i in A]
-
-    u = _structure_solve(T_part + A_part, df, DE)
-    if u is None:
+    found = _tan_solution(fa, fd, DE)
+    if found is None:
         # No constant solution
         return None
-
+    gens, u = found
     n = reduce(ilcm, [i.denominator for i in u], 1)
     un = [i*n for i in u]
-    terms: list[Expr] = [_term_expr(DE.extargs[i - 1]) for i in T] + [DE.T[i] for i in A]
+    terms: list[Expr] = [_tan_term(g, DE) for g in gens]
     ans = list(zip(terms, _exprs(un)))
     result = add(*[mul(i, j) for i, j in ans])
-    elements = [_term_element(DE.extargs[i - 1]) for i in T] + [RationalFunction.generator(DE.T[i]) for i in A]
     result_el = _ZERO
-    for e, j in zip(elements, un):
-        result_el = result_el + e*RationalFunction.from_fraction(j)
+    for g, j in zip(gens, un):
+        result_el = result_el + _tan_term_element(g, DE)*RationalFunction.from_fraction(j)
     const = _normal_difference(_el(fa, fd), result_el/n, DE)
 
     return (ans, result, n, const.as_expr())
+
+
+_TWO_I_EL = _I_EL*2
+
+
+def _tan_term(g: _Generator, DE: DifferentialExtension) -> Expr:
+    """The term ``theta`` of the generator ``g`` in ``f == Sum(ri*theta_i)
+    + const`` (:func:`is_log_deriv_k_t_radical_tan`): the argument of a
+    tangent, an arc-tangent, ``-I*a/2`` for an exponential ``exp(a)`` and
+    ``-I*t/2`` for a logarithm ``t``."""
+    if g.kind == 'tan':
+        return g._argument(DE)
+    if g.kind == 'atan':
+        return DE.T[g.index]
+    return mul(Rational(-1, 2), I, g.additive(DE))
+
+
+def _tan_term_element(g: _Generator, DE: DifferentialExtension) -> RationalFunction:
+    return g.additive_element(DE)/_TWO_I_EL
+
+
+def _tan_solution(fa: TowerPoly, fd: TowerPoly, DE: DifferentialExtension
+                  ) -> Optional[tuple[list[_Generator], list[Fraction]]]:
+    """The generators and the rational coefficients ``ri`` with ``f ==
+    Sum(ri*theta_i) + const`` (:func:`_tan_term`), ``None`` when there are
+    none: the tangents and arc-tangents of the tower with all their
+    coefficients, the exponentials and logarithms (sqrt(-1) in the field
+    only) with the nonzero ones."""
+    df = _df(fa, fd, DE)
+    E, L, T, A, has_i = _structure_tower(DE, fa, fd)
+    if has_i:
+        # 2*I*Df == Sum(ri*parts_i) over the complex generators (their
+        # parts are D(2*I*theta_i))
+        gens = _log_generators(DE, E, L, T, A, True)
+        uc = _structure_solve([g.part(DE) for g in gens], df*_TWO_I_EL, DE)
+    else:
+        # the real version (Corollary 9.3.2 (iv)): the parts Dt_i/(t_i**2 +
+        # 1) of the tangents and Dt_i of the arc-tangents
+        gens = [_Generator('tan', i) for i in T] + [_Generator('atan', i) for i in A]
+        uc = _structure_solve([g.part(DE)/_TWO_I_EL for g in gens], df, DE)
+    if uc is None:
+        return None
+    kept = [(g, r) for g, r in zip(gens, uc) if g.kind in ('tan', 'atan') or r]
+    # the tangents first, then the arc-tangents, then the others
+    order = {'tan': 0, 'atan': 1, 'exp': 2, 'log': 3}
+    kept.sort(key=lambda p: order[p[0].kind])
+    return [g for g, _ in kept], [r for _, r in kept]
+
+
+def tangent_terms(fa: TowerPoly, fd: TowerPoly, DE: DifferentialExtension
+                  ) -> Optional[tuple[list[tuple[Expr, Fraction]], Expr]]:
+    """
+    ``tan(f)`` over the tower: ``None`` when it is a new monomial (Theorem
+    5.10.1 of Bronstein's book), otherwise ``(terms, c)`` with rational
+    ``ri`` and ``f == Sum(ri*theta_i) + c``, ``c`` a constant, where the
+    ``(tan(theta_i), ri)`` are the terms: a hypertangent monomial
+    ``t_i == tan(a_i)`` for ``theta_i == a_i``, the argument ``a_i`` of an
+    arc-tangent monomial ``t_i == atan(a_i)`` for ``theta_i == t_i``, and,
+    when sqrt(-1) is in the field, ``-I*(u - 1)/(u + 1)`` for ``theta_i ==
+    -I*log(u)/2`` with ``u`` an exponential monomial or the argument of a
+    logarithmic one (``tan(-I*y/2) == -I*tanh(y/2)``).  When all the ``ri``
+    are integers, ``tan(f)`` is in the field (the addition and the
+    multiple-angle formulas); otherwise it is algebraic over it.
+
+    ``NotImplementedError`` when an exponential or a logarithm whose
+    argument is not given in ``DE.extargs`` takes part.
+
+    >>> from sympy_extras.core import I, symbols
+    >>> from sympy_extras.integrals.risch.risch import DifferentialExtension
+    >>> from sympy_extras.integrals.risch.prde import tangent_terms
+    >>> from sympy_extras.integrals.risch.tower import TowerPoly
+    >>> x, t = symbols('x t')
+    >>> DE = DifferentialExtension.manual([TowerPoly.from_expr(1, x), TowerPoly.from_expr(I*t, t)],
+    ...     exts=['exp'], extargs=[I*x])
+
+    over ``QQ(I)(x, exp(I*x))``, ``tan(x/2) == -I*(exp(I*x) - 1)/(exp(I*x) + 1)``:
+
+    >>> tangent_terms(TowerPoly.from_expr(x, t), TowerPoly.from_expr(2, t), DE)
+    ([(-I*(t - 1)/(t + 1), Fraction(1, 1))], 0)
+    """
+    found = _tan_solution(fa, fd, DE)
+    if found is None:
+        return None
+    gens, u = found
+    terms: list[tuple[Expr, Fraction]] = []
+    theta = _ZERO
+    for g, r in zip(gens, u):
+        value: Expr
+        if g.kind == 'tan':
+            value = DE.T[g.index]
+        elif g.kind == 'atan':
+            value = g._argument(DE)
+        else:
+            if g.argument is not None:
+                raise NotImplementedError("tan(%s) through the monomial %s, whose argument is not given."
+                                          % (_el(fa, fd).as_expr(), DE.T[g.index]))
+            m = g.multiplicative(DE)
+            value = mul(Integer(-1), I, add(m, Integer(-1)), pow(add(m, Integer(1)), Integer(-1)))
+        terms.append((value, r))
+        theta = theta + _tan_term_element(g, DE)*RationalFunction.from_fraction(r)
+    return terms, _normal_difference(_el(fa, fd), theta, DE).as_expr()
 
 
 def is_log_deriv_k_t_radical_in_field(fa: TowerPoly, fd: TowerPoly, DE: DifferentialExtension, case: str = 'auto',

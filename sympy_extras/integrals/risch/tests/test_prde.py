@@ -517,19 +517,28 @@ def test_is_log_deriv_k_t_radical() -> None:
 
 
 def test_structure_theorem_guards() -> None:
-    # The structure theorems need every monomial of the tower labeled
-    # (len(exts) == len(D) - 1)
+    # The structure theorems of the tangents need every monomial of the
+    # tower labeled (len(exts) == len(D) - 1); those of the exponentials
+    # and logarithms classify the others (round of 2026-12-29, task R2:
+    # exp(x) unlabeled is the exponential of x; more in test_round29_R2.py)
     for D in ([P(1, x), P(1/x, t1), P(t2, t2)],
               [P(1, x), P(1/x, t1), P(1/(x**2 + 1), t2)]):
         DE = DE_of(D, ['log'], [x], labeled=True)
-        for func in (is_deriv_k, is_log_deriv_k_t_radical, is_deriv_k_atan,
-                is_log_deriv_k_t_radical_tan):
+        for func in (is_deriv_k_atan, is_log_deriv_k_t_radical_tan):
             try:
                 func(P(t2, t2), P(1, t2), DE)
             except NotImplementedError as e:
                 assert "labeled" in str(e)
             else:
                 raise AssertionError("NotImplementedError was not raised")
+    DE = DE_of([P(1, x), P(1/x, t1), P(t2, t2)], ['log'], [x], labeled=True)
+    assert is_deriv_k(P(t2, t2), P(1, t2), DE) == ([(t1, 0), (x, 1)], x, 1)
+    assert is_log_deriv_k_t_radical(P(t2, t2), P(1, t2), DE) is None
+    # atan(x) unlabeled: its derivative has an elementary integral which is
+    # not a logarithm of a radical over QQ(x, log(x))
+    DE = DE_of([P(1, x), P(1/x, t1), P(1/(x**2 + 1), t2)], ['log'], [x], labeled=True)
+    raises(NotImplementedError, lambda: is_deriv_k(P(t2, t2), P(1, t2), DE))
+    raises(NotImplementedError, lambda: is_log_deriv_k_t_radical(P(t2, t2), P(1, t2), DE))
 
     # With sqrt(-1) in the field (in the input or in the tower) the real
     # version of the structure theorems does not apply: the complex one
@@ -551,10 +560,10 @@ def test_structure_theorem_guards() -> None:
     # with only exponentials and logarithms, I is a fine constant
     DE = DE_of([P(1, x), P(I*t1, t1)], ['exp'], [I*x], labeled=True)
     assert is_deriv_k(P(t1, t1), P(1, t1), DE) == ([(I*x, 1)], I*x, 1)
-    # over QQ(I)(x, exp(I*x)), tan(x) is in the field, but not as a
-    # combination of the tangents of the tower
-    raises(NotImplementedError, lambda: is_log_deriv_k_t_radical_tan(
-        P(x, t1), P(1, t1), DE))
+    # over QQ(I)(x, exp(I*x)), tan(x) is in the field through the
+    # exponential: x == 2*(-I*(I*x)/2), tan(-I*(I*x)/2) == -I*(t1 - 1)/(t1 + 1)
+    # (it raised NotImplementedError before the round of 2026-12-29, task R2)
+    assert is_log_deriv_k_t_radical_tan(P(x, t1), P(1, t1), DE) == ([(x/2, 2)], x, 1, 0)
     # over QQ(I)(x, log((1 + I*x)/(1 - I*x))), atan(x) == -I*t1/2
     DE = DE_of([P(1, x), P(2*I/(1 + x**2), t1)], ['log'], [(1 + I*x)/(1 - I*x)], labeled=True)
     assert is_deriv_k_atan(P(x, t1), P(1, t1), DE) == ([(t1, -I/2)], -I*t1/2)

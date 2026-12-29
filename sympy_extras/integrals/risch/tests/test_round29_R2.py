@@ -302,3 +302,73 @@ def test_unlabeled_hyperexponential() -> None:
     # QQ(x, exp(x**2)) (Section 5.9: Dv + 2*x*v == 1/x - c)
     DE = _tower(D, ['exp', None], [x**2, None], t1/x)
     assert isinstance(integrate_unlabeled(t1/x, DE)[1], NonElementaryIntegral)
+
+
+# ---------------------------------------------------------------------
+# the structure theorems over towers with monomials which are not labeled,
+# or labeled without their arguments (they raised NotImplementedError)
+
+from sympy_extras.integrals.risch.prde import is_deriv_k_atan, is_log_deriv_k_t_radical_tan  # noqa: E402
+
+
+def test_structure_theorems_unlabeled() -> None:
+    # erf(x) (Dt2 == exp(-x**2)) does not contribute: its derivative has
+    # no elementary integral over QQ(x, exp(-x**2)) (Liouville)
+    DE = DifferentialExtension.manual([P(1, x), P(-2*x*t1, t1), P(t1, t2), P(t3, t3)],
+                                      exts=['exp', None, 'exp'], extargs=[-x**2, None, x])
+    assert is_deriv_k(P(t1*t3, t3), P(1, t3), DE) == ([(-x**2, 1), (x, 1)], -x**2 + x, 1)
+    assert is_deriv_k(P(t2, t3), P(1, t3), DE) is None
+    assert is_log_deriv_k_t_radical(P(t2, t3), P(1, t3), DE) is None
+    assert is_log_deriv_k_t_radical(P(x**2 + x, t3), P(1, t3), DE) == ([(t1, -1), (t3, 1)], t3/t1, 1, 0)
+    # t2 == exp(Integral(exp(x**2))) does not either
+    DE = DifferentialExtension.manual([P(1, x), P(2*x*t1, t1), P(t1*t2, t2)], exts=['exp', None],
+                                      extargs=[x**2, None])
+    assert is_deriv_k(P(t2, t2), P(1, t2), DE) is None
+    assert is_log_deriv_k_t_radical(P(x**2, t2), P(1, t2), DE) == ([(t1, 1)], t1, 1, 0)
+    # the arguments found by in-field integration: log(x) and exp(x)
+    # labeled without DE.extargs, log(x**2) without a label
+    DE = DifferentialExtension.manual([P(1, x), P(1/x, t1), P(t2, t2)], exts=['log', 'exp'])
+    assert is_deriv_k(P(x**2*t2**3, t2), P(1, t2), DE) == ([(t1, 2), (x, 3)], 2*t1 + 3*x, 1)
+    assert is_log_deriv_k_t_radical(P(x + 2*t1, t2), P(1, t2), DE) == ([(x, 2), (t2, 1)], t2*x**2, 1, 0)
+    DE = DifferentialExtension.manual([P(1, x), P(2/x, t1)])
+    assert is_deriv_k(P(x, t1), P(1, t1), DE) == ([(t1, Rational(1, 2))], t1/2, 1)
+    assert is_log_deriv_k_t_radical(P(t1, t1), P(4, t1), DE) == ([(x**2, 1)], x**2, 4, 0)
+    # undecided: atan(x) unlabeled, and the theorems of the tangents
+    DE = DifferentialExtension.manual([P(1, x), P(1/(x**2 + 1), t1)])
+    raises(NotImplementedError, lambda: is_deriv_k(P(t1, t1), P(1, t1), DE))
+    raises(NotImplementedError, lambda: is_deriv_k_atan(P(t1, t1), P(1, t1), DE))
+    raises(NotImplementedError, lambda: is_log_deriv_k_t_radical_tan(P(t1, t1), P(1, t1), DE))
+
+
+# ---------------------------------------------------------------------
+# tan(...) in the field through the exponentials of the tower (sqrt(-1)
+# in the field): they raised NotImplementedError
+
+from sympy_extras.integrals.risch.prde import exp_radical_tangents, tangent_terms  # noqa: E402
+
+
+def test_tangents_through_exponentials() -> None:
+    DE = DifferentialExtension.manual([P(1, x), P(I*t1, t1)], exts=['exp'], extargs=[I*x])
+    # tan(x) == tan(2*(x/2)), tan(x/2) == -I*(exp(I*x) - 1)/(exp(I*x) + 1)
+    assert is_log_deriv_k_t_radical_tan(P(x, t1), P(1, t1), DE) == ([(x/2, 2)], x, 1, 0)
+    assert tangent_terms(P(x, t1), P(1, t1), DE) == ([(-I*(t1 - 1)/(t1 + 1), Fraction(2))], 0)
+    # tan(-I*x/2) == -I*tanh(x/2) over QQ(I)(x, exp(x))
+    DE = DifferentialExtension.manual([P(1, x), P(t1, t1)], exts=['exp'], extargs=[x])
+    assert tangent_terms(P(-I*x/2, t1), P(1, t1), DE) == ([(-I*(t1 - 1)/(t1 + 1), Fraction(1))], 0)
+    # exp(I*x) over QQ(I)(x, tan(x)) is a square root, a rational function
+    # of tan(x/2)
+    DE = DifferentialExtension.manual([P(1, x), P(1 + t1**2, t1)], exts=['tan'], extargs=[x])
+    assert exp_radical_tangents(P(I*x, t1), P(1, t1), DE) == [(1, 2)]
+    assert exp_radical_tangents(P(2*I*x, t1), P(1, t1), DE) == []
+
+
+def test_risch_integrate_tangents_and_exponentials() -> None:
+    # with rewrite_complex=False the tower had tan(x) and then exp(I*x)
+    # (algebraic of degree 2: "Cannot integrate over algebraic
+    # extensions"), or exp(I*x) and then tan(x)
+    for f in [tan(x)*exp(I*x), exp(I*x)*tan(x)**2, tan(x) + exp(I*x), tan(x)*exp(I*x/2),
+              tan(2*x)*exp(I*x)]:
+        for first in ('log', 'exp'):
+            check_antiderivative(risch_integrate(f, x, rewrite_complex=False, handle_first=first), f)
+    for f in [tan(x)*exp(2*I*x), tan(x/2) + exp(I*x)]:
+        check_antiderivative(risch_integrate(f, x, rewrite_complex=False, handle_first='exp'), f)
