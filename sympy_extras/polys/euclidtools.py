@@ -135,15 +135,25 @@ def dup_gcd(f: list[T], g: list[T], K: Domain[T]) -> list[T]:
     and over an integral domain the primitive part of the last
     subresultant times the gcd of the contents, with the canonical unit
     of the domain (positive leading coefficient over ``ZZ``; over a
-    polynomial ring, recursively)."""
+    polynomial ring, recursively). A domain with ``has_dense_gcd`` (the
+    number fields, the integers) computes the same polynomial its own
+    way (modular algorithms, :mod:`~sympy_extras.polys.numberfields.modgcd`)."""
     if not f and not g:
         return []
     if K.is_field:
-        return dup_euclid(f, g, K)
+        return K.gcd_dense(f, g) if K.has_dense_gcd else dup_euclid(f, g, K)
     if not f:
         return _canonical(g, K)
     if not g:
         return _canonical(f, K)
+    if K.has_dense_gcd:
+        return K.gcd_dense(f, g)
+    return dup_subresultant_gcd(f, g, K)
+
+
+def dup_subresultant_gcd(f: list[T], g: list[T], K: Domain[T]) -> list[T]:
+    """The gcd of two nonzero polynomials over an integral domain in the
+    canonical form of :func:`dup_gcd`, by the subresultants."""
     cf, pf = dup_primitive(f, K)
     cg, pg = dup_primitive(g, K)
     content = K.gcd(cf, cg)
@@ -175,9 +185,17 @@ def dup_lcm(f: list[T], g: list[T], K: Domain[T]) -> list[T]:
     """The least common multiple, in canonical form."""
     if not f or not g:
         return []
+    if K.is_field:
+        # the monic lcm, (f/h) g made monic: the shortcuts give the same
+        if len(f) == 1 or f == g:
+            return dup_monic(g, K)
+        if len(g) == 1:
+            return dup_monic(f, K)
+        h = dup_gcd(f, g, K)
+        return dup_monic(dup_mul(dup_exquo(f, h, K) if len(h) > 1 else f, g, K), K)
     h = dup_gcd(f, g, K)
     quotient = dup_exquo(dup_mul(f, g, K), h, K)
-    return dup_monic(quotient, K) if K.is_field else _canonical(quotient, K)
+    return _canonical(quotient, K)
 
 
 def dup_gcdex(f: list[T], g: list[T], K: Domain[T]) -> tuple[list[T], list[T], list[T]]:

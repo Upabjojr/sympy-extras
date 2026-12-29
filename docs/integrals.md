@@ -1326,12 +1326,14 @@ True
 
 ```
 
-Fields of degree eight and more (three square roots, a square root with
-a fourth root) are slow: the integral basis by Trager's Round 2
-algorithm and the arithmetic of the branches in large number fields take
-minutes in pure Python, where degree four takes seconds; the answers
-with algebraic residues are written in a primitive element of their
-splitting field rather than as sums over conjugates.
+Fields of degree eight (three square roots, a square root with a fourth
+root) take seconds: the integral basis by Trager's algorithm with the
+linear algebra modulo the square factors of the discriminant (a fraction
+of a second), the arithmetic of the branches in number fields over the
+integers. What stays slow is a field of residues of large degree, whose
+norms of degree a hundred and more are factored over the rationals. When
+the residues lie in a field of degree three or more, the logarithmic part
+is written as a sum over the conjugates (`RootSum`).
 
 ## Integrals over regions: `IntegralByRanges`
 

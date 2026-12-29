@@ -95,7 +95,8 @@ from sympy_extras.core.power import pow
 from sympy_extras.core.symbol import Symbol
 
 from . import densearith, densebasic, densetools, euclidtools
-from .domains.algebraicfield import AlgebraicField
+from .domains.algebraicfield import AlgebraicField, kronecker_product
+from .domains.integerring import ZZ
 from .domains.polynomialring import PolynomialRing
 from .domains.rationalfield import QQ
 from .polyutils import dict_from_expr
@@ -196,13 +197,7 @@ class LaurentSeries:
                 candidates.append(self.order + (v2 if v2 is not None
                                                 else (other.order if other.order is not None else 0)))
             order = min(candidates)
-        terms: dict[int, Number] = {}
-        for j, c in self.terms.items():
-            for k, d in other.terms.items():
-                if order is not None and j + k >= order:
-                    continue
-                terms[j + k] = K.add(terms.get(j + k, K.zero), K.mul(c, d))
-        return LaurentSeries(K, terms, order)
+        return LaurentSeries(K, _product_terms(self.terms, other.terms, order, K), order)
 
     def truncated(self, order: int) -> LaurentSeries:
         return LaurentSeries(self.K, self.terms, order if self.order is None else min(order, self.order))
@@ -227,18 +222,26 @@ class LaurentSeries:
         unit = self.shifted(-v)
         # unit = sum a_k t^k with a_0 != 0: the coefficients b_k of the
         # inverse by the recurrence a_0 b_k = -sum_{j=1..k} a_j b_{k-j}
-        a = {k: c for k, c in unit.terms.items() if k < order}
+        a, a_denominator = _cleared_terms({k: c for k, c in unit.terms.items() if 0 < k < order})
         inv0 = K.invert(unit.coefficient(0))
         b: dict[int, Number] = {0: inv0}
+        # the sums accumulated over the integers (the terms of a over one
+        # denominator, each b_k over its own), reduced once
+        cleared_b: dict[int, tuple[list[int], int]] = {0: K.cleared(inv0)}
         for k in range(1, order):
-            total = K.zero
-            for j, a_j in a.items():
-                if 0 < j <= k:
-                    b_prev = b.get(k - j)
-                    if b_prev is not None:
-                        total = K.add(total, K.mul(a_j, b_prev))
-            if total:
-                b[k] = K.neg(K.mul(inv0, total))
+            total: list[int] = []
+            denominator = 1
+            for j, a_j in a:
+                if j > k:
+                    break
+                found = cleared_b.get(k - j)
+                if found is not None:
+                    total, denominator = _accumulated(total, denominator, ZZ.dense_mul(a_j, found[0]),
+                                                      a_denominator * found[1])
+            value = K.from_cleared(total, denominator) if total else K.zero
+            if value:
+                b[k] = K.neg(K.mul(inv0, value))
+                cleared_b[k] = K.cleared(b[k])
         known = order if unit.order is None else min(order, unit.order)
         return LaurentSeries(K, b, known).shifted(-v)
 
@@ -275,6 +278,106 @@ def _min_order(a: Optional[int], b: Optional[int]) -> Optional[int]:
     if b is None:
         return a
     return min(a, b)
+
+
+def _cleared_terms(terms: dict[int, Number]) -> tuple[list[tuple[int, list[int]]], int]:
+    """The coefficients of a series as integer coordinates over one
+    positive common denominator, by increasing exponent."""
+    denominator = 1
+    for c in terms.values():
+        for v in c:
+            if denominator % v.denominator:
+                denominator = lcm(denominator, v.denominator)
+    return [(k, [v.numerator * (denominator // v.denominator) for v in c]) for k, c in sorted(terms.items())], \
+        denominator
+
+
+def _int_sum(f: list[int], g: list[int]) -> list[int]:
+    """The sum of two dense integer polynomials (highest degree first, not
+    stripped)."""
+    if len(f) < len(g):
+        f, g = g, f
+    shift = len(f) - len(g)
+    return f[:shift] + [u + v for u, v in zip(f[shift:], g)]
+
+
+def _accumulated(total: list[int], denominator: int, f: list[int], q: int) -> tuple[list[int], int]:
+    """``total/denominator + f/q`` over a common denominator."""
+    if not total:
+        return f, q
+    if q == denominator:
+        return _int_sum(total, f), q
+    common = lcm(denominator, q)
+    a, b = common // denominator, common // q
+    return _int_sum([a * u for u in total] if a != 1 else total, [b * v for v in f] if b != 1 else f), common
+
+
+def _product_terms(a: dict[int, Number], b: dict[int, Number], order: Optional[int], K: AlgebraicField
+                   ) -> dict[int, Number]:
+    """The coefficients below ``order`` (all when ``None``) of the product
+    of two series with the coefficients ``a`` and ``b``: the coefficients of
+    each series over a common denominator, the sums of products formed over
+    the integers (by Kronecker's substitution, one product of integers, when
+    both series have several terms), each reduced once, the terms beyond the
+    order left out."""
+    if not a or not b:
+        return {}
+    first_a, first_b = min(a), min(b)
+    if order is not None:
+        a = {j: c for j, c in a.items() if j + first_b < order}
+        b = {k: c for k, c in b.items() if k + first_a < order}
+        if not a or not b:
+            return {}
+    ca, da = _cleared_terms(a)
+    cb, db = _cleared_terms(b)
+    denominator = da * db
+    if min(len(ca), len(cb)) > 2:
+        return _kronecker_product(ca, cb, denominator, order, K)
+    if K.degree == 1:
+        integers: dict[int, int] = {}
+        for j, f in ca:
+            u = f[0]
+            for k, g in cb:
+                m = j + k
+                if order is not None and m >= order:
+                    break
+                integers[m] = integers.get(m, 0) + u * g[0]
+        return {m: [Fraction(s, denominator)] for m, s in integers.items() if s}
+    sums: dict[int, list[int]] = {}
+    for j, f in ca:
+        for k, g in cb:
+            m = j + k
+            if order is not None and m >= order:
+                break
+            product = ZZ.dense_mul(f, g)
+            current = sums.get(m)
+            sums[m] = product if current is None else _int_sum(current, product)
+    return {m: K.from_cleared(s, denominator) for m, s in sums.items()}
+
+
+def _kronecker_product(ca: list[tuple[int, list[int]]], cb: list[tuple[int, list[int]]], denominator: int,
+                       order: Optional[int], K: AlgebraicField) -> dict[int, Number]:
+    """:func:`_product_terms` by Kronecker's substitution
+    (:func:`~sympy_extras.polys.domains.algebraicfield.kronecker_product`)
+    on the dense coefficients from the lowest exponents, the terms below
+    the order read back."""
+    first_a, first_b = ca[0][0], cb[0][0]
+    dense_a: list[list[int]] = [[] for _ in range(ca[-1][0] - first_a + 1)]
+    for j, f in ca:
+        dense_a[j - first_a] = f
+    dense_b: list[list[int]] = [[] for _ in range(cb[-1][0] - first_b + 1)]
+    for j, f in cb:
+        dense_b[j - first_b] = f
+    count = len(dense_a) + len(dense_b) - 1
+    if order is not None:
+        count = min(count, order - first_a - first_b)
+    result: dict[int, Number] = {}
+    for J, coordinates in enumerate(kronecker_product(dense_a, dense_b, K.degree, count)):
+        if any(coordinates):
+            c = K.from_cleared(coordinates, denominator)
+            if c:
+                result[first_a + first_b + J] = c
+    return result
 
 
 # Number fields
@@ -598,7 +701,7 @@ class PuiseuxExpansion:
     """
 
     __slots__ = ('point', 'point_element', 'ramification', 'field', 'series', 'conjugates', 'x', 'y', 'scale',
-                 'embedding')
+                 'embedding', '_point_powers', '_scale_powers')
 
     def __init__(self, point: Expr, point_element: Optional[Number], ramification: int, field: AlgebraicField,
                  series: LaurentSeries, conjugates: int, x: Symbol, y: Symbol, scale: Number,
@@ -614,6 +717,10 @@ class PuiseuxExpansion:
         self.y: Final[Symbol] = y
         self.scale: Final[Number] = scale
         self.embedding: Final[Embedding] = embedding
+        # caches of the powers of the point (as integer coordinates over one
+        # common denominator) and of the scale, for the Taylor shifts
+        self._point_powers: tuple[int, list[list[int]]] = (1, [])
+        self._scale_powers: list[Number] = [field.one]
 
     @property
     def order(self) -> Optional[int]:
@@ -643,13 +750,170 @@ class PuiseuxExpansion:
         of x**k y**i}}``, the coefficients rational or in the coefficient
         field of the curve, the source of ``embedding``) along the branch,
         as a series in `t`."""
-        K = self.field
-        xs = self.x_series()
         ys = self.series if order is None else self.series.truncated(order)
-        total = LaurentSeries.constant(K, K.zero)
-        for i in range(max(p, default=0), -1, -1):
-            total = total * ys + _evaluate_x(p.get(i, {}), xs, K, self.embedding)
+        top = max(p, default=0)
+        if top == 0:
+            return self._evaluate_x(p.get(0, {}), None)
+        # Horner's rule in y; the coefficient of the highest power enters
+        # through its product with ys, known below N + V (N the order of
+        # ys, V the valuation of the coefficient), so that its terms from
+        # N + V - v on (v the valuation of ys) take no part; each lower
+        # coefficient is added to a product known below its order
+        N, v = ys.order, ys.valuation()
+        bound: Optional[int] = None
+        if N is not None and v is not None:
+            V = self._valuation_x(p.get(top, {}))
+            if V is not None:
+                bound = N + V - v
+        total = self._evaluate_x(p.get(top, {}), bound)
+        for i in range(top - 1, -1, -1):
+            product = total * ys
+            total = product + self._evaluate_x(p.get(i, {}), product.order)
         return total
+
+    def _coefficients_x(self, p: dict[int, Number]) -> list[Number]:
+        """The polynomial in `x` with the coefficients ``p`` (``{k:
+        coefficient of x**k}``) in the field of the branch, lowest degree
+        first, without trailing zeros."""
+        K = self.field
+        convert = self.embedding
+        coefficients = [K.zero] * (max(p, default=-1) + 1)
+        for k, c in p.items():
+            coefficients[k] = convert(c)
+        while coefficients and not coefficients[-1]:
+            coefficients.pop()
+        return coefficients
+
+    def _valuation_x(self, p: dict[int, Number]) -> Optional[int]:
+        """The valuation in `t` of the polynomial in `x` with the
+        coefficients ``p`` along the branch (``None`` for zero): `-e`
+        times its degree at infinity, `e` times the multiplicity of the
+        point as a root at a finite point."""
+        K = self.field
+        coefficients = self._coefficients_x(p)
+        if not coefficients:
+            return None
+        e = self.ramification
+        point = self.point_element
+        if point is None:
+            return -e * (len(coefficients) - 1)
+        multiplicity = 0
+        while True:
+            # synthetic division by x - point, highest degree first
+            quotient: list[Number] = []
+            remainder = K.zero
+            for c in reversed(coefficients):
+                remainder = K.add(K.mul(remainder, point), c)
+                quotient.append(remainder)
+            if quotient.pop():
+                return e * multiplicity
+            multiplicity += 1
+            coefficients = list(reversed(quotient))
+
+    def _evaluate_x(self, p: dict[int, Number], below: Optional[int]) -> LaurentSeries:
+        """The terms below `t^{\\text{below}}` (all for ``None``) of the
+        polynomial in `x` with the coefficients ``p`` (``{k: coefficient of
+        x**k}``) along the branch, as an exact series: `x = a + \\lambda
+        t^e` gives `r(\\lambda t^e)`, `r(u) = p(a + u)` the Taylor shift by
+        Horner's rule truncated below `u^M`, `M e \\ge` ``below``; at
+        infinity `x = \\lambda^{-1} t^{-e}`."""
+        K = self.field
+        e = self.ramification
+        coefficients = self._coefficients_x(p)
+        if not coefficients:
+            return LaurentSeries(K, {}, None)
+        point = self.point_element
+        terms: dict[int, Number] = {}
+        if point is None:
+            mu = K.invert(self.scale)
+            power = K.one
+            for k, c in enumerate(coefficients):
+                if below is not None and -k * e < below or below is None:
+                    if c:
+                        terms[-k * e] = K.mul(c, power)
+                if k + 1 < len(coefficients):
+                    power = K.mul(power, mu)
+            return LaurentSeries(K, terms, None)
+        M = len(coefficients) if below is None else min(len(coefficients), max(-(-below // e), 0))
+        if M == 0:
+            return LaurentSeries(K, {}, None)
+        if all(len(c) <= 1 for c in coefficients):
+            # rational coefficients c_k: r_j = sum_i c_(j+i) binomial(j + i, j) a^i
+            # over the integers, the c_k over one denominator, the powers of
+            # the point over another
+            denominator = 1
+            for c in coefficients:
+                if c and denominator % c[0].denominator:
+                    denominator = lcm(denominator, c[0].denominator)
+            g = [c[0].numerator * (denominator // c[0].denominator) if c else 0 for c in coefficients]
+            powers_denominator, powers = self._powers_of_point(len(coefficients))
+            size = K.degree
+            denominator *= powers_denominator
+            for j in range(M):
+                vector = [0] * size
+                binomial = 1  # binomial(j + i, j)
+                for i in range(len(coefficients) - j):
+                    a = g[j + i]
+                    if a:
+                        factor = a * binomial
+                        for position, v in enumerate(powers[i]):
+                            if v:
+                                vector[position] += factor * v
+                    binomial = binomial * (j + i + 1) // (i + 1)
+                c = K.from_cleared(vector, denominator)
+                if c:
+                    terms[j * e] = K.mul(c, self._power_of_scale(j))
+            return LaurentSeries(K, terms, None)
+        # r(u) = p(point + u) modulo u^M, lowest degree first
+        r: list[Number] = []
+        for c in reversed(coefficients):
+            if r:
+                shifted = [K.mul(point, a) if point else K.zero for a in r]
+                if len(r) < M:
+                    shifted.append(K.zero)
+                for j in range(min(len(r), M - 1)):
+                    shifted[j + 1] = K.add(shifted[j + 1], r[j])
+                r = shifted
+                r[0] = K.add(r[0], c)
+            else:
+                r = [c]
+        for j, c in enumerate(r):
+            if c:
+                terms[j * e] = K.mul(c, self._power_of_scale(j))
+        return LaurentSeries(K, terms, None)
+
+    def _power_of_scale(self, j: int) -> Number:
+        """`\\lambda^j`, cached."""
+        powers = self._scale_powers
+        K = self.field
+        while len(powers) <= j:
+            powers.append(K.mul(powers[-1], self.scale))
+        return powers[j]
+
+    def _powers_of_point(self, count: int) -> tuple[int, list[list[int]]]:
+        """The powers `a^i`, `i <` ``count`` (at least), of the point,
+        as integer coordinates (highest degree first, padded to the degree
+        of the field) over one positive common denominator, cached."""
+        denominator, powers = self._point_powers
+        if len(powers) >= count:
+            return denominator, powers
+        K = self.field
+        point = self.point_element
+        if point is None:
+            raise ValueError("no point at infinity")
+        count = max(count, 2 * len(powers))
+        elements: list[Number] = [K.one]
+        for _ in range(count - 1):
+            elements.append(K.mul(elements[-1], point))
+        denominator = 1
+        for c in elements:
+            for v in c:
+                if denominator % v.denominator:
+                    denominator = lcm(denominator, v.denominator)
+        size = K.degree
+        powers = [[0] * (size - len(c)) + [v.numerator * (denominator // v.denominator) for v in c] for c in elements]
+        self._point_powers = (denominator, powers)
+        return denominator, powers
 
     def evaluate_expr(self, p: Expr, order: Optional[int] = None) -> LaurentSeries:
         """:meth:`evaluate` of a polynomial given as an expression in
@@ -660,14 +924,6 @@ class PuiseuxExpansion:
     def __repr__(self) -> str:
         return (f"PuiseuxExpansion(point={self.point}, ramification={self.ramification}, "
                 f"conjugates={self.conjugates}, series={self.as_expr()})")
-
-
-def _evaluate_x(p: dict[int, Number], xs: LaurentSeries, K: AlgebraicField, convert: Embedding) -> LaurentSeries:
-    total = LaurentSeries.constant(K, K.zero)
-    for k in range(max(p, default=0), -1, -1):
-        c = p.get(k)
-        total = total * xs + LaurentSeries.constant(K, K.zero if c is None else convert(c))
-    return total
 
 
 def curve_from_expr(F: Expr, x: Symbol, y: Symbol, K: AlgebraicField) -> Curve:

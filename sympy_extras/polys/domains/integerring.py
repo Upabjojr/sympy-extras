@@ -129,6 +129,22 @@ class IntegerRing(Domain[int]):
 
     has_dense_kernels = True
 
+    has_dense_gcd = True
+
+    def gcd_dense(self, f: list[int], g: list[int]) -> list[int]:
+        """The gcd of two nonzero polynomials (the gcd of the contents
+        times the primitive gcd with a positive leading coefficient):
+        Brown's modular algorithm
+        (:func:`~sympy_extras.polys.numberfields.modgcd.dup_zz_modular_gcd`)
+        beyond the smallest degrees, the subresultants otherwise."""
+        from ..euclidtools import dup_subresultant_gcd
+        if min(len(f), len(g)) > 3:
+            from ..numberfields.modgcd import dup_zz_modular_gcd
+            h = dup_zz_modular_gcd(f, g)
+            if h is not None:
+                return h
+        return dup_subresultant_gcd(f, g, self)
+
     def dense_mul(self, f: list[int], g: list[int]) -> list[int]:
         if not f or not g:
             return []

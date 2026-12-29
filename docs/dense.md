@@ -63,7 +63,12 @@ the recursive gcd).
   `dup_clear_denoms`, `dup_trunc` (symmetric residues), `dup_integrate`,
   `dup_mirror`, `dup_scale`, `dup_sign_variations`.
 - `euclidtools`: `dup_gcd` (Euclid over a field, the subresultant PRS of
-  Brown over an integral domain with the gcd of the contents),
+  Brown over an integral domain with the gcd of the contents; over `ZZ`
+  beyond degree two and over a number field the modular algorithms of
+  `numberfields.modgcd`, Brown's and Encarnación's, which give the same
+  polynomial: images modulo primes of about 61 bits, the Chinese
+  remainder theorem, rational reconstruction over a number field, and the
+  candidate accepted when it divides both polynomials),
   `dup_qq_gcd` (through `ZZ`), `dup_lcm`, `dup_gcdex`, `dup_invert`,
   `dup_subresultants`, `dup_resultant` (the recursive identity on
   pseudo-remainders, with exact divisions in the domain),
@@ -153,7 +158,12 @@ The last line is the gcd of `(x + y)(x - y)` and `(x + y)**2` in `ZZ[y][x]`.
   square-free, the norm factored over `QQ`, and each factor `N_i` giving
   the factor `gcd(f, N_i)` over the field; `AlgebraicField.minimal_polynomial`
   is the square-free part of the characteristic polynomial, itself a
-  resultant.
+  resultant. The norm is interpolated from the norms of the values of `f`
+  at `k n + 1` integers (`numberfields.norms.dup_norm`, `k` the degree of
+  the field, `n` that of `f`), each a resultant over `QQ`; the products of
+  polynomials over the field use Kronecker's substitution (both factors
+  over common denominators packed into integers, one product of integers,
+  each coefficient reduced once modulo the minimal polynomial).
 
 ```python
 >>> from sympy_extras.polys.domains import GF

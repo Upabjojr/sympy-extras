@@ -287,6 +287,49 @@ remove public functions. Breaking changes are listed here when they happen.
   not match is now called non-elementary only when the difference is a
   differential of the first kind.
 
+### Changed (integration round, task T1: speed of function fields and number fields)
+
+- Integral bases of algebraic function fields (`FunctionField.integral_basis`,
+  `integral_basis`) by Trager's algorithm with the linear algebra modulo
+  the square factors `Q` of the discriminant: Hermite normal forms modulo
+  a polynomial (Domich–Kannan–Trotter), by Gaussian elimination over
+  `K[x]/(Q)` with dynamic evaluation and the Chinese remainder theorem,
+  instead of column echelon forms over `K[x]` by the Euclidean algorithm,
+  whose rational coefficients swelled; the first order is `K[x][c y]` with
+  the least `c` making `c y` integral, and a factor of the discriminant is
+  dropped once a step does not enlarge the order there. The bases are the
+  same (the Hermite normal form is unique): the curve of
+  `sqrt(x) + sqrt(x + 1) + sqrt(x + 2)` takes 0.1 s (7 s before), the
+  transformed degree-8 curves of the integration on curves 1–2 s (more
+  than ten minutes before).
+- Faster exact arithmetic in number fields, the same results:
+  polynomials over an `AlgebraicField` multiplied by Kronecker's
+  substitution (one product of integers, each coefficient reduced once:
+  `AlgebraicField.dense_mul`, used by `dup_mul`), their gcd by a modular
+  algorithm (Encarnación; Langemyr–McCallum) in the new module
+  `sympy_extras.polys.numberfields.modgcd`, checked by trial division
+  with the Euclidean algorithm as fallback, and over the rationals through
+  `QQ`; Puiseux series multiplied and inverted over common denominators
+  (Kronecker's substitution for long series), polynomials evaluated along
+  a branch with the Horner steps truncated to the precision they keep and
+  the Taylor shift over the integers; products and inverses in a
+  function field over common denominators (fraction-free elimination);
+  `dup_lcm` over a field skips the gcd with a constant or an equal
+  polynomial.
+- The norm of a polynomial over a number field (`dup_ext_norm`, the first
+  step of the factorisation over the field) is interpolated from the norms
+  of its values at integers (new module
+  `sympy_extras.polys.numberfields.norms`) instead of a resultant over
+  `QQ[x]` with rational coefficients: fifty times as fast, the same
+  polynomial. The gcd over the integers (`dup_gcd` over `ZZ`, hence over
+  `QQ` and in the square-free decompositions) is Brown's modular
+  algorithm beyond degree two (`dup_zz_modular_gcd`), the same
+  polynomial; a degree-60 polynomial and its derivative take a
+  millisecond instead of a second. `curve_antiderivative(sqrt(x) + cbrt(x + 1), x)` takes 1 s
+  (more than 15 minutes before), `1/(sqrt(x + 1) + x**(1/4))` 14 s (more
+  than ten minutes before), `1/(sqrt(x) + sqrt(x + 1) + sqrt(x + 2))`
+  2 s.
+
 ### Fixed (known bugs, batch 34)
 
 - The native `solveset` takes a bare expression as the equation `expr =
