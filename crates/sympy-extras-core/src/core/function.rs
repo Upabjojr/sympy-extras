@@ -2215,6 +2215,21 @@ mod tests {
     use crate::core::Symbol;
     use std::sync::Arc;
 
+    /// The product rule in the order of the factors (sympy/sympy#32058 SP5).
+    #[test]
+    fn the_derivative_of_a_power_which_does_not_commute() {
+        use crate::core::assumptions::Predicate;
+        let x: Basic = Symbol::new("x", &[]).0;
+        let letter = |name: &str| Symbol::new(name, &[(Predicate::commutative, false)]).0;
+        let (a, b) = (letter("A"), letter("B"));
+        let u: Basic = add(&[a, mul(&[x.clone(), b.clone()]).unwrap()]).unwrap();
+        let square: Basic = pow(&u, &Basic::int(2)).unwrap();
+        let expected: Basic = add(&[mul(&[b.clone(), u.clone()]).unwrap(), mul(&[u.clone(), b]).unwrap()]).unwrap();
+        assert_eq!(diff(&square, &[(x.clone(), 1)]).unwrap(), expected);
+        let inverse: Basic = pow(&u, &Basic::int(-1)).unwrap();
+        assert!(matches!(diff(&inverse, &[(x, 1)]).unwrap().head(), Head::Derivative));
+    }
+
     #[test]
     fn an_expansion_over_the_limit_gives_none() {
         let sum = |name: &str| -> Basic {

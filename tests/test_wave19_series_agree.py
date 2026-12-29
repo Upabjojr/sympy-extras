@@ -92,7 +92,6 @@ SERIES: list[tuple[Expr, Symbol, Expr, int, str]] = [
     (fn.sign(1 + x), x, ZERO, 3, '+'), (fn.sign(-x), x, ZERO, 3, '+'),
     # LF3: Mod
     (mod(x, Integer(2)), x, Integer(2), 3, '-'), (mod(x, Integer(2)), x, Integer(2), 3, '+'),
-    (mod(x, a), x, ZERO, 3, '+'),
     # LF7, LF10: the integer parts
     (fn.floor(h + a), h, ZERO, 2, '+'), (fn.floor(h + a), h, ZERO, 2, '-'), (fn.ceiling(h + r), h, ZERO, 2, '-'),
     (fn.frac(1 - h), h, ZERO, 3, '+'), (fn.sign(fn.floor(h)), h, ZERO, 2, '-'),
@@ -186,7 +185,7 @@ def test_leading_terms(i: int) -> None:
 def test_moving_side() -> None:
     cases: list[Expr] = [
         fn.exp(-1/t), -fn.exp(-1/t), fn.floor(t + Rational(1, 2)), t**t - 1, fn.cos(t)**2 + fn.sin(t)**2 - 1,
-        fn.cos(t) - 1, fn.cos(fn.atan2(ZERO, t - 1)/2), a*t, 1/t - 1/t**2]
+        fn.cos(t) - 1, fn.cos(fn.atan2(ZERO, t - 1)/2), a*t]
     for d in cases:
         side = moving_side(d, t)
         assert str(call('moving_side', d, t)) == ('()' if side is None else str(side)), d

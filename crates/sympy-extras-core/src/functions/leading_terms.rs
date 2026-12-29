@@ -461,6 +461,7 @@ pub(crate) fn li_on_the_log_scale(arg: &Basic, x: &Basic, logx: &Basic, cdir: &B
 /// the order of `1/logx` (not SymPy's, which had `Ei(-logx)` itself, a
 /// coefficient of `x**0` growing like `1/x`: the limit of `li(x)*log(x)/x - 1`
 /// at `oo` was -1, it is 0; sympy/sympy#32055 LG1) (`_ei_on_the_log_scale`).
+#[allow(clippy::mutable_key_type)]
 fn ei_on_the_log_scale(arg: &Basic, x: &Basic, logx: &Basic, cdir: &Basic) -> PolyResult<Option<Basic>> {
     let expand = crate::core::function::expand_method;
     // (a symbol of its own for logx, which Gruntz's algorithm gives as -X)

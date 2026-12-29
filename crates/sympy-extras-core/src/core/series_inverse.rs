@@ -1412,3 +1412,31 @@ pub fn leading_term(node: &Basic, f: F, x: &Basic, logx: Option<&Basic>, cdir: &
         _ => unreachable!("not an inverse function"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::moving_side;
+    use crate::core::assumptions::Predicate;
+    use crate::core::basic::Basic;
+    use crate::core::parsing::parse;
+    use crate::core::symbol::Symbol;
+
+    /// The side of functions flat at the point, constant near it or with an
+    /// infinite derivative there (sympy/sympy#32055 LG21, LF17).
+    #[test]
+    fn sides_of_flat_and_constant_functions() {
+        let t: Basic = Symbol::new("t", &[(Predicate::positive, true)]).0;
+        let plain: Basic = Symbol::new("t", &[]).0;
+        for (text, side) in [
+            ("exp(-1/t)", Some(1)),
+            ("-exp(-1/t)", Some(-1)),
+            ("floor(t + 1/2)", Some(0)),
+            ("t**t - 1", Some(-1)),
+            ("cos(t) - 1", Some(-1)),
+            ("a*t", None),
+        ] {
+            let d: Basic = crate::core::subs::subs(&parse(text, true).unwrap(), &plain, &t).unwrap();
+            assert_eq!(moving_side(&d, &t).unwrap(), side, "{}", text);
+        }
+    }
+}

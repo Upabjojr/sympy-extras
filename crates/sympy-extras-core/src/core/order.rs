@@ -1483,3 +1483,42 @@ pub fn order_power(base: &Basic, exp: &Basic) -> R {
 pub fn is_order_at_zero(e: &Basic) -> bool {
     is_order(e) && parts(e).1.iter().all(|(_, p)| is_zero_number(p))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{contains, order};
+    use crate::core::assumptions::Predicate;
+    use crate::core::basic::Basic;
+    use crate::core::parsing::parse;
+    use crate::core::subs::subs;
+    use crate::core::symbol::Symbol;
+
+    fn at_infinity(text: &str) -> Basic {
+        let x: Basic = Symbol::new("x", &[]).0;
+        order(&parse(text, true).unwrap(), &[(x, Basic::oo())]).unwrap()
+    }
+
+    /// The comparison of `x**a` with `x**(-3)` at `oo` is undecided
+    /// (sympy/sympy#32055 LO1).
+    #[test]
+    fn symbolic_powers_are_not_comparable() {
+        let o: Basic = at_infinity("x**(-3)");
+        for (text, inside) in [("x**a", None), ("x**(-4)", Some(true)), ("x**(-2)", Some(false))] {
+            assert_eq!(contains(&o, &parse(text, true).unwrap()).unwrap(), inside, "{}", text);
+        }
+    }
+
+    /// The variable of the replacement and its point (sympy/sympy#32055 LO4,
+    /// LO15).
+    #[test]
+    fn the_point_after_a_substitution() {
+        let x: Basic = Symbol::new("x", &[]).0;
+        let y: Basic = Symbol::new("y", &[]).0;
+        let p: Basic = Symbol::new("p", &[(Predicate::positive, true)]).0;
+        let o: Basic = at_infinity("1/x");
+        let scaled: Basic = crate::core::mul::mul(&[p, y.clone()]).unwrap();
+        assert_eq!(subs(&o, &x, &scaled).unwrap().to_string(), "O(1/y, (y, oo))");
+        let undecided: Basic = crate::core::mul::mul(&[x.clone(), y]).unwrap();
+        assert!(subs(&o, &x, &undecided).is_err());
+    }
+}
