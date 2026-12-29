@@ -58,9 +58,10 @@ def test_known_of_the_functions(module: str, names: tuple[str, ...], monkeypatch
     known = importlib.import_module(module)
     for name in names:
         monkeypatch.setattr(known, name, getattr(rc, name))
-    for table in ('TRIG', 'HYPERBOLIC'):
+    for table, functions in (('TRIG', names[:6]), ('HYPERBOLIC', names[6:])):
         rows = getattr(known, table)
-        monkeypatch.setattr(known, table, [(getattr(rc, mf.__name__), mf) for _, mf in rows])
+        assert len(rows) == len(functions)
+        monkeypatch.setattr(known, table, [(getattr(rc, name), mf) for name, (_, mf) in zip(functions, rows)])
     known.test_trigonometric_functions_of_inverse_functions()
     known.test_hyperbolic_functions_of_inverse_functions()
     known.test_atan2()
@@ -122,5 +123,11 @@ SERIES: list[Expr] = [
 @pytest.mark.parametrize('f', ORDERS + SERIES)
 def test_integrals_of_series(f: Expr) -> None:
     for special in (True, False):
-        got = rc.logic_call('indefinite', [Symbol('integral'), f, x, Symbol(str(special))])
-        _same(got, indefinite_integral(f, x, special_values=special))
+        try:
+            wanted = indefinite_integral(f, x, special_values=special)
+        except TypeError:
+            # (the order in a parameter, O(y**2), at a value of the parameter: an error in both)
+            with pytest.raises(TypeError):
+                rc.logic_call('indefinite', [Symbol('integral'), f, x, Symbol(str(special))])
+            continue
+        _same(rc.logic_call('indefinite', [Symbol('integral'), f, x, Symbol(str(special))]), wanted)

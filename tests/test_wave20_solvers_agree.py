@@ -49,12 +49,12 @@ def _solveset(relation: Basic, unknown: Symbol, domain: Set) -> Basic:
 
 
 def _rational_riccati(r: Expr, v: Symbol) -> list[Basic]:
-    return list(_call('ode', Symbol('rational_riccati'), r, v).args)
+    return list(_call('first_order', Symbol('rational_riccati'), r, v).args)
 
 
 def _riccati_ode(equation: Expr, f: AppliedUndef) -> Optional[Basic]:
     # (the time limit of the Python test: the settings of the two are apart)
-    found = _call('ode', Symbol('riccati_ode'), equation, f, Symbol('yes'), Integer(10))
+    found = _call('first_order', Symbol('riccati_ode'), equation, f, Symbol('yes'), Integer(10))
     return None if found == NONE else found
 
 
@@ -158,7 +158,7 @@ def test_exponents_in_the_constants() -> None:
         X**2*y.diff(X, 2) + X*y.diff(X) - pi**2*y, X**2*y.diff(X, 2) + X*(1 - 2*pi)*y.diff(X) + (pi**2 - 1)*y]
     for equation in equations:
         found, complete = hyperexponential_search(LinearOperator.from_equation(equation, y))
-        got = _call('ode', Symbol('hyperexponential_search'), equation, y)
+        got = _call('first_order', Symbol('hyperexponential_search'), equation, y)
         assert str(got.args[0]) == str(Tuple(*found)), equation
         assert got.args[1] == (true if complete else false), equation
 
