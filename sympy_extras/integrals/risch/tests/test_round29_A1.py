@@ -143,6 +143,15 @@ def test_logarithms_of_residues() -> None:
     _check((x + E)*(1 + E)/(((x + E)**2 - 1)*y))
     # with a part without logarithms
     _check((1 + E)/y + (1 + E)/((x + E)*y))
+    # y**2 = t**2 + (3*x + 1)*t: the residues +-I/2 at the places above
+    # V = 2*t + 3*x + 1, where y = +-I*(3*x + 1)/2 = beta; the unit
+    # y - beta has the norm -V**2/4, a double zero at one place above each
+    # root of V (it was refused while a simple zero was required)
+    y2 = sqrt(exp(2*x) + 3*x*E + E)
+    for F in [atan(y2/E), atan(y2/E) + 2*x/y2]:
+        found = integrate_radical_tower(diff(F, x), x)
+        assert found is not None and found[1] == 0, F
+        assert _is_antiderivative(found[0], diff(F, x)), (F, found)
     # residues which are not constants: x + t = 0 gives the residues
     # +-1/(1 - x), so the integral is not elementary (Liouville's theorem)
     _nonelementary(1/((x + E)*y))

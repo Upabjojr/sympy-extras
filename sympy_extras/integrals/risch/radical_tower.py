@@ -407,15 +407,19 @@ def _normal_residues(H: RationalFunction, a: RationalFunction, ramified: TowerPo
     return _Residues('nonconstant')
 
 
-def _residue_units(residues: _Residues, b: TowerPoly, Fz: TowerPoly, DE: DifferentialExtension
-                   ) -> Optional[list[RationalFunction]]:
+def _residue_units(residues: _Residues, b: TowerPoly, Fz: TowerPoly, ramified: TowerPoly,
+                   DE: DifferentialExtension) -> Optional[list[RationalFunction]]:
     """For ``Np = 2``: ``gs = b*beta`` for each value ``r**2`` of the
     squares of the residues, with ``u = w - gs`` (``z - beta`` up to the
     factor ``b`` of ``K``) vanishing exactly at the places with the
-    residue ``r`` (``beta(theta) = z(P)`` there) and a unit at the other
-    normal places, so that ``2*r*pi_1(Du/u)`` has the residues of the
-    integrand; ``None`` when a value is not rational, ``r`` is not in the
-    field of the tower or ``beta**2 - Fz`` has other normal factors."""
+    residue ``r`` (``beta(theta) = z(P)`` there; at the other place above
+    ``theta`` it is ``-2*beta(theta)*b``, not zero) and a unit at the other
+    unramified normal places, so that a multiple of ``pi_1(Du/u)`` has the
+    residues of the integrand at these places (``u`` may vanish to a higher
+    order ``m`` there, the same at all of them: ``beta**2 - Fz`` is
+    ``Vr**m`` times a unit); ``None`` when a value is not rational, ``r``
+    is not in the field of the tower or ``beta**2 - Fz`` has other normal
+    factors."""
     P, V, rho, R = residues.P, residues.V, residues.rho, residues.R
     if P is None or V is None or rho is None or R is None:
         return None
@@ -434,8 +438,17 @@ def _residue_units(residues: _Residues, b: TowerPoly, Fz: TowerPoly, DE: Differe
             return None
         # the residue (P/DV)(theta)*z(P) is r where z(P) = r*DV(theta)/P(theta)
         beta = (DV.mul_ground(r)*P.invert(Vr)).rem(Vr)
-        Q, remainder = (beta**2 - Fz).div(Vr)
-        if not remainder.is_zero or not _is_S_unit(Q, DE):
+        # beta**2 - Fz = Vr**m*Q with Q prime to Vr: u vanishes to the
+        # same order m at the places of every root of Vr (a single unit
+        # for the residue r at all of them; when the orders differ, the
+        # function with the divisor of the residues is not w - b*beta)
+        Q, m = beta**2 - Fz, 0
+        while True:
+            quotient, remainder = Q.div(Vr)
+            if not remainder.is_zero:
+                break
+            Q, m = quotient, m + 1
+        if m == 0 or Q.gcd(Vr).degree() > 0 or not _is_S_unit(Q, DE, ramified):
             return None
         units.append((beta*b).as_element())
     return units
@@ -515,11 +528,21 @@ class _Orbit:
     gs: Optional[TowerPoly]
 
 
-def _is_S_unit(p: TowerPoly, DE: DifferentialExtension) -> bool:
+def _is_S_unit(p: TowerPoly, DE: DifferentialExtension, allowed: Optional[TowerPoly] = None) -> bool:
     """Whether ``p`` is a nonzero element of ``k`` times special
-    polynomials (a unit at the normal places)."""
+    polynomials (a unit at the normal places), and times powers of the
+    factors of ``allowed``: for ``u = w - gs`` with norm ``p``, the places
+    above a ramified prime are fixed by ``sigma``, so that ``u/sigma(u)``
+    is a unit there and ``pi_1(Du/u) = D log(u/sigma(u))/2`` has no residue
+    there."""
     if p.is_zero:
         return False
+    if allowed is not None:
+        while True:
+            common = p.gcd(allowed)
+            if common.degree() <= 0:
+                break
+            p = p.exquo(common)
     normal, _ = splitfactor(p, DE)
     return normal.degree() <= 0
 
@@ -550,29 +573,25 @@ def _truncated_roots(ft: TowerPoly, Np: int, gamma: RationalFunction, order: int
     return found
 
 
-def _orbit(ft: TowerPoly, Np: int, beta: RationalFunction, order: int, at_infinity: bool, special_root: bool,
+def _orbit(ft: TowerPoly, Np: int, beta: RationalFunction, order: int, at_infinity: bool, ramified: TowerPoly,
            DE: DifferentialExtension, gens: Sequence[Symbol]) -> Optional[_Orbit]:
     """The free orbit above a place where ``ft`` is ``beta*s**Np`` to the
-    first order (``s = t**order``, or ``(t - root)**order`` for a root of
-    a special polynomial other than ``0``), ``None`` when the place does
-    not split completely; its ``S``-unit ``w - p`` for a truncation ``p``
-    of the expansion of ``w`` there with ``ft - p**Np`` a unit at the
-    normal places."""
+    first order (``s = t**order``, at infinity or at ``t = 0``), ``None``
+    when the place does not split completely; its ``S``-unit ``w - p`` for
+    a truncation ``p`` of the expansion of ``w`` there with ``ft - p**Np``
+    a unit at the unramified normal places."""
     is_power, gamma = _nth_root(beta, Np, gens)
     if not is_power:
         return None
     if gamma is None:
         return _Orbit(at_infinity, order, beta, None)
-    if special_root:
-        # the roots +-I of t**2 + 1: only the first truncation
-        return _Orbit(at_infinity, order, beta, None)
     for p in _truncated_roots(ft, Np, gamma, order, at_infinity, ft.degree()):
-        if _is_S_unit(ft - p**Np, DE):
+        if _is_S_unit(ft - p**Np, DE, ramified):
             return _Orbit(at_infinity, order, beta, p)
     return _Orbit(at_infinity, order, beta, None)
 
 
-def _special_orbit(ft: TowerPoly, Np: int, root: RationalFunction, DE: DifferentialExtension,
+def _special_orbit(ft: TowerPoly, Np: int, root: RationalFunction, ramified: TowerPoly, DE: DifferentialExtension,
                    gens: Sequence[Symbol]) -> Optional[_Orbit]:
     """The free orbit above the root ``+-I`` of ``t**2 + 1`` (the
     candidate ``w - gamma*(t - root)**(mu/Np)`` only)."""
@@ -594,12 +613,12 @@ def _special_orbit(ft: TowerPoly, Np: int, root: RationalFunction, DE: Different
     if gamma is None:
         return _Orbit(False, mu//Np, rest.eval(root), None)
     gs = (linear**(mu//Np)).mul_ground(gamma)
-    if not _is_S_unit(ft - gs**Np, DE):
+    if not _is_S_unit(ft - gs**Np, DE, ramified):
         return _Orbit(False, mu//Np, rest.eval(root), None)
     return _Orbit(False, mu//Np, rest.eval(root), gs)
 
 
-def _free_orbits(ft: TowerPoly, Np: int, DE: DifferentialExtension) -> list[_Orbit]:
+def _free_orbits(ft: TowerPoly, Np: int, ramified: TowerPoly, DE: DifferentialExtension) -> list[_Orbit]:
     """The places above the special polynomials and above infinity which
     split completely in ``K(w)``, ``w**Np == ft`` (Kummer theory: an
     unramified place splits completely when the leading coefficient of
@@ -613,18 +632,18 @@ def _free_orbits(ft: TowerPoly, Np: int, DE: DifferentialExtension) -> list[_Orb
         while ft.nth(mu).is_zero:
             mu += 1
         if mu % Np == 0:
-            found = _orbit(ft, Np, ft.nth(mu), mu//Np, False, False, DE, gens)
+            found = _orbit(ft, Np, ft.nth(mu), mu//Np, False, ramified, DE, gens)
             if found is not None:
                 orbits.append(found)
     elif DE.case == 'tan':
         i = RationalFunction.from_expr(I)
         for root in (i, -i):
-            found = _special_orbit(ft, Np, root, DE, gens)
+            found = _special_orbit(ft, Np, root, ramified, DE, gens)
             if found is not None:
                 orbits.append(found)
     delta = ft.degree()
     if delta % Np == 0:
-        found = _orbit(ft, Np, ft.LC(), delta//Np, True, False, DE, gens)
+        found = _orbit(ft, Np, ft.LC(), delta//Np, True, ramified, DE, gens)
         if found is not None:
             orbits.append(found)
     return orbits
@@ -777,11 +796,11 @@ def _component(tower: _Tower, j: int) -> Optional[_Answer]:
     if residues.kind == 'constant':
         if Np != 2:
             return None
-        found = _residue_units(residues, b, Fz, DE)
+        found = _residue_units(residues, b, Fz, ramified, DE)
         if found is None:
             return None
         units.extend(found)
-    orbits = _free_orbits(ft, Np, DE)
+    orbits = _free_orbits(ft, Np, ramified, DE)
     for orbit in orbits:
         if orbit.gs is None:
             return None
