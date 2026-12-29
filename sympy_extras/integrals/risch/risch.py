@@ -2324,9 +2324,11 @@ def recognize_derivative(a: TowerPoly, d: TowerPoly, DE: DifferentialExtension,
        ``beta == +-sqrt(-1)``.
 
     For the other monomials the special primes are those of
-    :func:`~.specials.degree_one_special_primes` (all of degree one and of
-    the first kind), with the Risch differential equations ``Db -
-    m*u(beta)*b == a_m``, ``u == Dp/p``, at each ``p == t - beta``.
+    :func:`~.specials.special_primes_and_others` (all of the first kind),
+    with the Risch differential equations ``Db - m*u(beta)*b == a_m``, ``u
+    == Dp/p``, at each ``p == t - beta``, and in the residue field at a
+    special polynomial of higher degree with constant coefficients
+    (``t**3 - 2``).
     ``NotImplementedError`` is raised when the special polynomials of the
     monomial are not known, and when the Risch differential equation solver
     raises it.  ``z`` is not used (SymPy's
@@ -2393,10 +2395,18 @@ def _special_part_is_derivative(sa: TowerPoly, sd: TowerPoly, DE: DifferentialEx
         # sqrt(-1) in k: the special primes are t - I and t + I
         betas = [RationalFunction.from_expr(I), RationalFunction.from_expr(-I)]
     else:
-        # the other monomials: Sirr, all of degree one and of the first
-        # kind (NotImplementedError when it is not known)
-        from .specials import degree_one_special_primes
-        betas = [prime.alpha for prime in degree_one_special_primes(DE, sa, sd)]
+        # the other monomials: Sirr, all of the first kind
+        # (NotImplementedError when it is not known); those of degree 2 or
+        # more with constant coefficients in their residue field
+        from .nonlinear import _reduce_at_other_special
+        from .specials import special_primes_and_others
+        primes, others = special_primes_and_others(DE, sa, sd)
+        betas = [prime.alpha for prime in primes]
+        for other in others:
+            reduced_other = _reduce_at_other_special(sa, sd, other, DE)
+            if reduced_other is None:
+                return False
+            sa, sd, _ = reduced_other
     ra, rd = sa, sd
     for beta in betas:
         reduced = _reduce_at_linear_special_prime(ra, rd, beta, DE)

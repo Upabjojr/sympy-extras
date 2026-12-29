@@ -449,6 +449,12 @@ def test_recognize_derivative_at_riccati_special_primes() -> None:
     DE = tower(1 - t**2)
     assert recognize_derivative(P(1), P((t - 1)**2), DE) is True
     assert recognize_derivative(P(1), P(x*(t - 1)), DE) is False
+    # at t**3 - 2 (Dt == t**3 - 2): D((x + t)/(t**3 - 2)) is a derivative,
+    # 1/(x*(t**3 - 2)) is not (see test_integrate_constant_coefficients_of_
+    # higher_degree). NotImplementedError before.
+    DE = tower(t**3 - 2)
+    assert recognize_derivative(P(-2*t**3 - 3*x*t**2 - 1), P(t**3 - 2), DE) is True
+    assert recognize_derivative(P(1), P(x*(t**3 - 2)), DE) is False
     # a special factor other than t of a hyperexponential monomial would
     # make t algebraic: ValueError (NotImplementedError before)
     DE = tower(t)
